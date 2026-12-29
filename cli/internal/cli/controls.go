@@ -14,7 +14,7 @@ import (
 	"github.com/kubebao/openbao-operator/cli/internal/buildinfo"
 	"github.com/kubebao/openbao-operator/cli/internal/collect"
 	"github.com/kubebao/openbao-operator/cli/internal/control"
-	"github.com/kubebao/openbao-operator/client/operations"
+	"github.com/kubebao/openbao-operator/cli/internal/operations"
 )
 
 func newPauseCommand(info buildinfo.Info, term *terminal, paused bool) *cobra.Command {
@@ -62,7 +62,7 @@ func newRestartCommand(info buildinfo.Info, term *terminal) *cobra.Command {
 			"With --wait, check the marker and readiness on the UID-linked StatefulSets and Pods.\n" +
 			"A converged rollout does not establish serving health or Raft quorum.",
 	}
-	addControl(cmd, info, term, control.Options{})
+	addControl(cmd, info, term, control.Options{Restart: true})
 	return cmd
 }
 
@@ -113,44 +113,43 @@ func addControl(cmd *cobra.Command, info buildinfo.Info, term *terminal, options
 	}
 	cmd.MarkFlagsRequiredTogether("submit", "request-file")
 	cmd.RunE = func(cmd *cobra.Command, args []string) error {
-		if err := cmd.Context().Err(); err != nil {
-			return err
-		}
-		if err := validateControl(cmd, options); err != nil {
-			return err
-		}
-		if term.entry != "" && term.binding == nil {
-			return errors.New("select --target NAME before cluster for a hosted control")
-		}
-		if err := term.selectCluster(&access, args); err != nil {
-			return err
-		}
-		if strings.HasPrefix(access.Kubeconfig, "-") || strings.HasPrefix(access.Context, "-") {
-			return errors.New("specify an unambiguous kubeconfig path and context")
-		}
-		if options.Submit {
-			path, err := control.RequestOutput(options.RequestFile)
-			if err != nil {
-				return err
-			}
-			options.RequestFile = path
-		}
-		client, err := collect.NewControlClient(access)
+		return term.runControl(cmd, args, options, access, output)
+	}
+}
+
+func (term *terminal) runControl(cmd *cobra.Command, args []string, options control.Options, access collect.Options, output string) error {
+	if err := cmd.Context().Err(); err != nil {
+		return err
+	}
+	if err := validateControl(cmd, options); err != nil {
+		return err
+	}
+	if term.entry != "" && term.binding == nil {
+		return errors.New("select --target NAME before cluster for a hosted control")
+	}
+	if err := term.selectCluster(&access, args); err != nil {
+		return err
+	}
+	if strings.HasPrefix(access.Kubeconfig, "-") || strings.HasPrefix(access.Context, "-") {
+		return errors.New("specify an unambiguous kubeconfig path and context")
+	}
+	if options.Submit {
+		path, err := control.RequestOutput(options.RequestFile)
 		if err != nil {
 			return err
 		}
-		options.RequestTimeout = access.RequestTimeout
-		progress := waitProgress(term.stderr(), &options)
-		started := time.Now().UTC()
-		if cmd.Name() == "restart" {
-			report := control.RunRestart(cmd.Context(), client, options)
-			progress.Clear()
-			return finishRestart(cmd, term, started, report, output)
-		}
-		report := control.Run(cmd.Context(), client, options)
-		progress.Clear()
-		return finishControl(cmd, term, started, report, options, output)
+		options.RequestFile = path
 	}
+	client, err := collect.NewControlClient(access)
+	if err != nil {
+		return err
+	}
+	options.RequestTimeout = access.RequestTimeout
+	progress := waitProgress(term.stderr(), &options)
+	started := time.Now().UTC()
+	report := control.Run(cmd.Context(), client, options)
+	progress.Clear()
+	return finishControl(cmd, term, started, report, options, output)
 }
 
 // Cobra can mistake a leaf Boolean for a flag that takes a value and then

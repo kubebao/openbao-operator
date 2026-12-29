@@ -16,9 +16,9 @@ import (
 
 	"github.com/kubebao/openbao-operator/cli/internal/collect"
 	"github.com/kubebao/openbao-operator/cli/internal/control"
+	"github.com/kubebao/openbao-operator/cli/internal/operations"
 	"github.com/kubebao/openbao-operator/client/adapter"
 	shared "github.com/kubebao/openbao-operator/client/evidence"
-	"github.com/kubebao/openbao-operator/client/operations"
 )
 
 type observationResult struct {
@@ -70,7 +70,7 @@ func originalCluster(t *testing.T, config, group string) (shared.Cluster, adapte
 	if snap.ResultCode != "completed" {
 		t.Fatalf("fixture read: %+v", snap.Collection)
 	}
-	return *snap.NormalizedEvidence.Clusters[0].Observation, client.Contract()
+	return *snap.Cluster, client.Contract()
 }
 
 func savePlan(t *testing.T, path string, r control.Request) []byte {
@@ -233,7 +233,7 @@ func TestObserveRestartUsesSavedMarker(t *testing.T) {
 				&stdout,
 				&stderr,
 			)
-			var result control.RestartReport
+			var result restartResult
 			if err := json.Unmarshal(stdout.Bytes(), &result); err != nil {
 				t.Fatalf("decode: %v stdout=%s stderr=%s", err, &stdout, &stderr)
 			}

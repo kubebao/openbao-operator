@@ -9,20 +9,24 @@ import (
 	shared "github.com/kubebao/openbao-operator/client/evidence"
 )
 
-// Snapshot describes a bounded collection attempt, not an atomic cluster snapshot.
-type Snapshot struct {
-	NormalizedEvidence *diagnose.Capture `json:"normalizedEvidence,omitempty"`
-	SchemaVersion      string            `json:"schemaVersion"`
-	ResultCode         string            `json:"resultCode"`
-	StartedAt          time.Time         `json:"startedAt"`
-	CompletedAt        time.Time         `json:"completedAt"`
-	Target             Target            `json:"target"`
-	Observation        *Observation      `json:"observation"`
-	Collection         []Step            `json:"collection"`
-	Related            *Related          `json:"related,omitempty"`
+// Read records where, when and how the extension read the target.
+type Read struct {
+	SchemaVersion string    `json:"schemaVersion"`
+	ResultCode    string    `json:"resultCode"`
+	StartedAt     time.Time `json:"startedAt"`
+	CompletedAt   time.Time `json:"completedAt"`
+	Target        Target    `json:"target"`
+	Collection    []Step    `json:"collection"`
 }
 
-// Cluster returns the single cluster retained for analysis, or nil.
+// Snapshot contains diagnostic input. Only live diagnosis has links to display.
+// Replay derives findings from the capture independently.
+type Snapshot struct {
+	Read
+	NormalizedEvidence *diagnose.Capture    `json:"normalizedEvidence,omitempty"`
+	Associations       []shared.Association `json:"associations,omitempty"`
+}
+
 func (s Snapshot) Cluster() *shared.Cluster {
 	if s.NormalizedEvidence == nil || len(s.NormalizedEvidence.Clusters) != 1 {
 		return nil
@@ -62,13 +66,4 @@ type Step struct {
 	CollectedAt     time.Time `json:"collectedAt"`
 	UID             string    `json:"uid,omitempty"`
 	ResourceVersion string    `json:"resourceVersion,omitempty"`
-}
-
-// Attention maps selected shared rule findings and incomplete coverage for status.
-type Attention struct {
-	Code string `json:"code"`
-	// Severity is info, warning, or error for rule findings, and empty for incomplete evaluation.
-	Severity string `json:"severity,omitempty"`
-	Summary  string `json:"summary"`
-	Field    string `json:"field"`
 }

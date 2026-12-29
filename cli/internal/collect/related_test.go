@@ -16,6 +16,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/kubebao/openbao-operator/cli/internal/evidence"
+	shared "github.com/kubebao/openbao-operator/client/evidence"
 )
 
 func relatedObject(t *testing.T, content string) unstructured.Unstructured {
@@ -158,6 +159,17 @@ func collectScenario(t *testing.T, scenario relatedScenario) evidence.Snapshot {
 	return client.CollectDiagnostic(context.Background())
 }
 
+func links(snapshot evidence.Snapshot, kind string) []shared.Association {
+	var matches []shared.Association
+	for _, a := range snapshot.Associations {
+		if (a.State == shared.AssociationConfirmed && a.Subject.Kind == kind) ||
+			(kind == "" && a.State != shared.AssociationConfirmed && a.State != shared.AssociationForeign) {
+			matches = append(matches, a)
+		}
+	}
+	return matches
+}
+
 func TestDiagnosticAssociationAndProjection(t *testing.T) {
 	t.Parallel()
 	snapshot := collectScenario(t, relatedScenario{
@@ -171,8 +183,8 @@ func TestDiagnosticAssociationAndProjection(t *testing.T) {
 			restoreFixture(t, "foreign-restore", "old-cluster-uid"),
 		},
 	})
-	if snapshot.ResultCode != "completed" || len(snapshot.Related.StatefulSets) != 1 || len(snapshot.Related.Pods) != 1 ||
-		len(snapshot.Related.Restores) != 1 {
+	if snapshot.ResultCode != "completed" || len(links(snapshot, "StatefulSet")) != 1 || len(links(snapshot, "Pod")) != 1 ||
+		len(links(snapshot, "OpenBaoRestore")) != 1 {
 		t.Fatalf("ownership correlation failed: %+v", snapshot)
 	}
 	encoded, err := json.Marshal(snapshot)
@@ -184,7 +196,7 @@ func TestDiagnosticAssociationAndProjection(t *testing.T) {
 			t.Fatalf("unapproved evidence retained: %s", value)
 		}
 	}
-	if snapshot.Related.Restores[0].Association.Basis != "status.execution.targetUID" {
+	if links(snapshot, "OpenBaoRestore")[0].Basis != "status.execution.targetUID" {
 		t.Fatal("restore UID proof was lost")
 	}
 }
@@ -197,8 +209,8 @@ func TestLabelsAndNamesDoNotProveAssociation(t *testing.T) {
 		t,
 		relatedScenario{pods: []unstructured.Unstructured{orphan}, restores: []unstructured.Unstructured{request}},
 	)
-	if snapshot.ResultCode != "completed" || len(snapshot.Related.Pods) != 0 || len(snapshot.Related.Restores) != 0 ||
-		len(snapshot.Related.Omissions) != 2 {
+	if snapshot.ResultCode != "completed" || len(links(snapshot, "Pod")) != 0 || len(links(snapshot, "OpenBaoRestore")) != 0 ||
+		len(links(snapshot, "")) != 2 {
 		t.Fatalf("unverified ownership became associated evidence: %+v", snapshot)
 	}
 }
@@ -209,7 +221,7 @@ func TestPartialCollectionPreservesIndependentEvidence(t *testing.T) {
 		setCode:  http.StatusForbidden,
 		restores: []unstructured.Unstructured{restoreFixture(t, "own-restore", "fixture-cluster-uid")},
 	})
-	if snapshot.ResultCode == "completed" || snapshot.Observation == nil || len(snapshot.Related.Restores) != 1 {
+	if snapshot.ResultCode == "completed" || snapshot.Cluster() == nil || len(links(snapshot, "OpenBaoRestore")) != 1 {
 		t.Fatalf("partial evidence discarded: %+v", snapshot)
 	}
 	encoded, err := json.Marshal(snapshot)
@@ -244,7 +256,7 @@ func TestConflictingRestoreIdentitiesAreNotAssociated(t *testing.T) {
 		t.Fatal(err)
 	}
 	snapshot := collectScenario(t, relatedScenario{restores: []unstructured.Unstructured{request}})
-	if snapshot.ResultCode != "completed" || len(snapshot.Related.Restores) != 0 || len(snapshot.Related.Omissions) != 1 {
+	if snapshot.ResultCode != "completed" || len(links(snapshot, "OpenBaoRestore")) != 0 || len(links(snapshot, "")) != 1 {
 		t.Fatalf("conflicting target evidence was accepted: %+v", snapshot)
 	}
 }
@@ -256,7 +268,7 @@ func TestLegacyCompletedRestoreRemainsUnassociated(t *testing.T) {
 		t.Fatal(err)
 	}
 	snapshot := collectScenario(t, relatedScenario{restores: []unstructured.Unstructured{request}})
-	if snapshot.ResultCode != "completed" || len(snapshot.Related.Restores) != 0 || len(snapshot.Related.Omissions) != 1 {
+	if snapshot.ResultCode != "completed" || len(links(snapshot, "OpenBaoRestore")) != 0 || len(links(snapshot, "")) != 1 {
 		t.Fatalf("legacy name-only association was accepted: %+v", snapshot)
 	}
 }
@@ -272,8 +284,8 @@ func TestDiagnosticPaginationAndLimits(t *testing.T) {
 		items[i] = setFixture(t, fmt.Sprintf("set-%d", i), "fixture-cluster-uid")
 	}
 	snapshot = collectScenario(t, relatedScenario{sets: items})
-	if snapshot.ResultCode == "completed" || len(snapshot.Related.StatefulSets) != maxCandidates {
-		t.Fatalf("candidate limit failed: %d", len(snapshot.Related.StatefulSets))
+	if snapshot.ResultCode == "completed" || len(links(snapshot, "StatefulSet")) != maxCandidates {
+		t.Fatalf("candidate limit failed: %d", len(links(snapshot, "StatefulSet")))
 	}
 }
 
@@ -283,7 +295,7 @@ func TestDuplicateStatefulSetNameRejectsPage(t *testing.T) {
 	second := setFixture(t, "second", "fixture-cluster-uid")
 	second.SetName(first.GetName())
 	snapshot := collectScenario(t, relatedScenario{sets: []unstructured.Unstructured{first, second}})
-	if snapshot.ResultCode != "incomplete" || snapshot.Collection[2].Outcome != "invalid" || len(snapshot.Related.StatefulSets) != 0 {
+	if snapshot.ResultCode != "incomplete" || snapshot.Collection[2].Outcome != "invalid" || len(links(snapshot, "StatefulSet")) != 0 {
 		t.Fatalf("ambiguous page accepted: %+v", snapshot.Collection)
 	}
 }

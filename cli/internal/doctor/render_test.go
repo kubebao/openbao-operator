@@ -9,6 +9,7 @@ import (
 
 	"github.com/kubebao/openbao-operator/cli/internal/evidence"
 	"github.com/kubebao/openbao-operator/client/diagnose"
+	shared "github.com/kubebao/openbao-operator/client/evidence"
 )
 
 func TestConditionFindingsAreTitledByConditionWithATargetedCommand(t *testing.T) {
@@ -25,7 +26,7 @@ func TestConditionFindingsAreTitledByConditionWithATargetedCommand(t *testing.T)
 	generation.Field, condition.Field = "metadata.generation", "status.conditions[type=TLSReady]"
 	report := Report{
 		Complete: true,
-		Evidence: evidence.Snapshot{Target: target, ResultCode: "completed", NormalizedEvidence: &diagnose.Capture{}},
+		Evidence: evidence.Snapshot{Read: evidence.Read{Target: target, ResultCode: "completed"}, NormalizedEvidence: &diagnose.Capture{}},
 		Findings: []Finding{
 			{
 				RuleID: "KBAO-CONDITION-001", Subsubject: "EtcdEncryptionWarning", Severity: Info, Summary: "OpenBaoCluster team-a/bao",
@@ -66,9 +67,13 @@ func TestIncompleteBeforeNotesAndMissingChildren(t *testing.T) {
 	t.Parallel()
 	for _, offline := range []bool{false, true} {
 		snapshot := evidence.Snapshot{
-			Target:             evidence.Target{Name: "prod", UID: "uid-1", Namespace: "team"},
-			NormalizedEvidence: &diagnose.Capture{}, Related: &evidence.Related{}, ResultCode: "incomplete",
-			Collection: []evidence.Step{{Action: "list", Resource: "statefulsets", Outcome: "denied"}},
+			Read: evidence.Read{
+				Target:     evidence.Target{Name: "prod", UID: "uid-1", Namespace: "team"},
+				ResultCode: "incomplete",
+				Collection: []evidence.Step{{Action: "list", Resource: "statefulsets", Outcome: "denied"}},
+			},
+			NormalizedEvidence: &diagnose.Capture{Clusters: []diagnose.ClusterInput{{}}},
+			Associations:       []shared.Association{},
 		}
 		report := Report{
 			Evidence: snapshot, Findings: []Finding{{Severity: Info, Description: "An advisory."}},

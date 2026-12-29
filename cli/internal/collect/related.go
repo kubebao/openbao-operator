@@ -14,10 +14,15 @@ import (
 func (c *Client) CollectDiagnostic(ctx context.Context) evidence.Snapshot {
 	ctx, cancel := context.WithTimeout(ctx, c.timeout)
 	defer cancel()
-	snapshot := c.Collect(ctx)
-	if snapshot.NormalizedEvidence == nil {
+	source := c.Collect(ctx)
+	snapshot := evidence.Snapshot{Read: source.Read}
+	cluster := source.Cluster
+	if cluster == nil {
 		return snapshot
 	}
+	snapshot.NormalizedEvidence = &diagnose.Capture{Clusters: []diagnose.ClusterInput{{
+		Subject: cluster.Reference.Identity, Observation: cluster, Collection: source.record,
+	}}}
 	input := &snapshot.NormalizedEvidence.Clusters[0]
 	sets := c.request(adapter.KubernetesAppsV1, "apps", "v1", "statefulsets", shared.ReadList)
 	pods := c.request(adapter.KubernetesCoreV1, "", "v1", "pods", shared.ReadList)
@@ -36,29 +41,21 @@ func (c *Client) CollectDiagnostic(ctx context.Context) evidence.Snapshot {
 		return snapshot
 	}
 	input.Verification = &result.Verification
-	if result.StatefulSets != nil {
-		input.StatefulSets = &diagnose.ResourceInput[shared.StatefulSet]{
-			Collection:   result.StatefulSets.Collection,
-			Observations: result.StatefulSets.Observations,
-		}
-	}
-	if result.Pods != nil {
-		input.Pods = &diagnose.ResourceInput[shared.Pod]{
-			Collection:   result.Pods.Collection,
-			Observations: result.Pods.Observations,
-		}
-	}
-	if result.Restores != nil {
-		input.Restores = &diagnose.ResourceInput[shared.Restore]{
-			Collection:   result.Restores.Collection,
-			Observations: result.Restores.Observations,
-		}
-	}
+	input.StatefulSets = resourceInput(result.StatefulSets)
+	input.Pods = resourceInput(result.Pods)
+	input.Restores = resourceInput(result.Restores)
 	snapshot.Collection = append(snapshot.Collection, RelatedSteps(result)...)
-	snapshot.Related = projectRelated(result)
+	snapshot.Associations = result.Associations
 	snapshot.ResultCode = evidence.DiagnosticResult(result.Outcome == shared.CollectionComplete, result.Verification.State)
 	snapshot.CompletedAt = time.Now().UTC()
 	return snapshot
+}
+
+func resourceInput[T any](r *clientcollect.Result[T]) *diagnose.ResourceInput[T] {
+	if r == nil {
+		return nil
+	}
+	return &diagnose.ResourceInput[T]{Collection: r.Collection, Observations: r.Observations}
 }
 
 // RelatedSteps projects the bounded workload, restore and verification reads

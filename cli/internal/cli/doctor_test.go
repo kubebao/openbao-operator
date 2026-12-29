@@ -95,10 +95,13 @@ func TestDoctorCommandResults(t *testing.T) {
 			if err := json.Unmarshal(stdout.Bytes(), &report); err != nil {
 				t.Fatalf("invalid JSON: %v; stderr %s", err, &stderr)
 			}
-			if code != tc.code || report.ExitCode != tc.code || report.SchemaVersion != "v1" {
+			if code != tc.code || report.ExitCode != tc.code || report.SchemaVersion != "v2" {
 				t.Fatalf("unexpected report: code %d, %+v", code, report)
 			}
-			if report.Evidence.Target.UID != "cluster" || len(report.Evidence.Related.StatefulSets) != 1 {
+			if report.Evidence.Target.UID != "cluster" || report.Evidence.NormalizedEvidence == nil ||
+				len(report.Evidence.NormalizedEvidence.Clusters) != 1 ||
+				len(report.Evidence.NormalizedEvidence.Clusters[0].StatefulSets.Observations) != 1 ||
+				len(report.Evidence.Associations) == 0 {
 				t.Fatal("capture evidence was lost")
 			}
 			if strings.Contains(stdout.String()+stderr.String(), "PRIVATE_CANARY") {
@@ -248,7 +251,7 @@ func TestDeniedStatefulSetsLeadDiagnosis(t *testing.T) {
 				continue
 			}
 			var r diagnosticReport
-			if json.Unmarshal(out.Bytes(), &r) != nil || r.SchemaVersion != "v1" || r.ExitCode != 3 || r.Evidence.Target.UID != "cluster" {
+			if json.Unmarshal(out.Bytes(), &r) != nil || r.SchemaVersion != "v2" || r.ExitCode != 3 || r.Evidence.Target.UID != "cluster" {
 				t.Fatal("invalid diagnostic report")
 			}
 			lists := map[string]string{}

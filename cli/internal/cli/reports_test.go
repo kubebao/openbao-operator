@@ -111,14 +111,14 @@ func TestStatusValidationPathExcludesRejectedCaptureFromOutput(t *testing.T) {
 		t.Fatal(err)
 	}
 	snapshot := client.Collect(context.Background())
-	if snapshot.NormalizedEvidence == nil {
+	if snapshot.Cluster == nil {
 		t.Fatal("fixture collection failed")
 	}
 	canary := "PRIVATE_CANARY"
-	snapshot.NormalizedEvidence.Clusters[0].Observation.Reference.ResourceVersion = shared.Text{State: shared.ValueInvalid, Value: &canary}
+	snapshot.Cluster.Reference.ResourceVersion = shared.Text{State: shared.ValueInvalid, Value: &canary}
 	report := makeStatusReport(snapshot)
-	if report.ExitCode != 3 || report.ValidationPath != "clusters[0].observation.reference.resourceVersion" ||
-		report.NormalizedEvidence != nil {
+	if report.ExitCode != 3 || report.ValidationPath != "reference.resourceVersion" ||
+		report.Observation != nil {
 		t.Fatal("status omitted the validation path or retained a rejected capture")
 	}
 	for _, format := range []string{"text", "json"} {

@@ -11,7 +11,7 @@ import (
 	"time"
 
 	"github.com/kubebao/openbao-operator/cli/internal/control"
-	"github.com/kubebao/openbao-operator/client/operations"
+	"github.com/kubebao/openbao-operator/cli/internal/operations"
 )
 
 func controlArgs(t *testing.T, cfg, group string, args ...string) []string {

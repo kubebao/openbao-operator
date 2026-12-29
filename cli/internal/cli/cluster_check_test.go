@@ -39,7 +39,7 @@ func backupCluster(latest, tested, outcome string) map[string]any {
 	return cluster
 }
 
-func runClusterCheck(t *testing.T, want int, script []any, requirement string, flags ...string) checkJSON {
+func runClusterCheck(t *testing.T, want int, script []any, requirement string, flags ...string) checkReport {
 	t.Helper()
 	var reads atomic.Int32
 	api := statusServer(t, "context-namespace", func(w http.ResponseWriter, _ *http.Request) {
@@ -62,11 +62,13 @@ func runClusterCheck(t *testing.T, want int, script []any, requirement string, f
 	var out, stderr bytes.Buffer
 	got := hosted(ctx, "kubectl-kubebao", append(args, flags...), &out, &stderr)
 	raw := out.String()
-	if got != want || int(reads.Load()) != len(script) || strings.Count(raw, "\n") != 1 || strings.Contains(raw, cfg) ||
-		strings.Contains(raw+stderr.String(), "PRIVATE_CANARY") || strings.Contains(raw+stderr.String(), "\x1b") {
+	if got != want || int(reads.Load()) != len(script) || strings.Count(raw, "\n") != 1 ||
+		strings.Contains(raw, cfg) || strings.Contains(raw, `"observation":`) || strings.Contains(raw, "normalizedEvidence") ||
+		strings.Contains(raw+stderr.String(), "PRIVATE_CANARY") ||
+		strings.Contains(raw+stderr.String(), "\x1b") {
 		t.Fatalf("exit %d, reads %d: %s %s", got, reads.Load(), &stderr, &out)
 	}
-	r := decodeReport[checkJSON](t, raw, "cluster check", want)
+	r := decodeReport[checkReport](t, raw, "cluster check", want)
 	if r.Target.APIGroup != "openbao.org" || string(r.Requirement) != requirement || r.Attempts != len(script) {
 		t.Fatalf("lost check scope: %s", raw)
 	}
@@ -92,7 +94,7 @@ func TestAvailabilityUsesBothAcknowledgements(t *testing.T) {
 		cluster["status"].(map[string]any)["observedGeneration"] = tc.observed
 		r := runClusterCheck(t, tc.want, []any{cluster}, "available")
 		if r.Reason != tc.reason || r.Selected.Generation == nil || *r.Selected.Generation != 18 || r.Selected.UID != "cluster" ||
-			r.Observation == nil || r.WaitResult != "" || tc.want == 3 && len(r.MissingEvidence) == 0 {
+			r.RestoreTest != nil || r.WaitResult != "" || tc.want == 3 && len(r.MissingEvidence) == 0 {
 			t.Fatalf("unexpected availability check: %+v", r)
 		}
 	}
@@ -115,9 +117,8 @@ func TestLatestBackupCheckUsesTheCompletedTestAndFullDigest(t *testing.T) {
 		{same, same, "", "restore_test_outcome_unconfirmed", "same", 3},
 	} {
 		r := runClusterCheck(t, tc.want, []any{backupCluster(tc.latest, tc.tested, tc.outcome)}, "latest-backup-tested")
-		if r.Reason != tc.reason || string(r.SnapshotComparison) != tc.comparison || r.Selected.SnapshotDigest != tc.latest ||
-			r.Observation == nil || r.Observation.Backup == nil || r.Observation.Backup.RestoreTest == nil ||
-			r.Observation.Backup.RestoreTest.Active == nil || !*r.Observation.Backup.RestoreTest.Active ||
+		if r.Reason != tc.reason || r.Selected.SnapshotDigest != tc.latest || r.RestoreTest == nil ||
+			string(r.RestoreTest.SnapshotComparison) != tc.comparison || r.RestoreTest.Active == nil || !*r.RestoreTest.Active ||
 			tc.outcome == "Failed" && len(r.Findings) == 0 {
 			t.Fatalf("latest backup assertion lost the completed result or active reservation: %+v", r)
 		}

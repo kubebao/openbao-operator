@@ -47,21 +47,26 @@ func TestSharedProjectionMapsUnknownAndReportedFields(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	encoded, err := json.Marshal(evidence.Observation{Cluster: &normalized})
+	obs, path := evidence.Inspect(&normalized, captured)
+	if path != "" {
+		t.Fatal(path)
+	}
+	encoded, err := json.Marshal(obs)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var o evidence.ObservationReport
+	var o evidence.Observation
 	if err := json.Unmarshal(encoded, &o); err != nil {
 		t.Fatal(err)
 	}
-	if o.GenerationCurrent == nil || !*o.GenerationCurrent || o.Available.GenerationCurrent == nil || *o.Available.GenerationCurrent {
+	if o.Acknowledgement != "current" || o.Available != "Unknown" {
 		t.Fatal("resource and condition generations conflated")
 	}
-	if !o.CollectedAt.Equal(captured) || o.Available.LastTransitionTime != "2026-11-09T10:00:00Z" {
+	if !o.CollectedAt.Equal(captured) ||
+		evidence.FormatTime(normalized.Conditions.Find("Available").LastTransitionAt) != "2026-11-09T10:00:00Z" {
 		t.Fatal("collection and transition times conflated")
 	}
-	if o.ReadReplicas.Ready == nil || *o.ReadReplicas.Ready != 0 || o.Paused == nil || *o.Paused {
+	if o.ReadReplicas.Ready.Value == nil || *o.ReadReplicas.Ready.Value != 0 || o.Paused == nil || *o.Paused {
 		t.Fatal("reported zero or false was lost")
 	}
 	for _, value := range []string{"EXCLUDED_FIELD_CANARY", "FIXTURE_CREDENTIAL", "Two voters are ready", "[REDACTED]"} {
@@ -69,7 +74,7 @@ func TestSharedProjectionMapsUnknownAndReportedFields(t *testing.T) {
 			t.Fatalf("provider or unapproved text reached output: %s", value)
 		}
 	}
-	if o.WorkloadError == nil || o.WorkloadError.Message != "" || o.WorkloadError.Reason != "WorkloadBlocked" {
+	if normalized.WorkloadError.Reason.Reported() != "WorkloadBlocked" || bytes.Contains(encoded, []byte("message")) {
 		t.Fatal("structured error reason lost or message retained")
 	}
 }

@@ -90,11 +90,7 @@ func writeRows(b *strings.Builder, view ListView) {
 		}
 		return
 	}
-	headers := []string{"NAME", "VERSION", "VOTERS", "AVAILABLE", "RECONCILIATION", "MAINTENANCE", "ATTENTION", "LAST BACKUP"}
-	compact := view.Width > 0 && view.Width < 96
-	if compact {
-		headers = []string{"NAME", "VERSION", "VOTERS", "AVAILABLE", "CONTROLS", "ATTENTION", "LAST BACKUP"}
-	}
+	headers := []string{"NAME", "OPENBAO", "VOTERS", "AVAILABLE", "TEMPLATE", "CONTROLS", "ATTENTION", "LAST BACKUP"}
 	if view.Verbose {
 		headers = append(headers, "UID")
 	}
@@ -103,15 +99,7 @@ func writeRows(b *strings.Builder, view ListView) {
 	}
 	rows := make([][]string, 0, len(view.Rows))
 	for _, r := range view.Rows {
-		row := listRow(r)
-		if compact {
-			row = append(row[:4], controlsSummary(r.Observation.Cluster), row[6])
-		}
-		age := render.Since(r.Observation.Cluster.Backup.LastSuccessAt, view.CompletedAt)
-		if age == "" {
-			age = "unknown"
-		}
-		row = append(row, age)
+		row := listRow(r, view.CompletedAt)
 		if view.Verbose {
 			row = append(row, r.UID)
 		}
@@ -121,10 +109,10 @@ func writeRows(b *strings.Builder, view ListView) {
 		rows = append(rows, row)
 	}
 	b.WriteString("\n" + ui.Inventory(headers, rows, "  ", view.Width))
+	b.WriteString(ui.Faint("  OpenBao shows the installed version. An arrow points to the requested version.") + "\n")
 	first := view.Rows[0]
 	for _, row := range view.Rows {
-		issues, _, gaps := splitAttention(row.Observation.Attention)
-		if row.ValidationPath != "" || len(issues)+len(gaps) > 0 {
+		if o := row.Observation; o == nil || issues(o) > 0 || len(o.Missing) > 0 {
 			first = row
 			break
 		}
@@ -153,22 +141,25 @@ func controlsSummary(o *shared.Cluster) string {
 	return strings.Join(active, ", ")
 }
 
-func listRow(r evidence.ListedCluster) []string {
-	o := r.Observation.Cluster
-	available := ui.Paint(ui.Unknown, "unknown")
-	if c := o.Conditions.Find("Available"); c != nil {
-		available = conditionStatus(c.Status)
+func listRow(r evidence.ListedCluster, at time.Time) []string {
+	s := r.Observation
+	if s == nil {
+		return []string{r.Name, "?", "?", "?", "?", "?", "✗ cannot interpret", "?"}
 	}
-	maintenanceValue := ui.Faint("unknown")
-	if enabled := o.Maintenance.Enabled.Value; enabled != nil {
-		maintenanceValue = "disabled"
-		if *enabled {
-			maintenanceValue = ui.Paint(ui.Warn, "enabled")
-		}
+	o := s.Cluster
+	age := render.Since(o.Backup.LastSuccessAt, at)
+	if age == "" {
+		age = "unknown"
 	}
 	return []string{
-		r.Name, shortVersion(o), shortReplicas(o.DesiredReplicas.Value, o.ReadyReplicas.Value), available,
-		reconciliation(o.Paused.Value), maintenanceValue, attention(r),
+		r.Name,
+		shortVersion(o),
+		shortReplicas(o.DesiredReplicas.Value, o.ReadyReplicas.Value),
+		conditionStatus(s.Available),
+		template(s.VoterTemplateCurrent),
+		controlsSummary(o),
+		attention(s),
+		age,
 	}
 }
 
@@ -178,7 +169,7 @@ func shortVersion(o *shared.Cluster) string {
 	case observed == "" && desired == "":
 		return ui.Faint("unknown")
 	case observed == "":
-		return desired + ui.Faint(" (desired)")
+		return ui.Faint("unknown") + " → " + ui.Paint(ui.Info, desired)
 	case desired == "" || desired == observed:
 		return observed
 	default:
@@ -197,19 +188,14 @@ func shortReplicas(desired, ready *int64) string {
 	return ui.Paint(tone, fmt.Sprintf("%d/%d", *ready, *desired))
 }
 
-func attention(r evidence.ListedCluster) string {
-	if r.ValidationPath != "" {
-		return ui.Paint(ui.Bad, "✗ cannot interpret")
-	}
-	issueItems, _, gapItems := splitAttention(r.Observation.Attention)
-	issues, gaps := len(issueItems), len(gapItems)
-	switch {
-	case issues == 1:
+func attention(o *evidence.Observation) string {
+	switch n := issues(o); {
+	case n == 1:
 		return ui.Paint(ui.Warn, "! 1 issue")
-	case issues > 1:
-		return ui.Paint(ui.Warn, fmt.Sprintf("! %d issues", issues))
-	case gaps > 0:
-		return ui.Paint(ui.Unknown, "? evidence incomplete")
+	case n > 1:
+		return ui.Paint(ui.Warn, fmt.Sprintf("! %d issues", n))
+	case len(o.Missing) > 0:
+		return ui.Paint(ui.Unknown, "? incomplete")
 	default:
 		return "—"
 	}

@@ -13,7 +13,7 @@ import (
 	"github.com/kubebao/openbao-operator/cli/internal/buildinfo"
 	"github.com/kubebao/openbao-operator/cli/internal/collect"
 	"github.com/kubebao/openbao-operator/cli/internal/control"
-	"github.com/kubebao/openbao-operator/client/operations"
+	"github.com/kubebao/openbao-operator/cli/internal/operations"
 )
 
 func newObserveCommand(info buildinfo.Info, term *terminal) *cobra.Command {
@@ -78,12 +78,11 @@ func writeObservation(command *cobra.Command, term *terminal, client *collect.Cl
 	request control.Request, options control.Options, output string,
 ) error {
 	started := time.Now().UTC()
-	if request.Restart != nil {
-		report := control.ObserveRestart(command.Context(), client, *request.Restart, options)
-		return finishRestart(command, term, started, report, output)
+	options.Restart = request.Restart != nil
+	if request.Control != nil {
+		options.Control, options.Enabled = request.Control.Control, request.Control.Enabled
 	}
-	options.Control, options.Enabled = request.Control.Control, request.Control.Enabled
-	report := control.Observe(command.Context(), client, *request.Control, options)
+	report := control.Observe(command.Context(), client, request, options)
 	return finishControl(command, term, started, report, options, output)
 }
 

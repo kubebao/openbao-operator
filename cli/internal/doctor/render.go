@@ -170,7 +170,7 @@ func writeFindings(b *strings.Builder, report Report, target evidence.Target, op
 			subject = f.Subsubject
 		}
 		b.WriteString("\n" + ui.Status(tone, strings.ToUpper(string(f.Severity))) + "  " +
-			ui.Bold(RuleTitle(f.RuleID)+": "+subject) + "  " + ui.Faint(f.RuleID) + "\n")
+			ui.Bold(render.RuleTitle(f.RuleID)+": "+subject) + "  " + ui.Faint(f.RuleID) + "\n")
 		b.WriteString(ui.Wrap(f.Description, options.Width, "  ") + "\n")
 		for _, check := range f.SuggestedChecks {
 			b.WriteString(ui.Wrap(check, options.Width, "  ") + "\n")
@@ -222,7 +222,7 @@ func writeGaps(b *strings.Builder, report Report) {
 	for _, c := range report.Coverage {
 		if c.State == "insufficient_evidence" {
 			rows = append(rows, []string{
-				ui.Symbol(ui.Unknown) + " " + RuleTitle(c.RuleID), gapReason(report.Evidence, c),
+				ui.Symbol(ui.Unknown) + " " + render.RuleTitle(c.RuleID), gapReason(report.Evidence, c),
 				ui.Faint(c.RuleID),
 			})
 		}
@@ -257,7 +257,7 @@ func writeCoverage(b *strings.Builder, coverage []RuleCoverage) {
 		}
 		rows = append(
 			rows,
-			[]string{c.RuleID, RuleTitle(c.RuleID), ui.Paint(tone, CoverageState(c.State)), MissingReasons(c.MissingEvidence)},
+			[]string{c.RuleID, render.RuleTitle(c.RuleID), ui.Paint(tone, CoverageState(c.State)), MissingReasons(c.MissingEvidence)},
 		)
 	}
 	if len(rows) > 0 {
@@ -306,7 +306,7 @@ func orNone(value string) string {
 
 // gapReason explains insufficient coverage. Condition gaps name the conditions that blocked evaluation.
 func gapReason(snapshot evidence.Snapshot, coverage RuleCoverage) string {
-	if gaps := ConditionGaps(snapshot); coverage.RuleID == "KBAO-CONDITION-001" && len(gaps) > 0 {
+	if gaps := render.ConditionGaps(snapshot.Cluster()); coverage.RuleID == "KBAO-CONDITION-001" && len(gaps) > 0 {
 		return strings.Join(gaps, "; ")
 	}
 	return MissingReasons(coverage.MissingEvidence)

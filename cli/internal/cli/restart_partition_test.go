@@ -11,7 +11,7 @@ import (
 	"testing"
 
 	"github.com/kubebao/openbao-operator/cli/internal/control"
-	"github.com/kubebao/openbao-operator/client/operations"
+	"github.com/kubebao/openbao-operator/cli/internal/operations"
 )
 
 // One sample consists of both LISTs and the subsequent verification GET.

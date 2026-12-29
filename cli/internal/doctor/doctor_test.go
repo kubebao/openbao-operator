@@ -219,11 +219,13 @@ func captureFixture(t *testing.T) evidence.Snapshot {
 		},
 	}
 	return evidence.Snapshot{
-		SchemaVersion:      "v1",
-		ResultCode:         "completed",
-		StartedAt:          at,
-		CompletedAt:        at.Add(time.Second),
-		Target:             evidence.Target{Context: "fixture", Namespace: "security", Name: "prod", UID: "cluster"},
+		Read: evidence.Read{
+			SchemaVersion: "v1",
+			ResultCode:    "completed",
+			StartedAt:     at,
+			CompletedAt:   at.Add(time.Second),
+			Target:        evidence.Target{Context: "fixture", Namespace: "security", Name: "prod", UID: "cluster"},
+		},
 		NormalizedEvidence: &diagnose.Capture{Clusters: []diagnose.ClusterInput{input}},
 	}
 }
@@ -277,8 +279,7 @@ func TestIncompleteCoverageRetainsIndependentFindings(t *testing.T) {
 
 func TestOnlyNormalizedEvidenceDrivesAnalysis(t *testing.T) {
 	snapshot := captureFixture(t)
-	failed := "Failed"
-	snapshot.Observation = &evidence.Observation{Cluster: &shared.Cluster{Phase: shared.Text{State: shared.ValueReported, Value: &failed}}}
+	snapshot.Associations = []shared.Association{{State: shared.AssociationUnconfirmed}}
 	report, err := Analyze(snapshot, Policy(snapshot))
 	if err != nil || !report.Complete || len(report.Findings) != 0 {
 		t.Fatalf("the display observation drove diagnosis: %+v %v", report, err)

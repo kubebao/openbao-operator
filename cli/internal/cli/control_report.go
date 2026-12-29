@@ -12,12 +12,13 @@ import (
 
 	"github.com/kubebao/openbao-operator/cli/internal/control"
 	"github.com/kubebao/openbao-operator/cli/internal/evidence"
-	"github.com/kubebao/openbao-operator/client/operations"
+	"github.com/kubebao/openbao-operator/cli/internal/operations"
 )
 
 type controlMetadata struct {
 	reportInterval
-	reportSummary
+	resultInfo
+	Findings []evidence.Attention `json:"findings"`
 }
 
 func controlInfo(command *cobra.Command, started time.Time, result string, code int, reads []evidence.Step,
@@ -25,7 +26,7 @@ func controlInfo(command *cobra.Command, started time.Time, result string, code 
 ) controlMetadata {
 	metadata := controlMetadata{
 		reportInterval: reportInterval{started, time.Now().UTC()},
-		reportSummary:  summary(commandName(command), "completed", reads),
+		Findings:       []evidence.Attention{}, resultInfo: summary(commandName(command), "completed", reads),
 	}
 	metadata.Reason = result
 	if code == 3 {
@@ -44,14 +45,6 @@ func controlInfo(command *cobra.Command, started time.Time, result string, code 
 }
 
 func writeControlJSON(command *cobra.Command, started time.Time, report control.Report) error {
-	metadata := controlInfo(command, started, report.ResultCode, report.ExitCode, report.Collection, report.Assessment)
-	return kit.WriteJSON(command.OutOrStdout(), struct {
-		controlMetadata
-		control.Report
-	}{metadata, report})
-}
-
-func writeRestartJSON(command *cobra.Command, started time.Time, report control.RestartReport) error {
 	assessment, blockers := report.Summary()
 	report.Blockers = blockers
 	metadata := controlInfo(command, started, report.ResultCode, report.ExitCode, report.Collection, assessment)
@@ -69,10 +62,18 @@ func writeRestartJSON(command *cobra.Command, started time.Time, report control.
 			}
 		}
 	}
+
+	var plan any
+	if report.Request.Restart != nil {
+		plan = report.Request.Restart
+	} else if report.Request.Control != nil {
+		plan = report.Request.Control
+	}
 	return kit.WriteJSON(command.OutOrStdout(), struct {
 		controlMetadata
-		control.RestartReport
-	}{metadata, report})
+		control.Report
+		Plan any `json:"plan,omitempty"`
+	}{metadata, report, plan})
 }
 
 func finishControl(
@@ -89,20 +90,6 @@ func finishControl(
 	} else {
 		out := term.stdout(cmd)
 		err = control.WriteText(out, report, options, control.TextOptions{Width: out.Width()})
-	}
-	if err != nil {
-		return term.controlOutputError(err, report.Submission)
-	}
-	return term.delivered(reportResult(cmd.Name(), report.ResultCode, report.ExitCode))
-}
-
-func finishRestart(cmd *cobra.Command, term *terminal, started time.Time, report control.RestartReport, output string) error {
-	var err error
-	if output == "json" {
-		err = writeRestartJSON(cmd, started, report)
-	} else {
-		out := term.stdout(cmd)
-		err = control.WriteRestartText(out, report, control.TextOptions{Width: out.Width()})
 	}
 	if err != nil {
 		return term.controlOutputError(err, report.Submission)

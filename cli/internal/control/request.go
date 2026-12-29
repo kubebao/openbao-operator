@@ -13,8 +13,8 @@ import (
 	"syscall"
 	"unicode/utf8"
 
+	"github.com/kubebao/openbao-operator/cli/internal/operations"
 	shared "github.com/kubebao/openbao-operator/client/evidence"
-	"github.com/kubebao/openbao-operator/client/operations"
 )
 
 const (

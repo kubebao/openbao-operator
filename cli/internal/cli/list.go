@@ -14,7 +14,6 @@ import (
 	"github.com/kubebao/openbao-operator/cli/internal/collect"
 	"github.com/kubebao/openbao-operator/cli/internal/evidence"
 	"github.com/kubebao/openbao-operator/cli/internal/status"
-	"github.com/kubebao/openbao-operator/client/diagnose"
 )
 
 // listReport is the command envelope for list. Each cluster carries its projected observation and status attention.
@@ -25,28 +24,22 @@ type listReport struct {
 }
 
 // makeListReport applies the status rules to each cluster on its own, so a rejected cluster does not hide the others.
-func makeListReport(list evidence.Snapshot, allNamespaces bool) listReport {
+func makeListReport(list collect.Inventory, allNamespaces bool) listReport {
 	report := listReport{
-		envelope:      newEnvelope("cluster list", scopeFrom(list), list.ResultCode),
+		envelope:      newEnvelope("cluster list", scopeFrom(list.Read), list.ResultCode),
 		AllNamespaces: allNamespaces, Clusters: []evidence.ListedCluster{},
 	}
-	if list.NormalizedEvidence == nil {
-		return report
-	}
-	for _, input := range list.NormalizedEvidence.Clusters {
-		cluster := makeStatusReport(evidence.Snapshot{
-			ResultCode: "completed", CompletedAt: list.CompletedAt,
-			Observation:        &evidence.Observation{Cluster: input.Observation},
-			NormalizedEvidence: &diagnose.Capture{Clusters: []diagnose.ClusterInput{input}},
-		})
-		report.Findings = append(report.Findings, cluster.Findings...)
-		report.missing(cluster.MissingEvidence...)
-		if cluster.ExitCode == 3 && report.ExitCode == 0 {
+	report.SchemaVersion = "v2"
+	for i := range list.Clusters {
+		c := &list.Clusters[i]
+		id := c.Reference.Identity
+		observation, path := evidence.Inspect(c, list.CompletedAt)
+		if path != "" && report.ExitCode == 0 {
 			report.incomplete("invalid_resource")
 		}
 		report.Clusters = append(report.Clusters, evidence.ListedCluster{
-			Namespace: input.Subject.Namespace, Name: input.Subject.Name, UID: input.Subject.UID,
-			ValidationPath: cluster.ValidationPath, Observation: cluster.Observation,
+			Namespace: id.Namespace, Name: id.Name, UID: id.UID,
+			ValidationPath: path, Observation: observation,
 		})
 	}
 	return report

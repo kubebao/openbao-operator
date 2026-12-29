@@ -11,7 +11,7 @@ import (
 	ui "github.com/kubebao/openbao-operator-cli/clikit/terminal"
 
 	"github.com/kubebao/openbao-operator/cli/internal/buildinfo"
-	"github.com/kubebao/openbao-operator/cli/internal/doctor"
+	"github.com/kubebao/openbao-operator/cli/internal/collect"
 	"github.com/kubebao/openbao-operator/cli/internal/evidence"
 	"github.com/kubebao/openbao-operator/cli/internal/render"
 	"github.com/kubebao/openbao-operator/client/diagnose"
@@ -48,15 +48,16 @@ func newClusterCheck(info buildinfo.Info, term *terminal) *cobra.Command {
 	return command
 }
 
-func clusterCheck(snapshot evidence.Snapshot, requirement diagnose.Requirement) checkReport {
+func clusterCheck(snapshot collect.ClusterRead, requirement diagnose.Requirement) checkReport {
 	report := checkReport{
-		envelope: newEnvelope("cluster check", scopeFrom(snapshot), snapshot.ResultCode), Requirement: requirement,
-		Selected: selectedRevision{UID: snapshot.Target.UID},
+		envelope: newEnvelope("cluster check", scopeFrom(snapshot.Read), snapshot.ResultCode), Requirement: requirement,
+		Selected: selectedRevision{UID: snapshot.Target.UID}, Findings: []evidence.Attention{},
 	}
+	report.SchemaVersion = "v2"
 	if report.ExitCode == 1 {
 		return report
 	}
-	cluster := snapshot.Cluster()
+	cluster := snapshot.Cluster
 	if report.ExitCode != 0 || cluster == nil {
 		if report.ExitCode == 0 {
 			report.incomplete("cluster_missing")
@@ -70,7 +71,10 @@ func clusterCheck(snapshot evidence.Snapshot, requirement diagnose.Requirement) 
 		shared.ValidSnapshotDigest(digest) {
 		report.Selected.SnapshotDigest = digest
 	}
-	report.Observation = snapshot.Observation
+	report.cluster = cluster
+	if requirement == diagnose.RequireLatestBackupTested {
+		report.RestoreTest = evidence.SummarizeRestoreTest(cluster.Backup)
+	}
 	report.assess(diagnose.CheckCluster(*cluster, requirement))
 	return report
 }
@@ -83,10 +87,10 @@ func numberOrUnknown(n *int64) string {
 }
 
 func clusterCheckFields(r checkReport, verbose bool) []ui.Field {
-	if r.Observation == nil {
+	if r.cluster == nil {
 		return nil
 	}
-	o := r.Observation.Cluster
+	o := r.cluster
 	fields := []ui.Field{{Label: "Generation", Value: numberOrUnknown(o.Generation.Value) +
 		" · operator observed " + numberOrUnknown(o.ObservedGeneration.Value)}}
 	if r.Requirement == diagnose.RequireAvailable {
@@ -99,7 +103,7 @@ func clusterCheckFields(r checkReport, verbose bool) []ui.Field {
 		}
 		fields = append(fields, ui.Field{Label: "Available", Value: status})
 	} else if o.Backup.State == shared.ObjectReported {
-		fields = append(fields, render.RestoreTestFields(evidence.SummarizeRestoreTest(o.Backup))...)
+		fields = append(fields, render.RestoreTestFields(r.RestoreTest)...)
 		if verbose && r.Selected.SnapshotDigest != "" {
 			fields = append(fields, ui.Field{Label: "Selected digest", Value: r.Selected.SnapshotDigest})
 		}
@@ -113,15 +117,7 @@ func clusterCheckFields(r checkReport, verbose bool) []ui.Field {
 func writeCheckText(out *ui.Output, r checkReport, verbose bool) error {
 	var b strings.Builder
 	b.WriteString(render.TargetHeading(firstNonEmpty(r.Target.Kind, "OpenBaoCluster"), r.Target.Target) + "\n")
-	tone, word := ui.Unknown, "Incomplete"
-	switch r.ExitCode {
-	case 0:
-		tone, word = ui.Good, "Satisfied"
-	case 1:
-		tone, word = ui.Bad, "Target unavailable"
-	case 2:
-		tone, word = ui.Bad, "Unmet"
-	}
+	tone, word := checkTitle(r.ExitCode)
 	reason := checkReason(r)
 	title := word + " · " + string(r.Requirement)
 	b.WriteString("\n" + ui.Wrap(ui.Status(tone, title), out.Width(), "") + "\n")
@@ -132,7 +128,12 @@ func writeCheckText(out *ui.Output, r checkReport, verbose bool) error {
 		b.WriteString(ui.Wrap("The wait deadline expired. This is the last observation.", out.Width(), "  ") + "\n")
 	}
 	writeGaps(&b, r.MissingEvidence, out.Width())
-	writeCheckFindings(&b, r.Findings, out.Width(), verbose)
+	for _, f := range r.Findings {
+		if f.Summary != reason && r.Requirement != diagnose.RequireAvailable {
+			b.WriteString(ui.Item(ui.Warn, f.Summary, out.Width(), "  ") + "\n")
+		}
+		b.WriteString("  " + ui.Faint(string(f.Rule)) + "\n")
+	}
 	b.WriteString("\n" + ui.Fields(clusterCheckFields(r, verbose), "  "))
 	b.WriteString(render.CollectionTable(r.Collection, verbose, "  "))
 	if verbose {
@@ -156,57 +157,49 @@ func writeCheckText(out *ui.Output, r checkReport, verbose bool) error {
 	return nil
 }
 
-func checkReason(r checkReport) string {
-	switch r.Reason {
-	case "available":
-		return "The operator reports Available=True for the current generation."
-	case "unavailable":
-		return "The operator reports Available=False for the current generation."
-	case "cluster_generation_unconfirmed":
-		return "The operator has not acknowledged the current cluster generation."
-	case "available_generation_unconfirmed":
-		return "The Available condition does not acknowledge the current generation."
-	case "available_missing", "available_unknown":
-		return "The operator has not reported a definite Available condition."
-	case "latest_backup_tested":
-		return "The last completed restore test passed on the latest reported snapshot."
-	case "restore_test_failed":
-		return "The last completed restore test failed."
-	case "snapshot_mismatch":
-		return "The tested snapshot differs from the latest reported backup."
-	case "latest_digest_unconfirmed", "tested_digest_unconfirmed":
-		return "The latest backup and the completed test must both report valid, full snapshot digests."
-	case "restore_test_outcome_unconfirmed":
-		return "The operator has not reported a completed test with a known outcome."
-	case "generation_changed":
-		return "The selected generation " + numberOrUnknown(r.Selected.Generation) + " changed. Inspect the new revision."
-	case "snapshot_digest_changed":
-		return "The latest backup digest changed during the wait. Inspect the new backup."
-	case "resource_deleted", "resource_replaced", "not_found", "ambiguous_api_group":
-		return "The cluster " + render.TargetResult(r.Reason) + "."
-	case "interrupted":
-		return "Observation was interrupted."
+func checkTitle(code int) (ui.Tone, string) {
+	switch code {
+	case 0:
+		return ui.Good, "Satisfied"
+	case 1:
+		return ui.Bad, "Target unavailable"
+	case 2:
+		return ui.Bad, "Unmet"
 	default:
-		return ui.Humanize(r.Reason)
+		return ui.Unknown, "Incomplete"
 	}
 }
 
-func writeCheckFindings(b *strings.Builder, findings []doctor.Finding, width int, verbose bool) {
-	for _, f := range findings {
-		tone := ui.Warn
-		if f.Severity == doctor.Error {
-			tone = ui.Bad
-		}
-		item := ui.Item(tone, f.Description, width, "  ")
-		if ui.Width(item)+2+ui.Width(f.RuleID) <= width {
-			item += "  " + ui.Faint(f.RuleID)
-		} else {
-			item += "\n    " + ui.Faint(f.RuleID)
-		}
-		b.WriteString(item + "\n")
-		if verbose && len(f.Evidence) > 0 {
-			b.WriteString(ui.Indent(ui.Parts(width-4, f.Summary, f.Evidence[0].Field), "    ") + "\n")
-		}
+var checkMessages = map[string]string{
+	"available":                        "The operator reports Available=True for the current generation.",
+	"unavailable":                      "The operator reports Available=False for the current generation.",
+	"cluster_generation_unconfirmed":   "The operator has not acknowledged the current cluster generation.",
+	"available_generation_unconfirmed": "The Available condition does not acknowledge the current generation.",
+	"latest_backup_tested":             "The last completed restore test passed on the latest reported snapshot.",
+	"restore_test_failed":              "The last completed restore test failed.",
+	"snapshot_mismatch":                "The last completed restore test used a different snapshot.",
+	"restore_test_outcome_unconfirmed": "The operator has not reported a completed test with a known outcome.",
+	"available_time_inconsistent":      "The Available condition has an invalid or future transition time.",
+	"backup_time_inconsistent":         "The backup or restore test has an invalid or future completion time.",
+	"snapshot_digest_changed":          "The latest backup digest changed during the wait. Inspect the new backup.",
+	"interrupted":                      "Observation was interrupted.",
+}
+
+func checkReason(r checkReport) string {
+	if message := checkMessages[r.Reason]; message != "" {
+		return message
+	}
+	switch r.Reason {
+	case "available_missing", "available_unknown":
+		return "The operator has not reported a definite Available condition."
+	case "latest_digest_unconfirmed", "tested_digest_unconfirmed":
+		return "The latest backup and the completed test must both report valid, full snapshot digests."
+	case "generation_changed":
+		return "The selected generation " + numberOrUnknown(r.Selected.Generation) + " changed. Inspect the new revision."
+	case "resource_deleted", "resource_replaced", "not_found", "ambiguous_api_group":
+		return "The cluster " + render.TargetResult(r.Reason) + "."
+	default:
+		return ui.Humanize(r.Reason)
 	}
 }
 

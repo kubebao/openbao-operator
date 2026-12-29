@@ -11,9 +11,9 @@ import (
 	"time"
 
 	"github.com/kubebao/openbao-operator/cli/internal/collect"
+	"github.com/kubebao/openbao-operator/cli/internal/operations"
 	"github.com/kubebao/openbao-operator/client/adapter"
 	"github.com/kubebao/openbao-operator/client/evidence"
-	"github.com/kubebao/openbao-operator/client/operations"
 )
 
 // Outcome classifies the result of one submitted PATCH.

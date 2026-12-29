@@ -18,11 +18,6 @@ type resultInfo struct {
 	MissingEvidence []string `json:"missingEvidence"`
 }
 
-type reportSummary struct {
-	resultInfo
-	Findings []doctor.Finding `json:"findings"`
-}
-
 type reportInterval struct {
 	StartedAt   time.Time `json:"startedAt"`
 	CompletedAt time.Time `json:"completedAt"`
@@ -41,10 +36,9 @@ type reportScope struct {
 }
 
 type envelope struct {
-	findingIDs    map[string]bool
 	SchemaVersion string `json:"schemaVersion"`
 	reportScope
-	reportSummary
+	resultInfo
 	ResultCode string `json:"resultCode"`
 	ExitCode   int    `json:"exitCode"`
 }
@@ -62,19 +56,19 @@ func newEnvelope(command string, scope reportScope, result string) envelope {
 		scope.Collection = []evidence.Step{}
 	}
 	return envelope{
-		SchemaVersion: "v1", reportScope: scope, reportSummary: summary(command, result, scope.Collection),
+		SchemaVersion: "v1", reportScope: scope, resultInfo: summary(command, result, scope.Collection),
 		ResultCode: result, ExitCode: collectionExitCode(result),
 	}
 }
 
-func scopeFrom(snapshot evidence.Snapshot) reportScope {
+func scopeFrom(snapshot evidence.Read) reportScope {
 	return reportScope{
 		reportInterval: reportInterval{snapshot.StartedAt, snapshot.CompletedAt},
 		Target:         reportTarget{Target: snapshot.Target}, Collection: snapshot.Collection,
 	}
 }
 
-func summary(command, result string, collection []evidence.Step) reportSummary {
+func summary(command, result string, collection []evidence.Step) resultInfo {
 	info := resultInfo{Command: command, Reason: result, MissingEvidence: []string{}}
 	for _, step := range collection {
 		if step.Outcome == "collected" || step.Outcome == "not_applicable" && step.Action == "discover" {
@@ -92,7 +86,7 @@ func summary(command, result string, collection []evidence.Step) reportSummary {
 	if collectionExitCode(result) == 3 && len(info.MissingEvidence) == 0 {
 		info.missing(result)
 	}
-	return reportSummary{resultInfo: info, Findings: []doctor.Finding{}}
+	return info
 }
 
 func (r *resultInfo) missing(codes ...string) {
@@ -119,11 +113,11 @@ func (r *envelope) incomplete(reason string) {
 	r.missing(reason)
 }
 
-func (r *envelope) applyThreshold(threshold string) {
+func (r *envelope) applyThreshold(threshold string, findings []doctor.Finding) {
 	if r.ExitCode != 0 {
 		return
 	}
-	for _, finding := range r.Findings {
+	for _, finding := range findings {
 		if findingFails(finding.Severity, threshold) {
 			r.ResultCode, r.Reason, r.ExitCode = "findings", "threshold_reached", 2
 			return

@@ -5,52 +5,8 @@ import (
 
 	ui "github.com/kubebao/openbao-operator-cli/clikit/terminal"
 
-	"github.com/kubebao/openbao-operator/cli/internal/evidence"
 	"github.com/kubebao/openbao-operator/client/diagnose"
-	shared "github.com/kubebao/openbao-operator/client/evidence"
 )
-
-// RuleTitle names what a rule checks. Rule IDs stay stable in JSON and appear beside titles in text.
-func RuleTitle(rule string) string {
-	switch diagnose.RuleID(rule) {
-	case diagnose.RuleAvailability:
-		return "Cluster availability"
-	case diagnose.RuleSealed:
-		return "Sealed state"
-	case diagnose.RuleReadiness:
-		return "Cluster readiness"
-	case diagnose.RuleGeneration:
-		return "Operator generation acknowledgement"
-	case diagnose.RuleCondition:
-		return "Operator conditions"
-	case diagnose.RuleController:
-		return "Controller errors"
-	case diagnose.RuleBackupFailed:
-		return "Backup failures"
-	case diagnose.RuleBackupAbsent:
-		return "Successful backup"
-	case diagnose.RuleBackupAge:
-		return "Backup age"
-	case diagnose.RuleUpgrade:
-		return "Rolling upgrade"
-	case diagnose.RuleWorkload:
-		return "StatefulSet readiness"
-	case diagnose.RulePod:
-		return "Pod readiness"
-	case diagnose.RuleRestriction:
-		return "Active restrictions"
-	case diagnose.RuleRestore:
-		return "Restore progress"
-	case diagnose.RuleRestoreTest:
-		return "Restore testing"
-	case diagnose.RuleRecovery:
-		return "Recovery"
-	case diagnose.RuleReplication:
-		return "Replication"
-	default:
-		return rule
-	}
-}
 
 // CoverageState explains a rule coverage state.
 func CoverageState(state string) string {
@@ -111,24 +67,4 @@ func MissingReasons(reasons []string) string {
 		phrases = append(phrases, MissingReason(reason))
 	}
 	return strings.Join(phrases, "; ")
-}
-
-// ConditionGaps names the recognized conditions that kept KBAO-CONDITION-001 from a complete evaluation:
-// an Unknown status, or a condition the operator has not acknowledged for the current generation.
-func ConditionGaps(snapshot evidence.Snapshot) []string {
-	cluster := snapshot.Cluster()
-	if cluster == nil || cluster.Conditions.State != shared.ValueReported {
-		return nil
-	}
-	gaps := []string{}
-	for _, condition := range cluster.Conditions.Values {
-		switch {
-		case !diagnose.RecognizedCondition(condition.Type):
-		case condition.Acknowledgement(cluster.Generation) != shared.GenerationCurrent:
-			gaps = append(gaps, condition.Type+" is not acknowledged for the current generation")
-		case condition.Status == shared.ConditionUnknown:
-			gaps = append(gaps, condition.Type+" is Unknown")
-		}
-	}
-	return gaps
 }

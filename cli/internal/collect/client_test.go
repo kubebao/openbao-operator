@@ -51,8 +51,9 @@ func TestCollectionUsesOnlyTheApprovedAPIGroup(t *testing.T) {
 			t.Fatal(err)
 		}
 		report := client.Collect(context.Background())
-		if report.ResultCode != "completed" || report.Target.APIGroup != "openbao.org" || report.NormalizedEvidence == nil {
-			t.Fatalf("capture: %+v", report)
+		if report.ResultCode != "completed" || report.Target.APIGroup != "openbao.org" || report.Cluster == nil ||
+			report.record.Outcome != "complete" {
+			t.Fatalf("ordinary read: %+v", report)
 		}
 	}
 }
@@ -88,7 +89,7 @@ func TestRefreshPinsUIDAndAvoidsRediscovery(t *testing.T) {
 		t.Fatalf("initial collection: %+v", report)
 	}
 	report := client.Collect(context.Background())
-	if report.ResultCode != "resource_replaced" || report.Observation != nil ||
+	if report.ResultCode != "resource_replaced" || report.Cluster != nil ||
 		report.Target.UID != "fixture-cluster-uid" || discoveries.Load() != 1 {
 		t.Fatalf("resource identity was not pinned: %+v", report)
 	}
@@ -108,7 +109,7 @@ func TestCollectionTimeoutRemainsIncomplete(t *testing.T) {
 		t.Fatal(err)
 	}
 	report := client.Collect(context.Background())
-	if report.ResultCode != "incomplete" || report.Observation != nil {
+	if report.ResultCode != "incomplete" || report.Cluster != nil {
 		t.Fatalf("timed-out collection became a complete observation: %+v", report)
 	}
 }

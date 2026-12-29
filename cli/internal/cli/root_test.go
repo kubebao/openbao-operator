@@ -46,13 +46,21 @@ func (failingWriter) Write([]byte) (int, error) {
 func decodeReport[T any](t *testing.T, raw, command string, exit int) T {
 	t.Helper()
 	var result T
-	var common envelope
+	var common struct {
+		envelope
+		Findings []json.RawMessage `json:"findings"`
+	}
 	if err := json.Unmarshal([]byte(raw), &result); err != nil {
 		t.Fatalf("%s invalid JSON: %v", command, err)
 	}
-	if err := json.Unmarshal([]byte(raw), &common); err != nil || common.SchemaVersion != "v1" || common.Command != command ||
+	version := "v1"
+	compact := command == "cluster list" || command == "cluster status"
+	if compact || command == "cluster check" {
+		version = "v2"
+	}
+	if err := json.Unmarshal([]byte(raw), &common); err != nil || common.SchemaVersion != version || common.Command != command ||
 		common.ExitCode != exit || common.ResultCode == "" || common.Reason == "" || strings.ContainsAny(common.Reason, " .") ||
-		common.StartedAt.IsZero() || common.CompletedAt.Before(common.StartedAt) || common.Findings == nil ||
+		common.StartedAt.IsZero() || common.CompletedAt.Before(common.StartedAt) || (common.Findings == nil) != compact ||
 		common.MissingEvidence == nil || common.Collection == nil || common.Target.Context != "fixture" || strings.Contains(raw, "\x1b") {
 		t.Fatalf("%s invalid common result: %v %s", command, err, raw)
 	}

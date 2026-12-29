@@ -10,11 +10,17 @@ import (
 
 	ui "github.com/kubebao/openbao-operator-cli/clikit/terminal"
 
-	"github.com/kubebao/openbao-operator/cli/internal/doctor"
 	"github.com/kubebao/openbao-operator/cli/internal/evidence"
 	"github.com/kubebao/openbao-operator/cli/internal/render"
+	"github.com/kubebao/openbao-operator/client/diagnose"
 	shared "github.com/kubebao/openbao-operator/client/evidence"
 )
+
+// View contains the same observation as a row in cluster list.
+type View struct {
+	evidence.Read
+	Observation *evidence.Observation `json:"observation,omitempty"`
+}
 
 // TextOptions select optional sections of the text report.
 type TextOptions struct {
@@ -26,38 +32,34 @@ type TextOptions struct {
 }
 
 // WriteText writes a human-readable status report. Use a terminal.Output to adapt styling to the destination.
-func WriteText(writer io.Writer, report evidence.Snapshot, options TextOptions) error {
+func WriteText(writer io.Writer, report View, options TextOptions) error {
 	if options.Width <= 0 {
 		options.Width = 100
 	}
 	var b strings.Builder
 	b.WriteString(render.TargetHeading("OpenBaoCluster", report.Target) + "\n")
-	if o := report.Observation; o != nil {
-		if options.ValidationPath != "" {
-			writeRejected(&b, options.ValidationPath)
-		} else {
-			writeVerdict(&b, report, options)
-		}
+	switch {
+	case options.ValidationPath != "":
+		writeRejected(&b, options.ValidationPath)
+	case report.Observation == nil:
+		writeUnavailable(&b, report)
+	default:
+		writeVerdict(&b, report, options)
 		writeObservation(&b, report, options)
-	} else {
-		writeUnavailable(&b, report, options)
+		if options.Verbose {
+			writeFooter(&b, report)
+		}
 	}
 	writeCollection(&b, report.Collection, options)
-	if report.Observation != nil {
-		writeFooter(&b, report, options.Verbose)
-	}
 	if _, err := io.WriteString(writer, b.String()); err != nil {
 		return fmt.Errorf("write status: %w", err)
 	}
 	return nil
 }
 
-func writeUnavailable(b *strings.Builder, report evidence.Snapshot, options TextOptions) {
+func writeUnavailable(b *strings.Builder, report View) {
 	b.WriteString("\n" + ui.Status(ui.Bad, "Status unavailable") + "\n")
 	b.WriteString("  The cluster " + render.TargetResult(report.ResultCode) + ".\n")
-	if options.ValidationPath != "" {
-		b.WriteString("  Field: " + options.ValidationPath + "\n")
-	}
 	if report.ResultCode == "not_found" {
 		b.WriteString(
 			ui.NextCommand("Check the namespace and context, or list clusters:", render.ClusterCommand(report.Target, "list"), "  "),
@@ -69,46 +71,75 @@ func writeUnavailable(b *strings.Builder, report evidence.Snapshot, options Text
 func writeRejected(b *strings.Builder, path string) {
 	b.WriteString("\n" + ui.Status(ui.Bad, "Reported fields cannot be interpreted") + "\n")
 	b.WriteString("  Field: " + path + "\n")
-	b.WriteString(ui.Faint("  Rule checks were skipped. The values below are display projections only.") + "\n")
 }
 
 // writeVerdict summarizes selected rule results. It never claims health the operator did not report.
-func writeVerdict(b *strings.Builder, report evidence.Snapshot, options TextOptions) {
-	target := report.Target
-	issues, notes, gaps := splitAttention(report.Observation.Attention)
-	tone, label := ui.Good, "No issues reported by the operator"
+func writeVerdict(b *strings.Builder, report View, options TextOptions) {
+	o := report.Observation
+	tone, label := ui.Unknown, "Availability unconfirmed"
 	switch {
-	case len(issues) > 0:
+	case o.Acknowledgement == shared.GenerationStale:
+		label = "The operator has observed generation " + number(o.ObservedGeneration) + " of " + number(o.Generation) + "."
+	case issues(o) > 0 || o.Available == shared.ConditionFalse:
 		tone, label = ui.Warn, "Needs attention"
-	case len(gaps) > 0 || options.Incomplete:
-		tone, label = ui.Unknown, "Status incomplete · some checks lack evidence"
+	case o.Available == shared.ConditionTrue:
+		tone, label = ui.Good, "Available for the observed generation"
 	}
 	b.WriteString("\n" + ui.Status(tone, label) + "\n")
-	for _, item := range append(issues, notes...) {
-		b.WriteString(ui.Item(attentionTone(item), item.Summary, options.Width, "  ") + "\n")
-		if options.Verbose && item.Field != "" {
-			b.WriteString(ui.Faint("    field: "+item.Field) + "\n")
+	for _, item := range o.Attention {
+		summary := item.Summary
+		if options.Verbose {
+			summary += "  " + ui.Faint(string(item.Rule))
 		}
+		b.WriteString(ui.Item(attentionTone(item), summary, options.Width, "  ") + "\n")
 	}
-	for _, item := range gaps {
-		rule := strings.TrimSuffix(item.Code, "_incomplete")
-		why := "not enough evidence to evaluate"
-		if conditionGaps := doctor.ConditionGaps(report); rule == "KBAO-CONDITION-001" && len(conditionGaps) > 0 {
-			why = strings.Join(conditionGaps, "; ")
+	if len(o.Missing) > 0 {
+		names := make([]string, 0, len(o.Missing))
+		for _, id := range o.Missing {
+			name := render.RuleTitle(string(id))
+			if id == diagnose.RuleCondition {
+				if gaps := render.ConditionGaps(o.Cluster); len(gaps) > 0 {
+					name += " (" + strings.Join(gaps, ", ") + ")"
+				}
+			}
+			names = append(names, name)
 		}
-		b.WriteString(ui.Item(ui.Unknown, doctor.RuleTitle(rule)+": "+why+"  "+ui.Faint(rule), options.Width, "  ") + "\n")
+		b.WriteString(ui.Item(ui.Unknown, "Unconfirmed checks · "+strings.Join(names, ", "), options.Width, "  ") + "\n")
 	}
-	if len(issues) > 0 || len(gaps) > 0 {
+	if issues(o) > 0 || len(o.Missing) > 0 {
 		b.WriteString(
-			ui.NextCommand("Check StatefulSets, Pods, and restores:", render.ClusterCommand(target, "doctor", target.Name), "  "),
+			ui.NextCommand(
+				"Check StatefulSets, Pods and restores",
+				render.ClusterCommand(report.Target, "doctor", report.Target.Name),
+				"  ",
+			),
 		)
-	} else {
-		b.WriteString(ui.NextCommand("Verify availability for the applied generation",
-			render.ClusterCommand(target, "check", target.Name, "--require", "available"), "  "))
 	}
 }
 
-func writeObservation(b *strings.Builder, report evidence.Snapshot, options TextOptions) {
+func issues(o *evidence.Observation) int {
+	n := 0
+	for _, item := range o.Attention {
+		if item.Severity != diagnose.SeverityInfo {
+			n++
+		}
+	}
+	return n
+}
+
+func attentionTone(item evidence.Attention) ui.Tone {
+	switch item.Severity {
+	case diagnose.SeverityInfo:
+		return ui.Info
+	case diagnose.SeverityError, diagnose.SeverityCritical:
+		return ui.Bad
+	case diagnose.SeverityWarning:
+		return ui.Warn
+	}
+	return ui.Unknown
+}
+
+func writeObservation(b *strings.Builder, report View, options TextOptions) {
 	o, verbose := report.Observation.Cluster, options.Verbose
 	reference := report.CompletedAt
 	cluster := []ui.Field{
@@ -118,13 +149,17 @@ func writeObservation(b *strings.Builder, report evidence.Snapshot, options Text
 	if verbose || o.ReadReplicas.Desired.Value != nil {
 		cluster = append(cluster, ui.Field{Label: "Read replicas", Value: replicas(o.ReadReplicas.Desired, o.ReadReplicas.Ready)})
 	}
-	cluster = append(cluster, ui.Field{Label: "Available", Value: availability(o)})
+	cluster = append(
+		cluster,
+		ui.Field{Label: "Available", Value: conditionStatus(report.Observation.Available)},
+		ui.Field{Label: "Voter template", Value: template(report.Observation.VoterTemplateCurrent)},
+	)
+	cluster = append(cluster, voterFields(report.Observation, verbose)...)
 	if verbose || o.Phase.Value != nil {
 		cluster = append(cluster, ui.Field{Label: "Phase", Value: known(o.Phase)})
 	}
 	cluster = append(cluster, ui.Field{Label: "Generation", Value: generation(o)})
-	// Rejected evidence keeps no capture, so its strategies stay hidden.
-	if report.Cluster() != nil && (verbose || o.UpgradeStrategy.Value != nil || o.AcceptedUpgradeStrategy.Value != nil) {
+	if verbose || o.UpgradeStrategy.Reported() != o.AcceptedUpgradeStrategy.Reported() {
 		cluster = append(cluster, render.StrategyFields(o.UpgradeStrategy, o.AcceptedUpgradeStrategy)...)
 	}
 	cluster = append(cluster, controllerErrors(o, verbose)...)
@@ -142,6 +177,27 @@ func writeObservation(b *strings.Builder, report evidence.Snapshot, options Text
 			b.WriteString(ui.Item(ui.Neutral, limitation, options.Width, "  ") + "\n")
 		}
 	}
+}
+
+func voterFields(report *evidence.Observation, verbose bool) []ui.Field {
+	o := report.Cluster
+	var fields []ui.Field
+	if v := o.Voters; v != nil {
+		if verbose || v.Version.Reported() != o.ObservedVersion.Reported() {
+			fields = append(fields, ui.Field{Label: "Voter version", Value: known(v.Version)})
+		}
+		if verbose || report.VoterTemplateCurrent != shared.ConditionTrue {
+			fields = append(fields, ui.Field{Label: "Updated voters", Value: number(v.UpdatedReplicas.Value)})
+		}
+		if verbose || v.SealedReplicas.Value == nil || *v.SealedReplicas.Value != 0 {
+			fields = append(fields, ui.Field{Label: "Sealed voters", Value: number(v.SealedReplicas.Value)})
+		}
+		if verbose {
+			fields = append(fields, ui.Field{Label: "Reported leader", Value: known(v.ReportedLeader)})
+		}
+	}
+
+	return fields
 }
 
 func controlFields(o *shared.Cluster, reference time.Time, verbose bool) []ui.Field {
@@ -189,28 +245,49 @@ func operations(o *shared.Cluster, reference time.Time, verbose bool) []ui.Field
 	} else {
 		fields = append(fields, ui.Field{Label: "Backups", Value: "not reported"})
 	}
-	if upgrade := o.Upgrade; upgrade.State == shared.ObjectReported {
-		value := known(upgrade.FromVersion) + " → " + known(upgrade.TargetVersion) +
-			" · partition " + number(upgrade.CurrentPartition.Value)
-		if upgrade.StartedAt.Value != nil {
-			value += ui.Faint(" · started " + render.Timestamp(upgrade.StartedAt, reference))
-		}
-		if upgrade.Failure.State == shared.ObjectReported {
-			value += "\n" + ui.Paint(ui.Bad, "failed: "+known(upgrade.Failure.Reason))
-		}
-		fields = append(fields, ui.Field{Label: "Rolling upgrade", Value: value})
-	}
-	if blueGreen := o.BlueGreen; blueGreen.State == shared.ObjectReported {
-		fields = append(
-			fields,
-			ui.Field{Label: "Blue/green upgrade", Value: known(blueGreen.Phase) + " · target " + known(blueGreen.GreenVersion)},
-		)
-	}
+	fields = append(fields, upgradeFields(o, verbose)...)
 	if restore := o.LegacyRestore; restore.State == shared.ObjectReported {
 		fields = append(fields, ui.Field{Label: "Restore restart", Value: known(restore.Name) + " · completed " +
 			render.Timestamp(restore.RestartCompletedAt, reference)})
 	}
 	return fields
+}
+
+func upgradeFields(o *shared.Cluster, verbose bool) []ui.Field {
+	fields := []ui.Field{}
+	if o.ActiveUpgrade != nil {
+		fields = append(fields, ui.Field{Label: "Active upgrade", Value: attempt(o.ActiveUpgrade, o.ActiveUpgrade.Stage, verbose)})
+	}
+	if o.LastUpgrade != nil {
+		fields = append(fields, ui.Field{Label: "Last upgrade", Value: attempt(o.LastUpgrade, o.LastUpgrade.Outcome, verbose)})
+	}
+	if len(fields) != 0 {
+		return fields
+	}
+	if u := o.Upgrade; u.State == shared.ObjectReported {
+		fields = append(
+			fields,
+			ui.Field{
+				Label: "Rolling checkpoint",
+				Value: known(u.FromVersion) + " → " + known(u.TargetVersion) + " · partition " + number(u.CurrentPartition.Value),
+			},
+		)
+	}
+	if bg := o.BlueGreen; bg.State == shared.ObjectReported && bg.Phase.Reported() != "Idle" {
+		fields = append(fields, ui.Field{Label: "Blue/green checkpoint", Value: known(bg.Phase) + " · target " + known(bg.GreenVersion)})
+	}
+	return fields
+}
+
+func attempt(u *shared.UpgradeRecord, state string, verbose bool) string {
+	if u.State != shared.ObjectReported {
+		return ui.Paint(ui.Unknown, "invalid report")
+	}
+	result := u.FromVersion + " → " + u.TargetVersion + " · " + state
+	if verbose {
+		result += " · " + u.Strategy + " · " + u.ExecutionID
+	}
+	return result
 }
 
 func controllerErrors(o *shared.Cluster, verbose bool) []ui.Field {
@@ -268,28 +345,16 @@ func writeCollection(b *strings.Builder, steps []evidence.Step, options TextOpti
 	}
 }
 
-func writeFooter(b *strings.Builder, report evidence.Snapshot, verbose bool) {
-	reference := report.Observation.Cluster.Reference
-	b.WriteString("\n" + ui.Faint(fmt.Sprintf(
-		"Collected %s via %s · operator release not qualified; known v1alpha1 fields only",
-		reference.CollectedAt.Value.Format(time.RFC3339), report.Target.APIVersion)) + "\n")
-	if verbose {
-		identity := []string{}
-		if report.Target.KubernetesCluster != "" {
-			identity = append(identity, "Kubernetes cluster "+report.Target.KubernetesCluster)
-		}
-		if report.Target.UID != "" {
-			identity = append(identity, "UID "+report.Target.UID)
-		}
-		if version := reference.ResourceVersion.Reported(); version != "" {
-			identity = append(identity, "resource version "+version)
-		}
-		if len(identity) > 0 {
-			b.WriteString(ui.Faint(strings.Join(identity, " · ")) + "\n")
-		}
-	}
+func writeFooter(b *strings.Builder, report View) {
+	ref := report.Observation.Cluster.Reference
 	b.WriteString(
-		ui.Faint("Values are what the operator reports; kubebao does not probe OpenBao. Use -v for interpretation limits.") + "\n",
+		"\n" + ui.Faint(
+			"Collected "+evidence.FormatTime(
+				ref.CollectedAt,
+			)+" · "+report.Target.APIVersion+" · UID "+report.Target.UID+" · resource version "+known(
+				ref.ResourceVersion,
+			),
+		) + "\n",
 	)
 }
 
@@ -301,17 +366,19 @@ func section(b *strings.Builder, title string, fields []ui.Field, labelWidth int
 }
 
 func version(o *shared.Cluster) string {
-	observed, desired := o.ObservedVersion.Reported(), o.DesiredVersion.Reported()
-	switch {
-	case observed == "" && desired == "":
-		return ui.Paint(ui.Unknown, "not reported")
-	case observed == "":
-		return desired + ui.Faint(" desired · running version not reported")
-	case desired == "" || observed == desired:
-		return observed
-	default:
-		return observed + " running · " + ui.Paint(ui.Info, desired+" desired")
+	return "installed " + known(o.ObservedVersion) + " · requested " + known(o.DesiredVersion)
+}
+
+func template(status shared.ConditionStatus) string {
+	switch status {
+	case shared.ConditionTrue:
+		return ui.Paint(ui.Good, "current")
+	case shared.ConditionFalse:
+		return ui.Paint(ui.Warn, "pending")
+	case shared.ConditionUnknown:
+		return ui.Paint(ui.Unknown, "unconfirmed")
 	}
+	return ui.Paint(ui.Unknown, "unconfirmed")
 }
 
 func replicas(want, have shared.Integer) string {
@@ -328,25 +395,6 @@ func replicas(want, have shared.Integer) string {
 	default:
 		return ui.Paint(ui.Warn, number(ready)+" of "+number(desired)+" ready")
 	}
-}
-
-func availability(o *shared.Cluster) string {
-	c := o.Conditions.Find("Available")
-	if c == nil {
-		return ui.Paint(ui.Unknown, "not reported")
-	}
-	value := conditionStatus(c.Status)
-	if reason := c.Reason.Reported(); reason != "" {
-		value += " · " + reason
-	}
-	switch c.Acknowledgement(o.Generation) {
-	case shared.GenerationUnknown:
-		value += ui.Faint(" · generation acknowledgement unknown")
-	case shared.GenerationStale, shared.GenerationInconsistent:
-		value += ui.Paint(ui.Warn, " · stale (generation "+number(c.ObservedGeneration.Value)+")")
-	case shared.GenerationCurrent:
-	}
-	return value
 }
 
 func conditionStatus(status shared.ConditionStatus) string {
@@ -427,31 +475,4 @@ func number(value *int64) string {
 		return "unknown"
 	}
 	return strconv.FormatInt(*value, 10)
-}
-
-// splitAttention separates findings that need action from informational notes and from incomplete evaluations.
-func splitAttention(items []evidence.Attention) ([]evidence.Attention, []evidence.Attention, []evidence.Attention) {
-	issues, notes, gaps := []evidence.Attention{}, []evidence.Attention{}, []evidence.Attention{}
-	for _, item := range items {
-		switch {
-		case strings.HasSuffix(item.Code, "_incomplete"):
-			gaps = append(gaps, item)
-		case item.Severity == "info":
-			notes = append(notes, item)
-		default:
-			issues = append(issues, item)
-		}
-	}
-	return issues, notes, gaps
-}
-
-func attentionTone(item evidence.Attention) ui.Tone {
-	switch item.Severity {
-	case "info":
-		return ui.Info
-	case "error":
-		return ui.Bad
-	default:
-		return ui.Warn
-	}
 }

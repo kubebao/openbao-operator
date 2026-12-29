@@ -22,10 +22,11 @@ import (
 
 type bundleResult struct {
 	envelope
-	FormatVersion      string `json:"formatVersion"`
-	OutputFile         string `json:"-"`
-	CollectionResult   string `json:"collectionResult"`
-	DiagnosticComplete bool   `json:"diagnosticComplete"`
+	Findings           []doctor.Finding `json:"findings"`
+	FormatVersion      string           `json:"formatVersion"`
+	OutputFile         string           `json:"-"`
+	CollectionResult   string           `json:"collectionResult"`
+	DiagnosticComplete bool             `json:"diagnosticComplete"`
 }
 
 func newBundleCommand(info buildinfo.Info, term *terminal) *cobra.Command {
@@ -82,7 +83,7 @@ func newBundleCommand(info buildinfo.Info, term *terminal) *cobra.Command {
 				return err
 			}
 			result := bundleResult{
-				envelope:           newEnvelope("cluster support-bundle", scopeFrom(snapshot), snapshot.ResultCode),
+				envelope:           newEnvelope("cluster support-bundle", scopeFrom(snapshot.Read), snapshot.ResultCode),
 				FormatVersion:      bundle.FormatVersion,
 				OutputFile:         path,
 				CollectionResult:   snapshot.ResultCode,

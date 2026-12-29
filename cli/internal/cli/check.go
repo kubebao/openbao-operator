@@ -13,9 +13,9 @@ import (
 	kit "github.com/kubebao/openbao-operator-cli/clikit/command"
 	ui "github.com/kubebao/openbao-operator-cli/clikit/terminal"
 
-	"github.com/kubebao/openbao-operator/cli/internal/doctor"
 	"github.com/kubebao/openbao-operator/cli/internal/evidence"
 	"github.com/kubebao/openbao-operator/client/diagnose"
+	shared "github.com/kubebao/openbao-operator/client/evidence"
 )
 
 type checkOptions struct {
@@ -77,36 +77,19 @@ func (s selectedRevision) changed(next selectedRevision) string {
 
 type checkReport struct {
 	envelope
-	Requirement        diagnose.Requirement        `json:"requirement"`
-	Selected           selectedRevision            `json:"selected"`
-	Attempts           int                         `json:"attempts"`
-	WaitResult         string                      `json:"waitResult,omitempty"`
-	SnapshotComparison diagnose.SnapshotComparison `json:"snapshotComparison,omitempty"`
-	Observation        *evidence.Observation       `json:"observation,omitempty"`
-	evaluated          bool
-	retryable          bool
-}
-
-func (r *envelope) addFindings(findings []diagnose.Finding) {
-	for _, f := range findings {
-		projected, err := doctor.ProjectFinding(f, nil)
-		if err != nil {
-			r.incomplete("finding_invalid")
-			continue
-		}
-		if r.findingIDs == nil {
-			r.findingIDs = make(map[string]bool)
-		}
-		if !r.findingIDs[projected.ID] {
-			r.findingIDs[projected.ID] = true
-			r.Findings = append(r.Findings, projected)
-		}
-	}
+	Findings    []evidence.Attention         `json:"findings"`
+	Requirement diagnose.Requirement         `json:"requirement"`
+	Selected    selectedRevision             `json:"selected"`
+	Attempts    int                          `json:"attempts"`
+	WaitResult  string                       `json:"waitResult,omitempty"`
+	RestoreTest *evidence.RestoreTestSummary `json:"restoreTest,omitempty"`
+	cluster     *shared.Cluster
+	evaluated   bool
+	retryable   bool
 }
 
 func (r *checkReport) assess(result diagnose.RequirementResult) {
 	r.evaluated = true
-	r.SnapshotComparison = result.SnapshotComparison
 	r.missing(result.Missing...)
 	r.ResultCode, r.Reason = string(result.State), result.Reason
 	switch result.State {
@@ -119,7 +102,7 @@ func (r *checkReport) assess(result diagnose.RequirementResult) {
 	default:
 		r.incomplete("unsupported_result")
 	}
-	r.addFindings(result.Findings)
+	r.Findings = evidence.Summarize(result.Findings)
 	r.retryable = result.Retryable && r.ExitCode != 0 && r.Reason == result.Reason
 }
 

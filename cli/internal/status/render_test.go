@@ -9,6 +9,7 @@ import (
 	ui "github.com/kubebao/openbao-operator-cli/clikit/terminal"
 
 	"github.com/kubebao/openbao-operator/cli/internal/evidence"
+	"github.com/kubebao/openbao-operator/client/diagnose"
 	shared "github.com/kubebao/openbao-operator/client/evidence"
 )
 
@@ -32,19 +33,21 @@ func moment(value string) shared.Timestamp {
 	return shared.Timestamp{State: shared.ValueReported, Value: &at}
 }
 
-func snapshot() evidence.Snapshot {
+func snapshot() View {
 	at := time.Date(2026, 11, 14, 12, 0, 0, 0, time.UTC)
-	return evidence.Snapshot{
-		ResultCode:  "completed",
-		CompletedAt: at,
-		Target: evidence.Target{
-			Selection:  &evidence.Selection{Context: "prod-eu"},
-			Context:    "prod-eu",
-			Namespace:  "security",
-			Name:       "vault",
-			APIVersion: "openbao.org/v1alpha1",
+	return View{
+		Read: evidence.Read{
+			ResultCode:  "completed",
+			CompletedAt: at,
+			Target: evidence.Target{
+				Selection:  &evidence.Selection{Context: "prod-eu"},
+				Context:    "prod-eu",
+				Namespace:  "security",
+				Name:       "vault",
+				APIVersion: "openbao.org/v1alpha1",
+			},
 		},
-		Observation: &evidence.Observation{Cluster: &shared.Cluster{
+		Observation: &evidence.Observation{Available: shared.ConditionTrue, Cluster: &shared.Cluster{
 			Reference:  shared.Reference{CollectedAt: shared.Timestamp{State: shared.ValueReported, Value: &at}},
 			Generation: count(4), ObservedGeneration: count(4), DesiredVersion: reported("2.6.4"), ObservedVersion: reported("2.6.4"),
 			DesiredReplicas: count(3), ReadyReplicas: count(3),
@@ -59,7 +62,7 @@ func snapshot() evidence.Snapshot {
 	}
 }
 
-func text(t *testing.T, report evidence.Snapshot, options TextOptions) string {
+func text(t *testing.T, report View, options TextOptions) string {
 	t.Helper()
 	var buffer bytes.Buffer
 	if err := WriteText(ui.Plain(&buffer), report, options); err != nil {
@@ -73,7 +76,7 @@ func TestQuietClusterShowsOnlyReportedFacts(t *testing.T) {
 	got := squeeze(text(t, snapshot(), TextOptions{}))
 	for _, want := range []string{
 		"OpenBaoCluster vault namespace security · context prod-eu",
-		"✓ No issues reported by the operator",
+		"✓ Available for the observed generation", "Voter template unconfirmed",
 		"Voters 3 of 3 ready",
 		"Last backup 2026-11-14T09:30:00Z (2h 30m ago)",
 		"Reconciliation active",
@@ -99,9 +102,9 @@ func TestAttentionAndRestrictionsAreProminent(t *testing.T) {
 	t.Parallel()
 	report := snapshot()
 	report.Observation.Attention = []evidence.Attention{
-		{Code: "KBAO-RESTRICTION-001", Summary: "Reconciliation is paused."},
-		{Code: "KBAO-CLUSTER-002_incomplete", Summary: "ignored in text"},
+		{Rule: diagnose.RuleRestriction, Severity: diagnose.SeverityWarning, Summary: "Reconciliation is paused."},
 	}
+	report.Observation.Missing = []diagnose.RuleID{diagnose.RuleSealed}
 	o := report.Observation.Cluster
 	o.Paused, o.RestoreHold = flag(true), reported("restore-1")
 	o.ObservedVersion, o.ReadyReplicas = reported("2.6.3"), count(2)
@@ -110,9 +113,9 @@ func TestAttentionAndRestrictionsAreProminent(t *testing.T) {
 	for _, want := range []string{
 		"! Needs attention",
 		"! Reconciliation is paused.",
-		"? Sealed state: not enough evidence to evaluate KBAO-CLUSTER-002",
+		"? Unconfirmed checks · Sealed state",
 		"kubebao-cluster doctor vault -n security --context prod-eu",
-		"2.6.3 running · 2.6.4 desired",
+		"installed 2.6.3 · requested 2.6.4",
 		"2 of 3 ready",
 		"Reconciliation paused",
 		"Restore hold restore-1",
@@ -128,10 +131,10 @@ func TestRejectedEvidenceReplacesTheVerdict(t *testing.T) {
 	t.Parallel()
 	got := text(t, snapshot(), TextOptions{ValidationPath: "clusters[0].observation.generation"})
 	if !strings.Contains(got, "✗ Reported fields cannot be interpreted") || !strings.Contains(got, "clusters[0].observation.generation") ||
-		strings.Contains(got, "No issues reported") {
+		strings.Contains(got, "Available for the observed") || strings.Contains(got, "Last backup") {
 		t.Fatalf("rejected evidence:\n%s", got)
 	}
-	missing := evidence.Snapshot{ResultCode: "resource_replaced", Target: evidence.Target{Namespace: "security", Name: "vault"}}
+	missing := View{Read: evidence.Read{ResultCode: "resource_replaced", Target: evidence.Target{Namespace: "security", Name: "vault"}}}
 	if got := text(t, missing, TextOptions{}); !strings.Contains(got, "The cluster was replaced by a resource with a different UID.") {
 		t.Fatalf("unavailable status:\n%s", got)
 	}
@@ -144,4 +147,38 @@ func squeeze(text string) string {
 		lines[i] = strings.Join(strings.Fields(line), " ")
 	}
 	return strings.Join(lines, "\n")
+}
+
+func TestAvailableVotersWithPendingTemplateAndRetry(t *testing.T) {
+	t.Parallel()
+	report := snapshot()
+	report.Observation.VoterTemplateCurrent = shared.ConditionFalse
+	c := report.Observation.Cluster
+	c.Voters = &shared.ActiveVoters{
+		UpdatedReplicas: count(0), SealedReplicas: count(0),
+		Version: reported("2.6.3"), ReportedLeader: reported("vault-1"),
+	}
+	c.ActiveUpgrade = &shared.UpgradeRecord{
+		State: shared.ObjectReported, ExecutionID: "exec-2", Strategy: "RollingUpdate",
+		FromVersion: "2.6.3", TargetVersion: "2.6.4", Stage: "UpdatingVoters",
+	}
+	c.LastUpgrade = &shared.UpgradeRecord{
+		State: shared.ObjectReported, ExecutionID: "exec-1", Strategy: "RollingUpdate",
+		FromVersion: "2.6.3", TargetVersion: "2.6.4", Outcome: "Failed",
+	}
+	got := squeeze(text(t, report, TextOptions{}))
+	more := squeeze(text(t, report, TextOptions{Verbose: true}))
+	for _, want := range []string{
+		"Voter template pending", "Voter version 2.6.3", "Updated voters 0", "Available True",
+		"Active upgrade 2.6.3 → 2.6.4 · UpdatingVoters", "Last upgrade 2.6.3 → 2.6.4 · Failed",
+	} {
+		if !strings.Contains(got, want) || !strings.Contains(more, want) {
+			t.Fatalf("missing %q in %s or %s", want, got, more)
+		}
+	}
+	for _, detail := range []string{"Reported leader vault-1", "Sealed voters 0", "exec-1", "exec-2"} {
+		if strings.Contains(got, detail) || !strings.Contains(more, detail) {
+			t.Fatalf("expected %q only with --verbose: %s vs %s", detail, got, more)
+		}
+	}
 }

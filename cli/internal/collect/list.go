@@ -7,18 +7,29 @@ import (
 	"time"
 
 	"github.com/kubebao/openbao-operator/cli/internal/evidence"
-	"github.com/kubebao/openbao-operator/client/diagnose"
 	shared "github.com/kubebao/openbao-operator/client/evidence"
 )
 
+// Inventory retains all usable rows from the requested scope.
+type Inventory struct {
+	evidence.Read
+	Clusters []shared.Cluster
+}
+
 // List reads OpenBaoClusters in the selected namespace, or in every namespace, after API selection.
-// The snapshot retains one analysis input per cluster, sorted by namespace and name.
 // A partial list keeps the clusters that were read and reports an incomplete result.
-func (c *Client) List(ctx context.Context, allNamespaces bool) evidence.Snapshot {
-	list := evidence.Snapshot{SchemaVersion: "v1", ResultCode: "completed", StartedAt: time.Now().UTC(), Collection: []evidence.Step{}}
+func (c *Client) List(ctx context.Context, allNamespaces bool) Inventory {
+	list := Inventory{
+		Read: evidence.Read{
+			SchemaVersion: "v2",
+			ResultCode:    "completed",
+			StartedAt:     time.Now().UTC(),
+			Collection:    []evidence.Step{},
+		},
+	}
 	ctx, cancel := context.WithTimeout(ctx, c.timeout)
 	defer cancel()
-	if c.contract != "" || c.selectAPI(ctx, &list) {
+	if c.contract != "" || c.selectAPI(ctx, &list.Read) {
 		c.list(ctx, &list, allNamespaces)
 	}
 	list.Target = c.target
@@ -29,7 +40,7 @@ func (c *Client) List(ctx context.Context, allNamespaces bool) evidence.Snapshot
 	return list
 }
 
-func (c *Client) list(ctx context.Context, list *evidence.Snapshot, allNamespaces bool) {
+func (c *Client) list(ctx context.Context, list *Inventory, allNamespaces bool) {
 	request := c.request(c.contract, c.target.APIGroup, "v1alpha1", "openbaoclusters", shared.ReadList)
 	if allNamespaces {
 		request.Scope.Namespace, request.AllowAllNamespaces = "", true
@@ -43,14 +54,9 @@ func (c *Client) list(ctx context.Context, list *evidence.Snapshot, allNamespace
 	if result.Collection.Outcome != shared.CollectionComplete {
 		list.ResultCode = "incomplete"
 	}
-	capture := &diagnose.Capture{}
-	for _, cluster := range result.Observations {
-		capture.Clusters = append(capture.Clusters, diagnose.ClusterInput{
-			Subject: cluster.Reference.Identity, Observation: &cluster, Collection: result.Collection,
-		})
-	}
-	slices.SortFunc(capture.Clusters, func(a, b diagnose.ClusterInput) int {
-		return cmp.Or(cmp.Compare(a.Subject.Namespace, b.Subject.Namespace), cmp.Compare(a.Subject.Name, b.Subject.Name))
+	list.Clusters = result.Observations
+	slices.SortFunc(list.Clusters, func(a, b shared.Cluster) int {
+		left, right := a.Reference.Identity, b.Reference.Identity
+		return cmp.Or(cmp.Compare(left.Namespace, right.Namespace), cmp.Compare(left.Name, right.Name))
 	})
-	list.NormalizedEvidence = capture
 }

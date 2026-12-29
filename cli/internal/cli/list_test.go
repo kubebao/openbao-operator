@@ -71,7 +71,7 @@ func TestListShowsClustersInTheSelectedNamespace(t *testing.T) {
 	text := stdout.String()
 	for _, want := range []string{
 		"OpenBaoClusters  namespace context-namespace · context fixture",
-		"NAME   VERSION  VOTERS  AVAILABLE  RECONCILIATION  MAINTENANCE  ATTENTION",
+		"NAME   OPENBAO  VOTERS  AVAILABLE  TEMPLATE",
 		"kubebao-cluster status prod -n context-namespace --api-group openbao.org --context fixture --kubeconfig",
 	} {
 		if !strings.Contains(text, want) {
@@ -82,7 +82,7 @@ func TestListShowsClustersInTheSelectedNamespace(t *testing.T) {
 		strings.Contains(text, "NAMESPACE") {
 		t.Fatalf("list is unsorted or leaked another namespace:\n%s", text)
 	}
-	if !strings.Contains(squeezeText(text), "stage 2.6.4 1/3 False paused") {
+	if !strings.Contains(squeezeText(text), "stage 2.6.4 1/3 False unconfirmed paused") {
 		t.Fatalf("paused cluster row:\n%s", text)
 	}
 }
@@ -95,7 +95,7 @@ func TestListAllNamespacesJSON(t *testing.T) {
 	if code := direct(context.Background(), args, &stdout, &stderr); code != 0 {
 		t.Fatalf("exit %d; stderr %s", code, &stderr)
 	}
-	var report listJSON
+	var report listReport
 	if err := json.Unmarshal(stdout.Bytes(), &report); err != nil {
 		t.Fatal(err)
 	}
@@ -106,8 +106,10 @@ func TestListAllNamespacesJSON(t *testing.T) {
 			t.Fatalf("cluster without observation or UID: %+v", c)
 		}
 	}
-	if !report.AllNamespaces || report.Target.Namespace != "" || strings.Join(names, ",") !=
-		"context-namespace/prod,context-namespace/stage,other-namespace/edge" || strings.Contains(stdout.String(), "\x1b[") {
+	if report.SchemaVersion != "v2" || strings.Contains(stdout.String(), "normalizedEvidence") ||
+		!report.AllNamespaces || report.Target.Namespace != "" || strings.Join(names, ",") !=
+		"context-namespace/prod,context-namespace/stage,other-namespace/edge" ||
+		strings.Contains(stdout.String(), "\x1b[") {
 		t.Fatalf("all-namespace report: %+v", report)
 	}
 	if len(report.Clusters[1].Observation.Attention) == 0 {
@@ -264,11 +266,11 @@ func TestPartialListKeepsAdmittedPagesOnly(t *testing.T) {
 	args := []string{"list", "--kubeconfig", statusConfig(t, server.URL)}
 	var out, diagnostics bytes.Buffer
 	code := direct(t.Context(), append(args, "-o", "json"), &out, &diagnostics)
-	report := decodeReport[listJSON](t, out.String(), "cluster list", 3)
+	report := decodeReport[listReport](t, out.String(), "cluster list", 3)
 	if code != 3 || len(report.Clusters) != 1 || report.Clusters[0].Name != "prod" || strings.Contains(out.String(), "stage") {
 		t.Fatalf("partial list: exit %d: %s", code, &out)
 	}
-	if voters := report.Clusters[0].Observation.Voters; voters.Ready == nil || *voters.Ready != 0 {
+	if voters := report.Clusters[0].Observation.Voters; voters.Ready.Value == nil || *voters.Ready.Value != 0 {
 		t.Fatal("a reported zero became missing")
 	}
 	out.Reset()

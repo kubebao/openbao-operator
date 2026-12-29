@@ -71,9 +71,11 @@ func (b Bundle) Snapshot() evidence.Snapshot {
 	target.Context = commandline.Clean(target.Context)
 	target.KubernetesCluster = commandline.Clean(target.KubernetesCluster)
 	return evidence.Snapshot{
-		SchemaVersion: "v1", ResultCode: b.Manifest.CollectionResult,
-		StartedAt: b.Manifest.StartedAt, CompletedAt: b.Manifest.CompletedAt,
-		Target: target, Collection: b.Manifest.Collection, NormalizedEvidence: b.Capture,
+		Read: evidence.Read{
+			SchemaVersion: "v2", ResultCode: b.Manifest.CollectionResult,
+			StartedAt: b.Manifest.StartedAt, CompletedAt: b.Manifest.CompletedAt,
+			Target: target, Collection: b.Manifest.Collection,
+		}, NormalizedEvidence: b.Capture,
 	}
 }
 

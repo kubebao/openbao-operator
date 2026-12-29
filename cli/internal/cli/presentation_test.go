@@ -105,9 +105,9 @@ func TestStatusSeparatesAdvisoriesFromIssuesAndNamesConditionGaps(t *testing.T) 
 	}
 	text := stdout.String()
 	for _, want := range []string{
-		"? Status incomplete · some checks lack evidence",
+		"✓ Available for the observed generation",
 		"• The operator cannot verify that the Kubernetes API server encrypts Secrets at rest in etcd.",
-		"? Operator conditions: UserAccessBootstrap is Unknown  KBAO-CONDITION-001",
+		"? Unconfirmed checks · Operator conditions (UserAccessBootstrap is Unknown)",
 	} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("missing %q in:\n%s", want, text)

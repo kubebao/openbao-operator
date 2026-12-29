@@ -149,7 +149,7 @@ func executeRestoreDoctor(t *testing.T, args []string, wantCode int) diagnosticR
 
 func assertRestoreCommandReport(t *testing.T, report diagnosticReport, group string, scenario restoreCommandScenario) {
 	t.Helper()
-	if report.SchemaVersion != "v1" || report.Evidence.Target.APIGroup != group || report.Evidence.NormalizedEvidence == nil {
+	if report.SchemaVersion != "v2" || report.Evidence.Target.APIGroup != group || report.Evidence.NormalizedEvidence == nil {
 		t.Fatal("restore diagnosis lost the CLI schema or selected API identity")
 	}
 	input := report.Evidence.NormalizedEvidence.Clusters[0]

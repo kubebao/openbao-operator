@@ -9,19 +9,24 @@ import (
 	"testing"
 	"time"
 
-	"github.com/kubebao/openbao-operator/client/operations"
+	"github.com/kubebao/openbao-operator/cli/internal/operations"
 
 	"github.com/kubebao/openbao-operator/cli/internal/control"
 )
 
-func executeRestart(t *testing.T, fixture *restartFixture, args ...string) (int, control.RestartReport) {
+type restartResult struct {
+	control.Report
+	Plan *operations.RestartPlan `json:"plan,omitempty"`
+}
+
+func executeRestart(t *testing.T, fixture *restartFixture, args ...string) (int, restartResult) {
 	t.Helper()
 	server := fixture.server(t, true)
 	args = controlArgs(t, statusConfig(t, server.URL), fixture.group, args...)
 	args = append(args, "--request-timeout", "5s", "-o", "json")
 	var stdout, stderr bytes.Buffer
 	code := direct(context.Background(), args, &stdout, &stderr)
-	var report control.RestartReport
+	var report restartResult
 	if err := json.Unmarshal(stdout.Bytes(), &report); err != nil {
 		t.Fatalf("invalid restart report: %v; stdout=%s stderr=%s", err, &stdout, &stderr)
 	}

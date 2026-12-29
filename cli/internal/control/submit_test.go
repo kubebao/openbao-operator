@@ -12,9 +12,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kubebao/openbao-operator/cli/internal/operations"
 	"github.com/kubebao/openbao-operator/client/adapter"
 	"github.com/kubebao/openbao-operator/client/evidence"
-	"github.com/kubebao/openbao-operator/client/operations"
 )
 
 const original = `{"apiVersion":"kubebao.org/v1alpha1","kind":"OpenBaoCluster",

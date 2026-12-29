@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/kubebao/openbao-operator/client/operations"
+	"github.com/kubebao/openbao-operator/cli/internal/operations"
 
 	"github.com/kubebao/openbao-operator/cli/internal/control"
 )
@@ -80,7 +80,7 @@ func TestRestartRestrictionsDoNotSubmit(t *testing.T) {
 			}
 			raw := run("restart", 3, "-o", "json")
 			report := decodeReport[struct {
-				control.RestartReport
+				restartResult
 				resultInfo
 			}](t, raw, "cluster restart", 3)
 			if report.Submission != nil || report.Plan != nil || !slices.Contains(report.Blockers, blocker) ||
@@ -144,7 +144,7 @@ func TestAcceptedRestartAwaitingGenerationAcknowledgement(t *testing.T) {
 				return
 			}
 			report := decodeReport[struct {
-				control.RestartReport
+				restartResult
 				resultInfo
 			}](t, out.String(), "cluster restart", 3)
 			want := []operations.AssessmentReason{operations.ReasonGeneration, operations.ReasonRestartBlocked}
@@ -183,7 +183,7 @@ func TestRestartGenerationLagKeepsIndependentRestrictions(t *testing.T) {
 				t.Fatalf("expected one submission and incomplete evidence: %d %s %s", code, &out, &diag)
 			}
 			got := decodeReport[struct {
-				control.RestartReport
+				restartResult
 				resultInfo
 			}](t, out.String(), "cluster restart", 3)
 			want := []operations.AssessmentReason{operations.ReasonGeneration, operations.ReasonRestartBlocked}

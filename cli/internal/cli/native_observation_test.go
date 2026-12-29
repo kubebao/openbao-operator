@@ -101,3 +101,104 @@ func TestNativeObservationBundleAndOfflineDiagnosis(t *testing.T) {
 		t.Fatal("native capture does not replay with identical findings, coverage, and reference time")
 	}
 }
+
+const currentCluster = `{"apiVersion":"kubebao.org/v1alpha1","kind":"OpenBaoCluster",
+ "metadata":{"name":"prod","namespace":"context-namespace","uid":"uid-1","resourceVersion":"42","generation":3},
+ "spec":{"version":"2.6.4","replicas":3},"status":{"observedGeneration":3,"currentVersion":"2.6.3",
+ "readyReplicas":1,"voters":{"readyReplicas":3,"updatedReplicas":0},
+ "openbao":{"version":"2.6.3","sealedReplicas":0},
+ "operations":{"upgrade":{
+ "active":{"strategy":"RollingUpdate","executionID":"run-2","fromVersion":"2.6.3","targetVersion":"2.6.4","stage":"UpdatingVoters"},
+ "last":{"strategy":"BlueGreen","executionID":"run-1","fromVersion":"2.6.3","targetVersion":"2.6.4",
+ "outcome":"RolledBack","reason":"PROVIDER_CANARY"}}},
+ "conditions":[{"type":"Available","status":"True","observedGeneration":3},
+ {"type":"VoterTemplateCurrent","status":"False","observedGeneration":3}]}}`
+
+func nativeCommand(t *testing.T, document string, code int, args ...string) map[string]any {
+	t.Helper()
+	reads := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.Method != http.MethodGet {
+			t.Errorf("unexpected %s", r.Method)
+		}
+		const base = "/apis/kubebao.org/v1alpha1"
+		const collection = base + "/namespaces/context-namespace/openbaoclusters"
+		var body string
+		switch r.URL.Path {
+		case base:
+			body = `{"apiVersion":"v1","kind":"APIResourceList","groupVersion":"kubebao.org/v1alpha1",
+   "resources":[{"name":"openbaoclusters","kind":"OpenBaoCluster","namespaced":true}]}`
+		case collection:
+			reads++
+			body = `{"apiVersion":"kubebao.org/v1alpha1","kind":"OpenBaoClusterList",
+ "metadata":{"resourceVersion":"11"},"items":[` + document + `]}`
+		case collection + "/prod":
+			reads++
+			body = document
+		default:
+			t.Errorf("unexpected %s", r.URL.Path)
+			http.NotFound(w, r)
+			return
+		}
+		if _, err := w.Write([]byte(body)); err != nil {
+			t.Error(err)
+		}
+	}))
+	args = append(args, "--kubeconfig", statusConfig(t, server.URL), "--api-group", "kubebao.org", "-o", "json")
+	var stdout, stderr bytes.Buffer
+	rc := direct(context.Background(), args, &stdout, &stderr)
+	server.Close()
+	if rc != code || reads != 1 {
+		t.Fatalf("%v: exit %d, reads=%d, %s %s", args, rc, reads, &stdout, &stderr)
+	}
+	var report map[string]any
+	if err := json.Unmarshal(stdout.Bytes(), &report); err != nil {
+		t.Fatal(err)
+	}
+	if report["schemaVersion"] != "v2" || strings.Contains(stdout.String(), "normalizedEvidence") ||
+		strings.Contains(stdout.String(), "PROVIDER_CANARY") || strings.Contains(stdout.String(), "associations") {
+		t.Fatalf("ordinary output includes extra data or wrong schema: %s", &stdout)
+	}
+	return report
+}
+
+func TestOrdinaryReadsShareTheActivePoolAndSeparateUpgradeAttempts(t *testing.T) {
+	t.Parallel()
+	report := nativeCommand(t, currentCluster, 0, "status", "prod")
+	inventory := nativeCommand(t, currentCluster, 0, "list")
+	status := report["observation"].(map[string]any)
+	row := inventory["clusters"].([]any)[0].(map[string]any)["observation"].(map[string]any)
+	delete(row, "collectedAt")
+	delete(status, "collectedAt")
+	if !reflect.DeepEqual(row, status) {
+		t.Fatalf("row=%v, status=%v", row, status)
+	}
+	voters := row["voters"].(map[string]any)
+	active := voters["active"].(map[string]any)
+	if voters["ready"].(map[string]any)["value"] != float64(3) ||
+		active["updatedReplicas"].(map[string]any)["value"] != float64(0) ||
+		row["available"] != "True" || row["voterTemplateCurrent"] != "False" ||
+		row["installedVersion"] != "2.6.3" || row["requestedVersion"] != "2.6.4" ||
+		row["activeUpgrade"].(map[string]any)["executionID"] != "run-2" ||
+		row["lastUpgrade"].(map[string]any)["outcome"] != "RolledBack" {
+		t.Fatal(row)
+	}
+	check := nativeCommand(t, currentCluster, 0, "check", "prod", "--require", "available")
+	if check["reason"] != "available" || check["observation"] != nil || check["restoreTest"] != nil {
+		t.Fatal(check)
+	}
+}
+
+func TestOrdinaryReadsNeverPromoteAStaleCondition(t *testing.T) {
+	t.Parallel()
+	stale := strings.Replace(currentCluster, `"generation":3`, `"generation":4`, 1)
+	status := nativeCommand(t, stale, 0, "status", "prod")["observation"].(map[string]any)
+	if status["available"] != "Unknown" || status["voterTemplateCurrent"] != "Unknown" {
+		t.Fatal(status)
+	}
+	check := nativeCommand(t, stale, 3, "check", "prod", "--require", "available")
+	if check["reason"] != "cluster_generation_unconfirmed" {
+		t.Fatal(check)
+	}
+}

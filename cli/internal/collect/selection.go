@@ -34,7 +34,7 @@ func contractFor(group string) adapter.Contract {
 	return adapter.OpenBaoV1Alpha1
 }
 
-func (c *Client) selectAPI(ctx context.Context, snapshot *evidence.Snapshot) bool {
+func (c *Client) selectAPI(ctx context.Context, snapshot *evidence.Read) bool {
 	groups := []string{"kubebao.org", "openbao.org"}
 	if c.target.APIGroup != "" {
 		groups = []string{c.target.APIGroup}

@@ -19,7 +19,6 @@ import (
 	"github.com/kubebao/openbao-operator/cli/internal/evidence"
 	"github.com/kubebao/openbao-operator/client/adapter"
 	clientcollect "github.com/kubebao/openbao-operator/client/collect"
-	"github.com/kubebao/openbao-operator/client/diagnose"
 	shared "github.com/kubebao/openbao-operator/client/evidence"
 )
 
@@ -201,13 +200,23 @@ func (c *Client) clusterRequest() clientcollect.Request {
 	return request
 }
 
-func (c *Client) Collect(ctx context.Context) evidence.Snapshot {
-	snapshot := evidence.Snapshot{
-		SchemaVersion: "v1",
-		ResultCode:    "completed",
-		StartedAt:     time.Now().UTC(),
-		Target:        c.target,
-		Collection:    []evidence.Step{},
+// ClusterRead holds the single selected resource. Only diagnosis uses the
+// underlying collection record for replay.
+type ClusterRead struct {
+	evidence.Read
+	Cluster *shared.Cluster
+	record  shared.Collection
+}
+
+func (c *Client) Collect(ctx context.Context) ClusterRead {
+	snapshot := ClusterRead{
+		Read: evidence.Read{
+			SchemaVersion: "v2",
+			ResultCode:    "completed",
+			StartedAt:     time.Now().UTC(),
+			Target:        c.target,
+			Collection:    []evidence.Step{},
+		},
 	}
 	ctx, cancel := context.WithTimeout(ctx, c.timeout)
 	defer cancel()
@@ -216,8 +225,8 @@ func (c *Client) Collect(ctx context.Context) evidence.Snapshot {
 	return snapshot
 }
 
-func (c *Client) collect(ctx context.Context, snapshot *evidence.Snapshot) {
-	if c.contract == "" && !c.selectAPI(ctx, snapshot) {
+func (c *Client) collect(ctx context.Context, snapshot *ClusterRead) {
+	if c.contract == "" && !c.selectAPI(ctx, &snapshot.Read) {
 		return
 	}
 	result, err := c.shared.Clusters(ctx, c.clusterRequest())
@@ -249,16 +258,8 @@ func (c *Client) collect(ctx context.Context, snapshot *evidence.Snapshot) {
 	c.uid = cluster.Reference.Identity.UID
 	c.target.UID = c.uid
 	snapshot.Target = c.target
-	snapshot.Observation = &evidence.Observation{Cluster: &cluster}
-	snapshot.NormalizedEvidence = &diagnose.Capture{
-		Clusters: []diagnose.ClusterInput{
-			{
-				Subject:     cluster.Reference.Identity,
-				Observation: &cluster,
-				Collection:  result.Collection,
-			},
-		},
-	}
+	snapshot.Cluster = &cluster
+	snapshot.record = result.Collection
 }
 
 func discovered(value shared.Discovery) bool {

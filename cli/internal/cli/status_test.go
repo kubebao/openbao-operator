@@ -101,7 +101,7 @@ func TestStatusUsesSelectedContextAndNamespace(t *testing.T) {
 				tc.extra...)
 			var stdout, stderr bytes.Buffer
 			code := direct(context.Background(), args, &stdout, &stderr)
-			var report statusJSON
+			var report statusReport
 			if err := json.Unmarshal(stdout.Bytes(), &report); err != nil {
 				t.Fatalf("invalid output: %v; stderr: %s", err, &stderr)
 			}
@@ -109,7 +109,8 @@ func TestStatusUsesSelectedContextAndNamespace(t *testing.T) {
 				t.Fatalf("code %d; report %+v; stderr %s", code, report, &stderr)
 			}
 			if report.Target.Context != tc.context || report.Target.Namespace != tc.namespace ||
-				report.Observation.Available.Status != "False" {
+				report.SchemaVersion != "v2" || bytes.Contains(stdout.Bytes(), []byte("normalizedEvidence")) ||
+				report.Observation.Available != "False" {
 				t.Fatalf("target or unhealthy status was not preserved: %+v", report)
 			}
 		})
@@ -134,7 +135,7 @@ func TestStatusWatchStopsAtResourceReplacement(t *testing.T) {
 		"--watch", "--poll-interval", "100ms", "--output", "json",
 	}, &stdout, &stderr)
 	decoder := json.NewDecoder(&stdout)
-	var initial, replaced statusJSON
+	var initial, replaced statusReport
 	if err := decoder.Decode(&initial); err != nil {
 		t.Fatal(err)
 	}
@@ -162,7 +163,7 @@ func TestStatusIncompleteJSONDoesNotContainProviderErrors(t *testing.T) {
 		&stdout,
 		&stderr,
 	)
-	var report statusJSON
+	var report statusReport
 	if err := json.Unmarshal(stdout.Bytes(), &report); err != nil {
 		t.Fatal(err)
 	}
@@ -184,7 +185,7 @@ func TestStatusUsesKubeconfigEnvironment(t *testing.T) {
 	if code != 0 || stderr.Len() != 0 {
 		t.Fatalf("KUBECONFIG was not used: code %d; stderr %s", code, &stderr)
 	}
-	var report statusJSON
+	var report statusReport
 	if err := json.Unmarshal(stdout.Bytes(), &report); err != nil {
 		t.Fatal(err)
 	}
@@ -244,7 +245,7 @@ func TestStatusWatchStopsAfterDeletionWithoutRediscovery(t *testing.T) {
 		&stderr,
 	)
 	decoder := json.NewDecoder(&stdout)
-	var initial, deleted statusJSON
+	var initial, deleted statusReport
 	if decoder.Decode(&initial) != nil || decoder.Decode(&deleted) != nil {
 		t.Fatal("watch did not write complete JSON frames")
 	}
@@ -305,7 +306,7 @@ func TestStatusTimeoutIsDistinctFromMissingTarget(t *testing.T) {
 			"json",
 		}
 		code := direct(context.Background(), args, &stdout, &stderr)
-		var report statusJSON
+		var report statusReport
 		if json.Unmarshal(stdout.Bytes(), &report) != nil {
 			t.Fatal("result report missing")
 		}

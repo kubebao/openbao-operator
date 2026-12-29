@@ -7,7 +7,7 @@ import (
 
 	ui "github.com/kubebao/openbao-operator-cli/clikit/terminal"
 
-	"github.com/kubebao/openbao-operator/client/operations"
+	"github.com/kubebao/openbao-operator/cli/internal/operations"
 
 	"github.com/kubebao/openbao-operator/cli/internal/evidence"
 )
@@ -74,21 +74,21 @@ func TestEveryResultCodeHasPlainWording(t *testing.T) {
 func TestRestartTextSeparatesMarkerAndRollout(t *testing.T) {
 	t.Parallel()
 	var buffer bytes.Buffer
-	report := RestartReport{
+	report := Report{
 		Target: evidence.Target{
 			Namespace: "security",
 			Name:      "vault",
 			Selection: &evidence.Selection{Context: "prod", Entry: "kubebao"},
 		},
 		ResultCode: "wait_incomplete",
-		Plan:       &operations.RestartPlan{RestartAt: "2026-11-14T12:00:00Z"},
+		Request:    Request{Restart: &operations.RestartPlan{RestartAt: "2026-11-14T12:00:00Z"}},
 		Submission: &Result{Outcome: OutcomeAccepted},
 		Assessment: &operations.Assessment{
 			State:   operations.AssessmentPending,
 			Reasons: []operations.AssessmentReason{operations.ReasonRolloutRevision, operations.ReasonRolloutReadiness},
 		},
 	}
-	if err := WriteRestartText(ui.Plain(&buffer), report, TextOptions{}); err != nil {
+	if err := WriteText(ui.Plain(&buffer), report, Options{Restart: true}, TextOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	got := buffer.String()
@@ -149,14 +149,14 @@ func TestRestartTextPrioritizesRestrictionsAndPendingPartition(t *testing.T) {
 			"the rolling update partition", "Do not submit a new restart",
 		},
 	} {
-		report := RestartReport{
+		report := Report{
 			ReadOnly: true, ResultCode: tc.result, ExitCode: 3,
 			Assessment: &operations.Assessment{
 				State: tc.state, Reasons: []operations.AssessmentReason{operations.ReasonRestartMarker, tc.reason},
 			},
 		}
 		var buffer bytes.Buffer
-		if err := WriteRestartText(ui.Plain(&buffer), report, TextOptions{}); err != nil {
+		if err := WriteText(ui.Plain(&buffer), report, Options{Restart: true}, TextOptions{}); err != nil {
 			t.Fatal(err)
 		}
 		text := strings.Join(strings.Fields(buffer.String()), " ")
@@ -173,7 +173,7 @@ func TestRestartGenerationSummaryPreservesConfirmedRestrictions(t *testing.T) {
 		State:   operations.AssessmentInsufficient,
 		Reasons: []operations.AssessmentReason{operations.ReasonRestartBlocked, operations.ReasonGeneration},
 	}
-	report := RestartReport{Assessment: a, Blockers: []operations.RestartBlocker{operations.RestartGenerationUnconfirmed}}
+	report := Report{Assessment: a, Blockers: []operations.RestartBlocker{operations.RestartGenerationUnconfirmed}}
 	summary, blockers := report.Summary()
 	if got := Reasons(summary); strings.Contains(got, "restriction") || len(blockers) != 0 ||
 		len(a.Reasons) != 2 || a.Reasons[0] != operations.ReasonRestartBlocked {

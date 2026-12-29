@@ -21,11 +21,11 @@ import (
 
 func partialFixture() Bundle {
 	at := time.Date(2026, 11, 11, 10, 0, 0, 0, time.UTC)
-	snapshot := evidence.Snapshot{
+	snapshot := evidence.Snapshot{Read: evidence.Read{
 		StartedAt: at, CompletedAt: at, ResultCode: "incomplete",
 		Target:     evidence.Target{Context: "fixture", Namespace: "security", Name: "prod"},
 		Collection: []evidence.Step{{Action: "discover", Outcome: "denied", CollectedAt: at}},
-	}
+	}}
 	return New(snapshot, doctor.Policy(snapshot), buildinfo.Info{Version: "test"}, time.Second)
 }
 

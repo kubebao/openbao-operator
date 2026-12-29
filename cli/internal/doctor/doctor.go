@@ -91,24 +91,9 @@ func WithBackupAge(p diagnose.Policy, limit time.Duration) diagnose.Policy {
 	return p
 }
 
-func StatusPolicy(at time.Time) diagnose.Policy {
-	p := basePolicy(at)
-	p.Rules = []diagnose.RuleID{
-		diagnose.RuleGeneration,
-		diagnose.RuleAvailability,
-		diagnose.RuleSealed,
-		diagnose.RuleCondition,
-		diagnose.RuleController,
-		diagnose.RuleRestriction,
-		diagnose.RuleBackupFailed,
-		diagnose.RuleUpgrade,
-	}
-	return p
-}
-
 func Analyze(snapshot evidence.Snapshot, policy diagnose.Policy) (Report, error) {
 	report := Report{
-		SchemaVersion: "v1",
+		SchemaVersion: "v2",
 		AnalysisTime:  policy.ReferenceTime,
 		Policy:        policy,
 		Findings:      []Finding{},
@@ -126,6 +111,7 @@ func Analyze(snapshot evidence.Snapshot, policy diagnose.Policy) (Report, error)
 	if err != nil {
 		// Rejected captures have not passed validation and must not enter output.
 		report.Evidence.NormalizedEvidence = nil
+		report.Evidence.Associations = nil
 		var invalid *shared.ValidationError
 		if errors.As(err, &invalid) {
 			report.ValidationPath = invalid.Path
@@ -158,7 +144,7 @@ func Analyze(snapshot evidence.Snapshot, policy diagnose.Policy) (Report, error)
 		report.Coverage = append(report.Coverage, RuleCoverage{RuleID: string(c.Rule), State: state, MissingEvidence: limits})
 	}
 	for _, f := range result.Findings {
-		value, err := ProjectFinding(f, missing[f.Rule])
+		value, err := projectFinding(f, missing[f.Rule])
 		if err != nil {
 			return report, err
 		}
@@ -167,8 +153,8 @@ func Analyze(snapshot evidence.Snapshot, policy diagnose.Policy) (Report, error)
 	return report, nil
 }
 
-// ProjectFinding retains the shared identity for checks, diagnosis and inspection.
-func ProjectFinding(f diagnose.Finding, missing []string) (Finding, error) {
+// projectFinding retains the same identity for live diagnosis and bundle replay.
+func projectFinding(f diagnose.Finding, missing []string) (Finding, error) {
 	key, keyErr := f.Key()
 	if keyErr != nil {
 		return Finding{}, errors.New("invalid finding identity")
@@ -234,24 +220,6 @@ func suggestedCheck(rule diagnose.RuleID, subsubject string) string {
 	}
 }
 
-func StatusAttention(report Report) []evidence.Attention {
-	result := []evidence.Attention{}
-	for _, f := range report.Findings {
-		result = append(result, evidence.Attention{
-			Code: f.RuleID, Severity: string(f.Severity), Summary: f.Description, Field: specificField(f.Evidence),
-		})
-	}
-	for _, c := range report.Coverage {
-		if c.State == "insufficient_evidence" {
-			result = append(
-				result,
-				evidence.Attention{Code: c.RuleID + "_incomplete", Summary: c.RuleID + ": current evidence is insufficient for evaluation"},
-			)
-		}
-	}
-	return result
-}
-
 // conditionCheck suggests the next step for a recognized operator condition.
 func conditionCheck(condition string) string {
 	switch condition {
@@ -271,15 +239,4 @@ func conditionCheck(condition string) string {
 	default:
 		return "Read the condition's reason and message on the OpenBaoCluster."
 	}
-}
-
-// specificField prefers the most specific referenced field over generation acknowledgement.
-func specificField(refs []evidence.Reference) string {
-	field := ""
-	for _, ref := range refs {
-		if field == "" || field == "metadata.generation" {
-			field = ref.Field
-		}
-	}
-	return field
 }

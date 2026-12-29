@@ -3,17 +3,20 @@ package control
 
 import (
 	"context"
+	"errors"
+	"slices"
 	"time"
 
+	"github.com/kubebao/openbao-operator/cli/internal/operations"
 	"github.com/kubebao/openbao-operator/client/adapter"
 	shared "github.com/kubebao/openbao-operator/client/evidence"
-	"github.com/kubebao/openbao-operator/client/operations"
 
 	"github.com/kubebao/openbao-operator/cli/internal/collect"
 	"github.com/kubebao/openbao-operator/cli/internal/evidence"
 )
 
 type Options struct {
+	Restart        bool
 	Control        operations.Control
 	Enabled        bool
 	DryRun         bool
@@ -35,12 +38,14 @@ type Report struct {
 	Target           evidence.Target              `json:"target"`
 	ResultCode       string                       `json:"resultCode"`
 	ExitCode         int                          `json:"exitCode"`
-	Plan             *operations.Plan             `json:"plan,omitempty"`
+	Request          Request                      `json:"-"`
+	Strategy         *RestartStrategy             `json:"strategy,omitempty"`
+	Blockers         []operations.RestartBlocker  `json:"blockers,omitempty"`
 	Submission       *Result                      `json:"submission,omitempty"`
 	Assessment       *operations.Assessment       `json:"assessment,omitempty"`
 	AssessmentPolicy *operations.AssessmentPolicy `json:"assessmentPolicy,omitempty"`
 	Collection       []evidence.Step              `json:"collection"`
-	Warnings         []string                     `json:"warnings"`
+	Warnings         []string                     `json:"warnings,omitzero"`
 }
 
 // Run submits at most once. A wait never retries a mutation, including after an unknown outcome.
@@ -48,7 +53,10 @@ func Run(ctx context.Context, client *collect.ControlClient, options Options) Re
 	snapshot := client.Collect(ctx)
 	report := Report{
 		SchemaVersion: "v1", Target: snapshot.Target, ResultCode: snapshot.ResultCode,
-		Collection: snapshot.Collection, Warnings: []string{},
+		Collection: snapshot.Collection,
+	}
+	if !options.Restart {
+		report.Warnings = []string{}
 	}
 	cluster, ok := observed(snapshot)
 	if !ok {
@@ -58,24 +66,49 @@ func Run(ctx context.Context, client *collect.ControlClient, options Options) Re
 		}
 		return report
 	}
-	plan, err := prepare(cluster, client.Contract(), options)
-	if err != nil {
-		report.ResultCode, report.ExitCode = "invalid_control_evidence", 3
+	if !report.prepare(cluster, client.Contract(), options) {
+		report.ExitCode = 3
 		return report
 	}
-	report.Plan = &plan
-	if options.Control == operations.ControlMaintenance && cluster.Paused.Value != nil && *cluster.Paused.Value {
-		report.Warnings = append(report.Warnings, "maintenance_propagation_blocked_paused")
-	}
-	request := Request{FormatVersion: requestVersion, Control: &plan}
-	report.Submission, report.ResultCode, report.ExitCode = dispatch(ctx, client, options, request)
+	report.Submission, report.ResultCode, report.ExitCode = dispatch(ctx, client, options, report.Request)
 	if report.Submission != nil {
 		report.RequestFile = options.RequestFile
 	}
-	if !options.Wait || !report.Submission.canObserve() {
-		return report
+	if options.Wait && report.Submission.canObserve() {
+		report.observe(ctx, client.Client, options)
 	}
-	return wait(ctx, client.Client, options, report)
+	return report
+}
+
+func (r *Report) prepare(c shared.Cluster, contract adapter.Contract, options Options) bool {
+	r.Request.FormatVersion = requestVersion
+	if options.Restart {
+		if options.Control != "" || options.Enabled {
+			r.ResultCode = "invalid_restart_evidence"
+			return false
+		}
+		p, err := operations.PrepareRestart(c, contract, time.Now().UTC().Format(time.RFC3339Nano))
+		if err != nil {
+			r.ResultCode = "invalid_restart_evidence"
+			if errors.Is(err, operations.ErrRestartBlocked) {
+				r.ResultCode = "restart_blocked"
+				r.restrictions(c)
+			}
+			return false
+		}
+		r.Request.Restart = &p
+		return true
+	}
+	plan, err := prepare(c, contract, options)
+	if err != nil {
+		r.ResultCode = "invalid_control_evidence"
+		return false
+	}
+	r.Request.Control = &plan
+	if options.Control == operations.ControlMaintenance && c.Paused.Value != nil && *c.Paused.Value {
+		r.Warnings = append(r.Warnings, "maintenance_propagation_blocked_paused")
+	}
+	return true
 }
 
 func prepare(cluster shared.Cluster, contract adapter.Contract, options Options) (operations.Plan, error) {
@@ -89,73 +122,38 @@ func prepare(cluster shared.Cluster, contract adapter.Contract, options Options)
 	}
 }
 
-func observed(snapshot evidence.Snapshot) (shared.Cluster, bool) {
-	cluster := snapshot.Cluster()
+func observed(snapshot collect.ClusterRead) (shared.Cluster, bool) {
+	cluster := snapshot.Cluster
 	if snapshot.ResultCode != "completed" || cluster == nil {
 		return shared.Cluster{}, false
 	}
 	return *cluster, true
 }
 
-func wait(ctx context.Context, client *collect.Client, options Options, report Report) Report {
-	ctx, cancel := context.WithTimeout(ctx, options.WaitTimeout)
-	defer cancel()
-	for {
-		if ctx.Err() != nil {
-			report.ResultCode, report.ExitCode = "wait_incomplete", 3
-			return report
-		}
-		report.Assessment, report.AssessmentPolicy = nil, nil
-		snapshot := client.Collect(ctx)
-		report.Target, report.Collection = snapshot.Target, snapshot.Collection
-		cluster, ok := observed(snapshot)
-		if !ok {
-			report.ResultCode, report.ExitCode = snapshot.ResultCode, 3
-			return report
-		}
-		var assessment operations.Assessment
-		var err error
-		policy := operations.DefaultAssessmentPolicy(time.Now().UTC())
-		if options.Control == operations.ControlMaintenance {
-			related, readErr := client.ControlWorkloads(ctx, cluster)
-			if readErr != nil {
-				report.ResultCode, report.ExitCode = "assessment_incomplete", 3
-				return report
-			}
-			report.Collection = append(report.Collection, collect.RelatedSteps(related)...)
-			policy = operations.DefaultAssessmentPolicy(time.Now().UTC())
-			assessment, err = operations.AssessMaintenance(*report.Plan, cluster, related, policy)
-		} else {
-			assessment, err = operations.AssessPause(*report.Plan, cluster, policy)
-		}
-		if err != nil {
-			report.ResultCode, report.ExitCode = "assessment_incomplete", 3
-			return report
-		}
-		report.Assessment = &assessment
-		report.AssessmentPolicy = &policy
-		if assessment.State == operations.AssessmentObserved {
-			report.ResultCode, report.ExitCode = "observed", 0
-			return report
-		}
-		if assessment.State == operations.AssessmentBlocked {
-			report.ResultCode, report.ExitCode = "observation_blocked", 3
-			return report
-		}
-		if !options.Wait || stopObservation(report.Collection) {
-			report.ResultCode, report.ExitCode = "observation_incomplete", 3
-			return report
-		}
-		if options.Observe != nil {
-			options.Observe(assessment)
-		}
-		timer := time.NewTimer(options.PollInterval)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			report.ResultCode, report.ExitCode = "wait_incomplete", 3
-			return report
-		case <-timer.C:
-		}
+// RestartStrategy preserves absence separately from the reported value.
+// It describes restrictions only and is never part of a saved restart plan.
+type RestartStrategy struct {
+	Requested shared.Text `json:"requested"`
+	Accepted  shared.Text `json:"accepted"`
+}
+
+func (r *Report) restrictions(cluster shared.Cluster) {
+	r.Blockers = operations.RestartBlockers(cluster)
+	r.Strategy = &RestartStrategy{Requested: cluster.UpgradeStrategy, Accepted: cluster.AcceptedUpgradeStrategy}
+}
+
+// Summary omits the redundant restart restriction only when the observed
+// generation is the sole blocker. The underlying assessment remains intact.
+func (r Report) Summary() (*operations.Assessment, []operations.RestartBlocker) {
+	a := r.Assessment
+	if a == nil || a.State != operations.AssessmentInsufficient ||
+		len(r.Blockers) != 1 || r.Blockers[0] != operations.RestartGenerationUnconfirmed ||
+		!slices.Contains(a.Reasons, operations.ReasonGeneration) {
+		return a, r.Blockers
 	}
+	summary := *a
+	summary.Reasons = slices.DeleteFunc(slices.Clone(a.Reasons), func(reason operations.AssessmentReason) bool {
+		return reason == operations.ReasonRestartBlocked
+	})
+	return &summary, nil
 }

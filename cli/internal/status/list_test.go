@@ -31,7 +31,7 @@ func TestListShowsBackupAgeAndControlCoverage(t *testing.T) {
 		text := b.String()
 		if !strings.Contains(text, "LAST BACKUP") || !strings.Contains(text, "1h 30m ago") ||
 			strings.Contains(text, uid) || !strings.Contains(text, "kubebao.org") ||
-			strings.Contains(text, "paused, ?") != (width == 80) {
+			!strings.Contains(text, "paused, ?") {
 			t.Fatalf("width %d: %s", width, text)
 		}
 	}

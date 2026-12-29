@@ -12,11 +12,9 @@ import (
 	"github.com/kubebao/openbao-operator-cli/clikit/commandline"
 	ui "github.com/kubebao/openbao-operator-cli/clikit/terminal"
 
-	shared "github.com/kubebao/openbao-operator/client/evidence"
-	"github.com/kubebao/openbao-operator/client/operations"
-
-	"github.com/kubebao/openbao-operator/cli/internal/evidence"
+	"github.com/kubebao/openbao-operator/cli/internal/operations"
 	"github.com/kubebao/openbao-operator/cli/internal/render"
+	shared "github.com/kubebao/openbao-operator/client/evidence"
 )
 
 // TextOptions select the text layout.
@@ -57,43 +55,28 @@ func controlAction(options Options) action {
 	}
 }
 
-// WriteText writes a human-readable result for pause, resume, and maintenance controls.
+// WriteText presents one submitted request or a read-only observation.
 func WriteText(writer io.Writer, report Report, options Options, text TextOptions) error {
 	a := controlAction(options)
-	v := view{target: report.Target, text: text, action: a, result: report.ResultCode, submission: report.Submission}
-	v.assessment = report.Assessment
-	v.collection = report.Collection
-	v.readOnly, v.requestFile = report.ReadOnly, report.RequestFile
-	for _, warning := range report.Warnings {
-		if warning == "maintenance_propagation_blocked_paused" {
-			v.pausedWarning = true
+	if options.Restart {
+		a = action{
+			noun: "Rolling restart", field: "spec.runtime.restartAt",
+			observed: "Every managed StatefulSet and Pod runs with the requested restart marker and reports Ready. " +
+				"This does not prove serving health or Raft quorum.",
+		}
+		if report.Request.Restart != nil {
+			a.value = report.Request.Restart.RestartAt
 		}
 	}
-	return v.write(writer, nil)
-}
-
-// WriteRestartText writes a human-readable result for a rolling restart request.
-func WriteRestartText(writer io.Writer, report RestartReport, text TextOptions) error {
-	a := action{
-		noun: "Rolling restart", field: "spec.runtime.restartAt",
-		observed: "Every managed StatefulSet and Pod runs with the requested restart marker and reports Ready. " +
-			"This does not prove serving health or Raft quorum.",
-	}
-	if report.Plan != nil {
-		a.value = report.Plan.RestartAt
-	}
-	assessment, _ := report.Summary()
+	report.Assessment, report.Blockers = report.Summary()
 	v := view{
-		target:      report.Target,
-		text:        text,
-		action:      a,
-		result:      report.ResultCode,
-		submission:  report.Submission,
-		blockers:    report.Blockers,
-		assessment:  assessment,
-		collection:  report.Collection,
-		readOnly:    report.ReadOnly,
-		requestFile: report.RequestFile,
+		Report:        report,
+		text:          text,
+		action:        a,
+		pausedWarning: slices.Contains(report.Warnings, "maintenance_propagation_blocked_paused"),
+	}
+	if !options.Restart {
+		return v.write(writer, nil)
 	}
 	extra := []ui.Field{}
 	if report.Strategy != nil {
@@ -108,16 +91,9 @@ func WriteRestartText(writer io.Writer, report RestartReport, text TextOptions) 
 }
 
 type view struct {
-	blockers      []operations.RestartBlocker
-	collection    []evidence.Step
-	readOnly      bool
-	requestFile   string
-	target        evidence.Target
+	Report
 	text          TextOptions
 	action        action
-	result        string
-	submission    *Result
-	assessment    *operations.Assessment
 	pausedWarning bool
 }
 
@@ -137,13 +113,13 @@ func (v view) write(writer io.Writer, extra []ui.Field) error {
 			"Continue observing this restart. Do not submit a new restart or change the partition.",
 		}, notes...)
 	}
-	for _, blocker := range v.blockers {
+	for _, blocker := range v.Blockers {
 		notes = append(notes, blocker.Summary())
 	}
 	if v.action.field == "spec.maintenance.enabled" {
 		notes = append(notes, "Maintenance does not grant permission to change workloads.")
 	}
-	if v.readOnly {
+	if v.ReadOnly {
 		notes = append(
 			notes,
 			"Read-only observation. The saved request records intent, not API acceptance or the cause of the current state.",
@@ -152,17 +128,17 @@ func (v view) write(writer io.Writer, extra []ui.Field) error {
 	if v.canContinue() {
 		next = append([]step{{
 			"Continue verification without submitting a change:",
-			render.ClusterCommand(v.target, "observe", "--request-file", v.requestFile, "--wait"),
+			render.ClusterCommand(v.Target, "observe", "--request-file", v.RequestFile, "--wait"),
 		}}, next...)
 	}
 	var b strings.Builder
 	b.WriteString(ui.Status(tone, headline) + "\n")
-	if v.target.DeclaredTarget != "" {
-		b.WriteString(ui.Faint("  Target "+v.target.DeclaredTarget) + "\n")
+	if v.Target.DeclaredTarget != "" {
+		b.WriteString(ui.Faint("  Target "+v.Target.DeclaredTarget) + "\n")
 	}
-	if v.target.Context != "" {
-		b.WriteString(ui.Faint("  Context "+v.target.Context+" · namespace "+v.target.Namespace+" · "+
-			orUnknown(v.target.APIGroup)) + "\n")
+	if v.Target.Context != "" {
+		b.WriteString(ui.Faint("  Context "+v.Target.Context+" · namespace "+v.Target.Namespace+" · "+
+			orUnknown(v.Target.APIGroup)) + "\n")
 	}
 	for _, note := range notes {
 		b.WriteString(ui.Wrap(note, v.text.Width, "  ") + "\n")
@@ -174,30 +150,30 @@ func (v view) write(writer io.Writer, extra []ui.Field) error {
 			b.WriteString(ui.NextCommand(s.text, s.command, "  "))
 		}
 	}
-	fields := []ui.Field{{Label: "Cluster", Value: "OpenBaoCluster " + v.target.Namespace + "/" + v.target.Name +
-		ui.Faint(" · "+orUnknown(v.target.APIGroup))}}
-	if v.requestFile != "" {
-		fields = append(fields, ui.Field{Label: "Request file", Value: commandline.Clean(v.requestFile)})
+	fields := []ui.Field{{Label: "Cluster", Value: "OpenBaoCluster " + v.Target.Namespace + "/" + v.Target.Name +
+		ui.Faint(" · "+orUnknown(v.Target.APIGroup))}}
+	if v.RequestFile != "" {
+		fields = append(fields, ui.Field{Label: "Request file", Value: commandline.Clean(v.RequestFile)})
 	}
 	if v.action.value != "" {
 		fields = append(fields, ui.Field{Label: "Change", Value: v.action.field + " = " + v.action.value})
 	}
-	if v.submission != nil {
-		fields = append(fields, ui.Field{Label: "Submission", Value: submission(v.submission.Outcome)})
+	if v.Submission != nil {
+		fields = append(fields, ui.Field{Label: "Submission", Value: submission(v.Submission.Outcome)})
 	}
 	switch {
-	case v.assessment != nil:
-		value := assessmentState(v.assessment.State)
-		if reasons := Reasons(v.assessment); reasons != "" {
+	case v.Assessment != nil:
+		value := assessmentState(v.Assessment.State)
+		if reasons := Reasons(v.Assessment); reasons != "" {
 			value += ui.Faint(" · " + reasons)
 		}
 		fields = append(fields, ui.Field{Label: "Observation", Value: value})
-	case v.result == "accepted":
+	case v.ResultCode == "accepted":
 		fields = append(fields, ui.Field{Label: "Observation", Value: ui.Faint("not requested")})
 	}
 	fields = append(fields, extra...)
 	b.WriteString("\n" + ui.Fields(fields, "  "))
-	if table := render.CollectionTable(v.collection, false, "  "); table != "" {
+	if table := render.CollectionTable(v.Collection, false, "  "); table != "" {
 		b.WriteString("\n" + ui.Heading("Collection problems") + "\n" + table)
 	}
 	if _, err := io.WriteString(writer, b.String()); err != nil {
@@ -207,14 +183,14 @@ func (v view) write(writer io.Writer, extra []ui.Field) error {
 }
 
 func (v view) canContinue() bool {
-	if v.requestFile == "" {
+	if v.RequestFile == "" {
 		return false
 	}
-	switch v.result {
+	switch v.ResultCode {
 	case "observed", "invalid_request_target", "resource_deleted", "resource_replaced":
 		return false
 	}
-	return v.readOnly || v.submission.canObserve()
+	return v.ReadOnly || v.Submission.canObserve()
 }
 
 // step is a suggested next action, optionally with a command to copy.
@@ -225,13 +201,13 @@ type step struct {
 
 // outcome maps result codes to a verdict, explanation, and next steps. Codes remain in JSON.
 func (v view) outcome() (ui.Tone, string, []string, []step) {
-	if v.readOnly {
+	if v.ReadOnly {
 		return v.observationOutcome()
 	}
-	name, a := v.target.Name, v.action
+	name, a := v.Target.Name, v.action
 	status := step{"Check the current state:", v.statusCommand()}
 	resume := step{text: "Review the pause before requesting a separate resume. Maintenance never resumes reconciliation."}
-	switch v.result {
+	switch v.ResultCode {
 	case "dry_run_accepted":
 		return ui.Good, "Dry run: the API server would accept " + a.field + " = " + a.value,
 			[]string{"Nothing was changed."}, nil
@@ -248,7 +224,7 @@ func (v view) outcome() (ui.Tone, string, []string, []step) {
 		return ui.Good, a.noun + " requested for " + name, notes, next
 	case "observed":
 		notes := []string{a.observed}
-		if v.submission != nil && v.submission.Outcome == OutcomeUnknown {
+		if v.Submission != nil && v.Submission.Outcome == OutcomeUnknown {
 			notes = append(notes, "The original submission outcome remains unknown. Later evidence shows the requested state.")
 		}
 		return ui.Good, a.noun + " confirmed for " + name, notes, nil
@@ -272,7 +248,7 @@ func (v view) outcome() (ui.Tone, string, []string, []step) {
 			[]string{"Later evidence was incomplete, so the operator's response is unknown. The request was not retried."},
 			[]step{status}
 	case "unknown":
-		if v.submission != nil && v.submission.DryRun {
+		if v.Submission != nil && v.Submission.DryRun {
 			return ui.Unknown, "Dry run outcome unknown",
 				[]string{"The server response did not confirm validation. No persistent change was requested."}, nil
 		}
@@ -288,7 +264,7 @@ func (v view) outcome() (ui.Tone, string, []string, []step) {
 			[]step{status}
 	case "invalid":
 		notes := []string{"Check the request and validation rules. The request was not retried."}
-		if v.submission != nil && v.submission.StatusCode == http.StatusUnprocessableEntity {
+		if v.Submission != nil && v.Submission.StatusCode == http.StatusUnprocessableEntity {
 			notes = []string{
 				"HTTP 422 can mean that validation rejected the object or that a concurrent change failed a patch test.",
 				"Admission can check existing fields. Ask the platform owner to review the policy. The request was not retried.",
@@ -312,23 +288,23 @@ func (v view) outcome() (ui.Tone, string, []string, []step) {
 	case "invalid_control_request", "invalid_restart_request":
 		return ui.Bad, "Not submitted: the request could not be built", nil, nil
 	default:
-		if v.submission == nil {
-			notes := []string{"OpenBaoCluster " + name + " " + render.TargetResult(v.result) + ". Nothing was submitted."}
+		if v.Submission == nil {
+			notes := []string{"OpenBaoCluster " + name + " " + render.TargetResult(v.ResultCode) + ". Nothing was submitted."}
 			var next []step
-			if v.result == "not_found" {
-				next = []step{{"Check the namespace and context, or list clusters:", render.ClusterCommand(v.target, "list")}}
+			if v.ResultCode == "not_found" {
+				next = []step{{"Check the namespace and context, or list clusters:", render.ClusterCommand(v.Target, "list")}}
 			}
 			return ui.Bad, "Could not read the cluster", notes, next
 		}
-		return ui.Unknown, "Result: " + ui.Humanize(v.result), nil, []step{status}
+		return ui.Unknown, "Result: " + ui.Humanize(v.ResultCode), nil, []step{status}
 	}
 }
 
 func (v view) observationOutcome() (ui.Tone, string, []string, []step) {
 	status := []step{{"Check the current state:", v.statusCommand()}}
-	switch v.result {
+	switch v.ResultCode {
 	case "observed":
-		return ui.Good, v.action.noun + " confirmed for " + v.target.Name, []string{v.action.observed}, nil
+		return ui.Good, v.action.noun + " confirmed for " + v.Target.Name, []string{v.action.observed}, nil
 	case "observation_blocked":
 		return ui.Warn, "Observation blocked", []string{"A restriction prevents confirmation of the saved request."}, status
 	case "observation_incomplete":
@@ -342,15 +318,15 @@ func (v view) observationOutcome() (ui.Tone, string, []string, []step) {
 			[]string{"Check the kubeconfig cluster, API endpoint, namespace, and API group. No target was read."}, nil
 	default:
 		return ui.Unknown, "Observation incomplete",
-			[]string{"The requested state could not be assessed: " + ui.Humanize(v.result) + "."}, status
+			[]string{"The requested state could not be assessed: " + ui.Humanize(v.ResultCode) + "."}, status
 	}
 }
 
 func (v view) hasReason(reason operations.AssessmentReason) bool {
-	if v.assessment == nil {
+	if v.Assessment == nil {
 		return false
 	}
-	for _, r := range v.assessment.Reasons {
+	for _, r := range v.Assessment.Reasons {
 		if r == reason {
 			return true
 		}
@@ -360,7 +336,7 @@ func (v view) hasReason(reason operations.AssessmentReason) bool {
 
 // statusCommand builds a follow-up for the same local connection and selected API group.
 func (v view) statusCommand() string {
-	return render.ClusterCommand(v.target, "status", v.target.Name)
+	return render.ClusterCommand(v.Target, "status", v.Target.Name)
 }
 
 func submission(outcome Outcome) string {
@@ -435,7 +411,7 @@ func reasonPhrase(reason operations.AssessmentReason) string {
 	case operations.ReasonInvalidField:
 		return "a field cannot be interpreted"
 	case operations.ReasonGeneration:
-		return "the operator has not observed the change yet"
+		return "the operator has not confirmed the current cluster generation"
 	case operations.ReasonNotConfigured:
 		return "the requested value is not configured"
 	case operations.ReasonPauseCondition:
