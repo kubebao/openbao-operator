@@ -105,16 +105,12 @@ type testCompositeReconciler struct {
 
 func (r *testCompositeReconciler) Reconcile(ctx context.Context, req reconcile.Request) (reconcile.Result, error) {
 	statusReconciler := &openBaoClusterStatusReconciler{parent: r.parent}
-	workloadReconciler := &openBaoClusterWorkloadReconciler{parent: r.parent}
-	adminOpsReconciler := &openBaoClusterAdminOpsReconciler{parent: r.parent}
+	lifecycle := &lifecycleReconciler{parent: r.parent}
 
 	if result, err := statusReconciler.Reconcile(ctx, req); err != nil {
 		return result, err
 	}
-	if result, err := workloadReconciler.Reconcile(ctx, req); err != nil {
-		return result, err
-	}
-	if result, err := adminOpsReconciler.Reconcile(ctx, req); err != nil {
+	if result, err := lifecycle.Reconcile(ctx, req); err != nil {
 		return result, err
 	}
 	return statusReconciler.Reconcile(ctx, req)

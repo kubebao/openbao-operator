@@ -61,7 +61,7 @@ func testWorkloadRetriesDiscovery(t *testing.T, pending bool) {
 			},
 		},
 	})
-	r := &openBaoClusterWorkloadReconciler{parent: &OpenBaoClusterReconciler{
+	r := &lifecycleReconciler{parent: &OpenBaoClusterReconciler{
 		Client: c, Applications: app.NewApplications(app.ApplicationsConfig{
 			Client: c, APIReader: c, WorkloadReconcilers: []app.SubReconciler{infra},
 			WorkloadPolicy: app.DefaultWorkloadResultPolicy(),
@@ -85,7 +85,7 @@ func testWorkloadRetriesDiscovery(t *testing.T, pending bool) {
 	reconcile := func() *api.ControllerErrorStatus {
 		t.Helper()
 		var recorded error
-		result, err := r.reconcileCluster(t.Context(), logr.Discard(), cluster, func(err error) { recorded = err })
+		result, err := r.reconcileWorkload(t.Context(), logr.Discard(), cluster, func(err error) { recorded = err })
 		require.NoError(t, err)
 		require.Equal(t, 5*time.Second, result.RequeueAfter)
 		require.ErrorIs(t, recorded, failure)

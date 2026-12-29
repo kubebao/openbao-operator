@@ -9,7 +9,7 @@ import (
 )
 
 // ControllerRuntime groups the controller-runtime and operator process
-// dependencies shared across workload, adminops, and status reconciliation.
+// dependencies shared by lifecycle and status reconciliation.
 type ControllerRuntime struct {
 	APIReader        client.Reader
 	AdmissionTracker *admission.Tracker

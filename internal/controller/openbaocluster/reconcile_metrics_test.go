@@ -21,7 +21,7 @@ import (
 )
 
 func TestClusterReconcileMetrics_OwnerAbsent(t *testing.T) {
-	for _, controller := range []string{controllerNameWorkload, controllerNameAdminOps, controllerNameStatus} {
+	for _, controller := range []string{controllerNameLifecycle, controllerNameStatus} {
 		t.Run(controller, func(t *testing.T) {
 			key := client.ObjectKey{Namespace: "metrics", Name: t.Name()}
 			c := fake.NewClientBuilder().WithScheme(newOpenBaoClusterTestScheme(t)).Build()
@@ -38,7 +38,7 @@ func TestClusterReconcileMetrics_OwnerAbsent(t *testing.T) {
 }
 
 func TestClusterReconcileMetrics_DeletingOwner(t *testing.T) {
-	for _, controller := range []string{controllerNameWorkload, controllerNameAdminOps} {
+	for _, controller := range []string{controllerNameLifecycle} {
 		for _, pending := range []bool{true, false} {
 			t.Run(fmt.Sprintf("%s/pending=%t", controller, pending), func(t *testing.T) {
 				key := client.ObjectKey{Namespace: "metrics", Name: t.Name()}
@@ -122,10 +122,8 @@ func deletingMetricsCluster(key client.ObjectKey, pending bool) *openbaov1alpha1
 
 func metricTestClusterReconciler(parent *OpenBaoClusterReconciler, controller string) reconcile.Reconciler {
 	switch controller {
-	case controllerNameWorkload:
-		return &openBaoClusterWorkloadReconciler{parent: parent}
-	case controllerNameAdminOps:
-		return &openBaoClusterAdminOpsReconciler{parent: parent}
+	case controllerNameLifecycle:
+		return &lifecycleReconciler{parent: parent}
 	default:
 		return &openBaoClusterStatusReconciler{parent: parent}
 	}

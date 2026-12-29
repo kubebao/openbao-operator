@@ -33,10 +33,7 @@ func (r *OpenBaoClusterReconciler) emitSecurityWarningEvents(ctx context.Context
 	now := time.Now().UTC()
 	current := cluster
 	refresh := func() error {
-		reader := r.APIReader
-		if reader == nil {
-			reader = r.Client
-		}
+		reader := r.liveReader()
 		var live openbaov1alpha1.OpenBaoCluster
 		if err := reader.Get(ctx, client.ObjectKeyFromObject(cluster), &live); err != nil {
 			return err

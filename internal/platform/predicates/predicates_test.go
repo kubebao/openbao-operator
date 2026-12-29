@@ -39,6 +39,31 @@ func baseClusterForPredicate() *openbaov1alpha1.OpenBaoCluster {
 	}
 }
 
+func TestReservationChanges(t *testing.T) {
+	before := baseClusterForPredicate()
+	now := metav1.Now()
+	for _, tc := range []struct {
+		name string
+		edit func(*openbaov1alpha1.OpenBaoCluster)
+		wake bool
+	}{
+		{"renewal", func(c *openbaov1alpha1.OpenBaoCluster) { c.Status.OperationLock.RenewedAt = &now }, false},
+		{"progress", func(c *openbaov1alpha1.OpenBaoCluster) { c.Status.OperationLock.Message = "waiting" }, false},
+		{"request replaced", func(c *openbaov1alpha1.OpenBaoCluster) { c.Status.OperationLock.RequestUID = "another" }, true},
+		{"reacquired", func(c *openbaov1alpha1.OpenBaoCluster) { c.Status.OperationLock.AcquiredAt = &now }, true},
+		{"released", func(c *openbaov1alpha1.OpenBaoCluster) { c.Status.OperationLock = nil }, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			current := before.DeepCopy()
+			tc.edit(current)
+			opts := OpenBaoClusterPredicateOptions{ReconcileOnOperationLock: true}
+			if got := shouldReconcileOpenBaoClusterUpdate(opts, before, current); got != tc.wake {
+				t.Fatalf("reconcile = %v, want %v", got, tc.wake)
+			}
+		})
+	}
+}
+
 func TestShouldReconcileOpenBaoClusterUpdate_MetadataAndGeneration(t *testing.T) {
 	t.Parallel()
 

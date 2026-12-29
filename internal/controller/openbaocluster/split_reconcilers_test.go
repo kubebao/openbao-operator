@@ -34,7 +34,7 @@ func (s workloadSubReconcilerStub) Reconcile(context.Context, logr.Logger, *open
 	return recon.Result{RequeueAfter: s.delay}, s.err
 }
 
-func TestOpenBaoClusterAdminOpsReconcilerReconcile_UsesAPIReaderWhenAvailable(t *testing.T) {
+func TestLifecycleReconcilerReconcile_UsesAPIReaderWhenAvailable(t *testing.T) {
 	t.Parallel()
 
 	scheme := newOpenBaoClusterTestScheme(t)
@@ -58,7 +58,7 @@ func TestOpenBaoClusterAdminOpsReconcilerReconcile_UsesAPIReaderWhenAvailable(t 
 		WithObjects(cluster.DeepCopy()).
 		Build()
 
-	reconciler := &openBaoClusterAdminOpsReconciler{
+	reconciler := &lifecycleReconciler{
 		parent: &OpenBaoClusterReconciler{
 			Client: cachedClient,
 			ControllerRuntime: ControllerRuntime{
@@ -75,7 +75,7 @@ func TestOpenBaoClusterAdminOpsReconcilerReconcile_UsesAPIReaderWhenAvailable(t 
 	}
 }
 
-func TestOpenBaoClusterWorkloadReconciler_SteadyStateRequeue(t *testing.T) {
+func TestLifecycleReconciler_SteadyStateRequeue(t *testing.T) {
 	permanentErr := operatorerrors.WithReason(
 		constants.ReasonImageVersionMismatch,
 		operatorerrors.WrapPermanentConfig(errors.New("image version does not match spec.version")),
@@ -137,7 +137,7 @@ func TestOpenBaoClusterWorkloadReconciler_SteadyStateRequeue(t *testing.T) {
 				}),
 			}
 
-			result, err := (&openBaoClusterWorkloadReconciler{parent: parent}).reconcileCluster(
+			result, err := (&lifecycleReconciler{parent: parent}).reconcileWorkload(
 				context.Background(),
 				logr.Discard(),
 				cluster,
@@ -195,8 +195,7 @@ func TestWorkloadAndAdminOpsWaitForClusterFinalizer(t *testing.T) {
 		name       string
 		reconciler admissionRuntimeTestReconciler
 	}{
-		{name: "workload", reconciler: &openBaoClusterWorkloadReconciler{parent: parent}},
-		{name: "adminops", reconciler: &openBaoClusterAdminOpsReconciler{parent: parent}},
+		{name: "lifecycle", reconciler: &lifecycleReconciler{parent: parent}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -221,15 +220,9 @@ func TestReconcilers_PauseWhenTenantNamespaceProvisioningIsIncomplete(t *testing
 		newReconciler func(parent *OpenBaoClusterReconciler) admissionRuntimeTestReconciler
 	}{
 		{
-			name: "workload",
+			name: "lifecycle",
 			newReconciler: func(parent *OpenBaoClusterReconciler) admissionRuntimeTestReconciler {
-				return &openBaoClusterWorkloadReconciler{parent: parent}
-			},
-		},
-		{
-			name: "adminops",
-			newReconciler: func(parent *OpenBaoClusterReconciler) admissionRuntimeTestReconciler {
-				return &openBaoClusterAdminOpsReconciler{parent: parent}
+				return &lifecycleReconciler{parent: parent}
 			},
 		},
 		{

@@ -56,16 +56,20 @@ func TestAPIMigrationHoldSuppressesAdminOperations(t *testing.T) {
 			request := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cluster)}
 			before := &api.OpenBaoCluster{}
 			require.NoError(t, c.Get(t.Context(), request.NamespacedName, before))
-			r := &openBaoClusterAdminOpsReconciler{parent: parent}
+			r := &lifecycleReconciler{parent: parent}
 			for range 2 {
 				result, err := r.Reconcile(t.Context(), request)
 				require.NoError(t, err)
-				require.Equal(t, ctrl.Result{}, result)
+				require.Positive(t, result.RequeueAfter, "workload refresh continues during the hold")
 			}
 			require.Zero(t, patches, "hold must prevent entering operation/status applications")
 			after := &api.OpenBaoCluster{}
 			require.NoError(t, c.Get(t.Context(), request.NamespacedName, after))
-			require.Equal(t, before, after, "hold must not reserve operations, acknowledge requests, or change history")
+			require.Equal(t, before.Status.OperationLock, after.Status.OperationLock)
+			require.Equal(t, before.Status.Upgrade, after.Status.Upgrade)
+			require.Equal(t, before.Status.UpgradeRequests, after.Status.UpgradeRequests)
+			require.Equal(t, before.Status.Backup, after.Status.Backup)
+			require.Nil(t, after.Status.AdminOps)
 
 			// A new process normally supplies this value. Direct invocation here
 			// proves the ordinary application path remains reachable when false.
@@ -94,7 +98,7 @@ func TestAPIMigrationHoldPreservesWorkloadPolicyAndStatusPaths(t *testing.T) {
 		}),
 	}
 	request := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cluster)}
-	_, err := (&openBaoClusterWorkloadReconciler{parent: parent}).Reconcile(t.Context(), request)
+	_, err := (&lifecycleReconciler{parent: parent}).Reconcile(t.Context(), request)
 	require.NoError(t, err)
 	require.Equal(t, 1, workload.calls)
 	require.Equal(t, 1, policy.calls, "authentication/policy repair remains reachable")

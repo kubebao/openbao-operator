@@ -16,72 +16,32 @@ import (
 	operatorpredicates "github.com/kubebao/openbao-operator/internal/platform/predicates"
 )
 
-// SetupWithManager sets up the OpenBaoCluster controllers with the Manager.
-// It registers three controller-runtime controllers that watch OpenBaoCluster:
-// workload (certs/infra/init), adminops (upgrade/backup), and status (finalizers/conditions).
-//
-// In single-tenant mode, the controller uses Owns() watches for event-driven reconciliation.
-// In multi-tenant mode, the controller uses polling-based reconciliation to avoid requiring
-// cluster-wide list/watch permissions.
+// SetupWithManager serializes installation changes for each cluster.
+// Observations stay on a separate queue so a slow operation does not
+// prevent the operator from reporting cluster health.
 func (r *OpenBaoClusterReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	if r.Applications == nil {
 		return fmt.Errorf("OpenBaoCluster applications are not configured")
 	}
+	lifecycle := ctrl.NewControllerManagedBy(mgr).For(&openbaov1alpha1.OpenBaoCluster{})
+	// Multi-tenant installations use direct reads and timed refreshes.
+	// Only the single-tenant role can watch namespaced children.
 	if r.SingleTenantMode {
-		return r.setupSingleTenantMode(mgr)
+		lifecycle = lifecycle.Owns(&appsv1.StatefulSet{}).Owns(&corev1.Service{}).Owns(&corev1.ConfigMap{}).
+			Owns(&corev1.Secret{}).Owns(&batchv1.Job{}).Owns(&corev1.ServiceAccount{})
 	}
-	return r.setupMultiTenantMode(mgr)
-}
-
-// setupSingleTenantMode configures the controller for single-tenant mode.
-// This mode uses Owns() watches for event-driven reconciliation, providing
-// immediate reaction to child resource changes (StatefulSet, Service, etc.).
-// This requires list/watch permissions in the watched namespace.
-func (r *OpenBaoClusterReconciler) setupSingleTenantMode(mgr ctrl.Manager) error {
-	// Workload controller with Owns() watches for event-driven reconciliation.
-	// Also reacts to BlueGreen status changes to clean up temporary services after upgrades.
-	if err := ctrl.NewControllerManagedBy(mgr).
-		For(&openbaov1alpha1.OpenBaoCluster{}).
-		Owns(&appsv1.StatefulSet{}).
-		Owns(&corev1.Service{}).
-		Owns(&corev1.ConfigMap{}).
-		Owns(&corev1.Secret{}).
-		Owns(&batchv1.Job{}).
-		Owns(&corev1.ServiceAccount{}).
-		WithEventFilter(operatorpredicates.OpenBaoClusterPredicateWithOptions(operatorpredicates.OpenBaoClusterPredicateOptions{
-			ReconcileOnAcceptedUpgradeStrategy: true,
-			ReconcileOnBlueGreenStatus:         true,
-			ReconcileOnOperationLock:           true,
-		})).
-		WithOptions(controller.Options{
-			MaxConcurrentReconciles: 2,
-			RateLimiter:             newControllerRateLimiter(),
-		}).
-		Named(controllerNameWorkload).
-		Complete(&openBaoClusterWorkloadReconciler{parent: r}); err != nil {
+	if err := lifecycle.WithEventFilter(operatorpredicates.OpenBaoClusterPredicateWithOptions(operatorpredicates.OpenBaoClusterPredicateOptions{
+		ReconcileOnAcceptedUpgradeStrategy: true,
+		ReconcileOnBlueGreenStatus:         true,
+		ReconcileOnOperationLock:           true,
+		ReconcileOnUpgradeStatus:           true,
+		ReconcileOnBackupStatus:            true,
+		ReconcileOnBreakGlass:              true,
+	})).WithOptions(controller.Options{MaxConcurrentReconciles: 2, RateLimiter: newControllerRateLimiter()}).
+		Named(controllerNameLifecycle).Complete(&lifecycleReconciler{parent: r}); err != nil {
 		return err
 	}
-
-	// AdminOps controller for upgrades/backups
-	if err := ctrl.NewControllerManagedBy(mgr).
-		For(&openbaov1alpha1.OpenBaoCluster{}).
-		WithEventFilter(operatorpredicates.OpenBaoClusterPredicateWithOptions(operatorpredicates.OpenBaoClusterPredicateOptions{
-			ReconcileOnUpgradeStatus: true,
-			ReconcileOnBackupStatus:  true,
-		})).
-		Owns(&batchv1.Job{}). // Watch Jobs for backup completion
-		WithOptions(controller.Options{
-			MaxConcurrentReconciles: 1,
-			RateLimiter:             newControllerRateLimiter(),
-		}).
-		Named(controllerNameAdminOps).
-		Complete(&openBaoClusterAdminOpsReconciler{parent: r}); err != nil {
-		return err
-	}
-
-	// Status controller for finalizer and condition aggregation
-	if err := ctrl.NewControllerManagedBy(mgr).
-		For(&openbaov1alpha1.OpenBaoCluster{}).
+	return ctrl.NewControllerManagedBy(mgr).For(&openbaov1alpha1.OpenBaoCluster{}).
 		WithEventFilter(operatorpredicates.OpenBaoClusterPredicateWithOptions(operatorpredicates.OpenBaoClusterPredicateOptions{
 			ReconcileOnUpgradeStatus:   true,
 			ReconcileOnBackupStatus:    true,
@@ -89,84 +49,8 @@ func (r *OpenBaoClusterReconciler) setupSingleTenantMode(mgr ctrl.Manager) error
 			ReconcileOnBreakGlass:      true,
 			ReconcileOnWorkloadError:   true,
 			ReconcileOnAdminOpsError:   true,
-		})).
-		WithOptions(controller.Options{
-			MaxConcurrentReconciles: 1,
-			RateLimiter:             newControllerRateLimiter(),
-		}).
-		Named(controllerNameStatus).
-		Complete(&openBaoClusterStatusReconciler{parent: r}); err != nil {
-		return err
-	}
-
-	return nil
-}
-
-// setupMultiTenantMode configures the controller for multi-tenant mode.
-// SECURITY: To preserve the zero-trust model, the controller does not
-// register ownership watches (Owns) for child resources like StatefulSets,
-// Services, ConfigMaps, Jobs, Secrets, ServiceAccounts, or Ingresses. Ownership
-// watches require cluster-wide list/watch permissions for those resource
-// types, which conflicts with the design where the controller only has
-// namespace-scoped permissions via tenant Roles. Instead, the controller
-// reconciles child resources when the OpenBaoCluster itself changes or via
-// explicit requeues in the reconciliation logic.
-func (r *OpenBaoClusterReconciler) setupMultiTenantMode(mgr ctrl.Manager) error {
-	// Workload controller: reconciles certs/infra/init. Also reacts to BlueGreen status changes
-	// to clean up temporary services after upgrades.
-	if err := ctrl.NewControllerManagedBy(mgr).
-		For(&openbaov1alpha1.OpenBaoCluster{}).
-		WithEventFilter(operatorpredicates.OpenBaoClusterPredicateWithOptions(operatorpredicates.OpenBaoClusterPredicateOptions{
-			ReconcileOnAcceptedUpgradeStrategy: true,
-			ReconcileOnBlueGreenStatus:         true,
-			ReconcileOnOperationLock:           true,
-		})).
-		WithOptions(controller.Options{
-			MaxConcurrentReconciles: 2,
-			RateLimiter:             newControllerRateLimiter(),
-		}).
-		Named(controllerNameWorkload).
-		Complete(&openBaoClusterWorkloadReconciler{parent: r}); err != nil {
-		return err
-	}
-
-	// AdminOps controller: runs upgrades and backups.
-	if err := ctrl.NewControllerManagedBy(mgr).
-		For(&openbaov1alpha1.OpenBaoCluster{}).
-		WithEventFilter(operatorpredicates.OpenBaoClusterPredicateWithOptions(operatorpredicates.OpenBaoClusterPredicateOptions{
-			ReconcileOnUpgradeStatus: true,
-			ReconcileOnBackupStatus:  true,
-		})).
-		WithOptions(controller.Options{
-			MaxConcurrentReconciles: 1,
-			RateLimiter:             newControllerRateLimiter(),
-		}).
-		Named(controllerNameAdminOps).
-		Complete(&openBaoClusterAdminOpsReconciler{parent: r}); err != nil {
-		return err
-	}
-
-	// Status controller: owns finalizer and condition/status aggregation.
-	if err := ctrl.NewControllerManagedBy(mgr).
-		For(&openbaov1alpha1.OpenBaoCluster{}).
-		WithEventFilter(operatorpredicates.OpenBaoClusterPredicateWithOptions(operatorpredicates.OpenBaoClusterPredicateOptions{
-			ReconcileOnUpgradeStatus:   true,
-			ReconcileOnBackupStatus:    true,
-			ReconcileOnBlueGreenStatus: true,
-			ReconcileOnBreakGlass:      true,
-			ReconcileOnWorkloadError:   true,
-			ReconcileOnAdminOpsError:   true,
-		})).
-		WithOptions(controller.Options{
-			MaxConcurrentReconciles: 1,
-			RateLimiter:             newControllerRateLimiter(),
-		}).
-		Named(controllerNameStatus).
-		Complete(&openBaoClusterStatusReconciler{parent: r}); err != nil {
-		return err
-	}
-
-	return nil
+		})).WithOptions(controller.Options{MaxConcurrentReconciles: 1, RateLimiter: newControllerRateLimiter()}).
+		Named(controllerNameStatus).Complete(&openBaoClusterStatusReconciler{parent: r})
 }
 
 func newControllerRateLimiter() workqueue.TypedRateLimiter[ctrl.Request] {

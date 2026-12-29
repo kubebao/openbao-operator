@@ -439,7 +439,7 @@ var _ = Describe("OpenBaoCluster Reconcile", func() {
 				Applications: newTestOpenBaoClusterApplications(testApplicationsOptions{}),
 			}
 
-			result, err := (&openBaoClusterWorkloadReconciler{parent: parent}).Reconcile(ctx, req)
+			result, err := (&lifecycleReconciler{parent: parent}).Reconcile(ctx, req)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(result.RequeueAfter).To(BeZero())
 

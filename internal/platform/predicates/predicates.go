@@ -41,7 +41,7 @@ type OpenBaoClusterPredicateOptions struct {
 	ReconcileOnWorkloadError bool
 	// ReconcileOnAdminOpsError enables reconciliation when status.adminOps.lastError changes.
 	ReconcileOnAdminOpsError bool
-	// ReconcileOnOperationLock enables reconciliation when status.operationLock changes.
+	// ReconcileOnOperationLock watches acquisitions, transfers and releases.
 	ReconcileOnOperationLock bool
 }
 
@@ -102,7 +102,7 @@ func shouldReconcileOpenBaoClusterUpdate(
 	if opts.ReconcileOnAdminOpsError && !equality.Semantic.DeepEqual(adminOpsLastError(oldCluster), adminOpsLastError(newCluster)) {
 		return true
 	}
-	if opts.ReconcileOnOperationLock && !equality.Semantic.DeepEqual(oldCluster.Status.OperationLock, newCluster.Status.OperationLock) {
+	if opts.ReconcileOnOperationLock && reservationChanged(oldCluster.Status.OperationLock, newCluster.Status.OperationLock) {
 		return true
 	}
 
@@ -133,6 +133,15 @@ func shouldReconcileOpenBaoClusterUpdate(
 
 	// Filter out status-only updates
 	return false
+}
+
+// The lifecycle queue renews its own lock. Enqueuing a heartbeat or a
+// progress message would bypass the operation's requested retry interval.
+func reservationChanged(old, current *openbaov1alpha1.OperationLockStatus) bool {
+	if old == nil || current == nil {
+		return old != current
+	}
+	return old.Operation != current.Operation || old.Holder != current.Holder || old.RequestUID != current.RequestUID || !old.AcquiredAt.Equal(current.AcquiredAt)
 }
 
 func workloadLastError(cluster *openbaov1alpha1.OpenBaoCluster) *openbaov1alpha1.ControllerErrorStatus {

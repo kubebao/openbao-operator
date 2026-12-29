@@ -10,11 +10,12 @@ import (
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	adminopsapp "github.com/kubebao/openbao-operator/internal/app/openbaocluster/adminops"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
+	operatorerrors "github.com/kubebao/openbao-operator/internal/platform/errors"
 	recon "github.com/kubebao/openbao-operator/internal/platform/reconcile"
 )
 
 // ApplicationsConfig contains the already-wired collaborators used by the
-// three OpenBaoCluster controller-runtime controllers.
+// Lifecycle and Health controller-runtime controllers.
 type ApplicationsConfig struct {
 	Client                   client.Client
 	APIReader                client.Reader
@@ -85,13 +86,22 @@ func (a *Applications) ReconcileAdminOps(
 		return recon.Result{}, nil
 	}
 
-	return a.config.AdminOpsApplication.Reconcile(
+	result, err := a.config.AdminOpsApplication.Reconcile(
 		ctx,
 		logger,
 		original,
 		cluster,
 		adminopsapp.ErrorRecorder(recordError),
 	)
+	// Both phases can reject the same input. Once the operation error has
+	// been recorded, wait for a spec edit on permanent configuration errors.
+	if operatorerrors.IsPermanent(err) {
+		reason, _ := operatorerrors.Reason(err)
+		if _, wait := a.config.WorkloadPolicy.PermanentConfigurationReason[reason]; wait {
+			return result, nil
+		}
+	}
+	return result, err
 }
 
 // GatherStatusState observes the runtime state used by status evaluation.

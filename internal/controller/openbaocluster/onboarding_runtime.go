@@ -19,10 +19,7 @@ func (r *OpenBaoClusterReconciler) pauseForTenantOnboarding(ctx context.Context,
 		return ctrl.Result{}, nil, false
 	}
 
-	reader := r.APIReader
-	if reader == nil {
-		reader = r.Client
-	}
+	reader := r.liveReader()
 
 	roleBinding := &rbacv1.RoleBinding{}
 	err := reader.Get(ctx, types.NamespacedName{Namespace: namespace, Name: constants.TenantRoleBindingName}, roleBinding)
