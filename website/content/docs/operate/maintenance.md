@@ -10,7 +10,7 @@ verifiedBy:
   - cli/internal/cli/control_recovery_test.go
   - cli/internal/cli/restart_restrictions_test.go
   - cli/internal/control/submit.go
-  - client/operations/restart_assessment.go
+  - cli/internal/operations/restart_assessment.go
   - config/policy/openbao-lock-managed-resource-mutations.yaml
   - config/rbac/openbaocluster_maintenance_role.yaml
   - internal/controller/openbaocluster/split_reconcilers.go
