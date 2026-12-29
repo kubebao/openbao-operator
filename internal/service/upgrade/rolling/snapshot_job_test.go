@@ -1512,16 +1512,19 @@ func TestPrefixRetrySnapshotOnEqualRevisions(t *testing.T) {
 	require.Empty(t, cluster.Status.Upgrade.PreUpgradeSnapshotJobName)
 }
 
+const replacementSnapshotVoterUID = "replacement-voter-uid"
+
+type retrySnapshotCase struct {
+	name          string
+	replan        bool
+	versionChange bool
+	interrupted   bool
+	reverted      bool
+	invalidate    func(*retryResetPlan)
+}
+
 func TestPrefixRetrySnapshotAfterAnotherCorrection(t *testing.T) {
-	const newUID = "replacement-voter-uid"
-	for _, tc := range []struct {
-		name          string
-		replan        bool
-		versionChange bool
-		interrupted   bool
-		reverted      bool
-		invalidate    func(*retryResetPlan)
-	}{
+	for _, tc := range []retrySnapshotCase{
 		{name: "replacement on the first correction"},
 		{name: "replacement survives replanning", replan: true},
 		{name: "version upgrade replanned after replacement", versionChange: true, replan: true},
@@ -1531,125 +1534,135 @@ func TestPrefixRetrySnapshotAfterAnotherCorrection(t *testing.T) {
 		{name: "restored template before another correction", interrupted: true, reverted: true},
 		{name: "restored template observed before replanning", interrupted: true, replan: true, reverted: true},
 		{name: "unselected voter", invalidate: func(p *retryResetPlan) { p.Pods = p.Pods[1:] }},
-		{name: "original UID", invalidate: func(p *retryResetPlan) { p.Pods[0].UID = newUID }},
+		{name: "original UID", invalidate: func(p *retryResetPlan) { p.Pods[0].UID = replacementSnapshotVoterUID }},
 		{name: "another cluster", invalidate: func(p *retryResetPlan) { p.Context.Cluster = "different-cluster" }},
 		{name: "another StatefulSet", invalidate: func(p *retryResetPlan) { p.Context.StatefulSet = "different-statefulset" }},
 		{name: "another attempt", invalidate: func(p *retryResetPlan) { p.Context.Attempt = "different-attempt" }},
 		{name: "missing plan revision", invalidate: func(p *retryResetPlan) { p.Context.Revision = "" }},
 		{name: "invalid checkpoint", invalidate: func(p *retryResetPlan) { p.Pods[0].UID = "" }},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			ctx := t.Context()
-			cluster := newPreUpgradeSnapshotCluster()
-			cluster.Generation = 2
-			cluster.Spec.Upgrade.PreUpgradeSnapshot = false
-			if !tc.versionChange {
-				cluster.Spec.Version = "v" + cluster.Status.CurrentVersion
-			}
-			if tc.reverted {
-				// A probe correction can restore the original template without changing the image.
-				cluster.Spec.Version = cluster.Status.CurrentVersion
-			}
-			cluster.Spec.Upgrade.Requests = &openbaov1alpha1.UpgradeRequestConfig{Retry: "correct-probe"}
-			cluster.Status.Upgrade = &openbaov1alpha1.UpgradeProgress{
-				ExecutionID: "attempt", TargetVersion: cluster.Spec.Version, CurrentPartition: 3,
-				Failure: &openbaov1alpha1.ControllerErrorStatus{Reason: upgrade.ReasonStepDownTimeout},
-			}
-			sts := snapshotVoters(cluster, 3)
-			image := constants.GetOpenBaoImage(cluster.Spec.Version)
-			sts.Annotations[constants.AnnotationResolvedMainImage] = image
-			sts.Spec.Template.Spec.Containers = []corev1.Container{{Name: constants.ContainerBao, Image: image}}
-			sts.Status.CurrentRevision, sts.Status.UpdateRevision = "old", "first-correction"
-			objects := retrySnapshotVoters(cluster, sts)
-			m := newPreUpgradeSnapshotManager(cluster, objects...)
-			retry := func() {
-				t.Helper()
-				require.ErrorContains(t, m.resetRolloutPodsForRetry(ctx, testLogger(), cluster), "Raft voter rollout guard")
-				require.NoError(t, m.client.Get(ctx, client.ObjectKeyFromObject(sts), sts))
-			}
-			retry()
-			plan, found, err := readRetryResetPlan(sts)
-			require.NoError(t, err)
-			require.True(t, found)
-			require.Len(t, plan.Pods, 3)
-			held, err := m.snapshotBeforeFirstRelease(ctx, cluster)
-			require.NoError(t, err)
-			require.True(t, held, "a plan alone cannot confirm a replacement")
-
-			// Replace one Pod, then publish another correction before the
-			// retry can reset the remaining voters.
-			pod := &corev1.Pod{}
-			require.NoError(t, m.client.Get(ctx, client.ObjectKey{Namespace: sts.Namespace, Name: plan.Pods[0].Name}, pod))
-			if tc.interrupted && tc.replan {
-				pod.Finalizers = []string{"test.kubebao.org/hold"}
-				require.NoError(t, m.client.Update(ctx, pod))
-			}
-			require.NoError(t, m.client.Delete(ctx, pod))
-			if tc.interrupted {
-				// Workload publishes a new template while Kubernetes is recreating
-				// the voter. A replan must retain the original UID across that gap.
-				sts.Status.UpdateRevision = "intermediate"
-				if tc.reverted {
-					sts.Status.UpdateRevision = sts.Status.CurrentRevision
-				}
-				require.NoError(t, m.client.Status().Update(ctx, sts))
-				if tc.replan {
-					require.ErrorContains(t, m.resetRolloutPodsForRetry(ctx, testLogger(), cluster), "waiting for voter identity")
-					require.NoError(t, m.client.Get(ctx, client.ObjectKeyFromObject(pod), pod))
-					require.NotNil(t, pod.DeletionTimestamp)
-					pod.Finalizers = nil
-					require.NoError(t, m.client.Update(ctx, pod))
-					pod.DeletionTimestamp = nil
-					require.ErrorContains(t, m.resetRolloutPodsForRetry(ctx, testLogger(), cluster), "waiting for voter recreation")
-					require.NoError(t, m.client.Get(ctx, client.ObjectKeyFromObject(sts), sts))
-					saved, ok, err := readRetryResetPlan(sts)
-					require.NoError(t, err)
-					require.True(t, ok)
-					require.Equal(t, plan, saved)
-				}
-			}
-			pod.UID, pod.ResourceVersion = newUID, ""
-			pod.Labels[appsv1.StatefulSetRevisionLabel] = sts.Status.UpdateRevision
-			pod.Spec.Containers[0].Image = image
-			require.NoError(t, m.client.Create(ctx, pod))
-			if tc.invalidate != nil {
-				tc.invalidate(&plan)
-				data, err := json.Marshal(plan)
-				require.NoError(t, err)
-				sts.Annotations[constants.AnnotationVoterRetryReset] = string(data)
-				require.NoError(t, m.client.Update(ctx, sts))
-			}
-			if tc.interrupted && tc.replan {
-				retry()
-				saved, ok, err := readRetryResetPlan(sts)
-				require.NoError(t, err)
-				require.True(t, ok)
-				require.True(t, saved.PriorReplacement)
-			}
-			sts.Status.UpdateRevision = "second-correction"
-			require.NoError(t, m.client.Status().Update(ctx, sts))
-			if tc.replan {
-				retry()
-			}
-			cluster.Spec.Upgrade.PreUpgradeSnapshot = true
-			for range 2 {
-				name, ready, err := m.prepareRollingSnapshot(ctx, testLogger(), cluster)
-				require.Empty(t, name)
-				if tc.invalidate != nil {
-					require.ErrorIs(t, err, errPartitionRetry)
-					require.False(t, ready)
-					break
-				}
-				require.NoError(t, err)
-				require.True(t, ready, "a retry must not start a snapshot after replacing a voter")
-				retry()
-			}
-			jobs := &batchv1.JobList{}
-			require.NoError(t, m.client.List(ctx, jobs))
-			require.Empty(t, jobs.Items)
-			require.Empty(t, cluster.Status.Upgrade.PreUpgradeSnapshotJobName)
-		})
+		t.Run(tc.name, tc.exerciseRetry)
 	}
+}
+
+func (tc retrySnapshotCase) exerciseRetry(t *testing.T) {
+	t.Helper()
+	ctx := t.Context()
+	cluster := newPreUpgradeSnapshotCluster()
+	cluster.Generation = 2
+	cluster.Spec.Upgrade.PreUpgradeSnapshot = false
+	if !tc.versionChange {
+		cluster.Spec.Version = "v" + cluster.Status.CurrentVersion
+	}
+	if tc.reverted {
+		// A probe correction can restore the original template without changing the image.
+		cluster.Spec.Version = cluster.Status.CurrentVersion
+	}
+	cluster.Spec.Upgrade.Requests = &openbaov1alpha1.UpgradeRequestConfig{Retry: "correct-probe"}
+	cluster.Status.Upgrade = &openbaov1alpha1.UpgradeProgress{
+		ExecutionID: "attempt", TargetVersion: cluster.Spec.Version, CurrentPartition: 3,
+		Failure: &openbaov1alpha1.ControllerErrorStatus{Reason: upgrade.ReasonStepDownTimeout},
+	}
+	sts := snapshotVoters(cluster, 3)
+	image := constants.GetOpenBaoImage(cluster.Spec.Version)
+	sts.Annotations[constants.AnnotationResolvedMainImage] = image
+	sts.Spec.Template.Spec.Containers = []corev1.Container{{Name: constants.ContainerBao, Image: image}}
+	sts.Status.CurrentRevision, sts.Status.UpdateRevision = "old", "first-correction"
+	objects := retrySnapshotVoters(cluster, sts)
+	m := newPreUpgradeSnapshotManager(cluster, objects...)
+	retry := func() {
+		t.Helper()
+		require.ErrorContains(t, m.resetRolloutPodsForRetry(ctx, testLogger(), cluster), "Raft voter rollout guard")
+		require.NoError(t, m.client.Get(ctx, client.ObjectKeyFromObject(sts), sts))
+	}
+	retry()
+	plan, found, err := readRetryResetPlan(sts)
+	require.NoError(t, err)
+	require.True(t, found)
+	require.Len(t, plan.Pods, 3)
+	held, err := m.snapshotBeforeFirstRelease(ctx, cluster)
+	require.NoError(t, err)
+	require.True(t, held, "a plan alone cannot confirm a replacement")
+
+	tc.replaceVoter(t, m, cluster, sts, plan)
+	if tc.invalidate != nil {
+		tc.invalidate(&plan)
+		data, err := json.Marshal(plan)
+		require.NoError(t, err)
+		sts.Annotations[constants.AnnotationVoterRetryReset] = string(data)
+		require.NoError(t, m.client.Update(ctx, sts))
+	}
+	if tc.interrupted && tc.replan {
+		retry()
+		saved, ok, err := readRetryResetPlan(sts)
+		require.NoError(t, err)
+		require.True(t, ok)
+		require.True(t, saved.PriorReplacement)
+	}
+	sts.Status.UpdateRevision = "second-correction"
+	require.NoError(t, m.client.Status().Update(ctx, sts))
+	if tc.replan {
+		retry()
+	}
+	cluster.Spec.Upgrade.PreUpgradeSnapshot = true
+	for range 2 {
+		name, ready, err := m.prepareRollingSnapshot(ctx, testLogger(), cluster)
+		require.Empty(t, name)
+		if tc.invalidate != nil {
+			require.ErrorIs(t, err, errPartitionRetry)
+			require.False(t, ready)
+			break
+		}
+		require.NoError(t, err)
+		require.True(t, ready, "a retry must not start a snapshot after replacing a voter")
+		retry()
+	}
+	jobs := &batchv1.JobList{}
+	require.NoError(t, m.client.List(ctx, jobs))
+	require.Empty(t, jobs.Items)
+	require.Empty(t, cluster.Status.Upgrade.PreUpgradeSnapshotJobName)
+}
+
+func (tc retrySnapshotCase) replaceVoter(t *testing.T, m *Manager, cluster *openbaov1alpha1.OpenBaoCluster, sts *appsv1.StatefulSet, plan retryResetPlan) {
+	t.Helper()
+	ctx := t.Context()
+	// Replace one Pod, then publish another correction before the
+	// retry can reset the remaining voters.
+	pod := &corev1.Pod{}
+	require.NoError(t, m.client.Get(ctx, client.ObjectKey{Namespace: sts.Namespace, Name: plan.Pods[0].Name}, pod))
+	if tc.interrupted && tc.replan {
+		pod.Finalizers = []string{"test.kubebao.org/hold"}
+		require.NoError(t, m.client.Update(ctx, pod))
+	}
+	require.NoError(t, m.client.Delete(ctx, pod))
+	if tc.interrupted {
+		// Workload publishes a new template while Kubernetes is recreating
+		// the voter. A replan must retain the original UID across that gap.
+		sts.Status.UpdateRevision = "intermediate"
+		if tc.reverted {
+			sts.Status.UpdateRevision = sts.Status.CurrentRevision
+		}
+		require.NoError(t, m.client.Status().Update(ctx, sts))
+		if tc.replan {
+			require.ErrorContains(t, m.resetRolloutPodsForRetry(ctx, testLogger(), cluster), "waiting for voter identity")
+			require.NoError(t, m.client.Get(ctx, client.ObjectKeyFromObject(pod), pod))
+			require.NotNil(t, pod.DeletionTimestamp)
+			pod.Finalizers = nil
+			require.NoError(t, m.client.Update(ctx, pod))
+			pod.DeletionTimestamp = nil
+			require.ErrorContains(t, m.resetRolloutPodsForRetry(ctx, testLogger(), cluster), "waiting for voter recreation")
+			require.NoError(t, m.client.Get(ctx, client.ObjectKeyFromObject(sts), sts))
+			saved, ok, err := readRetryResetPlan(sts)
+			require.NoError(t, err)
+			require.True(t, ok)
+			require.Equal(t, plan, saved)
+		}
+	}
+	pod.UID, pod.ResourceVersion = replacementSnapshotVoterUID, ""
+	pod.Labels[appsv1.StatefulSetRevisionLabel] = sts.Status.UpdateRevision
+	pod.Spec.Containers[0].Image = constants.GetOpenBaoImage(cluster.Spec.Version)
+	require.NoError(t, m.client.Create(ctx, pod))
+
 }
 
 func TestPrefixRetryRechecksLiveVotersBeforeRecordingSnapshot(t *testing.T) {
