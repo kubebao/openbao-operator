@@ -2,6 +2,7 @@ package statusops
 
 import (
 	"github.com/go-logr/logr"
+	"k8s.io/apimachinery/pkg/api/meta"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
@@ -27,6 +28,14 @@ func determineStatusRequeue(
 	if state.Available() && *state.ReadyReplicas != original.Status.ReadyReplicas {
 		logger.V(1).Info("All serving voters became ready",
 			"readyReplicas", *state.ReadyReplicas, "previousReadyReplicas", original.Status.ReadyReplicas)
+		return recon.Result{RequeueAfter: constants.RequeueShort}
+	}
+
+	// Health does not watch Pods. Even if all voters are Ready now, the
+	// next replacement can finish before the steady-state refresh.
+	template := meta.FindStatusCondition(cluster.Status.Conditions, string(openbaov1alpha1.ConditionVoterTemplateCurrent))
+	rolling := cluster.Status.Upgrade != nil || template != nil && template.Reason == ReasonRolloutInProgress
+	if rolling && !state.UpgradeFailed {
 		return recon.Result{RequeueAfter: constants.RequeueShort}
 	}
 

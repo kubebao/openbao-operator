@@ -309,6 +309,42 @@ func TestOriginalBlueReplacementStillCounts(t *testing.T) {
 	require.Equal(t, metav1.ConditionTrue, findCondition(t, c, api.ConditionVoterTemplateCurrent).Status)
 }
 
+func TestReadyVoterRefreshDuringReplacement(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name                        string
+		rolling                     *api.UpgradeProgress
+		mixed, missingSource, short bool
+	}{
+		{name: "stable voters"},
+		{name: "ordinary template rollout", mixed: true, short: true},
+		{name: "rolling upgrade before adoption is known", rolling: &api.UpgradeProgress{TargetVersion: activeVoterVersion}, missingSource: true, short: true},
+		{name: "failed rolling upgrade", rolling: &api.UpgradeProgress{Failure: &api.ControllerErrorStatus{Reason: "Timeout"}}, mixed: true},
+		{name: "historical image without its source", missingSource: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, f := activePool()
+			c.Status.Upgrade = tc.rolling
+			if tc.mixed {
+				f.Pods[0].Labels[appsv1.StatefulSetRevisionLabel] = "earlier"
+				f.StatefulSet.Status.UpdatedReplicas--
+			}
+			if tc.missingSource {
+				delete(f.StatefulSet.Annotations, constants.AnnotationVoterTemplateSource)
+			}
+			state := observePool(t, c, f)
+			require.True(t, state.Available())
+			// A second pass starts from an unchanged Ready count.
+			result := ApplyPolicy(logr.Discard(), PolicyInput{Cluster: c, Original: c.DeepCopy(), State: state, Now: metav1.Now()})
+			if tc.short {
+				require.Equal(t, constants.RequeueShort, result.RequeueAfter)
+			} else {
+				require.Zero(t, result.RequeueAfter)
+			}
+		})
+	}
+}
+
 func TestRetainedVotersAfterPromotion(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -351,13 +387,16 @@ func TestRetainedVotersAfterPromotion(t *testing.T) {
 				maps.Copy(p.Labels, sts.Spec.Template.Labels)
 				p.Labels[appsv1.StatefulSetRevisionLabel] = sts.Status.CurrentRevision
 			}
-			observePool(t, c, f)
+			state := observePool(t, c, f)
 			require.Equal(t, ptr.To(int32(3)), c.Status.Voters.ReadyReplicas)
 			require.Equal(t, ptr.To(int32(0)), c.Status.Voters.UpdatedReplicas)
 			require.Equal(t, metav1.ConditionTrue, findCondition(t, c, api.ConditionAvailable).Status)
 			cond := findCondition(t, c, api.ConditionVoterTemplateCurrent)
 			require.Equal(t, metav1.ConditionFalse, cond.Status)
 			require.Equal(t, tc.reason, cond.Reason)
+			if tc.reason == ReasonVoterTemplateRetained {
+				require.Zero(t, determineStatusRequeue(logr.Discard(), state, c, c).RequeueAfter)
+			}
 		})
 	}
 }
@@ -375,6 +414,7 @@ func TestServingBlueCannotProveCandidateAdoption(t *testing.T) {
 	require.Equal(t, activeVoterVersion, c.Status.OpenBao.Version)
 	require.Nil(t, c.Status.Voters.UpdatedReplicas)
 	require.Equal(t, metav1.ConditionUnknown, findCondition(t, c, api.ConditionVoterTemplateCurrent).Status)
+	require.Zero(t, determineStatusRequeue(logr.Discard(), state, c, c).RequeueAfter)
 }
 
 func TestPartialPoolCannotReportWholePool(t *testing.T) {

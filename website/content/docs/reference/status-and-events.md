@@ -79,6 +79,10 @@ kubectl -n <namespace> get openbaocluster <name> -o json | jq '{
 The following fields describe the active voter pool. They exclude steady read replicas. A missing value
 means the operator could not establish that fact. A count of zero means the operator observed zero.
 
+Status describes the last observation. The operator normally schedules the next health check in one minute.
+During a rolling upgrade or template rollout, it requests another check in five seconds, even when all voters
+are Ready. Reconciliation can take longer. A deliberate hold after promotion does not trigger faster checks.
+
 For example, if you request three voters while five still serve, `Available=True` means all five are Ready.
 If two lose readiness, `Available=False` once the Pod and StatefulSet counts agree.
 While the counts disagree, `Available` is `Unknown` and `voters.readyReplicas` is absent.
