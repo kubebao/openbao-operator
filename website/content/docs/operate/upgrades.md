@@ -115,6 +115,28 @@ upgrade. A queued upgrade takes its own snapshot.
 The operator waits for the required Job to succeed before it releases the first voter. A late success
 from the old Job cannot start the rollout. If the replacement fails, you might have no new recovery point.
 
+### Recover a failed rolling snapshot
+
+Check the Job conditions. A nonzero failed Pod count alone does not mean the Job failed. For a
+version upgrade, Kubernetes retries failed Pods in the same Job up to its backoff limit of three.
+For a [prefix-only change](#change-a-version-prefix-during-a-rolling-update), the Job has no retries.
+
+If `Failed=True`, inspect the failed Job and correct the cause. The operator keeps that Job for the
+current generation. Restarting the controller does not reset the retry count.
+
+- If the cause is in the cluster spec, correcting the spec starts a new generation. The operator
+  schedules the old Job for cleanup.
+- If you repaired an external dependency, check `status.upgrade`. If it is absent and all voters
+  still run the original image, restore the original version and image in the spec. Wait for the
+  original workload to settle before [requesting the upgrade again](#request-the-version-change).
+  The new generation gets a separate snapshot Job.
+- If `status.upgrade` already identifies a rolling attempt, keep the accepted target. Check the
+  [rolling recovery procedure](#recover-a-held-rolling-failure) before changing any inputs.
+
+The default managed-resource admission policy blocks direct Job deletion by cluster users.
+Only if both admission policy and Kubernetes RBAC permit deletion can you retry the same generation
+by deleting the terminally failed Job.
+
 ## Change strategies on an existing cluster
 
 Change only the strategy, then wait for the operator to accept it. Do not combine the strategy transition with a
@@ -268,15 +290,7 @@ keeps the original start time to identify that Job. The original timeout still a
 If the Job expires, the same rollout can resume or retry without taking another snapshot of a partially
 updated cluster. Changing the target version starts a separate upgrade.
 
-If the pre-upgrade snapshot for a prefix change fails, inspect the failed Job. The operator stops retrying
-while that Job exists for the current generation. If the cause is in the cluster spec, correct it to
-[start a new generation](#avoid-spec-edits-during-a-rolling-snapshot). The operator schedules the failed
-Job for cleanup and retries cleanup separately if necessary.
-
-If you corrected an external dependency, the default managed-resource admission policy blocks direct Job
-deletion by cluster users. Withdraw the upgrade and wait for the original workload to settle before you
-submit the corrected request. Only if both admission policy and Kubernetes RBAC permit deletion can you
-retry the same generation by deleting the failed Job.
+If the snapshot fails, [recover the snapshot](#recover-a-failed-rolling-snapshot) before continuing.
 
 If you also reduce the voter count before the upgrade starts, the partition protects all voters still in the
 StatefulSet. For example, when you scale from five voters to three, the operator keeps partition 5 until the

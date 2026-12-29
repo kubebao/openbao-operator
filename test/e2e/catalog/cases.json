@@ -3022,10 +3022,11 @@
       "recovery"
     ],
     "steps": [
-      "Triggering a rolling upgrade with pre-upgrade snapshots enabled",
-      "Waiting for the first pre-upgrade snapshot job to fail while rollout stays blocked",
+      "Checking that the snapshot Job retries its Pods before the rollout starts",
+      "Waiting for a terminal failure without replacing any voter or the Job",
       "Repairing the backup policy in OpenBao without changing the cluster generation",
-      "Verifying the failed snapshot job is recycled and a fresh attempt succeeds",
+      "Withdrawing the request and waiting for cleanup of the failed snapshot",
+      "Resubmitting the upgrade and checking the snapshot for the new generation",
       "Verifying the rolling upgrade proceeds only after the snapshot succeeds"
     ],
     "focused": false,
