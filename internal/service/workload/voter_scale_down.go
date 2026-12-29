@@ -84,8 +84,8 @@ func AssessVoters(cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet, spec Sta
 		return VoterChange{Replicas: current, Action: FinishVoterRollout}
 	}
 	// A new attempt can only start once the selected population exists.
-	// Complete growth before refreshing even a fully partitioned target.
-	if spec.Replicas > current {
+	// Grow first when the retained revision can still join the serving pool.
+	if spec.Replicas > current && portworkload.RollingVoters(cluster, sts) > current {
 		return VoterChange{Replicas: spec.Replicas, Action: GrowServingVoters}
 	}
 	if v.needsFrozenRefresh(cluster, image) {
@@ -337,7 +337,7 @@ func FrozenVoterPublicationForReadRecovery(
 	}
 	v := readVoterTemplate(sts)
 	published, ok := v.upgradePublication(cluster)
-	if !ok || published.Replicas != portworkload.RollingVoters(cluster, published.Replicas) ||
+	if !ok || published.Replicas != portworkload.RollingVoters(cluster, sts) ||
 		!v.changesVersion(cluster) || !v.hasDistinctRevisions() || !v.frozenAtCurrentRevision() {
 		return portworkload.VoterPublication{}, false
 	}

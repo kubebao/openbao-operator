@@ -79,7 +79,7 @@ func (m *Manager) prepareRollingTemplate(
 	}
 	// A paused expansion can revalidate at one live voter. Its partition
 	// protects a multi-voter target, so retain the rollout fingerprint.
-	if *existing.Spec.Replicas == 1 && !template.holdsUpgradeGrowth(cluster) {
+	if *existing.Spec.Replicas == 1 && !template.holdsUpgradeGrowth(cluster) && !template.expandingHeldVoter(cluster) {
 		handled, err := m.prepareSingleVoter(ctx, cluster, template, desired, fingerprint, promotion)
 		if handled || err != nil {
 			return err
@@ -109,7 +109,7 @@ func (m *Manager) prepareSingleVoter(
 	}
 	if desired.Spec.Replicas != nil && *desired.Spec.Replicas > 1 {
 		direct := !pendingVersionUpgrade(cluster) && !portworkload.NeedsVoterImageCheck(cluster, desired) &&
-			!template.expandingHeldVoter(cluster) && portworkload.VoterPartition(existing) == 0
+			portworkload.VoterPartition(existing) == 0
 		return direct, nil
 	}
 	if portworkload.PrefixChangesImage(cluster, existing, desired) {

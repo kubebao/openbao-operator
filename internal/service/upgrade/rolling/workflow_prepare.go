@@ -176,7 +176,7 @@ func (m *Manager) startUpgradeExecutionIfNeeded(
 	if m.candidate != nil && (m.candidate.Voters == nil || sts.UID != m.candidate.Voters.UID || !statefulSetTemplateCurrent(sts, cluster)) {
 		return fmt.Errorf("%w: waiting for the published voter revision", errPartitionRetry)
 	}
-	if replicas != portworkload.RollingVoters(cluster, replicas) {
+	if replicas != portworkload.RollingVoters(cluster, sts) {
 		return fmt.Errorf("%w: waiting for the requested voter growth", errPartitionRetry)
 	}
 	inputs := attemptInputs(cluster, replicas)
@@ -277,7 +277,7 @@ func (m *Manager) recordInProgressMetrics(metrics *upgrade.Metrics, cluster *ope
 
 	upgrade.SetRunningProgressMetrics(
 		metrics,
-		portworkload.RollingVoters(cluster, 0),
+		portworkload.RollingVoters(cluster, nil),
 		len(cluster.Status.Upgrade.CompletedPods),
 		cluster.Status.Upgrade.CurrentPartition,
 	)

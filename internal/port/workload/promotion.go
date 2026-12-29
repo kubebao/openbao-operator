@@ -76,10 +76,21 @@ func ActiveSingleVoterRollout(cluster *api.OpenBaoCluster, sts *appsv1.StatefulS
 	return SingleVoterRolloutHeld(cluster, sts) && observedVoterPartition(sts)
 }
 
+// PromotedVotersHeld identifies a promoted pool that can still carry
+// discovery settings for joining the retired cluster. A partition can
+// commit before the rolling template, leaving the revisions equal.
+func PromotedVotersHeld(cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet) bool {
+	return isPromotedPool(cluster, sts) && (sts.Spec.UpdateStrategy.Type == appsv1.OnDeleteStatefulSetStrategyType ||
+		VoterPartition(sts) > 0 || HasDistinctVoterRevisions(sts))
+}
+
+func isPromotedPool(cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet) bool {
+	return StableVoterRevision(cluster) != "" && cluster.Status.BlueGreen.Phase == api.PhaseIdle && sts.Name == StableVoterStatefulSetName(cluster)
+}
+
 func heldVoterPromotion(cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet, fingerprint string) bool {
 	if cluster.Status.Upgrade != nil || cluster.Status.CurrentVersion == "" ||
-		StableVoterRevision(cluster) == "" ||
-		cluster.Status.BlueGreen.Phase != api.PhaseIdle || sts.Name != StableVoterStatefulSetName(cluster) ||
+		!isPromotedPool(cluster, sts) ||
 		sts.DeletionTimestamp != nil || sts.UID == "" || !resourceownership.HasManagedControllerOwnerProof(sts, cluster, api.GroupVersion.WithKind("OpenBaoCluster")) {
 		return false
 	}

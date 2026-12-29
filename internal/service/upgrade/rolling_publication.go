@@ -127,7 +127,7 @@ func MatchesRollingPublication(
 	attempt, ok := parseRollingAttempt(progress.ExecutionID)
 	// The first pass can still see a pending reduction. Use the same
 	// accepted count as a resumed attempt. Older IDs used the spec count.
-	voters := portworkload.RollingVoters(cluster, 0)
+	voters := portworkload.RollingVoters(cluster, nil)
 	return ok && progress.ExecutionID == rollingPublicationID(cluster, sts, publication, attempt, voters)
 }
 
@@ -140,7 +140,7 @@ func NewRollingPublicationID(
 	// as the execution request. RollingExecution restores it on resume.
 	return rollingPublicationID(cluster, sts, publication, rollingAttemptV1{
 		Generation: cluster.Generation, Attempt: id, ReadinessSeconds: int64(readiness / time.Second),
-	}, portworkload.RollingVoters(cluster, publication.Replicas))
+	}, portworkload.RollingVoters(cluster, sts))
 }
 
 func rollingPublicationID(

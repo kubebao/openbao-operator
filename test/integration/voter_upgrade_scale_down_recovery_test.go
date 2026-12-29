@@ -147,6 +147,34 @@ func TestGrowthRepairsServingConfig(t *testing.T) {
 	require.EqualValues(t, 5, *f.beforeUpgrade(t).Spec.Replicas)
 }
 
+func TestGrowthRequiresRetainedConfig(t *testing.T) {
+	f := newVoterScaleDownFixture(t, 3)
+	key := client.ObjectKey{Namespace: f.cluster.Namespace, Name: resourceidentity.ConfigMapName(f.cluster)}
+	original := &corev1.ConfigMap{}
+	require.NoError(t, k8sClient.Get(ctx, key, original))
+	require.Len(t, original.Data, 1)
+	f.cluster.Spec.Configuration = &api.OpenBaoConfiguration{LogLevel: "debug"}
+	frozen := publishFrozenVoterUpgrade(t, f)
+	cm := &corev1.ConfigMap{}
+	require.NoError(t, k8sClient.Get(ctx, key, cm))
+	for filename := range original.Data {
+		delete(cm.Data, filename)
+	}
+	require.NotEmpty(t, cm.Data, "keep the target key")
+	require.NoError(t, f.operator.Update(ctx, cm))
+	f.cluster.Spec.Replicas = 5
+	require.NoError(t, k8sClient.Update(ctx, f.cluster))
+	require.Equal(t, frozen.Spec, f.beforeUpgrade(t).Spec, "the new voters would mount the missing serving key")
+	require.NoError(t, k8sClient.Get(ctx, key, cm))
+	for filename, content := range original.Data {
+		cm.Data[filename] = content
+	}
+	require.NoError(t, f.operator.Update(ctx, cm))
+	held := f.beforeUpgrade(t)
+	require.EqualValues(t, 5, portworkload.VoterPartition(held))
+	require.EqualValues(t, 3, *held.Spec.Replicas)
+}
+
 func TestGrowthAfterFrozenVoterPublication(t *testing.T) {
 	t.Setenv("RELATED_IMAGE_OPENBAO", "openbao/openbao")
 	for _, initial := range []int32{1, 3} {
@@ -157,10 +185,7 @@ func TestGrowthAfterFrozenVoterPublication(t *testing.T) {
 				require.NoError(t, k8sClient.Update(ctx, f.cluster))
 				frozen := f.reconcile(t)
 				require.Equal(t, initial, portworkload.VoterPartition(frozen))
-				frozen.Status.UpdateRevision = "new"
-				frozen.Status.UpdatedReplicas = 0
-				frozen.Status.ObservedGeneration = frozen.Generation
-				require.NoError(t, k8sClient.Status().Update(ctx, frozen))
+				reportVoterRollout(t, f.original, frozen, initial, scaleDownInitialVersion)
 				target := initial + 2
 				f.cluster.Spec.Replicas = target
 				require.NoError(t, k8sClient.Update(ctx, f.cluster))
@@ -182,7 +207,10 @@ func TestGrowthAfterFrozenVoterPublication(t *testing.T) {
 				// A count change invalidates the previous preparation. New voters
 				// must join at the serving revision before the attempt can bind.
 				createPoolClaimRange(t, f.cluster, f.cluster.Name, initial, target)
-				reportVoterRollout(t, f.original, grown, target, scaleDownInitialVersion)
+				grown.Status.ObservedGeneration = grown.Generation
+				grown.Status.Replicas, grown.Status.ReadyReplicas, grown.Status.CurrentReplicas = target, target, target
+				require.NoError(t, k8sClient.Status().Update(ctx, grown))
+				createVoterPodsFrom(t, f.original, grown, initial, scaleDownInitialVersion)
 				f.raft.voters = int(target)
 				refreshed := f.reconcile(t)
 				if initial == 1 {

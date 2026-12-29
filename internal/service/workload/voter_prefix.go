@@ -21,11 +21,23 @@ import (
 
 func (v voterTemplate) expandingHeldVoter(cluster *openbaov1alpha1.OpenBaoCluster) bool {
 	sts := v.sts
-	// A strategy switch can precede the conversion from OnDelete. A failed
-	// expansion can also leave a full partition above the original voter.
-	return *sts.Spec.Replicas == 1 && cluster.Spec.Replicas > 1 && !v.hasReplacementHold() &&
-		(sts.Spec.UpdateStrategy.Type == appsv1.OnDeleteStatefulSetStrategyType || portworkload.VoterPartition(sts) > 0) &&
-		(portworkload.RetainedBlueVoter(cluster, sts) || portworkload.VersionPrefixDiffers(cluster) || portworkload.HasVoterPrefixHold(sts))
+	if cluster.Status.Upgrade != nil || cluster.Spec.Replicas <= *sts.Spec.Replicas || v.hasReplacementHold() {
+		return false
+	}
+	if *sts.Spec.Replicas == 1 {
+		// Protect ordinal zero across a strategy change or interrupted expansion.
+		return (sts.Spec.UpdateStrategy.Type == appsv1.OnDeleteStatefulSetStrategyType || portworkload.VoterPartition(sts) > 0) &&
+			(portworkload.RetainedBlueVoter(cluster, sts) || portworkload.VersionPrefixDiffers(cluster) || portworkload.HasVoterPrefixHold(sts))
+	}
+	// Publish normal voter discovery at the retained size before growth.
+	if !portworkload.PromotedVotersHeld(cluster, sts) || v.changesVersion(cluster) ||
+		(!pendingVersionUpgrade(cluster) && !portworkload.VersionPrefixDiffers(cluster)) {
+		return false
+	}
+	if sts.Spec.UpdateStrategy.Type == appsv1.OnDeleteStatefulSetStrategyType {
+		return sts.Status.ObservedGeneration >= sts.Generation && sts.Status.Replicas == *sts.Spec.Replicas && allReplicasCurrentAndReady(sts)
+	}
+	return v.frozenAtCurrentRevision()
 }
 
 // Compare the request with the voters under the partition. The published

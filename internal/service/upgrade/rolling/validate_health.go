@@ -27,7 +27,7 @@ func (m *Manager) verifyClusterHealth(ctx context.Context, logger logr.Logger, c
 		}
 		return err
 	}
-	if voters != portworkload.RollingVoters(cluster, voters) {
+	if voters != portworkload.RollingVoters(cluster, sts) {
 		return transientClusterStatef(upgrade.ReasonClusterNotReady, "waiting for voter growth from %d to %d", voters, cluster.Spec.Replicas)
 	}
 

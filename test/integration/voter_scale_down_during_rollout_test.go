@@ -494,12 +494,17 @@ func reportVoterRolloutRevision(t *testing.T, old, sts *appsv1.StatefulSet, part
 		UpdatedReplicas: replicas - partition, CurrentRevision: "old", UpdateRevision: updateRevision,
 	}
 	require.NoError(t, k8sClient.Status().Update(ctx, sts))
+	createVoterPodsFrom(t, old, sts, 0, version)
+}
+
+func createVoterPodsFrom(t *testing.T, old, sts *appsv1.StatefulSet, first int32, version string) {
+	t.Helper()
 	creator := newPrivilegedImpersonatedClient(t, "system:serviceaccount:kube-system:statefulset-controller")
 	owner := metav1.NewControllerRef(sts, appsv1.SchemeGroupVersion.WithKind("StatefulSet"))
-	for ordinal := range replicas {
+	for ordinal := first; ordinal < *sts.Spec.Replicas; ordinal++ {
 		template, revision, registered := old.Spec.Template.DeepCopy(), "old", scaleDownInitialVersion
-		if ordinal >= partition {
-			template, revision, registered = sts.Spec.Template.DeepCopy(), updateRevision, version
+		if ordinal >= sts.Status.CurrentReplicas {
+			template, revision, registered = sts.Spec.Template.DeepCopy(), sts.Status.UpdateRevision, version
 		}
 		name := fmt.Sprintf("%s-%d", sts.Name, ordinal)
 		template.Labels[appsv1.StatefulSetRevisionLabel] = revision

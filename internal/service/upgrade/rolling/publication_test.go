@@ -19,6 +19,7 @@ import (
 	api "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	"github.com/kubebao/openbao-operator/internal/port/adminops"
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade"
 )
 
@@ -196,18 +197,35 @@ func TestSingleVoterKeepsAcceptedRequestAfterRelease(t *testing.T) {
 }
 
 func TestRollingStartBeforeReduction(t *testing.T) {
+	testStartBeforeResize(t, 5, 3)
+}
+
+func TestRollingStartBeforePromotedGrowth(t *testing.T) {
+	testStartBeforeResize(t, 3, 5)
+}
+
+func testStartBeforeResize(t *testing.T, serving, desired int32) {
+	t.Helper()
 	ctx := t.Context()
 	cluster, objects := rollingLifecycleObjects(false)
 	cluster.Status.Initialized = true
-	cluster.Spec.Replicas = 3
+	cluster.Spec.Replicas = desired
 	sts := objects[0].(*appsv1.StatefulSet)
-	sts.Spec.Replicas = ptr.To(int32(5))
+	sts.Spec.Replicas = ptr.To(serving)
+	if desired > serving {
+		cluster.Status.BlueGreen = &api.BlueGreenStatus{BlueRevision: "green", Phase: api.PhaseIdle}
+		cluster.Status.AcceptedUpgradeStrategy = api.UpdateStrategyRollingUpdate
+		sts.Name = portworkload.StableVoterStatefulSetName(cluster)
+	}
 	setStartPublication(cluster, sts)
-	sts.Spec.UpdateStrategy.RollingUpdate.Partition = ptr.To(int32(5))
+	sts.Spec.UpdateStrategy.RollingUpdate.Partition = ptr.To(max(serving, desired))
 	scheme := newScheme()
 	f := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(cluster).WithObjects(cluster, sts, testClusterCASecret(cluster))
-	for i := range 5 {
-		f.WithObjects(readyRollingTestPod(cluster, i, i == 0))
+	for i := range serving {
+		pod := readyRollingTestPod(cluster, int(i), i == 0)
+		pod.Name = portworkload.StableVoterPodName(cluster, i)
+		pod.Labels["statefulset.kubernetes.io/pod-name"] = pod.Name
+		f.WithObjects(pod)
 	}
 	c := f.Build()
 	m := newManagerWithClientFactory(c, scheme, nil, rollingTestClientFactory(), nil).
@@ -215,11 +233,11 @@ func TestRollingStartBeforeReduction(t *testing.T) {
 	require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(cluster), cluster))
 	require.NoError(t, m.verifyClusterHealth(ctx, logr.Discard(), cluster))
 	require.NoError(t, m.startUpgradeExecutionIfNeeded(ctx, logr.Discard(), cluster, nil, "rolling", ""))
-	require.EqualValues(t, 3, cluster.Spec.Replicas)
+	require.Equal(t, desired, cluster.Spec.Replicas)
 	require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(cluster), cluster))
-	require.EqualValues(t, 3, cluster.Spec.Replicas)
-	require.EqualValues(t, 5, cluster.Status.Upgrade.CurrentPartition)
-	require.EqualValues(t, 5, cluster.Status.Upgrade.Inputs.Replicas)
+	require.Equal(t, desired, cluster.Spec.Replicas)
+	require.Equal(t, serving, cluster.Status.Upgrade.CurrentPartition)
+	require.Equal(t, serving, cluster.Status.Upgrade.Inputs.Replicas)
 	require.True(t, upgrade.RollingPublicationBound(cluster.Status.Upgrade))
 	require.True(t, m.executionTemplateObserved(sts, cluster), "the first pass still sees the desired count")
 	for _, requested := range []int32{3, 5, 7} {
@@ -232,7 +250,7 @@ func TestRollingStartBeforeReduction(t *testing.T) {
 	}
 
 	// A count change on the StatefulSet invalidates the accepted publication.
-	sts.Spec.Replicas = ptr.To(int32(3))
+	sts.Spec.Replicas = ptr.To(desired)
 	require.False(t, m.executionTemplateObserved(sts, upgrade.RollingExecution(cluster)))
 }
 

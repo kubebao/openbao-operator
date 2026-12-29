@@ -44,7 +44,9 @@ func (m *Manager) GrowServingVoters(ctx context.Context, logger logr.Logger, clu
 	if sts.Spec.Replicas == nil || *sts.Spec.Replicas >= spec.Replicas || !v.canGrowServingRevision(cluster) {
 		return fmt.Errorf("%w: waiting for the serving revision before growth", portworkload.ErrVoterRolloutWaiting)
 	}
-	_, available, err := m.readPublishedVoterConfig(ctx, cluster, sts, configMapNameForSpec(cluster, spec), func() (string, error) {
+	// A full partition creates new Pods from currentRevision. The
+	// published template might mount a different configuration key.
+	_, _, available, err := m.ReadVoterRestartConfig(ctx, cluster, sts, func() (string, error) {
 		return config, nil
 	})
 	if err != nil {
@@ -70,7 +72,7 @@ func (m *Manager) GrowServingVoters(ctx context.Context, logger logr.Logger, clu
 // A late growth request can arrive after publication but before acceptance.
 // A full partition keeps new ordinals on currentRevision too.
 func (v voterTemplate) canGrowServingRevision(cluster *api.OpenBaoCluster) bool {
-	if skipVoterRollout(cluster) || v.hasReplacementHold() {
+	if skipVoterRollout(cluster) || v.hasReplacementHold() || portworkload.PromotedVotersHeld(cluster, v.sts) {
 		return false
 	}
 	if !v.hasDistinctRevisions() {

@@ -54,14 +54,23 @@ func VoterReplicaCount(sts *appsv1.StatefulSet) (int32, error) {
 	return *sts.Spec.Replicas, nil
 }
 
-// RollingVoters returns the population for the version change. Grow before
-// upgrading and reduce only after the retained voters finish. An accepted
-// attempt keeps its population even if the request changes again.
-func RollingVoters(cluster *openbaov1alpha1.OpenBaoCluster, published int32) int32 {
+// RollingVoters selects the population for a new version or returns the
+// count bound to the accepted attempt. A nil set means only the request
+// and any accepted inputs are available.
+func RollingVoters(cluster *openbaov1alpha1.OpenBaoCluster, sts *appsv1.StatefulSet) int32 {
 	if p := cluster.Status.Upgrade; p != nil && p.Inputs != nil {
 		return p.Inputs.Replicas
 	}
-	return max(cluster.Spec.Replicas, published)
+	if sts == nil || sts.Spec.Replicas == nil {
+		return cluster.Spec.Replicas
+	}
+	// The retained Green revision can still join the retired Blue pool
+	// as a non-voter. Install the target with normal discovery before
+	// adding ordinals. Other pools can grow on the serving version.
+	if PromotedVotersHeld(cluster, sts) {
+		return *sts.Spec.Replicas
+	}
+	return max(cluster.Spec.Replicas, *sts.Spec.Replicas)
 }
 
 // VoterPublication identifies the template observed by the StatefulSet controller.
