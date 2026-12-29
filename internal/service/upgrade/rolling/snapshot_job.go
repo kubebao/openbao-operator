@@ -77,10 +77,15 @@ func (m *Manager) bindRecordedSnapshot(ctx context.Context, cluster *openbaov1al
 	if err != nil || job == nil {
 		return err
 	}
-	if job.Annotations[constants.AnnotationSnapshotTransition] != "" {
+	transition := resumedSnapshotPrefix(cluster, cluster.Status.Upgrade) + generation
+	switch job.Annotations[constants.AnnotationSnapshotTransition] {
+	case "":
+		return m.bindSnapshot(ctx, job, transition)
+	case transition:
 		return nil
+	default:
+		return fmt.Errorf("recorded pre-upgrade snapshot Job %s belongs to a different transition", name)
 	}
-	return m.bindSnapshot(ctx, job, resumedSnapshotPrefix(cluster, cluster.Status.Upgrade)+generation)
 }
 
 // A late snapshot for X → A can run at the generation that requests A → B.

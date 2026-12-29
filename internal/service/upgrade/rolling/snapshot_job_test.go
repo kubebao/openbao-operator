@@ -1085,6 +1085,12 @@ func TestLateSnapshotLegacyReceipt(t *testing.T) {
 		require.NoError(t, m.client.Get(ctx, client.ObjectKeyFromObject(job), job))
 		require.Equal(t, m.backupJobName(cluster), job.Annotations[constants.AnnotationSnapshotTransition])
 	}
+	job.Annotations[constants.AnnotationSnapshotTransition] = "another-transition"
+	require.NoError(t, m.client.Update(ctx, job))
+	_, conflictReady, conflictErr := m.prepareRollingSnapshot(ctx, testLogger(), cluster)
+	require.ErrorContains(t, conflictErr, "different transition")
+	require.False(t, conflictReady)
+
 	require.NoError(t, m.client.Delete(ctx, job))
 	name, ready, err := m.prepareRollingSnapshot(ctx, testLogger(), cluster)
 	require.NoError(t, err)
