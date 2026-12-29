@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade"
 )
 
@@ -18,7 +19,7 @@ func FuzzBlueGreenStepperHelpers(f *testing.F) {
 		_, _ = demotionPreconditionsSatisfied(pods, int(currentFailures))
 		_, _ = cleanupPreconditionsSatisfied(pods, int(maxFailures), podSeed%2 == 0)
 
-		autoRollback := autoRollbackConfig{
+		autoRollback := openbaov1alpha1.AutoRollbackConfig{
 			Enabled:             podSeed%2 == 0,
 			OnJobFailure:        jobSeed%2 == 0,
 			OnValidationFailure: jobSeed%3 == 0,

@@ -2,42 +2,44 @@ package bluegreen
 
 import (
 	"testing"
+
+	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 )
 
 func TestExecutorRunID(t *testing.T) {
 	tests := []struct {
 		name             string
-		autoRollback     autoRollbackConfig
+		autoRollback     openbaov1alpha1.AutoRollbackConfig
 		jobFailureCount  int32
 		expectedExecutor string
 	}{
 		{
 			name:             "disabled",
-			autoRollback:     autoRollbackConfig{Enabled: false, OnJobFailure: true},
+			autoRollback:     openbaov1alpha1.AutoRollbackConfig{Enabled: false, OnJobFailure: true},
 			jobFailureCount:  1,
 			expectedExecutor: "",
 		},
 		{
 			name:             "onJobFailure disabled",
-			autoRollback:     autoRollbackConfig{Enabled: true, OnJobFailure: false},
+			autoRollback:     openbaov1alpha1.AutoRollbackConfig{Enabled: true, OnJobFailure: false},
 			jobFailureCount:  2,
 			expectedExecutor: "",
 		},
 		{
 			name:             "attempt 0 uses legacy empty runID",
-			autoRollback:     autoRollbackConfig{Enabled: true, OnJobFailure: true},
+			autoRollback:     openbaov1alpha1.AutoRollbackConfig{Enabled: true, OnJobFailure: true},
 			jobFailureCount:  0,
 			expectedExecutor: "",
 		},
 		{
 			name:             "attempt 1 uses retry-1",
-			autoRollback:     autoRollbackConfig{Enabled: true, OnJobFailure: true},
+			autoRollback:     openbaov1alpha1.AutoRollbackConfig{Enabled: true, OnJobFailure: true},
 			jobFailureCount:  1,
 			expectedExecutor: "retry-1",
 		},
 		{
 			name:             "attempt 2 uses retry-2",
-			autoRollback:     autoRollbackConfig{Enabled: true, OnJobFailure: true},
+			autoRollback:     openbaov1alpha1.AutoRollbackConfig{Enabled: true, OnJobFailure: true},
 			jobFailureCount:  2,
 			expectedExecutor: "retry-2",
 		},
@@ -55,7 +57,7 @@ func TestExecutorRunID(t *testing.T) {
 func TestExecutorJobDecision(t *testing.T) {
 	tests := []struct {
 		name              string
-		autoRollback      autoRollbackConfig
+		autoRollback      openbaov1alpha1.AutoRollbackConfig
 		currentFailures   int32
 		maxFailures       int32
 		result            *JobResult
@@ -65,7 +67,7 @@ func TestExecutorJobDecision(t *testing.T) {
 	}{
 		{
 			name:              "running requeues without changing failure count",
-			autoRollback:      autoRollbackConfig{Enabled: true, OnJobFailure: true},
+			autoRollback:      openbaov1alpha1.AutoRollbackConfig{Enabled: true, OnJobFailure: true},
 			currentFailures:   0,
 			maxFailures:       2,
 			result:            &JobResult{Name: "job", Exists: true, Running: true},
@@ -75,7 +77,7 @@ func TestExecutorJobDecision(t *testing.T) {
 		},
 		{
 			name:              "success completes and resets failure tracking",
-			autoRollback:      autoRollbackConfig{Enabled: true, OnJobFailure: true},
+			autoRollback:      openbaov1alpha1.AutoRollbackConfig{Enabled: true, OnJobFailure: true},
 			currentFailures:   1,
 			maxFailures:       2,
 			result:            &JobResult{Name: "job", Exists: true, Succeeded: true},
@@ -85,7 +87,7 @@ func TestExecutorJobDecision(t *testing.T) {
 		},
 		{
 			name:              "failed retries when enabled and under max",
-			autoRollback:      autoRollbackConfig{Enabled: true, OnJobFailure: true},
+			autoRollback:      openbaov1alpha1.AutoRollbackConfig{Enabled: true, OnJobFailure: true},
 			currentFailures:   0,
 			maxFailures:       2,
 			result:            &JobResult{Name: "job", Exists: true, Failed: true},
@@ -95,7 +97,7 @@ func TestExecutorJobDecision(t *testing.T) {
 		},
 		{
 			name:              "failed triggers rollback when max failures reached",
-			autoRollback:      autoRollbackConfig{Enabled: true, OnJobFailure: true},
+			autoRollback:      openbaov1alpha1.AutoRollbackConfig{Enabled: true, OnJobFailure: true},
 			currentFailures:   1,
 			maxFailures:       2,
 			result:            &JobResult{Name: "job", Exists: true, Failed: true},
@@ -105,7 +107,7 @@ func TestExecutorJobDecision(t *testing.T) {
 		},
 		{
 			name:              "failed holds when autoRollback disabled",
-			autoRollback:      autoRollbackConfig{Enabled: false, OnJobFailure: true},
+			autoRollback:      openbaov1alpha1.AutoRollbackConfig{Enabled: false, OnJobFailure: true},
 			currentFailures:   0,
 			maxFailures:       2,
 			result:            &JobResult{Name: "job", Exists: true, Failed: true},
@@ -115,7 +117,7 @@ func TestExecutorJobDecision(t *testing.T) {
 		},
 		{
 			name:              "failed holds and does not increment past 1 when autoRollback disabled",
-			autoRollback:      autoRollbackConfig{Enabled: false, OnJobFailure: true},
+			autoRollback:      openbaov1alpha1.AutoRollbackConfig{Enabled: false, OnJobFailure: true},
 			currentFailures:   1,
 			maxFailures:       2,
 			result:            &JobResult{Name: "job", Exists: true, Failed: true},
@@ -221,19 +223,19 @@ func TestValidationHookDecision(t *testing.T) {
 func TestPrePromotionHookDecision(t *testing.T) {
 	tests := []struct {
 		name         string
-		autoRollback autoRollbackConfig
+		autoRollback openbaov1alpha1.AutoRollbackConfig
 		result       *JobResult
 		expectedKind phaseOutcomeKind
 	}{
 		{
 			name:         "validation failure follows auto rollback setting",
-			autoRollback: autoRollbackConfig{Enabled: true, OnValidationFailure: true},
+			autoRollback: openbaov1alpha1.AutoRollbackConfig{Enabled: true, OnValidationFailure: true},
 			result:       &JobResult{Name: "hook", Exists: true, Failed: true},
 			expectedKind: phaseOutcomeRollback,
 		},
 		{
 			name:         "validation failure holds when validation rollback disabled",
-			autoRollback: autoRollbackConfig{Enabled: true, OnValidationFailure: false},
+			autoRollback: openbaov1alpha1.AutoRollbackConfig{Enabled: true, OnValidationFailure: false},
 			result:       &JobResult{Name: "hook", Exists: true, Failed: true},
 			expectedKind: phaseOutcomeHold,
 		},

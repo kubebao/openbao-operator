@@ -49,14 +49,6 @@ func (m *Manager) checkAbortConditions(ctx context.Context, logger logr.Logger, 
 	return false, nil
 }
 
-// getMaxJobFailures returns the configured max job failures threshold or default (5).
-func (m *Manager) getMaxJobFailures(cluster *openbaov1alpha1.OpenBaoCluster) int32 {
-	if cluster.Spec.Upgrade.BlueGreen != nil && cluster.Spec.Upgrade.BlueGreen.MaxJobFailures != nil {
-		return *cluster.Spec.Upgrade.BlueGreen.MaxJobFailures
-	}
-	return 5
-}
-
 // refuseRollback keeps the current phase so its executor Job retries under a new run ID.
 func (m *Manager) refuseRollback(logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, reason string) recon.Result {
 	phase := cluster.Status.BlueGreen.Phase

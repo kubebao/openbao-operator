@@ -63,7 +63,8 @@ func (m *Manager) ensurePrePromotionHookComplete(
 	if receiptAdvanced || hookResult == nil {
 		return requeueAfterOutcome(constants.RequeueShort), true, nil
 	}
-	hookDecision, err := prePromotionHookDecision(autoRollbackSettings(cluster), hookResult, "pre-promotion hook failed")
+	policy, _ := rollbackSettings(cluster.Spec.Upgrade)
+	hookDecision, err := prePromotionHookDecision(policy, hookResult, "pre-promotion hook failed")
 	if err != nil {
 		return phaseOutcome{}, true, err
 	}

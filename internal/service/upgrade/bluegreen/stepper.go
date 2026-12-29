@@ -3,6 +3,7 @@ package bluegreen
 import (
 	"fmt"
 
+	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 )
 
@@ -73,7 +74,7 @@ func cleanupPreconditionsSatisfied(greenPods []podSnapshot, desiredGreenPods int
 	return true, ""
 }
 
-func executorRunID(autoRollback autoRollbackConfig, currentFailureCount int32) string {
+func executorRunID(autoRollback openbaov1alpha1.AutoRollbackConfig, currentFailureCount int32) string {
 	shouldRetryOrRollback := autoRollback.Enabled && autoRollback.OnJobFailure
 	if !shouldRetryOrRollback || currentFailureCount <= 0 {
 		return ""
@@ -90,7 +91,7 @@ type executorDecision struct {
 }
 
 func executorJobDecision(
-	autoRollback autoRollbackConfig,
+	autoRollback openbaov1alpha1.AutoRollbackConfig,
 	currentFailureCount int32,
 	maxFailures int32,
 	result *JobResult,
@@ -100,58 +101,31 @@ func executorJobDecision(
 		return executorDecision{}, fmt.Errorf("job result is required")
 	}
 	if maxFailures <= 0 {
-		maxFailures = 5
+		maxFailures = defaultMaxJobFailures
 	}
 
 	if result.Succeeded {
-		return executorDecision{
-			Completed:        true,
-			NextFailureCount: 0,
-			JobFailed:        false,
-			LastJobFailure:   "",
-		}, nil
+		return executorDecision{Completed: true}, nil
 	}
-
 	if result.Running {
-		return executorDecision{
-			Outcome:          requeueAfterOutcome(constants.RequeueShort),
-			NextFailureCount: currentFailureCount,
-			JobFailed:        false,
-			LastJobFailure:   "",
-		}, nil
+		return executorDecision{Outcome: requeueAfterOutcome(constants.RequeueShort), NextFailureCount: currentFailureCount}, nil
 	}
-
 	if !result.Failed {
 		return executorDecision{}, fmt.Errorf("invalid job result: neither running, failed, nor succeeded")
 	}
 
-	shouldRetryOrRollback := autoRollback.Enabled && autoRollback.OnJobFailure
-
-	decision := executorDecision{
-		Completed:      false,
-		JobFailed:      true,
-		LastJobFailure: result.Name,
-	}
-
-	if shouldRetryOrRollback {
-		nextCount := currentFailureCount + 1
-		decision.NextFailureCount = nextCount
-
-		if nextCount >= maxFailures {
-			decision.Outcome = rollback(abortMessage)
-			return decision, nil
-		}
-
-		decision.Outcome = requeueAfterOutcome(constants.RequeueShort)
+	decision := executorDecision{JobFailed: true, LastJobFailure: result.Name}
+	if !autoRollback.Enabled || !autoRollback.OnJobFailure {
+		decision.NextFailureCount = max(1, currentFailureCount)
+		decision.Outcome = hold()
 		return decision, nil
 	}
-
-	if currentFailureCount <= 0 {
-		decision.NextFailureCount = 1
+	decision.NextFailureCount = currentFailureCount + 1
+	if decision.NextFailureCount >= maxFailures {
+		decision.Outcome = rollback(abortMessage)
 	} else {
-		decision.NextFailureCount = currentFailureCount
+		decision.Outcome = requeueAfterOutcome(constants.RequeueShort)
 	}
-	decision.Outcome = hold()
 	return decision, nil
 }
 
@@ -181,6 +155,6 @@ func validationHookDecision(rollbackOnFailure bool, hookJob *JobResult, failureR
 	return hookDecision{}, fmt.Errorf("invalid hook job result: neither running, failed, nor succeeded")
 }
 
-func prePromotionHookDecision(autoRollback autoRollbackConfig, hookJob *JobResult, failureReason string) (hookDecision, error) {
+func prePromotionHookDecision(autoRollback openbaov1alpha1.AutoRollbackConfig, hookJob *JobResult, failureReason string) (hookDecision, error) {
 	return validationHookDecision(autoRollback.Enabled && autoRollback.OnValidationFailure, hookJob, failureReason)
 }

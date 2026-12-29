@@ -11,30 +11,23 @@ import (
 	"github.com/kubebao/openbao-operator/internal/service/upgrade"
 )
 
-type autoRollbackConfig struct {
-	Enabled             bool
-	OnJobFailure        bool
-	OnValidationFailure bool
-}
+const defaultMaxJobFailures int32 = 5
 
-func autoRollbackSettings(cluster *openbaov1alpha1.OpenBaoCluster) autoRollbackConfig {
-	// Defaults mirror kubebuilder CRD defaults.
-	cfg := autoRollbackConfig{
-		Enabled:             true,
-		OnJobFailure:        true,
-		OnValidationFailure: true,
+// Match the CRD defaults for omitted settings. Preserve false values in
+// a supplied policy, including when all automatic recovery is disabled.
+func rollbackSettings(spec *openbaov1alpha1.UpgradeConfig) (openbaov1alpha1.AutoRollbackConfig, int32) {
+	cfg := openbaov1alpha1.AutoRollbackConfig{Enabled: true, OnJobFailure: true, OnValidationFailure: true}
+	limit := defaultMaxJobFailures
+	if spec == nil || spec.BlueGreen == nil {
+		return cfg, limit
 	}
-
-	if cluster == nil || cluster.Spec.Upgrade.BlueGreen == nil || cluster.Spec.Upgrade.BlueGreen.AutoRollback == nil {
-		return cfg
+	if auto := spec.BlueGreen.AutoRollback; auto != nil {
+		cfg = *auto
 	}
-
-	ar := cluster.Spec.Upgrade.BlueGreen.AutoRollback
-	cfg.Enabled = ar.Enabled
-	cfg.OnJobFailure = ar.OnJobFailure
-	cfg.OnValidationFailure = ar.OnValidationFailure
-
-	return cfg
+	if maxFailures := spec.BlueGreen.MaxJobFailures; maxFailures != nil && *maxFailures > 0 {
+		limit = *maxFailures
+	}
+	return cfg, limit
 }
 
 type executorJobStep struct {
@@ -43,13 +36,14 @@ type executorJobStep struct {
 }
 
 func (m *Manager) runExecutorJobStep(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, action ExecutorAction, abortMessage string) (executorJobStep, error) {
-	if cluster.Status.BlueGreen == nil {
+	bg := cluster.Status.BlueGreen
+	if bg == nil {
 		return executorJobStep{}, fmt.Errorf("blue/green status is nil")
 	}
 
-	autoRollback := autoRollbackSettings(cluster)
-	runID := operationScopedRunID(cluster.Status.BlueGreen.OperationID,
-		executorRunID(autoRollback, cluster.Status.BlueGreen.JobFailureCount))
+	autoRollback, maxFailures := rollbackSettings(cluster.Spec.Upgrade)
+	runID := operationScopedRunID(bg.OperationID,
+		executorRunID(autoRollback, bg.JobFailureCount))
 
 	result, err := upgrade.EnsureExecutorJob(
 		ctx,
@@ -60,8 +54,8 @@ func (m *Manager) runExecutorJobStep(ctx context.Context, logger logr.Logger, cl
 		cluster,
 		action,
 		runID,
-		cluster.Status.BlueGreen.BlueRevision,
-		cluster.Status.BlueGreen.GreenRevision,
+		bg.BlueRevision,
+		bg.GreenRevision,
 		m.clientConfig,
 		m.operatorImageVerifier,
 		m.Platform,
@@ -70,26 +64,26 @@ func (m *Manager) runExecutorJobStep(ctx context.Context, logger logr.Logger, cl
 		return executorJobStep{}, err
 	}
 
-	decision, err := executorJobDecision(autoRollback, cluster.Status.BlueGreen.JobFailureCount, m.getMaxJobFailures(cluster), result, abortMessage)
+	decision, err := executorJobDecision(autoRollback, bg.JobFailureCount, maxFailures, result, abortMessage)
 	if err != nil {
 		return executorJobStep{}, err
 	}
 
 	if decision.Completed {
-		cluster.Status.BlueGreen.JobFailureCount = 0
-		cluster.Status.BlueGreen.LastJobFailure = ""
+		bg.JobFailureCount = 0
+		bg.LastJobFailure = ""
 		return executorJobStep{Completed: true}, nil
 	}
 
 	if decision.JobFailed {
-		cluster.Status.BlueGreen.LastJobFailure = decision.LastJobFailure
+		bg.LastJobFailure = decision.LastJobFailure
 
 		shouldRetryOrRollback := autoRollback.Enabled && autoRollback.OnJobFailure
 		if shouldRetryOrRollback {
 			logger.Info("Job failure recorded",
 				"job", decision.LastJobFailure,
 				"failureCount", decision.NextFailureCount,
-				"maxFailures", m.getMaxJobFailures(cluster),
+				"maxFailures", maxFailures,
 				"action", action)
 		} else {
 			logger.Info("Upgrade executor Job failed; auto rollback/retry disabled, pausing",
@@ -98,7 +92,7 @@ func (m *Manager) runExecutorJobStep(ctx context.Context, logger logr.Logger, cl
 				"autoRollbackEnabled", autoRollback.Enabled,
 				"onJobFailure", autoRollback.OnJobFailure)
 		}
-		cluster.Status.BlueGreen.JobFailureCount = decision.NextFailureCount
+		bg.JobFailureCount = decision.NextFailureCount
 	}
 
 	if result.Running {

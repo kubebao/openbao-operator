@@ -286,3 +286,20 @@ func TestRunExecutorJob_FailedJob_TriggersCleanupWhenMaxFailuresReached(t *testi
 		t.Fatalf("expected JobFailureCount to be reset after abort, got %d", cluster.Status.BlueGreen.JobFailureCount)
 	}
 }
+
+func TestRollbackSettings(t *testing.T) {
+	defaults := openbaov1alpha1.AutoRollbackConfig{Enabled: true, OnJobFailure: true, OnValidationFailure: true}
+	for _, spec := range []*openbaov1alpha1.UpgradeConfig{nil, {}, {BlueGreen: &openbaov1alpha1.BlueGreenConfig{}}} {
+		if got, limit := rollbackSettings(spec); got != defaults || limit != 5 {
+			t.Fatalf("omitted settings: got %+v and limit %d", got, limit)
+		}
+	}
+	customLimit := int32(2)
+	policy := openbaov1alpha1.AutoRollbackConfig{Enabled: true, OnValidationFailure: true}
+	spec := &openbaov1alpha1.UpgradeConfig{BlueGreen: &openbaov1alpha1.BlueGreenConfig{
+		AutoRollback: &policy, MaxJobFailures: &customLimit,
+	}}
+	if got, limit := rollbackSettings(spec); got != policy || limit != customLimit {
+		t.Fatalf("custom settings: got %+v and limit %d", got, limit)
+	}
+}
