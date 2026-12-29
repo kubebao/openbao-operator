@@ -233,6 +233,8 @@ func assertNormalStatusWritersAfterImport(t *testing.T, c client.Client, destina
 	t.Helper()
 	cluster := &api.OpenBaoCluster{}
 	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(destination), cluster))
+	imported := cluster.Status.CurrentVersion
+	require.Equal(t, "2.6.4", imported)
 	cluster.Status.ReadyReplicas = 3
 	cluster.Status.CurrentVersion = "2.6.5"
 	cluster.Status.ObservedGeneration = cluster.Generation
@@ -242,6 +244,9 @@ func assertNormalStatusWritersAfterImport(t *testing.T, c client.Client, destina
 	cluster.Status.Workload.LastError = &api.ControllerErrorStatus{Reason: "UpdatedObservation"}
 	require.NoError(t, clusterapp.PatchWorkloadOwnedFields(t.Context(), c, c, logr.Discard(), original, cluster, "test"))
 	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(destination), cluster))
+	// Health must preserve the imported version until Lifecycle commits its change.
+	require.Equal(t, imported, cluster.Status.CurrentVersion)
+	cluster.Status.CurrentVersion = "2.6.5"
 	cluster.Status.AcceptedUpgradeStrategy = api.UpdateStrategyBlueGreen
 	require.NoError(t, statusapply.ApplyOpenBaoClusterAdminOpsStatus(t.Context(), c, cluster,
 		statusapply.OpenBaoClusterAdminOpsStatusApplyOptions{}))
