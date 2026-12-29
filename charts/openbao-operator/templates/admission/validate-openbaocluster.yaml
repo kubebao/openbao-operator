@@ -6,7 +6,7 @@ metadata:
   labels:
     {{- include "openbao-operator.labels" . | nindent 4 }}
   annotations:
-    openbao.org/admission-policy-fingerprint: sha256:c1020a486391a5778a4414ed186850ff3d76224bfca5cfdec93cf062a394cba0
+    openbao.org/admission-policy-fingerprint: sha256:8b4034902de389fcd361c98083e8e68447f8445f733506d76790cc07351e955b
 spec:
   failurePolicy: Fail
   matchConstraints:
