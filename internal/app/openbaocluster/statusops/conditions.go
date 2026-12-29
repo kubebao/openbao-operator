@@ -28,7 +28,7 @@ func applyAllConditions(
 	set(buildSealedCondition(state.Sealed, state.SealedKnown))
 	set(buildLeaderCondition(state.LeaderCount, state.LeaderName))
 	set(buildAvailableCondition(state))
-	set(voterTemplateCondition(status.Voters, state.PublishedReplicas))
+	set(voterTemplateCondition(cluster, state))
 	set(buildDegradedCondition(spec, status, state.UpgradeFailed))
 	set(buildUpgradingCondition(status, spec))
 	set(buildBackupCondition(state.BackupInProgress, state.BackupJobName))

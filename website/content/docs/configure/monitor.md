@@ -199,10 +199,11 @@ is still required. Workload and administrative operations retain their immediate
 | Upgrade | `openbao_upgrade_in_progress`, failure, rollback, and duration metrics |
 | Read pool | `openbao_cluster_read_replicas_desired`, `_ready`, `_registered`, and `_healthy` |
 
-`openbao_cluster_ready_replicas` counts Ready voters in the serving pool. Health removes the series
-when it cannot verify readiness. Zero means no voter in the observed pool is Ready. Check for missing
-samples and compare the [voter conditions](../../reference/status-and-events/#active-voters) with the request
-before you treat a rollout as complete.
+`openbao_cluster_ready_replicas` counts Ready voters in the serving pool. Zero means no voter in the observed pool is Ready.
+Health removes the series when it publishes status without a verified count. If a read or status write fails,
+the previous sample can remain until the next successful reconciliation. Check for missing samples and compare
+the [voter conditions](../../reference/status-and-events/#active-voters) with the request before you treat a rollout
+as complete.
 
 The repository includes focused dashboards under `config/grafana/dashboards/`. Apply `config/grafana` as a starting
 point. Alert rules remain user-managed. Begin with availability, stale backups, sustained reconciliation errors, and

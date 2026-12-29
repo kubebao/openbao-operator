@@ -83,7 +83,17 @@ If two lose readiness, `Available=False` once the Pod and StatefulSet counts agr
 While the counts disagree, `Available` is `Unknown` and `voters.readyReplicas` is absent.
 
 During a blue-green upgrade, Health checks Blue until promotion enters cleanup. It then checks Green.
-A candidate pool cannot make the serving pool available.
+A candidate pool cannot make the serving pool available. A replacement in the same pool still counts
+toward readiness when its Pod revision differs from the original revision.
+
+Health checks the published restart annotation and OpenBao image before reporting template adoption.
+For example, the voter template can keep an earlier restart time while the read replicas restart.
+A verified digest must correspond to the requested image. If Health cannot match the request to the
+publication, it leaves `voters.updatedReplicas` unset and reports `VoterTemplateCurrent=Unknown`.
+
+After promotion, the operator can keep the running voters on the earlier revision. In this case,
+`VoterTemplateCurrent=False` with reason `VoterTemplateRetained` means that automatic replacement
+is on hold. The upgrade can have succeeded even though the voters still use the earlier template.
 
 | Field under `status` | What the operator observed |
 | --- | --- |

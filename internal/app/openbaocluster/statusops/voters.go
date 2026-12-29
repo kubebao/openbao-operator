@@ -70,7 +70,8 @@ func reportedVersion(pods []corev1.Pod) string {
 	return strings.TrimPrefix(v, "v")
 }
 
-func voterTemplateCondition(status *api.VoterStatus, published int32) metav1.Condition {
+func voterTemplateCondition(cluster *api.OpenBaoCluster, state *StatusState) metav1.Condition {
+	status, published := cluster.Status.Voters, state.PublishedReplicas
 	c := metav1.Condition{
 		Type: string(api.ConditionVoterTemplateCurrent), Status: metav1.ConditionUnknown, Reason: reasonUnknown,
 		Message: "Waiting for the published template and all active voter Pods",
@@ -79,9 +80,12 @@ func voterTemplateCondition(status *api.VoterStatus, published int32) metav1.Con
 		return c
 	}
 	c.Status, c.Reason = metav1.ConditionFalse, "RolloutInProgress"
+	c.Message = fmt.Sprintf("%d of %d voters use the published Pod template", *status.UpdatedReplicas, published)
 	if *status.UpdatedReplicas == published {
 		c.Status, c.Reason = metav1.ConditionTrue, "AllVotersUpdated"
+	} else if state.RetainsPriorRevision(cluster) {
+		c.Reason = "VoterTemplateRetained"
+		c.Message += ". The operator retains the earlier revision until a separate rollout"
 	}
-	c.Message = fmt.Sprintf("%d of %d voters use the published Pod template", *status.UpdatedReplicas, published)
 	return c
 }

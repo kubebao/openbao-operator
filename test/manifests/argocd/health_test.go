@@ -63,21 +63,25 @@ func TestServingVotersAndConvergence(t *testing.T) {
 		name           string
 		ready, updated int
 		template       string
+		reason         string
 		generation     int
 		want           string
 	}{
-		{"settled", 3, 3, "True", 2, "Healthy"},
-		{"waiting for reduction", 5, 5, "Unknown", 2, "Progressing"},
-		{"waiting for expansion", 1, 1, "Unknown", 2, "Progressing"},
-		{"same version change", 3, 1, "False", 2, "Progressing"},
-		{"unconfirmed template", 3, 3, "Unknown", 2, "Progressing"},
-		{"missing condition", 3, 3, "", 2, "Progressing"},
-		{"stale template", 3, 3, "True", 1, "Progressing"},
-		{"conflicting updated count", 3, 1, "True", 2, "Progressing"},
-		{"conflicting ready count", 5, 3, "True", 2, "Progressing"},
-		{"missing ready count despite legacy readiness", -1, 3, "True", 2, "Progressing"},
-		{"missing updated count", 3, -1, "True", 2, "Progressing"},
-		{"only server observations", -1, -1, "", 2, "Progressing"},
+		{"settled", 3, 3, "True", "", 2, "Healthy"},
+		{"waiting for reduction", 5, 5, "Unknown", "", 2, "Progressing"},
+		{"waiting for expansion", 1, 1, "Unknown", "", 2, "Progressing"},
+		{"promoted voters retained", 3, 0, "False", "VoterTemplateRetained", 2, "Suspended"},
+		{"stale hold", 3, 0, "False", "VoterTemplateRetained", 1, "Progressing"},
+		{"new resize during hold", 5, 0, "False", "VoterTemplateRetained", 2, "Progressing"},
+		{"same version change", 3, 1, "False", "", 2, "Progressing"},
+		{"unconfirmed template", 3, 3, "Unknown", "", 2, "Progressing"},
+		{"missing condition", 3, 3, "", "", 2, "Progressing"},
+		{"stale template", 3, 3, "True", "", 1, "Progressing"},
+		{"conflicting updated count", 3, 1, "True", "", 2, "Progressing"},
+		{"conflicting ready count", 5, 3, "True", "", 2, "Progressing"},
+		{"missing ready count despite legacy readiness", -1, 3, "True", "", 2, "Progressing"},
+		{"missing updated count", 3, -1, "True", "", 2, "Progressing"},
+		{"only server observations", -1, -1, "", "", 2, "Progressing"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var obj map[string]any
@@ -99,7 +103,8 @@ func TestServingVotersAndConvergence(t *testing.T) {
 				conditions, ok := status["conditions"].([]any)
 				require.True(t, ok)
 				status["conditions"] = append(conditions, map[string]any{
-					"type": "VoterTemplateCurrent", "status": tc.template, "observedGeneration": float64(tc.generation),
+					"type": "VoterTemplateCurrent", "status": tc.template, "reason": tc.reason,
+					"observedGeneration": float64(tc.generation),
 				})
 			}
 			health, err := runHealthCheck(script, obj)

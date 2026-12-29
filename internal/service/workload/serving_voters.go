@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 
+	imagename "github.com/google/go-containerregistry/pkg/name"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/labels"
@@ -18,6 +19,7 @@ import (
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceownership"
+	portsecurity "github.com/kubebao/openbao-operator/internal/port/security"
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 )
 
@@ -46,13 +48,58 @@ func (v ServingVoters) PublishedForRequest(cluster *api.OpenBaoCluster) bool {
 	if !template.currentGeneration(cluster) || (template.version != "" && template.version != cluster.Spec.Version) {
 		return false
 	}
-	if template.image != "" && template.image != portworkload.OpenBaoContainerImage(&v.StatefulSet.Spec.Template.Spec) {
+	if portworkload.PublishedRestartAt(v.StatefulSet) != portworkload.RequestedRestartAt(cluster) || !template.matchesRequestedImage(cluster) {
 		return false
 	}
 	if bg := cluster.Status.BlueGreen; bg != nil && bg.GreenRevision != "" {
 		return v.StatefulSet.Spec.Template.Labels[constants.LabelOpenBaoRevision] == strings.TrimSpace(bg.GreenRevision)
 	}
 	return true
+}
+
+// A BlueGreen publication can keep Blue's image while acknowledging an edit.
+// A tag only explains a different publication when the operator resolved that
+// same request to a digest. A digest alone does not identify a prior tag.
+func (v voterTemplate) matchesRequestedImage(cluster *api.OpenBaoCluster) bool {
+	requested := resourceidentity.OpenBaoSpecImage(cluster)
+	published := portworkload.OpenBaoContainerImage(&v.sts.Spec.Template.Spec)
+	if published == "" || (v.image != "" && v.image != published) {
+		return false
+	}
+	if requested == published {
+		return true
+	}
+	if v.image == "" || !portsecurity.IsMainImageVerificationEnabled(cluster) {
+		return false
+	}
+	if bg := cluster.Status.BlueGreen; bg != nil && portworkload.EffectiveStrategy(cluster) == api.UpdateStrategyBlueGreen {
+		source := bg.BlueImage
+		if bg.Phase == api.PhaseCleanup {
+			source = bg.GreenImage
+		}
+		if strings.TrimSpace(source) != requested {
+			return false
+		}
+	}
+	tag, err := imagename.NewTag(requested)
+	if err != nil {
+		return false
+	}
+	digest, err := imagename.NewDigest(published)
+	return err == nil && tag.Context().Name() == digest.Context().Name()
+}
+
+// RetainsPriorRevision reports a deliberate hold after promotion. An idle
+// BlueGreen set uses OnDelete. A switch back to rolling can preserve that
+// same hold with a partition until another rollout takes ownership.
+func (v ServingVoters) RetainsPriorRevision(cluster *api.OpenBaoCluster) bool {
+	bg := cluster.Status.BlueGreen
+	if bg == nil || bg.Phase != api.PhaseIdle || cluster.Status.Upgrade != nil || v.StatefulSet == nil {
+		return false
+	}
+	template := readVoterTemplate(v.StatefulSet)
+	return portworkload.SettledVoterPromotion(cluster, v.StatefulSet) ||
+		(portworkload.DesiredStrategy(cluster) == api.UpdateStrategyBlueGreen && template.blueGreenOnDelete(cluster) && !template.hasReplacementHold())
 }
 
 // UpdatedReplicas counts Pods on the serving template, even if they are
@@ -94,7 +141,7 @@ func ObserveServingVoters(ctx context.Context, reader client.Reader, cluster *ap
 	if sts.Generation < 1 || sts.Status.ObservedGeneration != sts.Generation || sts.Status.Replicas != replicas {
 		return v, nil
 	}
-	pods, err := servingVoterPods(ctx, reader, cluster, sts, topology.ControllerRevision)
+	pods, err := servingVoterPods(ctx, reader, cluster, sts)
 	if err != nil || len(pods) == 0 {
 		return v, err
 	}
@@ -111,7 +158,7 @@ func ObserveServingVoters(ctx context.Context, reader client.Reader, cluster *ap
 }
 
 func servingVoterPods(
-	ctx context.Context, reader client.Reader, cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet, controllerRevision string,
+	ctx context.Context, reader client.Reader, cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet,
 ) ([]corev1.Pod, error) {
 	revision := sts.Spec.Template.Labels[constants.LabelOpenBaoRevision]
 	selector := labels.SelectorFromSet(resourceidentity.VoterPodSelectorLabelsWithRevision(cluster, revision))
@@ -130,7 +177,7 @@ func servingVoterPods(
 		return nil, fmt.Errorf("list Pods for voter StatefulSet %s: %w", sts.Name, err)
 	}
 	if pods.Continue != "" || ptr.Deref(pods.RemainingItemCount, 0) != 0 ||
-		!completeVoterPool(sts, selector, controllerRevision, pods.Items) {
+		!completeVoterPool(sts, selector, pods.Items) {
 		return nil, nil
 	}
 	return pods.Items, nil
@@ -202,7 +249,7 @@ func ownedServingSet(cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet) *apps
 }
 
 func completeVoterPool(
-	sts *appsv1.StatefulSet, selector labels.Selector, controllerRevision string, pods []corev1.Pod,
+	sts *appsv1.StatefulSet, selector labels.Selector, pods []corev1.Pod,
 ) bool {
 	if len(pods) != int(*sts.Spec.Replicas) {
 		return false
@@ -218,9 +265,6 @@ func completeVoterPool(
 		if !selector.Matches(labels.Set(p.Labels)) || !resourceownership.IsStatefulSetPod(p, sts) {
 			return false
 		}
-		if controllerRevision != "" && p.Labels[appsv1.ControllerRevisionHashLabelKey] != controllerRevision {
-			return false
-		}
 		names[p.Name], uids[p.UID] = true, true
 	}
 	return true
@@ -229,12 +273,10 @@ func completeVoterPool(
 func observedReadyReplicas(reported int32, pods []corev1.Pod) *int32 {
 	var ready int32
 	for i := range pods {
-		switch voterReadiness(&pods[i]) {
-		case corev1.ConditionTrue:
+		r := voterReadiness(&pods[i])
+		if r == corev1.ConditionTrue {
 			ready++
-		case corev1.ConditionFalse:
-			continue
-		default:
+		} else if r != corev1.ConditionFalse {
 			return nil
 		}
 	}

@@ -285,11 +285,9 @@ func TestGatherState_FollowsVotersAcrossStrategyChanges(t *testing.T) {
 	checkVoters(t, blue, bluePod)
 	cluster.Status.BlueGreen.BlueControllerRevision = ""
 	checkVoters(t, blue, bluePod)
+	// The revision captured at handoff can predate a Blue Pod replacement.
 	cluster.Status.BlueGreen.BlueControllerRevision = "stale"
-	unconfirmed, err := GatherState(t.Context(), logr.Discard(), reader, nil, nil, cluster, nil)
-	require.NoError(t, err)
-	require.Nil(t, unconfirmed.ReadyReplicas)
-	require.Empty(t, unconfirmed.Pods)
+	checkVoters(t, blue, bluePod)
 	cluster.Status.BlueGreen.Phase = openbaov1alpha1.PhaseCleanup
 	checkVoters(t, green, greenPod)
 

@@ -115,6 +115,12 @@ can report Healthy while a replica change or a rollout at the same OpenBao versi
            hs.message = "Waiting for the requested voter count"
            return hs
          end
+         if template and template.observedGeneration == generation and
+             template.status == "False" and template.reason == "VoterTemplateRetained" then
+           hs.status = "Suspended"
+           hs.message = template.message or "The operator has retained voters on an earlier Pod template"
+           return hs
+         end
          if not legacy and (not template or template.observedGeneration ~= generation or
              template.status ~= "True" or voters.updatedReplicas ~= requested) then
            hs.status = "Progressing"
@@ -189,6 +195,7 @@ The check reports the health of the first row that matches:
 | `Progressing` | The operator has not reported status, or `status.observedGeneration` is missing or differs from `metadata.generation`. |
 | `Suspended` | The `Available` condition is `Unknown` with reason `Paused` for the current generation. |
 | `Degraded` | The `Degraded` condition is `True` with any reason except `RootTokenStored`, or `status.phase` is `Failed`. |
+| `Suspended` | The cluster is available at the requested count and version, but the operator retains an earlier voter template. |
 | `Healthy` | The phase is `Running` or `BackingUp`, the serving pool is available, and the voter count, template and version checks below pass. |
 | `Progressing` | Any other state, such as the `Initializing` and `Upgrading` phases. |
 
@@ -197,8 +204,17 @@ previous status was Degraded.
 
 The operator sets `Available` to `Unknown` with reason `Paused` while `spec.paused` is `true`, because it does not
 evaluate availability during a pause. A paused cluster keeps its last phase, so a cluster paused after a failed upgrade
-reports Suspended, not Degraded. Argo CD does not treat Suspended as Healthy: a sync does not move past the wave that
-contains a paused cluster, and `argocd app wait --health` keeps waiting.
+reports Suspended. A sync stops at a wave that contains a suspended cluster.
+
+After a blue-green promotion, the upgrade can succeed while the new voters still use the template that
+joined them to the cluster. The operator can publish the steady-state template without replacing those
+voters. In that case, `VoterTemplateCurrent=False` has reason `VoterTemplateRetained`. Argo CD reports
+Suspended because the operator does not automatically replace these Pods. A later template edit can also
+leave voters on an earlier revision.
+
+Check the [active voters](../../reference/status-and-events/#active-voters) and the upgrade outcome.
+If the next wave requires every voter to use the published template, plan a separate rollout.
+Use a timeout with `argocd app wait --health` so automation returns control during a hold.
 
 To report Healthy, the check requires all of the following.
 

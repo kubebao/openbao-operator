@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/go-logr/logr"
 	appsv1 "k8s.io/api/apps/v1"
@@ -11,6 +12,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
+	"github.com/kubebao/openbao-operator/internal/platform/constants"
 )
 
 // ErrVoterRolloutWaiting means the current partition must remain in place.
@@ -18,6 +20,22 @@ var ErrVoterRolloutWaiting = errors.New("waiting for Raft voter rollout safety")
 
 // ErrVoterTemplateRolloutPending defers a new template until the current rollout finishes.
 var ErrVoterTemplateRolloutPending = errors.New("current voter rollout must finish before changing its template")
+
+// RequestedRestartAt returns the cluster request before any reader-first hold.
+func RequestedRestartAt(cluster *openbaov1alpha1.OpenBaoCluster) string {
+	if cluster == nil || cluster.Spec.Runtime == nil {
+		return ""
+	}
+	return strings.TrimSpace(cluster.Spec.Runtime.RestartAt)
+}
+
+// PublishedRestartAt returns the restart request that reached this pool.
+func PublishedRestartAt(sts *appsv1.StatefulSet) string {
+	if sts == nil {
+		return ""
+	}
+	return strings.TrimSpace(sts.Spec.Template.Annotations[constants.AnnotationRestartAt])
+}
 
 // VoterReplicaCount returns the published voter count. A pending scale request
 // must not reduce the safety checks for voters that still exist.

@@ -3,6 +3,7 @@ package workload
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -79,10 +80,62 @@ func TestObserveServingVotersBootstrap(t *testing.T) {
 	}
 }
 
+func TestVoterImageForRequest(t *testing.T) {
+	t.Parallel()
+	tag := resourceidentity.OpenBaoSpecImage(servingCluster())
+	const other = "openbao/openbao:custom"
+	digestA := "openbao/openbao@sha256:" + strings.Repeat("a", 64)
+	digestB := "openbao/openbao@sha256:" + strings.Repeat("b", 64)
+	for _, tc := range []struct {
+		name, requested, blue, published string
+		verify, current                  bool
+	}{
+		{"unchanged Blue", digestA, digestA, digestA, false, true},
+		{"held Blue digest", digestB, digestA, digestA, true, false},
+		{"held Blue tag", other, tag, tag, false, false},
+		{"resolved held tag", other, tag, digestA, true, false},
+		{"unbound tag at strategy switch", tag, digestA, digestA, true, false},
+		{"resolved Blue tag", tag, tag, digestA, true, true},
+		{"resolved rolling tag", tag, "", digestA, true, true},
+		{"unverified tag", tag, "", digestA, false, false},
+		{"wrong repository", "other/openbao:2.4.4", "", digestA, true, false},
+		{"wrong digest", digestB, "", digestA, true, false},
+		{"unverified exact tag", tag, "", tag, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := servingCluster()
+			c.Generation, c.Spec.Replicas = 1, 1
+			c.Spec.Image = tc.requested
+			c.Spec.ImageVerification = &api.ImageVerificationConfig{Enabled: tc.verify}
+			c.Status.CurrentVersion = c.Spec.Version
+			if tc.blue != "" {
+				c.Status.AcceptedUpgradeStrategy = api.UpdateStrategyBlueGreen
+				c.Status.BlueGreen = &api.BlueGreenStatus{Phase: api.PhaseIdle, BlueImage: tc.blue}
+			}
+			sts, pod := servingSet(c, "")
+			sts.Annotations[constants.AnnotationClusterGeneration] = "1"
+			sts.Annotations[constants.AnnotationVoterTemplateVersion] = c.Spec.Version
+			sts.Annotations[constants.AnnotationResolvedMainImage] = tc.published
+			sts.Spec.Template.Spec.Containers[0].Image = tc.published
+			pod.Spec.Containers[0].Image = tc.published
+			v := ServingVoters{StatefulSet: sts, Pods: []corev1.Pod{*pod}, PublishedReplicas: 1}
+			require.Equal(t, tc.current, v.PublishedForRequest(c))
+			if tc.verify && tc.requested == tag && tc.published == digestA {
+				// A former Blue image still identifies the surviving set, but a
+				// rolling reconciliation now resolves the request directly.
+				c.Status.AcceptedUpgradeStrategy = api.UpdateStrategyRollingUpdate
+				c.Status.BlueGreen = &api.BlueGreenStatus{Phase: api.PhaseIdle, BlueImage: other}
+				require.True(t, v.PublishedForRequest(c))
+			}
+		})
+	}
+}
+
 func TestObserveServingVotersUsesRecordedCutover(t *testing.T) {
 	t.Parallel()
 	cluster := servingCluster()
 	cluster.Generation, cluster.Spec.Replicas = 1, 1
+	cluster.Spec.Image = "openbao:2.7.3"
 	cluster.Status = api.OpenBaoClusterStatus{CurrentVersion: "2.7.2", AcceptedUpgradeStrategy: api.UpdateStrategyBlueGreen}
 	blue, source := servingSet(cluster, "blue")
 	green, candidate := servingSet(cluster, "green")

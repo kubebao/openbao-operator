@@ -13,6 +13,7 @@ import (
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 )
 
 const (
@@ -181,9 +182,5 @@ func effectiveRestartAt(cluster *openbaov1alpha1.OpenBaoCluster, spec StatefulSe
 	if spec.RestartAt != nil {
 		return strings.TrimSpace(*spec.RestartAt)
 	}
-
-	if cluster.Spec.Runtime == nil {
-		return ""
-	}
-	return strings.TrimSpace(cluster.Spec.Runtime.RestartAt)
+	return portworkload.RequestedRestartAt(cluster)
 }

@@ -72,6 +72,12 @@ if ready and versionReached then
     hs.message = "Waiting for the requested voter count"
     return hs
   end
+  if template and template.observedGeneration == generation and
+      template.status == "False" and template.reason == "VoterTemplateRetained" then
+    hs.status = "Suspended"
+    hs.message = template.message or "The operator has retained voters on an earlier Pod template"
+    return hs
+  end
   if not legacy and (not template or template.observedGeneration ~= generation or
       template.status ~= "True" or voters.updatedReplicas ~= requested) then
     hs.status = "Progressing"

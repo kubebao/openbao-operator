@@ -261,8 +261,11 @@ var _ = Describe("OpenBaoCluster Reconcile", func() {
 
 			available := meta.FindStatusCondition(updated.Status.Conditions, string(openbaov1alpha1.ConditionAvailable))
 			Expect(available).NotTo(BeNil())
-			Expect(available.Status).To(Equal(metav1.ConditionFalse))
-			Expect(available.Reason).To(Equal("NoReplicasReady"))
+			// No Pods exist yet. Only a complete inventory can establish zero Ready voters.
+			Expect(available.Status).To(Equal(metav1.ConditionUnknown))
+			Expect(available.Reason).To(Equal("Unknown"))
+			Expect(available.ObservedGeneration).To(Equal(updated.Generation))
+			Expect(updated.Status.Voters).To(BeNil())
 
 			degraded := meta.FindStatusCondition(updated.Status.Conditions, string(openbaov1alpha1.ConditionDegraded))
 			Expect(degraded).NotTo(BeNil())
