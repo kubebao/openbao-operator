@@ -450,7 +450,9 @@ var _ = Describe("OpenBaoCluster Reconcile", func() {
 
 			result, err := (&lifecycleReconciler{parent: parent}).Reconcile(ctx, req)
 			Expect(err).NotTo(HaveOccurred())
-			Expect(result.RequeueAfter).To(BeZero())
+			// The invalid target blocks changes to the voter template. Lifecycle
+			// still polls the installed cluster for unrelated repairs.
+			Expect(result.RequeueAfter).To(Equal(constants.RequeueStandard))
 
 			currentSTS := &appsv1.StatefulSet{}
 			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: cluster.Name, Namespace: cluster.Namespace}, currentSTS)).To(Succeed())
