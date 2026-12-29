@@ -139,18 +139,36 @@ func TestRollingRetryIdentityWriteFailures(t *testing.T) {
 	}
 }
 
+const revisedUpgradeTarget = "2.7.1"
+
+func TestRetargetKeepsStartedAttempts(t *testing.T) {
+	cluster := retryExecutionCluster()
+	cluster.Spec.Version = revisedUpgradeTarget
+	for _, checkpoint := range []api.UpgradeProgress{
+		{ExecutionID: "attempt-1"}, {StartedAt: cluster.Status.Upgrade.StartedAt}, {CompletedPods: []int32{2}}, {LastStepDownTime: cluster.Status.Upgrade.StartedAt},
+	} {
+		checkpoint.TargetVersion = "2.6.2"
+		cluster.Status.Upgrade = &checkpoint
+		require.Equal(t, upgradeHoldTarget, decideUpgrade(cluster).action)
+		checkpoint.Failure = &api.ControllerErrorStatus{Reason: upgrade.ReasonPodNotReady}
+		require.Equal(t, upgradeWaitForRetry, decideUpgrade(cluster).action)
+	}
+}
+
 func TestRollingAttemptRetirementWaitsBeforeRetryAndRetarget(t *testing.T) {
 	for _, action := range []upgradeAction{upgradeRetry, upgradeRetarget} {
 		t.Run(string(action), func(t *testing.T) {
 			cluster := retryExecutionCluster()
 			if action == upgradeRetarget {
 				// A retry can authorize cleanup of a legacy attempt during a target change.
-				cluster.Spec.Version = "2.7.1"
+				cluster.Spec.Version = revisedUpgradeTarget
 				cluster.Status.Upgrade.ExecutionID, cluster.Status.Upgrade.StartedAt = "", nil
 			}
 			cluster.Status.OperationLock = heldUpgradeLock()
-			cluster.Status.Upgrade.CurrentPartition = 2
-			cluster.Status.Upgrade.CompletedPods = []int32{2}
+			if action == upgradeRetry {
+				cluster.Status.Upgrade.CurrentPartition = 2
+				cluster.Status.Upgrade.CompletedPods = []int32{2}
+			}
 			job := runningStepDown(cluster, "execution-2")
 			job.Finalizers = []string{"test.openbao.org/hold"}
 			base := fake.NewClientBuilder().WithScheme(newRollingEventTestScheme(t)).
@@ -197,7 +215,8 @@ func TestRollingAttemptRetirementConflictPreservesRetryAndRetargetCheckpoint(t *
 			cluster := retryExecutionCluster()
 			cluster.Status.UpgradeRequests = &api.UpgradeRequestStatus{LastHandledRetry: "retry-1"}
 			if action == upgradeRetarget {
-				cluster.Spec.Version = "2.7.1"
+				cluster.Spec.Version = revisedUpgradeTarget
+				cluster.Status.Upgrade.ExecutionID, cluster.Status.Upgrade.StartedAt = "", nil
 			}
 			cluster.Status.OperationLock = heldUpgradeLock()
 			job := runningStepDown(cluster, "execution-2")

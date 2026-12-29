@@ -85,7 +85,7 @@ func (m *Manager) patchRetryStatus(ctx context.Context, cluster *openbaov1alpha1
 			return rollingAttemptChanged()
 		}
 		clearUpgradeFailureForRetry(obj)
-		current.ExecutionID = executionID
+		bindAttempt(obj, executionID)
 		return nil
 	}, adminops.PatchRollingCheckpoint); err != nil {
 		return fmt.Errorf("failed to patch retry status: %w", err)

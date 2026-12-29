@@ -14,6 +14,7 @@ const (
 	upgradeResume       upgradeAction = "resume"
 	upgradeRetry        upgradeAction = "retry"
 	upgradeRetarget     upgradeAction = "retarget"
+	upgradeHoldTarget   upgradeAction = "hold-target"
 	upgradeWaitForRetry upgradeAction = "wait-for-retry"
 )
 
@@ -36,6 +37,14 @@ func decideUpgrade(cluster *openbaov1alpha1.OpenBaoCluster) upgradeDecision {
 		if cluster.Status.CurrentVersion != "" && !semver.SameVersion(cluster.Spec.Version, cluster.Status.CurrentVersion) {
 			decision.action = upgradeStart
 		}
+	case cluster.Spec.Version != progress.TargetVersion && startedAttempt(progress):
+		// Late edits normally reach this decision through RollingExecution.
+		// An older checkpoint without the inputs cannot authorize a different
+		// publication. A failed operation must be repaired at its own version.
+		decision.action = upgradeHoldTarget
+		if upgrade.UpgradeFailed(progress) {
+			decision.action = upgradeWaitForRetry
+		}
 	case cluster.Spec.Version != progress.TargetVersion:
 		decision.action = upgradeRetarget
 		decision.retryRequest = legacyCleanupRetry(cluster)
@@ -51,6 +60,10 @@ func decideUpgrade(cluster *openbaov1alpha1.OpenBaoCluster) upgradeDecision {
 		decision.acknowledgements.Retry = upgrade.RetryRequestValue(cluster)
 	}
 	return decision
+}
+
+func startedAttempt(progress *openbaov1alpha1.UpgradeProgress) bool {
+	return progress.ExecutionID != "" || progress.StartedAt != nil || len(progress.CompletedPods) > 0 || progress.LastStepDownTime != nil
 }
 
 // Only an unhandled request can authorize cleanup without a reliable start time.

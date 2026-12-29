@@ -142,14 +142,18 @@ func (r *infraReconciler) reconcileInfrastructure(ctx context.Context, logger lo
 		}
 	}
 
-	if err := upgrade.ValidateUpgradeTargetVersion(logger, cluster.Status.CurrentVersion, cluster.Spec.Version); err != nil {
+	active := upgrade.RollingExecution(cluster)
+	if err := upgrade.ValidateUpgradeTargetVersion(logger, active.Status.CurrentVersion, active.Spec.Version); err != nil {
 		return recon.Result{}, err
 	}
-	if err := upgrade.ValidateImageRefMatchesVersion(cluster.Spec.Version, cluster.Spec.Image); err != nil {
+	if err := upgrade.ValidateImageRefMatchesVersion(active.Spec.Version, active.Spec.Image); err != nil {
 		return recon.Result{}, err
 	}
 
-	result, err := r.reconcile(ctx, logger, cluster)
+	result, err := r.reconcile(ctx, logger, active)
+	if active != cluster {
+		cluster.Status, cluster.ResourceVersion = active.Status, active.ResourceVersion
+	}
 	if errors.Is(err, errScaleDownChanged) {
 		logger.Info("Waiting for a fresh scale-down decision")
 		return recon.Result{RequeueAfter: infraRequeueShort}, nil
@@ -313,6 +317,7 @@ func (r *infraReconciler) resumeReaderPublication(
 	if err := r.infraReader().Get(ctx, key, voters); err != nil {
 		return nil, infraReadError(err)
 	}
+	live = upgrade.RollingExecution(live)
 	pub, ok := workload.ObserveVoterUpgrade(live, voters)
 	if !ok || pub.Image != reads.spec.Image || !upgrade.MatchesRollingPublication(live, voters, pub) {
 		return nil, nil

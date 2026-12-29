@@ -31,6 +31,38 @@ func RollingPublicationBound(progress *api.UpgradeProgress) bool {
 	return progress != nil && strings.HasPrefix(progress.ExecutionID, rollingExecutionPrefix)
 }
 
+// RollingRequest captures only the requested fields needed to verify the
+// publication and wait for its readers. Pause and safety checks stay live.
+func RollingRequest(cluster *api.OpenBaoCluster) api.RollingUpgradeInputs {
+	inputs := api.RollingUpgradeInputs{Image: cluster.Spec.Image, Replicas: cluster.Spec.Replicas}
+	if readers := cluster.Spec.ReadReplicas; readers != nil {
+		inputs.ReadReplicas = readers.Replicas
+	}
+	return inputs
+}
+
+// RollingExecution projects the accepted request over a newer desired state.
+// Callers use the result for this pass only. Never write its spec to the API.
+func RollingExecution(cluster *api.OpenBaoCluster) *api.OpenBaoCluster {
+	progress := cluster.Status.Upgrade
+	if !RollingPublicationBound(progress) || progress.Inputs == nil || progress.CompletedAt != nil || progress.Failure != nil {
+		return cluster
+	}
+	inputs := progress.Inputs
+	if progress.TargetVersion == cluster.Spec.Version && *inputs == RollingRequest(cluster) {
+		return cluster
+	}
+	active := cluster.DeepCopy()
+	active.Spec.Version, active.Spec.Image, active.Spec.Replicas = progress.TargetVersion, inputs.Image, inputs.Replicas
+	if active.Spec.ReadReplicas == nil && inputs.ReadReplicas > 0 {
+		active.Spec.ReadReplicas = &api.ReadReplicaConfig{}
+	}
+	if active.Spec.ReadReplicas != nil {
+		active.Spec.ReadReplicas.Replicas = inputs.ReadReplicas
+	}
+	return active
+}
+
 // RollingReadinessBudget returns the timeout recorded when the upgrade started.
 func RollingReadinessBudget(id string) (time.Duration, bool) {
 	attempt, ok := parseRollingAttempt(id)

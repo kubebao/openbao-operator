@@ -7651,6 +7651,32 @@ spec:
                   fromVersion:
                     description: FromVersion is the version being upgraded from.
                     type: string
+                  inputs:
+                    description: |-
+                      Inputs preserves the accepted request while a later edit waits in spec.
+                      Older attempts can omit it.
+                    properties:
+                      image:
+                        description: Image is the submitted image reference before
+                          digest resolution.
+                        type: string
+                      readReplicas:
+                        description: ReadReplicas is the number of readers that must
+                          converge before a voter can change.
+                        format: int32
+                        minimum: 0
+                        type: integer
+                      replicas:
+                        description: Replicas is the requested voter count for this
+                          attempt.
+                        format: int32
+                        minimum: 1
+                        type: integer
+                    required:
+                    - image
+                    - readReplicas
+                    - replicas
+                    type: object
                   lastStepDownTime:
                     description: LastStepDownTime records when the last leader step-down
                       was performed.

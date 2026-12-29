@@ -45,6 +45,39 @@ func setStartPublication(cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet) {
 	}
 }
 
+func TestRollingExecutionDefersDesiredPools(t *testing.T) {
+	cluster, objects := rollingLifecycleObjects(true)
+	sts := objects[0].(*appsv1.StatefulSet)
+	cluster.Spec.Replicas = 3
+	cluster.Spec.ReadReplicas = &api.ReadReplicaConfig{Replicas: 2}
+	sts.Spec.Replicas = ptr.To(cluster.Spec.Replicas)
+	setStartPublication(cluster, sts)
+	m := &Manager{voterRolloutGuard: renderingRetryGuard{}}
+	bindAttempt(cluster, m.newRollingPublicationID(sts, cluster, "attempt"))
+	accepted := upgrade.RollingRequest(cluster)
+	require.Same(t, cluster, upgrade.RollingExecution(cluster))
+	cluster.Generation++
+	cluster.Spec.Version, cluster.Spec.Image = "2.7.3", "openbao/openbao:2.7.3"
+	cluster.Spec.Paused = true
+	cluster.Spec.ReadReplicas = nil
+	cluster.Spec.Replicas = 5
+	pending := cluster.DeepCopy()
+	active := upgrade.RollingExecution(cluster)
+	require.Equal(t, accepted, upgrade.RollingRequest(active))
+	require.True(t, active.Spec.Paused)
+	require.Equal(t, pending.Generation, active.Generation)
+	require.Equal(t, upgradeResume, decideUpgrade(active).action)
+	require.True(t, m.executionTemplateObserved(sts, active))
+	active.Status.Upgrade.Inputs.Replicas++
+	require.False(t, sameRollingStep(active.Status.Upgrade, cluster.Status.Upgrade))
+	require.Equal(t, pending, cluster)
+	cluster.Status.Upgrade.Inputs = nil
+	require.Equal(t, upgradeHoldTarget, decideUpgrade(upgrade.RollingExecution(cluster)).action)
+	cluster.Status.Upgrade.Failure = &api.ControllerErrorStatus{Reason: "PodTimeout"}
+	cluster.Spec.Upgrade = &api.UpgradeConfig{Requests: &api.UpgradeRequestConfig{Retry: "new-attempt"}}
+	require.Equal(t, upgradeWaitForRetry, decideUpgrade(upgrade.RollingExecution(cluster)).action)
+}
+
 func TestRollingPublicationV1(t *testing.T) {
 	cluster, objects := rollingLifecycleObjects(true)
 	sts := objects[0].(*appsv1.StatefulSet)

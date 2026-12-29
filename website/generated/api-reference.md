@@ -2088,6 +2088,25 @@ _Appears in:_
 | `conditions` _[Condition](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.35/#condition-v1-meta) array_ | Conditions reports scheduling and restore test outcomes without secret data.<br />The Passed condition summarizes the current state. |  | Optional: \{\} <br /> |
 
 
+#### RollingUpgradeInputs
+
+
+
+RollingUpgradeInputs records the requested image and pool sizes at the
+start of a rolling upgrade. ExecutionID binds the resolved voter template.
+
+
+
+_Appears in:_
+- [UpgradeProgress](#upgradeprogress)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `image` _string_ | Image is the submitted image reference before digest resolution. |  |  |
+| `replicas` _integer_ | Replicas is the requested voter count for this attempt. |  | Minimum: 1 <br /> |
+| `readReplicas` _integer_ | ReadReplicas is the number of readers that must converge before a voter can change. |  | Minimum: 0 <br /> |
+
+
 #### RuntimeConfig
 
 
@@ -2787,6 +2806,7 @@ _Appears in:_
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
 | `executionID` _string_ | ExecutionID identifies the current rolling upgrade attempt.<br />It remains stable across controller restarts and changes when a retry is accepted.<br />Older in-flight upgrades can omit it until an explicit retry is accepted. |  | Optional: \{\} <br /> |
+| `inputs` _[RollingUpgradeInputs](#rollingupgradeinputs)_ | Inputs preserves the accepted request while a later edit waits in spec.<br />Older attempts can omit it. |  | Optional: \{\} <br /> |
 | `preUpgradeSnapshotJobName` _string_ | PreUpgradeSnapshotJobName identifies the successful snapshot Job for this<br />rolling upgrade. The controller can resume after Kubernetes removes the Job. |  | Optional: \{\} <br /> |
 | `targetVersion` _string_ | TargetVersion is the version being upgraded to. |  |  |
 | `fromVersion` _string_ | FromVersion is the version being upgraded from. |  |  |

@@ -37,7 +37,10 @@ func (v voterTemplate) planPublication(
 			return keepVoterTemplate
 		}
 	}
-	if cluster.Status.Upgrade != nil && cluster.Status.Upgrade.Failure != nil {
+	if progress := cluster.Status.Upgrade; progress != nil && progress.Failure != nil {
+		if progress.Inputs != nil && progress.TargetVersion != cluster.Spec.Version {
+			return waitForVoterRollout
+		}
 		return holdVoterRetry
 	}
 	// Keep the promoted Pods when switching an idle BlueGreen workload to RollingUpdate.

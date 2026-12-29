@@ -21,6 +21,19 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 )
 
+// RollingUpgradeInputs records the requested image and pool sizes at the
+// start of a rolling upgrade. ExecutionID binds the resolved voter template.
+type RollingUpgradeInputs struct {
+	// Image is the submitted image reference before digest resolution.
+	Image string `json:"image"`
+	// Replicas is the requested voter count for this attempt.
+	// +kubebuilder:validation:Minimum=1
+	Replicas int32 `json:"replicas"`
+	// ReadReplicas is the number of readers that must converge before a voter can change.
+	// +kubebuilder:validation:Minimum=0
+	ReadReplicas int32 `json:"readReplicas"`
+}
+
 // UpgradeProgress tracks the state of an in-progress upgrade.
 type UpgradeProgress struct {
 	// ExecutionID identifies the current rolling upgrade attempt.
@@ -28,6 +41,10 @@ type UpgradeProgress struct {
 	// Older in-flight upgrades can omit it until an explicit retry is accepted.
 	// +optional
 	ExecutionID string `json:"executionID,omitempty"`
+	// Inputs preserves the accepted request while a later edit waits in spec.
+	// Older attempts can omit it.
+	// +optional
+	Inputs *RollingUpgradeInputs `json:"inputs,omitempty"`
 	// PreUpgradeSnapshotJobName identifies the successful snapshot Job for this
 	// rolling upgrade. The controller can resume after Kubernetes removes the Job.
 	// +optional

@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	appsv1 "k8s.io/api/apps/v1"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	api "github.com/kubebao/openbao-operator/api/v1alpha1"
@@ -23,6 +24,14 @@ func (m *Manager) executionTemplateObserved(sts *appsv1.StatefulSet, cluster *ap
 	}
 	publication, ok := m.voterRolloutGuard.ObserveVoterUpgrade(cluster, sts)
 	return ok && upgrade.MatchesRollingPublication(cluster, sts, publication)
+}
+
+func bindAttempt(cluster *api.OpenBaoCluster, id string) {
+	progress := cluster.Status.Upgrade
+	progress.ExecutionID = id
+	if upgrade.RollingPublicationBound(progress) {
+		progress.Inputs = ptr.To(upgrade.RollingRequest(cluster))
+	}
 }
 
 func (m *Manager) newRollingPublicationID(sts *appsv1.StatefulSet, cluster *api.OpenBaoCluster, id string) string {
@@ -74,7 +83,7 @@ func currentRollingRequest(cluster, live *api.OpenBaoCluster) bool {
 // the attempt, its snapshot or the ordinal that the checkpoint authorizes.
 func sameRollingStep(before, live *api.UpgradeProgress) bool {
 	return before != nil && live != nil && live.CompletedAt == nil && live.Failure == nil &&
-		live.ExecutionID == before.ExecutionID && live.TargetVersion == before.TargetVersion &&
+		ptr.Equal(live.Inputs, before.Inputs) && live.ExecutionID == before.ExecutionID && live.TargetVersion == before.TargetVersion &&
 		live.FromVersion == before.FromVersion && live.StartedAt.Equal(before.StartedAt) &&
 		live.PreUpgradeSnapshotJobName == before.PreUpgradeSnapshotJobName &&
 		live.CurrentPartition == before.CurrentPartition

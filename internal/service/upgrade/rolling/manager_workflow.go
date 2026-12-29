@@ -45,6 +45,10 @@ func (m *Manager) ensureUpgradeLock(
 	strategy string,
 	action upgradeAction,
 ) (recon.Result, bool, error) {
+	if action == upgradeHoldTarget {
+		logger.Info("Restore the accepted version to resume the rolling upgrade", "targetVersion", cluster.Status.Upgrade.TargetVersion)
+		return recon.Result{RequeueAfter: constants.RequeueStandard}, true, nil
+	}
 	if action == upgradeIdle || action == upgradeWaitForRetry {
 		if action == upgradeWaitForRetry {
 			upgrade.SetTerminalProgressMetrics(metrics, upgrade.UpgradeStatusFailed)

@@ -149,7 +149,7 @@ func (m *Manager) startUpgradeExecutionIfNeeded(
 			return err
 		}
 		core.SetUpgradeStarted(&obj.Status, fromVersion, toVersion, replicas)
-		obj.Status.Upgrade.ExecutionID = executionID
+		bindAttempt(obj, executionID)
 		obj.Status.Upgrade.PreUpgradeSnapshotJobName = snapshotJob
 		return nil
 	}, adminops.ForceOwnershipOnConflict); err != nil {
@@ -161,7 +161,7 @@ func (m *Manager) startUpgradeExecutionIfNeeded(
 	if cluster.Status.Upgrade.ExecutionID == "" {
 		return m.failUnpersistedExecution(ctx, cluster)
 	}
-	if cluster.Status.Upgrade.ExecutionID != executionID {
+	if cluster.Status.Upgrade.ExecutionID != executionID || (replicas > 1 && cluster.Status.Upgrade.Inputs == nil) {
 		return rollingAttemptChanged()
 	}
 	if err := confirmSnapshotCheckpoint(cluster.Status.Upgrade, snapshotJob); err != nil {

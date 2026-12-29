@@ -16,6 +16,7 @@ import (
 	"github.com/kubebao/openbao-operator/internal/platform/resourceownership"
 	"github.com/kubebao/openbao-operator/internal/port/adminops"
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
+	"github.com/kubebao/openbao-operator/internal/service/upgrade"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade/snapshot"
 )
 
@@ -80,7 +81,7 @@ func (m *Manager) recordResumedSnapshot(ctx context.Context, cluster *openbaov1a
 		refreshDeadline = job == nil
 	}
 	if err := m.adminOpsMutator(ctx, cluster, func(obj *openbaov1alpha1.OpenBaoCluster) error {
-		if obj.UID != cluster.UID || obj.Generation != cluster.Generation || obj.Spec.Version != progress.TargetVersion ||
+		if obj.UID != cluster.UID || obj.Generation != cluster.Generation || upgrade.RollingExecution(obj).Spec.Version != progress.TargetVersion ||
 			obj.DeletionTimestamp != nil || progress.CompletedAt != nil || progress.PreUpgradeSnapshotJobName != "" ||
 			!equality.Semantic.DeepEqual(obj.Status.Upgrade, progress) {
 			return rollingAttemptChanged()

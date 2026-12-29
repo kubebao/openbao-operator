@@ -15,6 +15,7 @@ import (
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/utils/ptr"
@@ -177,6 +178,12 @@ func TestRollingUpgradeRetainsPublishedTemplate(t *testing.T) {
 	require.NoError(t, failUpgradeIfStartedTimeout(cluster, podHealthTimeout("voter rollout", cluster)))
 	// Recreate the manager between samples. A repeated response cannot release a voter.
 	for step, contact := range []string{"1ms", "1ms", refreshedRaftContact} {
+		if step == 1 {
+			// A Git edit arrives after one voter is running the accepted target.
+			// Preserve the request and finish the active rollout on its original revision.
+			cluster.Spec.Version, cluster.Spec.Image = "2.7.3", "openbao/openbao:2.7.3"
+			require.NoError(t, live.Update(ctx, cluster))
+		}
 		require.NoError(t, live.Get(ctx, key, cluster))
 		require.ErrorIs(t, publishAcceptedVoters(t, workload, cluster), portworkload.ErrVoterTemplateRolloutPending)
 		_, err := workload.ReconcileVoterRollout(ctx, logger, cluster)
@@ -193,6 +200,10 @@ func TestRollingUpgradeRetainsPublishedTemplate(t *testing.T) {
 		require.NoError(t, live.Get(ctx, key, cluster))
 		require.NotNil(t, cluster.Status.Upgrade)
 		require.Equal(t, execution, cluster.Status.Upgrade.ExecutionID)
+		if step > 0 {
+			require.Equal(t, "2.7.3", cluster.Spec.Version)
+			require.Equal(t, "2.7.2", cluster.Status.Upgrade.TargetVersion)
+		}
 		require.Equal(t, accepted.Spec.Template, sts.Spec.Template)
 		require.Equal(t, accepted.Status.UpdateRevision, sts.Status.UpdateRevision)
 		require.Equal(t, accepted.Annotations[constants.AnnotationClusterGeneration], sts.Annotations[constants.AnnotationClusterGeneration])
@@ -241,8 +252,15 @@ func publishInitialVoterRevision(
 		cluster.Status.AcceptedUpgradeStrategy = api.UpdateStrategyRollingUpdate
 	}
 	require.NoError(t, live.Status().Update(ctx, cluster))
-	require.NoError(t, publishAcceptedVoters(t, workload, cluster))
 	key := client.ObjectKey{Namespace: cluster.Namespace, Name: portworkload.StableVoterStatefulSetName(cluster)}
+	for ordinal := range initial {
+		claim := &corev1.PersistentVolumeClaim{
+			ObjectMeta: metav1.ObjectMeta{Name: "data-" + key.Name + "-" + strconv.Itoa(int(ordinal)), Namespace: ns, Annotations: map[string]string{constants.AnnotationOpenBaoOwnerUID: string(cluster.UID)}},
+			Spec:       corev1.PersistentVolumeClaimSpec{AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce}, Resources: corev1.VolumeResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceStorage: resource.MustParse(cluster.Spec.Storage.Size)}}},
+		}
+		require.NoError(t, live.Create(ctx, claim))
+	}
+	require.NoError(t, publishAcceptedVoters(t, workload, cluster))
 	sts := &appsv1.StatefulSet{}
 	require.NoError(t, live.Get(ctx, key, sts))
 	sts.Status = appsv1.StatefulSetStatus{
