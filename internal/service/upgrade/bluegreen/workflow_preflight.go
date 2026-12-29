@@ -168,11 +168,7 @@ func (m *Manager) maybeAcquireUpgradeLock(ctx context.Context, logger logr.Logge
 		return false, recon.Result{}, nil
 	}
 	lockResult, err := core.AcquireUpgradeLockWithReaderIf(ctx, m.reader, m.client, logger, cluster, fmt.Sprintf("blue/green upgrade phase %s", phase), func(live *openbaov1alpha1.OpenBaoCluster) error {
-		// A cached idle observation can predate the rollback receipt.
-		if state := live.Status.ControllerState; state != nil && state.RolledBackRevision != "" {
-			return fmt.Errorf("blue/green retry requires a committed release")
-		}
-		return nil
+		return upgrade.CheckGreenReservation(cluster, live)
 	})
 	if err != nil {
 		return true, recon.Result{}, fmt.Errorf("failed to acquire upgrade operation lock: %w", err)

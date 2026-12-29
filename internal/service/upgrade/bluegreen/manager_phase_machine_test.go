@@ -905,20 +905,13 @@ func TestHandlePhaseRollbackCleanup_FinalizesRollback(t *testing.T) {
 		t.Fatal("expected operation lock to be released")
 	}
 
-	// The desired target still differs from CurrentVersion. Reconciliation starts
-	// another operation without requiring a rolling-upgrade retry request.
-	blueSTS := executionTestStatefulSet(cluster, cluster.Status.BlueGreen.BlueRevision, cluster.Spec.Replicas, cluster.Status.BlueGreen.BlueImage)
-	if err := manager.client.Create(context.Background(), blueSTS); err != nil {
-		t.Fatal(err)
+	// The API still has the rollback checkpoint. A pass that sees Idle
+	// locally cannot take the lock before the terminal status is committed.
+	if _, _, err := manager.maybeAcquireUpgradeLock(t.Context(), logr.Discard(), cluster); err == nil || !strings.Contains(err.Error(), "execution changed") {
+		t.Fatalf("acquiring with a stale checkpoint: %v", err)
 	}
-	if _, err := manager.Reconcile(context.Background(), logr.Discard(), cluster); err != nil {
-		t.Fatalf("Reconcile() after rollback: %v", err)
-	}
-	if cluster.Status.BlueGreen.Phase != openbaov1alpha1.PhaseDeployingGreen {
-		t.Fatalf("phase after rollback reconcile = %s, want DeployingGreen", cluster.Status.BlueGreen.Phase)
-	}
-	if cluster.Status.BlueGreen.OperationID == "" {
-		t.Fatal("operation identity must be assigned before executor phases")
+	if cluster.Status.OperationLock != nil || cluster.Status.BlueGreen.OperationID != "" {
+		t.Fatal("uncommitted rollback acquired a new execution")
 	}
 	jobs := &batchv1.JobList{}
 	if err := manager.client.List(context.Background(), jobs); err != nil {

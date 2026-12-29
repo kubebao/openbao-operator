@@ -2,11 +2,13 @@ package upgrade
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"reflect"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/port/adminops"
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 )
 
 // CommitTransition records a strategy or promotion decision and its request
@@ -16,8 +18,26 @@ func CommitTransition(ctx context.Context, mutate adminops.StatusMutator, origin
 	if original == nil || cluster == nil || cluster.UID != original.UID {
 		return fmt.Errorf("cluster UID changed during upgrade reconciliation")
 	}
-	transitionChanged := !SameStrategyState(&original.Status, &cluster.Status)
 	report := nextUpgradeReport(&original.Status, &cluster.Status, outcome.BlueGreen)
+	// Observe this decision, even if a later read sees another phase or
+	// fails after the API server accepted the write. Never count an
+	// unconfirmed write. The caller still needs the error to requeue.
+	decided := cluster.Status
+	if report != nil {
+		decided.Operations = report
+	}
+	err := writeTransition(ctx, mutate, original, cluster, outcome, report)
+	if outcome.BlueGreen != nil && portworkload.EffectiveStrategy(original) == openbaov1alpha1.UpdateStrategyBlueGreen &&
+		(err == nil || errors.Is(err, adminops.ErrStatusReadBack)) {
+		NewMetrics(original.Namespace, original.Name).observeBlueGreen(&original.Status, &decided, outcome.BlueGreen.Outcome)
+	}
+	return err
+}
+
+func writeTransition(ctx context.Context, mutate adminops.StatusMutator, original, cluster *openbaov1alpha1.OpenBaoCluster,
+	outcome ReconcileResult, report *openbaov1alpha1.ClusterOperationsStatus,
+) error {
+	transitionChanged := !SameStrategyState(&original.Status, &cluster.Status)
 	reportChanged := report != nil
 	if !transitionChanged && !reportChanged && outcome.Acknowledgements.IsEmpty() {
 		return nil
@@ -104,7 +124,7 @@ func applyStrategy(original, cluster, obj *openbaov1alpha1.OpenBaoCluster, pendi
 // decision requires the same idle installation that passed validation.
 func checkStrategyAdmission(before, decided, live *openbaov1alpha1.OpenBaoCluster) error {
 	if before.Status.AcceptedUpgradeStrategy == decided.Status.AcceptedUpgradeStrategy {
-		return nil
+		return checkGreenAdmission(before, decided, live)
 	}
 	if live.Generation != before.Generation || !live.DeletionTimestamp.IsZero() ||
 		live.Status.CurrentVersion != before.Status.CurrentVersion ||

@@ -10,6 +10,7 @@ import (
 
 	api "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/port/adminops"
+	"github.com/kubebao/openbao-operator/internal/service/upgrade/core"
 )
 
 const nextRevision = "7dc39e31dcb4"
@@ -100,6 +101,7 @@ func TestBlueGreenReportSeparatesHoldFromSync(t *testing.T) {
 	c.Generation = 3
 	c.Spec.Version = "2.5.0"
 	c.Status.CurrentVersion = "2.4.0"
+	c.Status.OperationLock = &api.OperationLockStatus{Operation: api.ClusterOperationUpgrade, Holder: core.UpgradeOperationLockHolder}
 	c.Status.BlueGreen = &api.BlueGreenStatus{Phase: api.PhaseIdle, OperationID: "one", PreUpgradeSnapshotJobName: "snapshot"}
 	observed := ReconcileResult{BlueGreen: &BlueGreenObservation{}}
 	writes := 0

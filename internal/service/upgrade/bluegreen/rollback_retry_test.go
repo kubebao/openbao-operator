@@ -6,6 +6,7 @@ import (
 
 	"github.com/go-logr/logr"
 	"github.com/stretchr/testify/require"
+	batchv1 "k8s.io/api/batch/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
@@ -102,6 +103,9 @@ func TestRolledBackTargetRequiresFreshToken(t *testing.T) {
 	require.Equal(t, api.PhaseDeployingGreen, started.Status.BlueGreen.Phase)
 	require.Equal(t, settled.Status.Operations.Upgrade.Last, started.Status.Operations.Upgrade.Last)
 	require.True(t, started.Status.BlueGreen.ManualPromotionRequired)
+	var jobs batchv1.JobList
+	require.NoError(t, c.List(ctx, &jobs))
+	require.Len(t, jobs.Items, 1, "admission must not create another executor Job before status is persisted")
 }
 
 func TestRolledBackTargetReplacement(t *testing.T) {
@@ -188,5 +192,93 @@ func TestRolledBackTargetCommitUsesCurrentRequest(t *testing.T) {
 		err := upgrade.CommitTransition(t.Context(), write, observed, retry, upgrade.ReconcileResult{Acknowledgements: ack})
 		require.ErrorContains(t, err, "changed before release")
 		require.Equal(t, prior, &live.Status)
+	}
+}
+
+func TestGreenReleaseRejectsReacquiredLock(t *testing.T) {
+	t.Parallel()
+	before, _ := rollbackFixture(t)
+	after := before.DeepCopy()
+	core.FinalizeBlueGreenTerminalState(after.Status.BlueGreen, false)
+	after.Status.OperationLock = nil
+	outcome := upgrade.ReconcileResult{BlueGreen: &upgrade.BlueGreenObservation{Outcome: api.UpgradeRolledBack}}
+	live := before.DeepCopy()
+	// Another pass reacquires the lock, then stops before changing the phase.
+	write := func(_ context.Context, _ *api.OpenBaoCluster, apply func(*api.OpenBaoCluster) error, _ adminops.OwnershipPolicy) error {
+		next := live.DeepCopy()
+		if err := apply(next); err != nil {
+			return err
+		}
+		live = next
+		return nil
+	}
+	err := upgrade.CommitTransition(t.Context(), write, before, after, outcome)
+	require.ErrorContains(t, err, "reacquired")
+	require.Equal(t, before.Status, live.Status)
+
+	backup := &api.OperationLockStatus{Operation: api.ClusterOperationBackup, Holder: "backup"}
+	live.Status.OperationLock = backup
+	require.NoError(t, upgrade.CommitTransition(t.Context(), write, before, after, outcome))
+	require.Equal(t, backup, live.Status.OperationLock)
+	require.True(t, upgrade.RolledBackTarget(&live.Spec, &live.Status))
+}
+
+func releasedRetry(t *testing.T) (*api.OpenBaoCluster, client.Client) {
+	t.Helper()
+	cluster, c := rollbackFixture(t)
+	settled := reconcileDiscard(t, c, cluster)
+	settled.Spec.Upgrade.Requests = &api.UpgradeRequestConfig{Retry: "operator-approved"}
+	require.NoError(t, c.Update(t.Context(), settled))
+	released := reconcileDiscard(t, c, cluster)
+	require.Empty(t, released.Status.BlueGreen.OperationID)
+	require.Nil(t, released.Status.OperationLock)
+	require.False(t, upgrade.RolledBackTarget(&released.Spec, &released.Status))
+	return released, c
+}
+
+func TestGreenLockRequiresCurrentRetry(t *testing.T) {
+	t.Parallel()
+	stale, c := releasedRetry(t)
+	live := stale.DeepCopy()
+	live.Generation++
+	live.Spec.Version = live.Status.CurrentVersion
+	require.NoError(t, c.Update(t.Context(), live))
+	mgr := &Manager{client: c, reader: c, scheme: c.Scheme()}
+	_, _, err := mgr.maybeAcquireUpgradeLock(t.Context(), logr.Discard(), stale)
+	require.ErrorContains(t, err, "changed")
+	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(stale), live))
+	require.Nil(t, live.Status.OperationLock)
+}
+
+func TestGreenAdmissionRequiresCurrentRetry(t *testing.T) {
+	t.Parallel()
+	for _, snapshot := range []bool{false, true} {
+		before, c := releasedRetry(t)
+		before.Spec.Upgrade.PreUpgradeSnapshot = snapshot
+		require.NoError(t, c.Update(t.Context(), before))
+		after := before.DeepCopy()
+		mgr := &Manager{client: c, reader: c, scheme: c.Scheme(),
+			clusterOps: &clusterOpsStub{ok: true, podName: "example-blue-0"}}
+		outcome, err := mgr.Reconcile(t.Context(), logr.Discard(), after)
+		require.NoError(t, err)
+		require.NotEmpty(t, after.Status.BlueGreen.OperationID)
+		require.Equal(t, snapshot, after.Status.BlueGreen.Phase == api.PhaseIdle)
+		observed := &api.OpenBaoCluster{}
+		require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(before), observed))
+		require.NotNil(t, observed.Status.OperationLock)
+		for name, edit := range map[string]func(*api.OpenBaoCluster){
+			"withdraw":  func(live *api.OpenBaoCluster) { live.Generation++; live.Spec.Version = live.Status.CurrentVersion },
+			"lost lock": func(live *api.OpenBaoCluster) { live.Status.OperationLock = nil },
+		} {
+			t.Run(name, func(t *testing.T) {
+				live := observed.DeepCopy()
+				edit(live)
+				write := func(_ context.Context, _ *api.OpenBaoCluster, apply func(*api.OpenBaoCluster) error, _ adminops.OwnershipPolicy) error {
+					return apply(live.DeepCopy())
+				}
+				err := upgrade.CommitTransition(t.Context(), write, before, after, outcome)
+				require.ErrorContains(t, err, "changed")
+			})
+		}
 	}
 }

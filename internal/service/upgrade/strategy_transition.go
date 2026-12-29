@@ -74,6 +74,10 @@ func (m *StrategyTransitionManager) Reconcile(
 		return recon.Result{}, nil
 	}
 
+	// Older writers could retain a rollback timer after discarding Green.
+	// Strategy selection runs before the BlueGreen workflow, so it must
+	// also recognize a settled rollback.
+	core.ClearSettledRollback(cluster.Status.BlueGreen)
 	if err := validateIdleStrategyTransitionStatus(cluster, desired); err != nil {
 		return recon.Result{}, blockedStrategyTransition(err)
 	}
@@ -159,49 +163,10 @@ func validateIdleStrategyTransitionStatus(
 	cluster *openbaov1alpha1.OpenBaoCluster,
 	desired openbaov1alpha1.UpdateStrategyType,
 ) error {
-	if !cluster.Status.Initialized {
-		return fmt.Errorf("finish cluster initialization before changing spec.upgrade.strategy")
+	if err := validateSteadyCluster(&cluster.Spec, &cluster.Status); err != nil {
+		return err
 	}
-	if cluster.Status.Phase != openbaov1alpha1.ClusterPhaseRunning {
-		return fmt.Errorf("wait for status.phase=Running before changing spec.upgrade.strategy; current phase is %q", cluster.Status.Phase)
-	}
-	if strings.TrimSpace(cluster.Status.CurrentVersion) != strings.TrimSpace(cluster.Spec.Version) {
-		return fmt.Errorf(
-			"finish or recover the current version transition before changing spec.upgrade.strategy: status.currentVersion=%q spec.version=%q",
-			cluster.Status.CurrentVersion,
-			cluster.Spec.Version,
-		)
-	}
-	if cluster.Status.ReadyReplicas != cluster.Spec.Replicas {
-		return fmt.Errorf(
-			"wait for all voter replicas to become ready before changing spec.upgrade.strategy: ready=%d desired=%d",
-			cluster.Status.ReadyReplicas,
-			cluster.Spec.Replicas,
-		)
-	}
-	if available := meta.FindStatusCondition(cluster.Status.Conditions, string(openbaov1alpha1.ConditionAvailable)); available == nil || available.Status != metav1.ConditionTrue {
-		return fmt.Errorf("wait for the Available condition to become True before changing spec.upgrade.strategy")
-	}
-	if degraded := meta.FindStatusCondition(cluster.Status.Conditions, string(openbaov1alpha1.ConditionDegraded)); degraded != nil && degraded.Status == metav1.ConditionTrue && degraded.Reason != ReasonUpgradeStrategyTransitionBlocked {
-		return fmt.Errorf("resolve the Degraded condition before changing spec.upgrade.strategy")
-	}
-	if cluster.Status.Workload != nil && cluster.Status.Workload.LastError != nil {
-		return fmt.Errorf("resolve the workload controller error before changing spec.upgrade.strategy")
-	}
-	if cluster.Status.Upgrade != nil {
-		return fmt.Errorf("finish or recover the rolling upgrade before changing spec.upgrade.strategy")
-	}
-	if cluster.Status.OperationLock != nil {
-		return fmt.Errorf(
-			"wait for the %s operation lock held by %q to clear before changing spec.upgrade.strategy",
-			cluster.Status.OperationLock.Operation,
-			cluster.Status.OperationLock.Holder,
-		)
-	}
-	if cluster.Status.BreakGlass != nil && cluster.Status.BreakGlass.Active {
-		return fmt.Errorf("recover the cluster from safe mode before changing spec.upgrade.strategy")
-	}
-	if err := validateIdleBlueGreenStatus(cluster.Status.BlueGreen); err != nil {
+	if err := validateIdleOperations(&cluster.Status); err != nil {
 		return err
 	}
 	if PendingRequests(cluster) != (openbaov1alpha1.UpgradeRequestConfig{}) {
@@ -223,6 +188,56 @@ func validateIdleStrategyTransitionStatus(
 		return fmt.Errorf("unsupported requested upgrade strategy %q", desired)
 	}
 	return nil
+}
+
+func validateSteadyCluster(spec *openbaov1alpha1.OpenBaoClusterSpec, status *openbaov1alpha1.OpenBaoClusterStatus) error {
+	if !status.Initialized {
+		return fmt.Errorf("finish cluster initialization before changing spec.upgrade.strategy")
+	}
+	if status.Phase != openbaov1alpha1.ClusterPhaseRunning {
+		return fmt.Errorf("wait for status.phase=Running before changing spec.upgrade.strategy; current phase is %q", status.Phase)
+	}
+	if strings.TrimSpace(status.CurrentVersion) != strings.TrimSpace(spec.Version) {
+		return fmt.Errorf(
+			"finish or recover the current version transition before changing spec.upgrade.strategy: status.currentVersion=%q spec.version=%q",
+			status.CurrentVersion,
+			spec.Version,
+		)
+	}
+	if status.ReadyReplicas != spec.Replicas {
+		return fmt.Errorf(
+			"wait for all voter replicas to become ready before changing spec.upgrade.strategy: ready=%d desired=%d",
+			status.ReadyReplicas,
+			spec.Replicas,
+		)
+	}
+	if available := meta.FindStatusCondition(status.Conditions, string(openbaov1alpha1.ConditionAvailable)); available == nil || available.Status != metav1.ConditionTrue {
+		return fmt.Errorf("wait for the Available condition to become True before changing spec.upgrade.strategy")
+	}
+	if degraded := meta.FindStatusCondition(status.Conditions, string(openbaov1alpha1.ConditionDegraded)); degraded != nil && degraded.Status == metav1.ConditionTrue && degraded.Reason != ReasonUpgradeStrategyTransitionBlocked {
+		return fmt.Errorf("resolve the Degraded condition before changing spec.upgrade.strategy")
+	}
+	if status.Workload != nil && status.Workload.LastError != nil {
+		return fmt.Errorf("resolve the workload controller error before changing spec.upgrade.strategy")
+	}
+	return nil
+}
+
+func validateIdleOperations(status *openbaov1alpha1.OpenBaoClusterStatus) error {
+	if status.Upgrade != nil {
+		return fmt.Errorf("finish or recover the rolling upgrade before changing spec.upgrade.strategy")
+	}
+	if status.OperationLock != nil {
+		return fmt.Errorf(
+			"wait for the %s operation lock held by %q to clear before changing spec.upgrade.strategy",
+			status.OperationLock.Operation,
+			status.OperationLock.Holder,
+		)
+	}
+	if status.BreakGlass != nil && status.BreakGlass.Active {
+		return fmt.Errorf("recover the cluster from safe mode before changing spec.upgrade.strategy")
+	}
+	return validateIdleBlueGreenStatus(status.BlueGreen)
 }
 
 func validateIdleBlueGreenStatus(status *openbaov1alpha1.BlueGreenStatus) error {

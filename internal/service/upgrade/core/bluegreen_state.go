@@ -60,6 +60,14 @@ func ClearBlueGreenRollback(status *openbaov1alpha1.BlueGreenStatus) {
 	status.RollbackAttempt = 0
 }
 
+// ClearSettledRollback removes the stale timer left by older operators only
+// after rollback has returned to Idle and discarded the Green revision.
+func ClearSettledRollback(status *openbaov1alpha1.BlueGreenStatus) {
+	if status != nil && (status.Phase == "" || status.Phase == openbaov1alpha1.PhaseIdle) && status.GreenRevision == "" {
+		ClearBlueGreenRollback(status)
+	}
+}
+
 // ResetBlueGreenTransientState clears in-flight blue/green fields after a terminal transition.
 func ResetBlueGreenTransientState(status *openbaov1alpha1.BlueGreenStatus) {
 	if status == nil {

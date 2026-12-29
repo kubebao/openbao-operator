@@ -19,6 +19,7 @@ import (
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	operatorerrors "github.com/kubebao/openbao-operator/internal/platform/errors"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
+	"github.com/kubebao/openbao-operator/internal/port/adminops"
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 )
 
@@ -30,6 +31,7 @@ func TestStrategyTransitionManager_AcceptsIdleTransitionsWithoutRenamingStableWo
 		blueRevision       string
 		statefulSetName    string
 		controllerRevision string
+		settledRollback    bool
 	}{
 		{
 			name:               "rolling to bluegreen preserves unrevisioned workload",
@@ -46,12 +48,20 @@ func TestStrategyTransitionManager_AcceptsIdleTransitionsWithoutRenamingStableWo
 			statefulSetName:    "bao-blue123",
 			controllerRevision: "bao-blue123-7f6b8c9d",
 		},
+		{name: "bluegreen to rolling clears a legacy timer", accepted: openbaov1alpha1.UpdateStrategyBlueGreen, desired: openbaov1alpha1.UpdateStrategyRollingUpdate, blueRevision: "blue123", statefulSetName: "bao-blue123", controllerRevision: "bao-blue123-7f6b8c9d", settledRollback: true},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			cluster := healthyStrategyTransitionCluster(tt.accepted, tt.desired, tt.blueRevision)
 			sts := steadyStrategyStatefulSet(cluster, tt.statefulSetName, tt.blueRevision, tt.controllerRevision)
+			if tt.settledRollback {
+				// An older writer left the timer on this completed rollback.
+				started := metav1.Now()
+				cluster.Status.BlueGreen.RollbackStartTime = &started
+				cluster.Status.BlueGreen.RollbackReason = "discarded"
+				cluster.Status.BlueGreen.RollbackAttempt = 2
+			}
 			if tt.accepted == openbaov1alpha1.UpdateStrategyBlueGreen {
 				// A stable OnDelete workload can legitimately retain healthy pods on
 				// currentRevision while its post-promotion template advances.
@@ -76,7 +86,18 @@ func TestStrategyTransitionManager_AcceptsIdleTransitionsWithoutRenamingStableWo
 			}
 
 			manager := NewStrategyTransitionManager(fake.NewClientBuilder().WithScheme(scheme).WithObjects(objects...).Build())
-			result, err := manager.Reconcile(context.Background(), logr.Discard(), cluster)
+			stored := cluster.DeepCopy()
+			runner := Runner{Strategy: manager, Mutate: func(_ context.Context, local *openbaov1alpha1.OpenBaoCluster, apply func(*openbaov1alpha1.OpenBaoCluster) error, _ adminops.OwnershipPolicy) error {
+				if err := apply(stored); err != nil {
+					return err
+				}
+				local.Status = *stored.Status.DeepCopy()
+				return nil
+			}}
+			result, err := runner.Reconcile(t.Context(), logr.Discard(), cluster)
+			if bg := stored.Status.BlueGreen; bg != nil && (bg.RollbackStartTime != nil || bg.RollbackReason != "" || bg.RollbackAttempt != 0) {
+				t.Fatalf("settled rollback survived strategy change: %v", err)
+			}
 			if err != nil {
 				t.Fatalf("Reconcile() error = %v", err)
 			}

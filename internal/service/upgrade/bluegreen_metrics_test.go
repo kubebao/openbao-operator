@@ -3,6 +3,7 @@ package upgrade
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -26,51 +27,66 @@ func greenMetrics(t *testing.T) *Metrics {
 
 func TestGreenMetricsCommit(t *testing.T) {
 	for _, phase := range []api.BlueGreenPhase{api.PhaseCleanup, api.PhaseRestoringReadReplicas} {
-		t.Run(string(phase), func(t *testing.T) {
-			m := greenMetrics(t)
-			labels := []string{m.namespace, m.name, string(api.UpdateStrategyBlueGreen)}
-			started := metav1.NewTime(time.Now().Add(-time.Minute))
-			run := api.UpgradeExecution{ExecutionID: "operation", Strategy: api.UpdateStrategyBlueGreen, FromVersion: "2.4.0", TargetVersion: "2.4.1", StartedAt: &started}
-			c := &api.OpenBaoCluster{}
-			c.Namespace, c.Name = m.namespace, m.name
-			c.Spec.Version = "2.4.2" // A later request is already pending.
-			c.Status = api.OpenBaoClusterStatus{Initialized: true, AcceptedUpgradeStrategy: run.Strategy, CurrentVersion: run.FromVersion,
-				BlueGreen: &api.BlueGreenStatus{OperationID: run.ExecutionID, Phase: phase, GreenVersion: run.TargetVersion, BlueRevision: "winner"}}
-			upgradeReport(&c.Status).Active = &api.ActiveUpgrade{UpgradeExecution: run, Stage: api.UpgradeStageCleanup}
-			conflict := errors.New("write conflict")
-			runner := Runner{Strategy: NewStrategyTransitionManager(nil),
-				BlueGreen: func(_ context.Context, _ logr.Logger, obj *api.OpenBaoCluster) (ReconcileResult, error) {
-					obj.Status.BlueGreen = &api.BlueGreenStatus{Phase: api.PhaseIdle, BlueRevision: "winner", GreenVersion: run.TargetVersion}
-					result := ReconcileResult{BlueGreen: &BlueGreenObservation{Outcome: api.UpgradeSucceeded}}
-					result.RequeueAfter = time.Second
-					return result, nil
-				},
-				Mutate: func(context.Context, *api.OpenBaoCluster, func(*api.OpenBaoCluster) error, adminops.OwnershipPolicy) error {
-					return conflict
-				},
-			}
-			_, err := runner.Reconcile(t.Context(), logr.Discard(), c.DeepCopy())
-			require.ErrorIs(t, err, conflict)
-			require.Zero(t, testutil.ToFloat64(upgradeSuccessTotalCounter.WithLabelValues(labels...)))
-			stored := c.DeepCopy()
-			runner.Mutate = func(_ context.Context, obj *api.OpenBaoCluster, apply func(*api.OpenBaoCluster) error, _ adminops.OwnershipPolicy) error {
-				if err := apply(stored); err != nil {
-					return err
+		for _, readBack := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/read-back=%t", phase, readBack), func(t *testing.T) {
+				m := greenMetrics(t)
+				labels := []string{m.namespace, m.name, string(api.UpdateStrategyBlueGreen)}
+				started := metav1.NewTime(time.Now().Add(-time.Minute))
+				run := api.UpgradeExecution{ExecutionID: "operation", Strategy: api.UpdateStrategyBlueGreen, FromVersion: "2.4.0", TargetVersion: "2.4.1", StartedAt: &started}
+				c := &api.OpenBaoCluster{}
+				c.Namespace, c.Name = m.namespace, m.name
+				c.Spec.Version = "2.4.2" // A later request is already pending.
+				c.Status = api.OpenBaoClusterStatus{Initialized: true, AcceptedUpgradeStrategy: run.Strategy, CurrentVersion: run.FromVersion,
+					BlueGreen: &api.BlueGreenStatus{OperationID: run.ExecutionID, Phase: phase, GreenVersion: run.TargetVersion, BlueRevision: "winner"}}
+				upgradeReport(&c.Status).Active = &api.ActiveUpgrade{UpgradeExecution: run, Stage: api.UpgradeStageCleanup}
+				conflict := errors.New("write conflict")
+				runner := Runner{Strategy: NewStrategyTransitionManager(nil),
+					BlueGreen: func(_ context.Context, _ logr.Logger, obj *api.OpenBaoCluster) (ReconcileResult, error) {
+						obj.Status.BlueGreen = &api.BlueGreenStatus{Phase: api.PhaseIdle, BlueRevision: "winner", GreenVersion: run.TargetVersion}
+						result := ReconcileResult{BlueGreen: &BlueGreenObservation{Outcome: api.UpgradeSucceeded}}
+						result.RequeueAfter = time.Second
+						return result, nil
+					},
+					Mutate: func(context.Context, *api.OpenBaoCluster, func(*api.OpenBaoCluster) error, adminops.OwnershipPolicy) error {
+						return conflict
+					},
 				}
-				obj.Status = *stored.Status.DeepCopy()
-				return nil
-			}
-			_, err = runner.Reconcile(t.Context(), logr.Discard(), c)
-			require.NoError(t, err)
-			require.Equal(t, api.UpgradeSucceeded, c.Status.Operations.Upgrade.Last.Outcome)
-			require.Equal(t, run.TargetVersion, c.Status.CurrentVersion)
-			require.Equal(t, float64(UpgradeStatusSuccess), testutil.ToFloat64(upgradeStatusGauge.WithLabelValues(m.namespace, m.name)))
-			require.Equal(t, 1.0, testutil.ToFloat64(upgradeSuccessTotalCounter.WithLabelValues(labels...)))
-			require.Zero(t, testutil.ToFloat64(upgradeFailureTotalCounter.WithLabelValues(labels...)))
-			duration := greenDuration(t, m, run)
-			require.Equal(t, uint64(1), duration.GetSampleCount())
-			require.Equal(t, c.Status.Operations.Upgrade.Last.FinishedAt.Sub(started.Time).Seconds(), duration.GetSampleSum())
-		})
+				_, err := runner.Reconcile(t.Context(), logr.Discard(), c.DeepCopy())
+				require.ErrorIs(t, err, conflict)
+				require.Zero(t, testutil.ToFloat64(upgradeSuccessTotalCounter.WithLabelValues(labels...)))
+				conflict = adminops.ErrStatusWriteUnconfirmed
+				_, err = runner.Reconcile(t.Context(), logr.Discard(), c.DeepCopy())
+				require.ErrorIs(t, err, adminops.ErrStatusWriteUnconfirmed)
+				require.Zero(t, testutil.ToFloat64(upgradeSuccessTotalCounter.WithLabelValues(labels...)))
+				stored := c.DeepCopy()
+				runner.Mutate = func(_ context.Context, obj *api.OpenBaoCluster, apply func(*api.OpenBaoCluster) error, _ adminops.OwnershipPolicy) error {
+					if err := apply(stored); err != nil {
+						return err
+					}
+					if !readBack {
+						return fmt.Errorf("simulated failure: %w", adminops.ErrStatusReadBack)
+					}
+					obj.Status = *stored.Status.DeepCopy()
+					return nil
+				}
+				_, err = runner.Reconcile(t.Context(), logr.Discard(), c)
+				if !readBack {
+					require.ErrorIs(t, err, adminops.ErrStatusReadBack)
+					require.NotNil(t, c.Status.Operations.Upgrade.Active)
+					c = stored.DeepCopy()
+				} else {
+					require.NoError(t, err)
+				}
+				require.Equal(t, api.UpgradeSucceeded, c.Status.Operations.Upgrade.Last.Outcome)
+				require.Equal(t, run.TargetVersion, c.Status.CurrentVersion)
+				require.Equal(t, float64(UpgradeStatusSuccess), testutil.ToFloat64(upgradeStatusGauge.WithLabelValues(m.namespace, m.name)))
+				require.Equal(t, 1.0, testutil.ToFloat64(upgradeSuccessTotalCounter.WithLabelValues(labels...)))
+				require.Zero(t, testutil.ToFloat64(upgradeFailureTotalCounter.WithLabelValues(labels...)))
+				duration := greenDuration(t, m, run)
+				require.Equal(t, uint64(1), duration.GetSampleCount())
+				require.Equal(t, c.Status.Operations.Upgrade.Last.FinishedAt.Sub(started.Time).Seconds(), duration.GetSampleSum())
+			})
+		}
 	}
 }
 

@@ -31,11 +31,7 @@ func (m *Manager) ensureExecutionState(ctx context.Context, cluster *openbaov1al
 		return nil
 	}
 	if status.Phase == openbaov1alpha1.PhaseIdle {
-		// Older operators kept the previous rollback timer after returning to
-		// Idle. It must not block a strategy change or identify the next Job.
-		if status.GreenRevision == "" {
-			core.ClearBlueGreenRollback(status)
-		}
+		core.ClearSettledRollback(status)
 		return nil
 	}
 	if status.GreenReplicas > 0 && status.GreenImage != "" && status.BlueReplicas > 0 {

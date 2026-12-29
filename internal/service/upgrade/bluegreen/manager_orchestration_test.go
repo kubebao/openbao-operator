@@ -84,19 +84,21 @@ func TestManager_MaybeAcquireUpgradeLock_Contention(t *testing.T) {
 			},
 		},
 	}
-	scheme := newBlueGreenTestScheme(t)
-	k8sClient := fake.NewClientBuilder().
-		WithScheme(scheme).
-		WithStatusSubresource(&openbaov1alpha1.OpenBaoCluster{}).
-		WithObjects(cluster).
-		Build()
-	mgr := &Manager{client: k8sClient, reader: k8sClient, scheme: scheme}
+	newManager := func(observed *openbaov1alpha1.OpenBaoCluster) *Manager {
+		scheme := newBlueGreenTestScheme(t)
+		k8sClient := fake.NewClientBuilder().
+			WithScheme(scheme).
+			WithStatusSubresource(&openbaov1alpha1.OpenBaoCluster{}).
+			WithObjects(observed).
+			Build()
+		return &Manager{client: k8sClient, reader: k8sClient, scheme: scheme}
+	}
 
 	t.Run("not active upgrade requeues on contention", func(t *testing.T) {
 		pending := cluster.DeepCopy()
 		pending.Status.BlueGreen.Phase = openbaov1alpha1.PhaseIdle
 		pending.Status.CurrentVersion, pending.Spec.Version = "2.4.4", "2.5.0"
-		handled, result, err := mgr.maybeAcquireUpgradeLock(t.Context(), logr.Discard(), pending)
+		handled, result, err := newManager(pending).maybeAcquireUpgradeLock(t.Context(), logr.Discard(), pending)
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -109,7 +111,7 @@ func TestManager_MaybeAcquireUpgradeLock_Contention(t *testing.T) {
 	})
 
 	t.Run("active upgrade returns explicit error on contention", func(t *testing.T) {
-		handled, result, err := mgr.maybeAcquireUpgradeLock(t.Context(), logr.Discard(), cluster.DeepCopy())
+		handled, result, err := newManager(cluster).maybeAcquireUpgradeLock(t.Context(), logr.Discard(), cluster.DeepCopy())
 		if !handled {
 			t.Fatalf("expected handled=true")
 		}
@@ -146,6 +148,7 @@ func TestManager_MaybeAcquireUpgradeLock_SuccessAndNoop(t *testing.T) {
 	t.Run("acquires lock when upgrade needs to proceed", func(t *testing.T) {
 		scheme := newBlueGreenTestScheme(t)
 		cluster := newBlueGreenCluster()
+		cluster.Status.BlueGreen.Phase = openbaov1alpha1.PhaseIdle
 		client := fake.NewClientBuilder().
 			WithScheme(scheme).
 			WithStatusSubresource(&openbaov1alpha1.OpenBaoCluster{}).
@@ -153,7 +156,6 @@ func TestManager_MaybeAcquireUpgradeLock_SuccessAndNoop(t *testing.T) {
 			Build()
 		mgr := &Manager{client: client, scheme: scheme}
 
-		cluster.Status.BlueGreen.Phase = openbaov1alpha1.PhaseIdle
 		handled, result, err := mgr.maybeAcquireUpgradeLock(t.Context(), logr.Discard(), cluster)
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)

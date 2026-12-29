@@ -189,6 +189,7 @@ func TestUpgradeTransitionPreservesUnrelatedFields(t *testing.T) {
 			Namespace: "default",
 		},
 		Status: openbaov1alpha1.OpenBaoClusterStatus{
+			BlueGreen: &openbaov1alpha1.BlueGreenStatus{Phase: openbaov1alpha1.PhaseSyncing},
 			Backup: &openbaov1alpha1.BackupStatus{
 				LastFailureReason: "existing-backup-state",
 			},

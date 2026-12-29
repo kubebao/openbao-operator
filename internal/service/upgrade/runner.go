@@ -11,7 +11,6 @@ import (
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	recon "github.com/kubebao/openbao-operator/internal/platform/reconcile"
 	"github.com/kubebao/openbao-operator/internal/port/adminops"
-	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 )
 
 // Workflow runs a strategy and reports the requests it handled during this pass.
@@ -41,9 +40,6 @@ func (r Runner) Reconcile(ctx context.Context, logger logr.Logger, cluster *api.
 		outcome, runErr := run(ctx, logger, cluster)
 		if saveErr := CommitTransition(ctx, r.Mutate, original, cluster, outcome); saveErr != nil {
 			return recon.Result{}, fmt.Errorf("commit upgrade progress: %w", errors.Join(runErr, saveErr))
-		}
-		if outcome.BlueGreen != nil && portworkload.EffectiveStrategy(cluster) == api.UpdateStrategyBlueGreen {
-			NewMetrics(cluster.Namespace, cluster.Name).observeBlueGreen(&original.Status, &cluster.Status, outcome.BlueGreen.Outcome)
 		}
 		if runErr != nil || outcome.RequeueAfter > 0 {
 			return outcome.Result, runErr
