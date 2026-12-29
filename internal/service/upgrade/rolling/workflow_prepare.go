@@ -155,7 +155,7 @@ func (m *Manager) startUpgradeExecutionIfNeeded(
 	}, adminops.ForceOwnershipOnConflict); err != nil {
 		return fmt.Errorf("failed to update status after initializing upgrade: %w", err)
 	}
-	if err := m.confirmRollingCheckpoint(ctx, cluster, executionID, snapshotJob, replicas > 1); err != nil {
+	if err := m.confirmRollingCheckpoint(ctx, cluster, executionID, snapshotJob); err != nil {
 		return err
 	}
 
@@ -168,14 +168,14 @@ func (m *Manager) startUpgradeExecutionIfNeeded(
 	return nil
 }
 
-func (m *Manager) confirmRollingCheckpoint(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, executionID, snapshotJob string, multiple bool) error {
+func (m *Manager) confirmRollingCheckpoint(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, executionID, snapshotJob string) error {
 	if cluster.Status.Upgrade == nil {
 		return rollingAttemptChanged()
 	}
 	if cluster.Status.Upgrade.ExecutionID == "" {
 		return m.failUnpersistedExecution(ctx, cluster)
 	}
-	if cluster.Status.Upgrade.ExecutionID != executionID || (multiple && cluster.Status.Upgrade.Inputs == nil) {
+	if cluster.Status.Upgrade.ExecutionID != executionID || !inputsPersisted(cluster) {
 		return rollingAttemptChanged()
 	}
 	return confirmSnapshotCheckpoint(cluster.Status.Upgrade, snapshotJob)

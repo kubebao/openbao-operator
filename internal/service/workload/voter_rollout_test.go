@@ -278,6 +278,19 @@ func TestVoterTemplateRolloutDoesNotAdvanceWhilePausedOrInBreakGlass(t *testing.
 	}
 }
 
+func TestSingleVoterRejectsRetargetDuringLegacyUpgrade(t *testing.T) {
+	m, cluster, sts, _ := voterTemplateFixture(t)
+	cluster.Spec.Replicas = 1
+	cluster.Spec.Version = "2.7.3"
+	cluster.Status.Upgrade = &openbaov1alpha1.UpgradeProgress{ExecutionID: "older", TargetVersion: "2.6.2"}
+	sts.Spec.Replicas = ptr.To(int32(1))
+	sts.Spec.UpdateStrategy.RollingUpdate.Partition = ptr.To(int32(0))
+	desired := sts.DeepCopy()
+	desired.Spec.Template.Spec.Containers[0].Image = constants.GetOpenBaoImage(cluster.Spec.Version)
+	spec := StatefulSetSpec{Pool: constants.LabelValueOpenBaoWorkloadPoolVoter}
+	require.ErrorIs(t, m.prepareVoterTemplateRollout(t.Context(), cluster, spec, sts, desired), portworkload.ErrVoterTemplateRolloutPending)
+}
+
 func TestVersionPrefixLocksSingleVoterBeforeImagePublication(t *testing.T) {
 	m, cluster, sts, _ := voterTemplateFixture(t)
 	cluster.Spec.Version = "v" + cluster.Status.CurrentVersion

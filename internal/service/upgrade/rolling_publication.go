@@ -45,7 +45,7 @@ func RollingRequest(cluster *api.OpenBaoCluster) api.RollingUpgradeInputs {
 // Callers use the result for this pass only. Never write its spec to the API.
 func RollingExecution(cluster *api.OpenBaoCluster) *api.OpenBaoCluster {
 	progress := cluster.Status.Upgrade
-	if !RollingPublicationBound(progress) || progress.Inputs == nil || progress.CompletedAt != nil || progress.Failure != nil {
+	if progress == nil || progress.ExecutionID == "" || progress.Inputs == nil || progress.CompletedAt != nil || progress.Failure != nil {
 		return cluster
 	}
 	inputs := progress.Inputs

@@ -99,7 +99,12 @@ func (m *Manager) prepareSingleVoter(
 	desired *appsv1.StatefulSet, fingerprint string, promotion bool,
 ) (bool, error) {
 	existing := template.sts
-	if cluster.Status.Upgrade != nil {
+	if progress := cluster.Status.Upgrade; progress != nil {
+		// A legacy or failed attempt might not project its original inputs.
+		// Never publish the next version through an open partition.
+		if progress.TargetVersion != "" && progress.TargetVersion != cluster.Spec.Version {
+			return true, portworkload.ErrVoterTemplateRolloutPending
+		}
 		return true, nil
 	}
 	if desired.Spec.Replicas != nil && *desired.Spec.Replicas > 1 {

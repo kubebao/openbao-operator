@@ -161,6 +161,40 @@ func TestRollingPublicationV1(t *testing.T) {
 	}
 }
 
+func TestSingleVoterKeepsAcceptedRequestAfterRelease(t *testing.T) {
+	ctx := t.Context()
+	cluster, objects := rollingLifecycleObjects(false)
+	sts := objects[0].(*appsv1.StatefulSet)
+	setStartPublication(cluster, sts)
+	cluster.Spec.Image = "openbao/openbao:2.6.2"
+	cluster.Status.Initialized = true
+	c := fake.NewClientBuilder().WithScheme(newRollingEventTestScheme(t)).WithObjects(cluster, sts).
+		WithStatusSubresource(&api.OpenBaoCluster{}).Build()
+	m := &Manager{client: c, reader: c, adminOpsMutator: testAdminOpsMutator(c)}
+	require.NoError(t, m.startUpgradeExecutionIfNeeded(ctx, logr.Discard(), cluster, nil, "rolling", ""))
+	require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(sts), sts))
+	require.EqualValues(t, 1, *sts.Spec.UpdateStrategy.RollingUpdate.Partition)
+	sts.Spec.UpdateStrategy.RollingUpdate.Partition = ptr.To(int32(0))
+	require.NoError(t, c.Update(ctx, sts))
+
+	accepted := upgrade.RollingRequest(cluster)
+	cluster.Spec.Version, cluster.Spec.Image = revisedUpgradeTarget, constants.GetOpenBaoImage(revisedUpgradeTarget)
+	cluster.Spec.Replicas = 3
+	cluster.Spec.ReadReplicas = &api.ReadReplicaConfig{Replicas: 1}
+	cluster.Generation++
+	require.NoError(t, c.Update(ctx, cluster))
+
+	// A new controller only knows what the API retained.
+	live := &api.OpenBaoCluster{}
+	require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(cluster), live))
+	active := upgrade.RollingExecution(live)
+	require.Equal(t, "2.6.2", active.Spec.Version)
+	require.Equal(t, accepted, upgrade.RollingRequest(active))
+	require.Equal(t, upgradeResume, decideUpgrade(active).action)
+	require.Equal(t, revisedUpgradeTarget, live.Spec.Version)
+	require.Equal(t, cluster.Generation, active.Generation)
+}
+
 func TestRollingStartRequiresVoterPublication(t *testing.T) {
 	for name, change := range map[string]func(*appsv1.StatefulSet){
 		"missing": func(s *appsv1.StatefulSet) { delete(s.Annotations, constants.AnnotationVoterRolloutTemplate) },

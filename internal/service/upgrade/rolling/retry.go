@@ -103,7 +103,7 @@ func (m *Manager) patchRetryStatus(ctx context.Context, cluster *openbaov1alpha1
 	if progress.ExecutionID == "" {
 		return m.failUnpersistedExecution(ctx, cluster)
 	}
-	if progress.Failure != nil || progress.LastStepDownTime != nil {
+	if !inputsPersisted(cluster) || progress.Failure != nil || progress.LastStepDownTime != nil {
 		return rollingAttemptChanged()
 	}
 
