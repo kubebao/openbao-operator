@@ -609,14 +609,15 @@ func (a recoveryAttempt) restoreRole(ctx context.Context) {
 	Expect(err).NotTo(HaveOccurred())
 	api, err := kubernetes.NewForConfig(cfg)
 	Expect(err).NotTo(HaveOccurred())
-	limit := int64(256 * 1024)
+	// A byte limit alone returns the start of the log, before the role repair.
+	tail := int64(512)
 	Eventually(func(g Gomega) {
 		pods, err := listControllerPods(ctx, a.admin, operatorNamespace)
 		g.Expect(err).NotTo(HaveOccurred())
 		observed := false
 		for _, pod := range pods {
 			logs, err := api.CoreV1().Pods(operatorNamespace).GetLogs(pod.Name, &corev1.PodLogOptions{
-				Container: "manager", LimitBytes: &limit,
+				Container: "manager", TailLines: &tail,
 			}).DoRaw(ctx)
 			g.Expect(err).NotTo(HaveOccurred())
 			if sawRecoveryHold(logs, current.UID, current.Generation) {
