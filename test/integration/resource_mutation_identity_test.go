@@ -200,6 +200,9 @@ func newMutationController(t *testing.T, namespace string) client.WithWatch {
 		},
 	}
 	require.NoError(t, k8sClient.Create(ctx, binding))
+	// The API server can acknowledge a RoleBinding before its authorizer
+	// observes it. Wait for the grant before issuing the first real write.
+	waitForResourceAuthorization(t, controllerUsername, namespace, "", "configmaps", "", "create")
 	config := rest.CopyConfig(cfg)
 	config.Impersonate = rest.ImpersonationConfig{UserName: controllerUsername}
 	controller, err := client.NewWithWatch(config, client.Options{Scheme: k8sScheme})
