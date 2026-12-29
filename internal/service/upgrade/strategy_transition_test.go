@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/go-logr/logr"
+	"github.com/stretchr/testify/require"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -48,7 +49,15 @@ func TestStrategyTransitionManager_AcceptsIdleTransitionsWithoutRenamingStableWo
 			statefulSetName:    "bao-blue123",
 			controllerRevision: "bao-blue123-7f6b8c9d",
 		},
-		{name: "bluegreen to rolling clears a legacy timer", accepted: openbaov1alpha1.UpdateStrategyBlueGreen, desired: openbaov1alpha1.UpdateStrategyRollingUpdate, blueRevision: "blue123", statefulSetName: "bao-blue123", controllerRevision: "bao-blue123-7f6b8c9d", settledRollback: true},
+		{
+			name:               "bluegreen to rolling clears a legacy timer",
+			accepted:           openbaov1alpha1.UpdateStrategyBlueGreen,
+			desired:            openbaov1alpha1.UpdateStrategyRollingUpdate,
+			blueRevision:       "blue123",
+			statefulSetName:    "bao-blue123",
+			controllerRevision: "bao-blue123-7f6b8c9d",
+			settledRollback:    true,
+		},
 	}
 
 	for _, tt := range tests {
@@ -74,20 +83,8 @@ func TestStrategyTransitionManager_AcceptsIdleTransitionsWithoutRenamingStableWo
 				objects = append(objects, readyStrategyPod(cluster, tt.statefulSetName, tt.blueRevision, tt.controllerRevision, ordinal))
 			}
 
-			scheme := runtime.NewScheme()
-			if err := openbaov1alpha1.AddToScheme(scheme); err != nil {
-				t.Fatalf("add OpenBao scheme: %v", err)
-			}
-			if err := appsv1.AddToScheme(scheme); err != nil {
-				t.Fatalf("add apps scheme: %v", err)
-			}
-			if err := corev1.AddToScheme(scheme); err != nil {
-				t.Fatalf("add core scheme: %v", err)
-			}
-
-			manager := NewStrategyTransitionManager(fake.NewClientBuilder().WithScheme(scheme).WithObjects(objects...).Build())
 			stored := cluster.DeepCopy()
-			runner := Runner{Strategy: manager, Mutate: func(_ context.Context, local *openbaov1alpha1.OpenBaoCluster, apply func(*openbaov1alpha1.OpenBaoCluster) error, _ adminops.OwnershipPolicy) error {
+			runner := Runner{Strategy: strategyManagerForTest(t, objects...), Mutate: func(_ context.Context, local *openbaov1alpha1.OpenBaoCluster, apply func(*openbaov1alpha1.OpenBaoCluster) error, _ adminops.OwnershipPolicy) error {
 				if err := apply(stored); err != nil {
 					return err
 				}
@@ -95,38 +92,35 @@ func TestStrategyTransitionManager_AcceptsIdleTransitionsWithoutRenamingStableWo
 				return nil
 			}}
 			result, err := runner.Reconcile(t.Context(), logr.Discard(), cluster)
-			if bg := stored.Status.BlueGreen; bg != nil && (bg.RollbackStartTime != nil || bg.RollbackReason != "" || bg.RollbackAttempt != 0) {
-				t.Fatalf("settled rollback survived strategy change: %v", err)
-			}
-			if err != nil {
-				t.Fatalf("Reconcile() error = %v", err)
-			}
-			if result.RequeueAfter <= 0 {
-				t.Fatalf("Reconcile() requeue = %s, want positive", result.RequeueAfter)
-			}
-			if cluster.Status.AcceptedUpgradeStrategy != tt.desired {
-				t.Fatalf("accepted strategy = %q, want %q", cluster.Status.AcceptedUpgradeStrategy, tt.desired)
-			}
-			if got := portworkload.StableVoterStatefulSetName(cluster); got != tt.statefulSetName {
-				t.Fatalf("stable StatefulSet = %q, want %q", got, tt.statefulSetName)
-			}
-			if tt.desired == openbaov1alpha1.UpdateStrategyRollingUpdate && cluster.Status.BlueGreen.PreUpgradeSnapshotJobName != "preserved-history" {
-				t.Fatalf("durable BlueGreen history was not preserved: %#v", cluster.Status.BlueGreen)
-			}
+			require.NoError(t, err)
+			require.Positive(t, result.RequeueAfter)
+			require.Equal(t, tt.desired, stored.Status.AcceptedUpgradeStrategy)
+			require.Equal(t, tt.desired, cluster.Status.AcceptedUpgradeStrategy)
+			require.Equal(t, tt.statefulSetName, portworkload.StableVoterStatefulSetName(cluster))
 
-			if tt.desired == openbaov1alpha1.UpdateStrategyBlueGreen {
-				if cluster.Status.BlueGreen == nil {
-					t.Fatal("BlueGreen status was not initialized")
-				}
-				if cluster.Status.BlueGreen.BlueRevision != "" {
-					t.Fatalf("Blue revision = %q, want unrevisioned", cluster.Status.BlueGreen.BlueRevision)
-				}
-				if cluster.Status.BlueGreen.BlueControllerRevision != tt.controllerRevision {
-					t.Fatalf("Blue controller revision = %q, want %q", cluster.Status.BlueGreen.BlueControllerRevision, tt.controllerRevision)
-				}
+			bg := stored.Status.BlueGreen
+			require.NotNil(t, bg)
+			require.Equal(t, bg, cluster.Status.BlueGreen)
+			require.Nil(t, bg.RollbackStartTime)
+			require.Empty(t, bg.RollbackReason)
+			require.Zero(t, bg.RollbackAttempt)
+			if tt.desired == openbaov1alpha1.UpdateStrategyRollingUpdate {
+				require.Equal(t, "preserved-history", bg.PreUpgradeSnapshotJobName)
+				return
 			}
+			require.Empty(t, bg.BlueRevision)
+			require.Equal(t, tt.controllerRevision, bg.BlueControllerRevision)
 		})
 	}
+}
+
+func strategyManagerForTest(t *testing.T, objects ...client.Object) *StrategyTransitionManager {
+	t.Helper()
+	scheme := runtime.NewScheme()
+	require.NoError(t, openbaov1alpha1.AddToScheme(scheme))
+	require.NoError(t, appsv1.AddToScheme(scheme))
+	require.NoError(t, corev1.AddToScheme(scheme))
+	return NewStrategyTransitionManager(fake.NewClientBuilder().WithScheme(scheme).WithObjects(objects...).Build())
 }
 
 func TestStrategyTransitionManager_DefersWhileOperationActive(t *testing.T) {
@@ -270,11 +264,7 @@ func TestStrategyTransitionManager_BlocksNonSteadyWorkload(t *testing.T) {
 	sts := steadyStrategyStatefulSet(cluster, cluster.Name, "", "bao-abc")
 	sts.Status.ReadyReplicas = 2
 
-	scheme := runtime.NewScheme()
-	_ = openbaov1alpha1.AddToScheme(scheme)
-	_ = appsv1.AddToScheme(scheme)
-	_ = corev1.AddToScheme(scheme)
-	manager := NewStrategyTransitionManager(fake.NewClientBuilder().WithScheme(scheme).WithObjects(sts).Build())
+	manager := strategyManagerForTest(t, sts)
 
 	_, err := manager.Reconcile(context.Background(), logr.Discard(), cluster)
 	if err == nil {
@@ -301,11 +291,7 @@ func TestStrategyTransitionManager_BlocksOrphanedRevisionPod(t *testing.T) {
 	}
 	objects = append(objects, readyStrategyPod(cluster, "bao-orphan-revision", "orphan-revision", "bao-orphan", 0))
 
-	scheme := runtime.NewScheme()
-	_ = openbaov1alpha1.AddToScheme(scheme)
-	_ = appsv1.AddToScheme(scheme)
-	_ = corev1.AddToScheme(scheme)
-	manager := NewStrategyTransitionManager(fake.NewClientBuilder().WithScheme(scheme).WithObjects(objects...).Build())
+	manager := strategyManagerForTest(t, objects...)
 
 	_, err := manager.Reconcile(context.Background(), logr.Discard(), cluster)
 	if err == nil || !strings.Contains(err.Error(), "remove non-active voter pod bao-orphan-revision-0") {
