@@ -1402,7 +1402,6 @@ _Appears in:_
 
 
 
-DriftStatus tracks drift detection and correction events for a cluster.
 OpenBaoClusterStatus defines the observed state of an OpenBaoCluster.
 
 
@@ -1416,6 +1415,8 @@ _Appears in:_
 | `phase` _[ClusterPhase](#clusterphase)_ | Phase is a high-level summary of the cluster state. |  | Enum: [Initializing Running Upgrading BackingUp Failed] <br />Optional: \{\} <br /> |
 | `activeLeader` _string_ | ActiveLeader is the current Raft leader pod name, for example "prod-cluster-0". |  | Optional: \{\} <br /> |
 | `readyReplicas` _integer_ | ReadyReplicas is the number of replicas that are currently Ready. |  | Optional: \{\} <br /> |
+| `voters` _[VoterStatus](#voterstatus)_ | Voters reports the active voter pool separately from read replicas. |  | Optional: \{\} <br /> |
+| `openbao` _[OpenBaoStatus](#openbaostatus)_ | OpenBao reports observations from the active voter pool. |  | Optional: \{\} <br /> |
 | `readReplicas` _[ReadReplicaStatus](#readreplicastatus)_ | ReadReplicas captures observed state for the read-replica pool. |  | Optional: \{\} <br /> |
 | `currentVersion` _string_ | CurrentVersion is the version that Lifecycle established at installation<br />or confirmed after the last completed upgrade. Individual voters can run<br />different versions during an upgrade. |  | Optional: \{\} <br /> |
 | `acceptedUpgradeStrategy` _[UpdateStrategyType](#updatestrategytype)_ | AcceptedUpgradeStrategy is the upgrade strategy the operator has accepted<br />after applying idle-state transition guards. While a requested strategy<br />change is blocked, controllers continue using this strategy so an existing<br />operation can finish safely. |  | Enum: [RollingUpdate BlueGreen] <br />Optional: \{\} <br /> |
@@ -1467,6 +1468,26 @@ _Appears in:_
 | `allowAuditLogPrefixing` _boolean_ | AllowAuditLogPrefixing allows audit log prefixing.<br />This enables custom prefixes in audit log entries. |  | Optional: \{\} <br /> |
 | `enableResponseHeaderHostname` _boolean_ | EnableResponseHeaderHostname enables the hostname in response headers.<br />When true, OpenBao includes the hostname in HTTP response headers. |  | Optional: \{\} <br /> |
 | `enableResponseHeaderRaftNodeID` _boolean_ | EnableResponseHeaderRaftNodeID enables the Raft node ID in response headers.<br />When true, OpenBao includes the Raft node ID in HTTP response headers. |  | Optional: \{\} <br /> |
+
+
+#### OpenBaoStatus
+
+
+
+OpenBaoStatus reports initialization and service registration observations
+for the active voter pool. Missing fields mean the observation is unavailable.
+
+
+
+_Appears in:_
+- [OpenBaoClusterStatus](#openbaoclusterstatus)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `initialized` _boolean_ | Initialized is true once the operator confirms initialization. Before<br />confirmation, false requires all active voters to report uninitialized. |  | Optional: \{\} <br /> |
+| `reportedLeader` _string_ | ReportedLeader names the only voter reporting active leadership. This<br />observation does not establish Raft quorum. |  | Optional: \{\} <br /> |
+| `version` _string_ | Version is the unambiguous version reported by every active voter. |  | Optional: \{\} <br /> |
+| `sealedReplicas` _integer_ | SealedReplicas counts sealed voters when every active voter reports seal state. |  | Optional: \{\} <br /> |
 
 
 #### OperationLockStatus
@@ -2893,6 +2914,24 @@ _Appears in:_
 | --- | --- | --- | --- |
 | `minSyncDuration` _string_ | MinSyncDuration ensures the Green cluster stays healthy as a non-voter<br />for at least this duration before promotion (e.g., "5m"). |  | Optional: \{\} <br /> |
 | `prePromotionHook` _[ValidationHookConfig](#validationhookconfig)_ | PrePromotionHook specifies a Job template to run before promoting Green.<br />The job must complete successfully (exit 0) for promotion to proceed.<br />If the job fails, the operator either aborts or rolls back automatically<br />when blueGreen.autoRollback.onValidationFailure is enabled; otherwise it<br />holds for manual resolution.<br />The operator assigns the hook a stable identity for each upgrade attempt.<br />It does not recreate a missing Job after Job creation is committed. |  | Optional: \{\} <br /> |
+
+
+#### VoterStatus
+
+
+
+VoterStatus reports the active voter pool. A missing count means Health
+could not establish it. Zero means Health observed no matching replicas.
+
+
+
+_Appears in:_
+- [OpenBaoClusterStatus](#openbaoclusterstatus)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `readyReplicas` _integer_ | ReadyReplicas counts Ready replicas reported by the active StatefulSet. |  | Optional: \{\} <br /> |
+| `updatedReplicas` _integer_ | UpdatedReplicas counts Pods on the published template, regardless of readiness. |  | Optional: \{\} <br /> |
 
 
 #### WorkloadControllerStatus

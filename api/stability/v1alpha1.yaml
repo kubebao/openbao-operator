@@ -428,12 +428,14 @@ resources:
           - ReadReplicaStorageConfigured
           - ReadReplicasAutopilotHealthy
           - ReadReplicasReady
+          - ReadReplicasRegistered
           - ReadServingAvailable
           - SecurityRisk
           - StorageConfigured
           - TLSReady
           - Upgrading
           - UserAccessBootstrap
+          - VoterTemplateCurrent
         rationale: Condition types are stable; reason sets may expand and messages are best-effort.
       - path: status.conditions[].message
         classification: informational
@@ -450,6 +452,11 @@ resources:
       - path: status.observedGeneration
         classification: stable-automation
         owner: status-controller
+      - path: status.openbao
+        classification: stable-automation
+        owner: status-controller
+        omission: Missing values indicate incomplete observations. A zero count is an observation.
+        rationale: Initialization is durable. Leadership, seal counts and versions describe active voter registration.
       - path: status.operationLock
         classification: informational
         owner: lifecycle-status
@@ -481,6 +488,11 @@ resources:
       - path: status.upgradeRequests
         classification: informational
         owner: upgrade-status
+      - path: status.voters
+        classification: stable-automation
+        owner: status-controller
+        omission: An absent count is unknown. A present zero is distinct.
+        rationale: Readiness and adoption of the published voter template are separate observations.
       - path: status.workload
         classification: informational
         owner: workload-status

@@ -136,8 +136,14 @@ const (
 	// currently observed in a state that should serve reads for the validated
 	// OpenBao version.
 	ConditionReadServingAvailable ConditionType = "ReadServingAvailable"
-	// ConditionRaftMembershipReady indicates whether observed voter and
-	// non-voter membership matches the operator's declared topology.
+	// ConditionVoterTemplateCurrent indicates whether all expected active
+	// voters use the published Pod template for the observed generation.
+	ConditionVoterTemplateCurrent ConditionType = "VoterTemplateCurrent"
+	// ConditionReadReplicasRegistered compares the observed non-voter count
+	// with the requested read-replica count.
+	ConditionReadReplicasRegistered ConditionType = "ReadReplicasRegistered"
+	// ConditionRaftMembershipReady reports the same read-replica registration
+	// check for existing clients. It does not report voter membership or quorum.
 	ConditionRaftMembershipReady ConditionType = "RaftMembershipReady"
 	// ConditionReadReplicasAutopilotHealthy indicates whether the read-replica
 	// pool is healthy according to the Raft Autopilot state endpoint.

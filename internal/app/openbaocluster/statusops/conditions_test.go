@@ -222,6 +222,7 @@ func TestApplyAllConditionsOrder(t *testing.T) {
 		openbaov1alpha1.ConditionOpenBaoSealed,
 		openbaov1alpha1.ConditionOpenBaoLeader,
 		openbaov1alpha1.ConditionAvailable,
+		openbaov1alpha1.ConditionVoterTemplateCurrent,
 		openbaov1alpha1.ConditionDegraded,
 		openbaov1alpha1.ConditionUpgrading,
 		openbaov1alpha1.ConditionBackingUp,

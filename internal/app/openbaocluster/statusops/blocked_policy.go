@@ -20,6 +20,7 @@ type BlockedPolicyInput struct {
 // reconciliation is paused.
 func ApplyPausedPolicy(input BlockedPolicyInput) {
 	cluster := input.Cluster
+	clearVoterObservations(cluster, reasonPaused)
 	applyPolicyReconciliationCondition(cluster, input.Now, reasonPaused)
 	if cluster.Status.Phase == "" {
 		cluster.Status.Phase = openbaov1alpha1.ClusterPhaseInitializing
@@ -104,6 +105,7 @@ func ApplyPausedPolicy(input BlockedPolicyInput) {
 // ApplyProfileNotSetPolicy marks status evaluations that cannot run until the
 // cluster profile is set.
 func ApplyProfileNotSetPolicy(input BlockedPolicyInput) {
+	clearVoterObservations(input.Cluster, ReasonProfileNotSet)
 	cluster := input.Cluster
 	applyPolicyReconciliationCondition(cluster, input.Now, ReasonProfileNotSet)
 	if cluster.Status.Phase == "" {
@@ -185,6 +187,13 @@ func ApplyProfileNotSetPolicy(input BlockedPolicyInput) {
 
 	setBlockedCondition(cluster, openbaov1alpha1.ConditionProductionReady, metav1.ConditionFalse, ReasonProfileNotSet, "Cluster cannot be considered production-ready until spec.profile is explicitly set")
 	ApplyUserAccessBootstrapCondition(cluster, input.Now)
+}
+
+func clearVoterObservations(cluster *openbaov1alpha1.OpenBaoCluster, reason string) {
+	cluster.Status.OpenBao = nil
+	cluster.Status.Voters = nil
+	setBlockedCondition(cluster, openbaov1alpha1.ConditionVoterTemplateCurrent, metav1.ConditionUnknown, reason, "Voter Pods are not being evaluated")
+	meta.RemoveStatusCondition(&cluster.Status.Conditions, string(openbaov1alpha1.ConditionReadReplicasRegistered))
 }
 
 func setBlockedCondition(

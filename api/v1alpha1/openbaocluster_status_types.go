@@ -442,7 +442,36 @@ type ClusterRestoreStatus struct {
 	RestartCompletedAt *metav1.Time `json:"restartCompletedAt,omitempty"`
 }
 
-// DriftStatus tracks drift detection and correction events for a cluster.
+// VoterStatus reports the active voter pool. A missing count means Health
+// could not establish it. Zero means Health observed no matching replicas.
+type VoterStatus struct {
+	// ReadyReplicas counts Ready replicas reported by the active StatefulSet.
+	// +optional
+	ReadyReplicas *int32 `json:"readyReplicas,omitempty"`
+	// UpdatedReplicas counts Pods on the published template, regardless of readiness.
+	// +optional
+	UpdatedReplicas *int32 `json:"updatedReplicas,omitempty"`
+}
+
+// OpenBaoStatus reports initialization and service registration observations
+// for the active voter pool. Missing fields mean the observation is unavailable.
+type OpenBaoStatus struct {
+	// Initialized is true once the operator confirms initialization. Before
+	// confirmation, false requires all active voters to report uninitialized.
+	// +optional
+	Initialized *bool `json:"initialized,omitempty"`
+	// ReportedLeader names the only voter reporting active leadership. This
+	// observation does not establish Raft quorum.
+	// +optional
+	ReportedLeader string `json:"reportedLeader,omitempty"`
+	// Version is the unambiguous version reported by every active voter.
+	// +optional
+	Version string `json:"version,omitempty"`
+	// SealedReplicas counts sealed voters when every active voter reports seal state.
+	// +optional
+	SealedReplicas *int32 `json:"sealedReplicas,omitempty"`
+}
+
 // OpenBaoClusterStatus defines the observed state of an OpenBaoCluster.
 type OpenBaoClusterStatus struct {
 	// ObservedGeneration is the most recent metadata.generation that has been
@@ -458,6 +487,12 @@ type OpenBaoClusterStatus struct {
 	// ReadyReplicas is the number of replicas that are currently Ready.
 	// +optional
 	ReadyReplicas int32 `json:"readyReplicas,omitempty"`
+	// Voters reports the active voter pool separately from read replicas.
+	// +optional
+	Voters *VoterStatus `json:"voters,omitempty"`
+	// OpenBao reports observations from the active voter pool.
+	// +optional
+	OpenBao *OpenBaoStatus `json:"openbao,omitempty"`
 	// ReadReplicas captures observed state for the read-replica pool.
 	// +optional
 	// +nullable

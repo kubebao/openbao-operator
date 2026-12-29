@@ -25,6 +25,32 @@ import (
 	"github.com/kubebao/openbao-operator/internal/service/upgrade"
 )
 
+func TestHealthRetryRejectsReplacedVoters(t *testing.T) {
+	t.Parallel()
+	c := &openbaov1alpha1.OpenBaoCluster{ObjectMeta: metav1.ObjectMeta{Name: "test", UID: "cluster", Generation: 3, ResourceVersion: "1"}}
+	c.Status.BlueGreen = &openbaov1alpha1.BlueGreenStatus{BlueRevision: "blue", GreenRevision: "green", Phase: openbaov1alpha1.PhaseDeployingGreen}
+	live := c.DeepCopy()
+	live.ResourceVersion = "2"
+	_, err := statusForRetry(c, live, c.Status, constants.FieldOwnerStatus)
+	require.NoError(t, err)
+	live.Status.BlueGreen.Phase = openbaov1alpha1.PhaseCleanup
+	_, err = statusForRetry(c, live, c.Status, constants.FieldOwnerStatus)
+	require.ErrorContains(t, err, "active pool")
+	live.Status.BlueGreen = c.Status.BlueGreen
+	live.Status.Initialized = true
+	_, err = statusForRetry(c, live, c.Status, constants.FieldOwnerStatus)
+	require.ErrorContains(t, err, "initialization")
+	live = c.DeepCopy()
+	live.Status.BlueGreen.OperationID = "next"
+	desired := openbaov1alpha1.OpenBaoClusterStatus{Voters: &openbaov1alpha1.VoterStatus{}}
+	_, err = statusForRetry(c, live, desired, constants.FieldOwnerStatus)
+	require.ErrorContains(t, err, "operation changed")
+	live = c.DeepCopy()
+	live.Status.Upgrade = &openbaov1alpha1.UpgradeProgress{ExecutionID: "retry"}
+	_, err = statusForRetry(c, live, desired, constants.FieldOwnerStatus)
+	require.ErrorContains(t, err, "operation changed")
+}
+
 func TestPatchStatusOwnedFields_PreservesPointerClearsInApplyPayload(t *testing.T) {
 	t.Parallel()
 
@@ -37,6 +63,9 @@ func TestPatchStatusOwnedFields_PreservesPointerClearsInApplyPayload(t *testing.
 		},
 	}
 
+	zero := int32(0)
+	cluster.Status.Voters = &openbaov1alpha1.VoterStatus{ReadyReplicas: &zero}
+	cluster.Status.OpenBao = &openbaov1alpha1.OpenBaoStatus{SealedReplicas: &zero}
 	scheme := newPatchTestScheme(t)
 	var capturedOptions client.SubResourceApplyOptions
 	var subResourceName string
@@ -70,6 +99,8 @@ func TestPatchStatusOwnedFields_PreservesPointerClearsInApplyPayload(t *testing.
 	}
 	gotPayload := string(payload)
 	require.Contains(t, gotPayload, `"resourceVersion":"11"`)
+	require.Contains(t, gotPayload, `"voters":{"readyReplicas":0}`)
+	require.Contains(t, gotPayload, `"openbao":{"sealedReplicas":0}`)
 	want := `"readReplicas":null`
 	if !strings.Contains(gotPayload, want) {
 		t.Fatalf("apply payload missing %s: %s", want, gotPayload)

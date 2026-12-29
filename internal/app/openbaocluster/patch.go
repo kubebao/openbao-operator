@@ -16,6 +16,7 @@ import (
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	"github.com/kubebao/openbao-operator/internal/platform/statusapply"
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 )
 
 // Workload and Status use the observed resource version for the first apply.
@@ -140,6 +141,36 @@ func checkStatusIdentity(observed, live *openbaov1alpha1.OpenBaoCluster) error {
 	return nil
 }
 
+// A promotion can change the active StatefulSet without changing
+// generation. Never retry a report for the pool that was just replaced.
+func retryHealthStatus(observed, live *openbaov1alpha1.OpenBaoCluster, desired openbaov1alpha1.OpenBaoClusterStatus) (openbaov1alpha1.OpenBaoClusterStatus, error) {
+	if live.Generation != observed.Generation {
+		return openbaov1alpha1.OpenBaoClusterStatus{}, fmt.Errorf("cluster generation changed before status apply")
+	}
+	if portworkload.ResolveVoterTopology(observed) != portworkload.ResolveVoterTopology(live) ||
+		observed.Status.Initialized != live.Status.Initialized || observed.Status.SelfInitialized != live.Status.SelfInitialized {
+		return openbaov1alpha1.OpenBaoClusterStatus{}, fmt.Errorf("active pool or initialization changed before status apply")
+	}
+	if (desired.Voters != nil || desired.OpenBao != nil || len(desired.Conditions) > 0) && !sameHealthInputs(&observed.Status, &live.Status) {
+		return openbaov1alpha1.OpenBaoClusterStatus{}, fmt.Errorf("operation changed before status apply")
+	}
+	desired.CurrentVersion = legacyHealthVersion(live)
+	return desired, nil
+}
+
+// Compare the facts used to build conditions, excluding lock renewals and
+// Health's own fields. One generation can span multiple attempts.
+func sameHealthInputs(observed, live *openbaov1alpha1.OpenBaoClusterStatus) bool {
+	return observed.CurrentVersion == live.CurrentVersion &&
+		reflect.DeepEqual(observed.Upgrade, live.Upgrade) &&
+		reflect.DeepEqual(observed.BlueGreen, live.BlueGreen) &&
+		reflect.DeepEqual(observed.BreakGlass, live.BreakGlass) &&
+		reflect.DeepEqual(observed.Backup, live.Backup) &&
+		reflect.DeepEqual(observed.Restore, live.Restore) &&
+		reflect.DeepEqual(observed.AdminOps, live.AdminOps) &&
+		reflect.DeepEqual(observed.Workload, live.Workload)
+}
+
 func statusForRetry(
 	observed, live *openbaov1alpha1.OpenBaoCluster,
 	desired openbaov1alpha1.OpenBaoClusterStatus,
@@ -149,7 +180,7 @@ func statusForRetry(
 		return openbaov1alpha1.OpenBaoClusterStatus{}, err
 	}
 	if owner == constants.FieldOwnerStatus {
-		desired.CurrentVersion = legacyHealthVersion(live)
+		return retryHealthStatus(observed, live, desired)
 	}
 	if owner == constants.FieldOwnerWorkloadStatus {
 		// Initialization is a fact about this cluster. Carry only new
@@ -199,6 +230,8 @@ func PatchStatusOwnedFields(
 		Phase:              cluster.Status.Phase,
 		ActiveLeader:       cluster.Status.ActiveLeader,
 		ReadyReplicas:      cluster.Status.ReadyReplicas,
+		Voters:             cluster.Status.Voters,
+		OpenBao:            cluster.Status.OpenBao,
 		ReadReplicas:       cluster.Status.ReadReplicas,
 		CurrentVersion:     legacyHealthVersion(cluster),
 		Conditions:         cluster.Status.Conditions,

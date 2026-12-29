@@ -25,6 +25,7 @@ func TestApplyPausedPolicy(t *testing.T) {
 	assert.Equal(t, openbaov1alpha1.ClusterPhaseInitializing, cluster.Status.Phase)
 	assert.Zero(t, cluster.Status.ObservedGeneration)
 	assertConditionOrder(t, cluster,
+		openbaov1alpha1.ConditionVoterTemplateCurrent,
 		openbaov1alpha1.ConditionAvailable,
 		openbaov1alpha1.ConditionDegraded,
 		openbaov1alpha1.ConditionTLSReady,
@@ -39,6 +40,7 @@ func TestApplyPausedPolicy(t *testing.T) {
 	)
 
 	want := []conditionExpectation{
+		{openbaov1alpha1.ConditionVoterTemplateCurrent, metav1.ConditionUnknown, reasonPaused, "Voter Pods are not being evaluated"},
 		{openbaov1alpha1.ConditionAvailable, metav1.ConditionUnknown, reasonPaused, "Reconciliation is paused; availability is not being evaluated"},
 		{openbaov1alpha1.ConditionDegraded, metav1.ConditionFalse, reasonPaused, "Cluster is paused; no new degradation has been evaluated"},
 		{openbaov1alpha1.ConditionTLSReady, metav1.ConditionUnknown, reasonPaused, "TLS readiness is not being evaluated while reconciliation is paused"},
@@ -69,6 +71,7 @@ func TestApplyProfileNotSetPolicy(t *testing.T) {
 	assert.Equal(t, openbaov1alpha1.ClusterPhaseInitializing, cluster.Status.Phase)
 	assert.Zero(t, cluster.Status.ObservedGeneration)
 	assertConditionOrder(t, cluster,
+		openbaov1alpha1.ConditionVoterTemplateCurrent,
 		openbaov1alpha1.ConditionAvailable,
 		openbaov1alpha1.ConditionDegraded,
 		openbaov1alpha1.ConditionTLSReady,
@@ -84,6 +87,7 @@ func TestApplyProfileNotSetPolicy(t *testing.T) {
 	)
 
 	want := []conditionExpectation{
+		{openbaov1alpha1.ConditionVoterTemplateCurrent, metav1.ConditionUnknown, ReasonProfileNotSet, "Voter Pods are not being evaluated"},
 		{openbaov1alpha1.ConditionAvailable, metav1.ConditionFalse, ReasonProfileNotSet, "spec.profile must be explicitly set to Hardened or Development; reconciliation is blocked until set"},
 		{openbaov1alpha1.ConditionDegraded, metav1.ConditionTrue, ReasonProfileNotSet, "spec.profile is not set; defaults may be inappropriate for production and could lead to insecure deployment"},
 		{openbaov1alpha1.ConditionTLSReady, metav1.ConditionUnknown, ReasonProfileNotSet, "TLS readiness is not being evaluated until spec.profile is set"},

@@ -23,6 +23,7 @@ type PolicyInput struct {
 
 // ApplyPolicy computes normal status fields and a requeue decision from observed state.
 func ApplyPolicy(logger logr.Logger, input PolicyInput) recon.Result {
+	observeActiveVoters(input.Cluster, input.State)
 	applyAllConditions(input.Cluster, input.State, input.AdmissionState, input.Now)
 
 	input.Cluster.Status.ReadyReplicas = input.State.ReadyReplicas

@@ -40,6 +40,11 @@ func applyAllConditions(
 	availableCond.LastTransitionTime = now
 	meta.SetStatusCondition(&cluster.Status.Conditions, availableCond)
 
+	templateCond := voterTemplateCondition(cluster.Status.Voters, cluster.Spec.Replicas)
+	templateCond.ObservedGeneration = gen
+	templateCond.LastTransitionTime = now
+	meta.SetStatusCondition(&cluster.Status.Conditions, templateCond)
+
 	degradedCond := buildDegradedCondition(cluster, state.UpgradeFailed)
 	degradedCond.ObservedGeneration = gen
 	degradedCond.LastTransitionTime = now
@@ -79,6 +84,13 @@ func applyAllConditions(
 	raftMembershipCond.ObservedGeneration = gen
 	raftMembershipCond.LastTransitionTime = now
 	meta.SetStatusCondition(&cluster.Status.Conditions, raftMembershipCond)
+	if desiredReadReplicaCount(cluster) > 0 {
+		registration := raftMembershipCond
+		registration.Type = string(openbaov1alpha1.ConditionReadReplicasRegistered)
+		meta.SetStatusCondition(&cluster.Status.Conditions, registration)
+	} else {
+		meta.RemoveStatusCondition(&cluster.Status.Conditions, string(openbaov1alpha1.ConditionReadReplicasRegistered))
+	}
 
 	autopilotHealthCond := buildReadReplicasAutopilotHealthyCondition(cluster, state)
 	autopilotHealthCond.ObservedGeneration = gen

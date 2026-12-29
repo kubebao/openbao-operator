@@ -7468,6 +7468,29 @@ spec:
                   reconciled into this status.
                 format: int64
                 type: integer
+              openbao:
+                description: OpenBao reports observations from the active voter pool.
+                properties:
+                  initialized:
+                    description: |-
+                      Initialized is true once the operator confirms initialization. Before
+                      confirmation, false requires all active voters to report uninitialized.
+                    type: boolean
+                  reportedLeader:
+                    description: |-
+                      ReportedLeader names the only voter reporting active leadership. This
+                      observation does not establish Raft quorum.
+                    type: string
+                  sealedReplicas:
+                    description: SealedReplicas counts sealed voters when every active
+                      voter reports seal state.
+                    format: int32
+                    type: integer
+                  version:
+                    description: Version is the unambiguous version reported by every
+                      active voter.
+                    type: string
+                type: object
               operationLock:
                 description: |-
                   OperationLock prevents concurrent long-running operations (upgrade/backup/restore)
@@ -7719,6 +7742,21 @@ spec:
                       LastHandledRollback is the last observed spec.upgrade.requests.rollback
                       value that the operator has handled.
                     type: string
+                type: object
+              voters:
+                description: Voters reports the active voter pool separately from
+                  read replicas.
+                properties:
+                  readyReplicas:
+                    description: ReadyReplicas counts Ready replicas reported by the
+                      active StatefulSet.
+                    format: int32
+                    type: integer
+                  updatedReplicas:
+                    description: UpdatedReplicas counts Pods on the published template,
+                      regardless of readiness.
+                    format: int32
+                    type: integer
                 type: object
               workload:
                 description: Workload records infrastructure reconciliation progress.
