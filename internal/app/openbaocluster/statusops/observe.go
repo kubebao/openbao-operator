@@ -18,6 +18,7 @@ import (
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
+	"github.com/kubebao/openbao-operator/internal/platform/resourceownership"
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade"
@@ -153,13 +154,18 @@ func gatherPVCState(
 		return fmt.Errorf("failed to list PVCs for OpenBaoCluster %s/%s: %w", cluster.Namespace, cluster.Name, err)
 	}
 
-	dataPVCPrefix := constants.VolumeData + "-" + cluster.Name + "-"
-	readDataPVCPrefix := constants.VolumeData + "-" + cluster.Name + "-read-"
 	storageClasses := map[string]struct{}{}
 	readStorageClasses := map[string]struct{}{}
 	for i := range pvcList.Items {
 		pvc := &pvcList.Items[i]
-		if strings.HasPrefix(pvc.Name, readDataPVCPrefix) {
+		pool, _ := portworkload.DataClaimPool(cluster, pvc.Name)
+		if pool == "" || !pvc.DeletionTimestamp.IsZero() || !resourceownership.HasOwnerProof(pvc, cluster) {
+			continue
+		}
+		if pool == constants.LabelValueOpenBaoWorkloadPoolReadReplica {
+			if pvc.Status.Phase == corev1.ClaimBound {
+				state.ReadReplicaBoundPVCs++
+			}
 			state.ReadReplicaDataPVCCount++
 			if pvc.Spec.StorageClassName == nil || strings.TrimSpace(*pvc.Spec.StorageClassName) == "" {
 				state.ReadReplicaDataPVCStorageClassUnset = true
@@ -167,9 +173,6 @@ func gatherPVCState(
 			}
 
 			readStorageClasses[strings.TrimSpace(*pvc.Spec.StorageClassName)] = struct{}{}
-			continue
-		}
-		if !strings.HasPrefix(pvc.Name, dataPVCPrefix) {
 			continue
 		}
 

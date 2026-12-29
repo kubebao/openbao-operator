@@ -16,6 +16,7 @@ import (
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
+	"github.com/kubebao/openbao-operator/internal/platform/resourceownership"
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
 )
 
@@ -53,7 +54,18 @@ func TestGatherState_CollectsDataPVCStorageClasses(t *testing.T) {
 		},
 	}
 
-	reader := fake.NewClientBuilder().WithScheme(scheme).WithObjects(cluster, dataPVC, otherPVC).Build()
+	cluster.UID = "current"
+	require.NoError(t, resourceownership.SetOwnerUIDAnnotation(dataPVC, cluster))
+	pending := dataPVC.DeepCopy()
+	pending.Name = "data-example-read-0"
+	pending.Status.Phase = corev1.ClaimPending
+	bound := pending.DeepCopy()
+	bound.Name = "data-example-read-1"
+	bound.Status.Phase = corev1.ClaimBound
+	foreign := bound.DeepCopy()
+	foreign.Name = "data-example-read-2"
+	foreign.Annotations = nil
+	reader := fake.NewClientBuilder().WithScheme(scheme).WithObjects(cluster, dataPVC, otherPVC, pending, bound, foreign).Build()
 	state, err := GatherState(context.Background(), logr.Discard(), reader, nil, nil, cluster, LabelConfig{
 		AppInstanceKey:       "app.kubernetes.io/instance",
 		AppManagedByKey:      "app.kubernetes.io/managed-by",
@@ -67,6 +79,8 @@ func TestGatherState_CollectsDataPVCStorageClasses(t *testing.T) {
 	})
 	require.NoError(t, err)
 	require.Equal(t, 1, state.DataPVCCount)
+	require.Equal(t, 2, state.ReadReplicaDataPVCCount)
+	require.Equal(t, int32(1), state.ReadReplicaBoundPVCs)
 	require.Equal(t, []string{"gp3"}, state.DataPVCStorageClassNames)
 	require.False(t, state.DataPVCStorageClassUnset)
 }

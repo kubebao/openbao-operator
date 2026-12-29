@@ -9,6 +9,8 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
+	"github.com/kubebao/openbao-operator/internal/platform/constants"
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 )
 
 // buildAvailableCondition builds the Available condition based on replica counts.
@@ -139,13 +141,6 @@ func desiredReadReplicaCount(cluster *openbaov1alpha1.OpenBaoCluster) int32 {
 		return 0
 	}
 	return cluster.Spec.ReadReplicas.Replicas
-}
-
-func desiredReadReplicaStorageClassName(cluster *openbaov1alpha1.OpenBaoCluster) string {
-	if cluster.Spec.ReadReplicas == nil || cluster.Spec.ReadReplicas.Storage == nil || cluster.Spec.ReadReplicas.Storage.StorageClassName == nil {
-		return ""
-	}
-	return strings.TrimSpace(*cluster.Spec.ReadReplicas.Storage.StorageClassName)
 }
 
 // buildReadReplicasReadyCondition reports whether the read-replica pool has the
@@ -367,10 +362,7 @@ func buildReadReplicasAutopilotHealthyCondition(cluster *openbaov1alpha1.OpenBao
 // buildStorageConfiguredCondition reports whether the workload is using an explicit
 // or consistently resolved storage class, so users can see the effective one-shot choice.
 func buildStorageConfiguredCondition(cluster *openbaov1alpha1.OpenBaoCluster, state *StatusState) metav1.Condition {
-	desiredStorageClassName := ""
-	if cluster.Spec.Storage.StorageClassName != nil {
-		desiredStorageClassName = strings.TrimSpace(*cluster.Spec.Storage.StorageClassName)
-	}
+	desiredStorageClassName := portworkload.StorageClass(cluster, constants.LabelValueOpenBaoWorkloadPoolVoter)
 
 	if state == nil {
 		return metav1.Condition{
@@ -468,7 +460,7 @@ func buildReadReplicaStorageConfiguredCondition(cluster *openbaov1alpha1.OpenBao
 		}
 	}
 
-	desiredStorageClassName := desiredReadReplicaStorageClassName(cluster)
+	desiredStorageClassName := portworkload.StorageClass(cluster, constants.LabelValueOpenBaoWorkloadPoolReadReplica)
 	if state == nil {
 		return metav1.Condition{
 			Type:    string(openbaov1alpha1.ConditionReadReplicaStorageConfigured),

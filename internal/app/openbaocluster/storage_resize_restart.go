@@ -1,12 +1,11 @@
 package openbaocluster
 
 import (
+	"cmp"
 	"context"
 	"fmt"
-	"maps"
 	"slices"
-	"sort"
-	"strconv"
+
 	"strings"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -24,64 +23,34 @@ import (
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 )
 
-func anyPVCFileSystemResizePending(pvcs []corev1.PersistentVolumeClaim) bool {
-	for i := range pvcs {
-		if pvcHasFileSystemResizePending(&pvcs[i]) {
-			return true
-		}
-	}
-	return false
-}
-
 type resizeRestartTarget struct {
 	claim *corev1.PersistentVolumeClaim
 	pod   *corev1.Pod
 	owner *appsv1.StatefulSet
 }
 
+// Prefer readers, then the lowest ordinal of an eligible follower.
+func compareResizeOrder(a, b dataClaim) int {
+	if a.reader != b.reader {
+		if a.reader {
+			return -1
+		}
+		return 1
+	}
+	return cmp.Or(cmp.Compare(a.ordinal, b.ordinal), cmp.Compare(a.pvc.Name, b.pvc.Name))
+}
+
 func nextPodNeedingFSResizeRestart(
 	ctx context.Context,
 	reader client.Reader,
 	cluster *openbaov1alpha1.OpenBaoCluster,
-	pvcs []corev1.PersistentVolumeClaim,
+	claims []dataClaim,
 ) (*resizeRestartTarget, error) {
-	claimsByPod := make(map[string]*corev1.PersistentVolumeClaim)
-	for i := range pvcs {
-		pvc := &pvcs[i]
-		if !pvcHasFileSystemResizePending(pvc) {
-			continue
-		}
-		if podName, ok := podNameForDataPVC(pvc.Name); ok && podName != "" {
-			claimsByPod[podName] = pvc
-		}
-	}
-
 	voters := portworkload.ResolveVoterTopology(cluster)
-
-	candidates := slices.Collect(maps.Keys(claimsByPod))
-
-	sort.Slice(candidates, func(i, j int) bool {
-		poolI := pvcRestartPoolPriority(cluster, candidates[i])
-		poolJ := pvcRestartPoolPriority(cluster, candidates[j])
-		if poolI != poolJ {
-			return poolI < poolJ
-		}
-		oi, okI := podOrdinal(candidates[i])
-		oj, okJ := podOrdinal(candidates[j])
-		if okI && okJ {
-			return oi < oj
-		}
-		if okI {
-			return true
-		}
-		if okJ {
-			return false
-		}
-		return candidates[i] < candidates[j]
-	})
-
+	slices.SortFunc(claims, compareResizeOrder)
 	var followerCandidate, leaderCandidate *resizeRestartTarget
-	for _, candidatePodName := range candidates {
+	for _, candidate := range claims {
+		candidatePodName := strings.TrimPrefix(candidate.pvc.Name, constants.VolumeData+"-")
 		pod := &corev1.Pod{}
 		if err := reader.Get(ctx, client.ObjectKey{Namespace: cluster.Namespace, Name: candidatePodName}, pod); err != nil {
 			if apierrors.IsNotFound(err) {
@@ -99,7 +68,7 @@ func nextPodNeedingFSResizeRestart(
 			}
 		}
 
-		owner, err := verifyResizeRestartTarget(ctx, reader, cluster, pod, claimsByPod[candidatePodName].Name)
+		owner, err := verifyResizeRestartTarget(ctx, reader, cluster, pod, candidate.pvc.Name)
 		if err != nil {
 			if operatorerrors.IsTransientKubernetesAPI(err) || apierrors.IsConflict(err) {
 				return nil, operatorerrors.WrapTransientKubernetesAPI(err)
@@ -109,7 +78,7 @@ func nextPodNeedingFSResizeRestart(
 		if owner == nil || (owner.Name != portworkload.StableVoterStatefulSetName(cluster) && owner.Name != resourceidentity.ReadReplicaStatefulSetName(cluster)) {
 			continue
 		}
-		target := &resizeRestartTarget{pod: pod, owner: owner, claim: claimsByPod[candidatePodName]}
+		target := &resizeRestartTarget{pod: pod, owner: owner, claim: candidate.pvc}
 		// A verified resize Pod can still report Ready after deletion starts.
 		// Return it so reconciliation waits rather than restarting another Pod.
 		if !pod.DeletionTimestamp.IsZero() {
@@ -185,16 +154,6 @@ func podMountsResizeDataClaim(pod *corev1.Pod, claimName string) bool {
 	return false
 }
 
-func pvcRestartPoolPriority(cluster *openbaov1alpha1.OpenBaoCluster, podName string) int {
-	if cluster != nil {
-		readPrefix := resourceidentity.ReadReplicaStatefulSetName(cluster) + "-"
-		if strings.HasPrefix(strings.TrimSpace(podName), readPrefix) {
-			return 0
-		}
-	}
-	return 1
-}
-
 func clientForPod(
 	ctx context.Context,
 	cluster *openbaov1alpha1.OpenBaoCluster,
@@ -218,30 +177,6 @@ func pvcHasFileSystemResizePending(pvc *corev1.PersistentVolumeClaim) bool {
 		}
 	}
 	return false
-}
-
-func podNameForDataPVC(pvcName string) (string, bool) {
-	if !strings.HasPrefix(pvcName, storageVolumeDataPrefix) {
-		return "", false
-	}
-	return strings.TrimPrefix(pvcName, storageVolumeDataPrefix), true
-}
-
-func podOrdinal(podName string) (int, bool) {
-	podName = strings.TrimSpace(podName)
-	if podName == "" {
-		return 0, false
-	}
-	idx := strings.LastIndex(podName, "-")
-	if idx < 0 || idx == len(podName)-1 {
-		return 0, false
-	}
-	raw := podName[idx+1:]
-	n, err := strconv.Atoi(raw)
-	if err != nil || n < 0 {
-		return 0, false
-	}
-	return n, true
 }
 
 func isPodReady(pod *corev1.Pod) bool {

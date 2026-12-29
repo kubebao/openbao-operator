@@ -13,11 +13,12 @@ import (
 	"k8s.io/client-go/tools/events"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	"slices"
+
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	operatorerrors "github.com/kubebao/openbao-operator/internal/platform/errors"
 	recon "github.com/kubebao/openbao-operator/internal/platform/reconcile"
-	"github.com/kubebao/openbao-operator/internal/platform/resourceownership"
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 	workloadsvc "github.com/kubebao/openbao-operator/internal/service/workload"
@@ -27,7 +28,6 @@ const (
 	eventReasonPVCResize               = "PVCResize"
 	eventReasonPVCResizeLeaderStepDown = "PVCResizeLeaderStepDown"
 	eventReasonPVCResizePodRestart     = "PVCResizePodRestart"
-	storageVolumeDataPrefix            = "data-"
 	storageRequeueShort                = 5 * time.Second
 )
 
@@ -75,51 +75,19 @@ func ReconcileStorage(
 		return recon.Result{}, fmt.Errorf("storage client is required")
 	}
 
-	desiredQty, desiredStorageClassName, err := desiredStorageSpec(cluster)
+	reader := deps.Resources.APIReader
+	if reader == nil {
+		reader = deps.Resources.Client
+	}
+	claims, err := listClusterPVCs(ctx, reader, cluster)
 	if err != nil {
 		return recon.Result{}, err
 	}
-	readDesiredQty, readDesiredStorageClassName, readPoolConfigured, err := desiredReadReplicaStorageSpec(cluster, desiredQty, desiredStorageClassName)
+	plan, err := planExpansions(cluster, claims)
 	if err != nil {
 		return recon.Result{}, err
 	}
-
-	pvcs, err := listClusterPVCs(ctx, deps.Resources.Client, cluster)
-	if err != nil {
-		return recon.Result{}, err
-	}
-	if len(pvcs.Voters) == 0 && len(pvcs.ReadReplicas) == 0 {
-		return recon.Result{}, nil
-	}
-
-	if err := validateStorageChangeAllowed("spec.storage", desiredQty, desiredStorageClassName, pvcs.Voters); err != nil {
-		return recon.Result{}, err
-	}
-	if readPoolConfigured {
-		if err := validateStorageChangeAllowed("spec.readReplicas.storage", readDesiredQty, readDesiredStorageClassName, pvcs.ReadReplicas); err != nil {
-			return recon.Result{}, err
-		}
-	}
-
-	patched, err := expandPVCs(ctx, deps.Resources.Client, deps.Events.Recorder, cluster, logger, desiredQty, pvcs.Voters)
-	if err != nil {
-		return recon.Result{}, err
-	}
-	if patched > 0 {
-		logger.Info("Requested voter PVC storage expansion", "count", patched, "desired", desiredQty.String())
-	}
-
-	if readPoolConfigured {
-		readPatched, err := expandPVCs(ctx, deps.Resources.Client, deps.Events.Recorder, cluster, logger, readDesiredQty, pvcs.ReadReplicas)
-		if err != nil {
-			return recon.Result{}, err
-		}
-		if readPatched > 0 {
-			logger.Info("Requested read-replica PVC storage expansion", "count", readPatched, "desired", readDesiredQty.String())
-		}
-	}
-
-	return recon.Result{}, nil
+	return recon.Result{}, expandPVCs(ctx, deps.Resources.Client, deps.Events.Recorder, cluster, logger, plan)
 }
 
 // StoragePodClient checks leadership at a specific Pod without credentials.
@@ -181,19 +149,12 @@ func ReconcileStorageResizeRestart(
 		apiReader = deps.Resources.Client
 	}
 
-	var pvcList corev1.PersistentVolumeClaimList
-	if err := apiReader.List(ctx, &pvcList,
-		client.InNamespace(cluster.Namespace),
-		client.MatchingLabels(map[string]string{labelOpenBaoCluster: cluster.Name}),
-	); err != nil {
-		if operatorerrors.IsTransientKubernetesAPI(err) || apierrors.IsConflict(err) {
-			return recon.Result{}, operatorerrors.WrapTransientKubernetesAPI(fmt.Errorf("failed to list PVCs for OpenBaoCluster %s/%s: %w", cluster.Namespace, cluster.Name, err))
-		}
-		return recon.Result{}, fmt.Errorf("failed to list PVCs for OpenBaoCluster %s/%s: %w", cluster.Namespace, cluster.Name, err)
+	claims, err := listClusterPVCs(ctx, apiReader, cluster)
+	if err != nil {
+		return recon.Result{}, err
 	}
-	pvcList.Items = filterPVCsByOwnerProof(pvcList.Items, cluster)
-
-	pending := anyPVCFileSystemResizePending(pvcList.Items)
+	claims = slices.DeleteFunc(claims, func(claim dataClaim) bool { return !pvcHasFileSystemResizePending(claim.pvc) })
+	pending := len(claims) > 0
 	if pending && (cluster.Spec.Maintenance == nil || !cluster.Spec.Maintenance.Enabled) {
 		return recon.Result{}, operatorerrors.WithReason(
 			constants.ReasonStorageRestartRequired,
@@ -213,7 +174,7 @@ func ReconcileStorageResizeRestart(
 		return recon.Result{}, nil
 	}
 
-	target, err := nextPodNeedingFSResizeRestart(ctx, apiReader, cluster, pvcList.Items)
+	target, err := nextPodNeedingFSResizeRestart(ctx, apiReader, cluster, claims)
 	if err != nil {
 		return recon.Result{}, err
 	}
@@ -360,15 +321,4 @@ func (target *resizeRestartTarget) prepareVoterRestart(
 		return nil, err
 	}
 	return leader, nil
-}
-
-func filterPVCsByOwnerProof(pvcs []corev1.PersistentVolumeClaim, cluster *openbaov1alpha1.OpenBaoCluster) []corev1.PersistentVolumeClaim {
-	owned := pvcs[:0]
-	for i := range pvcs {
-		pvc := pvcs[i]
-		if resourceownership.HasOwnerProof(&pvc, cluster) {
-			owned = append(owned, pvc)
-		}
-	}
-	return owned
 }

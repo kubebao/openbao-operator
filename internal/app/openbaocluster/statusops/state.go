@@ -30,6 +30,7 @@ type StatusState struct {
 
 	// Read-replica PVC storage state.
 	ReadReplicaDataPVCCount             int
+	ReadReplicaBoundPVCs                int32
 	ReadReplicaDataPVCStorageClassNames []string
 	ReadReplicaDataPVCStorageClassUnset bool
 

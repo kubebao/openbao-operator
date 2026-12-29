@@ -6,7 +6,9 @@ import (
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/admission"
+	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	recon "github.com/kubebao/openbao-operator/internal/platform/reconcile"
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 )
 
 // PolicyInput contains the observed and persisted state used to compute the
@@ -46,24 +48,16 @@ func buildReadReplicaStatus(
 		DesiredReplicas: cluster.Spec.ReadReplicas.Replicas,
 	}
 
+	status.Storage.DesiredPVCs = cluster.Spec.ReadReplicas.Replicas
+	status.Storage.StorageClassName = portworkload.StorageClass(cluster, constants.LabelValueOpenBaoWorkloadPoolReadReplica)
 	if state != nil {
 		status.ReadyReplicas = state.ReadReplicaReadyReplicas
 		status.RegisteredReplicas = state.ReadReplicaRegisteredReplicas
 		status.HealthyReplicas = state.ReadReplicaHealthyReplicas
-		status.Storage.DesiredPVCs = cluster.Spec.ReadReplicas.Replicas
-		status.Storage.BoundPVCs = int32(state.ReadReplicaDataPVCCount)
-		switch {
-		case len(state.ReadReplicaDataPVCStorageClassNames) == 1:
+		status.Storage.BoundPVCs = state.ReadReplicaBoundPVCs
+		if len(state.ReadReplicaDataPVCStorageClassNames) == 1 {
 			status.Storage.StorageClassName = state.ReadReplicaDataPVCStorageClassNames[0]
-		case cluster.Spec.ReadReplicas.Storage != nil && cluster.Spec.ReadReplicas.Storage.StorageClassName != nil:
-			status.Storage.StorageClassName = *cluster.Spec.ReadReplicas.Storage.StorageClassName
 		}
-		return status
-	}
-
-	status.Storage.DesiredPVCs = cluster.Spec.ReadReplicas.Replicas
-	if cluster.Spec.ReadReplicas.Storage != nil && cluster.Spec.ReadReplicas.Storage.StorageClassName != nil {
-		status.Storage.StorageClassName = *cluster.Spec.ReadReplicas.Storage.StorageClassName
 	}
 	return status
 }

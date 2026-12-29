@@ -127,6 +127,19 @@ func TestApplyPolicyPreservesOtherControllerStatus(t *testing.T) {
 	assert.Equal(t, statusBefore.AdminOps, cluster.Status.AdminOps)
 }
 
+func TestReadReplicaInheritsStorageClass(t *testing.T) {
+	name := "fast"
+	c := &openbaov1alpha1.OpenBaoCluster{Spec: openbaov1alpha1.OpenBaoClusterSpec{
+		Storage:      openbaov1alpha1.StorageConfig{StorageClassName: &name},
+		ReadReplicas: &openbaov1alpha1.ReadReplicaConfig{Replicas: 2},
+	}}
+	require.Equal(t, name, buildReadReplicaStatus(c, nil).Storage.StorageClassName)
+	state := &StatusState{ReadReplicaDataPVCCount: 2}
+	got := buildReadReplicaStatus(c, state)
+	require.Equal(t, name, got.Storage.StorageClassName)
+	require.Zero(t, got.Storage.BoundPVCs)
+}
+
 func TestBuildReadReplicaStatusProjectsStorage(t *testing.T) {
 	t.Parallel()
 
@@ -146,6 +159,7 @@ func TestBuildReadReplicaStatusProjectsStorage(t *testing.T) {
 		ReadReplicaRegisteredReplicas:       2,
 		ReadReplicaHealthyReplicas:          1,
 		ReadReplicaDataPVCCount:             2,
+		ReadReplicaBoundPVCs:                1,
 		ReadReplicaDataPVCStorageClassNames: []string{"observed"},
 	}
 
@@ -157,7 +171,7 @@ func TestBuildReadReplicaStatusProjectsStorage(t *testing.T) {
 	assert.Equal(t, int32(2), got.RegisteredReplicas)
 	assert.Equal(t, int32(1), got.HealthyReplicas)
 	assert.Equal(t, int32(2), got.Storage.DesiredPVCs)
-	assert.Equal(t, int32(2), got.Storage.BoundPVCs)
+	assert.Equal(t, int32(1), got.Storage.BoundPVCs)
 	assert.Equal(t, "observed", got.Storage.StorageClassName)
 }
 

@@ -2,12 +2,11 @@ package workload
 
 import (
 	"cmp"
-	"fmt"
 	"strconv"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/api/resource"
+
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
 
@@ -111,34 +110,21 @@ func desiredStatefulSetReplicas(voters int32, initialized bool, spec StatefulSet
 }
 
 func resolveDataClaim(cluster *openbaov1alpha1.OpenBaoCluster, pool string) (corev1.PersistentVolumeClaim, error) {
-	var override openbaov1alpha1.ReadReplicaStorageConfig
-	if readers := cluster.Spec.ReadReplicas; pool == constants.LabelValueOpenBaoWorkloadPoolReadReplica &&
-		readers != nil && readers.Storage != nil {
-		override = *readers.Storage
-	}
-	base := cluster.Spec.Storage
-	var size resource.Quantity
-	if override.Size != nil {
-		size = override.Size.DeepCopy()
-	} else {
-		parsed, err := resource.ParseQuantity(base.Size)
-		if err != nil {
-			return corev1.PersistentVolumeClaim{}, fmt.Errorf("invalid storage size %q: %w", base.Size, err)
-		}
-		size = parsed
+	storage, err := portworkload.ResolveDataStorage(cluster, pool)
+	if err != nil {
+		return corev1.PersistentVolumeClaim{}, err
 	}
 	claim := corev1.PersistentVolumeClaim{
 		ObjectMeta: metav1.ObjectMeta{Name: dataVolumeName, Labels: resourceidentity.Labels(cluster)},
 		Spec: corev1.PersistentVolumeClaimSpec{
 			AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
 			Resources: corev1.VolumeResourceRequirements{
-				Requests: corev1.ResourceList{corev1.ResourceStorage: size},
+				Requests: corev1.ResourceList{corev1.ResourceStorage: storage.Size},
 			},
 		},
 	}
-	class := cmp.Or(ptr.Deref(override.StorageClassName, ""), ptr.Deref(base.StorageClassName, ""))
-	if class != "" {
-		claim.Spec.StorageClassName = &class
+	if storage.ClassName != "" {
+		claim.Spec.StorageClassName = &storage.ClassName
 	}
 	if err := resourceownership.SetOwnerUIDAnnotation(&claim, cluster); err != nil {
 		return corev1.PersistentVolumeClaim{}, err
