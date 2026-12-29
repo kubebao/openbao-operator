@@ -92,6 +92,11 @@ omit all live selection flags.
 kubebao-cluster doctor --bundle cluster-support.tar.gz
 {{< /command >}}
 
+Use the CLI that collected the bundle or another version that supports its archive format. The current CLI
+reads both `v3` and `v4`. It writes `v4` when the capture includes structured voter observations or upgrade
+records. Older readers reject these bundles. Other captures still use `v3`. Check `formatVersion` in the
+JSON output of `support-bundle` before you share an archive.
+
 To inspect a saved lifecycle request, replace `<request>` with its private request file and `<context>` with the
 original Kubernetes context. Observation checks the saved identity and state without submitting the request. The file
 alone does not prove that the API accepted a change.
@@ -115,7 +120,7 @@ Check `schemaVersion` before reading the JSON. The `list`, `status`, `check`, an
 - For `check`, read `exitCode`, `reason`, and `selected`. The backup check reports the digest comparison in
   `restoreTest.snapshotComparison`. Use `status` for the cluster observation.
 - For `doctor`, read `findings` and `coverage`. Inspect `evidence.normalizedEvidence` for the input to the
-  diagnosis and `evidence.associations` for live ownership checks. Saved support bundles use archive format `v3`.
+  diagnosis and `evidence.associations` for live ownership checks.
 
 For example, the cluster can report three ready voters and zero updated voters. Check `available` and
 `voterTemplateCurrent` separately. For a count, read `value` only when `state` is `reported`. A missing

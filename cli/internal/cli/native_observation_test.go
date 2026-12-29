@@ -17,6 +17,11 @@ import (
 // Native API fixtures retain the operator's legacy workload metadata keys.
 func nativeDoctorServer(t *testing.T) *httptest.Server {
 	t.Helper()
+	return nativeDoctorServerWithStatus(t, "")
+}
+
+func nativeDoctorServerWithStatus(t *testing.T, status string) *httptest.Server {
+	t.Helper()
 	backend := doctorServer(t, true, false)
 	t.Cleanup(backend.Close)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -30,7 +35,11 @@ func nativeDoctorServer(t *testing.T) *httptest.Server {
 		backend.Config.Handler.ServeHTTP(recorded, request)
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(recorded.Code)
-		_, _ = w.Write(bytes.ReplaceAll(recorded.Body.Bytes(), []byte("openbao.org/v1alpha1"), []byte("kubebao.org/v1alpha1")))
+		body := bytes.ReplaceAll(recorded.Body.Bytes(), []byte("openbao.org/v1alpha1"), []byte("kubebao.org/v1alpha1"))
+		if status != "" && strings.HasSuffix(r.URL.Path, "/openbaoclusters/prod") {
+			body = bytes.Replace(body, []byte(`"status":{`), []byte(`"status":{`+status+","), 1)
+		}
+		_, _ = w.Write(body)
 	}))
 	t.Cleanup(server.Close)
 	return server
@@ -38,35 +47,40 @@ func nativeDoctorServer(t *testing.T) *httptest.Server {
 
 func TestNativeObservationBundleAndOfflineDiagnosis(t *testing.T) {
 	t.Parallel()
-	server := nativeDoctorServer(t)
+	for _, tc := range []struct{ name, status, format string }{
+		{"previous", "", "v3"},
+		{"voters", `"voters":{"readyReplicas":1,"updatedReplicas":1}`, "v4"},
+		{"active", `"operations":{"upgrade":{"active":{
+			"executionID":"run","strategy":"RollingUpdate","fromVersion":"2.6.3","targetVersion":"2.6.4",
+			"stage":"UpdatingVoters"}}}`, "v4"},
+		{"last", `"operations":{"upgrade":{"last":{
+			"executionID":"run","strategy":"RollingUpdate","fromVersion":"2.6.3","targetVersion":"2.6.4",
+			"outcome":"Succeeded"}}}`, "v4"},
+	} {
+		t.Run(tc.name, func(t *testing.T) { checkNativeArchive(t, tc.status, tc.format) })
+	}
+}
+
+func checkNativeArchive(t *testing.T, status, format string) {
+	t.Helper()
+	server := nativeDoctorServerWithStatus(t, status)
 	kubeconfig := statusConfig(t, server.URL)
 	path := filepath.Join(t.TempDir(), "native.tar.gz")
-	for _, command := range [][]string{
-		{"status", "prod", "--kubeconfig", kubeconfig, "-o", "json"},
-		{"doctor", "prod", "--kubeconfig", kubeconfig, "-o", "json"},
-		{"support-bundle", "prod", "--kubeconfig", kubeconfig, "--output-file", path, "-o", "json"},
-	} {
-		t.Run(command[1], func(t *testing.T) {
-			var stdout, stderr bytes.Buffer
-			if code := direct(context.Background(), command, &stdout, &stderr); code != 0 {
-				t.Fatalf("native %s: code=%d output=%s stderr=%s", command[1], code, &stdout, &stderr)
-			}
-			if !json.Valid(stdout.Bytes()) || strings.Contains(stdout.String(), "PRIVATE_CANARY") {
-				t.Fatal("invalid or unapproved native command output")
-			}
-			for _, removed := range []string{`"ruleSetVersion"`, `"adapterContract"`, `"approvedContracts"`, `"adapter"`} {
-				if bytes.Contains(stdout.Bytes(), []byte(removed)) {
-					t.Fatal("native command output contains removed projection or rule metadata")
-				}
-			}
-		})
-	}
+	collectNativeArchive(t, kubeconfig, path, format)
+	server.Close()
 	stored, err := bundle.Read(context.Background(), path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if stored.Manifest.FormatVersion != "v3" || stored.Capture == nil || len(stored.Capture.Clusters) != 1 {
+	if stored.Manifest.FormatVersion != format || stored.Capture == nil || len(stored.Capture.Clusters) != 1 {
 		t.Fatal("bundle lost the current format or normalized capture")
+	}
+	if format == "v4" {
+		mislabeled := stored
+		mislabeled.Manifest.FormatVersion = "v3"
+		if mislabeled.Validate() == nil {
+			t.Fatal("accepted public status in an older archive format")
+		}
 	}
 	capture, err := json.Marshal(stored.Capture)
 	if err != nil {
@@ -86,7 +100,6 @@ func TestNativeObservationBundleAndOfflineDiagnosis(t *testing.T) {
 	if stored.Snapshot().Target.APIGroup != "kubebao.org" {
 		t.Fatal("bundle lost native target identity")
 	}
-	server.Close()
 	var stdout, stderr bytes.Buffer
 	if code := direct(context.Background(), []string{"doctor", "--bundle", path, "-o", "json"}, &stdout, &stderr); code != 0 {
 		t.Fatalf("native offline diagnosis: code=%d output=%s stderr=%s", code, &stdout, &stderr)
@@ -99,6 +112,36 @@ func TestNativeObservationBundleAndOfflineDiagnosis(t *testing.T) {
 	if replay.Source != "bundle" || !reflect.DeepEqual(replay.Findings, expected.Findings) ||
 		!reflect.DeepEqual(replay.Coverage, expected.Coverage) || !replay.AnalysisTime.Equal(stored.Manifest.CompletedAt) {
 		t.Fatal("native capture does not replay with identical findings, coverage, and reference time")
+	}
+}
+
+func collectNativeArchive(t *testing.T, kubeconfig, path, format string) {
+	t.Helper()
+	for _, command := range [][]string{
+		{"status", "prod", "--kubeconfig", kubeconfig, "-o", "json"},
+		{"doctor", "prod", "--kubeconfig", kubeconfig, "-o", "json"},
+		{"support-bundle", "prod", "--kubeconfig", kubeconfig, "--output-file", path, "-o", "json"},
+	} {
+		t.Run(command[0], func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			if code := direct(context.Background(), command, &stdout, &stderr); code != 0 {
+				t.Fatalf("native %s: code=%d output=%s stderr=%s", command[0], code, &stdout, &stderr)
+			}
+			if command[0] == "support-bundle" {
+				var result bundleResult
+				if err := json.Unmarshal(stdout.Bytes(), &result); err != nil || result.FormatVersion != format {
+					t.Fatalf("capture format = %q, want %q (%v)", result.FormatVersion, format, err)
+				}
+			}
+			if !json.Valid(stdout.Bytes()) || strings.Contains(stdout.String(), "PRIVATE_CANARY") {
+				t.Fatal("invalid or unapproved native command output")
+			}
+			for _, removed := range []string{`"ruleSetVersion"`, `"adapterContract"`, `"approvedContracts"`, `"adapter"`} {
+				if bytes.Contains(stdout.Bytes(), []byte(removed)) {
+					t.Fatal("native command output contains removed projection or rule metadata")
+				}
+			}
+		})
 	}
 }
 

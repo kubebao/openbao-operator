@@ -211,14 +211,14 @@ func readArchive(ctx context.Context, source io.Reader) (Bundle, error) {
 		return Bundle{}, err
 	}
 	// Inspect only the format marker before decoding the current manifest shape.
-	// Earlier formats have no migration path.
+	// Both supported formats use the same manifest.
 	var header struct {
 		FormatVersion string `json:"formatVersion"`
 	}
 	if err := json.Unmarshal(entries["manifest.json"], &header); err != nil {
 		return Bundle{}, errors.New("invalid bundle manifest")
 	}
-	if header.FormatVersion != FormatVersion {
+	if header.FormatVersion != baseFormat && header.FormatVersion != operationalFormat {
 		return Bundle{}, unsupportedFormat()
 	}
 	var b Bundle

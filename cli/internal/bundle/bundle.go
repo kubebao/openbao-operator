@@ -23,7 +23,22 @@ import (
 	shared "github.com/kubebao/openbao-operator/client/evidence"
 )
 
-const FormatVersion = "v3"
+const (
+	baseFormat        = "v3"
+	operationalFormat = "v4"
+)
+
+// Older readers reject unknown capture fields. Keep their format for
+// collections without voter or upgrade records, including partial reads.
+func captureFormat(capture *diagnose.Capture) string {
+	if capture != nil && len(capture.Clusters) == 1 {
+		c := capture.Clusters[0].Observation
+		if c != nil && (c.Voters != nil || c.ActiveUpgrade != nil || c.LastUpgrade != nil) {
+			return operationalFormat
+		}
+	}
+	return baseFormat
+}
 
 // Manifest describes collection independently of diagnostic completeness.
 type Manifest struct {
@@ -55,7 +70,7 @@ func New(snapshot evidence.Snapshot, policy diagnose.Policy, info buildinfo.Info
 	snapshot.Target.Selection = nil
 	return Bundle{
 		Manifest: Manifest{
-			FormatVersion: FormatVersion,
+			FormatVersion: captureFormat(snapshot.NormalizedEvidence),
 			CLI:           info, StartedAt: snapshot.StartedAt, CompletedAt: snapshot.CompletedAt,
 			Target: snapshot.Target, CollectionResult: snapshot.ResultCode,
 			Collection: snapshot.Collection, Options: Options{RequestTimeout: timeout}, Policy: policy,
@@ -85,7 +100,7 @@ func unsupportedFormat() error {
 
 func (b Bundle) Validate() error {
 	m := b.Manifest
-	if m.FormatVersion != FormatVersion {
+	if m.FormatVersion != captureFormat(b.Capture) {
 		return unsupportedFormat()
 	}
 	if m.StartedAt.IsZero() || m.CompletedAt.Before(m.StartedAt) || !m.Policy.ReferenceTime.Equal(m.CompletedAt) ||

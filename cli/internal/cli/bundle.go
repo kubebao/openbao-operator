@@ -84,7 +84,7 @@ func newBundleCommand(info buildinfo.Info, term *terminal) *cobra.Command {
 			}
 			result := bundleResult{
 				envelope:           newEnvelope("cluster support-bundle", scopeFrom(snapshot.Read), snapshot.ResultCode),
-				FormatVersion:      bundle.FormatVersion,
+				FormatVersion:      stored.Manifest.FormatVersion,
 				OutputFile:         path,
 				CollectionResult:   snapshot.ResultCode,
 				DiagnosticComplete: analysis.Complete,
