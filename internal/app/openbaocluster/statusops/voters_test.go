@@ -383,6 +383,36 @@ func TestReadyVoterRefreshBeforePublication(t *testing.T) {
 	}
 }
 
+func TestReadyVoterRefreshForEditQueuedDuringUpgrade(t *testing.T) {
+	t.Parallel()
+	c, f := activePool()
+	c.Status.Upgrade = &api.UpgradeProgress{TargetVersion: c.Spec.Version}
+	f.StatefulSet.Annotations[constants.AnnotationClusterGeneration] = "4"
+	state := observePool(t, c, f)
+	require.True(t, state.Available())
+	require.Equal(t, metav1.ConditionTrue, findCondition(t, c, api.ConditionUpgrading).Status)
+	pending := findCondition(t, c, api.ConditionVoterTemplateCurrent)
+	require.Equal(t, metav1.ConditionUnknown, pending.Status)
+
+	// A new request can wait longer than a normal interval for the upgrade to finish.
+	finished := pending.LastTransitionTime.Add(2 * constants.RequeueStandard)
+	c.Status.Upgrade = nil
+	c.Status.CurrentVersion = c.Spec.Version
+	state.UpgradeInProgress = false
+	for _, tc := range []struct {
+		elapsed, want time.Duration
+	}{
+		{0, constants.RequeueShort},
+		{constants.RequeueStandard / 2, constants.RequeueShort},
+		{constants.RequeueStandard, 0},
+	} {
+		now := metav1.NewTime(finished.Add(tc.elapsed))
+		got := ApplyPolicy(logr.Discard(), PolicyInput{Cluster: c, Original: c.DeepCopy(), State: state, Now: now})
+		require.Equal(t, tc.want, got.RequeueAfter, "time since the upgrade finished: %s", tc.elapsed)
+		require.Equal(t, pending, findCondition(t, c, api.ConditionVoterTemplateCurrent))
+	}
+}
+
 func TestRetainedVotersAfterPromotion(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

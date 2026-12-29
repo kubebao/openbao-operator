@@ -52,9 +52,14 @@ func refreshVoters(input PolicyInput) bool {
 		return template.Reason == ReasonRolloutInProgress
 	}
 
-	// Health can observe the edit before the workload controller publishes it.
-	// Limit fast checks to one normal interval if publication stays blocked.
-	elapsed := input.Now.Sub(template.LastTransitionTime.Time)
+	// An edit can wait for an upgrade to finish before publication starts.
+	// Allow one normal interval from the later transition, even if publication stalls.
+	since := template.LastTransitionTime
+	upgrading := meta.FindStatusCondition(input.Cluster.Status.Conditions, string(openbaov1alpha1.ConditionUpgrading))
+	if upgrading != nil && upgrading.Reason == reasonIdle && upgrading.LastTransitionTime.After(since.Time) {
+		since = upgrading.LastTransitionTime
+	}
+	elapsed := input.Now.Sub(since.Time)
 	return elapsed >= 0 && elapsed < constants.RequeueStandard && input.State.AwaitingRollingPublication(input.Cluster)
 }
 

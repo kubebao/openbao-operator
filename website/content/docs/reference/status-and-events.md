@@ -81,10 +81,10 @@ means the operator could not establish that fact. A count of zero means the oper
 
 Status describes the last observation. The operator normally schedules the next health check in one minute.
 During a rolling upgrade or template rollout, it requests another check in five seconds, even when all voters
-are Ready. If the serving StatefulSet still refers to an earlier request, the operator also checks more often
-for up to one normal interval after `VoterTemplateCurrent` becomes `Unknown`. This covers the wait for publication
-under the rolling strategy. Reconciliation can take longer. A deliberate hold after promotion does not trigger
-faster checks.
+are Ready. If the serving StatefulSet still refers to an earlier request under the rolling strategy,
+the operator also checks more often for up to one normal interval after `VoterTemplateCurrent` becomes `Unknown`.
+If the request has to wait for an upgrade, that interval starts when the upgrade finishes.
+Reconciliation can take longer. A deliberate hold after promotion does not trigger faster checks.
 
 For example, if you request three voters while five still serve, `Available=True` means all five are Ready.
 If two lose readiness, `Available=False` once the Pod and StatefulSet counts agree.
