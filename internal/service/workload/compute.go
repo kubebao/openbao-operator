@@ -176,8 +176,11 @@ func (m *Manager) observePool(
 	// A static seal hold also applies when ownership conflicts. Check the
 	// original mount before any maintenance or ownership change.
 	spec.staticUnsealSecret, err = m.resolveStaticUnsealSource(ctx, logger, cluster, sts, *spec)
-	if err != nil || sts == nil {
+	if err != nil {
 		return nil, err
+	}
+	if sts == nil {
+		return nil, m.checkPoolRecreation(ctx, cluster, key.Name, *spec)
 	}
 	if err := resourceownership.RequireOwnerProof("manage", sts, cluster); err != nil {
 		return nil, err

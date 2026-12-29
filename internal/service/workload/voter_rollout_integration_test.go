@@ -72,6 +72,7 @@ func TestVoterTemplateRolloutRealAPI(t *testing.T) {
 	cluster.Status.Initialized = true
 	cluster.Status.CurrentVersion = cluster.Spec.Version
 	spec := StatefulSetSpec{Name: cluster.Name, Pool: constants.LabelValueOpenBaoWorkloadPoolVoter, Replicas: 3}
+	seedVoterClaims(t, live, cluster, spec.Name, spec.Replicas)
 	m := NewManager(live, testScheme, "")
 	require.NoError(t, m.EnsureStatefulSet(ctx, logger, cluster, "fixture", spec))
 	sts := &appsv1.StatefulSet{}
@@ -213,6 +214,7 @@ func testSingleVoterHandoff(t *testing.T, live client.WithWatch, tc singleVoterH
 	}
 	spec := StatefulSetSpec{Name: portworkload.StableVoterStatefulSetName(cluster), Revision: portworkload.StableVoterRevision(cluster),
 		Pool: constants.LabelValueOpenBaoWorkloadPoolVoter, Replicas: 1}
+	seedVoterClaims(t, live, cluster, spec.Name, spec.Replicas)
 	key := client.ObjectKeyFromObject(cluster)
 	key.Name = spec.Name
 	sts := &appsv1.StatefulSet{}
@@ -389,6 +391,7 @@ func testSeparateGrowth(t *testing.T, live client.WithWatch, initial int32, upgr
 	cluster.Generation = 1
 	cluster.Status.Initialized, cluster.Status.CurrentVersion = true, cluster.Spec.Version
 	spec := StatefulSetSpec{Name: cluster.Name, Pool: constants.LabelValueOpenBaoWorkloadPoolVoter, Replicas: initial}
+	seedVoterClaims(t, live, cluster, spec.Name, spec.Replicas)
 	key := client.ObjectKeyFromObject(cluster)
 	check := func(count int32, source string) *appsv1.StatefulSet {
 		t.Helper()
@@ -502,6 +505,7 @@ func testRetargetDuringScaleDown(t *testing.T, live client.WithWatch) {
 	cluster.Status.AcceptedUpgradeStrategy = openbaov1alpha1.UpdateStrategyRollingUpdate
 	cluster.Status.BlueGreen = &openbaov1alpha1.BlueGreenStatus{Phase: openbaov1alpha1.PhaseIdle, BlueControllerRevision: "old"}
 	spec := StatefulSetSpec{Name: cluster.Name, Pool: constants.LabelValueOpenBaoWorkloadPoolVoter, Replicas: 5}
+	seedVoterClaims(t, live, cluster, spec.Name, spec.Replicas)
 	key := client.ObjectKeyFromObject(cluster)
 	sts := &appsv1.StatefulSet{}
 	publish := func(revision string) {
@@ -680,6 +684,7 @@ func testSingleVoterScaleUp(t *testing.T, live client.WithWatch) {
 			cluster.Generation = 1
 			cluster.Status.Initialized = true
 			cluster.Status.CurrentVersion = cluster.Spec.Version
+			seedVoterClaims(t, live, cluster, name, cluster.Spec.Replicas)
 			key := client.ObjectKeyFromObject(cluster)
 			sts := &appsv1.StatefulSet{}
 			publish := func(c client.WithWatch) error {

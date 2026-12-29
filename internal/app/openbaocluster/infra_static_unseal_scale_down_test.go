@@ -145,6 +145,12 @@ func newHeldFixture(t *testing.T, change func(*heldObjects)) *heldFixture {
 		})
 	}
 	connect(cluster, key, tls, reference)
+	for ordinal := range cluster.Spec.Replicas {
+		require.NoError(t, f.c.Create(t.Context(), &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{
+			Namespace: cluster.Namespace, Name: fmt.Sprintf("data-%s-%d", cluster.Name, ordinal),
+			Annotations: map[string]string{constants.AnnotationOpenBaoOwnerUID: string(cluster.UID)},
+		}}))
+	}
 	for range 3 {
 		require.NoError(t, f.reconcile())
 	}

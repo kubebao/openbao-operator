@@ -110,7 +110,7 @@ func (m *Manager) ensureUnsealSecret(ctx context.Context, logger logr.Logger, cl
 // status records initialization. If those records are lost, another pool of this
 // cluster still shows earlier use, whichever Secret it mounts.
 func (m *Manager) unsealKeyMayBeInUse(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster) (bool, error) {
-	if cluster.Status.Initialized {
+	if portworkload.InstallationStarted(&cluster.Status) {
 		return true, nil
 	}
 	if _, completed, err := m.SelfInitState(ctx, cluster); err != nil || completed {
@@ -136,7 +136,8 @@ func (m *Manager) unsealKeyMayBeInUse(ctx context.Context, cluster *openbaov1alp
 			return true, nil
 		}
 	}
-	return false, nil
+	claims, err := resourceownership.RetainedData(ctx, m.reader, cluster, voter)
+	return len(claims) > 0, err
 }
 
 // statefulSetMetadata returns nil if the StatefulSet does not exist.

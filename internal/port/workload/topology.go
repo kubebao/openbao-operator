@@ -7,6 +7,13 @@ import (
 	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
 )
 
+// InstallationStarted records whether cluster status rules out a new
+// initialization. Missing status alone does not establish a fresh cluster.
+// Callers also check the existing workloads, bootstrap marker and data.
+func InstallationStarted(s *openbaov1alpha1.OpenBaoClusterStatus) bool {
+	return s.Initialized || s.SelfInitialized || s.CurrentVersion != "" || s.Upgrade != nil
+}
+
 // VoterTopology identifies the voter workloads for a single cluster observation.
 type VoterTopology struct {
 	// BlueGreen reports whether BlueGreen currently owns the workload.

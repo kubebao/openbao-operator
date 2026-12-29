@@ -41,6 +41,7 @@ type staticKeyFixture struct {
 func newStaticKeyFixture(referenced bool) staticKeyFixture {
 	cluster := workloadOwnershipCluster()
 	cluster.Status.Initialized = true
+	cluster.Status.CurrentVersion = cluster.Spec.Version
 	cluster.Spec.TLS.Enabled = false
 	cluster.Spec.Unseal = &openbaov1alpha1.UnsealConfig{Type: "static"}
 	if referenced {
@@ -157,6 +158,9 @@ func TestStaticUnsealPublicationKeepsOriginalKey(t *testing.T) {
 					}
 					mgr := workloadOwnershipManager(f.cluster, objects...)
 
+					if pool == staticVoter {
+						seedVoterClaims(t, mgr.client, f.cluster, f.cluster.Name, 3)
+					}
 					// The generated key wins with both records, the reference with none.
 					selected := !record.partial && (record.absent == (key == staticReferencedKey))
 					err := f.publish(t, mgr, pool)
@@ -253,6 +257,7 @@ func TestStaticUnsealVoterRecoveryChecksSurvivingPools(t *testing.T) {
 				objects = append(objects, set)
 			}
 			mgr := workloadOwnershipManager(f.cluster, objects...)
+			seedVoterClaims(t, mgr.client, f.cluster, f.cluster.Name+"-blue", 3)
 			err := mgr.EnsureStatefulSet(t.Context(), logr.Discard(), f.cluster, "fixture", StatefulSetSpec{Replicas: 3, Revision: "blue"})
 			mounted := mountedStaticKey(t, mgr, f.cluster.Namespace, f.cluster.Name+"-blue")
 			if tt.wantError {
@@ -260,8 +265,12 @@ func TestStaticUnsealVoterRecoveryChecksSurvivingPools(t *testing.T) {
 				require.Empty(t, mounted)
 				return
 			}
-			require.NoError(t, err)
-			require.Equal(t, staticReferencedKey, mounted)
+			// The mount agrees, but the promotion has not settled yet.
+			require.ErrorIs(t, err, ErrStatefulSetPrerequisitesMissing)
+			require.Empty(t, mounted)
+			f.cluster.Status.BlueGreen.Phase = openbaov1alpha1.PhaseIdle
+			require.NoError(t, mgr.EnsureStatefulSet(t.Context(), logr.Discard(), f.cluster, "fixture", StatefulSetSpec{Replicas: 3, Revision: "blue"}))
+			require.Equal(t, staticReferencedKey, mountedStaticKey(t, mgr, f.cluster.Namespace, f.cluster.Name+"-blue"))
 		})
 	}
 }
@@ -329,11 +338,16 @@ func TestStaticUnsealVoterRecoveryChecksSurvivorOwnership(t *testing.T) {
 					before := &appsv1.StatefulSet{}
 					require.NoError(t, mgr.client.Get(t.Context(), key, before))
 
+					seedVoterClaims(t, mgr.client, f.cluster, f.cluster.Name+"-"+voter, 3)
 					err := mgr.EnsureStatefulSet(t.Context(), logr.Discard(), f.cluster, "fixture", StatefulSetSpec{Replicas: 3, Revision: voter})
 					published := mountedStaticKey(t, mgr, f.cluster.Namespace, f.cluster.Name+"-"+voter)
 					if tt.want == unrelated || tt.want == managed && matching {
-						require.NoError(t, err)
-						require.Equal(t, staticReferencedKey, published)
+						// Source selection succeeded. Deployment and cleanup still own the voters.
+						require.ErrorIs(t, err, ErrStatefulSetPrerequisitesMissing)
+						require.Empty(t, published)
+						f.cluster.Status.BlueGreen = &openbaov1alpha1.BlueGreenStatus{BlueRevision: voter, Phase: openbaov1alpha1.PhaseIdle}
+						require.NoError(t, mgr.EnsureStatefulSet(t.Context(), logr.Discard(), f.cluster, "fixture", StatefulSetSpec{Replicas: 3, Revision: voter}))
+						require.Equal(t, staticReferencedKey, mountedStaticKey(t, mgr, f.cluster.Namespace, f.cluster.Name+"-"+voter))
 					} else {
 						require.ErrorIs(t, err, portopenbao.ErrStaticUnsealSourceUnverified)
 						require.ErrorContains(t, err, name)
@@ -378,6 +392,9 @@ func TestStaticUnsealExistingMismatchWaitsForRecreation(t *testing.T) {
 			}
 
 			require.NoError(t, mgr.client.Delete(t.Context(), after))
+			if wrong == staticVoter {
+				seedVoterClaims(t, mgr.client, f.cluster, target, 3)
+			}
 			require.NoError(t, f.publish(t, mgr, wrong))
 			require.Equal(t, f.generated, mountedStaticKey(t, mgr, f.cluster.Namespace, target))
 		})
@@ -395,10 +412,26 @@ func TestStaticUnsealReaderFollowsPromotedGreen(t *testing.T) {
 	require.ErrorIs(t, f.publish(t, mgr, staticReader), portopenbao.ErrStaticUnsealSourceUnverified)
 }
 
+func TestRetainedClaimPreventsNewBootstrap(t *testing.T) {
+	for _, suffix := range []string{"-0", "-2", "-read-0"} {
+		t.Run(suffix, func(t *testing.T) {
+			f := newStaticKeyFixture(true)
+			f.cluster.Status = openbaov1alpha1.OpenBaoClusterStatus{}
+			claim := &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{
+				Namespace: f.cluster.Namespace, Name: "data-" + f.cluster.Name + suffix,
+			}}
+			mgr := workloadOwnershipManager(f.cluster, claim)
+			err := f.publish(t, mgr, staticVoter)
+			require.ErrorContains(t, err, "retained")
+			require.Empty(t, mountedStaticKey(t, mgr, f.cluster.Namespace, f.cluster.Name))
+		})
+	}
+}
+
 func TestStaticUnsealNewClusterPublishesFirstVoter(t *testing.T) {
 	for _, referenced := range []bool{false, true} {
 		f := newStaticKeyFixture(referenced)
-		f.cluster.Status.Initialized = false
+		f.cluster.Status = openbaov1alpha1.OpenBaoClusterStatus{}
 		want, objects := staticReferencedKey, []client.Object(nil)
 		if !referenced {
 			want, objects = f.generated, []client.Object{f.secret(nil)}

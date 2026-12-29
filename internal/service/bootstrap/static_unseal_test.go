@@ -29,6 +29,7 @@ func TestStaticUnsealKeyIsNotReplaced(t *testing.T) {
 		status openbaov1alpha1.OpenBaoClusterStatus
 		used   func(*openbaov1alpha1.OpenBaoCluster) client.Object
 	}{
+		{name: "version retained", status: openbaov1alpha1.OpenBaoClusterStatus{CurrentVersion: "2.7.4"}},
 		{name: "initialized", status: openbaov1alpha1.OpenBaoClusterStatus{Initialized: true}},
 		{name: "self-initialized", status: openbaov1alpha1.OpenBaoClusterStatus{SelfInitialized: true}},
 		{name: "self-init completed before the status update", used: func(cluster *openbaov1alpha1.OpenBaoCluster) client.Object {
@@ -36,6 +37,9 @@ func TestStaticUnsealKeyIsNotReplaced(t *testing.T) {
 				Data: map[string]string{configFileName: completedSelfInitConfig}}
 			marker.Name = resourceidentity.ConfigInitMapName(cluster)
 			return marker
+		}},
+		{name: "first voter removed with retained storage", used: func(*openbaov1alpha1.OpenBaoCluster) client.Object {
+			return &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Name: "data-existing-0", Namespace: "default"}}
 		}},
 		{name: "first voter published", used: func(*openbaov1alpha1.OpenBaoCluster) client.Object { return voter("existing") }},
 		{

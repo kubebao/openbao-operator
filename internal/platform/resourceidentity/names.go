@@ -141,6 +141,11 @@ func RestoreServiceAccountName(cluster *openbaov1alpha1.OpenBaoCluster, request 
 	return cluster.Name + constants.SuffixRestoreServiceAccount
 }
 
+// DataClaimOrdinal matches the canonical names of a pool's data claims.
+func DataClaimOrdinal(pool, name string) (int64, bool) {
+	return StatefulSetPodOrdinal(constants.VolumeData+"-"+pool, name)
+}
+
 // StatefulSetPodOrdinal accepts only the canonical decimal suffix. The caller
 // checks the ordinal against the range it manages.
 func StatefulSetPodOrdinal(setName, podName string) (int64, bool) {

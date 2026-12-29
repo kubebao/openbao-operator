@@ -214,6 +214,7 @@ func testPromotedVoterHandoff(t *testing.T, live client.WithWatch, scenario, upd
 	cluster.Status.BlueGreen = &api.BlueGreenStatus{Phase: api.PhaseIdle, BlueRevision: "promoted"}
 	m := NewManager(live, testScheme, "")
 	spec := StatefulSetSpec{Name: "bao-promoted", Revision: "promoted", Pool: constants.LabelValueOpenBaoWorkloadPoolVoter, Replicas: replicas}
+	seedVoterClaims(t, live, cluster, spec.Name, spec.Replicas)
 	sts := createPromotedTemplate(t, live, m, cluster, spec, scenario)
 	key := client.ObjectKeyFromObject(sts)
 	uid := sts.UID
