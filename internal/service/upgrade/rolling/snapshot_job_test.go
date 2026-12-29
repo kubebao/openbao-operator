@@ -902,8 +902,7 @@ func TestSupersededSnapshotCleanupDoesNotHoldUpgradeLock(t *testing.T) {
 			result, err := m.Reconcile(ctx, testLogger(), cluster)
 			require.True(t, blocked)
 			require.NoError(t, err)
-			require.True(t, result.SnapshotCleanupPending)
-			require.Zero(t, result.RequeueAfter, "keep the backup reconciler runnable")
+			require.Equal(t, time.Minute, result.RequeueAfter)
 			require.NoError(t, live.Get(ctx, client.ObjectKeyFromObject(cluster), cluster))
 			require.Nil(t, cluster.Status.OperationLock)
 			if failure == "patch" {
@@ -914,7 +913,7 @@ func TestSupersededSnapshotCleanupDoesNotHoldUpgradeLock(t *testing.T) {
 			m.client = live
 			result, err = m.Reconcile(ctx, testLogger(), cluster)
 			require.NoError(t, err)
-			require.False(t, result.SnapshotCleanupPending)
+			require.Zero(t, result.RequeueAfter)
 			require.NoError(t, live.Get(ctx, client.ObjectKeyFromObject(old), old))
 			require.NotNil(t, old.Spec.TTLSecondsAfterFinished)
 		})

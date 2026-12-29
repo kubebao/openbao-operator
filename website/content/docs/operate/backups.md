@@ -366,9 +366,10 @@ verify the attempt.
 If the controller loses the Job creation response, it retains the backup operation lock and recovers the receipt
 when it observes the owned Job. If the Job remains absent, it holds the operation instead of submitting another Job.
 This hold also covers a controller interruption after it records submission intent but before it sends Create.
-Inspect `status.operationLock.message`: `submitting backup job <name>` identifies an uncertain submission, and
-`backup job <name>` identifies a reservation or an observed Job. Check that named Job, backup status, and object storage. A timed-out
-Create call or an absent Job alone does not prove that no Job ran. This version has no self-service command to
+Check the named Job, backup status and object storage. The operator records the Job name and submission intent
+in `status.controllerState.backup`. For older reservations without these fields, the operator reads the Job name
+from `status.operationLock.message`. A message of `submitting backup job <name>` indicates an uncertain submission.
+A timed-out create call or an absent Job alone does not prove that no Job ran. This version has no self-service command to
 release an uncertain backup submission. Contact the [maintainers](https://github.com/kubebao/openbao-operator/issues)
 with the Cluster UID, operation lock, Job state, and backup observations before changing status or retrying.
 

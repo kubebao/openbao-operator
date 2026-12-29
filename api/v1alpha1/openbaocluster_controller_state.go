@@ -20,3 +20,14 @@ type BackupOperationState struct {
 	// +optional
 	Submitting bool `json:"submitting,omitempty"`
 }
+
+// SameReservation compares the owner and acquisition of two observations.
+// The same owner can update the message and renew the lock without taking
+// a new reservation. Two absent locks also match.
+func (lock *OperationLockStatus) SameReservation(other *OperationLockStatus) bool {
+	if lock == nil || other == nil {
+		return lock == other
+	}
+	return lock.Operation == other.Operation && lock.Holder == other.Holder &&
+		lock.RequestUID == other.RequestUID && lock.AcquiredAt.Equal(other.AcquiredAt)
+}

@@ -19,10 +19,14 @@ type voterRevisionRule struct {
 	firstUpdated  int64
 }
 
+func observedVoterRevision(sts *appsv1.StatefulSet) bool {
+	return sts.Spec.Replicas != nil && *sts.Spec.Replicas > 0 && sts.Status.ObservedGeneration >= sts.Generation && sts.Status.UpdateRevision != ""
+}
+
 // Choose the rule from each StatefulSet snapshot, including the one read
 // after the Raft checks. A retry checkpoint can change between the two reads.
 func (action voterDisruption) revisionRule(cluster *openbaov1alpha1.OpenBaoCluster, sts *appsv1.StatefulSet) (voterRevisionRule, error) {
-	if sts.Spec.Replicas == nil || *sts.Spec.Replicas < 1 || sts.Status.ObservedGeneration < sts.Generation || sts.Status.UpdateRevision == "" {
+	if !observedVoterRevision(sts) {
 		return voterRevisionRule{}, fmt.Errorf("voter StatefulSet has not observed the desired voter template")
 	}
 	template := readVoterTemplate(sts)

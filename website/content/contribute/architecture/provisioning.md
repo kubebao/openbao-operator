@@ -43,7 +43,7 @@ The target namespace must already exist. Provisioning does not create namespaces
 
 ## Wait for the handoff marker
 
-The core tenant RoleBinding is the readiness marker for workload, AdminOps, and status controllers. In multi-tenant mode,
+The core tenant RoleBinding signals that Lifecycle and Health can start work in the namespace. In multi-tenant mode,
 those controllers requeue before finalizer, status, or workload mutation until the RoleBinding exists.
 
 This makes a GitOps submission containing both `OpenBaoTenant` and `OpenBaoCluster` deterministic: the cluster may exist,

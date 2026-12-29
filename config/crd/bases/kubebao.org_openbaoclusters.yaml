@@ -6676,13 +6676,12 @@ spec:
                   example "prod-cluster-0".
                 type: string
               adminOps:
-                description: AdminOps holds signals owned by the adminops controller
-                  (upgrade + backup).
+                description: AdminOps reports errors from the backup and upgrade workflows.
                 nullable: true
                 properties:
                   lastError:
-                    description: LastError is the last adminops-controller error observed
-                      for this cluster.
+                    description: LastError records a backup or upgrade reconciliation
+                      error.
                     nullable: true
                     properties:
                       at:
@@ -7200,7 +7199,7 @@ spec:
                       GreenVersion records the Green target version or a verified change
                       to the spelling of the running version. After promotion, it remains
                       set in Idle until status.currentVersion records the promoted version.
-                      In Idle with GreenImage set, AdminOps clears both fields after Status
+                      In Idle with GreenImage set, Lifecycle clears both fields after it
                       accepts the spelling or the request changes.
                     type: string
                   jobFailureCount:
@@ -7452,8 +7451,10 @@ spec:
                     type: object
                 type: object
               currentVersion:
-                description: CurrentVersion is the OpenBao version currently running
-                  on the cluster.
+                description: |-
+                  CurrentVersion is the version that Lifecycle established at installation
+                  or confirmed after the last completed upgrade. Individual voters can run
+                  different versions during an upgrade.
                 type: string
               initialized:
                 description: |-
@@ -7608,7 +7609,7 @@ spec:
                   completedAt:
                     description: |-
                       CompletedAt records when the target workload passed the final rollout checks.
-                      AdminOps retains this checkpoint until the status controller publishes the target version.
+                      Lifecycle records this timestamp and the accepted version together before it releases the lock.
                     format: date-time
                     type: string
                   completedPods:
@@ -7720,13 +7721,11 @@ spec:
                     type: string
                 type: object
               workload:
-                description: Workload holds signals owned by the workload controller
-                  (infrastructure reconciliation).
+                description: Workload records infrastructure reconciliation progress.
                 nullable: true
                 properties:
                   lastError:
-                    description: LastError is the last workload-controller error observed
-                      for this cluster.
+                    description: LastError records a workload reconciliation error.
                     nullable: true
                     properties:
                       at:

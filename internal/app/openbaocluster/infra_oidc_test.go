@@ -59,7 +59,7 @@ func TestInitialDiscoveryFailurePolicy(t *testing.T) {
 			last := controllerErrorStatus(err)
 			handled, ok := workloadResultForError(err, last, DefaultWorkloadResultPolicy())
 			require.True(t, ok)
-			require.Equal(t, tt.delay, earlierWorkloadRetry(handled, result).RequeueAfter)
+			require.Equal(t, tt.delay, earlierRetry(handled, result).RequeueAfter)
 			require.Contains(t, last.Message, tt.endpoint.String())
 			require.Contains(t, last.Message, tt.advice)
 			require.Equal(t, tt.advice == "RBAC", strings.Contains(last.Message, "RBAC"))
@@ -95,7 +95,7 @@ func TestInitialDiscoveryInterruptedResponse(t *testing.T) {
 			last := controllerErrorStatus(err)
 			handled, ok := workloadResultForError(err, last, DefaultWorkloadResultPolicy())
 			require.True(t, ok)
-			require.Equal(t, tt.delay, earlierWorkloadRetry(handled, result).RequeueAfter)
+			require.Equal(t, tt.delay, earlierRetry(handled, result).RequeueAfter)
 			require.NotContains(t, last.Message, "private")
 			if tt.delay == 0 {
 				assertOIDCBootstrapConfigurationError(t, err)

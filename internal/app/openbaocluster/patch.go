@@ -14,11 +14,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
-	"github.com/kubebao/openbao-operator/internal/app/openbaocluster/adminopsstatus"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	"github.com/kubebao/openbao-operator/internal/platform/statusapply"
-	"github.com/kubebao/openbao-operator/internal/port/adminops"
-	"github.com/kubebao/openbao-operator/internal/service/upgrade"
 )
 
 // Workload and Status use the observed resource version for the first apply.
@@ -229,110 +226,4 @@ func PatchWorkloadOwnedFields(
 	}
 	logger.V(1).Info("Patched OpenBaoCluster workload status (SSA)", "reason", reason, "fieldOwner", constants.FieldOwnerWorkloadStatus)
 	return nil
-}
-
-// PatchAdminOpsOwnedFieldsWithReader persists pending application status changes.
-// Backup, Upgrade, and Restore are persisted by their managers and preserved
-// from the live read performed by the shared AdminOps mutation gateway.
-// Request acknowledgements are applied from per-reconcile intent, never copied
-// from the cluster's observed UpgradeRequests snapshot.
-func PatchAdminOpsOwnedFieldsWithReader(
-	ctx context.Context,
-	reader client.Reader,
-	c client.Client,
-	logger logr.Logger,
-	original *openbaov1alpha1.OpenBaoCluster,
-	cluster *openbaov1alpha1.OpenBaoCluster,
-	acknowledgements upgrade.RequestAcknowledgements,
-	reason string,
-) error {
-	if original == nil || cluster == nil {
-		return nil
-	}
-	if cluster.UID != original.UID {
-		return fmt.Errorf("cluster UID changed during adminops reconciliation")
-	}
-
-	// Manager-owned fields do not trigger a final patch. When application fields
-	// change, the gateway still applies the full current AdminOps plane so shared
-	// SSA ownership does not clear sibling fields by omission.
-	transitionChanged := !sameBlueGreenState(original, cluster)
-	adminOpsChanged := !reflect.DeepEqual(original.Status.AdminOps, cluster.Status.AdminOps)
-	if !transitionChanged && acknowledgements.IsEmpty() && !adminOpsChanged {
-		return nil
-	}
-
-	adminOps := cluster.Status.AdminOps
-	if adminOps == nil {
-		adminOps = &openbaov1alpha1.AdminOpsControllerStatus{}
-	}
-
-	err := adminopsstatus.MutateWithReader(ctx, reader, c, cluster, func(obj *openbaov1alpha1.OpenBaoCluster) error {
-		pending := acknowledgements
-		// Acknowledging a recovery hold can advance the rollback attempt.
-		// Check and persist both parts of the transition together on every retry.
-		if transitionChanged {
-			enteringHold := enteringRollbackHold(original, cluster)
-			// A pass that saw the Job running may have saved the same recovered
-			// inputs. Record the failure only if the previous hold is unchanged.
-			recovered := enteringHold && sameBlueGreenProgress(obj, cluster) &&
-				reflect.DeepEqual(obj.Status.BreakGlass, original.Status.BreakGlass)
-			if !recovered && !sameBlueGreenState(obj, original) && !sameBlueGreenState(obj, cluster) {
-				return fmt.Errorf("upgrade strategy, recovery hold or BlueGreen status changed during reconciliation")
-			}
-			if enteringHold {
-				pending = pending.ForRollbackHold(original, obj)
-			}
-			obj.Status.AcceptedUpgradeStrategy = cluster.Status.AcceptedUpgradeStrategy
-			obj.Status.BlueGreen = cluster.Status.BlueGreen
-			obj.Status.BreakGlass = cluster.Status.BreakGlass
-			if err := publishPromotion(original, obj); err != nil {
-				return err
-			}
-		}
-		// Preserve a later diagnostic without blocking an independent transition.
-		if adminOpsChanged && reflect.DeepEqual(obj.Status.AdminOps, original.Status.AdminOps) {
-			obj.Status.AdminOps = adminOps
-		}
-		return pending.ApplyTo(original, obj)
-	}, adminops.ForceOwnershipOnConflict)
-	if err != nil {
-		return fmt.Errorf("failed to patch adminops status (%s) for OpenBaoCluster %s/%s: %w", reason, cluster.Namespace, cluster.Name, err)
-	}
-
-	logger.V(1).Info("Patched OpenBaoCluster adminops status (SSA)", "reason", reason, "fieldOwner", constants.FieldOwnerAdminOpsStatus)
-	return nil
-}
-
-func publishPromotion(original, live *openbaov1alpha1.OpenBaoCluster) error {
-	if bg := live.Status.BlueGreen; bg == nil || bg.GreenVersion == "" {
-		return nil
-	}
-	target := upgrade.BlueGreenCompletionVersion(live)
-	if target == "" {
-		return nil
-	}
-	if live.Status.CurrentVersion != original.Status.CurrentVersion && live.Status.CurrentVersion != target {
-		return fmt.Errorf("upgrade baseline changed during promotion")
-	}
-	live.Status.CurrentVersion = target
-	return nil
-}
-
-func enteringRollbackHold(before, after *openbaov1alpha1.OpenBaoCluster) bool {
-	if before.Status.BreakGlass != nil && before.Status.BreakGlass.Active {
-		return false
-	}
-	hold, bg := after.Status.BreakGlass, before.Status.BlueGreen
-	return hold != nil && hold.Active && bg != nil &&
-		(bg.Phase == openbaov1alpha1.PhaseRollingBack || bg.Phase == openbaov1alpha1.PhaseRollbackCleanup)
-}
-
-func sameBlueGreenState(a, b *openbaov1alpha1.OpenBaoCluster) bool {
-	return sameBlueGreenProgress(a, b) && reflect.DeepEqual(a.Status.BreakGlass, b.Status.BreakGlass)
-}
-
-func sameBlueGreenProgress(a, b *openbaov1alpha1.OpenBaoCluster) bool {
-	return a.Status.AcceptedUpgradeStrategy == b.Status.AcceptedUpgradeStrategy &&
-		reflect.DeepEqual(a.Status.BlueGreen, b.Status.BlueGreen)
 }

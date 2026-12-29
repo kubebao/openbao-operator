@@ -38,10 +38,10 @@ func TestBlueGreenCompletionHandoffAfterManagerRestart(t *testing.T) {
 	reconcile := func() time.Duration {
 		t.Helper()
 		current := read()
-		manager := app.NewAdminOpsApplication(app.AdminOpsDependencies{
+		manager := app.NewOperations(app.RuntimeApplicationsConfig{Kubernetes: app.RuntimeKubernetesConfig{
 			Client: operator, APIReader: operator, Scheme: k8sScheme,
-		})
-		result, err := manager.Reconcile(ctx, logger, current.DeepCopy(), current, nil)
+		}})
+		result, err := manager.Reconcile(ctx, logger, current, app.DefaultWorkloadResultPolicy(), nil)
 		require.NoError(t, err)
 		return result.RequeueAfter
 	}
@@ -105,14 +105,12 @@ func TestBlueGreenCompletionRejectsSupersededAttempt(t *testing.T) {
 		return nil
 	}, adminops.RespectOwnership))
 	patch := func(desired *openbaov1alpha1.OpenBaoCluster) error {
-		return app.PatchAdminOpsOwnedFieldsWithReader(ctx, operator, operator, logr.Discard(),
-			original, desired, upgrade.RequestAcknowledgements{}, "adminops-requeue")
+		return upgrade.CommitTransition(ctx, adminopsstatus.NewMutator(operator, operator), original, desired, upgrade.RequestAcknowledgements{})
 	}
 	require.Error(t, patch(completed))
 	// An unrelated write from the same observation must preserve the newer attempt.
 	unrelated := original.DeepCopy()
-	unrelated.Status.AdminOps = &openbaov1alpha1.AdminOpsControllerStatus{}
-	require.NoError(t, patch(unrelated))
+	require.NoError(t, app.RecordOperationError(ctx, adminopsstatus.NewMutator(operator, operator), original, unrelated, &openbaov1alpha1.ControllerErrorStatus{Reason: "Deferred"}))
 	current := &openbaov1alpha1.OpenBaoCluster{}
 	require.NoError(t, operator.Get(ctx, client.ObjectKeyFromObject(cluster), current))
 	require.Equal(t, "later", current.Status.BlueGreen.OperationID)

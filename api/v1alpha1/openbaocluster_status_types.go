@@ -57,7 +57,7 @@ type UpgradeProgress struct {
 	// +optional
 	StartedAt *metav1.Time `json:"startedAt,omitempty"`
 	// CompletedAt records when the target workload passed the final rollout checks.
-	// AdminOps retains this checkpoint until the status controller publishes the target version.
+	// Lifecycle records this timestamp and the accepted version together before it releases the lock.
 	// +optional
 	CompletedAt *metav1.Time `json:"completedAt,omitempty"`
 	// CurrentPartition is the current StatefulSet partition value.
@@ -76,8 +76,7 @@ type UpgradeProgress struct {
 	Failure *ControllerErrorStatus `json:"failure,omitempty"`
 }
 
-// ControllerErrorStatus captures a controller-scoped error signal that the status controller
-// can translate into high-level conditions.
+// ControllerErrorStatus describes an error that Health can report in cluster conditions.
 type ControllerErrorStatus struct {
 	// Reason is a low-cardinality identifier for the error.
 	// +optional
@@ -90,7 +89,7 @@ type ControllerErrorStatus struct {
 	At *metav1.Time `json:"at,omitempty"`
 }
 
-// WorkloadControllerStatus holds status owned by the workload controller.
+// WorkloadControllerStatus records workload reconciliation progress.
 type WorkloadControllerStatus struct {
 	// PolicyRevision identifies the last complete built-in policy bundle verified
 	// or repaired successfully. This records reconciliation progress, not authorization.
@@ -101,7 +100,7 @@ type WorkloadControllerStatus struct {
 	// +optional
 	PolicyReconciliation *PolicyReconciliationStatus `json:"policyReconciliation,omitempty"`
 
-	// LastError is the last workload-controller error observed for this cluster.
+	// LastError records a workload reconciliation error.
 	// +optional
 	// +nullable
 	// +kubebuilder:validation:Nullable
@@ -132,9 +131,9 @@ type PolicyReconciliationStatus struct {
 	LastError *ControllerErrorStatus `json:"lastError,omitempty"`
 }
 
-// AdminOpsControllerStatus holds status owned by the adminops controller.
+// AdminOpsControllerStatus records errors from the operation phase of Lifecycle.
 type AdminOpsControllerStatus struct {
-	// LastError is the last adminops-controller error observed for this cluster.
+	// LastError records a backup or upgrade reconciliation error.
 	// +optional
 	// +nullable
 	// +kubebuilder:validation:Nullable
@@ -274,7 +273,7 @@ type BlueGreenStatus struct {
 	// GreenVersion records the Green target version or a verified change
 	// to the spelling of the running version. After promotion, it remains
 	// set in Idle until status.currentVersion records the promoted version.
-	// In Idle with GreenImage set, AdminOps clears both fields after Status
+	// In Idle with GreenImage set, Lifecycle clears both fields after it
 	// accepts the spelling or the request changes.
 	// +optional
 	GreenVersion string `json:"greenVersion,omitempty"`
@@ -464,7 +463,9 @@ type OpenBaoClusterStatus struct {
 	// +nullable
 	// +kubebuilder:validation:Nullable
 	ReadReplicas *ReadReplicaStatus `json:"readReplicas,omitempty"`
-	// CurrentVersion is the OpenBao version currently running on the cluster.
+	// CurrentVersion is the version that Lifecycle established at installation
+	// or confirmed after the last completed upgrade. Individual voters can run
+	// different versions during an upgrade.
 	// +optional
 	CurrentVersion string `json:"currentVersion,omitempty"`
 	// AcceptedUpgradeStrategy is the upgrade strategy the operator has accepted
@@ -528,12 +529,12 @@ type OpenBaoClusterStatus struct {
 	// +optional
 	// +kubebuilder:validation:Nullable
 	BreakGlass *BreakGlassStatus `json:"breakGlass,omitempty"`
-	// Workload holds signals owned by the workload controller (infrastructure reconciliation).
+	// Workload records infrastructure reconciliation progress.
 	// +optional
 	// +nullable
 	// +kubebuilder:validation:Nullable
 	Workload *WorkloadControllerStatus `json:"workload,omitempty"`
-	// AdminOps holds signals owned by the adminops controller (upgrade + backup).
+	// AdminOps reports errors from the backup and upgrade workflows.
 	// +optional
 	// +nullable
 	// +kubebuilder:validation:Nullable

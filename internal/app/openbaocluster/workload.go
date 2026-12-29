@@ -84,10 +84,10 @@ func (r *autopilotAndResizeReconciler) Reconcile(ctx context.Context, logger log
 		return recon.Result{}, err
 	}
 	resize, err := r.resize.Reconcile(ctx, logger, cluster)
-	return earlierWorkloadRetry(config, resize), err
+	return earlierRetry(config, resize), err
 }
 
-func earlierWorkloadRetry(a, b recon.Result) recon.Result {
+func earlierRetry(a, b recon.Result) recon.Result {
 	if b.RequeueAfter > 0 && (a.RequeueAfter <= 0 || b.RequeueAfter < a.RequeueAfter) {
 		return b
 	}
@@ -139,7 +139,7 @@ func RunWorkloadReconcilers(
 		if policyErr != nil && policyResult.RequeueAfter <= 0 {
 			err = errors.Join(err, fmt.Errorf("repair operational policies: %w", policyErr))
 		}
-		result = earlierWorkloadRetry(result, policyResult)
+		result = earlierRetry(result, policyResult)
 	}
 	if statusErr := PatchWorkloadOwnedFields(ctx, reader, c, logger, original, cluster, "workload-reconcile"); statusErr != nil {
 		return recon.Result{}, statusErr
@@ -169,7 +169,7 @@ func runWorkloadSteps(
 			cluster.Status.Workload.LastError = current
 			if handled, ok := workloadResultForError(err, current, policy); ok {
 				// A maintenance warning can coincide with an Autopilot retry.
-				return earlierWorkloadRetry(handled, result), nil
+				return earlierRetry(handled, result), nil
 			}
 			return recon.Result{}, err
 		}

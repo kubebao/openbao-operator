@@ -778,7 +778,10 @@ func TestLifecycleChangePathPatterns(t *testing.T) {
 		path string
 		want bool
 	}{
-		{path: "internal/app/openbaocluster/adminops/reconcile.go", want: true},
+		{path: "internal/app/openbaocluster/operations.go", want: true},
+		{path: "internal/controller/openbaocluster/lifecycle.go", want: true},
+		{path: "internal/service/upgrade/runner.go", want: true},
+		{path: "internal/service/backup/job_reservation.go", want: true},
 		{path: "internal/platform/statusapply/openbaocluster_operationlock.go", want: true},
 		{path: "internal/service/opslifecycle/lock.go", want: true},
 		{path: "internal/service/backup/manager.go", want: false},

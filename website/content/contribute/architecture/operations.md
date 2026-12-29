@@ -5,7 +5,9 @@ weight: 3
 verifiedBy:
   - api/v1alpha1/openbaocluster_status_types.go
   - config/policy/openbao-lock-managed-resource-mutations.yaml
-  - internal/app/openbaocluster/adminops/reconcile.go
+  - internal/app/openbaocluster/operations.go
+  - internal/service/upgrade/runner.go
+  - internal/service/upgrade/commit.go
   - internal/service/configuration/policies.go
   - internal/app/openbaocluster/patch_test.go
   - internal/app/openbaorestore/reconcile.go
@@ -38,7 +40,7 @@ verifiedBy:
   - internal/service/restore/manager_test.go
   - internal/service/upgrade/rolling/manager_test.go
   - internal/service/upgrade/bluegreen/manager_phase_machine_test.go
-  - internal/service/upgrade/snapshot/reconcile_test.go
+  - internal/service/upgrade/snapshot/job_state_test.go
 ---
 
 Backup, restore, and upgrade are long-running operations with different control paths but one collision boundary. Their
@@ -48,8 +50,9 @@ progress is persisted so reconciliation can resume after a process restart or a 
 
 | Path | Responsibility |
 | --- | --- |
-| Workload controller | Keep configuration, identity, networking, storage, and StatefulSets converged |
-| AdminOps controller | Run backup schedules and upgrade strategies without blocking workload repair |
+| Lifecycle repair | Converge configuration, identity, networking, storage and StatefulSets |
+| Lifecycle operations | Advance backups and upgrades after checking the current installation and reservation |
+| Health | Observe workload health independently and publish conditions |
 | Restore controller | Validate and execute explicit `OpenBaoRestore` requests outside normal cluster reconciliation |
 | Operation lifecycle service | Standardize lock identity, acquire and release behavior, retry intent, and phase audit fields |
 
@@ -61,7 +64,7 @@ source, or decide whether a backup target is usable. Those decisions remain in t
 `status.operationLock` is the mutex for disruptive work on an `OpenBaoCluster`. The lock records both the operation and
 holder. Acquisition renews an exact matching lock, and release succeeds only for the matching identity.
 
-The operator patches the lock separately from [AdminOps status](../invariants-and-boundaries/#treat-status-as-owned-planes).
+The operator patches the lock separately from [workflow status](../invariants-and-boundaries/#treat-status-as-owned-planes).
 On a resource version conflict, it reads the cluster again and rechecks the lock holder. A conflicting operation
 normally waits and requeues. A restore can take over a non-restore lock only when the request sets both
 `spec.force` and `spec.overrideOperationLock` to `true`. An active backup retention reservation blocks
@@ -126,7 +129,7 @@ Policy observations coordinate operations; OpenBao ACLs remain the authorization
 
 ## Back up without moving data through the controller
 
-The backup service runs from the AdminOps path:
+Lifecycle calls the backup service to perform these steps.
 
 1. Evaluate a cron window or manual trigger and prevent duplicate launches for the same window.
 2. Validate cluster, authentication, target, and conflicting-operation prerequisites.
@@ -135,9 +138,10 @@ The backup service runs from the AdminOps path:
 5. Observe the terminal Job result and update backup timing, success, or failure status once.
 6. If the Job being finalized succeeded, evaluate retention for that Job and release the lock when cleanup ends.
 
-The backup controller writes `backup job <name>` to `status.operationLock.message` to reserve the Job.
-Before it requests Job creation, it changes the message to `submitting backup job <name>`.
-Both strings are part of the persisted format.
+The backup service reserves the Job by recording its name in `status.controllerState.backup.jobName`
+with the lock. Before sending the create request it sets `submitting`. The lock message still describes
+the reservation for operators. Lifecycle reads the message to recover an older lock only when the typed
+reservation is absent.
 
 If the create outcome is uncertain and the controller cannot find the Job, it keeps the submission lock.
 To recover, the controller verifies the Job's managed ownership and matches its name to the held lock.
@@ -187,10 +191,12 @@ application when that voter reports the expected source cluster ID and version. 
 requires administrator recovery. A disposable target proceeds to cleanup, which can require administrator
 intervention. Check application readiness separately after a retained restore reaches `Completed`.
 
-## Upgrade with strategy-owned state machines
+## Advance one upgrade decision at a time
 
-Upgrade runs on the AdminOps path. Version and image policy, health, operation-lock state, and optional snapshot
-prerequisites are checked before a strategy advances.
+Lifecycle selects the accepted strategy before it runs a workflow. A new strategy requires a steady installation.
+During an operation, the current strategy continues to own recovery. Each workflow checks version and image
+policy, health, the operation lock and any requested snapshot before it advances. It records the decision and
+the requests it handled before returning control to Lifecycle.
 
 | Package | Responsibility |
 | --- | --- |

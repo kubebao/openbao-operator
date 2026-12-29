@@ -9,7 +9,8 @@ verifiedBy:
   - config/policy/openbao-lock-managed-resource-mutations.yaml
   - internal/adapter/kube/job.go
   - internal/adapter/kube/rolling_prefix.go
-  - internal/app/openbaocluster/adminops/reconcile.go
+  - internal/app/openbaocluster/operations.go
+  - internal/service/upgrade/runner.go
   - internal/app/openbaocluster/infra.go
   - internal/app/openbaocluster/infra_read_replica_cleanup.go
   - internal/app/openbaocluster/infra_scale_down.go

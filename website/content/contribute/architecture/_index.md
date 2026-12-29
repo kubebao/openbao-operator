@@ -7,7 +7,9 @@ verifiedBy:
   - .agents/rules/architecture.md
   - .ast-grep/policy/architecture-boundaries.yml
   - internal/app/openbaocluster/runtime_applications.go
-  - internal/controller/openbaocluster/split_reconcilers.go
+  - internal/controller/openbaocluster/setup.go
+  - internal/controller/openbaocluster/lifecycle.go
+  - internal/controller/openbaocluster/health.go
 ---
 
 OpenBao Operator separates fast workload repair from long-running operations and destructive recovery. The architecture
@@ -25,9 +27,10 @@ is organized around the contracts that must survive retries, controller restarts
 ## Lifecycle at a glance
 
 1. The provisioner establishes a tenant namespace boundary when multi-tenancy is enabled.
-2. The workload path prepares TLS and infrastructure, starts one OpenBao pod, initializes the cluster, and then scales it.
-3. Workload reconciliation keeps generated resources converged while the status controller observes health.
-4. The AdminOps path coordinates backup and upgrade. A dedicated restore path handles destructive recovery.
+2. Lifecycle prepares TLS and infrastructure, starts one OpenBao Pod and waits for initialization before scaling out.
+3. Lifecycle repairs the workload and advances backup and upgrade operations. A separate Health controller observes
+   the cluster and publishes conditions.
+4. The restore controller handles destructive recovery through an individual `OpenBaoRestore` request.
 5. Backup, restore, and upgrade use one persisted operation lock so disruptive work does not overlap.
 
 {{< callout type="note" title="Architecture is a change contract" >}}

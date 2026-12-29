@@ -92,13 +92,60 @@ func TestPromotedVoterStrategyHandoffWithRenderedTemplateDrift(t *testing.T) {
 }
 
 func TestIdlePromotionWithMatchingRevisions(t *testing.T) {
-	for _, scenario := range []string{
-		"configuration drift", "unchanged", "missing revisions", "unobserved", "unready", "not promoted",
-		"later configuration edit", "pre-acceptance apply", "resource request", "removed request", "removed annotation", "removed label", "removed volume", "removed environment variable",
-		"new image", "concurrent restart request", "scale",
-		"new version", "already rolling", "repair in progress", "retry in progress",
+	type setup struct {
+		t            *testing.T
+		cluster      *api.OpenBaoCluster
+		sts, desired *appsv1.StatefulSet
+	}
+	for _, tc := range []struct {
+		name     string
+		eligible bool
+		edit     func(setup)
+	}{
+		{"configuration drift", true, nil},
+		{"unchanged", false, func(f setup) { f.desired.Spec.Template = f.sts.Spec.Template }},
+		{"missing revisions", false, func(f setup) { f.sts.Status.CurrentRevision, f.sts.Status.UpdateRevision = "", "" }},
+		{"unobserved", false, func(f setup) { f.sts.Status.ObservedGeneration = 0 }},
+		{"unready", false, func(f setup) { f.sts.Status.ReadyReplicas = 2 }},
+		{"not promoted", false, func(f setup) { f.cluster.Status.BlueGreen = nil }},
+		{"later configuration edit", false, func(f setup) { f.cluster.Generation++ }},
+		{"pre-acceptance apply", false, func(f setup) {
+			// Repair can publish the request generation on OnDelete
+			// before Lifecycle accepts the strategy change.
+			f.cluster.Status.AcceptedUpgradeStrategy = api.UpdateStrategyBlueGreen
+			f.cluster.Spec.Upgrade = &api.UpgradeConfig{Strategy: api.UpdateStrategyRollingUpdate}
+			before, err := buildStatefulSetWithRevision(f.cluster, "before", true, "", "", "promoted", "")
+			require.NoError(f.t, err)
+			f.sts.Annotations = before.Annotations
+			f.cluster.Status.AcceptedUpgradeStrategy = api.UpdateStrategyRollingUpdate
+			f.cluster.Generation++
+		}},
+		{"resource request", false, func(f setup) {
+			f.desired.Spec.Template.Spec.Containers[0].Resources.Requests = corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("250m")}
+		}},
+		{"removed request", false, func(f setup) {
+			f.sts.Spec.Template.Spec.Containers[0].Resources.Requests = corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("125m")}
+		}},
+		{"removed volume", false, func(f setup) {
+			f.sts.Spec.Template.Spec.Volumes = append(f.sts.Spec.Template.Spec.Volumes, corev1.Volume{Name: "removed-config"})
+		}},
+		{"removed environment variable", false, func(f setup) {
+			server := &f.sts.Spec.Template.Spec.Containers[0]
+			server.Env = append(server.Env, corev1.EnvVar{Name: "EXTRA_INPUT", Value: "removed"})
+		}},
+		{"removed annotation", false, func(f setup) { f.sts.Spec.Template.Annotations["example.org/owner"] = "storage-team" }},
+		{"removed label", false, func(f setup) { f.sts.Spec.Template.Labels = map[string]string{"example.org/role": "archived"} }},
+		{"new image", false, func(f setup) { f.desired.Spec.Template.Spec.Containers[0].Image = "another-image" }},
+		{"concurrent restart request", false, func(f setup) {
+			f.desired.Spec.Template.Annotations[constants.AnnotationRestartAt] = "2026-01-02T03:04:05Z"
+		}},
+		{"scale", false, func(f setup) { f.cluster.Spec.Replicas = 5 }},
+		{"new version", false, func(f setup) { f.cluster.Spec.Version = "2.7.4" }},
+		{"already rolling", false, func(f setup) { f.sts.Spec.UpdateStrategy.Type = appsv1.RollingUpdateStatefulSetStrategyType }},
+		{"repair in progress", false, func(f setup) { f.sts.Annotations[constants.AnnotationVoterTemplateRepair] = "unfinished-template" }},
+		{"retry in progress", false, func(f setup) { f.sts.Annotations[constants.AnnotationVoterRetryHold] = voterRetryHoldValue }},
 	} {
-		t.Run(scenario, func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
 			_, cluster, sts, _ := voterTemplateFixture(t)
 			cluster.Status.AcceptedUpgradeStrategy = api.UpdateStrategyRollingUpdate
 			cluster.Status.BlueGreen = &api.BlueGreenStatus{Phase: api.PhaseIdle, BlueRevision: "promoted"}
@@ -111,59 +158,11 @@ func TestIdlePromotionWithMatchingRevisions(t *testing.T) {
 			cluster.Generation = 2
 			desired := sts.DeepCopy()
 			desired.Spec.Template.Annotations[constants.AnnotationConfigHash] = "after"
-			switch scenario {
-			case "unchanged":
-				desired.Spec.Template = sts.Spec.Template
-			case "missing revisions":
-				sts.Status.CurrentRevision, sts.Status.UpdateRevision = "", ""
-			case "unobserved":
-				sts.Status.ObservedGeneration = 0
-			case "unready":
-				sts.Status.ReadyReplicas = 2
-			case "not promoted":
-				cluster.Status.BlueGreen = nil
-			case "later configuration edit":
-				cluster.Generation++
-			case "pre-acceptance apply":
-				// Workload can publish the strategy request generation on
-				// OnDelete before AdminOps accepts the switch.
-				cluster.Status.AcceptedUpgradeStrategy = api.UpdateStrategyBlueGreen
-				cluster.Spec.Upgrade = &api.UpgradeConfig{Strategy: api.UpdateStrategyRollingUpdate}
-				before, err := buildStatefulSetWithRevision(cluster, "before", true, "", "", "promoted", "")
-				require.NoError(t, err)
-				sts.Annotations = before.Annotations
-				cluster.Status.AcceptedUpgradeStrategy = api.UpdateStrategyRollingUpdate
-				cluster.Generation++
-			case "resource request":
-				desired.Spec.Template.Spec.Containers[0].Resources.Requests = corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("250m")}
-			case "removed request":
-				sts.Spec.Template.Spec.Containers[0].Resources.Requests = corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("125m")}
-			case "removed volume":
-				sts.Spec.Template.Spec.Volumes = append(sts.Spec.Template.Spec.Volumes, corev1.Volume{Name: "removed-config"})
-			case "removed environment variable":
-				server := &sts.Spec.Template.Spec.Containers[0]
-				server.Env = append(server.Env, corev1.EnvVar{Name: "EXTRA_INPUT", Value: "removed"})
-			case "removed annotation":
-				sts.Spec.Template.Annotations["example.org/owner"] = "storage-team"
-			case "removed label":
-				sts.Spec.Template.Labels = map[string]string{"example.org/role": "archived"}
-			case "new image":
-				desired.Spec.Template.Spec.Containers[0].Image = "another-image"
-			case "concurrent restart request":
-				desired.Spec.Template.Annotations[constants.AnnotationRestartAt] = "2026-01-02T03:04:05Z"
-			case "scale":
-				cluster.Spec.Replicas = 5
-			case "new version":
-				cluster.Spec.Version = "2.7.4"
-			case "already rolling":
-				sts.Spec.UpdateStrategy.Type = appsv1.RollingUpdateStatefulSetStrategyType
-			case "repair in progress":
-				sts.Annotations[constants.AnnotationVoterTemplateRepair] = "unfinished-template"
-			case "retry in progress":
-				sts.Annotations[constants.AnnotationVoterRetryHold] = voterRetryHoldValue
+			if tc.edit != nil {
+				tc.edit(setup{t, cluster, sts, desired})
 			}
 			candidate := readVoterTemplate(sts).promotionCandidate(cluster, desired)
-			require.Equal(t, scenario == "configuration drift", candidate && onlyPromotionConfigChanged(sts, &desired.Spec.Template))
+			require.Equal(t, tc.eligible, candidate && onlyPromotionConfigChanged(sts, &desired.Spec.Template))
 		})
 	}
 }

@@ -105,7 +105,7 @@ func TestNewRuntimeApplicationsBuildsApplicationBoundary(t *testing.T) {
 	})
 
 	require.NotNil(t, applications)
-	require.NotNil(t, applications.config.AdminOpsApplication)
+	require.NotNil(t, applications.config.Operations)
 	assert.False(t, applications.InitializationConfigured())
 }
 
@@ -157,8 +157,8 @@ func TestApplicationsRequireConfiguredBoundary(t *testing.T) {
 	var applications *Applications
 	_, err := applications.ReconcileWorkload(ctx, logger, cluster.DeepCopy(), cluster, nil)
 	assert.EqualError(t, err, "workload application client is required")
-	_, err = applications.ReconcileAdminOps(ctx, logger, cluster.DeepCopy(), cluster, nil)
-	assert.EqualError(t, err, "admin operations application is required")
+	_, err = applications.ReconcileOperations(ctx, logger, cluster, nil)
+	assert.EqualError(t, err, "operations are required")
 	_, err = applications.GatherStatusState(ctx, logger, cluster)
 	assert.EqualError(t, err, "status application is required")
 	_, deletionErr1 := applications.HandleDeletion(ctx, logger, cluster)
@@ -175,15 +175,15 @@ func TestRestoreHoldStopsManagement(t *testing.T) {
 	scheme := runtime.NewScheme()
 	require.NoError(t, openbaov1alpha1.AddToScheme(scheme))
 	app := NewApplications(ApplicationsConfig{
-		Client:              fake.NewClientBuilder().WithScheme(scheme).Build(),
-		AdminOpsApplication: &AdminOpsApplication{},
+		Client:     fake.NewClientBuilder().WithScheme(scheme).Build(),
+		Operations: &Operations{},
 	})
 	cluster := &openbaov1alpha1.OpenBaoCluster{}
 	cluster.Annotations = map[string]string{constants.AnnotationRestoreHold: "operation"}
 	// Unconfigured collaborators would fail if either management plane ran.
 	_, err := app.ReconcileWorkload(t.Context(), logr.Discard(), cluster.DeepCopy(), cluster, nil)
 	require.NoError(t, err)
-	_, err = app.ReconcileAdminOps(t.Context(), logr.Discard(), cluster.DeepCopy(), cluster, nil)
+	_, err = app.ReconcileOperations(t.Context(), logr.Discard(), cluster, nil)
 	require.NoError(t, err)
 	_, deletionErr2 := app.HandleDeletion(t.Context(), logr.Discard(), cluster)
 	require.ErrorContains(t, deletionErr2, "held")

@@ -49,10 +49,10 @@ func conflictOnFirstAdminOpsApply(t *testing.T, before func()) client.Client {
 }
 
 func reconcileAdminOpsStatusPass(writer client.Client, observed *api.OpenBaoCluster) error {
-	app := openbaocluster.NewAdminOpsApplication(openbaocluster.AdminOpsDependencies{
+	app := openbaocluster.NewOperations(openbaocluster.RuntimeApplicationsConfig{Kubernetes: openbaocluster.RuntimeKubernetesConfig{
 		Client: writer, APIReader: k8sClient, Scheme: k8sScheme,
-	})
-	_, err := app.Reconcile(ctx, logr.Discard(), observed, observed.DeepCopy(), nil)
+	}})
+	_, err := app.Reconcile(ctx, logr.Discard(), observed.DeepCopy(), openbaocluster.DefaultWorkloadResultPolicy(), nil)
 	return err
 }
 
@@ -237,8 +237,7 @@ func TestAdminOpsPreservesNewerRecoveryHold(t *testing.T) {
 		desired := cluster.DeepCopy()
 		desired.Status.AdminOps = &api.AdminOpsControllerStatus{LastError: &api.ControllerErrorStatus{Reason: "TestError"}}
 		writer := conflictOnFirstAdminOpsApply(t, func() { setHold(t, cluster, "new") })
-		require.NoError(t, openbaocluster.PatchAdminOpsOwnedFieldsWithReader(ctx, k8sClient, writer, logr.Discard(),
-			original, desired, upgrade.RequestAcknowledgements{}, "adminops-error"))
+		require.NoError(t, openbaocluster.RecordOperationError(ctx, adminopsstatus.NewMutator(k8sClient, writer), original, desired, desired.Status.AdminOps.LastError))
 
 		stored := &api.OpenBaoCluster{}
 		require.NoError(t, k8sClient.Get(ctx, client.ObjectKeyFromObject(cluster), stored))

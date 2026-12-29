@@ -63,7 +63,7 @@ func (a *Applications) writeVersion(ctx context.Context, reader client.Reader, c
 	err := adminopsstatus.MutateWithReader(ctx, reader, a.config.Client, cluster, func(live *api.OpenBaoCluster) error {
 		if live.Generation != cluster.Generation || live.DeletionTimestamp != nil || live.Spec.Paused ||
 			live.Annotations[constants.AnnotationRestoreHold] != "" || live.Status.CurrentVersion != cluster.Status.CurrentVersion ||
-			!needsRegistration(live) || !sameBlueGreenState(live, cluster) {
+			!needsRegistration(live) || !upgrade.SameStrategyState(live, cluster) {
 			return fmt.Errorf("installation changed before version registration")
 		}
 		live.Status.CurrentVersion = version

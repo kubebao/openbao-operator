@@ -15,9 +15,7 @@ import (
 
 	api "github.com/kubebao/openbao-operator/api/v1alpha1"
 	app "github.com/kubebao/openbao-operator/internal/app/openbaocluster"
-	adminopsapp "github.com/kubebao/openbao-operator/internal/app/openbaocluster/adminops"
 	recon "github.com/kubebao/openbao-operator/internal/platform/reconcile"
-	"github.com/kubebao/openbao-operator/internal/service/upgrade"
 )
 
 func TestAPIMigrationHoldSuppressesAdminOperations(t *testing.T) {
@@ -42,16 +40,15 @@ func TestAPIMigrationHoldSuppressesAdminOperations(t *testing.T) {
 				WithStatusSubresource(&api.OpenBaoCluster{}).WithObjects(cluster).Build()
 			checkpoint := errors.New("admin application reached status checkpoint")
 			patches := 0
-			admin := adminopsapp.NewApplication(adminopsapp.Dependencies{Client: c, APIReader: c, Scheme: scheme},
-				func(context.Context, logr.Logger, *api.OpenBaoCluster, *api.OpenBaoCluster, upgrade.RequestAcknowledgements, string) error {
-					patches++
-					return checkpoint
-				}, nil)
+			admin := &app.Operations{Upgrade: func(context.Context, logr.Logger, *api.OpenBaoCluster) (recon.Result, error) {
+				patches++
+				return recon.Result{}, checkpoint
+			}}
 			parent := &OpenBaoClusterReconciler{
 				Client: c, ControllerRuntime: ControllerRuntime{
 					APIReader: c, SingleTenantMode: true, APIMigrationHold: true,
 				},
-				Applications: app.NewApplications(app.ApplicationsConfig{Client: c, AdminOpsApplication: admin}),
+				Applications: app.NewApplications(app.ApplicationsConfig{Client: c, Operations: admin}),
 			}
 			request := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cluster)}
 			before := &api.OpenBaoCluster{}

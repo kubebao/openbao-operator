@@ -5,7 +5,12 @@ weight: 1
 verifiedBy:
   - .agents/rules/architecture.md
   - .ast-grep/policy/architecture-boundaries.yml
-  - internal/controller/openbaocluster/split_reconcilers.go
+  - internal/controller/openbaocluster/lifecycle.go
+  - internal/controller/openbaocluster/health.go
+  - internal/app/openbaocluster/operations.go
+  - internal/service/upgrade/runner.go
+  - internal/service/upgrade/commit.go
+  - internal/app/openbaocluster/installation_version.go
   - internal/controller/openbaocluster/split_reconcilers_test.go
   - internal/controller/openbaocluster/reconcile_integration_test.go
   - internal/controller/openbaocluster/security_events.go
@@ -79,49 +84,55 @@ architecture decision, not only a compiling build.
 
 | Controller path | Owns | Reason for the split |
 | --- | --- | --- |
-| `OpenBaoCluster` workload | Certificates, infrastructure, storage, initialization, Autopilot follow-up, and workload-side status | High-churn repair must continue while administrative work is waiting. |
-| `OpenBaoCluster` AdminOps | Backup and upgrade orchestration | Long-running workflows need their own retry and status model. |
-| `OpenBaoCluster` status | Observation, conditions, finalizer, and cluster deletion | Status aggregation and deletion must not be coupled to workload mutation. |
+| `OpenBaoCluster` Lifecycle | Finalizer, deletion, installation, workload repair, backups and upgrades | One queue orders mutations for each cluster. A wait in one domain can leave other work eligible. |
+| `OpenBaoCluster` Health | Observations, warnings and conditions | Health can report what it observes while a repair or operation is waiting. |
 | `OpenBaoRestore` | Validation and destructive restore workflow | Restore has its own request, status, finalizer, and operation-lock lifecycle. |
 | `OpenBaoTenant` provisioner | Tenant onboarding and namespace-scoped guardrails | Privileged namespace setup is a Day 0 responsibility, not a workload side effect. |
 | Tenant Secret RBAC | Secret allowlists in each tenant Role | Secret references change with cluster specs, not with tenant onboarding. |
 | Restore metrics | Restore state metrics for the target cluster | Metric refresh must not add work to the restore polling loop. |
 
-Each controller delegates to its matching `internal/app` package. Application code sequences domain services; services
-own their write surfaces. Controllers must not accumulate broad business orchestration.
+Lifecycle reads the cluster again after repair. If the UID or generation changed, it defers operations and
+reconciles the new object. It checks the restore hold again before running an operation. An existing backup
+reservation or active retention run gets priority. Otherwise, Lifecycle checks upgrades first. Each domain saves
+its own progress before another domain can refresh the observation. Lifecycle uses the earliest retry time and
+observes the cluster again when the reservation changes. Renewing a lock alone does not wake the queue.
 
 ## Treat status as owned planes
 
-Each writer updates only its part of `OpenBaoCluster` status. Status, Workload, and AdminOps use separate server-side
-apply field managers. The operation lock uses an optimistic merge patch.
+The two controllers keep separate field managers for observed, workload and operation status. The field manager
+names also identify writes from older operator versions. A change to a controller name does not transfer ownership.
 
 | Plane | Owns |
 | --- | --- |
-| Observed status | Phase, leader, replicas, current version, observed generation, and conditions |
-| Workload status | Initialization, self-initialization, and workload progress |
-| AdminOps status | Backup, restore, upgrade, accepted upgrade strategy, blue-green, requests, break-glass, and AdminOps state |
-| Operation lock | `status.operationLock` only |
+| Health | Phase, leader, replicas, observed generation and conditions |
+| Lifecycle workload | Initialization, self-initialization and workload progress |
+| Lifecycle operations | Accepted version and upgrade strategy, backup, restore, upgrade, BlueGreen, requests, recovery holds and operation errors |
+| Operation lock | `status.operationLock` and the backup reservation in `status.controllerState.backup`, in one optimistic merge patch |
 
-Status and Workload include the observed `metadata.resourceVersion` in the apply request. After a version conflict,
+Lifecycle establishes `status.currentVersion` from the installed workload. It advances the version when an upgrade
+completes. Health preserves a version it still owns from an older release until Lifecycle takes ownership.
+A leader change alone cannot advance the accepted version.
+
+Health and the workload writer include the observed `metadata.resourceVersion` in the apply request. After a conflict,
 they read directly from the API server. A different UID stops the write. A change to the spec invalidates progress
-computed from the previous generation. Workload can still record newly confirmed initialization or self-initialization
+computed from the previous generation. Lifecycle can still record newly confirmed initialization or self-initialization
 for the same UID. In that case, it preserves the live workload progress. The initial write, version conflicts and
 temporary read failures share a limit of five attempts. If two passes confirm initialization, the retry keeps
 the first recorded initialization mode and the latest workload progress. Enabling self-init after standard
 initialization can produce an inert ConfigMap without changing how the cluster was initialized.
 
-Status checks the resource version when it updates finalizers or warning timestamps. After a timestamp conflict,
-Status checks the UID and generation and recalculates which warnings are due. It records the timestamps before
-emitting the events. If the controller stops between these steps, the event can be missed for one warning interval.
-If the API server rejects the timestamps because the annotations exceed the size limit, Status checks the cluster
-again and queues any warnings still due. These warnings can repeat until the timestamps fit.
+Lifecycle checks the resource version before updating finalizers. Health checks the version before recording warning
+timestamps. On conflict, Health checks the UID and generation and recalculates which warnings are due. It records
+the timestamps before emitting events. If it stops between steps, the event can be missed for one warning interval.
+If the annotations exceed the API server's size limit, Health checks the cluster again and queues warnings that are
+still due. These warnings can repeat until the timestamps fit.
 
-AdminOps reads the cluster before each status write, including retries. It checks the UID and uses the resource
-version from that read. By default, AdminOps applies its complete status plane. Omitting a field owned by the
-same field manager can clear it. AdminOps checks the UID again before copying the result back to the caller.
+The operation writer reads the cluster before every status write, including retries. It checks the UID and uses the
+resource version from that read. By default, it applies the complete set of fields it owns. Omitting an owned
+field can clear it. The writer checks the UID again before copying the result back to the caller.
 If the cluster was replaced after a successful write, the caller gets an error and keeps its original observation.
 
-Before recording rolling upgrade progress, failure or completion, AdminOps compares the live `status.upgrade`
+Before recording rolling upgrade progress, failure or completion, Lifecycle compares the live `status.upgrade`
 checkpoint with the one it observed. An older pass cannot restore a retired checkpoint or undo a partition change
 within the same execution. An ordinary progress write can accept an identical result that another pass saved.
 
@@ -137,7 +148,7 @@ increments. A restart before reporting can therefore leave a failure visible onl
 Rolling retries and checkpoint retirement use an optimistic merge patch limited to `status.upgrade` and
 `status.upgradeRequests.lastHandledRetry`. Omitting fields from a server-side apply can leave values owned by
 another writer. A retry records the new execution ID and the request receipt in the same write that clears the
-failure and the last step-down time. If a retry authorizes cleanup of a legacy attempt, AdminOps records the
+failure and the last step-down time. If a retry authorizes cleanup of a legacy attempt, Lifecycle records the
 receipt when it removes the checkpoint.
 
 Backup initializes status only if it is still absent. Before it records a Job result or an image verification
@@ -147,17 +158,17 @@ next read observes newer progress, Backup emits the event and audit record for t
 requeues before starting retention or releasing the lock. Backup preserves the current retention and
 restore-test status when it records a result.
 
-Before the final write, AdminOps checks the live receipt for each retry, promotion or rollback request it
-handled. If the receipt differs from both the value observed at the start of the pass and the token being
-recorded, AdminOps stops the write unless it is recording a rollback failure as described below. A different
+Before saving a transition, Lifecycle checks the live receipt for each retry, promotion or rollback request it
+handled. If the receipt differs from both the value observed before the decision and the token being
+recorded, Lifecycle stops the write unless it is recording a rollback failure as described below. A different
 request in the spec stays pending. The check cannot detect an intervening receipt if a later pass restores the
 original value.
 
-Acknowledging a break-glass hold can advance the rollback attempt. AdminOps checks the accepted strategy,
-BlueGreen status and hold together before writing that transition. During rollback, AdminOps ignores promotion
-and rollback requests. If a rollback Job fails, AdminOps preserves any changed receipts for those requests and
+Acknowledging a break-glass hold can advance the rollback attempt. Lifecycle checks the accepted strategy,
+BlueGreen status and hold together before writing that transition. During rollback, Lifecycle ignores promotion
+and rollback requests. If a rollback Job fails, Lifecycle preserves any changed receipts for those requests and
 records the new hold for the same attempt. If another pass has saved the same recovered strategy and BlueGreen
-status, AdminOps can still record the failure while the previous hold is unchanged. A pass that only reports an
+status, Lifecycle can still record the failure while the previous hold is unchanged. A pass that only reports an
 error preserves the current hold.
 
 ## Account for tenancy watch boundaries

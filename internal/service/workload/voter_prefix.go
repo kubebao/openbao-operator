@@ -78,11 +78,7 @@ func (m *Manager) prepareHeldVoterTemplate(
 func (m *Manager) reconcileSingleVoterPartition(
 	ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, sts *appsv1.StatefulSet,
 ) (recon.Result, error) {
-	if portworkload.VoterPartition(sts) <= 0 ||
-		cluster.Spec.Replicas != 1 || cluster.Status.CurrentVersion == "" || cluster.Status.CurrentVersion != cluster.Spec.Version ||
-		cluster.Status.OperationLock != nil || sts.DeletionTimestamp != nil ||
-		sts.Annotations[constants.AnnotationVoterTemplateRepair] != "" || sts.Annotations[constants.AnnotationVoterRetryHold] != "" ||
-		sts.Annotations[constants.AnnotationClusterGeneration] != strconv.FormatInt(cluster.Generation, 10) {
+	if singleVoterHeld(cluster, sts) {
 		return recon.Result{}, nil
 	}
 	if err := resourceownership.RequireOwnerProof("resume single voter rollout", sts, cluster); err != nil {
@@ -102,22 +98,7 @@ func (m *Manager) reconcileSingleVoterPartition(
 	if err != nil {
 		return wait, err
 	}
-	switch portworkload.CompareVoterImage(sts, pod) {
-	case portworkload.PrefixUnchanged:
-		// The voter already runs the requested image.
-	case portworkload.PrefixUpgrade:
-		// Only the prior image recorded with this ordinary template is
-		// eligible. Prefix changes and unconfirmed images stay held.
-		if !retained || sts.Annotations[constants.AnnotationVoterPreviousImage] != portworkload.OpenBaoContainerImage(&pod.Spec) {
-			return wait, nil
-		}
-	default:
-		return wait, nil
-	}
-	// Require consistent observations before releasing the partition.
-	// OrderedReady can still wait for an unready Pod after release.
-	if retained && (pod.UID == "" || portworkload.PodReady(pod) != (sts.Status.ReadyReplicas == 1) || pod.Labels[appsv1.StatefulSetRevisionLabel] != sts.Status.CurrentRevision ||
-		!resourceownership.HasExactControllerOwnerReference(pod, sts, appsv1.SchemeGroupVersion.WithKind("StatefulSet"))) {
+	if !singleVoterReadyForRelease(sts, pod, retained) {
 		return wait, nil
 	}
 	if err := m.checkActivation(ctx, logger, cluster, sts, pod); err != nil {
@@ -322,4 +303,37 @@ func prepareLegacyVoterDigest(cluster *openbaov1alpha1.OpenBaoCluster, existing,
 	}
 	desired.Annotations[constants.AnnotationVoterDigestSource] = previous
 	return nil
+}
+
+// A pending version change or an active operation owns the partition.
+// Ordinary activation can proceed only on a publication for this request.
+func singleVoterHeld(cluster *openbaov1alpha1.OpenBaoCluster, sts *appsv1.StatefulSet) bool {
+	return portworkload.VoterPartition(sts) <= 0 ||
+		cluster.Spec.Replicas != 1 || cluster.Status.CurrentVersion == "" || cluster.Status.CurrentVersion != cluster.Spec.Version ||
+		cluster.Status.OperationLock != nil || sts.DeletionTimestamp != nil ||
+		readVoterTemplate(sts).hasReplacementHold() ||
+		sts.Annotations[constants.AnnotationClusterGeneration] != strconv.FormatInt(cluster.Generation, 10)
+}
+
+func singleVoterReadyForRelease(sts *appsv1.StatefulSet, pod *corev1.Pod, retained bool) bool {
+	switch portworkload.CompareVoterImage(sts, pod) {
+	case portworkload.PrefixUnchanged:
+	case portworkload.PrefixUpgrade:
+		// Only the prior image recorded on an ordinary template is eligible.
+		if !retained || sts.Annotations[constants.AnnotationVoterPreviousImage] != portworkload.OpenBaoContainerImage(&pod.Spec) {
+			return false
+		}
+	case portworkload.PrefixWaiting:
+		return false
+	default:
+		return false
+	}
+	// OrderedReady can wait for an unready Pod after release. For a retained
+	// voter, require agreement on both the ownership and the observed revision.
+	if !retained {
+		return true
+	}
+	return pod.UID != "" && portworkload.PodReady(pod) == (sts.Status.ReadyReplicas == 1) &&
+		pod.Labels[appsv1.StatefulSetRevisionLabel] == sts.Status.CurrentRevision &&
+		resourceownership.HasExactControllerOwnerReference(pod, sts, appsv1.SchemeGroupVersion.WithKind("StatefulSet"))
 }

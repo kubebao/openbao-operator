@@ -8,9 +8,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
-	adminopsapp "github.com/kubebao/openbao-operator/internal/app/openbaocluster/adminops"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
-	operatorerrors "github.com/kubebao/openbao-operator/internal/platform/errors"
 	recon "github.com/kubebao/openbao-operator/internal/platform/reconcile"
 )
 
@@ -22,7 +20,7 @@ type ApplicationsConfig struct {
 	WorkloadReconcilers      []SubReconciler
 	PolicyReconciler         SubReconciler
 	WorkloadPolicy           WorkloadResultPolicy
-	AdminOpsApplication      *AdminOpsApplication
+	Operations               *Operations
 	StatusDependencies       StatusDependencies
 	DeletionDependencies     DeletionDependencies
 	StatusIntegration        StatusIntegrationDependencies
@@ -70,38 +68,22 @@ func (a *Applications) ReconcileWorkload(
 	)
 }
 
-// ReconcileAdminOps executes the administrative operations application.
-func (a *Applications) ReconcileAdminOps(
+// ReconcileOperations advances eligible operations after repair.
+func (a *Applications) ReconcileOperations(
 	ctx context.Context,
 	logger logr.Logger,
-	original *openbaov1alpha1.OpenBaoCluster,
 	cluster *openbaov1alpha1.OpenBaoCluster,
 	recordError ErrorRecorder,
 ) (recon.Result, error) {
-	if a == nil || a.config.AdminOpsApplication == nil {
-		return recon.Result{}, fmt.Errorf("admin operations application is required")
+	if a == nil || a.config.Operations == nil {
+		return recon.Result{}, fmt.Errorf("operations are required")
 	}
 
 	if cluster != nil && cluster.Annotations[constants.AnnotationRestoreHold] != "" {
 		return recon.Result{}, nil
 	}
 
-	result, err := a.config.AdminOpsApplication.Reconcile(
-		ctx,
-		logger,
-		original,
-		cluster,
-		adminopsapp.ErrorRecorder(recordError),
-	)
-	// Both phases can reject the same input. Once the operation error has
-	// been recorded, wait for a spec edit on permanent configuration errors.
-	if operatorerrors.IsPermanent(err) {
-		reason, _ := operatorerrors.Reason(err)
-		if _, wait := a.config.WorkloadPolicy.PermanentConfigurationReason[reason]; wait {
-			return result, nil
-		}
-	}
-	return result, err
+	return a.config.Operations.Reconcile(ctx, logger, cluster, a.config.WorkloadPolicy, recordError)
 }
 
 // GatherStatusState observes the runtime state used by status evaluation.

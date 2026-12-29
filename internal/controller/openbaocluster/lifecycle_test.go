@@ -5,6 +5,8 @@ import (
 	"testing"
 	"time"
 
+	recon "github.com/kubebao/openbao-operator/internal/platform/reconcile"
+
 	"github.com/go-logr/logr"
 	"github.com/stretchr/testify/require"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -15,9 +17,7 @@ import (
 
 	api "github.com/kubebao/openbao-operator/api/v1alpha1"
 	app "github.com/kubebao/openbao-operator/internal/app/openbaocluster"
-	adminopsapp "github.com/kubebao/openbao-operator/internal/app/openbaocluster/adminops"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
-	"github.com/kubebao/openbao-operator/internal/service/upgrade"
 )
 
 // Inject the change on the first direct cluster read after the workload
@@ -45,11 +45,10 @@ func TestLifecycleRechecksRequestBeforeOperations(t *testing.T) {
 			cluster.Status.Workload = &api.WorkloadControllerStatus{}
 			c := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&api.OpenBaoCluster{}).WithObjects(cluster).Build()
 			calls := 0
-			next := adminopsapp.NewApplication(adminopsapp.Dependencies{Client: c, APIReader: c, Scheme: scheme},
-				func(context.Context, logr.Logger, *api.OpenBaoCluster, *api.OpenBaoCluster, upgrade.RequestAcknowledgements, string) error {
-					calls++
-					return nil
-				}, nil)
+			next := &app.Operations{Upgrade: func(context.Context, logr.Logger, *api.OpenBaoCluster) (recon.Result, error) {
+				calls++
+				return recon.Result{}, nil
+			}}
 			live := interceptor.NewClient(c, interceptor.Funcs{Get: func(ctx context.Context, base client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
 				if err := base.Get(ctx, key, obj, opts...); err != nil {
 					return err
@@ -59,7 +58,7 @@ func TestLifecycleRechecksRequestBeforeOperations(t *testing.T) {
 			}})
 			parent := &OpenBaoClusterReconciler{Client: c, ControllerRuntime: ControllerRuntime{SingleTenantMode: true, APIReader: live},
 				Applications: app.NewApplications(app.ApplicationsConfig{
-					Client: c, APIReader: c, AdminOpsApplication: next, WorkloadPolicy: app.DefaultWorkloadResultPolicy(),
+					Client: c, APIReader: c, Operations: next, WorkloadPolicy: app.DefaultWorkloadResultPolicy(),
 					WorkloadReconcilers: []app.SubReconciler{workloadSubReconcilerStub{delay: time.Second}},
 				})}
 			r := &lifecycleReconciler{parent: parent}

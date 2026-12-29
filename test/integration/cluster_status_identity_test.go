@@ -66,8 +66,7 @@ func TestAdminOpsRejectsReplacedStatusTarget(t *testing.T) {
 				var writeErr error
 				switch path {
 				case "acknowledgement":
-					writeErr = app.PatchAdminOpsOwnedFieldsWithReader(ctx, k8sClient, writer, logr.Discard(),
-						original, caller, upgrade.RequestAcknowledgements{Promote: "first"}, "test")
+					writeErr = upgrade.CommitTransition(ctx, adminopsstatus.NewMutator(k8sClient, writer), original, caller, upgrade.RequestAcknowledgements{Promote: "first"})
 				case "manager":
 					writeErr = adminopsstatus.MutateWithReader(ctx, k8sClient, writer, caller, func(obj *api.OpenBaoCluster) error {
 						obj.Status.Backup = &api.BackupStatus{SuccessfulBackups: 9}

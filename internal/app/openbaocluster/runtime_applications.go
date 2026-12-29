@@ -77,7 +77,7 @@ type RuntimeApplicationsConfig struct {
 	ImageVerification RuntimeImageVerificationConfig
 }
 
-// NewRuntimeApplications constructs the workload, admin-operations, status,
+// NewRuntimeApplications constructs the workload, operation, status,
 // and deletion applications from process-level collaborators.
 func NewRuntimeApplications(config RuntimeApplicationsConfig) *Applications {
 	var policyReconciler SubReconciler
@@ -176,18 +176,7 @@ func NewRuntimeApplications(config RuntimeApplicationsConfig) *Applications {
 		WorkloadReconcilers: workloadReconcilers,
 		PolicyReconciler:    policyReconciler,
 		WorkloadPolicy:      DefaultWorkloadResultPolicy(),
-		AdminOpsApplication: NewAdminOpsApplication(AdminOpsDependencies{
-			Client:                config.Kubernetes.Client,
-			APIReader:             config.Kubernetes.APIReader,
-			Scheme:                config.Kubernetes.Scheme,
-			Recorder:              config.Kubernetes.Recorder,
-			SmartClientConfig:     config.OpenBao.SmartClientConfig,
-			RaftMembership:        config.OpenBao.Raft,
-			ImageVerifier:         config.ImageVerification.ImageVerifier,
-			OperatorImageVerifier: config.ImageVerification.OperatorImageVerifier,
-			RequeueShort:          constants.RequeueShort,
-			Platform:              config.Kubernetes.Platform,
-		}),
+		Operations:          NewOperations(config),
 		StatusDependencies: StatusDependencies{
 			Reader:            config.Kubernetes.Client,
 			MembershipRuntime: config.OpenBao.Raft,

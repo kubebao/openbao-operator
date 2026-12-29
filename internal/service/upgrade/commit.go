@@ -1,0 +1,104 @@
+package upgrade
+
+import (
+	"context"
+	"fmt"
+	"reflect"
+
+	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
+	"github.com/kubebao/openbao-operator/internal/port/adminops"
+)
+
+// CommitTransition records a strategy or promotion decision and its request
+// receipt together. Checkpoints written by the workflow itself always come
+// from the live read, including when a conflict requires a retry.
+func CommitTransition(ctx context.Context, mutate adminops.StatusMutator, original, cluster *openbaov1alpha1.OpenBaoCluster, acknowledgements RequestAcknowledgements) error {
+	if original == nil || cluster == nil || cluster.UID != original.UID {
+		return fmt.Errorf("cluster UID changed during upgrade reconciliation")
+	}
+	transitionChanged := !SameStrategyState(original, cluster)
+	if !transitionChanged && acknowledgements.IsEmpty() {
+		return nil
+	}
+	if mutate == nil {
+		return fmt.Errorf("upgrade transition requires a status writer")
+	}
+	return mutate(ctx, cluster, func(obj *openbaov1alpha1.OpenBaoCluster) error {
+		pending := acknowledgements
+		// Acknowledging a recovery hold can advance the rollback attempt.
+		// Check and persist both parts of the transition together on every retry.
+		if transitionChanged {
+			if err := checkStrategyAdmission(original, cluster, obj); err != nil {
+				return err
+			}
+			enteringHold := enteringRollbackHold(original, cluster)
+			// A pass that saw the Job running may have saved the same recovered
+			// inputs. Record the failure only if the previous hold is unchanged.
+			recovered := enteringHold && sameBlueGreenProgress(obj, cluster) &&
+				reflect.DeepEqual(obj.Status.BreakGlass, original.Status.BreakGlass)
+			if !recovered && !SameStrategyState(obj, original) && !SameStrategyState(obj, cluster) {
+				return fmt.Errorf("upgrade strategy, recovery hold or BlueGreen status changed during reconciliation")
+			}
+			if enteringHold {
+				pending = pending.ForRollbackHold(original, obj)
+			}
+			obj.Status.AcceptedUpgradeStrategy = cluster.Status.AcceptedUpgradeStrategy
+			obj.Status.BlueGreen = cluster.Status.BlueGreen
+			obj.Status.BreakGlass = cluster.Status.BreakGlass
+			if err := publishPromotion(original, obj); err != nil {
+				return err
+			}
+		}
+
+		return pending.ApplyTo(original, obj)
+	}, adminops.ForceOwnershipOnConflict)
+}
+
+// An in-flight upgrade can finish after a spec edit. A new strategy
+// decision requires the same idle installation that passed validation.
+func checkStrategyAdmission(before, decided, live *openbaov1alpha1.OpenBaoCluster) error {
+	if before.Status.AcceptedUpgradeStrategy == decided.Status.AcceptedUpgradeStrategy {
+		return nil
+	}
+	if live.Generation != before.Generation || !live.DeletionTimestamp.IsZero() ||
+		live.Status.CurrentVersion != before.Status.CurrentVersion ||
+		!before.Status.OperationLock.SameReservation(live.Status.OperationLock) ||
+		!reflect.DeepEqual(before.Status.Upgrade, live.Status.Upgrade) {
+		return fmt.Errorf("installation changed while selecting an upgrade strategy")
+	}
+	return nil
+}
+
+func publishPromotion(original, live *openbaov1alpha1.OpenBaoCluster) error {
+	if bg := live.Status.BlueGreen; bg == nil || bg.GreenVersion == "" {
+		return nil
+	}
+	target := BlueGreenCompletionVersion(live)
+	if target == "" {
+		return nil
+	}
+	if live.Status.CurrentVersion != original.Status.CurrentVersion && live.Status.CurrentVersion != target {
+		return fmt.Errorf("upgrade baseline changed during promotion")
+	}
+	live.Status.CurrentVersion = target
+	return nil
+}
+
+func enteringRollbackHold(before, after *openbaov1alpha1.OpenBaoCluster) bool {
+	if before.Status.BreakGlass != nil && before.Status.BreakGlass.Active {
+		return false
+	}
+	hold, bg := after.Status.BreakGlass, before.Status.BlueGreen
+	return hold != nil && hold.Active && bg != nil &&
+		(bg.Phase == openbaov1alpha1.PhaseRollingBack || bg.Phase == openbaov1alpha1.PhaseRollbackCleanup)
+}
+
+// SameStrategyState compares the accepted strategy, promotion and recovery hold.
+func SameStrategyState(a, b *openbaov1alpha1.OpenBaoCluster) bool {
+	return sameBlueGreenProgress(a, b) && reflect.DeepEqual(a.Status.BreakGlass, b.Status.BreakGlass)
+}
+
+func sameBlueGreenProgress(a, b *openbaov1alpha1.OpenBaoCluster) bool {
+	return a.Status.AcceptedUpgradeStrategy == b.Status.AcceptedUpgradeStrategy &&
+		reflect.DeepEqual(a.Status.BlueGreen, b.Status.BlueGreen)
+}

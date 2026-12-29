@@ -127,7 +127,7 @@ _Appears in:_
 
 
 
-AdminOpsControllerStatus holds status owned by the adminops controller.
+AdminOpsControllerStatus records errors from the operation phase of Lifecycle.
 
 
 
@@ -136,7 +136,7 @@ _Appears in:_
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
-| `lastError` _[ControllerErrorStatus](#controllererrorstatus)_ | LastError is the last adminops-controller error observed for this cluster. |  | Optional: \{\} <br /> |
+| `lastError` _[ControllerErrorStatus](#controllererrorstatus)_ | LastError records a backup or upgrade reconciliation error. |  | Optional: \{\} <br /> |
 
 
 #### AuditDevice
@@ -596,7 +596,7 @@ _Appears in:_
 | `blueImage` _string_ | BlueImage is the container image used by the Blue cluster.<br />This ensures the Blue cluster is not actively upgraded when spec.image changes. |  |  |
 | `blueReplicas` _integer_ | BlueReplicas is the voter population captured when the upgrade starts.<br />It remains fixed until Green becomes the stable workload. |  | Minimum: 1 <br />Optional: \{\} <br /> |
 | `greenImage` _string_ | GreenImage records the Green target image or the verified tag for a<br />version spelling change. In Idle, Status accepts the new spelling<br />only if spec.image and spec.version still match GreenImage and<br />GreenVersion. |  | Optional: \{\} <br /> |
-| `greenVersion` _string_ | GreenVersion records the Green target version or a verified change<br />to the spelling of the running version. After promotion, it remains<br />set in Idle until status.currentVersion records the promoted version.<br />In Idle with GreenImage set, AdminOps clears both fields after Status<br />accepts the spelling or the request changes. |  | Optional: \{\} <br /> |
+| `greenVersion` _string_ | GreenVersion records the Green target version or a verified change<br />to the spelling of the running version. After promotion, it remains<br />set in Idle until status.currentVersion records the promoted version.<br />In Idle with GreenImage set, Lifecycle clears both fields after it<br />accepts the spelling or the request changes. |  | Optional: \{\} <br /> |
 | `greenReplicas` _integer_ | GreenReplicas is the replica count selected for the in-flight target. |  | Minimum: 1 <br />Optional: \{\} <br /> |
 | `greenRevision` _string_ | GreenRevision is the hash/name of the next cluster (if upgrade in progress). |  |  |
 | `manualPromotionRequired` _boolean_ | ManualPromotionRequired snapshots whether the current in-flight blue/green<br />upgrade requires an explicit spec.upgrade.requests.promote request before<br />promotion can proceed. It is derived from spec.upgrade.blueGreen.autoPromote<br />when the upgrade starts. |  | Optional: \{\} <br /> |
@@ -800,8 +800,7 @@ _Appears in:_
 
 
 
-ControllerErrorStatus captures a controller-scoped error signal that the status controller
-can translate into high-level conditions.
+ControllerErrorStatus describes an error that Health can report in cluster conditions.
 
 
 
@@ -1418,7 +1417,7 @@ _Appears in:_
 | `activeLeader` _string_ | ActiveLeader is the current Raft leader pod name, for example "prod-cluster-0". |  | Optional: \{\} <br /> |
 | `readyReplicas` _integer_ | ReadyReplicas is the number of replicas that are currently Ready. |  | Optional: \{\} <br /> |
 | `readReplicas` _[ReadReplicaStatus](#readreplicastatus)_ | ReadReplicas captures observed state for the read-replica pool. |  | Optional: \{\} <br /> |
-| `currentVersion` _string_ | CurrentVersion is the OpenBao version currently running on the cluster. |  | Optional: \{\} <br /> |
+| `currentVersion` _string_ | CurrentVersion is the version that Lifecycle established at installation<br />or confirmed after the last completed upgrade. Individual voters can run<br />different versions during an upgrade. |  | Optional: \{\} <br /> |
 | `acceptedUpgradeStrategy` _[UpdateStrategyType](#updatestrategytype)_ | AcceptedUpgradeStrategy is the upgrade strategy the operator has accepted<br />after applying idle-state transition guards. While a requested strategy<br />change is blocked, controllers continue using this strategy so an existing<br />operation can finish safely. |  | Enum: [RollingUpdate BlueGreen] <br />Optional: \{\} <br /> |
 | `initialized` _boolean_ | Initialized indicates whether the OpenBao cluster has been initialized.<br />This is set to true after the first pod is initialized using bao operator init<br />or after self-initialization completes. |  | Optional: \{\} <br /> |
 | `selfInitialized` _boolean_ | SelfInitialized indicates whether the cluster was initialized using<br />OpenBao's self-initialization feature. When true, no root token Secret<br />exists for this cluster (the root token was auto-revoked). |  | Optional: \{\} <br /> |
@@ -1431,8 +1430,8 @@ _Appears in:_
 | `operationLock` _[OperationLockStatus](#operationlockstatus)_ | OperationLock prevents concurrent long-running operations (upgrade/backup/restore)<br />from acting on the same cluster at the same time. |  | Optional: \{\} <br /> |
 | `restoreCancellationUID` _[UID](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.35/#uid-types-pkg)_ | RestoreCancellationUID identifies the last restore request that needed a<br />separate status write to invalidate a pending lock acquisition. It does<br />not indicate lock ownership or completion of cancellation. |  | Optional: \{\} <br /> |
 | `breakGlass` _[BreakGlassStatus](#breakglassstatus)_ | BreakGlass records when the operator has halted quorum-risk automation and requires<br />explicit operator acknowledgment to continue. |  | Optional: \{\} <br /> |
-| `workload` _[WorkloadControllerStatus](#workloadcontrollerstatus)_ | Workload holds signals owned by the workload controller (infrastructure reconciliation). |  | Optional: \{\} <br /> |
-| `adminOps` _[AdminOpsControllerStatus](#adminopscontrollerstatus)_ | AdminOps holds signals owned by the adminops controller (upgrade + backup). |  | Optional: \{\} <br /> |
+| `workload` _[WorkloadControllerStatus](#workloadcontrollerstatus)_ | Workload records infrastructure reconciliation progress. |  | Optional: \{\} <br /> |
+| `adminOps` _[AdminOpsControllerStatus](#adminopscontrollerstatus)_ | AdminOps reports errors from the backup and upgrade workflows. |  | Optional: \{\} <br /> |
 | `conditions` _[Condition](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.35/#condition-v1-meta) array_ | Conditions represent the current state of the OpenBaoCluster resource. |  | Optional: \{\} <br /> |
 
 
@@ -2817,7 +2816,7 @@ _Appears in:_
 | `targetVersion` _string_ | TargetVersion is the version being upgraded to. |  |  |
 | `fromVersion` _string_ | FromVersion is the version being upgraded from. |  |  |
 | `startedAt` _[Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.35/#time-v1-meta)_ | StartedAt is when the upgrade began. |  | Optional: \{\} <br /> |
-| `completedAt` _[Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.35/#time-v1-meta)_ | CompletedAt records when the target workload passed the final rollout checks.<br />AdminOps retains this checkpoint until the status controller publishes the target version. |  | Optional: \{\} <br /> |
+| `completedAt` _[Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.35/#time-v1-meta)_ | CompletedAt records when the target workload passed the final rollout checks.<br />Lifecycle records this timestamp and the accepted version together before it releases the lock. |  | Optional: \{\} <br /> |
 | `currentPartition` _integer_ | CurrentPartition is the current StatefulSet partition value. |  |  |
 | `completedPods` _integer array_ | CompletedPods lists ordinals of pods that have been successfully upgraded. |  | Optional: \{\} <br /> |
 | `lastStepDownTime` _[Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.35/#time-v1-meta)_ | LastStepDownTime records when the last leader step-down was performed. |  | Optional: \{\} <br /> |
@@ -2900,7 +2899,7 @@ _Appears in:_
 
 
 
-WorkloadControllerStatus holds status owned by the workload controller.
+WorkloadControllerStatus records workload reconciliation progress.
 
 
 
@@ -2911,7 +2910,7 @@ _Appears in:_
 | --- | --- | --- | --- |
 | `policyRevision` _string_ | PolicyRevision identifies the last complete built-in policy bundle verified<br />or repaired successfully. This records reconciliation progress, not authorization. |  | Optional: \{\} <br /> |
 | `policyReconciliation` _[PolicyReconciliationStatus](#policyreconciliationstatus)_ | PolicyReconciliation records individual policy observations and retry scheduling. |  | Optional: \{\} <br /> |
-| `lastError` _[ControllerErrorStatus](#controllererrorstatus)_ | LastError is the last workload-controller error observed for this cluster. |  | Optional: \{\} <br /> |
+| `lastError` _[ControllerErrorStatus](#controllererrorstatus)_ | LastError records a workload reconciliation error. |  | Optional: \{\} <br /> |
 
 
 #### WorkloadHardeningConfig

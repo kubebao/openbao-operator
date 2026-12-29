@@ -1,4 +1,8 @@
-^internal/app/openbaocluster/adminops/
+^internal/app/openbaocluster/adminopsstatus/
+^internal/app/openbaocluster/(applications|installation_version|operations|patch|runtime_applications)\.go$
+^internal/controller/openbaocluster/(health|lifecycle|setup|split_reconcilers)\.go$
+^internal/service/upgrade/(commit|runner)\.go$
+^internal/service/backup/(manager_(decision|effects|observation|reconcile)|job_reservation)\.go$
 ^internal/platform/statusapply/
 ^internal/service/opslifecycle/
 ^internal/service/init/

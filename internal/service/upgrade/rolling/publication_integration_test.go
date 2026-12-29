@@ -373,7 +373,7 @@ func testRollingSnapshotGeneration(t *testing.T, live client.WithWatch) {
 			WithVoterRolloutGuard(workload).WithAdminOpsStatusMutator(testAdminOpsMutator(live))
 		result, err := manager.Reconcile(ctx, logr.Discard(), cluster)
 		require.NoError(t, err)
-		require.False(t, result.SnapshotCleanupPending)
+		require.Equal(t, constants.RequeueShort, result.RequeueAfter)
 		require.NoError(t, live.Get(ctx, key, cluster))
 		require.NoError(t, live.Get(ctx, key, sts))
 	}

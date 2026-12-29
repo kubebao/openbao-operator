@@ -8,20 +8,16 @@ import (
 	recon "github.com/kubebao/openbao-operator/internal/platform/reconcile"
 )
 
-// ReconcileResult carries scheduling and request acknowledgements that the
-// application must persist with the resulting status changes, including on error.
+// ReconcileResult identifies the requests handled by one upgrade workflow.
 type ReconcileResult struct {
 	recon.Result
 	Acknowledgements RequestAcknowledgements
-	// SnapshotCleanupPending requests another pass without stopping later
-	// AdminOps reconcilers, such as a scheduled backup.
-	SnapshotCleanupPending bool
 }
 
 // RequestAcknowledgements contains the exact request tokens handled during a
 // reconcile pass. Empty fields leave the corresponding observed status unchanged.
 // Keep this intent separate from cluster status: checkpoint read-back replaces
-// observed status before the final application write.
+// observed status before the workflow commits the transition.
 type RequestAcknowledgements struct {
 	Retry    string
 	Promote  string

@@ -126,7 +126,7 @@ func (r *lifecycleReconciler) reconcileOperations(ctx context.Context, logger lo
 		skipLifecycle(current) || !controllerutil.ContainsFinalizer(current, openbaov1alpha1.OpenBaoClusterFinalizer) {
 		return ctrl.Result{RequeueAfter: constants.RequeueShort}, nil
 	}
-	result, err := r.parent.Applications.ReconcileAdminOps(ctx, logger, current.DeepCopy(), current, recordError)
+	result, err := r.parent.Applications.ReconcileOperations(ctx, logger, current, recordError)
 	return ctrl.Result{RequeueAfter: result.RequeueAfter}, err
 }
 

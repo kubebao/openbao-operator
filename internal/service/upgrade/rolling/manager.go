@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/go-logr/logr"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -119,7 +120,9 @@ func (m *Manager) Reconcile(ctx context.Context, logger logr.Logger, cluster *op
 	// Cleanup must not gate the current upgrade, idle lock release or a regular backup.
 	if cleanupErr := m.scheduleSnapshotCleanup(ctx, cluster); cleanupErr != nil {
 		logger.Error(cleanupErr, "Failed to schedule cleanup of pre-upgrade snapshot Jobs")
-		outcome.SnapshotCleanupPending = true
+		if outcome.RequeueAfter <= 0 || outcome.RequeueAfter > time.Minute {
+			outcome.RequeueAfter = time.Minute
+		}
 	}
 	return outcome, err
 }

@@ -7,7 +7,6 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/go-logr/logr"
 	"github.com/stretchr/testify/require"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -15,7 +14,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
-	"github.com/kubebao/openbao-operator/internal/app/openbaocluster"
 	"github.com/kubebao/openbao-operator/internal/app/openbaocluster/adminopsstatus"
 	"github.com/kubebao/openbao-operator/internal/port/adminops"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade"
@@ -99,7 +97,7 @@ func TestAdminOpsFinalPatchPreservesUpgradeRequestSiblings(t *testing.T) {
 						return err
 					},
 				})
-				require.NoError(t, openbaocluster.PatchAdminOpsOwnedFieldsWithReader(ctx, k8sClient, writer, logr.Discard(), original, desired, tt.acknowledgements, "request"))
+				require.NoError(t, upgrade.CommitTransition(ctx, adminopsstatus.NewMutator(k8sClient, writer), original, desired, tt.acknowledgements))
 				stored := &openbaov1alpha1.OpenBaoCluster{}
 				require.NoError(t, k8sClient.Get(ctx, client.ObjectKeyFromObject(cluster), stored))
 				require.Equal(t, want.UpgradeRequests, stored.Status.UpgradeRequests)
@@ -157,7 +155,7 @@ func TestAdminOpsAcknowledgementAndTransitionWriteFailures(t *testing.T) {
 					return c.SubResource(subresource).Apply(ctx, obj, opts...)
 				},
 			})
-			err := openbaocluster.PatchAdminOpsOwnedFieldsWithReader(ctx, c, c, logr.Discard(), original, desired, acknowledgements, "request")
+			err := upgrade.CommitTransition(ctx, adminopsstatus.NewMutator(c, c), original, desired, acknowledgements)
 			require.ErrorIs(t, err, writeErr)
 			stored := &openbaov1alpha1.OpenBaoCluster{}
 			require.NoError(t, k8sClient.Get(ctx, client.ObjectKeyFromObject(cluster), stored))
@@ -188,7 +186,7 @@ func TestAdminOpsPendingUpgradeAcknowledgementSurvivesCheckpoint(t *testing.T) {
 				return nil
 			}, adminops.RespectOwnership))
 			require.Nil(t, cluster.Status.UpgradeRequests, "checkpoint read-back contains only observed acknowledgements")
-			require.NoError(t, openbaocluster.PatchAdminOpsOwnedFieldsWithReader(ctx, k8sClient, k8sClient, logr.Discard(), original, cluster, tt.acknowledgements, "request"))
+			require.NoError(t, upgrade.CommitTransition(ctx, adminopsstatus.NewMutator(k8sClient, k8sClient), original, cluster, tt.acknowledgements))
 			stored := &openbaov1alpha1.OpenBaoCluster{}
 			require.NoError(t, k8sClient.Get(ctx, client.ObjectKeyFromObject(cluster), stored))
 			require.Equal(t, want.UpgradeRequests, stored.Status.UpgradeRequests)
