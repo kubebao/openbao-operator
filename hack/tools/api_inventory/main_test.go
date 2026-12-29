@@ -318,12 +318,14 @@ func TestRepositoryInventoryTracksProducedConditionTypes(t *testing.T) {
 		string(openbaov1alpha1.ConditionReadReplicaStorageConfigured),
 		string(openbaov1alpha1.ConditionReadReplicasAutopilotHealthy),
 		string(openbaov1alpha1.ConditionReadReplicasReady),
+		string(openbaov1alpha1.ConditionReadReplicasRegistered),
 		string(openbaov1alpha1.ConditionReadServingAvailable),
 		string(openbaov1alpha1.ConditionSecurityRisk),
 		string(openbaov1alpha1.ConditionStorageConfigured),
 		string(openbaov1alpha1.ConditionTLSReady),
 		string(openbaov1alpha1.ConditionUpgrading),
 		string(openbaov1alpha1.ConditionUserAccessBootstrap),
+		string(openbaov1alpha1.ConditionVoterTemplateCurrent),
 	})
 	assertStableValues(t, report, "OpenBaoRestore", "status.conditions", []string{
 		constants.ConditionTypeOperationLockOverride,

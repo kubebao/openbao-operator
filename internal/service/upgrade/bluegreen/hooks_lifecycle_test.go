@@ -182,12 +182,73 @@ func TestValidationHookChecksGenerationAndCommitBeforeCreatingJob(t *testing.T) 
 		if err := persist(ctx, c, change, policy); err != nil {
 			return err
 		}
-		// The receipt was accepted, but a newer decision won the read-back.
-		c.Status.BlueGreen.Phase = openbaov1alpha1.PhaseRollingBack
+		if c.Status.BlueGreen.Phase != openbaov1alpha1.PhaseSyncing {
+			return nil
+		}
+		// A second writer starts rollback after the commitment and before
+		// this pass observes the stored decision.
+		updated := c.DeepCopy()
+		updated.Generation++
+		updated.Spec.Paused = true
+		if err := live.Update(ctx, updated); err != nil {
+			return err
+		}
+		updated.Status.BlueGreen.Phase = openbaov1alpha1.PhaseRollbackCleanup
+		if err := live.Status().Update(ctx, updated); err != nil {
+			return err
+		}
+		c.ResourceVersion = updated.ResourceVersion
+		c.Status = updated.Status
 		return nil
+	}
+	_, advanced, err = manager.reconcilePrePromotionHookJob(t.Context(), logr.Discard(), cluster, hook)
+	require.NoError(t, err)
+	require.True(t, advanced)
+	manager.adminOpsMutator = persist
+	for range 2 {
+		next := &openbaov1alpha1.OpenBaoCluster{}
+		require.NoError(t, live.Get(t.Context(), client.ObjectKeyFromObject(cluster), next))
+		require.Equal(t, openbaov1alpha1.PhaseRollbackCleanup, next.Status.BlueGreen.Phase)
+		require.Equal(t, "operation-1", next.Status.BlueGreen.OperationID)
+		require.True(t, next.Spec.Paused)
+		require.Equal(t, stale.Generation, next.Generation)
+		handled, _, err := manager.reconcileValidationHookOutsideSyncing(t.Context(), logr.Discard(), next)
+		require.NoError(t, err)
+		require.False(t, handled, "a skipped Job must not block rollback")
+		require.Nil(t, next.Status.BlueGreen.ValidationHook)
+	}
+	var jobs batchv1.JobList
+	require.NoError(t, live.List(t.Context(), &jobs))
+	require.Empty(t, jobs.Items)
+}
+
+func TestValidationHookPreservesAnAmbiguousCommitmentDuringRollback(t *testing.T) {
+	cluster, hook, live, manager := newValidationHookLifecycleTest(t)
+	_, _, err := manager.reconcilePrePromotionHookJob(t.Context(), logr.Discard(), cluster, hook)
+	require.NoError(t, err)
+	persist := manager.adminOpsMutator
+	manager.adminOpsMutator = func(ctx context.Context, c *openbaov1alpha1.OpenBaoCluster, change func(*openbaov1alpha1.OpenBaoCluster) error, policy adminops.OwnershipPolicy) error {
+		if err := persist(ctx, c, change, policy); err != nil {
+			return err
+		}
+		c.Status.BlueGreen.Phase = openbaov1alpha1.PhaseRollingBack
+		// The receipt belongs to a different write with the same Job name.
+		other := metav1.Unix(1, 0)
+		c.Status.BlueGreen.ValidationHook.CommittedAt = &other
+		return live.Status().Update(ctx, c)
 	}
 	_, _, err = manager.reconcilePrePromotionHookJob(t.Context(), logr.Discard(), cluster, hook)
 	require.ErrorContains(t, err, "commitment changed")
+	manager.adminOpsMutator = persist
+
+	for _, message := range []string{"is missing", "will not be recreated"} {
+		next := &openbaov1alpha1.OpenBaoCluster{}
+		require.NoError(t, live.Get(t.Context(), client.ObjectKeyFromObject(cluster), next))
+		handled, _, err := manager.reconcileValidationHookOutsideSyncing(t.Context(), logr.Discard(), next)
+		require.True(t, handled)
+		require.ErrorContains(t, err, message)
+		require.Equal(t, openbaov1alpha1.BlueGreenValidationHookStageUnknown, next.Status.BlueGreen.ValidationHook.Stage)
+	}
 	var jobs batchv1.JobList
 	require.NoError(t, live.List(t.Context(), &jobs))
 	require.Empty(t, jobs.Items)

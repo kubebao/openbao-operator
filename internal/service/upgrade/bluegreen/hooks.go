@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"reflect"
 	"strings"
+	"time"
 
 	"github.com/go-logr/logr"
 	batchv1 "k8s.io/api/batch/v1"
@@ -93,7 +94,9 @@ func (m *Manager) persistValidationHook(ctx context.Context, cluster *openbaov1a
 	before := cluster.Status.BlueGreen
 	if err := m.adminOpsMutator(ctx, cluster, func(obj *openbaov1alpha1.OpenBaoCluster) error {
 		live := obj.Status.BlueGreen
-		if obj.UID != cluster.UID || obj.Generation != cluster.Generation || !sameHookCheckpoint(live, before) {
+		// An edit can trigger rollback. Clearing a receipt depends only
+		// on the same live checkpoint, never on the current hook spec.
+		if obj.UID != cluster.UID || !sameHookCheckpoint(live, before) || (next != nil && obj.Generation != cluster.Generation) {
 			return fmt.Errorf("validation hook checkpoint changed")
 		}
 		live.OperationID = operationID
@@ -357,6 +360,34 @@ func (m *Manager) persistValidationHookCreated(
 	return m.persistValidationHook(ctx, cluster, cluster.Status.BlueGreen.OperationID, receipt)
 }
 
+// commitValidationHook returns true only for the pass that can create the Job.
+func (m *Manager) commitValidationHook(
+	ctx context.Context,
+	cluster *openbaov1alpha1.OpenBaoCluster,
+	receipt *openbaov1alpha1.BlueGreenValidationHookStatus,
+) (bool, error) {
+	// Match the precision of the persisted metav1.Time on read-back.
+	now := metav1.NewTime(time.Now().Truncate(time.Second))
+	receipt.Stage = openbaov1alpha1.BlueGreenValidationHookStageCommitted
+	receipt.CommittedAt = &now
+	if err := m.persistValidationHook(ctx, cluster, cluster.Status.BlueGreen.OperationID, receipt); err != nil {
+		return false, err
+	}
+	bg := cluster.Status.BlueGreen
+	if bg == nil || bg.OperationID != receipt.OperationID || !reflect.DeepEqual(bg.ValidationHook, receipt) {
+		return false, fmt.Errorf("validation hook commitment changed before Job creation")
+	}
+	if canDiscardUnstartedHook(bg.Phase) {
+		// Only the pass that committed this receipt knows it did not
+		// attempt creation. Recovery must still treat a missing Job as unknown.
+		return false, m.clearValidationHook(ctx, cluster)
+	}
+	if bg.Phase != openbaov1alpha1.PhaseSyncing || bg.GreenRevision != receipt.GreenRevision {
+		return false, fmt.Errorf("validation hook target changed before Job creation")
+	}
+	return true, nil
+}
+
 func (m *Manager) commitAndCreateValidationHookJob(
 	ctx context.Context,
 	logger logr.Logger,
@@ -372,14 +403,9 @@ func (m *Manager) commitAndCreateValidationHookJob(
 		return nil, fmt.Errorf("failed to prepare validation hook Job ownership %s/%s: %w", cluster.Namespace, receipt.JobName, err)
 	}
 
-	now := metav1.Now()
-	receipt.Stage = openbaov1alpha1.BlueGreenValidationHookStageCommitted
-	receipt.CommittedAt = &now
-	if err := m.persistValidationHook(ctx, cluster, cluster.Status.BlueGreen.OperationID, receipt); err != nil {
+	canCreate, err := m.commitValidationHook(ctx, cluster, receipt)
+	if err != nil || !canCreate {
 		return nil, err
-	}
-	if !hookCommitted(cluster.Status.BlueGreen, receipt) {
-		return nil, fmt.Errorf("validation hook commitment changed before Job creation")
 	}
 
 	logger.Info("Creating pre-promotion validation hook Job", "job", receipt.JobName, "operationID", receipt.OperationID)
@@ -406,10 +432,9 @@ func (m *Manager) commitAndCreateValidationHookJob(
 	return jobResultFromJob(job), nil
 }
 
-func hookCommitted(bg *openbaov1alpha1.BlueGreenStatus, receipt *openbaov1alpha1.BlueGreenValidationHookStatus) bool {
-	return bg != nil && bg.Phase == openbaov1alpha1.PhaseSyncing && bg.OperationID == receipt.OperationID &&
-		bg.GreenRevision == receipt.GreenRevision && validationHookStatusMatches(bg.ValidationHook, receipt.OperationID, receipt.GreenRevision, receipt.SpecHash, receipt.JobName) &&
-		bg.ValidationHook.Stage == openbaov1alpha1.BlueGreenValidationHookStageCommitted
+func canDiscardUnstartedHook(phase openbaov1alpha1.BlueGreenPhase) bool {
+	return phase == openbaov1alpha1.PhaseIdle || phase == openbaov1alpha1.PhaseRollingBack ||
+		phase == openbaov1alpha1.PhaseRollbackCleanup
 }
 
 func (m *Manager) observePersistedValidationHook(
@@ -569,9 +594,7 @@ func (m *Manager) reconcileValidationHookOutsideSyncing(
 	receipt := cluster.Status.BlueGreen.ValidationHook
 	switch receipt.Stage {
 	case openbaov1alpha1.BlueGreenValidationHookStagePrepared:
-		if cluster.Status.BlueGreen.Phase != openbaov1alpha1.PhaseIdle &&
-			cluster.Status.BlueGreen.Phase != openbaov1alpha1.PhaseRollingBack &&
-			cluster.Status.BlueGreen.Phase != openbaov1alpha1.PhaseRollbackCleanup {
+		if !canDiscardUnstartedHook(cluster.Status.BlueGreen.Phase) {
 			return true, recon.Result{}, fmt.Errorf("validation hook execution %s was not committed before phase %s", receipt.OperationID, cluster.Status.BlueGreen.Phase)
 		}
 	case openbaov1alpha1.BlueGreenValidationHookStageCommitted,
