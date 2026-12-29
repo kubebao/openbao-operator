@@ -54,13 +54,13 @@ type claimExpansion struct {
 // Validate both pools before changing either one. A disabled reader pool keeps
 // its retained claims, even if the voters now request a different size.
 func planExpansions(cluster *openbaov1alpha1.OpenBaoCluster, claims []dataClaim) ([]claimExpansion, error) {
-	voter, err := portworkload.ResolveDataStorage(cluster, constants.LabelValueOpenBaoWorkloadPoolVoter)
+	voter, err := portworkload.ResolveDataStorage(&cluster.Spec, constants.LabelValueOpenBaoWorkloadPoolVoter)
 	if err != nil {
 		return nil, operatorerrors.WithReason(constants.ReasonStorageInvalidSize, operatorerrors.WrapPermanentConfig(err))
 	}
 	var reader portworkload.DataStorage
 	if rr := cluster.Spec.ReadReplicas; rr != nil && rr.Replicas > 0 {
-		reader, err = portworkload.ResolveDataStorage(cluster, constants.LabelValueOpenBaoWorkloadPoolReadReplica)
+		reader, err = portworkload.ResolveDataStorage(&cluster.Spec, constants.LabelValueOpenBaoWorkloadPoolReadReplica)
 		if err != nil {
 			return nil, operatorerrors.WithReason(constants.ReasonStorageInvalidSize, operatorerrors.WrapPermanentConfig(err))
 		}

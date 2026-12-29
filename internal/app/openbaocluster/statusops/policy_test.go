@@ -133,9 +133,9 @@ func TestReadReplicaInheritsStorageClass(t *testing.T) {
 		Storage:      openbaov1alpha1.StorageConfig{StorageClassName: &name},
 		ReadReplicas: &openbaov1alpha1.ReadReplicaConfig{Replicas: 2},
 	}}
-	require.Equal(t, name, buildReadReplicaStatus(c, nil).Storage.StorageClassName)
+	require.Equal(t, name, buildReadReplicaStatus(&c.Spec, nil).Storage.StorageClassName)
 	state := &StatusState{ReadReplicaDataPVCCount: 2}
-	got := buildReadReplicaStatus(c, state)
+	got := buildReadReplicaStatus(&c.Spec, state)
 	require.Equal(t, name, got.Storage.StorageClassName)
 	require.Zero(t, got.Storage.BoundPVCs)
 }
@@ -163,7 +163,7 @@ func TestBuildReadReplicaStatusProjectsStorage(t *testing.T) {
 		ReadReplicaDataPVCStorageClassNames: []string{"observed"},
 	}
 
-	got := buildReadReplicaStatus(cluster, state)
+	got := buildReadReplicaStatus(&cluster.Spec, state)
 
 	require.NotNil(t, got)
 	assert.Equal(t, int32(2), got.DesiredReplicas)

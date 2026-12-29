@@ -16,9 +16,8 @@ const operatorJWTAuthMount = "jwt-operator"
 // buildUserAccessBootstrapCondition reports whether the operator can recognize
 // a likely user-facing authentication bootstrap path in self-init requests.
 // This is intentionally best-effort and never blocks reconciliation.
-func buildUserAccessBootstrapCondition(cluster *openbaov1alpha1.OpenBaoCluster) metav1.Condition {
-	selfInitEnabled := cluster != nil && cluster.Spec.SelfInit != nil && cluster.Spec.SelfInit.Enabled
-	if !selfInitEnabled {
+func buildUserAccessBootstrapCondition(selfInit *openbaov1alpha1.SelfInitConfig) metav1.Condition {
+	if selfInit == nil || !selfInit.Enabled {
 		return metav1.Condition{
 			Type:    string(openbaov1alpha1.ConditionUserAccessBootstrap),
 			Status:  metav1.ConditionFalse,
@@ -27,7 +26,7 @@ func buildUserAccessBootstrapCondition(cluster *openbaov1alpha1.OpenBaoCluster) 
 		}
 	}
 
-	mounts := recognizedUserAccessBootstrapMounts(cluster.Spec.SelfInit.Requests)
+	mounts := recognizedUserAccessBootstrapMounts(selfInit.Requests)
 	if len(mounts) == 0 {
 		return metav1.Condition{
 			Type:   string(openbaov1alpha1.ConditionUserAccessBootstrap),
@@ -52,7 +51,7 @@ func buildUserAccessBootstrapCondition(cluster *openbaov1alpha1.OpenBaoCluster) 
 // ApplyUserAccessBootstrapCondition evaluates and applies the best-effort
 // user-access bootstrap condition with the supplied reconciliation timestamp.
 func ApplyUserAccessBootstrapCondition(cluster *openbaov1alpha1.OpenBaoCluster, now metav1.Time) {
-	condition := buildUserAccessBootstrapCondition(cluster)
+	condition := buildUserAccessBootstrapCondition(cluster.Spec.SelfInit)
 	condition.ObservedGeneration = cluster.Generation
 	condition.LastTransitionTime = now
 	meta.SetStatusCondition(&cluster.Status.Conditions, condition)

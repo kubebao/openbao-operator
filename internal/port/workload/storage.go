@@ -21,9 +21,9 @@ type DataStorage struct {
 }
 
 // StorageClass resolves reader inheritance before any data claims exist.
-func StorageClass(c *api.OpenBaoCluster, pool string) string {
-	base := ptr.Deref(c.Spec.Storage.StorageClassName, "")
-	if readers := c.Spec.ReadReplicas; pool == constants.LabelValueOpenBaoWorkloadPoolReadReplica && readers != nil && readers.Storage != nil {
+func StorageClass(spec *api.OpenBaoClusterSpec, pool string) string {
+	base := ptr.Deref(spec.Storage.StorageClassName, "")
+	if readers := spec.ReadReplicas; pool == constants.LabelValueOpenBaoWorkloadPoolReadReplica && readers != nil && readers.Storage != nil {
 		return cmp.Or(ptr.Deref(readers.Storage.StorageClassName, ""), base)
 	}
 	return base
@@ -31,22 +31,22 @@ func StorageClass(c *api.OpenBaoCluster, pool string) string {
 
 // ResolveDataStorage supplies both the claim template and the expansion check.
 // Reader overrides apply only to the reader pool.
-func ResolveDataStorage(c *api.OpenBaoCluster, pool string) (DataStorage, error) {
-	size, err := resource.ParseQuantity(c.Spec.Storage.Size)
+func ResolveDataStorage(spec *api.OpenBaoClusterSpec, pool string) (DataStorage, error) {
+	size, err := resource.ParseQuantity(spec.Storage.Size)
 	if err != nil {
-		return DataStorage{}, fmt.Errorf("invalid storage size in spec.storage.size %q: %w", c.Spec.Storage.Size, err)
+		return DataStorage{}, fmt.Errorf("invalid storage size in spec.storage.size %q: %w", spec.Storage.Size, err)
 	}
 	if size.Sign() <= 0 {
 		return DataStorage{}, fmt.Errorf("spec.storage.size must be positive")
 	}
-	if readers := c.Spec.ReadReplicas; pool == constants.LabelValueOpenBaoWorkloadPoolReadReplica && readers != nil && readers.Storage != nil && readers.Storage.Size != nil {
+	if readers := spec.ReadReplicas; pool == constants.LabelValueOpenBaoWorkloadPoolReadReplica && readers != nil && readers.Storage != nil && readers.Storage.Size != nil {
 		override := readers.Storage.Size
 		if override.Cmp(size) < 0 {
 			return DataStorage{}, fmt.Errorf("spec.readReplicas.storage.size cannot be smaller than spec.storage.size (%s < %s)", override.String(), size.String())
 		}
 		size = override.DeepCopy()
 	}
-	return DataStorage{Size: size, ClassName: StorageClass(c, pool)}, nil
+	return DataStorage{Size: size, ClassName: StorageClass(spec, pool)}, nil
 }
 
 // DataClaimPool identifies the reader pool and the recorded Blue and Green

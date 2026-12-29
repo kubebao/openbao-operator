@@ -110,7 +110,7 @@ func desiredStatefulSetReplicas(voters int32, initialized bool, spec StatefulSet
 }
 
 func resolveDataClaim(cluster *openbaov1alpha1.OpenBaoCluster, pool string) (corev1.PersistentVolumeClaim, error) {
-	storage, err := portworkload.ResolveDataStorage(cluster, pool)
+	storage, err := portworkload.ResolveDataStorage(&cluster.Spec, pool)
 	if err != nil {
 		return corev1.PersistentVolumeClaim{}, err
 	}

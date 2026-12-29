@@ -97,7 +97,7 @@ func TestBuildUserAccessBootstrapCondition(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			cond := buildUserAccessBootstrapCondition(tt.cluster)
+			cond := buildUserAccessBootstrapCondition(tt.cluster.Spec.SelfInit)
 
 			assert.Equal(t, string(openbaov1alpha1.ConditionUserAccessBootstrap), cond.Type)
 			assert.Equal(t, tt.wantStatus, cond.Status)
@@ -221,7 +221,7 @@ func TestBuildStorageConfiguredCondition(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			cond := buildStorageConfiguredCondition(tt.cluster, tt.state)
+			cond := buildStorageConfiguredCondition(&tt.cluster.Spec, tt.state)
 
 			assert.Equal(t, string(openbaov1alpha1.ConditionStorageConfigured), cond.Type)
 			assert.Equal(t, tt.wantStatus, cond.Status)
@@ -307,12 +307,25 @@ func TestBuildReadReplicaStorageConfiguredCondition(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			cond := buildReadReplicaStorageConfiguredCondition(tt.cluster, tt.state)
+			cond := buildReadReplicaStorageConfiguredCondition(&tt.cluster.Spec, tt.state)
 
 			assert.Equal(t, string(openbaov1alpha1.ConditionReadReplicaStorageConfigured), cond.Type)
 			assert.Equal(t, tt.wantStatus, cond.Status)
 			assert.Equal(t, tt.wantReason, cond.Reason)
 			assert.Contains(t, cond.Message, tt.wantInMsg)
 		})
+	}
+}
+
+func TestIncompleteClassInventoryIsUnknown(t *testing.T) {
+	t.Parallel()
+	spec := &openbaov1alpha1.OpenBaoClusterSpec{
+		Storage:      openbaov1alpha1.StorageConfig{StorageClassName: stringPtr("fast")},
+		ReadReplicas: &openbaov1alpha1.ReadReplicaConfig{Replicas: 1},
+	}
+	state := &StatusState{DataPVCCount: 1, ReadReplicaDataPVCCount: 1}
+	for _, cond := range []metav1.Condition{buildStorageConfiguredCondition(spec, state), buildReadReplicaStorageConfiguredCondition(spec, state)} {
+		assert.Equal(t, metav1.ConditionUnknown, cond.Status, cond.Type)
+		assert.Equal(t, reasonUnknown, cond.Reason, cond.Type)
 	}
 }

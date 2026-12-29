@@ -35,22 +35,22 @@ func TestResolveReaderStorage(t *testing.T) {
 	c.Spec.Storage = api.StorageConfig{Size: "12Gi", StorageClassName: ptr.To("fast")}
 	c.Spec.ReadReplicas = &api.ReadReplicaConfig{Replicas: 1}
 	const pool = constants.LabelValueOpenBaoWorkloadPoolReadReplica
-	request, err := ResolveDataStorage(c, pool)
+	request, err := ResolveDataStorage(&c.Spec, pool)
 	require.NoError(t, err)
 	require.Equal(t, "fast", request.ClassName)
 	c.Spec.ReadReplicas.Storage = &api.ReadReplicaStorageConfig{
 		Size: ptr.To(resource.MustParse("12288Mi")), StorageClassName: ptr.To(""),
 	}
-	same, err := ResolveDataStorage(c, pool)
+	same, err := ResolveDataStorage(&c.Spec, pool)
 	require.NoError(t, err)
 	require.True(t, same.Size.Equal(request.Size))
 	require.Equal(t, request.ClassName, same.ClassName)
 	c.Spec.ReadReplicas.Storage.StorageClassName = ptr.To("other")
-	different, err := ResolveDataStorage(c, pool)
+	different, err := ResolveDataStorage(&c.Spec, pool)
 	require.NoError(t, err)
 	require.Equal(t, "other", different.ClassName)
-	require.Equal(t, "fast", StorageClass(c, constants.LabelValueOpenBaoWorkloadPoolVoter))
+	require.Equal(t, "fast", StorageClass(&c.Spec, constants.LabelValueOpenBaoWorkloadPoolVoter))
 	c.Spec.ReadReplicas.Storage.Size = ptr.To(resource.MustParse("11Gi"))
-	_, err = ResolveDataStorage(c, pool)
+	_, err = ResolveDataStorage(&c.Spec, pool)
 	require.ErrorContains(t, err, "cannot be smaller")
 }

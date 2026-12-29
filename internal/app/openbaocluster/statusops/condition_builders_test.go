@@ -43,13 +43,7 @@ func TestBuildAvailableCondition(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			cluster := &openbaov1alpha1.OpenBaoCluster{
-				Spec: openbaov1alpha1.OpenBaoClusterSpec{
-					Replicas: tt.replicas,
-				},
-			}
-
-			cond := buildAvailableCondition(cluster, tt.readyReplicas)
+			cond := buildAvailableCondition(tt.replicas, tt.readyReplicas)
 
 			assert.Equal(t, string(openbaov1alpha1.ConditionAvailable), cond.Type)
 			assert.Equal(t, tt.wantStatus, cond.Status)
@@ -315,7 +309,7 @@ func TestBuildReadReplicasReadyCondition(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			cond := buildReadReplicasReadyCondition(tt.cluster, tt.state)
+			cond := buildReadReplicasReadyCondition(desiredReadReplicaCount(tt.cluster.Spec.ReadReplicas), tt.state)
 
 			assert.Equal(t, string(openbaov1alpha1.ConditionReadReplicasReady), cond.Type)
 			assert.Equal(t, tt.wantStatus, cond.Status)
@@ -370,7 +364,7 @@ func TestBuildReadServingAvailableCondition(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			cond := buildReadServingAvailableCondition(tt.cluster, tt.state)
+			cond := buildReadServingAvailableCondition(desiredReadReplicaCount(tt.cluster.Spec.ReadReplicas), tt.state)
 
 			assert.Equal(t, string(openbaov1alpha1.ConditionReadServingAvailable), cond.Type)
 			assert.Equal(t, tt.wantStatus, cond.Status)
@@ -423,7 +417,7 @@ func TestBuildRaftMembershipReadyCondition(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			cond := buildRaftMembershipReadyCondition(tt.cluster, tt.state)
+			cond := buildRaftMembershipReadyCondition(desiredReadReplicaCount(tt.cluster.Spec.ReadReplicas), tt.state)
 
 			assert.Equal(t, string(openbaov1alpha1.ConditionRaftMembershipReady), cond.Type)
 			assert.Equal(t, tt.wantStatus, cond.Status)
@@ -490,7 +484,7 @@ func TestBuildReadReplicasAutopilotHealthyCondition(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			cond := buildReadReplicasAutopilotHealthyCondition(tt.cluster, tt.state)
+			cond := buildReadReplicasAutopilotHealthyCondition(desiredReadReplicaCount(tt.cluster.Spec.ReadReplicas), tt.state)
 
 			assert.Equal(t, string(openbaov1alpha1.ConditionReadReplicasAutopilotHealthy), cond.Type)
 			assert.Equal(t, tt.wantStatus, cond.Status)

@@ -19,7 +19,7 @@ func determineStatusRequeue(
 
 	previousReadyReplicas := original.Status.ReadyReplicas
 	readyReplicasChanged := state.ReadyReplicas != previousReadyReplicas
-	desiredReadReplicas := desiredReadReplicaCount(cluster)
+	desiredReadReplicas := desiredReadReplicaCount(cluster.Spec.ReadReplicas)
 	previousReadReadyReplicas := int32(0)
 	previousReadRegisteredReplicas := int32(0)
 	previousReadHealthyReplicas := int32(0)

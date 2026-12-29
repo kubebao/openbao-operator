@@ -27,7 +27,7 @@ func ApplyPolicy(logger logr.Logger, input PolicyInput) recon.Result {
 	applyAllConditions(input.Cluster, input.State, input.AdmissionState, input.Now)
 
 	input.Cluster.Status.ReadyReplicas = input.State.ReadyReplicas
-	input.Cluster.Status.ReadReplicas = buildReadReplicaStatus(input.Cluster, input.State)
+	input.Cluster.Status.ReadReplicas = buildReadReplicaStatus(&input.Cluster.Spec, input.State)
 	input.Cluster.Status.ActiveLeader = input.State.LeaderName
 	input.Cluster.Status.Phase = computePhase(input.State)
 
@@ -35,19 +35,19 @@ func ApplyPolicy(logger logr.Logger, input PolicyInput) recon.Result {
 }
 
 func buildReadReplicaStatus(
-	cluster *openbaov1alpha1.OpenBaoCluster,
+	spec *openbaov1alpha1.OpenBaoClusterSpec,
 	state *StatusState,
 ) *openbaov1alpha1.ReadReplicaStatus {
-	if cluster.Spec.ReadReplicas == nil {
+	if spec.ReadReplicas == nil {
 		return nil
 	}
 
 	status := &openbaov1alpha1.ReadReplicaStatus{
-		DesiredReplicas: cluster.Spec.ReadReplicas.Replicas,
+		DesiredReplicas: spec.ReadReplicas.Replicas,
 	}
 
-	status.Storage.DesiredPVCs = cluster.Spec.ReadReplicas.Replicas
-	status.Storage.StorageClassName = portworkload.StorageClass(cluster, constants.LabelValueOpenBaoWorkloadPoolReadReplica)
+	status.Storage.DesiredPVCs = spec.ReadReplicas.Replicas
+	status.Storage.StorageClassName = portworkload.StorageClass(spec, constants.LabelValueOpenBaoWorkloadPoolReadReplica)
 	if state != nil {
 		status.ReadyReplicas = state.ReadReplicaReadyReplicas
 		status.RegisteredReplicas = state.ReadReplicaRegisteredReplicas

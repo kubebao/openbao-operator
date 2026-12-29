@@ -9,135 +9,74 @@ import (
 	"github.com/kubebao/openbao-operator/internal/platform/hardenedcontract"
 )
 
-// applyAllConditions computes and sets all status conditions from cluster state.
-// This consolidates condition logic to eliminate duplicate code paths.
+// Publish conditions in a stable order and use one observation time per pass.
 func applyAllConditions(
 	cluster *openbaov1alpha1.OpenBaoCluster,
 	state *StatusState,
 	admissionStatus *admission.Status,
 	now metav1.Time,
 ) {
-	gen := cluster.Generation
-	applyPolicyReconciliationCondition(cluster, now, "")
-
-	initCond := buildInitializedCondition(state.Initialized, state.InitializedKnown)
-	initCond.ObservedGeneration = gen
-	initCond.LastTransitionTime = now
-	meta.SetStatusCondition(&cluster.Status.Conditions, initCond)
-
-	sealedCond := buildSealedCondition(state.Sealed, state.SealedKnown)
-	sealedCond.ObservedGeneration = gen
-	sealedCond.LastTransitionTime = now
-	meta.SetStatusCondition(&cluster.Status.Conditions, sealedCond)
-
-	leaderCond := buildLeaderCondition(state.LeaderCount, state.LeaderName)
-	leaderCond.ObservedGeneration = gen
-	leaderCond.LastTransitionTime = now
-	meta.SetStatusCondition(&cluster.Status.Conditions, leaderCond)
-
-	availableCond := buildAvailableCondition(cluster, state.ReadyReplicas)
-	availableCond.ObservedGeneration = gen
-	availableCond.LastTransitionTime = now
-	meta.SetStatusCondition(&cluster.Status.Conditions, availableCond)
-
-	templateCond := voterTemplateCondition(cluster.Status.Voters, cluster.Spec.Replicas)
-	templateCond.ObservedGeneration = gen
-	templateCond.LastTransitionTime = now
-	meta.SetStatusCondition(&cluster.Status.Conditions, templateCond)
-
-	degradedCond := buildDegradedCondition(cluster, state.UpgradeFailed)
-	degradedCond.ObservedGeneration = gen
-	degradedCond.LastTransitionTime = now
-	meta.SetStatusCondition(&cluster.Status.Conditions, degradedCond)
-
-	upgradingCond := buildUpgradingCondition(cluster)
-	upgradingCond.ObservedGeneration = gen
-	upgradingCond.LastTransitionTime = now
-	meta.SetStatusCondition(&cluster.Status.Conditions, upgradingCond)
-
-	backupCond := buildBackupCondition(state.BackupInProgress, state.BackupJobName)
-	backupCond.ObservedGeneration = gen
-	backupCond.LastTransitionTime = now
-	meta.SetStatusCondition(&cluster.Status.Conditions, backupCond)
-
-	userAccessCond := buildUserAccessBootstrapCondition(cluster)
-	userAccessCond.ObservedGeneration = gen
-	userAccessCond.LastTransitionTime = now
-	meta.SetStatusCondition(&cluster.Status.Conditions, userAccessCond)
-
-	storageCond := buildStorageConfiguredCondition(cluster, state)
-	storageCond.ObservedGeneration = gen
-	storageCond.LastTransitionTime = now
-	meta.SetStatusCondition(&cluster.Status.Conditions, storageCond)
-
-	readReadyCond := buildReadReplicasReadyCondition(cluster, state)
-	readReadyCond.ObservedGeneration = gen
-	readReadyCond.LastTransitionTime = now
-	meta.SetStatusCondition(&cluster.Status.Conditions, readReadyCond)
-
-	readServingCond := buildReadServingAvailableCondition(cluster, state)
-	readServingCond.ObservedGeneration = gen
-	readServingCond.LastTransitionTime = now
-	meta.SetStatusCondition(&cluster.Status.Conditions, readServingCond)
-
-	raftMembershipCond := buildRaftMembershipReadyCondition(cluster, state)
-	raftMembershipCond.ObservedGeneration = gen
-	raftMembershipCond.LastTransitionTime = now
-	meta.SetStatusCondition(&cluster.Status.Conditions, raftMembershipCond)
-	if desiredReadReplicaCount(cluster) > 0 {
-		registration := raftMembershipCond
-		registration.Type = string(openbaov1alpha1.ConditionReadReplicasRegistered)
-		meta.SetStatusCondition(&cluster.Status.Conditions, registration)
-	} else {
-		meta.RemoveStatusCondition(&cluster.Status.Conditions, string(openbaov1alpha1.ConditionReadReplicasRegistered))
+	spec, status := &cluster.Spec, &cluster.Status
+	set := func(cond metav1.Condition) {
+		cond.ObservedGeneration = cluster.Generation
+		cond.LastTransitionTime = now
+		meta.SetStatusCondition(&status.Conditions, cond)
 	}
+	applyPolicyReconciliationCondition(cluster, now, "")
+	set(buildInitializedCondition(state.Initialized, state.InitializedKnown))
+	set(buildSealedCondition(state.Sealed, state.SealedKnown))
+	set(buildLeaderCondition(state.LeaderCount, state.LeaderName))
+	set(buildAvailableCondition(spec.Replicas, state.ReadyReplicas))
+	set(voterTemplateCondition(status.Voters, spec.Replicas))
+	set(buildDegradedCondition(cluster, state.UpgradeFailed))
+	set(buildUpgradingCondition(cluster))
+	set(buildBackupCondition(state.BackupInProgress, state.BackupJobName))
+	set(buildUserAccessBootstrapCondition(spec.SelfInit))
+	set(buildStorageConfiguredCondition(spec, state))
 
-	autopilotHealthCond := buildReadReplicasAutopilotHealthyCondition(cluster, state)
-	autopilotHealthCond.ObservedGeneration = gen
-	autopilotHealthCond.LastTransitionTime = now
-	meta.SetStatusCondition(&cluster.Status.Conditions, autopilotHealthCond)
+	desired := desiredReadReplicaCount(spec.ReadReplicas)
+	set(buildReadReplicasReadyCondition(desired, state))
+	set(buildReadServingAvailableCondition(desired, state))
+	membership := buildRaftMembershipReadyCondition(desired, state)
+	set(membership)
+	if desired > 0 {
+		// The legacy condition and the reader-specific condition report the same observation.
+		membership.Type = string(openbaov1alpha1.ConditionReadReplicasRegistered)
+		set(membership)
+	} else {
+		meta.RemoveStatusCondition(&status.Conditions, string(openbaov1alpha1.ConditionReadReplicasRegistered))
+	}
+	set(buildReadReplicasAutopilotHealthyCondition(desired, state))
+	set(buildReadReplicaStorageConfiguredCondition(spec, state))
 
-	readStorageCond := buildReadReplicaStorageConfiguredCondition(cluster, state)
-	readStorageCond.ObservedGeneration = gen
-	readStorageCond.LastTransitionTime = now
-	meta.SetStatusCondition(&cluster.Status.Conditions, readStorageCond)
-
-	meta.SetStatusCondition(&cluster.Status.Conditions, metav1.Condition{
-		Type:               string(openbaov1alpha1.ConditionEtcdEncryptionWarning),
-		Status:             metav1.ConditionTrue,
-		ObservedGeneration: gen,
-		LastTransitionTime: now,
-		Reason:             ReasonEtcdEncryptionUnknown,
-		Message:            "The operator cannot verify etcd encryption status. Ensure etcd encryption at rest is enabled in your Kubernetes cluster to protect Secrets (including unseal keys and root tokens) stored in etcd.",
+	set(metav1.Condition{
+		Type:    string(openbaov1alpha1.ConditionEtcdEncryptionWarning),
+		Status:  metav1.ConditionTrue,
+		Reason:  ReasonEtcdEncryptionUnknown,
+		Message: "The operator cannot verify etcd encryption status. Ensure etcd encryption at rest is enabled in your Kubernetes cluster to protect Secrets (including unseal keys and root tokens) stored in etcd.",
 	})
 
 	unsafeAdmission := admissionStatus != nil && admissionStatus.UnsafeMode
 	if unsafeAdmission {
-		meta.SetStatusCondition(&cluster.Status.Conditions, metav1.Condition{
-			Type:               string(openbaov1alpha1.ConditionSecurityRisk),
-			Status:             metav1.ConditionTrue,
-			ObservedGeneration: gen,
-			LastTransitionTime: now,
-			Reason:             ReasonUnsafeAdmissionDisabled,
-			Message:            "Unsafe admission mode is active; required admission guardrails are not enforced.",
+		set(metav1.Condition{
+			Type:    string(openbaov1alpha1.ConditionSecurityRisk),
+			Status:  metav1.ConditionTrue,
+			Reason:  ReasonUnsafeAdmissionDisabled,
+			Message: "Unsafe admission mode is active; required admission guardrails are not enforced.",
 		})
-	} else if cluster.Spec.Profile == openbaov1alpha1.ProfileDevelopment {
-		meta.SetStatusCondition(&cluster.Status.Conditions, metav1.Condition{
-			Type:               string(openbaov1alpha1.ConditionSecurityRisk),
-			Status:             metav1.ConditionTrue,
-			ObservedGeneration: gen,
-			LastTransitionTime: now,
-			Reason:             ReasonDevelopmentProfile,
-			Message:            "Cluster is using Development profile with relaxed security. Not suitable for production.",
+	} else if spec.Profile == openbaov1alpha1.ProfileDevelopment {
+		set(metav1.Condition{
+			Type:    string(openbaov1alpha1.ConditionSecurityRisk),
+			Status:  metav1.ConditionTrue,
+			Reason:  ReasonDevelopmentProfile,
+			Message: "Cluster is using Development profile with relaxed security. Not suitable for production.",
 		})
 	} else if violation := hardenedcontract.EvaluateOpenBaoCluster(cluster); violation != nil {
-		meta.SetStatusCondition(&cluster.Status.Conditions, metav1.Condition{
-			Type:               string(openbaov1alpha1.ConditionSecurityRisk),
-			Status:             metav1.ConditionTrue,
-			ObservedGeneration: gen,
-			LastTransitionTime: now,
-			Reason:             violation.Reason,
-			Message:            violation.Message,
+		set(metav1.Condition{
+			Type:    string(openbaov1alpha1.ConditionSecurityRisk),
+			Status:  metav1.ConditionTrue,
+			Reason:  violation.Reason,
+			Message: violation.Message,
 		})
 	} else {
 		meta.RemoveStatusCondition(&cluster.Status.Conditions, string(openbaov1alpha1.ConditionSecurityRisk))
@@ -149,16 +88,14 @@ func applyAllConditions(
 		admissionSummary = admissionStatus.SummaryMessage()
 	}
 	productionStatus, productionReason, productionMessage := evaluateProductionReady(cluster, admissionReady, admissionSummary, unsafeAdmission)
-	meta.SetStatusCondition(&cluster.Status.Conditions, metav1.Condition{
-		Type:               string(openbaov1alpha1.ConditionProductionReady),
-		Status:             productionStatus,
-		ObservedGeneration: gen,
-		LastTransitionTime: now,
-		Reason:             productionReason,
-		Message:            productionMessage,
+	set(metav1.Condition{
+		Type:    string(openbaov1alpha1.ConditionProductionReady),
+		Status:  productionStatus,
+		Reason:  productionReason,
+		Message: productionMessage,
 	})
 
-	applyNodeSecurityCapabilityMismatchCondition(cluster, state, gen, now)
+	applyNodeSecurityCapabilityMismatchCondition(cluster, state, cluster.Generation, now)
 }
 
 // computePhase determines the cluster phase from state.
