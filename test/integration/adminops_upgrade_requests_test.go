@@ -15,6 +15,7 @@ import (
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/app/openbaocluster/adminopsstatus"
+	"github.com/kubebao/openbao-operator/internal/platform/statusapply"
 	"github.com/kubebao/openbao-operator/internal/port/adminops"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade"
 )
@@ -26,8 +27,10 @@ var upgradeAcknowledgementCases = []struct {
 	phase            openbaov1alpha1.BlueGreenPhase
 }{
 	{"retry", upgrade.MarkRetryRequestHandled, upgrade.RequestAcknowledgements{Retry: "handled"}, ""},
-	{"promote", upgrade.MarkPromoteRequestHandled, upgrade.RequestAcknowledgements{Promote: "handled"}, openbaov1alpha1.PhasePromoting},
-	{"rollback", upgrade.MarkRollbackRequestHandled, upgrade.RequestAcknowledgements{Rollback: "handled"}, openbaov1alpha1.PhaseRollingBack},
+	{"promote", upgrade.MarkPromoteRequestHandled,
+		upgrade.RequestAcknowledgements{Promote: "handled"}, openbaov1alpha1.PhasePromoting},
+	{"rollback", upgrade.MarkRollbackRequestHandled,
+		upgrade.RequestAcknowledgements{Rollback: "handled"}, openbaov1alpha1.PhaseRollingBack},
 }
 
 func TestAdminOpsFinalPatchPreservesUpgradeRequestSiblings(t *testing.T) {
@@ -102,7 +105,8 @@ func TestAdminOpsFinalPatchPreservesUpgradeRequestSiblings(t *testing.T) {
 				require.Equal(t, want.UpgradeRequests, stored.Status.UpgradeRequests)
 				require.Equal(t, stored.Status.UpgradeRequests, desired.Status.UpgradeRequests)
 				newer := openbaov1alpha1.UpgradeRequestConfig{Retry: "newer", Promote: "newer", Rollback: "newer"}
-				require.Equal(t, newer, upgrade.PendingRequests(stored), "acknowledging a captured token must leave newer requests pending")
+				require.Equal(t, newer, upgrade.PendingRequests(stored),
+					"acknowledging a captured token must leave newer requests pending")
 				if tt.phase != "" {
 					require.Equal(t, tt.phase, stored.Status.BlueGreen.Phase, "transition and acknowledgement must be saved together")
 					require.Equal(t, "bg-v2-persisted-operation", stored.Status.BlueGreen.OperationID)
@@ -193,4 +197,62 @@ func TestAdminOpsPendingUpgradeAcknowledgementSurvivesCheckpoint(t *testing.T) {
 			require.Equal(t, "checkpoint", stored.Status.Backup.LastFailureReason)
 		})
 	}
+}
+
+// The lock writer patches Backup while the upgrade writer applies the
+// rollback hold. Clearing either checkpoint must leave the other intact.
+func TestAdminOpsRollbackAndBackupCheckpoints(t *testing.T) {
+	cluster := newMinimalClusterObj(newTestNamespace(t), "rollback-checkpoint")
+	cluster.Spec.Upgrade = &openbaov1alpha1.UpgradeConfig{Strategy: openbaov1alpha1.UpdateStrategyBlueGreen,
+		Requests: &openbaov1alpha1.UpgradeRequestConfig{Retry: "too-early"}}
+	require.NoError(t, k8sClient.Create(ctx, cluster))
+	key := client.ObjectKeyFromObject(cluster)
+	mutate := adminopsstatus.NewMutator(k8sClient, k8sClient)
+	revision := upgrade.RequestedGreenRevision(&cluster.Spec)
+	require.NoError(t, mutate(ctx, cluster, func(obj *openbaov1alpha1.OpenBaoCluster) error {
+		obj.Status.CurrentVersion = testPreviousOpenBaoVersion
+		obj.Status.AcceptedUpgradeStrategy = openbaov1alpha1.UpdateStrategyBlueGreen
+		obj.Status.BlueGreen = &openbaov1alpha1.BlueGreenStatus{Phase: openbaov1alpha1.PhaseRollbackCleanup,
+			OperationID: "bg-v2-held", BlueRevision: "blue", GreenRevision: revision, GreenVersion: cluster.Spec.Version}
+		return nil
+	}, adminops.RespectOwnership))
+	decided := cluster.DeepCopy()
+	decided.Status.BlueGreen = &openbaov1alpha1.BlueGreenStatus{Phase: openbaov1alpha1.PhaseIdle, BlueRevision: "blue"}
+	outcome := upgrade.ReconcileResult{
+		BlueGreen: &upgrade.BlueGreenObservation{Outcome: openbaov1alpha1.UpgradeRolledBack}}
+	require.NoError(t, upgrade.CommitTransition(ctx, mutate, cluster, decided, outcome))
+	require.True(t, upgrade.RolledBackTarget(&decided.Spec, &decided.Status))
+	require.Equal(t, "too-early", decided.Status.UpgradeRequests.LastHandledRetry)
+	require.Equal(t, openbaov1alpha1.UpgradeRolledBack, decided.Status.Operations.Upgrade.Last.Outcome)
+	backup := &openbaov1alpha1.BackupOperationState{JobName: "next-backup"}
+	writeReservation := func(job *openbaov1alpha1.BackupOperationState) {
+		t.Helper()
+		reserve := func(live *openbaov1alpha1.OpenBaoCluster) error {
+			live.Status.ControllerState.Backup = job
+			return nil
+		}
+		updated, err := statusapply.MutateAndPatchOpenBaoClusterOperationLockStatusWithReader(
+			ctx, k8sClient, k8sClient, key, reserve)
+		require.NoError(t, err)
+		require.Equal(t, revision, updated.Status.ControllerState.RolledBackRevision)
+		require.Equal(t, job, updated.Status.ControllerState.Backup)
+	}
+	writeReservation(backup)
+	require.NoError(t, mutate(ctx, decided, func(obj *openbaov1alpha1.OpenBaoCluster) error {
+		upgrade.MarkPromoteRequestHandled(&obj.Status, "stale")
+		return nil
+	}, adminops.RespectOwnership))
+	require.Equal(t, backup, decided.Status.ControllerState.Backup)
+	require.Equal(t, revision, decided.Status.ControllerState.RolledBackRevision)
+	writeReservation(nil)
+	writeReservation(backup)
+	require.NoError(t, k8sClient.Get(ctx, key, cluster))
+	cluster.Spec.Upgrade.Requests.Retry = "after-rollback"
+	require.NoError(t, k8sClient.Update(ctx, cluster))
+	decided = cluster.DeepCopy()
+	decided.Status.ControllerState.RolledBackRevision = ""
+	retry := upgrade.ReconcileResult{Acknowledgements: upgrade.RequestAcknowledgements{Retry: "after-rollback"}}
+	require.NoError(t, upgrade.CommitTransition(ctx, mutate, cluster, decided, retry))
+	require.Equal(t, "after-rollback", decided.Status.UpgradeRequests.LastHandledRetry)
+	require.Equal(t, &openbaov1alpha1.ClusterControllerState{Backup: backup}, decided.Status.ControllerState)
 }

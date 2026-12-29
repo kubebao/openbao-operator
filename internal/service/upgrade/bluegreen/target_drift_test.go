@@ -10,6 +10,7 @@ import (
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
+	"github.com/kubebao/openbao-operator/internal/service/upgrade"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade/core"
 )
 
@@ -24,7 +25,7 @@ func TestCleanupPreservesTargetAfterSpecDrift(t *testing.T) {
 			cluster.Spec.ReadReplicas = &openbaov1alpha1.ReadReplicaConfig{Replicas: 1}
 			cluster.Status.BlueGreen.Phase = openbaov1alpha1.PhaseCleanup
 			manager := &Manager{}
-			cluster.Status.BlueGreen.GreenRevision = manager.calculateRevision(cluster)
+			cluster.Status.BlueGreen.GreenRevision = upgrade.RequestedGreenRevision(&cluster.Spec)
 			core.CaptureBlueGreenTarget(cluster)
 			objects := []client.Object{cluster, succeededExecutorJob(cluster, ActionRemoveBluePeers)}
 			for i := 0; i < 3; i++ {

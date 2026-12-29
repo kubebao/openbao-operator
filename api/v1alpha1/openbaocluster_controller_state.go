@@ -3,6 +3,11 @@ package v1alpha1
 // ClusterControllerState contains the information needed to resume work
 // after an interruption. Only the operator interprets these fields.
 type ClusterControllerState struct {
+	// RolledBackRevision prevents another attempt at the discarded Green
+	// target until the request changes or an administrator requests a retry.
+	// +kubebuilder:validation:Pattern="^[a-f0-9]{16}$"
+	// +optional
+	RolledBackRevision string `json:"rolledBackRevision,omitempty"`
 	// Backup identifies the Job reserved by the current backup owner.
 	// +optional
 	Backup *BackupOperationState `json:"backup,omitempty"`

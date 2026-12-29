@@ -571,14 +571,13 @@ func TestManager_EnsureBlueGreenStatus(t *testing.T) {
 	})
 }
 
-func TestManager_CalculateRevision(t *testing.T) {
+func TestRequestedGreenRevision(t *testing.T) {
 	t.Parallel()
 
-	mgr := &Manager{}
 	cluster := newBlueGreenCluster()
 
-	first := mgr.calculateRevision(cluster)
-	second := mgr.calculateRevision(cluster.DeepCopy())
+	first := upgrade.RequestedGreenRevision(&cluster.Spec)
+	second := upgrade.RequestedGreenRevision(&cluster.DeepCopy().Spec)
 	if first == "" {
 		t.Fatal("expected non-empty revision")
 	}
@@ -588,7 +587,7 @@ func TestManager_CalculateRevision(t *testing.T) {
 
 	modified := cluster.DeepCopy()
 	modified.Spec.Image = "openbao/openbao:2.6.0"
-	if got := mgr.calculateRevision(modified); got == first {
+	if got := upgrade.RequestedGreenRevision(&modified.Spec); got == first {
 		t.Fatalf("expected revision to change when spec changes, still got %q", got)
 	}
 }

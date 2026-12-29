@@ -39,6 +39,9 @@ func CommitTransition(ctx context.Context, mutate adminops.StatusMutator, origin
 			if err := applyStrategy(original, cluster, obj, &pending); err != nil {
 				return err
 			}
+			if outcome.BlueGreen != nil && outcome.BlueGreen.Outcome == openbaov1alpha1.UpgradeRolledBack {
+				recordRollback(&original.Status, obj, &pending)
+			}
 		}
 
 		return pending.ApplyTo(original.Status.UpgradeRequests, &obj.Status)
@@ -84,6 +87,9 @@ func applyStrategy(original, cluster, obj *openbaov1alpha1.OpenBaoCluster, pendi
 		reflect.DeepEqual(obj.Status.BreakGlass, original.Status.BreakGlass)
 	if !recovered && !SameStrategyState(&obj.Status, &original.Status) && !SameStrategyState(&obj.Status, &cluster.Status) {
 		return fmt.Errorf("upgrade strategy, recovery hold or BlueGreen status changed during reconciliation")
+	}
+	if err := releaseRollback(original, cluster, obj); err != nil {
+		return err
 	}
 	if enteringHold {
 		*pending = pending.forRollbackHold(original.Status.UpgradeRequests, obj.Status.UpgradeRequests)
@@ -140,5 +146,6 @@ func SameStrategyState(a, b *openbaov1alpha1.OpenBaoClusterStatus) bool {
 
 func sameBlueGreenProgress(a, b *openbaov1alpha1.OpenBaoClusterStatus) bool {
 	return a.AcceptedUpgradeStrategy == b.AcceptedUpgradeStrategy &&
+		heldRevision(a) == heldRevision(b) &&
 		reflect.DeepEqual(a.BlueGreen, b.BlueGreen)
 }

@@ -6582,8 +6582,11 @@ spec:
                         type: string
                       retry:
                         description: |-
-                          Retry requests another attempt at a failed rolling upgrade.
-                          For an older attempt without an execution ID, a new value also permits
+                          Retry requests another attempt after a failed rolling upgrade or a
+                          completed blue/green rollback. For blue/green, set a new value after
+                          rollback finishes. A value present at completion cannot start a retry.
+
+                          For an older rolling attempt without an execution ID, a new value also permits
                           deletion of a matching step-down Job without checking its creation time.
                           During a target change or completion, the request only authorizes cleanup.
 
@@ -7449,6 +7452,12 @@ spec:
                     required:
                     - jobName
                     type: object
+                  rolledBackRevision:
+                    description: |-
+                      RolledBackRevision prevents another attempt at the discarded Green
+                      target until the request changes or an administrator requests a retry.
+                    pattern: ^[a-f0-9]{16}$
+                    type: string
                 type: object
               currentVersion:
                 description: |-

@@ -152,7 +152,7 @@ func TestDiscardBeforeGreenPublication(t *testing.T) {
 	cluster.Spec.Upgrade.Requests = &openbaov1alpha1.UpgradeRequestConfig{Rollback: "2026-03-10T12:06:00Z"}
 	bg := cluster.Status.BlueGreen
 	bg.OperationID = "bg-prepublish"
-	bg.GreenRevision = (&Manager{}).calculateRevision(cluster)
+	bg.GreenRevision = upgrade.RequestedGreenRevision(&cluster.Spec)
 	core.CaptureBlueGreenTarget(cluster)
 	require.Equal(t, resourceidentity.OpenBaoSpecImage(cluster), bg.GreenImage)
 	// An older controller recorded the omitted input verbatim.

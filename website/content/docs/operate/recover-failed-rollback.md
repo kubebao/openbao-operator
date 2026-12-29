@@ -83,6 +83,9 @@ Cleanup preserves Blue data claims and shared ACME cache or audit storage. This 
 Rollback remains in `RollbackCleanup` while a Pod still references a discarded claim or a PVC is terminating. Inspect
 the remaining Pods, PVCs, and storage events. Do not remove protection finalizers or clear upgrade status to force a retry.
 
+After cleanup, check for `RolledBack` in `status.operations.upgrade.last.outcome`. If you still want the same
+target, [request another upgrade attempt](../upgrades/#retry-a-blue-green-upgrade-after-rollback).
+
 ## Restore when rollback repair is no longer trustworthy
 
 If the cluster state cannot be repaired safely, select a known-good snapshot and use the forced lock-override path in

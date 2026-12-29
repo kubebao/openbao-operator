@@ -537,8 +537,27 @@ the timestamp check. The cluster owner, step-down action, and run ID must still 
 During a target change or completion, the retry authorizes cleanup only. The operator acknowledges the
 request when it clears the old checkpoint.
 
-Each request is edge-triggered: use a new non-empty value. For blue-green rollback repair failures, use
-[Recover a failed rollback](../recover-failed-rollback/) instead of retrying blindly.
+## Retry a blue-green upgrade after rollback
+
+If rollback itself failed, [recover the rollback](../recover-failed-rollback/) first. A retry request cannot
+repair Raft membership or clear a recovery hold.
+
+When rollback finishes, the operator releases the operation lock. If the same target is still requested,
+`Upgrading=False` has reason `UpgradeRolledBack`. Blue continues serving requests. Repairing a hook or restarting
+the controller does not start another attempt.
+
+1. Check that `status.operations.upgrade.last` identifies the failed execution and its outcome is `RolledBack`.
+2. Fix the cause. Keep the requested version, image and voter count unchanged to retry the same target.
+3. Set `spec.upgrade.requests.retry` to a new non-empty value. The operator ignores a value already present when
+   rollback finishes.
+4. Check `status.upgradeRequests.lastHandledRetry` for that value. Watch `status.operations.upgrade.active` for
+   a new execution ID. The previous result remains visible until another attempt finishes.
+
+If you withdraw the upgrade, wait for the operator to observe the installed version before requesting the
+discarded target again. A different version, image reference or voter count selects a different target.
+The operator evaluates that request after cleanup without waiting for a retry.
+
+## Rollback and cleanup
 
 A blue-green upgrade can only roll back before the `Cleanup` phase, because `Cleanup` removes Blue peers from Raft.
 From `Cleanup` onward, the operator refuses `spec.upgrade.requests.rollback` and automatic rollback with a

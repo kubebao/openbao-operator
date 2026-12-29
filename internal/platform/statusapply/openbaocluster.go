@@ -31,6 +31,12 @@ func ApplyOpenBaoClusterAdminOpsStatus(
 		return fmt.Errorf("cluster is required")
 	}
 
+	// The operation lock writer owns the backup checkpoint. AdminOps
+	// applies only its own field, including during unrelated status writes.
+	var state *openbaov1alpha1.ClusterControllerState
+	if checkpoint := cluster.Status.ControllerState; checkpoint != nil && checkpoint.RolledBackRevision != "" {
+		state = &openbaov1alpha1.ClusterControllerState{RolledBackRevision: checkpoint.RolledBackRevision}
+	}
 	applyConfig, err := ToApplyConfiguration(&openbaov1alpha1.OpenBaoCluster{
 		TypeMeta: metav1.TypeMeta{
 			APIVersion: openbaov1alpha1.GroupVersion.String(),
@@ -43,6 +49,7 @@ func ApplyOpenBaoClusterAdminOpsStatus(
 		},
 		Status: openbaov1alpha1.OpenBaoClusterStatus{
 			CurrentVersion:          cluster.Status.CurrentVersion,
+			ControllerState:         state,
 			AcceptedUpgradeStrategy: cluster.Status.AcceptedUpgradeStrategy,
 			Operations:              cluster.Status.Operations,
 			Upgrade:                 cluster.Status.Upgrade,

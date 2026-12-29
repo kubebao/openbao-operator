@@ -163,8 +163,11 @@ type BlueGreenConfig struct {
 
 // UpgradeRequestConfig defines one-shot operator requests for upgrade workflows.
 type UpgradeRequestConfig struct {
-	// Retry requests another attempt at a failed rolling upgrade.
-	// For an older attempt without an execution ID, a new value also permits
+	// Retry requests another attempt after a failed rolling upgrade or a
+	// completed blue/green rollback. For blue/green, set a new value after
+	// rollback finishes. A value present at completion cannot start a retry.
+	//
+	// For an older rolling attempt without an execution ID, a new value also permits
 	// deletion of a matching step-down Job without checking its creation time.
 	// During a target change or completion, the request only authorizes cleanup.
 	//

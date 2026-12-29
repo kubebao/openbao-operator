@@ -85,7 +85,7 @@ func (m *Manager) recoverGreenTarget(ctx context.Context, cluster *openbaov1alph
 	sts, err := m.readExecutionStatefulSet(ctx, cluster, cluster.Name+"-"+revision)
 	if apierrors.IsNotFound(err) && status.Phase == openbaov1alpha1.PhaseDeployingGreen {
 		// Leave a changed target intact for the drift check or a manual rollback.
-		if revision == m.calculateRevision(cluster) {
+		if revision == upgrade.RequestedGreenRevision(&cluster.Spec) {
 			status.GreenImage = resourceidentity.OpenBaoSpecImage(cluster)
 			status.GreenVersion = cluster.Spec.Version
 			status.GreenReplicas = cluster.Spec.Replicas
@@ -129,7 +129,7 @@ func (m *Manager) promotedVersion(ctx context.Context, cluster *openbaov1alpha1.
 			}
 		}
 	}
-	if revision == m.calculateRevision(cluster) {
+	if revision == upgrade.RequestedGreenRevision(&cluster.Spec) {
 		return cluster.Spec.Version, nil
 	}
 

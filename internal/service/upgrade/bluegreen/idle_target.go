@@ -13,6 +13,7 @@ import (
 	"github.com/kubebao/openbao-operator/internal/platform/resourceownership"
 	"github.com/kubebao/openbao-operator/internal/platform/semver"
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
+	"github.com/kubebao/openbao-operator/internal/service/upgrade"
 )
 
 // reconcileVerifiedSpelling waits for Status to publish a verified spelling.
@@ -64,7 +65,7 @@ func (m *Manager) checkIdleBlueTarget(ctx context.Context, logger logr.Logger, c
 
 	// Never deploy Green over Blue, even if an earlier rolling change
 	// left the requested revision in the active StatefulSet's name.
-	if m.calculateRevision(cluster) == bg.BlueRevision {
+	if upgrade.RequestedGreenRevision(&cluster.Spec) == bg.BlueRevision {
 		return false, fmt.Errorf("upgrade target matches the active Blue revision %q: choose a distinct image reference", bg.BlueRevision)
 	}
 	return false, nil

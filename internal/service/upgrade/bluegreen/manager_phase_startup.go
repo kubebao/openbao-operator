@@ -14,6 +14,7 @@ import (
 	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 	configurationservice "github.com/kubebao/openbao-operator/internal/service/configuration"
+	"github.com/kubebao/openbao-operator/internal/service/upgrade"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade/core"
 )
 
@@ -38,7 +39,7 @@ func (m *Manager) handlePhaseIdle(ctx context.Context, logger logr.Logger, clust
 	}
 	core.CaptureBlueGreenTarget(cluster)
 	cluster.Status.BlueGreen.BlueReplicas = *sts.Spec.Replicas
-	cluster.Status.BlueGreen.GreenRevision = m.calculateRevision(cluster)
+	cluster.Status.BlueGreen.GreenRevision = upgrade.RequestedGreenRevision(&cluster.Spec)
 	return advance(openbaov1alpha1.PhaseDeployingGreen), nil
 }
 

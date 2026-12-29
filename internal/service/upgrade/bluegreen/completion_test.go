@@ -137,7 +137,7 @@ func TestLegacyCompletionUsesMatchingRevisionWithoutPodLabels(t *testing.T) {
 	manager := &Manager{}
 	bg := cluster.Status.BlueGreen
 	bg.Phase = openbaov1alpha1.PhaseCleanup
-	bg.GreenRevision = manager.calculateRevision(cluster)
+	bg.GreenRevision = upgrade.RequestedGreenRevision(&cluster.Spec)
 	core.CaptureBlueGreenTarget(cluster)
 	bg.GreenVersion = "2.5.0-build.5"
 	bg.OperationID = "legacy-attempt"
@@ -355,7 +355,7 @@ func TestBlueGreenVerifiesRetainedImageBeforeUpgrade(t *testing.T) {
 			m := &Manager{scheme: scheme, imageVerifier: verifier}
 			bg := cluster.Status.BlueGreen
 			bg.Phase = openbaov1alpha1.PhaseIdle
-			bg.BlueRevision = m.calculateRevision(cluster)
+			bg.BlueRevision = upgrade.RequestedGreenRevision(&cluster.Spec)
 			bg.BlueControllerRevision = "promoted"
 			bg.BlueImage = verified
 			if scenario == changed || scenario == collision {

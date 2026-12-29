@@ -107,7 +107,8 @@ from a newer edit to `spec.version`.
 
 For BlueGreen, `RolledBack` also covers a discarded candidate that never became a voter.
 After cleanup, the operator clears the rollback timer, reason, and retry count in `status.blueGreen`.
-Use `last.executionID` and `last.outcome` to check the completed attempt.
+Use `last.executionID` and `last.outcome` to check the completed attempt. If `Upgrading=False` has reason
+`UpgradeRolledBack`, the operator waits for [a retry or a new target](../../operate/upgrades/#retry-a-blue-green-upgrade-after-rollback).
 
 The BlueGreen upgrade counters track recorded phase changes. A rollback counts as one failure when
 recovery starts. A successful promotion can finish after the operator restores the read replicas.

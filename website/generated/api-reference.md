@@ -747,6 +747,7 @@ _Appears in:_
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
+| `rolledBackRevision` _string_ | RolledBackRevision prevents another attempt at the discarded Green<br />target until the request changes or an administrator requests a retry. |  | Pattern: `^[a-f0-9]\{16\}$` <br />Optional: \{\} <br /> |
 | `backup` _[BackupOperationState](#backupoperationstate)_ | Backup identifies the Job reserved by the current backup owner. |  | Optional: \{\} <br /> |
 
 
@@ -2952,7 +2953,7 @@ _Appears in:_
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
-| `retry` _string_ | Retry requests another attempt at a failed rolling upgrade.<br />For an older attempt without an execution ID, a new value also permits<br />deletion of a matching step-down Job without checking its creation time.<br />During a target change or completion, the request only authorizes cleanup.<br />Use a non-empty value that differs from status.upgradeRequests.lastHandledRetry,<br />such as an RFC3339 timestamp. |  | MinLength: 1 <br />Optional: \{\} <br /> |
+| `retry` _string_ | Retry requests another attempt after a failed rolling upgrade or a<br />completed blue/green rollback. For blue/green, set a new value after<br />rollback finishes. A value present at completion cannot start a retry.<br />For an older rolling attempt without an execution ID, a new value also permits<br />deletion of a matching step-down Job without checking its creation time.<br />During a target change or completion, the request only authorizes cleanup.<br />Use a non-empty value that differs from status.upgradeRequests.lastHandledRetry,<br />such as an RFC3339 timestamp. |  | MinLength: 1 <br />Optional: \{\} <br /> |
 | `promote` _string_ | Promote requests promotion of a held blue/green upgrade when changed to a<br />new non-empty value while spec.upgrade.blueGreen.autoPromote=false.<br />The operator compares this value against<br />status.upgradeRequests.lastHandledPromote and acts only when the value<br />changes. Recommended value is an RFC3339 timestamp string. |  | MinLength: 1 <br />Optional: \{\} <br /> |
 | `rollback` _string_ | Rollback requests a manual abort or rollback of the current blue/green<br />upgrade when changed to a new non-empty value.<br />The operator compares this value against<br />status.upgradeRequests.lastHandledRollback and acts only when the value<br />changes. Recommended value is an RFC3339 timestamp string. |  | MinLength: 1 <br />Optional: \{\} <br /> |
 

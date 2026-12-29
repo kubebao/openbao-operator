@@ -342,7 +342,7 @@ resources:
         rationale: A changed non-empty value requests promotion of a held blue-green upgrade.
       - path: spec.upgrade.requests.retry
         mutability: request-token
-        rationale: A changed non-empty value requests retry of the current failed rolling upgrade.
+        rationale: A new non-empty value requests a retry after a rolling failure or a completed blue-green rollback.
       - path: spec.upgrade.requests.rollback
         mutability: request-token
         rationale: A changed non-empty value requests abort or rollback of the current blue-green upgrade.

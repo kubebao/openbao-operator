@@ -30,7 +30,7 @@ func applyAllConditions(
 	set(buildAvailableCondition(spec.Replicas, state.ReadyReplicas))
 	set(voterTemplateCondition(status.Voters, spec.Replicas))
 	set(buildDegradedCondition(spec, status, state.UpgradeFailed))
-	set(buildUpgradingCondition(status, spec.Version))
+	set(buildUpgradingCondition(status, spec))
 	set(buildBackupCondition(state.BackupInProgress, state.BackupJobName))
 	set(buildUserAccessBootstrapCondition(spec.SelfInit))
 	set(buildStorageConfiguredCondition(spec, state))

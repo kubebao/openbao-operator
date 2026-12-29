@@ -133,6 +133,19 @@ func TestBuildDegradedCondition(t *testing.T) {
 	}
 }
 
+func TestRollbackRetryCondition(t *testing.T) {
+	t.Parallel()
+	spec := openbaov1alpha1.OpenBaoClusterSpec{Version: "2.6.3", Replicas: 3}
+	status := openbaov1alpha1.OpenBaoClusterStatus{CurrentVersion: "2.6.2",
+		ControllerState: &openbaov1alpha1.ClusterControllerState{RolledBackRevision: portworkload.OpenBaoClusterRevision("2.6.3", "", 3)}}
+	cond := buildUpgradingCondition(&status, &spec)
+	assert.Equal(t, metav1.ConditionFalse, cond.Status)
+	assert.Equal(t, "UpgradeRolledBack", cond.Reason)
+	assert.Contains(t, cond.Message, "spec.upgrade.requests.retry")
+	spec.Version = "2.6.4"
+	assert.Equal(t, reasonIdle, buildUpgradingCondition(&status, &spec).Reason)
+}
+
 func TestBuildUpgradingCondition(t *testing.T) {
 	tests := []struct {
 		name       string
@@ -228,7 +241,7 @@ func TestBuildUpgradingCondition(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			cond := buildUpgradingCondition(&tt.cluster.Status, tt.cluster.Spec.Version)
+			cond := buildUpgradingCondition(&tt.cluster.Status, &tt.cluster.Spec)
 
 			assert.Equal(t, string(openbaov1alpha1.ConditionUpgrading), cond.Type)
 			assert.Equal(t, tt.wantStatus, cond.Status)

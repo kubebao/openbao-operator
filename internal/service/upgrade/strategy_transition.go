@@ -413,6 +413,9 @@ func normalizeStrategyTransitionStatus(
 	activeStatefulSet *appsv1.StatefulSet,
 ) {
 	cluster.Status.Upgrade = nil
+	if state := cluster.Status.ControllerState; state != nil {
+		state.RolledBackRevision = ""
+	}
 	if desired == openbaov1alpha1.UpdateStrategyBlueGreen {
 		image := containerImage(activeStatefulSet.Spec.Template.Spec.Containers, constants.ContainerBao)
 		if portworkload.SettledVoterPromotion(cluster, activeStatefulSet) {

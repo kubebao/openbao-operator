@@ -21,7 +21,7 @@ func blueGreenInProgress(bg *openbaov1alpha1.BlueGreenStatus) bool {
 
 // The recorded target takes precedence over a later spec edit. Only older
 // BlueGreen checkpoints can lack a target and need the requested version.
-func buildUpgradingCondition(status *openbaov1alpha1.OpenBaoClusterStatus, requestedVersion string) metav1.Condition {
+func buildUpgradingCondition(status *openbaov1alpha1.OpenBaoClusterStatus, spec *openbaov1alpha1.OpenBaoClusterSpec) metav1.Condition {
 	cond := metav1.Condition{Type: string(openbaov1alpha1.ConditionUpgrading), Status: metav1.ConditionTrue, Reason: ReasonInProgress}
 	rolling, bg := status.Upgrade, status.BlueGreen
 	switch {
@@ -33,8 +33,12 @@ func buildUpgradingCondition(status *openbaov1alpha1.OpenBaoClusterStatus, reque
 		from, to := rollingVersionRange(rolling)
 		cond.Message = fmt.Sprintf("Rolling upgrade from %s to %s is in progress (partition=%d).", from, to, rolling.CurrentPartition)
 	case blueGreenInProgress(bg):
-		from, to := blueGreenVersionRange(status, requestedVersion)
+		from, to := blueGreenVersionRange(status, spec.Version)
 		cond.Message = buildBlueGreenUpgradeMessage(bg, from, to, status.BreakGlass, manualApprovalRequired(bg, status.Operations))
+	case upgrade.RolledBackTarget(spec, status):
+		cond.Status = metav1.ConditionFalse
+		cond.Reason = "UpgradeRolledBack"
+		cond.Message = fmt.Sprintf("Blue-green upgrade to %s rolled back. Fix the cause, then set %s to a new value to retry.", spec.Version, upgradeRequestRetryFieldPath)
 	default:
 		cond.Status = metav1.ConditionFalse
 		cond.Reason = reasonIdle

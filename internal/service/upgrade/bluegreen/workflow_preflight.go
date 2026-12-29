@@ -94,6 +94,9 @@ func (m *Manager) prepareBlueGreenReconcile(
 	}
 
 	m.handleUnexpectedPromoteRequest(logger, cluster, acknowledgements)
+	if result, done := reconcileRolledBackTarget(cluster, acknowledgements); done {
+		return result, true, nil
+	}
 
 	if handled, res, err := m.maybeAcquireUpgradeLock(ctx, logger, cluster); handled || err != nil {
 		return res, true, err
@@ -164,7 +167,13 @@ func (m *Manager) maybeAcquireUpgradeLock(ctx context.Context, logger logr.Logge
 	if !upgradeActive && (cluster.Status.CurrentVersion == "" || cluster.Status.CurrentVersion == cluster.Spec.Version) {
 		return false, recon.Result{}, nil
 	}
-	lockResult, err := core.AcquireUpgradeLockWithReader(ctx, m.reader, m.client, logger, cluster, fmt.Sprintf("blue/green upgrade phase %s", phase))
+	lockResult, err := core.AcquireUpgradeLockWithReaderIf(ctx, m.reader, m.client, logger, cluster, fmt.Sprintf("blue/green upgrade phase %s", phase), func(live *openbaov1alpha1.OpenBaoCluster) error {
+		// A cached idle observation can predate the rollback receipt.
+		if state := live.Status.ControllerState; state != nil && state.RolledBackRevision != "" {
+			return fmt.Errorf("blue/green retry requires a committed release")
+		}
+		return nil
+	})
 	if err != nil {
 		return true, recon.Result{}, fmt.Errorf("failed to acquire upgrade operation lock: %w", err)
 	}
@@ -251,7 +260,7 @@ func (m *Manager) maybeHandleTargetRevisionDrift(logger logr.Logger, cluster *op
 		return false, recon.Result{}, nil
 	}
 
-	desiredGreenRevision := m.calculateRevision(cluster)
+	desiredGreenRevision := upgrade.RequestedGreenRevision(&cluster.Spec)
 	if cluster.Status.BlueGreen.GreenRevision == desiredGreenRevision {
 		return false, recon.Result{}, nil
 	}
@@ -291,4 +300,19 @@ func (m *Manager) maybeAbortUpgrade(ctx context.Context, logger logr.Logger, clu
 	}
 	result, err := m.recoverUpgrade(logger, cluster, "Green Pod failed before promotion")
 	return true, result, err
+}
+
+// Hold an unchanged target without an operation lock. Commit the release
+// and any retry receipt before a later pass can drain readers or run a Job.
+func reconcileRolledBackTarget(cluster *openbaov1alpha1.OpenBaoCluster, ack *upgrade.RequestAcknowledgements) (recon.Result, bool) {
+	state := cluster.Status.ControllerState
+	if state == nil || state.RolledBackRevision == "" || core.CurrentBlueGreenPhase(cluster.Status.BlueGreen) != openbaov1alpha1.PhaseIdle {
+		return recon.Result{}, false
+	}
+	ack.Retry = upgrade.PendingRequests(cluster).Retry
+	if ack.Retry == "" && upgrade.RolledBackTarget(&cluster.Spec, &cluster.Status) {
+		return recon.Result{}, true
+	}
+	state.RolledBackRevision = ""
+	return requeueShort(), true
 }
