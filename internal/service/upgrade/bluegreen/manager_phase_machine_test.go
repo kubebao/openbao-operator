@@ -2,6 +2,7 @@ package bluegreen
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -86,7 +87,7 @@ func succeededExecutorJob(cluster *openbaov1alpha1.OpenBaoCluster, action upgrad
 }
 
 func succeededExecutorJobWithRunID(cluster *openbaov1alpha1.OpenBaoCluster, action upgrade.ExecutorAction, runID string) *batchv1.Job {
-	return managedBlueGreenJob(&batchv1.Job{
+	job := managedBlueGreenJob(&batchv1.Job{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      upgrade.ExecutorJobName(cluster.Name, action, runID, cluster.Status.BlueGreen.BlueRevision, cluster.Status.BlueGreen.GreenRevision),
 			Namespace: cluster.Namespace,
@@ -99,6 +100,16 @@ func succeededExecutorJobWithRunID(cluster *openbaov1alpha1.OpenBaoCluster, acti
 			Succeeded: 1,
 		},
 	}, cluster)
+	if action == ActionRemoveGreenPeers {
+		job.Annotations["openbao.org/upgrade-run-id"] = runID
+		job.Annotations["openbao.org/upgrade-action"] = string(action)
+		job.Spec.Template.Spec.Containers = []corev1.Container{{Name: "upgrade-executor", Env: []corev1.EnvVar{
+			{Name: constants.EnvClusterReplicas, Value: fmt.Sprint(upgrade.BlueGreenTargetReplicas(cluster))},
+			{Name: constants.EnvUpgradeGreenRevision, Value: cluster.Status.BlueGreen.GreenRevision},
+			{Name: constants.EnvUpgradeAction, Value: string(action)},
+		}}}
+	}
+	return job
 }
 
 func failedExecutorJobWithRunID(cluster *openbaov1alpha1.OpenBaoCluster, action upgrade.ExecutorAction, runID string) *batchv1.Job {
@@ -863,6 +874,7 @@ func TestHandlePhaseRollbackCleanup_FinalizesRollback(t *testing.T) {
 	scheme := newBlueGreenTestScheme(t)
 	cluster := newPhaseMachineCluster()
 	cluster.Status.BlueGreen.Phase = openbaov1alpha1.PhaseRollbackCleanup
+	cluster.Status.BlueGreen.GreenReplicas = cluster.Spec.Replicas
 	cluster.Status.BlueGreen.RollbackReason = "cleanup failed"
 	cluster.Status.OperationLock = &openbaov1alpha1.OperationLockStatus{
 		Operation: openbaov1alpha1.ClusterOperationUpgrade,
@@ -876,6 +888,7 @@ func TestHandlePhaseRollbackCleanup_FinalizesRollback(t *testing.T) {
 			Namespace: cluster.Namespace,
 		},
 	}
+	greenStatefulSet.Spec.Replicas = &cluster.Spec.Replicas
 	greenStatefulSet.OwnerReferences = job.OwnerReferences
 	greenStatefulSet.Annotations = job.Annotations
 	greenStatefulSet.Spec.Template.Labels = map[string]string{constants.LabelOpenBaoRevision: "green"}

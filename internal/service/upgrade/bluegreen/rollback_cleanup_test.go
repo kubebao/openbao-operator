@@ -2,6 +2,7 @@ package bluegreen
 
 import (
 	"context"
+	"fmt"
 	"testing"
 
 	"github.com/go-logr/logr"
@@ -33,6 +34,7 @@ func TestRollbackCleanupWaitsForTerminatingPodsAndRetiresData(t *testing.T) {
 	t.Parallel()
 	cluster := newPhaseMachineCluster()
 	cluster.Status.BlueGreen.Phase = openbaov1alpha1.PhaseRollbackCleanup
+	cluster.Status.BlueGreen.GreenReplicas = cluster.Spec.Replicas
 	cluster.Status.BlueGreen.OperationID = "bg-v2-rollback"
 	green := rollbackDataClaim(cluster, "data-example-green-0")
 	green.Finalizers = []string{"test.example/hold"}
@@ -76,6 +78,61 @@ func TestRollbackCleanupWaitsForTerminatingPodsAndRetiresData(t *testing.T) {
 		require.Equal(t, preserved.UID, got.UID)
 		require.Nil(t, got.DeletionTimestamp)
 	}
+}
+
+func TestRollbackCannotUseRequestedSizeForMissingGreen(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	cluster := newPhaseMachineCluster()
+	bg := cluster.Status.BlueGreen
+	bg.Phase, bg.OperationID = openbaov1alpha1.PhaseRollbackCleanup, "legacy"
+	bg.BlueReplicas = 3
+	cluster.Status.OperationLock = &openbaov1alpha1.OperationLockStatus{Operation: openbaov1alpha1.ClusterOperationUpgrade, Holder: core.UpgradeOperationLockHolder}
+	// The old executor used the three requested voters. Its success cannot
+	// account for Green ordinals 3 and 4 when the original count is lost.
+	removal := succeededExecutorJobWithRunID(cluster, ActionRemoveGreenPeers, rollbackRunID(cluster))
+	objects := make([]client.Object, 0, 7)
+	objects = append(objects, cluster, removal)
+	for i := range 5 {
+		objects = append(objects, rollbackDataClaim(cluster, fmt.Sprintf("data-example-green-%d", i)))
+	}
+	scheme := newBlueGreenTestScheme(t)
+	cli := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(cluster).WithObjects(objects...).Build()
+	m := &Manager{client: cli, reader: cli, scheme: scheme, clusterOps: &clusterOpsStub{ok: true, podName: "example-blue-0"}}
+	_, err := m.Reconcile(ctx, logr.Discard(), cluster)
+	claims := &corev1.PersistentVolumeClaimList{}
+	require.NoError(t, cli.List(ctx, claims))
+	require.Len(t, claims.Items, 5)
+	require.ErrorContains(t, err, "recover Green target")
+	require.Zero(t, bg.GreenReplicas)
+	require.NotNil(t, cluster.Status.OperationLock)
+	require.Equal(t, openbaov1alpha1.PhaseRollbackCleanup, bg.Phase)
+}
+
+func TestRollbackPersistsRecoveredCountBeforeCheckingRemoval(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	cluster := newPhaseMachineCluster()
+	bg := cluster.Status.BlueGreen
+	bg.Phase, bg.OperationID = openbaov1alpha1.PhaseRollbackCleanup, "legacy"
+	bg.BlueReplicas = cluster.Spec.Replicas
+	cluster.Status.OperationLock = &openbaov1alpha1.OperationLockStatus{Operation: openbaov1alpha1.ClusterOperationUpgrade, Holder: core.UpgradeOperationLockHolder}
+	removal := succeededExecutorJobWithRunID(cluster, ActionRemoveGreenPeers, rollbackRunID(cluster))
+	sts := executionTestStatefulSet(cluster, bg.GreenRevision, 5, cluster.Spec.Image)
+	scheme := newBlueGreenTestScheme(t)
+	cli := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(cluster).WithObjects(cluster, removal, sts).Build()
+	m := &Manager{client: cli, reader: cli, scheme: scheme, clusterOps: &clusterOpsStub{ok: true, podName: "example-blue-0"}}
+	_, err := m.Reconcile(ctx, logr.Discard(), cluster)
+	require.NoError(t, err)
+	require.EqualValues(t, 5, bg.GreenReplicas)
+	require.NoError(t, cli.Get(ctx, client.ObjectKeyFromObject(sts), sts))
+	require.NoError(t, cli.Status().Update(ctx, cluster))
+	restarted := cluster.DeepCopy()
+	require.NoError(t, cli.Get(ctx, client.ObjectKeyFromObject(cluster), restarted))
+	_, err = m.Reconcile(ctx, logr.Discard(), restarted)
+	require.ErrorContains(t, err, "Green membership")
+	require.NoError(t, cli.Get(ctx, client.ObjectKeyFromObject(sts), sts))
+	require.NotNil(t, restarted.Status.OperationLock)
 }
 
 func TestDiscardBeforeGreenPublication(t *testing.T) {
@@ -129,6 +186,7 @@ func TestManualDiscardWaitsForPeerRemovalAndStorage(t *testing.T) {
 	cluster.Spec.Upgrade.Requests = &openbaov1alpha1.UpgradeRequestConfig{Rollback: "2026-03-10T12:05:00Z"}
 	cluster.Status.OperationLock = &openbaov1alpha1.OperationLockStatus{Operation: openbaov1alpha1.ClusterOperationUpgrade, Holder: core.UpgradeOperationLockHolder}
 	sts := newManagedCleanupStatefulSet(cluster, bg.GreenRevision)
+	sts.Spec.Replicas = &bg.GreenReplicas
 	claim := rollbackDataClaim(cluster, "data-example-green-0")
 	peerRemoval := succeededExecutorJobWithRunID(cluster, ActionRemoveGreenPeers, rollbackRunID(cluster))
 	completed := peerRemoval.Status.DeepCopy()
@@ -178,6 +236,7 @@ func TestDiscardCannotRaceJoin(t *testing.T) {
 	t.Parallel()
 	cluster := newPhaseMachineCluster()
 	cluster.Status.BlueGreen.Phase = openbaov1alpha1.PhaseRollbackCleanup
+	cluster.Status.BlueGreen.GreenReplicas = cluster.Spec.Replicas
 	join := succeededExecutorJob(cluster, ActionJoinGreenNonVoters)
 	join.Labels = map[string]string{constants.LabelOpenBaoCluster: cluster.Name, constants.LabelOpenBaoComponent: upgrade.ComponentUpgrade}
 	join.Annotations["openbao.org/upgrade-action"] = string(ActionJoinGreenNonVoters)
@@ -203,6 +262,9 @@ func TestRetireRollbackGreenDataOwnershipAndReferences(t *testing.T) {
 		wantDelete bool
 	}{
 		{name: "owned discarded data", wantDelete: true},
+		{name: "claim outside removal bounds", alter: func(c *openbaov1alpha1.OpenBaoCluster, _ *corev1.PersistentVolumeClaim) []client.Object {
+			return []client.Object{rollbackDataClaim(c, "data-example-green-4")}
+		}, wantErr: true},
 		{name: "another cluster UID", alter: func(_ *openbaov1alpha1.OpenBaoCluster, p *corev1.PersistentVolumeClaim) []client.Object {
 			p.Annotations[constants.AnnotationOpenBaoOwnerUID] = "other"
 			return nil
@@ -231,6 +293,7 @@ func TestRetireRollbackGreenDataOwnershipAndReferences(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			cluster := newPhaseMachineCluster()
 			cluster.Status.BlueGreen.Phase = openbaov1alpha1.PhaseRollbackCleanup
+			cluster.Status.BlueGreen.GreenReplicas = cluster.Spec.Replicas
 			claim := rollbackDataClaim(cluster, "data-example-green-0")
 			objects := []client.Object{claim}
 			if tc.alter != nil {
@@ -261,7 +324,9 @@ func TestRetireRollbackGreenStatefulSetGuards(t *testing.T) {
 		t.Run(map[bool]string{false: "foreign", true: "owned"}[owned], func(t *testing.T) {
 			cluster := newPhaseMachineCluster()
 			cluster.Status.BlueGreen.Phase = openbaov1alpha1.PhaseRollbackCleanup
+			cluster.Status.BlueGreen.GreenReplicas = cluster.Spec.Replicas
 			sts := &appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{Name: "example-green", Namespace: cluster.Namespace, UID: "green-sts", Finalizers: []string{"test.example/hold"}}}
+			sts.Spec.Replicas = &cluster.Spec.Replicas
 			if owned {
 				proof := succeededExecutorJob(cluster, ActionJoinGreenNonVoters)
 				sts.OwnerReferences, sts.Annotations = proof.OwnerReferences, proof.Annotations
@@ -285,6 +350,7 @@ func TestRetireRollbackDataUsesDeletePreconditions(t *testing.T) {
 	t.Parallel()
 	cluster := newPhaseMachineCluster()
 	cluster.Status.BlueGreen.Phase = openbaov1alpha1.PhaseRollbackCleanup
+	cluster.Status.BlueGreen.GreenReplicas = cluster.Spec.Replicas
 	claim := rollbackDataClaim(cluster, "data-example-green-0")
 	c := fake.NewClientBuilder().WithScheme(newBlueGreenTestScheme(t)).WithObjects(claim).Build()
 	writer := interceptor.NewClient(c, interceptor.Funcs{Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
@@ -313,6 +379,7 @@ func TestRollbackCleanupRequiresRemovedPeersAndBlueLeader(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			cluster := newPhaseMachineCluster()
 			cluster.Status.BlueGreen.Phase = openbaov1alpha1.PhaseRollbackCleanup
+			cluster.Status.BlueGreen.GreenReplicas = cluster.Spec.Replicas
 			job := succeededExecutorJobWithRunID(cluster, ActionRemoveGreenPeers, rollbackRunID(cluster))
 			if !tc.removed {
 				job.Status.Conditions = nil

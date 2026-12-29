@@ -137,8 +137,18 @@ func (m *Manager) reconcile(ctx context.Context, logger logr.Logger, cluster *op
 		return result, nil
 	}
 
+	bg := cluster.Status.BlueGreen
+	recoveringCleanup := bg != nil && bg.Phase == openbaov1alpha1.PhaseRollbackCleanup && bg.GreenReplicas <= 0
 	if err := m.ensureExecutionState(ctx, cluster); err != nil {
 		return recon.Result{}, err
+	}
+	if recoveringCleanup {
+		// Commit the recovered bound before removing the only StatefulSet
+		// that can supply it. A failed status write must be safe to repeat.
+		if bg.GreenReplicas <= 0 {
+			return recon.Result{}, errors.New("cannot recover Green membership without a revision")
+		}
+		return requeueShort(), nil
 	}
 
 	if handled, result, err := m.handleManualRollbackRequest(logger, cluster, acknowledgements); handled || err != nil {

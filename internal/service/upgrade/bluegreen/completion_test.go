@@ -145,11 +145,51 @@ func TestLegacyCompletionUsesMatchingRevisionWithoutPodLabels(t *testing.T) {
 	require.Equal(t, cluster.Spec.Version, bg.GreenVersion)
 }
 
+const (
+	savedLabel = "saved label"
+	otherOwner = "different cluster"
+)
+
+func legacyPromotedObjects(name string, cluster *openbaov1alpha1.OpenBaoCluster, sts *appsv1.StatefulSet, pod *corev1.Pod) []client.Object {
+	bg := cluster.Status.BlueGreen
+	before, voter := sts.DeepCopy(), pod.DeepCopy()
+	objects := []client.Object{before, voter}
+	switch name {
+	case "missing label":
+		delete(voter.Labels, portopenbao.LabelVersion)
+	case "invalid label":
+		voter.Labels[portopenbao.LabelVersion] = "unknown"
+	case "ambiguous version", savedLabel:
+		voter.Labels[portopenbao.LabelVersion] = "2.5.0-build.5"
+		if name == savedLabel {
+			// Older controllers persisted a Pod label while recovering the image and count.
+			bg.GreenVersion = voter.Labels[portopenbao.LabelVersion]
+		}
+	case "read replica":
+		voter.Labels = resourceidentity.ReadReplicaPodSelectorLabels(cluster)
+		voter.Labels[portopenbao.LabelVersion] = cluster.Status.CurrentVersion
+	case "previous controller":
+		voter.OwnerReferences[0].UID = "retired-uid"
+	case "terminating voter":
+		now := metav1.Now()
+		voter.DeletionTimestamp, voter.Finalizers = &now, []string{"example.com/wait"}
+	case otherOwner:
+		before.OwnerReferences[0].UID = "previous-cluster"
+	case "out of range":
+		voter.Name = sts.Name + "-3"
+	case "conflicting versions":
+		other := voter.DeepCopy()
+		other.Name, other.UID = sts.Name+"-1", "other-uid"
+		other.Labels[portopenbao.LabelVersion] = cluster.Status.CurrentVersion
+		objects = append(objects, other)
+	}
+	return objects
+}
+
 func TestLegacyCompletionWaitsForPromotedVoterVersion(t *testing.T) {
-	const savedLabel = "saved label"
 	for _, name := range []string{
 		"missing label", "invalid label", "previous controller", "terminating voter",
-		"different cluster", "out of range", "conflicting versions", "read replica", "ambiguous version", savedLabel,
+		otherOwner, "out of range", "conflicting versions", "read replica", "ambiguous version", savedLabel,
 	} {
 		t.Run(name, func(t *testing.T) {
 			cluster := newPhaseMachineCluster()
@@ -161,8 +201,6 @@ func TestLegacyCompletionWaitsForPromotedVoterVersion(t *testing.T) {
 			}
 			sts := executionTestStatefulSet(cluster, bg.BlueRevision, 3, cluster.Spec.Image)
 			sts.UID = promotedSetUID
-			sts.OwnerReferences = []metav1.OwnerReference{*metav1.NewControllerRef(cluster, openbaov1alpha1.GroupVersion.WithKind("OpenBaoCluster"))}
-			require.NoError(t, resourceownership.SetOwnerUIDAnnotation(sts, cluster))
 			sts.Spec.Template.Labels = resourceidentity.VoterPodSelectorLabelsWithRevision(cluster, bg.BlueRevision)
 			pod := newRevisionPod(cluster, bg.BlueRevision, sts.Name+"-0")
 			pod.UID = "voter-uid"
@@ -170,59 +208,38 @@ func TestLegacyCompletionWaitsForPromotedVoterVersion(t *testing.T) {
 			pod.Labels = resourceidentity.VoterPodSelectorLabelsWithRevision(cluster, bg.BlueRevision)
 			pod.Labels[portopenbao.LabelVersion] = cluster.Spec.Version
 			cluster.Spec.Version, cluster.Spec.Image = "2.6.0", "openbao:2.6.0"
-			before, voter := sts.DeepCopy(), pod.DeepCopy()
-			objects := []client.Object{before, voter}
-			switch name {
-			case "missing label":
-				delete(voter.Labels, portopenbao.LabelVersion)
-			case "invalid label":
-				voter.Labels[portopenbao.LabelVersion] = "unknown"
-			case "ambiguous version", savedLabel:
-				voter.Labels[portopenbao.LabelVersion] = "2.5.0-build.5"
-				if name == savedLabel {
-					// Older controllers persisted a Pod label while recovering the image and count.
-					bg.GreenVersion = voter.Labels[portopenbao.LabelVersion]
-				}
-			case "read replica":
-				voter.Labels = resourceidentity.ReadReplicaPodSelectorLabels(cluster)
-				voter.Labels[portopenbao.LabelVersion] = cluster.Status.CurrentVersion
-			case "previous controller":
-				voter.OwnerReferences[0].UID = "retired-uid"
-			case "terminating voter":
-				now := metav1.Now()
-				voter.DeletionTimestamp, voter.Finalizers = &now, []string{"example.com/wait"}
-			case "different cluster":
-				before.OwnerReferences[0].UID = "previous-cluster"
-			case "out of range":
-				voter.Name = sts.Name + "-3"
-			case "conflicting versions":
-				other := voter.DeepCopy()
-				other.Name, other.UID = sts.Name+"-1", "other-uid"
-				other.Labels[portopenbao.LabelVersion] = cluster.Status.CurrentVersion
-				objects = append(objects, other)
-			}
+			objects := legacyPromotedObjects(name, cluster, sts, pod)
 			reconcile := func(objects ...client.Object) error {
 				t.Helper()
 				c := fake.NewClientBuilder().WithScheme(newBlueGreenTestScheme(t)).
 					WithStatusSubresource(cluster).WithObjects(cluster).WithObjects(objects...).Build()
 				manager := &Manager{client: c, reader: c}
-				require.NoError(t, manager.ensureExecutionState(t.Context(), cluster))
+				if err := manager.ensureExecutionState(t.Context(), cluster); err != nil {
+					return err
+				}
 				_, err := manager.handlePhaseRestoringReadReplicas(t.Context(), logr.Discard(), cluster)
 				return err
 			}
 			originalVersion := bg.GreenVersion
 			err := reconcile(objects...)
-			if name == "ambiguous version" || name == savedLabel {
+			switch name {
+			case otherOwner:
+				require.ErrorContains(t, err, "does not identify this cluster and revision")
+				require.Empty(t, bg.GreenImage)
+				require.Zero(t, bg.GreenReplicas)
+			case "ambiguous version", savedLabel:
 				// No trust bundle is available for the voter health read.
 				require.True(t, apierrors.IsNotFound(err), "expected missing trust bundle, got %v", err)
-			} else {
+			default:
 				require.NoError(t, err)
 			}
 			require.Equal(t, openbaov1alpha1.PhaseRestoringReadReplicas, bg.Phase)
 			require.NotNil(t, cluster.Status.OperationLock)
 			require.Equal(t, originalVersion, bg.GreenVersion)
-			require.NotEmpty(t, bg.GreenImage)
-			require.EqualValues(t, 3, bg.GreenReplicas)
+			if name != otherOwner {
+				require.NotEmpty(t, bg.GreenImage)
+				require.EqualValues(t, 3, bg.GreenReplicas)
+			}
 
 			// A restarted manager must retry even after it recovered the image and counts.
 			require.NoError(t, reconcile(sts, pod))

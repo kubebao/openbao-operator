@@ -68,16 +68,13 @@ func greenTargetRevision(status *openbaov1alpha1.BlueGreenStatus) string {
 
 func (m *Manager) recoverGreenTarget(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster) error {
 	status := cluster.Status.BlueGreen
-	if status.GreenReplicas > 0 && status.GreenImage != "" {
+	// Cleanup only needs the original membership bound and revision. A
+	// successful executor with today's smaller count cannot retire all data.
+	if status.GreenReplicas > 0 && (status.GreenImage != "" || status.Phase == openbaov1alpha1.PhaseRollbackCleanup) {
 		return nil
 	}
 	revision := greenTargetRevision(status)
 	sts, err := m.readExecutionStatefulSet(ctx, cluster, cluster.Name+"-"+revision)
-	if apierrors.IsNotFound(err) && status.Phase == openbaov1alpha1.PhaseRollbackCleanup {
-		// Green can be absent before publication or after deletion.
-		// Peer removal and retirement use the persisted revision.
-		return nil
-	}
 	if apierrors.IsNotFound(err) && status.Phase == openbaov1alpha1.PhaseDeployingGreen {
 		// Leave a changed target intact for the drift check or a manual rollback.
 		if revision == m.calculateRevision(cluster) {
@@ -85,18 +82,22 @@ func (m *Manager) recoverGreenTarget(ctx context.Context, cluster *openbaov1alph
 			status.GreenVersion = cluster.Spec.Version
 			status.GreenReplicas = cluster.Spec.Replicas
 		}
-		return nil
+		if status.GreenReplicas > 0 {
+			return nil
+		}
 	}
 	if err != nil {
 		return fmt.Errorf("recover Green target: %w", err)
 	}
-	status.GreenReplicas = *sts.Spec.Replicas
-	for _, container := range sts.Spec.Template.Spec.Containers {
-		if container.Name == constants.ContainerBao {
-			status.GreenImage = container.Image
-			break
-		}
+	if sts.Spec.Template.Labels[constants.LabelOpenBaoRevision] != revision ||
+		!resourceownership.HasManagedControllerOwnerProof(sts, cluster, openbaov1alpha1.GroupVersion.WithKind("OpenBaoCluster")) {
+		return fmt.Errorf("recover Green target: StatefulSet %s does not identify this cluster and revision", sts.Name)
 	}
+	if status.GreenReplicas > 0 && status.GreenReplicas != *sts.Spec.Replicas {
+		return fmt.Errorf("recover Green target: replica count changed on StatefulSet %s", sts.Name)
+	}
+	status.GreenReplicas = *sts.Spec.Replicas
+	status.GreenImage = portworkload.OpenBaoContainerImage(&sts.Spec.Template.Spec)
 	if status.GreenImage == "" {
 		return fmt.Errorf("recover Green target: StatefulSet %s has no OpenBao image", sts.Name)
 	}

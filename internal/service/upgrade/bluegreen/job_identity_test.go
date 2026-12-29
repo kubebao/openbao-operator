@@ -39,6 +39,8 @@ func TestExecutorJobsAreScopedToUpgradeOperation(t *testing.T) {
 					cluster.Status.BlueGreen.OperationID = ""
 					manager.recordBlueGreenUpgradeStart(logr.Discard(), cluster)
 				}
+				// Recovery establishes the original membership before dispatch.
+				core.CaptureBlueGreenTarget(cluster)
 				previousID := cluster.Status.BlueGreen.OperationID
 				run := func() bool {
 					t.Helper()
@@ -77,6 +79,7 @@ func TestExecutorJobsAreScopedToUpgradeOperation(t *testing.T) {
 				require.NotEqual(t, previousID, cluster.Status.BlueGreen.OperationID)
 				cluster.Status.BlueGreen.BlueRevision = blueRevision
 				cluster.Status.BlueGreen.GreenRevision = greenRevision
+				core.CaptureBlueGreenTarget(cluster)
 				require.False(t, run(), "a new upgrade must not accept the previous operation's completed Job")
 				require.NoError(t, c.List(ctx, jobs))
 				require.Len(t, jobs.Items, 2)

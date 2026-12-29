@@ -13,6 +13,7 @@ import (
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/adapter/kube"
+	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	"github.com/kubebao/openbao-operator/internal/port/imageverify"
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
 	"github.com/kubebao/openbao-operator/internal/service/opslifecycle"
@@ -182,7 +183,35 @@ func observedExecutorResult(cluster *openbaov1alpha1.OpenBaoCluster, job *batchv
 			return nil, err
 		}
 	}
-	return executorResultFromJob(job), nil
+	result := executorResultFromJob(job)
+	if action == ExecutorActionBlueGreenRemoveGreenPeers && result.Succeeded && !removedGreenMembership(cluster, job, runID) {
+		return nil, fmt.Errorf("peer removal Job %s cannot confirm the recorded Green membership", job.Name)
+	}
+	return result, nil
+}
+
+// Previous operators could start removal with the requested replica count.
+// The Job name includes the revisions and attempt but omits the count.
+func removedGreenMembership(cluster *openbaov1alpha1.OpenBaoCluster, job *batchv1.Job, runID string) bool {
+	bg := cluster.Status.BlueGreen
+	if bg == nil || bg.GreenReplicas < 1 || bg.GreenRevision == "" ||
+		job.Annotations["openbao.org/upgrade-run-id"] != runID ||
+		job.Annotations["openbao.org/upgrade-action"] != string(ExecutorActionBlueGreenRemoveGreenPeers) {
+		return false
+	}
+	for _, container := range job.Spec.Template.Spec.Containers {
+		if container.Name != "upgrade-executor" {
+			continue
+		}
+		env := make(map[string]string, len(container.Env))
+		for _, v := range container.Env {
+			env[v.Name] = v.Value
+		}
+		return env[constants.EnvUpgradeAction] == string(ExecutorActionBlueGreenRemoveGreenPeers) &&
+			env[constants.EnvUpgradeGreenRevision] == bg.GreenRevision &&
+			env[constants.EnvClusterReplicas] == fmt.Sprint(bg.GreenReplicas)
+	}
+	return false
 }
 
 func executorResultFromJob(job *batchv1.Job) *executorJobResult {
