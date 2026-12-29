@@ -534,7 +534,12 @@ original replica count in `status.blueGreen`. Changes to `spec.replicas` do not 
 checks or rollback quorum. When resuming an older operation without these fields, the operator recovers its image and
 replica counts from the existing StatefulSets. It stops if it cannot recover those inputs.
 
-During rollback, the operator checks that the peer removal Job covered the original Green voter count.
+If the target changes before promotion, the operator discards Green and keeps the Blue voters.
+Green servers might already have joined Raft as non-voters. The operator removes those peers and waits for
+the Green Pods to release their data before [retiring the Green claims](../recover-failed-rollback/#wait-for-rollback-cleanup).
+A failed peer removal stops cleanup, even if promotion never started.
+
+During rollback, the operator checks that the peer removal Job covered the original Green replica count.
 If both the count and the Green StatefulSet are missing, the operator keeps the upgrade lock and the
 Green data claims. It also retains claims when an ordinal falls outside the verified range. Check
 the Raft membership before you [recover a failed rollback](../recover-failed-rollback/).

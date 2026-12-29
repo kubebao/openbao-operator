@@ -17,6 +17,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	ctrlconfig "sigs.k8s.io/controller-runtime/pkg/client/config"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
@@ -147,7 +148,7 @@ var _ = Describe("Upgrade Strategies: Blue/Green Drift", Label("upgrade", "blueg
 		}
 	})
 
-	It("abandons an outdated green revision without rolling back", Label(
+	It("discards an outdated Green revision and preserves the Blue voters", Label(
 		"case:bluegreen-target-drift-restart",
 		"e2e-anchor",
 		"covers:bluegreen-drift",
@@ -155,7 +156,7 @@ var _ = Describe("Upgrade Strategies: Blue/Green Drift", Label("upgrade", "blueg
 		"covers:stale-green-cleanup",
 	), func() {
 		clusterKey := types.NamespacedName{Name: driftCluster.Name, Namespace: tenantNamespace}
-		var staleGreenRevision string
+		var staleGreenRevision, discardedID string
 		staleGreenClaims := make(map[string]types.UID)
 
 		By("recording Blue ownership and data before the aborted upgrade")
@@ -211,10 +212,20 @@ var _ = Describe("Upgrade Strategies: Blue/Green Drift", Label("upgrade", "blueg
 				g.Expect(admin.Get(ctx, types.NamespacedName{Namespace: tenantNamespace, Name: name}, claim)).To(Succeed())
 				staleGreenClaims[name] = claim.UID
 			}
+			g.Expect(updated.Status.BlueGreen.OperationID).NotTo(BeEmpty())
+			discardedID = updated.Status.BlueGreen.OperationID
 			staleGreenRevision = revision
 		}, 10*time.Minute, framework.DefaultPollInterval).Should(Succeed())
 
-		By("changing the desired target image while the first green revision is still in flight")
+		By("holding one Green Pod so that its data remains in use during cleanup")
+		cfg, err := ctrlconfig.GetConfig()
+		Expect(err).NotTo(HaveOccurred())
+		candidate := &corev1.Pod{}
+		candidateKey := types.NamespacedName{Namespace: tenantNamespace, Name: driftCluster.Name + "-" + staleGreenRevision + "-0"}
+		Expect(admin.Get(ctx, candidateKey, candidate)).To(Succeed())
+		releasePod := holdFixturePod(ctx, cfg, admin, candidate, "test.openbao.org/hold-discarded-green")
+
+		By("changing the desired target image while the first Green revision is still in flight")
 		Eventually(func(g Gomega) {
 			updated := &openbaov1alpha1.OpenBaoCluster{}
 			g.Expect(admin.Get(ctx, clusterKey, updated)).To(Succeed())
@@ -233,12 +244,21 @@ var _ = Describe("Upgrade Strategies: Blue/Green Drift", Label("upgrade", "blueg
 			return apierrors.IsNotFound(err)
 		}, framework.DefaultLongWaitTimeout, framework.DefaultPollInterval).Should(BeTrue())
 
-		By("verifying abort preserves Blue and both revisions' recorded data claims")
-		preservedBlue := &appsv1.StatefulSet{}
-		Expect(admin.Get(ctx, client.ObjectKeyFromObject(originalBlue), preservedBlue)).To(Succeed())
-		Expect(preservedBlue.UID).To(Equal(originalBlue.UID))
-		Expect(preservedBlue.DeletionTimestamp).To(BeNil())
-		for _, claims := range []map[string]types.UID{blueClaims, staleGreenClaims} {
+		By("checking both sets of claims while the discarded Pod is terminating")
+		Eventually(func(g Gomega) {
+			held := &corev1.Pod{}
+			g.Expect(admin.Get(ctx, candidateKey, held)).To(Succeed())
+			g.Expect(held.UID).To(Equal(candidate.UID))
+			g.Expect(held.DeletionTimestamp).NotTo(BeNil())
+			updated := &openbaov1alpha1.OpenBaoCluster{}
+			g.Expect(admin.Get(ctx, clusterKey, updated)).To(Succeed())
+			g.Expect(updated.Status.BlueGreen).NotTo(BeNil())
+			g.Expect(updated.Status.BlueGreen.Phase).To(Equal(openbaov1alpha1.PhaseRollbackCleanup))
+			g.Expect(updated.Status.BlueGreen.OperationID).To(Equal(discardedID))
+			g.Expect(updated.Status.OperationLock).NotTo(BeNil())
+		}, framework.DefaultLongWaitTimeout, framework.DefaultPollInterval).Should(Succeed())
+		expectPreserved := func(claims map[string]types.UID) {
+			GinkgoHelper()
 			for name, uid := range claims {
 				claim := &corev1.PersistentVolumeClaim{}
 				Expect(admin.Get(ctx, types.NamespacedName{Namespace: tenantNamespace, Name: name}, claim)).To(Succeed())
@@ -246,21 +266,45 @@ var _ = Describe("Upgrade Strategies: Blue/Green Drift", Label("upgrade", "blueg
 				Expect(claim.DeletionTimestamp).To(BeNil())
 			}
 		}
+		expectPreserved(blueClaims)
+		expectPreserved(staleGreenClaims)
+		Expect(releasePod(ctx)).To(Succeed())
 
-		By("verifying the stale target is abandoned before any rollback")
+		By("checking the separate results for the discarded and replacement attempts")
 		Eventually(func(g Gomega) {
 			updated := &openbaov1alpha1.OpenBaoCluster{}
 			g.Expect(admin.Get(ctx, clusterKey, updated)).To(Succeed())
-			g.Expect(updated.Status.BlueGreen).NotTo(BeNil())
-			g.Expect(updated.Status.BlueGreen.GreenRevision).NotTo(Equal(staleGreenRevision))
-			g.Expect(updated.Status.BlueGreen.BlueRevision).NotTo(Equal(staleGreenRevision))
-			g.Expect(updated.Status.BlueGreen.RollbackStartTime).To(BeNil(), "early-phase drift should abort and restart, not enter rollback")
+			bg := updated.Status.BlueGreen
+			g.Expect(bg).NotTo(BeNil())
+			g.Expect(bg.GreenRevision).NotTo(BeEmpty())
+			g.Expect(bg.GreenRevision).NotTo(Equal(staleGreenRevision))
+			g.Expect(bg.GreenImage).To(Equal(driftImage))
+			g.Expect(bg.BlueRevision).To(Equal(beforeUpgrade.Status.BlueGreen.BlueRevision))
+			g.Expect(bg.RollbackStartTime).To(BeNil())
+			g.Expect(bg.RollbackReason).To(BeEmpty())
+			g.Expect(bg.RollbackAttempt).To(BeZero())
 			g.Expect(updated.Status.BreakGlass).To(BeNil())
-			if updated.Status.BlueGreen.Phase == openbaov1alpha1.PhaseIdle {
-				g.Expect(updated.Status.BlueGreen.GreenRevision).To(BeEmpty())
-				g.Expect(updated.Status.OperationLock).To(BeNil())
-			}
+			g.Expect(updated.Status.Operations).NotTo(BeNil())
+			report := updated.Status.Operations.Upgrade
+			g.Expect(report).NotTo(BeNil())
+			g.Expect(report.Last).NotTo(BeNil())
+			g.Expect(report.Last.ExecutionID).To(Equal(discardedID))
+			g.Expect(report.Last.Outcome).To(Equal(openbaov1alpha1.UpgradeRolledBack))
+			g.Expect(report.Active).NotTo(BeNil())
+			g.Expect(report.Active.ExecutionID).To(Equal(bg.OperationID))
+			g.Expect(report.Active.ExecutionID).NotTo(Equal(discardedID))
 		}, framework.DefaultLongWaitTimeout, framework.DefaultPollInterval).Should(Succeed())
+
+		By("checking that only the discarded Green data was retired")
+		preservedBlue := &appsv1.StatefulSet{}
+		Expect(admin.Get(ctx, client.ObjectKeyFromObject(originalBlue), preservedBlue)).To(Succeed())
+		Expect(preservedBlue.UID).To(Equal(originalBlue.UID))
+		Expect(preservedBlue.DeletionTimestamp).To(BeNil())
+		expectPreserved(blueClaims)
+		for name := range staleGreenClaims {
+			err := admin.Get(ctx, types.NamespacedName{Namespace: tenantNamespace, Name: name}, &corev1.PersistentVolumeClaim{})
+			Expect(apierrors.IsNotFound(err)).To(BeTrue(), "expected discarded Green claim %s to be absent, got %v", name, err)
+		}
 
 		By("verifying no stale workload remains in the namespace")
 		Eventually(func(g Gomega) {

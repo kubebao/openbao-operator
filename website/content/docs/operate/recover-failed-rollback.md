@@ -71,10 +71,11 @@ clears the recorded Job failure count, and schedules a new rollback or cleanup a
 
 ## Wait for rollback cleanup
 
-After repairing Blue consensus and removing Green peers from Raft, the operator deletes the discarded Green
-StatefulSet. It waits for the Green Pods to disappear and for all Pod references to their data claims to be released,
-then deletes those data PVCs. A retry of the same version provisions fresh Green data claims; removed Raft peers cannot
-rejoin with their old data.
+If promotion started, the operator first repairs Blue consensus. Even before promotion, it must confirm
+that Raft no longer lists any Green peers. It then deletes the discarded Green StatefulSet and waits
+for the Green Pods to disappear. After all Pods release the Green data claims, the operator deletes those
+persistent volume claims (PVCs). A retry of the same version provisions fresh claims because removed
+Raft peers cannot rejoin with their old data.
 
 Cleanup preserves Blue data claims and shared ACME cache or audit storage. This upgrade cleanup is independent of
 `spec.deletionPolicy`, which applies when deleting the cluster. Each deleted PVC's volume follows its PV reclaim policy.

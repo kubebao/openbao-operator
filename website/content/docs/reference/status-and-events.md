@@ -105,6 +105,10 @@ from a newer edit to `spec.version`.
   `last` while the retry is active. The possible outcomes are `Succeeded`, `Failed`, `RolledBack` and
   `Cancelled`. An outcome describes that attempt only. Check current health separately.
 
+For BlueGreen, `RolledBack` also covers a discarded candidate that never became a voter.
+After cleanup, the operator clears the rollback timer, reason, and retry count in `status.blueGreen`.
+Use `last.executionID` and `last.outcome` to check the completed attempt.
+
 An older checkpoint or a preparatory snapshot can lack an execution identity or a confirmed target.
 An absent report does not prove that the cluster is idle. Use the documented checks for the operation
 you want to perform. For backups, inspect `status.backup.latestSnapshot` and compare the snapshot with
