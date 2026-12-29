@@ -63,12 +63,7 @@ func (r *OpenBaoClusterReconciler) emitSecurityWarningEvents(ctx context.Context
 			logger.Error(err, "Warning timestamps exceed the annotation limit. Warnings can repeat")
 			return nil
 		}
-		// Only an uncontested patch can advance the original observation.
-		// A retry might observe a different generation.
-		if current == cluster && updated.UID == cluster.UID && updated.Generation == cluster.Generation {
-			cluster.Annotations = updated.Annotations
-			cluster.ResourceVersion = updated.ResourceVersion
-		}
+		recordWarningPatch(cluster, current, updated)
 		return nil
 	})
 	if err != nil {
@@ -81,6 +76,15 @@ func (r *OpenBaoClusterReconciler) emitSecurityWarningEvents(ctx context.Context
 		logger.V(1).Info("Emitted security warning events", "count", len(pending))
 	}
 	return nil
+}
+
+// Only an uncontested patch of the original observation can advance
+// its resource version. A retry can carry unrelated concurrent edits.
+func recordWarningPatch(cluster, current, updated *openbaov1alpha1.OpenBaoCluster) {
+	if current == cluster && updated.UID == cluster.UID && updated.Generation == cluster.Generation {
+		cluster.Annotations = updated.Annotations
+		cluster.ResourceVersion = updated.ResourceVersion
+	}
 }
 
 func (r *OpenBaoClusterReconciler) persistWarnings(

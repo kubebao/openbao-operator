@@ -52,15 +52,7 @@ func applyObservedStatus(
 	initialized, selfInitialized := newlyConfirmedInitialization(&observed.Status, &status)
 	confirmed := owner == constants.FieldOwnerWorkloadStatus && (initialized || selfInitialized)
 	retryable := func(err error) bool {
-		if ctx.Err() != nil {
-			return false
-		}
-		// A later pass may no longer be able to confirm initialization.
-		// Share the conflict budget with failed refreshes in this pass.
-		if confirmed && errors.Is(err, errTransientRead) {
-			return true
-		}
-		return apierrors.IsConflict(err) && !apierrors.HasStatusCause(err, metav1.CauseTypeFieldManagerConflict)
+		return ctx.Err() == nil && retryStatusWrite(err, confirmed)
 	}
 	return retry.OnError(retry.DefaultRetry, retryable, func() error {
 		if err := ctx.Err(); err != nil {
@@ -82,6 +74,15 @@ func applyObservedStatus(
 		}
 		return err
 	})
+}
+
+func retryStatusWrite(err error, confirmed bool) bool {
+	// A later pass might not observe initialization again. Retain the
+	// confirmation across transient reads within this retry budget.
+	if confirmed && errors.Is(err, errTransientRead) {
+		return true
+	}
+	return apierrors.IsConflict(err) && !apierrors.HasStatusCause(err, metav1.CauseTypeFieldManagerConflict)
 }
 
 // Older operators applied currentVersion with the observation fields.
