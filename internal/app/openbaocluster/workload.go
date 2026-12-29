@@ -132,7 +132,12 @@ func RunWorkloadReconcilers(
 	// Run policy repair even when infrastructure or Autopilot returned early.
 	// Otherwise missing operational permissions could prevent their own repair.
 	if policyReconciler != nil {
-		policyResult, _ := policyReconciler.Reconcile(ctx, logger, cluster)
+		policyResult, policyErr := policyReconciler.Reconcile(ctx, logger, cluster)
+		// The policy manager records failed attempts and schedules its own
+		// retry. Propagate unexpected errors without losing a workload error.
+		if policyErr != nil && policyResult.RequeueAfter <= 0 {
+			err = errors.Join(err, fmt.Errorf("repair operational policies: %w", policyErr))
+		}
 		result = earlierWorkloadRetry(result, policyResult)
 	}
 	if statusErr := PatchWorkloadOwnedFields(ctx, reader, c, logger, original, cluster, "workload-reconcile"); statusErr != nil {

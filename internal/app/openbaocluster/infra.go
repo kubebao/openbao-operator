@@ -119,6 +119,18 @@ func NewInfraReconciler(deps InfraDependencies) *infraReconciler {
 
 // Reconcile implements the controller's sub-reconciler contract for infrastructure reconciliation.
 func (r *infraReconciler) Reconcile(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) (recon.Result, error) {
+	result, err := r.reconcileInfrastructure(ctx, logger, cluster)
+	if cluster.Status.Initialized && (err != nil || result.RequeueAfter > 0) {
+		// A rejected change or a stalled scale-down must not strand current
+		// peers without DNS. Do not publish any proposed external routes.
+		if repairErr := r.newNetworkingManager().RepairDiscovery(ctx, cluster); repairErr != nil {
+			return recon.Result{RequeueAfter: infraRequeueShort}, errors.Join(err, fmt.Errorf("repair peer discovery: %w", repairErr))
+		}
+	}
+	return result, err
+}
+
+func (r *infraReconciler) reconcileInfrastructure(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) (recon.Result, error) {
 	logger.V(1).Info("Reconciling infrastructure for OpenBaoCluster")
 
 	maintenanceEnabled := cluster.Spec.Maintenance != nil && cluster.Spec.Maintenance.Enabled

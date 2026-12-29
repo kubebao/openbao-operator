@@ -21,16 +21,14 @@ import (
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
 )
 
-func (m *Manager) ensureHeadlessService(ctx context.Context, _ logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) error {
-	svcName := resourceidentity.HeadlessServiceName(cluster)
-
-	service := &corev1.Service{
+func headlessService(cluster *openbaov1alpha1.OpenBaoCluster) *corev1.Service {
+	return &corev1.Service{
 		TypeMeta: metav1.TypeMeta{
 			Kind:       "Service",
 			APIVersion: "v1",
 		},
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      svcName,
+			Name:      resourceidentity.HeadlessServiceName(cluster),
 			Namespace: cluster.Namespace,
 			Labels:    resourceidentity.Labels(cluster),
 		},
@@ -49,9 +47,11 @@ func (m *Manager) ensureHeadlessService(ctx context.Context, _ logr.Logger, clus
 			},
 		},
 	}
-
+}
+func (m *Manager) ensureHeadlessService(ctx context.Context, _ logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) error {
+	service := headlessService(cluster)
 	if err := m.applyResource(ctx, service, cluster); err != nil {
-		return fmt.Errorf("failed to ensure headless Service %s/%s: %w", cluster.Namespace, svcName, err)
+		return fmt.Errorf("failed to ensure headless Service %s/%s: %w", cluster.Namespace, service.Name, err)
 	}
 
 	return nil

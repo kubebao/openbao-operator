@@ -134,7 +134,7 @@ func NewRuntimeApplications(config RuntimeApplicationsConfig) *Applications {
 		}),
 		infra,
 		NewStorageReconciler(StorageDependencies{
-			Resources: StorageResourceRuntime{Client: config.Kubernetes.Client},
+			Resources: StorageResourceRuntime{Client: config.Kubernetes.Client, APIReader: config.Kubernetes.APIReader},
 			Events:    StorageEventRuntime{Recorder: config.Kubernetes.Recorder},
 		}),
 	}
