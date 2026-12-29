@@ -79,6 +79,31 @@ func retryReleaseID(progress *api.UpgradeProgress, sts *appsv1.StatefulSet) stri
 	return fmt.Sprintf("%s/%s/%s/%d", sts.UID, progress.TargetVersion, progress.ExecutionID, started)
 }
 
+// InitialVoterVersion identifies the first published version. During
+// ordered startup only the first voter may be ready. Without its report,
+// require a settled set. Never infer a version from a pending revision.
+func InitialVoterVersion(cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet, reported bool) string {
+	if !validVoterPublication(cluster, sts) {
+		return ""
+	}
+	if !voterTemplateSettled(sts) && (!reported || sts.Status.ObservedGeneration < sts.Generation || sts.Status.ReadyReplicas == 0 ||
+		sts.Status.CurrentRevision == "" || sts.Status.CurrentRevision != sts.Status.UpdateRevision) {
+		return ""
+	}
+	version := sts.Annotations[constants.AnnotationVoterTemplateVersion]
+	if version == "" {
+		image := OpenBaoContainerImage(&sts.Spec.Template.Spec)
+		version = legacyVoterVersion(cluster.Spec.Version, image)
+		if image != constants.GetOpenBaoImage(version) {
+			return ""
+		}
+	}
+	if _, err := semver.Parse(version); err != nil {
+		return ""
+	}
+	return version
+}
+
 // SettledVoterVersion restores the spelling of an equivalent server version
 // from the running voter publication. A desired template under a partition
 // cannot establish the version of the voters it will replace.
@@ -95,19 +120,23 @@ func voterTemplateSettled(sts *appsv1.StatefulSet) bool {
 		sts.Spec.Replicas != nil && *sts.Spec.Replicas > 0 && *sts.Spec.Replicas == status.Replicas && status.ReadyReplicas == status.Replicas
 }
 
-func publishedVoterVersion(cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet, version string) string {
-	if sts == nil || version == "" || sts.DeletionTimestamp != nil || sts.UID == "" ||
+func validVoterPublication(cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet) bool {
+	if sts == nil || sts.DeletionTimestamp != nil || sts.UID == "" ||
 		sts.Name != StableVoterStatefulSetName(cluster) || sts.Namespace != cluster.Namespace ||
 		!resourceownership.HasControllerOwnerReference(sts, cluster) {
-		return version
+		return false
 	}
 	image := OpenBaoContainerImage(&sts.Spec.Template.Spec)
-	if image == "" || image != sts.Annotations[constants.AnnotationResolvedMainImage] {
+	return image != "" && image == sts.Annotations[constants.AnnotationResolvedMainImage]
+}
+
+func publishedVoterVersion(cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet, version string) string {
+	if version == "" || !validVoterPublication(cluster, sts) {
 		return version
 	}
 	declared := sts.Annotations[constants.AnnotationVoterTemplateVersion]
 	if declared == "" {
-		return legacyVoterVersion(version, image)
+		return legacyVoterVersion(version, OpenBaoContainerImage(&sts.Spec.Template.Spec))
 	}
 	if !semver.SameVersion(declared, version) {
 		return version

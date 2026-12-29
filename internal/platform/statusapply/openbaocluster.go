@@ -42,6 +42,7 @@ func ApplyOpenBaoClusterAdminOpsStatus(
 			ResourceVersion: cluster.ResourceVersion,
 		},
 		Status: openbaov1alpha1.OpenBaoClusterStatus{
+			CurrentVersion:          cluster.Status.CurrentVersion,
 			AcceptedUpgradeStrategy: cluster.Status.AcceptedUpgradeStrategy,
 			Upgrade:                 cluster.Status.Upgrade,
 			UpgradeRequests:         cluster.Status.UpgradeRequests,

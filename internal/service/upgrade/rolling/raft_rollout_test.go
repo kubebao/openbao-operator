@@ -185,11 +185,12 @@ func TestRollingFinalPodUsesOneAllVoterConfirmation(t *testing.T) {
 				require.NoError(t, err)
 				require.Equal(t, before+1, observer.observations)
 				require.Equal(t, wantComplete, cluster.Status.Upgrade.CompletedAt != nil)
-				require.Equal(t, cluster.Status.Upgrade.FromVersion, cluster.Status.CurrentVersion)
 				if wantComplete {
+					require.Equal(t, cluster.Status.Upgrade.TargetVersion, cluster.Status.CurrentVersion)
 					require.Zero(t, cluster.Status.Upgrade.CurrentPartition)
 					require.Equal(t, []int32{2, 1, 0}, cluster.Status.Upgrade.CompletedPods)
 				} else {
+					require.Equal(t, cluster.Status.Upgrade.FromVersion, cluster.Status.CurrentVersion)
 					require.EqualValues(t, 1, cluster.Status.Upgrade.CurrentPartition)
 					require.Equal(t, []int32{2, 1}, cluster.Status.Upgrade.CompletedPods)
 				}

@@ -60,7 +60,7 @@ func TestApplyPolicyProjectsObservedState(t *testing.T) {
 	assert.Nil(t, cluster.Status.ReadReplicas)
 	assert.Equal(t, "example-0", cluster.Status.ActiveLeader)
 	assert.Equal(t, openbaov1alpha1.ClusterPhaseRunning, cluster.Status.Phase)
-	assert.Equal(t, "2.4.4", cluster.Status.CurrentVersion)
+	assert.Equal(t, "2.4.3", cluster.Status.CurrentVersion, "the observed leader cannot advance the accepted version")
 	assert.Equal(t, constants.RequeueShort, result.RequeueAfter)
 
 	available := findCondition(t, cluster, openbaov1alpha1.ConditionAvailable)

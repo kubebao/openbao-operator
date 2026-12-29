@@ -219,12 +219,11 @@ func TestPatchFinalizedUpgradeStatus_RequiresPublishedVersionAndSameExecution(t 
 	require.ErrorIs(t, mgr.recordUpgradeCompletion(t.Context(), cluster, earlier), operatorerrors.ErrTransientKubernetesAPI)
 	require.NoError(t, mgr.recordUpgradeCompletion(t.Context(), cluster, cluster.Status.Upgrade))
 	require.NotNil(t, cluster.Status.Upgrade.CompletedAt)
-	require.ErrorIs(t, mgr.clearRetiredUpgrade(t.Context(), cluster, ""), operatorerrors.ErrTransientKubernetesAPI)
-
-	original := cluster.DeepCopy()
-	cluster.Status.CurrentVersion = cluster.Status.Upgrade.TargetVersion
-	require.NoError(t, c.Status().Patch(t.Context(), cluster, client.MergeFrom(original)))
-
+	require.Equal(t, cluster.Status.Upgrade.TargetVersion, cluster.Status.CurrentVersion)
+	var stored openbaov1alpha1.OpenBaoCluster
+	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(cluster), &stored))
+	require.NotNil(t, stored.Status.Upgrade.CompletedAt)
+	require.Equal(t, stored.Status.Upgrade.TargetVersion, stored.Status.CurrentVersion)
 	stale := cluster.DeepCopy()
 	stale.Status.Upgrade.ExecutionID = "stale"
 	require.ErrorIs(t, mgr.clearRetiredUpgrade(t.Context(), stale, ""), operatorerrors.ErrTransientKubernetesAPI)

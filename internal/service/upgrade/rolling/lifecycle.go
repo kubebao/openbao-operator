@@ -26,15 +26,19 @@ func (m *Manager) recordUpgradeCompletion(
 	}
 
 	progress := cluster.Status.Upgrade.DeepCopy()
-	completedAt := metav1.Now()
-	progress.CompletedAt = &completedAt
+	if progress.CompletedAt == nil {
+		completedAt := metav1.Now()
+		progress.CompletedAt = &completedAt
+	}
 	if err := m.adminOpsMutator(ctx, cluster, func(obj *openbaov1alpha1.OpenBaoCluster) error {
 		current := obj.Status.Upgrade
-		if current == nil || current.CompletedAt != nil || obj.Generation != cluster.Generation ||
+		if current == nil || progress.TargetVersion == "" || obj.Generation != cluster.Generation ||
+			obj.Status.CurrentVersion != cluster.Status.CurrentVersion ||
 			!equality.Semantic.DeepEqual(current, observed) {
 			return rollingAttemptChanged()
 		}
 		obj.Status.Upgrade = progress
+		obj.Status.CurrentVersion = progress.TargetVersion
 		return nil
 	}, adminops.ForceOwnershipOnConflict); err != nil {
 		return fmt.Errorf("failed to record rolling upgrade completion: %w", err)
@@ -43,7 +47,7 @@ func (m *Manager) recordUpgradeCompletion(
 		cluster.Status.Upgrade.TargetVersion != progress.TargetVersion {
 		return rollingAttemptChanged()
 	}
-	if cluster.Status.Upgrade.CompletedAt == nil {
+	if cluster.Status.Upgrade.CompletedAt == nil || cluster.Status.CurrentVersion != progress.TargetVersion {
 		return fmt.Errorf("rolling upgrade completion checkpoint was not persisted; install the matching OpenBaoCluster CRD")
 	}
 	return nil

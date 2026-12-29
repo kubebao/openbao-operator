@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"strings"
 
 	"github.com/go-logr/logr"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -45,6 +46,11 @@ func applyObservedStatus(
 			ResourceVersion: observed.ResourceVersion,
 		},
 		Status: status,
+	}
+	// The apiserver can report an SSA conflict before checking resourceVersion.
+	// Re-read a pre-transfer observation instead of proposing its old value.
+	if owner == constants.FieldOwnerStatus && status.CurrentVersion != "" {
+		target.ResourceVersion = ""
 	}
 	initialized, selfInitialized := newlyConfirmedInitialization(&observed.Status, &status)
 	confirmed := owner == constants.FieldOwnerWorkloadStatus && (initialized || selfInitialized)
@@ -88,6 +94,27 @@ func applyObservedStatus(
 	})
 }
 
+// Older operators applied currentVersion with the observation fields.
+// Omitting it would prune the baseline on the first Health write. Preserve
+// the same value at the observed resource version until Lifecycle takes
+// ownership by advancing it. Never replay a stale value after a conflict.
+func legacyHealthVersion(cluster *openbaov1alpha1.OpenBaoCluster) string {
+	var legacy string
+	for _, fields := range cluster.ManagedFields {
+		if fields.Subresource != "status" || fields.Operation != metav1.ManagedFieldsOperationApply || fields.FieldsV1 == nil ||
+			!strings.Contains(fields.FieldsV1.GetRawString(), `"f:currentVersion"`) {
+			continue
+		}
+		switch fields.Manager {
+		case constants.FieldOwnerAdminOpsStatus:
+			return ""
+		case constants.FieldOwnerStatus:
+			legacy = cluster.Status.CurrentVersion
+		}
+	}
+	return legacy
+}
+
 func newlyConfirmedInitialization(observed, desired *openbaov1alpha1.OpenBaoClusterStatus) (initialized, selfInitialized bool) {
 	return desired.Initialized && !observed.Initialized, desired.SelfInitialized && !observed.SelfInitialized
 }
@@ -102,6 +129,9 @@ func statusForRetry(
 	}
 	if live.ResourceVersion == "" {
 		return openbaov1alpha1.OpenBaoClusterStatus{}, fmt.Errorf("cluster resource version is missing")
+	}
+	if owner == constants.FieldOwnerStatus {
+		desired.CurrentVersion = legacyHealthVersion(live)
 	}
 	if owner == constants.FieldOwnerWorkloadStatus {
 		// Initialization is a fact about this cluster. Carry only new
@@ -152,7 +182,7 @@ func PatchStatusOwnedFields(
 		ActiveLeader:       cluster.Status.ActiveLeader,
 		ReadyReplicas:      cluster.Status.ReadyReplicas,
 		ReadReplicas:       cluster.Status.ReadReplicas,
-		CurrentVersion:     cluster.Status.CurrentVersion,
+		CurrentVersion:     legacyHealthVersion(cluster),
 		Conditions:         cluster.Status.Conditions,
 	}, constants.FieldOwnerStatus, nulls...)
 }
@@ -256,6 +286,9 @@ func PatchAdminOpsOwnedFieldsWithReader(
 			obj.Status.AcceptedUpgradeStrategy = cluster.Status.AcceptedUpgradeStrategy
 			obj.Status.BlueGreen = cluster.Status.BlueGreen
 			obj.Status.BreakGlass = cluster.Status.BreakGlass
+			if err := publishPromotion(original, obj); err != nil {
+				return err
+			}
 		}
 		// Preserve a later diagnostic without blocking an independent transition.
 		if adminOpsChanged && reflect.DeepEqual(obj.Status.AdminOps, original.Status.AdminOps) {
@@ -268,6 +301,21 @@ func PatchAdminOpsOwnedFieldsWithReader(
 	}
 
 	logger.V(1).Info("Patched OpenBaoCluster adminops status (SSA)", "reason", reason, "fieldOwner", constants.FieldOwnerAdminOpsStatus)
+	return nil
+}
+
+func publishPromotion(original, live *openbaov1alpha1.OpenBaoCluster) error {
+	if bg := live.Status.BlueGreen; bg == nil || bg.GreenVersion == "" {
+		return nil
+	}
+	target := upgrade.BlueGreenCompletionVersion(live)
+	if target == "" {
+		return nil
+	}
+	if live.Status.CurrentVersion != original.Status.CurrentVersion && live.Status.CurrentVersion != target {
+		return fmt.Errorf("upgrade baseline changed during promotion")
+	}
+	live.Status.CurrentVersion = target
 	return nil
 }
 

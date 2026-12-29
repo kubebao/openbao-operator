@@ -81,6 +81,13 @@ func (m *Manager) finishPublishedUpgrade(
 ) (recon.Result, error) {
 	progress := cluster.Status.Upgrade
 	if cluster.Status.CurrentVersion != progress.TargetVersion {
+		// Resume a completion recorded before Lifecycle owned the baseline.
+		if progress.FromVersion != "" && cluster.Status.CurrentVersion != "" && progress.FromVersion != cluster.Status.CurrentVersion {
+			return recon.Result{}, rollingAttemptChanged()
+		}
+		if err := m.recordUpgradeCompletion(ctx, cluster, progress); err != nil {
+			return recon.Result{}, err
+		}
 		return recon.Result{RequeueAfter: constants.RequeueShort}, nil
 	}
 

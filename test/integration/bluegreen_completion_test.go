@@ -13,7 +13,7 @@ import (
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	app "github.com/kubebao/openbao-operator/internal/app/openbaocluster"
 	"github.com/kubebao/openbao-operator/internal/app/openbaocluster/adminopsstatus"
-	"github.com/kubebao/openbao-operator/internal/app/openbaocluster/statusops"
+
 	"github.com/kubebao/openbao-operator/internal/port/adminops"
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade"
@@ -34,7 +34,7 @@ func TestBlueGreenCompletionHandoffAfterManagerRestart(t *testing.T) {
 		require.NoError(t, operator.Get(ctx, key, current))
 		return current
 	}
-	// Rebuild the application on every pass and control when Status runs.
+	// Rebuild Lifecycle on every pass. Health does not run.
 	reconcile := func() time.Duration {
 		t.Helper()
 		current := read()
@@ -49,8 +49,7 @@ func TestBlueGreenCompletionHandoffAfterManagerRestart(t *testing.T) {
 	original := cluster.DeepCopy()
 	cluster.Status.Initialized = true
 	require.NoError(t, app.PatchWorkloadOwnedFields(ctx, operator, operator, logger, original, cluster, "fixture"))
-	cluster.Status.CurrentVersion = testPreviousOpenBaoVersion
-	require.NoError(t, app.PatchStatusOwnedFields(ctx, operator, operator, cluster))
+	seedLegacyVersion(t, operator, cluster, testPreviousOpenBaoVersion)
 	target := cluster.Spec.Version
 	revision := portworkload.OpenBaoClusterRevision(target, cluster.Spec.Image, cluster.Spec.Replicas)
 	// Cleanup promoted Green. The read pool is no longer requested, so the
@@ -67,29 +66,15 @@ func TestBlueGreenCompletionHandoffAfterManagerRestart(t *testing.T) {
 	}, adminops.RespectOwnership))
 	require.Positive(t, reconcile())
 
-	// Simulate missed delivery to Status, followed by a change that makes
-	// the requested revision differ from the one that actually completed.
-	for pass := range 2 {
-		require.Positive(t, reconcile())
-		current := read()
-		require.Equal(t, testPreviousOpenBaoVersion, current.Status.CurrentVersion)
-		require.Nil(t, current.Status.OperationLock)
-		bg := current.Status.BlueGreen
-		require.Equal(t, openbaov1alpha1.PhaseIdle, bg.Phase)
-		require.Equal(t, revision, bg.BlueRevision)
-		require.Empty(t, bg.GreenRevision)
-		require.Empty(t, bg.OperationID)
-		require.Equal(t, target, bg.GreenVersion)
-		if pass == 0 {
-			current.Spec.Image = "mirror.example/openbao:" + target
-			require.NoError(t, k8sClient.Update(ctx, current))
-		}
-	}
-
 	current := read()
-	statusops.ReconcileCurrentVersion(logger, current, &statusops.StatusState{}, "")
-	require.NoError(t, app.PatchStatusOwnedFields(ctx, operator, operator, current))
-	require.Equal(t, target, read().Status.CurrentVersion)
+	require.Equal(t, target, current.Status.CurrentVersion, "publish the promoted version in the terminal write")
+	require.Nil(t, current.Status.OperationLock)
+	require.Equal(t, openbaov1alpha1.PhaseIdle, current.Status.BlueGreen.Phase)
+	require.Equal(t, revision, current.Status.BlueGreen.BlueRevision)
+	require.Empty(t, current.Status.BlueGreen.GreenRevision)
+	require.Empty(t, current.Status.BlueGreen.OperationID)
+	current.Spec.Image = "mirror.example/openbao:" + target
+	require.NoError(t, k8sClient.Update(ctx, current))
 	require.Zero(t, reconcile())
 	current = read()
 	require.Empty(t, current.Status.BlueGreen.GreenVersion)

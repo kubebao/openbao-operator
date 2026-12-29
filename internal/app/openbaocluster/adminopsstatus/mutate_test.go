@@ -204,6 +204,7 @@ func TestNewMutator_SyncsCallerOnlyAfterSuccessfulReadBack(t *testing.T) {
 			})
 			cluster := stored.DeepCopy()
 			cluster.Status.CurrentVersion = "2.4.4"
+			cluster.Status.Initialized = true
 			before := cluster.DeepCopy()
 			mutateStatus := NewMutator(reader, c)
 			err := mutateStatus(context.Background(), cluster,
@@ -230,6 +231,8 @@ func TestNewMutator_SyncsCallerOnlyAfterSuccessfulReadBack(t *testing.T) {
 				}
 				want.ResourceVersion = persisted.ResourceVersion
 				want.Status.Backup = persisted.Status.Backup
+				want.Status.CurrentVersion = persisted.Status.CurrentVersion
+				require.Equal(t, "2.5.0", persisted.Status.CurrentVersion)
 			}
 			if !reflect.DeepEqual(cluster, want) {
 				t.Fatalf("caller = %+v, want %+v", cluster, want)

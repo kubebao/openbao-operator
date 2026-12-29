@@ -30,9 +30,6 @@ func ApplyPolicy(logger logr.Logger, input PolicyInput) recon.Result {
 	input.Cluster.Status.ActiveLeader = input.State.LeaderName
 	input.Cluster.Status.Phase = computePhase(input.State)
 
-	observedVersion := ObservedVersionFromPods(input.State)
-	ReconcileCurrentVersion(logger, input.Cluster, input.State, observedVersion)
-
 	return determineStatusRequeue(logger, input.State, input.Original, input.Cluster)
 }
 

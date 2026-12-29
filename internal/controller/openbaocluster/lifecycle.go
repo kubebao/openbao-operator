@@ -90,6 +90,17 @@ func (r *lifecycleReconciler) reconcileCluster(ctx context.Context, logger logr.
 	}
 	observed := cluster.ObjectMeta
 	held := r.parent.APIMigrationHold || cluster.Annotations[constants.AnnotationRestoreHold] != ""
+	// Recover an existing installation before a newer desired template
+	// can replace the observation used to establish its version.
+	if !held {
+		registered, err := r.parent.Applications.RegisterVersion(ctx, cluster)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		if registered {
+			return ctrl.Result{RequeueAfter: constants.RequeueShort}, nil
+		}
+	}
 	workload, repairErr := r.reconcileWorkload(ctx, logger, cluster, recordError)
 	if held {
 		return workload, repairErr
