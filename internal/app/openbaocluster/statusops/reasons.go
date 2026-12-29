@@ -55,6 +55,7 @@ const (
 	reasonReady              = "Ready"
 	reasonReconciling        = "Reconciling"
 	reasonIdle               = "Idle"
+	reasonUpgradeRolledBack  = "UpgradeRolledBack"
 	reasonUnknown            = constants.ReasonUnknown
 	reasonBreakGlassRequired = "BreakGlassRequired"
 	reasonACMECachePending   = "ACMECachePending"

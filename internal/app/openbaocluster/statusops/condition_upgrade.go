@@ -37,7 +37,7 @@ func buildUpgradingCondition(status *openbaov1alpha1.OpenBaoClusterStatus, spec 
 		cond.Message = buildBlueGreenUpgradeMessage(bg, from, to, status.BreakGlass, manualApprovalRequired(bg, status.Operations))
 	case upgrade.RolledBackTarget(spec, status):
 		cond.Status = metav1.ConditionFalse
-		cond.Reason = "UpgradeRolledBack"
+		cond.Reason = reasonUpgradeRolledBack
 		cond.Message = fmt.Sprintf("Blue-green upgrade to %s rolled back. Fix the cause, then set %s to a new value to retry.", spec.Version, upgradeRequestRetryFieldPath)
 	default:
 		cond.Status = metav1.ConditionFalse
