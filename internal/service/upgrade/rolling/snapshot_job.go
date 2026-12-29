@@ -68,7 +68,12 @@ func (m *Manager) bindSnapshot(ctx context.Context, job *batchv1.Job, transition
 
 // A prior controller can have saved the receipt before it marked the Job.
 // A removed Job no longer occupies the name of the queued request.
-func (m *Manager) bindRecordedSnapshot(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, name string) error {
+func (m *Manager) bindRecordedSnapshot(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster) error {
+	progress := cluster.Status.Upgrade
+	if progress == nil || progress.PreUpgradeSnapshotJobName == "" {
+		return nil
+	}
+	name := progress.PreUpgradeSnapshotJobName
 	generation := strconv.FormatInt(cluster.Generation, 10)
 	if name != snapshotJobPrefix(cluster)+generation || name == m.backupJobName(cluster) {
 		return nil

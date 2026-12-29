@@ -151,17 +151,12 @@ func (m *Manager) reconcile(ctx context.Context, logger logr.Logger, cluster *op
 
 	decision := decideUpgrade(cluster)
 	acknowledgements.Merge(decision.acknowledgements)
-	if cluster.Status.Upgrade == nil && portworkload.SameServerVersion(cluster) {
-		state, err := kube.ObservePrefixRollout(ctx, m.jobReader(), cluster)
-		if err != nil {
-			return recon.Result{}, fmt.Errorf("observe voters before rolling upgrade: %w", err)
-		}
-		switch state {
-		case portworkload.PrefixWaiting:
-			return recon.Result{RequeueAfter: constants.RequeueShort}, nil
-		case portworkload.PrefixUpgrade:
-			decision.action = upgradeStart
-		}
+	waiting, err := m.checkPrefixRollout(ctx, cluster, &decision)
+	if err != nil {
+		return recon.Result{}, err
+	}
+	if waiting {
+		return recon.Result{RequeueAfter: constants.RequeueShort}, nil
 	}
 	if decision.action != upgradeIdle {
 		logger.Info("Selected rolling upgrade action", "action", decision.action,
@@ -177,4 +172,26 @@ func (m *Manager) reconcile(ctx context.Context, logger logr.Logger, cluster *op
 	}
 
 	return m.reconcileUpgradeExecution(ctx, logger, cluster, metrics, strategy)
+}
+
+// A same-version spec can still require an image rollout. Preserve an
+// existing operation and its retry decision until its checkpoint retires.
+func (m *Manager) checkPrefixRollout(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, decision *upgradeDecision) (bool, error) {
+	if cluster.Status.Upgrade != nil || !portworkload.SameServerVersion(cluster) {
+		return false, nil
+	}
+	state, err := kube.ObservePrefixRollout(ctx, m.jobReader(), cluster)
+	if err != nil {
+		return false, fmt.Errorf("observe voters before rolling upgrade: %w", err)
+	}
+	switch state {
+	case portworkload.PrefixUnchanged:
+		return false, nil
+	case portworkload.PrefixUpgrade:
+		decision.action = upgradeStart
+		return false, nil
+	case portworkload.PrefixWaiting:
+		return true, nil
+	}
+	return true, nil
 }

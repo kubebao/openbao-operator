@@ -1098,6 +1098,63 @@ func TestLateSnapshotLegacyReceipt(t *testing.T) {
 	require.Equal(t, job.Name, name, "the receipt outlives the Job")
 }
 
+func TestCompletedLegacySnapshotCannotAuthorizeQueuedVersion(t *testing.T) {
+	t.Parallel()
+	ctx, logger := t.Context(), testLogger()
+	cluster := newPreUpgradeSnapshotCluster()
+	cluster.Generation = 2
+	completed := metav1.Now()
+	old := newPreUpgradeSnapshotJob(cluster, batchv1.JobStatus{Succeeded: 1, Conditions: []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}}})
+	old.Name = snapshotJobPrefix(cluster) + "2"
+	old.Labels = snapshotLabels(cluster)
+	old.UID = "completed-first"
+	cluster.Status.Upgrade = &openbaov1alpha1.UpgradeProgress{
+		ExecutionID: "previous-generation", FromVersion: cluster.Status.CurrentVersion,
+		TargetVersion: cluster.Spec.Version, CompletedAt: &completed,
+		PreUpgradeSnapshotJobName: old.Name,
+	}
+	cluster.Status.CurrentVersion = cluster.Spec.Version
+	cluster.Spec.Version = revisedUpgradeTarget
+	m := newPreUpgradeSnapshotManager(withoutUpgradeStatus(cluster), old)
+	m.WithAdminOpsStatusMutator(testAdminOpsMutator(m.client))
+	seedUpgradeStatus(t, m.client, cluster)
+	live, ok := m.client.(client.WithWatch)
+	require.True(t, ok)
+	m.client = interceptor.NewClient(live, interceptor.Funcs{
+		Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+			if obj.GetName() == old.Name {
+				return apierrors.NewConflict(batchv1.Resource("jobs"), old.Name, nil)
+			}
+			return c.Patch(ctx, obj, patch, opts...)
+		},
+	})
+	_, err := m.Reconcile(ctx, logger, cluster)
+	require.True(t, apierrors.IsConflict(err), "expected Job conflict, got %v", err)
+	require.NoError(t, live.Get(ctx, client.ObjectKeyFromObject(cluster), cluster))
+	require.NotNil(t, cluster.Status.Upgrade)
+	require.Equal(t, old.Name, cluster.Status.Upgrade.PreUpgradeSnapshotJobName)
+	m.client = live
+	_, err = m.Reconcile(ctx, logger, cluster)
+	require.NoError(t, err)
+	require.NoError(t, m.client.Get(ctx, client.ObjectKeyFromObject(cluster), cluster))
+	require.Nil(t, cluster.Status.Upgrade)
+	// The unexpired first Job still has the name used by a fresh request.
+	next := resumedSnapshotPrefix(cluster, nil) + "2"
+	name, ready, err := m.prepareRollingSnapshot(ctx, logger, cluster)
+	require.NoError(t, err)
+	require.False(t, ready, "a queued upgrade needs a distinct recovery point")
+	require.Empty(t, name)
+	job := &batchv1.Job{}
+	require.NoError(t, m.client.Get(ctx, client.ObjectKey{Namespace: cluster.Namespace, Name: next}, job))
+	require.NotEqual(t, old.Name, job.Name)
+	job.Status = old.Status
+	require.NoError(t, m.client.Status().Update(ctx, job))
+	name, ready, err = m.prepareRollingSnapshot(ctx, logger, cluster)
+	require.NoError(t, err)
+	require.True(t, ready)
+	require.Equal(t, job.Name, name)
+}
+
 func TestQueuedVersionNeedsItsOwnSnapshot(t *testing.T) {
 	ctx, logger := t.Context(), testLogger()
 	cluster := newPreUpgradeSnapshotCluster()

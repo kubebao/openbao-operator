@@ -101,10 +101,13 @@ func (m *Manager) clearRetiredUpgrade(ctx context.Context, cluster *openbaov1alp
 		return fmt.Errorf("adminops status mutator is required")
 	}
 	expected := cluster.Status.Upgrade.DeepCopy()
+	// Completion and cancellation bypass snapshot preparation. Retain the
+	// association before the queued upgrade can claim a generation-only Job.
+	if err := m.bindRecordedSnapshot(ctx, cluster); err != nil {
+		return err
+	}
 	if err := m.adminOpsMutator(ctx, cluster, func(obj *openbaov1alpha1.OpenBaoCluster) error {
-		if expected == nil || obj.UID != cluster.UID || obj.Generation != cluster.Generation ||
-			!equality.Semantic.DeepEqual(obj.Status.Upgrade, expected) ||
-			(expected.CompletedAt != nil && obj.Status.CurrentVersion != expected.TargetVersion) {
+		if !canRetireUpgrade(cluster, obj, expected) {
 			return rollingAttemptChanged()
 		}
 		if retry != "" {
@@ -124,6 +127,12 @@ func (m *Manager) clearRetiredUpgrade(ctx context.Context, cluster *openbaov1alp
 		return rollingAttemptChanged()
 	}
 	return nil
+}
+
+func canRetireUpgrade(cluster, live *openbaov1alpha1.OpenBaoCluster, expected *openbaov1alpha1.UpgradeProgress) bool {
+	return expected != nil && live.UID == cluster.UID && live.Generation == cluster.Generation &&
+		equality.Semantic.DeepEqual(live.Status.Upgrade, expected) &&
+		(expected.CompletedAt == nil || live.Status.CurrentVersion == expected.TargetVersion)
 }
 
 func rollingAttemptChanged() error {

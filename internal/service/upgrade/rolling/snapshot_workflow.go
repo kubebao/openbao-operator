@@ -36,7 +36,7 @@ func (m *Manager) prepareRollingSnapshot(
 		if !validSnapshotReceipt(cluster, progress) {
 			return "", false, fmt.Errorf("invalid pre-upgrade snapshot Job name in the rolling upgrade checkpoint")
 		}
-		if err := m.bindRecordedSnapshot(ctx, cluster, progress.PreUpgradeSnapshotJobName); err != nil {
+		if err := m.bindRecordedSnapshot(ctx, cluster); err != nil {
 			return "", false, err
 		}
 		return progress.PreUpgradeSnapshotJobName, true, nil
