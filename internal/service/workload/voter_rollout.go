@@ -235,6 +235,9 @@ func (m *Manager) restoreFrozenVoterPublication(
 	}
 	// Only restore markers on the exact publication that passed the preview.
 	marked := existing.DeepCopy()
+	if template.heldPrefixImage(cluster) {
+		fingerprint = deferredVoterTemplate + fingerprint
+	}
 	marked.Annotations[constants.AnnotationVoterRolloutTemplate] = fingerprint
 	marked.Annotations[constants.AnnotationVoterTemplateVersion] = cluster.Spec.Version
 	if err := resourceapply.PatchVoterRollout(ctx, m.client, existing, marked); err != nil {

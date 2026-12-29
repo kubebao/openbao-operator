@@ -59,7 +59,7 @@ func (v voterTemplate) planPublication(
 }
 
 func (v voterTemplate) planInterruptedPublication(cluster *api.OpenBaoCluster, desired *appsv1.StatefulSet) voterPublicationAction {
-	if v.marker == "" && v.publishedUpgrade(cluster) {
+	if v.marker == "" && (v.publishedUpgrade(cluster) || v.changesVersion(cluster) && v.version == cluster.Spec.Version) {
 		return restoreVoterMarkers
 	}
 	// An unstarted upgrade can return to the running version under the

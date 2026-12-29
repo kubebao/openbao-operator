@@ -92,8 +92,13 @@ func createVoterClaims(t *testing.T, cluster *api.OpenBaoCluster) {
 
 func createPoolClaims(t *testing.T, cluster *api.OpenBaoCluster, pool string, count int32) {
 	t.Helper()
+	createPoolClaimRange(t, cluster, pool, 0, count)
+}
+
+func createPoolClaimRange(t *testing.T, cluster *api.OpenBaoCluster, pool string, start, count int32) {
+	t.Helper()
 	creator := newPrivilegedImpersonatedClient(t, "system:serviceaccount:kube-system:statefulset-controller")
-	for ordinal := range count {
+	for ordinal := start; ordinal < count; ordinal++ {
 		claim := newManagedStatefulSetPVC(cluster.Namespace, cluster.Name, fmt.Sprintf("data-%s-%d", pool, ordinal))
 		claim.Annotations[constants.AnnotationOpenBaoOwnerUID] = string(cluster.UID)
 		claim.Spec.Resources.Requests[corev1.ResourceStorage] = resource.MustParse(cluster.Spec.Storage.Size)

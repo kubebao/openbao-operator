@@ -148,25 +148,62 @@ func TestGrowthRepairsServingConfig(t *testing.T) {
 }
 
 func TestGrowthAfterFrozenVoterPublication(t *testing.T) {
-	f := newVoterScaleDownFixture(t, 3)
-	frozen := publishFrozenVoterUpgrade(t, f)
-	f.cluster.Spec.Replicas = 5
-	require.NoError(t, k8sClient.Update(ctx, f.cluster))
+	t.Setenv("RELATED_IMAGE_OPENBAO", "openbao/openbao")
+	for _, initial := range []int32{1, 3} {
+		for _, version := range []string{scaleDownTargetVersion, "v" + scaleDownInitialVersion} {
+			t.Run(fmt.Sprintf("%d-to-%d-%s", initial, initial+2, version), func(t *testing.T) {
+				f := newVoterScaleDownFixtureWithSetup(t, initial, func(c *api.OpenBaoCluster) { c.Spec.Image = "" })
+				f.cluster.Spec.Version = version
+				require.NoError(t, k8sClient.Update(ctx, f.cluster))
+				frozen := f.reconcile(t)
+				require.Equal(t, initial, portworkload.VoterPartition(frozen))
+				frozen.Status.UpdateRevision = "new"
+				frozen.Status.UpdatedReplicas = 0
+				frozen.Status.ObservedGeneration = frozen.Generation
+				require.NoError(t, k8sClient.Status().Update(ctx, frozen))
+				target := initial + 2
+				f.cluster.Spec.Replicas = target
+				require.NoError(t, k8sClient.Update(ctx, f.cluster))
 
-	// A count edit can land between publication and recording the attempt.
-	// Keep every ordinal on the old revision, including the two new voters.
-	held := f.beforeUpgrade(t)
-	require.EqualValues(t, 3, *held.Spec.Replicas)
-	require.EqualValues(t, 5, *held.Spec.UpdateStrategy.RollingUpdate.Partition)
-	require.Equal(t, frozen.Spec.Template, held.Spec.Template)
-	require.Equal(t, held.Spec, f.beforeUpgrade(t).Spec, "wait for the new partition to be observed")
-	held.Status.ObservedGeneration = held.Generation
-	require.NoError(t, k8sClient.Status().Update(ctx, held))
-	grown := f.beforeUpgrade(t)
-	require.EqualValues(t, 5, *grown.Spec.Replicas)
-	require.EqualValues(t, 5, *grown.Spec.UpdateStrategy.RollingUpdate.Partition)
-	require.Equal(t, frozen.Spec.Template, grown.Spec.Template)
-	require.Empty(t, f.raft.steps)
+				// A count edit can land between publication and recording the attempt.
+				// Keep every ordinal on the old revision, including the two new voters.
+				held := f.beforeUpgrade(t)
+				require.EqualValues(t, initial, *held.Spec.Replicas)
+				require.EqualValues(t, target, *held.Spec.UpdateStrategy.RollingUpdate.Partition)
+				require.Equal(t, frozen.Spec.Template, held.Spec.Template)
+				require.Equal(t, held.Spec, f.beforeUpgrade(t).Spec, "wait for the new partition to be observed")
+				held.Status.ObservedGeneration = held.Generation
+				require.NoError(t, k8sClient.Status().Update(ctx, held))
+				grown := f.beforeUpgrade(t)
+				require.EqualValues(t, target, *grown.Spec.Replicas)
+				require.EqualValues(t, target, *grown.Spec.UpdateStrategy.RollingUpdate.Partition)
+				require.Equal(t, frozen.Spec.Template, grown.Spec.Template)
+
+				// A count change invalidates the previous preparation. New voters
+				// must join at the serving revision before the attempt can bind.
+				createPoolClaimRange(t, f.cluster, f.cluster.Name, initial, target)
+				reportVoterRollout(t, f.original, grown, target, scaleDownInitialVersion)
+				f.raft.voters = int(target)
+				refreshed := f.reconcile(t)
+				if initial == 1 {
+					require.NotEmpty(t, refreshed.Annotations[constants.AnnotationVoterRolloutTemplate], "restore the multi-voter marker from the exact published template")
+					require.Equal(t, target, portworkload.VoterPartition(refreshed))
+					refreshed = f.reconcile(t)
+				}
+				require.Equal(t, target, portworkload.VoterPartition(refreshed))
+				require.Equal(t, frozen.Spec.Template, refreshed.Spec.Template)
+				require.Empty(t, refreshed.Annotations[constants.AnnotationVoterTemplateRepair])
+				refreshed.Status.ObservedGeneration = refreshed.Generation
+				require.NoError(t, k8sClient.Status().Update(ctx, refreshed))
+				manager := workload.NewManager(f.operator, k8sScheme, "")
+				publication, ok := manager.ObserveVoterUpgrade(f.cluster, refreshed)
+				require.True(t, ok, "the frozen target must bind to the new generation")
+				require.Equal(t, target, publication.Replicas)
+				require.Equal(t, f.cluster.Generation, publication.Generation)
+				require.Empty(t, f.raft.steps)
+			})
+		}
+	}
 }
 
 func TestUpgradeWaitsForCapacity(t *testing.T) {

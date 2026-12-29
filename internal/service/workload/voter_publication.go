@@ -57,7 +57,11 @@ func (v voterTemplate) publishedUpgrade(cluster *api.OpenBaoCluster) bool {
 // A held prefix edit has the same semantic version as the running voters.
 // Use the stored version so a later request cannot change who owns the hold.
 func (v voterTemplate) heldPrefixImage(cluster *api.OpenBaoCluster) bool {
-	return v.deferred && v.prefixTarget(cluster)
+	// A single voter can grow under its UID-bound hold before Workload
+	// has restored the fingerprint for the multi-voter publication.
+	expanded := v.marker == "" && portworkload.HasVoterPrefixHold(v.sts) &&
+		v.sts.Spec.Replicas != nil && *v.sts.Spec.Replicas > 1 && v.hasDistinctRevisions()
+	return (v.deferred || expanded) && v.prefixTarget(cluster)
 }
 
 // A single voter can publish a prefix change without a rollout fingerprint.
