@@ -2,6 +2,7 @@ package workload
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -9,6 +10,7 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
@@ -22,9 +24,40 @@ import (
 // recorded its revision. An edited spec cannot identify the original set.
 // Never choose between two voter pools on the basis of readiness alone.
 func InitialBluePool(ctx context.Context, reader client.Reader, cluster *openbaov1alpha1.OpenBaoCluster) (*appsv1.StatefulSet, *openbaov1alpha1.BlueGreenStatus, error) {
+	only, err := initialVoterSet(ctx, reader, cluster)
+	if err != nil || only == nil {
+		return nil, nil, err
+	}
+	blue := initialBlueStatus(cluster, only)
+	if blue == nil {
+		return nil, nil, nil
+	}
+	return only, blue, nil
+}
+
+func initialBlueStatus(cluster *openbaov1alpha1.OpenBaoCluster, set *appsv1.StatefulSet) *openbaov1alpha1.BlueGreenStatus {
+	if set.Spec.UpdateStrategy.Type != appsv1.OnDeleteStatefulSetStrategyType {
+		return nil
+	}
+	revision, image := ownedStatefulSetRevision(cluster, set)
+	if revision == "" {
+		return nil
+	}
+	return &openbaov1alpha1.BlueGreenStatus{Phase: openbaov1alpha1.PhaseIdle, BlueRevision: revision, BlueImage: image}
+}
+
+var (
+	errMultipleVoterSets   = errors.New("cannot register the initial version with multiple voter StatefulSets")
+	errIncompleteVoterSets = errors.New("incomplete bootstrap voter StatefulSet list")
+)
+
+func initialVoterSet(ctx context.Context, reader client.Reader, cluster *openbaov1alpha1.OpenBaoCluster) (*appsv1.StatefulSet, error) {
 	var sets appsv1.StatefulSetList
 	if err := reader.List(ctx, &sets, client.InNamespace(cluster.Namespace), client.MatchingLabels(resourceidentity.Labels(cluster))); err != nil {
-		return nil, nil, fmt.Errorf("list bootstrap voter StatefulSets: %w", err)
+		return nil, fmt.Errorf("list bootstrap voter StatefulSets: %w", err)
+	}
+	if sets.Continue != "" || ptr.Deref(sets.RemainingItemCount, 0) != 0 {
+		return nil, errIncompleteVoterSets
 	}
 	var only *appsv1.StatefulSet
 	for i := range sets.Items {
@@ -33,18 +66,11 @@ func InitialBluePool(ctx context.Context, reader client.Reader, cluster *openbao
 			continue
 		}
 		if only != nil {
-			return nil, nil, fmt.Errorf("cannot register the initial version with multiple voter StatefulSets")
+			return nil, errMultipleVoterSets
 		}
 		only = set
 	}
-	if only == nil || only.Spec.UpdateStrategy.Type != appsv1.OnDeleteStatefulSetStrategyType {
-		return nil, nil, nil
-	}
-	revision, image := ownedStatefulSetRevision(cluster, only)
-	if revision == "" {
-		return nil, nil, nil
-	}
-	return only, &openbaov1alpha1.BlueGreenStatus{Phase: openbaov1alpha1.PhaseIdle, BlueRevision: revision, BlueImage: image}, nil
+	return only, nil
 }
 
 // InferActiveRevisionFromPods attempts to infer the currently running revision for a cluster

@@ -508,13 +508,11 @@ func (m *Manager) activatePublishedVoter(
 func (m *Manager) checkActivation(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster,
 	sts *appsv1.StatefulSet, target *corev1.Pod,
 ) error {
-	observed := cluster.DeepCopy()
-	observed.Spec.Replicas = *sts.Spec.Replicas
 	action := voterDisruption{}
 	if target != nil {
 		action = voterDisruption{target: target.Name, targetUID: string(target.UID), replacing: true}
 	}
-	if err := m.checkVoterDisruption(ctx, logger, observed, sts, action); err != nil {
+	if err := m.checkVoterDisruption(ctx, logger, cluster, sts, action); err != nil {
 		return err
 	}
 	if sts.Spec.Template.Annotations[configHashAnnotation] != "" {

@@ -114,6 +114,24 @@ func TestResolveVoterTopology(t *testing.T) {
 	}
 }
 
+func TestRecordedVoterTopologyDoesNotPredictPublication(t *testing.T) {
+	c := &openbaov1alpha1.OpenBaoCluster{}
+	c.Status.AcceptedUpgradeStrategy = openbaov1alpha1.UpdateStrategyBlueGreen
+	c.Spec.Version, c.Spec.Replicas = "2.7.3", 5
+	initial := ResolveVoterTopology(c)
+	if initial.ActiveRevision == "" {
+		t.Fatal("expected a name for a new publication")
+	}
+	c.Spec.Replicas = 3
+	if got := RecordedVoterTopology(c); got.ActiveRevision != "" || got.BlueRevision != "" || !got.BlueGreen {
+		t.Fatalf("no recorded publication, got %+v", got)
+	}
+	c.Status.BlueGreen = &openbaov1alpha1.BlueGreenStatus{BlueRevision: initial.ActiveRevision}
+	if got := RecordedVoterTopology(c); got != initial || got != ResolveVoterTopology(c) {
+		t.Fatalf("got %+v, want the original publication %+v", got, initial)
+	}
+}
+
 func TestSurvivingPoolNames(t *testing.T) {
 	const reader = "cluster-read"
 	for _, test := range []struct {

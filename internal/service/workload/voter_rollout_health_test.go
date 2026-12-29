@@ -215,6 +215,42 @@ func TestBlueGreenResizeChecksHealthWithoutPartitionOrder(t *testing.T) {
 	require.NoError(t, check())
 }
 
+func TestVoterRestartUsesPublishedMembershipAndRequestedThresholds(t *testing.T) {
+	t.Parallel()
+	c, cluster, sts, observer := rolloutGateFixture(t)
+	cluster.Spec.Replicas = 5
+	cluster.Spec.Configuration = &openbaov1alpha1.OpenBaoConfiguration{
+		Raft: &openbaov1alpha1.RaftConfig{Autopilot: &openbaov1alpha1.RaftAutopilotConfig{
+			LastContactThreshold: "2s", MaxTrailingLogs: ptr.To(int32(1)),
+		}},
+	}
+	request := cluster.DeepCopy()
+	check := func(isLeader bool) error {
+		t.Helper()
+		require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(sts), sts))
+		return observer.guard(c).CheckVoterRestart(t.Context(), logr.Discard(), cluster, sts, "bao-0", isLeader)
+	}
+	require.ErrorContains(t, check(false), "leadership of bao-0 differs")
+	peer := observer.state.Servers["bao-2"]
+	peer.LastContact = "3s"
+	observer.state.Servers["bao-2"] = peer
+	require.ErrorContains(t, check(true), "current-term Raft contact from voter bao-2")
+	peer.LastContact, peer.LastIndex = "1ms", 1998
+	observer.state.Servers["bao-2"] = peer
+	require.ErrorContains(t, check(true), "voter bao-2 to catch up")
+	peer.LastIndex = 2000
+	observer.state.Servers["bao-2"] = peer
+	require.ErrorContains(t, check(true), "awaiting a fresh Autopilot observation")
+	for _, name := range []string{"bao-1", "bao-2"} {
+		sample := observer.state.Servers[name]
+		sample.LastContact = freshVoterContact
+		observer.state.Servers[name] = sample
+	}
+	require.NoError(t, check(true))
+	require.Equal(t, request, cluster)
+	require.EqualValues(t, 3, *sts.Spec.Replicas)
+}
+
 func TestResizeOnDeferredPromotion(t *testing.T) {
 	ctx := t.Context()
 	c, cluster, sts, observer := rolloutGateFixture(t)

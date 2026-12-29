@@ -540,9 +540,10 @@ func TestStorageResizeRestartReconciler_StepsDownLeaderFirst(t *testing.T) {
 						}, nil
 					},
 				},
-				Leaders: resizeLeaderRuntime(func(live *openbaov1alpha1.OpenBaoCluster, name string) (portopenbao.LeaderStepDown, error) {
+				Leaders: resizeLeaderRuntime(func(request *openbaov1alpha1.OpenBaoCluster, name string) (portopenbao.LeaderStepDown, error) {
 					require.Equal(t, pod.Name, name)
-					require.EqualValues(t, 3, live.Spec.Replicas)
+					require.Same(t, cluster, request)
+					require.EqualValues(t, 1, request.Spec.Replicas)
 					if scenario.change == "login redirect" {
 						return nil, portopenbao.NewAPIError("login", http.StatusTemporaryRedirect, nil)
 					}
@@ -560,7 +561,9 @@ func TestStorageResizeRestartReconciler_StepsDownLeaderFirst(t *testing.T) {
 				}),
 			}
 			if scenario.change != "no guard" {
-				deps.VoterGuard = resizeVoterGuard{t: t, check: func(target string) error {
+				deps.VoterGuard = resizeVoterGuard{t: t, request: cluster, owner: sts, check: func(target string) error {
+					require.EqualValues(t, 1, cluster.Spec.Replicas)
+					require.EqualValues(t, 3, *sts.Spec.Replicas)
 					require.Equal(t, pod.Name, target)
 					guarded = true
 					switch scenario.change {
@@ -932,7 +935,7 @@ func TestStorageResizeRestartReconciler_WaitsForTerminatingVoter(t *testing.T) {
 			c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(append(objects, sts)...).Build()
 			var probed []string
 			result, err := ReconcileStorageResizeRestart(ctx, logr.Discard(), cluster, StorageResizeRestartDependencies{
-				VoterGuard: resizeVoterGuard{t: t},
+				VoterGuard: resizeVoterGuard{t: t, request: cluster, owner: sts},
 				Resources:  StorageResourceRuntime{Client: c, APIReader: c},
 				Pods: StoragePodRuntime{
 					ClientForPodFunc: func(_ context.Context, _ *openbaov1alpha1.OpenBaoCluster, name string) (StoragePodClient, error) {
@@ -968,13 +971,17 @@ func (r resizeLeaderRuntime) PrepareVoterStepDown(_ context.Context, cluster *op
 }
 
 type resizeVoterGuard struct {
-	t     *testing.T
-	check func(string) error
+	t       *testing.T
+	request *openbaov1alpha1.OpenBaoCluster
+	owner   *appsv1.StatefulSet
+	check   func(string) error
 }
 
 func (g resizeVoterGuard) CheckVoterRestart(_ context.Context, _ logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, sts *appsv1.StatefulSet, target string, isLeader bool) error {
 	g.t.Helper()
-	require.Equal(g.t, *sts.Spec.Replicas, cluster.Spec.Replicas)
+	require.Same(g.t, g.request, cluster)
+	require.Equal(g.t, g.owner.UID, sts.UID)
+	require.Equal(g.t, g.owner.Spec.Replicas, sts.Spec.Replicas)
 	require.NotEmpty(g.t, target)
 	if g.check != nil {
 		require.True(g.t, isLeader)

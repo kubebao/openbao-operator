@@ -34,12 +34,19 @@ const (
 type voterMembershipStub struct {
 	configuration *portopenbao.RaftConfigurationResponse
 	state         *portopenbao.RaftAutopilotStateResponse
+	onRead        func(string, *openbaov1alpha1.OpenBaoCluster)
 }
 
-func (s *voterMembershipStub) ReadRaftConfiguration(context.Context, logr.Logger, *openbaov1alpha1.OpenBaoCluster) (*portopenbao.RaftConfigurationResponse, error) {
+func (s *voterMembershipStub) ReadRaftConfiguration(_ context.Context, _ logr.Logger, c *openbaov1alpha1.OpenBaoCluster) (*portopenbao.RaftConfigurationResponse, error) {
+	if s.onRead != nil {
+		s.onRead("configuration", c)
+	}
 	return s.configuration, nil
 }
-func (s *voterMembershipStub) ReadRaftAutopilotState(context.Context, logr.Logger, *openbaov1alpha1.OpenBaoCluster) (*portopenbao.RaftAutopilotStateResponse, error) {
+func (s *voterMembershipStub) ReadRaftAutopilotState(_ context.Context, _ logr.Logger, c *openbaov1alpha1.OpenBaoCluster) (*portopenbao.RaftAutopilotStateResponse, error) {
+	if s.onRead != nil {
+		s.onRead("autopilot", c)
+	}
 	return s.state, nil
 }
 
@@ -997,9 +1004,18 @@ func TestActivationRechecksWorkloadAfterRaft(t *testing.T) {
 	m, cluster, sts, observer := voterTemplateFixture(t)
 	ctx := t.Context()
 	cluster.Spec.Replicas = 1 // The publication still has three voters.
+	before := cluster.DeepCopy()
+	var calls []string
+	observer.onRead = func(operation string, request *openbaov1alpha1.OpenBaoCluster) {
+		require.Same(t, cluster, request)
+		require.Equal(t, before.Spec, request.Spec)
+		calls = append(calls, operation)
+	}
 	held := fmt.Errorf("workload request changed")
 	m.WithTopologyCheck(func(_ context.Context, request *openbaov1alpha1.OpenBaoCluster) error {
-		require.EqualValues(t, 1, request.Spec.Replicas)
+		require.Same(t, cluster, request)
+		require.Equal(t, before.Spec, request.Spec)
+		calls = append(calls, "topology")
 		return held
 	})
 	_, err := m.ReconcileVoterRollout(ctx, logr.Discard(), cluster)
@@ -1011,4 +1027,7 @@ func TestActivationRechecksWorkloadAfterRaft(t *testing.T) {
 	require.NoError(t, m.client.Get(ctx, client.ObjectKeyFromObject(sts), sts))
 	require.EqualValues(t, 2, *sts.Spec.UpdateStrategy.RollingUpdate.Partition)
 	require.ErrorIs(t, err, held)
+	require.Equal(t, []string{"configuration", "autopilot", "configuration", "autopilot", "topology"}, calls)
+	require.Equal(t, before.Spec, cluster.Spec)
+	require.EqualValues(t, 3, *sts.Spec.Replicas)
 }

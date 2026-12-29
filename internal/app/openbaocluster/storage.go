@@ -300,16 +300,13 @@ func (target *resizeRestartTarget) prepareVoterRestart(
 	if deps.VoterGuard == nil {
 		return nil, fmt.Errorf("voter rollout guard is required for a filesystem resize restart")
 	}
-	// A pending scale request must not change the voter set we verify.
-	live := cluster.DeepCopy()
-	live.Spec.Replicas = replicas
 	var leader portopenbao.LeaderStepDown
 	if isLeader {
 		if deps.Leaders == nil {
 			return nil, fmt.Errorf("authenticated leader step-down is required for a filesystem resize restart")
 		}
 		var err error
-		leader, err = deps.Leaders.PrepareVoterStepDown(ctx, live, target.pod.Name)
+		leader, err = deps.Leaders.PrepareVoterStepDown(ctx, cluster, target.pod.Name)
 		if stepDownRedirected(err) {
 			return nil, fmt.Errorf("%w: %s redirected step-down preparation", portworkload.ErrVoterRolloutWaiting, target.pod.Name)
 		}
@@ -320,7 +317,7 @@ func (target *resizeRestartTarget) prepareVoterRestart(
 			return nil, fmt.Errorf("%w: %s is no longer the Raft leader", portworkload.ErrVoterRolloutWaiting, target.pod.Name)
 		}
 	}
-	if err := deps.VoterGuard.CheckVoterRestart(ctx, logger, live, target.owner, target.pod.Name, isLeader); err != nil {
+	if err := deps.VoterGuard.CheckVoterRestart(ctx, logger, cluster, target.owner, target.pod.Name, isLeader); err != nil {
 		return nil, err
 	}
 	return leader, nil

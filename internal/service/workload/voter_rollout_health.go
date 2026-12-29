@@ -89,8 +89,7 @@ func (m *Manager) CheckVoterRestart(ctx context.Context, logger logr.Logger, clu
 func (m *Manager) checkVoterDisruption(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster,
 	sts *appsv1.StatefulSet, action voterDisruption,
 ) error {
-	target, replacing := action.target, action.replacing
-	c, reader, membership := m.client, m.reader, m.raftMembership
+	c, reader := m.client, m.reader
 	replicas, err := portworkload.VoterReplicaCount(sts)
 	if err != nil {
 		return err
@@ -108,39 +107,18 @@ func (m *Manager) checkVoterDisruption(ctx context.Context, logger logr.Logger, 
 	if err != nil {
 		return resetVoterObservation(ctx, c, sts, err)
 	}
-	if membership == nil {
-		return resetVoterObservation(ctx, c, sts, fmt.Errorf("authenticated Raft membership observer is unavailable"))
-	}
-	configuration, err := membership.ReadRaftConfiguration(ctx, logger, cluster)
+	settings := portopenbao.ManagedAutopilot(&cluster.Spec, replicas)
+	health, configIndex, err := m.observeVoterRaft(ctx, logger, cluster, pods, action, settings)
 	if err != nil {
 		return resetVoterObservation(ctx, c, sts, err)
-	}
-	state, err := membership.ReadRaftAutopilotState(ctx, logger, cluster)
-	if err != nil {
-		return resetVoterObservation(ctx, c, sts, err)
-	}
-	names := make([]string, len(pods))
-	for i := range pods {
-		names[i] = pods[i].Name
-	}
-	excluded := ""
-	if replacing {
-		excluded = target
-	}
-	health, err := portopenbao.CheckVoterDisruption(configuration, state, names, excluded, portopenbao.BuildAutopilotConfig(cluster))
-	if err != nil {
-		return resetVoterObservation(ctx, c, sts, err)
-	}
-	if action.expectedLeader != nil && portopenbao.IsVoterLeader(configuration, target) != *action.expectedLeader {
-		return resetVoterObservation(ctx, c, sts, fmt.Errorf("leadership of %s differs between Raft and the Pod probe", target))
 	}
 	contextKey := rolloutDigest(struct {
 		StatefulSet, Revision, Template, Target, Leader string
 		Replacing                                       bool
 		Term, Configuration                             uint64
 		Pods                                            []voterPodObservation
-	}{string(sts.UID), sts.Status.UpdateRevision, sts.Annotations[constants.AnnotationVoterRolloutTemplate], target, health.LeaderID,
-		replacing, health.LeaderTerm, configuration.Config.Index, pods})
+	}{string(sts.UID), sts.Status.UpdateRevision, sts.Annotations[constants.AnnotationVoterRolloutTemplate], action.target, health.LeaderID,
+		action.replacing, health.LeaderTerm, configIndex, pods})
 	if action.retryPod != nil {
 		contextKey = rolloutDigest([2]string{contextKey, sts.Annotations[constants.AnnotationVoterRetryReset]})
 	}
@@ -158,6 +136,43 @@ func (m *Manager) checkVoterDisruption(ctx context.Context, logger logr.Logger, 
 		return resetVoterObservation(ctx, c, live, fmt.Errorf("voter Pod identities or readiness changed during Raft observation"))
 	}
 	return checkVoterProgress(ctx, c, live, contextKey, health)
+}
+
+// Use the same live membership for the disruption check, leader check and
+// configuration index bound to the next observation.
+func (m *Manager) observeVoterRaft(
+	ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster,
+	pods []voterPodObservation, action voterDisruption, settings portopenbao.AutopilotConfig,
+) (portopenbao.VoterRolloutHealth, uint64, error) {
+	var health portopenbao.VoterRolloutHealth
+	membership := m.raftMembership
+	if membership == nil {
+		return health, 0, fmt.Errorf("authenticated Raft membership observer is unavailable")
+	}
+	configuration, err := membership.ReadRaftConfiguration(ctx, logger, cluster)
+	if err != nil {
+		return health, 0, err
+	}
+	state, err := membership.ReadRaftAutopilotState(ctx, logger, cluster)
+	if err != nil {
+		return health, 0, err
+	}
+	names := make([]string, len(pods))
+	for i := range pods {
+		names[i] = pods[i].Name
+	}
+	excluded := ""
+	if action.replacing {
+		excluded = action.target
+	}
+	health, err = portopenbao.CheckVoterDisruption(configuration, state, names, excluded, settings)
+	if err != nil {
+		return health, 0, err
+	}
+	if action.expectedLeader != nil && portopenbao.IsVoterLeader(configuration, action.target) != *action.expectedLeader {
+		return health, 0, fmt.Errorf("leadership of %s differs between Raft and the Pod probe", action.target)
+	}
+	return health, configuration.Config.Index, nil
 }
 
 func checkVoterProgress(ctx context.Context, c client.Client, live *appsv1.StatefulSet, contextKey string, health portopenbao.VoterRolloutHealth) error {

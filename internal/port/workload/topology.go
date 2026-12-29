@@ -39,6 +39,17 @@ type VoterTopology struct {
 // owns the workload and has no status yet. A recorded empty revision preserves
 // the original StatefulSet when switching from RollingUpdate.
 func ResolveVoterTopology(cluster *openbaov1alpha1.OpenBaoCluster) VoterTopology {
+	voters := RecordedVoterTopology(cluster)
+	if voters.BlueGreen && cluster.Status.BlueGreen == nil {
+		blue := OpenBaoClusterRevision(cluster.Spec.Version, resourceidentity.OpenBaoSpecImage(cluster), cluster.Spec.Replicas)
+		voters.BlueRevision, voters.ActiveRevision = blue, blue
+	}
+	return voters
+}
+
+// RecordedVoterTopology identifies existing pools without deriving a bootstrap
+// name from a request that may have changed since the first publication.
+func RecordedVoterTopology(cluster *openbaov1alpha1.OpenBaoCluster) VoterTopology {
 	if cluster == nil {
 		return VoterTopology{}
 	}
@@ -46,10 +57,6 @@ func ResolveVoterTopology(cluster *openbaov1alpha1.OpenBaoCluster) VoterTopology
 	bg := cluster.Status.BlueGreen
 	blueGreen := EffectiveStrategy(cluster) == openbaov1alpha1.UpdateStrategyBlueGreen
 	blue := StableVoterRevision(cluster)
-	if bg == nil && blueGreen {
-		blue = OpenBaoClusterRevision(cluster.Spec.Version, resourceidentity.OpenBaoSpecImage(cluster), cluster.Spec.Replicas)
-	}
-
 	voters := VoterTopology{BlueGreen: blueGreen, BlueRevision: blue, ActiveRevision: blue}
 	if bg == nil {
 		return voters

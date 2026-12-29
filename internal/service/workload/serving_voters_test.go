@@ -1,0 +1,270 @@
+package workload
+
+import (
+	"context"
+	"errors"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/utils/ptr"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+
+	api "github.com/kubebao/openbao-operator/api/v1alpha1"
+	"github.com/kubebao/openbao-operator/internal/platform/constants"
+	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
+)
+
+func servingCluster() *api.OpenBaoCluster {
+	cluster := newMinimalCluster("bao", "tenant")
+	cluster.UID = "serving-cluster-uid"
+	return cluster
+}
+
+func servingSet(cluster *api.OpenBaoCluster, revision string) (*appsv1.StatefulSet, *corev1.Pod) {
+	sts := newRevisionInferenceStatefulSet(cluster, revision, "openbao:2.7.3", 1)
+	sts.Generation = 2
+	sts.Status = appsv1.StatefulSetStatus{
+		Replicas: 1, ObservedGeneration: 2, ReadyReplicas: 1, UpdatedReplicas: 1, UpdateRevision: "published",
+	}
+	sts.Spec.UpdateStrategy.Type = appsv1.OnDeleteStatefulSetStrategyType
+	pod := newRevisionInferencePod(sts, 0, true)
+	pod.UID = types.UID(pod.Name)
+	pod.Labels[appsv1.StatefulSetRevisionLabel] = sts.Status.UpdateRevision
+	return sts, pod
+}
+
+func TestObserveServingVotersBootstrap(t *testing.T) {
+	t.Parallel()
+	cluster := servingCluster()
+	cluster.Spec.Replicas = 5
+	cluster.Spec.Upgrade = &api.UpgradeConfig{Strategy: api.UpdateStrategyBlueGreen}
+	cluster.Status = api.OpenBaoClusterStatus{AcceptedUpgradeStrategy: api.UpdateStrategyBlueGreen}
+	initial, voter := servingSet(cluster, "original")
+	reader, readPod := servingSet(cluster, "read")
+	readPod.Labels[constants.LabelOpenBaoWorkloadPool] = constants.LabelValueOpenBaoWorkloadPoolReadReplica
+	require.Equal(t, resourceidentity.ReadReplicaStatefulSetName(cluster), reader.Name)
+	edited, candidate := servingSet(cluster, portworkload.ResolveVoterTopology(cluster).BlueRevision)
+	for _, tc := range []struct {
+		name    string
+		objects []client.Object
+		known   bool
+	}{
+		{"before publication", nil, false},
+		{"only reader", []client.Object{reader, readPod}, false},
+		{"initial set survives a request edit", []client.Object{initial, voter, reader, readPod}, true},
+		{"never use the requested name to break a tie", []client.Object{initial, edited, candidate}, false},
+		{"two healthy pools", []client.Object{initial, voter, edited, candidate}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := ObserveServingVoters(t.Context(), revisionInferenceTestClient(t, tc.objects...), cluster)
+			require.NoError(t, err)
+			require.Equal(t, tc.known, got.Available())
+			if !tc.known {
+				require.Nil(t, got.ReadyReplicas)
+				require.Empty(t, got.Pods)
+				return
+			}
+			require.Equal(t, initial.UID, got.StatefulSet.UID)
+			require.Equal(t, int32(1), got.PublishedReplicas)
+			require.Equal(t, voter.UID, got.Pods[0].UID)
+			require.Nil(t, cluster.Status.BlueGreen)
+		})
+	}
+}
+
+func TestObserveServingVotersUsesRecordedCutover(t *testing.T) {
+	t.Parallel()
+	cluster := servingCluster()
+	cluster.Generation, cluster.Spec.Replicas = 1, 1
+	cluster.Status = api.OpenBaoClusterStatus{CurrentVersion: "2.7.2", AcceptedUpgradeStrategy: api.UpdateStrategyBlueGreen}
+	blue, source := servingSet(cluster, "blue")
+	green, candidate := servingSet(cluster, "green")
+	reserved, pod := servingSet(cluster, "read")
+	blue.Annotations[constants.AnnotationClusterGeneration] = "1"
+	green.Annotations[constants.AnnotationClusterGeneration] = "1"
+	reader := revisionInferenceTestClient(t, blue, source, green, candidate, reserved, pod)
+	for _, tc := range []struct {
+		name        string
+		phase       api.BlueGreenPhase
+		blue, green string
+		want        *appsv1.StatefulSet
+		current     bool
+	}{
+		{"before promotion", api.PhasePromoting, "blue", "green", blue, false},
+		{"before cleanup", api.PhaseDemotingBlue, "blue", "green", blue, false},
+		{"cutover", api.PhaseCleanup, "blue", "green", green, true},
+		{"reader restoration", api.PhaseRestoringReadReplicas, "green", "", green, true},
+		{"rollback", api.PhaseRollbackCleanup, "blue", "green", blue, false},
+		{"ambiguous identity", api.PhaseSyncing, "blue", "blue", nil, false},
+		{"missing promoted pool", api.PhaseCleanup, "blue", "", nil, false},
+		{"reader name", api.PhaseCleanup, "blue", "read", nil, false},
+		{"unknown source", api.PhaseSyncing, "unrecorded", "green", nil, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := cluster.DeepCopy()
+			c.Status.BlueGreen = &api.BlueGreenStatus{Phase: tc.phase, BlueRevision: tc.blue, GreenRevision: tc.green}
+			got, err := ObserveServingVoters(t.Context(), reader, c)
+			require.NoError(t, err)
+			require.Equal(t, tc.want != nil, got.Available())
+			require.Equal(t, tc.current, got.PublishedForRequest(c))
+			if tc.want == nil {
+				require.Nil(t, got.ReadyReplicas)
+				require.Nil(t, got.UpdatedReplicas())
+				return
+			}
+			require.Equal(t, tc.want.UID, got.StatefulSet.UID)
+			require.Equal(t, ptr.To(int32(1)), got.UpdatedReplicas())
+		})
+	}
+	// Without a checkpoint after installation, a surviving candidate cannot prove cutover.
+	got, err := ObserveServingVoters(t.Context(), revisionInferenceTestClient(t, green, candidate), cluster)
+	require.NoError(t, err)
+	require.Nil(t, got.ReadyReplicas)
+}
+
+func TestObserveServingVotersRejectsMixedReads(t *testing.T) {
+	t.Parallel()
+	cluster := servingCluster()
+	cluster.Status = api.OpenBaoClusterStatus{AcceptedUpgradeStrategy: api.UpdateStrategyRollingUpdate}
+	sts, pod := servingSet(cluster, "")
+	for name, change := range map[string]func(*appsv1.StatefulSet){
+		"recreated":            func(s *appsv1.StatefulSet) { s.UID = "recreated-set" },
+		"new publication":      func(s *appsv1.StatefulSet) { s.ResourceVersion = "later" },
+		"terminating":          func(s *appsv1.StatefulSet) { s.DeletionTimestamp = ptr.To(metav1.Now()) },
+		"missing owner marker": func(s *appsv1.StatefulSet) { s.Annotations = nil },
+	} {
+		t.Run(name, func(t *testing.T) {
+			var gets int
+			k := fake.NewClientBuilder().WithObjects(sts, pod).WithInterceptorFuncs(interceptor.Funcs{
+				Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, o client.Object, opts ...client.GetOption) error {
+					gets++
+					if err := c.Get(ctx, key, o, opts...); err != nil {
+						return err
+					}
+					if gets == 2 {
+						change(o.(*appsv1.StatefulSet))
+					}
+					return nil
+				},
+			}).Build()
+			got, err := ObserveServingVoters(t.Context(), k, cluster)
+			require.NoError(t, err)
+			require.Equal(t, 2, gets)
+			require.False(t, got.Available())
+			require.False(t, got.PublishedForRequest(cluster))
+			require.Nil(t, got.ReadyReplicas)
+			require.Empty(t, got.Pods)
+		})
+	}
+}
+
+func TestObserveServingVotersRequiresCompleteBootstrap(t *testing.T) {
+	t.Parallel()
+	cluster := servingCluster()
+	cluster.Status = api.OpenBaoClusterStatus{AcceptedUpgradeStrategy: api.UpdateStrategyBlueGreen}
+	sts, pod := servingSet(cluster, "blue")
+	other, _ := servingSet(cluster, "another")
+	for name, change := range map[string]func(*appsv1.StatefulSetList){
+		"continuation":         func(s *appsv1.StatefulSetList) { s.Continue = "another-set-page" },
+		"partial":              func(s *appsv1.StatefulSetList) { s.RemainingItemCount = ptr.To(int64(1)) },
+		"second pool appeared": func(s *appsv1.StatefulSetList) { s.Items = append(s.Items, *other) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			var lists int
+			k := fake.NewClientBuilder().WithObjects(sts, pod).WithInterceptorFuncs(interceptor.Funcs{
+				List: func(ctx context.Context, c client.WithWatch, dest client.ObjectList, opts ...client.ListOption) error {
+					require.NoError(t, c.List(ctx, dest, opts...))
+					if sets, ok := dest.(*appsv1.StatefulSetList); ok {
+						lists++
+						if lists == 2 {
+							change(sets)
+						}
+					}
+					return nil
+				},
+			}).Build()
+			got, err := ObserveServingVoters(t.Context(), k, cluster)
+			require.NoError(t, err)
+			require.Equal(t, 2, lists)
+			require.False(t, got.Available())
+			require.Nil(t, got.ReadyReplicas)
+			require.Nil(t, got.UpdatedReplicas())
+		})
+	}
+}
+
+func TestObserveServingVotersListEvidence(t *testing.T) {
+	t.Parallel()
+	cluster := servingCluster()
+	cluster.Status = api.OpenBaoClusterStatus{AcceptedUpgradeStrategy: api.UpdateStrategyRollingUpdate}
+	sts, first := servingSet(cluster, "")
+	sts.Spec.Replicas = ptr.To(int32(2))
+	sts.Status.Replicas, sts.Status.ReadyReplicas, sts.Status.UpdatedReplicas = 2, 2, 2
+	second := newRevisionInferencePod(sts, 1, true)
+	second.UID = "second"
+	second.Labels[appsv1.StatefulSetRevisionLabel] = sts.Status.UpdateRevision
+	readErr := errors.New("list failed")
+	for _, tc := range []struct {
+		name   string
+		change func(*corev1.PodList)
+		err    error
+	}{
+		{"failed list with results", func(*corev1.PodList) {}, readErr},
+		{"partial list", func(l *corev1.PodList) { l.Continue = "another-pod-page" }, nil},
+		{"remaining items", func(l *corev1.PodList) { l.RemainingItemCount = ptr.To(int64(1)) }, nil},
+		{"reader", func(l *corev1.PodList) {
+			l.Items[0].Labels[constants.LabelOpenBaoWorkloadPool] = constants.LabelValueOpenBaoWorkloadPoolReadReplica
+		}, nil},
+		{"repeated ordinal", func(l *corev1.PodList) { l.Items[1].Name = l.Items[0].Name }, nil},
+		{"extra identity", func(l *corev1.PodList) { l.Items = append(l.Items, l.Items[0]) }, nil},
+		{"outside ordinal range", func(l *corev1.PodList) { l.Items[0].Name = sts.Name + "-2" }, nil},
+		{"terminating", func(l *corev1.PodList) { l.Items[0].DeletionTimestamp = ptr.To(metav1.Now()) }, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			k := fake.NewClientBuilder().WithObjects(sts, first, second).WithInterceptorFuncs(interceptor.Funcs{
+				List: func(ctx context.Context, c client.WithWatch, dest client.ObjectList, opts ...client.ListOption) error {
+					if err := c.List(ctx, dest, opts...); err != nil {
+						return err
+					}
+					tc.change(dest.(*corev1.PodList))
+					return tc.err
+				},
+			}).Build()
+			got, err := ObserveServingVoters(t.Context(), k, cluster)
+			require.ErrorIs(t, err, tc.err)
+			require.False(t, got.Available())
+			require.Empty(t, got.Pods)
+			require.Nil(t, got.ReadyReplicas)
+		})
+	}
+}
+
+func TestServingVoterReadyEvidence(t *testing.T) {
+	t.Parallel()
+	for name, change := range map[string]func(*corev1.Pod){
+		"no ready condition": func(p *corev1.Pod) { p.Status.Conditions = nil },
+		"unknown":            func(p *corev1.Pod) { p.Status.Conditions[0].Status = corev1.ConditionUnknown },
+		"conflicting": func(p *corev1.Pod) {
+			p.Status.Conditions = append(p.Status.Conditions, corev1.PodCondition{Type: corev1.PodReady, Status: corev1.ConditionFalse})
+		},
+		"stale status":    func(p *corev1.Pod) { p.Status.ObservedGeneration = 1 },
+		"stale condition": func(p *corev1.Pod) { p.Status.Conditions[0].ObservedGeneration = 1 },
+		"terminal":        func(p *corev1.Pod) { p.Status.Phase = corev1.PodFailed },
+	} {
+		t.Run(name, func(t *testing.T) {
+			pod := corev1.Pod{ObjectMeta: metav1.ObjectMeta{Generation: 2}, Status: corev1.PodStatus{
+				Phase: corev1.PodRunning, Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}},
+			}}
+			change(&pod)
+			require.Nil(t, observedReadyReplicas(1, []corev1.Pod{pod}))
+			require.Nil(t, observedReadyReplicas(0, []corev1.Pod{pod}))
+		})
+	}
+}
