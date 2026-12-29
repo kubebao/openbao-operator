@@ -63,6 +63,13 @@ func RollingExecution(cluster *api.OpenBaoCluster) *api.OpenBaoCluster {
 	return active
 }
 
+// RollingStartedInGeneration reports whether the accepted publication
+// identifies this exact generation. Older IDs have no generation proof.
+func RollingStartedInGeneration(progress *api.UpgradeProgress, generation int64) bool {
+	attempt, ok := parseRollingAttempt(progress.ExecutionID)
+	return ok && attempt.Generation == generation
+}
+
 // RollingReadinessBudget returns the timeout recorded when the upgrade started.
 func RollingReadinessBudget(id string) (time.Duration, bool) {
 	attempt, ok := parseRollingAttempt(id)

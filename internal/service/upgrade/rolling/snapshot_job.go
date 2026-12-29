@@ -2,8 +2,10 @@ package rolling
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -15,6 +17,7 @@ import (
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceownership"
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
+	"github.com/kubebao/openbao-operator/internal/service/upgrade"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade/snapshot"
 )
 
@@ -24,20 +27,46 @@ func (m *Manager) findExistingPreUpgradeBackupJob(ctx context.Context, cluster *
 	return snapshot.ReadJob(ctx, m.jobReader(), cluster, m.backupJobName(cluster))
 }
 
-// backupJobName generates a deterministic name for a pre-upgrade backup job.
-// The name is based on cluster generation to ensure idempotency per upgrade operation.
+// A late snapshot for X → A can run at the generation that requests A → B.
+// Leave the generation-only name to the request that owns that generation.
 func (m *Manager) backupJobName(cluster *openbaov1alpha1.OpenBaoCluster) string {
-	return snapshotJobPrefix(cluster) + strconv.FormatInt(cluster.Generation, 10)
+	prefix := snapshotJobPrefix(cluster)
+	if p := cluster.Status.Upgrade; p != nil && !upgrade.RollingStartedInGeneration(p, cluster.Generation) {
+		prefix = resumedSnapshotPrefix(cluster, p)
+	}
+	return prefix + strconv.FormatInt(cluster.Generation, 10)
 }
+
+// Use the transition, which survives retries, and leave room for a
+// 19-digit generation in the Job name even with a long cluster name.
+func resumedSnapshotPrefix(cluster *openbaov1alpha1.OpenBaoCluster, p *openbaov1alpha1.UpgradeProgress) string {
+	key := sha256.Sum256([]byte(string(cluster.UID) + "\x00" + p.FromVersion + "\x00" + p.TargetVersion))
+	return fmt.Sprintf("pre-upgrade-%x-gen", key[:12])
+}
+
+var resumedSnapshotPattern = regexp.MustCompile("^pre-upgrade-[a-f0-9]{24}-gen")
 
 func snapshotJobPrefix(cluster *openbaov1alpha1.OpenBaoCluster) string {
 	return "pre-upgrade-backup-" + cluster.Name + "-gen"
 }
 
+func validSnapshotReceipt(cluster *openbaov1alpha1.OpenBaoCluster, progress *openbaov1alpha1.UpgradeProgress) bool {
+	name := progress.PreUpgradeSnapshotJobName
+	_, ok := snapshotGeneration(cluster, name)
+	return ok && (strings.HasPrefix(name, snapshotJobPrefix(cluster)) || strings.HasPrefix(name, resumedSnapshotPrefix(cluster, progress)))
+}
+
 func snapshotGeneration(cluster *openbaov1alpha1.OpenBaoCluster, name string) (int64, bool) {
-	suffix, ok := strings.CutPrefix(name, snapshotJobPrefix(cluster))
+	prefix := snapshotJobPrefix(cluster)
+	if !strings.HasPrefix(name, prefix) {
+		prefix = resumedSnapshotPattern.FindString(name)
+		if prefix == "" {
+			return 0, false
+		}
+	}
+	suffix := strings.TrimPrefix(name, prefix)
 	generation, err := strconv.ParseInt(suffix, 10, 64)
-	return generation, ok && err == nil && generation > 0 && generation <= cluster.Generation && strconv.FormatInt(generation, 10) == suffix
+	return generation, err == nil && generation > 0 && generation <= cluster.Generation && strconv.FormatInt(generation, 10) == suffix
 }
 
 func snapshotLabels(cluster *openbaov1alpha1.OpenBaoCluster) client.MatchingLabels {

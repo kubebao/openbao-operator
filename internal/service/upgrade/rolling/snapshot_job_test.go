@@ -990,6 +990,60 @@ func snapshotVoters(cluster *openbaov1alpha1.OpenBaoCluster, partition int32) *a
 	}}}
 }
 
+func TestQueuedVersionNeedsItsOwnSnapshot(t *testing.T) {
+	ctx, logger := t.Context(), testLogger()
+	cluster := newPreUpgradeSnapshotCluster()
+	cluster.Generation = 2
+	cluster.Status.Upgrade = &openbaov1alpha1.UpgradeProgress{
+		ExecutionID: "accepted-a", FromVersion: cluster.Status.CurrentVersion,
+		TargetVersion: cluster.Spec.Version, CurrentPartition: 3, Inputs: ptr.To(upgrade.RollingRequest(cluster)),
+	}
+	// After A starts without a snapshot, one edit queues B and enables snapshots.
+	cluster.Spec.Version = revisedUpgradeTarget
+	sts := snapshotVoters(cluster, 3)
+	m := newPreUpgradeSnapshotManager(withoutUpgradeStatus(cluster), sts)
+	m.WithAdminOpsStatusMutator(testAdminOpsMutator(m.client))
+	seedUpgradeStatus(t, m.client, cluster)
+	finish := func(target *openbaov1alpha1.OpenBaoCluster) string {
+		t.Helper()
+		_, ready, err := m.prepareRollingSnapshot(ctx, logger, target)
+		require.NoError(t, err)
+		require.False(t, ready, "a previous transition cannot authorize the next release")
+		key := client.ObjectKey{Namespace: cluster.Namespace, Name: m.backupJobName(target)}
+		job := &batchv1.Job{}
+		require.NoError(t, m.client.Get(ctx, key, job))
+		require.Nil(t, job.Spec.TTLSecondsAfterFinished)
+		job.Status = batchv1.JobStatus{Succeeded: 1, Conditions: []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}}}
+		require.NoError(t, m.client.Status().Update(ctx, job))
+		name, ready, err := m.prepareRollingSnapshot(ctx, logger, target)
+		require.NoError(t, err)
+		require.True(t, ready)
+		require.Equal(t, job.Name, name)
+		return name
+	}
+	a := upgrade.RollingExecution(cluster)
+	first := finish(a)
+	wrong := a.DeepCopy()
+	wrong.Status.Upgrade.FromVersion = "2.4.0"
+	wrong.Status.Upgrade.PreUpgradeSnapshotJobName = first
+	_, ready, err := m.prepareRollingSnapshot(ctx, logger, wrong)
+	require.ErrorContains(t, err, "invalid pre-upgrade snapshot")
+	require.False(t, ready)
+	require.NoError(t, m.recordResumedSnapshot(ctx, a, first))
+	require.NoError(t, m.scheduleSnapshotCleanup(ctx, a))
+
+	// A completes. Both the new target and its generation are unchanged.
+	require.NoError(t, m.client.Get(ctx, client.ObjectKeyFromObject(cluster), cluster))
+	cluster.Status.CurrentVersion = cluster.Status.Upgrade.TargetVersion
+	cluster.Status.Upgrade = nil
+	require.NoError(t, m.client.Status().Update(ctx, cluster))
+	second := finish(cluster)
+	require.NotEqual(t, first, second)
+	previous := &batchv1.Job{}
+	require.NoError(t, m.client.Get(ctx, client.ObjectKey{Namespace: cluster.Namespace, Name: first}, previous))
+	require.NotNil(t, previous.Spec.TTLSecondsAfterFinished)
+}
+
 func TestRollingSnapshotCheckpointOnResume(t *testing.T) {
 	for _, name := range []string{"prefix", "version"} {
 		t.Run(name, func(t *testing.T) {
@@ -1010,7 +1064,7 @@ func checkSnapshotCheckpoint(t *testing.T, cluster *openbaov1alpha1.OpenBaoClust
 		ExecutionID: "original", TargetVersion: cluster.Spec.Version, FromVersion: cluster.Status.CurrentVersion, CurrentPartition: 3,
 	}
 	job := newPreUpgradeSnapshotJob(cluster, batchv1.JobStatus{Succeeded: 1, Conditions: []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}}})
-	job.Name = snapshotJobPrefix(cluster) + "2"
+	job.Name = (&Manager{}).backupJobName(cluster)
 	m := newPreUpgradeSnapshotManager(withoutUpgradeStatus(cluster), job, snapshotVoters(cluster, 3))
 	m.WithAdminOpsStatusMutator(testAdminOpsMutator(m.client))
 	seedUpgradeStatus(t, m.client, cluster)

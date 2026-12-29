@@ -95,7 +95,8 @@ perform conflicting long-running work.
 ### Avoid spec edits during a rolling snapshot
 
 For `RollingUpdate`, defer unrelated spec edits until the rollout finishes.
-The operator selects the snapshot Job by cluster generation. Changing only the backup schedule starts
+The operator selects the snapshot Job by cluster generation and upgrade target.
+Changing only the backup schedule starts
 a new generation and can interrupt the snapshot even if the target version stays the same.
 Changing only a cluster label leaves the generation unchanged.
 
@@ -104,10 +105,13 @@ Jobs it owns from earlier generations.
 Kubernetes can take longer to stop its Pods. The operator preserves any existing cleanup delay,
 which starts when the Job finishes. Regular backups wait for the Job to finish and its Pods to stop.
 
-If the upgrade still requires a snapshot, check the `pre-upgrade-backup-<cluster>-gen<generation>` Job
-for the new `metadata.generation`. The operator waits for that Job to succeed before it starts replacing
-voters. A late success from the old Job cannot start the rollout. If the replacement fails, you might
-have no new recovery point.
+Before the upgrade starts, check the `pre-upgrade-backup-<cluster>-gen<generation>` Job for the new
+`metadata.generation`. If you enable snapshots during an upgrade, check the Job name in the cluster
+events. The operator can use a separate `pre-upgrade-<id>-gen<generation>` Job for the active upgrade.
+A queued upgrade takes its own snapshot even if both Jobs run in the same generation.
+
+The operator waits for the required Job to succeed before it releases the first voter. A late success
+from the old Job cannot start the rollout. If the replacement fails, you might have no new recovery point.
 
 ## Change strategies on an existing cluster
 

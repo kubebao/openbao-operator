@@ -33,7 +33,7 @@ func (m *Manager) prepareRollingSnapshot(
 		if progress.TargetVersion != cluster.Spec.Version {
 			return "", false, rollingAttemptChanged()
 		}
-		if _, ok := snapshotGeneration(cluster, progress.PreUpgradeSnapshotJobName); !ok {
+		if !validSnapshotReceipt(cluster, progress) {
 			return "", false, fmt.Errorf("invalid pre-upgrade snapshot Job name in the rolling upgrade checkpoint")
 		}
 		return progress.PreUpgradeSnapshotJobName, true, nil
