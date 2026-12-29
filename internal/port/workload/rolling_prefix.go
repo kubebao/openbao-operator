@@ -37,7 +37,7 @@ func RecordVoterRetryPartition(cluster *api.OpenBaoCluster, before, held *appsv1
 	}
 	delete(held.Annotations, constants.AnnotationVoterRetryPartition)
 	progress := cluster.Status.Upgrade
-	if progress == nil || !SameServerVersion(cluster) || before.Spec.Replicas == nil ||
+	if progress == nil || before.Spec.Replicas == nil ||
 		strategy.Type != appsv1.RollingUpdateStatefulSetStrategyType {
 		return
 	}

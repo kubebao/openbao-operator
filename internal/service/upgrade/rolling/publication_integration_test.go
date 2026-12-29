@@ -61,6 +61,12 @@ func TestRollingUpgradeRetainsPublishedTemplate(t *testing.T) {
 	t.Run("pinning the published digest preserves the snapshot requirement", func(t *testing.T) {
 		testPinnedLegacyVoterSnapshot(t, live)
 	})
+	t.Run("retry after reader timeout before release", func(t *testing.T) {
+		testReaderTimeoutRetrySnapshot(t, live, 3)
+	})
+	t.Run("retry after reader timeout after release", func(t *testing.T) {
+		testReaderTimeoutRetrySnapshot(t, live, 2)
+	})
 	t.Run("a schedule edit replaces a running snapshot for the same target", func(t *testing.T) {
 		testRollingSnapshotGeneration(t, live)
 	})
@@ -351,6 +357,81 @@ func completeRollingSnapshot(t *testing.T, live client.Client, job *batchv1.Job)
 		{Type: batchv1.JobComplete, Status: corev1.ConditionTrue, LastTransitionTime: now},
 	}}
 	require.NoError(t, live.Status().Update(t.Context(), job))
+}
+
+func testReaderTimeoutRetrySnapshot(t *testing.T, live client.WithWatch, partition int32) {
+	t.Helper()
+	ctx, logger := t.Context(), logr.Discard()
+	_, _, _, observer := rollingRaftFixture(t, 3)
+	workload := workloadsvc.NewManager(live, live.Scheme(), "").WithRaftMembershipReader(observer)
+	newManager := func() *Manager {
+		return newManagerWithClientFactory(live, live.Scheme(), backup.NewUpgradeStrategyRuntime(live, live.Scheme()), rollingTestClientFactory(), nil).
+			WithVoterRolloutGuard(workload).WithAdminOpsStatusMutator(testAdminOpsMutator(live))
+	}
+	cluster, sts := publishRollingUpgrade(t, live, workload, "reader-timeout-"+strconv.Itoa(int(partition)), 3)
+	key := client.ObjectKeyFromObject(cluster)
+	cluster.Spec.ReadReplicas = &api.ReadReplicaConfig{Replicas: 1}
+	require.NoError(t, live.Update(ctx, cluster))
+	require.NoError(t, publishAcceptedVoters(t, workload, cluster))
+	require.NoError(t, live.Get(ctx, key, sts))
+	sts.Status.ObservedGeneration = sts.Generation
+	require.NoError(t, live.Status().Update(ctx, sts))
+	for i := range 3 {
+		createRollingVoter(t, live, cluster, sts, i, oldRaftRevision)
+	}
+	manager := newManager()
+	require.NoError(t, manager.startUpgradeExecutionIfNeeded(ctx, logger, cluster, nil, "rolling", ""))
+	require.NoError(t, live.Get(ctx, key, cluster))
+	cluster.Status.Upgrade.StartedAt = ptr.To(metav1.NewTime(time.Now().Add(-2 * time.Hour)))
+	require.NoError(t, live.Status().Update(ctx, cluster))
+	_, err := manager.Reconcile(ctx, logger, cluster)
+	require.ErrorContains(t, err, "read replicas did not converge")
+	require.NoError(t, live.Get(ctx, key, cluster))
+	require.NotNil(t, cluster.Status.Upgrade.Failure)
+	require.NoError(t, live.Get(ctx, key, sts))
+	require.EqualValues(t, 3, *sts.Spec.UpdateStrategy.RollingUpdate.Partition)
+	if partition < 3 {
+		// A concurrent partition release can land before the status update.
+		sts.Spec.UpdateStrategy.RollingUpdate.Partition = ptr.To(partition)
+		require.NoError(t, live.Update(ctx, sts))
+	}
+	cluster.Spec.Image = "mirror.example/bao:2.7.2"
+	cluster.Spec.Upgrade.PreUpgradeSnapshot = true
+	cluster.Spec.Backup = newPreUpgradeSnapshotCluster().Spec.Backup
+	cluster.Spec.Backup.Schedule = "0 0 * * *"
+	cluster.Spec.Upgrade.Requests = &api.UpgradeRequestConfig{Retry: "corrected"}
+	require.NoError(t, live.Update(ctx, cluster))
+	require.NoError(t, publishAcceptedVoters(t, workload, cluster))
+	require.NoError(t, live.Get(ctx, key, sts))
+	require.Equal(t, appsv1.OnDeleteStatefulSetStrategyType, sts.Spec.UpdateStrategy.Type)
+	require.Equal(t, cluster.Spec.Image, portworkload.OpenBaoContainerImage(&sts.Spec.Template.Spec))
+	sts.Status.ObservedGeneration, sts.Status.UpdateRevision = sts.Generation, "corrected"
+	require.NoError(t, live.Status().Update(ctx, sts))
+	// A restarted controller can only use the persisted hold and live Pods.
+	require.NoError(t, live.Get(ctx, key, cluster))
+	manager = newManager()
+	name, ready, err := manager.prepareRollingSnapshot(ctx, logger, cluster)
+	require.NoError(t, err)
+	require.Empty(t, name)
+	require.Equal(t, partition < 3, ready)
+	job := &batchv1.Job{}
+	err = live.Get(ctx, client.ObjectKey{Namespace: cluster.Namespace, Name: manager.backupJobName(cluster)}, job)
+	if partition < 3 {
+		require.True(t, apierrors.IsNotFound(err))
+		return
+	}
+	require.NoError(t, err)
+	require.ErrorIs(t, manager.prepareFailedUpgradeRetry(ctx, logger, cluster, "corrected"), errRetrySnapshotPending)
+	require.NoError(t, live.Get(ctx, key, sts))
+	require.Empty(t, sts.Annotations[constants.AnnotationVoterRetryReset])
+	completeRollingSnapshot(t, live, job)
+	name, ready, err = newManager().prepareRollingSnapshot(ctx, logger, cluster)
+	require.NoError(t, err)
+	require.True(t, ready)
+	require.Equal(t, job.Name, name)
+	require.NoError(t, manager.recordResumedSnapshot(ctx, cluster, name))
+	require.NoError(t, live.Get(ctx, key, cluster))
+	require.Equal(t, name, cluster.Status.Upgrade.PreUpgradeSnapshotJobName)
 }
 
 func testRollingSnapshotGeneration(t *testing.T, live client.WithWatch) {
