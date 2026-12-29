@@ -88,6 +88,8 @@ type Policy struct {
 	MaxSubjects int `json:"maxSubjects"`
 }
 
+const defaultMaxEvidenceAge = 5 * time.Minute
+
 // DefaultPolicy selects every supported rule at the given reference time. It allows
 // backups up to 24 hours old, a one-minute startup grace, evidence up to five
 // minutes old, and 5000 subjects, and it reports historical restores.
@@ -98,7 +100,7 @@ func DefaultPolicy(reference time.Time) Policy {
 		ReferenceTime:            reference.UTC(),
 		MaxBackupAge:             24 * time.Hour,
 		StartupGrace:             time.Minute,
-		MaxEvidenceAge:           5 * time.Minute,
+		MaxEvidenceAge:           defaultMaxEvidenceAge,
 		MaxSubjects:              5000,
 	}
 }
@@ -238,7 +240,7 @@ func (c ClusterInput) validateVerification(p Policy) error {
 		return nil
 	}
 	v := c.Verification
-	if err := v.Validate(); err != nil {
+	if err := v.ValidateFor(c.Observation); err != nil {
 		return invalidCapture("verification", err)
 	}
 	if v.Before.Identity != c.Subject {
@@ -247,23 +249,5 @@ func (c ClusterInput) validateVerification(p Policy) error {
 	if v.Read.Interval.CompletedAt.After(p.ReferenceTime) {
 		return invalidCapture("verification.read.interval.completedAt", nil)
 	}
-	if c.Observation != nil {
-		if !slices.Equal(referenceParts(v.Before), referenceParts(c.Observation.Reference)) {
-			return invalidCapture("verification.before", nil)
-		}
-		if !equalInteger(v.BeforeGeneration, c.Observation.Generation) {
-			return invalidCapture("verification.beforeGeneration", nil)
-		}
-	}
 	return nil
-}
-
-func equalInteger(a, b evidence.Integer) bool {
-	if a.State != b.State {
-		return false
-	}
-	if a.Value == nil || b.Value == nil {
-		return a.Value == nil && b.Value == nil
-	}
-	return *a.Value == *b.Value
 }

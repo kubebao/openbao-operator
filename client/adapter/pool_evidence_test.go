@@ -225,7 +225,7 @@ func TestPoolLabelsNeverConfirmOwnership(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	association, err := adapter.AssociateStatefulSet(set, clusterIdentity())
+	association, err := evidence.AssociateStatefulSet(set, clusterIdentity())
 	if err != nil || association.State != evidence.AssociationUnconfirmed || association.Basis != "" {
 		t.Fatal("pool labels or reserved annotations stood in for a controller UID")
 	}

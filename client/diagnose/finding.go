@@ -39,7 +39,7 @@ const (
 	RuleRestore RuleID = "KBAO-RESTORE-001"
 	// RuleRecovery is a reserved identifier. No supported rule implements it.
 	RuleRecovery RuleID = "KBAO-RECOVERY-001"
-	// RuleUpgrade reports a recorded rolling-upgrade failure.
+	// RuleUpgrade reports a recorded upgrade failure.
 	RuleUpgrade RuleID = "KBAO-UPGRADE-001"
 	// RuleBackupFailed reports consecutive backup failures.
 	RuleBackupFailed RuleID = "KBAO-BACKUP-001"

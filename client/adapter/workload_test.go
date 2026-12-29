@@ -144,7 +144,7 @@ func TestNullableAnnotationMapAndInvalidBindings(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			association, err := adapter.AssociateStatefulSet(set, clusterIdentity())
+			association, err := evidence.AssociateStatefulSet(set, clusterIdentity())
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -188,11 +188,11 @@ func TestRestoreAnnotationsPreserveOpaqueIdentity(t *testing.T) {
 func TestControllerChainChecksBothUIDLevels(t *testing.T) {
 	t.Parallel()
 	set, pod := workloadSet(t), workloadPod(t)
-	parent, err := adapter.AssociateStatefulSet(set, clusterIdentity())
+	parent, err := evidence.AssociateStatefulSet(set, clusterIdentity())
 	if err != nil {
 		t.Fatal(err)
 	}
-	child, err := adapter.AssociatePod(pod, set, parent)
+	child, err := evidence.AssociatePod(pod, set, parent)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -200,7 +200,7 @@ func TestControllerChainChecksBothUIDLevels(t *testing.T) {
 		t.Fatal("valid cluster/StatefulSet/Pod chain was not confirmed")
 	}
 	pod.Metadata.ClusterOwnerUID = evidence.Text{State: evidence.ValueReported, Value: new("set-1")}
-	child, err = adapter.AssociatePod(pod, set, parent)
+	child, err = evidence.AssociatePod(pod, set, parent)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -209,18 +209,18 @@ func TestControllerChainChecksBothUIDLevels(t *testing.T) {
 	}
 	pod = workloadPod(t)
 	set.Metadata.Reference.Identity.UID = "set-2"
-	child, err = adapter.AssociatePod(pod, set, parent)
+	child, err = evidence.AssociatePod(pod, set, parent)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if child.State != evidence.AssociationUnconfirmed {
 		t.Fatal("replacement reused the old parent association")
 	}
-	parent, err = adapter.AssociateStatefulSet(set, clusterIdentity())
+	parent, err = evidence.AssociateStatefulSet(set, clusterIdentity())
 	if err != nil {
 		t.Fatal(err)
 	}
-	child, err = adapter.AssociatePod(pod, set, parent)
+	child, err = evidence.AssociatePod(pod, set, parent)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -260,7 +260,7 @@ func TestOwnerMetadataCannotBeSelectedByName(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		association, err := adapter.AssociateStatefulSet(set, clusterIdentity())
+		association, err := evidence.AssociateStatefulSet(set, clusterIdentity())
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -277,7 +277,7 @@ func TestControllerReferenceVersionDoesNotChangeIdentity(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	association, err := adapter.AssociateStatefulSet(set, clusterIdentity())
+	association, err := evidence.AssociateStatefulSet(set, clusterIdentity())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -366,7 +366,7 @@ func TestMalformedRestoreBindingCannotBeIgnored(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	association, err := adapter.AssociateRestore(target, request)
+	association, err := evidence.AssociateRestore(target, request)
 	if err != nil {
 		t.Fatal(err)
 	}

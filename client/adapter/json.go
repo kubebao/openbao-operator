@@ -10,6 +10,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/kubebao/openbao-operator/client/evidence"
+	"github.com/kubebao/openbao-operator/client/internal/statusvalue"
 )
 
 // ErrorCode classifies a projection failure without retaining source data.
@@ -72,15 +73,6 @@ func DefaultProjectionLimits() ProjectionLimits {
 		MaxEntries:    defaultMaxEntries,
 	}
 }
-
-var identifier = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$`)
-
-// This is the public spec.version pattern from the pinned v1alpha1 API source.
-var versionIdentifier = regexp.MustCompile(
-	`^v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)` +
-		`(-(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(\.(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*)?` +
-		`(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$`,
-)
 
 // decodeObject decodes one bounded JSON object. It rejects duplicate object keys,
 // invalid UTF-8, trailing data, and excessive nesting. Numbers never pass through
@@ -230,7 +222,7 @@ func text(raw map[string]any, token bool, path ...string) evidence.Text {
 	if !ok || !evidence.ValidText(parsed, evidence.MaxNameLength) {
 		return evidence.Text{State: evidence.ValueInvalid}
 	}
-	if token && !identifier.MatchString(parsed) {
+	if token && !statusvalue.Identifier(parsed) {
 		return evidence.Text{State: evidence.ValueInvalid}
 	}
 	return evidence.Text{State: evidence.ValueReported, Value: &parsed}
@@ -273,7 +265,7 @@ func timestamp(raw map[string]any, path ...string) evidence.Timestamp {
 
 func version(raw map[string]any, path ...string) evidence.Text {
 	value := text(raw, false, path...)
-	if value.Value != nil && !versionIdentifier.MatchString(*value.Value) {
+	if value.Value != nil && !statusvalue.Version(*value.Value) {
 		return evidence.Text{State: evidence.ValueInvalid}
 	}
 	return value

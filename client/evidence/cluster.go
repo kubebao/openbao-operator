@@ -93,6 +93,9 @@ func (c Conditions) Find(name string) *Condition {
 // Cluster contains approved facts projected from one OpenBaoCluster read.
 // Health, history, process results, and provider messages are not part of this value.
 type Cluster struct {
+	Voters                  *ActiveVoters   `json:"voters,omitempty"`
+	ActiveUpgrade           *UpgradeRecord  `json:"activeUpgrade,omitempty"`
+	LastUpgrade             *UpgradeRecord  `json:"lastUpgrade,omitempty"`
 	Reference               Reference       `json:"reference"`
 	CreatedAt               Timestamp       `json:"createdAt"`
 	DeletionTimestamp       Timestamp       `json:"deletionTimestamp"`
@@ -160,6 +163,7 @@ func (c Cluster) Validate() error {
 		return At("readyReplicas", ErrInvalidEvidence)
 	}
 	return checkFields(
+		fieldCheck{"publicStatus", c.validatePublicStatus()},
 		fieldCheck{"backup", c.Backup.Validate()},
 		fieldCheck{"upgrade", c.Upgrade.Validate()},
 		fieldCheck{"blueGreen", c.BlueGreen.Validate()},

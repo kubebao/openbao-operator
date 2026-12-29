@@ -5,7 +5,6 @@ import (
 	"slices"
 	"time"
 
-	"github.com/kubebao/openbao-operator/client/adapter"
 	"github.com/kubebao/openbao-operator/client/evidence"
 )
 
@@ -225,7 +224,7 @@ func associateRelated(target evidence.Cluster, result *RelatedResult) error {
 	parents := map[string]evidence.Association{}
 	if result.StatefulSets != nil {
 		for _, set := range result.StatefulSets.Observations {
-			association, err := adapter.AssociateStatefulSet(set, target.Reference.Identity)
+			association, err := evidence.AssociateStatefulSet(set, target.Reference.Identity)
 			if err != nil {
 				return err
 			}
@@ -246,7 +245,7 @@ func associateRelated(target evidence.Cluster, result *RelatedResult) error {
 	}
 	if result.Restores != nil {
 		for _, restore := range result.Restores.Observations {
-			association, err := adapter.AssociateRestore(target, restore)
+			association, err := evidence.AssociateRestore(target, restore)
 			if err != nil {
 				return err
 			}
@@ -272,7 +271,7 @@ func relatedPod(
 	for _, owner := range pod.Metadata.Owners.Values {
 		set, exists := sets[owner.UID]
 		if owner.Controller && exists {
-			return adapter.AssociatePod(pod, set, parents[owner.UID])
+			return evidence.AssociatePod(pod, set, parents[owner.UID])
 		}
 	}
 	state := evidence.AssociationUnconfirmed

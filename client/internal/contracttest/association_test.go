@@ -126,7 +126,7 @@ func associate(t *testing.T, target identity, r request) association {
 	if err != nil {
 		return association{State: "invalid"}
 	}
-	result, err := adapter.AssociateRestore(owner, request)
+	result, err := evidence.AssociateRestore(owner, request)
 	if err != nil {
 		return association{State: "invalid"}
 	}

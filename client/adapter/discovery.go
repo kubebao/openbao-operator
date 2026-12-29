@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/kubebao/openbao-operator/client/evidence"
+	"github.com/kubebao/openbao-operator/client/internal/statusvalue"
 )
 
 // ResourceKind restricts discovery to resources covered by the selected contract.
@@ -128,7 +129,7 @@ func discoveryVerbs(raw map[string]any, limit int) evidence.ReadVerbs {
 	seen := map[string]bool{}
 	for _, item := range items {
 		verb, ok := item.(string)
-		if !ok || !identifier.MatchString(verb) || seen[verb] {
+		if !ok || !statusvalue.Identifier(verb) || seen[verb] {
 			return evidence.ReadVerbs{State: evidence.ValueInvalid}
 		}
 		seen[verb] = true

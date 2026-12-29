@@ -4,6 +4,19 @@ import "github.com/kubebao/openbao-operator/client/evidence"
 
 func upgradeFailure(cluster evidence.Cluster) evaluation {
 	result := evaluation{state: CoverageEvaluated, reason: ReasonNone}
+	if current := cluster.ActiveUpgrade; current != nil && current.State == evidence.ObjectInvalid {
+		result.insufficient(ReasonMissingField)
+	}
+	if last := cluster.LastUpgrade; last != nil {
+		switch {
+		case last.State != evidence.ObjectReported:
+			result.insufficient(ReasonMissingField)
+		case last.Outcome == "Failed":
+			result.add(finding(cluster, RuleUpgrade, SeverityWarning,
+				"The last completed upgrade attempt failed. Check its execution ID before retrying.", "status.operations.upgrade.last"))
+		}
+		return result
+	}
 	switch cluster.Upgrade.State {
 	case evidence.ObjectAbsent, evidence.ObjectNull:
 		return result

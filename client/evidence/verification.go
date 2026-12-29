@@ -32,6 +32,26 @@ type TargetVerification struct {
 	State            VerificationState `json:"state"`
 }
 
+// ValidateFor checks the verification and binds it to the read it verifies.
+// A failed original read can have only a subject and no observation.
+func (v TargetVerification) ValidateFor(cluster *Cluster) error {
+	if err := v.Validate(); err != nil || cluster == nil {
+		return err
+	}
+	before, ref := v.Before, cluster.Reference
+	if before.Identity != ref.Identity || before.APIVersion != ref.APIVersion || before.Field != ref.Field ||
+		before.ResourceVersion.State != ref.ResourceVersion.State || !sameValue(before.ResourceVersion.Value, ref.ResourceVersion.Value) ||
+		ref.CollectedAt.State != ValueReported || ref.CollectedAt.Value == nil || !before.CollectedAt.Value.Equal(*ref.CollectedAt.Value) {
+		return At("before", ErrInvalidEvidence)
+	}
+	if v.BeforeGeneration.State != cluster.Generation.State || !sameValue(v.BeforeGeneration.Value, cluster.Generation.Value) {
+		return At("beforeGeneration", ErrInvalidEvidence)
+	}
+	return nil
+}
+
+func sameValue[T comparable](a, b *T) bool { return a == b || a != nil && b != nil && *a == *b }
+
 // Validate checks the references, read, and that the state follows from them.
 func (v TargetVerification) Validate() error {
 	if err := v.validateHeader(); err != nil {

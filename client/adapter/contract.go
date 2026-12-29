@@ -53,7 +53,7 @@ const (
 	// operatorSourceRevision pins the inspected openbao.org operator API source.
 	operatorSourceRevision = "9671c30623d609f948cf073e167f376de4ea9a85"
 	// nativeSourceRevision pins the inspected kubebao.org API source.
-	nativeSourceRevision = "7b9bbf8b1a2aa3a62e2235607073df3e912643b5"
+	nativeSourceRevision = "d19bc9c8a65d63082a605304ff75b56a60d8aab9"
 	// kubernetesAPIVersion pins the inspected Kubernetes API module.
 	kubernetesAPIVersion = "v0.37.2"
 )

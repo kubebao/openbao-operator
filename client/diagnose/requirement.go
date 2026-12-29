@@ -86,16 +86,20 @@ func checkAvailable(cluster evidence.Cluster, result RequirementResult) Requirem
 	if condition == nil {
 		return result.incomplete("available_missing", cluster.Conditions.State != evidence.ValueInvalid)
 	}
-	if state := condition.Acknowledgement(cluster.Generation); state != evidence.GenerationCurrent {
-		return result.incomplete("available_generation_unconfirmed", canWaitForGeneration(cluster.Generation, condition.ObservedGeneration))
-	}
-	if condition.Status == evidence.ConditionUnknown {
-		return result.incomplete("available_unknown", true)
-	}
 	evaluation := availability(cluster)
 	result.Findings = append(result.Findings, evaluation.findings...)
 	if evaluation.state != CoverageEvaluated {
-		return result.incomplete("available_time_inconsistent", false)
+		switch evaluation.reason {
+		case ReasonGeneration:
+			return result.incomplete(
+				"available_generation_unconfirmed",
+				canWaitForGeneration(cluster.Generation, condition.ObservedGeneration),
+			)
+		case ReasonTime:
+			return result.incomplete("available_time_inconsistent", false)
+		default:
+			return result.incomplete("available_unknown", true)
+		}
 	}
 	if condition.Status == evidence.ConditionTrue {
 		return result.decided(true, "available")

@@ -5,6 +5,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/kubebao/openbao-operator/client/internal/statusvalue"
+
 	"github.com/kubebao/openbao-operator/client/evidence"
 )
 
@@ -38,6 +40,7 @@ func ProjectCluster(raw []byte, options ProjectionOptions) (evidence.Cluster, er
 		Paused:             boolean(object, "spec", "paused"),
 		Conditions:         projectConditions(object, options.Limits.MaxConditions, "status", "conditions"),
 	}
+	projectPublicStatus(object, &result)
 	projectOperationalFields(object, &result, options.Limits)
 	runtime, state := objectAt(object, "spec", "runtime")
 	result.Runtime = evidence.Runtime{State: state, RestartAt: text(runtime, false, "restartAt")}
@@ -57,7 +60,7 @@ func ProjectCluster(raw []byte, options ProjectionOptions) (evidence.Cluster, er
 
 // inferOmissions applies the pinned operator omission rules to unknown fields.
 func inferOmissions(object map[string]any, result *evidence.Cluster) {
-	if result.ReadyReplicas.State == evidence.ValueUnknown &&
+	if result.Voters == nil && result.ReadyReplicas.State == evidence.ValueUnknown &&
 		result.DesiredReplicas.State == evidence.ValueReported &&
 		result.Acknowledgement() == evidence.GenerationCurrent {
 		result.ReadyReplicas = evidence.Integer{State: evidence.ValueImplied, Value: new(int64(0))}
@@ -105,7 +108,7 @@ func projectConditions(object map[string]any, limit int, path ...string) evidenc
 			return evidence.Conditions{State: evidence.ValueInvalid}
 		}
 		name, ok := fields["type"].(string)
-		if !ok || !identifier.MatchString(name) || seen[name] {
+		if !ok || !statusvalue.Identifier(name) || seen[name] {
 			return evidence.Conditions{State: evidence.ValueInvalid}
 		}
 		status, _ := fields["status"].(string)

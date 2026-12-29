@@ -30,7 +30,7 @@ func TestNativeContractDescription(t *testing.T) {
 		}
 		inspected := contract == adapter.KubeBaoV1Alpha1
 		if slices.Contains(info.Capabilities, adapter.CapabilityRestoreUIDBinding) != inspected ||
-			(inspected && info.SourceRevision != "7b9bbf8b1a2aa3a62e2235607073df3e912643b5") ||
+			(inspected && info.SourceRevision != "d19bc9c8a65d63082a605304ff75b56a60d8aab9") ||
 			(!inspected && info.SourceRevision != "") {
 			t.Fatal("native qualification boundary changed")
 		}
@@ -139,7 +139,7 @@ func TestNativeRestoreAssociationPreservesGroupBoundary(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			c, r := target, request
 			tc.change(&c, &r)
-			association, associationErr := adapter.AssociateRestore(c, r)
+			association, associationErr := evidence.AssociateRestore(c, r)
 			if associationErr != nil || association.State != tc.want {
 				t.Fatalf("association = %+v, %v", association, associationErr)
 			}
@@ -155,7 +155,7 @@ func TestNativeWorkloadOwnerUsesNativeGroupAndLegacyMetadata(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	association, err := adapter.AssociateStatefulSet(set, target)
+	association, err := evidence.AssociateStatefulSet(set, target)
 	if err != nil || association.State != evidence.AssociationConfirmed || set.Metadata.ClusterOwnerUID.Value == nil ||
 		*set.Metadata.ClusterOwnerUID.Value != target.UID || set.Metadata.Maintenance.Value == nil ||
 		*set.Metadata.Maintenance.Value != "false" {
@@ -163,7 +163,7 @@ func TestNativeWorkloadOwnerUsesNativeGroupAndLegacyMetadata(t *testing.T) {
 	}
 	legacy := target
 	legacy.Group = "openbao.org"
-	association, err = adapter.AssociateStatefulSet(set, legacy)
+	association, err = evidence.AssociateStatefulSet(set, legacy)
 	if err != nil || association.State != evidence.AssociationConflict {
 		t.Fatalf("same UID across API groups confirmed ownership: %+v, %v", association, err)
 	}

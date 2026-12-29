@@ -14,21 +14,29 @@ func conditionTime(result *evaluation, cluster evidence.Cluster, condition evide
 	}
 }
 
-func availability(cluster evidence.Cluster) evaluation {
-	condition := cluster.Conditions.Find("Available")
+// currentCondition checks the condition's own generation. Availability also
+// requires confirmation of the object's generation. A timing gap must not
+// hide an independent adverse observation.
+func currentCondition(c evidence.Cluster, condition *evidence.Condition) (evaluation, bool) {
 	if condition == nil {
-		return evaluation{state: CoverageInsufficient, reason: ReasonMissingField}
+		return evaluation{state: CoverageInsufficient, reason: ReasonMissingField}, false
 	}
-	if cluster.Acknowledgement() != evidence.GenerationCurrent ||
-		condition.Acknowledgement(cluster.Generation) != evidence.GenerationCurrent {
-		return evaluation{state: CoverageInsufficient, reason: ReasonGeneration}
+	if condition.Acknowledgement(c.Generation) != evidence.GenerationCurrent ||
+		condition.Type == "Available" && c.Acknowledgement() != evidence.GenerationCurrent {
+		return evaluation{state: CoverageInsufficient, reason: ReasonGeneration}, false
 	}
 	if condition.Status == evidence.ConditionUnknown {
-		return evaluation{state: CoverageInsufficient, reason: ReasonMissingField}
+		return evaluation{state: CoverageInsufficient, reason: ReasonMissingField}, false
 	}
 	result := evaluation{state: CoverageEvaluated, reason: ReasonNone}
-	conditionTime(&result, cluster, *condition)
-	if condition.Status == evidence.ConditionFalse {
+	conditionTime(&result, c, *condition)
+	return result, true
+}
+
+func availability(cluster evidence.Cluster) evaluation {
+	condition := cluster.Conditions.Find("Available")
+	result, ok := currentCondition(cluster, condition)
+	if ok && condition.Status == evidence.ConditionFalse {
 		result.add(finding(cluster, RuleAvailability, SeverityWarning, "The operator reports Available=False for the current generation.",
 			"metadata.generation", "status.observedGeneration", conditionField("Available")))
 	}
@@ -43,29 +51,35 @@ func sealed(cluster evidence.Cluster) evaluation {
 		return evaluation{state: CoverageEvaluated, reason: ReasonNone}
 	}
 	condition := cluster.Conditions.Find("OpenBaoSealed")
-	if condition == nil {
-		return evaluation{state: CoverageInsufficient, reason: ReasonMissingField}
-	}
-	if condition.Acknowledgement(cluster.Generation) != evidence.GenerationCurrent {
-		return evaluation{state: CoverageInsufficient, reason: ReasonGeneration}
-	}
-	if condition.Status == evidence.ConditionUnknown {
-		return evaluation{state: CoverageInsufficient, reason: ReasonMissingField}
-	}
-	result := evaluation{state: CoverageEvaluated, reason: ReasonNone}
-	conditionTime(&result, cluster, *condition)
-	if condition.Status == evidence.ConditionTrue {
+	result, ok := currentCondition(cluster, condition)
+	if ok && condition.Status == evidence.ConditionTrue {
 		result.add(finding(cluster, RuleSealed, SeverityCritical, "The operator reports OpenBaoSealed=True for the current generation.",
 			"metadata.generation", conditionField("OpenBaoSealed")))
 	}
 	return result
 }
 
-// RecognizedCondition reports whether RuleCondition interprets the named condition type.
-// Consumers can use it to explain which reported conditions limited that rule's coverage.
-func RecognizedCondition(name string) bool {
-	_, recognized := conditionPolarity(name)
-	return recognized
+// ApplicableCondition reports whether RuleCondition uses this condition for this cluster.
+// A newer registration observation supersedes its compatibility alias, even if stale.
+func ApplicableCondition(cluster evidence.Cluster, condition evidence.Condition) bool {
+	_, recognized := conditionPolarity(condition.Type)
+	if !recognized {
+		return false
+	}
+	switch condition.Type {
+	case registration:
+		if cluster.Reference.Identity.Group != "kubebao.org" {
+			return false
+		}
+	case legacyRegistration:
+		if cluster.Reference.Identity.Group != "kubebao.org" {
+			return true
+		}
+		if cluster.Conditions.Find(registration) != nil {
+			return false
+		}
+	}
+	return conditionApplies(cluster, condition)
 }
 
 // conditionPolarity returns the adverse status of a recognized condition type.
@@ -91,7 +105,7 @@ func conditionPolarity(name string) (evidence.ConditionStatus, bool) {
 		"ReadReplicaStorageConfigured",
 		"ReadReplicasReady",
 		"ReadServingAvailable",
-		"RaftMembershipReady",
+		registration, legacyRegistration,
 		"ReadReplicasAutopilotHealthy",
 		"OpenBaoInitialized",
 		"OpenBaoLeader",
@@ -103,12 +117,15 @@ func conditionPolarity(name string) (evidence.ConditionStatus, bool) {
 }
 
 const (
+	registration             = "ReadReplicasRegistered"
+	legacyRegistration       = "RaftMembershipReady"
 	etcdEncryptionWarning    = "EtcdEncryptionWarning"
 	noReadReplicasConfigured = "NoReadReplicasConfigured"
 )
 
 // readReplicaConditions describe the optional read-replica pool. They apply only when the pool is configured.
 var readReplicaConditions = []string{
+	registration, legacyRegistration,
 	"ReadReplicaStorageConfigured",
 	"ReadReplicasReady",
 	"ReadServingAvailable",
@@ -162,20 +179,17 @@ func conditions(cluster evidence.Cluster) evaluation {
 	}
 	result := evaluation{state: CoverageEvaluated, reason: ReasonNone}
 	for _, condition := range cluster.Conditions.Values {
-		adverse, recognized := conditionPolarity(condition.Type)
-		if !recognized || !conditionApplies(cluster, condition) {
+		if !ApplicableCondition(cluster, condition) {
 			continue
 		}
-		if condition.Acknowledgement(cluster.Generation) != evidence.GenerationCurrent {
-			result.insufficient(ReasonGeneration)
+		gap, ok := currentCondition(cluster, &condition)
+		if gap.state == CoverageInsufficient {
+			result.insufficient(gap.reason)
+		}
+		if !ok {
 			continue
 		}
-		if condition.Status == evidence.ConditionUnknown {
-			result.insufficient(ReasonMissingField)
-			continue
-		}
-		conditionTime(&result, cluster, condition)
-		if condition.Status == adverse {
+		if adverse, _ := conditionPolarity(condition.Type); condition.Status == adverse {
 			result.add(conditionFinding(cluster, condition))
 		}
 	}

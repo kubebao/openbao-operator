@@ -71,12 +71,12 @@ func TestWorkloadOwnership(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			setAssociation, err := adapter.AssociateStatefulSet(set, evidence.Identity(tc.Cluster))
+			setAssociation, err := evidence.AssociateStatefulSet(set, evidence.Identity(tc.Cluster))
 			if err != nil {
 				t.Fatal(err)
 			}
 			equal(t, string(setAssociation.State), tc.SetState)
-			podAssociation, err := adapter.AssociatePod(pod, set, setAssociation)
+			podAssociation, err := evidence.AssociatePod(pod, set, setAssociation)
 			if err != nil {
 				t.Fatal(err)
 			}

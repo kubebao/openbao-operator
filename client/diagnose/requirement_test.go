@@ -36,6 +36,14 @@ func TestAvailabilityRequirement(t *testing.T) {
 			if tc.status != "" {
 				setConditions(c, condition("Available", tc.status, tc.condition))
 			}
+			view, err := diagnose.Inspect(*c, *c.Reference.CollectedAt.Value)
+			want := evidence.ConditionUnknown
+			if tc.state != diagnose.Incomplete {
+				want = tc.status
+			}
+			if err != nil || view.Available != want {
+				t.Fatalf("inspection and check disagree: %s (%v)", view.Available, err)
+			}
 			result := diagnose.CheckCluster(*c, diagnose.RequireAvailable)
 			if result.State != tc.state || result.Reason != tc.reason || result.Retryable != tc.retry {
 				t.Fatalf("unexpected result %+v", result)
