@@ -7,6 +7,7 @@ import (
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/admission"
 	"github.com/kubebao/openbao-operator/internal/platform/hardenedcontract"
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 )
 
 // Publish conditions in a stable order and use one observation time per pass.
@@ -34,7 +35,7 @@ func applyAllConditions(
 	set(buildUserAccessBootstrapCondition(spec.SelfInit))
 	set(buildStorageConfiguredCondition(spec, state))
 
-	desired := desiredReadReplicaCount(spec.ReadReplicas)
+	desired := portworkload.DesiredReaders(spec.ReadReplicas)
 	set(buildReadReplicasReadyCondition(desired, state))
 	set(buildReadServingAvailableCondition(desired, state))
 	membership := buildRaftMembershipReadyCondition(desired, state)

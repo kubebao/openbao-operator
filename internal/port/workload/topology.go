@@ -14,6 +14,15 @@ func InstallationStarted(s *openbaov1alpha1.OpenBaoClusterStatus) bool {
 	return s.Initialized || s.SelfInitialized || s.CurrentVersion != "" || s.Upgrade != nil
 }
 
+// DesiredReaders returns the requested steady reader count. A missing pool
+// requests zero readers. The live pool can still need to drain.
+func DesiredReaders(readers *openbaov1alpha1.ReadReplicaConfig) int32 {
+	if readers == nil {
+		return 0
+	}
+	return readers.Replicas
+}
+
 // VoterTopology identifies the voter workloads for a single cluster observation.
 type VoterTopology struct {
 	// BlueGreen reports whether BlueGreen currently owns the workload.

@@ -426,13 +426,6 @@ func (r *infraReconciler) guardAzureWorkloadIdentityStatefulSets(
 	return errors.Join(held...)
 }
 
-func readCurrentDesiredReplicas(cluster *openbaov1alpha1.OpenBaoCluster) int32 {
-	if cluster == nil || cluster.Spec.ReadReplicas == nil {
-		return 0
-	}
-	return cluster.Spec.ReadReplicas.Replicas
-}
-
 func bootstrapReadReplicaRenderOptions(cluster *openbaov1alpha1.OpenBaoCluster, voterSpec workloadsvc.StatefulSetSpec) bootstrapmanager.RenderOptions {
 	return bootstrapmanager.RenderOptions{
 		RetryJoinLabelSelector: selectorString(resourceidentity.VoterPodSelectorLabelsWithRevision(cluster, voterSpec.Revision)),

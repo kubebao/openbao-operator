@@ -165,7 +165,7 @@ func (m *Manager) guardRetryReset(ctx context.Context, logger logr.Logger, clust
 ) error {
 	// Reader health checks can outlive a Raft observation or the
 	// mounted configuration. Check both again after the network calls.
-	if hasReadReplicas(cluster) {
+	if portworkload.DesiredReaders(cluster.Spec.ReadReplicas) > 0 {
 		ready, err := m.readersOnPublication(ctx, logger, cluster, sts)
 		if err != nil {
 			return err

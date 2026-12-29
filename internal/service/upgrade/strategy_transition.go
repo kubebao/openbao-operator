@@ -207,15 +207,15 @@ func validateIdleStrategyTransitionStatus(
 	if PendingRequests(cluster) != (openbaov1alpha1.UpgradeRequestConfig{}) {
 		return fmt.Errorf("finish or clear pending spec.upgrade.requests before changing spec.upgrade.strategy")
 	}
-	if cluster.Spec.ReadReplicas != nil && cluster.Spec.ReadReplicas.Replicas > 0 {
+	if desired := portworkload.DesiredReaders(cluster.Spec.ReadReplicas); desired > 0 {
 		if cluster.Status.ReadReplicas == nil {
 			return fmt.Errorf("wait for read replica status before changing spec.upgrade.strategy")
 		}
-		if cluster.Status.ReadReplicas.ReadyReplicas != cluster.Spec.ReadReplicas.Replicas {
+		if cluster.Status.ReadReplicas.ReadyReplicas != desired {
 			return fmt.Errorf(
 				"wait for read replicas to become ready before changing spec.upgrade.strategy: ready=%d desired=%d",
 				cluster.Status.ReadReplicas.ReadyReplicas,
-				cluster.Spec.ReadReplicas.Replicas,
+				desired,
 			)
 		}
 	}

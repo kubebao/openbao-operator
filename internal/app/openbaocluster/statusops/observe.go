@@ -244,11 +244,7 @@ func gatherStatefulSetState(
 		"available", state.Available,
 		"statusStale", state.StatusStale)
 
-	readReplicaDesired := int32(0)
-	if cluster.Spec.ReadReplicas != nil {
-		readReplicaDesired = cluster.Spec.ReadReplicas.Replicas
-	}
-	if readReplicaDesired == 0 {
+	if portworkload.DesiredReaders(cluster.Spec.ReadReplicas) == 0 {
 		return nil
 	}
 
@@ -341,7 +337,7 @@ func gatherReadServingState(
 	state *StatusState,
 	labelsCfg LabelConfig,
 ) {
-	if cluster == nil || cluster.Spec.ReadReplicas == nil || cluster.Spec.ReadReplicas.Replicas == 0 {
+	if cluster == nil || portworkload.DesiredReaders(cluster.Spec.ReadReplicas) == 0 {
 		return
 	}
 	if state == nil || state.ReadReplicaReadyReplicas == 0 || podObserverFactory == nil {
@@ -398,7 +394,7 @@ func gatherRaftMembershipState(
 	cluster *openbaov1alpha1.OpenBaoCluster,
 	state *StatusState,
 ) {
-	if cluster == nil || cluster.Spec.ReadReplicas == nil || cluster.Spec.ReadReplicas.Replicas == 0 {
+	if cluster == nil || portworkload.DesiredReaders(cluster.Spec.ReadReplicas) == 0 {
 		return
 	}
 	if membershipRuntime == nil || state == nil {
@@ -436,7 +432,7 @@ func gatherReadReplicaAutopilotHealthState(
 	cluster *openbaov1alpha1.OpenBaoCluster,
 	state *StatusState,
 ) {
-	if cluster == nil || cluster.Spec.ReadReplicas == nil || cluster.Spec.ReadReplicas.Replicas == 0 {
+	if cluster == nil || portworkload.DesiredReaders(cluster.Spec.ReadReplicas) == 0 {
 		return
 	}
 	if membershipRuntime == nil || state == nil {

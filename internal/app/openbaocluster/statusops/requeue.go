@@ -6,6 +6,7 @@ import (
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	recon "github.com/kubebao/openbao-operator/internal/platform/reconcile"
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 )
 
 func determineStatusRequeue(
@@ -19,7 +20,7 @@ func determineStatusRequeue(
 
 	previousReadyReplicas := original.Status.ReadyReplicas
 	readyReplicasChanged := state.ReadyReplicas != previousReadyReplicas
-	desiredReadReplicas := desiredReadReplicaCount(cluster.Spec.ReadReplicas)
+	desiredReadReplicas := portworkload.DesiredReaders(cluster.Spec.ReadReplicas)
 	previousReadReadyReplicas := int32(0)
 	previousReadRegisteredReplicas := int32(0)
 	previousReadHealthyReplicas := int32(0)

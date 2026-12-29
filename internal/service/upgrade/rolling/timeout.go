@@ -51,24 +51,21 @@ func rollingReadinessDeadline(cluster *openbaov1alpha1.OpenBaoCluster) time.Dura
 			return budget
 		}
 	}
-	return readinessDeadline(cluster, cluster.Spec.Probes)
+	return readinessDeadline(&cluster.Spec, cluster.Spec.Probes)
 }
 
 func publishedReadinessDeadline(cluster *openbaov1alpha1.OpenBaoCluster, sts *appsv1.StatefulSet) time.Duration {
-	return readinessDeadline(cluster, portworkload.PublishedProbes(sts))
+	return readinessDeadline(&cluster.Spec, portworkload.PublishedProbes(sts))
 }
 
 // The deadline starts with the upgrade. Longer budgets cover sequential restarts.
-func readinessDeadline(cluster *openbaov1alpha1.OpenBaoCluster, probes *openbaov1alpha1.ProbeConfig) time.Duration {
+func readinessDeadline(spec *openbaov1alpha1.OpenBaoClusterSpec, probes *openbaov1alpha1.ProbeConfig) time.Duration {
 	extension := portworkload.StartupBudgetExtension(probes)
 	if extension <= 0 {
 		return upgrade.DefaultPodReadyTimeout
 	}
 	seconds := int64((upgrade.DefaultPodReadyTimeout + extension) / time.Second)
-	pods := max(int64(1), int64(cluster.Spec.Replicas))
-	if cluster.Spec.ReadReplicas != nil {
-		pods += max(int64(0), int64(cluster.Spec.ReadReplicas.Replicas))
-	}
+	pods := max(int64(1), int64(spec.Replicas)) + max(int64(0), int64(portworkload.DesiredReaders(spec.ReadReplicas)))
 	seconds *= pods
 	// Saturate before converting seconds to nanoseconds for an oversized spec.
 	return time.Duration(min(seconds, upgrade.MaxRollingReadinessSeconds)) * time.Second

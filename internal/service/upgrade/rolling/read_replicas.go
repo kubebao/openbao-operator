@@ -24,7 +24,7 @@ func (m *Manager) ensureReadReplicaPoolReadyForRollingUpgrade(
 	logger logr.Logger,
 	cluster *openbaov1alpha1.OpenBaoCluster,
 ) (recon.Result, bool, error) {
-	if !hasReadReplicas(cluster) {
+	if cluster == nil || portworkload.DesiredReaders(cluster.Spec.ReadReplicas) <= 0 {
 		return recon.Result{}, false, nil
 	}
 	voters, _, err := m.getVoterRolloutStatefulSet(ctx, cluster)
@@ -45,10 +45,6 @@ func (m *Manager) ensureReadReplicaPoolReadyForRollingUpgrade(
 	return recon.Result{}, false, nil
 }
 
-func hasReadReplicas(cluster *openbaov1alpha1.OpenBaoCluster) bool {
-	return cluster != nil && cluster.Spec.ReadReplicas != nil && cluster.Spec.ReadReplicas.Replicas > 0
-}
-
 // Both a rolling release and a retry reset can replace a voter. Check the
 // readers against the resolved voter image, even for a mutable tag.
 func (m *Manager) readersOnPublication(
@@ -58,7 +54,7 @@ func (m *Manager) readersOnPublication(
 	if err != nil {
 		return false, err
 	}
-	count := cluster.Spec.ReadReplicas.Replicas
+	count := portworkload.DesiredReaders(cluster.Spec.ReadReplicas)
 	if !poolConverged(sts, count) {
 		logger.Info("Waiting for read-replica StatefulSet convergence before rolling voter upgrade", "statefulSet", sts.Name, "desiredReplicas", count)
 		return false, nil

@@ -52,17 +52,12 @@ func (r *infraReconciler) computeReadReplicaStatefulSetSpec(
 	verifiedImageDigest string,
 	verifiedInitContainerDigest string,
 ) workloadsvc.StatefulSetSpec {
-	replicas := int32(0)
-	if cluster.Spec.ReadReplicas != nil {
-		replicas = cluster.Spec.ReadReplicas.Replicas
-	}
-
 	return workloadsvc.StatefulSetSpec{
 		Name:               resourceidentity.ReadReplicaStatefulSetName(cluster),
 		Pool:               constants.LabelValueOpenBaoWorkloadPoolReadReplica,
 		Image:              verifiedImageDigest,
 		InitContainerImage: verifiedInitContainerDigest,
-		Replicas:           replicas,
+		Replicas:           portworkload.DesiredReaders(cluster.Spec.ReadReplicas),
 		DisableSelfInit:    true,
 		SkipReconciliation: cluster.Spec.ReadReplicas == nil,
 	}

@@ -8,6 +8,7 @@ import (
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/admission"
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 )
 
 func TestBuildAvailableCondition(t *testing.T) {
@@ -309,7 +310,7 @@ func TestBuildReadReplicasReadyCondition(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			cond := buildReadReplicasReadyCondition(desiredReadReplicaCount(tt.cluster.Spec.ReadReplicas), tt.state)
+			cond := buildReadReplicasReadyCondition(portworkload.DesiredReaders(tt.cluster.Spec.ReadReplicas), tt.state)
 
 			assert.Equal(t, string(openbaov1alpha1.ConditionReadReplicasReady), cond.Type)
 			assert.Equal(t, tt.wantStatus, cond.Status)
@@ -364,7 +365,7 @@ func TestBuildReadServingAvailableCondition(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			cond := buildReadServingAvailableCondition(desiredReadReplicaCount(tt.cluster.Spec.ReadReplicas), tt.state)
+			cond := buildReadServingAvailableCondition(portworkload.DesiredReaders(tt.cluster.Spec.ReadReplicas), tt.state)
 
 			assert.Equal(t, string(openbaov1alpha1.ConditionReadServingAvailable), cond.Type)
 			assert.Equal(t, tt.wantStatus, cond.Status)
@@ -417,7 +418,7 @@ func TestBuildRaftMembershipReadyCondition(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			cond := buildRaftMembershipReadyCondition(desiredReadReplicaCount(tt.cluster.Spec.ReadReplicas), tt.state)
+			cond := buildRaftMembershipReadyCondition(portworkload.DesiredReaders(tt.cluster.Spec.ReadReplicas), tt.state)
 
 			assert.Equal(t, string(openbaov1alpha1.ConditionRaftMembershipReady), cond.Type)
 			assert.Equal(t, tt.wantStatus, cond.Status)
@@ -484,7 +485,7 @@ func TestBuildReadReplicasAutopilotHealthyCondition(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			cond := buildReadReplicasAutopilotHealthyCondition(desiredReadReplicaCount(tt.cluster.Spec.ReadReplicas), tt.state)
+			cond := buildReadReplicasAutopilotHealthyCondition(portworkload.DesiredReaders(tt.cluster.Spec.ReadReplicas), tt.state)
 
 			assert.Equal(t, string(openbaov1alpha1.ConditionReadReplicasAutopilotHealthy), cond.Type)
 			assert.Equal(t, tt.wantStatus, cond.Status)

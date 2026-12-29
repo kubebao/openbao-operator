@@ -203,7 +203,7 @@ func scaleDownResumeRetainedPods(
 		readSTS := &appsv1.StatefulSet{}
 		key := client.ObjectKey{Namespace: cluster.Namespace, Name: resourceidentity.ReadReplicaStatefulSetName(cluster)}
 		if err := reader.Get(ctx, key, readSTS); err != nil {
-			if !apierrors.IsNotFound(err) || readCurrentDesiredReplicas(cluster) > 0 {
+			if !apierrors.IsNotFound(err) || portworkload.DesiredReaders(cluster.Spec.ReadReplicas) > 0 {
 				return nil, fmt.Errorf("read retained read-replica workload: %w", err)
 			}
 		} else {

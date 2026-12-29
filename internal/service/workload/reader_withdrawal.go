@@ -94,7 +94,7 @@ func (m *Manager) checkMissingReadPool(ctx context.Context, cluster *openbaov1al
 	if status != nil && (status.RegisteredReplicas > 0 || status.ReadyReplicas > 0 || status.HealthyReplicas > 0 || status.Storage.BoundPVCs > 0) {
 		return held
 	}
-	if cluster.Spec.ReadReplicas == nil || cluster.Spec.ReadReplicas.Replicas == 0 {
+	if portworkload.DesiredReaders(cluster.Spec.ReadReplicas) == 0 {
 		return nil
 	}
 	if !template.singleVoterPrefixHold(cluster) || !template.canRestoreReaderImage(cluster) || m.raftMembership == nil {

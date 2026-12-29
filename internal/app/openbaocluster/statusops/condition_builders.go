@@ -128,13 +128,6 @@ func buildBackupCondition(backupInProgress bool, backupJobName string) metav1.Co
 	}
 }
 
-func desiredReadReplicaCount(readers *openbaov1alpha1.ReadReplicaConfig) int32 {
-	if readers == nil {
-		return 0
-	}
-	return readers.Replicas
-}
-
 // buildReadReplicasReadyCondition reports whether the read-replica pool has the
 // desired number of Ready Pods.
 func buildReadReplicasReadyCondition(desired int32, state *StatusState) metav1.Condition {
@@ -358,7 +351,7 @@ func buildStorageConfiguredCondition(spec *openbaov1alpha1.OpenBaoClusterSpec, s
 
 func buildReadReplicaStorageConfiguredCondition(spec *openbaov1alpha1.OpenBaoClusterSpec, state *StatusState) metav1.Condition {
 	const kind = openbaov1alpha1.ConditionReadReplicaStorageConfigured
-	if desiredReadReplicaCount(spec.ReadReplicas) == 0 {
+	if portworkload.DesiredReaders(spec.ReadReplicas) == 0 {
 		return metav1.Condition{Type: string(kind), Status: metav1.ConditionFalse, Reason: ReasonNoReadReplicasConfigured,
 			Message: "No steady-state read replicas are configured"}
 	}

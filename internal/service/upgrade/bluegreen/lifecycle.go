@@ -10,6 +10,7 @@ import (
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	"github.com/kubebao/openbao-operator/internal/platform/logging"
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade/core"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade/snapshot"
@@ -111,7 +112,7 @@ func (m *Manager) completeBlueGreenUpgrade(
 	logger logr.Logger,
 	cluster *openbaov1alpha1.OpenBaoCluster,
 ) (phaseOutcome, error) {
-	if shouldRestoreSteadyReadReplicas(cluster) {
+	if portworkload.DesiredReaders(cluster.Spec.ReadReplicas) > 0 {
 		beginSteadyReadReplicaRestore(logger, cluster.Status.BlueGreen)
 		return advance(openbaov1alpha1.PhaseRestoringReadReplicas), nil
 	}

@@ -59,7 +59,7 @@ func planExpansions(cluster *openbaov1alpha1.OpenBaoCluster, claims []dataClaim)
 		return nil, operatorerrors.WithReason(constants.ReasonStorageInvalidSize, operatorerrors.WrapPermanentConfig(err))
 	}
 	var reader portworkload.DataStorage
-	if rr := cluster.Spec.ReadReplicas; rr != nil && rr.Replicas > 0 {
+	if portworkload.DesiredReaders(cluster.Spec.ReadReplicas) > 0 {
 		reader, err = portworkload.ResolveDataStorage(&cluster.Spec, constants.LabelValueOpenBaoWorkloadPoolReadReplica)
 		if err != nil {
 			return nil, operatorerrors.WithReason(constants.ReasonStorageInvalidSize, operatorerrors.WrapPermanentConfig(err))

@@ -51,7 +51,7 @@ func (m *Manager) guardReadPoolOnWithdrawal(
 		if !readPoolDrained(cluster, reads) {
 			return held
 		}
-		if published == requested || cluster.Spec.ReadReplicas == nil || cluster.Spec.ReadReplicas.Replicas == 0 {
+		if published == requested || portworkload.DesiredReaders(cluster.Spec.ReadReplicas) == 0 {
 			return nil
 		}
 	} else if published == requested || published != template.image {
