@@ -1104,7 +1104,7 @@ func TestInfraReconciler_Reconcile_DoesNotRequeuePermanentScaleDownPrerequisites
 			},
 		},
 		Status: openbaov1alpha1.OpenBaoClusterStatus{
-			Initialized: true,
+			Initialized: true, CurrentVersion: "2.5.0",
 		},
 	}
 	statefulSet := &appsv1.StatefulSet{

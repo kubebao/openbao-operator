@@ -68,7 +68,7 @@ func newScaleDownResumeFixture(t *testing.T, readReplica bool, readers int32) *s
 	cluster := &openbaov1alpha1.OpenBaoCluster{
 		ObjectMeta: metav1.ObjectMeta{Name: "resume", Namespace: "default", UID: "cluster-uid", ResourceVersion: "10"},
 		Spec:       openbaov1alpha1.OpenBaoClusterSpec{Replicas: 1, Image: "openbao:new", Version: "2.6.4"},
-		Status:     openbaov1alpha1.OpenBaoClusterStatus{Initialized: true},
+		Status:     openbaov1alpha1.OpenBaoClusterStatus{Initialized: true, CurrentVersion: "2.6.4"},
 	}
 	if readers >= 0 {
 		cluster.Spec.ReadReplicas = &openbaov1alpha1.ReadReplicaConfig{Replicas: readers}

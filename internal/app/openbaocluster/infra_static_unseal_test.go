@@ -51,7 +51,7 @@ func TestInfraReconcileKeepsMaintenanceCurrentDuringStaticUnsealHold(t *testing.
 					},
 					Unseal: &openbaov1alpha1.UnsealConfig{Type: "static", CredentialsSecretRef: tt.ref},
 				},
-				Status: openbaov1alpha1.OpenBaoClusterStatus{Initialized: true},
+				Status: openbaov1alpha1.OpenBaoClusterStatus{Initialized: true, CurrentVersion: "2.6.0"},
 			}
 			generated := resourceidentity.UnsealSecretName(cluster)
 			set := &appsv1.StatefulSet{

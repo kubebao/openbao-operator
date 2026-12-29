@@ -103,6 +103,9 @@ type scheduledOperation struct {
 func (o *Operations) ordered(c *api.OpenBaoCluster) [2]scheduledOperation {
 	b := scheduledOperation{portauth.PolicyNameBackup, o.Backup}
 	u := scheduledOperation{portauth.PolicyNameUpgrade, o.Upgrade}
+	if awaitingVersion(c) {
+		u.run = nil
+	}
 	if retentionActive(c) || (c.Status.OperationLock != nil && c.Status.OperationLock.Operation == api.ClusterOperationBackup) {
 		return [2]scheduledOperation{b, u}
 	}

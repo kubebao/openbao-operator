@@ -145,15 +145,14 @@ func (r *lifecycleReconciler) reconcileWorkload(
 		cluster,
 		recordError,
 	)
-	if appErr == nil &&
-		cluster.Status.Workload != nil &&
-		cluster.Status.Workload.LastError == nil {
+	if appErr == nil && cluster.Status.Workload != nil &&
+		(cluster.Status.Workload.LastError == nil || cluster.Status.Initialized) {
 		// Pods are not watched in either mode. Refresh an idle workload so later
 		// terminal status or finalizer changes can complete a pending deletion.
 		refresh := steadyStateStatusRefreshRequeueAfter(time.Now())
 		if appResult.RequeueAfter <= 0 {
 			appResult.RequeueAfter = refresh
-		} else if !r.parent.SingleTenantMode && portauth.PolicyReconciliationEnabled(cluster) {
+		} else if !r.parent.SingleTenantMode && (cluster.Status.Initialized || portauth.PolicyReconciliationEnabled(cluster)) {
 			// Multi-tenant infrastructure relies on polling rather than child watches.
 			// The policy verification cache must not lengthen that repair interval.
 			appResult.RequeueAfter = min(appResult.RequeueAfter, refresh)

@@ -78,6 +78,12 @@ func (a *Applications) writeVersion(ctx context.Context, reader client.Reader, c
 	return nil
 }
 
+// A missing baseline is different from an unchanged version. Preserve the
+// publication and let a later read recover the installed version.
+func awaitingVersion(cluster *api.OpenBaoCluster) bool {
+	return needsRegistration(cluster) && cluster.Status.CurrentVersion == ""
+}
+
 func needsRegistration(cluster *api.OpenBaoCluster) bool {
 	if cluster == nil || !cluster.Status.Initialized || cluster.Status.Upgrade != nil {
 		return false

@@ -111,7 +111,10 @@ names also identify writes from older operator versions. A change to a controlle
 
 Lifecycle establishes `status.currentVersion` from the installed workload. It advances the version when an upgrade
 completes. Health preserves a version it still owns from an older release until Lifecycle takes ownership.
-A leader change alone cannot advance the accepted version.
+A leader change alone cannot advance the accepted version. If an initialized installation has no accepted
+version and the operator cannot establish one, it preserves the voter template and waits for evidence.
+Lifecycle continues to repair peer discovery while it waits. In multi-tenant mode it also checks discovery
+periodically after a permanent configuration error because it cannot watch individual Services.
 
 Health and the workload writer include the observed `metadata.resourceVersion` in the apply request. After a conflict,
 they read directly from the API server. A different UID stops the write. A change to the spec invalidates progress

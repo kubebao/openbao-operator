@@ -61,7 +61,7 @@ func TestInfraReconcileKeepsMaintenanceCurrentWhenAuditStorageIsBlocked(t *testi
 						APIServerEndpointIPs: []string{"192.0.2.10"},
 					},
 				},
-				Status: openbaov1alpha1.OpenBaoClusterStatus{Initialized: true},
+				Status: openbaov1alpha1.OpenBaoClusterStatus{Initialized: true, CurrentVersion: "2.6.0"},
 			}
 			if tt.mountPath != "" {
 				cluster.Spec.AuditFileStorage = &openbaov1alpha1.AuditFileStorageConfig{

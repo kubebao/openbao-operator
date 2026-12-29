@@ -142,6 +142,9 @@ func (r *infraReconciler) reconcileInfrastructure(ctx context.Context, logger lo
 		}
 	}
 
+	if awaitingVersion(cluster) {
+		return recon.Result{}, operatorerrors.WithReason(constants.ReasonPrerequisitesMissing, fmt.Errorf("waiting for the installed OpenBao version from the voter StatefulSet and Pod"))
+	}
 	active := upgrade.RollingExecution(cluster)
 	if err := upgrade.ValidateUpgradeTargetVersion(logger, active.Status.CurrentVersion, active.Spec.Version); err != nil {
 		return recon.Result{}, err
