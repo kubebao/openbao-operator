@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"maps"
-	"strings"
 
 	"github.com/go-logr/logr"
 	appsv1 "k8s.io/api/apps/v1"
@@ -51,13 +50,18 @@ func (r *infraReconciler) recoverBeforeUpgrade(
 		logger.Info("Waiting for voter membership before upgrade", "reason", err.Error())
 		return true
 	}
-	missing, err := missingLastVoter(cluster, config, published)
+	members, err := portopenbao.MembersByPod(cluster, config)
 	if err != nil {
 		logger.Info("Waiting for the serving voter population", "reason", err.Error())
 		return true
 	}
-	if !missing {
+	if members.HasVoters(sts.Name, published) {
 		return false
+	}
+	// A delayed StatefulSet update can hide removal of the highest ordinal.
+	if !members.HasVoters(sts.Name, published-1) {
+		logger.Info("Waiting for Raft voters to match the published workload")
+		return true
 	}
 	if _, err := r.finishRemovedPeerScaleDown(ctx, logger, cluster, sts, voters.spec.Replicas, false); err != nil {
 		logger.Info("Waiting for the previous voter removal before upgrade", "reason", err.Error())
@@ -347,66 +351,6 @@ func (t *scaleDownResumeTopology) addReadyPods(
 			t.podUIDs[pod.Name] = pod.UID
 		}
 		t.roles[pod.Name] = voter
-	}
-	return nil
-}
-
-func validateScaleDownResumeMembership(
-	cluster *openbaov1alpha1.OpenBaoCluster, config *portopenbao.RaftConfigurationResponse,
-	autopilot *portopenbao.RaftAutopilotStateResponse, victim string, retained map[string]bool,
-) error {
-	if config == nil || len(config.Config.Servers) == 0 || autopilot == nil ||
-		autopilot.Leader == "" || len(retained) == 0 {
-		return fmt.Errorf("authoritative membership and retained member health are required for scale-down resume")
-	}
-	seenIDs, seenHosts, found := map[string]bool{}, map[string]bool{}, map[string]bool{}
-	leaders := 0
-	for _, server := range config.Config.Servers {
-		host, err := portopenbao.RaftMemberHost(server.Address)
-		if err != nil || server.NodeID == "" || seenIDs[server.NodeID] || seenHosts[host] {
-			return fmt.Errorf("ambiguous Raft member identity prevents scale-down resume")
-		}
-		seenIDs[server.NodeID], seenHosts[host] = true, true
-		suffix := "." + resourceidentity.HeadlessServiceName(cluster) + "." + cluster.Namespace + ".svc"
-		if !strings.HasSuffix(host, suffix) {
-			return fmt.Errorf("observed Raft member address is outside the current headless Service")
-		}
-		podName := strings.TrimSuffix(host, suffix)
-		if server.NodeID == victim || podName == victim {
-			return fmt.Errorf("scale-down victim %s is still present in Raft membership", victim)
-		}
-		voter, expected := retained[podName]
-		if !expected {
-			return fmt.Errorf("observed Raft member %s does not match the retained topology", server.NodeID)
-		}
-		if found[podName] || server.Voter != voter {
-			return fmt.Errorf("observed Raft role or address conflicts for retained Pod %s", podName)
-		}
-		if expectedVoter, named := retained[server.NodeID]; named && (server.NodeID != podName || expectedVoter != voter) {
-			return fmt.Errorf("observed Raft node ID conflicts with the retained Pod address")
-		}
-		if err := validateScaleDownResumeMemberHealth(server, host, voter, autopilot); err != nil {
-			return err
-		}
-		if server.Leader {
-			leaders++
-		}
-		found[podName] = true
-	}
-	if leaders != 1 || len(found) != len(retained) {
-		return fmt.Errorf("retained Raft topology or leader is incomplete for scale-down resume")
-	}
-	return nil
-}
-
-func validateScaleDownResumeMemberHealth(
-	server portopenbao.RaftServer, host string, voter bool, autopilot *portopenbao.RaftAutopilotStateResponse,
-) error {
-	health, ok := autopilot.Servers[server.NodeID]
-	healthHost, err := portopenbao.RaftMemberHost(health.Address)
-	if !ok || health.ID != server.NodeID || !health.Healthy || err != nil || healthHost != host ||
-		(server.Leader && (!voter || autopilot.Leader != server.NodeID)) {
-		return fmt.Errorf("retained Raft member %s lacks current health or leadership proof", server.NodeID)
 	}
 	return nil
 }

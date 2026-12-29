@@ -21,19 +21,36 @@ func TestWithdrawSingleVoterPrefixBeforeAddingReaders(t *testing.T) {
 	ensureDefaultAdmissionPoliciesApplied(t)
 	installStatefulSetMutationPolicy(t)
 	t.Setenv("RELATED_IMAGE_OPENBAO", "openbao/openbao")
+	for _, tt := range []struct {
+		name, version string
+		expand        bool
+	}{
+		{"single", "v" + scaleDownInitialVersion, false},
+		{"expanded", "v" + scaleDownInitialVersion, true},
+		{"new version", scaleDownTargetVersion, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) { withdrawBeforeAddingReaders(t, tt.version, tt.expand) })
+	}
+}
+
+func withdrawBeforeAddingReaders(t *testing.T, version string, expanded bool) {
+	t.Helper()
 	f := newVoterScaleDownFixtureWithSetup(t, 1, func(cluster *api.OpenBaoCluster) {
 		cluster.Spec.Image = ""
 	})
 	f.reportSettledPool(t, f.original)
 	c := f.cluster
-	c.Spec.Version = "v" + scaleDownInitialVersion
+	c.Spec.Version = version
 	require.NoError(t, k8sClient.Update(ctx, c))
 	held := f.reconcile(t)
-	require.True(t, portworkload.HasVoterPrefixHold(held))
+	require.Equal(t, version != scaleDownTargetVersion, portworkload.HasVoterPrefixHold(held))
 	held.Status.UpdateRevision = "pending"
 	held.Status.UpdatedReplicas = 0
 	held.Status.ObservedGeneration = held.Generation
 	require.NoError(t, k8sClient.Status().Update(ctx, held))
+	if expanded {
+		held = f.growUnderPartition(t, held)
+	}
 
 	c.Spec.Version = scaleDownInitialVersion
 	c.Spec.ReadReplicas = &api.ReadReplicaConfig{Replicas: 1}
@@ -50,7 +67,7 @@ func TestWithdrawSingleVoterPrefixBeforeAddingReaders(t *testing.T) {
 	require.True(t, apierrors.IsNotFound(k8sClient.Get(ctx, key, reads)))
 	voters.Status.ObservedGeneration = voters.Generation
 	voters.Status.UpdateRevision = voters.Status.CurrentRevision
-	voters.Status.UpdatedReplicas = 1
+	voters.Status.UpdatedReplicas = *voters.Spec.Replicas
 	require.NoError(t, k8sClient.Status().Update(ctx, voters))
 	f.reconcile(t)
 	require.NoError(t, k8sClient.Get(ctx, key, reads))

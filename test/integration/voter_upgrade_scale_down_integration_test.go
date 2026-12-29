@@ -38,6 +38,36 @@ func (r *voterScaleDownRecorder) PrepareScaleDown(
 	return !r.alreadyAbsent, nil
 }
 
+func TestVoterScaleDownWaitsForUpgradeRetirement(t *testing.T) {
+	for _, state := range []string{"checkpoint", "cleanup", "lock only"} {
+		t.Run(state, func(t *testing.T) {
+			f := newVoterScaleDownFixture(t, 5)
+			c := f.cluster
+			c.Spec.Replicas = 3
+			require.NoError(t, k8sClient.Update(ctx, c))
+			updateClusterStatus(t, c, func(s *api.OpenBaoClusterStatus) {
+				completed := metav1.Now()
+				if state != "lock only" {
+					s.Upgrade = &api.UpgradeProgress{CompletedAt: &completed, FromVersion: "2.7.1", TargetVersion: s.CurrentVersion}
+				}
+				if state != "checkpoint" {
+					s.OperationLock = &api.OperationLockStatus{Operation: api.ClusterOperationUpgrade, Holder: constants.UpgradeLockHolder, AcquiredAt: &completed}
+				}
+			})
+			// A successful checkpoint can still have a step-down executor.
+			held := f.reconcile(t)
+			require.Empty(t, f.raft.steps, "do not start Raft removal during cleanup")
+			require.Equal(t, f.original.Spec, held.Spec)
+			updateClusterStatus(t, c, func(s *api.OpenBaoClusterStatus) {
+				s.Upgrade = nil
+				s.OperationLock = nil
+			})
+			require.EqualValues(t, 4, *f.reconcile(t).Spec.Replicas)
+			require.Equal(t, [][2]int32{{5, 4}}, f.raft.steps)
+		})
+	}
+}
+
 func TestVoterUpgradeDuringStagedScaleDown(t *testing.T) {
 	const restartAt = "2026-12-11T12:00:00Z"
 	t.Run("upgrade at five before reducing to three", func(t *testing.T) {

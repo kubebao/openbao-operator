@@ -70,7 +70,7 @@ func TestSingleVoterReaderRecoveryRequiresObservedPrefixHold(t *testing.T) {
 }
 
 func TestSingleVoterWithdrawalWithMissingReadSet(t *testing.T) {
-	for _, change := range []string{"new pool", "remaining Pod", "remaining claim", "remaining peer", "unknown membership", "status lag"} {
+	for _, change := range []string{"new pool", "remaining Pod", "remaining claim", "remaining peer", "voter in another pool", "no leader", "unknown membership", "status lag"} {
 		t.Run(change, func(t *testing.T) {
 			ctx := t.Context()
 			m, c, v, raft := voterTemplateFixture(t)
@@ -91,6 +91,7 @@ func TestSingleVoterWithdrawalWithMissingReadSet(t *testing.T) {
 			}
 			meta := metav1.ObjectMeta{Namespace: c.Namespace, Name: resourceidentity.ReadReplicaStatefulSetName(c) + "-0"}
 			raft.configuration.Config.Servers = raft.configuration.Config.Servers[:1]
+			raft.configuration.Config.Servers[0].Address = fmt.Sprintf("%s-0.%s.%s.svc:8201", v.Name, c.Name, c.Namespace)
 			switch change {
 			case "remaining Pod":
 				require.NoError(t, m.client.Create(ctx, &corev1.Pod{ObjectMeta: meta}))
@@ -99,6 +100,10 @@ func TestSingleVoterWithdrawalWithMissingReadSet(t *testing.T) {
 				require.NoError(t, m.client.Create(ctx, &corev1.PersistentVolumeClaim{ObjectMeta: meta}))
 			case "remaining peer":
 				raft.configuration.Config.Servers = append(raft.configuration.Config.Servers, portopenbao.RaftServer{NodeID: meta.Name})
+			case "voter in another pool":
+				raft.configuration.Config.Servers[0].Address = "other-0.bao.ns.svc:8201"
+			case "no leader":
+				raft.configuration.Config.Servers[0].Leader = false
 			case "unknown membership":
 				raft.configuration = nil
 			case "status lag":

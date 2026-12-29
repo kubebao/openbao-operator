@@ -247,6 +247,47 @@ func TestWithdrawAfterFrozenGrowth(t *testing.T) {
 	}
 }
 
+func TestWithdrawalRestoresServingMountBeforeReadiness(t *testing.T) {
+	t.Setenv("RELATED_IMAGE_OPENBAO", "openbao/openbao")
+	f := newVoterScaleDownFixtureWithSetup(t, 1, func(c *api.OpenBaoCluster) { c.Spec.Image = "" })
+	key := client.ObjectKey{Namespace: f.cluster.Namespace, Name: resourceidentity.ConfigMapName(f.cluster)}
+	serving := &corev1.ConfigMap{}
+	require.NoError(t, k8sClient.Get(ctx, key, serving))
+	require.Len(t, serving.Data, 1)
+	f.cluster.Spec.Configuration = &api.OpenBaoConfiguration{LogLevel: "debug"}
+	f.cluster.Spec.Version = scaleDownTargetVersion
+	require.NoError(t, k8sClient.Update(ctx, f.cluster))
+	frozen := f.reconcile(t)
+	reportVoterRollout(t, f.original, frozen, 1, scaleDownInitialVersion)
+	grown := f.growUnderPartition(t, frozen)
+	cm := &corev1.ConfigMap{}
+	require.NoError(t, k8sClient.Get(ctx, key, cm))
+	require.Len(t, cm.Data, 2)
+	both := cm.DeepCopy()
+	for filename := range serving.Data {
+		delete(cm.Data, filename)
+	}
+	require.NoError(t, f.operator.Update(ctx, cm))
+	pod := &corev1.Pod{}
+	require.NoError(t, k8sClient.Get(ctx, client.ObjectKey{Namespace: key.Namespace, Name: grown.Name + "-2"}, pod))
+	pod.Status.Conditions[0].Status = corev1.ConditionFalse
+	require.NoError(t, k8sClient.Status().Update(ctx, pod))
+	f.cluster.Spec.Version = scaleDownInitialVersion
+	f.cluster.Spec.Configuration = &api.OpenBaoConfiguration{LogLevel: "warn"}
+	require.NoError(t, k8sClient.Update(ctx, f.cluster))
+	require.Equal(t, grown.Spec, f.beforeUpgrade(t).Spec)
+	require.NoError(t, k8sClient.Get(ctx, key, cm))
+	require.Len(t, cm.Data, 1, "an unrelated render cannot restore the serving key")
+	f.cluster.Spec.Configuration = nil
+	require.NoError(t, k8sClient.Update(ctx, f.cluster))
+	require.Equal(t, grown.Spec, f.beforeUpgrade(t).Spec)
+	require.NoError(t, k8sClient.Get(ctx, key, cm))
+	require.Equal(t, both.Data, cm.Data, "restore only the missing key at the original hash")
+	pod.Status.Conditions[0].Status = corev1.ConditionTrue
+	require.NoError(t, k8sClient.Status().Update(ctx, pod))
+	require.Equal(t, f.original.Spec.Template, f.beforeUpgrade(t).Spec.Template)
+}
+
 func TestGrowthRepairsFrozenConfigBeforeReadiness(t *testing.T) {
 	f := newVoterScaleDownFixture(t, 3)
 	frozen := publishFrozenVoterUpgrade(t, f)

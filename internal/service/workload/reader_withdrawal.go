@@ -86,7 +86,7 @@ func readerNeedsRegistration(pod *corev1.Pod) bool {
 }
 
 // Status can lag behind a deleted StatefulSet. Only treat a requested pool
-// as new if the held voter is the sole Raft member and no reader Pod or
+// as new if Raft contains exactly the frozen voters and no reader Pod or
 // data claim remains, including resources with missing labels.
 func (m *Manager) checkMissingReadPool(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, template voterTemplate) error {
 	held := fmt.Errorf("%w: cannot confirm that the previous read pool has drained", portworkload.ErrVoterTemplateRolloutPending)
@@ -97,7 +97,7 @@ func (m *Manager) checkMissingReadPool(ctx context.Context, cluster *openbaov1al
 	if portworkload.DesiredReaders(cluster.Spec.ReadReplicas) == 0 {
 		return nil
 	}
-	if !template.singleVoterPrefixHold(cluster) || !template.canRestoreReaderImage(cluster) || m.raftMembership == nil {
+	if !template.canWithdrawVoters(cluster) || m.raftMembership == nil {
 		return held
 	}
 	set := resourceidentity.ReadReplicaStatefulSetName(cluster)
@@ -119,7 +119,9 @@ func (m *Manager) checkMissingReadPool(ctx context.Context, cluster *openbaov1al
 	if err != nil {
 		return fmt.Errorf("confirm Raft membership before adding readers: %w", err)
 	}
-	if config == nil || len(config.Config.Servers) != 1 || !portopenbao.IsVoterLeader(config, template.sts.Name+"-0") {
+	members, err := portopenbao.MembersByPod(cluster, config)
+	count := *template.sts.Spec.Replicas
+	if err != nil || len(members) != int(count) || !members.HasVoters(template.sts.Name, count) {
 		return held
 	}
 	return nil

@@ -171,7 +171,17 @@ func (m *Manager) protectPublication(
 		return m.reconcileStatefulSetUpdateStrategy(ctx, logger, cluster, spec.Pool, existing)
 	}
 	if errors.Is(err, portworkload.ErrVoterTemplateRolloutPending) {
-		if repair := m.restoreHeldVoterConfig(ctx, cluster, existing, configMapNameForSpec(cluster, spec), content); repair != nil {
+		// A withdrawal can restore the original HCL while a retained voter
+		// is waiting for its mount. A full partition still uses currentRevision.
+		source := existing
+		if v := readVoterTemplate(existing); v.partitionFrozen() && v.hasDistinctRevisions() && configChanged(existing, content) {
+			retained, _, readErr := m.voterRestartSource(ctx, existing)
+			if readErr != nil {
+				return fmt.Errorf("identify retained configuration: %w", readErr)
+			}
+			source = retained
+		}
+		if repair := m.restoreHeldVoterConfig(ctx, cluster, source, configMapNameForSpec(cluster, spec), content); repair != nil {
 			return repair
 		}
 	}
