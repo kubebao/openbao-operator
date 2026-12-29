@@ -22,6 +22,8 @@ type OperationLock struct {
 type AcquireOptions struct {
 	Message string
 	Force   bool
+	// Backup reserves the Job together with backup ownership.
+	Backup *openbaov1alpha1.BackupOperationState
 	// Check validates the operation's checkpoint on the fresh cluster before
 	// each acquisition or renewal, including retries after a patch conflict.
 	Check func(*openbaov1alpha1.OpenBaoCluster) error
@@ -110,37 +112,49 @@ func AcquireWithReaderResult(
 			return &HeldError{Operation: openbaov1alpha1.ClusterOperationBackup, Holder: "backup-retention",
 				Message: fmt.Sprintf("retention Job %s has not terminated", backup.Retention.Active.Name)}
 		}
-		now := metav1.Now()
-		current := obj.Status.OperationLock
-		result = AcquireResult{}
-		if current != nil {
-			result.PreviousLock = current.DeepCopy()
-		}
-		switch {
-		case current == nil:
-			obj.Status.OperationLock = newOperationLockStatus(lock, opts.Message, now)
-			return nil
-		case lock.IsHeldBy(current):
-			desired := current.DeepCopy()
-			desired.Message = opts.Message
-			desired.RenewedAt = &now
-			if desired.AcquiredAt == nil {
-				desired.AcquiredAt = &now
-			}
-			obj.Status.OperationLock = desired
-			return nil
-		case opts.Force || (opts.ForceIf != nil && opts.ForceIf(current)):
-			result.Forced = true
-			obj.Status.OperationLock = newOperationLockStatus(lock, opts.Message, now)
-			return nil
-		default:
-			return heldErrorFor(current)
-		}
+		var err error
+		result, err = acquire(&obj.Status, lock, opts, metav1.Now())
+		return err
 	})
 	if err != nil {
 		return AcquireResult{}, err
 	}
 	return result, nil
+}
+
+func acquire(status *openbaov1alpha1.OpenBaoClusterStatus, lock OperationLock, opts AcquireOptions, now metav1.Time) (AcquireResult, error) {
+	current := status.OperationLock
+	result := AcquireResult{PreviousLock: current.DeepCopy()}
+	switch {
+	case current == nil:
+		status.OperationLock = newOperationLockStatus(lock, opts.Message, now)
+	case lock.IsHeldBy(current):
+		current.Message = opts.Message
+		current.RenewedAt = &now
+		if current.AcquiredAt == nil {
+			current.AcquiredAt = &now
+		}
+	case opts.Force || (opts.ForceIf != nil && opts.ForceIf(current)):
+		result.Forced = true
+		status.OperationLock = newOperationLockStatus(lock, opts.Message, now)
+	default:
+		return AcquireResult{}, heldErrorFor(current)
+	}
+	if opts.Backup != nil && lock.Operation != openbaov1alpha1.ClusterOperationBackup {
+		return AcquireResult{}, fmt.Errorf("only backup may reserve a backup Job")
+	}
+	setBackupOperation(status, opts.Backup)
+	return result, nil
+}
+
+func setBackupOperation(status *openbaov1alpha1.OpenBaoClusterStatus, backup *openbaov1alpha1.BackupOperationState) {
+	if status.ControllerState == nil {
+		if backup == nil {
+			return
+		}
+		status.ControllerState = &openbaov1alpha1.ClusterControllerState{}
+	}
+	status.ControllerState.Backup = backup.DeepCopy()
 }
 
 // ReleaseWithReader releases the lock when it is owned by the given operation
@@ -192,6 +206,7 @@ func ReleaseWithReaderIf(
 				}
 			}
 			obj.Status.OperationLock = nil
+			setBackupOperation(&obj.Status, nil)
 			return nil
 		}
 	})
@@ -260,10 +275,7 @@ func mutateOperationLockStatus(
 	}
 
 	cluster.ResourceVersion = updated.ResourceVersion
-	if updated.Status.OperationLock == nil {
-		cluster.Status.OperationLock = nil
-	} else {
-		cluster.Status.OperationLock = updated.Status.OperationLock.DeepCopy()
-	}
+	cluster.Status.OperationLock = updated.Status.OperationLock.DeepCopy()
+	cluster.Status.ControllerState = updated.Status.ControllerState.DeepCopy()
 	return nil
 }

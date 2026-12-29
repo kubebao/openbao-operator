@@ -65,7 +65,7 @@ func (m *Manager) recoverBackupAttempt(
 		job.Name != backupJobName(cluster, receipt.ScheduledTime) {
 		return nil, fmt.Errorf("invalid backup attempt receipt for Job %s/%s", job.Namespace, job.Name)
 	}
-	if !backupJobReserved(cluster.Status.OperationLock, job.Name) {
+	if !backupJobReserved(cluster, job.Name) {
 		return nil, fmt.Errorf("backup attempt Job %s/%s does not match the held operation", job.Namespace, job.Name)
 	}
 	update, err := m.recordBackupAttempt(ctx, cluster, receipt)

@@ -79,7 +79,7 @@ func (m *Manager) observeBackupJobs(ctx context.Context, cluster *openbaov1alpha
 	}
 
 	observation := backupJobObservation{}
-	reservation := heldBackupReservation(cluster.Status.OperationLock)
+	reservation := heldBackupReservation(cluster)
 	for i := range jobList.Items {
 		job := &jobList.Items[i]
 		if err := opslifecycle.RequireManagedJobOwner(

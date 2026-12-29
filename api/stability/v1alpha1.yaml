@@ -437,6 +437,10 @@ resources:
         rationale: Condition types are stable; reason sets may expand and messages are best-effort.
       - path: status.conditions[].message
         classification: informational
+      - path: status.controllerState
+        classification: informational
+        owner: lifecycle-status
+        rationale: The operator uses these checkpoints to resume interrupted work. Clients read conditions and operation results.
       - path: status.currentVersion
         classification: stable-automation
         owner: workload-status

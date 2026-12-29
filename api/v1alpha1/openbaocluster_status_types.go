@@ -491,6 +491,10 @@ type OpenBaoClusterStatus struct {
 	// +optional
 	// +kubebuilder:validation:Nullable
 	BlueGreen *BlueGreenStatus `json:"blueGreen,omitempty"`
+	// ControllerState holds recovery checkpoints for the operator. Clients
+	// use conditions and operation results to monitor the cluster.
+	// +optional
+	ControllerState *ClusterControllerState `json:"controllerState,omitempty"`
 	// OperationLock prevents concurrent long-running operations (upgrade/backup/restore)
 	// from acting on the same cluster at the same time.
 	// +optional

@@ -301,6 +301,24 @@ _Appears in:_
 | `hostname` _string_ | Hostname is the hostname to verify in the backend certificate.<br />If not specified, defaults to the stable TLS server name used by operator-managed<br />clients (for example, openbao-cluster-&lt;cluster-name&gt;.local).<br />This must match a DNS SAN in the backend certificate. |  | Optional: \{\} <br /> |
 
 
+#### BackupOperationState
+
+
+
+BackupOperationState distinguishes a reservation from a Job whose
+creation may have succeeded without a response from the API server.
+
+
+
+_Appears in:_
+- [ClusterControllerState](#clustercontrollerstate)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `jobName` _string_ | JobName is the exact name in the cluster namespace. |  | MaxLength: 253 <br />MinLength: 1 <br /> |
+| `submitting` _boolean_ | Submitting prevents a second submission until the operator<br />observes the owned Job or confirms that creation failed. |  | Optional: \{\} <br /> |
+
+
 #### BackupRetention
 
 
@@ -698,6 +716,23 @@ _Appears in:_
 | `enteredAt` _[Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.35/#time-v1-meta)_ | EnteredAt is when break glass mode became active. |  | Optional: \{\} <br /> |
 | `steps` _string array_ | Steps provides deterministic recovery guidance. |  | Optional: \{\} <br /> |
 | `acknowledgedAt` _[Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.35/#time-v1-meta)_ | AcknowledgedAt records when break glass was acknowledged. |  | Optional: \{\} <br /> |
+
+
+#### ClusterControllerState
+
+
+
+ClusterControllerState contains the information needed to resume work
+after an interruption. Only the operator interprets these fields.
+
+
+
+_Appears in:_
+- [OpenBaoClusterStatus](#openbaoclusterstatus)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `backup` _[BackupOperationState](#backupoperationstate)_ | Backup identifies the Job reserved by the current backup owner. |  | Optional: \{\} <br /> |
 
 
 #### ClusterOperation
@@ -1392,6 +1427,7 @@ _Appears in:_
 | `backup` _[BackupStatus](#backupstatus)_ | Backup tracks the state of backups for this cluster. |  | Optional: \{\} <br /> |
 | `restore` _[ClusterRestoreStatus](#clusterrestorestatus)_ | Restore retains post-restore restart status written by earlier releases.<br />It is deprecated: new restores report status on OpenBaoRestore, and the<br />operator reads this field only to preserve legacy Pod templates. |  | Optional: \{\} <br /> |
 | `blueGreen` _[BlueGreenStatus](#bluegreenstatus)_ | BlueGreen tracks the state of blue/green upgrades (if enabled). |  | Optional: \{\} <br /> |
+| `controllerState` _[ClusterControllerState](#clustercontrollerstate)_ | ControllerState holds recovery checkpoints for the operator. Clients<br />use conditions and operation results to monitor the cluster. |  | Optional: \{\} <br /> |
 | `operationLock` _[OperationLockStatus](#operationlockstatus)_ | OperationLock prevents concurrent long-running operations (upgrade/backup/restore)<br />from acting on the same cluster at the same time. |  | Optional: \{\} <br /> |
 | `restoreCancellationUID` _[UID](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.35/#uid-types-pkg)_ | RestoreCancellationUID identifies the last restore request that needed a<br />separate status write to invalidate a pending lock acquisition. It does<br />not indicate lock ownership or completion of cancellation. |  | Optional: \{\} <br /> |
 | `breakGlass` _[BreakGlassStatus](#breakglassstatus)_ | BreakGlass records when the operator has halted quorum-risk automation and requires<br />explicit operator acknowledgment to continue. |  | Optional: \{\} <br /> |

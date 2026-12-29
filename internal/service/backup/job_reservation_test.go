@@ -101,3 +101,30 @@ func TestReleaseBackupLockPreservesChangedLegacyMessage(t *testing.T) {
 	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(live), &stored))
 	require.Equal(t, live.Status.OperationLock, stored.Status.OperationLock)
 }
+
+func TestBackupIdentityIsIndependentOfLockDescription(t *testing.T) {
+	cluster := newTestClusterWithBackup("source", "default")
+	c := newTestClient(t, cluster)
+	m := newBackupManager(c)
+	blocked, err := m.acquireBackupLock(t.Context(), logr.Discard(), cluster, "snapshot")
+	require.NoError(t, err)
+	require.Nil(t, blocked)
+	require.NoError(t, m.markBackupSubmission(t.Context(), cluster, "snapshot"))
+	current := &api.OpenBaoCluster{}
+	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(cluster), current))
+	current.Status.OperationLock.Message = backupJobLockMessage("unrelated")
+	require.NoError(t, c.Status().Update(t.Context(), current))
+	require.Error(t, m.observeBackupSubmission(t.Context(), current, "unrelated"))
+	require.NoError(t, m.observeBackupSubmission(t.Context(), current, "snapshot"))
+	require.ErrorIs(t, m.releaseBackupLock(t.Context(), logr.Discard(), cluster, "stale submitter"), errBackupOperationChanged)
+	require.NoError(t, m.releaseBackupLock(t.Context(), logr.Discard(), current, "settled"))
+}
+
+func TestBackupChecksGenerationBeforeSubmission(t *testing.T) {
+	cluster := newTestClusterWithBackup("source", "default")
+	reserveTestBackup(cluster, "snapshot")
+	current := cluster.DeepCopy()
+	current.Generation++
+	m := newBackupManager(newTestClient(t, current))
+	require.ErrorIs(t, m.markBackupSubmission(t.Context(), cluster, "snapshot"), errBackupObservationStale)
+}

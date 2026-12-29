@@ -8,6 +8,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 
 	api "github.com/kubebao/openbao-operator/api/v1alpha1"
+	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	"github.com/kubebao/openbao-operator/internal/service/opslifecycle"
 )
 
@@ -36,23 +37,34 @@ func backupSubmissionUncertain(err error) bool {
 // markBackupSubmission changes a reservation into submission intent. The
 // optimistic patch checks the target and reservation together on each retry.
 func (m *Manager) markBackupSubmission(ctx context.Context, cluster *api.OpenBaoCluster, name string) error {
-	reader := retentionGuardReader{
-		Reader: m.reader, uid: cluster.UID, lockMessage: backupJobLockMessage(name), submitting: true,
-	}
-	return opslifecycle.AcquireWithReader(ctx, reader, m.client, cluster, backupOperationLock,
-		opslifecycle.AcquireOptions{Message: backupSubmissionMessage(name)})
+	expected := backupReservation{jobName: name, phase: backupReserved}
+	return opslifecycle.AcquireWithReader(ctx, m.reader, m.client, cluster, backupOperationLock, opslifecycle.AcquireOptions{
+		Message: backupSubmissionMessage(name), Backup: &api.BackupOperationState{JobName: name, Submitting: true},
+		Check: func(live *api.OpenBaoCluster) error {
+			if err := expected.check(live); err != nil {
+				return err
+			}
+			if live.DeletionTimestamp != nil || live.Spec.Paused || live.Annotations[constants.AnnotationRestoreHold] != "" {
+				return errBackupSubmissionBlocked
+			}
+			if live.Generation != cluster.Generation {
+				return errBackupObservationStale
+			}
+			return nil
+		},
+	})
 }
 
-// An owned, observed Job resolves submission uncertainty. The reader guards the
-// previous message so another backup operation cannot be rebound by this write.
+// Only an owned Job can resolve uncertainty about a previous submission.
 func (m *Manager) observeBackupSubmission(ctx context.Context, cluster *api.OpenBaoCluster, name string) error {
-	switch heldBackupReservation(cluster.Status.OperationLock).phaseFor(name) {
+	reservation := heldBackupReservation(cluster)
+	switch reservation.phaseFor(name) {
 	case backupReserved:
 		return nil
 	case backupSubmitting:
-		return opslifecycle.AcquireWithReader(ctx,
-			retentionGuardReader{Reader: m.reader, uid: cluster.UID, lockMessage: backupSubmissionMessage(name)},
-			m.client, cluster, backupOperationLock, opslifecycle.AcquireOptions{Message: backupJobLockMessage(name)})
+		return opslifecycle.AcquireWithReader(ctx, m.reader, m.client, cluster, backupOperationLock, opslifecycle.AcquireOptions{
+			Message: backupJobLockMessage(name), Backup: &api.BackupOperationState{JobName: name}, Check: reservation.check,
+		})
 	default:
 		return fmt.Errorf("backup Job %s/%s does not match the held operation", cluster.Namespace, name)
 	}

@@ -361,7 +361,7 @@ func checkAzureRetentionReadFailure(t *testing.T, reserved bool, state string) {
 	require.NotNil(t, run)
 	require.Equal(t, protected, run.RestoreTestKey)
 	require.Nil(t, run.SubmittedAt)
-	require.True(t, backupJobReserved(stored.Status.OperationLock, source.Name))
+	require.True(t, backupJobReserved(stored, source.Name))
 	worker := client.ObjectKey{Namespace: cluster.Namespace, Name: run.Name}
 	require.True(t, apierrors.IsNotFound(c.Get(ctx, worker, &batchv1.Job{})))
 	switch state {

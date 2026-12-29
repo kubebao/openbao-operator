@@ -110,7 +110,7 @@ func (m *Manager) reconcileRetention(ctx context.Context, logger logr.Logger, cl
 
 func retentionSubmissionCurrent(cluster *api.OpenBaoCluster, run *api.BackupRetentionRun, now time.Time) bool {
 	return cluster.DeletionTimestamp == nil && cluster.Generation == run.Generation && now.Before(run.DeadlineAt.Time) &&
-		cluster.Status.Backup.LastBackupName == run.Key && backupJobReserved(cluster.Status.OperationLock, run.SourceJobName)
+		cluster.Status.Backup.LastBackupName == run.Key && backupJobReserved(cluster, run.SourceJobName)
 }
 
 func (m *Manager) planRetentionSubmission(ctx context.Context, cluster *api.OpenBaoCluster,
@@ -196,8 +196,8 @@ func (m *Manager) cancelRetentionJob(ctx context.Context, job *batchv1.Job) erro
 }
 
 func (m *Manager) releaseRetentionLock(ctx context.Context, cluster *api.OpenBaoCluster, sourceJobName string) error {
-	err := opslifecycle.ReleaseWithReader(ctx, retentionGuardReader{Reader: m.reader, uid: cluster.UID,
-		lockMessage: backupJobLockMessage(sourceJobName)}, m.client, cluster, backupOperationLock)
+	err := opslifecycle.ReleaseWithReaderIf(ctx, m.reader, m.client, cluster, backupOperationLock,
+		backupReservation{jobName: sourceJobName, phase: backupReserved}.check)
 	if errors.Is(err, errBackupOperationChanged) || opslifecycle.IsLockHeld(err) {
 		// The stopped retention run cannot release another operation's lock.
 		return nil

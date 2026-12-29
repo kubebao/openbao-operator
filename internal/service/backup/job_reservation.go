@@ -1,9 +1,11 @@
 package backup
 
 import (
+	"context"
 	"strings"
 
 	api "github.com/kubebao/openbao-operator/api/v1alpha1"
+	"github.com/kubebao/openbao-operator/internal/service/opslifecycle"
 )
 
 // These prefixes are part of the persisted lock format. Keep the Job name
@@ -34,23 +36,49 @@ type backupReservation struct {
 	phase   backupReservationPhase
 }
 
-// Release compares nonempty messages verbatim, including opaque legacy values.
-func heldBackupLockMessage(lock *api.OperationLockStatus) string {
+func heldBackupReservation(cluster *api.OpenBaoCluster) backupReservation {
+	lock := cluster.Status.OperationLock
 	if !backupOperationLock.IsHeldBy(lock) {
-		return ""
+		return backupReservation{}
 	}
-	return lock.Message
-}
+	if state := cluster.Status.ControllerState; state != nil && state.Backup != nil {
+		phase := backupReserved
+		if state.Backup.Submitting {
+			phase = backupSubmitting
+		}
+		return backupReservation{jobName: state.Backup.JobName, phase: phase}
+	}
 
-func heldBackupReservation(lock *api.OperationLockStatus) backupReservation {
-	message := heldBackupLockMessage(lock)
+	// Only locks created before typed reservations use the description.
+	message := lock.Message
 	if name, ok := strings.CutPrefix(message, backupJobPrefix); ok {
 		return backupReservation{jobName: name, phase: backupReserved}
 	}
 	if name, ok := strings.CutPrefix(message, backupSubmissionPrefix); ok {
 		return backupReservation{jobName: name, phase: backupSubmitting}
 	}
-	return backupReservation{}
+	// Preserve opaque legacy text for an exact comparison on release.
+	return backupReservation{jobName: message}
+}
+
+func (r backupReservation) check(cluster *api.OpenBaoCluster) error {
+	if retentionActive(cluster) || !backupOperationLock.IsHeldBy(cluster.Status.OperationLock) || heldBackupReservation(cluster) != r {
+		return errBackupOperationChanged
+	}
+	return nil
+}
+
+func (m *Manager) reserveBackupJob(ctx context.Context, cluster *api.OpenBaoCluster, name string) error {
+	expected := backupReservation{jobName: name, phase: backupReserved}
+	return opslifecycle.AcquireWithReader(ctx, m.reader, m.client, cluster, backupOperationLock, opslifecycle.AcquireOptions{
+		Message: backupJobLockMessage(name), Backup: &api.BackupOperationState{JobName: name},
+		Check: func(live *api.OpenBaoCluster) error {
+			if backupOperationLock.IsHeldBy(live.Status.OperationLock) {
+				return expected.check(live)
+			}
+			return nil
+		},
+	})
 }
 
 // An owned Job can resolve either phase if the name matches exactly.
@@ -63,6 +91,6 @@ func (r backupReservation) phaseFor(jobName string) backupReservationPhase {
 
 // Recording a receipt or starting retention requires a reservation.
 // A submission in progress must first be resolved by observing the owned Job.
-func backupJobReserved(lock *api.OperationLockStatus, jobName string) bool {
-	return heldBackupReservation(lock).phaseFor(jobName) == backupReserved
+func backupJobReserved(cluster *api.OpenBaoCluster, jobName string) bool {
+	return heldBackupReservation(cluster).phaseFor(jobName) == backupReserved
 }
