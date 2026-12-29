@@ -15,6 +15,10 @@ type StatefulSetSpec struct {
 	// Image is the container image to use (verified digest if available)
 	Image string
 
+	// VoterImageSource is the reference selected before image verification.
+	// Only the ordinary voter publication carries it.
+	VoterImageSource string
+
 	// InitContainerImage is the resolved init container image to use.
 	// When operator image verification is enabled, this should be a digest.
 	InitContainerImage string

@@ -183,6 +183,17 @@ var _ = Describe("OpenBaoCluster GitOps contract", func() {
 
 		five := ptr.To(int32(5))
 		check(metav1.ConditionTrue, metav1.ConditionTrue, five)
+		By("republishing the image source on an older StatefulSet without changing the Pod template")
+		generation, revision := set.Generation, set.Status.UpdateRevision
+		delete(set.Annotations, constants.AnnotationVoterTemplateSource)
+		Expect(k8sClient.Update(ctx, set)).To(Succeed())
+		check(metav1.ConditionTrue, metav1.ConditionUnknown, five)
+		set.Annotations[constants.AnnotationVoterTemplateSource] = cluster.Spec.Image
+		Expect(k8sClient.Update(ctx, set)).To(Succeed())
+		Expect(set.Generation).To(Equal(generation))
+		Expect(set.Status.UpdateRevision).To(Equal(revision))
+		check(metav1.ConditionTrue, metav1.ConditionTrue, five)
+
 		By("requesting three voters without changing the five serving voters")
 		cluster.Spec.Replicas = 3
 		Expect(k8sClient.Update(ctx, cluster)).To(Succeed())
@@ -247,8 +258,11 @@ func publishTestVoters(ctx context.Context, cluster *openbaov1alpha1.OpenBaoClus
 		ObjectMeta: metav1.ObjectMeta{
 			Name: cluster.Name, Namespace: cluster.Namespace, Labels: labels,
 			Annotations: map[string]string{
-				constants.AnnotationOpenBaoOwnerUID:   string(cluster.UID),
-				constants.AnnotationClusterGeneration: strconv.FormatInt(cluster.Generation, 10),
+				constants.AnnotationOpenBaoOwnerUID:      string(cluster.UID),
+				constants.AnnotationClusterGeneration:    strconv.FormatInt(cluster.Generation, 10),
+				constants.AnnotationVoterTemplateSource:  cluster.Spec.Image,
+				constants.AnnotationResolvedMainImage:    cluster.Spec.Image,
+				constants.AnnotationVoterTemplateVersion: cluster.Spec.Version,
 			},
 			OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(cluster, openbaov1alpha1.GroupVersion.WithKind("OpenBaoCluster"))},
 		},

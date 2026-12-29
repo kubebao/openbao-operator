@@ -618,7 +618,7 @@ func TestResolveVerifiedImages(t *testing.T) {
 	}
 	assert.Equal(t, []string{cluster.Spec.Image}, main.refs)
 	assert.Equal(t, []string{"ghcr.io/kubebao/openbao-init:1.2.3"}, helper.refs)
-	assert.Equal(t, resolvedInfraImages{mainImage: main.digest, initImage: helper.digest}, got)
+	assert.Equal(t, resolvedInfraImages{mainSource: cluster.Spec.Image, mainImage: main.digest, initImage: helper.digest}, got)
 
 	cluster.Spec.ImageVerification = &openbaov1alpha1.ImageVerificationConfig{Enabled: false}
 	got, err = r.resolveVerifiedImages(t.Context(), logr.Discard(), cluster)
@@ -627,7 +627,7 @@ func TestResolveVerifiedImages(t *testing.T) {
 	}
 	assert.Len(t, main.refs, 1)
 	assert.Len(t, helper.refs, 2)
-	assert.Equal(t, resolvedInfraImages{mainImage: cluster.Spec.Image, initImage: helper.digest}, got)
+	assert.Equal(t, resolvedInfraImages{mainSource: cluster.Spec.Image, mainImage: cluster.Spec.Image, initImage: helper.digest}, got)
 }
 
 func TestComputeStatefulSetSpec_BlueGreenCleanupRetainsStatefulSetName(t *testing.T) {

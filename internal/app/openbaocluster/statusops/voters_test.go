@@ -3,6 +3,7 @@ package statusops
 import (
 	"fmt"
 	"maps"
+	"strings"
 	"testing"
 
 	"github.com/go-logr/logr"
@@ -19,6 +20,7 @@ import (
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 )
 
 const (
@@ -29,17 +31,19 @@ const (
 func activePool() (*api.OpenBaoCluster, *StatusState) {
 	c := newOpenBaoClusterStatusTestObject()
 	c.Name, c.Generation, c.UID = "vaults", 5, "active"
-	c.Spec.Replicas, c.Spec.Version, c.Spec.Image = 3, "2.7.4", "openbao:2.7.3"
+	c.Spec.Replicas, c.Spec.Version, c.Spec.Image = 3, activeVoterVersion, "openbao:2.7.3"
 	c.Status.Initialized = true
 	c.Status.CurrentVersion = previousVoterVersion
 	sts := &appsv1.StatefulSet{
 		ObjectMeta: metav1.ObjectMeta{Name: c.Name, Namespace: c.Namespace, Generation: 19, UID: "set",
 			OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(c, api.GroupVersion.WithKind("OpenBaoCluster"))},
-			Annotations:     map[string]string{constants.AnnotationOpenBaoOwnerUID: string(c.UID), constants.AnnotationClusterGeneration: "5"}},
+			Annotations: map[string]string{constants.AnnotationOpenBaoOwnerUID: string(c.UID),
+				constants.AnnotationClusterGeneration: "5", constants.AnnotationVoterTemplateVersion: c.Spec.Version,
+				constants.AnnotationVoterTemplateSource: c.Spec.Image, constants.AnnotationResolvedMainImage: c.Spec.Image}},
 		Spec:   appsv1.StatefulSetSpec{Replicas: ptr.To(int32(3))},
 		Status: appsv1.StatefulSetStatus{ObservedGeneration: 19, Replicas: 3, ReadyReplicas: 3, UpdateRevision: "rev"},
 	}
-	sts.Spec.Template.Spec.Containers = []corev1.Container{{Name: constants.ContainerBao, Image: "openbao:2.7.3"}}
+	sts.Spec.Template.Spec.Containers = []corev1.Container{{Name: constants.ContainerBao, Image: c.Spec.Image}}
 	sts.Status.UpdatedReplicas = 3
 	st := &StatusState{}
 	st.StatefulSet, st.PublishedReplicas = sts, *sts.Spec.Replicas
@@ -171,7 +175,7 @@ func TestPublicVoterObservations(t *testing.T) {
 func TestSameVersionDoesNotProveTemplateAdoption(t *testing.T) {
 	t.Parallel()
 	c, fixture := activePool()
-	c.Status.CurrentVersion, c.Spec.Version = activeVoterVersion, activeVoterVersion
+	c.Status.CurrentVersion = c.Spec.Version
 	fixture.Pods[0].Labels[appsv1.StatefulSetRevisionLabel] = "prior-template"
 	fixture.Pods[1].Spec.Containers[0].Image = "prior-image"
 	observePool(t, c, fixture)
@@ -179,6 +183,33 @@ func TestSameVersionDoesNotProveTemplateAdoption(t *testing.T) {
 	require.Equal(t, ptr.To(int32(1)), c.Status.Voters.UpdatedReplicas)
 	require.Equal(t, metav1.ConditionTrue, findCondition(t, c, api.ConditionAvailable).Status)
 	require.Equal(t, metav1.ConditionFalse, findCondition(t, c, api.ConditionVoterTemplateCurrent).Status)
+}
+
+func TestPromotedVotersAwaitOrdinaryPublication(t *testing.T) {
+	t.Parallel()
+	c, s := activePool()
+	c.Status.AcceptedUpgradeStrategy = api.UpdateStrategyBlueGreen
+	c.Status.CurrentVersion = c.Spec.Version
+	c.Status.BlueGreen = &api.BlueGreenStatus{Phase: api.PhaseIdle, BlueRevision: "green", BlueImage: c.Spec.Image}
+	sts := s.StatefulSet
+	sts.Name = c.Name + "-green"
+	sts.Spec.UpdateStrategy.Type = appsv1.OnDeleteStatefulSetStrategyType
+	sts.Spec.Template.Labels = map[string]string{constants.LabelOpenBaoRevision: "green"}
+	delete(sts.Annotations, constants.AnnotationVoterTemplateSource)
+	for i := range s.Pods {
+		p := &s.Pods[i]
+		p.Name = fmt.Sprintf("%s-%d", sts.Name, i)
+		p.OwnerReferences[0].Name = sts.Name
+		p.Labels[constants.LabelOpenBaoRevision] = "green"
+	}
+	observePool(t, c, s)
+	require.Equal(t, metav1.ConditionTrue, findCondition(t, c, api.ConditionAvailable).Status)
+	require.Equal(t, metav1.ConditionUnknown, findCondition(t, c, api.ConditionVoterTemplateCurrent).Status)
+	require.Nil(t, c.Status.Voters.UpdatedReplicas)
+	// An identical template can become current without replacing any Pods.
+	sts.Annotations[constants.AnnotationVoterTemplateSource] = c.Spec.Image
+	observePool(t, c, s)
+	require.Equal(t, metav1.ConditionTrue, findCondition(t, c, api.ConditionVoterTemplateCurrent).Status)
 }
 
 func TestVoterFactsHaveIndependentEvidence(t *testing.T) {
@@ -253,7 +284,7 @@ func TestReaderFirstRestartHoldsVoterAdoption(t *testing.T) {
 func TestOriginalBlueReplacementStillCounts(t *testing.T) {
 	t.Parallel()
 	c, f := activePool()
-	c.Spec.Version, c.Status.CurrentVersion = activeVoterVersion, activeVoterVersion
+	c.Status.CurrentVersion = c.Spec.Version
 	c.Status.AcceptedUpgradeStrategy = api.UpdateStrategyBlueGreen
 	c.Spec.Upgrade = &api.UpgradeConfig{Strategy: api.UpdateStrategyBlueGreen}
 	c.Status.BlueGreen = &api.BlueGreenStatus{Phase: api.PhaseIdle, BlueControllerRevision: "old-blue", BlueImage: c.Spec.Image}
@@ -281,18 +312,21 @@ func TestOriginalBlueReplacementStillCounts(t *testing.T) {
 func TestRetainedVotersAfterPromotion(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name     string
-		phase    api.BlueGreenPhase
-		strategy api.UpdateStrategyType
-		reason   string
+		name      string
+		phase     api.BlueGreenPhase
+		strategy  api.UpdateStrategyType
+		partition int32
+		reason    string
 	}{
-		{"idle BlueGreen pool", api.PhaseIdle, api.UpdateStrategyBlueGreen, "VoterTemplateRetained"},
-		{"restoring readers", api.PhaseRestoringReadReplicas, api.UpdateStrategyBlueGreen, "RolloutInProgress"},
-		{"strategy change requested", api.PhaseIdle, api.UpdateStrategyRollingUpdate, "RolloutInProgress"},
+		{"idle BlueGreen pool", api.PhaseIdle, api.UpdateStrategyBlueGreen, 0, "VoterTemplateRetained"},
+		{"restoring readers", api.PhaseRestoringReadReplicas, api.UpdateStrategyBlueGreen, 0, "RolloutInProgress"},
+		{"strategy change requested", api.PhaseIdle, api.UpdateStrategyRollingUpdate, 0, "RolloutInProgress"},
+		{"promoted voters retained", api.PhaseIdle, api.UpdateStrategyRollingUpdate, 3, "VoterTemplateRetained"},
+		{"rollout resumed", api.PhaseIdle, api.UpdateStrategyRollingUpdate, 2, "RolloutInProgress"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c, f := activePool()
-			c.Spec.Version, c.Status.CurrentVersion = activeVoterVersion, activeVoterVersion
+			c.Status.CurrentVersion = c.Spec.Version
 			c.Spec.Upgrade = &api.UpgradeConfig{Strategy: tc.strategy}
 			c.Status.AcceptedUpgradeStrategy = api.UpdateStrategyBlueGreen
 			c.Status.BlueGreen = &api.BlueGreenStatus{Phase: tc.phase, BlueRevision: "promoted", BlueImage: c.Spec.Image}
@@ -301,6 +335,15 @@ func TestRetainedVotersAfterPromotion(t *testing.T) {
 			sts.Spec.Template.Labels = resourceidentity.VoterPodSelectorLabelsWithRevision(c, "promoted")
 			sts.Spec.UpdateStrategy.Type = appsv1.OnDeleteStatefulSetStrategyType
 			sts.Status.CurrentRevision, sts.Status.UpdatedReplicas = "join", 0
+			if tc.partition > 0 {
+				c.Status.AcceptedUpgradeStrategy = tc.strategy
+				sts.Spec.UpdateStrategy = appsv1.StatefulSetUpdateStrategy{
+					Type:          appsv1.RollingUpdateStatefulSetStrategyType,
+					RollingUpdate: &appsv1.RollingUpdateStatefulSetStrategy{Partition: ptr.To(tc.partition)},
+				}
+				sts.Annotations[constants.AnnotationVoterRolloutTemplate] = portworkload.DeferredVoterTemplatePrefix + strings.Repeat("a", 64)
+				sts.Status.CurrentReplicas = sts.Status.Replicas
+			}
 			for i := range f.Pods {
 				p := &f.Pods[i]
 				p.Name = fmt.Sprintf("%s-%d", sts.Name, i)

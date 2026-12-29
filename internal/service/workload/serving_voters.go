@@ -45,7 +45,7 @@ func (v ServingVoters) PublishedForRequest(cluster *api.OpenBaoCluster) bool {
 		return false
 	}
 	template := readVoterTemplate(v.StatefulSet)
-	if !template.currentGeneration(cluster) || (template.version != "" && template.version != cluster.Spec.Version) {
+	if !template.currentGeneration(cluster) || template.version != cluster.Spec.Version {
 		return false
 	}
 	if portworkload.PublishedRestartAt(v.StatefulSet) != portworkload.RequestedRestartAt(cluster) || !template.matchesRequestedImage(cluster) {
@@ -57,35 +57,25 @@ func (v ServingVoters) PublishedForRequest(cluster *api.OpenBaoCluster) bool {
 	return true
 }
 
-// A BlueGreen publication can keep Blue's image while acknowledging an edit.
-// A tag only explains a different publication when the operator resolved that
-// same request to a digest. A digest alone does not identify a prior tag.
+// A verified digest can serve several tags. The publisher records the
+// source it resolved, even when it uses a previously accepted request.
 func (v voterTemplate) matchesRequestedImage(cluster *api.OpenBaoCluster) bool {
-	requested := resourceidentity.OpenBaoSpecImage(cluster)
-	published := portworkload.OpenBaoContainerImage(&v.sts.Spec.Template.Spec)
-	if published == "" || (v.image != "" && v.image != published) {
+	source := v.sts.Annotations[constants.AnnotationVoterTemplateSource]
+	if source == "" || v.image == "" || v.image != portworkload.OpenBaoContainerImage(&v.sts.Spec.Template.Spec) {
 		return false
 	}
-	if requested == published {
+	requested := resourceidentity.OpenBaoSpecImage(cluster)
+	if requested == v.image {
 		return true
 	}
-	if v.image == "" || !portsecurity.IsMainImageVerificationEnabled(cluster) {
+	if source != requested || !portsecurity.IsMainImageVerificationEnabled(cluster) {
 		return false
-	}
-	if bg := cluster.Status.BlueGreen; bg != nil && portworkload.EffectiveStrategy(cluster) == api.UpdateStrategyBlueGreen {
-		source := bg.BlueImage
-		if bg.Phase == api.PhaseCleanup {
-			source = bg.GreenImage
-		}
-		if strings.TrimSpace(source) != requested {
-			return false
-		}
 	}
 	tag, err := imagename.NewTag(requested)
 	if err != nil {
 		return false
 	}
-	digest, err := imagename.NewDigest(published)
+	digest, err := imagename.NewDigest(v.image)
 	return err == nil && tag.Context().Name() == digest.Context().Name()
 }
 

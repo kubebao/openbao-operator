@@ -83,24 +83,24 @@ func TestObserveServingVotersBootstrap(t *testing.T) {
 func TestVoterImageForRequest(t *testing.T) {
 	t.Parallel()
 	tag := resourceidentity.OpenBaoSpecImage(servingCluster())
-	const other = "openbao/openbao:custom"
+	const other = "openbao/openbao:v2.4.4"
 	digestA := "openbao/openbao@sha256:" + strings.Repeat("a", 64)
 	digestB := "openbao/openbao@sha256:" + strings.Repeat("b", 64)
 	for _, tc := range []struct {
-		name, requested, blue, published string
-		verify, current                  bool
+		name, requested, source, published string
+		verify, current                    bool
 	}{
-		{"unchanged Blue", digestA, digestA, digestA, false, true},
-		{"held Blue digest", digestB, digestA, digestA, true, false},
-		{"held Blue tag", other, tag, tag, false, false},
-		{"resolved held tag", other, tag, digestA, true, false},
-		{"unbound tag at strategy switch", tag, digestA, digestA, true, false},
-		{"resolved Blue tag", tag, tag, digestA, true, true},
-		{"resolved rolling tag", tag, "", digestA, true, true},
-		{"unverified tag", tag, "", digestA, false, false},
-		{"wrong repository", "other/openbao:2.4.4", "", digestA, true, false},
-		{"wrong digest", digestB, "", digestA, true, false},
-		{"unverified exact tag", tag, "", tag, false, true},
+		{"exact digest", digestA, digestA, digestA, false, true},
+		{"held digest", digestB, digestA, digestA, true, false},
+		{"held tag", other, tag, tag, false, false},
+		{"held verified tag", other, tag, digestA, true, false},
+		{"retired rolling operation", tag, other, digestA, true, false},
+		{"resolved tag", tag, tag, digestA, true, true},
+		{"resolution missing", tag, "", digestA, true, false},
+		{"unverified tag", tag, tag, digestA, false, false},
+		{"wrong repository", "other/openbao:2.4.4", "other/openbao:2.4.4", digestA, true, false},
+		{"wrong digest", digestB, digestB, digestA, true, false},
+		{"unverified exact tag", tag, tag, tag, false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := servingCluster()
@@ -108,25 +108,62 @@ func TestVoterImageForRequest(t *testing.T) {
 			c.Spec.Image = tc.requested
 			c.Spec.ImageVerification = &api.ImageVerificationConfig{Enabled: tc.verify}
 			c.Status.CurrentVersion = c.Spec.Version
-			if tc.blue != "" {
-				c.Status.AcceptedUpgradeStrategy = api.UpdateStrategyBlueGreen
-				c.Status.BlueGreen = &api.BlueGreenStatus{Phase: api.PhaseIdle, BlueImage: tc.blue}
-			}
 			sts, pod := servingSet(c, "")
 			sts.Annotations[constants.AnnotationClusterGeneration] = "1"
 			sts.Annotations[constants.AnnotationVoterTemplateVersion] = c.Spec.Version
 			sts.Annotations[constants.AnnotationResolvedMainImage] = tc.published
 			sts.Spec.Template.Spec.Containers[0].Image = tc.published
+			publication := StatefulSetSpec{Pool: constants.LabelValueOpenBaoWorkloadPoolVoter, Image: tc.published, VoterImageSource: tc.source}
+			recordVoterSource(publication, nil, sts)
 			pod.Spec.Containers[0].Image = tc.published
 			v := ServingVoters{StatefulSet: sts, Pods: []corev1.Pod{*pod}, PublishedReplicas: 1}
 			require.Equal(t, tc.current, v.PublishedForRequest(c))
-			if tc.verify && tc.requested == tag && tc.published == digestA {
-				// A former Blue image still identifies the surviving set, but a
-				// rolling reconciliation now resolves the request directly.
-				c.Status.AcceptedUpgradeStrategy = api.UpdateStrategyRollingUpdate
-				c.Status.BlueGreen = &api.BlueGreenStatus{Phase: api.PhaseIdle, BlueImage: other}
-				require.True(t, v.PublishedForRequest(c))
+
+			// Accepting RollingUpdate leaves the OnDelete publication in place
+			// until Workload publishes the requested image.
+			c.Status.AcceptedUpgradeStrategy = api.UpdateStrategyRollingUpdate
+			c.Status.BlueGreen = &api.BlueGreenStatus{Phase: api.PhaseIdle, BlueImage: tc.source}
+			sts.Spec.UpdateStrategy.Type = appsv1.OnDeleteStatefulSetStrategyType
+			require.Equal(t, tc.current, v.PublishedForRequest(c))
+		})
+	}
+}
+
+func TestVoterSourceOnlyMarksOrdinaryPublication(t *testing.T) {
+	t.Parallel()
+	c := servingCluster()
+	requested := resourceidentity.OpenBaoSpecImage(c)
+	resolved := "openbao/openbao@sha256:" + strings.Repeat("c", 64)
+	const (
+		voter  = constants.LabelValueOpenBaoWorkloadPoolVoter
+		reader = constants.LabelValueOpenBaoWorkloadPoolReadReplica
+	)
+	for _, tc := range []struct {
+		name, pool, source, verified, previous, want string
+	}{
+		{"verified tag", voter, requested, resolved, "", requested},
+		{"recovered pin", voter, resolved, resolved, resolved, requested},
+		{"new pin", voter, resolved, resolved, "old-image", resolved},
+		{"new source", voter, "openbao/openbao:another", resolved, resolved, "openbao/openbao:another"},
+		{"joining Green", voter, "", resolved, "", ""},
+		{"repair preserves older image", voter, requested, "different-image", resolved, ""},
+		{"reader", reader, requested, resolved, "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			desired, _ := servingSet(c, "blue")
+			desired.Spec.Template.Spec.Containers[0].Image = resolved
+			desired.Annotations[constants.AnnotationResolvedMainImage] = resolved
+			spec := StatefulSetSpec{Pool: tc.pool, VoterImageSource: tc.source, Image: tc.verified}
+			var existing *appsv1.StatefulSet
+			if tc.previous != "" {
+				existing = desired.DeepCopy()
+				existing.Spec.Template.Spec.Containers[0].Image = tc.previous
+				existing.Annotations[constants.AnnotationVoterTemplateSource] = requested
 			}
+			before := desired.Spec.DeepCopy()
+			recordVoterSource(spec, existing, desired)
+			require.Equal(t, tc.want, desired.Annotations[constants.AnnotationVoterTemplateSource])
+			require.Equal(t, before, &desired.Spec)
 		})
 	}
 }
@@ -141,7 +178,12 @@ func TestObserveServingVotersUsesRecordedCutover(t *testing.T) {
 	green, candidate := servingSet(cluster, "green")
 	reserved, pod := servingSet(cluster, "read")
 	blue.Annotations[constants.AnnotationClusterGeneration] = "1"
+	blue.Annotations[constants.AnnotationVoterTemplateVersion] = cluster.Spec.Version
+	blue.Annotations[constants.AnnotationResolvedMainImage] = cluster.Spec.Image
+	blue.Annotations[constants.AnnotationVoterTemplateSource] = cluster.Spec.Image
 	green.Annotations[constants.AnnotationClusterGeneration] = "1"
+	green.Annotations[constants.AnnotationVoterTemplateVersion] = cluster.Spec.Version
+	green.Annotations[constants.AnnotationResolvedMainImage] = cluster.Spec.Image
 	reader := revisionInferenceTestClient(t, blue, source, green, candidate, reserved, pod)
 	for _, tc := range []struct {
 		name        string
@@ -150,10 +192,11 @@ func TestObserveServingVotersUsesRecordedCutover(t *testing.T) {
 		want        *appsv1.StatefulSet
 		current     bool
 	}{
+		{"idle Blue", api.PhaseIdle, "blue", "", blue, true},
 		{"before promotion", api.PhasePromoting, "blue", "green", blue, false},
 		{"before cleanup", api.PhaseDemotingBlue, "blue", "green", blue, false},
-		{"cutover", api.PhaseCleanup, "blue", "green", green, true},
-		{"reader restoration", api.PhaseRestoringReadReplicas, "green", "", green, true},
+		{"cutover", api.PhaseCleanup, "blue", "green", green, false},
+		{"reader restoration", api.PhaseRestoringReadReplicas, "green", "", green, false},
 		{"rollback", api.PhaseRollbackCleanup, "blue", "green", blue, false},
 		{"ambiguous identity", api.PhaseSyncing, "blue", "blue", nil, false},
 		{"missing promoted pool", api.PhaseCleanup, "blue", "", nil, false},

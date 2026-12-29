@@ -202,6 +202,7 @@ func (r *infraReconciler) reconcile(ctx context.Context, logger logr.Logger, clu
 	}
 
 	voterSpec := r.computeStatefulSetSpec(logger, cluster, resolvedImages.mainImage, resolvedImages.initImage)
+	voterSpec.VoterImageSource = resolvedImages.mainSource
 	readSpec := r.computeReadReplicaStatefulSetSpec(cluster, resolvedImages.mainImage, resolvedImages.initImage)
 	applyOperationalReadReplicaStageDown(cluster, &readSpec)
 

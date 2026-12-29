@@ -18,6 +18,8 @@ const (
 	AnnotationVoterHandoffGeneration = "openbao.org/voter-handoff-generation"
 	// AnnotationVoterTemplateVersion records the declared OpenBao version of the published voter template.
 	AnnotationVoterTemplateVersion = "openbao.org/voter-template-version"
+	// AnnotationVoterTemplateSource identifies the image reference resolved for the steady voter template.
+	AnnotationVoterTemplateSource = "openbao.org/voter-template-source"
 	// AnnotationVoterRolloutTemplate identifies the rendered template protected by a partition.
 	AnnotationVoterRolloutTemplate = "openbao.org/voter-rollout-template"
 	// AnnotationVoterDigestSource records the previous image during a legacy digest handoff.

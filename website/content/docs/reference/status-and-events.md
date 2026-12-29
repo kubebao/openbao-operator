@@ -8,6 +8,7 @@ verifiedBy:
   - internal/app/openbaocluster/statusops/voters.go
   - internal/app/openbaocluster/statusops/condition_builders.go
   - internal/service/workload/serving_voters.go
+  - internal/service/workload/compute.go
   - internal/app/openbaocluster/statusops/policy_reconciliation.go
   - api/v1alpha1/openbaocluster_types.go
   - api/v1alpha1/openbaorestore_types.go
@@ -88,8 +89,14 @@ toward readiness when its Pod revision differs from the original revision.
 
 Health checks the published restart annotation and OpenBao image before reporting template adoption.
 For example, the voter template can keep an earlier restart time while the read replicas restart.
-A verified digest must correspond to the requested image. If Health cannot match the request to the
-publication, it leaves `voters.updatedReplicas` unset and reports `VoterTemplateCurrent=Unknown`.
+When the operator verifies an image tag, it records the source reference and the resolved digest on
+the StatefulSet. The repository name alone cannot identify the tag.
+
+If Health cannot match the publication to the request, it leaves `voters.updatedReplicas` unset
+and reports `VoterTemplateCurrent=Unknown`. This can happen on older StatefulSets and immediately
+after Green starts serving. Wait for the operator to publish the normal voter configuration.
+The `openbao.org/voter-template-source` annotation belongs to the StatefulSet. Adding it alone
+does not restart Pods.
 
 After promotion, the operator can keep the running voters on the earlier revision. In this case,
 `VoterTemplateCurrent=False` with reason `VoterTemplateRetained` means that automatic replacement

@@ -130,6 +130,7 @@ func (m *Manager) EnsureStatefulSet(ctx context.Context, logger logr.Logger, clu
 	if err := m.protectPublication(ctx, logger, cluster, spec, existing, desired, configContent); err != nil {
 		return err
 	}
+	recordVoterSource(spec, existing, desired)
 	applied, err := m.publishPool(ctx, cluster, existing, desired, configMapNameForSpec(cluster, spec), configContent)
 	if err != nil {
 		return err
@@ -140,6 +141,28 @@ func (m *Manager) EnsureStatefulSet(ctx context.Context, logger logr.Logger, clu
 		}
 	}
 	return m.reconcileMaintenanceAnnotationsForPods(ctx, logger, cluster, spec, existing)
+}
+
+// Only ordinary Workload reconciliation knows the source image it resolved.
+// A joining Green set may serve traffic before Workload publishes the steady
+// template. Leave the source absent there and during a prefix repair that
+// had to restore a different image.
+func recordVoterSource(spec StatefulSetSpec, existing, desired *appsv1.StatefulSet) {
+	if spec.Pool != constants.LabelValueOpenBaoWorkloadPoolVoter || spec.VoterImageSource == "" ||
+		spec.Image != desired.Annotations[constants.AnnotationResolvedMainImage] {
+		return
+	}
+	source := spec.VoterImageSource
+	// Registration may recover Blue from its pinned digest. Keep the original
+	// tag only while the same resolved image remains published.
+	if existing != nil && source == spec.Image {
+		prior := existing.Annotations[constants.AnnotationVoterTemplateSource]
+		if prior != "" && existing.Annotations[constants.AnnotationResolvedMainImage] == spec.Image &&
+			portworkload.OpenBaoContainerImage(&existing.Spec.Template.Spec) == spec.Image {
+			source = prior
+		}
+	}
+	desired.Annotations[constants.AnnotationVoterTemplateSource] = source
 }
 
 func (m *Manager) protectPublication(

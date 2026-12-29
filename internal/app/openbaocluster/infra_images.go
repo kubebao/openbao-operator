@@ -28,8 +28,9 @@ type imageVerificationOptions struct {
 }
 
 type resolvedInfraImages struct {
-	mainImage string
-	initImage string
+	mainSource string
+	mainImage  string
+	initImage  string
 }
 
 func (r *infraReconciler) verifyImageDigestWithPolicy(
@@ -129,8 +130,9 @@ func (r *infraReconciler) resolveVerifiedImages(
 	}
 
 	return resolvedInfraImages{
-		mainImage: verifiedMainImage,
-		initImage: verifiedInitImage,
+		mainSource: targetImage,
+		mainImage:  verifiedMainImage,
+		initImage:  verifiedInitImage,
 	}, nil
 }
 
