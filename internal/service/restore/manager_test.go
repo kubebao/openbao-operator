@@ -450,9 +450,9 @@ func TestReconcileTerminalPhase_ReleasesOperationLock(t *testing.T) {
 		},
 		Status: openbaov1alpha1.OpenBaoClusterStatus{
 			OperationLock: &openbaov1alpha1.OperationLockStatus{
-				Operation: openbaov1alpha1.ClusterOperationRestore,
-				Holder:    constants.ControllerNameOpenBaoRestore + "/test-restore",
-				Message:   "restore default/test-restore",
+				Operation:  openbaov1alpha1.ClusterOperationRestore,
+				Holder:     constants.ControllerNameOpenBaoRestore + "/test-restore",
+				RequestUID: "test-restore-uid",
 			},
 		},
 	}
@@ -516,9 +516,9 @@ func TestReconcileTerminalPhase_RetriesLockReleaseAfterTransientFailure(t *testi
 		},
 		Status: openbaov1alpha1.OpenBaoClusterStatus{
 			OperationLock: &openbaov1alpha1.OperationLockStatus{
-				Operation: openbaov1alpha1.ClusterOperationRestore,
-				Holder:    constants.ControllerNameOpenBaoRestore + "/test-restore",
-				Message:   "restore default/test-restore",
+				Operation:  openbaov1alpha1.ClusterOperationRestore,
+				Holder:     constants.ControllerNameOpenBaoRestore + "/test-restore",
+				RequestUID: "test-restore-uid",
 			},
 		},
 	}
@@ -1011,9 +1011,9 @@ func TestHandleRunning_FailedJobSetsActionableMessage(t *testing.T) {
 		},
 		Status: openbaov1alpha1.OpenBaoClusterStatus{
 			OperationLock: &openbaov1alpha1.OperationLockStatus{
-				Operation: openbaov1alpha1.ClusterOperationRestore,
-				Holder:    constants.ControllerNameOpenBaoRestore + "/test-restore",
-				Message:   "restore default/test-restore",
+				Operation:  openbaov1alpha1.ClusterOperationRestore,
+				Holder:     constants.ControllerNameOpenBaoRestore + "/test-restore",
+				RequestUID: "test-restore-uid",
 			},
 		},
 	}

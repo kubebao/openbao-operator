@@ -470,6 +470,7 @@ func newPreparedRestoreFixture(t *testing.T, r *openbaov1alpha1.OpenBaoRestore) 
 	cluster.Status.OperationLock = &openbaov1alpha1.OperationLockStatus{
 		Operation: openbaov1alpha1.ClusterOperationRestore,
 		Holder:    constants.ControllerNameOpenBaoRestore + "/" + r.Name,
+		Message:   restoreLockMessage(r),
 	}
 	sts := restoreTestVoterPool(cluster)
 	f.key, f.clusterKey = client.ObjectKeyFromObject(r), client.ObjectKeyFromObject(cluster)

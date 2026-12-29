@@ -16,7 +16,9 @@ import (
 type OperationLock struct {
 	Holder     string
 	RequestUID types.UID
-	Operation  openbaov1alpha1.ClusterOperation
+	// LegacyMessage binds a request to its exact pre-requestUID lock description.
+	LegacyMessage string
+	Operation     openbaov1alpha1.ClusterOperation
 }
 
 // AcquireOptions configures how lock acquisition should behave.
@@ -62,9 +64,15 @@ func (e *HeldError) Unwrap() error {
 
 // IsHeldBy reports whether status lock matches the expected lock identity.
 func (l OperationLock) IsHeldBy(lock *openbaov1alpha1.OperationLockStatus) bool {
-	// Older locks have no UID. The next successful renewal binds one.
-	return lock != nil && lock.Operation == l.Operation && lock.Holder == l.Holder &&
-		(lock.RequestUID == "" || lock.RequestUID == l.RequestUID)
+	if lock == nil || lock.Operation != l.Operation || lock.Holder != l.Holder {
+		return false
+	}
+	if lock.RequestUID != "" || l.RequestUID == "" {
+		return lock.RequestUID == l.RequestUID
+	}
+	// A request name can be reused. Renew a legacy reservation only
+	// when the original controller recorded this request's UID.
+	return l.LegacyMessage != "" && lock.Message == l.LegacyMessage
 }
 
 // AcquireWithReader acquires or renews the lock on the cluster status using a

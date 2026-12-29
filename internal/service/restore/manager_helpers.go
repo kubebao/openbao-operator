@@ -18,7 +18,7 @@ func restoreOperationLock(restore *openbaov1alpha1.OpenBaoRestore) opslifecycle.
 	return opslifecycle.OperationLock{
 		Holder:     fmt.Sprintf("%s/%s", constants.ControllerNameOpenBaoRestore, restore.Name),
 		Operation:  openbaov1alpha1.ClusterOperationRestore,
-		RequestUID: restore.UID,
+		RequestUID: restore.UID, LegacyMessage: restoreLockMessage(restore),
 	}
 }
 

@@ -69,7 +69,7 @@ func (m *Manager) acquireRestoreLock(
 	lock := restoreOperationLock(request)
 	var acquiring bool
 	result, err := opslifecycle.AcquireWithReaderResult(ctx, m.reader, m.client, cluster, lock, opslifecycle.AcquireOptions{
-		Message: restoreLockMessage(request),
+		Message: lock.LegacyMessage,
 		ForceIf: forceIf,
 		Check: func(live *api.OpenBaoCluster) error {
 			acquiring = false
@@ -118,16 +118,8 @@ func (m *Manager) confirmRestoreLock(ctx context.Context, request *api.OpenBaoRe
 			return errRestoreObservationChanged
 		}
 	}
-	// Never undo a successor's renewal, even if the holder and timestamps
-	// match. Older locks without a request UID also stay untouched here.
-	check := func(live *api.OpenBaoCluster) error {
-		lock := live.Status.OperationLock
-		if lock.RequestUID == "" && lock.Message != restoreLockMessage(request) {
-			return errRestoreObservationChanged
-		}
-		return nil
-	}
-	err = opslifecycle.ReleaseWithReaderIf(ctx, m.reader, m.client, cluster, restoreOperationLock(request), check)
+	// The lock identity check protects both typed and legacy reservations.
+	err = opslifecycle.ReleaseWithReader(ctx, m.reader, m.client, cluster, restoreOperationLock(request))
 	if err != nil && !opslifecycle.IsLockHeld(err) {
 		return err
 	}
