@@ -14,6 +14,7 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -81,6 +82,19 @@ func (r *rolloutScaleDownRaft) ReadRaftAutopilotState(
 	return state, nil
 }
 
+// envtest has no StatefulSet controller. Give an initialized pool its
+// retained data before reconciling its workload for the first time.
+func createVoterClaims(t *testing.T, cluster *api.OpenBaoCluster) {
+	t.Helper()
+	creator := newPrivilegedImpersonatedClient(t, "system:serviceaccount:kube-system:statefulset-controller")
+	for ordinal := range cluster.Spec.Replicas {
+		claim := newManagedStatefulSetPVC(cluster.Namespace, cluster.Name, fmt.Sprintf("data-%s-%d", cluster.Name, ordinal))
+		claim.Annotations[constants.AnnotationOpenBaoOwnerUID] = string(cluster.UID)
+		claim.Spec.Resources.Requests[corev1.ResourceStorage] = resource.MustParse(cluster.Spec.Storage.Size)
+		require.NoError(t, creator.Create(ctx, claim))
+	}
+}
+
 type voterScaleDownFixture struct {
 	cluster  *api.OpenBaoCluster
 	operator client.WithWatch
@@ -108,6 +122,7 @@ func newVoterScaleDownFixtureWithSetup(t *testing.T, replicas int32, setup func(
 	require.NoError(t, k8sClient.Create(ctx, cluster))
 	createTLSSecret(t, ns, cluster.Name)
 	createUnsealKey(t, cluster)
+	createVoterClaims(t, cluster)
 	updateClusterStatus(t, cluster, func(s *api.OpenBaoClusterStatus) {
 		s.Initialized = true
 		s.CurrentVersion = cluster.Spec.Version

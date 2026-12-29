@@ -731,7 +731,7 @@ func TestStorageResizeRestartReconciler_PrefersReadReplicaPods(t *testing.T) {
 		WithObjects(cluster, voterPVC, readPVC, voterPod, readPod, voterSet, readSet).Build()
 	var selectedPod string
 	attempts := 0
-	raft := &runtimeRaftStub{autopilotRuntimeStub{reconcileFunc: func(context.Context, logr.Logger, *openbaov1alpha1.OpenBaoCluster) error {
+	raft := &runtimeRaftStub{autopilotRuntimeStub{reconcileFunc: func(context.Context, logr.Logger, *openbaov1alpha1.OpenBaoCluster, portopenbao.AutopilotConfig) error {
 		attempts++
 		return operatorerrors.WrapTransientConnection(errors.New("Autopilot config unavailable"))
 	}}}

@@ -1,70 +1,55 @@
 package openbao
 
 import (
+	"cmp"
 	"fmt"
 	"net"
 	"net/url"
 	"strings"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
+	"k8s.io/utils/ptr"
 )
 
-// BuildAutopilotConfig constructs the Autopilot configuration from CRD settings or defaults.
-// Hardened clusters default to a minimum quorum of at least three. Other profiles
-// use the replica count, with a minimum of one. Enabling dead-server cleanup
-// raises the derived minimum quorum to at least three.
+// BootstrapAutopilot preserves self-init defaults. The initial peer set
+// may remain incomplete for hours. Once management is available, the
+// operator uses the staged voter count and the configured cleanup policy.
+func BootstrapAutopilot() AutopilotConfig {
+	return AutopilotConfig{CleanupDeadServers: true, DeadServerLastContactThreshold: "24h", MinQuorum: 3, ServerStabilizationTime: "10s"}
+}
+
+// BuildAutopilotConfig resolves the policy for the requested population.
 func BuildAutopilotConfig(cluster *openbaov1alpha1.OpenBaoCluster) AutopilotConfig {
-	config := AutopilotConfig{
-		CleanupDeadServers:             true,
-		DeadServerLastContactThreshold: "5m",
-		LastContactThreshold:           "10s",
-		MaxTrailingLogs:                1000,
-		ServerStabilizationTime:        "10s",
-	}
+	return ManagedAutopilot(&cluster.Spec, cluster.Spec.Replicas)
+}
 
-	cleanupDeadServersOverridden := false
-	if cluster.Spec.Configuration != nil &&
-		cluster.Spec.Configuration.Raft != nil &&
-		cluster.Spec.Configuration.Raft.Autopilot != nil {
-		userConfig := cluster.Spec.Configuration.Raft.Autopilot
-		if userConfig.CleanupDeadServers != nil {
-			config.CleanupDeadServers = *userConfig.CleanupDeadServers
-			cleanupDeadServersOverridden = true
-		}
-		if userConfig.DeadServerLastContactThreshold != "" {
-			config.DeadServerLastContactThreshold = userConfig.DeadServerLastContactThreshold
-		}
-		if userConfig.ServerStabilizationTime != "" {
-			config.ServerStabilizationTime = userConfig.ServerStabilizationTime
-		}
-		if userConfig.LastContactThreshold != "" {
-			config.LastContactThreshold = userConfig.LastContactThreshold
-		}
-		if userConfig.MaxTrailingLogs != nil {
-			config.MaxTrailingLogs = int(*userConfig.MaxTrailingLogs)
-		}
-		if userConfig.MinQuorum != nil {
-			config.MinQuorum = int(*userConfig.MinQuorum)
-		}
+// ManagedAutopilot resolves policy for one stage of a population change.
+// The caller supplies the number of voters that must remain at this stage.
+func ManagedAutopilot(spec *openbaov1alpha1.OpenBaoClusterSpec, voters int32) AutopilotConfig {
+	var overrides openbaov1alpha1.RaftAutopilotConfig
+	if c := spec.Configuration; c != nil && c.Raft != nil && c.Raft.Autopilot != nil {
+		overrides = *c.Raft.Autopilot
 	}
-
-	// A zero override uses the profile default, as does an omitted override.
-	if config.MinQuorum == 0 {
-		if cluster.Spec.Profile == openbaov1alpha1.ProfileHardened ||
-			(cleanupDeadServersOverridden && config.CleanupDeadServers) {
-			config.MinQuorum = max(3, int(cluster.Spec.Replicas))
-		} else {
-			config.MinQuorum = max(1, int(cluster.Spec.Replicas))
-		}
+	quorum := minimumQuorum(spec.Profile, voters, overrides)
+	return AutopilotConfig{
+		MinQuorum: quorum,
+		// OpenBao requires a quorum of at least three for automatic cleanup.
+		CleanupDeadServers:             ptr.Deref(overrides.CleanupDeadServers, quorum >= 3),
+		DeadServerLastContactThreshold: cmp.Or(overrides.DeadServerLastContactThreshold, "5m"),
+		ServerStabilizationTime:        cmp.Or(overrides.ServerStabilizationTime, "10s"),
+		LastContactThreshold:           cmp.Or(overrides.LastContactThreshold, "10s"),
+		MaxTrailingLogs:                int(ptr.Deref(overrides.MaxTrailingLogs, 1000)),
 	}
+}
 
-	// OpenBao requires MinQuorum >= 3 for dead-server cleanup. Preserve an
-	// explicit cleanup override; its derived quorum is at least three.
-	if config.MinQuorum < 3 && !cleanupDeadServersOverridden {
-		config.CleanupDeadServers = false
+func minimumQuorum(profile openbaov1alpha1.Profile, voters int32, overrides openbaov1alpha1.RaftAutopilotConfig) int {
+	if n := ptr.Deref(overrides.MinQuorum, 0); n != 0 {
+		return int(n)
 	}
-
-	return config
+	if profile == openbaov1alpha1.ProfileHardened || ptr.Deref(overrides.CleanupDeadServers, false) {
+		return max(3, int(voters))
+	}
+	return max(1, int(voters))
 }
 
 // IsVoterLeader reports whether the target Pod is the current voting leader.

@@ -230,7 +230,7 @@ func TestReconcileAutopilotConfig_EarlyBranches(t *testing.T) {
 			Spec:       openbaov1alpha1.OpenBaoClusterSpec{Replicas: 3},
 			Status:     openbaov1alpha1.OpenBaoClusterStatus{Initialized: false},
 		}
-		if err := mgr.ReconcileAutopilotConfig(context.Background(), logr.Discard(), cluster); err != nil {
+		if err := mgr.ReconcileAutopilotConfig(context.Background(), logr.Discard(), cluster, portopenbao.BuildAutopilotConfig(cluster)); err != nil {
 			t.Fatalf("expected nil error for uninitialized cluster, got %v", err)
 		}
 	})
@@ -245,7 +245,7 @@ func TestReconcileAutopilotConfig_EarlyBranches(t *testing.T) {
 			},
 			Status: openbaov1alpha1.OpenBaoClusterStatus{Initialized: true},
 		}
-		if err := mgr.ReconcileAutopilotConfig(context.Background(), logr.Discard(), cluster); err != nil {
+		if err := mgr.ReconcileAutopilotConfig(context.Background(), logr.Discard(), cluster, portopenbao.BuildAutopilotConfig(cluster)); err != nil {
 			t.Fatalf("expected nil error for missing root token secret, got %v", err)
 		}
 	})
@@ -262,7 +262,7 @@ func TestReconcileAutopilotConfig_EarlyBranches(t *testing.T) {
 			},
 			Status: openbaov1alpha1.OpenBaoClusterStatus{Initialized: true},
 		}
-		if err := mgr.ReconcileAutopilotConfig(context.Background(), logr.Discard(), cluster); err != nil {
+		if err := mgr.ReconcileAutopilotConfig(context.Background(), logr.Discard(), cluster, portopenbao.BuildAutopilotConfig(cluster)); err != nil {
 			t.Fatalf("expected nil error when operator JWT bootstrap is disabled, got %v", err)
 		}
 	})
@@ -274,7 +274,7 @@ func TestReconcileAutopilotConfig_EarlyBranches(t *testing.T) {
 			Status:     openbaov1alpha1.OpenBaoClusterStatus{Initialized: true},
 		}
 		mgr := NewManager(k8sfake.NewClientset(maintenanceRootTokenSecret(cluster)), nil, nil)
-		err := mgr.ReconcileAutopilotConfig(context.Background(), logr.Discard(), cluster)
+		err := mgr.ReconcileAutopilotConfig(context.Background(), logr.Discard(), cluster, portopenbao.BuildAutopilotConfig(cluster))
 		if err == nil || !strings.Contains(err.Error(), "failed to create authenticated OpenBao client") {
 			t.Fatalf("expected authenticated client creation error, got %v", err)
 		}
@@ -317,7 +317,7 @@ func TestRaftRequiresCurrentInitializationResult(t *testing.T) {
 			require.Equal(t, 1, factory.newWithToken)
 			_, err = mgr.clientset.CoreV1().Secrets(cluster.Namespace).Update(t.Context(), secret, metav1.UpdateOptions{})
 			require.NoError(t, err)
-			require.NoError(t, mgr.ReconcileAutopilotConfig(t.Context(), logr.Discard(), cluster))
+			require.NoError(t, mgr.ReconcileAutopilotConfig(t.Context(), logr.Discard(), cluster, portopenbao.BuildAutopilotConfig(cluster)))
 			require.Equal(t, 1, factory.newWithToken)
 			client, err := mgr.newAuthenticatedRaftClient(t.Context(), cluster, autopilotBaseURL(cluster))
 			require.Error(t, err)
@@ -335,7 +335,7 @@ func TestRaftInitializationResultReadError(t *testing.T) {
 		return true, nil, context.DeadlineExceeded
 	})
 	mgr.clientset = clientset
-	require.ErrorIs(t, mgr.ReconcileAutopilotConfig(t.Context(), logr.Discard(), cluster), context.DeadlineExceeded)
+	require.ErrorIs(t, mgr.ReconcileAutopilotConfig(t.Context(), logr.Discard(), cluster, portopenbao.BuildAutopilotConfig(cluster)), context.DeadlineExceeded)
 	client, err := mgr.newAuthenticatedRaftClient(t.Context(), cluster, autopilotBaseURL(cluster))
 	require.ErrorIs(t, err, context.DeadlineExceeded)
 	require.Nil(t, client)
@@ -944,7 +944,7 @@ func TestAutopilotConfiguration_ErrorClassification(t *testing.T) {
 			if initial {
 				err = mgr.ConfigureAutopilot(context.Background(), logr.Discard(), cluster, "root-token")
 			} else {
-				err = mgr.ReconcileAutopilotConfig(context.Background(), logr.Discard(), cluster)
+				err = mgr.ReconcileAutopilotConfig(context.Background(), logr.Discard(), cluster, portopenbao.BuildAutopilotConfig(cluster))
 				wantText = "transient connection error: " + wantText
 			}
 			if err == nil || err.Error() != wantText || !errors.Is(err, failure) {
@@ -977,7 +977,7 @@ func TestAutopilotConfiguration_InvalidConfig(t *testing.T) {
 			if initial {
 				err = mgr.ConfigureAutopilot(t.Context(), logr.Discard(), cluster, "root-token")
 			} else {
-				err = mgr.ReconcileAutopilotConfig(t.Context(), logr.Discard(), cluster)
+				err = mgr.ReconcileAutopilotConfig(t.Context(), logr.Discard(), cluster, portopenbao.BuildAutopilotConfig(cluster))
 			}
 			if !errors.Is(err, failure) || !portopenbao.IsStatus(err, http.StatusBadRequest) {
 				t.Fatalf("error = %v, want original HTTP 400 rejection", err)
@@ -1086,7 +1086,7 @@ func TestAutopilotReconcileReadsBeforeWriting(t *testing.T) {
 			if tt.scaleDown {
 				_, err = mgr.PrepareScaleDown(t.Context(), logr.Discard(), cluster, "cluster", 3, 2, allowScaleDown)
 			} else {
-				err = mgr.ReconcileAutopilotConfig(t.Context(), logr.Discard(), cluster)
+				err = mgr.ReconcileAutopilotConfig(t.Context(), logr.Discard(), cluster, portopenbao.BuildAutopilotConfig(cluster))
 			}
 			want := []string{"read-autopilot"}
 			if tt.readFailure {
@@ -1112,7 +1112,7 @@ func TestAutopilotReconcileReadsBeforeWriting(t *testing.T) {
 				if tt.scaleDown {
 					_, err = mgr.PrepareScaleDown(t.Context(), logr.Discard(), cluster, "cluster", 3, 2, allowScaleDown)
 				} else {
-					err = mgr.ReconcileAutopilotConfig(t.Context(), logr.Discard(), cluster)
+					err = mgr.ReconcileAutopilotConfig(t.Context(), logr.Discard(), cluster, portopenbao.BuildAutopilotConfig(cluster))
 				}
 				if err != nil {
 					t.Fatal(err)
@@ -1160,7 +1160,7 @@ func TestTargetJWT_IssuanceFailureNeverUsesRootToken(t *testing.T) {
 		leader, err := mgr.PrepareVoterStepDown(t.Context(), cluster, "cluster-0")
 		require.ErrorIs(t, err, issuanceErr)
 		require.Nil(t, leader)
-		err = mgr.ReconcileAutopilotConfig(context.Background(), logr.Discard(), cluster)
+		err = mgr.ReconcileAutopilotConfig(context.Background(), logr.Discard(), cluster, portopenbao.BuildAutopilotConfig(cluster))
 		if !errors.Is(err, issuanceErr) {
 			t.Fatalf("Autopilot error = %v, want issuance error", err)
 		}

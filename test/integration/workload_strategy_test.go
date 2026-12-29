@@ -29,6 +29,7 @@ func TestWorkloadStrategyLockPrecedesTemplateApply(t *testing.T) {
 			cluster := createMinimalCluster(t, namespace, "strategy-order")
 			createTLSSecret(t, namespace, cluster.Name)
 			createUnsealKey(t, cluster)
+			createVoterClaims(t, cluster)
 			updateClusterStatus(t, cluster, func(status *api.OpenBaoClusterStatus) {
 				status.Initialized = true
 				status.CurrentVersion = cluster.Spec.Version

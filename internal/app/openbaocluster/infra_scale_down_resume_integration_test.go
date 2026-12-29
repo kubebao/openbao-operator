@@ -84,13 +84,17 @@ func TestScaleDownResumeRealAPIPreconditions(t *testing.T) {
 			}
 			// A fresh reconciler has no in-memory receipt of the preceding peer
 			// removal. Recovery depends on current authenticated observations.
-			r := &infraReconciler{deps: InfraDependencies{Kubernetes: InfraKubernetesRuntime{Client: writer, APIReader: live}, ScaleDown: InfraScaleDownRuntime{Membership: f.membership}}}
+			r := &infraReconciler{deps: InfraDependencies{Kubernetes: InfraKubernetesRuntime{Client: writer, APIReader: live, Scheme: live.Scheme()}, ScaleDown: InfraScaleDownRuntime{Membership: f.membership}}}
 			if tc.race == "" {
 				require.True(t, f.cluster.Status.Initialized)
 				require.False(t, statefulSetSettledAtReplicas(f.sts, *f.sts.Spec.Replicas))
 				result, reconcileErr := r.Reconcile(t.Context(), logr.Discard(), f.cluster)
 				require.NoError(t, reconcileErr)
 				require.Positive(t, result.RequeueAfter)
+				discovery := &corev1.Service{}
+				require.NoError(t, live.Get(t.Context(), client.ObjectKey{Namespace: ns, Name: resourceidentity.HeadlessServiceName(f.cluster)}, discovery))
+				require.Equal(t, corev1.ClusterIPNone, discovery.Spec.ClusterIP)
+				require.True(t, discovery.Spec.PublishNotReadyAddresses)
 			} else {
 				resumed, resumeErr := r.resumeRemovedPeerScaleDown(t.Context(), logr.Discard(), f.cluster, f.sts, f.desired, tc.readReplica)
 				require.False(t, resumed)

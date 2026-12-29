@@ -19,6 +19,7 @@ import (
 	recon "github.com/kubebao/openbao-operator/internal/platform/reconcile"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
 	initmanagerport "github.com/kubebao/openbao-operator/internal/port/initmanager"
+	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 )
 
@@ -239,7 +240,7 @@ func (r *autopilotConfigReconciler) Reconcile(ctx context.Context, logger logr.L
 		return recon.Result{}, nil
 	}
 
-	autopilotCluster, err := r.autopilotTargetCluster(ctx, logger, cluster)
+	voters, err := r.autopilotVoters(ctx, cluster)
 	if err != nil {
 		if operatorerrors.IsTransient(err) {
 			logger.V(1).Info("Transient error determining autopilot config target; will retry", "error", err)
@@ -250,7 +251,8 @@ func (r *autopilotConfigReconciler) Reconcile(ctx context.Context, logger logr.L
 		return recon.Result{}, nil
 	}
 
-	if err := r.autopilotRuntime.ReconcileAutopilotConfig(ctx, logger, autopilotCluster); err != nil {
+	desired := portopenbao.ManagedAutopilot(&cluster.Spec, voters)
+	if err := r.autopilotRuntime.ReconcileAutopilotConfig(ctx, logger, cluster, desired); err != nil {
 		if operatorerrors.IsTransient(err) {
 			logger.V(1).Info("Transient error reconciling autopilot config; will retry", "error", err)
 			return recon.Result{RequeueAfter: r.requeueShort}, nil
@@ -290,58 +292,25 @@ func (r *autopilotConfigReconciler) Reconcile(ctx context.Context, logger logr.L
 	return recon.Result{}, nil
 }
 
-func (r *autopilotConfigReconciler) autopilotTargetCluster(
-	ctx context.Context,
-	logger logr.Logger,
-	cluster *openbaov1alpha1.OpenBaoCluster,
-) (*openbaov1alpha1.OpenBaoCluster, error) {
-	if cluster == nil || r.statefulSetReader == nil {
-		return cluster, nil
+// Do not reduce the managed quorum ahead of a staged scale-down.
+func (r *autopilotConfigReconciler) autopilotVoters(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster) (int32, error) {
+	requested := cluster.Spec.Replicas
+	if r.statefulSetReader == nil {
+		return requested, nil
 	}
-
-	voters := portworkload.ResolveVoterTopology(cluster)
-	statefulSetName := resourceidentity.VoterStatefulSetName(cluster, voters.BlueRevision)
-
-	currentStatefulSet := &appsv1.StatefulSet{}
-	err := r.statefulSetReader.Get(
-		ctx,
-		client.ObjectKey{Name: statefulSetName, Namespace: cluster.Namespace},
-		currentStatefulSet,
-	)
-	switch {
-	case err == nil:
-	case apierrors.IsNotFound(err):
-		return cluster, nil
-	default:
-		return nil, operatorerrors.WrapTransientKubernetesAPI(
-			fmt.Errorf(
-				"failed to get StatefulSet %s/%s for autopilot reconciliation: %w",
-				cluster.Namespace,
-				statefulSetName,
-				err,
-			),
-		)
+	revision := portworkload.ResolveVoterTopology(cluster).BlueRevision
+	key := client.ObjectKey{Namespace: cluster.Namespace, Name: resourceidentity.VoterStatefulSetName(cluster, revision)}
+	current := &appsv1.StatefulSet{}
+	if err := r.statefulSetReader.Get(ctx, key, current); err != nil {
+		if apierrors.IsNotFound(err) {
+			return requested, nil
+		}
+		return 0, operatorerrors.WrapTransientKubernetesAPI(fmt.Errorf("get StatefulSet %s for Autopilot: %w", key, err))
 	}
-
-	if currentStatefulSet.Spec.Replicas == nil {
-		return cluster, nil
+	if current.Spec.Replicas == nil {
+		return requested, nil
 	}
-
-	appliedReplicas := *currentStatefulSet.Spec.Replicas
-	if cluster.Spec.Replicas >= appliedReplicas {
-		return cluster, nil
-	}
-
-	logger.V(1).Info(
-		"Using staged StatefulSet replica count for autopilot reconciliation during scale down",
-		"desiredReplicas", cluster.Spec.Replicas,
-		"appliedReplicas", appliedReplicas,
-		"statefulSet", fmt.Sprintf("%s/%s", currentStatefulSet.Namespace, currentStatefulSet.Name),
-	)
-
-	autopilotCluster := cluster.DeepCopy()
-	autopilotCluster.Spec.Replicas = appliedReplicas
-	return autopilotCluster, nil
+	return max(requested, *current.Spec.Replicas), nil
 }
 
 func workloadRequeueShort(policy WorkloadResultPolicy) time.Duration {

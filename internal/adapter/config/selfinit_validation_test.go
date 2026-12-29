@@ -1,6 +1,7 @@
 package config
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/hashicorp/hcl/v2"
@@ -62,6 +63,26 @@ func TestRenderSelfInitHCLRejectsInvalidBootstrapValues(t *testing.T) {
 			require.ErrorContains(t, err, tt.wantErr)
 			require.ErrorContains(t, err, request.Name)
 			require.Empty(t, rendered)
+		})
+	}
+}
+
+func TestRenderSelfInitHonorsAutopilotRequestByPath(t *testing.T) {
+	for _, op := range []openbaov1alpha1.SelfInitOperation{
+		openbaov1alpha1.SelfInitOperationUpdate, openbaov1alpha1.SelfInitOperationCreate,
+		openbaov1alpha1.SelfInitOperationPatch, openbaov1alpha1.SelfInitOperationRead,
+	} {
+		t.Run(string(op), func(t *testing.T) {
+			cluster := newMinimalCluster("selfinit-raft", "default")
+			requests := make([]openbaov1alpha1.SelfInitRequest, 2)
+			requests[0] = openbaov1alpha1.SelfInitRequest{Name: "custom-quorum", Operation: op, Path: "/sys/storage/raft/autopilot/configuration/"}
+			requests[1].Name = "sentinel"
+			cluster.Spec.SelfInit = &openbaov1alpha1.SelfInitConfig{Enabled: true, Requests: requests[:1]}
+			rendered, err := RenderSelfInitHCL(cluster, nil)
+			require.NoError(t, err)
+			require.Contains(t, string(rendered), "custom-quorum")
+			require.Equal(t, op == openbaov1alpha1.SelfInitOperationRead, strings.Contains(string(rendered), "configure-autopilot"))
+			require.Equal(t, "sentinel", requests[1].Name)
 		})
 	}
 }

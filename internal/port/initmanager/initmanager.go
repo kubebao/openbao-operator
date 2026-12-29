@@ -8,6 +8,7 @@ import (
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	recon "github.com/kubebao/openbao-operator/internal/platform/reconcile"
+	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
 )
 
 // Manager handles OpenBao cluster initialization.
@@ -28,7 +29,7 @@ type PublishedSelfInit struct {
 
 // AutopilotRuntime exposes day-2 autopilot reconciliation capabilities used by workload orchestration.
 type AutopilotRuntime interface {
-	ReconcileAutopilotConfig(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) error
+	ReconcileAutopilotConfig(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, desired portopenbao.AutopilotConfig) error
 }
 
 // ScaleDownRuntime exposes authenticated Raft membership operations used to

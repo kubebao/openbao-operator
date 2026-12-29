@@ -100,6 +100,7 @@ func TestOpenBaoClusterReconciler_StatusConditions(t *testing.T) {
 	cluster := createMinimalCluster(t, namespace, clusterName)
 	createTLSSecret(t, namespace, clusterName)
 	createUnsealKey(t, cluster)
+	createVoterClaims(t, cluster)
 
 	// Update status to simulate initialized cluster
 	updateClusterStatus(t, cluster, func(status *openbaov1alpha1.OpenBaoClusterStatus) {
@@ -148,19 +149,19 @@ func TestOpenBaoClusterReconciler_VersionUpgradeTrigger(t *testing.T) {
 	createTLSSecret(t, namespace, clusterName)
 	createUnsealKey(t, cluster)
 
-	// Set up initialized cluster with a current version
-	updateClusterStatus(t, cluster, func(status *openbaov1alpha1.OpenBaoClusterStatus) {
-		status.Initialized = true
-		status.Phase = openbaov1alpha1.ClusterPhaseRunning
-		status.CurrentVersion = "2.4.0"
-	})
-
 	// Run initial reconciliation
 	controllerClient := newControllerClient(t)
 	spec := newTestStatefulSetSpec(cluster)
 	if err := reconcileClusterResources(ctx, discardLogger(), controllerClient, k8sScheme, cluster, spec); err != nil {
 		t.Fatalf("initial InfraManager.Reconcile error: %v", err)
 	}
+
+	// Set up initialized cluster with a current version
+	updateClusterStatus(t, cluster, func(status *openbaov1alpha1.OpenBaoClusterStatus) {
+		status.Initialized = true
+		status.Phase = openbaov1alpha1.ClusterPhaseRunning
+		status.CurrentVersion = "2.4.0"
+	})
 
 	t.Run("version mismatch triggers upgrade need", func(t *testing.T) {
 		var latest openbaov1alpha1.OpenBaoCluster

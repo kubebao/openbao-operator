@@ -65,6 +65,7 @@ func testVoterUpgradeDuringStagedScaleDown(t *testing.T, restartAt string, later
 	require.NoError(t, k8sClient.Create(ctx, cluster))
 	createTLSSecret(t, ns, cluster.Name)
 	createUnsealKey(t, cluster)
+	createVoterClaims(t, cluster)
 	updateClusterStatus(t, cluster, func(s *api.OpenBaoClusterStatus) {
 		s.Initialized = true
 		s.CurrentVersion = cluster.Spec.Version

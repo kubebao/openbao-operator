@@ -68,29 +68,11 @@ func NewManager(clientset kubernetes.Interface, clientFactoryProvider ClientFact
 // This is called during Day 2 operations (e.g., when replicas or autopilot config changes).
 // It handles authentication via root token (non-SelfInit) or JWT (SelfInit).
 // JWT authentication uses the cluster's selected shared or target-specific mode.
-func (m *Manager) ReconcileAutopilotConfig(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) error {
+func (m *Manager) ReconcileAutopilotConfig(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, desired portopenbao.AutopilotConfig) error {
 	// Only reconcile if cluster is initialized
 	if !cluster.Status.Initialized {
 		return nil
 	}
-
-	// Log the Profile and replicas being used for debugging
-	logger.V(1).Info("Reconciling autopilot config",
-		"profile", cluster.Spec.Profile,
-		"replicas", cluster.Spec.Replicas,
-		"cluster", cluster.Name,
-	)
-
-	// Build desired Autopilot configuration
-	desiredConfig := portopenbao.BuildAutopilotConfig(cluster)
-
-	// Log the calculated min_quorum for debugging
-	logger.V(1).Info("Calculated autopilot config",
-		"min_quorum", desiredConfig.MinQuorum,
-		"cleanup_dead_servers", desiredConfig.CleanupDeadServers,
-		"profile", cluster.Spec.Profile,
-		"replicas", cluster.Spec.Replicas,
-	)
 
 	// Get authenticated client
 	// For SelfInit clusters, use ClientManager which handles JWT authentication
@@ -127,7 +109,7 @@ func (m *Manager) ReconcileAutopilotConfig(ctx context.Context, logger logr.Logg
 		}
 	}
 
-	return m.configureAutopilotWithClient(ctx, logger, client, cluster, nil)
+	return m.configureAutopilotWithClient(ctx, logger, client, desired, nil)
 }
 
 // PrepareVoterStepDown binds the authenticated request to the selected Pod.
@@ -186,10 +168,9 @@ func (m *Manager) PrepareScaleDown(
 		return false, fmt.Errorf("failed to create authenticated OpenBao client for safe scale down: %w", err)
 	}
 
-	scaleStepCluster := cluster.DeepCopy()
-	scaleStepCluster.Spec.Replicas = desiredReplicas
+	step := portopenbao.ManagedAutopilot(&cluster.Spec, desiredReplicas)
 	var refused error
-	err = m.configureAutopilotWithClient(ctx, logger, client, scaleStepCluster, func(checkCtx context.Context) error {
+	err = m.configureAutopilotWithClient(ctx, logger, client, step, func(checkCtx context.Context) error {
 		refused = check(checkCtx)
 		return refused
 	})
@@ -413,20 +394,14 @@ func (m *Manager) ConfigureAutopilot(ctx context.Context, logger logr.Logger, cl
 }
 
 func (m *Manager) configureAutopilotWithClient(
-	ctx context.Context, logger logr.Logger, client Client, cluster *openbaov1alpha1.OpenBaoCluster,
+	ctx context.Context, logger logr.Logger, client Client, desiredConfig portopenbao.AutopilotConfig,
 	check func(context.Context) error,
 ) error {
 	if client == nil {
 		return fmt.Errorf("OpenBao client is required")
 	}
-	if cluster == nil {
-		return fmt.Errorf("cluster is required")
-	}
-
-	desiredConfig := portopenbao.BuildAutopilotConfig(cluster)
 
 	logger.V(1).Info("Reconciling Raft Autopilot configuration",
-		"cluster", cluster.Name,
 		"cleanup_dead_servers", desiredConfig.CleanupDeadServers,
 		"dead_server_last_contact_threshold", desiredConfig.DeadServerLastContactThreshold,
 		"min_quorum", desiredConfig.MinQuorum,

@@ -29,8 +29,10 @@ func TestInfraFullReconcile_StatefulSet_SSAAndIdempotency(t *testing.T) {
 	cluster := createMinimalCluster(t, namespace, "infra-full-reconcile")
 	createTLSSecret(t, namespace, cluster.Name)
 	createUnsealKey(t, cluster)
+	createVoterClaims(t, cluster)
 	updateClusterStatus(t, cluster, func(status *openbaov1alpha1.OpenBaoClusterStatus) {
 		status.Initialized = true
+		status.CurrentVersion = cluster.Spec.Version
 	})
 
 	controllerClient := newControllerClient(t)
@@ -193,8 +195,10 @@ func TestInfraRevokesMaintenanceGrantedDuringAuditMountError(t *testing.T) {
 	cluster := createMinimalCluster(t, namespace, "audit-maintenance")
 	createTLSSecret(t, namespace, cluster.Name)
 	createUnsealKey(t, cluster)
+	createVoterClaims(t, cluster)
 	updateClusterStatus(t, cluster, func(status *openbaov1alpha1.OpenBaoClusterStatus) {
 		status.Initialized = true
+		status.CurrentVersion = cluster.Spec.Version
 	})
 	controlClient := newControllerClient(t)
 	infra := appopenbaocluster.NewInfraReconciler(appopenbaocluster.InfraDependencies{

@@ -46,7 +46,7 @@ func (*initRaftRuntimeStub) ConfigureAutopilot(
 func (s *initRaftRuntimeStub) ReconcileAutopilotConfig(
 	context.Context,
 	logr.Logger,
-	*openbaov1alpha1.OpenBaoCluster,
+	*openbaov1alpha1.OpenBaoCluster, portopenbao.AutopilotConfig,
 ) error {
 	s.reconcileAutopilotCalls++
 	return nil

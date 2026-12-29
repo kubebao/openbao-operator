@@ -30,7 +30,7 @@ import (
 )
 
 type autopilotRuntimeStub struct {
-	reconcileFunc func(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) error
+	reconcileFunc func(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, desired portopenbao.AutopilotConfig) error
 }
 
 func TestServiceIPFamilyChangeWaitsForConfigurationCorrection(t *testing.T) {
@@ -52,9 +52,9 @@ func TestAzureWorkloadIdentityRecreateRequeuesForUserAction(t *testing.T) {
 	require.Equal(t, policy.RequeueShort, result.RequeueAfter)
 }
 
-func (s autopilotRuntimeStub) ReconcileAutopilotConfig(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) error {
+func (s autopilotRuntimeStub) ReconcileAutopilotConfig(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, desired portopenbao.AutopilotConfig) error {
 	if s.reconcileFunc != nil {
-		return s.reconcileFunc(ctx, logger, cluster)
+		return s.reconcileFunc(ctx, logger, cluster, desired)
 	}
 	return nil
 }
@@ -90,7 +90,7 @@ func TestAutopilotConfigReconciler_ReportsConfigurationRejections(t *testing.T) 
 			logger := logr.FromSlogHandler(slog.NewJSONHandler(&output, nil))
 			reconciler := &autopilotConfigReconciler{
 				autopilotRuntime: autopilotRuntimeStub{
-					reconcileFunc: func(context.Context, logr.Logger, *openbaov1alpha1.OpenBaoCluster) error {
+					reconcileFunc: func(context.Context, logr.Logger, *openbaov1alpha1.OpenBaoCluster, portopenbao.AutopilotConfig) error {
 						return tt.err
 					},
 				},
@@ -144,11 +144,12 @@ func TestAutopilotConfigReconciler_Reconcile_UsesStatefulSetReplicasDuringScaleD
 		WithObjects(statefulSet).
 		Build()
 
-	var gotReplicas int32
+	var gotConfig portopenbao.AutopilotConfig
 	reconciler := &autopilotConfigReconciler{
 		autopilotRuntime: autopilotRuntimeStub{
-			reconcileFunc: func(_ context.Context, _ logr.Logger, gotCluster *openbaov1alpha1.OpenBaoCluster) error {
-				gotReplicas = gotCluster.Spec.Replicas
+			reconcileFunc: func(_ context.Context, _ logr.Logger, gotCluster *openbaov1alpha1.OpenBaoCluster, desired portopenbao.AutopilotConfig) error {
+				require.Same(t, cluster, gotCluster)
+				gotConfig = desired
 				return nil
 			},
 		},
@@ -159,7 +160,7 @@ func TestAutopilotConfigReconciler_Reconcile_UsesStatefulSetReplicasDuringScaleD
 	result, err := reconciler.Reconcile(context.Background(), logr.Discard(), cluster)
 	assert.NoError(t, err)
 	assert.Zero(t, result.RequeueAfter)
-	assert.Equal(t, int32(2), gotReplicas)
+	assert.Equal(t, 2, gotConfig.MinQuorum)
 	assert.Equal(t, int32(1), cluster.Spec.Replicas)
 }
 
@@ -201,11 +202,12 @@ func TestAutopilotConfigReconciler_Reconcile_UsesRevisionedStatefulSetDuringScal
 		WithObjects(statefulSet).
 		Build()
 
-	var gotReplicas int32
+	var gotConfig portopenbao.AutopilotConfig
 	reconciler := &autopilotConfigReconciler{
 		autopilotRuntime: autopilotRuntimeStub{
-			reconcileFunc: func(_ context.Context, _ logr.Logger, gotCluster *openbaov1alpha1.OpenBaoCluster) error {
-				gotReplicas = gotCluster.Spec.Replicas
+			reconcileFunc: func(_ context.Context, _ logr.Logger, gotCluster *openbaov1alpha1.OpenBaoCluster, desired portopenbao.AutopilotConfig) error {
+				require.Same(t, cluster, gotCluster)
+				gotConfig = desired
 				return nil
 			},
 		},
@@ -216,7 +218,7 @@ func TestAutopilotConfigReconciler_Reconcile_UsesRevisionedStatefulSetDuringScal
 	result, err := reconciler.Reconcile(context.Background(), logr.Discard(), cluster)
 	assert.NoError(t, err)
 	assert.Zero(t, result.RequeueAfter)
-	assert.Equal(t, int32(2), gotReplicas)
+	assert.Equal(t, 2, gotConfig.MinQuorum)
 	assert.Equal(t, int32(1), cluster.Spec.Replicas)
 }
 
@@ -234,7 +236,7 @@ func TestAutopilotConfigReconciler_Reconcile_RequeuesWhenStatefulSetReadFails(t 
 	runtimeCalled := false
 	reconciler := &autopilotConfigReconciler{
 		autopilotRuntime: autopilotRuntimeStub{
-			reconcileFunc: func(_ context.Context, _ logr.Logger, _ *openbaov1alpha1.OpenBaoCluster) error {
+			reconcileFunc: func(_ context.Context, _ logr.Logger, _ *openbaov1alpha1.OpenBaoCluster, _ portopenbao.AutopilotConfig) error {
 				runtimeCalled = true
 				return nil
 			},
@@ -270,7 +272,7 @@ func TestPolicyFailureStillRunsAutopilot(t *testing.T) {
 		Client: c, PolicyReconciler: &policyConfigReconciler{manager: manager, recorder: recorder}, WorkloadPolicy: DefaultWorkloadResultPolicy(),
 		WorkloadReconcilers: []SubReconciler{
 			&autopilotConfigReconciler{statefulSetReader: readerStub{}, autopilotRuntime: autopilotRuntimeStub{
-				reconcileFunc: func(context.Context, logr.Logger, *openbaov1alpha1.OpenBaoCluster) error {
+				reconcileFunc: func(context.Context, logr.Logger, *openbaov1alpha1.OpenBaoCluster, portopenbao.AutopilotConfig) error {
 					autopilotCalls++
 					return nil
 				},

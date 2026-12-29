@@ -447,7 +447,6 @@ func TestInfraNetwork_BlueGreenExternalService_UsesRevisionSelectorAndCleansStal
 	if err := k8sClient.Get(ctx, types.NamespacedName{Namespace: namespace, Name: cluster.Name}, cluster); err != nil {
 		t.Fatalf("get OpenBaoCluster: %v", err)
 	}
-	createTLSSecret(t, namespace, cluster.Name)
 
 	staleBlue := &corev1.Service{
 		ObjectMeta: metav1.ObjectMeta{
@@ -480,7 +479,6 @@ func TestInfraNetwork_BlueGreenExternalService_UsesRevisionSelectorAndCleansStal
 		t.Fatalf("create stale green Service: %v", err)
 	}
 
-	createUnsealKey(t, cluster)
 	updateClusterStatus(t, cluster, func(status *openbaov1alpha1.OpenBaoClusterStatus) {
 		status.Initialized = true
 		status.BlueGreen = &openbaov1alpha1.BlueGreenStatus{
@@ -490,9 +488,8 @@ func TestInfraNetwork_BlueGreenExternalService_UsesRevisionSelectorAndCleansStal
 		}
 	})
 
-	controllerClient := newControllerClient(t)
-	spec := newTestStatefulSetSpec(cluster)
-	if err := reconcileClusterResources(ctx, discardLogger(), controllerClient, k8sScheme, cluster, spec); err != nil {
+	manager := networkingmanager.NewManager(newControllerClient(t), k8sScheme, "openbao-operator-system", constants.PlatformKubernetes)
+	if err := manager.Reconcile(ctx, logr.Discard(), cluster); err != nil {
 		t.Fatalf("Reconcile() error = %v", err)
 	}
 
@@ -533,8 +530,7 @@ func TestInfraNetwork_BlueGreenExternalService_UsesRevisionSelectorAndCleansStal
 	updateClusterStatus(t, cluster, func(status *openbaov1alpha1.OpenBaoClusterStatus) {
 		status.BlueGreen.Phase = openbaov1alpha1.PhaseDemotingBlue
 	})
-	spec = newTestStatefulSetSpec(cluster)
-	if err := reconcileClusterResources(ctx, discardLogger(), controllerClient, k8sScheme, cluster, spec); err != nil {
+	if err := manager.Reconcile(ctx, logr.Discard(), cluster); err != nil {
 		t.Fatalf("Reconcile() during demoting blue error = %v", err)
 	}
 	if err := k8sClient.Get(ctx, types.NamespacedName{Namespace: namespace, Name: mainSvcName}, mainSvc); err != nil {
@@ -547,8 +543,7 @@ func TestInfraNetwork_BlueGreenExternalService_UsesRevisionSelectorAndCleansStal
 	updateClusterStatus(t, cluster, func(status *openbaov1alpha1.OpenBaoClusterStatus) {
 		status.BlueGreen.Phase = openbaov1alpha1.PhaseCleanup
 	})
-	spec = newTestStatefulSetSpec(cluster)
-	if err := reconcileClusterResources(ctx, discardLogger(), controllerClient, k8sScheme, cluster, spec); err != nil {
+	if err := manager.Reconcile(ctx, logr.Discard(), cluster); err != nil {
 		t.Fatalf("Reconcile() during cleanup error = %v", err)
 	}
 	if err := k8sClient.Get(ctx, types.NamespacedName{Namespace: namespace, Name: mainSvcName}, mainSvc); err != nil {

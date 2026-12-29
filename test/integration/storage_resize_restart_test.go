@@ -13,7 +13,6 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -50,7 +49,7 @@ func (*resizeRaft) PrepareVoterStepDown(
 	return nil, nil
 }
 
-func (r *resizeRaft) ReconcileAutopilotConfig(context.Context, logr.Logger, *openbaov1alpha1.OpenBaoCluster) error {
+func (r *resizeRaft) ReconcileAutopilotConfig(context.Context, logr.Logger, *openbaov1alpha1.OpenBaoCluster, portopenbao.AutopilotConfig) error {
 	r.configReconciles++
 	return nil
 }
@@ -141,6 +140,7 @@ func newVoterResizeFixture(t *testing.T, partition int32, podName string) *voter
 	cluster.Spec.Maintenance = &openbaov1alpha1.MaintenanceConfig{Enabled: true}
 	require.NoError(t, k8sClient.Create(ctx, cluster))
 	createUnsealKey(t, cluster)
+	createVoterClaims(t, cluster)
 	updateClusterStatus(t, cluster, func(status *openbaov1alpha1.OpenBaoClusterStatus) {
 		status.Initialized = true
 		status.CurrentVersion = cluster.Spec.Version
@@ -188,11 +188,8 @@ func newVoterResizeFixture(t *testing.T, partition int32, podName string) *voter
 		require.NoError(t, k8sClient.Status().Update(ctx, sts))
 	}
 
-	creator := newPrivilegedImpersonatedClient(t, "system:serviceaccount:kube-system:statefulset-controller")
-	pvc := newManagedStatefulSetPVC(cluster.Namespace, cluster.Name, "data-"+podName)
-	pvc.Annotations[constants.AnnotationOpenBaoOwnerUID] = string(cluster.UID)
-	pvc.Spec.Resources.Requests[corev1.ResourceStorage] = resource.MustParse(cluster.Spec.Storage.Size)
-	require.NoError(t, creator.Create(ctx, pvc))
+	pvc := &corev1.PersistentVolumeClaim{}
+	require.NoError(t, k8sClient.Get(ctx, client.ObjectKey{Namespace: cluster.Namespace, Name: "data-" + podName}, pvc))
 	pvc.Status.Conditions = []corev1.PersistentVolumeClaimCondition{{
 		Type: corev1.PersistentVolumeClaimFileSystemResizePending, Status: corev1.ConditionTrue,
 	}}

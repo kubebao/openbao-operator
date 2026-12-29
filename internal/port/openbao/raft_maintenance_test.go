@@ -13,6 +13,27 @@ func ptrToInt32(v int32) *int32 {
 	return &v
 }
 
+func TestAutopilotInstallationAndStagedVoters(t *testing.T) {
+	t.Parallel()
+	want := portopenbao.AutopilotConfig{CleanupDeadServers: true, DeadServerLastContactThreshold: "24h", MinQuorum: 3, ServerStabilizationTime: "10s"}
+	if got := portopenbao.BootstrapAutopilot(); got != want {
+		t.Fatalf("self-init default changed: %+v", got)
+	}
+	spec := openbaov1alpha1.OpenBaoClusterSpec{Replicas: 1}
+	if got := portopenbao.ManagedAutopilot(&spec, 4); got.MinQuorum != 4 || !got.CleanupDeadServers || got.DeadServerLastContactThreshold != "5m" {
+		t.Fatalf("staged voters: %+v", got)
+	}
+	overrides := &openbaov1alpha1.RaftAutopilotConfig{MinQuorum: ptrToInt32(3)}
+	spec.Configuration = &openbaov1alpha1.OpenBaoConfiguration{Raft: &openbaov1alpha1.RaftConfig{Autopilot: overrides}}
+	if got := portopenbao.ManagedAutopilot(&spec, 4); got.MinQuorum != 3 {
+		t.Fatalf("quorum override: %+v", got)
+	}
+	overrides.MinQuorum = nil
+	if got := portopenbao.ManagedAutopilot(&spec, 1); got.MinQuorum != 1 || got.CleanupDeadServers {
+		t.Fatalf("removed override: %+v", got)
+	}
+}
+
 func TestBuildAutopilotConfig_EdgeCases(t *testing.T) {
 	t.Parallel()
 
