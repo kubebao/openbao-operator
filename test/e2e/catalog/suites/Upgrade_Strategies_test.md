@@ -16,7 +16,7 @@ Note: recorded checkpoints are best-effort extracts from literal `By(...)` calls
 | `upgrade-strategies-recovers-a-failed-rolling-upgrade-after-5a3c4b87` | recovers a failed rolling upgrade after a retry request clears stale state | active | `lifecycle-job-owner-proof`, `rolling-retry-rendered-target` | `upgrade`, `upgrades`, `cluster`, `slow`, `rolling`, `recovery`, `e2e-anchor` |
 | `upgrade-strategies-retries-a-failed-rolling-pre-upgrade-fade7ad8` | retries a failed rolling pre-upgrade snapshot before starting rollout | active | _none_ | `upgrade`, `upgrades`, `cluster`, `slow`, `rolling`, `snapshot`, `recovery` |
 | `upgrade-rolling-happy-path` | performs rolling upgrade | active | `lifecycle-job-owner-proof` | `upgrade`, `upgrades`, `cluster`, `slow`, `rolling`, `e2e-anchor`, `read-replicas`, `read-replicas-rolling` |
-| `upgrade-bluegreen-safe-mode-break-glass-recovery` | acknowledges break glass and resumes rollback after the upgrade policy is repaired | active | _none_ | `upgrade`, `upgrades`, `cluster`, `slow`, `chaos`, `bluegreen` |
+| `upgrade-bluegreen-safe-mode-break-glass-recovery` | acknowledges break glass and resumes rollback after the upgrade role is repaired | active | _none_ | `upgrade`, `upgrades`, `cluster`, `slow`, `chaos`, `bluegreen` |
 | `upgrade-bluegreen-safe-mode-consensus-repair-failure` | enters safe mode when rollback consensus repair job fails | active | _none_ | `upgrade`, `upgrades`, `cluster`, `slow`, `chaos`, `bluegreen` |
 
 ## `upgrade-bluegreen-retry-identity`
@@ -111,11 +111,8 @@ Covers: _none_
 Labels: `upgrade`, `upgrades`, `cluster`, `slow`, `failure`, `bluegreen`, `e2e-anchor`
 
 Recorded checkpoints:
-- Triggering a Blue/Green upgrade
-- Waiting for upgrade to enter an early execution phase
-- Verifying an initial early-phase executor job fails due to induced policy restriction
-- Verifying retry job for that action is created and also fails
-- Verifying threshold triggers early-phase abort and cluster returns to idle on original version
+- Checking both failed attempts of the same early action
+- Checking automatic abort and the hold when peer removal also lacks access
 
 
 ## `upgrade-strategies-triggers-late-phase-rollback-after-promotion-c44db935`
@@ -129,16 +126,8 @@ Covers: _none_
 Labels: `upgrade`, `upgrades`, `cluster`, `slow`, `failure`, `bluegreen`, `rollback`
 
 Recorded checkpoints:
-- Triggering a Blue/Green upgrade
-- Waiting for Syncing hold before sending a promote request
-- Verifying wait-green-synced completes before forcing promotion
-- Introducing a realistic temporary auth misconfiguration and sending a promote request
-- Verifying the promote request is recorded before promotion starts
-- Verifying promotion executor job fails
-- Verifying retry promotion job fails and triggers rollback threshold
-- Restoring JWT auth role so rollback automation can proceed
-- Verifying rollback was initiated
-- Verifying rollback completes and cluster returns to stable initial version
+- Checking the retry captured the missing role before restoring access for recovery
+- Checking that the same retry failed and consensus repair succeeded without intervention
 
 
 ## `upgrade-strategies-recovers-a-failed-rolling-upgrade-after-5a3c4b87`
@@ -207,21 +196,18 @@ Recorded checkpoints:
 
 ## `upgrade-bluegreen-safe-mode-break-glass-recovery`
 
-Path: `Upgrade Strategies > Safe Mode (chaos) > acknowledges break glass and resumes rollback after the upgrade policy is repaired`
+Path: `Upgrade Strategies > Safe Mode (chaos) > acknowledges break glass and resumes rollback after the upgrade role is repaired`
 
 State: `active`
 
-Generated fallback ID: `upgrade-strategies-acknowledges-break-glass-and-resumes-rollback-f99ce2fa`
+Generated fallback ID: `upgrade-strategies-acknowledges-break-glass-and-resumes-rollback-5f7cfbf4`
 
 Covers: _none_
 
 Labels: `upgrade`, `upgrades`, `cluster`, `slow`, `chaos`, `bluegreen`
 
 Recorded checkpoints:
-- Repairing the broken upgrade policy inside OpenBao
-- Acknowledging break glass with the current nonce
-- Verifying break glass deactivates and rollback resumes
-- Verifying rollback completes and the cluster returns to the original version
+- Checking the original cluster version and the rollback result after recovery
 
 
 ## `upgrade-bluegreen-safe-mode-consensus-repair-failure`
@@ -238,12 +224,7 @@ Labels: `upgrade`, `upgrades`, `cluster`, `slow`, `chaos`, `bluegreen`
 
 Recorded checkpoints:
 - Writing a secret before upgrade
-- Triggering a Blue/Green upgrade
-- Waiting for Green revision to be created
 - Verifying Blue pods are still on initial version and Green pods are on target version
-- Forcing rollback
-- Waiting for rollback to start
-- Finding the rollback consensus repair job
-- Waiting for the rollback consensus repair job to fail
+- Requesting rollback from the failed promotion
+- Checking that the consensus repair Job failed and the same execution is held
 - Verifying secret persists in safe mode
-- Asserting safe mode is set on the cluster

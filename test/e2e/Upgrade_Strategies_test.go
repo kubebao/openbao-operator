@@ -116,7 +116,7 @@ func isOpenBaoServiceAvailableStatus(statusCode int) bool {
 	}
 }
 
-func findUpgradeExecutorJob(jobs []batchv1.Job, action bluegreen.ExecutorAction, runID string) *batchv1.Job {
+func firstUpgradeExecutorJob(jobs []batchv1.Job, action bluegreen.ExecutorAction) *batchv1.Job {
 	for i := range jobs {
 		job := &jobs[i]
 		if job.Annotations == nil {
@@ -130,7 +130,7 @@ func findUpgradeExecutorJob(jobs []batchv1.Job, action bluegreen.ExecutorAction,
 		if !scoped {
 			attempt = job.Annotations[upgradeRunIDAnnotationKey]
 		}
-		if attempt != runID {
+		if attempt != "" {
 			continue
 		}
 		return job
@@ -420,6 +420,231 @@ func restartUpgradeController(ctx context.Context, admin client.Client, namespac
 		}
 		g.Expect(ready).To(BeTrue(), "replacement controller must hold the lease")
 	}, framework.DefaultLongWaitTimeout, framework.DefaultPollInterval).Should(Succeed())
+}
+
+func createRecoveryCluster(ctx context.Context, admin client.Client, namespace, name, version string, options openbaov1alpha1.BlueGreenConfig) *openbaov1alpha1.OpenBaoCluster {
+	GinkgoHelper()
+	cluster := &openbaov1alpha1.OpenBaoCluster{
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace},
+		Spec: openbaov1alpha1.OpenBaoClusterSpec{
+			ControllerJWTMode: openbaov1alpha1.ControllerJWTModeTarget, Profile: openbaov1alpha1.ProfileDevelopment,
+			Version: version, Image: fmt.Sprintf("openbao/openbao:%s", version), Replicas: 3,
+			Upgrade: &openbaov1alpha1.UpgradeConfig{
+				Strategy: openbaov1alpha1.UpdateStrategyBlueGreen, Image: upgradeExecutorImage,
+				JWTAuthRole: portauth.RoleNameUpgrade, BlueGreen: &options,
+			},
+			InitContainer: &openbaov1alpha1.InitContainerConfig{Enabled: true, Image: configInitImage},
+			SelfInit: &openbaov1alpha1.SelfInitConfig{Enabled: true, OIDC: &openbaov1alpha1.SelfInitOIDCConfig{Enabled: true},
+				Requests: e2ehelpers.CreateE2ERequests(namespace)},
+			TLS:     openbaov1alpha1.TLSConfig{Enabled: true, Mode: openbaov1alpha1.TLSModeOperatorManaged, RotationPeriod: "720h"},
+			Storage: openbaov1alpha1.StorageConfig{Size: "1Gi"},
+			Network: &openbaov1alpha1.NetworkConfig{
+				APIServerCIDR: apiServerCIDR, APIServerEndpointIPs: apiServerEndpointIPs,
+				APIServerEgress: framework.APIServerEgressForNetworkProfile(),
+			},
+			DeletionPolicy: openbaov1alpha1.DeletionPolicyDeleteAll,
+		},
+	}
+	Expect(admin.Create(ctx, cluster)).To(Succeed())
+	Eventually(func(g Gomega) {
+		current := &openbaov1alpha1.OpenBaoCluster{}
+		g.Expect(admin.Get(ctx, client.ObjectKeyFromObject(cluster), current)).To(Succeed())
+		g.Expect(current.Status.Initialized).To(BeTrue())
+		g.Expect(current.Status.CurrentVersion).To(Equal(version))
+		g.Expect(current.Status.ReadyReplicas).To(Equal(cluster.Spec.Replicas))
+		g.Expect(current.Status.BlueGreen).NotTo(BeNil())
+		g.Expect(current.Status.BlueGreen.Phase).To(Equal(openbaov1alpha1.PhaseIdle))
+	}, framework.DefaultLongWaitTimeout, framework.DefaultPollInterval).Should(Succeed())
+	return cluster
+}
+
+// Pin the execution and both revisions at admission. A later
+// attempt must never satisfy an assertion about this operation.
+type recoveryAttempt struct {
+	admin   client.Client
+	started *openbaov1alpha1.OpenBaoCluster
+}
+
+func startRecoveryUpgrade(ctx context.Context, admin client.Client, source *openbaov1alpha1.OpenBaoCluster, target, role string) recoveryAttempt {
+	GinkgoHelper()
+	By("Starting a BlueGreen upgrade and recording the accepted execution")
+	key := client.ObjectKeyFromObject(source)
+	requested := source.DeepCopy()
+	requested.Spec.Version = target
+	requested.Spec.Image = fmt.Sprintf("openbao/openbao:%s", target)
+	requested.Spec.Upgrade.JWTAuthRole = role
+	Expect(admin.Patch(ctx, requested, client.MergeFrom(source))).To(Succeed())
+	var attempt recoveryAttempt
+	Eventually(func(g Gomega) {
+		current := &openbaov1alpha1.OpenBaoCluster{}
+		g.Expect(admin.Get(ctx, key, current)).To(Succeed())
+		g.Expect(current.UID).To(Equal(source.UID))
+		bg := current.Status.BlueGreen
+		g.Expect(bg).NotTo(BeNil())
+		g.Expect(bg.Phase).To(BeElementOf(openbaov1alpha1.PhaseDeployingGreen, openbaov1alpha1.PhaseJoiningMesh, openbaov1alpha1.PhaseSyncing))
+		g.Expect(bg.GreenRevision).NotTo(BeEmpty())
+		g.Expect(bg.OperationID).NotTo(BeEmpty())
+		g.Expect(current.Status.Operations).NotTo(BeNil())
+		g.Expect(current.Status.Operations.Upgrade).NotTo(BeNil())
+		active := current.Status.Operations.Upgrade.Active
+		g.Expect(active).NotTo(BeNil())
+		g.Expect(active.ExecutionID).To(Equal(bg.OperationID))
+		g.Expect(active.FromVersion).To(Equal(source.Spec.Version))
+		g.Expect(active.TargetVersion).To(Equal(target))
+		attempt = recoveryAttempt{admin: admin, started: current}
+	}, 15*time.Minute, framework.DefaultPollInterval).Should(Succeed())
+	return attempt
+}
+
+func (a recoveryAttempt) cluster(ctx context.Context, g Gomega) *openbaov1alpha1.OpenBaoCluster {
+	GinkgoHelper()
+	live := &openbaov1alpha1.OpenBaoCluster{}
+	g.Expect(a.admin.Get(ctx, client.ObjectKeyFromObject(a.started), live)).To(Succeed())
+	g.Expect(live.UID).To(Equal(a.started.UID))
+	g.Expect(live.Status.BlueGreen).NotTo(BeNil())
+	g.Expect(live.Status.Operations).NotTo(BeNil())
+	g.Expect(live.Status.Operations.Upgrade).NotTo(BeNil())
+	return live
+}
+
+func (a recoveryAttempt) jobKey(action bluegreen.ExecutorAction, attempt string) types.NamespacedName {
+	bg := a.started.Status.BlueGreen
+	name := upgrade.ExecutorJobName(a.started.Name, action, bg.OperationID+"/"+attempt, bg.BlueRevision, bg.GreenRevision)
+	return types.NamespacedName{Namespace: a.started.Namespace, Name: name}
+}
+
+func (a recoveryAttempt) expectNoJob(ctx context.Context, g Gomega, action bluegreen.ExecutorAction, attempt string) {
+	GinkgoHelper()
+	key := a.jobKey(action, attempt)
+	err := a.admin.Get(ctx, key, &batchv1.Job{})
+	g.Expect(apierrors.IsNotFound(err)).To(BeTrue(), "expected no Job %s, got %v", key.Name, err)
+}
+
+func (a recoveryAttempt) job(ctx context.Context, g Gomega, action bluegreen.ExecutorAction, attempt string) *batchv1.Job {
+	GinkgoHelper()
+	run := a.started.Status.BlueGreen.OperationID + "/" + attempt
+	job := &batchv1.Job{}
+	g.Expect(a.admin.Get(ctx, a.jobKey(action, attempt), job)).To(Succeed())
+	g.Expect(metav1.IsControlledBy(job, a.started)).To(BeTrue())
+	g.Expect(job.Annotations[upgradeRunIDAnnotationKey]).To(Equal(run))
+	g.Expect(job.Annotations[upgradeActionAnnotationKey]).To(Equal(string(action)))
+	return job
+}
+
+func (a recoveryAttempt) waitForPromotion(ctx context.Context) {
+	GinkgoHelper()
+	By("Waiting for all Green peers to sync and the promotion decision to be available")
+	Eventually(func(g Gomega) {
+		current := a.cluster(ctx, g)
+		g.Expect(current.Status.BlueGreen.Phase).To(Equal(openbaov1alpha1.PhaseSyncing))
+		active := current.Status.Operations.Upgrade.Active
+		g.Expect(active).NotTo(BeNil())
+		g.Expect(active.ExecutionID).To(Equal(a.started.Status.BlueGreen.OperationID))
+		g.Expect(active.Stage).To(Equal(openbaov1alpha1.UpgradeStageAwaitingPromotion))
+		g.Expect(jobSucceeded(a.job(ctx, g, bluegreen.ActionWaitGreenSynced, ""))).To(BeTrue())
+	}, 20*time.Minute, framework.DefaultPollInterval).Should(Succeed())
+}
+
+// Change only the executor role. A missing role fails the Job without
+// replacing any of the policies installed by the operator.
+func (a recoveryAttempt) failPromotion(ctx context.Context) {
+	GinkgoHelper()
+	By("Requesting promotion with a missing upgrade role")
+	token := time.Now().UTC().Format(time.RFC3339Nano)
+	current := a.cluster(ctx, Default)
+	original := current.DeepCopy()
+	current.Spec.Upgrade.JWTAuthRole = invalidUpgradeJWTAuthRole
+	current.Spec.Upgrade.Requests = &openbaov1alpha1.UpgradeRequestConfig{Promote: token}
+	Expect(a.admin.Patch(ctx, current, client.MergeFrom(original))).To(Succeed())
+	Eventually(func(g Gomega) {
+		live := a.cluster(ctx, g)
+		g.Expect(live.Status.UpgradeRequests).NotTo(BeNil())
+		g.Expect(live.Status.UpgradeRequests.LastHandledPromote).To(Equal(token))
+		g.Expect(live.Status.BlueGreen.Phase).To(Equal(openbaov1alpha1.PhasePromoting))
+		job := a.job(ctx, g, bluegreen.ActionPromoteGreenVoters, "")
+		g.Expect(job.Spec.Template.Spec.Containers).NotTo(BeEmpty())
+		g.Expect(containerEnvValue(job.Spec.Template.Spec.Containers[0], constants.EnvUpgradeJWTAuthRole)).To(Equal(invalidUpgradeJWTAuthRole))
+		g.Expect(jobFailed(job)).To(BeTrue())
+	}, 20*time.Minute, framework.DefaultPollInterval).Should(Succeed())
+}
+
+func (a recoveryAttempt) restoreRole(ctx context.Context) {
+	GinkgoHelper()
+	current := a.cluster(ctx, Default)
+	original := current.DeepCopy()
+	current.Spec.Upgrade.JWTAuthRole = portauth.RoleNameUpgrade
+	Expect(a.admin.Patch(ctx, current, client.MergeFrom(original))).To(Succeed())
+}
+
+func (a recoveryAttempt) expectRecoveryHold(ctx context.Context, g Gomega, reason openbaov1alpha1.BreakGlassReason) *openbaov1alpha1.OpenBaoCluster {
+	GinkgoHelper()
+	live := a.cluster(ctx, g)
+	g.Expect(live.Status.BlueGreen.OperationID).To(Equal(a.started.Status.BlueGreen.OperationID))
+	g.Expect(live.Status.BlueGreen.RollbackStartTime).NotTo(BeNil())
+	g.Expect(live.Status.Operations.Upgrade.Active).NotTo(BeNil())
+	g.Expect(live.Status.Operations.Upgrade.Active.Stage).To(Equal(openbaov1alpha1.UpgradeStageRollingBack))
+	g.Expect(live.Status.Operations.Upgrade.Active.ExecutionID).To(Equal(a.started.Status.BlueGreen.OperationID))
+	hold := live.Status.BreakGlass
+	g.Expect(hold).NotTo(BeNil())
+	g.Expect(hold.Active).To(BeTrue())
+	g.Expect(hold.Reason).To(Equal(reason))
+	g.Expect(hold.Nonce).NotTo(BeEmpty())
+	return live
+}
+
+func (a recoveryAttempt) resumeRecovery(ctx context.Context, reason openbaov1alpha1.BreakGlassReason, action bluegreen.ExecutorAction) {
+	GinkgoHelper()
+	By("Repairing the upgrade role and checking that the failed Job still requires acknowledgement")
+	nonce := a.expectRecoveryHold(ctx, Default, reason).Status.BreakGlass.Nonce
+	// Keep the acknowledgement value out of failed assertions.
+	sameHold := func(live *openbaov1alpha1.OpenBaoCluster) bool { return live.Status.BreakGlass.Nonce == nonce }
+	failedUID := a.job(ctx, Default, action, rollbackRunID).UID
+	a.restoreRole(ctx)
+	Eventually(func(g Gomega) {
+		live := a.expectRecoveryHold(ctx, g, reason)
+		g.Expect(live.Spec.Upgrade.JWTAuthRole).To(Equal(portauth.RoleNameUpgrade))
+		g.Expect(sameHold(live)).To(BeTrue(), "repair must preserve the original hold")
+		g.Expect(live.Status.ObservedGeneration).To(Equal(live.Generation))
+		g.Expect(live.Status.BlueGreen.RollbackAttempt).To(BeZero())
+		failed := a.job(ctx, g, action, rollbackRunID)
+		g.Expect(failed.UID).To(Equal(failedUID))
+		g.Expect(jobFailed(failed)).To(BeTrue())
+		a.expectNoJob(ctx, g, action, "rollback-retry-1")
+	}, framework.DefaultLongWaitTimeout, framework.DefaultPollInterval).Should(Succeed())
+	By("Acknowledging the current hold and checking the replacement Job")
+	live := a.expectRecoveryHold(ctx, Default, reason)
+	original := live.DeepCopy()
+	Expect(sameHold(live)).To(BeTrue(), "only acknowledge the observed hold")
+	live.Spec.BreakGlassAck = nonce
+	Expect(a.admin.Patch(ctx, live, client.MergeFrom(original))).To(Succeed())
+	Eventually(func(g Gomega) {
+		current := a.cluster(ctx, g)
+		g.Expect(current.Status.BreakGlass).NotTo(BeNil())
+		g.Expect(current.Status.BreakGlass.Active).To(BeFalse())
+		g.Expect(current.Status.BreakGlass.AcknowledgedAt).NotTo(BeNil())
+		replacement := a.job(ctx, g, action, "rollback-retry-1")
+		g.Expect(jobSucceeded(replacement)).To(BeTrue())
+	}, framework.DefaultLongWaitTimeout, framework.DefaultPollInterval).Should(Succeed())
+}
+
+func (a recoveryAttempt) expectRolledBack(ctx context.Context, g Gomega) *openbaov1alpha1.OpenBaoCluster {
+	GinkgoHelper()
+	live := a.cluster(ctx, g)
+	bg := live.Status.BlueGreen
+	g.Expect(bg.Phase).To(Equal(openbaov1alpha1.PhaseIdle))
+	g.Expect(bg.BlueRevision).To(Equal(a.started.Status.BlueGreen.BlueRevision))
+	g.Expect(bg.GreenRevision).To(BeEmpty())
+	g.Expect(bg.RollbackStartTime).To(BeNil())
+	g.Expect(bg.JobFailureCount).To(BeZero())
+	g.Expect(live.Status.CurrentVersion).To(Equal(a.started.Status.CurrentVersion))
+	g.Expect(live.Status.OperationLock).To(BeNil())
+	report := live.Status.Operations.Upgrade
+	g.Expect(report.Active).To(BeNil())
+	g.Expect(report.Last).NotTo(BeNil())
+	g.Expect(report.Last.ExecutionID).To(Equal(a.started.Status.BlueGreen.OperationID))
+	g.Expect(report.Last.TargetVersion).To(Equal(a.started.Spec.Version))
+	g.Expect(report.Last.Outcome).To(Equal(openbaov1alpha1.UpgradeRolledBack))
+	return live
 }
 
 var _ = Describe("Upgrade Strategies", Label("upgrade", "upgrades", "cluster", "slow"), func() {
@@ -2222,7 +2447,7 @@ var _ = Describe("Upgrade Strategies", Label("upgrade", "upgrades", "cluster", "
 						constants.LabelOpenBaoComponent: upgrade.ComponentUpgrade,
 					},
 				)).To(Succeed())
-				waitSyncedJob := findUpgradeExecutorJob(waitSyncedJobs.Items, bluegreen.ActionWaitGreenSynced, "")
+				waitSyncedJob := firstUpgradeExecutorJob(waitSyncedJobs.Items, bluegreen.ActionWaitGreenSynced)
 				g.Expect(waitSyncedJob).NotTo(BeNil())
 				g.Expect(jobSucceeded(waitSyncedJob)).To(BeTrue(), "wait-green-synced should finish before the manual hold")
 
@@ -2619,7 +2844,7 @@ var _ = Describe("Upgrade Strategies", Label("upgrade", "upgrades", "cluster", "
 						constants.LabelOpenBaoComponent: upgrade.ComponentUpgrade,
 					},
 				)).To(Succeed())
-				waitSyncedJob := findUpgradeExecutorJob(waitSyncedJobs.Items, bluegreen.ActionWaitGreenSynced, "")
+				waitSyncedJob := firstUpgradeExecutorJob(waitSyncedJobs.Items, bluegreen.ActionWaitGreenSynced)
 				g.Expect(waitSyncedJob).NotTo(BeNil(), "wait-green-synced job should exist before validation hook is evaluated")
 				g.Expect(jobSucceeded(waitSyncedJob)).To(BeTrue(), "wait-green-synced should complete before the validation hook failure path runs")
 
@@ -2685,7 +2910,7 @@ var _ = Describe("Upgrade Strategies", Label("upgrade", "upgrades", "cluster", "
 						constants.LabelOpenBaoComponent: upgrade.ComponentUpgrade,
 					},
 				)).To(Succeed())
-				g.Expect(findUpgradeExecutorJob(jobs.Items, bluegreen.ActionPromoteGreenVoters, "")).To(BeNil(), "promotion job should never be created when the validation hook fails")
+				g.Expect(firstUpgradeExecutorJob(jobs.Items, bluegreen.ActionPromoteGreenVoters)).To(BeNil(), "promotion job should never be created when the validation hook fails")
 			}, time.Minute, 10*time.Second).Should(Succeed())
 
 			By("Verifying the original cluster remains readable after the failed upgrade")
@@ -2760,79 +2985,11 @@ var _ = Describe("Upgrade Strategies", Label("upgrade", "upgrades", "cluster", "
 				Skip("Failure test skipped")
 			}
 
-			// Deliberately remove upgrade capabilities so executor jobs fail and retry/abort logic is exercised.
-			brokenPolicyRequest := openbaov1alpha1.SelfInitRequest{
-				Name:      "override-upgrade-policy-broken",
-				Operation: openbaov1alpha1.SelfInitOperationUpdate,
-				Path:      "sys/policies/acl/openbao-operator-upgrade",
-				Policy: &openbaov1alpha1.SelfInitPolicy{
-					Policy: `path "sys/health" {
-  capabilities = ["read"]
-}`,
-				},
-			}
-
 			maxFailures := int32(2)
-			failureCluster = &openbaov1alpha1.OpenBaoCluster{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      "failure-cluster",
-					Namespace: tenantNamespace,
-				},
-				Spec: openbaov1alpha1.OpenBaoClusterSpec{
-					ControllerJWTMode: openbaov1alpha1.ControllerJWTModeTarget,
-					Profile:           openbaov1alpha1.ProfileDevelopment,
-					Version:           initialVersion,
-					Image:             fmt.Sprintf("openbao/openbao:%s", initialVersion),
-					Replicas:          3,
-					Upgrade: &openbaov1alpha1.UpgradeConfig{
-						Strategy: openbaov1alpha1.UpdateStrategyBlueGreen,
-						Image:    upgradeExecutorImage,
-						BlueGreen: &openbaov1alpha1.BlueGreenConfig{
-							AutoPromote:    true,
-							MaxJobFailures: &maxFailures,
-							AutoRollback: &openbaov1alpha1.AutoRollbackConfig{
-								Enabled:      true,
-								OnJobFailure: true,
-							},
-						},
-					},
-					InitContainer: &openbaov1alpha1.InitContainerConfig{
-						Enabled: true,
-						Image:   configInitImage,
-					},
-					SelfInit: &openbaov1alpha1.SelfInitConfig{
-						Enabled: true,
-						OIDC: &openbaov1alpha1.SelfInitOIDCConfig{
-							Enabled: true,
-						},
-						Requests: append([]openbaov1alpha1.SelfInitRequest{brokenPolicyRequest}, e2ehelpers.CreateE2ERequests(tenantNamespace)...),
-					},
-					TLS: openbaov1alpha1.TLSConfig{
-						Enabled:        true,
-						Mode:           openbaov1alpha1.TLSModeOperatorManaged,
-						RotationPeriod: "720h",
-					},
-					Storage: openbaov1alpha1.StorageConfig{
-						Size: "1Gi",
-					},
-					Network: &openbaov1alpha1.NetworkConfig{
-						APIServerCIDR:        apiServerCIDR,
-						APIServerEndpointIPs: apiServerEndpointIPs,
-						APIServerEgress:      framework.APIServerEgressForNetworkProfile(),
-					},
-					DeletionPolicy: openbaov1alpha1.DeletionPolicyDeleteAll,
-				},
-			}
-			Expect(admin.Create(ctx, failureCluster)).To(Succeed())
-
-			Eventually(func(g Gomega) {
-				updated := &openbaov1alpha1.OpenBaoCluster{}
-				g.Expect(admin.Get(ctx, types.NamespacedName{Name: failureCluster.Name, Namespace: tenantNamespace}, updated)).To(Succeed())
-				g.Expect(updated.Status.Initialized).To(BeTrue())
-				g.Expect(updated.Status.CurrentVersion).To(Equal(initialVersion))
-				g.Expect(updated.Status.BlueGreen).NotTo(BeNil())
-				g.Expect(updated.Status.BlueGreen.Phase).To(Equal(openbaov1alpha1.PhaseIdle))
-			}, framework.DefaultLongWaitTimeout, framework.DefaultPollInterval).Should(Succeed())
+			failureCluster = createRecoveryCluster(ctx, admin, tenantNamespace, "failure-cluster", initialVersion, openbaov1alpha1.BlueGreenConfig{
+				AutoPromote: true, MaxJobFailures: &maxFailures,
+				AutoRollback: &openbaov1alpha1.AutoRollbackConfig{Enabled: true, OnJobFailure: true},
+			})
 		})
 
 		AfterAll(func() {
@@ -2845,93 +3002,41 @@ var _ = Describe("Upgrade Strategies", Label("upgrade", "upgrades", "cluster", "
 			"e2e-anchor",
 			"case:upgrade-bluegreen-executor-failure-auto-abort",
 		), func() {
-			var failedEarlyAction bluegreen.ExecutorAction
-
-			By("Triggering a Blue/Green upgrade")
+			attempt := startRecoveryUpgrade(ctx, admin, failureCluster, targetVersion, invalidUpgradeJWTAuthRole)
+			By("Checking both failed attempts of the same early action")
 			Eventually(func(g Gomega) {
-				updated := &openbaov1alpha1.OpenBaoCluster{}
-				g.Expect(admin.Get(ctx, types.NamespacedName{Name: failureCluster.Name, Namespace: tenantNamespace}, updated)).To(Succeed())
-
-				original := updated.DeepCopy()
-				updated.Spec.Version = targetVersion
-				updated.Spec.Image = fmt.Sprintf("openbao/openbao:%s", targetVersion)
-				g.Expect(admin.Patch(ctx, updated, client.MergeFrom(original))).To(Succeed())
-			}, framework.DefaultWaitTimeout, framework.DefaultPollInterval).Should(Succeed())
-
-			By("Waiting for upgrade to enter an early execution phase")
-			Eventually(func(g Gomega) {
-				updated := &openbaov1alpha1.OpenBaoCluster{}
-				g.Expect(admin.Get(ctx, types.NamespacedName{Name: failureCluster.Name, Namespace: tenantNamespace}, updated)).To(Succeed())
-				g.Expect(updated.Status.BlueGreen).NotTo(BeNil())
-				g.Expect(updated.Status.BlueGreen.Phase).To(BeElementOf(
-					openbaov1alpha1.PhaseDeployingGreen,
-					openbaov1alpha1.PhaseJoiningMesh,
-					openbaov1alpha1.PhaseSyncing,
-					openbaov1alpha1.PhaseIdle,
-				))
-			}, 15*time.Minute, framework.DefaultPollInterval).Should(Succeed())
-
-			By("Verifying an initial early-phase executor job fails due to induced policy restriction")
-			Eventually(func(g Gomega) {
+				var failed bluegreen.ExecutorAction
 				jobs := &batchv1.JobList{}
-				g.Expect(admin.List(ctx, jobs,
-					client.InNamespace(tenantNamespace),
-					client.MatchingLabels{
-						constants.LabelAppInstance:      failureCluster.Name,
-						constants.LabelOpenBaoCluster:   failureCluster.Name,
-						constants.LabelOpenBaoComponent: upgrade.ComponentUpgrade,
-					},
-				)).To(Succeed())
-
-				candidates := []bluegreen.ExecutorAction{
-					bluegreen.ActionJoinGreenNonVoters,
-					bluegreen.ActionWaitGreenSynced,
-				}
-
-				var observed *batchv1.Job
-				for _, action := range candidates {
-					job := findUpgradeExecutorJob(jobs.Items, action, "")
-					if job == nil || !jobFailed(job) {
-						continue
+				g.Expect(admin.List(ctx, jobs, client.InNamespace(tenantNamespace), client.MatchingLabels{
+					constants.LabelOpenBaoCluster: failureCluster.Name, constants.LabelOpenBaoComponent: upgrade.ComponentUpgrade,
+				})).To(Succeed())
+				for _, action := range []bluegreen.ExecutorAction{bluegreen.ActionJoinGreenNonVoters, bluegreen.ActionWaitGreenSynced} {
+					if jobFailed(firstUpgradeExecutorJob(jobs.Items, action)) {
+						failed = action
+						break
 					}
-					failedEarlyAction = action
-					observed = job
-					break
 				}
-
-				g.Expect(observed).NotTo(BeNil(), "expected initial failed executor job for one of actions: %v", candidates)
+				g.Expect(failed).NotTo(BeEmpty())
+				g.Expect(jobFailed(attempt.job(ctx, g, failed, ""))).To(BeTrue())
+				g.Expect(jobFailed(attempt.job(ctx, g, failed, "retry-1"))).To(BeTrue())
+				g.Expect(firstUpgradeExecutorJob(jobs.Items, bluegreen.ActionPromoteGreenVoters)).To(BeNil())
 			}, 20*time.Minute, framework.DefaultPollInterval).Should(Succeed())
 
-			By("Verifying retry job for that action is created and also fails")
+			By("Checking automatic abort and the hold when peer removal also lacks access")
+			const reason = openbaov1alpha1.BreakGlassReasonRollbackCleanupPeerRemovalFailed
 			Eventually(func(g Gomega) {
-				g.Expect(failedEarlyAction).NotTo(BeEmpty(), "failed early-phase action should be discovered before retry assertion")
-
-				jobs := &batchv1.JobList{}
-				g.Expect(admin.List(ctx, jobs,
-					client.InNamespace(tenantNamespace),
-					client.MatchingLabels{
-						constants.LabelAppInstance:      failureCluster.Name,
-						constants.LabelOpenBaoCluster:   failureCluster.Name,
-						constants.LabelOpenBaoComponent: upgrade.ComponentUpgrade,
-					},
-				)).To(Succeed())
-
-				retryJob := findUpgradeExecutorJob(jobs.Items, failedEarlyAction, "retry-1")
-				g.Expect(retryJob).NotTo(BeNil(), "retry executor job should exist for action %s", failedEarlyAction)
-				g.Expect(jobFailed(retryJob)).To(BeTrue(), "retry executor job should fail for action %s", failedEarlyAction)
-			}, 20*time.Minute, framework.DefaultPollInterval).Should(Succeed())
-
-			By("Verifying threshold triggers early-phase abort and cluster returns to idle on original version")
+				live := attempt.expectRecoveryHold(ctx, g, reason)
+				g.Expect(live.Status.BlueGreen.Phase).To(Equal(openbaov1alpha1.PhaseRollbackCleanup))
+				g.Expect(jobFailed(attempt.job(ctx, g, bluegreen.ActionRemoveGreenPeers, rollbackRunID))).To(BeTrue())
+			}, framework.DefaultLongWaitTimeout, framework.DefaultPollInterval).Should(Succeed())
+			attempt.resumeRecovery(ctx, reason, bluegreen.ActionRemoveGreenPeers)
 			Eventually(func(g Gomega) {
-				updated := &openbaov1alpha1.OpenBaoCluster{}
-				g.Expect(admin.Get(ctx, types.NamespacedName{Name: failureCluster.Name, Namespace: tenantNamespace}, updated)).To(Succeed())
-				g.Expect(updated.Status.BlueGreen).NotTo(BeNil())
-				g.Expect(updated.Status.BlueGreen.Phase).To(Equal(openbaov1alpha1.PhaseIdle), "upgrade should return to idle after abort")
-				g.Expect(updated.Status.BlueGreen.GreenRevision).To(BeEmpty(), "green revision should be cleaned up on abort")
-				g.Expect(updated.Status.BlueGreen.RollbackStartTime).To(BeNil(), "early-phase failure should abort, not trigger rollback")
-				g.Expect(updated.Status.BlueGreen.JobFailureCount).To(Equal(int32(0)))
-				g.Expect(updated.Status.CurrentVersion).To(Equal(initialVersion), "current version should remain at initial version after abort")
-			}, 30*time.Minute, framework.DefaultPollInterval).Should(Succeed())
+				live := attempt.expectRolledBack(ctx, g)
+				g.Expect(live.Status.BreakGlass).NotTo(BeNil())
+				g.Expect(live.Status.BreakGlass.Active).To(BeFalse())
+				attempt.expectNoJob(ctx, g, bluegreen.ActionRepairConsensus, rollbackRunID)
+				attempt.expectNoJob(ctx, g, bluegreen.ActionPromoteGreenVoters, "")
+			}, framework.DefaultLongWaitTimeout, framework.DefaultPollInterval).Should(Succeed())
 		})
 	})
 
@@ -2959,68 +3064,10 @@ var _ = Describe("Upgrade Strategies", Label("upgrade", "upgrades", "cluster", "
 			}
 
 			maxFailures := int32(2)
-			autoPromote := false
-			rollbackFailCluster = &openbaov1alpha1.OpenBaoCluster{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      "rollback-failure-cluster",
-					Namespace: tenantNamespace,
-				},
-				Spec: openbaov1alpha1.OpenBaoClusterSpec{
-					ControllerJWTMode: openbaov1alpha1.ControllerJWTModeTarget,
-					Profile:           openbaov1alpha1.ProfileDevelopment,
-					Version:           initialVersion,
-					Image:             fmt.Sprintf("openbao/openbao:%s", initialVersion),
-					Replicas:          3,
-					Upgrade: &openbaov1alpha1.UpgradeConfig{
-						Strategy:    openbaov1alpha1.UpdateStrategyBlueGreen,
-						Image:       upgradeExecutorImage,
-						JWTAuthRole: portauth.RoleNameUpgrade,
-						BlueGreen: &openbaov1alpha1.BlueGreenConfig{
-							AutoPromote:    autoPromote,
-							MaxJobFailures: &maxFailures,
-							AutoRollback: &openbaov1alpha1.AutoRollbackConfig{
-								Enabled:      true,
-								OnJobFailure: true,
-							},
-						},
-					},
-					InitContainer: &openbaov1alpha1.InitContainerConfig{
-						Enabled: true,
-						Image:   configInitImage,
-					},
-					SelfInit: &openbaov1alpha1.SelfInitConfig{
-						Enabled:  true,
-						Requests: e2ehelpers.CreateE2ERequests(tenantNamespace),
-						OIDC: &openbaov1alpha1.SelfInitOIDCConfig{
-							Enabled: true,
-						},
-					},
-					TLS: openbaov1alpha1.TLSConfig{
-						Enabled:        true,
-						Mode:           openbaov1alpha1.TLSModeOperatorManaged,
-						RotationPeriod: "720h",
-					},
-					Storage: openbaov1alpha1.StorageConfig{
-						Size: "1Gi",
-					},
-					Network: &openbaov1alpha1.NetworkConfig{
-						APIServerCIDR:        apiServerCIDR,
-						APIServerEndpointIPs: apiServerEndpointIPs,
-						APIServerEgress:      framework.APIServerEgressForNetworkProfile(),
-					},
-					DeletionPolicy: openbaov1alpha1.DeletionPolicyDeleteAll,
-				},
-			}
-			Expect(admin.Create(ctx, rollbackFailCluster)).To(Succeed())
-
-			Eventually(func(g Gomega) {
-				updated := &openbaov1alpha1.OpenBaoCluster{}
-				g.Expect(admin.Get(ctx, types.NamespacedName{Name: rollbackFailCluster.Name, Namespace: tenantNamespace}, updated)).To(Succeed())
-				g.Expect(updated.Status.Initialized).To(BeTrue())
-				g.Expect(updated.Status.CurrentVersion).To(Equal(initialVersion))
-				g.Expect(updated.Status.BlueGreen).NotTo(BeNil())
-				g.Expect(updated.Status.BlueGreen.Phase).To(Equal(openbaov1alpha1.PhaseIdle))
-			}, framework.DefaultLongWaitTimeout, framework.DefaultPollInterval).Should(Succeed())
+			rollbackFailCluster = createRecoveryCluster(ctx, admin, tenantNamespace, "rollback-failure-cluster", initialVersion, openbaov1alpha1.BlueGreenConfig{
+				AutoPromote: false, MaxJobFailures: &maxFailures,
+				AutoRollback: &openbaov1alpha1.AutoRollbackConfig{Enabled: true, OnJobFailure: true},
+			})
 		})
 
 		AfterAll(func() {
@@ -3032,123 +3079,30 @@ var _ = Describe("Upgrade Strategies", Label("upgrade", "upgrades", "cluster", "
 		It("triggers late-phase rollback after promotion failures and recovers when auth is restored", Label(
 			"case:upgrade-strategies-triggers-late-phase-rollback-after-promotion-c44db935",
 		), func() {
-			By("Triggering a Blue/Green upgrade")
+			attempt := startRecoveryUpgrade(ctx, admin, rollbackFailCluster, targetVersion, portauth.RoleNameUpgrade)
+			attempt.waitForPromotion(ctx)
+			attempt.failPromotion(ctx)
+			By("Checking the retry captured the missing role before restoring access for recovery")
+			var retryUID types.UID
 			Eventually(func(g Gomega) {
-				updated := &openbaov1alpha1.OpenBaoCluster{}
-				g.Expect(admin.Get(ctx, types.NamespacedName{Name: rollbackFailCluster.Name, Namespace: tenantNamespace}, updated)).To(Succeed())
+				retry := attempt.job(ctx, g, bluegreen.ActionPromoteGreenVoters, "retry-1")
+				g.Expect(retry.Spec.Template.Spec.Containers).NotTo(BeEmpty())
+				g.Expect(containerEnvValue(retry.Spec.Template.Spec.Containers[0], constants.EnvUpgradeJWTAuthRole)).To(Equal(invalidUpgradeJWTAuthRole))
+				retryUID = retry.UID
+			}, framework.DefaultLongWaitTimeout, framework.DefaultPollInterval).Should(Succeed())
+			attempt.restoreRole(ctx)
 
-				original := updated.DeepCopy()
-				updated.Spec.Version = targetVersion
-				updated.Spec.Image = fmt.Sprintf("openbao/openbao:%s", targetVersion)
-				g.Expect(admin.Patch(ctx, updated, client.MergeFrom(original))).To(Succeed())
-			}, framework.DefaultWaitTimeout, framework.DefaultPollInterval).Should(Succeed())
-
-			By("Waiting for Syncing hold before sending a promote request")
+			By("Checking that the same retry failed and consensus repair succeeded without intervention")
 			Eventually(func(g Gomega) {
-				updated := &openbaov1alpha1.OpenBaoCluster{}
-				g.Expect(admin.Get(ctx, types.NamespacedName{Name: rollbackFailCluster.Name, Namespace: tenantNamespace}, updated)).To(Succeed())
-				g.Expect(updated.Status.BlueGreen).NotTo(BeNil())
-				g.Expect(updated.Status.BlueGreen.Phase).To(Equal(openbaov1alpha1.PhaseSyncing))
-				g.Expect(updated.Status.BlueGreen.GreenRevision).NotTo(BeEmpty())
+				retry := attempt.job(ctx, g, bluegreen.ActionPromoteGreenVoters, "retry-1")
+				g.Expect(retry.UID).To(Equal(retryUID))
+				g.Expect(jobFailed(retry)).To(BeTrue())
+				g.Expect(jobSucceeded(attempt.job(ctx, g, bluegreen.ActionRepairConsensus, rollbackRunID))).To(BeTrue())
 			}, 20*time.Minute, framework.DefaultPollInterval).Should(Succeed())
-
-			By("Verifying wait-green-synced completes before forcing promotion")
 			Eventually(func(g Gomega) {
-				jobs := &batchv1.JobList{}
-				g.Expect(admin.List(ctx, jobs,
-					client.InNamespace(tenantNamespace),
-					client.MatchingLabels{
-						constants.LabelAppInstance:      rollbackFailCluster.Name,
-						constants.LabelOpenBaoCluster:   rollbackFailCluster.Name,
-						constants.LabelOpenBaoComponent: upgrade.ComponentUpgrade,
-					},
-				)).To(Succeed())
-				waitSyncedJob := findUpgradeExecutorJob(jobs.Items, bluegreen.ActionWaitGreenSynced, "")
-				g.Expect(waitSyncedJob).NotTo(BeNil(), "wait-green-synced job should exist before promoting")
-				g.Expect(jobSucceeded(waitSyncedJob)).To(BeTrue(), "wait-green-synced job should succeed before promoting")
-			}, 20*time.Minute, framework.DefaultPollInterval).Should(Succeed())
-
-			promoteToken := time.Now().UTC().Format(time.RFC3339Nano)
-
-			By("Introducing a realistic temporary auth misconfiguration and sending a promote request")
-			Eventually(func(g Gomega) {
-				updated := &openbaov1alpha1.OpenBaoCluster{}
-				g.Expect(admin.Get(ctx, types.NamespacedName{Name: rollbackFailCluster.Name, Namespace: tenantNamespace}, updated)).To(Succeed())
-				original := updated.DeepCopy()
-				updated.Spec.Upgrade.JWTAuthRole = invalidUpgradeJWTAuthRole
-				if updated.Spec.Upgrade.Requests == nil {
-					updated.Spec.Upgrade.Requests = &openbaov1alpha1.UpgradeRequestConfig{}
-				}
-				updated.Spec.Upgrade.Requests.Promote = promoteToken
-				g.Expect(admin.Patch(ctx, updated, client.MergeFrom(original))).To(Succeed())
-			}, framework.DefaultWaitTimeout, framework.DefaultPollInterval).Should(Succeed())
-
-			By("Verifying the promote request is recorded before promotion starts")
-			Eventually(func(g Gomega) {
-				updated := &openbaov1alpha1.OpenBaoCluster{}
-				g.Expect(admin.Get(ctx, types.NamespacedName{Name: rollbackFailCluster.Name, Namespace: tenantNamespace}, updated)).To(Succeed())
-				g.Expect(updated.Status.UpgradeRequests).NotTo(BeNil())
-				g.Expect(updated.Status.UpgradeRequests.LastHandledPromote).To(Equal(promoteToken))
-			}, 20*time.Minute, framework.DefaultPollInterval).Should(Succeed())
-
-			By("Verifying promotion executor job fails")
-			Eventually(func(g Gomega) {
-				jobs := &batchv1.JobList{}
-				g.Expect(admin.List(ctx, jobs,
-					client.InNamespace(tenantNamespace),
-					client.MatchingLabels{
-						constants.LabelAppInstance:      rollbackFailCluster.Name,
-						constants.LabelOpenBaoCluster:   rollbackFailCluster.Name,
-						constants.LabelOpenBaoComponent: upgrade.ComponentUpgrade,
-					},
-				)).To(Succeed())
-				initialPromoteJob := findUpgradeExecutorJob(jobs.Items, bluegreen.ActionPromoteGreenVoters, "")
-				g.Expect(initialPromoteJob).NotTo(BeNil(), "initial promote job should exist")
-				g.Expect(jobFailed(initialPromoteJob)).To(BeTrue(), "initial promote job should fail")
-			}, 20*time.Minute, framework.DefaultPollInterval).Should(Succeed())
-
-			By("Verifying retry promotion job fails and triggers rollback threshold")
-			Eventually(func(g Gomega) {
-				jobs := &batchv1.JobList{}
-				g.Expect(admin.List(ctx, jobs,
-					client.InNamespace(tenantNamespace),
-					client.MatchingLabels{
-						constants.LabelAppInstance:      rollbackFailCluster.Name,
-						constants.LabelOpenBaoCluster:   rollbackFailCluster.Name,
-						constants.LabelOpenBaoComponent: upgrade.ComponentUpgrade,
-					},
-				)).To(Succeed())
-				retryPromoteJob := findUpgradeExecutorJob(jobs.Items, bluegreen.ActionPromoteGreenVoters, "retry-1")
-				g.Expect(retryPromoteJob).NotTo(BeNil(), "retry promote job should exist")
-				g.Expect(jobFailed(retryPromoteJob)).To(BeTrue(), "retry promote job should fail")
-			}, 20*time.Minute, framework.DefaultPollInterval).Should(Succeed())
-
-			By("Restoring JWT auth role so rollback automation can proceed")
-			Eventually(func(g Gomega) {
-				updated := &openbaov1alpha1.OpenBaoCluster{}
-				g.Expect(admin.Get(ctx, types.NamespacedName{Name: rollbackFailCluster.Name, Namespace: tenantNamespace}, updated)).To(Succeed())
-				original := updated.DeepCopy()
-				updated.Spec.Upgrade.JWTAuthRole = portauth.RoleNameUpgrade
-				g.Expect(admin.Patch(ctx, updated, client.MergeFrom(original))).To(Succeed())
-			}, framework.DefaultWaitTimeout, framework.DefaultPollInterval).Should(Succeed())
-
-			By("Verifying rollback was initiated")
-			Eventually(func(g Gomega) {
-				updated := &openbaov1alpha1.OpenBaoCluster{}
-				g.Expect(admin.Get(ctx, types.NamespacedName{Name: rollbackFailCluster.Name, Namespace: tenantNamespace}, updated)).To(Succeed())
-				g.Expect(updated.Status.BlueGreen).NotTo(BeNil())
-				g.Expect(updated.Status.BlueGreen.RollbackStartTime).NotTo(BeNil())
-			}, 15*time.Minute, framework.DefaultPollInterval).Should(Succeed())
-
-			By("Verifying rollback completes and cluster returns to stable initial version")
-			Eventually(func(g Gomega) {
-				updated := &openbaov1alpha1.OpenBaoCluster{}
-				g.Expect(admin.Get(ctx, types.NamespacedName{Name: rollbackFailCluster.Name, Namespace: tenantNamespace}, updated)).To(Succeed())
-				g.Expect(updated.Status.BlueGreen).NotTo(BeNil())
-				g.Expect(updated.Status.BlueGreen.Phase).To(Equal(openbaov1alpha1.PhaseIdle))
-				g.Expect(updated.Status.BlueGreen.GreenRevision).To(BeEmpty())
-				g.Expect(updated.Status.CurrentVersion).To(Equal(initialVersion))
-				g.Expect(updated.Status.BreakGlass).To(BeNil(), "rollback should recover without entering break glass")
+				live := attempt.expectRolledBack(ctx, g)
+				interventionRequired := live.Status.BreakGlass != nil
+				g.Expect(interventionRequired).To(BeFalse(), "rollback must complete without break glass")
 			}, 30*time.Minute, framework.DefaultPollInterval).Should(Succeed())
 		})
 	})
@@ -3159,6 +3113,7 @@ var _ = Describe("Upgrade Strategies", Label("upgrade", "upgrades", "cluster", "
 			tenantNamespace string
 			tenantFW        *framework.Framework
 			chaosCluster    *openbaov1alpha1.OpenBaoCluster
+			attempt         recoveryAttempt
 			initialVersion  string
 			targetVersion   string
 			admin           client.Client
@@ -3182,90 +3137,11 @@ var _ = Describe("Upgrade Strategies", Label("upgrade", "upgrades", "cluster", "
 				Skip(fmt.Sprintf("Safe mode chaos test skipped: from version (%s) equals to version (%s). Set E2E_UPGRADE_TO_VERSION to a different version to test upgrades.", initialVersion, targetVersion))
 			}
 
-			// For safe mode test, we need to manually restrict the upgrade policy
-			// to cause the repair job to fail. Bootstrap creates a full policy,
-			// so we define a request that runs AFTER bootstrap to overwrite it.
-			brokenPolicyRequest := openbaov1alpha1.SelfInitRequest{
-				Name:      "override-upgrade-policy-broken",
-				Operation: openbaov1alpha1.SelfInitOperationUpdate,
-				Path:      "sys/policies/acl/openbao-operator-upgrade",
-				Policy: &openbaov1alpha1.SelfInitPolicy{
-					Policy: `path "sys/health" {
-  capabilities = ["read"]
-}`,
-				},
-			}
-
-			e2eRequests := e2ehelpers.CreateE2ERequests(tenantNamespace)
-			adminRequests := e2ehelpers.CreateJWTPolicyRoleRequests(
-				tenantNamespace,
-				"default",
-				e2eAdminPolicyName,
-				e2eAdminRoleName,
-				`path "*" {
-  capabilities = ["create", "read", "update", "delete", "list", "sudo"]
-}`,
-			)
-
-			autoPromote := false
-			chaosCluster = &openbaov1alpha1.OpenBaoCluster{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      "safemode-chaos-cluster",
-					Namespace: tenantNamespace,
-				},
-				Spec: openbaov1alpha1.OpenBaoClusterSpec{
-					ControllerJWTMode: openbaov1alpha1.ControllerJWTModeTarget,
-					Profile:           openbaov1alpha1.ProfileDevelopment,
-					Version:           initialVersion,
-					Image:             fmt.Sprintf("openbao/openbao:%s", initialVersion),
-					Replicas:          3,
-					Upgrade: &openbaov1alpha1.UpgradeConfig{
-						Strategy: openbaov1alpha1.UpdateStrategyBlueGreen,
-						Image:    upgradeExecutorImage,
-						BlueGreen: &openbaov1alpha1.BlueGreenConfig{
-							AutoPromote: autoPromote,
-							Verification: &openbaov1alpha1.VerificationConfig{
-								MinSyncDuration: "30s",
-							},
-						},
-					},
-					InitContainer: &openbaov1alpha1.InitContainerConfig{
-						Enabled: true,
-						Image:   configInitImage,
-					},
-					SelfInit: &openbaov1alpha1.SelfInitConfig{
-						Enabled: true,
-						OIDC: &openbaov1alpha1.SelfInitOIDCConfig{
-							Enabled: true,
-						},
-						Requests: append(append([]openbaov1alpha1.SelfInitRequest{}, adminRequests...), append([]openbaov1alpha1.SelfInitRequest{brokenPolicyRequest}, e2eRequests...)...),
-					},
-					TLS: openbaov1alpha1.TLSConfig{
-						Enabled:        true,
-						Mode:           openbaov1alpha1.TLSModeOperatorManaged,
-						RotationPeriod: "720h",
-					},
-					Storage: openbaov1alpha1.StorageConfig{
-						Size: "1Gi",
-					},
-					Network: &openbaov1alpha1.NetworkConfig{
-						APIServerCIDR:        apiServerCIDR,
-						APIServerEndpointIPs: apiServerEndpointIPs,
-						APIServerEgress:      framework.APIServerEgressForNetworkProfile(),
-					},
-					DeletionPolicy: openbaov1alpha1.DeletionPolicyDeleteAll,
-				},
-			}
-			Expect(admin.Create(ctx, chaosCluster)).To(Succeed())
-
-			Eventually(func(g Gomega) {
-				updated := &openbaov1alpha1.OpenBaoCluster{}
-				g.Expect(admin.Get(ctx, types.NamespacedName{Name: chaosCluster.Name, Namespace: tenantNamespace}, updated)).To(Succeed())
-				g.Expect(updated.Status.Initialized).To(BeTrue(), "cluster should be initialized")
-				g.Expect(updated.Status.CurrentVersion).To(Equal(initialVersion), "current version should match initial version")
-				g.Expect(updated.Status.BlueGreen).NotTo(BeNil(), "blue/green status should be initialized")
-				g.Expect(updated.Status.BlueGreen.Phase).To(Equal(openbaov1alpha1.PhaseIdle), "initial blue/green phase should be Idle")
-			}, framework.DefaultLongWaitTimeout, framework.DefaultPollInterval).Should(Succeed())
+			chaosCluster = createRecoveryCluster(ctx, admin, tenantNamespace, "safemode-chaos-cluster", initialVersion, openbaov1alpha1.BlueGreenConfig{
+				AutoPromote:  false,
+				AutoRollback: &openbaov1alpha1.AutoRollbackConfig{Enabled: false},
+				Verification: &openbaov1alpha1.VerificationConfig{MinSyncDuration: "30s"},
+			})
 		})
 
 		AfterAll(func() {
@@ -3285,7 +3161,6 @@ var _ = Describe("Upgrade Strategies", Label("upgrade", "upgrades", "cluster", "
 				constants.LabelOpenBaoComponent: "backup",
 			}
 
-			// Enable KV engine (idempotent)
 			Eventually(func(g Gomega) {
 				baoAddr, err := e2ehelpers.ResolveActiveOpenBaoAddress(ctx, admin, tenantNamespace, chaosCluster.Name)
 				g.Expect(err).NotTo(HaveOccurred())
@@ -3293,27 +3168,8 @@ var _ = Describe("Upgrade Strategies", Label("upgrade", "upgrades", "cluster", "
 				g.Expect(err).NotTo(HaveOccurred())
 			}, framework.DefaultLongWaitTimeout, 10*time.Second).Should(Succeed(), "Failed to write pre-upgrade secret")
 
-			By("Triggering a Blue/Green upgrade")
-			Eventually(func(g Gomega) {
-				updated := &openbaov1alpha1.OpenBaoCluster{}
-				g.Expect(admin.Get(ctx, types.NamespacedName{Name: chaosCluster.Name, Namespace: tenantNamespace}, updated)).To(Succeed())
-
-				original := updated.DeepCopy()
-				updated.Spec.Version = targetVersion
-				updated.Spec.Image = fmt.Sprintf("openbao/openbao:%s", targetVersion)
-
-				g.Expect(admin.Patch(ctx, updated, client.MergeFrom(original))).To(Succeed())
-			}, framework.DefaultWaitTimeout, framework.DefaultPollInterval).Should(Succeed())
-
-			By("Waiting for Green revision to be created")
-			Eventually(func(g Gomega) {
-				updated := &openbaov1alpha1.OpenBaoCluster{}
-				g.Expect(admin.Get(ctx, types.NamespacedName{Name: chaosCluster.Name, Namespace: tenantNamespace}, updated)).To(Succeed())
-				g.Expect(updated.Status.BlueGreen).NotTo(BeNil())
-				g.Expect(updated.Status.BlueGreen.Phase).NotTo(Equal(openbaov1alpha1.PhaseIdle))
-				g.Expect(updated.Status.BlueGreen.GreenRevision).NotTo(BeEmpty())
-				g.Expect(updated.Status.BlueGreen.GreenRevision).NotTo(BeEmpty())
-			}, 15*time.Minute, 10*time.Second).Should(Succeed())
+			attempt = startRecoveryUpgrade(ctx, admin, chaosCluster, targetVersion, portauth.RoleNameUpgrade)
+			attempt.waitForPromotion(ctx)
 
 			By("Verifying Blue pods are still on initial version and Green pods are on target version")
 			Eventually(func(g Gomega) {
@@ -3329,7 +3185,7 @@ var _ = Describe("Upgrade Strategies", Label("upgrade", "upgrades", "cluster", "
 					client.InNamespace(tenantNamespace),
 					client.MatchingLabels{constants.LabelOpenBaoRevision: blueRevision},
 				)).To(Succeed())
-				g.Expect(bluePods.Items).NotTo(BeEmpty(), "Blue pods should exist")
+				g.Expect(bluePods.Items).To(HaveLen(int(chaosCluster.Spec.Replicas)))
 				for _, pod := range bluePods.Items {
 					e2ehelpers.ExpectOpenBaoPodVersion(g, pod, initialVersion)
 				}
@@ -3340,65 +3196,33 @@ var _ = Describe("Upgrade Strategies", Label("upgrade", "upgrades", "cluster", "
 					client.InNamespace(tenantNamespace),
 					client.MatchingLabels{constants.LabelOpenBaoRevision: greenRevision},
 				)).To(Succeed())
-				// Green pods might still be starting, but if they exist, they must be correct
+				g.Expect(greenPods.Items).To(HaveLen(int(chaosCluster.Spec.Replicas)))
 				for _, pod := range greenPods.Items {
 					e2ehelpers.ExpectOpenBaoPodVersion(g, pod, targetVersion)
 				}
 			}, framework.DefaultWaitTimeout, framework.DefaultPollInterval).Should(Succeed())
 
-			By("Forcing rollback")
+			// Manual rollback requires consensus repair once promotion has started.
+			// Wait for the failed Job to finish before requesting rollback.
+			attempt.failPromotion(ctx)
+			By("Requesting rollback from the failed promotion")
+			rollback := time.Now().UTC().Format(time.RFC3339Nano)
+			live := attempt.cluster(ctx, Default)
+			original := live.DeepCopy()
+			Expect(live.Spec.Upgrade.Requests).NotTo(BeNil())
+			live.Spec.Upgrade.Requests.Rollback = rollback
+			Expect(admin.Patch(ctx, live, client.MergeFrom(original))).To(Succeed())
+
+			By("Checking that the consensus repair Job failed and the same execution is held")
 			Eventually(func(g Gomega) {
-				updated := &openbaov1alpha1.OpenBaoCluster{}
-				g.Expect(admin.Get(ctx, types.NamespacedName{Name: chaosCluster.Name, Namespace: tenantNamespace}, updated)).To(Succeed())
-
-				original := updated.DeepCopy()
-				if updated.Spec.Upgrade == nil {
-					updated.Spec.Upgrade = &openbaov1alpha1.UpgradeConfig{}
-				}
-				if updated.Spec.Upgrade.Requests == nil {
-					updated.Spec.Upgrade.Requests = &openbaov1alpha1.UpgradeRequestConfig{}
-				}
-				updated.Spec.Upgrade.Requests.Rollback = time.Now().UTC().Format(time.RFC3339Nano)
-
-				g.Expect(admin.Patch(ctx, updated, client.MergeFrom(original))).To(Succeed())
-			}, framework.DefaultWaitTimeout, framework.DefaultPollInterval).Should(Succeed())
-
-			By("Waiting for rollback to start")
-			Eventually(func(g Gomega) {
-				updated := &openbaov1alpha1.OpenBaoCluster{}
-				g.Expect(admin.Get(ctx, types.NamespacedName{Name: chaosCluster.Name, Namespace: tenantNamespace}, updated)).To(Succeed())
-				g.Expect(updated.Status.BlueGreen).NotTo(BeNil())
-				g.Expect(updated.Status.BlueGreen.Phase).To(Equal(openbaov1alpha1.PhaseRollingBack))
-			}, framework.DefaultLongWaitTimeout, framework.DefaultPollInterval).Should(Succeed())
-
-			var rollbackRepairJobName string
-			By("Finding the rollback consensus repair job")
-			Eventually(func(g Gomega) {
-				jobs := &batchv1.JobList{}
-				g.Expect(admin.List(ctx, jobs,
-					client.InNamespace(tenantNamespace),
-					client.MatchingLabels{
-						constants.LabelOpenBaoCluster:   chaosCluster.Name,
-						constants.LabelOpenBaoComponent: upgrade.ComponentUpgrade,
-					},
-				)).To(Succeed())
-
-				job := findUpgradeExecutorJob(jobs.Items, bluegreen.ActionRepairConsensus, rollbackRunID)
-				g.Expect(job).NotTo(BeNil(), "rollback repair job should exist")
-				rollbackRepairJobName = job.Name
-			}, framework.DefaultLongWaitTimeout, framework.DefaultPollInterval).Should(Succeed())
-
-			By("Waiting for the rollback consensus repair job to fail")
-			Eventually(func(g Gomega) {
-				job := &batchv1.Job{}
-				g.Expect(admin.Get(ctx, types.NamespacedName{Name: rollbackRepairJobName, Namespace: tenantNamespace}, job)).To(Succeed())
-				g.Expect(jobFailed(job)).To(BeTrue(), "rollback repair job should fail")
+				current := attempt.expectRecoveryHold(ctx, g, openbaov1alpha1.BreakGlassReasonRollbackConsensusRepairFailed)
+				g.Expect(current.Status.UpgradeRequests).NotTo(BeNil())
+				g.Expect(current.Status.UpgradeRequests.LastHandledRollback).To(Equal(rollback))
+				g.Expect(current.Status.BlueGreen.Phase).To(Equal(openbaov1alpha1.PhaseRollingBack))
+				g.Expect(jobFailed(attempt.job(ctx, g, bluegreen.ActionRepairConsensus, rollbackRunID))).To(BeTrue())
 			}, framework.DefaultLongWaitTimeout, framework.DefaultPollInterval).Should(Succeed())
 
 			By("Verifying secret persists in safe mode")
-			// Secret should still be there as we are technically still on the Blue cluster (or the active one)
-			// even if we are in safe mode/break glass state.
-			secretPath = "secret/safemode-test"
 			Eventually(func(g Gomega) {
 				baoAddr, err := e2ehelpers.ResolveActiveOpenBaoAddress(ctx, admin, tenantNamespace, chaosCluster.Name)
 				g.Expect(err).NotTo(HaveOccurred())
@@ -3407,78 +3231,18 @@ var _ = Describe("Upgrade Strategies", Label("upgrade", "upgrades", "cluster", "
 				g.Expect(secretVal).To(Equal("bar"))
 			}, framework.DefaultWaitTimeout, framework.DefaultPollInterval).Should(Succeed())
 
-			By("Asserting safe mode is set on the cluster")
-			Eventually(func(g Gomega) {
-				updated := &openbaov1alpha1.OpenBaoCluster{}
-				g.Expect(admin.Get(ctx, types.NamespacedName{Name: chaosCluster.Name, Namespace: tenantNamespace}, updated)).To(Succeed())
-				g.Expect(updated.Status.BreakGlass).NotTo(BeNil(), "BreakGlass status should be set")
-				g.Expect(updated.Status.BreakGlass.Active).To(BeTrue(), "BreakGlass should be active")
-				g.Expect(updated.Status.BreakGlass.Reason).To(Equal(openbaov1alpha1.BreakGlassReasonRollbackConsensusRepairFailed), "BreakGlass reason should match")
-				g.Expect(updated.Status.BreakGlass.Nonce).NotTo(BeEmpty(), "BreakGlass nonce should be set")
-			}, framework.DefaultLongWaitTimeout, framework.DefaultPollInterval).Should(Succeed())
+			attempt.expectRecoveryHold(ctx, Default, openbaov1alpha1.BreakGlassReasonRollbackConsensusRepairFailed)
 		})
 
-		It("acknowledges break glass and resumes rollback after the upgrade policy is repaired", Label(
+		It("acknowledges break glass and resumes rollback after the upgrade role is repaired", Label(
 			"case:upgrade-bluegreen-safe-mode-break-glass-recovery",
 		), func() {
-			By("Repairing the broken upgrade policy inside OpenBao")
-			bypassLabels := map[string]string{
-				constants.LabelOpenBaoCluster:   chaosCluster.Name,
-				constants.LabelOpenBaoComponent: "backup",
-			}
+			attempt.resumeRecovery(ctx, openbaov1alpha1.BreakGlassReasonRollbackConsensusRepairFailed, bluegreen.ActionRepairConsensus)
+			By("Checking the original cluster version and the rollback result after recovery")
 			Eventually(func(g Gomega) {
-				baoAddr, err := e2ehelpers.ResolveActiveOpenBaoAddress(ctx, admin, tenantNamespace, chaosCluster.Name)
-				g.Expect(err).NotTo(HaveOccurred())
-				_, err = e2ehelpers.RunCommandViaJWT(
-					ctx,
-					cfg,
-					admin,
-					tenantNamespace,
-					openBaoImage,
-					baoAddr,
-					"default",
-					e2eAdminRoleName,
-					bypassLabels,
-					policyWriteCommand("openbao-operator-upgrade", `path "*" { capabilities = ["create", "read", "update", "delete", "list", "sudo"] }`),
-				)
-				g.Expect(err).NotTo(HaveOccurred())
-			}, framework.DefaultLongWaitTimeout, framework.DefaultPollInterval).Should(Succeed())
-
-			By("Acknowledging break glass with the current nonce")
-			Eventually(func(g Gomega) {
-				updated := &openbaov1alpha1.OpenBaoCluster{}
-				g.Expect(admin.Get(ctx, types.NamespacedName{Name: chaosCluster.Name, Namespace: tenantNamespace}, updated)).To(Succeed())
-				g.Expect(updated.Status.BreakGlass).NotTo(BeNil())
-				g.Expect(updated.Status.BreakGlass.Active).To(BeTrue())
-				g.Expect(updated.Status.BreakGlass.Nonce).NotTo(BeEmpty())
-
-				original := updated.DeepCopy()
-				updated.Spec.BreakGlassAck = updated.Status.BreakGlass.Nonce
-				g.Expect(admin.Patch(ctx, updated, client.MergeFrom(original))).To(Succeed())
-			}, framework.DefaultWaitTimeout, framework.DefaultPollInterval).Should(Succeed())
-			Expect(tenantFW.TriggerReconcile(ctx, chaosCluster.Name)).To(Succeed())
-
-			By("Verifying break glass deactivates and rollback resumes")
-			Eventually(func(g Gomega) {
-				updated := &openbaov1alpha1.OpenBaoCluster{}
-				g.Expect(admin.Get(ctx, types.NamespacedName{Name: chaosCluster.Name, Namespace: tenantNamespace}, updated)).To(Succeed())
-				g.Expect(updated.Status.BreakGlass).NotTo(BeNil())
-				g.Expect(updated.Status.BreakGlass.Active).To(BeFalse())
-				g.Expect(updated.Status.BreakGlass.AcknowledgedAt).NotTo(BeNil())
-				g.Expect(updated.Status.BlueGreen).NotTo(BeNil())
-				g.Expect(updated.Status.BlueGreen.RollbackAttempt).To(BeNumerically(">=", 1))
-			}, framework.DefaultLongWaitTimeout, framework.DefaultPollInterval).Should(Succeed())
-
-			By("Verifying rollback completes and the cluster returns to the original version")
-			Eventually(func(g Gomega) {
-				updated := &openbaov1alpha1.OpenBaoCluster{}
-				g.Expect(admin.Get(ctx, types.NamespacedName{Name: chaosCluster.Name, Namespace: tenantNamespace}, updated)).To(Succeed())
-				g.Expect(updated.Status.BlueGreen).NotTo(BeNil())
-				g.Expect(updated.Status.BlueGreen.Phase).To(Equal(openbaov1alpha1.PhaseIdle))
-				g.Expect(updated.Status.BlueGreen.GreenRevision).To(BeEmpty())
-				g.Expect(updated.Status.CurrentVersion).To(Equal(initialVersion))
-				g.Expect(updated.Status.BreakGlass).NotTo(BeNil())
-				g.Expect(updated.Status.BreakGlass.Active).To(BeFalse())
+				live := attempt.expectRolledBack(ctx, g)
+				g.Expect(live.Status.BreakGlass).NotTo(BeNil())
+				g.Expect(live.Status.BreakGlass.Active).To(BeFalse())
 			}, 30*time.Minute, framework.DefaultPollInterval).Should(Succeed())
 		})
 	})
