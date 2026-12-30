@@ -70,7 +70,10 @@ func TestSingleVoterReaderRecoveryRequiresObservedPrefixHold(t *testing.T) {
 }
 
 func TestSingleVoterWithdrawalWithMissingReadSet(t *testing.T) {
-	for _, change := range []string{"new pool", "remaining Pod", "remaining claim", "remaining peer", "voter in another pool", "no leader", "unknown membership", "status lag"} {
+	for _, change := range []string{
+		"new pool", "remaining Pod", "remaining claim", "remaining peer", "missing peer address", "voter in another pool", "no leader", "unknown membership",
+		"status lag", "ready reader", "registered reader", "bound claim",
+	} {
 		t.Run(change, func(t *testing.T) {
 			ctx := t.Context()
 			m, c, v, raft := voterTemplateFixture(t)
@@ -98,8 +101,15 @@ func TestSingleVoterWithdrawalWithMissingReadSet(t *testing.T) {
 			case "remaining claim":
 				meta.Name = dataVolumeName + "-" + meta.Name
 				require.NoError(t, m.client.Create(ctx, &corev1.PersistentVolumeClaim{ObjectMeta: meta}))
-			case "remaining peer":
+			case "missing peer address":
 				raft.configuration.Config.Servers = append(raft.configuration.Config.Servers, portopenbao.RaftServer{NodeID: meta.Name})
+			case "remaining peer":
+				raft.configuration.Config.Servers = append(raft.configuration.Config.Servers, portopenbao.RaftServer{
+					NodeID: meta.Name, Address: fmt.Sprintf("%s.%s.%s.svc:8201", meta.Name, c.Name, c.Namespace),
+				})
+				members, err := portopenbao.MembersByPod(c, raft.configuration)
+				require.NoError(t, err)
+				require.True(t, members.HasVoters(v.Name, 1), "voter coverage alone does not exclude a reader")
 			case "voter in another pool":
 				raft.configuration.Config.Servers[0].Address = "other-0.bao.ns.svc:8201"
 			case "no leader":
@@ -108,6 +118,12 @@ func TestSingleVoterWithdrawalWithMissingReadSet(t *testing.T) {
 				raft.configuration = nil
 			case "status lag":
 				c.Status.ReadReplicas = &api.ReadReplicaStatus{HealthyReplicas: 1}
+			case "ready reader":
+				c.Status.ReadReplicas = &api.ReadReplicaStatus{ReadyReplicas: 1}
+			case "registered reader":
+				c.Status.ReadReplicas = &api.ReadReplicaStatus{RegisteredReplicas: 1}
+			case "bound claim":
+				c.Status.ReadReplicas = &api.ReadReplicaStatus{Storage: api.ReadReplicaStorageStatus{BoundPVCs: 1}}
 			}
 			err := m.guardPoolsOnWithdrawal(ctx, c, readVoterTemplate(v), desired)
 			if change == "new pool" {
@@ -354,6 +370,7 @@ func configureReaderDrain(cluster *api.OpenBaoCluster, reads *appsv1.StatefulSet
 	reads.Status = appsv1.StatefulSetStatus{ObservedGeneration: reads.Generation}
 	switch change {
 	case "drained":
+		cluster.Status.ReadReplicas = &api.ReadReplicaStatus{Storage: api.ReadReplicaStorageStatus{BoundPVCs: 1}}
 		return true
 	case "drained older image":
 		reads.Annotations[constants.AnnotationResolvedMainImage] = "earlier"

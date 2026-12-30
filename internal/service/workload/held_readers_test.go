@@ -145,3 +145,31 @@ func TestHeldReadersDuringRetarget(t *testing.T) {
 		})
 	}
 }
+
+func TestHeldReaderRegistrationBeforePodReadiness(t *testing.T) {
+	const target = "example.test/bao:2.7.2"
+	const version = "2.7.2"
+	reads := &appsv1.StatefulSet{
+		ObjectMeta: metav1.ObjectMeta{Name: "bao-read", Namespace: "test", UID: "read-set", Annotations: map[string]string{constants.AnnotationResolvedMainImage: target}},
+		Spec:       appsv1.StatefulSetSpec{Replicas: ptr.To(int32(1))},
+	}
+	pod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: reads.Name + "-0", Namespace: reads.Namespace, UID: "reader",
+			OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(reads, appsv1.SchemeGroupVersion.WithKind("StatefulSet"))}},
+		Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: constants.ContainerBao, Image: target}}},
+	}
+	check := func() error {
+		c := fake.NewClientBuilder().WithScheme(testScheme).WithObjects(pod).Build()
+		_, err := NewManager(c, testScheme, "").WithReader(c).checkHeldReaders(t.Context(), reads, "original", version)
+		return err
+	}
+	pod.Status.ContainerStatuses = []corev1.ContainerStatus{{
+		Name: constants.ContainerBao, Ready: true,
+		State:                corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "CrashLoopBackOff"}},
+		LastTerminationState: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 1}},
+	}}
+	require.ErrorIs(t, check(), portworkload.ErrVoterTemplateRolloutPending, "a ready container contradicts a failed launch")
+	pod.Status.ContainerStatuses[0].State = corev1.ContainerState{Running: &corev1.ContainerStateRunning{}}
+	pod.Labels = map[string]string{portopenbao.LabelVersion: version}
+	require.NoError(t, check(), "a matching registration can precede Pod readiness")
+}

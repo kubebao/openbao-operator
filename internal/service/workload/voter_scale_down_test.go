@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -87,6 +88,11 @@ func TestPlanVoterScaleDown(t *testing.T) {
 		}},
 		{name: "deferred", want: waitForVoterPublication, mutate: func(_ *api.OpenBaoCluster, s *appsv1.StatefulSet) {
 			s.Annotations[constants.AnnotationVoterRolloutTemplate] = deferredVoterTemplate + "template"
+		}},
+		{name: "deferred fingerprint cannot publish a repair", want: waitForVoterPublication, mutate: func(_ *api.OpenBaoCluster, s *appsv1.StatefulSet) {
+			s.Annotations[constants.AnnotationVoterRolloutTemplate] = deferredVoterTemplate + "template"
+			s.Annotations[constants.AnnotationVoterTemplateRepair] = s.Annotations[constants.AnnotationVoterRolloutTemplate]
+			s.Spec.UpdateStrategy = appsv1.StatefulSetUpdateStrategy{Type: appsv1.OnDeleteStatefulSetStrategyType}
 		}},
 		{name: "repair without OnDelete", want: waitForVoterPublication, mutate: func(_ *api.OpenBaoCluster, s *appsv1.StatefulSet) {
 			s.Annotations[constants.AnnotationVoterTemplateRepair] = "template"
@@ -333,7 +339,8 @@ func TestPrefixUpgradePublicationRequiresMatchingEvidence(t *testing.T) {
 	}
 }
 
-func TestFrozenVoterUpgradeEvidence(t *testing.T) {
+func frozenUpgradeFixture(t *testing.T) (*Manager, *api.OpenBaoCluster, *appsv1.StatefulSet) {
+	t.Helper()
 	m, cluster, sts, _ := voterTemplateFixture(t)
 	cluster.Status.CurrentVersion = previousVoterVersion
 	sts.Annotations[constants.AnnotationOpenBaoOwnerUID] = string(cluster.UID)
@@ -342,7 +349,13 @@ func TestFrozenVoterUpgradeEvidence(t *testing.T) {
 	sts.Annotations[constants.AnnotationVoterRolloutTemplate] = strings.Repeat("a", 64)
 	sts.Spec.Template.Spec.Containers[0].Image = cluster.Spec.Image
 	*sts.Spec.UpdateStrategy.RollingUpdate.Partition = 3
-	sts.Status.Replicas, sts.Status.CurrentReplicas, sts.Status.ReadyReplicas = 3, 3, 2
+	sts.Status.Replicas, sts.Status.CurrentReplicas, sts.Status.ReadyReplicas = 3, 3, 3
+	return m, cluster, sts
+}
+
+func TestFrozenVoterUpgradeEvidence(t *testing.T) {
+	m, cluster, sts := frozenUpgradeFixture(t)
+	sts.Status.ReadyReplicas--
 
 	// A full partition can protect a legacy template during recovery even
 	// when a voter is unavailable. AdminOps needs an exact target version.
@@ -378,6 +391,37 @@ func TestFrozenVoterUpgradeEvidence(t *testing.T) {
 	}
 }
 
+func TestFrozenVoterReadRecoveryBeforeRelease(t *testing.T) {
+	_, cluster, sts := frozenUpgradeFixture(t)
+	cluster.Generation++
+	cluster.Spec.Replicas = 5 // A late edit must not change the accepted population.
+	sts.Annotations[constants.AnnotationVoterTemplateVersion] = cluster.Spec.Version
+	now := metav1.Now()
+	cluster.Status.Upgrade = &api.UpgradeProgress{
+		ExecutionID: "attempt", StartedAt: &now, CurrentPartition: 3,
+		Inputs: &api.RollingUpgradeInputs{Replicas: 3}, TargetVersion: cluster.Spec.Version,
+	}
+	published, ok := FrozenVoterPublicationForReadRecovery(cluster, sts)
+	require.True(t, ok)
+	require.EqualValues(t, 3, published.Replicas)
+	for name, change := range map[string]func(*api.UpgradeProgress){
+		"missing start":       func(p *api.UpgradeProgress) { p.StartedAt = nil },
+		"missing execution":   func(p *api.UpgradeProgress) { p.ExecutionID = "" },
+		"different count":     func(p *api.UpgradeProgress) { p.Inputs.Replicas++ },
+		"released partition":  func(p *api.UpgradeProgress) { p.CurrentPartition-- },
+		"completed voter":     func(p *api.UpgradeProgress) { p.CompletedPods = []int32{2} },
+		"leader stepped down": func(p *api.UpgradeProgress) { p.LastStepDownTime = &now },
+	} {
+		t.Run(name, func(t *testing.T) {
+			changed := cluster.DeepCopy()
+			change(changed.Status.Upgrade)
+			publication, frozen := FrozenVoterPublicationForReadRecovery(changed, sts)
+			require.False(t, frozen)
+			require.Empty(t, publication)
+		})
+	}
+}
+
 func TestFrozenVoterPublicationReplicas(t *testing.T) {
 	for _, tt := range []struct {
 		name   string
@@ -385,6 +429,9 @@ func TestFrozenVoterPublicationReplicas(t *testing.T) {
 		action VoterAction
 	}{
 		{name: "same target at an earlier generation", action: RefreshVoterUpgrade},
+		{name: "legacy rollout marker", action: RefreshVoterUpgrade, change: func(s *appsv1.StatefulSet) {
+			s.Annotations[constants.AnnotationVoterRolloutTemplate] = "template"
+		}},
 		{name: "unknown target", action: FinishVoterRollout, change: func(s *appsv1.StatefulSet) {
 			delete(s.Annotations, constants.AnnotationVoterTemplateVersion)
 		}},
@@ -392,22 +439,21 @@ func TestFrozenVoterPublicationReplicas(t *testing.T) {
 			s.Annotations[constants.AnnotationVoterTemplateVersion] = requestedVoterVersion
 		}},
 		{name: "another cluster", change: func(s *appsv1.StatefulSet) { s.OwnerReferences[0].UID = "other-cluster" }},
+		{name: "retry hold", change: func(s *appsv1.StatefulSet) {
+			s.Annotations[constants.AnnotationVoterRetryHold] = voterRetryHoldValue
+		}},
+		{name: "repair hold", change: func(s *appsv1.StatefulSet) {
+			s.Annotations[constants.AnnotationVoterTemplateRepair] = s.Annotations[constants.AnnotationVoterRolloutTemplate]
+		}},
 		{name: "unobserved write", change: func(s *appsv1.StatefulSet) { s.Generation++ }},
 		{name: "unready voter", change: func(s *appsv1.StatefulSet) { s.Status.ReadyReplicas-- }},
 		{name: "partition released", change: func(s *appsv1.StatefulSet) { *s.Spec.UpdateStrategy.RollingUpdate.Partition-- }},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			_, cluster, sts, _ := voterTemplateFixture(t)
+			_, cluster, sts := frozenUpgradeFixture(t)
 			cluster.Generation++
 			cluster.Spec.Replicas = 1
-			cluster.Status.CurrentVersion = previousVoterVersion
-			sts.Annotations[constants.AnnotationOpenBaoOwnerUID] = string(cluster.UID)
-			sts.Annotations[constants.AnnotationClusterGeneration] = "1"
-			sts.Annotations[constants.AnnotationResolvedMainImage] = cluster.Spec.Image
 			sts.Annotations[constants.AnnotationVoterTemplateVersion] = cluster.Spec.Version
-			sts.Spec.Template.Spec.Containers[0].Image = cluster.Spec.Image
-			*sts.Spec.UpdateStrategy.RollingUpdate.Partition = 3
-			sts.Status.Replicas, sts.Status.CurrentReplicas, sts.Status.ReadyReplicas = 3, 3, 3
 			if tt.change != nil {
 				tt.change(sts)
 			}
@@ -520,9 +566,12 @@ func TestCurrentVotersMatchPublication(t *testing.T) {
 				pod.Status = status
 				require.NoError(t, m.client.Status().Update(t.Context(), pod))
 			}
-			matches, err := m.currentVotersMatchPublication(t.Context(), readVoterTemplate(sts), cluster.Status.CurrentVersion)
-			require.NoError(t, err)
-			require.Equal(t, tt.want, matches)
+			err := m.checkVoterImages(t.Context(), readVoterTemplate(sts), cluster.Status.CurrentVersion)
+			if tt.want {
+				require.NoError(t, err)
+			} else {
+				require.ErrorIs(t, err, portworkload.ErrVoterTemplateRolloutPending)
+			}
 		})
 	}
 }
