@@ -75,12 +75,9 @@ func (m *Manager) acceptLateSnapshot(ctx context.Context, c *api.OpenBaoCluster)
 		}
 		return nil
 	}
-	if progress.PreUpgradeSnapshotJobName != "" {
-		return nil
-	}
-	if c.Spec.Upgrade == nil || !c.Spec.Upgrade.PreUpgradeSnapshot {
-		// Older controllers could start a late snapshot without a reservation.
-		// Opting out cannot release a voter while that worker is still running.
+	if progress.PreUpgradeSnapshotJobName != "" || c.Spec.Upgrade == nil || !c.Spec.Upgrade.PreUpgradeSnapshot {
+		// An older controller could leave a Job running across a schedule
+		// change. Neither a newer receipt nor an opt-out stops that Job.
 		return m.checkSnapshotWorkers(ctx, c, "")
 	}
 	sts, err := m.snapshotSource(ctx, c)

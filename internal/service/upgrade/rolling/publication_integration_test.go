@@ -68,13 +68,16 @@ func TestRollingUpgradeRetainsPublishedTemplate(t *testing.T) {
 		testReaderTimeoutRetrySnapshot(t, live, 2)
 	})
 	t.Run("restart during an older controller's late snapshot", func(t *testing.T) {
-		testLateSnapshotRestart(t, live, "late-snapshot", false, false)
+		testLateSnapshotRestart(t, live, observedSnapshot)
 	})
 	t.Run("opt out before observing an older late snapshot", func(t *testing.T) {
-		testLateSnapshotRestart(t, live, "opt-out", false, true)
+		testLateSnapshotRestart(t, live, optedOutSnapshot)
+	})
+	t.Run("newer receipt cannot release a voter while an older snapshot runs", func(t *testing.T) {
+		testLateSnapshotRestart(t, live, recordedSnapshot)
 	})
 	t.Run("older checkpoint cannot lose a late snapshot after opt out", func(t *testing.T) {
-		testLateSnapshotRestart(t, live, "late-snapshot-legacy", true, false)
+		testLateSnapshotRestart(t, live, legacySnapshot)
 	})
 	t.Run("a schedule edit retains a running snapshot but a new destination needs a fresh recovery point", func(t *testing.T) {
 		testRollingSnapshotGeneration(t, live)
@@ -644,7 +647,18 @@ func testReaderTimeoutRetrySnapshot(t *testing.T, live client.WithWatch, partiti
 	require.Equal(t, failed, cluster.Status.Operations.Upgrade.Last, "a late snapshot does not change the previous failure")
 }
 
-func testLateSnapshotRestart(t *testing.T, live client.WithWatch, ns string, legacy, optOutFirst bool) {
+type lateRestart string
+
+const (
+	observedSnapshot lateRestart = "late-snapshot"
+	optedOutSnapshot lateRestart = "opt-out"
+	legacySnapshot   lateRestart = "late-snapshot-legacy"
+	recordedSnapshot lateRestart = "newer-receipt"
+)
+
+func testLateSnapshotRestart(t *testing.T, live client.WithWatch, restart lateRestart) {
+	ns, legacy := string(restart), restart == legacySnapshot
+	adopted := restart == observedSnapshot || legacy
 	t.Helper()
 	ctx, logger := t.Context(), logr.Discard()
 	_, _, _, observer := rollingRaftFixture(t, 3)
@@ -688,17 +702,32 @@ func testLateSnapshotRestart(t *testing.T, live client.WithWatch, ns string, leg
 	job.Status = batchv1.JobStatus{StartTime: &now, Active: 1}
 	require.NoError(t, live.Status().Update(ctx, job))
 
-	if !optOutFirst {
+	if adopted {
 		_, err = newManager().Reconcile(ctx, logger, cluster)
 		require.NoError(t, err)
 		require.NoError(t, live.Get(ctx, key, cluster))
 		require.NotNil(t, cluster.Status.RollingPreparation())
 		require.Equal(t, string(uid), cluster.Status.RollingPreparation().SnapshotUID)
 	}
-	cluster.Spec.Upgrade.PreUpgradeSnapshot = false
-	require.NoError(t, live.Update(ctx, cluster))
+	if restart == recordedSnapshot {
+		// A previous controller could record the latest successful Job while an older one was still draining.
+		cluster.Spec.Backup.Schedule = "30 0 * * *"
+		require.NoError(t, live.Update(ctx, cluster))
+		nextName := manager.backupJobName(cluster)
+		next, err := manager.buildPreUpgradeBackupJob(ctx, cluster, nextName, "")
+		require.NoError(t, err)
+		require.NoError(t, live.Create(ctx, next))
+		completeRollingSnapshot(t, live, next)
+		cluster.Status.Upgrade.PreUpgradeSnapshotJobName = nextName
+		require.NoError(t, live.Status().Update(ctx, cluster))
+		require.NoError(t, live.Get(ctx, key, cluster))
+		require.Equal(t, nextName, cluster.Status.Upgrade.PreUpgradeSnapshotJobName)
+	} else {
+		cluster.Spec.Upgrade.PreUpgradeSnapshot = false
+		require.NoError(t, live.Update(ctx, cluster))
+	}
 	require.NoError(t, publishAcceptedVoters(t, workload, cluster), "an active late snapshot must still permit reconciliation of the published revision")
-	if optOutFirst {
+	if !adopted {
 		again := func(contact string) {
 			t.Helper()
 			for id, peer := range observer.state.Servers {
