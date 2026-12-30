@@ -737,3 +737,43 @@ func TestInfraNetwork_BackendTLSPolicy_CreatesAndDeletes(t *testing.T) {
 		t.Fatalf("get BackendTLSPolicy: %v", err)
 	}
 }
+
+// Exercise defaulting, ownership and status persistence on the real API.
+// A new API endpoint is not an installed grant even after the spec accepts it.
+func TestInfraNetwork_RepairInstalledPolicies(t *testing.T) {
+	f := newVoterScaleDownFixtureWithSetup(t, 3, func(c *openbaov1alpha1.OpenBaoCluster) {
+		c.Spec.Network = &openbaov1alpha1.NetworkConfig{APIServerEndpointIPs: []string{"192.0.2.23"}}
+	})
+	c := f.cluster
+	key := client.ObjectKeyFromObject(c)
+	require.NoError(t, k8sClient.Get(ctx, key, c))
+	m := networkingmanager.NewManager(f.operator, k8sScheme, "openbao-operator-system", constants.PlatformKubernetes)
+	require.NoError(t, m.Reconcile(ctx, logr.Discard(), c))
+	grants := c.Status.InstalledNetworkGrants()
+	require.NotEmpty(t, grants)
+	require.NoError(t, k8sClient.Status().Update(ctx, c))
+	get := func(name string) *networkingv1.NetworkPolicy {
+		t.Helper()
+		p := &networkingv1.NetworkPolicy{}
+		require.NoError(t, k8sClient.Get(ctx, client.ObjectKey{Namespace: key.Namespace, Name: name}, p))
+		return p
+	}
+	before := []*networkingv1.NetworkPolicy{get(key.Name + "-network-policy"), get(key.Name + "-jobs-network-policy")}
+	for _, p := range before {
+		require.NoError(t, f.operator.Delete(ctx, p))
+	}
+	require.NoError(t, k8sClient.Get(ctx, key, c))
+	c.Spec.Network.APIServerEndpointIPs = append(c.Spec.Network.APIServerEndpointIPs, "192.0.2.24")
+	require.NoError(t, k8sClient.Update(ctx, c))
+	require.NoError(t, k8sClient.Get(ctx, key, c))
+	require.Equal(t, grants, c.Status.InstalledNetworkGrants())
+	require.NoError(t, m.RepairInstallation(ctx, logr.Discard(), c))
+	for _, p := range before {
+		after := get(p.Name)
+		require.NotEqual(t, p.UID, after.UID)
+		require.Equal(t, p.Spec, after.Spec)
+		require.True(t, metav1.IsControlledBy(after, c))
+		require.NoError(t, m.RepairInstallation(ctx, logr.Discard(), c))
+		require.Equal(t, after.ResourceVersion, get(p.Name).ResourceVersion)
+	}
+}

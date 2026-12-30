@@ -229,7 +229,7 @@ func TestEnsureNetworkPolicy_APIServerDiscoveryFailureIsPermanentConfig(t *testi
 		operatorNamespace: "openbao-operator-system",
 	}
 
-	err := m.ensureNetworkPolicy(context.Background(), logr.Discard(), cluster)
+	err := m.ensureNetworkPolicies(context.Background(), logr.Discard(), cluster)
 	if err == nil {
 		t.Fatal("expected error, got nil")
 	}

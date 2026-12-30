@@ -97,7 +97,7 @@ func TestWithdrawSingleVoterPrefixBeforeReaderReduction(t *testing.T) {
 			f.raft.readers = 1
 			f.deps.ScaleDown.ReadReplicaRuntime = &f.raft.voterScaleDownRecorder
 			key := client.ObjectKey{Namespace: c.Namespace, Name: resourceidentity.ReadReplicaStatefulSetName(c)}
-			createPoolClaims(t, c, key.Name, 1)
+			createPoolClaimRange(t, c, key.Name, 0, 1)
 			readPool := func() *appsv1.StatefulSet {
 				s := &appsv1.StatefulSet{}
 				require.NoError(t, k8sClient.Get(ctx, key, s))

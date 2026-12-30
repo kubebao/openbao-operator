@@ -26,6 +26,8 @@ import (
 	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
+	"github.com/kubebao/openbao-operator/internal/service/configuration"
+	"github.com/kubebao/openbao-operator/internal/service/workload"
 )
 
 const (
@@ -145,13 +147,22 @@ func newHeldFixture(t *testing.T, change func(*heldObjects)) *heldFixture {
 			ScaleDown:  InfraScaleDownRuntime{Runtime: f.raft, ReadReplicaRuntime: f.raft},
 		})
 	}
-	connect(cluster, key, tls, reference)
+	base := make([]client.Object, 0, 4+cluster.Spec.Replicas)
+	base = append(base, cluster, key, tls, reference)
+	claims := make([]metav1.PartialObjectMetadata, 0, cluster.Spec.Replicas)
 	for ordinal := range cluster.Spec.Replicas {
-		require.NoError(t, f.c.Create(t.Context(), &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{
-			Namespace: cluster.Namespace, Name: fmt.Sprintf("data-%s-%d", cluster.Name, ordinal),
+		claim := &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{
+			Namespace: cluster.Namespace, Name: fmt.Sprintf("data-%s-%d", cluster.Name, ordinal), UID: types.UID(fmt.Sprintf("original-%d", ordinal)),
 			Annotations: map[string]string{constants.AnnotationOpenBaoOwnerUID: string(cluster.UID)},
-		}}))
+		}}
+		claims = append(claims, metav1.PartialObjectMetadata{ObjectMeta: claim.ObjectMeta})
+		base = append(base, claim)
 	}
+	spec := workload.StatefulSetSpec{Replicas: cluster.Spec.Replicas}
+	content, err := configuration.Render(cluster, configuration.RenderOptions{})
+	require.NoError(t, err)
+	cluster.Status.EnsureInstallation().Voters = &openbaov1alpha1.InstalledPool{StatefulSetUID: "old-set", Generation: 1, RequestGeneration: cluster.Generation, RecoveryID: spec.PoolRecoveryID(cluster, content, "", claims)}
+	connect(base...)
 	for range 3 {
 		require.NoError(t, f.reconcile())
 	}

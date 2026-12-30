@@ -34,17 +34,22 @@ type sealWiring struct {
 	projections []mountedVolume
 }
 
+func selectedStaticKey(cluster *openbaov1alpha1.OpenBaoCluster, generated string) string {
+	if !usesStaticSeal(cluster) {
+		return ""
+	}
+	if generated != "" {
+		return generated
+	}
+	if u := cluster.Spec.Unseal; u != nil && u.CredentialsSecretRef != nil {
+		return u.CredentialsSecretRef.Name
+	}
+	return resourceidentity.UnsealSecretName(cluster)
+}
+
 func resolveSealWiring(cluster *openbaov1alpha1.OpenBaoCluster, staticSecret string) sealWiring {
 	u := cluster.Spec.Unseal
-	if usesStaticSeal(cluster) {
-		name := resourceidentity.UnsealSecretName(cluster)
-		if u != nil && u.CredentialsSecretRef != nil {
-			name = u.CredentialsSecretRef.Name
-		}
-		if staticSecret != "" {
-			// Keep the generated key already in use by this installation.
-			name = staticSecret
-		}
+	if name := selectedStaticKey(cluster, staticSecret); name != "" {
 		return sealWiring{projections: []mountedVolume{
 			secretProjection(unsealVolumeName, openBaoUnsealMountPath, name, nil),
 		}}

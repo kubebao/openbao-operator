@@ -44,7 +44,7 @@ func TestVoterTemplateCorrectionRealAPI(t *testing.T) {
 			cluster.Status.CurrentVersion = cluster.Spec.Version
 			m := NewManager(live, testScheme, "").WithRaftMembershipReader(observer)
 			spec := StatefulSetSpec{Name: cluster.Name, Pool: constants.LabelValueOpenBaoWorkloadPoolVoter, Replicas: 3}
-			seedVoterClaims(t, live, cluster, spec.Name, spec.Replicas)
+			seedVotersWithContent(t, live, cluster, spec.Name, spec.Replicas, "", "original")
 			key := client.ObjectKey{Namespace: name, Name: cluster.Name}
 			require.NoError(t, m.EnsureStatefulSet(ctx, logger, cluster, "original", spec))
 			sts := &appsv1.StatefulSet{}

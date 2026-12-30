@@ -33,7 +33,7 @@ type Manager struct {
 	raftMembership portopenbao.RaftMembershipReader
 	readPodVersion PodVersionReader
 	recorder       events.EventRecorder
-	checkTopology  func(context.Context, *openbaov1alpha1.OpenBaoCluster) error
+	readTopology   func(context.Context, *openbaov1alpha1.OpenBaoCluster) (*openbaov1alpha1.OpenBaoCluster, error)
 }
 
 func NewManager(c client.Client, scheme *runtime.Scheme, platform string) *Manager {
@@ -47,11 +47,19 @@ func (m *Manager) WithReader(reader client.Reader) *Manager {
 	return m
 }
 
-// WithTopologyCheck revalidates the cluster and operation before a capacity
-// change, voter replacement or legacy owner update.
-func (m *Manager) WithTopologyCheck(check func(context.Context, *openbaov1alpha1.OpenBaoCluster) error) *Manager {
-	m.checkTopology = check
+// WithTopologyReader supplies the live cluster after checking the operation
+// and pool selection. Recovery also compares its original installation.
+func (m *Manager) WithTopologyReader(read func(context.Context, *openbaov1alpha1.OpenBaoCluster) (*openbaov1alpha1.OpenBaoCluster, error)) *Manager {
+	m.readTopology = read
 	return m
+}
+
+func (m *Manager) checkTopology(ctx context.Context, c *openbaov1alpha1.OpenBaoCluster) error {
+	if m.readTopology == nil {
+		return nil
+	}
+	_, err := m.readTopology(ctx, c)
+	return err
 }
 
 // WithRaftMembershipReader configures the authenticated voter rollout observer.
@@ -163,11 +171,12 @@ func workloadConfigMap(cluster *openbaov1alpha1.OpenBaoCluster, cmName string, d
 }
 
 func (m *Manager) publishPool(
-	ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, existing, desired *appsv1.StatefulSet, name, content string,
+	ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, existing, desired *appsv1.StatefulSet, spec StatefulSetSpec, content string,
 ) (*appsv1.StatefulSet, error) {
 	if err := m.checkStatefulSetPrerequisites(ctx, cluster); err != nil {
 		return nil, err
 	}
+	name := configMapNameForSpec(cluster, spec)
 	var rollback *corev1.ConfigMap
 	var err error
 	if cluster.Annotations[constants.AnnotationRestoreOrigin] == "" {
@@ -177,6 +186,12 @@ func (m *Manager) publishPool(
 	}
 	if err != nil {
 		return nil, fmt.Errorf("failed to ensure config ConfigMap for StatefulSet %s/%s: %w", cluster.Namespace, desired.Name, err)
+	}
+	// A claim or a Pod may have appeared while the source was staged.
+	if existing == nil {
+		if err := m.checkPoolRecreation(ctx, cluster, desired.Name, spec, content); err != nil {
+			return nil, err
+		}
 	}
 	applied, err := m.applyStatefulSet(ctx, m.client, cluster, existing, desired)
 	if err != nil {

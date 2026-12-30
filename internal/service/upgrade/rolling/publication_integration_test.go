@@ -263,13 +263,18 @@ func publishInitialVoterRevision(
 	}
 	require.NoError(t, live.Status().Update(ctx, cluster))
 	key := client.ObjectKey{Namespace: cluster.Namespace, Name: portworkload.StableVoterStatefulSetName(cluster)}
+	var claims []metav1.PartialObjectMetadata
 	for ordinal := range initial {
 		claim := &corev1.PersistentVolumeClaim{
 			ObjectMeta: metav1.ObjectMeta{Name: "data-" + key.Name + "-" + strconv.Itoa(int(ordinal)), Namespace: ns, Annotations: map[string]string{constants.AnnotationOpenBaoOwnerUID: string(cluster.UID)}},
 			Spec:       corev1.PersistentVolumeClaimSpec{AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce}, Resources: corev1.VolumeResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceStorage: resource.MustParse(cluster.Spec.Storage.Size)}}},
 		}
 		require.NoError(t, live.Create(ctx, claim))
+		claims = append(claims, metav1.PartialObjectMetadata{ObjectMeta: claim.ObjectMeta})
 	}
+	spec := workloadsvc.StatefulSetSpec{Name: key.Name, Revision: portworkload.StableVoterRevision(cluster), Replicas: initial, Image: cluster.Spec.Image}
+	cluster.Status.EnsureInstallation().Voters = &api.InstalledPool{StatefulSetUID: "retired", Generation: 1, RequestGeneration: cluster.Generation, RecoveryID: spec.PoolRecoveryID(cluster, "fixture", "", claims)}
+	require.NoError(t, live.Status().Update(ctx, cluster))
 	require.NoError(t, publishAcceptedVoters(t, workload, cluster))
 	sts := &appsv1.StatefulSet{}
 	require.NoError(t, live.Get(ctx, key, sts))

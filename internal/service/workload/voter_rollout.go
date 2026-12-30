@@ -467,7 +467,7 @@ func (m *Manager) reconcilePublishedVoterRollout(
 
 func (m *Manager) comparePrefixRollout(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, sts *appsv1.StatefulSet) (portworkload.PrefixRollout, error) {
 	return portworkload.ComparePrefixRollout(cluster, sts, func(name string) (*corev1.Pod, error) {
-		return m.poolPod(ctx, sts, name)
+		return m.poolPod(ctx, sts.Namespace, name)
 	})
 }
 
@@ -521,10 +521,7 @@ func (m *Manager) checkActivation(ctx context.Context, logger logr.Logger, clust
 			return err
 		}
 	}
-	if m.checkTopology != nil {
-		return m.checkTopology(ctx, cluster)
-	}
-	return nil
+	return m.checkTopology(ctx, cluster)
 }
 
 func (m *Manager) advanceVoterPartition(ctx context.Context, logger logr.Logger, sts *appsv1.StatefulSet, ordinal int32) (recon.Result, error) {

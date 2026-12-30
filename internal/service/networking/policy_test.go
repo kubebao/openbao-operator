@@ -194,10 +194,11 @@ func TestBuildJobNetworkPolicy_DevelopmentDefaultEgressIncludesHTTPS(t *testing.
 		},
 	}
 
-	policy, err := buildJobNetworkPolicy(cluster, &apiServerInfo{ServiceNetworkCIDR: "10.0.0.0/16"})
+	policies, err := buildNetworkPolicies(cluster, &apiServerInfo{ServiceNetworkCIDR: "10.0.0.0/16"}, "openbao-operator-system", nil)
 	if err != nil {
-		t.Fatalf("buildJobNetworkPolicy() error: %v", err)
+		t.Fatalf("buildNetworkPolicies() error: %v", err)
 	}
+	policy := policies.jobs
 
 	var foundIPv4, foundIPv6 bool
 	for _, rule := range policy.Spec.Egress {
@@ -344,10 +345,11 @@ func TestBuildNetworkPolicy_DNSNamespace(t *testing.T) {
 				ServiceNetworkCIDR: "10.96.0.0/12",
 			}
 
-			policy, err := buildNetworkPolicy(cluster, apiInfo, "openbao-operator-system")
+			policies, err := buildNetworkPolicies(cluster, apiInfo, "openbao-operator-system", nil)
 			if err != nil {
-				t.Fatalf("buildNetworkPolicy() error: %v", err)
+				t.Fatalf("buildNetworkPolicies() error: %v", err)
 			}
+			policy := policies.workload
 
 			found := false
 			for _, rule := range policy.Spec.Egress {
@@ -405,10 +407,11 @@ func TestBuildJobNetworkPolicy_DNSNamespace(t *testing.T) {
 				},
 			}
 
-			policy, err := buildJobNetworkPolicy(cluster, &apiServerInfo{ServiceNetworkCIDR: "10.0.0.0/16"})
+			policies, err := buildNetworkPolicies(cluster, &apiServerInfo{ServiceNetworkCIDR: "10.0.0.0/16"}, "openbao-operator-system", nil)
 			if err != nil {
-				t.Fatalf("buildJobNetworkPolicy() error: %v", err)
+				t.Fatalf("buildNetworkPolicies() error: %v", err)
 			}
+			policy := policies.jobs
 
 			found := false
 			for _, rule := range policy.Spec.Egress {
@@ -447,10 +450,11 @@ func TestBuildNetworkPolicy_DNSEndpointIPs(t *testing.T) {
 		},
 	}
 
-	policy, err := buildNetworkPolicy(cluster, &apiServerInfo{ServiceNetworkCIDR: "10.96.0.0/12"}, "openbao-operator-system")
+	policies, err := buildNetworkPolicies(cluster, &apiServerInfo{ServiceNetworkCIDR: "10.96.0.0/12"}, "openbao-operator-system", nil)
 	if err != nil {
-		t.Fatalf("buildNetworkPolicy() error: %v", err)
+		t.Fatalf("buildNetworkPolicies() error: %v", err)
 	}
+	policy := policies.workload
 
 	wantCIDRs := map[string]bool{
 		"169.254.20.10/32": false,
@@ -504,10 +508,11 @@ func TestBuildJobNetworkPolicy_DNSEndpointIPs(t *testing.T) {
 		},
 	}
 
-	policy, err := buildJobNetworkPolicy(cluster, &apiServerInfo{ServiceNetworkCIDR: "10.0.0.0/16"})
+	policies, err := buildNetworkPolicies(cluster, &apiServerInfo{ServiceNetworkCIDR: "10.0.0.0/16"}, "openbao-operator-system", nil)
 	if err != nil {
-		t.Fatalf("buildJobNetworkPolicy() error: %v", err)
+		t.Fatalf("buildNetworkPolicies() error: %v", err)
 	}
+	policy := policies.jobs
 
 	found := false
 	for _, rule := range policy.Spec.Egress {
@@ -573,10 +578,11 @@ func TestBuildNetworkPolicy_TrustedIngressPeers(t *testing.T) {
 		},
 	}
 
-	policy, err := buildNetworkPolicy(cluster, &apiServerInfo{ServiceNetworkCIDR: "10.96.0.0/12"}, "openbao-operator-system")
+	policies, err := buildNetworkPolicies(cluster, &apiServerInfo{ServiceNetworkCIDR: "10.96.0.0/12"}, "openbao-operator-system", nil)
 	if err != nil {
-		t.Fatalf("buildNetworkPolicy() error: %v", err)
+		t.Fatalf("buildNetworkPolicies() error: %v", err)
 	}
+	policy := policies.workload
 
 	var foundNamespaceOnly bool
 	var foundNamespaceAndPod bool
@@ -627,10 +633,11 @@ func TestBuildNetworkPolicy_GatewayDoesNotImplicitlyAllowGatewayNamespace(t *tes
 		},
 	}
 
-	policy, err := buildNetworkPolicy(cluster, &apiServerInfo{ServiceNetworkCIDR: "10.96.0.0/12"}, "openbao-operator-system")
+	policies, err := buildNetworkPolicies(cluster, &apiServerInfo{ServiceNetworkCIDR: "10.96.0.0/12"}, "openbao-operator-system", nil)
 	if err != nil {
-		t.Fatalf("buildNetworkPolicy() error: %v", err)
+		t.Fatalf("buildNetworkPolicies() error: %v", err)
 	}
+	policy := policies.workload
 
 	for _, rule := range policy.Spec.Ingress {
 		if !networkPolicyRuleAllowsPort(rule.Ports, constants.PortAPI) {
@@ -676,10 +683,11 @@ func TestBuildNetworkPolicy_TrustedIngressPeersAllowMetricsListenerPort(t *testi
 		},
 	}
 
-	policy, err := buildNetworkPolicy(cluster, &apiServerInfo{ServiceNetworkCIDR: "10.96.0.0/12"}, "openbao-operator-system")
+	policies, err := buildNetworkPolicies(cluster, &apiServerInfo{ServiceNetworkCIDR: "10.96.0.0/12"}, "openbao-operator-system", nil)
 	if err != nil {
-		t.Fatalf("buildNetworkPolicy() error: %v", err)
+		t.Fatalf("buildNetworkPolicies() error: %v", err)
 	}
+	policy := policies.workload
 
 	var foundMonitoringRule bool
 	for _, rule := range policy.Spec.Ingress {
@@ -714,10 +722,11 @@ func TestBuildNetworkPolicy_IngressEnabledDoesNotAllowUnrestrictedAPIIngress(t *
 		},
 	}
 
-	policy, err := buildNetworkPolicy(cluster, &apiServerInfo{ServiceNetworkCIDR: "10.96.0.0/12"}, "openbao-operator-system")
+	policies, err := buildNetworkPolicies(cluster, &apiServerInfo{ServiceNetworkCIDR: "10.96.0.0/12"}, "openbao-operator-system", nil)
 	if err != nil {
-		t.Fatalf("buildNetworkPolicy() error: %v", err)
+		t.Fatalf("buildNetworkPolicies() error: %v", err)
 	}
+	policy := policies.workload
 
 	for i, rule := range policy.Spec.Ingress {
 		if !networkPolicyRuleAllowsPort(rule.Ports, constants.PortAPI) {

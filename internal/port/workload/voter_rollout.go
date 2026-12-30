@@ -15,7 +15,6 @@ import (
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	recon "github.com/kubebao/openbao-operator/internal/platform/reconcile"
-	"github.com/kubebao/openbao-operator/internal/platform/resourceownership"
 )
 
 // UpgradeCandidate belongs to one pass. Voters identifies a pending change
@@ -86,9 +85,7 @@ func RecordedGeneration(cluster *openbaov1alpha1.OpenBaoCluster, sts *appsv1.Sta
 // VoterTemplateSource checks the owner, pool and image recorded at publication.
 // The StatefulSet controller can still be observing the new template.
 func VoterTemplateSource(cluster *openbaov1alpha1.OpenBaoCluster, sts *appsv1.StatefulSet) (int64, bool) {
-	if sts.DeletionTimestamp != nil || sts.UID == "" || sts.Name != StableVoterStatefulSetName(cluster) ||
-		sts.Spec.Replicas == nil || *sts.Spec.Replicas < 1 ||
-		!resourceownership.HasManagedControllerOwnerProof(sts, cluster, openbaov1alpha1.GroupVersion.WithKind("OpenBaoCluster")) {
+	if !ownedPool(cluster, sts) || sts.Name != StableVoterStatefulSetName(cluster) {
 		return 0, false
 	}
 	image := sts.Annotations[constants.AnnotationResolvedMainImage]

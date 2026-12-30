@@ -1087,11 +1087,11 @@ func TestActivationRechecksWorkloadAfterRaft(t *testing.T) {
 		calls = append(calls, operation)
 	}
 	held := fmt.Errorf("workload request changed")
-	m.WithTopologyCheck(func(_ context.Context, request *openbaov1alpha1.OpenBaoCluster) error {
+	m.WithTopologyReader(func(_ context.Context, request *openbaov1alpha1.OpenBaoCluster) (*openbaov1alpha1.OpenBaoCluster, error) {
 		require.Same(t, cluster, request)
 		require.Equal(t, before.Spec, request.Spec)
 		calls = append(calls, "topology")
-		return held
+		return nil, held
 	})
 	_, err := m.ReconcileVoterRollout(ctx, logr.Discard(), cluster)
 	require.NoError(t, err)

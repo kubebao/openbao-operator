@@ -66,7 +66,7 @@ func TestRestoreHeldVoterConfig(t *testing.T) {
 			}
 			c := builder.Build()
 			m := NewManager(c, testScheme, "")
-			err = m.restoreHeldVoterConfig(ctx, cluster, sts, name, published)
+			err = m.restoreMountedConfig(ctx, cluster, sts, name, published)
 			switch {
 			case tt.race:
 				require.True(t, apierrors.IsAlreadyExists(err), "expected a create conflict, got %v", err)
@@ -115,7 +115,7 @@ func TestProjectedVoterConfigHasNoFallback(t *testing.T) {
 			require.NoError(t, resourceapply.PrepareOwned(cm, cluster, testScheme))
 			c := fake.NewClientBuilder().WithScheme(testScheme).WithObjects(cm).Build()
 			m := NewManager(c, testScheme, "")
-			content, ok, err := m.readPublishedVoterConfig(ctx, cluster, sts, name, nil)
+			content, ok, err := m.readMountedConfig(ctx, cluster, sts, name, nil)
 			require.NoError(t, err)
 			require.Equal(t, tc.ok, ok)
 			if tc.ok {
@@ -129,7 +129,7 @@ func TestProjectedVoterConfigHasNoFallback(t *testing.T) {
 				require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(cm), cm))
 				require.Equal(t, tc.data, cm.Data)
 			}
-			_, ok, err = m.readPublishedVoterConfig(ctx, cluster, sts, name, func() (string, error) { return accepted, nil })
+			_, ok, err = m.readMountedConfig(ctx, cluster, sts, name, func() (string, error) { return accepted, nil })
 			require.NoError(t, err)
 			require.Equal(t, tc.ok, ok, "recheck a restored key on the next pass")
 			require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(cm), cm))
@@ -140,7 +140,7 @@ func TestProjectedVoterConfigHasNoFallback(t *testing.T) {
 				require.Equal(t, tc.data, cm.Data)
 			}
 			require.NoError(t, c.Delete(ctx, cm))
-			require.NoError(t, m.restoreHeldVoterConfig(ctx, cluster, sts, name, accepted))
+			require.NoError(t, m.restoreMountedConfig(ctx, cluster, sts, name, accepted))
 			recovered := &corev1.ConfigMap{}
 			require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(cm), recovered))
 			require.Equal(t, map[string]string{key: accepted}, recovered.Data)

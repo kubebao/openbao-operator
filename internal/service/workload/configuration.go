@@ -297,9 +297,47 @@ func (m *Manager) discardRejectedConfig(
 	return nil
 }
 
+// This path runs before normal configuration publication. Observe the mounted
+// bytes before releasing a voter. Recheck a recreated map on the next pass.
+func (m *Manager) readMountedConfig(
+	ctx context.Context, cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet, name string, render func() (string, error),
+) (string, bool, error) {
+	key, ok := mountedConfigKey(sts, name)
+	if !ok {
+		return "", false, nil
+	}
+	config := &corev1.ConfigMap{}
+	err := m.reader.Get(ctx, client.ObjectKey{Namespace: cluster.Namespace, Name: name}, config)
+	if err != nil && !apierrors.IsNotFound(err) {
+		return "", false, err
+	}
+	if err == nil {
+		if err := resourceownership.RequirePublishedInputOwnerProof("observe mounted configuration", config, cluster); err != nil {
+			return "", false, err
+		}
+		if config.DeletionTimestamp != nil {
+			return "", false, nil
+		}
+		if content, found := config.Data[key]; found {
+			if computeConfigHash(content) != sts.Spec.Template.Annotations[configHashAnnotation] {
+				return "", false, nil
+			}
+			return content, true, nil
+		}
+	}
+	if render == nil {
+		return "", false, nil
+	}
+	content, err := render()
+	if err != nil {
+		return "", false, err
+	}
+	return "", false, m.restoreMountedConfig(ctx, cluster, sts, name, content)
+}
+
 // A hold permits recovery only if the render reproduces the accepted source.
 // Retain the inputs for other revisions and never fall back to another key.
-func (m *Manager) restoreHeldVoterConfig(ctx context.Context, cluster *api.OpenBaoCluster,
+func (m *Manager) restoreMountedConfig(ctx context.Context, cluster *api.OpenBaoCluster,
 	sts *appsv1.StatefulSet, name, content string,
 ) error {
 	key, ok := mountedConfigKey(sts, name)
@@ -313,7 +351,7 @@ func (m *Manager) restoreHeldVoterConfig(ctx context.Context, cluster *api.OpenB
 	if _, found := cm.Data[key]; found {
 		return nil
 	}
-	if err := resourceownership.RequireManagedControllerOwnerProof("restore voter configuration", sts, cluster,
+	if err := resourceownership.RequireManagedControllerOwnerProof("restore mounted configuration", sts, cluster,
 		api.GroupVersion.WithKind("OpenBaoCluster")); err != nil {
 		return err
 	}

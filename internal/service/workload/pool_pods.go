@@ -14,9 +14,9 @@ import (
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 )
 
-func (m *Manager) poolPod(ctx context.Context, sts *appsv1.StatefulSet, name string) (*corev1.Pod, error) {
+func (m *Manager) poolPod(ctx context.Context, namespace, name string) (*corev1.Pod, error) {
 	pod := &corev1.Pod{}
-	if err := m.reader.Get(ctx, client.ObjectKey{Namespace: sts.Namespace, Name: name}, pod); err != nil {
+	if err := m.reader.Get(ctx, client.ObjectKey{Namespace: namespace, Name: name}, pod); err != nil {
 		return nil, client.IgnoreNotFound(err)
 	}
 	return pod, nil
@@ -32,7 +32,7 @@ func (m *Manager) checkPoolPods(
 	}
 	for ordinal := range *pool.Spec.Replicas {
 		name := fmt.Sprintf("%s-%d", pool.Name, ordinal)
-		pod, err := m.poolPod(ctx, pool, name)
+		pod, err := m.poolPod(ctx, pool.Namespace, name)
 		if err != nil {
 			return fmt.Errorf("read Pod %s: %w", name, err)
 		}

@@ -9,8 +9,6 @@ import (
 	"github.com/go-logr/logr"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	api "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
@@ -245,7 +243,7 @@ func (m *Manager) ReconcileVoterRolloutBeforeScaleDown(
 	default:
 		return 0, fmt.Errorf("unknown voter scale-down action %d", action)
 	}
-	content, available, err := m.readPublishedVoterConfig(ctx, cluster, sts, configMapNameForSpec(cluster, spec), render)
+	content, available, err := m.readMountedConfig(ctx, cluster, sts, configMapNameForSpec(cluster, spec), render)
 	if err != nil || !available {
 		logger.Info("Waiting for the mounted voter configuration before replacement", "statefulset", sts.Name)
 		return VoterScaleDownWaitForRollout, err
@@ -278,44 +276,6 @@ func (m *Manager) ReconcileVoterRolloutBeforeScaleDown(
 		_, err = m.reconcilePublishedVoterRollout(ctx, logger, cluster, sts)
 	}
 	return VoterScaleDownWaitForRollout, err
-}
-
-// This path runs before normal configuration publication. Observe the mounted
-// bytes before releasing a voter. Recheck a recreated map on the next pass.
-func (m *Manager) readPublishedVoterConfig(
-	ctx context.Context, cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet, name string, render func() (string, error),
-) (string, bool, error) {
-	key, ok := mountedConfigKey(sts, name)
-	if !ok {
-		return "", false, nil
-	}
-	config := &corev1.ConfigMap{}
-	err := m.reader.Get(ctx, client.ObjectKey{Namespace: cluster.Namespace, Name: name}, config)
-	if err != nil && !apierrors.IsNotFound(err) {
-		return "", false, err
-	}
-	if err == nil {
-		if err := resourceownership.RequirePublishedInputOwnerProof("observe voter configuration", config, cluster); err != nil {
-			return "", false, err
-		}
-		if config.DeletionTimestamp != nil {
-			return "", false, nil
-		}
-		if content, found := config.Data[key]; found {
-			if computeConfigHash(content) != sts.Spec.Template.Annotations[configHashAnnotation] {
-				return "", false, nil
-			}
-			return content, true, nil
-		}
-	}
-	if render == nil {
-		return "", false, nil
-	}
-	content, err := render()
-	if err != nil {
-		return "", false, err
-	}
-	return "", false, m.restoreHeldVoterConfig(ctx, cluster, sts, name, content)
 }
 
 func (template voterTemplate) planVoterScaleDown(cluster *api.OpenBaoCluster, spec StatefulSetSpec) voterScaleDownAction {

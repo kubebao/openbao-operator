@@ -47,74 +47,66 @@ func kubernetesServiceIPCIDRFromEnv() (string, bool) {
 	return cidr, true
 }
 
-// detectAPIServerInfo detects the Kubernetes API server information needed for NetworkPolicy rules.
-//
-// Primary detection uses the in-cluster service VIP injected into the pod environment
-// (KUBERNETES_SERVICE_HOST) so it works under namespace-scoped RBAC (single-tenant mode).
-//
-// API server endpoint IPs are not auto-detected; they can be configured explicitly via
-// spec.network.apiServerEndpointIPs if needed.
+// detectAPIServerInfo resolves the API Service VIP once for both policies.
+// Direct control plane endpoints are always configured by the administrator.
 func (m *Manager) detectAPIServerInfo(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) (*apiServerInfo, error) {
+	network := cluster.Spec.Network
+	if network == nil {
+		network = &openbaov1alpha1.NetworkConfig{}
+	}
 	info := &apiServerInfo{}
+	for _, rawIP := range network.APIServerEndpointIPs {
+		ip := strings.TrimSpace(rawIP)
+		if ip == "" {
+			continue
+		}
+		parsed := net.ParseIP(ip)
+		if parsed == nil {
+			return nil, fmt.Errorf("invalid spec.network.apiServerEndpointIPs entry %q: must be an IP address", rawIP)
+		}
+		info.EndpointIPs = append(info.EndpointIPs, parsed.String())
+	}
+	if len(info.EndpointIPs) > 0 {
+		logger.V(1).Info("Using manually configured API server endpoint IPs", "ips", info.EndpointIPs)
+	}
+	cidr, err := m.apiServiceCIDR(ctx, logger, strings.TrimSpace(network.APIServerCIDR))
+	if err != nil {
+		return nil, err
+	}
+	info.ServiceNetworkCIDR = cidr
+	return info, nil
+}
+
+func (m *Manager) apiServiceCIDR(ctx context.Context, logger logr.Logger, configured string) (string, error) {
+	if configured != "" {
+		_, network, err := net.ParseCIDR(configured)
+		if err != nil {
+			return "", fmt.Errorf("invalid spec.network.apiServerCIDR %q: %w", configured, err)
+		}
+		cidr := network.String()
+		logger.V(1).Info("Using manually configured API server CIDR", "cidr", cidr)
+		if cidr != configured {
+			logger.V(1).Info("Normalized API server CIDR", "original", configured, "normalized", cidr)
+		}
+		return cidr, nil
+	}
+
+	// Namespace-scoped controllers cannot read the default namespace.
+	if cidr, ok := kubernetesServiceIPCIDRFromEnv(); ok {
+		logger.V(1).Info("Using kubernetes Service IP CIDR from environment", "cidr", cidr)
+		return cidr, nil
+	}
 	reader := m.reader
 	if reader == nil {
 		reader = m.client
 	}
-	discovery := newAPIServerDiscovery(reader)
-
-	manualCIDRConfigured := false
-	if cluster.Spec.Network != nil && strings.TrimSpace(cluster.Spec.Network.APIServerCIDR) != "" {
-		rawCIDR := strings.TrimSpace(cluster.Spec.Network.APIServerCIDR)
-		_, ipNet, err := net.ParseCIDR(rawCIDR)
-		if err != nil {
-			return nil, fmt.Errorf("invalid spec.network.apiServerCIDR %q: %w", rawCIDR, err)
-		}
-		ipNet.IP = ipNet.IP.Mask(ipNet.Mask)
-		canonicalCIDR := ipNet.String()
-		logger.V(1).Info("Using manually configured API server CIDR", "cidr", canonicalCIDR)
-		if canonicalCIDR != rawCIDR {
-			logger.V(1).Info("Normalized API server CIDR", "original", rawCIDR, "normalized", canonicalCIDR)
-		}
-		info.ServiceNetworkCIDR = canonicalCIDR
-		manualCIDRConfigured = true
+	cidr, err := newAPIServerDiscovery(reader).DiscoverServiceNetworkCIDR(ctx)
+	if err != nil {
+		return "", fmt.Errorf("failed to detect kubernetes Service IP CIDR (env KUBERNETES_SERVICE_HOST missing/unusable): %w. "+
+			"Consider configuring spec.network.apiServerCIDR as a fallback", err)
 	}
-
-	if cluster.Spec.Network != nil && len(cluster.Spec.Network.APIServerEndpointIPs) > 0 {
-		for _, rawIP := range cluster.Spec.Network.APIServerEndpointIPs {
-			ip := strings.TrimSpace(rawIP)
-			if ip == "" {
-				continue
-			}
-			parsed := net.ParseIP(ip)
-			if parsed == nil {
-				return nil, fmt.Errorf("invalid spec.network.apiServerEndpointIPs entry %q: must be an IP address", rawIP)
-			}
-			info.EndpointIPs = append(info.EndpointIPs, parsed.String())
-		}
-
-		if len(info.EndpointIPs) > 0 {
-			logger.V(1).Info("Using manually configured API server endpoint IPs", "ips", info.EndpointIPs)
-		}
+	if cidr != "" {
+		logger.V(1).Info("Detected kubernetes service IP CIDR", "cidr", cidr)
 	}
-
-	if !manualCIDRConfigured {
-		if cidr, ok := kubernetesServiceIPCIDRFromEnv(); ok {
-			info.ServiceNetworkCIDR = cidr
-			logger.V(1).Info("Using kubernetes Service IP CIDR from environment", "cidr", cidr)
-		}
-	}
-
-	if !manualCIDRConfigured && info.ServiceNetworkCIDR == "" {
-		serviceNetworkCIDR, err := discovery.DiscoverServiceNetworkCIDR(ctx)
-		if err != nil {
-			return nil, fmt.Errorf("failed to detect kubernetes Service IP CIDR (env KUBERNETES_SERVICE_HOST missing/unusable): %w. "+
-				"Consider configuring spec.network.apiServerCIDR as a fallback", err)
-		}
-		if serviceNetworkCIDR != "" {
-			info.ServiceNetworkCIDR = serviceNetworkCIDR
-			logger.V(1).Info("Detected kubernetes service IP CIDR", "cidr", info.ServiceNetworkCIDR)
-		}
-	}
-
-	return info, nil
+	return cidr, nil
 }

@@ -24,7 +24,7 @@ func TestWorkloadPreservesLegacyRestoreRevisionAcrossOperatorUpgrade(t *testing.
 	cluster.Status.Initialized = true
 	cluster.Status.CurrentVersion = cluster.Spec.Version
 	cluster.Spec.Replicas = 1
-	createVoterClaims(t, cluster)
+
 	cluster.Status.Restore = &api.ClusterRestoreStatus{UID: "legacy-restore-uid"}
 	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: resourceidentity.TLSServerSecretName(cluster)}}
 	require.NoError(t, k8sClient.Create(ctx, secret))
@@ -40,6 +40,9 @@ func TestWorkloadPreservesLegacyRestoreRevisionAcrossOperatorUpgrade(t *testing.
 			cluster.Spec.PodMetadata = &api.PodMetadataConfig{Annotations: map[string]string{
 				constants.AnnotationRestoreRevision: cluster.Status.Restore.UID,
 			}}
+			if pool == constants.LabelValueOpenBaoWorkloadPoolVoter {
+				createPoolClaimsWithConfig(t, cluster, cluster.Name, 1, "unchanged-config")
+			}
 			require.NoError(t, manager.EnsureStatefulSet(ctx, logr.Discard(), cluster, "unchanged-config", spec))
 			before := &appsv1.StatefulSet{}
 			key := client.ObjectKey{Namespace: namespace, Name: spec.Name}

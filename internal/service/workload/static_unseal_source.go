@@ -40,10 +40,7 @@ func (m *Manager) resolveStaticUnsealSource(
 	if err != nil {
 		return "", err
 	}
-	selected := generated
-	if selected == "" {
-		selected = cluster.Spec.Unseal.CredentialsSecretRef.Name
-	}
+	selected := selectedStaticKey(cluster, generated)
 	return generated, m.checkStaticUnsealMounts(ctx, cluster, existing, statefulSetNameForSpec(cluster, spec), selected)
 }
 

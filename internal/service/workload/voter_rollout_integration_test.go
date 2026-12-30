@@ -37,6 +37,7 @@ func TestVoterTemplateRolloutRealAPI(t *testing.T) {
 	ctx, logger := t.Context(), logr.Discard()
 	require.NoError(t, live.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "voter-rollout"}}))
 	require.NoError(t, live.Create(ctx, &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Name: "default", Namespace: "voter-rollout"}}))
+	t.Run("adopt-installed-pool", func(t *testing.T) { testAdoptInstalledPool(t, live) })
 	t.Run("separate-growth", func(t *testing.T) { testSeparateGrowth(t, live, 3, false) })
 	t.Run("separate-growth-upgrade", func(t *testing.T) { testSeparateGrowth(t, live, 3, true) })
 	t.Run("single-growth-upgrade", func(t *testing.T) { testSeparateGrowth(t, live, 1, true) })
@@ -398,7 +399,7 @@ func testSeparateGrowth(t *testing.T, live client.WithWatch, initial int32, upgr
 	cluster.Generation = 1
 	cluster.Status.Initialized, cluster.Status.CurrentVersion = true, cluster.Spec.Version
 	spec := StatefulSetSpec{Name: cluster.Name, Pool: constants.LabelValueOpenBaoWorkloadPoolVoter, Replicas: initial}
-	seedVoterClaims(t, live, cluster, spec.Name, spec.Replicas)
+	seedVotersWithContent(t, live, cluster, spec.Name, spec.Replicas, "", "before")
 	key := client.ObjectKeyFromObject(cluster)
 	check := func(count int32, source string) *appsv1.StatefulSet {
 		t.Helper()
@@ -450,9 +451,9 @@ func testSeparateGrowth(t *testing.T, live client.WithWatch, initial int32, upgr
 		return NewManager(writer, testScheme, "").WithReader(live).EnsureStatefulSet(ctx, logr.Discard(), cluster, "after", spec)
 	}
 	// The authority to grow can change after the template commits.
-	held := NewManager(writer, testScheme, "").WithReader(live).WithTopologyCheck(
-		func(context.Context, *openbaov1alpha1.OpenBaoCluster) error {
-			return apierrors.NewServiceUnavailable("held")
+	held := NewManager(writer, testScheme, "").WithReader(live).WithTopologyReader(
+		func(context.Context, *openbaov1alpha1.OpenBaoCluster) (*openbaov1alpha1.OpenBaoCluster, error) {
+			return nil, apierrors.NewServiceUnavailable("held")
 		})
 	err = held.EnsureStatefulSet(ctx, logr.Discard(), cluster, "after", spec)
 	require.True(t, apierrors.IsServiceUnavailable(err), "%v", err)
@@ -510,7 +511,9 @@ func createRetainedVoter(t *testing.T, live client.WithWatch, sts *appsv1.Statef
 	pod.Annotations = sts.Spec.Template.Annotations
 	volume, ok := statefulSetVolume(sts, configVolumeName)
 	require.True(t, ok)
-	pod.Spec = corev1.PodSpec{Containers: []corev1.Container{{Name: constants.ContainerBao, Image: portworkload.OpenBaoContainerImage(&sts.Spec.Template.Spec)}}, Volumes: []corev1.Volume{volume}}
+	init := workloadContainer(sts.Spec.Template.Spec.InitContainers, configInitContainerName)
+	require.NotNil(t, init)
+	pod.Spec = corev1.PodSpec{InitContainers: []corev1.Container{{Name: configInitContainerName, Image: init.Image}}, Containers: []corev1.Container{{Name: constants.ContainerBao, Image: portworkload.OpenBaoContainerImage(&sts.Spec.Template.Spec)}}, Volumes: []corev1.Volume{volume}}
 	require.NoError(t, live.Create(t.Context(), pod))
 	pod.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue, LastTransitionTime: metav1.Now()}}
 	require.NoError(t, live.Status().Update(t.Context(), pod))
@@ -528,7 +531,7 @@ func testGrowthAfterPromotion(t *testing.T, live client.WithWatch, n int32, conv
 	c.Status.BlueGreen = &openbaov1alpha1.BlueGreenStatus{BlueRevision: "green", Phase: openbaov1alpha1.PhaseIdle}
 	c.Status.AcceptedUpgradeStrategy = openbaov1alpha1.UpdateStrategyBlueGreen
 	spec := StatefulSetSpec{Name: portworkload.StableVoterStatefulSetName(c), Revision: "green", Pool: constants.LabelValueOpenBaoWorkloadPoolVoter, Replicas: n}
-	seedVoterClaims(t, live, c, spec.Name, n)
+	seedVotersWithContent(t, live, c, spec.Name, n, "", "retry_join_as_non_voter = true")
 	key := client.ObjectKey{Namespace: c.Namespace, Name: spec.Name}
 	sts := &appsv1.StatefulSet{}
 	publish := func(content, revision string) {

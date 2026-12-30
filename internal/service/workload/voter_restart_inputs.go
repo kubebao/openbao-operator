@@ -6,6 +6,7 @@ import (
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	api "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
@@ -26,7 +27,7 @@ func (m *Manager) ReadVoterRestartConfig(
 	}
 	name := resourceidentity.ConfigMapNameForPoolWithRevision(cluster, constants.LabelValueOpenBaoWorkloadPoolVoter,
 		portworkload.StableVoterRevision(cluster))
-	content, available, err := m.readPublishedVoterConfig(ctx, cluster, source, name, render)
+	content, available, err := m.readMountedConfig(ctx, cluster, source, name, render)
 	return &source.Spec.Template.Spec, content, available && ready, err
 }
 
@@ -44,7 +45,7 @@ func (m *Manager) voterRestartSource(ctx context.Context, sts *appsv1.StatefulSe
 		return nil, false, fmt.Errorf("waiting for the voter rollout on StatefulSet %s/%s", sts.Namespace, sts.Name)
 	}
 	name := sts.Name + "-0"
-	pod, err := m.poolPod(ctx, sts, name)
+	pod, err := m.poolPod(ctx, sts.Namespace, name)
 	if err != nil {
 		return nil, false, fmt.Errorf("read retained voter %s/%s: %w", sts.Namespace, name, err)
 	}
@@ -62,12 +63,50 @@ func (m *Manager) voterRestartSource(ctx context.Context, sts *appsv1.StatefulSe
 // RecordLegacyOwner adds the owner UID to a StatefulSet from an earlier release.
 // It verifies the controller reference and changes no other field.
 func (m *Manager) RecordLegacyOwner(ctx context.Context, cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet) error {
-	if m.checkTopology == nil {
+	if m.readTopology == nil {
 		return fmt.Errorf("topology check is required before recording the owner UID")
 	}
 	if err := m.checkTopology(ctx, cluster); err != nil {
 		return err
 	}
 	_, err := m.backfillStatefulSetProvenance(ctx, cluster, sts.DeepCopy())
+	return err
+}
+
+// RepairPoolConfig can replace a missing mounted key while image verification
+// is blocked. The template supplies both its key and the expected content hash.
+func (m *Manager) RepairPoolConfig(ctx context.Context, cluster *api.OpenBaoCluster, spec StatefulSetSpec, render func() (string, error)) error {
+	if m.readTopology == nil || !portworkload.RepairAllowed(cluster) {
+		return nil
+	}
+	sts := &appsv1.StatefulSet{}
+	key := client.ObjectKey{Namespace: cluster.Namespace, Name: statefulSetNameForSpec(cluster, spec)}
+	if err := m.reader.Get(ctx, key, sts); err != nil {
+		return client.IgnoreNotFound(err)
+	}
+	if !portworkload.InstalledPool(cluster, sts, spec.Pool) {
+		return nil
+	}
+	source, _, err := m.voterRestartSource(ctx, sts)
+	if err != nil {
+		return err
+	}
+	_, _, err = m.readMountedConfig(ctx, cluster, source, configMapNameForSpec(cluster, spec), func() (string, error) {
+		content, err := render()
+		if err != nil {
+			return "", err
+		}
+		live := &appsv1.StatefulSet{}
+		if err = m.reader.Get(ctx, key, live); err != nil {
+			return "", err
+		}
+		if live.UID != sts.UID || live.ResourceVersion != sts.ResourceVersion {
+			return "", portworkload.ErrVoterRolloutWaiting
+		}
+		if err = m.checkTopology(ctx, cluster); err != nil {
+			return "", err
+		}
+		return content, nil
+	})
 	return err
 }

@@ -27,21 +27,12 @@ func (m *Manager) EvaluateAPIServerNetworkReadiness(ctx context.Context, logger 
 		return APIServerNetworkReadiness{Status: metav1.ConditionUnknown, Reason: constants.ReasonAPIServerNetworkManagedExternally,
 			Message: "Restore destination isolation is administrator-managed; ordinary API egress policies are not applied."}
 	}
-	info, err := m.detectAPIServerInfo(ctx, logger, cluster)
+	info, err := m.policyAPIServer(ctx, logger, cluster)
 	if err != nil {
-		wrapped := wrapAPIServerNetworkConfigurationError("primary", err)
 		return APIServerNetworkReadiness{
 			Status:  metav1.ConditionFalse,
 			Reason:  constants.ReasonAPIServerNetworkConfigurationInvalid,
-			Message: wrapped.Error(),
-		}
-	}
-	if info == nil || (info.ServiceNetworkCIDR == "" && len(info.EndpointIPs) == 0) {
-		wrapped := wrapAPIServerNetworkConfigurationError("primary", nil)
-		return APIServerNetworkReadiness{
-			Status:  metav1.ConditionFalse,
-			Reason:  constants.ReasonAPIServerNetworkConfigurationInvalid,
-			Message: wrapped.Error(),
+			Message: err.Error(),
 		}
 	}
 

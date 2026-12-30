@@ -16,6 +16,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
@@ -25,6 +26,8 @@ import (
 	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
 	bao "github.com/kubebao/openbao-operator/internal/port/openbao"
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
+	"github.com/kubebao/openbao-operator/internal/service/configuration"
+	"github.com/kubebao/openbao-operator/internal/service/workload"
 )
 
 const (
@@ -92,11 +95,51 @@ func createVoterClaims(t *testing.T, cluster *api.OpenBaoCluster) {
 
 func createPoolClaims(t *testing.T, cluster *api.OpenBaoCluster, pool string, count int32) {
 	t.Helper()
-	createPoolClaimRange(t, cluster, pool, 0, count)
+	c := cluster.DeepCopy()
+	c.Status.Initialized = true
+	opts := configuration.RenderOptions{}
+	if pool == resourceidentity.ReadReplicaStatefulSetName(cluster) {
+		opts.RetryJoinAsNonVoter = true
+		opts.RetryJoinLabelSelector = labels.Set(resourceidentity.VoterPodSelectorLabelsWithRevision(cluster, portworkload.StableVoterRevision(cluster))).String()
+	}
+	content, err := configuration.Render(c, opts)
+	require.NoError(t, err)
+	createPoolClaimsWithConfig(t, c, pool, count, content)
+	cluster.Status.ControllerState = c.Status.ControllerState
+	cluster.ResourceVersion = c.ResourceVersion
 }
 
-func createPoolClaimRange(t *testing.T, cluster *api.OpenBaoCluster, pool string, start, count int32) {
+func createPoolClaimsWithConfig(t *testing.T, cluster *api.OpenBaoCluster, pool string, count int32, content string) {
 	t.Helper()
+	claims := createPoolClaimRange(t, cluster, pool, 0, count)
+	spec := workload.StatefulSetSpec{Name: pool, Replicas: count}
+	if pool == resourceidentity.ReadReplicaStatefulSetName(cluster) {
+		spec.Pool = constants.LabelValueOpenBaoWorkloadPoolReadReplica
+		spec.DisableSelfInit = true
+	} else {
+		spec.Revision = portworkload.StableVoterRevision(cluster)
+	}
+	proof := &api.InstalledPool{StatefulSetUID: "old-set", Generation: 1, RequestGeneration: cluster.Generation, RecoveryID: spec.PoolRecoveryID(cluster, content, constants.PlatformKubernetes, claims)}
+	require.NotEmpty(t, proof.RecoveryID)
+	record := func(s *api.OpenBaoClusterStatus) {
+		if pool == resourceidentity.ReadReplicaStatefulSetName(cluster) {
+			s.EnsureInstallation().Readers = proof
+		} else {
+			s.EnsureInstallation().Voters = proof
+		}
+	}
+	// Some handoff fixtures model unpersisted fields of a past release.
+	current := cluster.DeepCopy()
+	require.NoError(t, k8sClient.Get(ctx, client.ObjectKeyFromObject(cluster), current))
+	record(&current.Status)
+	require.NoError(t, k8sClient.Status().Update(ctx, current))
+	record(&cluster.Status)
+	cluster.ResourceVersion = current.ResourceVersion
+}
+
+func createPoolClaimRange(t *testing.T, cluster *api.OpenBaoCluster, pool string, start, count int32) []metav1.PartialObjectMetadata {
+	t.Helper()
+	var claims []metav1.PartialObjectMetadata
 	creator := newPrivilegedImpersonatedClient(t, "system:serviceaccount:kube-system:statefulset-controller")
 	for ordinal := start; ordinal < count; ordinal++ {
 		claim := newManagedStatefulSetPVC(cluster.Namespace, cluster.Name, fmt.Sprintf("data-%s-%d", pool, ordinal))
@@ -106,7 +149,9 @@ func createPoolClaimRange(t *testing.T, cluster *api.OpenBaoCluster, pool string
 		claim.Status.Capacity = claim.Spec.Resources.Requests.DeepCopy()
 		claim.Status.Phase = corev1.ClaimBound
 		require.NoError(t, k8sClient.Status().Update(ctx, claim))
+		claims = append(claims, metav1.PartialObjectMetadata{ObjectMeta: claim.ObjectMeta})
 	}
+	return claims
 }
 
 type voterScaleDownFixture struct {

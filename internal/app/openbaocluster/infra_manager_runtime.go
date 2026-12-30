@@ -54,7 +54,7 @@ func (r *infraReconciler) newWorkloadManager() *workloadsvc.Manager {
 		r.deps.Kubernetes.Scheme,
 		r.deps.Kubernetes.Platform,
 	).WithReader(r.infraReader()).
-		WithTopologyCheck(r.checkTopology).
+		WithTopologyReader(r.readTopology).
 		WithRaftMembershipReader(r.deps.ScaleDown.Membership).
 		WithPodVersionReader(upgrade.ReadClusterPodVersion)
 }

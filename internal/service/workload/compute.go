@@ -112,7 +112,7 @@ func (m *Manager) EnsureStatefulSet(ctx context.Context, logger logr.Logger, clu
 	if spec.Pool == "" {
 		spec.Pool = constants.LabelValueOpenBaoWorkloadPoolVoter
 	}
-	existing, err := m.observePool(ctx, logger, cluster, &spec)
+	existing, err := m.observePool(ctx, logger, cluster, &spec, configContent)
 	if err != nil {
 		return err
 	}
@@ -131,7 +131,7 @@ func (m *Manager) EnsureStatefulSet(ctx context.Context, logger logr.Logger, clu
 		return err
 	}
 	recordVoterSource(cluster, spec, existing, desired)
-	applied, err := m.publishPool(ctx, cluster, existing, desired, configMapNameForSpec(cluster, spec), configContent)
+	applied, err := m.publishPool(ctx, cluster, existing, desired, spec, configContent)
 	if err != nil {
 		return err
 	}
@@ -139,6 +139,9 @@ func (m *Manager) EnsureStatefulSet(ctx context.Context, logger logr.Logger, clu
 		if err := m.growPool(ctx, cluster, existing, applied, requested); err != nil {
 			return err
 		}
+	}
+	if err := m.recordPool(ctx, cluster, spec, applied, configContent); err != nil {
+		return fmt.Errorf("verify installed pool %s: %w", applied.Name, err)
 	}
 	return m.reconcileMaintenanceAnnotationsForPods(ctx, logger, cluster, spec, existing)
 }
@@ -182,7 +185,7 @@ func (m *Manager) protectPublication(
 			}
 			source = retained
 		}
-		if repair := m.restoreHeldVoterConfig(ctx, cluster, source, configMapNameForSpec(cluster, spec), content); repair != nil {
+		if repair := m.restoreMountedConfig(ctx, cluster, source, configMapNameForSpec(cluster, spec), content); repair != nil {
 			return repair
 		}
 	}
@@ -190,7 +193,7 @@ func (m *Manager) protectPublication(
 }
 
 func (m *Manager) observePool(
-	ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, spec *StatefulSetSpec,
+	ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, spec *StatefulSetSpec, content string,
 ) (*appsv1.StatefulSet, error) {
 	key := types.NamespacedName{Namespace: cluster.Namespace, Name: statefulSetNameForSpec(cluster, *spec)}
 	sts := &appsv1.StatefulSet{}
@@ -208,7 +211,7 @@ func (m *Manager) observePool(
 		return nil, err
 	}
 	if sts == nil {
-		return nil, m.checkPoolRecreation(ctx, cluster, key.Name, *spec)
+		return nil, m.checkPoolRecreation(ctx, cluster, key.Name, *spec, content)
 	}
 	if err := resourceownership.RequireOwnerProof("manage", sts, cluster); err != nil {
 		return nil, err

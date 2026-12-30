@@ -101,8 +101,5 @@ func (m *Manager) checkGrowth(ctx context.Context, cluster *api.OpenBaoCluster, 
 	if err := m.checkNewOrdinals(ctx, cluster, published.Name, *published.Spec.Replicas, target); err != nil {
 		return err
 	}
-	if m.checkTopology != nil {
-		return m.checkTopology(ctx, cluster)
-	}
-	return nil
+	return m.checkTopology(ctx, cluster)
 }

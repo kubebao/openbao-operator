@@ -170,7 +170,7 @@ func checkStaticKeyPublication(t *testing.T, pool, original string, record stati
 	mgr := workloadOwnershipManager(f.cluster, objects...)
 
 	if pool == staticVoter {
-		seedVoterClaims(t, mgr.client, f.cluster, f.cluster.Name, 3)
+		seedVotersWithContent(t, mgr.client, f.cluster, f.cluster.Name, 3, key, "fixture")
 	}
 	// The generated key wins with both records, the reference with none.
 	selected := !record.partial && (record.absent == (key == staticReferencedKey))
@@ -400,7 +400,7 @@ func TestStaticUnsealExistingMismatchWaitsForRecreation(t *testing.T) {
 
 			require.NoError(t, mgr.client.Delete(t.Context(), after))
 			if wrong == staticVoter {
-				seedVoterClaims(t, mgr.client, f.cluster, target, 3)
+				seedVotersWithContent(t, mgr.client, f.cluster, target, 3, f.generated, "fixture")
 			}
 			require.NoError(t, f.publish(t, mgr, wrong))
 			require.Equal(t, f.generated, mountedStaticKey(t, mgr, f.cluster.Namespace, target))

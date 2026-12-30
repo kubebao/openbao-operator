@@ -533,7 +533,7 @@ func (f *voterScaleDownFixture) reportReadyReadPool(t *testing.T) *appsv1.Statef
 	key := client.ObjectKey{Namespace: cluster.Namespace, Name: resourceidentity.ReadReplicaStatefulSetName(cluster)}
 	require.NoError(t, k8sClient.Get(ctx, key, reader))
 	require.Equal(t, cluster.Spec.Image, reader.Annotations[constants.AnnotationResolvedMainImage])
-	createPoolClaims(t, cluster, reader.Name, *reader.Spec.Replicas)
+	createPoolClaimRange(t, cluster, reader.Name, 0, *reader.Spec.Replicas)
 	f.reportSettledPool(t, reader)
 	return reader
 }

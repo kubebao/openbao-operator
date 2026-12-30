@@ -23,7 +23,7 @@ func (m *Manager) requireVoterTemplateRepair(ctx context.Context, template voter
 	}
 	sts := template.sts
 	for ordinal := range *sts.Spec.Replicas {
-		pod, err := m.poolPod(ctx, sts, fmt.Sprintf("%s-%d", sts.Name, ordinal))
+		pod, err := m.poolPod(ctx, sts.Namespace, fmt.Sprintf("%s-%d", sts.Name, ordinal))
 		if err != nil {
 			return err
 		}

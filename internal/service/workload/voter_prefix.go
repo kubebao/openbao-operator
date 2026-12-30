@@ -105,7 +105,7 @@ func (m *Manager) reconcileSingleVoterPartition(
 	if retained && !portworkload.ActiveSingleVoterRollout(cluster, sts) {
 		return recon.Result{}, nil
 	}
-	pod, err := m.poolPod(ctx, sts, sts.Name+"-0")
+	pod, err := m.poolPod(ctx, sts.Namespace, sts.Name+"-0")
 	if err != nil {
 		return wait, err
 	}

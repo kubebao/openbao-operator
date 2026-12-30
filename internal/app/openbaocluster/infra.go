@@ -4,13 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"sort"
-	"strings"
 	"time"
 
 	"github.com/go-logr/logr"
 	appsv1 "k8s.io/api/apps/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/events"
@@ -113,10 +112,9 @@ func (r infraReconciler) WithCandidate(next *portworkload.UpgradeCandidate) *inf
 func (r *infraReconciler) Reconcile(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) (recon.Result, error) {
 	result, err := r.reconcileInfrastructure(ctx, logger, cluster)
 	if cluster.Status.Initialized && (err != nil || result.RequeueAfter > 0) {
-		// A rejected change or a stalled scale-down must not strand current
-		// peers without DNS. Do not publish any proposed external routes.
-		if repairErr := r.newNetworkingManager().RepairDiscovery(ctx, cluster); repairErr != nil {
-			return recon.Result{RequeueAfter: infraRequeueShort}, errors.Join(err, fmt.Errorf("repair peer discovery: %w", repairErr))
+		// Restore only the routes the existing installation can still use.
+		if repairErr := r.newNetworkingManager().RepairInstallation(ctx, logger, cluster); repairErr != nil {
+			return recon.Result{RequeueAfter: infraRequeueShort}, errors.Join(err, fmt.Errorf("repair installed networking: %w", repairErr))
 		}
 	}
 	return result, err
@@ -205,7 +203,7 @@ func (r *infraReconciler) grantStaticUnsealHoldMaintenance(ctx context.Context, 
 func (r *infraReconciler) reconcile(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) (recon.Result, error) {
 	resolvedImages, err := r.resolveVerifiedImages(ctx, logger, cluster)
 	if err != nil {
-		return recon.Result{}, err
+		return recon.Result{}, errors.Join(err, r.repairPoolConfigs(ctx, cluster))
 	}
 
 	voterSpec := r.computeStatefulSetSpec(logger, cluster, resolvedImages.mainImage, resolvedImages.initImage)
@@ -301,29 +299,25 @@ func (r *infraReconciler) guardAzureWorkloadIdentityStatefulSets(
 	return errors.Join(held...)
 }
 
-func bootstrapReadReplicaRenderOptions(cluster *openbaov1alpha1.OpenBaoCluster, voterSpec workloadsvc.StatefulSetSpec) bootstrapmanager.RenderOptions {
-	return bootstrapmanager.RenderOptions{
-		RetryJoinLabelSelector: selectorString(resourceidentity.VoterPodSelectorLabelsWithRevision(cluster, voterSpec.Revision)),
-		RetryJoinAsNonVoter:    true,
+func (r *infraReconciler) repairPoolConfigs(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster) error {
+	if !portworkload.RepairAllowed(cluster) {
+		return nil
 	}
+	voters := workloadsvc.StatefulSetSpec{Pool: constants.LabelValueOpenBaoWorkloadPoolVoter, Revision: portworkload.RecordedVoterTopology(cluster).ActiveRevision}
+	readers := workloadsvc.StatefulSetSpec{Pool: constants.LabelValueOpenBaoWorkloadPoolReadReplica}
+	m := r.newWorkloadManager()
+	render := r.newBootstrapManager(nil).RenderConfig
+	return errors.Join(
+		m.RepairPoolConfig(ctx, cluster, voters, func() (string, error) { return render(cluster, bootstrapmanager.RenderOptions{}) }),
+		m.RepairPoolConfig(ctx, cluster, readers, func() (string, error) { return render(cluster, bootstrapReadReplicaRenderOptions(cluster, voters)) }),
+	)
 }
 
-func selectorString(labels map[string]string) string {
-	if len(labels) == 0 {
-		return ""
+func bootstrapReadReplicaRenderOptions(cluster *openbaov1alpha1.OpenBaoCluster, voterSpec workloadsvc.StatefulSetSpec) bootstrapmanager.RenderOptions {
+	return bootstrapmanager.RenderOptions{
+		RetryJoinLabelSelector: labels.Set(resourceidentity.VoterPodSelectorLabelsWithRevision(cluster, voterSpec.Revision)).String(),
+		RetryJoinAsNonVoter:    true,
 	}
-
-	keys := make([]string, 0, len(labels))
-	for key := range labels {
-		keys = append(keys, key)
-	}
-	sort.Strings(keys)
-
-	parts := make([]string, 0, len(keys))
-	for _, key := range keys {
-		parts = append(parts, fmt.Sprintf("%s=%s", key, labels[key]))
-	}
-	return strings.Join(parts, ",")
 }
 
 func (r *infraReconciler) handleVoterWorkloadError(

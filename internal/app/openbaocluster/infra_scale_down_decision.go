@@ -125,6 +125,9 @@ func (r *infraReconciler) currentScaleDownCluster(
 }
 
 func (r *infraReconciler) checkTopology(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster) error {
-	_, err := r.currentScaleDownCluster(ctx, cluster, requireSameOperation)
+	_, err := r.readTopology(ctx, cluster)
 	return err
+}
+func (r *infraReconciler) readTopology(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster) (*openbaov1alpha1.OpenBaoCluster, error) {
+	return r.currentScaleDownCluster(ctx, cluster, requireSameOperation)
 }
