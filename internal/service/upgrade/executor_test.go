@@ -92,6 +92,14 @@ func TestIsBenignDemoteError(t *testing.T) {
 	}
 }
 
+func (*fakeRaftPeerDemoter) ReadRaftConfiguration(context.Context) (*portopenbao.RaftConfigurationResponse, error) {
+	return &portopenbao.RaftConfigurationResponse{Config: portopenbao.RaftConfiguration{Servers: []portopenbao.RaftServer{
+		{NodeID: "cluster-green-0", Address: "cluster-green-0.cluster.default.svc:8201", Leader: true, Voter: true},
+		{NodeID: "cluster-green-1", Address: "cluster-green-1.cluster.default.svc:8201", Voter: true}, {NodeID: "cluster-green-2", Address: "cluster-green-2.cluster.default.svc:8201", Voter: true},
+		{NodeID: "cluster-blue-0", Address: "cluster-blue-0.cluster.default.svc:8201", Voter: true}, {NodeID: "cluster-blue-1", Address: "cluster-blue-1.cluster.default.svc:8201", Voter: true}, {NodeID: "cluster-blue-2", Address: "cluster-blue-2.cluster.default.svc:8201", Voter: true},
+	}}}, nil
+}
+
 func TestDemoteAllBluePods(t *testing.T) {
 	t.Parallel()
 
@@ -99,8 +107,8 @@ func TestDemoteAllBluePods(t *testing.T) {
 		t.Parallel()
 
 		cfg := &ExecutorConfig{
-			ClusterName:     "cluster",
-			BlueRevision:    "blue",
+			ClusterName: "cluster", ClusterNamespace: "default", BlueRevision: "blue",
+			GreenRevision:   "green",
 			ClusterReplicas: 3,
 		}
 		demoter := &fakeRaftPeerDemoter{
@@ -124,8 +132,8 @@ func TestDemoteAllBluePods(t *testing.T) {
 		t.Parallel()
 
 		cfg := &ExecutorConfig{
-			ClusterName:     "cluster",
-			BlueRevision:    "blue",
+			ClusterName: "cluster", ClusterNamespace: "default", BlueRevision: "blue",
+			GreenRevision:   "green",
 			ClusterReplicas: 3,
 		}
 		demoter := &fakeRaftPeerDemoter{
@@ -144,84 +152,6 @@ func TestDemoteAllBluePods(t *testing.T) {
 			t.Fatalf("raftops.DemoteAllBluePods() error = %q, want snippet %q", err.Error(), wantSnippet)
 		}
 	})
-}
-
-func TestDemoteBlueVotersExceptLeader(t *testing.T) {
-	t.Parallel()
-
-	cfg := &ExecutorConfig{
-		ClusterName:     "cluster",
-		ClusterReplicas: 3,
-		BlueRevision:    "blue",
-	}
-	leaderID := "cluster-blue-0"
-
-	config := &portopenbao.RaftConfigurationResponse{
-		Config: portopenbao.RaftConfiguration{
-			Servers: []portopenbao.RaftServer{
-				{NodeID: "cluster-blue-0", Address: "cluster-blue-0.cluster.ns.svc:8201", Voter: true, Leader: true},
-				{NodeID: "cluster-blue-1", Address: "cluster-blue-1.cluster.ns.svc:8201", Voter: true},
-				{NodeID: "cluster-blue-2", Address: "cluster-blue-2.cluster.ns.svc:8201", Voter: false},
-				{NodeID: "cluster-green-0", Address: "cluster-green-0.cluster.ns.svc:8201", Voter: true},
-			},
-		},
-	}
-
-	demoter := &fakeRaftPeerDemoter{
-		errByServerID: map[string]error{
-			"cluster-blue-1": portopenbao.ErrAlreadyNonVoter,
-		},
-	}
-
-	err := raftops.DemoteBlueVotersExceptLeader(context.Background(), logr.Discard(), cfg, demoter, config, leaderID)
-	if err != nil {
-		t.Fatalf("raftops.DemoteBlueVotersExceptLeader() unexpected error: %v", err)
-	}
-
-	if len(demoter.calls) != 1 {
-		t.Fatalf("raftops.DemoteBlueVotersExceptLeader() called DemoteRaftPeer %d times, want 1", len(demoter.calls))
-	}
-	if demoter.calls[0] != "cluster-blue-1" {
-		t.Fatalf("raftops.DemoteBlueVotersExceptLeader() called DemoteRaftPeer for %q, want %q", demoter.calls[0], "cluster-blue-1")
-	}
-}
-
-func TestDemoteBlueVotersExceptLeaderFatal(t *testing.T) {
-	t.Parallel()
-
-	cfg := &ExecutorConfig{
-		ClusterName:     "cluster",
-		ClusterReplicas: 3,
-		BlueRevision:    "blue",
-	}
-	config := &portopenbao.RaftConfigurationResponse{
-		Config: portopenbao.RaftConfiguration{
-			Servers: []portopenbao.RaftServer{
-				{NodeID: "cluster-blue-0", Voter: true, Leader: true},
-				{NodeID: "cluster-blue-1", Voter: true},
-			},
-		},
-	}
-	demoter := &fakeRaftPeerDemoter{
-		errByServerID: map[string]error{
-			"cluster-blue-1": portopenbao.NewAPIError("raft demote request failed", http.StatusForbidden, nil),
-		},
-	}
-
-	err := raftops.DemoteBlueVotersExceptLeader(
-		context.Background(),
-		logr.Discard(),
-		cfg,
-		demoter,
-		config,
-		"cluster-blue-0",
-	)
-	if err == nil {
-		t.Fatalf("raftops.DemoteBlueVotersExceptLeader() error=nil, want fatal demote error")
-	}
-	if gotReason := raftops.ReasonCodeFromError(err); gotReason != raftops.ReasonDemoteFatal {
-		t.Fatalf("raftops.DemoteBlueVotersExceptLeader() reason=%q, want %q", gotReason, raftops.ReasonDemoteFatal)
-	}
 }
 
 func TestClassifyDemoteError(t *testing.T) {
@@ -301,16 +231,18 @@ func TestEnsureGreenLeaderBySteppingDownBlueWithFuncs(t *testing.T) {
 		t.Parallel()
 
 		cfg := &ExecutorConfig{
-			ClusterName:     "cluster",
-			BlueRevision:    "blue",
+			ClusterName: "cluster", ClusterNamespace: "default", BlueRevision: "blue",
 			GreenRevision:   "green",
 			ClusterReplicas: 3,
 		}
 		blueLeaderConfig := &portopenbao.RaftConfigurationResponse{
 			Config: portopenbao.RaftConfiguration{
 				Servers: []portopenbao.RaftServer{
-					{NodeID: "cluster-blue-0", Leader: true, Voter: true},
-					{NodeID: "cluster-blue-1", Voter: true},
+					{NodeID: "cluster-blue-0", Address: "cluster-blue-0.cluster.default.svc:8201", Leader: true, Voter: true},
+					{NodeID: "cluster-green-0", Address: "cluster-green-0.cluster.default.svc:8201", Voter: true},
+					{NodeID: "cluster-green-1", Address: "cluster-green-1.cluster.default.svc:8201", Voter: true},
+					{NodeID: "cluster-green-2", Address: "cluster-green-2.cluster.default.svc:8201", Voter: true},
+					{NodeID: "cluster-blue-1", Address: "cluster-blue-1.cluster.default.svc:8201", Voter: true},
 				},
 			},
 		}
@@ -370,16 +302,18 @@ func TestEnsureGreenLeaderBySteppingDownBlueWithFuncs(t *testing.T) {
 		t.Parallel()
 
 		cfg := &ExecutorConfig{
-			ClusterName:     "cluster",
-			BlueRevision:    "blue",
+			ClusterName: "cluster", ClusterNamespace: "default", BlueRevision: "blue",
 			GreenRevision:   "green",
 			ClusterReplicas: 3,
 		}
 		blueLeaderConfig := &portopenbao.RaftConfigurationResponse{
 			Config: portopenbao.RaftConfiguration{
 				Servers: []portopenbao.RaftServer{
-					{NodeID: "cluster-blue-0", Leader: true, Voter: true},
-					{NodeID: "cluster-blue-1", Voter: true},
+					{NodeID: "cluster-blue-0", Address: "cluster-blue-0.cluster.default.svc:8201", Leader: true, Voter: true},
+					{NodeID: "cluster-green-0", Address: "cluster-green-0.cluster.default.svc:8201", Voter: true},
+					{NodeID: "cluster-green-1", Address: "cluster-green-1.cluster.default.svc:8201", Voter: true},
+					{NodeID: "cluster-green-2", Address: "cluster-green-2.cluster.default.svc:8201", Voter: true},
+					{NodeID: "cluster-blue-1", Address: "cluster-blue-1.cluster.default.svc:8201", Voter: true},
 				},
 			},
 		}

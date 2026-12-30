@@ -104,7 +104,7 @@ func TestRunRollingStepDownLeaderWithFuncs(t *testing.T) {
 
 func TestCheckGreenPresence(t *testing.T) {
 	t.Parallel()
-	cfg := &ExecutorConfig{ClusterName: "vault", GreenRevision: testGreenRevision, ClusterReplicas: 2, BlueReplicas: 5}
+	cfg := &ExecutorConfig{ClusterName: "vault", ClusterNamespace: "default", GreenRevision: testGreenRevision, ClusterReplicas: 2, BlueReplicas: 5}
 	for _, tc := range []struct {
 		name     string
 		ordinals []int32
@@ -113,10 +113,18 @@ func TestCheckGreenPresence(t *testing.T) {
 	}{
 		{name: "both Green peers", ordinals: []int32{0, 1}},
 		{name: "one Green peer missing", ordinals: []int32{0}, wantErr: "missing=1"},
+		{name: "ordinal prefix", ordinals: []int32{0, 10}, wantErr: "missing=1"},
+		{name: "missing first", ordinals: []int32{1, 2}, wantErr: "missing=1"},
+		{name: "no Green", wantErr: "missing=2"},
 		{name: "read failed", readErr: errors.New("disconnected"), wantErr: "failed to read Raft configuration"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			servers := repairTestServers(cfg, cfg.GreenRevision, false, tc.ordinals...)
+			servers := repairTestServers(cfg, cfg.BlueRevision, true, 0)
+			servers[0].Leader = true
+			servers = append(servers, repairTestServers(cfg, cfg.GreenRevision, false, tc.ordinals...)...)
+			if len(servers) > 1 {
+				servers[len(servers)-1].NodeID = "recovered"
+			}
 			reader := &raftPeerPromoterStub{
 				config:    &portopenbao.RaftConfigurationResponse{Config: portopenbao.RaftConfiguration{Servers: servers}},
 				configErr: tc.readErr,

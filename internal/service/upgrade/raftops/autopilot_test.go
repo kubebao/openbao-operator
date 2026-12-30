@@ -116,25 +116,11 @@ func TestRaftAutopilotLeaderIndexHelpers(t *testing.T) {
 	})
 }
 
-func TestCountMissingGreenServers(t *testing.T) {
-	t.Parallel()
-
-	cfg := &ExecutorConfig{
-		ClusterName:     "vault",
-		GreenRevision:   "green",
-		ClusterReplicas: 3,
-	}
-
-	config := &portopenbao.RaftConfigurationResponse{
-		Config: portopenbao.RaftConfiguration{
-			Servers: []portopenbao.RaftServer{
-				{NodeID: "vault-green-0", Address: "vault-green-0.vault.default.svc"},
-				{NodeID: "vault-green-2", Address: "vault-green-2.vault.default.svc"},
-			},
-		},
-	}
-
-	if missing := CountMissingGreenServers(cfg, config); missing != 1 {
-		t.Fatalf("CountMissingGreenServers() = %d, want 1", missing)
+func TestAutopilotChecksExactPodAddress(t *testing.T) {
+	for _, address := range []string{"vault-green-10.vault.default.svc:8201", "https://other:8201/vault-green-1", "vault-green-1.vault.default.svc:8200"} {
+		state := portopenbao.RaftAutopilotServerState{ID: "recovered", Address: address}
+		if RaftAutopilotServerMatchesPod(state, "vault-green-1") {
+			t.Fatalf("address %q matched ordinal 1", address)
+		}
 	}
 }

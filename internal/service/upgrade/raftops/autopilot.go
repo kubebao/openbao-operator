@@ -151,29 +151,7 @@ func RaftAutopilotServerMatchesPod(server portopenbao.RaftAutopilotServerState, 
 		return true
 	}
 
-	return strings.Contains(server.Address, podName)
-}
-
-// CountMissingGreenServers counts how many Green servers are absent from raft config.
-func CountMissingGreenServers(cfg *ExecutorConfig, config *portopenbao.RaftConfigurationResponse) int {
-	if cfg == nil || config == nil {
-		return 0
-	}
-
-	missing := 0
-	for i := range cfg.ClusterReplicas {
-		greenPodName := RevisionPodName(cfg.ClusterName, cfg.GreenRevision, i)
-		found := false
-		for _, server := range config.Config.Servers {
-			if server.NodeID == greenPodName || strings.Contains(server.Address, greenPodName) {
-				found = true
-				break
-			}
-		}
-		if !found {
-			missing++
-		}
-	}
-
-	return missing
+	host, err := portopenbao.RaftMemberHost(server.Address)
+	name, _, _ := strings.Cut(host, ".")
+	return err == nil && name == podName
 }

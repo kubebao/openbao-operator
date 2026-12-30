@@ -95,21 +95,17 @@ func EnsureGreenLeaderBySteppingDownBlueWithFuncs(
 		if err != nil {
 			return nil, transferFailure("ResolveCurrentLeader", err)
 		}
-		config, err := client.ReadRaftConfiguration(ctx)
+		peers, err := cfg.confirmGreenVoters(ctx, client)
 		if err != nil {
 			return nil, transferFailure("InspectRaftConfig", err)
 		}
-		leaderID, isBlue := raftLeaderInfo(config, cfg)
-		if leaderID == "" {
-			return nil, transferFailure("InspectRaftConfig", errors.New("expected one voting leader in Blue or Green in the Raft configuration"))
-		}
 		log := logger.WithValues("attempt", attempt+1, "max_retries", attempts)
-		if !isBlue {
+		if !peers.blueLeader {
 			log.Info("Confirmed a Green leader before demoting Blue", "state", "ValidateGreenLeader")
 			return client, nil
 		}
-		log.Info("Current leader is Blue", "leader_id", leaderID, "state", "InspectRaftConfig")
-		if err := DemoteBlueVotersExceptLeader(ctx, logger, cfg, client, config, leaderID); err != nil {
+		log.Info("Current leader is Blue", "leader_id", peers.leader, "state", "InspectRaftConfig")
+		if err := peers.biasElection(ctx, logger, client); err != nil {
 			return nil, transferFailure("BiasElection", err)
 		}
 		// A retryable step-down error may have followed a successful election.
@@ -132,72 +128,27 @@ func transferFailure(stage string, err error) error {
 	return NewExecutorReasonedError(ReasonLeaderTransferStateFailed, "leader transfer state "+stage+" failed", err)
 }
 
-func (cfg *ExecutorConfig) isBlueServer(server portopenbao.RaftServer) bool {
-	return RaftServerMatchesRevision(server.NodeID, server.Address, cfg.ClusterName, cfg.BlueRevision, cfg.blueReplicaCount())
-}
-
-// Check the entire configuration before demoting any peer. A leader outside
-// Blue might belong to a prior attempt. Its absence from Blue cannot prove
-// that the intended Green voters have taken over.
-func raftLeaderInfo(config *portopenbao.RaftConfigurationResponse, cfg *ExecutorConfig) (string, bool) {
-	if config == nil || cfg == nil || cfg.GreenRevision == "" {
-		return "", false
-	}
-	var leader string
-	var blueLeader bool
-	for _, server := range config.Config.Servers {
-		blue := cfg.isBlueServer(server)
-		green := RaftServerMatchesRevision(server.NodeID, server.Address, cfg.ClusterName, cfg.GreenRevision, cfg.ClusterReplicas)
-		if blue && green {
-			return "", false
-		}
-		if !server.Leader {
+// Demoting other Blue voters first favors Green in the next election.
+// A transient failure here still allows the leader to step down.
+func (peers revisionPeers) biasElection(ctx context.Context, logger logr.Logger, client RaftPeerDemoter) error {
+	for _, server := range peers.blue {
+		if !server.Voter || server.ID == peers.leader {
 			continue
 		}
-		if leader != "" || !server.Voter || server.NodeID == "" || (!blue && !green) {
-			return "", false
-		}
-		leader, blueLeader = server.NodeID, blue
-	}
-	return leader, blueLeader
-}
-
-// DemoteBlueVotersExceptLeader demotes non-leader Blue voters to bias a Green
-// election after the step-down.
-func DemoteBlueVotersExceptLeader(
-	ctx context.Context,
-	logger logr.Logger,
-	cfg *ExecutorConfig,
-	client RaftPeerDemoter,
-	config *portopenbao.RaftConfigurationResponse,
-	leaderID string,
-) error {
-	if client == nil || config == nil {
-		return nil
-	}
-
-	for _, server := range config.Config.Servers {
-		if !server.Voter || server.NodeID == leaderID {
-			continue
-		}
-		if !cfg.isBlueServer(server) {
-			continue
-		}
-
-		logger.Info("Demoting Blue peer before step-down to bias election", "node_id", server.NodeID)
-		err := client.DemoteRaftPeer(ctx, server.NodeID)
+		logger.Info("Demoting Blue peer before step-down to bias election", "node_id", server.ID)
+		err := client.DemoteRaftPeer(ctx, server.ID)
 		if err == nil {
 			continue
 		}
 		switch classification := ClassifyDemoteError(err); classification {
 		case BenignErrorClassificationBenign:
-			logger.V(1).Info("Blue peer already non-voter before step-down", "node_id", server.NodeID)
+			logger.V(1).Info("Blue peer already non-voter before step-down", "node_id", server.ID)
 		case BenignErrorClassificationRetryable:
 			logger.Error(err, "Failed to demote Blue peer before step-down; continuing",
-				"node_id", server.NodeID, "cluster_replicas", cfg.ClusterReplicas, "error_classification", classification)
+				"node_id", server.ID, "error_classification", classification)
 		default:
 			return NewExecutorReasonedError(ReasonDemoteFatal,
-				fmt.Sprintf("failed to demote Blue peer %q before step-down", server.NodeID), err)
+				fmt.Sprintf("failed to demote Blue peer %q before step-down", server.ID), err)
 		}
 	}
 
@@ -336,21 +287,16 @@ func WaitForLeaderElectionWithFinderAndPolicy(
 
 // DemoteAllBluePods demotes all Blue peers to non-voters after leadership moves
 // to Green.
-func DemoteAllBluePods(ctx context.Context, logger logr.Logger, cfg *ExecutorConfig, client RaftPeerDemoter) error {
-	if client == nil {
-		return fmt.Errorf("client is required to demote Blue pods")
+func DemoteAllBluePods(ctx context.Context, logger logr.Logger, cfg *ExecutorConfig, client interface {
+	raftConfigurationReader
+	RaftPeerDemoter
+}) error {
+	peers, err := cfg.confirmGreenVoters(ctx, client)
+	if err != nil {
+		return err
 	}
-
-	for i := range cfg.blueReplicaCount() {
-		bluePodName := RevisionPodName(cfg.ClusterName, cfg.BlueRevision, i)
-		logger.V(1).Info("Demoting Blue pod to non-voter", "pod_name", bluePodName)
-		if err := client.DemoteRaftPeer(ctx, bluePodName); err != nil {
-			if IsBenignDemoteError(err) {
-				logger.V(1).Info("Blue pod already non-voter after leader transfer", "pod_name", bluePodName)
-				continue
-			}
-			return fmt.Errorf("failed to demote Blue pod %q to non-voter: %w", bluePodName, err)
-		}
+	if peers.blueLeader {
+		return fmt.Errorf("waiting for Green leadership before demoting Blue")
 	}
-	return nil
+	return demoteVoters(ctx, logger, client, peers.blue)
 }

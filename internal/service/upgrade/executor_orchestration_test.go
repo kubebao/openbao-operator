@@ -900,23 +900,18 @@ func TestRunBlueGreenRepairConsensusValidation(t *testing.T) {
 func TestRunBlueGreenRemovePeersAcceptsUnrevisionedTarget(t *testing.T) {
 	t.Parallel()
 
-	err := raftops.RunBlueGreenRemovePeers(
-		canceledContext(),
-		logr.Discard(),
-		baseExecutorTestConfig(),
-		"",
-		"green",
-		"",
-		"Blue",
-	)
+	cfg := baseExecutorTestConfig()
+	cfg.BlueRevision = ""
+	cfg.GreenRevision = "green"
+	err := raftops.RunBlueGreenRemoveBluePeers(canceledContext(), logr.Discard(), cfg)
 	if err == nil {
-		t.Fatal("RunBlueGreenRemovePeers() error=nil, want leader lookup error")
+		t.Fatal("RunBlueGreenRemoveBluePeers() error=nil, want leader lookup error")
 	}
 	if strings.Contains(err.Error(), "revision to remove is required") {
-		t.Fatalf("RunBlueGreenRemovePeers() rejected an unrevisioned target: %v", err)
+		t.Fatalf("RunBlueGreenRemoveBluePeers() rejected an unrevisioned target: %v", err)
 	}
 	if !strings.Contains(err.Error(), "failed to find leader") {
-		t.Fatalf("RunBlueGreenRemovePeers() error=%q, want leader lookup error", err.Error())
+		t.Fatalf("RunBlueGreenRemoveBluePeers() error=%q, want leader lookup error", err.Error())
 	}
 }
 

@@ -215,11 +215,11 @@ func RunBlueGreenWaitGreenSynced(ctx context.Context, logger logr.Logger, cfg *E
 // Without the Autopilot endpoint the executor can verify only peer presence.
 func checkGreenPresence(ctx context.Context, logger logr.Logger, cfg *ExecutorConfig, client raftConfigurationReader) error {
 	logger.Info("Raft Autopilot state endpoint not available; falling back to raft configuration presence checks")
-	config, err := client.ReadRaftConfiguration(ctx)
+	peers, err := cfg.readPeers(ctx, client)
 	if err != nil {
-		return fmt.Errorf("failed to read Raft configuration: %w", err)
+		return err
 	}
-	if missing := CountMissingGreenServers(cfg, config); missing > 0 {
+	if missing := int(cfg.ClusterReplicas) - len(peers.green); missing > 0 {
 		return fmt.Errorf("green pods are missing from raft configuration: missing=%d", missing)
 	}
 	logger.Info("Green pods are present in raft configuration; proceeding without sync verification")
@@ -271,72 +271,51 @@ func repairBlueGreenConsensus(
 	client consensusRepairClient,
 	promotePolicy RetryPolicy,
 ) error {
-	config, err := client.ReadRaftConfiguration(ctx)
+	peers, err := cfg.readPeers(ctx, client)
 	if err != nil {
-		return fmt.Errorf("failed to read Raft configuration for consensus repair: %w", err)
-	}
-
-	if err := cfg.requireBlueQuorum(config); err != nil {
 		return err
 	}
+	replicas := cfg.blueReplicaCount()
+	if required := max(1, int(replicas)/2+1); len(peers.blue) < required {
+		return fmt.Errorf("refusing consensus repair: %d Blue peers remain in the Raft configuration, need %d of %d for quorum", len(peers.blue), required, replicas)
+	}
+	if err := promoteVoters(ctx, logger, client, peers.blue, promotePolicy); err != nil {
+		return err
+	}
+	// A promotion can race with a changed configuration. Validate all
+	// identities and the restored Blue majority on the read before demotion.
+	peers, err = cfg.readPeers(ctx, client)
+	if err != nil {
+		return err
+	}
+	if voterCount(peers.blue) <= int(replicas)/2 {
+		return fmt.Errorf("waiting for a Blue voting quorum before demoting Green")
+	}
+	return demoteVoters(ctx, logger, client, peers.green)
+}
 
-	for _, server := range config.Config.Servers {
-		if !cfg.isBlueServer(server) {
-			continue
-		}
+func promoteVoters(ctx context.Context, logger logr.Logger, client raftPeerPromoter, servers []portopenbao.RaftMember, policy RetryPolicy) error {
+	for _, server := range servers {
 		if server.Voter {
-			logger.V(1).Info("Blue peer already voter during consensus repair", "node_id", server.NodeID, "address", server.Address)
 			continue
 		}
-
-		logger.Info("Promoting Blue peer to voter during consensus repair", "node_id", server.NodeID, "address", server.Address)
-		alreadyVoter, err := promoteRaftPeerAndVerify(ctx, client, server.NodeID, promotePolicy)
-		if err != nil {
-			return fmt.Errorf("failed to promote Blue peer %q to voter during consensus repair: %w", server.NodeID, err)
-		}
-		if alreadyVoter {
-			logger.V(1).Info("Blue peer already voter during consensus repair", "node_id", server.NodeID, "address", server.Address)
-			continue
+		logger.Info("Promoting Raft peer to voter", "node_id", server.ID)
+		if _, err := promoteRaftPeerAndVerify(ctx, client, server.ID, policy); err != nil {
+			return fmt.Errorf("promote Raft peer %q: %w", server.ID, err)
 		}
 	}
-
-	for _, server := range config.Config.Servers {
-		if !RaftServerMatchesRevision(server.NodeID, server.Address, cfg.ClusterName, cfg.GreenRevision, cfg.ClusterReplicas) {
-			continue
-		}
-		if !server.Voter {
-			logger.V(1).Info("Green peer already non-voter during consensus repair", "node_id", server.NodeID, "address", server.Address)
-			continue
-		}
-
-		logger.Info("Demoting Green peer to non-voter during consensus repair", "node_id", server.NodeID, "address", server.Address)
-		err := client.DemoteRaftPeer(ctx, server.NodeID)
-		if IsBenignDemoteError(err) {
-			logger.V(1).Info("Green peer already non-voter during consensus repair", "node_id", server.NodeID, "address", server.Address)
-			continue
-		}
-		if err != nil {
-			return fmt.Errorf("failed to demote Green peer %q to non-voter during consensus repair: %w", server.NodeID, err)
-		}
-	}
-
-	logger.Info("Consensus repair completed: Blue voters and Green non-voters enforced")
 	return nil
 }
 
-func (cfg *ExecutorConfig) requireBlueQuorum(config *portopenbao.RaftConfigurationResponse) error {
-	peers := 0
-	for _, server := range config.Config.Servers {
-		if cfg.isBlueServer(server) {
-			peers++
+func demoteVoters(ctx context.Context, logger logr.Logger, client RaftPeerDemoter, servers []portopenbao.RaftMember) error {
+	for _, server := range servers {
+		if !server.Voter {
+			continue
 		}
-	}
-	replicas := cfg.blueReplicaCount()
-	required := max(1, int(replicas)/2+1)
-	if peers < required {
-		return fmt.Errorf(
-			"refusing consensus repair: %d Blue peers remain in the Raft configuration, need %d of %d for quorum",
-			peers, required, replicas)
+		logger.Info("Demoting Raft voter", "node_id", server.ID)
+		if err := client.DemoteRaftPeer(ctx, server.ID); err != nil && !IsBenignDemoteError(err) {
+			return fmt.Errorf("demote Raft peer %q: %w", server.ID, err)
+		}
 	}
 	return nil
 }
@@ -350,49 +329,14 @@ func RunBlueGreenPromoteGreenVoters(ctx context.Context, logger logr.Logger, cfg
 	}
 	defer cleanup()
 
-	config, err := client.ReadRaftConfiguration(ctx)
+	peers, err := cfg.readPeers(ctx, client)
 	if err != nil {
-		return fmt.Errorf("failed to read Raft configuration: %w", err)
+		return err
 	}
-
-	voterStatus := make(map[string]bool)
-	for _, server := range config.Config.Servers {
-		voterStatus[server.NodeID] = server.Voter
-		logger.V(1).Info(
-			"Raft server in config",
-			"node_id", server.NodeID,
-			"address", server.Address,
-			"voter", server.Voter,
-			"leader", server.Leader,
-		)
+	if len(peers.green) != int(cfg.ClusterReplicas) {
+		return fmt.Errorf("waiting for all %d Green peers before promotion", cfg.ClusterReplicas)
 	}
-
-	for i := range cfg.ClusterReplicas {
-		greenPodName := RevisionPodName(cfg.ClusterName, cfg.GreenRevision, i)
-
-		if isVoter, found := voterStatus[greenPodName]; found {
-			if isVoter {
-				logger.V(1).Info("Green pod is already a voter, skipping", "pod_name", greenPodName)
-				continue
-			}
-			logger.V(1).Info("Green pod found as non-voter, will promote", "pod_name", greenPodName)
-		} else {
-			logger.Info("WARNING: Green pod not found in Raft config", "pod_name", greenPodName)
-		}
-
-		logger.V(1).Info("Promoting Green pod to voter", "pod_name", greenPodName)
-		alreadyVoter, err := promoteRaftPeerAndVerify(ctx, client, greenPodName, promotionVerificationPolicy())
-		if err != nil {
-			return fmt.Errorf("failed to promote Green pod %q to voter: %w", greenPodName, err)
-		}
-		if alreadyVoter {
-			logger.V(1).Info("Green pod is already a voter, skipping", "pod_name", greenPodName)
-			continue
-		}
-	}
-
-	logger.Info("Green pods promoted to voters")
-	return nil
+	return promoteVoters(ctx, logger, client, peers.green, promotionVerificationPolicy())
 }
 
 // RunBlueGreenDemoteBlueNonVotersStepDown transfers leadership to Green and
@@ -425,31 +369,21 @@ func RunBlueGreenDemoteBlueNonVotersStepDown(ctx context.Context, logger logr.Lo
 
 // RunBlueGreenRemoveBluePeers removes Blue peers after cutover.
 func RunBlueGreenRemoveBluePeers(ctx context.Context, logger logr.Logger, cfg *ExecutorConfig) error {
-	return RunBlueGreenRemovePeers(ctx, logger, cfg, cfg.BlueRevision, cfg.GreenRevision, cfg.BlueRevision, "Blue")
+	return cfg.retirePeers(ctx, logger, cfg.BlueRevision, cfg.GreenRevision)
 }
 
 // RunBlueGreenRemoveGreenPeers removes Green peers during rollback cleanup.
 func RunBlueGreenRemoveGreenPeers(ctx context.Context, logger logr.Logger, cfg *ExecutorConfig) error {
-	return RunBlueGreenRemovePeers(ctx, logger, cfg, cfg.GreenRevision, cfg.BlueRevision, cfg.GreenRevision, "Green")
+	return cfg.retirePeers(ctx, logger, cfg.GreenRevision, cfg.BlueRevision)
 }
 
-// RunBlueGreenRemovePeers removes raft peers for the specified revision using a
-// preferred and fallback leader order.
-func RunBlueGreenRemovePeers(
-	ctx context.Context,
-	logger logr.Logger,
-	cfg *ExecutorConfig,
-	revisionToRemove string,
-	preferredLeaderRevision string,
-	fallbackLeaderRevision string,
-	peerColor string,
-) error {
-	policy := NewLeaderSearchPolicyForRevisions(preferredLeaderRevision, fallbackLeaderRevision, "preferred", "fallback")
+func (cfg *ExecutorConfig) retirePeers(ctx context.Context, logger logr.Logger, revisionToRemove, survivor string) error {
+	policy := NewLeaderSearchPolicyForRevisions(survivor, revisionToRemove, "preferred", "fallback")
 	leaderURL, err := FindLeaderWithPolicyUsing(ctx, logger, cfg, policy, FindLeader)
 	if err != nil {
 		return fmt.Errorf("failed to find leader: %w", err)
 	}
-	logger.Info("Leader found", "leader_url", leaderURL, "target_revision", revisionToRemove, "target_peers", peerColor)
+	logger.Info("Leader found", "leader_url", leaderURL, "target_revision", revisionToRemove)
 
 	client, cleanup, err := openLeaderClient(ctx, cfg, leaderURL)
 	if err != nil {
@@ -457,28 +391,39 @@ func RunBlueGreenRemovePeers(
 	}
 	defer cleanup()
 
-	config, err := client.ReadRaftConfiguration(ctx)
+	return cfg.removePeers(ctx, logger, revisionToRemove, client)
+}
+
+func (cfg *ExecutorConfig) removePeers(ctx context.Context, logger logr.Logger, revision string, client interface {
+	raftConfigurationReader
+	RemoveRaftPeer(context.Context, string) error
+}) error {
+	peers, err := cfg.readPeers(ctx, client)
 	if err != nil {
-		return fmt.Errorf("failed to read Raft configuration: %w", err)
+		return err
 	}
-
-	replicas := cfg.revisionReplicas(revisionToRemove)
-	for _, server := range config.Config.Servers {
-		if !RaftServerMatchesRevision(server.NodeID, server.Address, cfg.ClusterName, revisionToRemove, replicas) {
-			continue
-		}
-
-		logger.Info(
-			"Removing Raft peer",
-			"target", peerColor,
-			"node_id", server.NodeID,
-			"address", server.Address,
-		)
-		if err := client.RemoveRaftPeer(ctx, server.NodeID); err != nil {
-			return fmt.Errorf("failed to remove Raft peer %q: %w", server.NodeID, err)
+	servers := peers.blue
+	switch revision {
+	case cfg.GreenRevision:
+		servers = peers.green
+	case cfg.BlueRevision:
+	default:
+		return fmt.Errorf("unknown Raft revision to remove")
+	}
+	// Validate the full retirement set before removing the first peer.
+	if peers.blueLeader == (revision == cfg.BlueRevision) {
+		return fmt.Errorf("waiting for leadership in the surviving revision")
+	}
+	for _, server := range servers {
+		if server.Voter {
+			return fmt.Errorf("waiting for %q to leave the voter set", server.ID)
 		}
 	}
-
-	logger.Info("Raft peers removed", "target", peerColor)
+	for _, server := range servers {
+		logger.Info("Removing Raft peer", "revision", revision, "node_id", server.ID)
+		if err := client.RemoveRaftPeer(ctx, server.ID); err != nil {
+			return fmt.Errorf("failed to remove Raft peer %q: %w", server.ID, err)
+		}
+	}
 	return nil
 }

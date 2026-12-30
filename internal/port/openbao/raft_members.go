@@ -22,10 +22,19 @@ type RaftMember struct {
 // MembersByPod requires an unambiguous membership with one voting leader.
 // Copy the values before another read can change a shared response.
 func MembersByPod(cluster *api.OpenBaoCluster, config *RaftConfigurationResponse) (RaftMembers, error) {
-	if cluster == nil || config == nil {
+	if cluster == nil {
 		return nil, fmt.Errorf("cannot identify members without a cluster and Raft configuration")
 	}
-	suffix := "." + resourceidentity.HeadlessServiceName(cluster) + "." + cluster.Namespace + ".svc"
+	return MembersForService(resourceidentity.HeadlessServiceName(cluster), cluster.Namespace, config)
+}
+
+// MembersForService checks a Raft configuration against the headless Service.
+// Upgrade Jobs receive the Service identity without an OpenBaoCluster object.
+func MembersForService(service, namespace string, config *RaftConfigurationResponse) (RaftMembers, error) {
+	if config == nil || service == "" || namespace == "" {
+		return nil, fmt.Errorf("expected a Raft configuration and namespaced Service")
+	}
+	suffix := "." + service + "." + namespace + ".svc"
 	members := make(RaftMembers, len(config.Config.Servers))
 	// Pod names and node IDs share one identity space. The same server
 	// can use its Pod name as its ID, but cannot claim another Pod's name.

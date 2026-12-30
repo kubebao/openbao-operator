@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/go-logr/logr"
+	"github.com/stretchr/testify/require"
 
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
 )
@@ -15,6 +16,7 @@ type consensusRepairStub struct {
 
 	promoted []string
 	demoted  []string
+	removed  []string
 }
 
 func (s *consensusRepairStub) ReadRaftConfiguration(context.Context) (*portopenbao.RaftConfigurationResponse, error) {
@@ -36,12 +38,19 @@ func (s *consensusRepairStub) DemoteRaftPeer(_ context.Context, serverID string)
 	return nil
 }
 
+func (s *consensusRepairStub) RemoveRaftPeer(_ context.Context, id string) error {
+	s.removed = append(s.removed, id)
+	return nil
+}
+
 func repairTestServers(cfg *ExecutorConfig, revision string, voter bool, ordinals ...int32) []portopenbao.RaftServer {
 	servers := make([]portopenbao.RaftServer, 0, len(ordinals))
 	for _, ordinal := range ordinals {
+		pod := RevisionPodName(cfg.ClusterName, revision, ordinal)
 		servers = append(servers, portopenbao.RaftServer{
-			NodeID: RevisionPodName(cfg.ClusterName, revision, ordinal),
-			Voter:  voter,
+			Address: pod + "." + cfg.ClusterName + "." + cfg.ClusterNamespace + ".svc:8201",
+			NodeID:  pod,
+			Voter:   voter,
 		})
 	}
 	return servers
@@ -51,7 +60,7 @@ func TestRepairBlueGreenConsensus_BlueQuorumGuard(t *testing.T) {
 	t.Parallel()
 
 	cfg := &ExecutorConfig{
-		ClusterName:     "vault",
+		ClusterName: "vault", ClusterNamespace: "default",
 		ClusterReplicas: 3,
 		BlueRevision:    "blue",
 		GreenRevision:   "green",
@@ -94,6 +103,7 @@ func TestRepairBlueGreenConsensus_BlueQuorumGuard(t *testing.T) {
 
 			servers := repairTestServers(cfg, cfg.BlueRevision, false, tt.blueOrdinals...)
 			servers = append(servers, repairTestServers(cfg, cfg.GreenRevision, true, 0, 1, 2)...)
+			servers[len(servers)-1].Leader = true
 			client := &consensusRepairStub{
 				config: &portopenbao.RaftConfigurationResponse{Config: portopenbao.RaftConfiguration{Servers: servers}},
 			}
@@ -117,6 +127,86 @@ func TestRepairBlueGreenConsensus_BlueQuorumGuard(t *testing.T) {
 			if len(client.demoted) != tt.wantDemotions {
 				t.Fatalf("demoted = %v, want %d Green peers", client.demoted, tt.wantDemotions)
 			}
+		})
+	}
+}
+
+func TestRepairRejectsAmbiguousMembershipBeforeChangingPeers(t *testing.T) {
+	t.Parallel()
+	cfg := &ExecutorConfig{ClusterName: "vault", ClusterNamespace: "default", ClusterReplicas: 3, GreenRevision: testGreenRevision}
+	for _, tc := range []struct {
+		name string
+		peer portopenbao.RaftServer
+	}{
+		{"conflicting pool", portopenbao.RaftServer{NodeID: "vault-1", Address: "vault-green-1.vault.default.svc:8201", Voter: true}},
+		{"conflicting ordinal", portopenbao.RaftServer{NodeID: "vault-1", Address: "vault-2.vault.default.svc:8201", Voter: true}},
+		{"repeated ID", portopenbao.RaftServer{NodeID: "vault-0", Address: "vault-1.vault.default.svc:8201", Voter: true}},
+		{"missing address", portopenbao.RaftServer{NodeID: "vault-1", Voter: true}},
+		{"wrong port", portopenbao.RaftServer{NodeID: "vault-1", Address: "vault-1.vault.default.svc:8200", Voter: true}},
+		{"repeated Pod", portopenbao.RaftServer{NodeID: "other", Address: "vault-0.vault.default.svc:8201", Voter: true}},
+		{"missing ID", portopenbao.RaftServer{Address: "vault-1.vault.default.svc:8201", Voter: true}},
+		{"foreign Pod", portopenbao.RaftServer{NodeID: "vault-1", Address: "vault-1.vault.other.svc:8201", Voter: true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			servers := []portopenbao.RaftServer{{NodeID: "vault-0", Address: "vault-0.vault.default.svc:8201"}, {NodeID: "vault-green-0", Address: "vault-green-0.vault.default.svc:8201", Leader: true, Voter: true}, tc.peer}
+			client := &consensusRepairStub{config: &portopenbao.RaftConfigurationResponse{Config: portopenbao.RaftConfiguration{Servers: servers}}}
+			if err := repairBlueGreenConsensus(t.Context(), logr.Discard(), cfg, client, RetryPolicy{MaxAttempts: 1}); err == nil || len(client.promoted)+len(client.demoted) != 0 {
+				t.Fatalf("ambiguous membership: err=%v promoted=%v demoted=%v", err, client.promoted, client.demoted)
+			}
+			for _, revision := range []string{cfg.GreenRevision, cfg.BlueRevision} {
+				require.Error(t, cfg.removePeers(t.Context(), logr.Discard(), revision, client))
+			}
+			require.Empty(t, client.removed)
+		})
+	}
+}
+
+type changingMembership struct {
+	*consensusRepairStub
+	reads int
+}
+
+func (s *changingMembership) ReadRaftConfiguration(ctx context.Context) (*portopenbao.RaftConfigurationResponse, error) {
+	s.reads++
+	if s.reads == 3 {
+		s.config.Config.Servers[1].Address = "vault-green-1.vault.default.svc:8201"
+	}
+	return s.consensusRepairStub.ReadRaftConfiguration(ctx)
+}
+
+func TestRepairRechecksMembershipBeforeDemotingGreen(t *testing.T) {
+	cfg := &ExecutorConfig{ClusterName: "vault", ClusterNamespace: "default", ClusterReplicas: 3, GreenRevision: testGreenRevision}
+	servers := []portopenbao.RaftServer{{NodeID: "vault-0", Address: "vault-0.vault.default.svc:8201"}, {NodeID: "vault-1", Address: "vault-1.vault.default.svc:8201", Voter: true}, {NodeID: "vault-green-0", Address: "vault-green-0.vault.default.svc:8201", Leader: true, Voter: true}}
+	client := &changingMembership{consensusRepairStub: &consensusRepairStub{config: &portopenbao.RaftConfigurationResponse{Config: portopenbao.RaftConfiguration{Servers: servers}}}}
+	require.Error(t, repairBlueGreenConsensus(t.Context(), logr.Discard(), cfg, client, RetryPolicy{MaxAttempts: 1}))
+	require.Equal(t, []string{"vault-0"}, client.promoted)
+	require.Empty(t, client.demoted)
+}
+
+func TestRemoveOnlyDemotedPeers(t *testing.T) {
+	cfg := &ExecutorConfig{ClusterName: "vault", ClusterNamespace: "default", ClusterReplicas: 2, GreenRevision: testGreenRevision}
+	for _, target := range []string{cfg.BlueRevision, cfg.GreenRevision} {
+		survivor := cfg.GreenRevision
+		if target == survivor {
+			survivor = cfg.BlueRevision
+		}
+		t.Run("keeping "+RevisionPodName(cfg.ClusterName, survivor, 0), func(t *testing.T) {
+			servers := repairTestServers(cfg, survivor, true, 0, 1)
+			servers[0].Leader = true
+			servers = append(servers, repairTestServers(cfg, target, false, 0, 1)...)
+			servers[2].Address = "https://" + servers[2].NodeID + ".vault.default.svc:8201"
+			servers[2].NodeID = "previous-id"
+			servers[3].Voter = true
+			client := &consensusRepairStub{config: &portopenbao.RaftConfigurationResponse{Config: portopenbao.RaftConfiguration{Servers: servers}}}
+			require.Error(t, cfg.removePeers(t.Context(), logr.Discard(), target, client))
+			require.Empty(t, client.removed)
+			servers[3].Voter = false
+			servers[0].Leader = false
+			require.Error(t, cfg.removePeers(t.Context(), logr.Discard(), target, client))
+			require.Empty(t, client.removed)
+			servers[0].Leader = true
+			require.NoError(t, cfg.removePeers(t.Context(), logr.Discard(), target, client))
+			require.Equal(t, []string{"previous-id", servers[3].NodeID}, client.removed)
 		})
 	}
 }
