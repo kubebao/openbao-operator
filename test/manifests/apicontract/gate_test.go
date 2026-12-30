@@ -259,7 +259,11 @@ func runCommand(t *testing.T, dir string, env []string, command string, args ...
 	defer cancel()
 	cmd := exec.CommandContext(ctx, command, args...)
 	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), env...)
+	// Each schema has its own checkout. Omit temporary paths from the Go
+	// tools that Make and the workflow build so they can share compiled code.
+	cmd.Env = append(os.Environ(), "GOFLAGS_VENDOR=-mod=vendor -trimpath",
+		"GOFLAGS="+strings.TrimSpace(os.Getenv("GOFLAGS")+" -trimpath"))
+	cmd.Env = append(cmd.Env, env...)
 	output, err := cmd.CombinedOutput()
 	return string(output), err
 }

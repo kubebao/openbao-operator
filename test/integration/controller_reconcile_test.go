@@ -68,11 +68,18 @@ func TestOpenBaoClusterReconciler_InitialReconcile(t *testing.T) {
 		}
 	})
 
-	t.Run("creates active Service when spec.service is set", func(t *testing.T) {
-		// External service is only created when spec.service is configured
-		// Minimal cluster doesn't have this set, so we just verify the pattern.
-		// Real scenarios with spec.service are tested in infra_network_test.go.
-		t.Skip("active Service requires spec.service configuration; minimal cluster skips this")
+	t.Run("omits the public Service without external access", func(t *testing.T) {
+		if cluster.Spec.Service != nil || cluster.Spec.Ingress != nil || cluster.Spec.Gateway != nil {
+			t.Fatal("the minimal cluster must have no external access configuration")
+		}
+		key := types.NamespacedName{Name: clusterName + infraPublicServiceSuffix, Namespace: namespace}
+		err := k8sClient.Get(ctx, key, &corev1.Service{})
+		if err == nil {
+			t.Fatalf("unexpected public Service %s", key)
+		}
+		if !apierrors.IsNotFound(err) {
+			t.Fatalf("get public Service %s: %v", key, err)
+		}
 	})
 
 	t.Run("creates ConfigMap", func(t *testing.T) {

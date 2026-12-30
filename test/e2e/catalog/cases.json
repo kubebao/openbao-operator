@@ -143,7 +143,7 @@
       "waiting for Available condition",
       "waiting for SelfInit to complete (SelfInitialized status)",
       "ensuring public service exists for autopilot verification",
-      "waiting a bit for autopilot config to be reconciled after initialization",
+      "allowing five seconds for the initial Autopilot update",
       "verifying Raft Autopilot min_quorum=1 (Development profile with 1 replica)"
     ],
     "focused": false,
@@ -182,8 +182,8 @@
     ],
     "steps": [
       "updating cluster to 1 replica",
-      "waiting for StatefulSet to scale down to 1 replica",
-      "waiting for the remaining pod to be ready",
+      "waiting for the StatefulSet to have at least 1 ready replica",
+      "confirming exactly 1 ready StatefulSet replica",
       "waiting for Available condition after scale down",
       "getting public service for autopilot verification",
       "triggering reconcile after scale down so autopilot settings are refreshed promptly",
@@ -226,8 +226,8 @@
     ],
     "steps": [
       "updating cluster to 3 replicas",
-      "waiting for StatefulSet to scale to 3 replicas",
-      "waiting for all pods to be ready",
+      "waiting for the StatefulSet to reach at least 3 ready replicas",
+      "confirming exactly 3 ready StatefulSet replicas",
       "getting public service for autopilot verification",
       "triggering reconcile after scale up so autopilot settings are refreshed promptly",
       "verifying Raft Autopilot min_quorum=3 (Development profile with 3 replicas)"

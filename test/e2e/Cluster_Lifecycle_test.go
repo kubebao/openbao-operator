@@ -602,6 +602,54 @@ var _ = Describe("Cluster Lifecycle", Label("lifecycle", "cluster"), Ordered, fu
 			}, framework.DefaultLongWaitTimeout, 10*time.Second).Should(Succeed())
 		}
 
+		checkQuorum := func(svc *corev1.Service, want int, timeout time.Duration) {
+			GinkgoHelper()
+			Eventually(func() error {
+				return e2ehelpers.VerifyRaftAutopilotMinQuorumViaJWT(
+					ctx, cfg, c, f.Namespace, openBaoImage,
+					"https://"+net.JoinHostPort(svc.Spec.ClusterIP, "8200"),
+					"default", map[string]string{"role": "test-verifier"}, want,
+				)
+			}, timeout, 5*time.Second).Should(Succeed(), "expected Raft Autopilot min_quorum=%d", want)
+		}
+
+		setReplicas := func(replicas int32) {
+			GinkgoHelper()
+			key := types.NamespacedName{Name: clusterName, Namespace: f.Namespace}
+			Expect(retry.RetryOnConflict(retry.DefaultRetry, func() error {
+				cluster := &openbaov1alpha1.OpenBaoCluster{}
+				if err := c.Get(ctx, key, cluster); err != nil {
+					return err
+				}
+				cluster.Spec.Replicas = replicas
+				return c.Update(ctx, cluster)
+			})).To(Succeed())
+		}
+
+		waitForReady := func(replicas int32) {
+			GinkgoHelper()
+			_, err := f.WaitForStatefulSetReady(ctx, clusterName, replicas, framework.DefaultLongWaitTimeout, framework.DefaultPollInterval)
+			Expect(err).NotTo(HaveOccurred())
+		}
+
+		// WaitForStatefulSetReady also accepts a larger count during a reduction.
+		waitForExactCount := func(replicas int32) {
+			GinkgoHelper()
+			key := types.NamespacedName{Name: clusterName, Namespace: f.Namespace}
+			Eventually(func(g Gomega) {
+				sts := &appsv1.StatefulSet{}
+				g.Expect(c.Get(ctx, key, sts)).To(Succeed())
+				g.Expect(sts.Status.ReadyReplicas).To(Equal(replicas))
+			}, framework.DefaultLongWaitTimeout, framework.DefaultPollInterval).Should(Succeed())
+		}
+
+		publicService := func() *corev1.Service {
+			GinkgoHelper()
+			svc := &corev1.Service{}
+			Expect(c.Get(ctx, types.NamespacedName{Name: clusterName + "-public", Namespace: f.Namespace}, svc)).To(Succeed())
+			return svc
+		}
+
 		It("creates a cluster with 1 replica and verifies autopilot min_quorum=1", Label(
 			"case:cluster-lifecycle-creates-a-cluster-with-1-replica-9792a98c",
 		), func() {
@@ -675,14 +723,7 @@ var _ = Describe("Cluster Lifecycle", Label("lifecycle", "cluster"), Ordered, fu
 			Expect(c.Create(ctx, cluster)).To(Succeed())
 
 			By("waiting for StatefulSet to be ready with 1 replica")
-			_, err := f.WaitForStatefulSetReady(
-				ctx,
-				clusterName,
-				1,
-				framework.DefaultLongWaitTimeout,
-				framework.DefaultPollInterval,
-			)
-			Expect(err).NotTo(HaveOccurred())
+			waitForReady(1)
 
 			By("waiting for Available condition")
 			f.WaitForCondition(clusterName, openbaov1alpha1.ConditionAvailable, metav1.ConditionTrue)
@@ -709,156 +750,48 @@ var _ = Describe("Cluster Lifecycle", Label("lifecycle", "cluster"), Ordered, fu
 				g.Expect(svc.Spec.ClusterIP).NotTo(BeEmpty())
 			}, framework.DefaultWaitTimeout, framework.DefaultPollInterval).Should(Succeed())
 
-			By("waiting a bit for autopilot config to be reconciled after initialization")
-			// Give the operator time to reconcile autopilot config after cluster initialization
+			By("allowing five seconds for the initial Autopilot update")
 			time.Sleep(5 * time.Second)
-
 			By("verifying Raft Autopilot min_quorum=1 (Development profile with 1 replica)")
-			// Use Eventually to retry verification in case autopilot config hasn't been set yet
-			Eventually(func() error {
-				return e2ehelpers.VerifyRaftAutopilotMinQuorumViaJWT(
-					ctx,
-					cfg,
-					c,
-					f.Namespace,
-					openBaoImage,
-					"https://"+net.JoinHostPort(svc.Spec.ClusterIP, "8200"),
-					"default",
-					map[string]string{"role": "test-verifier"},
-					1, // Expected min_quorum for Development profile with 1 replica
-				)
-			}, 2*time.Minute, 5*time.Second).Should(
-				Succeed(),
-				"Autopilot min_quorum should be 1 for Development profile with 1 replica",
-			)
-			_, _ = fmt.Fprintf(GinkgoWriter, "✓ Raft Autopilot min_quorum=1 verified\n")
+			checkQuorum(svc, 1, 2*time.Minute)
 		})
 
 		It("scales up to 3 replicas and verifies autopilot min_quorum=3", Label(
 			"case:cluster-lifecycle-scales-up-to-3-replicas-and-9bd63a38",
 		), func() {
-
 			By("updating cluster to 3 replicas")
-			Expect(retry.RetryOnConflict(retry.DefaultRetry, func() error {
-				cluster := &openbaov1alpha1.OpenBaoCluster{}
-				if err := c.Get(ctx, types.NamespacedName{Name: clusterName, Namespace: f.Namespace}, cluster); err != nil {
-					return err
-				}
-				cluster.Spec.Replicas = 3
-				return c.Update(ctx, cluster)
-			})).To(Succeed())
-
-			By("waiting for StatefulSet to scale to 3 replicas")
-			_, err := f.WaitForStatefulSetReady(
-				ctx,
-				clusterName,
-				3,
-				framework.DefaultLongWaitTimeout,
-				framework.DefaultPollInterval,
-			)
-			Expect(err).NotTo(HaveOccurred())
-
-			By("waiting for all pods to be ready")
-			Eventually(func(g Gomega) {
-				sts := &appsv1.StatefulSet{}
-				g.Expect(c.Get(ctx, types.NamespacedName{Name: clusterName, Namespace: f.Namespace}, sts)).To(Succeed())
-				g.Expect(sts.Status.ReadyReplicas).To(Equal(int32(3)))
-			}, framework.DefaultLongWaitTimeout, framework.DefaultPollInterval).Should(Succeed())
+			setReplicas(3)
+			By("waiting for the StatefulSet to reach at least 3 ready replicas")
+			waitForReady(3)
+			By("confirming exactly 3 ready StatefulSet replicas")
+			waitForExactCount(3)
 
 			By("getting public service for autopilot verification")
-			svc := &corev1.Service{}
-			Expect(c.Get(ctx, types.NamespacedName{
-				Name:      clusterName + "-public",
-				Namespace: f.Namespace,
-			}, svc)).To(Succeed())
-
+			svc := publicService()
 			By("triggering reconcile after scale up so autopilot settings are refreshed promptly")
 			Expect(f.TriggerReconcile(ctx, clusterName)).To(Succeed())
-
 			By("verifying Raft Autopilot min_quorum=3 (Development profile with 3 replicas)")
-			// Wait a bit for autopilot config to be reconciled after scaling
-			Eventually(func() error {
-				return e2ehelpers.VerifyRaftAutopilotMinQuorumViaJWT(
-					ctx,
-					cfg,
-					c,
-					f.Namespace,
-					openBaoImage,
-					"https://"+net.JoinHostPort(svc.Spec.ClusterIP, "8200"),
-					"default",
-					map[string]string{"role": "test-verifier"},
-					3, // Expected min_quorum for Development profile with 3 replicas
-				)
-			}, framework.DefaultLongWaitTimeout, 5*time.Second).Should(
-				Succeed(),
-				"Autopilot min_quorum should be updated to 3 after scaling",
-			)
-			_, _ = fmt.Fprintf(GinkgoWriter, "✓ Raft Autopilot min_quorum=3 verified after scale up\n")
+			checkQuorum(svc, 3, framework.DefaultLongWaitTimeout)
 		})
 
 		It("scales down to 1 replica, remains responsive, and verifies autopilot min_quorum=1", Label(
 			"case:cluster-lifecycle-scales-down-to-1-replica-remains-f03c312f",
 		), func() {
-
 			By("updating cluster to 1 replica")
-			Expect(retry.RetryOnConflict(retry.DefaultRetry, func() error {
-				cluster := &openbaov1alpha1.OpenBaoCluster{}
-				if err := c.Get(ctx, types.NamespacedName{Name: clusterName, Namespace: f.Namespace}, cluster); err != nil {
-					return err
-				}
-				cluster.Spec.Replicas = 1
-				return c.Update(ctx, cluster)
-			})).To(Succeed())
-
-			By("waiting for StatefulSet to scale down to 1 replica")
-			_, err := f.WaitForStatefulSetReady(
-				ctx,
-				clusterName,
-				1,
-				framework.DefaultLongWaitTimeout,
-				framework.DefaultPollInterval,
-			)
-			Expect(err).NotTo(HaveOccurred())
-
-			By("waiting for the remaining pod to be ready")
-			Eventually(func(g Gomega) {
-				sts := &appsv1.StatefulSet{}
-				g.Expect(c.Get(ctx, types.NamespacedName{Name: clusterName, Namespace: f.Namespace}, sts)).To(Succeed())
-				g.Expect(sts.Status.ReadyReplicas).To(Equal(int32(1)))
-			}, framework.DefaultLongWaitTimeout, framework.DefaultPollInterval).Should(Succeed())
-
+			setReplicas(1)
+			By("waiting for the StatefulSet to have at least 1 ready replica")
+			waitForReady(1)
+			By("confirming exactly 1 ready StatefulSet replica")
+			waitForExactCount(1)
 			By("waiting for Available condition after scale down")
 			f.WaitForCondition(clusterName, openbaov1alpha1.ConditionAvailable, metav1.ConditionTrue)
 
 			By("getting public service for autopilot verification")
-			svc := &corev1.Service{}
-			Expect(c.Get(ctx, types.NamespacedName{
-				Name:      clusterName + "-public",
-				Namespace: f.Namespace,
-			}, svc)).To(Succeed())
-
+			svc := publicService()
 			By("triggering reconcile after scale down so autopilot settings are refreshed promptly")
 			Expect(f.TriggerReconcile(ctx, clusterName)).To(Succeed())
-
 			By("verifying Raft Autopilot min_quorum=1 (Development profile with 1 replica)")
-			// Wait a bit for autopilot config to be reconciled after scaling
-			Eventually(func() error {
-				return e2ehelpers.VerifyRaftAutopilotMinQuorumViaJWT(
-					ctx,
-					cfg,
-					c,
-					f.Namespace,
-					openBaoImage,
-					"https://"+net.JoinHostPort(svc.Spec.ClusterIP, "8200"),
-					"default",
-					map[string]string{"role": "test-verifier"},
-					1, // Expected min_quorum for Development profile with 1 replica
-				)
-			}, framework.DefaultLongWaitTimeout, 5*time.Second).Should(
-				Succeed(),
-				"Autopilot min_quorum should be updated to 1 after scale down",
-			)
-			_, _ = fmt.Fprintf(GinkgoWriter, "✓ Raft Autopilot min_quorum=1 verified after scale down\n")
+			checkQuorum(svc, 1, framework.DefaultLongWaitTimeout)
 
 			By("verifying the remaining cluster still serves JWT-authenticated KV traffic")
 			verifyClusterServesJWTAuthenticatedKV(

@@ -27,29 +27,36 @@ import (
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
 )
 
+func checkAutopilotBaseURL(t *testing.T, name, namespace string, service *openbaov1alpha1.ServiceConfig, want string) {
+	t.Helper()
+	cluster := &openbaov1alpha1.OpenBaoCluster{
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace},
+		Spec:       openbaov1alpha1.OpenBaoClusterSpec{Service: service},
+	}
+	if got := autopilotBaseURL(cluster); got != want {
+		t.Fatalf("autopilotBaseURL() = %q, want %q", got, want)
+	}
+}
+
 func TestAutopilotBaseURL(t *testing.T) {
 	t.Parallel()
-	cluster := &openbaov1alpha1.OpenBaoCluster{
-		ObjectMeta: metav1.ObjectMeta{Name: "cluster-a", Namespace: "tenant-ns"},
-		Spec:       openbaov1alpha1.OpenBaoClusterSpec{Service: &openbaov1alpha1.ServiceConfig{}},
-	}
-	got := autopilotBaseURL(cluster)
-	want := "https://cluster-a-public.tenant-ns.svc:8200"
-	if got != want {
-		t.Fatalf("autopilotBaseURL()=%q, want %q", got, want)
-	}
+	checkAutopilotBaseURL(t, "cluster-a", "tenant-ns", &openbaov1alpha1.ServiceConfig{},
+		"https://cluster-a-public.tenant-ns.svc:8200")
 }
 
 func TestAutopilotBaseURL_UsesHeadlessServiceWithoutExternalService(t *testing.T) {
 	t.Parallel()
-	cluster := &openbaov1alpha1.OpenBaoCluster{
-		ObjectMeta: metav1.ObjectMeta{Name: "cluster-a", Namespace: "tenant-ns"},
-	}
-	got := autopilotBaseURL(cluster)
-	want := "https://cluster-a.tenant-ns.svc:8200"
-	if got != want {
-		t.Fatalf("autopilotBaseURL()=%q, want %q", got, want)
-	}
+	checkAutopilotBaseURL(t, "cluster-a", "tenant-ns", nil, "https://cluster-a.tenant-ns.svc:8200")
+}
+
+func TestAutopilotBaseURL_UsesPublicServiceWhenRendered(t *testing.T) {
+	checkAutopilotBaseURL(t, "openbaocluster-dev", "openbaocluster-dev", &openbaov1alpha1.ServiceConfig{},
+		"https://openbaocluster-dev-public.openbaocluster-dev.svc:8200")
+}
+
+func TestAutopilotBaseURL_FallsBackToHeadlessService(t *testing.T) {
+	checkAutopilotBaseURL(t, "openbaocluster-dev", "openbaocluster-dev", nil,
+		"https://openbaocluster-dev.openbaocluster-dev.svc:8200")
 }
 
 func TestHandleJWTAuthError(t *testing.T) {
