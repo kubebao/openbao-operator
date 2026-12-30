@@ -76,9 +76,7 @@ func (m *Manager) acceptLateSnapshot(ctx context.Context, c *api.OpenBaoCluster)
 		return nil
 	}
 	if progress.PreUpgradeSnapshotJobName != "" || c.Spec.Upgrade == nil || !c.Spec.Upgrade.PreUpgradeSnapshot {
-		// An older controller could leave a Job running across a schedule
-		// change. Neither a newer receipt nor an opt-out stops that Job.
-		return m.checkSnapshotWorkers(ctx, c, "")
+		return nil
 	}
 	sts, err := m.snapshotSource(ctx, c)
 	if err != nil || sts == nil {
@@ -104,15 +102,9 @@ func (m *Manager) snapshotTarget(ctx context.Context, c *api.OpenBaoCluster, p *
 		}
 		return p.TargetHash, nil
 	}
-	if !snapshotBelongsTo(p, c) {
-		return "", rollingAttemptChanged()
-	}
 	sts, err := m.snapshotSource(ctx, c)
-	if err != nil {
+	if err != nil || sts == nil {
 		return "", err
-	}
-	if sts == nil || string(sts.UID) != p.PoolUID {
-		return "", rollingAttemptChanged()
 	}
 	target, err := portworkload.RollingTarget(sts)
 	if err == nil && target != p.TargetHash && progress.Failure == nil {
@@ -165,9 +157,6 @@ func matchesPreparation(p *api.RollingPreparation, c *api.OpenBaoCluster, candid
 }
 
 func (m *Manager) savePreparation(ctx context.Context, c *api.OpenBaoCluster, next *api.RollingPreparation) error {
-	if m.adminOpsMutator == nil {
-		return fmt.Errorf("adminops status mutator is required")
-	}
 	if !ptr.Equal(c.Status.RollingPreparation(), next) {
 		if err := m.commitProgress(ctx, c, func(live *api.OpenBaoCluster) error {
 			if err := confirmRollingStart(c, live); err != nil {
@@ -219,11 +208,17 @@ func (m *Manager) keepPreparedSnapshot(ctx context.Context, c *api.OpenBaoCluste
 	if err != nil {
 		return false, err
 	}
-	if !p.SnapshotStopping && target == p.TargetHash && (policy == "" || policy == p.SnapshotPolicy) {
+	sourceLost := c.Status.Upgrade != nil && target == ""
+	if !sourceLost && !p.SnapshotStopping && target == p.TargetHash && (policy == "" || policy == p.SnapshotPolicy) {
 		return true, nil
 	}
 	if pending, err := m.stopPreparedSnapshot(ctx, c, p); err != nil || pending {
 		return false, err
+	}
+	if sourceLost {
+		// A voter has already changed. Drain the Job before retrying,
+		// without claiming a recovery point for the original pool.
+		return false, m.savePreparation(ctx, c, nil)
 	}
 	return true, m.replaceSnapshot(ctx, c, p, target, policy)
 }
@@ -308,10 +303,10 @@ func (m *Manager) withdrawPreparation(ctx context.Context, logger logr.Logger, c
 		return rollingAttemptChanged()
 	}
 	s := sts.Status
-	if s.ObservedGeneration < sts.Generation || s.ReadyReplicas != n || s.CurrentRevision == "" || s.UpdateRevision == "" {
+	if !portworkload.CurrentReplicasReady(sts) || s.CurrentRevision == "" || s.UpdateRevision == "" {
 		return nil
 	}
-	if s.CurrentRevision != s.UpdateRevision && (portworkload.VoterPartition(sts) != n || s.UpdatedReplicas != 0 || s.CurrentReplicas != n) {
+	if s.CurrentRevision != s.UpdateRevision && (portworkload.VoterPartition(sts) != n || s.UpdatedReplicas != 0) {
 		return nil
 	}
 	if err := m.savePreparation(ctx, c, nil); err != nil {

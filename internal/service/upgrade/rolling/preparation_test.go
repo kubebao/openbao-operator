@@ -138,6 +138,16 @@ func TestRollingPreparationWithdrawal(t *testing.T) {
 			require.EqualValues(t, 1, *job.Spec.ActiveDeadlineSeconds)
 			job.Status = batchv1.JobStatus{Conditions: []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}}}
 			require.NoError(t, m.client.Status().Update(ctx, job))
+			require.NoError(t, m.reader.Get(ctx, client.ObjectKeyFromObject(sts), sts))
+			sts.Status.CurrentReplicas--
+			require.NoError(t, m.client.Status().Update(ctx, sts))
+			_, err = m.Reconcile(ctx, testLogger(), c)
+			require.NoError(t, err)
+			read()
+			require.NotNil(t, c.Status.OperationLock, "readiness alone cannot prove all voters still use the original revision")
+			require.Equal(t, before, c.Status.RollingPreparation())
+			sts.Status.CurrentReplicas++
+			require.NoError(t, m.client.Status().Update(ctx, sts))
 			_, err = m.Reconcile(ctx, testLogger(), c)
 			require.NoError(t, err)
 			read()
@@ -508,6 +518,60 @@ func TestNoWorkerWithoutAcceptedSnapshot(t *testing.T) {
 			var jobs batchv1.JobList
 			require.NoError(t, m.reader.List(ctx, &jobs, client.InNamespace(c.Namespace)))
 			require.Empty(t, jobs.Items)
+		})
+	}
+}
+
+func TestLateSnapshotLosesSourceDuringRetry(t *testing.T) {
+	for _, legacy := range []bool{false, true} {
+		t.Run(map[bool]string{true: "worker before reservation", false: "reserved worker"}[legacy], func(t *testing.T) {
+			ctx := t.Context()
+			m, c, sts, job := lateRecovery(t, true, false)
+			require.NoError(t, m.holdVotersForRetry(ctx, c, sts))
+			require.NoError(t, m.client.Get(ctx, client.ObjectKeyFromObject(c), c))
+			if legacy {
+				c.Status.SetRollingPreparation(nil)
+				require.NoError(t, m.client.Status().Update(ctx, c))
+			}
+			before, err := m.snapshotSource(ctx, c)
+			require.NoError(t, err)
+			require.NotNil(t, before)
+			pod := &corev1.Pod{}
+			require.NoError(t, m.client.Get(ctx, client.ObjectKey{Namespace: c.Namespace, Name: sts.Name + "-2"}, pod))
+			require.NoError(t, m.client.Delete(ctx, pod))
+			pod.UID, pod.ResourceVersion = replacementSnapshotVoterUID, ""
+			pod.Labels[appsv1.StatefulSetRevisionLabel] = sts.Status.UpdateRevision
+			require.NoError(t, m.client.Create(ctx, pod))
+			after, err := m.snapshotSource(ctx, c)
+			require.NoError(t, err)
+			require.Nil(t, after)
+
+			prepare := func() bool {
+				t.Helper()
+				require.NoError(t, m.client.Get(ctx, client.ObjectKeyFromObject(c), c))
+				name, ready, err := m.prepareRollingSnapshot(ctx, testLogger(), c)
+				if err != nil {
+					require.ErrorIs(t, err, errSnapshotPending)
+				}
+				require.Empty(t, name)
+				require.Empty(t, c.Status.Upgrade.PreUpgradeSnapshotJobName)
+				require.NotNil(t, c.Status.Upgrade.Failure)
+				require.NotNil(t, c.Status.OperationLock)
+				return ready
+			}
+			require.False(t, prepare(), "do not reset a second voter while an earlier Job runs")
+			require.False(t, prepare(), "a restart must still wait for the worker")
+			require.NoError(t, m.client.Get(ctx, client.ObjectKeyFromObject(job), job))
+			job.Status = batchv1.JobStatus{Conditions: []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}}}
+			require.NoError(t, m.client.Status().Update(ctx, job))
+			if !prepare() {
+				require.True(t, prepare(), "retire obsolete work rather than wait for a lost source")
+			}
+			require.Nil(t, c.Status.RollingPreparation())
+			var jobs batchv1.JobList
+			require.NoError(t, m.client.List(ctx, &jobs, client.InNamespace(c.Namespace)))
+			require.Len(t, jobs.Items, 1)
+			require.Equal(t, job.UID, jobs.Items[0].UID)
 		})
 	}
 }

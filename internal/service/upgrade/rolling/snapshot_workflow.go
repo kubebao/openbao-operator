@@ -30,6 +30,11 @@ func (m *Manager) prepareRollingSnapshot(
 	}
 	p := cluster.Status.RollingPreparation()
 	if p == nil || p.SnapshotJob == "" {
+		// Old controllers could leave a worker running across a schedule
+		// edit. A receipt, an opt-out or a lost source cannot stop that Job.
+		if err := m.checkSnapshotWorkers(ctx, cluster, ""); err != nil {
+			return "", false, err
+		}
 		return m.snapshotReceipt(ctx, cluster)
 	}
 	keep, err := m.keepPreparedSnapshot(ctx, cluster, p)
@@ -106,11 +111,8 @@ func (m *Manager) recordResumedSnapshot(ctx context.Context, cluster *openbaov1a
 	if name == "" || progress.PreUpgradeSnapshotJobName == name {
 		return nil
 	}
-	if m.adminOpsMutator == nil {
-		return fmt.Errorf("adminops status mutator is required")
-	}
 	p := cluster.Status.RollingPreparation()
-	if progress.CompletedAt != nil || progress.PreUpgradeSnapshotJobName != "" || p == nil || !snapshotBelongsTo(p, cluster) {
+	if progress.CompletedAt != nil || progress.PreUpgradeSnapshotJobName != "" || p == nil {
 		return rollingAttemptChanged()
 	}
 	source, err := m.snapshotSource(ctx, cluster)
@@ -120,16 +122,9 @@ func (m *Manager) recordResumedSnapshot(ctx context.Context, cluster *openbaov1a
 	if err := checkPreparedPublication(p, source, name); err != nil {
 		return err
 	}
-	// Only a legacy step-down Job needs the original start time to prove
-	// which attempt created it. A sole voter never steps down.
-	refreshDeadline := true
-	if progress.ExecutionID == "" && progress.CurrentPartition > 1 {
-		pod := portworkload.StableVoterPodName(cluster, progress.CurrentPartition-1)
-		job, err := m.readStepDownJob(ctx, cluster, pod)
-		if err != nil {
-			return err
-		}
-		refreshDeadline = job == nil
+	refreshDeadline, err := m.canRefreshDeadline(ctx, cluster)
+	if err != nil {
+		return err
 	}
 	if err := m.commitProgress(ctx, cluster, func(obj *openbaov1alpha1.OpenBaoCluster) error {
 		if err := confirmRollingStart(cluster, obj); err != nil {
@@ -155,16 +150,36 @@ func (m *Manager) recordResumedSnapshot(ctx context.Context, cluster *openbaov1a
 	return confirmSnapshotCheckpoint(&cluster.Status, name)
 }
 
+// A legacy step-down Job needs the original start time to prove which
+// attempt created it. A sole voter never steps down.
+func (m *Manager) canRefreshDeadline(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster) (bool, error) {
+	progress := cluster.Status.Upgrade
+	if progress.ExecutionID != "" || progress.CurrentPartition <= 1 {
+		return true, nil
+	}
+	pod := portworkload.StableVoterPodName(cluster, progress.CurrentPartition-1)
+	job, err := m.readStepDownJob(ctx, cluster, pod)
+	return job == nil, err
+}
+
 // A full checkpoint can outlive a partition change. Check the live voters
 // when retry preparation has already replaced the partition with OnDelete.
 func (m *Manager) snapshotSource(ctx context.Context, c *openbaov1alpha1.OpenBaoCluster) (*appsv1.StatefulSet, error) {
 	progress := c.Status.Upgrade
-	if progress.CurrentPartition == 0 || len(progress.CompletedPods) != 0 {
+	p := c.Status.RollingPreparation()
+	moved := progress.CurrentPartition == 0 || len(progress.CompletedPods) != 0
+	if p == nil && moved {
 		return nil, nil
 	}
 	sts, replicas, err := m.getVoterRolloutStatefulSet(ctx, c)
 	if err != nil {
 		return nil, err
+	}
+	if p != nil && (string(sts.UID) != p.PoolUID || !snapshotBelongsTo(p, c)) {
+		return nil, rollingAttemptChanged()
+	}
+	if moved {
+		return nil, nil
 	}
 	held, err := m.snapshotHeld(ctx, c, sts, replicas)
 	if !held || err != nil {
@@ -209,14 +224,13 @@ func (m *Manager) retryBeforeFirstReplacement(ctx context.Context, cluster *open
 	if err != nil {
 		return false, fmt.Errorf("%w: %w", errPartitionRetry, err)
 	}
-	sameAttempt := found && plan.sameAttempt(retryResetIdentity(cluster, sts))
-	if sameAttempt {
-		if err := validateRetryResetPlan(sts, plan); err != nil {
-			return false, fmt.Errorf("%w: %w", errPartitionRetry, err)
-		}
-		if plan.PriorReplacement {
-			return false, nil
-		}
+	if !found || !plan.sameAttempt(retryResetIdentity(cluster, sts)) {
+		plan = retryResetPlan{}
+	} else if err := validateRetryResetPlan(sts, plan); err != nil {
+		return false, fmt.Errorf("%w: %w", errPartitionRetry, err)
+	}
+	if plan.PriorReplacement {
+		return false, nil
 	}
 	if sts.Status.ObservedGeneration < sts.Generation || sts.Status.CurrentRevision == "" || sts.Status.UpdateRevision == "" {
 		return false, fmt.Errorf("%w: waiting for the voter revisions before a retry snapshot", errPartitionRetry)
@@ -231,7 +245,7 @@ func (m *Manager) retryBeforeFirstReplacement(ctx context.Context, cluster *open
 			return false, fmt.Errorf("%w: observe voter %s before a retry snapshot: %w", errPartitionRetry, name, err)
 		}
 		revision := pod.Labels[appsv1.StatefulSetRevisionLabel]
-		if (distinctUpdate && revision == sts.Status.UpdateRevision) || (sameAttempt && plan.observesReplacement(pod)) {
+		if (distinctUpdate && revision == sts.Status.UpdateRevision) || plan.observesReplacement(pod) {
 			return false, nil
 		}
 		if revision != sts.Status.CurrentRevision {

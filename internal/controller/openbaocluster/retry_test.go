@@ -74,6 +74,7 @@ func TestPendingUpgradeRespectsRetryDelay(t *testing.T) {
 	cluster.Spec.Replicas = 3
 	cluster.Status.ReadyReplicas = 2
 	sts := &appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{Name: cluster.Name, Namespace: cluster.Namespace, UID: "pool"}}
+	sts.OwnerReferences = []metav1.OwnerReference{*metav1.NewControllerRef(cluster, api.GroupVersion.WithKind("OpenBaoCluster"))}
 	sts.Spec.Replicas = ptr.To(int32(3))
 	sts.Status.ReadyReplicas = 2
 	sts.Status.CurrentRevision, sts.Status.UpdateRevision = "serving", "frozen"

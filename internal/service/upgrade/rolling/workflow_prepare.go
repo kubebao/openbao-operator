@@ -238,9 +238,6 @@ func (m *Manager) startUpgradeExecutionIfNeeded(
 	if err := m.lockUpgrade(ctx, cluster, sts, replicas); err != nil {
 		return fmt.Errorf("failed to lock StatefulSet partition: %w", err)
 	}
-	if m.adminOpsMutator == nil {
-		return fmt.Errorf("adminops status mutator is required")
-	}
 	// Only expose progress to the outer status writer after the checkpoint
 	// succeeds. The request can change while the partition is being locked.
 	if err := m.commitProgress(ctx, cluster, func(obj *openbaov1alpha1.OpenBaoCluster) error {

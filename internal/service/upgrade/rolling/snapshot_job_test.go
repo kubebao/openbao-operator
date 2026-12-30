@@ -699,7 +699,7 @@ func servingSnapshotVoters(cluster *openbaov1alpha1.OpenBaoCluster) *appsv1.Stat
 	return &appsv1.StatefulSet{
 		ObjectMeta: rollingTestPool(cluster),
 		Spec:       appsv1.StatefulSetSpec{Replicas: ptr.To(cluster.Spec.Replicas)},
-		Status:     appsv1.StatefulSetStatus{ReadyReplicas: cluster.Spec.Replicas, CurrentRevision: "serving", UpdateRevision: "serving"},
+		Status:     appsv1.StatefulSetStatus{Replicas: cluster.Spec.Replicas, CurrentReplicas: cluster.Spec.Replicas, ReadyReplicas: cluster.Spec.Replicas, CurrentRevision: "serving", UpdateRevision: "serving"},
 	}
 
 }

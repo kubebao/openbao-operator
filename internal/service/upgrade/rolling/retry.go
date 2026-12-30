@@ -79,9 +79,6 @@ func acceptRetry(cluster, obj *openbaov1alpha1.OpenBaoCluster, retryRequest, exe
 }
 
 func (m *Manager) patchRetryStatus(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, retryRequest string, voters int32) error {
-	if m.adminOpsMutator == nil {
-		return fmt.Errorf("adminops status mutator is required")
-	}
 	expected := cluster.Status.Upgrade
 	if expected == nil || retryRequest == "" {
 		return rollingAttemptChanged()

@@ -21,6 +21,9 @@ import (
 // commitProgress publishes the operator-facing result in the same write as
 // the checkpoint. Retry the projection against the writer's fresh read.
 func (m *Manager) commitProgress(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, mutate func(*openbaov1alpha1.OpenBaoCluster) error, policy adminops.OwnershipPolicy) error {
+	if m.adminOpsMutator == nil {
+		return fmt.Errorf("adminops status mutator is required")
+	}
 	return m.adminOpsMutator(ctx, cluster, func(obj *openbaov1alpha1.OpenBaoCluster) error {
 		before := obj.Status.Upgrade.DeepCopy()
 		if err := mutate(obj); err != nil {
@@ -34,10 +37,6 @@ func (m *Manager) commitProgress(ctx context.Context, cluster *openbaov1alpha1.O
 func (m *Manager) recordUpgradeCompletion(
 	ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, observed *openbaov1alpha1.UpgradeProgress,
 ) error {
-	if m.adminOpsMutator == nil {
-		return fmt.Errorf("adminops status mutator is required")
-	}
-
 	progress := cluster.Status.Upgrade.DeepCopy()
 	if progress.CompletedAt == nil {
 		completedAt := metav1.Now()
@@ -73,10 +72,6 @@ var errFailureAlreadySaved = errors.New("rolling failure checkpoint already save
 func (m *Manager) patchUpgradeStatus(
 	ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, observed *openbaov1alpha1.UpgradeProgress,
 ) error {
-	if m.adminOpsMutator == nil {
-		return fmt.Errorf("adminops status mutator is required")
-	}
-
 	var attempted bool
 	if err := m.commitProgress(ctx, cluster, func(obj *openbaov1alpha1.OpenBaoCluster) error {
 		if observed == nil || obj.Status.Upgrade == nil || cluster.Status.Upgrade == nil ||
