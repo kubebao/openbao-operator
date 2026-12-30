@@ -246,36 +246,49 @@ func (m *Manager) restoreFrozenVoterPublication(
 	return portworkload.ErrVoterTemplateRolloutPending
 }
 
-func (m *Manager) lockVoterPartition(
-	ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, existing, desired *appsv1.StatefulSet, partition int32,
+// A hold can precede a failed publication. Recheck even a no-op so a
+// concurrent release cannot authorize publication against a stale partition.
+func (m *Manager) updateVoterHold(
+	ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, existing *appsv1.StatefulSet,
+	prepare func(*appsv1.StatefulSet) *appsv1.StatefulSet,
 ) error {
 	live := &appsv1.StatefulSet{}
 	if err := m.reader.Get(ctx, client.ObjectKeyFromObject(existing), live); err != nil {
+		return fmt.Errorf("confirm voter workload before holding the template: %w", err)
+	}
+	if live.UID != existing.UID || live.ResourceVersion != existing.ResourceVersion || live.DeletionTimestamp != nil {
+		return apierrors.NewConflict(appsv1.Resource("statefulsets"), live.Name, fmt.Errorf("StatefulSet changed before holding the voter template"))
+	}
+	if err := resourceownership.RequireOwnerProof("hold voter template", live, cluster); err != nil {
 		return err
 	}
-	if live.UID != existing.UID || live.ResourceVersion != existing.ResourceVersion {
-		return apierrors.NewConflict(appsv1.Resource("statefulsets"), live.Name, fmt.Errorf("StatefulSet changed before locking voter template"))
+	held := prepare(live)
+	delete(held.Annotations, constants.AnnotationVoterRolloutObservation)
+	if apiequality.Semantic.DeepEqual(live.Spec.UpdateStrategy, held.Spec.UpdateStrategy) && apiequality.Semantic.DeepEqual(live.Annotations, held.Annotations) {
+		return nil
 	}
-	if err := resourceownership.RequireOwnerProof("lock voter template rollout", live, cluster); err != nil {
-		return err
+	if err := resourceapply.PatchVoterRollout(ctx, m.client, live, held); err != nil {
+		return fmt.Errorf("hold voter template before publication: %w", err)
 	}
-	locked := portworkload.WithPartition(live, partition)
-	// Converting a settled OnDelete set acquires a new lock. A divergent
-	// OnDelete set already protects a retained BlueGreen revision.
-	settled := live.Status.CurrentRevision != "" && live.Status.CurrentRevision == live.Status.UpdateRevision
-	if portworkload.NeedsVoterImageCheck(cluster, desired) && portworkload.VoterPartition(live) == 0 &&
-		(live.Spec.UpdateStrategy.Type == appsv1.RollingUpdateStatefulSetStrategyType || settled) {
-		metav1.SetMetaDataAnnotation(&locked.ObjectMeta, constants.AnnotationVoterPrefixHold, string(live.UID))
-	}
-	prepareLockedVoterAnnotations(locked, desired)
-	if !apiequality.Semantic.DeepEqual(live.Spec.UpdateStrategy, locked.Spec.UpdateStrategy) ||
-		!apiequality.Semantic.DeepEqual(live.Annotations, locked.Annotations) {
-		if err := resourceapply.PatchVoterRollout(ctx, m.client, live, locked); err != nil {
-			return fmt.Errorf("lock voter partition before changing template: %w", err)
-		}
-		*existing = *locked.DeepCopy()
-	}
+	*existing = *held.DeepCopy()
 	return nil
+}
+
+func (m *Manager) lockVoterPartition(
+	ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, existing, desired *appsv1.StatefulSet, partition int32,
+) error {
+	return m.updateVoterHold(ctx, cluster, existing, func(live *appsv1.StatefulSet) *appsv1.StatefulSet {
+		locked := portworkload.WithPartition(live, partition)
+		// Converting a settled OnDelete set acquires a new lock. A divergent
+		// OnDelete set already protects a retained BlueGreen revision.
+		settled := live.Status.CurrentRevision != "" && live.Status.CurrentRevision == live.Status.UpdateRevision
+		if portworkload.NeedsVoterImageCheck(cluster, desired) && portworkload.VoterPartition(live) == 0 &&
+			(live.Spec.UpdateStrategy.Type == appsv1.RollingUpdateStatefulSetStrategyType || settled) {
+			metav1.SetMetaDataAnnotation(&locked.ObjectMeta, constants.AnnotationVoterPrefixHold, string(live.UID))
+		}
+		prepareLockedVoterAnnotations(locked, desired)
+		return locked
+	})
 }
 
 // The read pool can finish restarting or start draining while the upgrade is
@@ -323,7 +336,6 @@ func prepareLockedVoterAnnotations(locked, desired *appsv1.StatefulSet) {
 	if source := desired.Annotations[constants.AnnotationVoterDigestSource]; source != "" {
 		metav1.SetMetaDataAnnotation(&locked.ObjectMeta, constants.AnnotationVoterDigestSource, source)
 	}
-	delete(locked.Annotations, constants.AnnotationVoterRolloutObservation)
 }
 
 // Persist the deferred receipt with the full partition. A failed ConfigMap or
@@ -331,66 +343,39 @@ func prepareLockedVoterAnnotations(locked, desired *appsv1.StatefulSet) {
 func (m *Manager) deferPromotedVoterTemplate(
 	ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, existing, desired *appsv1.StatefulSet, marker string,
 ) error {
-	if err := resourceownership.RequireOwnerProof("defer promoted voter template", existing, cluster); err != nil {
-		return err
-	}
-	keepReversedVoterImage(cluster, existing, desired)
-	locked := portworkload.WithPartition(existing, frozenVoterPartition(cluster, existing))
-	if locked.Annotations == nil {
-		locked.Annotations = map[string]string{}
-	}
-	locked.Annotations[constants.AnnotationVoterRolloutTemplate] = marker
-	// The template still records its previous generation if publication fails.
-	// Keep the request with the lock until the new template commits.
-	locked.Annotations[constants.AnnotationVoterHandoffGeneration] = strconv.FormatInt(cluster.Generation, 10)
-	prepareLockedVoterAnnotations(locked, desired)
-	if err := resourceapply.PatchVoterRollout(ctx, m.client, existing, locked); err != nil {
-		return fmt.Errorf("defer promoted voter template: %w", err)
-	}
-	*existing = *locked.DeepCopy()
-	return nil
+	return m.updateVoterHold(ctx, cluster, existing, func(live *appsv1.StatefulSet) *appsv1.StatefulSet {
+		keepReversedVoterImage(cluster, live, desired)
+		locked := portworkload.WithPartition(live, frozenVoterPartition(cluster, live))
+		metav1.SetMetaDataAnnotation(&locked.ObjectMeta, constants.AnnotationVoterRolloutTemplate, marker)
+		// Keep the generation that acquired the lock until the template commits.
+		locked.Annotations[constants.AnnotationVoterHandoffGeneration] = strconv.FormatInt(cluster.Generation, 10)
+		prepareLockedVoterAnnotations(locked, desired)
+		return locked
+	})
 }
 
 // Stage a corrected template without raising an in-flight partition or allowing
 // Kubernetes to advance on readiness alone. Guarded repairs own replacements
 // until every voter has the requested template and fresh Raft health.
 func (m *Manager) holdVoterTemplate(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, existing *appsv1.StatefulSet, annotation, value string) error {
-	live := &appsv1.StatefulSet{}
-	if err := m.reader.Get(ctx, client.ObjectKeyFromObject(existing), live); err != nil {
-		return err
-	}
-	if live.UID != existing.UID || live.ResourceVersion != existing.ResourceVersion {
-		return apierrors.NewConflict(appsv1.Resource("statefulsets"), live.Name, fmt.Errorf("StatefulSet changed before holding template repair"))
-	}
-	if err := resourceownership.RequireOwnerProof("hold voter template repair", live, cluster); err != nil {
-		return err
-	}
-	held := live.DeepCopy()
-	held.Spec.UpdateStrategy = appsv1.StatefulSetUpdateStrategy{Type: appsv1.OnDeleteStatefulSetStrategyType}
-	if held.Annotations == nil {
-		held.Annotations = map[string]string{}
-	}
-	held.Annotations[annotation] = value
-	if annotation == constants.AnnotationVoterRetryHold {
-		portworkload.RecordVoterRetryPartition(cluster, live, held)
-	}
-	if annotation == constants.AnnotationVoterTemplateRepair && held.Annotations[constants.AnnotationVoterRolloutTemplate] == deferredVoterTemplate+value {
-		// Activate the published template while a requested version or replica
-		// count waits. OnDelete avoids recreating promoted Pods at currentRevision.
-		held.Annotations[constants.AnnotationVoterRolloutTemplate] = value
-	}
-	delete(held.Annotations, constants.AnnotationVoterRolloutObservation)
-	delete(held.Annotations, constants.AnnotationVoterPrefixHold)
-	if annotation == constants.AnnotationVoterTemplateRepair {
-		delete(held.Annotations, constants.AnnotationVoterPreviousImage)
-	}
-	if !apiequality.Semantic.DeepEqual(live.Spec.UpdateStrategy, held.Spec.UpdateStrategy) || !apiequality.Semantic.DeepEqual(live.Annotations, held.Annotations) {
-		if err := resourceapply.PatchVoterRollout(ctx, m.client, live, held); err != nil {
-			return err
+	return m.updateVoterHold(ctx, cluster, existing, func(live *appsv1.StatefulSet) *appsv1.StatefulSet {
+		held := live.DeepCopy()
+		held.Spec.UpdateStrategy = appsv1.StatefulSetUpdateStrategy{Type: appsv1.OnDeleteStatefulSetStrategyType}
+		metav1.SetMetaDataAnnotation(&held.ObjectMeta, annotation, value)
+		delete(held.Annotations, constants.AnnotationVoterPrefixHold)
+		switch annotation {
+		case constants.AnnotationVoterRetryHold:
+			portworkload.RecordVoterRetryPartition(cluster, live, held)
+		case constants.AnnotationVoterTemplateRepair:
+			// Activate the deferred template under OnDelete while a new version
+			// or replica count waits.
+			if held.Annotations[constants.AnnotationVoterRolloutTemplate] == deferredVoterTemplate+value {
+				held.Annotations[constants.AnnotationVoterRolloutTemplate] = value
+			}
+			delete(held.Annotations, constants.AnnotationVoterPreviousImage)
 		}
-		*existing = *held.DeepCopy()
-	}
-	return nil
+		return held
+	})
 }
 
 // VoterRolloutOwnsReplacements reports whether a separate restart must yield.

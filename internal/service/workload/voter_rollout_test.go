@@ -10,12 +10,14 @@ import (
 	"github.com/stretchr/testify/require"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/events"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
@@ -192,6 +194,48 @@ func TestVoterTemplateRolloutIgnoresVersionPrefix(t *testing.T) {
 			require.NoError(t, err)
 			require.NoError(t, m.client.Get(t.Context(), client.ObjectKeyFromObject(sts), sts))
 			require.EqualValues(t, tt.wantPartition, *sts.Spec.UpdateStrategy.RollingUpdate.Partition)
+		})
+	}
+}
+
+// A failed publication can replay the same hold. Reuse that hold only
+// after confirming that the observed StatefulSet still exists unchanged.
+func TestVoterHoldReplay(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		action voterPublicationAction
+	}{
+		{"partition", freezeVoterPartition},
+		{"promotion", deferVoterPromotion},
+		{"retry", holdVoterRetry},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m, cluster, sts, _ := voterTemplateFixture(t)
+			ctx := t.Context()
+			writes := 0
+			m.client = interceptor.NewClient(m.client.(client.WithWatch), interceptor.Funcs{
+				Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+					writes++
+					return c.Patch(ctx, obj, patch, opts...)
+				},
+			})
+			apply := func() error {
+				_, err := m.applyVoterHold(ctx, cluster, readVoterTemplate(sts), sts.DeepCopy(), "next", tc.action)
+				return err
+			}
+			require.NoError(t, apply())
+			require.Equal(t, 1, writes)
+			held := sts.DeepCopy()
+			require.NoError(t, apply())
+			require.Equal(t, 1, writes, "replaying an observed hold must not patch the same strategy or markers")
+			require.Equal(t, held, sts)
+
+			newer := held.DeepCopy()
+			newer.Annotations["example.org/change"] = "another writer"
+			require.NoError(t, m.client.Update(ctx, newer))
+			require.True(t, apierrors.IsConflict(apply()))
+			require.Equal(t, 1, writes, "a stale decision must not attempt a patch")
+			require.Equal(t, held, sts)
 		})
 	}
 }
