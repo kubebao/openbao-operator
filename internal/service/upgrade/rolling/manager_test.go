@@ -108,12 +108,21 @@ func TestValidateUpgrade_BlocksInvalidVersionSelection(t *testing.T) {
 	}
 }
 
+func rollingTestPool(cluster *openbaov1alpha1.OpenBaoCluster) metav1.ObjectMeta {
+	return metav1.ObjectMeta{Name: cluster.Name, Namespace: cluster.Namespace, UID: "serving",
+		OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(cluster, openbaov1alpha1.GroupVersion.WithKind("OpenBaoCluster"))}}
+}
+
+func healthTestVoters(cluster *openbaov1alpha1.OpenBaoCluster, ready int32) *appsv1.StatefulSet {
+	return &appsv1.StatefulSet{ObjectMeta: rollingTestPool(cluster), Spec: appsv1.StatefulSetSpec{Replicas: &cluster.Spec.Replicas}, Status: appsv1.StatefulSetStatus{Replicas: cluster.Spec.Replicas, ReadyReplicas: ready}}
+}
+
 func TestValidateUpgrade_LeaderUnknownIsTransientClusterState(t *testing.T) {
 	t.Parallel()
 
 	scheme := newScheme()
 	cluster := &openbaov1alpha1.OpenBaoCluster{
-		ObjectMeta: metav1.ObjectMeta{Name: "test-cluster", Namespace: "default"},
+		ObjectMeta: metav1.ObjectMeta{Name: "test-cluster", Namespace: "default", UID: "test-cluster-uid"},
 		Spec: openbaov1alpha1.OpenBaoClusterSpec{
 			Version:  "2.5.0",
 			Replicas: 3,
@@ -123,14 +132,7 @@ func TestValidateUpgrade_LeaderUnknownIsTransientClusterState(t *testing.T) {
 		},
 	}
 
-	sts := &appsv1.StatefulSet{
-		Spec:       appsv1.StatefulSetSpec{Replicas: &cluster.Spec.Replicas},
-		ObjectMeta: metav1.ObjectMeta{Name: cluster.Name, Namespace: cluster.Namespace},
-		Status: appsv1.StatefulSetStatus{
-			Replicas:      3,
-			ReadyReplicas: 3,
-		},
-	}
+	sts := healthTestVoters(cluster, 3)
 	caSecret := &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      cluster.Name + constants.SuffixTLSCA,
@@ -174,7 +176,7 @@ func TestValidateUpgrade_ResumeHealthAllowsOneUnavailableTarget(t *testing.T) {
 
 	scheme := newScheme()
 	cluster := &openbaov1alpha1.OpenBaoCluster{
-		ObjectMeta: metav1.ObjectMeta{Name: "test-cluster", Namespace: "default"},
+		ObjectMeta: metav1.ObjectMeta{Name: "test-cluster", Namespace: "default", UID: "test-cluster-uid"},
 		Spec: openbaov1alpha1.OpenBaoClusterSpec{
 			Version:  "2.5.0",
 			Replicas: 3,
@@ -189,14 +191,7 @@ func TestValidateUpgrade_ResumeHealthAllowsOneUnavailableTarget(t *testing.T) {
 		},
 	}
 
-	sts := &appsv1.StatefulSet{
-		Spec:       appsv1.StatefulSetSpec{Replicas: &cluster.Spec.Replicas},
-		ObjectMeta: metav1.ObjectMeta{Name: cluster.Name, Namespace: cluster.Namespace},
-		Status: appsv1.StatefulSetStatus{
-			Replicas:      3,
-			ReadyReplicas: 2,
-		},
-	}
+	sts := healthTestVoters(cluster, 2)
 
 	caSecret := &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{
@@ -230,7 +225,7 @@ func TestValidateUpgrade_ResumeHealthBlocksQuorumLoss(t *testing.T) {
 
 	scheme := newScheme()
 	cluster := &openbaov1alpha1.OpenBaoCluster{
-		ObjectMeta: metav1.ObjectMeta{Name: "test-cluster", Namespace: "default"},
+		ObjectMeta: metav1.ObjectMeta{Name: "test-cluster", Namespace: "default", UID: "test-cluster-uid"},
 		Spec: openbaov1alpha1.OpenBaoClusterSpec{
 			Version:  "2.5.0",
 			Replicas: 3,
@@ -245,14 +240,7 @@ func TestValidateUpgrade_ResumeHealthBlocksQuorumLoss(t *testing.T) {
 		},
 	}
 
-	sts := &appsv1.StatefulSet{
-		Spec:       appsv1.StatefulSetSpec{Replicas: &cluster.Spec.Replicas},
-		ObjectMeta: metav1.ObjectMeta{Name: cluster.Name, Namespace: cluster.Namespace},
-		Status: appsv1.StatefulSetStatus{
-			Replicas:      3,
-			ReadyReplicas: 1,
-		},
-	}
+	sts := healthTestVoters(cluster, 1)
 
 	caSecret := &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{
@@ -301,7 +289,7 @@ func TestValidateUpgrade_ResumeHealthMarksTimedOutTargetAsPodNotReady(t *testing
 	scheme := newScheme()
 	startedAt := metav1.NewTime(time.Now().Add(-(upgrade.DefaultPodReadyTimeout + time.Minute)))
 	cluster := &openbaov1alpha1.OpenBaoCluster{
-		ObjectMeta: metav1.ObjectMeta{Name: "test-cluster", Namespace: "default"},
+		ObjectMeta: metav1.ObjectMeta{Name: "test-cluster", Namespace: "default", UID: "test-cluster-uid"},
 		Spec: openbaov1alpha1.OpenBaoClusterSpec{
 			Version:  "2.5.0",
 			Replicas: 3,
@@ -317,14 +305,7 @@ func TestValidateUpgrade_ResumeHealthMarksTimedOutTargetAsPodNotReady(t *testing
 		},
 	}
 
-	sts := &appsv1.StatefulSet{
-		Spec:       appsv1.StatefulSetSpec{Replicas: &cluster.Spec.Replicas},
-		ObjectMeta: metav1.ObjectMeta{Name: cluster.Name, Namespace: cluster.Namespace},
-		Status: appsv1.StatefulSetStatus{
-			Replicas:      3,
-			ReadyReplicas: 1,
-		},
-	}
+	sts := healthTestVoters(cluster, 1)
 
 	k8sClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(sts).Build()
 	mgr := newManagerWithClientFactory(
@@ -379,17 +360,7 @@ func TestReconcile_PersistsResumeValidationFailureStatus(t *testing.T) {
 		},
 	}
 
-	sts := &appsv1.StatefulSet{
-		Spec: appsv1.StatefulSetSpec{Replicas: &cluster.Spec.Replicas},
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      cluster.Name,
-			Namespace: cluster.Namespace,
-		},
-		Status: appsv1.StatefulSetStatus{
-			Replicas:      3,
-			ReadyReplicas: 1,
-		},
-	}
+	sts := healthTestVoters(cluster, 1)
 
 	k8sClient := fake.NewClientBuilder().
 		WithScheme(scheme).
@@ -433,7 +404,7 @@ func TestValidateUpgrade_ResumeHealthBlocksNonTargetUnavailableReplica(t *testin
 
 	scheme := newScheme()
 	cluster := &openbaov1alpha1.OpenBaoCluster{
-		ObjectMeta: metav1.ObjectMeta{Name: "test-cluster", Namespace: "default"},
+		ObjectMeta: metav1.ObjectMeta{Name: "test-cluster", Namespace: "default", UID: "test-cluster-uid"},
 		Spec: openbaov1alpha1.OpenBaoClusterSpec{
 			Version:  "2.5.0",
 			Replicas: 3,
@@ -449,14 +420,7 @@ func TestValidateUpgrade_ResumeHealthBlocksNonTargetUnavailableReplica(t *testin
 		},
 	}
 
-	sts := &appsv1.StatefulSet{
-		Spec:       appsv1.StatefulSetSpec{Replicas: &cluster.Spec.Replicas},
-		ObjectMeta: metav1.ObjectMeta{Name: cluster.Name, Namespace: cluster.Namespace},
-		Status: appsv1.StatefulSetStatus{
-			Replicas:      3,
-			ReadyReplicas: 2,
-		},
-	}
+	sts := healthTestVoters(cluster, 2)
 
 	caSecret := &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{
@@ -505,7 +469,7 @@ func TestValidateUpgrade_ResumeHealthMarksTimedOutNonTargetAsPodNotReady(t *test
 	scheme := newScheme()
 	startedAt := metav1.NewTime(time.Now().Add(-(upgrade.DefaultPodReadyTimeout + time.Minute)))
 	cluster := &openbaov1alpha1.OpenBaoCluster{
-		ObjectMeta: metav1.ObjectMeta{Name: "test-cluster", Namespace: "default"},
+		ObjectMeta: metav1.ObjectMeta{Name: "test-cluster", Namespace: "default", UID: "test-cluster-uid"},
 		Spec: openbaov1alpha1.OpenBaoClusterSpec{
 			Version:  "2.5.0",
 			Replicas: 3,
@@ -522,14 +486,7 @@ func TestValidateUpgrade_ResumeHealthMarksTimedOutNonTargetAsPodNotReady(t *test
 		},
 	}
 
-	sts := &appsv1.StatefulSet{
-		Spec:       appsv1.StatefulSetSpec{Replicas: &cluster.Spec.Replicas},
-		ObjectMeta: metav1.ObjectMeta{Name: cluster.Name, Namespace: cluster.Namespace},
-		Status: appsv1.StatefulSetStatus{
-			Replicas:      3,
-			ReadyReplicas: 2,
-		},
-	}
+	sts := healthTestVoters(cluster, 2)
 
 	caSecret := &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{

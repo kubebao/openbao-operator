@@ -340,7 +340,7 @@ func TestRollingExecutionCheckpointFailurePreventsExecutorEffects(t *testing.T) 
 
 func rollingLifecycleObjects(completing bool) (*openbaov1alpha1.OpenBaoCluster, []client.Object) {
 	cluster := &openbaov1alpha1.OpenBaoCluster{
-		ObjectMeta: metav1.ObjectMeta{Name: "lifecycle-cluster"},
+		ObjectMeta: metav1.ObjectMeta{UID: "cluster", Name: "lifecycle-cluster"},
 		Spec:       openbaov1alpha1.OpenBaoClusterSpec{Version: "2.6.2", Replicas: 1},
 		Status:     openbaov1alpha1.OpenBaoClusterStatus{CurrentVersion: "2.6.1"},
 	}
@@ -350,8 +350,10 @@ func rollingLifecycleObjects(completing bool) (*openbaov1alpha1.OpenBaoCluster, 
 			FromVersion: "2.6.1", TargetVersion: "2.6.2", StartedAt: &startedAt,
 		}
 	}
+	meta := rollingTestPool(cluster)
+	meta.Annotations = map[string]string{constants.AnnotationClusterGeneration: "0"}
 	sts := &appsv1.StatefulSet{
-		ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{constants.AnnotationClusterGeneration: "0"}, Name: cluster.Name},
+		ObjectMeta: meta,
 		Spec:       appsv1.StatefulSetSpec{Replicas: ptr.To(cluster.Spec.Replicas)},
 		Status:     appsv1.StatefulSetStatus{ReadyReplicas: 1, UpdatedReplicas: 1, CurrentRevision: "updated", UpdateRevision: "updated"},
 	}

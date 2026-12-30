@@ -86,7 +86,7 @@ func TestWaitForFinalizationConverged_WaitsForStatefulSetConvergence(t *testing.
 	_ = openbaov1alpha1.AddToScheme(scheme)
 
 	cluster := &openbaov1alpha1.OpenBaoCluster{
-		ObjectMeta: metav1.ObjectMeta{
+		ObjectMeta: metav1.ObjectMeta{UID: "lifecycle-uid",
 			Name:      "upgrade-cluster",
 			Namespace: "ns1",
 		},
@@ -96,11 +96,10 @@ func TestWaitForFinalizationConverged_WaitsForStatefulSetConvergence(t *testing.
 	}
 
 	partition := int32(0)
+	meta := rollingTestPool(cluster)
+	meta.Annotations = map[string]string{constants.AnnotationClusterGeneration: "0"}
 	sts := &appsv1.StatefulSet{
-		ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{constants.AnnotationClusterGeneration: "0"},
-			Name:      cluster.Name,
-			Namespace: cluster.Namespace,
-		},
+		ObjectMeta: meta,
 		Spec: appsv1.StatefulSetSpec{
 			Replicas: &cluster.Spec.Replicas,
 			UpdateStrategy: appsv1.StatefulSetUpdateStrategy{

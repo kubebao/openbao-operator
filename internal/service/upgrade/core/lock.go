@@ -2,7 +2,6 @@ package core
 
 import (
 	"context"
-	"errors"
 	"fmt"
 
 	"github.com/go-logr/logr"
@@ -149,33 +148,6 @@ func ReleaseUpgradeLockIfHeldWithReaderIf(
 
 	logging.LogAuditEvent(logger, logging.EventOperationLockReleased, upgradeLockAuditFields(cluster))
 	return nil
-}
-
-// ReleaseUpgradeLockOnErrorIfHeldWithReader joins the original cause with any
-// upgrade lock release error when the caller indicates the upgrade never
-// reached its active state, using a dedicated reader for fresh visibility.
-func ReleaseUpgradeLockOnErrorIfHeldWithReader(
-	ctx context.Context,
-	reader client.Reader,
-	c client.Client,
-	logger logr.Logger,
-	cluster *openbaov1alpha1.OpenBaoCluster,
-	shouldRelease bool,
-	cause error,
-	releaseErrorMessage string,
-) error {
-	if cause == nil || cluster == nil || !shouldRelease {
-		return cause
-	}
-
-	if err := ReleaseUpgradeLockIfHeldWithReader(ctx, reader, c, logger, cluster); err != nil {
-		if releaseErrorMessage == "" {
-			return errors.Join(cause, err)
-		}
-		return errors.Join(cause, fmt.Errorf("%s: %w", releaseErrorMessage, err))
-	}
-
-	return cause
 }
 
 func upgradeLockAuditFields(cluster *openbaov1alpha1.OpenBaoCluster) map[string]string {

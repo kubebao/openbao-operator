@@ -482,3 +482,32 @@ func TestRollingPreparationRetryFailedSnapshot(t *testing.T) {
 		})
 	}
 }
+
+func TestNoWorkerWithoutAcceptedSnapshot(t *testing.T) {
+	ctx := t.Context()
+	for _, released := range []bool{false, true} {
+		t.Run(map[bool]string{false: "no reservation", true: "reservation released"}[released], func(t *testing.T) {
+			c := newPreUpgradeSnapshotCluster()
+			c.Generation = 3
+			c.Status.OperationLock = heldUpgradeLock()
+			sts := servingSnapshotVoters(c)
+			m := readySnapshotManager(c, sts)
+			if released {
+				m = m.WithCandidate(publishedCandidate(t, sts))
+				require.NoError(t, m.acceptPreparation(ctx, c))
+				live := &api.OpenBaoCluster{}
+				require.NoError(t, m.client.Get(ctx, client.ObjectKeyFromObject(c), live))
+				live.Status.OperationLock = nil
+				require.NoError(t, m.client.Status().Update(ctx, live))
+			}
+			_, ready, err := m.prepareRollingSnapshot(ctx, testLogger(), c)
+			require.Error(t, err)
+			require.False(t, ready)
+			_, _, err = m.reconcileRollingSnapshotJob(ctx, testLogger(), c)
+			require.Error(t, err)
+			var jobs batchv1.JobList
+			require.NoError(t, m.reader.List(ctx, &jobs, client.InNamespace(c.Namespace)))
+			require.Empty(t, jobs.Items)
+		})
+	}
+}

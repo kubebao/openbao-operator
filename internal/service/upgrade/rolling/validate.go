@@ -24,11 +24,11 @@ func (m *Manager) validateUpgrade(ctx context.Context, logger logr.Logger, clust
 	progress := cluster.Status.Upgrade
 	if progress != nil && progress.PreUpgradeSnapshotJobName == "" &&
 		cluster.Spec.Upgrade != nil && cluster.Spec.Upgrade.PreUpgradeSnapshot {
-		held, err := m.snapshotBeforeFirstRelease(ctx, cluster)
+		source, err := m.snapshotSource(ctx, cluster)
 		if err != nil {
 			return err
 		}
-		if held {
+		if source != nil {
 			// Keep every resume health check. Until the snapshot receipt is
 			// saved, the first voter's readiness clock has not started.
 			cluster = cluster.DeepCopy()

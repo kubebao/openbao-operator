@@ -121,6 +121,10 @@ func (m *Manager) Reconcile(ctx context.Context, logger logr.Logger, cluster *op
 	if active != cluster {
 		cluster.Status, cluster.ResourceVersion = active.Status, active.ResourceVersion
 	}
+	if errors.Is(err, errSnapshotPending) {
+		outcome.Result = recon.Result{RequeueAfter: constants.RequeueShort}
+		return outcome, nil
+	}
 	return outcome, err
 }
 
@@ -139,7 +143,7 @@ func (m *Manager) reconcile(ctx context.Context, logger logr.Logger, cluster *op
 	if progress := cluster.Status.Upgrade; progress != nil && progress.CompletedAt != nil {
 		return m.finishPublishedUpgrade(ctx, logger, cluster, metrics, strategy)
 	}
-	if p := cluster.Status.RollingPreparation(); p != nil && cluster.Status.Upgrade == nil && m.superseded(cluster, p) {
+	if p := cluster.Status.RollingPreparation(); m.superseded(cluster, p) {
 		return recon.Result{RequeueAfter: constants.RequeueShort}, m.withdrawPreparation(ctx, logger, cluster, p)
 	}
 	if err := upgrade.ValidateUpgradeTargetVersion(logger, cluster.Status.CurrentVersion, cluster.Spec.Version); err != nil {
@@ -159,7 +163,7 @@ func (m *Manager) reconcile(ctx context.Context, logger logr.Logger, cluster *op
 			"failureReason", upgrade.UpgradeFailureReason(cluster.Status.Upgrade),
 			"retryRequestField", upgrade.RequestRetryFieldPath)
 	}
-	if result, done, err := m.ensureUpgradeLock(ctx, logger, cluster, metrics, strategy, decision.action); done || err != nil {
+	if result, done, err := m.ensureUpgradeLock(ctx, logger, cluster, metrics, strategy, decision.action); done {
 		return result, err
 	}
 
@@ -187,11 +191,7 @@ func (m *Manager) prepareStart(ctx context.Context, logger logr.Logger, cluster 
 		return true, nil
 	}
 	if decision.action == upgradeStart || (m.candidate != nil && m.candidate.Voters != nil) {
-		err := m.releaseIdleUpgradeLock(ctx, logger, cluster)
-		if errors.Is(err, errSnapshotPending) {
-			return false, nil
-		}
-		return false, err
+		return false, m.releaseIdleUpgradeLock(ctx, logger, cluster)
 	}
 	return true, nil
 }

@@ -20,6 +20,7 @@ import (
 	"k8s.io/client-go/tools/events"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
@@ -248,6 +249,7 @@ func TestHandlePreUpgradeSnapshot_EmitsSnapshotEvents(t *testing.T) {
 			WithScheme(scheme).
 			WithObjects(cluster).
 			WithStatusSubresource(&openbaov1alpha1.OpenBaoCluster{}).
+			WithInterceptorFuncs(interceptor.Funcs{Create: assignSnapshotUID}).
 			WithReturnManagedFields().
 			Build()
 		manager := NewManager(
@@ -260,6 +262,7 @@ func TestHandlePreUpgradeSnapshot_EmitsSnapshotEvents(t *testing.T) {
 			recorder,
 		)
 
+		reserveTestSnapshot(t, manager, cluster)
 		_, complete, err := manager.prepareRollingSnapshot(context.Background(), logr.Discard(), cluster)
 		if err != nil {
 			t.Fatalf("prepareRollingSnapshot() error = %v", err)
@@ -338,9 +341,9 @@ func TestHandlePreUpgradeSnapshot_EmitsSnapshotEvents(t *testing.T) {
 			recorder,
 		)
 
-		_, complete, err := manager.prepareRollingSnapshot(context.Background(), logr.Discard(), cluster)
+		_, complete, err := manager.reconcileRollingSnapshotJob(context.Background(), logr.Discard(), cluster)
 		if err != nil {
-			t.Fatalf("prepareRollingSnapshot() error = %v", err)
+			t.Fatalf("reconcileRollingSnapshotJob() error = %v", err)
 		}
 		if !complete {
 			t.Fatal("complete = false, want true")

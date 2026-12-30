@@ -11,6 +11,7 @@ import (
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	operatorerrors "github.com/kubebao/openbao-operator/internal/platform/errors"
+	"github.com/kubebao/openbao-operator/internal/platform/resourceownership"
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 )
 
@@ -42,6 +43,9 @@ func (m *Manager) getVoterRolloutStatefulSet(ctx context.Context, cluster *openb
 	sts := &appsv1.StatefulSet{}
 	if err := m.jobReader().Get(ctx, client.ObjectKey{Namespace: cluster.Namespace, Name: portworkload.StableVoterStatefulSetName(cluster)}, sts); err != nil {
 		return nil, 0, fmt.Errorf("%w: observe voter rollout StatefulSet: %w", errPartitionRetry, err)
+	}
+	if sts.DeletionTimestamp != nil || !resourceownership.HasExactControllerOwnerReference(sts, cluster, openbaov1alpha1.GroupVersion.WithKind("OpenBaoCluster")) {
+		return nil, 0, fmt.Errorf("%w: cannot confirm voter StatefulSet ownership for %s", errPartitionRetry, sts.Name)
 	}
 	replicas, err := portworkload.VoterReplicaCount(sts)
 	if err != nil {

@@ -13,7 +13,6 @@ import (
 	"k8s.io/utils/ptr"
 
 	api "github.com/kubebao/openbao-operator/api/v1alpha1"
-	"github.com/kubebao/openbao-operator/internal/platform/resourceownership"
 	"github.com/kubebao/openbao-operator/internal/port/adminops"
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade"
@@ -80,10 +79,9 @@ func (m *Manager) acceptLateSnapshot(ctx context.Context, c *api.OpenBaoCluster)
 		return nil
 	}
 	if c.Spec.Upgrade == nil || !c.Spec.Upgrade.PreUpgradeSnapshot {
-		if progress.Failure != nil {
-			return m.checkSnapshotWorkers(ctx, c, "")
-		}
-		return nil
+		// Older controllers could start a late snapshot without a reservation.
+		// Opting out cannot release a voter while that worker is still running.
+		return m.checkSnapshotWorkers(ctx, c, "")
 	}
 	sts, err := m.snapshotSource(ctx, c)
 	if err != nil || sts == nil {
@@ -227,11 +225,8 @@ func (m *Manager) keepPreparedSnapshot(ctx context.Context, c *api.OpenBaoCluste
 	if !p.SnapshotStopping && target == p.TargetHash && (policy == "" || policy == p.SnapshotPolicy) {
 		return true, nil
 	}
-	if !p.SnapshotComplete {
-		pending, err := m.stopPreparedSnapshot(ctx, c, p)
-		if err != nil || pending {
-			return false, err
-		}
+	if pending, err := m.stopPreparedSnapshot(ctx, c, p); err != nil || pending {
+		return false, err
 	}
 	return true, m.replaceSnapshot(ctx, c, p, target, policy)
 }
@@ -249,6 +244,9 @@ func (m *Manager) replaceSnapshot(ctx context.Context, c *api.OpenBaoCluster, p 
 }
 
 func (m *Manager) stopPreparedSnapshot(ctx context.Context, c *api.OpenBaoCluster, p *api.RollingPreparation) (bool, error) {
+	if p.SnapshotJob == "" || p.SnapshotComplete {
+		return false, nil
+	}
 	job, _, err := m.preparedSnapshot(ctx, c, p)
 	if err != nil || snapshot.JobStateFromBatchJob(job) != snapshot.JobStateRunning {
 		return false, err
@@ -282,6 +280,9 @@ func (m *Manager) saveSnapshotObservation(ctx context.Context, c *api.OpenBaoClu
 }
 
 func (m *Manager) superseded(c *api.OpenBaoCluster, p *api.RollingPreparation) bool {
+	if p == nil || c.Status.Upgrade != nil {
+		return false
+	}
 	if p.TargetVersion != c.Spec.Version {
 		return true
 	}
@@ -299,18 +300,14 @@ func (m *Manager) withdrawPreparation(ctx context.Context, logger logr.Logger, c
 		_, err := core.AcquireUpgradeLockWithReaderIf(ctx, m.reader, m.client, logger, c, "settle upgrade preparation", func(live *api.OpenBaoCluster) error { return confirmRollingStart(c, live) })
 		return err
 	}
-	if p.SnapshotJob != "" && !p.SnapshotComplete {
-		pending, err := m.stopPreparedSnapshot(ctx, c, p)
-		if err != nil || pending {
-			return err
-		}
+	if pending, err := m.stopPreparedSnapshot(ctx, c, p); err != nil || pending {
+		return err
 	}
 	sts, n, err := m.getVoterRolloutStatefulSet(ctx, c)
 	if err != nil {
 		return err
 	}
-	if c.Status.CurrentVersion != p.FromVersion || string(sts.UID) != p.PoolUID || sts.DeletionTimestamp != nil ||
-		!resourceownership.HasExactControllerOwnerReference(sts, c, api.GroupVersion.WithKind("OpenBaoCluster")) {
+	if c.Status.CurrentVersion != p.FromVersion || string(sts.UID) != p.PoolUID {
 		return rollingAttemptChanged()
 	}
 	s := sts.Status

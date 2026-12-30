@@ -68,10 +68,13 @@ func TestRollingUpgradeRetainsPublishedTemplate(t *testing.T) {
 		testReaderTimeoutRetrySnapshot(t, live, 2)
 	})
 	t.Run("restart during an older controller's late snapshot", func(t *testing.T) {
-		testLateSnapshotRestart(t, live, false)
+		testLateSnapshotRestart(t, live, "late-snapshot", false, false)
+	})
+	t.Run("opt out before observing an older late snapshot", func(t *testing.T) {
+		testLateSnapshotRestart(t, live, "opt-out", false, true)
 	})
 	t.Run("older checkpoint cannot lose a late snapshot after opt out", func(t *testing.T) {
-		testLateSnapshotRestart(t, live, true)
+		testLateSnapshotRestart(t, live, "late-snapshot-legacy", true, false)
 	})
 	t.Run("a schedule edit retains a running snapshot but a new destination needs a fresh recovery point", func(t *testing.T) {
 		testRollingSnapshotGeneration(t, live)
@@ -641,7 +644,7 @@ func testReaderTimeoutRetrySnapshot(t *testing.T, live client.WithWatch, partiti
 	require.Equal(t, failed, cluster.Status.Operations.Upgrade.Last, "a late snapshot does not change the previous failure")
 }
 
-func testLateSnapshotRestart(t *testing.T, live client.WithWatch, legacy bool) {
+func testLateSnapshotRestart(t *testing.T, live client.WithWatch, ns string, legacy, optOutFirst bool) {
 	t.Helper()
 	ctx, logger := t.Context(), logr.Discard()
 	_, _, _, observer := rollingRaftFixture(t, 3)
@@ -649,10 +652,6 @@ func testLateSnapshotRestart(t *testing.T, live client.WithWatch, legacy bool) {
 	newManager := func() *Manager {
 		return newManagerWithClientFactory(live, live.Scheme(), backup.NewUpgradeStrategyRuntime(live, live.Scheme()), rollingTestClientFactory(), nil).
 			WithVoterRolloutGuard(workload).WithAdminOpsStatusMutator(testAdminOpsMutator(live))
-	}
-	ns := "late-snapshot"
-	if legacy {
-		ns += "-legacy"
 	}
 	cluster, sts := publishRollingUpgrade(t, live, workload, ns, 3)
 	for i := range 3 {
@@ -678,8 +677,10 @@ func testLateSnapshotRestart(t *testing.T, live client.WithWatch, legacy bool) {
 	require.Equal(t, prior+1, cluster.Generation)
 	oldName := "pre-upgrade-backup-" + cluster.Name + "-gen" + strconv.FormatInt(cluster.Generation, 10)
 	require.NotEqual(t, oldName, manager.backupJobName(cluster))
-	require.NoError(t, manager.createPreUpgradeBackupJob(ctx, logger, cluster, oldName))
-	job := &batchv1.Job{}
+	// Simulate the worker created by the previous controller without a reservation.
+	job, err := manager.buildPreUpgradeBackupJob(ctx, cluster, oldName, "")
+	require.NoError(t, err)
+	require.NoError(t, live.Create(ctx, job))
 	jobKey := client.ObjectKey{Namespace: cluster.Namespace, Name: oldName}
 	require.NoError(t, live.Get(ctx, jobKey, job))
 	uid := job.UID
@@ -687,14 +688,43 @@ func testLateSnapshotRestart(t *testing.T, live client.WithWatch, legacy bool) {
 	job.Status = batchv1.JobStatus{StartTime: &now, Active: 1}
 	require.NoError(t, live.Status().Update(ctx, job))
 
-	_, err := newManager().Reconcile(ctx, logger, cluster)
-	require.NoError(t, err)
-	require.NoError(t, live.Get(ctx, key, cluster))
-	require.NotNil(t, cluster.Status.RollingPreparation())
-	require.Equal(t, string(uid), cluster.Status.RollingPreparation().SnapshotUID)
+	if !optOutFirst {
+		_, err = newManager().Reconcile(ctx, logger, cluster)
+		require.NoError(t, err)
+		require.NoError(t, live.Get(ctx, key, cluster))
+		require.NotNil(t, cluster.Status.RollingPreparation())
+		require.Equal(t, string(uid), cluster.Status.RollingPreparation().SnapshotUID)
+	}
 	cluster.Spec.Upgrade.PreUpgradeSnapshot = false
 	require.NoError(t, live.Update(ctx, cluster))
 	require.NoError(t, publishAcceptedVoters(t, workload, cluster), "an active late snapshot must still permit reconciliation of the published revision")
+	if optOutFirst {
+		again := func(contact string) {
+			t.Helper()
+			for id, peer := range observer.state.Servers {
+				peer.LastContact = contact
+				observer.state.Servers[id] = peer
+			}
+			require.NoError(t, live.Get(ctx, key, cluster))
+			_, err := newManager().snapshotRunner().Reconcile(ctx, logger, cluster)
+			require.NoError(t, err)
+			require.NoError(t, live.Get(ctx, key, cluster))
+			require.NoError(t, live.Get(ctx, key, sts))
+		}
+		for _, contact := range []string{"1ms", refreshedRaftContact} {
+			again(contact)
+			require.EqualValues(t, 3, *sts.Spec.UpdateStrategy.RollingUpdate.Partition)
+			require.NotNil(t, cluster.Status.OperationLock)
+			require.NoError(t, live.Get(ctx, jobKey, job))
+			require.Equal(t, uid, job.UID)
+			require.Equal(t, ptr.To(int64(1)), job.Spec.ActiveDeadlineSeconds)
+		}
+		completeRollingSnapshot(t, live, job)
+		again("1ms")
+		again(refreshedRaftContact)
+		require.EqualValues(t, 2, *sts.Spec.UpdateStrategy.RollingUpdate.Partition)
+		return
+	}
 	for range 2 {
 		name, ready, err := newManager().prepareRollingSnapshot(ctx, logger, cluster)
 		require.NoError(t, err)

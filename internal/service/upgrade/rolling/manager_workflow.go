@@ -46,41 +46,37 @@ func (m *Manager) ensureUpgradeLock(
 	strategy string,
 	action upgradeAction,
 ) (recon.Result, bool, error) {
-	if action == upgradeHoldTarget {
+	switch action {
+	case upgradeHoldTarget:
 		logger.Info("Restore the accepted version to resume the rolling upgrade", "targetVersion", cluster.Status.Upgrade.TargetVersion)
 		return recon.Result{RequeueAfter: constants.RequeueStandard}, true, nil
-	}
-	if action == upgradeIdle || action == upgradeWaitForRetry {
-		if action == upgradeWaitForRetry {
-			upgrade.SetTerminalProgressMetrics(metrics, upgrade.UpgradeStatusFailed)
-		} else {
-			upgrade.SetInactiveProgressMetrics(metrics)
-		}
-		if action == upgradeWaitForRetry && core.IsUpgradeOperationLockHeldByUs(cluster.Status.OperationLock) {
-			if err := m.retireStepDownJobs(ctx, logger, cluster, action); err != nil {
-				if operatorerrors.IsTransientKubernetesAPI(err) {
-					logger.V(1).Info("Waiting for rolling step-down retirement", "reason", err.Error())
-					return recon.Result{RequeueAfter: constants.RequeueShort}, true, nil
-				}
+	case upgradeIdle:
+		upgrade.SetInactiveProgressMetrics(metrics)
+	case upgradeWaitForRetry:
+		upgrade.SetTerminalProgressMetrics(metrics, upgrade.UpgradeStatusFailed)
+		if core.IsUpgradeOperationLockHeldByUs(cluster.Status.OperationLock) {
+			err := m.retireStepDownJobs(ctx, logger, cluster, action)
+			if operatorerrors.IsTransientKubernetesAPI(err) {
+				logger.V(1).Info("Waiting for rolling step-down retirement", "reason", err.Error())
+				return recon.Result{RequeueAfter: constants.RequeueShort}, true, nil
+			}
+			if err != nil {
 				return recon.Result{}, true, err
 			}
 		}
-		if err := m.releaseIdleUpgradeLock(ctx, logger, cluster); err != nil {
-			if errors.Is(err, errSnapshotPending) {
-				return recon.Result{RequeueAfter: constants.RequeueShort}, true, nil
-			}
+	case upgradeStart, upgradeRetry, upgradeRetarget, upgradeResume:
+		result, err := m.acquireUpgradeLock(ctx, logger, cluster, metrics, strategy)
+		return result, err != nil || result.RequeueAfter > 0, err
+	default:
+		return recon.Result{}, true, fmt.Errorf("unknown rolling upgrade action %q", action)
+	}
+	if err := m.releaseIdleUpgradeLock(ctx, logger, cluster); err != nil {
+		if !errors.Is(err, errSnapshotPending) {
 			logger.Error(err, "Failed to release stale upgrade operation lock")
-			return recon.Result{RequeueAfter: constants.RequeueShort}, true, nil
 		}
-		return recon.Result{}, true, nil
+		return recon.Result{RequeueAfter: constants.RequeueShort}, true, nil
 	}
-
-	result, err := m.acquireUpgradeLock(ctx, logger, cluster, metrics, strategy)
-	if err != nil || result.RequeueAfter > 0 {
-		return result, true, err
-	}
-
-	return recon.Result{}, false, nil
+	return recon.Result{}, true, nil
 }
 
 func (m *Manager) releaseIdleUpgradeLock(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) error {

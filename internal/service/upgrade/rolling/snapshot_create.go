@@ -18,10 +18,16 @@ import (
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 	"github.com/kubebao/openbao-operator/internal/service/opslifecycle"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade"
+	"github.com/kubebao/openbao-operator/internal/service/upgrade/core"
 	snapshothelpers "github.com/kubebao/openbao-operator/internal/service/upgrade/snapshot"
 )
 
-func (m *Manager) createPreUpgradeBackupJob(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, jobName string) error {
+func (m *Manager) createPreUpgradeBackupJob(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) error {
+	p := cluster.Status.RollingPreparation()
+	if p == nil || p.SnapshotJob == "" || p.SnapshotUID != "" || p.SnapshotComplete || p.SnapshotStopping || !core.IsUpgradeOperationLockHeldByUs(cluster.Status.OperationLock) {
+		return rollingAttemptChanged()
+	}
+	jobName := p.SnapshotJob
 	logger.Info("Creating pre-upgrade backup job", "job", jobName)
 
 	if err := m.ensurePreUpgradeBackupRuntime(ctx, cluster); err != nil {
@@ -38,10 +44,8 @@ func (m *Manager) createPreUpgradeBackupJob(ctx context.Context, logger logr.Log
 		return err
 	}
 
-	if cluster.Status.RollingPreparation() != nil {
-		if _, err := m.readRollingStart(ctx, cluster); err != nil {
-			return err
-		}
+	if _, err := m.readRollingStart(ctx, cluster); err != nil {
+		return err
 	}
 	if err := m.client.Create(ctx, job); err != nil {
 		if apierrors.IsAlreadyExists(err) {

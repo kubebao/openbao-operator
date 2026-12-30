@@ -32,9 +32,6 @@ func (m *Manager) prepareUpgradeExecution(
 	decision upgradeDecision,
 ) (recon.Result, error) {
 	if err := m.applyUpgradeDecision(ctx, logger, cluster, decision); err != nil {
-		if errors.Is(err, errSnapshotPending) {
-			return recon.Result{RequeueAfter: constants.RequeueShort}, nil
-		}
 		return recon.Result{}, err
 	}
 
@@ -46,7 +43,7 @@ func (m *Manager) prepareUpgradeExecution(
 	observed := cluster.Status.Upgrade.DeepCopy()
 	if err := m.ensureUpgradePrerequisites(ctx, logger, cluster); err != nil {
 		if errors.Is(err, errSnapshotPending) {
-			return recon.Result{RequeueAfter: constants.RequeueShort}, nil
+			return recon.Result{}, err
 		}
 		return recon.Result{}, m.handlePreStartUpgradeFailure(ctx, logger, cluster, observed, err)
 	}
@@ -131,8 +128,6 @@ func (m *Manager) ensureUpgradePrerequisites(ctx context.Context, logger logr.Lo
 		if err := m.acceptPreparation(ctx, cluster); err != nil {
 			return err
 		}
-	} else if err := m.acceptLateSnapshot(ctx, cluster); err != nil {
-		return err
 	}
 	if err := upgrade.EnsureUpgradeServiceAccount(ctx, m.client, cluster, constants.FieldOwnerOpenBaoOperator); err != nil {
 		return fmt.Errorf("failed to ensure upgrade ServiceAccount: %w", err)
@@ -179,20 +174,32 @@ func (m *Manager) publishedVotersForStart(ctx context.Context, cluster *openbaov
 	return sts, replicas, err
 }
 
+// Check the stored publication when starting an upgrade and when attaching
+// a late snapshot. Both require the pool and template in the reservation.
+func checkPreparedPublication(p *openbaov1alpha1.RollingPreparation, sts *appsv1.StatefulSet, job string) error {
+	if p == nil || sts == nil || p.Attempt == "" || job != p.SnapshotJob {
+		return rollingAttemptChanged()
+	}
+	if job != "" && (!p.SnapshotComplete || p.SnapshotUID == "" || p.SnapshotStopping) {
+		return rollingAttemptChanged()
+	}
+	target, err := portworkload.RollingTarget(sts)
+	if err != nil {
+		return err
+	}
+	if string(sts.UID) != p.PoolUID || target != p.TargetHash {
+		return fmt.Errorf("%w: published voter pool differs from the accepted target", errPartitionRetry)
+	}
+	return nil
+}
+
 // A deferred update can leave an earlier template behind the same full
 // partition. Bind the execution only after checking what Kubernetes stored.
 func (m *Manager) startingExecutionID(c *openbaov1alpha1.OpenBaoCluster, sts *appsv1.StatefulSet, snapshotJob string) (string, error) {
 	var id string
 	if p := c.Status.RollingPreparation(); p != nil {
-		target, err := portworkload.RollingTarget(sts)
-		if err != nil {
+		if err := checkPreparedPublication(p, sts, snapshotJob); err != nil {
 			return "", err
-		}
-		if string(sts.UID) != p.PoolUID || target != p.TargetHash {
-			return "", fmt.Errorf("%w: published voter pool differs from the accepted target", errPartitionRetry)
-		}
-		if p.Attempt == "" || snapshotJob != p.SnapshotJob || snapshotJob != "" && (!p.SnapshotComplete || p.SnapshotUID == "" || p.SnapshotStopping) {
-			return "", rollingAttemptChanged()
 		}
 		id = p.Attempt
 	} else {
