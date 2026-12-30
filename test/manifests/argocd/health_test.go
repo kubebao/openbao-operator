@@ -18,7 +18,10 @@ import (
 const customizationsDir = "../../../config/argocd"
 
 // luaTimeout is the execution deadline Argo CD gives each Lua script.
-const luaTimeout = time.Second
+const (
+	luaTimeout     = time.Second
+	conditionFalse = "False"
+)
 
 type healthTests struct {
 	Tests []struct {
@@ -70,10 +73,10 @@ func TestServingVotersAndConvergence(t *testing.T) {
 		{"settled", 3, 3, "True", "", 2, "Healthy"},
 		{"waiting for reduction", 5, 5, "Unknown", "", 2, "Progressing"},
 		{"waiting for expansion", 1, 1, "Unknown", "", 2, "Progressing"},
-		{"promoted voters retained", 3, 0, "False", "VoterTemplateRetained", 2, "Suspended"},
-		{"stale hold", 3, 0, "False", "VoterTemplateRetained", 1, "Progressing"},
-		{"new resize during hold", 5, 0, "False", "VoterTemplateRetained", 2, "Progressing"},
-		{"same version change", 3, 1, "False", "", 2, "Progressing"},
+		{"promoted voters retained", 3, 0, conditionFalse, "VoterTemplateRetained", 2, "Suspended"},
+		{"stale hold", 3, 0, conditionFalse, "VoterTemplateRetained", 1, "Progressing"},
+		{"new resize during hold", 5, 0, conditionFalse, "VoterTemplateRetained", 2, "Progressing"},
+		{"same version change", 3, 1, conditionFalse, "", 2, "Progressing"},
 		{"unconfirmed template", 3, 3, "Unknown", "", 2, "Progressing"},
 		{"missing condition", 3, 3, "", "", 2, "Progressing"},
 		{"stale template", 3, 3, "True", "", 1, "Progressing"},
@@ -88,7 +91,14 @@ func TestServingVotersAndConvergence(t *testing.T) {
 			require.NoError(t, yaml.Unmarshal(fixture, &obj))
 			status, ok := obj["status"].(map[string]any)
 			require.True(t, ok)
-			status["openbao"] = map[string]any{"initialized": true}
+			status["openbao"] = map[string]any{"version": "2.7.2"}
+			conditions, ok := status["conditions"].([]any)
+			require.True(t, ok)
+			conditions = append(conditions, map[string]any{
+				"type": "VoterStorageReady", "status": "True", "observedGeneration": float64(2),
+			}, map[string]any{
+				"type": "Upgrading", "status": conditionFalse, "observedGeneration": float64(2),
+			})
 			voters := map[string]any{}
 			if tc.ready >= 0 {
 				voters["readyReplicas"] = float64(tc.ready)
@@ -100,13 +110,12 @@ func TestServingVotersAndConvergence(t *testing.T) {
 				status["voters"] = voters
 			}
 			if tc.template != "" {
-				conditions, ok := status["conditions"].([]any)
-				require.True(t, ok)
-				status["conditions"] = append(conditions, map[string]any{
+				conditions = append(conditions, map[string]any{
 					"type": "VoterTemplateCurrent", "status": tc.template, "reason": tc.reason,
 					"observedGeneration": float64(tc.generation),
 				})
 			}
+			status["conditions"] = conditions
 			health, err := runHealthCheck(script, obj)
 			require.NoError(t, err)
 			require.Equal(t, tc.want, health.Status, health.Message)
