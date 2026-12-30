@@ -137,10 +137,10 @@ func (r *infraReconciler) reconcileInfrastructure(ctx context.Context, logger lo
 	}
 	active := upgrade.RollingExecution(cluster)
 	if err := upgrade.ValidateUpgradeTargetVersion(logger, active.Status.CurrentVersion, active.Spec.Version); err != nil {
-		return recon.Result{}, err
+		return recon.Result{}, errors.Join(err, r.repairPoolConfigs(ctx, active))
 	}
 	if err := upgrade.ValidateImageRefMatchesVersion(active.Spec.Version, active.Spec.Image); err != nil {
-		return recon.Result{}, err
+		return recon.Result{}, errors.Join(err, r.repairPoolConfigs(ctx, active))
 	}
 
 	result, err := r.reconcile(ctx, logger, active)

@@ -78,8 +78,7 @@ func (m *Manager) ensureBlueGreenPreUpgradeSnapshotComplete(
 	if observed != snapshot.JobStateRunning && !legacy && jobName != preUpgradeSnapshotJobName(cluster) {
 		// The target changed while the snapshot was pending. Retire this
 		// attempt before admitting the next one.
-		core.ResetBlueGreenTransientState(bg)
-		return wait, true, nil
+		return wait, true, m.abandonIdleUpgrade(ctx, logger, cluster)
 	}
 	switch observed {
 	case snapshot.JobStateFailed:
@@ -102,6 +101,36 @@ func (m *Manager) ensureBlueGreenPreUpgradeSnapshotComplete(
 		m.emitNormalEvent(cluster, upgrade.ReasonPreUpgradeSnapshotJobCreated, "Created pre-upgrade snapshot Job %s", jobName)
 	}
 	return wait, true, nil
+}
+
+// Release only the reservation that authorized this Idle attempt. A newer
+// checkpoint or a snapshot that started during the read prevents release.
+func (m *Manager) abandonIdleUpgrade(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) error {
+	if cluster.Status.BlueGreen == nil || cluster.Status.BlueGreen.Phase != openbaov1alpha1.PhaseIdle {
+		return fmt.Errorf("cannot abandon an upgrade outside the Idle phase")
+	}
+	check := func(live *openbaov1alpha1.OpenBaoCluster) error {
+		if err := checkExecution(cluster, live); err != nil {
+			return err
+		}
+		bg := live.Status.BlueGreen
+		if bg.OperationID == "" || bg.PreUpgradeSnapshotJobName == "" {
+			return nil
+		}
+		job, err := m.observeSnapshot(ctx, live)
+		if err != nil {
+			return err
+		}
+		if job == snapshot.JobStateRunning {
+			return fmt.Errorf("snapshot %s is still running", bg.PreUpgradeSnapshotJobName)
+		}
+		return nil
+	}
+	if err := core.ReleaseUpgradeLockIfHeldWithReaderIf(ctx, m.reader, m.client, logger, cluster, check); err != nil {
+		return err
+	}
+	core.ResetBlueGreenTransientState(cluster.Status.BlueGreen)
+	return nil
 }
 
 func (m *Manager) observeSnapshot(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster) (snapshot.JobState, error) {

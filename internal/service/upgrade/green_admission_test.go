@@ -175,3 +175,97 @@ func TestRepublishingPromotionRequiresCurrentReservation(t *testing.T) {
 		})
 	}
 }
+
+func TestCommittedRollbackAcknowledgement(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		phase  api.BlueGreenPhase
+		reason api.BreakGlassReason
+	}{
+		{"consensus", api.PhaseRollingBack, api.BreakGlassReasonRollbackConsensusRepairFailed},
+		{"cleanup", api.PhaseRollbackCleanup, api.BreakGlassReasonRollbackCleanupPeerRemovalFailed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			before := promotionCluster()
+			before.Spec.BreakGlassAck = "resume"
+			before.Status.BlueGreen.Phase = tc.phase
+			before.Status.BreakGlass = &api.BreakGlassStatus{Active: true, Reason: tc.reason, Nonce: before.Spec.BreakGlassAck}
+			next := before.DeepCopy()
+			now := metav1.Now()
+			next.Status.BlueGreen.RollbackAttempt++
+			next.Status.BreakGlass.Active = false
+			next.Status.BreakGlass.AcknowledgedAt = &now
+
+			for _, test := range []struct {
+				name   string
+				change func(*api.OpenBaoCluster)
+			}{
+				{"current", nil},
+				{"new hold", func(c *api.OpenBaoCluster) { c.Status.BreakGlass.Nonce = "replacement-nonce" }},
+				{"different answer", func(c *api.OpenBaoCluster) { c.Spec.BreakGlassAck = "another" }},
+				{"reservation replaced", func(c *api.OpenBaoCluster) { c.Status.OperationLock.AcquiredAt = &now }},
+				{"operation replaced", func(c *api.OpenBaoCluster) { c.Status.BlueGreen.OperationID = "bg-v2-p1-replacement" }},
+				{"new request", func(c *api.OpenBaoCluster) { c.Generation++ }},
+				{"paused", func(c *api.OpenBaoCluster) { c.Spec.Paused = true }},
+			} {
+				t.Run(test.name, func(t *testing.T) {
+					live := before.DeepCopy()
+					if test.change != nil {
+						test.change(live)
+					}
+					require.Error(t, CheckGreenReservation(before, live), "an acknowledgement never authorizes other effects")
+					writer := func(_ context.Context, _ *api.OpenBaoCluster, apply func(*api.OpenBaoCluster) error, _ adminops.OwnershipPolicy) error {
+						return apply(live)
+					}
+					err := CommitTransition(t.Context(), writer, before, next.DeepCopy(), ReconcileResult{BlueGreen: &BlueGreenObservation{}})
+					if test.change != nil {
+						require.Error(t, err)
+						require.True(t, live.Status.BreakGlass.Active)
+						return
+					}
+					require.NoError(t, err)
+					require.False(t, live.Status.BreakGlass.Active)
+					require.Equal(t, next.Status.BlueGreen.RollbackAttempt, live.Status.BlueGreen.RollbackAttempt)
+				})
+			}
+		})
+	}
+}
+
+func TestClearBoundSnapshot(t *testing.T) {
+	before := promotionCluster()
+	before.Status.BlueGreen.Phase = api.PhaseIdle
+	before.Status.BlueGreen.GreenRevision = ""
+	next := before.DeepCopy()
+	next.Status.BlueGreen.OperationID = ""
+	next.Status.BlueGreen.Commitment = nil
+	next.Status.OperationLock = nil
+	for _, tc := range []struct {
+		name   string
+		change func(*api.OpenBaoCluster)
+	}{
+		{"after release", nil},
+		{"reacquired", func(c *api.OpenBaoCluster) { c.Status.OperationLock = before.Status.OperationLock.DeepCopy() }},
+		{"new request", func(c *api.OpenBaoCluster) { c.Generation++ }},
+		{"different cluster", func(c *api.OpenBaoCluster) { c.UID = "another" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			live := before.DeepCopy()
+			live.Status.OperationLock = nil
+			if tc.change != nil {
+				tc.change(live)
+			}
+			writer := func(_ context.Context, _ *api.OpenBaoCluster, apply func(*api.OpenBaoCluster) error, _ adminops.OwnershipPolicy) error {
+				return apply(live)
+			}
+			err := CommitTransition(t.Context(), writer, before, next.DeepCopy(), ReconcileResult{})
+			if tc.change != nil {
+				require.Error(t, err)
+				require.NotNil(t, live.Status.BlueGreen.Commitment)
+				return
+			}
+			require.NoError(t, err)
+			require.Nil(t, live.Status.BlueGreen.Commitment)
+		})
+	}
+}

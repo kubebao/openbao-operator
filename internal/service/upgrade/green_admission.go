@@ -78,30 +78,47 @@ func checkPromotion(before, decided, live *api.OpenBaoCluster, pending RequestAc
 // directly. Check both writes against the lock the workflow just acquired.
 func checkGreenAdmission(before, decided, live *api.OpenBaoCluster) error {
 	old, next := before.Status.BlueGreen, decided.Status.BlueGreen
-	idle := core.CurrentBlueGreenPhase(next) == api.PhaseIdle
-	if next != nil && next.Commitment != nil && !idle {
-		// On each conflict retry the same execution, reservation and request
-		// must still authorize admission, validation and promotion.
-		return checkGreenAuthority(before, decided, live)
+	wasIdle := core.CurrentBlueGreenPhase(old) == api.PhaseIdle
+	if core.CurrentBlueGreenPhase(next) != api.PhaseIdle {
+		if wasIdle || next.Commitment != nil {
+			return checkGreenAuthority(before, decided, live)
+		}
+		return nil // Preserve existing, unbound executions until they finish.
 	}
-	if core.CurrentBlueGreenPhase(old) != api.PhaseIdle {
-		// Terminal cleanup releases the lock before publishing Idle. A newly
-		// acquired lock must be released by a fresh pass with the pinned target.
-		if idle && core.IsUpgradeOperationLockHeldByUs(live.Status.OperationLock) {
+	if !wasIdle {
+		// Terminal cleanup releases the lock before publishing Idle.
+		if core.IsUpgradeOperationLockHeldByUs(live.Status.OperationLock) {
 			return fmt.Errorf("upgrade lock was reacquired before blue/green completion")
 		}
 		return nil
 	}
-	if idle && (greenID(next) == "" || greenID(old) == greenID(next)) {
+	if greenID(next) != "" {
+		if greenID(old) != greenID(next) {
+			return checkGreenAuthority(before, decided, live)
+		}
 		return nil
 	}
-	return checkGreenAuthority(before, decided, live)
+	if old == nil || old.Commitment == nil {
+		return nil
+	}
+	// A pending snapshot may be withdrawn only after its reservation is released.
+	if live.Status.OperationLock != nil {
+		return fmt.Errorf("operation lock changed before snapshot withdrawal")
+	}
+	return CheckGreenReservation(before, live)
 }
 
 func checkGreenAuthority(before, decided, live *api.OpenBaoCluster) error {
 	if !core.IsUpgradeOperationLockHeldByUs(decided.Status.OperationLock) ||
 		!decided.Status.OperationLock.SameReservation(live.Status.OperationLock) {
 		return fmt.Errorf("upgrade lock changed before blue/green admission")
+	}
+	if h := live.Status.BreakGlass; h != nil && h.Active && decided.Status.BreakGlass != nil {
+		// Only the acknowledgement itself may commit against the active hold.
+		next := live.DeepCopy()
+		if core.AcknowledgeBlueGreenHold(&next.Status, live.Spec.BreakGlassAck, decided.Status.BreakGlass.AcknowledgedAt) && SameStrategyState(&next.Status, &decided.Status) {
+			return CheckGreenReservation(before, next)
+		}
 	}
 	return CheckGreenReservation(before, live)
 }

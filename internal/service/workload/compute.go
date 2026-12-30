@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/go-logr/logr"
 	appsv1 "k8s.io/api/apps/v1"
@@ -94,18 +95,22 @@ func (m *Manager) checkStatefulSetPrerequisites(ctx context.Context, cluster *op
 //
 // Workload sets the initial strategy and freezes the partition before publication.
 func (m *Manager) EnsureStatefulSetWithRevision(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, configContent string, verifiedImageDigest string, verifiedInitContainerDigest string, revision string, disableSelfInit bool) error {
-	spec := StatefulSetSpec{
+	spec := revisionSpec(cluster, verifiedImageDigest, verifiedInitContainerDigest, revision, disableSelfInit)
+	return m.EnsureStatefulSet(ctx, logger, cluster, configContent, spec)
+}
+
+func revisionSpec(cluster *openbaov1alpha1.OpenBaoCluster, image, initImage, revision string, disableSelfInit bool) StatefulSetSpec {
+	return StatefulSetSpec{
 		Name:               resourceidentity.VoterStatefulSetName(cluster, revision),
 		Pool:               constants.LabelValueOpenBaoWorkloadPoolVoter,
 		Revision:           revision,
-		Image:              verifiedImageDigest,
-		InitContainerImage: verifiedInitContainerDigest,
+		Image:              image,
+		InitContainerImage: initImage,
 		Replicas:           cluster.Spec.Replicas,
 		DisableSelfInit:    disableSelfInit,
 
 		verifyGeneratedUnsealKey: true,
 	}
-	return m.EnsureStatefulSet(ctx, logger, cluster, configContent, spec)
 }
 
 func (m *Manager) EnsureStatefulSet(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, configContent string, spec StatefulSetSpec) error {
@@ -265,51 +270,33 @@ func preserveLockedStatefulSetTemplateFields(desired *appsv1.StatefulSet, existi
 	desired.Spec.Template.Spec.AutomountServiceAccountToken = existing.Spec.Template.Spec.AutomountServiceAccountToken
 	desired.Spec.Template.Spec.SecurityContext = existing.Spec.Template.Spec.SecurityContext
 
-	// Container locked fields (order-sensitive in admission policy expressions)
-	if len(existing.Spec.Template.Spec.Containers) > 0 {
-		desiredByName := make(map[string]corev1.Container, len(desired.Spec.Template.Spec.Containers))
-		for _, c := range desired.Spec.Template.Spec.Containers {
-			desiredByName[c.Name] = c
-		}
-
-		newContainers := make([]corev1.Container, 0, len(existing.Spec.Template.Spec.Containers))
-		for _, existingC := range existing.Spec.Template.Spec.Containers {
-			if desiredC, ok := desiredByName[existingC.Name]; ok {
-				desiredC.Command = existingC.Command
-				desiredC.Args = existingC.Args
-				desiredC.SecurityContext = existingC.SecurityContext
-				desiredC.VolumeMounts = existingC.VolumeMounts
-				newContainers = append(newContainers, desiredC)
-			} else {
-				// Do not add/remove containers under a locked policy; keep existing entry.
-				newContainers = append(newContainers, existingC)
-			}
-		}
-		desired.Spec.Template.Spec.Containers = newContainers
+	want, have := &desired.Spec.Template.Spec, &existing.Spec.Template.Spec
+	if len(have.Containers) != 0 {
+		want.Containers = preserveContainers(want.Containers, have.Containers)
 	}
-
-	// Init container locked fields (order-sensitive in admission policy expressions)
-	existingInit := existing.Spec.Template.Spec.InitContainers
-	if existingInit != nil {
-		desiredByName := make(map[string]corev1.Container, len(desired.Spec.Template.Spec.InitContainers))
-		for _, c := range desired.Spec.Template.Spec.InitContainers {
-			desiredByName[c.Name] = c
-		}
-
-		newInit := make([]corev1.Container, 0, len(existingInit))
-		for _, existingC := range existingInit {
-			if desiredC, ok := desiredByName[existingC.Name]; ok {
-				desiredC.Command = existingC.Command
-				desiredC.Args = existingC.Args
-				desiredC.VolumeMounts = existingC.VolumeMounts
-				desiredC.SecurityContext = existingC.SecurityContext
-				newInit = append(newInit, desiredC)
-			} else {
-				newInit = append(newInit, existingC)
-			}
-		}
-		desired.Spec.Template.Spec.InitContainers = newInit
+	if have.InitContainers != nil {
+		want.InitContainers = preserveContainers(want.InitContainers, have.InitContainers)
 	}
+}
+
+// Admission locks the container order and the execution and mount fields.
+// Preserve the current entry when the new render omits a container.
+func preserveContainers(want, have []corev1.Container) []corev1.Container {
+	replacements := make(map[string]corev1.Container, len(want))
+	for _, c := range want {
+		replacements[c.Name] = c
+	}
+	result := slices.Clone(have)
+	for i, old := range have {
+		if next, ok := replacements[old.Name]; ok {
+			next.Command = old.Command
+			next.Args = old.Args
+			next.SecurityContext = old.SecurityContext
+			next.VolumeMounts = old.VolumeMounts
+			result[i] = next
+		}
+	}
+	return result
 }
 
 func statefulSetAuditFileStorageRequiresRecreate(desired *appsv1.StatefulSet, existing *appsv1.StatefulSet) bool {

@@ -16,18 +16,21 @@ func (m *Manager) handlePhaseSyncing(ctx context.Context, logger logr.Logger, cl
 		return phaseOutcome{}, fmt.Errorf("blue/green status is nil")
 	}
 
-	if outcome, waiting, err := m.ensureMinimumSyncDuration(logger, cluster); waiting || err != nil {
-		return outcome, err
-	}
-
 	var binding string
-	if cluster.Status.BlueGreen.Commitment != nil {
+	if commit := cluster.Status.BlueGreen.Commitment; commit != nil {
 		var err error
 		binding, err = m.observeCandidate(ctx, cluster)
 		if err != nil || binding == "" {
 			return requeueAfterOutcome(constants.RequeueShort), err
 		}
+		if binding != commit.SyncBinding {
+			return beginSync(cluster.Status.BlueGreen, binding)
+		}
 	}
+	if outcome, waiting, err := m.ensureMinimumSyncDuration(logger, cluster); waiting || err != nil {
+		return outcome, err
+	}
+
 	step, err := m.runExecutorJobStep(ctx, logger, cluster, ActionWaitGreenSynced, "job failure threshold exceeded")
 	if err != nil {
 		return phaseOutcome{}, err
@@ -36,6 +39,12 @@ func (m *Manager) handlePhaseSyncing(ctx context.Context, logger logr.Logger, cl
 		return step.Outcome, nil
 	}
 
+	// A Pod can be replaced while we observe the successful sync Job.
+	if cluster.Status.BlueGreen.Commitment != nil {
+		if err := m.checkSyncCandidate(ctx, cluster); err != nil {
+			return phaseOutcome{}, err
+		}
+	}
 	if outcome, waiting, err := m.ensurePrePromotionHookComplete(ctx, logger, cluster); waiting || err != nil {
 		return outcome, err
 	}
@@ -101,14 +110,9 @@ func (m *Manager) handlePhaseCleanup(ctx context.Context, logger logr.Logger, cl
 		return outcome, err
 	}
 
-	step, err := m.runExecutorJobStep(ctx, logger, cluster, ActionRemoveBluePeers, "cleanup peer removal job failure threshold exceeded")
-	if err != nil {
-		return phaseOutcome{}, err
+	if outcome, waiting, err := m.ensureBluePeersRemoved(ctx, logger, cluster); waiting || err != nil {
+		return outcome, err
 	}
-	if !step.Completed {
-		return step.Outcome, nil
-	}
-
 	if outcome, waiting, err := m.ensureBlueStatefulSetDeleted(ctx, logger, cluster); waiting || err != nil {
 		return outcome, err
 	}
@@ -117,4 +121,22 @@ func (m *Manager) handlePhaseCleanup(ctx context.Context, logger logr.Logger, cl
 	}
 
 	return m.completeBlueGreenUpgrade(ctx, logger, cluster)
+}
+
+// Save the successful removal before deleting Blue. Once the executor Job
+// expires and Blue is gone, the removal can no longer be started safely.
+func (m *Manager) ensureBluePeersRemoved(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) (phaseOutcome, bool, error) {
+	commit := cluster.Status.BlueGreen.Commitment
+	if commit != nil && commit.BluePeersRemoved {
+		return phaseOutcome{}, false, nil
+	}
+	step, err := m.runExecutorJobStep(ctx, logger, cluster, ActionRemoveBluePeers, "cleanup peer removal job failure threshold exceeded")
+	if err != nil || !step.Completed {
+		return step.Outcome, true, err
+	}
+	if commit == nil {
+		return phaseOutcome{}, false, nil
+	}
+	commit.BluePeersRemoved = true
+	return requeueAfterOutcome(constants.RequeueShort), true, nil
 }

@@ -30,9 +30,12 @@ func TestRepairAfterRejectedImage(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
 		editConfig bool
+		mismatch   bool
 	}{
-		{"only the image and routes changed", false},
-		{"unreproducible configuration", true},
+		{name: "only the image and routes changed"},
+		{name: "unreproducible configuration", editConfig: true},
+		{name: "image version rejected before verification", mismatch: true},
+		{name: "mismatched tag and changed configuration", mismatch: true, editConfig: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newHeldFixture(t, func(o *heldObjects) {
@@ -72,6 +75,9 @@ func TestRepairAfterRejectedImage(t *testing.T) {
 				const rejectedVersion = "2.6.5"
 				c.Spec.Version = rejectedVersion
 				c.Spec.Image = "openbao/openbao:" + rejectedVersion
+				if tc.mismatch {
+					c.Spec.Image = "openbao/openbao:2.6.4"
+				}
 				c.Spec.Network.APIServerEndpointIPs = append(c.Spec.Network.APIServerEndpointIPs, "192.0.2.17")
 				c.Spec.Service = &api.ServiceConfig{Type: corev1.ServiceTypeLoadBalancer}
 				if tc.editConfig {
@@ -79,7 +85,11 @@ func TestRepairAfterRejectedImage(t *testing.T) {
 				}
 			})
 			for range 2 {
-				require.ErrorContains(t, f.reconcile(), "unavailable proposed image")
+				if tc.mismatch {
+					require.ErrorContains(t, f.reconcile(), "does not match spec.version")
+				} else {
+					require.ErrorContains(t, f.reconcile(), "unavailable proposed image")
+				}
 				require.Equal(t, voters.Spec, f.set(heldVoters).Spec)
 				require.Equal(t, readers.Spec, f.set(heldReaders).Spec)
 				require.NoError(t, f.c.List(ctx, services))

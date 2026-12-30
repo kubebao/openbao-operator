@@ -73,6 +73,7 @@ func TestPromotionRechecksBeforeRestartedEffect(t *testing.T) {
 	binding, err := candidateBinding(c, s, pods)
 	require.NoError(t, err)
 	require.NotEmpty(t, binding)
+	bg.Commitment.SyncBinding = binding
 	scheme := newBlueGreenTestScheme(t)
 	objects := candidateObjects(pods, blue, s)
 	cli := fake.NewClientBuilder().WithScheme(scheme).WithObjects(objects...).Build()
@@ -107,7 +108,30 @@ func TestDeploymentCapturesFirstGreenIdentity(t *testing.T) {
 	markPodReadyUnsealed(pod)
 	objects := candidateObjects(pods, c, s, blue, pod)
 	cli := fake.NewClientBuilder().WithScheme(newBlueGreenTestScheme(t)).WithObjects(objects...).Build()
-	m := &Manager{client: cli, reader: cli, scheme: cli.Scheme()}
+	workload := &workloadRuntimeStub{greenTemplateErr: fmt.Errorf("mounted configuration or init image changed")}
+	m := &Manager{client: cli, reader: cli, scheme: cli.Scheme(), workloadRuntime: workload}
+	target, err := m.resolveGreen(t.Context(), logr.Discard(), c)
+	require.NoError(t, err)
+	_, err = m.handlePhaseDeployingGreen(t.Context(), logr.Discard(), c)
+	require.ErrorContains(t, err, "changed before admission")
+	require.Nil(t, workload.checkedGreen)
+	require.Empty(t, bg.Commitment.GreenUID)
+	bg.Commitment.TargetHash = target.hash
+	c.Spec.Replicas = bg.GreenReplicas + 2
+	// A managed same-name replacement can have the correct revision, count
+	// and main image but a different init image or mounted configuration.
+	_, err = m.handlePhaseDeployingGreen(t.Context(), logr.Discard(), c)
+	require.ErrorIs(t, err, workload.greenTemplateErr)
+	require.Empty(t, bg.Commitment.GreenUID)
+	require.Empty(t, bg.Commitment.GreenControllerRevision)
+	require.NotNil(t, workload.checkedGreen)
+	require.Equal(t, s.UID, workload.checkedGreen.UID)
+	require.Equal(t, target.config, workload.lastConfigContent)
+	require.Equal(t, target.image, workload.lastVerifiedImage)
+	require.Equal(t, target.init, workload.lastVerifiedInitImage)
+	require.Equal(t, bg.GreenReplicas, workload.lastCluster.Spec.Replicas)
+	require.Equal(t, bg.GreenReplicas+2, c.Spec.Replicas)
+	workload.greenTemplateErr = nil
 	outcome, err := m.handlePhaseDeployingGreen(t.Context(), logr.Discard(), c)
 	require.NoError(t, err)
 	require.Equal(t, api.PhaseJoiningMesh, outcome.nextPhase)

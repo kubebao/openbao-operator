@@ -2,6 +2,7 @@ package bluegreen
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/go-logr/logr"
@@ -119,11 +120,20 @@ func (m *Manager) acknowledgeCompletedUpgrade(ctx context.Context, logger logr.L
 }
 
 func (m *Manager) prepareUpgradeTarget(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) (recon.Result, bool, error) {
-	if handled, res, err := m.maybeAcquireUpgradeLock(ctx, logger, cluster); handled || err != nil {
+	if handled, res, err := m.handleNoUpgradeNeeded(ctx, logger, cluster); handled || err != nil {
 		return res, true, err
 	}
-
-	if handled, res, err := m.handleNoUpgradeNeeded(ctx, logger, cluster); handled || err != nil {
+	if err := m.validateIdleUpgradeInputs(ctx, logger, cluster); err != nil {
+		return recon.Result{}, true, err
+	}
+	// A lock held while waiting for the requested population would prevent
+	// Workload from reducing Blue. Check before acquiring and again at admission.
+	if core.CurrentBlueGreenPhase(cluster.Status.BlueGreen) == openbaov1alpha1.PhaseIdle {
+		if blue, err := m.blueForUpgrade(ctx, logger, cluster); err != nil || blue == nil {
+			return requeueShort(), true, err
+		}
+	}
+	if handled, res, err := m.maybeAcquireUpgradeLock(ctx, logger, cluster); handled || err != nil {
 		return res, true, err
 	}
 
@@ -133,9 +143,6 @@ func (m *Manager) prepareUpgradeTarget(ctx context.Context, logger logr.Logger, 
 
 	if changed, err := strengthenRequirements(cluster); changed || err != nil {
 		return requeueShort(), true, err
-	}
-	if err := m.validateIdleUpgradeInputs(ctx, logger, cluster); err != nil {
-		return recon.Result{}, true, err
 	}
 
 	return recon.Result{}, false, nil
@@ -150,14 +157,14 @@ func (m *Manager) validateIdleUpgradeInputs(ctx context.Context, logger logr.Log
 		return nil
 	}
 
-	if err := upgrade.ValidateUpgradeTargetVersion(logger, cluster.Status.CurrentVersion, cluster.Spec.Version); err != nil {
-		return core.ReleaseUpgradeLockOnErrorIfHeldWithReader(ctx, m.reader, m.client, logger, cluster, true, err, "")
+	err := upgrade.ValidateUpgradeTargetVersion(logger, cluster.Status.CurrentVersion, cluster.Spec.Version)
+	if err == nil {
+		err = upgrade.ValidateImageRefMatchesVersion(cluster.Spec.Version, cluster.Spec.Image)
 	}
-	if err := upgrade.ValidateImageRefMatchesVersion(cluster.Spec.Version, cluster.Spec.Image); err != nil {
-		return core.ReleaseUpgradeLockOnErrorIfHeldWithReader(ctx, m.reader, m.client, logger, cluster, true, err, "")
+	if err != nil && core.IsUpgradeOperationLockHeldByUs(cluster.Status.OperationLock) {
+		return errors.Join(err, m.abandonIdleUpgrade(ctx, logger, cluster))
 	}
-
-	return nil
+	return err
 }
 
 func (m *Manager) maybeAcquireUpgradeLock(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) (bool, recon.Result, error) {
@@ -197,6 +204,9 @@ func (m *Manager) handleNoUpgradeNeeded(ctx context.Context, logger logr.Logger,
 			return true, recon.Result{}, err
 		}
 		if job == snapshot.JobStateRunning {
+			if handled, res, err := m.maybeAcquireUpgradeLock(ctx, logger, cluster); handled || err != nil {
+				return true, res, err
+			}
 			return true, requeueShort(), nil
 		}
 	}
@@ -233,8 +243,7 @@ func (m *Manager) ensureIdleAndCleanupGreen(ctx context.Context, logger logr.Log
 		}
 	}
 
-	core.ResetBlueGreenTransientState(cluster.Status.BlueGreen)
-	return m.releaseUpgradeLockIfHeld(ctx, logger, cluster)
+	return m.abandonIdleUpgrade(ctx, logger, cluster)
 }
 
 // A new target can replace a disposable candidate. After acceptance the

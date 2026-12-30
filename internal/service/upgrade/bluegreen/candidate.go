@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"slices"
 
+	"github.com/go-logr/logr"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -68,11 +69,14 @@ func (m *Manager) greenVoters(ctx context.Context, c *api.OpenBaoCluster) ([]cor
 
 // Capture the first managed Green UID while the StatefulSet converges.
 // Only the deployed controller revision can enter the mesh.
-func (m *Manager) observeDeployment(ctx context.Context, c *api.OpenBaoCluster, set *appsv1.StatefulSet) (phaseOutcome, bool, error) {
+func (m *Manager) observeDeployment(ctx context.Context, logger logr.Logger, c *api.OpenBaoCluster, set *appsv1.StatefulSet) (phaseOutcome, bool, error) {
 	bg := c.Status.BlueGreen
 	commit := bg.Commitment
 	if !matchesGreen(c, set) || commit.GreenUID != "" && commit.GreenUID != set.UID {
 		return phaseOutcome{}, true, fmt.Errorf("unexpected Green StatefulSet during deployment")
+	}
+	if err := m.checkGreenTemplate(ctx, logger, c, set); err != nil {
+		return phaseOutcome{}, true, err
 	}
 	commit.GreenUID = set.UID
 	if !portworkload.CurrentReplicasReady(set) || set.Status.UpdateRevision == "" || set.Status.UpdateRevision != set.Status.CurrentRevision {
@@ -88,13 +92,35 @@ func (m *Manager) observeDeployment(ctx context.Context, c *api.OpenBaoCluster, 
 	return phaseOutcome{}, false, nil
 }
 
+// Admission can change the stored template. Verify the actual StatefulSet
+// and its mounted configuration before recording either deployment identity.
+func (m *Manager) checkGreenTemplate(ctx context.Context, logger logr.Logger, c *api.OpenBaoCluster, set *appsv1.StatefulSet) error {
+	if m.workloadRuntime == nil {
+		return fmt.Errorf("workload runtime is not configured")
+	}
+	bg := c.Status.BlueGreen
+	if c.Spec.Replicas != bg.GreenReplicas {
+		c = c.DeepCopy()
+		c.Spec.Replicas = bg.GreenReplicas
+	}
+	target, err := m.resolveGreen(ctx, logger, c)
+	if err != nil {
+		return err
+	}
+	if target.hash != bg.Commitment.TargetHash || target.image != bg.GreenImage {
+		return fmt.Errorf("the Green workload changed before admission")
+	}
+	return m.workloadRuntime.CheckGreenTemplate(ctx, c, set, target.config, target.image, target.init)
+}
+
 func matchesGreen(c *api.OpenBaoCluster, set *appsv1.StatefulSet) bool {
 	bg := c.Status.BlueGreen
 	return ownedPool(c, set, bg.GreenRevision) && set.Spec.Replicas != nil && *set.Spec.Replicas == bg.GreenReplicas &&
 		portworkload.OpenBaoContainerImage(&set.Spec.Template.Spec) == bg.GreenImage
 }
 
-// Bind an offer to one complete, ready candidate and its Pod identities.
+// Bind synchronization to the deployed workload and its Pod identities.
+// Strengthening validation for the same Pods does not replace the workload.
 func candidateBinding(c *api.OpenBaoCluster, set *appsv1.StatefulSet, pods []corev1.Pod) (string, error) {
 	bg := c.Status.BlueGreen
 	commit := bg.Commitment
@@ -114,7 +140,7 @@ func candidateBinding(c *api.OpenBaoCluster, set *appsv1.StatefulSet, pods []cor
 		return "", nil
 	}
 	digest := sha256.Sum256(fmt.Appendf(nil, "%q", append(ids, string(c.UID), bg.OperationID,
-		string(commit.BlueUID), string(set.UID), bg.GreenRevision, revision, commit.TargetHash, commit.HookSpecHash, commit.MinSyncDuration)))
+		string(commit.BlueUID), string(set.UID), bg.GreenRevision, revision, commit.TargetHash)))
 	return hex.EncodeToString(digest[:]), nil
 }
 
@@ -137,13 +163,23 @@ func readyCandidatePods(set *appsv1.StatefulSet, pods []corev1.Pod) ([]string, b
 	return ids, true
 }
 
+func (m *Manager) checkSyncCandidate(ctx context.Context, c *api.OpenBaoCluster) error {
+	binding, err := m.observeCandidate(ctx, c)
+	if err != nil {
+		return err
+	}
+	if binding == "" || binding != c.Status.BlueGreen.Commitment.SyncBinding {
+		return fmt.Errorf("the Green candidate changed since synchronization started")
+	}
+	return nil
+}
+
 func (m *Manager) verifyPromotion(ctx context.Context, c *api.OpenBaoCluster) error {
 	bg := c.Status.BlueGreen
 	if err := checkAcceptedPromotion(bg); err != nil {
 		return err
 	}
 	commit := bg.Commitment
-	p := commit.Promotion
 	duration, hook, err := effectiveRequirements(c)
 	if err != nil {
 		return err
@@ -151,12 +187,5 @@ func (m *Manager) verifyPromotion(ctx context.Context, c *api.OpenBaoCluster) er
 	if duration != commit.MinSyncDuration || hook != commit.HookSpecHash || requiresApproval(c) && !bg.ManualPromotionRequired {
 		return fmt.Errorf("the Green promotion requirements changed since acceptance")
 	}
-	binding, err := m.observeCandidate(ctx, c)
-	if err != nil {
-		return err
-	}
-	if binding != p.Binding {
-		return fmt.Errorf("the Green candidate changed since promotion was accepted")
-	}
-	return nil
+	return m.checkSyncCandidate(ctx, c)
 }

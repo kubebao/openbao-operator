@@ -107,6 +107,10 @@ func installedPool(c *api.OpenBaoCluster, pool string) *api.InstalledPool {
 // order. Empty means the evidence is incomplete. An image tag identifies a
 // reference only. The normal image policy must still allow the new publication.
 func (spec StatefulSetSpec) PoolRecoveryID(c *api.OpenBaoCluster, content, platform string, claims []metav1.PartialObjectMetadata) string {
+	return spec.poolRecoveryID(c, content, platform, claims, nil)
+}
+
+func (spec StatefulSetSpec) poolRecoveryID(c *api.OpenBaoCluster, content, platform string, claims []metav1.PartialObjectMetadata, installed *appsv1.StatefulSet) string {
 	if c.UID == "" || spec.Replicas <= 0 || int64(len(claims)) != int64(spec.Replicas) {
 		return ""
 	}
@@ -118,19 +122,13 @@ func (spec StatefulSetSpec) PoolRecoveryID(c *api.OpenBaoCluster, content, platf
 		return ""
 	}
 	fingerprint, err := voterTemplateFingerprint(&desired.Spec.Template)
-	if err != nil {
+	if err != nil || (installed != nil && !matchesInstalledTemplate(c, spec, desired, installed)) {
 		return ""
 	}
 	name := desired.Name
-	ids := make([]types.UID, len(claims))
-	for i := range claims {
-		pvc := &claims[i]
-		n, ok := resourceidentity.DataClaimOrdinal(name, pvc.Name)
-		if !ok || n >= int64(spec.Replicas) || ids[n] != "" || pvc.UID == "" || !pvc.DeletionTimestamp.IsZero() ||
-			!resourceownership.HasOwnerUIDAnnotation(pvc, c) || pvc.CreationTimestamp.Before(&c.CreationTimestamp) {
-			return ""
-		}
-		ids[n] = pvc.UID
+	ids := retainedClaimIDs(c, name, claims)
+	if ids == nil {
+		return ""
 	}
 	identity := fmt.Appendf(nil, "%s\x00%s\x00%s\x00%s", c.UID, name, c.Spec.Version, fingerprint)
 	for _, uid := range ids {
@@ -138,6 +136,21 @@ func (spec StatefulSetSpec) PoolRecoveryID(c *api.OpenBaoCluster, content, platf
 		identity = append(identity, uid...)
 	}
 	return fmt.Sprintf("v1:%x", sha256.Sum256(identity))
+}
+
+// Keep claim identity stable across API list order and reject duplicate ordinals.
+func retainedClaimIDs(c *api.OpenBaoCluster, name string, claims []metav1.PartialObjectMetadata) []types.UID {
+	ids := make([]types.UID, len(claims))
+	for i := range claims {
+		pvc := &claims[i]
+		n, ok := resourceidentity.DataClaimOrdinal(name, pvc.Name)
+		if !ok || n >= int64(len(ids)) || ids[n] != "" || pvc.UID == "" || !pvc.DeletionTimestamp.IsZero() ||
+			!resourceownership.HasOwnerUIDAnnotation(pvc, c) || pvc.CreationTimestamp.Before(&c.CreationTimestamp) {
+			return nil
+		}
+		ids[n] = pvc.UID
+	}
+	return ids
 }
 
 // Never issue a checkpoint for a pending target, even on an otherwise
@@ -166,7 +179,7 @@ func (m *Manager) recordPool(ctx context.Context, c *api.OpenBaoCluster, spec St
 	if err != nil {
 		return err
 	}
-	proof.RecoveryID = spec.PoolRecoveryID(c, content, m.platform, claims)
+	proof.RecoveryID = spec.poolRecoveryID(c, content, m.platform, claims, sts)
 	if proof.RecoveryID != "" {
 		installed := c.Status.EnsureInstallation()
 		if spec.Pool == constants.LabelValueOpenBaoWorkloadPoolReadReplica {

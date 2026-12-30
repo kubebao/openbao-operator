@@ -42,7 +42,7 @@ func reconcileGreenAttempt(t *testing.T, c client.Client, cluster *api.OpenBaoCl
 	current := &api.OpenBaoCluster{}
 	require.NoError(t, c.Get(ctx, key, current))
 	mgr := &Manager{client: c, reader: c, scheme: c.Scheme(), adminOpsMutator: testBlueGreenAdminOpsMutator(c),
-		clusterOps: &clusterOpsStub{ok: true, podName: "example-blue-0"}}
+		workloadRuntime: &workloadRuntimeStub{}, clusterOps: &clusterOpsStub{ok: true, podName: "example-blue-0"}}
 	before := current.DeepCopy()
 	result, err := mgr.Reconcile(ctx, logr.Discard(), current)
 	require.NoError(t, err)

@@ -2,6 +2,7 @@ package bluegreen
 
 import (
 	"testing"
+	"time"
 
 	"github.com/go-logr/logr"
 	"github.com/stretchr/testify/require"
@@ -18,7 +19,7 @@ import (
 	"github.com/kubebao/openbao-operator/internal/service/upgrade/core"
 )
 
-func syncedAttempt(t *testing.T) (*api.OpenBaoCluster, client.Client, client.ObjectKey) {
+func syncedAttempt(t *testing.T) (*api.OpenBaoCluster, client.WithWatch, client.ObjectKey) {
 	t.Helper()
 	c, set, pods := candidateFixture(t)
 	c.Generation = 2
@@ -34,7 +35,10 @@ func syncedAttempt(t *testing.T) (*api.OpenBaoCluster, client.Client, client.Obj
 	target, err := (&Manager{}).resolveGreen(t.Context(), logr.Discard(), c)
 	require.NoError(t, err)
 	bg.Commitment.TargetHash = target.hash
-	sync := succeededExecutorJobWithRunID(c, ActionWaitGreenSynced, boundAttempt+"/")
+	bg.Commitment.SyncBinding, err = candidateBinding(c, set, pods)
+	require.NoError(t, err)
+	require.NotEmpty(t, bg.Commitment.SyncBinding)
+	sync := succeededExecutorJobWithRunID(c, ActionWaitGreenSynced, boundAttempt+"/sync-"+bg.Commitment.SyncBinding)
 	objects := candidateObjects(pods, c, blue, set, sync)
 	cli := fake.NewClientBuilder().WithScheme(newBlueGreenTestScheme(t)).WithObjects(objects...).WithStatusSubresource(c, &batchv1.Job{}).WithReturnManagedFields().Build()
 	return c, cli, client.ObjectKeyFromObject(&pods[0])
@@ -274,13 +278,18 @@ func completeExecutor(t *testing.T, cli client.Client, c *api.OpenBaoCluster, ac
 	t.Helper()
 	ctx := t.Context()
 	bg := c.Status.BlueGreen
-	key := client.ObjectKey{Namespace: c.Namespace, Name: upgrade.ExecutorJobName(c.Name, action, bg.OperationID+"/", bg.BlueRevision, bg.GreenRevision)}
+	run := bg.OperationID + "/"
+	if action == ActionWaitGreenSynced {
+		require.NotEmpty(t, bg.Commitment.SyncBinding)
+		run += "sync-" + bg.Commitment.SyncBinding
+	}
+	key := client.ObjectKey{Namespace: c.Namespace, Name: upgrade.ExecutorJobName(c.Name, action, run, bg.BlueRevision, bg.GreenRevision)}
 	job := &batchv1.Job{}
 	require.True(t, apierrors.IsNotFound(cli.Get(ctx, key, job)))
 	started := reconcileGreenAttempt(t, cli, c)
 	require.Equal(t, bg.Phase, started.Status.BlueGreen.Phase)
 	require.NoError(t, cli.Get(ctx, key, job))
-	require.Equal(t, bg.OperationID+"/", job.Annotations["openbao.org/upgrade-run-id"])
+	require.Equal(t, run, job.Annotations["openbao.org/upgrade-run-id"])
 	require.Equal(t, string(action), job.Annotations["openbao.org/upgrade-action"])
 	job.Status.Conditions = []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}}
 	require.NoError(t, cli.Status().Update(ctx, job))
@@ -340,7 +349,9 @@ func TestAutomaticUpgradeResumesFromEachSavedPhase(t *testing.T) {
 	require.NoError(t, cli.Update(ctx, demoting))
 	cleanup := completeExecutor(t, cli, demoting, ActionDemoteBlueNonVotersStepDown)
 	require.Equal(t, api.PhaseCleanup, cleanup.Status.BlueGreen.Phase)
-	retiring := completeExecutor(t, cli, cleanup, ActionRemoveBluePeers)
+	removed := completeExecutor(t, cli, cleanup, ActionRemoveBluePeers)
+	require.True(t, removed.Status.BlueGreen.Commitment.BluePeersRemoved)
+	retiring := reconcileGreenAttempt(t, cli, c)
 	require.Equal(t, api.PhaseCleanup, retiring.Status.BlueGreen.Phase)
 	require.NoError(t, cli.Delete(ctx, source))
 	done := reconcileGreenAttempt(t, cli, c)
@@ -356,13 +367,14 @@ func TestSuccessfulSyncRetryRemainsTheObservedJobUntilPromotion(t *testing.T) {
 	ctx := t.Context()
 	c, cli, _ := syncedAttempt(t)
 	bg := c.Status.BlueGreen
-	base := succeededExecutorJobWithRunID(c, ActionWaitGreenSynced, bg.OperationID+"/")
+	run := bg.OperationID + "/sync-" + bg.Commitment.SyncBinding
+	base := succeededExecutorJobWithRunID(c, ActionWaitGreenSynced, run)
 	require.NoError(t, cli.Get(ctx, client.ObjectKeyFromObject(base), base))
 	base.Status = batchv1.JobStatus{Conditions: []batchv1.JobCondition{{Type: batchv1.JobFailed, Status: corev1.ConditionTrue}}}
 	require.NoError(t, cli.Status().Update(ctx, base))
 	failed := reconcileGreenAttempt(t, cli, c)
 	require.EqualValues(t, 1, failed.Status.BlueGreen.JobFailureCount)
-	retry := succeededExecutorJobWithRunID(c, ActionWaitGreenSynced, bg.OperationID+"/retry-1")
+	retry := succeededExecutorJobWithRunID(c, ActionWaitGreenSynced, run+"/retry-1")
 	require.NoError(t, cli.Create(ctx, retry))
 	offered := reconcileGreenAttempt(t, cli, c)
 	require.NotNil(t, offered.Status.Operations.Upgrade.Active.Promotion)
@@ -444,4 +456,124 @@ func TestEffectiveTargetDriftBeatsSimultaneousApproval(t *testing.T) {
 	require.Nil(t, saved.Status.Operations.Upgrade.Active.Promotion)
 	require.Nil(t, saved.Status.BlueGreen.Commitment.Promotion)
 	require.True(t, apierrors.IsNotFound(cli.Get(ctx, promotionJobKey(c), &batchv1.Job{})))
+}
+
+func TestCleanupSurvivesPeerRemovalJobExpiry(t *testing.T) {
+	ctx := t.Context()
+	c, cli, _ := syncedAttempt(t)
+	accepted := acceptOffer(t, c, cli)
+	bg := accepted.Status.BlueGreen
+	bg.Phase = api.PhaseCleanup
+	require.NoError(t, cli.Status().Update(ctx, accepted))
+	job := succeededExecutorJobWithRunID(c, ActionRemoveBluePeers, bg.OperationID+"/")
+	require.NoError(t, cli.Create(ctx, job))
+	blue := executionTestStatefulSet(c, bg.BlueRevision, bg.BlueReplicas, "openbao:2.4.4")
+	// The phase can be interrupted immediately after the Job succeeds.
+	confirmed := reconcileGreenAttempt(t, cli, c)
+	require.True(t, confirmed.Status.BlueGreen.Commitment.BluePeersRemoved)
+	require.NoError(t, cli.Get(ctx, client.ObjectKeyFromObject(blue), blue))
+	retiring := reconcileGreenAttempt(t, cli, c)
+	require.Equal(t, api.PhaseCleanup, retiring.Status.BlueGreen.Phase)
+	require.True(t, apierrors.IsNotFound(cli.Get(ctx, client.ObjectKeyFromObject(blue), blue)))
+	require.NoError(t, cli.Delete(ctx, job))
+	done := reconcileGreenAttempt(t, cli, c)
+	require.Equal(t, api.PhaseIdle, done.Status.BlueGreen.Phase)
+	require.Nil(t, done.Status.OperationLock)
+	require.Equal(t, bg.GreenRevision, done.Status.BlueGreen.BlueRevision)
+	require.True(t, apierrors.IsNotFound(cli.Get(ctx, client.ObjectKeyFromObject(job), job)))
+}
+
+func TestSnapshotScaleDownReleasesAndDefersReservation(t *testing.T) {
+	ctx := t.Context()
+	c := newPhaseMachineCluster()
+	c.Status.AcceptedUpgradeStrategy = api.UpdateStrategyBlueGreen
+	c.Spec.Upgrade.PreUpgradeSnapshot = true
+	c.Spec.Replicas = 5
+	core.ResetBlueGreenTransientState(c.Status.BlueGreen)
+	blue := executionTestStatefulSet(c, c.Status.BlueGreen.BlueRevision, c.Spec.Replicas, "openbao:2.4.4")
+	cli := fake.NewClientBuilder().WithScheme(newBlueGreenTestScheme(t)).WithStatusSubresource(c, &batchv1.Job{}).WithObjects(c, blue).Build()
+	reserved := reconcileGreenAttempt(t, cli, c)
+	bg := reserved.Status.BlueGreen
+	require.NotNil(t, reserved.Status.OperationLock)
+	require.NotEmpty(t, bg.PreUpgradeSnapshotJobName)
+	job := managedBlueGreenJob(&batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: bg.PreUpgradeSnapshotJobName, Namespace: c.Namespace}}, c)
+	require.NoError(t, cli.Create(ctx, job))
+	reserved.Spec.Replicas = 3
+	reserved.Generation++
+	require.NoError(t, cli.Update(ctx, reserved))
+	running := reconcileGreenAttempt(t, cli, c)
+	require.True(t, reserved.Status.OperationLock.SameReservation(running.Status.OperationLock))
+	require.Equal(t, bg.OperationID, running.Status.BlueGreen.OperationID)
+	job.Status.Conditions = []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}}
+	require.NoError(t, cli.Status().Update(ctx, job))
+	var releasedVersion string
+	for range 3 {
+		waiting := reconcileGreenAttempt(t, cli, c)
+		if releasedVersion != "" {
+			require.Equal(t, releasedVersion, waiting.ResourceVersion, "waiting for Blue must not reacquire the upgrade lock")
+		}
+		releasedVersion = waiting.ResourceVersion
+		require.Nil(t, waiting.Status.OperationLock, "Workload must be free to reduce Blue")
+		require.Equal(t, api.PhaseIdle, waiting.Status.BlueGreen.Phase)
+		require.Empty(t, waiting.Status.BlueGreen.OperationID)
+		require.Nil(t, waiting.Status.BlueGreen.Commitment)
+	}
+	require.NoError(t, cli.Get(ctx, client.ObjectKeyFromObject(blue), blue))
+	*blue.Spec.Replicas = 3
+	require.NoError(t, cli.Update(ctx, blue))
+	fresh := reconcileGreenAttempt(t, cli, c)
+	require.NotNil(t, fresh.Status.OperationLock)
+	require.NotEmpty(t, fresh.Status.BlueGreen.OperationID)
+	require.NotEqual(t, bg.OperationID, fresh.Status.BlueGreen.OperationID)
+	require.NotEqual(t, bg.PreUpgradeSnapshotJobName, fresh.Status.BlueGreen.PreUpgradeSnapshotJobName)
+}
+
+func TestStaleSnapshotCannotReleaseUpgradeReservation(t *testing.T) {
+	ctx := t.Context()
+	c := newPhaseMachineCluster()
+	c.Status.AcceptedUpgradeStrategy = api.UpdateStrategyBlueGreen
+	c.Spec.Upgrade.PreUpgradeSnapshot = true
+	c.Spec.Replicas = 5
+	core.ResetBlueGreenTransientState(c.Status.BlueGreen)
+	blue := executionTestStatefulSet(c, c.Status.BlueGreen.BlueRevision, c.Spec.Replicas, "openbao:2.4.4")
+	scheme := newBlueGreenTestScheme(t)
+	initial := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(c).WithObjects(c, blue).Build()
+	stale := reconcileGreenAttempt(t, initial, c)
+	stale.Generation++
+	stale.Spec.Replicas = 3
+	for _, tc := range []struct {
+		name    string
+		change  func(*api.OpenBaoCluster)
+		running bool
+	}{
+		{name: "request restored", change: func(live *api.OpenBaoCluster) { live.Spec.Replicas = 5; live.Generation++ }},
+		{name: "new execution", change: func(live *api.OpenBaoCluster) { live.Status.BlueGreen.OperationID = boundAttempt }},
+		{name: "different snapshot", change: func(live *api.OpenBaoCluster) { live.Status.BlueGreen.PreUpgradeSnapshotJobName = "new-snapshot" }},
+		{name: "same holder new reservation", change: func(live *api.OpenBaoCluster) {
+			later := metav1.NewTime(live.Status.OperationLock.AcquiredAt.Add(time.Minute))
+			live.Status.OperationLock.AcquiredAt = &later
+		}},
+		{name: "snapshot started", running: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			live := stale.DeepCopy()
+			builder := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(live)
+			if tc.running {
+				job := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: live.Status.BlueGreen.PreUpgradeSnapshotJobName, Namespace: live.Namespace}}
+				builder.WithObjects(managedBlueGreenJob(job, live))
+			} else {
+				tc.change(live)
+			}
+			cli := builder.WithObjects(live, blue).Build()
+			m := &Manager{client: cli, reader: cli, scheme: scheme}
+			old := stale.DeepCopy()
+			_, err := m.blueForUpgrade(ctx, logr.Discard(), old)
+			require.Error(t, err)
+			require.Equal(t, stale.Status.BlueGreen, old.Status.BlueGreen)
+			saved := &api.OpenBaoCluster{}
+			require.NoError(t, cli.Get(ctx, client.ObjectKeyFromObject(c), saved))
+			require.Equal(t, live.Status.OperationLock, saved.Status.OperationLock)
+			require.Equal(t, live.Status.BlueGreen, saved.Status.BlueGreen)
+		})
+	}
 }

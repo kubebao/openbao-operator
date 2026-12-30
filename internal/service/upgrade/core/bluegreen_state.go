@@ -120,3 +120,24 @@ func PromoteBlueGreenTarget(status *openbaov1alpha1.BlueGreenStatus) {
 		status.BlueReplicas = status.GreenReplicas
 	}
 }
+
+// AcknowledgeBlueGreenHold clears the named hold. The decision to run the
+// next rollback attempt belongs to a later reconciliation.
+func AcknowledgeBlueGreenHold(s *openbaov1alpha1.OpenBaoClusterStatus, answer string, at *metav1.Time) bool {
+	hold := s.BreakGlass
+	if hold == nil || !hold.Active || answer == "" || answer != hold.Nonce || at == nil {
+		return false
+	}
+	hold.Active = false
+	hold.AcknowledgedAt = at
+	if bg := s.BlueGreen; bg != nil && rollbackHeldAt(bg.Phase, hold.Reason) {
+		bg.RollbackAttempt++
+		bg.JobFailureCount = 0
+		bg.LastJobFailure = ""
+	}
+	return true
+}
+func rollbackHeldAt(phase openbaov1alpha1.BlueGreenPhase, reason openbaov1alpha1.BreakGlassReason) bool {
+	return (phase == openbaov1alpha1.PhaseRollingBack && reason == openbaov1alpha1.BreakGlassReasonRollbackConsensusRepairFailed) ||
+		(phase == openbaov1alpha1.PhaseRollbackCleanup && reason == openbaov1alpha1.BreakGlassReasonRollbackCleanupPeerRemovalFailed)
+}

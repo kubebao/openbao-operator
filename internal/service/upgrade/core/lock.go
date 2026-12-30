@@ -44,27 +44,6 @@ func IsUpgradeOperationLockHeldByUs(lock *openbaov1alpha1.OperationLockStatus) b
 	return upgradeOperationLock.IsHeldBy(lock)
 }
 
-// ReleaseUpgradeOperationLockWithReader releases the low-level upgrade
-// operation lock using reader for fresh read-before-write visibility.
-func ReleaseUpgradeOperationLockWithReader(
-	ctx context.Context,
-	reader client.Reader,
-	c client.Client,
-	cluster *openbaov1alpha1.OpenBaoCluster,
-) error {
-	if cluster == nil {
-		return fmt.Errorf("cluster is required")
-	}
-	// Rolling attempts share a lock holder. A retry can replace the execution
-	// after the previous attempt's Jobs were checked, even on a patch retry.
-	return opslifecycle.ReleaseWithReaderIf(ctx, reader, c, cluster, upgradeOperationLock, func(live *openbaov1alpha1.OpenBaoCluster) error {
-		if !equality.Semantic.DeepEqual(live.Status.Upgrade, cluster.Status.Upgrade) {
-			return fmt.Errorf("rolling upgrade progress changed before lock release")
-		}
-		return nil
-	})
-}
-
 // AcquireUpgradeLockWithReader acquires the upgrade lock and emits the common
 // audit event shape for success and lock contention using a dedicated reader.
 func AcquireUpgradeLockWithReader(
@@ -127,6 +106,19 @@ func ReleaseUpgradeLockIfHeldWithReader(
 	logger logr.Logger,
 	cluster *openbaov1alpha1.OpenBaoCluster,
 ) error {
+	return ReleaseUpgradeLockIfHeldWithReaderIf(ctx, reader, c, logger, cluster, nil)
+}
+
+// ReleaseUpgradeLockIfHeldWithReaderIf checks the reservation and the caller's
+// checkpoint on every attempt, including retries after a status conflict.
+func ReleaseUpgradeLockIfHeldWithReaderIf(
+	ctx context.Context,
+	reader client.Reader,
+	c client.Client,
+	logger logr.Logger,
+	cluster *openbaov1alpha1.OpenBaoCluster,
+	check func(*openbaov1alpha1.OpenBaoCluster) error,
+) error {
 	if cluster == nil {
 		return fmt.Errorf("cluster is required")
 	}
@@ -134,7 +126,19 @@ func ReleaseUpgradeLockIfHeldWithReader(
 		return nil
 	}
 
-	if err := ReleaseUpgradeOperationLockWithReader(ctx, reader, c, cluster); err != nil {
+	verify := func(live *openbaov1alpha1.OpenBaoCluster) error {
+		if !cluster.Status.OperationLock.SameReservation(live.Status.OperationLock) {
+			return fmt.Errorf("upgrade reservation changed before lock release")
+		}
+		if !equality.Semantic.DeepEqual(live.Status.Upgrade, cluster.Status.Upgrade) {
+			return fmt.Errorf("rolling upgrade progress changed before lock release")
+		}
+		if check != nil {
+			return check(live)
+		}
+		return nil
+	}
+	if err := opslifecycle.ReleaseWithReaderIf(ctx, reader, c, cluster, upgradeOperationLock, verify); err != nil {
 		if IsOperationLockHeld(err) {
 			logger.V(1).Info("Upgrade operation lock changed ownership before release")
 			return nil

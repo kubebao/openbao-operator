@@ -24,7 +24,7 @@ func promotionCluster() *api.OpenBaoCluster {
 	bg.ManualPromotionRequired = true
 	bg.Commitment = &api.BlueGreenCommitment{
 		BlueUID: "blue-uid", GreenUID: "green-uid", GreenControllerRevision: "green-1",
-		TargetHash: "target", MinSyncDuration: "0s", MaxJobFailures: 5, RollbackOnJobFailure: true, RollbackOnValidationFailure: true,
+		TargetHash: "target", SyncBinding: "candidate", MinSyncDuration: "0s", MaxJobFailures: 5, RollbackOnJobFailure: true, RollbackOnValidationFailure: true,
 	}
 	return c
 }
@@ -113,12 +113,12 @@ func TestRepeatedPromotionHoldDoesNotRepublishEvent(t *testing.T) {
 	c := promotionCluster()
 	recorder := events.NewFakeRecorder(4)
 	m := &Manager{recorder: recorder}
-	_, err := m.decideSyncPromotion(logr.Discard(), c, "observed")
+	_, err := m.decideSyncPromotion(logr.Discard(), c, "candidate")
 	require.NoError(t, err)
 	expectEventContains(t, recorder, "Normal", ReasonBlueGreenHoldEntered)
 	publishOffer(c)
 	id := c.Status.BlueGreen.Commitment.Promotion.ID
-	next, err := m.decideSyncPromotion(logr.Discard(), c, "observed")
+	next, err := m.decideSyncPromotion(logr.Discard(), c, "candidate")
 	require.NoError(t, err)
 	require.True(t, next.observation.AwaitingPromotion)
 	require.Equal(t, id, c.Status.BlueGreen.Commitment.Promotion.ID)

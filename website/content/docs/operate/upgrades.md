@@ -475,9 +475,9 @@ For an upgrade that started on an older operator, the stage can report `Awaiting
 a `promotion` field. Only for that case, use a fresh request value such as a UTC timestamp.
 The operator reserves the `p1-` prefix for promotion IDs.
 
-Setting `autoPromote` to `true` cannot cancel a requirement for manual approval. You can require
-approval before the operator accepts the promotion. After it accepts a promotion, changing this
-setting has no effect on that decision.
+Setting `autoPromote` to `true` cannot cancel a requirement for manual approval. If you require
+manual approval before the promotion Job starts, the operator can still block an automatic
+promotion it has accepted. Changing the setting cannot stop a Job that has already started.
 
 When you configure a BlueGreen validation hook, the operator verifies its image through
 `spec.operatorImageVerification` before it creates the Job. It pins a verified image by digest.

@@ -85,6 +85,12 @@ func TestAcquireAndReleaseUpgradeOperationLock(t *testing.T) {
 		t.Fatalf("lock holder=%q, want %q", cluster.Status.OperationLock.Holder, UpgradeOperationLockHolder)
 	}
 
+	stale := cluster.DeepCopy()
+	stale.Status.OperationLock.AcquiredAt = nil
+	if err := ReleaseUpgradeLockIfHeldWithReader(t.Context(), nil, k8sClient, logr.Discard(), stale); err == nil {
+		t.Fatal("released a different reservation held by the same controller")
+	}
+
 	if err := ReleaseUpgradeLockIfHeldWithReader(context.Background(), nil, k8sClient, logr.Discard(), cluster); err != nil {
 		t.Fatalf("ReleaseUpgradeLockIfHeldWithReader() unexpected error: %v", err)
 	}

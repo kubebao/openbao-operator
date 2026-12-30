@@ -583,7 +583,10 @@ func (a recoveryAttempt) waitForPromotion(ctx context.Context) {
 		g.Expect(current.Status.BlueGreen.Phase).To(Equal(openbaov1alpha1.PhaseSyncing))
 		g.Expect(current.Status.BlueGreen.OperationID).To(Equal(a.started.Status.BlueGreen.OperationID))
 		_ = promotionID(g, current)
-		g.Expect(jobSucceeded(a.job(ctx, g, bluegreen.ActionWaitGreenSynced, ""))).To(BeTrue())
+		commitment := current.Status.BlueGreen.Commitment
+		g.Expect(commitment).NotTo(BeNil())
+		g.Expect(commitment.SyncBinding).NotTo(BeEmpty())
+		g.Expect(jobSucceeded(a.job(ctx, g, bluegreen.ActionWaitGreenSynced, "sync-"+commitment.SyncBinding))).To(BeTrue())
 	}, 20*time.Minute, framework.DefaultPollInterval).Should(Succeed())
 }
 

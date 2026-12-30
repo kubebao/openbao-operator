@@ -600,7 +600,7 @@ func TestSnapshotBeforeBlueGreenRelease(t *testing.T) {
 	bg.Phase, bg.OperationID, bg.GreenRevision = openbaov1alpha1.PhaseIdle, "attempt", ""
 	bg.PreUpgradeSnapshotJobName = preUpgradeSnapshotJobName(c)
 	job := managedBlueGreenJob(&batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: bg.PreUpgradeSnapshotJobName, Namespace: c.Namespace}}, c)
-	cli := fake.NewClientBuilder().WithScheme(newBlueGreenTestScheme(t)).WithObjects(job).Build()
+	cli := fake.NewClientBuilder().WithScheme(newBlueGreenTestScheme(t)).WithStatusSubresource(c).WithObjects(c, job).Build()
 	m := &Manager{client: cli, reader: cli}
 	ctx := t.Context()
 	withdrawn := c.DeepCopy()

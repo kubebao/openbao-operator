@@ -1,6 +1,8 @@
 package bluegreen
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"strings"
 
@@ -22,17 +24,26 @@ func withdrawOffer(bg *api.BlueGreenStatus) {
 	}
 }
 
+// Approval covers both the synchronized Pods and the accepted checks.
+func promotionBinding(commit *api.BlueGreenCommitment) string {
+	sum := sha256.Sum256(fmt.Appendf(nil, "%q", []string{commit.SyncBinding, commit.HookSpecHash, commit.MinSyncDuration}))
+	return hex.EncodeToString(sum[:])
+}
+
 // A handled token can mean rejection. Only an accepted decision paired with
 // the transition to Promoting permits a new attempt to change membership.
 func (m *Manager) decideSyncPromotion(logger logr.Logger, c *api.OpenBaoCluster, binding string) (phaseOutcome, error) {
 	bg := c.Status.BlueGreen
 	request := upgrade.PendingRequests(c).Promote
+	if commit := bg.Commitment; commit != nil {
+		if binding == "" || binding != commit.SyncBinding {
+			return phaseOutcome{}, fmt.Errorf("missing candidate evidence for promotion")
+		}
+		binding = promotionBinding(commit)
+	}
 	published := upgrade.PublishedPromotion(c, binding)
 	approved := !requiresApproval(c)
 	if accepted := bg.Commitment; accepted != nil {
-		if binding == "" {
-			return phaseOutcome{}, fmt.Errorf("missing candidate evidence for promotion")
-		}
 		switch {
 		case approved:
 			accepted.Promotion = &api.BlueGreenPromotion{ID: "auto-" + bg.OperationID, Binding: binding, Accepted: true}
@@ -63,7 +74,7 @@ func (m *Manager) decideSyncPromotion(logger logr.Logger, c *api.OpenBaoCluster,
 
 func checkAcceptedPromotion(bg *api.BlueGreenStatus) error {
 	p := bg.Commitment.Promotion
-	if p == nil || !p.Accepted || p.Binding == "" {
+	if p == nil || !p.Accepted || bg.Commitment.SyncBinding == "" || p.Binding != promotionBinding(bg.Commitment) {
 		return fmt.Errorf("the Green promotion has no accepted decision")
 	}
 	if strings.HasPrefix(p.ID, upgrade.PromotionPrefix) && len(p.ID) > len(upgrade.PromotionPrefix) {

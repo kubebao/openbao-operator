@@ -48,17 +48,32 @@ func (m *Manager) handlePhaseIdle(ctx context.Context, logger logr.Logger, clust
 
 // A partial bootstrap population cannot establish the upgrade target. A
 // pending snapshot remains useful only for the source and request it reserved.
-func (m *Manager) prepareGreenTarget(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) (greenWorkload, bool, error) {
+func (m *Manager) blueForUpgrade(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) (*appsv1.StatefulSet, error) {
 	bg := cluster.Status.BlueGreen
+	if bg == nil {
+		return nil, fmt.Errorf("blue/green status is nil")
+	}
 	sts, err := m.readExecutionStatefulSet(ctx, cluster, portworkload.StableVoterStatefulSetName(cluster))
 	if err != nil {
-		return greenWorkload{}, false, fmt.Errorf("capture Blue replica count: %w", err)
+		return nil, fmt.Errorf("capture Blue replica count: %w", err)
 	}
-	if *sts.Spec.Replicas != cluster.Spec.Replicas {
-		if bg.Commitment != nil && bg.PreUpgradeSnapshotJobName != preUpgradeSnapshotJobName(cluster) {
-			core.ResetBlueGreenTransientState(bg)
-		}
-		return greenWorkload{}, false, nil
+	if bg.Commitment != nil && (!ownedPool(cluster, sts, bg.BlueRevision) || sts.UID != bg.Commitment.BlueUID) {
+		return nil, fmt.Errorf("the Blue voters changed during snapshot preparation")
+	}
+	if *sts.Spec.Replicas == cluster.Spec.Replicas {
+		return sts, nil
+	}
+	if bg.OperationID == "" && !core.IsUpgradeOperationLockHeldByUs(cluster.Status.OperationLock) {
+		return nil, nil
+	}
+	return nil, m.abandonIdleUpgrade(ctx, logger, cluster)
+}
+
+func (m *Manager) prepareGreenTarget(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) (greenWorkload, bool, error) {
+	bg := cluster.Status.BlueGreen
+	sts, err := m.blueForUpgrade(ctx, logger, cluster)
+	if err != nil || sts == nil {
+		return greenWorkload{}, false, err
 	}
 	if bg.OperationID != "" && bg.Commitment == nil {
 		return greenWorkload{}, true, nil
@@ -70,12 +85,8 @@ func (m *Manager) prepareGreenTarget(ctx context.Context, logger logr.Logger, cl
 	if bg.Commitment == nil {
 		return target, true, m.acceptGreen(logger, cluster, sts, target)
 	}
-	if !ownedPool(cluster, sts, bg.BlueRevision) || sts.UID != bg.Commitment.BlueUID {
-		return greenWorkload{}, false, fmt.Errorf("the Blue voters changed during snapshot preparation")
-	}
 	if bg.Commitment.TargetHash != target.hash {
-		core.ResetBlueGreenTransientState(bg)
-		return greenWorkload{}, false, nil
+		return greenWorkload{}, false, m.abandonIdleUpgrade(ctx, logger, cluster)
 	}
 	return target, true, nil
 }
@@ -189,5 +200,13 @@ func (m *Manager) handlePhaseJoiningMesh(ctx context.Context, logger logr.Logger
 		return step.Outcome, nil
 	}
 
-	return advance(openbaov1alpha1.PhaseSyncing), nil
+	bg := cluster.Status.BlueGreen
+	if bg.Commitment == nil {
+		return advance(openbaov1alpha1.PhaseSyncing), nil
+	}
+	binding, err := m.observeCandidate(ctx, cluster)
+	if err != nil || binding == "" {
+		return requeueAfterOutcome(constants.RequeueShort), err
+	}
+	return beginSync(bg, binding)
 }

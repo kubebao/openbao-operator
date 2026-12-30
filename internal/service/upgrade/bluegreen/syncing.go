@@ -11,6 +11,17 @@ import (
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 )
 
+// Persist the candidate before starting its Job. Reentering Syncing resets
+// the minimum wait and retry count for replacement Pods. A committed hook
+// belongs to the old candidate and cannot be replayed or reused.
+func beginSync(bg *openbaov1alpha1.BlueGreenStatus, binding string) (phaseOutcome, error) {
+	if r := bg.ValidationHook; r != nil && r.Stage != openbaov1alpha1.BlueGreenValidationHookStagePrepared {
+		return phaseOutcome{}, fmt.Errorf("the Green Pods changed after validation was committed. Roll back this upgrade")
+	}
+	bg.Commitment.SyncBinding = binding
+	return advance(openbaov1alpha1.PhaseSyncing), nil
+}
+
 func (m *Manager) ensureMinimumSyncDuration(
 	logger logr.Logger,
 	cluster *openbaov1alpha1.OpenBaoCluster,

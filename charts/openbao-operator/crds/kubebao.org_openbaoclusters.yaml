@@ -7182,6 +7182,10 @@ spec:
                     description: Commitment identifies the accepted attempt. Older
                       attempts can lack this record.
                     properties:
+                      bluePeersRemoved:
+                        description: BluePeersRemoved records successful peer removal
+                          before cleanup deletes Blue.
+                        type: boolean
                       blueUID:
                         description: BlueUID identifies the source StatefulSet.
                         type: string
@@ -7237,6 +7241,10 @@ spec:
                         description: SnapshotRequired records whether the attempt
                           needs a backup before it can proceed.
                         type: boolean
+                      syncBinding:
+                        description: SyncBinding identifies the candidate that the
+                          synchronization Job checks.
+                        type: string
                       targetHash:
                         description: TargetHash binds the target workload to this
                           attempt.

@@ -564,6 +564,8 @@ _Appears in:_
 | `greenUID` _[UID](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.35/#uid-types-pkg)_ | GreenUID identifies the admitted candidate StatefulSet. |  | Optional: \{\} <br /> |
 | `targetHash` _string_ | TargetHash binds the target workload to this attempt. |  |  |
 | `greenControllerRevision` _string_ | GreenControllerRevision identifies the candidate that completed validation. |  | Optional: \{\} <br /> |
+| `syncBinding` _string_ | SyncBinding identifies the candidate that the synchronization Job checks. |  | Optional: \{\} <br /> |
+| `bluePeersRemoved` _boolean_ | BluePeersRemoved records successful peer removal before cleanup deletes Blue. |  | Optional: \{\} <br /> |
 | `hookSpecHash` _string_ | HookSpecHash identifies the accepted validation requirements. |  | Optional: \{\} <br /> |
 | `minSyncDuration` _string_ | MinSyncDuration is the shortest accepted synchronization interval. |  | Optional: \{\} <br /> |
 | `snapshotRequired` _boolean_ | SnapshotRequired records whether the attempt needs a backup before it can proceed. |  |  |

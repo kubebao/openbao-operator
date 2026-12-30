@@ -37,6 +37,7 @@ func TestVoterTemplateRolloutRealAPI(t *testing.T) {
 	ctx, logger := t.Context(), logr.Discard()
 	require.NoError(t, live.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "voter-rollout"}}))
 	require.NoError(t, live.Create(ctx, &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Name: "default", Namespace: "voter-rollout"}}))
+	t.Run("green-template", func(t *testing.T) { testGreenTemplate(t, live) })
 	t.Run("adopt-installed-pool", func(t *testing.T) { testAdoptInstalledPool(t, live) })
 	t.Run("separate-growth", func(t *testing.T) { testSeparateGrowth(t, live, 3, false) })
 	t.Run("separate-growth-upgrade", func(t *testing.T) { testSeparateGrowth(t, live, 3, true) })

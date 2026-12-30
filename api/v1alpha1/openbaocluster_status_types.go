@@ -256,6 +256,12 @@ type BlueGreenCommitment struct {
 	// GreenControllerRevision identifies the candidate that completed validation.
 	// +optional
 	GreenControllerRevision string `json:"greenControllerRevision,omitempty"`
+	// SyncBinding identifies the candidate that the synchronization Job checks.
+	// +optional
+	SyncBinding string `json:"syncBinding,omitempty"`
+	// BluePeersRemoved records successful peer removal before cleanup deletes Blue.
+	// +optional
+	BluePeersRemoved bool `json:"bluePeersRemoved,omitempty"`
 	// HookSpecHash identifies the accepted validation requirements.
 	// +optional
 	HookSpecHash string `json:"hookSpecHash,omitempty"`

@@ -45,6 +45,12 @@ func (m *Manager) runExecutorJobStep(ctx context.Context, logger logr.Logger, cl
 
 	autoRollback, maxFailures := permittedRollback(cluster)
 	run := executorRunID(autoRollback, bg)
+	if action == ActionWaitGreenSynced && bg.Commitment != nil {
+		if bg.Commitment.SyncBinding == "" {
+			return executorJobStep{}, fmt.Errorf("missing Green synchronization candidate")
+		}
+		run = syncRunID(bg.Commitment.SyncBinding, run)
+	}
 	result, err := m.ensureExecutorJob(ctx, logger, cluster, action, operationScopedRunID(bg.OperationID, run))
 	if errors.Is(err, errRetryDisabled) {
 		return executorJobStep{Outcome: hold()}, nil
@@ -96,6 +102,14 @@ func (m *Manager) runExecutorJobStep(ctx context.Context, logger logr.Logger, cl
 	}
 
 	return executorJobStep{Outcome: decision.Outcome}, nil
+}
+
+func syncRunID(binding, retry string) string {
+	run := "sync-" + binding
+	if retry != "" {
+		run += "/" + retry
+	}
+	return run
 }
 
 // New operations opt into operation-scoped executor names. Unprefixed IDs belong
@@ -152,6 +166,8 @@ func (m *Manager) checkExecutorAction(ctx context.Context, cluster *openbaov1alp
 		}
 	}
 	switch action {
+	case ActionWaitGreenSynced:
+		return m.checkSyncCandidate(ctx, cluster)
 	case ActionPromoteGreenVoters:
 		return m.verifyPromotion(ctx, cluster)
 	case ActionJoinGreenNonVoters, ActionDemoteBlueNonVotersStepDown, ActionRemoveBluePeers:

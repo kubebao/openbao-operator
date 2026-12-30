@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/go-logr/logr"
+
 	"github.com/stretchr/testify/require"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -61,6 +62,17 @@ func testAdoptInstalledPool(t *testing.T, live client.WithWatch) {
 	require.Equal(t, sts.UID, same.UID)
 	require.Equal(t, sts.Generation, same.Generation)
 	require.Equal(t, sts.Spec.Template, same.Spec.Template)
+
+	// The API preserves locked Pod fields on updates. A change to the request
+	// cannot grant permission to apply those fields on retained volumes.
+	originalSecurity := c.Spec.SecurityContext
+	group := int64(4000)
+	c.Generation++
+	c.Spec.SecurityContext = &corev1.PodSecurityContext{FSGroup: &group}
+	require.NoError(t, reconcile())
+	require.Equal(t, proof, c.Status.Installation().Voters)
+	c.Spec.SecurityContext = originalSecurity
+	c.Generation++
 	// Keep an orphan as a separate sign that recovery cannot proceed yet.
 	require.NoError(t, live.Delete(ctx, same))
 	require.ErrorIs(t, reconcile(), ErrStatefulSetPrerequisitesMissing)
@@ -96,4 +108,44 @@ func testAdoptInstalledPool(t *testing.T, live client.WithWatch) {
 	require.NoError(t, live.Get(ctx, key, recovered))
 	require.NotEqual(t, sts.UID, recovered.UID)
 	require.Equal(t, sts.Spec.Template, recovered.Spec.Template)
+}
+
+func testGreenTemplate(t *testing.T, live client.WithWatch) {
+	ctx := t.Context()
+	c := newMinimalCluster("existinggreen", "voter-rollout")
+	c.Spec.Replicas = 3
+	c.Spec.TLS.Enabled = false
+	c.Spec.Upgrade = &api.UpgradeConfig{Strategy: api.UpdateStrategyBlueGreen}
+	c.Status = api.OpenBaoClusterStatus{Initialized: true, CurrentVersion: "2.7.2", BlueGreen: &api.BlueGreenStatus{BlueRevision: "blue", GreenRevision: "green", GreenReplicas: 3, Phase: api.PhaseDeployingGreen}}
+	m := NewManager(live, testScheme, "")
+	const content, image, initImage = "server inputs", "openbao/openbao:2.7.4", "registry.invalid:5000/openbao-init:latest"
+	spec := revisionSpec(c, image, initImage, "green", true)
+	require.NoError(t, live.Create(ctx, &corev1.Secret{ObjectMeta: staticKeyFixture{cluster: c}.owned(c.Name + "-unseal-key")}))
+	require.NoError(t, m.EnsureStatefulSetWithRevision(ctx, logr.Discard(), c, content, image, initImage, "green", true))
+	set := &appsv1.StatefulSet{}
+	key := client.ObjectKey{Namespace: c.Namespace, Name: spec.Name}
+	require.NoError(t, live.Get(ctx, key, set))
+	check := func(s *appsv1.StatefulSet) error { return m.CheckGreenTemplate(ctx, c, s, content, image, initImage) }
+	require.NoError(t, check(set))
+	require.NotEmpty(t, set.Spec.Template.Spec.InitContainers)
+	edit := set.DeepCopy()
+	edit.Spec.Template.Spec.InitContainers[0].Image = "new.invalid/init:latest"
+	require.Error(t, check(edit))
+	edit = set.DeepCopy()
+	edit.Spec.Template.Spec.InitContainers[0].ImagePullPolicy = corev1.PullNever
+	require.Error(t, check(edit))
+	edit = set.DeepCopy()
+	edit.Spec.Template.Spec.Containers = append(edit.Spec.Template.Spec.Containers, corev1.Container{Name: "unexpected"})
+	require.Error(t, check(edit))
+	cfg := &corev1.ConfigMap{}
+	key.Name = configMapNameForSpec(c, spec)
+	require.NoError(t, live.Get(ctx, key, cfg))
+	name, ok := mountedConfigKey(set, key.Name)
+	require.True(t, ok)
+	cfg.Data[name] = "unaccepted"
+	require.NoError(t, live.Update(ctx, cfg))
+	require.Error(t, check(set))
+	version := cfg.ResourceVersion
+	require.NoError(t, live.Get(ctx, key, cfg))
+	require.Equal(t, version, cfg.ResourceVersion, "verification must not rewrite a mounted configuration")
 }

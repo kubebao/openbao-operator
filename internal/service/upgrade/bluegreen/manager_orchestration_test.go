@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/go-logr/logr"
+	appsv1 "k8s.io/api/apps/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -529,11 +530,19 @@ type workloadRuntimeStub struct {
 	lastRevision                string
 	lastDisableSelfInit         bool
 	ensureStatefulSetErr        error
+	checkedGreen                *appsv1.StatefulSet
+	greenTemplateErr            error
 }
 
 func (s *workloadRuntimeStub) EnsureBlueGreenStatus(_ context.Context, _ logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) {
 	s.ensureBlueGreenStatusCalled = true
 	s.lastCluster = cluster
+}
+
+func (s *workloadRuntimeStub) CheckGreenTemplate(_ context.Context, cluster *openbaov1alpha1.OpenBaoCluster, set *appsv1.StatefulSet, config, image, initImage string) error {
+	s.lastCluster, s.checkedGreen = cluster, set
+	s.lastConfigContent, s.lastVerifiedImage, s.lastVerifiedInitImage = config, image, initImage
+	return s.greenTemplateErr
 }
 
 func (s *workloadRuntimeStub) EnsureStatefulSetWithRevision(_ context.Context, _ logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, configContent string, verifiedImageDigest string, verifiedInitContainerDigest string, revision string, disableSelfInit bool) error {

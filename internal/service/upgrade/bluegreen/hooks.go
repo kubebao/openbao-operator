@@ -410,6 +410,11 @@ func (m *Manager) commitAndCreateValidationHookJob(
 		return nil, fmt.Errorf("failed to prepare validation hook Job ownership %s/%s: %w", cluster.Namespace, receipt.JobName, err)
 	}
 
+	if cluster.Status.BlueGreen.Commitment != nil {
+		if err := m.checkSyncCandidate(ctx, cluster); err != nil {
+			return nil, err
+		}
+	}
 	canCreate, err := m.commitValidationHook(ctx, cluster, receipt)
 	if err != nil || !canCreate {
 		return nil, err

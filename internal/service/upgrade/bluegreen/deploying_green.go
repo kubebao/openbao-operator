@@ -87,7 +87,7 @@ func (m *Manager) ensureGreenStatefulSetReady(
 		return outcome, true, err
 	}
 	if cluster.Status.BlueGreen.Commitment != nil {
-		return m.observeDeployment(ctx, cluster, greenStatefulSet)
+		return m.observeDeployment(ctx, logger, cluster, greenStatefulSet)
 	}
 
 	if !greenStatefulSetReady(logger, cluster.Spec.Replicas, greenStatefulSet) {
