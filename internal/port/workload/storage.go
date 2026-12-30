@@ -1,7 +1,6 @@
 package workload
 
 import (
-	"cmp"
 	"fmt"
 	"strings"
 
@@ -18,15 +17,18 @@ import (
 type DataStorage struct {
 	Size      resource.Quantity
 	ClassName string
+	// Size and class can come from different fields when a reader overrides just one.
+	SizeField, ClassField string
 }
 
-// StorageClass resolves reader inheritance before any data claims exist.
-func StorageClass(spec *api.OpenBaoClusterSpec, pool string) string {
-	base := ptr.Deref(spec.Storage.StorageClassName, "")
+// StorageClass resolves the class and the field that supplied it.
+func StorageClass(spec *api.OpenBaoClusterSpec, pool string) (name, field string) {
 	if readers := spec.ReadReplicas; pool == constants.LabelValueOpenBaoWorkloadPoolReadReplica && readers != nil && readers.Storage != nil {
-		return cmp.Or(ptr.Deref(readers.Storage.StorageClassName, ""), base)
+		if class := ptr.Deref(readers.Storage.StorageClassName, ""); class != "" {
+			return class, "spec.readReplicas.storage.storageClassName"
+		}
 	}
-	return base
+	return ptr.Deref(spec.Storage.StorageClassName, ""), "spec.storage.storageClassName"
 }
 
 // ResolveDataStorage supplies both the claim template and the expansion check.
@@ -39,14 +41,17 @@ func ResolveDataStorage(spec *api.OpenBaoClusterSpec, pool string) (DataStorage,
 	if size.Sign() <= 0 {
 		return DataStorage{}, fmt.Errorf("spec.storage.size must be positive")
 	}
+	field := "spec.storage.size"
 	if readers := spec.ReadReplicas; pool == constants.LabelValueOpenBaoWorkloadPoolReadReplica && readers != nil && readers.Storage != nil && readers.Storage.Size != nil {
 		override := readers.Storage.Size
 		if override.Cmp(size) < 0 {
 			return DataStorage{}, fmt.Errorf("spec.readReplicas.storage.size cannot be smaller than spec.storage.size (%s < %s)", override.String(), size.String())
 		}
 		size = override.DeepCopy()
+		field = "spec.readReplicas.storage.size"
 	}
-	return DataStorage{Size: size, ClassName: StorageClass(spec, pool)}, nil
+	name, classField := StorageClass(spec, pool)
+	return DataStorage{Size: size, ClassName: name, SizeField: field, ClassField: classField}, nil
 }
 
 // DataClaimPool identifies the reader pool and the recorded Blue and Green

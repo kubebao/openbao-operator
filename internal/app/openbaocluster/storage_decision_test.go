@@ -83,8 +83,17 @@ func TestStorageAssessmentUsesExistingClaims(t *testing.T) {
 	claims[0] = claim(false, "10Gi")
 	claims[1].pvc.Spec.StorageClassName = ptr.To("other")
 	plan, err = planExpansions(c, claims)
-	require.ErrorContains(t, err, "spec.readReplicas.storage.storageClassName")
+	require.ErrorContains(t, err, "spec.storage.storageClassName")
 	require.Empty(t, plan)
+	c.Spec.ReadReplicas.Storage.StorageClassName = ptr.To("fast")
+	_, err = planExpansions(c, claims)
+	require.ErrorContains(t, err, "spec.readReplicas.storage.storageClassName")
+	claims[1] = claim(true, "16Gi")
+	_, err = planExpansions(c, claims)
+	require.ErrorContains(t, err, "spec.readReplicas.storage.size")
+	c.Spec.ReadReplicas.Storage.Size = nil
+	_, err = planExpansions(c, claims)
+	require.ErrorContains(t, err, "spec.storage.size")
 	c.Spec.ReadReplicas.Replicas = 0
 	plan, err = planExpansions(c, claims)
 	require.NoError(t, err)

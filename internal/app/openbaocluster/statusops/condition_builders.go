@@ -352,8 +352,8 @@ func buildStorageConfiguredCondition(spec *openbaov1alpha1.OpenBaoClusterSpec, s
 	if state == nil {
 		return storageNotObserved(kind)
 	}
-	desired := portworkload.StorageClass(spec, constants.LabelValueOpenBaoWorkloadPoolVoter)
-	return storageClassCondition(kind, desired, state.DataPVCCount, state.DataPVCStorageClassNames, state.DataPVCStorageClassUnset)
+	desired, field := portworkload.StorageClass(spec, constants.LabelValueOpenBaoWorkloadPoolVoter)
+	return storageClassCondition(kind, desired, field, state.DataPVCCount, state.DataPVCStorageClassNames, state.DataPVCStorageClassUnset)
 }
 
 func buildReadReplicaStorageConfiguredCondition(spec *openbaov1alpha1.OpenBaoClusterSpec, state *StatusState) metav1.Condition {
@@ -365,8 +365,8 @@ func buildReadReplicaStorageConfiguredCondition(spec *openbaov1alpha1.OpenBaoClu
 	if state == nil {
 		return storageNotObserved(kind)
 	}
-	desired := portworkload.StorageClass(spec, constants.LabelValueOpenBaoWorkloadPoolReadReplica)
-	return storageClassCondition(kind, desired, state.ReadReplicaDataPVCCount, state.ReadReplicaDataPVCStorageClassNames, state.ReadReplicaDataPVCStorageClassUnset)
+	desired, field := portworkload.StorageClass(spec, constants.LabelValueOpenBaoWorkloadPoolReadReplica)
+	return storageClassCondition(kind, desired, field, state.ReadReplicaDataPVCCount, state.ReadReplicaDataPVCStorageClassNames, state.ReadReplicaDataPVCStorageClassUnset)
 }
 
 func storageNotObserved(kind openbaov1alpha1.ConditionType) metav1.Condition {
@@ -379,11 +379,11 @@ func storageNotObserved(kind openbaov1alpha1.ConditionType) metav1.Condition {
 
 // Both pools use the same rules once reader inheritance has been resolved.
 // An unset class on existing claims differs from an omitted request before creation.
-func storageClassCondition(kind openbaov1alpha1.ConditionType, desired string, count int, classes []string, unset bool) metav1.Condition {
-	pool, field := "data", "spec.storage.storageClassName"
+func storageClassCondition(kind openbaov1alpha1.ConditionType, desired, field string, count int, classes []string, unset bool) metav1.Condition {
+	pool := "data"
 	owner, all := "cluster", "OpenBao data PVCs"
 	if kind == openbaov1alpha1.ConditionReadReplicaStorageConfigured {
-		pool, field = "read-replica data", "spec.readReplicas.storage.storageClassName"
+		pool = "read-replica data"
 		owner, all = "read pool", "read-replica data PVCs"
 	}
 	result := func(value metav1.ConditionStatus, reason, message string) metav1.Condition {

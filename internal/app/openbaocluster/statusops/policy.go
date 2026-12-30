@@ -48,7 +48,7 @@ func buildReadReplicaStatus(
 	}
 
 	status.Storage.DesiredPVCs = spec.ReadReplicas.Replicas
-	status.Storage.StorageClassName = portworkload.StorageClass(spec, constants.LabelValueOpenBaoWorkloadPoolReadReplica)
+	status.Storage.StorageClassName, _ = portworkload.StorageClass(spec, constants.LabelValueOpenBaoWorkloadPoolReadReplica)
 	if state != nil {
 		status.ReadyReplicas = state.ReadReplicaReadyReplicas
 		status.RegisteredReplicas = state.ReadReplicaRegisteredReplicas

@@ -284,6 +284,14 @@ func TestBuildReadReplicaStorageConfiguredCondition(t *testing.T) {
 			wantInMsg:  "rely on the default StorageClass",
 		},
 		{
+			name: "inherited read storage class mismatch",
+			cluster: &openbaov1alpha1.OpenBaoCluster{Spec: openbaov1alpha1.OpenBaoClusterSpec{
+				Storage:      openbaov1alpha1.StorageConfig{StorageClassName: stringPtr(className)},
+				ReadReplicas: &openbaov1alpha1.ReadReplicaConfig{Replicas: 2},
+			}},
+			state:      &clusterState{ReadReplicaDataPVCCount: 2, ReadReplicaDataPVCStorageClassNames: []string{"gp3"}},
+			wantStatus: metav1.ConditionFalse, wantReason: ReasonStorageClassMismatch, wantInMsg: "spec.storage.storageClassName",
+		}, {
 			name: "read storage class mismatch",
 			cluster: &openbaov1alpha1.OpenBaoCluster{
 				Spec: openbaov1alpha1.OpenBaoClusterSpec{

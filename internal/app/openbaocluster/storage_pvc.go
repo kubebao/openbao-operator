@@ -127,14 +127,14 @@ func planExpansions(cluster *openbaov1alpha1.OpenBaoCluster, claims []dataClaim)
 
 	var result []claimExpansion
 	for _, claim := range claims {
-		spec, field := voter, "spec.storage"
+		spec := voter
 		if claim.reader {
 			if reader.Size.IsZero() {
 				continue
 			}
-			spec, field = reader, "spec.readReplicas.storage"
+			spec = reader
 		}
-		grow, err := assessClaim(claim.pvc, field, spec)
+		grow, err := assessClaim(claim.pvc, spec)
 		if err != nil {
 			return nil, err
 		}
@@ -145,11 +145,11 @@ func planExpansions(cluster *openbaov1alpha1.OpenBaoCluster, claims []dataClaim)
 	return result, nil
 }
 
-func assessClaim(pvc *corev1.PersistentVolumeClaim, field string, spec portworkload.DataStorage) (bool, error) {
+func assessClaim(pvc *corev1.PersistentVolumeClaim, spec portworkload.DataStorage) (bool, error) {
 	class := ptr.Deref(pvc.Spec.StorageClassName, "")
 	if spec.ClassName != "" && class != spec.ClassName {
 		return false, operatorerrors.WithReason(constants.ReasonStorageClassChangeNotSupported, operatorerrors.WrapPermanentConfig(fmt.Errorf(
-			"%s.storageClassName cannot be changed for an existing cluster (PVC %s has %q, desired %q)", field, pvc.Name, class, spec.ClassName)))
+			"%s cannot be changed for an existing cluster (PVC %s has %q, desired %q)", spec.ClassField, pvc.Name, class, spec.ClassName)))
 	}
 	current, ok := pvc.Spec.Resources.Requests[corev1.ResourceStorage]
 	if !ok {
@@ -158,7 +158,7 @@ func assessClaim(pvc *corev1.PersistentVolumeClaim, field string, spec portworkl
 	diff := spec.Size.Cmp(current)
 	if diff < 0 {
 		return false, operatorerrors.WithReason(constants.ReasonStorageShrinkNotSupported, operatorerrors.WrapPermanentConfig(fmt.Errorf(
-			"%s.size cannot be decreased (requested %s but PVC %s already requests %s); revert the change", field, spec.Size.String(), pvc.Name, current.String())))
+			"%s cannot be decreased (requested %s but PVC %s already requests %s). Revert the change", spec.SizeField, spec.Size.String(), pvc.Name, current.String())))
 	}
 	return diff > 0, nil
 }
