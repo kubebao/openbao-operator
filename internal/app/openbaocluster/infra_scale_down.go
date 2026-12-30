@@ -23,6 +23,7 @@ import (
 	recon "github.com/kubebao/openbao-operator/internal/platform/reconcile"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceownership"
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 	"github.com/kubebao/openbao-operator/internal/service/configuration"
 	workloadsvc "github.com/kubebao/openbao-operator/internal/service/workload"
 )
@@ -70,7 +71,7 @@ func (r *infraReconciler) reducePool(
 	if err := r.checkTopology(ctx, cluster); err != nil {
 		return recon.Result{}, err
 	}
-	if cluster.Status.Initialized && statefulSetSettledAtReplicas(target.sts, *target.sts.Spec.Replicas) {
+	if cluster.Status.Initialized && portworkload.CurrentReplicasReady(target.sts) {
 		if _, err := configuration.Render(cluster, configuration.RenderOptions{}); err != nil {
 			return recon.Result{}, r.mapManagerReconcileError(err)
 		}
@@ -297,7 +298,7 @@ func (r *infraReconciler) prepareReduction(
 	}
 	sts := target.sts
 	current := *sts.Spec.Replicas
-	if !statefulSetSettledAtReplicas(sts, current) {
+	if !portworkload.CurrentReplicasReady(sts) {
 		return current, false, fmt.Errorf(
 			"waiting for StatefulSet %s/%s to settle at %d replicas before next scale-down step",
 			sts.Namespace, sts.Name, current)
@@ -388,7 +389,7 @@ func (r *infraReconciler) checkRemovalTarget(ctx context.Context, cluster *openb
 	if err := r.infraReader().Get(ctx, client.ObjectKeyFromObject(target), live); err != nil {
 		return fmt.Errorf("read StatefulSet before peer removal: %w", err)
 	}
-	if !samePreparedWorkload(target, live) || !statefulSetSettledAtReplicas(live, *target.Spec.Replicas) ||
+	if !samePreparedWorkload(target, live) || !portworkload.CurrentReplicasReady(live) ||
 		live.Status.CurrentRevision != target.Status.CurrentRevision || live.Status.UpdateRevision != target.Status.UpdateRevision ||
 		live.Status.UpdatedReplicas != target.Status.UpdatedReplicas {
 		return fmt.Errorf("StatefulSet %s/%s changed before peer removal", target.Namespace, target.Name)
@@ -427,11 +428,6 @@ func (r *infraReconciler) recordLegacyReadOwner(
 		return err
 	}
 	return errScaleDownChanged
-}
-
-func statefulSetSettledAtReplicas(sts *appsv1.StatefulSet, replicas int32) bool {
-	return sts != nil && sts.Status.ObservedGeneration >= sts.Generation && sts.Status.Replicas == replicas &&
-		sts.Status.ReadyReplicas == replicas && sts.Status.CurrentReplicas == replicas
 }
 
 // Missing startup inputs need an administrator, so report them in status.

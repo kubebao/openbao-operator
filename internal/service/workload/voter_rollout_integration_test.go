@@ -636,7 +636,7 @@ func testRetargetDuringScaleDown(t *testing.T, live client.WithWatch) {
 	publish("superseded")
 	scale := spec
 	scale.Replicas = cluster.Spec.Replicas
-	require.Equal(t, waitForVoterPublication, planVoterScaleDown(cluster, scale, sts))
+	require.Equal(t, waitForVoterPublication, readVoterTemplate(sts).planVoterScaleDown(cluster, scale))
 	require.True(t, FrozenVoterUpgrade(cluster, sts))
 
 	// Model recovery of an interrupted count patch from an older operator.

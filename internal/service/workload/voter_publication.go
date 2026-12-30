@@ -134,11 +134,7 @@ func (v voterTemplate) partitionFrozen() bool {
 }
 
 func (v voterTemplate) frozenAtCurrentRevision() bool {
-	return v.partitionFrozen() && allReplicasCurrentAndReady(v.sts)
-}
-
-func allReplicasCurrentAndReady(sts *appsv1.StatefulSet) bool {
-	return sts.Status.ReadyReplicas == *sts.Spec.Replicas && sts.Status.CurrentReplicas == *sts.Spec.Replicas
+	return v.holdsAllOrdinals() && portworkload.CurrentReplicasReady(v.sts)
 }
 
 // A filesystem restart can retain currentRevision under a full partition.

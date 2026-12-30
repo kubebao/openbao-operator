@@ -35,7 +35,7 @@ func (v voterTemplate) expandingHeldVoter(cluster *openbaov1alpha1.OpenBaoCluste
 		return false
 	}
 	if sts.Spec.UpdateStrategy.Type == appsv1.OnDeleteStatefulSetStrategyType {
-		return sts.Status.ObservedGeneration >= sts.Generation && sts.Status.Replicas == *sts.Spec.Replicas && allReplicasCurrentAndReady(sts)
+		return portworkload.CurrentReplicasReady(sts)
 	}
 	return v.frozenAtCurrentRevision()
 }

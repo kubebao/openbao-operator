@@ -53,7 +53,7 @@ func (m *Manager) GrowServingVoters(ctx context.Context, logger logr.Logger, clu
 		return err
 	}
 	// Restore a missing mount even when its absence prevents readiness.
-	if !available || !allReplicasCurrentAndReady(sts) || sts.Status.Replicas != *sts.Spec.Replicas {
+	if !available || !portworkload.CurrentReplicasReady(sts) {
 		return fmt.Errorf("%w: waiting for the serving configuration and ready voters before growth", portworkload.ErrVoterRolloutWaiting)
 	}
 	if err := m.checkGrowth(ctx, cluster, sts, spec.Replicas); err != nil {

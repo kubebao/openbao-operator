@@ -7,6 +7,7 @@ import (
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceownership"
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 )
 
 func (r *infraReconciler) reconcileDisabledReadReplicas(
@@ -23,7 +24,7 @@ func (r *infraReconciler) reconcileDisabledReadReplicas(
 			// Only the scale-down path can remove a peer and commit the count.
 			return true, nil
 		}
-		if readSpec.Replicas != 0 || !statefulSetSettledAtReplicas(reads.sts, 0) {
+		if readSpec.Replicas != 0 || !portworkload.CurrentReplicasReady(reads.sts) {
 			logger.Info(
 				"Read replicas are disabled; waiting for read StatefulSet to drain before cleanup",
 				"statefulset", readSpec.Name,

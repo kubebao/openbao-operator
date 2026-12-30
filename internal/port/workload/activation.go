@@ -62,6 +62,17 @@ func ReleaseVoter(sts *appsv1.StatefulSet, ordinal int32) (*appsv1.StatefulSet, 
 	return next, nil
 }
 
+// CurrentReplicasReady reports whether Kubernetes has observed the published
+// count and all those Pods are ready on currentRevision. An update revision
+// can still be waiting behind a partition.
+func CurrentReplicasReady(sts *appsv1.StatefulSet) bool {
+	if sts == nil || sts.Spec.Replicas == nil || sts.Status.ObservedGeneration < sts.Generation {
+		return false
+	}
+	n := *sts.Spec.Replicas
+	return sts.Status.Replicas == n && sts.Status.ReadyReplicas == n && sts.Status.CurrentReplicas == n
+}
+
 // PodReady reports the Ready condition. Callers must also check for deletion
 // when they require a Pod to stay available.
 func PodReady(pod *corev1.Pod) bool {

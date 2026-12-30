@@ -44,8 +44,7 @@ func settledPromotion(cluster *openbaov1alpha1.OpenBaoCluster, existing *appsv1.
 	promoted := cluster.Status.BlueGreen
 	return promoted != nil && promoted.Phase == openbaov1alpha1.PhaseIdle && promoted.BlueRevision != "" &&
 		existing.Name == cluster.Name+"-"+promoted.BlueRevision && cluster.Status.CurrentVersion == cluster.Spec.Version &&
-		*existing.Spec.Replicas == cluster.Spec.Replicas && existing.Status.ObservedGeneration >= existing.Generation &&
-		existing.Status.Replicas == *existing.Spec.Replicas && allReplicasCurrentAndReady(existing)
+		*existing.Spec.Replicas == cluster.Spec.Replicas && portworkload.CurrentReplicasReady(existing)
 }
 
 // Workload can publish the request on OnDelete before AdminOps accepts it.

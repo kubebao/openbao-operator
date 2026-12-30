@@ -125,7 +125,7 @@ func TestPlanVoterScaleDown(t *testing.T) {
 				tt.mutate(cluster, sts)
 			}
 			spec := StatefulSetSpec{Name: cluster.Name, Pool: constants.LabelValueOpenBaoWorkloadPoolVoter, Replicas: 1}
-			require.Equal(t, tt.want, planVoterScaleDown(cluster, spec, sts))
+			require.Equal(t, tt.want, readVoterTemplate(sts).planVoterScaleDown(cluster, spec))
 		})
 	}
 }
@@ -516,7 +516,7 @@ func TestCurrentVotersMatchPublication(t *testing.T) {
 				pod.Status = status
 				require.NoError(t, m.client.Status().Update(t.Context(), pod))
 			}
-			matches, err := m.currentVotersMatchPublication(t.Context(), sts, cluster.Status.CurrentVersion)
+			matches, err := m.currentVotersMatchPublication(t.Context(), readVoterTemplate(sts), cluster.Status.CurrentVersion)
 			require.NoError(t, err)
 			require.Equal(t, tt.want, matches)
 		})
@@ -628,7 +628,7 @@ func TestScaleDownAfterDeferredPromotion(t *testing.T) {
 					*two.Spec.Replicas = 2
 					two.Status.Replicas, two.Status.ReadyReplicas = 2, 2
 					two.Status.CurrentReplicas, two.Status.UpdatedReplicas = 2, 2
-					require.Equal(t, checkDeferredVoterInputs, planVoterScaleDown(cluster, spec, two))
+					require.Equal(t, checkDeferredVoterInputs, readVoterTemplate(two).planVoterScaleDown(cluster, spec))
 				}
 			} else {
 				require.Equal(t, VoterScaleDownWaitForRollout, result)
@@ -644,7 +644,7 @@ func TestScaleDownAfterDeferredPromotion(t *testing.T) {
 				require.Equal(t, cluster.Status.CurrentVersion, sts.Annotations[constants.AnnotationVoterTemplateVersion])
 				require.Equal(t, cluster.Spec.Image, readVoterTemplate(sts).image)
 				sts.Status.ObservedGeneration = sts.Generation
-				require.Equal(t, continueVoterRollout, planVoterScaleDown(cluster, spec, sts))
+				require.Equal(t, continueVoterRollout, readVoterTemplate(sts).planVoterScaleDown(cluster, spec))
 				return
 			}
 			require.Equal(t, deferredVoterTemplate+fingerprint, sts.Annotations[constants.AnnotationVoterRolloutTemplate])

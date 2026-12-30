@@ -36,6 +36,31 @@ func activationPool(replicas, partition int32) (*appsv1.StatefulSet, map[string]
 	return sts, pods
 }
 
+func TestCurrentReplicasReady(t *testing.T) {
+	sts, _ := activationPool(3, 3)
+	sts.Generation, sts.Status.ObservedGeneration = 5, 5
+	sts.Status.CurrentRevision = "current"
+	sts.Status.Replicas, sts.Status.CurrentReplicas, sts.Status.ReadyReplicas = 3, 3, 3
+	require.True(t, CurrentReplicasReady(sts), "a new template can wait behind a partition")
+	require.False(t, CurrentReplicasReady(nil))
+	for _, tc := range []struct {
+		name   string
+		change func(s *appsv1.StatefulSet)
+	}{
+		{"missing count", func(s *appsv1.StatefulSet) { s.Spec.Replicas = nil }},
+		{"unobserved generation", func(s *appsv1.StatefulSet) { s.Generation++ }},
+		{"previous count", func(s *appsv1.StatefulSet) { s.Status.Replicas++ }},
+		{"mixed revisions", func(s *appsv1.StatefulSet) { s.Status.CurrentReplicas-- }},
+		{"unavailable", func(s *appsv1.StatefulSet) { s.Status.ReadyReplicas-- }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			other := sts.DeepCopy()
+			tc.change(other)
+			require.False(t, CurrentReplicasReady(other))
+		})
+	}
+}
+
 func TestVoterActivationUsesPublishedOrder(t *testing.T) {
 	for _, replicas := range []int32{3, 5} {
 		for partition := replicas; partition >= 0; partition-- {

@@ -68,7 +68,7 @@ func (r *infraReconciler) resumeRemovedPeerScaleDown(
 	observed *appsv1.StatefulSet, desired int32, readReplica bool,
 ) (bool, error) {
 	if !cluster.Status.Initialized || observed.Spec.Replicas == nil || desired >= *observed.Spec.Replicas ||
-		statefulSetSettledAtReplicas(observed, *observed.Spec.Replicas) {
+		portworkload.CurrentReplicasReady(observed) {
 		return false, nil
 	}
 	return r.finishRemovedPeerScaleDown(ctx, logger, cluster, observed, desired, readReplica)

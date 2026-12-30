@@ -24,6 +24,7 @@ import (
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 )
 
 // These private recovery fixtures keep API-server UID/RV preconditions next to
@@ -87,7 +88,7 @@ func TestScaleDownResumeRealAPIPreconditions(t *testing.T) {
 			r := &infraReconciler{deps: InfraDependencies{Kubernetes: InfraKubernetesRuntime{Client: writer, APIReader: live, Scheme: live.Scheme()}, ScaleDown: InfraScaleDownRuntime{Membership: f.membership}}}
 			if tc.race == "" {
 				require.True(t, f.cluster.Status.Initialized)
-				require.False(t, statefulSetSettledAtReplicas(f.sts, *f.sts.Spec.Replicas))
+				require.False(t, portworkload.CurrentReplicasReady(f.sts))
 				result, reconcileErr := r.Reconcile(t.Context(), logr.Discard(), f.cluster)
 				require.NoError(t, reconcileErr)
 				require.Positive(t, result.RequeueAfter)

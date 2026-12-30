@@ -110,9 +110,7 @@ func readPoolDrained(cluster *openbaov1alpha1.OpenBaoCluster, reads *appsv1.Stat
 func (m *Manager) currentPodsOnImage(
 	ctx context.Context, pool *appsv1.StatefulSet, image, version string, requireRegistration bool,
 ) ([]*corev1.Pod, error) {
-	if pool.Spec.Replicas == nil || *pool.Spec.Replicas <= 0 ||
-		pool.Status.ObservedGeneration < pool.Generation || pool.Status.CurrentRevision == "" ||
-		pool.Status.Replicas != *pool.Spec.Replicas || !allReplicasCurrentAndReady(pool) {
+	if !portworkload.CurrentReplicasReady(pool) || *pool.Spec.Replicas <= 0 || pool.Status.CurrentRevision == "" {
 		return nil, nil
 	}
 	pods := make([]*corev1.Pod, *pool.Spec.Replicas)

@@ -108,7 +108,7 @@ func TestVoterReplacementOwnership(t *testing.T) {
 			require.NoError(t, m.client.Status().Update(t.Context(), sts))
 
 			require.Equal(t, tt.resizeYields, VoterRolloutOwnsReplacements(cluster, sts))
-			require.Equal(t, tt.scaleDown, planVoterScaleDown(cluster, StatefulSetSpec{Replicas: 1}, sts))
+			require.Equal(t, tt.scaleDown, readVoterTemplate(sts).planVoterScaleDown(cluster, StatefulSetSpec{Replicas: 1}))
 			// Only the workload owner starts a fresh Raft observation on the first pass.
 			_, err := m.ReconcileVoterRollout(t.Context(), logr.Discard(), cluster)
 			require.NoError(t, err)
