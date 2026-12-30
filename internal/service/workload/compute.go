@@ -110,7 +110,11 @@ func (m *Manager) EnsureStatefulSet(ctx context.Context, logger logr.Logger, clu
 	if err != nil {
 		return err
 	}
-	if existing != nil && requested > *existing.Spec.Replicas {
+	if existing == nil {
+		if err := m.bindRecoveredPool(ctx, cluster, spec, applied, configContent); err != nil {
+			return err
+		}
+	} else if requested > *existing.Spec.Replicas {
 		if err := m.growPool(ctx, cluster, existing, applied, requested); err != nil {
 			return err
 		}
@@ -196,6 +200,9 @@ func (m *Manager) observePool(
 	}
 	if !sts.DeletionTimestamp.IsZero() || sts.ResourceVersion == "" {
 		return nil, fmt.Errorf("cannot publish to StatefulSet %s without a current observation", key)
+	}
+	if err := m.bindRecoveredPool(ctx, cluster, *spec, sts, content); err != nil {
+		return nil, err
 	}
 	// A Pod restarted without its workload identity token could not unseal.
 	if err := m.GuardAzureWorkloadIdentityStatefulSet(ctx, logger, cluster, sts, *spec); err != nil {

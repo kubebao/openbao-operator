@@ -55,6 +55,13 @@ func (f staticKeyFixture) blueGreen() {
 	}
 }
 
+func (f staticKeyFixture) switchedToRolling() {
+	f.cluster.Spec.Upgrade.Strategy = openbaov1alpha1.UpdateStrategyRollingUpdate
+	f.cluster.Status.AcceptedUpgradeStrategy = openbaov1alpha1.UpdateStrategyRollingUpdate
+	f.cluster.Status.BlueGreen = &openbaov1alpha1.BlueGreenStatus{BlueRevision: staticBlue, Phase: openbaov1alpha1.PhaseIdle}
+	f.cluster.Status.SetServingVoters(&openbaov1alpha1.VoterPoolIdentity{Revision: staticBlue})
+}
+
 func (f staticKeyFixture) owned(name string) metav1.ObjectMeta {
 	return metav1.ObjectMeta{
 		Name: name, Namespace: f.cluster.Namespace,
@@ -226,7 +233,7 @@ func TestStaticUnsealVoterRecoveryChecksSurvivingPools(t *testing.T) {
 			// The mount agrees, but the promotion has not settled yet.
 			require.ErrorIs(t, err, ErrStatefulSetPrerequisitesMissing)
 			require.Empty(t, mounted)
-			f.cluster.Status.BlueGreen.Phase = openbaov1alpha1.PhaseIdle
+			f.switchedToRolling()
 			require.NoError(t, mgr.EnsureStatefulSet(t.Context(), logr.Discard(), f.cluster, "fixture", StatefulSetSpec{Replicas: 3, Revision: "blue"}))
 			require.Equal(t, staticReferencedKey, mountedStaticKey(t, mgr, f.cluster.Namespace, f.cluster.Name+"-blue"))
 		})
@@ -295,7 +302,7 @@ func TestStaticUnsealVoterRecoveryChecksSurvivorOwnership(t *testing.T) {
 					// Source selection succeeded. Deployment and cleanup still own the voters.
 					require.ErrorIs(t, err, ErrStatefulSetPrerequisitesMissing)
 					require.Empty(t, published)
-					f.cluster.Status.BlueGreen = &openbaov1alpha1.BlueGreenStatus{BlueRevision: voter, Phase: openbaov1alpha1.PhaseIdle}
+					f.switchedToRolling()
 					require.NoError(t, mgr.EnsureStatefulSet(t.Context(), logr.Discard(), f.cluster, "fixture", StatefulSetSpec{Replicas: 3, Revision: voter}))
 					require.Equal(t, staticReferencedKey, mountedStaticKey(t, mgr, f.cluster.Namespace, f.cluster.Name+"-"+voter))
 				} else {

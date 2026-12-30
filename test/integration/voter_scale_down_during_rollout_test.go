@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -211,9 +212,22 @@ func newVoterScaleDownFixtureWithSetup(t *testing.T, replicas int32, setup func(
 // reconcilePreparedPools simulates operation approval in the workload tests.
 func reconcilePreparedPools(deps app.InfraDependencies, cluster *api.OpenBaoCluster) error {
 	var next portworkload.UpgradeCandidate
+	before := cluster.DeepCopy()
 	_, err := app.NewInfraReconciler(deps).WithCandidate(&next).Reconcile(ctx, logr.Discard(), cluster)
-	if err != nil || next.Publish == nil {
+	if err != nil {
 		return err
+	}
+	// The production workload pass saves the recovered pool identity before
+	// the next request can use the new StatefulSet.
+	if next.Publish == nil {
+		if reflect.DeepEqual(before.Status.Installation(), cluster.Status.Installation()) {
+			return nil
+		}
+		k := deps.Kubernetes
+		if err := app.PatchWorkloadOwnedFields(ctx, k.APIReader, k.Client, logr.Discard(), before, cluster, "settled pool fixture"); err != nil {
+			return err
+		}
+		return k.APIReader.Get(ctx, client.ObjectKeyFromObject(cluster), cluster)
 	}
 	accepted := cluster.DeepCopy()
 	accepted.Status.OperationLock = &api.OperationLockStatus{Operation: api.ClusterOperationUpgrade, Holder: constants.UpgradeLockHolder}

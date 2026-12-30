@@ -126,9 +126,29 @@ func testAdoptInstalledPool(t *testing.T, live client.WithWatch, pool string) {
 	require.ErrorIs(t, reconcile(), ErrStatefulSetPrerequisitesMissing)
 	require.Equal(t, 2, reads)
 	m.WithTopologyReader(nil)
+	prior := *proof
 	require.NoError(t, reconcile())
 	recovered := &appsv1.StatefulSet{}
 	require.NoError(t, live.Get(ctx, key, recovered))
 	require.NotEqual(t, sts.UID, recovered.UID)
 	require.Equal(t, sts.Spec.Template, recovered.Spec.Template)
+	// Recovery reuses an accepted installation. It can rebind the same
+	// evidence without treating the new Pods as ready or adopting an edit.
+	want := prior
+	want.StatefulSetUID = string(recovered.UID)
+	want.Generation = recovered.Generation
+	require.Equal(t, &want, installedPool(c, spec.Pool))
+	require.Zero(t, recovered.Status.ReadyReplicas)
+
+	// A crash can lose the status write after Create. A fresh manager must
+	// verify the original request before staging a new configuration.
+	*installedPool(c, spec.Pool) = prior
+	m = NewManager(live, testScheme, "")
+	require.ErrorIs(t, m.EnsureStatefulSet(ctx, logr.Discard(), c, "unverified edit", spec), ErrStatefulSetPrerequisitesMissing)
+	stored := &appsv1.StatefulSet{}
+	require.NoError(t, live.Get(ctx, key, stored))
+	require.Equal(t, recovered.Spec, stored.Spec)
+	require.Equal(t, &prior, installedPool(c, spec.Pool))
+	require.NoError(t, reconcile())
+	require.Equal(t, &want, installedPool(c, spec.Pool))
 }

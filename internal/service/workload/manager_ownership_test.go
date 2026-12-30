@@ -15,6 +15,7 @@ import (
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
@@ -86,7 +87,14 @@ func workloadOwnershipManager(cluster *openbaov1alpha1.OpenBaoCluster, objects .
 	if len(objects) > 0 {
 		builder = builder.WithObjects(objects...)
 	}
-	c := builder.Build()
+	c := builder.WithInterceptorFuncs(interceptor.Funcs{Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+		if obj.GetObjectKind().GroupVersionKind().Kind == "StatefulSet" {
+			obj.SetUID(types.UID(obj.GetName() + "-uid"))
+			obj.SetGeneration(1)
+		}
+		return c.Create(ctx, obj, opts...)
+	},
+	}).Build()
 	return NewManager(c, testScheme, "")
 }
 

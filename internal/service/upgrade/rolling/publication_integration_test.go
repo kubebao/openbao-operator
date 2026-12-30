@@ -477,6 +477,8 @@ func publishInitialVoterRevision(
 	require.NoError(t, publishAcceptedVoters(t, workload, cluster))
 	sts := &appsv1.StatefulSet{}
 	require.NoError(t, live.Get(ctx, key, sts))
+	require.Equal(t, string(sts.UID), cluster.Status.Installation().Voters.StatefulSetUID)
+	require.NoError(t, live.Status().Update(ctx, cluster))
 	sts.Status = appsv1.StatefulSetStatus{
 		ObservedGeneration: sts.Generation, CurrentRevision: oldRaftRevision, UpdateRevision: oldRaftRevision,
 		Replicas: initial, ReadyReplicas: initial, CurrentReplicas: initial, UpdatedReplicas: initial,

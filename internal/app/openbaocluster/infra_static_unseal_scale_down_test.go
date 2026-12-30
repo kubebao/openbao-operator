@@ -132,6 +132,13 @@ func newHeldFixture(t *testing.T, change func(*heldObjects)) *heldFixture {
 		c := fake.NewClientBuilder().WithScheme(scheme).WithReturnManagedFields().WithObjects(objects...).
 			WithStatusSubresource(&appsv1.StatefulSet{}, &openbaov1alpha1.OpenBaoCluster{}).
 			WithInterceptorFuncs(interceptor.Funcs{
+				Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+					if obj.GetObjectKind().GroupVersionKind().Kind == "StatefulSet" {
+						obj.SetUID(types.UID(obj.GetName() + "-uid"))
+						obj.SetGeneration(1)
+					}
+					return c.Create(ctx, obj, opts...)
+				},
 				Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
 					if _, set := obj.(*appsv1.StatefulSet); set && f.patched != nil {
 						if err := f.patched(patch.Type()); err != nil {
@@ -173,9 +180,10 @@ func newHeldFixture(t *testing.T, change func(*heldObjects)) *heldFixture {
 	o.cluster.Spec.Maintenance = &openbaov1alpha1.MaintenanceConfig{Enabled: true}
 	o.cluster.Generation++
 	for _, set := range []*appsv1.StatefulSet{o.voters, o.reads} {
-		set.UID, set.Generation = types.UID(set.Name+"-uid"), 1
+		require.NotEmpty(t, set.UID)
 		settleHeldPool(set)
 	}
+	o.cluster.Status.Installation().Voters.StatefulSetUID = string(o.voters.UID)
 	change(o)
 	objects := []client.Object{o.cluster, o.voters, o.reads, tls, reference}
 	if !o.withoutKey {

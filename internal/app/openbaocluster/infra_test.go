@@ -469,9 +469,14 @@ func TestReconcileDisabledReadReplicas_DeletesDrainedResources(t *testing.T) {
 	}
 
 	reads := guardedStatefulSet{sts: readSTS, spec: readSpec}
+	installed := cluster.Status.EnsureInstallation()
+	installed.Voters = &openbaov1alpha1.InstalledPool{StatefulSetUID: "voters"}
+	installed.Readers = &openbaov1alpha1.InstalledPool{StatefulSetUID: "readers"}
 	requeue, err := r.reconcileDisabledReadReplicas(context.Background(), logr.Discard(), cluster, reads)
 	assert.NoError(t, err)
 	assert.False(t, requeue)
+	assert.Equal(t, "voters", installed.Voters.StatefulSetUID)
+	assert.Nil(t, installed.Readers)
 
 	err = k8sClient.Get(context.Background(), types.NamespacedName{Namespace: cluster.Namespace, Name: readSTS.Name}, &appsv1.StatefulSet{})
 	assert.True(t, apierrors.IsNotFound(err))
@@ -543,9 +548,14 @@ func TestReconcileDisabledReadReplicas_RequeuesUntilDrained(t *testing.T) {
 	_, err := r.reconcileDisabledReadReplicas(t.Context(), logr.Discard(), cluster, guardedStatefulSet{sts: unowned, spec: readSpec})
 	assert.ErrorContains(t, err, "requires OpenBaoCluster owner proof")
 
+	installed := cluster.Status.EnsureInstallation()
+	installed.Voters = &openbaov1alpha1.InstalledPool{StatefulSetUID: "voters"}
+	installed.Readers = &openbaov1alpha1.InstalledPool{StatefulSetUID: "readers"}
 	requeue, err := r.reconcileDisabledReadReplicas(context.Background(), logr.Discard(), cluster, reads)
 	assert.NoError(t, err)
 	assert.True(t, requeue)
+	assert.Equal(t, "voters", installed.Voters.StatefulSetUID)
+	assert.NotNil(t, installed.Readers)
 
 	updatedSTS := &appsv1.StatefulSet{}
 	err = k8sClient.Get(context.Background(), types.NamespacedName{Namespace: cluster.Namespace, Name: readSTS.Name}, updatedSTS)

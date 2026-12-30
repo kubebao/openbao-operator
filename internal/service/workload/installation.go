@@ -51,6 +51,31 @@ func (m *Manager) checkPoolRecreation(ctx context.Context, cluster *api.OpenBaoC
 	return m.confirmRecreation(ctx, cluster, spec.Pool, *proof)
 }
 
+// A successful Create can outlive the controller that requested it. Rebind
+// the last accepted installation before the next change, even if the status
+// write was lost. This proves identity, not readiness or a newer request.
+func (m *Manager) bindRecoveredPool(ctx context.Context, c *api.OpenBaoCluster, spec StatefulSetSpec, sts *appsv1.StatefulSet, content string) error {
+	prior := installedPool(c, spec.Pool)
+	if prior == nil || prior.StatefulSetUID == string(sts.UID) {
+		return nil
+	}
+	claims, err := resourceownership.RetainedData(ctx, m.reader, c, sts.Name)
+	if err != nil {
+		return err
+	}
+	spec.DisableSelfInit = spec.DisableSelfInit || prior.Joined
+	if !canRecover(prior) || !settledPool(c) || !portworkload.InstalledPool(c, sts, spec.Pool) ||
+		sts.Generation <= 0 || prior.RecoveryID != spec.poolRecoveryID(c, content, m.platform, claims, sts) {
+		return fmt.Errorf("%w: cannot confirm replacement StatefulSet %s. Restore the accepted request and original data claims before changing the pool", ErrStatefulSetPrerequisitesMissing, sts.Name)
+	}
+	if err := m.confirmRecreation(ctx, c, spec.Pool, *prior); err != nil {
+		return err
+	}
+	prior.StatefulSetUID = string(sts.UID)
+	prior.Generation = sts.Generation
+	return nil
+}
+
 func (m *Manager) confirmRecreation(ctx context.Context, cluster *api.OpenBaoCluster, pool string, proof api.InstalledPool) error {
 	if m.readTopology == nil {
 		return nil

@@ -38,6 +38,11 @@ func (r *infraReconciler) reconcileDisabledReadReplicas(
 		}
 	}
 
+	// A later request for readers creates a new pool. A retained claim
+	// from the drained pool must not authorize its recreation.
+	if installed := cluster.Status.Installation(); installed != nil {
+		installed.Readers = nil
+	}
 	if err := workloadManager.DeleteConfigMapIfExists(ctx, logger, cluster, readSpec); err != nil {
 		return false, err
 	}
