@@ -203,6 +203,7 @@ func TestOnDeleteConfigCleanupChecksLiveVoters(t *testing.T) {
 			p.DeletionTimestamp, p.Finalizers = &now, []string{"test.example/hold"}
 		}},
 		{name: "wrong digest", change: func(p *corev1.Pod) { delete(p.Annotations, configHashAnnotation) }},
+		{name: "wrong image on updated revision", change: func(p *corev1.Pod) { p.Spec.Containers[0].Image += "-previous" }},
 		{name: "different source", change: func(p *corev1.Pod) {
 			volume, _ := findVolume(p.Spec.Volumes, configVolumeName)
 			volume.ConfigMap.Name = "another-map"

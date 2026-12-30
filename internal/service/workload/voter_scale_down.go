@@ -151,18 +151,18 @@ func (v voterTemplate) staleUpgrade(cluster *api.OpenBaoCluster) bool {
 }
 
 func (v voterTemplate) withdrawalRequested(cluster *api.OpenBaoCluster, image string) bool {
-	if skipVoterRollout(cluster) {
+	if skipVoterRollout(cluster) || !portworkload.SameServerVersion(cluster) {
 		return false
 	}
 	if v.heldPrefixImage(cluster) || v.singleVoterPrefixHold(cluster) {
 		// A legacy digest change can keep the same version spelling.
 		// Only a return to the original image withdraws that change.
 		if source := v.sts.Annotations[constants.AnnotationVoterDigestSource]; source != "" {
-			return portworkload.SameServerVersion(cluster) && image == source
+			return image == source
 		}
-		return portworkload.SameServerVersion(cluster) && cluster.Spec.Version != v.version
+		return cluster.Spec.Version != v.version
 	}
-	return v.changesVersion(cluster) && portworkload.SameServerVersion(cluster)
+	return v.changesVersion(cluster)
 }
 
 // A withdrawal needs either the original fingerprint or the protected
@@ -423,22 +423,37 @@ func (v voterTemplate) observedFrozen(cluster *api.OpenBaoCluster) bool {
 	return observed
 }
 
-// Before the first release, only the published version can distinguish a
-// mirror change from a frozen upgrade. After a release, check the version
-// that OpenBao actually registered on the new image.
 func (m *Manager) currentVotersMatchPublication(
 	ctx context.Context, template voterTemplate, currentVersion string,
 ) (bool, error) {
-	sts := template.sts
 	if currentVersion == "" {
 		return false, nil
 	}
+	var err error
+	if template.deferred {
+		// A promotion retains every voter on the same recorded image.
+		sts := template.sts
+		_, err = m.currentPodsOnImage(ctx, sts, portworkload.PromotedVoterImage(sts), currentVersion, false)
+	} else {
+		err = m.checkRollingImages(ctx, template, currentVersion)
+	}
+	if errors.Is(err, portworkload.ErrVoterTemplateRolloutPending) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+// Before the first release, only the published version can distinguish a
+// mirror change from a frozen upgrade. After a release, check the version
+// that OpenBao actually registered on the new image.
+func (m *Manager) checkRollingImages(ctx context.Context, template voterTemplate, currentVersion string) error {
+	sts := template.sts
 	firstRelease := semver.SameVersion(template.version, currentVersion) && template.frozenAtCurrentRevision()
 	currentImage := ""
 	confirmed := false
 	err := m.checkPoolPods(ctx, sts, func(ordinal int32, pod *corev1.Pod) bool {
 		image, registered := observedPodImage(sts, pod, currentVersion)
-		if image == "" || template.deferred && (!portworkload.MatchesPromotedVoter(sts, pod) || !portworkload.PodReady(pod)) {
+		if image == "" {
 			return false
 		}
 		switch pod.Labels[appsv1.StatefulSetRevisionLabel] {
@@ -457,8 +472,11 @@ func (m *Manager) currentVotersMatchPublication(
 		}
 		return true
 	})
-	if errors.Is(err, portworkload.ErrVoterTemplateRolloutPending) {
-		return false, nil
+	if err != nil {
+		return err
 	}
-	return err == nil && currentImage != "" && (currentImage == template.image || firstRelease || confirmed), err
+	if currentImage == "" || (currentImage != template.image && !firstRelease && !confirmed) {
+		return portworkload.ErrVoterTemplateRolloutPending
+	}
+	return nil
 }

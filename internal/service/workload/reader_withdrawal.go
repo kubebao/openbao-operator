@@ -101,40 +101,11 @@ func readPoolDrained(cluster *openbaov1alpha1.OpenBaoCluster, reads *appsv1.Stat
 		s.Replicas == 0 && s.AvailableReplicas == 0 && s.UpdatedReplicas == 0
 }
 
-// Keep one entry per ordinal, including missing readers. The optimistic
-// check before the patch must cover Pods that appeared during verification.
-func (m *Manager) withdrawalPods(ctx context.Context, pool *appsv1.StatefulSet, allowed func(*corev1.Pod) bool) ([]*corev1.Pod, error) {
-	var pods []*corev1.Pod
-	err := m.checkPoolPods(ctx, pool, func(_ int32, pod *corev1.Pod) bool {
-		pods = append(pods, pod)
-		return allowed(pod)
-	})
-	if err != nil {
-		return nil, err
-	}
-	return pods, nil
-}
-
-func (m *Manager) currentPodsOnImage(
-	ctx context.Context, pool *appsv1.StatefulSet, image, version string, requireRegistration bool,
-) ([]*corev1.Pod, error) {
-	if !portworkload.CurrentReplicasReady(pool) || *pool.Spec.Replicas <= 0 || pool.Status.CurrentRevision == "" {
-		return nil, portworkload.ErrVoterTemplateRolloutPending
-	}
-	return m.withdrawalPods(ctx, pool, func(pod *corev1.Pod) bool {
-		if !portworkload.PodReady(pod) || pod.Labels[appsv1.StatefulSetRevisionLabel] != pool.Status.CurrentRevision {
-			return false
-		}
-		actual, registered := observedPodImage(pool, pod, version)
-		return actual != "" && actual == image && (!requireRegistration || registered)
-	})
-}
-
 // A held target can have a missing Pod or a failed launch. A conflicting
 // registration still blocks withdrawal.
 func (m *Manager) checkHeldReaders(ctx context.Context, reads *appsv1.StatefulSet, original, version string) ([]*corev1.Pod, error) {
 	target := reads.Annotations[constants.AnnotationResolvedMainImage]
-	return m.withdrawalPods(ctx, reads, func(pod *corev1.Pod) bool {
+	return m.readPoolPods(ctx, reads, func(pod *corev1.Pod) bool {
 		if pod == nil {
 			return true
 		}

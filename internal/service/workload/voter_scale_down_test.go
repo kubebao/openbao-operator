@@ -161,12 +161,13 @@ func TestVoterRevisionsConverged(t *testing.T) {
 func TestScaleDownChecksRepairBeforeReleasingVoters(t *testing.T) {
 	const published = "published"
 	for _, tc := range []struct {
-		name                                              string
-		rolling, oldRevision, unready, foreign, finishing bool
+		name                                                        string
+		rolling, oldRevision, oldImage, unready, foreign, finishing bool
 	}{
 		{name: "all repaired", finishing: true},
 		{name: "partition release", rolling: true},
 		{name: "stale updated count", oldRevision: true},
+		{name: "old image with new revision", oldImage: true},
 		{name: "still starting", unready: true},
 		{name: "different owner", foreign: true},
 	} {
@@ -203,6 +204,9 @@ func TestScaleDownChecksRepairBeforeReleasingVoters(t *testing.T) {
 				pod.Labels[appsv1.StatefulSetRevisionLabel] = sts.Status.UpdateRevision
 				if i == 1 && tc.oldRevision {
 					pod.Labels[appsv1.StatefulSetRevisionLabel] = sts.Status.CurrentRevision
+				}
+				if i == 1 && tc.oldImage {
+					pod.Spec.Containers[0].Image += "-previous"
 				}
 				if i == 1 && tc.foreign {
 					pod.OwnerReferences[0].UID = "another-set"
@@ -529,7 +533,7 @@ func TestScaleDownAfterDeferredPromotion(t *testing.T) {
 	const resolvedImage = "resolved image"
 	for _, scenario := range []string{
 		"activate", "missing input", resolvedImage, "mixed image references", "stale image", "foreign voter", "pending version", "pending image",
-		"mixed revisions", "unready voter", "different config", "wrong published version",
+		"mixed revisions", "unready voter", "different config", "wrong published version", "unexpected registration", "missing promoted voter",
 		"matching ready", "matching unobserved", "matching interrupted",
 	} {
 		t.Run(scenario, func(t *testing.T) {
@@ -599,6 +603,10 @@ func TestScaleDownAfterDeferredPromotion(t *testing.T) {
 						pod.Spec.Containers[0].Image = sts.Annotations[constants.AnnotationResolvedMainImage]
 					case "stale image":
 						pod.Spec.Containers[0].Image = "prior-server-image"
+					case "unexpected registration":
+						pod.Labels[portopenbao.LabelVersion] = "2.9.9"
+					case "missing promoted voter":
+						continue
 					case "foreign voter":
 						pod.OwnerReferences[0].UID = otherVoterOwner
 					case "mixed revisions":

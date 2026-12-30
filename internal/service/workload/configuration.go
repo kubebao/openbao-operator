@@ -148,8 +148,7 @@ func (m *Manager) podsUseConfig(ctx context.Context, sts *appsv1.StatefulSet) (b
 
 func podUsesConfig(pod *corev1.Pod, sts *appsv1.StatefulSet, expected *corev1.ConfigMapVolumeSource) bool {
 	volume, found := findVolume(pod.Spec.Volumes, configVolumeName)
-	return resourceownership.IsStatefulSetPod(pod, sts) && pod.UID != "" && pod.DeletionTimestamp == nil && portworkload.PodReady(pod) &&
-		pod.Labels[appsv1.StatefulSetRevisionLabel] == sts.Status.UpdateRevision &&
+	return resourceownership.IsStatefulSetPod(pod, sts) && pod.UID != "" && portworkload.ReadyOnPublication(sts, pod) &&
 		pod.Annotations[configHashAnnotation] == sts.Spec.Template.Annotations[configHashAnnotation] &&
 		found && apiequality.Semantic.DeepEqual(volume.ConfigMap, expected)
 }
