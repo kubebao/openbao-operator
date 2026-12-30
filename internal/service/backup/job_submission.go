@@ -36,7 +36,7 @@ func backupSubmissionUncertain(err error) bool {
 
 // markBackupSubmission changes a reservation into submission intent. The
 // optimistic patch checks the target and reservation together on each retry.
-func (m *Manager) markBackupSubmission(ctx context.Context, cluster *api.OpenBaoCluster, name string) error {
+func (m *Manager) markBackupSubmission(ctx context.Context, cluster *api.OpenBaoCluster, name, target string) error {
 	expected := backupReservation{jobName: name, phase: backupReserved}
 	return opslifecycle.AcquireWithReader(ctx, m.reader, m.client, cluster, backupOperationLock, opslifecycle.AcquireOptions{
 		Message: backupSubmissionMessage(name), Backup: &api.BackupOperationState{JobName: name, Submitting: true},
@@ -47,7 +47,8 @@ func (m *Manager) markBackupSubmission(ctx context.Context, cluster *api.OpenBao
 			if live.DeletionTimestamp != nil || live.Spec.Paused || live.Annotations[constants.AnnotationRestoreHold] != "" {
 				return errBackupSubmissionBlocked
 			}
-			if live.Generation != cluster.Generation {
+			// A promotion changes the serving pool without changing generation.
+			if live.Generation != cluster.Generation || backupTargetStatefulSetName(live) != target {
 				return errBackupObservationStale
 			}
 			return nil

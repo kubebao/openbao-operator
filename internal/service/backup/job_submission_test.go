@@ -6,12 +6,46 @@ import (
 
 	"github.com/go-logr/logr"
 	"github.com/stretchr/testify/require"
+	batchv1 "k8s.io/api/batch/v1"
 	"k8s.io/client-go/tools/events"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	api "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 )
+
+func TestBackupExecutorVerificationFailurePolicy(t *testing.T) {
+	for _, policy := range []string{"Block", "Warn"} {
+		t.Run(policy, func(t *testing.T) {
+			cluster := newTestClusterWithBackup("source", "default")
+			cluster.Spec.OperatorImageVerification = &api.ImageVerificationConfig{Enabled: true, FailurePolicy: policy}
+			reserveTestBackup(cluster, testBackupJobName)
+			c := newTestClient(t, cluster)
+
+			// A missing verifier must record the same diagnostic under both policies.
+			created, err := newBackupManager(c).ensureBackupJob(t.Context(), logr.Discard(), cluster,
+				testBackupJobName, testBackupAttempt(time.Now()))
+			var stored api.OpenBaoCluster
+			require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(cluster), &stored))
+			require.Equal(t, constants.ReasonBackupExecutorImageVerificationFailed, stored.Status.Backup.LastFailureReason)
+			require.Contains(t, stored.Status.Backup.LastFailureMessage, "image verifier is required")
+			require.NotNil(t, stored.Status.Backup.LastFailureTime)
+			var jobs batchv1.JobList
+			require.NoError(t, c.List(t.Context(), &jobs))
+			if policy == "Block" {
+				require.ErrorContains(t, err, "policy=Block")
+				require.False(t, created)
+				require.Empty(t, jobs.Items)
+				require.True(t, backupJobReserved(&stored, testBackupJobName))
+				return
+			}
+			require.NoError(t, err)
+			require.True(t, created)
+			require.Len(t, jobs.Items, 1)
+			require.Equal(t, cluster.Spec.Backup.Image, jobs.Items[0].Spec.Template.Spec.Containers[0].Image)
+		})
+	}
+}
 
 func TestBackupVerificationFailurePreservesReplacementStatus(t *testing.T) {
 	for _, policy := range []string{"Block", "Warn"} {
@@ -61,7 +95,7 @@ func TestBackupSubmissionRequiresSameReservation(t *testing.T) {
 			earlier := live.DeepCopy()
 			reserveTestBackup(earlier, testBackupJobName)
 			c := newTestClient(t, live)
-			err := newBackupManager(c).markBackupSubmission(t.Context(), earlier, testBackupJobName)
+			err := newBackupManager(c).markBackupSubmission(t.Context(), earlier, testBackupJobName, earlier.Name)
 			require.ErrorIs(t, err, errBackupOperationChanged)
 			var stored api.OpenBaoCluster
 			require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(live), &stored))

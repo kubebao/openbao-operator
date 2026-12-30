@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/go-logr/logr"
-	"github.com/kubebao/openbao-operator/internal/port/security"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -22,6 +21,7 @@ import (
 	"github.com/kubebao/openbao-operator/internal/platform/logging"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
 	portbackup "github.com/kubebao/openbao-operator/internal/port/backup"
+	"github.com/kubebao/openbao-operator/internal/port/security"
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 	"github.com/kubebao/openbao-operator/internal/service/opslifecycle"
 	"github.com/kubebao/openbao-operator/internal/service/workloadidentity"
@@ -114,161 +114,136 @@ func clearBackupFailure(status *openbaov1alpha1.BackupStatus) {
 	status.LastFailureTime = nil
 }
 
-// ensureBackupJob creates or updates a Kubernetes Job for executing the backup.
-// Returns true if a Job was created or is already running, false if backup should not proceed.
-// attempt.Time timestamps the backup object key. It must be the Job creation time, not the
-// scheduled time: retention ages backups by key timestamp, and a stale scheduled time
-// after a blocked period would make a fresh snapshot look old enough to delete.
-func (m *Manager) ensureBackupJob(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, jobName string, attempt backupAttemptReceipt) (bool, error) {
-	job := &batchv1.Job{}
+func backupTargetStatefulSetName(cluster *openbaov1alpha1.OpenBaoCluster) string {
+	voters := portworkload.RecordedVoterTopology(cluster)
+	return resourceidentity.VoterStatefulSetName(cluster, voters.ActiveRevision)
+}
 
-	err := m.reader.Get(ctx, types.NamespacedName{
-		Namespace: cluster.Namespace,
-		Name:      jobName,
-	}, job)
-
+// ensureBackupJob reports whether the Job was created or is still running.
+func (m *Manager) ensureBackupJob(
+	ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster,
+	jobName string, attempt backupAttemptReceipt,
+) (bool, error) {
+	key := types.NamespacedName{Namespace: cluster.Namespace, Name: jobName}
+	job, err := opslifecycle.ReadManagedJob(ctx, m.reader, key, cluster,
+		openbaov1alpha1.GroupVersion.WithKind("OpenBaoCluster"), "observe backup")
+	if apierrors.IsNotFound(err) {
+		err = m.submitBackupJob(ctx, logger, cluster, key, attempt)
+		return err == nil, err
+	}
 	if err != nil {
-		if !apierrors.IsNotFound(err) {
-			return false, fmt.Errorf("failed to get backup Job %s/%s: %w", cluster.Namespace, jobName, err)
-		}
-
-		// Job doesn't exist - create it
-		logger.Info("Creating backup Job", "job", jobName)
-
-		// Generate the backup key
-		// Format: <pathPrefix>/<namespace>/<cluster>/[<filenamePrefix>-]<timestamp>-<uuid>.snap
-		backupKey, err := GenerateBackupKey(
-			cluster.Spec.Backup.Target.PathPrefix,
-			cluster.Namespace,
-			cluster.Name,
-			"", // filenamePrefix (empty default)
-			attempt.Time,
-		)
-		if err != nil {
-			return false, fmt.Errorf("failed to generate backup key: %w", err)
-		}
-
-		verifiedExecutorDigest := ""
-		executorImage, err := GetBackupExecutorImage(cluster)
-		if err != nil {
-			return false, fmt.Errorf("failed to get backup executor image: %w", err)
-		}
-		if executorImage != "" && security.IsOperatorImageVerificationEnabled(cluster) {
-			verifyCtx, cancel := context.WithTimeout(ctx, constants.ImageVerificationTimeout)
-			defer cancel()
-
-			digest, err := security.VerifyOperatorImageForCluster(verifyCtx, m.operatorImageVerifier, cluster, executorImage)
-			if err != nil {
-				failurePolicy := security.FailurePolicy(cluster.Spec.OperatorImageVerification)
-				failureMessage := fmt.Sprintf("Backup executor image verification failed: %v", err)
-				if cluster.Status.Backup != nil {
-					next := cluster.Status.Backup.DeepCopy()
-					setBackupFailure(next, constants.ReasonBackupExecutorImageVerificationFailed, failureMessage)
-					if _, patchErr := m.patchBackupProgress(ctx, cluster, next); patchErr != nil {
-						if errors.Is(patchErr, errBackupObservationStale) {
-							return false, patchErr
-						}
-						logger.Error(patchErr, "Failed to patch cluster status for image verification failure")
-					}
-				}
-				if failurePolicy == constants.ImageVerificationFailurePolicyBlock {
-					return false, fmt.Errorf("backup executor image verification failed (policy=Block): %w", err)
-				}
-				logger.Error(err, "Backup executor image verification failed but proceeding due to Warn policy", "image", executorImage)
-			} else {
-				verifiedExecutorDigest = digest
-				logger.Info("Backup executor image verified successfully", "digest", digest)
-			}
-		}
-
-		voters := portworkload.RecordedVoterTopology(cluster)
-		job, buildErr := buildPreparedJob(ctx, m.reader, cluster, JobOptions{
-			JobName:                jobName,
-			JobType:                JobTypeScheduled,
-			BackupKey:              backupKey,
-			VerifiedExecutorDigest: verifiedExecutorDigest,
-			ClientConfig:           m.clientConfig,
-			Platform:               m.Platform,
-			TargetStatefulSetName:  resourceidentity.VoterStatefulSetName(cluster, voters.ActiveRevision),
-		})
-
-		if buildErr != nil {
-			return false, fmt.Errorf("failed to build backup Job %s/%s: %w", cluster.Namespace, jobName, buildErr)
-		}
-		receipt, err := json.Marshal(attempt)
-		if err != nil {
-			return false, fmt.Errorf("encode backup attempt receipt: %w", err)
-		}
-		job.Annotations[backupAttemptAnnotation] = string(receipt)
-
-		// Set OwnerReference for garbage collection
-		if err := opslifecycle.PrepareManagedJobOwner(job, cluster, m.scheme); err != nil {
-			return false, fmt.Errorf("failed to prepare backup Job ownership %s/%s: %w", cluster.Namespace, jobName, err)
-		}
-
-		// Preparation can outlive the reservation or a change to the target.
-		// Recheck both on every attempt to mark the Job for submission.
-		if err := m.markBackupSubmission(ctx, cluster, jobName); err != nil {
-			return false, fmt.Errorf("mark backup Job submission: %w", err)
-		}
-		if err := m.client.Create(ctx, job); err != nil {
-			if apierrors.IsAlreadyExists(err) {
-				if _, readErr := opslifecycle.ReadManagedJob(
-					ctx,
-					m.reader,
-					types.NamespacedName{Namespace: cluster.Namespace, Name: jobName},
-					cluster,
-					openbaov1alpha1.GroupVersion.WithKind("OpenBaoCluster"),
-					"use existing backup",
-				); readErr != nil {
-					return false, fmt.Errorf("backup Job create collided with an untrusted existing Job: %w", readErr)
-				}
-				logger.V(1).Info("Backup Job already exists after create attempt; ownership verified", "job", jobName)
-				return true, nil
-			}
-			return false, fmt.Errorf("failed to create backup Job %s/%s: %w", cluster.Namespace, jobName, backupCreateError(err))
-		}
-
-		logger.Info("Backup Job created", "job", jobName, "backupKey", backupKey)
-		logging.LogAuditEvent(logger, logging.EventBackupJobCreated, map[string]string{
-			"cluster_namespace": cluster.Namespace,
-			"cluster_name":      cluster.Name,
-			"job":               jobName,
-		})
-		if message, ok := workloadidentity.IdentityConfigurationEventMessage(cluster.Spec.Backup.Target, backupServiceAccountName(cluster)); ok {
-			m.emitNormalEvent(cluster, ReasonBackupIdentityConfiguration, "%s", message)
-		}
-		m.emitNormalEvent(cluster, ReasonBackupJobCreated, "Created backup Job %s", jobName)
+		return false, fmt.Errorf("failed to get backup Job %s: %w", key, err)
+	}
+	switch {
+	case kube.JobSucceeded(job):
+		logger.Info("Backup Job completed successfully", "job", jobName)
+	case kube.JobFailed(job):
+		logger.Info("Backup Job failed", "job", jobName, "failed", job.Status.Failed)
+	default:
+		logger.V(1).Info("Backup Job is in progress", "job", jobName,
+			"active", job.Status.Active, "succeeded", job.Status.Succeeded, "failed", job.Status.Failed)
 		return true, nil
 	}
-	if err := opslifecycle.RequireManagedJobOwner(
-		"observe backup",
-		job,
-		cluster,
-		openbaov1alpha1.GroupVersion.WithKind("OpenBaoCluster"),
-	); err != nil {
-		return false, err
+	return false, nil
+}
+
+func (m *Manager) submitBackupJob(
+	ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster,
+	key types.NamespacedName, attempt backupAttemptReceipt,
+) error {
+	logger.Info("Creating backup Job", "job", key.Name)
+	// Retention ages snapshots by key timestamp. A delayed schedule must
+	// use the creation attempt time so a fresh snapshot does not look old.
+	backupKey, err := GenerateBackupKey(cluster.Spec.Backup.Target.PathPrefix,
+		cluster.Namespace, cluster.Name, "", attempt.Time)
+	if err != nil {
+		return fmt.Errorf("failed to generate backup key: %w", err)
+	}
+	digest, err := m.verifyBackupExecutor(ctx, logger, cluster)
+	if err != nil {
+		return err
+	}
+	target := backupTargetStatefulSetName(cluster)
+	job, err := buildPreparedJob(ctx, m.reader, cluster, JobOptions{
+		JobName: key.Name, JobType: JobTypeScheduled, BackupKey: backupKey,
+		VerifiedExecutorDigest: digest, ClientConfig: m.clientConfig, Platform: m.Platform,
+		TargetStatefulSetName: target,
+	})
+	if err != nil {
+		return fmt.Errorf("failed to build backup Job %s: %w", key, err)
+	}
+	receipt, err := json.Marshal(attempt)
+	if err != nil {
+		return fmt.Errorf("encode backup attempt receipt: %w", err)
+	}
+	job.Annotations[backupAttemptAnnotation] = string(receipt)
+	if err := opslifecycle.PrepareManagedJobOwner(job, cluster, m.scheme); err != nil {
+		return fmt.Errorf("failed to prepare backup Job ownership %s: %w", key, err)
 	}
 
-	// Job exists - check its status
-	if kube.JobSucceeded(job) {
-		logger.Info("Backup Job completed successfully", "job", jobName)
-		return false, nil // Job completed, backup manager will process result
+	if err := m.markBackupSubmission(ctx, cluster, key.Name, target); err != nil {
+		return fmt.Errorf("mark backup Job submission: %w", err)
+	}
+	if err := m.client.Create(ctx, job); err != nil {
+		if !apierrors.IsAlreadyExists(err) {
+			return fmt.Errorf("failed to create backup Job %s: %w", key, backupCreateError(err))
+		}
+		if _, readErr := opslifecycle.ReadManagedJob(ctx, m.reader, key, cluster,
+			openbaov1alpha1.GroupVersion.WithKind("OpenBaoCluster"), "use existing backup"); readErr != nil {
+			return fmt.Errorf("backup Job create collided with an untrusted existing Job: %w", readErr)
+		}
+		logger.V(1).Info("Backup Job already exists after create attempt; ownership verified", "job", key.Name)
+		return nil
 	}
 
-	if kube.JobFailed(job) {
-		// Check if we should retry (e.g., if it's a transient error)
-		// For now, we'll let the Job be cleaned up and a new one created on next reconcile
-		logger.Info("Backup Job failed", "job", jobName, "failed", job.Status.Failed)
-		return false, nil
+	logger.Info("Backup Job created", "job", key.Name, "backupKey", backupKey)
+	logging.LogAuditEvent(logger, logging.EventBackupJobCreated, backupJobAuditFields(cluster, key.Name))
+	if message, ok := workloadidentity.IdentityConfigurationEventMessage(
+		cluster.Spec.Backup.Target, backupServiceAccountName(cluster)); ok {
+		m.emitNormalEvent(cluster, ReasonBackupIdentityConfiguration, "%s", message)
+	}
+	m.emitNormalEvent(cluster, ReasonBackupJobCreated, "Created backup Job %s", key.Name)
+	return nil
+}
+
+func (m *Manager) verifyBackupExecutor(
+	ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster,
+) (string, error) {
+	image, err := GetBackupExecutorImage(cluster)
+	if err != nil {
+		return "", fmt.Errorf("failed to get backup executor image: %w", err)
+	}
+	if image == "" || !security.IsOperatorImageVerificationEnabled(cluster) {
+		return "", nil
+	}
+	verifyCtx, cancel := context.WithTimeout(ctx, constants.ImageVerificationTimeout)
+	defer cancel()
+	digest, err := security.VerifyOperatorImageForCluster(verifyCtx, m.operatorImageVerifier, cluster, image)
+	if err == nil {
+		logger.Info("Backup executor image verified successfully", "digest", digest)
+		return digest, nil
 	}
 
-	// Job is still running or pending
-	logger.V(1).Info("Backup Job is in progress", "job", jobName,
-		"active", job.Status.Active,
-		"succeeded", job.Status.Succeeded,
-		"failed", job.Status.Failed)
-	return true, nil
+	policy := security.FailurePolicy(cluster.Spec.OperatorImageVerification)
+	if next := cluster.Status.Backup.DeepCopy(); next != nil {
+		message := fmt.Sprintf("Backup executor image verification failed: %v", err)
+		setBackupFailure(next, constants.ReasonBackupExecutorImageVerificationFailed, message)
+		if _, patchErr := m.patchBackupProgress(ctx, cluster, next); patchErr != nil {
+			if errors.Is(patchErr, errBackupObservationStale) {
+				return "", patchErr
+			}
+			logger.Error(patchErr, "Failed to patch cluster status for image verification failure")
+		}
+	}
+	if policy == constants.ImageVerificationFailurePolicyBlock {
+		return "", fmt.Errorf("backup executor image verification failed (policy=Block): %w", err)
+	}
+	logger.Error(err, "Backup executor image verification failed but proceeding due to Warn policy", "image", image)
+	return "", nil
+}
+
+func backupJobAuditFields(cluster *openbaov1alpha1.OpenBaoCluster, jobName string) map[string]string {
+	return map[string]string{"cluster_namespace": cluster.Namespace, "cluster_name": cluster.Name, "job": jobName}
 }
 
 type backupJobProcessResult struct {
@@ -277,74 +252,56 @@ type backupJobProcessResult struct {
 	statusUpdated        bool
 }
 
-// processBackupJobResult processes the result of a completed backup Job and updates cluster status.
-func (m *Manager) processBackupJobResult(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, jobName string) (backupJobProcessResult, error) {
-	job, err := opslifecycle.ReadManagedJob(ctx, m.reader, types.NamespacedName{
-		Namespace: cluster.Namespace,
-		Name:      jobName,
-	}, cluster, openbaov1alpha1.GroupVersion.WithKind("OpenBaoCluster"), "process backup")
-
-	if err != nil {
-		if apierrors.IsNotFound(err) {
-			// Job was cleaned up or doesn't exist
-			return backupJobProcessResult{}, nil
-		}
-		return backupJobProcessResult{}, fmt.Errorf("failed to get backup Job %s/%s: %w", cluster.Namespace, jobName, err)
-	}
-	return m.processBackupJob(ctx, logger, cluster, job)
-}
-
 func (m *Manager) processBackupJob(
-	ctx context.Context,
-	logger logr.Logger,
-	cluster *openbaov1alpha1.OpenBaoCluster,
-	job *batchv1.Job,
+	ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, job *batchv1.Job,
 ) (backupJobProcessResult, error) {
 	if job == nil {
 		return backupJobProcessResult{}, nil
 	}
-	if err := opslifecycle.RequireManagedJobOwner(
-		"process backup",
-		job,
-		cluster,
-		openbaov1alpha1.GroupVersion.WithKind("OpenBaoCluster"),
-	); err != nil {
+	if err := opslifecycle.RequireManagedJobOwner("process backup", job, cluster,
+		openbaov1alpha1.GroupVersion.WithKind("OpenBaoCluster")); err != nil {
 		return backupJobProcessResult{}, err
 	}
-	jobName := job.Name
-	// Check Job status
-	if kube.JobSucceeded(job) {
-		// Job succeeded - extract result from Job annotations
-		// The backup key is stored in the Job annotation by the manager when creating the job
-		backupKey := strings.TrimSpace(job.Annotations["openbao.org/backup-key"])
+
+	status := cluster.Status.Backup
+	succeeded := kube.JobSucceeded(job)
+	var backupKey, failureMessage string
+	switch {
+	case succeeded:
+		backupKey = strings.TrimSpace(job.Annotations["openbao.org/backup-key"])
 		if backupKey == "" {
 			return backupJobProcessResult{}, fmt.Errorf(
-				"refusing to process successful backup Job %s/%s without openbao.org/backup-key",
-				job.Namespace,
-				job.Name,
-			)
+				"refusing to process successful backup Job %s/%s without openbao.org/backup-key", job.Namespace, job.Name)
 		}
-
-		// Check if we've already processed this specific job success
-		// to avoid updating status on every reconcile
-		if cluster.Status.Backup.LastBackupName == backupKey && backupKey != "" {
-			// Already processed this job success, don't update status again
-			logger.V(1).Info("Backup Job success already processed", "job", jobName, "backupKey", backupKey)
+		// A recorded success can still need retention after a restart.
+		if status.LastBackupName == backupKey {
+			logger.V(1).Info("Backup Job success already processed", "job", job.Name, "backupKey", backupKey)
 			return backupJobProcessResult{completed: true, successfulCompletion: true}, nil
 		}
-
-		// Skip processing successful jobs that are older than the last recorded backup.
-		// This prevents re-processing old successful jobs if they're still in the job list.
-		if cluster.Status.Backup.LastBackupTime != nil && job.CreationTimestamp.Before(cluster.Status.Backup.LastBackupTime) {
-			logger.V(1).Info("Skipping stale successful backup job (older than last backup time)", "job", jobName)
+	case kube.JobFailed(job):
+		hint := ""
+		if cluster.Spec.Backup != nil {
+			hint = workloadidentity.FailureHint(cluster.Spec.Backup.Target, backupServiceAccountName(cluster))
+		}
+		failureMessage = backupJobFailureMessage(job, hint)
+		if backupFailureMatches(status, ReasonBackupFailed, failureMessage) {
+			logger.V(1).Info("Backup Job failure already processed", "job", job.Name)
 			return backupJobProcessResult{completed: true}, nil
 		}
+	default:
+		return backupJobProcessResult{}, nil
+	}
+	if status.LastBackupTime != nil && job.CreationTimestamp.Before(status.LastBackupTime) {
+		logger.V(1).Info("Skipping backup Job older than the last successful backup", "job", job.Name)
+		return backupJobProcessResult{completed: true}, nil
+	}
 
+	next := status.DeepCopy()
+	if succeeded {
 		summary, err := m.snapshotSummary(ctx, job)
 		if err != nil {
 			return backupJobProcessResult{}, err
 		}
-		next := cluster.Status.Backup.DeepCopy()
 		next.LatestSnapshot = summary
 		next.LastBackupSize = 0
 		if summary != nil {
@@ -356,71 +313,41 @@ func (m *Manager) processBackupJob(
 		next.LastBackupName = backupKey
 		next.ConsecutiveFailures = 0
 		clearBackupFailure(next)
+	} else {
+		next.ConsecutiveFailures++
+		setBackupFailure(next, ReasonBackupFailed, failureMessage)
+	}
+	return m.commitBackupJobResult(ctx, logger, cluster, job.Name, next, succeeded)
+}
 
-		confirmed, err := m.patchBackupProgress(ctx, cluster, next)
-		if !confirmed {
+func (m *Manager) commitBackupJobResult(
+	ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster,
+	jobName string, next *openbaov1alpha1.BackupStatus, succeeded bool,
+) (backupJobProcessResult, error) {
+	confirmed, err := m.patchBackupProgress(ctx, cluster, next)
+	if !confirmed {
+		if succeeded {
 			return backupJobProcessResult{}, fmt.Errorf("failed to patch backup status (success): %w", err)
 		}
+		return backupJobProcessResult{}, fmt.Errorf("failed to patch backup status (failed): %w", err)
+	}
 
-		logger.Info("Backup Job completed successfully, status updated", "job", jobName, "lastBackupTime", now, "backupKey", backupKey)
-		logging.LogAuditEvent(logger, logging.EventBackupJobSucceeded, map[string]string{
-			"cluster_namespace": cluster.Namespace,
-			"cluster_name":      cluster.Name,
-			"job":               jobName,
-		})
+	// Read-back can already see a later update. Report this committed result
+	// exactly once, then return any stale observation error to the caller.
+	fields := backupJobAuditFields(cluster, jobName)
+	if succeeded {
+		logger.Info("Backup Job completed successfully, status updated", "job", jobName,
+			"lastBackupTime", *next.LastBackupTime, "backupKey", next.LastBackupName)
+		logging.LogAuditEvent(logger, logging.EventBackupJobSucceeded, fields)
 		m.emitNormalEvent(cluster, ReasonBackupCompleted, "Backup completed successfully from Job %s", jobName)
-		return backupJobProcessResult{
-			completed:            true,
-			successfulCompletion: true,
-			statusUpdated:        true,
-		}, err
-	}
-
-	if kube.JobFailed(job) {
-		// Job failed - check if we've already processed this specific job failure
-		// to avoid incrementing ConsecutiveFailures on every reconcile
-		failureHint := ""
-		if cluster.Spec.Backup != nil {
-			failureHint = workloadidentity.FailureHint(cluster.Spec.Backup.Target, backupServiceAccountName(cluster))
-		}
-		expectedFailureMessage := backupJobFailureMessage(job, failureHint)
-		if backupFailureMatches(cluster.Status.Backup, ReasonBackupFailed, expectedFailureMessage) {
-			// Already processed this job failure, don't update status again
-			logger.V(1).Info("Backup Job failure already processed", "job", jobName)
-			return backupJobProcessResult{completed: true}, nil
-		}
-
-		// Skip processing failed jobs that are older than the last successful backup.
-		// This prevents re-processing old failures after a successful backup clears the failure status.
-		if cluster.Status.Backup.LastBackupTime != nil && job.CreationTimestamp.Before(cluster.Status.Backup.LastBackupTime) {
-			logger.V(1).Info("Skipping stale failed backup job (older than last successful backup)", "job", jobName)
-			return backupJobProcessResult{completed: true}, nil
-		}
-
-		next := cluster.Status.Backup.DeepCopy()
-		next.ConsecutiveFailures++
-		setBackupFailure(next, ReasonBackupFailed, expectedFailureMessage)
-
-		confirmed, err := m.patchBackupProgress(ctx, cluster, next)
-		if !confirmed {
-			return backupJobProcessResult{}, fmt.Errorf("failed to patch backup status (failed): %w", err)
-		}
-
+	} else {
 		logger.Error(fmt.Errorf("backup job failed"), "Backup Job failed, status updated",
-			"job", jobName,
-			"consecutiveFailures", next.ConsecutiveFailures)
-		logging.LogAuditEvent(logger, logging.EventBackupJobFailed, map[string]string{
-			"cluster_namespace":    cluster.Namespace,
-			"cluster_name":         cluster.Name,
-			"job":                  jobName,
-			"consecutive_failures": fmt.Sprintf("%d", next.ConsecutiveFailures),
-		})
+			"job", jobName, "consecutiveFailures", next.ConsecutiveFailures)
+		fields["consecutive_failures"] = fmt.Sprintf("%d", next.ConsecutiveFailures)
+		logging.LogAuditEvent(logger, logging.EventBackupJobFailed, fields)
 		m.emitWarningEvent(cluster, ReasonBackupFailed, "Backup Job %s failed", jobName)
-		return backupJobProcessResult{completed: true, statusUpdated: true}, err
 	}
-
-	// Job is still running
-	return backupJobProcessResult{}, nil
+	return backupJobProcessResult{completed: true, successfulCompletion: succeeded, statusUpdated: true}, err
 }
 
 func backupJobName(cluster *openbaov1alpha1.OpenBaoCluster, scheduledTime time.Time) string {

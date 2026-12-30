@@ -734,6 +734,63 @@ func TestEnsureBackupJob_CreatesJob(t *testing.T) {
 	})
 }
 
+func TestEnsureBackupJob_RechecksServingPoolOnRetry(t *testing.T) {
+	for _, tc := range []struct {
+		name, revision string
+		submit         bool
+	}{
+		{name: "serving pool changed", revision: "other"},
+		{name: "same pool recorded", revision: "promoted", submit: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cluster := newTestClusterWithBackup("source", "default")
+			cluster.Status.BlueGreen = &openbaov1alpha1.BlueGreenStatus{
+				Phase: openbaov1alpha1.PhaseCleanup, BlueRevision: "old", GreenRevision: "promoted",
+			}
+			reserveTestBackup(cluster, testBackupJobName)
+			patches := 0
+			c := fake.NewClientBuilder().WithScheme(testScheme).WithStatusSubresource(cluster).WithObjects(cluster).
+				WithInterceptorFuncs(interceptor.Funcs{
+					SubResourcePatch: func(ctx context.Context, c client.Client, resource string, obj client.Object,
+						patch client.Patch, opts ...client.SubResourcePatchOption,
+					) error {
+						patches++
+						if patches == 1 {
+							// Change only status after the fresh read, forcing an optimistic retry.
+							var live openbaov1alpha1.OpenBaoCluster
+							require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(cluster), &live))
+							live.Status.BlueGreen = nil
+							live.Status.SetServingVoters(&openbaov1alpha1.VoterPoolIdentity{Revision: tc.revision})
+							require.NoError(t, c.Status().Update(ctx, &live))
+						}
+						return c.SubResource(resource).Patch(ctx, obj, patch, opts...)
+					},
+				}).Build()
+			created, err := newBackupManager(c).ensureBackupJob(t.Context(), logr.Discard(), cluster,
+				testBackupJobName, testBackupAttempt(time.Now()))
+			var jobs batchv1.JobList
+			require.NoError(t, c.List(t.Context(), &jobs))
+			var stored openbaov1alpha1.OpenBaoCluster
+			require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(cluster), &stored))
+			require.Equal(t, cluster.Generation, stored.Generation)
+			require.Equal(t, tc.revision, stored.Status.ServingVoters().Revision)
+			if tc.submit {
+				require.NoError(t, err)
+				require.True(t, created)
+				require.Equal(t, 2, patches)
+				require.Len(t, jobs.Items, 1)
+				require.Contains(t, jobs.Items[0].Spec.Template.Spec.Containers[0].Env,
+					corev1.EnvVar{Name: constants.EnvStatefulSetName, Value: "source-promoted"})
+				return
+			}
+			require.ErrorIs(t, err, errBackupObservationStale)
+			require.False(t, created)
+			require.Empty(t, jobs.Items)
+			require.True(t, backupJobReserved(&stored, testBackupJobName))
+		})
+	}
+}
+
 func TestEnsureBackupJob_CreateAlreadyExists(t *testing.T) {
 	ctx := context.Background()
 	logger := logr.Discard()
@@ -925,6 +982,48 @@ func TestEnsureBackupJob_JobFailed(t *testing.T) {
 
 	if created {
 		t.Error("ensureBackupJob() should return false when job failed")
+	}
+}
+
+// Production passes its observed Job directly. These tests read the fixture
+// by name and leave the ownership check to processBackupJob.
+func (m *Manager) processBackupJobResult(
+	ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, jobName string,
+) (backupJobProcessResult, error) {
+	job := &batchv1.Job{}
+	key := types.NamespacedName{Namespace: cluster.Namespace, Name: jobName}
+	if err := m.reader.Get(ctx, key, job); apierrors.IsNotFound(err) {
+		job = nil
+	} else if err != nil {
+		return backupJobProcessResult{}, fmt.Errorf("failed to get backup Job %s: %w", key, err)
+	}
+	return m.processBackupJob(ctx, logger, cluster, job)
+}
+
+func TestProcessBackupJob_OlderResult(t *testing.T) {
+	for _, tc := range []struct {
+		name, key         string
+		succeeded, failed int32
+		retain            bool
+	}{
+		{name: "recorded success can resume retention", key: " latest.snap ", succeeded: 1, retain: true},
+		{name: "older success", key: "older.snap", succeeded: 1},
+		{name: "older failure", failed: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			now := time.Now().UTC().Truncate(time.Second)
+			cluster := newTestClusterWithBackup("source", "default")
+			cluster.Status.Backup.LastBackupTime = ptrToTime(now)
+			cluster.Status.Backup.LastBackupName = "latest.snap"
+			before := cluster.Status.Backup.DeepCopy()
+			job := newBackupJobForCluster(cluster, testBackupJobName, now.Add(-time.Hour))
+			job.Status.Succeeded, job.Status.Failed = tc.succeeded, tc.failed
+			job.Annotations["openbao.org/backup-key"] = tc.key
+			result, err := newBackupManager(newTestClient(t, cluster)).processBackupJob(t.Context(), logr.Discard(), cluster, job)
+			require.NoError(t, err)
+			require.Equal(t, backupJobProcessResult{completed: true, successfulCompletion: tc.retain}, result)
+			require.Equal(t, before, cluster.Status.Backup)
+		})
 	}
 }
 
