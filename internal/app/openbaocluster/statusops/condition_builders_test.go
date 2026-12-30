@@ -221,6 +221,7 @@ func TestBuildBackupCondition(t *testing.T) {
 }
 
 func TestBuildReadReplicasReadyCondition(t *testing.T) {
+	_, set := readerFixture()
 	tests := []struct {
 		name       string
 		cluster    *openbaov1alpha1.OpenBaoCluster
@@ -242,7 +243,7 @@ func TestBuildReadReplicasReadyCondition(t *testing.T) {
 					ReadReplicas: &openbaov1alpha1.ReadReplicaConfig{Replicas: 2},
 				},
 			},
-			state:      &clusterState{ReadReplicaReadyReplicas: 2},
+			state:      &clusterState{ReadReplicaReadyReplicas: 2, ReadReplicaReadinessKnown: true, ReadReplicaStatefulSet: set},
 			wantStatus: metav1.ConditionTrue,
 			wantReason: ReasonAllReadReplicasReady,
 		},
@@ -253,7 +254,7 @@ func TestBuildReadReplicasReadyCondition(t *testing.T) {
 					ReadReplicas: &openbaov1alpha1.ReadReplicaConfig{Replicas: 2},
 				},
 			},
-			state:      &clusterState{},
+			state:      &clusterState{ReadReplicaReadinessKnown: true},
 			wantStatus: metav1.ConditionFalse,
 			wantReason: ReasonNoReadyReadReplicas,
 		},

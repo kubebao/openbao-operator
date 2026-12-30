@@ -531,8 +531,8 @@ var _ = Describe("DR: Storage Providers Backup & Restore", Label("dr", "backup",
 				g.Expect(admin.Get(ctx, types.NamespacedName{Name: drCluster.Name, Namespace: tenantNamespace}, updated)).To(Succeed())
 				g.Expect(updated.Status.ReadReplicas).NotTo(BeNil())
 				g.Expect(updated.Status.ReadReplicas.DesiredReplicas).To(Equal(int32(1)))
-				g.Expect(updated.Status.ReadReplicas.ReadyReplicas).To(Equal(int32(1)))
-				g.Expect(updated.Status.ReadReplicas.RegisteredReplicas).To(Equal(int32(1)))
+				g.Expect(updated.Status.ReadReplicas.ReadyReplicas).To(HaveValue(Equal(int32(1))))
+				g.Expect(updated.Status.ReadReplicas.RegisteredReplicas).To(HaveValue(Equal(int32(1))))
 
 				for _, condType := range []openbaov1alpha1.ConditionType{
 					openbaov1alpha1.ConditionReadReplicasReady,
@@ -893,7 +893,7 @@ var _ = Describe("DR: Storage Providers Backup & Restore", Label("dr", "backup",
 				g.Expect(drCluster.Status.Upgrade).To(BeNil())
 				g.Expect(drCluster.Status.ReadyReplicas).To(Equal(drCluster.Spec.Replicas))
 				g.Expect(drCluster.Status.ReadReplicas).NotTo(BeNil())
-				g.Expect(drCluster.Status.ReadReplicas.ReadyReplicas).To(Equal(int32(1)))
+				g.Expect(drCluster.Status.ReadReplicas.ReadyReplicas).To(HaveValue(Equal(int32(1))))
 				sts := &appsv1.StatefulSet{}
 				g.Expect(admin.Get(ctx, client.ObjectKeyFromObject(drCluster), sts)).To(Succeed())
 				g.Expect(sts.Spec.UpdateStrategy.Type).To(Equal(appsv1.RollingUpdateStatefulSetStrategyType))

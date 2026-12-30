@@ -96,7 +96,7 @@ func (m *Manager) withdrawReaders(
 // reported claim is evidence of a previous installation.
 func readPoolDrained(cluster *openbaov1alpha1.OpenBaoCluster, reads *appsv1.StatefulSet) bool {
 	status := ptr.Deref(cluster.Status.ReadReplicas, openbaov1alpha1.ReadReplicaStatus{})
-	if max(status.RegisteredReplicas, status.ReadyReplicas, status.HealthyReplicas) > 0 {
+	if max(ptr.Deref(status.RegisteredReplicas, 0), ptr.Deref(status.ReadyReplicas, 0), ptr.Deref(status.HealthyReplicas, 0)) > 0 {
 		return false
 	}
 	if reads == nil {

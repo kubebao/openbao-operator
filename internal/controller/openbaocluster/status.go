@@ -22,6 +22,7 @@ func (r *OpenBaoClusterReconciler) patchStatusSSA(ctx context.Context, cluster *
 	// Blocked policies clear Voters but preserve the legacy ready count.
 	metrics := observability.NewClusterMetrics(cluster.Namespace, cluster.Name)
 	metrics.SetReadyReplicas(cluster.Status.Voters)
+	metrics.SetReadReplicaCounts(cluster.Status.ReadReplicas)
 	metrics.SetPhase(cluster.Status.Phase)
 	return nil
 }
@@ -88,18 +89,6 @@ func (r *OpenBaoClusterReconciler) updateStatus(ctx context.Context, logger logr
 		return ctrl.Result{}, fmt.Errorf("failed to update status for OpenBaoCluster %s/%s: %w", cluster.Namespace, cluster.Name, err)
 	}
 
-	clusterMetrics := observability.NewClusterMetrics(cluster.Namespace, cluster.Name)
-	if cluster.Status.ReadReplicas != nil {
-		clusterMetrics.SetReadReplicaCounts(
-			cluster.Status.ReadReplicas.DesiredReplicas,
-			cluster.Status.ReadReplicas.ReadyReplicas,
-			cluster.Status.ReadReplicas.RegisteredReplicas,
-			cluster.Status.ReadReplicas.HealthyReplicas,
-		)
-	} else {
-		clusterMetrics.SetReadReplicaCounts(0, 0, 0, 0)
-	}
-
 	if appopenbaocluster.ShouldWarnSelfInitDisabled(cluster.Spec.SelfInit) {
 		logger.Info("SECURITY WARNING: SelfInit is disabled - root token will be stored in Secret",
 			"cluster_namespace", cluster.Namespace,
@@ -109,7 +98,7 @@ func (r *OpenBaoClusterReconciler) updateStatus(ctx context.Context, logger logr
 
 	logger.V(1).Info("Updated status for OpenBaoCluster",
 		"readyReplicas", state.ReadyReplicas,
-		"readReplicaReadyReplicas", state.ReadReplicaReadyReplicas,
+		"readReplicaReadyReplicas", state.ReadReplicaReadyReplicas, "readReplicaReadinessKnown", state.ReadReplicaReadinessKnown,
 		"phase", cluster.Status.Phase,
 		"currentVersion", cluster.Status.CurrentVersion)
 

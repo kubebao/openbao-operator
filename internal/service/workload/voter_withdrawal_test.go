@@ -117,11 +117,11 @@ func TestSingleVoterWithdrawalWithMissingReadSet(t *testing.T) {
 			case "unknown membership":
 				raft.configuration = nil
 			case "status lag":
-				c.Status.ReadReplicas = &api.ReadReplicaStatus{HealthyReplicas: 1}
+				c.Status.ReadReplicas = &api.ReadReplicaStatus{HealthyReplicas: ptr.To(int32(1))}
 			case "ready reader":
-				c.Status.ReadReplicas = &api.ReadReplicaStatus{ReadyReplicas: 1}
+				c.Status.ReadReplicas = &api.ReadReplicaStatus{ReadyReplicas: ptr.To(int32(1))}
 			case "registered reader":
-				c.Status.ReadReplicas = &api.ReadReplicaStatus{RegisteredReplicas: 1}
+				c.Status.ReadReplicas = &api.ReadReplicaStatus{RegisteredReplicas: ptr.To(int32(1))}
 			case "bound claim":
 				c.Status.ReadReplicas = &api.ReadReplicaStatus{Storage: api.ReadReplicaStorageStatus{BoundPVCs: 1}}
 			}
@@ -379,7 +379,7 @@ func configureReaderDrain(cluster *api.OpenBaoCluster, reads *appsv1.StatefulSet
 	case "drained stale generation":
 		reads.Generation++
 	case "drained still registered":
-		cluster.Status.ReadReplicas = &api.ReadReplicaStatus{RegisteredReplicas: 1}
+		cluster.Status.ReadReplicas = &api.ReadReplicaStatus{RegisteredReplicas: ptr.To(int32(1))}
 	case "drained terminating":
 		reads.Status.Replicas = 1
 	case reenableReaders:

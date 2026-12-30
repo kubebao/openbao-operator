@@ -378,3 +378,23 @@ func TestWorkloadInstallationConflict(t *testing.T) {
 	}, adminops.RespectOwnership))
 	require.Equal(t, promoted, reload().Status.ServingVoters(), "registration must replace the original selector")
 }
+
+func TestObservedReaderCountsSurviveApply(t *testing.T) {
+	cluster := createMinimalCluster(t, newTestNamespace(t), "observe-readers")
+	key := client.ObjectKeyFromObject(cluster)
+	operator := newControllerClient(t)
+	apply := func(readers *api.ReadReplicaStatus) {
+		t.Helper()
+		cluster.Status.ReadReplicas = readers
+		cluster.Status.ObservedGeneration = cluster.Generation
+		require.NoError(t, app.PatchStatusOwnedFields(ctx, operator, operator, cluster))
+		cluster = &api.OpenBaoCluster{}
+		require.NoError(t, operator.Get(ctx, key, cluster))
+		require.Equal(t, readers, cluster.Status.ReadReplicas)
+	}
+	apply(&api.ReadReplicaStatus{DesiredReplicas: 2, ReadyReplicas: new(int32(2)), HealthyReplicas: new(int32(1)), RegisteredReplicas: new(int32(2))})
+	apply(&api.ReadReplicaStatus{DesiredReplicas: 2, ReadyReplicas: new(int32), RegisteredReplicas: new(int32)})
+	apply(&api.ReadReplicaStatus{DesiredReplicas: 2, HealthyReplicas: new(int32)})
+	apply(&api.ReadReplicaStatus{})
+	apply(nil)
+}

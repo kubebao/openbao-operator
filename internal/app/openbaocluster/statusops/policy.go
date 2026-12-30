@@ -49,10 +49,18 @@ func buildReadReplicaStatus(
 
 	status.Storage.DesiredPVCs = spec.ReadReplicas.Replicas
 	status.Storage.StorageClassName, _ = portworkload.StorageClass(spec, constants.LabelValueOpenBaoWorkloadPoolReadReplica)
+	if state != nil && status.DesiredReplicas > 0 {
+		if state.ReadReplicaReadinessKnown {
+			status.ReadyReplicas = ptr.To(state.ReadReplicaReadyReplicas)
+		}
+		if state.ReadReplicaMembershipKnown {
+			status.RegisteredReplicas = ptr.To(state.ReadReplicaRegisteredReplicas)
+		}
+		if state.ReadReplicaAutopilotKnown {
+			status.HealthyReplicas = ptr.To(state.ReadReplicaHealthyReplicas)
+		}
+	}
 	if state != nil {
-		status.ReadyReplicas = state.ReadReplicaReadyReplicas
-		status.RegisteredReplicas = state.ReadReplicaRegisteredReplicas
-		status.HealthyReplicas = state.ReadReplicaHealthyReplicas
 		status.Storage.BoundPVCs = state.readerClaims.bound
 		if len(state.readerClaims.classes) == 1 {
 			status.Storage.StorageClassName = state.readerClaims.classes[0]

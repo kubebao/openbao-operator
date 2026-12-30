@@ -1888,7 +1888,9 @@ _Appears in:_
 
 
 
-ReadReplicaStatus captures observed state for the read-replica pool.
+ReadReplicaStatus reports the requested reader ordinals. An omitted
+count means the operator could not determine it or readers are disabled.
+A count of zero means the operator observed no matching readers.
 
 
 
@@ -1897,11 +1899,11 @@ _Appears in:_
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
-| `desiredReplicas` _integer_ | DesiredReplicas is the desired number of read replicas. |  | Optional: \{\} <br /> |
-| `readyReplicas` _integer_ | ReadyReplicas is the number of Ready read-replica Pods observed. |  | Optional: \{\} <br /> |
-| `registeredReplicas` _integer_ | RegisteredReplicas is the number of observed non-voter peers registered in<br />Raft membership. |  | Optional: \{\} <br /> |
-| `healthyReplicas` _integer_ | HealthyReplicas is the number of read-replica peers that are currently<br />healthy according to the Raft Autopilot state endpoint. |  | Optional: \{\} <br /> |
-| `storage` _[ReadReplicaStorageStatus](#readreplicastoragestatus)_ | Storage captures read-replica-specific storage observation state. |  | Optional: \{\} <br /> |
+| `desiredReplicas` _integer_ | DesiredReplicas reflects spec.readReplicas.replicas. |  | Optional: \{\} <br /> |
+| `readyReplicas` _integer_ | ReadyReplicas counts Ready reader Pods in the current StatefulSet. |  | Optional: \{\} <br /> |
+| `registeredReplicas` _integer_ | RegisteredReplicas counts readers registered as non-voters in Raft. |  | Optional: \{\} <br /> |
+| `healthyReplicas` _integer_ | HealthyReplicas counts non-voting readers that Raft Autopilot reports as healthy. |  | Optional: \{\} <br /> |
+| `storage` _[ReadReplicaStorageStatus](#readreplicastoragestatus)_ | Storage describes the data claims for read replicas. |  | Optional: \{\} <br /> |
 
 
 #### ReadReplicaStorageConfig

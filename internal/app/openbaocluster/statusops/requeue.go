@@ -4,6 +4,7 @@ import (
 	"github.com/go-logr/logr"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/utils/ptr"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
@@ -70,7 +71,7 @@ func requeueReaders(
 		return recon.Result{}
 	}
 
-	if state.ReadReplicaReadyReplicas != desiredReadReplicas {
+	if !state.ReadReplicaReadinessKnown || !state.readersAtSize(desiredReadReplicas) || state.ReadReplicaReadyReplicas != desiredReadReplicas {
 		logger.V(1).Info("Read replica pool is still converging; requeuing to refresh status",
 			"readReplicaReadyReplicas", state.ReadReplicaReadyReplicas,
 			"desiredReadReplicas", desiredReadReplicas)
@@ -97,21 +98,11 @@ func requeueReaders(
 		return recon.Result{RequeueAfter: constants.RequeueShort}
 	}
 
-	if previous == nil {
-		previous = &openbaov1alpha1.ReadReplicaStatus{}
-	}
-	if state.ReadReplicaReadyReplicas != previous.ReadyReplicas ||
-		state.ReadReplicaRegisteredReplicas != previous.RegisteredReplicas ||
-		state.ReadReplicaHealthyReplicas != previous.HealthyReplicas {
-		logger.V(1).Info("Read replica status changed; requeuing once to ensure status is persisted",
-			"readReplicaReadyReplicas", state.ReadReplicaReadyReplicas,
-			"previousReadReplicaReadyReplicas", previous.ReadyReplicas,
-			"readReplicaRegisteredReplicas", state.ReadReplicaRegisteredReplicas,
-			"previousReadReplicaRegisteredReplicas", previous.RegisteredReplicas,
-			"readReplicaHealthyReplicas", state.ReadReplicaHealthyReplicas,
-			"previousReadReplicaHealthyReplicas", previous.HealthyReplicas)
+	if previous == nil || !ptr.Equal(previous.ReadyReplicas, &state.ReadReplicaReadyReplicas) ||
+		!ptr.Equal(previous.RegisteredReplicas, &state.ReadReplicaRegisteredReplicas) ||
+		!ptr.Equal(previous.HealthyReplicas, &state.ReadReplicaHealthyReplicas) {
+		logger.V(1).Info("Read replica counts changed. Rechecking status")
 		return recon.Result{RequeueAfter: constants.RequeueShort}
 	}
-
 	return recon.Result{}
 }

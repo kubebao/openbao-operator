@@ -326,8 +326,8 @@ var _ = Describe("Upgrade Strategies", Label("upgrade", "upgrades", "cluster", "
 				g.Expect(admin.Get(ctx, types.NamespacedName{Name: upgradeCluster.Name, Namespace: tenantNamespace}, updated)).To(Succeed())
 				g.Expect(updated.Status.ReadReplicas).NotTo(BeNil())
 				g.Expect(updated.Status.ReadReplicas.DesiredReplicas).To(Equal(int32(1)))
-				g.Expect(updated.Status.ReadReplicas.ReadyReplicas).To(Equal(int32(1)))
-				g.Expect(updated.Status.ReadReplicas.RegisteredReplicas).To(Equal(int32(1)))
+				g.Expect(updated.Status.ReadReplicas.ReadyReplicas).To(HaveValue(Equal(int32(1))))
+				g.Expect(updated.Status.ReadReplicas.RegisteredReplicas).To(HaveValue(Equal(int32(1))))
 
 				for _, condType := range []openbaov1alpha1.ConditionType{
 					openbaov1alpha1.ConditionReadReplicasReady,
@@ -443,8 +443,8 @@ var _ = Describe("Upgrade Strategies", Label("upgrade", "upgrades", "cluster", "
 				updated := &openbaov1alpha1.OpenBaoCluster{}
 				g.Expect(observer.Get(ctx, key, updated)).To(Succeed())
 				g.Expect(updated.Status.ReadReplicas).NotTo(BeNil())
-				g.Expect(updated.Status.ReadReplicas.ReadyReplicas).To(Equal(int32(1)))
-				g.Expect(updated.Status.ReadReplicas.RegisteredReplicas).To(Equal(int32(1)))
+				g.Expect(updated.Status.ReadReplicas.ReadyReplicas).To(HaveValue(Equal(int32(1))))
+				g.Expect(updated.Status.ReadReplicas.RegisteredReplicas).To(HaveValue(Equal(int32(1))))
 				for _, condType := range []openbaov1alpha1.ConditionType{
 					openbaov1alpha1.ConditionReadReplicasReady,
 					openbaov1alpha1.ConditionReadServingAvailable,
@@ -625,8 +625,8 @@ var _ = Describe("Upgrade Strategies", Label("upgrade", "upgrades", "cluster", "
 				g.Expect(updated.Status.Phase).To(Equal(openbaov1alpha1.ClusterPhaseRunning))
 				g.Expect(updated.Status.ReadReplicas).NotTo(BeNil())
 				g.Expect(updated.Status.ReadReplicas.DesiredReplicas).To(Equal(int32(1)))
-				g.Expect(updated.Status.ReadReplicas.ReadyReplicas).To(Equal(int32(1)))
-				g.Expect(updated.Status.ReadReplicas.RegisteredReplicas).To(Equal(int32(1)))
+				g.Expect(updated.Status.ReadReplicas.ReadyReplicas).To(HaveValue(Equal(int32(1))))
+				g.Expect(updated.Status.ReadReplicas.RegisteredReplicas).To(HaveValue(Equal(int32(1))))
 				for _, condType := range []openbaov1alpha1.ConditionType{
 					openbaov1alpha1.ConditionReadReplicasReady,
 					openbaov1alpha1.ConditionReadServingAvailable,

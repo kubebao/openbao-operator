@@ -3,6 +3,8 @@ package workload
 import (
 	"strings"
 
+	"k8s.io/utils/ptr"
+
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 )
 
@@ -26,7 +28,7 @@ func DesiredReaders(readers *openbaov1alpha1.ReadReplicaConfig) int32 {
 func ReaderPodCount(cluster *openbaov1alpha1.OpenBaoCluster) int32 {
 	count := RollingInputsFor(cluster).ReadReplicas
 	if readers := cluster.Status.ReadReplicas; readers != nil {
-		return max(count, readers.DesiredReplicas, readers.ReadyReplicas)
+		return max(count, readers.DesiredReplicas, ptr.Deref(readers.ReadyReplicas, 0))
 	}
 	return count
 }

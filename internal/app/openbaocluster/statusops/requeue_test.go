@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/go-logr/logr"
+	"k8s.io/utils/ptr"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
@@ -22,9 +23,12 @@ func TestDetermineStatusRequeue(t *testing.T) {
 		}
 	}
 	convergedReadState := func() *StatusState {
+		_, set := readerFixture()
 		return &StatusState{
 			ServingVoters:                 observedVoters(3, 3),
 			ReadReplicaReadyReplicas:      2,
+			ReadReplicaReadinessKnown:     true,
+			ReadReplicaStatefulSet:        set,
 			ReadReplicaRegisteredReplicas: 2,
 			ReadReplicaHealthyReplicas:    2,
 			ReadServingKnown:              true,
@@ -33,14 +37,19 @@ func TestDetermineStatusRequeue(t *testing.T) {
 			ReadReplicaAutopilotKnown:     true,
 		}
 	}
+	changedReader := func(change func(*StatusState)) *StatusState {
+		s := convergedReadState()
+		change(s)
+		return s
+	}
 	convergedOriginal := func() *openbaov1alpha1.OpenBaoCluster {
 		return &openbaov1alpha1.OpenBaoCluster{
 			Status: openbaov1alpha1.OpenBaoClusterStatus{
 				ReadyReplicas: 3,
 				ReadReplicas: &openbaov1alpha1.ReadReplicaStatus{
-					ReadyReplicas:      2,
-					RegisteredReplicas: 2,
-					HealthyReplicas:    2,
+					ReadyReplicas:      ptr.To(int32(2)),
+					RegisteredReplicas: ptr.To(int32(2)),
+					HealthyReplicas:    ptr.To(int32(2)),
 				},
 			},
 		}
@@ -96,37 +105,44 @@ func TestDetermineStatusRequeue(t *testing.T) {
 			cluster:  &openbaov1alpha1.OpenBaoCluster{Spec: openbaov1alpha1.OpenBaoClusterSpec{Replicas: 5}},
 		},
 		{
+			name:     "unobserved reader readiness requeues",
+			state:    changedReader(func(s *StatusState) { s.ReadReplicaReadinessKnown = false }),
+			original: convergedOriginal(),
+			cluster:  readReplicaCluster(),
+			want:     constants.RequeueShort,
+		},
+		{
+			name:     "reader drain in progress requeues",
+			state:    changedReader(func(s *StatusState) { *s.ReadReplicaStatefulSet.Spec.Replicas = 3 }),
+			original: convergedOriginal(),
+			cluster:  readReplicaCluster(),
+			want:     constants.RequeueShort,
+		},
+		{
 			name:     "partial read readiness requeues",
-			state:    &StatusState{ServingVoters: observedVoters(3, 3), ReadReplicaReadyReplicas: 1},
-			original: &openbaov1alpha1.OpenBaoCluster{},
+			state:    changedReader(func(s *StatusState) { s.ReadReplicaReadyReplicas = 1 }),
+			original: convergedOriginal(),
 			cluster:  readReplicaCluster(),
 			want:     constants.RequeueShort,
 		},
 		{
 			name:     "unknown read serving requeues",
-			state:    &StatusState{ServingVoters: observedVoters(3, 3), ReadReplicaReadyReplicas: 2},
-			original: &openbaov1alpha1.OpenBaoCluster{},
+			state:    changedReader(func(s *StatusState) { s.ReadServingKnown = false }),
+			original: convergedOriginal(),
 			cluster:  readReplicaCluster(),
 			want:     constants.RequeueShort,
 		},
 		{
-			name: "unknown raft membership requeues",
-			state: &StatusState{
-				ServingVoters: observedVoters(3, 3), ReadReplicaReadyReplicas: 2,
-				ReadServingKnown: true, ReadServingAvailable: true,
-			},
-			original: &openbaov1alpha1.OpenBaoCluster{},
+			name:     "unknown raft membership requeues",
+			state:    changedReader(func(s *StatusState) { s.ReadReplicaMembershipKnown = false }),
+			original: convergedOriginal(),
 			cluster:  readReplicaCluster(),
 			want:     constants.RequeueShort,
 		},
 		{
-			name: "unknown autopilot health requeues",
-			state: &StatusState{
-				ServingVoters: observedVoters(3, 3), ReadReplicaReadyReplicas: 2,
-				ReadReplicaRegisteredReplicas: 2, ReadServingKnown: true, ReadServingAvailable: true,
-				ReadReplicaMembershipKnown: true,
-			},
-			original: &openbaov1alpha1.OpenBaoCluster{},
+			name:     "unknown autopilot health requeues",
+			state:    changedReader(func(s *StatusState) { s.ReadReplicaAutopilotKnown = false }),
+			original: convergedOriginal(),
 			cluster:  readReplicaCluster(),
 			want:     constants.RequeueShort,
 		},
@@ -137,7 +153,7 @@ func TestDetermineStatusRequeue(t *testing.T) {
 				Status: openbaov1alpha1.OpenBaoClusterStatus{
 					ReadyReplicas: 3,
 					ReadReplicas: &openbaov1alpha1.ReadReplicaStatus{
-						ReadyReplicas: 1, RegisteredReplicas: 1, HealthyReplicas: 1,
+						ReadyReplicas: ptr.To(int32(1)), RegisteredReplicas: ptr.To(int32(1)), HealthyReplicas: ptr.To(int32(1)),
 					},
 				},
 			},

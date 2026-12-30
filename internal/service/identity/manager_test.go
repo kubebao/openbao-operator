@@ -5,6 +5,7 @@ package identity
 
 import (
 	"context"
+	"k8s.io/utils/ptr"
 	"slices"
 	"testing"
 
@@ -299,8 +300,8 @@ func TestEnsureRBAC_RetainsReadReplicaPodResourceNamesDuringScaleDown(t *testing
 	cluster := newMinimalCluster("infra-rbac-read", ns)
 	cluster.Status.ReadReplicas = &openbaov1alpha1.ReadReplicaStatus{
 		DesiredReplicas:    2,
-		ReadyReplicas:      2,
-		RegisteredReplicas: 2,
+		ReadyReplicas:      ptr.To(int32(2)),
+		RegisteredReplicas: ptr.To(int32(2)),
 	}
 	createClusterCRForTest(t, k8sClient, cluster)
 

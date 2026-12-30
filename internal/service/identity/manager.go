@@ -10,6 +10,7 @@ import (
 	rbacv1 "k8s.io/api/rbac/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
@@ -158,7 +159,7 @@ func openBaoPodResourceNames(cluster *openbaov1alpha1.OpenBaoCluster, voters int
 	voterReplicas := max(portworkload.RollingInputsFor(cluster).Replicas, voters, 3)
 	readReplicas := portworkload.ReaderPodCount(cluster)
 	if readers := cluster.Status.ReadReplicas; readers != nil {
-		readReplicas = max(readReplicas, readers.RegisteredReplicas)
+		readReplicas = max(readReplicas, ptr.Deref(readers.RegisteredReplicas, 0))
 	}
 	names := make([]string, 0, int(voterReplicas)+int(readReplicas))
 	for i := range voterReplicas {

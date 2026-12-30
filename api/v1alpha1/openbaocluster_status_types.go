@@ -407,23 +407,23 @@ type ReadReplicaStorageStatus struct {
 	StorageClassName string `json:"storageClassName,omitempty"`
 }
 
-// ReadReplicaStatus captures observed state for the read-replica pool.
+// ReadReplicaStatus reports the requested reader ordinals. An omitted
+// count means the operator could not determine it or readers are disabled.
+// A count of zero means the operator observed no matching readers.
 type ReadReplicaStatus struct {
-	// DesiredReplicas is the desired number of read replicas.
+	// DesiredReplicas reflects spec.readReplicas.replicas.
 	// +optional
 	DesiredReplicas int32 `json:"desiredReplicas,omitempty"`
-	// ReadyReplicas is the number of Ready read-replica Pods observed.
+	// ReadyReplicas counts Ready reader Pods in the current StatefulSet.
 	// +optional
-	ReadyReplicas int32 `json:"readyReplicas,omitempty"`
-	// RegisteredReplicas is the number of observed non-voter peers registered in
-	// Raft membership.
+	ReadyReplicas *int32 `json:"readyReplicas,omitempty"`
+	// RegisteredReplicas counts readers registered as non-voters in Raft.
 	// +optional
-	RegisteredReplicas int32 `json:"registeredReplicas,omitempty"`
-	// HealthyReplicas is the number of read-replica peers that are currently
-	// healthy according to the Raft Autopilot state endpoint.
+	RegisteredReplicas *int32 `json:"registeredReplicas,omitempty"`
+	// HealthyReplicas counts non-voting readers that Raft Autopilot reports as healthy.
 	// +optional
-	HealthyReplicas int32 `json:"healthyReplicas,omitempty"`
-	// Storage captures read-replica-specific storage observation state.
+	HealthyReplicas *int32 `json:"healthyReplicas,omitempty"`
+	// Storage describes the data claims for read replicas.
 	// +optional
 	Storage ReadReplicaStorageStatus `json:"storage,omitempty"`
 }

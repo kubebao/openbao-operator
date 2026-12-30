@@ -129,6 +129,9 @@ func TestBuildReadReplicaStatusProjectsStorage(t *testing.T) {
 		},
 	}
 	state := &StatusState{
+		ReadReplicaReadinessKnown:     true,
+		ReadReplicaMembershipKnown:    true,
+		ReadReplicaAutopilotKnown:     true,
 		ReadReplicaReadyReplicas:      2,
 		ReadReplicaRegisteredReplicas: 2,
 		ReadReplicaHealthyReplicas:    1,
@@ -139,9 +142,9 @@ func TestBuildReadReplicaStatusProjectsStorage(t *testing.T) {
 
 	require.NotNil(t, got)
 	assert.Equal(t, int32(2), got.DesiredReplicas)
-	assert.Equal(t, int32(2), got.ReadyReplicas)
-	assert.Equal(t, int32(2), got.RegisteredReplicas)
-	assert.Equal(t, int32(1), got.HealthyReplicas)
+	assert.Equal(t, new(int32(2)), got.ReadyReplicas)
+	assert.Equal(t, new(int32(2)), got.RegisteredReplicas)
+	assert.Equal(t, new(int32(1)), got.HealthyReplicas)
 	assert.Equal(t, int32(2), got.Storage.DesiredPVCs)
 	assert.Equal(t, int32(1), got.Storage.BoundPVCs)
 	assert.Equal(t, "observed", got.Storage.StorageClassName)
@@ -162,4 +165,40 @@ func findCondition(
 
 	t.Fatalf("condition %q not found", conditionType)
 	return metav1.Condition{}
+}
+
+func TestObservedReaderCounts(t *testing.T) {
+	c, set := readerFixture()
+	state := &StatusState{ReadReplicaStatefulSet: set, ReadReplicaReadyReplicas: 2, ReadReplicaRegisteredReplicas: 2, ReadReplicaHealthyReplicas: 2}
+	wantUnknown := func(got *openbaov1alpha1.ReadReplicaStatus) {
+		t.Helper()
+		require.NotNil(t, got)
+		assert.Nil(t, got.ReadyReplicas)
+		assert.Nil(t, got.RegisteredReplicas)
+		assert.Nil(t, got.HealthyReplicas)
+	}
+	wantUnknown(buildReadReplicaStatus(&c.Spec, state))
+	assert.Equal(t, metav1.ConditionUnknown, buildReadReplicasReadyCondition(2, state).Status)
+	assert.Equal(t, metav1.ConditionUnknown, buildRaftMembershipReadyCondition(2, state).Status)
+	assert.Equal(t, metav1.ConditionUnknown, buildReadReplicasAutopilotHealthyCondition(2, state).Status)
+	state = &StatusState{}
+	assert.Equal(t, metav1.ConditionUnknown, buildReadServingAvailableCondition(2, state).Status)
+	state.ReadReplicaReadinessKnown = true
+	got := buildReadReplicaStatus(&c.Spec, state)
+	assert.Equal(t, new(int32), got.ReadyReplicas)
+	assert.Nil(t, got.RegisteredReplicas)
+	assert.Nil(t, got.HealthyReplicas)
+	assert.Equal(t, metav1.ConditionFalse, buildReadServingAvailableCondition(2, state).Status)
+	state.ReadReplicaMembershipKnown, state.ReadReplicaAutopilotKnown = true, true
+	got = buildReadReplicaStatus(&c.Spec, state)
+	assert.Equal(t, new(int32), got.RegisteredReplicas)
+	assert.Equal(t, new(int32), got.HealthyReplicas)
+	state.ReadReplicaReadyReplicas = 2
+	state.ReadReplicaStatefulSet = set
+	*set.Spec.Replicas = 3
+	assert.Equal(t, metav1.ConditionFalse, buildReadReplicasReadyCondition(2, state).Status)
+	c.Spec.ReadReplicas.Replicas = 0
+	wantUnknown(buildReadReplicaStatus(&c.Spec, state))
+	c.Spec.ReadReplicas = nil
+	assert.Nil(t, buildReadReplicaStatus(&c.Spec, state))
 }

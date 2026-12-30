@@ -138,48 +138,27 @@ func buildBackupCondition(backupInProgress bool, backupJobName string) metav1.Co
 // buildReadReplicasReadyCondition reports whether the read-replica pool has the
 // desired number of Ready Pods.
 func buildReadReplicasReadyCondition(desired int32, state *StatusState) metav1.Condition {
-	if desired == 0 {
-		return metav1.Condition{
-			Type:    string(openbaov1alpha1.ConditionReadReplicasReady),
-			Status:  metav1.ConditionFalse,
-			Reason:  ReasonNoReadReplicasConfigured,
-			Message: "No steady-state read replicas are configured",
-		}
+	c := metav1.Condition{Type: string(openbaov1alpha1.ConditionReadReplicasReady), Status: metav1.ConditionFalse}
+	switch {
+	case desired == 0:
+		c.Reason, c.Message = ReasonNoReadReplicasConfigured, "No steady-state read replicas are configured"
+	case state == nil || !state.ReadReplicaReadinessKnown:
+		c.Status, c.Reason, c.Message = metav1.ConditionUnknown, reasonUnknown, "Read-replica readiness has not been observed yet"
+	case state.ReadReplicaReadyReplicas == 0:
+		c.Reason, c.Message = ReasonNoReadyReadReplicas, "No read replicas are ready yet"
+	case state.ReadReplicaReadyReplicas != desired:
+		c.Reason, c.Message = ReasonReadReplicasNotReady, fmt.Sprintf("Only %d/%d read replicas are ready", state.ReadReplicaReadyReplicas, desired)
+	case !state.readersAtSize(desired):
+		c.Reason, c.Message = ReasonReadReplicasNotReady, "Waiting for the read-replica StatefulSet to reach the requested size"
+	default:
+		c.Status, c.Reason, c.Message = metav1.ConditionTrue, ReasonAllReadReplicasReady, fmt.Sprintf("All %d read replicas are ready", desired)
 	}
+	return c
+}
 
-	if state == nil {
-		return metav1.Condition{
-			Type:    string(openbaov1alpha1.ConditionReadReplicasReady),
-			Status:  metav1.ConditionUnknown,
-			Reason:  reasonUnknown,
-			Message: "Read-replica readiness has not been observed yet",
-		}
-	}
-
-	if state.ReadReplicaReadyReplicas == desired {
-		return metav1.Condition{
-			Type:    string(openbaov1alpha1.ConditionReadReplicasReady),
-			Status:  metav1.ConditionTrue,
-			Reason:  ReasonAllReadReplicasReady,
-			Message: fmt.Sprintf("All %d read replicas are ready", desired),
-		}
-	}
-
-	if state.ReadReplicaReadyReplicas == 0 {
-		return metav1.Condition{
-			Type:    string(openbaov1alpha1.ConditionReadReplicasReady),
-			Status:  metav1.ConditionFalse,
-			Reason:  ReasonNoReadyReadReplicas,
-			Message: "No read replicas are ready yet",
-		}
-	}
-
-	return metav1.Condition{
-		Type:    string(openbaov1alpha1.ConditionReadReplicasReady),
-		Status:  metav1.ConditionFalse,
-		Reason:  ReasonReadReplicasNotReady,
-		Message: fmt.Sprintf("Only %d/%d read replicas are ready", state.ReadReplicaReadyReplicas, desired),
-	}
+func (state *StatusState) readersAtSize(desired int32) bool {
+	set := state.ReadReplicaStatefulSet
+	return set != nil && set.Spec.Replicas != nil && *set.Spec.Replicas == desired
 }
 
 // buildReadServingAvailableCondition reports whether at least one read-replica
@@ -203,7 +182,7 @@ func buildReadServingAvailableCondition(desired int32, state *StatusState) metav
 		}
 	}
 
-	if state.ReadReplicaReadyReplicas == 0 {
+	if state.ReadReplicaReadinessKnown && state.ReadReplicaReadyReplicas == 0 {
 		return metav1.Condition{
 			Type:    string(openbaov1alpha1.ConditionReadServingAvailable),
 			Status:  metav1.ConditionFalse,
@@ -265,21 +244,21 @@ func buildRaftMembershipReadyCondition(desired int32, state *StatusState) metav1
 		}
 	}
 
-	if state.ReadReplicaRegisteredReplicas == desired {
-		return metav1.Condition{
-			Type:    string(openbaov1alpha1.ConditionRaftMembershipReady),
-			Status:  metav1.ConditionTrue,
-			Reason:  ReasonRaftMembershipReady,
-			Message: fmt.Sprintf("Observed %d/%d read replicas registered in Raft membership", desired, desired),
-		}
-	}
-
 	if !state.ReadReplicaMembershipKnown {
 		return metav1.Condition{
 			Type:    string(openbaov1alpha1.ConditionRaftMembershipReady),
 			Status:  metav1.ConditionUnknown,
 			Reason:  reasonUnknown,
 			Message: "Raft membership has not been observed yet",
+		}
+	}
+
+	if state.ReadReplicaRegisteredReplicas == desired {
+		return metav1.Condition{
+			Type:    string(openbaov1alpha1.ConditionRaftMembershipReady),
+			Status:  metav1.ConditionTrue,
+			Reason:  ReasonRaftMembershipReady,
+			Message: fmt.Sprintf("Observed %d/%d read replicas registered in Raft membership", desired, desired),
 		}
 	}
 

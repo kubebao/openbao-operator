@@ -253,32 +253,32 @@ func NewClusterMetrics(namespace, name string) *ClusterMetrics {
 	}
 }
 
-// SetReadyReplicas removes the previous sample when readiness is unknown.
-// A confirmed count of zero remains a sample.
+// SetReadyReplicas records a measured zero and drops stale samples.
 func (m *ClusterMetrics) SetReadyReplicas(voters *openbaov1alpha1.VoterStatus) {
-	if voters == nil || voters.ReadyReplicas == nil {
-		clusterReadyReplicasGauge.DeleteLabelValues(m.namespace, m.name)
-		return
+	var ready *int32
+	if voters != nil {
+		ready = voters.ReadyReplicas
 	}
-	clusterReadyReplicasGauge.
-		WithLabelValues(m.namespace, m.name).
-		Set(float64(*voters.ReadyReplicas))
+	m.setObservedCount(clusterReadyReplicasGauge, ready)
 }
 
-// SetReadReplicaCounts records the observed steady read-replica counts for the cluster.
-func (m *ClusterMetrics) SetReadReplicaCounts(desiredReplicas, readyReplicas, registeredReplicas, healthyReplicas int32) {
-	clusterReadReplicasDesiredGauge.
-		WithLabelValues(m.namespace, m.name).
-		Set(float64(desiredReplicas))
-	clusterReadReplicasReadyGauge.
-		WithLabelValues(m.namespace, m.name).
-		Set(float64(readyReplicas))
-	clusterReadReplicasRegisteredGauge.
-		WithLabelValues(m.namespace, m.name).
-		Set(float64(registeredReplicas))
-	clusterReadReplicasHealthyGauge.
-		WithLabelValues(m.namespace, m.name).
-		Set(float64(healthyReplicas))
+// SetReadReplicaCounts publishes only the counts observed in this pass.
+func (m *ClusterMetrics) SetReadReplicaCounts(readers *openbaov1alpha1.ReadReplicaStatus) {
+	if readers == nil {
+		readers = &openbaov1alpha1.ReadReplicaStatus{}
+	}
+	clusterReadReplicasDesiredGauge.WithLabelValues(m.namespace, m.name).Set(float64(readers.DesiredReplicas))
+	m.setObservedCount(clusterReadReplicasReadyGauge, readers.ReadyReplicas)
+	m.setObservedCount(clusterReadReplicasRegisteredGauge, readers.RegisteredReplicas)
+	m.setObservedCount(clusterReadReplicasHealthyGauge, readers.HealthyReplicas)
+}
+
+func (m *ClusterMetrics) setObservedCount(g *prometheus.GaugeVec, count *int32) {
+	if count == nil {
+		g.DeleteLabelValues(m.namespace, m.name)
+		return
+	}
+	g.WithLabelValues(m.namespace, m.name).Set(float64(*count))
 }
 
 // SetPhase records 1 for the current phase and 0 for other known phases.

@@ -7791,29 +7791,26 @@ spec:
                 nullable: true
                 properties:
                   desiredReplicas:
-                    description: DesiredReplicas is the desired number of read replicas.
+                    description: DesiredReplicas reflects spec.readReplicas.replicas.
                     format: int32
                     type: integer
                   healthyReplicas:
-                    description: |-
-                      HealthyReplicas is the number of read-replica peers that are currently
-                      healthy according to the Raft Autopilot state endpoint.
+                    description: HealthyReplicas counts non-voting readers that Raft
+                      Autopilot reports as healthy.
                     format: int32
                     type: integer
                   readyReplicas:
-                    description: ReadyReplicas is the number of Ready read-replica
-                      Pods observed.
+                    description: ReadyReplicas counts Ready reader Pods in the current
+                      StatefulSet.
                     format: int32
                     type: integer
                   registeredReplicas:
-                    description: |-
-                      RegisteredReplicas is the number of observed non-voter peers registered in
-                      Raft membership.
+                    description: RegisteredReplicas counts readers registered as non-voters
+                      in Raft.
                     format: int32
                     type: integer
                   storage:
-                    description: Storage captures read-replica-specific storage observation
-                      state.
+                    description: Storage describes the data claims for read replicas.
                     properties:
                       boundPVCs:
                         description: BoundPVCs is the number of observed data PVCs
