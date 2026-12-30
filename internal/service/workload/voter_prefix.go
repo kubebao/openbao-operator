@@ -44,16 +44,16 @@ func (v voterTemplate) expandingHeldVoter(cluster *openbaov1alpha1.OpenBaoCluste
 func (m *Manager) heldVoterImages(
 	ctx context.Context, existing, desired *appsv1.StatefulSet,
 ) (published, requested portworkload.PrefixRollout, err error) {
-	for ordinal := int32(0); ordinal < *existing.Spec.Replicas; ordinal++ {
-		pod, err := m.poolPod(ctx, existing, fmt.Sprintf("%s-%d", existing.Name, ordinal))
-		if err != nil {
-			return 0, 0, err
-		}
+	err = m.checkPoolPods(ctx, existing, func(ordinal int32, pod *corev1.Pod) bool {
 		state, request := portworkload.CompareRetainedVoterImages(existing, desired, pod)
 		if request == portworkload.PrefixWaiting || (ordinal > 0 && (state != published || request != requested)) {
-			return 0, 0, portworkload.ErrVoterTemplateRolloutPending
+			return false
 		}
 		published, requested = state, request
+		return true
+	})
+	if err != nil {
+		return 0, 0, err
 	}
 	return published, requested, nil
 }
@@ -116,14 +116,6 @@ func (m *Manager) reconcileSingleVoterPartition(
 		return m.voterRolloutHeld(logger, cluster, pod, err)
 	}
 	return m.advanceVoterPartition(ctx, logger, sts, 0)
-}
-
-func (m *Manager) poolPod(ctx context.Context, sts *appsv1.StatefulSet, name string) (*corev1.Pod, error) {
-	pod := &corev1.Pod{}
-	if err := m.reader.Get(ctx, client.ObjectKey{Namespace: sts.Namespace, Name: name}, pod); err != nil {
-		return nil, client.IgnoreNotFound(err)
-	}
-	return pod, nil
 }
 
 // A voter can need several corrections before it becomes Ready. During

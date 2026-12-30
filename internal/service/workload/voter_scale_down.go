@@ -2,8 +2,8 @@ package workload
 
 import (
 	"context"
+	"errors"
 	"fmt"
-	"strings"
 
 	"github.com/go-logr/logr"
 	appsv1 "k8s.io/api/apps/v1"
@@ -15,7 +15,7 @@ import (
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceownership"
 	"github.com/kubebao/openbao-operator/internal/platform/semver"
-	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
+
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 )
 
@@ -430,52 +430,35 @@ func (m *Manager) currentVotersMatchPublication(
 	ctx context.Context, template voterTemplate, currentVersion string,
 ) (bool, error) {
 	sts := template.sts
-	if sts.Spec.Replicas == nil || currentVersion == "" {
+	if currentVersion == "" {
 		return false, nil
 	}
 	firstRelease := semver.SameVersion(template.version, currentVersion) && template.frozenAtCurrentRevision()
 	currentImage := ""
 	confirmed := false
-	for ordinal := range *sts.Spec.Replicas {
-		pod, err := m.poolPod(ctx, sts, fmt.Sprintf("%s-%d", sts.Name, ordinal))
-		if err != nil || pod == nil {
-			return false, err
-		}
+	err := m.checkPoolPods(ctx, sts, func(ordinal int32, pod *corev1.Pod) bool {
 		image, registered := observedPodImage(sts, pod, currentVersion)
-		if image == "" {
-			return false, nil
-		}
-		if template.deferred && (!portworkload.MatchesPromotedVoter(sts, pod) || !portworkload.PodReady(pod)) {
-			return false, nil
+		if image == "" || template.deferred && (!portworkload.MatchesPromotedVoter(sts, pod) || !portworkload.PodReady(pod)) {
+			return false
 		}
 		switch pod.Labels[appsv1.StatefulSetRevisionLabel] {
 		case sts.Status.CurrentRevision:
 			if currentImage != "" && image != currentImage {
-				return false, nil
+				return false
 			}
 			currentImage = image
 		case sts.Status.UpdateRevision:
 			if firstRelease || image != template.image {
-				return false, nil
+				return false
 			}
-			if registered && template.ordinalReleased(ordinal) {
-				confirmed = true
-			}
+			confirmed = confirmed || registered && template.ordinalReleased(ordinal)
 		default:
-			return false, nil
+			return false
 		}
+		return true
+	})
+	if errors.Is(err, portworkload.ErrVoterTemplateRolloutPending) {
+		return false, nil
 	}
-	return currentImage != "" && (currentImage == template.image || firstRelease || confirmed), nil
-}
-
-// A missing registration cannot confirm an image change. A conflicting
-// registration invalidates the observation even when the image is unchanged.
-func observedPodImage(sts *appsv1.StatefulSet, pod *corev1.Pod, currentVersion string) (image string, registered bool) {
-	version := strings.TrimSpace(pod.Labels[portopenbao.LabelVersion])
-	if pod.UID == "" || pod.DeletionTimestamp != nil ||
-		!resourceownership.IsStatefulSetPod(pod, sts) ||
-		(version != "" && !portopenbao.MatchesVersionLabel(version, currentVersion)) {
-		return "", false
-	}
-	return portworkload.OpenBaoContainerImage(&pod.Spec), version != "" && portworkload.PodReady(pod)
+	return err == nil && currentImage != "" && (currentImage == template.image || firstRelease || confirmed), err
 }

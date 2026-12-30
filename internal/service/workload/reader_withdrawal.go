@@ -104,20 +104,13 @@ func readPoolDrained(cluster *openbaov1alpha1.OpenBaoCluster, reads *appsv1.Stat
 // Keep one entry per ordinal, including missing readers. The optimistic
 // check before the patch must cover Pods that appeared during verification.
 func (m *Manager) withdrawalPods(ctx context.Context, pool *appsv1.StatefulSet, allowed func(*corev1.Pod) bool) ([]*corev1.Pod, error) {
-	if pool.Spec.Replicas == nil || *pool.Spec.Replicas < 0 {
-		return nil, portworkload.ErrVoterTemplateRolloutPending
-	}
 	var pods []*corev1.Pod
-	for ordinal := range *pool.Spec.Replicas {
-		name := fmt.Sprintf("%s-%d", pool.Name, ordinal)
-		pod, err := m.poolPod(ctx, pool, name)
-		if err != nil {
-			return nil, fmt.Errorf("check %s before upgrade withdrawal: %w", name, err)
-		}
-		if !allowed(pod) {
-			return nil, fmt.Errorf("%w: cannot confirm the version and image of Pod %s", portworkload.ErrVoterTemplateRolloutPending, name)
-		}
+	err := m.checkPoolPods(ctx, pool, func(_ int32, pod *corev1.Pod) bool {
 		pods = append(pods, pod)
+		return allowed(pod)
+	})
+	if err != nil {
+		return nil, err
 	}
 	return pods, nil
 }

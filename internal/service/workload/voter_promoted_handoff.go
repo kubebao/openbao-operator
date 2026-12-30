@@ -243,21 +243,11 @@ func (m *Manager) checkPromotedVoters(ctx context.Context, cluster *openbaov1alp
 	if !portworkload.RepairableVoterPromotion(cluster, existing) {
 		return portworkload.ErrVoterTemplateRolloutPending
 	}
-	var unavailable bool
-	for ordinal := range *existing.Spec.Replicas {
-		pod, err := m.poolPod(ctx, existing, fmt.Sprintf("%s-%d", existing.Name, ordinal))
-		if err != nil {
-			return err
-		}
-		if !portworkload.MatchesPromotedVoter(existing, pod) {
-			return portworkload.ErrVoterTemplateRolloutPending
-		}
+	unavailable := 0
+	return m.checkPoolPods(ctx, existing, func(_ int32, pod *corev1.Pod) bool {
 		if !portworkload.PodReady(pod) {
-			if unavailable {
-				return portworkload.ErrVoterTemplateRolloutPending
-			}
-			unavailable = true
+			unavailable++
 		}
-	}
-	return nil
+		return unavailable <= 1 && portworkload.MatchesPromotedVoter(existing, pod)
+	})
 }

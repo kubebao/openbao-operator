@@ -70,22 +70,13 @@ func (m *Manager) recheckReaderPods(ctx context.Context, reads *appsv1.StatefulS
 	if reads.Spec.Replicas == nil || len(pods) != int(*reads.Spec.Replicas) {
 		return portworkload.ErrVoterTemplateRolloutPending
 	}
-	for i := range *reads.Spec.Replicas {
+	return m.checkPoolPods(ctx, reads, func(i int32, live *corev1.Pod) bool {
 		before := pods[i]
-		name := fmt.Sprintf("%s-%d", reads.Name, i)
-		live, err := m.poolPod(ctx, reads, name)
-		if err != nil {
-			return fmt.Errorf("recheck reader %s before image withdrawal: %w", name, err)
+		if before == nil || live == nil {
+			return live == before
 		}
-		if before == nil && live == nil {
-			continue
-		}
-		if before == nil || live == nil || before.UID != live.UID ||
-			before.ResourceVersion == "" || before.ResourceVersion != live.ResourceVersion {
-			return fmt.Errorf("%w: reader %s changed during image withdrawal", portworkload.ErrVoterTemplateRolloutPending, name)
-		}
-	}
-	return nil
+		return before.UID == live.UID && before.ResourceVersion != "" && before.ResourceVersion == live.ResourceVersion
+	})
 }
 
 // The UID-bound hold permits reader recovery only. AdminOps still requires
