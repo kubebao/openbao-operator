@@ -20,6 +20,15 @@ import (
 	"github.com/kubebao/openbao-operator/internal/service/workload"
 )
 
+// CheckReconciliation distinguishes an unsupported installation from a
+// completed switch that only the lifecycle reconciler can register.
+func CheckReconciliation(c *api.OpenBaoCluster) (handoffPending bool, err error) {
+	if err := portworkload.RequireRollingUpdate(c); err != nil {
+		return false, err
+	}
+	return portworkload.HandoffPending(c), nil
+}
+
 // RegisterVersion establishes the first baseline and consumes legacy
 // publications. A running upgrade owns its target through completion.
 func (a *Applications) RegisterVersion(ctx context.Context, cluster *api.OpenBaoCluster) (bool, error) {
@@ -87,7 +96,7 @@ func (a *Applications) writeVersion(ctx context.Context, reader client.Reader, c
 			live.Status.AcceptedUpgradeStrategy != cluster.Status.AcceptedUpgradeStrategy ||
 			!reflect.DeepEqual(live.Status.ServingVoters(), cluster.Status.ServingVoters()) ||
 			!reflect.DeepEqual(live.Status.BlueGreen, cluster.Status.BlueGreen) ||
-			(live.Status.BlueGreen != nil && live.Status.ServingVoters() == nil && live.ResourceVersion != cluster.ResourceVersion) {
+			(portworkload.HandoffPending(live) && live.ResourceVersion != cluster.ResourceVersion) {
 			return fmt.Errorf("installation changed before version registration")
 		}
 		live.Status.CurrentVersion = version

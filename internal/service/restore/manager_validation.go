@@ -31,7 +31,7 @@ func verifyRestoreHandoff(cluster *openbaov1alpha1.OpenBaoCluster) error {
 	if err := portworkload.RequireRollingUpdate(cluster); err != nil {
 		return fmt.Errorf("verify restore target: %w", err)
 	}
-	if cluster.Status.BlueGreen != nil && cluster.Status.ServingVoters() == nil {
+	if portworkload.HandoffPending(cluster) {
 		return fmt.Errorf("wait for the controller to verify the RollingUpdate handoff before restoring")
 	}
 	return nil

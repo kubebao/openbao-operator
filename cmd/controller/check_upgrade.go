@@ -4,6 +4,7 @@ import (
 	"context"
 	"flag"
 	"fmt"
+	"os"
 	"time"
 
 	"k8s.io/apimachinery/pkg/util/validation"
@@ -41,6 +42,7 @@ func CheckUpgrade(ctx context.Context, args []string) error {
 	if *namespace != "" {
 		scope = "namespace " + *namespace
 	}
-	fmt.Printf("Verified RollingUpdate compatibility for %d OpenBaoCluster resources in %s.\n", n, scope)
-	return nil
+	_, err = fmt.Fprintf(os.Stdout,
+		"Verified RollingUpdate compatibility for %d OpenBaoCluster resources in %s.\n", n, scope)
+	return err
 }

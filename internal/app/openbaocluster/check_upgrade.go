@@ -9,6 +9,7 @@ import (
 
 	api "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 	"github.com/kubebao/openbao-operator/internal/service/workload"
 )
 
@@ -42,7 +43,7 @@ func checkUpgradeCluster(ctx context.Context, reader client.Reader, c *api.OpenB
 	}
 	// Keep the preflight strict even though the controller can import a
 	// switched pool if a scheduled backup starts after this check.
-	if c.Status.BlueGreen != nil && c.Status.ServingVoters() == nil && lock != nil {
+	if portworkload.HandoffPending(c) && lock != nil {
 		return fmt.Errorf("wait for the previous operator to finish the operation before upgrading")
 	}
 	if _, err := workload.CheckRollingHandoff(ctx, reader, c); err != nil {

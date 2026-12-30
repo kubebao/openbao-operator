@@ -19,10 +19,16 @@ func RepairAllowed(cluster *api.OpenBaoCluster) bool {
 		ServingPoolKnown(cluster)
 }
 
+// HandoffPending identifies a legacy voter pool whose completed strategy
+// switch still needs verification against the live workload and routing.
+func HandoffPending(c *api.OpenBaoCluster) bool {
+	return c.Status.BlueGreen != nil && c.Status.ServingVoters() == nil
+}
+
 // ServingPoolKnown requires an unambiguous serving name before reading or
 // repairing an established installation.
 func ServingPoolKnown(cluster *api.OpenBaoCluster) bool {
-	return RequireRollingUpdate(cluster) == nil && (cluster.Status.BlueGreen == nil || cluster.Status.ServingVoters() != nil)
+	return RequireRollingUpdate(cluster) == nil && !HandoffPending(cluster)
 }
 
 // Use the cluster UID and the controller reference even when an object

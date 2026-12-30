@@ -5,8 +5,6 @@ import (
 	"fmt"
 	"time"
 
-	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
-
 	"github.com/go-logr/logr"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -57,7 +55,8 @@ func (r *OpenBaoClusterReconciler) run(ctx context.Context, req ctrl.Request, co
 		}
 		return ctrl.Result{}, fmt.Errorf("read OpenBaoCluster %s: %w", req.NamespacedName, err)
 	}
-	if err := portworkload.RequireRollingUpdate(cluster); err != nil {
+	pending, err := appopenbaocluster.CheckReconciliation(cluster)
+	if err != nil {
 		return ctrl.Result{}, fmt.Errorf("OpenBaoCluster %s needs a compatible operator: %w", req.NamespacedName, err)
 	}
 	if cluster.DeletionTimestamp.IsZero() {
@@ -67,7 +66,7 @@ func (r *OpenBaoClusterReconciler) run(ctx context.Context, req ctrl.Request, co
 	}
 	// Only the lifecycle reconciler can accept a previous operator's switch.
 	// Leave its readiness evidence untouched until the live handoff succeeds.
-	if !portworkload.ServingPoolKnown(cluster) {
+	if pending {
 		if controller == controllerNameHealth {
 			return ctrl.Result{RequeueAfter: constants.RequeueShort}, nil
 		}

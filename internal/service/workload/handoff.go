@@ -41,7 +41,7 @@ func CheckRollingHandoff(ctx context.Context, reader client.Reader, c *api.OpenB
 		set.Spec.UpdateStrategy.Type != appsv1.RollingUpdateStatefulSetStrategyType {
 		return nil, fmt.Errorf("verify ownership and RollingUpdate on voter StatefulSet %s with the previous operator", set.Name)
 	}
-	if c.Status.BlueGreen == nil || c.Status.ServingVoters() != nil {
+	if !portworkload.HandoffPending(c) {
 		return set, nil
 	}
 	if err := checkSwitchedCluster(c); err != nil {
