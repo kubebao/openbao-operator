@@ -246,16 +246,176 @@ func TestResumeRestartsOnceAcrossLostResponses(t *testing.T) {
 	}
 }
 
+func replaceRestartPod(t *testing.T, f *restoreRecoveryFixture, pod *corev1.Pod) {
+	t.Helper()
+	require.NoError(t, f.base.Delete(t.Context(), pod))
+	pod.ResourceVersion = ""
+	pod.UID += "-replacement"
+	require.NoError(t, f.base.Create(t.Context(), pod))
+}
+
+type restartPodWrites struct {
+	marked, deleted []types.UID
+}
+
+func observeRestartPodWrites(t *testing.T, f *restoreRecoveryFixture, standby types.UID, afterMaintenance func()) *restartPodWrites {
+	t.Helper()
+	writes := &restartPodWrites{}
+	var version string
+	f.client = interceptor.NewClient(f.base, interceptor.Funcs{
+		Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+			pod, ok := obj.(*corev1.Pod)
+			require.True(t, ok, "unexpected release or other patch on %T", obj)
+			require.Equal(t, "true", pod.Annotations[constants.AnnotationMaintenance])
+			writes.marked = append(writes.marked, pod.UID)
+			require.NoError(t, c.Patch(ctx, obj, patch, opts...))
+			version = pod.ResourceVersion
+			if afterMaintenance != nil {
+				afterMaintenance()
+				afterMaintenance = nil
+			}
+			return nil
+		},
+		Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+			writes.deleted = append(writes.deleted, obj.GetUID())
+			pre := (&client.DeleteOptions{}).ApplyOptions(opts).Preconditions
+			require.NotNil(t, pre)
+			require.Equal(t, &standby, pre.UID)
+			require.NotEmpty(t, version)
+			require.Equal(t, &version, pre.ResourceVersion)
+			return c.Delete(ctx, obj, opts...)
+		},
+	})
+	return writes
+}
+
+func TestResumeConfirmsPeersBeforeDisruption(t *testing.T) {
+	const (
+		duringLogin      = "login"
+		afterMaintenance = "maintenance"
+		replacement      = "replacement"
+		metadata         = "label"
+	)
+	for _, tc := range []struct {
+		name   string
+		leader bool
+		change string
+	}{
+		{name: "standby loses a ready peer"},
+		{name: "standby peer replaced", change: replacement},
+		{name: "peer label changed", change: metadata},
+		{name: "peer lost after maintenance", change: afterMaintenance},
+		{name: "leader loses reader", leader: true},
+		{name: "reader replaced before step-down", leader: true, change: replacement},
+		{name: "reader lost during leader login", leader: true, change: duringLogin},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, bao, pods := restartFixture(t)
+			ctx := t.Context()
+			_, err := restartManager(f, bao).Reconcile(ctx, logr.Discard(), f.restore(t))
+			require.NoError(t, err)
+			intent := f.restore(t).Status.Restart
+			require.NotNil(t, intent)
+			require.Nil(t, intent.CompletedAt)
+			// Keep the candidate unchanged so a stale disruption could actually commit.
+			require.Len(t, pods, 4)
+			peer := &pods[2]
+			replaceRestartPod(t, f, peer)
+			if tc.leader {
+				replaceRestartPod(t, f, &pods[1])
+				peer = &pods[3]
+				replaceRestartPod(t, f, peer)
+			}
+			injected := false
+			change := func() {
+				require.False(t, injected)
+				injected = true
+				switch tc.change {
+				case replacement:
+					replaceRestartPod(t, f, peer)
+				case metadata:
+					peer.Labels = map[string]string{"example.com/note": "observed"}
+					require.NoError(t, f.base.Update(ctx, peer))
+				default:
+					peer.Status.Conditions[0].Status = corev1.ConditionFalse
+					require.NoError(t, f.base.Status().Update(ctx, peer))
+				}
+			}
+			var afterPatch func()
+			if tc.change == afterMaintenance {
+				afterPatch = change
+			}
+			writes := observeRestartPodWrites(t, f, pods[1].UID, afterPatch)
+			m := restartManager(f, bao)
+			switch tc.change {
+			case duringLogin:
+				calls := 0
+				m.recoveryClientFor = func(context.Context, *api.OpenBaoCluster, string) (RecoveryClient, error) {
+					calls++
+					if calls == 2 {
+						change()
+					}
+					return bao, nil
+				}
+			case afterMaintenance: // The writer injects this change after the patch commits.
+			default:
+				bao.afterRead = func() { bao.afterRead = nil; change() }
+			}
+			_, err = m.Reconcile(ctx, logr.Discard(), f.restore(t))
+			require.NoError(t, err)
+			require.True(t, injected)
+			if tc.change != metadata {
+				if tc.change == afterMaintenance {
+					require.Equal(t, []types.UID{pods[1].UID}, writes.marked)
+				} else {
+					require.Empty(t, writes.marked)
+				}
+				require.Empty(t, writes.deleted)
+				require.Zero(t, bao.stepDowns)
+				current := f.restore(t).Status
+				require.Equal(t, intent, current.Restart)
+				require.Empty(t, current.AdministratorDisposition)
+				condition := meta.FindStatusCondition(current.Conditions, constants.RestoreRecoveryReleasedConditionType)
+				require.NotNil(t, condition)
+				require.Equal(t, ReasonRecoveryWaitingForPod, condition.Reason)
+				require.Contains(t, condition.Message, peer.Name)
+				f.requireLockHeld(t)
+				require.NotEmpty(t, f.cluster(t).Annotations[constants.AnnotationRestoreHold])
+				if tc.change != replacement {
+					peer.Status.Conditions[0].Status = corev1.ConditionTrue
+					require.NoError(t, f.base.Status().Update(ctx, peer))
+				}
+				writes.marked = nil
+				_, err = restartManager(f, bao).Reconcile(ctx, logr.Discard(), f.restore(t))
+				require.NoError(t, err)
+			}
+			if tc.leader {
+				require.Equal(t, 1, bao.stepDowns)
+				require.Empty(t, writes.marked)
+				require.Empty(t, writes.deleted)
+			} else {
+				require.Zero(t, bao.stepDowns)
+				require.Equal(t, []types.UID{pods[1].UID}, writes.marked)
+				require.Equal(t, []types.UID{pods[1].UID}, writes.deleted)
+			}
+			f.requireLockHeld(t)
+			require.NotEmpty(t, f.cluster(t).Annotations[constants.AnnotationRestoreHold])
+			require.Equal(t, 1, f.jobCreates)
+		})
+	}
+}
+
 func TestResumeRechecksCompletedRestartBeforeRelease(t *testing.T) {
 	const (
-		lostRelease    = "hold release response lost"
-		replacedTarget = "target replaced"
-		readerLost     = "reader unready during membership read"
-		readerReplaced = "reader replaced during membership read"
-		readerMetadata = "reader metadata changed during membership read"
+		beforeCompletion = "reader replaced before completion"
+		lostRelease      = "hold release response lost"
+		replacedTarget   = "target replaced"
+		readerLost       = "reader unready during membership read"
+		readerReplaced   = "reader replaced during membership read"
+		readerMetadata   = "reader metadata changed during membership read"
 	)
 	for _, change := range []string{
-		"ready", "reader unready", "lock lost", "membership changed", replacedTarget, lostRelease, readerLost, readerReplaced, readerMetadata,
+		"ready", "reader unready", "lock lost", "membership changed", replacedTarget, lostRelease, readerLost, readerReplaced, readerMetadata, beforeCompletion,
 	} {
 		t.Run(change, func(t *testing.T) {
 			f, bao, pods := restartFixture(t)
@@ -281,11 +441,19 @@ func TestResumeRechecksCompletedRestartBeforeRelease(t *testing.T) {
 			require.NotNil(t, reconcile().Status.Restart)
 			// Model ready StatefulSet replacements for every original voter and reader.
 			for i := range pods {
-				pod := &pods[i]
-				require.NoError(t, f.base.Delete(t.Context(), pod))
-				pod.ResourceVersion = ""
-				pod.UID += "-replacement"
-				require.NoError(t, f.base.Create(t.Context(), pod))
+				replaceRestartPod(t, f, &pods[i])
+			}
+			if change == beforeCompletion {
+				bao.afterRead = func() {
+					bao.afterRead = nil
+					replaceRestartPod(t, f, &pods[len(pods)-1])
+				}
+				blocked := reconcile().Status
+				require.Nil(t, bao.afterRead)
+				require.Nil(t, blocked.Restart.CompletedAt)
+				require.Empty(t, blocked.AdministratorDisposition)
+				f.requireLockHeld(t)
+				require.Equal(t, string(request.UID), f.cluster(t).Annotations[constants.AnnotationRestoreHold])
 			}
 			completed := reconcile().Status
 			cluster = f.cluster(t)
@@ -353,10 +521,7 @@ func TestResumeRechecksCompletedRestartBeforeRelease(t *testing.T) {
 						reader.Status.Conditions[0].Status = corev1.ConditionFalse
 						require.NoError(t, f.base.Status().Update(t.Context(), reader))
 					case readerReplaced:
-						require.NoError(t, f.base.Delete(t.Context(), reader))
-						reader.ResourceVersion = ""
-						reader.UID += "-again"
-						require.NoError(t, f.base.Create(t.Context(), reader))
+						replaceRestartPod(t, f, reader)
 					case readerMetadata:
 						reader.Labels = map[string]string{"example.com/note": "observed"}
 						require.NoError(t, f.base.Update(t.Context(), reader))
