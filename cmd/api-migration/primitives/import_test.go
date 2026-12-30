@@ -121,6 +121,10 @@ func TestSourceScopeRestrictions(t *testing.T) {
 			_ = unstructured.SetNestedMap(s.Object, map[string]any{"desiredReplicas": int64(2),
 				"readyReplicas": int64(2), "registeredReplicas": int64(1)}, "status", "readReplicas")
 		},
+		"missing reader observation": func(s *unstructured.Unstructured, _ *ImportRequest) {
+			_ = unstructured.SetNestedField(s.Object, int64(2), "spec", "readReplicas", "replicas")
+			_ = unstructured.SetNestedMap(s.Object, map[string]any{"desiredReplicas": int64(2), "readyReplicas": int64(2)}, "status", "readReplicas")
+		},
 		"owner dependency": func(s *unstructured.Unstructured, _ *ImportRequest) {
 			s.SetOwnerReferences([]metav1.OwnerReference{{APIVersion: PlanSourceAPIVersion, Kind: "OpenBaoTenant",
 				Name: "tenant", UID: "owner", Controller: ptr.To(true)}})

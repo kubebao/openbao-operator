@@ -13,6 +13,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/validation"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	api "github.com/kubebao/openbao-operator/api/v1alpha1"
@@ -124,8 +125,8 @@ func readReplicasSettled(cluster *api.OpenBaoCluster) bool {
 		return true
 	}
 	status := cluster.Status.ReadReplicas
-	return status != nil && status.DesiredReplicas == want && status.ReadyReplicas == want &&
-		status.RegisteredReplicas == want
+	return status != nil && status.DesiredReplicas == want && ptr.Deref(status.ReadyReplicas, 0) == want &&
+		ptr.Deref(status.RegisteredReplicas, 0) == want
 }
 
 // validateSourceOperations rejects in-flight work. status.restore is not one:
