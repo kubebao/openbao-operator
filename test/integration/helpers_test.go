@@ -341,9 +341,12 @@ func reconcileClusterResources(
 		return err
 	}
 
-	return workloadsvc.NewManager(kubeClient, scheme, "").
-		WithReader(kubeClient).
-		Reconcile(ctx, logger, cluster, configContent, spec)
+	before := cluster.DeepCopy()
+	if err := workloadsvc.NewManager(kubeClient, scheme, "").WithReader(kubeClient).
+		Reconcile(ctx, logger, cluster, configContent, spec); err != nil {
+		return err
+	}
+	return app.PatchWorkloadOwnedFields(ctx, kubeClient, kubeClient, logger, before, cluster, "test workload")
 }
 
 func integrationOwnerRef(cluster *openbaov1alpha1.OpenBaoCluster) metav1.OwnerReference {

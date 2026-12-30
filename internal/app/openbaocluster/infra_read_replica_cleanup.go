@@ -15,7 +15,7 @@ import (
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 )
 
-func (r *infraReconciler) reconcileDisabledReadReplicas(
+func (r *infraReconciler) reconcileDrainedReaders(
 	ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, reads guardedStatefulSet,
 ) (bool, error) {
 	sts := reads.sts
@@ -32,8 +32,25 @@ func (r *infraReconciler) reconcileDisabledReadReplicas(
 	// Retire the recovery proof in a separate status write. A restart
 	// after deletion must not tie new readers to the drained pool.
 	if installed := cluster.Status.Installation(); installed != nil && installed.Readers != nil {
+		if err := reads.spec.RequireBoundPool(cluster, sts); err != nil {
+			return false, err
+		}
+		if sts == nil {
+			claims, err := resourceownership.RetainedData(ctx, r.infraReader(), cluster, reads.spec.Name)
+			if err != nil {
+				return false, err
+			}
+			if len(claims) != 0 {
+				return false, fmt.Errorf("cannot confirm the reader pool drained: recover StatefulSet %s over the original data claims first", reads.spec.Name)
+			}
+		}
 		installed.Readers = nil
 		return true, nil
+	}
+
+	// A configured pool at zero keeps its empty StatefulSet and configuration.
+	if !reads.spec.SkipReconciliation {
+		return false, nil
 	}
 
 	// Keep the configuration until deletion of the drained pool is observed.

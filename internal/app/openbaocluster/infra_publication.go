@@ -100,6 +100,17 @@ func (p *poolPublication) prepare(
 	if err := r.newIdentityManager().Reconcile(ctx, logger, cluster, p.voters.spec.Replicas); err != nil {
 		return recon.Result{}, r.mapManagerReconcileError(err)
 	}
+	// Only the workload pass can retire an installed reader identity.
+	// An upgrade publishes later against a separate cluster read.
+	if p.change == publishPools && p.reads.spec.Replicas == 0 {
+		wait, err := r.reconcileDrainedReaders(ctx, logger, cluster, p.reads)
+		if err != nil {
+			return recon.Result{}, r.mapManagerReconcileError(err)
+		}
+		if wait {
+			return recon.Result{RequeueAfter: infraRequeueShort}, nil
+		}
+	}
 	return p.publishOrDefer(ctx, logger, cluster)
 }
 
@@ -225,15 +236,7 @@ func (p *poolPublication) reconcileReadPool(
 ) (recon.Result, error) {
 	r, reads := p.infra, p.reads
 	retry := recon.Result{RequeueAfter: infraRequeueShort}
-	if reads.spec.SkipReconciliation {
-		wait, err := r.reconcileDisabledReadReplicas(ctx, logger, cluster, reads)
-		if err != nil {
-			return recon.Result{}, r.mapManagerReconcileError(err)
-		}
-		if wait {
-			return retry, nil
-		}
-	} else {
+	if !reads.spec.SkipReconciliation {
 		content, err := p.bootstrap.RenderConfig(cluster, bootstrapReadReplicaRenderOptions(cluster, p.voters.spec))
 		if err != nil {
 			return recon.Result{}, err

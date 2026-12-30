@@ -43,6 +43,8 @@ func TestWorkloadStrategyLockPrecedesTemplateApply(t *testing.T) {
 			uid := original.UID
 
 			require.NoError(t, k8sClient.Get(ctx, key, cluster))
+			accepted := cluster.Spec
+			require.Equal(t, string(uid), cluster.Status.Installation().Voters.StatefulSetUID)
 			cluster.Spec.Version = "2.6.4"
 			cluster.Spec.Image = "openbao/openbao:2.6.4"
 			require.NoError(t, k8sClient.Update(ctx, cluster))
@@ -104,6 +106,25 @@ func TestWorkloadStrategyLockPrecedesTemplateApply(t *testing.T) {
 				require.NoError(t, controller.Get(ctx, key, unchanged))
 				require.Equal(t, oldImage, unchanged.Spec.Template.Spec.Containers[0].Image)
 				// The helper constructs a fresh manager. Only API state survives.
+				if outcome == "replacement" {
+					// A replacement must recover under the accepted request before
+					// the new version can take the partition lock.
+					err = reconcileClusterResources(ctx, logr.Discard(), wrapped, k8sScheme, cluster, spec)
+					require.ErrorContains(t, err, "cannot confirm replacement StatefulSet")
+					require.Equal(t, 1, patches)
+					proposal := cluster.Spec
+					cluster.Spec = accepted
+					require.NoError(t, k8sClient.Update(ctx, cluster))
+					require.NoError(t, reconcileClusterResources(ctx, logr.Discard(), wrapped, k8sScheme, cluster, newTestStatefulSetSpec(cluster)))
+					require.NoError(t, k8sClient.Get(ctx, key, cluster))
+					require.Equal(t, string(uid), cluster.Status.Installation().Voters.StatefulSetUID)
+					require.NoError(t, controller.Get(ctx, key, unchanged))
+					reportVoterRollout(t, unchanged, unchanged, 0, accepted.Version)
+					unchanged.Status.CurrentRevision, unchanged.Status.CurrentReplicas = unchanged.Status.UpdateRevision, *unchanged.Spec.Replicas
+					require.NoError(t, k8sClient.Status().Update(ctx, unchanged))
+					cluster.Spec = proposal
+					require.NoError(t, k8sClient.Update(ctx, cluster))
+				}
 				err = reconcileClusterResources(ctx, logr.Discard(), wrapped, k8sScheme, cluster, spec)
 			}
 			require.NoError(t, err)

@@ -409,7 +409,7 @@ func TestHandleReadReplicaScaleDownSafety(t *testing.T) {
 	}
 }
 
-func TestReconcileDisabledReadReplicas_DeletesDrainedResources(t *testing.T) {
+func TestReconcileDrainedReaders_DeletesDrainedResources(t *testing.T) {
 	scheme := runtime.NewScheme()
 	_ = clientgoscheme.AddToScheme(scheme)
 	_ = openbaov1alpha1.AddToScheme(scheme)
@@ -476,11 +476,15 @@ func TestReconcileDisabledReadReplicas_DeletesDrainedResources(t *testing.T) {
 	reads := guardedStatefulSet{sts: readSTS, spec: readSpec}
 	installed := cluster.Status.EnsureInstallation()
 	installed.Voters = &openbaov1alpha1.InstalledPool{StatefulSetUID: "voters"}
+	installed.Readers = &openbaov1alpha1.InstalledPool{StatefulSetUID: "other"}
+	_, err := r.reconcileDrainedReaders(t.Context(), logr.Discard(), cluster, reads)
+	require.ErrorContains(t, err, "cannot confirm replacement")
+	require.Equal(t, "other", installed.Readers.StatefulSetUID)
 	// A lost status write must leave the drained pool in place. Otherwise
 	// the next request can create a pool with no claims and an old proof.
 	for range 2 {
 		installed.Readers = &openbaov1alpha1.InstalledPool{StatefulSetUID: "readers"}
-		wait, err := r.reconcileDisabledReadReplicas(context.Background(), logr.Discard(), cluster, reads)
+		wait, err := r.reconcileDrainedReaders(context.Background(), logr.Discard(), cluster, reads)
 		assert.NoError(t, err)
 		assert.True(t, wait)
 		assert.Nil(t, installed.Readers)
@@ -491,15 +495,15 @@ func TestReconcileDisabledReadReplicas_DeletesDrainedResources(t *testing.T) {
 	changed := readSTS.DeepCopy()
 	changed.Annotations = map[string]string{"example.com/change": "new"}
 	require.NoError(t, k8sClient.Update(t.Context(), changed))
-	_, err := r.reconcileDisabledReadReplicas(t.Context(), logr.Discard(), cluster, reads)
+	_, err = r.reconcileDrainedReaders(t.Context(), logr.Discard(), cluster, reads)
 	assert.True(t, apierrors.IsConflict(err), "stale drain must not authorize deletion: %v", err)
 	require.NoError(t, k8sClient.Get(t.Context(), key, readSTS))
-	requeue, err := r.reconcileDisabledReadReplicas(t.Context(), logr.Discard(), cluster, reads)
+	requeue, err := r.reconcileDrainedReaders(t.Context(), logr.Discard(), cluster, reads)
 	assert.NoError(t, err)
 	assert.True(t, requeue)
 	assert.NoError(t, k8sClient.Get(t.Context(), client.ObjectKeyFromObject(readConfig), &corev1.ConfigMap{}))
 	reads.sts = nil
-	requeue, err = r.reconcileDisabledReadReplicas(t.Context(), logr.Discard(), cluster, reads)
+	requeue, err = r.reconcileDrainedReaders(t.Context(), logr.Discard(), cluster, reads)
 	assert.NoError(t, err)
 	assert.False(t, requeue)
 	assert.Equal(t, "voters", installed.Voters.StatefulSetUID)
@@ -511,7 +515,7 @@ func TestReconcileDisabledReadReplicas_DeletesDrainedResources(t *testing.T) {
 	assert.True(t, apierrors.IsNotFound(err))
 }
 
-func TestReconcileDisabledReadReplicas_RequeuesUntilDrained(t *testing.T) {
+func TestReconcileDrainedReaders_RequeuesUntilDrained(t *testing.T) {
 	scheme := runtime.NewScheme()
 	_ = clientgoscheme.AddToScheme(scheme)
 	_ = openbaov1alpha1.AddToScheme(scheme)
@@ -572,13 +576,13 @@ func TestReconcileDisabledReadReplicas_RequeuesUntilDrained(t *testing.T) {
 	reads := guardedStatefulSet{sts: readSTS, spec: readSpec}
 	unowned := reads.sts.DeepCopy()
 	unowned.OwnerReferences = nil
-	_, err := r.reconcileDisabledReadReplicas(t.Context(), logr.Discard(), cluster, guardedStatefulSet{sts: unowned, spec: readSpec})
+	_, err := r.reconcileDrainedReaders(t.Context(), logr.Discard(), cluster, guardedStatefulSet{sts: unowned, spec: readSpec})
 	assert.ErrorContains(t, err, "requires OpenBaoCluster owner proof")
 
 	installed := cluster.Status.EnsureInstallation()
 	installed.Voters = &openbaov1alpha1.InstalledPool{StatefulSetUID: "voters"}
 	installed.Readers = &openbaov1alpha1.InstalledPool{StatefulSetUID: "readers"}
-	requeue, err := r.reconcileDisabledReadReplicas(context.Background(), logr.Discard(), cluster, reads)
+	requeue, err := r.reconcileDrainedReaders(context.Background(), logr.Discard(), cluster, reads)
 	assert.NoError(t, err)
 	assert.True(t, requeue)
 	assert.Equal(t, "voters", installed.Voters.StatefulSetUID)
@@ -593,6 +597,20 @@ func TestReconcileDisabledReadReplicas_RequeuesUntilDrained(t *testing.T) {
 
 	err = k8sClient.Get(context.Background(), types.NamespacedName{Namespace: cluster.Namespace, Name: readConfig.Name}, &corev1.ConfigMap{})
 	assert.NoError(t, err)
+
+	// A missing StatefulSet can indicate a repair, not a completed drain.
+	require.NoError(t, k8sClient.Delete(t.Context(), updatedSTS))
+	claim := &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Namespace: cluster.Namespace, Name: "data-" + readSpec.Name + "-0"}}
+	require.NoError(t, k8sClient.Create(t.Context(), claim))
+	reads.sts = nil
+	_, err = r.reconcileDrainedReaders(t.Context(), logr.Discard(), cluster, reads)
+	require.ErrorContains(t, err, "cannot confirm the reader pool drained")
+	require.Equal(t, "readers", installed.Readers.StatefulSetUID)
+	require.NoError(t, k8sClient.Delete(t.Context(), claim))
+	wait, err := r.reconcileDrainedReaders(t.Context(), logr.Discard(), cluster, reads)
+	require.NoError(t, err)
+	require.True(t, wait)
+	require.Nil(t, installed.Readers)
 }
 
 func TestInfraReconciler_ResolveOIDC_LazyDiscoveryForSelfInit(t *testing.T) {

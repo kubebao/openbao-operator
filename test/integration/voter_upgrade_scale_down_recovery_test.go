@@ -531,6 +531,13 @@ func TestScaleDownAfterFrozenUpgradePublication(t *testing.T) {
 }
 
 func TestReaderWithdrawalRetiresIdentityBeforeDeletion(t *testing.T) {
+	for _, mode := range []string{"removed", "removed with upgrade", "zero"} {
+		t.Run(mode, func(t *testing.T) { checkReaderWithdrawal(t, mode) })
+	}
+}
+
+func checkReaderWithdrawal(t *testing.T, mode string) {
+	t.Helper()
 	f := newVoterScaleDownFixtureWithSetup(t, 3, func(c *api.OpenBaoCluster) {
 		c.Spec.ReadReplicas = &api.ReadReplicaConfig{Replicas: 1}
 	})
@@ -540,11 +547,18 @@ func TestReaderWithdrawalRetiresIdentityBeforeDeletion(t *testing.T) {
 	f.raft.readers = 1
 	reader := f.reportReadyReadPool(t)
 	key := client.ObjectKeyFromObject(reader)
-	f.reconcile(t)
+	f.reportSettledPool(t, f.reconcile(t))
 	require.NotNil(t, c.Status.Installation().Readers)
 	require.Equal(t, string(reader.UID), c.Status.Installation().Readers.StatefulSetUID)
 	c.Spec.ReadReplicas = nil
-	require.NoError(t, k8sClient.Update(ctx, c))
+	if mode == "zero" {
+		c.Spec.ReadReplicas = &api.ReadReplicaConfig{Replicas: 0}
+	}
+	if mode == "removed with upgrade" {
+		f.updateVersion(t, scaleDownTargetVersion)
+	} else {
+		require.NoError(t, k8sClient.Update(ctx, c))
+	}
 	f.reconcile(t)
 	require.Equal(t, [][2]int32{{1, 0}}, reads.steps)
 	require.NoError(t, k8sClient.Get(ctx, key, reader))
@@ -577,8 +591,26 @@ func TestReaderWithdrawalRetiresIdentityBeforeDeletion(t *testing.T) {
 	require.NoError(t, k8sClient.Get(ctx, client.ObjectKeyFromObject(c), c))
 	require.Nil(t, c.Status.Installation().Readers)
 	require.NotNil(t, c.Status.Installation().Voters)
-	f.reconcile(t)
-	require.True(t, apierrors.IsNotFound(k8sClient.Get(ctx, key, &appsv1.StatefulSet{})))
+	if mode == "zero" {
+		// Deleting the empty StatefulSet must not leave the former UID
+		// attached to an installation with no reader claims.
+		require.NoError(t, owner.Delete(ctx, reader))
+		f.reconcile(t)
+		empty := &appsv1.StatefulSet{}
+		require.NoError(t, k8sClient.Get(ctx, key, empty))
+		require.Zero(t, *empty.Spec.Replicas)
+	} else {
+		updated := f.reconcile(t)
+		require.True(t, apierrors.IsNotFound(k8sClient.Get(ctx, key, &appsv1.StatefulSet{})))
+		if mode == "removed with upgrade" {
+			require.Equal(t, f.original.UID, updated.UID)
+			require.Equal(t, f.original.Annotations[constants.AnnotationResolvedMainImage], updated.Annotations[constants.AnnotationResolvedMainImage], "deleting drained readers must precede upgrade publication")
+			updated = f.reconcile(t)
+			require.Equal(t, c.Spec.Image, updated.Annotations[constants.AnnotationResolvedMainImage])
+			require.Equal(t, [][2]int32{{1, 0}}, reads.steps)
+			return
+		}
+	}
 
 	c.Spec.ReadReplicas = &api.ReadReplicaConfig{Replicas: 1}
 	require.NoError(t, k8sClient.Update(ctx, c))
