@@ -44,6 +44,10 @@ func TestRegisterBlueGreenBootstrap(t *testing.T) {
 			p.OwnerReferences[0].UID = "older-set"
 			return nil
 		}, false},
+		{"settled without an owned Pod", api.UpdateStrategyBlueGreen, func(_ *appsv1.StatefulSet, p *corev1.Pod) client.Object {
+			p.OwnerReferences[0].UID = "older-set"
+			return nil
+		}, false},
 		{"ambiguous revision", api.UpdateStrategyBlueGreen, func(s *appsv1.StatefulSet, _ *corev1.Pod) client.Object {
 			other := s.DeepCopy()
 			other.Name = "bao-previous-pool"
@@ -65,20 +69,7 @@ func TestRegisterBlueGreenBootstrap(t *testing.T) {
 			c.Spec.Replicas = 3
 			c.Status.Initialized = true
 			c.Status.AcceptedUpgradeStrategy = tc.accepted
-			set := &appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{
-				Name: "bao-original", Namespace: c.Namespace, UID: "set", Labels: resourceidentity.Labels(c),
-				OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(c, api.GroupVersion.WithKind("OpenBaoCluster"))},
-				Annotations:     map[string]string{constants.AnnotationOpenBaoOwnerUID: string(c.UID), constants.AnnotationVoterTemplateVersion: version, constants.AnnotationResolvedMainImage: image},
-			}}
-			set.Spec.Template.Labels = map[string]string{constants.LabelOpenBaoRevision: "original"}
-			set.Spec.Replicas = ptr.To(int32(1))
-			set.Spec.UpdateStrategy.Type = appsv1.OnDeleteStatefulSetStrategyType
-			set.Spec.Template.Spec.Containers = []corev1.Container{{Name: constants.ContainerBao, Image: image}}
-			set.Status = appsv1.StatefulSetStatus{CurrentRevision: "r1", UpdateRevision: "r1", Replicas: 1, ReadyReplicas: 1}
-			p := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: set.Name + "-0", UID: "pod", Namespace: c.Namespace,
-				Labels:          map[string]string{portopenbao.LabelVersion: version},
-				OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(set, appsv1.SchemeGroupVersion.WithKind("StatefulSet"))},
-			}}
+			set, p := registrationPool(c, "original", version)
 			objs := []client.Object{c, set, p}
 			if tc.prepare != nil {
 				if extra := tc.prepare(set, p); extra != nil {
@@ -88,9 +79,14 @@ func TestRegisterBlueGreenBootstrap(t *testing.T) {
 			k := fake.NewClientBuilder().WithScheme(scheme).WithObjects(objs...).WithStatusSubresource(c).Build()
 			apps := NewApplications(ApplicationsConfig{Client: k, APIReader: k})
 			registered, err := apps.RegisterVersion(t.Context(), c)
-			if tc.name == "ambiguous revision" {
+			switch tc.name {
+			case "settled without an owned Pod", "foreign pod":
+				require.ErrorContains(t, err, "no owned Pods")
+			case "ambiguous revision":
 				require.ErrorContains(t, err, "multiple voter StatefulSets")
-			} else {
+			case "missing owner marker":
+				require.ErrorContains(t, err, "unverified voter StatefulSet")
+			default:
 				require.NoError(t, err)
 			}
 			require.Equal(t, tc.registered, registered)
@@ -106,6 +102,93 @@ func TestRegisterBlueGreenBootstrap(t *testing.T) {
 			require.Equal(t, set.Name, portworkload.StableVoterStatefulSetName(&after))
 			require.Equal(t, image, after.Status.BlueGreen.BlueImage)
 			require.False(t, awaitingVersion(&after))
+		})
+	}
+}
+
+func registrationPool(c *api.OpenBaoCluster, revision, version string) (*appsv1.StatefulSet, *corev1.Pod) {
+	image := constants.GetOpenBaoImage(version)
+	set := &appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{
+		Name: resourceidentity.VoterStatefulSetName(c, revision), Namespace: c.Namespace, UID: "set", Labels: resourceidentity.Labels(c),
+		OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(c, api.GroupVersion.WithKind("OpenBaoCluster"))},
+		Annotations:     map[string]string{constants.AnnotationOpenBaoOwnerUID: string(c.UID), constants.AnnotationVoterTemplateVersion: version, constants.AnnotationResolvedMainImage: image},
+	}}
+	set.Spec.Template.Labels = map[string]string{constants.LabelOpenBaoRevision: revision}
+	set.Spec.Replicas = ptr.To(int32(1))
+	set.Spec.UpdateStrategy.Type = appsv1.OnDeleteStatefulSetStrategyType
+	set.Spec.Template.Spec.Containers = []corev1.Container{{Name: constants.ContainerBao, Image: image}}
+	set.Status = appsv1.StatefulSetStatus{CurrentRevision: "r1", UpdateRevision: "r1", Replicas: 1, ReadyReplicas: 1}
+	p := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: set.Name + "-0", UID: "pod", Namespace: c.Namespace,
+		Labels:          resourceidentity.VoterPodSelectorLabelsWithRevision(c, revision),
+		OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(set, appsv1.SchemeGroupVersion.WithKind("StatefulSet"))},
+	}}
+
+	p.Labels[portopenbao.LabelVersion] = version
+	return set, p
+}
+
+func TestRegisterLegacyBluePublication(t *testing.T) {
+	const version = "2.7.3"
+	scheme := runtime.NewScheme()
+	require.NoError(t, api.AddToScheme(scheme))
+	require.NoError(t, appsv1.AddToScheme(scheme))
+	require.NoError(t, corev1.AddToScheme(scheme))
+	for _, tc := range []struct {
+		name, revision, current    string
+		recorded, noPod, ambiguous bool
+		wantError                  string
+	}{
+		{name: "adopt a revisioned pool without a baseline", revision: "observed"},
+		{name: "spelling change", current: version},
+		{name: "no pod", current: version, noPod: true, wantError: "no owned Pods"},
+		{name: "another pool", current: version, ambiguous: true, wantError: "multiple voter StatefulSets"},
+		{name: "recorded original name", current: version, ambiguous: true, recorded: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := &api.OpenBaoCluster{ObjectMeta: metav1.ObjectMeta{Name: "bao", Namespace: "test", UID: "cluster", Generation: 2}}
+			c.Spec.Upgrade = &api.UpgradeConfig{Strategy: api.UpdateStrategyBlueGreen}
+			c.Spec.Version = "v" + version
+			c.Status.Initialized = true
+			c.Status.AcceptedUpgradeStrategy = api.UpdateStrategyBlueGreen
+			c.Status.BlueGreen = &api.BlueGreenStatus{Phase: api.PhaseIdle, BlueImage: "outdated", PreUpgradeSnapshotJobName: "saved"}
+			c.Status.CurrentVersion = tc.current
+			if tc.recorded {
+				c.Status.SetServingVoters(&api.VoterPoolIdentity{})
+				c.Status.BlueGreen.BlueImage = constants.GetOpenBaoImage(version)
+			}
+			s, p := registrationPool(c, tc.revision, version)
+			objs := []client.Object{c, s}
+			if !tc.noPod {
+				objs = append(objs, p)
+			}
+			if tc.ambiguous {
+				other, _ := registrationPool(c, "second", version)
+				other.UID = "second-set"
+				objs = append(objs, other)
+			}
+			k := fake.NewClientBuilder().WithScheme(scheme).WithObjects(objs...).WithStatusSubresource(c).Build()
+			apps := NewApplications(ApplicationsConfig{Client: k, APIReader: k})
+			registered, err := apps.RegisterVersion(t.Context(), c)
+			var after api.OpenBaoCluster
+			require.NoError(t, k.Get(t.Context(), client.ObjectKeyFromObject(c), &after))
+			if tc.wantError != "" {
+				require.ErrorContains(t, err, tc.wantError)
+				require.False(t, registered)
+				require.Nil(t, after.Status.ServingVoters())
+				require.Equal(t, tc.current, after.Status.CurrentVersion)
+				return
+			}
+			require.NoError(t, err)
+			require.True(t, registered)
+			want := c.Spec.Version
+			if tc.current == "" {
+				want = version
+			}
+			require.Equal(t, want, after.Status.CurrentVersion)
+			require.Equal(t, &api.VoterPoolIdentity{Revision: tc.revision}, after.Status.ServingVoters())
+			require.Equal(t, tc.revision, after.Status.BlueGreen.BlueRevision)
+			require.Equal(t, constants.GetOpenBaoImage(version), after.Status.BlueGreen.BlueImage)
+			require.Equal(t, "saved", after.Status.BlueGreen.PreUpgradeSnapshotJobName)
 		})
 	}
 }

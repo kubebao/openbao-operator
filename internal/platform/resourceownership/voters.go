@@ -64,29 +64,29 @@ func IsVoterSet(cluster *api.OpenBaoCluster, set *appsv1.StatefulSet) bool {
 
 // DiscoverVoters verifies a sole publication before a legacy cluster can
 // record its serving identity. Pod labels alone cannot prove ownership.
-func DiscoverVoters(ctx context.Context, reader client.Reader, cluster *api.OpenBaoCluster) (*appsv1.StatefulSet, []corev1.Pod, error) {
+func DiscoverVoters(ctx context.Context, reader client.Reader, cluster *api.OpenBaoCluster) (*appsv1.StatefulSet, error) {
 	set, err := SoleVoterSet(ctx, reader, cluster)
 	if err != nil || set == nil {
-		return nil, nil, err
+		return nil, err
 	}
 	if !IsVoterSet(cluster, set) {
-		return nil, nil, fmt.Errorf("cannot adopt unverified voter StatefulSet %s", set.Name)
+		return nil, fmt.Errorf("cannot adopt unverified voter StatefulSet %s", set.Name)
 	}
 	var pods corev1.PodList
 	if err := reader.List(ctx, &pods, client.InNamespace(cluster.Namespace), client.MatchingLabels(resourceidentity.Labels(cluster))); err != nil {
-		return nil, nil, fmt.Errorf("list Pods for voter adoption: %w", err)
+		return nil, fmt.Errorf("list Pods for voter adoption: %w", err)
 	}
 	if pods.Continue != "" || ptr.Deref(pods.RemainingItemCount, 0) != 0 {
-		return nil, nil, fmt.Errorf("incomplete Pod list for voter StatefulSet %s", set.Name)
+		return nil, fmt.Errorf("incomplete Pod list for voter StatefulSet %s", set.Name)
 	}
 	for i := range pods.Items {
 		pod := &pods.Items[i]
 		if pod.DeletionTimestamp == nil && IsStatefulSetPod(pod, set) {
-			return set, pods.Items, nil
+			return set, nil
 		}
 	}
 	if !cluster.Status.Initialized && cluster.Status.CurrentVersion == "" && set.Spec.UpdateStrategy.Type == appsv1.OnDeleteStatefulSetStrategyType {
-		return set, nil, nil
+		return set, nil
 	}
-	return nil, nil, fmt.Errorf("no owned Pods confirm voter StatefulSet %s", set.Name)
+	return nil, fmt.Errorf("no owned Pods confirm voter StatefulSet %s", set.Name)
 }

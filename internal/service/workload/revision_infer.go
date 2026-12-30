@@ -19,23 +19,21 @@ import (
 // recorded its revision. An edited spec cannot identify the original set.
 // Never choose between two voter pools on the basis of readiness alone.
 func InitialBluePool(ctx context.Context, reader client.Reader, cluster *openbaov1alpha1.OpenBaoCluster) (*appsv1.StatefulSet, *openbaov1alpha1.BlueGreenStatus, error) {
-	only, err := resourceownership.SoleVoterSet(ctx, reader, cluster)
-	if err != nil || only == nil {
+	set, err := resourceownership.DiscoverVoters(ctx, reader, cluster)
+	if err != nil || set == nil {
 		return nil, nil, err
 	}
-	blue := initialBlueStatus(cluster, only)
-	if blue == nil {
-		return nil, nil, nil
+	if blue := initialBlueStatus(set); blue != nil {
+		return set, blue, nil
 	}
-	return only, blue, nil
+	return nil, nil, nil
 }
 
-func initialBlueStatus(cluster *openbaov1alpha1.OpenBaoCluster, set *appsv1.StatefulSet) *openbaov1alpha1.BlueGreenStatus {
-	if set.Spec.UpdateStrategy.Type != appsv1.OnDeleteStatefulSetStrategyType {
-		return nil
-	}
-	revision, image := ownedStatefulSetRevision(cluster, set)
-	if revision == "" {
+// The caller checks the StatefulSet owner before interpreting its template.
+func initialBlueStatus(set *appsv1.StatefulSet) *openbaov1alpha1.BlueGreenStatus {
+	revision := set.Spec.Template.Labels[constants.LabelOpenBaoRevision]
+	image := strings.TrimSpace(portworkload.OpenBaoContainerImage(&set.Spec.Template.Spec))
+	if set.Spec.UpdateStrategy.Type != appsv1.OnDeleteStatefulSetStrategyType || revision == "" || image == "" {
 		return nil
 	}
 	return &openbaov1alpha1.BlueGreenStatus{Phase: openbaov1alpha1.PhaseIdle, BlueRevision: revision, BlueImage: image}
@@ -49,7 +47,7 @@ func resolveBluePublication(ctx context.Context, reader client.Reader, cluster *
 		return observedServingImage(ctx, reader, cluster, portworkload.ServingVoterPool(&cluster.Status).Revision)
 	}
 
-	set, pods, err := resourceownership.DiscoverVoters(ctx, reader, cluster)
+	set, err := resourceownership.DiscoverVoters(ctx, reader, cluster)
 	if err != nil || set == nil {
 		return "", "", err
 	}
@@ -61,7 +59,7 @@ func resolveBluePublication(ctx context.Context, reader client.Reader, cluster *
 		return "", "", fmt.Errorf("cannot adopt voter StatefulSet %s without a verified Blue revision", set.Name)
 	}
 
-	return rev, inferredBlueImageReference(cluster, set, pods, image), nil
+	return rev, image, nil
 }
 
 func observedServingImage(ctx context.Context, reader client.Reader, cluster *openbaov1alpha1.OpenBaoCluster, revision string) (string, string, error) {
@@ -114,12 +112,4 @@ func inferredBlueImageReference(cluster *openbaov1alpha1.OpenBaoCluster, set *ap
 	default:
 		return ""
 	}
-}
-
-func ownedStatefulSetRevision(cluster *openbaov1alpha1.OpenBaoCluster, set *appsv1.StatefulSet) (string, string) {
-	image := strings.TrimSpace(portworkload.OpenBaoContainerImage(&set.Spec.Template.Spec))
-	if image == "" || !resourceownership.IsVoterSet(cluster, set) {
-		return "", ""
-	}
-	return set.Spec.Template.Labels[constants.LabelOpenBaoRevision], image
 }

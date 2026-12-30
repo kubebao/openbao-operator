@@ -483,6 +483,9 @@ func TestIdleStrategyAdoptsOnlyAnObservedPool(t *testing.T) {
 			c := healthyStrategyTransitionCluster(strategy, strategy, "")
 			name := resourceidentity.VoterStatefulSetName(c, tc.revision)
 			set := steadyStrategyStatefulSet(c, name, tc.revision, "published")
+			if !tc.registered {
+				c.Status.BlueGreen.BlueImage = "outdated"
+			}
 			if tc.registered {
 				c.Status.SetServingVoters(&openbaov1alpha1.VoterPoolIdentity{})
 			}
@@ -505,6 +508,8 @@ func TestIdleStrategyAdoptsOnlyAnObservedPool(t *testing.T) {
 			require.NoError(t, err)
 			require.NotNil(t, c.Status.ServingVoters())
 			require.Equal(t, tc.revision, c.Status.ServingVoters().Revision)
+			require.Equal(t, set.Spec.Template.Spec.Containers[0].Image, c.Status.BlueGreen.BlueImage)
+			require.Equal(t, "preserved-history", c.Status.BlueGreen.PreUpgradeSnapshotJobName)
 		})
 	}
 }

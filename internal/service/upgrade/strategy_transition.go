@@ -116,29 +116,40 @@ func (m *StrategyTransitionManager) adoptServingPool(ctx context.Context, cluste
 	if status.CurrentVersion == "" || status.ServingVoters() != nil {
 		return nil
 	}
-	pool := portworkload.ServingVoterPool(status)
 	bg := status.BlueGreen
-	if bg == nil {
-		if status.AcceptedUpgradeStrategy != openbaov1alpha1.UpdateStrategyRollingUpdate {
-			return nil
-		}
-	} else if bg.Commitment != nil {
+	if (bg == nil && status.AcceptedUpgradeStrategy != openbaov1alpha1.UpdateStrategyRollingUpdate) || (bg != nil && bg.Commitment != nil) {
 		return nil
-	} else if idleGreen(bg) && pool == (openbaov1alpha1.VoterPoolIdentity{}) {
-		// In legacy Idle status an empty Blue revision could mean that
-		// discovery never finished. It is not proof of the original pool.
-		set, _, err := resourceownership.DiscoverVoters(ctx, m.reader, cluster)
-		if err != nil {
-			return err
-		}
-		if set == nil {
-			return fmt.Errorf("no voter StatefulSet confirms the legacy serving pool")
-		}
-		pool.Revision = set.Spec.Template.Labels[constants.LabelOpenBaoRevision]
-		bg.BlueRevision = pool.Revision
 	}
+	if _, err := AdoptLegacyBlue(ctx, m.reader, cluster); err != nil {
+		return err
+	}
+	pool := portworkload.ServingVoterPool(status)
 	status.SetServingVoters(&pool)
 	return nil
+}
+
+// AdoptLegacyBlue recovers the revision and image together when an older
+// Idle record cannot distinguish the original name from missing status.
+// A recorded serving identity always wins, including the original name.
+func AdoptLegacyBlue(ctx context.Context, reader client.Reader, cluster *openbaov1alpha1.OpenBaoCluster) (*appsv1.StatefulSet, error) {
+	status := &cluster.Status
+	bg := status.BlueGreen
+	if bg == nil || !idleGreen(bg) || status.ServingVoters() != nil || portworkload.ServingVoterPool(status) != (openbaov1alpha1.VoterPoolIdentity{}) {
+		return nil, nil
+	}
+	set, err := resourceownership.DiscoverVoters(ctx, reader, cluster)
+	if err != nil {
+		return nil, err
+	}
+	if set == nil {
+		return nil, fmt.Errorf("no voter StatefulSet confirms the legacy serving pool")
+	}
+	image := strings.TrimSpace(portworkload.OpenBaoContainerImage(&set.Spec.Template.Spec))
+	if image == "" {
+		return nil, fmt.Errorf("no OpenBao image in voter StatefulSet %s", set.Name)
+	}
+	bg.BlueRevision, bg.BlueImage = set.Spec.Template.Labels[constants.LabelOpenBaoRevision], image
+	return set, nil
 }
 
 func blockedStrategyTransition(err error) error {

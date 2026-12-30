@@ -220,10 +220,7 @@ func bootstrapVoterSet(ctx context.Context, reader client.Reader, cluster *api.O
 	if set.Name == cluster.Name && cluster.Status.AcceptedUpgradeStrategy == api.UpdateStrategyBlueGreen {
 		return nil, nil
 	}
-	if set.Name != cluster.Name && initialBlueStatus(cluster, set) == nil {
-		return nil, nil
-	}
-	if !resourceownership.IsVoterSet(cluster, set) {
+	if !resourceownership.IsVoterSet(cluster, set) || (set.Name != cluster.Name && initialBlueStatus(set) == nil) {
 		return nil, nil
 	}
 	return set, nil

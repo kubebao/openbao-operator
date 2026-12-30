@@ -52,7 +52,10 @@ func (a *Applications) RegisterVersion(ctx context.Context, cluster *api.OpenBao
 // the bootstrap revision. Recover it on the private registration copy so the
 // version and revision come from one publication and reach status together.
 func registrationPublication(ctx context.Context, reader client.Reader, target *api.OpenBaoCluster) (*appsv1.StatefulSet, error) {
-	if target.Status.CurrentVersion == "" && target.Status.BlueGreen == nil && target.Status.AcceptedUpgradeStrategy != api.UpdateStrategyRollingUpdate {
+	if set, err := upgrade.AdoptLegacyBlue(ctx, reader, target); set != nil || err != nil {
+		return set, err
+	}
+	if target.Status.ServingVoters() == nil && target.Status.CurrentVersion == "" && target.Status.BlueGreen == nil && target.Status.AcceptedUpgradeStrategy != api.UpdateStrategyRollingUpdate {
 		sts, blue, err := workload.InitialBluePool(ctx, reader, target)
 		if err != nil || blue != nil || target.Status.AcceptedUpgradeStrategy == api.UpdateStrategyBlueGreen {
 			target.Status.BlueGreen = blue
