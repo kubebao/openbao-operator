@@ -233,30 +233,6 @@ func RaftServerMatchesRevision(nodeID string, address string, clusterName string
 	return false
 }
 
-// ReplicaOrdinals expands a replica count into ordinal indexes.
-func ReplicaOrdinals(replicas int32) []int32 {
-	if replicas <= 0 {
-		return nil
-	}
-	ordinals := make([]int32, 0, replicas)
-	for i := int32(0); i < replicas; i++ {
-		ordinals = append(ordinals, i)
-	}
-	return ordinals
-}
-
-// AttemptOrdinals expands an attempt count into indexes.
-func AttemptOrdinals(maxAttempts int) []int {
-	if maxAttempts <= 0 {
-		return nil
-	}
-	ordinals := make([]int, 0, maxAttempts)
-	for i := 0; i < maxAttempts; i++ {
-		ordinals = append(ordinals, i)
-	}
-	return ordinals
-}
-
 // IsBenignJoinError reports whether a join failure is a harmless already-joined
 // condition.
 func IsBenignJoinError(err error) bool {

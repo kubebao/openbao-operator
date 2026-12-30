@@ -90,8 +90,7 @@ func EnsureGreenLeaderBySteppingDownBlueWithFuncs(
 	waitForLeader LeaderTransferWaitFunc,
 ) (LeaderTransferClient, error) {
 	attempts := policy.transferAttempts()
-	bluePrefix := fmt.Sprintf("%s-%s-", cfg.ClusterName, cfg.BlueRevision)
-	for _, attempt := range AttemptOrdinals(attempts) {
+	for attempt := range attempts {
 		client, err := resolveClient(ctx, leaderURL)
 		if err != nil {
 			return nil, transferFailure("ResolveCurrentLeader", err)
@@ -102,15 +101,15 @@ func EnsureGreenLeaderBySteppingDownBlueWithFuncs(
 		}
 		leaderID, isBlue := raftLeaderInfo(config, cfg)
 		if leaderID == "" {
-			return nil, transferFailure("InspectRaftConfig", errors.New("raft leader not found in configuration"))
+			return nil, transferFailure("InspectRaftConfig", errors.New("expected one voting leader in Blue or Green in the Raft configuration"))
 		}
 		log := logger.WithValues("attempt", attempt+1, "max_retries", attempts)
 		if !isBlue {
-			log.Info("Leader is not Blue (assumed Green), proceeding to demotion", "state", "ValidateGreenLeader")
+			log.Info("Confirmed a Green leader before demoting Blue", "state", "ValidateGreenLeader")
 			return client, nil
 		}
 		log.Info("Current leader is Blue", "leader_id", leaderID, "state", "InspectRaftConfig")
-		if err := DemoteBlueVotersExceptLeader(ctx, logger, cfg, client, config, leaderID, bluePrefix); err != nil {
+		if err := DemoteBlueVotersExceptLeader(ctx, logger, cfg, client, config, leaderID); err != nil {
 			return nil, transferFailure("BiasElection", err)
 		}
 		// A retryable step-down error may have followed a successful election.
@@ -137,22 +136,30 @@ func (cfg *ExecutorConfig) isBlueServer(server portopenbao.RaftServer) bool {
 	return RaftServerMatchesRevision(server.NodeID, server.Address, cfg.ClusterName, cfg.BlueRevision, cfg.blueReplicaCount())
 }
 
-// raftLeaderInfo returns the leader and whether it belongs to the
-// configured Blue workload. Exact expected pod names are required because the
-// original unrevisioned StatefulSet prefix also prefixes revisioned Green Pods.
+// Check the entire configuration before demoting any peer. A leader outside
+// Blue might belong to a prior attempt. Its absence from Blue cannot prove
+// that the intended Green voters have taken over.
 func raftLeaderInfo(config *portopenbao.RaftConfigurationResponse, cfg *ExecutorConfig) (string, bool) {
-	if config == nil || cfg == nil {
+	if config == nil || cfg == nil || cfg.GreenRevision == "" {
 		return "", false
 	}
-
+	var leader string
+	var blueLeader bool
 	for _, server := range config.Config.Servers {
+		blue := cfg.isBlueServer(server)
+		green := RaftServerMatchesRevision(server.NodeID, server.Address, cfg.ClusterName, cfg.GreenRevision, cfg.ClusterReplicas)
+		if blue && green {
+			return "", false
+		}
 		if !server.Leader {
 			continue
 		}
-		return server.NodeID, cfg.isBlueServer(server)
+		if leader != "" || !server.Voter || server.NodeID == "" || (!blue && !green) {
+			return "", false
+		}
+		leader, blueLeader = server.NodeID, blue
 	}
-
-	return "", false
+	return leader, blueLeader
 }
 
 // DemoteBlueVotersExceptLeader demotes non-leader Blue voters to bias a Green
@@ -164,7 +171,6 @@ func DemoteBlueVotersExceptLeader(
 	client RaftPeerDemoter,
 	config *portopenbao.RaftConfigurationResponse,
 	leaderID string,
-	bluePrefix string,
 ) error {
 	if client == nil || config == nil {
 		return nil
@@ -174,14 +180,7 @@ func DemoteBlueVotersExceptLeader(
 		if !server.Voter || server.NodeID == leaderID {
 			continue
 		}
-		isBlue := cfg.isBlueServer(server)
-		// Retain the prefix-based contract for older direct callers that did not
-		// populate BlueRevision. Production passes "<cluster>--" for an
-		// unrevisioned Blue workload and therefore uses exact expected pod names.
-		if cfg.BlueRevision == "" && bluePrefix != "" && bluePrefix != cfg.ClusterName+"--" {
-			isBlue = strings.HasPrefix(server.NodeID, bluePrefix) || strings.Contains(server.Address, bluePrefix)
-		}
-		if !isBlue {
+		if !cfg.isBlueServer(server) {
 			continue
 		}
 
@@ -342,7 +341,7 @@ func DemoteAllBluePods(ctx context.Context, logger logr.Logger, cfg *ExecutorCon
 		return fmt.Errorf("client is required to demote Blue pods")
 	}
 
-	for _, i := range ReplicaOrdinals(cfg.blueReplicaCount()) {
+	for i := range cfg.blueReplicaCount() {
 		bluePodName := RevisionPodName(cfg.ClusterName, cfg.BlueRevision, i)
 		logger.V(1).Info("Demoting Blue pod to non-voter", "pod_name", bluePodName)
 		if err := client.DemoteRaftPeer(ctx, bluePodName); err != nil {

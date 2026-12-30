@@ -36,7 +36,7 @@ func runRollingStepDownLeaderWithFuncs(
 ) error {
 	attempts := policy.transferAttempts()
 
-	for _, attempt := range AttemptOrdinals(attempts) {
+	for attempt := range attempts {
 		log := logger.WithValues("attempt", attempt+1, "max_attempts", attempts)
 
 		leaderURL, err := findLeader(ctx, cfg, cfg.BlueRevision)
@@ -119,7 +119,7 @@ func RunBlueGreenJoinGreenNonVoters(ctx context.Context, logger logr.Logger, cfg
 		return fmt.Errorf("failed to authenticate: %w", err)
 	}
 
-	for _, i := range ReplicaOrdinals(cfg.ClusterReplicas) {
+	for i := range cfg.ClusterReplicas {
 		greenPodURL := PodURL(cfg, cfg.GreenRevision, i)
 		logger.V(1).Info("Joining Green pod as non-voter", "green_pod_url", greenPodURL)
 		client, err := newAuthenticatedClient(ctx, cfg, factory, greenPodURL, token)
@@ -367,7 +367,7 @@ func RunBlueGreenPromoteGreenVoters(ctx context.Context, logger logr.Logger, cfg
 		)
 	}
 
-	for _, i := range ReplicaOrdinals(cfg.ClusterReplicas) {
+	for i := range cfg.ClusterReplicas {
 		greenPodName := RevisionPodName(cfg.ClusterName, cfg.GreenRevision, i)
 
 		if isVoter, found := voterStatus[greenPodName]; found {

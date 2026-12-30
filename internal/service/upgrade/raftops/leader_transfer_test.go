@@ -24,6 +24,7 @@ const (
 type transferPeer struct {
 	calls     *[]string
 	leader    string
+	members   []portopenbao.RaftServer
 	readErr   error
 	demoteErr error
 	stepErr   error
@@ -33,6 +34,9 @@ func (p *transferPeer) ReadRaftConfiguration(context.Context) (*portopenbao.Raft
 	*p.calls = append(*p.calls, "read")
 	if p.readErr != nil {
 		return nil, p.readErr
+	}
+	if p.members != nil {
+		return &portopenbao.RaftConfigurationResponse{Config: portopenbao.RaftConfiguration{Servers: p.members}}, nil
 	}
 	return &portopenbao.RaftConfigurationResponse{Config: portopenbao.RaftConfiguration{
 		Servers: []portopenbao.RaftServer{
@@ -52,6 +56,38 @@ func (p *transferPeer) DemoteRaftPeer(_ context.Context, id string) error {
 func (p *transferPeer) StepDown(context.Context) error {
 	*p.calls = append(*p.calls, "step down")
 	return p.stepErr
+}
+
+func TestTransferRequiresUnambiguousMembership(t *testing.T) {
+	t.Parallel()
+	cfg := &ExecutorConfig{ClusterName: "vault", GreenRevision: testGreenRevision, ClusterReplicas: 3, BlueReplicas: 5}
+	green := portopenbao.RaftServer{NodeID: "vault-green-0", Leader: true, Voter: true}
+	blue := portopenbao.RaftServer{NodeID: "vault-4", Leader: true, Voter: true}
+	for _, tc := range []struct {
+		name    string
+		servers []portopenbao.RaftServer
+	}{
+		{"different pool", []portopenbao.RaftServer{{NodeID: "vault-other-1", Leader: true, Voter: true}}},
+		{"outside target", []portopenbao.RaftServer{{NodeID: "vault-green-4", Leader: true, Voter: true}}},
+		{"stale voter count", []portopenbao.RaftServer{{NodeID: "vault-5", Leader: true, Voter: true}}},
+		{"conflicting address", []portopenbao.RaftServer{{NodeID: green.NodeID, Address: "vault-0.vault.default.svc:8201", Leader: true, Voter: true}}},
+		{"not a voter", []portopenbao.RaftServer{{NodeID: green.NodeID, Leader: true}}},
+		{"two leaders", []portopenbao.RaftServer{green, blue}},
+		{"conflicting peer", []portopenbao.RaftServer{blue, {NodeID: "vault-1", Address: "vault-green-1.vault.default.svc:8201", Voter: true}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls []string
+			peer := &transferPeer{calls: &calls, members: tc.servers}
+			client, err := EnsureGreenLeaderBySteppingDownBlueWithFuncs(t.Context(), logr.Discard(), cfg, testGreenLeaderURL0, RetryPolicy{MaxAttempts: 1}, func(context.Context, string) (LeaderTransferClient, error) { return peer, nil }, func(context.Context, logr.Logger, *ExecutorConfig, string) (string, error) {
+				calls = append(calls, "wait")
+				return "", nil
+			})
+			require.Error(t, err)
+			require.Nil(t, client)
+			require.Equal(t, ReasonLeaderTransferStateFailed, ReasonCodeFromError(err))
+			require.Equal(t, []string{"read"}, calls)
+		})
+	}
 }
 
 func TestTransferRechecksMembershipBeforeReturningClient(t *testing.T) {
@@ -172,7 +208,7 @@ func TestDemoteBlueVotersExceptLeader(t *testing.T) {
 		t.Parallel()
 
 		demoter := &demoterStub{}
-		err := DemoteBlueVotersExceptLeader(context.Background(), logr.Discard(), cfg, demoter, config, "vault-blue-0", "vault-blue-")
+		err := DemoteBlueVotersExceptLeader(context.Background(), logr.Discard(), cfg, demoter, config, "vault-blue-0")
 		if err != nil {
 			t.Fatalf("DemoteBlueVotersExceptLeader() error = %v, want nil", err)
 		}
@@ -189,7 +225,7 @@ func TestDemoteBlueVotersExceptLeader(t *testing.T) {
 				"vault-blue-1": errors.New("temporary demote failure"),
 			},
 		}
-		err := DemoteBlueVotersExceptLeader(context.Background(), logr.Discard(), cfg, demoter, config, "vault-blue-0", "vault-blue-")
+		err := DemoteBlueVotersExceptLeader(context.Background(), logr.Discard(), cfg, demoter, config, "vault-blue-0")
 		if err != nil {
 			t.Fatalf("DemoteBlueVotersExceptLeader() error = %v, want nil", err)
 		}
@@ -203,7 +239,7 @@ func TestDemoteBlueVotersExceptLeader(t *testing.T) {
 				"vault-blue-1": portopenbao.NewAPIError("raft demote request failed", http.StatusForbidden, nil),
 			},
 		}
-		err := DemoteBlueVotersExceptLeader(context.Background(), logr.Discard(), cfg, demoter, config, "vault-blue-0", "vault-blue-")
+		err := DemoteBlueVotersExceptLeader(context.Background(), logr.Discard(), cfg, demoter, config, "vault-blue-0")
 		if err == nil {
 			t.Fatalf("DemoteBlueVotersExceptLeader() error = nil, want fatal error")
 		}
@@ -220,6 +256,7 @@ func TestRaftLeaderInfoForRevision(t *testing.T) {
 		ClusterName:     "openbao",
 		BlueRevision:    "blue",
 		ClusterReplicas: 3,
+		GreenRevision:   testGreenRevision,
 	}
 	tests := []struct {
 		name     string
@@ -232,7 +269,7 @@ func TestRaftLeaderInfoForRevision(t *testing.T) {
 		{
 			name: "nil executor config",
 			config: &portopenbao.RaftConfigurationResponse{Config: portopenbao.RaftConfiguration{
-				Servers: []portopenbao.RaftServer{{NodeID: "openbao-blue-0", Leader: true}},
+				Servers: []portopenbao.RaftServer{{NodeID: "openbao-blue-0", Leader: true, Voter: true}},
 			}},
 		},
 		{
@@ -245,7 +282,7 @@ func TestRaftLeaderInfoForRevision(t *testing.T) {
 		{
 			name: "leader is blue by node id",
 			config: &portopenbao.RaftConfigurationResponse{Config: portopenbao.RaftConfiguration{
-				Servers: []portopenbao.RaftServer{{NodeID: "openbao-blue-1", Leader: true}},
+				Servers: []portopenbao.RaftServer{{NodeID: "openbao-blue-1", Leader: true, Voter: true}},
 			}},
 			cfg:      cfg,
 			wantID:   "openbao-blue-1",
@@ -257,7 +294,7 @@ func TestRaftLeaderInfoForRevision(t *testing.T) {
 				Servers: []portopenbao.RaftServer{{
 					NodeID:  "node-1",
 					Address: "https://openbao-blue-2.openbao.default.svc:8201",
-					Leader:  true,
+					Leader:  true, Voter: true,
 				}},
 			}},
 			cfg:      cfg,
@@ -265,9 +302,17 @@ func TestRaftLeaderInfoForRevision(t *testing.T) {
 			wantBlue: true,
 		},
 		{
-			name: "leader is not blue",
+			name: "leader is Green by address",
 			config: &portopenbao.RaftConfigurationResponse{Config: portopenbao.RaftConfiguration{
-				Servers: []portopenbao.RaftServer{{NodeID: "openbao-green-0", Leader: true}},
+				Servers: []portopenbao.RaftServer{{NodeID: "leader-id", Address: "openbao-green-1.openbao.default.svc:8201", Leader: true, Voter: true}},
+			}},
+			cfg:    cfg,
+			wantID: "leader-id",
+		},
+		{
+			name: "leader is Green by node id",
+			config: &portopenbao.RaftConfigurationResponse{Config: portopenbao.RaftConfiguration{
+				Servers: []portopenbao.RaftServer{{NodeID: "openbao-green-0", Leader: true, Voter: true}},
 			}},
 			cfg:    cfg,
 			wantID: "openbao-green-0",
@@ -298,6 +343,7 @@ func TestUnrevisionedBlueIdentityDoesNotMatchRevisionedGreen(t *testing.T) {
 	cfg := &ExecutorConfig{
 		ClusterName:     "vault",
 		ClusterReplicas: 3,
+		GreenRevision:   testGreenRevision,
 	}
 	config := &portopenbao.RaftConfigurationResponse{
 		Config: portopenbao.RaftConfiguration{
@@ -322,7 +368,6 @@ func TestUnrevisionedBlueIdentityDoesNotMatchRevisionedGreen(t *testing.T) {
 		demoter,
 		config,
 		"vault-green-0",
-		"vault--",
 	); err != nil {
 		t.Fatalf("DemoteBlueVotersExceptLeader() error = %v", err)
 	}

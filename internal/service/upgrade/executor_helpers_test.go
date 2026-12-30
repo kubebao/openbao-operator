@@ -12,45 +12,6 @@ import (
 	"github.com/kubebao/openbao-operator/internal/service/upgrade/raftops"
 )
 
-type ordinalNumber interface {
-	~int | ~int32
-}
-
-type ordinalTestCase[N ordinalNumber] struct {
-	name  string
-	input N
-	want  []N
-}
-
-func ordinalCases[N ordinalNumber]() []ordinalTestCase[N] {
-	return []ordinalTestCase[N]{
-		{name: "negative input", input: -1, want: nil},
-		{name: "zero input", input: 0, want: nil},
-		{name: "single value", input: 1, want: []N{0}},
-		{name: "three values", input: 3, want: []N{0, 1, 2}},
-	}
-}
-
-func runOrdinalTests[N ordinalNumber](t *testing.T, name string, fn func(N) []N, tests []ordinalTestCase[N]) {
-	t.Helper()
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-
-			got := fn(tt.input)
-			if len(got) != len(tt.want) {
-				t.Fatalf("len(%s(%d))=%d, want %d", name, tt.input, len(got), len(tt.want))
-			}
-			for i := range tt.want {
-				if got[i] != tt.want[i] {
-					t.Fatalf("%s(%d)[%d]=%d, want %d", name, tt.input, i, got[i], tt.want[i])
-				}
-			}
-		})
-	}
-}
-
 func TestReasonCodeFromContextError(t *testing.T) {
 	t.Parallel()
 
@@ -286,18 +247,6 @@ func TestMaxLeaderSearchAttempts(t *testing.T) {
 			}
 		})
 	}
-}
-
-func TestReplicaOrdinals(t *testing.T) {
-	t.Parallel()
-
-	runOrdinalTests(t, "raftops.ReplicaOrdinals", raftops.ReplicaOrdinals, ordinalCases[int32]())
-}
-
-func TestAttemptOrdinals(t *testing.T) {
-	t.Parallel()
-
-	runOrdinalTests(t, "raftops.AttemptOrdinals", raftops.AttemptOrdinals, ordinalCases[int]())
 }
 
 func TestRevisionPodName(t *testing.T) {

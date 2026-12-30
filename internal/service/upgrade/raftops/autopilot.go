@@ -36,7 +36,7 @@ func EvaluateGreenSyncFromAutopilot(cfg *ExecutorConfig, state *portopenbao.Raft
 		return evaluation
 	}
 
-	for _, i := range ReplicaOrdinals(cfg.ClusterReplicas) {
+	for i := range cfg.ClusterReplicas {
 		greenPodName := RevisionPodName(cfg.ClusterName, cfg.GreenRevision, i)
 		server, found := FindAutopilotServerForPod(state, greenPodName)
 		if !found {
@@ -161,7 +161,7 @@ func CountMissingGreenServers(cfg *ExecutorConfig, config *portopenbao.RaftConfi
 	}
 
 	missing := 0
-	for _, i := range ReplicaOrdinals(cfg.ClusterReplicas) {
+	for i := range cfg.ClusterReplicas {
 		greenPodName := RevisionPodName(cfg.ClusterName, cfg.GreenRevision, i)
 		found := false
 		for _, server := range config.Config.Servers {

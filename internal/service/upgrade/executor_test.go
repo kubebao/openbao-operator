@@ -152,8 +152,8 @@ func TestDemoteBlueVotersExceptLeader(t *testing.T) {
 	cfg := &ExecutorConfig{
 		ClusterName:     "cluster",
 		ClusterReplicas: 3,
+		BlueRevision:    "blue",
 	}
-	bluePrefix := "cluster-blue-"
 	leaderID := "cluster-blue-0"
 
 	config := &portopenbao.RaftConfigurationResponse{
@@ -173,7 +173,7 @@ func TestDemoteBlueVotersExceptLeader(t *testing.T) {
 		},
 	}
 
-	err := raftops.DemoteBlueVotersExceptLeader(context.Background(), logr.Discard(), cfg, demoter, config, leaderID, bluePrefix)
+	err := raftops.DemoteBlueVotersExceptLeader(context.Background(), logr.Discard(), cfg, demoter, config, leaderID)
 	if err != nil {
 		t.Fatalf("raftops.DemoteBlueVotersExceptLeader() unexpected error: %v", err)
 	}
@@ -192,6 +192,7 @@ func TestDemoteBlueVotersExceptLeaderFatal(t *testing.T) {
 	cfg := &ExecutorConfig{
 		ClusterName:     "cluster",
 		ClusterReplicas: 3,
+		BlueRevision:    "blue",
 	}
 	config := &portopenbao.RaftConfigurationResponse{
 		Config: portopenbao.RaftConfiguration{
@@ -214,7 +215,6 @@ func TestDemoteBlueVotersExceptLeaderFatal(t *testing.T) {
 		demoter,
 		config,
 		"cluster-blue-0",
-		"cluster-blue-",
 	)
 	if err == nil {
 		t.Fatalf("raftops.DemoteBlueVotersExceptLeader() error=nil, want fatal demote error")
