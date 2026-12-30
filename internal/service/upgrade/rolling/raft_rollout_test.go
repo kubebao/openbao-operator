@@ -26,7 +26,6 @@ import (
 	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
 	openbaoapi "github.com/kubebao/openbao-operator/internal/platform/testutil/openbao"
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
-	"github.com/kubebao/openbao-operator/internal/service/upgrade"
 	workloadsvc "github.com/kubebao/openbao-operator/internal/service/workload"
 )
 
@@ -131,7 +130,7 @@ func TestRollingPartitionDoesNotReleaseNextVoterWhilePreviousVoterLags(t *testin
 	peer.LastIndex = 10
 	observer.state.Servers["bao-2"] = peer
 	labelRollingLeader(t, m, "bao-0")
-	_, err := m.performPodByPodUpgrade(t.Context(), logr.Discard(), cluster, upgrade.NewMetrics(cluster.Namespace, cluster.Name))
+	_, err := m.performPodByPodUpgrade(t.Context(), logr.Discard(), cluster)
 	require.ErrorIs(t, err, errPartitionRetry)
 	require.NoError(t, m.client.Get(t.Context(), client.ObjectKeyFromObject(sts), sts))
 	require.EqualValues(t, 2, *sts.Spec.UpdateStrategy.RollingUpdate.Partition)
@@ -142,7 +141,7 @@ func TestRollingStartKeepsExistingTemplateRolloutUnownedUntilNewTemplateIsPublis
 	m, cluster, sts, _ := rollingRaftFixture(t, 2)
 	cluster.Status.Upgrade = nil
 	cluster.Generation++
-	err := m.startUpgradeExecutionIfNeeded(t.Context(), logr.Discard(), cluster, nil, "rolling", "")
+	err := m.startUpgradeExecutionIfNeeded(t.Context(), logr.Discard(), cluster, "")
 	require.ErrorIs(t, err, errPartitionRetry)
 	require.Nil(t, cluster.Status.Upgrade, "the outer AdminOps status writer must not persist an unstarted upgrade and stop the existing template rollout")
 	require.NoError(t, m.client.Get(t.Context(), client.ObjectKeyFromObject(sts), sts))
@@ -155,7 +154,7 @@ func TestRollingResumeRequiresRaftCatchupEvenWhenTargetIsAlreadyReady(t *testing
 	peer.Healthy = false
 	peer.LastIndex = 10
 	observer.state.Servers["bao-2"] = peer
-	completed, err := m.performPodByPodUpgrade(t.Context(), logr.Discard(), cluster, upgrade.NewMetrics(cluster.Namespace, cluster.Name))
+	completed, err := m.performPodByPodUpgrade(t.Context(), logr.Discard(), cluster)
 	require.False(t, completed)
 	require.ErrorIs(t, err, errPartitionRetry)
 	require.EqualValues(t, 1, cluster.Status.Upgrade.CurrentPartition)
@@ -172,7 +171,6 @@ func TestRollingFinalPodUsesOneAllVoterConfirmation(t *testing.T) {
 			m, cluster, sts, observer := rollingRaftFixture(t, 1)
 			sts.Spec.UpdateStrategy.RollingUpdate.Partition = ptr.To(int32(0))
 			require.NoError(t, m.client.Update(t.Context(), sts))
-			metrics := upgrade.NewMetrics(cluster.Namespace, cluster.Name)
 
 			reconcile := func(wantComplete bool) {
 				t.Helper()
@@ -181,7 +179,7 @@ func TestRollingFinalPodUsesOneAllVoterConfirmation(t *testing.T) {
 				manager := *m
 				manager.WithVoterRolloutGuard(workloadsvc.NewManager(m.client, m.scheme, "").WithRaftMembershipReader(observer))
 				before := observer.observations
-				_, err := manager.reconcileUpgradeExecution(t.Context(), logr.Discard(), cluster, metrics, "rolling")
+				_, err := manager.reconcileUpgradeExecution(t.Context(), logr.Discard(), cluster)
 				require.NoError(t, err)
 				require.Equal(t, before+1, observer.observations)
 				require.Equal(t, wantComplete, cluster.Status.Upgrade.CompletedAt != nil)
@@ -238,12 +236,11 @@ func TestActivationObservesReleasedVoter(t *testing.T) {
 	m, cluster, sts, observer := rollingRaftFixture(t, 3)
 	sts.Spec.UpdateStrategy.RollingUpdate.Partition = ptr.To(int32(1))
 	require.NoError(t, m.client.Update(ctx, sts))
-	metrics := upgrade.NewMetrics(cluster.Namespace, cluster.Name)
-	complete, err := m.performPodByPodUpgrade(ctx, logr.Discard(), cluster, metrics)
+	complete, err := m.performPodByPodUpgrade(ctx, logr.Discard(), cluster)
 	require.False(t, complete)
 	require.ErrorIs(t, err, errPartitionRetry)
 	observer.refresh()
-	complete, err = m.performPodByPodUpgrade(ctx, logr.Discard(), cluster, metrics)
+	complete, err = m.performPodByPodUpgrade(ctx, logr.Discard(), cluster)
 	require.NoError(t, err)
 	require.False(t, complete)
 	require.NoError(t, m.client.Get(ctx, client.ObjectKeyFromObject(sts), sts))
@@ -257,11 +254,10 @@ func TestActivationRetainsOtherStrategyFields(t *testing.T) {
 	one := intstr.FromInt32(1)
 	sts.Spec.UpdateStrategy.RollingUpdate.MaxUnavailable = &one
 	require.NoError(t, m.client.Update(ctx, sts))
-	metrics := upgrade.NewMetrics(cluster.Namespace, cluster.Name)
-	_, err := m.performPodByPodUpgrade(ctx, logr.Discard(), cluster, metrics)
+	_, err := m.performPodByPodUpgrade(ctx, logr.Discard(), cluster)
 	require.ErrorIs(t, err, errPartitionRetry)
 	observer.refresh()
-	_, err = m.performPodByPodUpgrade(ctx, logr.Discard(), cluster, metrics)
+	_, err = m.performPodByPodUpgrade(ctx, logr.Discard(), cluster)
 	require.NoError(t, err)
 	require.NoError(t, m.client.Get(ctx, client.ObjectKeyFromObject(sts), sts))
 	require.EqualValues(t, 1, *sts.Spec.UpdateStrategy.RollingUpdate.Partition)
@@ -278,13 +274,12 @@ func TestActivationRequiresTransferredLeadership(t *testing.T) {
 	target.Spec.Containers[0].Image = priorVoterImage
 	require.NoError(t, m.client.Update(ctx, target))
 	labelRollingLeader(t, m, "bao-1")
-	metrics := upgrade.NewMetrics(cluster.Namespace, cluster.Name)
 	for _, contact := range []string{"1ms", refreshedRaftContact} {
 		for name, peer := range observer.state.Servers {
 			peer.LastContact = contact
 			observer.state.Servers[name] = peer
 		}
-		done, err := m.performPodByPodUpgrade(ctx, logr.Discard(), cluster, metrics)
+		done, err := m.performPodByPodUpgrade(ctx, logr.Discard(), cluster)
 		require.NoError(t, m.client.Get(ctx, client.ObjectKeyFromObject(sts), sts))
 		require.EqualValues(t, 1, *sts.Spec.UpdateStrategy.RollingUpdate.Partition)
 		require.ErrorIs(t, err, errPartitionRetry)
@@ -320,8 +315,7 @@ func checkLostRelease(t *testing.T, lost error) {
 	target.Spec.Containers[0].Image = priorVoterImage
 	require.NoError(t, m.client.Update(ctx, target))
 	labelRollingLeader(t, m, "bao-0")
-	metrics := upgrade.NewMetrics(cluster.Namespace, cluster.Name)
-	_, err := m.performPodByPodUpgrade(ctx, logr.Discard(), cluster, metrics)
+	_, err := m.performPodByPodUpgrade(ctx, logr.Discard(), cluster)
 	require.ErrorIs(t, err, errPartitionRetry)
 	observer.refresh()
 	patches := 0
@@ -332,13 +326,13 @@ func checkLostRelease(t *testing.T, lost error) {
 			return lost
 		},
 	})
-	result, err := m.reconcileUpgradeExecution(ctx, logr.Discard(), cluster, metrics, string(openbaov1alpha1.UpdateStrategyRollingUpdate))
+	result, err := m.reconcileUpgradeExecution(ctx, logr.Discard(), cluster)
 	require.NoError(t, err)
 	require.NotZero(t, result.RequeueAfter)
 	require.Nil(t, cluster.Status.Upgrade.Failure)
 	require.NoError(t, m.reader.Get(ctx, client.ObjectKeyFromObject(sts), sts))
 	require.EqualValues(t, 2, *sts.Spec.UpdateStrategy.RollingUpdate.Partition)
-	complete, err := m.performPodByPodUpgrade(ctx, logr.Discard(), cluster, metrics)
+	complete, err := m.performPodByPodUpgrade(ctx, logr.Discard(), cluster)
 	require.NoError(t, err)
 	require.False(t, complete)
 	require.Equal(t, target.UID, retryOrderPod(t, m, target.Name).UID)
@@ -365,8 +359,7 @@ func TestActivationRechecksRequest(t *testing.T) {
 			target.Spec.Containers[0].Image = priorVoterImage
 			require.NoError(t, m.client.Update(ctx, target))
 			labelRollingLeader(t, m, "bao-0")
-			metrics := upgrade.NewMetrics(cluster.Namespace, cluster.Name)
-			_, err := m.performPodByPodUpgrade(ctx, logr.Discard(), cluster, metrics)
+			_, err := m.performPodByPodUpgrade(ctx, logr.Discard(), cluster)
 			require.ErrorIs(t, err, errPartitionRetry)
 			observer.refresh()
 			observer.afterRead = func() {
@@ -389,7 +382,7 @@ func TestActivationRechecksRequest(t *testing.T) {
 					require.NoError(t, m.client.Create(ctx, pod))
 				}
 			}
-			done, err := m.performPodByPodUpgrade(ctx, logr.Discard(), cluster, metrics)
+			done, err := m.performPodByPodUpgrade(ctx, logr.Discard(), cluster)
 			require.Equal(t, 2, observer.observations)
 			require.NoError(t, m.reader.Get(ctx, client.ObjectKeyFromObject(sts), sts))
 			require.EqualValues(t, 2, *sts.Spec.UpdateStrategy.RollingUpdate.Partition)

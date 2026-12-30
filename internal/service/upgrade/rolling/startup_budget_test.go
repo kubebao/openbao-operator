@@ -65,14 +65,13 @@ func TestSlowPodReadinessDoesNotAdvanceRollout(t *testing.T) {
 	require.NoError(t, manager.client.Get(t.Context(), client.ObjectKey{Namespace: sts.Namespace, Name: "bao-0"}, pod))
 	pod.Status.Conditions = nil
 	require.NoError(t, manager.client.Status().Update(t.Context(), pod))
-	metrics := upgrade.NewMetrics(cluster.Namespace, cluster.Name)
-	ready, err := manager.performPodByPodUpgrade(t.Context(), testr.New(t), cluster, metrics)
+	ready, err := manager.performPodByPodUpgrade(t.Context(), testr.New(t), cluster)
 	require.NoError(t, err, "the controller must keep waiting within the extended budget")
 	require.False(t, ready, "a longer deadline must not treat an unready Pod as ready")
 	require.Nil(t, cluster.Status.Upgrade.Failure)
 
 	cluster.Spec.Probes = nil
-	ready, err = manager.performPodByPodUpgrade(t.Context(), testr.New(t), cluster, metrics)
+	ready, err = manager.performPodByPodUpgrade(t.Context(), testr.New(t), cluster)
 	require.Error(t, err, "the default deadline must still expire")
 	require.False(t, ready)
 }

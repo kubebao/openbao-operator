@@ -8,7 +8,6 @@ import (
 
 	"github.com/go-logr/logr"
 	appsv1 "k8s.io/api/apps/v1"
-	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -16,7 +15,6 @@ import (
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	operatorerrors "github.com/kubebao/openbao-operator/internal/platform/errors"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceapply"
-	"github.com/kubebao/openbao-operator/internal/platform/resourceownership"
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 )
 
@@ -54,27 +52,15 @@ func (m *Manager) partitionError(ctx context.Context, observed *appsv1.StatefulS
 }
 
 func (m *Manager) nextUpgradeVoter(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, sts *appsv1.StatefulSet) (portworkload.VoterStep, error) {
-	if err := resourceownership.RequireOwnerProof("observe rolling voters", sts, cluster); err != nil {
-		return portworkload.VoterStep{}, fmt.Errorf("%w: %w", errPartitionRetry, err)
-	}
 	if !m.executionTemplateObserved(sts, cluster) {
 		return portworkload.VoterStep{}, fmt.Errorf("%w: waiting for the accepted voter template", errPartitionRetry)
 	}
 	activation := portworkload.VoterActivation{UpgradePartition: &cluster.Status.Upgrade.CurrentPartition}
-	step, err := m.observeVoterActivation(ctx, sts, activation)
+	step, err := resourceapply.NextVoter(ctx, m.jobReader(), sts, activation)
 	if errors.Is(err, portworkload.ErrVoterRolloutWaiting) {
 		return portworkload.VoterStep{}, fmt.Errorf("%w: %w", errPartitionRetry, err)
 	}
 	return step, err
-}
-
-func (m *Manager) observeVoterActivation(
-	ctx context.Context, sts *appsv1.StatefulSet, activation portworkload.VoterActivation,
-) (portworkload.VoterStep, error) {
-	return activation.Next(sts, func(name string) (*corev1.Pod, error) {
-		pod, err := resourceapply.ReadVoter(ctx, m.jobReader(), sts, name)
-		return pod, client.IgnoreNotFound(err)
-	})
 }
 
 func (m *Manager) waitForPodHealthy(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, podName string) (bool, error) {

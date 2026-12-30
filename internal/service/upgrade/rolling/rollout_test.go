@@ -77,7 +77,7 @@ func TestStepDownLeader_DoesNotTimeoutFromUpgradeStart(t *testing.T) {
 		return &openbaoapi.MockClusterActions{}, nil
 	}, nil)
 
-	ok, err := mgr.stepDownLeader(context.Background(), testr.New(t), cluster, nil, &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: podName}}, upgrade.NewMetrics(ns, name))
+	ok, err := mgr.stepDownLeader(context.Background(), testr.New(t), cluster, nil, &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: podName}})
 	if err != nil {
 		t.Fatalf("expected no error, got %v", err)
 	}
@@ -131,7 +131,7 @@ func TestStepDownLeader_TimesOutBasedOnJobAge(t *testing.T) {
 		return &openbaoapi.MockClusterActions{}, nil
 	}, nil)
 
-	ok, err := mgr.stepDownLeader(context.Background(), testr.New(t), cluster, nil, &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: podName}}, upgrade.NewMetrics(ns, name))
+	ok, err := mgr.stepDownLeader(context.Background(), testr.New(t), cluster, nil, &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: podName}})
 	if err == nil {
 		t.Fatalf("expected error")
 	}
@@ -219,7 +219,7 @@ func TestStepDownLeader_FailsWhenSucceededJobStillLeavesTargetAsLeader(t *testin
 		}, nil
 	}, nil)
 
-	ok, err := mgr.stepDownLeader(context.Background(), testr.New(t), cluster, nil, pod, upgrade.NewMetrics(ns, name))
+	ok, err := mgr.stepDownLeader(context.Background(), testr.New(t), cluster, nil, pod)
 	if err == nil {
 		t.Fatal("expected step-down timeout error")
 	}
@@ -307,7 +307,7 @@ func TestStepDownLeader_VerifiesTransferViaAPIWhenLabelsLag(t *testing.T) {
 		}, nil
 	}, nil)
 
-	ok, err := mgr.stepDownLeader(context.Background(), testr.New(t), cluster, nil, pod, upgrade.NewMetrics(ns, name))
+	ok, err := mgr.stepDownLeader(context.Background(), testr.New(t), cluster, nil, pod)
 	if err != nil {
 		t.Fatalf("expected no error, got %v", err)
 	}
@@ -368,7 +368,7 @@ func TestStepDownLeader_SkipsJobWhenTargetPodIsNotLeader(t *testing.T) {
 		}, nil
 	}, nil)
 
-	ok, err := mgr.stepDownLeader(context.Background(), testr.New(t), cluster, nil, &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: podName}}, upgrade.NewMetrics(ns, name))
+	ok, err := mgr.stepDownLeader(context.Background(), testr.New(t), cluster, nil, &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: podName}})
 	if err != nil {
 		t.Fatalf("expected no error, got %v", err)
 	}
@@ -429,7 +429,7 @@ func TestStepDownLeader_PassesStableRevisionToExecutorJob(t *testing.T) {
 	}, nil)
 
 	mgr.WithVoterRolloutGuard(renderingRetryGuard{})
-	complete, err := mgr.stepDownLeader(context.Background(), testr.New(t), cluster, sts, target, upgrade.NewMetrics(testNamespace, name))
+	complete, err := mgr.stepDownLeader(context.Background(), testr.New(t), cluster, sts, target)
 	if err != nil {
 		t.Fatalf("stepDownLeader() error = %v", err)
 	}
@@ -490,7 +490,6 @@ func TestEnsureTargetPodLeadershipTransferred_SkipsSingleReplicaStepDown(t *test
 		testr.New(t),
 		cluster, sts,
 		&corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: name + "-0"}},
-		upgrade.NewMetrics(ns, name),
 	)
 	if err != nil {
 		t.Fatalf("expected no error, got %v", err)
@@ -510,8 +509,7 @@ func TestEnsureTargetPodLeadershipTransferred_SkipsSingleReplicaStepDown(t *test
 
 func TestPerformPodByPodUpgrade_ResumesWhenTargetAlreadyRolledOut(t *testing.T) {
 	m, cluster, sts, observer := rollingRaftFixture(t, 1)
-	metrics := upgrade.NewMetrics(cluster.Namespace, cluster.Name)
-	completed, err := m.performPodByPodUpgrade(t.Context(), logr.Discard(), cluster, metrics)
+	completed, err := m.performPodByPodUpgrade(t.Context(), logr.Discard(), cluster)
 	if completed || !errors.Is(err, errPartitionRetry) {
 		t.Fatalf("first observation: completed=%v err=%v", completed, err)
 	}
@@ -520,7 +518,7 @@ func TestPerformPodByPodUpgrade_ResumesWhenTargetAlreadyRolledOut(t *testing.T) 
 		peer.LastContact = "500us"
 		observer.state.Servers[name] = peer
 	}
-	completed, err = m.performPodByPodUpgrade(t.Context(), logr.Discard(), cluster, metrics)
+	completed, err = m.performPodByPodUpgrade(t.Context(), logr.Discard(), cluster)
 	if err != nil || !completed {
 		t.Fatalf("fresh caught-up observation: completed=%v err=%v", completed, err)
 	}
@@ -577,7 +575,7 @@ func TestActivationObservesOnePod(t *testing.T) {
 				pod.Status.Conditions = nil
 				require.NoError(t, m.client.Status().Update(ctx, pod))
 			}
-			complete, err := m.performPodByPodUpgrade(ctx, logr.Discard(), cluster, upgrade.NewMetrics(cluster.Namespace, cluster.Name))
+			complete, err := m.performPodByPodUpgrade(ctx, logr.Discard(), cluster)
 			require.NoError(t, err)
 			require.Equal(t, tc.complete, complete)
 			err = m.client.Get(ctx, key, pod)
@@ -605,7 +603,7 @@ func TestRollingWaitStages_TimeoutsMarkUpgradeFailed(t *testing.T) {
 			startedAgo: upgrade.DefaultPodReadyTimeout + time.Minute,
 			wait: func(m *Manager, ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, podName string) (bool, error) {
 				cluster.Status.Upgrade.CurrentPartition = 1
-				return m.performPodByPodUpgrade(ctx, logger, cluster, nil)
+				return m.performPodByPodUpgrade(ctx, logger, cluster)
 			},
 			wantReason: upgrade.ReasonPodNotReady,
 			wantMsg:    fmt.Sprintf(upgrade.MessagePodNotReady, "c1-0", upgrade.DefaultPodReadyTimeout),

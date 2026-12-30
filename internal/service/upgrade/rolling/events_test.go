@@ -110,7 +110,7 @@ func TestInitializeUpgrade_EmitsUpgradeStartedEvent(t *testing.T) {
 		voterRolloutGuard: renderingRetryGuard{},
 	}
 
-	if err := manager.startUpgradeExecutionIfNeeded(context.Background(), logr.Discard(), cluster, nil, "rolling", ""); err != nil {
+	if err := manager.startUpgradeExecutionIfNeeded(context.Background(), logr.Discard(), cluster, ""); err != nil {
 		t.Fatalf("startUpgradeExecutionIfNeeded() error = %v", err)
 	}
 

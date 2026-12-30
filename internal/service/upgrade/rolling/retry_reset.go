@@ -64,18 +64,12 @@ func (m *Manager) prepareRetryVoters(ctx context.Context, logger logr.Logger, cl
 // A replacement UID observes the previous deletion, even if its response or the
 // retry acknowledgement was lost. Each remaining deletion gets a fresh Raft gate.
 func (m *Manager) repairVoters(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, sts *appsv1.StatefulSet, replicas int32) error {
-	if err := resourceownership.RequireOwnerProof("prepare rolling retry resets", sts, cluster); err != nil {
-		return err
-	}
-	if sts.DeletionTimestamp != nil {
-		return retryResetWaiting("waiting for voter StatefulSet deletion")
-	}
 	plan, err := m.prepareRetryResetPlan(ctx, cluster, sts)
 	if err != nil || plan.Complete {
 		return err
 	}
 	activation := portworkload.VoterActivation{RetryUID: plan.originalUID}
-	step, err := m.observeVoterActivation(ctx, sts, activation)
+	step, err := resourceapply.NextVoter(ctx, m.jobReader(), sts, activation)
 	if errors.Is(err, portworkload.ErrVoterRolloutWaiting) {
 		return operatorerrors.WrapTransientKubernetesAPI(err)
 	}

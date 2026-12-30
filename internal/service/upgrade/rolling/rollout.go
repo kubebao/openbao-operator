@@ -14,13 +14,12 @@ import (
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceapply"
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
-	"github.com/kubebao/openbao-operator/internal/service/upgrade"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade/core"
 )
 
 // A release can commit before the checkpoint. Observe the published voters
 // before deciding whether to wait, replace one Pod or confirm progress.
-func (m *Manager) performPodByPodUpgrade(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, metrics *upgrade.Metrics) (bool, error) {
+func (m *Manager) performPodByPodUpgrade(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) (bool, error) {
 	if cluster == nil || cluster.Status.Upgrade == nil {
 		return false, fmt.Errorf("upgrade state is nil")
 	}
@@ -36,14 +35,14 @@ func (m *Manager) performPodByPodUpgrade(ctx context.Context, logger logr.Logger
 	if err != nil || step.Action == portworkload.WaitForVoter {
 		return false, err
 	}
-	if settled, err := m.previousStepDownsSettled(ctx, cluster, metrics); err != nil || !settled {
+	if settled, err := m.previousStepDownsSettled(ctx, cluster); err != nil || !settled {
 		return false, err
 	}
 	switch step.Action {
 	case portworkload.ReleaseVoterPartition, portworkload.RepairVoter:
-		return false, m.replaceUpgradeVoter(ctx, logger, cluster, sts, step, metrics)
+		return false, m.replaceUpgradeVoter(ctx, logger, cluster, sts, step)
 	case portworkload.ConfirmVoter:
-		return m.confirmUpgradeVoter(ctx, logger, cluster, sts, step, metrics, started)
+		return m.confirmUpgradeVoter(ctx, logger, cluster, sts, step, started)
 	case portworkload.VerifyVoters:
 		return true, nil
 	default:
@@ -60,10 +59,10 @@ func activationTimeout(cluster *openbaov1alpha1.OpenBaoCluster) upgradeTimeoutSp
 
 func (m *Manager) confirmUpgradeVoter(
 	ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, sts *appsv1.StatefulSet,
-	step portworkload.VoterStep, metrics *upgrade.Metrics, started time.Time,
+	step portworkload.VoterStep, started time.Time,
 ) (bool, error) {
 	if *sts.Spec.Replicas > 1 {
-		if _, settled, err := m.observeStepDown(ctx, cluster, step.Pod.Name, metrics); err != nil || !settled {
+		if _, settled, err := m.observeStepDown(ctx, cluster, step.Pod.Name); err != nil || !settled {
 			return false, err
 		}
 	}
@@ -90,15 +89,15 @@ func (m *Manager) confirmUpgradeVoter(
 	if step.Ordinal == 0 {
 		return true, nil
 	}
-	recordCompletedTargetPodUpgrade(logger, cluster, metrics, step.Ordinal, started)
+	recordCompletedTargetPodUpgrade(logger, cluster, step.Ordinal, started)
 	return false, nil
 }
 
 func (m *Manager) replaceUpgradeVoter(
 	ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, sts *appsv1.StatefulSet,
-	step portworkload.VoterStep, metrics *upgrade.Metrics,
+	step portworkload.VoterStep,
 ) error {
-	settled, err := m.ensureTargetPodLeadershipTransferred(ctx, logger, cluster, sts, step.Pod, metrics)
+	settled, err := m.ensureTargetPodLeadershipTransferred(ctx, logger, cluster, sts, step.Pod)
 	if err != nil || !settled {
 		return err
 	}
@@ -129,7 +128,7 @@ func (m *Manager) releaseUpgradeVoter(ctx context.Context, cluster *openbaov1alp
 
 func (m *Manager) ensureTargetPodLeadershipTransferred(
 	ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, sts *appsv1.StatefulSet,
-	target *corev1.Pod, metrics *upgrade.Metrics,
+	target *corev1.Pod,
 ) (bool, error) {
 	podName := target.Name
 	if *sts.Spec.Replicas == 1 {
@@ -137,9 +136,6 @@ func (m *Manager) ensureTargetPodLeadershipTransferred(
 		return true, nil
 	}
 
-	if !m.executionTemplateObserved(sts, cluster) {
-		return false, fmt.Errorf("%w: waiting for the accepted voter template before leader transfer", errPartitionRetry)
-	}
 	if err := m.checkReplacement(ctx, cluster, sts); err != nil {
 		return false, err
 	}
@@ -149,21 +145,21 @@ func (m *Manager) ensureTargetPodLeadershipTransferred(
 	}
 
 	if leaderPodName != "" && leaderPodName != podName {
-		_, settled, err := m.observeStepDown(ctx, cluster, podName, metrics)
+		_, settled, err := m.observeStepDown(ctx, cluster, podName)
 		return settled, err
 	}
 
 	logger.Info("Initiating leader step-down before updating pod", "pod", podName, "currentLeader", leaderPodName)
-	return m.stepDownLeader(ctx, logger, cluster, sts, target, metrics)
+	return m.stepDownLeader(ctx, logger, cluster, sts, target)
 }
 
 func recordCompletedTargetPodUpgrade(
 	logger logr.Logger,
 	cluster *openbaov1alpha1.OpenBaoCluster,
-	metrics *upgrade.Metrics,
 	ordinal int32,
 	podStartTime time.Time,
 ) {
+	metrics := metricsFor(cluster)
 	if slices.Contains(cluster.Status.Upgrade.CompletedPods, ordinal) {
 		cluster.Status.Upgrade.CurrentPartition = ordinal
 	} else {

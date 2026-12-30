@@ -134,7 +134,7 @@ func TestReconcileUpgradeExecutionPartitionErrorPolicy(t *testing.T) {
 				},
 			}
 
-			result, err := m.reconcileUpgradeExecution(t.Context(), logr.Discard(), cluster, nil, string(openbaov1alpha1.UpdateStrategyRollingUpdate))
+			result, err := m.reconcileUpgradeExecution(t.Context(), logr.Discard(), cluster)
 			if tc.wantRetry {
 				require.NoError(t, err)
 				require.Equal(t, constants.RequeueShort, result.RequeueAfter)
@@ -156,7 +156,7 @@ func TestReconcileUpgradeExecutionPartitionErrorPolicy(t *testing.T) {
 			require.Equal(t, int32(1), *sts.Spec.UpdateStrategy.RollingUpdate.Partition)
 
 			if tc.retryOnce {
-				result, err = m.reconcileUpgradeExecution(t.Context(), logr.Discard(), cluster, nil, string(openbaov1alpha1.UpdateStrategyRollingUpdate))
+				result, err = m.reconcileUpgradeExecution(t.Context(), logr.Discard(), cluster)
 				require.NoError(t, err)
 				require.Equal(t, constants.RequeueShort, result.RequeueAfter)
 				require.Nil(t, cluster.Status.Upgrade.Failure)
@@ -168,7 +168,7 @@ func TestReconcileUpgradeExecutionPartitionErrorPolicy(t *testing.T) {
 			if tc.expireAfterRetry {
 				startedAt := metav1.NewTime(time.Now().Add(-upgrade.DefaultPodReadyTimeout - time.Second))
 				cluster.Status.Upgrade.StartedAt = &startedAt
-				_, err = m.reconcileUpgradeExecution(t.Context(), logr.Discard(), cluster, nil, string(openbaov1alpha1.UpdateStrategyRollingUpdate))
+				_, err = m.reconcileUpgradeExecution(t.Context(), logr.Discard(), cluster)
 				require.Error(t, err)
 				require.NotNil(t, cluster.Status.Upgrade.Failure)
 				require.Equal(t, 1, statusWrites)

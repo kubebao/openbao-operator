@@ -16,7 +16,6 @@ import (
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
-	"github.com/kubebao/openbao-operator/internal/service/upgrade"
 )
 
 func TestRollingRaftGateUsesPublishedReplicasDuringScaleDown(t *testing.T) {
@@ -31,7 +30,7 @@ func TestRollingRaftGateUsesPublishedReplicasDuringScaleDown(t *testing.T) {
 	require.NoError(t, m.client.Update(t.Context(), pod))
 	require.ErrorIs(t, m.checkRaftVoterRollout(t.Context(), logr.Discard(), cluster, sts, pod, true), errPartitionRetry)
 	labelRollingLeader(t, m, "bao-0")
-	_, err := m.performPodByPodUpgrade(t.Context(), logr.Discard(), cluster, upgrade.NewMetrics(cluster.Namespace, cluster.Name))
+	_, err := m.performPodByPodUpgrade(t.Context(), logr.Discard(), cluster)
 	require.ErrorIs(t, err, errPartitionRetry)
 	require.NoError(t, m.client.Get(t.Context(), client.ObjectKeyFromObject(sts), sts))
 	require.EqualValues(t, 2, *sts.Spec.UpdateStrategy.RollingUpdate.Partition)
@@ -56,7 +55,7 @@ func TestRollingStartLocksAndRecordsPublishedReplicas(t *testing.T) {
 		return err
 	}})
 	m := &Manager{client: cached, reader: c, adminOpsMutator: testAdminOpsMutator(c), voterRolloutGuard: renderingRetryGuard{}}
-	require.NoError(t, m.startUpgradeExecutionIfNeeded(t.Context(), logr.Discard(), cluster, nil, "rolling", ""))
+	require.NoError(t, m.startUpgradeExecutionIfNeeded(t.Context(), logr.Discard(), cluster, ""))
 	require.EqualValues(t, 3, cluster.Status.Upgrade.CurrentPartition)
 	sts := &appsv1.StatefulSet{}
 	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(cluster), sts))
@@ -80,7 +79,7 @@ func TestRollingRaftGateSkipsOnlyPublishedSingleVoter(t *testing.T) {
 				require.NoError(t, err)
 			} else {
 				require.ErrorIs(t, err, errPartitionRetry)
-				_, err = m.performPodByPodUpgrade(t.Context(), logr.Discard(), cluster, upgrade.NewMetrics(cluster.Namespace, cluster.Name))
+				_, err = m.performPodByPodUpgrade(t.Context(), logr.Discard(), cluster)
 				require.ErrorIs(t, err, errPartitionRetry)
 				require.NoError(t, m.client.Get(t.Context(), client.ObjectKeyFromObject(sts), sts))
 				require.EqualValues(t, 2, *sts.Spec.UpdateStrategy.RollingUpdate.Partition)

@@ -371,7 +371,7 @@ func lateRecovery(t *testing.T, failed, legacy bool) (*Manager, *api.OpenBaoClus
 	m.WithAdminOpsStatusMutator(testAdminOpsMutator(m.client))
 	seedUpgradeStatus(t, m.client, c)
 	ctx := t.Context()
-	_, err := m.acquireUpgradeLock(ctx, testLogger(), c, nil, "rolling")
+	_, err := m.acquireUpgradeLock(ctx, testLogger(), c)
 	require.NoError(t, err)
 	require.NoError(t, m.acceptLateSnapshot(ctx, c))
 	_, ready, err := m.prepareRollingSnapshot(ctx, testLogger(), c)

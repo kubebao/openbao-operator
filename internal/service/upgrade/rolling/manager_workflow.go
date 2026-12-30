@@ -17,33 +17,10 @@ import (
 	"github.com/kubebao/openbao-operator/internal/service/upgrade/core"
 )
 
-func (m *Manager) shouldSkipUpgradeReconcile(logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) (recon.Result, bool) {
-	if !cluster.Status.Initialized {
-		logger.V(1).Info("Cluster not initialized; skipping upgrade reconciliation")
-		return recon.Result{RequeueAfter: constants.RequeueStandard}, true
-	}
-
-	if portworkload.EffectiveStrategy(cluster) == openbaov1alpha1.UpdateStrategyBlueGreen {
-		logger.V(1).Info("Skipping rolling upgrade reconciliation; BlueGreen strategy active")
-		return recon.Result{}, true
-	}
-
-	if cluster.Status.BreakGlass != nil && cluster.Status.BreakGlass.Active && cluster.Spec.BreakGlassAck != cluster.Status.BreakGlass.Nonce {
-		logger.Info("Cluster is in break glass mode; halting upgrade reconciliation",
-			"breakGlassReason", cluster.Status.BreakGlass.Reason,
-			"breakGlassNonce", cluster.Status.BreakGlass.Nonce)
-		return recon.Result{RequeueAfter: constants.RequeueStandard}, true
-	}
-
-	return recon.Result{}, false
-}
-
 func (m *Manager) ensureUpgradeLock(
 	ctx context.Context,
 	logger logr.Logger,
 	cluster *openbaov1alpha1.OpenBaoCluster,
-	metrics *upgrade.Metrics,
-	strategy string,
 	action upgradeAction,
 ) (recon.Result, bool, error) {
 	switch action {
@@ -51,9 +28,9 @@ func (m *Manager) ensureUpgradeLock(
 		logger.Info("Restore the accepted version to resume the rolling upgrade", "targetVersion", cluster.Status.Upgrade.TargetVersion)
 		return recon.Result{RequeueAfter: constants.RequeueStandard}, true, nil
 	case upgradeIdle:
-		upgrade.SetInactiveProgressMetrics(metrics)
+		upgrade.SetInactiveProgressMetrics(metricsFor(cluster))
 	case upgradeWaitForRetry:
-		upgrade.SetTerminalProgressMetrics(metrics, upgrade.UpgradeStatusFailed)
+		upgrade.SetTerminalProgressMetrics(metricsFor(cluster), upgrade.UpgradeStatusFailed)
 		if core.IsUpgradeOperationLockHeldByUs(cluster.Status.OperationLock) {
 			err := m.retireStepDownJobs(ctx, logger, cluster, action)
 			if operatorerrors.IsTransientKubernetesAPI(err) {
@@ -65,7 +42,7 @@ func (m *Manager) ensureUpgradeLock(
 			}
 		}
 	case upgradeStart, upgradeRetry, upgradeRetarget, upgradeResume:
-		result, err := m.acquireUpgradeLock(ctx, logger, cluster, metrics, strategy)
+		result, err := m.acquireUpgradeLock(ctx, logger, cluster)
 		return result, err != nil || result.RequeueAfter > 0, err
 	default:
 		return recon.Result{}, true, fmt.Errorf("unknown rolling upgrade action %q", action)
@@ -94,8 +71,6 @@ func (m *Manager) acquireUpgradeLock(
 	ctx context.Context,
 	logger logr.Logger,
 	cluster *openbaov1alpha1.OpenBaoCluster,
-	metrics *upgrade.Metrics,
-	strategy string,
 ) (recon.Result, error) {
 	lockMessage := fmt.Sprintf("upgrade to %s", portworkload.RollingInputsFor(cluster).Version)
 	if cluster.Status.Upgrade != nil && cluster.Status.Upgrade.TargetVersion != "" {
@@ -107,7 +82,7 @@ func (m *Manager) acquireUpgradeLock(
 		return recon.Result{}, fmt.Errorf("failed to acquire upgrade operation lock: %w", err)
 	}
 	if lockResult.Blocked {
-		return m.handleBlockedUpgradeLock(ctx, logger, cluster, metrics, strategy, lockResult.LockErr)
+		return m.handleBlockedUpgradeLock(ctx, logger, cluster, lockResult.LockErr)
 	}
 
 	return recon.Result{}, nil
@@ -117,8 +92,6 @@ func (m *Manager) handleBlockedUpgradeLock(
 	ctx context.Context,
 	logger logr.Logger,
 	cluster *openbaov1alpha1.OpenBaoCluster,
-	metrics *upgrade.Metrics,
-	strategy string,
 	lockErr error,
 ) (recon.Result, error) {
 	m.emitWarningEvent(cluster, upgrade.ReasonOperationLockBlocked, "Upgrade blocked by operation lock: %v", lockErr)
@@ -133,8 +106,6 @@ func (m *Manager) handleBlockedUpgradeLock(
 		logger,
 		cluster,
 		cluster.Status.Upgrade.DeepCopy(),
-		metrics,
-		strategy,
 		upgrade.ReasonUpgradeFailed,
 		"upgrade halted due to concurrent operation lock",
 		"Failed to persist rolling upgrade status after lock contention",

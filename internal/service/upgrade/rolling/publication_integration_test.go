@@ -123,7 +123,7 @@ func TestRollingUpgradeRetainsPublishedTemplate(t *testing.T) {
 	t.Run("version change can replace the withheld template before activation", func(t *testing.T) {
 		cluster, sts := publishRollingUpgrade(t, live, workload, "changed-version", 3)
 		prior := newManager().WithCandidate(assessedPublication(t, live, workload, cluster, sts))
-		_, err := prior.acquireUpgradeLock(ctx, logger, cluster, nil, "rolling")
+		_, err := prior.acquireUpgradeLock(ctx, logger, cluster)
 		require.NoError(t, err)
 		require.NoError(t, prior.acceptPreparation(ctx, cluster))
 		first := cluster.Status.RollingPreparation().DeepCopy()
@@ -144,7 +144,7 @@ func TestRollingUpgradeRetainsPublishedTemplate(t *testing.T) {
 		require.Equal(t, installed, cluster.Status.Installation())
 		require.Nil(t, cluster.Status.Upgrade)
 		manager := request()
-		_, err = manager.acquireUpgradeLock(ctx, logger, cluster, nil, "rolling")
+		_, err = manager.acquireUpgradeLock(ctx, logger, cluster)
 		require.NoError(t, err)
 		require.NoError(t, manager.acceptPreparation(ctx, cluster))
 		second := cluster.Status.RollingPreparation().DeepCopy()
@@ -156,10 +156,10 @@ func TestRollingUpgradeRetainsPublishedTemplate(t *testing.T) {
 		require.NoError(t, live.Get(ctx, client.ObjectKeyFromObject(sts), sts))
 		require.Equal(t, cluster.Spec.Image, portworkload.OpenBaoContainerImage(&sts.Spec.Template.Spec))
 		require.EqualValues(t, 3, portworkload.VoterPartition(sts))
-		require.ErrorIs(t, manager.startUpgradeExecutionIfNeeded(ctx, logger, cluster, nil, "rolling", ""), errPartitionRetry)
+		require.ErrorIs(t, manager.startUpgradeExecutionIfNeeded(ctx, logger, cluster, ""), errPartitionRetry)
 		sts.Status.ObservedGeneration, sts.Status.UpdateRevision = sts.Generation, "second-target"
 		require.NoError(t, live.Status().Update(ctx, sts))
-		require.NoError(t, request().startUpgradeExecutionIfNeeded(ctx, logger, cluster, nil, "rolling", ""))
+		require.NoError(t, request().startUpgradeExecutionIfNeeded(ctx, logger, cluster, ""))
 		require.NotNil(t, cluster.Status.Upgrade)
 		require.Equal(t, manager.newRollingPublicationID(sts, cluster, second.Attempt), cluster.Status.Upgrade.ExecutionID)
 		require.Nil(t, cluster.Status.RollingPreparation())
@@ -183,12 +183,12 @@ func TestRollingUpgradeRetainsPublishedTemplate(t *testing.T) {
 		// can finish reader work even when it cannot stage the new default.
 		require.ErrorIs(t, workload.EnsureStatefulSet(ctx, logger, cluster, "fixture", spec), portworkload.ErrVoterTemplateRolloutPending)
 		manager := newManager().WithCandidate(next)
-		_, err = manager.acquireUpgradeLock(ctx, logger, cluster, nil, "rolling")
+		_, err = manager.acquireUpgradeLock(ctx, logger, cluster)
 		require.NoError(t, err)
 		require.NoError(t, manager.acceptPreparation(ctx, cluster))
 		p := cluster.Status.RollingPreparation().DeepCopy()
 		require.NotNil(t, p)
-		require.ErrorIs(t, newManager().WithCandidate(next).startUpgradeExecutionIfNeeded(ctx, logger, cluster, nil, "rolling", ""), errPartitionRetry)
+		require.ErrorIs(t, newManager().WithCandidate(next).startUpgradeExecutionIfNeeded(ctx, logger, cluster, ""), errPartitionRetry)
 		require.NoError(t, live.Get(ctx, client.ObjectKeyFromObject(cluster), cluster))
 		require.Nil(t, cluster.Status.Upgrade)
 		require.Equal(t, p, cluster.Status.RollingPreparation())
@@ -228,10 +228,10 @@ func TestRollingUpgradeRetainsPublishedTemplate(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, p.TargetHash, nextTarget)
 
-		require.ErrorIs(t, manager.startUpgradeExecutionIfNeeded(ctx, logger, cluster, nil, "rolling", ""), errPartitionRetry)
+		require.ErrorIs(t, manager.startUpgradeExecutionIfNeeded(ctx, logger, cluster, ""), errPartitionRetry)
 		sts.Status.ObservedGeneration, sts.Status.UpdateRevision = sts.Generation, "replacement-default"
 		require.NoError(t, live.Status().Update(ctx, sts))
-		require.NoError(t, newManager().WithCandidate(publishedCandidate(t, sts)).startUpgradeExecutionIfNeeded(ctx, logger, cluster, nil, "rolling", ""))
+		require.NoError(t, newManager().WithCandidate(publishedCandidate(t, sts)).startUpgradeExecutionIfNeeded(ctx, logger, cluster, ""))
 		require.NotNil(t, cluster.Status.Upgrade)
 		require.Nil(t, cluster.Status.RollingPreparation())
 	})
@@ -249,7 +249,7 @@ func TestRollingUpgradeRetainsPublishedTemplate(t *testing.T) {
 			next.TargetHash, err = workload.RollingTarget(ctx, logger, cluster, sts, spec, "fixture")
 			require.NoError(t, err)
 			manager := newManager().WithCandidate(next)
-			_, err = manager.acquireUpgradeLock(ctx, logger, cluster, nil, "rolling")
+			_, err = manager.acquireUpgradeLock(ctx, logger, cluster)
 			require.NoError(t, err)
 			require.NoError(t, manager.acceptPreparation(ctx, cluster))
 			spec.RollingTarget = next.TargetHash
@@ -265,7 +265,7 @@ func TestRollingUpgradeRetainsPublishedTemplate(t *testing.T) {
 		manager := prepare()
 		require.Equal(t, accepted, cluster.Status.RollingPreparation())
 		require.NoError(t, workload.EnsureStatefulSet(ctx, logger, cluster, "fixture", spec))
-		require.NoError(t, manager.startUpgradeExecutionIfNeeded(ctx, logger, cluster, nil, "rolling", ""))
+		require.NoError(t, manager.startUpgradeExecutionIfNeeded(ctx, logger, cluster, ""))
 		require.NotNil(t, cluster.Status.Upgrade)
 		require.NoError(t, live.Get(ctx, client.ObjectKeyFromObject(sts), sts))
 		require.Empty(t, portworkload.PublishedRestartAt(sts))
@@ -280,7 +280,7 @@ func TestRollingUpgradeRetainsPublishedTemplate(t *testing.T) {
 		delete(sts.Annotations, constants.AnnotationVoterTemplateVersion)
 		delete(sts.Annotations, constants.AnnotationVoterRolloutTemplate)
 		require.NoError(t, live.Update(ctx, sts))
-		require.ErrorIs(t, newManager().startUpgradeExecutionIfNeeded(ctx, logger, cluster, nil, "rolling", ""), errPartitionRetry)
+		require.ErrorIs(t, newManager().startUpgradeExecutionIfNeeded(ctx, logger, cluster, ""), errPartitionRetry)
 		require.Nil(t, cluster.Status.Upgrade)
 
 		// Even a fully frozen upgrade must not accept a different template.
@@ -296,7 +296,7 @@ func TestRollingUpgradeRetainsPublishedTemplate(t *testing.T) {
 		require.Equal(t, before.Status.UpdateRevision, sts.Status.UpdateRevision)
 		require.Equal(t, before.Annotations[constants.AnnotationVoterRolloutTemplate], sts.Annotations[constants.AnnotationVoterRolloutTemplate])
 		require.NoError(t, publishAcceptedVoters(t, workload, cluster))
-		require.NoError(t, newManager().startUpgradeExecutionIfNeeded(ctx, logger, cluster, nil, "rolling", ""))
+		require.NoError(t, newManager().startUpgradeExecutionIfNeeded(ctx, logger, cluster, ""))
 		require.EqualValues(t, 3, cluster.Status.Upgrade.CurrentPartition)
 	})
 
@@ -327,7 +327,7 @@ func TestRollingUpgradeRetainsPublishedTemplate(t *testing.T) {
 	key := client.ObjectKeyFromObject(cluster)
 	// A delayed start must not raise the partition after the first replacement.
 	t.Run("stale start", func(t *testing.T) {
-		require.ErrorIs(t, newManager().startUpgradeExecutionIfNeeded(ctx, logger, stale, nil, "rolling", ""), errPartitionRetry)
+		require.ErrorIs(t, newManager().startUpgradeExecutionIfNeeded(ctx, logger, stale, ""), errPartitionRetry)
 		require.Nil(t, stale.Status.Upgrade)
 		require.NoError(t, live.Get(ctx, key, sts))
 		require.EqualValues(t, 2, *sts.Spec.UpdateStrategy.RollingUpdate.Partition)
@@ -368,10 +368,10 @@ func TestRollingUpgradeRetainsPublishedTemplate(t *testing.T) {
 		target := &corev1.Pod{}
 		targetKey := client.ObjectKey{Namespace: cluster.Namespace, Name: portworkload.StableVoterPodName(cluster, 1)}
 		require.NoError(t, live.Get(ctx, targetKey, target))
-		_, err := newManager().ensureTargetPodLeadershipTransferred(ctx, logger, cluster, accepted, target, nil)
+		_, err := newManager().ensureTargetPodLeadershipTransferred(ctx, logger, cluster, accepted, target)
 		require.ErrorIs(t, err, errPartitionRetry)
 		require.ErrorIs(t, newManager().releaseUpgradeVoter(ctx, cluster, accepted, 1), errPartitionRetry)
-		_, err = newManager().performPodByPodUpgrade(ctx, logger, cluster, upgrade.NewMetrics(cluster.Namespace, cluster.Name))
+		_, err = newManager().performPodByPodUpgrade(ctx, logger, cluster)
 		require.ErrorIs(t, err, errPartitionRetry)
 		require.NoError(t, live.Get(ctx, targetKey, &corev1.Pod{}))
 	})
@@ -514,7 +514,7 @@ func startPublishedRollingUpgrade(
 	cluster, sts := publishRollingUpgrade(t, live, workload, "rolling-publication", 3)
 	key := client.ObjectKeyFromObject(cluster)
 	stale := cluster.DeepCopy()
-	require.NoError(t, m.startUpgradeExecutionIfNeeded(ctx, logr.Discard(), cluster, nil, "rolling", ""))
+	require.NoError(t, m.startUpgradeExecutionIfNeeded(ctx, logr.Discard(), cluster, ""))
 	require.NotEmpty(t, cluster.Status.Upgrade.ExecutionID)
 	require.NoError(t, live.Get(ctx, key, sts))
 	// Model the first successful replacement before interleaving a new request.
@@ -587,7 +587,7 @@ func testReaderTimeoutRetrySnapshot(t *testing.T, live client.WithWatch, partiti
 		createRollingVoter(t, live, cluster, sts, i, oldRaftRevision)
 	}
 	manager := newManager()
-	require.NoError(t, manager.startUpgradeExecutionIfNeeded(ctx, logger, cluster, nil, "rolling", ""))
+	require.NoError(t, manager.startUpgradeExecutionIfNeeded(ctx, logger, cluster, ""))
 	require.NoError(t, live.Get(ctx, key, cluster))
 	cluster.Status.Upgrade.StartedAt = ptr.To(metav1.NewTime(time.Now().Add(-2 * time.Hour)))
 	require.NoError(t, live.Status().Update(ctx, cluster))
@@ -672,7 +672,7 @@ func testLateSnapshotRestart(t *testing.T, live client.WithWatch, restart lateRe
 		createRollingVoter(t, live, cluster, sts, i, oldRaftRevision)
 	}
 	manager := newManager()
-	require.NoError(t, manager.startUpgradeExecutionIfNeeded(ctx, logger, cluster, nil, "rolling", ""))
+	require.NoError(t, manager.startUpgradeExecutionIfNeeded(ctx, logger, cluster, ""))
 	key := client.ObjectKeyFromObject(cluster)
 	require.NoError(t, live.Get(ctx, key, cluster))
 	if legacy {

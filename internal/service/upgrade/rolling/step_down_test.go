@@ -80,10 +80,9 @@ func TestRollingWaitsForStepDownAfterLeadershipMoves(t *testing.T) {
 					return c.Get(ctx, key, obj, opts...)
 				},
 			}))
-			metrics := upgrade.NewMetrics(cluster.Namespace, cluster.Name)
 			// A temporary read error and then a confirmed active Job both hold the partition.
 			for range 2 {
-				result, err := m.reconcileUpgradeExecution(t.Context(), logr.Discard(), cluster, metrics, "rolling")
+				result, err := m.reconcileUpgradeExecution(t.Context(), logr.Discard(), cluster)
 				require.NoError(t, err)
 				require.Positive(t, result.RequeueAfter)
 				require.Nil(t, cluster.Status.Upgrade.Failure)

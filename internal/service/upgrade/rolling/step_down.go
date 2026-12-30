@@ -59,7 +59,7 @@ func (m *Manager) readStepDownJob(ctx context.Context, cluster *api.OpenBaoClust
 
 // A leadership change can precede Job completion. Only an absent or terminal
 // Job lets the rollout advance, even if the Pod has already been replaced.
-func (m *Manager) observeStepDown(ctx context.Context, cluster *api.OpenBaoCluster, pod string, metrics *upgrade.Metrics) (*batchv1.Job, bool, error) {
+func (m *Manager) observeStepDown(ctx context.Context, cluster *api.OpenBaoCluster, pod string) (*batchv1.Job, bool, error) {
 	job, err := m.readStepDownJob(ctx, cluster, pod)
 	if operatorerrors.IsTransientKubernetesAPI(err) || operatorerrors.IsTransientConnection(err) {
 		return nil, false, fmt.Errorf("%w: %w", errPartitionRetry, err)
@@ -75,7 +75,7 @@ func (m *Manager) observeStepDown(ctx context.Context, cluster *api.OpenBaoClust
 	}
 	if !job.CreationTimestamp.IsZero() {
 		if err := failUpgradeIfTimestampTimeout(cluster, &job.CreationTimestamp, stepDownTimeout(pod)); err != nil {
-			metrics.IncrementStepDownFailures()
+			metricsFor(cluster).IncrementStepDownFailures()
 			return nil, false, err
 		}
 	}
@@ -84,10 +84,10 @@ func (m *Manager) observeStepDown(ctx context.Context, cluster *api.OpenBaoClust
 
 // A checkpoint can outlive a controller that advanced when leadership
 // changed. Wait for its executors before starting another operation.
-func (m *Manager) previousStepDownsSettled(ctx context.Context, cluster *api.OpenBaoCluster, metrics *upgrade.Metrics) (bool, error) {
+func (m *Manager) previousStepDownsSettled(ctx context.Context, cluster *api.OpenBaoCluster) (bool, error) {
 	for _, ordinal := range cluster.Status.Upgrade.CompletedPods {
 		pod := portworkload.StableVoterPodName(cluster, ordinal)
-		if _, settled, err := m.observeStepDown(ctx, cluster, pod, metrics); err != nil || !settled {
+		if _, settled, err := m.observeStepDown(ctx, cluster, pod); err != nil || !settled {
 			return false, err
 		}
 	}

@@ -27,6 +27,15 @@ func ReadVoter(ctx context.Context, reader client.Reader, sts *appsv1.StatefulSe
 	return pod, nil
 }
 
+// NextVoter observes the Pods of this publication. A missing Pod pauses
+// an ordinary replacement. A retry only targets the original Pod UIDs.
+func NextVoter(ctx context.Context, reader client.Reader, sts *appsv1.StatefulSet, activation portworkload.VoterActivation) (portworkload.VoterStep, error) {
+	return activation.Next(sts, func(name string) (*corev1.Pod, error) {
+		pod, err := ReadVoter(ctx, reader, sts, name)
+		return pod, client.IgnoreNotFound(err)
+	})
+}
+
 // ReleaseVoter commits the checked partition against the exact StatefulSet
 // observed before the disruption checks. Do not retry a conflict in place.
 func ReleaseVoter(ctx context.Context, writer client.Writer, sts *appsv1.StatefulSet, ordinal int32) error {

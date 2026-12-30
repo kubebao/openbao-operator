@@ -57,8 +57,6 @@ func (m *Manager) recordUpgradeFailure(
 	logger logr.Logger,
 	cluster *openbaov1alpha1.OpenBaoCluster,
 	observed *openbaov1alpha1.UpgradeProgress,
-	metrics *upgrade.Metrics,
-	strategy string,
 	defaultReason string,
 	defaultMessage string,
 	patchErrorLog string,
@@ -71,18 +69,15 @@ func (m *Manager) recordUpgradeFailure(
 		}
 	}
 
-	if metrics != nil {
-		metrics.SetStatus(upgrade.UpgradeStatusFailed)
-	}
+	metrics := metricsFor(cluster)
+	metrics.SetStatus(upgrade.UpgradeStatusFailed)
 
 	if details.FirstFailure {
-		if metrics != nil {
-			metrics.IncrementFailure(strategy)
-		}
+		metrics.IncrementFailure(rollingStrategy)
 		logging.LogAuditEvent(logger, logging.EventUpgradeFailed, map[string]string{
 			"cluster_namespace": cluster.Namespace,
 			"cluster_name":      cluster.Name,
-			"strategy":          strategy,
+			"strategy":          rollingStrategy,
 			"reason":            details.Reason,
 		})
 		m.emitWarningEvent(cluster, details.Reason, upgrade.MessageUpgradeFailed, details.Message)

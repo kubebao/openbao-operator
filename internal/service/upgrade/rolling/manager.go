@@ -105,6 +105,12 @@ func (m *Manager) WithAdminOpsStatusMutator(mutator adminops.StatusMutator) *Man
 	return m
 }
 
+const rollingStrategy = string(openbaov1alpha1.UpdateStrategyRollingUpdate)
+
+func metricsFor(c *openbaov1alpha1.OpenBaoCluster) *upgrade.Metrics {
+	return upgrade.NewMetrics(c.Namespace, c.Name)
+}
+
 // Reconcile ensures upgrades progress safely for the given OpenBaoCluster.
 //
 // The upgrade state machine follows these phases:
@@ -130,14 +136,18 @@ func (m *Manager) reconcile(ctx context.Context, logger logr.Logger, cluster *op
 		"statusVersion", cluster.Status.CurrentVersion,
 	)
 
-	metrics := upgrade.NewMetrics(cluster.Namespace, cluster.Name)
-	strategy := string(portworkload.EffectiveStrategy(cluster))
-
-	if result, done := m.shouldSkipUpgradeReconcile(logger, cluster); done {
-		return result, nil
+	if !cluster.Status.Initialized {
+		return recon.Result{RequeueAfter: constants.RequeueStandard}, nil
+	}
+	if portworkload.EffectiveStrategy(cluster) != openbaov1alpha1.UpdateStrategyRollingUpdate {
+		return recon.Result{}, nil
+	}
+	if hold := cluster.Status.BreakGlass; hold != nil && hold.Active && cluster.Spec.BreakGlassAck != hold.Nonce {
+		logger.Info("Upgrade paused for break glass", "reason", hold.Reason)
+		return recon.Result{RequeueAfter: constants.RequeueStandard}, nil
 	}
 	if progress := cluster.Status.Upgrade; progress != nil && progress.CompletedAt != nil {
-		return m.finishPublishedUpgrade(ctx, logger, cluster, metrics, strategy)
+		return m.finishPublishedUpgrade(ctx, logger, cluster)
 	}
 	if p := cluster.Status.RollingPreparation(); m.superseded(cluster, p) {
 		return recon.Result{RequeueAfter: constants.RequeueShort}, m.withdrawPreparation(ctx, logger, cluster, p)
@@ -159,15 +169,15 @@ func (m *Manager) reconcile(ctx context.Context, logger logr.Logger, cluster *op
 			"failureReason", upgrade.UpgradeFailureReason(cluster.Status.Upgrade),
 			"retryRequestField", upgrade.RequestRetryFieldPath)
 	}
-	if result, done, err := m.ensureUpgradeLock(ctx, logger, cluster, metrics, strategy, decision.action); done {
+	if result, done, err := m.ensureUpgradeLock(ctx, logger, cluster, decision.action); done {
 		return result, err
 	}
 
-	if result, err := m.prepareUpgradeExecution(ctx, logger, cluster, metrics, strategy, decision); result.RequeueAfter > 0 || err != nil {
+	if result, err := m.prepareUpgradeExecution(ctx, logger, cluster, decision); result.RequeueAfter > 0 || err != nil {
 		return result, err
 	}
 
-	return m.reconcileUpgradeExecution(ctx, logger, cluster, metrics, strategy)
+	return m.reconcileUpgradeExecution(ctx, logger, cluster)
 }
 
 // A resolved image change can need a snapshot even when the version

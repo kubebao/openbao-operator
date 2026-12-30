@@ -121,12 +121,11 @@ func TestRollingLifecyclePersistenceOrdering(t *testing.T) {
 						return &openbaoapi.MockClusterActions{IsHealthyFunc: func(context.Context) (bool, error) { return true, nil }}, nil
 					},
 				}
-				metrics := upgrade.NewMetrics(cluster.Namespace, cluster.Name)
 				var err error
 				if completing {
-					_, err = manager.finishPublishedUpgrade(t.Context(), logr.Discard(), cluster, metrics, "rolling")
+					_, err = manager.finishPublishedUpgrade(t.Context(), logr.Discard(), cluster)
 				} else {
-					err = manager.startUpgradeExecutionIfNeeded(t.Context(), logr.Discard(), cluster, metrics, "rolling", "")
+					err = manager.startUpgradeExecutionIfNeeded(t.Context(), logr.Discard(), cluster, "")
 				}
 				if failure != "none" {
 					require.ErrorIs(t, err, writeErr)
@@ -183,8 +182,7 @@ func TestRollingFailureReporting(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			cluster, _ := rollingLifecycleObjects(true)
 			cluster.Namespace = "failure-" + tc.name
-			metrics := upgrade.NewMetrics(cluster.Namespace, cluster.Name)
-			metrics.SetStatus(upgrade.UpgradeStatusRunning)
+			upgrade.NewMetrics(cluster.Namespace, cluster.Name).SetStatus(upgrade.UpgradeStatusRunning)
 			const failureMetric = "openbao_upgrade_failure_total"
 			before := lifecycleMetric(t, failureMetric, cluster.Namespace)
 			audits := 0
@@ -202,8 +200,7 @@ func TestRollingFailureReporting(t *testing.T) {
 				require.Equal(t, before, lifecycleMetric(t, failureMetric, cluster.Namespace))
 				return tc.writeErr
 			}}
-			m.recordUpgradeFailure(t.Context(), logger, cluster, cluster.Status.Upgrade.DeepCopy(), metrics,
-				"rolling", upgrade.ReasonUpgradeFailed, "step failed", "write failed")
+			m.recordUpgradeFailure(t.Context(), logger, cluster, cluster.Status.Upgrade.DeepCopy(), upgrade.ReasonUpgradeFailed, "step failed", "write failed")
 			status := lifecycleMetric(t, "openbao_upgrade_status", cluster.Namespace)
 			failures := lifecycleMetric(t, failureMetric, cluster.Namespace) - before
 			if tc.reported {
@@ -377,14 +374,23 @@ func lifecycleMetric(t *testing.T, metricName, namespace string) float64 {
 			continue
 		}
 		for _, metric := range family.Metric {
+			var ns, strategy string
 			for _, label := range metric.Label {
-				if label.GetName() == "namespace" && label.GetValue() == namespace {
-					if metric.Gauge != nil {
-						return metric.GetGauge().GetValue()
-					}
-					return metric.GetCounter().GetValue()
+				switch label.GetName() {
+				case "namespace":
+					ns = label.GetValue()
+				case "strategy":
+					strategy = label.GetValue()
 				}
 			}
+			if ns != namespace {
+				continue
+			}
+			if metric.Gauge != nil {
+				return metric.GetGauge().GetValue()
+			}
+			require.Equal(t, string(openbaov1alpha1.UpdateStrategyRollingUpdate), strategy)
+			return metric.GetCounter().GetValue()
 		}
 	}
 	return 0

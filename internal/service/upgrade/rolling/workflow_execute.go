@@ -21,15 +21,13 @@ func (m *Manager) reconcileUpgradeExecution(
 	ctx context.Context,
 	logger logr.Logger,
 	cluster *openbaov1alpha1.OpenBaoCluster,
-	metrics *upgrade.Metrics,
-	strategy string,
 ) (recon.Result, error) {
 	// The accepted clock includes the reader rollout. A lost
 	// publication cannot extend the attempt indefinitely.
 	observed := cluster.Status.Upgrade.DeepCopy()
 	if result, err := m.ensureReadReplicaPoolReadyForRollingUpgrade(ctx, logger, cluster); result.RequeueAfter > 0 || err != nil {
 		if timeout := failUpgradeIfStartedTimeout(cluster, readerPublicationTimeout(cluster)); timeout != nil {
-			m.recordUpgradeFailure(ctx, logger, cluster, observed, metrics, strategy,
+			m.recordUpgradeFailure(ctx, logger, cluster, observed,
 				upgrade.ReasonPodNotReady, timeout.Error(), "Failed to persist reader timeout")
 			return recon.Result{}, errors.Join(timeout, err)
 		}
@@ -37,14 +35,14 @@ func (m *Manager) reconcileUpgradeExecution(
 	}
 
 	podStartTime := time.Now()
-	readyToFinalize, err := m.performPodByPodUpgrade(ctx, logger, cluster, metrics)
+	readyToFinalize, err := m.performPodByPodUpgrade(ctx, logger, cluster)
 	if err != nil {
 		if errors.Is(err, errPartitionRetry) {
 			logger.Info("Holding rolling upgrade until partition and Raft checks pass", "reason", err.Error(), "retryAfter", constants.RequeueShort)
 			m.emitWarningEvent(cluster, upgrade.ReasonRollingPartitionRetry, "Holding rolling upgrade: %s", err.Error())
 			return recon.Result{RequeueAfter: constants.RequeueShort}, nil
 		}
-		m.recordUpgradeFailure(ctx, logger, cluster, observed, metrics, strategy,
+		m.recordUpgradeFailure(ctx, logger, cluster, observed,
 			upgrade.ReasonUpgradeFailed, err.Error(), "Failed to update status after upgrade failure")
 		return recon.Result{}, err
 	}
@@ -52,7 +50,7 @@ func (m *Manager) reconcileUpgradeExecution(
 		return m.requeueAfterProgressPatch(ctx, cluster, observed, "failed to update upgrade progress")
 	}
 
-	return m.finalizeConvergedUpgrade(ctx, logger, cluster, observed, metrics, podStartTime)
+	return m.finalizeConvergedUpgrade(ctx, logger, cluster, observed, podStartTime)
 }
 
 func (m *Manager) finalizeConvergedUpgrade(
@@ -60,7 +58,6 @@ func (m *Manager) finalizeConvergedUpgrade(
 	logger logr.Logger,
 	cluster *openbaov1alpha1.OpenBaoCluster,
 	observed *openbaov1alpha1.UpgradeProgress,
-	metrics *upgrade.Metrics,
 	podStartTime time.Time,
 ) (recon.Result, error) {
 	converged, err := m.waitForFinalizationConverged(ctx, logger, cluster)
@@ -71,7 +68,7 @@ func (m *Manager) finalizeConvergedUpgrade(
 		return m.requeueAfterProgressPatch(ctx, cluster, observed, "failed to persist upgrade progress while waiting for convergence")
 	}
 	if cluster.Status.Upgrade.CurrentPartition != 0 {
-		recordCompletedTargetPodUpgrade(logger, cluster, metrics, 0, podStartTime)
+		recordCompletedTargetPodUpgrade(logger, cluster, 0, podStartTime)
 	}
 	if err := m.recordUpgradeCompletion(ctx, cluster, observed); err != nil {
 		return recon.Result{}, err
@@ -83,8 +80,6 @@ func (m *Manager) finishPublishedUpgrade(
 	ctx context.Context,
 	logger logr.Logger,
 	cluster *openbaov1alpha1.OpenBaoCluster,
-	metrics *upgrade.Metrics,
-	strategy string,
 ) (recon.Result, error) {
 	// Completion can resume before normal lock acquisition. Keep the
 	// checkpoint while another operation owns the installation.
@@ -121,14 +116,13 @@ func (m *Manager) finishPublishedUpgrade(
 		return recon.Result{}, fmt.Errorf("failed to update status after completing upgrade: %w", err)
 	}
 
-	if metrics != nil {
-		if duration > 0 {
-			metrics.RecordDuration(duration, fromVersion, toVersion)
-		}
-		upgrade.SetTerminalProgressMetrics(metrics, upgrade.UpgradeStatusSuccess)
-		metrics.IncrementSuccess(strategy)
+	metrics := metricsFor(cluster)
+	if duration > 0 {
+		metrics.RecordDuration(duration, fromVersion, toVersion)
 	}
-	logging.LogAuditEvent(logger, logging.EventUpgradeCompleted, upgrade.UpgradeCompletedAuditFields(cluster, strategy, toVersion))
+	upgrade.SetTerminalProgressMetrics(metrics, upgrade.UpgradeStatusSuccess)
+	metrics.IncrementSuccess(rollingStrategy)
+	logging.LogAuditEvent(logger, logging.EventUpgradeCompleted, upgrade.UpgradeCompletedAuditFields(cluster, rollingStrategy, toVersion))
 	m.emitNormalEvent(cluster, upgrade.ReasonUpgradeComplete, upgrade.MessageUpgradeComplete, fromVersion, toVersion)
 	logger.Info("Upgrade completed successfully", "version", toVersion, "duration", duration)
 	return recon.Result{RequeueAfter: constants.RequeueShort}, nil

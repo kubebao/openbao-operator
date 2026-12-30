@@ -20,7 +20,6 @@ import (
 	openbaoapi "github.com/kubebao/openbao-operator/internal/platform/testutil/openbao"
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
-	"github.com/kubebao/openbao-operator/internal/service/upgrade"
 	workloadsvc "github.com/kubebao/openbao-operator/internal/service/workload"
 )
 
@@ -41,7 +40,7 @@ func TestActivationRejectsRecreatedLeaderDuringProbe(t *testing.T) {
 			return true, nil
 		}}, nil
 	}
-	done, err := m.performPodByPodUpgrade(ctx, logr.Discard(), cluster, upgrade.NewMetrics(cluster.Namespace, cluster.Name))
+	done, err := m.performPodByPodUpgrade(ctx, logr.Discard(), cluster)
 	require.False(t, done)
 	require.EqualValues(t, "other-leader", retryOrderPod(t, m, target.Name).UID)
 	jobs := &batchv1.JobList{}
@@ -77,12 +76,11 @@ func TestActivationRecoversAfterVoterLossDuringCatchup(t *testing.T) {
 	lower.Labels[appsv1.StatefulSetRevisionLabel] = oldRaftRevision
 	lower.Spec.Containers[0].Image = priorVoterImage
 	require.NoError(t, m.client.Update(ctx, lower))
-	metrics := upgrade.NewMetrics(cluster.Namespace, cluster.Name)
 	reconcile := func(checkpoint, partition int32) {
 		t.Helper()
 		require.NoError(t, m.reader.Get(ctx, client.ObjectKeyFromObject(cluster), cluster))
 		m.WithVoterRolloutGuard(workloadsvc.NewManager(m.client, m.scheme, "").WithRaftMembershipReader(observer))
-		_, err := m.reconcileUpgradeExecution(ctx, logr.Discard(), cluster, metrics, "rolling")
+		_, err := m.reconcileUpgradeExecution(ctx, logr.Discard(), cluster)
 		require.NoError(t, err)
 		require.NoError(t, m.reader.Get(ctx, client.ObjectKeyFromObject(sts), sts))
 		require.Equal(t, partition, portworkload.VoterPartition(sts))
@@ -191,7 +189,7 @@ func TestActivationObservesVotersBeyondCheckpoint(t *testing.T) {
 			require.NoError(t, m.client.Update(t.Context(), previous))
 			before := cluster.Status.Upgrade.DeepCopy()
 
-			done, err := m.performPodByPodUpgrade(t.Context(), logr.Discard(), cluster, upgrade.NewMetrics(cluster.Namespace, cluster.Name))
+			done, err := m.performPodByPodUpgrade(t.Context(), logr.Discard(), cluster)
 			require.NoError(t, err, "Kubernetes still owns the released voter")
 			require.False(t, done, "checkpoint %d", checkpoint)
 			require.Equal(t, before, cluster.Status.Upgrade)
@@ -216,8 +214,7 @@ func TestActivationWaitsForPreviousStepDown(t *testing.T) {
 			}
 			job := runningStepDown(cluster, "bao-2")
 			require.NoError(t, m.client.Create(ctx, job))
-			metrics := upgrade.NewMetrics(cluster.Namespace, cluster.Name)
-			done, err := m.performPodByPodUpgrade(ctx, logr.Discard(), cluster, metrics)
+			done, err := m.performPodByPodUpgrade(ctx, logr.Discard(), cluster)
 			require.NoError(t, err)
 			require.False(t, done)
 			require.Zero(t, observer.observations, "do not start the next confirmation while an earlier executor can still act")
@@ -225,10 +222,10 @@ func TestActivationWaitsForPreviousStepDown(t *testing.T) {
 			require.EqualValues(t, 2, portworkload.VoterPartition(sts))
 
 			require.NoError(t, m.client.Delete(ctx, job))
-			_, err = m.performPodByPodUpgrade(ctx, logr.Discard(), cluster, metrics)
+			_, err = m.performPodByPodUpgrade(ctx, logr.Discard(), cluster)
 			require.ErrorIs(t, err, errPartitionRetry)
 			observer.refresh()
-			_, err = m.performPodByPodUpgrade(ctx, logr.Discard(), cluster, metrics)
+			_, err = m.performPodByPodUpgrade(ctx, logr.Discard(), cluster)
 			require.NoError(t, err)
 			require.Equal(t, []int32{2, 1}, cluster.Status.Upgrade.CompletedPods)
 		})

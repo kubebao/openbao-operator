@@ -1836,7 +1836,7 @@ func TestLegacySnapshotKeepsStepDownProvenance(t *testing.T) {
 	require.NoError(t, m.recordResumedSnapshot(ctx, cluster, name))
 	require.NoError(t, m.client.Get(ctx, client.ObjectKeyFromObject(cluster), cluster))
 	require.Equal(t, name, cluster.Status.Upgrade.PreUpgradeSnapshotJobName)
-	job, settled, err := m.observeStepDown(ctx, cluster, pod, nil)
+	job, settled, err := m.observeStepDown(ctx, cluster, pod)
 	require.NoError(t, err)
 	require.True(t, settled)
 	require.Equal(t, step.UID, job.UID)

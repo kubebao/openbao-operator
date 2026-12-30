@@ -531,10 +531,8 @@ func (m *Manager) activatePublishedVoter(
 	ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, template voterTemplate,
 ) (recon.Result, error) {
 	sts := template.sts
-	step, err := (portworkload.VoterActivation{}).Next(sts, func(name string) (*corev1.Pod, error) {
-		return resourceapply.ReadVoter(ctx, m.reader, sts, name)
-	})
-	if apierrors.IsNotFound(err) || errors.Is(err, portworkload.ErrVoterRolloutWaiting) {
+	step, err := resourceapply.NextVoter(ctx, m.reader, sts, portworkload.VoterActivation{})
+	if errors.Is(err, portworkload.ErrVoterRolloutWaiting) {
 		return recon.Result{RequeueAfter: constants.RequeueShort}, nil
 	}
 	if err != nil {

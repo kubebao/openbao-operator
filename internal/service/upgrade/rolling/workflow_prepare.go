@@ -26,8 +26,6 @@ func (m *Manager) prepareUpgradeExecution(
 	ctx context.Context,
 	logger logr.Logger,
 	cluster *openbaov1alpha1.OpenBaoCluster,
-	metrics *upgrade.Metrics,
-	strategy string,
 	decision upgradeDecision,
 ) (recon.Result, error) {
 	if err := m.applyUpgradeDecision(ctx, logger, cluster, decision); err != nil {
@@ -63,7 +61,7 @@ func (m *Manager) prepareUpgradeExecution(
 		}
 	}
 
-	err = m.startUpgradeExecutionIfNeeded(ctx, logger, cluster, metrics, strategy, snapshotJob)
+	err = m.startUpgradeExecutionIfNeeded(ctx, logger, cluster, snapshotJob)
 	if decision.action == upgradeStart && errors.Is(err, errPartitionRetry) && !operatorerrors.IsTransientKubernetesAPI(err) {
 		logger.Info("Waiting for the published voter revision", "reason", err.Error())
 		return recon.Result{RequeueAfter: constants.RequeueShort}, nil
@@ -73,7 +71,7 @@ func (m *Manager) prepareUpgradeExecution(
 	}
 
 	p := cluster.Status.Upgrade
-	upgrade.SetRunningProgressMetrics(metrics, portworkload.RollingVoters(cluster, nil), len(p.CompletedPods), p.CurrentPartition)
+	upgrade.SetRunningProgressMetrics(metricsFor(cluster), portworkload.RollingVoters(cluster, nil), len(p.CompletedPods), p.CurrentPartition)
 	return recon.Result{}, nil
 }
 
@@ -217,8 +215,7 @@ func (m *Manager) startUpgradeExecutionIfNeeded(
 	ctx context.Context,
 	logger logr.Logger,
 	cluster *openbaov1alpha1.OpenBaoCluster,
-	metrics *upgrade.Metrics,
-	strategy, snapshotJob string,
+	snapshotJob string,
 ) error {
 	if cluster.Status.Upgrade != nil {
 		return m.recordResumedSnapshot(ctx, cluster, snapshotJob)
@@ -246,10 +243,8 @@ func (m *Manager) startUpgradeExecutionIfNeeded(
 		return err
 	}
 
-	if metrics != nil {
-		metrics.IncrementTotal(strategy)
-	}
-	logging.LogAuditEvent(logger, logging.EventUpgradeStarted, upgrade.UpgradeStartedAuditFields(cluster, strategy, fromVersion, toVersion))
+	metricsFor(cluster).IncrementTotal(rollingStrategy)
+	logging.LogAuditEvent(logger, logging.EventUpgradeStarted, upgrade.UpgradeStartedAuditFields(cluster, rollingStrategy, fromVersion, toVersion))
 	m.emitNormalEvent(cluster, upgrade.ReasonUpgradeStarted, upgrade.MessageUpgradeStarted, fromVersion, toVersion)
 	logger.Info("Upgrade initialized", "partition", replicas)
 	return nil
