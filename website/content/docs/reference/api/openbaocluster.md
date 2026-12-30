@@ -142,6 +142,7 @@ _Appears in:_
 | `targetVersion` _string_ | TargetVersion is the accepted version, even if spec.version changes. |  |  |
 | `startedAt` _[Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.35/#time-v1-meta)_ | StartedAt records the start of this attempt when known. |  | Optional: \{\} <br /> |
 | `stage` _[UpgradeStage](#upgradestage)_ | Stage identifies the work in progress. AwaitingPromotion means the<br />controller completed the synchronization checks and requested approval. |  | Enum: [Preparing UpdatingVoters Syncing AwaitingPromotion Promoting Cleanup RollingBack] <br /> |
+| `promotion` _[PromotionOffer](#promotionoffer)_ | Promotion is present while this attempt can accept a promotion decision. |  | Optional: \{\} <br /> |
 
 
 #### AdminOpsControllerStatus
@@ -551,6 +552,33 @@ _Appears in:_
 | `insecureSkipVerify` _boolean_ | InsecureSkipVerify allows skipping TLS verification (useful for MinIO/LocalStack/Azurite with self-signed certs).<br />This applies to all providers that support TLS.<br />Hardened clusters reject insecureSkipVerify. |  | Optional: \{\} <br /> |
 
 
+#### BlueGreenCommitment
+
+
+
+BlueGreenCommitment records the installation and protection requirements
+accepted for one upgrade. An operator restart must not weaken them.
+
+
+
+_Appears in:_
+- [BlueGreenStatus](#bluegreenstatus)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `blueUID` _[UID](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.35/#uid-types-pkg)_ | BlueUID identifies the source StatefulSet. |  |  |
+| `greenUID` _[UID](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.35/#uid-types-pkg)_ | GreenUID identifies the admitted candidate StatefulSet. |  | Optional: \{\} <br /> |
+| `targetHash` _string_ | TargetHash binds the target workload to this attempt. |  |  |
+| `greenControllerRevision` _string_ | GreenControllerRevision identifies the candidate that completed validation. |  | Optional: \{\} <br /> |
+| `hookSpecHash` _string_ | HookSpecHash identifies the accepted validation requirements. |  | Optional: \{\} <br /> |
+| `minSyncDuration` _string_ | MinSyncDuration is the shortest accepted synchronization interval. |  | Optional: \{\} <br /> |
+| `snapshotRequired` _boolean_ | SnapshotRequired records whether the attempt needs a backup before it can proceed. |  |  |
+| `rollbackOnJobFailure` _boolean_ | RollbackOnJobFailure permits automatic rollback after repeated Job failures. |  |  |
+| `rollbackOnValidationFailure` _boolean_ | RollbackOnValidationFailure permits automatic rollback after failed validation. |  |  |
+| `maxJobFailures` _integer_ | MaxJobFailures limits consecutive executor failures. |  |  |
+| `promotion` _[BlueGreenPromotion](#bluegreenpromotion)_ | Promotion records the current decision and its validation evidence. |  | Optional: \{\} <br /> |
+
+
 #### BlueGreenConfig
 
 
@@ -564,7 +592,7 @@ _Appears in:_
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
-| `autoPromote` _boolean_ | AutoPromote controls whether newly started blue/green upgrades<br />automatically switch traffic and delete the old cluster after sync.<br />If false when an upgrade starts, that upgrade stays in the Syncing<br />phase waiting for an explicit promotion request via spec.upgrade.requests.promote.<br />Changing this field while an upgrade is already in progress affects only<br />future upgrades. | true |  |
+| `autoPromote` _boolean_ | AutoPromote permits automatic promotion after Green passes validation.<br />Set it to false before starting an upgrade to require manual approval.<br />The operator can add this requirement before it accepts a promotion.<br />Setting it back to true does not waive an accepted requirement. | true |  |
 | `verification` _[VerificationConfig](#verificationconfig)_ | VerificationConfig allows defining custom health checks before promotion. |  | Optional: \{\} <br /> |
 | `maxJobFailures` _integer_ | MaxJobFailures is the maximum consecutive job failures before aborting/rolling back.<br />Defaults to 5 if not specified. | 5 | Minimum: 1 <br />Optional: \{\} <br /> |
 | `preUpgradeSnapshot` _boolean_ | PreUpgradeSnapshot triggers a backup at the start of an upgrade.<br />Creates a recovery point before any changes are made.<br />Requires spec.backup to be configured. |  | Optional: \{\} <br /> |
@@ -597,6 +625,24 @@ _Appears in:_
 | `RollbackCleanup` | PhaseRollbackCleanup indicates Green StatefulSet is being deleted after rollback.<br /> |
 
 
+#### BlueGreenPromotion
+
+
+
+BlueGreenPromotion binds one offer to the candidate that the operator validated.
+
+
+
+_Appears in:_
+- [BlueGreenCommitment](#bluegreencommitment)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `id` _string_ | ID identifies this opportunity to approve a promotion. |  |  |
+| `binding` _string_ | Binding identifies the attempt, candidate and checks that support this offer. |  |  |
+| `accepted` _boolean_ | Accepted records that the operator accepted the matching answer. |  |  |
+
+
 #### BlueGreenStatus
 
 
@@ -610,6 +656,7 @@ _Appears in:_
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
+| `commitment` _[BlueGreenCommitment](#bluegreencommitment)_ | Commitment identifies the accepted attempt. Older attempts can lack this record. |  | Optional: \{\} <br /> |
 | `phase` _[BlueGreenPhase](#bluegreenphase)_ | Phase is the current phase of the blue/green upgrade. |  | Enum: [Idle DeployingGreen JoiningMesh Syncing Promoting DemotingBlue Cleanup RestoringReadReplicas RollingBack RollbackCleanup] <br /> |
 | `operationID` _string_ | OperationID identifies the current blue/green upgrade attempt. |  | Optional: \{\} <br /> |
 | `blueRevision` _string_ | BlueRevision is the hash/name of the currently active cluster. |  |  |
@@ -620,7 +667,7 @@ _Appears in:_
 | `greenVersion` _string_ | GreenVersion records the Green target version or a verified change<br />to the spelling of the running version. After promotion, it remains<br />set in Idle until status.currentVersion records the promoted version.<br />In Idle with GreenImage set, Lifecycle clears both fields after it<br />accepts the spelling or the request changes. |  | Optional: \{\} <br /> |
 | `greenReplicas` _integer_ | GreenReplicas is the replica count selected for the in-flight target. |  | Minimum: 1 <br />Optional: \{\} <br /> |
 | `greenRevision` _string_ | GreenRevision is the hash/name of the next cluster (if upgrade in progress). |  |  |
-| `manualPromotionRequired` _boolean_ | ManualPromotionRequired snapshots whether the current in-flight blue/green<br />upgrade requires an explicit spec.upgrade.requests.promote request before<br />promotion can proceed. It is derived from spec.upgrade.blueGreen.autoPromote<br />when the upgrade starts. |  | Optional: \{\} <br /> |
+| `manualPromotionRequired` _boolean_ | ManualPromotionRequired records whether the operator needs approval<br />to promote Green. After the operator requires approval, enabling<br />automatic promotion cannot remove this requirement for the attempt. |  | Optional: \{\} <br /> |
 | `startTime` _[Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.35/#time-v1-meta)_ | StartTime is when the current phase began. |  |  |
 | `jobFailureCount` _integer_ | JobFailureCount tracks consecutive job failures in the current phase.<br />Reset to 0 on phase transition or successful job completion. |  | Optional: \{\} <br /> |
 | `lastJobFailure` _string_ | LastJobFailure records the name of the last failed job for debugging. |  | Optional: \{\} <br /> |
@@ -753,6 +800,7 @@ _Appears in:_
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
+| `installation` _[InstallationState](#installationstate)_ | Installation records the commitments needed to repair lost resources. |  | Optional: \{\} <br /> |
 | `rolledBackRevision` _string_ | RolledBackRevision prevents another attempt at the discarded Green<br />target until the request changes or an administrator requests a retry. |  | Pattern: `^[a-f0-9]\{16\}$` <br />Optional: \{\} <br /> |
 | `backup` _[BackupOperationState](#backupoperationstate)_ | Backup identifies the Job reserved by the current backup owner. |  | Optional: \{\} <br /> |
 
@@ -1142,6 +1190,45 @@ _Appears in:_
 | `shares` _integer_ | Shares is the total number of recovery-key shares to create. |  | Maximum: 255 <br />Minimum: 1 <br /> |
 | `threshold` _integer_ | Threshold is the number of recovery-key shares required for recovery<br />operations such as generate-root. |  | Maximum: 255 <br />Minimum: 1 <br /> |
 | `recipients` _[RecoveryKeyRecipient](#recoverykeyrecipient) array_ | Recipients lists the public OpenPGP recipients for encrypted recovery<br />shares. Each recipient is passed to OpenBao as one pgp_keys entry; use<br />fingerprints for custody mapping instead of relying on share numbering. |  | MaxItems: 255 <br />MinItems: 1 <br /> |
+
+
+#### InstallationState
+
+
+
+InstallationState binds repair to what the operator previously established.
+A request alone cannot establish that a replacement is safe.
+
+
+
+_Appears in:_
+- [ClusterControllerState](#clustercontrollerstate)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `voters` _[InstalledPool](#installedpool)_ | Voters identifies the last settled voter pool. |  | Optional: \{\} <br /> |
+| `readers` _[InstalledPool](#installedpool)_ | Readers identifies the last settled read replica pool. |  | Optional: \{\} <br /> |
+| `networkGrants` _string array_ | NetworkGrants identifies the accepted routes in both ordinary network<br />policies. A repair can restore a route only if it is still authorized. |  | MaxItems: 1024 <br />items:Pattern: `^v1:[a-f0-9]\{64\}$` <br />Optional: \{\} <br /> |
+
+
+#### InstalledPool
+
+
+
+InstalledPool records the source of a verified recovery decision. The
+operator replaces it only after the new publication has converged.
+
+
+
+_Appears in:_
+- [InstallationState](#installationstate)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `statefulSetUID` _string_ | StatefulSetUID identifies the observed StatefulSet incarnation. |  | MinLength: 1 <br /> |
+| `generation` _integer_ | Generation is the observed StatefulSet generation. |  | Minimum: 1 <br /> |
+| `requestGeneration` _integer_ | RequestGeneration identifies the adopted cluster request. |  | Minimum: 1 <br /> |
+| `recoveryID` _string_ | RecoveryID binds the resolved images and retained storage to the<br />cluster request that the pool has adopted. |  | Pattern: `^v1:[a-f0-9]\{64\}$` <br /> |
 
 
 #### KMIPSealConfig
@@ -1747,6 +1834,23 @@ _Appears in:_
 | --- | --- |
 | `Hardened` | ProfileHardened enforces strict security requirements and rejects unsafe escape hatches.<br /> |
 | `Development` | ProfileDevelopment allows relaxed security for development/testing.<br /> |
+
+
+#### PromotionOffer
+
+
+
+PromotionOffer identifies the validated candidate that an operator can promote.
+
+
+
+_Appears in:_
+- [ActiveUpgrade](#activeupgrade)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `id` _string_ | ID is the value to set in spec.upgrade.requests.promote. |  |  |
+| `greenRevision` _string_ | GreenRevision identifies the candidate that would take over. |  |  |
 
 
 #### RaftAutopilotConfig
@@ -2960,7 +3064,7 @@ _Appears in:_
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
 | `retry` _string_ | Retry requests another attempt after a failed rolling upgrade or a<br />completed blue/green rollback. For blue/green, set a new value after<br />rollback finishes. A value present at completion cannot start a retry.<br />For an older rolling attempt without an execution ID, a new value also permits<br />deletion of a matching step-down Job without checking its creation time.<br />During a target change or completion, the request only authorizes cleanup.<br />Use a non-empty value that differs from status.upgradeRequests.lastHandledRetry,<br />such as an RFC3339 timestamp. |  | MinLength: 1 <br />Optional: \{\} <br /> |
-| `promote` _string_ | Promote requests promotion of a held blue/green upgrade when changed to a<br />new non-empty value while spec.upgrade.blueGreen.autoPromote=false.<br />The operator compares this value against<br />status.upgradeRequests.lastHandledPromote and acts only when the value<br />changes. Recommended value is an RFC3339 timestamp string. |  | MinLength: 1 <br />Optional: \{\} <br /> |
+| `promote` _string_ | Promote approves the current blue/green candidate. Copy the ID from<br />status.operations.upgrade.active.promotion.id while the stage is<br />AwaitingPromotion. If validation changes, review the new offer.<br />An upgrade started by an older operator without promotion IDs<br />uses a fresh token that does not start with the reserved p1- prefix. |  | MinLength: 1 <br />Optional: \{\} <br /> |
 | `rollback` _string_ | Rollback requests a manual abort or rollback of the current blue/green<br />upgrade when changed to a new non-empty value.<br />The operator compares this value against<br />status.upgradeRequests.lastHandledRollback and acts only when the value<br />changes. Recommended value is an RFC3339 timestamp string. |  | MinLength: 1 <br />Optional: \{\} <br /> |
 
 

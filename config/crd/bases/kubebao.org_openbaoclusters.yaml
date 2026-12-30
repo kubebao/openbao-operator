@@ -6427,12 +6427,10 @@ spec:
                       autoPromote:
                         default: true
                         description: |-
-                          AutoPromote controls whether newly started blue/green upgrades
-                          automatically switch traffic and delete the old cluster after sync.
-                          If false when an upgrade starts, that upgrade stays in the Syncing
-                          phase waiting for an explicit promotion request via spec.upgrade.requests.promote.
-                          Changing this field while an upgrade is already in progress affects only
-                          future upgrades.
+                          AutoPromote permits automatic promotion after Green passes validation.
+                          Set it to false before starting an upgrade to require manual approval.
+                          The operator can add this requirement before it accepts a promotion.
+                          Setting it back to true does not waive an accepted requirement.
                         type: boolean
                       autoRollback:
                         description: AutoRollback configures automatic rollback behavior.
@@ -6572,12 +6570,11 @@ spec:
                     properties:
                       promote:
                         description: |-
-                          Promote requests promotion of a held blue/green upgrade when changed to a
-                          new non-empty value while spec.upgrade.blueGreen.autoPromote=false.
-
-                          The operator compares this value against
-                          status.upgradeRequests.lastHandledPromote and acts only when the value
-                          changes. Recommended value is an RFC3339 timestamp string.
+                          Promote approves the current blue/green candidate. Copy the ID from
+                          status.operations.upgrade.active.promotion.id while the stage is
+                          AwaitingPromotion. If validation changes, review the new offer.
+                          An upgrade started by an older operator without promotion IDs
+                          uses a fresh token that does not start with the reserved p1- prefix.
                         minLength: 1
                         type: string
                       retry:
@@ -7180,6 +7177,77 @@ spec:
                     description: BlueRevision is the hash/name of the currently active
                       cluster.
                     type: string
+                  commitment:
+                    description: Commitment identifies the accepted attempt. Older
+                      attempts can lack this record.
+                    properties:
+                      blueUID:
+                        description: BlueUID identifies the source StatefulSet.
+                        type: string
+                      greenControllerRevision:
+                        description: GreenControllerRevision identifies the candidate
+                          that completed validation.
+                        type: string
+                      greenUID:
+                        description: GreenUID identifies the admitted candidate StatefulSet.
+                        type: string
+                      hookSpecHash:
+                        description: HookSpecHash identifies the accepted validation
+                          requirements.
+                        type: string
+                      maxJobFailures:
+                        description: MaxJobFailures limits consecutive executor failures.
+                        format: int32
+                        type: integer
+                      minSyncDuration:
+                        description: MinSyncDuration is the shortest accepted synchronization
+                          interval.
+                        type: string
+                      promotion:
+                        description: Promotion records the current decision and its
+                          validation evidence.
+                        properties:
+                          accepted:
+                            description: Accepted records that the operator accepted
+                              the matching answer.
+                            type: boolean
+                          binding:
+                            description: Binding identifies the attempt, candidate
+                              and checks that support this offer.
+                            type: string
+                          id:
+                            description: ID identifies this opportunity to approve
+                              a promotion.
+                            type: string
+                        required:
+                        - accepted
+                        - binding
+                        - id
+                        type: object
+                      rollbackOnJobFailure:
+                        description: RollbackOnJobFailure permits automatic rollback
+                          after repeated Job failures.
+                        type: boolean
+                      rollbackOnValidationFailure:
+                        description: RollbackOnValidationFailure permits automatic
+                          rollback after failed validation.
+                        type: boolean
+                      snapshotRequired:
+                        description: SnapshotRequired records whether the attempt
+                          needs a backup before it can proceed.
+                        type: boolean
+                      targetHash:
+                        description: TargetHash binds the target workload to this
+                          attempt.
+                        type: string
+                    required:
+                    - blueUID
+                    - maxJobFailures
+                    - rollbackOnJobFailure
+                    - rollbackOnValidationFailure
+                    - snapshotRequired
+                    - targetHash
+                    type: object
                   greenImage:
                     description: |-
                       GreenImage records the Green target image or the verified tag for a
@@ -7217,10 +7285,9 @@ spec:
                     type: string
                   manualPromotionRequired:
                     description: |-
-                      ManualPromotionRequired snapshots whether the current in-flight blue/green
-                      upgrade requires an explicit spec.upgrade.requests.promote request before
-                      promotion can proceed. It is derived from spec.upgrade.blueGreen.autoPromote
-                      when the upgrade starts.
+                      ManualPromotionRequired records whether the operator needs approval
+                      to promote Green. After the operator requires approval, enabling
+                      automatic promotion cannot remove this requirement for the attempt.
                     type: boolean
                   operationID:
                     description: OperationID identifies the current blue/green upgrade
@@ -7452,6 +7519,84 @@ spec:
                     required:
                     - jobName
                     type: object
+                  installation:
+                    description: Installation records the commitments needed to repair
+                      lost resources.
+                    properties:
+                      networkGrants:
+                        description: |-
+                          NetworkGrants identifies the accepted routes in both ordinary network
+                          policies. A repair can restore a route only if it is still authorized.
+                        items:
+                          pattern: ^v1:[a-f0-9]{64}$
+                          type: string
+                        maxItems: 1024
+                        type: array
+                        x-kubernetes-list-type: atomic
+                      readers:
+                        description: Readers identifies the last settled read replica
+                          pool.
+                        properties:
+                          generation:
+                            description: Generation is the observed StatefulSet generation.
+                            format: int64
+                            minimum: 1
+                            type: integer
+                          recoveryID:
+                            description: |-
+                              RecoveryID binds the resolved images and retained storage to the
+                              cluster request that the pool has adopted.
+                            pattern: ^v1:[a-f0-9]{64}$
+                            type: string
+                          requestGeneration:
+                            description: RequestGeneration identifies the adopted
+                              cluster request.
+                            format: int64
+                            minimum: 1
+                            type: integer
+                          statefulSetUID:
+                            description: StatefulSetUID identifies the observed StatefulSet
+                              incarnation.
+                            minLength: 1
+                            type: string
+                        required:
+                        - generation
+                        - recoveryID
+                        - requestGeneration
+                        - statefulSetUID
+                        type: object
+                      voters:
+                        description: Voters identifies the last settled voter pool.
+                        properties:
+                          generation:
+                            description: Generation is the observed StatefulSet generation.
+                            format: int64
+                            minimum: 1
+                            type: integer
+                          recoveryID:
+                            description: |-
+                              RecoveryID binds the resolved images and retained storage to the
+                              cluster request that the pool has adopted.
+                            pattern: ^v1:[a-f0-9]{64}$
+                            type: string
+                          requestGeneration:
+                            description: RequestGeneration identifies the adopted
+                              cluster request.
+                            format: int64
+                            minimum: 1
+                            type: integer
+                          statefulSetUID:
+                            description: StatefulSetUID identifies the observed StatefulSet
+                              incarnation.
+                            minLength: 1
+                            type: string
+                        required:
+                        - generation
+                        - recoveryID
+                        - requestGeneration
+                        - statefulSetUID
+                        type: object
+                    type: object
                   rolledBackRevision:
                     description: |-
                       RolledBackRevision prevents another attempt at the discarded Green
@@ -7557,6 +7702,21 @@ spec:
                             description: FromVersion is the installed version at the
                               start of this attempt.
                             type: string
+                          promotion:
+                            description: Promotion is present while this attempt can
+                              accept a promotion decision.
+                            properties:
+                              greenRevision:
+                                description: GreenRevision identifies the candidate
+                                  that would take over.
+                                type: string
+                              id:
+                                description: ID is the value to set in spec.upgrade.requests.promote.
+                                type: string
+                            required:
+                            - greenRevision
+                            - id
+                            type: object
                           stage:
                             description: |-
                               Stage identifies the work in progress. AwaitingPromotion means the

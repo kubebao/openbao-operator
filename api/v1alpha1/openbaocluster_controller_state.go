@@ -1,8 +1,13 @@
 package v1alpha1
 
+import "slices"
+
 // ClusterControllerState contains the information needed to resume work
 // after an interruption. Only the operator interprets these fields.
 type ClusterControllerState struct {
+	// Installation records the commitments needed to repair lost resources.
+	// +optional
+	Installation *InstallationState `json:"installation,omitempty"`
 	// RolledBackRevision prevents another attempt at the discarded Green
 	// target until the request changes or an administrator requests a retry.
 	// +kubebuilder:validation:Pattern="^[a-f0-9]{16}$"
@@ -11,6 +16,75 @@ type ClusterControllerState struct {
 	// Backup identifies the Job reserved by the current backup owner.
 	// +optional
 	Backup *BackupOperationState `json:"backup,omitempty"`
+}
+
+// InstallationState binds repair to what the operator previously established.
+// A request alone cannot establish that a replacement is safe.
+type InstallationState struct {
+	// Voters identifies the last settled voter pool.
+	// +optional
+	Voters *InstalledPool `json:"voters,omitempty"`
+	// Readers identifies the last settled read replica pool.
+	// +optional
+	Readers *InstalledPool `json:"readers,omitempty"`
+
+	// NetworkGrants identifies the accepted routes in both ordinary network
+	// policies. A repair can restore a route only if it is still authorized.
+	// +kubebuilder:validation:MaxItems=1024
+	// +kubebuilder:validation:items:Pattern="^v1:[a-f0-9]{64}$"
+	// +listType=atomic
+	// +optional
+	NetworkGrants []string `json:"networkGrants,omitempty"`
+}
+
+// InstalledPool records the source of a verified recovery decision. The
+// operator replaces it only after the new publication has converged.
+type InstalledPool struct {
+	// StatefulSetUID identifies the observed StatefulSet incarnation.
+	// +kubebuilder:validation:MinLength=1
+	StatefulSetUID string `json:"statefulSetUID"`
+	// Generation is the observed StatefulSet generation.
+	// +kubebuilder:validation:Minimum=1
+	Generation int64 `json:"generation"`
+	// RequestGeneration identifies the adopted cluster request.
+	// +kubebuilder:validation:Minimum=1
+	RequestGeneration int64 `json:"requestGeneration"`
+	// RecoveryID binds the resolved images and retained storage to the
+	// cluster request that the pool has adopted.
+	// +kubebuilder:validation:Pattern="^v1:[a-f0-9]{64}$"
+	RecoveryID string `json:"recoveryID"`
+}
+
+// Installation returns the last recorded installation, if known.
+func (s *OpenBaoClusterStatus) Installation() *InstallationState {
+	if s.ControllerState == nil {
+		return nil
+	}
+	return s.ControllerState.Installation
+}
+
+// InstalledNetworkGrants returns a copy of the established route identities.
+func (s *OpenBaoClusterStatus) InstalledNetworkGrants() []string {
+	if installed := s.Installation(); installed != nil {
+		return slices.Clone(installed.NetworkGrants)
+	}
+	return nil
+}
+
+// SetInstalledNetworkGrants records the routes observed after policy publication.
+func (s *OpenBaoClusterStatus) SetInstalledNetworkGrants(grants []string) {
+	s.EnsureInstallation().NetworkGrants = slices.Clone(grants)
+}
+
+// EnsureInstallation returns the operator's writable installation state.
+func (s *OpenBaoClusterStatus) EnsureInstallation() *InstallationState {
+	if s.ControllerState == nil {
+		s.ControllerState = &ClusterControllerState{}
+	}
+	if s.ControllerState.Installation == nil {
+		s.ControllerState.Installation = &InstallationState{}
+	}
+	return s.ControllerState.Installation
 }
 
 // BackupOperationState distinguishes a reservation from a Job whose

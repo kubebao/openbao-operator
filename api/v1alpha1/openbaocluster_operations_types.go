@@ -130,12 +130,10 @@ type AutoRollbackConfig struct {
 
 // BlueGreenConfig configures the behavior when Type is BlueGreen.
 type BlueGreenConfig struct {
-	// AutoPromote controls whether newly started blue/green upgrades
-	// automatically switch traffic and delete the old cluster after sync.
-	// If false when an upgrade starts, that upgrade stays in the Syncing
-	// phase waiting for an explicit promotion request via spec.upgrade.requests.promote.
-	// Changing this field while an upgrade is already in progress affects only
-	// future upgrades.
+	// AutoPromote permits automatic promotion after Green passes validation.
+	// Set it to false before starting an upgrade to require manual approval.
+	// The operator can add this requirement before it accepts a promotion.
+	// Setting it back to true does not waive an accepted requirement.
 	// +kubebuilder:default=true
 	AutoPromote bool `json:"autoPromote"`
 
@@ -176,12 +174,11 @@ type UpgradeRequestConfig struct {
 	// +kubebuilder:validation:MinLength=1
 	// +optional
 	Retry string `json:"retry,omitempty"`
-	// Promote requests promotion of a held blue/green upgrade when changed to a
-	// new non-empty value while spec.upgrade.blueGreen.autoPromote=false.
-	//
-	// The operator compares this value against
-	// status.upgradeRequests.lastHandledPromote and acts only when the value
-	// changes. Recommended value is an RFC3339 timestamp string.
+	// Promote approves the current blue/green candidate. Copy the ID from
+	// status.operations.upgrade.active.promotion.id while the stage is
+	// AwaitingPromotion. If validation changes, review the new offer.
+	// An upgrade started by an older operator without promotion IDs
+	// uses a fresh token that does not start with the reserved p1- prefix.
 	// +kubebuilder:validation:MinLength=1
 	// +optional
 	Promote string `json:"promote,omitempty"`

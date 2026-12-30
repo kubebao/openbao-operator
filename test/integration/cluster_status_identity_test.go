@@ -5,6 +5,7 @@ package integration
 import (
 	"context"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/go-logr/logr"
@@ -333,4 +334,46 @@ func TestWorkloadProgressReplay(t *testing.T) {
 	require.NoError(t, k8sClient.Get(ctx, client.ObjectKeyFromObject(before), &stored))
 	require.True(t, stored.Status.Initialized)
 	require.Equal(t, live.Status.Workload, stored.Status.Workload)
+}
+
+// Installation changes can be the only workload status update in a pass.
+// Replaying a different proof must not undo the newer grant or another
+// controller's checkpoint, even when the pass also confirms initialization.
+func TestWorkloadInstallationConflict(t *testing.T) {
+	original := createMinimalCluster(t, newTestNamespace(t), "installed")
+	key := client.ObjectKeyFromObject(original)
+	reload := func() *api.OpenBaoCluster {
+		t.Helper()
+		var result api.OpenBaoCluster
+		require.NoError(t, k8sClient.Get(ctx, key, &result))
+		return &result
+	}
+	patch := func(before *api.OpenBaoCluster, grant string, initialized bool) error {
+		next := before.DeepCopy()
+		next.Status.SetInstalledNetworkGrants([]string{"v1:" + strings.Repeat(grant, 64)})
+		next.Status.Initialized = initialized
+		return app.PatchWorkloadOwnedFields(ctx, k8sClient, k8sClient, logr.Discard(), before, next, "test")
+	}
+	require.NoError(t, patch(original, "a", false))
+	first := reload()
+	require.Equal(t, []string{"v1:" + strings.Repeat("a", 64)}, first.Status.InstalledNetworkGrants())
+	require.NoError(t, patch(first, "b", false))
+	require.NoError(t, patch(first, "b", false))
+	require.ErrorContains(t, patch(first, "c", false), "workload status changed")
+
+	const revision = "0123456789abcdef"
+	current := reload()
+	require.NoError(t, adminopsstatus.MutateWithReader(ctx, k8sClient, k8sClient, current, func(c *api.OpenBaoCluster) error {
+		c.Status.ControllerState.RolledBackRevision = revision
+		return nil
+	}, adminops.RespectOwnership))
+	require.NoError(t, patch(first, "c", true))
+	live := reload()
+	require.True(t, live.Status.Initialized)
+	require.Equal(t, revision, live.Status.ControllerState.RolledBackRevision)
+	require.Equal(t, []string{"v1:" + strings.Repeat("b", 64)}, live.Status.InstalledNetworkGrants())
+	require.NoError(t, patch(live, "d", true))
+	live = reload()
+	require.Equal(t, revision, live.Status.ControllerState.RolledBackRevision)
+	require.Equal(t, []string{"v1:" + strings.Repeat("d", 64)}, live.Status.InstalledNetworkGrants())
 }

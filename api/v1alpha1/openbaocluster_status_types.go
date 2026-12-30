@@ -243,8 +243,53 @@ type BlueGreenValidationHookStatus struct {
 	TerminalObservedAt *metav1.Time `json:"terminalObservedAt,omitempty"`
 }
 
+// BlueGreenCommitment records the installation and protection requirements
+// accepted for one upgrade. An operator restart must not weaken them.
+type BlueGreenCommitment struct {
+	// BlueUID identifies the source StatefulSet.
+	BlueUID types.UID `json:"blueUID"`
+	// GreenUID identifies the admitted candidate StatefulSet.
+	// +optional
+	GreenUID types.UID `json:"greenUID,omitempty"`
+	// TargetHash binds the target workload to this attempt.
+	TargetHash string `json:"targetHash"`
+	// GreenControllerRevision identifies the candidate that completed validation.
+	// +optional
+	GreenControllerRevision string `json:"greenControllerRevision,omitempty"`
+	// HookSpecHash identifies the accepted validation requirements.
+	// +optional
+	HookSpecHash string `json:"hookSpecHash,omitempty"`
+	// MinSyncDuration is the shortest accepted synchronization interval.
+	// +optional
+	MinSyncDuration string `json:"minSyncDuration,omitempty"`
+	// SnapshotRequired records whether the attempt needs a backup before it can proceed.
+	SnapshotRequired bool `json:"snapshotRequired"`
+	// RollbackOnJobFailure permits automatic rollback after repeated Job failures.
+	RollbackOnJobFailure bool `json:"rollbackOnJobFailure"`
+	// RollbackOnValidationFailure permits automatic rollback after failed validation.
+	RollbackOnValidationFailure bool `json:"rollbackOnValidationFailure"`
+	// MaxJobFailures limits consecutive executor failures.
+	MaxJobFailures int32 `json:"maxJobFailures"`
+	// Promotion records the current decision and its validation evidence.
+	// +optional
+	Promotion *BlueGreenPromotion `json:"promotion,omitempty"`
+}
+
+// BlueGreenPromotion binds one offer to the candidate that the operator validated.
+type BlueGreenPromotion struct {
+	// ID identifies this opportunity to approve a promotion.
+	ID string `json:"id"`
+	// Binding identifies the attempt, candidate and checks that support this offer.
+	Binding string `json:"binding"`
+	// Accepted records that the operator accepted the matching answer.
+	Accepted bool `json:"accepted"`
+}
+
 // BlueGreenStatus tracks the lifecycle of the "Green" revision during blue/green upgrades.
 type BlueGreenStatus struct {
+	// Commitment identifies the accepted attempt. Older attempts can lack this record.
+	// +optional
+	Commitment *BlueGreenCommitment `json:"commitment,omitempty"`
 	// Phase is the current phase of the blue/green upgrade.
 	Phase BlueGreenPhase `json:"phase,omitempty"`
 	// OperationID identifies the current blue/green upgrade attempt.
@@ -284,10 +329,9 @@ type BlueGreenStatus struct {
 	GreenReplicas int32 `json:"greenReplicas,omitempty"`
 	// GreenRevision is the hash/name of the next cluster (if upgrade in progress).
 	GreenRevision string `json:"greenRevision,omitempty"`
-	// ManualPromotionRequired snapshots whether the current in-flight blue/green
-	// upgrade requires an explicit spec.upgrade.requests.promote request before
-	// promotion can proceed. It is derived from spec.upgrade.blueGreen.autoPromote
-	// when the upgrade starts.
+	// ManualPromotionRequired records whether the operator needs approval
+	// to promote Green. After the operator requires approval, enabling
+	// automatic promotion cannot remove this requirement for the attempt.
 	// +optional
 	ManualPromotionRequired bool `json:"manualPromotionRequired,omitempty"`
 	// StartTime is when the current phase began.

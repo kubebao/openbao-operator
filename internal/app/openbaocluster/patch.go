@@ -176,6 +176,22 @@ func sameHealthInputs(observed, live *openbaov1alpha1.OpenBaoClusterStatus) bool
 		reflect.DeepEqual(observed.Workload, live.Workload)
 }
 
+func sameWorkloadProgress(a, b *openbaov1alpha1.OpenBaoClusterStatus) bool {
+	return reflect.DeepEqual(a.Workload, b.Workload) && reflect.DeepEqual(a.Installation(), b.Installation())
+}
+
+// Each field manager applies only its own checkpoints. In particular, the
+// workload writer never takes ownership of a concurrent operation or backup.
+func workloadStatus(s *openbaov1alpha1.OpenBaoClusterStatus) openbaov1alpha1.OpenBaoClusterStatus {
+	status := openbaov1alpha1.OpenBaoClusterStatus{
+		Initialized: s.Initialized, SelfInitialized: s.SelfInitialized, Workload: s.Workload,
+	}
+	if installed := s.Installation(); installed != nil {
+		status.ControllerState = &openbaov1alpha1.ClusterControllerState{Installation: installed}
+	}
+	return status
+}
+
 func statusForRetry(
 	observed, live *openbaov1alpha1.OpenBaoCluster,
 	desired openbaov1alpha1.OpenBaoClusterStatus,
@@ -195,20 +211,19 @@ func statusForRetry(
 			// Another pass recorded the initialization mode first. A later
 			// self-init edit can produce an inert marker even on a cluster
 			// initialized by the operator. Keep the published result and progress.
-			desired.SelfInitialized = live.Status.SelfInitialized
-			desired.Workload = live.Status.Workload
-			return desired, nil
+			return workloadStatus(&live.Status), nil
 		}
 		desired.Initialized = live.Status.Initialized || initialized
 		desired.SelfInitialized = live.Status.SelfInitialized || selfInitialized
-		progressChanged := !reflect.DeepEqual(observed.Status.Workload, live.Status.Workload)
+		progressChanged := !sameWorkloadProgress(&observed.Status, &live.Status)
 		if (initialized || selfInitialized) && (live.Generation != observed.Generation || progressChanged) {
 			// Carry the confirmation across the conflict. Omitting progress owned
 			// by this field manager would clear it even on the same generation.
-			desired.Workload = live.Status.Workload
-			return desired, nil
+			progress := workloadStatus(&live.Status)
+			progress.Initialized, progress.SelfInitialized = desired.Initialized, desired.SelfInitialized
+			return progress, nil
 		}
-		if progressChanged && !reflect.DeepEqual(desired.Workload, live.Status.Workload) {
+		if progressChanged && !sameWorkloadProgress(&desired, &live.Status) {
 			return openbaov1alpha1.OpenBaoClusterStatus{}, fmt.Errorf("workload status changed before status apply")
 		}
 	}
@@ -272,20 +287,15 @@ func PatchWorkloadOwnedFields(
 
 	if original.Status.Initialized == cluster.Status.Initialized &&
 		original.Status.SelfInitialized == cluster.Status.SelfInitialized &&
-		reflect.DeepEqual(original.Status.Workload, cluster.Status.Workload) {
+		sameWorkloadProgress(&original.Status, &cluster.Status) {
 		return nil
 	}
 
-	workload := cluster.Status.Workload
-	if workload == nil {
-		workload = &openbaov1alpha1.WorkloadControllerStatus{}
+	status := workloadStatus(&cluster.Status)
+	if status.Workload == nil {
+		status.Workload = &openbaov1alpha1.WorkloadControllerStatus{}
 	}
-
-	err := applyObservedStatus(ctx, reader, c, original, openbaov1alpha1.OpenBaoClusterStatus{
-		Initialized:     cluster.Status.Initialized,
-		SelfInitialized: cluster.Status.SelfInitialized,
-		Workload:        workload,
-	}, constants.FieldOwnerWorkloadStatus)
+	err := applyObservedStatus(ctx, reader, c, original, status, constants.FieldOwnerWorkloadStatus)
 	if err != nil {
 		if apierrors.IsNotFound(err) {
 			logger.V(1).Info("Skipping workload status patch because OpenBaoCluster no longer exists", "reason", reason)

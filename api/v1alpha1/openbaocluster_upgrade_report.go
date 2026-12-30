@@ -52,12 +52,23 @@ const (
 	UpgradeStageRollingBack       UpgradeStage = "RollingBack"
 )
 
+// PromotionOffer identifies the validated candidate that an operator can promote.
+type PromotionOffer struct {
+	// ID is the value to set in spec.upgrade.requests.promote.
+	ID string `json:"id"`
+	// GreenRevision identifies the candidate that would take over.
+	GreenRevision string `json:"greenRevision"`
+}
+
 // ActiveUpgrade reports the last step observed by the upgrade controller.
 type ActiveUpgrade struct {
 	UpgradeExecution `json:",inline"`
 	// Stage identifies the work in progress. AwaitingPromotion means the
 	// controller completed the synchronization checks and requested approval.
 	Stage UpgradeStage `json:"stage"`
+	// Promotion is present while this attempt can accept a promotion decision.
+	// +optional
+	Promotion *PromotionOffer `json:"promotion,omitempty"`
 }
 
 // UpgradeOutcome describes how one attempt ended.
