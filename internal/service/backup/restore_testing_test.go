@@ -365,7 +365,7 @@ func TestRestoreTestCreationRejectionReleasesOnlyDefinitiveReservations(t *testi
 			previousSuccess := metav1.NewTime(time.Now().Add(-time.Hour).Truncate(time.Second))
 			cluster.Status.Backup.RestoreTest = &api.RestoreTestStatus{LastSuccessTime: &previousSuccess}
 			base := newTestClient(t, cluster)
-			c := interceptor.NewClient(base.(client.WithWatch), interceptor.Funcs{Create: func(_ context.Context, _ client.WithWatch, _ client.Object, opts ...client.CreateOption) error {
+			c := interceptor.NewClient(base, interceptor.Funcs{Create: func(_ context.Context, _ client.WithWatch, _ client.Object, opts ...client.CreateOption) error {
 				options := &client.CreateOptions{}
 				for _, option := range opts {
 					option.ApplyToCreate(options)

@@ -91,11 +91,13 @@ func (m *Manager) reconcileBackup(ctx context.Context, logger logr.Logger, clust
 	}
 	decision := decideBackup(observation)
 	result, err := m.applyBackupDecision(ctx, logger, cluster, metrics, decision)
-	if err != nil {
-		return result, err
-	}
+	// A snapshot can commit before retention fails. Only publish the
+	// duration read back from status, even on this partial success.
 	if decision.kind == backupDecisionFinalize && cluster.Status.Backup != nil {
 		metrics.syncLastDuration(cluster.Status.Backup.LastBackupDuration)
+	}
+	if err != nil {
+		return result, err
 	}
 	if err := m.reconcileRestoreTest(ctx, logger, cluster, now); err != nil {
 		return result, err

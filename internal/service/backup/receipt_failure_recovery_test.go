@@ -96,7 +96,7 @@ func checkRestoreTestOnInvalidReceipt(t *testing.T, active bool, childErr error)
 		}, adminops.ForceOwnership))
 	}
 	var gets, creates []client.ObjectKey
-	c := interceptor.NewClient(base.(client.WithWatch), interceptor.Funcs{
+	c := interceptor.NewClient(base, interceptor.Funcs{
 		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
 			if _, ok := obj.(*api.OpenBaoRestore); ok {
 				gets = append(gets, key)
@@ -201,10 +201,11 @@ func TestManualBackupTriggerByteBudget(t *testing.T) {
 
 func TestBackupUncertainCreateKeepsLockAndRequest(t *testing.T) {
 	for _, tc := range []struct {
-		name                           string
-		committed, forbidden, replaced bool
+		name                                     string
+		committed, forbidden, replaced, collided bool
 	}{
 		{name: "committed", committed: true},
+		{name: "owned collision with invalid receipt", collided: true},
 		{name: "not-committed"},
 		{name: "forbidden", forbidden: true},
 		{name: "committed after replacement", committed: true, replaced: true},
@@ -219,12 +220,20 @@ func TestBackupUncertainCreateKeepsLockAndRequest(t *testing.T) {
 			base := newTestClient(t, cluster)
 			creates := 0
 			expectedPending := "pending-request"
-			c := interceptor.NewClient(base.(client.WithWatch), interceptor.Funcs{
+			c := interceptor.NewClient(base, interceptor.Funcs{
 				Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
 					if _, ok := obj.(*batchv1.Job); !ok {
 						return c.Create(ctx, obj, opts...)
 					}
 					creates++
+					if tc.collided {
+						other := obj.(*batchv1.Job).DeepCopy()
+						other.UID = "concurrent-job"
+						other.Annotations["kubebao.org/backup-attempt"] = ""
+						other.Status.Failed = 1
+						require.NoError(t, c.Create(ctx, other))
+						return apierrors.NewAlreadyExists(schema.GroupResource{Group: "batch", Resource: "jobs"}, other.Name)
+					}
 					if tc.replaced {
 						// Interleave after the intent write, before the API receives Create.
 						var live api.OpenBaoCluster
@@ -261,6 +270,18 @@ func TestBackupUncertainCreateKeepsLockAndRequest(t *testing.T) {
 			}
 			require.NotNil(t, stored.Status.OperationLock)
 			_, err = newBackupManager(c).Reconcile(t.Context(), logr.Discard(), &stored)
+			if tc.collided {
+				require.ErrorContains(t, err, "backup attempt receipt")
+				require.NoError(t, base.Get(t.Context(), client.ObjectKeyFromObject(cluster), &stored))
+				require.NotNil(t, stored.Status.OperationLock)
+				require.NotNil(t, stored.Status.ControllerState.Backup)
+				require.False(t, stored.Status.ControllerState.Backup.Submitting)
+				require.Equal(t, expectedPending, stored.Annotations[constants.AnnotationTriggerBackup])
+				require.Empty(t, stored.Status.Backup.LastHandledManualTrigger)
+				require.Zero(t, stored.Status.Backup.ConsecutiveFailures)
+				require.Equal(t, 1, creates)
+				return
+			}
 			if tc.committed {
 				require.NoError(t, err)
 				require.NoError(t, base.Get(t.Context(), client.ObjectKeyFromObject(cluster), &stored))
@@ -306,7 +327,7 @@ func TestActiveBackupRecoveryUsesLockedJobRegardlessOfListOrder(t *testing.T) {
 				Message: backupJobLockMessage(owned.Name),
 			}
 			c := newTestClient(t, cluster, owned, other)
-			reader := interceptor.NewClient(c.(client.WithWatch), interceptor.Funcs{
+			reader := interceptor.NewClient(c, interceptor.Funcs{
 				List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
 					if err := c.List(ctx, list, opts...); err != nil {
 						return err
@@ -477,7 +498,7 @@ func TestThrottledBackupCreateCanRetry(t *testing.T) {
 	cluster.Annotations = map[string]string{constants.AnnotationTriggerBackup: request}
 	base := newTestClient(t, cluster)
 	creates := 0
-	c := interceptor.NewClient(base.(client.WithWatch), interceptor.Funcs{
+	c := interceptor.NewClient(base, interceptor.Funcs{
 		Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
 			if _, ok := obj.(*batchv1.Job); !ok {
 				return c.Create(ctx, obj, opts...)
@@ -531,7 +552,7 @@ func TestOversizedTriggerCleanupFailurePreservesBackupProgress(t *testing.T) {
 			}
 			objects = append(objects, cluster)
 			base := newTestClient(t, objects...)
-			c := interceptor.NewClient(base.(client.WithWatch), interceptor.Funcs{
+			c := interceptor.NewClient(base, interceptor.Funcs{
 				Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
 					if _, ok := obj.(*api.OpenBaoCluster); ok && patch.Type() == types.JSONPatchType {
 						return apierrors.NewForbidden(schema.GroupResource{Group: api.GroupVersion.Group, Resource: "openbaoclusters"},

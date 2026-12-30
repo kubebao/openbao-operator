@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/go-logr/logr"
@@ -202,9 +203,14 @@ func TestReconcileBackupDurationRequiresValidReceiptWhenPresent(t *testing.T) {
 }
 
 func TestReconcileBackupDurationFollowsLastSuccess(t *testing.T) {
+	synctest.Test(t, checkLastSuccessDuration)
+}
+
+func checkLastSuccessDuration(t *testing.T) {
 	cluster, job := completedBackupForDurationTest()
 	cluster.Status.Backup.LastBackupName = "backups/backup-ns/duration/2025-01-14T03-00-00Z-abcdef01.snap"
 	cluster.Status.Backup.LastBackupTime = ptrToTime(job.CreationTimestamp.Add(-24*time.Hour + 11*time.Second))
+	time.Sleep(time.Until(job.Status.CompletionTime.Time) + time.Second)
 	cluster.Status.Backup.LastBackupDuration = "11s"
 	cluster.Status.Backup.SuccessfulBackups = 1
 	c := newTestClient(t, cluster)
@@ -234,12 +240,14 @@ func TestReconcileBackupDurationFollowsLastSuccess(t *testing.T) {
 	checkNewSuccess("restart after Job collection")
 
 	// A failure has no new successful key. A later unmeasured success does.
-	later := newBackupJobForCluster(cluster, "failed", cluster.Status.Backup.LastBackupTime.Add(time.Minute))
+	time.Sleep(time.Second)
+	later := newBackupJobForCluster(cluster, "failed", time.Now().UTC())
 	later.Status.Failed = 1
 	require.NoError(t, c.Create(t.Context(), later))
 	checkNewSuccess("failed Job")
 	require.EqualValues(t, 1, cluster.Status.Backup.ConsecutiveFailures)
-	next := newBackupJobForCluster(cluster, "unmeasured", later.CreationTimestamp.Add(time.Minute))
+	time.Sleep(time.Second)
+	next := newBackupJobForCluster(cluster, "unmeasured", time.Now().UTC())
 	next.Annotations["openbao.org/backup-key"] = "unmeasured.snap"
 	next.Status.Succeeded = 1
 	require.NoError(t, c.Create(t.Context(), next))
@@ -250,6 +258,7 @@ func TestReconcileBackupDurationFollowsLastSuccess(t *testing.T) {
 		}
 		reconcileTerminalBackup(t, c, cluster)
 		require.Equal(t, "unmeasured.snap", cluster.Status.Backup.LastBackupName, pass)
+		require.Zero(t, cluster.Status.Backup.ConsecutiveFailures, pass)
 		require.Empty(t, cluster.Status.Backup.LastBackupDuration, pass)
 		require.Empty(t, backupDurationSamples(t, cluster), pass)
 	}
@@ -657,7 +666,7 @@ func TestDurationBackfillPublishesOnlyConfirmedStatus(t *testing.T) {
 			metrics := NewMetrics(cluster.Namespace, cluster.Name)
 			t.Cleanup(metrics.Clear)
 			intercepted := false
-			c := interceptor.NewClient(newTestClient(t, cluster).(client.WithWatch), interceptor.Funcs{
+			c := interceptor.NewClient(newTestClient(t, cluster), interceptor.Funcs{
 				SubResourceApply: func(ctx context.Context, c client.Client, sub string, config runtime.ApplyConfiguration, options ...client.SubResourceApplyOption) error {
 					if intercepted {
 						return c.SubResource(sub).Apply(ctx, config, options...)

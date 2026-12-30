@@ -162,6 +162,11 @@ func (m *Manager) applyCreateBackup(
 		logger.Info("Backup is due, ensuring backup Job", "job", jobName)
 	}
 	lockHeldByUs := backupOperationLock.IsHeldBy(cluster.Status.OperationLock)
+	if !lockHeldByUs {
+		if err := observation.jobs.checkExistingReceipt(cluster, jobName); err != nil {
+			return recon.Result{}, err
+		}
+	}
 
 	if blockedResult, err := m.acquireBackupLock(ctx, logger, cluster, jobName); err != nil {
 		return recon.Result{}, err
@@ -303,7 +308,9 @@ func (m *Manager) applyFinalizeBackup(
 	}
 
 	jobResult := backupJobProcessResult{}
-	if job != nil {
+	if observation.jobs.hasNewerRecordedFailure(cluster, job) {
+		jobResult.completed = true
+	} else if job != nil {
 		var err error
 		jobResult, err = m.processBackupJob(ctx, logger, cluster, job)
 		if err != nil {

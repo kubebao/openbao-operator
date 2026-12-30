@@ -46,6 +46,14 @@ const (
 	backupTLSCAVolumeName        = "tls-ca"
 )
 
+func backupFailureDiagnostic(cluster *openbaov1alpha1.OpenBaoCluster, job *batchv1.Job) string {
+	hint := ""
+	if cluster.Spec.Backup != nil {
+		hint = workloadidentity.FailureHint(cluster.Spec.Backup.Target, backupServiceAccountName(cluster))
+	}
+	return backupJobFailureMessage(job, hint)
+}
+
 func backupJobFailureMessage(job *batchv1.Job, failureHint string) string {
 	message := ""
 	if job == nil {
@@ -87,11 +95,11 @@ func backupFailureText(message string) string {
 	return strings.ToValidUTF8(strings.TrimSpace(message), "\uFFFD")
 }
 
-func backupFailureMatches(status *openbaov1alpha1.BackupStatus, reason, message string) bool {
+func backupFailureMatches(status *openbaov1alpha1.BackupStatus, message string) bool {
 	if status == nil {
 		return false
 	}
-	return status.LastFailureReason == strings.TrimSpace(reason) && status.LastFailureMessage == backupFailureText(message)
+	return status.LastFailureReason == ReasonBackupFailed && status.LastFailureMessage == backupFailureText(message)
 }
 
 func setBackupFailure(status *openbaov1alpha1.BackupStatus, reason, message string) {
@@ -277,12 +285,8 @@ func (m *Manager) processBackupJob(
 			return backupJobProcessResult{completed: true, successfulCompletion: true}, nil
 		}
 	case kube.JobFailed(job):
-		hint := ""
-		if cluster.Spec.Backup != nil {
-			hint = workloadidentity.FailureHint(cluster.Spec.Backup.Target, backupServiceAccountName(cluster))
-		}
-		failureMessage = backupJobFailureMessage(job, hint)
-		if backupFailureMatches(status, ReasonBackupFailed, failureMessage) {
+		failureMessage = backupFailureDiagnostic(cluster, job)
+		if backupFailureMatches(status, failureMessage) {
 			logger.V(1).Info("Backup Job failure already processed", "job", job.Name)
 			return backupJobProcessResult{completed: true}, nil
 		}

@@ -59,6 +59,9 @@ func (m *Manager) hasPreUpgradeBackupJob(ctx context.Context, cluster *openbaov1
 }
 
 type backupJobObservation struct {
+	// All selections reference the same read-only API list. The exact
+	// scheduled name is known only after checking for pending recovery.
+	listed             []batchv1.Job
 	activeJob          *batchv1.Job
 	operationJob       *batchv1.Job
 	operationActive    bool
@@ -77,7 +80,7 @@ func (m *Manager) observeBackupJobs(ctx context.Context, cluster *openbaov1alpha
 		return backupJobObservation{}, fmt.Errorf("failed to list backup jobs: %w", err)
 	}
 
-	observation := backupJobObservation{}
+	observation := backupJobObservation{listed: jobList.Items}
 	reservation := heldBackupReservation(cluster)
 	for i := range jobList.Items {
 		job := &jobList.Items[i]
@@ -91,24 +94,55 @@ func (m *Manager) observeBackupJobs(ctx context.Context, cluster *openbaov1alpha
 		}
 		active := !kube.JobSucceeded(job) && !kube.JobFailed(job)
 		if reservation.phaseFor(job.Name) != backupUnbound {
-			observation.operationJob = job.DeepCopy()
+			observation.operationJob = job
 			observation.operationActive = active
 		}
 		if active {
 			if observation.activeJob == nil || job.CreationTimestamp.Before(&observation.activeJob.CreationTimestamp) ||
 				(job.CreationTimestamp.Equal(&observation.activeJob.CreationTimestamp) && job.Name < observation.activeJob.Name) {
-				observation.activeJob = job.DeepCopy()
+				observation.activeJob = job
 			}
 			continue
 		}
 		if backupTerminalNeedsProcessing(cluster, job) && newerTerminalJob(job, observation.pendingTerminal) {
-			observation.pendingTerminal = job.DeepCopy()
+			observation.pendingTerminal = job
 		}
 		if newerTerminalJob(job, observation.mostRecentTerminal) {
-			observation.mostRecentTerminal = job.DeepCopy()
+			observation.mostRecentTerminal = job
 		}
 	}
 	return observation, nil
+}
+
+// A collision may be older than the most recent terminal Job. This check
+// can only veto reservation. Submission still requires a fresh read.
+func (jobs backupJobObservation) checkExistingReceipt(cluster *openbaov1alpha1.OpenBaoCluster, name string) error {
+	for i := range jobs.listed {
+		job := &jobs.listed[i]
+		if job.Name == name {
+			_, err := decodeBackupAttempt(cluster, job)
+			return err
+		}
+	}
+	return nil
+}
+
+// An old manual request may still need acknowledgement. Replaying its
+// outcome must not replace a later failure that status already records.
+func (jobs backupJobObservation) hasNewerRecordedFailure(cluster *openbaov1alpha1.OpenBaoCluster, job *batchv1.Job) bool {
+	if job == nil || job == jobs.mostRecentTerminal || kube.JobSucceeded(job) || !kube.JobFailed(job) {
+		return false
+	}
+	// A third, unprocessed Job can be the newest in this list. Compare
+	// against the failure actually recorded, in either list order.
+	for i := range jobs.listed {
+		later := &jobs.listed[i]
+		if newerTerminalJob(later, job) && kube.JobFailed(later) && !kube.JobSucceeded(later) &&
+			backupFailureMatches(cluster.Status.Backup, backupFailureDiagnostic(cluster, later)) {
+			return true
+		}
+	}
+	return false
 }
 
 // Jobs can have the same second-resolution creation time. Break ties by

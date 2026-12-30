@@ -4,10 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
 
+	"github.com/go-logr/logr"
 	"github.com/go-logr/logr/funcr"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -19,6 +21,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
+	api "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	"github.com/kubebao/openbao-operator/internal/platform/logging"
 )
@@ -137,6 +140,41 @@ func TestObserveBackupJobs_ReturnsListError(t *testing.T) {
 	require.EqualError(t, err, "failed to list backup jobs: list failed")
 }
 
+type terminalListOrder struct {
+	reverse     bool
+	firstListed string
+}
+
+func (order *terminalListOrder) record(base client.WithWatch) *backupCreateRecorder {
+	return &backupCreateRecorder{Client: interceptor.NewClient(base, interceptor.Funcs{
+		List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+			if err := c.List(ctx, list, opts...); err != nil {
+				return err
+			}
+			if jobs, ok := list.(*batchv1.JobList); ok && len(jobs.Items) == 2 {
+				if (jobs.Items[0].Name > jobs.Items[1].Name) != order.reverse {
+					jobs.Items[0], jobs.Items[1] = jobs.Items[1], jobs.Items[0]
+				}
+				order.firstListed = jobs.Items[0].Name
+			}
+			return nil
+		},
+	})}
+}
+
+func recordBackupAudits(t *testing.T) (logr.Logger, map[string]int) {
+	t.Helper()
+	count := map[string]int{}
+	log := funcr.NewJSON(func(line string) {
+		var fields map[string]any
+		require.NoError(t, json.Unmarshal([]byte(line), &fields))
+		if event, ok := fields["event_type"].(string); ok {
+			count[event]++
+		}
+	}, funcr.Options{})
+	return log, count
+}
+
 func TestBackupTerminalSelectionSurvivesListReordering(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx := t.Context()
@@ -150,31 +188,10 @@ func TestBackupTerminalSelectionSurvivesListReordering(t *testing.T) {
 		}
 		a, b := failed("backup-a", now.Add(-time.Hour)), failed("backup-b", now.Add(-time.Hour))
 		base := newTestClient(t, cluster, a, b)
-		var reverse bool
-		var firstListed string
-		c := &backupCreateRecorder{Client: interceptor.NewClient(base.(client.WithWatch), interceptor.Funcs{
-			List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
-				if err := c.List(ctx, list, opts...); err != nil {
-					return err
-				}
-				if jobs, ok := list.(*batchv1.JobList); ok && len(jobs.Items) == 2 {
-					if (jobs.Items[0].Name > jobs.Items[1].Name) != reverse {
-						jobs.Items[0], jobs.Items[1] = jobs.Items[1], jobs.Items[0]
-					}
-					firstListed = jobs.Items[0].Name
-				}
-				return nil
-			},
-		})}
+		var order terminalListOrder
+		c := order.record(base)
 		recorder := events.NewFakeRecorder(10)
-		audits := 0
-		logger := funcr.NewJSON(func(line string) {
-			var fields map[string]any
-			require.NoError(t, json.Unmarshal([]byte(line), &fields))
-			if fields["event_type"] == logging.EventBackupJobFailed {
-				audits++
-			}
-		}, funcr.Options{})
+		logger, audits := recordBackupAudits(t)
 		check := func() {
 			t.Helper()
 			m := newBackupManager(c)
@@ -186,20 +203,20 @@ func TestBackupTerminalSelectionSurvivesListReordering(t *testing.T) {
 			require.Empty(t, c.submitted)
 		}
 		check()
-		require.Equal(t, "backup-a", firstListed)
+		require.Equal(t, "backup-a", order.firstListed)
 		first := cluster.Status.Backup.DeepCopy()
 		require.Contains(t, first.LastFailureMessage, "backup-a")
 		require.EqualValues(t, 1, first.ConsecutiveFailures)
 		require.NotNil(t, first.LastFailureTime)
 		for i, wantFirst := range []string{"backup-b", "backup-a"} {
 			time.Sleep(time.Second)
-			reverse = i == 0
-			firstListed = ""
+			order.reverse = i == 0
+			order.firstListed = ""
 			check()
-			require.Equal(t, wantFirst, firstListed)
+			require.Equal(t, wantFirst, order.firstListed)
 			require.Equal(t, first, cluster.Status.Backup)
 			require.Len(t, recorder.Events, 1)
-			require.Equal(t, 1, audits)
+			require.Equal(t, 1, audits[logging.EventBackupJobFailed])
 		}
 		// Time takes priority over the name for genuinely later attempts.
 		require.NoError(t, base.Create(ctx, failed("backup-c", now.Add(-time.Minute))))
@@ -207,7 +224,7 @@ func TestBackupTerminalSelectionSurvivesListReordering(t *testing.T) {
 		require.Contains(t, cluster.Status.Backup.LastFailureMessage, "backup-c")
 		require.EqualValues(t, 2, cluster.Status.Backup.ConsecutiveFailures)
 		require.Len(t, recorder.Events, 2)
-		require.Equal(t, 2, audits)
+		require.Equal(t, 2, audits[logging.EventBackupJobFailed])
 		success := newBackupJobForCluster(cluster, "backup-d", now)
 		success.Annotations["openbao.org/backup-key"] = "d.snap"
 		success.Status.Succeeded = 1
@@ -215,6 +232,167 @@ func TestBackupTerminalSelectionSurvivesListReordering(t *testing.T) {
 		check()
 		require.Equal(t, "d.snap", cluster.Status.Backup.LastBackupName)
 		require.Zero(t, cluster.Status.Backup.ConsecutiveFailures)
-		require.Equal(t, 2, audits)
+		require.Equal(t, 2, audits[logging.EventBackupJobFailed])
 	})
+}
+
+func TestBackupRejectsCorruptScheduledCollisionBeforeReservation(t *testing.T) {
+	for _, name := range []string{"backup-terminal-sibling-20000101-030000", "unrelated-failed-job"} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				time.Sleep(4 * time.Hour)
+				ctx := t.Context()
+				due := time.Date(2000, 1, 1, 3, 0, 0, 0, time.UTC)
+				require.Equal(t, due.Add(time.Hour), time.Now().UTC())
+				cluster := newTerminalSiblingCluster()
+				cluster.Status.Backup.NextScheduledBackup = ptrToTime(due)
+				bad := newBackupJobForCluster(cluster, name, due)
+				bad.Status.Failed = 1
+				bad.Annotations["kubebao.org/backup-attempt"] = ""
+				newer := newBackupJobForCluster(cluster, "newer", due.Add(time.Minute))
+				newer.Status.Failed = 1
+				base := newTestClient(t, cluster, bad, newer)
+				patches := 0
+				c := &backupCreateRecorder{Client: interceptor.NewClient(base, interceptor.Funcs{
+					SubResourcePatch: func(ctx context.Context, c client.Client, resource string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
+						if resource == "status" {
+							data, err := patch.Data(obj)
+							require.NoError(t, err)
+							var update api.OpenBaoCluster
+							require.NoError(t, json.Unmarshal(data, &update))
+							if update.Status.OperationLock != nil {
+								patches++
+							}
+						}
+						return c.SubResource(resource).Patch(ctx, obj, patch, opts...)
+					},
+				})}
+				logger, audit := recordBackupAudits(t)
+				_, err := newBackupManager(c).Reconcile(ctx, logger, cluster)
+				require.NoError(t, base.Get(ctx, client.ObjectKeyFromObject(cluster), cluster))
+				if name == "unrelated-failed-job" {
+					require.NoError(t, err)
+					require.Equal(t, []client.ObjectKey{{Name: "backup-terminal-sibling-20000101-030000", Namespace: "default"}}, c.submitted)
+					require.Positive(t, patches)
+					require.Equal(t, 1, audit[logging.EventOperationLockAcquired])
+					return
+				}
+				require.ErrorContains(t, err, "backup attempt receipt")
+				assert.Zero(t, patches)
+				assert.Zero(t, audit[logging.EventOperationLockAcquired])
+				assert.Nil(t, cluster.Status.OperationLock)
+				if state := cluster.Status.ControllerState; state != nil {
+					assert.Nil(t, state.Backup)
+				}
+				assert.Empty(t, c.submitted)
+				assert.True(t, cluster.Status.Backup.NextScheduledBackup.Equal(ptrToTime(due)))
+				assert.Zero(t, cluster.Status.Backup.ConsecutiveFailures)
+			})
+		})
+	}
+}
+
+func TestOlderFailedManualReceiptDoesNotReplayNewerFailure(t *testing.T) {
+	for _, tc := range []struct {
+		name              string
+		reverse, recorded bool
+	}{
+		{name: "A then B", recorded: true},
+		{name: "B then A", recorded: true, reverse: true},
+		{name: "B still pending"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) { checkOlderManualFailure(t, tc.reverse, tc.recorded) })
+		})
+	}
+}
+
+func checkOlderManualFailure(t *testing.T, reverse, recorded bool) {
+	t.Helper()
+	ctx := t.Context()
+	cluster := newTerminalSiblingCluster()
+	cluster.Status.Backup.NextScheduledBackup = ptrToTime(time.Now().UTC().Add(3 * time.Hour))
+	base := newTestClient(t, cluster)
+	order := terminalListOrder{reverse: reverse}
+	c := order.record(base)
+	logger, audit := recordBackupAudits(t)
+	recorder := events.NewFakeRecorder(20)
+	failures := 0
+	check := func(token string) {
+		t.Helper()
+		time.Sleep(time.Second)
+		if token != "" {
+			cluster.Annotations = map[string]string{constants.AnnotationTriggerBackup: token}
+			require.NoError(t, base.Update(ctx, cluster))
+		}
+		m := newBackupManager(c)
+		m.recorder = recorder
+		_, err := m.Reconcile(ctx, logger, cluster)
+		require.NoError(t, err)
+		require.NoError(t, base.Get(ctx, client.ObjectKeyFromObject(cluster), cluster))
+		require.Nil(t, cluster.Status.OperationLock)
+		require.Empty(t, c.submitted)
+		require.NotContains(t, cluster.Annotations, constants.AnnotationTriggerBackup)
+		if token != "" {
+			require.Equal(t, token, cluster.Status.Backup.LastHandledManualTrigger)
+		}
+		for len(recorder.Events) > 0 {
+			if strings.HasPrefix(<-recorder.Events, "Warning BackupFailed ") {
+				failures++
+			}
+		}
+	}
+	add := func(token string) string {
+		t.Helper()
+		time.Sleep(time.Second)
+		at := time.Now().UTC()
+		job := newBackupJobForCluster(cluster, "backup-terminal-sibling-"+at.Format("20060102-150405"), at)
+		job.Status.Failed = 1
+		receipt := testBackupAttempt(at)
+		receipt.ManualTrigger = token
+		stampTestBackupReceipt(t, job, receipt)
+		require.NoError(t, base.Create(ctx, job))
+		return job.Name
+	}
+	first := add("A")
+	if recorded {
+		check("A")
+	}
+	second := add("B")
+	wantFirst := first
+	if reverse {
+		wantFirst = second
+	}
+	if recorded {
+		check("B")
+		require.EqualValues(t, 2, cluster.Status.Backup.ConsecutiveFailures)
+	} else {
+		// A newer but unprocessed Job is insufficient to suppress A.
+		check("A")
+		require.Contains(t, cluster.Status.Backup.LastFailureMessage, first)
+		require.EqualValues(t, 1, cluster.Status.Backup.ConsecutiveFailures)
+	}
+	before := cluster.Status.Backup.DeepCopy()
+	before.LastHandledManualTrigger = "A"
+	require.Equal(t, int(before.ConsecutiveFailures), failures)
+	require.Equal(t, failures, audit[logging.EventBackupJobFailed])
+	order.firstListed = ""
+	check("A")
+	require.Equal(t, wantFirst, order.firstListed)
+	assert.Equal(t, before, cluster.Status.Backup)
+	check("")
+	assert.Contains(t, cluster.Status.Backup.LastFailureMessage, second)
+	assert.EqualValues(t, 2, cluster.Status.Backup.ConsecutiveFailures)
+	assert.Equal(t, 2, failures)
+	assert.Equal(t, 2, audit[logging.EventBackupJobFailed])
+	third := add("C")
+	// B remains the recorded failure even when C has arrived.
+	check("A")
+	require.Contains(t, cluster.Status.Backup.LastFailureMessage, second)
+	require.EqualValues(t, 2, cluster.Status.Backup.ConsecutiveFailures)
+	check("C")
+	require.Contains(t, cluster.Status.Backup.LastFailureMessage, third)
+	require.EqualValues(t, 3, cluster.Status.Backup.ConsecutiveFailures)
+	require.Equal(t, 3, failures)
+	require.Equal(t, 3, audit[logging.EventBackupJobFailed])
 }

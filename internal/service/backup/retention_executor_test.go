@@ -235,7 +235,7 @@ func TestRetentionRetriesSourceObservationOnlyBeforeSubmission(t *testing.T) {
 	run := cluster.Status.Backup.Retention.Active
 	key := client.ObjectKey{Namespace: cluster.Namespace, Name: run.Name}
 	listErr := errors.New("temporarily unable to list source Pods")
-	m.WithReader(interceptor.NewClient(c.(client.WithWatch), interceptor.Funcs{
+	m.WithReader(interceptor.NewClient(c, interceptor.Funcs{
 		List: func(context.Context, client.WithWatch, client.ObjectList, ...client.ListOption) error {
 			return listErr
 		},

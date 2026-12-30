@@ -72,7 +72,7 @@ func testTerminalSiblingReceipt(t *testing.T, scheduleValue string, offset time.
 	}
 	base := newTestClient(t, cluster, owned, sibling)
 	var creates []string
-	c := interceptor.NewClient(base.(client.WithWatch), interceptor.Funcs{
+	c := interceptor.NewClient(base, interceptor.Funcs{
 		Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
 			if job, ok := obj.(*batchv1.Job); ok {
 				creates = append(creates, job.Name)

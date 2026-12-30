@@ -296,13 +296,21 @@ func TestAzureRetentionReadFailureObservesActiveRestoreTest(t *testing.T) {
 	for _, entry := range []string{"finalizing backup", "already reserved"} {
 		for _, state := range []string{"unbound", "terminal", boundChildAbsent, "child read error", "inactive"} {
 			t.Run(entry+"/"+state, func(t *testing.T) {
-				checkAzureRetentionReadFailure(t, entry == "already reserved", state)
+				checkAzureRetentionReadFailure(t, entry == "already reserved", state, nil)
 			})
 		}
 	}
 }
 
-func checkAzureRetentionReadFailure(t *testing.T, reserved bool, state string) {
+func TestAzureRetentionReadFailurePublishesConfirmedDuration(t *testing.T) {
+	for _, elapsed := range []time.Duration{0, 37 * time.Second} {
+		t.Run(elapsed.String(), func(t *testing.T) {
+			checkAzureRetentionReadFailure(t, false, "child read error", &elapsed)
+		})
+	}
+}
+
+func checkAzureRetentionReadFailure(t *testing.T, reserved bool, state string, elapsed *time.Duration) {
 	t.Helper()
 	ctx := t.Context()
 	cluster, source, writer := newAzureRetentionSource(t)
@@ -312,12 +320,29 @@ func checkAzureRetentionReadFailure(t *testing.T, reserved bool, state string) {
 	if !reserved {
 		cluster.Status.Backup.LastBackupName = ""
 	}
+	if elapsed != nil && *elapsed > 0 {
+		source.Status.StartTime = source.CreationTimestamp.DeepCopy()
+		source.Status.CompletionTime = ptrToTime(source.CreationTimestamp.Add(*elapsed))
+	}
 	reader := newRestoreTestSource("reader")
 	cluster.Spec.Backup.RestoreTest = reader.Spec.Backup.RestoreTest
 	cluster.Status.Backup.SuccessfulBackups = 1
 	cluster.Status.Backup.LatestSnapshot = reader.Status.Backup.LatestSnapshot
 	c := newTestClient(t, cluster, source, pod, writer)
 	m := newBackupManager(c)
+	if elapsed != nil {
+		previous := cluster.Status.Backup.DeepCopy()
+		previous.LastBackupName = "older-azure-snapshot.snap"
+		previous.LastBackupTime = ptrToTime(source.CreationTimestamp.Add(-time.Hour).Truncate(time.Second))
+		previous.LastBackupDuration = "11s"
+		confirmed, err := m.patchBackupProgress(ctx, cluster, previous)
+		require.NoError(t, err)
+		require.True(t, confirmed)
+		metrics := NewMetrics(cluster.Namespace, cluster.Name)
+		t.Cleanup(metrics.Clear)
+		metrics.SetLastDuration(11)
+		require.Equal(t, []float64{11}, backupDurationSamples(t, cluster))
+	}
 	protected := ""
 	if state != "inactive" {
 		// Record the reservation through the status owner so it can also
@@ -335,7 +360,7 @@ func checkAzureRetentionReadFailure(t *testing.T, reserved bool, state string) {
 	}
 	writerErr := errors.New("writer read unavailable")
 	childErr := errors.New("child read unavailable")
-	m.WithReader(interceptor.NewClient(c.(client.WithWatch), interceptor.Funcs{
+	m.WithReader(interceptor.NewClient(c, interceptor.Funcs{
 		Get: func(ctx context.Context, c client.WithWatch, k client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
 			switch obj.(type) {
 			case *corev1.Secret:
@@ -356,6 +381,16 @@ func checkAzureRetentionReadFailure(t *testing.T, reserved bool, state string) {
 	require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(cluster), stored))
 	status := stored.Status.Backup
 	require.Equal(t, key, status.LastBackupName)
+	if elapsed != nil {
+		require.EqualValues(t, 2, status.SuccessfulBackups)
+		if *elapsed == 0 {
+			require.Empty(t, status.LastBackupDuration)
+			require.Empty(t, backupDurationSamples(t, cluster))
+		} else {
+			require.Equal(t, elapsed.String(), status.LastBackupDuration)
+			require.Equal(t, []float64{elapsed.Seconds()}, backupDurationSamples(t, cluster))
+		}
+	}
 	require.NotNil(t, status.Retention)
 	run := status.Retention.Active
 	require.NotNil(t, run)

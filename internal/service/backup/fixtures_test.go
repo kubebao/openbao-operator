@@ -37,7 +37,7 @@ const (
 	testPendingUpgradeVersion = "2.5.0"
 )
 
-func newTestClient(t *testing.T, objs ...client.Object) client.Client {
+func newTestClient(t *testing.T, objs ...client.Object) client.WithWatch {
 	t.Helper()
 	builder := fake.NewClientBuilder().
 		WithScheme(testScheme).

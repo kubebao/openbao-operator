@@ -89,8 +89,8 @@ func TestBackupFailureTextMatchesStoredDiagnostic(t *testing.T) {
 		status := &api.BackupStatus{}
 		setBackupFailure(status, ReasonBackupFailed, tc.raw)
 		require.Equal(t, tc.want, status.LastFailureMessage)
-		require.True(t, backupFailureMatches(status, ReasonBackupFailed, tc.raw))
-		require.False(t, backupFailureMatches(status, ReasonBackupFailed, "other failure"))
+		require.True(t, backupFailureMatches(status, tc.raw))
+		require.False(t, backupFailureMatches(status, "other failure"))
 	}
 }
 
