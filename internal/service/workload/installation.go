@@ -26,7 +26,8 @@ func (m *Manager) checkPoolRecreation(ctx context.Context, cluster *api.OpenBaoC
 		return err
 	}
 	if len(claims) == 0 {
-		if spec.Pool == constants.LabelValueOpenBaoWorkloadPoolVoter && !spec.DisableSelfInit && portworkload.InstallationStarted(&cluster.Status) {
+		if spec.Pool == constants.LabelValueOpenBaoWorkloadPoolVoter && portworkload.InstallationStarted(&cluster.Status) &&
+			(!spec.DisableSelfInit || name == portworkload.StableVoterStatefulSetName(cluster)) {
 			return fmt.Errorf("%w: missing data claims for the existing voter pool %s. Recover the original volumes before restarting voters", ErrStatefulSetPrerequisitesMissing, name)
 		}
 		return nil
@@ -161,6 +162,16 @@ func (spec StatefulSetSpec) adoptedBy(c *api.OpenBaoCluster, sts *appsv1.Statefu
 		sts.Status.CurrentRevision == sts.Status.UpdateRevision && !configChanged(sts, content)
 }
 
+// Promoted voters joined Blue without bootstrapping. Their startup arguments
+// and mounts stay locked even if the cluster switches to rolling upgrades.
+func (spec StatefulSetSpec) joined(c *api.OpenBaoCluster, sts *appsv1.StatefulSet) bool {
+	if spec.Revision == "" || spec.Pool != constants.LabelValueOpenBaoWorkloadPoolVoter || c.Spec.SelfInit == nil || !c.Spec.SelfInit.Enabled {
+		return false
+	}
+	_, boot := statefulSetVolume(sts, configInitVolumeName)
+	return !boot && sts.Annotations[constants.AnnotationBootstrapCreationID] == ""
+}
+
 // A converged, owned publication can establish a baseline on adoption without
 // touching its Pods. Recheck the pool only after a publication or request change.
 func (m *Manager) recordPool(ctx context.Context, c *api.OpenBaoCluster, spec StatefulSetSpec, sts *appsv1.StatefulSet, content string) error {
@@ -171,8 +182,12 @@ func (m *Manager) recordPool(ctx context.Context, c *api.OpenBaoCluster, spec St
 	if prior := installedPool(c, spec.Pool); prior != nil && prior.StatefulSetUID == proof.StatefulSetUID && prior.Generation == proof.Generation && prior.RequestGeneration == proof.RequestGeneration {
 		return nil
 	}
-	ok, err := m.verifyInstalledPods(ctx, c, sts, &spec)
-	if err != nil || !ok {
+	proof.Joined = spec.joined(c, sts)
+	spec.DisableSelfInit = proof.Joined
+	if err := m.checkPoolPods(ctx, sts, func(_ int32, pod *corev1.Pod) bool { return podUsesConfig(pod, sts) }); err != nil {
+		if errors.Is(err, portworkload.ErrVoterTemplateRolloutPending) {
+			return nil
+		}
 		return err
 	}
 	claims, err := resourceownership.RetainedData(ctx, m.reader, c, sts.Name)
@@ -189,27 +204,4 @@ func (m *Manager) recordPool(ctx context.Context, c *api.OpenBaoCluster, spec St
 		}
 	}
 	return nil
-}
-
-// Check the actual mounts and both image references before recording
-// recovery. Missing or mixed Pods leave the previous checkpoint intact.
-func (m *Manager) verifyInstalledPods(ctx context.Context, c *api.OpenBaoCluster, sts *appsv1.StatefulSet, spec *StatefulSetSpec) (bool, error) {
-	podSpec := &sts.Spec.Template.Spec
-	init := workloadContainer(podSpec.InitContainers, configInitContainerName)
-	volume, ok := statefulSetVolume(sts, configVolumeName)
-	if !ok || volume.ConfigMap == nil || init == nil || portworkload.OpenBaoContainerImage(podSpec) != getContainerImage(c, spec.Image) {
-		return false, nil
-	}
-	spec.InitContainerImage = init.Image
-	err := m.checkPoolPods(ctx, sts, func(_ int32, pod *corev1.Pod) bool {
-		if pod == nil || !podUsesConfig(pod, sts, volume.ConfigMap) {
-			return false
-		}
-		running := workloadContainer(pod.Spec.InitContainers, configInitContainerName)
-		return running != nil && running.Image == init.Image
-	})
-	if errors.Is(err, portworkload.ErrVoterTemplateRolloutPending) {
-		return false, nil
-	}
-	return err == nil, err
 }

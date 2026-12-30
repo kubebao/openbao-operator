@@ -206,17 +206,6 @@ func HasDistinctVoterRevisions(sts *appsv1.StatefulSet) bool {
 	return s.CurrentRevision != "" && s.UpdateRevision != "" && s.CurrentRevision != s.UpdateRevision
 }
 
-// OpenBaoContainerImage returns the image of the named OpenBao container.
-// An absent container leaves the image unknown, even when a sidecar is present.
-func OpenBaoContainerImage(spec *corev1.PodSpec) string {
-	for i := range spec.Containers {
-		if spec.Containers[i].Name == constants.ContainerBao {
-			return spec.Containers[i].Image
-		}
-	}
-	return ""
-}
-
 // NeedsVoterImageCheck includes legacy digest changes where only the
 // published images can distinguish two spellings of the same version.
 func NeedsVoterImageCheck(cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet) bool {

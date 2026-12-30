@@ -24,27 +24,33 @@ type greenWorkload struct {
 }
 
 func (m *Manager) resolveGreen(ctx context.Context, logger logr.Logger, c *api.OpenBaoCluster) (greenWorkload, error) {
+	image, initImage, err := m.prepareGreenStatefulSetImages(ctx, logger, c)
+	if err != nil {
+		return greenWorkload{}, err
+	}
+	return renderGreen(c, upgrade.RequestedGreenRevision(&c.Spec), image, initImage)
+}
+
+// Binding the resolved images and requested revision lets the controller
+// verify a pinned target after a spec edit or registry outage.
+func renderGreen(c *api.OpenBaoCluster, revision, image, initImage string) (greenWorkload, error) {
 	bg := c.Status.BlueGreen
 	config, err := configuration.Render(c, greenRenderOptions(c, bg.BlueRevision))
 	if err != nil {
 		return greenWorkload{}, fmt.Errorf("render Green configuration: %w", err)
 	}
-	image, initImage, err := m.prepareGreenStatefulSetImages(ctx, logger, c)
-	if err != nil {
-		return greenWorkload{}, err
-	}
 	s := &c.Spec
 	inputs, err := json.Marshal(api.OpenBaoClusterSpec{
-		Version: s.Version, Image: s.Image, Replicas: s.Replicas, ServiceAccount: s.ServiceAccount,
+		Version: s.Version, Replicas: s.Replicas, ServiceAccount: s.ServiceAccount,
 		PodMetadata: s.PodMetadata, ImagePullSecrets: s.ImagePullSecrets, Resources: s.Resources, Runtime: s.Runtime,
-		Probes: s.Probes, TLS: s.TLS, Storage: s.Storage, InitContainer: s.InitContainer, AuditFileStorage: s.AuditFileStorage,
+		Probes: s.Probes, TLS: s.TLS, Storage: s.Storage, AuditFileStorage: s.AuditFileStorage,
 		Plugins: s.Plugins, Unseal: s.Unseal, WorkloadHardening: s.WorkloadHardening, SecurityContext: s.SecurityContext, Profile: s.Profile,
 	})
 	if err != nil {
 		return greenWorkload{}, fmt.Errorf("identify Green workload: %w", err)
 	}
 	sum := sha256.Sum256(fmt.Appendf(nil, "%q", []string{string(c.UID), c.Status.CurrentVersion, bg.BlueRevision,
-		bg.BlueControllerRevision, config, image, initImage, string(inputs)}))
+		bg.BlueControllerRevision, revision, config, image, initImage, string(inputs)}))
 	return greenWorkload{config: config, image: image, init: initImage, hash: hex.EncodeToString(sum[:])}, nil
 }
 

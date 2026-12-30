@@ -38,7 +38,8 @@ func TestVoterTemplateRolloutRealAPI(t *testing.T) {
 	require.NoError(t, live.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "voter-rollout"}}))
 	require.NoError(t, live.Create(ctx, &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Name: "default", Namespace: "voter-rollout"}}))
 	t.Run("green-template", func(t *testing.T) { testGreenTemplate(t, live) })
-	t.Run("adopt-installed-pool", func(t *testing.T) { testAdoptInstalledPool(t, live) })
+	t.Run("adopt-installed-pool", func(t *testing.T) { testAdoptInstalledPool(t, live, false) })
+	t.Run("adopt-joined-pool", func(t *testing.T) { testAdoptInstalledPool(t, live, true) })
 	t.Run("separate-growth", func(t *testing.T) { testSeparateGrowth(t, live, 3, false) })
 	t.Run("separate-growth-upgrade", func(t *testing.T) { testSeparateGrowth(t, live, 3, true) })
 	t.Run("single-growth-upgrade", func(t *testing.T) { testSeparateGrowth(t, live, 1, true) })
@@ -510,11 +511,12 @@ func createRetainedVoter(t *testing.T, live client.WithWatch, sts *appsv1.Statef
 	pod := newRevisionInferencePod(sts, i, true)
 	pod.Labels[appsv1.StatefulSetRevisionLabel] = sts.Status.CurrentRevision
 	pod.Annotations = sts.Spec.Template.Annotations
-	volume, ok := statefulSetVolume(sts, configVolumeName)
-	require.True(t, ok)
-	init := workloadContainer(sts.Spec.Template.Spec.InitContainers, configInitContainerName)
-	require.NotNil(t, init)
-	pod.Spec = corev1.PodSpec{InitContainers: []corev1.Container{{Name: configInitContainerName, Image: init.Image}}, Containers: []corev1.Container{{Name: constants.ContainerBao, Image: portworkload.OpenBaoContainerImage(&sts.Spec.Template.Spec)}}, Volumes: []corev1.Volume{volume}}
+	// Keep the admitted initialization inputs. This test API has no service
+	// account or claim controller for the pool.
+	pod.Spec.ServiceAccountName, pod.Spec.DeprecatedServiceAccount = "default", ""
+	for _, claim := range sts.Spec.VolumeClaimTemplates {
+		pod.Spec.Volumes = append(pod.Spec.Volumes, corev1.Volume{Name: claim.Name, VolumeSource: corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: claim.Name + "-" + pod.Name}}})
+	}
 	require.NoError(t, live.Create(t.Context(), pod))
 	pod.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue, LastTransitionTime: metav1.Now()}}
 	require.NoError(t, live.Status().Update(t.Context(), pod))

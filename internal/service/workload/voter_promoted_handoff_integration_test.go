@@ -354,7 +354,7 @@ func testPromotedVoterHandoff(t *testing.T, live client.WithWatch, scenario, upd
 		testRestartAfterPoolResolution(t, live, cluster, spec, sts, true)
 		return
 	case initOnRetry, bothOnRetry:
-		init := workloadContainer(sts.Spec.Template.Spec.InitContainers, configInitContainerName)
+		init := portworkload.FindContainer(sts.Spec.Template.Spec.InitContainers, configInitContainerName)
 		require.NotNil(t, init)
 		require.Equal(t, spec.InitContainerImage, init.Image)
 		require.Equal(t, scenario == bothOnRetry, sts.Annotations[constants.AnnotationVoterPreviousImage] != "")

@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
+
 	"github.com/stretchr/testify/require"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -202,10 +204,16 @@ func TestOnDeleteConfigCleanupChecksLiveVoters(t *testing.T) {
 			now := metav1.Now()
 			p.DeletionTimestamp, p.Finalizers = &now, []string{"test.example/hold"}
 		}},
+		{name: "different configuration renderer", change: func(p *corev1.Pod) {
+			portworkload.FindContainer(p.Spec.InitContainers, configInitContainerName).Image += "-new"
+		}},
+		{name: "unmounted configuration", change: func(p *corev1.Pod) {
+			portworkload.FindContainer(p.Spec.InitContainers, configInitContainerName).VolumeMounts = nil
+		}},
 		{name: "wrong digest", change: func(p *corev1.Pod) { delete(p.Annotations, configHashAnnotation) }},
 		{name: "wrong image on updated revision", change: func(p *corev1.Pod) { p.Spec.Containers[0].Image += "-previous" }},
 		{name: "different source", change: func(p *corev1.Pod) {
-			volume, _ := findVolume(p.Spec.Volumes, configVolumeName)
+			volume, _ := portworkload.FindVolume(p.Spec.Volumes, configVolumeName)
 			volume.ConfigMap.Name = "another-map"
 		}},
 	} {

@@ -9,7 +9,7 @@ import (
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
-	apiequality "k8s.io/apimachinery/pkg/api/equality"
+
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 	"k8s.io/utils/ptr"
@@ -139,18 +139,15 @@ func (m *Manager) podsUseConfig(ctx context.Context, sts *appsv1.StatefulSet) (b
 		return false, nil
 	}
 	for i := range pods.Items {
-		if !podUsesConfig(&pods.Items[i], sts, expected.ConfigMap) {
+		if !podUsesConfig(&pods.Items[i], sts) {
 			return false, nil
 		}
 	}
 	return true, nil
 }
 
-func podUsesConfig(pod *corev1.Pod, sts *appsv1.StatefulSet, expected *corev1.ConfigMapVolumeSource) bool {
-	volume, found := findVolume(pod.Spec.Volumes, configVolumeName)
-	return resourceownership.IsStatefulSetPod(pod, sts) && pod.UID != "" && portworkload.ReadyOnPublication(sts, pod) &&
-		pod.Annotations[configHashAnnotation] == sts.Spec.Template.Annotations[configHashAnnotation] &&
-		found && apiequality.Semantic.DeepEqual(volume.ConfigMap, expected)
+func podUsesConfig(pod *corev1.Pod, sts *appsv1.StatefulSet) bool {
+	return pod != nil && pod.UID != "" && resourceownership.IsStatefulSetPod(pod, sts) && portworkload.ReadyWithPublishedConfig(sts, pod)
 }
 
 // Read sources and write preconditions together. ApplyObserved rejects a

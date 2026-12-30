@@ -117,7 +117,7 @@ func TestStricterManualApprovalAppliesToBoundAttempt(t *testing.T) {
 	c := promotionCluster()
 	c.Status.BlueGreen.ManualPromotionRequired = false
 	c.Spec.Upgrade.BlueGreen.AutoPromote = false
-	outcome, err := (&Manager{}).decideSyncPromotion(logr.Discard(), c, c.Status.BlueGreen.Commitment.SyncBinding)
+	outcome, err := (&Manager{}).decideSyncPromotion(logr.Discard(), c, c.Status.BlueGreen.Commitment.SyncBinding, "observed-sync")
 	require.NoError(t, err)
 	require.True(t, outcome.observation.AwaitingPromotion)
 	require.Empty(t, outcome.nextPhase)

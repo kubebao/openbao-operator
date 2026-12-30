@@ -14,7 +14,7 @@ const (
 	utilsVolumeName          = "utils"
 	acmeCacheVolumeName      = "acme-cache"
 	kubeAPIAccessVolumeName  = "kube-api-access"
-	configInitContainerName  = "bao-config-init"
+	configInitContainerName  = constants.ContainerConfigInit
 	configFileName           = constants.OpenBaoConfigFileName
 	configTemplatePath       = "/etc/bao/config/config.hcl"
 	configInitTemplatePath   = "/etc/bao/config-init/config.hcl"

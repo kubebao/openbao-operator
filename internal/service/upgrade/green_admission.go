@@ -93,7 +93,7 @@ func checkGreenAdmission(before, decided, live *api.OpenBaoCluster) error {
 		return nil
 	}
 	if greenID(next) != "" {
-		if greenID(old) != greenID(next) {
+		if next.Commitment != nil || greenID(old) != greenID(next) {
 			return checkGreenAuthority(before, decided, live)
 		}
 		return nil

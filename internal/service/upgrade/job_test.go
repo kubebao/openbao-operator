@@ -479,12 +479,13 @@ func TestObservedExecutorRequiresCommittedRun(t *testing.T) {
 		{"other upgrade", "bg-v2-p1-before/", "bg-v2-p1-before/", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			job := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: "promote", Annotations: buildUpgradeExecutorJobAnnotations(action, tc.run)}}
+			job := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: "promote", UID: "original", Annotations: buildUpgradeExecutorJobAnnotations(action, tc.run)}}
 			job.Status.Conditions = []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}}
 			result, err := observedExecutorResult(c, job, action, tc.request)
 			if tc.match {
 				require.NoError(t, err)
 				require.True(t, result.Succeeded)
+				require.Equal(t, job.UID, result.UID)
 			} else {
 				require.ErrorContains(t, err, "attempt")
 				require.Nil(t, result)

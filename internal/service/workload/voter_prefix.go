@@ -141,7 +141,7 @@ func preparePrefixCorrection(cluster *openbaov1alpha1.OpenBaoCluster, existing, 
 		(policy != nil && policy.Enabled && policy.FailurePolicy != "Warn") {
 		return false, fmt.Errorf("%w: request the original voter image to finish the repair under the current verification policy", portworkload.ErrVoterTemplateRolloutPending)
 	}
-	bao := workloadContainer(desired.Spec.Template.Spec.Containers, constants.ContainerBao)
+	bao := portworkload.FindContainer(desired.Spec.Template.Spec.Containers, constants.ContainerBao)
 	if bao == nil {
 		return false, portworkload.ErrVoterTemplateRolloutPending
 	}
@@ -149,15 +149,6 @@ func preparePrefixCorrection(cluster *openbaov1alpha1.OpenBaoCluster, existing, 
 	desired.Annotations[constants.AnnotationResolvedMainImage] = image
 	desired.Annotations[constants.AnnotationVoterTemplateVersion] = existing.Annotations[constants.AnnotationVoterTemplateVersion]
 	return true, nil
-}
-
-func workloadContainer(containers []corev1.Container, name string) *corev1.Container {
-	for i := range containers {
-		if containers[i].Name == name {
-			return &containers[i]
-		}
-	}
-	return nil
 }
 
 // AdminOps can start an upgrade and lower the partition after Workload

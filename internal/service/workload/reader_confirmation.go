@@ -146,7 +146,7 @@ func (m *Manager) confirmWithdrawal(
 
 func restoreReaderTemplate(cluster *api.OpenBaoCluster, desired, reads *appsv1.StatefulSet, image string) error {
 	pod := &reads.Spec.Template.Spec
-	bao := workloadContainer(pod.Containers, constants.ContainerBao)
+	bao := portworkload.FindContainer(pod.Containers, constants.ContainerBao)
 	if bao == nil {
 		return portworkload.ErrVoterTemplateRolloutPending
 	}
@@ -164,11 +164,11 @@ func restoreReaderTemplate(cluster *api.OpenBaoCluster, desired, reads *appsv1.S
 	if !security.ManagedWorkloadDigestEnforcementRequired(cluster) {
 		return nil
 	}
-	init := workloadContainer(pod.InitContainers, configInitContainerName)
+	init := portworkload.FindContainer(pod.InitContainers, configInitContainerName)
 	if init == nil {
 		return nil
 	}
-	verified := workloadContainer(desired.Spec.Template.Spec.InitContainers, configInitContainerName)
+	verified := portworkload.FindContainer(desired.Spec.Template.Spec.InitContainers, configInitContainerName)
 	if verified == nil || verified.Image == "" {
 		return portworkload.ErrVoterTemplateRolloutPending
 	}

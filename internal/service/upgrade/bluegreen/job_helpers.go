@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/go-logr/logr"
+	"k8s.io/apimachinery/pkg/types"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
@@ -34,6 +35,7 @@ func rollbackSettings(spec *openbaov1alpha1.UpgradeConfig) (openbaov1alpha1.Auto
 
 type executorJobStep struct {
 	Completed bool
+	JobUID    types.UID
 	Outcome   phaseOutcome
 }
 
@@ -74,7 +76,7 @@ func (m *Manager) runExecutorJobStep(ctx context.Context, logger logr.Logger, cl
 			bg.JobFailureCount = 0
 			bg.LastJobFailure = ""
 		}
-		return executorJobStep{Completed: true}, nil
+		return executorJobStep{Completed: true, JobUID: result.UID}, nil
 	}
 
 	if decision.JobFailed {

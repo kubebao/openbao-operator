@@ -923,6 +923,8 @@ func TestReconcile_ReleasesStaleUpgradeLockWhenUpgradeIsIdle(t *testing.T) {
 				Build()
 			mgr := NewManager(k8sClient, scheme, nil, portopenbao.ClientConfig{}, nil, "")
 			mgr.WithReader(k8sClient).WithAdminOpsStatusMutator(testAdminOpsMutator(k8sClient))
+			// Read the lock at the API's time precision before comparing reservations.
+			require.NoError(t, k8sClient.Get(t.Context(), client.ObjectKeyFromObject(cluster), cluster))
 
 			result, err := mgr.Reconcile(context.Background(), testLogger(), cluster)
 			if err != nil {
@@ -999,6 +1001,8 @@ func TestReconcile_RetriesStaleUpgradeLockReleaseAfterFailure(t *testing.T) {
 		Build()
 	mgr := NewManager(k8sClient, scheme, nil, portopenbao.ClientConfig{}, nil, "")
 	mgr.WithReader(k8sClient).WithAdminOpsStatusMutator(testAdminOpsMutator(k8sClient))
+	// Read the lock at the API's time precision before comparing reservations.
+	require.NoError(t, k8sClient.Get(t.Context(), client.ObjectKeyFromObject(cluster), cluster))
 
 	result, err := mgr.Reconcile(context.Background(), testLogger(), cluster)
 	if err != nil {

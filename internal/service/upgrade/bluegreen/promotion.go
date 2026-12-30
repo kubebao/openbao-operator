@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/go-logr/logr"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/uuid"
 
 	api "github.com/kubebao/openbao-operator/api/v1alpha1"
@@ -24,22 +25,24 @@ func withdrawOffer(bg *api.BlueGreenStatus) {
 	}
 }
 
-// Approval covers both the synchronized Pods and the accepted checks.
-func promotionBinding(commit *api.BlueGreenCommitment) string {
-	sum := sha256.Sum256(fmt.Appendf(nil, "%q", []string{commit.SyncBinding, commit.HookSpecHash, commit.MinSyncDuration}))
-	return hex.EncodeToString(sum[:])
+// Include the successful Job UID even when the name and Pods are unchanged.
+// Keep it with the decision so a restart can verify the accepted checks after
+// the Job expires without running synchronization again.
+func promotionBinding(commit *api.BlueGreenCommitment, jobUID types.UID) string {
+	sum := sha256.Sum256(fmt.Appendf(nil, "%q", []string{commit.SyncBinding, commit.HookSpecHash, commit.MinSyncDuration, string(jobUID)}))
+	return hex.EncodeToString(sum[:]) + "/" + string(jobUID)
 }
 
 // A handled token can mean rejection. Only an accepted decision paired with
 // the transition to Promoting permits a new attempt to change membership.
-func (m *Manager) decideSyncPromotion(logger logr.Logger, c *api.OpenBaoCluster, binding string) (phaseOutcome, error) {
+func (m *Manager) decideSyncPromotion(logger logr.Logger, c *api.OpenBaoCluster, binding string, jobUID types.UID) (phaseOutcome, error) {
 	bg := c.Status.BlueGreen
 	request := upgrade.PendingRequests(c).Promote
 	if commit := bg.Commitment; commit != nil {
-		if binding == "" || binding != commit.SyncBinding {
+		if binding == "" || binding != commit.SyncBinding || jobUID == "" {
 			return phaseOutcome{}, fmt.Errorf("missing candidate evidence for promotion")
 		}
-		binding = promotionBinding(commit)
+		binding = promotionBinding(commit, jobUID)
 	}
 	published := upgrade.PublishedPromotion(c, binding)
 	approved := !requiresApproval(c)
@@ -74,8 +77,12 @@ func (m *Manager) decideSyncPromotion(logger logr.Logger, c *api.OpenBaoCluster,
 
 func checkAcceptedPromotion(bg *api.BlueGreenStatus) error {
 	p := bg.Commitment.Promotion
-	if p == nil || !p.Accepted || bg.Commitment.SyncBinding == "" || p.Binding != promotionBinding(bg.Commitment) {
+	if p == nil || !p.Accepted || bg.Commitment.SyncBinding == "" {
 		return fmt.Errorf("the Green promotion has no accepted decision")
+	}
+	_, uid, _ := strings.Cut(p.Binding, "/")
+	if uid == "" || p.Binding != promotionBinding(bg.Commitment, types.UID(uid)) {
+		return fmt.Errorf("the Green promotion does not match the accepted checks")
 	}
 	if strings.HasPrefix(p.ID, upgrade.PromotionPrefix) && len(p.ID) > len(upgrade.PromotionPrefix) {
 		return nil

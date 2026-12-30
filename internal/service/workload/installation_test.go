@@ -164,6 +164,7 @@ func TestMissingDataForExistingVoters(t *testing.T) {
 	require.ErrorIs(t, err, ErrStatefulSetPrerequisitesMissing)
 	require.ErrorContains(t, err, "missing data claims")
 	spec.DisableSelfInit = true
+	require.ErrorIs(t, mgr.checkPoolRecreation(t.Context(), c, c.Name, spec, "fixture"), ErrStatefulSetPrerequisitesMissing)
 	require.NoError(t, mgr.checkPoolRecreation(t.Context(), c, c.Name+"-green", spec, "fixture"))
 }
 

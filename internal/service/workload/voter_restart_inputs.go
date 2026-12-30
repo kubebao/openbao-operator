@@ -96,12 +96,8 @@ func (m *Manager) RepairPoolConfig(ctx context.Context, cluster *api.OpenBaoClus
 		if err != nil {
 			return "", err
 		}
-		live := &appsv1.StatefulSet{}
-		if err = m.reader.Get(ctx, key, live); err != nil {
+		if err = m.confirmPoolSnapshot(ctx, sts); err != nil {
 			return "", err
-		}
-		if live.UID != sts.UID || live.ResourceVersion != sts.ResourceVersion {
-			return "", portworkload.ErrVoterRolloutWaiting
 		}
 		if err = m.checkTopology(ctx, cluster); err != nil {
 			return "", err
@@ -109,4 +105,15 @@ func (m *Manager) RepairPoolConfig(ctx context.Context, cluster *api.OpenBaoClus
 		return content, nil
 	})
 	return err
+}
+
+func (m *Manager) confirmPoolSnapshot(ctx context.Context, observed *appsv1.StatefulSet) error {
+	live := &appsv1.StatefulSet{}
+	if err := m.reader.Get(ctx, client.ObjectKeyFromObject(observed), live); err != nil {
+		return err
+	}
+	if live.UID != observed.UID || live.ResourceVersion != observed.ResourceVersion || live.DeletionTimestamp != nil {
+		return portworkload.ErrVoterRolloutWaiting
+	}
+	return nil
 }

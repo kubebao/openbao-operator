@@ -53,6 +53,11 @@ type InstalledPool struct {
 	// cluster request that the pool has adopted.
 	// +kubebuilder:validation:Pattern="^v1:[a-f0-9]{64}$"
 	RecoveryID string `json:"recoveryID"`
+
+	// Joined records that the installed voters joined an existing cluster
+	// without the bootstrap configuration. Recovery must preserve that choice.
+	// +optional
+	Joined bool `json:"joined,omitempty"`
 }
 
 // Installation returns the last recorded installation, if known.

@@ -43,7 +43,7 @@ func TestPromotionRequiresPreviousOffer(t *testing.T) {
 	cluster := promotionCluster()
 	cluster.Spec.Upgrade.Requests.Promote = "earlier"
 	bg := cluster.Status.BlueGreen
-	outcome, err := (&Manager{}).decideSyncPromotion(logr.Discard(), cluster, "candidate")
+	outcome, err := (&Manager{}).decideSyncPromotion(logr.Discard(), cluster, "candidate", "observed-sync")
 	require.NoError(t, err)
 	require.Empty(t, outcome.nextPhase, "an early answer cannot promote a candidate")
 	require.True(t, outcome.observation.AwaitingPromotion)
@@ -56,7 +56,7 @@ func TestPromotionRequiresPreviousOffer(t *testing.T) {
 
 	// A partial status write cannot publish authority to approve.
 	cluster.Spec.Upgrade.Requests.Promote = id
-	outcome, err = (&Manager{}).decideSyncPromotion(logr.Discard(), cluster, "candidate")
+	outcome, err = (&Manager{}).decideSyncPromotion(logr.Discard(), cluster, "candidate", "observed-sync")
 	require.NoError(t, err)
 	require.Empty(t, outcome.nextPhase)
 	require.NotEqual(t, id, bg.Commitment.Promotion.ID)
@@ -66,7 +66,7 @@ func TestRenewedOfferRejectsStaleAnswer(t *testing.T) {
 	c := promotionCluster()
 	decide := func() phaseOutcome {
 		t.Helper()
-		outcome, err := (&Manager{}).decideSyncPromotion(logr.Discard(), c, "candidate")
+		outcome, err := (&Manager{}).decideSyncPromotion(logr.Discard(), c, "candidate", "observed-sync")
 		require.NoError(t, err)
 		return outcome
 	}
@@ -102,7 +102,7 @@ func TestLegacyPromotionIgnoresBoundAnswer(t *testing.T) {
 	c.Status.BlueGreen.Commitment = nil
 	c.Status.BlueGreen.OperationID = "bg-v2-legacy"
 	c.Spec.Upgrade.Requests.Promote = "p1-deadbeef"
-	outcome, err := (&Manager{}).decideSyncPromotion(logr.Discard(), c, "candidate")
+	outcome, err := (&Manager{}).decideSyncPromotion(logr.Discard(), c, "candidate", "observed-sync")
 	require.NoError(t, err)
 	require.Empty(t, outcome.nextPhase)
 	require.True(t, outcome.observation.AwaitingPromotion)
@@ -113,12 +113,12 @@ func TestRepeatedPromotionHoldDoesNotRepublishEvent(t *testing.T) {
 	c := promotionCluster()
 	recorder := events.NewFakeRecorder(4)
 	m := &Manager{recorder: recorder}
-	_, err := m.decideSyncPromotion(logr.Discard(), c, "candidate")
+	_, err := m.decideSyncPromotion(logr.Discard(), c, "candidate", "observed-sync")
 	require.NoError(t, err)
 	expectEventContains(t, recorder, "Normal", ReasonBlueGreenHoldEntered)
 	publishOffer(c)
 	id := c.Status.BlueGreen.Commitment.Promotion.ID
-	next, err := m.decideSyncPromotion(logr.Discard(), c, "candidate")
+	next, err := m.decideSyncPromotion(logr.Discard(), c, "candidate", "observed-sync")
 	require.NoError(t, err)
 	require.True(t, next.observation.AwaitingPromotion)
 	require.Equal(t, id, c.Status.BlueGreen.Commitment.Promotion.ID)

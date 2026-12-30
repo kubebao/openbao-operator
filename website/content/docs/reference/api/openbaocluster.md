@@ -1231,6 +1231,7 @@ _Appears in:_
 | `generation` _integer_ | Generation is the observed StatefulSet generation. |  | Minimum: 1 <br /> |
 | `requestGeneration` _integer_ | RequestGeneration identifies the adopted cluster request. |  | Minimum: 1 <br /> |
 | `recoveryID` _string_ | RecoveryID binds the resolved images and retained storage to the<br />cluster request that the pool has adopted. |  | Pattern: `^v1:[a-f0-9]\{64\}$` <br /> |
+| `joined` _boolean_ | Joined records that the installed voters joined an existing cluster<br />without the bootstrap configuration. Recovery must preserve that choice. |  | Optional: \{\} <br /> |
 
 
 #### KMIPSealConfig

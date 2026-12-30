@@ -4,6 +4,8 @@ import (
 	"context"
 	"slices"
 
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
+
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
@@ -62,7 +64,7 @@ func (m *Manager) PrepareRestoreHandoff(ctx context.Context, cluster *api.OpenBa
 	pod := &sts.Spec.Template.Spec
 	// Restore only the managed projection. Preserve all other admission-locked fields.
 	access := serviceAccountProjection()
-	if _, ok := findVolume(pod.Volumes, kubeAPIAccessVolumeName); !ok {
+	if _, ok := portworkload.FindVolume(pod.Volumes, kubeAPIAccessVolumeName); !ok {
 		pod.Volumes = append(pod.Volumes, access.volume)
 	}
 	container := slices.IndexFunc(pod.Containers, func(c corev1.Container) bool { return c.Name == constants.ContainerBao })
@@ -70,7 +72,7 @@ func (m *Manager) PrepareRestoreHandoff(ctx context.Context, cluster *api.OpenBa
 		return "", &RestoreHandoffBlockedError{Message: "restore handoff requires the OpenBao container"}
 	}
 	mounts := &pod.Containers[container].VolumeMounts
-	if _, ok := findVolumeMount(*mounts, kubeAPIAccessVolumeName); !ok {
+	if _, ok := portworkload.FindVolumeMount(*mounts, kubeAPIAccessVolumeName); !ok {
 		*mounts = append(*mounts, access.mount)
 	}
 	pod.EnableServiceLinks = ptr.To(true)

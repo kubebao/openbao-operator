@@ -7550,6 +7550,11 @@ spec:
                             format: int64
                             minimum: 1
                             type: integer
+                          joined:
+                            description: |-
+                              Joined records that the installed voters joined an existing cluster
+                              without the bootstrap configuration. Recovery must preserve that choice.
+                            type: boolean
                           recoveryID:
                             description: |-
                               RecoveryID binds the resolved images and retained storage to the
@@ -7581,6 +7586,11 @@ spec:
                             format: int64
                             minimum: 1
                             type: integer
+                          joined:
+                            description: |-
+                              Joined records that the installed voters joined an existing cluster
+                              without the bootstrap configuration. Recovery must preserve that choice.
+                            type: boolean
                           recoveryID:
                             description: |-
                               RecoveryID binds the resolved images and retained storage to the

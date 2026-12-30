@@ -12,6 +12,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	api "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
@@ -39,14 +40,22 @@ func syncedAttempt(t *testing.T) (*api.OpenBaoCluster, client.WithWatch, client.
 	require.NoError(t, err)
 	require.NotEmpty(t, bg.Commitment.SyncBinding)
 	sync := succeededExecutorJobWithRunID(c, ActionWaitGreenSynced, boundAttempt+"/sync-"+bg.Commitment.SyncBinding)
+	sync.UID = "original-sync"
 	objects := candidateObjects(pods, c, blue, set, sync)
-	cli := fake.NewClientBuilder().WithScheme(newBlueGreenTestScheme(t)).WithObjects(objects...).WithStatusSubresource(c, &batchv1.Job{}).WithReturnManagedFields().Build()
+	cli := fake.NewClientBuilder().WithScheme(newBlueGreenTestScheme(t)).
+		WithObjects(objects...).WithStatusSubresource(c, &batchv1.Job{}).
+		WithReturnManagedFields().WithInterceptorFuncs(interceptor.Funcs{Create: createWithJobUID}).Build()
 	return c, cli, client.ObjectKeyFromObject(&pods[0])
 }
 
 func promotionJobKey(c *api.OpenBaoCluster) client.ObjectKey {
 	bg := c.Status.BlueGreen
 	return client.ObjectKey{Namespace: c.Namespace, Name: upgrade.ExecutorJobName(c.Name, ActionPromoteGreenVoters, bg.OperationID+"/", bg.BlueRevision, bg.GreenRevision)}
+}
+
+func requestDifferentTarget(c *api.OpenBaoCluster) {
+	c.Spec.Version = "2.5.1"
+	c.Spec.Image = "openbao/openbao:" + c.Spec.Version
 }
 
 func TestPromotionSurvivesRestartWithCurrentExecutorRole(t *testing.T) {
@@ -90,8 +99,14 @@ func TestPromotionSurvivesRestartWithCurrentExecutorRole(t *testing.T) {
 	require.Nil(t, accepted.Status.Operations.Upgrade.Active.Promotion)
 	job := &batchv1.Job{}
 	require.True(t, apierrors.IsNotFound(cli.Get(ctx, promotionJobKey(c), job)))
+	// A persisted decision still identifies the approved checks after the
+	// synchronization Job expires and a different target is requested.
+	syncJob := &batchv1.Job{}
+	require.NoError(t, cli.Get(ctx, syncJobKey(accepted), syncJob))
+	require.NoError(t, cli.Delete(ctx, syncJob))
 	accepted.Spec.Upgrade.Requests = nil
 	accepted.Spec.Replicas = 5
+	requestDifferentTarget(accepted)
 	accepted.Generation++
 	require.NoError(t, cli.Update(ctx, accepted))
 	resumed := reconcileGreenAttempt(t, cli, c)
@@ -154,7 +169,7 @@ func TestPromotionObservesExistingJobBeforeRevalidating(t *testing.T) {
 			require.NoError(t, cli.Get(ctx, key, pod))
 			pod.Status.Conditions = nil
 			require.NoError(t, cli.Status().Update(ctx, pod))
-			m := &Manager{client: cli, reader: cli, scheme: cli.Scheme()}
+			m := &Manager{client: cli, reader: cli, scheme: cli.Scheme(), workloadRuntime: &workloadRuntimeStub{}}
 			outcome, err := m.handlePhasePromoting(ctx, logr.Discard(), accepted)
 			if started {
 				require.NoError(t, err)
@@ -175,7 +190,7 @@ func TestPromotionRejectsStaleExecution(t *testing.T) {
 	live.Spec.Paused = true
 	live.Generation++
 	require.NoError(t, cli.Update(ctx, live))
-	m := &Manager{client: cli, reader: cli, scheme: cli.Scheme()}
+	m := &Manager{client: cli, reader: cli, scheme: cli.Scheme(), workloadRuntime: &workloadRuntimeStub{}}
 	_, err := m.handlePhasePromoting(ctx, logr.Discard(), accepted)
 	require.Error(t, err)
 	require.True(t, apierrors.IsNotFound(cli.Get(ctx, promotionJobKey(c), &batchv1.Job{})))
@@ -204,7 +219,7 @@ func TestUnstartedAutomaticPromotionChecksStricterRequirements(t *testing.T) {
 			change(auto.Spec.Upgrade)
 			auto.Generation++
 			require.NoError(t, cli.Update(ctx, auto))
-			m := &Manager{client: cli, reader: cli, scheme: cli.Scheme()}
+			m := &Manager{client: cli, reader: cli, scheme: cli.Scheme(), workloadRuntime: &workloadRuntimeStub{}}
 			_, err := m.handlePhasePromoting(ctx, logr.Discard(), auto)
 			require.Error(t, err)
 			require.True(t, apierrors.IsNotFound(cli.Get(ctx, promotionJobKey(c), &batchv1.Job{})))
@@ -268,7 +283,7 @@ func TestValidationCommitRechecksReservation(t *testing.T) {
 	live := prepared.DeepCopy()
 	live.Status.OperationLock = nil
 	require.NoError(t, cli.Status().Update(ctx, live))
-	m := &Manager{client: cli, reader: cli, scheme: cli.Scheme(), adminOpsMutator: testBlueGreenAdminOpsMutator(cli)}
+	m := &Manager{client: cli, reader: cli, scheme: cli.Scheme(), workloadRuntime: &workloadRuntimeStub{}, adminOpsMutator: testBlueGreenAdminOpsMutator(cli)}
 	_, _, err := m.reconcilePrePromotionHookJob(ctx, logr.Discard(), prepared, hook)
 	require.Error(t, err)
 	require.True(t, apierrors.IsNotFound(cli.Get(ctx, client.ObjectKey{Namespace: c.Namespace, Name: receipt.JobName}, &batchv1.Job{})))
@@ -306,7 +321,9 @@ func TestAutomaticUpgradeResumesFromEachSavedPhase(t *testing.T) {
 	blue := executionTestStatefulSet(c, c.Status.BlueGreen.BlueRevision, c.Spec.Replicas, "openbao:2.4.4")
 	source := newRevisionPod(c, c.Status.BlueGreen.BlueRevision, blue.Name+"-0")
 	markPodReadyUnsealed(source)
-	cli := fake.NewClientBuilder().WithScheme(newBlueGreenTestScheme(t)).WithStatusSubresource(c, &batchv1.Job{}).WithObjects(c, blue, source).WithReturnManagedFields().Build()
+	cli := fake.NewClientBuilder().WithScheme(newBlueGreenTestScheme(t)).
+		WithStatusSubresource(c, &batchv1.Job{}).WithObjects(c, blue, source).
+		WithReturnManagedFields().WithInterceptorFuncs(interceptor.Funcs{Create: createWithJobUID}).Build()
 	admitted := reconcileGreenAttempt(t, cli, c)
 	bg := admitted.Status.BlueGreen
 	require.Equal(t, api.PhaseDeployingGreen, bg.Phase)
@@ -408,7 +425,7 @@ func TestRetirementRejectsReplacementSurvivorAfterPeerRemoval(t *testing.T) {
 			require.NoError(t, cli.Delete(ctx, survivor))
 			survivor.UID = "replaced-survivor"
 			require.NoError(t, cli.Create(ctx, survivor))
-			m := &Manager{client: cli, reader: cli, scheme: cli.Scheme(), clusterOps: &clusterOpsStub{ok: true, podName: survivor.Name + "-0"}}
+			m := &Manager{client: cli, reader: cli, scheme: cli.Scheme(), workloadRuntime: &workloadRuntimeStub{}, clusterOps: &clusterOpsStub{ok: true, podName: survivor.Name + "-0"}}
 			_, err := m.reconcilePhase(ctx, logr.Discard(), accepted)
 			require.Error(t, err)
 			uid := retiring.UID
@@ -576,4 +593,38 @@ func TestStaleSnapshotCannotReleaseUpgradeReservation(t *testing.T) {
 			require.Equal(t, live.Status.BlueGreen, saved.Status.BlueGreen)
 		})
 	}
+}
+
+func TestChangedTargetRetiresSnapshotBeforeCheckingPreviousHook(t *testing.T) {
+	ctx := t.Context()
+	c := newPhaseMachineCluster()
+	c.Status.AcceptedUpgradeStrategy = api.UpdateStrategyBlueGreen
+	c.Spec.Upgrade.PreUpgradeSnapshot = true
+	c.Spec.Upgrade.BlueGreen.Verification = &api.VerificationConfig{PrePromotionHook: &api.ValidationHookConfig{Image: "registry.example.org/test:1"}}
+	core.ResetBlueGreenTransientState(c.Status.BlueGreen)
+	blue := executionTestStatefulSet(c, c.Status.BlueGreen.BlueRevision, c.Spec.Replicas, "openbao:2.4.4")
+	cli := fake.NewClientBuilder().WithScheme(newBlueGreenTestScheme(t)).WithStatusSubresource(c, &batchv1.Job{}).WithObjects(c, blue).Build()
+	reserved := reconcileGreenAttempt(t, cli, c)
+	old := reserved.Status.BlueGreen
+	job := managedBlueGreenJob(&batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: old.PreUpgradeSnapshotJobName, Namespace: c.Namespace}}, c)
+	require.NoError(t, cli.Create(ctx, job))
+	requestDifferentTarget(reserved)
+	reserved.Spec.Upgrade.BlueGreen.Verification.PrePromotionHook.Image = "registry.example.org/test:2"
+	reserved.Generation++
+	require.NoError(t, cli.Update(ctx, reserved))
+	running := reconcileGreenAttempt(t, cli, c)
+	require.Equal(t, old.OperationID, running.Status.BlueGreen.OperationID)
+	require.True(t, reserved.Status.OperationLock.SameReservation(running.Status.OperationLock))
+	job.Status.Conditions = []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}}
+	require.NoError(t, cli.Status().Update(ctx, job))
+	withdrawn := reconcileGreenAttempt(t, cli, c)
+	require.Nil(t, withdrawn.Status.OperationLock)
+	require.Empty(t, withdrawn.Status.BlueGreen.OperationID)
+	require.Nil(t, withdrawn.Status.BlueGreen.Commitment)
+	replacement := reconcileGreenAttempt(t, cli, c)
+	fresh := replacement.Status.BlueGreen
+	require.NotNil(t, fresh.Commitment)
+	require.NotEqual(t, old.OperationID, fresh.OperationID)
+	require.NotEqual(t, old.PreUpgradeSnapshotJobName, fresh.PreUpgradeSnapshotJobName)
+	require.Equal(t, mustValidationHookSpecHash(t, reserved.Spec.Upgrade.BlueGreen.Verification.PrePromotionHook), fresh.Commitment.HookSpecHash)
 }

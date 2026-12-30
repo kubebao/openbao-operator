@@ -269,3 +269,39 @@ func TestClearBoundSnapshot(t *testing.T) {
 		})
 	}
 }
+
+func TestUpdateBoundSnapshot(t *testing.T) {
+	before := promotionCluster()
+	b := before.Status.BlueGreen
+	b.Phase = api.PhaseIdle
+	b.GreenRevision = ""
+	b.Commitment.Promotion = nil
+	for _, tc := range []struct {
+		name   string
+		change func(*api.OpenBaoCluster)
+	}{
+		{"current", nil},
+		{"request changed", func(c *api.OpenBaoCluster) { c.Generation++ }},
+		{"released", func(c *api.OpenBaoCluster) { c.Status.OperationLock = nil }},
+		{"reacquired", func(c *api.OpenBaoCluster) { now := metav1.Now(); c.Status.OperationLock.AcquiredAt = &now }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			live, next := before.DeepCopy(), before.DeepCopy()
+			if tc.change != nil {
+				tc.change(live)
+			}
+			next.Status.BlueGreen.Commitment.HookSpecHash = "old-request"
+			writer := func(_ context.Context, _ *api.OpenBaoCluster, apply func(*api.OpenBaoCluster) error, _ adminops.OwnershipPolicy) error {
+				return apply(live)
+			}
+			err := CommitTransition(t.Context(), writer, before, next, ReconcileResult{})
+			if tc.change != nil {
+				require.Error(t, err)
+				require.Empty(t, live.Status.BlueGreen.Commitment.HookSpecHash)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, "old-request", live.Status.BlueGreen.Commitment.HookSpecHash)
+		})
+	}
+}

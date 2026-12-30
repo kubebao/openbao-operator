@@ -3,6 +3,8 @@ package workload
 import (
 	"testing"
 
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
+
 	"github.com/stretchr/testify/require"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -136,7 +138,7 @@ func TestRenderPodTemplateUsesResolvedInputs(t *testing.T) {
 	require.Equal(t, "mirror.example.org/init:v1", pod.Spec.InitContainers[0].Image)
 	require.Equal(t, "pull", pod.Spec.ImagePullSecrets[0].Name)
 	require.Equal(t, computeConfigHash("config"), pod.Annotations[configHashAnnotation])
-	unseal, found := findVolume(pod.Spec.Volumes, unsealVolumeName)
+	unseal, found := portworkload.FindVolume(pod.Spec.Volumes, unsealVolumeName)
 	require.True(t, found)
 	require.Equal(t, "saved-key", unseal.Secret.SecretName)
 

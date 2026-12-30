@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"slices"
 
-	"github.com/go-logr/logr"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -61,7 +60,11 @@ func (m *Manager) greenVoters(ctx context.Context, c *api.OpenBaoCluster) ([]cor
 		return nil, "", err
 	}
 	binding, err := candidateBinding(c, green, pods)
-	if err != nil || binding == "" {
+	if err != nil {
+		return nil, "", err
+	}
+	// A replacement Pod may be waiting for this configuration to mount.
+	if err := m.checkGreenTemplate(ctx, c, green); err != nil || binding == "" {
 		return nil, "", err
 	}
 	return pods, binding, nil
@@ -69,13 +72,13 @@ func (m *Manager) greenVoters(ctx context.Context, c *api.OpenBaoCluster) ([]cor
 
 // Capture the first managed Green UID while the StatefulSet converges.
 // Only the deployed controller revision can enter the mesh.
-func (m *Manager) observeDeployment(ctx context.Context, logger logr.Logger, c *api.OpenBaoCluster, set *appsv1.StatefulSet) (phaseOutcome, bool, error) {
+func (m *Manager) observeDeployment(ctx context.Context, c *api.OpenBaoCluster, set *appsv1.StatefulSet) (phaseOutcome, bool, error) {
 	bg := c.Status.BlueGreen
 	commit := bg.Commitment
 	if !matchesGreen(c, set) || commit.GreenUID != "" && commit.GreenUID != set.UID {
 		return phaseOutcome{}, true, fmt.Errorf("unexpected Green StatefulSet during deployment")
 	}
-	if err := m.checkGreenTemplate(ctx, logger, c, set); err != nil {
+	if err := m.checkGreenTemplate(ctx, c, set); err != nil {
 		return phaseOutcome{}, true, err
 	}
 	commit.GreenUID = set.UID
@@ -92,25 +95,28 @@ func (m *Manager) observeDeployment(ctx context.Context, logger logr.Logger, c *
 	return phaseOutcome{}, false, nil
 }
 
-// Admission can change the stored template. Verify the actual StatefulSet
-// and its mounted configuration before recording either deployment identity.
-func (m *Manager) checkGreenTemplate(ctx context.Context, logger logr.Logger, c *api.OpenBaoCluster, set *appsv1.StatefulSet) error {
+// A Ready Pod can outlive its ConfigMap. Rebuild the accepted configuration
+// before adoption and cutover. Only matching bytes can be offered for repair.
+func (m *Manager) checkGreenTemplate(ctx context.Context, c *api.OpenBaoCluster, set *appsv1.StatefulSet) error {
 	if m.workloadRuntime == nil {
 		return fmt.Errorf("workload runtime is not configured")
 	}
 	bg := c.Status.BlueGreen
-	if c.Spec.Replicas != bg.GreenReplicas {
-		c = c.DeepCopy()
-		c.Spec.Replicas = bg.GreenReplicas
+	initImage := portworkload.ConfigInitContainerImage(&set.Spec.Template.Spec)
+	if initImage == "" {
+		return fmt.Errorf("the Green workload has no configuration init image")
 	}
-	target, err := m.resolveGreen(ctx, logger, c)
+	pinned := c.DeepCopy()
+	pinned.Spec.Version, pinned.Spec.Image, pinned.Spec.Replicas = bg.GreenVersion, bg.GreenImage, bg.GreenReplicas
+	pinned.Spec.InitContainer = &api.InitContainerConfig{Enabled: true, Image: initImage}
+	target, err := renderGreen(pinned, bg.GreenRevision, bg.GreenImage, initImage)
 	if err != nil {
 		return err
 	}
-	if target.hash != bg.Commitment.TargetHash || target.image != bg.GreenImage {
-		return fmt.Errorf("the Green workload changed before admission")
+	if target.hash != bg.Commitment.TargetHash {
+		return fmt.Errorf("the Green workload does not match the accepted target")
 	}
-	return m.workloadRuntime.CheckGreenTemplate(ctx, c, set, target.config, target.image, target.init)
+	return m.workloadRuntime.CheckGreenTemplate(ctx, pinned, set, target.config, target.image, target.init)
 }
 
 func matchesGreen(c *api.OpenBaoCluster, set *appsv1.StatefulSet) bool {
@@ -153,7 +159,7 @@ func readyCandidatePods(set *appsv1.StatefulSet, pods []corev1.Pod) ([]string, b
 		sealed, present, err := portopenbao.ParseBoolLabel(pod.Labels, portopenbao.LabelSealed)
 		if err != nil || !present || sealed || pod.UID == "" || seen[pod.UID] || names[pod.Name] ||
 			pod.Status.Phase != corev1.PodRunning || !resourceownership.IsStatefulSetPod(pod, set) ||
-			!portworkload.ReadyOnPublication(set, pod) {
+			!portworkload.ReadyWithPublishedConfig(set, pod) {
 			return nil, false
 		}
 		seen[pod.UID], names[pod.Name] = true, true

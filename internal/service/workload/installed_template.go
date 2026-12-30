@@ -6,10 +6,12 @@ import (
 	"strings"
 
 	"github.com/go-logr/logr"
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	equality "k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/utils/ptr"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	api "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
@@ -17,7 +19,7 @@ import (
 )
 
 // CheckGreenTemplate verifies the admitted template and the configuration it
-// actually mounts. This read path cannot publish or repair the candidate.
+// mounts. If it restores a missing key, the next pass verifies the result.
 func (m *Manager) CheckGreenTemplate(ctx context.Context, c *api.OpenBaoCluster, set *appsv1.StatefulSet, content, image, initImage string) error {
 	if set == nil || c.Status.BlueGreen == nil || c.Status.BlueGreen.GreenRevision == "" {
 		return fmt.Errorf("missing Green voter pool")
@@ -38,7 +40,12 @@ func (m *Manager) CheckGreenTemplate(ctx context.Context, c *api.OpenBaoCluster,
 	if !matchesInstalledTemplate(c, spec, desired, set) {
 		return fmt.Errorf("the Green StatefulSet %s differs from the accepted template", set.Name)
 	}
-	actual, ok, err := m.readMountedConfig(ctx, c, set, configMapNameForSpec(c, spec), nil)
+	actual, ok, err := m.readMountedConfig(ctx, c, set, configMapNameForSpec(c, spec), func() (string, error) {
+		if err := m.confirmGreenRepair(ctx, c, set); err != nil {
+			return "", err
+		}
+		return content, nil
+	})
 	if err != nil {
 		return err
 	}
@@ -46,6 +53,32 @@ func (m *Manager) CheckGreenTemplate(ctx context.Context, c *api.OpenBaoCluster,
 		return fmt.Errorf("the Green StatefulSet %s does not mount the accepted configuration", set.Name)
 	}
 	return nil
+}
+
+// A missing projection can block replacement Pods. Restore the exact
+// mounted bytes only while this upgrade still owns the same revision.
+func (m *Manager) confirmGreenRepair(ctx context.Context, c *api.OpenBaoCluster, set *appsv1.StatefulSet) error {
+	if err := m.confirmPoolSnapshot(ctx, set); err != nil {
+		return err
+	}
+	live := &api.OpenBaoCluster{}
+	if err := m.reader.Get(ctx, client.ObjectKeyFromObject(c), live); err != nil {
+		return err
+	}
+	lock := live.Status.OperationLock
+	if live.UID != c.UID || live.Generation != c.Generation || !portworkload.RepairAllowed(live) ||
+		lock == nil || lock.Operation != api.ClusterOperationUpgrade || lock.Holder != constants.UpgradeLockHolder || !lock.SameReservation(c.Status.OperationLock) ||
+		!sameGreenWorkload(c.Status.BlueGreen, live.Status.BlueGreen, set) {
+		return portworkload.ErrVoterRolloutWaiting
+	}
+	return nil
+}
+
+func sameGreenWorkload(before, now *api.BlueGreenStatus, set *appsv1.StatefulSet) bool {
+	return now != nil && now.OperationID != "" && now.OperationID == before.OperationID &&
+		now.GreenRevision == before.GreenRevision && now.Commitment != nil && before.Commitment != nil &&
+		now.Commitment.TargetHash != "" && now.Commitment.TargetHash == before.Commitment.TargetHash &&
+		(now.Commitment.GreenUID == "" || now.Commitment.GreenUID == set.UID)
 }
 
 // Compare a fresh render with the stored template before copying any locked
@@ -99,6 +132,7 @@ func normalizeVolumes(volumes []corev1.Volume) {
 			v.ConfigMap.DefaultMode = nil
 		}
 		if v.Projected != nil {
+			v.VolumeSource = defaultedProjectedVolumeSource(v.VolumeSource)
 			for _, item := range v.Projected.Sources {
 				if item.DownwardAPI != nil {
 					for _, file := range item.DownwardAPI.Items {

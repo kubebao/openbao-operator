@@ -145,15 +145,15 @@ func samePromotionWithResolvedImage(cluster *openbaov1alpha1.OpenBaoCluster, exi
 		return false
 	}
 	template := desired.Spec.Template.DeepCopy()
-	server := workloadContainer(template.Spec.Containers, constants.ContainerBao)
+	server := portworkload.FindContainer(template.Spec.Containers, constants.ContainerBao)
 	if server == nil {
 		return false
 	}
 	server.Image = prior
 	// The init image is verified independently. Either resolution can
 	// change on retry. No other change may inherit the deferred hold.
-	init := workloadContainer(template.Spec.InitContainers, configInitContainerName)
-	oldInit := workloadContainer(existing.Spec.Template.Spec.InitContainers, configInitContainerName)
+	init := portworkload.FindContainer(template.Spec.InitContainers, configInitContainerName)
+	oldInit := portworkload.FindContainer(existing.Spec.Template.Spec.InitContainers, configInitContainerName)
 	if init != nil && oldInit != nil {
 		init.Image = oldInit.Image
 	}

@@ -34,6 +34,9 @@ const (
 const (
 	// ContainerBao is the name of the OpenBao container.
 	ContainerBao = "openbao"
+
+	// ContainerConfigInit renders the server configuration before startup.
+	ContainerConfigInit = "bao-config-init"
 	// BinaryBao is the name of the OpenBao binary.
 	BinaryBao = "bao"
 )

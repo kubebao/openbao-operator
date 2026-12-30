@@ -62,8 +62,7 @@ func TestBlueGreenWaitsBeforeStartingAnotherUpgrade(t *testing.T) {
 				target = cluster.Spec.Version
 			case "new version":
 				bg.GreenVersion = target
-				cluster.Spec.Version = "2.5.1"
-				cluster.Spec.Image = "openbao/openbao:2.5.1"
+				requestDifferentTarget(cluster)
 			case "change strategy":
 				bg.GreenVersion = target
 				cluster.Spec.Upgrade.Strategy = openbaov1alpha1.UpdateStrategyRollingUpdate

@@ -10,12 +10,21 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/uuid"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	api "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade"
 )
+
+// The fake API does not assign a different UID when a Job name is reused.
+func createWithJobUID(ctx context.Context, cli client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+	if job, ok := obj.(*batchv1.Job); ok && job.UID == "" {
+		job.UID = uuid.NewUUID()
+	}
+	return cli.Create(ctx, obj, opts...)
+}
 
 func replaceGreenPod(t *testing.T, cli client.Client, key client.ObjectKey) {
 	t.Helper()
@@ -188,7 +197,7 @@ func TestSyncRejectsAnotherJobAfterRestart(t *testing.T) {
 	job.Annotations["openbao.org/upgrade-run-id"] = boundAttempt + "/sync-stale"
 	require.NoError(t, cli.Update(ctx, job))
 	for range 2 {
-		m := &Manager{client: cli, reader: cli, scheme: cli.Scheme()}
+		m := &Manager{client: cli, reader: cli, scheme: cli.Scheme(), workloadRuntime: &workloadRuntimeStub{}}
 		waiting := c.DeepCopy()
 		_, err := m.Reconcile(ctx, logr.Discard(), waiting)
 		require.ErrorContains(t, err, "does not match the recorded BlueGreen attempt")
@@ -210,7 +219,7 @@ func TestReplacementWhileReadingSyncResultPreventsPromotion(t *testing.T) {
 			return err
 		},
 	})
-	m := &Manager{client: cli, reader: reader, scheme: cli.Scheme()}
+	m := &Manager{client: cli, reader: reader, scheme: cli.Scheme(), workloadRuntime: &workloadRuntimeStub{}}
 	outcome, err := m.Reconcile(t.Context(), logr.Discard(), c)
 	require.True(t, observed)
 	require.ErrorContains(t, err, "candidate changed")
@@ -240,4 +249,62 @@ func TestReplacementRestartsSyncWaitAndRetryCount(t *testing.T) {
 	waiting := reconcileGreenAttempt(t, cli, c)
 	require.Equal(t, current, waiting.Status.BlueGreen)
 	require.True(t, apierrors.IsNotFound(cli.Get(ctx, syncJobKey(waiting), &batchv1.Job{})))
+}
+
+func TestRecreatedSyncJobCannotReuseOfferAfterInterruptedWithdrawal(t *testing.T) {
+	ctx := t.Context()
+	c, cli, _ := syncedAttempt(t)
+	offered := reconcileGreenAttempt(t, cli, c)
+	old := offered.Status.Operations.Upgrade.Active.Promotion.ID
+	offered.Spec.Upgrade.Requests.Promote = old
+	offered.Generation++
+	require.NoError(t, cli.Update(ctx, offered))
+	key := syncJobKey(c)
+	previous := &batchv1.Job{}
+	require.NoError(t, cli.Get(ctx, key, previous))
+	require.NotEmpty(t, previous.UID)
+	require.NoError(t, cli.Delete(ctx, previous))
+
+	// A crash can lose the status write after creating the replacement Job.
+	m := &Manager{client: cli, reader: cli, scheme: cli.Scheme(), workloadRuntime: &workloadRuntimeStub{}}
+	outcome, err := m.Reconcile(ctx, logr.Discard(), offered.DeepCopy())
+	require.NoError(t, err)
+	require.False(t, outcome.BlueGreen.AwaitingPromotion)
+	replacement := &batchv1.Job{}
+	require.NoError(t, cli.Get(ctx, key, replacement))
+	require.NotEmpty(t, replacement.UID)
+	require.NotEqual(t, previous.UID, replacement.UID)
+	replacement.Status.Conditions = []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}}
+	require.NoError(t, cli.Status().Update(ctx, replacement))
+
+	saved := reconcileGreenAttempt(t, cli, c)
+	require.Equal(t, api.PhaseSyncing, saved.Status.BlueGreen.Phase)
+	require.Equal(t, old, saved.Status.UpgradeRequests.LastHandledPromote)
+	require.NotNil(t, saved.Status.Operations.Upgrade.Active.Promotion)
+	require.NotEqual(t, old, saved.Status.Operations.Upgrade.Active.Promotion.ID)
+	require.NotEqual(t, offered.Status.BlueGreen.Commitment.Promotion.Binding, saved.Status.BlueGreen.Commitment.Promotion.Binding)
+	accepted := acceptOffer(t, c, cli)
+	require.Equal(t, api.PhasePromoting, accepted.Status.BlueGreen.Phase)
+}
+
+func TestMissingSyncJobUIDCannotStartPreparedHook(t *testing.T) {
+	c, cli, _ := prepareSyncHook(t)
+	reader := interceptor.NewClient(cli, interceptor.Funcs{
+		Get: func(ctx context.Context, live client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			if err := live.Get(ctx, key, obj, opts...); err != nil {
+				return err
+			}
+			if key == syncJobKey(c) {
+				obj.SetUID("")
+			}
+			return nil
+		},
+	})
+	m := &Manager{client: cli, reader: reader, scheme: cli.Scheme(), workloadRuntime: &workloadRuntimeStub{}, adminOpsMutator: testBlueGreenAdminOpsMutator(cli)}
+	_, err := m.handlePhaseSyncing(t.Context(), logr.Discard(), c)
+	require.ErrorContains(t, err, "UID")
+	receipt := c.Status.BlueGreen.ValidationHook
+	require.Equal(t, api.BlueGreenValidationHookStagePrepared, receipt.Stage)
+	key := client.ObjectKey{Namespace: c.Namespace, Name: receipt.JobName}
+	require.True(t, apierrors.IsNotFound(cli.Get(t.Context(), key, &batchv1.Job{})))
 }

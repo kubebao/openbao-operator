@@ -12,8 +12,10 @@ import (
 	"github.com/stretchr/testify/require"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	api "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
@@ -21,19 +23,32 @@ import (
 
 // Start with an owned publication from a previous controller. Only the live
 // objects survive. No controller checkpoint or initial Pod state is assumed.
-func testAdoptInstalledPool(t *testing.T, live client.WithWatch) {
+func testAdoptInstalledPool(t *testing.T, live client.WithWatch, joined bool) {
 	t.Helper()
 	ctx := t.Context()
 	c := newMinimalCluster("existing", "voter-rollout")
+	if joined {
+		c.Name = "joined"
+	}
 	c.Generation = 3
 	c.Spec.TLS.Enabled = false
 	c.Status = api.OpenBaoClusterStatus{Initialized: true, CurrentVersion: c.Spec.Version}
 	spec := StatefulSetSpec{Name: c.Name, Pool: constants.LabelValueOpenBaoWorkloadPoolVoter, Replicas: c.Spec.Replicas}
-	seedVoterClaims(t, live, c, c.Name, spec.Replicas)
+	if joined {
+		c.Spec.SelfInit = &api.SelfInitConfig{Enabled: true}
+		c.Status.AcceptedUpgradeStrategy = api.UpdateStrategyBlueGreen
+		c.Spec.Upgrade = &api.UpgradeConfig{Strategy: api.UpdateStrategyBlueGreen}
+		c.Status.BlueGreen = &api.BlueGreenStatus{BlueRevision: "green", Phase: api.PhaseIdle}
+		spec.Revision = "green"
+		spec.Name = c.Name + "-green"
+	}
+	seedVoterClaims(t, live, c, spec.Name, spec.Replicas)
 	c.Status.ControllerState = nil
 	m := NewManager(live, testScheme, "")
 	const content = "original inputs"
-	template, err := buildStatefulSetForSpec(c, content, true, spec, m.platform)
+	created := spec
+	created.DisableSelfInit = joined
+	template, err := buildStatefulSetForSpec(c, content, true, created, m.platform)
 	require.NoError(t, err)
 	require.NoError(t, preparePool(c, spec, nil, template))
 	require.NoError(t, m.ensureConfigMapWithName(ctx, c, configMapNameForSpec(c, spec), content))
@@ -56,6 +71,7 @@ func testAdoptInstalledPool(t *testing.T, live client.WithWatch) {
 	require.NotNil(t, proof)
 	require.Equal(t, string(sts.UID), proof.StatefulSetUID)
 	require.NotEmpty(t, proof.RecoveryID)
+	require.Equal(t, joined, proof.Joined)
 	same := &appsv1.StatefulSet{}
 	key := client.ObjectKeyFromObject(sts)
 	require.NoError(t, live.Get(ctx, key, same))
@@ -77,7 +93,7 @@ func testAdoptInstalledPool(t *testing.T, live client.WithWatch) {
 	require.NoError(t, live.Delete(ctx, same))
 	require.ErrorIs(t, reconcile(), ErrStatefulSetPrerequisitesMissing)
 	for i := range 3 {
-		pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("%s-%d", c.Name, i), Namespace: c.Namespace}}
+		pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("%s-%d", spec.Name, i), Namespace: c.Namespace}}
 		require.NoError(t, live.Delete(ctx, pod, client.GracePeriodSeconds(0)))
 	}
 	image := c.Spec.Image
@@ -148,4 +164,33 @@ func testGreenTemplate(t *testing.T, live client.WithWatch) {
 	version := cfg.ResourceVersion
 	require.NoError(t, live.Get(ctx, key, cfg))
 	require.Equal(t, version, cfg.ResourceVersion, "verification must not rewrite a mounted configuration")
+
+	// This API server hosts only built-in resources. Intercept the cluster
+	// read to model an authorization change before repairing a missing key.
+	require.NoError(t, live.Delete(ctx, cfg))
+	b := c.Status.BlueGreen
+	b.OperationID = "upgrade"
+	b.Commitment = &api.BlueGreenCommitment{TargetHash: "accepted", GreenUID: set.UID}
+	c.Status.OperationLock = &api.OperationLockStatus{Operation: api.ClusterOperationUpgrade, Holder: constants.UpgradeLockHolder}
+	current := c.DeepCopy()
+	m.WithReader(interceptor.NewClient(live, interceptor.Funcs{Get: func(ctx context.Context, cl client.WithWatch, k client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+		if req, ok := obj.(*api.OpenBaoCluster); ok {
+			current.DeepCopyInto(req)
+			return nil
+		}
+		return cl.Get(ctx, k, obj, opts...)
+	}}))
+	current.Status.BlueGreen.OperationID = "replacement"
+	require.Error(t, check(set))
+	require.True(t, apierrors.IsNotFound(live.Get(ctx, key, cfg)))
+	current = c.DeepCopy()
+	stale := set.DeepCopy()
+	stale.ResourceVersion = "1"
+	require.Error(t, check(stale))
+	require.True(t, apierrors.IsNotFound(live.Get(ctx, key, cfg)))
+	require.Error(t, check(set), "wait for an independent read after restoring the input")
+	cfg = &corev1.ConfigMap{}
+	require.NoError(t, live.Get(ctx, key, cfg))
+	require.Equal(t, content, cfg.Data[name])
+	require.NoError(t, check(set))
 }

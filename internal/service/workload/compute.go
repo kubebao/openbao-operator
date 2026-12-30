@@ -216,6 +216,9 @@ func (m *Manager) observePool(
 		return nil, err
 	}
 	if sts == nil {
+		if proof := installedPool(cluster, spec.Pool); proof != nil && proof.Joined && spec.Revision != "" && key.Name == portworkload.StableVoterStatefulSetName(cluster) {
+			spec.DisableSelfInit = true
+		}
 		return nil, m.checkPoolRecreation(ctx, cluster, key.Name, *spec, content)
 	}
 	if err := resourceownership.RequireOwnerProof("manage", sts, cluster); err != nil {
@@ -385,25 +388,7 @@ func statefulSetVolume(sts *appsv1.StatefulSet, name string) (corev1.Volume, boo
 	if sts == nil {
 		return corev1.Volume{}, false
 	}
-	return findVolume(sts.Spec.Template.Spec.Volumes, name)
-}
-
-func findVolume(volumes []corev1.Volume, name string) (corev1.Volume, bool) {
-	for _, volume := range volumes {
-		if volume.Name == name {
-			return volume, true
-		}
-	}
-	return corev1.Volume{}, false
-}
-
-func findVolumeMount(mounts []corev1.VolumeMount, name string) (corev1.VolumeMount, bool) {
-	for _, mount := range mounts {
-		if mount.Name == name {
-			return mount, true
-		}
-	}
-	return corev1.VolumeMount{}, false
+	return portworkload.FindVolume(sts.Spec.Template.Spec.Volumes, name)
 }
 
 func samePVCVolumeSource(a corev1.Volume, b corev1.Volume) bool {
@@ -422,7 +407,7 @@ func statefulSetContainerVolumeMount(sts *appsv1.StatefulSet, containerName stri
 		if container.Name != containerName {
 			continue
 		}
-		return findVolumeMount(container.VolumeMounts, volumeName)
+		return portworkload.FindVolumeMount(container.VolumeMounts, volumeName)
 	}
 	return corev1.VolumeMount{}, false
 }

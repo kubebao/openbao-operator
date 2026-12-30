@@ -41,6 +41,9 @@ func (m *Manager) handlePhaseSyncing(ctx context.Context, logger logr.Logger, cl
 
 	// A Pod can be replaced while we observe the successful sync Job.
 	if cluster.Status.BlueGreen.Commitment != nil {
+		if step.JobUID == "" {
+			return phaseOutcome{}, fmt.Errorf("missing UID for the successful Green synchronization Job")
+		}
 		if err := m.checkSyncCandidate(ctx, cluster); err != nil {
 			return phaseOutcome{}, err
 		}
@@ -49,7 +52,7 @@ func (m *Manager) handlePhaseSyncing(ctx context.Context, logger logr.Logger, cl
 		return outcome, err
 	}
 
-	return m.decideSyncPromotion(logger, cluster, binding)
+	return m.decideSyncPromotion(logger, cluster, binding, step.JobUID)
 }
 
 // handlePhasePromoting promotes Green nodes to voters.

@@ -3,6 +3,7 @@ package workload
 import (
 	"context"
 	"errors"
+	"reflect"
 	"testing"
 
 	"github.com/go-logr/logr"
@@ -79,6 +80,9 @@ func TestStatefulSetAzureWorkloadIdentityRequiresRecreate(t *testing.T) {
 	apiServerDefaulted := withTokenProjection(func(volume *corev1.Volume, _ *corev1.VolumeMount) {
 		volume.Projected.DefaultMode = ptr.To(corev1.ProjectedVolumeSourceDefaultMode)
 	})
+	if !reflect.DeepEqual(storedTemplate(&withIdentity.Spec.Template), storedTemplate(&apiServerDefaulted.Spec.Template)) {
+		t.Error("the projected token volume default must preserve the installation identity")
+	}
 	otherAudience := withTokenProjection(func(volume *corev1.Volume, _ *corev1.VolumeMount) {
 		volume.Projected.Sources[0].ServiceAccountToken.Audience = "api://other"
 	})

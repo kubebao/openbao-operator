@@ -141,6 +141,10 @@ func (m *Manager) prepareUpgradeTarget(ctx context.Context, logger logr.Logger, 
 		return res, true, err
 	}
 
+	// Idle checks the reserved target before applying its requirements.
+	if core.CurrentBlueGreenPhase(cluster.Status.BlueGreen) == openbaov1alpha1.PhaseIdle {
+		return recon.Result{}, false, nil
+	}
 	if changed, err := strengthenRequirements(cluster); changed || err != nil {
 		return requeueShort(), true, err
 	}

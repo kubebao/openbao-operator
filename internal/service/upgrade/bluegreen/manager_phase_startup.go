@@ -88,7 +88,10 @@ func (m *Manager) prepareGreenTarget(ctx context.Context, logger logr.Logger, cl
 	if bg.Commitment.TargetHash != target.hash {
 		return greenWorkload{}, false, m.abandonIdleUpgrade(ctx, logger, cluster)
 	}
-	return target, true, nil
+	// A replacement request may have a different hook. Enforce the accepted
+	// requirements only after proving this is still the reserved workload.
+	changed, err := strengthenRequirements(cluster)
+	return target, !changed, err
 }
 
 // handlePhaseDeployingGreen creates the Green StatefulSet.

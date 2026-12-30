@@ -33,6 +33,7 @@ const (
 // JobResult contains the status of an upgrade executor Job.
 // This is used by both rolling upgrades and blue/green upgrades.
 type JobResult struct {
+	UID       types.UID
 	Name      string
 	Exists    bool
 	Succeeded bool
@@ -176,6 +177,7 @@ func executorResultFromJob(job *batchv1.Job) *JobResult {
 	outcome := kube.JobTerminalCondition(job)
 	return &JobResult{Exists: true,
 		Name:      job.Name,
+		UID:       job.UID,
 		Succeeded: outcome == batchv1.JobComplete,
 		Failed:    outcome == batchv1.JobFailed,
 		Running:   outcome != batchv1.JobComplete && outcome != batchv1.JobFailed,
