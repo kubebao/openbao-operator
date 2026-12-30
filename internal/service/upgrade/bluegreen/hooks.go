@@ -113,7 +113,7 @@ func (m *Manager) persistValidationHook(ctx context.Context, cluster *openbaov1a
 			invalidatePromotionHold(obj.Status.Operations, operationID)
 		}
 		return nil
-	}, adminops.ForceOwnershipOnConflict); err != nil {
+	}, adminops.PatchUpgradeCheckpoint); err != nil {
 		return fmt.Errorf("failed to persist blue/green validation hook status: %w", err)
 	}
 	return nil

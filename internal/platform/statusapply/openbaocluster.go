@@ -31,15 +31,12 @@ func ApplyOpenBaoClusterAdminOpsStatus(
 		return fmt.Errorf("cluster is required")
 	}
 
-	// Leave backup and installation checkpoints to their respective writers.
-	var state *openbaov1alpha1.ClusterControllerState
-	if checkpoint := cluster.Status.ControllerState; checkpoint != nil && (checkpoint.RolledBackRevision != "" || checkpoint.Rolling != nil || checkpoint.ServingVoters != nil) {
-		state = &openbaov1alpha1.ClusterControllerState{
-			RolledBackRevision: checkpoint.RolledBackRevision,
-			ServingVoters:      checkpoint.ServingVoters,
-			Rolling:            checkpoint.Rolling,
-		}
+	status := openbaov1alpha1.OpenBaoClusterStatus{
+		Backup:   cluster.Status.Backup,
+		Restore:  cluster.Status.Restore,
+		AdminOps: cluster.Status.AdminOps,
 	}
+	copyUpgradeStatus(&status, &cluster.Status)
 	applyConfig, err := ToApplyConfiguration(&openbaov1alpha1.OpenBaoCluster{
 		TypeMeta: metav1.TypeMeta{
 			APIVersion: openbaov1alpha1.GroupVersion.String(),
@@ -50,19 +47,7 @@ func ApplyOpenBaoClusterAdminOpsStatus(
 			Namespace:       cluster.Namespace,
 			ResourceVersion: cluster.ResourceVersion,
 		},
-		Status: openbaov1alpha1.OpenBaoClusterStatus{
-			CurrentVersion:          cluster.Status.CurrentVersion,
-			ControllerState:         state,
-			AcceptedUpgradeStrategy: cluster.Status.AcceptedUpgradeStrategy,
-			Operations:              cluster.Status.Operations,
-			Upgrade:                 cluster.Status.Upgrade,
-			UpgradeRequests:         cluster.Status.UpgradeRequests,
-			Backup:                  cluster.Status.Backup,
-			Restore:                 cluster.Status.Restore,
-			BlueGreen:               cluster.Status.BlueGreen,
-			BreakGlass:              cluster.Status.BreakGlass,
-			AdminOps:                cluster.Status.AdminOps,
-		},
+		Status: status,
 	}, c)
 	if err != nil {
 		return fmt.Errorf("failed to convert cluster to ApplyConfiguration: %w", err)
@@ -76,4 +61,27 @@ func ApplyOpenBaoClusterAdminOpsStatus(
 	}
 
 	return c.Status().Apply(ctx, applyConfig, applyOpts...)
+}
+
+// copyUpgradeStatus limits upgrade writes to the workflow and its public
+// result. Backup, the installed workload and the lock have separate writers.
+func copyUpgradeStatus(dst, src *openbaov1alpha1.OpenBaoClusterStatus) {
+	dst.CurrentVersion = src.CurrentVersion
+	dst.AcceptedUpgradeStrategy = src.AcceptedUpgradeStrategy
+	dst.Operations = src.Operations
+	dst.Upgrade = src.Upgrade
+	dst.UpgradeRequests = src.UpgradeRequests
+	dst.BlueGreen = src.BlueGreen
+	dst.BreakGlass = src.BreakGlass
+	dst.SetRollingPreparation(src.RollingPreparation())
+	dst.SetServingVoters(src.ServingVoters())
+	if dst.ControllerState != nil {
+		dst.ControllerState.RolledBackRevision = ""
+	}
+	if state := src.ControllerState; state != nil && state.RolledBackRevision != "" {
+		if dst.ControllerState == nil {
+			dst.ControllerState = &openbaov1alpha1.ClusterControllerState{}
+		}
+		dst.ControllerState.RolledBackRevision = state.RolledBackRevision
+	}
 }

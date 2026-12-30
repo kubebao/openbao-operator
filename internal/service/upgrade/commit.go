@@ -68,7 +68,7 @@ func writeTransition(ctx context.Context, mutate adminops.StatusMutator, origina
 		}
 
 		return pending.ApplyTo(original.Status.UpgradeRequests, &obj.Status)
-	}, adminops.ForceOwnershipOnConflict)
+	}, adminops.PatchUpgradeCheckpoint)
 }
 
 // A promotion hold depends on the sync duration and verification settings

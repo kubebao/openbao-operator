@@ -52,8 +52,8 @@ func MutateWithReader(
 		if outcome == statusapply.NotWritten && apierrors.IsConflict(err) && ownership == adminops.ForceOwnershipOnConflict {
 			updated, outcome, err = applyAdminOps(true)
 		}
-	case adminops.PatchRollingCheckpoint:
-		updated, outcome, err = statusapply.MutateAndPatchRollingCheckpointWithReader(ctx, reader, c, cluster, mutate)
+	case adminops.PatchUpgradeCheckpoint:
+		updated, outcome, err = statusapply.MutateAndPatchUpgradeCheckpointWithReader(ctx, reader, c, cluster, mutate)
 	default:
 		return fmt.Errorf("unsupported adminops ownership policy %d", ownership)
 	}

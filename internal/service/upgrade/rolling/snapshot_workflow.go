@@ -10,7 +10,6 @@ import (
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
-	"github.com/kubebao/openbao-operator/internal/port/adminops"
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade/snapshot"
@@ -140,7 +139,7 @@ func (m *Manager) recordResumedSnapshot(ctx context.Context, cluster *openbaov1a
 			obj.Status.Upgrade.StartedAt = &now
 		}
 		return nil
-	}, adminops.PatchRollingCheckpoint); err != nil {
+	}); err != nil {
 		return fmt.Errorf("record pre-upgrade snapshot: %w", err)
 	}
 	current := cluster.Status.Upgrade

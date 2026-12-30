@@ -127,7 +127,7 @@ func TestBackupManagerStatusRetryPreservesNewerSuccess(t *testing.T) {
 	stale := reconcile() // Persist the schedule before observing the failed Job.
 	failed := createCompletedBackupJobForCluster(t, cluster.Namespace, cluster.Name, "failed-backup", "", 0, 1)
 	var completed *api.OpenBaoCluster
-	writer := conflictOnFirstAdminOpsApply(t, func() {
+	writer := conflictOnFirstAdminOpsWrite(t, func() {
 		// Commit a later manual backup while the failure write is in flight.
 		current := refresh()
 		current.Annotations = map[string]string{constants.AnnotationTriggerBackup: "next"}

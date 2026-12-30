@@ -224,45 +224,28 @@ func TestUpgradeTransitionPreservesUnrelatedFields(t *testing.T) {
 	}
 
 	scheme := newPatchTestScheme(t)
-	var capturedOptions client.SubResourceApplyOptions
-	var applyCalls int
-	var subResourceName string
-
-	k8sClient := fake.NewClientBuilder().
-		WithScheme(scheme).
-		WithStatusSubresource(cluster).
-		WithObjects(cluster.DeepCopy()).
+	calls := 0
+	k8sClient := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(cluster).WithObjects(cluster.DeepCopy()).
 		WithInterceptorFuncs(interceptor.Funcs{
-			SubResourceApply: func(ctx context.Context, c client.Client, subResource string, obj runtime.ApplyConfiguration, opts ...client.SubResourceApplyOption) error {
-				applyCalls++
-				subResourceName = subResource
-				capturedOptions = *(&client.SubResourceApplyOptions{}).ApplyOpts(opts)
-				return c.Status().Apply(ctx, obj, opts...)
+			SubResourcePatch: func(ctx context.Context, c client.Client, subResource string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
+				calls++
+				require.Equal(t, "status", subResource)
+				options := (&client.SubResourcePatchOptions{}).ApplyOptions(opts)
+				require.Equal(t, constants.FieldOwnerAdminOpsStatus, options.FieldManager)
+				data, err := patch.Data(obj)
+				require.NoError(t, err)
+				var delta openbaov1alpha1.OpenBaoCluster
+				require.NoError(t, json.Unmarshal(data, &delta))
+				require.NotEmpty(t, obj.GetResourceVersion())
+				require.Equal(t, obj.GetResourceVersion(), delta.ResourceVersion)
+				require.Nil(t, delta.Status.Backup)
+				require.Nil(t, delta.Status.AdminOps)
+				return c.Status().Patch(ctx, obj, patch, opts...)
 			},
-		}).
-		Build()
-
-	if err := upgrade.CommitTransition(context.Background(), adminopsstatus.NewMutator(k8sClient, k8sClient), original, desired, upgrade.ReconcileResult{Acknowledgements: upgrade.RequestAcknowledgements{Promote: "req-1"}}); err != nil {
-		t.Fatalf("CommitTransition() error = %v", err)
-	}
-
-	if applyCalls < 1 {
-		t.Fatalf("status apply calls = %d, want >=1", applyCalls)
-	}
-	if subResourceName != "status" {
-		t.Fatalf("subResourceName = %q, want status", subResourceName)
-	}
-	if capturedOptions.FieldManager != constants.FieldOwnerAdminOpsStatus {
-		t.Fatalf("FieldManager = %q, want %q", capturedOptions.FieldManager, constants.FieldOwnerAdminOpsStatus)
-	}
-	if applyCalls > 1 {
-		if capturedOptions.Force == nil || !*capturedOptions.Force {
-			t.Fatalf("Force = %v, want true on conflict-retry apply", capturedOptions.Force)
-		}
-	} else if capturedOptions.Force != nil && *capturedOptions.Force {
-		t.Fatalf("Force = %v, want unset/false when no retry is needed", capturedOptions.Force)
-	}
-
+		}).Build()
+	err := upgrade.CommitTransition(t.Context(), adminopsstatus.NewMutator(k8sClient, k8sClient), original, desired, upgrade.ReconcileResult{Acknowledgements: upgrade.RequestAcknowledgements{Promote: "req-1"}})
+	require.NoError(t, err)
+	require.Equal(t, 1, calls)
 	stored := &openbaov1alpha1.OpenBaoCluster{}
 	if err := k8sClient.Get(context.Background(), client.ObjectKeyFromObject(cluster), stored); err != nil {
 		t.Fatalf("Get() error = %v", err)

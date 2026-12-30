@@ -20,7 +20,7 @@ import (
 
 // commitProgress publishes the operator-facing result in the same write as
 // the checkpoint. Retry the projection against the writer's fresh read.
-func (m *Manager) commitProgress(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, mutate func(*openbaov1alpha1.OpenBaoCluster) error, policy adminops.OwnershipPolicy) error {
+func (m *Manager) commitProgress(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, mutate func(*openbaov1alpha1.OpenBaoCluster) error) error {
 	if m.adminOpsMutator == nil {
 		return fmt.Errorf("adminops status mutator is required")
 	}
@@ -31,7 +31,7 @@ func (m *Manager) commitProgress(ctx context.Context, cluster *openbaov1alpha1.O
 		}
 		upgrade.ReportRolling(&obj.Status, before)
 		return nil
-	}, policy)
+	}, adminops.PatchUpgradeCheckpoint)
 }
 
 func (m *Manager) recordUpgradeCompletion(
@@ -52,7 +52,7 @@ func (m *Manager) recordUpgradeCompletion(
 		obj.Status.Upgrade = progress
 		obj.Status.CurrentVersion = progress.TargetVersion
 		return nil
-	}, adminops.ForceOwnershipOnConflict); err != nil {
+	}); err != nil {
 		return fmt.Errorf("failed to record rolling upgrade completion: %w", err)
 	}
 	if cluster.Status.Upgrade == nil || cluster.Status.Upgrade.ExecutionID != progress.ExecutionID ||
@@ -92,7 +92,7 @@ func (m *Manager) patchUpgradeStatus(
 		attempted = true
 		obj.Status.Upgrade = cluster.Status.Upgrade
 		return nil
-	}, adminops.ForceOwnershipOnConflict); err != nil {
+	}); err != nil {
 		if errors.Is(err, errFailureAlreadySaved) {
 			return nil
 		}
@@ -128,7 +128,7 @@ func (m *Manager) clearRetiredUpgrade(ctx context.Context, cluster *openbaov1alp
 		}
 		core.ClearUpgrade(&obj.Status)
 		return nil
-	}, adminops.PatchRollingCheckpoint); err != nil {
+	}); err != nil {
 		return fmt.Errorf("failed to clear retired rolling upgrade: %w", err)
 	}
 	if cluster.Status.Upgrade != nil || (retry != "" && !retryAcknowledged(cluster, retry)) {

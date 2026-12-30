@@ -3,6 +3,7 @@
 package integration
 
 import (
+	"context"
 	"testing"
 	"time"
 
@@ -124,4 +125,46 @@ func TestBlueGreenCompletionRejectsSupersededAttempt(t *testing.T) {
 	require.NoError(t, operator.Get(ctx, client.ObjectKeyFromObject(cluster), current))
 	require.Equal(t, "later", current.Status.BlueGreen.OperationID)
 	require.Equal(t, openbaov1alpha1.PhaseCleanup, current.Status.BlueGreen.Phase)
+}
+
+// Kubernetes keeps omitted fields that an older writer still owns. Commit
+// the retirement explicitly, even after retrying a concurrent backup write.
+func TestBlueGreenCompletionAcrossFieldOwners(t *testing.T) {
+	cluster := createMinimalCluster(t, newTestNamespace(t), "green-retirement")
+	cluster.Status.CurrentVersion = testPreviousOpenBaoVersion
+	cluster.Status.AcceptedUpgradeStrategy = openbaov1alpha1.UpdateStrategyBlueGreen
+	cluster.Status.BlueGreen = &openbaov1alpha1.BlueGreenStatus{
+		Phase: openbaov1alpha1.PhaseCleanup, OperationID: "prev", BlueRevision: "blue", GreenRevision: "green", GreenVersion: cluster.Spec.Version,
+		Commitment: &openbaov1alpha1.BlueGreenCommitment{BlueUID: "first", GreenUID: "second", TargetHash: "target", BluePeersRemoved: true, MaxJobFailures: 3},
+	}
+	require.NoError(t, k8sClient.Status().Update(ctx, cluster, client.FieldOwner("previous-controller")))
+	completed := cluster.DeepCopy()
+	completed.Status.BlueGreen = &openbaov1alpha1.BlueGreenStatus{
+		Phase: openbaov1alpha1.PhaseIdle, BlueRevision: "green", GreenVersion: cluster.Spec.Version,
+	}
+	completed.Status.SetServingVoters(&openbaov1alpha1.VoterPoolIdentity{Revision: "green"})
+	operator := newControllerClient(t)
+	calls := 0
+	write := func(writeCtx context.Context, c *openbaov1alpha1.OpenBaoCluster, apply func(*openbaov1alpha1.OpenBaoCluster) error, policy adminops.OwnershipPolicy) error {
+		return adminopsstatus.MutateWithReader(writeCtx, operator, operator, c, func(live *openbaov1alpha1.OpenBaoCluster) error {
+			calls++
+			if calls == 1 {
+				concurrent := live.DeepCopy()
+				concurrent.Status.Backup = &openbaov1alpha1.BackupStatus{LastFailureReason: "RetainOnConflict"}
+				require.NoError(t, k8sClient.Status().Update(ctx, concurrent, client.FieldOwner("backup-writer")))
+			}
+			return apply(live)
+		}, policy)
+	}
+	require.NoError(t, upgrade.CommitTransition(ctx, write, cluster, completed, upgrade.ReconcileResult{}))
+	require.GreaterOrEqual(t, calls, 2)
+	stored := &openbaov1alpha1.OpenBaoCluster{}
+	require.NoError(t, operator.Get(ctx, client.ObjectKeyFromObject(cluster), stored))
+	require.Equal(t, "RetainOnConflict", stored.Status.Backup.LastFailureReason)
+	require.Equal(t, openbaov1alpha1.PhaseIdle, stored.Status.BlueGreen.Phase)
+	require.Equal(t, "green", stored.Status.ServingVoters().Revision)
+	require.Equal(t, "green", stored.Status.BlueGreen.BlueRevision)
+	require.Empty(t, stored.Status.BlueGreen.GreenRevision)
+	require.Empty(t, stored.Status.BlueGreen.OperationID)
+	require.Nil(t, stored.Status.BlueGreen.Commitment)
 }

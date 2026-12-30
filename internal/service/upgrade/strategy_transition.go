@@ -60,11 +60,7 @@ func (m *StrategyTransitionManager) Reconcile(
 	accepted := cluster.Status.AcceptedUpgradeStrategy
 	// An existing installation keeps the routing decision made by the
 	// previous operator, including a cutover already in cleanup.
-	if cluster.Status.CurrentVersion != "" && cluster.Status.ServingVoters() == nil &&
-		(cluster.Status.BlueGreen != nil || accepted == openbaov1alpha1.UpdateStrategyRollingUpdate) {
-		pool := portworkload.ServingVoterPool(&cluster.Status)
-		cluster.Status.SetServingVoters(&pool)
-	}
+	adoptServingPool(&cluster.Status)
 	if desired == accepted {
 		return recon.Result{}, nil
 	}
@@ -108,6 +104,23 @@ func (m *StrategyTransitionManager) Reconcile(
 	)
 
 	return recon.Result{RequeueAfter: constants.RequeueShort}, nil
+}
+
+// An existing execution can be between releasing its lock and saving
+// the terminal status. Let the workflow resume before adopting the pool.
+func adoptServingPool(status *openbaov1alpha1.OpenBaoClusterStatus) {
+	if status.CurrentVersion == "" || status.ServingVoters() != nil {
+		return
+	}
+	if bg := status.BlueGreen; bg != nil {
+		if bg.Commitment != nil {
+			return
+		}
+	} else if status.AcceptedUpgradeStrategy != openbaov1alpha1.UpdateStrategyRollingUpdate {
+		return
+	}
+	pool := portworkload.ServingVoterPool(status)
+	status.SetServingVoters(&pool)
 }
 
 func blockedStrategyTransition(err error) error {

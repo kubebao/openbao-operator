@@ -22,9 +22,9 @@ const (
 	ForceOwnershipOnConflict
 	// ForceOwnership forces field ownership from the first apply attempt.
 	ForceOwnership
-	// PatchRollingCheckpoint updates rolling preparation, progress,
-	// the operation report and the retry receipt in one conditional write.
-	PatchRollingCheckpoint
+	// PatchUpgradeCheckpoint commits the upgrade, serving voter identity,
+	// request receipts and report together under a resource version check.
+	PatchUpgradeCheckpoint
 )
 
 // ErrStatusReadBack means the API server accepted the status write, but the

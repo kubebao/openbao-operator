@@ -17,7 +17,6 @@ import (
 	operatorerrors "github.com/kubebao/openbao-operator/internal/platform/errors"
 	"github.com/kubebao/openbao-operator/internal/platform/logging"
 	recon "github.com/kubebao/openbao-operator/internal/platform/reconcile"
-	"github.com/kubebao/openbao-operator/internal/port/adminops"
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade/core"
@@ -249,7 +248,7 @@ func (m *Manager) startUpgradeExecutionIfNeeded(
 		bindAttempt(obj, executionID, inputs)
 		obj.Status.Upgrade.PreUpgradeSnapshotJobName = snapshotJob
 		return nil
-	}, adminops.PatchRollingCheckpoint); err != nil {
+	}); err != nil {
 		return fmt.Errorf("failed to update status after initializing upgrade: %w", err)
 	}
 	if err := m.confirmRollingCheckpoint(ctx, cluster, executionID, snapshotJob, inputs); err != nil {

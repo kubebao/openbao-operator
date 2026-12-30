@@ -12,7 +12,6 @@ import (
 	"k8s.io/utils/ptr"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
-	"github.com/kubebao/openbao-operator/internal/port/adminops"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade"
 )
 
@@ -91,7 +90,7 @@ func (m *Manager) patchRetryStatus(ctx context.Context, cluster *openbaov1alpha1
 
 	if err := m.commitProgress(ctx, cluster, func(obj *openbaov1alpha1.OpenBaoCluster) error {
 		return acceptRetry(cluster, obj, retryRequest, executionID, inputs)
-	}, adminops.PatchRollingCheckpoint); err != nil {
+	}); err != nil {
 		return fmt.Errorf("failed to patch retry status: %w", err)
 	}
 	progress := cluster.Status.Upgrade

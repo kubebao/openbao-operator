@@ -780,3 +780,35 @@ func TestRetirementRejectsChangedTemplateOnAcceptedGreenUID(t *testing.T) {
 	require.NoError(t, cli.Get(ctx, client.ObjectKeyFromObject(blue), blue))
 	require.Equal(t, bg.Commitment.BlueUID, blue.UID)
 }
+
+// A previous writer released the reservation and stopped before committing
+// Idle. The first call on the upgraded operator must reach the workflow.
+func TestCleanupCanResumeBeforeRecordingServingPool(t *testing.T) {
+	ctx := t.Context()
+	c, cli, _ := syncedAttempt(t)
+	accepted := acceptOffer(t, c, cli)
+	bg := accepted.Status.BlueGreen
+	bg.Phase = api.PhaseCleanup
+	bg.Commitment.BluePeersRemoved = true
+	accepted.Status.OperationLock = nil
+	require.Nil(t, accepted.Status.ServingVoters())
+	require.NotEmpty(t, accepted.Status.CurrentVersion)
+	require.NoError(t, cli.Status().Update(ctx, accepted))
+	blue := executionTestStatefulSet(c, bg.BlueRevision, bg.BlueReplicas, "openbao:2.4.4")
+	require.NoError(t, cli.Delete(ctx, blue))
+	m := &Manager{client: cli, reader: cli, scheme: cli.Scheme(), adminOpsMutator: testBlueGreenAdminOpsMutator(cli),
+		workloadRuntime: &workloadRuntimeStub{}, clusterOps: &clusterOpsStub{ok: true, podName: "example-blue-0"}}
+	run := upgrade.Runner{Strategy: upgrade.NewStrategyTransitionManager(cli), BlueGreen: m.Reconcile, Mutate: m.adminOpsMutator}
+	for range 3 {
+		fresh := &api.OpenBaoCluster{}
+		require.NoError(t, cli.Get(ctx, client.ObjectKeyFromObject(c), fresh))
+		_, err := run.Reconcile(ctx, logr.Discard(), fresh)
+		require.NoError(t, err)
+		if fresh.Status.BlueGreen.Phase == api.PhaseIdle && fresh.Status.ServingVoters() != nil {
+			require.Equal(t, bg.GreenRevision, fresh.Status.ServingVoters().Revision)
+			require.Nil(t, fresh.Status.OperationLock)
+			return
+		}
+	}
+	t.Fatal("cleanup failed to record the promoted pool")
+}

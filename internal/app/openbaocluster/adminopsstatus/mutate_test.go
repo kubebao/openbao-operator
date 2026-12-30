@@ -133,7 +133,7 @@ func TestMutateWithReader_RejectsReplacementBeforeForcedApply(t *testing.T) {
 	require.Equal(t, applies, mutations)
 }
 
-func TestRollingCheckpointPatchLimitsWrites(t *testing.T) {
+func TestUpgradeCheckpointPatchLimitsWrites(t *testing.T) {
 	t.Parallel()
 
 	scheme := runtime.NewScheme()
@@ -150,13 +150,20 @@ func TestRollingCheckpointPatchLimitsWrites(t *testing.T) {
 	want := cluster.DeepCopy()
 	want.Status.Upgrade = nil
 	want.Status.UpgradeRequests.LastHandledRetry = "handled"
+	want.Status.CurrentVersion = "2.7.2"
+	want.Status.UpgradeRequests.LastHandledPromote = ""
+	want.Status.SetServingVoters(&openbaov1alpha1.VoterPoolIdentity{Revision: "next"})
 	require.NoError(t, MutateWithReader(t.Context(), c, c, cluster, func(obj *openbaov1alpha1.OpenBaoCluster) error {
 		obj.Status.Upgrade = nil
 		obj.Status.UpgradeRequests.LastHandledRetry = "handled"
 		obj.Status.UpgradeRequests.LastHandledPromote = ""
-		obj.Status.CurrentVersion = "unrelated"
+		obj.Status.CurrentVersion = "2.7.2"
+		obj.Status.SetServingVoters(&openbaov1alpha1.VoterPoolIdentity{Revision: "next"})
+		obj.Status.Backup = &openbaov1alpha1.BackupStatus{LastFailureReason: "unrelated"}
+		obj.Status.OperationLock = &openbaov1alpha1.OperationLockStatus{Holder: "unrelated"}
+		obj.Status.SetInstalledNetworkGrants([]string{"unrelated"})
 		return nil
-	}, adminops.PatchRollingCheckpoint))
+	}, adminops.PatchUpgradeCheckpoint))
 	stored := &openbaov1alpha1.OpenBaoCluster{}
 	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(cluster), stored))
 	require.Equal(t, want.Status, stored.Status)

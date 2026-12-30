@@ -19,33 +19,49 @@ import (
 	api "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/app/openbaocluster"
 	"github.com/kubebao/openbao-operator/internal/app/openbaocluster/adminopsstatus"
+	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	"github.com/kubebao/openbao-operator/internal/port/adminops"
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade/bluegreen"
 )
 
-// Interleave two writes to the same status field manager. The API server must
-// reject the first apply so the retry has to decide what is still current.
-func conflictOnFirstAdminOpsApply(t *testing.T, before func()) client.Client {
+// Exercise both upgrade checkpoints and the status apply used by other
+// operations. Ignore the separate patches used to acquire and renew locks.
+func onAdminOpsWrite(t *testing.T, intercept func(write func() error) error) interceptor.Funcs {
 	t.Helper()
-	base := newControllerClient(t)
-	first := true
-	return interceptor.NewClient(base, interceptor.Funcs{
-		SubResourceApply: func(ctx context.Context, c client.Client, sub string,
-			obj runtime.ApplyConfiguration, opts ...client.SubResourceApplyOption,
-		) error {
-			if !first {
-				return c.SubResource(sub).Apply(ctx, obj, opts...)
-			}
-			first = false
+	return interceptor.Funcs{
+		SubResourceApply: func(ctx context.Context, c client.Client, sub string, obj runtime.ApplyConfiguration, opts ...client.SubResourceApplyOption) error {
 			require.Equal(t, "status", sub)
-			before()
-			err := c.Status().Apply(ctx, obj, opts...)
-			require.True(t, apierrors.IsConflict(err), "first apply returned %v", err)
-			return err
+			return intercept(func() error { return c.Status().Apply(ctx, obj, opts...) })
 		},
-	})
+		SubResourcePatch: func(ctx context.Context, c client.Client, sub string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
+			write := func() error { return c.SubResource(sub).Patch(ctx, obj, patch, opts...) }
+			options := (&client.SubResourcePatchOptions{}).ApplyOptions(opts)
+			if options.FieldManager != constants.FieldOwnerAdminOpsStatus {
+				return write()
+			}
+			require.Equal(t, "status", sub)
+			return intercept(write)
+		},
+	}
+}
+
+// Interleave two writes to the same status field manager. The API server must
+// reject the first write so the retry has to decide what is still current.
+func conflictOnFirstAdminOpsWrite(t *testing.T, before func()) client.Client {
+	t.Helper()
+	first := true
+	return interceptor.NewClient(newControllerClient(t), onAdminOpsWrite(t, func(write func() error) error {
+		if !first {
+			return write()
+		}
+		first = false
+		before()
+		err := write()
+		require.True(t, apierrors.IsConflict(err), "first write returned %v", err)
+		return err
+	}))
 }
 
 func reconcileAdminOpsStatusPass(writer client.Client, observed *api.OpenBaoCluster) error {
@@ -71,7 +87,7 @@ func TestAdminOpsPreservesNewerRollbackAcknowledgement(t *testing.T) {
 		obj.Status.BlueGreen = &api.BlueGreenStatus{Phase: api.PhaseIdle}
 		return nil
 	}, adminops.RespectOwnership))
-	writer := conflictOnFirstAdminOpsApply(t, func() {
+	writer := conflictOnFirstAdminOpsWrite(t, func() {
 		next := cluster.DeepCopy()
 		next.Spec.Upgrade.Requests.Rollback = "second"
 		require.NoError(t, k8sClient.Update(ctx, next))
@@ -170,7 +186,7 @@ func TestAdminOpsRecordsRollbackFailureDespiteIgnoredRequest(t *testing.T) {
 
 			// A second pass ignored a different request while the Job was running.
 			// Commit its receipt just before the failure hold reaches the API server.
-			writer := conflictOnFirstAdminOpsApply(t, func() {
+			writer := conflictOnFirstAdminOpsWrite(t, func() {
 				latest := &api.OpenBaoCluster{}
 				require.NoError(t, k8sClient.Get(ctx, key, latest))
 				latest.Spec.Upgrade.Requests.Rollback = newerRollback
@@ -236,7 +252,7 @@ func TestAdminOpsPreservesNewerRecoveryHold(t *testing.T) {
 		original := cluster.DeepCopy()
 		desired := cluster.DeepCopy()
 		desired.Status.AdminOps = &api.AdminOpsControllerStatus{LastError: &api.ControllerErrorStatus{Reason: "TestError"}}
-		writer := conflictOnFirstAdminOpsApply(t, func() { setHold(t, cluster, "new") })
+		writer := conflictOnFirstAdminOpsWrite(t, func() { setHold(t, cluster, "new") })
 		require.NoError(t, openbaocluster.RecordOperationError(ctx, adminopsstatus.NewMutator(k8sClient, writer), original, desired, desired.Status.AdminOps.LastError))
 
 		stored := &api.OpenBaoCluster{}
@@ -253,7 +269,7 @@ func TestAdminOpsPreservesNewerRecoveryHold(t *testing.T) {
 		cluster.Spec.BreakGlassAck = "first"
 		require.NoError(t, k8sClient.Create(ctx, cluster))
 		setHold(t, cluster, "first")
-		writer := conflictOnFirstAdminOpsApply(t, func() { setHold(t, cluster, "second") })
+		writer := conflictOnFirstAdminOpsWrite(t, func() { setHold(t, cluster, "second") })
 		err := reconcileAdminOpsStatusPass(writer, cluster.DeepCopy())
 		stored := &api.OpenBaoCluster{}
 		require.NoError(t, k8sClient.Get(ctx, client.ObjectKeyFromObject(cluster), stored))

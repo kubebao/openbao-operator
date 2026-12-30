@@ -9,7 +9,6 @@ import (
 
 	"github.com/stretchr/testify/require"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
@@ -37,9 +36,9 @@ func TestAdminOpsFinalPatchPreservesUpgradeRequestSiblings(t *testing.T) {
 	baseWriter, err := client.NewWithWatch(cfg, client.Options{Scheme: k8sScheme})
 	require.NoError(t, err)
 	for _, tt := range upgradeAcknowledgementCases {
-		for _, raceApply := range []bool{false, true} {
+		for _, racePatch := range []bool{false, true} {
 			timing := "before-read"
-			if raceApply {
+			if racePatch {
 				timing = "after-read"
 			}
 			t.Run(tt.name+"/"+timing, func(t *testing.T) {
@@ -82,17 +81,17 @@ func TestAdminOpsFinalPatchPreservesUpgradeRequestSiblings(t *testing.T) {
 						return nil
 					}, adminops.RespectOwnership))
 				}
-				if !raceApply {
+				if !racePatch {
 					writeSiblings()
 				}
-				applies, conflicts := 0, 0
+				writes, conflicts := 0, 0
 				writer := interceptor.NewClient(baseWriter, interceptor.Funcs{
-					SubResourceApply: func(ctx context.Context, c client.Client, subresource string, obj runtime.ApplyConfiguration, opts ...client.SubResourceApplyOption) error {
-						applies++
-						if raceApply && applies == 1 {
+					SubResourcePatch: func(ctx context.Context, c client.Client, subresource string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
+						writes++
+						if racePatch && writes == 1 {
 							writeSiblings()
 						}
-						err := c.SubResource(subresource).Apply(ctx, obj, opts...)
+						err := c.SubResource(subresource).Patch(ctx, obj, patch, opts...)
 						if apierrors.IsConflict(err) {
 							conflicts++
 						}
@@ -111,12 +110,12 @@ func TestAdminOpsFinalPatchPreservesUpgradeRequestSiblings(t *testing.T) {
 					require.Equal(t, tt.phase, stored.Status.BlueGreen.Phase, "transition and acknowledgement must be saved together")
 					require.Equal(t, "bg-v2-persisted-operation", stored.Status.BlueGreen.OperationID)
 				}
-				if raceApply {
+				if racePatch {
 					require.Equal(t, 1, conflicts)
-					require.Equal(t, 2, applies)
+					require.Equal(t, 2, writes)
 				} else {
 					require.Zero(t, conflicts)
-					require.Equal(t, 1, applies)
+					require.Equal(t, 1, writes)
 				}
 			})
 		}
@@ -127,7 +126,7 @@ func TestAdminOpsAcknowledgementAndTransitionWriteFailures(t *testing.T) {
 	baseWriter, err := client.NewWithWatch(cfg, client.Options{Scheme: k8sScheme})
 	require.NoError(t, err)
 	for _, failReadBack := range []bool{false, true} {
-		name := "apply"
+		name := "patch"
 		if failReadBack {
 			name = "read-back"
 		}
@@ -152,11 +151,11 @@ func TestAdminOpsAcknowledgementAndTransitionWriteFailures(t *testing.T) {
 					}
 					return c.Get(ctx, key, obj, opts...)
 				},
-				SubResourceApply: func(ctx context.Context, c client.Client, subresource string, obj runtime.ApplyConfiguration, opts ...client.SubResourceApplyOption) error {
+				SubResourcePatch: func(ctx context.Context, c client.Client, subresource string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
 					if !failReadBack {
 						return writeErr
 					}
-					return c.SubResource(subresource).Apply(ctx, obj, opts...)
+					return c.SubResource(subresource).Patch(ctx, obj, patch, opts...)
 				},
 			})
 			err := upgrade.CommitTransition(ctx, adminopsstatus.NewMutator(c, c), original, desired, upgrade.ReconcileResult{Acknowledgements: acknowledgements})
@@ -199,7 +198,7 @@ func TestAdminOpsPendingUpgradeAcknowledgementSurvivesCheckpoint(t *testing.T) {
 	}
 }
 
-// The lock writer patches Backup while the upgrade writer applies the
+// The lock writer patches Backup while the upgrade writer records the
 // rollback hold. Clearing either checkpoint must leave the other intact.
 func TestAdminOpsRollbackAndBackupCheckpoints(t *testing.T) {
 	cluster := newMinimalClusterObj(newTestNamespace(t), "rollback-checkpoint")

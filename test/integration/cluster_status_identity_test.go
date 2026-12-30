@@ -39,7 +39,7 @@ func TestAdminOpsRejectsReplacedStatusTarget(t *testing.T) {
 	base, err := client.NewWithWatch(cfg, client.Options{Scheme: k8sScheme})
 	require.NoError(t, err)
 	for _, path := range []string{"acknowledgement", "manager"} {
-		for _, timing := range []string{"before read", "before apply", "after apply"} {
+		for _, timing := range []string{"before read", "before write", "after write"} {
 			t.Run(path+"/"+timing, func(t *testing.T) {
 				original := createMinimalCluster(t, newTestNamespace(t), "adminops")
 				caller := original.DeepCopy()
@@ -47,23 +47,19 @@ func TestAdminOpsRejectsReplacedStatusTarget(t *testing.T) {
 				if timing == "before read" {
 					next = replaceStatusTarget(t, original)
 				}
-				applies := 0
-				writer := interceptor.NewClient(base, interceptor.Funcs{
-					SubResourceApply: func(ctx context.Context, c client.Client, sub string,
-						obj runtime.ApplyConfiguration, opts ...client.SubResourceApplyOption,
-					) error {
-						applies++
-						if applies == 1 && timing == "before apply" {
-							next = replaceStatusTarget(t, original)
-						}
-						err := c.SubResource(sub).Apply(ctx, obj, opts...)
-						if applies == 1 && timing == "after apply" {
-							require.NoError(t, err)
-							next = replaceStatusTarget(t, original)
-						}
-						return err
-					},
-				})
+				writes := 0
+				writer := interceptor.NewClient(base, onAdminOpsWrite(t, func(write func() error) error {
+					writes++
+					if writes == 1 && timing == "before write" {
+						next = replaceStatusTarget(t, original)
+					}
+					err := write()
+					if writes == 1 && timing == "after write" {
+						require.NoError(t, err)
+						next = replaceStatusTarget(t, original)
+					}
+					return err
+				}))
 				var writeErr error
 				switch path {
 				case "acknowledgement":
@@ -78,9 +74,9 @@ func TestAdminOpsRejectsReplacedStatusTarget(t *testing.T) {
 				require.ErrorContains(t, writeErr, "UID changed")
 				require.Equal(t, original, caller, "do not copy a successor's version or status into the caller")
 				if timing == "before read" {
-					require.Zero(t, applies)
+					require.Zero(t, writes)
 				} else {
-					require.Equal(t, 1, applies)
+					require.Equal(t, 1, writes)
 				}
 				assertStatusTargetUnchanged(t, next)
 			})

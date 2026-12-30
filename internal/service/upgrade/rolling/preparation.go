@@ -13,7 +13,6 @@ import (
 	"k8s.io/utils/ptr"
 
 	api "github.com/kubebao/openbao-operator/api/v1alpha1"
-	"github.com/kubebao/openbao-operator/internal/port/adminops"
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade/core"
@@ -170,7 +169,7 @@ func (m *Manager) savePreparation(ctx context.Context, c *api.OpenBaoCluster, ne
 			}
 			live.Status.SetRollingPreparation(next)
 			return nil
-		}, adminops.PatchRollingCheckpoint); err != nil {
+		}); err != nil {
 			return fmt.Errorf("record rolling preparation: %w", err)
 		}
 	}
