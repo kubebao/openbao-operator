@@ -174,7 +174,8 @@ func (m *Manager) protectPublication(
 		// A withdrawal can restore the original HCL while a retained voter
 		// is waiting for its mount. A full partition still uses currentRevision.
 		source := existing
-		if v := readVoterTemplate(existing); v.holdsAllOrdinals() && v.hasDistinctRevisions() && configChanged(existing, content) {
+		if v := readVoterTemplate(existing); configChanged(existing, content) && v.holdsAllOrdinals() && v.hasDistinctRevisions() &&
+			v.withdrawalRequested(cluster, getContainerImage(cluster, spec.Image)) {
 			retained, _, readErr := m.voterRestartSource(ctx, existing)
 			if readErr != nil {
 				return fmt.Errorf("identify retained configuration: %w", readErr)
