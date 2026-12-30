@@ -15,6 +15,7 @@ import (
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
+	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	"github.com/kubebao/openbao-operator/internal/platform/entrypoint"
 )
 
@@ -137,7 +138,9 @@ func TestInitializeAdmissionTracker(t *testing.T) {
 	reader := fake.NewClientBuilder().WithScheme(scheme).Build()
 	for _, mode := range []string{entrypoint.AdmissionEnforcementFail, entrypoint.AdmissionEnforcementWarn} {
 		t.Run(mode, func(t *testing.T) {
-			tracker, err := initializeAdmissionTracker(t.Context(), reader, mode, 0)
+			tracker, err := entrypoint.InitializeAdmissionTracker(
+				t.Context(), reader, setupLog, constants.ComponentController, mode, 0,
+			)
 			if mode == entrypoint.AdmissionEnforcementFail {
 				require.ErrorContains(t, err, "admission policy dependencies not ready")
 				require.Nil(t, tracker)
@@ -151,12 +154,16 @@ func TestInitializeAdmissionTracker(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	tracker, err := initializeAdmissionTracker(ctx, reader, entrypoint.AdmissionEnforcementFail, time.Minute)
+	tracker, err := entrypoint.InitializeAdmissionTracker(
+		ctx, reader, setupLog, constants.ComponentController, entrypoint.AdmissionEnforcementFail, time.Minute,
+	)
 	require.ErrorIs(t, err, context.Canceled)
 	require.Nil(t, tracker)
 
 	t.Setenv("OPENBAO_UNSAFE_ADMISSION_DISABLED", "true")
-	tracker, err = initializeAdmissionTracker(t.Context(), nil, entrypoint.AdmissionEnforcementFail, time.Minute)
+	tracker, err = entrypoint.InitializeAdmissionTracker(
+		t.Context(), nil, setupLog, constants.ComponentController, entrypoint.AdmissionEnforcementFail, time.Minute,
+	)
 	require.NoError(t, err)
 	require.True(t, tracker.Current().OverallReady)
 	require.True(t, tracker.Current().UnsafeMode)

@@ -10,6 +10,7 @@ import (
 	appprovisioner "github.com/kubebao/openbao-operator/internal/app/provisioner"
 	provisionercontroller "github.com/kubebao/openbao-operator/internal/controller/provisioner"
 	"github.com/kubebao/openbao-operator/internal/platform/admission"
+	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	"github.com/kubebao/openbao-operator/internal/platform/entrypoint"
 )
 
@@ -31,7 +32,10 @@ func buildProvisionerProcessRuntime(
 		return provisionerProcessRuntime{}, fmt.Errorf("unable to create provisioner runtime: %w", err)
 	}
 
-	admissionTracker, err := initializeAdmissionTracker(ctx, mgr.GetAPIReader(), cfg)
+	admissionTracker, err := entrypoint.InitializeAdmissionTracker(
+		ctx, mgr.GetAPIReader(), setupLog, constants.ComponentProvisioner,
+		cfg.admissionEnforcement, cfg.admissionStartupTimeout,
+	)
 	if err != nil {
 		return provisionerProcessRuntime{}, err
 	}

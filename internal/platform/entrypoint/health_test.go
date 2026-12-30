@@ -112,9 +112,15 @@ func TestReadinessStopsOnCancellation(t *testing.T) {
 	require.Error(t, r.Check(nil))
 }
 
-func TestReadinessRejectsPolicyAndBindingDriftAndRecovers(t *testing.T) {
+func admissionPolicyClient(t *testing.T) (client.Client, []client.Object) {
+	t.Helper()
 	t.Setenv("OPENBAO_UNSAFE_ADMISSION_DISABLED", "")
-	for _, key := range []string{"POD_NAMESPACE", "OPERATOR_NAMESPACE", "OPERATOR_NAME_PREFIX", "OPERATOR_SERVICE_ACCOUNT_NAME", "OPERATOR_PROVISIONER_SERVICE_ACCOUNT_NAME", "OPENBAO_TENANT_NAMESPACE_POD_SECURITY_LABELS_MODE"} {
+	for _, key := range []string{
+		"POD_NAMESPACE", "OPERATOR_NAMESPACE", "WATCH_NAMESPACE", "OPERATOR_NAME_PREFIX",
+		"OPERATOR_SERVICE_ACCOUNT_NAME", "OPERATOR_PROVISIONER_SERVICE_ACCOUNT_NAME",
+		"OPENBAO_TENANT_NAMESPACE_POD_SECURITY_LABELS_MODE", "OPENBAO_ADMISSION_PVC_BINDING_SYNC_CALLERS",
+		"OPENBAO_ADMISSION_POD_METADATA_SYNC_CALLERS", "OPENBAO_ADMISSION_STORAGE_PROVISIONER_SERVICE_ACCOUNTS",
+	} {
 		t.Setenv(key, "")
 	}
 	scheme := runtime.NewScheme()
@@ -134,7 +140,11 @@ func TestReadinessRejectsPolicyAndBindingDriftAndRecovers(t *testing.T) {
 			objects = append(objects, fixture.object)
 		}
 	}
-	kube := fake.NewClientBuilder().WithScheme(scheme).WithObjects(objects...).Build()
+	return fake.NewClientBuilder().WithScheme(scheme).WithObjects(objects...).Build(), objects
+}
+
+func TestReadinessRejectsPolicyAndBindingDriftAndRecovers(t *testing.T) {
+	kube, objects := admissionPolicyClient(t)
 	readiness := &managerReadiness{reader: kube}
 	readiness.running.Store(true)
 	readiness.refresh(t.Context())

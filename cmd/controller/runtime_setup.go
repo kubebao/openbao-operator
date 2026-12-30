@@ -21,6 +21,7 @@ import (
 	openbaoclustercontroller "github.com/kubebao/openbao-operator/internal/controller/openbaocluster"
 	openbaorestorecontroller "github.com/kubebao/openbao-operator/internal/controller/openbaorestore"
 	"github.com/kubebao/openbao-operator/internal/platform/admission"
+	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	"github.com/kubebao/openbao-operator/internal/platform/entrypoint"
 
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
@@ -98,8 +99,9 @@ func buildControllerProcessRuntime(
 	}
 
 	oidcConfig := discoverStartupOIDC(ctx, config)
-	admissionTracker, err := initializeAdmissionTracker(
-		ctx, mgr.GetAPIReader(), cfg.admissionEnforcement, cfg.admissionStartupTimeout,
+	admissionTracker, err := entrypoint.InitializeAdmissionTracker(
+		ctx, mgr.GetAPIReader(), setupLog, constants.ComponentController,
+		cfg.admissionEnforcement, cfg.admissionStartupTimeout,
 	)
 	if err != nil {
 		return controllerProcessRuntime{}, err

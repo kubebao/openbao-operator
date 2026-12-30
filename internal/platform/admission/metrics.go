@@ -1,9 +1,18 @@
 package admission
 
 import (
+	"sync/atomic"
+
 	"github.com/prometheus/client_golang/prometheus"
 	"sigs.k8s.io/controller-runtime/pkg/metrics"
 )
+
+var admissionDependenciesReady atomic.Bool
+
+// AdmissionDependenciesReady reports whether required admission dependencies were last observed as ready.
+func AdmissionDependenciesReady() bool {
+	return admissionDependenciesReady.Load()
+}
 
 var admissionDependenciesReadyGauge = prometheus.NewGauge(
 	prometheus.GaugeOpts{
@@ -17,9 +26,9 @@ func init() {
 	metrics.Registry.MustRegister(admissionDependenciesReadyGauge)
 }
 
-// SetAdmissionDependenciesReady sets the readiness gauge for admission dependencies.
+// SetAdmissionDependenciesReady publishes the latest observation for callers and metrics.
 func SetAdmissionDependenciesReady(ready bool) {
-	setAdmissionDependenciesReady(ready)
+	admissionDependenciesReady.Store(ready)
 	if ready {
 		admissionDependenciesReadyGauge.Set(1)
 		return
