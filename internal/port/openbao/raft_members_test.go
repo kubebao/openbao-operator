@@ -30,10 +30,16 @@ func TestRaftMembersByPod(t *testing.T) {
 		{"two leaders", bao.RaftServer{NodeID: "second", Address: second, Voter: true, Leader: true}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			_, err := bao.MembersByPod(c, &bao.RaftConfigurationResponse{Config: bao.RaftConfiguration{Servers: []bao.RaftServer{leader, tt.other}}})
-			require.Error(t, err)
+			for _, pair := range [][]bao.RaftServer{{leader, tt.other}, {tt.other, leader}} {
+				_, err := bao.MembersByPod(c, &bao.RaftConfigurationResponse{Config: bao.RaftConfiguration{Servers: pair}})
+				require.Error(t, err)
+			}
 		})
 	}
+	reader.Leader = true
+	_, err := bao.MembersByPod(c, &bao.RaftConfigurationResponse{Config: bao.RaftConfiguration{Servers: []bao.RaftServer{reader, follower}}})
+	require.Error(t, err)
+	reader.Leader = false
 	cfg := &bao.RaftConfigurationResponse{Config: bao.RaftConfiguration{Servers: []bao.RaftServer{reader, follower, leader}}}
 	members, err := bao.MembersByPod(c, cfg)
 	require.NoError(t, err)

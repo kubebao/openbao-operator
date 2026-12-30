@@ -27,30 +27,30 @@ func MembersByPod(cluster *api.OpenBaoCluster, config *RaftConfigurationResponse
 	}
 	suffix := "." + resourceidentity.HeadlessServiceName(cluster) + "." + cluster.Namespace + ".svc"
 	members := make(RaftMembers, len(config.Config.Servers))
-	ids := make(map[string]bool, len(config.Config.Servers))
-	leaders := 0
+	// Pod names and node IDs share one identity space. The same server
+	// can use its Pod name as its ID, but cannot claim another Pod's name.
+	seen := make(map[string]bool, len(config.Config.Servers))
+	hasLeader := false
 	for _, server := range config.Config.Servers {
 		host, err := RaftMemberHost(server.Address)
 		pod, local := strings.CutSuffix(host, suffix)
 		if err != nil || !local || pod == "" || strings.Contains(pod, ".") {
 			return nil, fmt.Errorf("observed Raft address does not identify a Pod in the cluster Service")
 		}
-		if server.NodeID == "" || ids[server.NodeID] || members[pod].ID != "" {
+		if server.NodeID == "" || seen[server.NodeID] || seen[pod] {
 			return nil, fmt.Errorf("ambiguous Raft member identity")
 		}
-		ids[server.NodeID] = true
+		seen[server.NodeID], seen[pod] = true, true
 		members[pod] = RaftMember{ID: server.NodeID, Host: host, Voter: server.Voter, Leader: server.Leader}
 		if server.Leader {
-			leaders++
+			if hasLeader || !server.Voter {
+				return nil, fmt.Errorf("expected a single voting Raft leader")
+			}
+			hasLeader = true
 		}
 	}
-	if leaders != 1 {
+	if !hasLeader {
 		return nil, fmt.Errorf("waiting for one Raft leader")
-	}
-	for pod, member := range members {
-		if member.ID != pod && members[member.ID].ID != "" || member.Leader && !member.Voter {
-			return nil, fmt.Errorf("observed Raft identity or role conflicts for Pod %s", pod)
-		}
 	}
 	return members, nil
 }

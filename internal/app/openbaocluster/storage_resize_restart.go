@@ -181,19 +181,6 @@ func clientForPod(
 	return nil, fmt.Errorf("OpenBao pod client factory is not configured")
 }
 
-func isPodReady(pod *corev1.Pod) bool {
-	if pod == nil {
-		return false
-	}
-	for i := range pod.Status.Conditions {
-		c := pod.Status.Conditions[i]
-		if c.Type == corev1.PodReady {
-			return c.Status == corev1.ConditionTrue
-		}
-	}
-	return false
-}
-
 // A Raft observation and a leader probe can outlive the resize request.
 // Confirm maintenance and the pending claim before disrupting the Pod.
 func (target *resizeRestartTarget) stillPending(ctx context.Context, reader client.Reader, cluster *openbaov1alpha1.OpenBaoCluster, stepDown bool) (bool, error) {

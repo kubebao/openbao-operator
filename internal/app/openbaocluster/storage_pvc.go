@@ -71,11 +71,7 @@ func (r *infraReconciler) upgradeStorageReady(ctx context.Context, cluster *open
 			if !match || ordinal >= int64(*pool.sts.Spec.Replicas) {
 				continue
 			}
-			requested := pvc.Spec.Resources.Requests[corev1.ResourceStorage]
-			capacity := pvc.Status.Capacity[corev1.ResourceStorage]
-			if requested.Cmp(storage.Size) != 0 || capacity.Cmp(storage.Size) < 0 ||
-				pvc.Status.Phase != corev1.ClaimBound || pvcConditionTrue(pvc, corev1.PersistentVolumeClaimResizing, corev1.PersistentVolumeClaimFileSystemResizePending) ||
-				(storage.ClassName != "" && storage.ClassName != ptr.Deref(pvc.Spec.StorageClassName, "")) {
+			if !claim.readyFor(storage) {
 				return false, nil
 			}
 			remaining--
@@ -85,6 +81,16 @@ func (r *infraReconciler) upgradeStorageReady(ctx context.Context, cluster *open
 		}
 	}
 	return true, nil
+}
+
+func (claim dataClaim) readyFor(storage portworkload.DataStorage) bool {
+	pvc := claim.pvc
+	requested := pvc.Spec.Resources.Requests[corev1.ResourceStorage]
+	capacity := pvc.Status.Capacity[corev1.ResourceStorage]
+	return pvc.Status.Phase == corev1.ClaimBound &&
+		requested.Cmp(storage.Size) == 0 && capacity.Cmp(storage.Size) >= 0 &&
+		(storage.ClassName == "" || storage.ClassName == ptr.Deref(pvc.Spec.StorageClassName, "")) &&
+		!pvcConditionTrue(pvc, corev1.PersistentVolumeClaimResizing, corev1.PersistentVolumeClaimFileSystemResizePending)
 }
 
 func pvcConditionTrue(pvc *corev1.PersistentVolumeClaim, kinds ...corev1.PersistentVolumeClaimConditionType) bool {

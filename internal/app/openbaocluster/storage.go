@@ -213,7 +213,7 @@ func (target *resizeRestartTarget) restartIfSafe(
 		}
 	}
 
-	if !targetPod.DeletionTimestamp.IsZero() || !isPodReady(targetPod) {
+	if !targetPod.DeletionTimestamp.IsZero() || !portworkload.PodReady(targetPod) {
 		return recon.Result{RequeueAfter: storageRequeueShort}, nil
 	}
 
