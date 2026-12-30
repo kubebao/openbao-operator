@@ -3,7 +3,7 @@ package workload
 import (
 	"strings"
 
-	"k8s.io/utils/ptr"
+	appsv1 "k8s.io/api/apps/v1"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 )
@@ -24,13 +24,13 @@ func DesiredReaders(readers *openbaov1alpha1.ReadReplicaConfig) int32 {
 	return readers.Replicas
 }
 
-// ReaderPodCount includes readers that still need their names during scale-down.
-func ReaderPodCount(cluster *openbaov1alpha1.OpenBaoCluster) int32 {
-	count := RollingInputsFor(cluster).ReadReplicas
-	if readers := cluster.Status.ReadReplicas; readers != nil {
-		return max(count, readers.DesiredReplicas, ptr.Deref(readers.ReadyReplicas, 0))
+// ObservedReaders includes both published and still-running readers. A
+// reduction is incomplete until the StatefulSet controller observes it.
+func ObservedReaders(cluster *openbaov1alpha1.OpenBaoCluster, set *appsv1.StatefulSet) int32 {
+	if !IsReaderSet(cluster, set) {
+		return 0
 	}
-	return count
+	return max(*set.Spec.Replicas, set.Status.Replicas)
 }
 
 // ServingVoterPool retains the recorded name across an operator upgrade.

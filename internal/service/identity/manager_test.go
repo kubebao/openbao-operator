@@ -5,7 +5,6 @@ package identity
 
 import (
 	"context"
-	"k8s.io/utils/ptr"
 	"slices"
 	"testing"
 
@@ -33,7 +32,7 @@ func TestEnsureServiceAccountCreatesAndUpdates(t *testing.T) {
 
 	ctx := context.Background()
 
-	if err := manager.Reconcile(ctx, logr.Discard(), cluster, cluster.Spec.Replicas); err != nil {
+	if err := manager.Reconcile(ctx, logr.Discard(), cluster, cluster.Spec.Replicas, 0); err != nil {
 		t.Fatalf("Reconcile() error = %v", err)
 	}
 
@@ -66,7 +65,7 @@ func TestEnsureServiceAccount_IsIdempotent(t *testing.T) {
 	ctx := context.Background()
 
 	// First reconcile creates the ServiceAccount
-	if err := manager.Reconcile(ctx, logr.Discard(), cluster, cluster.Spec.Replicas); err != nil {
+	if err := manager.Reconcile(ctx, logr.Discard(), cluster, cluster.Spec.Replicas, 0); err != nil {
 		t.Fatalf("Reconcile() error = %v", err)
 	}
 
@@ -81,7 +80,7 @@ func TestEnsureServiceAccount_IsIdempotent(t *testing.T) {
 	}
 
 	// Second reconcile with same cluster should be idempotent (SSA)
-	if err := manager.Reconcile(ctx, logr.Discard(), cluster, cluster.Spec.Replicas); err != nil {
+	if err := manager.Reconcile(ctx, logr.Discard(), cluster, cluster.Spec.Replicas, 0); err != nil {
 		t.Fatalf("Reconcile() second call error = %v", err)
 	}
 
@@ -114,7 +113,7 @@ func TestEnsureRBACCreatesRoleAndRoleBinding(t *testing.T) {
 
 	ctx := context.Background()
 
-	if err := manager.Reconcile(ctx, logr.Discard(), cluster, cluster.Spec.Replicas); err != nil {
+	if err := manager.Reconcile(ctx, logr.Discard(), cluster, cluster.Spec.Replicas, 0); err != nil {
 		t.Fatalf("Reconcile() error = %v", err)
 	}
 
@@ -254,7 +253,7 @@ func TestEnsureRBAC_OnlyRetainedVotersCanBePatched(t *testing.T) {
 	createClusterCRForTest(t, k8sClient, cluster)
 
 	ctx := context.Background()
-	if err := manager.Reconcile(ctx, logr.Discard(), cluster, cluster.Spec.Replicas); err != nil {
+	if err := manager.Reconcile(ctx, logr.Discard(), cluster, cluster.Spec.Replicas, 0); err != nil {
 		t.Fatalf("Reconcile() error = %v", err)
 	}
 
@@ -298,15 +297,11 @@ func TestEnsureRBAC_RetainsReadReplicaPodResourceNamesDuringScaleDown(t *testing
 
 	ns := testNamespace(t)
 	cluster := newMinimalCluster("infra-rbac-read", ns)
-	cluster.Status.ReadReplicas = &openbaov1alpha1.ReadReplicaStatus{
-		DesiredReplicas:    2,
-		ReadyReplicas:      ptr.To(int32(2)),
-		RegisteredReplicas: ptr.To(int32(2)),
-	}
+	cluster.Spec.ReadReplicas = &openbaov1alpha1.ReadReplicaConfig{Replicas: 1}
 	createClusterCRForTest(t, k8sClient, cluster)
 
 	ctx := context.Background()
-	if err := manager.Reconcile(ctx, logr.Discard(), cluster, cluster.Spec.Replicas); err != nil {
+	if err := manager.Reconcile(ctx, logr.Discard(), cluster, cluster.Spec.Replicas, 2); err != nil {
 		t.Fatalf("Reconcile() error = %v", err)
 	}
 
@@ -355,12 +350,12 @@ func TestEnsureRBAC_IsIdempotent(t *testing.T) {
 	ctx := context.Background()
 
 	// First reconcile creates RBAC
-	if err := manager.Reconcile(ctx, logr.Discard(), cluster, cluster.Spec.Replicas); err != nil {
+	if err := manager.Reconcile(ctx, logr.Discard(), cluster, cluster.Spec.Replicas, 0); err != nil {
 		t.Fatalf("Reconcile() error = %v", err)
 	}
 
 	// Second reconcile should be idempotent (SSA)
-	if err := manager.Reconcile(ctx, logr.Discard(), cluster, cluster.Spec.Replicas); err != nil {
+	if err := manager.Reconcile(ctx, logr.Discard(), cluster, cluster.Spec.Replicas, 0); err != nil {
 		t.Fatalf("Reconcile() second call error = %v", err)
 	}
 
@@ -411,7 +406,7 @@ func TestServiceAccountHasOwnerReferenceForGC(t *testing.T) {
 	createClusterCRForTest(t, k8sClient, cluster)
 
 	// Create ServiceAccount via Reconcile
-	if err := manager.Reconcile(ctx, logr.Discard(), cluster, cluster.Spec.Replicas); err != nil {
+	if err := manager.Reconcile(ctx, logr.Discard(), cluster, cluster.Spec.Replicas, 0); err != nil {
 		t.Fatalf("Reconcile() error = %v", err)
 	}
 
@@ -454,7 +449,7 @@ func TestRBACHasOwnerReferenceForGC(t *testing.T) {
 	createClusterCRForTest(t, k8sClient, cluster)
 
 	// Create RBAC via Reconcile
-	if err := manager.Reconcile(ctx, logr.Discard(), cluster, cluster.Spec.Replicas); err != nil {
+	if err := manager.Reconcile(ctx, logr.Discard(), cluster, cluster.Spec.Replicas, 0); err != nil {
 		t.Fatalf("Reconcile() error = %v", err)
 	}
 

@@ -50,8 +50,17 @@ func TestReaderObservationDoesNotAuthorizeRecovery(t *testing.T) {
 		}
 	}
 	sts.Spec.Replicas = new(int32)
+	sts.Status.Replicas = 2
+	if ObservedReaders(c, sts) != 2 {
+		t.Fatal("the last running readers still need their identities")
+	}
+	sts.Status.Replicas = 0
+	if ObservedReaders(c, sts) != 0 {
+		t.Fatal("an observed empty pool must release old reader names")
+	}
+	sts.Status.Replicas = 2
 	sts.Annotations = nil
-	if IsReaderSet(c, sts) {
+	if IsReaderSet(c, sts) || ObservedReaders(c, sts) != 0 {
 		t.Fatal("an empty set without the owner annotation cannot establish reader readiness")
 	}
 }

@@ -10,7 +10,7 @@ import (
 	rbacv1 "k8s.io/api/rbac/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/utils/ptr"
+
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
@@ -34,14 +34,11 @@ func NewManager(c client.Client, scheme *runtime.Scheme) *Manager {
 }
 
 // Reconcile ensures the cluster ServiceAccount and RBAC resources exist.
-func (m *Manager) Reconcile(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, voters int32) error {
+func (m *Manager) Reconcile(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, voters, readers int32) error {
 	if err := m.ensureServiceAccount(ctx, logger, cluster); err != nil {
 		return err
 	}
-	if err := m.ensureRBAC(ctx, logger, cluster, voters); err != nil {
-		return err
-	}
-	return nil
+	return m.ensureRBAC(ctx, cluster, voters, readers)
 }
 
 func (m *Manager) ensureServiceAccount(ctx context.Context, _ logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) error {
@@ -77,12 +74,12 @@ func serviceAccountLabels(cluster *openbaov1alpha1.OpenBaoCluster) map[string]st
 	return labels
 }
 
-func (m *Manager) ensureRBAC(ctx context.Context, _ logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, voters int32) error {
+func (m *Manager) ensureRBAC(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, voters, readers int32) error {
 	saName := resourceidentity.ServiceAccountName(cluster)
 	roleName := saName + "-role"
 	roleBindingName := saName + "-rolebinding"
 
-	podResourceNames := openBaoPodResourceNames(cluster, voters)
+	podResourceNames := openBaoPodResourceNames(cluster, voters, readers)
 
 	role := &rbacv1.Role{
 		TypeMeta: metav1.TypeMeta{
@@ -155,12 +152,12 @@ func (m *Manager) applyResource(ctx context.Context, obj client.Object, cluster 
 	return resourceapply.ApplyOwned(ctx, m.client, m.scheme, cluster, obj)
 }
 
-func openBaoPodResourceNames(cluster *openbaov1alpha1.OpenBaoCluster, voters int32) []string {
-	voterReplicas := max(portworkload.RollingInputsFor(cluster).Replicas, voters, 3)
-	readReplicas := portworkload.ReaderPodCount(cluster)
-	if readers := cluster.Status.ReadReplicas; readers != nil {
-		readReplicas = max(readReplicas, ptr.Deref(readers.RegisteredReplicas, 0))
-	}
+func openBaoPodResourceNames(cluster *openbaov1alpha1.OpenBaoCluster, voters, readers int32) []string {
+	// The accepted rollout and the live pools determine who still needs
+	// registration. Public readiness can already reflect the smaller request.
+	target := portworkload.RollingInputsFor(cluster)
+	voterReplicas := max(target.Replicas, voters, 3)
+	readReplicas := max(target.ReadReplicas, readers)
 	names := make([]string, 0, int(voterReplicas)+int(readReplicas))
 	for i := range voterReplicas {
 		names = append(names, portworkload.StableVoterPodName(cluster, i))

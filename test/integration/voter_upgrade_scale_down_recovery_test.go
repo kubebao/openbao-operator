@@ -5,6 +5,7 @@ package integration
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strconv"
 	"testing"
 
@@ -12,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -649,6 +651,52 @@ func (f *voterScaleDownFixture) reportSettledPool(t *testing.T, sts *appsv1.Stat
 	reportVoterRollout(t, sts, sts, 0, f.cluster.Spec.Version)
 	sts.Status.CurrentRevision, sts.Status.CurrentReplicas = sts.Status.UpdateRevision, *sts.Spec.Replicas
 	require.NoError(t, k8sClient.Status().Update(ctx, sts))
+}
+
+func TestReaderRegistrationDuringVoterReduction(t *testing.T) {
+	f := newVoterScaleDownFixtureWithSetup(t, 5, func(c *api.OpenBaoCluster) {
+		c.Spec.ReadReplicas = &api.ReadReplicaConfig{Replicas: 2}
+	})
+	f.reportSettledPool(t, f.original)
+	reader := f.reportReadyReadPool(t)
+	f.raft.readers = 2
+	reads := &readScaleDownRecorder{}
+	f.deps.ScaleDown.ReadReplicaRuntime = reads
+	c := f.cluster
+	// The public report describes requested readers only.
+	c.Spec.ReadReplicas.Replicas = 1
+	c.Spec.Replicas = 3
+	require.NoError(t, k8sClient.Update(ctx, c))
+	updateClusterStatus(t, c, func(s *api.OpenBaoClusterStatus) {
+		one := int32(1)
+		s.ReadReplicas = &api.ReadReplicaStatus{DesiredReplicas: one, ReadyReplicas: &one, RegisteredReplicas: &one}
+	})
+	// Report the first voter decrement. Leave the second one pending.
+	voters := f.reconcile(t)
+	require.EqualValues(t, 4, *voters.Spec.Replicas)
+	f.raft.voters = 4
+	voters.Status.ObservedGeneration = voters.Generation
+	voters.Status.Replicas, voters.Status.ReadyReplicas, voters.Status.UpdatedReplicas, voters.Status.CurrentReplicas = 4, 4, 4, 4
+	require.NoError(t, k8sClient.Status().Update(ctx, voters))
+	voters = f.reconcile(t)
+	require.EqualValues(t, 3, *voters.Spec.Replicas)
+	f.raft.voters = 3
+	require.EqualValues(t, 4, voters.Status.Replicas)
+	f.reconcile(t)
+	require.Empty(t, reads.steps)
+	key := client.ObjectKey{Namespace: c.Namespace, Name: resourceidentity.ServiceAccountName(c) + "-role"}
+	role := &rbacv1.Role{}
+	require.NoError(t, k8sClient.Get(ctx, key, role))
+	for _, rule := range role.Rules {
+		if slices.Contains(rule.Resources, "pods") && slices.Contains(rule.Verbs, "patch") {
+			require.Contains(t, rule.Verbs, "update")
+			require.Contains(t, rule.ResourceNames, voters.Name+"-3")
+			require.Contains(t, rule.ResourceNames, reader.Name+"-1")
+			require.NotContains(t, rule.ResourceNames, reader.Name+"-2")
+			return
+		}
+	}
+	t.Fatal("missing pod registration rule")
 }
 
 func TestInterruptedReadScaleDownBeforeVoterRemoval(t *testing.T) {

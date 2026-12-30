@@ -9,6 +9,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
+	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	recon "github.com/kubebao/openbao-operator/internal/platform/reconcile"
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 	bootstrapmanager "github.com/kubebao/openbao-operator/internal/service/bootstrap"
@@ -97,7 +98,12 @@ func (p *poolPublication) prepare(
 	if err := r.newNetworkingManager().Reconcile(ctx, logger, cluster); err != nil {
 		return recon.Result{}, r.mapManagerReconcileError(err)
 	}
-	if err := r.newIdentityManager().Reconcile(ctx, logger, cluster, p.voters.spec.Replicas); err != nil {
+	voters := p.voters.spec.Replicas
+	if live := p.voters.sts; portworkload.InstalledPool(cluster, live, constants.LabelValueOpenBaoWorkloadPoolVoter) {
+		voters = max(voters, *live.Spec.Replicas, live.Status.Replicas)
+	}
+	readers := portworkload.ObservedReaders(cluster, p.reads.sts)
+	if err := r.newIdentityManager().Reconcile(ctx, logger, cluster, voters, readers); err != nil {
 		return recon.Result{}, r.mapManagerReconcileError(err)
 	}
 	// Only the workload pass can retire an installed reader identity.

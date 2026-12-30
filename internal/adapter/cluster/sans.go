@@ -23,7 +23,7 @@ func ComputeRequiredDNSSANs(cluster *openbaov1alpha1.OpenBaoCluster) []string {
 			dnsNames = append(dnsNames, name, name+".cluster.local")
 		}
 	}
-	addPodNames(resourceidentity.ReadReplicaStatefulSetName(cluster), portworkload.ReaderPodCount(cluster))
+	addPodNames(resourceidentity.ReadReplicaStatefulSetName(cluster), portworkload.RollingInputsFor(cluster).ReadReplicas)
 	if readReplicaServiceEnabled(cluster) {
 		name := fmt.Sprintf("%s.%s.svc", resourceidentity.ReadReplicaServiceName(cluster), cluster.Namespace)
 		dnsNames = append(dnsNames, name, name+".cluster.local")

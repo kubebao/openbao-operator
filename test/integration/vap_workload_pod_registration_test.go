@@ -50,7 +50,7 @@ func testWorkloadPodRegistration(t *testing.T, customAccount string) {
 	})))
 	tenantController := newImpersonatedClient(t, controllerUsername)
 	require.Eventually(t, func() bool {
-		return identity.NewManager(tenantController, k8sScheme).Reconcile(ctx, logr.Discard(), cluster, cluster.Spec.Replicas) == nil
+		return identity.NewManager(tenantController, k8sScheme).Reconcile(ctx, logr.Discard(), cluster, cluster.Spec.Replicas, 0) == nil
 	}, 5*time.Second, 50*time.Millisecond, "the tenant Role must let the controller delegate the registration marker")
 	saName := resourceidentity.ServiceAccountName(cluster)
 	admin, err := kubernetes.NewForConfig(cfg)

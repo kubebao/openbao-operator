@@ -337,7 +337,7 @@ func reconcileClusterResources(
 		return err
 	}
 
-	if err := identitymanager.NewManager(kubeClient, scheme).Reconcile(ctx, logger, cluster, cluster.Spec.Replicas); err != nil {
+	if err := identitymanager.NewManager(kubeClient, scheme).Reconcile(ctx, logger, cluster, cluster.Spec.Replicas, 0); err != nil {
 		return err
 	}
 
