@@ -35,7 +35,7 @@ type testUpgradeInlineAuthParameter struct {
 	Value string `json:"value"`
 }
 
-func TestNewAuthenticatedClient_DefaultInlineUsesInlineAuthHeaders(t *testing.T) {
+func TestOpenLeaderClient_DefaultInlineUsesInlineAuthHeaders(t *testing.T) {
 	t.Parallel()
 
 	var loginRequests int32
@@ -65,16 +65,12 @@ func TestNewAuthenticatedClient_DefaultInlineUsesInlineAuthHeaders(t *testing.T)
 	}))
 	defer server.Close()
 
-	factory, cleanup, err := NewOpenBaoClientFactory(newJWTUpgradeConfig(""))
+	client, cleanup, err := openLeaderClient(t.Context(), newJWTUpgradeConfig(""), server.URL)
 	if err != nil {
-		t.Fatalf("NewOpenBaoClientFactory() error: %v", err)
+		t.Fatalf("openLeaderClient() error: %v", err)
 	}
 	defer cleanup()
 
-	client, err := NewAuthenticatedClient(context.Background(), newJWTUpgradeConfig(""), factory, server.URL)
-	if err != nil {
-		t.Fatalf("NewAuthenticatedClient() error: %v", err)
-	}
 	if err := client.DemoteRaftPeer(context.Background(), "node-1"); err != nil {
 		t.Fatalf("DemoteRaftPeer() error: %v", err)
 	}
@@ -92,7 +88,7 @@ func TestNewAuthenticatedClient_DefaultInlineUsesInlineAuthHeaders(t *testing.T)
 	}
 }
 
-func TestNewAuthenticatedClient_StandardStrategyUsesClientToken(t *testing.T) {
+func TestLeaderClientResolver_StandardStrategyUsesClientToken(t *testing.T) {
 	t.Parallel()
 
 	var loginRequests int32
@@ -129,9 +125,9 @@ func TestNewAuthenticatedClient_StandardStrategyUsesClientToken(t *testing.T) {
 	}
 	defer cleanup()
 
-	client, err := NewAuthenticatedClient(context.Background(), cfg, factory, server.URL)
+	client, err := leaderClientResolver(cfg, factory)(t.Context(), server.URL)
 	if err != nil {
-		t.Fatalf("NewAuthenticatedClient() error: %v", err)
+		t.Fatalf("resolve leader client: %v", err)
 	}
 	if err := client.StepDown(context.Background()); err != nil {
 		t.Fatalf("StepDown() error: %v", err)

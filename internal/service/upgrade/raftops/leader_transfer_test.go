@@ -5,9 +5,11 @@ import (
 	"errors"
 	"net/http"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/go-logr/logr"
+	"github.com/stretchr/testify/require"
 
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
 )
@@ -18,6 +20,121 @@ const (
 	testGreenLeaderURL0 = "https://vault-green-0"
 	testGreenLeaderURL1 = "https://vault-green-1"
 )
+
+type transferPeer struct {
+	calls     *[]string
+	leader    string
+	readErr   error
+	demoteErr error
+	stepErr   error
+}
+
+func (p *transferPeer) ReadRaftConfiguration(context.Context) (*portopenbao.RaftConfigurationResponse, error) {
+	*p.calls = append(*p.calls, "read")
+	if p.readErr != nil {
+		return nil, p.readErr
+	}
+	return &portopenbao.RaftConfigurationResponse{Config: portopenbao.RaftConfiguration{
+		Servers: []portopenbao.RaftServer{
+			{NodeID: p.leader, Leader: true, Voter: true},
+			{NodeID: "vault-3", Voter: true},
+			{NodeID: "vault-5", Voter: true},
+			{NodeID: "vault-green-1", Voter: true},
+		},
+	}}, nil
+}
+
+func (p *transferPeer) DemoteRaftPeer(_ context.Context, id string) error {
+	*p.calls = append(*p.calls, "demote "+id)
+	return p.demoteErr
+}
+
+func (p *transferPeer) StepDown(context.Context) error {
+	*p.calls = append(*p.calls, "step down")
+	return p.stepErr
+}
+
+func TestTransferRechecksMembershipBeforeReturningClient(t *testing.T) {
+	t.Parallel()
+	cfg := &ExecutorConfig{ClusterName: "vault", GreenRevision: testGreenRevision, ClusterReplicas: 3, BlueReplicas: 5}
+	for _, tc := range []struct {
+		name     string
+		attempts int
+		stepErr  error
+	}{
+		{name: "last wait cannot confirm leadership", attempts: 1},
+		{name: "fresh confirmation", attempts: 2},
+		{name: "ambiguous step-down still observes election", attempts: 2, stepErr: errors.New("connection lost")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls []string
+			blue := &transferPeer{calls: &calls, leader: "vault-4", stepErr: tc.stepErr}
+			green := &transferPeer{calls: &calls, leader: "vault-green-0"}
+			resolve := func(_ context.Context, url string) (LeaderTransferClient, error) {
+				calls = append(calls, "resolve "+url)
+				if url == testGreenLeaderURL0 {
+					return green, nil
+				}
+				return blue, nil
+			}
+			wait := func(_ context.Context, _ logr.Logger, _ *ExecutorConfig, url string) (string, error) {
+				calls = append(calls, "wait "+url)
+				return testGreenLeaderURL0, nil
+			}
+			client, err := EnsureGreenLeaderBySteppingDownBlueWithFuncs(t.Context(), logr.Discard(), cfg,
+				testRollingLeaderURL0, RetryPolicy{MaxAttempts: tc.attempts}, resolve, wait)
+			expected := []string{"resolve " + testRollingLeaderURL0, "read", "demote vault-3", "step down", "wait " + testRollingLeaderURL0}
+			if tc.attempts == 1 {
+				require.Equal(t, ReasonLeaderTransferRetriesExhausted, ReasonCodeFromError(err))
+				require.Nil(t, client)
+			} else {
+				require.NoError(t, err)
+				require.Same(t, green, client)
+				expected = append(expected, "resolve "+testGreenLeaderURL0, "read")
+			}
+			require.Equal(t, expected, calls)
+		})
+	}
+}
+
+func TestTransferStopsAtFailedStep(t *testing.T) {
+	t.Parallel()
+	forbidden := portopenbao.NewAPIError("not allowed", http.StatusForbidden, nil)
+	cfg := &ExecutorConfig{ClusterName: "vault", GreenRevision: testGreenRevision, ClusterReplicas: 5}
+	sequence := []string{"resolve", "read", "demote vault-3", "step down", "wait"}
+	for _, tc := range []struct {
+		stage                                            string
+		resolveErr, readErr, demoteErr, stepErr, waitErr error
+		want                                             string
+		steps                                            int
+	}{
+		{stage: "ResolveCurrentLeader", resolveErr: forbidden, want: ReasonLeaderTransferStateFailed, steps: 1},
+		{stage: "InspectRaftConfig", readErr: forbidden, want: ReasonLeaderTransferStateFailed, steps: 2},
+		{stage: "BiasElection", demoteErr: forbidden, want: ReasonLeaderTransferStateFailed, steps: 3},
+		{stage: "StepDown", stepErr: forbidden, want: ReasonStepDownFatal, steps: 4},
+		{stage: "AwaitNewLeader", waitErr: forbidden, want: ReasonLeaderTransferStateFailed, steps: 5},
+	} {
+		t.Run(tc.stage, func(t *testing.T) {
+			var calls []string
+			peer := &transferPeer{calls: &calls, leader: "vault-0", readErr: tc.readErr, demoteErr: tc.demoteErr, stepErr: tc.stepErr}
+			resolve := func(context.Context, string) (LeaderTransferClient, error) {
+				calls = append(calls, "resolve")
+				return peer, tc.resolveErr
+			}
+			wait := func(context.Context, logr.Logger, *ExecutorConfig, string) (string, error) {
+				calls = append(calls, "wait")
+				return "", tc.waitErr
+			}
+			client, err := EnsureGreenLeaderBySteppingDownBlueWithFuncs(t.Context(), logr.Discard(), cfg,
+				testRollingLeaderURL0, RetryPolicy{MaxAttempts: 2}, resolve, wait)
+			require.Nil(t, client)
+			require.ErrorIs(t, err, forbidden)
+			require.ErrorContains(t, err, "leader transfer state "+tc.stage+" failed")
+			require.Equal(t, tc.want, ReasonCodeFromError(err))
+			require.Equal(t, sequence[:tc.steps], calls)
+		})
+	}
+}
 
 type demoterStub struct {
 	calls []string
@@ -161,10 +278,10 @@ func TestRaftLeaderInfoForRevision(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			gotID, gotBlue := RaftLeaderInfoForRevision(tt.config, tt.cfg)
+			gotID, gotBlue := raftLeaderInfo(tt.config, tt.cfg)
 			if gotID != tt.wantID || gotBlue != tt.wantBlue {
 				t.Fatalf(
-					"RaftLeaderInfoForRevision() = (%q, %v), want (%q, %v)",
+					"raftLeaderInfo() = (%q, %v), want (%q, %v)",
 					gotID,
 					gotBlue,
 					tt.wantID,
@@ -192,9 +309,9 @@ func TestUnrevisionedBlueIdentityDoesNotMatchRevisionedGreen(t *testing.T) {
 		},
 	}
 
-	leaderID, leaderIsBlue := RaftLeaderInfoForRevision(config, cfg)
+	leaderID, leaderIsBlue := raftLeaderInfo(config, cfg)
 	if leaderID != "vault-green-0" || leaderIsBlue {
-		t.Fatalf("RaftLeaderInfoForRevision() = (%q, %v), want (vault-green-0, false)", leaderID, leaderIsBlue)
+		t.Fatalf("raftLeaderInfo() = (%q, %v), want (vault-green-0, false)", leaderID, leaderIsBlue)
 	}
 
 	demoter := &demoterStub{}
@@ -215,154 +332,106 @@ func TestUnrevisionedBlueIdentityDoesNotMatchRevisionedGreen(t *testing.T) {
 }
 
 func TestWaitForLeaderElectionWithFinderAndPolicy(t *testing.T) {
-	t.Parallel()
+	cfg := &ExecutorConfig{BlueRevision: testBlueRevision, GreenRevision: testGreenRevision}
+	t.Run("Green wins before a second Blue probe", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			start := time.Now()
+			var probes []string
+			outcome := WaitForLeaderElectionWithFinderAndPolicy(t.Context(), cfg, testRollingLeaderURL0, RetryPolicy{},
+				func(_ context.Context, _ *ExecutorConfig, revision string) (string, bool) {
+					probes = append(probes, revision)
+					if revision == testBlueRevision {
+						return testRollingLeaderURL0, true
+					}
+					return testGreenLeaderURL0, len(probes) == 3
+				})
+			require.Equal(t, []string{testGreenRevision, testBlueRevision, testGreenRevision}, probes)
+			require.Equal(t, 500*time.Millisecond, time.Since(start))
+			require.Equal(t, DecisionPathElectionObservedNewLeader, outcome.DecisionPath)
+			require.Equal(t, ReasonElectionNewLeaderFound, outcome.ReasonCode)
+			require.Equal(t, testGreenLeaderURL0, outcome.Value)
+			require.NoError(t, outcome.WaitError)
+		})
+	})
 
-	cfg := &ExecutorConfig{
-		BlueRevision:  testBlueRevision,
-		GreenRevision: testGreenRevision,
+	for _, tc := range []struct {
+		name, path, reason, url string
+		duration                time.Duration
+	}{
+		{"local timeout retains the last Blue observation", DecisionPathElectionObservedSameLeader, ReasonElectionSameLeaderSeen, testRollingLeaderURL0, 5 * time.Second},
+		{"caller timeout rejects the same observation", DecisionPathDeadlineExceeded, ReasonDeadlineExceeded, "", 750 * time.Millisecond},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx := t.Context()
+				if tc.reason == ReasonDeadlineExceeded {
+					limited, cancel := context.WithTimeout(ctx, tc.duration)
+					defer cancel()
+					ctx = limited
+				}
+				start := time.Now()
+				outcome := WaitForLeaderElectionWithFinderAndPolicy(ctx, cfg, testRollingLeaderURL0, RetryPolicy{},
+					func(_ context.Context, _ *ExecutorConfig, revision string) (string, bool) {
+						return testRollingLeaderURL0, revision == testBlueRevision && time.Since(start) == 0
+					})
+				require.Equal(t, tc.duration, time.Since(start))
+				require.Equal(t, tc.path, outcome.DecisionPath)
+				require.Equal(t, tc.reason, outcome.ReasonCode)
+				require.Equal(t, tc.url, outcome.Value)
+				require.ErrorIs(t, outcome.WaitError, context.DeadlineExceeded)
+			})
+		})
 	}
-
-	t.Run("observes new green leader", func(t *testing.T) {
-		t.Parallel()
-
-		outcome := WaitForLeaderElectionWithFinderAndPolicy(
-			context.Background(),
-			cfg,
-			"https://vault-blue-0",
-			RetryPolicy{AttemptInterval: time.Millisecond, ElectionWait: 10 * time.Millisecond},
-			func(_ context.Context, _ *ExecutorConfig, revision string) (string, bool) {
-				if revision == testGreenRevision {
-					return testGreenLeaderURL0, true
-				}
-				return "", false
-			},
-		)
-
-		if outcome.DecisionPath != DecisionPathElectionObservedNewLeader {
-			t.Fatalf("DecisionPath = %q, want %q", outcome.DecisionPath, DecisionPathElectionObservedNewLeader)
-		}
-		if outcome.ReasonCode != ReasonElectionNewLeaderFound {
-			t.Fatalf("ReasonCode = %q, want %q", outcome.ReasonCode, ReasonElectionNewLeaderFound)
-		}
-		if outcome.Value != testGreenLeaderURL0 {
-			t.Fatalf("Value = %q, want green leader URL", outcome.Value)
-		}
-	})
-
-	t.Run("timeout with same prior leader is captured", func(t *testing.T) {
-		t.Parallel()
-
-		outcome := WaitForLeaderElectionWithFinderAndPolicy(
-			context.Background(),
-			cfg,
-			"https://vault-blue-0",
-			RetryPolicy{AttemptInterval: time.Millisecond, ElectionWait: 3 * time.Millisecond},
-			func(_ context.Context, _ *ExecutorConfig, revision string) (string, bool) {
-				if revision == testBlueRevision {
-					return "https://vault-blue-0", true
-				}
-				return "", false
-			},
-		)
-
-		if outcome.DecisionPath != DecisionPathElectionObservedSameLeader {
-			t.Fatalf("DecisionPath = %q, want %q", outcome.DecisionPath, DecisionPathElectionObservedSameLeader)
-		}
-		if outcome.ReasonCode != ReasonElectionSameLeaderSeen {
-			t.Fatalf("ReasonCode = %q, want %q", outcome.ReasonCode, ReasonElectionSameLeaderSeen)
-		}
-		if outcome.WaitError == nil {
-			t.Fatalf("WaitError = nil, want timeout error")
-		}
-	})
 }
 
 func TestWaitForNewLeaderURLWithFuncs(t *testing.T) {
 	t.Parallel()
-
-	cfg := &ExecutorConfig{
-		BlueRevision:  testBlueRevision,
-		GreenRevision: testGreenRevision,
+	cfg := &ExecutorConfig{GreenRevision: testGreenRevision}
+	timeout := NewExecutorReasonedError(ReasonElectionTimeout, "timed out", context.DeadlineExceeded)
+	failure := NewExecutorReasonedError(ReasonLeaderTransferStateFailed, "leader election failed", errors.New("boom"))
+	observed := LeaderElectionOutcome{DecisionPath: DecisionPathElectionObservedNewLeader, ReasonCode: ReasonElectionNewLeaderFound, Value: testGreenLeaderURL0}
+	for _, tc := range []struct {
+		name             string
+		outcome          LeaderElectionOutcome
+		cancel, fallback bool
+		fallbackErr      error
+		wantURL, reason  string
+	}{
+		{name: "returns observed leader without fallback", outcome: observed, wantURL: testGreenLeaderURL0},
+		{name: "caller cancellation takes precedence", outcome: observed, cancel: true, reason: ReasonContextCanceled},
+		{name: "same leader avoids fallback", wantURL: testRollingLeaderURL0,
+			outcome: LeaderElectionOutcome{DecisionPath: DecisionPathElectionObservedSameLeader, Value: testRollingLeaderURL0, WaitError: timeout}},
+		{name: "falls back after election timeout", fallback: true, wantURL: testGreenLeaderURL1,
+			outcome: LeaderElectionOutcome{DecisionPath: DecisionPathElectionTimeout, WaitError: timeout}},
+		{name: "non timeout wait errors return immediately", outcome: LeaderElectionOutcome{WaitError: failure}, reason: ReasonLeaderTransferStateFailed},
+		{name: "blank leader triggers fallback", outcome: LeaderElectionOutcome{DecisionPath: DecisionPathElectionObservedNewLeader, Value: " "},
+			fallback: true, fallbackErr: errors.New("leader absent"), reason: ReasonFallbackLeaderNotFound},
+		{name: "fallback retains a classified error", fallback: true, fallbackErr: failure, reason: ReasonLeaderTransferStateFailed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			wait := func(context.Context, *ExecutorConfig, string) LeaderElectionOutcome {
+				if tc.cancel {
+					cancel()
+				}
+				return tc.outcome
+			}
+			called := false
+			fallback := func(_ context.Context, _ logr.Logger, _ *ExecutorConfig, first, second string) (string, error) {
+				require.Equal(t, testGreenRevision, first)
+				require.Empty(t, second)
+				called = true
+				return testGreenLeaderURL1, tc.fallbackErr
+			}
+			url, err := WaitForNewLeaderURLWithFuncs(ctx, logr.Discard(), cfg, testRollingLeaderURL0, wait, fallback)
+			require.Equal(t, tc.fallback, called)
+			require.Equal(t, tc.wantURL, url)
+			if tc.reason == "" {
+				require.NoError(t, err)
+			} else {
+				require.Equal(t, tc.reason, ReasonCodeFromError(err))
+			}
+		})
 	}
-
-	t.Run("returns observed leader without fallback", func(t *testing.T) {
-		t.Parallel()
-
-		leaderURL, err := WaitForNewLeaderURLWithFuncs(
-			context.Background(),
-			logr.Discard(),
-			cfg,
-			"https://vault-blue-0",
-			func(context.Context, *ExecutorConfig, string) LeaderElectionOutcome {
-				return LeaderElectionOutcome{
-					Value:        testGreenLeaderURL0,
-					DecisionPath: DecisionPathElectionObservedNewLeader,
-					ReasonCode:   ReasonElectionNewLeaderFound,
-				}
-			},
-			func(context.Context, logr.Logger, *ExecutorConfig, string, string) (string, error) {
-				return "", errors.New("unexpected fallback call")
-			},
-		)
-		if err != nil {
-			t.Fatalf("WaitForNewLeaderURLWithFuncs() error = %v, want nil", err)
-		}
-		if leaderURL != testGreenLeaderURL0 {
-			t.Fatalf("leaderURL = %q, want green leader URL", leaderURL)
-		}
-	})
-
-	t.Run("falls back after election timeout", func(t *testing.T) {
-		t.Parallel()
-
-		leaderURL, err := WaitForNewLeaderURLWithFuncs(
-			context.Background(),
-			logr.Discard(),
-			cfg,
-			"https://vault-blue-0",
-			func(context.Context, *ExecutorConfig, string) LeaderElectionOutcome {
-				return LeaderElectionOutcome{
-					DecisionPath: DecisionPathElectionTimeout,
-					ReasonCode:   ReasonElectionTimeout,
-					WaitError:    NewExecutorReasonedError(ReasonElectionTimeout, "timed out", context.DeadlineExceeded),
-				}
-			},
-			func(context.Context, logr.Logger, *ExecutorConfig, string, string) (string, error) {
-				return testGreenLeaderURL1, nil
-			},
-		)
-		if err != nil {
-			t.Fatalf("WaitForNewLeaderURLWithFuncs() error = %v, want nil", err)
-		}
-		if leaderURL != testGreenLeaderURL1 {
-			t.Fatalf("leaderURL = %q, want fallback leader URL", leaderURL)
-		}
-	})
-
-	t.Run("non timeout wait errors return immediately", func(t *testing.T) {
-		t.Parallel()
-
-		_, err := WaitForNewLeaderURLWithFuncs(
-			context.Background(),
-			logr.Discard(),
-			cfg,
-			"https://vault-blue-0",
-			func(context.Context, *ExecutorConfig, string) LeaderElectionOutcome {
-				return LeaderElectionOutcome{
-					DecisionPath: DecisionPathPrimaryFailedFallbackFailed,
-					ReasonCode:   ReasonLeaderTransferStateFailed,
-					WaitError:    NewExecutorReasonedError(ReasonLeaderTransferStateFailed, "leader election failed", errors.New("boom")),
-				}
-			},
-			func(context.Context, logr.Logger, *ExecutorConfig, string, string) (string, error) {
-				return testGreenLeaderURL1, nil
-			},
-		)
-		if err == nil {
-			t.Fatalf("WaitForNewLeaderURLWithFuncs() error = nil, want failure")
-		}
-		if got := ReasonCodeFromError(err); got != ReasonLeaderTransferStateFailed {
-			t.Fatalf("ReasonCodeFromError() = %q, want %q", got, ReasonLeaderTransferStateFailed)
-		}
-	})
 }

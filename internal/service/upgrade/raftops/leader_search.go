@@ -1,6 +1,7 @@
 package raftops
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -10,31 +11,34 @@ import (
 	"time"
 
 	"github.com/go-logr/logr"
-	openbao "github.com/kubebao/openbao-operator/internal/adapter/openbao"
-	"github.com/kubebao/openbao-operator/internal/platform/constants"
+
+	"github.com/kubebao/openbao-operator/internal/adapter/openbao"
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
 )
 
 const (
 	defaultLeaderSearchMaxAttempts  = 10
 	defaultLeaderSearchWaitInterval = 2 * time.Second
-	singleLeaderSearchAttempt       = 1
 )
 
-// NewAuthenticatedClient constructs an OpenBao client using the configured JWT
-// authentication strategy.
-func NewAuthenticatedClient(
-	ctx context.Context,
-	cfg *ExecutorConfig,
-	factory *openbao.ClientFactory,
-	baseURL string,
-) (*openbao.Client, error) {
-	return NewAuthenticatedClientWithToken(ctx, cfg, factory, baseURL, "")
+// An action that uses one leader owns its client manager until it finishes.
+// During a transfer, all observed URLs share a factory.
+func openLeaderClient(ctx context.Context, cfg *ExecutorConfig, url string) (*openbao.Client, func(), error) {
+	factory, cleanup, err := NewOpenBaoClientFactory(cfg)
+	if err != nil {
+		return nil, nil, err
+	}
+	client, err := newAuthenticatedClient(ctx, cfg, factory, url, "")
+	if err != nil {
+		cleanup()
+		return nil, nil, err
+	}
+	return client, cleanup, nil
 }
 
-// LoginJWTIfStandard returns a client token only when the standard JWT auth
+// loginJWTIfStandard returns a client token only when the standard JWT auth
 // strategy is configured. Inline auth does not mint a reusable token.
-func LoginJWTIfStandard(ctx context.Context, cfg *ExecutorConfig, factory *openbao.ClientFactory, baseURL string) (string, error) {
+func loginJWTIfStandard(ctx context.Context, cfg *ExecutorConfig, factory *openbao.ClientFactory, baseURL string) (string, error) {
 	if factory == nil {
 		return "", fmt.Errorf("OpenBao client factory is required")
 	}
@@ -48,9 +52,9 @@ func LoginJWTIfStandard(ctx context.Context, cfg *ExecutorConfig, factory *openb
 	return factory.LoginJWT(ctx, baseURL, cfg.JWTAuthRole, cfg.JWTToken)
 }
 
-// NewAuthenticatedClientWithToken constructs an OpenBao client from the
+// newAuthenticatedClient constructs an OpenBao client from the
 // configured strategy, optionally reusing a standard JWT login token.
-func NewAuthenticatedClientWithToken(
+func newAuthenticatedClient(
 	ctx context.Context,
 	cfg *ExecutorConfig,
 	factory *openbao.ClientFactory,
@@ -78,149 +82,79 @@ func NewAuthenticatedClientWithToken(
 	return factory.NewWithToken(baseURL, token)
 }
 
-// FindLeader finds a leader for the given revision with the default retry
-// policy.
+// FindLeader searches a revision with the executor's full retry budget.
 func FindLeader(ctx context.Context, cfg *ExecutorConfig, revision string) (string, error) {
-	return ResolveLeaderWithRetry(
-		ctx,
-		cfg,
-		revision,
-		RetryPolicy{
-			MaxAttempts:     defaultLeaderSearchMaxAttempts,
-			AttemptInterval: defaultLeaderSearchWaitInterval,
-		},
-	)
+	return findLeader(ctx, cfg, revision, RetryPolicy{
+		MaxAttempts: defaultLeaderSearchMaxAttempts, AttemptInterval: defaultLeaderSearchWaitInterval,
+	})
 }
 
-// ResolveLeaderWithRetry resolves a leader using the supplied retry policy.
-func ResolveLeaderWithRetry(
-	ctx context.Context,
-	cfg *ExecutorConfig,
-	revision string,
-	policy RetryPolicy,
-) (string, error) {
-	policy = NormalizeRetryPolicy(policy)
+// FindLeaderOnce scans the revision once. The election poll owns the delay.
+func FindLeaderOnce(ctx context.Context, cfg *ExecutorConfig, revision string) (string, bool) {
+	url, err := findLeader(ctx, cfg, revision, RetryPolicy{MaxAttempts: 1})
+	return url, err == nil
+}
 
+func findLeader(ctx context.Context, cfg *ExecutorConfig, revision string, policy RetryPolicy) (string, error) {
 	factory, cleanup, err := NewOpenBaoClientFactory(cfg)
 	if err != nil {
 		return "", err
 	}
 	defer cleanup()
 
-	for range AttemptOrdinals(policy.MaxAttempts) {
-		if url, found := FindLeaderInSingleScan(ctx, cfg, revision, factory); found {
-			return url, nil
+	return searchRevision(ctx, cfg, revision, policy, func(ctx context.Context, url string) bool {
+		client, err := factory.New(url)
+		if err != nil {
+			return false
 		}
+		leader, err := client.IsLeader(ctx)
+		return err == nil && leader
+	})
+}
 
-		if policy.AttemptInterval <= 0 {
-			continue
-		}
+// The accepted Blue population can differ from the requested Green population.
+func (cfg *ExecutorConfig) revisionReplicas(revision string) int32 {
+	if revision == cfg.BlueRevision {
+		return cfg.blueReplicaCount()
+	}
+	return cfg.ClusterReplicas
+}
 
-		timer := time.NewTimer(policy.AttemptInterval)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			reasonCode := ReasonCodeFromContextError(ctx.Err())
-			if reasonCode == "" {
-				reasonCode = ReasonContextCanceled
+func searchRevision(
+	ctx context.Context, cfg *ExecutorConfig, revision string, policy RetryPolicy, isLeader func(context.Context, string) bool,
+) (string, error) {
+	policy = NormalizeRetryPolicy(policy)
+	for range policy.MaxAttempts {
+		for ordinal := range cfg.revisionReplicas(revision) {
+			url := PodURL(cfg, revision, ordinal)
+			if isLeader(ctx, url) {
+				return url, nil
 			}
-			return "", NewExecutorReasonedError(reasonCode, "context cancelled while finding leader", ctx.Err())
-		case <-timer.C:
+		}
+
+		// The full search waits even after the last miss. A single election
+		// scan uses a zero interval and never waits here.
+		if err := waitRetryInterval(ctx, policy.AttemptInterval); err != nil {
+			code := cmp.Or(ReasonCodeFromContextError(err), ReasonContextCanceled)
+			return "", NewExecutorReasonedError(code, "context cancelled while finding leader", err)
 		}
 	}
-
 	return "", NewExecutorReasonedError(ReasonPrimaryLeaderNotFound, fmt.Sprintf("no leader found among %d pods", cfg.ClusterReplicas), nil)
 }
 
-// FindLeaderInSingleScan scans each pod once and returns the first leader.
-func FindLeaderInSingleScan(
-	ctx context.Context,
-	cfg *ExecutorConfig,
-	revision string,
-	factory *openbao.ClientFactory,
-) (string, bool) {
-	replicas := cfg.ClusterReplicas
-	if revision == cfg.BlueRevision {
-		replicas = cfg.blueReplicaCount()
-	}
-	for _, i := range ReplicaOrdinals(replicas) {
-		url := PodURL(cfg, revision, i)
-		client, err := factory.New(url)
-		if err != nil {
-			continue
-		}
-		isLeader, err := client.IsLeader(ctx)
-		if err != nil {
-			continue
-		}
-		if isLeader {
-			return url, true
-		}
-	}
-
-	return "", false
-}
-
-// NormalizeRetryPolicy normalizes leader search retry defaults.
+// NormalizeRetryPolicy gives every scan or verification at least one attempt.
 func NormalizeRetryPolicy(policy RetryPolicy) RetryPolicy {
-	if policy.MaxAttempts <= 0 {
-		policy.MaxAttempts = singleLeaderSearchAttempt
-	}
-	if policy.AttemptInterval < 0 {
-		policy.AttemptInterval = 0
-	}
+	policy.MaxAttempts = max(1, policy.MaxAttempts)
+	policy.AttemptInterval = max(0, policy.AttemptInterval)
 	return policy
 }
 
-// FindPreferredLeaderWithFallback finds a leader on the preferred revision and
-// optionally falls back to another revision.
+// FindPreferredLeaderWithFallback omits the fallback when its revision is blank.
 func FindPreferredLeaderWithFallback(
-	ctx context.Context,
-	logger logr.Logger,
-	cfg *ExecutorConfig,
-	preferredRevision string,
-	fallbackRevision string,
-	preferredLabel string,
-	fallbackLabel string,
+	ctx context.Context, logger logr.Logger, cfg *ExecutorConfig,
+	preferredRevision, fallbackRevision, preferredLabel, fallbackLabel string,
 ) (string, error) {
 	policy := NewLeaderSearchPolicy(preferredRevision, fallbackRevision, preferredLabel, fallbackLabel)
-	return FindLeaderWithPolicy(ctx, logger, cfg, policy)
-}
-
-// FindPreferredLeaderForRevisions searches two concrete workload revisions.
-// Unlike an optional fallback, an empty revision identifies an unrevisioned
-// StatefulSet and is searched when it differs from the preferred revision.
-func FindPreferredLeaderForRevisions(
-	ctx context.Context,
-	logger logr.Logger,
-	cfg *ExecutorConfig,
-	preferredRevision string,
-	fallbackRevision string,
-	preferredLabel string,
-	fallbackLabel string,
-) (string, error) {
-	policy := NewLeaderSearchPolicyForRevisions(preferredRevision, fallbackRevision, preferredLabel, fallbackLabel)
-	return FindLeaderWithPolicy(ctx, logger, cfg, policy)
-}
-
-// FindAnyLeader tries the first revision and then the second revision.
-func FindAnyLeader(
-	ctx context.Context,
-	logger logr.Logger,
-	cfg *ExecutorConfig,
-	firstRevision string,
-	secondRevision string,
-) (string, error) {
-	return FindPreferredLeaderForRevisions(ctx, logger, cfg, firstRevision, secondRevision, "first", "second")
-}
-
-// FindLeaderWithPolicy resolves a leader using the provided search policy.
-func FindLeaderWithPolicy(
-	ctx context.Context,
-	logger logr.Logger,
-	cfg *ExecutorConfig,
-	policy LeaderSearchPolicy,
-) (string, error) {
 	return FindLeaderWithPolicyUsing(ctx, logger, cfg, policy, FindLeader)
 }
 
@@ -267,25 +201,10 @@ func FindLeaderWithPolicyUsing(
 	)
 }
 
-// FindLeaderOnce performs a single leader scan.
-func FindLeaderOnce(ctx context.Context, cfg *ExecutorConfig, revision string) (string, bool) {
-	leaderURL, err := ResolveLeaderWithRetry(
-		ctx,
-		cfg,
-		revision,
-		RetryPolicy{MaxAttempts: singleLeaderSearchAttempt},
-	)
-	if err != nil {
-		return "", false
-	}
-	return leaderURL, true
-}
-
 // PodURL returns the per-pod OpenBao API URL for the given revision and ordinal.
 func PodURL(cfg *ExecutorConfig, revision string, ordinal int32) string {
 	podName := RevisionPodName(cfg.ClusterName, revision, ordinal)
-	host := fmt.Sprintf("%s.%s.%s.svc", podName, cfg.ClusterName, cfg.ClusterNamespace)
-	return fmt.Sprintf("https://%s:%d", host, constants.PortAPI)
+	return ClusterPodURLForService(cfg.ClusterNamespace, cfg.ClusterName, podName)
 }
 
 // RevisionPodName returns the expected pod name for the revision and ordinal.
@@ -305,7 +224,7 @@ func RaftServerMatchesRevision(nodeID string, address string, clusterName string
 	if endpoint, err := neturl.Parse(address); err == nil {
 		hostPod, _, _ = strings.Cut(endpoint.Hostname(), ".")
 	}
-	for _, i := range ReplicaOrdinals(replicas) {
+	for i := range replicas {
 		podName := RevisionPodName(clusterName, revision, i)
 		if nodeID == podName || hostPod == podName {
 			return true
@@ -341,52 +260,30 @@ func AttemptOrdinals(maxAttempts int) []int {
 // IsBenignJoinError reports whether a join failure is a harmless already-joined
 // condition.
 func IsBenignJoinError(err error) bool {
-	if err == nil {
-		return false
-	}
 	return errors.Is(err, portopenbao.ErrAlreadyJoined)
 }
 
 // ClassifyJoinError classifies a join failure.
 func ClassifyJoinError(err error) BenignErrorClassification {
-	if err == nil {
+	if err == nil || IsBenignJoinError(err) {
 		return BenignErrorClassificationBenign
 	}
-	if IsBenignJoinError(err) {
-		return BenignErrorClassificationBenign
-	}
-
-	if isOpenBaoAuthzError(err) {
-		return BenignErrorClassificationFatal
-	}
-
 	return BenignErrorClassificationFatal
 }
 
 // IsBenignDemoteError reports whether a demote failure is a harmless
 // already-non-voter condition.
 func IsBenignDemoteError(err error) bool {
-	if err == nil {
-		return false
-	}
-
 	return errors.Is(err, portopenbao.ErrAlreadyNonVoter)
 }
 
 // ClassifyDemoteError classifies a demote failure.
 func ClassifyDemoteError(err error) BenignErrorClassification {
-	if err == nil {
-		return BenignErrorClassificationBenign
-	}
+	// Demotion also succeeds if the peer is already a non-voter.
 	if IsBenignDemoteError(err) {
 		return BenignErrorClassificationBenign
 	}
-
-	if isOpenBaoAuthzError(err) {
-		return BenignErrorClassificationFatal
-	}
-
-	return BenignErrorClassificationRetryable
+	return ClassifyStepDownError(err)
 }
 
 // ClassifyStepDownError classifies a step-down failure.
@@ -395,15 +292,11 @@ func ClassifyStepDownError(err error) BenignErrorClassification {
 		return BenignErrorClassificationBenign
 	}
 
-	if isOpenBaoAuthzError(err) {
+	if portopenbao.IsStatus(err, http.StatusUnauthorized) || portopenbao.IsStatus(err, http.StatusForbidden) {
 		return BenignErrorClassificationFatal
 	}
 
 	return BenignErrorClassificationRetryable
-}
-
-func isOpenBaoAuthzError(err error) bool {
-	return portopenbao.IsStatus(err, http.StatusUnauthorized) || portopenbao.IsStatus(err, http.StatusForbidden)
 }
 
 // NewOpenBaoClientFactory constructs a client factory for executor-side pod
@@ -413,8 +306,9 @@ func NewOpenBaoClientFactory(cfg *ExecutorConfig) (*openbao.ClientFactory, func(
 		return nil, nil, fmt.Errorf("config is required")
 	}
 
+	key := cfg.ClusterNamespace + "/" + cfg.ClusterName
 	mgr := openbao.NewClientManager(portopenbao.ClientConfig{
-		ClusterKey:                     fmt.Sprintf("%s/%s", cfg.ClusterNamespace, cfg.ClusterName),
+		ClusterKey:                     key,
 		CACert:                         cfg.TLSCACert,
 		TLSServerName:                  cfg.TLSServerName,
 		RateLimitQPS:                   cfg.ClientQPS,
@@ -424,6 +318,6 @@ func NewOpenBaoClientFactory(cfg *ExecutorConfig) (*openbao.ClientFactory, func(
 		JWTAuthStrategy:                cfg.JWTAuthStrategy,
 	})
 
-	factory := mgr.FactoryFor(fmt.Sprintf("%s/%s", cfg.ClusterNamespace, cfg.ClusterName), cfg.TLSCACert)
+	factory := mgr.FactoryFor(key, cfg.TLSCACert)
 	return factory, mgr.Close, nil
 }

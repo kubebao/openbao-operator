@@ -3,8 +3,11 @@ package raftops
 import (
 	"context"
 	"errors"
-	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/stretchr/testify/require"
 
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
 )
@@ -38,6 +41,28 @@ func (s *raftPeerPromoterStub) ReadRaftConfiguration(context.Context) (*portopen
 	return s.config, s.configErr
 }
 
+func TestVoterVerificationWaitBudget(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		reader := &raftPeerPromoterStub{config: raftConfigWithServer(false)}
+		voter, err := waitForRaftServerVoter(t.Context(), reader, "node-1", promotionVerificationPolicy())
+		require.NoError(t, err)
+		require.False(t, voter)
+		require.Equal(t, 60, reader.readCalls)
+		require.Equal(t, 59*time.Second, time.Since(start), "verification waits only between reads")
+
+		reader = &raftPeerPromoterStub{config: raftConfigWithServer(false),
+			readResults: []raftConfigReadResult{{err: errors.New("initial read failure")}}}
+		ctx, cancel := context.WithTimeout(t.Context(), 1500*time.Millisecond)
+		defer cancel()
+		voter, err = waitForRaftServerVoter(ctx, reader, "node-1", promotionVerificationPolicy())
+		require.False(t, voter)
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+		require.ErrorContains(t, err, "initial read failure")
+		require.Equal(t, 2, reader.readCalls)
+	})
+}
+
 func TestPromoteRaftPeerAndVerify(t *testing.T) {
 	t.Parallel()
 
@@ -50,7 +75,6 @@ func TestPromoteRaftPeerAndVerify(t *testing.T) {
 		wantAlreadyVoter  bool
 		wantErr           bool
 		wantErrContains   string
-		wantPromoteCalls  int
 		wantReadCalls     int
 		wantOriginalError bool
 	}{
@@ -59,8 +83,7 @@ func TestPromoteRaftPeerAndVerify(t *testing.T) {
 			client: &raftPeerPromoterStub{
 				config: raftConfigWithServer(true),
 			},
-			wantPromoteCalls: 1,
-			wantReadCalls:    1,
+			wantReadCalls: 1,
 		},
 		{
 			name: "promote success waits for raft config to converge",
@@ -70,28 +93,25 @@ func TestPromoteRaftPeerAndVerify(t *testing.T) {
 					{config: raftConfigWithServer(true)},
 				},
 			},
-			wantPromoteCalls: 1,
-			wantReadCalls:    2,
+			wantReadCalls: 2,
 		},
 		{
 			name: "promote success fails when raft config does not converge",
 			client: &raftPeerPromoterStub{
 				config: raftConfigWithServer(false),
 			},
-			wantErr:          true,
-			wantErrContains:  "did not become a voter after promote request",
-			wantPromoteCalls: 1,
-			wantReadCalls:    3,
+			wantErr:         true,
+			wantErrContains: "did not become a voter after promote request",
+			wantReadCalls:   3,
 		},
 		{
 			name: "promote success reports raft config verification errors",
 			client: &raftPeerPromoterStub{
 				configErr: errors.New("configuration unavailable"),
 			},
-			wantErr:          true,
-			wantErrContains:  "failed to verify raft voter state after promote request",
-			wantPromoteCalls: 1,
-			wantReadCalls:    3,
+			wantErr:         true,
+			wantErrContains: "failed to verify raft voter state after promote request",
+			wantReadCalls:   3,
 		},
 		{
 			name: "promote error is benign when raft config confirms voter",
@@ -100,7 +120,6 @@ func TestPromoteRaftPeerAndVerify(t *testing.T) {
 				config:     raftConfigWithServer(true),
 			},
 			wantAlreadyVoter: true,
-			wantPromoteCalls: 1,
 			wantReadCalls:    1,
 		},
 		{
@@ -110,7 +129,6 @@ func TestPromoteRaftPeerAndVerify(t *testing.T) {
 				config:     raftConfigWithServer(true),
 			},
 			wantAlreadyVoter: true,
-			wantPromoteCalls: 1,
 			wantReadCalls:    1,
 		},
 		{
@@ -123,7 +141,6 @@ func TestPromoteRaftPeerAndVerify(t *testing.T) {
 				},
 			},
 			wantAlreadyVoter: true,
-			wantPromoteCalls: 1,
 			wantReadCalls:    2,
 		},
 		{
@@ -133,7 +150,6 @@ func TestPromoteRaftPeerAndVerify(t *testing.T) {
 				config:     raftConfigWithServer(false),
 			},
 			wantErr:           true,
-			wantPromoteCalls:  1,
 			wantReadCalls:     3,
 			wantOriginalError: false,
 		},
@@ -147,7 +163,6 @@ func TestPromoteRaftPeerAndVerify(t *testing.T) {
 				},
 			},
 			wantAlreadyVoter: true,
-			wantPromoteCalls: 1,
 			wantReadCalls:    2,
 		},
 		{
@@ -160,7 +175,6 @@ func TestPromoteRaftPeerAndVerify(t *testing.T) {
 				},
 			},
 			wantAlreadyVoter: true,
-			wantPromoteCalls: 1,
 			wantReadCalls:    2,
 		},
 		{
@@ -170,7 +184,6 @@ func TestPromoteRaftPeerAndVerify(t *testing.T) {
 				config:     raftConfigWithServer(false),
 			},
 			wantErr:           true,
-			wantPromoteCalls:  1,
 			wantReadCalls:     3,
 			wantOriginalError: true,
 		},
@@ -184,7 +197,6 @@ func TestPromoteRaftPeerAndVerify(t *testing.T) {
 				},
 			},
 			wantErr:           true,
-			wantPromoteCalls:  1,
 			wantReadCalls:     3,
 			wantOriginalError: true,
 		},
@@ -196,7 +208,6 @@ func TestPromoteRaftPeerAndVerify(t *testing.T) {
 			},
 			wantErr:           true,
 			wantErrContains:   "failed to verify raft voter state after promote error",
-			wantPromoteCalls:  1,
 			wantReadCalls:     3,
 			wantOriginalError: true,
 		},
@@ -212,7 +223,6 @@ func TestPromoteRaftPeerAndVerify(t *testing.T) {
 			},
 			wantErr:           true,
 			wantErrContains:   "last read failed",
-			wantPromoteCalls:  1,
 			wantReadCalls:     3,
 			wantOriginalError: true,
 		},
@@ -222,31 +232,20 @@ func TestPromoteRaftPeerAndVerify(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			alreadyVoter, err := promoteRaftPeerAndVerifyWithPolicy(context.Background(), tt.client, "node-1", verifyPolicy)
-
-			if alreadyVoter != tt.wantAlreadyVoter {
-				t.Fatalf("alreadyVoter = %t, want %t", alreadyVoter, tt.wantAlreadyVoter)
+			alreadyVoter, err := promoteRaftPeerAndVerify(t.Context(), tt.client, "node-1", verifyPolicy)
+			require.Equal(t, tt.wantAlreadyVoter, alreadyVoter)
+			require.Equal(t, 1, tt.client.promoteCalls)
+			require.Equal(t, tt.wantReadCalls, tt.client.readCalls)
+			if !tt.wantErr {
+				require.NoError(t, err)
+				return
 			}
-			if (err != nil) != tt.wantErr {
-				t.Fatalf("error = %v, wantErr %t", err, tt.wantErr)
-			}
+			require.Error(t, err)
 			if tt.wantErrContains != "" {
-				gotErr := "<nil>"
-				if err != nil {
-					gotErr = err.Error()
-				}
-				if !strings.Contains(gotErr, tt.wantErrContains) {
-					t.Fatalf("error = %q, want contains %q", gotErr, tt.wantErrContains)
-				}
+				require.ErrorContains(t, err, tt.wantErrContains)
 			}
-			if tt.wantOriginalError && !errors.Is(err, promoteErr) {
-				t.Fatalf("error = %v, want original promote error", err)
-			}
-			if tt.client.promoteCalls != tt.wantPromoteCalls {
-				t.Fatalf("promoteCalls = %d, want %d", tt.client.promoteCalls, tt.wantPromoteCalls)
-			}
-			if tt.client.readCalls != tt.wantReadCalls {
-				t.Fatalf("readCalls = %d, want %d", tt.client.readCalls, tt.wantReadCalls)
+			if tt.wantOriginalError {
+				require.ErrorIs(t, err, promoteErr)
 			}
 		})
 	}

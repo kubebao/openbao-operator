@@ -2,10 +2,13 @@ package raftops
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"testing"
 
 	"github.com/go-logr/logr"
+	"github.com/stretchr/testify/require"
+
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
 )
 
@@ -29,117 +32,103 @@ func (c *rollingStepDownStubClient) StepDown(ctx context.Context) error {
 	return c.stepDownErr
 }
 
-func TestRunRollingStepDownLeaderWithFuncs_RetriesUntilLeaderChanges(t *testing.T) {
+func TestRunRollingStepDownLeaderWithFuncs(t *testing.T) {
 	t.Parallel()
-
-	cfg := &ExecutorConfig{
-		ClusterName:     "vault",
-		ClusterReplicas: 3,
-		BlueRevision:    "active-revision",
-	}
-	client := &rollingStepDownStubClient{}
-	var searchedRevisions []string
-
-	err := runRollingStepDownLeaderWithFuncs(
-		context.Background(),
-		logr.Discard(),
-		cfg,
-		RetryPolicy{MaxAttempts: 3},
-		func(_ context.Context, _ *ExecutorConfig, revision string) (string, error) {
-			searchedRevisions = append(searchedRevisions, revision)
-			return testRollingLeaderURL0, nil
-		},
-		func(context.Context, string) (LeaderTransferClient, error) {
-			return client, nil
-		},
-		func(context.Context, logr.Logger, *ExecutorConfig, string) (string, error) {
-			if client.stepDownCalls == 1 {
+	const next = "https://vault-1"
+	cfg := &ExecutorConfig{ClusterName: "vault", ClusterReplicas: 3, BlueRevision: "active-revision"}
+	for _, tc := range []struct {
+		name                    string
+		maxAttempts             int
+		firstError              error
+		elections               []string
+		wantAttempts, wantWaits int
+		wantError               string
+		wantFatal               bool
+	}{
+		{name: "same leader then a new one", maxAttempts: 3, elections: []string{testRollingLeaderURL0, next},
+			wantAttempts: 2, wantWaits: 2},
+		{name: "no URL then a new leader", maxAttempts: 2, elections: []string{" ", next}, wantAttempts: 2, wantWaits: 2},
+		{name: "retryable error rescans before waiting", maxAttempts: 2, firstError: errors.New("connection lost"),
+			elections: []string{next}, wantAttempts: 2, wantWaits: 1},
+		{name: "bounded same leader retries", maxAttempts: 3, wantAttempts: 3, wantWaits: 3,
+			wantError: "leader step-down did not transfer leadership after 3 attempts"},
+		{name: "default budget", wantAttempts: 10, wantWaits: 10,
+			wantError: "leader step-down did not transfer leadership after 10 attempts"},
+		{name: "fatal step-down stops immediately", maxAttempts: 3, wantAttempts: 1, wantFatal: true,
+			firstError: portopenbao.NewAPIError("step-down forbidden", http.StatusForbidden, nil)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var searches, waits int
+			var clients []*rollingStepDownStubClient
+			find := func(_ context.Context, _ *ExecutorConfig, revision string) (string, error) {
+				require.Equal(t, cfg.BlueRevision, revision)
+				searches++
 				return testRollingLeaderURL0, nil
 			}
-			return "https://vault-1", nil
-		},
-	)
-	if err != nil {
-		t.Fatalf("runRollingStepDownLeaderWithFuncs() error = %v, want nil", err)
-	}
-	if client.stepDownCalls != 2 {
-		t.Fatalf("stepDownCalls = %d, want 2", client.stepDownCalls)
-	}
-	if len(searchedRevisions) != 2 {
-		t.Fatalf("searched revisions = %v, want two searches", searchedRevisions)
-	}
-	for _, revision := range searchedRevisions {
-		if revision != cfg.BlueRevision {
-			t.Fatalf("searched revision = %q, want active revision %q", revision, cfg.BlueRevision)
-		}
-	}
-}
-
-func TestRunRollingStepDownLeaderWithFuncs_FailsAfterBoundedSameLeaderRetries(t *testing.T) {
-	t.Parallel()
-
-	cfg := &ExecutorConfig{
-		ClusterName:     "vault",
-		ClusterReplicas: 3,
-	}
-	client := &rollingStepDownStubClient{}
-
-	err := runRollingStepDownLeaderWithFuncs(
-		context.Background(),
-		logr.Discard(),
-		cfg,
-		RetryPolicy{MaxAttempts: 3},
-		func(context.Context, *ExecutorConfig, string) (string, error) {
-			return testRollingLeaderURL0, nil
-		},
-		func(context.Context, string) (LeaderTransferClient, error) {
-			return client, nil
-		},
-		func(context.Context, logr.Logger, *ExecutorConfig, string) (string, error) {
-			return testRollingLeaderURL0, nil
-		},
-	)
-	if err == nil {
-		t.Fatal("runRollingStepDownLeaderWithFuncs() error = nil, want retry exhaustion")
-	}
-	if client.stepDownCalls != 3 {
-		t.Fatalf("stepDownCalls = %d, want 3", client.stepDownCalls)
-	}
-	if got, want := err.Error(), "leader step-down did not transfer leadership after 3 attempts"; got != want {
-		t.Fatalf("error = %q, want %q", got, want)
+			resolve := func(_ context.Context, url string) (LeaderTransferClient, error) {
+				require.Equal(t, testRollingLeaderURL0, url)
+				client := &rollingStepDownStubClient{}
+				if len(clients) == 0 {
+					client.stepDownErr = tc.firstError
+				}
+				clients = append(clients, client)
+				return client, nil
+			}
+			wait := func(_ context.Context, _ logr.Logger, _ *ExecutorConfig, previous string) (string, error) {
+				require.Equal(t, testRollingLeaderURL0, previous)
+				waits++
+				if waits <= len(tc.elections) {
+					return tc.elections[waits-1], nil
+				}
+				return previous, nil
+			}
+			err := runRollingStepDownLeaderWithFuncs(t.Context(), logr.Discard(), cfg,
+				RetryPolicy{MaxAttempts: tc.maxAttempts}, find, resolve, wait)
+			switch {
+			case tc.wantError != "":
+				require.EqualError(t, err, tc.wantError)
+			case tc.wantFatal:
+				require.ErrorIs(t, err, tc.firstError)
+			default:
+				require.NoError(t, err)
+			}
+			require.Equal(t, tc.wantAttempts, searches)
+			require.Equal(t, tc.wantWaits, waits)
+			require.Len(t, clients, tc.wantAttempts)
+			for _, client := range clients {
+				require.Equal(t, 1, client.stepDownCalls)
+			}
+		})
 	}
 }
 
-func TestRunRollingStepDownLeaderWithFuncs_StopsOnFatalStepDownError(t *testing.T) {
+func TestCheckGreenPresence(t *testing.T) {
 	t.Parallel()
-
-	cfg := &ExecutorConfig{
-		ClusterName:     "vault",
-		ClusterReplicas: 3,
-	}
-	client := &rollingStepDownStubClient{
-		stepDownErr: portopenbao.NewAPIError("step-down forbidden", http.StatusForbidden, nil),
-	}
-
-	err := runRollingStepDownLeaderWithFuncs(
-		context.Background(),
-		logr.Discard(),
-		cfg,
-		RetryPolicy{MaxAttempts: 3},
-		func(context.Context, *ExecutorConfig, string) (string, error) {
-			return testRollingLeaderURL0, nil
-		},
-		func(context.Context, string) (LeaderTransferClient, error) {
-			return client, nil
-		},
-		func(context.Context, logr.Logger, *ExecutorConfig, string) (string, error) {
-			return "https://vault-1", nil
-		},
-	)
-	if err == nil {
-		t.Fatal("runRollingStepDownLeaderWithFuncs() error = nil, want fatal step-down error")
-	}
-	if client.stepDownCalls != 1 {
-		t.Fatalf("stepDownCalls = %d, want 1", client.stepDownCalls)
+	cfg := &ExecutorConfig{ClusterName: "vault", GreenRevision: testGreenRevision, ClusterReplicas: 2, BlueReplicas: 5}
+	for _, tc := range []struct {
+		name     string
+		ordinals []int32
+		readErr  error
+		wantErr  string
+	}{
+		{name: "both Green peers", ordinals: []int32{0, 1}},
+		{name: "one Green peer missing", ordinals: []int32{0}, wantErr: "missing=1"},
+		{name: "read failed", readErr: errors.New("disconnected"), wantErr: "failed to read Raft configuration"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			servers := repairTestServers(cfg, cfg.GreenRevision, false, tc.ordinals...)
+			reader := &raftPeerPromoterStub{
+				config:    &portopenbao.RaftConfigurationResponse{Config: portopenbao.RaftConfiguration{Servers: servers}},
+				configErr: tc.readErr,
+			}
+			err := checkGreenPresence(t.Context(), logr.Discard(), cfg, reader)
+			if tc.wantErr == "" {
+				require.NoError(t, err)
+			} else {
+				require.ErrorContains(t, err, tc.wantErr)
+			}
+			require.Equal(t, 1, reader.readCalls)
+			require.Zero(t, reader.promoteCalls)
+		})
 	}
 }

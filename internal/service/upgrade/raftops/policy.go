@@ -52,6 +52,22 @@ type RetryPolicy struct {
 	ElectionWait    time.Duration
 }
 
+func waitRetryInterval(ctx context.Context, interval time.Duration) error {
+	if interval <= 0 {
+		return nil
+	}
+
+	timer := time.NewTimer(interval)
+	defer timer.Stop()
+
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
+}
+
 // BenignErrorClassification determines whether an error should be treated as
 // benign, retryable, or fatal.
 type BenignErrorClassification string
@@ -90,14 +106,11 @@ func (e *executorReasonedError) Error() string {
 	if e == nil {
 		return ""
 	}
-	if e.Message == "" {
-		if e.Err == nil {
-			return ""
-		}
-		return e.Err.Error()
-	}
 	if e.Err == nil {
 		return e.Message
+	}
+	if e.Message == "" {
+		return e.Err.Error()
 	}
 	return fmt.Sprintf("%s: %v", e.Message, e.Err)
 }
@@ -120,10 +133,6 @@ func NewExecutorReasonedError(reasonCode string, message string, err error) erro
 
 // ReasonCodeFromError extracts the executor reason code when present.
 func ReasonCodeFromError(err error) string {
-	if err == nil {
-		return ""
-	}
-
 	var reasoned *executorReasonedError
 	if errors.As(err, &reasoned) {
 		return reasoned.ReasonCode
@@ -158,36 +167,21 @@ func DecisionPathFromReasonCode(reasonCode string) string {
 	}
 }
 
-// NewLeaderSearchPolicy constructs a leader search policy from primary and
-// fallback revisions.
-func NewLeaderSearchPolicy(
-	primaryRevision string,
-	fallbackRevision string,
-	primaryLabel string,
-	fallbackLabel string,
-) LeaderSearchPolicy {
-	allowFallback := strings.TrimSpace(fallbackRevision) != "" && fallbackRevision != primaryRevision
-	return LeaderSearchPolicy{
-		PrimaryRevision:  primaryRevision,
-		FallbackRevision: fallbackRevision,
-		PrimaryLabel:     primaryLabel,
-		FallbackLabel:    fallbackLabel,
-		AllowFallback:    allowFallback,
-	}
+// NewLeaderSearchPolicy treats an empty fallback as an omitted revision.
+func NewLeaderSearchPolicy(primaryRevision, fallbackRevision, primaryLabel, fallbackLabel string) LeaderSearchPolicy {
+	policy := NewLeaderSearchPolicyForRevisions(primaryRevision, fallbackRevision, primaryLabel, fallbackLabel)
+	policy.AllowFallback = policy.AllowFallback && strings.TrimSpace(fallbackRevision) != ""
+	return policy
 }
 
-// NewLeaderSearchPolicyForRevisions constructs a leader search policy for two
-// concrete workload revisions. An empty revision identifies an unrevisioned
-// StatefulSet and is therefore still a valid fallback when the revisions differ.
-func NewLeaderSearchPolicyForRevisions(
-	primaryRevision string,
-	fallbackRevision string,
-	primaryLabel string,
-	fallbackLabel string,
-) LeaderSearchPolicy {
-	policy := NewLeaderSearchPolicy(primaryRevision, fallbackRevision, primaryLabel, fallbackLabel)
-	policy.AllowFallback = fallbackRevision != primaryRevision
-	return policy
+// NewLeaderSearchPolicyForRevisions names two workloads. An empty revision
+// identifies the original StatefulSet and is a valid fallback.
+func NewLeaderSearchPolicyForRevisions(primaryRevision, fallbackRevision, primaryLabel, fallbackLabel string) LeaderSearchPolicy {
+	return LeaderSearchPolicy{
+		PrimaryRevision: primaryRevision, FallbackRevision: fallbackRevision,
+		PrimaryLabel: primaryLabel, FallbackLabel: fallbackLabel,
+		AllowFallback: fallbackRevision != primaryRevision,
+	}
 }
 
 // MaxLeaderSearchAttempts returns the number of revision scans a policy allows.
@@ -209,44 +203,29 @@ func ResolveLeaderWithPolicyUsing(
 	policy LeaderSearchPolicy,
 	finder LeaderFinder,
 ) LeaderSearchOutcome {
-	outcome := LeaderSearchOutcome{
-		DecisionPath: DecisionPathPrimaryFailedNoFallback,
-		ReasonCode:   ReasonPrimaryLeaderNotFound,
-	}
-
-	primaryURL, primaryErr := finder(ctx, cfg, policy.PrimaryRevision)
-	outcome.AttemptsUsed = 1
-	if primaryErr == nil {
-		outcome.Value = primaryURL
-		outcome.DecisionPath = DecisionPathPrimarySuccess
-		outcome.ReasonCode = ReasonPrimaryLeaderFound
+	outcome := LeaderSearchOutcome{AttemptsUsed: 1}
+	url, err := finder(ctx, cfg, policy.PrimaryRevision)
+	if err == nil {
+		outcome.Value = url
+		outcome.DecisionPath, outcome.ReasonCode = DecisionPathPrimarySuccess, ReasonPrimaryLeaderFound
 		return outcome
 	}
-	outcome.PrimaryError = primaryErr
-	if reasonCode := ReasonCodeFromContextError(primaryErr); reasonCode != "" {
-		outcome.DecisionPath = DecisionPathFromReasonCode(reasonCode)
-		outcome.ReasonCode = reasonCode
+	outcome.PrimaryError = err
+	outcome.DecisionPath, outcome.ReasonCode = DecisionPathPrimaryFailedNoFallback, ReasonPrimaryLeaderNotFound
+	if policy.AllowFallback {
+		outcome.AttemptsUsed++
+		url, err = finder(ctx, cfg, policy.FallbackRevision)
+		if err == nil {
+			outcome.Value = url
+			outcome.DecisionPath, outcome.ReasonCode = DecisionPathPrimaryFailedFallbackSuccess, ReasonFallbackLeaderFound
+			return outcome
+		}
+		outcome.FallbackError = err
+		outcome.DecisionPath, outcome.ReasonCode = DecisionPathPrimaryFailedFallbackFailed, ReasonFallbackLeaderNotFound
 	}
-
-	if !policy.AllowFallback {
-		return outcome
-	}
-
-	fallbackURL, fallbackErr := finder(ctx, cfg, policy.FallbackRevision)
-	outcome.AttemptsUsed = 2
-	if fallbackErr == nil {
-		outcome.Value = fallbackURL
-		outcome.DecisionPath = DecisionPathPrimaryFailedFallbackSuccess
-		outcome.ReasonCode = ReasonFallbackLeaderFound
-		return outcome
-	}
-
-	outcome.FallbackError = fallbackErr
-	outcome.DecisionPath = DecisionPathPrimaryFailedFallbackFailed
-	outcome.ReasonCode = ReasonFallbackLeaderNotFound
-	if reasonCode := ReasonCodeFromContextError(fallbackErr); reasonCode != "" {
-		outcome.DecisionPath = DecisionPathFromReasonCode(reasonCode)
-		outcome.ReasonCode = reasonCode
+	// The last attempted revision supplies the final failure classification.
+	if code := ReasonCodeFromContextError(err); code != "" {
+		outcome.DecisionPath, outcome.ReasonCode = DecisionPathFromReasonCode(code), code
 	}
 	return outcome
 }

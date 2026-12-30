@@ -8,7 +8,9 @@ import (
 	"time"
 
 	"github.com/go-logr/logr"
-	openbao "github.com/kubebao/openbao-operator/internal/adapter/openbao"
+
+	"github.com/kubebao/openbao-operator/internal/adapter/openbao"
+	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
 )
 
 // RunRollingStepDownLeader steps down the current cluster leader.
@@ -19,15 +21,8 @@ func RunRollingStepDownLeader(ctx context.Context, logger logr.Logger, cfg *Exec
 	}
 	defer cleanup()
 
-	resolveClient := func(ctx context.Context, leaderURL string) (LeaderTransferClient, error) {
-		client, err := NewAuthenticatedClient(ctx, cfg, factory, leaderURL)
-		if err != nil {
-			return nil, fmt.Errorf("failed to create OpenBao client: %w", err)
-		}
-		return client, nil
-	}
-
-	return runRollingStepDownLeaderWithFuncs(ctx, logger, cfg, RetryPolicy{MaxAttempts: defaultLeaderTransferMaxRetries}, FindLeader, resolveClient, WaitForNewLeaderURL)
+	return runRollingStepDownLeaderWithFuncs(ctx, logger, cfg, RetryPolicy{}, FindLeader,
+		leaderClientResolver(cfg, factory), WaitForNewLeaderURL)
 }
 
 func runRollingStepDownLeaderWithFuncs(
@@ -35,33 +30,33 @@ func runRollingStepDownLeaderWithFuncs(
 	logger logr.Logger,
 	cfg *ExecutorConfig,
 	policy RetryPolicy,
-	findLeader func(context.Context, *ExecutorConfig, string) (string, error),
+	findLeader LeaderFinder,
 	resolveClient LeaderTransferClientResolver,
 	waitForLeader LeaderTransferWaitFunc,
 ) error {
-	policy = NormalizeLeaderTransferRetryPolicy(policy)
+	attempts := policy.transferAttempts()
 
-	for _, attempt := range AttemptOrdinals(policy.MaxAttempts) {
-		attemptNumber := attempt + 1
+	for _, attempt := range AttemptOrdinals(attempts) {
+		log := logger.WithValues("attempt", attempt+1, "max_attempts", attempts)
 
 		leaderURL, err := findLeader(ctx, cfg, cfg.BlueRevision)
 		if err != nil {
 			return fmt.Errorf("failed to find leader: %w", err)
 		}
-		logger.Info("Leader found", "leader_url", leaderURL, "attempt", attemptNumber, "max_attempts", policy.MaxAttempts)
+		log.Info("Leader found", "leader_url", leaderURL)
 
 		client, err := resolveClient(ctx, leaderURL)
 		if err != nil {
 			return err
 		}
 
-		logger.Info("Stepping down leader", "attempt", attemptNumber, "max_attempts", policy.MaxAttempts)
-		classification, err := StepDownLeader(ctx, logger, client)
+		log.Info("Stepping down leader")
+		classification, err := stepDownLeader(ctx, logger, client)
 		if err != nil {
 			if classification == BenignErrorClassificationFatal {
 				return fmt.Errorf("failed to step down leader: %w", err)
 			}
-			logger.Info("Retryable leader step-down error observed; retrying", "attempt", attemptNumber, "max_attempts", policy.MaxAttempts, "error", err.Error())
+			log.Info("Retryable leader step-down error observed; retrying", "error", err.Error())
 			continue
 		}
 
@@ -70,37 +65,56 @@ func runRollingStepDownLeaderWithFuncs(
 			return fmt.Errorf("failed to wait for a new leader after step-down: %w", err)
 		}
 		if strings.TrimSpace(nextLeaderURL) == "" {
-			logger.Info("Leader transfer did not surface a leader URL yet; retrying step-down", "attempt", attemptNumber, "max_attempts", policy.MaxAttempts)
+			log.Info("Leader transfer did not surface a leader URL yet; retrying step-down")
 			continue
 		}
 		if nextLeaderURL == leaderURL {
-			logger.Info("Leader transferred back to the same node after step-down; retrying", "leader_url", leaderURL, "attempt", attemptNumber, "max_attempts", policy.MaxAttempts)
+			log.Info("Leader transferred back to the same node after step-down; retrying", "leader_url", leaderURL)
 			continue
 		}
 
-		logger.Info("Leader transferred successfully", "previous_leader_url", leaderURL, "new_leader_url", nextLeaderURL, "attempt", attemptNumber, "max_attempts", policy.MaxAttempts)
+		log.Info("Leader transferred successfully", "previous_leader_url", leaderURL, "new_leader_url", nextLeaderURL)
 		return nil
 	}
 
-	return fmt.Errorf("leader step-down did not transfer leadership after %d attempts", policy.MaxAttempts)
+	return fmt.Errorf("leader step-down did not transfer leadership after %d attempts", attempts)
+}
+
+func findBlueLeader(ctx context.Context, logger logr.Logger, cfg *ExecutorConfig) (string, error) {
+	url, err := FindLeader(ctx, cfg, cfg.BlueRevision)
+	if err != nil {
+		return "", fmt.Errorf("failed to find Blue leader: %w", err)
+	}
+	logger.Info("Blue leader found", "blue_leader_url", url)
+	return url, nil
+}
+
+func openBlueLeader(ctx context.Context, logger logr.Logger, cfg *ExecutorConfig) (*openbao.Client, func(), error) {
+	url, err := findBlueLeader(ctx, logger, cfg)
+	if err != nil {
+		return nil, nil, err
+	}
+	client, cleanup, err := openLeaderClient(ctx, cfg, url)
+	if err != nil {
+		return nil, nil, fmt.Errorf("failed to create OpenBao client: %w", err)
+	}
+	return client, cleanup, nil
 }
 
 // RunBlueGreenJoinGreenNonVoters joins Green peers as non-voters under the Blue
 // leader.
 func RunBlueGreenJoinGreenNonVoters(ctx context.Context, logger logr.Logger, cfg *ExecutorConfig) error {
-	blueLeaderURL, err := FindLeader(ctx, cfg, cfg.BlueRevision)
+	blueLeaderURL, err := findBlueLeader(ctx, logger, cfg)
 	if err != nil {
-		return fmt.Errorf("failed to find Blue leader: %w", err)
+		return err
 	}
-	logger.Info("Blue leader found", "blue_leader_url", blueLeaderURL)
-
 	factory, cleanup, err := NewOpenBaoClientFactory(cfg)
 	if err != nil {
 		return err
 	}
 	defer cleanup()
 
-	token, err := LoginJWTIfStandard(ctx, cfg, factory, blueLeaderURL)
+	token, err := loginJWTIfStandard(ctx, cfg, factory, blueLeaderURL)
 	if err != nil {
 		return fmt.Errorf("failed to authenticate: %w", err)
 	}
@@ -108,7 +122,7 @@ func RunBlueGreenJoinGreenNonVoters(ctx context.Context, logger logr.Logger, cfg
 	for _, i := range ReplicaOrdinals(cfg.ClusterReplicas) {
 		greenPodURL := PodURL(cfg, cfg.GreenRevision, i)
 		logger.V(1).Info("Joining Green pod as non-voter", "green_pod_url", greenPodURL)
-		client, err := NewAuthenticatedClientWithToken(ctx, cfg, factory, greenPodURL, token)
+		client, err := newAuthenticatedClient(ctx, cfg, factory, greenPodURL, token)
 		if err != nil {
 			return fmt.Errorf("failed to create client for Green pod %q: %w", greenPodURL, err)
 		}
@@ -128,47 +142,19 @@ func RunBlueGreenJoinGreenNonVoters(ctx context.Context, logger logr.Logger, cfg
 // RunBlueGreenWaitGreenSynced waits until Green peers are present and, when
 // possible, sufficiently replicated.
 func RunBlueGreenWaitGreenSynced(ctx context.Context, logger logr.Logger, cfg *ExecutorConfig) error {
-	blueLeaderURL, err := FindLeader(ctx, cfg, cfg.BlueRevision)
-	if err != nil {
-		return fmt.Errorf("failed to find Blue leader: %w", err)
-	}
-	logger.Info("Blue leader found", "blue_leader_url", blueLeaderURL)
-
-	factory, cleanup, err := NewOpenBaoClientFactory(cfg)
+	client, cleanup, err := openBlueLeader(ctx, logger, cfg)
 	if err != nil {
 		return err
 	}
 	defer cleanup()
 
-	client, err := NewAuthenticatedClient(ctx, cfg, factory, blueLeaderURL)
-	if err != nil {
-		return fmt.Errorf("failed to create OpenBao client: %w", err)
-	}
-
-	autopilotSupported := true
+	// Probe support separately. A supported endpoint must return a fresh
+	// observation for the first sync evaluation.
 	if _, err := client.ReadRaftAutopilotState(ctx); err != nil {
-		if errors.Is(err, openbao.ErrAutopilotNotAvailable) {
-			autopilotSupported = false
-		} else {
+		if !errors.Is(err, openbao.ErrAutopilotNotAvailable) {
 			return fmt.Errorf("failed to read raft autopilot state: %w", err)
 		}
-	}
-
-	if !autopilotSupported {
-		logger.Info("Raft Autopilot state endpoint not available; falling back to raft configuration presence checks")
-
-		config, err := client.ReadRaftConfiguration(ctx)
-		if err != nil {
-			return fmt.Errorf("failed to read Raft configuration: %w", err)
-		}
-
-		missingGreen := CountMissingGreenServers(cfg, config)
-		if missingGreen > 0 {
-			return fmt.Errorf("green pods are missing from raft configuration: missing=%d", missingGreen)
-		}
-
-		logger.Info("Green pods are present in raft configuration; proceeding without sync verification")
-		return nil
+		return checkGreenPresence(ctx, logger, cfg, client)
 	}
 
 	nextProgressLog := time.Now()
@@ -220,14 +206,24 @@ func RunBlueGreenWaitGreenSynced(ctx context.Context, logger logr.Logger, cfg *E
 			nextProgressLog = time.Now().Add(10 * time.Second)
 		}
 
-		timer := time.NewTimer(2 * time.Second)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return fmt.Errorf("timed out waiting for Green sync: %w", ctx.Err())
-		case <-timer.C:
+		if err := waitRetryInterval(ctx, 2*time.Second); err != nil {
+			return fmt.Errorf("timed out waiting for Green sync: %w", err)
 		}
 	}
+}
+
+// Without the Autopilot endpoint the executor can verify only peer presence.
+func checkGreenPresence(ctx context.Context, logger logr.Logger, cfg *ExecutorConfig, client raftConfigurationReader) error {
+	logger.Info("Raft Autopilot state endpoint not available; falling back to raft configuration presence checks")
+	config, err := client.ReadRaftConfiguration(ctx)
+	if err != nil {
+		return fmt.Errorf("failed to read Raft configuration: %w", err)
+	}
+	if missing := CountMissingGreenServers(cfg, config); missing > 0 {
+		return fmt.Errorf("green pods are missing from raft configuration: missing=%d", missing)
+	}
+	logger.Info("Green pods are present in raft configuration; proceeding without sync verification")
+	return nil
 }
 
 // RunBlueGreenRepairConsensus enforces Blue voters and Green non-voters during
@@ -251,21 +247,13 @@ func RunBlueGreenRepairConsensus(ctx context.Context, logger logr.Logger, cfg *E
 	}
 	logger.Info("Leader found for consensus repair", "leader_url", leaderURL)
 
-	factory, cleanup, err := NewOpenBaoClientFactory(cfg)
-	if err != nil {
-		return err
-	}
-	defer cleanup()
-
-	client, err := NewAuthenticatedClient(ctx, cfg, factory, leaderURL)
+	client, cleanup, err := openLeaderClient(ctx, cfg, leaderURL)
 	if err != nil {
 		return fmt.Errorf("failed to create OpenBao client for consensus repair: %w", err)
 	}
+	defer cleanup()
 
-	return repairBlueGreenConsensus(ctx, logger, cfg, client, RetryPolicy{
-		MaxAttempts:     defaultPromoteVerifyMaxAttempts,
-		AttemptInterval: defaultPromoteVerifyInterval,
-	})
+	return repairBlueGreenConsensus(ctx, logger, cfg, client, promotionVerificationPolicy())
 }
 
 type consensusRepairClient interface {
@@ -288,28 +276,12 @@ func repairBlueGreenConsensus(
 		return fmt.Errorf("failed to read Raft configuration for consensus repair: %w", err)
 	}
 
-	isBlueServer := func(nodeID string, address string) bool {
-		return RaftServerMatchesRevision(nodeID, address, cfg.ClusterName, cfg.BlueRevision, cfg.blueReplicaCount())
-	}
-	isGreenServer := func(nodeID string, address string) bool {
-		return RaftServerMatchesRevision(nodeID, address, cfg.ClusterName, cfg.GreenRevision, cfg.ClusterReplicas)
-	}
-
-	bluePeers := 0
-	for _, server := range config.Config.Servers {
-		if isBlueServer(server.NodeID, server.Address) {
-			bluePeers++
-		}
-	}
-	requiredBluePeers := raftQuorum(cfg.blueReplicaCount())
-	if bluePeers < requiredBluePeers {
-		return fmt.Errorf(
-			"refusing consensus repair: %d Blue peers remain in the Raft configuration, need %d of %d for quorum",
-			bluePeers, requiredBluePeers, cfg.blueReplicaCount())
+	if err := cfg.requireBlueQuorum(config); err != nil {
+		return err
 	}
 
 	for _, server := range config.Config.Servers {
-		if !isBlueServer(server.NodeID, server.Address) {
+		if !cfg.isBlueServer(server) {
 			continue
 		}
 		if server.Voter {
@@ -318,7 +290,7 @@ func repairBlueGreenConsensus(
 		}
 
 		logger.Info("Promoting Blue peer to voter during consensus repair", "node_id", server.NodeID, "address", server.Address)
-		alreadyVoter, err := promoteRaftPeerAndVerifyWithPolicy(ctx, client, server.NodeID, promotePolicy)
+		alreadyVoter, err := promoteRaftPeerAndVerify(ctx, client, server.NodeID, promotePolicy)
 		if err != nil {
 			return fmt.Errorf("failed to promote Blue peer %q to voter during consensus repair: %w", server.NodeID, err)
 		}
@@ -329,7 +301,7 @@ func repairBlueGreenConsensus(
 	}
 
 	for _, server := range config.Config.Servers {
-		if !isGreenServer(server.NodeID, server.Address) {
+		if !RaftServerMatchesRevision(server.NodeID, server.Address, cfg.ClusterName, cfg.GreenRevision, cfg.ClusterReplicas) {
 			continue
 		}
 		if !server.Voter {
@@ -338,11 +310,12 @@ func repairBlueGreenConsensus(
 		}
 
 		logger.Info("Demoting Green peer to non-voter during consensus repair", "node_id", server.NodeID, "address", server.Address)
-		if err := client.DemoteRaftPeer(ctx, server.NodeID); err != nil {
-			if IsBenignDemoteError(err) {
-				logger.V(1).Info("Green peer already non-voter during consensus repair", "node_id", server.NodeID, "address", server.Address)
-				continue
-			}
+		err := client.DemoteRaftPeer(ctx, server.NodeID)
+		if IsBenignDemoteError(err) {
+			logger.V(1).Info("Green peer already non-voter during consensus repair", "node_id", server.NodeID, "address", server.Address)
+			continue
+		}
+		if err != nil {
 			return fmt.Errorf("failed to demote Green peer %q to non-voter during consensus repair: %w", server.NodeID, err)
 		}
 	}
@@ -351,33 +324,31 @@ func repairBlueGreenConsensus(
 	return nil
 }
 
-// raftQuorum returns the majority size for a voter set of the given size.
-func raftQuorum(replicas int32) int {
-	if replicas <= 0 {
-		return 1
+func (cfg *ExecutorConfig) requireBlueQuorum(config *portopenbao.RaftConfigurationResponse) error {
+	peers := 0
+	for _, server := range config.Config.Servers {
+		if cfg.isBlueServer(server) {
+			peers++
+		}
 	}
-	return int(replicas)/2 + 1
+	replicas := cfg.blueReplicaCount()
+	required := max(1, int(replicas)/2+1)
+	if peers < required {
+		return fmt.Errorf(
+			"refusing consensus repair: %d Blue peers remain in the Raft configuration, need %d of %d for quorum",
+			peers, required, replicas)
+	}
+	return nil
 }
 
 // RunBlueGreenPromoteGreenVoters promotes Green peers to voters under the Blue
 // leader.
 func RunBlueGreenPromoteGreenVoters(ctx context.Context, logger logr.Logger, cfg *ExecutorConfig) error {
-	blueLeaderURL, err := FindLeader(ctx, cfg, cfg.BlueRevision)
-	if err != nil {
-		return fmt.Errorf("failed to find Blue leader: %w", err)
-	}
-	logger.Info("Blue leader found", "blue_leader_url", blueLeaderURL)
-
-	factory, cleanup, err := NewOpenBaoClientFactory(cfg)
+	client, cleanup, err := openBlueLeader(ctx, logger, cfg)
 	if err != nil {
 		return err
 	}
 	defer cleanup()
-
-	client, err := NewAuthenticatedClient(ctx, cfg, factory, blueLeaderURL)
-	if err != nil {
-		return fmt.Errorf("failed to create OpenBao client: %w", err)
-	}
 
 	config, err := client.ReadRaftConfiguration(ctx)
 	if err != nil {
@@ -410,7 +381,7 @@ func RunBlueGreenPromoteGreenVoters(ctx context.Context, logger logr.Logger, cfg
 		}
 
 		logger.V(1).Info("Promoting Green pod to voter", "pod_name", greenPodName)
-		alreadyVoter, err := promoteRaftPeerAndVerify(ctx, client, greenPodName)
+		alreadyVoter, err := promoteRaftPeerAndVerify(ctx, client, greenPodName, promotionVerificationPolicy())
 		if err != nil {
 			return fmt.Errorf("failed to promote Green pod %q to voter: %w", greenPodName, err)
 		}
@@ -438,7 +409,8 @@ func RunBlueGreenDemoteBlueNonVotersStepDown(ctx context.Context, logger logr.Lo
 	}
 	defer cleanup()
 
-	client, err := EnsureGreenLeaderBySteppingDownBlue(ctx, logger, cfg, factory, leaderURL)
+	client, err := EnsureGreenLeaderBySteppingDownBlueWithFuncs(ctx, logger, cfg, leaderURL, RetryPolicy{},
+		leaderClientResolver(cfg, factory), WaitForNewLeaderURL)
 	if err != nil {
 		return err
 	}
@@ -472,41 +444,26 @@ func RunBlueGreenRemovePeers(
 	fallbackLeaderRevision string,
 	peerColor string,
 ) error {
-	leaderURL, err := FindPreferredLeaderForRevisions(
-		ctx,
-		logger,
-		cfg,
-		preferredLeaderRevision,
-		fallbackLeaderRevision,
-		"preferred",
-		"fallback",
-	)
+	policy := NewLeaderSearchPolicyForRevisions(preferredLeaderRevision, fallbackLeaderRevision, "preferred", "fallback")
+	leaderURL, err := FindLeaderWithPolicyUsing(ctx, logger, cfg, policy, FindLeader)
 	if err != nil {
 		return fmt.Errorf("failed to find leader: %w", err)
 	}
 	logger.Info("Leader found", "leader_url", leaderURL, "target_revision", revisionToRemove, "target_peers", peerColor)
 
-	factory, cleanup, err := NewOpenBaoClientFactory(cfg)
-	if err != nil {
-		return err
-	}
-	defer cleanup()
-
-	client, err := NewAuthenticatedClient(ctx, cfg, factory, leaderURL)
+	client, cleanup, err := openLeaderClient(ctx, cfg, leaderURL)
 	if err != nil {
 		return fmt.Errorf("failed to create OpenBao client: %w", err)
 	}
+	defer cleanup()
 
 	config, err := client.ReadRaftConfiguration(ctx)
 	if err != nil {
 		return fmt.Errorf("failed to read Raft configuration: %w", err)
 	}
 
+	replicas := cfg.revisionReplicas(revisionToRemove)
 	for _, server := range config.Config.Servers {
-		replicas := cfg.ClusterReplicas
-		if revisionToRemove == cfg.BlueRevision {
-			replicas = cfg.blueReplicaCount()
-		}
 		if !RaftServerMatchesRevision(server.NodeID, server.Address, cfg.ClusterName, revisionToRemove, replicas) {
 			continue
 		}

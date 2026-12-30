@@ -99,6 +99,13 @@ func IsClusterPodLeader(
 		return false, fmt.Errorf("failed to load cluster trust bundle: %w", err)
 	}
 
+	return checkPodLeadership(ctx, cluster, podName, caCert, clientFactory, opts)
+}
+
+func checkPodLeadership(
+	ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, podName string,
+	caCert []byte, clientFactory OpenBaoClientFactory, opts ClusterPodClientOptions,
+) (bool, error) {
 	apiClient, err := NewClusterPodClient(cluster, podName, caCert, clientFactory, opts)
 	if err != nil {
 		return false, err
@@ -136,15 +143,19 @@ func FindClusterLeaderPod(
 		return "", "", false
 	}
 
-	leaderPod, found = ProbeLeaderPod(ctx, logger, pods, func(ctx context.Context, pod *corev1.Pod) (bool, error) {
-		apiClient, err := NewClusterPodClient(cluster, pod.Name, caCert, clientFactory, opts)
-		if err != nil {
-			return false, err
+	for i := range pods {
+		pod := &pods[i]
+		if !eligibleLeaderProbePod(pod) {
+			continue
 		}
-		return apiClient.IsLeader(ctx)
-	})
-	if found {
-		return leaderPod, "api", true
+		leader, err := checkPodLeadership(ctx, cluster, pod.Name, caCert, clientFactory, opts)
+		if err != nil {
+			logger.V(1).Info("Leader check failed for pod", "pod", pod.Name, "error", err)
+			continue
+		}
+		if leader {
+			return pod.Name, "api", true
+		}
 	}
 
 	return "", "", false
