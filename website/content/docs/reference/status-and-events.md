@@ -12,6 +12,10 @@ verifiedBy:
   - api/v1alpha1/openbaocluster_status_types.go
   - api/v1alpha1/openbaocluster_upgrade_report.go
   - internal/app/openbaocluster/statusops/voters.go
+  - internal/app/openbaocluster/statusops/observe.go
+  - internal/app/openbaocluster/statusops/blocked_policy.go
+  - internal/app/openbaocluster/statusops/condition_upgrade.go
+  - internal/service/workload/data_claims.go
   - internal/app/openbaocluster/statusops/condition_builders.go
   - internal/service/workload/serving_voters.go
   - internal/service/workload/compute.go
@@ -66,19 +70,24 @@ the running voters and the upgrade separately.
 kubectl -n <namespace> get openbaocluster <name> -o json | jq '{
   uid: .metadata.uid, requested: .metadata.generation, observed: .status.observedGeneration,
   version: .spec.version, installed: .status.currentVersion, requestedVoters: .spec.replicas, voters: .status.voters,
-  servingVoters: .status.controllerState.servingVoters, openbao: .status.openbao, upgrade: .status.operations.upgrade,
+  openbao: .status.openbao, readers: .status.readReplicas, upgrade: .status.operations.upgrade,
   conditions: [.status.conditions[]? |
-    select(.type == "Available" or .type == "VoterTemplateCurrent" or .type == "Degraded")]
+    select(.type | IN("Available", "Degraded", "VoterTemplateCurrent", "VoterStorageReady", "Upgrading"))]
 }'
 {{< /command >}}
 
 1. Compare `status.observedGeneration` with `metadata.generation`. Check the `observedGeneration` on
    each condition you use. If either generation is missing or differs, wait for a current observation.
    Matching generations alone do not prove that the workload has converged.
-2. Check `Available` and `Degraded`. Use `status.phase` for context. Its possible values are
-   `Initializing`, `Running`, `Upgrading`, `BackingUp` and `Failed`.
-3. To verify a rollout, check `VoterTemplateCurrent` and compare the ready and updated counts with
-   `spec.replicas`. A voter can use the new template before it becomes Ready.
+2. Check `Available` and `Degraded`. During a pause the operator reports both as `Unknown`
+   and clears the live voter and reader counts. The previous phase can remain visible.
+3. To verify a rollout, check `VoterTemplateCurrent` and `VoterStorageReady`. Compare the ready and
+   updated counts with `spec.replicas`. A voter can use the new template before it becomes Ready.
+4. If you request read replicas, [check the read pool](../../configure/read-replicas/#read-pool-status)
+   separately. Availability describes voters only.
+
+Use `status.phase` for context. Its possible values are `Initializing`, `Running`, `Upgrading`,
+`BackingUp` and `Failed`. A phase alone cannot confirm that a rollout has finished.
 
 ### Active voters
 
@@ -92,7 +101,10 @@ the operator also checks more often for up to one normal interval after `VoterTe
 If the request has to wait for an upgrade, that interval starts when the upgrade finishes.
 Reconciliation can take longer. A partition retained from the previous operator does not trigger faster checks.
 
-For example, if you request three voters while five still serve, `Available=True` means all five are Ready.
+For example, an upgrade can commit to five voters before you request a reduction to three.
+The operator reports five in `status.operations.upgrade.active.voterReplicas` and
+`status.voters.publishedReplicas`. The new request sets `spec.replicas` to three. At this point,
+`Available=True` means all five voters are Ready.
 If two lose readiness, `Available=False` once the Pod and StatefulSet counts agree.
 While the counts disagree, `Available` is `Unknown` and `voters.readyReplicas` is absent.
 
@@ -102,12 +114,12 @@ not establish which pool serves. If an earlier operator used BlueGreen,
 [verify the switch](../../operate/upgrade-operator/#switch-to-rollingupdate-before-upgrading)
 before upgrading the operator. Never edit status to select a pool.
 
-A Ready voter can run an earlier Pod revision. To check adoption, Health compares the published count,
+A Ready voter can run an earlier Pod revision. To check adoption, the operator compares the published count,
 generation, version, restart annotation, and image with the request. It uses `openbao.org/voter-template-source`
 on the StatefulSet to identify the requested image even when verification resolves a tag to a digest.
 A digest alone cannot identify the original tag. Do not edit the annotation.
 
-When Health cannot match the publication to the request, it leaves `voters.updatedReplicas` unset and
+When the operator cannot match the publication to the request, it leaves `voters.updatedReplicas` unset and
 reports `VoterTemplateCurrent=Unknown`. If a verified switch left voters on an earlier revision behind
 a full partition, `VoterTemplateCurrent=False` with reason `VoterTemplateRetained` indicates a deliberate
 hold. [Check the retained voter revision](../../operate/upgrades/#check-a-retained-voter-revision)
@@ -115,6 +127,7 @@ before planning a separate rollout.
 
 | Field under `status` | What the operator observed |
 | --- | --- |
+| `voters.publishedReplicas` | Replica count in the serving StatefulSet. Check Raft membership separately. |
 | `voters.readyReplicas` | Ready Pods in the serving StatefulSet, confirmed against its current status |
 | `voters.updatedReplicas` | Pods on the published revision and OpenBao image. Absent until the publication matches the requested generation and count. |
 | `openbao.initialized` | True after confirmed initialization. Before confirmation, false requires every active voter to report that it is uninitialized. |
@@ -133,8 +146,9 @@ versions. It can also be absent when a label cannot distinguish a prerelease fro
 Read `status.operations.upgrade` and match the cluster UID and the full `executionID` before attributing an
 outcome to a request. The accepted `targetVersion` can differ from a newer edit to `spec.version`.
 
-- `active` identifies the current rolling attempt. Its `stage` is `UpdatingVoters`. Check the StatefulSet
-  and Pod revisions to see how far the rollout has progressed.
+- `active` identifies the current attempt. Its ID stays the same through preparation, the snapshot and
+  voter replacement. The operator adds `voterReplicas` when it commits to the rollout size.
+  `startedAt` records the start of the rollout when known. It can be absent during preparation.
 - `last` retains one confirmed outcome. A rolling attempt can be `Succeeded`, `Failed`, or `Cancelled`.
   A retry gets a new ID, so a failed attempt can appear under `last` while the retry is active.
   A BlueGreen outcome such as `RolledBack` describes an earlier operator's attempt.
@@ -142,7 +156,13 @@ outcome to a request. The accepted `targetVersion` can differ from a newer edit 
   ignored the request. Check the execution ID and [retry Events](../../operate/upgrades/#recover-a-held-rolling-failure)
   to confirm that a new attempt started.
 
-An older checkpoint or a preparatory snapshot can lack an execution identity or a confirmed target.
+| `active.stage` | What to check |
+| --- | --- |
+| `Preparing` | Compare the accepted version with the request. The operator can still be checking a replacement request or stopping an earlier snapshot. |
+| `TakingSnapshot` | Check the pre-upgrade snapshot Job. The operator waits for the required snapshot before it replaces a voter. |
+| `UpdatingVoters` | Compare the published voter count, Pod revisions and observed OpenBao version with the accepted target. |
+
+An older checkpoint can lack an execution identity or a confirmed target.
 An absent report does not prove that the cluster is idle. Use the documented checks for the operation
 you want to perform. For backups, inspect `status.backup.latestSnapshot` and compare the snapshot with
 the restore test recorded under `status.backup.restoreTest`. A successful backup does not prove a restore.
@@ -179,11 +199,13 @@ the restore test recorded under `status.backup.restoreTest`. A successful backup
 | `Upgrading` | Upgrade orchestration is active, idle, or failed |
 | `BackingUp` | Backup orchestration is active or idle |
 | `BackupConfigurationReady` | Operator-known backup authentication, storage, identity, and egress prerequisites |
-| `StorageConfigured` | A consistent voter StorageClass is configured or resolved; not proof that a resize completed |
-| `ReadReplicaStorageConfigured` | Equivalent storage selection for the read-replica pool |
+| `StorageConfigured` | Voter claims use a consistent StorageClass selection |
+| `VoterStorageReady` | Every requested voter has a bound data claim at the requested size with no expansion or filesystem restart pending |
+| `ReadReplicaStorageConfigured` | Read-replica claims use a consistent StorageClass selection |
+| `ReadReplicaStorageReady` | All requested readers meet the same claim checks as voters |
 | `ReadReplicasReady` | Desired read-replica Pods are Ready |
 | `ReadServingAvailable` | An observed read replica can serve reads for the validated OpenBao version |
-| `ReadReplicasRegistered` | The observed non-voter count matches the requested steady read pool size |
+| `ReadReplicasRegistered` | Raft identifies every requested reader as a non-voter |
 | `RaftMembershipReady` | The same registration check for existing clients. True when no read replicas are requested. |
 | `ReadReplicasAutopilotHealthy` | Autopilot reports healthy read-replica peers |
 | `Degraded` | A workload, operation, or configuration problem needs attention |

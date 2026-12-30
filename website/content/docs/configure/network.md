@@ -11,7 +11,7 @@ verifiedBy:
   - internal/service/networking/policy_build.go
   - internal/service/networking/policy_rules.go
   - internal/service/networking/api_server_network.go
-  - internal/controller/openbaocluster/status_api_server_network.go
+  - internal/app/openbaocluster/api_server_network.go
 ---
 
 The operator renders ingress-and-egress NetworkPolicies for OpenBao workload pods and lifecycle Job pods, then adds

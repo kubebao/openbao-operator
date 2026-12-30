@@ -9,6 +9,9 @@ verifiedBy:
   - internal/app/openbaocluster/infra_read_replica_cleanup.go
   - internal/app/openbaocluster/infra_scale_down.go
   - internal/app/openbaocluster/storage.go
+  - internal/app/openbaocluster/statusops/observe.go
+  - internal/app/openbaocluster/statusops/condition_builders.go
+  - internal/service/workload/data_claims.go
   - internal/service/networking/services.go
   - internal/platform/resourceidentity/names.go
   - internal/service/upgrade/rolling/read_replicas.go
@@ -73,22 +76,32 @@ the main public Service.
 | --- | --- |
 | `ReadReplicasReady` | The desired number of read Pods is Ready |
 | `ReadServingAvailable` | At least one Ready read Pod reports a serving health state |
-| `ReadReplicasRegistered` | The observed non-voter count matches the desired steady read pool size |
+| `ReadReplicasRegistered` | Raft identifies every requested reader as a non-voter |
 | `RaftMembershipReady` | The same check for existing clients, also true when no read replicas are requested |
 | `ReadReplicasAutopilotHealthy` | Raft Autopilot reports the read peers healthy |
-| `ReadReplicaStorageConfigured` | Read PVC count, binding, size, and StorageClass match the effective contract |
+| `ReadReplicaStorageConfigured` | The read pool uses a consistent StorageClass selection |
+| `ReadReplicaStorageReady` | Every requested reader has a bound data claim with enough capacity and no expansion or filesystem restart pending |
 
-When you request read replicas, check `ReadReplicasRegistered` and its observed generation. An unknown
-or missing result cannot confirm registration. Neither registration condition verifies voter membership
-or quorum.
+For each condition, compare `observedGeneration` with `metadata.generation`. Check the counts under
+`status.readReplicas` against `spec.readReplicas.replicas`. The operator counts only the requested
+reader ordinals. During a reduction, a departing reader cannot stand in for a missing one.
+
+The operator reports `readyReplicas`, `registeredReplicas` and `healthyReplicas` independently.
+A zero count means no reader met that check. A missing count means the operator could not confirm the value,
+or you requested no readers. For example, the Pods can be Ready while the operator cannot read Raft
+membership. Registration alone cannot confirm voter membership or quorum.
 
 {{< command label="inspect" title="Inspect read-replica status" >}}
 kubectl -n <namespace> get openbaocluster <name> \
-  -o jsonpath='{.status.readReplicas}{"\n"}{range .status.conditions[*]}{.type}={.status}{"\t"}{.reason}{"\n"}{end}'
+  -o json | jq '{
+    generation: .metadata.generation,
+    readers: .status.readReplicas,
+    conditions: [.status.conditions[]? | select(.type | startswith("Read"))]
+  }'
 {{< /command >}}
 
-Treat `Unknown` as missing evidence, not success. Inspect the read StatefulSet, Pods, PVCs, Raft membership, and
-Autopilot state before sending production traffic to the pool.
+If a check stays `Unknown`, inspect the read StatefulSet, Pods, claims, Raft membership and Autopilot
+state before sending production traffic to the pool.
 
 ## Understand day-2 behavior
 

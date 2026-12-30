@@ -11,8 +11,9 @@ verifiedBy:
   - internal/app/openbaocluster/storage.go
   - internal/app/openbaocluster/storage_pvc.go
   - internal/app/openbaocluster/storage_resize_restart.go
-  - internal/controller/openbaocluster/status_audit_file_storage.go
-  - internal/controller/openbaocluster/status_condition_builders.go
+  - internal/app/openbaocluster/statusops/storage_readiness.go
+  - internal/app/openbaocluster/statusops/condition_builders.go
+  - internal/service/workload/data_claims.go
   - internal/service/bootstrap/audit_file_storage.go
   - internal/service/workload/statefulset_builder_containers.go
   - internal/service/workload/statefulset_builder_spec.go
@@ -306,9 +307,16 @@ See [Blocked audit devices](https://openbao.org/docs/audit/#blocked-audit-device
      -o jsonpath='{range .status.conditions[*]}{.type}={.status}{"\t"}{.reason}{"\t"}{.message}{"\n"}{end}'
    {{< /command >}}
 
-`StorageConfigured=True` confirms the effective voter StorageClass is resolved and consistent. It does not prove
-requested capacity or filesystem expansion completed. `AuditFileStorageReady=True` confirms the audit claim is Bound,
-RWX, and mounted by the generated workload. A configured audit claim that is not ready blocks Hardened
-`ProductionReady`; it does not independently determine Pod availability.
+Check the conditions for the current generation.
+
+- `StorageConfigured=True` confirms that the operator resolved a consistent voter StorageClass.
+- `VoterStorageReady=True` confirms that every requested voter has a bound data claim that meets the
+  class and capacity requirements. No expansion or filesystem restart is pending on these claims.
+  A retained claim for a removed voter cannot satisfy the check for a missing voter.
+- If you request read replicas, check `ReadReplicaStorageConfigured` and `ReadReplicaStorageReady`
+  for that pool.
+- `AuditFileStorageReady=True` confirms the audit claim is Bound, supports ReadWriteMany and is mounted
+  by the generated workload. A configured audit claim that is still pending blocks Hardened
+  `ProductionReady`. Check Pod availability separately.
 
 Continue with [server runtime configuration](../server/).

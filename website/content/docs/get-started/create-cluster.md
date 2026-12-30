@@ -10,7 +10,7 @@ verifiedBy:
   - api/v1alpha1/openbaocluster_status_types.go
   - config/policy/openbao-validate-openbaocluster.yaml
   - internal/controller/openbaocluster/security_events.go
-  - internal/controller/openbaocluster/status_user_access_bootstrap.go
+  - internal/app/openbaocluster/statusops/user_access_bootstrap.go
 ---
 
 Create a disposable Development cluster for evaluation. Do not create a production cluster until its entire

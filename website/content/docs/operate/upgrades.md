@@ -455,10 +455,11 @@ and for the StatefulSet controller to observe that template. The Bao container i
 image recorded by workload reconciliation, including a verified digest when image verification succeeds.
 If the image differs or the resolved-image annotation is missing, the retry waits for workload reconciliation.
 
-The operator records each rolling attempt in `status.upgrade.executionID`. For the active attempt and the
-last outcome, read [upgrade attempts](../../reference/status-and-events/#upgrade-attempts). Treat each ID as opaque.
-Controller restarts preserve it. Starting a new upgrade or retrying a failed rollout creates a new execution ID,
-so a retained leader step-down Job cannot satisfy a later attempt.
+Use `status.operations.upgrade.active.executionID` to follow an accepted attempt from preparation through
+voter replacement. For the last outcome, check `status.operations.upgrade.last`.
+Treat each [execution ID](../../reference/status-and-events/#upgrade-attempts) as opaque.
+Controller restarts preserve it. A new attempt gets a new ID, so a retained leader step-down Job cannot
+satisfy a later attempt. The controller can store a longer internal identifier in `status.upgrade.executionID`.
 If the target voter has a step-down Job, the operator waits for it to finish even if leadership has moved.
 If the voter is already a follower and has no step-down Job, the operator skips this step.
 
