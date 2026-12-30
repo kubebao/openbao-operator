@@ -79,8 +79,11 @@ func (m *Manager) acceptLateSnapshot(ctx context.Context, c *api.OpenBaoCluster)
 		return nil
 	}
 	sts, err := m.snapshotSource(ctx, c)
-	if err != nil || sts == nil {
+	if err != nil {
 		return err
+	}
+	if sts == nil {
+		return m.retireLostSnapshot(ctx, c, nil)
 	}
 	target, err := portworkload.RollingTarget(sts)
 	if err != nil {
@@ -208,17 +211,17 @@ func (m *Manager) keepPreparedSnapshot(ctx context.Context, c *api.OpenBaoCluste
 	if err != nil {
 		return false, err
 	}
-	sourceLost := c.Status.Upgrade != nil && target == ""
-	if !sourceLost && !p.SnapshotStopping && target == p.TargetHash && (policy == "" || policy == p.SnapshotPolicy) {
+	if c.Status.Upgrade != nil && target == "" {
+		if err := m.retireLostSnapshot(ctx, c, p); err != nil {
+			return false, err
+		}
+		return false, m.savePreparation(ctx, c, nil)
+	}
+	if !p.SnapshotStopping && target == p.TargetHash && (policy == "" || policy == p.SnapshotPolicy) {
 		return true, nil
 	}
 	if pending, err := m.stopPreparedSnapshot(ctx, c, p); err != nil || pending {
 		return false, err
-	}
-	if sourceLost {
-		// A voter has already changed. Drain the Job before retrying,
-		// without claiming a recovery point for the original pool.
-		return false, m.savePreparation(ctx, c, nil)
 	}
 	return true, m.replaceSnapshot(ctx, c, p, target, policy)
 }
@@ -243,13 +246,17 @@ func (m *Manager) stopPreparedSnapshot(ctx context.Context, c *api.OpenBaoCluste
 	if err != nil || snapshot.JobStateFromBatchJob(job) != snapshot.JobStateRunning {
 		return false, err
 	}
-	next := *p
-	next.SnapshotStopping = true
-	next.SnapshotUID = string(job.UID)
-	if err := m.savePreparation(ctx, c, &next); err != nil {
+	if err := m.markSnapshotStopping(ctx, c, p, job); err != nil {
 		return false, err
 	}
 	return true, m.setSnapshotCleanup(ctx, job, drainReservedSnapshot)
+}
+
+func (m *Manager) markSnapshotStopping(ctx context.Context, c *api.OpenBaoCluster, p *api.RollingPreparation, job *batchv1.Job) error {
+	next := *p
+	next.SnapshotStopping = true
+	next.SnapshotUID = string(job.UID)
+	return m.savePreparation(ctx, c, &next)
 }
 
 func (m *Manager) saveSnapshotObservation(ctx context.Context, c *api.OpenBaoCluster, job *batchv1.Job, complete bool) error {

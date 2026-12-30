@@ -546,6 +546,16 @@ func TestLateSnapshotLosesSourceDuringRetry(t *testing.T) {
 			require.NoError(t, err)
 			require.Nil(t, after)
 
+			// A queued transition can already own a different Job at this generation.
+			unrelated := job.DeepCopy()
+			unrelated.Spec.ActiveDeadlineSeconds = nil
+			unrelated.Name = snapshotJobPrefix(c) + "2"
+			require.NotEqual(t, job.Name, unrelated.Name)
+			unrelated.UID, unrelated.ResourceVersion = "queued", ""
+			unrelated.Annotations[constants.AnnotationSnapshotTransition] = resumedSnapshotPrefix(c, &api.UpgradeProgress{FromVersion: c.Spec.Version, TargetVersion: "2.5.0"}) + "2"
+			require.NoError(t, m.client.Create(ctx, unrelated))
+			unrelated.Status = batchv1.JobStatus{Conditions: []batchv1.JobCondition{{Type: batchv1.JobFailed, Status: corev1.ConditionTrue}}}
+			require.NoError(t, m.client.Status().Update(ctx, unrelated))
 			prepare := func() bool {
 				t.Helper()
 				require.NoError(t, m.client.Get(ctx, client.ObjectKeyFromObject(c), c))
@@ -562,16 +572,55 @@ func TestLateSnapshotLosesSourceDuringRetry(t *testing.T) {
 			require.False(t, prepare(), "do not reset a second voter while an earlier Job runs")
 			require.False(t, prepare(), "a restart must still wait for the worker")
 			require.NoError(t, m.client.Get(ctx, client.ObjectKeyFromObject(job), job))
+			require.NotNil(t, job.Spec.ActiveDeadlineSeconds, "drain even a Pending orphan")
+			require.EqualValues(t, 1, *job.Spec.ActiveDeadlineSeconds)
 			job.Status = batchv1.JobStatus{Conditions: []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}}}
 			require.NoError(t, m.client.Status().Update(ctx, job))
 			if !prepare() {
 				require.True(t, prepare(), "retire obsolete work rather than wait for a lost source")
 			}
 			require.Nil(t, c.Status.RollingPreparation())
-			var jobs batchv1.JobList
-			require.NoError(t, m.client.List(ctx, &jobs, client.InNamespace(c.Namespace)))
-			require.Len(t, jobs.Items, 1)
-			require.Equal(t, job.UID, jobs.Items[0].UID)
+			require.NoError(t, m.ScheduleSnapshotCleanup(ctx, c))
+			uid := job.UID
+			require.NoError(t, m.client.Get(ctx, client.ObjectKeyFromObject(job), job))
+			require.Equal(t, uid, job.UID)
+			require.NotNil(t, job.Spec.TTLSecondsAfterFinished, "retire the obsolete Job even without a receipt")
+			require.NoError(t, m.client.Get(ctx, client.ObjectKeyFromObject(unrelated), unrelated))
+			require.Nil(t, unrelated.Spec.TTLSecondsAfterFinished)
+			require.Nil(t, unrelated.Spec.ActiveDeadlineSeconds)
 		})
 	}
+}
+
+// An old controller could mark the generation-only name before recording a
+// receipt. Only the exact transition may put a deadline on that worker.
+func TestLostSnapshotMatchesOnlyItsOwnTransition(t *testing.T) {
+	ctx := t.Context()
+	m, c, _, scoped := lateRecovery(t, true, false)
+	require.NoError(t, m.client.Delete(ctx, scoped))
+	c.Status.SetRollingPreparation(nil)
+	require.NoError(t, m.client.Status().Update(ctx, c))
+	old := scoped.DeepCopy()
+	old.UID, old.ResourceVersion, old.Name = "legacy-job", "", snapshotJobPrefix(c)+"2"
+	old.Spec.ActiveDeadlineSeconds = nil
+	old.Annotations[constants.AnnotationSnapshotTransition] = "queued"
+	require.NoError(t, m.client.Create(ctx, old))
+	require.NoError(t, m.retireLostSnapshot(ctx, c, nil))
+	require.NoError(t, m.reader.Get(ctx, client.ObjectKeyFromObject(old), old))
+	require.Nil(t, old.Spec.ActiveDeadlineSeconds)
+	require.Nil(t, old.Spec.TTLSecondsAfterFinished)
+
+	old.Annotations[constants.AnnotationSnapshotTransition] = scoped.Name
+	require.NoError(t, m.client.Update(ctx, old))
+	stale := c.DeepCopy()
+	stale.Generation--
+	require.Error(t, m.retireLostSnapshot(ctx, stale, &api.RollingPreparation{SnapshotJob: old.Name, SnapshotUID: string(old.UID)}))
+	require.Error(t, m.retireLostSnapshot(ctx, c, &api.RollingPreparation{SnapshotJob: old.Name, SnapshotUID: "replaced"}))
+	require.NoError(t, m.reader.Get(ctx, client.ObjectKeyFromObject(old), old))
+	require.Nil(t, old.Spec.ActiveDeadlineSeconds)
+	require.ErrorIs(t, m.retireLostSnapshot(ctx, c, nil), errSnapshotPending)
+	require.NoError(t, m.reader.Get(ctx, client.ObjectKeyFromObject(old), old))
+	require.NotNil(t, old.Spec.ActiveDeadlineSeconds)
+	require.EqualValues(t, 1, *old.Spec.ActiveDeadlineSeconds)
+	require.NotNil(t, old.Spec.TTLSecondsAfterFinished)
 }
