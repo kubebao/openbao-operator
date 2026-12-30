@@ -1,6 +1,7 @@
 package workload
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -450,7 +451,7 @@ func (m *Manager) checkRollingImages(ctx context.Context, template voterTemplate
 	sts := template.sts
 	firstRelease := semver.SameVersion(template.version, currentVersion) && template.frozenAtCurrentRevision()
 	currentImage := ""
-	confirmed := false
+	sameVersion := firstRelease
 	err := m.checkPoolPods(ctx, sts, func(ordinal int32, pod *corev1.Pod) bool {
 		image, registered := observedPodImage(sts, pod, currentVersion)
 		if image == "" {
@@ -458,24 +459,22 @@ func (m *Manager) checkRollingImages(ctx context.Context, template voterTemplate
 		}
 		switch pod.Labels[appsv1.StatefulSetRevisionLabel] {
 		case sts.Status.CurrentRevision:
-			if currentImage != "" && image != currentImage {
-				return false
-			}
-			currentImage = image
+			currentImage = cmp.Or(currentImage, image)
+			return image == currentImage
 		case sts.Status.UpdateRevision:
 			if firstRelease || image != template.image {
 				return false
 			}
-			confirmed = confirmed || registered && template.ordinalReleased(ordinal)
+			sameVersion = sameVersion || registered && template.ordinalReleased(ordinal)
+			return true
 		default:
 			return false
 		}
-		return true
 	})
 	if err != nil {
 		return err
 	}
-	if currentImage == "" || (currentImage != template.image && !firstRelease && !confirmed) {
+	if currentImage == "" || (currentImage != template.image && !sameVersion) {
 		return portworkload.ErrVoterTemplateRolloutPending
 	}
 	return nil
