@@ -122,7 +122,7 @@ func TestReaderObservationDependencies(t *testing.T) {
 			"example-read-1": {Status: "non-voter", Healthy: true},
 		}},
 	}
-	state, err := GatherState(t.Context(), logr.Discard(), reader, nil, membership, c, nil)
+	state, err := (Dependencies{Reader: reader, MembershipRuntime: membership}).GatherState(t.Context(), logr.Discard(), c)
 	require.NoError(t, err)
 	require.False(t, state.ReadReplicaReadinessKnown)
 	require.True(t, state.ReadReplicaMembershipKnown)
@@ -131,7 +131,7 @@ func TestReaderObservationDependencies(t *testing.T) {
 	require.EqualValues(t, 1, state.ReadReplicaHealthyReplicas)
 
 	ready := fake.NewClientBuilder().WithObjects(sts).Build()
-	state, err = GatherState(t.Context(), logr.Discard(), ready, nil, fakeMembershipRuntime{err: down}, c, nil)
+	state, err = (Dependencies{Reader: ready, MembershipRuntime: fakeMembershipRuntime{err: down}}).GatherState(t.Context(), logr.Discard(), c)
 	require.NoError(t, err)
 	require.True(t, state.ReadReplicaReadinessKnown)
 	require.False(t, state.ReadReplicaMembershipKnown)
@@ -349,7 +349,7 @@ func TestReaderSourcesDoNotRequireEachOther(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			reader := fake.NewClientBuilder().Build()
-			state, err := GatherState(t.Context(), logr.Discard(), reader, nil, tc.membership, c, nil)
+			state, err := (Dependencies{Reader: reader, MembershipRuntime: tc.membership}).GatherState(t.Context(), logr.Discard(), c)
 			require.NoError(t, err)
 			require.True(t, state.ReadReplicaReadinessKnown)
 			require.Zero(t, state.ReadReplicaReadyReplicas)
@@ -408,7 +408,7 @@ func TestReaderTemplateFollowsPublishedRequest(t *testing.T) {
 			c, sts, p0, p1 := publishedReaderFixture()
 			tc.change(sts, p1)
 			k := fake.NewClientBuilder().WithObjects(sts, p0, p1).Build()
-			state, err := GatherState(t.Context(), logr.Discard(), k, nil, nil, c, nil)
+			state, err := (Dependencies{Reader: k}).GatherState(t.Context(), logr.Discard(), c)
 			require.NoError(t, err)
 			applyAllConditions(c, state, nil, metav1.Now())
 			got := findCondition(t, c, "ReadReplicaTemplateCurrent")
@@ -459,7 +459,7 @@ func TestReaderWithdrawalAndSharedCache(t *testing.T) {
 				b.WithObjects(set)
 			}
 			k := b.Build()
-			state, err := GatherState(t.Context(), logr.Discard(), k, nil, nil, c, nil)
+			state, err := (Dependencies{Reader: k}).GatherState(t.Context(), logr.Discard(), c)
 			require.NoError(t, err)
 			require.Equal(t, tc.cache, state.sharedACMECacheRequirement(c) == metav1.ConditionTrue)
 			applyAllConditions(c, state, nil, metav1.Now())
@@ -503,7 +503,7 @@ func TestReaderTemplateRequiresOnePublication(t *testing.T) {
 					return nil
 				},
 			}).Build()
-			state, err := GatherState(t.Context(), logr.Discard(), cached, nil, nil, c, direct)
+			state, err := (Dependencies{Reader: cached, PoolReader: direct}).GatherState(t.Context(), logr.Discard(), c)
 			require.NoError(t, err)
 			require.Equal(t, 2, reads)
 			require.False(t, state.ReadReplicaReadinessKnown)
@@ -511,7 +511,7 @@ func TestReaderTemplateRequiresOnePublication(t *testing.T) {
 		})
 	}
 	c.Status.EnsureInstallation().Readers = &api.InstalledPool{StatefulSetUID: "retired"}
-	state, err := GatherState(t.Context(), logr.Discard(), cached, nil, nil, c, cached)
+	state, err := (Dependencies{Reader: cached, PoolReader: cached}).GatherState(t.Context(), logr.Discard(), c)
 	require.NoError(t, err)
 	require.Equal(t, metav1.ConditionUnknown, state.readerTemplateCondition(c, 2).Status, "recovery has not bound the new reader set")
 }
@@ -528,7 +528,7 @@ func TestReaderTemplateRetainsAcceptedStartupProbe(t *testing.T) {
 	k := fake.NewClientBuilder().WithObjects(set, p0, p1).Build()
 	check := func(want metav1.ConditionStatus) {
 		t.Helper()
-		state, err := GatherState(t.Context(), logr.Discard(), k, nil, nil, c, nil)
+		state, err := (Dependencies{Reader: k}).GatherState(t.Context(), logr.Discard(), c)
 		require.NoError(t, err)
 		require.Equal(t, want, state.readerTemplateCondition(c, 2).Status)
 	}
@@ -565,7 +565,7 @@ func TestReaderTemplateWithIncompleteEvidence(t *testing.T) {
 					return nil
 				},
 			}).Build()
-			state, err := GatherState(t.Context(), logr.Discard(), k, nil, nil, c, nil)
+			state, err := (Dependencies{Reader: k}).GatherState(t.Context(), logr.Discard(), c)
 			require.NoError(t, err)
 			require.True(t, state.ReadReplicaReadinessKnown)
 			require.EqualValues(t, 2, state.ReadReplicaReadyReplicas)
@@ -590,7 +590,7 @@ func TestACMECacheUnknownReaderTopology(t *testing.T) {
 			return k.Get(ctx, key, obj, opts...)
 		},
 	}).Build()
-	state, err := GatherState(t.Context(), logr.Discard(), k, nil, nil, c, nil)
+	state, err := (Dependencies{Reader: k}).GatherState(t.Context(), logr.Discard(), c)
 	require.NoError(t, err)
 	got, applies := state.EvaluateACMECacheReadiness(t.Context(), k, c)
 	require.True(t, applies)

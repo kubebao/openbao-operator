@@ -174,9 +174,7 @@ func NewRuntimeApplications(config RuntimeApplicationsConfig) *Applications {
 				if err != nil {
 					return nil, err
 				}
-				observer, ok := actions.(interface {
-					Health(ctx context.Context) (*portopenbao.HealthStatus, error)
-				})
+				observer, ok := actions.(StatusPodObserver)
 				if !ok {
 					return nil, fmt.Errorf("OpenBao client for pod %s does not expose health observation", podName)
 				}

@@ -55,7 +55,7 @@ func TestGatherStateConfirmsPublicationWithDirectReader(t *testing.T) {
 			return k.List(ctx, list, opts...)
 		},
 	}).Build()
-	state, err := GatherState(t.Context(), logr.Discard(), cached, nil, nil, c, direct)
+	state, err := (Dependencies{Reader: cached, PoolReader: direct}).GatherState(t.Context(), logr.Discard(), c)
 	require.NoError(t, err)
 	require.Equal(t, 2, reads)
 	require.Equal(t, 1, lists)
@@ -114,7 +114,7 @@ func TestGatherState_CollectsDataPVCStorageClasses(t *testing.T) {
 	foreign.Name = "data-example-read-2"
 	foreign.Annotations = nil
 	reader := fake.NewClientBuilder().WithScheme(scheme).WithObjects(cluster, dataPVC, otherPVC, pending, bound, foreign).Build()
-	state, err := GatherState(context.Background(), logr.Discard(), reader, nil, nil, cluster, nil)
+	state, err := (Dependencies{Reader: reader}).GatherState(context.Background(), logr.Discard(), cluster)
 	require.NoError(t, err)
 	require.Equal(t, 1, state.voterClaims.count)
 	require.Equal(t, 2, state.readerClaims.count)
@@ -171,7 +171,7 @@ func TestGatherState_ObservesReadServingAndMembership(t *testing.T) {
 		},
 	}
 
-	state, err := GatherState(context.Background(), logr.Discard(), reader, factory, membership, cluster, nil)
+	state, err := (Dependencies{Reader: reader, PodObserverFactory: factory, MembershipRuntime: membership}).GatherState(context.Background(), logr.Discard(), cluster)
 	require.NoError(t, err)
 	require.True(t, state.ReadReplicaReadinessKnown)
 	require.EqualValues(t, 2, state.ReadReplicaReadyReplicas)
@@ -232,7 +232,7 @@ func TestGatherStateUsesOnlyRegisteredVoters(t *testing.T) {
 	reader := fake.NewClientBuilder().WithScheme(scheme).WithObjects(blue, green, bluePod, greenPod).Build()
 	checkVoters := func(t *testing.T, want *appsv1.StatefulSet, wantPod *corev1.Pod) {
 		t.Helper()
-		state, err := GatherState(t.Context(), logr.Discard(), reader, nil, nil, cluster, nil)
+		state, err := (Dependencies{Reader: reader}).GatherState(t.Context(), logr.Discard(), cluster)
 		require.NoError(t, err)
 		require.NotNil(t, state.StatefulSet)
 		require.Equal(t, want.Name, state.StatefulSet.Name)

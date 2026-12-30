@@ -120,7 +120,7 @@ func (a *Applications) GatherStatusState(
 	if a == nil {
 		return nil, fmt.Errorf("status application is required")
 	}
-	return GatherStatusState(ctx, logger, a.config.StatusDependencies, cluster)
+	return a.config.StatusDependencies.GatherState(ctx, logger, cluster)
 }
 
 // HandleDeletion executes the application-owned deletion workflow.

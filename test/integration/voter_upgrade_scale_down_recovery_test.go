@@ -666,7 +666,8 @@ func TestReadReplicaTemplateAdoption(t *testing.T) {
 	check := func(want metav1.ConditionStatus) {
 		t.Helper()
 		report := c.DeepCopy()
-		state, err := app.GatherStatusState(ctx, logr.Discard(), app.StatusDependencies{Reader: f.operator, PoolReader: f.operator}, report)
+		sources := app.StatusDependencies{Reader: f.operator, PoolReader: f.operator}
+		state, err := sources.GatherState(ctx, logr.Discard(), report)
 		require.NoError(t, err)
 		app.ApplyStatusPolicy(logr.Discard(), app.StatusPolicyInput{Cluster: report, Original: c, State: state, Now: metav1.Now()})
 		for k, status := range map[api.ConditionType]metav1.ConditionStatus{

@@ -76,7 +76,7 @@ func observePool(t *testing.T, c *api.OpenBaoCluster, fixture *StatusState) *Sta
 	for i := range fixture.Pods {
 		builder.WithObjects(&fixture.Pods[i])
 	}
-	state, err := GatherState(t.Context(), logr.Discard(), builder.Build(), nil, nil, c, nil)
+	state, err := (Dependencies{Reader: builder.Build()}).GatherState(t.Context(), logr.Discard(), c)
 	require.NoError(t, err)
 	ApplyPolicy(logr.Discard(), PolicyInput{Cluster: c, Original: c.DeepCopy(), State: state, Now: metav1.Now()})
 	return state

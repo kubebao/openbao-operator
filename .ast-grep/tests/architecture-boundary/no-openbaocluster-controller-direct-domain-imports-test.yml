@@ -3,7 +3,7 @@ valid:
   - |
     package p
     import app "github.com/kubebao/openbao-operator/internal/app/openbaocluster"
-    var _ = app.GatherStatusState
+    var _ = (*app.Applications).GatherStatusState
 invalid:
   - |
     package p

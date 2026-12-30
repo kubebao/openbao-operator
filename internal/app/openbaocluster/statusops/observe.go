@@ -41,34 +41,41 @@ type MembershipRuntime interface {
 	ReadRaftAutopilotState(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) (*portopenbao.RaftAutopilotStateResponse, error)
 }
 
-// GatherState performs API calls to observe cluster state for status computation.
-func GatherState(
-	ctx context.Context,
-	logger logr.Logger,
-	reader client.Reader,
-	podObserverFactory PodObserverFactory,
-	membershipRuntime MembershipRuntime,
-	cluster *openbaov1alpha1.OpenBaoCluster,
-	poolReader client.Reader,
+// Dependencies supplies the readers for one Health observation.
+type Dependencies struct {
+	Reader client.Reader
+	// PoolReader bypasses the cache for serving pools and their Pods.
+	// If unset, Health uses Reader for all Kubernetes observations.
+	PoolReader         client.Reader
+	PodObserverFactory PodObserverFactory
+	MembershipRuntime  MembershipRuntime
+}
+
+// GatherState observes the cluster before the status policy runs.
+func (d Dependencies) GatherState(
+	ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster,
 ) (*StatusState, error) {
+	if d.Reader == nil {
+		return nil, fmt.Errorf("status reader dependency is required")
+	}
 	state := &StatusState{}
 
-	if err := gatherBackupState(ctx, reader, cluster, state); err != nil {
+	if err := gatherBackupState(ctx, d.Reader, cluster, state); err != nil {
 		return nil, err
 	}
 
-	pools := cmp.Or(poolReader, reader)
+	pools := cmp.Or(d.PoolReader, d.Reader)
 	if err := gatherReadReplicaSet(ctx, pools, cluster, state); err != nil {
 		logger.Info("Failed to observe read-replica readiness", "error", err)
 	}
 
-	if err := gatherPVCState(ctx, reader, cluster, state); err != nil {
+	if err := gatherPVCState(ctx, d.Reader, cluster, state); err != nil {
 		return nil, err
 	}
 
-	gatherReadServingState(ctx, logger, pools, podObserverFactory, cluster, state)
-	gatherRaftMembershipState(ctx, logger, membershipRuntime, cluster, state)
-	gatherReadReplicaAutopilotHealthState(ctx, logger, membershipRuntime, cluster, state)
+	gatherReadServingState(ctx, logger, pools, d.PodObserverFactory, cluster, state)
+	gatherRaftMembershipState(ctx, logger, d.MembershipRuntime, cluster, state)
+	gatherReadReplicaAutopilotHealthState(ctx, logger, d.MembershipRuntime, cluster, state)
 
 	// A repeated cache read cannot confirm the publication across a Pod list.
 	voters, err := workload.ObserveServingVoters(ctx, pools, cluster)
