@@ -131,6 +131,11 @@ If the cluster has never used BlueGreen, go to [Check the live installation](#ch
 
 ## Check the live installation
 
+Finish all restores before the upgrade. If a target has a restore lock or a recovery hold, use the
+[restore recovery procedure](../restore/recover-uncertain/) with the previous controller. A lock from
+0.7.1 identifies a restore by name only. The new controller cannot confirm which request owns that lock.
+Do not start a restore between the check and the controller upgrade.
+
 Run the target operator's read-only check **before you apply its CRDs**. Use the same Kubernetes context
 and scope as the installation. For example, from the target source tree with the Go version in `go.mod`,
 run the following command for a cluster-wide installation.

@@ -215,3 +215,39 @@ func TestUnrecoverableResumeExplainsAbandon(t *testing.T) {
 		})
 	}
 }
+
+func TestAbandonLosesLockAfterTargetPatch(t *testing.T) {
+	t.Parallel()
+	f := newRestoreRecoveryFixture(t)
+	require.NoError(t, f.step(t))
+	f.finishAcceptedRestore(t)
+	request := f.restore(t)
+	request.Annotations = map[string]string{constants.AnnotationRestoreAcknowledge: request.Status.Execution.OperationID + "/Abandon"}
+	require.NoError(t, f.base.Update(t.Context(), request))
+	f.client = interceptor.NewClient(f.base, interceptor.Funcs{
+		Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+			if err := c.Patch(ctx, obj, patch, opts...); err != nil {
+				return err
+			}
+			if _, ok := obj.(*openbaov1alpha1.OpenBaoCluster); !ok {
+				return nil
+			}
+			live := f.cluster(t)
+			require.Empty(t, live.Annotations[constants.AnnotationRestoreHold])
+			live.Status.OperationLock.RequestUID = "other-request"
+			return c.Status().Update(ctx, live)
+		},
+	})
+	require.NoError(t, f.step(t))
+	require.True(t, f.cluster(t).Spec.Paused)
+	require.EqualValues(t, "other-request", f.cluster(t).Status.OperationLock.RequestUID)
+	blocked := f.restore(t)
+	require.Empty(t, blocked.Status.AdministratorDisposition)
+	require.Contains(t, blocked.Status.Message, "Target lock changed")
+	f.client = f.base
+	require.NoError(t, f.step(t))
+	blocked = f.restore(t)
+	require.Empty(t, blocked.Status.AdministratorDisposition)
+	require.Contains(t, blocked.Status.Message, "another operation")
+	require.EqualValues(t, "other-request", f.cluster(t).Status.OperationLock.RequestUID)
+}

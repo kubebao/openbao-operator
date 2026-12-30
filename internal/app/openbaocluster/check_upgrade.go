@@ -8,6 +8,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	api "github.com/kubebao/openbao-operator/api/v1alpha1"
+	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	"github.com/kubebao/openbao-operator/internal/service/workload"
 )
 
@@ -33,9 +34,15 @@ func CheckUpgrade(ctx context.Context, reader client.Reader, namespace string) (
 }
 
 func checkUpgradeCluster(ctx context.Context, reader client.Reader, c *api.OpenBaoCluster) error {
+	// A 0.7.1 restore lock carries only the request name. The new
+	// controller cannot distinguish the owner from a recreated request.
+	lock := c.Status.OperationLock
+	if c.Annotations[constants.AnnotationRestoreHold] != "" || (lock != nil && lock.Operation == api.ClusterOperationRestore) {
+		return fmt.Errorf("finish restore recovery with the previous operator before upgrading")
+	}
 	// Keep the preflight strict even though the controller can import a
 	// switched pool if a scheduled backup starts after this check.
-	if c.Status.BlueGreen != nil && c.Status.ServingVoters() == nil && c.Status.OperationLock != nil {
+	if c.Status.BlueGreen != nil && c.Status.ServingVoters() == nil && lock != nil {
 		return fmt.Errorf("wait for the previous operator to finish the operation before upgrading")
 	}
 	if _, err := workload.CheckRollingHandoff(ctx, reader, c); err != nil {

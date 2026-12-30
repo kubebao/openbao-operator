@@ -302,9 +302,11 @@ Install the matching `OpenBaoCluster` custom resource definition (CRD) before up
 controller. If the API server discards `status.restoreCancellationUID`, the controller keeps
 the restore finalizer. Update the CRD so the controller can retry cancellation.
 
-If you reuse a request name, compare the new request's `metadata.uid` with the UID in the target
-cluster's `status.operationLock.message`. The lock holder uses the request name, so it can be the
-same for both requests. Older lock messages can omit the UID.
+If you reuse a request name, compare the request's `metadata.uid` with `status.operationLock.requestUID`
+on the target cluster. Older controllers can record the UID in `status.operationLock.message` instead.
+The name alone cannot identify the original request. If neither field contains the UID, finish recovery
+with the previous controller [before upgrading](../upgrade-operator/#check-the-live-installation).
+Do not edit the lock or the hold to force a release.
 
 After commitment, use the [uncertain-restore recovery procedure](recover-uncertain/) when execution cannot be proved.
 Revoking permission, deleting the Job, or restarting the controller does not authorize another submission.

@@ -14,6 +14,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	api "github.com/kubebao/openbao-operator/api/v1alpha1"
+	"github.com/kubebao/openbao-operator/internal/platform/constants"
 )
 
 func TestUpgradeCheckScope(t *testing.T) {
@@ -82,4 +83,20 @@ func TestUpgradeCheckRequiresCompleteAndCurrentReads(t *testing.T) {
 			require.ErrorContains(t, err, tc.want)
 		})
 	}
+}
+
+func TestUpgradeCheckRequiresRestoreCleanup(t *testing.T) {
+	t.Parallel()
+	c := &api.OpenBaoCluster{ObjectMeta: metav1.ObjectMeta{Name: "one", Namespace: "team", UID: "first", Generation: 1}}
+	c.Status.OperationLock = &api.OperationLockStatus{Operation: api.ClusterOperationRestore, Holder: "openbaorestore/request", Message: "restore team/request"}
+	held := &api.OpenBaoCluster{ObjectMeta: metav1.ObjectMeta{Name: "two", Namespace: "team", UID: "second", Generation: 1,
+		Annotations: map[string]string{constants.AnnotationRestoreHold: "pending"}}}
+	scheme := runtime.NewScheme()
+	require.NoError(t, api.AddToScheme(scheme))
+	require.NoError(t, appsv1.AddToScheme(scheme))
+	k := fake.NewClientBuilder().WithScheme(scheme).WithObjects(c, held).Build()
+	n, err := CheckUpgrade(t.Context(), k, "")
+	require.Equal(t, 2, n)
+	require.ErrorContains(t, err, "team/one: finish restore recovery")
+	require.ErrorContains(t, err, "team/two: finish restore recovery")
 }

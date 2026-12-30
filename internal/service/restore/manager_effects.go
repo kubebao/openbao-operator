@@ -48,11 +48,11 @@ func (m *Manager) applyRestoreDecision(
 	case restoreDecisionMarkUnknown:
 		return ctrl.Result{}, m.markRestoreExecutionUnknown(ctx, restore, decision.message)
 	case restoreDecisionCreateJob:
-		if err := verifyRestoreHandoff(observation.cluster); err != nil {
-			return ctrl.Result{}, err
-		}
 		if !time.Now().Before(restorePreparationDeadline(restore.Status.Execution)) {
 			return m.failRestore(ctx, logger, restore, restorePreparationExpiredMessage)
+		}
+		if err := verifyRestoreHandoff(observation.cluster); err != nil {
+			return ctrl.Result{}, err
 		}
 		if done, err := m.renewRunningRestoreLock(ctx, logger, restore, observation.cluster); done || err != nil {
 			return ctrl.Result{}, err

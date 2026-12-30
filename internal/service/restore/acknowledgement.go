@@ -202,6 +202,15 @@ func (m *Manager) releaseAcknowledgedTarget(ctx context.Context, request *openba
 		return "Target UID differs; use Abandon after administrator recovery; the replacement will not be changed", nil
 	}
 
+	// A lock written by 0.7.1 identifies only a name. Keep the hold in
+	// place until a compatible controller has resolved that reservation.
+	expected := restoreOperationLock(request)
+	if held := cluster.Status.OperationLock; held != nil && !expected.IsHeldBy(held) {
+		if held.Operation == expected.Operation && held.Holder == expected.Holder && held.RequestUID == "" {
+			return "Cannot verify ownership of the target lock. Finish recovery with the previous operator before upgrading", nil
+		}
+		return "Target is locked by another operation. Wait for it to finish before retrying", nil
+	}
 	if action == openbaov1alpha1.RestoreAdministratorResume {
 		if blocked, err := m.resumeAcknowledgedTarget(ctx, request, cluster); blocked != "" || err != nil {
 			return blocked, err
@@ -230,19 +239,18 @@ func (m *Manager) releaseAcknowledgedTarget(ctx context.Context, request *openba
 	} else {
 		releaseErr = m.releaseRestoreLock(ctx, request, cluster)
 	}
-	if releaseErr != nil && !opslifecycle.IsLockHeld(releaseErr) {
-		return "", releaseErr
+	if opslifecycle.IsLockHeld(releaseErr) {
+		return "Target lock changed during recovery. Verify ownership before retrying", nil
 	}
-	return "", nil
+	return "", releaseErr
 }
 
 func (m *Manager) resumeAcknowledgedTarget(ctx context.Context, request *openbaov1alpha1.OpenBaoRestore, cluster *openbaov1alpha1.OpenBaoCluster) (string, error) {
 	if err := verifyRestoreHandoff(cluster); err != nil {
 		return err.Error() + "; use Abandon for administrator recovery", nil
 	}
-	if cluster.Spec.Paused || cluster.DeletionTimestamp != nil ||
-		(cluster.Status.OperationLock != nil && !restoreOperationLock(request).IsHeldBy(cluster.Status.OperationLock)) {
-		return "Target is paused, deleting, or locked by another operation; use Abandon for administrator recovery", nil
+	if cluster.Spec.Paused || cluster.DeletionTimestamp != nil {
+		return "Target is paused or deleting. Use Abandon for administrator recovery", nil
 	}
 	execution := request.Status.Execution
 	if execution == nil || execution.JobUID == "" {

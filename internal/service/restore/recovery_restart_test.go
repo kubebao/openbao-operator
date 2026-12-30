@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/go-logr/logr"
 	"github.com/stretchr/testify/require"
@@ -491,6 +492,74 @@ func TestResumeRechecksHandoffBeforeRestart(t *testing.T) {
 				current := &corev1.Pod{}
 				require.NoError(t, f.base.Get(t.Context(), client.ObjectKeyFromObject(&pods[i]), current))
 				require.Empty(t, current.Annotations[constants.AnnotationMaintenance])
+			}
+		})
+	}
+}
+
+func TestAbandonWithNameOnlyRestoreLock(t *testing.T) {
+	f := newRestoreRecoveryFixture(t)
+	require.NoError(t, f.step(t))
+	f.finishAcceptedRestore(t)
+	request := f.restore(t)
+	request.Annotations = map[string]string{constants.AnnotationRestoreAcknowledge: string(request.UID) + "/Abandon"}
+	require.NoError(t, f.base.Update(t.Context(), request))
+	cluster := f.cluster(t)
+	// Release 0.7.1 records the request name without a UID.
+	lock := cluster.Status.OperationLock
+	lock.RequestUID = ""
+	lock.Message = "restore " + request.Namespace + "/" + request.Name
+	require.NoError(t, f.base.Status().Update(t.Context(), cluster))
+	hold := cluster.Annotations[constants.AnnotationRestoreHold]
+	require.NotEmpty(t, hold)
+	require.NoError(t, f.step(t))
+	blocked := f.restore(t)
+	require.Empty(t, blocked.Status.AdministratorDisposition)
+	condition := meta.FindStatusCondition(blocked.Status.Conditions, constants.RestoreRecoveryReleasedConditionType)
+	require.NotNil(t, condition)
+	require.Equal(t, metav1.ConditionFalse, condition.Status)
+	require.Equal(t, ReasonRecoveryBlocked, condition.Reason)
+	require.Contains(t, condition.Message, "previous operator")
+	unchanged := f.cluster(t)
+	require.Equal(t, hold, unchanged.Annotations[constants.AnnotationRestoreHold])
+	require.Equal(t, lock, unchanged.Status.OperationLock)
+	require.False(t, unchanged.Spec.Paused)
+
+	// A compatible controller completes lock cleanup. Reconcile again
+	// with the same acknowledgement and the original target.
+	unchanged.Status.OperationLock = nil
+	require.NoError(t, f.base.Status().Update(t.Context(), unchanged))
+	require.NoError(t, f.step(t))
+	require.Equal(t, api.RestoreAdministratorAbandon, f.restore(t).Status.AdministratorDisposition)
+	require.True(t, f.cluster(t).Spec.Paused)
+	require.Empty(t, f.cluster(t).Annotations[constants.AnnotationRestoreHold])
+	require.Equal(t, 1, f.jobCreates)
+}
+
+func TestPreparedRestoreExpiresBeforeHandoff(t *testing.T) {
+	for _, replaced := range []bool{false, true} {
+		t.Run(map[bool]string{false: "own lock", true: "different request"}[replaced], func(t *testing.T) {
+			f := newRestoreRecoveryFixture(t)
+			f.requireHandoff(t)
+			prepared := f.restore(t)
+			expired := metav1.NewTime(time.Now().Add(-constants.DefaultRestorePreparationTimeout - time.Minute))
+			prepared.Status.Execution.PreparedAt = &expired
+			require.NoError(t, f.base.Status().Update(t.Context(), prepared))
+			c := f.cluster(t)
+			if replaced {
+				c.Status.OperationLock.RequestUID = "another"
+				require.NoError(t, f.base.Status().Update(t.Context(), c))
+			}
+			require.NoError(t, f.step(t))
+			stored := f.restore(t)
+			require.Equal(t, api.RestorePhaseFailed, stored.Status.Phase)
+			require.Contains(t, stored.Status.Message, "preparation deadline")
+			require.Nil(t, stored.Status.Execution.CommittedAt)
+			require.Zero(t, f.jobCreates)
+			if !replaced {
+				require.Nil(t, f.cluster(t).Status.OperationLock)
+			} else {
+				require.Equal(t, c.Status.OperationLock, f.cluster(t).Status.OperationLock)
 			}
 		})
 	}
