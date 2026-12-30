@@ -2,7 +2,7 @@ package bluegreen
 
 import (
 	"context"
-	"strings"
+	"errors"
 	"testing"
 
 	"github.com/go-logr/logr"
@@ -11,10 +11,10 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/app/openbaocluster/adminopsstatus"
@@ -26,18 +26,9 @@ func testBlueGreenAdminOpsMutator(c client.Client) adminops.StatusMutator {
 	return adminopsstatus.NewMutator(c, c)
 }
 
-func newValidationHookLifecycleTest(t *testing.T) (*openbaov1alpha1.OpenBaoCluster, *openbaov1alpha1.ValidationHookConfig, client.Client, *Manager) {
+func newValidationHookLifecycleTest(t *testing.T) (*openbaov1alpha1.OpenBaoCluster, *openbaov1alpha1.ValidationHookConfig, client.WithWatch, *Manager) {
 	t.Helper()
-	scheme := runtime.NewScheme()
-	if err := openbaov1alpha1.AddToScheme(scheme); err != nil {
-		t.Fatal(err)
-	}
-	if err := batchv1.AddToScheme(scheme); err != nil {
-		t.Fatal(err)
-	}
-	if err := corev1.AddToScheme(scheme); err != nil {
-		t.Fatal(err)
-	}
+	scheme := newBlueGreenTestScheme(t)
 
 	hook := &openbaov1alpha1.ValidationHookConfig{
 		Image:   "registry.example.com/validation-hook:v1",
@@ -74,44 +65,38 @@ func newValidationHookLifecycleTest(t *testing.T) (*openbaov1alpha1.OpenBaoClust
 		WithScheme(scheme).
 		WithStatusSubresource(&openbaov1alpha1.OpenBaoCluster{}, &batchv1.Job{}).
 		WithObjects(cluster.DeepCopy()).
+		WithInterceptorFuncs(interceptor.Funcs{Create: createWithJobUID}).
 		Build()
 	manager := (&Manager{client: k8sClient, reader: k8sClient, scheme: scheme}).
 		WithAdminOpsStatusMutator(testBlueGreenAdminOpsMutator(k8sClient))
 	return cluster, hook, k8sClient, manager
 }
 
+func prepareValidationHook(t *testing.T, cluster *openbaov1alpha1.OpenBaoCluster, hook *openbaov1alpha1.ValidationHookConfig, manager *Manager) {
+	t.Helper()
+	result, advanced, err := manager.reconcilePrePromotionHookJob(t.Context(), logr.Discard(), cluster, hook)
+	require.NoError(t, err)
+	require.Nil(t, result)
+	require.True(t, advanced)
+	require.NotNil(t, cluster.Status.BlueGreen.ValidationHook)
+	require.Equal(t, openbaov1alpha1.BlueGreenValidationHookStagePrepared, cluster.Status.BlueGreen.ValidationHook.Stage)
+}
+
 func prepareAndCreateValidationHook(t *testing.T, cluster *openbaov1alpha1.OpenBaoCluster, hook *openbaov1alpha1.ValidationHookConfig, manager *Manager) *batchv1.Job {
 	t.Helper()
-
-	result, receiptAdvanced, err := manager.reconcilePrePromotionHookJob(context.Background(), logr.Discard(), cluster, hook)
-	if err != nil {
-		t.Fatalf("prepare hook: %v", err)
-	}
-	if result != nil || !receiptAdvanced {
-		t.Fatalf("prepare hook result = %+v, receiptAdvanced = %v", result, receiptAdvanced)
-	}
-	if cluster.Status.BlueGreen.ValidationHook == nil || cluster.Status.BlueGreen.ValidationHook.Stage != openbaov1alpha1.BlueGreenValidationHookStagePrepared {
-		t.Fatalf("prepared receipt = %+v", cluster.Status.BlueGreen.ValidationHook)
-	}
-
-	result, receiptAdvanced, err = manager.reconcilePrePromotionHookJob(context.Background(), logr.Discard(), cluster, hook)
-	if err != nil {
-		t.Fatalf("create hook: %v", err)
-	}
-	if result == nil || !result.Running || !receiptAdvanced {
-		t.Fatalf("create hook result = %+v, receiptAdvanced = %v", result, receiptAdvanced)
-	}
-	if cluster.Status.BlueGreen.ValidationHook.Stage != openbaov1alpha1.BlueGreenValidationHookStageCreated {
-		t.Fatalf("created receipt = %+v", cluster.Status.BlueGreen.ValidationHook)
-	}
-
+	prepareValidationHook(t, cluster, hook, manager)
+	result, advanced, err := manager.reconcilePrePromotionHookJob(t.Context(), logr.Discard(), cluster, hook)
+	require.NoError(t, err)
+	require.NotNil(t, result)
+	require.True(t, result.Running)
+	require.True(t, advanced)
+	receipt := cluster.Status.BlueGreen.ValidationHook
+	require.Equal(t, openbaov1alpha1.BlueGreenValidationHookStageCreated, receipt.Stage)
 	job := &batchv1.Job{}
-	if err := manager.client.Get(context.Background(), client.ObjectKey{
-		Namespace: cluster.Namespace,
-		Name:      cluster.Status.BlueGreen.ValidationHook.JobName,
-	}, job); err != nil {
-		t.Fatalf("get validation hook Job: %v", err)
-	}
+	key := client.ObjectKey{Namespace: cluster.Namespace, Name: receipt.JobName}
+	require.NoError(t, manager.client.Get(t.Context(), key, job))
+	require.NotEmpty(t, receipt.JobUID)
+	require.Equal(t, job.UID, receipt.JobUID)
 	return job
 }
 
@@ -129,9 +114,7 @@ func TestValidationHookReplacesPromotionHoldInSameWrite(t *testing.T) {
 	}}
 	require.NoError(t, live.Status().Update(t.Context(), cluster))
 	original := cluster.DeepCopy()
-	_, advanced, err := manager.reconcilePrePromotionHookJob(t.Context(), logr.Discard(), cluster, hook)
-	require.NoError(t, err)
-	require.True(t, advanced)
+	prepareValidationHook(t, cluster, hook, manager)
 	// Interrupt the pass before the runner can publish any other change.
 	stored := &openbaov1alpha1.OpenBaoCluster{}
 	require.NoError(t, live.Get(t.Context(), key, stored))
@@ -174,9 +157,7 @@ func TestValidationHookChecksGenerationAndCommitBeforeCreatingJob(t *testing.T) 
 	stale.Generation++
 	_, _, err := manager.reconcilePrePromotionHookJob(t.Context(), logr.Discard(), stale, hook)
 	require.ErrorContains(t, err, "checkpoint changed")
-	_, advanced, err := manager.reconcilePrePromotionHookJob(t.Context(), logr.Discard(), cluster, hook)
-	require.NoError(t, err)
-	require.True(t, advanced)
+	prepareValidationHook(t, cluster, hook, manager)
 	persist := manager.adminOpsMutator
 	manager.adminOpsMutator = func(ctx context.Context, c *openbaov1alpha1.OpenBaoCluster, change func(*openbaov1alpha1.OpenBaoCluster) error, policy adminops.OwnershipPolicy) error {
 		if err := persist(ctx, c, change, policy); err != nil {
@@ -201,7 +182,7 @@ func TestValidationHookChecksGenerationAndCommitBeforeCreatingJob(t *testing.T) 
 		c.Status = updated.Status
 		return nil
 	}
-	_, advanced, err = manager.reconcilePrePromotionHookJob(t.Context(), logr.Discard(), cluster, hook)
+	_, advanced, err := manager.reconcilePrePromotionHookJob(t.Context(), logr.Discard(), cluster, hook)
 	require.NoError(t, err)
 	require.True(t, advanced)
 	manager.adminOpsMutator = persist
@@ -224,8 +205,7 @@ func TestValidationHookChecksGenerationAndCommitBeforeCreatingJob(t *testing.T) 
 
 func TestValidationHookPreservesAnAmbiguousCommitmentDuringRollback(t *testing.T) {
 	cluster, hook, live, manager := newValidationHookLifecycleTest(t)
-	_, _, err := manager.reconcilePrePromotionHookJob(t.Context(), logr.Discard(), cluster, hook)
-	require.NoError(t, err)
+	prepareValidationHook(t, cluster, hook, manager)
 	persist := manager.adminOpsMutator
 	manager.adminOpsMutator = func(ctx context.Context, c *openbaov1alpha1.OpenBaoCluster, change func(*openbaov1alpha1.OpenBaoCluster) error, policy adminops.OwnershipPolicy) error {
 		if err := persist(ctx, c, change, policy); err != nil {
@@ -237,7 +217,7 @@ func TestValidationHookPreservesAnAmbiguousCommitmentDuringRollback(t *testing.T
 		c.Status.BlueGreen.ValidationHook.CommittedAt = &other
 		return live.Status().Update(ctx, c)
 	}
-	_, _, err = manager.reconcilePrePromotionHookJob(t.Context(), logr.Discard(), cluster, hook)
+	_, _, err := manager.reconcilePrePromotionHookJob(t.Context(), logr.Discard(), cluster, hook)
 	require.ErrorContains(t, err, "commitment changed")
 	manager.adminOpsMutator = persist
 
@@ -265,138 +245,245 @@ func TestValidationHookIdentityIncludesAttemptRevisionAndNormalizedSpec(t *testi
 		Args:           []string{},
 		TimeoutSeconds: &timeout,
 	}
-	firstHash, err := validationHookSpecHash(hookWithDefaults)
-	if err != nil {
-		t.Fatal(err)
-	}
-	secondHash, err := validationHookSpecHash(hookWithExplicitDefaults)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if firstHash != secondHash {
-		t.Fatalf("normalized hashes differ: %q != %q", firstHash, secondHash)
-	}
-
+	firstHash := mustValidationHookSpecHash(t, hookWithDefaults)
+	require.Equal(t, firstHash, mustValidationHookSpecHash(t, hookWithExplicitDefaults))
+	changedHash := mustValidationHookSpecHash(t, &openbaov1alpha1.ValidationHookConfig{Image: "example.com/hook:v2"})
 	base := validationHookJobName("cluster", "operation-1", "green-1", firstHash)
-	if base != validationHookJobName("cluster", "operation-1", "green-1", firstHash) {
-		t.Fatal("validation hook name is not stable")
+	require.Equal(t, base, validationHookJobName("cluster", "operation-1", "green-1", firstHash))
+	require.NotEqual(t, base, validationHookJobName("cluster", "operation-2", "green-1", firstHash))
+	require.NotEqual(t, base, validationHookJobName("cluster", "operation-1", "green-2", firstHash))
+	require.NotEqual(t, base, validationHookJobName("cluster", "operation-1", "green-1", changedHash))
+}
+
+func TestValidationHookLegacyAttemptCanReplaceOnlyPreparedHook(t *testing.T) {
+	cluster, hook, live, manager := newValidationHookLifecycleTest(t)
+	ctx := t.Context()
+	prepareValidationHook(t, cluster, hook, manager)
+	first := cluster.Status.BlueGreen.ValidationHook.JobName
+	changed := hook.DeepCopy()
+	changed.Args = []string{"--other-check"}
+	cluster.Spec.Upgrade.BlueGreen.Verification.PrePromotionHook = changed
+	cluster.Generation++
+	require.NoError(t, live.Update(ctx, cluster))
+	job := prepareAndCreateValidationHook(t, cluster, changed, manager)
+	require.NotEqual(t, first, job.Name)
+	created := cluster.Status.BlueGreen.ValidationHook.DeepCopy()
+	require.Equal(t, mustValidationHookSpecHash(t, changed), created.SpecHash)
+
+	cluster.Spec.Upgrade.BlueGreen.Verification.PrePromotionHook = hook
+	cluster.Generation++
+	require.NoError(t, live.Update(ctx, cluster))
+	result, advanced, err := manager.reconcilePrePromotionHookJob(ctx, logr.Discard(), cluster, hook)
+	require.ErrorContains(t, err, "specification changed after execution")
+	require.False(t, advanced)
+	require.Nil(t, result)
+	require.NoError(t, live.Get(ctx, client.ObjectKeyFromObject(cluster), cluster))
+	require.Equal(t, created, cluster.Status.BlueGreen.ValidationHook)
+	var jobs batchv1.JobList
+	require.NoError(t, live.List(ctx, &jobs))
+	require.Len(t, jobs.Items, 1)
+	require.Equal(t, created.JobUID, jobs.Items[0].UID)
+}
+
+func requireMissingValidationHookUnknown(t *testing.T, cluster *openbaov1alpha1.OpenBaoCluster, hook *openbaov1alpha1.ValidationHookConfig, manager *Manager) {
+	t.Helper()
+	for _, message := range []string{"is Unknown", "will not be recreated"} {
+		result, advanced, err := manager.reconcilePrePromotionHookJob(t.Context(), logr.Discard(), cluster, hook)
+		require.ErrorContains(t, err, message)
+		require.Nil(t, result)
+		require.False(t, advanced)
+		require.Equal(t, openbaov1alpha1.BlueGreenValidationHookStageUnknown, cluster.Status.BlueGreen.ValidationHook.Stage)
 	}
-	if base == validationHookJobName("cluster", "operation-2", "green-1", firstHash) {
-		t.Fatal("validation hook name does not include the operation ID")
-	}
-	if base == validationHookJobName("cluster", "operation-1", "green-2", firstHash) {
-		t.Fatal("validation hook name does not include the Green revision")
-	}
-	changedHash, err := validationHookSpecHash(&openbaov1alpha1.ValidationHookConfig{Image: "example.com/hook:v2"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if base == validationHookJobName("cluster", "operation-1", "green-1", changedHash) {
-		t.Fatal("validation hook name does not include the normalized hook specification")
-	}
+	var jobs batchv1.JobList
+	require.NoError(t, manager.client.List(t.Context(), &jobs))
+	require.Empty(t, jobs.Items)
 }
 
 func TestValidationHookMissingAfterCreationBecomesUnknownWithoutReplay(t *testing.T) {
 	t.Parallel()
-
-	cluster, hook, k8sClient, manager := newValidationHookLifecycleTest(t)
+	cluster, hook, live, manager := newValidationHookLifecycleTest(t)
 	job := prepareAndCreateValidationHook(t, cluster, hook, manager)
-	if err := k8sClient.Delete(context.Background(), job); err != nil {
-		t.Fatal(err)
-	}
-
-	_, _, err := manager.reconcilePrePromotionHookJob(context.Background(), logr.Discard(), cluster, hook)
-	if err == nil || !strings.Contains(err.Error(), "is Unknown") {
-		t.Fatalf("missing Job error = %v, want Unknown", err)
-	}
-	if cluster.Status.BlueGreen.ValidationHook.Stage != openbaov1alpha1.BlueGreenValidationHookStageUnknown {
-		t.Fatalf("stage = %q, want Unknown", cluster.Status.BlueGreen.ValidationHook.Stage)
-	}
-
-	_, _, err = manager.reconcilePrePromotionHookJob(context.Background(), logr.Discard(), cluster, hook)
-	if err == nil || !strings.Contains(err.Error(), "will not be recreated") {
-		t.Fatalf("Unknown receipt error = %v", err)
-	}
-	jobs := &batchv1.JobList{}
-	if err := k8sClient.List(context.Background(), jobs, client.InNamespace(cluster.Namespace)); err != nil {
-		t.Fatal(err)
-	}
-	if len(jobs.Items) != 0 {
-		t.Fatalf("Jobs recreated after Unknown receipt: %+v", jobs.Items)
-	}
+	require.NoError(t, live.Delete(t.Context(), job))
+	requireMissingValidationHookUnknown(t, cluster, hook, manager)
 }
 
 func TestValidationHookMissingAfterCommitmentBecomesUnknown(t *testing.T) {
 	t.Parallel()
-
-	cluster, hook, k8sClient, manager := newValidationHookLifecycleTest(t)
-	_, receiptAdvanced, err := manager.reconcilePrePromotionHookJob(context.Background(), logr.Discard(), cluster, hook)
-	if err != nil || !receiptAdvanced {
-		t.Fatalf("prepare hook: receiptAdvanced = %v, error = %v", receiptAdvanced, err)
-	}
+	cluster, hook, live, manager := newValidationHookLifecycleTest(t)
+	prepareValidationHook(t, cluster, hook, manager)
 	cluster.Status.BlueGreen.ValidationHook.Stage = openbaov1alpha1.BlueGreenValidationHookStageCommitted
 	now := metav1.Now()
 	cluster.Status.BlueGreen.ValidationHook.CommittedAt = &now
-	if err := k8sClient.Status().Update(t.Context(), cluster); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, live.Status().Update(t.Context(), cluster))
+	requireMissingValidationHookUnknown(t, cluster, hook, manager)
+}
 
-	_, _, err = manager.reconcilePrePromotionHookJob(context.Background(), logr.Discard(), cluster, hook)
-	if err == nil || !strings.Contains(err.Error(), "is Unknown") {
-		t.Fatalf("committed missing Job error = %v, want Unknown", err)
+func TestValidationHookLostCreateReply(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		missing bool
+		change  func(*batchv1.Job)
+		wantErr string
+	}{
+		{name: "Job already complete"},
+		{name: "Job missing", missing: true, wantErr: "is Unknown"},
+		{name: "different owner", change: func(job *batchv1.Job) {
+			job.OwnerReferences[0].UID = "other-cluster"
+		}, wantErr: "requires managed controller owner"},
+		{name: "different hook", change: func(job *batchv1.Job) {
+			job.Annotations[AnnotationValidationHookSpecHash] = "other-hook"
+		}, wantErr: "identity annotations"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cluster, hook, live, manager := newValidationHookLifecycleTest(t)
+			ctx := t.Context()
+			lost := errors.New("lost create reply")
+			creates := 0
+			manager.client = interceptor.NewClient(live, interceptor.Funcs{
+				Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+					creates++
+					if tc.missing {
+						return lost
+					}
+					job := obj.(*batchv1.Job).DeepCopy()
+					if tc.change != nil {
+						tc.change(job)
+					}
+					job.Status.Conditions = []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}}
+					require.NoError(t, c.Create(ctx, job, opts...))
+					return lost
+				},
+			})
+			prepareValidationHook(t, cluster, hook, manager)
+			result, advanced, err := manager.reconcilePrePromotionHookJob(ctx, logr.Discard(), cluster, hook)
+			stored := &openbaov1alpha1.OpenBaoCluster{}
+			require.NoError(t, live.Get(ctx, client.ObjectKeyFromObject(cluster), stored))
+			receipt := stored.Status.BlueGreen.ValidationHook.DeepCopy()
+			require.NotNil(t, receipt)
+			handled, _, settleErr := manager.settleValidationHook(ctx, logr.Discard(), stored)
+			require.True(t, handled)
+			require.Equal(t, 1, creates)
+			if tc.wantErr != "" {
+				require.ErrorContains(t, err, tc.wantErr)
+				require.ErrorContains(t, err, lost.Error())
+				require.False(t, advanced)
+				require.Nil(t, result)
+				require.ErrorContains(t, settleErr, tc.wantErr)
+				require.Equal(t, receipt, stored.Status.BlueGreen.ValidationHook)
+				if tc.missing {
+					require.ErrorIs(t, err, lost)
+					require.Equal(t, openbaov1alpha1.BlueGreenValidationHookStageUnknown, receipt.Stage)
+					return
+				}
+				require.Equal(t, openbaov1alpha1.BlueGreenValidationHookStageCommitted, receipt.Stage)
+				return
+			}
+			require.NoError(t, err)
+			require.True(t, advanced)
+			require.NotNil(t, result)
+			require.True(t, result.Succeeded)
+			require.Equal(t, openbaov1alpha1.BlueGreenValidationHookStageCreated, receipt.Stage)
+			require.NotEmpty(t, receipt.JobUID)
+			require.Empty(t, receipt.TerminalResult)
+			require.NoError(t, settleErr)
+			require.Equal(t, openbaov1alpha1.BlueGreenValidationHookResultSucceeded, stored.Status.BlueGreen.ValidationHook.TerminalResult)
+		})
 	}
-	if cluster.Status.BlueGreen.ValidationHook.Stage != openbaov1alpha1.BlueGreenValidationHookStageUnknown {
-		t.Fatalf("stage = %q, want Unknown", cluster.Status.BlueGreen.ValidationHook.Stage)
+}
+
+func TestValidationHookRollbackObservesCommittedJobWithoutHookInputs(t *testing.T) {
+	cluster, hook, live, manager := newValidationHookLifecycleTest(t)
+	ctx := t.Context()
+	readErr := errors.New("Job lookup failed")
+	manager.client = interceptor.NewClient(live, interceptor.Funcs{
+		Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+			require.NoError(t, c.Create(ctx, obj, opts...))
+			return errors.New("lost create reply")
+		},
+	})
+	manager.reader = interceptor.NewClient(live, interceptor.Funcs{
+		Get: func(context.Context, client.WithWatch, client.ObjectKey, client.Object, ...client.GetOption) error {
+			return readErr
+		},
+	})
+	prepareValidationHook(t, cluster, hook, manager)
+	_, _, err := manager.reconcilePrePromotionHookJob(ctx, logr.Discard(), cluster, hook)
+	require.ErrorIs(t, err, readErr)
+	require.Equal(t, openbaov1alpha1.BlueGreenValidationHookStageCommitted, cluster.Status.BlueGreen.ValidationHook.Stage)
+
+	manager.reader = live
+	cluster.Spec.Upgrade = nil
+	require.NoError(t, live.Update(ctx, cluster))
+	cluster.Status.BlueGreen.Phase = openbaov1alpha1.PhaseRollingBack
+	require.NoError(t, live.Status().Update(ctx, cluster))
+	job := &batchv1.Job{}
+	key := client.ObjectKey{Namespace: cluster.Namespace, Name: cluster.Status.BlueGreen.ValidationHook.JobName}
+	require.NoError(t, live.Get(ctx, key, job))
+	job.Status.Conditions = []batchv1.JobCondition{{Type: batchv1.JobFailed, Status: corev1.ConditionTrue}}
+	require.NoError(t, live.Status().Update(ctx, job))
+	for _, stage := range []openbaov1alpha1.BlueGreenValidationHookStage{
+		openbaov1alpha1.BlueGreenValidationHookStageCreated, openbaov1alpha1.BlueGreenValidationHookStageTerminalObserved,
+	} {
+		handled, result, err := manager.settleValidationHook(ctx, logr.Discard(), cluster)
+		require.NoError(t, err)
+		require.True(t, handled)
+		require.Equal(t, requeueShort(), result)
+		require.Equal(t, stage, cluster.Status.BlueGreen.ValidationHook.Stage)
+		require.Equal(t, job.UID, cluster.Status.BlueGreen.ValidationHook.JobUID)
 	}
-	jobs := &batchv1.JobList{}
-	if err := k8sClient.List(context.Background(), jobs); err != nil {
-		t.Fatal(err)
-	}
-	if len(jobs.Items) != 0 {
-		t.Fatalf("unexpected Jobs after committed receipt recovery: %+v", jobs.Items)
-	}
+	require.Equal(t, openbaov1alpha1.BlueGreenValidationHookResultFailed, cluster.Status.BlueGreen.ValidationHook.TerminalResult)
+	require.NoError(t, live.Delete(ctx, job))
+	job.ResourceVersion = ""
+	job.UID = "replacement"
+	require.NoError(t, live.Create(ctx, job))
+	handled, _, err := manager.settleValidationHook(ctx, logr.Discard(), cluster)
+	require.True(t, handled)
+	require.ErrorContains(t, err, "does not match receipt UID")
+	require.NotNil(t, cluster.Status.BlueGreen.ValidationHook)
+	require.NoError(t, live.Get(ctx, key, job))
+
+	// Once the other Job is gone, a terminal receipt can be retired.
+	require.NoError(t, live.Delete(ctx, job))
+	handled, _, err = manager.settleValidationHook(ctx, logr.Discard(), cluster)
+	require.NoError(t, err)
+	require.True(t, handled)
+	require.Nil(t, cluster.Status.BlueGreen.ValidationHook)
 }
 
 func TestValidationHookRetainedUntilTerminalReceiptAndPhaseAdvance(t *testing.T) {
 	t.Parallel()
-
-	cluster, hook, k8sClient, manager := newValidationHookLifecycleTest(t)
+	cluster, hook, live, manager := newValidationHookLifecycleTest(t)
+	ctx := t.Context()
 	job := prepareAndCreateValidationHook(t, cluster, hook, manager)
+	version := cluster.ResourceVersion
+	result, advanced, err := manager.reconcilePrePromotionHookJob(ctx, logr.Discard(), cluster, hook)
+	require.NoError(t, err)
+	require.False(t, advanced)
+	require.NotNil(t, result)
+	require.True(t, result.Running)
+	require.Equal(t, version, cluster.ResourceVersion)
+
 	job.Status.Conditions = []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}}
 	job.Status.Succeeded = 1
-	if err := k8sClient.Status().Update(context.Background(), job); err != nil {
-		t.Fatal(err)
-	}
-
-	result, receiptAdvanced, err := manager.reconcilePrePromotionHookJob(context.Background(), logr.Discard(), cluster, hook)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if result == nil || !result.Succeeded || !receiptAdvanced {
-		t.Fatalf("terminal observation result = %+v, receiptAdvanced = %v", result, receiptAdvanced)
-	}
-	if cluster.Status.BlueGreen.ValidationHook.Stage != openbaov1alpha1.BlueGreenValidationHookStageTerminalObserved {
-		t.Fatalf("terminal receipt = %+v", cluster.Status.BlueGreen.ValidationHook)
-	}
-	if err := k8sClient.Get(context.Background(), client.ObjectKeyFromObject(job), &batchv1.Job{}); err != nil {
-		t.Fatalf("terminal Job was removed before phase advancement: %v", err)
-	}
+	require.NoError(t, live.Status().Update(ctx, job))
+	result, advanced, err = manager.reconcilePrePromotionHookJob(ctx, logr.Discard(), cluster, hook)
+	require.NoError(t, err)
+	require.True(t, advanced)
+	require.NotNil(t, result)
+	require.True(t, result.Succeeded)
+	require.Equal(t, openbaov1alpha1.BlueGreenValidationHookStageTerminalObserved, cluster.Status.BlueGreen.ValidationHook.Stage)
+	handled, _, err := manager.settleValidationHook(ctx, logr.Discard(), cluster)
+	require.NoError(t, err)
+	require.False(t, handled)
+	key := client.ObjectKeyFromObject(job)
+	require.NoError(t, live.Get(ctx, key, &batchv1.Job{}))
 
 	cluster.Status.BlueGreen.Phase = openbaov1alpha1.PhasePromoting
-	if err := k8sClient.Status().Update(t.Context(), cluster); err != nil {
-		t.Fatal(err)
-	}
-	handled, resultAfter, err := manager.settleValidationHook(context.Background(), logr.Discard(), cluster)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !handled || resultAfter.RequeueAfter <= 0 {
-		t.Fatalf("cleanup handled = %v, result = %+v", handled, resultAfter)
-	}
-	if cluster.Status.BlueGreen.ValidationHook != nil {
-		t.Fatalf("validation hook receipt not cleared: %+v", cluster.Status.BlueGreen.ValidationHook)
-	}
-	if err := k8sClient.Get(context.Background(), client.ObjectKeyFromObject(job), &batchv1.Job{}); !apierrors.IsNotFound(err) {
-		t.Fatalf("terminal Job still exists after durable phase advancement: %v", err)
-	}
+	require.NoError(t, live.Status().Update(ctx, cluster))
+	handled, after, err := manager.settleValidationHook(ctx, logr.Discard(), cluster)
+	require.NoError(t, err)
+	require.True(t, handled)
+	require.Equal(t, requeueShort(), after)
+	require.Nil(t, cluster.Status.BlueGreen.ValidationHook)
+	require.True(t, apierrors.IsNotFound(live.Get(ctx, key, &batchv1.Job{})))
 }
