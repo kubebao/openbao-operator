@@ -418,8 +418,16 @@ func TestScaleDownBackupLockChanges(t *testing.T) {
 		{"restore already reserved", restore, restore, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			require.False(t, requireSameOperation.permitsLock(tc.before, tc.live))
-			require.Equal(t, tc.canFinish, finishTwoToOne.permitsLock(tc.before, tc.live))
+			observed := newScaleDownResumeFixture(t, false, -1).cluster
+			observed.Status.OperationLock = tc.before
+			current := observed.DeepCopy()
+			current.Status.OperationLock = tc.live
+			require.False(t, requireSameOperation.permitsDecrement(observed, current))
+			require.Equal(t, tc.canFinish, finishTwoToOne.permitsDecrement(observed, current))
+			current.Generation++
+			require.Equal(t, tc.canFinish, finishTwoToOne.permitsDecrement(observed, current))
+			current.Spec.Replicas++
+			require.False(t, finishTwoToOne.permitsDecrement(observed, current))
 		})
 	}
 }

@@ -240,6 +240,68 @@ func TestVoterHoldReplay(t *testing.T) {
 	}
 }
 
+func TestRefreshVoterPreparationRechecksSourceAndReservation(t *testing.T) {
+	t.Parallel()
+	m, cluster, sts, _ := voterTemplateFixture(t)
+	ctx := t.Context()
+	require.NoError(t, m.client.Get(ctx, client.ObjectKeyFromObject(cluster), cluster))
+	cluster.Status.OperationLock = &openbaov1alpha1.OperationLockStatus{
+		Operation: openbaov1alpha1.ClusterOperationUpgrade, Holder: constants.UpgradeLockHolder,
+	}
+	cluster.Status.SetRollingPreparation(&openbaov1alpha1.RollingPreparation{Attempt: "current", PoolUID: string(sts.UID)})
+	require.NoError(t, m.client.Update(ctx, cluster))
+	refresh := func(observed *openbaov1alpha1.OpenBaoCluster) (string, error) {
+		return m.applyVoterHold(ctx, observed, readVoterTemplate(sts), sts.DeepCopy(), "next", refreshVoterPreparation)
+	}
+	before := sts.DeepCopy()
+	_, err := refresh(cluster)
+	require.ErrorIs(t, err, portworkload.ErrVoterTemplateRolloutPending, "one voter already uses the new revision")
+
+	pod := &corev1.Pod{}
+	require.NoError(t, m.client.Get(ctx, client.ObjectKey{Namespace: cluster.Namespace, Name: "bao-2"}, pod))
+	pod.Labels[appsv1.StatefulSetRevisionLabel] = sts.Status.CurrentRevision
+	require.NoError(t, m.client.Update(ctx, pod))
+	stale := cluster.DeepCopy()
+	stale.Status.RollingPreparation().Attempt = "earlier-attempt"
+	_, err = refresh(stale)
+	require.ErrorIs(t, err, portworkload.ErrVoterTemplateRolloutPending)
+	stale = cluster.DeepCopy()
+	stale.Status.OperationLock = nil
+	_, err = refresh(stale)
+	require.ErrorIs(t, err, portworkload.ErrVoterTemplateRolloutPending)
+	require.Equal(t, before, sts)
+
+	marker, err := refresh(cluster)
+	require.NoError(t, err)
+	require.Equal(t, "next", marker)
+	require.Equal(t, *sts.Spec.Replicas, portworkload.VoterPartition(sts))
+}
+
+func TestDeferredVoterRepairPreservesConflict(t *testing.T) {
+	t.Parallel()
+	m, cluster, sts, _ := voterTemplateFixture(t)
+	ctx := t.Context()
+	sts.Spec.UpdateStrategy.RollingUpdate.Partition = ptr.To(*sts.Spec.Replicas)
+	sts.Annotations[constants.AnnotationVoterRolloutTemplate] = deferredVoterTemplate + "published"
+	sts.Annotations[constants.AnnotationVoterPreviousImage] = "original"
+	require.NoError(t, m.client.Update(ctx, sts))
+	stale := sts.DeepCopy()
+	activate := func(observed *appsv1.StatefulSet) error {
+		_, err := m.applyVoterHold(ctx, cluster, readVoterTemplate(observed), observed.DeepCopy(), "later", activateDeferredVoterTemplate)
+		return err
+	}
+
+	// A full same-version partition protects retries but must still allow repair.
+	require.ErrorIs(t, activate(sts), portworkload.ErrVoterTemplateRolloutPending)
+	require.Equal(t, appsv1.OnDeleteStatefulSetStrategyType, sts.Spec.UpdateStrategy.Type)
+	require.Equal(t, "published", sts.Annotations[constants.AnnotationVoterTemplateRepair])
+	require.Equal(t, "published", sts.Annotations[constants.AnnotationVoterRolloutTemplate])
+	require.NotContains(t, sts.Annotations, constants.AnnotationVoterPreviousImage)
+	err := activate(stale)
+	require.True(t, apierrors.IsConflict(err), "stale activation returned %v", err)
+	require.NotErrorIs(t, err, portworkload.ErrVoterTemplateRolloutPending)
+}
+
 func TestPrepareVoterTemplateLocksBeforeChangingTemplate(t *testing.T) {
 	m, cluster, sts, _ := voterTemplateFixture(t)
 	sts.Status.CurrentRevision = sts.Status.UpdateRevision

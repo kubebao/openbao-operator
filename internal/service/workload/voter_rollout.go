@@ -1,6 +1,7 @@
 package workload
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -192,26 +193,34 @@ func (m *Manager) prepareVoterPublication(
 	return err
 }
 
-// A new preparation can replace a held publication only while all voters
-// are still on the original revision. A lagging StatefulSet status alone
-// cannot establish this after the controller restarts.
-func (m *Manager) confirmFrozenReplacement(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, sts *appsv1.StatefulSet) error {
-	err := m.checkPoolPods(ctx, sts, func(_ int32, pod *corev1.Pod) bool {
-		image, _ := observedPodImage(sts, pod, cluster.Status.CurrentVersion)
-		return image != "" && portworkload.PodReady(pod) && pod.Labels[appsv1.StatefulSetRevisionLabel] == sts.Status.CurrentRevision
-	})
-	if err != nil {
-		return err
+// A replacement needs fresh evidence that all voters still use the original
+// revision. Both paths must lock the partition before publishing the template.
+func (m *Manager) freezeVoterPublication(
+	ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, existing, desired *appsv1.StatefulSet,
+	fingerprint string, refresh bool,
+) (string, error) {
+	if refresh {
+		err := m.checkPoolPods(ctx, existing, func(_ int32, pod *corev1.Pod) bool {
+			image, _ := observedPodImage(existing, pod, cluster.Status.CurrentVersion)
+			return image != "" && portworkload.PodReady(pod) && pod.Labels[appsv1.StatefulSetRevisionLabel] == existing.Status.CurrentRevision
+		})
+		if err != nil {
+			return "", err
+		}
+		var live openbaov1alpha1.OpenBaoCluster
+		if err := m.reader.Get(ctx, client.ObjectKeyFromObject(cluster), &live); err != nil {
+			return "", fmt.Errorf("confirm replacement of frozen voter template: %w", err)
+		}
+		if !portworkload.CurrentRollingRequest(cluster, &live) || live.Status.Upgrade != nil ||
+			!ptr.Equal(cluster.Status.RollingPreparation(), live.Status.RollingPreparation()) {
+			return "", portworkload.ErrVoterTemplateRolloutPending
+		}
 	}
-	var live openbaov1alpha1.OpenBaoCluster
-	if err := m.reader.Get(ctx, client.ObjectKeyFromObject(cluster), &live); err != nil {
-		return fmt.Errorf("confirm replacement of frozen voter template: %w", err)
+	if portworkload.PrefixChangesImage(cluster, existing, desired) {
+		// Only AdminOps may release this image after the snapshot.
+		fingerprint = deferredVoterTemplate + fingerprint
 	}
-	if !portworkload.CurrentRollingRequest(cluster, &live) || live.Status.Upgrade != nil ||
-		!ptr.Equal(cluster.Status.RollingPreparation(), live.Status.RollingPreparation()) {
-		return portworkload.ErrVoterTemplateRolloutPending
-	}
-	return nil
+	return fingerprint, m.lockVoterPartition(ctx, cluster, existing, desired, frozenVoterPartition(cluster, existing))
 }
 
 func (m *Manager) applyVoterHold(
@@ -233,26 +242,15 @@ func (m *Manager) applyVoterHold(
 	case deferVoterPromotion:
 		marker := deferredVoterTemplate + fingerprint
 		return marker, m.deferPromotedVoterTemplate(ctx, cluster, existing, desired, marker)
-	case refreshVoterPreparation:
-		if err := m.confirmFrozenReplacement(ctx, cluster, existing); err != nil {
-			return "", err
-		}
-		fallthrough
-	case freezeVoterPartition:
-		if portworkload.PrefixChangesImage(cluster, existing, desired) {
-			// Only AdminOps may release this image after the snapshot.
-			fingerprint = deferredVoterTemplate + fingerprint
-		}
-		return fingerprint, m.lockVoterPartition(ctx, cluster, existing, desired, frozenVoterPartition(cluster, existing))
+	case freezeVoterPartition, refreshVoterPreparation:
+		return m.freezeVoterPublication(ctx, cluster, existing, desired, fingerprint, action == refreshVoterPreparation)
 	case restoreVoterMarkers:
 		return "", m.restoreFrozenVoterPublication(ctx, cluster, template, desired, fingerprint)
 	case withdrawVoterUpgrade:
 		return fingerprint, nil
 	case activateDeferredVoterTemplate:
-		if err := m.holdVoterTemplate(ctx, cluster, existing, constants.AnnotationVoterTemplateRepair, template.fingerprint); err != nil {
-			return "", err
-		}
-		return "", portworkload.ErrVoterTemplateRolloutPending
+		err := m.holdVoterTemplate(ctx, cluster, existing, constants.AnnotationVoterTemplateRepair, template.fingerprint)
+		return "", cmp.Or(err, portworkload.ErrVoterTemplateRolloutPending)
 	case repairVoterTemplate:
 		if err := m.requireVoterTemplateRepair(ctx, template); err != nil {
 			return "", err
@@ -275,7 +273,7 @@ func (m *Manager) restoreFrozenVoterPublication(
 	_, observed := template.observedSourceGeneration(cluster)
 	if !observed || template.repair != "" || !template.frozenAtCurrentRevision() ||
 		(template.version != "" && template.version != cluster.Spec.Version) || image != template.image ||
-		desired.Spec.Replicas == nil || *desired.Spec.Replicas != *existing.Spec.Replicas ||
+		!ptr.Equal(desired.Spec.Replicas, existing.Spec.Replicas) ||
 		portworkload.RollingVoters(cluster, existing) != *existing.Spec.Replicas {
 		return portworkload.ErrVoterTemplateRolloutPending
 	}
@@ -371,7 +369,7 @@ func (v voterTemplate) scaleAllowed(cluster *openbaov1alpha1.OpenBaoCluster, des
 	// A completed retry can restore RollingUpdate before the controller
 	// acknowledges the request. Preserve the selected count through both.
 	p := cluster.Status.Upgrade
-	if desired.Spec.Replicas != nil && *desired.Spec.Replicas == current &&
+	if ptr.Equal(desired.Spec.Replicas, v.sts.Spec.Replicas) &&
 		(p != nil && p.Failure != nil && v.repair == "" || v.publishedUpgrade(cluster) || v.needsFrozenRefresh(cluster, portworkload.OpenBaoContainerImage(&desired.Spec.Template.Spec))) {
 		return true
 	}

@@ -2,12 +2,8 @@ package workload
 
 import (
 	"context"
-	"slices"
-
-	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 
 	appsv1 "k8s.io/api/apps/v1"
-	corev1 "k8s.io/api/core/v1"
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -16,6 +12,7 @@ import (
 
 	api "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 )
 
 // RestoreHandoffBlockedError reports an operator-defined handoff precondition.
@@ -28,63 +25,63 @@ func (e *RestoreHandoffBlockedError) Error() string { return e.Message }
 // Resume restart. The caller keeps the restore hold and controls Pod deletion.
 // configContent must be rendered without the restore-origin restriction.
 func (m *Manager) PrepareRestoreHandoff(ctx context.Context, cluster *api.OpenBaoCluster, uid types.UID, configContent string) (string, error) {
-	if cluster.Annotations[constants.AnnotationRestoreOrigin] == "" ||
-		cluster.Annotations[constants.AnnotationRestoreHold] == "" || cluster.Spec.Replicas != 1 ||
-		(cluster.Spec.ReadReplicas != nil && cluster.Spec.ReadReplicas.Replicas != 0) {
+	if cluster.Annotations[constants.AnnotationRestoreOrigin] == "" || cluster.Annotations[constants.AnnotationRestoreHold] == "" ||
+		cluster.Spec.Replicas != 1 || portworkload.DesiredReaders(cluster.Spec.ReadReplicas) != 0 {
 		return "", &RestoreHandoffBlockedError{Message: "restore handoff requires a held, fresh single-voter target"}
 	}
 
-	sts := &appsv1.StatefulSet{}
-	if err := m.reader.Get(ctx, client.ObjectKeyFromObject(cluster), sts); err != nil {
+	sts, err := m.freezeRestoreTarget(ctx, cluster, uid)
+	if err != nil {
 		return "", err
 	}
-	if uid == "" || sts.UID != uid || !metav1.IsControlledBy(sts, cluster) || sts.DeletionTimestamp != nil ||
-		sts.Spec.Replicas == nil || *sts.Spec.Replicas != 1 {
-		return "", &RestoreHandoffBlockedError{Message: "restore handoff requires the recorded target StatefulSet"}
-	}
-	if err := validateAuditFileStoragePodMounts(&sts.Spec.Template.Spec); err != nil {
-		return "", &RestoreHandoffBlockedError{Message: err.Error()}
-	}
-
-	// Freeze automatic rollouts before changing the configuration. Config is
-	// rendered only at Pod initialization; the running Pod keeps its old config.
-	if sts.Spec.UpdateStrategy.Type != appsv1.OnDeleteStatefulSetStrategyType {
-		before := sts.DeepCopy()
-		sts.Spec.UpdateStrategy = appsv1.StatefulSetUpdateStrategy{Type: appsv1.OnDeleteStatefulSetStrategyType}
-		if err := m.client.Patch(ctx, sts, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{})); err != nil {
-			return "", err
-		}
-	}
-
 	if err := m.ensureConfigMapWithName(ctx, cluster, configMapNameForSpec(cluster, StatefulSetSpec{}), configContent); err != nil {
 		return "", err
 	}
 
 	before := sts.DeepCopy()
-	pod := &sts.Spec.Template.Spec
-	// Restore only the managed projection. Preserve all other admission-locked fields.
-	access := serviceAccountProjection()
-	if _, ok := portworkload.FindVolume(pod.Volumes, kubeAPIAccessVolumeName); !ok {
-		pod.Volumes = append(pod.Volumes, access.volume)
-	}
-	container := slices.IndexFunc(pod.Containers, func(c corev1.Container) bool { return c.Name == constants.ContainerBao })
-	if container < 0 {
+	// Only restore the managed projection. Preserve admission-locked fields.
+	template := &sts.Spec.Template
+	pod := &template.Spec
+	bao := portworkload.FindContainer(pod.Containers, constants.ContainerBao)
+	if bao == nil {
 		return "", &RestoreHandoffBlockedError{Message: "restore handoff requires the OpenBao container"}
 	}
-	mounts := &pod.Containers[container].VolumeMounts
-	if _, ok := portworkload.FindVolumeMount(*mounts, kubeAPIAccessVolumeName); !ok {
-		*mounts = append(*mounts, access.mount)
+	access := serviceAccountProjection()
+	if _, ok := portworkload.FindVolume(pod.Volumes, access.volume.Name); !ok {
+		pod.Volumes = append(pod.Volumes, access.volume)
+	}
+	if _, ok := portworkload.FindVolumeMount(bao.VolumeMounts, access.mount.Name); !ok {
+		bao.VolumeMounts = append(bao.VolumeMounts, access.mount)
 	}
 	pod.EnableServiceLinks = ptr.To(true)
-	if sts.Spec.Template.Annotations == nil {
-		sts.Spec.Template.Annotations = make(map[string]string)
-	}
 	hash := computeConfigHash(configContent)
-	sts.Spec.Template.Annotations[configHashAnnotation] = hash
+	metav1.SetMetaDataAnnotation(&template.ObjectMeta, configHashAnnotation, hash)
 	if !apiequality.Semantic.DeepEqual(before.Spec, sts.Spec) {
 		if err := m.client.Patch(ctx, sts, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{})); err != nil {
 			return "", err
 		}
 	}
 	return hash, nil
+}
+
+// Freeze automatic rollouts before publishing config. Use the returned
+// StatefulSet resource version for the subsequent projection patch.
+func (m *Manager) freezeRestoreTarget(ctx context.Context, cluster *api.OpenBaoCluster, uid types.UID) (*appsv1.StatefulSet, error) {
+	sts := &appsv1.StatefulSet{}
+	if err := m.reader.Get(ctx, client.ObjectKeyFromObject(cluster), sts); err != nil {
+		return nil, err
+	}
+	if uid == "" || sts.UID != uid || !metav1.IsControlledBy(sts, cluster) ||
+		sts.DeletionTimestamp != nil || ptr.Deref(sts.Spec.Replicas, 0) != 1 {
+		return nil, &RestoreHandoffBlockedError{Message: "restore handoff requires the recorded target StatefulSet"}
+	}
+	if err := validateAuditFileStoragePodMounts(&sts.Spec.Template.Spec); err != nil {
+		return nil, &RestoreHandoffBlockedError{Message: err.Error()}
+	}
+	if sts.Spec.UpdateStrategy.Type == appsv1.OnDeleteStatefulSetStrategyType {
+		return sts, nil
+	}
+	before := sts.DeepCopy()
+	sts.Spec.UpdateStrategy = appsv1.StatefulSetUpdateStrategy{Type: appsv1.OnDeleteStatefulSetStrategyType}
+	return sts, m.client.Patch(ctx, sts, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}))
 }

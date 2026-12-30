@@ -79,12 +79,20 @@ const (
 	finishTwoToOne
 )
 
-func (action scaleDownAction) permitsLock(before, live *openbaov1alpha1.OperationLockStatus) bool {
-	// Backups do not change the voter pool. Only the confirmed count patch
-	// can cross backup attempts or a new restore reservation before the hold.
-	if action == finishTwoToOne && (before == nil || before.Operation == openbaov1alpha1.ClusterOperationBackup) {
-		return live == nil || live.Operation == openbaov1alpha1.ClusterOperationBackup ||
-			live.Operation == openbaov1alpha1.ClusterOperationRestore
+// Only the pass that removed the second voter can finish the same decrement
+// across a generation change, a backup or a new restore reservation before the hold.
+func (action scaleDownAction) permitsDecrement(observed, current *openbaov1alpha1.OpenBaoCluster) bool {
+	if current.Spec.Replicas != observed.Spec.Replicas {
+		return false
+	}
+	before, live := observed.Status.OperationLock, current.Status.OperationLock
+	if action == finishTwoToOne {
+		if before == nil || before.Operation == openbaov1alpha1.ClusterOperationBackup {
+			return live == nil || live.Operation == openbaov1alpha1.ClusterOperationBackup ||
+				live.Operation == openbaov1alpha1.ClusterOperationRestore
+		}
+	} else if current.Generation != observed.Generation {
+		return false
 	}
 	return portworkload.SameOperation(before, live)
 }
@@ -110,12 +118,7 @@ func (r *infraReconciler) currentScaleDownCluster(
 	// Compare the accepted population on both sides. A request to
 	// reduce it can remain pending for the full rolling attempt.
 	current = upgrade.RollingExecution(current)
-	// Only the pass that removed the second voter can finish the same
-	// decrement across a spec edit. It writes no template or configuration.
-	if (current.Generation != observed.Generation && action != finishTwoToOne) ||
-		current.Spec.Replicas != observed.Spec.Replicas ||
-		!action.permitsLock(observed.Status.OperationLock, current.Status.OperationLock) ||
-		r.scaleDownDecision(current) != r.scaleDownDecision(observed) {
+	if !action.permitsDecrement(observed, current) || r.scaleDownDecision(current) != r.scaleDownDecision(observed) {
 		return nil, errScaleDownChanged
 	}
 	if err := upgrade.ValidateUpgradeTargetVersion(logr.Discard(), current.Status.CurrentVersion, current.Spec.Version); err != nil {
