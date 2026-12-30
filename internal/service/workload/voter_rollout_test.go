@@ -21,7 +21,6 @@ import (
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
-	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 )
 
@@ -32,39 +31,6 @@ const (
 	freshVoterContact     = "500us"
 	requestedVoterVersion = "2.7.2"
 )
-
-type voterMembershipStub struct {
-	configuration *portopenbao.RaftConfigurationResponse
-	state         *portopenbao.RaftAutopilotStateResponse
-	onRead        func(string, *openbaov1alpha1.OpenBaoCluster)
-}
-
-func (s *voterMembershipStub) ReadRaftConfiguration(_ context.Context, _ logr.Logger, c *openbaov1alpha1.OpenBaoCluster) (*portopenbao.RaftConfigurationResponse, error) {
-	if s.onRead != nil {
-		s.onRead("configuration", c)
-	}
-	return s.configuration, nil
-}
-func (s *voterMembershipStub) ReadRaftAutopilotState(_ context.Context, _ logr.Logger, c *openbaov1alpha1.OpenBaoCluster) (*portopenbao.RaftAutopilotStateResponse, error) {
-	if s.onRead != nil {
-		s.onRead("autopilot", c)
-	}
-	return s.state, nil
-}
-
-func healthyVoterMembership(setName string) *voterMembershipStub {
-	observer := &voterMembershipStub{
-		configuration: &portopenbao.RaftConfigurationResponse{Config: portopenbao.RaftConfiguration{Index: 7}},
-		state:         &portopenbao.RaftAutopilotStateResponse{Leader: setName + "-0", Servers: map[string]portopenbao.RaftAutopilotServerState{}},
-	}
-	for ordinal := range 3 {
-		name := fmt.Sprintf("%s-%d", setName, ordinal)
-		observer.configuration.Config.Servers = append(observer.configuration.Config.Servers, portopenbao.RaftServer{NodeID: name, Voter: true, Leader: ordinal == 0})
-		observer.state.Voters = append(observer.state.Voters, name)
-		observer.state.Servers[name] = portopenbao.RaftAutopilotServerState{ID: name, NodeStatus: "alive", Healthy: true, LastContact: "1ms", LastIndex: 2000, LastTerm: 3}
-	}
-	return observer
-}
 
 func voterTemplateFixture(t *testing.T) (*Manager, *openbaov1alpha1.OpenBaoCluster, *appsv1.StatefulSet, *voterMembershipStub) {
 	t.Helper()

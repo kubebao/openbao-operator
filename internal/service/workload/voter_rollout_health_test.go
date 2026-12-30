@@ -23,24 +23,42 @@ import (
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 )
 
-type rolloutMembership struct {
+type voterMembershipStub struct {
 	configuration *portopenbao.RaftConfigurationResponse
 	state         *portopenbao.RaftAutopilotStateResponse
 	err           error
-	afterRead     func()
+	onRead        func(string, *openbaov1alpha1.OpenBaoCluster)
 }
 
-func (s *rolloutMembership) ReadRaftConfiguration(context.Context, logr.Logger, *openbaov1alpha1.OpenBaoCluster) (*portopenbao.RaftConfigurationResponse, error) {
+func (s *voterMembershipStub) ReadRaftConfiguration(_ context.Context, _ logr.Logger, c *openbaov1alpha1.OpenBaoCluster) (*portopenbao.RaftConfigurationResponse, error) {
+	if s.onRead != nil {
+		s.onRead("configuration", c)
+	}
 	return s.configuration, s.err
 }
-func (s *rolloutMembership) ReadRaftAutopilotState(context.Context, logr.Logger, *openbaov1alpha1.OpenBaoCluster) (*portopenbao.RaftAutopilotStateResponse, error) {
-	if s.afterRead != nil {
-		s.afterRead()
+
+func (s *voterMembershipStub) ReadRaftAutopilotState(_ context.Context, _ logr.Logger, c *openbaov1alpha1.OpenBaoCluster) (*portopenbao.RaftAutopilotStateResponse, error) {
+	if s.onRead != nil {
+		s.onRead("autopilot", c)
 	}
 	return s.state, s.err
 }
 
-func (s *rolloutMembership) guard(c client.Client) *Manager {
+func healthyVoterMembership(setName string) *voterMembershipStub {
+	observer := &voterMembershipStub{
+		configuration: &portopenbao.RaftConfigurationResponse{Config: portopenbao.RaftConfiguration{Index: 7}},
+		state:         &portopenbao.RaftAutopilotStateResponse{Leader: setName + "-0", Servers: map[string]portopenbao.RaftAutopilotServerState{}},
+	}
+	for ordinal := range 3 {
+		name := fmt.Sprintf("%s-%d", setName, ordinal)
+		observer.configuration.Config.Servers = append(observer.configuration.Config.Servers, portopenbao.RaftServer{NodeID: name, Voter: true, Leader: ordinal == 0})
+		observer.state.Voters = append(observer.state.Voters, name)
+		observer.state.Servers[name] = portopenbao.RaftAutopilotServerState{ID: name, NodeStatus: "alive", Healthy: true, LastContact: "1ms", LastIndex: 2000, LastTerm: 3}
+	}
+	return observer
+}
+
+func (s *voterMembershipStub) guard(c client.Client) *Manager {
 	return NewManager(c, c.Scheme(), "").WithRaftMembershipReader(s)
 }
 
@@ -48,7 +66,7 @@ func rolloutFollower() *corev1.Pod {
 	return &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "bao-1", UID: "bao-1"}}
 }
 
-func rolloutGateFixture(t *testing.T) (client.Client, *openbaov1alpha1.OpenBaoCluster, *appsv1.StatefulSet, *rolloutMembership) {
+func rolloutGateFixture(t *testing.T) (client.Client, *openbaov1alpha1.OpenBaoCluster, *appsv1.StatefulSet, *voterMembershipStub) {
 	t.Helper()
 	scheme := runtime.NewScheme()
 	require.NoError(t, appsv1.AddToScheme(scheme))
@@ -59,16 +77,12 @@ func rolloutGateFixture(t *testing.T) (client.Client, *openbaov1alpha1.OpenBaoCl
 		OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(cluster, openbaov1alpha1.GroupVersion.WithKind("OpenBaoCluster"))}},
 		Spec: appsv1.StatefulSetSpec{Replicas: ptr.To(int32(3))}, Status: appsv1.StatefulSetStatus{ObservedGeneration: 1, UpdateRevision: rolloutNewRevision}}
 	objects := []client.Object{cluster, sts}
-	observer := &rolloutMembership{configuration: &portopenbao.RaftConfigurationResponse{Config: portopenbao.RaftConfiguration{Index: 7}},
-		state: &portopenbao.RaftAutopilotStateResponse{Leader: "bao-0", Servers: map[string]portopenbao.RaftAutopilotServerState{}}}
+	observer := healthyVoterMembership(sts.Name)
 	for ordinal := 0; ordinal < 3; ordinal++ {
 		name := fmt.Sprintf("bao-%d", ordinal)
 		objects = append(objects, &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "ns", UID: types.UID(name),
 			Labels: map[string]string{appsv1.StatefulSetRevisionLabel: rolloutNewRevision}, OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(sts, appsv1.SchemeGroupVersion.WithKind("StatefulSet"))}},
 			Status: corev1.PodStatus{Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue, LastTransitionTime: metav1.Now()}}}})
-		observer.configuration.Config.Servers = append(observer.configuration.Config.Servers, portopenbao.RaftServer{NodeID: name, Voter: true, Leader: ordinal == 0})
-		observer.state.Voters = append(observer.state.Voters, name)
-		observer.state.Servers[name] = portopenbao.RaftAutopilotServerState{ID: name, Healthy: true, NodeStatus: "alive", LastIndex: 2000, LastTerm: 3, LastContact: "1ms"}
 	}
 	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(objects...).Build()
 	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(sts), sts))
@@ -133,11 +147,72 @@ func TestVoterFreshnessAcceptsHeartbeatAfterContactAgeGrows(t *testing.T) {
 	require.Equal(t, first.LeaderIndex, recorded.LeaderIndex, "catch-up stays bound to the original leader index")
 }
 
+func TestVoterRolloutNeedsFreshContactFromEveryFollower(t *testing.T) {
+	c, cluster, sts, observer := rolloutGateFixture(t)
+	check := func(first, second string) error {
+		t.Helper()
+		for name, age := range map[string]string{"bao-1": first, "bao-2": second} {
+			peer := observer.state.Servers[name]
+			peer.LastContact = age
+			observer.state.Servers[name] = peer
+		}
+		require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(sts), sts))
+		// No Pod is about to be replaced. Both followers must be current.
+		return observer.guard(c).CheckVoterRollout(t.Context(), logr.Discard(), cluster, sts, nil, false)
+	}
+	recorded := func() voterRolloutObservation {
+		t.Helper()
+		require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(sts), sts))
+		var got voterRolloutObservation
+		require.NoError(t, json.Unmarshal([]byte(sts.Annotations["openbao.org/voter-rollout-observation"]), &got))
+		return got
+	}
+	require.ErrorIs(t, check("1ms", "1ms"), portworkload.ErrVoterRolloutWaiting)
+	want := recorded()
+	require.NotEmpty(t, want.Context)
+	require.False(t, want.ObservedAt.IsZero())
+	require.EqualValues(t, 2000, want.LeaderIndex)
+	require.Equal(t, map[string]voterFollowerObservation{
+		"bao-1": {Index: 2000, LastContact: "1ms"},
+		"bao-2": {Index: 2000, LastContact: "1ms"},
+	}, want.Followers)
+	leader := observer.state.Servers["bao-0"]
+	leader.LastIndex++
+	observer.state.Servers["bao-0"] = leader
+	require.ErrorIs(t, check("4ms", "6ms"), portworkload.ErrVoterRolloutWaiting)
+	want.Followers["bao-1"] = voterFollowerObservation{Index: 2000, LastContact: "4ms"}
+	want.Followers["bao-2"] = voterFollowerObservation{Index: 2000, LastContact: "6ms"}
+	require.Equal(t, want, recorded(), "update all bounds without renewing the receipt or moving its catch-up target")
+	require.ErrorContains(t, check("2ms", "6000us"), "has not refreshed voter bao-2")
+	require.Equal(t, want, recorded(), "equal durations and fresh contact cannot increase the bounds")
+	require.NoError(t, check("2ms", "3ms"))
+}
+
+func TestVoterContactBoundsRejectUnusableAges(t *testing.T) {
+	for _, tc := range []struct{ previous, current string }{
+		{"", "1ms"}, {"bad", "1ms"}, {"-1ms", "1ms"}, {"1ms", "bad"}, {"1ms", "-1ms"},
+	} {
+		t.Run(tc.previous+"_to_"+tc.current, func(t *testing.T) {
+			receipt := voterRolloutObservation{Followers: map[string]voterFollowerObservation{}}
+			if tc.previous != "" {
+				receipt.Followers["peer"] = voterFollowerObservation{LastContact: tc.previous}
+			}
+			changed, err := updateVoterContactBounds(&receipt, map[string]voterFollowerObservation{"peer": {LastContact: tc.current}})
+			require.ErrorIs(t, err, portworkload.ErrVoterRolloutWaiting)
+			require.False(t, changed)
+			require.Equal(t, tc.previous, receipt.Followers["peer"].LastContact)
+		})
+	}
+}
+
 func TestVoterRolloutRejectsChangedPodIdentity(t *testing.T) {
 	c, cluster, sts, observer := rolloutGateFixture(t)
 	require.ErrorIs(t, observer.guard(c).CheckVoterRollout(t.Context(), logr.Discard(), cluster, sts, rolloutFollower(), true), portworkload.ErrVoterRolloutWaiting)
 	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(sts), sts))
-	observer.afterRead = func() {
+	observer.onRead = func(operation string, _ *openbaov1alpha1.OpenBaoCluster) {
+		if operation != "autopilot" {
+			return
+		}
 		pod := &corev1.Pod{}
 		key := client.ObjectKey{Namespace: "ns", Name: "bao-2"}
 		require.NoError(t, c.Get(t.Context(), key, pod))
@@ -324,4 +399,113 @@ func testResizeOnRetainedRevision(t *testing.T, upgrade bool) {
 	pod.Labels[appsv1.StatefulSetRevisionLabel] = sts.Status.UpdateRevision
 	require.NoError(t, c.Update(ctx, pod))
 	require.ErrorContains(t, check(), "retained revision on voter Pod bao-0")
+}
+
+func TestVoterRaftGuardUsesPublishedReplicaCount(t *testing.T) {
+	for _, actual := range []*int32{nil, ptr.To(int32(0)), ptr.To(int32(1)), ptr.To(int32(3))} {
+		name := "unset"
+		if actual != nil {
+			name = fmt.Sprint(*actual)
+		}
+		t.Run(name, func(t *testing.T) {
+			c, cluster, sts, observer := rolloutGateFixture(t)
+			cluster.Spec.Replicas = 1
+			sts.Spec.Replicas = actual
+			peer := observer.state.Servers["bao-2"]
+			peer.Healthy = false
+			observer.state.Servers["bao-2"] = peer
+			err := observer.guard(c).CheckVoterRollout(t.Context(), logr.Discard(), cluster, sts, rolloutFollower(), true)
+			if actual != nil && *actual == 1 {
+				require.NoError(t, err)
+			} else {
+				require.ErrorIs(t, err, portworkload.ErrVoterRolloutWaiting)
+			}
+		})
+	}
+}
+
+func TestVoterRevisionRule(t *testing.T) {
+	_, cluster, rolling, _ := voterTemplateFixture(t)
+	rolling.Name = "bao-17"
+	marker := rolling.Annotations[constants.AnnotationVoterRolloutTemplate]
+	frozen := rolling.DeepCopy()
+	*frozen.Spec.UpdateStrategy.RollingUpdate.Partition = 3
+	frozen.Status.Replicas, frozen.Status.CurrentReplicas, frozen.Status.ReadyReplicas = 3, 3, 3
+	frozen.Annotations[constants.AnnotationVoterRolloutTemplate] = deferredVoterTemplate + marker
+	onDelete := rolling.DeepCopy()
+	onDelete.Spec.UpdateStrategy = appsv1.StatefulSetUpdateStrategy{Type: appsv1.OnDeleteStatefulSetStrategyType}
+
+	repair := onDelete.DeepCopy()
+	repair.Annotations[constants.AnnotationVoterTemplateRepair] = marker
+	retry := onDelete.DeepCopy()
+	retry.Annotations[constants.AnnotationVoterRetryHold] = voterRetryHoldValue
+	retry.Annotations[constants.AnnotationVoterRetryReset] = "checkpoint"
+
+	replace := voterDisruption{target: "bao-17-1", replacing: true}
+	unavailable := replace
+	unavailable.retryPod = &corev1.Pod{}
+	ready := replace
+	ready.retryPod = &corev1.Pod{Status: corev1.PodStatus{Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}}}
+
+	// Each entry gives the required revision for ordinals 0, 1 and 2.
+	// An empty entry leaves the revision unrestricted.
+	allUpdated := [3]string{"new", "new", "new"}
+	higherUpdated := [3]string{"", "", "new"}
+	for _, tt := range []struct {
+		name    string
+		cluster *openbaov1alpha1.OpenBaoCluster
+		set     *appsv1.StatefulSet
+		action  voterDisruption
+		want    [3]string
+	}{
+		{"normal replacement", cluster, rolling, replace, higherUpdated},
+		{"first ordinal", cluster, rolling, voterDisruption{target: "bao-17-0"}, [3]string{"", "new", "new"}},
+		{"last ordinal", cluster, rolling, voterDisruption{target: "bao-17-2"}, [3]string{}},
+		{"completion", cluster, rolling, voterDisruption{}, allUpdated},
+		{"repair", cluster, repair, replace, [3]string{}},
+		{"repair completion", cluster, repair, voterDisruption{}, allUpdated},
+		{"unmarked OnDelete", cluster, onDelete, replace, higherUpdated},
+
+		{"retained promotion", cluster, frozen, replace, [3]string{"old", "old", "old"}},
+		{"promotion without replacement", cluster, frozen, voterDisruption{target: replace.target}, higherUpdated},
+		{"promotion completion", cluster, frozen, voterDisruption{}, allUpdated},
+		{"unavailable retry", cluster, retry, unavailable, [3]string{}},
+		{"ready retry", cluster, retry, ready, higherUpdated},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			rule, err := tt.action.revisionRule(tt.cluster, tt.set)
+			require.NoError(t, err)
+			for ordinal, want := range tt.want {
+				name := fmt.Sprintf("%s-%d", tt.set.Name, ordinal)
+				for _, revision := range []string{"old", "new", ""} {
+					live := &corev1.Pod{Spec: *tt.set.Spec.Template.Spec.DeepCopy()}
+					live.Name = name
+					live.Labels = map[string]string{appsv1.StatefulSetRevisionLabel: revision}
+					err := rule.check(tt.set, int32(ordinal), live)
+					require.Equal(t, want == "" || want == revision, err == nil, "%s revision %q: %v", name, revision, err)
+					if want == "new" && revision == want {
+						live.Spec.Containers[0].Image += "-different"
+						require.ErrorContains(t, rule.check(tt.set, int32(ordinal), live), "published image")
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestVoterRevisionRuleRejectsInvalidTargetBeforePodReads(t *testing.T) {
+	_, cluster, sts, _ := voterTemplateFixture(t)
+	// A premature Pod read returns NotFound instead of the validation error.
+	reader := fake.NewClientBuilder().Build()
+	for _, target := range []string{"bao", "other-1", "bao--1", "bao-+1", "bao-01", "bao-3", "bao-4294967297"} {
+		_, err := observeVoterPods(t.Context(), reader, cluster, sts, voterDisruption{target: target})
+		require.ErrorContains(t, err, "outside the voter StatefulSet", target)
+	}
+
+	action := voterDisruption{target: "other-1", retryPod: &corev1.Pod{}}
+	_, err := observeVoterPods(t.Context(), reader, cluster, sts, action)
+	require.ErrorContains(t, err, "retry hold and checkpoint")
+	sts.Generation++
+	_, err = observeVoterPods(t.Context(), reader, cluster, sts, action)
+	require.ErrorContains(t, err, "has not observed")
 }

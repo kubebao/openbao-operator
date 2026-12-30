@@ -16,6 +16,7 @@ import (
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceapply"
+	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceownership"
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
@@ -207,6 +208,67 @@ func checkVoterProgress(ctx context.Context, c client.Client, live *appsv1.State
 	return nil
 }
 
+// A replacement after a frozen promotion requires currentRevision on every
+// voter. Other actions require updateRevision from firstUpdated onward.
+// Setting firstUpdated to the replica count permits mixed revisions.
+type voterRevisionRule struct {
+	retainCurrent bool
+	firstUpdated  int64
+}
+
+func observedVoterRevision(sts *appsv1.StatefulSet) bool {
+	return sts.Spec.Replicas != nil && *sts.Spec.Replicas > 0 && sts.Status.ObservedGeneration >= sts.Generation && sts.Status.UpdateRevision != ""
+}
+
+// Choose the rule from each StatefulSet snapshot, including the one read
+// after the Raft checks. A retry checkpoint can change between the two reads.
+func (action voterDisruption) revisionRule(cluster *openbaov1alpha1.OpenBaoCluster, sts *appsv1.StatefulSet) (voterRevisionRule, error) {
+	if !observedVoterRevision(sts) {
+		return voterRevisionRule{}, fmt.Errorf("voter StatefulSet has not observed the desired voter template")
+	}
+	template := readVoterTemplate(sts)
+	ordered := template.repair == ""
+	if action.retryPod != nil {
+		if sts.Spec.UpdateStrategy.Type != appsv1.OnDeleteStatefulSetStrategyType ||
+			template.retry != voterRetryHoldValue ||
+			sts.Annotations[constants.AnnotationVoterRetryReset] == "" {
+			return voterRevisionRule{}, fmt.Errorf("waiting for the voter retry hold and checkpoint")
+		}
+		// An unavailable original voter can be repaired before higher ordinals.
+		ordered = portworkload.PodReady(action.retryPod)
+	}
+	if action.target == "" {
+		return voterRevisionRule{firstUpdated: 0}, nil
+	}
+	ordinal, ok := resourceidentity.StatefulSetPodOrdinal(sts.Name, action.target)
+	if !ok || ordinal >= int64(*sts.Spec.Replicas) {
+		return voterRevisionRule{}, fmt.Errorf("target %s is outside the voter StatefulSet", action.target)
+	}
+	if action.replacing && template.retainsCurrentRevision(cluster) {
+		return voterRevisionRule{retainCurrent: true}, nil
+	}
+	if !ordered {
+		return voterRevisionRule{firstUpdated: int64(*sts.Spec.Replicas)}, nil
+	}
+	if !action.replacing && action.targetUID != "" {
+		return voterRevisionRule{firstUpdated: ordinal}, nil
+	}
+	return voterRevisionRule{firstUpdated: ordinal + 1}, nil
+}
+
+func (rule voterRevisionRule) check(sts *appsv1.StatefulSet, ordinal int32, pod *corev1.Pod) error {
+	if rule.retainCurrent {
+		if pod.Labels[appsv1.StatefulSetRevisionLabel] != sts.Status.CurrentRevision {
+			return fmt.Errorf("waiting for the retained revision on voter Pod %s", pod.Name)
+		}
+		return nil
+	}
+	if int64(ordinal) >= rule.firstUpdated && !portworkload.AtPublishedRevision(sts, pod) {
+		return fmt.Errorf("waiting for the updated revision on voter Pod %s with the published image", pod.Name)
+	}
+	return nil
+}
+
 func observeVoterPods(ctx context.Context, reader client.Reader, cluster *openbaov1alpha1.OpenBaoCluster,
 	sts *appsv1.StatefulSet, action voterDisruption,
 ) ([]voterPodObservation, error) {
@@ -259,40 +321,32 @@ func observeVoterReadiness(pod *corev1.Pod) (voterPodObservation, bool) {
 	return observation, false
 }
 
-// Contact age grows without a heartbeat. Only an advanced replication index or
-// a reduced age establishes a newer follower observation. Other changed fields,
-// including a growing LastContact duration, do not establish fresh contact.
-func hasFreshVoterContact(before, current voterFollowerObservation) bool {
-	if current.Index > before.Index {
-		return true
-	}
-	oldAge, oldErr := time.ParseDuration(before.LastContact)
-	newAge, newErr := time.ParseDuration(current.LastContact)
-	return oldErr == nil && newErr == nil && newAge >= 0 && newAge < oldAge
-}
-
-// Keep the greatest observed contact age so a later decrease proves a heartbeat.
+// Contact age grows without a heartbeat. Save every follower's greatest age
+// while waiting so a later decrease proves fresh contact after a restart.
 func updateVoterContactBounds(previous *voterRolloutObservation, current map[string]voterFollowerObservation) (bool, error) {
 	var waiting error
-	contactBoundsChanged := false
+	changed := false
 	for pod, sample := range current {
 		before, found := previous.Followers[pod]
-		if !found || !hasFreshVoterContact(before, sample) {
-			if waiting == nil {
-				waiting = fmt.Errorf("%w: Autopilot has not refreshed voter %s observation", portworkload.ErrVoterRolloutWaiting, pod)
-			}
-			if found {
-				oldAge, oldErr := time.ParseDuration(before.LastContact)
-				age, ageErr := time.ParseDuration(sample.LastContact)
-				if oldErr == nil && ageErr == nil && oldAge >= 0 && age > oldAge {
-					before.LastContact = sample.LastContact
-					previous.Followers[pod] = before
-					contactBoundsChanged = true
-				}
-			}
+		if found && sample.Index > before.Index {
+			continue
+		}
+		oldAge, oldErr := time.ParseDuration(before.LastContact)
+		age, err := time.ParseDuration(sample.LastContact)
+		comparable := found && oldErr == nil && err == nil && oldAge >= 0 && age >= 0
+		if comparable && age < oldAge {
+			continue
+		}
+		if waiting == nil {
+			waiting = fmt.Errorf("%w: Autopilot has not refreshed voter %s observation", portworkload.ErrVoterRolloutWaiting, pod)
+		}
+		if comparable && age > oldAge {
+			before.LastContact = sample.LastContact
+			previous.Followers[pod] = before
+			changed = true
 		}
 	}
-	return contactBoundsChanged, waiting
+	return changed, waiting
 }
 
 func rolloutDigest(value any) string {
