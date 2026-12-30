@@ -26,6 +26,7 @@ func TestApplyPausedPolicy(t *testing.T) {
 	assert.Zero(t, cluster.Status.ObservedGeneration)
 	assertConditionOrder(t, cluster,
 		openbaov1alpha1.ConditionVoterTemplateCurrent,
+		openbaov1alpha1.ConditionVoterStorageReady,
 		openbaov1alpha1.ConditionAvailable,
 		openbaov1alpha1.ConditionDegraded,
 		openbaov1alpha1.ConditionTLSReady,
@@ -41,8 +42,9 @@ func TestApplyPausedPolicy(t *testing.T) {
 
 	want := []conditionExpectation{
 		{openbaov1alpha1.ConditionVoterTemplateCurrent, metav1.ConditionUnknown, reasonPaused, "Voter Pods are not being evaluated"},
+		{openbaov1alpha1.ConditionVoterStorageReady, metav1.ConditionUnknown, reasonPaused, "Voter storage is not being evaluated"},
 		{openbaov1alpha1.ConditionAvailable, metav1.ConditionUnknown, reasonPaused, "Reconciliation is paused; availability is not being evaluated"},
-		{openbaov1alpha1.ConditionDegraded, metav1.ConditionFalse, reasonPaused, "Cluster is paused; no new degradation has been evaluated"},
+		{openbaov1alpha1.ConditionDegraded, metav1.ConditionUnknown, reasonPaused, "The operator does not evaluate degradation while reconciliation is paused"},
 		{openbaov1alpha1.ConditionTLSReady, metav1.ConditionUnknown, reasonPaused, "TLS readiness is not being evaluated while reconciliation is paused"},
 		{openbaov1alpha1.ConditionAPIServerNetworkReady, metav1.ConditionUnknown, reasonPaused, "Kubernetes API egress readiness is not being evaluated while reconciliation is paused"},
 		{openbaov1alpha1.ConditionACMEIntegrationReady, metav1.ConditionUnknown, reasonPaused, "ACME integration prerequisites are not being evaluated while reconciliation is paused"},
@@ -72,6 +74,7 @@ func TestApplyProfileNotSetPolicy(t *testing.T) {
 	assert.Zero(t, cluster.Status.ObservedGeneration)
 	assertConditionOrder(t, cluster,
 		openbaov1alpha1.ConditionVoterTemplateCurrent,
+		openbaov1alpha1.ConditionVoterStorageReady,
 		openbaov1alpha1.ConditionAvailable,
 		openbaov1alpha1.ConditionDegraded,
 		openbaov1alpha1.ConditionTLSReady,
@@ -88,6 +91,7 @@ func TestApplyProfileNotSetPolicy(t *testing.T) {
 
 	want := []conditionExpectation{
 		{openbaov1alpha1.ConditionVoterTemplateCurrent, metav1.ConditionUnknown, ReasonProfileNotSet, "Voter Pods are not being evaluated"},
+		{openbaov1alpha1.ConditionVoterStorageReady, metav1.ConditionUnknown, ReasonProfileNotSet, "Voter storage is not being evaluated"},
 		{openbaov1alpha1.ConditionAvailable, metav1.ConditionFalse, ReasonProfileNotSet, "spec.profile must be explicitly set to Hardened or Development; reconciliation is blocked until set"},
 		{openbaov1alpha1.ConditionDegraded, metav1.ConditionTrue, ReasonProfileNotSet, "spec.profile is not set; defaults may be inappropriate for production and could lead to insecure deployment"},
 		{openbaov1alpha1.ConditionTLSReady, metav1.ConditionUnknown, ReasonProfileNotSet, "TLS readiness is not being evaluated until spec.profile is set"},
@@ -103,6 +107,55 @@ func TestApplyProfileNotSetPolicy(t *testing.T) {
 	}
 	assertConditionExpectations(t, cluster, now, want)
 	assert.Nil(t, meta.FindStatusCondition(cluster.Status.Conditions, string(openbaov1alpha1.ConditionACMECacheReady)))
+}
+
+func TestBlockedPolicyRetiresReaderObservations(t *testing.T) {
+	for name, apply := range map[string]func(BlockedPolicyInput){
+		"pause":           ApplyPausedPolicy,
+		"profile missing": ApplyProfileNotSetPolicy,
+	} {
+		t.Run(name, func(t *testing.T) {
+			cluster := fullyConfiguredBlockedPolicyCluster()
+			cluster.Spec.ReadReplicas = &openbaov1alpha1.ReadReplicaConfig{Replicas: 2}
+			cluster.Status.ReadReplicas = buildReadReplicaStatus(&cluster.Spec, &StatusState{
+				ReadReplicaReadinessKnown: true, ReadReplicaReadyReplicas: 2,
+				ReadReplicaMembershipKnown: true, ReadReplicaRegisteredReplicas: 2,
+				ReadReplicaAutopilotKnown: true, ReadReplicaHealthyReplicas: 2,
+			})
+			kinds := []openbaov1alpha1.ConditionType{
+				openbaov1alpha1.ConditionReadReplicasReady,
+				openbaov1alpha1.ConditionReadServingAvailable,
+				openbaov1alpha1.ConditionReadReplicasRegistered,
+				openbaov1alpha1.ConditionRaftMembershipReady,
+				openbaov1alpha1.ConditionReadReplicasAutopilotHealthy,
+				openbaov1alpha1.ConditionReadReplicaStorageReady,
+				openbaov1alpha1.ConditionReadReplicaStorageConfigured,
+			}
+			for _, kind := range kinds {
+				setClusterConditionResult(cluster, kind, ConditionResult{Status: metav1.ConditionTrue, Reason: "Ready"})
+			}
+			input := BlockedPolicyInput{Cluster: cluster, Now: metav1.Now()}
+			apply(input)
+			readers := cluster.Status.ReadReplicas
+			require.NotNil(t, readers)
+			assert.EqualValues(t, 2, readers.DesiredReplicas)
+			assert.Nil(t, readers.ReadyReplicas)
+			assert.Nil(t, readers.RegisteredReplicas)
+			assert.Nil(t, readers.HealthyReplicas)
+			for _, kind := range kinds {
+				cond := requireCondition(t, cluster, kind)
+				assert.Equal(t, metav1.ConditionUnknown, cond.Status, kind)
+				assert.Equal(t, cluster.Generation, cond.ObservedGeneration, kind)
+			}
+			cluster.Spec.ReadReplicas = nil
+			cluster.Generation++
+			apply(input)
+			assert.Nil(t, cluster.Status.ReadReplicas)
+			for _, kind := range kinds {
+				assert.Nil(t, meta.FindStatusCondition(cluster.Status.Conditions, string(kind)), kind)
+			}
+		})
+	}
 }
 
 func TestApplyPausedPolicyPreservesProductionReady(t *testing.T) {

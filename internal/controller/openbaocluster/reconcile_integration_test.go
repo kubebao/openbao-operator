@@ -318,7 +318,7 @@ var _ = Describe("OpenBaoCluster Reconcile", func() {
 
 			degraded := meta.FindStatusCondition(updated.Status.Conditions, string(openbaov1alpha1.ConditionDegraded))
 			Expect(degraded).NotTo(BeNil())
-			Expect(degraded.Status).To(Equal(metav1.ConditionFalse))
+			Expect(degraded.Status).To(Equal(metav1.ConditionUnknown))
 			Expect(degraded.Reason).To(Equal("Paused"))
 
 			tlsReady := meta.FindStatusCondition(updated.Status.Conditions, string(openbaov1alpha1.ConditionTLSReady))

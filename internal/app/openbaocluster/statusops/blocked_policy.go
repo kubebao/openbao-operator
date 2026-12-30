@@ -35,7 +35,23 @@ func (input BlockedPolicyInput) apply(reason, when string) {
 	status.OpenBao = nil
 	status.Voters = nil
 	set(openbaov1alpha1.ConditionVoterTemplateCurrent, metav1.ConditionUnknown, "Voter Pods are not being evaluated")
-	meta.RemoveStatusCondition(&status.Conditions, string(openbaov1alpha1.ConditionReadReplicasRegistered))
+	status.ReadReplicas = buildReadReplicaStatus(&cluster.Spec, nil)
+	set(openbaov1alpha1.ConditionVoterStorageReady, metav1.ConditionUnknown, "Voter storage is not being evaluated")
+	for _, kind := range [...]openbaov1alpha1.ConditionType{
+		openbaov1alpha1.ConditionReadReplicasReady,
+		openbaov1alpha1.ConditionReadServingAvailable,
+		openbaov1alpha1.ConditionReadReplicasRegistered,
+		openbaov1alpha1.ConditionRaftMembershipReady,
+		openbaov1alpha1.ConditionReadReplicasAutopilotHealthy,
+		openbaov1alpha1.ConditionReadReplicaStorageReady,
+		openbaov1alpha1.ConditionReadReplicaStorageConfigured,
+	} {
+		if status.ReadReplicas == nil || status.ReadReplicas.DesiredReplicas <= 0 {
+			meta.RemoveStatusCondition(&status.Conditions, string(kind))
+			continue
+		}
+		set(kind, metav1.ConditionUnknown, "Read replicas are not being evaluated "+when)
+	}
 	applyPolicyReconciliationCondition(cluster, input.Now, reason)
 	if status.Phase == "" {
 		status.Phase = openbaov1alpha1.ClusterPhaseInitializing
@@ -44,8 +60,8 @@ func (input BlockedPolicyInput) apply(reason, when string) {
 	if reason == reasonPaused {
 		set(openbaov1alpha1.ConditionAvailable, metav1.ConditionUnknown,
 			"Reconciliation is paused; availability is not being evaluated")
-		set(openbaov1alpha1.ConditionDegraded, metav1.ConditionFalse,
-			"Cluster is paused; no new degradation has been evaluated")
+		set(openbaov1alpha1.ConditionDegraded, metav1.ConditionUnknown,
+			"The operator does not evaluate degradation while reconciliation is paused")
 	} else {
 		set(openbaov1alpha1.ConditionAvailable, metav1.ConditionFalse,
 			"spec.profile must be explicitly set to Hardened or Development; reconciliation is blocked until set")
