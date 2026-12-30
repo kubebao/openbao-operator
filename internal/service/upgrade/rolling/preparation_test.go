@@ -523,15 +523,22 @@ func TestNoWorkerWithoutAcceptedSnapshot(t *testing.T) {
 }
 
 func TestLateSnapshotLosesSourceDuringRetry(t *testing.T) {
-	for _, legacy := range []bool{false, true} {
-		t.Run(map[bool]string{true: "worker before reservation", false: "reserved worker"}[legacy], func(t *testing.T) {
+	for _, kind := range []string{"reserved worker", "worker before reservation", "unbound generation-only worker"} {
+		t.Run(kind, func(t *testing.T) {
 			ctx := t.Context()
 			m, c, sts, job := lateRecovery(t, true, false)
 			require.NoError(t, m.holdVotersForRetry(ctx, c, sts))
 			require.NoError(t, m.client.Get(ctx, client.ObjectKeyFromObject(c), c))
-			if legacy {
+			if kind != "reserved worker" {
 				c.Status.SetRollingPreparation(nil)
 				require.NoError(t, m.client.Status().Update(ctx, c))
+			}
+			if kind == "unbound generation-only worker" {
+				require.NoError(t, m.client.Delete(ctx, job))
+				job.Name, job.ResourceVersion, job.UID = snapshotJobPrefix(c)+"2", "", "old-controller"
+				delete(job.Annotations, constants.AnnotationSnapshotTransition)
+				job.Spec.ActiveDeadlineSeconds, job.Spec.TTLSecondsAfterFinished = nil, nil
+				require.NoError(t, m.client.Create(ctx, job))
 			}
 			before, err := m.snapshotSource(ctx, c)
 			require.NoError(t, err)
@@ -549,10 +556,13 @@ func TestLateSnapshotLosesSourceDuringRetry(t *testing.T) {
 			// A queued transition can already own a different Job at this generation.
 			unrelated := job.DeepCopy()
 			unrelated.Spec.ActiveDeadlineSeconds = nil
+			queued := resumedSnapshotPrefix(c, &api.UpgradeProgress{FromVersion: c.Spec.Version, TargetVersion: "2.5.0"}) + "2"
 			unrelated.Name = snapshotJobPrefix(c) + "2"
-			require.NotEqual(t, job.Name, unrelated.Name)
+			if unrelated.Name == job.Name {
+				unrelated.Name = queued
+			}
 			unrelated.UID, unrelated.ResourceVersion = "queued", ""
-			unrelated.Annotations[constants.AnnotationSnapshotTransition] = resumedSnapshotPrefix(c, &api.UpgradeProgress{FromVersion: c.Spec.Version, TargetVersion: "2.5.0"}) + "2"
+			unrelated.Annotations[constants.AnnotationSnapshotTransition] = queued
 			require.NoError(t, m.client.Create(ctx, unrelated))
 			unrelated.Status = batchv1.JobStatus{Conditions: []batchv1.JobCondition{{Type: batchv1.JobFailed, Status: corev1.ConditionTrue}}}
 			require.NoError(t, m.client.Status().Update(ctx, unrelated))

@@ -305,9 +305,12 @@ func (m *Manager) lostSnapshotJob(ctx context.Context, c *openbaov1alpha1.OpenBa
 	if err != nil {
 		return nil, err
 	}
-	if job != nil {
+	// Like selectSnapshotJob, recognize an unbound generation-only Job
+	// even when the previous controller started it after the first request.
+	// Once it expires, the same generation can also have a scoped worker.
+	if job != nil && (kube.JobTerminalCondition(job) == "" || job.Spec.TTLSecondsAfterFinished == nil) {
 		bound := job.Annotations[constants.AnnotationSnapshotTransition]
-		if bound == scoped || bound == "" && m.backupJobName(c) == legacy {
+		if bound == "" || bound == scoped {
 			return job, nil
 		}
 	}
