@@ -6,7 +6,6 @@ import (
 
 	"github.com/go-logr/logr"
 	batchv1 "k8s.io/api/batch/v1"
-	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -132,10 +131,7 @@ func (m *Manager) retireStepDownJobs(ctx context.Context, logger logr.Logger, cl
 func (m *Manager) retireStepDownJob(ctx context.Context, logger logr.Logger, cluster *api.OpenBaoCluster, job *batchv1.Job) error {
 	progress := cluster.Status.Upgrade
 	checkAttempt := func(live *api.OpenBaoCluster) error {
-		if !portworkload.CurrentRollingRequest(cluster, live) ||
-			legacyCleanupRetry(live) != legacyCleanupRetry(cluster) ||
-			!equality.Semantic.DeepEqual(live.Status.Upgrade, progress) ||
-			(progress.CompletedAt != nil && live.Status.CurrentVersion != progress.TargetVersion) {
+		if !canRetireUpgrade(cluster, live, progress) || legacyCleanupRetry(live) != legacyCleanupRetry(cluster) {
 			return rollingAttemptChanged()
 		}
 		return nil

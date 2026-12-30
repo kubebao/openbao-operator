@@ -278,3 +278,35 @@ func TestRollingCompletionRejectsStaleLockAcquisition(t *testing.T) {
 		})
 	}
 }
+
+func TestRollingCompletionWaitsForRestoreBeforeRetiring(t *testing.T) {
+	for _, running := range []bool{false, true} {
+		t.Run("runningJob="+strconv.FormatBool(running), func(t *testing.T) {
+			c := retryExecutionCluster()
+			c.Status.Initialized = true
+			c.Status.CurrentVersion = c.Spec.Version
+			c.Status.OperationLock = &api.OperationLockStatus{Operation: api.ClusterOperationRestore, Holder: "restore"}
+			progress := c.Status.Upgrade
+			progress.CompletedAt, progress.Failure = ptr.To(metav1.Now()), nil
+			progress.CurrentPartition, progress.CompletedPods = 0, []int32{2, 1, 0}
+			objects := []client.Object{withoutUpgradeStatus(c)}
+			if running {
+				objects = append(objects, runningStepDown(c, "execution-2"))
+			}
+			live := fake.NewClientBuilder().WithScheme(newRollingEventTestScheme(t)).WithObjects(objects...).WithStatusSubresource(&api.OpenBaoCluster{}).Build()
+			seedUpgradeStatus(t, live, c)
+			m := &Manager{client: live, reader: live, adminOpsMutator: testAdminOpsMutator(live)}
+			before := c.Status.DeepCopy()
+			result, err := m.Reconcile(t.Context(), logr.Discard(), c)
+			require.NoError(t, err)
+			require.Positive(t, result.RequeueAfter)
+			require.NoError(t, live.Get(t.Context(), client.ObjectKeyFromObject(c), c))
+			require.Equal(t, before.Upgrade, c.Status.Upgrade)
+			require.Equal(t, before.OperationLock, c.Status.OperationLock)
+			if running {
+				require.NoError(t, live.Get(t.Context(), client.ObjectKeyFromObject(objects[1]), objects[1]))
+				require.Nil(t, objects[1].GetDeletionTimestamp())
+			}
+		})
+	}
+}

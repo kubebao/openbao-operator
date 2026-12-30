@@ -44,8 +44,7 @@ func (m *Manager) recordUpgradeCompletion(
 	}
 	if err := m.commitProgress(ctx, cluster, func(obj *openbaov1alpha1.OpenBaoCluster) error {
 		current := obj.Status.Upgrade
-		if current == nil || progress.TargetVersion == "" || obj.Generation != cluster.Generation ||
-			obj.Status.CurrentVersion != cluster.Status.CurrentVersion ||
+		if current == nil || progress.TargetVersion == "" || !portworkload.CurrentRollingRequest(cluster, obj) ||
 			!equality.Semantic.DeepEqual(current, observed) {
 			return rollingAttemptChanged()
 		}
@@ -105,9 +104,6 @@ func (m *Manager) patchUpgradeStatus(
 // A legacy cleanup request stays pending until the same write retires its
 // checkpoint. A changed target starts separately, and completion never restarts.
 func (m *Manager) clearRetiredUpgrade(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, retry string) error {
-	if m.adminOpsMutator == nil {
-		return fmt.Errorf("adminops status mutator is required")
-	}
 	expected := cluster.Status.Upgrade.DeepCopy()
 	// Completion and cancellation bypass snapshot preparation. Retain the
 	// association before the queued upgrade can claim a generation-only Job.
@@ -138,7 +134,7 @@ func (m *Manager) clearRetiredUpgrade(ctx context.Context, cluster *openbaov1alp
 }
 
 func canRetireUpgrade(cluster, live *openbaov1alpha1.OpenBaoCluster, expected *openbaov1alpha1.UpgradeProgress) bool {
-	return expected != nil && live.UID == cluster.UID && live.Generation == cluster.Generation &&
+	return expected != nil && portworkload.CurrentRollingRequest(cluster, live) &&
 		equality.Semantic.DeepEqual(live.Status.Upgrade, expected) &&
 		(expected.CompletedAt == nil || live.Status.CurrentVersion == expected.TargetVersion)
 }
