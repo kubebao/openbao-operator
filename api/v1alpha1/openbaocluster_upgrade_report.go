@@ -35,6 +35,11 @@ type UpgradeExecution struct {
 	FromVersion string `json:"fromVersion"`
 	// TargetVersion is the accepted version, even if spec.version changes.
 	TargetVersion string `json:"targetVersion"`
+	// VoterReplicas is the number of voters committed to this rollout.
+	// Preparation and older attempts can lack a confirmed count.
+	// +kubebuilder:validation:Minimum=1
+	// +optional
+	VoterReplicas int32 `json:"voterReplicas,omitempty"`
 	// StartedAt records the start of the rollout when known. Preparation
 	// can start before this time.
 	// +optional

@@ -446,6 +446,12 @@ type ClusterRestoreStatus struct {
 // VoterStatus reports the active voter pool. A missing count means Health
 // could not establish it. Zero means Health observed no matching replicas.
 type VoterStatus struct {
+	// PublishedReplicas is the size of the active voter pool published to Kubernetes.
+	// During a resize, this can differ from both spec.replicas and the upgrade target.
+	// A missing value means the operator could not confirm the publication.
+	// +kubebuilder:validation:Minimum=1
+	// +optional
+	PublishedReplicas *int32 `json:"publishedReplicas,omitempty"`
 	// ReadyReplicas counts Ready replicas reported by the active StatefulSet.
 	// +optional
 	ReadyReplicas *int32 `json:"readyReplicas,omitempty"`

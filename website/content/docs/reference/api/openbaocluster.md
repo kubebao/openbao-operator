@@ -140,6 +140,7 @@ _Appears in:_
 | `strategy` _[UpdateStrategyType](#updatestrategytype)_ | Strategy is the method chosen for this attempt. |  | Enum: [RollingUpdate BlueGreen] <br /> |
 | `fromVersion` _string_ | FromVersion is the installed version at the start of this attempt. |  |  |
 | `targetVersion` _string_ | TargetVersion is the accepted version, even if spec.version changes. |  |  |
+| `voterReplicas` _integer_ | VoterReplicas is the number of voters committed to this rollout.<br />Preparation and older attempts can lack a confirmed count. |  | Minimum: 1 <br />Optional: \{\} <br /> |
 | `startedAt` _[Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.35/#time-v1-meta)_ | StartedAt records the start of the rollout when known. Preparation<br />can start before this time. |  | Optional: \{\} <br /> |
 | `stage` _[UpgradeStage](#upgradestage)_ | Stage identifies the work in progress. |  | Enum: [Preparing TakingSnapshot UpdatingVoters] <br /> |
 
@@ -2952,6 +2953,7 @@ _Appears in:_
 | `strategy` _[UpdateStrategyType](#updatestrategytype)_ | Strategy is the method chosen for this attempt. |  | Enum: [RollingUpdate BlueGreen] <br /> |
 | `fromVersion` _string_ | FromVersion is the installed version at the start of this attempt. |  |  |
 | `targetVersion` _string_ | TargetVersion is the accepted version, even if spec.version changes. |  |  |
+| `voterReplicas` _integer_ | VoterReplicas is the number of voters committed to this rollout.<br />Preparation and older attempts can lack a confirmed count. |  | Minimum: 1 <br />Optional: \{\} <br /> |
 | `startedAt` _[Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.35/#time-v1-meta)_ | StartedAt records the start of the rollout when known. Preparation<br />can start before this time. |  | Optional: \{\} <br /> |
 
 
@@ -3071,6 +3073,7 @@ _Appears in:_
 | `strategy` _[UpdateStrategyType](#updatestrategytype)_ | Strategy is the method chosen for this attempt. |  | Enum: [RollingUpdate BlueGreen] <br /> |
 | `fromVersion` _string_ | FromVersion is the installed version at the start of this attempt. |  |  |
 | `targetVersion` _string_ | TargetVersion is the accepted version, even if spec.version changes. |  |  |
+| `voterReplicas` _integer_ | VoterReplicas is the number of voters committed to this rollout.<br />Preparation and older attempts can lack a confirmed count. |  | Minimum: 1 <br />Optional: \{\} <br /> |
 | `startedAt` _[Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.35/#time-v1-meta)_ | StartedAt records the start of the rollout when known. Preparation<br />can start before this time. |  | Optional: \{\} <br /> |
 | `outcome` _[UpgradeOutcome](#upgradeoutcome)_ | Outcome applies only to this execution. |  | Enum: [Succeeded Failed Cancelled] <br /> |
 | `reason` _string_ | Reason identifies a reported failure. |  | Optional: \{\} <br /> |
@@ -3164,6 +3167,7 @@ _Appears in:_
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
+| `publishedReplicas` _integer_ | PublishedReplicas is the size of the active voter pool published to Kubernetes.<br />During a resize, this can differ from both spec.replicas and the upgrade target.<br />A missing value means the operator could not confirm the publication. |  | Minimum: 1 <br />Optional: \{\} <br /> |
 | `readyReplicas` _integer_ | ReadyReplicas counts Ready replicas reported by the active StatefulSet. |  | Optional: \{\} <br /> |
 | `updatedReplicas` _integer_ | UpdatedReplicas counts Pods on the published template, regardless of readiness. |  | Optional: \{\} <br /> |
 

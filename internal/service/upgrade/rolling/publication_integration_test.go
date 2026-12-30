@@ -132,6 +132,7 @@ func TestRollingUpgradeRetainsPublishedTemplate(t *testing.T) {
 		require.NotNil(t, cluster.Status.Operations.Upgrade.Active)
 		require.Equal(t, api.UpgradeStagePreparing, cluster.Status.Operations.Upgrade.Active.Stage)
 		require.Equal(t, first.Attempt, cluster.Status.Operations.Upgrade.Active.ExecutionID)
+		require.Zero(t, cluster.Status.Operations.Upgrade.Active.VoterReplicas)
 		installed := cluster.Status.Installation().DeepCopy()
 		cluster.Spec.Version, cluster.Spec.Image = "2.7.3", "openbao/openbao:2.7.3"
 		require.NoError(t, live.Update(ctx, cluster))
@@ -175,6 +176,9 @@ func TestRollingUpgradeRetainsPublishedTemplate(t *testing.T) {
 		require.NotNil(t, report.Active)
 		require.Equal(t, second.Attempt, report.Active.ExecutionID)
 		require.Equal(t, api.UpgradeStageUpdatingVoters, report.Active.Stage)
+		require.NotNil(t, cluster.Status.Upgrade.Inputs)
+		require.Positive(t, report.Active.VoterReplicas)
+		require.Equal(t, cluster.Status.Upgrade.Inputs.Replicas, report.Active.VoterReplicas)
 		require.Nil(t, cluster.Status.RollingPreparation())
 		require.Equal(t, installed, cluster.Status.Installation())
 		require.Equal(t, cluster.Spec.Version, cluster.Status.Upgrade.TargetVersion)

@@ -18,6 +18,9 @@ import (
 func observeActiveVoters(cluster *api.OpenBaoCluster, state *StatusState) {
 	voters, server := &api.VoterStatus{ReadyReplicas: state.ReadyReplicas}, &api.OpenBaoStatus{}
 	cluster.Status.Voters, cluster.Status.OpenBao = voters, server
+	if state.PublishedReplicas > 0 {
+		voters.PublishedReplicas = ptr.To(state.PublishedReplicas)
+	}
 	if cluster.Status.Initialized || cluster.Status.SelfInitialized {
 		server.Initialized = ptr.To(true)
 	}

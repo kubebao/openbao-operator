@@ -59,6 +59,7 @@ func TestGatherStateConfirmsPublicationWithDirectReader(t *testing.T) {
 	require.False(t, state.Available())
 	result := ApplyPolicy(logr.Discard(), PolicyInput{Cluster: c, Original: c.DeepCopy(), State: state, Now: metav1.Now()})
 	require.Equal(t, constants.RequeueShort, result.RequeueAfter)
+	require.Nil(t, c.Status.Voters.PublishedReplicas)
 	require.Nil(t, c.Status.Voters.ReadyReplicas)
 	require.Nil(t, c.Status.Voters.UpdatedReplicas)
 	require.Equal(t, metav1.ConditionUnknown, findCondition(t, c, openbaov1alpha1.ConditionAvailable).Status)

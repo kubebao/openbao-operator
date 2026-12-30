@@ -137,6 +137,9 @@ func ObserveServingVoters(ctx context.Context, reader client.Reader, cluster *ap
 		return ServingVoters{}, err
 	}
 	if live == nil || live.UID != sts.UID || live.ResourceVersion != sts.ResourceVersion {
+		// The Pod list no longer describes the publication we read. Keep
+		// the set only to request a refresh, without reporting its size.
+		v.PublishedReplicas = 0
 		return v, nil
 	}
 	v.Pods = pods

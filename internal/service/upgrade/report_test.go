@@ -104,6 +104,7 @@ func TestRollingReportSpansPreparationAndPublication(t *testing.T) {
 			require.NotNil(t, s.Operations)
 			report := s.Operations.Upgrade
 			require.NotNil(t, report.Active)
+			require.Zero(t, report.Active.VoterReplicas)
 			require.Equal(t, api.UpgradeStagePreparing, report.Active.Stage)
 			require.Nil(t, report.Active.StartedAt)
 			require.Nil(t, report.Last)
@@ -121,12 +122,14 @@ func TestRollingReportSpansPreparationAndPublication(t *testing.T) {
 			s.Upgrade = &api.UpgradeProgress{
 				ExecutionID: executionID, FromVersion: p.FromVersion, TargetVersion: p.TargetVersion,
 				StartedAt: &start, PreUpgradeSnapshotJobName: p.SnapshotJob,
+				Inputs: &api.RollingUpgradeInputs{Replicas: 3},
 			}
 			s.SetRollingPreparation(nil)
 			ReportRolling(&s, nil, p)
 			require.Equal(t, api.UpgradeStageUpdatingVoters, report.Active.Stage)
 			require.Equal(t, p.Attempt, report.Active.ExecutionID)
 			require.Equal(t, &start, report.Active.StartedAt)
+			require.EqualValues(t, 3, report.Active.VoterReplicas)
 			require.Nil(t, report.Last)
 			require.Equal(t, executionID, s.Upgrade.ExecutionID)
 			s.CurrentVersion = p.TargetVersion
@@ -136,6 +139,7 @@ func TestRollingReportSpansPreparationAndPublication(t *testing.T) {
 			require.Nil(t, report.Active)
 			require.Equal(t, api.UpgradeSucceeded, report.Last.Outcome)
 			require.Equal(t, p.Attempt, report.Last.ExecutionID)
+			require.EqualValues(t, 3, report.Last.VoterReplicas)
 			require.Equal(t, &end, report.Last.FinishedAt)
 		})
 	}

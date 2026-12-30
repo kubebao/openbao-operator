@@ -7713,6 +7713,13 @@ spec:
                             description: TargetVersion is the accepted version, even
                               if spec.version changes.
                             type: string
+                          voterReplicas:
+                            description: |-
+                              VoterReplicas is the number of voters committed to this rollout.
+                              Preparation and older attempts can lack a confirmed count.
+                            format: int32
+                            minimum: 1
+                            type: integer
                         required:
                         - executionID
                         - fromVersion
@@ -7766,6 +7773,13 @@ spec:
                             description: TargetVersion is the accepted version, even
                               if spec.version changes.
                             type: string
+                          voterReplicas:
+                            description: |-
+                              VoterReplicas is the number of voters committed to this rollout.
+                              Preparation and older attempts can lack a confirmed count.
+                            format: int32
+                            minimum: 1
+                            type: integer
                         required:
                         - executionID
                         - fromVersion
@@ -7992,6 +8006,14 @@ spec:
                 description: Voters reports the active voter pool separately from
                   read replicas.
                 properties:
+                  publishedReplicas:
+                    description: |-
+                      PublishedReplicas is the size of the active voter pool published to Kubernetes.
+                      During a resize, this can differ from both spec.replicas and the upgrade target.
+                      A missing value means the operator could not confirm the publication.
+                    format: int32
+                    minimum: 1
+                    type: integer
                   readyReplicas:
                     description: ReadyReplicas counts Ready replicas reported by the
                       active StatefulSet.

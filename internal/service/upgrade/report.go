@@ -143,6 +143,9 @@ func publishRolling(status *api.OpenBaoClusterStatus, progress, before *api.Upgr
 	}
 	report := upgradeReport(status)
 	execution := rollingExecution(report, progress, before)
+	if progress.Inputs != nil && progress.Inputs.Replicas > 0 {
+		execution.VoterReplicas = progress.Inputs.Replicas
+	}
 	report.Active = nil
 	switch {
 	case UpgradeFailed(progress):

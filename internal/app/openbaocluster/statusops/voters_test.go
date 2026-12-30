@@ -107,6 +107,7 @@ func TestVoterReadinessUsesPublishedCount(t *testing.T) {
 			require.Equal(t, tc.availability, available.Status)
 			require.Equal(t, tc.availability == metav1.ConditionTrue, c.Status.Phase == api.ClusterPhaseRunning)
 			require.Equal(t, tc.adoption, findCondition(t, c, api.ConditionVoterTemplateCurrent).Status)
+			require.Equal(t, ptr.To(int32(3)), c.Status.Voters.PublishedReplicas)
 			require.Equal(t, &tc.ready, c.Status.Voters.ReadyReplicas)
 			require.Equal(t, tc.ready, c.Status.ReadyReplicas)
 			require.Equal(t, activeVoterVersion, c.Status.OpenBao.Version)
@@ -126,7 +127,9 @@ func TestPublicVoterObservations(t *testing.T) {
 		ApplyPolicy(logr.Discard(), PolicyInput{Cluster: c, Original: c.DeepCopy(), State: st, Now: now})
 	}
 	apply()
-	require.Equal(t, &api.VoterStatus{ReadyReplicas: ptr.To(int32(3)), UpdatedReplicas: ptr.To(int32(3))}, c.Status.Voters)
+	require.Equal(t, &api.VoterStatus{
+		PublishedReplicas: ptr.To(int32(3)), ReadyReplicas: ptr.To(int32(3)), UpdatedReplicas: ptr.To(int32(3)),
+	}, c.Status.Voters)
 	require.Equal(t, &api.OpenBaoStatus{Initialized: ptr.To(true), Version: activeVoterVersion, ReportedLeader: st.LeaderName, SealedReplicas: ptr.To(int32(0))}, c.Status.OpenBao)
 	require.Equal(t, previousVoterVersion, c.Status.CurrentVersion)
 	require.Equal(t, int32(3), c.Status.ReadyReplicas)
