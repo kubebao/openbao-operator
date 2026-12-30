@@ -60,11 +60,11 @@ func testSelfInitDiscoveryFailure(
 	calls := 0
 	cfg := app.RuntimeApplicationsConfig{
 		Kubernetes: app.RuntimeKubernetesConfig{
-			Client: c, APIReader: c, Scheme: scheme, RestConfig: config, OperatorNamespace: testDefaultOperatorNS,
+			Client: c, APIReader: c, Scheme: scheme, OperatorNamespace: testDefaultOperatorNS,
 		},
 		OpenBao: app.RuntimeOpenBaoConfig{InitManager: manager},
-		OIDC: app.RuntimeOIDCConfig{
-			Discover: func(context.Context, *rest.Config) (*app.OIDCConfig, error) {
+		OIDC: app.RuntimeOIDCConfig{RestConfig: config,
+			Discover: func(context.Context, *rest.Config, string) (*portauth.OIDCConfig, error) {
 				calls++
 				if duringDiscovery != nil {
 					duringDiscovery()
@@ -72,7 +72,7 @@ func testSelfInitDiscoveryFailure(
 				if unavailable {
 					return nil, outage
 				}
-				return &app.OIDCConfig{
+				return &portauth.OIDCConfig{
 					IssuerURL: config.Host, OIDCDiscoveryURL: config.Host, OIDCDiscoveryCAPEM: string(config.CAData),
 				}, nil
 			},
@@ -186,7 +186,7 @@ func testThrottledSelfInitRead(
 		require.Equal(t, input.Name, get.GetName())
 		return true, nil, throttled
 	})
-	manager, err := initmanager.NewManager(cfg.Kubernetes.RestConfig, typed, nil, bootstrapPodRaftRuntime{})
+	manager, err := initmanager.NewManager(cfg.OIDC.RestConfig, typed, nil, bootstrapPodRaftRuntime{})
 	require.NoError(t, err)
 	cfg.OpenBao.InitManager = manager
 	apps := app.NewRuntimeApplications(cfg)
@@ -251,19 +251,19 @@ func TestSelfInitDiscoveryBeforeFirstVoter(t *testing.T) {
 
 			denial := tt.denial
 			calls := 0
-			oidc := app.RuntimeOIDCConfig{
-				Discover: func(context.Context, *rest.Config) (*app.OIDCConfig, error) {
+			oidc := app.RuntimeOIDCConfig{RestConfig: config,
+				Discover: func(context.Context, *rest.Config, string) (*portauth.OIDCConfig, error) {
 					calls++
 					if denial != 0 {
 						return nil, &portauth.DiscoveryError{Endpoint: portauth.KubernetesIssuer, StatusCode: denial}
 					}
-					return &app.OIDCConfig{IssuerURL: config.Host, OIDCDiscoveryURL: config.Host,
+					return &portauth.OIDCConfig{IssuerURL: config.Host, OIDCDiscoveryURL: config.Host,
 						OIDCDiscoveryCAPEM: string(config.CAData), JWKSKeys: []string{"current-key"}}, nil
 				},
 			}
 			if tt.cached {
-				oidc.Issuer, oidc.DiscoveryURL, oidc.DiscoveryCAPEM = config.Host, config.Host, string(config.CAData)
-				oidc.JWTKeys = []string{"startup-key"}
+				oidc.Startup.IssuerURL, oidc.Startup.OIDCDiscoveryURL, oidc.Startup.OIDCDiscoveryCAPEM = config.Host, config.Host, string(config.CAData)
+				oidc.Startup.JWKSKeys = []string{"startup-key"}
 			}
 			typed, err := kubernetes.NewForConfig(config)
 			require.NoError(t, err)
@@ -271,7 +271,7 @@ func TestSelfInitDiscoveryBeforeFirstVoter(t *testing.T) {
 			require.NoError(t, err)
 			apps := app.NewRuntimeApplications(app.RuntimeApplicationsConfig{
 				Kubernetes: app.RuntimeKubernetesConfig{
-					Client: c, APIReader: c, Scheme: scheme, RestConfig: config, OperatorNamespace: testDefaultOperatorNS,
+					Client: c, APIReader: c, Scheme: scheme, OperatorNamespace: testDefaultOperatorNS,
 				},
 				OpenBao: app.RuntimeOpenBaoConfig{InitManager: manager},
 				OIDC:    oidc,

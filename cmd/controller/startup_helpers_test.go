@@ -15,7 +15,6 @@ import (
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
-	"github.com/kubebao/openbao-operator/internal/adapter/auth"
 	"github.com/kubebao/openbao-operator/internal/platform/entrypoint"
 )
 
@@ -90,12 +89,12 @@ func TestControllerOIDCDiscoveryUsesSelectedAPI(t *testing.T) {
 				})
 			})
 			startup := discoverStartupOIDC(t.Context(), cfg)
-			require.Equal(t, issuer, startup.IssuerURL)
-			reconcile := openBaoClusterOIDCDiscoverer(auth.DiscoverConfig)
-			result, err := reconcile(t.Context(), cfg)
+			require.Equal(t, issuer, startup.Startup.IssuerURL)
+			require.Same(t, cfg, startup.RestConfig)
+			result, err := startup.Discover(t.Context(), startup.RestConfig, "")
 			require.ErrorContains(t, err, "HTTP 403")
 			require.Nil(t, result)
-			result, err = reconcile(t.Context(), cfg)
+			result, err = startup.Discover(t.Context(), startup.RestConfig, "")
 			require.NoError(t, err)
 			require.Equal(t, issuer, result.IssuerURL)
 			want := strings.TrimSuffix(server, "/") + "/.well-known/openid-configuration"

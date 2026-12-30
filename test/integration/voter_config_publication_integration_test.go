@@ -48,9 +48,7 @@ func testVoterConfigPublication(t *testing.T, oldVersion, newVersion, queued str
 		Kubernetes: app.InfraKubernetesRuntime{
 			Client: operator, APIReader: operator, Scheme: k8sScheme, OperatorNamespace: "openbao-operator-system",
 		},
-		OIDC: app.InfraOIDCRuntime{
-			OIDCIssuer: cfg.Host, OIDCDiscoveryURL: cfg.Host, OIDCDiscoveryCAPEM: string(cfg.CAData),
-		},
+		OIDC: envtestOIDC(),
 	}
 	key := client.ObjectKeyFromObject(cluster)
 	configKey := client.ObjectKey{Namespace: ns, Name: resourceidentity.ConfigMapName(cluster)}

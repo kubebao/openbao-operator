@@ -22,7 +22,7 @@ import (
 	openbaorestorecontroller "github.com/kubebao/openbao-operator/internal/controller/openbaorestore"
 	"github.com/kubebao/openbao-operator/internal/platform/admission"
 	"github.com/kubebao/openbao-operator/internal/platform/entrypoint"
-	portauth "github.com/kubebao/openbao-operator/internal/port/auth"
+
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
 	certmanager "github.com/kubebao/openbao-operator/internal/service/certs"
 	"github.com/kubebao/openbao-operator/internal/service/configuration"
@@ -115,16 +115,7 @@ func buildControllerProcessRuntime(
 		singleTenantMode:         singleTenantMode,
 		apiMigrationHold:         cfg.apiMigrationHold,
 		admissionTracker:         admissionTracker,
-		oidcRuntime: appopenbaocluster.RuntimeOIDCConfig{
-			Issuer:              oidcConfig.IssuerURL,
-			DiscoveryURL:        oidcConfig.OIDCDiscoveryURL,
-			DiscoveryCAPEM:      oidcConfig.OIDCDiscoveryCAPEM,
-			JWKSURL:             oidcConfig.JWKSURL,
-			JWKSCAPEM:           oidcConfig.JWKSCAPEM,
-			JWTKeys:             oidcConfig.JWKSKeys,
-			Discover:            openBaoClusterOIDCDiscoverer(auth.DiscoverConfig),
-			DiscoveryStatusCode: portauth.DiscoveryStatusCode,
-		},
+		oidcRuntime:              oidcConfig,
 		openBaoRuntime: appopenbaocluster.RuntimeOpenBaoConfig{
 			TLSReload:   reloadSignaler,
 			InitManager: initMgr,

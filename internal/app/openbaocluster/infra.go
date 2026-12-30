@@ -11,7 +11,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/client-go/rest"
+
 	"k8s.io/client-go/tools/events"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -33,13 +33,11 @@ const (
 	infraRequeueShort             = 5 * time.Second
 )
 
-type oidcDiscoveryStatusCodeFunc func(err error) (int, bool)
 type ScaleDownPodClient interface {
 	IsLeader(ctx context.Context) (bool, error)
 	StepDownLeader(ctx context.Context) error
 }
 type ScaleDownPodClientFactory func(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, podName string) (ScaleDownPodClient, error)
-type discoverOIDCConfigFunc func(ctx context.Context, cfg *rest.Config) (*OIDCConfig, error)
 
 // InfraKubernetesRuntime groups Kubernetes-facing collaborators used by infra reconciliation.
 type InfraKubernetesRuntime struct {
@@ -48,19 +46,6 @@ type InfraKubernetesRuntime struct {
 	Scheme            *runtime.Scheme
 	OperatorNamespace string
 	Platform          string
-}
-
-// InfraOIDCRuntime groups OIDC discovery inputs and warmup state.
-type InfraOIDCRuntime struct {
-	RestConfig          *rest.Config
-	OIDCIssuer          string
-	OIDCDiscoveryURL    string
-	OIDCDiscoveryCAPEM  string
-	OIDCJWKSURL         string
-	OIDCJWKSCAPEM       string
-	OIDCJWTKeys         []string
-	DiscoverOIDCConfig  discoverOIDCConfigFunc
-	DiscoveryStatusCode oidcDiscoveryStatusCodeFunc
 }
 
 // InfraEventRuntime groups event emission dependencies.
@@ -84,7 +69,7 @@ type InfraScaleDownRuntime struct {
 // InfraDependencies provides external dependencies for infrastructure reconciliation.
 type InfraDependencies struct {
 	Kubernetes        InfraKubernetesRuntime
-	OIDC              InfraOIDCRuntime
+	OIDC              RuntimeOIDCConfig
 	InitManager       initmanagerport.Manager
 	ImageVerification RuntimeImageVerificationConfig
 	Events            InfraEventRuntime

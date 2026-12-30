@@ -4,14 +4,13 @@ import (
 	"context"
 	"fmt"
 
-	"k8s.io/client-go/rest"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	appopenbaocluster "github.com/kubebao/openbao-operator/internal/app/openbaocluster"
 	"github.com/kubebao/openbao-operator/internal/platform/openbaotls"
-	portauth "github.com/kubebao/openbao-operator/internal/port/auth"
+
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
 )
 
@@ -24,7 +23,6 @@ func buildOpenBaoClusterApplications(
 			Client:            mgr.GetClient(),
 			APIReader:         mgr.GetAPIReader(),
 			Scheme:            mgr.GetScheme(),
-			RestConfig:        mgr.GetConfig(),
 			OperatorNamespace: runtime.operatorNamespace,
 			Platform:          runtime.platform,
 			Recorder:          mgr.GetEventRecorder(controllerNameOpenBaoCluster),
@@ -65,31 +63,5 @@ func openBaoClusterPodClientFactory(
 		config.CACert = caCert
 
 		return factory(config)
-	}
-}
-
-func openBaoClusterOIDCDiscoverer(discover portauth.DiscoverConfigFunc) func(
-	ctx context.Context,
-	config *rest.Config,
-) (*appopenbaocluster.OIDCConfig, error) {
-	return func(ctx context.Context, config *rest.Config) (*appopenbaocluster.OIDCConfig, error) {
-		if discover == nil {
-			return nil, fmt.Errorf("OIDC discovery is not configured")
-		}
-		discovered, err := discover(ctx, config, "")
-		if err != nil {
-			return nil, err
-		}
-		if discovered == nil {
-			return nil, nil
-		}
-		return &appopenbaocluster.OIDCConfig{
-			IssuerURL:          discovered.IssuerURL,
-			OIDCDiscoveryURL:   discovered.OIDCDiscoveryURL,
-			OIDCDiscoveryCAPEM: discovered.OIDCDiscoveryCAPEM,
-			JWKSURL:            discovered.JWKSURL,
-			JWKSCAPEM:          discovered.JWKSCAPEM,
-			JWKSKeys:           discovered.JWKSKeys,
-		}, nil
 	}
 }

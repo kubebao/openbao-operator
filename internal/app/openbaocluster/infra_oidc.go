@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/go-logr/logr"
@@ -21,16 +22,6 @@ import (
 	initmanagerport "github.com/kubebao/openbao-operator/internal/port/initmanager"
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 )
-
-// OIDCConfig contains discovered issuer and key material for JWT bootstrap.
-type OIDCConfig struct {
-	IssuerURL          string
-	OIDCDiscoveryURL   string
-	OIDCDiscoveryCAPEM string
-	JWKSURL            string
-	JWKSCAPEM          string
-	JWKSKeys           []string
-}
 
 func (r *infraReconciler) oidcBootstrapConfigurationError(err error) error {
 	if err == nil {
@@ -124,15 +115,10 @@ func isInitialDiscoveryRetry(err error) bool {
 // publication must not inherit the earlier voter's initialization evidence.
 func (r *infraReconciler) resolveOIDC(
 	ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster,
-) (*OIDCConfig, *corev1.ConfigMap, error) {
-	effective := &OIDCConfig{
-		IssuerURL:          r.deps.OIDC.OIDCIssuer,
-		OIDCDiscoveryURL:   r.deps.OIDC.OIDCDiscoveryURL,
-		OIDCDiscoveryCAPEM: r.deps.OIDC.OIDCDiscoveryCAPEM,
-		JWKSURL:            r.deps.OIDC.OIDCJWKSURL,
-		JWKSCAPEM:          r.deps.OIDC.OIDCJWKSCAPEM,
-		JWKSKeys:           append([]string(nil), r.deps.OIDC.OIDCJWTKeys...),
-	}
+) (*portauth.OIDCConfig, *corev1.ConfigMap, error) {
+	startup := r.deps.OIDC.Startup
+	startup.JWKSKeys = slices.Clone(startup.JWKSKeys)
+	effective := &startup
 
 	if !shouldBootstrapJWTAuth(cluster) {
 		return effective, nil, nil
@@ -164,13 +150,13 @@ func (r *infraReconciler) resolveOIDC(
 		return nil, nil, r.oidcBootstrapConfigurationError(fmt.Errorf("OIDC discovery required but controller rest.Config is not available"))
 	}
 
-	discover := r.deps.OIDC.DiscoverOIDCConfig
+	discover := r.deps.OIDC.Discover
 	if discover == nil {
 		return nil, nil, r.oidcBootstrapConfigurationError(fmt.Errorf("OIDC discovery function is not configured"))
 	}
 
 	// The discovery adapter bounds the sequence and each request separately.
-	discovered, err := discover(ctx, r.deps.OIDC.RestConfig)
+	discovered, err := discover(ctx, r.deps.OIDC.RestConfig, "")
 	if err != nil {
 		return nil, published, r.oidcDiscoveryError(err)
 	}

@@ -449,10 +449,10 @@ func startOpenBaoClusterManager(t *testing.T, namespace string, singleTenant boo
 				Client:            mgr.GetClient(),
 				APIReader:         mgr.GetAPIReader(),
 				Scheme:            mgr.GetScheme(),
-				RestConfig:        cfg,
 				OperatorNamespace: "openbao-operator-system",
 				Recorder:          mgr.GetEventRecorder("openbaocluster-test"),
 			},
+			OIDC: appopenbaocluster.RuntimeOIDCConfig{RestConfig: cfg},
 			ImageVerification: appopenbaocluster.RuntimeImageVerificationConfig{
 				ImageVerifier:         imageVerifier,
 				OperatorImageVerifier: imageVerifier,

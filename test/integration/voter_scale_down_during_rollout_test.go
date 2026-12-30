@@ -194,9 +194,7 @@ func newVoterScaleDownFixtureWithSetup(t *testing.T, replicas int32, setup func(
 		Kubernetes: app.InfraKubernetesRuntime{
 			Client: operator, APIReader: operator, Scheme: k8sScheme, OperatorNamespace: "openbao-operator-system",
 		},
-		OIDC: app.InfraOIDCRuntime{
-			OIDCIssuer: cfg.Host, OIDCDiscoveryURL: cfg.Host, OIDCDiscoveryCAPEM: string(cfg.CAData),
-		},
+		OIDC:      envtestOIDC(),
 		ScaleDown: app.InfraScaleDownRuntime{Runtime: raft, Membership: raft},
 	}
 

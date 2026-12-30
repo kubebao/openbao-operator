@@ -12,6 +12,7 @@ import (
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
+	portauth "github.com/kubebao/openbao-operator/internal/port/auth"
 	"github.com/kubebao/openbao-operator/internal/port/imageverify"
 	initmanagerport "github.com/kubebao/openbao-operator/internal/port/initmanager"
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
@@ -24,7 +25,6 @@ type RuntimeKubernetesConfig struct {
 	Client            client.Client
 	APIReader         client.Reader
 	Scheme            *runtime.Scheme
-	RestConfig        *rest.Config
 	OperatorNamespace string
 	Platform          string
 	Recorder          events.EventRecorder
@@ -32,14 +32,10 @@ type RuntimeKubernetesConfig struct {
 
 // RuntimeOIDCConfig groups OIDC discovery state used by workload bootstrap.
 type RuntimeOIDCConfig struct {
-	Issuer              string
-	DiscoveryURL        string
-	DiscoveryCAPEM      string
-	JWKSURL             string
-	JWKSCAPEM           string
-	JWTKeys             []string
-	Discover            func(context.Context, *rest.Config) (*OIDCConfig, error)
-	DiscoveryStatusCode func(error) (int, bool)
+	RestConfig          *rest.Config
+	Startup             portauth.OIDCConfig
+	Discover            portauth.DiscoverConfigFunc
+	DiscoveryStatusCode portauth.DiscoveryStatusCodeFunc
 }
 
 // RuntimeOpenBaoConfig groups OpenBao-facing collaborators.
@@ -100,17 +96,7 @@ func NewRuntimeApplications(config RuntimeApplicationsConfig) *Applications {
 			OperatorNamespace: config.Kubernetes.OperatorNamespace,
 			Platform:          config.Kubernetes.Platform,
 		},
-		OIDC: InfraOIDCRuntime{
-			RestConfig:          config.Kubernetes.RestConfig,
-			OIDCIssuer:          config.OIDC.Issuer,
-			OIDCDiscoveryURL:    config.OIDC.DiscoveryURL,
-			OIDCDiscoveryCAPEM:  config.OIDC.DiscoveryCAPEM,
-			OIDCJWKSURL:         config.OIDC.JWKSURL,
-			OIDCJWKSCAPEM:       config.OIDC.JWKSCAPEM,
-			OIDCJWTKeys:         config.OIDC.JWTKeys,
-			DiscoverOIDCConfig:  config.OIDC.Discover,
-			DiscoveryStatusCode: config.OIDC.DiscoveryStatusCode,
-		},
+		OIDC:              config.OIDC,
 		ImageVerification: config.ImageVerification,
 		Events:            InfraEventRuntime{Recorder: config.Kubernetes.Recorder},
 		Pods: InfraPodRuntime{

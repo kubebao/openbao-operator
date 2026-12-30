@@ -205,9 +205,7 @@ func TestInfraRevokesMaintenanceGrantedDuringAuditMountError(t *testing.T) {
 		Kubernetes: appopenbaocluster.InfraKubernetesRuntime{
 			Client: controlClient, APIReader: controlClient, Scheme: k8sScheme, OperatorNamespace: "openbao-operator-system",
 		},
-		OIDC: appopenbaocluster.InfraOIDCRuntime{
-			OIDCIssuer: cfg.Host, OIDCDiscoveryURL: cfg.Host, OIDCDiscoveryCAPEM: string(cfg.CAData),
-		},
+		OIDC: envtestOIDC(),
 	})
 	clusterKey := client.ObjectKeyFromObject(cluster)
 	require.NoError(t, k8sClient.Get(ctx, clusterKey, cluster))

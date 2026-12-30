@@ -13,7 +13,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
-	"k8s.io/client-go/rest"
+
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
@@ -30,37 +30,15 @@ type testApplicationsOptions struct {
 }
 
 func newTestOpenBaoClusterApplications(options testApplicationsOptions) *appopenbaocluster.Applications {
-	var discover func(context.Context, *rest.Config) (*appopenbaocluster.OIDCConfig, error)
-	if options.OIDCDiscover != nil {
-		discover = func(ctx context.Context, config *rest.Config) (*appopenbaocluster.OIDCConfig, error) {
-			discovered, err := options.OIDCDiscover(ctx, config, "")
-			if err != nil {
-				return nil, err
-			}
-			if discovered == nil {
-				return nil, nil
-			}
-			return &appopenbaocluster.OIDCConfig{
-				IssuerURL:          discovered.IssuerURL,
-				OIDCDiscoveryURL:   discovered.OIDCDiscoveryURL,
-				OIDCDiscoveryCAPEM: discovered.OIDCDiscoveryCAPEM,
-				JWKSURL:            discovered.JWKSURL,
-				JWKSCAPEM:          discovered.JWKSCAPEM,
-				JWKSKeys:           discovered.JWKSKeys,
-			}, nil
-		}
-	}
-
 	imageVerifier := security.NewImageVerifier(logr.Discard(), k8sClient, nil)
 	return appopenbaocluster.NewRuntimeApplications(appopenbaocluster.RuntimeApplicationsConfig{
 		Kubernetes: appopenbaocluster.RuntimeKubernetesConfig{
-			Client:     k8sClient,
-			APIReader:  k8sClient,
-			Scheme:     k8sClient.Scheme(),
-			RestConfig: cfg,
+			Client:    k8sClient,
+			APIReader: k8sClient,
+			Scheme:    k8sClient.Scheme(),
 		},
 		OIDC: appopenbaocluster.RuntimeOIDCConfig{
-			Discover: discover,
+			RestConfig: cfg, Discover: options.OIDCDiscover,
 			DiscoveryStatusCode: func(err error) (int, bool) {
 				if options.OIDCDiscover == nil {
 					return 0, false

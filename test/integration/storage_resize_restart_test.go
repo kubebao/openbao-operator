@@ -154,7 +154,7 @@ func newVoterResizeFixture(t *testing.T, partition int32, podName string) *voter
 			Kubernetes: clusterapp.RuntimeKubernetesConfig{
 				Client: operator, APIReader: operator, Scheme: k8sScheme, OperatorNamespace: "openbao-operator-system",
 			},
-			OIDC: clusterapp.RuntimeOIDCConfig{Issuer: cfg.Host, DiscoveryURL: cfg.Host, DiscoveryCAPEM: string(cfg.CAData)},
+			OIDC: envtestOIDC(),
 			OpenBao: clusterapp.RuntimeOpenBaoConfig{
 				InitManager: &initmanager.Manager{}, Raft: raft,
 				ClientForPod: func(context.Context, *openbaov1alpha1.OpenBaoCluster, string) (portopenbao.ClusterActions, error) {

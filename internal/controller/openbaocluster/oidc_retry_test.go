@@ -52,10 +52,10 @@ func testWorkloadRetriesDiscovery(t *testing.T, pending bool) {
 	infra := app.NewInfraReconciler(app.InfraDependencies{
 		Kubernetes: app.InfraKubernetesRuntime{Client: c, APIReader: c, Scheme: scheme},
 		Events:     app.InfraEventRuntime{Recorder: recorder},
-		OIDC: app.InfraOIDCRuntime{
+		OIDC: app.RuntimeOIDCConfig{
 			RestConfig: &rest.Config{}, DiscoveryStatusCode: portauth.DiscoveryStatusCode,
-			OIDCIssuer: "https://issuer.example", OIDCJWTKeys: []string{"stale-startup-key"},
-			DiscoverOIDCConfig: func(context.Context, *rest.Config) (*app.OIDCConfig, error) {
+			Startup: portauth.OIDCConfig{IssuerURL: "https://issuer.example", JWKSKeys: []string{"stale-startup-key"}},
+			Discover: func(context.Context, *rest.Config, string) (*portauth.OIDCConfig, error) {
 				calls++
 				return nil, fmt.Errorf("https://private.example/path?query=secret: %w", failure)
 			},

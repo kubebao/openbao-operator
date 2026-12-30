@@ -179,11 +179,10 @@ func testResolveOIDCCompletion(t *testing.T, configuredCA bool) {
 			called := false
 			r := &infraReconciler{deps: InfraDependencies{
 				Kubernetes: InfraKubernetesRuntime{APIReader: builder.Build()},
-				OIDC: InfraOIDCRuntime{
-					RestConfig:  &rest.Config{},
-					OIDCIssuer:  "https://issuer.example",
-					OIDCJWTKeys: []string{"startup-key"},
-					DiscoverOIDCConfig: func(context.Context, *rest.Config) (*OIDCConfig, error) {
+				OIDC: RuntimeOIDCConfig{
+					RestConfig: &rest.Config{},
+					Startup:    portauth.OIDCConfig{IssuerURL: "https://issuer.example", JWKSKeys: []string{"startup-key"}},
+					Discover: func(context.Context, *rest.Config, string) (*portauth.OIDCConfig, error) {
 						called = true
 						return nil, discoveryError
 					},
@@ -191,8 +190,8 @@ func testResolveOIDCCompletion(t *testing.T, configuredCA bool) {
 			}}
 
 			if configuredCA {
-				r.deps.OIDC.OIDCDiscoveryURL = "https://kubernetes.default.svc"
-				r.deps.OIDC.OIDCDiscoveryCAPEM = "configured-ca"
+				r.deps.OIDC.Startup.OIDCDiscoveryURL = "https://kubernetes.default.svc"
+				r.deps.OIDC.Startup.OIDCDiscoveryCAPEM = "configured-ca"
 			}
 			oidc, _, err := r.resolveOIDC(t.Context(), cluster)
 			require.Equal(t, tt.wantDiscovery, called)
@@ -224,16 +223,15 @@ func TestResolveOIDCRefreshesStaticKeysForPendingSelfInit(t *testing.T) {
 	}
 	r := &infraReconciler{deps: InfraDependencies{
 		Kubernetes: InfraKubernetesRuntime{APIReader: fake.NewClientBuilder().Build()},
-		OIDC: InfraOIDCRuntime{
-			RestConfig:  &rest.Config{},
-			OIDCIssuer:  issuer,
-			OIDCJWTKeys: []string{"startup-key"},
-			DiscoverOIDCConfig: func(context.Context, *rest.Config) (*OIDCConfig, error) {
+		OIDC: RuntimeOIDCConfig{
+			RestConfig: &rest.Config{},
+			Startup:    portauth.OIDCConfig{IssuerURL: issuer, JWKSKeys: []string{"startup-key"}},
+			Discover: func(context.Context, *rest.Config, string) (*portauth.OIDCConfig, error) {
 				calls++
 				if calls == 1 {
 					return nil, denied
 				}
-				return &OIDCConfig{IssuerURL: issuer, JWKSKeys: []string{"rotated-key"}}, nil
+				return &portauth.OIDCConfig{IssuerURL: issuer, JWKSKeys: []string{"rotated-key"}}, nil
 			},
 		},
 	}}
@@ -289,13 +287,13 @@ func TestResolveOIDCRefreshesConfiguredCAKeys(t *testing.T) {
 			calls := 0
 			r := &infraReconciler{deps: InfraDependencies{
 				Kubernetes: InfraKubernetesRuntime{APIReader: fake.NewClientBuilder().Build()},
-				OIDC: InfraOIDCRuntime{
-					RestConfig: &rest.Config{}, OIDCIssuer: issuer, OIDCJWTKeys: []string{"startup-key"},
-					OIDCDiscoveryURL: tt.discoveryURL, OIDCDiscoveryCAPEM: tt.discoveryCA,
-					OIDCJWKSURL: tt.jwksURL, OIDCJWKSCAPEM: tt.jwksCA,
-					DiscoverOIDCConfig: func(context.Context, *rest.Config) (*OIDCConfig, error) {
+				OIDC: RuntimeOIDCConfig{
+					RestConfig: &rest.Config{}, Startup: portauth.OIDCConfig{IssuerURL: issuer, JWKSKeys: []string{"startup-key"},
+						OIDCDiscoveryURL: tt.discoveryURL, OIDCDiscoveryCAPEM: tt.discoveryCA,
+						JWKSURL: tt.jwksURL, JWKSCAPEM: tt.jwksCA},
+					Discover: func(context.Context, *rest.Config, string) (*portauth.OIDCConfig, error) {
 						calls++
-						return &OIDCConfig{IssuerURL: issuer, JWKSKeys: []string{"current-key"}}, nil
+						return &portauth.OIDCConfig{IssuerURL: issuer, JWKSKeys: []string{"current-key"}}, nil
 					},
 				},
 			}}
@@ -309,8 +307,10 @@ func TestResolveOIDCRefreshesConfiguredCAKeys(t *testing.T) {
 				require.Equal(t, tt.discoveryURL, got.OIDCDiscoveryURL)
 				require.Equal(t, tt.jwksURL, got.JWKSURL)
 				require.Equal(t, tt.jwksCA, got.JWKSCAPEM)
+				require.Equal(t, []string{"startup-key"}, got.JWKSKeys)
+				got.JWKSKeys[0] = "changed by a later consumer"
 			}
-			require.Equal(t, []string{"startup-key"}, r.deps.OIDC.OIDCJWTKeys)
+			require.Equal(t, []string{"startup-key"}, r.deps.OIDC.Startup.JWKSKeys)
 		})
 	}
 }
@@ -359,9 +359,9 @@ func TestInfraReconcileKeepsPendingBootstrapConfigWhenDiscoveryFails(t *testing.
 			c := fake.NewClientBuilder().WithObjects(tt.objects...).Build()
 			r := &infraReconciler{deps: InfraDependencies{
 				Kubernetes: InfraKubernetesRuntime{Client: c},
-				OIDC: InfraOIDCRuntime{
+				OIDC: RuntimeOIDCConfig{
 					RestConfig: &rest.Config{},
-					DiscoverOIDCConfig: func(context.Context, *rest.Config) (*OIDCConfig, error) {
+					Discover: func(context.Context, *rest.Config, string) (*portauth.OIDCConfig, error) {
 						return nil, tt.failure
 					},
 				},

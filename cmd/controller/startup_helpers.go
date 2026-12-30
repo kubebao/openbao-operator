@@ -24,6 +24,7 @@ import (
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
 	"github.com/kubebao/openbao-operator/internal/adapter/auth"
+	appopenbaocluster "github.com/kubebao/openbao-operator/internal/app/openbaocluster"
 	"github.com/kubebao/openbao-operator/internal/platform/admission"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	"github.com/kubebao/openbao-operator/internal/platform/entrypoint"
@@ -140,7 +141,7 @@ func newManagerOptions(
 	return mgrOpts
 }
 
-func discoverStartupOIDC(ctx context.Context, config *rest.Config) *portauth.OIDCConfig {
+func discoverStartupOIDC(ctx context.Context, config *rest.Config) appopenbaocluster.RuntimeOIDCConfig {
 	oidcConfig, err := auth.DiscoverConfig(ctx, config, "")
 	if err != nil {
 		setupLog.Error(err, "Failed to discover Kubernetes OIDC configuration. Hardened profile requires OIDC.")
@@ -159,7 +160,10 @@ func discoverStartupOIDC(ctx context.Context, config *rest.Config) *portauth.OID
 	if err != nil && oidcConfig.IssuerURL != "" {
 		setupLog.Info("Continuing with partial OIDC discovery results")
 	}
-	return oidcConfig
+	return appopenbaocluster.RuntimeOIDCConfig{
+		RestConfig: config, Startup: *oidcConfig, Discover: auth.DiscoverConfig,
+		DiscoveryStatusCode: portauth.DiscoveryStatusCode,
+	}
 }
 
 func initializeAdmissionTracker(

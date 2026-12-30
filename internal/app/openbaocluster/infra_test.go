@@ -571,13 +571,11 @@ func TestInfraReconciler_ResolveOIDC_LazyDiscoveryForSelfInit(t *testing.T) {
 	var called int
 	r := &infraReconciler{deps: InfraDependencies{
 		Kubernetes: InfraKubernetesRuntime{Client: fake.NewClientBuilder().Build()},
-		OIDC: InfraOIDCRuntime{
-			RestConfig:  &rest.Config{Host: "https://kubernetes.default.svc"},
-			OIDCIssuer:  "",
-			OIDCJWTKeys: nil,
-			DiscoverOIDCConfig: func(ctx context.Context, cfg *rest.Config) (*OIDCConfig, error) {
+		OIDC: RuntimeOIDCConfig{
+			RestConfig: &rest.Config{Host: "https://kubernetes.default.svc"},
+			Discover: func(ctx context.Context, cfg *rest.Config, _ string) (*portauth.OIDCConfig, error) {
 				called++
-				return &OIDCConfig{
+				return &portauth.OIDCConfig{
 					IssuerURL: "https://issuer.example",
 					JWKSURL:   "https://issuer.example/keys",
 				}, nil
@@ -1245,9 +1243,9 @@ func TestInfraReconciler_ResolveOIDC_ForbiddenDiscoveryReturnsBootstrapReason(t 
 	r := &infraReconciler{
 		deps: InfraDependencies{
 			Kubernetes: InfraKubernetesRuntime{Client: fake.NewClientBuilder().Build()},
-			OIDC: InfraOIDCRuntime{
+			OIDC: RuntimeOIDCConfig{
 				RestConfig: &rest.Config{Host: "https://kubernetes.default.svc"},
-				DiscoverOIDCConfig: func(ctx context.Context, cfg *rest.Config) (*OIDCConfig, error) {
+				Discover: func(ctx context.Context, cfg *rest.Config, _ string) (*portauth.OIDCConfig, error) {
 					return nil, errors.New("forbidden")
 				},
 				DiscoveryStatusCode: func(err error) (int, bool) {
@@ -1288,10 +1286,10 @@ func TestInfraReconciler_ResolveOIDC_EmptyIssuerReturnsBootstrapReason(t *testin
 	r := &infraReconciler{
 		deps: InfraDependencies{
 			Kubernetes: InfraKubernetesRuntime{Client: fake.NewClientBuilder().Build()},
-			OIDC: InfraOIDCRuntime{
+			OIDC: RuntimeOIDCConfig{
 				RestConfig: &rest.Config{Host: "https://kubernetes.default.svc"},
-				DiscoverOIDCConfig: func(ctx context.Context, cfg *rest.Config) (*OIDCConfig, error) {
-					return &OIDCConfig{JWKSURL: "https://issuer.example/keys"}, nil
+				Discover: func(ctx context.Context, cfg *rest.Config, _ string) (*portauth.OIDCConfig, error) {
+					return &portauth.OIDCConfig{JWKSURL: "https://issuer.example/keys"}, nil
 				},
 			},
 		},
@@ -1318,10 +1316,10 @@ func TestInfraReconciler_ResolveOIDC_NoJWTValidationMaterialReturnsBootstrapReas
 	r := &infraReconciler{
 		deps: InfraDependencies{
 			Kubernetes: InfraKubernetesRuntime{Client: fake.NewClientBuilder().Build()},
-			OIDC: InfraOIDCRuntime{
+			OIDC: RuntimeOIDCConfig{
 				RestConfig: &rest.Config{Host: "https://kubernetes.default.svc"},
-				DiscoverOIDCConfig: func(ctx context.Context, cfg *rest.Config) (*OIDCConfig, error) {
-					return &OIDCConfig{IssuerURL: "https://issuer.example"}, nil
+				Discover: func(ctx context.Context, cfg *rest.Config, _ string) (*portauth.OIDCConfig, error) {
+					return &portauth.OIDCConfig{IssuerURL: "https://issuer.example"}, nil
 				},
 			},
 		},
@@ -1348,9 +1346,9 @@ func TestInfraReconciler_ResolveOIDC_MalformedJWKSReturnsBootstrapReason(t *test
 	r := &infraReconciler{
 		deps: InfraDependencies{
 			Kubernetes: InfraKubernetesRuntime{Client: fake.NewClientBuilder().Build()},
-			OIDC: InfraOIDCRuntime{
+			OIDC: RuntimeOIDCConfig{
 				RestConfig: &rest.Config{Host: "https://kubernetes.default.svc"},
-				DiscoverOIDCConfig: func(ctx context.Context, cfg *rest.Config) (*OIDCConfig, error) {
+				Discover: func(ctx context.Context, cfg *rest.Config, _ string) (*portauth.OIDCConfig, error) {
 					return nil, fmt.Errorf("%w: failed to parse jwks document: %w", portauth.ErrDiscoveryContentInvalid, malformedJSONError())
 				},
 			},
@@ -1378,9 +1376,9 @@ func TestInfraReconciler_ResolveOIDC_TransientJWKSFetchFailureStaysTransient(t *
 	r := &infraReconciler{
 		deps: InfraDependencies{
 			Kubernetes: InfraKubernetesRuntime{Client: fake.NewClientBuilder().Build()},
-			OIDC: InfraOIDCRuntime{
+			OIDC: RuntimeOIDCConfig{
 				RestConfig: &rest.Config{Host: "https://kubernetes.default.svc"},
-				DiscoverOIDCConfig: func(ctx context.Context, cfg *rest.Config) (*OIDCConfig, error) {
+				Discover: func(ctx context.Context, cfg *rest.Config, _ string) (*portauth.OIDCConfig, error) {
 					return nil, fmt.Errorf("failed to fetch JWKS keys: failed to fetch jwks endpoint: %w", context.DeadlineExceeded)
 				},
 			},

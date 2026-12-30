@@ -22,6 +22,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
+	app "github.com/kubebao/openbao-operator/internal/app/openbaocluster"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceownership"
@@ -371,4 +372,8 @@ func requireIntegrationOwnerProof(t *testing.T, obj client.Object, owner client.
 		obj.GetOwnerReferences(),
 		obj.GetAnnotations(),
 	)
+}
+
+func envtestOIDC() app.RuntimeOIDCConfig {
+	return app.RuntimeOIDCConfig{Startup: portauth.OIDCConfig{IssuerURL: cfg.Host, OIDCDiscoveryURL: cfg.Host, OIDCDiscoveryCAPEM: string(cfg.CAData)}}
 }

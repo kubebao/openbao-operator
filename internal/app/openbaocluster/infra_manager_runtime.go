@@ -16,28 +16,13 @@ import (
 	workloadsvc "github.com/kubebao/openbao-operator/internal/service/workload"
 )
 
-func oidcConfigForInfraManager(oidc *OIDCConfig) *portauth.OIDCConfig {
-	if oidc == nil {
-		return nil
-	}
-
-	return &portauth.OIDCConfig{
-		IssuerURL:          oidc.IssuerURL,
-		OIDCDiscoveryURL:   oidc.OIDCDiscoveryURL,
-		OIDCDiscoveryCAPEM: oidc.OIDCDiscoveryCAPEM,
-		JWKSURL:            oidc.JWKSURL,
-		JWKSCAPEM:          oidc.JWKSCAPEM,
-		JWKSKeys:           oidc.JWKSKeys,
-	}
-}
-
-func (r *infraReconciler) newBootstrapManager(effectiveOIDC *OIDCConfig) *bootstrapmanager.Manager {
+func (r *infraReconciler) newBootstrapManager(effectiveOIDC *portauth.OIDCConfig) *bootstrapmanager.Manager {
 	return bootstrapmanager.NewManagerWithReaderAndOIDCConfig(
 		r.deps.Kubernetes.Client,
 		r.deps.Kubernetes.APIReader,
 		r.deps.Kubernetes.Scheme,
 		r.deps.Kubernetes.OperatorNamespace,
-		oidcConfigForInfraManager(effectiveOIDC),
+		effectiveOIDC,
 	)
 }
 
