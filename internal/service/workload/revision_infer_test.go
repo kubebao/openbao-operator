@@ -325,3 +325,36 @@ func TestRecoverPublicationUsesRecordedPool(t *testing.T) {
 	require.Equal(t, "leftover", c.Status.BlueGreen.BlueRevision)
 	require.Equal(t, "queued-image", c.Status.BlueGreen.BlueImage)
 }
+
+func TestLegacyBluePreservesOriginalName(t *testing.T) {
+	c := servingCluster()
+	c.Status.AcceptedUpgradeStrategy = openbaov1alpha1.UpdateStrategyBlueGreen
+	c.Status.Initialized = true
+	c.Status.BlueGreen = &openbaov1alpha1.BlueGreenStatus{Phase: openbaov1alpha1.PhaseIdle}
+	original := newRevisionInferenceStatefulSet(c, "", "original-image", 1)
+	pod := newRevisionInferencePod(original, 0, true)
+	for _, changed := range []string{"none", "wrong-owner", "no-pod", "ambiguous"} {
+		t.Run(changed, func(t *testing.T) {
+			set := original.DeepCopy()
+			objects := []client.Object{set, pod}
+			switch changed {
+			case "wrong-owner":
+				set.OwnerReferences[0].UID = "other-cluster"
+			case "no-pod":
+				objects = objects[:1]
+			case "ambiguous":
+				objects = append(objects, newRevisionInferenceStatefulSet(c, "other", "different-image", 1))
+			}
+			got := c.DeepCopy()
+			err := EnsureBlueGreenStatus(t.Context(), revisionInferenceTestClient(t, objects...), got)
+			if changed != "none" {
+				require.Error(t, err)
+				require.Equal(t, c, got)
+				return
+			}
+			require.NoError(t, err)
+			require.Empty(t, got.Status.BlueGreen.BlueRevision)
+			require.Equal(t, "original-image", got.Status.BlueGreen.BlueImage)
+		})
+	}
+}

@@ -55,7 +55,10 @@ func resolveBluePublication(ctx context.Context, reader client.Reader, cluster *
 		return "", "", err
 	}
 	rev, image := ownedStatefulSetRevision(cluster, set)
-	if rev == "" {
+	// A switch from RollingUpdate can leave Blue on the original name.
+	// An empty revision identifies that publication only after adoption.
+	original := bg != nil && bg.Phase == openbaov1alpha1.PhaseIdle && cluster.Status.Initialized
+	if image == "" || (rev == "" && !original) {
 		return "", "", fmt.Errorf("cannot adopt voter StatefulSet %s without a verified Blue revision", set.Name)
 	}
 

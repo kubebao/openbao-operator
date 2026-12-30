@@ -314,8 +314,11 @@ func TestOnDeleteVoterSourceRetirement(t *testing.T) {
 	f.cluster.Spec.Configuration = &api.OpenBaoConfiguration{LogLevel: "debug"}
 	require.NoError(t, k8sClient.Update(ctx, f.cluster))
 	updateClusterStatus(t, f.cluster, func(status *api.OpenBaoClusterStatus) {
+		// Match the idle transition from RollingUpdate. The empty revision
+		// keeps the original name even before the first OnDelete replacement.
 		status.AcceptedUpgradeStrategy = api.UpdateStrategyBlueGreen
-		status.BlueGreen = &api.BlueGreenStatus{Phase: api.PhaseIdle}
+		status.SetServingVoters(&api.VoterPoolIdentity{ControllerRevision: f.original.Status.CurrentRevision})
+		status.BlueGreen = &api.BlueGreenStatus{Phase: api.PhaseIdle, BlueControllerRevision: f.original.Status.CurrentRevision}
 	})
 	sts := f.reconcile(t)
 	require.Equal(t, appsv1.OnDeleteStatefulSetStrategyType, sts.Spec.UpdateStrategy.Type)
