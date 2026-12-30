@@ -8,7 +8,7 @@ const (
 	configVolumeName         = constants.VolumeConfig
 	pluginVolumeName         = constants.VolumePlugins
 	configInitVolumeName     = constants.VolumeConfigInit
-	configRenderedVolumeName = "config-rendered"
+	configRenderedVolumeName = constants.VolumeConfigRendered
 	unsealVolumeName         = constants.VolumeUnseal
 	tmpVolumeName            = "tmp"
 	utilsVolumeName          = "utils"

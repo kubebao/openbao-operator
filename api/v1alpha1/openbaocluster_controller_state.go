@@ -13,9 +13,64 @@ type ClusterControllerState struct {
 	// +kubebuilder:validation:Pattern="^[a-f0-9]{16}$"
 	// +optional
 	RolledBackRevision string `json:"rolledBackRevision,omitempty"`
+	// Rolling records the accepted workload and any pending recovery point.
+	// +optional
+	Rolling *RollingPreparation `json:"rolling,omitempty"`
 	// Backup identifies the Job reserved by the current backup owner.
 	// +optional
 	Backup *BackupOperationState `json:"backup,omitempty"`
+}
+
+// RollingPreparation binds a workload to its recovery point before publication.
+// It also records a snapshot requested before the first voter replacement
+// when the operator has already published the new template.
+type RollingPreparation struct {
+	// Attempt identifies this acceptance across retries of the status write.
+	Attempt string `json:"attempt"`
+	// FromVersion identifies the serving version at acceptance.
+	FromVersion string `json:"fromVersion"`
+	// TargetVersion identifies the proposed OpenBao version.
+	TargetVersion string `json:"targetVersion"`
+	// PoolUID identifies the StatefulSet that must still serve the voters.
+	PoolUID string `json:"poolUID"`
+	// TargetHash identifies the effective workload including configuration.
+	TargetHash string `json:"targetHash"`
+	// SnapshotJob reserves the required recovery point before submission.
+	// +optional
+	SnapshotJob string `json:"snapshotJob,omitempty"`
+	// SnapshotPolicy identifies the requested backup inputs without the
+	// schedule or retention of periodic backups.
+	// +optional
+	SnapshotPolicy string `json:"snapshotPolicy,omitempty"`
+	// SnapshotUID binds observations to one instance of the reserved Job.
+	// +optional
+	SnapshotUID string `json:"snapshotUID,omitempty"`
+	// SnapshotStopping prevents a cancelled Job from authorizing the rollout
+	// even if the request changes back before the worker exits.
+	// +optional
+	SnapshotStopping bool `json:"snapshotStopping,omitempty"`
+	// SnapshotComplete records success independently of Job retention.
+	// +optional
+	SnapshotComplete bool `json:"snapshotComplete,omitempty"`
+}
+
+// RollingPreparation returns the pre-publication commitment, if any.
+func (s *OpenBaoClusterStatus) RollingPreparation() *RollingPreparation {
+	if s.ControllerState == nil {
+		return nil
+	}
+	return s.ControllerState.Rolling
+}
+
+// SetRollingPreparation replaces only the rolling owner's commitment.
+func (s *OpenBaoClusterStatus) SetRollingPreparation(p *RollingPreparation) {
+	if s.ControllerState == nil {
+		if p == nil {
+			return
+		}
+		s.ControllerState = &ClusterControllerState{}
+	}
+	s.ControllerState.Rolling = p
 }
 
 // InstallationState binds repair to what the operator previously established.

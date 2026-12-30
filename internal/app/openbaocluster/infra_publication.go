@@ -98,6 +98,9 @@ func (p *poolPublication) publishOrDefer(
 	ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster,
 ) (recon.Result, error) {
 	if !p.plan.PreparingUpgrade() {
+		if p.infra.next != nil && (p.plan.Action == workloadsvc.WithdrawVoterUpgrade || p.plan.Action == workloadsvc.ReconcileVoters) {
+			p.infra.next.Serving = true
+		}
 		return p.publish(ctx, logger, cluster)
 	}
 	if p.infra.next != nil {
@@ -122,12 +125,19 @@ func (p *poolPublication) publishOrDefer(
 	if p.infra.next == nil {
 		return recon.Result{RequeueAfter: infraRequeueShort}, nil
 	}
+	target, err := p.workload.RollingTarget(ctx, logger, cluster, p.voters.sts, p.voters.spec, p.configContent)
+	if err != nil {
+		return recon.Result{}, err
+	}
+	p.infra.next.TargetHash = target
 	uid, generation, decision := cluster.UID, cluster.Generation, p.infra.scaleDownDecision(cluster)
 	p.infra.next.Publish = func(ctx context.Context, logger logr.Logger, current *openbaov1alpha1.OpenBaoCluster) (recon.Result, error) {
 		if current.UID != uid || current.Generation != generation || p.infra.scaleDownDecision(current) != decision {
 			return recon.Result{RequeueAfter: infraRequeueShort}, nil
 		}
-		return p.publishUpgrade(ctx, logger, current)
+		proposal := *p
+		proposal.voters.spec.RollingTarget = target
+		return proposal.publishUpgrade(ctx, logger, current)
 	}
 	return recon.Result{}, nil
 }

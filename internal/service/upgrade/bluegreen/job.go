@@ -10,7 +10,6 @@ import (
 	"github.com/go-logr/logr"
 	batchv1 "k8s.io/api/batch/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -28,81 +27,62 @@ type JobResult = upgrade.JobResult
 
 type buildJobFunc func(jobName string) (*batchv1.Job, error)
 
-func ensureJob(
+// Check the snapshot reservation before preparing its runtime and again
+// immediately before creating a Job.
+func (m *Manager) checkSnapshotExecution(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster) error {
+	if bg := cluster.Status.BlueGreen; bg != nil && bg.Commitment != nil {
+		return m.checkLiveExecution(ctx, cluster)
+	}
+	return nil
+}
+
+func (m *Manager) ensureJob(
 	ctx context.Context,
-	c client.Client,
-	reader client.Reader,
-	scheme *runtime.Scheme,
 	logger logr.Logger,
 	cluster *openbaov1alpha1.OpenBaoCluster,
 	jobName string,
 	build buildJobFunc,
 	createLogKeysAndValues ...any,
 ) (*JobResult, error) {
-	if cluster == nil {
-		return nil, fmt.Errorf("cluster is required")
-	}
-	if reader == nil {
-		reader = c
-	}
-	if jobName == "" {
-		return nil, fmt.Errorf("jobName is required")
-	}
 	if build == nil {
 		return nil, fmt.Errorf("build function is required")
 	}
-
-	jobKey := types.NamespacedName{Namespace: cluster.Namespace, Name: jobName}
-	job, err := opslifecycle.ReadManagedJob(
+	reader := m.executionReader()
+	result, err := getJobStatus(ctx, reader, cluster, jobName)
+	if err != nil || result.Exists {
+		return result, err
+	}
+	built, err := build(jobName)
+	if err != nil {
+		return nil, err
+	}
+	if err := opslifecycle.PrepareManagedJobOwner(built, cluster, m.scheme); err != nil {
+		return nil, fmt.Errorf("failed to prepare Job ownership %s/%s: %w", cluster.Namespace, jobName, err)
+	}
+	if err := m.checkSnapshotExecution(ctx, cluster); err != nil {
+		return nil, err
+	}
+	logger.Info("Creating Job", append([]any{"job", jobName}, createLogKeysAndValues...)...)
+	err = m.client.Create(ctx, built)
+	if err == nil {
+		return &JobResult{Name: jobName, Exists: true, Running: true}, nil
+	}
+	if !apierrors.IsAlreadyExists(err) {
+		return nil, fmt.Errorf("failed to create Job %s/%s: %w", cluster.Namespace, jobName, err)
+	}
+	existing, err := opslifecycle.ReadManagedJob(
 		ctx,
 		reader,
-		jobKey,
+		types.NamespacedName{Namespace: cluster.Namespace, Name: jobName},
 		cluster,
 		openbaov1alpha1.GroupVersion.WithKind("OpenBaoCluster"),
-		"observe blue-green upgrade",
+		"use existing blue-green upgrade",
 	)
 	if err != nil {
-		if !apierrors.IsNotFound(err) {
-			return nil, fmt.Errorf("failed to get Job %s/%s: %w", cluster.Namespace, jobName, err)
-		}
-
-		built, err := build(jobName)
-		if err != nil {
-			return nil, err
-		}
-
-		if err := opslifecycle.PrepareManagedJobOwner(built, cluster, scheme); err != nil {
-			return nil, fmt.Errorf("failed to prepare Job ownership %s/%s: %w", cluster.Namespace, jobName, err)
-		}
-
-		logger.Info("Creating Job", append([]any{"job", jobName}, createLogKeysAndValues...)...)
-		if err := c.Create(ctx, built); err != nil {
-			if apierrors.IsAlreadyExists(err) {
-				existing, readErr := opslifecycle.ReadManagedJob(
-					ctx,
-					reader,
-					jobKey,
-					cluster,
-					openbaov1alpha1.GroupVersion.WithKind("OpenBaoCluster"),
-					"use existing blue-green upgrade",
-				)
-				if readErr != nil {
-					return nil, fmt.Errorf("job create collided with an untrusted existing Job: %w", readErr)
-				}
-				logger.V(1).Info("Job already exists after create attempt; ownership verified", "job", jobName)
-				return jobResultFromJob(existing), nil
-			}
-			return nil, fmt.Errorf("failed to create Job %s/%s: %w", cluster.Namespace, jobName, err)
-		}
-
-		return &JobResult{
-			Name:    jobName,
-			Exists:  true,
-			Running: true,
-		}, nil
+		return nil, fmt.Errorf("job create collided with an untrusted existing Job: %w", err)
 	}
-
-	return jobResultFromJob(job), nil
+	logger.V(1).Info("Job already exists after create attempt; ownership verified", "job", jobName)
+	return jobResultFromJob(existing), nil
 }
 
 func jobResultFromJob(job *batchv1.Job) *JobResult {

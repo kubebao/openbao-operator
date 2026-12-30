@@ -37,17 +37,15 @@ func (m *Manager) ensurePreUpgradeSnapshotJob(
 		)
 	}
 
-	if cluster.Status.BlueGreen != nil && cluster.Status.BlueGreen.Commitment != nil {
-		if err := m.checkLiveExecution(ctx, cluster); err != nil {
-			return nil, err
-		}
+	if err := m.checkSnapshotExecution(ctx, cluster); err != nil {
+		return nil, err
 	}
 	// Image defaults to constants.DefaultBackupImage() when not specified
 	if err := snapshothelpers.EnsureRuntime(ctx, m.backupRuntime, cluster); err != nil {
 		return nil, err
 	}
 
-	return ensureJob(ctx, m.client, m.reader, m.scheme, logger, cluster, jobName, func(jobName string) (*batchv1.Job, error) {
+	return m.ensureJob(ctx, logger, cluster, jobName, func(jobName string) (*batchv1.Job, error) {
 		verifiedExecutorDigest, err := snapshothelpers.ResolvePreUpgradeSnapshotExecutorDigest(
 			ctx,
 			logger,

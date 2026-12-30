@@ -26,6 +26,7 @@ import (
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	"github.com/kubebao/openbao-operator/internal/platform/logging"
+	recon "github.com/kubebao/openbao-operator/internal/platform/reconcile"
 	openbaoapi "github.com/kubebao/openbao-operator/internal/platform/testutil/openbao"
 	"github.com/kubebao/openbao-operator/internal/port/adminops"
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
@@ -232,7 +233,7 @@ func TestRollingRetryWaitRestoresFailedGauge(t *testing.T) {
 }
 
 func TestRollingExecutionCheckpointFailurePreventsExecutorEffects(t *testing.T) {
-	for _, failure := range []string{"none", lifecycleStatusWrite, "read-back", "identity-pruned"} {
+	for _, failure := range []string{"none", "preparation-write", "preparation-pruned", lifecycleStatusWrite, "read-back", "identity-pruned"} {
 		t.Run(failure, func(t *testing.T) {
 			cluster, objects := rollingLifecycleObjects(false)
 			cluster.UID = "checkpoint-cluster"
@@ -258,14 +259,14 @@ func TestRollingExecutionCheckpointFailurePreventsExecutorEffects(t *testing.T) 
 			base := fake.NewClientBuilder().WithScheme(newRollingEventTestScheme(t)).
 				WithObjects(append(objects, cluster)...).WithStatusSubresource(&openbaov1alpha1.OpenBaoCluster{}).Build()
 			writeErr := errors.New("injected execution checkpoint failure")
-			applied, jobCreates := false, 0
+			applied, published, jobCreates := false, false, 0
 			c := interceptor.NewClient(base, interceptor.Funcs{
 				SubResourceApply: func(ctx context.Context, c client.Client, subresource string, obj runtime.ApplyConfiguration, opts ...client.SubResourceApplyOption) error {
-					if failure == lifecycleStatusWrite {
+					if failure == "preparation-write" && !published || failure == lifecycleStatusWrite && published {
 						return writeErr
 					}
 					err := c.SubResource(subresource).Apply(ctx, obj, opts...)
-					applied = err == nil
+					applied = err == nil && published
 					return err
 				},
 				Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
@@ -273,7 +274,10 @@ func TestRollingExecutionCheckpointFailurePreventsExecutorEffects(t *testing.T) 
 						return writeErr
 					}
 					err := c.Get(ctx, key, obj, opts...)
-					if current, ok := obj.(*openbaov1alpha1.OpenBaoCluster); ok && err == nil && applied && failure == "identity-pruned" {
+					if current, ok := obj.(*openbaov1alpha1.OpenBaoCluster); ok && err == nil && failure == "preparation-pruned" {
+						current.Status.SetRollingPreparation(nil)
+					}
+					if current, ok := obj.(*openbaov1alpha1.OpenBaoCluster); ok && err == nil && applied && failure == "identity-pruned" && current.Status.Upgrade != nil {
 						current.Status.Upgrade.ExecutionID = ""
 					}
 					return err
@@ -295,11 +299,25 @@ func TestRollingExecutionCheckpointFailurePreventsExecutorEffects(t *testing.T) 
 						IsLeaderFunc:  func(context.Context) (bool, error) { return true, nil },
 					}, nil
 				}, nil).WithAdminOpsStatusMutator(testAdminOpsMutator(c)).WithVoterRolloutGuard(renderingRetryGuard{})
-			_, err := m.WithCandidate(publishedCandidate(sts)).Reconcile(t.Context(), logr.Discard(), cluster)
+			next := publishedCandidate(sts)
+			publish := next.Publish
+			next.Publish = func(ctx context.Context, logger logr.Logger, live *openbaov1alpha1.OpenBaoCluster) (recon.Result, error) {
+				require.NotNil(t, live.Status.RollingPreparation())
+				require.NotEmpty(t, live.Status.RollingPreparation().Attempt)
+				published = true
+				return publish(ctx, logger, live)
+			}
+			_, err := m.WithCandidate(next).Reconcile(t.Context(), logr.Discard(), cluster)
 			switch failure {
 			case "none":
 				require.NoError(t, err)
 				require.Equal(t, 1, jobCreates)
+			case "preparation-write", "preparation-pruned":
+				require.Error(t, err)
+				require.False(t, published)
+				require.Zero(t, jobCreates)
+				require.Nil(t, cluster.Status.Upgrade)
+				return
 			case "identity-pruned":
 				require.ErrorContains(t, err, "execution identity was not persisted")
 				require.Zero(t, jobCreates)
@@ -311,6 +329,7 @@ func TestRollingExecutionCheckpointFailurePreventsExecutorEffects(t *testing.T) 
 				require.ErrorIs(t, err, writeErr)
 				require.Zero(t, jobCreates)
 			}
+			require.True(t, published, "execution failures occur after preparation and publication")
 		})
 	}
 }

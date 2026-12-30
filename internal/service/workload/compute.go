@@ -121,12 +121,19 @@ func (m *Manager) EnsureStatefulSet(ctx context.Context, logger logr.Logger, clu
 	if err != nil {
 		return err
 	}
-	desired, err := buildStatefulSetForSpec(cluster, configContent, cluster.Status.Initialized, spec, m.platform)
+	desired, err := m.renderPool(cluster, configContent, spec, existing)
 	if err != nil {
-		return fmt.Errorf("failed to build StatefulSet for OpenBaoCluster %s/%s: %w", cluster.Namespace, cluster.Name, err)
-	}
-	if err := preparePool(cluster, spec, existing, desired); err != nil {
 		return err
+	}
+	if spec.RollingTarget != "" {
+		accepted := cluster.Status.RollingPreparation()
+		observed, err := rollingTarget(desired)
+		if err != nil {
+			return err
+		}
+		if accepted == nil || existing == nil || string(existing.UID) != accepted.PoolUID || observed != spec.RollingTarget || observed != accepted.TargetHash {
+			return fmt.Errorf("rolling preparation changed: %w", portworkload.ErrVoterRolloutWaiting)
+		}
 	}
 
 	// Protect existing Pods before staging configuration. The requested count
@@ -234,6 +241,17 @@ func (m *Manager) observePool(
 	// A crash after Create can leave Update ownership. Recover it before
 	// asking the API server which fields would survive an apply.
 	return sts, resourceapply.PromoteCreateOwnership(ctx, m.client, sts, constants.FieldOwnerOpenBaoOperator)
+}
+
+func (m *Manager) renderPool(cluster *openbaov1alpha1.OpenBaoCluster, content string, spec StatefulSetSpec, existing *appsv1.StatefulSet) (*appsv1.StatefulSet, error) {
+	desired, err := buildStatefulSetForSpec(cluster, content, cluster.Status.Initialized, spec, m.platform)
+	if err != nil {
+		return nil, fmt.Errorf("build StatefulSet for OpenBaoCluster %s/%s: %w", cluster.Namespace, cluster.Name, err)
+	}
+	if err := preparePool(cluster, spec, existing, desired); err != nil {
+		return nil, err
+	}
+	return desired, nil
 }
 
 func preparePool(cluster *openbaov1alpha1.OpenBaoCluster, spec StatefulSetSpec, existing, desired *appsv1.StatefulSet) error {

@@ -157,7 +157,7 @@ func samePromotionWithResolvedImage(cluster *openbaov1alpha1.OpenBaoCluster, exi
 	if init != nil && oldInit != nil {
 		init.Image = oldInit.Image
 	}
-	fingerprint, err := voterTemplateFingerprint(template)
+	fingerprint, err := portworkload.TemplateFingerprint(template)
 	return err == nil && existing.Annotations[constants.AnnotationVoterRolloutTemplate] == deferredVoterTemplate+fingerprint
 }
 

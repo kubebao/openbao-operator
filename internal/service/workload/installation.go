@@ -122,7 +122,7 @@ func (spec StatefulSetSpec) poolRecoveryID(c *api.OpenBaoCluster, content, platf
 	if err != nil {
 		return ""
 	}
-	fingerprint, err := voterTemplateFingerprint(&desired.Spec.Template)
+	fingerprint, err := portworkload.TemplateFingerprint(&desired.Spec.Template)
 	if err != nil || (installed != nil && !matchesInstalledTemplate(c, spec, desired, installed)) {
 		return ""
 	}
@@ -183,7 +183,7 @@ func (m *Manager) recordPool(ctx context.Context, c *api.OpenBaoCluster, spec St
 		return nil
 	}
 	proof.Joined = spec.joined(c, sts)
-	spec.DisableSelfInit = proof.Joined
+	spec.DisableSelfInit = spec.DisableSelfInit || proof.Joined
 	if err := m.checkPoolPods(ctx, sts, func(_ int32, pod *corev1.Pod) bool { return podUsesConfig(pod, sts) }); err != nil {
 		if errors.Is(err, portworkload.ErrVoterTemplateRolloutPending) {
 			return nil

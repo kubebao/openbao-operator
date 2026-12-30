@@ -253,6 +253,9 @@ type BlueGreenCommitment struct {
 	GreenUID types.UID `json:"greenUID,omitempty"`
 	// TargetHash binds the target workload to this attempt.
 	TargetHash string `json:"targetHash"`
+	// GreenTemplateHash fixes the stored Green template at first adoption.
+	// +optional
+	GreenTemplateHash string `json:"greenTemplateHash,omitempty"`
 	// GreenControllerRevision identifies the candidate that completed validation.
 	// +optional
 	GreenControllerRevision string `json:"greenControllerRevision,omitempty"`

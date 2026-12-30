@@ -38,6 +38,11 @@ func (m *Manager) createPreUpgradeBackupJob(ctx context.Context, logger logr.Log
 		return err
 	}
 
+	if cluster.Status.RollingPreparation() != nil {
+		if _, err := m.readRollingStart(ctx, cluster); err != nil {
+			return err
+		}
+	}
 	if err := m.client.Create(ctx, job); err != nil {
 		if apierrors.IsAlreadyExists(err) {
 			if _, readErr := opslifecycle.ReadManagedJob(
@@ -56,6 +61,9 @@ func (m *Manager) createPreUpgradeBackupJob(ctx context.Context, logger logr.Log
 		return fmt.Errorf("failed to create backup job: %w", err)
 	}
 
+	if err := m.saveSnapshotObservation(ctx, cluster, job, false); err != nil {
+		return err
+	}
 	logger.Info("Pre-upgrade backup job created", "job", jobName)
 	logging.LogAuditEvent(logger, logging.EventPreUpgradeSnapshotJobCreated, map[string]string{
 		"cluster_namespace": cluster.Namespace,
@@ -111,8 +119,7 @@ func (m *Manager) buildPreUpgradeBackupJob(
 		return nil, fmt.Errorf("failed to build backup job: %w", err)
 	}
 
-	// Keep the result until the rolling checkpoint records success or a
-	// later generation supersedes the request.
+	// Keep the result until the operator records success or retires this Job.
 	job.Spec.TTLSecondsAfterFinished = nil
 	// Keep retry accounting on the Job, including across controller
 	// restarts. Prefix-only changes still require operator intervention.

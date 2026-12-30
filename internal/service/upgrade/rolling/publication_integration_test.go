@@ -70,7 +70,7 @@ func TestRollingUpgradeRetainsPublishedTemplate(t *testing.T) {
 	t.Run("restart during an older controller's late snapshot", func(t *testing.T) {
 		testLateSnapshotRestart(t, live)
 	})
-	t.Run("a schedule edit replaces a running snapshot for the same target", func(t *testing.T) {
+	t.Run("a schedule edit retains a running snapshot but a new destination needs a fresh recovery point", func(t *testing.T) {
 		testRollingSnapshotGeneration(t, live)
 	})
 	t.Run("restore a frozen publication before starting", func(t *testing.T) {
@@ -431,6 +431,9 @@ func testReaderTimeoutRetrySnapshot(t *testing.T, live client.WithWatch, partiti
 	}
 	require.NoError(t, err)
 	require.ErrorIs(t, manager.prepareFailedUpgradeRetry(ctx, logger, cluster, "corrected"), errRetrySnapshotPending)
+	require.NoError(t, live.Get(ctx, key, cluster))
+	require.NotNil(t, cluster.Status.RollingPreparation())
+	require.Equal(t, string(job.UID), cluster.Status.RollingPreparation().SnapshotUID)
 	require.NoError(t, live.Get(ctx, key, sts))
 	require.Empty(t, sts.Annotations[constants.AnnotationVoterRetryReset])
 	completeRollingSnapshot(t, live, job)
@@ -480,6 +483,14 @@ func testLateSnapshotRestart(t *testing.T, live client.WithWatch) {
 	job.Status = batchv1.JobStatus{StartTime: &now, Active: 1}
 	require.NoError(t, live.Status().Update(ctx, job))
 
+	_, err := newManager().Reconcile(ctx, logger, cluster)
+	require.NoError(t, err)
+	require.NoError(t, live.Get(ctx, key, cluster))
+	require.NotNil(t, cluster.Status.RollingPreparation())
+	require.Equal(t, string(uid), cluster.Status.RollingPreparation().SnapshotUID)
+	cluster.Spec.Upgrade.PreUpgradeSnapshot = false
+	require.NoError(t, live.Update(ctx, cluster))
+	require.NoError(t, publishAcceptedVoters(t, workload, cluster), "an active late snapshot must still permit reconciliation of the published revision")
 	for range 2 {
 		name, ready, err := newManager().prepareRollingSnapshot(ctx, logger, cluster)
 		require.NoError(t, err)
@@ -489,7 +500,7 @@ func testLateSnapshotRestart(t *testing.T, live client.WithWatch) {
 	}
 	require.NoError(t, live.Get(ctx, jobKey, job))
 	require.Equal(t, uid, job.UID)
-	require.Equal(t, manager.backupJobName(cluster), job.Annotations[constants.AnnotationSnapshotTransition])
+	require.Equal(t, resumedSnapshotPrefix(cluster, cluster.Status.Upgrade)+strconv.FormatInt(prior+1, 10), job.Annotations[constants.AnnotationSnapshotTransition])
 	completeRollingSnapshot(t, live, job)
 	name, ready, err := newManager().prepareRollingSnapshot(ctx, logger, cluster)
 	require.NoError(t, err)
@@ -498,6 +509,7 @@ func testLateSnapshotRestart(t *testing.T, live client.WithWatch) {
 	require.NoError(t, newManager().recordResumedSnapshot(ctx, cluster, name))
 	require.NoError(t, live.Get(ctx, key, cluster))
 	require.Equal(t, oldName, cluster.Status.Upgrade.PreUpgradeSnapshotJobName)
+	require.Nil(t, cluster.Status.RollingPreparation())
 	require.NoError(t, live.Get(ctx, key, sts))
 	require.EqualValues(t, 3, *sts.Spec.UpdateStrategy.RollingUpdate.Partition)
 	require.NoError(t, newManager().scheduleSnapshotCleanup(ctx, cluster))
@@ -518,7 +530,13 @@ func assessedPublication(t *testing.T, live client.Client, workload *workloadsvc
 	require.NoError(t, err)
 	require.True(t, plan.Upgrade(), "expected the published target to need an upgrade, got %+v", plan)
 	require.Equal(t, *sts.Spec.Replicas, plan.Replicas)
-	return publishedCandidate(sts.DeepCopy())
+	spec.Name = portworkload.StableVoterStatefulSetName(cluster)
+	spec.Revision = portworkload.StableVoterRevision(cluster)
+	spec.Pool = constants.LabelValueOpenBaoWorkloadPoolVoter
+	next := publishedCandidate(sts.DeepCopy())
+	next.TargetHash, err = workload.RollingTarget(t.Context(), logr.Discard(), cluster, sts, spec, "fixture")
+	require.NoError(t, err)
+	return next
 }
 
 func testRollingSnapshotGeneration(t *testing.T, live client.WithWatch) {
@@ -553,8 +571,11 @@ func testRollingSnapshotGeneration(t *testing.T, live client.WithWatch) {
 		require.Nil(t, cluster.Status.Upgrade)
 		require.EqualValues(t, 3, *sts.Spec.UpdateStrategy.RollingUpdate.Partition)
 		job := &batchv1.Job{}
-		name := snapshotJobPrefix(cluster) + strconv.FormatInt(cluster.Generation, 10)
-		require.NoError(t, live.Get(ctx, client.ObjectKey{Namespace: cluster.Namespace, Name: name}, job))
+		accepted := cluster.Status.RollingPreparation()
+		require.NotNil(t, accepted)
+		require.Equal(t, string(sts.UID), accepted.PoolUID)
+		require.NoError(t, live.Get(ctx, client.ObjectKey{Namespace: cluster.Namespace, Name: accepted.SnapshotJob}, job))
+		require.Equal(t, string(job.UID), accepted.SnapshotUID)
 		require.Nil(t, job.Spec.ActiveDeadlineSeconds)
 		return job
 	}
@@ -570,19 +591,44 @@ func testRollingSnapshotGeneration(t *testing.T, live client.WithWatch) {
 	require.Equal(t, first.UID, same.UID)
 
 	cluster.Spec.Backup.Schedule = "0 1 * * *"
-	current := updateAndWaitForSnapshot()
-	require.NotEqual(t, first.Name, current.Name)
+	schedule := updateAndWaitForSnapshot()
+	require.Equal(t, first.UID, schedule.UID)
+	original := cluster.Spec.Backup.Target.Bucket
+
+	cluster.Spec.Backup.Target.Bucket = "replacement"
+	require.NoError(t, live.Update(ctx, cluster))
+	require.NoError(t, publishAcceptedVoters(t, workload, cluster))
+	reconcile()
+	require.Nil(t, cluster.Status.Upgrade)
+	require.Equal(t, first.Name, cluster.Status.RollingPreparation().SnapshotJob, "wait for the old worker to settle")
 	require.NoError(t, live.Get(ctx, client.ObjectKeyFromObject(first), first))
 	require.Equal(t, ptr.To(int64(1)), first.Spec.ActiveDeadlineSeconds)
 
+	// A restart or a return to the original destination cannot revive a
+	// cancelled Job. Keep its identity until the worker has stopped.
+	require.Nil(t, first.Spec.TTLSecondsAfterFinished)
+	cluster.Spec.Backup.Target.Bucket = original
+	require.NoError(t, live.Update(ctx, cluster))
+	require.NoError(t, publishAcceptedVoters(t, workload, cluster))
+	reconcile()
+	require.Nil(t, cluster.Status.Upgrade)
+	require.Equal(t, first.Name, cluster.Status.RollingPreparation().SnapshotJob)
 	// The old worker can report success before Kubernetes enforces the deadline.
 	completeRollingSnapshot(t, live, first)
 	reconcile()
 	require.Nil(t, cluster.Status.Upgrade)
+	current := &batchv1.Job{}
+	next := cluster.Status.RollingPreparation()
+	require.NotNil(t, next)
+	require.NotEqual(t, first.Name, next.SnapshotJob)
+	require.NoError(t, live.Get(ctx, client.ObjectKey{Namespace: cluster.Namespace, Name: next.SnapshotJob}, current))
+	require.Equal(t, string(current.UID), next.SnapshotUID)
 	require.EqualValues(t, 3, *sts.Spec.UpdateStrategy.RollingUpdate.Partition)
 	completeRollingSnapshot(t, live, current)
 	reconcile()
 	require.True(t, upgrade.RollingPublicationBound(cluster.Status.Upgrade))
+	require.Nil(t, cluster.Status.RollingPreparation())
+	require.Equal(t, current.Name, cluster.Status.Upgrade.PreUpgradeSnapshotJobName)
 }
 
 func testPrefixUpgradeAfterSnapshot(t *testing.T, live client.WithWatch) {

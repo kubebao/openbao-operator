@@ -263,11 +263,8 @@ func (m *Manager) maybeHandleTargetRevisionDrift(ctx context.Context, logger log
 		return false, recon.Result{}, nil
 	}
 	if bg.GreenRevision == upgrade.RequestedGreenRevision(&cluster.Spec) {
-		if bg.Commitment == nil {
-			return false, recon.Result{}, nil
-		}
-		target, err := m.resolveGreen(ctx, logger, cluster)
-		if err != nil || target.hash == bg.Commitment.TargetHash {
+		current, err := m.sameGreenTarget(ctx, logger, cluster)
+		if err != nil || current {
 			return false, recon.Result{}, err
 		}
 	}

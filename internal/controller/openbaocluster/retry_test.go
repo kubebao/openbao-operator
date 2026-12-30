@@ -77,7 +77,7 @@ func TestPendingUpgradeRespectsRetryDelay(t *testing.T) {
 	sts.Spec.Replicas = ptr.To(int32(3))
 	sts.Status.ReadyReplicas = 2
 	sts.Status.CurrentRevision, sts.Status.UpdateRevision = "serving", "frozen"
-	next := &portworkload.UpgradeCandidate{Voters: sts, Publish: func(context.Context, logr.Logger, *api.OpenBaoCluster) (recon.Result, error) {
+	next := &portworkload.UpgradeCandidate{Voters: sts, TargetHash: "candidate", Publish: func(context.Context, logr.Logger, *api.OpenBaoCluster) (recon.Result, error) {
 		t.Fatal("cannot republish before all voters are ready")
 		return recon.Result{}, nil
 	}}

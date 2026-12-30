@@ -147,6 +147,9 @@ func (m *Manager) reconcile(ctx context.Context, logger logr.Logger, cluster *op
 	if progress := cluster.Status.Upgrade; progress != nil && progress.CompletedAt != nil {
 		return m.finishPublishedUpgrade(ctx, logger, cluster, metrics, strategy)
 	}
+	if p := cluster.Status.RollingPreparation(); p != nil && cluster.Status.Upgrade == nil && m.superseded(cluster, p) {
+		return recon.Result{RequeueAfter: constants.RequeueShort}, m.withdrawPreparation(ctx, logger, cluster, p)
+	}
 	if err := upgrade.ValidateUpgradeTargetVersion(logger, cluster.Status.CurrentVersion, cluster.Spec.Version); err != nil {
 		return recon.Result{}, err
 	}

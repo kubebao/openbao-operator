@@ -217,6 +217,7 @@ func (f *heldFixture) reconcile() error {
 	var next portworkload.UpgradeCandidate
 	_, err := f.r.WithCandidate(&next).Reconcile(f.t.Context(), logr.Discard(), c)
 	if err == nil && next.Publish != nil {
+		c.Status.SetRollingPreparation(&openbaov1alpha1.RollingPreparation{PoolUID: string(next.Voters.UID), TargetHash: next.TargetHash})
 		_, err = next.Publish(f.t.Context(), logr.Discard(), c)
 	}
 	return err

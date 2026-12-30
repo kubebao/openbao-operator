@@ -26,6 +26,25 @@ import (
 func (m *Manager) prepareRollingSnapshot(
 	ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster,
 ) (string, bool, error) {
+	if p := cluster.Status.RollingPreparation(); p != nil && p.SnapshotJob != "" {
+		if cluster.Status.Upgrade != nil {
+			if err := m.confirmLateSnapshot(ctx, cluster, p); err != nil {
+				return "", false, err
+			}
+		}
+		keep, err := m.keepPreparedSnapshot(ctx, cluster, p)
+		if err != nil || !keep {
+			return "", false, err
+		}
+		p = cluster.Status.RollingPreparation()
+		if p.SnapshotComplete {
+			if p.SnapshotUID == "" {
+				return "", false, rollingAttemptChanged()
+			}
+			return p.SnapshotJob, true, nil
+		}
+		return m.reconcileRollingSnapshotJob(ctx, logger, cluster)
+	}
 	if cluster.Spec.Upgrade == nil || !cluster.Spec.Upgrade.PreUpgradeSnapshot {
 		return "", true, nil
 	}
@@ -63,6 +82,9 @@ func (m *Manager) reconcileRollingSnapshotJob(ctx context.Context, logger logr.L
 		return "", false, m.createPreUpgradeBackupJob(ctx, logger, cluster, name)
 	}
 	ready, err := m.reconcileExistingPreUpgradeBackupJob(ctx, logger, cluster, job)
+	if err == nil {
+		err = m.saveSnapshotObservation(ctx, cluster, job, ready)
+	}
 	if !ready || err != nil {
 		return "", false, err
 	}
@@ -103,6 +125,15 @@ func (m *Manager) recordResumedSnapshot(ctx context.Context, cluster *openbaov1a
 			!equality.Semantic.DeepEqual(obj.Status.Upgrade, progress) {
 			return rollingAttemptChanged()
 		}
+		if p := cluster.Status.RollingPreparation(); p != nil {
+			if err := confirmRollingStart(cluster, obj); err != nil {
+				return err
+			}
+			if p.Attempt != progress.ExecutionID || p.SnapshotJob != name || !p.SnapshotComplete || p.SnapshotUID == "" {
+				return rollingAttemptChanged()
+			}
+			obj.Status.SetRollingPreparation(nil)
+		}
 		obj.Status.Upgrade.PreUpgradeSnapshotJobName = name
 		if refreshDeadline {
 			now := metav1.Now()
@@ -116,7 +147,7 @@ func (m *Manager) recordResumedSnapshot(ctx context.Context, cluster *openbaov1a
 	if current == nil || current.ExecutionID != progress.ExecutionID || current.TargetVersion != progress.TargetVersion {
 		return rollingAttemptChanged()
 	}
-	return confirmSnapshotCheckpoint(current, name)
+	return confirmSnapshotCheckpoint(&cluster.Status, name)
 }
 
 // A full checkpoint can outlive a partition change. Check the live voters
@@ -201,8 +232,8 @@ func (m *Manager) retryBeforeFirstReplacement(ctx context.Context, cluster *open
 	return true, nil
 }
 
-func confirmSnapshotCheckpoint(progress *openbaov1alpha1.UpgradeProgress, name string) error {
-	if progress.PreUpgradeSnapshotJobName != name {
+func confirmSnapshotCheckpoint(status *openbaov1alpha1.OpenBaoClusterStatus, name string) error {
+	if status.RollingPreparation() != nil || status.Upgrade == nil || status.Upgrade.PreUpgradeSnapshotJobName != name {
 		return fmt.Errorf("rolling snapshot checkpoint was not persisted; install the matching OpenBaoCluster CRD")
 	}
 	return nil

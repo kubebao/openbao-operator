@@ -51,13 +51,14 @@ const (
 	keepSnapshot snapshotCleanup = iota
 	expireSnapshot
 	stopSupersededSnapshot
+	drainReservedSnapshot
 )
 
 func (m *Manager) setSnapshotCleanup(ctx context.Context, job *batchv1.Job, action snapshotCleanup) error {
 	// A TTL counts from completion. An older Job can already have a
 	// TTL and still need a deadline to stop waiting for a worker.
-	stop := action == stopSupersededSnapshot && ptr.Deref(job.Spec.ActiveDeadlineSeconds, 0) != 1
-	expire := action != keepSnapshot
+	stop := (action == stopSupersededSnapshot || action == drainReservedSnapshot) && ptr.Deref(job.Spec.ActiveDeadlineSeconds, 0) != 1
+	expire := action == expireSnapshot || action == stopSupersededSnapshot
 	if !stop && expire == (job.Spec.TTLSecondsAfterFinished != nil) {
 		return nil
 	}

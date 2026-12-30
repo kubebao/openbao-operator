@@ -19,6 +19,10 @@ type StatefulSetSpec struct {
 	// Only the ordinary voter publication carries it.
 	VoterImageSource string
 
+	// RollingTarget pins the assessed template and population for the
+	// publication that starts an upgrade. Other reconciles leave it empty.
+	RollingTarget string
+
 	// InitContainerImage is the resolved init container image to use.
 	// When operator image verification is enabled, this should be a digest.
 	InitContainerImage string

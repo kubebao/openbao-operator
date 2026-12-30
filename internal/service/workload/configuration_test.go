@@ -210,6 +210,15 @@ func TestOnDeleteConfigCleanupChecksLiveVoters(t *testing.T) {
 		{name: "unmounted configuration", change: func(p *corev1.Pod) {
 			portworkload.FindContainer(p.Spec.InitContainers, configInitContainerName).VolumeMounts = nil
 		}},
+		{name: "different configuration argument", change: func(p *corev1.Pod) {
+			portworkload.FindContainer(p.Spec.Containers, constants.ContainerBao).Args = []string{"server", "-config=/other/file"}
+		}},
+		{name: "different output directory", change: func(p *corev1.Pod) {
+			portworkload.FindContainer(p.Spec.InitContainers, configInitContainerName).VolumeMounts[1].MountPath = "/other"
+		}},
+		{name: "unmounted rendered configuration", change: func(p *corev1.Pod) {
+			portworkload.FindContainer(p.Spec.Containers, constants.ContainerBao).VolumeMounts = nil
+		}},
 		{name: "wrong digest", change: func(p *corev1.Pod) { delete(p.Annotations, configHashAnnotation) }},
 		{name: "wrong image on updated revision", change: func(p *corev1.Pod) { p.Spec.Containers[0].Image += "-previous" }},
 		{name: "different source", change: func(p *corev1.Pod) {

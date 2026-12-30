@@ -176,7 +176,7 @@ func TestResolvedVoterHandoff(t *testing.T) {
 	sts.Annotations[constants.AnnotationClusterGeneration] = "1"
 	sts.Annotations[constants.AnnotationVoterTemplateVersion] = cluster.Spec.Version
 	sts.Annotations[constants.AnnotationResolvedMainImage] = sts.Spec.Template.Spec.Containers[0].Image
-	fingerprint, err := voterTemplateFingerprint(&sts.Spec.Template)
+	fingerprint, err := portworkload.TemplateFingerprint(&sts.Spec.Template)
 	require.NoError(t, err)
 	sts.Annotations[constants.AnnotationVoterRolloutTemplate] = deferredVoterTemplate + fingerprint
 

@@ -33,6 +33,9 @@ func (m *Manager) prepareFailedUpgradeRetry(ctx context.Context, logger logr.Log
 	}
 	// A retry can span multiple reconciles. Recheck the snapshot request
 	// even after reset preparation has switched the voters to OnDelete.
+	if err := m.acceptLateSnapshot(ctx, cluster); err != nil {
+		return err
+	}
 	name, ready, err := m.prepareRollingSnapshot(ctx, logger, cluster)
 	if err != nil {
 		return err

@@ -1,6 +1,7 @@
 package bluegreen
 
 import (
+	"context"
 	"testing"
 	"time"
 
@@ -16,6 +17,7 @@ import (
 
 	api "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade/core"
 )
@@ -90,6 +92,8 @@ func TestPromotionSurvivesRestartWithCurrentExecutorRole(t *testing.T) {
 
 	stale.Spec.Upgrade.Requests.Promote = newID
 	stale.Spec.Upgrade.JWTAuthRole = "recovery-role"
+	stale.Spec.Probes = &api.ProbeConfig{Startup: &api.StartupProbeConfig{FailureThreshold: 120}}
+	stale.Spec.PodMetadata = &api.PodMetadataConfig{Annotations: map[string]string{"example.org/change": "queued"}}
 	stale.Generation++
 	require.NoError(t, cli.Update(ctx, stale))
 	accepted := reconcileGreenAttempt(t, cli, c)
@@ -352,12 +356,24 @@ func TestAutomaticUpgradeResumesFromEachSavedPhase(t *testing.T) {
 	joined := reconcileGreenAttempt(t, cli, c)
 	require.Equal(t, api.PhaseJoiningMesh, joined.Status.BlueGreen.Phase)
 	require.Equal(t, green.UID, joined.Status.BlueGreen.Commitment.GreenUID)
+	fingerprint, err := portworkload.TemplateFingerprint(&green.Spec.Template)
+	require.NoError(t, err)
+	require.Equal(t, fingerprint, joined.Status.BlueGreen.Commitment.GreenTemplateHash)
+	joined.Spec.Probes = &api.ProbeConfig{Startup: &api.StartupProbeConfig{FailureThreshold: 60}}
+	joined.Generation++
+	require.NoError(t, cli.Update(ctx, joined))
 	syncing := completeExecutor(t, cli, joined, ActionJoinGreenNonVoters)
 	require.Equal(t, api.PhaseSyncing, syncing.Status.BlueGreen.Phase)
+	syncing.Spec.PodMetadata = &api.PodMetadataConfig{Annotations: map[string]string{"example.org/change": "queued"}}
+	syncing.Generation++
+	require.NoError(t, cli.Update(ctx, syncing))
 	promoting := completeExecutor(t, cli, syncing, ActionWaitGreenSynced)
 	require.Equal(t, api.PhasePromoting, promoting.Status.BlueGreen.Phase)
 	require.True(t, promoting.Status.BlueGreen.Commitment.Promotion.Accepted)
 	require.Nil(t, promoting.Status.Operations.Upgrade.Active.Promotion)
+	promoting.Spec.Probes.Startup.FailureThreshold = 120
+	promoting.Generation++
+	require.NoError(t, cli.Update(ctx, promoting))
 	demoting := completeExecutor(t, cli, promoting, ActionPromoteGreenVoters)
 	require.Equal(t, api.PhaseDemotingBlue, demoting.Status.BlueGreen.Phase)
 	demoting.Spec.Version = "2.7.7"
@@ -627,4 +643,107 @@ func TestChangedTargetRetiresSnapshotBeforeCheckingPreviousHook(t *testing.T) {
 	require.NotEqual(t, old.OperationID, fresh.OperationID)
 	require.NotEqual(t, old.PreUpgradeSnapshotJobName, fresh.PreUpgradeSnapshotJobName)
 	require.Equal(t, mustValidationHookSpecHash(t, reserved.Spec.Upgrade.BlueGreen.Verification.PrePromotionHook), fresh.Commitment.HookSpecHash)
+}
+
+func TestExecutorRechecksAuthorityAfterServiceAccountWrite(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		withdrawLock bool
+		wantError    string
+	}{
+		{name: "reservation withdrawn", withdrawLock: true, wantError: "reservation changed"},
+		{name: "candidate no longer ready", wantError: "candidate changed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			c, cli, podKey := syncedAttempt(t)
+			accepted := acceptOffer(t, c, cli)
+			changed := false
+			writer := interceptor.NewClient(cli, interceptor.Funcs{Create: func(ctx context.Context, live client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+				if err := live.Create(ctx, obj, opts...); err != nil {
+					return err
+				}
+				if _, ok := obj.(*corev1.ServiceAccount); !ok {
+					return nil
+				}
+				if tc.withdrawLock {
+					now := &api.OpenBaoCluster{}
+					require.NoError(t, live.Get(ctx, client.ObjectKeyFromObject(c), now))
+					now.Status.OperationLock = nil
+					require.NoError(t, live.Status().Update(ctx, now))
+				} else {
+					pod := &corev1.Pod{}
+					require.NoError(t, live.Get(ctx, podKey, pod))
+					pod.Status.Conditions = nil
+					require.NoError(t, live.Status().Update(ctx, pod))
+				}
+				changed = true
+				return nil
+			}})
+			m := &Manager{client: writer, reader: cli, scheme: cli.Scheme(), workloadRuntime: &workloadRuntimeStub{}}
+			_, err := m.handlePhasePromoting(ctx, logr.Discard(), accepted)
+			require.True(t, changed)
+			require.ErrorContains(t, err, tc.wantError)
+			require.True(t, apierrors.IsNotFound(cli.Get(ctx, promotionJobKey(c), &batchv1.Job{})))
+		})
+	}
+}
+
+func TestPublishedGreenSurvivesLaterProposalDuringRetirement(t *testing.T) {
+	for name, edit := range map[string]func(*api.OpenBaoClusterSpec){
+		"default probe": func(s *api.OpenBaoClusterSpec) {
+			s.Probes = &api.ProbeConfig{Startup: &api.StartupProbeConfig{FailureThreshold: 60}}
+		},
+		"larger probe budget": func(s *api.OpenBaoClusterSpec) {
+			s.Probes = &api.ProbeConfig{Startup: &api.StartupProbeConfig{FailureThreshold: 120}}
+		},
+		"pod metadata": func(s *api.OpenBaoClusterSpec) {
+			s.PodMetadata = &api.PodMetadataConfig{Annotations: map[string]string{"example.org/change": "later"}}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := t.Context()
+			c, cli, _ := syncedAttempt(t)
+			accepted := acceptOffer(t, c, cli)
+			bg := accepted.Status.BlueGreen
+			bg.Phase = api.PhaseCleanup
+			bg.Commitment.BluePeersRemoved = true
+			require.NoError(t, cli.Status().Update(ctx, accepted))
+			edit(&accepted.Spec)
+			accepted.Generation++
+			require.NoError(t, cli.Update(ctx, accepted))
+			retiring := reconcileGreenAttempt(t, cli, c)
+			require.Equal(t, bg.Commitment, retiring.Status.BlueGreen.Commitment)
+			blue := executionTestStatefulSet(c, bg.BlueRevision, bg.BlueReplicas, "openbao:2.4.4")
+			require.True(t, apierrors.IsNotFound(cli.Get(ctx, client.ObjectKeyFromObject(blue), blue)))
+			done := reconcileGreenAttempt(t, cli, c)
+			require.Equal(t, api.PhaseIdle, done.Status.BlueGreen.Phase)
+			require.Equal(t, bg.GreenRevision, done.Status.BlueGreen.BlueRevision)
+			require.Nil(t, done.Status.OperationLock)
+		})
+	}
+}
+
+func TestRetirementRejectsChangedTemplateOnAcceptedGreenUID(t *testing.T) {
+	ctx := t.Context()
+	c, cli, _ := syncedAttempt(t)
+	accepted := acceptOffer(t, c, cli)
+	bg := accepted.Status.BlueGreen
+	bg.Phase = api.PhaseCleanup
+	bg.Commitment.BluePeersRemoved = true
+	require.NoError(t, cli.Status().Update(ctx, accepted))
+	m := &Manager{client: cli, reader: cli, scheme: cli.Scheme(), workloadRuntime: &workloadRuntimeStub{}, clusterOps: &clusterOpsStub{ok: true, podName: "green-0"}}
+	set, found, err := m.getGreenStatefulSet(ctx, accepted, bg.GreenRevision)
+	require.NoError(t, err)
+	require.True(t, found)
+	require.Equal(t, bg.Commitment.GreenUID, set.UID)
+	fingerprint := bg.Commitment.GreenTemplateHash
+	set.Spec.Template.Annotations["example.org/drift"] = "unapproved-edit"
+	require.NoError(t, cli.Update(ctx, set))
+	_, err = m.reconcilePhase(ctx, logr.Discard(), accepted)
+	require.ErrorContains(t, err, "installed Green template changed")
+	require.Equal(t, fingerprint, bg.Commitment.GreenTemplateHash)
+	blue := executionTestStatefulSet(c, bg.BlueRevision, bg.BlueReplicas, "openbao:2.4.4")
+	require.NoError(t, cli.Get(ctx, client.ObjectKeyFromObject(blue), blue))
+	require.Equal(t, bg.Commitment.BlueUID, blue.UID)
 }

@@ -18,6 +18,7 @@ import (
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 )
 
 func candidateFixture(t *testing.T) (*api.OpenBaoCluster, *appsv1.StatefulSet, []corev1.Pod) {
@@ -34,6 +35,9 @@ func candidateFixture(t *testing.T) (*api.OpenBaoCluster, *appsv1.StatefulSet, [
 	set.Spec.Template.Spec.Volumes = []corev1.Volume{{Name: constants.VolumeConfig, VolumeSource: corev1.VolumeSource{
 		ConfigMap: &corev1.ConfigMapVolumeSource{LocalObjectReference: corev1.LocalObjectReference{Name: set.Name + "-config"}},
 	}}}
+	fingerprint, err := portworkload.TemplateFingerprint(&set.Spec.Template)
+	require.NoError(t, err)
+	bg.Commitment.GreenTemplateHash = fingerprint
 	set.Status = appsv1.StatefulSetStatus{CurrentRevision: bg.Commitment.GreenControllerRevision,
 		UpdateRevision: bg.Commitment.GreenControllerRevision, Replicas: bg.GreenReplicas, ReadyReplicas: bg.GreenReplicas, CurrentReplicas: bg.GreenReplicas}
 	pods := make([]corev1.Pod, bg.GreenReplicas)
@@ -121,7 +125,8 @@ func TestDeploymentCapturesFirstGreenIdentity(t *testing.T) {
 	bg := c.Status.BlueGreen
 	bg.Phase = api.PhaseDeployingGreen
 	bg.Commitment.GreenControllerRevision = ""
-	bg.Commitment.GreenUID = ""
+	fingerprint := bg.Commitment.GreenTemplateHash
+	bg.Commitment.GreenUID, bg.Commitment.GreenTemplateHash = "", ""
 	blue := executionTestStatefulSet(c, bg.BlueRevision, bg.BlueReplicas, "openbao:2.4.4")
 	blue.UID = bg.Commitment.BlueUID
 	pod := newRevisionPod(c, bg.BlueRevision, blue.Name+"-0")
@@ -136,6 +141,7 @@ func TestDeploymentCapturesFirstGreenIdentity(t *testing.T) {
 	require.ErrorContains(t, err, "does not match the accepted target")
 	require.Nil(t, workload.checkedGreen)
 	require.Empty(t, bg.Commitment.GreenUID)
+	require.Empty(t, bg.Commitment.GreenTemplateHash)
 	bg.Commitment.TargetHash = target.hash
 	c.Spec.Replicas = bg.GreenReplicas + 2
 	// A managed same-name replacement can have the correct revision, count
@@ -143,6 +149,7 @@ func TestDeploymentCapturesFirstGreenIdentity(t *testing.T) {
 	_, err = m.handlePhaseDeployingGreen(t.Context(), logr.Discard(), c)
 	require.ErrorIs(t, err, workload.greenTemplateErr)
 	require.Empty(t, bg.Commitment.GreenUID)
+	require.Empty(t, bg.Commitment.GreenTemplateHash)
 	require.Empty(t, bg.Commitment.GreenControllerRevision)
 	require.NotNil(t, workload.checkedGreen)
 	require.Equal(t, s.UID, workload.checkedGreen.UID)
@@ -152,10 +159,23 @@ func TestDeploymentCapturesFirstGreenIdentity(t *testing.T) {
 	require.Equal(t, bg.GreenReplicas, workload.lastCluster.Spec.Replicas)
 	require.Equal(t, bg.GreenReplicas+2, c.Spec.Replicas)
 	workload.greenTemplateErr = nil
+	pending := s.DeepCopy()
+	pending.Status.ReadyReplicas = 0
+	_, waiting, err := m.observeDeployment(t.Context(), c, pending)
+	require.NoError(t, err)
+	require.True(t, waiting)
+	require.Equal(t, s.UID, bg.Commitment.GreenUID)
+	require.Equal(t, fingerprint, bg.Commitment.GreenTemplateHash)
+	require.Empty(t, bg.Commitment.GreenControllerRevision)
+	pending.Spec.Template.Annotations["example.org/drift"] = "later"
+	_, _, err = m.observeDeployment(t.Context(), c, pending)
+	require.Error(t, err)
+	require.Equal(t, fingerprint, bg.Commitment.GreenTemplateHash)
 	outcome, err := m.handlePhaseDeployingGreen(t.Context(), logr.Discard(), c)
 	require.NoError(t, err)
 	require.Equal(t, api.PhaseJoiningMesh, outcome.nextPhase)
 	require.Equal(t, s.UID, bg.Commitment.GreenUID)
+	require.Equal(t, fingerprint, bg.Commitment.GreenTemplateHash)
 	require.Equal(t, s.Status.CurrentRevision, bg.Commitment.GreenControllerRevision)
 	bg.Commitment.GreenUID = "different-candidate"
 	_, err = m.handlePhaseDeployingGreen(t.Context(), logr.Discard(), c)
@@ -240,7 +260,9 @@ func TestRepairRequiresMatchingGreenInputs(t *testing.T) {
 	m := &Manager{workloadRuntime: workload}
 	target, err := m.resolveGreen(t.Context(), logr.Discard(), c)
 	require.NoError(t, err)
-	c.Status.BlueGreen.Commitment.TargetHash = target.hash
+	commit := c.Status.BlueGreen.Commitment
+	commit.TargetHash = target.hash
+	commit.GreenUID, commit.GreenTemplateHash = "", ""
 	changed := set.DeepCopy()
 	changed.Spec.Template.Spec.InitContainers[0].Image = "admission-changed-init"
 	require.ErrorContains(t, m.checkGreenTemplate(t.Context(), c, changed), "accepted target")
@@ -248,4 +270,26 @@ func TestRepairRequiresMatchingGreenInputs(t *testing.T) {
 	c.Spec.TLS.Enabled = false
 	require.ErrorContains(t, m.checkGreenTemplate(t.Context(), c, set), "accepted target")
 	require.Nil(t, workload.checkedGreen)
+}
+
+func TestCommittedTemplateCanUseMountedConfigAfterInvalidProposal(t *testing.T) {
+	c, set, _ := candidateFixture(t)
+	workload := &workloadRuntimeStub{}
+	m := &Manager{workloadRuntime: workload}
+	target, err := m.resolveGreen(t.Context(), logr.Discard(), c)
+	require.NoError(t, err)
+	bg := c.Status.BlueGreen
+	bg.Commitment.TargetHash = target.hash
+	c.Spec.PodMetadata = &api.PodMetadataConfig{Annotations: map[string]string{"example.org/change": "queued"}}
+	require.NoError(t, m.checkGreenTemplate(t.Context(), c, set))
+	require.Equal(t, target.config, workload.lastConfigContent, "matching bytes can repair a missing projection")
+
+	c.Spec.Configuration = &api.OpenBaoConfiguration{Listener: &api.ListenerConfig{ProxyProtocolBehavior: "allow_authorized"}}
+	_, err = m.resolveGreen(t.Context(), logr.Discard(), c)
+	require.ErrorContains(t, err, "proxyProtocolAuthorizedAddrs")
+	require.NoError(t, m.checkGreenTemplate(t.Context(), c, set))
+	require.Empty(t, workload.lastConfigContent, "a failed render cannot supply replacement bytes")
+	require.Equal(t, bg.Commitment, workload.lastCluster.Status.BlueGreen.Commitment)
+	workload.greenTemplateErr = fmt.Errorf("mounted config is missing")
+	require.ErrorIs(t, m.checkGreenTemplate(t.Context(), c, set), workload.greenTemplateErr)
 }

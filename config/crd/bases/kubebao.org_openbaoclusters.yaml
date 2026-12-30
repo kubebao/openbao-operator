@@ -7192,6 +7192,10 @@ spec:
                         description: GreenControllerRevision identifies the candidate
                           that completed validation.
                         type: string
+                      greenTemplateHash:
+                        description: GreenTemplateHash fixes the stored Green template
+                          at first adoption.
+                        type: string
                       greenUID:
                         description: GreenUID identifies the admitted candidate StatefulSet.
                         type: string
@@ -7621,6 +7625,59 @@ spec:
                       target until the request changes or an administrator requests a retry.
                     pattern: ^[a-f0-9]{16}$
                     type: string
+                  rolling:
+                    description: Rolling records the accepted workload and any pending
+                      recovery point.
+                    properties:
+                      attempt:
+                        description: Attempt identifies this acceptance across retries
+                          of the status write.
+                        type: string
+                      fromVersion:
+                        description: FromVersion identifies the serving version at
+                          acceptance.
+                        type: string
+                      poolUID:
+                        description: PoolUID identifies the StatefulSet that must
+                          still serve the voters.
+                        type: string
+                      snapshotComplete:
+                        description: SnapshotComplete records success independently
+                          of Job retention.
+                        type: boolean
+                      snapshotJob:
+                        description: SnapshotJob reserves the required recovery point
+                          before submission.
+                        type: string
+                      snapshotPolicy:
+                        description: |-
+                          SnapshotPolicy identifies the requested backup inputs without the
+                          schedule or retention of periodic backups.
+                        type: string
+                      snapshotStopping:
+                        description: |-
+                          SnapshotStopping prevents a cancelled Job from authorizing the rollout
+                          even if the request changes back before the worker exits.
+                        type: boolean
+                      snapshotUID:
+                        description: SnapshotUID binds observations to one instance
+                          of the reserved Job.
+                        type: string
+                      targetHash:
+                        description: TargetHash identifies the effective workload
+                          including configuration.
+                        type: string
+                      targetVersion:
+                        description: TargetVersion identifies the proposed OpenBao
+                          version.
+                        type: string
+                    required:
+                    - attempt
+                    - fromVersion
+                    - poolUID
+                    - targetHash
+                    - targetVersion
+                    type: object
                 type: object
               currentVersion:
                 description: |-

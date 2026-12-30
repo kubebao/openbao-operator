@@ -14,6 +14,7 @@ import (
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	api "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
@@ -109,7 +110,7 @@ func TestVersionPrefixSnapshotHandoff(t *testing.T) {
 			}
 			c := fake.NewClientBuilder().WithScheme(scheme).
 				WithObjects(objects...).WithStatusSubresource(&api.OpenBaoCluster{}).
-				WithReturnManagedFields().Build()
+				WithReturnManagedFields().WithInterceptorFuncs(interceptor.Funcs{Create: assignSnapshotUID}).Build()
 			manager := newManagerWithClientFactory(c, scheme, backup.NewUpgradeStrategyRuntime(c, scheme), rollingTestClientFactory(), nil).
 				WithAdminOpsStatusMutator(testAdminOpsMutator(c)).WithVoterRolloutGuard(renderingRetryGuard{})
 			spec := workloadsvc.StatefulSetSpec{Replicas: tc.voters, Image: desired}

@@ -86,6 +86,11 @@ func TestAcquireAndReleaseUpgradeOperationLock(t *testing.T) {
 	}
 
 	stale := cluster.DeepCopy()
+	stale.Status.SetRollingPreparation(&openbaov1alpha1.RollingPreparation{Attempt: "other"})
+	if err := ReleaseUpgradeLockIfHeldWithReader(t.Context(), nil, k8sClient, logr.Discard(), stale); err == nil {
+		t.Fatal("released a reservation after another reconciliation changed the preparation")
+	}
+	stale = cluster.DeepCopy()
 	stale.Status.OperationLock.AcquiredAt = nil
 	if err := ReleaseUpgradeLockIfHeldWithReader(t.Context(), nil, k8sClient, logr.Discard(), stale); err == nil {
 		t.Fatal("released a different reservation held by the same controller")

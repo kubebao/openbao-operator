@@ -25,6 +25,9 @@ import (
 // Look up the transition name even after the first Job expires. The queued
 // upgrade can already have started its own snapshot at the same generation.
 func (m *Manager) selectSnapshotJob(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster) (*batchv1.Job, string, error) {
+	if p := cluster.Status.RollingPreparation(); p != nil && p.SnapshotJob != "" {
+		return m.preparedSnapshot(ctx, cluster, p)
+	}
 	generation := strconv.FormatInt(cluster.Generation, 10)
 	legacy := snapshotJobPrefix(cluster) + generation
 	scoped := resumedSnapshotPrefix(cluster, cluster.Status.Upgrade) + generation
@@ -152,6 +155,13 @@ func snapshotLabels(cluster *openbaov1alpha1.OpenBaoCluster) client.MatchingLabe
 // A blocked prerequisite must not abandon the current generation's running
 // snapshot. Cleanup of superseded Jobs remains independent of this decision.
 func (m *Manager) pendingSnapshot(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster) (bool, error) {
+	if p := cluster.Status.RollingPreparation(); p != nil {
+		if p.SnapshotJob == "" || p.SnapshotComplete {
+			return false, nil
+		}
+		job, _, err := m.preparedSnapshot(ctx, cluster, p)
+		return snapshot.JobStateFromBatchJob(job) == snapshot.JobStateRunning, err
+	}
 	if cluster.Spec.Upgrade == nil || !cluster.Spec.Upgrade.PreUpgradeSnapshot || !core.IsUpgradeOperationLockHeldByUs(cluster.Status.OperationLock) {
 		return false, nil
 	}
@@ -174,6 +184,9 @@ func (m *Manager) scheduleSnapshotCleanup(ctx context.Context, cluster *openbaov
 		job := &jobs.Items[i]
 		if job.DeletionTimestamp != nil ||
 			!resourceownership.HasManagedControllerOwnerProof(job, cluster, openbaov1alpha1.GroupVersion.WithKind("OpenBaoCluster")) {
+			continue
+		}
+		if p := cluster.Status.RollingPreparation(); p != nil && p.SnapshotJob == job.Name && !p.SnapshotComplete {
 			continue
 		}
 		generation, ok := snapshotGeneration(cluster, job.Name)

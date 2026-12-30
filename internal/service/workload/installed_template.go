@@ -28,6 +28,37 @@ func (m *Manager) CheckGreenTemplate(ctx context.Context, c *api.OpenBaoCluster,
 		return err
 	}
 	spec := revisionSpec(c, image, initImage, c.Status.BlueGreen.GreenRevision, true)
+	committed := c.Status.BlueGreen.Commitment
+	if committed != nil && committed.GreenTemplateHash != "" {
+		fingerprint, err := portworkload.TemplateFingerprint(&set.Spec.Template)
+		if err != nil {
+			return err
+		}
+		if committed.GreenUID == "" || committed.GreenUID != set.UID || fingerprint != committed.GreenTemplateHash {
+			return fmt.Errorf("the installed Green template changed")
+		}
+	} else if err := m.checkProposedGreen(ctx, c, spec, content, set); err != nil {
+		return err
+	}
+	_, ok, err := m.readMountedConfig(ctx, c, set, configMapNameForSpec(c, spec), func() (string, error) {
+		if content == "" || configChanged(set, content) {
+			return "", portworkload.ErrVoterRolloutWaiting
+		}
+		if err := m.confirmGreenRepair(ctx, c, set); err != nil {
+			return "", err
+		}
+		return content, nil
+	})
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return fmt.Errorf("the Green StatefulSet %s does not mount the accepted configuration", set.Name)
+	}
+	return nil
+}
+
+func (m *Manager) checkProposedGreen(ctx context.Context, c *api.OpenBaoCluster, spec StatefulSetSpec, content string, set *appsv1.StatefulSet) error {
 	key, err := m.resolveStaticUnsealSource(ctx, logr.Discard(), c, set, spec)
 	if err != nil {
 		return err
@@ -39,18 +70,6 @@ func (m *Manager) CheckGreenTemplate(ctx context.Context, c *api.OpenBaoCluster,
 	}
 	if !matchesInstalledTemplate(c, spec, desired, set) {
 		return fmt.Errorf("the Green StatefulSet %s differs from the accepted template", set.Name)
-	}
-	actual, ok, err := m.readMountedConfig(ctx, c, set, configMapNameForSpec(c, spec), func() (string, error) {
-		if err := m.confirmGreenRepair(ctx, c, set); err != nil {
-			return "", err
-		}
-		return content, nil
-	})
-	if err != nil {
-		return err
-	}
-	if !ok || actual != content {
-		return fmt.Errorf("the Green StatefulSet %s does not mount the accepted configuration", set.Name)
 	}
 	return nil
 }
@@ -76,8 +95,9 @@ func (m *Manager) confirmGreenRepair(ctx context.Context, c *api.OpenBaoCluster,
 
 func sameGreenWorkload(before, now *api.BlueGreenStatus, set *appsv1.StatefulSet) bool {
 	return now != nil && now.OperationID != "" && now.OperationID == before.OperationID &&
-		now.GreenRevision == before.GreenRevision && now.Commitment != nil && before.Commitment != nil &&
+		now.Phase == before.Phase && now.GreenRevision == before.GreenRevision && now.Commitment != nil && before.Commitment != nil &&
 		now.Commitment.TargetHash != "" && now.Commitment.TargetHash == before.Commitment.TargetHash &&
+		now.Commitment.GreenTemplateHash == before.Commitment.GreenTemplateHash && now.Commitment.GreenUID == before.Commitment.GreenUID &&
 		(now.Commitment.GreenUID == "" || now.Commitment.GreenUID == set.UID)
 }
 

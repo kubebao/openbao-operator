@@ -130,7 +130,8 @@ func ReleaseUpgradeLockIfHeldWithReaderIf(
 		if !cluster.Status.OperationLock.SameReservation(live.Status.OperationLock) {
 			return fmt.Errorf("upgrade reservation changed before lock release")
 		}
-		if !equality.Semantic.DeepEqual(live.Status.Upgrade, cluster.Status.Upgrade) {
+		if !equality.Semantic.DeepEqual(live.Status.Upgrade, cluster.Status.Upgrade) ||
+			!equality.Semantic.DeepEqual(live.Status.RollingPreparation(), cluster.Status.RollingPreparation()) {
 			return fmt.Errorf("rolling upgrade progress changed before lock release")
 		}
 		if check != nil {

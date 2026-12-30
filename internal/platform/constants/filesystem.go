@@ -21,6 +21,7 @@ const (
 	VolumeTLS             = "tls"
 	VolumeConfig          = "config"
 	VolumeConfigInit      = "config-init"
+	VolumeConfigRendered  = "config-rendered"
 	VolumeUnseal          = "unseal"
 	VolumeSealCredentials = "seal-creds"
 	VolumeData            = "data"

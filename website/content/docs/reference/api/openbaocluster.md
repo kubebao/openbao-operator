@@ -569,6 +569,7 @@ _Appears in:_
 | `blueUID` _[UID](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.35/#uid-types-pkg)_ | BlueUID identifies the source StatefulSet. |  |  |
 | `greenUID` _[UID](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.35/#uid-types-pkg)_ | GreenUID identifies the admitted candidate StatefulSet. |  | Optional: \{\} <br /> |
 | `targetHash` _string_ | TargetHash binds the target workload to this attempt. |  |  |
+| `greenTemplateHash` _string_ | GreenTemplateHash fixes the stored Green template at first adoption. |  | Optional: \{\} <br /> |
 | `greenControllerRevision` _string_ | GreenControllerRevision identifies the candidate that completed validation. |  | Optional: \{\} <br /> |
 | `syncBinding` _string_ | SyncBinding identifies the candidate that the synchronization Job checks. |  | Optional: \{\} <br /> |
 | `bluePeersRemoved` _boolean_ | BluePeersRemoved records successful peer removal before cleanup deletes Blue. |  | Optional: \{\} <br /> |
@@ -804,6 +805,7 @@ _Appears in:_
 | --- | --- | --- | --- |
 | `installation` _[InstallationState](#installationstate)_ | Installation records the commitments needed to repair lost resources. |  | Optional: \{\} <br /> |
 | `rolledBackRevision` _string_ | RolledBackRevision prevents another attempt at the discarded Green<br />target until the request changes or an administrator requests a retry. |  | Pattern: `^[a-f0-9]\{16\}$` <br />Optional: \{\} <br /> |
+| `rolling` _[RollingPreparation](#rollingpreparation)_ | Rolling records the accepted workload and any pending recovery point. |  | Optional: \{\} <br /> |
 | `backup` _[BackupOperationState](#backupoperationstate)_ | Backup identifies the Job reserved by the current backup owner. |  | Optional: \{\} <br /> |
 
 
@@ -2259,6 +2261,33 @@ _Appears in:_
 | `lastScheduledAt` _[Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.35/#time-v1-meta)_ | LastScheduledAt records the last time a restore test was started. |  | Optional: \{\} <br /> |
 | `lastBackupCount` _integer_ | LastBackupCount is the successful-backup count at the last started test. |  | Optional: \{\} <br /> |
 | `conditions` _[Condition](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.35/#condition-v1-meta) array_ | Conditions reports scheduling and restore test outcomes without secret data.<br />The Passed condition summarizes the current state. |  | Optional: \{\} <br /> |
+
+
+#### RollingPreparation
+
+
+
+RollingPreparation binds a workload to its recovery point before publication.
+It also records a snapshot requested before the first voter replacement
+when the operator has already published the new template.
+
+
+
+_Appears in:_
+- [ClusterControllerState](#clustercontrollerstate)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `attempt` _string_ | Attempt identifies this acceptance across retries of the status write. |  |  |
+| `fromVersion` _string_ | FromVersion identifies the serving version at acceptance. |  |  |
+| `targetVersion` _string_ | TargetVersion identifies the proposed OpenBao version. |  |  |
+| `poolUID` _string_ | PoolUID identifies the StatefulSet that must still serve the voters. |  |  |
+| `targetHash` _string_ | TargetHash identifies the effective workload including configuration. |  |  |
+| `snapshotJob` _string_ | SnapshotJob reserves the required recovery point before submission. |  | Optional: \{\} <br /> |
+| `snapshotPolicy` _string_ | SnapshotPolicy identifies the requested backup inputs without the<br />schedule or retention of periodic backups. |  | Optional: \{\} <br /> |
+| `snapshotUID` _string_ | SnapshotUID binds observations to one instance of the reserved Job. |  | Optional: \{\} <br /> |
+| `snapshotStopping` _boolean_ | SnapshotStopping prevents a cancelled Job from authorizing the rollout<br />even if the request changes back before the worker exits. |  | Optional: \{\} <br /> |
+| `snapshotComplete` _boolean_ | SnapshotComplete records success independently of Job retention. |  | Optional: \{\} <br /> |
 
 
 #### RollingUpgradeInputs

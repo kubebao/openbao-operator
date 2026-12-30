@@ -1,6 +1,7 @@
 package bluegreen
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/go-logr/logr"
@@ -23,7 +24,7 @@ func promotionCluster() *api.OpenBaoCluster {
 	bg.OperationID, bg.Phase = boundAttempt, api.PhaseSyncing
 	bg.ManualPromotionRequired = true
 	bg.Commitment = &api.BlueGreenCommitment{
-		BlueUID: "blue-uid", GreenUID: "green-uid", GreenControllerRevision: "green-1",
+		BlueUID: "blue-uid", GreenUID: "green-uid", GreenControllerRevision: "green-1", GreenTemplateHash: strings.Repeat("a", 64),
 		TargetHash: "target", SyncBinding: "candidate", MinSyncDuration: "0s", MaxJobFailures: 5, RollbackOnJobFailure: true, RollbackOnValidationFailure: true,
 	}
 	return c

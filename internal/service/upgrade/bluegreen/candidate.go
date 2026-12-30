@@ -17,6 +17,7 @@ import (
 	"github.com/kubebao/openbao-operator/internal/platform/resourceownership"
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
+	"github.com/kubebao/openbao-operator/internal/service/configuration"
 )
 
 func ownedPool(c *api.OpenBaoCluster, sts *appsv1.StatefulSet, revision string) bool {
@@ -70,8 +71,8 @@ func (m *Manager) greenVoters(ctx context.Context, c *api.OpenBaoCluster) ([]cor
 	return pods, binding, nil
 }
 
-// Capture the first managed Green UID while the StatefulSet converges.
-// Only the deployed controller revision can enter the mesh.
+// Pin the first verified Green publication even while the StatefulSet
+// converges. Only the deployed controller revision can enter the mesh.
 func (m *Manager) observeDeployment(ctx context.Context, c *api.OpenBaoCluster, set *appsv1.StatefulSet) (phaseOutcome, bool, error) {
 	bg := c.Status.BlueGreen
 	commit := bg.Commitment
@@ -81,7 +82,13 @@ func (m *Manager) observeDeployment(ctx context.Context, c *api.OpenBaoCluster, 
 	if err := m.checkGreenTemplate(ctx, c, set); err != nil {
 		return phaseOutcome{}, true, err
 	}
-	commit.GreenUID = set.UID
+	if commit.GreenUID == "" {
+		fingerprint, err := portworkload.TemplateFingerprint(&set.Spec.Template)
+		if err != nil {
+			return phaseOutcome{}, true, fmt.Errorf("identify deployed Green template: %w", err)
+		}
+		commit.GreenUID, commit.GreenTemplateHash = set.UID, fingerprint
+	}
 	if !portworkload.CurrentReplicasReady(set) || set.Status.UpdateRevision == "" || set.Status.UpdateRevision != set.Status.CurrentRevision {
 		return requeueAfterOutcome(constants.RequeueShort), true, nil
 	}
@@ -95,8 +102,8 @@ func (m *Manager) observeDeployment(ctx context.Context, c *api.OpenBaoCluster, 
 	return phaseOutcome{}, false, nil
 }
 
-// A Ready Pod can outlive its ConfigMap. Rebuild the accepted configuration
-// before adoption and cutover. Only matching bytes can be offered for repair.
+// A Ready Pod can outlive its ConfigMap. Check both the template and its
+// mounted bytes before accepting a deployment or using the candidate.
 func (m *Manager) checkGreenTemplate(ctx context.Context, c *api.OpenBaoCluster, set *appsv1.StatefulSet) error {
 	if m.workloadRuntime == nil {
 		return fmt.Errorf("workload runtime is not configured")
@@ -109,14 +116,37 @@ func (m *Manager) checkGreenTemplate(ctx context.Context, c *api.OpenBaoCluster,
 	pinned := c.DeepCopy()
 	pinned.Spec.Version, pinned.Spec.Image, pinned.Spec.Replicas = bg.GreenVersion, bg.GreenImage, bg.GreenReplicas
 	pinned.Spec.InitContainer = &api.InitContainerConfig{Enabled: true, Image: initImage}
-	target, err := renderGreen(pinned, bg.GreenRevision, bg.GreenImage, initImage)
-	if err != nil {
+	if bg.Commitment.GreenUID == "" && bg.Commitment.GreenTemplateHash == "" {
+		target, err := renderGreen(pinned, bg.GreenRevision, bg.GreenImage, initImage)
+		if err != nil {
+			return err
+		}
+		if target.hash != bg.Commitment.TargetHash {
+			return fmt.Errorf("the Green workload does not match the accepted target")
+		}
+		return m.workloadRuntime.CheckGreenTemplate(ctx, pinned, set, target.config, target.image, target.init)
+	}
+	if err := checkGreenPublication(bg.Commitment, set); err != nil {
 		return err
 	}
-	if target.hash != bg.Commitment.TargetHash {
-		return fmt.Errorf("the Green workload does not match the accepted target")
+	// A later proposal can only supply repair bytes. The workload manager
+	// checks their hash against the installed template before restoring a key.
+	content, err := configuration.Render(pinned, greenRenderOptions(pinned, bg.BlueRevision))
+	if err != nil {
+		content = ""
 	}
-	return m.workloadRuntime.CheckGreenTemplate(ctx, pinned, set, target.config, target.image, target.init)
+	return m.workloadRuntime.CheckGreenTemplate(ctx, pinned, set, content, bg.GreenImage, initImage)
+}
+
+func checkGreenPublication(commit *api.BlueGreenCommitment, set *appsv1.StatefulSet) error {
+	fingerprint, err := portworkload.TemplateFingerprint(&set.Spec.Template)
+	if err != nil {
+		return fmt.Errorf("identify deployed Green template: %w", err)
+	}
+	if commit.GreenUID == "" || commit.GreenUID != set.UID || commit.GreenTemplateHash != fingerprint {
+		return fmt.Errorf("the installed Green template changed")
+	}
+	return nil
 }
 
 func matchesGreen(c *api.OpenBaoCluster, set *appsv1.StatefulSet) bool {
@@ -146,7 +176,7 @@ func candidateBinding(c *api.OpenBaoCluster, set *appsv1.StatefulSet, pods []cor
 		return "", nil
 	}
 	digest := sha256.Sum256(fmt.Appendf(nil, "%q", append(ids, string(c.UID), bg.OperationID,
-		string(commit.BlueUID), string(set.UID), bg.GreenRevision, revision, commit.TargetHash)))
+		string(commit.BlueUID), string(set.UID), bg.GreenRevision, revision, commit.TargetHash, commit.GreenTemplateHash)))
 	return hex.EncodeToString(digest[:]), nil
 }
 

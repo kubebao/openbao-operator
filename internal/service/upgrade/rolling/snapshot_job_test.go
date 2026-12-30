@@ -105,6 +105,7 @@ func newPreUpgradeSnapshotJob(cluster *openbaov1alpha1.OpenBaoCluster, status ba
 	return managedRollingJob(&batchv1.Job{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      "pre-upgrade-backup-test-cluster-gen0",
+			UID:       "snapshot-uid",
 			Namespace: "test-ns",
 			Labels: map[string]string{
 				constants.LabelAppInstance:  "test-cluster",
@@ -116,6 +117,13 @@ func newPreUpgradeSnapshotJob(cluster *openbaov1alpha1.OpenBaoCluster, status ba
 		},
 		Status: status,
 	}, cluster)
+}
+
+func assignSnapshotUID(ctx context.Context, cl client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+	if j, ok := obj.(*batchv1.Job); ok && j.UID == "" {
+		j.UID = "snapshot"
+	}
+	return cl.Create(ctx, obj, opts...)
 }
 
 func newPreUpgradeSnapshotManager(cluster *openbaov1alpha1.OpenBaoCluster, objects ...client.Object) *Manager {
@@ -131,6 +139,7 @@ func newPreUpgradeSnapshotManager(cluster *openbaov1alpha1.OpenBaoCluster, objec
 		WithScheme(scheme).
 		WithStatusSubresource(&openbaov1alpha1.OpenBaoCluster{}).
 		WithObjects(allObjects...).
+		WithInterceptorFuncs(interceptor.Funcs{Create: assignSnapshotUID}).
 		WithReturnManagedFields().
 		Build()
 
@@ -659,7 +668,7 @@ func TestVersionSnapshotRetryBudgetSurvivesRestart(t *testing.T) {
 
 func servingSnapshotVoters(cluster *openbaov1alpha1.OpenBaoCluster) *appsv1.StatefulSet {
 	return &appsv1.StatefulSet{
-		ObjectMeta: metav1.ObjectMeta{Name: cluster.Name, Namespace: cluster.Namespace},
+		ObjectMeta: metav1.ObjectMeta{Name: cluster.Name, Namespace: cluster.Namespace, UID: "serving"},
 		Spec:       appsv1.StatefulSetSpec{Replicas: ptr.To(cluster.Spec.Replicas)},
 		Status:     appsv1.StatefulSetStatus{ReadyReplicas: cluster.Spec.Replicas, CurrentRevision: "serving", UpdateRevision: "serving"},
 	}
@@ -673,7 +682,7 @@ func readySnapshotManager(cluster *openbaov1alpha1.OpenBaoCluster, objects ...cl
 	}
 	m := newPreUpgradeSnapshotManager(cluster, objects...)
 	m.clientFactory = rollingTestClientFactory()
-	m.WithVoterRolloutGuard(renderingRetryGuard{})
+	m.WithVoterRolloutGuard(renderingRetryGuard{}).WithAdminOpsStatusMutator(testAdminOpsMutator(m.client))
 
 	return m
 }
@@ -732,7 +741,7 @@ func TestPreUpgradeSnapshotBlocksUpgradeInitialization(t *testing.T) {
 			job.Name = snapshotJobPrefix(cluster) + "7"
 			m := readySnapshotManager(cluster, sts, job)
 			var publishes int
-			next := portworkload.UpgradeCandidate{Voters: sts}
+			next := portworkload.UpgradeCandidate{Voters: sts, TargetHash: "target"}
 			if !tc.unprepared {
 				next.Publish = func(_ context.Context, _ logr.Logger, current *openbaov1alpha1.OpenBaoCluster) (recon.Result, error) {
 					require.NotNil(t, current.Status.OperationLock)
@@ -1201,7 +1210,7 @@ func checkSnapshotCheckpoint(t *testing.T, cluster *openbaov1alpha1.OpenBaoClust
 	key := client.ObjectKeyFromObject(job)
 	require.NoError(t, m.client.Get(ctx, key, job))
 	require.Nil(t, job.Spec.TTLSecondsAfterFinished)
-	require.ErrorContains(t, confirmSnapshotCheckpoint(cluster.Status.Upgrade, name), "matching OpenBaoCluster CRD")
+	require.ErrorContains(t, confirmSnapshotCheckpoint(&cluster.Status, name), "matching OpenBaoCluster CRD")
 
 	require.NoError(t, m.recordResumedSnapshot(ctx, cluster, name))
 	require.NoError(t, m.client.Get(ctx, client.ObjectKeyFromObject(cluster), cluster))
@@ -1351,6 +1360,21 @@ func TestPrefixRetrySnapshotBeforeVoterReset(t *testing.T) {
 					return mutate(obj.DeepCopy()) // Simulate a CRD that drops the receipt.
 				})
 				_, err := m.Reconcile(ctx, testLogger(), cluster)
+				require.ErrorContains(t, err, "rolling preparation was not persisted")
+				reload()
+				require.False(t, cluster.Status.RollingPreparation().SnapshotComplete)
+				require.Equal(t, *before, sts.Spec.UpdateStrategy)
+
+				// Preserve the receipt but drop the transfer into active progress.
+				persist := testAdminOpsMutator(m.client)
+				m.WithAdminOpsStatusMutator(func(ctx context.Context, obj *openbaov1alpha1.OpenBaoCluster,
+					mutate func(*openbaov1alpha1.OpenBaoCluster) error, policy adminops.OwnershipPolicy) error {
+					if obj.Status.RollingPreparation().SnapshotComplete {
+						return mutate(obj.DeepCopy())
+					}
+					return persist(ctx, obj, mutate, policy)
+				})
+				_, err = m.Reconcile(ctx, testLogger(), cluster)
 				require.ErrorContains(t, err, "snapshot checkpoint was not persisted")
 				reload()
 				require.Empty(t, cluster.Status.Upgrade.PreUpgradeSnapshotJobName)
@@ -1432,7 +1456,9 @@ func TestPrefixRetrySnapshotOnEqualRevisions(t *testing.T) {
 	objects := retrySnapshotVoters(cluster, sts)
 	unready := objects[1].(*corev1.Pod)
 	unready.Status.Conditions[0].Status = corev1.ConditionFalse
+	cluster.Status.OperationLock = heldUpgradeLock()
 	m := newPreUpgradeSnapshotManager(cluster, objects...)
+	m.WithAdminOpsStatusMutator(testAdminOpsMutator(m.client))
 	require.NoError(t, m.client.Get(ctx, client.ObjectKeyFromObject(sts), sts))
 	require.NoError(t, m.holdVotersForRetry(ctx, cluster, sts))
 
@@ -1448,6 +1474,7 @@ func TestPrefixRetrySnapshotOnEqualRevisions(t *testing.T) {
 	require.Equal(t, []retryResetPod{{Name: unready.Name, UID: unready.UID}}, plan.Pods)
 
 	cluster.Spec.Upgrade.PreUpgradeSnapshot = true
+	require.NoError(t, m.client.Update(ctx, cluster))
 	err = m.prepareFailedUpgradeRetry(ctx, testLogger(), cluster, upgrade.Requests(cluster).Retry)
 	require.ErrorIs(t, err, errRetrySnapshotPending)
 	jobKey := client.ObjectKey{Namespace: cluster.Namespace, Name: m.backupJobName(cluster)}
@@ -1461,7 +1488,6 @@ func TestPrefixRetrySnapshotOnEqualRevisions(t *testing.T) {
 	held, err = m.snapshotBeforeFirstRelease(ctx, cluster)
 	require.NoError(t, err)
 	require.False(t, held)
-	m.WithAdminOpsStatusMutator(testAdminOpsMutator(m.client))
 	require.ErrorContains(t, m.recordResumedSnapshot(ctx, cluster, jobKey.Name), "attempt changed")
 	require.Empty(t, cluster.Status.Upgrade.PreUpgradeSnapshotJobName)
 }

@@ -48,11 +48,9 @@ func TestEnsureJob_CreateAlreadyExists(t *testing.T) {
 		Build()
 
 	jobName := "upgrade-test-job"
-	result, err := ensureJob(
+	m := &Manager{client: k8sClient, reader: k8sClient, scheme: scheme}
+	result, err := m.ensureJob(
 		context.Background(),
-		k8sClient,
-		k8sClient,
-		scheme,
 		logr.Discard(),
 		cluster,
 		jobName,

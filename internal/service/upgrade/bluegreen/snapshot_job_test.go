@@ -46,6 +46,7 @@ func (c *failingGetClient) Get(ctx context.Context, key client.ObjectKey, obj cl
 }
 
 type captureOperatorVerifier struct {
+	onVerify func()
 	imageRef string
 	digest   string
 	called   bool
@@ -54,6 +55,9 @@ type captureOperatorVerifier struct {
 func (v *captureOperatorVerifier) Verify(_ context.Context, imageRef string, _ imageverify.VerifyConfig) (string, error) {
 	v.called = true
 	v.imageRef = imageRef
+	if v.onVerify != nil {
+		v.onVerify()
+	}
 	return v.digest, nil
 }
 
@@ -633,4 +637,56 @@ func TestSnapshotBeforeBlueGreenRelease(t *testing.T) {
 	_, waiting, err = m.ensureBlueGreenPreUpgradeSnapshotComplete(ctx, testLogger(), c)
 	require.ErrorContains(t, err, "cannot verify")
 	require.True(t, waiting)
+}
+
+func TestSnapshotCreationRechecksPauseAfterImageVerification(t *testing.T) {
+	t.Setenv(constants.EnvOperatorVersion, "0.1.0")
+	ctx := t.Context()
+	cluster := newPhaseMachineCluster()
+	cluster.Spec.Profile = openbaov1alpha1.ProfileHardened
+	cluster.Spec.Upgrade.PreUpgradeSnapshot = true
+	cluster.Spec.Backup = &openbaov1alpha1.BackupSchedule{
+		JWTAuthRole: "backup",
+		Target:      openbaov1alpha1.BackupTarget{Endpoint: "https://s3.example.org", Bucket: "snapshot-test", S3: &openbaov1alpha1.S3TargetConfig{RoleARN: ptr.To("snapshot-role")}},
+	}
+	cluster.Spec.Network = &openbaov1alpha1.NetworkConfig{EgressRules: []networkingv1.NetworkPolicyEgressRule{testExplicitEgressRule()}}
+	cluster.Status.OperationLock = &openbaov1alpha1.OperationLockStatus{Operation: openbaov1alpha1.ClusterOperationUpgrade, Holder: core.UpgradeOperationLockHolder}
+	bg := cluster.Status.BlueGreen
+	core.ResetBlueGreenTransientState(bg)
+	bg.OperationID = boundAttempt
+	bg.Commitment = &openbaov1alpha1.BlueGreenCommitment{SnapshotRequired: true, BlueUID: "source", TargetHash: "accepted", MaxJobFailures: 5}
+	bg.PreUpgradeSnapshotJobName = preUpgradeSnapshotJobName(cluster)
+	scheme := newBlueGreenTestScheme(t)
+	cli := fake.NewClientBuilder().WithScheme(scheme).WithObjects(cluster).WithStatusSubresource(cluster).WithReturnManagedFields().Build()
+	verifier := &captureOperatorVerifier{
+		digest: constants.DefaultBackupImageRepository + "@sha256:3333333333333333333333333333333333333333333333333333333333333333",
+		onVerify: func() {
+			live := &openbaov1alpha1.OpenBaoCluster{}
+			require.NoError(t, cli.Get(ctx, client.ObjectKeyFromObject(cluster), live))
+			live.Spec.Paused = true
+			live.Generation++
+			require.NoError(t, cli.Update(ctx, live))
+		},
+	}
+	m := &Manager{client: cli, reader: cli, scheme: scheme, backupRuntime: backup.NewUpgradeStrategyRuntime(cli, scheme), operatorImageVerifier: verifier}
+	_, err := m.ensurePreUpgradeSnapshotJob(ctx, testLogger(), cluster, bg.PreUpgradeSnapshotJobName)
+	require.True(t, verifier.called, "snapshot failed before verification: %v", err)
+	require.ErrorContains(t, err, "request changed")
+	jobs := &batchv1.JobList{}
+	require.NoError(t, cli.List(ctx, jobs))
+	require.Empty(t, jobs.Items)
+
+	// A later pass may create exactly the reserved Job after reconciliation resumes.
+	verifier.onVerify = nil
+	resumed := &openbaov1alpha1.OpenBaoCluster{}
+	require.NoError(t, cli.Get(ctx, client.ObjectKeyFromObject(cluster), resumed))
+	resumed.Spec.Paused = false
+	resumed.Generation++
+	require.NoError(t, cli.Update(ctx, resumed))
+	result, err := m.ensurePreUpgradeSnapshotJob(ctx, testLogger(), resumed, bg.PreUpgradeSnapshotJobName)
+	require.NoError(t, err)
+	require.True(t, result.Running)
+	require.NoError(t, cli.List(ctx, jobs))
+	require.Len(t, jobs.Items, 1)
+	require.Equal(t, bg.PreUpgradeSnapshotJobName, jobs.Items[0].Name)
 }

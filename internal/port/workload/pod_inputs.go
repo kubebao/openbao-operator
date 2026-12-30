@@ -36,20 +36,30 @@ func ReadyWithPublishedConfig(sts *appsv1.StatefulSet, pod *corev1.Pod) bool {
 	if template.Annotations[constants.AnnotationConfigHash] != pod.Annotations[constants.AnnotationConfigHash] {
 		return false
 	}
-	expected := FindContainer(template.Spec.InitContainers, constants.ContainerConfigInit)
-	actual := FindContainer(pod.Spec.InitContainers, constants.ContainerConfigInit)
+	for _, name := range []string{constants.VolumeConfig, constants.VolumeConfigInit, constants.VolumeConfigRendered} {
+		a, _ := FindVolume(template.Spec.Volumes, name)
+		b, _ := FindVolume(pod.Spec.Volumes, name)
+		if !equality.Semantic.DeepEqual(a, b) {
+			return false
+		}
+	}
+	return consumesConfig(template.Spec.InitContainers, pod.Spec.InitContainers, constants.ContainerConfigInit) && consumesConfig(template.Spec.Containers, pod.Spec.Containers, constants.ContainerBao)
+}
+
+// Follow the source projection through the renderer's output directory to
+// the file passed to the server. Ignore unrelated mounts added at admission.
+func consumesConfig(want, got []corev1.Container, container string) bool {
+	expected, actual := FindContainer(want, container), FindContainer(got, container)
 	if expected == nil || actual == nil {
 		return expected == actual
 	}
 	if actual.Image != expected.Image || !slices.Equal(actual.Command, expected.Command) || !slices.Equal(actual.Args, expected.Args) {
 		return false
 	}
-	for _, name := range []string{constants.VolumeConfig, constants.VolumeConfigInit} {
-		a, _ := FindVolume(template.Spec.Volumes, name)
-		b, _ := FindVolume(pod.Spec.Volumes, name)
-		ma, _ := FindVolumeMount(expected.VolumeMounts, name)
-		mb, _ := FindVolumeMount(actual.VolumeMounts, name)
-		if !equality.Semantic.DeepEqual(a, b) || !equality.Semantic.DeepEqual(ma, mb) {
+	for _, name := range []string{constants.VolumeConfig, constants.VolumeConfigInit, constants.VolumeConfigRendered} {
+		a, _ := FindVolumeMount(expected.VolumeMounts, name)
+		b, _ := FindVolumeMount(actual.VolumeMounts, name)
+		if !equality.Semantic.DeepEqual(a, b) {
 			return false
 		}
 	}

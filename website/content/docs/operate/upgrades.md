@@ -93,27 +93,22 @@ spec:
 This requires a valid `spec.backup`. The operator acquires an operation lock so an upgrade, backup, and restore do not
 perform conflicting long-running work.
 
-### Avoid spec edits during a rolling snapshot
+### Change a request during a rolling snapshot
 
-For `RollingUpdate`, defer unrelated spec edits until the rollout finishes.
-The operator selects the snapshot Job by cluster generation and upgrade target.
-Changing only the backup schedule starts
-a new generation and can interrupt the snapshot even if the target version stays the same.
-Changing only a cluster label leaves the generation unchanged.
+For `RollingUpdate`, the operator records the target workload and the required backup before it publishes
+the new template. It waits for the backup to succeed before it replaces the first voter. Turning off
+`preUpgradeSnapshot` while the backup runs does not remove that requirement.
 
-After a spec change, the operator sets a one-second active deadline on unfinished pre-upgrade snapshot
-Jobs it owns from earlier generations.
-Kubernetes can take longer to stop its Pods. The operator preserves any existing cleanup delay,
-which starts when the Job finishes. Regular backups wait for the Job to finish and its Pods to stop.
+You can change the backup schedule, retention or restore test settings without interrupting the Job.
+If you change the backup destination while the Job runs, the operator asks Kubernetes to stop the Job.
+It waits for a terminal Job condition before it starts a replacement. A cancelled Job cannot authorize
+the rollout, even if it reports success or you restore the original destination.
 
 Check the cluster events for the Job name. The usual name is
-`pre-upgrade-backup-<cluster>-gen<generation>`. If you enable snapshots during a rolling upgrade,
-the operator can use `pre-upgrade-<id>-gen<generation>` to distinguish two upgrades at the same
-generation. The operator continues to watch a Job that an earlier controller started for the active
-upgrade. A queued upgrade takes its own snapshot.
-
-The operator waits for the required Job to succeed before it releases the first voter. A late success
-from the old Job cannot start the rollout. If the replacement fails, you might have no new recovery point.
+`pre-upgrade-backup-<cluster>-gen<generation>`. If you enable snapshots after publication but before
+the first voter replacement, the operator can use `pre-upgrade-<id>-gen<generation>` to distinguish
+two upgrades at the same generation. It continues to watch the original Job across controller restarts.
+After a voter replacement, a new snapshot cannot capture the original cluster.
 
 ### Recover a failed rolling snapshot
 
@@ -121,21 +116,17 @@ Check the Job conditions. A nonzero failed Pod count alone does not mean the Job
 version upgrade, Kubernetes retries failed Pods in the same Job up to its backoff limit of three.
 For a [prefix-only change](#change-a-version-prefix-during-a-rolling-update), the Job has no retries.
 
-If `Failed=True`, inspect the failed Job and correct the cause. The operator keeps that Job for the
-current generation. Restarting the controller does not reset the retry count.
+If `Failed=True`, inspect the Job and correct the cause. Restarting the controller does not reset
+the retry count. Keep the Job until the operator records its outcome. Deleting the Job or substituting
+another Job with the same name can block the upgrade.
 
-- If the cause is in the cluster spec, correcting the spec starts a new generation. The operator
-  schedules the old Job for cleanup.
+- If you correct the backup destination before publication, wait for a new snapshot Job.
 - If you repaired an external dependency, check `status.upgrade`. If it is absent and all voters
   still run the original image, restore the original version and image in the spec. Wait for the
-  original workload to settle before [requesting the upgrade again](#request-the-version-change).
-  The new generation gets a separate snapshot Job.
+  original workload to settle and the operation lock to clear. Then
+  [request the upgrade again](#request-the-version-change). The operator creates a new Job.
 - If `status.upgrade` already identifies a rolling attempt, keep the accepted target. Check the
   [rolling recovery procedure](#recover-a-held-rolling-failure) before changing any inputs.
-
-The default managed-resource admission policy blocks direct Job deletion by cluster users.
-Only if both admission policy and Kubernetes RBAC permit deletion can you retry the same generation
-by deleting the terminally failed Job.
 
 ## Change strategies on an existing cluster
 

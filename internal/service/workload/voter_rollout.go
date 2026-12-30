@@ -2,8 +2,7 @@ package workload
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/json"
+
 	"errors"
 	"fmt"
 	"strconv"
@@ -66,7 +65,7 @@ func (m *Manager) prepareRollingTemplate(
 	desired *appsv1.StatefulSet, repairingOriginal bool,
 ) error {
 	existing := template.sts
-	fingerprint, err := voterTemplateFingerprint(&desired.Spec.Template)
+	fingerprint, err := portworkload.TemplateFingerprint(&desired.Spec.Template)
 	if err != nil {
 		return err
 	}
@@ -122,12 +121,27 @@ func (m *Manager) prepareSingleVoter(
 	return template.marker != deferredVoterTemplate+fingerprint, nil
 }
 
-func voterTemplateFingerprint(template *corev1.PodTemplateSpec) (string, error) {
-	data, err := json.Marshal(template)
+// RollingTarget identifies the voter workload before a snapshot or
+// publication. Resolve the same startup inputs again when publishing.
+func (m *Manager) RollingTarget(ctx context.Context, logger logr.Logger, c *openbaov1alpha1.OpenBaoCluster, existing *appsv1.StatefulSet, spec StatefulSetSpec, content string) (string, error) {
+	key, err := m.resolveStaticUnsealSource(ctx, logger, c, existing, spec)
 	if err != nil {
 		return "", err
 	}
-	return fmt.Sprintf("%x", sha256.Sum256(data)), nil
+	spec.staticUnsealSecret = key
+	desired, err := m.renderPool(c, content, spec, existing)
+	if err != nil {
+		return "", err
+	}
+	return rollingTarget(desired)
+}
+
+func rollingTarget(desired *appsv1.StatefulSet) (string, error) {
+	digest, err := portworkload.TemplateFingerprint(&desired.Spec.Template)
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("v1:%d:%s", *desired.Spec.Replicas, digest), nil
 }
 
 func (m *Manager) prepareVoterPublication(

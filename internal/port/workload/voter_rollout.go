@@ -21,8 +21,11 @@ import (
 // even while storage or growth blocks it. Only a prepared change has a
 // Publish function. An accepted attempt resumes from its own checkpoint.
 type UpgradeCandidate struct {
-	Voters  *appsv1.StatefulSet
-	Publish func(context.Context, logr.Logger, *openbaov1alpha1.OpenBaoCluster) (recon.Result, error)
+	Voters *appsv1.StatefulSet
+	// Serving confirms the workload assessment found no pending upgrade.
+	Serving    bool
+	TargetHash string
+	Publish    func(context.Context, logr.Logger, *openbaov1alpha1.OpenBaoCluster) (recon.Result, error)
 }
 
 // ErrVoterRolloutWaiting means the current partition must remain in place.

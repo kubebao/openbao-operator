@@ -125,12 +125,15 @@ func TestStricterManualApprovalAppliesToBoundAttempt(t *testing.T) {
 
 func TestBoundAttemptRejectsIncompleteEvidence(t *testing.T) {
 	for name, clear := range map[string]func(*api.BlueGreenStatus){
-		"population": func(bg *api.BlueGreenStatus) { bg.GreenReplicas = 0 },
-		"source":     func(bg *api.BlueGreenStatus) { bg.BlueReplicas = 0 },
-		"image":      func(bg *api.BlueGreenStatus) { bg.GreenImage = "" },
-		"controller": func(bg *api.BlueGreenStatus) { bg.Commitment.GreenControllerRevision = "" },
-		"snapshot":   func(bg *api.BlueGreenStatus) { bg.Commitment.SnapshotRequired = true },
-		"decision":   func(bg *api.BlueGreenStatus) { bg.Phase = api.PhasePromoting },
+		"population":       func(bg *api.BlueGreenStatus) { bg.GreenReplicas = 0 },
+		"source":           func(bg *api.BlueGreenStatus) { bg.BlueReplicas = 0 },
+		"image":            func(bg *api.BlueGreenStatus) { bg.GreenImage = "" },
+		"controller":       func(bg *api.BlueGreenStatus) { bg.Commitment.GreenControllerRevision = "" },
+		"missing template": func(bg *api.BlueGreenStatus) { bg.Commitment.GreenTemplateHash = "" },
+		"invalid template": func(bg *api.BlueGreenStatus) { bg.Commitment.GreenTemplateHash = "invalid" },
+		"missing UID":      func(bg *api.BlueGreenStatus) { bg.Phase = api.PhaseDeployingGreen; bg.Commitment.GreenUID = "" },
+		"snapshot":         func(bg *api.BlueGreenStatus) { bg.Commitment.SnapshotRequired = true },
+		"decision":         func(bg *api.BlueGreenStatus) { bg.Phase = api.PhasePromoting },
 	} {
 		t.Run(name, func(t *testing.T) {
 			c := promotionCluster()
@@ -171,4 +174,19 @@ func TestBoundRequirementsOnlyTighten(t *testing.T) {
 	u.Verification.PrePromotionHook = &api.ValidationHookConfig{Image: "test/verify:v2"}
 	_, err = strengthenRequirements(c)
 	require.ErrorContains(t, err, "hook")
+}
+
+func TestGreenProposalUsesEffectiveStartupProbeBudget(t *testing.T) {
+	c := promotionCluster()
+	m := &Manager{}
+	original, err := m.resolveGreen(t.Context(), logr.Discard(), c)
+	require.NoError(t, err)
+	c.Spec.Probes = &api.ProbeConfig{Startup: &api.StartupProbeConfig{FailureThreshold: 60}}
+	equivalent, err := m.resolveGreen(t.Context(), logr.Discard(), c)
+	require.NoError(t, err)
+	require.Equal(t, original.hash, equivalent.hash)
+	c.Spec.Probes.Startup.FailureThreshold = 120
+	extended, err := m.resolveGreen(t.Context(), logr.Discard(), c)
+	require.NoError(t, err)
+	require.NotEqual(t, original.hash, extended.hash)
 }

@@ -7,6 +7,7 @@ import (
 
 	"github.com/go-logr/logr"
 	appsv1 "k8s.io/api/apps/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/util/uuid"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -120,10 +121,20 @@ func (m *Manager) readRollingStart(ctx context.Context, cluster *openbaov1alpha1
 }
 
 func (m *Manager) ensureUpgradePrerequisites(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) error {
+	if err := m.validateUpgrade(ctx, logger, cluster); err != nil {
+		return err
+	}
+	if cluster.Status.Upgrade == nil {
+		if err := m.acceptPreparation(ctx, cluster); err != nil {
+			return err
+		}
+	} else if err := m.acceptLateSnapshot(ctx, cluster); err != nil {
+		return err
+	}
 	if err := upgrade.EnsureUpgradeServiceAccount(ctx, m.client, cluster, constants.FieldOwnerOpenBaoOperator); err != nil {
 		return fmt.Errorf("failed to ensure upgrade ServiceAccount: %w", err)
 	}
-	return m.validateUpgrade(ctx, logger, cluster)
+	return nil
 }
 
 func (m *Manager) handlePreStartUpgradeFailure(
@@ -145,7 +156,7 @@ func (m *Manager) handlePreStartUpgradeFailure(
 		m.client,
 		logger,
 		cluster,
-		cluster.Status.Upgrade == nil,
+		cluster.Status.Upgrade == nil && cluster.Status.RollingPreparation() == nil,
 		cause,
 		"failed to release upgrade operation lock after pre-start failure",
 	)
@@ -185,6 +196,12 @@ func (m *Manager) startUpgradeExecutionIfNeeded(
 	}
 	inputs := attemptInputs(cluster, replicas)
 	executionID := string(uuid.NewUUID())
+	if p := cluster.Status.RollingPreparation(); p != nil {
+		if string(sts.UID) != p.PoolUID || snapshotJob != p.SnapshotJob || snapshotJob != "" && !p.SnapshotComplete {
+			return rollingAttemptChanged()
+		}
+		executionID = p.Attempt
+	}
 	if replicas > 1 {
 		executionID = m.newRollingPublicationID(sts, cluster, executionID)
 		if executionID == "" {
@@ -205,6 +222,7 @@ func (m *Manager) startUpgradeExecutionIfNeeded(
 		if err := confirmRollingStart(cluster, obj); err != nil {
 			return err
 		}
+		obj.Status.SetRollingPreparation(nil)
 		core.SetUpgradeStarted(&obj.Status, fromVersion, toVersion, replicas)
 		bindAttempt(obj, executionID, inputs)
 		obj.Status.Upgrade.PreUpgradeSnapshotJobName = snapshotJob
@@ -235,11 +253,12 @@ func (m *Manager) confirmRollingCheckpoint(ctx context.Context, cluster *openbao
 	if cluster.Status.Upgrade.ExecutionID != executionID || !ptr.Equal(cluster.Status.Upgrade.Inputs, &inputs) {
 		return rollingAttemptChanged()
 	}
-	return confirmSnapshotCheckpoint(cluster.Status.Upgrade, snapshotJob)
+	return confirmSnapshotCheckpoint(&cluster.Status, snapshotJob)
 }
 
 func confirmRollingStart(cluster, live *openbaov1alpha1.OpenBaoCluster) error {
-	if !currentRollingRequest(cluster, live) || live.Status.Upgrade != nil {
+	sameAttempt := equality.Semantic.DeepEqual(cluster.Status.Upgrade, live.Status.Upgrade)
+	if !currentRollingRequest(cluster, live) || !sameAttempt || !ptr.Equal(cluster.Status.RollingPreparation(), live.Status.RollingPreparation()) {
 		return operatorerrors.WrapTransientClusterState(fmt.Errorf("%w: rolling upgrade request changed before start", errPartitionRetry))
 	}
 	return nil

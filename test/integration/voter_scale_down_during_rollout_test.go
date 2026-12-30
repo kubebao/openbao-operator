@@ -131,8 +131,10 @@ func createPoolClaimsWithConfig(t *testing.T, cluster *api.OpenBaoCluster, pool 
 	// Some handoff fixtures model unpersisted fields of a past release.
 	current := cluster.DeepCopy()
 	require.NoError(t, k8sClient.Get(ctx, client.ObjectKeyFromObject(cluster), current))
+	before := current.DeepCopy()
 	record(&current.Status)
-	require.NoError(t, k8sClient.Status().Update(ctx, current))
+	require.NoError(t, app.PatchWorkloadOwnedFields(ctx, k8sClient, k8sClient, logr.Discard(), before, current, "installed pool fixture"))
+	require.NoError(t, k8sClient.Get(ctx, client.ObjectKeyFromObject(cluster), current))
 	record(&cluster.Status)
 	cluster.ResourceVersion = current.ResourceVersion
 }

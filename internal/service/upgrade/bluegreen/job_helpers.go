@@ -139,16 +139,24 @@ func (m *Manager) ensureExecutorJob(ctx context.Context, logger logr.Logger, clu
 		Client: m.client, Reader: m.reader, Scheme: m.scheme,
 		ClientConfig: m.clientConfig, Verifier: m.operatorImageVerifier, Platform: m.Platform,
 	}
-	beforeCreate := func(ctx context.Context) error {
-		if bg.Commitment != nil {
-			if err := m.checkExecutorAction(ctx, cluster, action); err != nil {
-				return err
-			}
-			if err := m.checkLiveExecution(ctx, cluster); err != nil {
-				return err
-			}
+	authorize := func(ctx context.Context) error {
+		if bg.Commitment == nil {
+			return nil
 		}
-		return upgrade.EnsureUpgradeServiceAccount(ctx, m.client, cluster, constants.FieldOwnerOpenBaoOperator)
+		if err := m.checkExecutorAction(ctx, cluster, action); err != nil {
+			return err
+		}
+		return m.checkLiveExecution(ctx, cluster)
+	}
+	beforeCreate := func(ctx context.Context) error {
+		if err := authorize(ctx); err != nil {
+			return err
+		}
+		if err := upgrade.EnsureUpgradeServiceAccount(ctx, m.client, cluster, constants.FieldOwnerOpenBaoOperator); err != nil {
+			return err
+		}
+		// Both the reservation and the candidate can change during the write.
+		return authorize(ctx)
 	}
 	return jobs.Ensure(ctx, logger, cluster, action, runID, bg.BlueRevision, bg.GreenRevision, beforeCreate)
 }

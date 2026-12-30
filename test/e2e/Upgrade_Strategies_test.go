@@ -134,6 +134,9 @@ func firstUpgradeExecutorJob(jobs []batchv1.Job, action bluegreen.ExecutorAction
 		if !scoped {
 			attempt = job.Annotations[upgradeRunIDAnnotationKey]
 		}
+		if action == bluegreen.ActionWaitGreenSynced && strings.HasPrefix(attempt, "sync-") && !strings.Contains(attempt, "/") {
+			return job
+		}
 		if attempt != "" {
 			continue
 		}
@@ -561,6 +564,24 @@ func (a recoveryAttempt) job(ctx context.Context, g Gomega, action bluegreen.Exe
 	return job
 }
 
+func greenExecutorAttempt(g Gomega, c *openbaov1alpha1.OpenBaoCluster, action bluegreen.ExecutorAction) string {
+	GinkgoHelper()
+	if action != bluegreen.ActionWaitGreenSynced {
+		return ""
+	}
+	commitment := c.Status.BlueGreen.Commitment
+	g.Expect(commitment).NotTo(BeNil())
+	g.Expect(commitment.SyncBinding).NotTo(BeEmpty())
+	return "sync-" + commitment.SyncBinding
+}
+
+func expectSynchronizedGreen(ctx context.Context, g Gomega, admin client.Client, current *openbaov1alpha1.OpenBaoCluster) {
+	GinkgoHelper()
+	attempt := greenExecutorAttempt(g, current, bluegreen.ActionWaitGreenSynced)
+	observed := recoveryAttempt{admin: admin, started: current}
+	g.Expect(jobSucceeded(observed.job(ctx, g, bluegreen.ActionWaitGreenSynced, attempt))).To(BeTrue())
+}
+
 func promotionID(g Gomega, c *openbaov1alpha1.OpenBaoCluster) string {
 	GinkgoHelper()
 	g.Expect(c.Status.Operations).NotTo(BeNil())
@@ -583,10 +604,7 @@ func (a recoveryAttempt) waitForPromotion(ctx context.Context) {
 		g.Expect(current.Status.BlueGreen.Phase).To(Equal(openbaov1alpha1.PhaseSyncing))
 		g.Expect(current.Status.BlueGreen.OperationID).To(Equal(a.started.Status.BlueGreen.OperationID))
 		_ = promotionID(g, current)
-		commitment := current.Status.BlueGreen.Commitment
-		g.Expect(commitment).NotTo(BeNil())
-		g.Expect(commitment.SyncBinding).NotTo(BeEmpty())
-		g.Expect(jobSucceeded(a.job(ctx, g, bluegreen.ActionWaitGreenSynced, "sync-"+commitment.SyncBinding))).To(BeTrue())
+		expectSynchronizedGreen(ctx, g, a.admin, current)
 	}, 20*time.Minute, framework.DefaultPollInterval).Should(Succeed())
 }
 
@@ -1534,6 +1552,11 @@ var _ = Describe("Upgrade Strategies", Label("upgrade", "upgrades", "cluster", "
 				g.Expect(admin.Get(ctx, clusterKey, pending)).To(Succeed())
 				g.Expect(pending.Generation).To(Equal(generation))
 				g.Expect(pending.Status.Upgrade).To(BeNil())
+				accepted := pending.Status.RollingPreparation()
+				g.Expect(accepted).NotTo(BeNil())
+				g.Expect(accepted.SnapshotJob).To(Equal(job.Name))
+				g.Expect(accepted.SnapshotUID).To(Equal(string(job.UID)))
+				g.Expect(accepted.SnapshotComplete).To(BeFalse())
 				g.Expect(pending.Status.OperationLock).NotTo(BeNil())
 				g.Expect(pending.Status.OperationLock.Operation).To(Equal(openbaov1alpha1.ClusterOperationUpgrade))
 				expectServing(g)
@@ -1589,6 +1612,7 @@ var _ = Describe("Upgrade Strategies", Label("upgrade", "upgrades", "cluster", "
 				g.Expect(admin.Get(ctx, clusterKey, updated)).To(Succeed())
 				g.Expect(updated.Status.ObservedGeneration).To(Equal(withdrawn))
 				g.Expect(updated.Status.OperationLock).To(BeNil())
+				g.Expect(updated.Status.RollingPreparation()).To(BeNil())
 				g.Expect(updated.Status.CurrentVersion).To(Equal(initialVersion))
 				g.Expect(updated.Status.Upgrade).To(BeNil())
 				g.Expect(updated.Status.Phase).To(Equal(openbaov1alpha1.ClusterPhaseRunning))
@@ -2548,18 +2572,7 @@ var _ = Describe("Upgrade Strategies", Label("upgrade", "upgrades", "cluster", "
 				g.Expect(updated.Status.BlueGreen.ValidationHook).NotTo(BeNil())
 				g.Expect(updated.Status.BlueGreen.ValidationHook.JobName).NotTo(BeEmpty())
 
-				waitSyncedJobs := &batchv1.JobList{}
-				g.Expect(admin.List(ctx, waitSyncedJobs,
-					client.InNamespace(tenantNamespace),
-					client.MatchingLabels{
-						constants.LabelAppInstance:      gatedCluster.Name,
-						constants.LabelOpenBaoCluster:   gatedCluster.Name,
-						constants.LabelOpenBaoComponent: upgrade.ComponentUpgrade,
-					},
-				)).To(Succeed())
-				waitSyncedJob := firstUpgradeExecutorJob(waitSyncedJobs.Items, bluegreen.ActionWaitGreenSynced)
-				g.Expect(waitSyncedJob).NotTo(BeNil())
-				g.Expect(jobSucceeded(waitSyncedJob)).To(BeTrue(), "wait-green-synced should finish before the manual hold")
+				expectSynchronizedGreen(ctx, g, admin, updated)
 
 				hookJob := &batchv1.Job{}
 				g.Expect(admin.Get(ctx, types.NamespacedName{
@@ -2590,7 +2603,7 @@ var _ = Describe("Upgrade Strategies", Label("upgrade", "upgrades", "cluster", "
 			greenRevision := beforeRollback.Status.BlueGreen.GreenRevision
 			oldJobs := make(map[bluegreen.ExecutorAction]string)
 			for _, action := range []bluegreen.ExecutorAction{bluegreen.ActionJoinGreenNonVoters, bluegreen.ActionWaitGreenSynced} {
-				jobName := upgrade.ExecutorJobName(gatedCluster.Name, action, firstOperationID+"/", blueRevision, greenRevision)
+				jobName := upgrade.ExecutorJobName(gatedCluster.Name, action, firstOperationID+"/"+greenExecutorAttempt(Default, beforeRollback, action), blueRevision, greenRevision)
 				job := &batchv1.Job{}
 				Expect(admin.Get(ctx, types.NamespacedName{Namespace: tenantNamespace, Name: jobName}, job)).To(Succeed())
 				Expect(jobSucceeded(job)).To(BeTrue())
@@ -2714,7 +2727,7 @@ var _ = Describe("Upgrade Strategies", Label("upgrade", "upgrades", "cluster", "
 					oldJob := &batchv1.Job{}
 					g.Expect(admin.Get(ctx, types.NamespacedName{Namespace: tenantNamespace, Name: oldName}, oldJob)).To(Succeed())
 					g.Expect(jobSucceeded(oldJob)).To(BeTrue())
-					newName := upgrade.ExecutorJobName(gatedCluster.Name, action, status.OperationID+"/", blueRevision, greenRevision)
+					newName := upgrade.ExecutorJobName(gatedCluster.Name, action, status.OperationID+"/"+greenExecutorAttempt(g, updated, action), blueRevision, greenRevision)
 					g.Expect(newName).NotTo(Equal(oldName))
 					newJob := &batchv1.Job{}
 					g.Expect(admin.Get(ctx, types.NamespacedName{Namespace: tenantNamespace, Name: newName}, newJob)).To(Succeed())
@@ -2963,18 +2976,7 @@ var _ = Describe("Upgrade Strategies", Label("upgrade", "upgrades", "cluster", "
 				g.Expect(updated.Status.BlueGreen.ValidationHook).NotTo(BeNil())
 				g.Expect(updated.Status.BlueGreen.ValidationHook.JobName).NotTo(BeEmpty())
 
-				waitSyncedJobs := &batchv1.JobList{}
-				g.Expect(admin.List(ctx, waitSyncedJobs,
-					client.InNamespace(tenantNamespace),
-					client.MatchingLabels{
-						constants.LabelAppInstance:      hookFailCluster.Name,
-						constants.LabelOpenBaoCluster:   hookFailCluster.Name,
-						constants.LabelOpenBaoComponent: upgrade.ComponentUpgrade,
-					},
-				)).To(Succeed())
-				waitSyncedJob := firstUpgradeExecutorJob(waitSyncedJobs.Items, bluegreen.ActionWaitGreenSynced)
-				g.Expect(waitSyncedJob).NotTo(BeNil(), "wait-green-synced job should exist before validation hook is evaluated")
-				g.Expect(jobSucceeded(waitSyncedJob)).To(BeTrue(), "wait-green-synced should complete before the validation hook failure path runs")
+				expectSynchronizedGreen(ctx, g, admin, updated)
 
 				hookJob := &batchv1.Job{}
 				g.Expect(admin.Get(ctx, types.NamespacedName{
@@ -3146,8 +3148,14 @@ var _ = Describe("Upgrade Strategies", Label("upgrade", "upgrades", "cluster", "
 					}
 				}
 				g.Expect(failed).NotTo(BeEmpty())
-				g.Expect(jobFailed(attempt.job(ctx, g, failed, ""))).To(BeTrue())
-				g.Expect(jobFailed(attempt.job(ctx, g, failed, "retry-1"))).To(BeTrue())
+				run := ""
+				retry := "retry-1"
+				if failed == bluegreen.ActionWaitGreenSynced {
+					run = greenExecutorAttempt(g, attempt.cluster(ctx, g), failed)
+					retry = run + "/" + retry
+				}
+				g.Expect(jobFailed(attempt.job(ctx, g, failed, run))).To(BeTrue())
+				g.Expect(jobFailed(attempt.job(ctx, g, failed, retry))).To(BeTrue())
 				g.Expect(firstUpgradeExecutorJob(jobs.Items, bluegreen.ActionPromoteGreenVoters)).To(BeNil())
 			}, 20*time.Minute, framework.DefaultPollInterval).Should(Succeed())
 

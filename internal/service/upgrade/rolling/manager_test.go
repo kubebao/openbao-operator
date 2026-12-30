@@ -35,7 +35,7 @@ import (
 
 // publishedCandidate models a verified template already held at its partition.
 func publishedCandidate(sts *appsv1.StatefulSet) *portworkload.UpgradeCandidate {
-	return &portworkload.UpgradeCandidate{Voters: sts, Publish: func(context.Context, logr.Logger, *openbaov1alpha1.OpenBaoCluster) (recon.Result, error) {
+	return &portworkload.UpgradeCandidate{Voters: sts, TargetHash: "candidate", Publish: func(context.Context, logr.Logger, *openbaov1alpha1.OpenBaoCluster) (recon.Result, error) {
 		return recon.Result{}, nil
 	}}
 }

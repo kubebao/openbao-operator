@@ -19,17 +19,18 @@ import (
 
 	api "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
+	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
+	"k8s.io/utils/ptr"
 )
 
 // Start with an owned publication from a previous controller. Only the live
 // objects survive. No controller checkpoint or initial Pod state is assumed.
-func testAdoptInstalledPool(t *testing.T, live client.WithWatch, joined bool) {
+func testAdoptInstalledPool(t *testing.T, live client.WithWatch, pool string) {
 	t.Helper()
 	ctx := t.Context()
-	c := newMinimalCluster("existing", "voter-rollout")
-	if joined {
-		c.Name = "joined"
-	}
+	c := newMinimalCluster(pool, "voter-rollout")
+	joined := pool == "joined"
 	c.Generation = 3
 	c.Spec.TLS.Enabled = false
 	c.Status = api.OpenBaoClusterStatus{Initialized: true, CurrentVersion: c.Spec.Version}
@@ -42,12 +43,19 @@ func testAdoptInstalledPool(t *testing.T, live client.WithWatch, joined bool) {
 		spec.Revision = "green"
 		spec.Name = c.Name + "-green"
 	}
+	if pool == "reader" {
+		c.Spec.SelfInit = &api.SelfInitConfig{Enabled: true}
+		c.Spec.ReadReplicas = &api.ReadReplicaConfig{Replicas: spec.Replicas}
+		spec.Pool = constants.LabelValueOpenBaoWorkloadPoolReadReplica
+		spec.Name = resourceidentity.ReadReplicaStatefulSetName(c)
+		spec.DisableSelfInit = true
+	}
 	seedVoterClaims(t, live, c, spec.Name, spec.Replicas)
 	c.Status.ControllerState = nil
 	m := NewManager(live, testScheme, "")
 	const content = "original inputs"
 	created := spec
-	created.DisableSelfInit = joined
+	created.DisableSelfInit = spec.DisableSelfInit || joined
 	template, err := buildStatefulSetForSpec(c, content, true, created, m.platform)
 	require.NoError(t, err)
 	require.NoError(t, preparePool(c, spec, nil, template))
@@ -67,7 +75,7 @@ func testAdoptInstalledPool(t *testing.T, live client.WithWatch, joined bool) {
 	createRetainedVoter(t, live, sts, 2)
 	require.NoError(t, reconcile())
 	require.NotNil(t, c.Status.Installation())
-	proof := c.Status.Installation().Voters
+	proof := installedPool(c, spec.Pool)
 	require.NotNil(t, proof)
 	require.Equal(t, string(sts.UID), proof.StatefulSetUID)
 	require.NotEmpty(t, proof.RecoveryID)
@@ -86,7 +94,7 @@ func testAdoptInstalledPool(t *testing.T, live client.WithWatch, joined bool) {
 	c.Generation++
 	c.Spec.SecurityContext = &corev1.PodSecurityContext{FSGroup: &group}
 	require.NoError(t, reconcile())
-	require.Equal(t, proof, c.Status.Installation().Voters)
+	require.Equal(t, proof, installedPool(c, spec.Pool))
 	c.Spec.SecurityContext = originalSecurity
 	c.Generation++
 	// Keep an orphan as a separate sign that recovery cannot proceed yet.
@@ -112,7 +120,7 @@ func testAdoptInstalledPool(t *testing.T, live client.WithWatch, joined bool) {
 		live := observed.DeepCopy()
 		reads++
 		if reads > 1 {
-			live.Status.EnsureInstallation().Voters = nil
+			live.Status.ControllerState.Installation = nil
 		}
 		return live, nil
 	})
@@ -153,6 +161,14 @@ func testGreenTemplate(t *testing.T, live client.WithWatch) {
 	edit = set.DeepCopy()
 	edit.Spec.Template.Spec.Containers = append(edit.Spec.Template.Spec.Containers, corev1.Container{Name: "unexpected"})
 	require.Error(t, check(edit))
+	c.Status.BlueGreen.Commitment = &api.BlueGreenCommitment{TargetHash: "accepted", GreenUID: set.UID}
+	fingerprint, err := portworkload.TemplateFingerprint(&set.Spec.Template)
+	require.NoError(t, err)
+	c.Status.BlueGreen.Commitment.GreenTemplateHash = fingerprint
+	c.Spec.SecurityContext = &corev1.PodSecurityContext{RunAsUser: ptr.To(int64(14))}
+	require.NoError(t, m.CheckGreenTemplate(ctx, c, set, "", image, initImage), "a later request cannot change what was adopted")
+	require.Error(t, check(edit))
+	c.Spec.SecurityContext = nil
 	cfg := &corev1.ConfigMap{}
 	key.Name = configMapNameForSpec(c, spec)
 	require.NoError(t, live.Get(ctx, key, cfg))
@@ -170,7 +186,7 @@ func testGreenTemplate(t *testing.T, live client.WithWatch) {
 	require.NoError(t, live.Delete(ctx, cfg))
 	b := c.Status.BlueGreen
 	b.OperationID = "upgrade"
-	b.Commitment = &api.BlueGreenCommitment{TargetHash: "accepted", GreenUID: set.UID}
+	b.Phase = api.PhaseSyncing
 	c.Status.OperationLock = &api.OperationLockStatus{Operation: api.ClusterOperationUpgrade, Holder: constants.UpgradeLockHolder}
 	current := c.DeepCopy()
 	m.WithReader(interceptor.NewClient(live, interceptor.Funcs{Get: func(ctx context.Context, cl client.WithWatch, k client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
@@ -180,9 +196,17 @@ func testGreenTemplate(t *testing.T, live client.WithWatch) {
 		}
 		return cl.Get(ctx, k, obj, opts...)
 	}}))
-	current.Status.BlueGreen.OperationID = "replacement"
-	require.Error(t, check(set))
-	require.True(t, apierrors.IsNotFound(live.Get(ctx, key, cfg)))
+	for _, change := range []func(*api.BlueGreenStatus){
+		func(bg *api.BlueGreenStatus) { bg.OperationID = "replacement" },
+		func(bg *api.BlueGreenStatus) { bg.Commitment.GreenTemplateHash = "" },
+		func(bg *api.BlueGreenStatus) { bg.Commitment.GreenUID = "" },
+		func(bg *api.BlueGreenStatus) { bg.Phase = api.PhaseIdle },
+	} {
+		current = c.DeepCopy()
+		change(current.Status.BlueGreen)
+		require.Error(t, check(set))
+		require.True(t, apierrors.IsNotFound(live.Get(ctx, key, cfg)), "a changed operation must not repair Green")
+	}
 	current = c.DeepCopy()
 	stale := set.DeepCopy()
 	stale.ResourceVersion = "1"
