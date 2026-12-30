@@ -134,11 +134,12 @@ func TestRegisterLegacyBluePublication(t *testing.T) {
 	require.NoError(t, appsv1.AddToScheme(scheme))
 	require.NoError(t, corev1.AddToScheme(scheme))
 	for _, tc := range []struct {
-		name, revision, current    string
-		recorded, noPod, ambiguous bool
-		wantError                  string
+		name, revision, current, candidate string
+		recorded, noPod, ambiguous         bool
+		wantError                          string
 	}{
 		{name: "adopt a revisioned pool without a baseline", revision: "observed"},
+		{name: "unpromoted candidate", revision: "pending", candidate: "pending", wantError: "candidate"},
 		{name: "spelling change", current: version},
 		{name: "no pod", current: version, noPod: true, wantError: "no owned Pods"},
 		{name: "another pool", current: version, ambiguous: true, wantError: "multiple voter StatefulSets"},
@@ -150,7 +151,7 @@ func TestRegisterLegacyBluePublication(t *testing.T) {
 			c.Spec.Version = "v" + version
 			c.Status.Initialized = true
 			c.Status.AcceptedUpgradeStrategy = api.UpdateStrategyBlueGreen
-			c.Status.BlueGreen = &api.BlueGreenStatus{Phase: api.PhaseIdle, BlueImage: "outdated", PreUpgradeSnapshotJobName: "saved"}
+			c.Status.BlueGreen = &api.BlueGreenStatus{Phase: api.PhaseIdle, BlueImage: "outdated", GreenRevision: tc.candidate, PreUpgradeSnapshotJobName: "saved"}
 			c.Status.CurrentVersion = tc.current
 			if tc.recorded {
 				c.Status.SetServingVoters(&api.VoterPoolIdentity{})
@@ -189,6 +190,65 @@ func TestRegisterLegacyBluePublication(t *testing.T) {
 			require.Equal(t, tc.revision, after.Status.BlueGreen.BlueRevision)
 			require.Equal(t, constants.GetOpenBaoImage(version), after.Status.BlueGreen.BlueImage)
 			require.Equal(t, "saved", after.Status.BlueGreen.PreUpgradeSnapshotJobName)
+		})
+	}
+}
+
+func TestRegisterOriginalBeforeOwnerMigration(t *testing.T) {
+	const version = "2.7.3"
+	scheme := runtime.NewScheme()
+	require.NoError(t, api.AddToScheme(scheme))
+	require.NoError(t, appsv1.AddToScheme(scheme))
+	require.NoError(t, corev1.AddToScheme(scheme))
+	for _, tc := range []struct {
+		name   string
+		change func(*appsv1.StatefulSet, *corev1.Pod)
+	}{
+		{name: "original rolling installation"},
+		{"unidentified workload", func(s *appsv1.StatefulSet, _ *corev1.Pod) { s.Labels = nil }},
+		{"conflicting owner", func(s *appsv1.StatefulSet, _ *corev1.Pod) {
+			s.Annotations[constants.AnnotationOpenBaoOwnerUID] = "prior-cluster-uid"
+		}},
+		{"empty provenance", func(s *appsv1.StatefulSet, _ *corev1.Pod) { s.Annotations[constants.AnnotationOpenBaoOwnerUID] = "" }},
+		{"wrong controller", func(s *appsv1.StatefulSet, _ *corev1.Pod) { s.OwnerReferences[0].Name = "different-cluster" }},
+		{"replaced Pod", func(_ *appsv1.StatefulSet, p *corev1.Pod) { p.OwnerReferences[0].UID = "retired-set" }},
+		{"on delete", func(s *appsv1.StatefulSet, _ *corev1.Pod) {
+			s.Spec.UpdateStrategy.Type = appsv1.OnDeleteStatefulSetStrategyType
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := &api.OpenBaoCluster{ObjectMeta: metav1.ObjectMeta{Name: "bao", Namespace: "test", UID: "cluster", Generation: 2}}
+			c.Status.Initialized = true
+			c.Spec.Version = "2.7.8" // The requested upgrade cannot establish the installed version.
+			s, p := registrationPool(c, "", version)
+			s.Spec.UpdateStrategy.Type = appsv1.RollingUpdateStatefulSetStrategyType
+			delete(s.Annotations, constants.AnnotationOpenBaoOwnerUID)
+			if tc.change != nil {
+				tc.change(s, p)
+			}
+			k := fake.NewClientBuilder().WithScheme(scheme).WithObjects(c, s, p).WithStatusSubresource(c).Build()
+			registered, err := NewApplications(ApplicationsConfig{Client: k, APIReader: k}).RegisterVersion(t.Context(), c)
+			var after api.OpenBaoCluster
+			require.NoError(t, k.Get(t.Context(), client.ObjectKeyFromObject(c), &after))
+			if tc.change != nil {
+				if s.Labels == nil {
+					require.NoError(t, err)
+				} else {
+					require.Error(t, err)
+				}
+				require.False(t, registered)
+				require.Empty(t, after.Status.CurrentVersion)
+				require.Nil(t, after.Status.ServingVoters())
+				return
+			}
+			require.NoError(t, err)
+			require.True(t, registered)
+			require.Equal(t, version, after.Status.CurrentVersion)
+			require.Equal(t, &api.VoterPoolIdentity{}, after.Status.ServingVoters())
+			require.Nil(t, after.Status.BlueGreen)
+			var unchanged appsv1.StatefulSet
+			require.NoError(t, k.Get(t.Context(), client.ObjectKeyFromObject(s), &unchanged))
+			require.NotContains(t, unchanged.Annotations, constants.AnnotationOpenBaoOwnerUID)
 		})
 	}
 }

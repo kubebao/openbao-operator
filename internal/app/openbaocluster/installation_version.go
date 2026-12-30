@@ -56,11 +56,9 @@ func registrationPublication(ctx context.Context, reader client.Reader, target *
 		return set, err
 	}
 	if target.Status.ServingVoters() == nil && target.Status.CurrentVersion == "" && target.Status.BlueGreen == nil && target.Status.AcceptedUpgradeStrategy != api.UpdateStrategyRollingUpdate {
-		sts, blue, err := workload.InitialBluePool(ctx, reader, target)
-		if err != nil || blue != nil || target.Status.AcceptedUpgradeStrategy == api.UpdateStrategyBlueGreen {
-			target.Status.BlueGreen = blue
-			return sts, err
-		}
+		sts, blue, err := workload.InitialVoterPublication(ctx, reader, target)
+		target.Status.BlueGreen = blue
+		return sts, err
 	}
 	return voterPublication(ctx, reader, target)
 }

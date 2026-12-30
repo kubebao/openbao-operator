@@ -15,13 +15,16 @@ import (
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 )
 
-// InitialBluePool identifies a bootstrap publication before Lifecycle has
+// InitialVoterPublication identifies a bootstrap publication before Lifecycle has
 // recorded its revision. An edited spec cannot identify the original set.
 // Never choose between two voter pools on the basis of readiness alone.
-func InitialBluePool(ctx context.Context, reader client.Reader, cluster *openbaov1alpha1.OpenBaoCluster) (*appsv1.StatefulSet, *openbaov1alpha1.BlueGreenStatus, error) {
+func InitialVoterPublication(ctx context.Context, reader client.Reader, cluster *openbaov1alpha1.OpenBaoCluster) (*appsv1.StatefulSet, *openbaov1alpha1.BlueGreenStatus, error) {
 	set, err := resourceownership.DiscoverVoters(ctx, reader, cluster)
 	if err != nil || set == nil {
 		return nil, nil, err
+	}
+	if set.Name == cluster.Name && cluster.Status.AcceptedUpgradeStrategy == "" && set.Spec.UpdateStrategy.Type == appsv1.RollingUpdateStatefulSetStrategyType {
+		return set, nil, nil
 	}
 	if blue := initialBlueStatus(set); blue != nil {
 		return set, blue, nil

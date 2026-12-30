@@ -580,3 +580,37 @@ func createVoterPodsFrom(t *testing.T, old, sts *appsv1.StatefulSet, first int32
 		require.NoError(t, k8sClient.Status().Update(ctx, pod))
 	}
 }
+
+// Registration runs before workload reconciliation can stamp the previous
+// operator's original RollingUpdate set. Neither pass may replace its template.
+func TestOriginalRegistrationBeforeOwnerMigration(t *testing.T) {
+	f := newVoterScaleDownFixture(t, 3)
+	live := f.original.DeepCopy()
+	createVoterPodsFrom(t, f.original, live, 0, scaleDownInitialVersion)
+	require.Equal(t, appsv1.RollingUpdateStatefulSetStrategyType, live.Spec.UpdateStrategy.Type)
+	delete(live.Annotations, constants.AnnotationOpenBaoOwnerUID)
+	require.NoError(t, f.operator.Patch(ctx, live, client.MergeFrom(f.original)))
+	updateClusterStatus(t, f.cluster, func(s *api.OpenBaoClusterStatus) {
+		s.CurrentVersion = ""
+		s.AcceptedUpgradeStrategy = ""
+		s.ControllerState = nil
+	})
+	key := client.ObjectKeyFromObject(f.cluster)
+	require.NoError(t, f.operator.Get(ctx, key, f.cluster))
+	apps := app.NewApplications(app.ApplicationsConfig{Client: f.operator, APIReader: f.operator})
+	changed, err := apps.RegisterVersion(ctx, f.cluster)
+	require.NoError(t, err)
+	require.True(t, changed)
+	require.Equal(t, scaleDownInitialVersion, f.cluster.Status.CurrentVersion)
+	require.Equal(t, &api.VoterPoolIdentity{}, f.cluster.Status.ServingVoters())
+	require.Nil(t, f.cluster.Status.BlueGreen)
+	require.NoError(t, f.operator.Get(ctx, key, live))
+	require.NotContains(t, live.Annotations, constants.AnnotationOpenBaoOwnerUID)
+	stamped := f.reconcile(t)
+	require.Equal(t, string(f.cluster.UID), stamped.Annotations[constants.AnnotationOpenBaoOwnerUID])
+	require.Equal(t, live.UID, stamped.UID)
+	require.Equal(t, live.Spec.Template, stamped.Spec.Template)
+	require.Equal(t, live.Spec.Replicas, stamped.Spec.Replicas)
+	require.Equal(t, appsv1.RollingUpdateStatefulSetStrategyType, stamped.Spec.UpdateStrategy.Type)
+	require.Equal(t, live.Spec.Replicas, stamped.Spec.UpdateStrategy.RollingUpdate.Partition)
+}

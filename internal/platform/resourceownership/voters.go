@@ -50,6 +50,10 @@ func SoleVoterSet(ctx context.Context, reader client.Reader, cluster *api.OpenBa
 // IsVoterSet verifies the owner, pool, and revision before adoption or observation.
 // An installation from before reader pools can lack the voter role label.
 func IsVoterSet(cluster *api.OpenBaoCluster, set *appsv1.StatefulSet) bool {
+	return voterIdentity(cluster, set) && HasOwnerUIDAnnotation(set, cluster)
+}
+
+func voterIdentity(cluster *api.OpenBaoCluster, set *appsv1.StatefulSet) bool {
 	if set == nil || cluster == nil {
 		return false
 	}
@@ -59,7 +63,17 @@ func IsVoterSet(cluster *api.OpenBaoCluster, set *appsv1.StatefulSet) bool {
 		(pool == "" || pool == constants.LabelValueOpenBaoWorkloadPoolVoter) &&
 		set.Name != resourceidentity.ReadReplicaStatefulSetName(cluster) &&
 		set.Name == resourceidentity.VoterStatefulSetName(cluster, labels[constants.LabelOpenBaoRevision]) &&
-		HasManagedControllerOwnerProof(set, cluster, api.GroupVersion.WithKind("OpenBaoCluster"))
+		HasExactControllerOwnerReference(set, cluster, api.GroupVersion.WithKind("OpenBaoCluster"))
+}
+
+// A previous controller could create the original RollingUpdate set before
+// owner annotations existed. Only version registration can use its exact
+// reference before workload reconciliation adds the annotation.
+func originalRollingRegistration(c *api.OpenBaoCluster, s *appsv1.StatefulSet) bool {
+	_, marked := s.Annotations[constants.AnnotationOpenBaoOwnerUID]
+	status := &c.Status
+	return status.Initialized && status.CurrentVersion == "" && status.BlueGreen == nil && status.ServingVoters() == nil &&
+		status.AcceptedUpgradeStrategy == "" && s.Name == c.Name && s.Spec.UpdateStrategy.Type == appsv1.RollingUpdateStatefulSetStrategyType && !marked
 }
 
 // DiscoverVoters verifies a sole publication before a legacy cluster can
@@ -69,8 +83,11 @@ func DiscoverVoters(ctx context.Context, reader client.Reader, cluster *api.Open
 	if err != nil || set == nil {
 		return nil, err
 	}
-	if !IsVoterSet(cluster, set) {
+	if !voterIdentity(cluster, set) || (!HasOwnerUIDAnnotation(set, cluster) && !originalRollingRegistration(cluster, set)) {
 		return nil, fmt.Errorf("cannot adopt unverified voter StatefulSet %s", set.Name)
+	}
+	if bg := cluster.Status.BlueGreen; bg != nil && bg.GreenRevision != "" && bg.GreenRevision == set.Spec.Template.Labels[constants.LabelOpenBaoRevision] {
+		return nil, fmt.Errorf("cannot adopt candidate StatefulSet %s as the serving pool", set.Name)
 	}
 	var pods corev1.PodList
 	if err := reader.List(ctx, &pods, client.InNamespace(cluster.Namespace), client.MatchingLabels(resourceidentity.Labels(cluster))); err != nil {

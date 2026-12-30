@@ -358,3 +358,15 @@ func TestLegacyBluePreservesOriginalName(t *testing.T) {
 		})
 	}
 }
+
+func TestUnpromotedVotersCannotReplaceMissingBlue(t *testing.T) {
+	c := &openbaov1alpha1.OpenBaoCluster{ObjectMeta: metav1.ObjectMeta{Name: "test", Namespace: "default", UID: "cluster-uid"}}
+	c.Status.Initialized = true
+	c.Status.BlueGreen = &openbaov1alpha1.BlueGreenStatus{Phase: openbaov1alpha1.PhaseIdle, GreenRevision: "candidate"}
+	set := newRevisionInferenceStatefulSet(c, "candidate", constants.GetOpenBaoImage("2.7.3"), 1)
+	pod := newRevisionInferencePod(set, 0, true)
+	revision, image, err := resolveBluePublication(t.Context(), revisionInferenceTestClient(t, c, set, pod), c)
+	require.ErrorContains(t, err, "candidate")
+	require.Empty(t, revision)
+	require.Empty(t, image)
+}

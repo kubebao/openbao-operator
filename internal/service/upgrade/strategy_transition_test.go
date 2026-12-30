@@ -474,6 +474,7 @@ func TestIdleStrategyAdoptsOnlyAnObservedPool(t *testing.T) {
 	}{
 		{name: "original"},
 		{name: "revisioned", revision: "one"},
+		{name: "unpromoted", revision: "candidate", wantErr: true},
 		{name: "no pod", missingPod: true, wantErr: true},
 		{name: "stale owner", stale: true, wantErr: true},
 		{name: "two pools", extra: true, wantErr: true},
@@ -485,6 +486,9 @@ func TestIdleStrategyAdoptsOnlyAnObservedPool(t *testing.T) {
 			set := steadyStrategyStatefulSet(c, name, tc.revision, "published")
 			if !tc.registered {
 				c.Status.BlueGreen.BlueImage = "outdated"
+				if tc.revision == "candidate" {
+					c.Status.BlueGreen.GreenRevision = tc.revision
+				}
 			}
 			if tc.registered {
 				c.Status.SetServingVoters(&openbaov1alpha1.VoterPoolIdentity{})

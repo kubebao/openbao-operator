@@ -243,33 +243,34 @@ func TestLifecycleRegisterVersion(t *testing.T) {
 		prepare func(*openbaov1alpha1.OpenBaoCluster, *appsv1.StatefulSet, *corev1.Pod)
 		want    string
 		stale   bool
+		wantErr string
 	}{
-		{"before all replicas are available", nil, version, false},
-		{"without voter labels", func(_ *openbaov1alpha1.OpenBaoCluster, _ *appsv1.StatefulSet, p *corev1.Pod) { p.Labels = nil }, "", false},
+		{"before all replicas are available", nil, version, false, ""},
+		{"without a version label", func(_ *openbaov1alpha1.OpenBaoCluster, _ *appsv1.StatefulSet, p *corev1.Pod) {
+			delete(p.Labels, portopenbao.LabelVersion)
+		}, "", false, ""},
 		{"foreign Pod", func(_ *openbaov1alpha1.OpenBaoCluster, _ *appsv1.StatefulSet, p *corev1.Pod) {
 			p.OwnerReferences[0].UID = "previous-set"
-		}, "", false},
+		}, "", false, "no owned Pods"},
 		{"replacement cluster", func(_ *openbaov1alpha1.OpenBaoCluster, s *appsv1.StatefulSet, _ *corev1.Pod) {
 			s.OwnerReferences[0].UID = "previous"
-		}, "", false},
+		}, "", false, "cannot adopt unverified"},
 		{"uninitialized", func(c *openbaov1alpha1.OpenBaoCluster, _ *appsv1.StatefulSet, _ *corev1.Pod) {
 			c.Status.Initialized = false
-		}, "", false},
+		}, "", false, ""},
 		{"rolling upgrade", func(c *openbaov1alpha1.OpenBaoCluster, _ *appsv1.StatefulSet, _ *corev1.Pod) {
 			c.Status.Upgrade = &openbaov1alpha1.UpgradeProgress{TargetVersion: c.Spec.Version}
-		}, "", false},
-		{"stale observation", nil, "", true},
+		}, "", false, ""},
+		{"stale observation", nil, "", true, "installation changed"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := &openbaov1alpha1.OpenBaoCluster{ObjectMeta: metav1.ObjectMeta{Name: "bao", Namespace: "test", UID: "cluster", Generation: 1}}
 			c.Spec.Version = "2.7.4"
 			c.Status.Initialized = true
-			image := constants.GetOpenBaoImage(version)
-			sts := &appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{Name: c.Name, Namespace: c.Namespace, UID: "set", OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(c, openbaov1alpha1.GroupVersion.WithKind("OpenBaoCluster"))}, Annotations: map[string]string{constants.AnnotationVoterTemplateVersion: version, constants.AnnotationResolvedMainImage: image}}}
+			sts, pod := registrationPool(c, "", version)
 			sts.Spec.Replicas = ptr.To(int32(3))
-			sts.Spec.Template.Spec.Containers = []corev1.Container{{Name: constants.ContainerBao, Image: image}}
-			sts.Status = appsv1.StatefulSetStatus{CurrentRevision: "r1", UpdateRevision: "r1", Replicas: 1, ReadyReplicas: 1}
-			pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "bao-0", Namespace: c.Namespace, UID: "pod", Labels: map[string]string{portopenbao.LabelVersion: "2.7.2-build.5"}, OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(sts, appsv1.SchemeGroupVersion.WithKind("StatefulSet"))}}}
+			sts.Spec.UpdateStrategy.Type = appsv1.RollingUpdateStatefulSetStrategyType
+			pod.Labels[portopenbao.LabelVersion] = "2.7.2-build.5"
 			if tc.prepare != nil {
 				tc.prepare(c, sts, pod)
 			}
@@ -280,8 +281,8 @@ func TestLifecycleRegisterVersion(t *testing.T) {
 			k := fake.NewClientBuilder().WithScheme(scheme).WithObjects(live, sts, pod).WithStatusSubresource(c).Build()
 			apps := NewApplications(ApplicationsConfig{Client: k, APIReader: k})
 			_, err := apps.RegisterVersion(t.Context(), c)
-			if tc.stale {
-				require.ErrorContains(t, err, "installation changed")
+			if tc.wantErr != "" {
+				require.ErrorContains(t, err, tc.wantErr)
 			} else {
 				require.NoError(t, err)
 			}
