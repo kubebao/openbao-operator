@@ -105,7 +105,10 @@ func (r *infraReconciler) resolveVerifiedImages(
 	logger logr.Logger,
 	cluster *openbaov1alpha1.OpenBaoCluster,
 ) (resolvedInfraImages, error) {
-	targetImage := r.resolveTargetMainImage(ctx, logger, cluster)
+	targetImage, err := r.resolveTargetMainImage(ctx, cluster)
+	if err != nil {
+		return resolvedInfraImages{}, err
+	}
 
 	verifiedMainImage, err := r.verifyMainImageDigest(ctx, logger, cluster, targetImage)
 	if err != nil {
@@ -137,10 +140,10 @@ func (r *infraReconciler) resolveVerifiedImages(
 }
 
 // resolveTargetMainImage determines the image reference to use for infrastructure reconciliation.
-func (r *infraReconciler) resolveTargetMainImage(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) string {
+func (r *infraReconciler) resolveTargetMainImage(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster) (string, error) {
 	targetImage := resourceidentity.OpenBaoSpecImage(cluster)
 	if portworkload.EffectiveStrategy(cluster) != openbaov1alpha1.UpdateStrategyBlueGreen {
-		return targetImage
+		return targetImage, nil
 	}
 
 	podReader := client.Reader(r.deps.Kubernetes.Client)
@@ -148,10 +151,12 @@ func (r *infraReconciler) resolveTargetMainImage(ctx context.Context, logger log
 		podReader = r.deps.Kubernetes.APIReader
 	}
 
-	workloadsvc.EnsureBlueGreenStatus(ctx, logger, podReader, cluster)
+	if err := workloadsvc.EnsureBlueGreenStatus(ctx, podReader, cluster); err != nil {
+		return "", err
+	}
 
 	if cluster.Status.BlueGreen != nil && strings.TrimSpace(cluster.Status.BlueGreen.BlueImage) != "" {
-		return strings.TrimSpace(cluster.Status.BlueGreen.BlueImage)
+		return strings.TrimSpace(cluster.Status.BlueGreen.BlueImage), nil
 	}
-	return targetImage
+	return targetImage, nil
 }

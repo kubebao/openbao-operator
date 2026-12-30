@@ -201,17 +201,17 @@ func servingVoterSet(
 	if err := reader.Get(ctx, client.ObjectKey{Namespace: cluster.Namespace, Name: name}, &sts); err != nil {
 		return nil, client.IgnoreNotFound(err)
 	}
-	if sts.Name != name {
+	if sts.Name != name || !resourceownership.IsVoterSet(cluster, &sts) {
 		return nil, nil
 	}
-	return ownedServingSet(cluster, &sts), nil
+	return &sts, nil
 }
 
 // Until the first strategy and revision are recorded, use the unique managed
 // publication. Neither the requested image nor the more ready pool identifies Blue.
 func bootstrapVoterSet(ctx context.Context, reader client.Reader, cluster *api.OpenBaoCluster) (*appsv1.StatefulSet, error) {
-	set, err := initialVoterSet(ctx, reader, cluster)
-	if errors.Is(err, errMultipleVoterSets) || errors.Is(err, errIncompleteVoterSets) {
+	set, err := resourceownership.SoleVoterSet(ctx, reader, cluster)
+	if errors.Is(err, resourceownership.ErrMultipleVoterSets) || errors.Is(err, resourceownership.ErrIncompleteVoterSets) {
 		return nil, nil
 	}
 	if err != nil || set == nil {
@@ -223,29 +223,16 @@ func bootstrapVoterSet(ctx context.Context, reader client.Reader, cluster *api.O
 	if set.Name != cluster.Name && initialBlueStatus(cluster, set) == nil {
 		return nil, nil
 	}
-	return ownedServingSet(cluster, set), nil
-}
-
-func ownedServingSet(cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet) *appsv1.StatefulSet {
-	revision := sts.Spec.Template.Labels[constants.LabelOpenBaoRevision]
-	if sts.Name != resourceidentity.VoterStatefulSetName(cluster, revision) {
-		return nil
+	if !resourceownership.IsVoterSet(cluster, set) {
+		return nil, nil
 	}
-	if sts.UID == "" || sts.ResourceVersion == "" || sts.DeletionTimestamp != nil ||
-		!resourceownership.HasManagedControllerOwnerProof(sts, cluster, api.GroupVersion.WithKind("OpenBaoCluster")) {
-		return nil
-	}
-	pool := sts.Spec.Template.Labels[constants.LabelOpenBaoWorkloadPool]
-	if pool != "" && pool != constants.LabelValueOpenBaoWorkloadPoolVoter {
-		return nil
-	}
-	return sts
+	return set, nil
 }
 
 func completeVoterPool(
 	sts *appsv1.StatefulSet, selector labels.Selector, pods []corev1.Pod,
 ) bool {
-	if len(pods) != int(*sts.Spec.Replicas) {
+	if sts.Spec.Replicas == nil || len(pods) != int(*sts.Spec.Replicas) {
 		return false
 	}
 	names := make(map[string]bool, len(pods))

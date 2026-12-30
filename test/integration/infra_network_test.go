@@ -4,6 +4,8 @@
 package integration
 
 import (
+	"context"
+	"errors"
 	"testing"
 
 	"github.com/go-logr/logr"
@@ -16,6 +18,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
@@ -828,7 +831,21 @@ func TestInfraNetwork_RepairPublishedSwitch(t *testing.T) {
 	c.Spec.Image = "openbao/openbao:9.9.9"
 	c.Spec.Service.Annotations = map[string]string{"example.org/change": "queued"}
 	require.NoError(t, k8sClient.Update(ctx, c))
+	// Interrupt the two-Service handoff after only the public selector commits.
+	interrupted := errors.New("ACME selector write did not commit")
+	failing := interceptor.NewClient(operator, interceptor.Funcs{Patch: func(ctx context.Context, inner client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+		if obj.GetName() == before[1].Name {
+			return interrupted
+		}
+		return inner.Patch(ctx, obj, patch, opts...)
+	}})
+	first := networkingmanager.NewManager(failing, k8sScheme, "openbao-operator-system", constants.PlatformKubernetes)
+	require.ErrorIs(t, first.RepairInstallation(ctx, logr.Discard(), c), interrupted)
+	switched := service(infraPublicServiceSuffix)
+	require.Equal(t, "green", switched.Spec.Selector[constants.LabelOpenBaoRevision])
+	require.Equal(t, "blue", service("-acme").Spec.Selector[constants.LabelOpenBaoRevision])
 	require.NoError(t, m.RepairInstallation(ctx, logr.Discard(), c))
+	require.Equal(t, switched.ResourceVersion, service(infraPublicServiceSuffix).ResourceVersion)
 	for _, svc := range before {
 		after := &corev1.Service{}
 		key := client.ObjectKeyFromObject(svc)

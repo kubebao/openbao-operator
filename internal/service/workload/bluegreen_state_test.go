@@ -1,14 +1,10 @@
 package workload
 
 import (
-	"context"
 	"testing"
 
-	"github.com/go-logr/logr"
-	corev1 "k8s.io/api/core/v1"
+	"github.com/stretchr/testify/require"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/runtime"
-	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
@@ -17,10 +13,6 @@ import (
 const inferredBlueImage = "openbao/openbao:2.4.4"
 
 func TestEnsureBlueGreenStatus_PrefersCurrentVersionImageDuringUpgrade(t *testing.T) {
-	scheme := runtime.NewScheme()
-	_ = corev1.AddToScheme(scheme)
-	_ = openbaov1alpha1.AddToScheme(scheme)
-
 	cluster := &openbaov1alpha1.OpenBaoCluster{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      "test",
@@ -39,12 +31,9 @@ func TestEnsureBlueGreenStatus_PrefersCurrentVersionImageDuringUpgrade(t *testin
 		},
 	}
 
-	c := fake.NewClientBuilder().
-		WithScheme(scheme).
-		WithRuntimeObjects(cluster).
-		Build()
+	c := revisionInferenceTestClient(t, cluster)
 
-	EnsureBlueGreenStatus(context.Background(), logr.Discard(), c, cluster)
+	require.NoError(t, EnsureBlueGreenStatus(t.Context(), c, cluster))
 
 	if cluster.Status.BlueGreen == nil {
 		t.Fatalf("expected BlueGreen status to be initialized")
@@ -79,7 +68,7 @@ func TestEnsureBlueGreenStatus_RecoversFromOwnedStatefulSet(t *testing.T) {
 	activePod.Spec.Containers[0].Image = "openbao/openbao:2.4.3"
 	c := revisionInferenceTestClient(t, cluster, set, activePod)
 
-	EnsureBlueGreenStatus(context.Background(), logr.Discard(), c, cluster)
+	require.NoError(t, EnsureBlueGreenStatus(t.Context(), c, cluster))
 
 	if cluster.Status.BlueGreen == nil {
 		t.Fatalf("expected BlueGreen status to be initialized")

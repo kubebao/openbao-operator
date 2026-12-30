@@ -151,6 +151,40 @@ func strategyManagerForTest(t *testing.T, objects ...client.Object) *StrategyTra
 	return NewStrategyTransitionManager(fake.NewClientBuilder().WithScheme(scheme).WithObjects(objects...).Build())
 }
 
+func TestStrategyAdoptionRequiresOneVoterPool(t *testing.T) {
+	c := healthyStrategyTransitionCluster("", openbaov1alpha1.UpdateStrategyBlueGreen, "")
+	first := steadyStrategyStatefulSet(c, "bao-one", "one", "version-1")
+	second := steadyStrategyStatefulSet(c, "bao-two", "two", "version-2")
+	m := strategyManagerForTest(t, first, second)
+	before := c.DeepCopy()
+	_, err := m.Reconcile(t.Context(), logr.Discard(), c)
+	require.ErrorContains(t, err, "multiple voter StatefulSets")
+	require.Equal(t, before, c)
+}
+
+func TestStrategyTransitionRefusesRecreatedVoters(t *testing.T) {
+	for _, subject := range []string{"cluster", "statefulset"} {
+		t.Run(subject, func(t *testing.T) {
+			c := healthyStrategyTransitionCluster(openbaov1alpha1.UpdateStrategyRollingUpdate, openbaov1alpha1.UpdateStrategyBlueGreen, "")
+			set := steadyStrategyStatefulSet(c, c.Name, "", "bao-abc")
+			objects := make([]client.Object, 1, 1+c.Spec.Replicas)
+			objects[0] = set
+			for i := range c.Spec.Replicas {
+				objects = append(objects, readyStrategyPod(c, c.Name, "", "bao-abc", i))
+			}
+			if subject == "cluster" {
+				set.OwnerReferences[0].UID = "retired"
+			} else {
+				set.UID = "recreated"
+			}
+			_, err := strategyManagerForTest(t, objects...).Reconcile(t.Context(), logr.Discard(), c)
+			require.Error(t, err)
+			require.Equal(t, openbaov1alpha1.UpdateStrategyRollingUpdate, c.Status.AcceptedUpgradeStrategy)
+			require.Nil(t, c.Status.BlueGreen)
+		})
+	}
+}
+
 func TestStrategyTransitionManager_DefersWhileOperationActive(t *testing.T) {
 	cluster := healthyStrategyTransitionCluster(
 		openbaov1alpha1.UpdateStrategyRollingUpdate,
@@ -336,7 +370,7 @@ func healthyStrategyTransitionCluster(
 	blueRevision string,
 ) *openbaov1alpha1.OpenBaoCluster {
 	cluster := &openbaov1alpha1.OpenBaoCluster{
-		ObjectMeta: metav1.ObjectMeta{Name: "bao", Namespace: "tenant"},
+		ObjectMeta: metav1.ObjectMeta{Name: "bao", Namespace: "tenant", UID: "cluster-1"},
 		Spec: openbaov1alpha1.OpenBaoClusterSpec{
 			Version:  "2.6.0",
 			Image:    "quay.io/openbao/openbao:2.6.0",
@@ -382,7 +416,7 @@ func steadyStrategyStatefulSet(
 		templateLabels[constants.LabelOpenBaoRevision] = revision
 	}
 	return &appsv1.StatefulSet{
-		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: cluster.Namespace, Labels: labels, Generation: 1},
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: cluster.Namespace, Labels: labels, Generation: 1, UID: "current", Annotations: map[string]string{constants.AnnotationOpenBaoOwnerUID: string(cluster.UID)}, OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(cluster, openbaov1alpha1.GroupVersion.WithKind("OpenBaoCluster"))}},
 		Spec: appsv1.StatefulSetSpec{
 			Replicas: ptr.To(cluster.Spec.Replicas),
 			Template: corev1.PodTemplateSpec{
@@ -422,7 +456,7 @@ func readyStrategyPod(
 	}
 	return &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      fmt.Sprintf("%s-%d", statefulSetName, ordinal),
+			Name: fmt.Sprintf("%s-%d", statefulSetName, ordinal), OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(&metav1.ObjectMeta{Name: statefulSetName, UID: "current"}, appsv1.SchemeGroupVersion.WithKind("StatefulSet"))},
 			Namespace: cluster.Namespace,
 			Labels:    labels,
 		},

@@ -2,6 +2,7 @@ package networking
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 
@@ -24,10 +25,20 @@ func committedSwitch(c *api.OpenBaoCluster) bool {
 		c.Annotations[constants.AnnotationRestoreOrigin] == ""
 }
 
+func (m *Manager) repairCutover(ctx context.Context, c *api.OpenBaoCluster, voters *appsv1.StatefulSet) error {
+	var failures error
+	for _, route := range portworkload.RevisionServices(c) {
+		if route.Required {
+			failures = errors.Join(failures, m.switchSelector(ctx, c, voters, route.Name))
+		}
+	}
+	return failures
+}
+
 // A rejected proposal must not leave an established endpoint on demoted voters.
 // Only switch an existing, owned Service from the recorded source. Keep all
 // other settings, including the Service type, ports and annotations.
-func (m *Manager) repairCutover(ctx context.Context, c *api.OpenBaoCluster, voters *appsv1.StatefulSet, name string) error {
+func (m *Manager) switchSelector(ctx context.Context, c *api.OpenBaoCluster, voters *appsv1.StatefulSet, name string) error {
 	key := client.ObjectKey{Namespace: c.Namespace, Name: name}
 	svc := &corev1.Service{}
 	if err := m.reader.Get(ctx, key, svc); err != nil {

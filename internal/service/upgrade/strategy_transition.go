@@ -17,6 +17,7 @@ import (
 	operatorerrors "github.com/kubebao/openbao-operator/internal/platform/errors"
 	recon "github.com/kubebao/openbao-operator/internal/platform/reconcile"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
+	"github.com/kubebao/openbao-operator/internal/platform/resourceownership"
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade/core"
 )
@@ -138,27 +139,17 @@ func (m *StrategyTransitionManager) inferCurrentStrategy(
 		return openbaov1alpha1.UpdateStrategyBlueGreen, nil
 	}
 
-	statefulSets, err := m.voterStatefulSets(ctx, cluster)
+	set, err := resourceownership.SoleVoterSet(ctx, m.reader, cluster)
 	if err != nil {
 		return "", err
 	}
-	if len(statefulSets) == 0 {
+	if set == nil {
 		return portworkload.DesiredStrategy(cluster), nil
 	}
-
-	foundRolling := false
-	foundBlueGreen := false
-	for i := range statefulSets {
-		if statefulSets[i].Name == cluster.Name {
-			foundRolling = true
-		} else {
-			foundBlueGreen = true
-		}
+	if !resourceownership.IsVoterSet(cluster, set) {
+		return "", fmt.Errorf("cannot infer strategy from unverified voter StatefulSet %s", set.Name)
 	}
-	if foundRolling && foundBlueGreen {
-		return "", fmt.Errorf("cannot infer current upgrade strategy while both rolling and revisioned voter StatefulSets exist")
-	}
-	if foundBlueGreen {
+	if set.Name != cluster.Name {
 		return openbaov1alpha1.UpdateStrategyBlueGreen, nil
 	}
 	return openbaov1alpha1.UpdateStrategyRollingUpdate, nil
@@ -296,23 +287,12 @@ func (m *StrategyTransitionManager) validateSteadyWorkload(
 	ctx context.Context,
 	cluster *openbaov1alpha1.OpenBaoCluster,
 ) (*appsv1.StatefulSet, error) {
-	statefulSets, err := m.voterStatefulSets(ctx, cluster)
+	active, err := resourceownership.SoleVoterSet(ctx, m.reader, cluster)
 	if err != nil {
 		return nil, err
 	}
 	activeName := portworkload.StableVoterStatefulSetName(cluster)
-	var active *appsv1.StatefulSet
-	for i := range statefulSets {
-		if statefulSets[i].Name == activeName {
-			active = &statefulSets[i]
-			continue
-		}
-		return nil, fmt.Errorf(
-			"remove non-active voter StatefulSet %s before changing spec.upgrade.strategy",
-			statefulSets[i].Name,
-		)
-	}
-	if active == nil {
+	if active == nil || active.Name != activeName || !resourceownership.IsVoterSet(cluster, active) {
 		return nil, fmt.Errorf("active voter StatefulSet %s/%s was not found", cluster.Namespace, activeName)
 	}
 	// A deferred promotion deliberately keeps the healthy voters on
@@ -329,26 +309,6 @@ func (m *StrategyTransitionManager) validateSteadyWorkload(
 		return nil, err
 	}
 	return active, nil
-}
-
-func (m *StrategyTransitionManager) voterStatefulSets(
-	ctx context.Context,
-	cluster *openbaov1alpha1.OpenBaoCluster,
-) ([]appsv1.StatefulSet, error) {
-	list := &appsv1.StatefulSetList{}
-	if err := m.reader.List(ctx, list, client.InNamespace(cluster.Namespace), client.MatchingLabels(resourceidentity.Labels(cluster))); err != nil {
-		return nil, fmt.Errorf("list managed StatefulSets: %w", err)
-	}
-
-	readName := resourceidentity.ReadReplicaStatefulSetName(cluster)
-	statefulSets := make([]appsv1.StatefulSet, 0, len(list.Items))
-	for i := range list.Items {
-		if list.Items[i].Name == readName {
-			continue
-		}
-		statefulSets = append(statefulSets, list.Items[i])
-	}
-	return statefulSets, nil
 }
 
 func validateStatefulSetSteady(desired int32, sts *appsv1.StatefulSet, reversing bool) error {
@@ -379,7 +339,7 @@ func (m *StrategyTransitionManager) validateVoterPodsSteady(
 	active *appsv1.StatefulSet,
 	reversing bool,
 ) error {
-	activeStatefulSetName, currentControllerRevision := active.Name, active.Status.CurrentRevision
+	currentControllerRevision := active.Status.CurrentRevision
 	pods := &corev1.PodList{}
 	if err := m.reader.List(
 		ctx,
@@ -389,20 +349,16 @@ func (m *StrategyTransitionManager) validateVoterPodsSteady(
 	); err != nil {
 		return fmt.Errorf("list voter pods: %w", err)
 	}
-	if len(pods.Items) != int(cluster.Spec.Replicas) {
+	if pods.Continue != "" || (pods.RemainingItemCount != nil && *pods.RemainingItemCount != 0) || len(pods.Items) != int(cluster.Spec.Replicas) {
 		return fmt.Errorf(
 			"wait for exactly %d active voter pods before changing spec.upgrade.strategy; found %d",
 			cluster.Spec.Replicas,
 			len(pods.Items),
 		)
 	}
-	expectedPodNames := make(map[string]struct{}, cluster.Spec.Replicas)
-	for ordinal := int32(0); ordinal < cluster.Spec.Replicas; ordinal++ {
-		expectedPodNames[fmt.Sprintf("%s-%d", activeStatefulSetName, ordinal)] = struct{}{}
-	}
 	for i := range pods.Items {
 		pod := &pods.Items[i]
-		if _, expected := expectedPodNames[pod.Name]; !expected {
+		if !resourceownership.IsStatefulSetPod(pod, active) {
 			return fmt.Errorf("remove non-active voter pod %s before changing spec.upgrade.strategy", pod.Name)
 		}
 		if pod.DeletionTimestamp != nil || !portworkload.PodReady(pod) {

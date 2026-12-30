@@ -30,7 +30,9 @@ func (m *Manager) prepareBlueGreenReconcile(
 	cluster *openbaov1alpha1.OpenBaoCluster,
 	acknowledgements *upgrade.RequestAcknowledgements,
 ) (recon.Result, bool, error) {
-	if m.acknowledgeCompletedUpgrade(ctx, logger, cluster) {
+	if completed, err := m.acknowledgeCompletedUpgrade(ctx, cluster); err != nil {
+		return recon.Result{}, true, err
+	} else if completed {
 		return requeueShort(), true, nil
 	}
 	if waiting, err := m.checkIdleBlueTarget(ctx, logger, cluster); err != nil {
@@ -56,31 +58,33 @@ func (m *Manager) prepareBlueGreenReconcile(
 	return recon.Result{}, false, nil
 }
 
-func (m *Manager) acknowledgeCompletedUpgrade(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) bool {
+func (m *Manager) acknowledgeCompletedUpgrade(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster) (bool, error) {
 	// A restart can deliver the completion to AdminOps before Status. Avoid
 	// inferring a different Blue from Pods while the handoff is pending.
 	completed := upgrade.BlueGreenCompletionVersion(cluster)
 	if reconcileVerifiedSpelling(&cluster.Status, completed) {
-		return true
+		return true, nil
 	}
 	// Recovery from Pods is only for an installation without a committed
 	// source. In particular, a reserved snapshot is still in Idle.
 	bg := cluster.Status.BlueGreen
 	if completed == "" && m.workloadRuntime != nil && (bg == nil || bg.Commitment == nil) {
-		m.workloadRuntime.EnsureBlueGreenStatus(ctx, logger, cluster)
+		if err := m.workloadRuntime.EnsureBlueGreenStatus(ctx, cluster); err != nil {
+			return false, err
+		}
 		completed = upgrade.BlueGreenCompletionVersion(cluster)
 	}
 	if completed == "" {
-		return false
+		return false, nil
 	}
 	if cluster.Status.CurrentVersion != completed {
-		return true
+		return true, nil
 	}
 
 	// Commit the acknowledgement before handling a different request.
 	// A recovered Pod label can omit the requested version's v prefix.
 	cluster.Status.BlueGreen.GreenVersion = ""
-	return cluster.Spec.Version != completed || portworkload.DesiredStrategy(cluster) != portworkload.EffectiveStrategy(cluster)
+	return cluster.Spec.Version != completed || portworkload.DesiredStrategy(cluster) != portworkload.EffectiveStrategy(cluster), nil
 }
 
 func (m *Manager) prepareUpgradeTarget(

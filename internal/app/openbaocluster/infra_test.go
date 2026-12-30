@@ -745,7 +745,8 @@ func TestInfraReconciler_ResolveTargetMainImage_BlueGreenRecoversOwnedTemplate(t
 		},
 	}}
 
-	got := r.resolveTargetMainImage(context.Background(), logr.Discard(), cluster)
+	got, err := r.resolveTargetMainImage(context.Background(), cluster)
+	assert.NoError(t, err)
 	assert.Equal(t, activeImage, got)
 	assert.Equal(t, activeImage, cluster.Status.BlueGreen.BlueImage)
 }

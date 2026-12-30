@@ -456,14 +456,16 @@ type workloadRuntimeStub struct {
 	lastVerifiedInitImage       string
 	lastRevision                string
 	lastDisableSelfInit         bool
+	readErr                     error
 	ensureStatefulSetErr        error
 	checkedGreen                *appsv1.StatefulSet
 	greenTemplateErr            error
 }
 
-func (s *workloadRuntimeStub) EnsureBlueGreenStatus(_ context.Context, _ logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) {
+func (s *workloadRuntimeStub) EnsureBlueGreenStatus(_ context.Context, cluster *openbaov1alpha1.OpenBaoCluster) error {
 	s.ensureBlueGreenStatusCalled = true
 	s.lastCluster = cluster
+	return s.readErr
 }
 
 func (s *workloadRuntimeStub) CheckGreenTemplate(_ context.Context, cluster *openbaov1alpha1.OpenBaoCluster, set *appsv1.StatefulSet, config, image, initImage string) error {
@@ -486,10 +488,23 @@ func (s *workloadRuntimeStub) EnsureStatefulSetWithRevision(_ context.Context, _
 func TestManager_AcknowledgeCompletedUpgrade(t *testing.T) {
 	t.Parallel()
 
+	t.Run("discovery error preserves the last checkpoint", func(t *testing.T) {
+		cluster := newBlueGreenCluster()
+		before := cluster.DeepCopy()
+		readErr := errors.New("serving pool is ambiguous")
+		mgr := &Manager{workloadRuntime: &workloadRuntimeStub{readErr: readErr}}
+		completed, err := mgr.acknowledgeCompletedUpgrade(t.Context(), cluster)
+		require.ErrorIs(t, err, readErr)
+		require.False(t, completed)
+		require.Equal(t, before, cluster)
+	})
+
 	t.Run("nil workload runtime is a no-op", func(t *testing.T) {
 		cluster := newBlueGreenCluster()
 		before := cluster.DeepCopy()
-		require.False(t, (&Manager{}).acknowledgeCompletedUpgrade(t.Context(), logr.Discard(), cluster))
+		done, err := (&Manager{}).acknowledgeCompletedUpgrade(t.Context(), cluster)
+		require.NoError(t, err)
+		require.False(t, done)
 		require.Equal(t, before, cluster)
 	})
 
@@ -497,7 +512,9 @@ func TestManager_AcknowledgeCompletedUpgrade(t *testing.T) {
 		cluster := newBlueGreenCluster()
 		workload := &workloadRuntimeStub{}
 		mgr := &Manager{workloadRuntime: workload}
-		require.False(t, mgr.acknowledgeCompletedUpgrade(t.Context(), logr.Discard(), cluster))
+		done, err := mgr.acknowledgeCompletedUpgrade(t.Context(), cluster)
+		require.NoError(t, err)
+		require.False(t, done)
 		require.True(t, workload.ensureBlueGreenStatusCalled)
 		require.Same(t, cluster, workload.lastCluster)
 	})
@@ -510,7 +527,9 @@ func TestManager_AcknowledgeCompletedUpgrade(t *testing.T) {
 		bg.Commitment = &openbaov1alpha1.BlueGreenCommitment{BlueUID: "reserved"}
 		workload := &workloadRuntimeStub{}
 		mgr := &Manager{workloadRuntime: workload}
-		require.False(t, mgr.acknowledgeCompletedUpgrade(t.Context(), logr.Discard(), cluster))
+		done, err := mgr.acknowledgeCompletedUpgrade(t.Context(), cluster)
+		require.NoError(t, err)
+		require.False(t, done)
 		require.False(t, workload.ensureBlueGreenStatusCalled)
 	})
 }

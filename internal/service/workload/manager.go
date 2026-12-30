@@ -75,8 +75,8 @@ func (m *Manager) WithRecorder(recorder events.EventRecorder) *Manager {
 	return m
 }
 
-func (m *Manager) EnsureBlueGreenStatus(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) {
-	EnsureBlueGreenStatus(ctx, logger, m.reader, cluster)
+func (m *Manager) EnsureBlueGreenStatus(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster) error {
+	return EnsureBlueGreenStatus(ctx, m.reader, cluster)
 }
 
 func (m *Manager) Reconcile(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, configContent string, spec StatefulSetSpec) error {

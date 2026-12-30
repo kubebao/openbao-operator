@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"testing"
 
-	"github.com/go-logr/logr"
 	"github.com/stretchr/testify/require"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -71,7 +70,7 @@ func revisionInferenceTestClient(t *testing.T, objects ...client.Object) client.
 	return fake.NewClientBuilder().WithScheme(scheme).WithObjects(objects...).Build()
 }
 
-func TestInferActiveRevisionFromPods(t *testing.T) {
+func TestResolveBluePublication(t *testing.T) {
 	const defaultImage = "registry.example.test/openbao:stable"
 	type population struct {
 		revision string
@@ -91,37 +90,38 @@ func TestInferActiveRevisionFromPods(t *testing.T) {
 			sets: []population{{image: defaultImage, replicas: 1, ready: 1}},
 		},
 		{
-			name: "picks revision with most ready pods",
+			name: "adopts a single proven set",
+			sets: []population{{revision: "blue", image: defaultImage, replicas: 1, ready: 1}},
+			want: "blue", wantImage: defaultImage,
+		},
+		{
+			name: "more ready pods cannot authorize a choice",
 			sets: []population{
 				{revision: "blue", image: defaultImage, replicas: 2, ready: 2},
 				{revision: "green", image: defaultImage, replicas: 1},
 			},
-			want: "blue", wantImage: defaultImage,
 		},
 		{
-			name: "ties broken by total pods",
+			name: "total pods cannot authorize a choice",
 			sets: []population{
 				{revision: "a", image: defaultImage, replicas: 1, ready: 1},
 				{revision: "b", image: defaultImage, replicas: 2, ready: 1},
 			},
-			want: "b", wantImage: defaultImage,
 		},
 		{
-			name: "ties broken lexicographically",
+			name: "revision name cannot authorize a choice",
 			sets: []population{
 				{revision: "a", image: defaultImage, replicas: 2, ready: 1},
 				{revision: "b", image: defaultImage, replicas: 2, ready: 1},
 			},
-			want: "a", wantImage: defaultImage,
 		},
 		{
-			name:    "currentVersion still wins ties during upgrades despite stale BlueImage",
+			name:    "observed version and stale Blue image cannot authorize a choice",
 			upgrade: true,
 			sets: []population{
 				{revision: "a", image: constants.GetOpenBaoImage("2.4.4"), replicas: 1, ready: 1},
 				{revision: "b", image: constants.GetOpenBaoImage("2.4.3"), replicas: 1, ready: 1},
 			},
-			want: "b", wantImage: constants.GetOpenBaoImage("2.4.3"),
 		},
 	}
 
@@ -144,8 +144,14 @@ func TestInferActiveRevisionFromPods(t *testing.T) {
 				}
 			}
 
-			got, gotImage, err := InferActiveRevisionFromPods(t.Context(), revisionInferenceTestClient(t, objects...), cluster)
-			require.NoError(t, err)
+			got, gotImage, err := resolveBluePublication(t.Context(), revisionInferenceTestClient(t, objects...), cluster)
+			if len(tt.sets) == 1 && tt.sets[0].revision == "" {
+				require.ErrorContains(t, err, "without a verified Blue revision")
+			} else if len(tt.sets) > 1 {
+				require.ErrorContains(t, err, "multiple voter StatefulSets")
+			} else {
+				require.NoError(t, err)
+			}
 			require.Equal(t, tt.want, got)
 			require.Equal(t, tt.wantImage, gotImage)
 		})
@@ -182,8 +188,8 @@ func TestInferActiveRevisionRequiresWorkloadProvenance(t *testing.T) {
 			pod := newRevisionInferencePod(set, 0, true)
 			tt.change(set, pod)
 
-			revision, image, err := InferActiveRevisionFromPods(t.Context(), revisionInferenceTestClient(t, cluster, set, pod), cluster)
-			require.NoError(t, err)
+			revision, image, err := resolveBluePublication(t.Context(), revisionInferenceTestClient(t, cluster, set, pod), cluster)
+			require.Error(t, err)
 			require.Empty(t, revision)
 			require.Empty(t, image)
 		})
@@ -254,9 +260,9 @@ func TestBlueImageOnReturnWithRetainedVoters(t *testing.T) {
 				objects = append(objects, pod)
 			}
 			c := revisionInferenceTestClient(t, objects...)
-			EnsureBlueGreenStatus(t.Context(), logr.Discard(), c, cluster)
+			require.NoError(t, EnsureBlueGreenStatus(t.Context(), c, cluster))
 			require.Equal(t, revision, cluster.Status.BlueGreen.BlueRevision)
-			_, inferred, err := InferActiveRevisionFromPods(t.Context(), c, cluster)
+			_, inferred, err := resolveBluePublication(t.Context(), c, cluster)
 			require.NoError(t, err)
 			switch tc {
 			case "no evidence", currentChanged, allUpdated:
@@ -284,15 +290,38 @@ func TestBlueRecoveryHonorsServingVoters(t *testing.T) {
 			c.Status.SetServingVoters(&openbaov1alpha1.VoterPoolIdentity{Revision: revision, ControllerRevision: "serving-template"})
 			other := newRevisionInferenceStatefulSet(c, "leftover", "example.test/openbao:other", 1)
 			reader := revisionInferenceTestClient(t, other, newRevisionInferencePod(other, 0, true))
-			EnsureBlueGreenStatus(t.Context(), logr.Discard(), reader, c)
+			require.NoError(t, EnsureBlueGreenStatus(t.Context(), reader, c))
 			require.NotNil(t, c.Status.BlueGreen)
 			require.Equal(t, revision, c.Status.BlueGreen.BlueRevision)
 			require.Equal(t, "serving-template", c.Status.BlueGreen.BlueControllerRevision)
 			require.NotEqual(t, "example.test/openbao:other", c.Status.BlueGreen.BlueImage)
 			c.Spec.Version = "v" + c.Spec.Version
-			EnsureBlueGreenStatus(t.Context(), logr.Discard(), reader, c)
+			require.NoError(t, EnsureBlueGreenStatus(t.Context(), reader, c))
 			require.Equal(t, revision, c.Status.BlueGreen.BlueRevision)
 			require.NotEqual(t, "example.test/openbao:other", c.Status.BlueGreen.BlueImage)
 		})
 	}
+}
+
+func TestRecoverPublicationUsesRecordedPool(t *testing.T) {
+	c := servingCluster()
+	c.Status.AcceptedUpgradeStrategy = openbaov1alpha1.UpdateStrategyBlueGreen
+	c.Status.Initialized = true
+	c.Status.CurrentVersion = "2.7.2"
+	c.Spec.Version = "2.8.1"
+	oldSet := newRevisionInferenceStatefulSet(c, "incumbent", "old-image", 1)
+	other := newRevisionInferenceStatefulSet(c, "leftover", "queued-image", 1)
+	reader := revisionInferenceTestClient(t, oldSet, other, newRevisionInferencePod(other, 0, true))
+	before := c.DeepCopy()
+	require.ErrorIs(t, EnsureBlueGreenStatus(t.Context(), reader, c), resourceownership.ErrMultipleVoterSets)
+	require.Equal(t, before, c)
+	// Pre-registration status already identifies Blue despite a second, Ready set.
+	c.Status.BlueGreen = &openbaov1alpha1.BlueGreenStatus{Phase: openbaov1alpha1.PhaseIdle, BlueRevision: "incumbent"}
+	require.NoError(t, EnsureBlueGreenStatus(t.Context(), reader, c))
+	require.Equal(t, "incumbent", c.Status.BlueGreen.BlueRevision)
+	require.Equal(t, "old-image", c.Status.BlueGreen.BlueImage)
+	c.Status.SetServingVoters(&openbaov1alpha1.VoterPoolIdentity{Revision: "leftover"})
+	require.NoError(t, EnsureBlueGreenStatus(t.Context(), reader, c))
+	require.Equal(t, "leftover", c.Status.BlueGreen.BlueRevision)
+	require.Equal(t, "queued-image", c.Status.BlueGreen.BlueImage)
 }
