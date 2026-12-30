@@ -362,9 +362,11 @@ func TestWorkloadInstallationConflict(t *testing.T) {
 	require.ErrorContains(t, patch(first, "c", false), "workload status changed")
 
 	const revision = "0123456789abcdef"
+	pool := &api.VoterPoolIdentity{Revision: "", ControllerRevision: "bao-initial"}
 	current := reload()
 	require.NoError(t, adminopsstatus.MutateWithReader(ctx, k8sClient, k8sClient, current, func(c *api.OpenBaoCluster) error {
 		c.Status.ControllerState.RolledBackRevision = revision
+		c.Status.SetServingVoters(pool)
 		return nil
 	}, adminops.RespectOwnership))
 	require.NoError(t, patch(first, "c", true))
@@ -376,4 +378,11 @@ func TestWorkloadInstallationConflict(t *testing.T) {
 	live = reload()
 	require.Equal(t, revision, live.Status.ControllerState.RolledBackRevision)
 	require.Equal(t, []string{"v1:" + strings.Repeat("d", 64)}, live.Status.InstalledNetworkGrants())
+	require.Equal(t, pool, live.Status.ServingVoters(), "workload publication must preserve the original serving pool")
+	promoted := &api.VoterPoolIdentity{Revision: "promoted"}
+	require.NoError(t, adminopsstatus.MutateWithReader(ctx, k8sClient, k8sClient, live, func(c *api.OpenBaoCluster) error {
+		c.Status.SetServingVoters(promoted)
+		return nil
+	}, adminops.RespectOwnership))
+	require.Equal(t, promoted, reload().Status.ServingVoters(), "promotion must retire the original selector")
 }

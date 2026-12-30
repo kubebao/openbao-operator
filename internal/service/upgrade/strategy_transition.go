@@ -58,6 +58,13 @@ func (m *StrategyTransitionManager) Reconcile(
 	}
 
 	accepted := cluster.Status.AcceptedUpgradeStrategy
+	// An existing installation keeps the routing decision made by the
+	// previous operator, including a cutover already in cleanup.
+	if cluster.Status.CurrentVersion != "" && cluster.Status.ServingVoters() == nil &&
+		(cluster.Status.BlueGreen != nil || accepted == openbaov1alpha1.UpdateStrategyRollingUpdate) {
+		pool := portworkload.ServingVoterPool(&cluster.Status)
+		cluster.Status.SetServingVoters(&pool)
+	}
 	if desired == accepted {
 		return recon.Result{}, nil
 	}
@@ -332,11 +339,7 @@ func (m *StrategyTransitionManager) voterStatefulSets(
 }
 
 func validateStatefulSetSteady(desired int32, sts *appsv1.StatefulSet, reversing bool) error {
-	if sts.Status.ObservedGeneration < sts.Generation ||
-		sts.Spec.Replicas == nil || *sts.Spec.Replicas != desired ||
-		sts.Status.Replicas != desired ||
-		sts.Status.CurrentReplicas != desired ||
-		sts.Status.ReadyReplicas != desired {
+	if !portworkload.CurrentReplicasReady(sts) || *sts.Spec.Replicas != desired {
 		return fmt.Errorf("wait for voter StatefulSet %s to finish scaling or restarting before changing spec.upgrade.strategy", sts.Name)
 	}
 	if strings.TrimSpace(sts.Status.CurrentRevision) == "" {
@@ -389,7 +392,7 @@ func (m *StrategyTransitionManager) validateVoterPodsSteady(
 		if _, expected := expectedPodNames[pod.Name]; !expected {
 			return fmt.Errorf("remove non-active voter pod %s before changing spec.upgrade.strategy", pod.Name)
 		}
-		if pod.DeletionTimestamp != nil || !podReady(pod) {
+		if pod.DeletionTimestamp != nil || !portworkload.PodReady(pod) {
 			return fmt.Errorf("wait for voter pod %s to become Ready before changing spec.upgrade.strategy", pod.Name)
 		}
 		if reversing && !portworkload.MatchesPromotedVoter(active, pod) {
@@ -429,8 +432,12 @@ func normalizeStrategyTransitionStatus(
 	if state := cluster.Status.ControllerState; state != nil {
 		state.RolledBackRevision = ""
 	}
+	pool := &openbaov1alpha1.VoterPoolIdentity{
+		Revision:           strings.TrimSpace(activeStatefulSet.Spec.Template.Labels[constants.LabelOpenBaoRevision]),
+		ControllerRevision: strings.TrimSpace(activeStatefulSet.Status.CurrentRevision),
+	}
 	if desired == openbaov1alpha1.UpdateStrategyBlueGreen {
-		image := containerImage(activeStatefulSet.Spec.Template.Spec.Containers, constants.ContainerBao)
+		image := portworkload.OpenBaoContainerImage(&activeStatefulSet.Spec.Template.Spec)
 		if portworkload.SettledVoterPromotion(cluster, activeStatefulSet) {
 			// validateVoterPodsSteady matched every voter against this
 			// reference. The held template may never have run.
@@ -440,31 +447,14 @@ func normalizeStrategyTransitionStatus(
 			cluster.Status.BlueGreen = &openbaov1alpha1.BlueGreenStatus{}
 		}
 		cluster.Status.BlueGreen.Phase = openbaov1alpha1.PhaseIdle
-		cluster.Status.BlueGreen.BlueRevision = strings.TrimSpace(activeStatefulSet.Spec.Template.Labels[constants.LabelOpenBaoRevision])
+		cluster.Status.BlueGreen.BlueRevision = pool.Revision
 		cluster.Status.BlueGreen.BlueImage = strings.TrimSpace(image)
 	}
 	// Capture the exact revision in both directions. The StatefulSet name
 	// survives later rolling replacements that change how new voters join.
 	if bg := cluster.Status.BlueGreen; bg != nil {
-		bg.BlueControllerRevision = strings.TrimSpace(activeStatefulSet.Status.CurrentRevision)
+		bg.BlueControllerRevision = pool.ControllerRevision
 	}
+	cluster.Status.SetServingVoters(pool)
 	core.ResetBlueGreenTransientState(cluster.Status.BlueGreen)
-}
-
-func podReady(pod *corev1.Pod) bool {
-	for _, condition := range pod.Status.Conditions {
-		if condition.Type == corev1.PodReady && condition.Status == corev1.ConditionTrue {
-			return true
-		}
-	}
-	return false
-}
-
-func containerImage(containers []corev1.Container, name string) string {
-	for i := range containers {
-		if containers[i].Name == name {
-			return containers[i].Image
-		}
-	}
-	return ""
 }

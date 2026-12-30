@@ -98,6 +98,12 @@ func TestStrategyTransitionManager_AcceptsIdleTransitionsWithoutRenamingStableWo
 			require.Equal(t, tt.desired, cluster.Status.AcceptedUpgradeStrategy)
 			require.Equal(t, tt.statefulSetName, portworkload.StableVoterStatefulSetName(cluster))
 
+			require.Equal(t, &openbaov1alpha1.VoterPoolIdentity{Revision: tt.blueRevision, ControllerRevision: tt.controllerRevision}, stored.Status.ServingVoters())
+			restarted := stored.DeepCopy()
+			restarted.Status.BlueGreen = nil
+			require.Equal(t, tt.statefulSetName, portworkload.StableVoterStatefulSetName(restarted))
+			require.Equal(t, tt.blueRevision, portworkload.ResolveVoterTopology(restarted).ActiveRevision)
+
 			bg := stored.Status.BlueGreen
 			require.NotNil(t, bg)
 			require.Equal(t, bg, cluster.Status.BlueGreen)

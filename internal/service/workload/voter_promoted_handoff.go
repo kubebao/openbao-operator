@@ -41,10 +41,8 @@ func (v voterTemplate) promotionCandidate(cluster *openbaov1alpha1.OpenBaoCluste
 }
 
 func settledPromotion(cluster *openbaov1alpha1.OpenBaoCluster, existing *appsv1.StatefulSet) bool {
-	promoted := cluster.Status.BlueGreen
-	return promoted != nil && promoted.Phase == openbaov1alpha1.PhaseIdle && promoted.BlueRevision != "" &&
-		existing.Name == cluster.Name+"-"+promoted.BlueRevision && cluster.Status.CurrentVersion == cluster.Spec.Version &&
-		*existing.Spec.Replicas == cluster.Spec.Replicas && portworkload.CurrentReplicasReady(existing)
+	return portworkload.IdlePromotion(cluster) && existing.Name == portworkload.StableVoterStatefulSetName(cluster) &&
+		cluster.Status.CurrentVersion == cluster.Spec.Version && portworkload.CurrentReplicasReady(existing) && *existing.Spec.Replicas == cluster.Spec.Replicas
 }
 
 // Workload can publish the request on OnDelete before AdminOps accepts it.
@@ -200,9 +198,9 @@ func keepReversedVoterImage(cluster *openbaov1alpha1.OpenBaoCluster, existing, d
 }
 
 func reversedVoterImage(cluster *openbaov1alpha1.OpenBaoCluster, existing *appsv1.StatefulSet) string {
-	blue := cluster.Status.BlueGreen
-	if blue == nil || blue.BlueRevision == "" || blue.BlueControllerRevision == "" ||
-		blue.BlueControllerRevision != existing.Status.CurrentRevision || existing.Name != portworkload.StableVoterStatefulSetName(cluster) {
+	pool := portworkload.ServingVoterPool(&cluster.Status)
+	if pool.Revision == "" || pool.ControllerRevision == "" ||
+		pool.ControllerRevision != existing.Status.CurrentRevision || existing.Name != portworkload.StableVoterStatefulSetName(cluster) {
 		return ""
 	}
 	return existing.Annotations[constants.AnnotationVoterPreviousImage]

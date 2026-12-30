@@ -695,37 +695,43 @@ func reserveTestBackup(cluster *openbaov1alpha1.OpenBaoCluster, name string) {
 }
 
 func TestEnsureBackupJob_CreatesJob(t *testing.T) {
-	ctx := context.Background()
-	logger := logr.Discard()
-	cluster := newTestClusterWithBackup("test-cluster", "default")
-	scheduled := time.Date(2025, 1, 15, 3, 0, 0, 0, time.UTC)
-	jobName := backupJobName(cluster, scheduled)
-	reserveTestBackup(cluster, jobName)
-	k8sClient := newTestClient(t, cluster)
-	manager := withTestAdminOpsStatusPersistence(
-		NewManager(k8sClient, testScheme, portopenbao.ClientConfig{}, security.NewImageVerifier(logr.Discard(), k8sClient, nil), ""),
-		k8sClient,
-	)
+	verifyTarget := func(t *testing.T, cluster *openbaov1alpha1.OpenBaoCluster, target string) {
+		t.Helper()
+		scheduled := time.Date(2025, 1, 15, 3, 0, 0, 0, time.UTC)
+		jobName := backupJobName(cluster, scheduled)
+		reserveTestBackup(cluster, jobName)
+		k8sClient := newTestClient(t, cluster)
+		manager := withTestAdminOpsStatusPersistence(
+			NewManager(k8sClient, testScheme, portopenbao.ClientConfig{}, security.NewImageVerifier(logr.Discard(), k8sClient, nil), ""),
+			k8sClient,
+		)
 
-	created, err := manager.ensureBackupJob(ctx, logger, cluster, jobName, testBackupAttempt(scheduled))
-	if err != nil {
-		t.Fatalf("ensureBackupJob() error = %v", err)
+		created, err := manager.ensureBackupJob(t.Context(), logr.Discard(), cluster, jobName, testBackupAttempt(scheduled))
+		require.NoError(t, err)
+		require.True(t, created)
+
+		job := &batchv1.Job{}
+		require.NoError(t, k8sClient.Get(t.Context(), types.NamespacedName{Namespace: cluster.Namespace, Name: jobName}, job))
+		require.Contains(t, job.Spec.Template.Spec.Containers[0].Env, corev1.EnvVar{Name: constants.EnvStatefulSetName, Value: target})
 	}
 
-	if !created {
-		t.Error("ensureBackupJob() should return true when creating job")
-	}
-
-	// Verify Job was created
-	job := &batchv1.Job{}
-	err = k8sClient.Get(ctx, types.NamespacedName{
-		Namespace: cluster.Namespace,
-		Name:      jobName,
-	}, job)
-
-	if err != nil {
-		t.Fatalf("expected Job to exist: %v", err)
-	}
+	t.Run("original", func(t *testing.T) {
+		verifyTarget(t, newTestClusterWithBackup("test-cluster", "default"), "test-cluster")
+	})
+	t.Run("promoted pool retained by rolling update", func(t *testing.T) {
+		cluster := newTestClusterWithBackup("test-cluster", "default")
+		cluster.Status.AcceptedUpgradeStrategy = openbaov1alpha1.UpdateStrategyRollingUpdate
+		cluster.Status.SetServingVoters(&openbaov1alpha1.VoterPoolIdentity{Revision: "promoted"})
+		verifyTarget(t, cluster, "test-cluster-promoted")
+	})
+	t.Run("legacy cleanup", func(t *testing.T) {
+		cluster := newTestClusterWithBackup("test-cluster", "default")
+		cluster.Status.AcceptedUpgradeStrategy = openbaov1alpha1.UpdateStrategyBlueGreen
+		cluster.Status.BlueGreen = &openbaov1alpha1.BlueGreenStatus{
+			Phase: openbaov1alpha1.PhaseCleanup, BlueRevision: "source", GreenRevision: "promoted",
+		}
+		verifyTarget(t, cluster, "test-cluster-promoted")
+	})
 }
 
 func TestEnsureBackupJob_CreateAlreadyExists(t *testing.T) {

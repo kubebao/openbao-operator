@@ -7687,6 +7687,23 @@ spec:
                     - targetHash
                     - targetVersion
                     type: object
+                  servingVoters:
+                    description: ServingVoters retains the serving pool across operations
+                      and strategy changes.
+                    properties:
+                      controllerRevision:
+                        description: |-
+                          ControllerRevision identifies the source Pods when a strategy change
+                          retains the original StatefulSet alongside a revisioned candidate.
+                        type: string
+                      revision:
+                        description: |-
+                          Revision is the suffix of the serving StatefulSet name. An empty
+                          suffix selects the original StatefulSet named after the cluster.
+                        type: string
+                    required:
+                    - revision
+                    type: object
                 type: object
               currentVersion:
                 description: |-

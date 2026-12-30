@@ -20,7 +20,9 @@ import (
 	"github.com/kubebao/openbao-operator/internal/adapter/kube"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	"github.com/kubebao/openbao-operator/internal/platform/logging"
+	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
 	portbackup "github.com/kubebao/openbao-operator/internal/port/backup"
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 	"github.com/kubebao/openbao-operator/internal/service/opslifecycle"
 	"github.com/kubebao/openbao-operator/internal/service/workloadidentity"
 )
@@ -179,12 +181,7 @@ func (m *Manager) ensureBackupJob(ctx context.Context, logger logr.Logger, clust
 			}
 		}
 
-		// Compute StatefulSet name for Blue/Green awareness.
-		statefulSetName := cluster.Name
-		if cluster.Status.BlueGreen != nil && cluster.Status.BlueGreen.BlueRevision != "" {
-			statefulSetName = fmt.Sprintf("%s-%s", cluster.Name, cluster.Status.BlueGreen.BlueRevision)
-		}
-
+		voters := portworkload.RecordedVoterTopology(cluster)
 		job, buildErr := buildPreparedJob(ctx, m.reader, cluster, JobOptions{
 			JobName:                jobName,
 			JobType:                JobTypeScheduled,
@@ -192,7 +189,7 @@ func (m *Manager) ensureBackupJob(ctx context.Context, logger logr.Logger, clust
 			VerifiedExecutorDigest: verifiedExecutorDigest,
 			ClientConfig:           m.clientConfig,
 			Platform:               m.Platform,
-			TargetStatefulSetName:  statefulSetName,
+			TargetStatefulSetName:  resourceidentity.VoterStatefulSetName(cluster, voters.ActiveRevision),
 		})
 
 		if buildErr != nil {

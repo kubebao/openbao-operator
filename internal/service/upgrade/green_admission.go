@@ -3,6 +3,8 @@ package upgrade
 import (
 	"fmt"
 
+	"k8s.io/utils/ptr"
+
 	api "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade/core"
 )
@@ -15,6 +17,7 @@ func CheckGreenReservation(observed, live *api.OpenBaoCluster) error {
 	}
 	before, current := observed.Status.BlueGreen, live.Status.BlueGreen
 	if observed.Status.AcceptedUpgradeStrategy != live.Status.AcceptedUpgradeStrategy ||
+		!ptr.Equal(observed.Status.ServingVoters(), live.Status.ServingVoters()) ||
 		core.CurrentBlueGreenPhase(before) != core.CurrentBlueGreenPhase(current) || greenID(before) != greenID(current) {
 		return fmt.Errorf("blue/green execution changed during reconciliation")
 	}

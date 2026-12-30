@@ -81,6 +81,10 @@ func (a *Applications) writeVersion(ctx context.Context, reader client.Reader, c
 		}
 		live.Status.CurrentVersion = version
 		live.Status.BlueGreen = blue
+		if live.Status.ServingVoters() == nil {
+			pool := portworkload.ServingVoterPool(&live.Status)
+			live.Status.SetServingVoters(&pool)
+		}
 		return nil
 	}, adminops.ForceOwnershipOnConflict)
 	if err != nil {

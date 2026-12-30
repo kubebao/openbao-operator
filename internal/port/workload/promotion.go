@@ -77,7 +77,7 @@ func ActiveSingleVoterRollout(cluster *api.OpenBaoCluster, sts *appsv1.StatefulS
 // discovery settings for joining the retired cluster. A partition can
 // commit before the rolling template, leaving the revisions equal.
 func PromotedVotersHeld(cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet) bool {
-	return idlePromotion(cluster) && sts.Name == StableVoterStatefulSetName(cluster) && retainsBlueRevision(cluster, sts) &&
+	return IdlePromotion(cluster) && sts.Name == StableVoterStatefulSetName(cluster) && retainsBlueRevision(cluster, sts) &&
 		(sts.Spec.UpdateStrategy.Type == appsv1.OnDeleteStatefulSetStrategyType ||
 			VoterPartition(sts) > 0 || HasDistinctVoterRevisions(sts))
 }
@@ -85,16 +85,22 @@ func PromotedVotersHeld(cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet) bo
 // A stable pool name survives later upgrades. Older handoffs recorded
 // only the name, so keep the hold when the exact revision is unknown.
 func retainsBlueRevision(cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet) bool {
-	bg := cluster.Status.BlueGreen
-	return bg != nil && (bg.BlueControllerRevision == "" || sts.Status.CurrentRevision == "" || sts.Status.CurrentRevision == bg.BlueControllerRevision)
+	pool := ServingVoterPool(&cluster.Status)
+	// Registering the original rolling pool leaves both revisions empty.
+	// Only a handoff can pin an existing ControllerRevision.
+	if pool.ControllerRevision == "" {
+		return pool.Revision != "" || cluster.Status.BlueGreen != nil
+	}
+	return sts.Status.CurrentRevision == "" || sts.Status.CurrentRevision == pool.ControllerRevision
 }
 
-func idlePromotion(cluster *api.OpenBaoCluster) bool {
-	return StableVoterRevision(cluster) != "" && cluster.Status.BlueGreen.Phase == api.PhaseIdle
+// IdlePromotion reports whether a revisioned voter pool is serving without an active BlueGreen operation.
+func IdlePromotion(cluster *api.OpenBaoCluster) bool {
+	return StableVoterRevision(cluster) != "" && (cluster.Status.BlueGreen == nil || cluster.Status.BlueGreen.Phase == api.PhaseIdle)
 }
 
 func heldVoterPromotion(cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet, fingerprint string) bool {
-	if cluster.Status.Upgrade != nil || cluster.Status.CurrentVersion == "" || !idlePromotion(cluster) {
+	if cluster.Status.Upgrade != nil || cluster.Status.CurrentVersion == "" || !IdlePromotion(cluster) {
 		return false
 	}
 	if _, ok := VoterTemplateSource(cluster, sts); !ok {

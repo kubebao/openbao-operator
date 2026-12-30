@@ -5,6 +5,9 @@ import "slices"
 // ClusterControllerState contains the information needed to resume work
 // after an interruption. Only the operator interprets these fields.
 type ClusterControllerState struct {
+	// ServingVoters retains the serving pool across operations and strategy changes.
+	// +optional
+	ServingVoters *VoterPoolIdentity `json:"servingVoters,omitempty"`
 	// Installation records the commitments needed to repair lost resources.
 	// +optional
 	Installation *InstallationState `json:"installation,omitempty"`
@@ -19,6 +22,37 @@ type ClusterControllerState struct {
 	// Backup identifies the Job reserved by the current backup owner.
 	// +optional
 	Backup *BackupOperationState `json:"backup,omitempty"`
+}
+
+// VoterPoolIdentity selects the pool that serves client traffic. A strategy
+// change does not rename the pool.
+type VoterPoolIdentity struct {
+	// Revision is the suffix of the serving StatefulSet name. An empty
+	// suffix selects the original StatefulSet named after the cluster.
+	Revision string `json:"revision"`
+	// ControllerRevision identifies the source Pods when a strategy change
+	// retains the original StatefulSet alongside a revisioned candidate.
+	// +optional
+	ControllerRevision string `json:"controllerRevision,omitempty"`
+}
+
+// ServingVoters returns the routing decision, or nil before adoption.
+func (s *OpenBaoClusterStatus) ServingVoters() *VoterPoolIdentity {
+	if s.ControllerState == nil {
+		return nil
+	}
+	return s.ControllerState.ServingVoters
+}
+
+// SetServingVoters records the pool independently of upgrade progress.
+func (s *OpenBaoClusterStatus) SetServingVoters(pool *VoterPoolIdentity) {
+	if s.ControllerState == nil {
+		if pool == nil {
+			return
+		}
+		s.ControllerState = &ClusterControllerState{}
+	}
+	s.ControllerState.ServingVoters = pool
 }
 
 // RollingPreparation binds a workload to its recovery point before publication.

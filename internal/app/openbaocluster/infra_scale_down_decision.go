@@ -43,16 +43,16 @@ func (r *infraReconciler) scaleDownDecision(cluster *openbaov1alpha1.OpenBaoClus
 	voter := r.computeStatefulSetSpec(logr.Discard(), cluster, "", "")
 	reader := r.computeReadReplicaStatefulSetSpec(cluster, "", "")
 	decision := scaleDownDecision{
-		voter:          scaleDownPoolDecision{voter.Name, voter.Revision, voter.Replicas, voter.SkipReconciliation},
-		strategy:       portworkload.EffectiveStrategy(cluster),
-		readDrain:      applyOperationalReadReplicaStageDown(cluster, &reader),
-		restoreOrigin:  cluster.Annotations[constants.AnnotationRestoreOrigin],
-		currentVersion: cluster.Status.CurrentVersion,
+		voter:              scaleDownPoolDecision{voter.Name, voter.Revision, voter.Replicas, voter.SkipReconciliation},
+		strategy:           portworkload.EffectiveStrategy(cluster),
+		readDrain:          applyOperationalReadReplicaStageDown(cluster, &reader),
+		restoreOrigin:      cluster.Annotations[constants.AnnotationRestoreOrigin],
+		currentVersion:     cluster.Status.CurrentVersion,
+		controllerRevision: portworkload.ServingVoterPool(&cluster.Status).ControllerRevision,
 	}
 	decision.reader = scaleDownPoolDecision{reader.Name, reader.Revision, reader.Replicas, reader.SkipReconciliation}
 	if bg := cluster.Status.BlueGreen; bg != nil {
 		decision.blueGreen, decision.phase, decision.operationID = true, bg.Phase, bg.OperationID
-		decision.controllerRevision = bg.BlueControllerRevision
 		decision.greenRevision, decision.greenReplicas = bg.GreenRevision, bg.GreenReplicas
 	}
 	if rolling := cluster.Status.Upgrade; rolling != nil {

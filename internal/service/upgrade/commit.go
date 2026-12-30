@@ -126,6 +126,7 @@ func applyStrategy(original, cluster, obj *openbaov1alpha1.OpenBaoCluster, pendi
 		*pending = pending.forRollbackHold(original.Status.UpgradeRequests, obj.Status.UpgradeRequests)
 	}
 	obj.Status.AcceptedUpgradeStrategy = cluster.Status.AcceptedUpgradeStrategy
+	obj.Status.SetServingVoters(cluster.Status.ServingVoters().DeepCopy())
 	obj.Status.BlueGreen = cluster.Status.BlueGreen
 	obj.Status.BreakGlass = cluster.Status.BreakGlass
 	return publishPromotion(original, obj)
@@ -180,5 +181,6 @@ func SameStrategyState(a, b *openbaov1alpha1.OpenBaoClusterStatus) bool {
 func sameBlueGreenProgress(a, b *openbaov1alpha1.OpenBaoClusterStatus) bool {
 	return a.AcceptedUpgradeStrategy == b.AcceptedUpgradeStrategy &&
 		heldRevision(a) == heldRevision(b) &&
+		reflect.DeepEqual(a.ServingVoters(), b.ServingVoters()) &&
 		reflect.DeepEqual(a.BlueGreen, b.BlueGreen)
 }

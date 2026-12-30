@@ -22,6 +22,7 @@ import (
 	portauth "github.com/kubebao/openbao-operator/internal/port/auth"
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
 	portrestore "github.com/kubebao/openbao-operator/internal/port/restore"
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 	"github.com/kubebao/openbao-operator/internal/service/workloadidentity"
 )
 
@@ -352,10 +353,8 @@ func restoreTargetStatefulSetName(cluster *openbaov1alpha1.OpenBaoCluster) strin
 	if cluster == nil {
 		return ""
 	}
-	if cluster.Status.BlueGreen != nil && cluster.Status.BlueGreen.BlueRevision != "" {
-		return fmt.Sprintf("%s-%s", cluster.Name, cluster.Status.BlueGreen.BlueRevision)
-	}
-	return cluster.Name
+	voters := portworkload.RecordedVoterTopology(cluster)
+	return resourceidentity.VoterStatefulSetName(cluster, voters.ActiveRevision)
 }
 
 // buildRestoreVolumes builds volumes for the restore job.

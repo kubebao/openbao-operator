@@ -634,6 +634,9 @@ func TestHandlePhaseDemotingBlue_Branches(t *testing.T) {
 		if outcome.kind != phaseOutcomeRequeueAfter || outcome.after != constants.RequeueShort {
 			t.Fatalf("handlePhaseDemotingBlue() outcome = %+v, want short requeue", outcome)
 		}
+		if pool := cluster.Status.ServingVoters(); pool != nil {
+			t.Fatalf("an unready Green pool changed routing to %+v", pool)
+		}
 	})
 
 	t.Run("advances to cleanup once demotion succeeds and green leads", func(t *testing.T) {
@@ -662,6 +665,10 @@ func TestHandlePhaseDemotingBlue_Branches(t *testing.T) {
 		}
 		if outcome.kind != phaseOutcomeAdvance || outcome.nextPhase != openbaov1alpha1.PhaseCleanup {
 			t.Fatalf("handlePhaseDemotingBlue() outcome = %+v, want advance to Cleanup", outcome)
+		}
+		pool := cluster.Status.ServingVoters()
+		if pool == nil || pool.Revision != cluster.Status.BlueGreen.GreenRevision || pool.ControllerRevision != "" {
+			t.Fatalf("successful demotion must move the serving pool to Green, got %+v", pool)
 		}
 	})
 }

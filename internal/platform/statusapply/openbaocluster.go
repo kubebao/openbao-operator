@@ -33,9 +33,10 @@ func ApplyOpenBaoClusterAdminOpsStatus(
 
 	// Leave backup and installation checkpoints to their respective writers.
 	var state *openbaov1alpha1.ClusterControllerState
-	if checkpoint := cluster.Status.ControllerState; checkpoint != nil && (checkpoint.RolledBackRevision != "" || checkpoint.Rolling != nil) {
+	if checkpoint := cluster.Status.ControllerState; checkpoint != nil && (checkpoint.RolledBackRevision != "" || checkpoint.Rolling != nil || checkpoint.ServingVoters != nil) {
 		state = &openbaov1alpha1.ClusterControllerState{
 			RolledBackRevision: checkpoint.RolledBackRevision,
+			ServingVoters:      checkpoint.ServingVoters,
 			Rolling:            checkpoint.Rolling,
 		}
 	}

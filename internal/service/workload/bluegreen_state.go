@@ -6,7 +6,6 @@ import (
 
 	"github.com/go-logr/logr"
 	appsv1 "k8s.io/api/apps/v1"
-	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
@@ -22,55 +21,41 @@ func EnsureBlueGreenStatus(ctx context.Context, logger logr.Logger, c client.Rea
 		return
 	}
 
-	inferredRevision, inferredImage, inferErr := InferActiveRevisionFromPods(ctx, c, cluster)
-	if inferErr != nil {
-		logger.Error(inferErr, "Failed to infer active revision from pods; falling back to status/spec")
-	}
-
-	inferredRevision = strings.TrimSpace(inferredRevision)
-	inferredImage = strings.TrimSpace(inferredImage)
-
-	if cluster.Status.BlueGreen == nil {
-		blueRevision := inferredRevision
-		if blueRevision == "" {
-			blueRevision = portworkload.ResolveVoterTopology(cluster).BlueRevision
-		}
-
-		cluster.Status.BlueGreen = &openbaov1alpha1.BlueGreenStatus{
-			Phase:        openbaov1alpha1.PhaseIdle,
-			BlueRevision: blueRevision,
-			BlueImage:    resolveBlueImage(cluster, inferredImage),
-		}
-		return
-	}
-
-	if cluster.Status.BlueGreen.Phase != openbaov1alpha1.PhaseIdle {
-		if cluster.Status.BlueGreen.BlueReplicas == 0 {
-			name := resourceidentity.VoterStatefulSetName(cluster, cluster.Status.BlueGreen.BlueRevision)
-			sts := &appsv1.StatefulSet{}
-			if err := c.Get(ctx, types.NamespacedName{Namespace: cluster.Namespace, Name: name}, sts); err == nil && sts.Spec.Replicas != nil {
-				cluster.Status.BlueGreen.BlueReplicas = *sts.Spec.Replicas
+	bg := cluster.Status.BlueGreen
+	if bg != nil && bg.Phase != openbaov1alpha1.PhaseIdle {
+		if bg.BlueReplicas == 0 {
+			var set appsv1.StatefulSet
+			key := client.ObjectKey{Namespace: cluster.Namespace, Name: resourceidentity.VoterStatefulSetName(cluster, bg.BlueRevision)}
+			if err := c.Get(ctx, key, &set); err == nil && set.Spec.Replicas != nil && ownedServingSet(cluster, &set) != nil {
+				bg.BlueReplicas = *set.Spec.Replicas
 			}
 		}
 		return
 	}
-	if cluster.Status.BlueGreen.BlueRevision != "" && cluster.Status.CurrentVersion == cluster.Spec.Version {
+
+	pool := cluster.Status.ServingVoters()
+	if bg != nil && bg.BlueRevision != "" && cluster.Status.CurrentVersion == cluster.Spec.Version &&
+		(pool == nil || bg.BlueRevision == pool.Revision) {
 		return
 	}
-
-	if inferredRevision != "" && inferredRevision != cluster.Status.BlueGreen.BlueRevision {
-		logger.Info("Correcting BlueRevision from active pods", "from", cluster.Status.BlueGreen.BlueRevision, "to", inferredRevision)
-		cluster.Status.BlueGreen.BlueRevision = inferredRevision
+	revision, image, err := InferActiveRevisionFromPods(ctx, c, cluster)
+	if err != nil {
+		logger.Error(err, "Failed to read the serving voter publication")
 	}
-
-	if inferredImage != "" && (cluster.Status.BlueGreen.BlueImage == "" || cluster.Status.BlueGreen.BlueImage != inferredImage) {
-		logger.Info("Correcting BlueImage from active pods", "from", cluster.Status.BlueGreen.BlueImage, "to", inferredImage)
-		cluster.Status.BlueGreen.BlueImage = inferredImage
-		return
+	if bg == nil {
+		if revision == "" {
+			revision = portworkload.ResolveVoterTopology(cluster).BlueRevision
+		}
+		bg = &openbaov1alpha1.BlueGreenStatus{Phase: openbaov1alpha1.PhaseIdle}
+		cluster.Status.BlueGreen = bg
 	}
-
-	if strings.TrimSpace(cluster.Status.BlueGreen.BlueImage) == "" {
-		cluster.Status.BlueGreen.BlueImage = resolveBlueImage(cluster, "")
+	if pool != nil {
+		bg.BlueRevision, bg.BlueControllerRevision = pool.Revision, pool.ControllerRevision
+	} else if revision != "" {
+		bg.BlueRevision = revision
+	}
+	if image != "" || strings.TrimSpace(bg.BlueImage) == "" {
+		bg.BlueImage = resolveBlueImage(cluster, image)
 	}
 }
 

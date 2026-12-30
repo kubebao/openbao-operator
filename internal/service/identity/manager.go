@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strconv"
+	"strings"
 
 	"github.com/go-logr/logr"
 	corev1 "k8s.io/api/core/v1"
@@ -155,40 +156,25 @@ func (m *Manager) applyResource(ctx context.Context, obj client.Object, cluster 
 }
 
 func openBaoPodResourceNames(cluster *openbaov1alpha1.OpenBaoCluster, voters int32) []string {
-	voterReplicas := max(cluster.Spec.Replicas, voters)
-	if voterReplicas < 3 {
-		voterReplicas = 3
-	}
-
+	voterReplicas := max(cluster.Spec.Replicas, voters, 3)
+	topology := portworkload.ResolveVoterTopology(cluster)
 	prefixReplicaCounts := map[string]int32{
-		portworkload.StableVoterStatefulSetName(cluster): voterReplicas,
+		resourceidentity.VoterStatefulSetName(cluster, topology.ActiveRevision): voterReplicas,
 	}
-
-	if portworkload.EffectiveStrategy(cluster) == openbaov1alpha1.UpdateStrategyBlueGreen {
-		// Keep the original name authorized for initial BlueGreen bootstrap and
-		// RollingUpdate-to-BlueGreen transitions with an unrevisioned Blue.
+	if topology.BlueGreen {
+		// BlueGreen bootstrap and strategy transitions can retain the original name.
 		prefixReplicaCounts[cluster.Name] = voterReplicas
-		resolvedImage := cluster.Spec.Image
-		if resolvedImage == "" {
-			resolvedImage = constants.GetOpenBaoImage(cluster.Spec.Version)
-		}
-
-		blueRevision := ""
-		if cluster.Status.BlueGreen == nil {
-			blueRevision = portworkload.OpenBaoClusterRevision(cluster.Spec.Version, resolvedImage, cluster.Spec.Replicas)
-		} else {
-			blueRevision = cluster.Status.BlueGreen.BlueRevision
-		}
-		if blueRevision != "" {
-			prefixReplicaCounts[fmt.Sprintf("%s-%s", cluster.Name, blueRevision)] = voterReplicas
-		}
-
-		if cluster.Status.BlueGreen != nil && cluster.Status.BlueGreen.GreenRevision != "" {
-			prefixReplicaCounts[fmt.Sprintf("%s-%s", cluster.Name, cluster.Status.BlueGreen.GreenRevision)] = voterReplicas
+		if bg := cluster.Status.BlueGreen; bg != nil {
+			prefixReplicaCounts[resourceidentity.VoterStatefulSetName(cluster, topology.BlueRevision)] = voterReplicas
+			prefixReplicaCounts[resourceidentity.VoterStatefulSetName(cluster, strings.TrimSpace(bg.GreenRevision))] = voterReplicas
 		}
 	}
 
-	if readReplicas := readReplicaPodResourceCount(cluster); readReplicas > 0 {
+	readReplicas := portworkload.ReaderPodCount(cluster)
+	if readers := cluster.Status.ReadReplicas; readers != nil {
+		readReplicas = max(readReplicas, readers.RegisteredReplicas)
+	}
+	if readReplicas > 0 {
 		prefixReplicaCounts[resourceidentity.ReadReplicaStatefulSetName(cluster)] = readReplicas
 	}
 
@@ -203,23 +189,4 @@ func openBaoPodResourceNames(cluster *openbaov1alpha1.OpenBaoCluster, voters int
 		}
 	}
 	return names
-}
-
-func readReplicaPodResourceCount(cluster *openbaov1alpha1.OpenBaoCluster) int32 {
-	var replicas int32
-	if cluster.Spec.ReadReplicas != nil {
-		replicas = cluster.Spec.ReadReplicas.Replicas
-	}
-	if cluster.Status.ReadReplicas != nil {
-		if cluster.Status.ReadReplicas.DesiredReplicas > replicas {
-			replicas = cluster.Status.ReadReplicas.DesiredReplicas
-		}
-		if cluster.Status.ReadReplicas.ReadyReplicas > replicas {
-			replicas = cluster.Status.ReadReplicas.ReadyReplicas
-		}
-		if cluster.Status.ReadReplicas.RegisteredReplicas > replicas {
-			replicas = cluster.Status.ReadReplicas.RegisteredReplicas
-		}
-	}
-	return replicas
 }

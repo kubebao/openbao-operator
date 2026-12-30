@@ -13,6 +13,7 @@ import (
 	operatorerrors "github.com/kubebao/openbao-operator/internal/platform/errors"
 	portbackup "github.com/kubebao/openbao-operator/internal/port/backup"
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade"
 	snapshothelpers "github.com/kubebao/openbao-operator/internal/service/upgrade/snapshot"
 )
@@ -57,26 +58,20 @@ func (m *Manager) ensurePreUpgradeSnapshotJob(
 		if err != nil {
 			return nil, err
 		}
-		return m.buildSnapshotJob(ctx, cluster, jobName, "pre-upgrade", verifiedExecutorDigest)
+		return m.buildSnapshotJob(ctx, cluster, jobName, verifiedExecutorDigest)
 	}, "component", ComponentUpgradeSnapshot, "phase", "pre-upgrade")
 }
 
 // buildSnapshotJob creates a backup Job spec for upgrade snapshots.
-func (m *Manager) buildSnapshotJob(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, jobName, phase string, verifiedExecutorDigest string) (*batchv1.Job, error) {
-	// For Blue/Green upgrades, target the Blue (current active) StatefulSet.
-	// The pre-upgrade snapshot must capture the data from the currently running pods.
-	statefulSetName := cluster.Name
-	if cluster.Status.BlueGreen != nil && cluster.Status.BlueGreen.BlueRevision != "" {
-		statefulSetName = fmt.Sprintf("%s-%s", cluster.Name, cluster.Status.BlueGreen.BlueRevision)
-	}
-
+func (m *Manager) buildSnapshotJob(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, jobName, verifiedExecutorDigest string) (*batchv1.Job, error) {
+	const phase = "pre-upgrade"
 	job, err := m.backupRuntime.BuildPreUpgradeJob(ctx, cluster, portbackup.JobBuildOptions{
 		JobName:                jobName,
 		VerifiedExecutorDigest: verifiedExecutorDigest,
 		FilenamePrefix:         phase,
 		ClientConfig:           m.clientConfig,
 		Platform:               m.Platform,
-		TargetStatefulSetName:  statefulSetName,
+		TargetStatefulSetName:  portworkload.StableVoterStatefulSetName(cluster),
 	})
 
 	if err != nil {

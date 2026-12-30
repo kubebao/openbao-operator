@@ -85,6 +85,12 @@ func InferActiveRevisionFromPods(ctx context.Context, c client.Reader, cluster *
 		return "", "", fmt.Errorf("cluster is required")
 	}
 
+	// After registration the recorded selector is authoritative, even if a
+	// previous or candidate pool has more Ready Pods.
+	if pool := cluster.Status.ServingVoters(); pool != nil {
+		return observedServingImage(ctx, c, cluster, pool.Revision)
+	}
+
 	namespace, labels := client.InNamespace(cluster.Namespace), client.MatchingLabels(resourceidentity.Labels(cluster))
 	pods := &corev1.PodList{}
 	if err := c.List(ctx, pods, namespace, labels); err != nil {
@@ -178,6 +184,22 @@ func InferActiveRevisionFromPods(ctx context.Context, c client.Reader, cluster *
 	})
 
 	return candidates[0].rev, candidates[0].image, nil
+}
+
+func observedServingImage(ctx context.Context, reader client.Reader, cluster *openbaov1alpha1.OpenBaoCluster, revision string) (string, string, error) {
+	set, err := servingVoterSet(ctx, reader, cluster, portworkload.RecordedVoterTopology(cluster))
+	if err != nil || set == nil {
+		return revision, "", err
+	}
+	image := portworkload.OpenBaoContainerImage(&set.Spec.Template.Spec)
+	if reversedVoterImage(cluster, set) == "" {
+		return revision, image, nil
+	}
+	pods, err := servingVoterPods(ctx, reader, cluster, set)
+	if err != nil {
+		return revision, "", err
+	}
+	return revision, inferredBlueImageReference(cluster, set, pods, image), nil
 }
 
 // A return to BlueGreen can leave a new digest in the template while

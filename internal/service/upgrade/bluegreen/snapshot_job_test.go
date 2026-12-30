@@ -61,6 +61,31 @@ func (v *captureOperatorVerifier) Verify(_ context.Context, imageRef string, _ i
 	return v.digest, nil
 }
 
+func TestBuildSnapshotJob_SourceVoters(t *testing.T) {
+	scheme := newBlueGreenTestScheme(t)
+	cli := fake.NewClientBuilder().WithScheme(scheme).Build()
+	mgr := &Manager{backupRuntime: backup.NewUpgradeStrategyRuntime(cli, scheme)}
+	cluster := newPhaseMachineCluster()
+	cluster.Spec.Backup = &openbaov1alpha1.BackupSchedule{
+		Image:  "example.com/backup:v1",
+		Target: openbaov1alpha1.BackupTarget{Endpoint: "https://s3.example.com", Bucket: "bao"},
+	}
+	cluster.Status.BlueGreen = nil
+	cluster.Status.SetServingVoters(&openbaov1alpha1.VoterPoolIdentity{Revision: "promoted"})
+	job, err := mgr.buildSnapshotJob(t.Context(), cluster, "snapshot", "")
+	require.NoError(t, err)
+	env := corev1.EnvVar{Name: constants.EnvStatefulSetName, Value: cluster.Name + "-promoted"}
+	require.Contains(t, job.Spec.Template.Spec.Containers[0].Env, env)
+
+	cluster.Status.BlueGreen = &openbaov1alpha1.BlueGreenStatus{
+		Phase: openbaov1alpha1.PhaseCleanup, BlueRevision: "promoted", GreenRevision: "next",
+	}
+	cluster.Status.SetServingVoters(&openbaov1alpha1.VoterPoolIdentity{Revision: "next"})
+	job, err = mgr.buildSnapshotJob(t.Context(), cluster, "snapshot", "")
+	require.NoError(t, err)
+	require.Contains(t, job.Spec.Template.Spec.Containers[0].Env, env)
+}
+
 func TestBuildSnapshotJob_PodSecurityContext_Platform(t *testing.T) {
 	testScheme := runtime.NewScheme()
 	fakeClient := fake.NewClientBuilder().WithScheme(testScheme).Build()
@@ -96,7 +121,7 @@ func TestBuildSnapshotJob_PodSecurityContext_Platform(t *testing.T) {
 			Platform:      constants.PlatformOpenShift,
 			backupRuntime: backup.NewUpgradeStrategyRuntime(fakeClient, testScheme),
 		}
-		job, err := mgr.buildSnapshotJob(t.Context(), cluster, jobName, phase, image)
+		job, err := mgr.buildSnapshotJob(t.Context(), cluster, jobName, image)
 		require.NoError(t, err)
 
 		sc := job.Spec.Template.Spec.SecurityContext
@@ -119,7 +144,7 @@ func TestBuildSnapshotJob_PodSecurityContext_Platform(t *testing.T) {
 			Platform:      constants.PlatformKubernetes,
 			backupRuntime: backup.NewUpgradeStrategyRuntime(fakeClient, testScheme),
 		}
-		job, err := mgr.buildSnapshotJob(t.Context(), cluster, jobName, phase, image)
+		job, err := mgr.buildSnapshotJob(t.Context(), cluster, jobName, image)
 		require.NoError(t, err)
 
 		sc := job.Spec.Template.Spec.SecurityContext

@@ -86,6 +86,9 @@ func (m *Manager) handlePhaseDemotingBlue(ctx context.Context, logger logr.Logge
 		return outcome, err
 	}
 
+	// Commit routing and cleanup together. From here onward the operator
+	// must finish forward, even if the request changes or it restarts.
+	cluster.Status.SetServingVoters(&openbaov1alpha1.VoterPoolIdentity{Revision: cluster.Status.BlueGreen.GreenRevision})
 	return advance(openbaov1alpha1.PhaseCleanup), nil
 }
 

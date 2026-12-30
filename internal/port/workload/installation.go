@@ -18,14 +18,16 @@ func RepairAllowed(cluster *api.OpenBaoCluster) bool {
 		cluster.Annotations[constants.AnnotationRestoreHold] == "" &&
 		(cluster.Status.BreakGlass == nil || !cluster.Status.BreakGlass.Active) &&
 		(cluster.Status.OperationLock == nil || cluster.Status.OperationLock.Operation != api.ClusterOperationRestore) &&
-		servingPoolKnown(cluster)
+		ServingPoolKnown(cluster)
 }
 
-func servingPoolKnown(cluster *api.OpenBaoCluster) bool {
+// ServingPoolKnown requires an unambiguous serving name before reading or
+// repairing an established installation.
+func ServingPoolKnown(cluster *api.OpenBaoCluster) bool {
 	topology := RecordedVoterTopology(cluster)
 	bg := cluster.Status.BlueGreen
 	if bg == nil {
-		return !topology.BlueGreen
+		return !topology.BlueGreen || cluster.Status.ServingVoters() != nil
 	}
 	green := strings.TrimSpace(bg.GreenRevision)
 	if green == "" {

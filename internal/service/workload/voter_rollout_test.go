@@ -679,7 +679,7 @@ func TestVersionPrefixReviseHeldImage(t *testing.T) {
 }
 
 func TestVersionPrefixSingleVoterWithdrawal(t *testing.T) {
-	for _, name := range []string{"withdrawn", "prefix pending", "active upgrade", "operation lock", "old generation", "image change", "another owner", "retry hold", "pending scale"} {
+	for _, name := range []string{"withdrawn", "registered withdrawal", "prefix pending", "active upgrade", "operation lock", "old generation", "image change", "another owner", "retry hold", "pending scale"} {
 		t.Run(name, func(t *testing.T) {
 			m, c, sts, _ := voterTemplateFixture(t)
 			c.Spec.Replicas = 1
@@ -688,6 +688,8 @@ func TestVersionPrefixSingleVoterWithdrawal(t *testing.T) {
 			sts.Annotations[constants.AnnotationClusterGeneration] = strconv.FormatInt(c.Generation, 10)
 			delete(sts.Annotations, constants.AnnotationVoterRolloutTemplate)
 			switch name {
+			case "registered withdrawal":
+				c.Status.SetServingVoters(&openbaov1alpha1.VoterPoolIdentity{})
 			case "prefix pending":
 				c.Spec.Version = "v" + c.Status.CurrentVersion
 			case "active upgrade":
@@ -713,7 +715,7 @@ func TestVersionPrefixSingleVoterWithdrawal(t *testing.T) {
 			require.NoError(t, err)
 			require.NoError(t, m.client.Get(t.Context(), client.ObjectKeyFromObject(sts), sts))
 			want := int32(1)
-			if name == "withdrawn" {
+			if name == "withdrawn" || name == "registered withdrawal" {
 				want = 0
 			}
 			require.Equal(t, want, *sts.Spec.UpdateStrategy.RollingUpdate.Partition)

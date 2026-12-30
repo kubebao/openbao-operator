@@ -736,6 +736,8 @@ func (a recoveryAttempt) expectRolledBack(ctx context.Context, g Gomega) *openba
 	bg := live.Status.BlueGreen
 	g.Expect(bg.Phase).To(Equal(openbaov1alpha1.PhaseIdle))
 	g.Expect(bg.BlueRevision).To(Equal(a.started.Status.BlueGreen.BlueRevision))
+	g.Expect(live.Status.ServingVoters()).NotTo(BeNil())
+	g.Expect(live.Status.ServingVoters().Revision).To(Equal(bg.BlueRevision))
 	g.Expect(bg.GreenRevision).To(BeEmpty())
 	g.Expect(bg.RollbackStartTime).To(BeNil())
 	g.Expect(bg.JobFailureCount).To(BeZero())
@@ -2319,6 +2321,13 @@ var _ = Describe("Upgrade Strategies", Label("upgrade", "upgrades", "cluster", "
 				g.Expect(admin.Get(ctx, types.NamespacedName{Name: upgradeCluster.Name, Namespace: tenantNamespace}, updated)).To(Succeed())
 
 				currentPhase := updated.Status.BlueGreen.Phase
+				serving := updated.Status.BlueGreen.BlueRevision
+				if currentPhase == openbaov1alpha1.PhaseCleanup {
+					serving = updated.Status.BlueGreen.GreenRevision
+				}
+				if pool := updated.Status.ServingVoters(); pool == nil || pool.Revision != serving {
+					StopTrying("the serving voter pool disagrees with BlueGreen phase " + string(currentPhase)).Now()
+				}
 				if currentPhase == openbaov1alpha1.PhaseIdle && updated.Status.CurrentVersion == targetVersion {
 					return
 				}

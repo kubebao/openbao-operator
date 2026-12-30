@@ -797,6 +797,7 @@ _Appears in:_
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
+| `servingVoters` _[VoterPoolIdentity](#voterpoolidentity)_ | ServingVoters retains the serving pool across operations and strategy changes. |  | Optional: \{\} <br /> |
 | `installation` _[InstallationState](#installationstate)_ | Installation records the commitments needed to repair lost resources. |  | Optional: \{\} <br /> |
 | `rolledBackRevision` _string_ | RolledBackRevision prevents another attempt at the discarded Green<br />target until the request changes or an administrator requests a retry. |  | Pattern: `^[a-f0-9]\{16\}$` <br />Optional: \{\} <br /> |
 | `rolling` _[RollingPreparation](#rollingpreparation)_ | Rolling records the accepted workload and any pending recovery point. |  | Optional: \{\} <br /> |
@@ -3193,6 +3194,24 @@ _Appears in:_
 | --- | --- | --- | --- |
 | `minSyncDuration` _string_ | MinSyncDuration ensures the Green cluster stays healthy as a non-voter<br />for at least this duration before promotion (e.g., "5m"). |  | Optional: \{\} <br /> |
 | `prePromotionHook` _[ValidationHookConfig](#validationhookconfig)_ | PrePromotionHook specifies a Job template to run before promoting Green.<br />The job must complete successfully (exit 0) for promotion to proceed.<br />If the job fails, the operator either aborts or rolls back automatically<br />when blueGreen.autoRollback.onValidationFailure is enabled; otherwise it<br />holds for manual resolution.<br />The operator assigns the hook a stable identity for each upgrade attempt.<br />It does not recreate a missing Job after Job creation is committed. |  | Optional: \{\} <br /> |
+
+
+#### VoterPoolIdentity
+
+
+
+VoterPoolIdentity selects the pool that serves client traffic. A strategy
+change does not rename the pool.
+
+
+
+_Appears in:_
+- [ClusterControllerState](#clustercontrollerstate)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `revision` _string_ | Revision is the suffix of the serving StatefulSet name. An empty<br />suffix selects the original StatefulSet named after the cluster. |  |  |
+| `controllerRevision` _string_ | ControllerRevision identifies the source Pods when a strategy change<br />retains the original StatefulSet alongside a revisioned candidate. |  | Optional: \{\} <br /> |
 
 
 #### VoterStatus

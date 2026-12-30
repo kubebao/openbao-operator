@@ -94,7 +94,7 @@ func (v voterTemplate) matchesRequestedImage(cluster *api.OpenBaoCluster) bool {
 // same hold with a partition until another rollout takes ownership.
 func (v ServingVoters) RetainsPriorRevision(cluster *api.OpenBaoCluster) bool {
 	bg := cluster.Status.BlueGreen
-	if bg == nil || bg.Phase != api.PhaseIdle || cluster.Status.Upgrade != nil || v.StatefulSet == nil {
+	if (bg == nil && cluster.Status.ServingVoters() == nil) || (bg != nil && bg.Phase != api.PhaseIdle) || cluster.Status.Upgrade != nil || v.StatefulSet == nil {
 		return false
 	}
 	template := readVoterTemplate(v.StatefulSet)
@@ -187,17 +187,11 @@ func servingVoterSet(
 	ctx context.Context, reader client.Reader, cluster *api.OpenBaoCluster, topology portworkload.VoterTopology,
 ) (*appsv1.StatefulSet, error) {
 	bg := cluster.Status.BlueGreen
-	if bg == nil && cluster.Status.AcceptedUpgradeStrategy != api.UpdateStrategyRollingUpdate && cluster.Status.CurrentVersion == "" {
+	if bg == nil && cluster.Status.ServingVoters() == nil && cluster.Status.AcceptedUpgradeStrategy != api.UpdateStrategyRollingUpdate && cluster.Status.CurrentVersion == "" {
 		return bootstrapVoterSet(ctx, reader, cluster)
 	}
-	if bg == nil && topology.BlueGreen {
+	if !portworkload.ServingPoolKnown(cluster) {
 		return nil, nil
-	}
-	if bg != nil {
-		green := strings.TrimSpace(bg.GreenRevision)
-		if (green != "" && green == topology.BlueRevision) || (bg.Phase == api.PhaseCleanup && green == "") {
-			return nil, nil
-		}
 	}
 	name := resourceidentity.VoterStatefulSetName(cluster, topology.ActiveRevision)
 	if name == resourceidentity.ReadReplicaStatefulSetName(cluster) {

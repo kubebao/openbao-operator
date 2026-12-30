@@ -305,3 +305,39 @@ func TestUpdateBoundSnapshot(t *testing.T) {
 		})
 	}
 }
+
+// Kubernetes can reject the first status write after Green starts leading.
+// Replay the decision against a new read, preserving another writer's fields.
+func TestServingCutoverCommit(t *testing.T) {
+	for _, changed := range []bool{false, true} {
+		t.Run(map[bool]string{false: "workload observation", true: "different serving pool"}[changed], func(t *testing.T) {
+			before := promotionCluster()
+			before.Status.BlueGreen.Phase = api.PhaseDemotingBlue
+			before.Status.BlueGreen.Commitment.Promotion.Accepted = true
+			before.Status.SetServingVoters(&api.VoterPoolIdentity{ControllerRevision: "first"})
+			next := before.DeepCopy()
+			next.Status.BlueGreen.Phase = api.PhaseCleanup
+			next.Status.SetServingVoters(&api.VoterPoolIdentity{Revision: nextRevision})
+			live := before.DeepCopy()
+			live.Status.SetInstalledNetworkGrants([]string{"new-grant"})
+			if changed {
+				live.Status.SetServingVoters(&api.VoterPoolIdentity{Revision: "concurrent"})
+			}
+			writer := func(_ context.Context, _ *api.OpenBaoCluster, apply func(*api.OpenBaoCluster) error, _ adminops.OwnershipPolicy) error {
+				require.NoError(t, apply(before.DeepCopy()))
+				return apply(live)
+			}
+			err := CommitTransition(t.Context(), writer, before, next, ReconcileResult{BlueGreen: &BlueGreenObservation{}})
+			require.Equal(t, []string{"new-grant"}, live.Status.InstalledNetworkGrants())
+			if changed {
+				require.Error(t, err)
+				require.Equal(t, api.PhaseDemotingBlue, live.Status.BlueGreen.Phase)
+				require.Equal(t, "concurrent", live.Status.ServingVoters().Revision)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, api.PhaseCleanup, live.Status.BlueGreen.Phase)
+			require.Equal(t, next.Status.ServingVoters(), live.Status.ServingVoters())
+		})
+	}
+}

@@ -2,91 +2,53 @@ package cluster
 
 import (
 	"fmt"
+	"strings"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 )
 
-// ComputeRequiredDNSSANs calculates DNS names that should be included in server certificate SANs
-// based on cluster configuration and upgrade strategy status (e.g., Blue/Green revisions).
-// This function extracts upgrade-strategy-specific logic from the certificate manager,
-// allowing the cert manager to remain agnostic to upgrade strategy implementation details.
+// ComputeRequiredDNSSANs returns the additional server certificate names for
+// read replicas and revisioned voter pools, including a retained serving pool.
 func ComputeRequiredDNSSANs(cluster *openbaov1alpha1.OpenBaoCluster) []string {
-	if cluster == nil {
-		return nil
-	}
-
-	namespace := cluster.Namespace
-	clusterName := cluster.Name
-	replicas := cluster.Spec.Replicas
-
-	if namespace == "" || clusterName == "" {
+	if cluster == nil || cluster.Namespace == "" || cluster.Name == "" {
 		return nil
 	}
 
 	var dnsNames []string
-
-	readReplicaReplicas := readReplicaSANReplicaCount(cluster)
-	if readReplicaReplicas > 0 {
-		headlessServiceName := resourceidentity.HeadlessServiceName(cluster)
-		readReplicaStatefulSetName := resourceidentity.ReadReplicaStatefulSetName(cluster)
-		for i := int32(0); i < readReplicaReplicas; i++ {
-			podName := fmt.Sprintf("%s-%d", readReplicaStatefulSetName, i)
-			dnsNames = append(dnsNames,
-				fmt.Sprintf("%s.%s.%s.svc", podName, headlessServiceName, namespace),
-				fmt.Sprintf("%s.%s.%s.svc.cluster.local", podName, headlessServiceName, namespace),
-			)
+	headless := resourceidentity.HeadlessServiceName(cluster)
+	addPodNames := func(setName string, replicas int32) {
+		for ordinal := range replicas {
+			name := fmt.Sprintf("%s-%d.%s.%s.svc", setName, ordinal, headless, cluster.Namespace)
+			dnsNames = append(dnsNames, name, name+".cluster.local")
 		}
 	}
-
+	addPodNames(resourceidentity.ReadReplicaStatefulSetName(cluster), portworkload.ReaderPodCount(cluster))
 	if readReplicaServiceEnabled(cluster) {
-		readServiceName := resourceidentity.ReadReplicaServiceName(cluster)
-		dnsNames = append(dnsNames,
-			fmt.Sprintf("%s.%s.svc", readServiceName, namespace),
-			fmt.Sprintf("%s.%s.svc.cluster.local", readServiceName, namespace),
-		)
+		name := fmt.Sprintf("%s.%s.svc", resourceidentity.ReadReplicaServiceName(cluster), cluster.Namespace)
+		dnsNames = append(dnsNames, name, name+".cluster.local")
 	}
 
-	// For Blue/Green upgrades, explicitly add SANs for the revision-specific pod names.
-	// Wildcards like *.bluegreen-cluster.svc work for standard pods, but for Green pods
-	// like bluegreen-cluster-hash-0, we want to be explicit to ensure TLS validation works.
-	if cluster.Status.BlueGreen != nil {
-		revisions := []string{}
-		if cluster.Status.BlueGreen.BlueRevision != "" {
-			revisions = append(revisions, cluster.Status.BlueGreen.BlueRevision)
-		}
-		if cluster.Status.BlueGreen.GreenRevision != "" {
-			revisions = append(revisions, cluster.Status.BlueGreen.GreenRevision)
-		}
-
-		for _, rev := range revisions {
-			for i := int32(0); i < replicas; i++ {
-				podName := fmt.Sprintf("%s-%s-%d", clusterName, rev, i)
-				dnsNames = append(dnsNames,
-					fmt.Sprintf("%s.%s.%s.svc", podName, clusterName, namespace),
-					fmt.Sprintf("%s.%s.%s.svc.cluster.local", podName, clusterName, namespace),
-				)
-			}
-		}
+	voters := portworkload.RecordedVoterTopology(cluster)
+	source, candidate := voters.ActiveRevision, ""
+	sourceCount, candidateCount := cluster.Spec.Replicas, cluster.Spec.Replicas
+	if p := cluster.Status.Upgrade; p != nil && p.Inputs != nil {
+		sourceCount = max(sourceCount, p.Inputs.Replicas)
 	}
-
+	// Older clusters may record both pools before accepting a strategy.
+	if bg := cluster.Status.BlueGreen; bg != nil && (voters.BlueGreen || cluster.Status.AcceptedUpgradeStrategy == "") {
+		source, candidate = voters.BlueRevision, strings.TrimSpace(bg.GreenRevision)
+		sourceCount = max(sourceCount, bg.BlueReplicas)
+		candidateCount = max(candidateCount, bg.GreenReplicas)
+	}
+	if source != "" {
+		addPodNames(resourceidentity.VoterStatefulSetName(cluster, source), sourceCount)
+	}
+	if candidate != "" && candidate != source {
+		addPodNames(resourceidentity.VoterStatefulSetName(cluster, candidate), candidateCount)
+	}
 	return dnsNames
-}
-
-func readReplicaSANReplicaCount(cluster *openbaov1alpha1.OpenBaoCluster) int32 {
-	var replicas int32
-	if cluster.Spec.ReadReplicas != nil {
-		replicas = cluster.Spec.ReadReplicas.Replicas
-	}
-	if cluster.Status.ReadReplicas != nil {
-		if cluster.Status.ReadReplicas.DesiredReplicas > replicas {
-			replicas = cluster.Status.ReadReplicas.DesiredReplicas
-		}
-		if cluster.Status.ReadReplicas.ReadyReplicas > replicas {
-			replicas = cluster.Status.ReadReplicas.ReadyReplicas
-		}
-	}
-	return replicas
 }
 
 func readReplicaServiceEnabled(cluster *openbaov1alpha1.OpenBaoCluster) bool {

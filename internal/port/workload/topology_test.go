@@ -162,3 +162,35 @@ func TestSurvivingPoolNames(t *testing.T) {
 		})
 	}
 }
+
+func TestServingVoterIdentityOutlivesStrategy(t *testing.T) {
+	const promoted = "promoted"
+	c := &openbaov1alpha1.OpenBaoCluster{}
+	c.Name = "bao"
+	c.Status.Initialized = true
+	c.Status.AcceptedUpgradeStrategy = openbaov1alpha1.UpdateStrategyRollingUpdate
+	c.Status.SetServingVoters(&openbaov1alpha1.VoterPoolIdentity{Revision: promoted, ControllerRevision: "controller"})
+	if got := StableVoterStatefulSetName(c); got != "bao-promoted" || !IdlePromotion(c) {
+		t.Fatalf("rolling after promotion selected %s", got)
+	}
+	for _, strategy := range []openbaov1alpha1.UpdateStrategyType{openbaov1alpha1.UpdateStrategyRollingUpdate, openbaov1alpha1.UpdateStrategyBlueGreen} {
+		c.Status.AcceptedUpgradeStrategy = strategy
+		if got := ResolveVoterTopology(c); got.ActiveRevision != promoted || got.BlueRevision != promoted {
+			t.Fatalf("lost pool without upgrade progress under %s: %+v", strategy, got)
+		}
+	}
+	c.Status.BlueGreen = &openbaov1alpha1.BlueGreenStatus{
+		Phase: openbaov1alpha1.PhaseCleanup, BlueRevision: promoted, GreenRevision: "candidate",
+	}
+	if got := RecordedVoterTopology(c); got.ActiveRevision != promoted {
+		t.Fatalf("phase alone moved service to %s", got.ActiveRevision)
+	}
+	c.Status.SetServingVoters(&openbaov1alpha1.VoterPoolIdentity{Revision: "candidate"})
+	if got := RecordedVoterTopology(c); got.ActiveRevision != "candidate" || got.BlueRevision != promoted {
+		t.Fatalf("cutover discarded source or failed to switch: %+v", got)
+	}
+	c.Status.BlueGreen = nil
+	if got := StableVoterPodName(c, 1); got != "bao-candidate-1" {
+		t.Fatalf("retiring the old pool changed Pod identity: %s", got)
+	}
+}

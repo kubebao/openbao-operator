@@ -272,3 +272,27 @@ func TestBlueImageOnReturnWithRetainedVoters(t *testing.T) {
 		})
 	}
 }
+
+// Healthy Pods in another pool are not evidence of a completed cutover.
+func TestBlueRecoveryHonorsServingVoters(t *testing.T) {
+	for _, revision := range []string{"promoted", ""} {
+		t.Run("revision="+revision, func(t *testing.T) {
+			c := newMinimalCluster("bao", "tenant")
+			c.UID = "serving-installation"
+			c.Status.CurrentVersion = c.Spec.Version
+			c.Status.AcceptedUpgradeStrategy = openbaov1alpha1.UpdateStrategyBlueGreen
+			c.Status.SetServingVoters(&openbaov1alpha1.VoterPoolIdentity{Revision: revision, ControllerRevision: "serving-template"})
+			other := newRevisionInferenceStatefulSet(c, "leftover", "example.test/openbao:other", 1)
+			reader := revisionInferenceTestClient(t, other, newRevisionInferencePod(other, 0, true))
+			EnsureBlueGreenStatus(t.Context(), logr.Discard(), reader, c)
+			require.NotNil(t, c.Status.BlueGreen)
+			require.Equal(t, revision, c.Status.BlueGreen.BlueRevision)
+			require.Equal(t, "serving-template", c.Status.BlueGreen.BlueControllerRevision)
+			require.NotEqual(t, "example.test/openbao:other", c.Status.BlueGreen.BlueImage)
+			c.Spec.Version = "v" + c.Spec.Version
+			EnsureBlueGreenStatus(t.Context(), logr.Discard(), reader, c)
+			require.Equal(t, revision, c.Status.BlueGreen.BlueRevision)
+			require.NotEqual(t, "example.test/openbao:other", c.Status.BlueGreen.BlueImage)
+		})
+	}
+}

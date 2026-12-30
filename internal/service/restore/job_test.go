@@ -406,48 +406,23 @@ func TestBuildRestoreEnvVars_Force(t *testing.T) {
 	assert.Equal(t, "true", envMap[constants.EnvRestoreForce])
 }
 
-func TestBuildRestoreEnvVars_BlueGreenStatefulSetName(t *testing.T) {
-	restore := &openbaov1alpha1.OpenBaoRestore{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "test-restore",
-			Namespace: "default",
-		},
-		Spec: openbaov1alpha1.OpenBaoRestoreSpec{
-			Cluster: "test-cluster",
-			Source: openbaov1alpha1.RestoreSource{
-				Key: "backup.snap",
-				Target: openbaov1alpha1.BackupTarget{
-					Provider: constants.StorageProviderS3,
-					Endpoint: "https://s3.amazonaws.com",
-					Bucket:   "test-bucket",
-				},
-			},
-		},
+func TestBuildRestoreEnvVars_ServingVoters(t *testing.T) {
+	restore := &openbaov1alpha1.OpenBaoRestore{}
+	cluster := &openbaov1alpha1.OpenBaoCluster{ObjectMeta: metav1.ObjectMeta{Name: "test-cluster"}}
+	cluster.Status.AcceptedUpgradeStrategy = openbaov1alpha1.UpdateStrategyBlueGreen
+	cluster.Status.BlueGreen = &openbaov1alpha1.BlueGreenStatus{
+		Phase: openbaov1alpha1.PhaseSyncing, BlueRevision: "abc123", GreenRevision: "candidate",
 	}
+	assert.Contains(t, buildRestoreEnvVars(restore, cluster), corev1.EnvVar{Name: constants.EnvStatefulSetName, Value: "test-cluster-abc123"})
 
-	cluster := &openbaov1alpha1.OpenBaoCluster{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "test-cluster",
-			Namespace: "default",
-		},
-		Spec: openbaov1alpha1.OpenBaoClusterSpec{
-			Replicas: 3,
-		},
-		Status: openbaov1alpha1.OpenBaoClusterStatus{
-			BlueGreen: &openbaov1alpha1.BlueGreenStatus{
-				BlueRevision: "abc123",
-			},
-		},
-	}
+	cluster.Status.BlueGreen.Phase = openbaov1alpha1.PhaseCleanup
+	assert.Contains(t, buildRestoreEnvVars(restore, cluster), corev1.EnvVar{Name: constants.EnvStatefulSetName, Value: "test-cluster-candidate"})
 
-	envVars := buildRestoreEnvVars(restore, cluster)
-
-	envMap := make(map[string]string)
-	for _, env := range envVars {
-		envMap[env.Name] = env.Value
-	}
-
-	assert.Equal(t, "test-cluster-abc123", envMap[constants.EnvStatefulSetName])
+	cluster.Status.BlueGreen = nil
+	cluster.Status.AcceptedUpgradeStrategy = openbaov1alpha1.UpdateStrategyRollingUpdate
+	cluster.Status.SetServingVoters(&openbaov1alpha1.VoterPoolIdentity{Revision: "promoted"})
+	assert.Contains(t, buildRestoreEnvVars(restore, cluster), corev1.EnvVar{Name: constants.EnvStatefulSetName, Value: "test-cluster-promoted"})
+	require.Empty(t, restoreTargetStatefulSetName(nil))
 }
 
 func TestBuildRestoreEnvVars_S3Default(t *testing.T) {
