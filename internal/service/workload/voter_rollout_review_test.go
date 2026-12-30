@@ -55,6 +55,25 @@ func TestVoterRolloutFinishesBeforeDeferredReplicaAndTemplateChange(t *testing.T
 	require.EqualValues(t, 5, *sts.Spec.UpdateStrategy.RollingUpdate.Partition, "template B is locked for the requested count after template A finishes")
 }
 
+func TestVoterTemplateCorrectionRequiresAnOwnedVoter(t *testing.T) {
+	m, cluster, sts, _ := voterTemplateFixture(t)
+	pod := &corev1.Pod{}
+	require.NoError(t, m.reader.Get(t.Context(), client.ObjectKey{Namespace: cluster.Namespace, Name: "bao-2"}, pod))
+	pod.OwnerReferences[0].UID = sts.UID + "-previous"
+	require.NoError(t, m.client.Update(t.Context(), pod))
+	pod.Status.Conditions[0].Status = corev1.ConditionFalse
+	require.NoError(t, m.client.Status().Update(t.Context(), pod))
+
+	desired := sts.DeepCopy()
+	desired.Spec.Template.Annotations = map[string]string{"example.com/correction": "B"}
+	err := m.prepareVoterTemplateRollout(t.Context(), cluster, StatefulSetSpec{Pool: constants.LabelValueOpenBaoWorkloadPoolVoter}, sts, desired)
+	require.ErrorIs(t, err, portworkload.ErrVoterTemplateRolloutPending)
+	current := &appsv1.StatefulSet{}
+	require.NoError(t, m.reader.Get(t.Context(), client.ObjectKeyFromObject(sts), current))
+	require.Equal(t, sts.Spec.UpdateStrategy, current.Spec.UpdateStrategy)
+	require.NotContains(t, current.Annotations, constants.AnnotationVoterTemplateRepair)
+}
+
 func TestVoterTemplateCorrectionStagesWithoutRecreatingFromCurrentRevision(t *testing.T) {
 	for _, deferred := range []bool{false, true} {
 		t.Run(map[bool]string{false: "unready replacement", true: "deferred blue-green template"}[deferred], func(t *testing.T) {

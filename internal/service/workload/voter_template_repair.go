@@ -11,6 +11,7 @@ import (
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	recon "github.com/kubebao/openbao-operator/internal/platform/reconcile"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceapply"
+	"github.com/kubebao/openbao-operator/internal/platform/resourceownership"
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 )
 
@@ -26,7 +27,7 @@ func (m *Manager) requireVoterTemplateRepair(ctx context.Context, template voter
 		if err != nil {
 			return err
 		}
-		if pod == nil {
+		if pod == nil || pod.UID == "" || !resourceownership.IsStatefulSetPod(pod, sts) {
 			return portworkload.ErrVoterTemplateRolloutPending
 		}
 		if pod.DeletionTimestamp != nil || !portworkload.PodReady(pod) {
