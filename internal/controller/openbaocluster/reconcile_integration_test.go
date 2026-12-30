@@ -265,7 +265,11 @@ var _ = Describe("OpenBaoCluster Reconcile", func() {
 			Expect(available.Status).To(Equal(metav1.ConditionUnknown))
 			Expect(available.Reason).To(Equal("Unknown"))
 			Expect(available.ObservedGeneration).To(Equal(updated.Generation))
-			Expect(updated.Status.Voters).To(BeNil())
+			// Self-initialization publishes one voter before the first Pod starts.
+			Expect(updated.Status.Voters).NotTo(BeNil())
+			Expect(updated.Status.Voters.PublishedReplicas).To(HaveValue(Equal(int32(1))))
+			Expect(updated.Status.Voters.ReadyReplicas).To(BeNil())
+			Expect(updated.Status.Voters.UpdatedReplicas).To(BeNil())
 
 			degraded := meta.FindStatusCondition(updated.Status.Conditions, string(openbaov1alpha1.ConditionDegraded))
 			Expect(degraded).NotTo(BeNil())

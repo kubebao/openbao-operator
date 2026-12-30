@@ -163,10 +163,11 @@ var _ = Describe("OpenBaoCluster GitOps contract", func() {
 				Expect(got.ObservedGeneration).To(Equal(live.Generation))
 				Expect(got.Status).To(Equal(want), "%s: %s", kind, got.Message)
 			}
-			if ready == nil && current == metav1.ConditionUnknown {
+			if live.Spec.Paused {
 				Expect(live.Status.Voters).To(BeNil())
 			} else {
 				Expect(live.Status.Voters).NotTo(BeNil())
+				Expect(live.Status.Voters.PublishedReplicas).To(Equal(set.Spec.Replicas))
 				Expect(live.Status.Voters.ReadyReplicas).To(Equal(ready))
 				if current == metav1.ConditionUnknown {
 					Expect(live.Status.Voters.UpdatedReplicas).To(BeNil())
