@@ -104,20 +104,17 @@ func (m *Manager) patchUpgradeStatus(
 // A legacy cleanup request stays pending until the same write retires its
 // checkpoint. A changed target starts separately, and completion never restarts.
 func (m *Manager) clearRetiredUpgrade(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, retry string) error {
-	expected := cluster.Status.Upgrade.DeepCopy()
+	checkAttempt := retirementGuard(cluster, retry)
 	// Completion and cancellation bypass snapshot preparation. Retain the
 	// association before the queued upgrade can claim a generation-only Job.
 	if err := m.bindRecordedSnapshot(ctx, cluster); err != nil {
 		return err
 	}
 	if err := m.commitProgress(ctx, cluster, func(obj *openbaov1alpha1.OpenBaoCluster) error {
-		if !canRetireUpgrade(cluster, obj, expected) {
-			return rollingAttemptChanged()
+		if err := checkAttempt(obj); err != nil {
+			return err
 		}
 		if retry != "" {
-			if legacyCleanupRetry(obj) != retry {
-				return rollingAttemptChanged()
-			}
 			if err := (upgrade.RequestAcknowledgements{Retry: retry}).ApplyTo(cluster.Status.UpgradeRequests, &obj.Status); err != nil {
 				return rollingAttemptChanged()
 			}
@@ -133,10 +130,18 @@ func (m *Manager) clearRetiredUpgrade(ctx context.Context, cluster *openbaov1alp
 	return nil
 }
 
-func canRetireUpgrade(cluster, live *openbaov1alpha1.OpenBaoCluster, expected *openbaov1alpha1.UpgradeProgress) bool {
-	return expected != nil && portworkload.CurrentRollingRequest(cluster, live) &&
-		equality.Semantic.DeepEqual(live.Status.Upgrade, expected) &&
-		(expected.CompletedAt == nil || live.Status.CurrentVersion == expected.TargetVersion)
+// The same attempt must still own the reservation before we retire its
+// last worker or forget its checkpoint. The lock can be acquired in between.
+func retirementGuard(cluster *openbaov1alpha1.OpenBaoCluster, retry string) func(*openbaov1alpha1.OpenBaoCluster) error {
+	expected := cluster.Status.Upgrade.DeepCopy()
+	return func(live *openbaov1alpha1.OpenBaoCluster) error {
+		if expected == nil || !portworkload.CurrentRollingRequest(cluster, live) ||
+			!equality.Semantic.DeepEqual(live.Status.Upgrade, expected) || legacyCleanupRetry(live) != retry ||
+			(expected.CompletedAt != nil && live.Status.CurrentVersion != expected.TargetVersion) {
+			return rollingAttemptChanged()
+		}
+		return nil
+	}
 }
 
 func rollingAttemptChanged() error {

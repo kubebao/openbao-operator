@@ -111,17 +111,17 @@ func metricsFor(c *openbaov1alpha1.OpenBaoCluster) *upgrade.Metrics {
 	return upgrade.NewMetrics(c.Namespace, c.Name)
 }
 
-// Reconcile ensures upgrades progress safely for the given OpenBaoCluster.
-//
-// The upgrade state machine follows these phases:
-//  1. Detection: Check if upgrade is needed or if we're resuming an existing one
-//  2. Pre-upgrade Validation: Validate version, check cluster health
-//  3. Initialize Upgrade: Set up upgrade state, lock StatefulSet partition
-//  4. Pod-by-Pod Update: Step down leader if needed, update each pod in reverse ordinal order
-//  5. Finalization: Clear upgrade state, update current version
-//
-// Returns the reconcile result for follow-up scheduling along with any error.
+// Reconcile advances the selected rolling upgrade. The BlueGreen workflow
+// must persist any break-glass acknowledgement before rolling can resume.
 func (m *Manager) Reconcile(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) (outcome upgrade.ReconcileResult, err error) {
+	hold := cluster.Status.BreakGlass
+	if !cluster.Status.Initialized || (hold != nil && hold.Active) {
+		outcome.RequeueAfter = constants.RequeueStandard
+		return outcome, nil
+	}
+	if portworkload.EffectiveStrategy(cluster) != openbaov1alpha1.UpdateStrategyRollingUpdate {
+		return outcome, nil
+	}
 	outcome.Result, err = m.reconcile(ctx, logger, cluster, &outcome.Acknowledgements)
 	if errors.Is(err, errSnapshotPending) {
 		outcome.Result = recon.Result{RequeueAfter: constants.RequeueShort}
@@ -136,16 +136,6 @@ func (m *Manager) reconcile(ctx context.Context, logger logr.Logger, cluster *op
 		"statusVersion", cluster.Status.CurrentVersion,
 	)
 
-	if !cluster.Status.Initialized {
-		return recon.Result{RequeueAfter: constants.RequeueStandard}, nil
-	}
-	if portworkload.EffectiveStrategy(cluster) != openbaov1alpha1.UpdateStrategyRollingUpdate {
-		return recon.Result{}, nil
-	}
-	if hold := cluster.Status.BreakGlass; hold != nil && hold.Active && cluster.Spec.BreakGlassAck != hold.Nonce {
-		logger.Info("Upgrade paused for break glass", "reason", hold.Reason)
-		return recon.Result{RequeueAfter: constants.RequeueStandard}, nil
-	}
 	if progress := cluster.Status.Upgrade; progress != nil && progress.CompletedAt != nil {
 		return m.finishPublishedUpgrade(ctx, logger, cluster)
 	}

@@ -22,26 +22,19 @@ import (
 // An older controller could advance after leadership moved while the Job
 // was still running. A subsequent replica edit does not retire that Job.
 func attemptOrdinals(progress *api.UpgradeProgress) []int32 {
-	seen := make(map[int32]struct{})
-	ordinals := make([]int32, 0, 1+len(progress.CompletedPods))
-	add := func(ordinal int32) {
-		if ordinal < 0 {
-			return
-		}
-		if _, ok := seen[ordinal]; ok {
-			return
-		}
-		seen[ordinal] = struct{}{}
-		ordinals = append(ordinals, ordinal)
-	}
-
+	seen := make(map[int32]bool)
+	ordinals := make([]int32, 0, len(progress.CompletedPods)+1)
 	if progress.CurrentPartition > 0 {
-		add(progress.CurrentPartition - 1)
+		target := progress.CurrentPartition - 1
+		ordinals = append(ordinals, target)
+		seen[target] = true
 	}
 	for _, ordinal := range progress.CompletedPods {
-		add(ordinal)
+		if ordinal >= 0 && !seen[ordinal] {
+			seen[ordinal] = true
+			ordinals = append(ordinals, ordinal)
+		}
 	}
-
 	return ordinals
 }
 
@@ -130,12 +123,7 @@ func (m *Manager) retireStepDownJobs(ctx context.Context, logger logr.Logger, cl
 
 func (m *Manager) retireStepDownJob(ctx context.Context, logger logr.Logger, cluster *api.OpenBaoCluster, job *batchv1.Job) error {
 	progress := cluster.Status.Upgrade
-	checkAttempt := func(live *api.OpenBaoCluster) error {
-		if !canRetireUpgrade(cluster, live, progress) || legacyCleanupRetry(live) != legacyCleanupRetry(cluster) {
-			return rollingAttemptChanged()
-		}
-		return nil
-	}
+	checkAttempt := retirementGuard(cluster, legacyCleanupRetry(cluster))
 	// Completion runs before normal lock acquisition. A restore may have
 	// taken over the lock since the controller recorded the checkpoint.
 	if progress.CompletedAt != nil && !core.IsUpgradeOperationLockHeldByUs(cluster.Status.OperationLock) {
@@ -160,12 +148,13 @@ func (m *Manager) retireStepDownJob(ctx context.Context, logger logr.Logger, clu
 		if !core.IsUpgradeOperationLockHeldByUs(live.Status.OperationLock) {
 			return rollingAttemptChanged()
 		}
-		if err := m.client.Delete(ctx, job, client.Preconditions{UID: &job.UID, ResourceVersion: &job.ResourceVersion},
-			client.PropagationPolicy(metav1.DeletePropagationForeground)); err != nil && !apierrors.IsNotFound(err) {
-			if apierrors.IsConflict(err) {
-				return operatorerrors.WrapTransientKubernetesAPI(fmt.Errorf("step-down Job changed before retirement: %w", err))
-			}
-			return fmt.Errorf("failed to retire step-down Job %s/%s: %w", cluster.Namespace, job.Name, err)
+		err := m.client.Delete(ctx, job, client.Preconditions{UID: &job.UID, ResourceVersion: &job.ResourceVersion},
+			client.PropagationPolicy(metav1.DeletePropagationForeground))
+		if apierrors.IsConflict(err) {
+			return operatorerrors.WrapTransientKubernetesAPI(fmt.Errorf("step-down Job changed before retirement: %w", err))
+		}
+		if err := client.IgnoreNotFound(err); err != nil {
+			return fmt.Errorf("failed to retire step-down Job %s: %w", jobKey, err)
 		}
 	}
 	if err := m.jobReader().Get(ctx, jobKey, &batchv1.Job{}); !apierrors.IsNotFound(err) {

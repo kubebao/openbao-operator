@@ -796,16 +796,15 @@ func TestReconcile_SkipsBlueGreenStrategy(t *testing.T) {
 	}
 }
 
-func TestReconcile_HaltsDuringBreakGlassWithoutAck(t *testing.T) {
+func TestReconcile_WaitsForBreakGlassRelease(t *testing.T) {
 	cluster := &openbaov1alpha1.OpenBaoCluster{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      "test-cluster",
 			Namespace: "default",
 		},
 		Spec: openbaov1alpha1.OpenBaoClusterSpec{
-			Version:       "2.5.0",
-			Replicas:      3,
-			BreakGlassAck: "stale-ack",
+			Version:  "2.5.0",
+			Replicas: 3,
 		},
 		Status: openbaov1alpha1.OpenBaoClusterStatus{
 			Initialized:    true,
@@ -818,13 +817,16 @@ func TestReconcile_HaltsDuringBreakGlassWithoutAck(t *testing.T) {
 	}
 
 	m := &Manager{}
-	result, err := m.Reconcile(context.Background(), testLogger(), cluster)
+	for _, ack := range []string{"stale-ack", "expected-ack"} {
+		cluster.Spec.BreakGlassAck = ack
+		result, err := m.Reconcile(t.Context(), testLogger(), cluster)
 
-	if err != nil {
-		t.Fatalf("Reconcile() error = %v, want nil", err)
-	}
-	if result.RequeueAfter != constants.RequeueStandard {
-		t.Fatalf("Reconcile() RequeueAfter = %v, want %v", result.RequeueAfter, constants.RequeueStandard)
+		if err != nil {
+			t.Fatalf("Reconcile() error = %v, want nil", err)
+		}
+		if result.RequeueAfter != constants.RequeueStandard {
+			t.Fatalf("Reconcile() RequeueAfter = %v, want %v", result.RequeueAfter, constants.RequeueStandard)
+		}
 	}
 }
 
