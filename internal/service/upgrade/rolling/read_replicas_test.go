@@ -38,12 +38,9 @@ func TestEnsureReadReplicaPoolReadyForRollingUpgrade_SkipsWhenReadReplicasAreNot
 	c := fake.NewClientBuilder().WithScheme(scheme).Build()
 	mgr := newManagerWithClientFactory(c, scheme, backup.NewUpgradeStrategyRuntime(c, scheme), rollingTestClientFactory(), nil)
 
-	result, waiting, err := mgr.ensureReadReplicaPoolReadyForRollingUpgrade(context.Background(), testr.New(t), cluster)
+	result, err := mgr.ensureReadReplicaPoolReadyForRollingUpgrade(context.Background(), testr.New(t), cluster)
 	if err != nil {
 		t.Fatalf("ensureReadReplicaPoolReadyForRollingUpgrade() error = %v", err)
-	}
-	if waiting {
-		t.Fatalf("waiting = true, want false")
 	}
 	if result.RequeueAfter != 0 {
 		t.Fatalf("RequeueAfter = %v, want 0", result.RequeueAfter)
@@ -60,12 +57,9 @@ func TestEnsureReadReplicaPoolReadyForRollingUpgrade_WaitsForStatefulSetConverge
 	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(publishedVoters(cluster), readSTS).Build()
 	mgr := newManagerWithClientFactory(c, scheme, backup.NewUpgradeStrategyRuntime(c, scheme), rollingTestClientFactory(), nil)
 
-	result, waiting, err := mgr.ensureReadReplicaPoolReadyForRollingUpgrade(context.Background(), testr.New(t), cluster)
+	result, err := mgr.ensureReadReplicaPoolReadyForRollingUpgrade(context.Background(), testr.New(t), cluster)
 	if err != nil {
 		t.Fatalf("ensureReadReplicaPoolReadyForRollingUpgrade() error = %v", err)
-	}
-	if !waiting {
-		t.Fatalf("waiting = false, want true")
 	}
 	if result.RequeueAfter != constants.RequeueShort {
 		t.Fatalf("RequeueAfter = %v, want %v", result.RequeueAfter, constants.RequeueShort)
@@ -83,12 +77,9 @@ func TestEnsureReadReplicaPoolReadyForRollingUpgrade_WaitsForPodHealth(t *testin
 	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(publishedVoters(cluster), readSTS, pod0, pod1, caSecret).Build()
 	mgr := newManagerWithClientFactory(c, scheme, backup.NewUpgradeStrategyRuntime(c, scheme), unhealthyReadReplicaClientFactory(), nil)
 
-	result, waiting, err := mgr.ensureReadReplicaPoolReadyForRollingUpgrade(context.Background(), testr.New(t), cluster)
+	result, err := mgr.ensureReadReplicaPoolReadyForRollingUpgrade(context.Background(), testr.New(t), cluster)
 	if err != nil {
 		t.Fatalf("ensureReadReplicaPoolReadyForRollingUpgrade() error = %v", err)
-	}
-	if !waiting {
-		t.Fatalf("waiting = false, want true")
 	}
 	if result.RequeueAfter != constants.RequeueShort {
 		t.Fatalf("RequeueAfter = %v, want %v", result.RequeueAfter, constants.RequeueShort)
@@ -106,12 +97,9 @@ func TestEnsureReadReplicaPoolReadyForRollingUpgrade_SucceedsWhenReadPoolConverg
 	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(publishedVoters(cluster), readSTS, pod0, pod1, caSecret).Build()
 	mgr := newManagerWithClientFactory(c, scheme, backup.NewUpgradeStrategyRuntime(c, scheme), rollingTestClientFactory(), nil)
 
-	result, waiting, err := mgr.ensureReadReplicaPoolReadyForRollingUpgrade(context.Background(), testr.New(t), cluster)
+	result, err := mgr.ensureReadReplicaPoolReadyForRollingUpgrade(context.Background(), testr.New(t), cluster)
 	if err != nil {
 		t.Fatalf("ensureReadReplicaPoolReadyForRollingUpgrade() error = %v", err)
-	}
-	if waiting {
-		t.Fatalf("waiting = true, want false")
 	}
 	if result.RequeueAfter != 0 {
 		t.Fatalf("RequeueAfter = %v, want 0", result.RequeueAfter)
@@ -254,9 +242,9 @@ func TestReadReplicaConvergenceBeforeVoterRelease(t *testing.T) {
 			tc.change(sts, pod)
 			c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(publishedVoters(cluster), sts, pod, testClusterCASecret(cluster)).Build()
 			mgr := newManagerWithClientFactory(c, scheme, backup.NewUpgradeStrategyRuntime(c, scheme), rollingTestClientFactory(), nil)
-			result, waiting, err := mgr.ensureReadReplicaPoolReadyForRollingUpgrade(t.Context(), testr.New(t), cluster)
-			if err != nil || !waiting || result.RequeueAfter <= 0 {
-				t.Fatalf("expected to hold voters, got result %+v waiting %v error %v", result, waiting, err)
+			result, err := mgr.ensureReadReplicaPoolReadyForRollingUpgrade(t.Context(), testr.New(t), cluster)
+			if err != nil || result.RequeueAfter != constants.RequeueShort {
+				t.Fatalf("expected to hold voters, got result %+v error %v", result, err)
 			}
 		})
 	}

@@ -23,8 +23,18 @@ func (m *Manager) reconcileUpgradeExecution(
 	metrics *upgrade.Metrics,
 	strategy string,
 ) (recon.Result, error) {
-	// Pod checks can change the partition, step-down time or failure in place.
+	// The accepted clock includes the reader rollout. A lost
+	// publication cannot extend the attempt indefinitely.
 	observed := cluster.Status.Upgrade.DeepCopy()
+	if result, err := m.ensureReadReplicaPoolReadyForRollingUpgrade(ctx, logger, cluster); result.RequeueAfter > 0 || err != nil {
+		if timeout := failUpgradeIfStartedTimeout(cluster, readerPublicationTimeout(cluster)); timeout != nil {
+			m.recordUpgradeFailure(ctx, logger, cluster, observed, metrics, strategy,
+				upgrade.ReasonPodNotReady, timeout.Error(), "Failed to persist reader timeout")
+			return recon.Result{}, errors.Join(timeout, err)
+		}
+		return result, err
+	}
+
 	podStartTime := time.Now()
 	readyToFinalize, err := m.performPodByPodUpgrade(ctx, logger, cluster, metrics)
 	if err != nil {

@@ -168,7 +168,7 @@ func (m *Manager) reconcile(ctx context.Context, logger logr.Logger, cluster *op
 		return result, err
 	}
 
-	if result, done, err := m.prepareUpgradeExecution(ctx, logger, cluster, metrics, strategy, decision); done || err != nil {
+	if result, err := m.prepareUpgradeExecution(ctx, logger, cluster, metrics, strategy, decision); result.RequeueAfter > 0 || err != nil {
 		return result, err
 	}
 

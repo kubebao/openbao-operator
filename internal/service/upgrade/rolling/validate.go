@@ -22,12 +22,8 @@ func (m *Manager) validateUpgrade(ctx context.Context, logger logr.Logger, clust
 	// narrower gate so the target pod can be temporarily unavailable while the
 	// controller waits for it to recover or time out.
 	progress := cluster.Status.Upgrade
-	if progress == nil {
-		return m.verifyClusterHealth(ctx, logger, cluster)
-	}
-
-	if cluster.Spec.Upgrade != nil && cluster.Spec.Upgrade.PreUpgradeSnapshot &&
-		progress.PreUpgradeSnapshotJobName == "" {
+	if progress != nil && progress.PreUpgradeSnapshotJobName == "" &&
+		cluster.Spec.Upgrade != nil && cluster.Spec.Upgrade.PreUpgradeSnapshot {
 		held, err := m.snapshotBeforeFirstRelease(ctx, cluster)
 		if err != nil {
 			return err

@@ -6,6 +6,7 @@ import (
 	"fmt"
 
 	"github.com/go-logr/logr"
+	appsv1 "k8s.io/api/apps/v1"
 	"k8s.io/apimachinery/pkg/util/uuid"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -28,61 +29,52 @@ func (m *Manager) prepareUpgradeExecution(
 	metrics *upgrade.Metrics,
 	strategy string,
 	decision upgradeDecision,
-) (recon.Result, bool, error) {
+) (recon.Result, error) {
 	if err := m.applyUpgradeDecision(ctx, logger, cluster, decision); err != nil {
 		if errors.Is(err, errRetrySnapshotPending) {
-			return recon.Result{RequeueAfter: constants.RequeueShort}, true, nil
+			return recon.Result{RequeueAfter: constants.RequeueShort}, nil
 		}
-		return recon.Result{}, false, err
+		return recon.Result{}, err
 	}
 
 	if decision.action == upgradeRetarget {
 		// Retiring the old attempt invalidates the workload assessment.
-		return recon.Result{RequeueAfter: constants.RequeueShort}, true, nil
+		return recon.Result{RequeueAfter: constants.RequeueShort}, nil
 	}
 	// Resume validation can record a timeout on the checkpoint.
 	observed := cluster.Status.Upgrade.DeepCopy()
 	if err := m.ensureUpgradePrerequisites(ctx, logger, cluster); err != nil {
-		return recon.Result{}, false, m.handlePreStartUpgradeFailure(ctx, logger, cluster, observed, err)
+		return recon.Result{}, m.handlePreStartUpgradeFailure(ctx, logger, cluster, observed, err)
 	}
 
 	snapshotJob, ready, err := m.prepareRollingSnapshot(ctx, logger, cluster)
 	if err != nil {
-		return recon.Result{}, false, err
+		return recon.Result{}, err
 	}
 	if !ready {
 		logger.Info("Pre-upgrade snapshot in progress, waiting...")
-		return recon.Result{RequeueAfter: constants.RequeueShort}, true, nil
+		return recon.Result{RequeueAfter: constants.RequeueShort}, nil
 	}
 
-	if cluster.Status.Upgrade == nil {
+	if decision.action == upgradeStart {
 		result, err := m.publishCandidate(ctx, logger, cluster)
 		if err != nil || result.RequeueAfter > 0 {
-			return result, true, err
+			return result, err
 		}
 	}
 
-	if err := m.startUpgradeExecutionIfNeeded(ctx, logger, cluster, metrics, strategy, snapshotJob); err != nil {
-		if errors.Is(err, errPartitionRetry) && m.candidate != nil && cluster.Status.Upgrade == nil && !operatorerrors.IsTransientKubernetesAPI(err) {
-			logger.Info("Waiting for the published voter revision", "reason", err.Error())
-			return recon.Result{RequeueAfter: constants.RequeueShort}, true, nil
-		}
-		return recon.Result{}, false, err
+	err = m.startUpgradeExecutionIfNeeded(ctx, logger, cluster, metrics, strategy, snapshotJob)
+	if decision.action == upgradeStart && errors.Is(err, errPartitionRetry) && !operatorerrors.IsTransientKubernetesAPI(err) {
+		logger.Info("Waiting for the published voter revision", "reason", err.Error())
+		return recon.Result{RequeueAfter: constants.RequeueShort}, nil
+	}
+	if err != nil {
+		return recon.Result{}, err
 	}
 
-	m.recordInProgressMetrics(metrics, cluster)
-	result, waiting, err := m.ensureReadReplicaPoolReadyForRollingUpgrade(ctx, logger, cluster)
-	if waiting || err != nil {
-		// The accepted clock also runs while waiting for the two pools
-		// to agree. A lost publication cannot extend it indefinitely.
-		observed = cluster.Status.Upgrade.DeepCopy()
-		if timeout := failUpgradeIfStartedTimeout(cluster, readerPublicationTimeout(cluster)); timeout != nil {
-			m.recordUpgradeFailure(ctx, logger, cluster, observed, metrics, strategy,
-				upgrade.ReasonPodNotReady, timeout.Error(), "Failed to persist reader timeout")
-			return recon.Result{}, false, errors.Join(timeout, err)
-		}
-	}
-	return result, waiting, err
+	p := cluster.Status.Upgrade
+	upgrade.SetRunningProgressMetrics(metrics, portworkload.RollingVoters(cluster, nil), len(p.CompletedPods), p.CurrentPartition)
+	return recon.Result{}, nil
 }
 
 // A Ready Pod can still be a non-voter or a lagging Raft peer. Verify
@@ -109,28 +101,29 @@ func (m *Manager) checkCandidate(ctx context.Context, logger logr.Logger, cluste
 }
 
 func (m *Manager) publishCandidate(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) (recon.Result, error) {
-	retry := recon.Result{RequeueAfter: constants.RequeueShort}
-	if m.candidate == nil || m.candidate.Publish == nil || m.candidate.Voters == nil {
-		return retry, nil
+	live, err := m.readRollingStart(ctx, cluster)
+	if err != nil && !errors.Is(err, errPartitionRetry) {
+		return recon.Result{}, err
 	}
-	live := &openbaov1alpha1.OpenBaoCluster{}
-	if err := m.jobReader().Get(ctx, client.ObjectKeyFromObject(cluster), live); err != nil {
-		return recon.Result{}, fmt.Errorf("refresh cluster before publication: %w", err)
-	}
-	if !core.IsUpgradeOperationLockHeldByUs(live.Status.OperationLock) || confirmRollingStart(cluster, live) != nil {
-		return retry, nil
+	if err != nil || !core.IsUpgradeOperationLockHeldByUs(live.Status.OperationLock) {
+		return recon.Result{RequeueAfter: constants.RequeueShort}, nil
 	}
 	return m.candidate.Publish(ctx, logger, live)
+}
+
+func (m *Manager) readRollingStart(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster) (*openbaov1alpha1.OpenBaoCluster, error) {
+	live := &openbaov1alpha1.OpenBaoCluster{}
+	if err := m.jobReader().Get(ctx, client.ObjectKeyFromObject(cluster), live); err != nil {
+		return nil, fmt.Errorf("confirm rolling upgrade start: %w", err)
+	}
+	return live, confirmRollingStart(cluster, live)
 }
 
 func (m *Manager) ensureUpgradePrerequisites(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) error {
 	if err := upgrade.EnsureUpgradeServiceAccount(ctx, m.client, cluster, constants.FieldOwnerOpenBaoOperator); err != nil {
 		return fmt.Errorf("failed to ensure upgrade ServiceAccount: %w", err)
 	}
-	if err := m.validateUpgrade(ctx, logger, cluster); err != nil {
-		return err
-	}
-	return nil
+	return m.validateUpgrade(ctx, logger, cluster)
 }
 
 func (m *Manager) handlePreStartUpgradeFailure(
@@ -158,6 +151,24 @@ func (m *Manager) handlePreStartUpgradeFailure(
 	)
 }
 
+// Read the workload before checking the request. A later partition
+// write must conflict with the optimistic patch in lockUpgrade.
+func (m *Manager) publishedVotersForStart(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster) (*appsv1.StatefulSet, int32, error) {
+	sts, replicas, err := m.getVoterRolloutStatefulSet(ctx, cluster)
+	if err != nil {
+		return nil, 0, err
+	}
+	// Wait for the StatefulSet controller to observe the published template.
+	if m.candidate != nil && (m.candidate.Voters == nil || sts.UID != m.candidate.Voters.UID || !statefulSetTemplateCurrent(sts, cluster)) {
+		return nil, 0, fmt.Errorf("%w: waiting for the published voter revision", errPartitionRetry)
+	}
+	if replicas != portworkload.RollingVoters(cluster, sts) {
+		return nil, 0, fmt.Errorf("%w: waiting for the requested voter growth", errPartitionRetry)
+	}
+	_, err = m.readRollingStart(ctx, cluster)
+	return sts, replicas, err
+}
+
 func (m *Manager) startUpgradeExecutionIfNeeded(
 	ctx context.Context,
 	logger logr.Logger,
@@ -168,28 +179,11 @@ func (m *Manager) startUpgradeExecutionIfNeeded(
 	if cluster.Status.Upgrade != nil {
 		return m.recordResumedSnapshot(ctx, cluster, snapshotJob)
 	}
-	sts, replicas, err := m.getVoterRolloutStatefulSet(ctx, cluster)
+	sts, replicas, err := m.publishedVotersForStart(ctx, cluster)
 	if err != nil {
 		return err
 	}
-	// Wait for the StatefulSet controller to observe the published template.
-	if m.candidate != nil && (m.candidate.Voters == nil || sts.UID != m.candidate.Voters.UID || !statefulSetTemplateCurrent(sts, cluster)) {
-		return fmt.Errorf("%w: waiting for the published voter revision", errPartitionRetry)
-	}
-	if replicas != portworkload.RollingVoters(cluster, sts) {
-		return fmt.Errorf("%w: waiting for the requested voter growth", errPartitionRetry)
-	}
 	inputs := attemptInputs(cluster, replicas)
-	// A stale start must not raise the partition of an active upgrade. Read
-	// the cluster after the workload so a later partition write conflicts
-	// with the optimistic patch below.
-	live := &openbaov1alpha1.OpenBaoCluster{}
-	if err := m.jobReader().Get(ctx, client.ObjectKeyFromObject(cluster), live); err != nil {
-		return fmt.Errorf("%w: confirm rolling upgrade start: %w", errPartitionRetry, err)
-	}
-	if err := confirmRollingStart(cluster, live); err != nil {
-		return err
-	}
 	executionID := string(uuid.NewUUID())
 	if replicas > 1 {
 		executionID = m.newRollingPublicationID(sts, cluster, executionID)
@@ -267,18 +261,4 @@ func (m *Manager) applyUpgradeDecision(ctx context.Context, logger logr.Logger, 
 		return nil
 	}
 	return fmt.Errorf("unknown rolling upgrade action %q", decision.action)
-}
-
-func (m *Manager) recordInProgressMetrics(metrics *upgrade.Metrics, cluster *openbaov1alpha1.OpenBaoCluster) {
-	if cluster.Status.Upgrade == nil {
-		upgrade.SetRunningProgressMetrics(metrics, cluster.Spec.Replicas, 0, 0)
-		return
-	}
-
-	upgrade.SetRunningProgressMetrics(
-		metrics,
-		portworkload.RollingVoters(cluster, nil),
-		len(cluster.Status.Upgrade.CompletedPods),
-		cluster.Status.Upgrade.CurrentPartition,
-	)
 }

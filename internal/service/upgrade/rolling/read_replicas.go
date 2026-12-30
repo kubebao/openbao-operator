@@ -23,26 +23,20 @@ func (m *Manager) ensureReadReplicaPoolReadyForRollingUpgrade(
 	ctx context.Context,
 	logger logr.Logger,
 	cluster *openbaov1alpha1.OpenBaoCluster,
-) (recon.Result, bool, error) {
+) (recon.Result, error) {
 	if cluster == nil || portworkload.DesiredReaders(cluster.Spec.ReadReplicas) <= 0 {
-		return recon.Result{}, false, nil
+		return recon.Result{}, nil
 	}
 	voters, _, err := m.getVoterRolloutStatefulSet(ctx, cluster)
 	if err != nil {
-		return recon.Result{}, false, err
+		return recon.Result{}, err
 	}
-	wait := recon.Result{RequeueAfter: constants.RequeueShort}
-	if !m.executionTemplateObserved(voters, cluster) {
-		return wait, true, nil
+	if m.executionTemplateObserved(voters, cluster) {
+		if ready, err := m.readersOnPublication(ctx, logger, cluster, voters); err != nil || ready {
+			return recon.Result{}, err
+		}
 	}
-	ready, err := m.readersOnPublication(ctx, logger, cluster, voters)
-	if err != nil {
-		return recon.Result{}, false, err
-	}
-	if !ready {
-		return wait, true, nil
-	}
-	return recon.Result{}, false, nil
+	return recon.Result{RequeueAfter: constants.RequeueShort}, nil
 }
 
 // Both a rolling release and a retry reset can replace a voter. Check the

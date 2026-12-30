@@ -96,7 +96,7 @@ func checkVoterPopulation(cluster *openbaov1alpha1.OpenBaoCluster, target string
 
 func (m *Manager) voterHealth(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, caCert []byte, pod *corev1.Pod, name, target string) (bool, bool, error) {
 	nonTarget := cluster.Status.Upgrade != nil && name != target
-	if pod == nil || !pod.DeletionTimestamp.IsZero() || pod.Status.Phase != corev1.PodRunning || !portworkload.PodReady(pod) {
+	if !portworkload.PodReady(pod) || !pod.DeletionTimestamp.IsZero() || pod.Status.Phase != corev1.PodRunning {
 		switch {
 		case nonTarget:
 			return false, false, resumePodReadyBlocker(cluster, name, "non-target pod %s is not ready", name)
