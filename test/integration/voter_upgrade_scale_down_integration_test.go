@@ -38,6 +38,50 @@ func (r *voterScaleDownRecorder) PrepareScaleDown(
 	return !r.alreadyAbsent, nil
 }
 
+func TestResizeWaitsForReplacementIdentity(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		count   int32
+		version string
+	}{
+		{"reduce", 3, scaleDownInitialVersion},
+		{"grow before upgrade", 7, scaleDownTargetVersion},
+		{"upgrade", 5, scaleDownTargetVersion},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newVoterScaleDownFixture(t, 5)
+			c := f.cluster
+			f.reportSettledPool(t, f.original)
+			// Creation succeeded but the controller lost its status write.
+			before := c.DeepCopy()
+			c.Status.Installation().Voters.StatefulSetUID = "old-set"
+			require.NoError(t, app.PatchWorkloadOwnedFields(ctx, k8sClient, k8sClient, logr.Discard(), before, c, "lost status write"))
+			key := client.ObjectKeyFromObject(c)
+			require.NoError(t, k8sClient.Get(ctx, key, c))
+			c.Spec.Replicas = tc.count
+			f.updateVersion(t, tc.version)
+			err := reconcilePreparedPools(f.deps, c)
+			require.Empty(t, f.raft.steps)
+			live := &appsv1.StatefulSet{}
+			require.NoError(t, k8sClient.Get(ctx, key, live))
+			require.Equal(t, f.original.Generation, live.Generation)
+			require.ErrorContains(t, err, "cannot confirm replacement StatefulSet")
+
+			c.Spec.Replicas = 5
+			f.updateVersion(t, scaleDownInitialVersion)
+			rebound := f.reconcile(t)
+			rebound.Status.ObservedGeneration = rebound.Generation
+			require.NoError(t, k8sClient.Status().Update(ctx, rebound))
+			require.NoError(t, k8sClient.Get(ctx, key, c))
+			require.Equal(t, string(f.original.UID), c.Status.Installation().Voters.StatefulSetUID)
+			c.Spec.Replicas = 3
+			f.updateVersion(t, scaleDownInitialVersion)
+			require.EqualValues(t, 4, *f.reconcile(t).Spec.Replicas)
+			require.Equal(t, [][2]int32{{5, 4}}, f.raft.steps)
+		})
+	}
+}
+
 func TestVoterScaleDownWaitsForUpgradeRetirement(t *testing.T) {
 	for _, state := range []string{"checkpoint", "cleanup", "lock only"} {
 		t.Run(state, func(t *testing.T) {

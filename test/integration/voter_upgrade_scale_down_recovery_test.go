@@ -530,6 +530,65 @@ func TestScaleDownAfterFrozenUpgradePublication(t *testing.T) {
 	}
 }
 
+func TestReaderWithdrawalRetiresIdentityBeforeDeletion(t *testing.T) {
+	f := newVoterScaleDownFixtureWithSetup(t, 3, func(c *api.OpenBaoCluster) {
+		c.Spec.ReadReplicas = &api.ReadReplicaConfig{Replicas: 1}
+	})
+	c := f.cluster
+	reads := &readScaleDownRecorder{}
+	f.deps.ScaleDown.ReadReplicaRuntime = reads
+	f.raft.readers = 1
+	reader := f.reportReadyReadPool(t)
+	key := client.ObjectKeyFromObject(reader)
+	f.reconcile(t)
+	require.NotNil(t, c.Status.Installation().Readers)
+	require.Equal(t, string(reader.UID), c.Status.Installation().Readers.StatefulSetUID)
+	c.Spec.ReadReplicas = nil
+	require.NoError(t, k8sClient.Update(ctx, c))
+	f.reconcile(t)
+	require.Equal(t, [][2]int32{{1, 0}}, reads.steps)
+	require.NoError(t, k8sClient.Get(ctx, key, reader))
+	require.Zero(t, *reader.Spec.Replicas)
+
+	// Simulate StatefulSet scale-down. No controller runs in envtest.
+	f.raft.readers = 0
+	owner := newPrivilegedImpersonatedClient(t, "system:serviceaccount:kube-system:statefulset-controller")
+	pod := &corev1.Pod{}
+	require.NoError(t, k8sClient.Get(ctx, client.ObjectKey{Namespace: key.Namespace, Name: key.Name + "-0"}, pod))
+	require.NoError(t, owner.Delete(ctx, pod, client.GracePeriodSeconds(0)))
+	claim := &corev1.PersistentVolumeClaim{}
+	require.NoError(t, k8sClient.Get(ctx, client.ObjectKey{Namespace: key.Namespace, Name: "data-" + key.Name + "-0"}, claim))
+	require.NoError(t, owner.Delete(ctx, claim))
+	protection := newPrivilegedImpersonatedClient(t, "system:serviceaccount:kube-system:pvc-protection-controller")
+	require.NoError(t, protection.Get(ctx, client.ObjectKeyFromObject(claim), claim))
+	require.Equal(t, []string{"kubernetes.io/pvc-protection"}, claim.Finalizers)
+	claim.Finalizers = nil
+	require.NoError(t, protection.Update(ctx, claim))
+	require.True(t, apierrors.IsNotFound(protection.Get(ctx, client.ObjectKeyFromObject(claim), claim)))
+	reader.Status = appsv1.StatefulSetStatus{ObservedGeneration: reader.Generation}
+	require.NoError(t, k8sClient.Status().Update(ctx, reader))
+
+	// Lose the first withdrawal write, then persist it and reconcile again.
+	_, err := app.NewInfraReconciler(f.deps).Reconcile(ctx, logr.Discard(), c.DeepCopy())
+	require.NoError(t, err)
+	require.NoError(t, k8sClient.Get(ctx, key, reader))
+	f.reconcile(t)
+	require.NoError(t, k8sClient.Get(ctx, key, reader))
+	require.NoError(t, k8sClient.Get(ctx, client.ObjectKeyFromObject(c), c))
+	require.Nil(t, c.Status.Installation().Readers)
+	require.NotNil(t, c.Status.Installation().Voters)
+	f.reconcile(t)
+	require.True(t, apierrors.IsNotFound(k8sClient.Get(ctx, key, &appsv1.StatefulSet{})))
+
+	c.Spec.ReadReplicas = &api.ReadReplicaConfig{Replicas: 1}
+	require.NoError(t, k8sClient.Update(ctx, c))
+	f.reconcile(t)
+	fresh := &appsv1.StatefulSet{}
+	require.NoError(t, k8sClient.Get(ctx, key, fresh))
+	require.NotEqual(t, reader.UID, fresh.UID)
+	require.EqualValues(t, 1, *fresh.Spec.Replicas)
+}
+
 type readScaleDownRecorder struct {
 	steps [][2]int32
 }

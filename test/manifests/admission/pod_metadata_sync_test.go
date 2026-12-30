@@ -21,6 +21,9 @@ func TestPodMetadataSyncMutationBoundaries(t *testing.T) {
 		otherValue = "other"
 		trueValue  = "true"
 	)
+	setJobOwner := func(p *corev1.Pod) {
+		p.OwnerReferences[0].APIVersion, p.OwnerReferences[0].Kind = "batch/v1", "Job"
+	}
 	tests := []struct {
 		name    string
 		before  func(*corev1.Pod)
@@ -63,9 +66,13 @@ func TestPodMetadataSyncMutationBoundaries(t *testing.T) {
 		{name: "missing-cluster-label", before: func(p *corev1.Pod) { delete(p.Labels, "openbao.org/cluster") }},
 		{name: "empty-cluster-label", before: func(p *corev1.Pod) { p.Labels["openbao.org/cluster"] = "" }},
 		{name: "different-component", before: func(p *corev1.Pod) { p.Labels["openbao.org/component"] = "unknown" }},
+		{name: "retired-validation-hook", before: func(p *corev1.Pod) {
+			p.Labels["openbao.org/component"] = "validation-hook"
+			setJobOwner(p)
+		}},
 		{name: "server-with-job-owner", before: func(p *corev1.Pod) {
 			p.Labels["openbao.org/component"] = "openbaocluster"
-			p.OwnerReferences[0].APIVersion, p.OwnerReferences[0].Kind = "batch/v1", "Job"
+			setJobOwner(p)
 		}},
 		{name: "helper-with-statefulset-owner", before: func(p *corev1.Pod) {
 			p.Labels["openbao.org/component"] = "backup"
@@ -121,7 +128,7 @@ func TestPodMetadataSyncMutationBoundaries(t *testing.T) {
 	}
 	policy := readClusterPolicySpec(t, "../../../config/policy/openbao-lock-managed-resource-mutations.yaml")
 	for _, component := range []string{
-		"openbaocluster", "backup", "restore", "upgrade", "upgrade-snapshot", "validation-hook",
+		"openbaocluster", "backup", "restore", "upgrade", "upgrade-snapshot",
 	} {
 		t.Run(component, func(t *testing.T) {
 			for _, test := range tests {
@@ -129,7 +136,7 @@ func TestPodMetadataSyncMutationBoundaries(t *testing.T) {
 					before := podMetadataSyncFixture()
 					before.Labels["openbao.org/component"] = component
 					if component != "openbaocluster" {
-						before.OwnerReferences[0].APIVersion, before.OwnerReferences[0].Kind = "batch/v1", "Job"
+						setJobOwner(before)
 					}
 					if test.before != nil {
 						test.before(before)

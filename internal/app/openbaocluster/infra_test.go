@@ -13,6 +13,7 @@ import (
 
 	"github.com/go-logr/logr"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -420,10 +421,12 @@ func TestReconcileDisabledReadReplicas_DeletesDrainedResources(t *testing.T) {
 			UID:       types.UID("test-cluster-uid"),
 		},
 	}
+	cluster.Spec.Version = "2.7.2"
 	readReplicas := int32(0)
 	readSTS := &appsv1.StatefulSet{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:            resourceidentity.ReadReplicaStatefulSetName(cluster),
+			UID:             "readers",
 			Namespace:       cluster.Namespace,
 			OwnerReferences: []metav1.OwnerReference{infraOwnerRef(cluster)},
 		},
@@ -468,11 +471,35 @@ func TestReconcileDisabledReadReplicas_DeletesDrainedResources(t *testing.T) {
 		SkipReconciliation: true,
 	}
 
+	key := client.ObjectKeyFromObject(readSTS)
+	require.NoError(t, k8sClient.Get(t.Context(), key, readSTS))
 	reads := guardedStatefulSet{sts: readSTS, spec: readSpec}
 	installed := cluster.Status.EnsureInstallation()
 	installed.Voters = &openbaov1alpha1.InstalledPool{StatefulSetUID: "voters"}
-	installed.Readers = &openbaov1alpha1.InstalledPool{StatefulSetUID: "readers"}
-	requeue, err := r.reconcileDisabledReadReplicas(context.Background(), logr.Discard(), cluster, reads)
+	// A lost status write must leave the drained pool in place. Otherwise
+	// the next request can create a pool with no claims and an old proof.
+	for range 2 {
+		installed.Readers = &openbaov1alpha1.InstalledPool{StatefulSetUID: "readers"}
+		wait, err := r.reconcileDisabledReadReplicas(context.Background(), logr.Discard(), cluster, reads)
+		assert.NoError(t, err)
+		assert.True(t, wait)
+		assert.Nil(t, installed.Readers)
+		assert.NoError(t, k8sClient.Get(context.Background(), client.ObjectKeyFromObject(readSTS), &appsv1.StatefulSet{}))
+		assert.NoError(t, k8sClient.Get(context.Background(), client.ObjectKeyFromObject(readConfig), &corev1.ConfigMap{}))
+	}
+	// A later write can invalidate the observation that the readers drained.
+	changed := readSTS.DeepCopy()
+	changed.Annotations = map[string]string{"example.com/change": "new"}
+	require.NoError(t, k8sClient.Update(t.Context(), changed))
+	_, err := r.reconcileDisabledReadReplicas(t.Context(), logr.Discard(), cluster, reads)
+	assert.True(t, apierrors.IsConflict(err), "stale drain must not authorize deletion: %v", err)
+	require.NoError(t, k8sClient.Get(t.Context(), key, readSTS))
+	requeue, err := r.reconcileDisabledReadReplicas(t.Context(), logr.Discard(), cluster, reads)
+	assert.NoError(t, err)
+	assert.True(t, requeue)
+	assert.NoError(t, k8sClient.Get(t.Context(), client.ObjectKeyFromObject(readConfig), &corev1.ConfigMap{}))
+	reads.sts = nil
+	requeue, err = r.reconcileDisabledReadReplicas(t.Context(), logr.Discard(), cluster, reads)
 	assert.NoError(t, err)
 	assert.False(t, requeue)
 	assert.Equal(t, "voters", installed.Voters.StatefulSetUID)

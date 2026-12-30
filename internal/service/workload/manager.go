@@ -8,11 +8,9 @@ import (
 	"github.com/go-logr/logr"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	metav1unstructured "k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/events"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -20,7 +18,6 @@ import (
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceapply"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
-	"github.com/kubebao/openbao-operator/internal/platform/resourceownership"
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 )
@@ -102,40 +99,6 @@ func (m *Manager) Reconcile(ctx context.Context, logger logr.Logger, cluster *op
 		return err
 	}
 
-	return nil
-}
-
-func (m *Manager) DeleteStatefulSetIfExists(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, spec StatefulSetSpec) error {
-	name := statefulSetNameForSpec(cluster, spec)
-	return m.deleteOwnedObjectIfExists(ctx, logger, cluster, name, &appsv1.StatefulSet{}, "StatefulSet", "statefulset", spec.Pool)
-}
-
-func (m *Manager) DeleteConfigMapIfExists(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, spec StatefulSetSpec) error {
-	cmName := configMapNameForSpec(cluster, spec)
-	return m.deleteOwnedObjectIfExists(ctx, logger, cluster, cmName, &corev1.ConfigMap{}, "ConfigMap", "configmap", spec.Pool)
-}
-
-func (m *Manager) deleteOwnedObjectIfExists(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, name string, obj client.Object, kind, logKey, pool string) error {
-	if name == "" {
-		return nil
-	}
-
-	if err := m.client.Get(ctx, types.NamespacedName{Namespace: cluster.Namespace, Name: name}, obj); err != nil {
-		if apierrors.IsNotFound(err) {
-			return nil
-		}
-		return fmt.Errorf("failed to get %s %s/%s for deletion: %w", kind, cluster.Namespace, name, err)
-	}
-	if err := resourceownership.RequireOwnerProof("delete workload "+kind, obj, cluster); err != nil {
-		return err
-	}
-
-	uid := obj.GetUID()
-	if err := m.client.Delete(ctx, obj, client.Preconditions{UID: &uid}); err != nil && !apierrors.IsNotFound(err) {
-		return fmt.Errorf("failed to delete %s %s/%s: %w", kind, cluster.Namespace, name, err)
-	}
-
-	logger.Info("Deleted "+kind, logKey, name, "pool", pool)
 	return nil
 }
 

@@ -51,6 +51,21 @@ func (m *Manager) checkPoolRecreation(ctx context.Context, cluster *api.OpenBaoC
 	return m.confirmRecreation(ctx, cluster, spec.Pool, *proof)
 }
 
+// RequireBoundPool protects the claims needed to identify a replacement.
+// Publication can verify the original request and save the new UID. A new
+// removal, growth or upgrade must wait for that write to succeed.
+func (spec StatefulSetSpec) RequireBoundPool(c *api.OpenBaoCluster, sts *appsv1.StatefulSet) error {
+	prior := installedPool(c, spec.Pool)
+	if sts != nil && prior != nil && prior.StatefulSetUID != string(sts.UID) {
+		return replacementError(sts.Name)
+	}
+	return nil
+}
+
+func replacementError(name string) error {
+	return fmt.Errorf("%w: cannot confirm replacement StatefulSet %s. Restore the accepted request and original data claims before changing the pool", ErrStatefulSetPrerequisitesMissing, name)
+}
+
 // A successful Create can outlive the controller that requested it. Rebind
 // the last accepted installation before the next change, even if the status
 // write was lost. This proves identity, not readiness or a newer request.
@@ -66,7 +81,7 @@ func (m *Manager) bindRecoveredPool(ctx context.Context, c *api.OpenBaoCluster, 
 	spec.DisableSelfInit = spec.DisableSelfInit || prior.Joined
 	if !canRecover(prior) || !settledPool(c) || !portworkload.InstalledPool(c, sts, spec.Pool) ||
 		sts.Generation <= 0 || prior.RecoveryID != spec.poolRecoveryID(c, content, m.platform, claims, sts) {
-		return fmt.Errorf("%w: cannot confirm replacement StatefulSet %s. Restore the accepted request and original data claims before changing the pool", ErrStatefulSetPrerequisitesMissing, sts.Name)
+		return replacementError(sts.Name)
 	}
 	if err := m.confirmRecreation(ctx, c, spec.Pool, *prior); err != nil {
 		return err

@@ -37,6 +37,15 @@ func (p *poolPublication) reconcile(
 		r.handleInterruptedScaleDown(ctx, logger, cluster, reads.sts, reads.spec.Replicas, true) {
 		return recon.Result{RequeueAfter: infraRequeueShort}, nil
 	}
+	// Normal publication verifies replacements. These paths bypass it and
+	// can change the claim inventory or take the upgrade lock first.
+	if p.change == reduceVoters || p.change == reduceReaders || p.plan.PreparingUpgrade() {
+		for _, pool := range []guardedStatefulSet{voters, reads} {
+			if err := pool.spec.RequireBoundPool(cluster, pool.sts); err != nil {
+				return recon.Result{}, r.mapManagerReconcileError(err)
+			}
+		}
+	}
 	// An interrupted removal in either pool takes precedence over repair.
 	if p.plan.PreparingUpgrade() {
 		if err := r.repairVoterMount(ctx, cluster, voters.sts); err != nil || p.plan.Action == workloadsvc.CheckVoterImages {

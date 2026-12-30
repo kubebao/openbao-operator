@@ -22,22 +22,6 @@ import (
 	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
 )
 
-func TestDeleteStatefulSetIfExistsRejectsUnownedStatefulSet(t *testing.T) {
-	cluster := workloadOwnershipCluster()
-	statefulSet := workloadOwnershipStatefulSet(cluster.Name, cluster.Namespace, nil, 0)
-	mgr := workloadOwnershipManager(cluster, statefulSet)
-
-	err := mgr.DeleteStatefulSetIfExists(context.Background(), logr.Discard(), cluster, StatefulSetSpec{Name: statefulSet.Name})
-	if err == nil || !strings.Contains(err.Error(), "requires OpenBaoCluster owner proof") {
-		t.Fatalf("DeleteStatefulSetIfExists() error = %v, want owner proof error", err)
-	}
-
-	stored := &appsv1.StatefulSet{}
-	if getErr := mgr.client.Get(context.Background(), client.ObjectKeyFromObject(statefulSet), stored); getErr != nil {
-		t.Fatalf("expected unowned StatefulSet to remain: %v", getErr)
-	}
-}
-
 func TestEnsureStatefulSetRejectsUnownedExistingStatefulSet(t *testing.T) {
 	cluster := workloadOwnershipCluster()
 	statefulSet := workloadOwnershipStatefulSet(cluster.Name, cluster.Namespace, nil, 3)
@@ -60,19 +44,6 @@ func TestEnsureStatefulSetRejectsUnownedExistingStatefulSet(t *testing.T) {
 	}
 	if len(stored.OwnerReferences) != 0 {
 		t.Fatalf("expected unowned StatefulSet owner references to remain empty, got %#v", stored.OwnerReferences)
-	}
-}
-
-func TestDeleteStatefulSetIfExistsAllowsOwnedStatefulSet(t *testing.T) {
-	cluster := workloadOwnershipCluster()
-	statefulSet := workloadOwnershipStatefulSet(cluster.Name, cluster.Namespace, workloadOwnershipRef(cluster), 0)
-	mgr := workloadOwnershipManager(cluster, statefulSet)
-
-	if err := mgr.DeleteStatefulSetIfExists(context.Background(), logr.Discard(), cluster, StatefulSetSpec{Name: statefulSet.Name}); err != nil {
-		t.Fatalf("DeleteStatefulSetIfExists() error = %v", err)
-	}
-	if err := mgr.client.Get(context.Background(), client.ObjectKeyFromObject(statefulSet), &appsv1.StatefulSet{}); !apierrors.IsNotFound(err) {
-		t.Fatalf("expected owned StatefulSet to be deleted, got error %v", err)
 	}
 }
 

@@ -126,7 +126,7 @@ func (m *Manager) EnsureStatefulSet(ctx context.Context, logger logr.Logger, clu
 }
 
 // Only ordinary Workload reconciliation resolves the serving request.
-// Joining Green sets and image repairs cannot confirm publication.
+// Image repairs cannot confirm publication.
 func recordVoterSource(cluster *openbaov1alpha1.OpenBaoCluster, spec StatefulSetSpec, existing, desired *appsv1.StatefulSet) {
 	if spec.Pool != constants.LabelValueOpenBaoWorkloadPoolVoter || spec.VoterImageSource == "" ||
 		spec.Image != desired.Annotations[constants.AnnotationResolvedMainImage] {
