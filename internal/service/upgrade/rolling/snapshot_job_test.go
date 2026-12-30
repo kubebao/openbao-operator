@@ -790,6 +790,14 @@ func testExplicitEgressRule() networkingv1.NetworkPolicyEgressRule {
 	}
 }
 
+// Include the independent collection pass for tests that exercise Job retirement.
+func (m *Manager) snapshotRunner() upgrade.Runner {
+	return upgrade.Runner{
+		Strategy: upgrade.NewStrategyTransitionManager(nil),
+		Rolling:  m.Reconcile, CollectSnapshots: m.ScheduleSnapshotCleanup, Mutate: m.adminOpsMutator,
+	}
+}
+
 func TestSupersededPrefixSnapshotsRegainCleanup(t *testing.T) {
 	ctx := t.Context()
 	cluster := newPreUpgradeSnapshotCluster()
@@ -810,7 +818,7 @@ func TestSupersededPrefixSnapshotsRegainCleanup(t *testing.T) {
 	current, newer := job("6"), job("7")
 	m := newPreUpgradeSnapshotManager(cluster, running, failed, finished, foreign, other, configured, current, newer)
 	for range 2 {
-		_, err := m.Reconcile(ctx, testLogger(), cluster)
+		_, err := m.snapshotRunner().Reconcile(ctx, testLogger(), cluster)
 		require.NoError(t, err)
 	}
 	for _, j := range []*batchv1.Job{running, failed, finished, current, newer, foreign, other, configured} {
@@ -837,7 +845,7 @@ func TestSupersededSnapshotCleanupDoesNotHoldUpgradeLock(t *testing.T) {
 			cluster.Generation = 3
 			cluster.Spec.Version = cluster.Status.CurrentVersion
 			cluster.Status.OperationLock = heldUpgradeLock()
-			old := newPreUpgradeSnapshotJob(cluster, batchv1.JobStatus{})
+			old := newPreUpgradeSnapshotJob(cluster, batchv1.JobStatus{Conditions: []batchv1.JobCondition{{Type: batchv1.JobFailed, Status: corev1.ConditionTrue}}})
 			old.Name = snapshotJobPrefix(cluster) + "1"
 			other := old.DeepCopy()
 			other.Name = snapshotJobPrefix(cluster) + "2"
@@ -862,8 +870,11 @@ func TestSupersededSnapshotCleanupDoesNotHoldUpgradeLock(t *testing.T) {
 				},
 			})
 
-			result, err := m.Reconcile(ctx, testLogger(), cluster)
+			result, err := m.snapshotRunner().Reconcile(ctx, testLogger(), cluster)
 			require.True(t, blocked)
+			require.NoError(t, err)
+			require.Equal(t, constants.RequeueShort, result.RequeueAfter, "observe the lock release before the longer collection retry")
+			result, err = m.snapshotRunner().Reconcile(ctx, testLogger(), cluster)
 			require.NoError(t, err)
 			require.Equal(t, time.Minute, result.RequeueAfter)
 			require.NoError(t, live.Get(ctx, client.ObjectKeyFromObject(cluster), cluster))
@@ -874,7 +885,7 @@ func TestSupersededSnapshotCleanupDoesNotHoldUpgradeLock(t *testing.T) {
 			}
 
 			m.client = live
-			result, err = m.Reconcile(ctx, testLogger(), cluster)
+			result, err = m.snapshotRunner().Reconcile(ctx, testLogger(), cluster)
 			require.NoError(t, err)
 			require.Zero(t, result.RequeueAfter)
 			require.NoError(t, live.Get(ctx, client.ObjectKeyFromObject(old), old))
@@ -980,7 +991,7 @@ func TestLateSnapshotAdoptsGenerationJob(t *testing.T) {
 		require.NoError(t, err)
 		require.False(t, ready)
 		require.Empty(t, name)
-		require.NoError(t, m.scheduleSnapshotCleanup(ctx, active))
+		require.NoError(t, m.ScheduleSnapshotCleanup(ctx, active))
 		jobs := &batchv1.JobList{}
 		require.NoError(t, m.client.List(ctx, jobs))
 		require.Len(t, jobs.Items, 1)
@@ -995,7 +1006,7 @@ func TestLateSnapshotAdoptsGenerationJob(t *testing.T) {
 	require.True(t, ready)
 	require.Equal(t, old.Name, name)
 	require.NoError(t, m.recordResumedSnapshot(ctx, active, name))
-	require.NoError(t, m.scheduleSnapshotCleanup(ctx, active))
+	require.NoError(t, m.ScheduleSnapshotCleanup(ctx, active))
 	require.NoError(t, m.client.Get(ctx, client.ObjectKeyFromObject(old), old))
 	require.NotNil(t, old.Spec.TTLSecondsAfterFinished)
 	require.NoError(t, m.client.Get(ctx, client.ObjectKeyFromObject(cluster), cluster))
@@ -1158,7 +1169,7 @@ func TestQueuedVersionNeedsItsOwnSnapshot(t *testing.T) {
 	require.ErrorContains(t, err, "invalid pre-upgrade snapshot")
 	require.False(t, ready)
 	require.NoError(t, m.recordResumedSnapshot(ctx, a, first))
-	require.NoError(t, m.scheduleSnapshotCleanup(ctx, a))
+	require.NoError(t, m.ScheduleSnapshotCleanup(ctx, a))
 
 	// A completes. Both the new target and its generation are unchanged.
 	require.NoError(t, m.client.Get(ctx, client.ObjectKeyFromObject(cluster), cluster))
@@ -1206,7 +1217,7 @@ func checkSnapshotCheckpoint(t *testing.T, cluster *openbaov1alpha1.OpenBaoClust
 	stale := cluster.DeepCopy()
 	stale.Status.Upgrade.ExecutionID = "previous"
 	require.Error(t, m.recordResumedSnapshot(ctx, stale, name))
-	require.NoError(t, m.scheduleSnapshotCleanup(ctx, stale))
+	require.NoError(t, m.ScheduleSnapshotCleanup(ctx, stale))
 	key := client.ObjectKeyFromObject(job)
 	require.NoError(t, m.client.Get(ctx, key, job))
 	require.Nil(t, job.Spec.TTLSecondsAfterFinished)
@@ -1215,7 +1226,7 @@ func checkSnapshotCheckpoint(t *testing.T, cluster *openbaov1alpha1.OpenBaoClust
 	require.NoError(t, m.recordResumedSnapshot(ctx, cluster, name))
 	require.NoError(t, m.client.Get(ctx, client.ObjectKeyFromObject(cluster), cluster))
 	require.Equal(t, job.Name, cluster.Status.Upgrade.PreUpgradeSnapshotJobName)
-	require.NoError(t, m.scheduleSnapshotCleanup(ctx, cluster))
+	require.NoError(t, m.ScheduleSnapshotCleanup(ctx, cluster))
 	require.NoError(t, m.client.Get(ctx, key, job))
 	require.Equal(t, ptr.To(int32(3600)), job.Spec.TTLSecondsAfterFinished)
 
@@ -1476,7 +1487,7 @@ func TestPrefixRetrySnapshotOnEqualRevisions(t *testing.T) {
 	cluster.Spec.Upgrade.PreUpgradeSnapshot = true
 	require.NoError(t, m.client.Update(ctx, cluster))
 	err = m.prepareFailedUpgradeRetry(ctx, testLogger(), cluster, upgrade.Requests(cluster).Retry)
-	require.ErrorIs(t, err, errRetrySnapshotPending)
+	require.ErrorIs(t, err, errSnapshotPending)
 	jobKey := client.ObjectKey{Namespace: cluster.Namespace, Name: m.backupJobName(cluster)}
 	require.NoError(t, m.client.Get(ctx, jobKey, &batchv1.Job{}))
 

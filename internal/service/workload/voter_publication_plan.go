@@ -71,8 +71,8 @@ func (v voterTemplate) planInterruptedPublication(cluster *api.OpenBaoCluster, d
 		v.withdrawalRequested(cluster, portworkload.OpenBaoContainerImage(&desired.Spec.Template.Spec)) && v.canWithdrawVoters(cluster) {
 		return withdrawVoterUpgrade
 	}
-	// Approved defaults can change between publication and the first
-	// checkpoint. Replace only a fully held target at the same population.
+	// A new request or new defaults can supersede an unopened upgrade.
+	// Replace only a fully held target at the same population.
 	if v.canRefreshPreparation(cluster, desired) {
 		return refreshVoterPreparation
 	}
@@ -87,10 +87,13 @@ func (v voterTemplate) planInterruptedPublication(cluster *api.OpenBaoCluster, d
 }
 
 func (v voterTemplate) canRefreshPreparation(c *api.OpenBaoCluster, desired *appsv1.StatefulSet) bool {
-	if desired.Spec.Replicas == nil || *desired.Spec.Replicas != *v.sts.Spec.Replicas || v.version != c.Spec.Version || !v.canWithdrawVoters(c) || v.marker == "" {
+	if desired.Spec.Replicas == nil || *desired.Spec.Replicas != *v.sts.Spec.Replicas || v.marker == "" || !v.canWithdrawVoters(c) {
 		return false
 	}
-	target, err := portworkload.RollingTarget(desired)
+	if v.version != c.Spec.Version && !v.changesVersion(c) {
+		return false
+	}
+	target, err := renderedTarget(v.sts, desired)
 	return err == nil && approvedRollingTarget(c, v.sts, target)
 }
 

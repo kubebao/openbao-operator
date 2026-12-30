@@ -16,7 +16,7 @@ import (
 	"github.com/kubebao/openbao-operator/internal/service/upgrade"
 )
 
-var errRetrySnapshotPending = errors.New("waiting for pre-upgrade snapshot before retry")
+var errSnapshotPending = errors.New("waiting for pre-upgrade snapshot")
 
 // prepareFailedUpgradeRetry executes a retry selected by decideUpgrade.
 // Lock acquisition only refreshes lock status, so the decision and captured
@@ -41,7 +41,7 @@ func (m *Manager) prepareFailedUpgradeRetry(ctx context.Context, logger logr.Log
 		return err
 	}
 	if !ready {
-		return errRetrySnapshotPending
+		return errSnapshotPending
 	}
 	if err := m.recordResumedSnapshot(ctx, cluster, name); err != nil {
 		return err

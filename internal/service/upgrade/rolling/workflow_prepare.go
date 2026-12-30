@@ -32,7 +32,7 @@ func (m *Manager) prepareUpgradeExecution(
 	decision upgradeDecision,
 ) (recon.Result, error) {
 	if err := m.applyUpgradeDecision(ctx, logger, cluster, decision); err != nil {
-		if errors.Is(err, errRetrySnapshotPending) {
+		if errors.Is(err, errSnapshotPending) {
 			return recon.Result{RequeueAfter: constants.RequeueShort}, nil
 		}
 		return recon.Result{}, err
@@ -45,6 +45,9 @@ func (m *Manager) prepareUpgradeExecution(
 	// Resume validation can record a timeout on the checkpoint.
 	observed := cluster.Status.Upgrade.DeepCopy()
 	if err := m.ensureUpgradePrerequisites(ctx, logger, cluster); err != nil {
+		if errors.Is(err, errSnapshotPending) {
+			return recon.Result{RequeueAfter: constants.RequeueShort}, nil
+		}
 		return recon.Result{}, m.handlePreStartUpgradeFailure(ctx, logger, cluster, observed, err)
 	}
 
@@ -150,16 +153,12 @@ func (m *Manager) handlePreStartUpgradeFailure(
 		}
 	}
 
-	return core.ReleaseUpgradeLockOnErrorIfHeldWithReader(
-		ctx,
-		m.reader,
-		m.client,
-		logger,
-		cluster,
-		cluster.Status.Upgrade == nil && cluster.Status.RollingPreparation() == nil,
-		cause,
-		"failed to release upgrade operation lock after pre-start failure",
-	)
+	if cluster.Status.Upgrade == nil && cluster.Status.RollingPreparation() == nil {
+		if err := m.releaseIdleUpgradeLock(ctx, logger, cluster); err != nil && !errors.Is(err, errSnapshotPending) {
+			return errors.Join(cause, fmt.Errorf("failed to release upgrade operation lock after pre-start failure: %w", err))
+		}
+	}
+	return cause
 }
 
 // Read the workload before checking the request. A later partition
@@ -246,7 +245,7 @@ func (m *Manager) startUpgradeExecutionIfNeeded(
 		bindAttempt(obj, executionID, inputs)
 		obj.Status.Upgrade.PreUpgradeSnapshotJobName = snapshotJob
 		return nil
-	}, adminops.ForceOwnershipOnConflict); err != nil {
+	}, adminops.PatchRollingCheckpoint); err != nil {
 		return fmt.Errorf("failed to update status after initializing upgrade: %w", err)
 	}
 	if err := m.confirmRollingCheckpoint(ctx, cluster, executionID, snapshotJob, inputs); err != nil {

@@ -76,6 +76,90 @@ func TestRollingUpgradeRetainsPublishedTemplate(t *testing.T) {
 	t.Run("a schedule edit retains a running snapshot but a new destination needs a fresh recovery point", func(t *testing.T) {
 		testRollingSnapshotGeneration(t, live)
 	})
+	t.Run("legacy pull policy survives a steady publication", func(t *testing.T) {
+		cluster, sts := publishInitialVoters(t, live, workload, "inherited-pull", 3)
+		spec := workloadsvc.StatefulSetSpec{
+			Name: sts.Name, Replicas: cluster.Spec.Replicas, Image: cluster.Spec.Image,
+			Pool:               constants.LabelValueOpenBaoWorkloadPoolVoter,
+			InitContainerImage: "example.com/config-init:new",
+		}
+		publish := func() {
+			t.Helper()
+			require.NoError(t, workload.EnsureStatefulSet(ctx, logger, cluster, "fixture", spec))
+			require.NoError(t, live.Get(ctx, client.ObjectKeyFromObject(sts), sts))
+		}
+		publish()
+		// Previous releases could retain Always from :latest after changing
+		// the init image. All voters already use this revision.
+		require.NotEmpty(t, sts.Annotations[constants.AnnotationVoterRolloutTemplate])
+		var found bool
+		for i, c := range sts.Spec.Template.Spec.InitContainers {
+			if c.Image == spec.InitContainerImage {
+				sts.Spec.Template.Spec.InitContainers[i].ImagePullPolicy = corev1.PullAlways
+				found = true
+			}
+		}
+		require.True(t, found)
+		sts.Spec.UpdateStrategy.RollingUpdate.Partition = ptr.To(int32(0))
+		require.NoError(t, live.Update(ctx, sts))
+		sts.Status.ObservedGeneration = sts.Generation
+		require.NoError(t, live.Status().Update(ctx, sts))
+		stored := sts.DeepCopy()
+		publish()
+		require.Equal(t, stored.Spec.Template, sts.Spec.Template, "reapplying unchanged images cannot restart voters at partition zero")
+		require.Equal(t, stored.Generation, sts.Generation)
+		observed, err := portworkload.RollingTarget(sts)
+		require.NoError(t, err)
+		target, err := workload.RollingTarget(ctx, logger, cluster, sts, spec, "fixture")
+		require.NoError(t, err)
+		require.Equal(t, observed, target)
+	})
+	t.Run("version change can replace the withheld template before activation", func(t *testing.T) {
+		cluster, sts := publishRollingUpgrade(t, live, workload, "changed-version", 3)
+		prior := newManager().WithCandidate(assessedPublication(t, live, workload, cluster, sts))
+		_, err := prior.acquireUpgradeLock(ctx, logger, cluster, nil, "rolling")
+		require.NoError(t, err)
+		require.NoError(t, prior.acceptPreparation(ctx, cluster))
+		first := cluster.Status.RollingPreparation().DeepCopy()
+		installed := cluster.Status.Installation().DeepCopy()
+		cluster.Spec.Version, cluster.Spec.Image = "2.7.3", "openbao/openbao:2.7.3"
+		require.NoError(t, live.Update(ctx, cluster))
+		for i := range int(*sts.Spec.Replicas) {
+			createRollingVoter(t, live, cluster, sts, i, oldRaftRevision)
+		}
+		request := func() *Manager {
+			return newManager().WithCandidate(assessedPublication(t, live, workload, cluster, sts))
+		}
+		_, err = request().Reconcile(ctx, logger, cluster)
+
+		require.NoError(t, err)
+		require.NoError(t, live.Get(ctx, client.ObjectKeyFromObject(cluster), cluster))
+		require.Nil(t, cluster.Status.RollingPreparation())
+		require.Equal(t, installed, cluster.Status.Installation())
+		require.Nil(t, cluster.Status.Upgrade)
+		manager := request()
+		_, err = manager.acquireUpgradeLock(ctx, logger, cluster, nil, "rolling")
+		require.NoError(t, err)
+		require.NoError(t, manager.acceptPreparation(ctx, cluster))
+		second := cluster.Status.RollingPreparation().DeepCopy()
+		require.NotEqual(t, first.Attempt, second.Attempt)
+		require.NotEqual(t, first.TargetHash, second.TargetHash)
+		spec := workloadsvc.StatefulSetSpec{Name: sts.Name, Replicas: cluster.Spec.Replicas, Image: cluster.Spec.Image,
+			Pool: constants.LabelValueOpenBaoWorkloadPoolVoter, RollingTarget: second.TargetHash}
+		require.NoError(t, workload.EnsureStatefulSet(ctx, logger, cluster, "fixture", spec))
+		require.NoError(t, live.Get(ctx, client.ObjectKeyFromObject(sts), sts))
+		require.Equal(t, cluster.Spec.Image, portworkload.OpenBaoContainerImage(&sts.Spec.Template.Spec))
+		require.EqualValues(t, 3, portworkload.VoterPartition(sts))
+		require.ErrorIs(t, manager.startUpgradeExecutionIfNeeded(ctx, logger, cluster, nil, "rolling", ""), errPartitionRetry)
+		sts.Status.ObservedGeneration, sts.Status.UpdateRevision = sts.Generation, "second-target"
+		require.NoError(t, live.Status().Update(ctx, sts))
+		require.NoError(t, request().startUpgradeExecutionIfNeeded(ctx, logger, cluster, nil, "rolling", ""))
+		require.NotNil(t, cluster.Status.Upgrade)
+		require.Equal(t, manager.newRollingPublicationID(sts, cluster, second.Attempt), cluster.Status.Upgrade.ExecutionID)
+		require.Nil(t, cluster.Status.RollingPreparation())
+		require.Equal(t, installed, cluster.Status.Installation())
+		require.Equal(t, cluster.Spec.Version, cluster.Status.Upgrade.TargetVersion)
+	})
 	t.Run("restart with another default cannot approve the frozen template", func(t *testing.T) {
 		cluster, sts := publishRollingUpgrade(t, live, workload, "changed-default", 3)
 		next := assessedPublication(t, live, workload, cluster, sts)
@@ -538,7 +622,7 @@ func testReaderTimeoutRetrySnapshot(t *testing.T, live client.WithWatch, partiti
 		return
 	}
 	require.NoError(t, err)
-	require.ErrorIs(t, manager.prepareFailedUpgradeRetry(ctx, logger, cluster, "corrected"), errRetrySnapshotPending)
+	require.ErrorIs(t, manager.prepareFailedUpgradeRetry(ctx, logger, cluster, "corrected"), errSnapshotPending)
 	require.NoError(t, live.Get(ctx, key, cluster))
 	require.NotNil(t, cluster.Status.RollingPreparation())
 	require.Equal(t, string(job.UID), cluster.Status.RollingPreparation().SnapshotUID)
@@ -582,7 +666,7 @@ func testLateSnapshotRestart(t *testing.T, live client.WithWatch, legacy bool) {
 		require.NotNil(t, cluster.Status.Upgrade.StartedAt)
 		cluster.Status.Upgrade.ExecutionID = ""
 		cluster.Status.Upgrade.Inputs = nil
-		seedUpgradeStatus(t, live, cluster)
+		require.NoError(t, live.Status().Update(ctx, cluster))
 		require.NoError(t, live.Get(ctx, key, cluster))
 		require.Empty(t, cluster.Status.Upgrade.ExecutionID)
 	}
@@ -658,7 +742,7 @@ func testLateSnapshotRestart(t *testing.T, live client.WithWatch, legacy bool) {
 	require.Nil(t, cluster.Status.RollingPreparation())
 	require.NoError(t, live.Get(ctx, key, sts))
 	require.EqualValues(t, 3, *sts.Spec.UpdateStrategy.RollingUpdate.Partition)
-	require.NoError(t, newManager().scheduleSnapshotCleanup(ctx, cluster))
+	require.NoError(t, newManager().ScheduleSnapshotCleanup(ctx, cluster))
 	require.NoError(t, live.Get(ctx, jobKey, job))
 	require.NotNil(t, job.Spec.TTLSecondsAfterFinished)
 }
@@ -816,7 +900,7 @@ func testPrefixUpgradeAfterSnapshot(t *testing.T, live client.WithWatch) {
 		require.NoError(t, live.Get(ctx, key, cluster))
 		manager := newManagerWithClientFactory(c, live.Scheme(), backup.NewUpgradeStrategyRuntime(live, live.Scheme()), rollingTestClientFactory(), nil).
 			WithVoterRolloutGuard(workload).WithAdminOpsStatusMutator(testAdminOpsMutator(live))
-		_, err := manager.WithCandidate(assessedPublication(t, live, workload, cluster, sts)).Reconcile(ctx, logger, cluster)
+		_, err := manager.WithCandidate(assessedPublication(t, live, workload, cluster, sts)).snapshotRunner().Reconcile(ctx, logger, cluster)
 		require.NoError(t, live.Get(ctx, key, sts))
 		require.NoError(t, live.Get(ctx, key, cluster))
 		return err
@@ -825,8 +909,8 @@ func testPrefixUpgradeAfterSnapshot(t *testing.T, live client.WithWatch) {
 		t.Helper()
 		require.NoError(t, attempt(c))
 	}
-	// Race the cleanup patch against an edit to the prior Job. The new
-	// snapshot must still start, with all voters behind the partition.
+	// A failed deadline patch must not release the lock. After the patch
+	// succeeds, wait for the worker to stop before starting a replacement.
 	conflict := false
 	reconcile(interceptor.NewClient(live, interceptor.Funcs{
 		Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
@@ -843,7 +927,19 @@ func testPrefixUpgradeAfterSnapshot(t *testing.T, live client.WithWatch) {
 	require.True(t, conflict)
 	jobs := &batchv1.JobList{}
 	require.NoError(t, live.List(ctx, jobs, client.InNamespace(cluster.Namespace)))
-	require.Len(t, jobs.Items, 2, "one prior Job and one snapshot for the current generation")
+	require.Len(t, jobs.Items, 1)
+	require.NotNil(t, cluster.Status.OperationLock)
+	require.Nil(t, cluster.Status.Upgrade)
+	reconcile(live)
+	require.NoError(t, live.Get(ctx, client.ObjectKeyFromObject(prior), prior))
+	require.Equal(t, ptr.To(int64(1)), prior.Spec.ActiveDeadlineSeconds)
+	require.NoError(t, live.List(ctx, jobs, client.InNamespace(cluster.Namespace)))
+	require.Len(t, jobs.Items, 1, "the deadline is a request, not a terminal result")
+	require.EqualValues(t, 3, portworkload.VoterPartition(sts))
+	completeRollingSnapshot(t, live, prior)
+	reconcile(live)
+	require.NoError(t, live.List(ctx, jobs, client.InNamespace(cluster.Namespace)))
+	require.Len(t, jobs.Items, 2, "a terminal worker from an earlier request cannot authorize this publication")
 	job := &batchv1.Job{}
 	name := snapshotJobPrefix(cluster) + strconv.FormatInt(cluster.Generation, 10)
 	require.NoError(t, live.Get(ctx, client.ObjectKey{Namespace: cluster.Namespace, Name: name}, job))

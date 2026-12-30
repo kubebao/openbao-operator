@@ -18,7 +18,6 @@ import (
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceownership"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade"
-	"github.com/kubebao/openbao-operator/internal/service/upgrade/core"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade/snapshot"
 )
 
@@ -171,41 +170,25 @@ func snapshotLabels(cluster *openbaov1alpha1.OpenBaoCluster) client.MatchingLabe
 	}
 }
 
-// A blocked prerequisite must not abandon the current generation's running
-// snapshot. Cleanup of superseded Jobs remains independent of this decision.
-func (m *Manager) pendingSnapshot(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster) (bool, error) {
-	if p := cluster.Status.RollingPreparation(); p != nil {
-		if p.SnapshotJob == "" || p.SnapshotComplete {
-			return false, nil
-		}
-		job, _, err := m.preparedSnapshot(ctx, cluster, p)
-		return snapshot.JobStateFromBatchJob(job) == snapshot.JobStateRunning, err
-	}
-	if cluster.Status.Upgrade != nil {
-		return m.pendingLegacySnapshot(ctx, cluster)
-	}
-	if cluster.Spec.Upgrade == nil || !cluster.Spec.Upgrade.PreUpgradeSnapshot || !core.IsUpgradeOperationLockHeldByUs(cluster.Status.OperationLock) {
-		return false, nil
-	}
-	job, _, err := m.selectSnapshotJob(ctx, cluster)
-	return job != nil && kube.JobTerminalCondition(job) == "", err
-}
-
-// A failed retry on an older controller can have a snapshot but no
-// preparation. The request can disappear before this controller observes
-// it. Read through the API server before releasing the reservation.
-func (m *Manager) pendingLegacySnapshot(ctx context.Context, c *openbaov1alpha1.OpenBaoCluster) (bool, error) {
+// Earlier controllers could start a snapshot before writing either
+// rolling checkpoint. A missing preparation or a new generation does
+// not prove that the worker stopped. At admission allow only the Job
+// being adopted. On release require every worker to have settled.
+func (m *Manager) checkSnapshotWorkers(ctx context.Context, c *openbaov1alpha1.OpenBaoCluster, adopt string) error {
 	var jobs batchv1.JobList
 	if err := m.jobReader().List(ctx, &jobs, client.InNamespace(c.Namespace), snapshotLabels(c)); err != nil {
-		return false, fmt.Errorf("check outstanding pre-upgrade snapshot Jobs: %w", err)
+		return fmt.Errorf("check outstanding pre-upgrade snapshot Jobs: %w", err)
 	}
 	for i := range jobs.Items {
 		job := &jobs.Items[i]
-		if _, ok := ownedSnapshotGeneration(c, job); ok && kube.JobTerminalCondition(job) == "" {
-			return true, nil
+		if job.Name == adopt || kube.JobTerminalCondition(job) != "" {
+			continue
+		}
+		if _, ok := ownedSnapshotGeneration(c, job); ok {
+			return errSnapshotPending
 		}
 	}
-	return false, nil
+	return nil
 }
 
 func ownedSnapshotGeneration(c *openbaov1alpha1.OpenBaoCluster, job *batchv1.Job) (int64, bool) {
@@ -243,9 +226,9 @@ func (m *Manager) retireReplacedSnapshot(ctx context.Context, c *openbaov1alpha1
 	return m.setSnapshotCleanup(ctx, job, discardSupersededSnapshot)
 }
 
-// Use the watch cache for cleanup. Neither a stale list nor a failed TTL
+// ScheduleSnapshotCleanup uses the watch cache for cleanup. Neither a stale list nor a failed TTL
 // patch can release a reservation. Protect each patch by resource version.
-func (m *Manager) scheduleSnapshotCleanup(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster) error {
+func (m *Manager) ScheduleSnapshotCleanup(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster) error {
 	if !cluster.Status.Initialized || cluster.Generation < 1 || cluster.DeletionTimestamp != nil {
 		return nil
 	}

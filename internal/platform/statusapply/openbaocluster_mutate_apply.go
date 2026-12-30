@@ -50,7 +50,7 @@ func MutateAndApplyOpenBaoClusterAdminOpsStatusWithReader(
 	})
 }
 
-// MutateAndPatchRollingCheckpointWithReader writes a retry or retirement with
+// MutateAndPatchRollingCheckpointWithReader writes a rolling checkpoint with
 // the same conflict and read-back checks as the AdminOps apply path. Omitting
 // a field from an apply cannot reliably clear a value owned by another writer.
 // The write outcome is independent of the subsequent read.
@@ -63,6 +63,7 @@ func MutateAndPatchRollingCheckpointWithReader(
 ) (*openbaov1alpha1.OpenBaoCluster, WriteOutcome, error) {
 	return mutateAdminOpsStatus(ctx, reader, c, observed, mutate, func(current, desired *openbaov1alpha1.OpenBaoCluster) error {
 		next := current.DeepCopy()
+		next.Status.SetRollingPreparation(desired.Status.RollingPreparation())
 		next.Status.Upgrade = desired.Status.Upgrade
 		next.Status.Operations = desired.Status.Operations
 		if requests := desired.Status.UpgradeRequests; requests != nil {

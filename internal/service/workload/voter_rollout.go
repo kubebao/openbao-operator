@@ -130,14 +130,23 @@ func (m *Manager) RollingTarget(ctx context.Context, logger logr.Logger, c *open
 	if err != nil {
 		return "", err
 	}
-	return portworkload.RollingTarget(desired)
+	return renderedTarget(existing, desired)
+}
+
+// Resolve defaults for the approval without changing the rollout marker.
+// Older markers identify the original render before Kubernetes defaulting.
+func renderedTarget(existing, desired *appsv1.StatefulSet) (string, error) {
+	next := *desired
+	desired.Spec.Template.Spec.DeepCopyInto(&next.Spec.Template.Spec)
+	portworkload.SetImagePullPolicies(existing, &next.Spec.Template.Spec)
+	return portworkload.RollingTarget(&next)
 }
 
 func (spec StatefulSetSpec) checkRollingTarget(cluster *openbaov1alpha1.OpenBaoCluster, existing, desired *appsv1.StatefulSet) error {
 	if spec.RollingTarget == "" {
 		return nil
 	}
-	observed, err := portworkload.RollingTarget(desired)
+	observed, err := renderedTarget(existing, desired)
 	if err != nil {
 		return err
 	}

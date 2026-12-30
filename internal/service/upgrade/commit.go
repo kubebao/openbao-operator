@@ -140,7 +140,9 @@ func checkStrategyAdmission(before, decided, live *openbaov1alpha1.OpenBaoCluste
 	if live.Generation != before.Generation || !live.DeletionTimestamp.IsZero() ||
 		live.Status.CurrentVersion != before.Status.CurrentVersion ||
 		!before.Status.OperationLock.SameReservation(live.Status.OperationLock) ||
-		!reflect.DeepEqual(before.Status.Upgrade, live.Status.Upgrade) {
+		!reflect.DeepEqual(before.Status.Upgrade, live.Status.Upgrade) ||
+		!reflect.DeepEqual(before.Status.RollingPreparation(), live.Status.RollingPreparation()) ||
+		!reflect.DeepEqual(before.Status.Installation(), live.Status.Installation()) {
 		return fmt.Errorf("installation changed while selecting an upgrade strategy")
 	}
 	return nil

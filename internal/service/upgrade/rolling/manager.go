@@ -3,7 +3,6 @@ package rolling
 import (
 	"context"
 	"errors"
-	"time"
 
 	"github.com/go-logr/logr"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -122,13 +121,6 @@ func (m *Manager) Reconcile(ctx context.Context, logger logr.Logger, cluster *op
 	if active != cluster {
 		cluster.Status, cluster.ResourceVersion = active.Status, active.ResourceVersion
 	}
-	// Cleanup must not gate the current upgrade, idle lock release or a regular backup.
-	if cleanupErr := m.scheduleSnapshotCleanup(ctx, cluster); cleanupErr != nil {
-		logger.Error(cleanupErr, "Failed to schedule cleanup of pre-upgrade snapshot Jobs")
-		if outcome.RequeueAfter <= 0 || outcome.RequeueAfter > time.Minute {
-			outcome.RequeueAfter = time.Minute
-		}
-	}
 	return outcome, err
 }
 
@@ -188,17 +180,18 @@ func (m *Manager) prepareStart(ctx context.Context, logger logr.Logger, cluster 
 		decision.action = upgradeStart
 		return m.checkCandidate(ctx, logger, cluster)
 	}
-	// A missing assessment cannot start an upgrade. Only a current
-	// snapshot in progress can retain the lock while preparation waits.
-	if running, err := m.pendingSnapshot(ctx, cluster); err != nil || running {
-		return false, err
-	}
+	// An absent assessment cannot start an upgrade. Release rechecks
+	// outstanding workers against live state.
 	if w := cluster.Status.Workload; w != nil && w.LastError != nil {
 		decision.action = upgradeIdle
 		return true, nil
 	}
 	if decision.action == upgradeStart || (m.candidate != nil && m.candidate.Voters != nil) {
-		return false, m.releaseIdleUpgradeLock(ctx, logger, cluster)
+		err := m.releaseIdleUpgradeLock(ctx, logger, cluster)
+		if errors.Is(err, errSnapshotPending) {
+			return false, nil
+		}
+		return false, err
 	}
 	return true, nil
 }

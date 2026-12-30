@@ -53,7 +53,8 @@ func NewOperationFactory(config RuntimeApplicationsConfig) func(*portworkload.Up
 		Strategy: upgrade.NewStrategyTransitionManager(reader),
 		BlueGreen: bluegreen.NewManager(k.Client, k.Scheme, voters, snapshots, bao.SmartClientConfig, images.ImageVerifier,
 			images.OperatorImageVerifier, k.Platform, k.Recorder).WithReader(reader).WithAdminOpsStatusMutator(mutate).Reconcile,
-		Mutate: mutate,
+		CollectSnapshots: manager.ScheduleSnapshotCleanup,
+		Mutate:           mutate,
 	}
 	backups := backup.NewManager(k.Client, k.Scheme, bao.SmartClientConfig, images.OperatorImageVerifier, k.Platform, k.Recorder).
 		WithReader(reader).WithAdminOpsStatusMutator(mutate)

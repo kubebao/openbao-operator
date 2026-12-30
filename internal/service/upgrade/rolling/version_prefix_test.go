@@ -148,7 +148,7 @@ func resumeAfterPrefixSnapshotExpiry(t *testing.T, c client.WithWatch, cluster *
 	// Cleanup can run after a stale controller missed the lock acquisition.
 	stale := cluster.DeepCopy()
 	stale.Status.OperationLock = nil
-	require.NoError(t, (&Manager{client: c}).scheduleSnapshotCleanup(ctx, stale))
+	require.NoError(t, (&Manager{client: c}).ScheduleSnapshotCleanup(ctx, stale))
 	require.NoError(t, c.Get(ctx, jobKey, job))
 	require.Nil(t, job.Spec.TTLSecondsAfterFinished)
 	reconcile := func() {
@@ -161,7 +161,7 @@ func resumeAfterPrefixSnapshotExpiry(t *testing.T, c client.WithWatch, cluster *
 			require.NoError(t, c.Get(ctx, client.ObjectKey{Namespace: cluster.Namespace, Name: portworkload.StableVoterStatefulSetName(cluster)}, sts))
 			manager = manager.WithCandidate(publishedCandidate(t, sts))
 		}
-		_, err := manager.Reconcile(ctx, logr.Discard(), cluster)
+		_, err := manager.snapshotRunner().Reconcile(ctx, logr.Discard(), cluster)
 		require.NoError(t, err)
 		require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(cluster), cluster))
 		require.NotNil(t, cluster.Status.Upgrade)

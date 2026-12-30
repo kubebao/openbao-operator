@@ -261,11 +261,15 @@ func TestRollingExecutionCheckpointFailurePreventsExecutorEffects(t *testing.T) 
 			writeErr := errors.New("injected execution checkpoint failure")
 			applied, published, jobCreates := false, false, 0
 			c := interceptor.NewClient(base, interceptor.Funcs{
-				SubResourceApply: func(ctx context.Context, c client.Client, subresource string, obj runtime.ApplyConfiguration, opts ...client.SubResourceApplyOption) error {
+				SubResourcePatch: func(ctx context.Context, c client.Client, subresource string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
+					checkpoint, ok := obj.(*openbaov1alpha1.OpenBaoCluster)
+					if !ok || (checkpoint.Status.RollingPreparation() == nil && checkpoint.Status.Upgrade == nil) {
+						return c.SubResource(subresource).Patch(ctx, obj, patch, opts...)
+					}
 					if failure == "preparation-write" && !published || failure == lifecycleStatusWrite && published {
 						return writeErr
 					}
-					err := c.SubResource(subresource).Apply(ctx, obj, opts...)
+					err := c.SubResource(subresource).Patch(ctx, obj, patch, opts...)
 					applied = err == nil && published
 					return err
 				},

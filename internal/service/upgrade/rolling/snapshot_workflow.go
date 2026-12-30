@@ -145,7 +145,7 @@ func (m *Manager) recordResumedSnapshot(ctx context.Context, cluster *openbaov1a
 			obj.Status.Upgrade.StartedAt = &now
 		}
 		return nil
-	}, adminops.ForceOwnershipOnConflict); err != nil {
+	}, adminops.PatchRollingCheckpoint); err != nil {
 		return fmt.Errorf("record pre-upgrade snapshot: %w", err)
 	}
 	current := cluster.Status.Upgrade

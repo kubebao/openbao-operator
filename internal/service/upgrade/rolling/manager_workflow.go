@@ -66,7 +66,7 @@ func (m *Manager) ensureUpgradeLock(
 			}
 		}
 		if err := m.releaseIdleUpgradeLock(ctx, logger, cluster); err != nil {
-			if errors.Is(err, errPartitionRetry) {
+			if errors.Is(err, errSnapshotPending) {
 				return recon.Result{RequeueAfter: constants.RequeueShort}, true, nil
 			}
 			logger.Error(err, "Failed to release stale upgrade operation lock")
@@ -84,14 +84,14 @@ func (m *Manager) ensureUpgradeLock(
 }
 
 func (m *Manager) releaseIdleUpgradeLock(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) error {
-	if core.IsUpgradeOperationLockHeldByUs(cluster.Status.OperationLock) && (cluster.Status.RollingPreparation() != nil || cluster.Status.Upgrade != nil) {
-		if pending, err := m.pendingSnapshot(ctx, cluster); err != nil {
-			return err
-		} else if pending {
-			return errPartitionRetry
+	return core.ReleaseUpgradeLockIfHeldWithReaderIf(ctx, m.reader, m.client, logger, cluster, func(live *openbaov1alpha1.OpenBaoCluster) error {
+		if p := live.Status.RollingPreparation(); p != nil && p.SnapshotJob != "" && !p.SnapshotComplete {
+			if _, _, err := m.preparedSnapshot(ctx, live, p); err != nil {
+				return err
+			}
 		}
-	}
-	return core.ReleaseUpgradeLockIfHeldWithReader(ctx, m.reader, m.client, logger, cluster)
+		return m.checkSnapshotWorkers(ctx, live, "")
+	})
 }
 
 func (m *Manager) acquireUpgradeLock(

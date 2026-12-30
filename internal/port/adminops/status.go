@@ -22,8 +22,8 @@ const (
 	ForceOwnershipOnConflict
 	// ForceOwnership forces field ownership from the first apply attempt.
 	ForceOwnership
-	// PatchRollingCheckpoint clears rolling state even if an earlier writer
-	// owns it. Only upgrade progress and the retry receipt can change.
+	// PatchRollingCheckpoint updates rolling preparation, progress,
+	// the operation report and the retry receipt in one conditional write.
 	PatchRollingCheckpoint
 )
 

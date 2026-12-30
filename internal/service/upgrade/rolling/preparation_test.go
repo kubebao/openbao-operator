@@ -171,7 +171,7 @@ func TestRollingPreparationNewTargetAtSameGeneration(t *testing.T) {
 			reconcile := func() {
 				t.Helper()
 				read()
-				_, err := m.WithCandidate(next).Reconcile(ctx, testLogger(), c)
+				_, err := m.WithCandidate(next).snapshotRunner().Reconcile(ctx, testLogger(), c)
 				require.NoError(t, err)
 				read()
 			}
@@ -200,9 +200,86 @@ func TestRollingPreparationNewTargetAtSameGeneration(t *testing.T) {
 			stale.Status.RollingPreparation().SnapshotJob = m.replacementSnapshotName(c, job.Name)
 			current.Status = job.Status
 			require.NoError(t, m.client.Status().Update(ctx, current))
-			require.ErrorIs(t, m.scheduleSnapshotCleanup(ctx, stale), errPartitionRetry)
+			require.ErrorIs(t, m.ScheduleSnapshotCleanup(ctx, stale), errPartitionRetry)
 			require.NoError(t, m.client.Get(ctx, client.ObjectKeyFromObject(current), current))
 			require.Nil(t, current.Spec.TTLSecondsAfterFinished)
+		})
+	}
+}
+
+func TestLegacySnapshotBeforePreparation(t *testing.T) {
+	const (
+		withdraw         = "withdraw"
+		schedule         = "schedule"
+		unrelatedReceipt = "unrelated receipt"
+	)
+	for _, mode := range []string{withdraw, schedule, "opt out", unrelatedReceipt} {
+		t.Run(mode, func(t *testing.T) {
+			ctx := t.Context()
+			c := newPreUpgradeSnapshotCluster()
+			c.Generation = 8
+			c.Status.OperationLock = heldUpgradeLock()
+			sts := servingSnapshotVoters(c)
+			job := newPreUpgradeSnapshotJob(c, batchv1.JobStatus{Active: 1})
+			job.Name = snapshotJobPrefix(c) + "7"
+			switch mode {
+			case withdraw:
+				c.Spec.Version = c.Status.CurrentVersion
+				c.Spec.Upgrade = nil
+			case schedule:
+				c.Spec.Backup.Schedule = "0 12 * * *"
+			case "opt out":
+				c.Spec.Upgrade.PreUpgradeSnapshot = false
+			case unrelatedReceipt:
+				c.Spec.Backup.Schedule = "30 13 * * *"
+			}
+			objects := []client.Object{sts, job}
+			if mode == unrelatedReceipt {
+				j := newPreUpgradeSnapshotJob(c, batchv1.JobStatus{Conditions: []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}}})
+				j.UID = "another"
+				j.Name = snapshotJobPrefix(c) + "8"
+				objects = append(objects, j)
+			}
+			m := readySnapshotManager(c, objects...)
+			published := false
+			if mode != withdraw {
+				next := publishedCandidate(t, sts)
+				next.Publish = func(context.Context, logr.Logger, *api.OpenBaoCluster) (recon.Result, error) {
+					published = true
+					return recon.Result{RequeueAfter: time.Second}, nil
+				}
+				m = m.WithCandidate(next)
+			}
+			reconcile := func() {
+				t.Helper()
+				require.NoError(t, m.reader.Get(ctx, client.ObjectKeyFromObject(c), c))
+				_, err := m.snapshotRunner().Reconcile(ctx, testLogger(), c)
+				require.NoError(t, err)
+				require.NoError(t, m.reader.Get(ctx, client.ObjectKeyFromObject(c), c))
+			}
+			for range 2 {
+				reconcile()
+				require.NotNil(t, c.Status.OperationLock, "the old job has not settled")
+				require.False(t, published, "do not change the workload while the previous worker is active")
+				jobs := &batchv1.JobList{}
+				require.NoError(t, m.client.List(ctx, jobs, client.InNamespace(c.Namespace)))
+				require.Len(t, jobs.Items, len(objects)-1, "no second snapshot while the old job can still run")
+				require.NoError(t, m.client.Get(ctx, client.ObjectKeyFromObject(job), job))
+				require.NotNil(t, job.Spec.ActiveDeadlineSeconds)
+			}
+			job.Status = batchv1.JobStatus{Conditions: []batchv1.JobCondition{{Type: batchv1.JobFailed, Status: corev1.ConditionTrue}}}
+			require.NoError(t, m.client.Status().Update(ctx, job))
+			reconcile()
+			switch mode {
+			case withdraw:
+				require.Nil(t, c.Status.OperationLock)
+			case schedule:
+				require.NotNil(t, c.Status.RollingPreparation())
+				require.Equal(t, snapshotJobPrefix(c)+"8", c.Status.RollingPreparation().SnapshotJob)
+				require.False(t, published)
+			default:
+				require.True(t, published)
+			}
 		})
 	}
 }
@@ -222,7 +299,7 @@ func TestRollingPreparationLegacyRelease(t *testing.T) {
 			require.NoError(t, m.client.Update(ctx, c))
 			reconcile := func() {
 				t.Helper()
-				_, err := m.Reconcile(ctx, testLogger(), c)
+				_, err := m.snapshotRunner().Reconcile(ctx, testLogger(), c)
 				require.NoError(t, err)
 				require.NoError(t, m.client.Get(ctx, client.ObjectKeyFromObject(c), c))
 			}

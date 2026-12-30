@@ -74,15 +74,32 @@ func defaultFieldRef(field *corev1.ObjectFieldSelector) {
 	}
 }
 
-// SetImagePullPolicies prevents server-side apply from keeping the default
-// for the old image after a tag or digest change. Use only on rendered
-// containers. Leave a configured policy unchanged.
-func SetImagePullPolicies(spec *corev1.PodSpec) {
-	for _, containers := range [][]corev1.Container{spec.InitContainers, spec.Containers} {
-		for i := range containers {
-			c := &containers[i]
-			if c.ImagePullPolicy == "" {
-				c.ImagePullPolicy = defaultPullPolicy(c.Image)
+// SetImagePullPolicies keeps the installed policy for an unchanged image.
+// On a new image, supply its default so apply cannot keep a previous tag's
+// policy. A policy set by the render always takes precedence.
+func SetImagePullPolicies(existing *appsv1.StatefulSet, spec *corev1.PodSpec) {
+	var previous *corev1.PodSpec
+	if existing != nil {
+		previous = &existing.Spec.Template.Spec
+	} else {
+		previous = &corev1.PodSpec{}
+	}
+	resolvePolicies(previous.Containers, spec.Containers)
+	resolvePolicies(previous.InitContainers, spec.InitContainers)
+}
+
+func resolvePolicies(before, after []corev1.Container) {
+	for i := range after {
+		c := &after[i]
+		if c.ImagePullPolicy != "" {
+			continue
+		}
+		c.ImagePullPolicy = defaultPullPolicy(c.Image)
+		for j := range before {
+			old := &before[j]
+			if old.Name == c.Name && old.Image == c.Image && old.ImagePullPolicy != "" {
+				c.ImagePullPolicy = old.ImagePullPolicy
+				break
 			}
 		}
 	}

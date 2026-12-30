@@ -234,7 +234,7 @@ func (m *Manager) applyStatefulSet(
 // already owned by the operator at their observed values. Omitting replicas
 // from a previous apply can silently reset the count to one.
 func publicationObject(existing, desired *appsv1.StatefulSet) (client.Object, error) {
-	portworkload.SetImagePullPolicies(&desired.Spec.Template.Spec)
+	portworkload.SetImagePullPolicies(existing, &desired.Spec.Template.Spec)
 	desired.TypeMeta = metav1.TypeMeta{Kind: "StatefulSet", APIVersion: appsv1.SchemeGroupVersion.String()}
 	if existing != nil {
 		desired.UID, desired.ResourceVersion = existing.UID, existing.ResourceVersion

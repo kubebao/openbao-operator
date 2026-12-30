@@ -76,7 +76,13 @@ func (m *Manager) acceptLateSnapshot(ctx context.Context, c *api.OpenBaoCluster)
 		}
 		return nil
 	}
-	if progress.PreUpgradeSnapshotJobName != "" || c.Spec.Upgrade == nil || !c.Spec.Upgrade.PreUpgradeSnapshot {
+	if progress.PreUpgradeSnapshotJobName != "" {
+		return nil
+	}
+	if c.Spec.Upgrade == nil || !c.Spec.Upgrade.PreUpgradeSnapshot {
+		if progress.Failure != nil {
+			return m.checkSnapshotWorkers(ctx, c, "")
+		}
 		return nil
 	}
 	sts, err := m.snapshotSource(ctx, c)
@@ -136,6 +142,11 @@ func (m *Manager) reservePreparation(ctx context.Context, c *api.OpenBaoCluster,
 			p.SnapshotUID = string(job.UID)
 		}
 	}
+	if old := c.Status.RollingPreparation(); old == nil || old.SnapshotJob == "" && p.SnapshotJob != "" {
+		if err := m.checkSnapshotWorkers(ctx, c, p.SnapshotJob); err != nil {
+			return err
+		}
+	}
 	return m.savePreparation(ctx, c, p)
 }
 
@@ -172,7 +183,7 @@ func (m *Manager) savePreparation(ctx context.Context, c *api.OpenBaoCluster, ne
 			}
 			live.Status.SetRollingPreparation(next)
 			return nil
-		}, adminops.ForceOwnershipOnConflict); err != nil {
+		}, adminops.PatchRollingCheckpoint); err != nil {
 			return fmt.Errorf("record rolling preparation: %w", err)
 		}
 	}

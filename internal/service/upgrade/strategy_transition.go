@@ -151,9 +151,7 @@ func hasActiveClusterOperation(status *openbaov1alpha1.OpenBaoClusterStatus) boo
 	if status.OperationLock != nil || status.Upgrade != nil || status.RollingPreparation() != nil {
 		return true
 	}
-	if status.BlueGreen != nil &&
-		status.BlueGreen.Phase != "" &&
-		status.BlueGreen.Phase != openbaov1alpha1.PhaseIdle {
+	if !idleGreen(status.BlueGreen) {
 		return true
 	}
 	return status.BreakGlass != nil && status.BreakGlass.Active
