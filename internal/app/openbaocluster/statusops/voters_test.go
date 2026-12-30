@@ -377,6 +377,41 @@ func TestReadyVoterRefreshBeforePublication(t *testing.T) {
 	}
 }
 
+func TestHealthReportsPreparationBeforeVoterChanges(t *testing.T) {
+	t.Parallel()
+	for _, stage := range []api.UpgradeStage{api.UpgradeStagePreparing, api.UpgradeStageTakingSnapshot} {
+		t.Run(string(stage), func(t *testing.T) {
+			c, f := activePool()
+			execution := api.UpgradeExecution{
+				ExecutionID: "accepted", Strategy: api.UpdateStrategyRollingUpdate,
+				FromVersion: previousVoterVersion, TargetVersion: activeVoterVersion,
+			}
+			report := &api.UpgradeReport{Active: &api.ActiveUpgrade{UpgradeExecution: execution, Stage: stage}}
+			c.Status.Operations = &api.ClusterOperationsStatus{Upgrade: report}
+			c.Spec.Version = "2.8.0"
+			state := observePool(t, c, f)
+			require.True(t, state.Available())
+			cond := findCondition(t, c, api.ConditionUpgrading)
+			require.Equal(t, metav1.ConditionTrue, cond.Status)
+			require.Contains(t, cond.Message, activeVoterVersion)
+			require.NotContains(t, cond.Message, c.Spec.Version)
+			require.Equal(t, api.ClusterPhaseUpgrading, c.Status.Phase)
+			refresh := func() time.Duration {
+				result := ApplyPolicy(logr.Discard(), PolicyInput{Cluster: c, Original: c.DeepCopy(), State: state, Now: metav1.Now()})
+				return result.RequeueAfter
+			}
+			require.Equal(t, constants.RequeueShort, refresh())
+			// A terminal result is history. The caller can reuse the same Pod observation.
+			report.Active = nil
+			report.Last = &api.UpgradeResult{UpgradeExecution: execution, Outcome: api.UpgradeCancelled}
+			refresh()
+			require.Equal(t, metav1.ConditionFalse, findCondition(t, c, api.ConditionUpgrading).Status)
+			require.Equal(t, api.ClusterPhaseRunning, c.Status.Phase)
+			require.True(t, state.Available())
+		})
+	}
+}
+
 func TestReadyVoterRefreshForEditQueuedDuringUpgrade(t *testing.T) {
 	t.Parallel()
 	c, f := activePool()
@@ -392,7 +427,6 @@ func TestReadyVoterRefreshForEditQueuedDuringUpgrade(t *testing.T) {
 	finished := pending.LastTransitionTime.Add(2 * constants.RequeueStandard)
 	c.Status.Upgrade = nil
 	c.Status.CurrentVersion = c.Spec.Version
-	state.UpgradeInProgress = false
 	for _, tc := range []struct {
 		elapsed, want time.Duration
 	}{

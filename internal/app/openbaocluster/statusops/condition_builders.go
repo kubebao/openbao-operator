@@ -57,7 +57,6 @@ func buildAvailableCondition(state *StatusState) metav1.Condition {
 func buildDegradedCondition(
 	spec *openbaov1alpha1.OpenBaoClusterSpec,
 	status *openbaov1alpha1.OpenBaoClusterStatus,
-	upgradeFailed bool,
 ) metav1.Condition {
 	if status.BreakGlass != nil && status.BreakGlass.Active {
 		return metav1.Condition{
@@ -68,7 +67,7 @@ func buildDegradedCondition(
 		}
 	}
 
-	if upgradeFailed && status.Upgrade != nil {
+	if upgrade.UpgradeFailed(status.Upgrade) {
 		return metav1.Condition{
 			Type:    string(openbaov1alpha1.ConditionDegraded),
 			Status:  metav1.ConditionTrue,

@@ -30,7 +30,7 @@ func ApplyPolicy(logger logr.Logger, input PolicyInput) recon.Result {
 	input.Cluster.Status.ReadyReplicas = ptr.Deref(input.State.ReadyReplicas, 0)
 	input.Cluster.Status.ReadReplicas = buildReadReplicaStatus(&input.Cluster.Spec, input.State)
 	input.Cluster.Status.ActiveLeader = input.State.LeaderName
-	input.Cluster.Status.Phase = computePhase(input.State)
+	input.Cluster.Status.Phase = computePhase(&input.Cluster.Status, input.State)
 
 	return determineStatusRequeue(logger, input)
 }

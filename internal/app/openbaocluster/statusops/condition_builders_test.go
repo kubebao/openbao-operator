@@ -7,7 +7,6 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
-	"github.com/kubebao/openbao-operator/internal/platform/admission"
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 )
 
@@ -55,13 +54,11 @@ func TestBuildAvailableCondition(t *testing.T) {
 
 func TestBuildDegradedCondition(t *testing.T) {
 	tests := []struct {
-		name            string
-		cluster         *openbaov1alpha1.OpenBaoCluster
-		admissionStatus *admission.Status
-		upgradeFailed   bool
-		wantStatus      metav1.ConditionStatus
-		wantReason      string
-		wantInMessage   string
+		name          string
+		cluster       *openbaov1alpha1.OpenBaoCluster
+		wantStatus    metav1.ConditionStatus
+		wantReason    string
+		wantInMessage string
 	}{
 		{
 			name: "no degradation with selfInit enabled",
@@ -110,7 +107,6 @@ func TestBuildDegradedCondition(t *testing.T) {
 					},
 				},
 			},
-			upgradeFailed: true,
 			wantStatus:    metav1.ConditionTrue,
 			wantReason:    "PodNotReady",
 			wantInMessage: upgradeRequestRetryFieldPath,
@@ -119,7 +115,7 @@ func TestBuildDegradedCondition(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			cond := buildDegradedCondition(&tt.cluster.Spec, &tt.cluster.Status, tt.upgradeFailed)
+			cond := buildDegradedCondition(&tt.cluster.Spec, &tt.cluster.Status)
 
 			assert.Equal(t, string(openbaov1alpha1.ConditionDegraded), cond.Type)
 			assert.Equal(t, tt.wantStatus, cond.Status)
@@ -535,6 +531,7 @@ func TestComputePhase(t *testing.T) {
 	tests := []struct {
 		name      string
 		state     *clusterState
+		progress  *openbaov1alpha1.UpgradeProgress
 		wantPhase openbaov1alpha1.ClusterPhase
 	}{
 		{
@@ -549,7 +546,8 @@ func TestComputePhase(t *testing.T) {
 		},
 		{
 			name:      "upgrading",
-			state:     &clusterState{UpgradeInProgress: true},
+			state:     &clusterState{},
+			progress:  &openbaov1alpha1.UpgradeProgress{},
 			wantPhase: openbaov1alpha1.ClusterPhaseUpgrading,
 		},
 		{
@@ -558,15 +556,18 @@ func TestComputePhase(t *testing.T) {
 			wantPhase: openbaov1alpha1.ClusterPhaseBackingUp,
 		},
 		{
-			name:      "failed",
-			state:     &clusterState{UpgradeFailed: true},
+			name:  "failed",
+			state: &clusterState{},
+			progress: &openbaov1alpha1.UpgradeProgress{
+				Failure: &openbaov1alpha1.ControllerErrorStatus{Reason: "PodNotReady"},
+			},
 			wantPhase: openbaov1alpha1.ClusterPhaseFailed,
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			phase := computePhase(tt.state)
+			phase := computePhase(&openbaov1alpha1.OpenBaoClusterStatus{Upgrade: tt.progress}, tt.state)
 			assert.Equal(t, tt.wantPhase, phase)
 		})
 	}

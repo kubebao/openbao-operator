@@ -46,6 +46,12 @@ func TestHealthRetryRejectsReplacedVoters(t *testing.T) {
 	_, err = statusForRetry(c, live, desired, constants.FieldOwnerStatus)
 	require.ErrorContains(t, err, "operation changed")
 	live = c.DeepCopy()
+	live.Status.Operations = &openbaov1alpha1.ClusterOperationsStatus{
+		Upgrade: &openbaov1alpha1.UpgradeReport{Active: &openbaov1alpha1.ActiveUpgrade{Stage: openbaov1alpha1.UpgradeStagePreparing}},
+	}
+	_, err = statusForRetry(c, live, desired, constants.FieldOwnerStatus)
+	require.ErrorContains(t, err, "operation changed")
+	live = c.DeepCopy()
 	live.Status.Upgrade = &openbaov1alpha1.UpgradeProgress{ExecutionID: "retry"}
 	_, err = statusForRetry(c, live, desired, constants.FieldOwnerStatus)
 	require.ErrorContains(t, err, "operation changed")

@@ -39,10 +39,10 @@ func determineStatusRequeue(logger logr.Logger, input PolicyInput) recon.Result 
 
 // Health does not watch Pods. A replacement can finish between steady-state checks.
 func refreshVoters(input PolicyInput) bool {
-	if input.State.UpgradeFailed {
+	switch upgradePhase(&input.Cluster.Status) {
+	case openbaov1alpha1.ClusterPhaseFailed:
 		return false
-	}
-	if input.Cluster.Status.Upgrade != nil {
+	case openbaov1alpha1.ClusterPhaseUpgrading:
 		return true
 	}
 	template := meta.FindStatusCondition(input.Cluster.Status.Conditions, string(openbaov1alpha1.ConditionVoterTemplateCurrent))

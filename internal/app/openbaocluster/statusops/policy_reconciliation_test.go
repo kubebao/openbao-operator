@@ -58,7 +58,7 @@ func TestPolicyReconciliationCondition(t *testing.T) {
 			require.Equal(t, cluster.Generation, condition.ObservedGeneration)
 			require.False(t, condition.LastTransitionTime.IsZero())
 			if tc.name == "failed" {
-				require.Equal(t, "PolicyReconciliationFailed", buildDegradedCondition(&cluster.Spec, &cluster.Status, false).Reason)
+				require.Equal(t, "PolicyReconciliationFailed", buildDegradedCondition(&cluster.Spec, &cluster.Status).Reason)
 			}
 		})
 	}

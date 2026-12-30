@@ -36,8 +36,4 @@ type StatusState struct {
 	// Backup state.
 	BackupJobName    string
 	BackupInProgress bool
-
-	// Upgrade state (computed from cluster.Status).
-	UpgradeFailed     bool
-	UpgradeInProgress bool
 }

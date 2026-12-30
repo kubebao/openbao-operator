@@ -132,20 +132,17 @@ func FuzzApplyAllConditions(f *testing.F) {
 			}
 		}
 
-		upgradeFailed, upgradeInProgress := fuzzUpgradeState(cluster.Status.Upgrade)
 		state := &clusterState{
-			ServingVoters:     observedVoters(clampReplicas(replicas), clampReplicas(readyReplicas)),
-			Initialized:       initialized,
-			InitializedKnown:  initializedKnown,
-			Sealed:            sealed,
-			SealedKnown:       sealedKnown,
-			LeaderCount:       int(profileSeed % 4),
-			LeaderName:        sanitizeClusterToken(leaderName, "leader-0"),
-			BackupInProgress:  upgradeSeed%3 == 1,
-			BackupJobName:     sanitizeClusterToken(storageClass, "backup-job"),
-			UpgradeFailed:     upgradeFailed,
-			UpgradeInProgress: upgradeInProgress,
-			voterClaims:       claimInventory{count: int(profileSeed % 4), unset: tlsSeed%3 == 0},
+			ServingVoters:    observedVoters(clampReplicas(replicas), clampReplicas(readyReplicas)),
+			Initialized:      initialized,
+			InitializedKnown: initializedKnown,
+			Sealed:           sealed,
+			SealedKnown:      sealedKnown,
+			LeaderCount:      int(profileSeed % 4),
+			LeaderName:       sanitizeClusterToken(leaderName, "leader-0"),
+			BackupInProgress: upgradeSeed%3 == 1,
+			BackupJobName:    sanitizeClusterToken(storageClass, "backup-job"),
+			voterClaims:      claimInventory{count: int(profileSeed % 4), unset: tlsSeed%3 == 0},
 		}
 		if state.voterClaims.count > 0 && strings.TrimSpace(observedStorageClass) != "" {
 			state.voterClaims.classes = []string{sanitizeClusterToken(observedStorageClass, "default")}
@@ -260,17 +257,6 @@ func fuzzTLSMode(seed uint8) openbaov1alpha1.TLSMode {
 	default:
 		return openbaov1alpha1.TLSModeExternal
 	}
-}
-
-func fuzzUpgradeState(progress *openbaov1alpha1.UpgradeProgress) (failed, inProgress bool) {
-	if progress == nil {
-		return false, false
-	}
-	if progress.Failure == nil {
-		return false, true
-	}
-	failed = strings.TrimSpace(progress.Failure.Reason) != ""
-	return failed, !failed
 }
 
 func fuzzUnsealType(seed uint8) string {

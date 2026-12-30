@@ -29,7 +29,7 @@ func applyAllConditions(
 	set(buildLeaderCondition(state.LeaderCount, state.LeaderName))
 	set(buildAvailableCondition(state))
 	set(voterTemplateCondition(cluster, state))
-	set(buildDegradedCondition(spec, status, state.UpgradeFailed))
+	set(buildDegradedCondition(spec, status))
 	set(buildUpgradingCondition(status))
 	set(buildBackupCondition(state.BackupInProgress, state.BackupJobName))
 	set(buildUserAccessBootstrapCondition(spec.SelfInit))
@@ -94,12 +94,9 @@ func applyAllConditions(
 }
 
 // computePhase determines the cluster phase from state.
-func computePhase(state *StatusState) openbaov1alpha1.ClusterPhase {
-	if state.UpgradeFailed {
-		return openbaov1alpha1.ClusterPhaseFailed
-	}
-	if state.UpgradeInProgress {
-		return openbaov1alpha1.ClusterPhaseUpgrading
+func computePhase(status *openbaov1alpha1.OpenBaoClusterStatus, state *StatusState) openbaov1alpha1.ClusterPhase {
+	if phase := upgradePhase(status); phase != "" {
+		return phase
 	}
 	if state.BackupInProgress {
 		return openbaov1alpha1.ClusterPhaseBackingUp

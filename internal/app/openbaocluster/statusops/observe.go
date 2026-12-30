@@ -23,7 +23,6 @@ import (
 	"github.com/kubebao/openbao-operator/internal/platform/resourceownership"
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
-	"github.com/kubebao/openbao-operator/internal/service/upgrade"
 	"github.com/kubebao/openbao-operator/internal/service/workload"
 )
 
@@ -52,10 +51,6 @@ func GatherState(
 	voterReader client.Reader,
 ) (*StatusState, error) {
 	state := &StatusState{}
-
-	// Compute upgrade state from cluster.Status.
-	state.UpgradeFailed = upgrade.UpgradeFailed(cluster.Status.Upgrade)
-	state.UpgradeInProgress = cluster.Status.Upgrade != nil && !state.UpgradeFailed
 
 	if err := gatherBackupState(ctx, reader, cluster, state); err != nil {
 		return nil, err
