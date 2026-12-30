@@ -88,8 +88,13 @@ For each condition, compare `observedGeneration` with `metadata.generation`. Che
 reader ordinals. During a reduction, a departing reader cannot stand in for a missing one.
 
 After a change to `spec.readReplicas.template`, a Pod can stay Ready on the previous revision.
-Wait for `ReadReplicaTemplateCurrent=True` before you rely on the new settings. If you remove the read pool
-or set its size to zero, wait for the same condition with reason `ReadReplicasDisabled`.
+An upgrade can also finish with the image and startup probe settings it accepted before your edit.
+Wait for `ReadReplicaTemplateCurrent=True` before you rely on new settings. If the operator cannot
+confirm which Pods belong to the published revision, the condition is `Unknown`. A Ready count can
+still be available from the StatefulSet.
+
+If you remove the read pool or set its size to zero, wait for `ReadReplicaTemplateCurrent=True` with
+reason `ReadReplicasDisabled`.
 
 With ACME, both pools can receive certificate challenges. Even one voter and one reader need
 a shared cache. Keep the cache until all readers have stopped and only one voter remains.

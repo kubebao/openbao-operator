@@ -461,9 +461,12 @@ func TestReaderWithdrawalAndSharedCache(t *testing.T) {
 			k := b.Build()
 			state, err := GatherState(t.Context(), logr.Discard(), k, nil, nil, c, nil)
 			require.NoError(t, err)
-			require.Equal(t, tc.cache, state.requiresSharedACMECache(c))
+			require.Equal(t, tc.cache, state.sharedACMECacheRequirement(c) == metav1.ConditionTrue)
 			applyAllConditions(c, state, nil, metav1.Now())
 			got := findCondition(t, c, "ReadReplicaTemplateCurrent")
+			if tc.desired == 0 && tc.running > 0 && tc.running == tc.published {
+				require.Equal(t, metav1.ConditionFalse, got.Status)
+			}
 			require.Equal(t, tc.empty, got.Status == metav1.ConditionTrue, got.Message)
 			if tc.empty {
 				require.Equal(t, "ReadReplicasDisabled", got.Reason)
@@ -511,4 +514,94 @@ func TestReaderTemplateRequiresOnePublication(t *testing.T) {
 	state, err := GatherState(t.Context(), logr.Discard(), cached, nil, nil, c, cached)
 	require.NoError(t, err)
 	require.Equal(t, metav1.ConditionUnknown, state.readerTemplateCondition(c, 2).Status, "recovery has not bound the new reader set")
+}
+
+func TestReaderTemplateRetainsAcceptedStartupProbe(t *testing.T) {
+	t.Parallel()
+	c, set, p0, p1 := publishedReaderFixture()
+	// Recovery finishes the bound publication with the voter probe budget.
+	// Its generation alone cannot confirm a later edit to that budget.
+	set.Spec.Template.Spec.Containers[0].StartupProbe = &corev1.Probe{FailureThreshold: 120}
+	p0.Spec, p1.Spec = *set.Spec.Template.Spec.DeepCopy(), *set.Spec.Template.Spec.DeepCopy()
+	c.Spec.Probes = &api.ProbeConfig{Startup: &api.StartupProbeConfig{FailureThreshold: 180}}
+	c.Status.Upgrade = &api.UpgradeProgress{ExecutionID: "accepted", Inputs: &api.RollingUpgradeInputs{Replicas: 3, ReadReplicas: 2}}
+	k := fake.NewClientBuilder().WithObjects(set, p0, p1).Build()
+	check := func(want metav1.ConditionStatus) {
+		t.Helper()
+		state, err := GatherState(t.Context(), logr.Discard(), k, nil, nil, c, nil)
+		require.NoError(t, err)
+		require.Equal(t, want, state.readerTemplateCondition(c, 2).Status)
+	}
+	check(metav1.ConditionFalse)
+	c.Status.Upgrade = nil
+	check(metav1.ConditionFalse)
+	c.Spec.Probes.Startup.FailureThreshold = 120
+	check(metav1.ConditionTrue)
+}
+
+func TestReaderTemplateWithIncompleteEvidence(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		list func(*corev1.PodList) error
+	}{
+		{"failed list", func(*corev1.PodList) error { return errors.New("list unavailable") }},
+		{"partial list", func(p *corev1.PodList) error { p.Continue = "next"; return nil }},
+		{"missing ordinal", func(p *corev1.PodList) error { p.Items = p.Items[1:]; return nil }},
+		{"list reports more results", func(p *corev1.PodList) error { p.RemainingItemCount = ptr.To(int64(1)); return nil }},
+		{"unconfirmed identity", func(p *corev1.PodList) error { p.Items[0].UID = ""; return nil }},
+		{"ambiguous identity", func(p *corev1.PodList) error { p.Items[1].UID = p.Items[0].UID; return nil }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, set, p0, p1 := publishedReaderFixture()
+			k := fake.NewClientBuilder().WithObjects(set, p0, p1).WithInterceptorFuncs(interceptor.Funcs{
+				List: func(ctx context.Context, k client.WithWatch, obj client.ObjectList, opts ...client.ListOption) error {
+					if err := k.List(ctx, obj, opts...); err != nil {
+						return err
+					}
+					if pods, ok := obj.(*corev1.PodList); ok && len(pods.Items) > 0 {
+						return tc.list(pods)
+					}
+					return nil
+				},
+			}).Build()
+			state, err := GatherState(t.Context(), logr.Discard(), k, nil, nil, c, nil)
+			require.NoError(t, err)
+			require.True(t, state.ReadReplicaReadinessKnown)
+			require.EqualValues(t, 2, state.ReadReplicaReadyReplicas)
+			require.Equal(t, metav1.ConditionUnknown, state.readerTemplateCondition(c, 2).Status)
+		})
+	}
+}
+
+func TestACMECacheUnknownReaderTopology(t *testing.T) {
+	t.Parallel()
+	c := newProductionReadyHardenedCluster()
+	c.Spec.TLS = newACMECacheReadinessTestCluster().Spec.TLS
+	c.Spec.Replicas = 1
+	c.Spec.ReadReplicas = nil
+	c.Status.Conditions = []metav1.Condition{{Type: string(ACMEIntegrationReady), Status: metav1.ConditionTrue}}
+	name := resourceidentity.ReadReplicaStatefulSetName(c)
+	k := fake.NewClientBuilder().WithInterceptorFuncs(interceptor.Funcs{
+		Get: func(ctx context.Context, k client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			if key.Name == name {
+				return errors.New("read unavailable")
+			}
+			return k.Get(ctx, key, obj, opts...)
+		},
+	}).Build()
+	state, err := GatherState(t.Context(), logr.Discard(), k, nil, nil, c, nil)
+	require.NoError(t, err)
+	got, applies := state.EvaluateACMECacheReadiness(t.Context(), k, c)
+	require.True(t, applies)
+	require.Equal(t, metav1.ConditionUnknown, got.Status)
+	require.Equal(t, reasonUnknown, got.Reason)
+	ACMECacheReady.Apply(c, got)
+	require.NotEqual(t, metav1.ConditionTrue, state.evaluateProductionReady(c, nil, nil).Status)
+	require.Equal(t, metav1.ConditionUnknown, state.readerTemplateCondition(c, 0).Status)
+	// A requested second voter independently establishes the requirement.
+	c.Spec.Replicas = 2
+	got, applies = state.EvaluateACMECacheReadiness(t.Context(), k, c)
+	require.True(t, applies)
+	require.Equal(t, reasonACMECacheNotConfigured, got.Reason)
 }

@@ -57,6 +57,7 @@ func resolveTopology(
 ) statefulSetTopology {
 	// Keep generation and handoff markers off the Pod template. Metadata-only
 	// changes must not create a new Pod revision.
+	target := portworkload.RollingInputsFor(cluster)
 	generation := strconv.FormatInt(cluster.Generation, 10)
 	annotations := map[string]string{
 		constants.AnnotationClusterGeneration: generation,
@@ -66,7 +67,11 @@ func resolveTopology(
 		annotations[constants.AnnotationMaintenance] = maintenanceAnnotationEnabledValue
 	}
 	if spec.Pool == constants.LabelValueOpenBaoWorkloadPoolVoter {
-		annotations[constants.AnnotationVoterTemplateVersion] = portworkload.RollingInputsFor(cluster).Version
+		annotations[constants.AnnotationVoterTemplateVersion] = target.Version
+	} else if target.Version != cluster.Spec.Version || target.ServerImage() != resourceidentity.OpenBaoSpecImage(cluster) {
+		// An accepted upgrade can finish after the next image request.
+		// Do not attribute its reader template to that newer request.
+		delete(annotations, constants.AnnotationClusterGeneration)
 	}
 	labels := resourceidentity.Labels(cluster)
 	security.AddManagedWorkloadSecurityLabels(labels, cluster)
@@ -79,7 +84,7 @@ func resolveTopology(
 		},
 		selector: resourceidentity.PodSelectorLabelsForPoolWithRevision(cluster, spec.Pool, spec.Revision),
 		service:  resourceidentity.HeadlessServiceName(cluster),
-		replicas: desiredStatefulSetReplicas(portworkload.RollingInputsFor(cluster).Replicas, initialized, spec),
+		replicas: desiredStatefulSetReplicas(target.Replicas, initialized, spec),
 	}
 }
 

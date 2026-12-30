@@ -113,14 +113,14 @@ func (s *StatusState) readerTemplateCondition(c *openbaov1alpha1.OpenBaoCluster,
 	switch {
 	case desired == 0 && s.ReadReplicaReadinessKnown && !s.readersExpected(c):
 		condition.Status, condition.Reason, condition.Message = metav1.ConditionTrue, "ReadReplicasDisabled", "No read replicas remain"
-	case s.readersOnTemplate:
+	case s.readerTemplate == metav1.ConditionTrue:
 		condition.Status, condition.Reason, condition.Message = metav1.ConditionTrue, "AllReadReplicasUpdated", "All read replicas use the current Pod template"
-	case s.ReadReplicaStatefulSet != nil:
+	case s.readerTemplate == metav1.ConditionFalse:
 		condition.Status, condition.Reason, condition.Message = metav1.ConditionFalse, ReasonRolloutInProgress, "Waiting for the read-replica pool to match the request"
 	}
 	return condition
 }
 
 func (s *StatusState) readersExpected(c *openbaov1alpha1.OpenBaoCluster) bool {
-	return s.readerPoolPresent || portworkload.DesiredReaders(c.Spec.ReadReplicas) > 0 || portworkload.RollingInputsFor(c).ReadReplicas > 0
+	return s.readerPool == readersPresent || portworkload.DesiredReaders(c.Spec.ReadReplicas) > 0 || portworkload.RollingInputsFor(c).ReadReplicas > 0
 }

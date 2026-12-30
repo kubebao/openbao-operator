@@ -368,3 +368,24 @@ func TestFreshRestorePodHasNoKubernetesCredential(t *testing.T) {
 		}
 	}
 }
+
+func TestRetainedReaderImageDoesNotPublishANewerRequest(t *testing.T) {
+	c := newMinimalCluster("example", "default")
+	c.Generation = 9
+	c.Spec.Version = "2.6.5"
+	c.Spec.Image = "openbao/openbao:2.6.5"
+	inputs := &openbaov1alpha1.RollingUpgradeInputs{Image: "openbao/openbao:2.6.4", Replicas: c.Spec.Replicas, ReadReplicas: 1}
+	c.Status.Upgrade = &openbaov1alpha1.UpgradeProgress{ExecutionID: "accepted", TargetVersion: "2.6.4", Inputs: inputs}
+	spec := StatefulSetSpec{Pool: constants.LabelValueOpenBaoWorkloadPoolReadReplica, Name: "example-read", Replicas: 1}
+	render := func() string {
+		t.Helper()
+		set, err := buildStatefulSetForSpec(c, "test-config", true, spec, constants.PlatformKubernetes)
+		require.NoError(t, err)
+		return set.Annotations[constants.AnnotationClusterGeneration]
+	}
+	require.Empty(t, render())
+	c.Spec.Version = c.Status.Upgrade.TargetVersion
+	require.Empty(t, render())
+	c.Spec.Image = inputs.Image
+	require.Equal(t, "9", render())
+}

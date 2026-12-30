@@ -93,7 +93,7 @@ func (s *StatusState) productionPrerequisites(cluster *openbaov1alpha1.OpenBaoCl
 	}{
 		{CloudUnsealIdentityReady, usesCloudKMSUnseal(spec.Unseal), "Cloud KMS unseal identity prerequisites are not ready"},
 		{ACMEIntegrationReady, portopenbao.UsesACMEMode(cluster), "ACME integration prerequisites are not ready"},
-		{ACMECacheReady, s.requiresSharedACMECache(cluster), "ACME shared cache is not ready for this topology"},
+		{ACMECacheReady, s.sharedACMECacheRequirement(cluster) != metav1.ConditionFalse, "ACME shared cache is not ready for this topology"},
 		{AuditFileStorageReady, portopenbao.HasAuditFileStorage(cluster), "Audit file storage is not ready for file audit devices"},
 	} {
 		if !check.applies {

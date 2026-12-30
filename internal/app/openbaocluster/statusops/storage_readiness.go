@@ -20,9 +20,9 @@ import (
 
 // During a reduction the StatefulSet can still have more Pods than
 // the request or the ready count. A pending upgrade retains its own size.
-func (s *StatusState) requiresSharedACMECache(cluster *openbaov1alpha1.OpenBaoCluster) bool {
+func (s *StatusState) sharedACMECacheRequirement(cluster *openbaov1alpha1.OpenBaoCluster) metav1.ConditionStatus {
 	if !portopenbao.UsesACMEMode(cluster) {
-		return false
+		return metav1.ConditionFalse
 	}
 	voters := s.PublishedReplicas
 	if voters == 0 {
@@ -32,7 +32,13 @@ func (s *StatusState) requiresSharedACMECache(cluster *openbaov1alpha1.OpenBaoCl
 		voters = max(voters, s.StatefulSet.Status.Replicas)
 	}
 	// The ACME challenge Service selects voters and readers.
-	return s.readersExpected(cluster) || max(cluster.Spec.Replicas, portworkload.RollingInputsFor(cluster).Replicas, voters) > 1
+	if s.readersExpected(cluster) || max(cluster.Spec.Replicas, portworkload.RollingInputsFor(cluster).Replicas, voters) > 1 {
+		return metav1.ConditionTrue
+	}
+	if s.readerPool == readersUnconfirmed {
+		return metav1.ConditionUnknown
+	}
+	return metav1.ConditionFalse
 }
 
 // EvaluateACMECacheReadiness evaluates the shared ACME cache when it applies to the cluster.
@@ -42,8 +48,13 @@ func (s *StatusState) EvaluateACMECacheReadiness(
 	reader client.Reader,
 	cluster *openbaov1alpha1.OpenBaoCluster,
 ) (ConditionResult, bool) {
-	if !s.requiresSharedACMECache(cluster) && !portopenbao.HasACMESharedCache(cluster) {
-		return ConditionResult{}, false
+	if !portopenbao.HasACMESharedCache(cluster) {
+		switch s.sharedACMECacheRequirement(cluster) {
+		case metav1.ConditionFalse:
+			return ConditionResult{}, false
+		case metav1.ConditionUnknown:
+			return ConditionResult{Status: metav1.ConditionUnknown, Reason: reasonUnknown, Message: "Waiting to confirm whether read replicas require a shared ACME cache"}, true
+		}
 	}
 
 	claimName := portopenbao.ACMESharedCacheClaimName(cluster)

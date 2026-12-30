@@ -70,7 +70,7 @@ func TestACMECacheTracksVotersThroughReduction(t *testing.T) {
 				t.Errorf("production readiness unexpectedly blocked: %#v", cond)
 			}
 			c.Spec.TLS.Mode = openbaov1alpha1.TLSModeOperatorManaged
-			if state.requiresSharedACMECache(c) {
+			if state.sharedACMECacheRequirement(c) != metav1.ConditionFalse {
 				t.Fatal("operator-managed TLS must not require an ACME cache")
 			}
 		})
