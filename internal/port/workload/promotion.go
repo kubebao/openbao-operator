@@ -1,9 +1,6 @@
 package workload
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
-	"strconv"
 	"strings"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -80,7 +77,7 @@ func ActiveSingleVoterRollout(cluster *api.OpenBaoCluster, sts *appsv1.StatefulS
 // discovery settings for joining the retired cluster. A partition can
 // commit before the rolling template, leaving the revisions equal.
 func PromotedVotersHeld(cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet) bool {
-	return isPromotedPool(cluster, sts) && retainsBlueRevision(cluster, sts) &&
+	return idlePromotion(cluster) && sts.Name == StableVoterStatefulSetName(cluster) && retainsBlueRevision(cluster, sts) &&
 		(sts.Spec.UpdateStrategy.Type == appsv1.OnDeleteStatefulSetStrategyType ||
 			VoterPartition(sts) > 0 || HasDistinctVoterRevisions(sts))
 }
@@ -92,37 +89,23 @@ func retainsBlueRevision(cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet) b
 	return bg != nil && (bg.BlueControllerRevision == "" || sts.Status.CurrentRevision == "" || sts.Status.CurrentRevision == bg.BlueControllerRevision)
 }
 
-func isPromotedPool(cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet) bool {
-	return StableVoterRevision(cluster) != "" && cluster.Status.BlueGreen.Phase == api.PhaseIdle && sts.Name == StableVoterStatefulSetName(cluster)
+func idlePromotion(cluster *api.OpenBaoCluster) bool {
+	return StableVoterRevision(cluster) != "" && cluster.Status.BlueGreen.Phase == api.PhaseIdle
 }
 
 func heldVoterPromotion(cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet, fingerprint string) bool {
-	if cluster.Status.Upgrade != nil || cluster.Status.CurrentVersion == "" ||
-		!isPromotedPool(cluster, sts) ||
-		sts.DeletionTimestamp != nil || sts.UID == "" || !resourceownership.HasManagedControllerOwnerProof(sts, cluster, api.GroupVersion.WithKind("OpenBaoCluster")) {
+	if cluster.Status.Upgrade != nil || cluster.Status.CurrentVersion == "" || !idlePromotion(cluster) {
 		return false
 	}
-	rolling := sts.Spec.UpdateStrategy.RollingUpdate
-	if sts.Spec.UpdateStrategy.Type != appsv1.RollingUpdateStatefulSetStrategyType || rolling == nil || rolling.Partition == nil ||
-		sts.Spec.Replicas == nil || *sts.Spec.Replicas < 1 || *rolling.Partition != *sts.Spec.Replicas {
+	if _, ok := VoterTemplateSource(cluster, sts); !ok {
 		return false
 	}
 	a := sts.Annotations
-	image := OpenBaoContainerImage(&sts.Spec.Template.Spec)
-	if image == "" || a[constants.AnnotationResolvedMainImage] != image || a[constants.AnnotationVoterTemplateVersion] != cluster.Status.CurrentVersion ||
-		a[constants.AnnotationVoterTemplateRepair] != "" || a[constants.AnnotationVoterRetryHold] != "" ||
-		a[constants.AnnotationVoterDigestSource] != "" || a[constants.AnnotationVoterPrefixHold] != "" {
-		return false
-	}
-	source, err := strconv.ParseInt(a[constants.AnnotationClusterGeneration], 10, 64)
-	if err != nil || source < 1 || source > cluster.Generation {
-		return false
-	}
-	if len(fingerprint) != sha256.Size*2 {
-		return false
-	}
-	_, err = hex.DecodeString(fingerprint)
-	return err == nil
+	return sts.Spec.UpdateStrategy.Type == appsv1.RollingUpdateStatefulSetStrategyType && VoterPartition(sts) == *sts.Spec.Replicas &&
+		a[constants.AnnotationVoterTemplateVersion] == cluster.Status.CurrentVersion &&
+		a[constants.AnnotationVoterTemplateRepair] == "" && a[constants.AnnotationVoterRetryHold] == "" &&
+		a[constants.AnnotationVoterDigestSource] == "" && a[constants.AnnotationVoterPrefixHold] == "" &&
+		ValidVoterFingerprint(fingerprint)
 }
 
 func allPromotedVotersHeld(sts *appsv1.StatefulSet) bool {

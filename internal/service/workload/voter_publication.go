@@ -2,8 +2,6 @@ package workload
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"fmt"
 	"strconv"
 	"strings"
@@ -13,7 +11,6 @@ import (
 	api "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
-	"github.com/kubebao/openbao-operator/internal/platform/resourceownership"
 	"github.com/kubebao/openbao-operator/internal/platform/semver"
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 )
@@ -82,16 +79,11 @@ func (v voterTemplate) currentGeneration(cluster *api.OpenBaoCluster) bool {
 	return v.generation == strconv.FormatInt(cluster.Generation, 10)
 }
 
-func (v voterTemplate) sourceGeneration(cluster *api.OpenBaoCluster) (int64, bool) {
-	source, err := strconv.ParseInt(v.generation, 10, 64)
-	return source, err == nil && source > 0 && source <= cluster.Generation
-}
-
 // Blue can recover a pin from the active StatefulSet. Carry its tag only
 // across a continuous request. An intervening generation could have
 // replaced the tag, even when the pinned digest has not changed.
 func (v voterTemplate) retainsSource(cluster *api.OpenBaoCluster, image string) bool {
-	generation, ok := v.sourceGeneration(cluster)
+	generation, ok := portworkload.RecordedGeneration(cluster, v.sts)
 	if !ok || cluster.Generation-generation > 1 {
 		return false
 	}
@@ -169,10 +161,7 @@ func (v voterTemplate) upgradePublication(cluster *api.OpenBaoCluster) (portwork
 // Bind the upgrade to the published fingerprint. Only a held prefix image can
 // supply a deferred fingerprint. Ordinary rollouts still reject all holds.
 func (v voterTemplate) versionPublication(cluster *api.OpenBaoCluster) (portworkload.VoterPublication, bool) {
-	if v.repair != "" || (v.deferred && !v.heldPrefixImage(cluster)) || len(v.fingerprint) != sha256.Size*2 {
-		return portworkload.VoterPublication{}, false
-	}
-	if _, err := hex.DecodeString(v.fingerprint); err != nil {
+	if v.repair != "" || (v.deferred && !v.heldPrefixImage(cluster)) || !portworkload.ValidVoterFingerprint(v.fingerprint) {
 		return portworkload.VoterPublication{}, false
 	}
 	return v.publication(cluster)
@@ -209,16 +198,8 @@ func (v voterTemplate) publication(cluster *api.OpenBaoCluster) (portworkload.Vo
 
 func (v voterTemplate) observedSourceGeneration(cluster *api.OpenBaoCluster) (int64, bool) {
 	sts := v.sts
-	if sts.DeletionTimestamp != nil || sts.UID == "" ||
-		sts.Namespace != cluster.Namespace || sts.Name != portworkload.StableVoterStatefulSetName(cluster) ||
-		sts.Spec.Replicas == nil || *sts.Spec.Replicas < 1 || sts.Status.ObservedGeneration < sts.Generation ||
-		sts.Status.CurrentRevision == "" || sts.Status.UpdateRevision == "" ||
-		!resourceownership.HasManagedControllerOwnerProof(sts, cluster, api.GroupVersion.WithKind("OpenBaoCluster")) {
+	if sts.Status.ObservedGeneration < sts.Generation || sts.Status.CurrentRevision == "" || sts.Status.UpdateRevision == "" {
 		return 0, false
 	}
-	source, ok := v.sourceGeneration(cluster)
-	if !ok || v.image == "" || portworkload.OpenBaoContainerImage(&sts.Spec.Template.Spec) != v.image {
-		return 0, false
-	}
-	return source, true
+	return portworkload.VoterTemplateSource(cluster, sts)
 }

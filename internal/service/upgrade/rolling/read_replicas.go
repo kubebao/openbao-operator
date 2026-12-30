@@ -81,7 +81,7 @@ func (m *Manager) poolHealthy(ctx context.Context, logger logr.Logger, cluster *
 	}
 	for i := range pods {
 		pod := &pods[i]
-		if pod.UID == "" || !resourceownership.IsStatefulSetPod(pod, sts) || !portworkload.PodReady(pod) || !portworkload.AtPublishedRevision(sts, pod) {
+		if pod.UID == "" || !resourceownership.IsStatefulSetPod(pod, sts) || !portworkload.ReadyOnPublication(sts, pod) {
 			logger.Info("Waiting for a Ready Pod on the published revision", "statefulSet", sts.Name, "pod", pod.Name, "revision", sts.Status.UpdateRevision)
 			return false, nil
 		}

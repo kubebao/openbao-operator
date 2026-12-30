@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/go-logr/logr"
@@ -14,6 +15,7 @@ import (
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	recon "github.com/kubebao/openbao-operator/internal/platform/reconcile"
+	"github.com/kubebao/openbao-operator/internal/platform/resourceownership"
 )
 
 // UpgradeCandidate belongs to one pass. Voters identifies a pending change
@@ -72,6 +74,28 @@ func RollingVoters(cluster *openbaov1alpha1.OpenBaoCluster, sts *appsv1.Stateful
 		return *sts.Spec.Replicas
 	}
 	return max(cluster.Spec.Replicas, *sts.Spec.Replicas)
+}
+
+// RecordedGeneration reads the request generation carried by the template.
+// A retained template may refer to an earlier request.
+func RecordedGeneration(cluster *openbaov1alpha1.OpenBaoCluster, sts *appsv1.StatefulSet) (int64, bool) {
+	source, err := strconv.ParseInt(sts.Annotations[constants.AnnotationClusterGeneration], 10, 64)
+	return source, err == nil && source > 0 && source <= cluster.Generation
+}
+
+// VoterTemplateSource checks the owner, pool and image recorded at publication.
+// The StatefulSet controller can still be observing the new template.
+func VoterTemplateSource(cluster *openbaov1alpha1.OpenBaoCluster, sts *appsv1.StatefulSet) (int64, bool) {
+	if sts.DeletionTimestamp != nil || sts.UID == "" || sts.Name != StableVoterStatefulSetName(cluster) ||
+		sts.Spec.Replicas == nil || *sts.Spec.Replicas < 1 ||
+		!resourceownership.HasManagedControllerOwnerProof(sts, cluster, openbaov1alpha1.GroupVersion.WithKind("OpenBaoCluster")) {
+		return 0, false
+	}
+	image := sts.Annotations[constants.AnnotationResolvedMainImage]
+	if image == "" || OpenBaoContainerImage(&sts.Spec.Template.Spec) != image {
+		return 0, false
+	}
+	return RecordedGeneration(cluster, sts)
 }
 
 // VoterPublication identifies the template observed by the StatefulSet controller.

@@ -44,7 +44,7 @@ func (v ServingVoters) AwaitingRollingPublication(cluster *api.OpenBaoCluster) b
 	if v.StatefulSet == nil || portworkload.EffectiveStrategy(cluster) != api.UpdateStrategyRollingUpdate {
 		return false
 	}
-	source, ok := readVoterTemplate(v.StatefulSet).sourceGeneration(cluster)
+	source, ok := portworkload.RecordedGeneration(cluster, v.StatefulSet)
 	return ok && source < cluster.Generation
 }
 

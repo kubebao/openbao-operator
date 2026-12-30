@@ -4,6 +4,7 @@ import (
 	"fmt"
 
 	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
@@ -59,18 +60,15 @@ func (action voterDisruption) revisionRule(cluster *openbaov1alpha1.OpenBaoClust
 	return voterRevisionRule{firstUpdated: ordinal + 1}, nil
 }
 
-func (rule voterRevisionRule) check(sts *appsv1.StatefulSet, ordinal int32, name, revision string) error {
-	switch {
-	case rule.retainCurrent:
-		if revision != sts.Status.CurrentRevision {
-			return fmt.Errorf("waiting for the retained revision on voter Pod %s", name)
+func (rule voterRevisionRule) check(sts *appsv1.StatefulSet, ordinal int32, pod *corev1.Pod) error {
+	if rule.retainCurrent {
+		if pod.Labels[appsv1.StatefulSetRevisionLabel] != sts.Status.CurrentRevision {
+			return fmt.Errorf("waiting for the retained revision on voter Pod %s", pod.Name)
 		}
-	case rule.requiresUpdate(ordinal) && revision != sts.Status.UpdateRevision:
-		return fmt.Errorf("waiting for the updated revision on voter Pod %s", name)
+		return nil
+	}
+	if int64(ordinal) >= rule.firstUpdated && !portworkload.AtPublishedRevision(sts, pod) {
+		return fmt.Errorf("waiting for the updated revision on voter Pod %s with the published image", pod.Name)
 	}
 	return nil
-}
-
-func (rule voterRevisionRule) requiresUpdate(ordinal int32) bool {
-	return !rule.retainCurrent && int64(ordinal) >= rule.firstUpdated
 }

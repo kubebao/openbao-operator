@@ -225,11 +225,8 @@ func observeVoterPods(ctx context.Context, reader client.Reader, cluster *openba
 		if err != nil {
 			return nil, err
 		}
-		if err := rule.check(sts, ordinal, name, pod.Labels[appsv1.StatefulSetRevisionLabel]); err != nil {
+		if err := rule.check(sts, ordinal, pod); err != nil {
 			return nil, err
-		}
-		if rule.requiresUpdate(ordinal) && !portworkload.AtPublishedRevision(sts, pod) {
-			return nil, fmt.Errorf("waiting for the published image on voter Pod %s", name)
 		}
 		pods = append(pods, observation)
 	}

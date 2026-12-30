@@ -321,7 +321,7 @@ func (m *Manager) recordRetryOriginals(ctx context.Context, sts *appsv1.Stateful
 		if planned {
 			plan.PriorReplacement = plan.PriorReplacement || previous.observesReplacement(pod)
 		}
-		if portworkload.VoterAtTarget(sts, pod) {
+		if portworkload.ReadyOnPublication(sts, pod) {
 			continue
 		}
 		plan.Pods = append(plan.Pods, retryResetPod{Name: name, UID: pod.UID})

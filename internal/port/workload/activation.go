@@ -98,9 +98,9 @@ func AtPublishedRevision(sts *appsv1.StatefulSet, pod *corev1.Pod) bool {
 	return image == "" || OpenBaoContainerImage(&pod.Spec) == image
 }
 
-// VoterAtTarget reports whether the observed Pod runs the published
+// ReadyOnPublication reports whether the observed Pod runs the published
 // revision and image and is Ready. Raft catch-up is checked separately.
-func VoterAtTarget(sts *appsv1.StatefulSet, pod *corev1.Pod) bool {
+func ReadyOnPublication(sts *appsv1.StatefulSet, pod *corev1.Pod) bool {
 	return PodReady(pod) && AtPublishedRevision(sts, pod)
 }
 
@@ -198,7 +198,8 @@ func (a VoterActivation) assess(sts *appsv1.StatefulSet, step VoterStep) VoterAc
 	if pod == nil || pod.UID == "" || pod.DeletionTimestamp != nil {
 		return WaitForVoter
 	}
-	if VoterAtTarget(sts, pod) {
+	published := AtPublishedRevision(sts, pod)
+	if published && PodReady(pod) {
 		return ConfirmVoter
 	}
 	// A checkpoint cannot authorize a different replacement or bypass a
@@ -212,7 +213,7 @@ func (a VoterActivation) assess(sts *appsv1.StatefulSet, step VoterStep) VoterAc
 		}
 		return RepairVoter
 	}
-	if AtPublishedRevision(sts, pod) {
+	if published {
 		return WaitForVoter
 	}
 	if sts.Spec.UpdateStrategy.Type == appsv1.OnDeleteStatefulSetStrategyType {

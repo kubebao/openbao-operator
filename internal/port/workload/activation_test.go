@@ -2,6 +2,7 @@ package workload
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -11,6 +12,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/ptr"
 
+	api "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 )
 
@@ -34,6 +36,44 @@ func activationPool(replicas, partition int32) (*appsv1.StatefulSet, map[string]
 		}
 	}
 	return sts, pods
+}
+
+func TestRetainedVoterTemplateSource(t *testing.T) {
+	cluster := &api.OpenBaoCluster{ObjectMeta: metav1.ObjectMeta{Name: "bao", Namespace: "test", UID: "original", Generation: 3}}
+	cluster.Status.CurrentVersion = "2.7.2"
+	cluster.Status.BlueGreen = &api.BlueGreenStatus{BlueRevision: "blue", Phase: api.PhaseIdle}
+	sts, _ := activationPool(3, 3)
+	sts.Namespace, sts.UID, sts.Generation = cluster.Namespace, "serving", 7
+	sts.OwnerReferences = []metav1.OwnerReference{*metav1.NewControllerRef(cluster, api.GroupVersion.WithKind("OpenBaoCluster"))}
+	sts.Spec.Template.Spec.Containers = []corev1.Container{{Name: constants.ContainerBao, Image: "bao:2.7.2"}}
+	sts.Annotations = map[string]string{
+		constants.AnnotationClusterGeneration:    "2",
+		constants.AnnotationOpenBaoOwnerUID:      string(cluster.UID),
+		constants.AnnotationResolvedMainImage:    "bao:2.7.2",
+		constants.AnnotationVoterTemplateVersion: cluster.Status.CurrentVersion,
+		constants.AnnotationVoterRolloutTemplate: DeferredVoterTemplatePrefix + strings.Repeat("a", 64),
+	}
+	source, ok := VoterTemplateSource(cluster, sts)
+	require.True(t, ok)
+	require.Equal(t, int64(2), source)
+	require.True(t, DeferredVoterPromotion(cluster, sts))
+	require.False(t, SettledVoterPromotion(cluster, sts), "valid provenance does not imply observation")
+	for _, tc := range []struct {
+		name, key, value string
+	}{
+		{"foreign owner", constants.AnnotationOpenBaoOwnerUID, "other"},
+		{"missing generation", constants.AnnotationClusterGeneration, ""},
+		{"future request", constants.AnnotationClusterGeneration, "4"},
+		{"different image", constants.AnnotationResolvedMainImage, "bao:2.7.3"},
+		{"short revision", constants.AnnotationVoterRolloutTemplate, DeferredVoterTemplatePrefix + strings.Repeat("a", 16)},
+		{"invalid fingerprint", constants.AnnotationVoterRolloutTemplate, DeferredVoterTemplatePrefix + strings.Repeat("z", 64)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			changed := sts.DeepCopy()
+			changed.Annotations[tc.key] = tc.value
+			require.False(t, DeferredVoterPromotion(cluster, changed))
+		})
+	}
 }
 
 func TestCurrentReplicasReady(t *testing.T) {

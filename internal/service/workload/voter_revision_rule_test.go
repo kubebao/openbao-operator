@@ -69,8 +69,15 @@ func TestVoterRevisionRule(t *testing.T) {
 			for ordinal, want := range tt.want {
 				name := fmt.Sprintf("%s-%d", tt.set.Name, ordinal)
 				for _, revision := range []string{"old", "new", ""} {
-					err := rule.check(tt.set, int32(ordinal), name, revision)
+					live := &corev1.Pod{Spec: *tt.set.Spec.Template.Spec.DeepCopy()}
+					live.Name = name
+					live.Labels = map[string]string{appsv1.StatefulSetRevisionLabel: revision}
+					err := rule.check(tt.set, int32(ordinal), live)
 					require.Equal(t, want == "" || want == revision, err == nil, "%s revision %q: %v", name, revision, err)
+					if want == "new" && revision == want {
+						live.Spec.Containers[0].Image += "-different"
+						require.ErrorContains(t, rule.check(tt.set, int32(ordinal), live), "published image")
+					}
 				}
 			}
 		})
