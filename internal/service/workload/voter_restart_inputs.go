@@ -44,7 +44,7 @@ func (m *Manager) voterRestartSource(ctx context.Context, sts *appsv1.StatefulSe
 		return nil, false, fmt.Errorf("waiting for the voter rollout on StatefulSet %s/%s", sts.Namespace, sts.Name)
 	}
 	name := sts.Name + "-0"
-	pod, err := m.voterPod(ctx, sts, name)
+	pod, err := m.poolPod(ctx, sts, name)
 	if err != nil {
 		return nil, false, fmt.Errorf("read retained voter %s/%s: %w", sts.Namespace, name, err)
 	}

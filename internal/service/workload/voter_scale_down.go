@@ -398,7 +398,7 @@ func (m *Manager) currentVotersMatchPublication(
 	currentImage := ""
 	confirmed := false
 	for ordinal := range *sts.Spec.Replicas {
-		pod, err := m.voterPod(ctx, sts, fmt.Sprintf("%s-%d", sts.Name, ordinal))
+		pod, err := m.poolPod(ctx, sts, fmt.Sprintf("%s-%d", sts.Name, ordinal))
 		if err != nil || pod == nil {
 			return false, err
 		}

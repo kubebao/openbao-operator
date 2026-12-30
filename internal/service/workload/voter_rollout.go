@@ -472,7 +472,7 @@ func (m *Manager) reconcilePublishedVoterRollout(
 	// prefix edit waits for publication. Check images once it is current.
 	if portworkload.NeedsVoterImageCheck(cluster, sts) && template.currentGeneration(cluster) {
 		state, err := portworkload.ComparePrefixRollout(cluster, sts, func(name string) (*corev1.Pod, error) {
-			return m.voterPod(ctx, sts, name)
+			return m.poolPod(ctx, sts, name)
 		})
 		if err != nil || state != portworkload.PrefixUnchanged {
 			return wait, err

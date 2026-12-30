@@ -245,7 +245,7 @@ func (m *Manager) checkPromotedVoters(ctx context.Context, cluster *openbaov1alp
 	}
 	var unavailable bool
 	for ordinal := range *existing.Spec.Replicas {
-		pod, err := m.voterPod(ctx, existing, fmt.Sprintf("%s-%d", existing.Name, ordinal))
+		pod, err := m.poolPod(ctx, existing, fmt.Sprintf("%s-%d", existing.Name, ordinal))
 		if err != nil {
 			return err
 		}
