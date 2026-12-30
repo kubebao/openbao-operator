@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/go-logr/logr"
+	"github.com/stretchr/testify/require"
 	appsv1 "k8s.io/api/apps/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -125,115 +126,46 @@ func TestManager_MaybeAcquireUpgradeLock_Contention(t *testing.T) {
 	})
 }
 
-func TestManager_MaybeAcquireUpgradeLock_SuccessAndNoop(t *testing.T) {
+func TestManager_IdleUpgradeRequest(t *testing.T) {
 	t.Parallel()
+	for _, tc := range []struct {
+		name      string
+		current   string
+		requested string
+		wantLock  bool
+		wantDelay time.Duration
+	}{
+		{name: "current version not established", requested: "1.2.3", wantDelay: time.Minute},
+		{name: "already on target version", current: "1.2.3", requested: "1.2.3"},
+		{name: "upgrade still needed", current: "1.2.3", requested: "1.2.4", wantLock: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cluster := newBlueGreenCluster()
+			cluster.Status.CurrentVersion, cluster.Spec.Version = tc.current, tc.requested
+			mgr := &Manager{}
 
-	t.Run("skips when no upgrade is active or needed", func(t *testing.T) {
-		cluster := newBlueGreenCluster()
-		mgr := &Manager{}
+			// A historical Job name without a reservation must not change this decision.
+			for _, bg := range []*openbaov1alpha1.BlueGreenStatus{
+				nil, {Phase: openbaov1alpha1.PhaseIdle, PreUpgradeSnapshotJobName: "previous-snapshot"},
+			} {
+				cluster.Status.BlueGreen = bg
+				handled, result, err := mgr.handleNoUpgradeNeeded(t.Context(), logr.Discard(), cluster)
+				require.NoError(t, err)
+				require.Equal(t, !tc.wantLock, handled)
+				require.Equal(t, recon.Result{RequeueAfter: tc.wantDelay}, result)
+			}
 
-		cluster.Status.BlueGreen.Phase = openbaov1alpha1.PhaseIdle
-		cluster.Status.CurrentVersion = cluster.Spec.Version
-		handled, result, err := mgr.maybeAcquireUpgradeLock(t.Context(), logr.Discard(), cluster)
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		if handled {
-			t.Fatalf("expected handled=false")
-		}
-		if result != (recon.Result{}) {
-			t.Fatalf("result=%v, want zero", result)
-		}
-	})
-
-	t.Run("acquires lock when upgrade needs to proceed", func(t *testing.T) {
-		scheme := newBlueGreenTestScheme(t)
-		cluster := newBlueGreenCluster()
-		cluster.Status.BlueGreen.Phase = openbaov1alpha1.PhaseIdle
-		client := fake.NewClientBuilder().
-			WithScheme(scheme).
-			WithStatusSubresource(&openbaov1alpha1.OpenBaoCluster{}).
-			WithObjects(cluster).
-			Build()
-		mgr := &Manager{client: client, scheme: scheme}
-
-		handled, result, err := mgr.maybeAcquireUpgradeLock(t.Context(), logr.Discard(), cluster)
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		if handled {
-			t.Fatalf("expected handled=false")
-		}
-		if result != (recon.Result{}) {
-			t.Fatalf("result=%v, want zero", result)
-		}
-		if !core.IsUpgradeOperationLockHeldByUs(cluster.Status.OperationLock) {
-			t.Fatalf("expected upgrade lock to be held by the blue/green manager, got %+v", cluster.Status.OperationLock)
-		}
-	})
-}
-
-func TestManager_HandleNoUpgradeNeeded(t *testing.T) {
-	t.Parallel()
-
-	mgr := &Manager{}
-
-	t.Run("current version not established", func(t *testing.T) {
-		cluster := &openbaov1alpha1.OpenBaoCluster{
-			Spec: openbaov1alpha1.OpenBaoClusterSpec{Version: "1.2.3"},
-			Status: openbaov1alpha1.OpenBaoClusterStatus{
-				CurrentVersion: "",
-			},
-		}
-		handled, result, err := mgr.handleNoUpgradeNeeded(context.Background(), logr.Discard(), cluster)
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		if !handled {
-			t.Fatalf("expected handled=true")
-		}
-		if result.RequeueAfter != 1*time.Minute {
-			t.Fatalf("requeueAfter=%v, want 1m", result.RequeueAfter)
-		}
-	})
-
-	t.Run("already on target version", func(t *testing.T) {
-		cluster := &openbaov1alpha1.OpenBaoCluster{
-			Spec: openbaov1alpha1.OpenBaoClusterSpec{Version: "1.2.3"},
-			Status: openbaov1alpha1.OpenBaoClusterStatus{
-				CurrentVersion: "1.2.3",
-			},
-		}
-		handled, result, err := mgr.handleNoUpgradeNeeded(context.Background(), logr.Discard(), cluster)
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		if !handled {
-			t.Fatalf("expected handled=true")
-		}
-		if result != (recon.Result{}) {
-			t.Fatalf("result=%v, want zero", result)
-		}
-	})
-
-	t.Run("upgrade still needed", func(t *testing.T) {
-		cluster := &openbaov1alpha1.OpenBaoCluster{
-			Spec: openbaov1alpha1.OpenBaoClusterSpec{Version: "1.2.4"},
-			Status: openbaov1alpha1.OpenBaoClusterStatus{
-				CurrentVersion: "1.2.3",
-			},
-		}
-		handled, result, err := mgr.handleNoUpgradeNeeded(context.Background(), logr.Discard(), cluster)
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		if handled {
-			t.Fatalf("expected handled=false")
-		}
-		if result != (recon.Result{}) {
-			t.Fatalf("result=%v, want zero", result)
-		}
-	})
+			if tc.wantLock {
+				mgr.client = fake.NewClientBuilder().WithScheme(newBlueGreenTestScheme(t)).
+					WithStatusSubresource(cluster).WithObjects(cluster).Build()
+			}
+			handled, result, err := mgr.maybeAcquireUpgradeLock(t.Context(), logr.Discard(), cluster)
+			require.NoError(t, err)
+			require.False(t, handled)
+			require.Zero(t, result)
+			require.Equal(t, tc.wantLock, core.IsUpgradeOperationLockHeldByUs(cluster.Status.OperationLock))
+		})
+	}
 }
 
 func TestManager_ReconcileBlueGreen_BlocksUnsupportedTargetVersion(t *testing.T) {
@@ -476,7 +408,7 @@ func TestRequeueAfter_TableDriven(t *testing.T) {
 	}
 }
 
-func TestManager_ReleaseUpgradeLockIfHeld(t *testing.T) {
+func TestManager_FinalizeUpgradeTerminalState(t *testing.T) {
 	t.Parallel()
 
 	t.Run("foreign lock is ignored", func(t *testing.T) {
@@ -488,12 +420,10 @@ func TestManager_ReleaseUpgradeLockIfHeld(t *testing.T) {
 		}
 		mgr := &Manager{}
 
-		if err := mgr.releaseUpgradeLockIfHeld(context.Background(), logr.Discard(), cluster); err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		if cluster.Status.OperationLock == nil {
-			t.Fatalf("expected foreign lock to remain untouched")
-		}
+		foreign := cluster.Status.OperationLock.DeepCopy()
+		require.NoError(t, mgr.finalizeUpgradeTerminalState(t.Context(), logr.Discard(), cluster, false))
+		require.Equal(t, foreign, cluster.Status.OperationLock)
+		require.Equal(t, openbaov1alpha1.PhaseIdle, cluster.Status.BlueGreen.Phase)
 	})
 
 	t.Run("owned lock is released", func(t *testing.T) {
@@ -511,12 +441,9 @@ func TestManager_ReleaseUpgradeLockIfHeld(t *testing.T) {
 			Build()
 		mgr := &Manager{client: client, scheme: scheme}
 
-		if err := mgr.releaseUpgradeLockIfHeld(context.Background(), logr.Discard(), cluster); err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		if cluster.Status.OperationLock != nil {
-			t.Fatalf("expected upgrade lock to be released, got %+v", cluster.Status.OperationLock)
-		}
+		require.NoError(t, mgr.finalizeUpgradeTerminalState(t.Context(), logr.Discard(), cluster, false))
+		require.Nil(t, cluster.Status.OperationLock)
+		require.Equal(t, openbaov1alpha1.PhaseIdle, cluster.Status.BlueGreen.Phase)
 	})
 }
 
@@ -556,29 +483,35 @@ func (s *workloadRuntimeStub) EnsureStatefulSetWithRevision(_ context.Context, _
 	return s.ensureStatefulSetErr
 }
 
-func TestManager_EnsureBlueGreenStatus(t *testing.T) {
+func TestManager_AcknowledgeCompletedUpgrade(t *testing.T) {
 	t.Parallel()
 
 	t.Run("nil workload runtime is a no-op", func(t *testing.T) {
 		cluster := newBlueGreenCluster()
-		mgr := &Manager{}
-
-		mgr.ensureBlueGreenStatus(context.Background(), logr.Discard(), cluster)
+		before := cluster.DeepCopy()
+		require.False(t, (&Manager{}).acknowledgeCompletedUpgrade(t.Context(), logr.Discard(), cluster))
+		require.Equal(t, before, cluster)
 	})
 
-	t.Run("delegates to workload runtime", func(t *testing.T) {
+	t.Run("recovers a legacy execution from the workload", func(t *testing.T) {
 		cluster := newBlueGreenCluster()
-		runtime := &workloadRuntimeStub{}
-		mgr := &Manager{workloadRuntime: runtime}
+		workload := &workloadRuntimeStub{}
+		mgr := &Manager{workloadRuntime: workload}
+		require.False(t, mgr.acknowledgeCompletedUpgrade(t.Context(), logr.Discard(), cluster))
+		require.True(t, workload.ensureBlueGreenStatusCalled)
+		require.Same(t, cluster, workload.lastCluster)
+	})
 
-		mgr.ensureBlueGreenStatus(context.Background(), logr.Discard(), cluster)
-
-		if !runtime.ensureBlueGreenStatusCalled {
-			t.Fatal("expected EnsureBlueGreenStatus to be delegated to workload runtime")
-		}
-		if runtime.lastCluster != cluster {
-			t.Fatal("expected workload runtime to receive the cluster being reconciled")
-		}
+	t.Run("preserves the reserved source in Idle", func(t *testing.T) {
+		cluster := newBlueGreenCluster()
+		bg := cluster.Status.BlueGreen
+		bg.Phase = openbaov1alpha1.PhaseIdle
+		bg.OperationID = upgrade.BlueGreenCommitmentPrefix + "attempt"
+		bg.Commitment = &openbaov1alpha1.BlueGreenCommitment{BlueUID: "reserved"}
+		workload := &workloadRuntimeStub{}
+		mgr := &Manager{workloadRuntime: workload}
+		require.False(t, mgr.acknowledgeCompletedUpgrade(t.Context(), logr.Discard(), cluster))
+		require.False(t, workload.ensureBlueGreenStatusCalled)
 	})
 }
 

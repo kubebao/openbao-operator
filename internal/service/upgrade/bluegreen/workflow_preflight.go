@@ -12,7 +12,6 @@ import (
 	"github.com/kubebao/openbao-operator/internal/service/opslifecycle"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade/core"
-	"github.com/kubebao/openbao-operator/internal/service/upgrade/snapshot"
 )
 
 func (m *Manager) shouldReconcileBlueGreen(logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) bool {
@@ -23,32 +22,6 @@ func (m *Manager) shouldReconcileBlueGreen(logger logr.Logger, cluster *openbaov
 		return false
 	}
 	return true
-}
-
-func (m *Manager) ensureBlueGreenStatus(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) {
-	if m.workloadRuntime == nil {
-		return
-	}
-	m.workloadRuntime.EnsureBlueGreenStatus(ctx, logger, cluster)
-}
-
-func (m *Manager) releaseUpgradeLockIfHeld(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) error {
-	return core.ReleaseUpgradeLockIfHeldWithReader(ctx, m.reader, m.client, logger, cluster)
-}
-
-func (m *Manager) finalizeUpgradeTerminalState(
-	ctx context.Context,
-	logger logr.Logger,
-	cluster *openbaov1alpha1.OpenBaoCluster,
-	promoteGreenToBlue bool,
-) error {
-	// AdminOps also persists status on error. Keep the phase and its pinned
-	// target intact if the release fails or its result is unknown.
-	if err := m.releaseUpgradeLockIfHeld(ctx, logger, cluster); err != nil {
-		return err
-	}
-	core.FinalizeBlueGreenTerminalState(cluster.Status.BlueGreen, promoteGreenToBlue)
-	return nil
 }
 
 func (m *Manager) prepareBlueGreenReconcile(
@@ -73,19 +46,11 @@ func (m *Manager) prepareBlueGreenReconcile(
 	if result, done := reconcileRolledBackTarget(cluster, acknowledgements); done {
 		return result, true, nil
 	}
-
-	if result, done, err := m.prepareUpgradeTarget(ctx, logger, cluster); done || err != nil {
+	if handled, result, err := m.prepareUpgradeTarget(ctx, logger, cluster); handled || err != nil {
 		return result, true, err
 	}
-
-	if handled, res, err := m.maybeAbortUpgrade(ctx, logger, cluster); handled || err != nil {
-		return res, true, err
-	}
-
 	if shouldWaitForSteadyReadReplicaDrain(cluster.Status.BlueGreen) {
-		if result, waiting, err := m.ensureSteadyReadReplicasScaledDown(ctx, logger, cluster); waiting || err != nil {
-			return result, true, err
-		}
+		return m.ensureSteadyReadReplicasScaledDown(ctx, logger, cluster)
 	}
 
 	return recon.Result{}, false, nil
@@ -100,56 +65,54 @@ func (m *Manager) acknowledgeCompletedUpgrade(ctx context.Context, logger logr.L
 	}
 	// Recovery from Pods is only for an installation without a committed
 	// source. In particular, a reserved snapshot is still in Idle.
-	if bg := cluster.Status.BlueGreen; completed == "" && (bg == nil || bg.Commitment == nil) {
-		m.ensureBlueGreenStatus(ctx, logger, cluster)
+	bg := cluster.Status.BlueGreen
+	if completed == "" && m.workloadRuntime != nil && (bg == nil || bg.Commitment == nil) {
+		m.workloadRuntime.EnsureBlueGreenStatus(ctx, logger, cluster)
 		completed = upgrade.BlueGreenCompletionVersion(cluster)
 	}
-	if completed != "" {
-		if cluster.Status.CurrentVersion != completed {
-			return true
-		}
-		cluster.Status.BlueGreen.GreenVersion = ""
-		// Commit the acknowledgement before handling a different request.
-		// A recovered Pod label can omit the requested version's v prefix.
-		if cluster.Spec.Version != completed || portworkload.DesiredStrategy(cluster) != portworkload.EffectiveStrategy(cluster) {
-			return true
-		}
+	if completed == "" {
+		return false
+	}
+	if cluster.Status.CurrentVersion != completed {
+		return true
 	}
 
-	return false
+	// Commit the acknowledgement before handling a different request.
+	// A recovered Pod label can omit the requested version's v prefix.
+	cluster.Status.BlueGreen.GreenVersion = ""
+	return cluster.Spec.Version != completed || portworkload.DesiredStrategy(cluster) != portworkload.EffectiveStrategy(cluster)
 }
 
-func (m *Manager) prepareUpgradeTarget(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) (recon.Result, bool, error) {
-	if handled, res, err := m.handleNoUpgradeNeeded(ctx, logger, cluster); handled || err != nil {
-		return res, true, err
-	}
-	if err := m.validateIdleUpgradeInputs(ctx, logger, cluster); err != nil {
-		return recon.Result{}, true, err
-	}
-	// A lock held while waiting for the requested population would prevent
-	// Workload from reducing Blue. Check before acquiring and again at admission.
-	if core.CurrentBlueGreenPhase(cluster.Status.BlueGreen) == openbaov1alpha1.PhaseIdle {
+func (m *Manager) prepareUpgradeTarget(
+	ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster,
+) (bool, recon.Result, error) {
+	idle := core.CurrentBlueGreenPhase(cluster.Status.BlueGreen) == openbaov1alpha1.PhaseIdle
+	if idle {
+		if handled, result, err := m.handleNoUpgradeNeeded(ctx, logger, cluster); handled || err != nil {
+			return true, result, err
+		}
+		if err := m.validateIdleUpgradeInputs(ctx, logger, cluster); err != nil {
+			return true, recon.Result{}, err
+		}
+		// Holding a lock would prevent Workload from reducing Blue. Check
+		// the population before acquisition and again at admission.
 		if blue, err := m.blueForUpgrade(ctx, logger, cluster); err != nil || blue == nil {
-			return requeueShort(), true, err
+			return true, requeueShort(), err
 		}
 	}
-	if handled, res, err := m.maybeAcquireUpgradeLock(ctx, logger, cluster); handled || err != nil {
-		return res, true, err
-	}
 
-	if handled, res, err := m.maybeHandleTargetRevisionDrift(ctx, logger, cluster); handled || err != nil {
-		return res, true, err
+	// Idle checks the reserved target and requirements at admission.
+	handled, result, err := m.maybeAcquireUpgradeLock(ctx, logger, cluster)
+	if handled || err != nil || idle {
+		return handled, result, err
 	}
-
-	// Idle checks the reserved target before applying its requirements.
-	if core.CurrentBlueGreenPhase(cluster.Status.BlueGreen) == openbaov1alpha1.PhaseIdle {
-		return recon.Result{}, false, nil
+	if handled, result, err := m.maybeHandleTargetRevisionDrift(ctx, logger, cluster); handled || err != nil {
+		return true, result, err
 	}
 	if changed, err := strengthenRequirements(cluster); changed || err != nil {
-		return requeueShort(), true, err
+		return true, requeueShort(), err
 	}
-
-	return recon.Result{}, false, nil
+	return m.maybeAbortUpgrade(ctx, logger, cluster)
 }
 
 func shouldWaitForSteadyReadReplicaDrain(status *openbaov1alpha1.BlueGreenStatus) bool {
@@ -157,10 +120,6 @@ func shouldWaitForSteadyReadReplicaDrain(status *openbaov1alpha1.BlueGreenStatus
 }
 
 func (m *Manager) validateIdleUpgradeInputs(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) error {
-	if core.CurrentBlueGreenPhase(cluster.Status.BlueGreen) != openbaov1alpha1.PhaseIdle {
-		return nil
-	}
-
 	err := upgrade.ValidateUpgradeTargetVersion(logger, cluster.Status.CurrentVersion, cluster.Spec.Version)
 	if err == nil {
 		err = upgrade.ValidateImageRefMatchesVersion(cluster.Spec.Version, cluster.Spec.Image)
@@ -174,7 +133,7 @@ func (m *Manager) validateIdleUpgradeInputs(ctx context.Context, logger logr.Log
 func (m *Manager) maybeAcquireUpgradeLock(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) (bool, recon.Result, error) {
 	phase := core.CurrentBlueGreenPhase(cluster.Status.BlueGreen)
 	upgradeActive := phase != openbaov1alpha1.PhaseIdle
-	if !upgradeActive && (cluster.Status.CurrentVersion == "" || cluster.Status.CurrentVersion == cluster.Spec.Version) {
+	if !upgradeActive && !upgradeRequested(cluster) {
 		return false, recon.Result{}, nil
 	}
 	lockResult, err := core.AcquireUpgradeLockWithReaderIf(ctx, m.reader, m.client, logger, cluster, fmt.Sprintf("blue/green upgrade phase %s", phase), func(live *openbaov1alpha1.OpenBaoCluster) error {
@@ -195,45 +154,40 @@ func (m *Manager) maybeAcquireUpgradeLock(ctx context.Context, logger logr.Logge
 	return false, recon.Result{}, nil
 }
 
+func upgradeRequested(cluster *openbaov1alpha1.OpenBaoCluster) bool {
+	return cluster.Status.CurrentVersion != "" && cluster.Status.CurrentVersion != cluster.Spec.Version
+}
+
 func (m *Manager) handleNoUpgradeNeeded(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) (bool, recon.Result, error) {
-	if core.CurrentBlueGreenPhase(cluster.Status.BlueGreen) != openbaov1alpha1.PhaseIdle {
+	// Settle the accepted snapshot before validating any replacement
+	// request. Validation can release the upgrade lock on error.
+	running, err := m.reservedSnapshotRunning(ctx, cluster)
+	if err != nil {
+		return true, recon.Result{}, err
+	}
+	if running {
+		if handled, result, err := m.maybeAcquireUpgradeLock(ctx, logger, cluster); handled || err != nil {
+			return true, result, err
+		}
+		return true, requeueShort(), nil
+	}
+	if upgradeRequested(cluster) {
 		return false, recon.Result{}, nil
 	}
 
-	// Settle the accepted snapshot before validating any replacement
-	// request. Validation can release the upgrade lock on error.
-	if bg := cluster.Status.BlueGreen; bg != nil && bg.OperationID != "" && bg.PreUpgradeSnapshotJobName != "" {
-		job, err := m.observeSnapshot(ctx, cluster)
-		if err != nil {
-			return true, recon.Result{}, err
-		}
-		if job == snapshot.JobStateRunning {
-			if handled, res, err := m.maybeAcquireUpgradeLock(ctx, logger, cluster); handled || err != nil {
-				return true, res, err
-			}
-			return true, requeueShort(), nil
-		}
-	}
-
+	var result recon.Result
 	if cluster.Status.CurrentVersion == "" {
 		logger.Info("CurrentVersion not yet set; waiting for initial version to be established")
-		if err := m.ensureIdleAndCleanupGreen(ctx, logger, cluster); err != nil {
-			return true, recon.Result{}, err
-		}
-		return true, requeueStandard(), nil
-	}
-
-	if cluster.Status.CurrentVersion == cluster.Spec.Version {
+		result = requeueStandard()
+	} else {
 		logger.V(1).Info("No upgrade needed; CurrentVersion matches Spec.Version",
 			"currentVersion", cluster.Status.CurrentVersion,
 			"specVersion", cluster.Spec.Version)
-		if err := m.ensureIdleAndCleanupGreen(ctx, logger, cluster); err != nil {
-			return true, recon.Result{}, err
-		}
-		return true, recon.Result{}, nil
 	}
-
-	return false, recon.Result{}, nil
+	if err := m.ensureIdleAndCleanupGreen(ctx, logger, cluster); err != nil {
+		return true, recon.Result{}, err
+	}
+	return true, result, nil
 }
 
 func (m *Manager) ensureIdleAndCleanupGreen(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) error {

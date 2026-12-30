@@ -516,6 +516,39 @@ func TestCleanupSurvivesPeerRemovalJobExpiry(t *testing.T) {
 	require.True(t, apierrors.IsNotFound(cli.Get(ctx, client.ObjectKeyFromObject(job), job)))
 }
 
+func TestBlueGreenAdmissionRechecksBlueAfterLockAcquisition(t *testing.T) {
+	t.Parallel()
+	c := newPhaseMachineCluster()
+	c.Status.AcceptedUpgradeStrategy = api.UpdateStrategyBlueGreen
+	c.Spec.Upgrade.PreUpgradeSnapshot = true
+	core.ResetBlueGreenTransientState(c.Status.BlueGreen)
+	blue := executionTestStatefulSet(c, c.Status.BlueGreen.BlueRevision, c.Spec.Replicas, "openbao:2.4.4")
+	changed := false
+	cli := fake.NewClientBuilder().WithScheme(newBlueGreenTestScheme(t)).WithStatusSubresource(c).
+		WithObjects(c, blue).WithInterceptorFuncs(interceptor.Funcs{
+		SubResourcePatch: func(ctx context.Context, cl client.Client, resource string, obj client.Object,
+			patch client.Patch, opts ...client.SubResourcePatchOption) error {
+			if err := cl.SubResource(resource).Patch(ctx, obj, patch, opts...); err != nil {
+				return err
+			}
+			if cluster, ok := obj.(*api.OpenBaoCluster); ok && cluster.Status.OperationLock != nil && !changed {
+				changed = true
+				*blue.Spec.Replicas = 5
+				return cl.Update(ctx, blue)
+			}
+			return nil
+		},
+	}).Build()
+
+	saved := reconcileGreenAttempt(t, cli, c)
+	require.True(t, changed)
+	require.Nil(t, saved.Status.OperationLock)
+	require.Equal(t, api.PhaseIdle, saved.Status.BlueGreen.Phase)
+	require.Empty(t, saved.Status.BlueGreen.OperationID)
+	require.Empty(t, saved.Status.BlueGreen.PreUpgradeSnapshotJobName)
+	require.Nil(t, saved.Status.BlueGreen.Commitment)
+}
+
 func TestSnapshotScaleDownReleasesAndDefersReservation(t *testing.T) {
 	ctx := t.Context()
 	c := newPhaseMachineCluster()

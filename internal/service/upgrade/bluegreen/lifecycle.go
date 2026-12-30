@@ -72,10 +72,14 @@ func (m *Manager) ensureBlueGreenPreUpgradeSnapshotComplete(
 		return phaseOutcome{}, true, err
 	}
 
+	if observed == snapshot.JobStateRunning {
+		return wait, true, nil
+	}
+
 	// Before this checkpoint existed, the Job name included the target
 	// but no attempt ID. Honor only the exact name recorded by that owner.
 	legacy := jobName == snapshotJobName(cluster, "")
-	if observed != snapshot.JobStateRunning && !legacy && jobName != preUpgradeSnapshotJobName(cluster) {
+	if !legacy && jobName != preUpgradeSnapshotJobName(cluster) {
 		// The target changed while the snapshot was pending. Retire this
 		// attempt before admitting the next one.
 		return wait, true, m.abandonIdleUpgrade(ctx, logger, cluster)
@@ -87,8 +91,6 @@ func (m *Manager) ensureBlueGreenPreUpgradeSnapshotComplete(
 	case snapshot.JobStateSucceeded:
 		m.emitNormalEvent(cluster, upgrade.ReasonPreUpgradeSnapshotCompleted, "Pre-upgrade snapshot completed successfully with Job %s", jobName)
 		return phaseOutcome{}, false, nil
-	case snapshot.JobStateRunning:
-		return wait, true, nil
 	case snapshot.JobStateNone:
 		if legacy {
 			// Older operators recorded the name only after creation. Its
@@ -113,16 +115,12 @@ func (m *Manager) abandonIdleUpgrade(ctx context.Context, logger logr.Logger, cl
 		if err := checkExecution(cluster, live); err != nil {
 			return err
 		}
-		bg := live.Status.BlueGreen
-		if bg.OperationID == "" || bg.PreUpgradeSnapshotJobName == "" {
-			return nil
-		}
-		job, err := m.observeSnapshot(ctx, live)
+		running, err := m.reservedSnapshotRunning(ctx, live)
 		if err != nil {
 			return err
 		}
-		if job == snapshot.JobStateRunning {
-			return fmt.Errorf("snapshot %s is still running", bg.PreUpgradeSnapshotJobName)
+		if running {
+			return fmt.Errorf("snapshot %s is still running", live.Status.BlueGreen.PreUpgradeSnapshotJobName)
 		}
 		return nil
 	}
@@ -133,12 +131,37 @@ func (m *Manager) abandonIdleUpgrade(ctx context.Context, logger logr.Logger, cl
 	return nil
 }
 
+// Idle retains the previous Job name as history after releasing its operation.
+func (m *Manager) reservedSnapshotRunning(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster) (bool, error) {
+	bg := cluster.Status.BlueGreen
+	if bg == nil || bg.OperationID == "" || bg.PreUpgradeSnapshotJobName == "" {
+		return false, nil
+	}
+	state, err := m.observeSnapshot(ctx, cluster)
+	return state == snapshot.JobStateRunning, err
+}
+
 func (m *Manager) observeSnapshot(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster) (snapshot.JobState, error) {
 	job, err := snapshot.ReadJob(ctx, m.executionReader(), cluster, cluster.Status.BlueGreen.PreUpgradeSnapshotJobName)
 	if err != nil {
 		return snapshot.JobStateNone, fmt.Errorf("failed to check pre-upgrade snapshot job status: %w", err)
 	}
 	return snapshot.JobStateFromBatchJob(job), nil
+}
+
+func (m *Manager) finalizeUpgradeTerminalState(
+	ctx context.Context,
+	logger logr.Logger,
+	cluster *openbaov1alpha1.OpenBaoCluster,
+	promoteGreenToBlue bool,
+) error {
+	// AdminOps also persists status on error. Keep the phase and its pinned
+	// target intact if the release fails or its result is unknown.
+	if err := core.ReleaseUpgradeLockIfHeldWithReader(ctx, m.reader, m.client, logger, cluster); err != nil {
+		return err
+	}
+	core.FinalizeBlueGreenTerminalState(cluster.Status.BlueGreen, promoteGreenToBlue)
+	return nil
 }
 
 func (m *Manager) completeBlueGreenUpgrade(

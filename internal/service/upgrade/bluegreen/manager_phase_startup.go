@@ -1,6 +1,7 @@
 package bluegreen
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"strings"
@@ -21,27 +22,27 @@ import (
 // handlePhaseIdle transitions from Idle to DeployingGreen when an upgrade is detected.
 func (m *Manager) handlePhaseIdle(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) (phaseOutcome, error) {
 	bg := cluster.Status.BlueGreen
-	// An older in-flight snapshot can already be running without a recorded
-	// Blue UID. Observe it before consulting a replacement request.
+	// New attempts bind Blue and the resolved image before reserving a
+	// snapshot. Legacy attempts can already have a Job without a Blue UID.
 	legacy := bg.OperationID != "" && bg.Commitment == nil
-	if legacy {
-		if outcome, waiting, err := m.ensureBlueGreenPreUpgradeSnapshotComplete(ctx, logger, cluster); waiting || err != nil {
-			return outcome, err
-		}
-	}
-	target, ready, err := m.prepareGreenTarget(ctx, logger, cluster)
-	if err != nil || !ready {
-		return requeueAfterOutcome(constants.RequeueShort), err
-	}
+	var image string
 	if !legacy {
-		if outcome, waiting, err := m.ensureBlueGreenPreUpgradeSnapshotComplete(ctx, logger, cluster); waiting || err != nil {
-			return outcome, err
+		target, ready, err := m.prepareGreenTarget(ctx, logger, cluster)
+		if err != nil || !ready {
+			return requeueAfterOutcome(constants.RequeueShort), err
+		}
+		image = target.image
+	}
+	if outcome, waiting, err := m.ensureBlueGreenPreUpgradeSnapshotComplete(ctx, logger, cluster); waiting || err != nil {
+		return outcome, err
+	}
+	if legacy {
+		if blue, err := m.blueForUpgrade(ctx, logger, cluster); err != nil || blue == nil {
+			return requeueAfterOutcome(constants.RequeueShort), err
 		}
 	}
 	core.CaptureBlueGreenTarget(cluster)
-	if !legacy {
-		bg.GreenImage = target.image
-	}
+	bg.GreenImage = cmp.Or(image, bg.GreenImage)
 	bg.GreenRevision = upgrade.RequestedGreenRevision(&cluster.Spec)
 	return advance(openbaov1alpha1.PhaseDeployingGreen), nil
 }
@@ -74,9 +75,6 @@ func (m *Manager) prepareGreenTarget(ctx context.Context, logger logr.Logger, cl
 	sts, err := m.blueForUpgrade(ctx, logger, cluster)
 	if err != nil || sts == nil {
 		return greenWorkload{}, false, err
-	}
-	if bg.OperationID != "" && bg.Commitment == nil {
-		return greenWorkload{}, true, nil
 	}
 	target, err := m.resolveGreen(ctx, logger, cluster)
 	if err != nil {
@@ -169,9 +167,6 @@ func (m *Manager) prepareGreenStatefulSetImages(ctx context.Context, logger logr
 	if err != nil {
 		return "", "", err
 	}
-	if verifiedGreenDigest != "" {
-		greenImage = verifiedGreenDigest
-	}
 
 	initImage, err := portworkload.ResolveInitContainerImage(cluster.Spec.InitContainer)
 	if err != nil {
@@ -182,11 +177,7 @@ func (m *Manager) prepareGreenStatefulSetImages(ctx context.Context, logger logr
 	if err != nil {
 		return "", "", err
 	}
-	if verifiedInitContainerDigest != "" {
-		initImage = verifiedInitContainerDigest
-	}
-
-	return greenImage, initImage, nil
+	return cmp.Or(verifiedGreenDigest, greenImage), cmp.Or(verifiedInitContainerDigest, initImage), nil
 }
 
 // handlePhaseJoiningMesh joins Green pods to the Raft cluster as non-voters.

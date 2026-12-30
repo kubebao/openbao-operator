@@ -337,56 +337,42 @@ func TestHandlePhaseIdle_BlocksOnFailedSnapshot(t *testing.T) {
 }
 
 func TestHandlePhaseIdle_RespectsTopLevelPreUpgradeSnapshot(t *testing.T) {
-	scheme := runtime.NewScheme()
-	_ = openbaov1alpha1.AddToScheme(scheme)
-	_ = corev1.AddToScheme(scheme)
-	_ = batchv1.AddToScheme(scheme)
-
-	cluster := &openbaov1alpha1.OpenBaoCluster{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "test-cluster",
-			Namespace: "default",
-			UID:       "test-cluster-uid",
-		},
-		Spec: openbaov1alpha1.OpenBaoClusterSpec{
-			Version:  "2.5.0",
-			Replicas: 3,
-			Image:    "openbao:2.5.0",
-			Upgrade: &openbaov1alpha1.UpgradeConfig{
-				Strategy:           openbaov1alpha1.UpdateStrategyBlueGreen,
-				PreUpgradeSnapshot: true,
-				BlueGreen: &openbaov1alpha1.BlueGreenConfig{
-					PreUpgradeSnapshot: false,
-				},
-			},
-		},
-		Status: openbaov1alpha1.OpenBaoClusterStatus{
-			CurrentVersion: "2.4.0",
-			Initialized:    true,
-			BlueGreen: &openbaov1alpha1.BlueGreenStatus{
-				Phase:        openbaov1alpha1.PhaseIdle,
-				BlueRevision: "rev-blue",
-			},
-		},
-	}
-
-	fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(cluster).Build()
-	mgr := NewManager(fakeClient, scheme, nil, backup.NewUpgradeStrategyRuntime(fakeClient, scheme), portopenbao.ClientConfig{}, security.NewImageVerifier(testLogger(), fakeClient, nil), nil, "kubernetes")
-
-	jobName := preUpgradeSnapshotJobName(cluster)
-	cluster.Status.BlueGreen.OperationID = legacySnapshotAttempt
-	cluster.Status.BlueGreen.PreUpgradeSnapshotJobName = jobName
-	runningJob := managedBlueGreenJob(&batchv1.Job{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      jobName,
-			Namespace: cluster.Namespace,
-		},
-	}, cluster)
-	require.NoError(t, fakeClient.Create(context.Background(), runningJob))
-
-	outcome, err := mgr.handlePhaseIdle(context.Background(), testLogger(), cluster)
+	t.Parallel()
+	c := newPhaseMachineCluster()
+	c.Spec.Upgrade.PreUpgradeSnapshot = true
+	c.Spec.Upgrade.BlueGreen.PreUpgradeSnapshot = false
+	bg := c.Status.BlueGreen
+	core.ResetBlueGreenTransientState(bg)
+	require.True(t, requiresSnapshot(c))
+	bg.OperationID = legacySnapshotAttempt
+	bg.PreUpgradeSnapshotJobName = snapshotJobName(c, "")
+	job := managedBlueGreenJob(&batchv1.Job{ObjectMeta: metav1.ObjectMeta{
+		Name: bg.PreUpgradeSnapshotJobName, Namespace: c.Namespace,
+	}}, c)
+	scheme := newBlueGreenTestScheme(t)
+	cli := fake.NewClientBuilder().WithScheme(scheme).WithObjects(c, job).Build()
+	mgr := NewManager(cli, scheme, nil, backup.NewUpgradeStrategyRuntime(cli, scheme),
+		portopenbao.ClientConfig{}, security.NewImageVerifier(testLogger(), cli, nil), nil, "kubernetes")
+	ctx := t.Context()
+	outcome, err := mgr.handlePhaseIdle(ctx, logr.Discard(), c)
 	require.NoError(t, err)
-	require.Equal(t, phaseOutcomeRequeueAfter, outcome.kind, "should requeue while pre-upgrade snapshot is running")
+	require.Equal(t, phaseOutcomeRequeueAfter, outcome.kind)
+
+	job.Status.Conditions = []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}}
+	require.NoError(t, cli.Status().Update(ctx, job))
+	_, err = mgr.handlePhaseIdle(ctx, logr.Discard(), c)
+	require.ErrorContains(t, err, "capture Blue replica count")
+	require.Empty(t, bg.GreenRevision)
+
+	blue := executionTestStatefulSet(c, bg.BlueRevision, c.Spec.Replicas, "openbao:2.4.4")
+	require.NoError(t, cli.Create(ctx, blue))
+	outcome, err = mgr.handlePhaseIdle(ctx, logr.Discard(), c)
+	require.NoError(t, err)
+	require.Equal(t, advance(openbaov1alpha1.PhaseDeployingGreen), outcome)
+	require.Equal(t, legacySnapshotAttempt, bg.OperationID)
+	require.Nil(t, bg.Commitment)
+	require.Equal(t, c.Spec.Image, bg.GreenImage)
+	require.NotEmpty(t, bg.GreenRevision)
 }
 
 func TestHandlePhaseIdle_FailsWhenSnapshotStatusLookupFails(t *testing.T) {
