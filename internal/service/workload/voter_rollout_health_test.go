@@ -227,13 +227,30 @@ func TestVoterRolloutRejectsChangedPodIdentity(t *testing.T) {
 }
 
 func TestVoterRolloutClearsObservationOnLostRaftAccess(t *testing.T) {
-	c, cluster, sts, observer := rolloutGateFixture(t)
-	require.ErrorIs(t, observer.guard(c).CheckVoterRollout(t.Context(), logr.Discard(), cluster, sts, rolloutFollower(), true), portworkload.ErrVoterRolloutWaiting)
-	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(sts), sts))
-	observer.err = fmt.Errorf("permission denied")
-	require.ErrorContains(t, observer.guard(c).CheckVoterRollout(t.Context(), logr.Discard(), cluster, sts, rolloutFollower(), true), "permission denied")
-	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(sts), sts))
-	require.Empty(t, sts.Annotations[constants.AnnotationVoterRolloutObservation])
+	for _, reads := range [][]string{{"configuration"}, {"configuration", "autopilot"}} {
+		denied := reads[len(reads)-1]
+		t.Run(denied, func(t *testing.T) {
+			c, cluster, sts, observer := rolloutGateFixture(t)
+			key := client.ObjectKeyFromObject(sts)
+			require.ErrorIs(t, observer.guard(c).CheckVoterRollout(t.Context(), logr.Discard(), cluster, sts, rolloutFollower(), true), portworkload.ErrVoterRolloutWaiting)
+			require.NoError(t, c.Get(t.Context(), key, sts))
+			require.NotEmpty(t, sts.Annotations[constants.AnnotationVoterRolloutObservation])
+			failure := fmt.Errorf("permission denied for %s", denied)
+			var seen []string
+			observer.onRead = func(operation string, _ *openbaov1alpha1.OpenBaoCluster) {
+				seen = append(seen, operation)
+				if operation == denied {
+					observer.err = failure
+				}
+			}
+			err := observer.guard(c).CheckVoterRollout(t.Context(), logr.Discard(), cluster, sts, rolloutFollower(), true)
+			require.Equal(t, reads, seen)
+			require.ErrorContains(t, err, "permission denied")
+			require.ErrorIs(t, err, failure)
+			require.NoError(t, c.Get(t.Context(), key, sts))
+			require.Empty(t, sts.Annotations[constants.AnnotationVoterRolloutObservation])
+		})
+	}
 }
 
 func TestVoterRolloutRejectsAgingContactWithoutNewHeartbeat(t *testing.T) {
