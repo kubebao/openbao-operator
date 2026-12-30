@@ -150,12 +150,23 @@ func TestGrowthRepairsServingConfig(t *testing.T) {
 // OrderedReady cannot create the fifth claim while the fourth voter is
 // waiting for its mount. Serving repair must precede both waits.
 func TestGrowthRepairsServingMountAfterCountWrite(t *testing.T) {
-	for _, scenario := range []string{"version", "same image", "additional growth"} {
-		t.Run(scenario, func(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		requested int32
+		joined    int
+		sameImage bool
+	}{
+		{"version", 5, 4, false},
+		{"same image", 5, 4, true},
+		{"additional growth", 7, 4, false},
+		{"cancel before join", 3, 3, false},
+		{"cancel after join", 3, 4, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			f := newVoterScaleDownFixture(t, 3)
 			createVoterPodsFrom(t, f.original, f.original, 0, scaleDownInitialVersion)
 			f.cluster.Spec.Replicas = 5
-			if scenario == "same image" {
+			if tc.sameImage {
 				f.cluster.Spec.Version = "v" + scaleDownInitialVersion
 				require.NoError(t, k8sClient.Update(ctx, f.cluster))
 			} else {
@@ -179,8 +190,9 @@ func TestGrowthRepairsServingMountAfterCountWrite(t *testing.T) {
 			grown.Status.ReadyReplicas = 3
 			grown.Status.UpdatedReplicas = 4
 			require.NoError(t, k8sClient.Status().Update(ctx, grown))
-			if scenario == "additional growth" {
-				f.cluster.Spec.Replicas = 7
+			f.raft.voters = tc.joined
+			if tc.requested != 5 {
+				f.cluster.Spec.Replicas = tc.requested
 				f.cluster.Spec.Configuration = &api.OpenBaoConfiguration{LogLevel: "warn"}
 				require.NoError(t, k8sClient.Update(ctx, f.cluster))
 				require.Equal(t, grown.Spec, f.beforeUpgrade(t).Spec)
@@ -198,7 +210,7 @@ func TestGrowthRepairsServingMountAfterCountWrite(t *testing.T) {
 			require.NoError(t, k8sClient.Status().Update(ctx, pod))
 			grown.Status.UpdatedReplicas = 5
 			f.observeGrowth(t, grown, 4, 5)
-			if scenario == "version" {
+			if tc.requested <= 5 && !tc.sameImage {
 				published := f.reconcile(t)
 				require.Equal(t, f.cluster.Spec.Image, published.Annotations[constants.AnnotationResolvedMainImage])
 				require.EqualValues(t, 5, portworkload.VoterPartition(published))

@@ -216,7 +216,9 @@ func TestWaitForUncertainVotersBeforeUpgrade(t *testing.T) {
 				tt.change(cfg)
 			}
 			r := NewInfraReconciler(InfraDependencies{ScaleDown: InfraScaleDownRuntime{Membership: f.membership}})
-			require.Equal(t, tt.wait, r.recoverBeforeUpgrade(t.Context(), logr.Discard(), f.cluster, f.voters))
+			wait, err := r.recoverBeforeUpgrade(t.Context(), logr.Discard(), f.cluster, f.voters)
+			require.NoError(t, err)
+			require.Equal(t, tt.wait, wait)
 		})
 	}
 }

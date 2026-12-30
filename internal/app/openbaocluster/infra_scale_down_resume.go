@@ -37,28 +37,30 @@ func (r *infraReconciler) handleInterruptedScaleDown(
 // the complete retained topology before the count can change.
 func (r *infraReconciler) recoverBeforeUpgrade(
 	ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, sts *appsv1.StatefulSet,
-) bool {
+) (bool, error) {
 	published := *sts.Spec.Replicas
 	if sts.Status.Replicas > published {
-		return true
+		return true, nil
 	}
 	members, _, err := r.scaleDownMembers(ctx, logger, cluster)
-	if err != nil {
+	switch {
+	case err != nil:
 		logger.Info("Waiting for the serving voter population", "reason", err.Error())
-		return true
-	}
-	if members.HasVoters(sts.Name, published) {
-		return false
-	}
-	// A delayed StatefulSet update can hide removal of the highest ordinal.
-	if !members.HasVoters(sts.Name, published-1) {
+	case members.HasVoters(sts.Name, published):
+		return false, nil
+	case sts.Status.Replicas == published && sts.Status.ReadyReplicas >= published-1 &&
+		members.HasVoters(sts.Name, published-1):
+		// A delayed StatefulSet update can hide removal of the highest ordinal.
+		if _, err := r.finishRemovedPeerScaleDown(ctx, logger, cluster, sts, cluster.Spec.Replicas, false); err != nil {
+			logger.Info("Waiting for the previous voter removal before upgrade", "reason", err.Error())
+		}
+		return true, nil
+	default:
 		logger.Info("Waiting for Raft voters to match the published workload")
-		return true
 	}
-	if _, err := r.finishRemovedPeerScaleDown(ctx, logger, cluster, sts, cluster.Spec.Replicas, false); err != nil {
-		logger.Info("Waiting for the previous voter removal before upgrade", "reason", err.Error())
-	}
-	return true
+	// A smaller request can arrive before new voters join Raft. Restore
+	// their existing mount without granting publication or a count change.
+	return true, r.repairVoterMount(ctx, cluster, sts)
 }
 
 // resumeRemovedPeerScaleDown only finishes a replica decrement whose victim is

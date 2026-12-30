@@ -198,8 +198,10 @@ func (r *infraReconciler) prepareVoters(
 	}
 	finishing := plan.Action == workloadsvc.FinishVoterRollout
 	reduction := cluster.Spec.Replicas < *voters.sts.Spec.Replicas
-	if reduction && (finishing || plan.PreparingUpgrade()) && r.recoverBeforeUpgrade(ctx, logger, cluster, voters.sts) {
-		return true, nil
+	if reduction && (finishing || plan.PreparingUpgrade()) {
+		if wait, err := r.recoverBeforeUpgrade(ctx, logger, cluster, voters.sts); wait || err != nil {
+			return true, err
+		}
 	}
 	if finishing || voters.shrinking() {
 		wait, err := r.finishPublishedVoters(ctx, logger, cluster, voters)
@@ -353,12 +355,12 @@ func (r *infraReconciler) checkVoterRemoval(ctx context.Context, cluster *openba
 // mount. Repair only a reproducible serving key before waiting for the
 // complete image inventory or storage for an upgrade.
 func (r *infraReconciler) repairVoterMount(
-	ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, manager *workloadsvc.Manager, sts *appsv1.StatefulSet,
+	ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, sts *appsv1.StatefulSet,
 ) error {
 	if sts.Status.ReadyReplicas >= *sts.Spec.Replicas {
 		return nil
 	}
-	_, _, _, err := manager.ReadVoterRestartConfig(ctx, cluster, sts, func() (string, error) {
+	_, _, _, err := r.newWorkloadManager().ReadVoterRestartConfig(ctx, cluster, sts, func() (string, error) {
 		if err := r.checkTopology(ctx, cluster); err != nil {
 			return "", err
 		}
