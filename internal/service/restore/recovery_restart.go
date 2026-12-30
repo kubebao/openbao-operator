@@ -69,7 +69,7 @@ func (m *Manager) restartAcknowledgedTarget(ctx context.Context, request *api.Op
 		}
 		return m.restartRecoveryPod(ctx, request, cluster, &pods[0], 0, 1)
 	}
-	if ready, err := checkRecoveryPods(pods, restart); !ready || err != nil {
+	if err := checkRecoveryPods(pods, restart); err != nil {
 		return false, err
 	}
 
@@ -85,7 +85,8 @@ func (m *Manager) restartAcknowledgedTarget(ctx context.Context, request *api.Op
 	candidate, replaced := nextRecoveryPod(pods, restart, leader)
 	if candidate == nil {
 		if restart.CompletedAt != nil {
-			return true, nil
+			err := m.confirmRecoveryPods(ctx, cluster, restart, pods)
+			return err == nil, err
 		}
 		before := request.DeepCopy()
 		now := metav1.Now()
@@ -247,16 +248,16 @@ func recoveryLeader(cluster *api.OpenBaoCluster, pods []corev1.Pod, membership *
 	return leader, nil
 }
 
-func checkRecoveryPods(pods []corev1.Pod, restart *api.RestoreRestartStatus) (bool, error) {
+func checkRecoveryPods(pods []corev1.Pod, restart *api.RestoreRestartStatus) error {
 	replaced := 0
 	if restart != nil {
 		if len(pods) != len(restart.Pods) {
-			return false, recoveryBlocked("workload topology changed during Resume; restore the topology or use Abandon")
+			return recoveryBlocked("workload topology changed during Resume; restore the topology or use Abandon")
 		}
 		for i, original := range restart.Pods {
 			owner := metav1.GetControllerOf(&pods[i])
 			if pods[i].Name != original.Name || owner.UID != original.StatefulSetUID {
-				return false, recoveryBlocked("workload identity changed during Resume; use Abandon")
+				return recoveryBlocked("workload identity changed during Resume; use Abandon")
 			}
 			if pods[i].UID != original.UID {
 				replaced++
@@ -272,14 +273,35 @@ func checkRecoveryPods(pods []corev1.Pod, restart *api.RestoreRestartStatus) (bo
 			if restart != nil {
 				message += fmt.Sprintf(" (%d/%d Pods replaced)", replaced, len(pods))
 			}
-			return false, &recoveryIssue{reason: ReasonRecoveryWaitingForPod, message: message}
+			return &recoveryIssue{reason: ReasonRecoveryWaitingForPod, message: message}
 		}
 	}
 
-	return true, nil
+	return nil
 }
 
 // recoveryLeaderForTarget checks health, restored operator access, and membership.
+// Health and Raft reads can outlast a replacement. A second Ready Pod with
+// the same name did not participate in those checks. Observe it on a new pass.
+func (m *Manager) confirmRecoveryPods(ctx context.Context, cluster *api.OpenBaoCluster,
+	restart *api.RestoreRestartStatus, observed []corev1.Pod,
+) error {
+	current, err := m.recoveryPods(ctx, cluster)
+	if err != nil {
+		return err
+	}
+	if err := checkRecoveryPods(current, restart); err != nil {
+		return err
+	}
+	for i := range current {
+		if current[i].UID != observed[i].UID {
+			return &recoveryIssue{reason: ReasonRecoveryWaitingForPod,
+				message: "Workload Pod " + current[i].Name + " changed during recovery checks. Waiting for a fresh observation."}
+		}
+	}
+	return nil
+}
+
 func (m *Manager) recoveryLeaderForTarget(ctx context.Context, cluster *api.OpenBaoCluster, pods []corev1.Pod) (string, error) {
 	active, err := m.targetHealth(ctx, cluster)
 	if err != nil {

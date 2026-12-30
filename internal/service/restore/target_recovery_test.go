@@ -9,10 +9,13 @@ import (
 	"github.com/go-logr/logr"
 	"github.com/stretchr/testify/require"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	api "github.com/kubebao/openbao-operator/api/v1alpha1"
+	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
 )
 
@@ -167,5 +170,141 @@ func TestTargetApplicationIdentityAndDeadlineSurviveManagerReplacement(t *testin
 				require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(pvc), pvc))
 			})
 		}
+	}
+}
+
+func TestRetainedDispositionSurvivesAcknowledgementRemoval(t *testing.T) {
+	for _, tc := range []struct {
+		name               string
+		applied, removeAck bool
+		action             api.RestoreAdministratorDisposition
+		want               api.RestorePhase
+	}{
+		{"confirmed", true, true, api.RestoreAdministratorResume, api.RestorePhaseCompleted},
+		{"acknowledgement retained", true, false, api.RestoreAdministratorResume, api.RestorePhaseCompleted},
+		{"unconfirmed", false, true, api.RestoreAdministratorResume, api.RestorePhaseUnknown},
+		{"abandoned", true, true, api.RestoreAdministratorAbandon, api.RestorePhaseUnknown},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := releasedRetainedTarget(t, tc.action, tc.applied)
+			saved, released := f.restore(t), f.cluster(t)
+			require.NotEmpty(t, saved.Annotations[constants.AnnotationRestoreAcknowledge])
+			if tc.removeAck {
+				delete(saved.Annotations, constants.AnnotationRestoreAcknowledge)
+				require.NoError(t, f.base.Update(t.Context(), saved))
+				require.NotContains(t, f.restore(t).Annotations, constants.AnnotationRestoreAcknowledge)
+			}
+			require.NoError(t, f.step(t))
+			got := f.restore(t).Status
+			require.Equal(t, tc.action, got.AdministratorDisposition)
+			require.Equal(t, saved.Status.Target, got.Target)
+			require.Equal(t, released, f.cluster(t), "recorded disposition must not act on the target again")
+			require.Equal(t, 1, f.jobCreates)
+			require.Equal(t, tc.want, got.Phase)
+			require.Equal(t, tc.want == api.RestorePhaseCompleted,
+				meta.IsStatusConditionTrue(got.Conditions, string(RestoreConditionType)))
+		})
+	}
+}
+
+func releasedRetainedTarget(t *testing.T, action api.RestoreAdministratorDisposition, applied bool) *restoreRecoveryFixture {
+	t.Helper()
+	r := preparedRestoreRequest()
+	r.Spec.Force = true
+	r.Spec.TargetLifecycle = api.RestoreTargetLifecycleRetain
+	r.Spec.ClusterTemplate = &api.RestoreClusterTemplate{Version: "2.7.0"}
+	r.Spec.Source.ExpectedVersion, r.Spec.Source.ExpectedClusterID = "2.7.0", "source"
+	f := newPreparedRestoreFixture(t, r)
+	require.NoError(t, f.step(t))
+	addTerminalClaimant(t, f, f.job(t), true)
+	f.markJobTerminal(t, true)
+	require.NoError(t, f.step(t))
+
+	// Start after the managed restart and hold removal, before the disposition write.
+	request, cluster := f.restore(t), f.cluster(t)
+	delete(cluster.Annotations, constants.AnnotationRestoreHold)
+	delete(cluster.Annotations, constants.AnnotationRestoreOrigin)
+	require.NoError(t, f.base.Update(t.Context(), cluster))
+	request.Annotations = map[string]string{
+		constants.AnnotationRestoreAcknowledge: string(request.UID) + "/" + string(action),
+	}
+	require.NoError(t, f.base.Update(t.Context(), request))
+	now := metav1.Now()
+	request.Status.Restart = &api.RestoreRestartStatus{
+		Pods:        []api.RestoreRestartPod{{Name: cluster.Name + "-0", UID: "original", StatefulSetUID: "sts"}},
+		CompletedAt: &now,
+	}
+	if applied {
+		request.Status.Target.AppliedAt = &now
+	}
+	require.NoError(t, f.base.Status().Update(t.Context(), request))
+
+	lost := errors.New("disposition response lost")
+	f.client = interceptor.NewClient(f.base, interceptor.Funcs{
+		SubResourcePatch: func(ctx context.Context, c client.Client, sub string, obj client.Object,
+			patch client.Patch, opts ...client.SubResourcePatchOption) error {
+			if err := c.SubResource(sub).Patch(ctx, obj, patch, opts...); err != nil {
+				return err
+			}
+			if saved, ok := obj.(*api.OpenBaoRestore); ok && saved.Status.AdministratorDisposition == action {
+				return lost
+			}
+			return nil
+		},
+	})
+	require.ErrorIs(t, f.step(t), lost)
+	f.client = f.base
+	saved, released := f.restore(t), f.cluster(t)
+	require.Nil(t, saved.DeletionTimestamp)
+	require.Equal(t, r.UID, saved.UID)
+	require.Equal(t, api.RestoreTargetLifecycleRetain, saved.Spec.TargetLifecycle)
+	require.Equal(t, released.UID, saved.Status.Target.UID)
+	require.Equal(t, released.UID, saved.Status.Execution.TargetUID)
+	require.Equal(t, api.RestorePhaseUnknown, saved.Status.Phase)
+	require.Equal(t, applied, saved.Status.Target.AppliedAt != nil)
+	require.Equal(t, action, saved.Status.AdministratorDisposition)
+	require.True(t, meta.IsStatusConditionTrue(saved.Status.Conditions, constants.RestoreRecoveryReleasedConditionType))
+	require.Nil(t, released.Status.OperationLock)
+
+	return f
+}
+
+func TestRetainedCompletionRequiresCurrentExecution(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		edit      func(*api.OpenBaoRestore)
+		completes bool
+	}{
+		{"imported operation", func(r *api.OpenBaoRestore) { r.UID = "destination-uid" }, false},
+		{"missing execution", func(r *api.OpenBaoRestore) { r.Status.Execution = nil }, false},
+		{"other target", func(r *api.OpenBaoRestore) { r.Status.Execution.TargetUID = "other-uid" }, false},
+		{"legacy target binding", func(r *api.OpenBaoRestore) { r.Status.Execution.TargetUID = "" }, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := releasedRetainedTarget(t, api.RestoreAdministratorResume, true)
+			saved, released := f.restore(t), f.cluster(t)
+			require.Equal(t, string(saved.UID), saved.Status.Execution.OperationID)
+			delete(saved.Annotations, constants.AnnotationRestoreAcknowledge)
+			tc.edit(saved)
+			status := saved.Status.DeepCopy()
+			require.NoError(t, f.base.Update(t.Context(), saved))
+			saved.Status = *status
+			require.NoError(t, f.base.Status().Update(t.Context(), saved))
+			before := f.restore(t)
+			require.Equal(t, saved.UID, before.UID)
+			require.Equal(t, status.Execution, before.Status.Execution)
+			require.NotContains(t, before.Annotations, constants.AnnotationRestoreAcknowledge)
+			if tc.completes {
+				require.NoError(t, f.step(t))
+				require.Equal(t, api.RestorePhaseCompleted, f.restore(t).Status.Phase)
+				return
+			}
+			for range 2 {
+				require.NoError(t, f.step(t))
+				require.Equal(t, before, f.restore(t), "historical disposition cannot complete this request")
+				require.Equal(t, released, f.cluster(t))
+				require.Equal(t, 1, f.jobCreates)
+			}
+		})
 	}
 }

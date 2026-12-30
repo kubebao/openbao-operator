@@ -256,7 +256,11 @@ func needsTargetCleanup(request *api.OpenBaoRestore) bool {
 }
 
 func retainedTargetAccepted(request *api.OpenBaoRestore) bool {
+	// An imported historical disposition belongs to its original request.
+	execution, target := request.Status.Execution, request.Status.Target
 	return request.Spec.TargetLifecycle == api.RestoreTargetLifecycleRetain &&
 		request.Status.AdministratorDisposition == api.RestoreAdministratorResume &&
-		request.Status.Target != nil && request.Status.Target.AppliedAt != nil
+		execution != nil && request.UID != "" && execution.OperationID == string(request.UID) &&
+		target != nil && target.UID != "" && target.AppliedAt != nil &&
+		(execution.TargetUID == "" || execution.TargetUID == target.UID)
 }

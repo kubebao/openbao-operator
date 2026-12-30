@@ -28,10 +28,14 @@ import (
 type restartClient struct {
 	membership portopenbao.RaftConfigurationResponse
 	stepDowns  int
+	afterRead  func()
 	err        error
 }
 
 func (c *restartClient) ReadRaftConfiguration(context.Context) (*portopenbao.RaftConfigurationResponse, error) {
+	if c.afterRead != nil {
+		c.afterRead()
+	}
 	return &c.membership, c.err
 }
 
@@ -242,102 +246,16 @@ func TestResumeRestartsOnceAcrossLostResponses(t *testing.T) {
 	}
 }
 
-func TestRetainedDispositionSurvivesAcknowledgementRemoval(t *testing.T) {
-	for _, tc := range []struct {
-		name               string
-		applied, removeAck bool
-		action             api.RestoreAdministratorDisposition
-		want               api.RestorePhase
-	}{
-		{"confirmed", true, true, api.RestoreAdministratorResume, api.RestorePhaseCompleted},
-		{"acknowledgement retained", true, false, api.RestoreAdministratorResume, api.RestorePhaseCompleted},
-		{"unconfirmed", false, true, api.RestoreAdministratorResume, api.RestorePhaseUnknown},
-		{"abandoned", true, true, api.RestoreAdministratorAbandon, api.RestorePhaseUnknown},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			r := preparedRestoreRequest()
-			r.Spec.Force = true
-			r.Spec.TargetLifecycle = api.RestoreTargetLifecycleRetain
-			r.Spec.ClusterTemplate = &api.RestoreClusterTemplate{Version: "2.7.0"}
-			r.Spec.Source.ExpectedVersion, r.Spec.Source.ExpectedClusterID = "2.7.0", "source"
-			f := newPreparedRestoreFixture(t, r)
-			require.NoError(t, f.step(t))
-			addTerminalClaimant(t, f, f.job(t), true)
-			f.markJobTerminal(t, true)
-			require.NoError(t, f.step(t))
-
-			// Start after the managed restart and hold removal, before the disposition write.
-			request, cluster := f.restore(t), f.cluster(t)
-			delete(cluster.Annotations, constants.AnnotationRestoreHold)
-			delete(cluster.Annotations, constants.AnnotationRestoreOrigin)
-			require.NoError(t, f.base.Update(t.Context(), cluster))
-			request.Annotations = map[string]string{
-				constants.AnnotationRestoreAcknowledge: string(request.UID) + "/" + string(tc.action),
-			}
-			require.NoError(t, f.base.Update(t.Context(), request))
-			now := metav1.Now()
-			request.Status.Restart = &api.RestoreRestartStatus{
-				Pods:        []api.RestoreRestartPod{{Name: cluster.Name + "-0", UID: "original", StatefulSetUID: "sts"}},
-				CompletedAt: &now,
-			}
-			if tc.applied {
-				request.Status.Target.AppliedAt = &now
-			}
-			require.NoError(t, f.base.Status().Update(t.Context(), request))
-
-			lost := errors.New("disposition response lost")
-			f.client = interceptor.NewClient(f.base, interceptor.Funcs{
-				SubResourcePatch: func(ctx context.Context, c client.Client, sub string, obj client.Object,
-					patch client.Patch, opts ...client.SubResourcePatchOption) error {
-					if err := c.SubResource(sub).Patch(ctx, obj, patch, opts...); err != nil {
-						return err
-					}
-					if saved, ok := obj.(*api.OpenBaoRestore); ok && saved.Status.AdministratorDisposition == tc.action {
-						return lost
-					}
-					return nil
-				},
-			})
-			require.ErrorIs(t, f.step(t), lost)
-			f.client = f.base
-			saved, released := f.restore(t), f.cluster(t)
-			require.Nil(t, saved.DeletionTimestamp)
-			require.Equal(t, r.UID, saved.UID)
-			require.Equal(t, api.RestoreTargetLifecycleRetain, saved.Spec.TargetLifecycle)
-			require.Equal(t, released.UID, saved.Status.Target.UID)
-			require.Equal(t, released.UID, saved.Status.Execution.TargetUID)
-			require.Equal(t, api.RestorePhaseUnknown, saved.Status.Phase)
-			require.Equal(t, tc.applied, saved.Status.Target.AppliedAt != nil)
-			require.Equal(t, tc.action, saved.Status.AdministratorDisposition)
-			require.True(t, meta.IsStatusConditionTrue(saved.Status.Conditions, constants.RestoreRecoveryReleasedConditionType))
-			require.Nil(t, released.Status.OperationLock)
-
-			require.NotEmpty(t, saved.Annotations[constants.AnnotationRestoreAcknowledge])
-			if tc.removeAck {
-				delete(saved.Annotations, constants.AnnotationRestoreAcknowledge)
-				require.NoError(t, f.base.Update(t.Context(), saved))
-				require.NotContains(t, f.restore(t).Annotations, constants.AnnotationRestoreAcknowledge)
-			}
-			require.NoError(t, f.step(t))
-			got := f.restore(t).Status
-			require.Equal(t, tc.action, got.AdministratorDisposition)
-			require.Equal(t, saved.Status.Target, got.Target)
-			require.Equal(t, released, f.cluster(t), "recorded disposition must not act on the target again")
-			require.Equal(t, 1, f.jobCreates)
-			require.Equal(t, tc.want, got.Phase)
-			require.Equal(t, tc.want == api.RestorePhaseCompleted,
-				meta.IsStatusConditionTrue(got.Conditions, string(RestoreConditionType)))
-		})
-	}
-}
-
 func TestResumeRechecksCompletedRestartBeforeRelease(t *testing.T) {
 	const (
 		lostRelease    = "hold release response lost"
 		replacedTarget = "target replaced"
+		readerLost     = "reader unready during membership read"
+		readerReplaced = "reader replaced during membership read"
+		readerMetadata = "reader metadata changed during membership read"
 	)
 	for _, change := range []string{
-		"ready", "reader unready", "lock lost", "membership changed", replacedTarget, lostRelease,
+		"ready", "reader unready", "lock lost", "membership changed", replacedTarget, lostRelease, readerLost, readerReplaced, readerMetadata,
 	} {
 		t.Run(change, func(t *testing.T) {
 			f, bao, pods := restartFixture(t)
@@ -425,6 +343,33 @@ func TestResumeRechecksCompletedRestartBeforeRelease(t *testing.T) {
 					reader.Status.Conditions[0].Status = corev1.ConditionTrue
 					require.NoError(t, f.base.Status().Update(t.Context(), reader))
 				}
+			case readerLost, readerReplaced, readerMetadata:
+				reader := &pods[len(pods)-1]
+				require.Equal(t, cluster.Name+"-read-0", reader.Name)
+				bao.afterRead = func() {
+					bao.afterRead = nil
+					switch change {
+					case readerLost:
+						reader.Status.Conditions[0].Status = corev1.ConditionFalse
+						require.NoError(t, f.base.Status().Update(t.Context(), reader))
+					case readerReplaced:
+						require.NoError(t, f.base.Delete(t.Context(), reader))
+						reader.ResourceVersion = ""
+						reader.UID += "-again"
+						require.NoError(t, f.base.Create(t.Context(), reader))
+					case readerMetadata:
+						reader.Labels = map[string]string{"example.com/note": "observed"}
+						require.NoError(t, f.base.Update(t.Context(), reader))
+					}
+				}
+				if change != readerMetadata {
+					require.Contains(t, reconcileBlocked(ReasonRecoveryWaitingForPod), reader.Name)
+					require.Nil(t, bao.afterRead)
+					if change == readerLost {
+						reader.Status.Conditions[0].Status = corev1.ConditionTrue
+						require.NoError(t, f.base.Status().Update(t.Context(), reader))
+					}
+				}
 			case "membership changed":
 				servers := bao.membership.Config.Servers
 				bao.membership.Config.Servers = servers[:1]
@@ -447,6 +392,7 @@ func TestResumeRechecksCompletedRestartBeforeRelease(t *testing.T) {
 			}
 
 			resumed := reconcile()
+			require.Nil(t, bao.afterRead, "expected membership observation")
 			if change == lostRelease {
 				require.Zero(t, releases)
 			} else {
