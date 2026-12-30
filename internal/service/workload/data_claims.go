@@ -50,10 +50,12 @@ func ListDataClaims(ctx context.Context, r client.Reader, cluster *openbaov1alph
 // complete filesystem expansion. The caller must select the correct pool.
 func (claim DataClaim) ReadyFor(storage portworkload.DataStorage) bool {
 	pvc := claim.PVC
+	if pvc == nil || !pvc.DeletionTimestamp.IsZero() || pvc.Status.Phase != corev1.ClaimBound {
+		return false
+	}
 	requested := pvc.Spec.Resources.Requests[corev1.ResourceStorage]
 	capacity := pvc.Status.Capacity[corev1.ResourceStorage]
-	return pvc != nil && pvc.DeletionTimestamp.IsZero() && pvc.Status.Phase == corev1.ClaimBound &&
-		requested.Cmp(storage.Size) == 0 && capacity.Cmp(storage.Size) >= 0 &&
+	return requested.Cmp(storage.Size) == 0 && capacity.Cmp(storage.Size) >= 0 &&
 		(storage.ClassName == "" || storage.ClassName == ptr.Deref(pvc.Spec.StorageClassName, "")) &&
 		!pvcConditionTrue(pvc, corev1.PersistentVolumeClaimResizing, corev1.PersistentVolumeClaimFileSystemResizePending)
 }

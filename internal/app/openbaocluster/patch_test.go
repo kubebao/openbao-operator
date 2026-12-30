@@ -72,6 +72,36 @@ func TestHealthRetryRejectsReplacedVoters(t *testing.T) {
 	require.ErrorContains(t, err, "active pool")
 }
 
+func TestHealthRetryAfterPoolRecovery(t *testing.T) {
+	t.Parallel()
+	c := &openbaov1alpha1.OpenBaoCluster{ObjectMeta: metav1.ObjectMeta{Name: "test", UID: "cluster", Generation: 3, ResourceVersion: "1"}}
+	c.Status.SetServingVoters(&openbaov1alpha1.VoterPoolIdentity{})
+	installed := c.Status.EnsureInstallation()
+	installed.Voters = &openbaov1alpha1.InstalledPool{StatefulSetUID: "voters"}
+	installed.Readers = &openbaov1alpha1.InstalledPool{StatefulSetUID: "readers"}
+	voters := openbaov1alpha1.OpenBaoClusterStatus{Voters: &openbaov1alpha1.VoterStatus{}}
+	readers := openbaov1alpha1.OpenBaoClusterStatus{ReadReplicas: &openbaov1alpha1.ReadReplicaStatus{}}
+	for _, tc := range []struct {
+		name    string
+		change  func(*openbaov1alpha1.InstallationState)
+		desired openbaov1alpha1.OpenBaoClusterStatus
+	}{
+		{"rebound voters", func(i *openbaov1alpha1.InstallationState) { i.Voters.StatefulSetUID = "replacement-voters" }, voters},
+		{"rebound readers", func(i *openbaov1alpha1.InstallationState) { i.Readers.StatefulSetUID = "replacement-readers" }, readers},
+		{"retired readers", func(i *openbaov1alpha1.InstallationState) { i.Readers = nil }, voters},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			live := c.DeepCopy()
+			live.ResourceVersion = "2"
+			_, err := statusForRetry(c, live, tc.desired, constants.FieldOwnerStatus)
+			require.NoError(t, err)
+			tc.change(live.Status.Installation())
+			_, err = statusForRetry(c, live, tc.desired, constants.FieldOwnerStatus)
+			require.Error(t, err)
+		})
+	}
+}
+
 func TestPatchStatusOwnedFields_PreservesPointerClearsInApplyPayload(t *testing.T) {
 	t.Parallel()
 

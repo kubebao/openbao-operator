@@ -212,6 +212,8 @@ func TestReaderAutopilotIdentifiesNonVotersIndependently(t *testing.T) {
 			"z":    {Address: "prefix-example-read-0.example.default.svc:8201", Status: "non-voter", Healthy: true},
 		}, []string{first}, nil, ptr.To(int32(0))},
 		{"missing reader health", servers{}, nil, []string{first}, nil},
+		{"missing opaque health", servers{first: {Healthy: true}}, nil, []string{first, "opaque"}, nil},
+		{"inconsistent server identities", servers{first: {Healthy: true}, "other": {ID: first, Status: "voter"}}, nil, []string{first}, nil},
 		{"missing unrelated health", servers{}, nil, []string{"example-read-3"}, ptr.To(int32(0))},
 		{"map key mismatch", servers{first: {ID: "opaque", Healthy: true}}, nil, []string{"opaque"}, nil},
 		{"missing role", servers{first: {ID: first, Healthy: true}}, nil, nil, nil},

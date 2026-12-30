@@ -410,13 +410,16 @@ func gatherReadReplicaAutopilotHealthState(
 	state.ReadReplicaAutopilotKnown = true
 }
 
-// A named non-voter with no server sample is not known to be unhealthy.
+// A missing sample can belong to a requested reader, even if the server
+// ID is opaque. Only a known departing ordinal is safe to exclude.
 func missingReaderHealth(cluster *openbaov1alpha1.OpenBaoCluster, health *portopenbao.RaftAutopilotStateResponse) bool {
+	set := resourceidentity.ReadReplicaStatefulSetName(cluster)
+	desired := int64(portworkload.DesiredReaders(cluster.Spec.ReadReplicas))
 	for _, id := range health.NonVoters {
 		if _, ok := health.Servers[id]; ok {
 			continue
 		}
-		if pod, _ := readerPeerPod(cluster, "", id); pod != "" {
+		if ordinal, ok := resourceidentity.StatefulSetPodOrdinal(set, id); !ok || ordinal < desired {
 			return true
 		}
 	}

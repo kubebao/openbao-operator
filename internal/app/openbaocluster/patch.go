@@ -141,8 +141,8 @@ func checkStatusIdentity(observed, live *openbaov1alpha1.OpenBaoCluster) error {
 	return nil
 }
 
-// A promotion can change the active StatefulSet without changing
-// generation. Never retry a report for the pool that was just replaced.
+// A replacement can keep the same name and cluster generation. Never
+// replay observations from the previous pool after recovery.
 func retryHealthStatus(observed, live *openbaov1alpha1.OpenBaoCluster, desired openbaov1alpha1.OpenBaoClusterStatus) (openbaov1alpha1.OpenBaoClusterStatus, error) {
 	if live.Generation != observed.Generation {
 		return openbaov1alpha1.OpenBaoClusterStatus{}, fmt.Errorf("cluster generation changed before status apply")
@@ -155,8 +155,8 @@ func retryHealthStatus(observed, live *openbaov1alpha1.OpenBaoCluster, desired o
 		observed.Status.Initialized != live.Status.Initialized || observed.Status.SelfInitialized != live.Status.SelfInitialized {
 		return openbaov1alpha1.OpenBaoClusterStatus{}, fmt.Errorf("active pool or initialization changed before status apply")
 	}
-	if (desired.Voters != nil || desired.OpenBao != nil || len(desired.Conditions) > 0) && !sameHealthInputs(&observed.Status, &live.Status) {
-		return openbaov1alpha1.OpenBaoClusterStatus{}, fmt.Errorf("operation changed before status apply")
+	if (desired.Voters != nil || desired.OpenBao != nil || desired.ReadReplicas != nil || len(desired.Conditions) > 0) && !sameHealthInputs(&observed.Status, &live.Status) {
+		return openbaov1alpha1.OpenBaoClusterStatus{}, fmt.Errorf("workload or operation changed before status apply")
 	}
 	desired.CurrentVersion = legacyHealthVersion(live)
 	return desired, nil
@@ -173,7 +173,7 @@ func sameHealthInputs(observed, live *openbaov1alpha1.OpenBaoClusterStatus) bool
 		reflect.DeepEqual(observed.Backup, live.Backup) &&
 		reflect.DeepEqual(observed.Restore, live.Restore) &&
 		reflect.DeepEqual(observed.AdminOps, live.AdminOps) &&
-		reflect.DeepEqual(observed.Workload, live.Workload)
+		sameWorkloadProgress(observed, live)
 }
 
 func sameWorkloadProgress(a, b *openbaov1alpha1.OpenBaoClusterStatus) bool {

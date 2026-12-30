@@ -17,7 +17,13 @@ import (
 
 	api "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 )
+
+func TestMissingClaimCannotConfirmCapacity(t *testing.T) {
+	t.Parallel()
+	require.False(t, DataClaim{}.ReadyFor(portworkload.DataStorage{}))
+}
 
 // The fake client and envtest do not run the StatefulSet controller.
 // Seed the retained claims of an initialized pool before testing publication.
