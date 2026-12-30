@@ -94,6 +94,12 @@ func testWorkloadPodRegistration(t *testing.T, customAccount string) {
 	require.NoError(t, controller.Create(ctx, first))
 	require.NoError(t, controller.Create(ctx, second))
 	firstClient := credential(first)
+	// A valid patch also succeeds before the API server starts enforcing the policy.
+	require.EventuallyWithT(t, func(capture *assert.CollectT) {
+		err := patchLabel(firstClient, first, "example.com/admission-control")
+		require.ErrorContains(capture, err, "An OpenBao workload identity may only change service registration labels")
+	}, 5*time.Second, 50*time.Millisecond, "wait for the registration policy to deny the control patch")
+
 	require.Eventually(t, func() bool {
 		return patchLabel(firstClient, first, "openbao-active") == nil
 	}, 5*time.Second, 50*time.Millisecond, "a Pod-bound token must support registration on its Pod")
