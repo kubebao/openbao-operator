@@ -34,7 +34,7 @@ func ServingPoolKnown(cluster *api.OpenBaoCluster) bool {
 // Use the cluster UID and the controller reference even when an object
 // has the conventional name and labels.
 func ownedPool(c *api.OpenBaoCluster, sts *appsv1.StatefulSet) bool {
-	return sts != nil && sts.UID != "" && sts.DeletionTimestamp == nil && sts.Spec.Replicas != nil && *sts.Spec.Replicas > 0 &&
+	return sts != nil && sts.UID != "" && sts.DeletionTimestamp == nil && sts.Spec.Replicas != nil && *sts.Spec.Replicas >= 0 &&
 		resourceownership.HasManagedControllerOwnerProof(sts, c, api.GroupVersion.WithKind("OpenBaoCluster"))
 }
 
@@ -42,6 +42,16 @@ func ownedPool(c *api.OpenBaoCluster, sts *appsv1.StatefulSet) bool {
 // topology. A missing network policy can prevent readiness, so the check
 // uses the governing Service and ownership instead of Pod health.
 func InstalledPool(c *api.OpenBaoCluster, sts *appsv1.StatefulSet, pool string) bool {
+	return poolIdentity(c, sts, pool) && *sts.Spec.Replicas > 0
+}
+
+// IsReaderSet identifies the read pool even when bootstrap or a drain
+// deliberately holds the StatefulSet at zero replicas.
+func IsReaderSet(c *api.OpenBaoCluster, sts *appsv1.StatefulSet) bool {
+	return poolIdentity(c, sts, constants.LabelValueOpenBaoWorkloadPoolReadReplica)
+}
+
+func poolIdentity(c *api.OpenBaoCluster, sts *appsv1.StatefulSet, pool string) bool {
 	if !ownedPool(c, sts) || sts.ResourceVersion == "" || sts.Spec.ServiceName != resourceidentity.HeadlessServiceName(c) {
 		return false
 	}

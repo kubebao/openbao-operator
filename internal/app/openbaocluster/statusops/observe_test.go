@@ -124,28 +124,7 @@ func TestGatherState_ObservesReadServingAndMembership(t *testing.T) {
 	require.NoError(t, clientgoscheme.AddToScheme(scheme))
 	require.NoError(t, openbaov1alpha1.AddToScheme(scheme))
 
-	cluster := &openbaov1alpha1.OpenBaoCluster{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "example",
-			Namespace: "default",
-		},
-		Spec: openbaov1alpha1.OpenBaoClusterSpec{
-			Replicas: 3,
-			ReadReplicas: &openbaov1alpha1.ReadReplicaConfig{
-				Replicas: 2,
-			},
-		},
-	}
-
-	readStatefulSet := &appsv1.StatefulSet{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "example-read",
-			Namespace: "default",
-		},
-		Status: appsv1.StatefulSetStatus{
-			ReadyReplicas: 2,
-		},
-	}
+	cluster, readStatefulSet := readerFixture()
 	voterStatefulSet := &appsv1.StatefulSet{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      "example",
@@ -156,24 +135,8 @@ func TestGatherState_ObservesReadServingAndMembership(t *testing.T) {
 		},
 	}
 
-	readPod0 := &corev1.Pod{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "example-read-0",
-			Namespace: "default",
-			Labels: map[string]string{
-				"app.kubernetes.io/instance":   "example",
-				"app.kubernetes.io/name":       "openbao",
-				"app.kubernetes.io/managed-by": "openbao-operator",
-				"openbao.org/cluster":          "example",
-				"openbao.org/workload-pool":    constants.LabelValueOpenBaoWorkloadPoolReadReplica,
-			},
-		},
-		Status: corev1.PodStatus{
-			Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}},
-		},
-	}
-	readPod1 := readPod0.DeepCopy()
-	readPod1.Name = "example-read-1"
+	readPod0 := readerPod(cluster, readStatefulSet, 0)
+	readPod1 := readerPod(cluster, readStatefulSet, 1)
 
 	reader := fake.NewClientBuilder().WithScheme(scheme).WithObjects(cluster, voterStatefulSet, readStatefulSet, readPod0, readPod1).Build()
 	factory := func(_ context.Context, _ *openbaov1alpha1.OpenBaoCluster, podName string) (PodObserver, error) {
@@ -196,6 +159,7 @@ func TestGatherState_ObservesReadServingAndMembership(t *testing.T) {
 			},
 		},
 		autopilot: &portopenbao.RaftAutopilotStateResponse{
+			NonVoters: []string{"example-read-0", "example-read-1"},
 			Servers: map[string]portopenbao.RaftAutopilotServerState{
 				"example-read-0": {ID: "example-read-0", Healthy: true},
 				"example-read-1": {ID: "example-read-1", Healthy: false},
@@ -205,6 +169,8 @@ func TestGatherState_ObservesReadServingAndMembership(t *testing.T) {
 
 	state, err := GatherState(context.Background(), logr.Discard(), reader, factory, membership, cluster, nil)
 	require.NoError(t, err)
+	require.True(t, state.ReadReplicaReadinessKnown)
+	require.EqualValues(t, 2, state.ReadReplicaReadyReplicas)
 	require.True(t, state.ReadServingKnown)
 	require.True(t, state.ReadServingAvailable)
 	require.True(t, state.ReadReplicaMembershipKnown)

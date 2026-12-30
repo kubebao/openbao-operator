@@ -232,7 +232,7 @@ func completeVoterPool(
 func observedReadyReplicas(reported int32, pods []corev1.Pod) *int32 {
 	var ready int32
 	for i := range pods {
-		r := voterReadiness(&pods[i])
+		r := PodReadiness(&pods[i])
 		if r == corev1.ConditionTrue {
 			ready++
 		} else if r != corev1.ConditionFalse {
@@ -245,9 +245,9 @@ func observedReadyReplicas(reported int32, pods []corev1.Pod) *int32 {
 	return &ready
 }
 
-// Missing or stale readiness cannot establish a count of zero. Older
-// Kubernetes versions omit observedGeneration on Pods and their conditions.
-func voterReadiness(pod *corev1.Pod) corev1.ConditionStatus {
+// PodReadiness returns Unknown for missing, stale or conflicting reports.
+// Older Kubernetes versions omit observedGeneration on Pods and their conditions.
+func PodReadiness(pod *corev1.Pod) corev1.ConditionStatus {
 	if observed := pod.Status.ObservedGeneration; observed != 0 && observed != pod.Generation {
 		return corev1.ConditionUnknown
 	}

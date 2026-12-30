@@ -14,6 +14,7 @@ type StatusState struct {
 	// Read-replica StatefulSet observed state.
 	ReadReplicaStatefulSet        *appsv1.StatefulSet
 	ReadReplicaReadyReplicas      int32
+	ReadReplicaReadinessKnown     bool
 	ReadReplicaRegisteredReplicas int32
 	ReadReplicaHealthyReplicas    int32
 	ReadReplicaMembershipKnown    bool

@@ -124,7 +124,7 @@ func RecordedGeneration(cluster *openbaov1alpha1.OpenBaoCluster, sts *appsv1.Sta
 // VoterTemplateSource checks the owner, pool and image recorded at publication.
 // The StatefulSet controller can still be observing the new template.
 func VoterTemplateSource(cluster *openbaov1alpha1.OpenBaoCluster, sts *appsv1.StatefulSet) (int64, bool) {
-	if !ownedPool(cluster, sts) || sts.Name != StableVoterStatefulSetName(cluster) {
+	if !ownedPool(cluster, sts) || *sts.Spec.Replicas == 0 || sts.Name != StableVoterStatefulSetName(cluster) {
 		return 0, false
 	}
 	image := sts.Annotations[constants.AnnotationResolvedMainImage]

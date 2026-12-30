@@ -115,7 +115,7 @@ func checkSwitchedVoters(ctx context.Context, reader client.Reader, c *api.OpenB
 	}
 	for i := range pods.Items {
 		p := &pods.Items[i]
-		if voterReadiness(p) != corev1.ConditionTrue || p.Labels[constants.LabelOpenBaoRevision] != portworkload.StableVoterRevision(c) ||
+		if PodReadiness(p) != corev1.ConditionTrue || p.Labels[constants.LabelOpenBaoRevision] != portworkload.StableVoterRevision(c) ||
 			!portworkload.MatchesPromotedVoter(set, p) {
 			return fmt.Errorf("verify the serving revision, image and readiness of voter %s", p.Name)
 		}

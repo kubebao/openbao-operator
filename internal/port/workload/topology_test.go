@@ -3,6 +3,12 @@ package workload
 import (
 	"testing"
 
+	appsv1 "k8s.io/api/apps/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"github.com/kubebao/openbao-operator/internal/platform/constants"
+	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
+
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 )
 
@@ -23,5 +29,29 @@ func TestServingVoterIdentityOutlivesStrategy(t *testing.T) {
 	c.Status.BlueGreen.GreenRevision = "candidate"
 	if ServingPoolKnown(c) || StableVoterRevision(c) != promoted {
 		t.Fatal("an incomplete switch cannot redirect traffic or permit reconciliation")
+	}
+}
+
+func TestReaderObservationDoesNotAuthorizeRecovery(t *testing.T) {
+	c := &openbaov1alpha1.OpenBaoCluster{}
+	c.Namespace, c.Name, c.UID = "ns", "reader-proof", "cluster"
+	sts := &appsv1.StatefulSet{}
+	sts.Namespace, sts.Name = c.Namespace, resourceidentity.ReadReplicaStatefulSetName(c)
+	sts.UID, sts.ResourceVersion = "readers", "1"
+	sts.OwnerReferences = []metav1.OwnerReference{*metav1.NewControllerRef(c, openbaov1alpha1.GroupVersion.WithKind("OpenBaoCluster"))}
+	sts.Annotations = map[string]string{constants.AnnotationOpenBaoOwnerUID: string(c.UID)}
+	sts.Spec.ServiceName = resourceidentity.HeadlessServiceName(c)
+	const pool = constants.LabelValueOpenBaoWorkloadPoolReadReplica
+	sts.Spec.Template.Labels = map[string]string{constants.LabelOpenBaoWorkloadPool: pool}
+	for _, size := range []int32{-1, 0, 1} {
+		sts.Spec.Replicas = &size
+		if IsReaderSet(c, sts) != (size >= 0) || InstalledPool(c, sts, pool) != (size > 0) {
+			t.Fatalf("unexpected reader identity or recovery decision at size %d", size)
+		}
+	}
+	sts.Spec.Replicas = new(int32)
+	sts.Annotations = nil
+	if IsReaderSet(c, sts) {
+		t.Fatal("an empty set without the owner annotation cannot establish reader readiness")
 	}
 }
