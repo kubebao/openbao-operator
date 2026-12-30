@@ -21,6 +21,62 @@ import (
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
 )
 
+func TestACMECacheTracksVotersThroughReduction(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name                                              string
+		requested, accepted, published, running, previous int32
+		required                                          bool
+	}{
+		{"single replica", 1, 0, 0, 0, 1, false},
+		{"multi replica", 3, 0, 0, 0, 3, true},
+		{"single voter rolling upgrade", 1, 1, 1, 1, 1, false},
+		{"expansion while a single voter is upgrading", 3, 1, 1, 1, 1, true},
+		{"reduction during an accepted upgrade", 1, 3, 1, 1, 1, true},
+		{"not all voters ready", 1, 0, 3, 1, 1, true},
+		{"waiting for the last two Pods to stop", 1, 0, 1, 3, 1, true},
+		{"one remaining voter", 1, 0, 1, 1, 3, false},
+		{"unconfirmed publication", 1, 0, 0, 0, 3, true},
+		{"publication changed during observation", 1, 0, 0, 1, 3, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			c := newProductionReadyHardenedCluster()
+			c.Spec.TLS = newACMECacheReadinessTestCluster().Spec.TLS
+			c.Spec.Replicas = tc.requested
+			c.Status.ReadyReplicas = tc.previous
+			c.Status.Conditions = []metav1.Condition{{Type: string(ACMEIntegrationReady), Status: metav1.ConditionTrue}}
+			if tc.accepted > 0 {
+				c.Status.Upgrade = &openbaov1alpha1.UpgradeProgress{ExecutionID: "active", Inputs: &openbaov1alpha1.RollingUpgradeInputs{Replicas: tc.accepted}}
+			}
+			state := &StatusState{}
+			state.PublishedReplicas = tc.published
+			if tc.running > 0 {
+				state.StatefulSet = &appsv1.StatefulSet{Status: appsv1.StatefulSetStatus{Replicas: tc.running}}
+			}
+			result, applies := state.EvaluateACMECacheReadiness(t.Context(), &storageReadinessReader{}, c)
+			if applies != tc.required {
+				t.Errorf("ACME cache applies = %t, want %t", applies, tc.required)
+			}
+			if applies {
+				ACMECacheReady.Apply(c, result)
+			}
+			cond := state.evaluateProductionReady(c, nil, nil)
+			if tc.required {
+				if cond.Status != metav1.ConditionFalse || cond.Reason != reasonACMECacheNotConfigured {
+					t.Errorf("missing required cache did not block production readiness: %#v", cond)
+				}
+			} else if cond.Status != metav1.ConditionTrue {
+				t.Errorf("production readiness unexpectedly blocked: %#v", cond)
+			}
+			c.Spec.TLS.Mode = openbaov1alpha1.TLSModeOperatorManaged
+			if state.requiresSharedACMECache(c) {
+				t.Fatal("operator-managed TLS must not require an ACME cache")
+			}
+		})
+	}
+}
+
 func TestEvaluateACMECacheReadiness(t *testing.T) {
 	t.Parallel()
 
@@ -191,7 +247,7 @@ func TestEvaluateACMECacheReadiness(t *testing.T) {
 
 			clusterBefore := tt.cluster.DeepCopy()
 			reader := &storageReadinessReader{objects: tt.objects, getErrors: tt.getErrors}
-			got, applicable := EvaluateACMECacheReadiness(t.Context(), reader, tt.cluster)
+			got, applicable := (&StatusState{}).EvaluateACMECacheReadiness(t.Context(), reader, tt.cluster)
 
 			if !reflect.DeepEqual(got, tt.want) {
 				t.Fatalf("EvaluateACMECacheReadiness() result = %#v, want %#v", got, tt.want)

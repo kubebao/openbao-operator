@@ -34,7 +34,7 @@ func FuzzEvaluateProductionReady(f *testing.F) {
 		policies := &admission.Status{OverallReady: admissionReady, UnsafeMode: unsafeAdmission, Dependencies: []admission.DependencyStatus{{
 			Dependency: admission.Dependency{Name: "policy"}, Issues: []string{strings.TrimSpace(admissionSummary)},
 		}}}
-		got := evaluateProductionReady(cluster, policies, hardenedcontract.EvaluateSpec(&cluster.Spec))
+		got := (&StatusState{}).evaluateProductionReady(cluster, policies, hardenedcontract.EvaluateSpec(&cluster.Spec))
 		if got.Reason == "" {
 			t.Fatalf("expected non-empty reason for production-ready evaluation")
 		}

@@ -17,6 +17,7 @@ import (
 func (a *Applications) ReconcilePrerequisiteConditions(
 	ctx context.Context,
 	cluster *openbaov1alpha1.OpenBaoCluster,
+	state *StatusState,
 ) {
 	deps := a.config.StatusDependencies
 	integrations := a.config.StatusIntegration
@@ -28,7 +29,7 @@ func (a *Applications) ReconcilePrerequisiteConditions(
 	} else {
 		statusops.ACMEIntegrationReady.Remove(cluster)
 	}
-	if cache, applies := statusops.EvaluateACMECacheReadiness(ctx, deps.Reader, cluster); applies {
+	if cache, applies := state.EvaluateACMECacheReadiness(ctx, deps.Reader, cluster); applies {
 		statusops.ACMECacheReady.Apply(cluster, cache)
 	} else {
 		statusops.ACMECacheReady.Remove(cluster)

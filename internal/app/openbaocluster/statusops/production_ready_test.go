@@ -480,7 +480,7 @@ func TestEvaluateProductionReady(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			policies := &admission.Status{OverallReady: true, UnsafeMode: tt.unsafeAdmission}
-			got := evaluateProductionReady(tt.cluster, policies, hardenedcontract.EvaluateSpec(&tt.cluster.Spec))
+			got := (&StatusState{}).evaluateProductionReady(tt.cluster, policies, hardenedcontract.EvaluateSpec(&tt.cluster.Spec))
 			assert.Equal(t, tt.wantStatus, got.Status)
 			assert.Equal(t, tt.wantReason, got.Reason)
 		})

@@ -9,48 +9,6 @@ import (
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 )
 
-func TestRequiresSharedACMECache(t *testing.T) {
-	t.Parallel()
-
-	for _, tt := range []struct {
-		name                       string
-		requested, accepted, ready int32
-		want                       bool
-	}{
-		{"single replica", 1, 0, 1, false},
-		{"multi replica", 3, 0, 3, true},
-		{"single voter rolling upgrade", 1, 1, 1, false},
-		{"requested scale up while a single voter is upgrading", 3, 1, 1, true},
-		{"later reduction cannot shrink the accepted upgrade", 1, 3, 1, true},
-		{"ready voters still serving during scale down", 1, 0, 3, true},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-			cluster := &openbaov1alpha1.OpenBaoCluster{}
-			cluster.Spec.Replicas = tt.requested
-			cluster.Spec.TLS = openbaov1alpha1.TLSConfig{
-				Enabled: true,
-				Mode:    openbaov1alpha1.TLSModeACME,
-				ACME:    &openbaov1alpha1.ACMEConfig{DirectoryURL: "https://acme.example/directory"},
-			}
-			cluster.Status.ReadyReplicas = tt.ready
-			if tt.accepted > 0 {
-				cluster.Status.Upgrade = &openbaov1alpha1.UpgradeProgress{
-					ExecutionID: "active",
-					Inputs:      &openbaov1alpha1.RollingUpgradeInputs{Replicas: tt.accepted},
-				}
-			}
-			if got := RequiresSharedACMECache(cluster); got != tt.want {
-				t.Fatalf("RequiresSharedACMECache()=%v, want %v", got, tt.want)
-			}
-			cluster.Spec.TLS.Mode = openbaov1alpha1.TLSModeOperatorManaged
-			if RequiresSharedACMECache(cluster) {
-				t.Fatal("operator-managed TLS must not require an ACME cache")
-			}
-		})
-	}
-}
-
 func TestACMESharedCacheClaimNameAndPath(t *testing.T) {
 	t.Parallel()
 

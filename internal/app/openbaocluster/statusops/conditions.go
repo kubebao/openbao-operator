@@ -89,7 +89,7 @@ func applyAllConditions(
 		meta.RemoveStatusCondition(&cluster.Status.Conditions, string(openbaov1alpha1.ConditionSecurityRisk))
 	}
 
-	set(evaluateProductionReady(cluster, admissionStatus, violation))
+	set(state.evaluateProductionReady(cluster, admissionStatus, violation))
 	applyNodeSecurityCapabilityMismatchCondition(cluster, state, cluster.Generation, now)
 }
 

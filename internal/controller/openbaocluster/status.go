@@ -56,19 +56,14 @@ func (r *OpenBaoClusterReconciler) updateStatus(ctx context.Context, logger logr
 		return ctrl.Result{}, fmt.Errorf("OpenBaoCluster applications are not configured")
 	}
 
-	// Capture original state to check for changes (e.g. ReadyReplicas), but NOT for patching merge.
 	original := cluster.DeepCopy()
-
-	// Set prerequisite conditions before observed-state policy runs.
-	r.Applications.ReconcilePrerequisiteConditions(ctx, cluster)
-
-	// 1. Gather all observed state (API calls).
 	state, err := r.Applications.GatherStatusState(ctx, logger, cluster)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
 
-	// 2. Refresh admission state and apply normal status policy.
+	// Evaluate ACME storage against the same voter pool as readiness.
+	r.Applications.ReconcilePrerequisiteConditions(ctx, cluster, state)
 	now := metav1.Now()
 	admissionStatus, refreshErr := r.ensureAdmissionStatusFresh(ctx)
 	if refreshErr != nil {

@@ -7,7 +7,6 @@ import (
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
-	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 )
 
 const (
@@ -20,14 +19,6 @@ const (
 // UsesACMEMode reports whether the cluster is configured to use OpenBao's native ACME client.
 func UsesACMEMode(cluster *openbaov1alpha1.OpenBaoCluster) bool {
 	return cluster != nil && cluster.Spec.TLS.Enabled && cluster.Spec.TLS.Mode == openbaov1alpha1.TLSModeACME
-}
-
-// RequiresSharedACMECache reports whether more than one OpenBao Pod can serve the same ACME hostname.
-func RequiresSharedACMECache(cluster *openbaov1alpha1.OpenBaoCluster) bool {
-	if !UsesACMEMode(cluster) {
-		return false
-	}
-	return max(cluster.Spec.Replicas, portworkload.RollingInputsFor(cluster).Replicas, cluster.Status.ReadyReplicas) > 1
 }
 
 // HasACMESharedCache reports whether the cluster config includes a shared ACME cache.

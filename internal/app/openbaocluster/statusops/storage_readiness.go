@@ -15,17 +15,33 @@ import (
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 )
+
+// During a reduction the StatefulSet can still have more Pods than
+// the request or the ready count. A pending upgrade retains its own size.
+func (s *StatusState) requiresSharedACMECache(cluster *openbaov1alpha1.OpenBaoCluster) bool {
+	if !portopenbao.UsesACMEMode(cluster) {
+		return false
+	}
+	voters := s.PublishedReplicas
+	if voters == 0 {
+		voters = cluster.Status.ReadyReplicas
+	}
+	if s.StatefulSet != nil {
+		voters = max(voters, s.StatefulSet.Status.Replicas)
+	}
+	return max(cluster.Spec.Replicas, portworkload.RollingInputsFor(cluster).Replicas, voters) > 1
+}
 
 // EvaluateACMECacheReadiness evaluates the shared ACME cache when it applies to the cluster.
 // The reader is the reconciler's cached Kubernetes API reader.
-func EvaluateACMECacheReadiness(
+func (s *StatusState) EvaluateACMECacheReadiness(
 	ctx context.Context,
 	reader client.Reader,
 	cluster *openbaov1alpha1.OpenBaoCluster,
 ) (ConditionResult, bool) {
-	if !portopenbao.UsesACMEMode(cluster) ||
-		(!portopenbao.RequiresSharedACMECache(cluster) && !portopenbao.HasACMESharedCache(cluster)) {
+	if !s.requiresSharedACMECache(cluster) && !portopenbao.HasACMESharedCache(cluster) {
 		return ConditionResult{}, false
 	}
 

@@ -17,7 +17,7 @@ import (
 
 // The first blocking requirement supplies the public reason and message.
 // SecurityRisk and ProductionReady share the same Hardened profile assessment.
-func evaluateProductionReady(
+func (s *StatusState) evaluateProductionReady(
 	cluster *openbaov1alpha1.OpenBaoCluster,
 	policies *admission.Status,
 	violation *hardenedcontract.Violation,
@@ -45,7 +45,7 @@ func evaluateProductionReady(
 	if blocked := productionSettings(spec); blocked != nil {
 		return *blocked
 	}
-	return productionPrerequisites(cluster)
+	return s.productionPrerequisites(cluster)
 }
 
 func notProductionReady(reason, message string) metav1.Condition {
@@ -82,7 +82,7 @@ func productionSettings(spec *openbaov1alpha1.OpenBaoClusterSpec) *metav1.Condit
 	return &failure
 }
 
-func productionPrerequisites(cluster *openbaov1alpha1.OpenBaoCluster) metav1.Condition {
+func (s *StatusState) productionPrerequisites(cluster *openbaov1alpha1.OpenBaoCluster) metav1.Condition {
 	spec := &cluster.Spec
 	conditions := cluster.Status.Conditions
 	// These integrations require an observed True result.
@@ -93,7 +93,7 @@ func productionPrerequisites(cluster *openbaov1alpha1.OpenBaoCluster) metav1.Con
 	}{
 		{CloudUnsealIdentityReady, usesCloudKMSUnseal(spec.Unseal), "Cloud KMS unseal identity prerequisites are not ready"},
 		{ACMEIntegrationReady, portopenbao.UsesACMEMode(cluster), "ACME integration prerequisites are not ready"},
-		{ACMECacheReady, portopenbao.RequiresSharedACMECache(cluster), "ACME shared cache is not ready for this topology"},
+		{ACMECacheReady, s.requiresSharedACMECache(cluster), "ACME shared cache is not ready for this topology"},
 		{AuditFileStorageReady, portopenbao.HasAuditFileStorage(cluster), "Audit file storage is not ready for file audit devices"},
 	} {
 		if !check.applies {
