@@ -1,7 +1,6 @@
 package networking
 
 const (
-	acmeServiceSuffix      = "-acme"
 	metricsServiceSuffix   = "-metrics"
 	httpRouteSuffix        = "-httproute"
 	tlsRouteSuffix         = "-tlsroute"

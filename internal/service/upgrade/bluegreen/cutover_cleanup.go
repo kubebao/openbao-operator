@@ -106,6 +106,13 @@ func (m *Manager) ensureGreenReadyForBlueCleanup(
 		return requeueAfterOutcome(constants.RequeueShort), true, nil
 	}
 
+	// Earlier operators could commit Cleanup before recording the new
+	// serving pool. Persist it under the reacquired reservation before
+	// repairing any Service or retiring Blue.
+	if cluster.Status.BlueGreen.Commitment != nil && cluster.Status.ServingVoters() == nil {
+		cluster.Status.SetServingVoters(&openbaov1alpha1.VoterPoolIdentity{Revision: greenRevision})
+		return requeueAfterOutcome(constants.RequeueShort), true, nil
+	}
 	if err := m.checkServingRoute(ctx, cluster); err != nil {
 		if errors.Is(err, errWaitingForRoute) {
 			logger.Info(err.Error())
@@ -116,7 +123,7 @@ func (m *Manager) ensureGreenReadyForBlueCleanup(
 	return phaseOutcome{}, false, nil
 }
 
-var errWaitingForRoute = errors.New("waiting for the public Service to select Green before retiring Blue")
+var errWaitingForRoute = errors.New("waiting for Services to select Green before retiring Blue")
 
 // Publishing the serving identity does not switch an existing Service.
 // Even when the latest request disables it, wait until that Service no
@@ -126,21 +133,26 @@ func (m *Manager) checkServingRoute(ctx context.Context, cluster *openbaov1alpha
 	if voters.ActiveRevision == "" || voters.ActiveRevision != cluster.Status.BlueGreen.GreenRevision {
 		return errWaitingForRoute
 	}
-	service := &corev1.Service{}
-	key := client.ObjectKey{Namespace: cluster.Namespace, Name: resourceidentity.PublicServiceName(cluster)}
-	err := m.executionReader().Get(ctx, key, service)
-	if apierrors.IsNotFound(err) {
-		if portworkload.PublicServiceRequired(cluster) {
+	selector := voters.ServiceSelector(cluster)
+	if selector[constants.LabelOpenBaoRevision] != voters.ActiveRevision {
+		return errWaitingForRoute
+	}
+	for _, route := range portworkload.RevisionServices(cluster) {
+		service := &corev1.Service{}
+		key := client.ObjectKey{Namespace: cluster.Namespace, Name: route.Name}
+		err := m.executionReader().Get(ctx, key, service)
+		if apierrors.IsNotFound(err) {
+			if route.Required {
+				return errWaitingForRoute
+			}
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("read Service %s during cutover: %w", key, err)
+		}
+		if service.UID == "" || service.DeletionTimestamp != nil || !resourceownership.HasManagedControllerOwnerProof(service, cluster, openbaov1alpha1.GroupVersion.WithKind("OpenBaoCluster")) || !maps.Equal(service.Spec.Selector, selector) {
 			return errWaitingForRoute
 		}
-		return nil
-	}
-	if err != nil {
-		return fmt.Errorf("read public Service during cutover: %w", err)
-	}
-	if service.UID == "" || service.DeletionTimestamp != nil || !resourceownership.HasManagedControllerOwnerProof(service, cluster, openbaov1alpha1.GroupVersion.WithKind("OpenBaoCluster")) ||
-		service.Spec.Selector[constants.LabelOpenBaoRevision] != voters.ActiveRevision || !maps.Equal(service.Spec.Selector, voters.ServiceSelector(cluster)) {
-		return errWaitingForRoute
 	}
 	return nil
 }

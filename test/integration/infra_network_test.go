@@ -783,6 +783,15 @@ func TestInfraNetwork_RepairInstalledPolicies(t *testing.T) {
 func TestInfraNetwork_RepairPublishedSwitch(t *testing.T) {
 	c := newMinimalClusterObj(newTestNamespace(t), "repair-switch")
 	c.Spec.Service = &openbaov1alpha1.ServiceConfig{}
+	c.Spec.Replicas = 1
+	c.Spec.TLS.Enabled = true
+	c.Spec.TLS.Mode = openbaov1alpha1.TLSModeACME
+	c.Spec.TLS.ACME = &openbaov1alpha1.ACMEConfig{
+		DirectoryURL: "https://acme.example/directory",
+		SharedCache: &openbaov1alpha1.ACMESharedCacheConfig{
+			Mode: openbaov1alpha1.ACMESharedCacheModeManagedPVC, Size: "1Gi",
+		},
+	}
 	c.Spec.Upgrade = &openbaov1alpha1.UpgradeConfig{Strategy: openbaov1alpha1.UpdateStrategyBlueGreen, Image: "openbao-upgrade:dev", JWTAuthRole: "upgrade"}
 	require.NoError(t, k8sClient.Create(ctx, c))
 	operator := newControllerClient(t)
@@ -799,14 +808,17 @@ func TestInfraNetwork_RepairPublishedSwitch(t *testing.T) {
 	})
 	m := networkingmanager.NewManager(operator, k8sScheme, "openbao-operator-system", constants.PlatformKubernetes)
 	require.NoError(t, m.Reconcile(ctx, logr.Discard(), c))
-	service := func() *corev1.Service {
+	service := func(suffix string) *corev1.Service {
 		t.Helper()
 		live := &corev1.Service{}
-		require.NoError(t, k8sClient.Get(ctx, client.ObjectKey{Namespace: c.Namespace, Name: c.Name + infraPublicServiceSuffix}, live))
+		require.NoError(t, k8sClient.Get(ctx, client.ObjectKey{Namespace: c.Namespace, Name: c.Name + suffix}, live))
 		return live
 	}
-	before := service()
-	require.Equal(t, "blue", before.Spec.Selector[constants.LabelOpenBaoRevision])
+	before := []*corev1.Service{service(infraPublicServiceSuffix), service("-acme")}
+	require.True(t, before[1].Spec.PublishNotReadyAddresses)
+	for _, svc := range before {
+		require.Equal(t, "blue", svc.Spec.Selector[constants.LabelOpenBaoRevision])
+	}
 	updateClusterStatus(t, c, func(status *openbaov1alpha1.OpenBaoClusterStatus) {
 		status.BlueGreen.Phase = openbaov1alpha1.PhaseCleanup
 		status.SetServingVoters(&openbaov1alpha1.VoterPoolIdentity{Revision: "green"})
@@ -817,16 +829,25 @@ func TestInfraNetwork_RepairPublishedSwitch(t *testing.T) {
 	c.Spec.Service.Annotations = map[string]string{"example.org/change": "queued"}
 	require.NoError(t, k8sClient.Update(ctx, c))
 	require.NoError(t, m.RepairInstallation(ctx, logr.Discard(), c))
-	after := service()
-	before.Spec.Selector[constants.LabelOpenBaoRevision] = "green"
-	require.Equal(t, before.Spec, after.Spec)
-	require.Equal(t, before.UID, after.UID)
-	require.Equal(t, before.Annotations, after.Annotations)
+	for _, svc := range before {
+		after := &corev1.Service{}
+		key := client.ObjectKeyFromObject(svc)
+		require.NoError(t, k8sClient.Get(ctx, key, after))
+		svc.Spec.Selector[constants.LabelOpenBaoRevision] = "green"
+		require.Equal(t, svc.Spec, after.Spec)
+		require.Equal(t, svc.UID, after.UID)
+		require.Equal(t, svc.Annotations, after.Annotations)
+		svc.ResourceVersion = after.ResourceVersion
+	}
 	require.NoError(t, m.RepairInstallation(ctx, logr.Discard(), c))
-	require.Equal(t, after.ResourceVersion, service().ResourceVersion)
+	for _, svc := range before {
+		live := &corev1.Service{}
+		require.NoError(t, k8sClient.Get(ctx, client.ObjectKeyFromObject(svc), live))
+		require.Equal(t, svc.ResourceVersion, live.ResourceVersion)
+	}
 
 	c.Spec.Image = image
 	require.NoError(t, k8sClient.Update(ctx, c))
 	require.NoError(t, m.Reconcile(ctx, logr.Discard(), c))
-	require.Equal(t, "queued", service().Annotations["example.org/change"])
+	require.Equal(t, "queued", service(infraPublicServiceSuffix).Annotations["example.org/change"])
 }

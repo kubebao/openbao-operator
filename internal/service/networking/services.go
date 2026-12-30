@@ -275,8 +275,8 @@ func clusterIPForMetricsService(cluster *openbaov1alpha1.OpenBaoCluster) string 
 // The Service exposes standard ACME ports (80/443) and forwards to the OpenBao listener port
 // (8200). This is particularly useful for private ACME CAs running inside the cluster.
 func (m *Manager) ensureACMEChallengeService(ctx context.Context, _ logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) error {
-	enabled := usesACMEMode(cluster)
-	svcName := acmeServiceName(cluster)
+	enabled := portworkload.ACMEChallengeRequired(cluster)
+	svcName := resourceidentity.ACMEServiceName(cluster)
 
 	if !enabled {
 		if err := m.deleteServiceIfExists(ctx, cluster, svcName); err != nil {

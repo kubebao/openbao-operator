@@ -101,6 +101,11 @@ func PublicServiceName(cluster *openbaov1alpha1.OpenBaoCluster) string {
 	return cluster.Name + "-public"
 }
 
+// ACMEServiceName names the challenge endpoint used before a Pod is ready.
+func ACMEServiceName(cluster *openbaov1alpha1.OpenBaoCluster) string {
+	return cluster.Name + "-acme"
+}
+
 // ServicePodSelector excludes helper Jobs. They carry the same cluster labels
 // as server Pods but do not expose OpenBao listeners.
 func ServicePodSelector(cluster *openbaov1alpha1.OpenBaoCluster) map[string]string {

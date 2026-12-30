@@ -47,7 +47,7 @@ func TestServicesExcludeHelperPodsAndPreserveWorkloadPools(t *testing.T) {
 		{"public", (*Manager).ensureExternalService, externalServiceName, true},
 		{"read replicas", (*Manager).ensureReadReplicaService, resourceidentity.ReadReplicaServiceName, false},
 		{"all-node metrics", (*Manager).ensureMetricsService, metricsServiceName, true},
-		{"ACME", (*Manager).ensureACMEChallengeService, acmeServiceName, true},
+		{"ACME", (*Manager).ensureACMEChallengeService, resourceidentity.ACMEServiceName, true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()

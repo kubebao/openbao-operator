@@ -21,14 +21,14 @@ func committedSwitch(c *api.OpenBaoCluster) bool {
 		portworkload.EffectiveStrategy(c) == api.UpdateStrategyBlueGreen && bg.BlueRevision != bg.GreenRevision &&
 		serving != nil && serving.Revision != "" && serving.Revision == bg.GreenRevision &&
 		lock != nil && lock.Operation == api.ClusterOperationUpgrade && lock.Holder == constants.UpgradeLockHolder &&
-		c.Annotations[constants.AnnotationRestoreOrigin] == "" && portworkload.PublicServiceRequired(c)
+		c.Annotations[constants.AnnotationRestoreOrigin] == ""
 }
 
-// A rejected proposal must not leave the public endpoint on demoted voters.
+// A rejected proposal must not leave an established endpoint on demoted voters.
 // Only switch an existing, owned Service from the recorded source. Keep all
 // other settings, including the Service type, ports and annotations.
-func (m *Manager) repairCutover(ctx context.Context, c *api.OpenBaoCluster, voters *appsv1.StatefulSet) error {
-	key := client.ObjectKey{Namespace: c.Namespace, Name: externalServiceName(c)}
+func (m *Manager) repairCutover(ctx context.Context, c *api.OpenBaoCluster, voters *appsv1.StatefulSet, name string) error {
+	key := client.ObjectKey{Namespace: c.Namespace, Name: name}
 	svc := &corev1.Service{}
 	if err := m.reader.Get(ctx, key, svc); err != nil {
 		return client.IgnoreNotFound(err)
@@ -50,7 +50,7 @@ func (m *Manager) repairCutover(ctx context.Context, c *api.OpenBaoCluster, vote
 	patch := client.MergeFromWithOptions(svc.DeepCopy(), client.MergeFromWithOptimisticLock{})
 	svc.Spec.Selector = portworkload.RecordedVoterTopology(live).ServiceSelector(live)
 	if err := m.client.Patch(ctx, svc, patch, client.FieldOwner(constants.FieldOwnerOpenBaoOperator)); err != nil {
-		return fmt.Errorf("switch public Service to the committed voters: %w", err)
+		return fmt.Errorf("switch Service %s to the committed voters: %w", name, err)
 	}
 	return nil
 }

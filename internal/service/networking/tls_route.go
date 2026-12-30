@@ -13,6 +13,7 @@ import (
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 )
 
 // ensureTLSRoute manages the Gateway API TLSRoute for the OpenBaoCluster using Server-Side Apply.
@@ -67,8 +68,8 @@ func buildTLSRoute(cluster *openbaov1alpha1.OpenBaoCluster) *gatewayv1.TLSRoute 
 	backendServiceName := externalServiceName(cluster)
 	hostname := gatewayv1.Hostname(gw.Hostname)
 	port := gatewayv1.PortNumber(constants.PortAPI)
-	if usesACMEMode(cluster) {
-		backendServiceName = acmeServiceName(cluster)
+	if portworkload.ACMEChallengeRequired(cluster) {
+		backendServiceName = resourceidentity.ACMEServiceName(cluster)
 		port = gatewayv1.PortNumber(443)
 	}
 	gatewayNS := gatewayv1.Namespace(gatewayNamespace)

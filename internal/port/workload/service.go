@@ -15,6 +15,27 @@ func PublicServiceRequired(c *api.OpenBaoCluster) bool {
 		((c.Spec.Ingress != nil && c.Spec.Ingress.Enabled) || (c.Spec.Gateway != nil && c.Spec.Gateway.Enabled)))
 }
 
+// ACMEChallengeRequired reports whether the ACME client needs a challenge endpoint.
+func ACMEChallengeRequired(c *api.OpenBaoCluster) bool {
+	tls := &c.Spec.TLS
+	return tls.Enabled && tls.Mode == api.TLSModeACME && tls.ACME != nil
+}
+
+// RevisionService is an endpoint that must follow a BlueGreen promotion.
+// An optional Service still needs to drain if it selects the previous voters.
+type RevisionService struct {
+	Name     string
+	Required bool
+}
+
+// RevisionServices lists the endpoints shared by both revisions.
+func RevisionServices(c *api.OpenBaoCluster) [2]RevisionService {
+	return [2]RevisionService{
+		{resourceidentity.PublicServiceName(c), PublicServiceRequired(c)},
+		{resourceidentity.ACMEServiceName(c), ACMEChallengeRequired(c)},
+	}
+}
+
 // ServiceSelector selects only the serving revision while two voter pools can coexist.
 func (v VoterTopology) ServiceSelector(c *api.OpenBaoCluster) map[string]string {
 	selector := resourceidentity.ServicePodSelector(c)

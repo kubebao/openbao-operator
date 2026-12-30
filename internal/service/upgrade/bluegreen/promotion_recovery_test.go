@@ -497,6 +497,7 @@ func TestCleanupSurvivesPeerRemovalJobExpiry(t *testing.T) {
 	accepted := acceptOffer(t, c, cli)
 	bg := accepted.Status.BlueGreen
 	bg.Phase = api.PhaseCleanup
+	accepted.Status.SetServingVoters(&api.VoterPoolIdentity{Revision: bg.GreenRevision})
 	require.NoError(t, cli.Status().Update(ctx, accepted))
 	job := succeededExecutorJobWithRunID(c, ActionRemoveBluePeers, bg.OperationID+"/")
 	require.NoError(t, cli.Create(ctx, job))
@@ -741,6 +742,7 @@ func TestPublishedGreenSurvivesLaterProposalDuringRetirement(t *testing.T) {
 			bg := accepted.Status.BlueGreen
 			bg.Phase = api.PhaseCleanup
 			bg.Commitment.BluePeersRemoved = true
+			accepted.Status.SetServingVoters(&api.VoterPoolIdentity{Revision: bg.GreenRevision})
 			require.NoError(t, cli.Status().Update(ctx, accepted))
 			edit(&accepted.Spec)
 			accepted.Generation++

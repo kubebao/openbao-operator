@@ -18,22 +18,31 @@ import (
 
 func TestRepairCommittedCutover(t *testing.T) {
 	for _, tc := range []struct {
-		name   string
-		change func(*api.OpenBaoCluster, *corev1.Service)
+		name       string
+		wantSwitch bool
+		change     func(*api.OpenBaoCluster, *corev1.Service)
 	}{
-		{"complete the recorded switch", nil},
-		{"unknown selector", func(_ *api.OpenBaoCluster, s *corev1.Service) { s.Spec.Selector["another"] = "tenant" }},
-		{"replaced owner", func(_ *api.OpenBaoCluster, s *corev1.Service) { s.OwnerReferences[0].UID = "successor-cluster-uid" }},
-		{"service withdrawn", func(c *api.OpenBaoCluster, _ *corev1.Service) { c.Spec.Service = nil }},
-		{"replacement candidate", func(c *api.OpenBaoCluster, _ *corev1.Service) {
+		{"complete the recorded switch", true, nil},
+		{"ACME route without a public Service", true, func(c *api.OpenBaoCluster, s *corev1.Service) {
+			c.Spec.Service = nil
+			c.Spec.TLS.Enabled = true
+			c.Spec.TLS.Mode = api.TLSModeACME
+			c.Spec.TLS.ACME = &api.ACMEConfig{}
+			s.Name = c.Name + "-acme"
+			s.Spec.PublishNotReadyAddresses = true
+		}},
+		{"unknown selector", false, func(_ *api.OpenBaoCluster, s *corev1.Service) { s.Spec.Selector["another"] = "tenant" }},
+		{"replaced owner", false, func(_ *api.OpenBaoCluster, s *corev1.Service) { s.OwnerReferences[0].UID = "successor-cluster-uid" }},
+		{"service withdrawn", false, func(c *api.OpenBaoCluster, _ *corev1.Service) { c.Spec.Service = nil }},
+		{"replacement candidate", false, func(c *api.OpenBaoCluster, _ *corev1.Service) {
 			c.Status.BlueGreen.Commitment.GreenUID = "replacement-voter-uid"
 		}},
-		{"missing serving decision", func(c *api.OpenBaoCluster, _ *corev1.Service) { c.Status.SetServingVoters(nil) }},
-		{"different accepted strategy", func(c *api.OpenBaoCluster, _ *corev1.Service) {
+		{"missing serving decision", false, func(c *api.OpenBaoCluster, _ *corev1.Service) { c.Status.SetServingVoters(nil) }},
+		{"different accepted strategy", false, func(c *api.OpenBaoCluster, _ *corev1.Service) {
 			c.Status.AcceptedUpgradeStrategy = api.UpdateStrategyRollingUpdate
 		}},
-		{"without upgrade lock", func(c *api.OpenBaoCluster, _ *corev1.Service) { c.Status.OperationLock = nil }},
-		{"restore isolation", func(c *api.OpenBaoCluster, _ *corev1.Service) {
+		{"without upgrade lock", false, func(c *api.OpenBaoCluster, _ *corev1.Service) { c.Status.OperationLock = nil }},
+		{"restore isolation", false, func(c *api.OpenBaoCluster, _ *corev1.Service) {
 			c.Annotations = map[string]string{constants.AnnotationRestoreOrigin: "source"}
 		}},
 	} {
@@ -72,7 +81,7 @@ func TestRepairCommittedCutover(t *testing.T) {
 				live := &corev1.Service{}
 				require.NoError(t, m.reader.Get(ctx, client.ObjectKeyFromObject(svc), live))
 				want := svc.DeepCopy()
-				if tc.change == nil {
+				if tc.wantSwitch {
 					delete(want.Spec.Selector, "controller-revision-hash")
 					want.Spec.Selector[constants.LabelOpenBaoRevision] = "green"
 				}

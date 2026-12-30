@@ -22,7 +22,12 @@ func TestCleanupWaitsForServingSelector(t *testing.T) {
 	for _, tc := range []struct {
 		name                         string
 		peersGone, missing, disabled bool
+		acme, unrecorded             bool
 	}{
+		{name: "ACME validation still uses Blue", acme: true},
+		{name: "missing ACME Service", acme: true, missing: true, peersGone: true},
+		{name: "existing ACME after disabling", acme: true, disabled: true, peersGone: true},
+		{name: "resume committed cleanup before voter registration", unrecorded: true},
 		{name: "before removing peers"},
 		{name: "after removing peers", peersGone: true},
 		{name: "required Service missing", peersGone: true, missing: true},
@@ -35,16 +40,29 @@ func TestCleanupWaitsForServingSelector(t *testing.T) {
 			bg := accepted.Status.BlueGreen
 			bg.Phase = api.PhaseCleanup
 			bg.Commitment.BluePeersRemoved = tc.peersGone
-			accepted.Status.SetServingVoters(&api.VoterPoolIdentity{Revision: bg.GreenRevision})
+			if tc.unrecorded {
+				require.Nil(t, accepted.Status.ServingVoters())
+				accepted.Status.OperationLock = nil
+			} else {
+				accepted.Status.SetServingVoters(&api.VoterPoolIdentity{Revision: bg.GreenRevision})
+			}
 			require.NoError(t, cli.Status().Update(ctx, accepted))
-			if !tc.disabled {
+			suffix := "-public"
+			if tc.acme {
+				suffix = "-acme"
+				if !tc.disabled {
+					accepted.Spec.TLS.Enabled = true
+					accepted.Spec.TLS.Mode = api.TLSModeACME
+					accepted.Spec.TLS.ACME = &api.ACMEConfig{}
+				}
+			} else if !tc.disabled {
 				accepted.Spec.Service = &api.ServiceConfig{}
 			}
 			accepted.Spec.Image = "openbao/openbao:9.9.9"
 			accepted.Generation++
 			require.NoError(t, cli.Update(ctx, accepted))
 			svc := &corev1.Service{ObjectMeta: metav1.ObjectMeta{
-				Name: c.Name + "-public", Namespace: c.Namespace, UID: "public",
+				Name: c.Name + suffix, Namespace: c.Namespace, UID: "public",
 				Annotations:     map[string]string{constants.AnnotationOpenBaoOwnerUID: string(c.UID)},
 				OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(c, api.GroupVersion.WithKind("OpenBaoCluster"))},
 			}}
@@ -65,6 +83,10 @@ func TestCleanupWaitsForServingSelector(t *testing.T) {
 				require.NoError(t, cli.Get(ctx, client.ObjectKeyFromObject(blue), blue))
 				require.True(t, apierrors.IsNotFound(cli.Get(ctx, jobKey, &batchv1.Job{})))
 			}
+			fresh := &api.OpenBaoCluster{}
+			require.NoError(t, cli.Get(ctx, client.ObjectKeyFromObject(c), fresh))
+			require.Equal(t, &api.VoterPoolIdentity{Revision: bg.GreenRevision}, fresh.Status.ServingVoters(),
+				"the next repair must see the committed pool even before the selector changes")
 			if tc.disabled {
 				require.NoError(t, cli.Delete(ctx, svc))
 			} else {

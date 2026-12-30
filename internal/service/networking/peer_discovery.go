@@ -44,7 +44,11 @@ func (m *Manager) RepairInstallation(ctx context.Context, logger logr.Logger, cl
 		return errors.Join(failures, err)
 	}
 	if cutover {
-		failures = errors.Join(failures, m.repairCutover(ctx, cluster, voters))
+		for _, service := range portworkload.RevisionServices(cluster) {
+			if service.Required {
+				failures = errors.Join(failures, m.repairCutover(ctx, cluster, voters, service.Name))
+			}
+		}
 	}
 	if missingService {
 		failures = errors.Join(failures, m.repairDiscovery(ctx, cluster, voters, service))

@@ -17,6 +17,7 @@ import (
 	operatorerrors "github.com/kubebao/openbao-operator/internal/platform/errors"
 	"github.com/kubebao/openbao-operator/internal/platform/openbaotls"
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 )
 
 var (
@@ -29,7 +30,7 @@ const (
 )
 
 func (m *Manager) runACMEPreflight(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) error {
-	if !usesACMEMode(cluster) {
+	if !portworkload.ACMEChallengeRequired(cluster) {
 		return nil
 	}
 

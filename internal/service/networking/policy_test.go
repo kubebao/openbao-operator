@@ -13,6 +13,7 @@ import (
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
+	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
 )
 
 func TestBuildHTTPRoute_DefaultDoesNotSetSectionName(t *testing.T) {
@@ -151,8 +152,8 @@ func TestBuildTLSRoute_ACMEModeTargetsChallengeService(t *testing.T) {
 	}
 
 	backend := route.Spec.Rules[0].BackendRefs[0]
-	if string(backend.Name) != acmeServiceName(cluster) {
-		t.Fatalf("expected ACME backend name %q, got %q", acmeServiceName(cluster), backend.Name)
+	if string(backend.Name) != resourceidentity.ACMEServiceName(cluster) {
+		t.Fatalf("expected ACME backend name %q, got %q", resourceidentity.ACMEServiceName(cluster), backend.Name)
 	}
 	if backend.Port == nil || int32(*backend.Port) != 443 {
 		t.Fatalf("expected ACME backend port 443, got %v", backend.Port)
