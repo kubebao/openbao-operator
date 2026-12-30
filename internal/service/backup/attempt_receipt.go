@@ -84,28 +84,37 @@ func (m *Manager) recoverBackupAttempt(
 	return &receipt, nil
 }
 
-// A legacy Job's deterministic name can prove that the persisted scheduled
-// occurrence already exists. It cannot acknowledge a manual request.
-func (m *Manager) recoverLegacyBackupSchedule(ctx context.Context, cluster *api.OpenBaoCluster, job *batchv1.Job) error {
+// Observed active and terminal Jobs share the same recovery rule. Creation
+// handles a legacy collision separately because it still has the original request.
+func (m *Manager) recoverObservedBackup(
+	ctx context.Context, logger logr.Logger, cluster *api.OpenBaoCluster, job *batchv1.Job,
+) (*backupAttemptReceipt, error) {
+	receipt, err := m.recoverBackupAttempt(ctx, logger, cluster, job)
+	if err != nil || receipt != nil || job == nil {
+		return receipt, err
+	}
+
+	// A legacy name proves only the persisted scheduled occurrence. It cannot
+	// acknowledge a manual request.
 	status := cluster.Status.Backup
 	if cluster.Spec.Backup == nil || status == nil || status.NextScheduledBackup == nil {
-		return nil
+		return nil, nil
 	}
 	scheduled := status.NextScheduledBackup.Time
 	now := time.Now().UTC()
 	if scheduled.After(now) || backupJobName(cluster, scheduled) != job.Name {
-		return nil
+		return nil, nil
 	}
 	schedule, err := ParseSchedule(cluster.Spec.Backup.Schedule)
 	if err != nil {
-		return nil // Existing Jobs still complete when a schedule edit is invalid.
+		return nil, nil // Existing Jobs still complete when a schedule edit is invalid.
 	}
 	next := schedule.Next(now)
 	if next.IsZero() {
-		return nil
+		return nil, nil
 	}
 	_, err = m.recordBackupAttempt(ctx, cluster, backupAttemptReceipt{
 		Time: now, ScheduledTime: scheduled, NextScheduled: next,
 	})
-	return err
+	return nil, err
 }

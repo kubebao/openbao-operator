@@ -8,19 +8,14 @@ import (
 	"time"
 
 	"github.com/go-logr/logr"
-	"github.com/kubebao/openbao-operator/internal/adapter/security"
-	"github.com/kubebao/openbao-operator/internal/platform/constants"
-	operatorerrors "github.com/kubebao/openbao-operator/internal/platform/errors"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
-	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -28,60 +23,12 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
+	"github.com/kubebao/openbao-operator/internal/adapter/security"
+	"github.com/kubebao/openbao-operator/internal/platform/constants"
+	operatorerrors "github.com/kubebao/openbao-operator/internal/platform/errors"
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 )
-
-var testScheme = func() *runtime.Scheme {
-	scheme := runtime.NewScheme()
-	_ = clientgoscheme.AddToScheme(scheme)
-	_ = openbaov1alpha1.AddToScheme(scheme)
-	return scheme
-}()
-
-const (
-	testBackupJobName         = "backup-test-cluster-20250101-120000"
-	testBackupJWTAuthRole     = "backup-role"
-	testPendingUpgradeVersion = "2.5.0"
-)
-
-func newTestClient(t *testing.T, objs ...client.Object) client.Client {
-	t.Helper()
-	builder := fake.NewClientBuilder().
-		WithScheme(testScheme).
-		WithStatusSubresource(&openbaov1alpha1.OpenBaoCluster{})
-	if len(objs) > 0 {
-		builder = builder.WithObjects(objs...)
-	}
-	return builder.Build()
-}
-
-func newTestClusterWithBackup(name, namespace string) *openbaov1alpha1.OpenBaoCluster {
-	return &openbaov1alpha1.OpenBaoCluster{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      name,
-			Namespace: namespace,
-			UID:       types.UID(name + "-uid"),
-		},
-		Spec: openbaov1alpha1.OpenBaoClusterSpec{
-			Version:  "2.4.4",
-			Image:    "openbao/openbao:2.4.4",
-			Replicas: 3,
-			Backup: &openbaov1alpha1.BackupSchedule{
-				Image:    "openbao-backup:0.1.0",
-				Schedule: "0 3 * * *",
-				Target: openbaov1alpha1.BackupTarget{
-					Endpoint:     "https://s3.amazonaws.com",
-					Bucket:       "test-bucket",
-					PathPrefix:   "backups",
-					UsePathStyle: false,
-				},
-			},
-		},
-		Status: openbaov1alpha1.OpenBaoClusterStatus{
-			Backup: &openbaov1alpha1.BackupStatus{},
-		},
-	}
-}
 
 func TestBackupJobName(t *testing.T) {
 	cluster := newTestClusterWithBackup("test-cluster", "default")
@@ -688,12 +635,6 @@ func TestBuildBackupJob_UsesDefaultExecutorImage(t *testing.T) {
 	}
 }
 
-func reserveTestBackup(cluster *openbaov1alpha1.OpenBaoCluster, name string) {
-	cluster.Status.OperationLock = &openbaov1alpha1.OperationLockStatus{
-		Operation: openbaov1alpha1.ClusterOperationBackup, Holder: backupOperationLockHolder, Message: backupJobLockMessage(name),
-	}
-}
-
 func TestEnsureBackupJob_CreatesJob(t *testing.T) {
 	verifyTarget := func(t *testing.T, cluster *openbaov1alpha1.OpenBaoCluster, target string) {
 		t.Helper()
@@ -701,10 +642,7 @@ func TestEnsureBackupJob_CreatesJob(t *testing.T) {
 		jobName := backupJobName(cluster, scheduled)
 		reserveTestBackup(cluster, jobName)
 		k8sClient := newTestClient(t, cluster)
-		manager := withTestAdminOpsStatusPersistence(
-			NewManager(k8sClient, testScheme, portopenbao.ClientConfig{}, security.NewImageVerifier(logr.Discard(), k8sClient, nil), ""),
-			k8sClient,
-		)
+		manager := newBackupJobManager(k8sClient)
 
 		created, err := manager.ensureBackupJob(t.Context(), logr.Discard(), cluster, jobName, testBackupAttempt(scheduled))
 		require.NoError(t, err)
@@ -789,7 +727,7 @@ func TestEnsureBackupJob_RechecksServingPoolOnRetry(t *testing.T) {
 			require.Equal(t, cluster.Generation, stored.Generation)
 			require.Equal(t, tc.pool, stored.Status.ServingVoters())
 			if tc.pool == nil {
-				require.Equal(t, "source-promoted", backupTargetStatefulSetName(&stored))
+				require.Equal(t, "source-promoted", portworkload.StableVoterStatefulSetName(&stored))
 			}
 			if tc.submit {
 				require.NoError(t, err)
@@ -833,10 +771,7 @@ func TestEnsureBackupJob_CreateAlreadyExists(t *testing.T) {
 		}).
 		Build()
 
-	manager := withTestAdminOpsStatusPersistence(
-		NewManager(k8sClient, testScheme, portopenbao.ClientConfig{}, security.NewImageVerifier(logr.Discard(), k8sClient, nil), ""),
-		k8sClient,
-	)
+	manager := newBackupJobManager(k8sClient)
 
 	created, err := manager.ensureBackupJob(ctx, logger, cluster, jobName, testBackupAttempt(scheduled))
 	if err != nil {
@@ -896,110 +831,35 @@ func TestEnsureBackupJob_CreateAlreadyExistsRejectsForeignJob(t *testing.T) {
 	assert.NoError(t, k8sClient.Get(ctx, client.ObjectKeyFromObject(foreignJob), preserved))
 }
 
-func TestEnsureBackupJob_JobAlreadyRunning(t *testing.T) {
+func ensureExistingBackupJob(t *testing.T, status batchv1.JobStatus) bool {
+	t.Helper()
 	cluster := newTestClusterWithBackup("test-cluster", "default")
 	scheduled := time.Date(2025, 1, 15, 3, 0, 0, 0, time.UTC)
-	jobName := backupJobName(cluster, scheduled)
-
-	runningJob := managedBackupJobForCluster(&batchv1.Job{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      jobName,
-			Namespace: cluster.Namespace,
-		},
-		Status: batchv1.JobStatus{
-			Active: 1,
-		},
+	job := managedBackupJobForCluster(&batchv1.Job{
+		ObjectMeta: metav1.ObjectMeta{Name: backupJobName(cluster, scheduled), Namespace: cluster.Namespace},
+		Status:     status,
 	}, cluster)
+	manager := newBackupJobManager(newTestClient(t, job))
+	active, err := manager.ensureBackupJob(t.Context(), logr.Discard(), cluster, job.Name, testBackupAttempt(scheduled))
+	require.NoError(t, err)
+	return active
+}
 
-	ctx := context.Background()
-	logger := logr.Discard()
-	k8sClient := newTestClient(t, runningJob)
-	manager := withTestAdminOpsStatusPersistence(
-		NewManager(k8sClient, testScheme, portopenbao.ClientConfig{}, security.NewImageVerifier(logr.Discard(), k8sClient, nil), ""),
-		k8sClient,
-	)
-
-	created, err := manager.ensureBackupJob(ctx, logger, cluster, jobName, testBackupAttempt(scheduled))
-	if err != nil {
-		t.Fatalf("ensureBackupJob() error = %v", err)
-	}
-
-	if !created {
-		t.Error("ensureBackupJob() should return true when job is running")
-	}
+func TestEnsureBackupJob_JobAlreadyRunning(t *testing.T) {
+	require.True(t, ensureExistingBackupJob(t, batchv1.JobStatus{Active: 1}))
 }
 
 func TestEnsureBackupJob_JobCompleted(t *testing.T) {
-	cluster := newTestClusterWithBackup("test-cluster", "default")
-	scheduled := time.Date(2025, 1, 15, 3, 0, 0, 0, time.UTC)
-	jobName := backupJobName(cluster, scheduled)
-
-	completedJob := managedBackupJobForCluster(&batchv1.Job{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      jobName,
-			Namespace: cluster.Namespace,
-		},
-		Status: batchv1.JobStatus{
-			Succeeded: 1,
-		},
-	}, cluster)
-
-	ctx := context.Background()
-	logger := logr.Discard()
-	k8sClient := newTestClient(t, completedJob)
-	manager := withTestAdminOpsStatusPersistence(
-		NewManager(k8sClient, testScheme, portopenbao.ClientConfig{}, security.NewImageVerifier(logr.Discard(), k8sClient, nil), ""),
-		k8sClient,
-	)
-
-	created, err := manager.ensureBackupJob(ctx, logger, cluster, jobName, testBackupAttempt(scheduled))
-	if err != nil {
-		t.Fatalf("ensureBackupJob() error = %v", err)
-	}
-
-	if created {
-		t.Error("ensureBackupJob() should return false when job is completed")
-	}
+	require.False(t, ensureExistingBackupJob(t, batchv1.JobStatus{Succeeded: 1}))
 }
 
 func TestEnsureBackupJob_JobFailed(t *testing.T) {
-	cluster := newTestClusterWithBackup("test-cluster", "default")
-	scheduled := time.Date(2025, 1, 15, 3, 0, 0, 0, time.UTC)
-	jobName := backupJobName(cluster, scheduled)
-
-	failedJob := managedBackupJobForCluster(&batchv1.Job{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      jobName,
-			Namespace: cluster.Namespace,
-		},
-		Status: batchv1.JobStatus{
-			Failed: 1,
-			Conditions: []batchv1.JobCondition{
-				{
-					Type:    batchv1.JobFailed,
-					Status:  corev1.ConditionTrue,
-					Message: "snapshot upload failed",
-				},
-			},
-		},
-	}, cluster)
-
-	ctx := context.Background()
-	logger := logr.Discard()
-	k8sClient := newTestClient(t, failedJob)
-	manager := withTestAdminOpsStatusPersistence(
-		NewManager(k8sClient, testScheme, portopenbao.ClientConfig{}, security.NewImageVerifier(logr.Discard(), k8sClient, nil), ""),
-		k8sClient,
-	)
-
-	created, err := manager.ensureBackupJob(ctx, logger, cluster, jobName, testBackupAttempt(scheduled))
-	if err != nil {
-		t.Fatalf("ensureBackupJob() error = %v", err)
-	}
-
-	if created {
-		t.Error("ensureBackupJob() should return false when job failed")
-	}
+	require.False(t, ensureExistingBackupJob(t, batchv1.JobStatus{
+		Failed: 1,
+		Conditions: []batchv1.JobCondition{{
+			Type: batchv1.JobFailed, Status: corev1.ConditionTrue, Message: "snapshot upload failed",
+		}},
+	}))
 }
 
 // Production passes its observed Job directly. These tests read the fixture
@@ -1065,10 +925,7 @@ func TestProcessBackupJobResult_JobSucceeded(t *testing.T) {
 	ctx := context.Background()
 	logger := logr.Discard()
 	k8sClient := newTestClient(t, cluster, succeededJob)
-	manager := withTestAdminOpsStatusPersistence(
-		NewManager(k8sClient, testScheme, portopenbao.ClientConfig{}, security.NewImageVerifier(logr.Discard(), k8sClient, nil), ""),
-		k8sClient,
-	)
+	manager := newBackupJobManager(k8sClient)
 
 	result, err := manager.processBackupJobResult(ctx, logger, cluster, jobName)
 	if err != nil {
@@ -1204,10 +1061,7 @@ func TestProcessBackupJobResult_RejectsForeignSucceededJob(t *testing.T) {
 		Status: batchv1.JobStatus{Succeeded: 1},
 	}
 	k8sClient := newTestClient(t, cluster, foreignJob)
-	manager := withTestAdminOpsStatusPersistence(
-		NewManager(k8sClient, testScheme, portopenbao.ClientConfig{}, security.NewImageVerifier(logr.Discard(), k8sClient, nil), ""),
-		k8sClient,
-	)
+	manager := newBackupJobManager(k8sClient)
 
 	result, err := manager.processBackupJobResult(context.Background(), logr.Discard(), cluster, jobName)
 	assert.Equal(t, backupJobProcessResult{}, result)
@@ -1227,10 +1081,7 @@ func TestProcessBackupJobResult_RejectsSuccessfulJobWithoutBackupKey(t *testing.
 		Status: batchv1.JobStatus{Succeeded: 1},
 	}, cluster)
 	k8sClient := newTestClient(t, cluster, succeededJob)
-	manager := withTestAdminOpsStatusPersistence(
-		NewManager(k8sClient, testScheme, portopenbao.ClientConfig{}, security.NewImageVerifier(logr.Discard(), k8sClient, nil), ""),
-		k8sClient,
-	)
+	manager := newBackupJobManager(k8sClient)
 
 	result, err := manager.processBackupJobResult(context.Background(), logr.Discard(), cluster, jobName)
 	assert.Equal(t, backupJobProcessResult{}, result)
@@ -1239,62 +1090,46 @@ func TestProcessBackupJobResult_RejectsSuccessfulJobWithoutBackupKey(t *testing.
 	assert.Empty(t, cluster.Status.Backup.LastBackupName)
 }
 
-func TestProcessBackupJobResult_JobFailed(t *testing.T) {
+func failedBackupJob(t *testing.T) (*Manager, *openbaov1alpha1.OpenBaoCluster, string) {
+	t.Helper()
 	cluster := newTestClusterWithBackup("test-cluster", "default")
-	cluster.Status.Backup.ConsecutiveFailures = 0
-	scheduled := time.Date(2025, 1, 15, 3, 0, 0, 0, time.UTC)
-	jobName := backupJobName(cluster, scheduled)
-
-	failedJob := managedBackupJobForCluster(&batchv1.Job{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      jobName,
-			Namespace: cluster.Namespace,
-		},
-		Status: batchv1.JobStatus{
-			Failed: 1,
-		},
+	job := managedBackupJobForCluster(&batchv1.Job{
+		ObjectMeta: metav1.ObjectMeta{Name: "backup-test-cluster-20250115-030000", Namespace: cluster.Namespace},
+		Status:     batchv1.JobStatus{Failed: 1},
 	}, cluster)
+	return newBackupJobManager(newTestClient(t, cluster, job)), cluster, job.Name
+}
 
-	ctx := context.Background()
-	logger := logr.Discard()
-	k8sClient := newTestClient(t, cluster, failedJob)
-	manager := withTestAdminOpsStatusPersistence(
-		NewManager(k8sClient, testScheme, portopenbao.ClientConfig{}, security.NewImageVerifier(logr.Discard(), k8sClient, nil), ""),
-		k8sClient,
-	)
+func TestProcessBackupJobResult_JobFailed(t *testing.T) {
+	manager, cluster, name := failedBackupJob(t)
+	result, err := manager.processBackupJobResult(t.Context(), logr.Discard(), cluster, name)
+	require.NoError(t, err)
+	require.True(t, result.statusUpdated)
+	require.True(t, result.completed)
+	require.False(t, result.successfulCompletion)
 
-	result, err := manager.processBackupJobResult(ctx, logger, cluster, jobName)
-	if err != nil {
-		t.Fatalf("processBackupJobResult() error = %v", err)
-	}
+	status := cluster.Status.Backup
+	require.EqualValues(t, 1, status.ConsecutiveFailures)
+	require.Equal(t, ReasonBackupFailed, status.LastFailureReason)
+	require.NotNil(t, status.LastFailureTime)
+	require.NotEmpty(t, status.LastFailureMessage)
+	require.Contains(t, status.LastFailureMessage, "kubectl logs job/"+name)
+	require.Contains(t, status.LastFailureMessage, "generated ServiceAccount")
+}
 
-	// Verify status was updated
-	if !result.statusUpdated {
-		t.Error("processBackupJobResult() should return true when job failed")
-	}
-	if !result.completed || result.successfulCompletion {
-		t.Fatalf("processBackupJobResult() result = %#v, want failed completion", result)
-	}
+func TestProcessBackupJobResult_JobFailedIdempotent(t *testing.T) {
+	manager, cluster, name := failedBackupJob(t)
+	first, err := manager.processBackupJobResult(t.Context(), logr.Discard(), cluster, name)
+	require.NoError(t, err)
+	require.True(t, first.statusUpdated)
+	require.EqualValues(t, 1, cluster.Status.Backup.ConsecutiveFailures)
+	recorded := cluster.Status.Backup.DeepCopy()
 
-	if cluster.Status.Backup.ConsecutiveFailures != 1 {
-		t.Errorf("processBackupJobResult() ConsecutiveFailures = %v, want 1", cluster.Status.Backup.ConsecutiveFailures)
-	}
-
-	if cluster.Status.Backup.LastFailureReason != ReasonBackupFailed {
-		t.Fatalf("LastFailureReason = %q, want %q", cluster.Status.Backup.LastFailureReason, ReasonBackupFailed)
-	}
-	if cluster.Status.Backup.LastFailureMessage == "" {
-		t.Fatal("processBackupJobResult() should set LastFailureMessage")
-	}
-	if cluster.Status.Backup.LastFailureTime == nil {
-		t.Fatal("processBackupJobResult() should set LastFailureTime")
-	}
-	if !strings.Contains(cluster.Status.Backup.LastFailureMessage, "kubectl logs job/") {
-		t.Fatalf("LastFailureMessage = %q, want log guidance", cluster.Status.Backup.LastFailureMessage)
-	}
-	if !strings.Contains(cluster.Status.Backup.LastFailureMessage, "generated ServiceAccount") {
-		t.Fatalf("LastFailureMessage = %q, want identity guidance", cluster.Status.Backup.LastFailureMessage)
-	}
+	replay, err := manager.processBackupJobResult(t.Context(), logr.Discard(), cluster, name)
+	require.NoError(t, err)
+	require.False(t, replay.statusUpdated)
+	require.EqualValues(t, 1, cluster.Status.Backup.ConsecutiveFailures)
+	require.Equal(t, recorded, cluster.Status.Backup)
 }
 
 func TestBackupJobFailureMessage_AppendsFailureHint(t *testing.T) {
@@ -1314,59 +1149,6 @@ func TestBackupJobFailureMessage_AppendsFailureHint(t *testing.T) {
 	}
 	if !strings.Contains(message, "generated ServiceAccount identity binding") {
 		t.Fatalf("message = %q, want appended failure hint", message)
-	}
-}
-
-func TestProcessBackupJobResult_JobFailedIdempotent(t *testing.T) {
-	// This test verifies that processBackupJobResult is idempotent for failed jobs.
-	// Calling it multiple times for the same failed job should only increment
-	// ConsecutiveFailures once, not on every call.
-	cluster := newTestClusterWithBackup("test-cluster", "default")
-	cluster.Status.Backup.ConsecutiveFailures = 0
-	scheduled := time.Date(2025, 1, 15, 3, 0, 0, 0, time.UTC)
-	jobName := backupJobName(cluster, scheduled)
-
-	failedJob := managedBackupJobForCluster(&batchv1.Job{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      jobName,
-			Namespace: cluster.Namespace,
-		},
-		Status: batchv1.JobStatus{
-			Failed: 1,
-		},
-	}, cluster)
-
-	ctx := context.Background()
-	logger := logr.Discard()
-	k8sClient := newTestClient(t, cluster, failedJob)
-	manager := withTestAdminOpsStatusPersistence(
-		NewManager(k8sClient, testScheme, portopenbao.ClientConfig{}, security.NewImageVerifier(logr.Discard(), k8sClient, nil), ""),
-		k8sClient,
-	)
-
-	// First call should update status
-	result, err := manager.processBackupJobResult(ctx, logger, cluster, jobName)
-	if err != nil {
-		t.Fatalf("processBackupJobResult() first call error = %v", err)
-	}
-	if !result.statusUpdated {
-		t.Error("processBackupJobResult() first call should return true")
-	}
-	if cluster.Status.Backup.ConsecutiveFailures != 1 {
-		t.Errorf("processBackupJobResult() first call ConsecutiveFailures = %v, want 1", cluster.Status.Backup.ConsecutiveFailures)
-	}
-
-	// Second call should NOT update status (already processed)
-	result, err = manager.processBackupJobResult(ctx, logger, cluster, jobName)
-	if err != nil {
-		t.Fatalf("processBackupJobResult() second call error = %v", err)
-	}
-	if result.statusUpdated {
-		t.Error("processBackupJobResult() second call should return false (already processed)")
-	}
-	// ConsecutiveFailures should still be 1, not 2
-	if cluster.Status.Backup.ConsecutiveFailures != 1 {
-		t.Errorf("processBackupJobResult() second call ConsecutiveFailures = %v, want 1 (idempotent)", cluster.Status.Backup.ConsecutiveFailures)
 	}
 }
 
@@ -1400,10 +1182,7 @@ func TestProcessBackupJobResult_JobNotFound(t *testing.T) {
 	ctx := context.Background()
 	logger := logr.Discard()
 	k8sClient := newTestClient(t)
-	manager := withTestAdminOpsStatusPersistence(
-		NewManager(k8sClient, testScheme, portopenbao.ClientConfig{}, security.NewImageVerifier(logr.Discard(), k8sClient, nil), ""),
-		k8sClient,
-	)
+	manager := newBackupJobManager(k8sClient)
 
 	// Should not error when job doesn't exist
 	result, err := manager.processBackupJobResult(ctx, logger, cluster, jobName)
@@ -1434,10 +1213,7 @@ func TestProcessBackupJobResult_JobRunning(t *testing.T) {
 	ctx := context.Background()
 	logger := logr.Discard()
 	k8sClient := newTestClient(t, runningJob)
-	manager := withTestAdminOpsStatusPersistence(
-		NewManager(k8sClient, testScheme, portopenbao.ClientConfig{}, security.NewImageVerifier(logr.Discard(), k8sClient, nil), ""),
-		k8sClient,
-	)
+	manager := newBackupJobManager(k8sClient)
 	manager.operatorImageVerifier = security.NewImageVerifier(log.Log.WithName("backup-image-verifier"), k8sClient, nil)
 
 	result, err := manager.processBackupJobResult(ctx, logger, cluster, jobName)

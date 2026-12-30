@@ -113,10 +113,6 @@ func clearBackupFailure(status *openbaov1alpha1.BackupStatus) {
 	status.LastFailureTime = nil
 }
 
-func backupTargetStatefulSetName(cluster *openbaov1alpha1.OpenBaoCluster) string {
-	return portworkload.StableVoterStatefulSetName(cluster)
-}
-
 // ensureBackupJob reports whether the Job was created or is still running.
 func (m *Manager) ensureBackupJob(
 	ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster,
@@ -161,7 +157,7 @@ func (m *Manager) submitBackupJob(
 	if err != nil {
 		return err
 	}
-	target := backupTargetStatefulSetName(cluster)
+	target := portworkload.StableVoterStatefulSetName(cluster)
 	job, err := buildPreparedJob(ctx, m.reader, cluster, JobOptions{
 		JobName: key.Name, JobType: JobTypeScheduled, BackupKey: backupKey,
 		VerifiedExecutorDigest: digest, ClientConfig: m.clientConfig, Platform: m.Platform,
@@ -351,7 +347,3 @@ func (m *Manager) commitBackupJobResult(
 func backupJobName(cluster *openbaov1alpha1.OpenBaoCluster, scheduledTime time.Time) string {
 	return backupJobNamePrefix + cluster.Name + "-" + scheduledTime.UTC().Format("20060102-150405")
 }
-
-// NOTE: buildBackupJob, buildBackupJobVolumeMounts, buildBackupJobVolumes, and getBackupExecutorImage
-// have been moved to job_builder.go as BuildJob, BuildBackupJobVolumeMounts, BuildBackupJobVolumes,
-// and GetBackupExecutorImage respectively.

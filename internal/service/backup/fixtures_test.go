@@ -3,17 +3,87 @@ package backup
 import (
 	"maps"
 	"sync"
+	"testing"
 	"time"
 
+	"github.com/go-logr/logr"
 	batchv1 "k8s.io/api/batch/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
+	"github.com/kubebao/openbao-operator/internal/adapter/security"
 	"github.com/kubebao/openbao-operator/internal/app/openbaocluster/adminopsstatus"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
+	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
 )
+
+var testScheme = func() *runtime.Scheme {
+	scheme := runtime.NewScheme()
+	_ = clientgoscheme.AddToScheme(scheme)
+	_ = openbaov1alpha1.AddToScheme(scheme)
+	return scheme
+}()
+
+const (
+	testBackupJobName         = "backup-test-cluster-20250101-120000"
+	testBackupJWTAuthRole     = "backup-role"
+	testPendingUpgradeVersion = "2.5.0"
+)
+
+func newTestClient(t *testing.T, objs ...client.Object) client.Client {
+	t.Helper()
+	builder := fake.NewClientBuilder().
+		WithScheme(testScheme).
+		WithStatusSubresource(&openbaov1alpha1.OpenBaoCluster{})
+	if len(objs) > 0 {
+		builder = builder.WithObjects(objs...)
+	}
+	return builder.Build()
+}
+
+func newTestClusterWithBackup(name, namespace string) *openbaov1alpha1.OpenBaoCluster {
+	return &openbaov1alpha1.OpenBaoCluster{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      name,
+			Namespace: namespace,
+			UID:       types.UID(name + "-uid"),
+		},
+		Spec: openbaov1alpha1.OpenBaoClusterSpec{
+			Version:  "2.4.4",
+			Image:    "openbao/openbao:2.4.4",
+			Replicas: 3,
+			Backup: &openbaov1alpha1.BackupSchedule{
+				Image:    "openbao-backup:0.1.0",
+				Schedule: "0 3 * * *",
+				Target: openbaov1alpha1.BackupTarget{
+					Endpoint:     "https://s3.amazonaws.com",
+					Bucket:       "test-bucket",
+					PathPrefix:   "backups",
+					UsePathStyle: false,
+				},
+			},
+		},
+		Status: openbaov1alpha1.OpenBaoClusterStatus{
+			Backup: &openbaov1alpha1.BackupStatus{},
+		},
+	}
+}
+
+func reserveTestBackup(cluster *openbaov1alpha1.OpenBaoCluster, name string) {
+	cluster.Status.OperationLock = &openbaov1alpha1.OperationLockStatus{
+		Operation: openbaov1alpha1.ClusterOperationBackup, Holder: backupOperationLockHolder, Message: backupJobLockMessage(name),
+	}
+}
+
+func newBackupJobManager(c client.Client) *Manager {
+	verifier := security.NewImageVerifier(logr.Discard(), c, nil)
+	return withTestAdminOpsStatusPersistence(NewManager(c, testScheme, portopenbao.ClientConfig{}, verifier, ""), c)
+}
 
 func resetBackupTestState(namespace, name string) {
 	NewMetrics(namespace, name).Clear()

@@ -243,14 +243,9 @@ func (m *Manager) applyObserveBackup(
 			}
 		}
 	}
-	receipt, err := m.recoverBackupAttempt(ctx, logger, cluster, job)
+	receipt, err := m.recoverObservedBackup(ctx, logger, cluster, job)
 	if err != nil {
 		return recon.Result{}, err
-	}
-	if receipt == nil && job != nil {
-		if err := m.recoverLegacyBackupSchedule(ctx, cluster, job); err != nil {
-			return recon.Result{}, err
-		}
 	}
 	if receipt != nil && receipt.ManualTrigger != "" && receipt.ManualTrigger == observation.manualTriggerToken {
 		if err := m.clearManualTriggerAnnotation(ctx, logger, cluster, receipt.ManualTrigger); err != nil {
@@ -290,14 +285,9 @@ func (m *Manager) applyFinalizeBackup(
 		observation.ownsLock = true
 	}
 	if observation.ownsLock {
-		receipt, err := m.recoverBackupAttempt(ctx, logger, cluster, job)
+		receipt, err := m.recoverObservedBackup(ctx, logger, cluster, job)
 		if err != nil {
 			return recon.Result{}, err
-		}
-		if receipt == nil && job != nil {
-			if err := m.recoverLegacyBackupSchedule(ctx, cluster, job); err != nil {
-				return recon.Result{}, err
-			}
 		}
 		if receipt != nil && receipt.ManualTrigger != "" {
 			if err := m.clearManualTriggerAnnotation(ctx, logger, cluster, receipt.ManualTrigger); err != nil {

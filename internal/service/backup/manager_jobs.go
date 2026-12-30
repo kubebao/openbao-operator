@@ -90,11 +90,12 @@ func (m *Manager) observeBackupJobs(ctx context.Context, cluster *openbaov1alpha
 		); err != nil {
 			return backupJobObservation{}, err
 		}
+		active := !kube.JobSucceeded(job) && !kube.JobFailed(job)
 		if reservation.phaseFor(job.Name) != backupUnbound {
 			observation.operationJob = job.DeepCopy()
-			observation.operationActive = !kube.JobSucceeded(job) && !kube.JobFailed(job)
+			observation.operationActive = active
 		}
-		if !kube.JobSucceeded(job) && !kube.JobFailed(job) {
+		if active {
 			observation.hasActive = true
 			if observation.activeJob == nil || job.CreationTimestamp.Before(&observation.activeJob.CreationTimestamp) ||
 				(job.CreationTimestamp.Equal(&observation.activeJob.CreationTimestamp) && job.Name < observation.activeJob.Name) {

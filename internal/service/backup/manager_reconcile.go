@@ -72,10 +72,10 @@ func (m *Manager) reconcileBackup(ctx context.Context, logger logr.Logger, clust
 		if err := m.syncBackupMetrics(ctx, cluster, metrics); err != nil {
 			return recon.Result{}, err
 		}
-		if err := m.ensureBackupServiceAccount(ctx, logger, cluster); err != nil {
+		if err := EnsureBackupServiceAccount(ctx, m.client, m.scheme, cluster); err != nil {
 			return recon.Result{}, fmt.Errorf("failed to ensure backup ServiceAccount: %w", err)
 		}
-		if err := m.ensureBackupRBAC(ctx, logger, cluster); err != nil {
+		if err := EnsureBackupRBAC(ctx, m.client, m.scheme, cluster); err != nil {
 			return recon.Result{}, fmt.Errorf("failed to ensure backup RBAC: %w", err)
 		}
 		if err := m.ensureBackupStatus(ctx, cluster); err != nil {
