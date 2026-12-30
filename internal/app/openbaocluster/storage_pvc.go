@@ -3,7 +3,6 @@ package openbaocluster
 import (
 	"context"
 	"fmt"
-	"slices"
 
 	"github.com/go-logr/logr"
 	corev1 "k8s.io/api/core/v1"
@@ -17,42 +16,15 @@ import (
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	operatorerrors "github.com/kubebao/openbao-operator/internal/platform/errors"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
-	"github.com/kubebao/openbao-operator/internal/platform/resourceownership"
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
+	workloadsvc "github.com/kubebao/openbao-operator/internal/service/workload"
 )
-
-// A claim belongs to one named pool in the observed cluster incarnation.
-type dataClaim struct {
-	pvc     *corev1.PersistentVolumeClaim
-	reader  bool
-	ordinal int64
-}
-
-func listClusterPVCs(ctx context.Context, r client.Reader, cluster *openbaov1alpha1.OpenBaoCluster) ([]dataClaim, error) {
-	var list corev1.PersistentVolumeClaimList
-	if err := r.List(ctx, &list, client.InNamespace(cluster.Namespace), client.MatchingLabels{labelOpenBaoCluster: cluster.Name}); err != nil {
-		wrapped := fmt.Errorf("failed to list PVCs for OpenBaoCluster %s/%s: %w", cluster.Namespace, cluster.Name, err)
-		if operatorerrors.IsTransientKubernetesAPI(err) || apierrors.IsConflict(err) {
-			return nil, operatorerrors.WrapTransientKubernetesAPI(wrapped)
-		}
-		return nil, wrapped
-	}
-	claims := make([]dataClaim, 0, len(list.Items))
-	for i := range list.Items {
-		pvc := &list.Items[i]
-		pool, ordinal := portworkload.DataClaimPool(cluster, pvc.Name)
-		if pool != "" && pvc.DeletionTimestamp.IsZero() && resourceownership.HasOwnerProof(pvc, cluster) {
-			claims = append(claims, dataClaim{pvc: pvc, reader: pool == constants.LabelValueOpenBaoWorkloadPoolReadReplica, ordinal: ordinal})
-		}
-	}
-	return claims, nil
-}
 
 // upgradeStorageReady checks the claims still in service, including voters
 // whose requested removal follows the upgrade. A larger request alone does
 // not prove that the provisioner and the filesystem have finished expanding.
 func (r *infraReconciler) upgradeStorageReady(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, pools ...guardedStatefulSet) (bool, error) {
-	claims, err := listClusterPVCs(ctx, r.infraReader(), cluster)
+	claims, err := workloadsvc.ListDataClaims(ctx, r.infraReader(), cluster)
 	if err != nil {
 		return false, err
 	}
@@ -66,12 +38,12 @@ func (r *infraReconciler) upgradeStorageReady(ctx context.Context, cluster *open
 		}
 		remaining := *pool.sts.Spec.Replicas
 		for _, claim := range claims {
-			pvc := claim.pvc
+			pvc := claim.PVC
 			ordinal, match := resourceidentity.DataClaimOrdinal(pool.sts.Name, pvc.Name)
 			if !match || ordinal >= int64(*pool.sts.Spec.Replicas) {
 				continue
 			}
-			if !claim.readyFor(storage) {
+			if !claim.ReadyFor(storage) {
 				return false, nil
 			}
 			remaining--
@@ -83,28 +55,6 @@ func (r *infraReconciler) upgradeStorageReady(ctx context.Context, cluster *open
 	return true, nil
 }
 
-func (claim dataClaim) readyFor(storage portworkload.DataStorage) bool {
-	pvc := claim.pvc
-	requested := pvc.Spec.Resources.Requests[corev1.ResourceStorage]
-	capacity := pvc.Status.Capacity[corev1.ResourceStorage]
-	return pvc.Status.Phase == corev1.ClaimBound &&
-		requested.Cmp(storage.Size) == 0 && capacity.Cmp(storage.Size) >= 0 &&
-		(storage.ClassName == "" || storage.ClassName == ptr.Deref(pvc.Spec.StorageClassName, "")) &&
-		!pvcConditionTrue(pvc, corev1.PersistentVolumeClaimResizing, corev1.PersistentVolumeClaimFileSystemResizePending)
-}
-
-func pvcConditionTrue(pvc *corev1.PersistentVolumeClaim, kinds ...corev1.PersistentVolumeClaimConditionType) bool {
-	if pvc == nil || pvc.DeletionTimestamp != nil {
-		return false
-	}
-	for _, condition := range pvc.Status.Conditions {
-		if condition.Status == corev1.ConditionTrue && slices.Contains(kinds, condition.Type) {
-			return true
-		}
-	}
-	return false
-}
-
 type claimExpansion struct {
 	pvc  *corev1.PersistentVolumeClaim
 	size resource.Quantity
@@ -112,7 +62,7 @@ type claimExpansion struct {
 
 // Validate both pools before changing either one. A disabled reader pool keeps
 // its retained claims, even if the voters now request a different size.
-func planExpansions(cluster *openbaov1alpha1.OpenBaoCluster, claims []dataClaim) ([]claimExpansion, error) {
+func planExpansions(cluster *openbaov1alpha1.OpenBaoCluster, claims []workloadsvc.DataClaim) ([]claimExpansion, error) {
 	voter, err := portworkload.ResolveDataStorage(&cluster.Spec, constants.LabelValueOpenBaoWorkloadPoolVoter)
 	if err != nil {
 		return nil, operatorerrors.WithReason(constants.ReasonStorageInvalidSize, operatorerrors.WrapPermanentConfig(err))
@@ -128,18 +78,18 @@ func planExpansions(cluster *openbaov1alpha1.OpenBaoCluster, claims []dataClaim)
 	var result []claimExpansion
 	for _, claim := range claims {
 		spec := voter
-		if claim.reader {
+		if claim.Reader {
 			if reader.Size.IsZero() {
 				continue
 			}
 			spec = reader
 		}
-		grow, err := assessClaim(claim.pvc, spec)
+		grow, err := assessClaim(claim.PVC, spec)
 		if err != nil {
 			return nil, err
 		}
 		if grow {
-			result = append(result, claimExpansion{pvc: claim.pvc, size: spec.Size})
+			result = append(result, claimExpansion{pvc: claim.PVC, size: spec.Size})
 		}
 	}
 	return result, nil

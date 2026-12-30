@@ -15,6 +15,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	api "github.com/kubebao/openbao-operator/api/v1alpha1"
+	workloadsvc "github.com/kubebao/openbao-operator/internal/service/workload"
 )
 
 func TestExpandOnlyObservedClaims(t *testing.T) {
@@ -66,8 +67,8 @@ func TestStorageAssessmentUsesExistingClaims(t *testing.T) {
 		Storage:      api.StorageConfig{Size: "12Gi", StorageClassName: ptr.To("fast")},
 		ReadReplicas: &api.ReadReplicaConfig{Replicas: 1, Storage: &api.ReadReplicaStorageConfig{Size: &size}},
 	}}
-	claim := func(reader bool, requested string) dataClaim {
-		return dataClaim{reader: reader, pvc: &corev1.PersistentVolumeClaim{
+	claim := func(reader bool, requested string) workloadsvc.DataClaim {
+		return workloadsvc.DataClaim{Reader: reader, PVC: &corev1.PersistentVolumeClaim{
 			Spec: corev1.PersistentVolumeClaimSpec{StorageClassName: ptr.To("fast"), Resources: corev1.VolumeResourceRequirements{
 				Requests: corev1.ResourceList{corev1.ResourceStorage: resource.MustParse(requested)},
 			}},
@@ -76,12 +77,12 @@ func TestStorageAssessmentUsesExistingClaims(t *testing.T) {
 	}
 	// The current PVC request is authoritative during expansion. The capacity
 	// and the immutable template can still reflect the previous size.
-	claims := []dataClaim{claim(false, "12288Mi"), claim(true, "12Gi")}
+	claims := []workloadsvc.DataClaim{claim(false, "12288Mi"), claim(true, "12Gi")}
 	plan, err := planExpansions(c, claims)
 	require.NoError(t, err)
 	require.Empty(t, plan)
 	claims[0] = claim(false, "10Gi")
-	claims[1].pvc.Spec.StorageClassName = ptr.To("other")
+	claims[1].PVC.Spec.StorageClassName = ptr.To("other")
 	plan, err = planExpansions(c, claims)
 	require.ErrorContains(t, err, "spec.storage.storageClassName")
 	require.Empty(t, plan)
@@ -98,6 +99,6 @@ func TestStorageAssessmentUsesExistingClaims(t *testing.T) {
 	plan, err = planExpansions(c, claims)
 	require.NoError(t, err)
 	require.Len(t, plan, 1)
-	require.Same(t, claims[0].pvc, plan[0].pvc)
+	require.Same(t, claims[0].PVC, plan[0].pvc)
 	require.True(t, size.Equal(plan[0].size))
 }

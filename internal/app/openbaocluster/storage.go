@@ -78,7 +78,7 @@ func ReconcileStorage(
 	if reader == nil {
 		reader = deps.Resources.Client
 	}
-	claims, err := listClusterPVCs(ctx, reader, cluster)
+	claims, err := workloadsvc.ListDataClaims(ctx, reader, cluster)
 	if err != nil {
 		return recon.Result{}, err
 	}
@@ -148,12 +148,12 @@ func ReconcileStorageResizeRestart(
 		apiReader = deps.Resources.Client
 	}
 
-	claims, err := listClusterPVCs(ctx, apiReader, cluster)
+	claims, err := workloadsvc.ListDataClaims(ctx, apiReader, cluster)
 	if err != nil {
 		return recon.Result{}, err
 	}
-	claims = slices.DeleteFunc(claims, func(claim dataClaim) bool {
-		return !pvcConditionTrue(claim.pvc, corev1.PersistentVolumeClaimFileSystemResizePending)
+	claims = slices.DeleteFunc(claims, func(claim workloadsvc.DataClaim) bool {
+		return !workloadsvc.FileSystemResizePending(claim.PVC)
 	})
 	pending := len(claims) > 0
 	if pending && (cluster.Spec.Maintenance == nil || !cluster.Spec.Maintenance.Enabled) {

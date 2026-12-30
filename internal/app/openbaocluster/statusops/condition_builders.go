@@ -347,13 +347,26 @@ func buildReadReplicasAutopilotHealthyCondition(desired int32, state *StatusStat
 	}
 }
 
+func (inv claimInventory) readiness(kind openbaov1alpha1.ConditionType, desired int32) metav1.Condition {
+	c := metav1.Condition{Type: string(kind), Status: metav1.ConditionUnknown, Reason: reasonUnknown, Message: "Waiting for a valid storage request and an observation of its data volumes"}
+	if inv.ready == nil || desired < 1 {
+		return c
+	}
+	c.Message = fmt.Sprintf("%d of %d requested data volumes are bound at the requested size with no pending expansion", *inv.ready, desired)
+	c.Status, c.Reason = metav1.ConditionFalse, "DataVolumesPending"
+	if *inv.ready == desired {
+		c.Status, c.Reason = metav1.ConditionTrue, "DataVolumesReady"
+	}
+	return c
+}
+
 func buildStorageConfiguredCondition(spec *openbaov1alpha1.OpenBaoClusterSpec, state *StatusState) metav1.Condition {
 	const kind = openbaov1alpha1.ConditionStorageConfigured
 	if state == nil {
 		return storageNotObserved(kind)
 	}
 	desired, field := portworkload.StorageClass(spec, constants.LabelValueOpenBaoWorkloadPoolVoter)
-	return storageClassCondition(kind, desired, field, state.DataPVCCount, state.DataPVCStorageClassNames, state.DataPVCStorageClassUnset)
+	return storageClassCondition(kind, desired, field, state.voterClaims.count, state.voterClaims.classes, state.voterClaims.unset)
 }
 
 func buildReadReplicaStorageConfiguredCondition(spec *openbaov1alpha1.OpenBaoClusterSpec, state *StatusState) metav1.Condition {
@@ -366,7 +379,7 @@ func buildReadReplicaStorageConfiguredCondition(spec *openbaov1alpha1.OpenBaoClu
 		return storageNotObserved(kind)
 	}
 	desired, field := portworkload.StorageClass(spec, constants.LabelValueOpenBaoWorkloadPoolReadReplica)
-	return storageClassCondition(kind, desired, field, state.ReadReplicaDataPVCCount, state.ReadReplicaDataPVCStorageClassNames, state.ReadReplicaDataPVCStorageClassUnset)
+	return storageClassCondition(kind, desired, field, state.readerClaims.count, state.readerClaims.classes, state.readerClaims.unset)
 }
 
 func storageNotObserved(kind openbaov1alpha1.ConditionType) metav1.Condition {

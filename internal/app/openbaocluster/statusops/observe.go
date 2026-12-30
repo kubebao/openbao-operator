@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"context"
 	"fmt"
-	"maps"
 	"slices"
 	"strings"
 
@@ -14,12 +13,12 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
-	"github.com/kubebao/openbao-operator/internal/platform/resourceownership"
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade"
@@ -116,65 +115,53 @@ func gatherBackupState(
 	return nil
 }
 
-func gatherPVCState(
-	ctx context.Context,
-	reader client.Reader,
-	cluster *openbaov1alpha1.OpenBaoCluster,
-	state *StatusState,
-) error {
-	var pvcList corev1.PersistentVolumeClaimList
-	if err := reader.List(ctx, &pvcList,
-		client.InNamespace(cluster.Namespace),
-		client.MatchingLabels{constants.LabelOpenBaoCluster: cluster.Name},
-	); err != nil {
-		return fmt.Errorf("failed to list PVCs for OpenBaoCluster %s/%s: %w", cluster.Namespace, cluster.Name, err)
+func gatherPVCState(ctx context.Context, reader client.Reader, cluster *openbaov1alpha1.OpenBaoCluster, state *StatusState) error {
+	claims, err := workload.ListDataClaims(ctx, reader, cluster)
+	if err != nil {
+		return err
 	}
-
-	var voters, readers claimInventory
-	for i := range pvcList.Items {
-		pvc := &pvcList.Items[i]
-		pool, _ := portworkload.DataClaimPool(cluster, pvc.Name)
-		if pool == "" || !pvc.DeletionTimestamp.IsZero() || !resourceownership.HasOwnerProof(pvc, cluster) {
-			continue
-		}
-		if pool == constants.LabelValueOpenBaoWorkloadPoolReadReplica {
-			readers.observe(pvc)
-			if pvc.Status.Phase == corev1.ClaimBound {
-				state.ReadReplicaBoundPVCs++
-			}
-		} else {
-			voters.observe(pvc)
-		}
-	}
-	state.DataPVCCount = voters.count
-	state.DataPVCStorageClassUnset = voters.unset
-	state.DataPVCStorageClassNames = slices.Sorted(maps.Keys(voters.classes))
-	state.ReadReplicaDataPVCCount = readers.count
-	state.ReadReplicaDataPVCStorageClassUnset = readers.unset
-	state.ReadReplicaDataPVCStorageClassNames = slices.Sorted(maps.Keys(readers.classes))
+	spec := &cluster.Spec
+	state.voterClaims = observeClaims(spec, claims, constants.LabelValueOpenBaoWorkloadPoolVoter, spec.Replicas)
+	state.readerClaims = observeClaims(spec, claims, constants.LabelValueOpenBaoWorkloadPoolReadReplica, portworkload.DesiredReaders(spec.ReadReplicas))
 	return nil
 }
 
 type claimInventory struct {
 	count   int
+	classes []string
 	unset   bool
-	classes map[string]struct{}
+	bound   int32
+	ready   *int32
 }
 
-func (inv *claimInventory) observe(pvc *corev1.PersistentVolumeClaim) {
-	inv.count++
-	name := ""
-	if pvc.Spec.StorageClassName != nil {
-		name = strings.TrimSpace(*pvc.Spec.StorageClassName)
+// Include retained claims in the storage class check. Only the requested
+// ordinals can demonstrate that an expansion has finished.
+func observeClaims(spec *openbaov1alpha1.OpenBaoClusterSpec, claims []workload.DataClaim, pool string, desired int32) claimInventory {
+	var inv claimInventory
+	storage, err := portworkload.ResolveDataStorage(spec, pool)
+	if err == nil && desired > 0 {
+		inv.ready = new(int32)
 	}
-	if name == "" {
-		inv.unset = true
-		return
+	for _, claim := range claims {
+		if claim.Reader != (pool == constants.LabelValueOpenBaoWorkloadPoolReadReplica) {
+			continue
+		}
+		inv.count++
+		name := strings.TrimSpace(ptr.Deref(claim.PVC.Spec.StorageClassName, ""))
+		if name == "" {
+			inv.unset = true
+		} else if !slices.Contains(inv.classes, name) {
+			inv.classes = append(inv.classes, name)
+		}
+		if claim.PVC.Status.Phase == corev1.ClaimBound {
+			inv.bound++
+		}
+		if inv.ready != nil && claim.Ordinal < int64(desired) && claim.ReadyFor(storage) {
+			(*inv.ready)++
+		}
 	}
-	if inv.classes == nil {
-		inv.classes = map[string]struct{}{}
-	}
-	inv.classes[name] = struct{}{}
+	slices.Sort(inv.classes)
+	return inv
 }
 
 func gatherReadReplicaSet(

@@ -108,7 +108,7 @@ func TestReadReplicaInheritsStorageClass(t *testing.T) {
 		ReadReplicas: &openbaov1alpha1.ReadReplicaConfig{Replicas: 2},
 	}}
 	require.Equal(t, name, buildReadReplicaStatus(&c.Spec, nil).Storage.StorageClassName)
-	state := &StatusState{ReadReplicaDataPVCCount: 2}
+	state := &StatusState{readerClaims: claimInventory{count: 2}}
 	got := buildReadReplicaStatus(&c.Spec, state)
 	require.Equal(t, name, got.Storage.StorageClassName)
 	require.Zero(t, got.Storage.BoundPVCs)
@@ -129,12 +129,10 @@ func TestBuildReadReplicaStatusProjectsStorage(t *testing.T) {
 		},
 	}
 	state := &StatusState{
-		ReadReplicaReadyReplicas:            2,
-		ReadReplicaRegisteredReplicas:       2,
-		ReadReplicaHealthyReplicas:          1,
-		ReadReplicaDataPVCCount:             2,
-		ReadReplicaBoundPVCs:                1,
-		ReadReplicaDataPVCStorageClassNames: []string{"observed"},
+		ReadReplicaReadyReplicas:      2,
+		ReadReplicaRegisteredReplicas: 2,
+		ReadReplicaHealthyReplicas:    1,
+		readerClaims:                  claimInventory{count: 2, bound: 1, classes: []string{"observed"}},
 	}
 
 	got := buildReadReplicaStatus(&cluster.Spec, state)

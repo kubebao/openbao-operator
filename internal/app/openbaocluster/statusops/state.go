@@ -21,16 +21,7 @@ type StatusState struct {
 	ReadServingAvailable          bool
 	ReadServingKnown              bool
 
-	// Data PVC storage state.
-	DataPVCCount             int
-	DataPVCStorageClassNames []string
-	DataPVCStorageClassUnset bool
-
-	// Read-replica PVC storage state.
-	ReadReplicaDataPVCCount             int
-	ReadReplicaBoundPVCs                int32
-	ReadReplicaDataPVCStorageClassNames []string
-	ReadReplicaDataPVCStorageClassUnset bool
+	voterClaims, readerClaims claimInventory
 
 	// Pod state.
 	Pod0             *corev1.Pod

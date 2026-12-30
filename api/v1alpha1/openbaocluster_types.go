@@ -129,6 +129,12 @@ const (
 	// ConditionStorageConfigured indicates persistent storage has either been
 	// explicitly configured or consistently resolved from observed PVCs.
 	ConditionStorageConfigured ConditionType = "StorageConfigured"
+	// ConditionVoterStorageReady indicates that all requested voter data
+	// volumes are bound and have finished expanding to the requested size.
+	ConditionVoterStorageReady ConditionType = "VoterStorageReady"
+	// ConditionReadReplicaStorageReady applies the same check to the
+	// requested read replicas, including their storage overrides.
+	ConditionReadReplicaStorageReady ConditionType = "ReadReplicaStorageReady"
 	// ConditionReadReplicasReady indicates whether the read-replica pool has the
 	// desired number of Ready Pods.
 	ConditionReadReplicasReady ConditionType = "ReadReplicasReady"

@@ -53,9 +53,9 @@ func buildReadReplicaStatus(
 		status.ReadyReplicas = state.ReadReplicaReadyReplicas
 		status.RegisteredReplicas = state.ReadReplicaRegisteredReplicas
 		status.HealthyReplicas = state.ReadReplicaHealthyReplicas
-		status.Storage.BoundPVCs = state.ReadReplicaBoundPVCs
-		if len(state.ReadReplicaDataPVCStorageClassNames) == 1 {
-			status.Storage.StorageClassName = state.ReadReplicaDataPVCStorageClassNames[0]
+		status.Storage.BoundPVCs = state.readerClaims.bound
+		if len(state.readerClaims.classes) == 1 {
+			status.Storage.StorageClassName = state.readerClaims.classes[0]
 		}
 	}
 	return status

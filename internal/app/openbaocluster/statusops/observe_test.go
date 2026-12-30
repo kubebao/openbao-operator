@@ -112,11 +112,11 @@ func TestGatherState_CollectsDataPVCStorageClasses(t *testing.T) {
 	reader := fake.NewClientBuilder().WithScheme(scheme).WithObjects(cluster, dataPVC, otherPVC, pending, bound, foreign).Build()
 	state, err := GatherState(context.Background(), logr.Discard(), reader, nil, nil, cluster, nil)
 	require.NoError(t, err)
-	require.Equal(t, 1, state.DataPVCCount)
-	require.Equal(t, 2, state.ReadReplicaDataPVCCount)
-	require.Equal(t, int32(1), state.ReadReplicaBoundPVCs)
-	require.Equal(t, []string{"gp3"}, state.DataPVCStorageClassNames)
-	require.False(t, state.DataPVCStorageClassUnset)
+	require.Equal(t, 1, state.voterClaims.count)
+	require.Equal(t, 2, state.readerClaims.count)
+	require.Equal(t, int32(1), state.readerClaims.bound)
+	require.Equal(t, []string{"gp3"}, state.voterClaims.classes)
+	require.False(t, state.voterClaims.unset)
 }
 
 func TestGatherState_ObservesReadServingAndMembership(t *testing.T) {

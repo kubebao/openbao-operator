@@ -134,25 +134,24 @@ func FuzzApplyAllConditions(f *testing.F) {
 
 		upgradeFailed, upgradeInProgress := fuzzUpgradeState(cluster.Status.Upgrade)
 		state := &clusterState{
-			ServingVoters:            observedVoters(clampReplicas(replicas), clampReplicas(readyReplicas)),
-			Initialized:              initialized,
-			InitializedKnown:         initializedKnown,
-			Sealed:                   sealed,
-			SealedKnown:              sealedKnown,
-			LeaderCount:              int(profileSeed % 4),
-			LeaderName:               sanitizeClusterToken(leaderName, "leader-0"),
-			BackupInProgress:         upgradeSeed%3 == 1,
-			BackupJobName:            sanitizeClusterToken(storageClass, "backup-job"),
-			UpgradeFailed:            upgradeFailed,
-			UpgradeInProgress:        upgradeInProgress,
-			DataPVCCount:             int(profileSeed % 4),
-			DataPVCStorageClassUnset: tlsSeed%3 == 0,
+			ServingVoters:     observedVoters(clampReplicas(replicas), clampReplicas(readyReplicas)),
+			Initialized:       initialized,
+			InitializedKnown:  initializedKnown,
+			Sealed:            sealed,
+			SealedKnown:       sealedKnown,
+			LeaderCount:       int(profileSeed % 4),
+			LeaderName:        sanitizeClusterToken(leaderName, "leader-0"),
+			BackupInProgress:  upgradeSeed%3 == 1,
+			BackupJobName:     sanitizeClusterToken(storageClass, "backup-job"),
+			UpgradeFailed:     upgradeFailed,
+			UpgradeInProgress: upgradeInProgress,
+			voterClaims:       claimInventory{count: int(profileSeed % 4), unset: tlsSeed%3 == 0},
 		}
-		if state.DataPVCCount > 0 && strings.TrimSpace(observedStorageClass) != "" {
-			state.DataPVCStorageClassNames = []string{sanitizeClusterToken(observedStorageClass, "default")}
+		if state.voterClaims.count > 0 && strings.TrimSpace(observedStorageClass) != "" {
+			state.voterClaims.classes = []string{sanitizeClusterToken(observedStorageClass, "default")}
 		}
-		if state.DataPVCCount > 0 && len(state.DataPVCStorageClassNames) == 0 {
-			state.DataPVCStorageClassUnset = true
+		if state.voterClaims.count > 0 && len(state.voterClaims.classes) == 0 {
+			state.voterClaims.unset = true
 		}
 		if appArmorEnabled {
 			state.StatefulSet = &appsv1.StatefulSet{

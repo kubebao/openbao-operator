@@ -21,6 +21,7 @@ import (
 	"github.com/kubebao/openbao-operator/internal/platform/resourceownership"
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
+	workloadsvc "github.com/kubebao/openbao-operator/internal/service/workload"
 )
 
 type resizeRestartTarget struct {
@@ -30,21 +31,21 @@ type resizeRestartTarget struct {
 }
 
 // Prefer readers, then the lowest ordinal of an eligible follower.
-func compareResizeOrder(a, b dataClaim) int {
-	if a.reader != b.reader {
-		if a.reader {
+func compareResizeOrder(a, b workloadsvc.DataClaim) int {
+	if a.Reader != b.Reader {
+		if a.Reader {
 			return -1
 		}
 		return 1
 	}
-	return cmp.Or(cmp.Compare(a.ordinal, b.ordinal), cmp.Compare(a.pvc.Name, b.pvc.Name))
+	return cmp.Or(cmp.Compare(a.Ordinal, b.Ordinal), cmp.Compare(a.PVC.Name, b.PVC.Name))
 }
 
 func nextPodNeedingFSResizeRestart(
 	ctx context.Context,
 	reader client.Reader,
 	cluster *openbaov1alpha1.OpenBaoCluster,
-	claims []dataClaim,
+	claims []workloadsvc.DataClaim,
 ) (*resizeRestartTarget, error) {
 	slices.SortFunc(claims, compareResizeOrder)
 	var followerCandidate, leaderCandidate *resizeRestartTarget
@@ -87,9 +88,9 @@ func resizeCandidate(
 	ctx context.Context,
 	reader client.Reader,
 	cluster *openbaov1alpha1.OpenBaoCluster,
-	candidate dataClaim,
+	candidate workloadsvc.DataClaim,
 ) (*resizeRestartTarget, error) {
-	candidatePodName := strings.TrimPrefix(candidate.pvc.Name, constants.VolumeData+"-")
+	candidatePodName := strings.TrimPrefix(candidate.PVC.Name, constants.VolumeData+"-")
 	pod := &corev1.Pod{}
 	if err := reader.Get(ctx, client.ObjectKey{Namespace: cluster.Namespace, Name: candidatePodName}, pod); err != nil {
 		if apierrors.IsNotFound(err) {
@@ -98,7 +99,7 @@ func resizeCandidate(
 		return nil, fmt.Errorf("failed to get pod %s/%s for filesystem resize restart: %w", cluster.Namespace, candidatePodName, err)
 	}
 
-	owner, err := verifyResizeRestartTarget(ctx, reader, cluster, pod, candidate.pvc.Name)
+	owner, err := verifyResizeRestartTarget(ctx, reader, cluster, pod, candidate.PVC.Name)
 	if err != nil {
 		return nil, err
 	}
@@ -108,7 +109,7 @@ func resizeCandidate(
 	if owner.Name == portworkload.StableVoterStatefulSetName(cluster) && pod.Labels[labelOpenBaoRevision] != portworkload.StableVoterRevision(cluster) {
 		return nil, nil
 	}
-	return &resizeRestartTarget{pod: pod, owner: owner, claim: candidate.pvc}, nil
+	return &resizeRestartTarget{pod: pod, owner: owner, claim: candidate.PVC}, nil
 
 }
 
@@ -183,7 +184,7 @@ func (target *resizeRestartTarget) stillPending(ctx context.Context, reader clie
 	if err := reader.Get(ctx, client.ObjectKeyFromObject(target.claim), pvc); err != nil {
 		return false, client.IgnoreNotFound(err)
 	}
-	if pvc.UID != target.claim.UID || !pvcConditionTrue(pvc, corev1.PersistentVolumeClaimFileSystemResizePending) || !resourceownership.HasOwnerProof(pvc, cluster) {
+	if pvc.UID != target.claim.UID || !workloadsvc.FileSystemResizePending(pvc) || !resourceownership.HasOwnerProof(pvc, cluster) {
 		return false, nil
 	}
 	owner := &appsv1.StatefulSet{}

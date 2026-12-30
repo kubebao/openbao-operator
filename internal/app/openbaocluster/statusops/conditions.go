@@ -34,6 +34,7 @@ func applyAllConditions(
 	set(buildBackupCondition(state.BackupInProgress, state.BackupJobName))
 	set(buildUserAccessBootstrapCondition(spec.SelfInit))
 	set(buildStorageConfiguredCondition(spec, state))
+	set(state.voterClaims.readiness(openbaov1alpha1.ConditionVoterStorageReady, spec.Replicas))
 
 	desired := portworkload.DesiredReaders(spec.ReadReplicas)
 	set(buildReadReplicasReadyCondition(desired, state))
@@ -49,6 +50,11 @@ func applyAllConditions(
 	}
 	set(buildReadReplicasAutopilotHealthyCondition(desired, state))
 	set(buildReadReplicaStorageConfiguredCondition(spec, state))
+	if desired > 0 {
+		set(state.readerClaims.readiness(openbaov1alpha1.ConditionReadReplicaStorageReady, desired))
+	} else {
+		meta.RemoveStatusCondition(&status.Conditions, string(openbaov1alpha1.ConditionReadReplicaStorageReady))
+	}
 
 	set(metav1.Condition{
 		Type:    string(openbaov1alpha1.ConditionEtcdEncryptionWarning),

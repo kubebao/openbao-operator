@@ -119,8 +119,8 @@ func TestApplyReadFirstRestartOrdering_AllowsVoterRestartAfterReadPoolConverges(
 }
 
 func TestPVCResizeOrder(t *testing.T) {
-	claim := func(name string, reader bool, n int64) dataClaim {
-		return dataClaim{pvc: &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Name: name}}, reader: reader, ordinal: n}
+	claim := func(name string, reader bool, n int64) workloadsvc.DataClaim {
+		return workloadsvc.DataClaim{PVC: &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Name: name}}, Reader: reader, Ordinal: n}
 	}
 	reader := claim("data-test-read-12", true, 12)
 	first := claim("data-test-2", false, 2)
