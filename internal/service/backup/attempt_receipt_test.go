@@ -437,28 +437,66 @@ func TestUnlockedFailureRequiresValidReceiptWhenPresent(t *testing.T) {
 }
 
 func TestInvalidTerminalReceiptBlocksOnlyItsOwnManualRequest(t *testing.T) {
-	for _, token := range []string{"first-request", "subsequent"} {
-		t.Run(token, func(t *testing.T) {
+	const (
+		first      = "first-request"
+		second     = "subsequent"
+		mismatched = `{"time":"2025-01-15T03:00:00Z","scheduledTime":"2025-01-14T03:00:00Z","nextScheduled":"2025-01-16T03:00:00Z","manualTrigger":"first-request"}`
+	)
+	for _, tc := range []struct {
+		name, raw string
+		unrelated bool
+	}{
+		{name: first, raw: mismatched},
+		{name: second, raw: mismatched, unrelated: true},
+		{name: "token before invalid time", raw: `{"manualTrigger":"first-request","time":"invalid"}`},
+		{name: "token after invalid time", raw: `{"time":"invalid","manualTrigger":"first-request"}`},
+		{name: "wrong timestamp type", raw: `{"nextScheduled":10,"manualTrigger":"first-request"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
 			cluster := newTestClusterWithBackup("receipt-hint", "default")
 			cluster.Status.Initialized = true
 			cluster.Spec.Backup.JWTAuthRole = testBackupJWTAuthRole
+			token := first
+			if tc.unrelated {
+				token = second
+			}
 			cluster.Annotations = map[string]string{constants.AnnotationTriggerBackup: token}
 			job := newBackupJobForCluster(cluster, "backup-receipt-hint-20250115-030000", time.Now().UTC().Add(-time.Hour))
 			job.Status.Failed = 1
-			job.Annotations["kubebao.org/backup-attempt"] = `{"time":"2025-01-15T03:00:00Z","scheduledTime":"2025-01-14T03:00:00Z","nextScheduled":"2025-01-16T03:00:00Z","manualTrigger":"first-request"}`
+			job.Annotations["kubebao.org/backup-attempt"] = tc.raw
 			c := &backupCreateRecorder{Client: newTestClient(t, cluster, job)}
-			_, err := newBackupManager(c).Reconcile(t.Context(), logr.Discard(), cluster)
-			require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(cluster), cluster))
-			if token == "first-request" {
-				require.ErrorContains(t, err, "invalid backup attempt receipt")
-				require.Empty(t, c.submitted)
-				require.Equal(t, token, cluster.Annotations[constants.AnnotationTriggerBackup])
-				require.Empty(t, cluster.Status.Backup.LastHandledManualTrigger)
-			} else {
-				require.NoError(t, err)
-				require.Len(t, c.submitted, 1)
-				require.Equal(t, token, cluster.Status.Backup.LastHandledManualTrigger)
+			key := client.ObjectKeyFromObject(cluster)
+			require.NoError(t, c.Get(ctx, key, cluster))
+			if !tc.unrelated {
+				before := cluster.Status.Backup.DeepCopy()
+				for range 2 {
+					m := newBackupManager(c)
+					recorder := events.NewFakeRecorder(10)
+					m.recorder = recorder
+					_, err := m.Reconcile(ctx, logr.Discard(), cluster)
+					require.NoError(t, c.Get(ctx, key, cluster))
+					require.ErrorContains(t, err, "backup attempt receipt")
+					if tc.name == first {
+						require.ErrorContains(t, err, "invalid backup attempt receipt")
+					}
+					require.Empty(t, c.submitted)
+					require.Equal(t, first, cluster.Annotations[constants.AnnotationTriggerBackup])
+					require.Equal(t, before, cluster.Status.Backup)
+					require.Empty(t, cluster.Status.Backup.LastHandledManualTrigger)
+					require.Empty(t, recorder.Events)
+					require.Nil(t, cluster.Status.OperationLock)
+				}
+				// A malformed terminal Job cannot reserve the next request.
+				cluster.Annotations[constants.AnnotationTriggerBackup] = second
+				require.NoError(t, c.Update(ctx, cluster))
 			}
+			for range 2 {
+				reconcileTerminalBackup(t, c, cluster)
+				require.Len(t, c.submitted, 1)
+				require.Equal(t, second, cluster.Status.Backup.LastHandledManualTrigger)
+			}
+			require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(job), &batchv1.Job{}))
 		})
 	}
 }

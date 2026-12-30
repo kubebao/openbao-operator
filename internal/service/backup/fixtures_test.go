@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/go-logr/logr"
+	"github.com/stretchr/testify/require"
 	batchv1 "k8s.io/api/batch/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -73,6 +74,22 @@ func newTestClusterWithBackup(name, namespace string) *openbaov1alpha1.OpenBaoCl
 			Backup: &openbaov1alpha1.BackupStatus{},
 		},
 	}
+}
+
+func newTerminalSiblingCluster() *openbaov1alpha1.OpenBaoCluster {
+	cluster := newTestClusterWithBackup("terminal-sibling", "default")
+	cluster.Spec.Backup.JWTAuthRole = testBackupJWTAuthRole
+	cluster.Status.Initialized = true
+	cluster.Status.CurrentVersion = cluster.Spec.Version
+	return cluster
+}
+
+func reconcileTerminalBackup(t *testing.T, c client.Client, cluster *openbaov1alpha1.OpenBaoCluster) time.Duration {
+	t.Helper()
+	result, err := newBackupManager(c).Reconcile(t.Context(), logr.Discard(), cluster.DeepCopy())
+	require.NoError(t, err)
+	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(cluster), cluster))
+	return result.RequeueAfter
 }
 
 func reserveTestBackup(cluster *openbaov1alpha1.OpenBaoCluster, name string) {

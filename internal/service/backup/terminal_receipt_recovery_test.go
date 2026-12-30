@@ -8,7 +8,6 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/go-logr/logr"
 	"github.com/stretchr/testify/require"
 	batchv1 "k8s.io/api/batch/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -44,22 +43,6 @@ func TestTerminalSiblingReceiptRecovery(t *testing.T) {
 			}
 		}
 	}
-}
-
-func newTerminalSiblingCluster() *api.OpenBaoCluster {
-	cluster := newTestClusterWithBackup("terminal-sibling", "default")
-	cluster.Spec.Backup.JWTAuthRole = testBackupJWTAuthRole
-	cluster.Status.Initialized = true
-	cluster.Status.CurrentVersion = cluster.Spec.Version
-	return cluster
-}
-
-func reconcileTerminalBackup(t *testing.T, c client.Client, cluster *api.OpenBaoCluster) time.Duration {
-	t.Helper()
-	result, err := newBackupManager(c).Reconcile(t.Context(), logr.Discard(), cluster.DeepCopy())
-	require.NoError(t, err)
-	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(cluster), cluster))
-	return result.RequeueAfter
 }
 
 func testTerminalSiblingReceipt(t *testing.T, scheduleValue string, offset time.Duration, older, failed, reverse bool) {

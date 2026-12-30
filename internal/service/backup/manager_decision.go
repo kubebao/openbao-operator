@@ -58,7 +58,7 @@ func decideBackup(observation backupObservation) backupDecision {
 		kind = backupDecisionFinalize
 	case !observation.configured:
 		kind = backupDecisionIdle
-	case observation.jobs.hasActive:
+	case observation.jobs.activeJob != nil:
 		kind = backupDecisionObserve
 	case observation.jobs.pendingTerminal != nil:
 		kind = backupDecisionFinalize
@@ -96,7 +96,7 @@ func (m *Manager) observeBackup(
 		return backupObservation{}, fmt.Errorf("failed to observe backup Jobs: %w", err)
 	}
 	observation.jobs = jobs
-	if observation.ownsLock || jobs.hasActive || jobs.pendingTerminal != nil {
+	if observation.ownsLock || jobs.activeJob != nil || jobs.pendingTerminal != nil {
 		return observation, nil
 	}
 

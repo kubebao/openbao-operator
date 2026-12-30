@@ -26,7 +26,7 @@ func TestDecideBackup(t *testing.T) {
 			name: "observes active owned operation before configuration",
 			observation: backupObservation{
 				ownsLock: true,
-				jobs:     backupJobObservation{hasActive: true, operationActive: true},
+				jobs:     backupJobObservation{activeJob: &batchv1.Job{}, operationActive: true},
 			},
 			want: backupDecisionObserve,
 		},
@@ -57,7 +57,7 @@ func TestDecideBackup(t *testing.T) {
 			observation: backupObservation{
 				configured: true,
 				due:        true,
-				jobs:       backupJobObservation{hasActive: true},
+				jobs:       backupJobObservation{activeJob: &batchv1.Job{}},
 				blocker:    backupBlockedByRestore,
 			},
 			want: backupDecisionObserve,

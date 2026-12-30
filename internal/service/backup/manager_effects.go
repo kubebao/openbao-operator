@@ -1,6 +1,7 @@
 package backup
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -264,7 +265,7 @@ func (m *Manager) applyFinalizeBackup(
 	metrics *Metrics,
 	observation backupObservation,
 ) (recon.Result, error) {
-	job := observation.jobs.mostRecentTerminal
+	job := cmp.Or(observation.jobs.pendingTerminal, observation.jobs.mostRecentTerminal)
 	if observation.ownsLock {
 		// The controller can stop between acquiring the lock and creating its
 		// Job. An unrelated terminal Job must not prevent lock release.
@@ -274,15 +275,20 @@ func (m *Manager) applyFinalizeBackup(
 			return recon.Result{}, fmt.Errorf("backup Job %s/%s submission is uncertain and the Job is not observable; inspect its outcome before clearing the operation lock",
 				cluster.Namespace, reservation.jobName)
 		}
-	}
-	if !observation.ownsLock && observation.jobs.pendingTerminal != nil {
-		job = observation.jobs.pendingTerminal
-		if blocked, err := m.acquireBackupLock(ctx, logger, cluster, job.Name); err != nil {
+	} else if job != nil {
+		// Invalid terminal evidence cannot reserve an idle cluster or
+		// change its result. An existing reservation still needs recovery.
+		if _, err := decodeBackupAttempt(cluster, job); err != nil {
 			return recon.Result{}, err
-		} else if blocked != nil {
-			return *blocked, nil
 		}
-		observation.ownsLock = true
+		if observation.jobs.pendingTerminal != nil {
+			if blocked, err := m.acquireBackupLock(ctx, logger, cluster, job.Name); err != nil {
+				return recon.Result{}, err
+			} else if blocked != nil {
+				return *blocked, nil
+			}
+			observation.ownsLock = true
+		}
 	}
 	if observation.ownsLock {
 		receipt, err := m.recoverObservedBackup(ctx, logger, cluster, job)
@@ -293,12 +299,6 @@ func (m *Manager) applyFinalizeBackup(
 			if err := m.clearManualTriggerAnnotation(ctx, logger, cluster, receipt.ManualTrigger); err != nil {
 				return recon.Result{}, fmt.Errorf("failed to clear manual backup trigger while finishing owned operation: %w", err)
 			}
-		}
-	} else if job != nil {
-		// Projecting a terminal result without a lock cannot accept a request.
-		// It still requires a valid receipt for a Job that carries one.
-		if _, err := decodeBackupAttempt(cluster, job); err != nil {
-			return recon.Result{}, err
 		}
 	}
 

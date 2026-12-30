@@ -59,7 +59,6 @@ func (m *Manager) hasPreUpgradeBackupJob(ctx context.Context, cluster *openbaov1
 }
 
 type backupJobObservation struct {
-	hasActive          bool
 	activeJob          *batchv1.Job
 	operationJob       *batchv1.Job
 	operationActive    bool
@@ -96,31 +95,38 @@ func (m *Manager) observeBackupJobs(ctx context.Context, cluster *openbaov1alpha
 			observation.operationActive = active
 		}
 		if active {
-			observation.hasActive = true
 			if observation.activeJob == nil || job.CreationTimestamp.Before(&observation.activeJob.CreationTimestamp) ||
 				(job.CreationTimestamp.Equal(&observation.activeJob.CreationTimestamp) && job.Name < observation.activeJob.Name) {
 				observation.activeJob = job.DeepCopy()
 			}
 			continue
 		}
-		if backupTerminalNeedsProcessing(cluster, job) &&
-			(observation.pendingTerminal == nil || job.CreationTimestamp.After(observation.pendingTerminal.CreationTimestamp.Time)) {
+		if backupTerminalNeedsProcessing(cluster, job) && newerTerminalJob(job, observation.pendingTerminal) {
 			observation.pendingTerminal = job.DeepCopy()
 		}
-		if observation.mostRecentTerminal == nil || job.CreationTimestamp.After(observation.mostRecentTerminal.CreationTimestamp.Time) {
+		if newerTerminalJob(job, observation.mostRecentTerminal) {
 			observation.mostRecentTerminal = job.DeepCopy()
 		}
 	}
 	return observation, nil
 }
 
+// Jobs can have the same second-resolution creation time. Break ties by
+// name so list ordering cannot change which result a restart processes.
+func newerTerminalJob(job, previous *batchv1.Job) bool {
+	return previous == nil || job.CreationTimestamp.After(previous.CreationTimestamp.Time) ||
+		(job.CreationTimestamp.Equal(&previous.CreationTimestamp) && job.Name < previous.Name)
+}
+
 // A pending request must recover its retained terminal receipt even when a
 // newer completed backup makes that Job's snapshot outcome stale.
 func backupTerminalNeedsProcessing(cluster *openbaov1alpha1.OpenBaoCluster, job *batchv1.Job) bool {
 	if token := manualTriggerToken(cluster); token != "" {
-		// Select a matching candidate even when its occurrence is invalid.
-		// Recovery must reject that evidence before starting the same token again.
-		var receipt backupAttemptReceipt
+		// An invalid timestamp cannot hide a request token. The full receipt
+		// must still pass validation before the controller accepts the request.
+		var receipt struct {
+			ManualTrigger string `json:"manualTrigger"`
+		}
 		if err := json.Unmarshal([]byte(job.Annotations[backupAttemptAnnotation]), &receipt); err == nil &&
 			receipt.ManualTrigger == token {
 			return true
