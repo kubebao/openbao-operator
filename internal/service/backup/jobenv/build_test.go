@@ -247,3 +247,14 @@ func TestBuildEnvVars_ProviderSpecificBranches(t *testing.T) {
 		}
 	})
 }
+
+func TestLateSnapshotDiscoversAllAcceptedVoters(t *testing.T) {
+	c := &openbaov1alpha1.OpenBaoCluster{}
+	c.Spec.Replicas = 3
+	c.Spec.Backup = &openbaov1alpha1.BackupSchedule{Target: openbaov1alpha1.BackupTarget{Provider: constants.StorageProviderS3}}
+	c.Status.Upgrade = &openbaov1alpha1.UpgradeProgress{ExecutionID: "active", Inputs: &openbaov1alpha1.RollingUpgradeInputs{Replicas: 5}}
+	env := envMap(BuildEnvVars(c, Options{FilenamePrefix: constants.BackupTypePreUpgrade}, ""))
+	if count := env[constants.EnvClusterReplicas]; count != "5" {
+		t.Errorf("leader discovery covers %q voters, want 5", count)
+	}
+}

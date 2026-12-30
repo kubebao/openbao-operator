@@ -2057,3 +2057,30 @@ func boolPtr(b bool) *bool {
 func int32Ptr(v int32) *int32 {
 	return &v
 }
+
+// A queued change must not alter the bytes needed to restore a mounted key.
+func TestRollingConfigStaysOnAcceptedVersion(t *testing.T) {
+	for _, versions := range [][2]string{{"2.6.5", "2.7.0"}, {"2.7.0", "2.6.5"}} {
+		t.Run(versions[0], func(t *testing.T) {
+			c := newMinimalCluster("accepted-tls", "ns")
+			c.Spec.Version = versions[0]
+			c.Spec.Image = "openbao/openbao:" + versions[0]
+			c.Status.CurrentVersion = "2.6.4"
+			infra := InfrastructureDetails{HeadlessServiceName: c.Name, Namespace: c.Namespace, APIPort: 8200, ClusterPort: 8201}
+			published, err := RenderHCL(c, infra)
+			if err != nil {
+				t.Fatal(err)
+			}
+			c.Status.Upgrade = &openbaov1alpha1.UpgradeProgress{ExecutionID: "accepted", TargetVersion: versions[0], Inputs: &openbaov1alpha1.RollingUpgradeInputs{Image: c.Spec.Image, Replicas: c.Spec.Replicas}}
+			c.Spec.Version = versions[1]
+			c.Spec.Image = "openbao/openbao:" + versions[1]
+			recovered, err := RenderHCL(c, infra)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(published) != string(recovered) {
+				t.Error("a queued version changed the mounted configuration")
+			}
+		})
+	}
+}

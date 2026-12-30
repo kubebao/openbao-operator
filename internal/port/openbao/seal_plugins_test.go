@@ -36,3 +36,13 @@ func TestValidateSealPlugins(t *testing.T) {
 	}
 	require.NoError(t, ValidateSealPlugins(nil))
 }
+
+func TestRollingSealUsesAcceptedVersion(t *testing.T) {
+	c := &openbaov1alpha1.OpenBaoCluster{}
+	c.Spec.Unseal = &openbaov1alpha1.UnsealConfig{Type: SealTypeAWSKMS}
+	c.Spec.Version = "2.7.0"
+	c.Status.Upgrade = &openbaov1alpha1.UpgradeProgress{ExecutionID: "active", TargetVersion: "2.6.5", Inputs: &openbaov1alpha1.RollingUpgradeInputs{Replicas: 5}}
+	require.NoError(t, ValidateSealPlugins(c))
+	c.Status.Upgrade.TargetVersion, c.Spec.Version = c.Spec.Version, c.Status.Upgrade.TargetVersion
+	require.ErrorContains(t, ValidateSealPlugins(c), "OpenBao 2.7.0 requires")
+}

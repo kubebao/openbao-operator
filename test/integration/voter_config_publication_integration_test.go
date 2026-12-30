@@ -20,7 +20,15 @@ import (
 )
 
 func TestVoterConfigWaitsForTemplatePublication(t *testing.T) {
-	const oldVersion, newVersion = "2.7.2", "2.7.3"
+	testVoterConfigPublication(t, "2.7.2", "2.7.3", "")
+}
+
+func TestVoterConfigRecoversWhileVersionQueued(t *testing.T) {
+	testVoterConfigPublication(t, "2.6.4", "2.6.5", "2.7.0")
+}
+
+func testVoterConfigPublication(t *testing.T, oldVersion, newVersion, queued string) {
+	t.Helper()
 	ns := newTestNamespace(t)
 	waitForOpenBaoClusterAdmissionPolicies(t, ns)
 	cluster := newMinimalClusterObj(ns, "voters")
@@ -80,10 +88,18 @@ func TestVoterConfigWaitsForTemplatePublication(t *testing.T) {
 	require.NoError(t, k8sClient.Status().Update(ctx, published))
 	updateClusterStatus(t, cluster, func(s *api.OpenBaoClusterStatus) {
 		s.Upgrade = &api.UpgradeProgress{FromVersion: oldVersion, TargetVersion: newVersion, CurrentPartition: 3}
+		if queued != "" {
+			s.Upgrade.ExecutionID = "accepted"
+			s.Upgrade.Inputs = &api.RollingUpgradeInputs{Replicas: 3, Image: cluster.Spec.Image}
+		}
 	})
 
 	// A resource-only edit changes the template but leaves the published HCL reproducible.
 	require.NoError(t, k8sClient.Get(ctx, key, cluster))
+	if queued != "" {
+		cluster.Spec.Version = queued
+		cluster.Spec.Image = "openbao/openbao:" + queued
+	}
 	cluster.Spec.Resources = &corev1.ResourceRequirements{
 		Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("150m")},
 	}
@@ -93,6 +109,12 @@ func TestVoterConfigWaitsForTemplatePublication(t *testing.T) {
 	require.Equal(t, published.Spec.Template, frozen.Spec.Template)
 	require.NotEqual(t, config.UID, restored.UID)
 	require.Equal(t, config.Data, restored.Data)
+	if queued != "" {
+		require.Equal(t, queued, cluster.Spec.Version)
+		require.Equal(t, newVersion, cluster.Status.Upgrade.TargetVersion)
+		require.NotContains(t, voterStartupSource(t, frozen, restored), "tls_auto_reload")
+		return
+	}
 
 	cluster.Spec.Configuration = &api.OpenBaoConfiguration{LogLevel: "debug"}
 	require.NoError(t, k8sClient.Update(ctx, cluster))

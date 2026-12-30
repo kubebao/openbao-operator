@@ -14,6 +14,7 @@ import (
 	portauth "github.com/kubebao/openbao-operator/internal/port/auth"
 	"github.com/kubebao/openbao-operator/internal/port/initmanager"
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 	"github.com/zclconf/go-cty/cty"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 )
@@ -112,7 +113,7 @@ func validateSelfInitRequestVersion(cluster *openbaov1alpha1.OpenBaoCluster) err
 		if len(request.Headers) == 0 && request.When == nil && len(request.DataFrom) == 0 {
 			continue
 		}
-		supported, err := platformsemver.AtLeast(cluster.Spec.Version, 2, 6, 0)
+		supported, err := platformsemver.AtLeast(portworkload.RollingInputsFor(cluster).Version, 2, 6, 0)
 		if err != nil {
 			return fmt.Errorf("validate self-init request version: %w", err)
 		}

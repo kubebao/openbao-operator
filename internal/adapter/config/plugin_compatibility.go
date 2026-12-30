@@ -16,11 +16,7 @@ func validatePluginVersionCompatibility(cluster *openbaov1alpha1.OpenBaoCluster)
 	if len(cluster.Spec.Plugins) == 0 {
 		return nil
 	}
-	versions := []string{cluster.Spec.Version}
-	if cluster.Status.CurrentVersion != "" {
-		versions = append(versions, cluster.Status.CurrentVersion)
-	}
-	for _, version := range versions {
+	for _, version := range configVersions(cluster) {
 		modern, err := platformsemver.AtLeast(version, 2, 7, 0)
 		if err != nil {
 			return fmt.Errorf("validate plugin compatibility: %w", err)

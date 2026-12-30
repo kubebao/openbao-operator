@@ -42,7 +42,10 @@ func TestStatefulSet_TLSReloadWatcherByVersion(t *testing.T) {
 		version     string
 		mode        openbaov1alpha1.TLSMode
 		wantWatcher bool
+		accepted    string
 	}{
+		{name: "queued native reload", version: "2.7.0", accepted: "2.6.5", wantWatcher: true},
+		{name: "queued downgrade", version: "2.6.5", accepted: "2.7.0"},
 		{name: "wrapper before 2.7", version: "2.6.3", wantWatcher: true},
 		{name: "native operator managed", version: "2.7.0"},
 		{name: "native external", version: "2.7.0", mode: openbaov1alpha1.TLSModeExternal},
@@ -55,6 +58,12 @@ func TestStatefulSet_TLSReloadWatcherByVersion(t *testing.T) {
 			cluster.Spec.Version = tt.version
 			cluster.Spec.Image = "openbao/openbao:" + tt.version
 			cluster.Spec.TLS.Mode = tt.mode
+			if tt.accepted != "" {
+				cluster.Status.Upgrade = &openbaov1alpha1.UpgradeProgress{
+					ExecutionID: "accepted", TargetVersion: tt.accepted,
+					Inputs: &openbaov1alpha1.RollingUpgradeInputs{Replicas: cluster.Spec.Replicas, Image: "openbao/openbao:" + tt.accepted},
+				}
+			}
 			if tt.mode == openbaov1alpha1.TLSModeACME {
 				cluster.Spec.TLS.ACME = &openbaov1alpha1.ACMEConfig{
 					DirectoryURL: "https://acme.example.com/directory", Domains: []string{"bao.example.com"},

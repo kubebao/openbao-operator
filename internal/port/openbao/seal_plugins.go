@@ -6,6 +6,7 @@ import (
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	platformsemver "github.com/kubebao/openbao-operator/internal/platform/semver"
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 )
 
 // ValidateSealPlugins rejects removed built-in seals before a workload or upgrade
@@ -21,7 +22,8 @@ func ValidateSealPlugins(cluster *openbaov1alpha1.OpenBaoCluster) error {
 	default:
 		return nil
 	}
-	version, err := platformsemver.Parse(cluster.Spec.Version)
+	target := portworkload.RollingInputsFor(cluster).Version
+	version, err := platformsemver.Parse(target)
 	if err != nil {
 		return fmt.Errorf("validate seal compatibility: %w", err)
 	}
@@ -35,5 +37,5 @@ func ValidateSealPlugins(cluster *openbaov1alpha1.OpenBaoCluster) error {
 		}
 	}
 	return fmt.Errorf("OpenBao %s requires a spec.plugins entry with type %q and name %q for spec.unseal.type=%q; "+
-		"install the external KMS plugin before upgrading", cluster.Spec.Version, SealTypeKMSPlugin, sealType, sealType)
+		"install the external KMS plugin before upgrading", target, SealTypeKMSPlugin, sealType, sealType)
 }

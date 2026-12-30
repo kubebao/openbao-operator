@@ -17,6 +17,7 @@ import (
 	operatorerrors "github.com/kubebao/openbao-operator/internal/platform/errors"
 	portauth "github.com/kubebao/openbao-operator/internal/port/auth"
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 )
 
 func buildUpgradeExecutorJob(
@@ -133,10 +134,14 @@ func buildUpgradeExecutorEnv(
 	clientConfig portopenbao.ClientConfig,
 	tlsTrust portopenbao.TrustBundleSource,
 ) []corev1.EnvVar {
+	replicas := BlueGreenTargetReplicas(cluster)
+	if action == ExecutorActionRollingStepDownLeader {
+		replicas = portworkload.RollingVoters(cluster, nil)
+	}
 	env := []corev1.EnvVar{
 		{Name: constants.EnvClusterNamespace, Value: cluster.Namespace},
 		{Name: constants.EnvClusterName, Value: cluster.Name},
-		{Name: constants.EnvClusterReplicas, Value: fmt.Sprintf("%d", BlueGreenTargetReplicas(cluster))},
+		{Name: constants.EnvClusterReplicas, Value: fmt.Sprintf("%d", replicas)},
 		{Name: constants.EnvUpgradeAction, Value: string(action)},
 		{Name: constants.EnvUpgradeJWTAuthRole, Value: jwtRole},
 		{

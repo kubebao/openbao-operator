@@ -60,3 +60,17 @@ func TestRecoveryBoundaryFollowsMembership(t *testing.T) {
 		require.Equal(t, want, RecoveryForPhase(phase), "%s", phase)
 	}
 }
+
+func TestRollingExecutorDiscoversAllAcceptedVoters(t *testing.T) {
+	c := &openbaov1alpha1.OpenBaoCluster{}
+	c.Spec.Replicas = 3
+	c.Status.Upgrade = &openbaov1alpha1.UpgradeProgress{ExecutionID: "active", Inputs: &openbaov1alpha1.RollingUpgradeInputs{Replicas: 5}}
+	variables := buildUpgradeExecutorEnv(c, ExecutorActionRollingStepDownLeader, "upgrade", "", "", portopenbao.ClientConfig{}, portopenbao.TrustBundleSource{})
+	for _, v := range variables {
+		if v.Name == constants.EnvClusterReplicas {
+			require.Equal(t, "5", v.Value)
+			return
+		}
+	}
+	t.Fatal("missing voter count for leader discovery")
+}

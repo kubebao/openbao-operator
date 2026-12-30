@@ -33,11 +33,7 @@ func validateAzureKeyVaultAuthMethod(cluster *openbaov1alpha1.OpenBaoCluster) er
 	if cluster.Spec.Unseal.AzureKeyVault.AuthMethod == "" {
 		field = "spec.unseal.azureKeyVault.workloadIdentity"
 	}
-	versions := []string{cluster.Spec.Version}
-	if cluster.Status.CurrentVersion != "" {
-		versions = append(versions, cluster.Status.CurrentVersion)
-	}
-	for _, version := range versions {
+	for _, version := range configVersions(cluster) {
 		supported, err := platformsemver.AtLeast(version, 2, 6, 0)
 		if err != nil {
 			return fmt.Errorf("validate Azure Key Vault auth method version: %w", err)

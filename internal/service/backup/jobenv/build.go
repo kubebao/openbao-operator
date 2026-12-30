@@ -11,6 +11,7 @@ import (
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	portauth "github.com/kubebao/openbao-operator/internal/port/auth"
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 )
 
 // Options configures backup job environment variable construction.
@@ -40,7 +41,7 @@ func BuildEnvVars(cluster *openbaov1alpha1.OpenBaoCluster, opts Options, tokenFi
 		{Name: constants.EnvClusterNamespace, Value: cluster.Namespace},
 		{Name: constants.EnvClusterName, Value: cluster.Name},
 		{Name: constants.EnvStatefulSetName, Value: statefulSetName},
-		{Name: constants.EnvClusterReplicas, Value: fmt.Sprintf("%d", cluster.Spec.Replicas)},
+		{Name: constants.EnvClusterReplicas, Value: fmt.Sprintf("%d", portworkload.RollingVoters(cluster, nil))},
 		{Name: constants.EnvBackupProvider, Value: destination.Provider},
 		{Name: constants.EnvBackupEndpoint, Value: destination.Endpoint},
 		{Name: constants.EnvBackupBucket, Value: destination.Bucket},

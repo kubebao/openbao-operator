@@ -11,6 +11,7 @@ import (
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	platformsemver "github.com/kubebao/openbao-operator/internal/platform/semver"
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 )
 
 const (
@@ -266,7 +267,8 @@ func validateConfigVersionCompatibility(cluster *openbaov1alpha1.OpenBaoCluster)
 		return nil
 	}
 
-	ok, err := openBaoVersionAtLeast(cluster.Spec.Version, 2, 5, 0)
+	target := portworkload.RollingInputsFor(cluster).Version
+	ok, err := openBaoVersionAtLeast(target, 2, 5, 0)
 	if err != nil {
 		return fmt.Errorf("failed to validate config version compatibility: %w", err)
 	}
@@ -274,7 +276,17 @@ func validateConfigVersionCompatibility(cluster *openbaov1alpha1.OpenBaoCluster)
 		return nil
 	}
 
-	return fmt.Errorf("spec.configuration.plugin.{autoDownload,autoRegister,downloadBehavior} requires OpenBao >= 2.5.0 (spec.version=%q)", cluster.Spec.Version)
+	return fmt.Errorf("spec.configuration.plugin.{autoDownload,autoRegister,downloadBehavior} requires OpenBao >= 2.5.0 (spec.version=%q)", target)
+}
+
+// Both the accepted target and the serving version must be able to
+// read settings that reach every voter during a rolling upgrade.
+func configVersions(cluster *openbaov1alpha1.OpenBaoCluster) []string {
+	target := portworkload.RollingInputsFor(cluster).Version
+	if current := cluster.Status.CurrentVersion; current != "" && current != target {
+		return []string{target, current}
+	}
+	return []string{target}
 }
 
 func validateMetricsOnlyListenerCompatibility(cluster *openbaov1alpha1.OpenBaoCluster) error {
@@ -294,7 +306,8 @@ func validateMetricsOnlyListenerCompatibility(cluster *openbaov1alpha1.OpenBaoCl
 		return nil
 	}
 
-	ok, err := openBaoVersionAtLeast(cluster.Spec.Version, 2, 5, 0)
+	target := portworkload.RollingInputsFor(cluster).Version
+	ok, err := openBaoVersionAtLeast(target, 2, 5, 0)
 	if err != nil {
 		return fmt.Errorf("failed to validate metrics-only listener version compatibility: %w", err)
 	}
@@ -302,7 +315,7 @@ func validateMetricsOnlyListenerCompatibility(cluster *openbaov1alpha1.OpenBaoCl
 		return nil
 	}
 
-	return fmt.Errorf("spec.observability.metrics.metricsOnlyListener requires OpenBao >= 2.5.0 (spec.version=%q)", cluster.Spec.Version)
+	return fmt.Errorf("spec.observability.metrics.metricsOnlyListener requires OpenBao >= 2.5.0 (spec.version=%q)", target)
 }
 
 func openBaoVersionAtLeast(version string, wantMajor, wantMinor, wantPatch int) (bool, error) {

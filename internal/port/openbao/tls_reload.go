@@ -3,6 +3,7 @@ package openbao
 import (
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	platformsemver "github.com/kubebao/openbao-operator/internal/platform/semver"
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 )
 
 // NativeTLSAutoReloadInterval retains the wrapper's 10-second polling interval.
@@ -15,6 +16,6 @@ func UsesNativeTLSAutoReload(cluster *openbaov1alpha1.OpenBaoCluster) bool {
 		return false
 	}
 
-	supported, err := platformsemver.AtLeast(cluster.Spec.Version, 2, 7, 0)
+	supported, err := platformsemver.AtLeast(portworkload.RollingInputsFor(cluster).Version, 2, 7, 0)
 	return err == nil && supported
 }
