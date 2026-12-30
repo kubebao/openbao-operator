@@ -94,8 +94,17 @@ func TestManualBackupTriggerByteBudget(t *testing.T) {
 }
 
 func TestBackupUncertainCreateKeepsLockAndRequest(t *testing.T) {
-	for _, outcome := range []string{"committed", "not-committed", "forbidden"} {
-		t.Run(outcome, func(t *testing.T) {
+	for _, tc := range []struct {
+		name                           string
+		committed, forbidden, replaced bool
+	}{
+		{name: "committed", committed: true},
+		{name: "not-committed"},
+		{name: "forbidden", forbidden: true},
+		{name: "committed after replacement", committed: true, replaced: true},
+		{name: "not committed after replacement", replaced: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			cluster := newTestClusterWithBackup("uncertain-create", "default")
 			cluster.Spec.Backup.JWTAuthRole = testBackupJWTAuthRole
 			cluster.Status.Initialized = true
@@ -103,16 +112,29 @@ func TestBackupUncertainCreateKeepsLockAndRequest(t *testing.T) {
 			cluster.Annotations = map[string]string{constants.AnnotationTriggerBackup: "pending-request"}
 			base := newTestClient(t, cluster)
 			creates := 0
+			expectedPending := "pending-request"
 			c := interceptor.NewClient(base.(client.WithWatch), interceptor.Funcs{
 				Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
 					if _, ok := obj.(*batchv1.Job); !ok {
 						return c.Create(ctx, obj, opts...)
 					}
 					creates++
-					if outcome == "forbidden" {
+					if tc.replaced {
+						// Interleave after the intent write, before the API receives Create.
+						var live api.OpenBaoCluster
+						require.NoError(t, base.Get(ctx, client.ObjectKeyFromObject(cluster), &live))
+						require.Equal(t, &api.BackupOperationState{JobName: obj.GetName(), Submitting: true}, live.Status.ControllerState.Backup)
+						var receipt map[string]any
+						require.NoError(t, json.Unmarshal([]byte(obj.GetAnnotations()["kubebao.org/backup-attempt"]), &receipt))
+						require.Equal(t, "pending-request", receipt["manualTrigger"])
+						expectedPending = "replacement-request"
+						live.Annotations[constants.AnnotationTriggerBackup] = expectedPending
+						require.NoError(t, base.Update(ctx, &live))
+					}
+					if tc.forbidden {
 						return apierrors.NewForbidden(schema.GroupResource{Group: "batch", Resource: "jobs"}, obj.GetName(), nil)
 					}
-					if outcome == "committed" {
+					if tc.committed {
 						obj.SetUID(types.UID("committed-job-uid"))
 						if err := c.Create(ctx, obj, opts...); err != nil {
 							return err
@@ -125,24 +147,33 @@ func TestBackupUncertainCreateKeepsLockAndRequest(t *testing.T) {
 			require.Error(t, err)
 			var stored api.OpenBaoCluster
 			require.NoError(t, base.Get(t.Context(), client.ObjectKeyFromObject(cluster), &stored))
-			require.Equal(t, "pending-request", stored.Annotations[constants.AnnotationTriggerBackup])
+			require.Equal(t, expectedPending, stored.Annotations[constants.AnnotationTriggerBackup])
 			require.Empty(t, stored.Status.Backup.LastHandledManualTrigger)
-			if outcome == "forbidden" {
+			if tc.forbidden {
 				require.Nil(t, stored.Status.OperationLock)
 				return
 			}
 			require.NotNil(t, stored.Status.OperationLock)
 			_, err = newBackupManager(c).Reconcile(t.Context(), logr.Discard(), &stored)
-			if outcome == "committed" {
+			if tc.committed {
 				require.NoError(t, err)
 				require.NoError(t, base.Get(t.Context(), client.ObjectKeyFromObject(cluster), &stored))
 				require.Equal(t, "pending-request", stored.Status.Backup.LastHandledManualTrigger)
-				require.Empty(t, stored.Annotations[constants.AnnotationTriggerBackup])
+				if tc.replaced {
+					require.Equal(t, "replacement-request", stored.Annotations[constants.AnnotationTriggerBackup])
+				} else {
+					require.Empty(t, stored.Annotations[constants.AnnotationTriggerBackup])
+				}
+				var jobs batchv1.JobList
+				require.NoError(t, base.List(t.Context(), &jobs))
+				require.Len(t, jobs.Items, 1)
+				require.Equal(t, types.UID("committed-job-uid"), jobs.Items[0].UID)
 			} else {
 				require.Error(t, err)
 				require.NoError(t, base.Get(t.Context(), client.ObjectKeyFromObject(cluster), &stored))
 				require.NotNil(t, stored.Status.OperationLock)
-				require.Equal(t, "pending-request", stored.Annotations[constants.AnnotationTriggerBackup])
+				require.True(t, stored.Status.ControllerState.Backup.Submitting)
+				require.Equal(t, expectedPending, stored.Annotations[constants.AnnotationTriggerBackup])
 			}
 			require.Equal(t, 1, creates, "an uncertain submission must not authorize another Create")
 		})

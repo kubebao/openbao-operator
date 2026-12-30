@@ -101,7 +101,7 @@ func backupJobReserved(cluster *api.OpenBaoCluster, jobName string) bool {
 	return heldBackupReservation(cluster).phaseFor(jobName) == backupReserved
 }
 
-var errBackupSubmissionBlocked = errors.New("backup target is deleting, paused or held for restore")
+var errBackupSubmissionBlocked = errors.New("backup submission is no longer authorized")
 
 type uncertainBackupSubmissionError struct {
 	cause error
@@ -125,7 +125,7 @@ func backupSubmissionUncertain(err error) bool {
 
 // markBackupSubmission changes a reservation into submission intent. The
 // optimistic patch checks the target and reservation together on each retry.
-func (m *Manager) markBackupSubmission(ctx context.Context, cluster *api.OpenBaoCluster, name, target string) error {
+func (m *Manager) markBackupSubmission(ctx context.Context, cluster *api.OpenBaoCluster, name, target, manualTrigger string) error {
 	expected := backupReservation{jobName: name, phase: backupReserved}
 	return opslifecycle.AcquireWithReader(ctx, m.reader, m.client, cluster, backupOperationLock, opslifecycle.AcquireOptions{
 		Message: backupSubmissionMessage(name), Backup: &api.BackupOperationState{JobName: name, Submitting: true},
@@ -134,6 +134,11 @@ func (m *Manager) markBackupSubmission(ctx context.Context, cluster *api.OpenBao
 				return err
 			}
 			if live.DeletionTimestamp != nil || live.Spec.Paused || live.Annotations[constants.AnnotationRestoreHold] != "" {
+				return errBackupSubmissionBlocked
+			}
+			// A reservation does not commit a manual request. Check the token
+			// encoded in the prepared Job on every retry of the intent write.
+			if manualTrigger != "" && manualTriggerToken(live) != manualTrigger {
 				return errBackupSubmissionBlocked
 			}
 			// A status change can invalidate the serving identity at the same generation.

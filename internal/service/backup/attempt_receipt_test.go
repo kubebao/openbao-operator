@@ -11,6 +11,7 @@ import (
 	batchv1 "k8s.io/api/batch/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/tools/events"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	api "github.com/kubebao/openbao-operator/api/v1alpha1"
@@ -147,13 +148,18 @@ func TestRecordBackupAttemptRejectsStaleSourceOrOperation(t *testing.T) {
 
 func TestBackupRecoveryDistinguishesMissingAndMalformedReceipt(t *testing.T) {
 	for _, tc := range []struct {
-		name                string
-		terminal, malformed bool
+		name                 string
+		terminal, submitting bool
+		receipt              *string
 	}{
 		{name: "active legacy"},
-		{name: "active corrupt", malformed: true},
+		{name: "active corrupt", receipt: ptr.To("{")},
 		{name: "terminal legacy", terminal: true},
-		{name: "terminal corrupt", terminal: true, malformed: true},
+		{name: "terminal corrupt", terminal: true, receipt: ptr.To("{")},
+		{name: "active empty receipt", receipt: ptr.To("")},
+		{name: "terminal empty receipt", terminal: true, receipt: ptr.To("")},
+		{name: "observed legacy submission", submitting: true},
+		{name: "observed submission with empty receipt", submitting: true, receipt: ptr.To("")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
@@ -163,13 +169,17 @@ func TestBackupRecoveryDistinguishesMissingAndMalformedReceipt(t *testing.T) {
 			cluster.Status.Backup.NextScheduledBackup = ptrToTime(due)
 			job := newBackupJobForCluster(cluster, "backup-due-recovery-20250115-030000", due)
 			reserveTestBackup(cluster, job.Name)
+			if tc.submitting {
+				cluster.Status.ControllerState = &api.ClusterControllerState{Backup: &api.BackupOperationState{JobName: job.Name, Submitting: true}}
+				cluster.Status.OperationLock.Message = "submitting backup job " + job.Name
+			}
+			if tc.receipt != nil {
+				job.Annotations["kubebao.org/backup-attempt"] = *tc.receipt
+			}
 			if tc.terminal {
 				job.Status.Failed = 1
 			} else {
 				job.Status.Active = 1
-			}
-			if tc.malformed {
-				job.Annotations["kubebao.org/backup-attempt"] = "{"
 			}
 			c := newTestClient(t, cluster, job)
 			var before api.OpenBaoCluster
@@ -179,10 +189,18 @@ func TestBackupRecoveryDistinguishesMissingAndMalformedReceipt(t *testing.T) {
 			require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(cluster), &stored))
 			require.Equal(t, "pending", stored.Annotations[constants.AnnotationTriggerBackup])
 			require.Empty(t, stored.Status.Backup.LastHandledManualTrigger)
-			if tc.malformed {
+			if tc.submitting {
+				// Observing the owned Job resolves submission even if the receipt is bad.
+				require.NotNil(t, stored.Status.OperationLock)
+				require.Equal(t, "backup job "+job.Name, stored.Status.OperationLock.Message)
+				require.Equal(t, &api.BackupOperationState{JobName: job.Name}, stored.Status.ControllerState.Backup)
+			}
+			if tc.receipt != nil {
 				require.ErrorContains(t, err, "decode backup attempt receipt")
 				require.Equal(t, before.Status.Backup, stored.Status.Backup)
-				require.Equal(t, before.Status.OperationLock, stored.Status.OperationLock)
+				if !tc.submitting {
+					require.Equal(t, before.Status.OperationLock, stored.Status.OperationLock)
+				}
 				return
 			}
 			require.NoError(t, err)
@@ -361,4 +379,86 @@ func stampTestBackupReceipt(t *testing.T, job *batchv1.Job, receipt backupAttemp
 	raw, err := json.Marshal(receipt)
 	require.NoError(t, err)
 	job.Annotations[backupAttemptAnnotation] = string(raw)
+}
+
+func TestUnlockedFailureRequiresValidReceiptWhenPresent(t *testing.T) {
+	for _, tc := range []struct {
+		name, raw       string
+		present, reject bool
+	}{
+		{name: "legacy"},
+		{name: "empty", present: true, reject: true},
+		{name: "malformed", raw: "{", present: true, reject: true},
+		{name: "different scheduled occurrence", raw: `{"time":"2025-01-15T03:00:00Z","scheduledTime":"2025-01-14T03:00:00Z","nextScheduled":"2025-01-16T03:00:00Z"}`, present: true, reject: true},
+		{name: "matching", raw: `{"time":"2025-01-15T03:00:00Z","scheduledTime":"2025-01-15T03:00:00Z","nextScheduled":"2025-01-16T03:00:00Z","manualTrigger":"older"}`, present: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cluster := newTestClusterWithBackup("projection", "default")
+			cluster.Status.Initialized = true
+			cluster.Spec.Backup.JWTAuthRole = testBackupJWTAuthRole
+			now := time.Now().UTC()
+			// A persisted occurrence for the 03:00 UTC schedule avoids a schedule write.
+			next := now.Truncate(24 * time.Hour).Add(3 * time.Hour)
+			if !next.After(now) {
+				next = next.Add(24 * time.Hour)
+			}
+			cluster.Status.Backup.NextScheduledBackup = ptrToTime(next)
+			cluster.Status.Backup.LastHandledManualTrigger = "prior"
+			job := newBackupJobForCluster(cluster, "backup-projection-20250115-030000", time.Now().UTC().Truncate(time.Second))
+			job.Status.Failed = 1
+			if tc.present {
+				job.Annotations["kubebao.org/backup-attempt"] = tc.raw
+			}
+			c := &backupCreateRecorder{Client: newTestClient(t, cluster, job)}
+			var before api.OpenBaoCluster
+			key := client.ObjectKeyFromObject(cluster)
+			require.NoError(t, c.Get(t.Context(), key, &before))
+			for range 2 {
+				m := newBackupManager(c)
+				recorder := events.NewFakeRecorder(10)
+				m.recorder = recorder
+				_, err := m.Reconcile(t.Context(), logr.Discard(), cluster)
+				require.NoError(t, c.Get(t.Context(), key, cluster))
+				require.Empty(t, c.submitted)
+				require.Nil(t, cluster.Status.OperationLock)
+				require.Equal(t, "prior", cluster.Status.Backup.LastHandledManualTrigger)
+				if tc.reject {
+					require.ErrorContains(t, err, "backup attempt receipt")
+					require.Equal(t, before.Status.Backup, cluster.Status.Backup)
+					require.Empty(t, recorder.Events)
+				} else {
+					require.NoError(t, err)
+					require.EqualValues(t, 1, cluster.Status.Backup.ConsecutiveFailures)
+					require.NotNil(t, cluster.Status.Backup.LastFailureTime)
+				}
+			}
+		})
+	}
+}
+
+func TestInvalidTerminalReceiptBlocksOnlyItsOwnManualRequest(t *testing.T) {
+	for _, token := range []string{"first-request", "subsequent"} {
+		t.Run(token, func(t *testing.T) {
+			cluster := newTestClusterWithBackup("receipt-hint", "default")
+			cluster.Status.Initialized = true
+			cluster.Spec.Backup.JWTAuthRole = testBackupJWTAuthRole
+			cluster.Annotations = map[string]string{constants.AnnotationTriggerBackup: token}
+			job := newBackupJobForCluster(cluster, "backup-receipt-hint-20250115-030000", time.Now().UTC().Add(-time.Hour))
+			job.Status.Failed = 1
+			job.Annotations["kubebao.org/backup-attempt"] = `{"time":"2025-01-15T03:00:00Z","scheduledTime":"2025-01-14T03:00:00Z","nextScheduled":"2025-01-16T03:00:00Z","manualTrigger":"first-request"}`
+			c := &backupCreateRecorder{Client: newTestClient(t, cluster, job)}
+			_, err := newBackupManager(c).Reconcile(t.Context(), logr.Discard(), cluster)
+			require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(cluster), cluster))
+			if token == "first-request" {
+				require.ErrorContains(t, err, "invalid backup attempt receipt")
+				require.Empty(t, c.submitted)
+				require.Equal(t, token, cluster.Annotations[constants.AnnotationTriggerBackup])
+				require.Empty(t, cluster.Status.Backup.LastHandledManualTrigger)
+			} else {
+				require.NoError(t, err)
+				require.Len(t, c.submitted, 1)
+				require.Equal(t, token, cluster.Status.Backup.LastHandledManualTrigger)
+			}
+		})
+	}
 }

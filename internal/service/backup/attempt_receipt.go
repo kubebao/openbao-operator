@@ -25,6 +25,25 @@ type backupAttemptReceipt struct {
 	ManualTrigger string    `json:"manualTrigger,omitempty"`
 }
 
+// A legacy Job has no receipt. An empty annotation is present but invalid.
+func decodeBackupAttempt(cluster *api.OpenBaoCluster, job *batchv1.Job) (*backupAttemptReceipt, error) {
+	raw, present := job.Annotations[backupAttemptAnnotation]
+	if !present {
+		// Older operator versions did not write receipts. Keep their Jobs
+		// observable without inventing an acknowledgement for a newer request.
+		return nil, nil
+	}
+	var receipt backupAttemptReceipt
+	if err := json.Unmarshal([]byte(raw), &receipt); err != nil {
+		return nil, fmt.Errorf("decode backup attempt receipt for Job %s/%s: %w", job.Namespace, job.Name, err)
+	}
+	if receipt.Time.IsZero() || receipt.ScheduledTime.IsZero() || !receipt.NextScheduled.After(receipt.ScheduledTime) ||
+		job.Name != backupJobName(cluster, receipt.ScheduledTime) {
+		return nil, fmt.Errorf("invalid backup attempt receipt for Job %s/%s", job.Namespace, job.Name)
+	}
+	return &receipt, nil
+}
+
 func (m *Manager) recoverBackupAttempt(
 	ctx context.Context, logger logr.Logger, cluster *api.OpenBaoCluster, observed *batchv1.Job,
 ) (*backupAttemptReceipt, error) {
@@ -51,24 +70,14 @@ func (m *Manager) recoverBackupAttempt(
 	if err := m.observeBackupSubmission(ctx, cluster, job.Name); err != nil {
 		return nil, err
 	}
-	raw := job.Annotations[backupAttemptAnnotation]
-	if raw == "" {
-		// Older operator versions did not write receipts. Keep their Jobs
-		// observable without inventing an acknowledgement for a newer request.
-		return nil, nil
-	}
-	var receipt backupAttemptReceipt
-	if err := json.Unmarshal([]byte(raw), &receipt); err != nil {
-		return nil, fmt.Errorf("decode backup attempt receipt for Job %s/%s: %w", job.Namespace, job.Name, err)
-	}
-	if receipt.Time.IsZero() || receipt.ScheduledTime.IsZero() || !receipt.NextScheduled.After(receipt.ScheduledTime) ||
-		job.Name != backupJobName(cluster, receipt.ScheduledTime) {
-		return nil, fmt.Errorf("invalid backup attempt receipt for Job %s/%s", job.Namespace, job.Name)
+	receipt, err := decodeBackupAttempt(cluster, job)
+	if err != nil || receipt == nil {
+		return nil, err
 	}
 	if !backupJobReserved(cluster, job.Name) {
 		return nil, fmt.Errorf("backup attempt Job %s/%s does not match the held operation", job.Namespace, job.Name)
 	}
-	update, err := m.recordBackupAttempt(ctx, cluster, receipt)
+	update, err := m.recordBackupAttempt(ctx, cluster, *receipt)
 	if err != nil {
 		return nil, fmt.Errorf("record backup attempt receipt for Job %s/%s: %w", job.Namespace, job.Name, err)
 	}
@@ -81,7 +90,7 @@ func (m *Manager) recoverBackupAttempt(
 		m.emitNormalEvent(cluster, ReasonBackupStarted, "Backup started for schedule %s",
 			receipt.ScheduledTime.UTC().Format(time.RFC3339))
 	}
-	return &receipt, nil
+	return receipt, nil
 }
 
 // Observed active and terminal Jobs share the same recovery rule. Creation

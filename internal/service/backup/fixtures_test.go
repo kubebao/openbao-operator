@@ -1,6 +1,7 @@
 package backup
 
 import (
+	"context"
 	"maps"
 	"sync"
 	"testing"
@@ -154,4 +155,16 @@ func ptrToTime(value time.Time) *metav1.Time {
 
 func testBackupAttempt(now time.Time) backupAttemptReceipt {
 	return backupAttemptReceipt{Time: now, ScheduledTime: now, NextScheduled: now.Add(24 * time.Hour)}
+}
+
+type backupCreateRecorder struct {
+	client.Client
+	submitted []client.ObjectKey
+}
+
+func (c *backupCreateRecorder) Create(ctx context.Context, obj client.Object, opts ...client.CreateOption) error {
+	if _, ok := obj.(*batchv1.Job); ok {
+		c.submitted = append(c.submitted, client.ObjectKeyFromObject(obj))
+	}
+	return c.Client.Create(ctx, obj, opts...)
 }

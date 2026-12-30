@@ -135,18 +135,6 @@ func TestApplyBackupDecision_RefreshesScheduleWithoutReplacingHistory(t *testing
 	}
 }
 
-type scheduleClient struct {
-	client.Client
-	submitted []client.ObjectKey
-}
-
-func (c *scheduleClient) Create(ctx context.Context, obj client.Object, opts ...client.CreateOption) error {
-	if _, ok := obj.(*batchv1.Job); ok {
-		c.submitted = append(c.submitted, client.ObjectKeyFromObject(obj))
-	}
-	return c.Client.Create(ctx, obj, opts...)
-}
-
 func TestApplyBackupDecision_ConcurrentScheduleChangePreventsStaleCreate(t *testing.T) {
 	now := time.Date(2026, 10, 23, 12, 15, 0, 0, time.UTC)
 	for _, change := range []string{"cron", "deadline", "backup removed", "cluster replaced"} {
@@ -170,7 +158,7 @@ func TestApplyBackupDecision_ConcurrentScheduleChangePreventsStaleCreate(t *test
 			case "cluster replaced":
 				stored.UID = "replacement-uid"
 			}
-			k8sClient := &scheduleClient{Client: newTestClient(t, stored)}
+			k8sClient := &backupCreateRecorder{Client: newTestClient(t, stored)}
 			manager := newBackupManager(k8sClient)
 			before := observed.DeepCopy()
 			decision := decideBackup(backupObservation{
@@ -227,7 +215,7 @@ func TestApplyBackupDecision_NewerReadBackDeadlinePreventsStaleCreate(t *testing
 			cluster.Spec.Backup.JWTAuthRole = testBackupJWTAuthRole
 			cluster.Annotations = map[string]string{constants.AnnotationTriggerBackup: "request-1"}
 			cluster.Status.Backup.NextScheduledBackup = ptrToTime(now.Add(time.Hour))
-			c := &scheduleClient{Client: newTestClient(t, cluster)}
+			c := &backupCreateRecorder{Client: newTestClient(t, cluster)}
 			manager := newBackupManager(c)
 			mutator := manager.adminOpsMutator
 			readBack := false

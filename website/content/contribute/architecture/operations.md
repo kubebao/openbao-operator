@@ -28,7 +28,6 @@ verifiedBy:
   - internal/service/backup/manager_execution_test.go
   - internal/service/backup/job_reservation.go
   - internal/service/backup/job_reservation_test.go
-  - internal/service/backup/job_submission.go
   - internal/service/backup/attempt_receipt.go
   - test/integration/backup_submission_test.go
   - internal/service/backup/retention_reservation.go

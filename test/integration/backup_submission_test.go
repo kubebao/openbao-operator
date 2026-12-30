@@ -14,6 +14,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/tools/events"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
@@ -32,6 +33,19 @@ func clusterStatusDelta(t *testing.T, patch client.Patch, obj client.Object) api
 	return delta.Status
 }
 
+func editSubmissionAnnotation(key, value string) func(*testing.T, *api.OpenBaoCluster) {
+	return func(t *testing.T, c *api.OpenBaoCluster) {
+		t.Helper()
+		before := c.DeepCopy()
+		if value == "" {
+			delete(c.Annotations, key)
+		} else {
+			c.Annotations[key] = value
+		}
+		require.NoError(t, k8sClient.Patch(ctx, c, client.MergeFrom(before)))
+	}
+}
+
 func TestBackupSubmissionRechecksTarget(t *testing.T) {
 	restoreLock := &api.OperationLockStatus{Operation: api.ClusterOperationRestore, Holder: "openbaorestore/recovery"}
 	nextBackup := &api.OperationLockStatus{
@@ -47,13 +61,22 @@ func TestBackupSubmissionRechecksTarget(t *testing.T) {
 		require.NoError(t, newControllerClient(t).Patch(ctx, c, client.MergeFrom(before)))
 	}
 	for _, tc := range []struct {
-		name     string
-		conflict bool
-		wantLock *api.OperationLockStatus
-		change   func(*testing.T, *api.OpenBaoCluster)
-		retry    func(*testing.T, func() backupSubmissionPass)
+		name                            string
+		conflict, unrelated, superseded bool
+		nextToken                       string
+		wantLock                        *api.OperationLockStatus
+		change                          func(*testing.T, *api.OpenBaoCluster)
+		retry                           func(*testing.T, func() backupSubmissionPass)
 	}{
 		{name: "healthy"},
+		{name: "replaced after reservation", superseded: true, nextToken: "B",
+			change: editSubmissionAnnotation(constants.AnnotationTriggerBackup, "B")},
+		{name: "replaced on submission conflict", conflict: true, superseded: true, nextToken: "B",
+			change: editSubmissionAnnotation(constants.AnnotationTriggerBackup, "B")},
+		{name: "removed on submission conflict", conflict: true, superseded: true,
+			change: editSubmissionAnnotation(constants.AnnotationTriggerBackup, "")},
+		{name: "unrelated annotation on submission conflict", conflict: true, unrelated: true,
+			change: editSubmissionAnnotation("example.com/other", "unrelated")},
 		{name: "deleting", change: func(t *testing.T, c *api.OpenBaoCluster) {
 			t.Helper()
 			require.NoError(t, k8sClient.Delete(ctx, c))
@@ -173,13 +196,14 @@ func TestBackupSubmissionRechecksTarget(t *testing.T) {
 				return nil
 			}
 			var creates backupSubmissionCreates
+			recorder := events.NewFakeRecorder(30)
 			controller := interceptor.NewClient(newControllerClient(t), interceptor.Funcs{
 				SubResourcePatch: patchLock, Create: creates.record,
 			})
 			// Start each pass with a fresh manager and inspect persisted state.
 			reconcile := func() backupSubmissionPass {
 				t.Helper()
-				result, err := newIntegrationBackupManagerWithClient(t, controller).Reconcile(ctx, discardLogger(), read())
+				result, err := newIntegrationBackupManagerWithClient(t, controller, recorder).Reconcile(ctx, discardLogger(), read())
 				live := read()
 				require.NotNil(t, live.Status.Backup)
 				var jobs batchv1.JobList
@@ -193,14 +217,36 @@ func TestBackupSubmissionRechecksTarget(t *testing.T) {
 			}
 			first := reconcile()
 			require.NoError(t, first.err)
-			if tc.change == nil {
+			if tc.change != nil {
+				require.True(t, changed)
+			}
+			if tc.superseded {
+				require.Zero(t, first.creates)
+				require.Empty(t, first.jobs)
+				require.Empty(t, first.children)
+				require.Nil(t, first.cluster.Status.OperationLock)
+				if state := first.cluster.Status.ControllerState; state != nil {
+					require.Nil(t, state.Backup)
+				}
+				require.Nil(t, first.cluster.Status.Backup.LastAttemptTime)
+				require.Nil(t, first.cluster.Status.Backup.RestoreTest)
+				require.Empty(t, first.cluster.Status.Backup.LastHandledManualTrigger)
+				require.Equal(t, tc.nextToken, first.cluster.Annotations[constants.AnnotationTriggerBackup])
+				requireBackupReceiptEvents(t, recorder)
+				require.Positive(t, first.requeueAfter)
+				if tc.nextToken != "" {
+					checkReplacementSubmission(t, reconcile(), tc.nextToken)
+				}
+				return
+			}
+			if tc.change == nil || tc.unrelated {
 				require.Len(t, first.jobs, 1)
+				require.Equal(t, []string{first.jobs[0].Name}, first.creates.jobs)
 				require.Len(t, first.children, 1)
 				require.Equal(t, "request", first.cluster.Status.Backup.LastHandledManualTrigger)
 				require.NotContains(t, first.cluster.Annotations, constants.AnnotationTriggerBackup)
 				return
 			}
-			require.True(t, changed)
 			first.requireBlocked(t, tc.wantLock)
 			if tc.wantLock != nil {
 				require.Equal(t, constants.RequeueShort, first.requeueAfter)
@@ -220,6 +266,22 @@ func TestBackupSubmissionRechecksTarget(t *testing.T) {
 			}
 		})
 	}
+}
+
+func checkReplacementSubmission(t *testing.T, pass backupSubmissionPass, token string) {
+	t.Helper()
+	require.NoError(t, pass.err)
+	require.Len(t, pass.jobs, 1)
+	job := pass.jobs[0]
+	require.NotEmpty(t, job.UID)
+	require.Equal(t, []string{job.Name}, pass.creates.jobs)
+	var receipt struct {
+		ManualTrigger string `json:"manualTrigger"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(job.Annotations["kubebao.org/backup-attempt"]), &receipt))
+	require.Equal(t, token, receipt.ManualTrigger)
+	require.Equal(t, token, pass.cluster.Status.Backup.LastHandledManualTrigger)
+	require.NotContains(t, pass.cluster.Annotations, constants.AnnotationTriggerBackup)
 }
 
 // Count attempts, including rejected duplicates that would leave the lists unchanged.

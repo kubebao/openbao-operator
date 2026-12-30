@@ -175,7 +175,7 @@ func (m *Manager) submitBackupJob(
 		return fmt.Errorf("failed to prepare backup Job ownership %s: %w", key, err)
 	}
 
-	if err := m.markBackupSubmission(ctx, cluster, key.Name, target); err != nil {
+	if err := m.markBackupSubmission(ctx, cluster, key.Name, target, attempt.ManualTrigger); err != nil {
 		return fmt.Errorf("mark backup Job submission: %w", err)
 	}
 	if err := m.client.Create(ctx, job); err != nil {

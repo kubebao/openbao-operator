@@ -294,6 +294,12 @@ func (m *Manager) applyFinalizeBackup(
 				return recon.Result{}, fmt.Errorf("failed to clear manual backup trigger while finishing owned operation: %w", err)
 			}
 		}
+	} else if job != nil {
+		// Projecting a terminal result without a lock cannot accept a request.
+		// It still requires a valid receipt for a Job that carries one.
+		if _, err := decodeBackupAttempt(cluster, job); err != nil {
+			return recon.Result{}, err
+		}
 	}
 
 	jobResult := backupJobProcessResult{}

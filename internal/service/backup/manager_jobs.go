@@ -118,6 +118,8 @@ func (m *Manager) observeBackupJobs(ctx context.Context, cluster *openbaov1alpha
 // newer completed backup makes that Job's snapshot outcome stale.
 func backupTerminalNeedsProcessing(cluster *openbaov1alpha1.OpenBaoCluster, job *batchv1.Job) bool {
 	if token := manualTriggerToken(cluster); token != "" {
+		// Select a matching candidate even when its occurrence is invalid.
+		// Recovery must reject that evidence before starting the same token again.
 		var receipt backupAttemptReceipt
 		if err := json.Unmarshal([]byte(job.Annotations[backupAttemptAnnotation]), &receipt); err == nil &&
 			receipt.ManualTrigger == token {
