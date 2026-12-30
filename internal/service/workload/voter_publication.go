@@ -152,7 +152,7 @@ func (*Manager) ObserveVoterUpgrade(cluster *api.OpenBaoCluster, sts *appsv1.Sta
 }
 
 func (v voterTemplate) upgradePublication(cluster *api.OpenBaoCluster) (portworkload.VoterPublication, bool) {
-	if v.version != cluster.Spec.Version {
+	if v.version != portworkload.RollingInputsFor(cluster).Version {
 		return portworkload.VoterPublication{}, false
 	}
 	return v.versionPublication(cluster)

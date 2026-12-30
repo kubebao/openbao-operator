@@ -54,29 +54,26 @@ func TestRollingExecutionDefersDesiredPools(t *testing.T) {
 	sts.Spec.Replicas = ptr.To(cluster.Spec.Replicas)
 	setStartPublication(cluster, sts)
 	m := &Manager{voterRolloutGuard: renderingRetryGuard{}}
-	bindAttempt(cluster, m.newRollingPublicationID(sts, cluster, "attempt"), upgrade.RollingRequest(cluster))
-	accepted := upgrade.RollingRequest(cluster)
-	require.Same(t, cluster, upgrade.RollingExecution(cluster))
+	accepted := portworkload.RollingInputsFor(cluster).RollingUpgradeInputs
+	bindAttempt(cluster, m.newRollingPublicationID(sts, cluster, "attempt"), accepted)
 	cluster.Generation++
 	cluster.Spec.Version, cluster.Spec.Image = "2.7.3", "openbao/openbao:2.7.3"
 	cluster.Spec.Paused = true
 	cluster.Spec.ReadReplicas = nil
 	cluster.Spec.Replicas = 5
 	pending := cluster.DeepCopy()
-	active := upgrade.RollingExecution(cluster)
-	require.Equal(t, accepted, upgrade.RollingRequest(active))
-	require.True(t, active.Spec.Paused)
-	require.Equal(t, pending.Generation, active.Generation)
-	require.Equal(t, upgradeResume, decideUpgrade(active).action)
-	require.True(t, m.executionTemplateObserved(sts, active))
-	active.Status.Upgrade.Inputs.Replicas++
-	require.False(t, sameRollingStep(active.Status.Upgrade, cluster.Status.Upgrade))
+	require.True(t, m.executionTemplateObserved(sts, cluster), "use the committed publication despite the queued version, image and counts")
+	require.Equal(t, upgradeResume, decideUpgrade(cluster).action)
+	require.Equal(t, accepted, portworkload.RollingInputsFor(cluster).RollingUpgradeInputs)
+	other := cluster.Status.Upgrade.DeepCopy()
+	other.Inputs.Replicas++
+	require.False(t, sameRollingStep(other, cluster.Status.Upgrade))
 	require.Equal(t, pending, cluster)
 	cluster.Status.Upgrade.Inputs = nil
-	require.Equal(t, upgradeHoldTarget, decideUpgrade(upgrade.RollingExecution(cluster)).action)
+	require.Equal(t, upgradeHoldTarget, decideUpgrade(cluster).action)
 	cluster.Status.Upgrade.Failure = &api.ControllerErrorStatus{Reason: "PodTimeout"}
 	cluster.Spec.Upgrade = &api.UpgradeConfig{Requests: &api.UpgradeRequestConfig{Retry: "new-attempt"}}
-	require.Equal(t, upgradeWaitForRetry, decideUpgrade(upgrade.RollingExecution(cluster)).action)
+	require.Equal(t, upgradeWaitForRetry, decideUpgrade(cluster).action)
 }
 
 func TestRollingPublicationV1(t *testing.T) {
@@ -178,7 +175,7 @@ func TestSingleVoterKeepsAcceptedRequestAfterRelease(t *testing.T) {
 	sts.Spec.UpdateStrategy.RollingUpdate.Partition = ptr.To(int32(0))
 	require.NoError(t, c.Update(ctx, sts))
 
-	accepted := upgrade.RollingRequest(cluster)
+	accepted := portworkload.RollingInputsFor(cluster).RollingUpgradeInputs
 	cluster.Spec.Version, cluster.Spec.Image = revisedUpgradeTarget, constants.GetOpenBaoImage(revisedUpgradeTarget)
 	cluster.Spec.Replicas = 3
 	cluster.Spec.ReadReplicas = &api.ReadReplicaConfig{Replicas: 1}
@@ -188,12 +185,12 @@ func TestSingleVoterKeepsAcceptedRequestAfterRelease(t *testing.T) {
 	// A new controller only knows what the API retained.
 	live := &api.OpenBaoCluster{}
 	require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(cluster), live))
-	active := upgrade.RollingExecution(live)
-	require.Equal(t, "2.6.2", active.Spec.Version)
-	require.Equal(t, accepted, upgrade.RollingRequest(active))
-	require.Equal(t, upgradeResume, decideUpgrade(active).action)
+	target := portworkload.RollingInputsFor(live)
+	require.Equal(t, "2.6.2", target.Version)
+	require.Equal(t, accepted, target.RollingUpgradeInputs)
+	require.Equal(t, upgradeResume, decideUpgrade(live).action)
 	require.Equal(t, revisedUpgradeTarget, live.Spec.Version)
-	require.Equal(t, cluster.Generation, active.Generation)
+	require.Equal(t, cluster.Generation, live.Generation)
 }
 
 func TestRollingStartBeforeReduction(t *testing.T) {
@@ -243,15 +240,14 @@ func testStartBeforeResize(t *testing.T, serving, desired int32) {
 	for _, requested := range []int32{3, 5, 7} {
 		cluster.Spec.Replicas = requested
 		cluster.Generation++
-		active := upgrade.RollingExecution(cluster)
-		require.True(t, m.executionTemplateObserved(sts, active))
-		require.NoError(t, m.verifyClusterHealth(ctx, logr.Discard(), active))
+		require.True(t, m.executionTemplateObserved(sts, cluster))
+		require.NoError(t, m.verifyClusterHealth(ctx, logr.Discard(), cluster))
 		require.Equal(t, requested, cluster.Spec.Replicas)
 	}
 
 	// A count change on the StatefulSet invalidates the accepted publication.
 	sts.Spec.Replicas = ptr.To(desired)
-	require.False(t, m.executionTemplateObserved(sts, upgrade.RollingExecution(cluster)))
+	require.False(t, m.executionTemplateObserved(sts, cluster))
 }
 
 func TestRollingStartRequiresVoterPublication(t *testing.T) {

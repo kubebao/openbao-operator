@@ -156,7 +156,7 @@ func (m *Manager) applyResource(ctx context.Context, obj client.Object, cluster 
 }
 
 func openBaoPodResourceNames(cluster *openbaov1alpha1.OpenBaoCluster, voters int32) []string {
-	voterReplicas := max(cluster.Spec.Replicas, voters, 3)
+	voterReplicas := max(portworkload.RollingInputsFor(cluster).Replicas, voters, 3)
 	topology := portworkload.ResolveVoterTopology(cluster)
 	prefixReplicaCounts := map[string]int32{
 		resourceidentity.VoterStatefulSetName(cluster, topology.ActiveRevision): voterReplicas,

@@ -73,7 +73,7 @@ func resolveTopology(
 		strategy = appsv1.OnDeleteStatefulSetStrategyType
 	}
 	if spec.Pool == constants.LabelValueOpenBaoWorkloadPoolVoter {
-		annotations[constants.AnnotationVoterTemplateVersion] = cluster.Spec.Version
+		annotations[constants.AnnotationVoterTemplateVersion] = portworkload.RollingInputsFor(cluster).Version
 		if strategy == appsv1.OnDeleteStatefulSetStrategyType &&
 			portworkload.DesiredStrategy(cluster) == openbaov1alpha1.UpdateStrategyRollingUpdate {
 			annotations[constants.AnnotationVoterHandoffGeneration] = generation
@@ -90,7 +90,7 @@ func resolveTopology(
 		},
 		selector: resourceidentity.PodSelectorLabelsForPoolWithRevision(cluster, spec.Pool, spec.Revision),
 		service:  resourceidentity.HeadlessServiceName(cluster),
-		replicas: desiredStatefulSetReplicas(cluster.Spec.Replicas, initialized, spec),
+		replicas: desiredStatefulSetReplicas(portworkload.RollingInputsFor(cluster).Replicas, initialized, spec),
 		strategy: strategy,
 	}
 }

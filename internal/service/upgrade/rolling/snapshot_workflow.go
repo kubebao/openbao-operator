@@ -59,7 +59,7 @@ func (m *Manager) snapshotReceipt(ctx context.Context, cluster *openbaov1alpha1.
 		return "", true, nil
 	}
 	progress := cluster.Status.Upgrade
-	if progress == nil || progress.TargetVersion != cluster.Spec.Version {
+	if progress == nil || progress.TargetVersion != portworkload.RollingInputsFor(cluster).Version {
 		return "", false, rollingAttemptChanged()
 	}
 	if progress.PreUpgradeSnapshotJobName == "" {
@@ -139,7 +139,7 @@ func (m *Manager) recordResumedSnapshot(ctx context.Context, cluster *openbaov1a
 		if err := confirmRollingStart(cluster, obj); err != nil {
 			return err
 		}
-		if upgrade.RollingExecution(obj).Spec.Version != progress.TargetVersion {
+		if portworkload.RollingInputsFor(obj).Version != progress.TargetVersion {
 			return rollingAttemptChanged()
 		}
 		obj.Status.SetRollingPreparation(nil)

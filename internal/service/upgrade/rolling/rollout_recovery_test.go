@@ -114,7 +114,7 @@ func TestActivationRecoversAfterVoterLossDuringCatchup(t *testing.T) {
 
 func TestRetryActivationWaitsForAcceptedPopulation(t *testing.T) {
 	m, cluster, sts, _ := raftRetryFixture(t)
-	inputs := upgrade.RollingRequest(cluster)
+	inputs := portworkload.RollingInputsFor(cluster).RollingUpgradeInputs
 	inputs.Replicas = 5
 	cluster.Status.Upgrade.Inputs = &inputs
 	require.ErrorIs(t, m.resetRolloutPodsForRetry(t.Context(), logr.Discard(), cluster), errPartitionRetry)

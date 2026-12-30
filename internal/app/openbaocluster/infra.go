@@ -135,18 +135,15 @@ func (r *infraReconciler) reconcileInfrastructure(ctx context.Context, logger lo
 	if awaitingVersion(cluster) {
 		return recon.Result{}, operatorerrors.WithReason(constants.ReasonPrerequisitesMissing, fmt.Errorf("waiting for the installed OpenBao version from the voter StatefulSet and Pod"))
 	}
-	active := upgrade.RollingExecution(cluster)
-	if err := upgrade.ValidateUpgradeTargetVersion(logger, active.Status.CurrentVersion, active.Spec.Version); err != nil {
-		return recon.Result{}, errors.Join(err, r.repairPoolConfigs(ctx, active))
+	target := portworkload.RollingInputsFor(cluster)
+	if err := upgrade.ValidateUpgradeTargetVersion(logger, cluster.Status.CurrentVersion, target.Version); err != nil {
+		return recon.Result{}, errors.Join(err, r.repairPoolConfigs(ctx, cluster))
 	}
-	if err := upgrade.ValidateImageRefMatchesVersion(active.Spec.Version, active.Spec.Image); err != nil {
-		return recon.Result{}, errors.Join(err, r.repairPoolConfigs(ctx, active))
+	if err := upgrade.ValidateImageRefMatchesVersion(target.Version, target.Image); err != nil {
+		return recon.Result{}, errors.Join(err, r.repairPoolConfigs(ctx, cluster))
 	}
 
-	result, err := r.reconcile(ctx, logger, active)
-	if active != cluster {
-		cluster.Status, cluster.ResourceVersion = active.Status, active.ResourceVersion
-	}
+	result, err := r.reconcile(ctx, logger, cluster)
 	if errors.Is(err, errScaleDownChanged) {
 		logger.Info("Waiting for a fresh scale-down decision")
 		return recon.Result{RequeueAfter: infraRequeueShort}, nil

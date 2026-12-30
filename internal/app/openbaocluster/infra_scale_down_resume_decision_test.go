@@ -23,7 +23,6 @@ import (
 	operatorerrors "github.com/kubebao/openbao-operator/internal/platform/errors"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
-	upgradesvc "github.com/kubebao/openbao-operator/internal/service/upgrade"
 	workloadsvc "github.com/kubebao/openbao-operator/internal/service/workload"
 )
 
@@ -184,8 +183,8 @@ func TestTopologyDuringRollingReduction(t *testing.T) {
 	}
 	c := f.client(t, interceptor.Funcs{})
 	r := NewInfraReconciler(InfraDependencies{Kubernetes: InfraKubernetesRuntime{Client: c, APIReader: c}})
-	observed := upgradesvc.RollingExecution(f.cluster)
-	require.EqualValues(t, 3, observed.Spec.Replicas)
+	observed := f.cluster
+	require.EqualValues(t, 3, r.scaleDownDecision(observed).voter.replicas)
 	require.NoError(t, r.checkTopology(t.Context(), observed))
 	current := &openbaov1alpha1.OpenBaoCluster{}
 	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(f.cluster), current))

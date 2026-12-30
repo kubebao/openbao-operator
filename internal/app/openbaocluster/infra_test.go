@@ -1429,3 +1429,30 @@ func infraOwnerRef(cluster *openbaov1alpha1.OpenBaoCluster) metav1.OwnerReferenc
 		Controller: &controller,
 	}
 }
+
+func TestPinnedPoolsAndLiveRequests(t *testing.T) {
+	c := &openbaov1alpha1.OpenBaoCluster{}
+	c.Spec.Version = "2.7.5"
+	c.Spec.Image = "example.test/pending:2.7.5"
+	c.Spec.Replicas = 1
+	c.Status.Upgrade = &openbaov1alpha1.UpgradeProgress{
+		ExecutionID: "live", TargetVersion: "2.7.3",
+		Inputs: &openbaov1alpha1.RollingUpgradeInputs{Image: "test/accepted:2.7.3", Replicas: 5, ReadReplicas: 2},
+	}
+	before := c.DeepCopy()
+	r := &infraReconciler{}
+	image, err := r.resolveTargetMainImage(t.Context(), c)
+	assert.NoError(t, err)
+	assert.Equal(t, "test/accepted:2.7.3", image)
+	v := r.computeStatefulSetSpec(logr.Discard(), c, image, "")
+	reads := r.computeReadReplicaStatefulSetSpec(c, image, "")
+	assert.EqualValues(t, 5, v.Replicas)
+	assert.EqualValues(t, 2, reads.Replicas)
+	assert.False(t, reads.SkipReconciliation)
+	assert.Equal(t, before, c)
+	c.Status.Upgrade.Failure = &openbaov1alpha1.ControllerErrorStatus{Reason: "PodTimeout"}
+	after, err := r.resolveTargetMainImage(t.Context(), c)
+	assert.NoError(t, err)
+	assert.Equal(t, c.Spec.Image, after)
+	assert.True(t, r.computeReadReplicaStatefulSetSpec(c, after, "").SkipReconciliation)
+}

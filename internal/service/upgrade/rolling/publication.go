@@ -26,7 +26,7 @@ func (m *Manager) executionTemplateObserved(sts *appsv1.StatefulSet, cluster *ap
 }
 
 func attemptInputs(cluster *api.OpenBaoCluster, voters int32) api.RollingUpgradeInputs {
-	inputs := upgrade.RollingRequest(cluster)
+	inputs := portworkload.RollingInputsFor(cluster).RollingUpgradeInputs
 	inputs.Replicas = voters
 	return inputs
 }

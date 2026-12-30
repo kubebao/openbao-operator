@@ -31,38 +31,6 @@ func RollingPublicationBound(progress *api.UpgradeProgress) bool {
 	return progress != nil && strings.HasPrefix(progress.ExecutionID, rollingExecutionPrefix)
 }
 
-// RollingRequest captures only the requested fields needed to verify the
-// publication and wait for its readers. Pause and safety checks stay live.
-func RollingRequest(cluster *api.OpenBaoCluster) api.RollingUpgradeInputs {
-	inputs := api.RollingUpgradeInputs{Image: cluster.Spec.Image, Replicas: cluster.Spec.Replicas}
-	if readers := cluster.Spec.ReadReplicas; readers != nil {
-		inputs.ReadReplicas = readers.Replicas
-	}
-	return inputs
-}
-
-// RollingExecution projects the accepted request over a newer desired state.
-// Callers use the result for this pass only. Never write its spec to the API.
-func RollingExecution(cluster *api.OpenBaoCluster) *api.OpenBaoCluster {
-	progress := cluster.Status.Upgrade
-	if progress == nil || progress.ExecutionID == "" || progress.Inputs == nil || progress.CompletedAt != nil || progress.Failure != nil {
-		return cluster
-	}
-	inputs := progress.Inputs
-	if progress.TargetVersion == cluster.Spec.Version && *inputs == RollingRequest(cluster) {
-		return cluster
-	}
-	active := cluster.DeepCopy()
-	active.Spec.Version, active.Spec.Image, active.Spec.Replicas = progress.TargetVersion, inputs.Image, inputs.Replicas
-	if active.Spec.ReadReplicas == nil && inputs.ReadReplicas > 0 {
-		active.Spec.ReadReplicas = &api.ReadReplicaConfig{}
-	}
-	if active.Spec.ReadReplicas != nil {
-		active.Spec.ReadReplicas.Replicas = inputs.ReadReplicas
-	}
-	return active
-}
-
 // RollingStartedInGeneration reports whether the accepted publication
 // identifies this exact generation. Older IDs have no generation proof.
 func RollingStartedInGeneration(progress *api.UpgradeProgress, generation int64) bool {
@@ -118,7 +86,7 @@ func MatchesRollingPublication(
 ) bool {
 	progress := cluster.Status.Upgrade
 	if progress != nil && (progress.CompletedAt != nil || progress.Failure != nil ||
-		progress.TargetVersion != cluster.Spec.Version || progress.FromVersion != cluster.Status.CurrentVersion) {
+		progress.TargetVersion != portworkload.RollingInputsFor(cluster).Version || progress.FromVersion != cluster.Status.CurrentVersion) {
 		return false
 	}
 	if !RollingPublicationBound(progress) {
@@ -137,7 +105,7 @@ func NewRollingPublicationID(
 	id string, readiness time.Duration,
 ) string {
 	// The existing digest binds two counts. Bind the selected population
-	// as the execution request. RollingExecution restores it on resume.
+	// as the execution request. Resume uses that count from the checkpoint.
 	return rollingPublicationID(cluster, sts, publication, rollingAttemptV1{
 		Generation: cluster.Generation, Attempt: id, ReadinessSeconds: int64(readiness / time.Second),
 	}, portworkload.RollingVoters(cluster, sts))
@@ -155,7 +123,7 @@ func rollingPublicationID(
 	data, err := json.Marshal(rollingPublicationV1{
 		ClusterUID: publication.ClusterUID, StatefulSetUID: publication.StatefulSetUID, rollingAttemptV1: attempt,
 		FromVersion: cluster.Status.CurrentVersion, TargetVersion: publication.Version,
-		RequestedImage: cluster.Spec.Image, ResolvedImage: publication.Image,
+		RequestedImage: portworkload.RollingInputsFor(cluster).Image, ResolvedImage: publication.Image,
 		RequestedReplicas: voters, Replicas: publication.Replicas,
 		Revision: publication.Revision, Fingerprint: publication.Fingerprint, Template: sts.Spec.Template,
 	})

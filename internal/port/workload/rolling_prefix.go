@@ -19,13 +19,13 @@ const DeferredVoterTemplatePrefix = "deferred:"
 // VersionPrefixDiffers reports the one spelling difference that can describe
 // the same server version and still select a different container tag.
 func VersionPrefixDiffers(cluster *api.OpenBaoCluster) bool {
-	return cluster.Status.CurrentVersion != cluster.Spec.Version && SameServerVersion(cluster)
+	return cluster.Status.CurrentVersion != RollingInputsFor(cluster).Version && SameServerVersion(cluster)
 }
 
 // SameServerVersion covers image changes that do not change the server
 // version, including a legacy digest whose original tag is unknown.
 func SameServerVersion(cluster *api.OpenBaoCluster) bool {
-	return cluster.Status.CurrentVersion != "" && semver.SameVersion(cluster.Status.CurrentVersion, cluster.Spec.Version)
+	return cluster.Status.CurrentVersion != "" && semver.SameVersion(cluster.Status.CurrentVersion, RollingInputsFor(cluster).Version)
 }
 
 // RecordVoterRetryPartition saves the release boundary in the same patch

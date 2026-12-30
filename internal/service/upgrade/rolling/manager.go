@@ -116,11 +116,7 @@ func (m *Manager) WithAdminOpsStatusMutator(mutator adminops.StatusMutator) *Man
 //
 // Returns the reconcile result for follow-up scheduling along with any error.
 func (m *Manager) Reconcile(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) (outcome upgrade.ReconcileResult, err error) {
-	active := upgrade.RollingExecution(cluster)
-	outcome.Result, err = m.reconcile(ctx, logger, active, &outcome.Acknowledgements)
-	if active != cluster {
-		cluster.Status, cluster.ResourceVersion = active.Status, active.ResourceVersion
-	}
+	outcome.Result, err = m.reconcile(ctx, logger, cluster, &outcome.Acknowledgements)
 	if errors.Is(err, errSnapshotPending) {
 		outcome.Result = recon.Result{RequeueAfter: constants.RequeueShort}
 		return outcome, nil
@@ -146,7 +142,7 @@ func (m *Manager) reconcile(ctx context.Context, logger logr.Logger, cluster *op
 	if p := cluster.Status.RollingPreparation(); m.superseded(cluster, p) {
 		return recon.Result{RequeueAfter: constants.RequeueShort}, m.withdrawPreparation(ctx, logger, cluster, p)
 	}
-	if err := upgrade.ValidateUpgradeTargetVersion(logger, cluster.Status.CurrentVersion, cluster.Spec.Version); err != nil {
+	if err := upgrade.ValidateUpgradeTargetVersion(logger, cluster.Status.CurrentVersion, portworkload.RollingInputsFor(cluster).Version); err != nil {
 		return recon.Result{}, err
 	}
 	if err := portopenbao.ValidateSealPlugins(cluster); err != nil {

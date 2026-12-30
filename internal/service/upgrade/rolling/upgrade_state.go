@@ -3,6 +3,7 @@ package rolling
 import (
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/semver"
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade"
 )
 
@@ -30,22 +31,22 @@ type upgradeDecision struct {
 func decideUpgrade(cluster *openbaov1alpha1.OpenBaoCluster) upgradeDecision {
 	progress := cluster.Status.Upgrade
 	retry := upgrade.PendingRequests(cluster).Retry
+	target := portworkload.RollingInputsFor(cluster).Version
 	decision := upgradeDecision{}
 	switch {
 	case progress == nil:
 		decision.action = upgradeIdle
-		if cluster.Status.CurrentVersion != "" && !semver.SameVersion(cluster.Spec.Version, cluster.Status.CurrentVersion) {
+		if cluster.Status.CurrentVersion != "" && !semver.SameVersion(target, cluster.Status.CurrentVersion) {
 			decision.action = upgradeStart
 		}
-	case cluster.Spec.Version != progress.TargetVersion && startedAttempt(progress):
-		// Late edits normally reach this decision through RollingExecution.
+	case target != progress.TargetVersion && startedAttempt(progress):
 		// An older checkpoint without the inputs cannot authorize a different
 		// publication. A failed operation must be repaired at its own version.
 		decision.action = upgradeHoldTarget
 		if upgrade.UpgradeFailed(progress) {
 			decision.action = upgradeWaitForRetry
 		}
-	case cluster.Spec.Version != progress.TargetVersion:
+	case target != progress.TargetVersion:
 		decision.action = upgradeRetarget
 		decision.retryRequest = legacyCleanupRetry(cluster)
 	case !upgrade.UpgradeFailed(progress):

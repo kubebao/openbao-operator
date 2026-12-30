@@ -129,10 +129,7 @@ func resolvePodInputs(
 }
 
 func getContainerImage(cluster *openbaov1alpha1.OpenBaoCluster, verifiedImageDigest string) string {
-	if image := cmp.Or(verifiedImageDigest, cluster.Spec.Image); image != "" {
-		return image
-	}
-	return constants.GetOpenBaoImage(cluster.Spec.Version)
+	return cmp.Or(verifiedImageDigest, portworkload.RollingInputsFor(cluster).ServerImage())
 }
 
 func computeConfigHash(configContent string) string {

@@ -233,7 +233,7 @@ func (p *poolPublication) reconcileReadPool(
 			return recon.Result{}, r.mapManagerReconcileError(err)
 		}
 	}
-	if cluster.Status.Upgrade != nil && p.voters.spec.Replicas > cluster.Spec.Replicas {
+	if cluster.Status.Upgrade != nil && p.voters.spec.Replicas > portworkload.RollingInputsFor(cluster).Replicas {
 		// A retry can retain the published count across a reduction request.
 		return retry, nil
 	}

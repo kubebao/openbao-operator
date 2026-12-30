@@ -12,7 +12,6 @@ import (
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	operatorerrors "github.com/kubebao/openbao-operator/internal/platform/errors"
-	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
 	portsecurity "github.com/kubebao/openbao-operator/internal/port/security"
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 	workloadsvc "github.com/kubebao/openbao-operator/internal/service/workload"
@@ -141,7 +140,7 @@ func (r *infraReconciler) resolveVerifiedImages(
 
 // resolveTargetMainImage determines the image reference to use for infrastructure reconciliation.
 func (r *infraReconciler) resolveTargetMainImage(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster) (string, error) {
-	targetImage := resourceidentity.OpenBaoSpecImage(cluster)
+	targetImage := portworkload.RollingInputsFor(cluster).ServerImage()
 	if portworkload.EffectiveStrategy(cluster) != openbaov1alpha1.UpdateStrategyBlueGreen {
 		return targetImage, nil
 	}

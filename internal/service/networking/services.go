@@ -141,7 +141,7 @@ func (m *Manager) ensureReadReplicaService(ctx context.Context, _ logr.Logger, c
 	svcName := resourceidentity.ReadReplicaServiceName(cluster)
 
 	enabled := cluster.Spec.ReadReplicas != nil &&
-		cluster.Spec.ReadReplicas.Replicas > 0 &&
+		portworkload.RollingInputsFor(cluster).ReadReplicas > 0 &&
 		cluster.Spec.ReadReplicas.Service != nil &&
 		cluster.Spec.ReadReplicas.Service.Enabled
 	if !enabled {

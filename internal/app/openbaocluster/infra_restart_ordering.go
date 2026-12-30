@@ -19,7 +19,7 @@ func applyReadFirstRestartOrdering(cluster *openbaov1alpha1.OpenBaoCluster, vote
 
 	voters.spec.RestartAt = stringPtr(desiredRestartAt)
 	reads.spec.RestartAt = stringPtr(desiredRestartAt)
-	if !cluster.Status.Initialized || voters.sts == nil || cluster.Spec.ReadReplicas == nil ||
+	if !cluster.Status.Initialized || voters.sts == nil ||
 		reads.spec.SkipReconciliation || reads.spec.Replicas == 0 {
 		return false
 	}

@@ -97,7 +97,7 @@ func (m *Manager) acquireUpgradeLock(
 	metrics *upgrade.Metrics,
 	strategy string,
 ) (recon.Result, error) {
-	lockMessage := fmt.Sprintf("upgrade to %s", cluster.Spec.Version)
+	lockMessage := fmt.Sprintf("upgrade to %s", portworkload.RollingInputsFor(cluster).Version)
 	if cluster.Status.Upgrade != nil && cluster.Status.Upgrade.TargetVersion != "" {
 		lockMessage = fmt.Sprintf("upgrade to %s (in progress)", cluster.Status.Upgrade.TargetVersion)
 	}

@@ -25,7 +25,7 @@ func (r *infraReconciler) computeStatefulSetSpec(
 		Pool:               constants.LabelValueOpenBaoWorkloadPoolVoter,
 		Image:              verifiedImageDigest,
 		InitContainerImage: verifiedInitContainerDigest,
-		Replicas:           cluster.Spec.Replicas,
+		Replicas:           portworkload.RollingInputsFor(cluster).Replicas,
 		DisableSelfInit:    false,
 		SkipReconciliation: false,
 	}
@@ -52,13 +52,14 @@ func (r *infraReconciler) computeReadReplicaStatefulSetSpec(
 	verifiedImageDigest string,
 	verifiedInitContainerDigest string,
 ) workloadsvc.StatefulSetSpec {
+	readers := portworkload.RollingInputsFor(cluster).ReadReplicas
 	return workloadsvc.StatefulSetSpec{
 		Name:               resourceidentity.ReadReplicaStatefulSetName(cluster),
 		Pool:               constants.LabelValueOpenBaoWorkloadPoolReadReplica,
 		Image:              verifiedImageDigest,
 		InitContainerImage: verifiedInitContainerDigest,
-		Replicas:           portworkload.DesiredReaders(cluster.Spec.ReadReplicas),
+		Replicas:           readers,
 		DisableSelfInit:    true,
-		SkipReconciliation: cluster.Spec.ReadReplicas == nil,
+		SkipReconciliation: readers == 0 && cluster.Spec.ReadReplicas == nil,
 	}
 }

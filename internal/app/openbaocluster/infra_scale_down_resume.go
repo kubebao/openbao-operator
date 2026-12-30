@@ -51,7 +51,7 @@ func (r *infraReconciler) recoverBeforeUpgrade(
 	case sts.Status.Replicas == published && sts.Status.ReadyReplicas >= published-1 &&
 		members.HasVoters(sts.Name, published-1):
 		// A delayed StatefulSet update can hide removal of the highest ordinal.
-		if _, err := r.finishRemovedPeerScaleDown(ctx, logger, cluster, sts, cluster.Spec.Replicas, false); err != nil {
+		if _, err := r.finishRemovedPeerScaleDown(ctx, logger, cluster, sts, portworkload.RollingInputsFor(cluster).Replicas, false); err != nil {
 			logger.Info("Waiting for the previous voter removal before upgrade", "reason", err.Error())
 		}
 		return true, nil

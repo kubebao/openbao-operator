@@ -157,7 +157,7 @@ func recordVoterSource(cluster *openbaov1alpha1.OpenBaoCluster, spec StatefulSet
 		spec.Image != desired.Annotations[constants.AnnotationResolvedMainImage] {
 		return
 	}
-	requested := resourceidentity.OpenBaoSpecImage(cluster)
+	requested := portworkload.RollingInputsFor(cluster).ServerImage()
 	if requested != spec.VoterImageSource && requested != spec.Image {
 		if existing == nil || spec.VoterImageSource != spec.Image || !readVoterTemplate(existing).retainsSource(cluster, spec.Image) {
 			return

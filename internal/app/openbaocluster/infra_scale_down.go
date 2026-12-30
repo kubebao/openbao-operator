@@ -197,7 +197,7 @@ func (r *infraReconciler) prepareVoters(
 		return false, nil
 	}
 	finishing := plan.Action == workloadsvc.FinishVoterRollout
-	reduction := cluster.Spec.Replicas < *voters.sts.Spec.Replicas
+	reduction := portworkload.RollingInputsFor(cluster).Replicas < *voters.sts.Spec.Replicas
 	if reduction && (finishing || plan.PreparingUpgrade()) {
 		if wait, err := r.recoverBeforeUpgrade(ctx, logger, cluster, voters.sts); wait || err != nil {
 			return true, err

@@ -24,7 +24,7 @@ func (m *Manager) ensureReadReplicaPoolReadyForRollingUpgrade(
 	logger logr.Logger,
 	cluster *openbaov1alpha1.OpenBaoCluster,
 ) (recon.Result, error) {
-	if cluster == nil || portworkload.DesiredReaders(cluster.Spec.ReadReplicas) <= 0 {
+	if cluster == nil || portworkload.RollingInputsFor(cluster).ReadReplicas <= 0 {
 		return recon.Result{}, nil
 	}
 	voters, _, err := m.getVoterRolloutStatefulSet(ctx, cluster)
@@ -48,7 +48,7 @@ func (m *Manager) readersOnPublication(
 	if err != nil {
 		return false, err
 	}
-	count := portworkload.DesiredReaders(cluster.Spec.ReadReplicas)
+	count := portworkload.RollingInputsFor(cluster).ReadReplicas
 	if !poolConverged(sts, count) {
 		logger.Info("Waiting for read-replica StatefulSet convergence before rolling voter upgrade", "statefulSet", sts.Name, "desiredReplicas", count)
 		return false, nil

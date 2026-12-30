@@ -22,7 +22,7 @@ func applyOperationalReadReplicaStageDown(cluster *openbaov1alpha1.OpenBaoCluste
 }
 
 func shouldStageSteadyReadReplicasDown(cluster *openbaov1alpha1.OpenBaoCluster) bool {
-	if cluster == nil || portworkload.DesiredReaders(cluster.Spec.ReadReplicas) == 0 {
+	if cluster == nil || portworkload.RollingInputsFor(cluster).ReadReplicas == 0 {
 		return false
 	}
 

@@ -25,7 +25,7 @@ func DesiredReaders(readers *openbaov1alpha1.ReadReplicaConfig) int32 {
 
 // ReaderPodCount includes readers that still need their names during scale-down.
 func ReaderPodCount(cluster *openbaov1alpha1.OpenBaoCluster) int32 {
-	count := DesiredReaders(cluster.Spec.ReadReplicas)
+	count := RollingInputsFor(cluster).ReadReplicas
 	if readers := cluster.Status.ReadReplicas; readers != nil {
 		return max(count, readers.DesiredReplicas, readers.ReadyReplicas)
 	}

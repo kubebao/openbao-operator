@@ -999,7 +999,7 @@ func TestLateSnapshotAdoptsGenerationJob(t *testing.T) {
 	cluster.Status.OperationLock = heldUpgradeLock()
 	cluster.Status.Upgrade = &openbaov1alpha1.UpgradeProgress{
 		ExecutionID: "previous-generation", FromVersion: cluster.Status.CurrentVersion,
-		TargetVersion: cluster.Spec.Version, CurrentPartition: 3, Inputs: ptr.To(upgrade.RollingRequest(cluster)),
+		TargetVersion: cluster.Spec.Version, CurrentPartition: 3, Inputs: ptr.To(portworkload.RollingInputsFor(cluster).RollingUpgradeInputs),
 	}
 	cluster.Spec.Version = revisedUpgradeTarget
 	old := newPreUpgradeSnapshotJob(cluster, batchv1.JobStatus{})
@@ -1009,17 +1009,16 @@ func TestLateSnapshotAdoptsGenerationJob(t *testing.T) {
 	m := newPreUpgradeSnapshotManager(withoutUpgradeStatus(cluster), snapshotVoters(cluster, 3), old)
 	m.WithAdminOpsStatusMutator(testAdminOpsMutator(m.client))
 	seedUpgradeStatus(t, m.client, cluster)
-	active := upgrade.RollingExecution(cluster)
 	for _, count := range []int32{0, 1} {
 		job := &batchv1.Job{}
 		require.NoError(t, m.client.Get(ctx, client.ObjectKeyFromObject(old), job))
 		job.Status.Active = count
 		require.NoError(t, m.client.Status().Update(ctx, job))
-		name, ready, err := m.prepareRollingSnapshot(ctx, logger, active)
+		name, ready, err := m.prepareRollingSnapshot(ctx, logger, cluster)
 		require.NoError(t, err)
 		require.False(t, ready)
 		require.Empty(t, name)
-		require.NoError(t, m.ScheduleSnapshotCleanup(ctx, active))
+		require.NoError(t, m.ScheduleSnapshotCleanup(ctx, cluster))
 		jobs := &batchv1.JobList{}
 		require.NoError(t, m.client.List(ctx, jobs))
 		require.Len(t, jobs.Items, 1)
@@ -1029,12 +1028,12 @@ func TestLateSnapshotAdoptsGenerationJob(t *testing.T) {
 	require.NoError(t, m.client.Get(ctx, client.ObjectKeyFromObject(old), old))
 	old.Status = batchv1.JobStatus{Succeeded: 1, Conditions: []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}}}
 	require.NoError(t, m.client.Status().Update(ctx, old))
-	name, ready, err := m.prepareRollingSnapshot(ctx, logger, active)
+	name, ready, err := m.prepareRollingSnapshot(ctx, logger, cluster)
 	require.NoError(t, err)
 	require.True(t, ready)
 	require.Equal(t, old.Name, name)
-	require.NoError(t, m.recordResumedSnapshot(ctx, active, name))
-	require.NoError(t, m.ScheduleSnapshotCleanup(ctx, active))
+	require.NoError(t, m.recordResumedSnapshot(ctx, cluster, name))
+	require.NoError(t, m.ScheduleSnapshotCleanup(ctx, cluster))
 	require.NoError(t, m.client.Get(ctx, client.ObjectKeyFromObject(old), old))
 	require.NotNil(t, old.Spec.TTLSecondsAfterFinished)
 	require.NoError(t, m.client.Get(ctx, client.ObjectKeyFromObject(cluster), cluster))
@@ -1166,7 +1165,7 @@ func TestQueuedVersionNeedsItsOwnSnapshot(t *testing.T) {
 	cluster.Status.OperationLock = heldUpgradeLock()
 	cluster.Status.Upgrade = &openbaov1alpha1.UpgradeProgress{
 		ExecutionID: "accepted-a", FromVersion: cluster.Status.CurrentVersion,
-		TargetVersion: cluster.Spec.Version, CurrentPartition: 3, Inputs: ptr.To(upgrade.RollingRequest(cluster)),
+		TargetVersion: cluster.Spec.Version, CurrentPartition: 3, Inputs: ptr.To(portworkload.RollingInputsFor(cluster).RollingUpgradeInputs),
 	}
 	// After A starts without a snapshot, one edit queues B and enables snapshots.
 	cluster.Spec.Version = revisedUpgradeTarget
@@ -1194,17 +1193,16 @@ func TestQueuedVersionNeedsItsOwnSnapshot(t *testing.T) {
 		require.Equal(t, job.Name, name)
 		return name
 	}
-	a := upgrade.RollingExecution(cluster)
-	first := finish(a)
-	wrong := a.DeepCopy()
+	first := finish(cluster)
+	wrong := cluster.DeepCopy()
 	wrong.Status.SetRollingPreparation(nil)
 	wrong.Status.Upgrade.FromVersion = "2.4.0"
 	wrong.Status.Upgrade.PreUpgradeSnapshotJobName = first
 	_, ready, err := m.prepareRollingSnapshot(ctx, logger, wrong)
 	require.ErrorContains(t, err, "invalid pre-upgrade snapshot")
 	require.False(t, ready)
-	require.NoError(t, m.recordResumedSnapshot(ctx, a, first))
-	require.NoError(t, m.ScheduleSnapshotCleanup(ctx, a))
+	require.NoError(t, m.recordResumedSnapshot(ctx, cluster, first))
+	require.NoError(t, m.ScheduleSnapshotCleanup(ctx, cluster))
 
 	// A completes. Both the new target and its generation are unchanged.
 	require.NoError(t, m.client.Get(ctx, client.ObjectKeyFromObject(cluster), cluster))

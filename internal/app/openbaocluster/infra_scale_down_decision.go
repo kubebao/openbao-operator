@@ -82,7 +82,7 @@ const (
 // Only the pass that removed the second voter can finish the same decrement
 // across a generation change, a backup or a new restore reservation before the hold.
 func (action scaleDownAction) permitsDecrement(observed, current *openbaov1alpha1.OpenBaoCluster) bool {
-	if current.Spec.Replicas != observed.Spec.Replicas {
+	if portworkload.RollingInputsFor(current).Replicas != portworkload.RollingInputsFor(observed).Replicas {
 		return false
 	}
 	before, live := observed.Status.OperationLock, current.Status.OperationLock
@@ -115,13 +115,10 @@ func (r *infraReconciler) currentScaleDownCluster(
 		(current.Status.BreakGlass != nil && current.Status.BreakGlass.Active) {
 		return nil, errScaleDownChanged
 	}
-	// Compare the accepted population on both sides. A request to
-	// reduce it can remain pending for the full rolling attempt.
-	current = upgrade.RollingExecution(current)
 	if !action.permitsDecrement(observed, current) || r.scaleDownDecision(current) != r.scaleDownDecision(observed) {
 		return nil, errScaleDownChanged
 	}
-	if err := upgrade.ValidateUpgradeTargetVersion(logr.Discard(), current.Status.CurrentVersion, current.Spec.Version); err != nil {
+	if err := upgrade.ValidateUpgradeTargetVersion(logr.Discard(), current.Status.CurrentVersion, portworkload.RollingInputsFor(current).Version); err != nil {
 		return nil, err
 	}
 	return current, nil

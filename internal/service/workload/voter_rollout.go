@@ -97,9 +97,9 @@ func (m *Manager) prepareSingleVoter(
 ) (bool, error) {
 	existing := template.sts
 	if progress := cluster.Status.Upgrade; progress != nil {
-		// A legacy or failed attempt might not project its original inputs.
+		// A legacy or failed attempt might lack accepted inputs.
 		// Never publish the next version through an open partition.
-		if progress.TargetVersion != "" && progress.TargetVersion != cluster.Spec.Version {
+		if progress.TargetVersion != "" && progress.TargetVersion != portworkload.RollingInputsFor(cluster).Version {
 			return true, portworkload.ErrVoterTemplateRolloutPending
 		}
 		return true, nil

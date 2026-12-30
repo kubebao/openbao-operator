@@ -15,6 +15,7 @@ import (
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	recon "github.com/kubebao/openbao-operator/internal/platform/reconcile"
+	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
 )
 
 // UpgradeCandidate belongs to one pass. Voters identifies a pending change
@@ -69,6 +70,29 @@ func VoterReplicaCount(sts *appsv1.StatefulSet) (int32, error) {
 		return 0, fmt.Errorf("%w: StatefulSet voter count is unavailable", ErrVoterRolloutWaiting)
 	}
 	return *sts.Spec.Replicas, nil
+}
+
+// RollingInputs identifies the publication to finish before the next request.
+// The cluster still provides live pause, hold, policy and ownership checks.
+type RollingInputs struct {
+	Version string
+	openbaov1alpha1.RollingUpgradeInputs
+}
+
+// RollingInputsFor returns the accepted target during execution. Legacy
+// checkpoints need the original request, and retries validate the new request.
+func RollingInputsFor(c *openbaov1alpha1.OpenBaoCluster) RollingInputs {
+	if p := c.Status.Upgrade; p != nil && p.ExecutionID != "" && p.Inputs != nil && p.CompletedAt == nil && p.Failure == nil {
+		return RollingInputs{p.TargetVersion, *p.Inputs}
+	}
+	return RollingInputs{c.Spec.Version, openbaov1alpha1.RollingUpgradeInputs{
+		Image: c.Spec.Image, Replicas: c.Spec.Replicas, ReadReplicas: DesiredReaders(c.Spec.ReadReplicas),
+	}}
+}
+
+// ServerImage returns the requested reference for the selected target.
+func (target RollingInputs) ServerImage() string {
+	return resourceidentity.ServerImage(target.Version, target.Image)
 }
 
 // RollingVoters selects the population for a new version or returns the

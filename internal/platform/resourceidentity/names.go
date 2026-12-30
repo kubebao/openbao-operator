@@ -129,10 +129,15 @@ func VoterStatefulSetName(cluster *openbaov1alpha1.OpenBaoCluster, revision stri
 
 // OpenBaoSpecImage returns the image used for initial voter identity and rendering.
 func OpenBaoSpecImage(cluster *openbaov1alpha1.OpenBaoCluster) string {
-	if image := strings.TrimSpace(cluster.Spec.Image); image != "" {
-		return image
+	return ServerImage(cluster.Spec.Version, cluster.Spec.Image)
+}
+
+// ServerImage resolves a release's default reference when no custom image is set.
+func ServerImage(version, image string) string {
+	if ref := strings.TrimSpace(image); ref != "" {
+		return ref
 	}
-	return constants.GetOpenBaoImage(cluster.Spec.Version)
+	return constants.GetOpenBaoImage(version)
 }
 
 func ReadReplicaStatefulSetName(cluster *openbaov1alpha1.OpenBaoCluster) string {
