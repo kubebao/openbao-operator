@@ -59,6 +59,9 @@ func (m *Manager) holdTarget(
 	if err != nil {
 		return err
 	}
+	if err := verifyRestoreHandoff(live); err != nil {
+		return err
+	}
 	if request.Spec.ClusterTemplate == nil && restorePools(cluster) != restorePools(live) {
 		return fmt.Errorf("restore target pools changed while building the Job")
 	}
@@ -234,6 +237,9 @@ func (m *Manager) releaseAcknowledgedTarget(ctx context.Context, request *openba
 }
 
 func (m *Manager) resumeAcknowledgedTarget(ctx context.Context, request *openbaov1alpha1.OpenBaoRestore, cluster *openbaov1alpha1.OpenBaoCluster) (string, error) {
+	if err := verifyRestoreHandoff(cluster); err != nil {
+		return err.Error() + "; use Abandon for administrator recovery", nil
+	}
 	if cluster.Spec.Paused || cluster.DeletionTimestamp != nil ||
 		(cluster.Status.OperationLock != nil && !restoreOperationLock(request).IsHeldBy(cluster.Status.OperationLock)) {
 		return "Target is paused, deleting, or locked by another operation; use Abandon for administrator recovery", nil

@@ -33,6 +33,11 @@ func CheckUpgrade(ctx context.Context, reader client.Reader, namespace string) (
 }
 
 func checkUpgradeCluster(ctx context.Context, reader client.Reader, c *api.OpenBaoCluster) error {
+	// Keep the preflight strict even though the controller can import a
+	// switched pool if a scheduled backup starts after this check.
+	if c.Status.BlueGreen != nil && c.Status.ServingVoters() == nil && c.Status.OperationLock != nil {
+		return fmt.Errorf("wait for the previous operator to finish the operation before upgrading")
+	}
 	if _, err := workload.CheckRollingHandoff(ctx, reader, c); err != nil {
 		return err
 	}

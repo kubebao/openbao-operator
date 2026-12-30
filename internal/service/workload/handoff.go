@@ -68,8 +68,15 @@ func CheckRollingHandoff(ctx context.Context, reader client.Reader, c *api.OpenB
 func checkSwitchedCluster(c *api.OpenBaoCluster) error {
 	s := &c.Status
 	if c.Spec.Paused || c.DeletionTimestamp != nil || c.Annotations[constants.AnnotationRestoreHold] != "" ||
-		s.Upgrade != nil || s.RollingPreparation() != nil || s.OperationLock != nil || (s.BreakGlass != nil && s.BreakGlass.Active) {
+		s.Upgrade != nil || s.RollingPreparation() != nil || (s.BreakGlass != nil && s.BreakGlass.Active) {
 		return fmt.Errorf("finish or recover operations and resume the previous controller before upgrading")
+	}
+	// A scheduled backup can start after preflight. It cannot change which
+	// voters serve traffic. Register the verified pool without changing the
+	// reservation so the backup manager can observe and finalize its Job.
+	if lock := s.OperationLock; lock != nil && (lock.Operation != api.ClusterOperationBackup ||
+		lock.Holder != constants.BackupLockHolder || lock.RequestUID != "") {
+		return fmt.Errorf("finish or recover the operation on the previous controller before upgrading")
 	}
 	available := meta.FindStatusCondition(s.Conditions, string(api.ConditionAvailable))
 	if !s.Initialized || s.CurrentVersion == "" || s.CurrentVersion != c.Spec.Version || s.ReadyReplicas != c.Spec.Replicas ||

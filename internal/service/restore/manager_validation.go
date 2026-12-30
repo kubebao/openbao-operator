@@ -5,8 +5,6 @@ import (
 	"fmt"
 	"time"
 
-	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
-
 	"github.com/go-logr/logr"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -22,9 +20,22 @@ import (
 	"github.com/kubebao/openbao-operator/internal/platform/hardenedcontract"
 	"github.com/kubebao/openbao-operator/internal/platform/logging"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 	"github.com/kubebao/openbao-operator/internal/service/opslifecycle"
 	"github.com/kubebao/openbao-operator/internal/service/workloadidentity"
 )
+
+// A prepared restore can outlive the controller that accepted it. Only a
+// verified voter pool may receive a new restore Job or a managed restart.
+func verifyRestoreHandoff(cluster *openbaov1alpha1.OpenBaoCluster) error {
+	if err := portworkload.RequireRollingUpdate(cluster); err != nil {
+		return fmt.Errorf("verify restore target: %w", err)
+	}
+	if cluster.Status.BlueGreen != nil && cluster.Status.ServingVoters() == nil {
+		return fmt.Errorf("wait for the controller to verify the RollingUpdate handoff before restoring")
+	}
+	return nil
+}
 
 // validateCluster validates that the target cluster exists and checks hardened profile requirements.
 // Returns (cluster, result, error) where result is non-nil if validation failed and should return early.
@@ -41,11 +52,8 @@ func (m *Manager) validateCluster(ctx context.Context, logger logr.Logger, resto
 		return nil, nil, fmt.Errorf("failed to get target cluster: %w", err)
 	}
 
-	if err := portworkload.RequireRollingUpdate(cluster); err != nil {
-		return nil, nil, fmt.Errorf("verify restore target: %w", err)
-	}
-	if cluster.Status.BlueGreen != nil && cluster.Status.ServingVoters() == nil {
-		return nil, nil, fmt.Errorf("wait for the controller to verify the RollingUpdate handoff before restoring")
+	if err := verifyRestoreHandoff(cluster); err != nil {
+		return nil, nil, err
 	}
 	if cluster.Spec.Profile == openbaov1alpha1.ProfileHardened &&
 		(cluster.Spec.Network == nil || len(cluster.Spec.Network.EgressRules) == 0) {

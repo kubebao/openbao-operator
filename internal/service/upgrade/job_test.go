@@ -48,6 +48,7 @@ func TestBuildUpgradeExecutorJob_SecurityContext(t *testing.T) {
 			UID:       "test-cluster-uid",
 		},
 		Spec: openbaov1alpha1.OpenBaoClusterSpec{
+			Replicas: 3,
 			Upgrade: &openbaov1alpha1.UpgradeConfig{
 				Image:       "test-image",
 				JWTAuthRole: "test-role",
@@ -88,7 +89,7 @@ func TestBuildUpgradeExecutorJob_SecurityContext(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			jobs := ExecutorJobs{Platform: tt.platform}
-			job, err := jobs.build(t.Context(), logr.Discard(), cluster, "test-job", "run-id")
+			job, err := jobs.build(t.Context(), logr.Discard(), cluster, "test-job", "test-cluster-1")
 			if err != nil {
 				t.Fatalf("jobs.build() error = %v", err)
 			}
@@ -136,7 +137,7 @@ func TestBuildUpgradeExecutorJob_AllowsOIDCWithoutUpgradeConfig(t *testing.T) {
 		Platform:     constants.PlatformKubernetes,
 		ClientConfig: portopenbao.ClientConfig{JWTAuthStrategy: portopenbao.JWTAuthStrategyStandard},
 	}
-	job, err := jobs.build(t.Context(), logr.Discard(), cluster, "test-job", "pod-0")
+	job, err := jobs.build(t.Context(), logr.Discard(), cluster, "test-job", "test-cluster-0")
 	if err != nil {
 		t.Fatalf("jobs.build() error = %v", err)
 	}
@@ -177,6 +178,7 @@ func TestBuildUpgradeExecutorJob_SetsResourceRequirements(t *testing.T) {
 			UID:       "test-cluster-uid",
 		},
 		Spec: openbaov1alpha1.OpenBaoClusterSpec{
+			Replicas: 3,
 			Upgrade: &openbaov1alpha1.UpgradeConfig{
 				Image:       "test-image",
 				JWTAuthRole: "test-role",
@@ -185,7 +187,7 @@ func TestBuildUpgradeExecutorJob_SetsResourceRequirements(t *testing.T) {
 	}
 
 	jobs := ExecutorJobs{Platform: constants.PlatformKubernetes}
-	job, err := jobs.build(t.Context(), logr.Discard(), cluster, "test-job", "run-id")
+	job, err := jobs.build(t.Context(), logr.Discard(), cluster, "test-job", "test-cluster-1")
 	if err != nil {
 		t.Fatalf("jobs.build() error = %v", err)
 	}
@@ -226,7 +228,7 @@ func TestBuildUpgradeExecutorJob_RequiresJWTAuthWhenOIDCDisabled(t *testing.T) {
 	}
 
 	jobs := ExecutorJobs{Platform: constants.PlatformKubernetes}
-	_, err := jobs.build(t.Context(), logr.Discard(), cluster, "test-job", "pod-0")
+	_, err := jobs.build(t.Context(), logr.Discard(), cluster, "test-job", "test-cluster-0")
 	if err == nil {
 		t.Fatalf("jobs.build() expected error, got nil")
 	}
@@ -252,7 +254,7 @@ func TestBuildUpgradeExecutorJob_DefaultImageConfigurationError(t *testing.T) {
 	}
 
 	jobs := ExecutorJobs{Platform: constants.PlatformKubernetes}
-	_, err := jobs.build(t.Context(), logr.Discard(), cluster, "test-job", "pod-0")
+	_, err := jobs.build(t.Context(), logr.Discard(), cluster, "test-job", "test-cluster-0")
 	if err == nil {
 		t.Fatal("jobs.build() error = nil, want error")
 	}
@@ -317,16 +319,19 @@ func TestEnsureExecutorJob_CreateAlreadyExists(t *testing.T) {
 		Build()
 
 	jobs := ExecutorJobs{Client: k8sClient, Scheme: scheme, Verifier: nil}
-	result, err := jobs.Ensure(t.Context(), logr.Discard(), cluster, "run-1", allowTestJob)
+	result, err := jobs.Ensure(t.Context(), logr.Discard(), cluster, "test-cluster-1", allowTestJob)
 	require.NoError(t, err)
 	require.NotNil(t, result)
 
-	require.Equal(t, "upgrade-test-cluster-rolling-stepdown-leader-bf2b656ea0", result.Name)
+	require.Equal(t, "upgrade-test-cluster-rolling-stepdown-leader-91f3c39278", result.Name)
+	require.Equal(t, "test-cluster-1", result.Annotations["openbao.org/upgrade-run-id"])
+	require.Contains(t, result.Spec.Template.Spec.Containers[0].Env,
+		corev1.EnvVar{Name: constants.EnvUpgradeStepDownPod, Value: "test-cluster-1"})
 	require.Empty(t, result.Status.Conditions)
 	require.Zero(t, result.Status.Succeeded)
 	require.Zero(t, result.Status.Failed)
 	// Existing Jobs remain observable after the authority to start one expires.
-	read, err := jobs.Ensure(t.Context(), logr.Discard(), cluster, "run-1", nil)
+	read, err := jobs.Ensure(t.Context(), logr.Discard(), cluster, "test-cluster-1", nil)
 	require.NoError(t, err)
 	require.Equal(t, result, read)
 }
@@ -383,7 +388,7 @@ func TestEnsureExecutorJob_VerifiesDefaultUpgradeExecutorImageForHardenedCluster
 
 	jobs := ExecutorJobs{Client: k8sClient, Scheme: scheme, Verifier: verifier}
 	publish := func(allow func(context.Context) error) (*batchv1.Job, error) {
-		return jobs.Ensure(t.Context(), logr.Discard(), cluster, "run-1", allow)
+		return jobs.Ensure(t.Context(), logr.Discard(), cluster, "test-cluster-1", allow)
 	}
 	_, err := publish(nil)
 	require.ErrorContains(t, err, "authorization")
@@ -470,6 +475,7 @@ func TestInterruptedStepDownFindsExactReceipt(t *testing.T) {
 	require.Equal(t, "rolling-stepdown-leader", env[constants.EnvUpgradeAction])
 	require.Equal(t, "rev", env["UPGRADE_BLUE_REVISION"])
 	require.Equal(t, "5", env[constants.EnvClusterReplicas])
+	require.Equal(t, "test-cluster-rev-4", env["UPGRADE_STEP_DOWN_POD"])
 	require.NotContains(t, env, "UPGRADE_GREEN_REVISION")
 	require.NotContains(t, env, "UPGRADE_BLUE_REPLICAS")
 

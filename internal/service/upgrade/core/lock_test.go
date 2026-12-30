@@ -87,20 +87,20 @@ func TestAcquireAndReleaseUpgradeOperationLock(t *testing.T) {
 
 	stale := cluster.DeepCopy()
 	stale.Status.SetRollingPreparation(&openbaov1alpha1.RollingPreparation{Attempt: "other"})
-	if err := ReleaseUpgradeLockIfHeldWithReader(t.Context(), nil, k8sClient, logr.Discard(), stale); err == nil {
+	if err := ReleaseUpgradeLockIfHeldWithReaderIf(t.Context(), nil, k8sClient, logr.Discard(), stale, nil); err == nil {
 		t.Fatal("released a reservation after another reconciliation changed the preparation")
 	}
 	stale = cluster.DeepCopy()
 	stale.Status.OperationLock.AcquiredAt = nil
-	if err := ReleaseUpgradeLockIfHeldWithReader(t.Context(), nil, k8sClient, logr.Discard(), stale); err == nil {
+	if err := ReleaseUpgradeLockIfHeldWithReaderIf(t.Context(), nil, k8sClient, logr.Discard(), stale, nil); err == nil {
 		t.Fatal("released a different reservation held by the same controller")
 	}
 
-	if err := ReleaseUpgradeLockIfHeldWithReader(context.Background(), nil, k8sClient, logr.Discard(), cluster); err != nil {
-		t.Fatalf("ReleaseUpgradeLockIfHeldWithReader() unexpected error: %v", err)
+	if err := ReleaseUpgradeLockIfHeldWithReaderIf(context.Background(), nil, k8sClient, logr.Discard(), cluster, nil); err != nil {
+		t.Fatalf("ReleaseUpgradeLockIfHeldWithReaderIf() unexpected error: %v", err)
 	}
 	if cluster.Status.OperationLock != nil {
-		t.Fatalf("ReleaseUpgradeLockIfHeldWithReader() did not clear in-memory lock")
+		t.Fatalf("ReleaseUpgradeLockIfHeldWithReaderIf() did not clear in-memory lock")
 	}
 
 	stored := &openbaov1alpha1.OpenBaoCluster{}
@@ -179,8 +179,8 @@ func TestReleaseUpgradeLockIfHeldIgnoresForeignLock(t *testing.T) {
 		WithObjects(cluster).
 		Build()
 
-	if err := ReleaseUpgradeLockIfHeldWithReader(context.Background(), nil, k8sClient, logr.Discard(), cluster); err != nil {
-		t.Fatalf("ReleaseUpgradeLockIfHeldWithReader() unexpected error: %v", err)
+	if err := ReleaseUpgradeLockIfHeldWithReaderIf(context.Background(), nil, k8sClient, logr.Discard(), cluster, nil); err != nil {
+		t.Fatalf("ReleaseUpgradeLockIfHeldWithReaderIf() unexpected error: %v", err)
 	}
 	if cluster.Status.OperationLock == nil {
 		t.Fatal("foreign lock was cleared unexpectedly")
@@ -206,7 +206,7 @@ func TestUpgradeOperationLockRequiresCluster(t *testing.T) {
 		{
 			name: "release nil cluster",
 			invoke: func() error {
-				return ReleaseUpgradeLockIfHeldWithReader(context.Background(), nil, nil, logr.Discard(), nil)
+				return ReleaseUpgradeLockIfHeldWithReaderIf(context.Background(), nil, nil, logr.Discard(), nil, nil)
 			},
 			wantErr: "cluster is required",
 		},

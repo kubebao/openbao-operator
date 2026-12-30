@@ -16,7 +16,8 @@ func TestRunExecutor(t *testing.T) {
 	require.ErrorContains(t, RunExecutor(ctx, logr.Discard(), nil), "config is required")
 	cfg := &ExecutorConfig{
 		ClusterNamespace: "ns", ClusterName: "vault", ClusterReplicas: 3, VoterRevision: "retained",
-		Action: "bluegreen-promote-green-voters", JWTAuthRole: "role", JWTToken: "test", Timeout: time.Minute,
+		StepDownPod: "vault-retained-2",
+		Action:      "bluegreen-promote-green-voters", JWTAuthRole: "role", JWTToken: "test", Timeout: time.Minute,
 	}
 	require.ErrorContains(t, RunExecutor(ctx, logr.Discard(), cfg), "unsupported action")
 	cfg.Action = ExecutorActionRollingStepDownLeader

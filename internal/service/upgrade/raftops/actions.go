@@ -62,22 +62,29 @@ func (cfg *ExecutorConfig) transferLeadership(
 	if err != nil {
 		return fmt.Errorf("failed to find leader: %w", err)
 	}
+	// A new worker can start after a successful transfer, even if its predecessor
+	// lost the reply. A positive leadership probe on another voter completes the Job.
+	target := ClusterPodURLForService(cfg.ClusterNamespace, cfg.ClusterName, cfg.StepDownPod)
+	if leader != target {
+		logger.Info("Leadership already transferred", "pod", cfg.StepDownPod, "new_leader_url", leader)
+		return nil
+	}
 	for attempt := 1; attempt <= maxStepDownAttempts; attempt++ {
-		log := logger.WithValues("leader_url", leader, "attempt", attempt, "max_attempts", maxStepDownAttempts)
-		request, err := prepare(ctx, leader)
+		log := logger.WithValues("leader_url", target, "attempt", attempt, "max_attempts", maxStepDownAttempts)
+		request, err := prepare(ctx, target)
 		if err != nil {
 			return fmt.Errorf("prepare leader step-down: %w", err)
 		}
-		if err := stepDownIfLeader(ctx, log, leader, probe, request); err != nil {
+		if err := stepDownIfLeader(ctx, log, target, probe, request); err != nil {
 			return err
 		}
 
 		// A lost response can follow a successful transfer. Never step down the successor.
-		next, err := cfg.waitForNewLeader(ctx, leader, probe)
+		next, err := cfg.waitForNewLeader(ctx, target, probe)
 		if err != nil {
 			return fmt.Errorf("failed to wait for a new leader after step-down: %w", err)
 		}
-		if next != leader {
+		if next != target {
 			log.Info("Leader transferred successfully", "new_leader_url", next)
 			return nil
 		}

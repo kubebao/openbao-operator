@@ -63,7 +63,7 @@ func (m *Manager) restartAcknowledgedTarget(ctx context.Context, request *api.Op
 		if pods[0].Name != restart.Pods[0].Name || metav1.GetControllerOf(&pods[0]).UID != restart.Pods[0].StatefulSetUID {
 			return false, recoveryBlocked("workload identity changed during Resume; use Abandon")
 		}
-		return m.restartRecoveryPod(ctx, &pods[0], 0, 1)
+		return m.restartRecoveryPod(ctx, request, cluster, &pods[0], 0, 1)
 	}
 	if ready, err := checkRecoveryPods(pods, restart); !ready || err != nil {
 		return false, err
@@ -78,19 +78,7 @@ func (m *Manager) restartAcknowledgedTarget(ctx context.Context, request *api.Op
 		return false, m.recordRecoveryRestart(ctx, request, pods)
 	}
 
-	// Prefer remaining standbys. A leader is restarted only after step-down,
-	// except in a single-voter cluster where the restart interrupts service.
-	var candidate *corev1.Pod
-	replaced := 0
-	for i, original := range restart.Pods {
-		if pods[i].UID != original.UID {
-			replaced++
-		}
-		if pods[i].UID == original.UID && (candidate == nil || candidate.Name == leader) {
-			candidate = &pods[i]
-		}
-	}
-
+	candidate, replaced := nextRecoveryPod(pods, restart, leader)
 	if candidate == nil {
 		if restart.CompletedAt != nil {
 			return true, nil
@@ -106,15 +94,54 @@ func (m *Manager) restartAcknowledgedTarget(ctx context.Context, request *api.Op
 		if err != nil {
 			return false, err
 		}
+		if err := m.checkRestart(ctx, request, cluster); err != nil {
+			return false, err
+		}
 		err = bao.StepDownLeader(ctx)
 		return false, &recoveryIssue{reason: ReasonRecoveryRestarting,
 			message: fmt.Sprintf("Waiting for leader %s to step down; %d/%d Pods replaced and ready", candidate.Name, replaced, len(pods)), cause: err}
 	}
 
-	return m.restartRecoveryPod(ctx, candidate, replaced, len(pods))
+	return m.restartRecoveryPod(ctx, request, cluster, candidate, replaced, len(pods))
 }
 
-func (m *Manager) restartRecoveryPod(ctx context.Context, candidate *corev1.Pod, replaced, total int) (bool, error) {
+// nextRecoveryPod selects a remaining standby first. checkRecoveryPods
+// has matched each observed Pod to the original pool and ordinal.
+func nextRecoveryPod(pods []corev1.Pod, restart *api.RestoreRestartStatus, leader string) (*corev1.Pod, int) {
+	var candidate *corev1.Pod
+	replaced := 0
+	for i, original := range restart.Pods {
+		if pods[i].UID != original.UID {
+			replaced++
+			continue
+		}
+		if candidate == nil || candidate.Name == leader {
+			candidate = &pods[i]
+		}
+	}
+	return candidate, replaced
+}
+
+// The executor and Raft checks can span an election or a controller upgrade.
+// Recheck the target and the administrator's request at the point of action.
+func (m *Manager) checkRestart(ctx context.Context, request *api.OpenBaoRestore, cluster *api.OpenBaoCluster) error {
+	live, err := m.readLockedTarget(ctx, request, cluster)
+	if err != nil {
+		return err
+	}
+	if err = verifyRestoreHandoff(live); err != nil {
+		return recoveryBlocked("%s; use Abandon for administrator recovery", err)
+	}
+	if live.ResourceVersion != cluster.ResourceVersion {
+		return recoveryBlocked("Restore target changed during restart checks. Waiting for a fresh observation.")
+	}
+	return m.checkRequest(ctx, request)
+}
+
+func (m *Manager) restartRecoveryPod(ctx context.Context, request *api.OpenBaoRestore, cluster *api.OpenBaoCluster, candidate *corev1.Pod, replaced, total int) (bool, error) {
+	if err := m.checkRestart(ctx, request, cluster); err != nil {
+		return false, err
+	}
 	// Maintenance prevents the termination hook from removing this Raft member.
 	// Keep normal management held so its maintenance reconciler cannot undo this.
 	before := candidate.DeepCopy()

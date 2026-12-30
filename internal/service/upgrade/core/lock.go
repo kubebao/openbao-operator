@@ -96,18 +96,6 @@ func AcquireUpgradeLockWithReaderIf(
 	return result, nil
 }
 
-// ReleaseUpgradeLockIfHeldWithReader releases the upgrade lock when it is currently owned
-// by the upgrade flow using a dedicated reader for fresh read-before-write visibility.
-func ReleaseUpgradeLockIfHeldWithReader(
-	ctx context.Context,
-	reader client.Reader,
-	c client.Client,
-	logger logr.Logger,
-	cluster *openbaov1alpha1.OpenBaoCluster,
-) error {
-	return ReleaseUpgradeLockIfHeldWithReaderIf(ctx, reader, c, logger, cluster, nil)
-}
-
 // ReleaseUpgradeLockIfHeldWithReaderIf checks the reservation and the caller's
 // checkpoint on every attempt, including retries after a status conflict.
 func ReleaseUpgradeLockIfHeldWithReaderIf(

@@ -75,8 +75,13 @@ The 0.7.1 and updated executors reject each other's Hardened Azure Job modes. Up
 backup executor together, including mirrors and image overrides. If you update a pinned executor separately,
 pause all affected clusters before the first change. Verify backup coverage after you resume reconciliation.
 
-Wait for any voter rollout to finish before upgrading the operator. Install the matching admission policies
-with the controller. An older StatefulSet mutation policy can reject the first configuration change.
+Wait for any voter rollout and leader transfer Job to finish. Use the upgrade executor from the same
+release as the controller. Check both the Helm value `helperImages.upgrade` and the cluster override
+`spec.upgrade.image`. The new executor needs the name of the voter selected by the controller.
+An older executor can step down the new leader if an election finishes before the Job starts.
+
+Install the matching admission policies with the controller. An older StatefulSet mutation policy
+can reject the first configuration change.
 For existing voters and read replicas, the controller preserves the installed volume until the HCL changes.
 The next configuration rollout selects a digest-specific key in the same ConfigMap.
 New pools select a digest-specific key from the start. Existing init images can still read the file at the original path.

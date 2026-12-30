@@ -7,6 +7,8 @@ import (
 	batchv1 "k8s.io/api/batch/v1"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
+	"github.com/kubebao/openbao-operator/internal/service/upgrade/raftops"
 )
 
 // RollingStepDownRunID scopes a Pod's leader transfer to the persisted rolling attempt.
@@ -16,6 +18,20 @@ func RollingStepDownRunID(cluster *openbaov1alpha1.OpenBaoCluster, podName strin
 		return cluster.Status.Upgrade.ExecutionID + "/" + podName
 	}
 	return podName
+}
+
+// Only new Jobs need a target within the captured population. Old receipts
+// remain observable even after the pool has changed.
+func rollingStepDownPod(cluster *openbaov1alpha1.OpenBaoCluster, runID string) (string, error) {
+	pod := runID[strings.LastIndexByte(runID, '/')+1:]
+	if RollingStepDownRunID(cluster, pod) != runID {
+		return "", fmt.Errorf("rolling step-down run ID %q does not match the current attempt", runID)
+	}
+	set := portworkload.StableVoterStatefulSetName(cluster)
+	if err := raftops.ValidateStepDownPod(set, pod, portworkload.RollingVoters(cluster, nil)); err != nil {
+		return "", err
+	}
+	return pod, nil
 }
 
 // ValidateRollingStepDownIdentity checks the action and run ID even when a

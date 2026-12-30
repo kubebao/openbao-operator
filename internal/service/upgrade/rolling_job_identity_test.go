@@ -68,6 +68,29 @@ func TestRollingStepDownJobProvenance(t *testing.T) {
 	}
 }
 
+func TestStepDownPodRequiresCurrentAttemptAndCapturedVoter(t *testing.T) {
+	t.Parallel()
+	cluster := &api.OpenBaoCluster{
+		ObjectMeta: metav1.ObjectMeta{Name: "cluster"},
+		Spec:       api.OpenBaoClusterSpec{Replicas: 5},
+		Status: api.OpenBaoClusterStatus{Upgrade: &api.UpgradeProgress{
+			ExecutionID: "attempt", Inputs: &api.RollingUpgradeInputs{Replicas: 3},
+		}},
+	}
+	cluster.Status.SetServingVoters(&api.VoterPoolIdentity{Revision: "rev"})
+	for _, id := range []string{
+		"attempt/", "attempt/cluster-rev-3", "attempt/cluster-0", "attempt/cluster-rev-01",
+		"old/cluster-rev-2", "cluster-rev-2", "attempt/other/cluster-rev-2",
+	} {
+		pod, err := rollingStepDownPod(cluster, id)
+		require.Error(t, err, id)
+		require.Empty(t, pod)
+	}
+	cluster.Status.Upgrade.ExecutionID = ""
+	_, err := rollingStepDownPod(cluster, "attempt/cluster-rev-2")
+	require.Error(t, err)
+}
+
 func TestRollingExecutorIgnoresRetainedPriorAttempt(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -84,8 +107,10 @@ func TestRollingExecutorIgnoresRetainedPriorAttempt(t *testing.T) {
 			require.NoError(t, batchv1.AddToScheme(scheme))
 			cluster := &api.OpenBaoCluster{
 				ObjectMeta: metav1.ObjectMeta{Name: "cluster", Namespace: "default", UID: "cluster-uid"},
-				Spec:       api.OpenBaoClusterSpec{Upgrade: &api.UpgradeConfig{Image: "executor:test", JWTAuthRole: "upgrade"}},
-				Status:     api.OpenBaoClusterStatus{Upgrade: &api.UpgradeProgress{ExecutionID: "attempt-1"}},
+				Spec: api.OpenBaoClusterSpec{
+					Replicas: 3, Upgrade: &api.UpgradeConfig{Image: "executor:test", JWTAuthRole: "upgrade"},
+				},
+				Status: api.OpenBaoClusterStatus{Upgrade: &api.UpgradeProgress{ExecutionID: "attempt-1"}},
 			}
 			oldRunID := RollingStepDownRunID(cluster, "cluster-2")
 			old := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{
@@ -115,8 +140,10 @@ func TestRollingExecutorRejectsCreateCollisionWithWrongAttempt(t *testing.T) {
 	require.NoError(t, batchv1.AddToScheme(scheme))
 	cluster := &api.OpenBaoCluster{
 		ObjectMeta: metav1.ObjectMeta{Name: "cluster", Namespace: "default", UID: "cluster-uid"},
-		Spec:       api.OpenBaoClusterSpec{Upgrade: &api.UpgradeConfig{Image: "executor:test", JWTAuthRole: "upgrade"}},
-		Status:     api.OpenBaoClusterStatus{Upgrade: &api.UpgradeProgress{ExecutionID: "attempt-2"}},
+		Spec: api.OpenBaoClusterSpec{
+			Replicas: 3, Upgrade: &api.UpgradeConfig{Image: "executor:test", JWTAuthRole: "upgrade"},
+		},
+		Status: api.OpenBaoClusterStatus{Upgrade: &api.UpgradeProgress{ExecutionID: "attempt-2"}},
 	}
 	c := fake.NewClientBuilder().WithScheme(scheme).WithInterceptorFuncs(interceptor.Funcs{
 		Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {

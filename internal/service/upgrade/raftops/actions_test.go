@@ -12,6 +12,7 @@ import (
 	"github.com/go-logr/logr"
 	"github.com/stretchr/testify/require"
 
+	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
 )
 
@@ -23,6 +24,52 @@ const (
 	firstVoter = "https://vault-rev-0.vault.ns.svc:8200"
 	nextVoter  = "https://vault-rev-1.vault.ns.svc:8200"
 )
+
+func firstVoterStepDownConfig() *ExecutorConfig {
+	return &ExecutorConfig{
+		ClusterName: "vault", ClusterNamespace: "ns", VoterRevision: "rev",
+		ClusterReplicas: 2, StepDownPod: "vault-rev-0",
+	}
+}
+
+func TestStepDownAlreadyTransferredBeforeWorkerStarts(t *testing.T) {
+	setExecutorTestEnv(t)
+	t.Setenv(constants.EnvUpgradeVoterRevision, "rev")
+	t.Setenv(constants.EnvUpgradeStepDownPod, "demo-rev-4")
+	for range 2 { // A restarted Job worker sees the same election.
+		cfg, err := LoadExecutorConfig()
+		require.NoError(t, err)
+		require.NoError(t, cfg.Validate())
+		var verified bool
+		probe := func(_ context.Context, url string) (bool, error) {
+			verified = url == "https://demo-rev-1.demo.team-a.svc:8200"
+			return verified, nil
+		}
+		prepare := func(_ context.Context, url string) (portopenbao.LeaderStepDown, error) {
+			return nil, fmt.Errorf("unexpected step-down login to %s", url)
+		}
+		require.NoError(t, cfg.transferLeadership(t.Context(), logr.Discard(), probe, prepare))
+		require.True(t, verified)
+	}
+}
+
+func TestStepDownNeedsVerifiedSuccessor(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		cfg := firstVoterStepDownConfig()
+		probe := func(_ context.Context, url string) (bool, error) {
+			if url == firstVoter {
+				return false, nil
+			}
+			require.Equal(t, nextVoter, url)
+			return true, errors.New("incomplete leadership response")
+		}
+		prepare := func(_ context.Context, url string) (portopenbao.LeaderStepDown, error) {
+			return nil, fmt.Errorf("unexpected step-down login to %s", url)
+		}
+		err := cfg.transferLeadership(t.Context(), logr.Discard(), probe, prepare)
+		require.ErrorContains(t, err, "no leader found")
+	})
+}
 
 func TestTransferLeadership(t *testing.T) {
 	t.Parallel()
@@ -46,7 +93,7 @@ func TestTransferLeadership(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				cfg := &ExecutorConfig{ClusterName: "vault", ClusterNamespace: "ns", VoterRevision: "rev", ClusterReplicas: 2}
+				cfg := firstVoterStepDownConfig()
 				leader := firstVoter
 				var attempts, preparations int
 				probe := func(_ context.Context, url string) (bool, error) {
@@ -96,7 +143,7 @@ func TestTransferRechecksLeaderAfterLogin(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
-			cfg := &ExecutorConfig{ClusterName: "vault", ClusterNamespace: "ns", VoterRevision: "rev", ClusterReplicas: 2}
+			cfg := firstVoterStepDownConfig()
 			loggedIn := false
 			probe := func(_ context.Context, url string) (bool, error) {
 				if !loggedIn {
@@ -128,7 +175,7 @@ func TestTransferRechecksLeaderAfterLogin(t *testing.T) {
 
 func TestTransferStopsAfterTenAttempts(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		cfg := &ExecutorConfig{ClusterName: "vault", ClusterNamespace: "ns", VoterRevision: "rev", ClusterReplicas: 2}
+		cfg := firstVoterStepDownConfig()
 		var attempts int
 		probe := func(_ context.Context, url string) (bool, error) { return url == firstVoter, nil }
 		prepare := func(context.Context, string) (portopenbao.LeaderStepDown, error) {

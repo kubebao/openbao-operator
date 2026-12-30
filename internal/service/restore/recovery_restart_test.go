@@ -413,3 +413,85 @@ func TestRetainedResumeWaitsForManagedTemplate(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, done)
 }
+
+func (f *restoreRecoveryFixture) requireHandoff(t *testing.T) {
+	t.Helper()
+	cluster := f.cluster(t)
+	cluster.Status.AcceptedUpgradeStrategy = api.UpdateStrategyRollingUpdate
+	cluster.Status.BlueGreen = &api.BlueGreenStatus{Phase: api.PhaseIdle}
+	require.NoError(t, f.base.Status().Update(t.Context(), cluster))
+}
+
+func TestRestoreCommitNeedsVerifiedHandoff(t *testing.T) {
+	for _, duringPreparation := range []bool{false, true} {
+		t.Run(fmt.Sprintf("duringPreparation=%t", duringPreparation), func(t *testing.T) {
+			f := newRestoreRecoveryFixture(t)
+			if duringPreparation {
+				var switched bool
+				f.client = interceptor.NewClient(f.base, interceptor.Funcs{Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+					if _, ok := obj.(*appsv1.StatefulSet); ok && !switched {
+						f.requireHandoff(t)
+						switched = true
+					}
+					return c.Get(ctx, key, obj, opts...)
+				}})
+			} else {
+				f.requireHandoff(t)
+			}
+			require.ErrorContains(t, f.step(t), "RollingUpdate")
+			require.Nil(t, f.restore(t).Status.Execution.CommittedAt)
+			require.Empty(t, f.cluster(t).Annotations[constants.AnnotationRestoreHold])
+			f.requireLockHeld(t)
+			require.Zero(t, f.jobCreates)
+		})
+	}
+}
+
+func TestRestoreCanObserveAndAbandonBeforeHandoff(t *testing.T) {
+	f := newRestoreRecoveryFixture(t)
+	require.NoError(t, f.step(t))
+	f.requireHandoff(t)
+	f.finishAcceptedRestore(t)
+	request := f.restore(t)
+	request.Annotations = map[string]string{constants.AnnotationRestoreAcknowledge: string(request.UID) + "/Abandon"}
+	require.NoError(t, f.base.Update(t.Context(), request))
+	require.NoError(t, f.step(t))
+	require.Equal(t, api.RestoreAdministratorAbandon, f.restore(t).Status.AdministratorDisposition)
+	require.True(t, f.cluster(t).Spec.Paused)
+	require.Nil(t, f.cluster(t).Status.OperationLock)
+	require.Equal(t, 1, f.jobCreates)
+}
+
+func TestResumeRechecksHandoffBeforeRestart(t *testing.T) {
+	for _, duringElection := range []bool{false, true} {
+		t.Run(fmt.Sprintf("duringElection=%t", duringElection), func(t *testing.T) {
+			f, bao, pods := restartFixture(t)
+			m := restartManager(f, bao)
+			_, err := m.Reconcile(t.Context(), logr.Discard(), f.restore(t))
+			require.NoError(t, err)
+			require.NotNil(t, f.restore(t).Status.Restart)
+			if duringElection {
+				m.recoveryClientFor = func(context.Context, *api.OpenBaoCluster, string) (RecoveryClient, error) {
+					f.requireHandoff(t)
+					return bao, nil
+				}
+			} else {
+				f.requireHandoff(t)
+			}
+			_, err = m.Reconcile(t.Context(), logr.Discard(), f.restore(t))
+			require.NoError(t, err)
+			condition := meta.FindStatusCondition(f.restore(t).Status.Conditions, constants.RestoreRecoveryReleasedConditionType)
+			require.NotNil(t, condition)
+			require.Equal(t, ReasonRecoveryBlocked, condition.Reason)
+			require.Contains(t, condition.Message, "RollingUpdate")
+			f.requireLockHeld(t)
+			require.NotEmpty(t, f.cluster(t).Annotations[constants.AnnotationRestoreHold])
+			require.Zero(t, bao.stepDowns)
+			for i := range pods {
+				current := &corev1.Pod{}
+				require.NoError(t, f.base.Get(t.Context(), client.ObjectKeyFromObject(&pods[i]), current))
+				require.Empty(t, current.Annotations[constants.AnnotationMaintenance])
+			}
+		})
+	}
+}

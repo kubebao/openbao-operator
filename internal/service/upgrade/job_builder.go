@@ -26,6 +26,10 @@ import (
 func (jobs ExecutorJobs) build(
 	ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, jobName, runID string,
 ) (*batchv1.Job, error) {
+	pod, err := rollingStepDownPod(cluster, runID)
+	if err != nil {
+		return nil, err
+	}
 	image, err := resolveUpgradeExecutorImage(cluster)
 	if err != nil {
 		return nil, fmt.Errorf("resolve upgrade executor image: %w", err)
@@ -74,7 +78,7 @@ func (jobs ExecutorJobs) build(
 							Image:           cmp.Or(digest, image),
 							SecurityContext: buildUpgradeExecutorContainerSecurityContext(),
 							Resources:       buildUpgradeExecutorResources(),
-							Env:             buildUpgradeExecutorEnv(cluster, jwtRole, jobs.ClientConfig, tlsTrust),
+							Env:             buildUpgradeExecutorEnv(cluster, pod, jwtRole, jobs.ClientConfig, tlsTrust),
 							VolumeMounts:    buildUpgradeExecutorVolumeMounts(tlsTrust),
 						},
 					},
@@ -117,7 +121,7 @@ func resolveUpgradeJWTAuthRole(cluster *openbaov1alpha1.OpenBaoCluster) string {
 
 func buildUpgradeExecutorEnv(
 	cluster *openbaov1alpha1.OpenBaoCluster,
-	jwtRole string,
+	pod, jwtRole string,
 	clientConfig portopenbao.ClientConfig,
 	tlsTrust portopenbao.TrustBundleSource,
 ) []corev1.EnvVar {
@@ -127,6 +131,7 @@ func buildUpgradeExecutorEnv(
 		{Name: constants.EnvClusterName, Value: cluster.Name},
 		{Name: constants.EnvClusterReplicas, Value: fmt.Sprintf("%d", replicas)},
 		{Name: constants.EnvUpgradeAction, Value: ExecutorActionRollingStepDownLeader},
+		{Name: constants.EnvUpgradeStepDownPod, Value: pod},
 		{Name: constants.EnvUpgradeJWTAuthRole, Value: jwtRole},
 		{
 			Name:  constants.EnvOpenBaoJWTAuthStrategy,

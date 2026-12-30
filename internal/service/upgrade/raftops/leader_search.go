@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"k8s.io/apimachinery/pkg/util/wait"
+
+	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
 )
 
 const (
@@ -18,13 +20,26 @@ const (
 
 type leaderProbe func(context.Context, string) (bool, error)
 
+func (cfg *ExecutorConfig) voterSetName() string {
+	if cfg.VoterRevision != "" {
+		return cfg.ClusterName + "-" + cfg.VoterRevision
+	}
+	return cfg.ClusterName
+}
+
+// ValidateStepDownPod limits a transfer to a canonical ordinal in the captured pool.
+func ValidateStepDownPod(setName, podName string, replicas int32) error {
+	ordinal, ok := resourceidentity.StatefulSetPodOrdinal(setName, podName)
+	if !ok || ordinal >= int64(replicas) {
+		return fmt.Errorf("invalid step-down Pod %q for voter StatefulSet %s with %d replicas", podName, setName, replicas)
+	}
+	return nil
+}
+
 // scanLeader uses only the StatefulSet and population captured by the Job.
 // A revisioned pool must never fall back to the original StatefulSet.
 func (cfg *ExecutorConfig) scanLeader(ctx context.Context, probe leaderProbe) string {
-	name := cfg.ClusterName
-	if cfg.VoterRevision != "" {
-		name += "-" + cfg.VoterRevision
-	}
+	name := cfg.voterSetName()
 	for ordinal := range cfg.ClusterReplicas {
 		if ctx.Err() != nil {
 			break

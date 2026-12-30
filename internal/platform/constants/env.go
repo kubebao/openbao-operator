@@ -21,6 +21,7 @@ const (
 	// Upgrade executor
 	EnvUpgradeAction      = "UPGRADE_ACTION"
 	EnvUpgradeJWTAuthRole = "UPGRADE_JWT_AUTH_ROLE"
+	EnvUpgradeStepDownPod = "UPGRADE_STEP_DOWN_POD"
 	// EnvUpgradeVoterRevision retains the variable used by existing rolling executors.
 	EnvUpgradeVoterRevision = "UPGRADE_BLUE_REVISION"
 	EnvUpgradeTimeout       = "UPGRADE_TIMEOUT"

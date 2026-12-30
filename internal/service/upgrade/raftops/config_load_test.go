@@ -11,7 +11,8 @@ import (
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 )
 
-func TestLoadExecutorConfig(t *testing.T) {
+func setExecutorTestEnv(t *testing.T) string {
+	t.Helper()
 	dir := t.TempDir()
 	token, ca := filepath.Join(dir, "token"), filepath.Join(dir, "ca.crt")
 	require.NoError(t, os.WriteFile(token, []byte("  my-token  \n"), 0o600))
@@ -20,6 +21,7 @@ func TestLoadExecutorConfig(t *testing.T) {
 	t.Setenv(constants.EnvClusterName, "  demo  ")
 	t.Setenv(constants.EnvClusterReplicas, " 5 ")
 	t.Setenv(constants.EnvUpgradeAction, ExecutorActionRollingStepDownLeader)
+	t.Setenv(constants.EnvUpgradeStepDownPod, "demo-4")
 	t.Setenv(constants.EnvUpgradeJWTAuthRole, "  upgrade-role  ")
 	t.Setenv(constants.EnvJWTTokenPath, token)
 	t.Setenv(constants.EnvTLSCAPath, ca)
@@ -30,13 +32,18 @@ func TestLoadExecutorConfig(t *testing.T) {
 	} {
 		t.Setenv(key, "")
 	}
+	return dir
+}
+
+func TestLoadExecutorConfig(t *testing.T) {
+	dir := setExecutorTestEnv(t)
 
 	t.Run("original pool and client defaults", func(t *testing.T) {
 		cfg, err := LoadExecutorConfig()
 		require.NoError(t, err)
 		require.Equal(t, &ExecutorConfig{
 			ClusterNamespace: "team-a", ClusterName: "demo", ClusterReplicas: 5, Action: ExecutorActionRollingStepDownLeader,
-			JWTAuthRole: "upgrade-role", JWTToken: "my-token", JWTAuthStrategy: "inline",
+			StepDownPod: "demo-4", JWTAuthRole: "upgrade-role", JWTToken: "my-token", JWTAuthStrategy: "inline",
 			TLSCACert: []byte("test-ca-data\n"), Timeout: 10 * time.Minute,
 		}, cfg)
 		require.NoError(t, cfg.Validate())
@@ -44,6 +51,7 @@ func TestLoadExecutorConfig(t *testing.T) {
 
 	t.Run("retained pool and explicit limits", func(t *testing.T) {
 		t.Setenv("UPGRADE_BLUE_REVISION", "  serving-v2  ")
+		t.Setenv(constants.EnvUpgradeStepDownPod, "demo-serving-v2-0")
 		t.Setenv(constants.EnvTLSCAPath, "")
 		t.Setenv(constants.EnvTLSServerName, " demo.ns.svc ")
 		t.Setenv(constants.EnvUpgradeTimeout, " 2m30s ")
@@ -56,7 +64,7 @@ func TestLoadExecutorConfig(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, &ExecutorConfig{
 			ClusterNamespace: "team-a", ClusterName: "demo", ClusterReplicas: 5, Action: ExecutorActionRollingStepDownLeader,
-			JWTAuthRole: "upgrade-role", JWTToken: "my-token", JWTAuthStrategy: "standard",
+			StepDownPod: "demo-serving-v2-0", JWTAuthRole: "upgrade-role", JWTToken: "my-token", JWTAuthStrategy: "standard",
 			TLSServerName: "demo.ns.svc", VoterRevision: "serving-v2", Timeout: 150 * time.Second,
 			ClientQPS: 3.25, ClientBurst: 15, ClientCircuitBreakerFailureThreshold: 9, ClientCircuitBreakerOpenDuration: time.Minute,
 		}, cfg)
@@ -73,7 +81,7 @@ func TestLoadExecutorConfig(t *testing.T) {
 
 	for _, key := range []string{
 		constants.EnvClusterNamespace, constants.EnvClusterName, constants.EnvClusterReplicas,
-		constants.EnvUpgradeAction, constants.EnvUpgradeJWTAuthRole,
+		constants.EnvUpgradeAction, constants.EnvUpgradeJWTAuthRole, constants.EnvUpgradeStepDownPod,
 	} {
 		t.Run("missing "+key, func(t *testing.T) {
 			t.Setenv(key, " ")
@@ -100,6 +108,23 @@ func TestLoadExecutorConfig(t *testing.T) {
 			t.Setenv(tc.key, filepath.Join(dir, "missing"))
 			_, err := LoadExecutorConfig()
 			require.ErrorContains(t, err, tc.errorText)
+		})
+	}
+}
+
+func TestRejectInvalidStepDownPodBeforeLoadingCredentials(t *testing.T) {
+	dir := setExecutorTestEnv(t)
+	t.Setenv(constants.EnvUpgradeVoterRevision, "rev")
+	t.Setenv(constants.EnvJWTTokenPath, filepath.Join(dir, "missing.jwt"))
+	for _, pod := range []string{
+		"", "demo-0", "demo-read-0", "other-rev-1", "demo-rev-5", "demo-rev--1",
+		"demo-rev-01", "demo-rev-0 ", "demo-rev-0.example", "attempt/demo-rev-1",
+	} {
+		t.Run(pod, func(t *testing.T) {
+			t.Setenv(constants.EnvUpgradeStepDownPod, pod)
+			cfg, err := LoadExecutorConfig()
+			require.ErrorContains(t, err, constants.EnvUpgradeStepDownPod)
+			require.Nil(t, cfg)
 		})
 	}
 }

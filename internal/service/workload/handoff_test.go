@@ -75,6 +75,15 @@ func TestRollingHandoff(t *testing.T) {
 		{"spec alone", func(x switchFixture) { x.cluster.Status.AcceptedUpgradeStrategy = api.UpdateStrategyBlueGreen }, false},
 		{"unobserved acceptance", func(x switchFixture) { x.cluster.Status.ObservedGeneration-- }, false},
 		{"old availability", func(x switchFixture) { x.cluster.Status.Conditions[0].ObservedGeneration-- }, false},
+		{"unrelated backup", func(x switchFixture) {
+			x.cluster.Status.OperationLock = &api.OperationLockStatus{Operation: api.ClusterOperationBackup, Holder: "another"}
+		}, false},
+		{"restore", func(x switchFixture) {
+			x.cluster.Status.OperationLock = &api.OperationLockStatus{Operation: api.ClusterOperationRestore, Holder: constants.BackupLockHolder}
+		}, false},
+		{"specific request", func(x switchFixture) {
+			x.cluster.Status.OperationLock = &api.OperationLockStatus{Operation: api.ClusterOperationBackup, Holder: constants.BackupLockHolder, RequestUID: "other"}
+		}, false},
 		{"operation in progress", func(x switchFixture) { x.cluster.Status.OperationLock = &api.OperationLockStatus{} }, false},
 		{"stale owner", func(x switchFixture) { x.set.OwnerReferences[0].UID = otherVoterOwner }, false},
 		{"different strategy", func(x switchFixture) { x.set.Spec.UpdateStrategy.Type = appsv1.OnDeleteStatefulSetStrategyType }, false},

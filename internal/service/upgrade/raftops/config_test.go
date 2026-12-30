@@ -13,10 +13,11 @@ func TestOnlyRollingStepDownIsExecutable(t *testing.T) {
 	t.Parallel()
 	cfg := &ExecutorConfig{
 		ClusterNamespace: "ns", ClusterName: "vault", ClusterReplicas: 3, Action: ExecutorActionRollingStepDownLeader,
-		JWTAuthRole: "role", JWTToken: "test", Timeout: time.Minute,
+		StepDownPod: "vault-0", JWTAuthRole: "role", JWTToken: "test", Timeout: time.Minute,
 	}
 	require.NoError(t, cfg.Validate())
 	cfg.VoterRevision = "retained"
+	cfg.StepDownPod = "vault-retained-0"
 	require.NoError(t, cfg.Validate())
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
@@ -42,6 +43,9 @@ func TestExecutorRejectsIncompleteConfiguration(t *testing.T) {
 		{"missing cluster", func(c *ExecutorConfig) { c.ClusterName = "  " }},
 		{"no voters", func(c *ExecutorConfig) { c.ClusterReplicas = 0 }},
 		{"negative population", func(c *ExecutorConfig) { c.ClusterReplicas = -1 }},
+		{"missing target", func(c *ExecutorConfig) { c.StepDownPod = "" }},
+		{"different voter pool", func(c *ExecutorConfig) { c.VoterRevision = "rev" }},
+		{"outside population", func(c *ExecutorConfig) { c.StepDownPod = "vault-3" }},
 		{"missing role", func(c *ExecutorConfig) { c.JWTAuthRole = "" }},
 		{"missing JWT", func(c *ExecutorConfig) { c.JWTToken = "  " }},
 		{"invalid strategy", func(c *ExecutorConfig) { c.JWTAuthStrategy = "unsupported" }},
@@ -50,7 +54,7 @@ func TestExecutorRejectsIncompleteConfiguration(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := &ExecutorConfig{
 				ClusterNamespace: "ns", ClusterName: "vault", ClusterReplicas: 3, Action: ExecutorActionRollingStepDownLeader,
-				JWTAuthRole: "role", JWTToken: "test", Timeout: time.Minute,
+				StepDownPod: "vault-0", JWTAuthRole: "role", JWTToken: "test", Timeout: time.Minute,
 			}
 			tc.change(cfg)
 			require.Error(t, cfg.Validate())

@@ -97,3 +97,48 @@ func TestRegisterOriginalBeforeOwnerMigration(t *testing.T) {
 		})
 	}
 }
+
+func TestRegisterSwitchedVotersDuringScheduledBackup(t *testing.T) {
+	t.Parallel()
+	c := &api.OpenBaoCluster{ObjectMeta: metav1.ObjectMeta{Name: "demo", Namespace: "team", UID: "c", Generation: 4}}
+	c.Spec.Replicas = 1
+	c.Spec.Version = "2.7.3"
+	c.Status = api.OpenBaoClusterStatus{
+		Initialized: true, CurrentVersion: c.Spec.Version, ReadyReplicas: 1, ObservedGeneration: c.Generation,
+		AcceptedUpgradeStrategy: api.UpdateStrategyRollingUpdate,
+		BlueGreen:               &api.BlueGreenStatus{Phase: api.PhaseIdle, BlueRevision: "retained"},
+		Conditions:              []metav1.Condition{{Type: string(api.ConditionAvailable), Status: metav1.ConditionTrue, ObservedGeneration: c.Generation}},
+	}
+	set, pod := registrationPool(c, c.Status.BlueGreen.BlueRevision, c.Spec.Version)
+	set.Spec.UpdateStrategy.Type = appsv1.RollingUpdateStatefulSetStrategyType
+	set.Status.CurrentReplicas, set.Status.UpdatedReplicas = 1, 1
+	pod.Labels[appsv1.StatefulSetRevisionLabel] = set.Status.CurrentRevision
+	pod.Spec = set.Spec.Template.Spec
+	pod.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}
+	scheme := runtime.NewScheme()
+	require.NoError(t, api.AddToScheme(scheme))
+	require.NoError(t, appsv1.AddToScheme(scheme))
+	require.NoError(t, corev1.AddToScheme(scheme))
+	k := fake.NewClientBuilder().WithScheme(scheme).WithObjects(c, set, pod).WithStatusSubresource(c).Build()
+	ctx := t.Context()
+	_, err := CheckUpgrade(ctx, k, "")
+	require.NoError(t, err)
+	// A scheduled Job can start between Helm's successful check and replacement.
+	live := &api.OpenBaoCluster{}
+	require.NoError(t, k.Get(ctx, client.ObjectKeyFromObject(c), live))
+	lock := &api.OperationLockStatus{Operation: api.ClusterOperationBackup, Holder: constants.BackupLockHolder, Message: "backup job demo-backup"}
+	live.Status.OperationLock = lock.DeepCopy()
+	require.NoError(t, k.Status().Update(ctx, live))
+	_, err = CheckUpgrade(ctx, k, "")
+	require.Error(t, err, "preflight still requires a quiet handoff")
+	apps := NewApplications(ApplicationsConfig{Client: k, APIReader: k})
+	changed, err := apps.RegisterVersion(ctx, live)
+	require.NoError(t, err)
+	require.True(t, changed)
+	require.NoError(t, k.Get(ctx, client.ObjectKeyFromObject(c), live))
+	require.Equal(t, lock, live.Status.OperationLock)
+	require.Equal(t, "retained", live.Status.ServingVoters().Revision)
+	changed, err = apps.RegisterVersion(ctx, live)
+	require.NoError(t, err)
+	require.False(t, changed)
+}

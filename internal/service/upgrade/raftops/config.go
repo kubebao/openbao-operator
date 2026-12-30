@@ -21,6 +21,7 @@ type ExecutorConfig struct {
 	ClusterName      string
 	ClusterReplicas  int32
 	VoterRevision    string
+	StepDownPod      string
 	Action           string
 
 	JWTAuthRole     string
@@ -52,8 +53,8 @@ func (c *ExecutorConfig) Validate() error {
 	if strings.TrimSpace(c.ClusterName) == "" {
 		return fmt.Errorf("cluster name is required")
 	}
-	if c.ClusterReplicas <= 0 {
-		return fmt.Errorf("cluster replicas must be greater than 0")
+	if err := c.validateVoters(); err != nil {
+		return err
 	}
 	if strings.TrimSpace(c.JWTAuthRole) == "" {
 		return fmt.Errorf("JWT auth role is required")
@@ -74,6 +75,19 @@ func (c *ExecutorConfig) Validate() error {
 	return nil
 }
 
+func (c *ExecutorConfig) validateVoters() error {
+	if c.ClusterReplicas <= 0 {
+		return fmt.Errorf("cluster replicas must be greater than 0")
+	}
+	if strings.TrimSpace(c.StepDownPod) == "" {
+		return fmt.Errorf("%s environment variable is required", constants.EnvUpgradeStepDownPod)
+	}
+	if err := ValidateStepDownPod(c.voterSetName(), c.StepDownPod, c.ClusterReplicas); err != nil {
+		return fmt.Errorf("invalid %s: %w", constants.EnvUpgradeStepDownPod, err)
+	}
+	return nil
+}
+
 func validateAction(action string) error {
 	if action != ExecutorActionRollingStepDownLeader {
 		return fmt.Errorf("unsupported action: %q", action)
@@ -87,6 +101,7 @@ func LoadExecutorConfig() (*ExecutorConfig, error) {
 		ClusterNamespace: strings.TrimSpace(os.Getenv(constants.EnvClusterNamespace)),
 		ClusterName:      strings.TrimSpace(os.Getenv(constants.EnvClusterName)),
 		VoterRevision:    strings.TrimSpace(os.Getenv(constants.EnvUpgradeVoterRevision)),
+		StepDownPod:      os.Getenv(constants.EnvUpgradeStepDownPod),
 		Action:           strings.TrimSpace(os.Getenv(constants.EnvUpgradeAction)),
 		JWTAuthRole:      strings.TrimSpace(os.Getenv(constants.EnvUpgradeJWTAuthRole)),
 		TLSServerName:    strings.TrimSpace(os.Getenv(constants.EnvTLSServerName)),
@@ -113,6 +128,9 @@ func LoadExecutorConfig() (*ExecutorConfig, error) {
 		return nil, fmt.Errorf("invalid %s value %q: %w", constants.EnvClusterReplicas, replicasStr, err)
 	}
 	cfg.ClusterReplicas = int32(replicas)
+	if err := cfg.validateVoters(); err != nil {
+		return nil, err
+	}
 	if cfg.JWTAuthRole == "" {
 		return nil, fmt.Errorf("%s environment variable is required", constants.EnvUpgradeJWTAuthRole)
 	}
