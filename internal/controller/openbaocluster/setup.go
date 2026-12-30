@@ -35,16 +35,14 @@ func (r *OpenBaoClusterReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Named(controllerNameLifecycle).Complete(&lifecycleReconciler{parent: r}); err != nil {
 		return err
 	}
+	return healthController(mgr).Complete(&healthReconciler{parent: r})
+}
+
+func healthController(mgr ctrl.Manager) *ctrl.Builder {
 	return ctrl.NewControllerManagedBy(mgr).For(&openbaov1alpha1.OpenBaoCluster{}).
-		WithEventFilter(operatorpredicates.OpenBaoClusterPredicateWithOptions(operatorpredicates.OpenBaoClusterPredicateOptions{
-			ReconcileOnUpgradeStatus: true,
-			ReconcileOnBackupStatus:  true,
-			ReconcileOnServingVoters: true,
-			ReconcileOnBreakGlass:    true,
-			ReconcileOnWorkloadError: true,
-			ReconcileOnAdminOpsError: true,
-		})).WithOptions(controller.Options{MaxConcurrentReconciles: 1, RateLimiter: newControllerRateLimiter()}).
-		Named(controllerNameHealth).Complete(&healthReconciler{parent: r})
+		WithEventFilter(healthPredicate()).
+		WithOptions(controller.Options{MaxConcurrentReconciles: 1, RateLimiter: newControllerRateLimiter()}).
+		Named(controllerNameHealth)
 }
 
 func newControllerRateLimiter() workqueue.TypedRateLimiter[ctrl.Request] {
@@ -62,5 +60,17 @@ func lifecyclePredicate() predicate.Predicate {
 		ReconcileOnUpgradeStatus:           true,
 		ReconcileOnBackupStatus:            true,
 		ReconcileOnBreakGlass:              true,
+	})
+}
+
+func healthPredicate() predicate.Predicate {
+	return operatorpredicates.OpenBaoClusterPredicateWithOptions(operatorpredicates.OpenBaoClusterPredicateOptions{
+		ReconcileOnUpgradeStatus: true,
+		ReconcileOnActiveUpgrade: true,
+		ReconcileOnBackupStatus:  true,
+		ReconcileOnServingVoters: true,
+		ReconcileOnBreakGlass:    true,
+		ReconcileOnWorkloadError: true,
+		ReconcileOnAdminOpsError: true,
 	})
 }

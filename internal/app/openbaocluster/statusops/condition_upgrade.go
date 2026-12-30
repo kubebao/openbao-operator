@@ -12,20 +12,11 @@ import (
 
 const upgradeRequestRetryFieldPath = "spec.upgrade.requests.retry"
 
-// The status writer can accept preparation before the first voter moves.
-// Only a running report affects current health. A terminal result is history.
-func activeUpgrade(status *openbaov1alpha1.OpenBaoClusterStatus) *openbaov1alpha1.ActiveUpgrade {
-	if status.Operations == nil || status.Operations.Upgrade == nil {
-		return nil
-	}
-	return status.Operations.Upgrade.Active
-}
-
 func upgradePhase(status *openbaov1alpha1.OpenBaoClusterStatus) openbaov1alpha1.ClusterPhase {
 	switch {
 	case upgrade.UpgradeFailed(status.Upgrade):
 		return openbaov1alpha1.ClusterPhaseFailed
-	case status.Upgrade != nil || activeUpgrade(status) != nil:
+	case status.Upgrade != nil || status.ActiveUpgrade() != nil:
 		return openbaov1alpha1.ClusterPhaseUpgrading
 	default:
 		return ""
@@ -36,7 +27,7 @@ func upgradePhase(status *openbaov1alpha1.OpenBaoClusterStatus) openbaov1alpha1.
 func buildUpgradingCondition(status *openbaov1alpha1.OpenBaoClusterStatus) metav1.Condition {
 	cond := metav1.Condition{Type: string(openbaov1alpha1.ConditionUpgrading), Status: metav1.ConditionTrue, Reason: ReasonInProgress}
 	rolling := status.Upgrade
-	active := activeUpgrade(status)
+	active := status.ActiveUpgrade()
 	switch {
 	case upgrade.UpgradeFailed(rolling):
 		cond.Status = metav1.ConditionFalse

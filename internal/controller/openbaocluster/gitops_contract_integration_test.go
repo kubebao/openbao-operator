@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"maps"
 	"strconv"
+	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -17,7 +18,11 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/ptr"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
@@ -130,6 +135,148 @@ var _ = Describe("OpenBaoCluster GitOps contract", func() {
 
 		secret := &corev1.Secret{}
 		Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: namespace, Name: name + constants.SuffixTLSCA}, secret)).To(Succeed())
+	})
+
+	It("wakes Health for active upgrade reports at the same generation", func() {
+		cluster := desiredCluster("health-upgrade-watch", "default")
+		Expect(k8sClient.Create(ctx, cluster)).To(Succeed())
+		cluster.Status.Initialized = true
+		cluster.Status.CurrentVersion = cluster.Spec.Version
+		Expect(k8sClient.Status().Update(ctx, cluster)).To(Succeed())
+		publishTestVoters(ctx, cluster)
+		// A later request differs from both versions in the accepted report.
+		cluster.Spec.Version, cluster.Spec.Image = "2.4.7", "openbao/openbao:2.4.7"
+		Expect(k8sClient.Update(ctx, cluster)).To(Succeed())
+		key, uid, generation := client.ObjectKeyFromObject(cluster), cluster.UID, cluster.Generation
+
+		opts := ctrl.Options{
+			Scheme:                 k8sClient.Scheme(),
+			Cache:                  cache.Options{SyncPeriod: ptr.To(time.Duration(0))},
+			Metrics:                metricsserver.Options{BindAddress: "0"},
+			HealthProbeBindAddress: "0",
+		}
+		opts.Controller.SkipNameValidation = ptr.To(true)
+		mgr, err := ctrl.NewManager(cfg, opts)
+		Expect(err).NotTo(HaveOccurred())
+		parent := newReconciler().parent
+		parent.Client, parent.SingleTenantMode = mgr.GetClient(), true
+		health := healthReconciler{parent: parent}
+
+		// Register only Health. After the production filter accepts an event,
+		// hold it before enqueue until the test observes that exact cache version.
+		watchCtx, stop := context.WithTimeout(ctx, time.Minute)
+		accepted := make(chan string)
+		gate := predicate.NewPredicateFuncs(func(obj client.Object) bool {
+			if obj.GetUID() != uid {
+				return false
+			}
+			select {
+			case accepted <- obj.GetResourceVersion():
+				return true
+			case <-watchCtx.Done():
+				return false
+			}
+		})
+		completed := make(chan error, 1)
+		once := reconcile.Func(func(ctx context.Context, req reconcile.Request) (reconcile.Result, error) {
+			_, err := health.Reconcile(ctx, req)
+			completed <- err
+			// Neither a refresh timer nor an error retry can drive the next pass.
+			return reconcile.Result{}, nil
+		})
+		Expect(healthController(mgr).WithEventFilter(gate).Complete(once)).To(Succeed())
+		stopped := make(chan error, 1)
+		go func() { stopped <- mgr.Start(watchCtx) }()
+		defer func() {
+			stop()
+			Eventually(stopped, 5*time.Second).Should(Receive(BeNil()))
+		}()
+
+		check := func(phase openbaov1alpha1.ClusterPhase, status metav1.ConditionStatus, reason, message string) {
+			GinkgoHelper()
+			rv := cluster.ResourceVersion
+			Eventually(func(g Gomega) {
+				var cached openbaov1alpha1.OpenBaoCluster
+				g.Expect(mgr.GetCache().Get(watchCtx, key, &cached)).To(Succeed())
+				g.Expect(cached.ResourceVersion).To(Equal(rv))
+			}, 10*time.Second).Should(Succeed())
+			By(fmt.Sprintf("checking Health dispatch for cached resource version %s (%s)", rv, message))
+			var admitted string
+			Eventually(accepted, 5*time.Second).Should(Receive(&admitted), "Health filtered resource version %s", rv)
+			Expect(admitted).To(Equal(rv))
+			var reconcileErr error
+			Eventually(completed, 10*time.Second).Should(Receive(&reconcileErr))
+			Expect(reconcileErr).NotTo(HaveOccurred())
+
+			live := &openbaov1alpha1.OpenBaoCluster{}
+			Expect(k8sClient.Get(ctx, key, live)).To(Succeed())
+			Expect(live.UID).To(Equal(uid))
+			Expect(live.Generation).To(Equal(generation))
+			Expect(live.ResourceVersion).NotTo(Equal(rv))
+			Expect(live.Status.ObservedGeneration).To(Equal(generation))
+			Expect(live.Status.Operations).To(Equal(cluster.Status.Operations))
+			Expect(live.Status.Upgrade).To(Equal(cluster.Status.Upgrade))
+			Expect(live.Status.Phase).To(Equal(phase))
+			cond := meta.FindStatusCondition(live.Status.Conditions, string(openbaov1alpha1.ConditionUpgrading))
+			Expect(cond).NotTo(BeNil())
+			Expect(cond.ObservedGeneration).To(Equal(generation))
+			Expect(cond.Status).To(Equal(status))
+			Expect(cond.Reason).To(Equal(reason))
+			Expect(cond.Message).To(Equal(message))
+			cluster = live
+		}
+		report := &openbaov1alpha1.UpgradeReport{}
+		publish := func(raw *openbaov1alpha1.UpgradeProgress) {
+			GinkgoHelper()
+			patch := client.MergeFromWithOptions(cluster.DeepCopy(), client.MergeFromWithOptimisticLock{})
+			want := &openbaov1alpha1.ClusterOperationsStatus{Upgrade: report}
+			cluster.Status.Operations = want.DeepCopy()
+			cluster.Status.Upgrade = raw.DeepCopy()
+			Expect(k8sClient.Status().Patch(ctx, cluster, patch)).To(Succeed())
+			Expect(cluster.Status.Operations).To(Equal(want))
+			Expect(cluster.Status.Upgrade).To(Equal(raw))
+		}
+
+		const idle = "No upgrade is currently in progress"
+		check(openbaov1alpha1.ClusterPhaseRunning, metav1.ConditionFalse, "Idle", idle)
+		report.Active = &openbaov1alpha1.ActiveUpgrade{
+			UpgradeExecution: openbaov1alpha1.UpgradeExecution{
+				ExecutionID: "accepted", Strategy: openbaov1alpha1.UpdateStrategyRollingUpdate,
+				FromVersion: "2.4.4", TargetVersion: "2.4.5",
+			},
+			Stage: openbaov1alpha1.UpgradeStagePreparing,
+		}
+		publish(nil)
+		check(openbaov1alpha1.ClusterPhaseUpgrading, metav1.ConditionTrue, "InProgress",
+			"Preparing to upgrade from 2.4.4 to 2.4.5.")
+		report.Active.Stage = openbaov1alpha1.UpgradeStageTakingSnapshot
+		publish(nil)
+		check(openbaov1alpha1.ClusterPhaseUpgrading, metav1.ConditionTrue, "InProgress",
+			"Taking a snapshot before upgrading from 2.4.4 to 2.4.5.")
+		report.Active.TargetVersion = "2.4.6"
+		publish(nil)
+		check(openbaov1alpha1.ClusterPhaseUpgrading, metav1.ConditionTrue, "InProgress",
+			"Taking a snapshot before upgrading from 2.4.4 to 2.4.6.")
+		report.Last = &openbaov1alpha1.UpgradeResult{
+			UpgradeExecution: report.Active.UpgradeExecution, Outcome: openbaov1alpha1.UpgradeCancelled,
+		}
+		report.Active = nil
+		publish(nil)
+		check(openbaov1alpha1.ClusterPhaseRunning, metav1.ConditionFalse, "Idle", idle)
+
+		// A checkpoint takes precedence even if the public stage still says TakingSnapshot.
+		next := report.Last.UpgradeExecution
+		next.ExecutionID = "retry"
+		report.Active = &openbaov1alpha1.ActiveUpgrade{UpgradeExecution: next, Stage: openbaov1alpha1.UpgradeStageTakingSnapshot}
+		raw := &openbaov1alpha1.UpgradeProgress{FromVersion: "2.4.4", TargetVersion: "2.4.6", CurrentPartition: 3}
+		publish(raw)
+		check(openbaov1alpha1.ClusterPhaseUpgrading, metav1.ConditionTrue, "InProgress",
+			"Rolling upgrade from 2.4.4 to 2.4.6 is in progress (partition=3).")
+		raw.Failure = &openbaov1alpha1.ControllerErrorStatus{Reason: "PodNotReady", Message: "Voter is not ready"}
+		publish(raw)
+		check(openbaov1alpha1.ClusterPhaseFailed, metav1.ConditionFalse, "PodNotReady",
+			"Rolling upgrade from 2.4.4 to 2.4.6 is paused. Voter is not ready. "+
+				"Next step: set spec.upgrade.requests.retry to a new non-empty value on this OpenBaoCluster to retry.")
 	})
 
 	It("checks availability against the serving voters while a replica change is pending", func() {

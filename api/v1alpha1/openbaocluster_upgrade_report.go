@@ -23,6 +23,14 @@ type UpgradeReport struct {
 	Last *UpgradeResult `json:"last,omitempty"`
 }
 
+// ActiveUpgrade returns the current report, or nil when only history remains.
+func (s *OpenBaoClusterStatus) ActiveUpgrade() *ActiveUpgrade {
+	if s.Operations == nil || s.Operations.Upgrade == nil {
+		return nil
+	}
+	return s.Operations.Upgrade.Active
+}
+
 // UpgradeExecution identifies one accepted attempt. A retry has a new ID.
 type UpgradeExecution struct {
 	// ExecutionID identifies this attempt from preparation to completion.
