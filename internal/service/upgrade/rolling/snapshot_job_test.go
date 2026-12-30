@@ -1236,6 +1236,9 @@ func checkSnapshotCheckpoint(t *testing.T, cluster *openbaov1alpha1.OpenBaoClust
 	cluster.Status.Upgrade = &openbaov1alpha1.UpgradeProgress{
 		ExecutionID: "original", TargetVersion: cluster.Spec.Version, FromVersion: cluster.Status.CurrentVersion, CurrentPartition: 3,
 	}
+	if cluster.Spec.Version != "v"+cluster.Status.CurrentVersion {
+		cluster.Status.Upgrade.Inputs = ptr.To(attemptInputs(cluster, 3))
+	}
 	job := newPreUpgradeSnapshotJob(cluster, batchv1.JobStatus{Succeeded: 1, Conditions: []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}}})
 	job.Name = (&Manager{}).backupJobName(cluster)
 	m := newPreUpgradeSnapshotManager(withoutUpgradeStatus(cluster), job, snapshotVoters(cluster, 3))
@@ -1269,6 +1272,19 @@ func checkSnapshotCheckpoint(t *testing.T, cluster *openbaov1alpha1.OpenBaoClust
 	require.NotNil(t, cluster.Status.RollingPreparation())
 	voters.Spec.Template = *accepted
 	require.NoError(t, m.client.Update(ctx, voters))
+
+	// A receipt alone cannot authorize continuation if the API drops the
+	// accepted inputs while storing it.
+	if cluster.Status.Upgrade.Inputs != nil {
+		m.WithAdminOpsStatusMutator(func(_ context.Context, obj *openbaov1alpha1.OpenBaoCluster,
+			mutate func(*openbaov1alpha1.OpenBaoCluster) error, _ adminops.OwnershipPolicy) error {
+			require.NoError(t, mutate(obj))
+			obj.Status.Upgrade.Inputs = nil
+			return nil
+		})
+		require.ErrorContains(t, m.recordResumedSnapshot(ctx, cluster.DeepCopy(), name), "attempt changed")
+		m.WithAdminOpsStatusMutator(testAdminOpsMutator(m.client))
+	}
 
 	require.NoError(t, m.recordResumedSnapshot(ctx, cluster, name))
 	require.NoError(t, m.client.Get(ctx, client.ObjectKeyFromObject(cluster), cluster))

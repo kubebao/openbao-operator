@@ -8,7 +8,7 @@ import (
 	"github.com/kubebao/openbao-operator/internal/service/upgrade/core"
 )
 
-func TestSetUpgradeStarted(t *testing.T) {
+func TestNewUpgradeProgress(t *testing.T) {
 	tests := []struct {
 		name     string
 		from     string
@@ -37,30 +37,28 @@ func TestSetUpgradeStarted(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			status := &openbaov1alpha1.OpenBaoClusterStatus{}
+			progress := core.NewUpgradeProgress(tt.from, tt.to, tt.replicas)
 
-			core.SetUpgradeStarted(status, tt.from, tt.to, tt.replicas)
-
-			if status.Upgrade == nil {
+			if progress == nil {
 				t.Fatal("expected Upgrade to be set")
 			}
-			if status.Upgrade.TargetVersion != tt.to {
-				t.Errorf("TargetVersion = %q, want %q", status.Upgrade.TargetVersion, tt.to)
+			if progress.TargetVersion != tt.to {
+				t.Errorf("TargetVersion = %q, want %q", progress.TargetVersion, tt.to)
 			}
-			if status.Upgrade.FromVersion != tt.from {
-				t.Errorf("FromVersion = %q, want %q", status.Upgrade.FromVersion, tt.from)
+			if progress.FromVersion != tt.from {
+				t.Errorf("FromVersion = %q, want %q", progress.FromVersion, tt.from)
 			}
-			if status.Upgrade.CurrentPartition != tt.replicas {
-				t.Errorf("CurrentPartition = %d, want %d", status.Upgrade.CurrentPartition, tt.replicas)
+			if progress.CurrentPartition != tt.replicas {
+				t.Errorf("CurrentPartition = %d, want %d", progress.CurrentPartition, tt.replicas)
 			}
-			if status.Upgrade.StartedAt == nil {
+			if progress.StartedAt == nil {
 				t.Error("expected StartedAt to be set")
 			}
-			if len(status.Upgrade.CompletedPods) != 0 {
-				t.Errorf("CompletedPods should be empty, got %v", status.Upgrade.CompletedPods)
+			if len(progress.CompletedPods) != 0 {
+				t.Errorf("CompletedPods should be empty, got %v", progress.CompletedPods)
 			}
-			if status.Upgrade.Failure != nil {
-				t.Errorf("Failure = %#v, want nil until the first error is recorded", status.Upgrade.Failure)
+			if progress.Failure != nil {
+				t.Errorf("Failure = %#v, want nil until the first error is recorded", progress.Failure)
 			}
 		})
 	}

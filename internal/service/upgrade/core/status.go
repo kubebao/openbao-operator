@@ -6,17 +6,16 @@ import (
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 )
 
-// SetUpgradeStarted initializes the upgrade progress status when an upgrade begins.
-func SetUpgradeStarted(status *openbaov1alpha1.OpenBaoClusterStatus, from, to string, replicas int32) {
+// NewUpgradeProgress starts with every voter held at the current revision.
+func NewUpgradeProgress(from, to string, replicas int32) *openbaov1alpha1.UpgradeProgress {
 	now := metav1.Now()
 
-	status.Upgrade = &openbaov1alpha1.UpgradeProgress{
+	return &openbaov1alpha1.UpgradeProgress{
 		TargetVersion:    to,
 		FromVersion:      from,
 		StartedAt:        &now,
-		CurrentPartition: replicas, // Start with partition = replicas (no pods updated yet)
+		CurrentPartition: replicas,
 		CompletedPods:    []int32{},
-		Failure:          nil,
 	}
 }
 

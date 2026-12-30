@@ -19,6 +19,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	api "github.com/kubebao/openbao-operator/api/v1alpha1"
+	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	operatorerrors "github.com/kubebao/openbao-operator/internal/platform/errors"
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade"
@@ -177,6 +178,15 @@ func TestStepDownRetirementPreservesUnrelatedWork(t *testing.T) {
 		{"other action", upgradeRetarget, func(_ *api.OpenBaoCluster, j *batchv1.Job) { j.Annotations["openbao.org/upgrade-action"] = "other" }},
 		{"other holder", upgradeWaitForRetry, func(c *api.OpenBaoCluster, _ *batchv1.Job) {
 			c.Status.OperationLock.Operation = api.ClusterOperationRestore
+		}},
+		{"reacquired reservation", upgradeRetry, func(c *api.OpenBaoCluster, _ *batchv1.Job) {
+			c.Status.OperationLock.AcquiredAt = ptr.To(metav1.Now())
+		}},
+		{"restore hold", upgradeRetarget, func(c *api.OpenBaoCluster, _ *batchv1.Job) {
+			c.Annotations = map[string]string{constants.AnnotationRestoreHold: "active"}
+		}},
+		{"break glass", upgradeWaitForRetry, func(c *api.OpenBaoCluster, _ *batchv1.Job) {
+			c.Status.BreakGlass = &api.BreakGlassStatus{Active: true}
 		}},
 		{"new attempt", upgradeRetry, func(c *api.OpenBaoCluster, _ *batchv1.Job) { c.Status.Upgrade.ExecutionID = supersedingExecutionID }},
 		{"handled retry", upgradeRetarget, func(c *api.OpenBaoCluster, j *batchv1.Job) {

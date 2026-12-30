@@ -682,7 +682,7 @@ func TestInterruptedReadScaleDownWithFrozenVoters(t *testing.T) {
 				id := upgrade.NewRollingPublicationID(cluster, frozen, publication, "first-attempt", upgrade.DefaultPodReadyTimeout)
 				require.NotEmpty(t, id)
 				updateClusterStatus(t, cluster, func(s *api.OpenBaoClusterStatus) {
-					core.SetUpgradeStarted(s, scaleDownInitialVersion, scaleDownTargetVersion, 3)
+					s.Upgrade = core.NewUpgradeProgress(scaleDownInitialVersion, scaleDownTargetVersion, 3)
 					s.Upgrade.ExecutionID = id
 				})
 			}

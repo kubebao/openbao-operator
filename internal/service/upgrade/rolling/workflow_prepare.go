@@ -239,19 +239,10 @@ func (m *Manager) startUpgradeExecutionIfNeeded(
 	}
 	// Only expose progress to the outer status writer after the checkpoint
 	// succeeds. The request can change while the partition is being locked.
-	if err := m.commitProgress(ctx, cluster, func(obj *openbaov1alpha1.OpenBaoCluster) error {
-		if err := confirmRollingStart(cluster, obj); err != nil {
-			return err
-		}
-		obj.Status.SetRollingPreparation(nil)
-		core.SetUpgradeStarted(&obj.Status, fromVersion, toVersion, replicas)
-		bindAttempt(obj, executionID, inputs)
-		obj.Status.Upgrade.PreUpgradeSnapshotJobName = snapshotJob
-		return nil
-	}); err != nil {
-		return fmt.Errorf("failed to update status after initializing upgrade: %w", err)
-	}
-	if err := m.confirmRollingCheckpoint(ctx, cluster, executionID, snapshotJob, inputs); err != nil {
+	next := core.NewUpgradeProgress(fromVersion, toVersion, replicas)
+	next.ExecutionID, next.Inputs = executionID, &inputs
+	next.PreUpgradeSnapshotJobName = snapshotJob
+	if err := m.commitExecution(ctx, cluster, next); err != nil {
 		return err
 	}
 
@@ -264,17 +255,33 @@ func (m *Manager) startUpgradeExecutionIfNeeded(
 	return nil
 }
 
-func (m *Manager) confirmRollingCheckpoint(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, executionID, snapshotJob string, inputs openbaov1alpha1.RollingUpgradeInputs) error {
-	if cluster.Status.Upgrade == nil {
+// Transfer the snapshot receipt and retire its reservation in one write.
+func (m *Manager) commitExecution(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, next *openbaov1alpha1.UpgradeProgress) error {
+	if err := m.commitProgress(ctx, cluster, func(live *openbaov1alpha1.OpenBaoCluster) error {
+		if err := confirmRollingStart(cluster, live); err != nil {
+			return err
+		}
+		if portworkload.RollingInputsFor(live).Version != next.TargetVersion {
+			return rollingAttemptChanged()
+		}
+		live.Status.SetRollingPreparation(nil)
+		live.Status.Upgrade = next.DeepCopy()
+		return nil
+	}); err != nil {
+		return fmt.Errorf("commit rolling upgrade execution: %w", err)
+	}
+
+	current := cluster.Status.Upgrade
+	if current == nil || current.TargetVersion != next.TargetVersion {
 		return rollingAttemptChanged()
 	}
-	if cluster.Status.Upgrade.ExecutionID == "" {
+	if current.ExecutionID == "" && next.ExecutionID != "" {
 		return m.failUnpersistedExecution(ctx, cluster)
 	}
-	if cluster.Status.Upgrade.ExecutionID != executionID || !ptr.Equal(cluster.Status.Upgrade.Inputs, &inputs) {
+	if current.ExecutionID != next.ExecutionID || !ptr.Equal(current.Inputs, next.Inputs) {
 		return rollingAttemptChanged()
 	}
-	return confirmSnapshotCheckpoint(&cluster.Status, snapshotJob)
+	return confirmSnapshotCheckpoint(&cluster.Status, next.PreUpgradeSnapshotJobName)
 }
 
 func confirmRollingStart(cluster, live *openbaov1alpha1.OpenBaoCluster) error {

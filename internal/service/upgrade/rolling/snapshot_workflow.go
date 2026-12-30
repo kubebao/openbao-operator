@@ -135,28 +135,13 @@ func (m *Manager) recordResumedSnapshot(ctx context.Context, cluster *openbaov1a
 	if err != nil {
 		return err
 	}
-	if err := m.commitProgress(ctx, cluster, func(obj *openbaov1alpha1.OpenBaoCluster) error {
-		if err := confirmRollingStart(cluster, obj); err != nil {
-			return err
-		}
-		if portworkload.RollingInputsFor(obj).Version != progress.TargetVersion {
-			return rollingAttemptChanged()
-		}
-		obj.Status.SetRollingPreparation(nil)
-		obj.Status.Upgrade.PreUpgradeSnapshotJobName = name
-		if refreshDeadline {
-			now := metav1.Now()
-			obj.Status.Upgrade.StartedAt = &now
-		}
-		return nil
-	}); err != nil {
-		return fmt.Errorf("record pre-upgrade snapshot: %w", err)
+	next := progress.DeepCopy()
+	next.PreUpgradeSnapshotJobName = name
+	if refreshDeadline {
+		now := metav1.Now()
+		next.StartedAt = &now
 	}
-	current := cluster.Status.Upgrade
-	if current == nil || current.ExecutionID != progress.ExecutionID || current.TargetVersion != progress.TargetVersion {
-		return rollingAttemptChanged()
-	}
-	return confirmSnapshotCheckpoint(&cluster.Status, name)
+	return m.commitExecution(ctx, cluster, next)
 }
 
 // A legacy step-down Job needs the original start time to prove which
