@@ -188,9 +188,76 @@ func TestRollingPreparationNewTargetAtSameGeneration(t *testing.T) {
 			require.NotNil(t, p)
 			require.NotEqual(t, job.Name, p.SnapshotJob)
 			require.False(t, p.SnapshotComplete)
-			require.NoError(t, m.reader.Get(ctx, client.ObjectKey{Namespace: c.Namespace, Name: p.SnapshotJob}, &batchv1.Job{}))
+			current := &batchv1.Job{}
+			require.NoError(t, m.reader.Get(ctx, client.ObjectKey{Namespace: c.Namespace, Name: p.SnapshotJob}, current))
+			require.Nil(t, current.Spec.TTLSecondsAfterFinished)
+			require.NoError(t, m.reader.Get(ctx, client.ObjectKeyFromObject(job), job))
+			require.NotNil(t, job.Spec.TTLSecondsAfterFinished, "a superseded Job must free its quota even when the generation stayed the same")
+			require.Zero(t, *job.Spec.TTLSecondsAfterFinished)
+			// A stale pass may observe a terminal replacement before it has
+			// read the replacement's reservation. It cannot expire that Job.
+			stale := c.DeepCopy()
+			stale.Status.RollingPreparation().SnapshotJob = m.replacementSnapshotName(c, job.Name)
+			current.Status = job.Status
+			require.NoError(t, m.client.Status().Update(ctx, current))
+			require.ErrorIs(t, m.scheduleSnapshotCleanup(ctx, stale), errPartitionRetry)
+			require.NoError(t, m.client.Get(ctx, client.ObjectKeyFromObject(current), current))
+			require.Nil(t, current.Spec.TTLSecondsAfterFinished)
 		})
 	}
+}
+
+func TestRollingPreparationLegacyRelease(t *testing.T) {
+	ctx := t.Context()
+	for _, enabled := range []bool{false, true} {
+		t.Run(map[bool]string{true: "request withdrawn", false: "snapshot disabled"}[enabled], func(t *testing.T) {
+			m, c, _, job := lateRecovery(t, true, false)
+			// Older controllers scheduled the retry's snapshot with just
+			// the upgrade lock and the failed progress record.
+			c.Status.SetRollingPreparation(nil)
+			require.NoError(t, m.client.Status().Update(ctx, c))
+			c.Generation++
+			c.Spec.Upgrade.Requests = nil
+			c.Spec.Upgrade.PreUpgradeSnapshot = enabled
+			require.NoError(t, m.client.Update(ctx, c))
+			reconcile := func() {
+				t.Helper()
+				_, err := m.Reconcile(ctx, testLogger(), c)
+				require.NoError(t, err)
+				require.NoError(t, m.client.Get(ctx, client.ObjectKeyFromObject(c), c))
+			}
+			reconcile()
+			require.NotNil(t, c.Status.OperationLock)
+			require.NoError(t, m.client.Get(ctx, client.ObjectKeyFromObject(job), job))
+			require.NotNil(t, job.Spec.ActiveDeadlineSeconds)
+			reconcile()
+			require.NotNil(t, c.Status.OperationLock)
+			job.Status = batchv1.JobStatus{Conditions: []batchv1.JobCondition{{Type: batchv1.JobFailed, Status: corev1.ConditionTrue}}}
+			require.NoError(t, m.client.Status().Update(ctx, job))
+			reconcile()
+			require.Nil(t, c.Status.OperationLock)
+			require.NotNil(t, c.Status.Upgrade.Failure)
+		})
+	}
+}
+
+func TestRollingPreparationUntimedLegacy(t *testing.T) {
+	ctx := t.Context()
+	m, c, _, job := lateRecovery(t, true, true)
+	require.NoError(t, m.client.Delete(ctx, job))
+	c.Status.SetRollingPreparation(nil)
+	c.Status.Upgrade.StartedAt = nil
+	require.NoError(t, m.client.Status().Update(ctx, c))
+	_, err := m.Reconcile(ctx, testLogger(), c)
+	require.NoError(t, err)
+	require.NoError(t, m.client.Get(ctx, client.ObjectKeyFromObject(c), c))
+	require.NoError(t, m.client.Get(ctx, client.ObjectKeyFromObject(job), job))
+	p := c.Status.RollingPreparation()
+	require.NotNil(t, p)
+	require.NotEmpty(t, p.Attempt)
+	require.Equal(t, job.Name, p.SnapshotJob)
+	require.Equal(t, string(job.UID), p.SnapshotUID)
+	require.NoError(t, m.acceptLateSnapshot(ctx, c))
 }
 
 func lateRecovery(t *testing.T, failed, legacy bool) (*Manager, *api.OpenBaoCluster, *appsv1.StatefulSet, *batchv1.Job) {

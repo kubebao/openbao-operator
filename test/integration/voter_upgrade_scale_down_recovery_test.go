@@ -89,6 +89,10 @@ func TestVoterUpgradeHoldsPublicationForSnapshot(t *testing.T) {
 		{PoolUID: "different-pool", TargetHash: stale.TargetHash},
 	} {
 		current := f.cluster.DeepCopy()
+		current.Status.OperationLock = &api.OperationLockStatus{Operation: api.ClusterOperationUpgrade, Holder: constants.UpgradeLockHolder}
+		if p != nil {
+			p.Attempt, p.FromVersion, p.TargetVersion = "fixture", current.Status.CurrentVersion, current.Spec.Version
+		}
 		current.Status.SetRollingPreparation(p)
 		_, err := stale.Publish(ctx, logr.Discard(), current)
 		require.ErrorIs(t, err, portworkload.ErrVoterRolloutWaiting)

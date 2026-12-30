@@ -84,7 +84,7 @@ func (m *Manager) ensureUpgradeLock(
 }
 
 func (m *Manager) releaseIdleUpgradeLock(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) error {
-	if cluster.Status.RollingPreparation() != nil {
+	if core.IsUpgradeOperationLockHeldByUs(cluster.Status.OperationLock) && (cluster.Status.RollingPreparation() != nil || cluster.Status.Upgrade != nil) {
 		if pending, err := m.pendingSnapshot(ctx, cluster); err != nil {
 			return err
 		} else if pending {

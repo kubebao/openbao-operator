@@ -74,6 +74,20 @@ func defaultFieldRef(field *corev1.ObjectFieldSelector) {
 	}
 }
 
+// SetImagePullPolicies prevents server-side apply from keeping the default
+// for the old image after a tag or digest change. Use only on rendered
+// containers. Leave a configured policy unchanged.
+func SetImagePullPolicies(spec *corev1.PodSpec) {
+	for _, containers := range [][]corev1.Container{spec.InitContainers, spec.Containers} {
+		for i := range containers {
+			c := &containers[i]
+			if c.ImagePullPolicy == "" {
+				c.ImagePullPolicy = defaultPullPolicy(c.Image)
+			}
+		}
+	}
+}
+
 // The last path component distinguishes a tag from a registry port.
 // An untagged digest does not imply the latest tag.
 func defaultPullPolicy(image string) corev1.PullPolicy {

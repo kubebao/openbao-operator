@@ -203,6 +203,7 @@ func TestFrozenVersionDefersOnlyTheReadFirstRestart(t *testing.T) {
 			if tt.laterEdit {
 				cluster.Generation++
 			}
+			spec.preserveFrozenRestart(cluster, published, desired)
 			err := m.prepareVoterTemplateRollout(t.Context(), cluster, spec, published, desired)
 			if tt.laterEdit {
 				require.Equal(t, testRuntimeRestartAt, desired.Spec.Template.Annotations[constants.AnnotationRestartAt])

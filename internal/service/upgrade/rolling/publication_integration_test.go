@@ -104,6 +104,82 @@ func TestRollingUpgradeRetainsPublishedTemplate(t *testing.T) {
 		require.Equal(t, p, cluster.Status.RollingPreparation())
 		require.NoError(t, live.Get(ctx, client.ObjectKeyFromObject(sts), sts))
 		require.EqualValues(t, 3, *sts.Spec.UpdateStrategy.RollingUpdate.Partition)
+		// An accepted correction replaces the withheld template. Wait until
+		// the StatefulSet controller observes it before starting any voter.
+		spec.RollingTarget = p.TargetHash
+		for _, change := range []func(*api.OpenBaoCluster){
+			func(c *api.OpenBaoCluster) { c.Status.OperationLock = nil },
+			func(c *api.OpenBaoCluster) { c.Status.RollingPreparation().Attempt = "" },
+			func(c *api.OpenBaoCluster) { c.Status.RollingPreparation().SnapshotJob = "pending" },
+		} {
+			stale := cluster.DeepCopy()
+			change(stale)
+			require.ErrorIs(t, workload.EnsureStatefulSet(ctx, logger, stale, "fixture", spec), portworkload.ErrVoterRolloutWaiting)
+		}
+		// StatefulSet status can lag a replacement. Require every original
+		// voter and confirm the reservation again before superseding a target.
+		require.ErrorIs(t, workload.EnsureStatefulSet(ctx, logger, cluster, "fixture", spec), portworkload.ErrVoterTemplateRolloutPending)
+		for i := range int(*sts.Spec.Replicas) {
+			createRollingVoter(t, live, cluster, sts, i, oldRaftRevision)
+		}
+		stale := cluster.DeepCopy()
+		stale.Status.RollingPreparation().Attempt = "superseded"
+		require.ErrorIs(t, workload.EnsureStatefulSet(ctx, logger, stale, "fixture", spec), portworkload.ErrVoterTemplateRolloutPending)
+		require.NoError(t, workload.EnsureStatefulSet(ctx, logger, cluster, "fixture", spec))
+		require.NoError(t, live.Get(ctx, client.ObjectKeyFromObject(sts), sts))
+		require.EqualValues(t, 3, *sts.Spec.UpdateStrategy.RollingUpdate.Partition)
+		require.Greater(t, sts.Generation, sts.Status.ObservedGeneration)
+		policies := map[string]corev1.PullPolicy{}
+		for _, container := range sts.Spec.Template.Spec.InitContainers {
+			policies[container.Image] = container.ImagePullPolicy
+		}
+		require.Equal(t, corev1.PullIfNotPresent, policies[spec.InitContainerImage])
+		nextTarget, err := portworkload.RollingTarget(sts)
+		require.NoError(t, err)
+		require.Equal(t, p.TargetHash, nextTarget)
+
+		require.ErrorIs(t, manager.startUpgradeExecutionIfNeeded(ctx, logger, cluster, nil, "rolling", ""), errPartitionRetry)
+		sts.Status.ObservedGeneration, sts.Status.UpdateRevision = sts.Generation, "replacement-default"
+		require.NoError(t, live.Status().Update(ctx, sts))
+		require.NoError(t, newManager().WithCandidate(publishedCandidate(t, sts)).startUpgradeExecutionIfNeeded(ctx, logger, cluster, nil, "rolling", ""))
+		require.NotNil(t, cluster.Status.Upgrade)
+		require.Nil(t, cluster.Status.RollingPreparation())
+	})
+	t.Run("reader restart settles while voters wait for activation", func(t *testing.T) {
+		cluster, sts := publishInitialVoters(t, live, workload, "restart-first", 3)
+		cluster.Spec.ReadReplicas = &api.ReadReplicaConfig{Replicas: 1}
+		cluster.Spec.Runtime = &api.RuntimeConfig{RestartAt: "2026-12-11T12:00:00Z"}
+		cluster.Spec.Version, cluster.Spec.Image = "2.7.2", "openbao/openbao:2.7.2"
+		require.NoError(t, live.Update(ctx, cluster))
+		spec := workloadsvc.StatefulSetSpec{Name: sts.Name, Pool: constants.LabelValueOpenBaoWorkloadPoolVoter, Replicas: 3, Image: cluster.Spec.Image, RestartAt: ptr.To("")}
+		prepare := func() *Manager {
+			t.Helper()
+			next := publishedCandidate(t, sts.DeepCopy())
+			var err error
+			next.TargetHash, err = workload.RollingTarget(ctx, logger, cluster, sts, spec, "fixture")
+			require.NoError(t, err)
+			manager := newManager().WithCandidate(next)
+			_, err = manager.acquireUpgradeLock(ctx, logger, cluster, nil, "rolling")
+			require.NoError(t, err)
+			require.NoError(t, manager.acceptPreparation(ctx, cluster))
+			spec.RollingTarget = next.TargetHash
+			return manager
+		}
+		prepare()
+		accepted := cluster.Status.RollingPreparation().DeepCopy()
+		require.NoError(t, workload.EnsureStatefulSet(ctx, logger, cluster, "fixture", spec))
+		require.NoError(t, live.Get(ctx, client.ObjectKeyFromObject(sts), sts))
+		sts.Status.ObservedGeneration, sts.Status.UpdateRevision, sts.Status.UpdatedReplicas = sts.Generation, updatedRaftRevision, 0
+		require.NoError(t, live.Status().Update(ctx, sts))
+		spec.RestartAt = &cluster.Spec.Runtime.RestartAt
+		manager := prepare()
+		require.Equal(t, accepted, cluster.Status.RollingPreparation())
+		require.NoError(t, workload.EnsureStatefulSet(ctx, logger, cluster, "fixture", spec))
+		require.NoError(t, manager.startUpgradeExecutionIfNeeded(ctx, logger, cluster, nil, "rolling", ""))
+		require.NotNil(t, cluster.Status.Upgrade)
+		require.NoError(t, live.Get(ctx, client.ObjectKeyFromObject(sts), sts))
+		require.Empty(t, portworkload.PublishedRestartAt(sts))
+		require.EqualValues(t, 3, *sts.Spec.UpdateStrategy.RollingUpdate.Partition)
 	})
 	t.Run("restore a frozen publication before starting", func(t *testing.T) {
 		cluster, sts := publishRollingUpgrade(t, live, workload, "rolling-upgrade-growth", 1)

@@ -4,6 +4,7 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 
 	api "github.com/kubebao/openbao-operator/api/v1alpha1"
+	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 )
 
@@ -16,6 +17,7 @@ const (
 	holdVoterRetry
 	deferVoterPromotion
 	freezeVoterPartition
+	refreshVoterPreparation
 	restoreVoterMarkers
 	withdrawVoterUpgrade
 	activateDeferredVoterTemplate
@@ -69,6 +71,11 @@ func (v voterTemplate) planInterruptedPublication(cluster *api.OpenBaoCluster, d
 		v.withdrawalRequested(cluster, portworkload.OpenBaoContainerImage(&desired.Spec.Template.Spec)) && v.canWithdrawVoters(cluster) {
 		return withdrawVoterUpgrade
 	}
+	// Approved defaults can change between publication and the first
+	// checkpoint. Replace only a fully held target at the same population.
+	if v.canRefreshPreparation(cluster, desired) {
+		return refreshVoterPreparation
+	}
 	// Finish the published count and version before changing either.
 	if current != cluster.Spec.Replicas || pendingVersionUpgrade(cluster) || portworkload.PrefixChangesImage(cluster, v.sts, desired) {
 		if v.deferred {
@@ -77,6 +84,26 @@ func (v voterTemplate) planInterruptedPublication(cluster *api.OpenBaoCluster, d
 		return waitForVoterRollout
 	}
 	return repairVoterTemplate
+}
+
+func (v voterTemplate) canRefreshPreparation(c *api.OpenBaoCluster, desired *appsv1.StatefulSet) bool {
+	if desired.Spec.Replicas == nil || *desired.Spec.Replicas != *v.sts.Spec.Replicas || v.version != c.Spec.Version || !v.canWithdrawVoters(c) || v.marker == "" {
+		return false
+	}
+	target, err := portworkload.RollingTarget(desired)
+	return err == nil && approvedRollingTarget(c, v.sts, target)
+}
+
+func approvedRollingTarget(c *api.OpenBaoCluster, existing *appsv1.StatefulSet, target string) bool {
+	lock := c.Status.OperationLock
+	if existing == nil || lock == nil || lock.Operation != api.ClusterOperationUpgrade || lock.Holder != constants.UpgradeLockHolder {
+		return false
+	}
+	p := c.Status.RollingPreparation()
+	if p == nil || p.Attempt == "" || p.PoolUID != string(existing.UID) || p.FromVersion != c.Status.CurrentVersion || p.TargetVersion != c.Spec.Version || p.TargetHash != target {
+		return false
+	}
+	return !p.SnapshotStopping && (p.SnapshotJob == "" || p.SnapshotComplete && p.SnapshotUID != "")
 }
 
 // Recheck the running images before revising a fully partitioned template.

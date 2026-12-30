@@ -277,7 +277,7 @@ func (m *Manager) confirmRollingCheckpoint(ctx context.Context, cluster *openbao
 
 func confirmRollingStart(cluster, live *openbaov1alpha1.OpenBaoCluster) error {
 	sameAttempt := equality.Semantic.DeepEqual(cluster.Status.Upgrade, live.Status.Upgrade)
-	if !currentRollingRequest(cluster, live) || !sameAttempt || !ptr.Equal(cluster.Status.RollingPreparation(), live.Status.RollingPreparation()) {
+	if !portworkload.CurrentRollingRequest(cluster, live) || !sameAttempt || !ptr.Equal(cluster.Status.RollingPreparation(), live.Status.RollingPreparation()) {
 		return operatorerrors.WrapTransientClusterState(fmt.Errorf("%w: rolling upgrade request changed before start", errPartitionRetry))
 	}
 	return nil

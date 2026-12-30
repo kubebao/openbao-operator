@@ -9,7 +9,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	api "github.com/kubebao/openbao-operator/api/v1alpha1"
-	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade"
 )
@@ -70,18 +69,10 @@ func (m *Manager) checkReplacement(ctx context.Context, cluster *api.OpenBaoClus
 	if err := m.jobReader().Get(ctx, client.ObjectKeyFromObject(cluster), live); err != nil {
 		return fmt.Errorf("%w: recheck rolling upgrade: %w", errPartitionRetry, err)
 	}
-	if !currentRollingRequest(cluster, live) || !sameRollingStep(cluster.Status.Upgrade, live.Status.Upgrade) {
+	if !portworkload.CurrentRollingRequest(cluster, live) || !sameRollingStep(cluster.Status.Upgrade, live.Status.Upgrade) {
 		return fmt.Errorf("%w: %w", errPartitionRetry, rollingAttemptChanged())
 	}
 	return nil
-}
-
-func currentRollingRequest(cluster, live *api.OpenBaoCluster) bool {
-	return live.UID == cluster.UID && live.Generation == cluster.Generation &&
-		live.DeletionTimestamp == nil && !live.Spec.Paused && live.Annotations[constants.AnnotationRestoreHold] == "" &&
-		(live.Status.BreakGlass == nil || !live.Status.BreakGlass.Active) &&
-		live.Status.CurrentVersion == cluster.Status.CurrentVersion &&
-		portworkload.SameOperation(cluster.Status.OperationLock, live.Status.OperationLock)
 }
 
 // Step-down can update its timestamp during this pass. It cannot change

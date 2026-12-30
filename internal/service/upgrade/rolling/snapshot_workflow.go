@@ -134,7 +134,7 @@ func (m *Manager) recordResumedSnapshot(ctx context.Context, cluster *openbaov1a
 			if err := confirmRollingStart(cluster, obj); err != nil {
 				return err
 			}
-			if !snapshotBelongsTo(p, progress) || p.SnapshotJob != name || !p.SnapshotComplete || p.SnapshotStopping || p.SnapshotUID == "" {
+			if !snapshotBelongsTo(p, cluster) || p.SnapshotJob != name || !p.SnapshotComplete || p.SnapshotStopping || p.SnapshotUID == "" {
 				return rollingAttemptChanged()
 			}
 			obj.Status.SetRollingPreparation(nil)

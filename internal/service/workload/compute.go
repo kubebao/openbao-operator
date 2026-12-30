@@ -256,6 +256,7 @@ func preparePool(cluster *openbaov1alpha1.OpenBaoCluster, spec StatefulSetSpec, 
 		if err := preserveAndValidateStatefulSetTemplate(desired, existing); err != nil {
 			return err
 		}
+		spec.preserveFrozenRestart(cluster, existing, desired)
 		if cluster.Status.Initialized || cluster.Status.SelfInitialized {
 			removeSelfInitSecretInputs(&desired.Spec.Template.Spec)
 		}

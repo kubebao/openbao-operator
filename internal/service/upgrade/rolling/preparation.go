@@ -47,16 +47,23 @@ func (m *Manager) acceptPreparation(ctx context.Context, c *api.OpenBaoCluster) 
 	return m.reservePreparation(ctx, c, p)
 }
 
-// Earlier versions identified the execution only by its start time.
-func snapshotAttempt(progress *api.UpgradeProgress) string {
-	if progress.ExecutionID == "" && progress.StartedAt != nil {
+// Before execution IDs, some checkpoints contained only a start time or
+// the version pair. Scope the latter to this cluster and transition. The
+// reservation separately binds the voter pool and the observed Job UID.
+func snapshotAttempt(c *api.OpenBaoCluster) string {
+	progress := c.Status.Upgrade
+	if progress.ExecutionID != "" {
+		return progress.ExecutionID
+	}
+	if progress.StartedAt != nil {
 		return "started-" + progress.StartedAt.UTC().Format(time.RFC3339Nano)
 	}
-	return progress.ExecutionID
+	return "legacy-" + snapshotTransition(c, progress)
 }
 
-func snapshotBelongsTo(p *api.RollingPreparation, progress *api.UpgradeProgress) bool {
-	return p.Attempt != "" && p.Attempt == snapshotAttempt(progress) && p.FromVersion == progress.FromVersion && p.TargetVersion == progress.TargetVersion
+func snapshotBelongsTo(p *api.RollingPreparation, c *api.OpenBaoCluster) bool {
+	progress := c.Status.Upgrade
+	return p.Attempt == snapshotAttempt(c) && p.FromVersion == progress.FromVersion && p.TargetVersion == progress.TargetVersion
 }
 
 // A snapshot requested after publication still belongs to the accepted
@@ -64,13 +71,12 @@ func snapshotBelongsTo(p *api.RollingPreparation, progress *api.UpgradeProgress)
 func (m *Manager) acceptLateSnapshot(ctx context.Context, c *api.OpenBaoCluster) error {
 	progress := c.Status.Upgrade
 	if p := c.Status.RollingPreparation(); p != nil {
-		if !snapshotBelongsTo(p, progress) || p.SnapshotJob == "" {
+		if !snapshotBelongsTo(p, c) || p.SnapshotJob == "" {
 			return rollingAttemptChanged()
 		}
 		return nil
 	}
-	id := snapshotAttempt(progress)
-	if id == "" || progress.PreUpgradeSnapshotJobName != "" || c.Spec.Upgrade == nil || !c.Spec.Upgrade.PreUpgradeSnapshot {
+	if progress.PreUpgradeSnapshotJobName != "" || c.Spec.Upgrade == nil || !c.Spec.Upgrade.PreUpgradeSnapshot {
 		return nil
 	}
 	sts, err := m.snapshotSource(ctx, c)
@@ -82,7 +88,7 @@ func (m *Manager) acceptLateSnapshot(ctx context.Context, c *api.OpenBaoCluster)
 		return err
 	}
 	return m.reservePreparation(ctx, c, &api.RollingPreparation{
-		Attempt: id, FromVersion: progress.FromVersion, TargetVersion: progress.TargetVersion,
+		Attempt: snapshotAttempt(c), FromVersion: progress.FromVersion, TargetVersion: progress.TargetVersion,
 		PoolUID: string(sts.UID), TargetHash: target,
 	})
 }
@@ -97,7 +103,7 @@ func (m *Manager) snapshotTarget(ctx context.Context, c *api.OpenBaoCluster, p *
 		}
 		return p.TargetHash, nil
 	}
-	if !snapshotBelongsTo(p, progress) {
+	if !snapshotBelongsTo(p, c) {
 		return "", rollingAttemptChanged()
 	}
 	sts, err := m.snapshotSource(ctx, c)

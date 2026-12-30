@@ -153,7 +153,7 @@ func (m *Manager) checkRetryAuthority(ctx context.Context, cluster *openbaov1alp
 	if err := m.jobReader().Get(ctx, client.ObjectKeyFromObject(cluster), current); err != nil {
 		return err
 	}
-	if !currentRollingRequest(cluster, current) ||
+	if !portworkload.CurrentRollingRequest(cluster, current) ||
 		!upgrade.UpgradeFailed(current.Status.Upgrade) || upgrade.PendingRequests(current).Retry == "" ||
 		retryResetIdentity(current, sts) != plan.Context {
 		return rollingAttemptChanged()

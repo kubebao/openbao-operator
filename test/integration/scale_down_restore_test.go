@@ -162,6 +162,12 @@ func TestScaleDownRejectsReplacedCluster(t *testing.T) {
 			f := newRestoreScaleDown(t, 3, pool == "reader")
 			f.requestScaleDown(t)
 			observed := f.cluster
+			// The installation fixture already applied an empty workload
+			// section. Exercise the first status write from a controller
+			// that observed this cluster before the section existed.
+			observed.Status.Workload = nil
+			require.NoError(t, k8sClient.Status().Update(ctx, observed))
+			require.Nil(t, observed.Status.Workload)
 			observed.Finalizers = nil
 			require.NoError(t, k8sClient.Update(ctx, observed))
 			require.NoError(t, k8sClient.Delete(ctx, observed, client.Preconditions{UID: &observed.UID}))

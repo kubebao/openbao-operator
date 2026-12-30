@@ -181,6 +181,9 @@ func (m *Manager) pendingSnapshot(ctx context.Context, cluster *openbaov1alpha1.
 		job, _, err := m.preparedSnapshot(ctx, cluster, p)
 		return snapshot.JobStateFromBatchJob(job) == snapshot.JobStateRunning, err
 	}
+	if cluster.Status.Upgrade != nil {
+		return m.pendingLegacySnapshot(ctx, cluster)
+	}
 	if cluster.Spec.Upgrade == nil || !cluster.Spec.Upgrade.PreUpgradeSnapshot || !core.IsUpgradeOperationLockHeldByUs(cluster.Status.OperationLock) {
 		return false, nil
 	}
@@ -188,8 +191,60 @@ func (m *Manager) pendingSnapshot(ctx context.Context, cluster *openbaov1alpha1.
 	return job != nil && kube.JobTerminalCondition(job) == "", err
 }
 
-// Use the Job watch cache to find candidates. Generations only increase for
-// this cluster UID. An optimistic patch protects against Job replacement.
+// A failed retry on an older controller can have a snapshot but no
+// preparation. The request can disappear before this controller observes
+// it. Read through the API server before releasing the reservation.
+func (m *Manager) pendingLegacySnapshot(ctx context.Context, c *openbaov1alpha1.OpenBaoCluster) (bool, error) {
+	var jobs batchv1.JobList
+	if err := m.jobReader().List(ctx, &jobs, client.InNamespace(c.Namespace), snapshotLabels(c)); err != nil {
+		return false, fmt.Errorf("check outstanding pre-upgrade snapshot Jobs: %w", err)
+	}
+	for i := range jobs.Items {
+		job := &jobs.Items[i]
+		if _, ok := ownedSnapshotGeneration(c, job); ok && kube.JobTerminalCondition(job) == "" {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func ownedSnapshotGeneration(c *openbaov1alpha1.OpenBaoCluster, job *batchv1.Job) (int64, bool) {
+	if !resourceownership.HasManagedControllerOwnerProof(job, c, openbaov1alpha1.GroupVersion.WithKind("OpenBaoCluster")) {
+		return 0, false
+	}
+	return snapshotGeneration(c, job.Name)
+}
+
+// Keep the current generation until the execution records success or an
+// accepted replacement excludes this Job. An ordinary generation name
+// can still be waiting for a queued upgrade to claim it.
+func (m *Manager) retireReplacedSnapshot(ctx context.Context, c *openbaov1alpha1.OpenBaoCluster, job *batchv1.Job) error {
+	if kube.JobTerminalCondition(job) == "" || job.Spec.TTLSecondsAfterFinished != nil {
+		return nil
+	}
+	progress := c.Status.Upgrade
+	var replacement string
+	if p := c.Status.RollingPreparation(); p != nil {
+		replacement = p.SnapshotJob
+	} else if progress != nil {
+		replacement = progress.PreUpgradeSnapshotJobName
+		if job.Name == replacement && kube.JobTerminalCondition(job) == batchv1.JobComplete {
+			return m.setSnapshotCleanup(ctx, job, expireSnapshot)
+		}
+	}
+	if replacement == job.Name || !strings.HasPrefix(replacement, "pre-"+snapshotTransition(c, progress)+"-") {
+		return nil
+	}
+	// A cached preparation can be older than the Job list. Check the
+	// replacement before freeing quota for its worker.
+	if _, err := m.readRollingStart(ctx, c); err != nil {
+		return err
+	}
+	return m.setSnapshotCleanup(ctx, job, discardSupersededSnapshot)
+}
+
+// Use the watch cache for cleanup. Neither a stale list nor a failed TTL
+// patch can release a reservation. Protect each patch by resource version.
 func (m *Manager) scheduleSnapshotCleanup(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster) error {
 	if !cluster.Status.Initialized || cluster.Generation < 1 || cluster.DeletionTimestamp != nil {
 		return nil
@@ -200,33 +255,26 @@ func (m *Manager) scheduleSnapshotCleanup(ctx context.Context, cluster *openbaov
 	}
 	var cleanupErr error
 	for i := range jobs.Items {
-		job := &jobs.Items[i]
-		if job.DeletionTimestamp != nil ||
-			!resourceownership.HasManagedControllerOwnerProof(job, cluster, openbaov1alpha1.GroupVersion.WithKind("OpenBaoCluster")) {
-			continue
-		}
-		if p := cluster.Status.RollingPreparation(); p != nil && p.SnapshotJob == job.Name && !p.SnapshotComplete {
-			continue
-		}
-		generation, ok := snapshotGeneration(cluster, job.Name)
-		if !ok {
-			continue
-		}
-		if generation == cluster.Generation {
-			// Equal versions do not prove that the candidate was published.
-			// Keep the result until the attempt records this exact snapshot.
-			p := cluster.Status.Upgrade
-			if p == nil || p.PreUpgradeSnapshotJobName != job.Name || kube.JobTerminalCondition(job) != batchv1.JobComplete {
-				continue
-			}
-		}
-		action := expireSnapshot
-		if generation < cluster.Generation && kube.JobTerminalCondition(job) == "" {
-			action = stopSupersededSnapshot
-		}
-		if err := m.setSnapshotCleanup(ctx, job, action); client.IgnoreNotFound(err) != nil {
+		if err := m.cleanupSnapshotJob(ctx, cluster, &jobs.Items[i]); client.IgnoreNotFound(err) != nil {
 			cleanupErr = errors.Join(cleanupErr, err)
 		}
 	}
 	return cleanupErr
+}
+
+func (m *Manager) cleanupSnapshotJob(ctx context.Context, c *openbaov1alpha1.OpenBaoCluster, job *batchv1.Job) error {
+	generation, ok := ownedSnapshotGeneration(c, job)
+	if !ok || job.DeletionTimestamp != nil {
+		return nil
+	}
+	if p := c.Status.RollingPreparation(); p != nil && p.SnapshotJob == job.Name && !p.SnapshotComplete {
+		return nil
+	}
+	if generation == c.Generation {
+		return m.retireReplacedSnapshot(ctx, c, job)
+	}
+	if kube.JobTerminalCondition(job) == "" {
+		return m.setSnapshotCleanup(ctx, job, stopSupersededSnapshot)
+	}
+	return m.setSnapshotCleanup(ctx, job, expireSnapshot)
 }

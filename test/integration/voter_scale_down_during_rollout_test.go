@@ -218,7 +218,8 @@ func reconcilePreparedPools(deps app.InfraDependencies, cluster *api.OpenBaoClus
 		return err
 	}
 	accepted := cluster.DeepCopy()
-	accepted.Status.SetRollingPreparation(&api.RollingPreparation{PoolUID: string(next.Voters.UID), TargetHash: next.TargetHash})
+	accepted.Status.OperationLock = &api.OperationLockStatus{Operation: api.ClusterOperationUpgrade, Holder: constants.UpgradeLockHolder}
+	accepted.Status.SetRollingPreparation(&api.RollingPreparation{Attempt: "fixture", FromVersion: accepted.Status.CurrentVersion, TargetVersion: accepted.Spec.Version, PoolUID: string(next.Voters.UID), TargetHash: next.TargetHash})
 	_, err = next.Publish(ctx, logr.Discard(), accepted)
 	return err
 }

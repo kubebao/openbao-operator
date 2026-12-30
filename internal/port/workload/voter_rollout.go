@@ -28,6 +28,16 @@ type UpgradeCandidate struct {
 	Publish    func(context.Context, logr.Logger, *openbaov1alpha1.OpenBaoCluster) (recon.Result, error)
 }
 
+// CurrentRollingRequest checks that an accepted rollout still belongs to
+// this live request and reservation before a workload change.
+func CurrentRollingRequest(cluster, live *openbaov1alpha1.OpenBaoCluster) bool {
+	return live.UID == cluster.UID && live.Generation == cluster.Generation &&
+		live.DeletionTimestamp == nil && !live.Spec.Paused && live.Annotations[constants.AnnotationRestoreHold] == "" &&
+		(live.Status.BreakGlass == nil || !live.Status.BreakGlass.Active) &&
+		live.Status.CurrentVersion == cluster.Status.CurrentVersion &&
+		SameOperation(cluster.Status.OperationLock, live.Status.OperationLock)
+}
+
 // ErrVoterRolloutWaiting means the current partition must remain in place.
 var ErrVoterRolloutWaiting = errors.New("waiting for Raft voter rollout safety")
 

@@ -2,7 +2,6 @@ package workload
 
 import (
 	"context"
-
 	"errors"
 	"fmt"
 	"strconv"
@@ -13,6 +12,7 @@ import (
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
@@ -53,9 +53,6 @@ func (m *Manager) prepareVoterTemplateRollout(
 	template := readVoterTemplate(existing)
 	if err := m.guardPoolsOnWithdrawal(ctx, cluster, template, desired); err != nil {
 		return err
-	}
-	if spec.RestartAt != nil && (*existing.Spec.Replicas > 1 || cluster.Spec.Replicas > 1) {
-		template.preserveFrozenVoterRestart(cluster, desired)
 	}
 	return m.prepareRollingTemplate(ctx, cluster, template, desired, repairingOriginal)
 }
@@ -140,12 +137,11 @@ func (spec StatefulSetSpec) checkRollingTarget(cluster *openbaov1alpha1.OpenBaoC
 	if spec.RollingTarget == "" {
 		return nil
 	}
-	accepted := cluster.Status.RollingPreparation()
 	observed, err := portworkload.RollingTarget(desired)
 	if err != nil {
 		return err
 	}
-	if accepted == nil || existing == nil || string(existing.UID) != accepted.PoolUID || observed != spec.RollingTarget || observed != accepted.TargetHash {
+	if observed != spec.RollingTarget || !approvedRollingTarget(cluster, existing, observed) {
 		return fmt.Errorf("rolling preparation changed: %w", portworkload.ErrVoterRolloutWaiting)
 	}
 	return nil
@@ -187,6 +183,28 @@ func (m *Manager) prepareVoterPublication(
 	return err
 }
 
+// A new preparation can replace a held publication only while all voters
+// are still on the original revision. A lagging StatefulSet status alone
+// cannot establish this after the controller restarts.
+func (m *Manager) confirmFrozenReplacement(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, sts *appsv1.StatefulSet) error {
+	err := m.checkPoolPods(ctx, sts, func(_ int32, pod *corev1.Pod) bool {
+		image, _ := observedPodImage(sts, pod, cluster.Status.CurrentVersion)
+		return image != "" && portworkload.PodReady(pod) && pod.Labels[appsv1.StatefulSetRevisionLabel] == sts.Status.CurrentRevision
+	})
+	if err != nil {
+		return err
+	}
+	var live openbaov1alpha1.OpenBaoCluster
+	if err := m.reader.Get(ctx, client.ObjectKeyFromObject(cluster), &live); err != nil {
+		return fmt.Errorf("confirm replacement of frozen voter template: %w", err)
+	}
+	if !portworkload.CurrentRollingRequest(cluster, &live) || live.Status.Upgrade != nil ||
+		!ptr.Equal(cluster.Status.RollingPreparation(), live.Status.RollingPreparation()) {
+		return portworkload.ErrVoterTemplateRolloutPending
+	}
+	return nil
+}
+
 func (m *Manager) applyVoterHold(
 	ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, template voterTemplate,
 	desired *appsv1.StatefulSet, fingerprint string, action voterPublicationAction,
@@ -206,6 +224,11 @@ func (m *Manager) applyVoterHold(
 	case deferVoterPromotion:
 		marker := deferredVoterTemplate + fingerprint
 		return marker, m.deferPromotedVoterTemplate(ctx, cluster, existing, desired, marker)
+	case refreshVoterPreparation:
+		if err := m.confirmFrozenReplacement(ctx, cluster, existing); err != nil {
+			return "", err
+		}
+		fallthrough
 	case freezeVoterPartition:
 		if portworkload.PrefixChangesImage(cluster, existing, desired) {
 			// Only AdminOps may release this image after the snapshot.
@@ -314,7 +337,12 @@ func (m *Manager) lockVoterPartition(
 
 // The read pool can finish restarting or start draining while the upgrade is
 // frozen. Keep the published voter restart and fingerprint all other changes.
-func (v voterTemplate) preserveFrozenVoterRestart(cluster *openbaov1alpha1.OpenBaoCluster, desired *appsv1.StatefulSet) {
+func (spec StatefulSetSpec) preserveFrozenRestart(cluster *openbaov1alpha1.OpenBaoCluster, existing, desired *appsv1.StatefulSet) {
+	if spec.RestartAt == nil || spec.Pool != constants.LabelValueOpenBaoWorkloadPoolVoter || !cluster.Status.Initialized ||
+		portworkload.EffectiveStrategy(cluster) != openbaov1alpha1.UpdateStrategyRollingUpdate || existing.Spec.Replicas == nil || (*existing.Spec.Replicas <= 1 && cluster.Spec.Replicas <= 1) {
+		return
+	}
+	v := readVoterTemplate(existing)
 	published := v.publishedUpgrade(cluster) && v.frozenAtCurrentRevision()
 	if !published && !v.needsFrozenRefresh(cluster, portworkload.OpenBaoContainerImage(&desired.Spec.Template.Spec)) {
 		return
