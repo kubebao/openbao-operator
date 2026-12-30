@@ -74,13 +74,17 @@ func (m *Manager) prepareRollingTemplate(
 	if err != nil {
 		return err
 	}
-	// A paused expansion can revalidate at one live voter. Its partition
-	// protects a multi-voter target, so retain the rollout fingerprint.
-	if *existing.Spec.Replicas == 1 && !template.holdsUpgradeGrowth(cluster) && !template.expandingHeldVoter(cluster) {
-		handled, err := m.prepareSingleVoter(ctx, cluster, template, desired, fingerprint, promotion)
-		if handled || err != nil {
+	// Check a retained expansion before treating ordinal zero as a
+	// standalone voter. The same hold can also protect a larger pool.
+	if template.expandingHeldVoter(cluster) {
+		_, requested, err := m.heldVoterImages(ctx, existing, desired)
+		if err != nil {
 			return err
 		}
+		return m.prepareHeldVoterTemplate(ctx, cluster, existing, desired, fingerprint, requested)
+	}
+	if handled, err := m.prepareSingleVoter(ctx, cluster, template, desired, fingerprint, promotion); handled || err != nil {
+		return err
 	}
 	if repairingOriginal && template.repair == template.marker &&
 		(template.marker == fingerprint || apiequality.Semantic.DeepEqual(existing.Spec.Template, desired.Spec.Template)) {
@@ -96,6 +100,9 @@ func (m *Manager) prepareSingleVoter(
 	desired *appsv1.StatefulSet, fingerprint string, promotion bool,
 ) (bool, error) {
 	existing := template.sts
+	if *existing.Spec.Replicas != 1 || template.holdsUpgradeGrowth(cluster) {
+		return false, nil
+	}
 	if progress := cluster.Status.Upgrade; progress != nil {
 		// A legacy or failed attempt might lack accepted inputs.
 		// Never publish the next version through an open partition.
@@ -162,13 +169,6 @@ func (m *Manager) prepareVoterPublication(
 	desired *appsv1.StatefulSet, fingerprint string, promotion bool,
 ) error {
 	existing := template.sts
-	if template.expandingHeldVoter(cluster) {
-		_, requested, err := m.heldVoterImages(ctx, existing, desired)
-		if err != nil {
-			return err
-		}
-		return m.prepareHeldVoterTemplate(ctx, cluster, existing, desired, fingerprint, requested)
-	}
 	action := template.planPublication(cluster, desired, fingerprint, promotion)
 	if action == rebindVoterRepair {
 		if err := m.holdVoterTemplate(ctx, cluster, existing, constants.AnnotationVoterTemplateRepair, fingerprint); err != nil {
@@ -490,7 +490,7 @@ func (m *Manager) reconcilePublishedVoterRollout(
 ) (recon.Result, error) {
 	template := readVoterTemplate(sts)
 	if sts.Spec.Replicas != nil && *sts.Spec.Replicas == 1 {
-		return m.reconcileSingleVoterPartition(ctx, logger, cluster, sts)
+		return m.reconcileSingleVoterPartition(ctx, logger, cluster, template)
 	}
 	if !template.workloadOwnsRollout(cluster) {
 		return recon.Result{}, nil

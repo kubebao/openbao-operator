@@ -2,6 +2,7 @@ package workload
 
 import (
 	appsv1 "k8s.io/api/apps/v1"
+	"k8s.io/utils/ptr"
 
 	api "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
@@ -64,20 +65,18 @@ func (v voterTemplate) planInterruptedPublication(cluster *api.OpenBaoCluster, d
 	if v.marker == "" && (v.publishedUpgrade(cluster) || v.changesVersion(cluster) && v.version == cluster.Spec.Version) {
 		return restoreVoterMarkers
 	}
-	// An unstarted upgrade can return to the running version under the
-	// existing full partition without replacing a voter.
-	current := *v.sts.Spec.Replicas
-	if desired.Spec.Replicas != nil && *desired.Spec.Replicas == current &&
-		v.withdrawalRequested(cluster, portworkload.OpenBaoContainerImage(&desired.Spec.Template.Spec)) && v.canWithdrawVoters(cluster) {
-		return withdrawVoterUpgrade
-	}
-	// A new request or new defaults can supersede an unopened upgrade.
-	// Replace only a fully held target at the same population.
-	if v.canRefreshPreparation(cluster, desired) {
-		return refreshVoterPreparation
+	// A fully held target can change at the published count. Returning
+	// to the running version takes precedence over a new preparation.
+	if ptr.Equal(desired.Spec.Replicas, v.sts.Spec.Replicas) && v.canWithdrawVoters(cluster) {
+		if v.withdrawalRequested(cluster, portworkload.OpenBaoContainerImage(&desired.Spec.Template.Spec)) {
+			return withdrawVoterUpgrade
+		}
+		if v.approvedRefresh(cluster, desired) {
+			return refreshVoterPreparation
+		}
 	}
 	// Finish the published count and version before changing either.
-	if current != cluster.Spec.Replicas || pendingVersionUpgrade(cluster) || portworkload.PrefixChangesImage(cluster, v.sts, desired) {
+	if *v.sts.Spec.Replicas != cluster.Spec.Replicas || pendingVersionUpgrade(cluster) || portworkload.PrefixChangesImage(cluster, v.sts, desired) {
 		if v.deferred {
 			return activateDeferredVoterTemplate
 		}
@@ -86,11 +85,8 @@ func (v voterTemplate) planInterruptedPublication(cluster *api.OpenBaoCluster, d
 	return repairVoterTemplate
 }
 
-func (v voterTemplate) canRefreshPreparation(c *api.OpenBaoCluster, desired *appsv1.StatefulSet) bool {
-	if desired.Spec.Replicas == nil || *desired.Spec.Replicas != *v.sts.Spec.Replicas || v.marker == "" || !v.canWithdrawVoters(c) {
-		return false
-	}
-	if v.version != c.Spec.Version && !v.changesVersion(c) {
+func (v voterTemplate) approvedRefresh(c *api.OpenBaoCluster, desired *appsv1.StatefulSet) bool {
+	if v.marker == "" || (v.version != c.Spec.Version && !v.changesVersion(c)) {
 		return false
 	}
 	target, err := renderedTarget(v.sts, desired)

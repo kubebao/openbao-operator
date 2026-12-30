@@ -3,7 +3,6 @@ package workload
 import (
 	"context"
 	"fmt"
-	"strconv"
 	"strings"
 
 	"github.com/go-logr/logr"
@@ -87,16 +86,17 @@ func (m *Manager) prepareHeldVoterTemplate(
 // before publication. After withdrawal, wait for the requested generation
 // and matching images. A pending prefix edit still belongs to AdminOps.
 func (m *Manager) reconcileSingleVoterPartition(
-	ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, sts *appsv1.StatefulSet,
+	ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, template voterTemplate,
 ) (recon.Result, error) {
-	if singleVoterHeld(cluster, sts) {
+	if template.singleVoterHeld(cluster) {
 		return recon.Result{}, nil
 	}
+	sts := template.sts
 	if err := resourceownership.RequireOwnerProof("resume single voter rollout", sts, cluster); err != nil {
 		return recon.Result{}, err
 	}
 	wait := recon.Result{RequeueAfter: constants.RequeueShort}
-	if sts.Status.ObservedGeneration < sts.Generation || sts.Status.UpdateRevision == "" {
+	if !observedVoterRevision(sts) {
 		return wait, nil
 	}
 	// Matching images alone cannot release the handoff partition. A later
@@ -224,12 +224,11 @@ func legacyVoterDigest(cluster *openbaov1alpha1.OpenBaoCluster, existing *appsv1
 
 // A pending version change or an active operation owns the partition.
 // Ordinary activation can proceed only on a publication for this request.
-func singleVoterHeld(cluster *openbaov1alpha1.OpenBaoCluster, sts *appsv1.StatefulSet) bool {
-	return portworkload.VoterPartition(sts) <= 0 ||
+func (v voterTemplate) singleVoterHeld(cluster *openbaov1alpha1.OpenBaoCluster) bool {
+	return portworkload.VoterPartition(v.sts) <= 0 ||
 		cluster.Spec.Replicas != 1 || cluster.Status.CurrentVersion == "" || cluster.Status.CurrentVersion != cluster.Spec.Version ||
-		cluster.Status.OperationLock != nil || sts.DeletionTimestamp != nil ||
-		readVoterTemplate(sts).hasReplacementHold() ||
-		sts.Annotations[constants.AnnotationClusterGeneration] != strconv.FormatInt(cluster.Generation, 10)
+		cluster.Status.OperationLock != nil || v.sts.DeletionTimestamp != nil ||
+		v.hasReplacementHold() || !v.currentGeneration(cluster)
 }
 
 func singleVoterReadyForRelease(sts *appsv1.StatefulSet, pod *corev1.Pod, retained bool) bool {
@@ -240,8 +239,6 @@ func singleVoterReadyForRelease(sts *appsv1.StatefulSet, pod *corev1.Pod, retain
 		if !retained || sts.Annotations[constants.AnnotationVoterPreviousImage] != portworkload.OpenBaoContainerImage(&pod.Spec) {
 			return false
 		}
-	case portworkload.PrefixWaiting:
-		return false
 	default:
 		return false
 	}

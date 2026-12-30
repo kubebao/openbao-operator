@@ -84,3 +84,69 @@ func TestPlanVoterPublication(t *testing.T) {
 		})
 	}
 }
+
+func TestInterruptedVoterPublicationAtServingCount(t *testing.T) {
+	// The requested shrink must wait for the frozen target to be withdrawn
+	// or refreshed at three voters. Only a refresh needs a reservation.
+	for _, tt := range []struct {
+		name     string
+		edit     func(*api.OpenBaoCluster, *appsv1.StatefulSet, *appsv1.StatefulSet)
+		refresh  voterPublicationAction
+		withdraw voterPublicationAction
+	}{
+		{"ready", nil, refreshVoterPreparation, withdrawVoterUpgrade},
+		{"rendered shrink", func(c *api.OpenBaoCluster, _, d *appsv1.StatefulSet) {
+			*d.Spec.Replicas = c.Spec.Replicas
+		}, waitForVoterRollout, waitForVoterRollout},
+		{"missing count", func(_ *api.OpenBaoCluster, _, d *appsv1.StatefulSet) {
+			d.Spec.Replicas = nil
+		}, waitForVoterRollout, waitForVoterRollout},
+		{"unready voter", func(_ *api.OpenBaoCluster, s, _ *appsv1.StatefulSet) {
+			s.Status.ReadyReplicas--
+		}, waitForVoterRollout, waitForVoterRollout},
+		{"released ordinal", func(_ *api.OpenBaoCluster, s, _ *appsv1.StatefulSet) {
+			*s.Spec.UpdateStrategy.RollingUpdate.Partition--
+		}, waitForVoterRollout, waitForVoterRollout},
+		{"stale observation", func(_ *api.OpenBaoCluster, s, _ *appsv1.StatefulSet) {
+			s.Generation++
+		}, waitForVoterRollout, waitForVoterRollout},
+		{"other owner", func(_ *api.OpenBaoCluster, s, _ *appsv1.StatefulSet) {
+			s.OwnerReferences[0].UID = otherVoterOwner
+		}, waitForVoterRollout, waitForVoterRollout},
+		{"lost lock", func(c *api.OpenBaoCluster, _, _ *appsv1.StatefulSet) {
+			c.Status.OperationLock = nil
+		}, waitForVoterRollout, withdrawVoterUpgrade},
+		{"legacy publication", func(_ *api.OpenBaoCluster, s, _ *appsv1.StatefulSet) {
+			delete(s.Annotations, constants.AnnotationVoterRolloutTemplate)
+		}, restoreVoterMarkers, withdrawVoterUpgrade},
+		{"unmarked current request", func(c *api.OpenBaoCluster, s, _ *appsv1.StatefulSet) {
+			delete(s.Annotations, constants.AnnotationVoterRolloutTemplate)
+			c.Generation--
+		}, restoreVoterMarkers, waitForVoterRollout},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			_, cluster, sts := frozenUpgradeFixture(t)
+			cluster.Generation++
+			cluster.Spec.Replicas = 1
+			sts.Annotations[constants.AnnotationVoterTemplateVersion] = cluster.Spec.Version
+			desired := sts.DeepCopy()
+			cluster.Status.OperationLock = &api.OperationLockStatus{Operation: api.ClusterOperationUpgrade, Holder: constants.UpgradeLockHolder}
+			if tt.edit != nil {
+				tt.edit(cluster, sts, desired)
+			}
+			if desired.Spec.Replicas != nil {
+				target, err := renderedTarget(sts, desired)
+				require.NoError(t, err)
+				cluster.Status.SetRollingPreparation(&api.RollingPreparation{
+					Attempt: "prepared", PoolUID: string(sts.UID), TargetHash: target,
+					FromVersion: cluster.Status.CurrentVersion, TargetVersion: cluster.Spec.Version,
+				})
+			}
+			v := readVoterTemplate(sts)
+			require.Equal(t, tt.refresh, v.planPublication(cluster, desired, "next", false), "refresh")
+			cluster.Spec.Version = cluster.Status.CurrentVersion
+			cluster.Status.SetRollingPreparation(nil)
+			require.Equal(t, tt.withdraw, v.planPublication(cluster, desired, "next", false), "withdrawal")
+		})
+	}
+}
