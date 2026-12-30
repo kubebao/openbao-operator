@@ -20,7 +20,7 @@ func TestRollbackRunID(t *testing.T) {
 	}{
 		{nil, "rollback"},
 		{&openbaov1alpha1.BlueGreenStatus{}, "rollback"},
-		{&openbaov1alpha1.BlueGreenStatus{OperationID: "legacy", RollbackAttempt: 3}, "rollback-retry-3"},
+		{&openbaov1alpha1.BlueGreenStatus{OperationID: legacyOperationID, RollbackAttempt: 3}, "rollback-retry-3"},
 		{&openbaov1alpha1.BlueGreenStatus{OperationID: "bg-v2-a", RollbackAttempt: 1}, "bg-v2-a/rollback-retry-1"},
 	} {
 		if got := rollbackRunID(tc.status); got != tc.want {

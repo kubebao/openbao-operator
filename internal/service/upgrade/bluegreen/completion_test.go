@@ -412,7 +412,7 @@ func TestBlueGreenVerifiesRetainedImageBeforeUpgrade(t *testing.T) {
 			}
 			m.client = fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(cluster).WithObjects(objects...).Build()
 			m.reader = m.client
-			result, done, err := m.prepareBlueGreenReconcile(t.Context(), logr.Discard(), cluster, &upgrade.RequestAcknowledgements{})
+			done, result, err := m.prepareWorkloads(t.Context(), logr.Discard(), cluster, &upgrade.RequestAcknowledgements{})
 			require.Equal(t, cluster.Spec.Image, verifier.imageRef)
 			require.Empty(t, bg.GreenRevision)
 			if scenario == changed || scenario == fallback || scenario == mixed {
@@ -437,7 +437,7 @@ func TestBlueGreenVerifiesRetainedImageBeforeUpgrade(t *testing.T) {
 			require.Equal(t, cluster.Spec.Version, upgrade.BlueGreenCompletionVersion(cluster))
 			// A second AdminOps pass can run before Status sees the request.
 			pending := cluster.DeepCopy()
-			_, done, err = m.prepareBlueGreenReconcile(t.Context(), logr.Discard(), pending, &upgrade.RequestAcknowledgements{})
+			done, _, err = m.prepareWorkloads(t.Context(), logr.Discard(), pending, &upgrade.RequestAcknowledgements{})
 			require.NoError(t, err)
 			require.True(t, done)
 			require.Equal(t, cluster.Spec.Image, pending.Status.BlueGreen.GreenImage)
@@ -450,7 +450,7 @@ func TestBlueGreenVerifiesRetainedImageBeforeUpgrade(t *testing.T) {
 			} else {
 				cluster.Status.CurrentVersion = cluster.Spec.Version
 			}
-			_, done, err = m.prepareBlueGreenReconcile(t.Context(), logr.Discard(), cluster, &upgrade.RequestAcknowledgements{})
+			done, _, err = m.prepareWorkloads(t.Context(), logr.Discard(), cluster, &upgrade.RequestAcknowledgements{})
 			require.NoError(t, err)
 			require.True(t, done)
 			require.Nil(t, cluster.Status.OperationLock)

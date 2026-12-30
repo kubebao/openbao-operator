@@ -95,7 +95,7 @@ func TestRollbackCannotUseRequestedSizeForMissingGreen(t *testing.T) {
 	ctx := t.Context()
 	cluster := newPhaseMachineCluster()
 	bg := cluster.Status.BlueGreen
-	bg.Phase, bg.OperationID = openbaov1alpha1.PhaseRollbackCleanup, "legacy"
+	bg.Phase, bg.OperationID = openbaov1alpha1.PhaseRollbackCleanup, legacyOperationID
 	bg.BlueReplicas = 3
 	cluster.Status.OperationLock = &openbaov1alpha1.OperationLockStatus{Operation: openbaov1alpha1.ClusterOperationUpgrade, Holder: core.UpgradeOperationLockHolder}
 	// The old executor used the three requested voters. Its success cannot
@@ -124,7 +124,7 @@ func TestRollbackPersistsRecoveredCountBeforeCheckingRemoval(t *testing.T) {
 	ctx := t.Context()
 	cluster := newPhaseMachineCluster()
 	bg := cluster.Status.BlueGreen
-	bg.Phase, bg.OperationID = openbaov1alpha1.PhaseRollbackCleanup, "legacy"
+	bg.Phase, bg.OperationID = openbaov1alpha1.PhaseRollbackCleanup, legacyOperationID
 	bg.BlueReplicas = cluster.Spec.Replicas
 	cluster.Status.OperationLock = &openbaov1alpha1.OperationLockStatus{Operation: openbaov1alpha1.ClusterOperationUpgrade, Holder: core.UpgradeOperationLockHolder}
 	removal := succeededExecutorJobWithRunID(cluster, ActionRemoveGreenPeers, rollbackRunID(cluster.Status.BlueGreen))

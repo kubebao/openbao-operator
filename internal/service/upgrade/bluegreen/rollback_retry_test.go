@@ -75,6 +75,25 @@ func TestRolledBackTargetWaitsForRetry(t *testing.T) {
 	}
 }
 
+func TestRollbackCompletionKeepsRequestReceipts(t *testing.T) {
+	t.Parallel()
+	cluster, c := rollbackFixture(t)
+	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(cluster), cluster))
+	cluster.Spec.Upgrade.Requests = &api.UpgradeRequestConfig{
+		Promote: "late-promotion", Rollback: "already-rolling-back", Retry: "before-completion",
+	}
+	require.NoError(t, c.Update(t.Context(), cluster))
+
+	saved := reconcileGreenAttempt(t, c, cluster)
+	require.Equal(t, api.UpgradeRolledBack, saved.Status.Operations.Upgrade.Last.Outcome)
+	require.Nil(t, saved.Status.OperationLock)
+	require.True(t, upgrade.RolledBackTarget(&saved.Spec, &saved.Status))
+	require.NotNil(t, saved.Status.UpgradeRequests)
+	require.Equal(t, "late-promotion", saved.Status.UpgradeRequests.LastHandledPromote)
+	require.Equal(t, "already-rolling-back", saved.Status.UpgradeRequests.LastHandledRollback)
+	require.Equal(t, "before-completion", saved.Status.UpgradeRequests.LastHandledRetry)
+}
+
 func TestRolledBackTargetRequiresFreshToken(t *testing.T) {
 	t.Parallel()
 	cluster, c := rollbackFixture(t)
@@ -182,7 +201,7 @@ func TestRolledBackTargetCommitUsesCurrentRequest(t *testing.T) {
 		observed.Spec.Upgrade.Requests.Retry = "after-commit"
 		retry := observed.DeepCopy()
 		var ack upgrade.RequestAcknowledgements
-		res, handled := reconcileRolledBackTarget(retry, &ack)
+		handled, res := reconcileRolledBackTarget(retry, &ack)
 		require.True(t, handled)
 		require.Positive(t, res.RequeueAfter)
 		require.Equal(t, "after-commit", ack.Retry)
@@ -244,7 +263,7 @@ func TestGreenLockRequiresCurrentRetry(t *testing.T) {
 	live.Spec.Version = live.Status.CurrentVersion
 	require.NoError(t, c.Update(t.Context(), live))
 	mgr := &Manager{client: c, reader: c, scheme: c.Scheme()}
-	_, _, err := mgr.maybeAcquireUpgradeLock(t.Context(), logr.Discard(), stale)
+	_, _, err := mgr.acquireUpgradeLock(t.Context(), logr.Discard(), stale)
 	require.ErrorContains(t, err, "changed")
 	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(stale), live))
 	require.Nil(t, live.Status.OperationLock)

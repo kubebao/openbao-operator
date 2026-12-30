@@ -4,6 +4,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/go-logr/logr"
+
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade"
 )
@@ -49,7 +51,7 @@ func FuzzBlueGreenStepperHelpers(f *testing.F) {
 		} else if err != nil {
 			t.Fatalf("validationHookDecision() error = %v", err)
 		} else if hookDecision.Handled {
-			if err := hookDecision.Outcome.validate(); err != nil {
+			if _, err := (&Manager{}).applyOutcome(logr.Discard(), newBlueGreenCluster(), hookDecision.Outcome); err != nil {
 				t.Fatalf("hook outcome validation failed: %v", err)
 			}
 		}
@@ -62,7 +64,7 @@ func FuzzBlueGreenStepperHelpers(f *testing.F) {
 		} else if err != nil {
 			t.Fatalf("prePromotionHookDecision() error = %v", err)
 		} else if preDecision.Handled {
-			if err := preDecision.Outcome.validate(); err != nil {
+			if _, err := (&Manager{}).applyOutcome(logr.Discard(), newBlueGreenCluster(), preDecision.Outcome); err != nil {
 				t.Fatalf("pre-promotion outcome validation failed: %v", err)
 			}
 		}

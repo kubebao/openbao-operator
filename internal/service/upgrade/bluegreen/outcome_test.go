@@ -1,262 +1,100 @@
 package bluegreen
 
 import (
-	"context"
-	"strings"
 	"testing"
 	"time"
 
 	"github.com/go-logr/logr"
+	"github.com/stretchr/testify/require"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
-	"github.com/kubebao/openbao-operator/internal/service/upgrade"
 )
 
-func TestPhaseOutcomeValidate_TableDriven(t *testing.T) {
+func TestApplyOutcomeRejectsInvalidActions(t *testing.T) {
 	t.Parallel()
-
-	tests := []struct {
+	for _, tc := range []struct {
 		name    string
 		outcome phaseOutcome
-		wantErr string
+		message string
 	}{
-		{
-			name:    "advance requires next phase",
-			outcome: phaseOutcome{kind: phaseOutcomeAdvance},
-			wantErr: "advance outcome requires nextPhase",
-		},
-		{
-			name:    "advance accepts next phase",
-			outcome: advance(openbaov1alpha1.PhaseSyncing),
-		},
-		{
-			name:    "requeue requires positive duration",
-			outcome: phaseOutcome{kind: phaseOutcomeRequeueAfter, after: 0},
-			wantErr: "requeueAfter outcome requires after > 0",
-		},
-		{
-			name:    "rollback requires reason",
-			outcome: phaseOutcome{kind: phaseOutcomeRollback},
-			wantErr: "rollback outcome requires reason",
-		},
-		{
-			name:    "hold requires no extra fields",
-			outcome: hold(),
-		},
-		{
-			name:    "done requires no extra fields",
-			outcome: done(),
-		},
-		{
-			name:    "rejects unknown outcome kind",
-			outcome: phaseOutcome{kind: phaseOutcomeKind("unknown")},
-			wantErr: "unknown outcome kind",
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-
-			err := tt.outcome.validate()
-			if tt.wantErr == "" {
-				if err != nil {
-					t.Fatalf("validate() unexpected error: %v", err)
-				}
-				return
-			}
-
-			if err == nil {
-				t.Fatalf("validate() error=nil, want contains %q", tt.wantErr)
-			}
-			if !strings.Contains(err.Error(), tt.wantErr) {
-				t.Fatalf("validate() error=%q, want contains %q", err.Error(), tt.wantErr)
-			}
+		{"missing next phase", advance(""), "advance outcome requires nextPhase"},
+		{"zero duration", requeueAfterOutcome(0), "requeueAfter outcome requires after > 0"},
+		{"negative duration", requeueAfterOutcome(-time.Second), "requeueAfter outcome requires after > 0"},
+		{"missing rollback reason", rollback(""), "rollback outcome requires reason"},
+		{"empty outcome", phaseOutcome{}, "unknown outcome kind"},
+		{"unknown outcome", phaseOutcome{kind: "unknown"}, "unknown outcome kind"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cluster := newBlueGreenCluster()
+			before := cluster.DeepCopy()
+			result, err := (&Manager{}).applyOutcome(logr.Discard(), cluster, tc.outcome)
+			require.ErrorContains(t, err, tc.message)
+			require.Zero(t, result)
+			require.Equal(t, before, cluster)
 		})
 	}
 }
 
 func TestApplyOutcome_StateTransitionInvariants(t *testing.T) {
 	t.Parallel()
+	base := newBlueGreenCluster()
+	start := metav1.NewTime(time.Now().Add(-2 * time.Minute))
+	bg := base.Status.BlueGreen
+	bg.Phase, bg.StartTime = openbaov1alpha1.PhaseJoiningMesh, &start
+	bg.JobFailureCount, bg.LastJobFailure = 3, "join-mesh-job"
+	mgr := &Manager{}
 
-	baseCluster := func() *openbaov1alpha1.OpenBaoCluster {
-		start := metav1.NewTime(time.Now().Add(-2 * time.Minute))
-		return &openbaov1alpha1.OpenBaoCluster{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      "cluster-a",
-				Namespace: "tenant-a",
-			},
-			Status: openbaov1alpha1.OpenBaoClusterStatus{
-				BlueGreen: &openbaov1alpha1.BlueGreenStatus{
-					Phase:           openbaov1alpha1.PhaseJoiningMesh,
-					StartTime:       &start,
-					JobFailureCount: 3,
-					LastJobFailure:  "join-mesh-job",
-				},
-			},
-		}
-	}
-
-	tests := []struct {
-		name      string
-		outcome   phaseOutcome
-		wantErr   string
-		assertion func(t *testing.T, resultAfter time.Duration, cluster *openbaov1alpha1.OpenBaoCluster, before *openbaov1alpha1.OpenBaoCluster)
-	}{
-		{
-			name:    "advance resets failure counters and requeues",
-			outcome: advance(openbaov1alpha1.PhaseSyncing),
-			assertion: func(t *testing.T, resultAfter time.Duration, cluster *openbaov1alpha1.OpenBaoCluster, _ *openbaov1alpha1.OpenBaoCluster) {
-				t.Helper()
-				if cluster.Status.BlueGreen.Phase != openbaov1alpha1.PhaseSyncing {
-					t.Fatalf("phase=%s, want %s", cluster.Status.BlueGreen.Phase, openbaov1alpha1.PhaseSyncing)
-				}
-				if cluster.Status.BlueGreen.StartTime == nil {
-					t.Fatalf("StartTime=nil, want non-nil on non-idle phase")
-				}
-				if cluster.Status.BlueGreen.JobFailureCount != 0 {
-					t.Fatalf("JobFailureCount=%d, want 0", cluster.Status.BlueGreen.JobFailureCount)
-				}
-				if cluster.Status.BlueGreen.LastJobFailure != "" {
-					t.Fatalf("LastJobFailure=%q, want empty", cluster.Status.BlueGreen.LastJobFailure)
-				}
-				if resultAfter != constants.RequeueShort {
-					t.Fatalf("RequeueAfter=%s, want %s", resultAfter, constants.RequeueShort)
-				}
-			},
-		},
-		{
-			name:    "advance to idle clears start time and does not requeue",
-			outcome: advance(openbaov1alpha1.PhaseIdle),
-			assertion: func(t *testing.T, resultAfter time.Duration, cluster *openbaov1alpha1.OpenBaoCluster, _ *openbaov1alpha1.OpenBaoCluster) {
-				t.Helper()
-				if cluster.Status.BlueGreen.Phase != openbaov1alpha1.PhaseIdle {
-					t.Fatalf("phase=%s, want %s", cluster.Status.BlueGreen.Phase, openbaov1alpha1.PhaseIdle)
-				}
-				if cluster.Status.BlueGreen.StartTime != nil {
-					t.Fatalf("StartTime=%v, want nil at idle", cluster.Status.BlueGreen.StartTime)
-				}
-				if cluster.Status.BlueGreen.JobFailureCount != 0 {
-					t.Fatalf("JobFailureCount=%d, want 0", cluster.Status.BlueGreen.JobFailureCount)
-				}
-				if cluster.Status.BlueGreen.LastJobFailure != "" {
-					t.Fatalf("LastJobFailure=%q, want empty", cluster.Status.BlueGreen.LastJobFailure)
-				}
-				if resultAfter != 0 {
-					t.Fatalf("RequeueAfter=%s, want 0", resultAfter)
-				}
-			},
-		},
-		{
-			name:    "hold keeps state unchanged",
-			outcome: hold(),
-			assertion: func(t *testing.T, resultAfter time.Duration, cluster *openbaov1alpha1.OpenBaoCluster, before *openbaov1alpha1.OpenBaoCluster) {
-				t.Helper()
-				if cluster.Status.BlueGreen.Phase != before.Status.BlueGreen.Phase {
-					t.Fatalf("phase=%s, want unchanged %s", cluster.Status.BlueGreen.Phase, before.Status.BlueGreen.Phase)
-				}
-				if cluster.Status.BlueGreen.JobFailureCount != before.Status.BlueGreen.JobFailureCount {
-					t.Fatalf("JobFailureCount=%d, want unchanged %d", cluster.Status.BlueGreen.JobFailureCount, before.Status.BlueGreen.JobFailureCount)
-				}
-				if cluster.Status.BlueGreen.LastJobFailure != before.Status.BlueGreen.LastJobFailure {
-					t.Fatalf("LastJobFailure=%q, want unchanged %q", cluster.Status.BlueGreen.LastJobFailure, before.Status.BlueGreen.LastJobFailure)
-				}
-				if resultAfter != 0 {
-					t.Fatalf("RequeueAfter=%s, want 0", resultAfter)
-				}
-			},
-		},
-		{
-			name:    "requeueAfter keeps state unchanged",
-			outcome: requeueAfterOutcome(7 * time.Second),
-			assertion: func(t *testing.T, resultAfter time.Duration, cluster *openbaov1alpha1.OpenBaoCluster, before *openbaov1alpha1.OpenBaoCluster) {
-				t.Helper()
-				if cluster.Status.BlueGreen.Phase != before.Status.BlueGreen.Phase {
-					t.Fatalf("phase=%s, want unchanged %s", cluster.Status.BlueGreen.Phase, before.Status.BlueGreen.Phase)
-				}
-				if cluster.Status.BlueGreen.JobFailureCount != before.Status.BlueGreen.JobFailureCount {
-					t.Fatalf("JobFailureCount=%d, want unchanged %d", cluster.Status.BlueGreen.JobFailureCount, before.Status.BlueGreen.JobFailureCount)
-				}
-				if resultAfter != 7*time.Second {
-					t.Fatalf("RequeueAfter=%s, want %s", resultAfter, 7*time.Second)
-				}
-			},
-		},
-		{
-			name:    "invalid outcome is rejected without mutation",
-			outcome: phaseOutcome{kind: phaseOutcomeAdvance},
-			wantErr: "advance outcome requires nextPhase",
-			assertion: func(t *testing.T, _ time.Duration, cluster *openbaov1alpha1.OpenBaoCluster, before *openbaov1alpha1.OpenBaoCluster) {
-				t.Helper()
-				if cluster.Status.BlueGreen.Phase != before.Status.BlueGreen.Phase {
-					t.Fatalf("phase mutated to %s, want unchanged %s", cluster.Status.BlueGreen.Phase, before.Status.BlueGreen.Phase)
-				}
-				if cluster.Status.BlueGreen.JobFailureCount != before.Status.BlueGreen.JobFailureCount {
-					t.Fatalf("JobFailureCount mutated to %d, want unchanged %d", cluster.Status.BlueGreen.JobFailureCount, before.Status.BlueGreen.JobFailureCount)
-				}
-				if cluster.Status.BlueGreen.LastJobFailure != before.Status.BlueGreen.LastJobFailure {
-					t.Fatalf("LastJobFailure mutated to %q, want unchanged %q", cluster.Status.BlueGreen.LastJobFailure, before.Status.BlueGreen.LastJobFailure)
-				}
-			},
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-
-			cluster := baseCluster()
-			before := cluster.DeepCopy()
-			mgr := &Manager{}
-
-			result, err := mgr.applyOutcome(logr.Discard(), cluster, tt.outcome)
-			if tt.wantErr == "" {
-				if err != nil {
-					t.Fatalf("applyOutcome() unexpected error: %v", err)
-				}
+	for _, phase := range []openbaov1alpha1.BlueGreenPhase{openbaov1alpha1.PhaseSyncing, openbaov1alpha1.PhaseIdle} {
+		t.Run(string(phase), func(t *testing.T) {
+			cluster := base.DeepCopy()
+			result, err := mgr.applyOutcome(logr.Discard(), cluster, advance(phase))
+			require.NoError(t, err)
+			after := cluster.Status.BlueGreen
+			require.Equal(t, phase, after.Phase)
+			require.Zero(t, after.JobFailureCount)
+			require.Empty(t, after.LastJobFailure)
+			if phase == openbaov1alpha1.PhaseIdle {
+				require.Nil(t, after.StartTime)
+				require.Zero(t, result)
 			} else {
-				if err == nil {
-					t.Fatalf("applyOutcome() error=nil, want contains %q", tt.wantErr)
-				}
-				if !strings.Contains(err.Error(), tt.wantErr) {
-					t.Fatalf("applyOutcome() error=%q, want contains %q", err.Error(), tt.wantErr)
-				}
+				require.NotNil(t, after.StartTime)
+				require.True(t, start.Before(after.StartTime))
+				require.Equal(t, constants.RequeueShort, result.RequeueAfter)
 			}
+		})
+	}
 
-			if tt.assertion != nil {
-				tt.assertion(t, result.RequeueAfter, cluster, before)
-			}
+	for _, tc := range []struct {
+		outcome phaseOutcome
+		delay   time.Duration
+	}{
+		{hold(), 0},
+		{done(), 0},
+		{requeueAfterOutcome(7 * time.Second), 7 * time.Second},
+	} {
+		t.Run(string(tc.outcome.kind), func(t *testing.T) {
+			cluster := base.DeepCopy()
+			result, err := mgr.applyOutcome(logr.Discard(), cluster, tc.outcome)
+			require.NoError(t, err)
+			require.Equal(t, tc.delay, result.RequeueAfter)
+			require.Equal(t, base, cluster)
 		})
 	}
 }
 
-func TestExecuteStateMachine_UnknownPhaseRejected(t *testing.T) {
+func TestReconcilePhase_UnknownPhaseRejected(t *testing.T) {
 	t.Parallel()
-
-	cluster := &openbaov1alpha1.OpenBaoCluster{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "cluster-a",
-			Namespace: "tenant-a",
-		},
-		Status: openbaov1alpha1.OpenBaoClusterStatus{
-			BlueGreen: &openbaov1alpha1.BlueGreenStatus{
-				Phase: openbaov1alpha1.BlueGreenPhase("invalid-phase"),
-			},
-		},
-	}
+	cluster := newBlueGreenCluster()
+	cluster.Status.BlueGreen.Phase = "invalid-phase"
 	before := cluster.DeepCopy()
-
 	mgr := &Manager{}
-	_, err := mgr.executeStateMachine(context.Background(), logr.Discard(), cluster, &upgrade.ReconcileResult{BlueGreen: &upgrade.BlueGreenObservation{}})
-	if err == nil {
-		t.Fatalf("executeStateMachine() error=nil, want unknown phase error")
-	}
-	if !strings.Contains(err.Error(), "unknown blue/green phase") {
-		t.Fatalf("executeStateMachine() error=%q, want contains %q", err.Error(), "unknown blue/green phase")
-	}
-	if cluster.Status.BlueGreen.Phase != before.Status.BlueGreen.Phase {
-		t.Fatalf("phase mutated to %s, want unchanged %s", cluster.Status.BlueGreen.Phase, before.Status.BlueGreen.Phase)
-	}
+	outcome, err := mgr.reconcilePhase(t.Context(), logr.Discard(), cluster)
+	require.ErrorContains(t, err, "unknown blue/green phase")
+	require.Zero(t, outcome)
+	result, err := mgr.applyOutcome(logr.Discard(), cluster, rollback("phase failure"))
+	require.ErrorContains(t, err, "cannot recover an upgrade")
+	require.Zero(t, result)
+	require.Equal(t, before, cluster)
 }

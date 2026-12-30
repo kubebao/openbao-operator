@@ -539,7 +539,7 @@ func TestHandlePhaseSyncing_Promotion(t *testing.T) {
 	}
 }
 
-func TestExecuteStateMachine_PrePromotionHookFailureSchedulesCleanup(t *testing.T) {
+func TestReconcilePhase_PrePromotionHookFailureSchedulesCleanup(t *testing.T) {
 	t.Parallel()
 
 	scheme := newBlueGreenTestScheme(t)
@@ -582,9 +582,13 @@ func TestExecuteStateMachine_PrePromotionHookFailureSchedulesCleanup(t *testing.
 		Build()
 	manager := &Manager{client: client, reader: client, scheme: scheme}
 
-	result, err := manager.executeStateMachine(context.Background(), logr.Discard(), cluster, &upgrade.ReconcileResult{BlueGreen: &upgrade.BlueGreenObservation{}})
+	outcome, err := manager.reconcilePhase(t.Context(), logr.Discard(), cluster)
 	if err != nil {
-		t.Fatalf("executeStateMachine() error = %v", err)
+		t.Fatalf("reconcilePhase() error = %v", err)
+	}
+	result, err := manager.applyOutcome(logr.Discard(), cluster, outcome)
+	if err != nil {
+		t.Fatalf("applyOutcome() error = %v", err)
 	}
 	if result.RequeueAfter <= 0 || cluster.Status.BlueGreen.Phase != openbaov1alpha1.PhaseRollbackCleanup || cluster.Status.BlueGreen.GreenRevision != greenRevision || cluster.Status.OperationLock == nil {
 		t.Fatal("early failure must preserve Green and the reservation until cleanup")
@@ -914,7 +918,7 @@ func TestHandlePhaseRollbackCleanup_FinalizesRollback(t *testing.T) {
 
 	// The API still has the rollback checkpoint. A pass that sees Idle
 	// locally cannot take the lock before the terminal status is committed.
-	if _, _, err := manager.maybeAcquireUpgradeLock(t.Context(), logr.Discard(), cluster); err == nil || !strings.Contains(err.Error(), "execution changed") {
+	if _, _, err := manager.acquireUpgradeLock(t.Context(), logr.Discard(), cluster); err == nil || !strings.Contains(err.Error(), "execution changed") {
 		t.Fatalf("acquiring with a stale checkpoint: %v", err)
 	}
 	if cluster.Status.OperationLock != nil || cluster.Status.BlueGreen.OperationID != "" {

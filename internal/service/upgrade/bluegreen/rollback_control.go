@@ -49,6 +49,41 @@ func (m *Manager) checkAbortConditions(ctx context.Context, logger logr.Logger, 
 	return false, nil
 }
 
+// A refused or redundant manual request is acknowledged without stopping
+// the current phase. An unknown phase cannot safely consume the request.
+func (m *Manager) handleManualRollbackRequest(
+	logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, ack *upgrade.RequestAcknowledgements,
+) (bool, recon.Result, error) {
+	token := upgrade.PendingRequests(cluster).Rollback
+	if token == "" {
+		return false, recon.Result{}, nil
+	}
+	phase := core.CurrentBlueGreenPhase(cluster.Status.BlueGreen)
+	recovery := upgrade.RecoveryForPhase(phase)
+	requestLog := logger.WithValues("rollbackRequest", token, "rollbackRequestField", upgrade.RequestRollbackFieldPath, "phase", phase)
+	started := false
+	var result recon.Result
+	switch recovery {
+	case upgrade.RecoveryIdle:
+		requestLog.Info("Ignoring rollback request because no blue/green upgrade is active")
+	case upgrade.RecoveryUnderway:
+		requestLog.Info("Ignoring rollback request because rollback is already in progress")
+	case upgrade.CompleteTarget:
+		m.emitWarningEvent(cluster, ReasonRollbackRefused,
+			"Blue/green rollback request via %s refused in phase %s because Blue peer removal has started",
+			upgrade.RequestRollbackFieldPath, phase)
+		requestLog.Info("Ignoring rollback request because Blue peer removal has started")
+	case upgrade.DiscardCandidate, upgrade.RestoreSource:
+		requestLog.Info("Manual rollback requested")
+		started = true
+		result = m.startRollback(logger, cluster, recovery, "manual rollback request via "+upgrade.RequestRollbackFieldPath)
+	default:
+		return true, recon.Result{}, fmt.Errorf("unknown blue/green phase: %s", phase)
+	}
+	ack.Rollback = token
+	return started, result, nil
+}
+
 // refuseRollback keeps the current phase so its executor Job retries under a new run ID.
 func (m *Manager) refuseRollback(logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, reason string) recon.Result {
 	phase := cluster.Status.BlueGreen.Phase
@@ -69,10 +104,10 @@ func (m *Manager) recoverUpgrade(logger logr.Logger, cluster *openbaov1alpha1.Op
 		return m.refuseRollback(logger, cluster, reason), nil
 	case upgrade.RecoveryUnderway:
 		return requeueShort(), nil
-	case upgrade.RecoveryIdle, upgrade.RecoveryUnknown:
-		return recon.Result{}, fmt.Errorf("cannot recover an upgrade in phase %q", phase)
 	case upgrade.DiscardCandidate, upgrade.RestoreSource:
 		// These phases still have a recovery path.
+	default:
+		return recon.Result{}, fmt.Errorf("cannot recover an upgrade in phase %q", phase)
 	}
 
 	logging.LogAuditEvent(logger, logging.EventUpgradeFailed, map[string]string{
@@ -83,16 +118,17 @@ func (m *Manager) recoverUpgrade(logger logr.Logger, cluster *openbaov1alpha1.Op
 	})
 	m.emitWarningEvent(cluster, ReasonUpgradeFailed, "Blue/green upgrade failed: %s", reason)
 
-	return m.triggerRollback(logger, cluster, reason)
+	return m.startRollback(logger, cluster, recovery, reason), nil
 }
 
-// triggerRollback initiates rollback from any phase.
-func (m *Manager) triggerRollback(logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, reason string) (recon.Result, error) {
+// startRollback applies the recovery direction selected from the persisted phase.
+func (m *Manager) startRollback(
+	logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, recovery upgrade.BlueGreenRecovery, reason string,
+) recon.Result {
 	bg := cluster.Status.BlueGreen
-	discard := upgrade.RecoveryForPhase(bg.Phase) == upgrade.DiscardCandidate
 	withdrawOffer(bg)
 	core.BeginBlueGreenRollback(bg, reason)
-	if discard {
+	if recovery == upgrade.DiscardCandidate {
 		// Even non-voters may have joined Raft and acquired data. Persist
 		// cleanup before removing peers, then wait for Pods and PVCs to leave.
 		core.AdvanceBlueGreenPhase(bg, openbaov1alpha1.PhaseRollbackCleanup)
@@ -106,5 +142,5 @@ func (m *Manager) triggerRollback(logger logr.Logger, cluster *openbaov1alpha1.O
 	})
 	m.emitWarningEvent(cluster, ReasonRollbackStarted, "Blue/green rollback started: %s", reason)
 
-	return requeueShort(), nil
+	return requeueShort()
 }

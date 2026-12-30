@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/go-logr/logr"
+	"github.com/stretchr/testify/require"
 	appsv1 "k8s.io/api/apps/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -44,16 +45,19 @@ func TestEnsureSteadyReadReplicasScaledDown_WaitsForDrain(t *testing.T) {
 	client := fake.NewClientBuilder().WithScheme(scheme).WithObjects(readSTS).Build()
 	manager := &Manager{client: client, reader: client, scheme: scheme}
 
-	result, waiting, err := manager.ensureSteadyReadReplicasScaledDown(context.Background(), logr.Discard(), cluster)
-	if err != nil {
-		t.Fatalf("ensureSteadyReadReplicasScaledDown() error = %v", err)
+	for _, phase := range []openbaov1alpha1.BlueGreenPhase{openbaov1alpha1.PhaseSyncing, openbaov1alpha1.PhaseCleanup} {
+		cluster.Status.BlueGreen.Phase = phase
+		waiting, result, err := manager.ensureSteadyReadReplicasScaledDown(t.Context(), logr.Discard(), cluster)
+		require.NoError(t, err)
+		require.True(t, waiting, "phase %s", phase)
+		require.Equal(t, constants.RequeueShort, result.RequeueAfter)
 	}
-	if !waiting {
-		t.Fatal("ensureSteadyReadReplicasScaledDown() waiting = false, want true")
-	}
-	if result.RequeueAfter != constants.RequeueShort {
-		t.Fatalf("requeueAfter = %s, want %s", result.RequeueAfter, constants.RequeueShort)
-	}
+
+	cluster.Status.BlueGreen.Phase = openbaov1alpha1.PhaseRestoringReadReplicas
+	waiting, result, err := manager.ensureSteadyReadReplicasScaledDown(t.Context(), logr.Discard(), cluster)
+	require.NoError(t, err)
+	require.False(t, waiting)
+	require.Zero(t, result)
 }
 
 func TestEnsureSteadyReadReplicasScaledDown_AllowsProgressWhenScaledDown(t *testing.T) {
@@ -79,7 +83,7 @@ func TestEnsureSteadyReadReplicasScaledDown_AllowsProgressWhenScaledDown(t *test
 	client := fake.NewClientBuilder().WithScheme(scheme).WithObjects(readSTS).Build()
 	manager := &Manager{client: client, reader: client, scheme: scheme}
 
-	result, waiting, err := manager.ensureSteadyReadReplicasScaledDown(context.Background(), logr.Discard(), cluster)
+	waiting, result, err := manager.ensureSteadyReadReplicasScaledDown(context.Background(), logr.Discard(), cluster)
 	if err != nil {
 		t.Fatalf("ensureSteadyReadReplicasScaledDown() error = %v", err)
 	}
@@ -169,20 +173,5 @@ func TestHandlePhaseRestoringReadReplicas_FinalizesWhenHealthy(t *testing.T) {
 	}
 	if cluster.Status.OperationLock != nil {
 		t.Fatal("expected operation lock to be released")
-	}
-}
-
-func TestShouldWaitForSteadyReadReplicaDrain(t *testing.T) {
-	t.Parallel()
-
-	cluster := newBlueGreenCluster()
-	cluster.Status.BlueGreen.Phase = openbaov1alpha1.PhaseCleanup
-	if !shouldWaitForSteadyReadReplicaDrain(cluster.Status.BlueGreen) {
-		t.Fatal("expected cleanup phase to keep waiting for steady read replica drain")
-	}
-
-	cluster.Status.BlueGreen.Phase = openbaov1alpha1.PhaseRestoringReadReplicas
-	if shouldWaitForSteadyReadReplicaDrain(cluster.Status.BlueGreen) {
-		t.Fatal("expected restoring-read-replicas phase to stop waiting for steady read replica drain")
 	}
 }

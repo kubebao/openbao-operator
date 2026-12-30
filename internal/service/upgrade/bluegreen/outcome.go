@@ -4,8 +4,14 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/go-logr/logr"
+
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
+	"github.com/kubebao/openbao-operator/internal/platform/logging"
+	recon "github.com/kubebao/openbao-operator/internal/platform/reconcile"
+	"github.com/kubebao/openbao-operator/internal/service/opslifecycle"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade"
+	"github.com/kubebao/openbao-operator/internal/service/upgrade/core"
 )
 
 type phaseOutcomeKind string
@@ -27,28 +33,6 @@ type phaseOutcome struct {
 	observation      upgrade.BlueGreenObservation
 }
 
-func (o phaseOutcome) validate() error {
-	switch o.kind {
-	case phaseOutcomeAdvance:
-		if o.nextPhase == "" {
-			return fmt.Errorf("advance outcome requires nextPhase")
-		}
-	case phaseOutcomeRequeueAfter:
-		if o.after <= 0 {
-			return fmt.Errorf("requeueAfter outcome requires after > 0")
-		}
-	case phaseOutcomeRollback:
-		if o.reason == "" {
-			return fmt.Errorf("%s outcome requires reason", o.kind)
-		}
-	case phaseOutcomeHold, phaseOutcomeDone:
-		// No fields required.
-	default:
-		return fmt.Errorf("unknown outcome kind: %q", o.kind)
-	}
-	return nil
-}
-
 func advance(to openbaov1alpha1.BlueGreenPhase) phaseOutcome {
 	return phaseOutcome{kind: phaseOutcomeAdvance, nextPhase: to}
 }
@@ -67,4 +51,40 @@ func rollback(reason string) phaseOutcome {
 
 func done() phaseOutcome {
 	return phaseOutcome{kind: phaseOutcomeDone}
+}
+
+// Validate the selected action before changing the checkpoint.
+func (m *Manager) applyOutcome(
+	logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, outcome phaseOutcome,
+) (recon.Result, error) {
+	switch outcome.kind {
+	case phaseOutcomeAdvance:
+		if outcome.nextPhase == "" {
+			return recon.Result{}, fmt.Errorf("advance outcome requires nextPhase")
+		}
+		previousPhase := cluster.Status.BlueGreen.Phase
+		core.AdvanceBlueGreenPhase(cluster.Status.BlueGreen, outcome.nextPhase)
+		opslifecycle.LogPhaseTransition(logger, logging.EventBlueGreenPhaseTransition, string(previousPhase), string(outcome.nextPhase), map[string]string{
+			"cluster_namespace": cluster.Namespace,
+			"cluster_name":      cluster.Name,
+		})
+		if outcome.nextPhase == openbaov1alpha1.PhaseIdle {
+			return recon.Result{}, nil
+		}
+		return requeueShort(), nil
+	case phaseOutcomeRequeueAfter:
+		if outcome.after <= 0 {
+			return recon.Result{}, fmt.Errorf("requeueAfter outcome requires after > 0")
+		}
+		return recon.Result{RequeueAfter: outcome.after}, nil
+	case phaseOutcomeRollback:
+		if outcome.reason == "" {
+			return recon.Result{}, fmt.Errorf("rollback outcome requires reason")
+		}
+		return m.recoverUpgrade(logger, cluster, outcome.reason)
+	case phaseOutcomeHold, phaseOutcomeDone:
+		return recon.Result{}, nil
+	default:
+		return recon.Result{}, fmt.Errorf("unknown outcome kind: %q", outcome.kind)
+	}
 }

@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/go-logr/logr"
+	"github.com/stretchr/testify/require"
 	"k8s.io/client-go/tools/events"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
@@ -94,23 +95,34 @@ func TestHandlePhaseSyncing_EmitsManualHoldAndPromotionEvents(t *testing.T) {
 	})
 }
 
-func TestTriggerRollback_EmitsRollbackStartedEvent(t *testing.T) {
+func TestRecoverUpgrade_EmitsFailureAndRollbackStartedEvents(t *testing.T) {
 	t.Parallel()
-
 	cluster := newBlueGreenCluster()
-	cluster.Status.BlueGreen.Phase = openbaov1alpha1.PhaseCleanup
+	cluster.Status.BlueGreen.Phase = openbaov1alpha1.PhasePromoting
 	recorder := events.NewFakeRecorder(10)
 	manager := &Manager{recorder: recorder}
 
-	result, err := manager.triggerRollback(logr.Discard(), cluster, "cleanup failed")
-	if err != nil {
-		t.Fatalf("triggerRollback() error = %v", err)
-	}
-	if result.RequeueAfter <= 0 {
-		t.Fatalf("triggerRollback() result = %+v, want positive requeue", result)
-	}
-
+	result, err := manager.recoverUpgrade(logr.Discard(), cluster, "promotion failed")
+	require.NoError(t, err)
+	require.Positive(t, result.RequeueAfter)
+	require.Equal(t, openbaov1alpha1.PhaseRollingBack, cluster.Status.BlueGreen.Phase)
+	expectEventContains(t, recorder, "Warning", ReasonUpgradeFailed)
 	expectEventContains(t, recorder, "Warning", ReasonRollbackStarted)
+}
+
+func TestHandleManualRollbackRequest_UnknownPhasePreservesRequest(t *testing.T) {
+	t.Parallel()
+	cluster := newBlueGreenCluster()
+	cluster.Status.BlueGreen.Phase = "unrecognized"
+	cluster.Spec.Upgrade.Requests = &openbaov1alpha1.UpgradeRequestConfig{Rollback: "pending"}
+	before := cluster.DeepCopy()
+	var ack upgrade.RequestAcknowledgements
+	stop, result, err := (&Manager{}).handleManualRollbackRequest(logr.Discard(), cluster, &ack)
+	require.ErrorContains(t, err, "unknown blue/green phase")
+	require.True(t, stop)
+	require.Zero(t, result)
+	require.Empty(t, ack.Rollback)
+	require.Equal(t, before, cluster)
 }
 
 func TestHandleManualRollbackRequest_EmitsRollbackStartedEvent(t *testing.T) {
