@@ -136,12 +136,12 @@ _Appears in:_
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
-| `executionID` _string_ | ExecutionID is opaque. Compare the full value within the same cluster UID. |  |  |
+| `executionID` _string_ | ExecutionID identifies this attempt from preparation to completion.<br />Compare the entire value within one cluster UID. The value can differ<br />from the controller's recovery checkpoint. |  |  |
 | `strategy` _[UpdateStrategyType](#updatestrategytype)_ | Strategy is the method chosen for this attempt. |  | Enum: [RollingUpdate BlueGreen] <br /> |
 | `fromVersion` _string_ | FromVersion is the installed version at the start of this attempt. |  |  |
 | `targetVersion` _string_ | TargetVersion is the accepted version, even if spec.version changes. |  |  |
-| `startedAt` _[Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.35/#time-v1-meta)_ | StartedAt records the start of this attempt when known. |  | Optional: \{\} <br /> |
-| `stage` _[UpgradeStage](#upgradestage)_ | Stage identifies the work in progress. |  | Enum: [Preparing UpdatingVoters] <br /> |
+| `startedAt` _[Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.35/#time-v1-meta)_ | StartedAt records the start of the rollout when known. Preparation<br />can start before this time. |  | Optional: \{\} <br /> |
+| `stage` _[UpgradeStage](#upgradestage)_ | Stage identifies the work in progress. |  | Enum: [Preparing TakingSnapshot UpdatingVoters] <br /> |
 
 
 #### AdminOpsControllerStatus
@@ -2946,11 +2946,11 @@ _Appears in:_
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
-| `executionID` _string_ | ExecutionID is opaque. Compare the full value within the same cluster UID. |  |  |
+| `executionID` _string_ | ExecutionID identifies this attempt from preparation to completion.<br />Compare the entire value within one cluster UID. The value can differ<br />from the controller's recovery checkpoint. |  |  |
 | `strategy` _[UpdateStrategyType](#updatestrategytype)_ | Strategy is the method chosen for this attempt. |  | Enum: [RollingUpdate BlueGreen] <br /> |
 | `fromVersion` _string_ | FromVersion is the installed version at the start of this attempt. |  |  |
 | `targetVersion` _string_ | TargetVersion is the accepted version, even if spec.version changes. |  |  |
-| `startedAt` _[Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.35/#time-v1-meta)_ | StartedAt records the start of this attempt when known. |  | Optional: \{\} <br /> |
+| `startedAt` _[Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.35/#time-v1-meta)_ | StartedAt records the start of the rollout when known. Preparation<br />can start before this time. |  | Optional: \{\} <br /> |
 
 
 #### UpgradeOutcome
@@ -3065,11 +3065,11 @@ _Appears in:_
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
-| `executionID` _string_ | ExecutionID is opaque. Compare the full value within the same cluster UID. |  |  |
+| `executionID` _string_ | ExecutionID identifies this attempt from preparation to completion.<br />Compare the entire value within one cluster UID. The value can differ<br />from the controller's recovery checkpoint. |  |  |
 | `strategy` _[UpdateStrategyType](#updatestrategytype)_ | Strategy is the method chosen for this attempt. |  | Enum: [RollingUpdate BlueGreen] <br /> |
 | `fromVersion` _string_ | FromVersion is the installed version at the start of this attempt. |  |  |
 | `targetVersion` _string_ | TargetVersion is the accepted version, even if spec.version changes. |  |  |
-| `startedAt` _[Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.35/#time-v1-meta)_ | StartedAt records the start of this attempt when known. |  | Optional: \{\} <br /> |
+| `startedAt` _[Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.35/#time-v1-meta)_ | StartedAt records the start of the rollout when known. Preparation<br />can start before this time. |  | Optional: \{\} <br /> |
 | `outcome` _[UpgradeOutcome](#upgradeoutcome)_ | Outcome applies only to this execution. |  | Enum: [Succeeded Failed Cancelled] <br /> |
 | `reason` _string_ | Reason identifies a reported failure. |  | Optional: \{\} <br /> |
 | `finishedAt` _[Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.35/#time-v1-meta)_ | FinishedAt records when the controller confirmed this outcome. |  | Optional: \{\} <br /> |
@@ -3082,15 +3082,16 @@ _Underlying type:_ _string_
 UpgradeStage describes work in progress. A stage is not a readiness check.
 
 _Validation:_
-- Enum: [Preparing UpdatingVoters]
+- Enum: [Preparing TakingSnapshot UpdatingVoters]
 
 _Appears in:_
 - [ActiveUpgrade](#activeupgrade)
 
 | Field | Description |
 | --- | --- |
-| `Preparing` |  |
-| `UpdatingVoters` |  |
+| `Preparing` | UpgradeStagePreparing means the operator has accepted the target and is<br />checking the prerequisites for publishing it.<br /> |
+| `TakingSnapshot` | UpgradeStageTakingSnapshot means the operator has reserved a snapshot<br />and is waiting for it to complete. The Job might not exist yet.<br /> |
+| `UpdatingVoters` | UpgradeStageUpdatingVoters covers the rollout and the final checks<br />that confirm the target version.<br /> |
 
 
 #### ValidationHookConfig

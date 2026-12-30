@@ -26,10 +26,11 @@ func (m *Manager) commitProgress(ctx context.Context, cluster *openbaov1alpha1.O
 	}
 	return m.adminOpsMutator(ctx, cluster, func(obj *openbaov1alpha1.OpenBaoCluster) error {
 		before := obj.Status.Upgrade.DeepCopy()
+		prepared := obj.Status.RollingPreparation().DeepCopy()
 		if err := mutate(obj); err != nil {
 			return err
 		}
-		upgrade.ReportRolling(&obj.Status, before)
+		upgrade.ReportRolling(&obj.Status, before, prepared)
 		return nil
 	}, adminops.PatchUpgradeCheckpoint)
 }

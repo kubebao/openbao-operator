@@ -25,7 +25,9 @@ type UpgradeReport struct {
 
 // UpgradeExecution identifies one accepted attempt. A retry has a new ID.
 type UpgradeExecution struct {
-	// ExecutionID is opaque. Compare the full value within the same cluster UID.
+	// ExecutionID identifies this attempt from preparation to completion.
+	// Compare the entire value within one cluster UID. The value can differ
+	// from the controller's recovery checkpoint.
 	ExecutionID string `json:"executionID"`
 	// Strategy is the method chosen for this attempt.
 	Strategy UpdateStrategyType `json:"strategy"`
@@ -33,17 +35,25 @@ type UpgradeExecution struct {
 	FromVersion string `json:"fromVersion"`
 	// TargetVersion is the accepted version, even if spec.version changes.
 	TargetVersion string `json:"targetVersion"`
-	// StartedAt records the start of this attempt when known.
+	// StartedAt records the start of the rollout when known. Preparation
+	// can start before this time.
 	// +optional
 	StartedAt *metav1.Time `json:"startedAt,omitempty"`
 }
 
 // UpgradeStage describes work in progress. A stage is not a readiness check.
-// +kubebuilder:validation:Enum=Preparing;UpdatingVoters
+// +kubebuilder:validation:Enum=Preparing;TakingSnapshot;UpdatingVoters
 type UpgradeStage string
 
 const (
-	UpgradeStagePreparing      UpgradeStage = "Preparing"
+	// UpgradeStagePreparing means the operator has accepted the target and is
+	// checking the prerequisites for publishing it.
+	UpgradeStagePreparing UpgradeStage = "Preparing"
+	// UpgradeStageTakingSnapshot means the operator has reserved a snapshot
+	// and is waiting for it to complete. The Job might not exist yet.
+	UpgradeStageTakingSnapshot UpgradeStage = "TakingSnapshot"
+	// UpgradeStageUpdatingVoters covers the rollout and the final checks
+	// that confirm the target version.
 	UpgradeStageUpdatingVoters UpgradeStage = "UpdatingVoters"
 )
 

@@ -7682,8 +7682,10 @@ spec:
                         description: Active identifies the attempt still in progress.
                         properties:
                           executionID:
-                            description: ExecutionID is opaque. Compare the full value
-                              within the same cluster UID.
+                            description: |-
+                              ExecutionID identifies this attempt from preparation to completion.
+                              Compare the entire value within one cluster UID. The value can differ
+                              from the controller's recovery checkpoint.
                             type: string
                           fromVersion:
                             description: FromVersion is the installed version at the
@@ -7693,11 +7695,13 @@ spec:
                             description: Stage identifies the work in progress.
                             enum:
                             - Preparing
+                            - TakingSnapshot
                             - UpdatingVoters
                             type: string
                           startedAt:
-                            description: StartedAt records the start of this attempt
-                              when known.
+                            description: |-
+                              StartedAt records the start of the rollout when known. Preparation
+                              can start before this time.
                             format: date-time
                             type: string
                           strategy:
@@ -7723,8 +7727,10 @@ spec:
                           visible when a later attempt starts.
                         properties:
                           executionID:
-                            description: ExecutionID is opaque. Compare the full value
-                              within the same cluster UID.
+                            description: |-
+                              ExecutionID identifies this attempt from preparation to completion.
+                              Compare the entire value within one cluster UID. The value can differ
+                              from the controller's recovery checkpoint.
                             type: string
                           finishedAt:
                             description: FinishedAt records when the controller confirmed
@@ -7746,8 +7752,9 @@ spec:
                             description: Reason identifies a reported failure.
                             type: string
                           startedAt:
-                            description: StartedAt records the start of this attempt
-                              when known.
+                            description: |-
+                              StartedAt records the start of the rollout when known. Preparation
+                              can start before this time.
                             format: date-time
                             type: string
                           strategy:
