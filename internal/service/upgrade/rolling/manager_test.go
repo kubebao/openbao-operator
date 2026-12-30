@@ -23,6 +23,7 @@ import (
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	operatorerrors "github.com/kubebao/openbao-operator/internal/platform/errors"
+	recon "github.com/kubebao/openbao-operator/internal/platform/reconcile"
 	openbaoapi "github.com/kubebao/openbao-operator/internal/platform/testutil/openbao"
 	"github.com/kubebao/openbao-operator/internal/port/adminops"
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
@@ -31,6 +32,13 @@ import (
 	upgradecore "github.com/kubebao/openbao-operator/internal/service/upgrade/core"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade/raftops"
 )
+
+// publishedCandidate models a verified template already held at its partition.
+func publishedCandidate(sts *appsv1.StatefulSet) *portworkload.UpgradeCandidate {
+	return &portworkload.UpgradeCandidate{Voters: sts, Publish: func(context.Context, logr.Logger, *openbaov1alpha1.OpenBaoCluster) (recon.Result, error) {
+		return recon.Result{}, nil
+	}}
+}
 
 // testLogger returns a no-op logger for testing.
 func testLogger() logr.Logger {
@@ -1132,7 +1140,8 @@ func TestReconcile_ReleasesUpgradeLockOnValidationFailureBeforeStart(t *testing.
 				WithStatusSubresource(&openbaov1alpha1.OpenBaoCluster{}).
 				WithObjects(cluster).
 				Build()
-			mgr := NewManager(k8sClient, scheme, nil, portopenbao.ClientConfig{}, nil, "")
+			sts := &appsv1.StatefulSet{Status: appsv1.StatefulSetStatus{CurrentRevision: "a", UpdateRevision: "b"}}
+			mgr := NewManager(k8sClient, scheme, nil, portopenbao.ClientConfig{}, nil, "").WithCandidate(publishedCandidate(sts))
 
 			_, err := mgr.Reconcile(context.Background(), testLogger(), cluster)
 			if err == nil || !strings.Contains(err.Error(), tt.wantErrSubstr) {

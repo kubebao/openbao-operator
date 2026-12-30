@@ -657,6 +657,44 @@ func TestVersionSnapshotRetryBudgetSurvivesRestart(t *testing.T) {
 	require.NotEqual(t, job.Name, next.Name)
 }
 
+func servingSnapshotVoters(cluster *openbaov1alpha1.OpenBaoCluster) *appsv1.StatefulSet {
+	return &appsv1.StatefulSet{
+		ObjectMeta: metav1.ObjectMeta{Name: cluster.Name, Namespace: cluster.Namespace},
+		Spec:       appsv1.StatefulSetSpec{Replicas: ptr.To(cluster.Spec.Replicas)},
+		Status:     appsv1.StatefulSetStatus{ReadyReplicas: cluster.Spec.Replicas, CurrentRevision: "serving", UpdateRevision: "serving"},
+	}
+
+}
+
+func readySnapshotManager(cluster *openbaov1alpha1.OpenBaoCluster, objects ...client.Object) *Manager {
+	objects = append(objects, testClusterCASecret(cluster))
+	for i := range int(cluster.Spec.Replicas) {
+		objects = append(objects, readyRollingTestPod(cluster, i, i == 0))
+	}
+	m := newPreUpgradeSnapshotManager(cluster, objects...)
+	m.clientFactory = rollingTestClientFactory()
+	m.WithVoterRolloutGuard(renderingRetryGuard{})
+
+	return m
+}
+
+func TestRollingUpgradeRequiresAnAssessedWorkload(t *testing.T) {
+	cluster := newPreUpgradeSnapshotCluster()
+	cluster.Generation = 7
+	m := readySnapshotManager(cluster, servingSnapshotVoters(cluster))
+	ctx := t.Context()
+	require.NoError(t, m.reader.Get(ctx, client.ObjectKeyFromObject(cluster), cluster))
+	result, err := m.Reconcile(ctx, testLogger(), cluster)
+	require.NoError(t, err)
+	require.Positive(t, result.RequeueAfter)
+	jobs := &batchv1.JobList{}
+	require.NoError(t, m.reader.List(ctx, jobs))
+	require.Empty(t, jobs.Items, "no assessment authorizes a snapshot")
+	require.NoError(t, m.reader.Get(ctx, client.ObjectKeyFromObject(cluster), cluster))
+	require.Nil(t, cluster.Status.OperationLock)
+	require.Nil(t, cluster.Status.Upgrade)
+}
+
 func TestPreUpgradeSnapshotBlocksUpgradeInitialization(t *testing.T) {
 	for _, tc := range []struct {
 		name        string
@@ -682,11 +720,7 @@ func TestPreUpgradeSnapshotBlocksUpgradeInitialization(t *testing.T) {
 			if tc.unprepared {
 				cluster.Status.OperationLock = heldUpgradeLock()
 			}
-			sts := &appsv1.StatefulSet{
-				ObjectMeta: metav1.ObjectMeta{Name: cluster.Name, Namespace: cluster.Namespace},
-				Spec:       appsv1.StatefulSetSpec{Replicas: ptr.To(cluster.Spec.Replicas)},
-				Status:     appsv1.StatefulSetStatus{ReadyReplicas: cluster.Spec.Replicas, CurrentRevision: "serving", UpdateRevision: "serving"},
-			}
+			sts := servingSnapshotVoters(cluster)
 			if tc.legacyImage && tc.unprepared && tc.state != "" {
 				sts.Annotations = map[string]string{constants.AnnotationVoterDigestSource: "old", constants.AnnotationClusterGeneration: "6"}
 			}
@@ -694,20 +728,12 @@ func TestPreUpgradeSnapshotBlocksUpgradeInitialization(t *testing.T) {
 			if tc.state != "" {
 				status = batchv1.JobStatus{Conditions: []batchv1.JobCondition{{Type: tc.state, Status: corev1.ConditionTrue}}}
 			}
-			objects := make([]client.Object, 0, 3+int(cluster.Spec.Replicas))
 			job := newPreUpgradeSnapshotJob(cluster, status)
 			job.Name = snapshotJobPrefix(cluster) + "7"
-			objects = append(objects, sts, testClusterCASecret(cluster), job)
-			for i := range int(cluster.Spec.Replicas) {
-				objects = append(objects, readyRollingTestPod(cluster, i, i == 0))
-			}
-			m := newPreUpgradeSnapshotManager(cluster, objects...)
-			m.clientFactory = rollingTestClientFactory()
-			m.WithVoterRolloutGuard(renderingRetryGuard{})
+			m := readySnapshotManager(cluster, sts, job)
 			var publishes int
-			var next portworkload.UpgradeCandidate
+			next := portworkload.UpgradeCandidate{Voters: sts}
 			if !tc.unprepared {
-				next.Voters = sts
 				next.Publish = func(_ context.Context, _ logr.Logger, current *openbaov1alpha1.OpenBaoCluster) (recon.Result, error) {
 					require.NotNil(t, current.Status.OperationLock)
 					require.Nil(t, current.Status.Upgrade)

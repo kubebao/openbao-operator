@@ -3,7 +3,6 @@ package rolling
 import (
 	"context"
 	"errors"
-	"fmt"
 	"time"
 
 	"github.com/go-logr/logr"
@@ -12,7 +11,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
-	"github.com/kubebao/openbao-operator/internal/adapter/kube"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	operatorerrors "github.com/kubebao/openbao-operator/internal/platform/errors"
 	recon "github.com/kubebao/openbao-operator/internal/platform/reconcile"
@@ -183,39 +181,21 @@ func (m *Manager) prepareStart(ctx context.Context, logger logr.Logger, cluster 
 	if cluster.Status.Upgrade != nil {
 		return true, nil
 	}
-	if next := m.candidate; next != nil {
-		if next.Publish != nil && next.Voters != nil {
-			decision.action = upgradeStart
-			return m.checkCandidate(ctx, logger, cluster)
-		}
-		// Storage and replica repairs need the reservation back. Only a
-		// current snapshot in progress can keep it during a preparation hold.
-		if running, err := m.pendingSnapshot(ctx, cluster); err != nil || running {
-			return false, err
-		}
-		if w := cluster.Status.Workload; w != nil && w.LastError != nil {
-			// The workload reconciler owns the retry interval for a rejected target.
-			decision.action = upgradeIdle
-			return true, nil
-		}
-		if decision.action == upgradeStart {
-			return false, m.releaseIdleUpgradeLock(ctx, logger, cluster)
-		}
+	if next := m.candidate; next != nil && next.Publish != nil && next.Voters != nil {
+		decision.action = upgradeStart
+		return m.checkCandidate(ctx, logger, cluster)
 	}
-	if !portworkload.SameServerVersion(cluster) {
+	// A missing assessment cannot start an upgrade. Only a current
+	// snapshot in progress can retain the lock while preparation waits.
+	if running, err := m.pendingSnapshot(ctx, cluster); err != nil || running {
+		return false, err
+	}
+	if w := cluster.Status.Workload; w != nil && w.LastError != nil {
+		decision.action = upgradeIdle
 		return true, nil
 	}
-	state, err := kube.ObservePrefixRollout(ctx, m.jobReader(), cluster)
-	if err != nil {
-		return false, fmt.Errorf("observe voters before rolling upgrade: %w", err)
-	}
-	if state == portworkload.PrefixUnchanged {
-		return true, nil
-	}
-	if m.candidate != nil {
+	if decision.action == upgradeStart || (m.candidate != nil && m.candidate.Voters != nil) {
 		return false, m.releaseIdleUpgradeLock(ctx, logger, cluster)
 	}
-	// Standalone reconciliation of an already published template.
-	decision.action = upgradeStart
-	return state == portworkload.PrefixUpgrade, nil
+	return true, nil
 }

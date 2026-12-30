@@ -45,6 +45,7 @@ const (
 	WithdrawVoterUpgrade
 	PrepareVoterUpgrade
 	RefreshVoterUpgrade
+	comparePublishedImages
 )
 
 // RefreshOnly requires an observation at the published count before either
@@ -57,7 +58,32 @@ func (v VoterChange) Upgrade() bool {
 	return v.Action == PrepareVoterUpgrade || v.Action == RefreshVoterUpgrade
 }
 
-func AssessVoters(cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet, spec StatefulSetSpec) VoterChange {
+// AssessVoters checks running images only for a same-version template
+// already published by this generation. An older controller can leave
+// either a locked image change or an ordinary configuration rollout.
+func (m *Manager) AssessVoters(ctx context.Context, cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet, spec StatefulSetSpec) (VoterChange, error) {
+	change := assessVoters(cluster, sts, spec)
+	if change.Action != comparePublishedImages {
+		return change, nil
+	}
+	if err := resourceownership.RequireOwnerProof("assess published voter images", sts, cluster); err != nil {
+		return VoterChange{}, err
+	}
+	state, err := m.comparePrefixRollout(ctx, cluster, sts)
+	if err != nil {
+		return VoterChange{}, err
+	}
+	switch state {
+	case portworkload.PrefixUnchanged:
+		return VoterChange{Replicas: spec.Replicas}, nil
+	case portworkload.PrefixUpgrade:
+		return readVoterTemplate(sts).assessUpgrade(cluster, spec), nil
+	default:
+		return VoterChange{}, portworkload.ErrVoterRolloutWaiting
+	}
+}
+
+func assessVoters(cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet, spec StatefulSetSpec) VoterChange {
 	request := VoterChange{Replicas: spec.Replicas, Action: ReconcileVoters}
 	if sts == nil || sts.Spec.Replicas == nil || spec.SkipReconciliation {
 		return request
@@ -76,18 +102,27 @@ func AssessVoters(cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet, spec Sta
 	if v.withdrawalRequested(cluster, image) {
 		return VoterChange{Replicas: current, Action: WithdrawVoterUpgrade}
 	}
+	if v.currentGeneration(cluster) && !v.hasReplacementHold() && portworkload.SameServerVersion(cluster) &&
+		portworkload.NeedsVoterImageCheck(cluster, sts) && image == portworkload.OpenBaoContainerImage(&sts.Spec.Template.Spec) {
+		return VoterChange{Replicas: current, Action: comparePublishedImages}
+	}
 	if !v.upgradeRequested(cluster, image) {
 		return request
 	}
+	return v.assessUpgrade(cluster, spec)
+}
+
+func (v voterTemplate) assessUpgrade(cluster *api.OpenBaoCluster, spec StatefulSetSpec) VoterChange {
+	current := *v.sts.Spec.Replicas
 	if v.workloadOwnsRollout(cluster) && (v.hasDistinctRevisions() || v.hasReplacementHold()) {
 		return VoterChange{Replicas: current, Action: FinishVoterRollout}
 	}
 	// A new attempt can only start once the selected population exists.
 	// Grow first when the retained revision can still join the serving pool.
-	if spec.Replicas > current && portworkload.RollingVoters(cluster, sts) > current {
+	if spec.Replicas > current && portworkload.RollingVoters(cluster, v.sts) > current {
 		return VoterChange{Replicas: spec.Replicas, Action: GrowServingVoters}
 	}
-	if v.needsFrozenRefresh(cluster, image) {
+	if v.staleUpgrade(cluster) {
 		return VoterChange{Replicas: current, Action: RefreshVoterUpgrade}
 	}
 	return VoterChange{Replicas: current, Action: PrepareVoterUpgrade}
@@ -100,14 +135,18 @@ func (v voterTemplate) upgradeRequested(cluster *api.OpenBaoCluster, image strin
 }
 
 func (v voterTemplate) needsFrozenRefresh(cluster *api.OpenBaoCluster, image string) bool {
+	if v.withdrawalRequested(cluster, image) {
+		return v.canWithdrawVoters(cluster)
+	}
+	return v.staleUpgrade(cluster)
+}
+
+func (v voterTemplate) staleUpgrade(cluster *api.OpenBaoCluster) bool {
 	// A replica edit or a return to the target after a blocked withdrawal
 	// invalidates the source generation. Revalidate at the live count.
 	staleTarget := pendingVersionUpgrade(cluster) && !v.publishedUpgrade(cluster) &&
 		v.version != "" && semver.SameVersion(v.version, cluster.Spec.Version)
 	stalePrefix := v.heldPrefixImage(cluster) && !v.currentGeneration(cluster)
-	if v.withdrawalRequested(cluster, image) {
-		return v.canWithdrawVoters(cluster)
-	}
 	return (staleTarget || stalePrefix) && v.observedFrozen(cluster) && portworkload.CurrentReplicasReady(v.sts)
 }
 

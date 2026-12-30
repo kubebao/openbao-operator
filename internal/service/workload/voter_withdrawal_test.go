@@ -237,7 +237,7 @@ func TestWithdrawPrefixWithPublishedReaders(t *testing.T) {
 				desired.Spec.Template.Spec.Containers[0].Image = cluster.Spec.Image
 			}
 			desired.Annotations[constants.AnnotationResolvedMainImage] = desired.Spec.Template.Spec.Containers[0].Image
-			plan := AssessVoters(cluster, voters, StatefulSetSpec{Replicas: cluster.Spec.Replicas})
+			plan := assessVoters(cluster, voters, StatefulSetSpec{Replicas: cluster.Spec.Replicas})
 			require.Equal(t, VoterChange{Replicas: 3, Action: WithdrawVoterUpgrade}, plan)
 			count := plan.Replicas
 			prepare := func() error {
@@ -256,7 +256,7 @@ func TestWithdrawPrefixWithPublishedReaders(t *testing.T) {
 				desired.Annotations[constants.AnnotationVoterTemplateVersion] = cluster.Spec.Version
 				require.NoError(t, prepare())
 				// The next pass can reconcile the requested reader count.
-				refresh := AssessVoters(cluster, desired, StatefulSetSpec{Replicas: cluster.Spec.Replicas}).RefreshOnly()
+				refresh := assessVoters(cluster, desired, StatefulSetSpec{Replicas: cluster.Spec.Replicas}).RefreshOnly()
 				require.False(t, refresh)
 				return
 			}
@@ -399,7 +399,7 @@ func TestSingleVoterPrefixLockBeforePublication(t *testing.T) {
 
 	// The partition patch can succeed before the new voter template is applied.
 	request := StatefulSetSpec{Replicas: 1, Image: cluster.Spec.Image}
-	refresh := AssessVoters(cluster, voters, request).RefreshOnly()
+	refresh := assessVoters(cluster, voters, request).RefreshOnly()
 	require.False(t, refresh, "the initial partition lock must allow the new reader image")
 	require.False(t, readVoterTemplate(voters).withdrawalRequested(cluster, cluster.Spec.Image))
 

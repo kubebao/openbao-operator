@@ -29,6 +29,9 @@ func (p poolPublication) reconcile(ctx context.Context, logger logr.Logger, clus
 	if !plan.Upgrade() && plan.Action != workloadsvc.GrowServingVoters {
 		return p.publish(ctx, logger, cluster)
 	}
+	if p.infra.next != nil {
+		p.infra.next.Voters = p.voters.sts
+	}
 	ready, err := p.infra.upgradeStorageReady(ctx, cluster, p.voters, p.reads)
 	if err != nil || !ready {
 		// Let storage reconcile before the upgrade takes the reservation.
@@ -49,7 +52,6 @@ func (p poolPublication) reconcile(ctx context.Context, logger logr.Logger, clus
 		return recon.Result{RequeueAfter: infraRequeueShort}, nil
 	}
 	uid, generation, decision := cluster.UID, cluster.Generation, p.infra.scaleDownDecision(cluster)
-	p.infra.next.Voters = p.voters.sts
 	p.infra.next.Publish = func(ctx context.Context, logger logr.Logger, current *openbaov1alpha1.OpenBaoCluster) (recon.Result, error) {
 		if current.UID != uid || current.Generation != generation || p.infra.scaleDownDecision(current) != decision {
 			return recon.Result{RequeueAfter: infraRequeueShort}, nil

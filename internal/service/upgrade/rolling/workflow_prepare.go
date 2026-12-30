@@ -36,7 +36,7 @@ func (m *Manager) prepareUpgradeExecution(
 		return recon.Result{}, false, err
 	}
 
-	if decision.action == upgradeRetarget && m.candidate != nil {
+	if decision.action == upgradeRetarget {
 		// Retiring the old attempt invalidates the workload assessment.
 		return recon.Result{RequeueAfter: constants.RequeueShort}, true, nil
 	}
@@ -55,7 +55,7 @@ func (m *Manager) prepareUpgradeExecution(
 		return recon.Result{RequeueAfter: constants.RequeueShort}, true, nil
 	}
 
-	if cluster.Status.Upgrade == nil && m.candidate != nil {
+	if cluster.Status.Upgrade == nil {
 		result, err := m.publishCandidate(ctx, logger, cluster)
 		if err != nil || result.RequeueAfter > 0 {
 			return result, true, err
@@ -110,7 +110,7 @@ func (m *Manager) checkCandidate(ctx context.Context, logger logr.Logger, cluste
 
 func (m *Manager) publishCandidate(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) (recon.Result, error) {
 	retry := recon.Result{RequeueAfter: constants.RequeueShort}
-	if m.candidate.Publish == nil || m.candidate.Voters == nil {
+	if m.candidate == nil || m.candidate.Publish == nil || m.candidate.Voters == nil {
 		return retry, nil
 	}
 	live := &openbaov1alpha1.OpenBaoCluster{}

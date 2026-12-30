@@ -228,7 +228,7 @@ func TestRetryKeepsRestoredStrategyWithPendingGrowth(t *testing.T) {
 	c.Spec.Replicas = 5
 	c.Status.Upgrade = &api.UpgradeProgress{TargetVersion: c.Spec.Version, Failure: &api.ControllerErrorStatus{Reason: "PodNotReady"}}
 	sts.Spec.UpdateStrategy = portworkload.PartitionedStrategy(sts, 0)
-	plan := AssessVoters(c, sts, StatefulSetSpec{Replicas: c.Spec.Replicas})
+	plan := assessVoters(c, sts, StatefulSetSpec{Replicas: c.Spec.Replicas})
 	require.EqualValues(t, 3, plan.Replicas)
 	desired := sts.DeepCopy()
 	desired.Spec.Replicas = &plan.Replicas
@@ -273,12 +273,12 @@ func TestVoterReplicasDuringRetry(t *testing.T) {
 			if tt.mutate != nil {
 				tt.mutate(cluster, sts)
 			}
-			plan := AssessVoters(cluster, sts, StatefulSetSpec{Replicas: 1})
+			plan := assessVoters(cluster, sts, StatefulSetSpec{Replicas: 1})
 			require.Equal(t, VoterChange{Replicas: tt.want}, plan)
 			// A pending growth must leave the failed attempt's voters in
 			// place, including the pass before Workload installs its hold.
 			cluster.Spec.Replicas = 5
-			plan = AssessVoters(cluster, sts, StatefulSetSpec{Replicas: 5})
+			plan = assessVoters(cluster, sts, StatefulSetSpec{Replicas: 5})
 			if cluster.Status.Upgrade.Failure != nil {
 				require.Equal(t, VoterChange{Replicas: 3}, plan)
 			} else {
@@ -408,7 +408,7 @@ func TestFrozenVoterPublicationReplicas(t *testing.T) {
 				tt.change(sts)
 			}
 			require.False(t, FrozenVoterUpgrade(cluster, sts), "a stale generation cannot authorize recovery")
-			change := AssessVoters(cluster, sts, StatefulSetSpec{Replicas: cluster.Spec.Replicas})
+			change := assessVoters(cluster, sts, StatefulSetSpec{Replicas: cluster.Spec.Replicas})
 			want := tt.action
 			if want == ReconcileVoters {
 				want = PrepareVoterUpgrade
@@ -578,7 +578,7 @@ func TestScaleDownAfterDeferredPromotion(t *testing.T) {
 				growth := spec
 				growth.Replicas = 5
 				cluster.Spec.Replicas = 5
-				require.Equal(t, VoterChange{Replicas: 3, Action: PrepareVoterUpgrade}, AssessVoters(cluster, sts, growth))
+				require.Equal(t, VoterChange{Replicas: 3, Action: PrepareVoterUpgrade}, assessVoters(cluster, sts, growth))
 				cluster.Spec.Replicas = spec.Replicas
 			}
 			if scenario == "different config" {

@@ -295,7 +295,7 @@ func TestRollingExecutionCheckpointFailurePreventsExecutorEffects(t *testing.T) 
 						IsLeaderFunc:  func(context.Context) (bool, error) { return true, nil },
 					}, nil
 				}, nil).WithAdminOpsStatusMutator(testAdminOpsMutator(c)).WithVoterRolloutGuard(renderingRetryGuard{})
-			_, err := m.Reconcile(t.Context(), logr.Discard(), cluster)
+			_, err := m.WithCandidate(publishedCandidate(sts)).Reconcile(t.Context(), logr.Discard(), cluster)
 			switch failure {
 			case "none":
 				require.NoError(t, err)

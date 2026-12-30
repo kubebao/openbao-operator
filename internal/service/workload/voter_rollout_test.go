@@ -991,7 +991,7 @@ func TestLegacyVoterDigestHandoff(t *testing.T) {
 			desired.Annotations[constants.AnnotationResolvedMainImage] = tc.requested
 			desired.Annotations[constants.AnnotationVoterTemplateVersion] = cluster.Spec.Version
 			spec := StatefulSetSpec{Pool: constants.LabelValueOpenBaoWorkloadPoolVoter, Image: tc.requested, Replicas: tc.voters}
-			require.Equal(t, tc.hold, AssessVoters(cluster, sts, spec).Upgrade(), "prepare the snapshot before a legacy handoff")
+			require.Equal(t, tc.hold, assessVoters(cluster, sts, spec).Upgrade(), "prepare the snapshot before a legacy handoff")
 			require.NoError(t, m.prepareVoterTemplateRollout(ctx, cluster, spec, sts, desired))
 			require.NoError(t, m.reconcileStatefulSetUpdateStrategy(ctx, logr.Discard(), cluster, spec.Pool, sts))
 			require.NoError(t, m.client.Get(ctx, client.ObjectKeyFromObject(sts), sts))

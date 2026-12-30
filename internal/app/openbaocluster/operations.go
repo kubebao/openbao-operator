@@ -36,8 +36,8 @@ type Operations struct {
 }
 
 // NewOperationFactory wires the rolling and BlueGreen managers once.
-// Bind the prepared workload to one pass. A nil candidate operates on
-// an already published template without preparing a new one.
+// Only a candidate from this pass can start a rolling upgrade. An accepted
+// attempt can resume from its checkpoint without a candidate.
 func NewOperationFactory(config RuntimeApplicationsConfig) func(*portworkload.UpgradeCandidate) *Operations {
 	k, bao, images := config.Kubernetes, config.OpenBao, config.ImageVerification
 	reader := k.APIReader

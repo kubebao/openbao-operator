@@ -16,8 +16,9 @@ import (
 	recon "github.com/kubebao/openbao-operator/internal/platform/reconcile"
 )
 
-// UpgradeCandidate carries the workload assessed for this pass. Only a new
-// attempt needs to publish one. No candidate survives a retry or a restart.
+// UpgradeCandidate belongs to one pass. Voters identifies a pending change
+// even while storage or growth blocks it. Only a prepared change has a
+// Publish function. An accepted attempt resumes from its own checkpoint.
 type UpgradeCandidate struct {
 	Voters  *appsv1.StatefulSet
 	Publish func(context.Context, logr.Logger, *openbaov1alpha1.OpenBaoCluster) (recon.Result, error)

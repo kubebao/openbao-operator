@@ -474,7 +474,7 @@ func testSeparateGrowth(t *testing.T, live client.WithWatch, initial int32, upgr
 		// Pause and resume after the first replica patch fails. The serving
 		// revision can still grow while the new version waits for approval.
 		cluster.Generation += 2
-		require.Equal(t, VoterChange{Replicas: target, Action: GrowServingVoters}, AssessVoters(cluster, accepted, spec))
+		require.Equal(t, VoterChange{Replicas: target, Action: GrowServingVoters}, assessVoters(cluster, accepted, spec))
 		createRetainedVoter(t, live, before, 0)
 		publish = func() error {
 			return NewManager(writer, testScheme, "").WithReader(live).GrowServingVoters(ctx, logr.Discard(), cluster, accepted, spec, "before")
@@ -489,13 +489,13 @@ func testSeparateGrowth(t *testing.T, live client.WithWatch, initial int32, upgr
 		scaled.Status.ObservedGeneration = scaled.Generation
 		scaled.Status.Replicas, scaled.Status.CurrentReplicas, scaled.Status.ReadyReplicas = target, target, target
 		require.NoError(t, live.Status().Update(ctx, scaled))
-		require.Equal(t, VoterChange{Replicas: target, Action: RefreshVoterUpgrade}, AssessVoters(cluster, scaled, spec))
+		require.Equal(t, VoterChange{Replicas: target, Action: RefreshVoterUpgrade}, assessVoters(cluster, scaled, spec))
 		require.NoError(t, NewManager(writer, testScheme, "").WithReader(live).EnsureStatefulSet(ctx, logr.Discard(), cluster, "after", spec))
 		refreshed := check(target, "after")
 		require.Equal(t, "4", refreshed.Annotations[constants.AnnotationClusterGeneration])
 		require.NotEmpty(t, refreshed.Annotations[constants.AnnotationVoterRolloutTemplate])
 		require.Equal(t, accepted.Annotations[constants.AnnotationVoterRolloutTemplate], refreshed.Annotations[constants.AnnotationVoterRolloutTemplate])
-		require.False(t, AssessVoters(cluster, refreshed, spec).RefreshOnly())
+		require.False(t, assessVoters(cluster, refreshed, spec).RefreshOnly())
 	} else {
 		require.NoError(t, publish())
 	}
@@ -560,7 +560,8 @@ func testGrowthAfterPromotion(t *testing.T, live client.WithWatch, n int32, conv
 	c.Generation++
 	for range 2 {
 		spec.Replicas = c.Spec.Replicas
-		next := AssessVoters(c, sts, spec)
+		next, err := NewManager(live, testScheme, "").AssessVoters(ctx, c, sts, spec)
+		require.NoError(t, err)
 		require.True(t, next.Upgrade(), "start the upgrade on the retained voters before growth, got %+v", next)
 		require.Equal(t, n, next.Replicas)
 		spec.Replicas = next.Replicas
@@ -579,7 +580,9 @@ func testGrowthAfterPromotion(t *testing.T, live client.WithWatch, n int32, conv
 		// depends on the retired pool for discovery.
 		sts.Status.CurrentRevision = "ordinary-serving"
 		spec.Replicas = c.Spec.Replicas
-		require.Equal(t, VoterChange{Replicas: n + 2, Action: GrowServingVoters}, AssessVoters(c, sts, spec))
+		next, err := NewManager(live, testScheme, "").AssessVoters(ctx, c, sts, spec)
+		require.NoError(t, err)
+		require.Equal(t, VoterChange{Replicas: n + 2, Action: GrowServingVoters}, next)
 	}
 }
 
@@ -629,7 +632,7 @@ func testRetargetDuringScaleDown(t *testing.T, live client.WithWatch) {
 	// can prepare peer removal. Revalidate at the live count first.
 	cluster.Generation++
 	cluster.Spec.Replicas = 3
-	plan := AssessVoters(cluster, sts, StatefulSetSpec{Replicas: cluster.Spec.Replicas})
+	plan := assessVoters(cluster, sts, StatefulSetSpec{Replicas: cluster.Spec.Replicas})
 	count := plan.Replicas
 	require.True(t, plan.RefreshOnly())
 	require.EqualValues(t, 5, count)
@@ -643,7 +646,7 @@ func testRetargetDuringScaleDown(t *testing.T, live client.WithWatch) {
 	// The count patch alone cannot change the frozen partition.
 	cluster.Generation++
 	cluster.Spec.Version, cluster.Spec.Image = "2.7.3", "openbao/openbao:2.7.3"
-	plan = AssessVoters(cluster, sts, StatefulSetSpec{Replicas: cluster.Spec.Replicas})
+	plan = assessVoters(cluster, sts, StatefulSetSpec{Replicas: cluster.Spec.Replicas})
 	count = plan.Replicas
 	require.True(t, plan.RefreshOnly())
 	require.EqualValues(t, 5, count)

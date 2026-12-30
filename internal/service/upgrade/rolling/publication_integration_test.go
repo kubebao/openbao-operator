@@ -500,6 +500,22 @@ func testLateSnapshotRestart(t *testing.T, live client.WithWatch) {
 	require.NotNil(t, job.Spec.TTLSecondsAfterFinished)
 }
 
+// These restart cases begin with the target already published under a
+// full partition. Reassess it before each pass that can start a snapshot.
+func assessedPublication(t *testing.T, live client.Client, workload *workloadsvc.Manager, cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet) *portworkload.UpgradeCandidate {
+	t.Helper()
+	if cluster.Status.Upgrade != nil {
+		return nil
+	}
+	require.NoError(t, live.Get(t.Context(), client.ObjectKeyFromObject(sts), sts))
+	spec := workloadsvc.StatefulSetSpec{Replicas: cluster.Spec.Replicas, Image: cluster.Spec.Image}
+	plan, err := workload.AssessVoters(t.Context(), cluster, sts, spec)
+	require.NoError(t, err)
+	require.True(t, plan.Upgrade(), "expected the published target to need an upgrade, got %+v", plan)
+	require.Equal(t, *sts.Spec.Replicas, plan.Replicas)
+	return publishedCandidate(sts.DeepCopy())
+}
+
 func testRollingSnapshotGeneration(t *testing.T, live client.WithWatch) {
 	t.Helper()
 	ctx := t.Context()
@@ -518,7 +534,7 @@ func testRollingSnapshotGeneration(t *testing.T, live client.WithWatch) {
 		runtime := backup.NewUpgradeStrategyRuntime(live, live.Scheme())
 		manager := newManagerWithClientFactory(live, live.Scheme(), runtime, rollingTestClientFactory(), nil).
 			WithVoterRolloutGuard(workload).WithAdminOpsStatusMutator(testAdminOpsMutator(live))
-		result, err := manager.Reconcile(ctx, logr.Discard(), cluster)
+		result, err := manager.WithCandidate(assessedPublication(t, live, workload, cluster, sts)).Reconcile(ctx, logr.Discard(), cluster)
 		require.NoError(t, err)
 		require.Equal(t, constants.RequeueShort, result.RequeueAfter)
 		require.NoError(t, live.Get(ctx, key, cluster))
@@ -603,7 +619,7 @@ func testPrefixUpgradeAfterSnapshot(t *testing.T, live client.WithWatch) {
 		require.NoError(t, live.Get(ctx, key, cluster))
 		manager := newManagerWithClientFactory(c, live.Scheme(), backup.NewUpgradeStrategyRuntime(live, live.Scheme()), rollingTestClientFactory(), nil).
 			WithVoterRolloutGuard(workload).WithAdminOpsStatusMutator(testAdminOpsMutator(live))
-		_, err := manager.Reconcile(ctx, logger, cluster)
+		_, err := manager.WithCandidate(assessedPublication(t, live, workload, cluster, sts)).Reconcile(ctx, logger, cluster)
 		require.NoError(t, live.Get(ctx, key, sts))
 		require.NoError(t, live.Get(ctx, key, cluster))
 		return err
@@ -792,8 +808,9 @@ func testPinnedLegacyVoterSnapshot(t *testing.T, live client.WithWatch) {
 			}
 			require.NoError(t, live.Update(ctx, cluster))
 			if tc.addReader {
-				hold := workloadsvc.AssessVoters(cluster, sts, spec).RefreshOnly()
-				require.True(t, hold, "refresh the voter generation before creating readers")
+				plan, err := workload.AssessVoters(ctx, cluster, sts, spec)
+				require.NoError(t, err)
+				require.True(t, plan.RefreshOnly(), "refresh the voter generation before creating readers")
 			}
 			require.NoError(t, publishAcceptedVoters(t, workload, cluster))
 			require.NoError(t, live.Get(ctx, key, sts))
@@ -814,11 +831,13 @@ func testPinnedLegacyVoterSnapshot(t *testing.T, live client.WithWatch) {
 			if tc.addReader {
 				// The next pass must let the reader pool start. The resolved
 				// image identifies a return to the original digest.
-				hold := workloadsvc.AssessVoters(cluster, sts, spec).RefreshOnly()
-				require.False(t, hold)
+				plan, err := workload.AssessVoters(ctx, cluster, sts, spec)
+				require.NoError(t, err)
+				require.False(t, plan.RefreshOnly())
 				spec.Image = original
-				hold = workloadsvc.AssessVoters(cluster, sts, spec).RefreshOnly()
-				require.True(t, hold)
+				plan, err = workload.AssessVoters(ctx, cluster, sts, spec)
+				require.NoError(t, err)
+				require.True(t, plan.RefreshOnly())
 				return
 			}
 			stale := cluster.DeepCopy()
@@ -926,7 +945,7 @@ func confirmPinnedSnapshot(
 	key := client.ObjectKeyFromObject(sts)
 	manager := newManagerWithClientFactory(live, live.Scheme(), backup.NewUpgradeStrategyRuntime(live, live.Scheme()), rollingTestClientFactory(), nil).
 		WithVoterRolloutGuard(workload).WithAdminOpsStatusMutator(testAdminOpsMutator(live))
-	_, err := manager.Reconcile(ctx, logger, cluster)
+	_, err := manager.WithCandidate(assessedPublication(t, live, workload, cluster, sts)).Reconcile(ctx, logger, cluster)
 	require.NoError(t, err)
 	require.NoError(t, live.Get(ctx, client.ObjectKeyFromObject(cluster), cluster))
 	require.Nil(t, cluster.Status.Upgrade)
@@ -935,7 +954,7 @@ func confirmPinnedSnapshot(
 	job := &batchv1.Job{}
 	require.NoError(t, live.Get(ctx, client.ObjectKey{Namespace: cluster.Namespace, Name: manager.backupJobName(cluster)}, job))
 	completeRollingSnapshot(t, live, job)
-	_, err = manager.Reconcile(ctx, logger, cluster)
+	_, err = manager.WithCandidate(assessedPublication(t, live, workload, cluster, sts)).Reconcile(ctx, logger, cluster)
 	require.NoError(t, err)
 	require.NoError(t, live.Get(ctx, client.ObjectKeyFromObject(cluster), cluster))
 	require.NotNil(t, cluster.Status.Upgrade)

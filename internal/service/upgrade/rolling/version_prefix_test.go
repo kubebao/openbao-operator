@@ -19,6 +19,7 @@ import (
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 	"github.com/kubebao/openbao-operator/internal/service/backup"
+	workloadsvc "github.com/kubebao/openbao-operator/internal/service/workload"
 )
 
 func TestVersionPrefixSnapshotHandoff(t *testing.T) {
@@ -75,7 +76,7 @@ func TestVersionPrefixSnapshotHandoff(t *testing.T) {
 						RollingUpdate: &appsv1.RollingUpdateStatefulSetStrategy{Partition: ptr.To(tc.partition)},
 					},
 				},
-				Status: appsv1.StatefulSetStatus{ReadyReplicas: tc.voters, Replicas: tc.voters},
+				Status: appsv1.StatefulSetStatus{ReadyReplicas: tc.voters, Replicas: tc.voters, CurrentRevision: "rev-a", UpdateRevision: "rev-a"},
 			}
 			if tc.legacyDigest {
 				sts.Annotations[constants.AnnotationVoterDigestSource] = original
@@ -111,7 +112,13 @@ func TestVersionPrefixSnapshotHandoff(t *testing.T) {
 				WithReturnManagedFields().Build()
 			manager := newManagerWithClientFactory(c, scheme, backup.NewUpgradeStrategyRuntime(c, scheme), rollingTestClientFactory(), nil).
 				WithAdminOpsStatusMutator(testAdminOpsMutator(c)).WithVoterRolloutGuard(renderingRetryGuard{})
-			_, err := manager.Reconcile(t.Context(), logr.Discard(), cluster)
+			spec := workloadsvc.StatefulSetSpec{Replicas: tc.voters, Image: desired}
+			plan, err := workloadsvc.NewManager(c, scheme, "").AssessVoters(t.Context(), cluster, sts, spec)
+			require.NoError(t, err)
+			if plan.Upgrade() {
+				manager = manager.WithCandidate(publishedCandidate(sts))
+			}
+			_, err = manager.Reconcile(t.Context(), logr.Discard(), cluster)
 			require.NoError(t, err)
 			jobs := &batchv1.JobList{}
 			require.NoError(t, c.List(t.Context(), jobs, client.InNamespace(cluster.Namespace)))
@@ -148,6 +155,11 @@ func resumeAfterPrefixSnapshotExpiry(t *testing.T, c client.WithWatch, cluster *
 		require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(cluster), cluster))
 		manager := newManagerWithClientFactory(c, c.Scheme(), backup.NewUpgradeStrategyRuntime(c, c.Scheme()), rollingTestClientFactory(), nil).
 			WithAdminOpsStatusMutator(testAdminOpsMutator(c)).WithVoterRolloutGuard(renderingRetryGuard{})
+		if cluster.Status.Upgrade == nil {
+			sts := &appsv1.StatefulSet{}
+			require.NoError(t, c.Get(ctx, client.ObjectKey{Namespace: cluster.Namespace, Name: portworkload.StableVoterStatefulSetName(cluster)}, sts))
+			manager = manager.WithCandidate(publishedCandidate(sts))
+		}
 		_, err := manager.Reconcile(ctx, logr.Discard(), cluster)
 		require.NoError(t, err)
 		require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(cluster), cluster))

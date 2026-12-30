@@ -456,15 +456,19 @@ func (m *Manager) reconcilePublishedVoterRollout(
 	// A previously published configuration can still finish while a
 	// prefix edit waits for publication. Check images once it is current.
 	if portworkload.NeedsVoterImageCheck(cluster, sts) && template.currentGeneration(cluster) {
-		state, err := portworkload.ComparePrefixRollout(cluster, sts, func(name string) (*corev1.Pod, error) {
-			return m.poolPod(ctx, sts, name)
-		})
+		state, err := m.comparePrefixRollout(ctx, cluster, sts)
 		if err != nil || state != portworkload.PrefixUnchanged {
 			return wait, err
 		}
 	}
 
 	return m.activatePublishedVoter(ctx, logger, cluster, template)
+}
+
+func (m *Manager) comparePrefixRollout(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, sts *appsv1.StatefulSet) (portworkload.PrefixRollout, error) {
+	return portworkload.ComparePrefixRollout(cluster, sts, func(name string) (*corev1.Pod, error) {
+		return m.poolPod(ctx, sts, name)
+	})
 }
 
 func (m *Manager) activatePublishedVoter(

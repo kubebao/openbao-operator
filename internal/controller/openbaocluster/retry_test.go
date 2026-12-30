@@ -21,6 +21,7 @@ import (
 	"github.com/kubebao/openbao-operator/internal/platform/admission"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	recon "github.com/kubebao/openbao-operator/internal/platform/reconcile"
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 )
 
 type changeDuringRepair func()
@@ -75,6 +76,11 @@ func TestPendingUpgradeRespectsRetryDelay(t *testing.T) {
 	sts := &appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{Name: cluster.Name, Namespace: cluster.Namespace, UID: "pool"}}
 	sts.Spec.Replicas = ptr.To(int32(3))
 	sts.Status.ReadyReplicas = 2
+	sts.Status.CurrentRevision, sts.Status.UpdateRevision = "serving", "frozen"
+	next := &portworkload.UpgradeCandidate{Voters: sts, Publish: func(context.Context, logr.Logger, *api.OpenBaoCluster) (recon.Result, error) {
+		t.Fatal("cannot republish before all voters are ready")
+		return recon.Result{}, nil
+	}}
 	k := fake.NewClientBuilder().WithScheme(scheme).WithObjects(cluster, sts).WithStatusSubresource(cluster).Build()
 	key := client.ObjectKeyFromObject(cluster)
 	read := func() *api.OpenBaoCluster {
@@ -99,7 +105,7 @@ func TestPendingUpgradeRespectsRetryDelay(t *testing.T) {
 		}
 		return nil
 	}})
-	ops := app.NewOperationFactory(app.RuntimeApplicationsConfig{Kubernetes: app.RuntimeKubernetesConfig{Client: watched, APIReader: k, Scheme: scheme}})(nil)
+	ops := app.NewOperationFactory(app.RuntimeApplicationsConfig{Kubernetes: app.RuntimeKubernetesConfig{Client: watched, APIReader: k, Scheme: scheme}})(next)
 	for queued && passes < 3 {
 		passes++
 		queued = false
