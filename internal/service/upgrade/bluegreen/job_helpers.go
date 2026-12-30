@@ -140,6 +140,11 @@ func (m *Manager) ensureExecutorJob(ctx context.Context, logger logr.Logger, clu
 		ClientConfig: m.clientConfig, Verifier: m.operatorImageVerifier, Platform: m.Platform,
 	}
 	authorize := func(ctx context.Context) error {
+		if action == ActionRemoveBluePeers {
+			if err := m.checkServingRoute(ctx, cluster); err != nil {
+				return err
+			}
+		}
 		if bg.Commitment == nil {
 			return nil
 		}

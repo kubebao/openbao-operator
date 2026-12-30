@@ -1004,6 +1004,7 @@ func bindStorageRestartTestPod(
 	}}
 	replicas := max(cluster.Spec.Replicas, 1)
 	sts.Spec.Replicas = &replicas
+	sts.Spec.ServiceName = resourceidentity.HeadlessServiceName(cluster)
 	sts.Status.CurrentRevision, sts.Status.UpdateRevision = "stable", "stable"
 	pod.UID = types.UID(pod.Name + "-uid")
 	if pod.Labels == nil {

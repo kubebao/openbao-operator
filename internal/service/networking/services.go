@@ -19,6 +19,7 @@ import (
 	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceownership"
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 )
 
 func headlessService(cluster *openbaov1alpha1.OpenBaoCluster) *corev1.Service {
@@ -37,7 +38,7 @@ func headlessService(cluster *openbaov1alpha1.OpenBaoCluster) *corev1.Service {
 			IPFamilyPolicy:           ptr.To(corev1.IPFamilyPolicyPreferDualStack),
 			ClusterIP:                corev1.ClusterIPNone,
 			PublishNotReadyAddresses: true,
-			Selector:                 servicePodSelectorLabels(cluster),
+			Selector:                 resourceidentity.ServicePodSelector(cluster),
 			Ports: []corev1.ServicePort{
 				{
 					Name:     "api",
@@ -60,16 +61,10 @@ func (m *Manager) ensureHeadlessService(ctx context.Context, _ logr.Logger, clus
 // ensureExternalService manages the external-facing Service for the OpenBaoCluster using Server-Side Apply.
 func (m *Manager) ensureExternalService(ctx context.Context, _ logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) error {
 	serviceCfg := cluster.Spec.Service
-	ingressCfg := cluster.Spec.Ingress
-	gatewayCfg := cluster.Spec.Gateway
-
-	needsService := serviceCfg != nil ||
-		(ingressCfg != nil && ingressCfg.Enabled) ||
-		(gatewayCfg != nil && gatewayCfg.Enabled)
 	svcName := externalServiceName(cluster)
 
 	// If service is not needed, check if it exists and delete it
-	if !needsService {
+	if !portworkload.PublicServiceRequired(cluster) {
 		// Delete main external service
 		if err := m.deleteServiceIfExists(ctx, cluster, svcName); err != nil {
 			return fmt.Errorf("failed to delete external Service %s/%s: %w", cluster.Namespace, svcName, err)
@@ -96,8 +91,7 @@ func (m *Manager) ensureExternalService(ctx context.Context, _ logr.Logger, clus
 		}
 	}
 
-	selectorLabels := servicePodSelectorLabels(cluster)
-	applyActiveServiceSelector(cluster, selectorLabels)
+	selectorLabels := portworkload.ResolveVoterTopology(cluster).ServiceSelector(cluster)
 
 	service := &corev1.Service{
 		TypeMeta: metav1.TypeMeta{
@@ -212,7 +206,7 @@ func (m *Manager) ensureMetricsService(ctx context.Context, _ logr.Logger, clust
 	}
 
 	labels := metricsResourceLabels(cluster)
-	selector := servicePodSelectorLabels(cluster)
+	selector := resourceidentity.ServicePodSelector(cluster)
 	if !workloadMetricsAllNodes(cluster) {
 		selector[portopenbao.LabelActive] = labelValueTrue
 	}
@@ -291,8 +285,7 @@ func (m *Manager) ensureACMEChallengeService(ctx context.Context, _ logr.Logger,
 		return nil
 	}
 
-	selectorLabels := servicePodSelectorLabels(cluster)
-	applyActiveServiceSelector(cluster, selectorLabels)
+	selectorLabels := portworkload.ResolveVoterTopology(cluster).ServiceSelector(cluster)
 
 	service := &corev1.Service{
 		TypeMeta: metav1.TypeMeta{
@@ -331,14 +324,6 @@ func (m *Manager) ensureACMEChallengeService(ctx context.Context, _ logr.Logger,
 	}
 
 	return nil
-}
-
-// Helper Jobs share the cluster identity labels but do not expose OpenBao listeners.
-// Services require the server component label.
-func servicePodSelectorLabels(cluster *openbaov1alpha1.OpenBaoCluster) map[string]string {
-	selector := resourceidentity.PodSelectorLabels(cluster)
-	selector[constants.LabelOpenBaoComponent] = constants.ComponentOpenBaoCluster
-	return selector
 }
 
 // deleteServiceIfExists deletes an operator-owned Service with the given name if it exists.

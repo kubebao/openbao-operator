@@ -777,3 +777,56 @@ func TestInfraNetwork_RepairInstalledPolicies(t *testing.T) {
 		require.Equal(t, after.ResourceVersion, get(p.Name).ResourceVersion)
 	}
 }
+
+// A rejected proposal between promotion and cleanup cannot publish new
+// Service settings or leave the endpoint on the demoted voters.
+func TestInfraNetwork_RepairPublishedSwitch(t *testing.T) {
+	c := newMinimalClusterObj(newTestNamespace(t), "repair-switch")
+	c.Spec.Service = &openbaov1alpha1.ServiceConfig{}
+	c.Spec.Upgrade = &openbaov1alpha1.UpgradeConfig{Strategy: openbaov1alpha1.UpdateStrategyBlueGreen, Image: "openbao-upgrade:dev", JWTAuthRole: "upgrade"}
+	require.NoError(t, k8sClient.Create(ctx, c))
+	operator := newControllerClient(t)
+	green := newUpgradeTestVoters(c, "green", c.Spec.Version)
+	require.NoError(t, operator.Create(ctx, green))
+	updateClusterStatus(t, c, func(status *openbaov1alpha1.OpenBaoClusterStatus) {
+		status.Initialized = true
+		status.AcceptedUpgradeStrategy = openbaov1alpha1.UpdateStrategyBlueGreen
+		status.BlueGreen = &openbaov1alpha1.BlueGreenStatus{
+			OperationID: "switch", Phase: openbaov1alpha1.PhaseDemotingBlue, BlueRevision: "blue", GreenRevision: "green",
+			Commitment: &openbaov1alpha1.BlueGreenCommitment{BlueUID: "first", GreenUID: green.UID, TargetHash: "target", MaxJobFailures: 3},
+		}
+		status.OperationLock = &openbaov1alpha1.OperationLockStatus{Operation: openbaov1alpha1.ClusterOperationUpgrade, Holder: constants.UpgradeLockHolder}
+	})
+	m := networkingmanager.NewManager(operator, k8sScheme, "openbao-operator-system", constants.PlatformKubernetes)
+	require.NoError(t, m.Reconcile(ctx, logr.Discard(), c))
+	service := func() *corev1.Service {
+		t.Helper()
+		live := &corev1.Service{}
+		require.NoError(t, k8sClient.Get(ctx, client.ObjectKey{Namespace: c.Namespace, Name: c.Name + infraPublicServiceSuffix}, live))
+		return live
+	}
+	before := service()
+	require.Equal(t, "blue", before.Spec.Selector[constants.LabelOpenBaoRevision])
+	updateClusterStatus(t, c, func(status *openbaov1alpha1.OpenBaoClusterStatus) {
+		status.BlueGreen.Phase = openbaov1alpha1.PhaseCleanup
+		status.SetServingVoters(&openbaov1alpha1.VoterPoolIdentity{Revision: "green"})
+	})
+	require.NoError(t, k8sClient.Get(ctx, client.ObjectKeyFromObject(c), c))
+	image := c.Spec.Image
+	c.Spec.Image = "openbao/openbao:9.9.9"
+	c.Spec.Service.Annotations = map[string]string{"example.org/change": "queued"}
+	require.NoError(t, k8sClient.Update(ctx, c))
+	require.NoError(t, m.RepairInstallation(ctx, logr.Discard(), c))
+	after := service()
+	before.Spec.Selector[constants.LabelOpenBaoRevision] = "green"
+	require.Equal(t, before.Spec, after.Spec)
+	require.Equal(t, before.UID, after.UID)
+	require.Equal(t, before.Annotations, after.Annotations)
+	require.NoError(t, m.RepairInstallation(ctx, logr.Discard(), c))
+	require.Equal(t, after.ResourceVersion, service().ResourceVersion)
+
+	c.Spec.Image = image
+	require.NoError(t, k8sClient.Update(ctx, c))
+	require.NoError(t, m.Reconcile(ctx, logr.Discard(), c))
+	require.Equal(t, "queued", service().Annotations["example.org/change"])
+}

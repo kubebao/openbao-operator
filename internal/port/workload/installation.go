@@ -56,6 +56,15 @@ func InstalledPool(c *api.OpenBaoCluster, sts *appsv1.StatefulSet, pool string) 
 		return role == pool && sts.Name == resourceidentity.ReadReplicaStatefulSetName(c) && labels[constants.LabelOpenBaoRevision] == ""
 	}
 	revision := RecordedVoterTopology(c).ActiveRevision
+	if bg := c.Status.BlueGreen; bg != nil && bg.Commitment != nil {
+		expected := bg.Commitment.BlueUID
+		if bg.Phase == api.PhaseRestoringReadReplicas || (revision != "" && revision == bg.GreenRevision) {
+			expected = bg.Commitment.GreenUID
+		}
+		if expected == "" || sts.UID != expected {
+			return false
+		}
+	}
 	return pool == constants.LabelValueOpenBaoWorkloadPoolVoter && (role == "" || role == pool) &&
 		sts.Name == resourceidentity.VoterStatefulSetName(c, revision) && sts.Name != resourceidentity.ReadReplicaStatefulSetName(c) &&
 		labels[constants.LabelOpenBaoRevision] == revision

@@ -17,9 +17,11 @@ import (
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	operatorerrors "github.com/kubebao/openbao-operator/internal/platform/errors"
 	"github.com/kubebao/openbao-operator/internal/platform/openbaotls"
+	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceownership"
 	portauth "github.com/kubebao/openbao-operator/internal/port/auth"
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 )
 
 const (
@@ -610,24 +612,10 @@ func (m *Manager) clientFactory(clusterKey string, caCert []byte, tlsServerName 
 // StatefulSet pod names (e.g. "<cluster>-<revision>-0"), so "<cluster>-0" may not exist.
 func autopilotBaseURL(cluster *openbaov1alpha1.OpenBaoCluster) string {
 	serviceName := cluster.Name
-	if clusterNeedsExternalService(cluster) {
+	if portworkload.PublicServiceRequired(cluster) {
 		// When present, the external Service stays stable across rolling and blue/green strategies.
-		serviceName = cluster.Name + "-public"
+		serviceName = resourceidentity.PublicServiceName(cluster)
 	}
 
 	return fmt.Sprintf("https://%s.%s.svc:%d", serviceName, cluster.Namespace, portAPI)
-}
-
-func clusterNeedsExternalService(cluster *openbaov1alpha1.OpenBaoCluster) bool {
-	if cluster == nil {
-		return false
-	}
-
-	if cluster.Spec.Service != nil {
-		return true
-	}
-	if cluster.Spec.Ingress != nil && cluster.Spec.Ingress.Enabled {
-		return true
-	}
-	return cluster.Spec.Gateway != nil && cluster.Spec.Gateway.Enabled
 }

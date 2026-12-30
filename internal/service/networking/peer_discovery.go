@@ -24,8 +24,8 @@ import (
 )
 
 // RepairInstallation restores missing peer discovery and isolation for an
-// established installation. Only ordinary reconciliation can change routes,
-// replace an existing policy or authorize new grants.
+// established installation. It can finish a committed Service cutover.
+// Only ordinary reconciliation can publish new routes or grants.
 func (m *Manager) RepairInstallation(ctx context.Context, logger logr.Logger, cluster *api.OpenBaoCluster) error {
 	if !portworkload.RepairAllowed(cluster) {
 		return nil
@@ -35,12 +35,16 @@ func (m *Manager) RepairInstallation(ctx context.Context, logger logr.Logger, cl
 	missingService := apierrors.IsNotFound(readErr)
 	missing, policyErr := m.missingPolicies(ctx, cluster)
 	failures := errors.Join(client.IgnoreNotFound(readErr), policyErr)
-	if !missingService && len(missing) == 0 {
+	cutover := committedSwitch(cluster)
+	if !missingService && len(missing) == 0 && !cutover {
 		return failures
 	}
 	voters, err := m.discoveryVoters(ctx, cluster)
 	if err != nil || voters == nil {
 		return errors.Join(failures, err)
+	}
+	if cutover {
+		failures = errors.Join(failures, m.repairCutover(ctx, cluster, voters))
 	}
 	if missingService {
 		failures = errors.Join(failures, m.repairDiscovery(ctx, cluster, voters, service))
@@ -137,24 +141,34 @@ func (m *Manager) restorePolicy(ctx context.Context, cluster *api.OpenBaoCluster
 }
 
 // Recheck both the workload and cluster after any slow discovery reads and
-// before each create. Return false if the create was not attempted. A stale
-// snapshot waits for the next reconciliation without writing anything.
-func (m *Manager) createForVoters(ctx context.Context, cluster *api.OpenBaoCluster, voters *appsv1.StatefulSet, obj client.Object) (bool, error) {
+// before each repair. A stale snapshot waits for a new observation.
+func (m *Manager) repairTarget(ctx context.Context, cluster *api.OpenBaoCluster, voters *appsv1.StatefulSet) (*api.OpenBaoCluster, error) {
 	live := &appsv1.StatefulSet{}
 	if err := m.reader.Get(ctx, client.ObjectKeyFromObject(voters), live); err != nil {
-		return false, client.IgnoreNotFound(err)
+		return nil, client.IgnoreNotFound(err)
 	}
 	if live.UID != voters.UID || live.ResourceVersion != voters.ResourceVersion {
-		return false, nil
+		return nil, nil
 	}
 	current := &api.OpenBaoCluster{}
 	if err := m.reader.Get(ctx, client.ObjectKeyFromObject(cluster), current); err != nil {
-		return false, client.IgnoreNotFound(err)
+		return nil, client.IgnoreNotFound(err)
 	}
 	if !portworkload.RepairAllowed(current) || current.UID != cluster.UID || current.Generation != cluster.Generation ||
 		portworkload.RecordedVoterTopology(current) != portworkload.RecordedVoterTopology(cluster) ||
 		current.Annotations[constants.AnnotationRestoreOrigin] != cluster.Annotations[constants.AnnotationRestoreOrigin] {
-		return false, nil
+		return nil, nil
+	}
+	if !portworkload.InstalledPool(current, live, constants.LabelValueOpenBaoWorkloadPoolVoter) {
+		return nil, nil
+	}
+	return current, nil
+}
+
+func (m *Manager) createForVoters(ctx context.Context, cluster *api.OpenBaoCluster, voters *appsv1.StatefulSet, obj client.Object) (bool, error) {
+	current, err := m.repairTarget(ctx, cluster, voters)
+	if err != nil || current == nil {
+		return false, err
 	}
 	if _, policy := obj.(*netv1.NetworkPolicy); policy &&
 		!slices.Equal(current.Status.InstalledNetworkGrants(), cluster.Status.InstalledNetworkGrants()) {

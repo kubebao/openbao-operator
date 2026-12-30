@@ -2,11 +2,14 @@ package bluegreen
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"maps"
 	"strings"
 
 	"github.com/go-logr/logr"
 	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -103,7 +106,43 @@ func (m *Manager) ensureGreenReadyForBlueCleanup(
 		return requeueAfterOutcome(constants.RequeueShort), true, nil
 	}
 
+	if err := m.checkServingRoute(ctx, cluster); err != nil {
+		if errors.Is(err, errWaitingForRoute) {
+			logger.Info(err.Error())
+			return requeueAfterOutcome(constants.RequeueShort), true, nil
+		}
+		return phaseOutcome{}, true, err
+	}
 	return phaseOutcome{}, false, nil
+}
+
+var errWaitingForRoute = errors.New("waiting for the public Service to select Green before retiring Blue")
+
+// Publishing the serving identity does not switch an existing Service.
+// Even when the latest request disables it, wait until that Service no
+// longer directs clients to the pool that is about to leave Raft.
+func (m *Manager) checkServingRoute(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster) error {
+	voters := portworkload.RecordedVoterTopology(cluster)
+	if voters.ActiveRevision == "" || voters.ActiveRevision != cluster.Status.BlueGreen.GreenRevision {
+		return errWaitingForRoute
+	}
+	service := &corev1.Service{}
+	key := client.ObjectKey{Namespace: cluster.Namespace, Name: resourceidentity.PublicServiceName(cluster)}
+	err := m.executionReader().Get(ctx, key, service)
+	if apierrors.IsNotFound(err) {
+		if portworkload.PublicServiceRequired(cluster) {
+			return errWaitingForRoute
+		}
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("read public Service during cutover: %w", err)
+	}
+	if service.UID == "" || service.DeletionTimestamp != nil || !resourceownership.HasManagedControllerOwnerProof(service, cluster, openbaov1alpha1.GroupVersion.WithKind("OpenBaoCluster")) ||
+		service.Spec.Selector[constants.LabelOpenBaoRevision] != voters.ActiveRevision || !maps.Equal(service.Spec.Selector, voters.ServiceSelector(cluster)) {
+		return errWaitingForRoute
+	}
+	return nil
 }
 
 func (m *Manager) ensureBlueStatefulSetDeleted(
@@ -144,6 +183,9 @@ func (m *Manager) ensureBlueStatefulSetDeleted(
 			if err := m.checkLiveExecution(ctx, cluster); err != nil {
 				return phaseOutcome{}, true, err
 			}
+		}
+		if err := m.checkServingRoute(ctx, cluster); err != nil {
+			return phaseOutcome{}, true, err
 		}
 		err := m.client.Delete(ctx, blueStatefulSet, client.Preconditions{
 			UID: &blueStatefulSet.UID, ResourceVersion: &blueStatefulSet.ResourceVersion,

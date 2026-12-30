@@ -9,7 +9,6 @@ import (
 	"github.com/go-logr/logr"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/client-go/tools/events"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -295,20 +294,17 @@ func (r *autopilotConfigReconciler) Reconcile(ctx context.Context, logger logr.L
 // Do not reduce the managed quorum ahead of a staged scale-down.
 func (r *autopilotConfigReconciler) autopilotVoters(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster) (int32, error) {
 	requested := cluster.Spec.Replicas
-	if r.statefulSetReader == nil {
-		return requested, nil
+	if r.statefulSetReader == nil || !portworkload.ServingPoolKnown(cluster) {
+		return 0, operatorerrors.WrapTransientClusterState(fmt.Errorf("serving voter pool is unknown"))
 	}
-	revision := portworkload.ResolveVoterTopology(cluster).BlueRevision
+	revision := portworkload.RecordedVoterTopology(cluster).ActiveRevision
 	key := client.ObjectKey{Namespace: cluster.Namespace, Name: resourceidentity.VoterStatefulSetName(cluster, revision)}
 	current := &appsv1.StatefulSet{}
 	if err := r.statefulSetReader.Get(ctx, key, current); err != nil {
-		if apierrors.IsNotFound(err) {
-			return requested, nil
-		}
 		return 0, operatorerrors.WrapTransientKubernetesAPI(fmt.Errorf("get StatefulSet %s for Autopilot: %w", key, err))
 	}
-	if current.Spec.Replicas == nil {
-		return requested, nil
+	if !portworkload.InstalledPool(cluster, current, constants.LabelValueOpenBaoWorkloadPoolVoter) {
+		return 0, operatorerrors.WrapTransientClusterState(fmt.Errorf("cannot confirm serving voters from StatefulSet %s", key))
 	}
 	return max(requested, *current.Spec.Replicas), nil
 }

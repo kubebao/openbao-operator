@@ -2,10 +2,11 @@ package networking
 
 import (
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
+	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
 )
 
 func externalServiceName(cluster *openbaov1alpha1.OpenBaoCluster) string {
-	return cluster.Name + publicServiceSuffix
+	return resourceidentity.PublicServiceName(cluster)
 }
 
 func acmeServiceName(cluster *openbaov1alpha1.OpenBaoCluster) string {

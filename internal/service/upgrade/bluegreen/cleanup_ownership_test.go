@@ -51,6 +51,7 @@ func newManagedCleanupStatefulSet(cluster *openbaov1alpha1.OpenBaoCluster, revis
 func runStatefulSetCleanup(t *testing.T, m *Manager, cluster *openbaov1alpha1.OpenBaoCluster, blue bool) error {
 	t.Helper()
 	if blue {
+		cluster.Status.BlueGreen.Phase = openbaov1alpha1.PhaseCleanup
 		_, _, err := m.ensureBlueStatefulSetDeleted(t.Context(), logr.Discard(), cluster)
 		return err
 	}

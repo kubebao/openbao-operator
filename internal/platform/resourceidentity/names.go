@@ -96,6 +96,19 @@ func TLSServerSecretName(cluster *openbaov1alpha1.OpenBaoCluster) string {
 	return cluster.Name + constants.SuffixTLSServer
 }
 
+// PublicServiceName identifies the stable client endpoint across upgrades.
+func PublicServiceName(cluster *openbaov1alpha1.OpenBaoCluster) string {
+	return cluster.Name + "-public"
+}
+
+// ServicePodSelector excludes helper Jobs. They carry the same cluster labels
+// as server Pods but do not expose OpenBao listeners.
+func ServicePodSelector(cluster *openbaov1alpha1.OpenBaoCluster) map[string]string {
+	selector := PodSelectorLabels(cluster)
+	selector[constants.LabelOpenBaoComponent] = constants.ComponentOpenBaoCluster
+	return selector
+}
+
 func HeadlessServiceName(cluster *openbaov1alpha1.OpenBaoCluster) string {
 	return cluster.Name
 }
