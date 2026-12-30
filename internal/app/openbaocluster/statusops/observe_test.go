@@ -39,6 +39,9 @@ func TestGatherStateConfirmsPublicationWithDirectReader(t *testing.T) {
 	var reads, lists int
 	direct := fake.NewClientBuilder().WithObjects(objects...).WithInterceptorFuncs(interceptor.Funcs{
 		Get: func(ctx context.Context, k client.WithWatch, key client.ObjectKey, o client.Object, opts ...client.GetOption) error {
+			if key.Name != fixture.StatefulSet.Name {
+				return k.Get(ctx, key, o, opts...)
+			}
 			require.NoError(t, k.Get(ctx, key, o, opts...))
 			reads++
 			if reads == 2 {

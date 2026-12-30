@@ -75,6 +75,7 @@ the main public Service.
 | Condition | Meaning |
 | --- | --- |
 | `ReadReplicasReady` | The desired number of read Pods is Ready |
+| `ReadReplicaTemplateCurrent` | All requested readers run the current Pod template, or the operator has confirmed that no readers remain |
 | `ReadServingAvailable` | At least one Ready read Pod reports a serving health state |
 | `ReadReplicasRegistered` | Raft identifies every requested reader as a non-voter |
 | `RaftMembershipReady` | The same check for existing clients, also true when no read replicas are requested |
@@ -85,6 +86,13 @@ the main public Service.
 For each condition, compare `observedGeneration` with `metadata.generation`. Check the counts under
 `status.readReplicas` against `spec.readReplicas.replicas`. The operator counts only the requested
 reader ordinals. During a reduction, a departing reader cannot stand in for a missing one.
+
+After a change to `spec.readReplicas.template`, a Pod can stay Ready on the previous revision.
+Wait for `ReadReplicaTemplateCurrent=True` before you rely on the new settings. If you remove the read pool
+or set its size to zero, wait for the same condition with reason `ReadReplicasDisabled`.
+
+With ACME, both pools can receive certificate challenges. Even one voter and one reader need
+a shared cache. Keep the cache until all readers have stopped and only one voter remains.
 
 The operator reports `readyReplicas`, `registeredReplicas` and `healthyReplicas` independently.
 A zero count means no reader met that check. A missing count means the operator could not confirm the value,

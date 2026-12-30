@@ -32,7 +32,7 @@ type StatusMembershipRuntime interface {
 // StatusDependencies provides dependencies needed for status state observation.
 type StatusDependencies struct {
 	Reader             client.Reader
-	VoterReader        client.Reader
+	PoolReader         client.Reader
 	PodObserverFactory StatusPodObserverFactory
 	MembershipRuntime  StatusMembershipRuntime
 }
@@ -93,7 +93,7 @@ func GatherStatusState(
 		podObserverFactory,
 		deps.MembershipRuntime,
 		cluster,
-		deps.VoterReader,
+		deps.PoolReader,
 	)
 }
 

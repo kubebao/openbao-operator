@@ -47,7 +47,7 @@ can report Healthy while a replica change or a rollout at the same OpenBao versi
        end
 
        local function message(report, fallback)
-         if type(report.message) == "string" and report.message ~= "" then
+         if report and type(report.message) == "string" and report.message ~= "" then
            return report.message
          end
          return fallback
@@ -85,7 +85,8 @@ can report Healthy while a replica change or a rollout at the same OpenBao versi
        -- already published reader readiness, serving and Autopilot conditions.
        local legacy = status.voters == nil and status.openbao == nil and status.operations == nil and
          not conditions.VoterTemplateCurrent and not conditions.VoterStorageReady and
-         not conditions.ReadReplicasRegistered and not conditions.ReadReplicaStorageReady
+         not conditions.ReadReplicaTemplateCurrent and not conditions.ReadReplicasRegistered and
+         not conditions.ReadReplicaStorageReady
 
        local function current(name)
          local c = conditions[name]
@@ -221,6 +222,11 @@ can report Healthy while a replica change or a rollout at the same OpenBao versi
              return pending
            end
          end
+         -- A zero or omitted reader count still needs confirmation that the pool has drained.
+         local readerTemplate = current("ReadReplicaTemplateCurrent")
+         if not readerTemplate or readerTemplate.status ~= "True" then
+           return waiting(message(readerTemplate, "Waiting for read replica changes to finish"))
+         end
        end
 
        local detail = message(available, "Available")
@@ -301,6 +307,10 @@ but `VoterTemplateCurrent=False` has reason `VoterTemplateRetained`, Argo CD sus
 Check the [active voters](../../reference/status-and-events/#active-voters) and plan a separate rollout.
 
 ### Check the read replicas
+
+Argo CD waits for `ReadReplicaTemplateCurrent=True` at the current generation. A reader can stay Ready
+on the previous revision after you edit its template. If you reduce the pool to zero or remove it,
+the operator must first confirm that the readers have stopped.
 
 If you request read replicas, compare `status.readReplicas.readyReplicas` and
 `status.readReplicas.registeredReplicas` with `spec.readReplicas.replicas`. Both counts must match.

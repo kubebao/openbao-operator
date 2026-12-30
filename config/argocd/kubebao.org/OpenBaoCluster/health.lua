@@ -3,7 +3,7 @@ local function waiting(message)
 end
 
 local function message(report, fallback)
-  if type(report.message) == "string" and report.message ~= "" then
+  if report and type(report.message) == "string" and report.message ~= "" then
     return report.message
   end
   return fallback
@@ -41,7 +41,8 @@ end
 -- already published reader readiness, serving and Autopilot conditions.
 local legacy = status.voters == nil and status.openbao == nil and status.operations == nil and
   not conditions.VoterTemplateCurrent and not conditions.VoterStorageReady and
-  not conditions.ReadReplicasRegistered and not conditions.ReadReplicaStorageReady
+  not conditions.ReadReplicaTemplateCurrent and not conditions.ReadReplicasRegistered and
+  not conditions.ReadReplicaStorageReady
 
 local function current(name)
   local c = conditions[name]
@@ -176,6 +177,11 @@ if not legacy then
     if pending then
       return pending
     end
+  end
+  -- A zero or omitted reader count still needs confirmation that the pool has drained.
+  local readerTemplate = current("ReadReplicaTemplateCurrent")
+  if not readerTemplate or readerTemplate.status ~= "True" then
+    return waiting(message(readerTemplate, "Waiting for read replica changes to finish"))
   end
 end
 

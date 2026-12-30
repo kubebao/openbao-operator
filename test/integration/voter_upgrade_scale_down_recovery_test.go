@@ -15,7 +15,9 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -651,6 +653,51 @@ func (f *voterScaleDownFixture) reportSettledPool(t *testing.T, sts *appsv1.Stat
 	reportVoterRollout(t, sts, sts, 0, f.cluster.Spec.Version)
 	sts.Status.CurrentRevision, sts.Status.CurrentReplicas = sts.Status.UpdateRevision, *sts.Spec.Replicas
 	require.NoError(t, k8sClient.Status().Update(ctx, sts))
+}
+
+// Apply a reader-only change. Old Pods can stay Ready and registered until
+// the StatefulSet controller replaces them.
+func TestReadReplicaTemplateAdoption(t *testing.T) {
+	f := newVoterScaleDownFixtureWithSetup(t, 3, func(c *api.OpenBaoCluster) { c.Spec.ReadReplicas = &api.ReadReplicaConfig{Replicas: 1} })
+	c := f.cluster
+	f.reportSettledPool(t, f.original)
+	pool := f.reportReadyReadPool(t)
+	f.raft.readers = 1
+	check := func(want metav1.ConditionStatus) {
+		t.Helper()
+		report := c.DeepCopy()
+		state, err := app.GatherStatusState(ctx, logr.Discard(), app.StatusDependencies{Reader: f.operator, PoolReader: f.operator}, report)
+		require.NoError(t, err)
+		app.ApplyStatusPolicy(logr.Discard(), app.StatusPolicyInput{Cluster: report, Original: c, State: state, Now: metav1.Now()})
+		for k, status := range map[api.ConditionType]metav1.ConditionStatus{
+			api.ConditionReadReplicasReady: metav1.ConditionTrue, api.ConditionReadReplicaTemplateCurrent: want} {
+			got := meta.FindStatusCondition(report.Status.Conditions, string(k))
+			require.NotNil(t, got)
+			require.Equal(t, c.Generation, got.ObservedGeneration)
+			require.Equal(t, status, got.Status, "%s: %s", k, got.Message)
+		}
+	}
+	check(metav1.ConditionTrue)
+	c.Spec.ReadReplicas.Template = &api.ReadReplicaTemplateConfig{Metadata: &api.PodMetadataConfig{Labels: map[string]string{"pool-edit": "changed"}}}
+	require.NoError(t, k8sClient.Update(ctx, c))
+	check(metav1.ConditionFalse)
+	f.reconcile(t)
+	require.NoError(t, k8sClient.Get(ctx, client.ObjectKeyFromObject(pool), pool))
+	require.Equal(t, "changed", pool.Spec.Template.Labels["pool-edit"])
+	pool.Status.ObservedGeneration = pool.Generation
+	pool.Status.UpdatedReplicas = 0
+	pool.Status.UpdateRevision = "edited"
+	require.NoError(t, k8sClient.Status().Update(ctx, pool))
+	check(metav1.ConditionFalse)
+
+	pod := &corev1.Pod{}
+	require.NoError(t, k8sClient.Get(ctx, client.ObjectKey{Namespace: pool.Namespace, Name: pool.Name + "-0"}, pod))
+	stsClient := newPrivilegedImpersonatedClient(t, "system:serviceaccount:kube-system:statefulset-controller")
+	require.NoError(t, stsClient.Delete(ctx, pod, client.GracePeriodSeconds(0)))
+	reportVoterRolloutRevision(t, pool, pool, 0, c.Spec.Version, "edited")
+	pool.Status.CurrentRevision, pool.Status.CurrentReplicas = pool.Status.UpdateRevision, 1
+	require.NoError(t, k8sClient.Status().Update(ctx, pool))
+	check(metav1.ConditionTrue)
 }
 
 func TestReaderRegistrationDuringVoterReduction(t *testing.T) {

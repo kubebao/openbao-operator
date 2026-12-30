@@ -19,8 +19,10 @@ const customizationsDir = "../../../config/argocd"
 
 // luaTimeout is the execution deadline Argo CD gives each Lua script.
 const (
-	luaTimeout     = time.Second
-	conditionFalse = "False"
+	luaTimeout                 = time.Second
+	conditionFalse             = "False"
+	conditionUnknown           = "Unknown"
+	readReplicaTemplateCurrent = "ReadReplicaTemplateCurrent"
 )
 
 type healthTests struct {
@@ -71,13 +73,13 @@ func TestServingVotersAndConvergence(t *testing.T) {
 		want           string
 	}{
 		{"settled", 3, 3, "True", "", 2, "Healthy"},
-		{"waiting for reduction", 5, 5, "Unknown", "", 2, "Progressing"},
-		{"waiting for expansion", 1, 1, "Unknown", "", 2, "Progressing"},
+		{"waiting for reduction", 5, 5, conditionUnknown, "", 2, "Progressing"},
+		{"waiting for expansion", 1, 1, conditionUnknown, "", 2, "Progressing"},
 		{"promoted voters retained", 3, 0, conditionFalse, "VoterTemplateRetained", 2, "Suspended"},
 		{"stale hold", 3, 0, conditionFalse, "VoterTemplateRetained", 1, "Progressing"},
 		{"new resize during hold", 5, 0, conditionFalse, "VoterTemplateRetained", 2, "Progressing"},
 		{"same version change", 3, 1, conditionFalse, "", 2, "Progressing"},
-		{"unconfirmed template", 3, 3, "Unknown", "", 2, "Progressing"},
+		{"unconfirmed template", 3, 3, conditionUnknown, "", 2, "Progressing"},
 		{"missing condition", 3, 3, "", "", 2, "Progressing"},
 		{"stale template", 3, 3, "True", "", 1, "Progressing"},
 		{"conflicting updated count", 3, 1, "True", "", 2, "Progressing"},
@@ -96,6 +98,9 @@ func TestServingVotersAndConvergence(t *testing.T) {
 			require.True(t, ok)
 			conditions = append(conditions, map[string]any{
 				"type": "VoterStorageReady", "status": "True", "observedGeneration": float64(2),
+			}, map[string]any{
+				"type": readReplicaTemplateCurrent, "status": "True", "observedGeneration": float64(2),
+				"reason": "ReadReplicasDisabled",
 			}, map[string]any{
 				"type": "Upgrading", "status": conditionFalse, "observedGeneration": float64(2),
 			})

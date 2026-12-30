@@ -361,9 +361,154 @@ func TestReaderSourcesDoNotRequireEachOther(t *testing.T) {
 		c.Spec.ReadReplicas = spec
 		state := &StatusState{}
 		m := fakeMembershipRuntime{config: config, autopilot: autopilot}
-		require.NoError(t, gatherReadReplicaSet(t.Context(), nil, c, state))
+		require.NoError(t, gatherReadReplicaSet(t.Context(), fake.NewClientBuilder().Build(), c, state))
 		gatherRaftMembershipState(t.Context(), logr.Discard(), m, c, state)
 		gatherReadReplicaAutopilotHealthState(t.Context(), logr.Discard(), m, c, state)
-		require.Equal(t, &StatusState{}, state)
+		require.Equal(t, &StatusState{ReadReplicaReadinessKnown: true}, state)
 	}
+}
+
+func publishedReaderFixture() (*api.OpenBaoCluster, *appsv1.StatefulSet, *corev1.Pod, *corev1.Pod) {
+	c, set := readerFixture()
+	c.Generation = 8
+	const image = "test/openbao:2.6.4"
+	set.Annotations[constants.AnnotationClusterGeneration] = "8"
+	set.Annotations[constants.AnnotationResolvedMainImage] = image
+	set.Status.UpdateRevision, set.Status.CurrentRevision, set.Status.UpdatedReplicas = "edited", "edited", 2
+	set.Spec.Template.Spec.Containers = []corev1.Container{{Name: constants.ContainerBao, Image: image}}
+	p0, p1 := readerPod(c, set, 0), readerPod(c, set, 1)
+	for _, p := range []*corev1.Pod{p0, p1} {
+		p.Labels[appsv1.StatefulSetRevisionLabel] = set.Status.UpdateRevision
+		p.Spec = *set.Spec.Template.Spec.DeepCopy()
+	}
+	return c, set, p0, p1
+}
+
+func TestReaderTemplateFollowsPublishedRequest(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		change  func(*appsv1.StatefulSet, *corev1.Pod)
+		current bool
+	}{
+		{"adopted", func(*appsv1.StatefulSet, *corev1.Pod) {}, true},
+		{"reader edit waiting for publication", func(s *appsv1.StatefulSet, _ *corev1.Pod) { s.Annotations[constants.AnnotationClusterGeneration] = "7" }, false},
+		{"generation missing", func(s *appsv1.StatefulSet, _ *corev1.Pod) {
+			delete(s.Annotations, constants.AnnotationClusterGeneration)
+		}, false},
+		{"partial update", func(s *appsv1.StatefulSet, _ *corev1.Pod) { s.Status.UpdatedReplicas = 1 }, false},
+		{"rolling", func(s *appsv1.StatefulSet, _ *corev1.Pod) { s.Status.CurrentRevision = "before" }, false},
+		{"withdrawn reader still present", func(s *appsv1.StatefulSet, _ *corev1.Pod) { *s.Spec.Replicas = 3; s.Status.Replicas = 3 }, false},
+		{"ready on prior revision", func(_ *appsv1.StatefulSet, p *corev1.Pod) { p.Labels[appsv1.StatefulSetRevisionLabel] = "before" }, false},
+		{"unexpected image", func(_ *appsv1.StatefulSet, p *corev1.Pod) { p.Spec.Containers[0].Image = "test/openbao:2.6.3" }, false},
+		{"missing owner proof", func(_ *appsv1.StatefulSet, p *corev1.Pod) { p.OwnerReferences = nil }, false},
+		{"noncanonical ordinal", func(_ *appsv1.StatefulSet, p *corev1.Pod) { p.Name += "0" }, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, sts, p0, p1 := publishedReaderFixture()
+			tc.change(sts, p1)
+			k := fake.NewClientBuilder().WithObjects(sts, p0, p1).Build()
+			state, err := GatherState(t.Context(), logr.Discard(), k, nil, nil, c, nil)
+			require.NoError(t, err)
+			applyAllConditions(c, state, nil, metav1.Now())
+			got := findCondition(t, c, "ReadReplicaTemplateCurrent")
+			require.Equal(t, tc.current, got.Status == metav1.ConditionTrue, got.Message)
+			require.Equal(t, c.Generation, got.ObservedGeneration)
+			if tc.current {
+				require.Equal(t, "AllReadReplicasUpdated", got.Reason)
+			}
+		})
+	}
+}
+
+func TestReaderWithdrawalAndSharedCache(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name                           string
+		desired, published, running    int32
+		bound, installed, empty, cache bool
+	}{
+		{"single voter", -1, -1, 0, false, false, true, false},
+		{"verified empty", 0, 0, 0, false, false, true, false},
+		{"new reader", 1, -1, 0, false, false, false, true},
+		{"running reader", 2, 2, 2, false, true, false, true},
+		{"upgrade retains reader", 0, 0, 0, true, false, false, true},
+		{"removing last reader", -1, 0, 1, false, true, false, true},
+		{"disable in progress", 0, 2, 2, false, false, false, true},
+		{"recovery unresolved", -1, -1, 0, false, true, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, set := readerFixture()
+			c.Spec.TLS = newACMECacheReadinessTestCluster().Spec.TLS
+			c.Generation, c.Spec.Replicas = 8, 1
+			if tc.desired < 0 {
+				c.Spec.ReadReplicas = nil
+			} else {
+				c.Spec.ReadReplicas.Replicas = tc.desired
+			}
+			if tc.bound {
+				c.Status.Upgrade = &api.UpgradeProgress{ExecutionID: "accepted", Inputs: &api.RollingUpgradeInputs{Replicas: 1, ReadReplicas: 1}}
+			}
+			if tc.installed {
+				c.Status.EnsureInstallation().Readers = &api.InstalledPool{StatefulSetUID: string(set.UID)}
+			}
+			b := fake.NewClientBuilder()
+			if tc.published >= 0 {
+				*set.Spec.Replicas = tc.published
+				set.Status.Replicas, set.Status.ReadyReplicas = tc.running, tc.running
+				b.WithObjects(set)
+			}
+			k := b.Build()
+			state, err := GatherState(t.Context(), logr.Discard(), k, nil, nil, c, nil)
+			require.NoError(t, err)
+			require.Equal(t, tc.cache, state.requiresSharedACMECache(c))
+			applyAllConditions(c, state, nil, metav1.Now())
+			got := findCondition(t, c, "ReadReplicaTemplateCurrent")
+			require.Equal(t, tc.empty, got.Status == metav1.ConditionTrue, got.Message)
+			if tc.empty {
+				require.Equal(t, "ReadReplicasDisabled", got.Reason)
+			}
+		})
+	}
+}
+
+func TestReaderTemplateRequiresOnePublication(t *testing.T) {
+	t.Parallel()
+	c, set, p0, p1 := publishedReaderFixture()
+	cached := fake.NewClientBuilder().WithObjects(set, p0, p1).Build()
+	for _, tc := range []struct {
+		name  string
+		after func(client.Object) error
+	}{
+		{"replacement", func(o client.Object) error { o.SetUID("replacement"); return nil }},
+		{"publication changed", func(o client.Object) error { o.SetResourceVersion("new"); return nil }},
+		{"lost read", func(client.Object) error { return errors.New("unavailable") }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reads := 0
+			direct := fake.NewClientBuilder().WithObjects(set, p0, p1).WithInterceptorFuncs(interceptor.Funcs{
+				Get: func(ctx context.Context, k client.WithWatch, key client.ObjectKey, o client.Object, opts ...client.GetOption) error {
+					if err := k.Get(ctx, key, o, opts...); err != nil {
+						return err
+					}
+					if key.Name == set.Name {
+						reads++
+						if reads == 2 {
+							return tc.after(o)
+						}
+					}
+					return nil
+				},
+			}).Build()
+			state, err := GatherState(t.Context(), logr.Discard(), cached, nil, nil, c, direct)
+			require.NoError(t, err)
+			require.Equal(t, 2, reads)
+			require.False(t, state.ReadReplicaReadinessKnown)
+			require.Equal(t, metav1.ConditionUnknown, state.readerTemplateCondition(c, 2).Status)
+		})
+	}
+	c.Status.EnsureInstallation().Readers = &api.InstalledPool{StatefulSetUID: "retired"}
+	state, err := GatherState(t.Context(), logr.Discard(), cached, nil, nil, c, cached)
+	require.NoError(t, err)
+	require.Equal(t, metav1.ConditionUnknown, state.readerTemplateCondition(c, 2).Status, "recovery has not bound the new reader set")
 }

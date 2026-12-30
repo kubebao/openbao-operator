@@ -35,6 +35,7 @@ func (input BlockedPolicyInput) apply(reason, when string) {
 	status.OpenBao = nil
 	status.Voters = nil
 	set(openbaov1alpha1.ConditionVoterTemplateCurrent, metav1.ConditionUnknown, "Voter Pods are not being evaluated")
+	set(openbaov1alpha1.ConditionReadReplicaTemplateCurrent, metav1.ConditionUnknown, "Read-replica Pods are not being evaluated")
 	status.ReadReplicas = buildReadReplicaStatus(&cluster.Spec, nil)
 	set(openbaov1alpha1.ConditionVoterStorageReady, metav1.ConditionUnknown, "Voter storage is not being evaluated")
 	for _, kind := range [...]openbaov1alpha1.ConditionType{

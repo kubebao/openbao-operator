@@ -31,7 +31,8 @@ func (s *StatusState) requiresSharedACMECache(cluster *openbaov1alpha1.OpenBaoCl
 	if s.StatefulSet != nil {
 		voters = max(voters, s.StatefulSet.Status.Replicas)
 	}
-	return max(cluster.Spec.Replicas, portworkload.RollingInputsFor(cluster).Replicas, voters) > 1
+	// The ACME challenge Service selects voters and readers.
+	return s.readersExpected(cluster) || max(cluster.Spec.Replicas, portworkload.RollingInputsFor(cluster).Replicas, voters) > 1
 }
 
 // EvaluateACMECacheReadiness evaluates the shared ACME cache when it applies to the cluster.

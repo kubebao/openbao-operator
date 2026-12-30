@@ -26,6 +26,7 @@ func TestApplyPausedPolicy(t *testing.T) {
 	assert.Zero(t, cluster.Status.ObservedGeneration)
 	assertConditionOrder(t, cluster,
 		openbaov1alpha1.ConditionVoterTemplateCurrent,
+		openbaov1alpha1.ConditionReadReplicaTemplateCurrent,
 		openbaov1alpha1.ConditionVoterStorageReady,
 		openbaov1alpha1.ConditionAvailable,
 		openbaov1alpha1.ConditionDegraded,
@@ -42,6 +43,7 @@ func TestApplyPausedPolicy(t *testing.T) {
 
 	want := []conditionExpectation{
 		{openbaov1alpha1.ConditionVoterTemplateCurrent, metav1.ConditionUnknown, reasonPaused, "Voter Pods are not being evaluated"},
+		{openbaov1alpha1.ConditionReadReplicaTemplateCurrent, metav1.ConditionUnknown, reasonPaused, "Read-replica Pods are not being evaluated"},
 		{openbaov1alpha1.ConditionVoterStorageReady, metav1.ConditionUnknown, reasonPaused, "Voter storage is not being evaluated"},
 		{openbaov1alpha1.ConditionAvailable, metav1.ConditionUnknown, reasonPaused, "Reconciliation is paused; availability is not being evaluated"},
 		{openbaov1alpha1.ConditionDegraded, metav1.ConditionUnknown, reasonPaused, "The operator does not evaluate degradation while reconciliation is paused"},
@@ -74,6 +76,7 @@ func TestApplyProfileNotSetPolicy(t *testing.T) {
 	assert.Zero(t, cluster.Status.ObservedGeneration)
 	assertConditionOrder(t, cluster,
 		openbaov1alpha1.ConditionVoterTemplateCurrent,
+		openbaov1alpha1.ConditionReadReplicaTemplateCurrent,
 		openbaov1alpha1.ConditionVoterStorageReady,
 		openbaov1alpha1.ConditionAvailable,
 		openbaov1alpha1.ConditionDegraded,
@@ -91,6 +94,7 @@ func TestApplyProfileNotSetPolicy(t *testing.T) {
 
 	want := []conditionExpectation{
 		{openbaov1alpha1.ConditionVoterTemplateCurrent, metav1.ConditionUnknown, ReasonProfileNotSet, "Voter Pods are not being evaluated"},
+		{openbaov1alpha1.ConditionReadReplicaTemplateCurrent, metav1.ConditionUnknown, ReasonProfileNotSet, "Read-replica Pods are not being evaluated"},
 		{openbaov1alpha1.ConditionVoterStorageReady, metav1.ConditionUnknown, ReasonProfileNotSet, "Voter storage is not being evaluated"},
 		{openbaov1alpha1.ConditionAvailable, metav1.ConditionFalse, ReasonProfileNotSet, "spec.profile must be explicitly set to Hardened or Development; reconciliation is blocked until set"},
 		{openbaov1alpha1.ConditionDegraded, metav1.ConditionTrue, ReasonProfileNotSet, "spec.profile is not set; defaults may be inappropriate for production and could lead to insecure deployment"},

@@ -38,6 +38,7 @@ func applyAllConditions(
 
 	desired := portworkload.DesiredReaders(spec.ReadReplicas)
 	set(buildReadReplicasReadyCondition(desired, state))
+	set(state.readerTemplateCondition(cluster, desired))
 	set(buildReadServingAvailableCondition(desired, state))
 	membership := buildRaftMembershipReadyCondition(desired, state)
 	set(membership)
@@ -105,4 +106,21 @@ func computePhase(status *openbaov1alpha1.OpenBaoClusterStatus, state *StatusSta
 		return openbaov1alpha1.ClusterPhaseRunning
 	}
 	return openbaov1alpha1.ClusterPhaseInitializing
+}
+
+func (s *StatusState) readerTemplateCondition(c *openbaov1alpha1.OpenBaoCluster, desired int32) metav1.Condition {
+	condition := metav1.Condition{Type: string(openbaov1alpha1.ConditionReadReplicaTemplateCurrent), Status: metav1.ConditionUnknown, Reason: reasonUnknown, Message: "Waiting to confirm the read-replica publication"}
+	switch {
+	case desired == 0 && s.ReadReplicaReadinessKnown && !s.readersExpected(c):
+		condition.Status, condition.Reason, condition.Message = metav1.ConditionTrue, "ReadReplicasDisabled", "No read replicas remain"
+	case s.readersOnTemplate:
+		condition.Status, condition.Reason, condition.Message = metav1.ConditionTrue, "AllReadReplicasUpdated", "All read replicas use the current Pod template"
+	case s.ReadReplicaStatefulSet != nil:
+		condition.Status, condition.Reason, condition.Message = metav1.ConditionFalse, ReasonRolloutInProgress, "Waiting for the read-replica pool to match the request"
+	}
+	return condition
+}
+
+func (s *StatusState) readersExpected(c *openbaov1alpha1.OpenBaoCluster) bool {
+	return s.readerPoolPresent || portworkload.DesiredReaders(c.Spec.ReadReplicas) > 0 || portworkload.RollingInputsFor(c).ReadReplicas > 0
 }

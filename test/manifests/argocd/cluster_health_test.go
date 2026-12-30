@@ -49,7 +49,7 @@ func checkClusterHealth(t *testing.T, fixture string, cases []clusterHealthCase)
 }
 
 func TestClusterHealthLegacy(t *testing.T) {
-	cases := make([]clusterHealthCase, 0, 12)
+	cases := make([]clusterHealthCase, 0, 13)
 	cases = append(cases,
 		clusterHealthCase{"legacy availability without generation", "Healthy", func(c clusterInput) {
 			delete(c.conditions["Available"], "observedGeneration")
@@ -83,7 +83,7 @@ func TestClusterHealthLegacy(t *testing.T) {
 		}})
 	}
 	for _, name := range []string{"VoterTemplateCurrent", "VoterStorageReady",
-		"ReadReplicaStorageReady", "ReadReplicasRegistered"} {
+		readReplicaTemplateCurrent, "ReadReplicaStorageReady", "ReadReplicasRegistered"} {
 		cases = append(cases, clusterHealthCase{name, "Progressing", func(c clusterInput) {
 			c.status["conditions"] = append(c.status["conditions"].([]any), map[string]any{
 				"type": name, "status": "True", "observedGeneration": 1.0,
@@ -194,7 +194,8 @@ func TestClusterHealthPublishedVoters(t *testing.T) {
 
 func TestClusterHealthRequiresCurrentConditions(t *testing.T) {
 	for _, name := range []string{"Available", "Degraded", "Upgrading", "VoterStorageReady", "VoterTemplateCurrent",
-		"ReadReplicasReady", "ReadReplicasRegistered", "ReadReplicaStorageReady", "ReadServingAvailable"} {
+		readReplicaTemplateCurrent, "ReadReplicasReady", "ReadReplicasRegistered", "ReadReplicaStorageReady",
+		"ReadServingAvailable"} {
 		t.Run(name, func(t *testing.T) {
 			checkClusterHealth(t, "healthy_observed.yaml", []clusterHealthCase{
 				{"absent", "Progressing", func(c clusterInput) { c.conditions[name]["type"] = "Other" }},
@@ -202,7 +203,7 @@ func TestClusterHealthRequiresCurrentConditions(t *testing.T) {
 				{"unstamped", "Progressing", func(c clusterInput) { delete(c.conditions[name], "observedGeneration") }},
 				{"negative", "Progressing", func(c clusterInput) {
 					if name == "Degraded" || name == "Upgrading" {
-						c.conditions[name]["status"] = "Unknown"
+						c.conditions[name]["status"] = conditionUnknown
 					} else {
 						c.conditions[name]["status"] = conditionFalse
 					}
@@ -213,17 +214,38 @@ func TestClusterHealthRequiresCurrentConditions(t *testing.T) {
 }
 
 func TestClusterHealthReaders(t *testing.T) {
-	cases := make([]clusterHealthCase, 0, 11)
+	cases := make([]clusterHealthCase, 0, 15)
 	cases = append(cases,
 		clusterHealthCase{"unobserved", "Progressing", func(c clusterInput) { delete(c.status, "readReplicas") }},
-		clusterHealthCase{"disabled", "Healthy", func(c clusterInput) {
+		clusterHealthCase{"ready and registered on the previous template", "Progressing", func(c clusterInput) {
+			c.spec["readReplicas"].(map[string]any)["template"] = map[string]any{
+				"metadata": map[string]any{"labels": map[string]any{"revision": "next"}},
+			}
+			c.conditions[readReplicaTemplateCurrent]["status"] = conditionFalse
+		}},
+		clusterHealthCase{"disabled and drained", "Healthy", func(c clusterInput) {
 			c.spec["readReplicas"] = map[string]any{"replicas": 0.0}
 			delete(c.status, "readReplicas")
 			c.conditions["ReadServingAvailable"]["status"] = conditionFalse
+			c.conditions[readReplicaTemplateCurrent]["reason"] = "ReadReplicasDisabled"
+		}},
+		clusterHealthCase{"draining to zero", "Progressing", func(c clusterInput) {
+			c.spec["readReplicas"] = map[string]any{"replicas": 0.0}
+			c.conditions[readReplicaTemplateCurrent]["status"] = conditionFalse
+		}},
+		clusterHealthCase{"draining after removal", "Progressing", func(c clusterInput) {
+			delete(c.spec, "readReplicas")
+			delete(c.status, "readReplicas")
+			c.conditions[readReplicaTemplateCurrent]["status"] = conditionFalse
+		}},
+		clusterHealthCase{"unconfirmed drain without a count", "Progressing", func(c clusterInput) {
+			c.spec["readReplicas"] = map[string]any{}
+			delete(c.status, "readReplicas")
+			c.conditions[readReplicaTemplateCurrent]["status"] = conditionUnknown
 		}},
 		clusterHealthCase{"unobserved Autopilot", "Healthy", func(c clusterInput) {
 			delete(c.status["readReplicas"].(map[string]any), "healthyReplicas")
-			c.conditions["ReadReplicasAutopilotHealthy"]["status"] = "Unknown"
+			c.conditions["ReadReplicasAutopilotHealthy"]["status"] = conditionUnknown
 		}},
 		clusterHealthCase{"stale Autopilot", "Healthy", func(c clusterInput) {
 			delete(c.status["readReplicas"].(map[string]any), "healthyReplicas")

@@ -48,7 +48,7 @@ func GatherState(
 	podObserverFactory PodObserverFactory,
 	membershipRuntime MembershipRuntime,
 	cluster *openbaov1alpha1.OpenBaoCluster,
-	voterReader client.Reader,
+	poolReader client.Reader,
 ) (*StatusState, error) {
 	state := &StatusState{}
 
@@ -56,7 +56,8 @@ func GatherState(
 		return nil, err
 	}
 
-	if err := gatherReadReplicaSet(ctx, reader, cluster, state); err != nil {
+	pools := cmp.Or(poolReader, reader)
+	if err := gatherReadReplicaSet(ctx, pools, cluster, state); err != nil {
 		logger.Info("Failed to observe read-replica readiness", "error", err)
 	}
 
@@ -64,12 +65,12 @@ func GatherState(
 		return nil, err
 	}
 
-	gatherReadServingState(ctx, logger, reader, podObserverFactory, cluster, state)
+	gatherReadServingState(ctx, logger, pools, podObserverFactory, cluster, state)
 	gatherRaftMembershipState(ctx, logger, membershipRuntime, cluster, state)
 	gatherReadReplicaAutopilotHealthState(ctx, logger, membershipRuntime, cluster, state)
 
 	// A repeated cache read cannot confirm the publication across a Pod list.
-	voters, err := workload.ObserveServingVoters(ctx, cmp.Or(voterReader, reader), cluster)
+	voters, err := workload.ObserveServingVoters(ctx, pools, cluster)
 	if err != nil {
 		return nil, fmt.Errorf("observe serving voters for %s/%s: %w", cluster.Namespace, cluster.Name, err)
 	}
@@ -168,22 +169,28 @@ func gatherReadReplicaSet(
 	state *StatusState,
 ) error {
 	desired := portworkload.DesiredReaders(cluster.Spec.ReadReplicas)
-	if desired <= 0 {
-		return nil
-	}
+	// A zero request can precede the last reader's removal.
+	state.readerPoolPresent = true
 	key := client.ObjectKey{Namespace: cluster.Namespace, Name: resourceidentity.ReadReplicaStatefulSetName(cluster)}
 	var set appsv1.StatefulSet
 	if err := reader.Get(ctx, key, &set); err != nil {
 		if apierrors.IsNotFound(err) {
+			installed := cluster.Status.Installation()
+			state.readerPoolPresent = installed != nil && installed.Readers != nil
 			state.ReadReplicaReadinessKnown = true
 			return nil
 		}
 		return fmt.Errorf("get read StatefulSet %s: %w", key, err)
 	}
+	// A replacement can be Ready before recovery accepts its identity.
+	if installed := cluster.Status.Installation(); installed != nil && installed.Readers != nil && installed.Readers.StatefulSetUID != string(set.UID) {
+		return nil
+	}
 	if !currentReaderSet(cluster, &set) {
 		return nil
 	}
 	state.ReadReplicaStatefulSet = &set
+	state.readerPoolPresent = set.Status.Replicas > 0 || set.Status.CurrentReplicas > 0 || set.Status.UpdatedReplicas > 0
 	// While the pool drains, a partial total can include readers outside
 	// the request. Only the serving observation can identify those Pods.
 	if set.Status.Replicas <= desired || set.Status.ReadyReplicas == 0 || set.Status.ReadyReplicas == set.Status.Replicas {
@@ -238,12 +245,16 @@ func gatherReadServingState(
 	cluster *openbaov1alpha1.OpenBaoCluster,
 	state *StatusState,
 ) {
-	if cluster == nil || state == nil || podObserverFactory == nil {
+	if cluster == nil || state == nil {
 		return
 	}
 	set := state.ReadReplicaStatefulSet
 	desired := portworkload.DesiredReaders(cluster.Spec.ReadReplicas)
-	if desired <= 0 || set == nil || set.Status.ReadyReplicas == 0 {
+	if desired <= 0 || set == nil {
+		return
+	}
+	candidate := readersOnRequest(cluster, set, desired)
+	if !candidate && (podObserverFactory == nil || set.Status.ReadyReplicas == 0) {
 		return
 	}
 
@@ -258,7 +269,17 @@ func gatherReadServingState(
 	if pods.Continue != "" || ptr.Deref(pods.RemainingItemCount, 0) != 0 {
 		return
 	}
-	ready, complete := readyReaders(set, desired, pods.Items)
+	if !unchangedReadPool(ctx, reader, set) {
+		state.ReadReplicaReadinessKnown = false
+		state.ReadReplicaReadyReplicas = 0
+		state.ReadReplicaStatefulSet = nil
+		return
+	}
+	ready, complete, current := readyReaders(set, desired, pods.Items)
+	state.readersOnTemplate = candidate && current
+	if podObserverFactory == nil || set.Status.ReadyReplicas == 0 {
+		return
+	}
 	state.ReadReplicaReadinessKnown = complete
 	state.ReadReplicaReadyReplicas = 0
 	if complete {
@@ -297,23 +318,45 @@ func observeReaderHealth(
 	return false, observed
 }
 
-func readyReaders(set *appsv1.StatefulSet, desired int32, pods []corev1.Pod) ([]string, bool) {
+// Reader adoption is independent of readiness. A complete rolling update
+// needs both the request generation on the set and the revision on each Pod.
+func readersOnRequest(c *openbaov1alpha1.OpenBaoCluster, set *appsv1.StatefulSet, desired int32) bool {
+	gen, ok := portworkload.RecordedGeneration(c, set)
+	if !ok || gen != c.Generation || set.Status.Replicas != desired || set.Status.UpdatedReplicas != desired ||
+		set.Status.CurrentRevision == "" || set.Status.CurrentRevision != set.Status.UpdateRevision {
+		return false
+	}
+	image := portworkload.OpenBaoContainerImage(&set.Spec.Template.Spec)
+	return image != "" && image == set.Annotations[constants.AnnotationResolvedMainImage]
+}
+
+func unchangedReadPool(ctx context.Context, r client.Reader, set *appsv1.StatefulSet) bool {
+	var live appsv1.StatefulSet
+	return r.Get(ctx, client.ObjectKeyFromObject(set), &live) == nil && live.UID == set.UID && live.ResourceVersion == set.ResourceVersion
+}
+func readyReaders(set *appsv1.StatefulSet, desired int32, pods []corev1.Pod) ([]string, bool, bool) {
+	updated := int32(0)
 	ready := make([]string, 0, len(pods))
 	names := make(map[string]bool)
 	uids := make(map[types.UID]bool)
+	observed := int32(0)
 	for i := range pods {
 		pod := &pods[i]
 		if !currentReaderPod(set, desired, pod) {
 			continue
 		}
 		if names[pod.Name] || uids[pod.UID] {
-			return nil, false
+			return nil, false, false
+		}
+		names[pod.Name], uids[pod.UID] = true, true
+		if portworkload.AtPublishedRevision(set, pod) {
+			updated++
 		}
 		status := workload.PodReadiness(pod)
 		if status != corev1.ConditionTrue && status != corev1.ConditionFalse {
 			continue
 		}
-		names[pod.Name], uids[pod.UID] = true, true
+		observed++
 		if status == corev1.ConditionTrue {
 			ready = append(ready, pod.Name)
 		}
@@ -324,7 +367,7 @@ func readyReaders(set *appsv1.StatefulSet, desired int32, pods []corev1.Pod) ([]
 	other := set.Status.Replicas - expected
 	count := int32(len(ready))
 	consistent := count <= set.Status.ReadyReplicas && count+other >= set.Status.ReadyReplicas
-	return ready, len(names) == int(expected) && consistent
+	return ready, observed == expected && consistent, updated == desired && len(pods) == int(desired)
 }
 
 func currentReaderPod(set *appsv1.StatefulSet, desired int32, pod *corev1.Pod) bool {

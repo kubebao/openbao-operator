@@ -229,6 +229,7 @@ func TestApplyAllConditionsOrder(t *testing.T) {
 		openbaov1alpha1.ConditionStorageConfigured,
 		openbaov1alpha1.ConditionVoterStorageReady,
 		openbaov1alpha1.ConditionReadReplicasReady,
+		openbaov1alpha1.ConditionReadReplicaTemplateCurrent,
 		openbaov1alpha1.ConditionReadServingAvailable,
 		openbaov1alpha1.ConditionRaftMembershipReady,
 		openbaov1alpha1.ConditionReadReplicasAutopilotHealthy,

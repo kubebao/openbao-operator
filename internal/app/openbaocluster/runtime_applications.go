@@ -167,7 +167,7 @@ func NewRuntimeApplications(config RuntimeApplicationsConfig) *Applications {
 		WorkloadPolicy:      DefaultWorkloadResultPolicy(),
 		StatusDependencies: StatusDependencies{
 			Reader:            config.Kubernetes.Client,
-			VoterReader:       config.Kubernetes.APIReader,
+			PoolReader:        config.Kubernetes.APIReader,
 			MembershipRuntime: config.OpenBao.Raft,
 			PodObserverFactory: func(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, podName string) (StatusPodObserver, error) {
 				actions, err := clientForPod(ctx, cluster, podName)

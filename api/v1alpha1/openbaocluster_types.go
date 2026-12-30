@@ -145,6 +145,9 @@ const (
 	// ConditionVoterTemplateCurrent indicates whether all expected active
 	// voters use the published Pod template for the observed generation.
 	ConditionVoterTemplateCurrent ConditionType = "VoterTemplateCurrent"
+	// ConditionReadReplicaTemplateCurrent reports whether all requested
+	// readers run the current Pod template, or the pool has drained.
+	ConditionReadReplicaTemplateCurrent ConditionType = "ReadReplicaTemplateCurrent"
 	// ConditionReadReplicasRegistered compares the observed non-voter count
 	// with the requested read-replica count.
 	ConditionReadReplicasRegistered ConditionType = "ReadReplicasRegistered"

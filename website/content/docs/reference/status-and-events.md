@@ -175,7 +175,7 @@ the restore test recorded under `status.backup.restoreTest`. A successful backup
 | `VoterTemplateCurrent` | All requested voters use the published Pod template. Unknown while publication or adoption cannot be verified. |
 | `TLSReady` | TLS assets required by the selected mode |
 | `ACMEIntegrationReady` | Operator-known ACME reachability and Gateway prerequisites |
-| `ACMECacheReady` | Shared ACME state when the requested, accepted, or Ready voter count exceeds one |
+| `ACMECacheReady` | Shared ACME cache readiness when configured or when multiple voters or any readers can serve challenges |
 | `GatewayIntegrationReady` | Referenced Gateway, GatewayClass, listener, and managed Route attachment |
 | `IngressIntegrationReady` | Managed Ingress prerequisites and load-balancer progress |
 | `APIServerNetworkReady` | Kubernetes API egress configuration in standard NetworkPolicies and the optional Cilium policy; does not probe live connectivity |
@@ -204,6 +204,7 @@ the restore test recorded under `status.backup.restoreTest`. A successful backup
 | `ReadReplicaStorageConfigured` | Read-replica claims use a consistent StorageClass selection |
 | `ReadReplicaStorageReady` | All requested readers meet the same claim checks as voters |
 | `ReadReplicasReady` | Desired read-replica Pods are Ready |
+| `ReadReplicaTemplateCurrent` | All requested readers run the current Pod template. After removal, `True` with reason `ReadReplicasDisabled` confirms that the pool has drained |
 | `ReadServingAvailable` | An observed read replica can serve reads for the validated OpenBao version |
 | `ReadReplicasRegistered` | Raft identifies every requested reader as a non-voter |
 | `RaftMembershipReady` | The same registration check for existing clients. True when no read replicas are requested. |
