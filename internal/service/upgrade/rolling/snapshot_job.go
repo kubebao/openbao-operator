@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	batchv1 "k8s.io/api/batch/v1"
+	"k8s.io/apimachinery/pkg/util/uuid"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
@@ -59,6 +60,9 @@ func (m *Manager) selectSnapshotJob(ctx context.Context, cluster *openbaov1alpha
 // behind completion and the next transition must not use that success again.
 func (m *Manager) bindSnapshot(ctx context.Context, job *batchv1.Job, transition string) error {
 	before := job.DeepCopy()
+	if job.Annotations == nil {
+		job.Annotations = make(map[string]string)
+	}
 	job.Annotations[constants.AnnotationSnapshotTransition] = transition
 	if err := m.client.Patch(ctx, job, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{})); err != nil {
 		return fmt.Errorf("bind pre-upgrade snapshot Job %s: %w", job.Name, err)
@@ -108,16 +112,30 @@ func (m *Manager) backupJobName(cluster *openbaov1alpha1.OpenBaoCluster) string 
 
 // Use the transition, which survives retries, and leave room for a
 // 19-digit generation in the Job name even with a long cluster name.
-func resumedSnapshotPrefix(cluster *openbaov1alpha1.OpenBaoCluster, p *openbaov1alpha1.UpgradeProgress) string {
+func snapshotTransition(cluster *openbaov1alpha1.OpenBaoCluster, p *openbaov1alpha1.UpgradeProgress) string {
 	from, to := cluster.Status.CurrentVersion, cluster.Spec.Version
 	if p != nil {
 		from, to = p.FromVersion, p.TargetVersion
 	}
 	key := sha256.Sum256([]byte(string(cluster.UID) + "\x00" + from + "\x00" + to))
-	return fmt.Sprintf("pre-upgrade-%x-gen", key[:12])
+	return fmt.Sprintf("%x", key[:12])
 }
 
-var resumedSnapshotPattern = regexp.MustCompile("^pre-upgrade-[a-f0-9]{24}-gen")
+func resumedSnapshotPrefix(cluster *openbaov1alpha1.OpenBaoCluster, p *openbaov1alpha1.UpgradeProgress) string {
+	return "pre-upgrade-" + snapshotTransition(cluster, p) + "-gen"
+}
+
+// A default can change across restarts without a new cluster generation.
+// Reserve a unique replacement in status before submitting another Job.
+func (m *Manager) replacementSnapshotName(c *openbaov1alpha1.OpenBaoCluster, previous string) string {
+	if gen, ok := snapshotGeneration(c, previous); ok && gen < c.Generation {
+		return m.backupJobName(c)
+	}
+	nonce := strings.ReplaceAll(string(uuid.NewUUID()), "-", "")[:11]
+	return fmt.Sprintf("pre-%s-%s-gen%d", snapshotTransition(c, c.Status.Upgrade), nonce, c.Generation)
+}
+
+var resumedSnapshotPattern = regexp.MustCompile("^pre-(upgrade-[a-f0-9]{24}|[a-f0-9]{24}-[a-f0-9]{11})-gen")
 
 func snapshotJobPrefix(cluster *openbaov1alpha1.OpenBaoCluster) string {
 	return "pre-upgrade-backup-" + cluster.Name + "-gen"
@@ -126,7 +144,8 @@ func snapshotJobPrefix(cluster *openbaov1alpha1.OpenBaoCluster) string {
 func validSnapshotReceipt(cluster *openbaov1alpha1.OpenBaoCluster, progress *openbaov1alpha1.UpgradeProgress) bool {
 	name := progress.PreUpgradeSnapshotJobName
 	_, ok := snapshotGeneration(cluster, name)
-	return ok && (strings.HasPrefix(name, snapshotJobPrefix(cluster)) || strings.HasPrefix(name, resumedSnapshotPrefix(cluster, progress)))
+	return ok && (strings.HasPrefix(name, snapshotJobPrefix(cluster)) || strings.HasPrefix(name, resumedSnapshotPrefix(cluster, progress)) ||
+		strings.HasPrefix(name, "pre-"+snapshotTransition(cluster, progress)+"-"))
 }
 
 func snapshotGeneration(cluster *openbaov1alpha1.OpenBaoCluster, name string) (int64, bool) {

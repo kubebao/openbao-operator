@@ -11,8 +11,6 @@ import (
 	"github.com/kubebao/openbao-operator/internal/port/initmanager"
 )
 
-const selfInitInputsVolumeName = "self-init-inputs"
-
 func addSelfInitSecretInputs(pod *corev1.PodSpec, inputs []initmanager.SecretInput) {
 	if len(inputs) == 0 {
 		return

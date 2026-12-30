@@ -2,6 +2,7 @@ package rolling
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/go-logr/logr"
@@ -65,6 +66,9 @@ func (m *Manager) ensureUpgradeLock(
 			}
 		}
 		if err := m.releaseIdleUpgradeLock(ctx, logger, cluster); err != nil {
+			if errors.Is(err, errPartitionRetry) {
+				return recon.Result{RequeueAfter: constants.RequeueShort}, true, nil
+			}
 			logger.Error(err, "Failed to release stale upgrade operation lock")
 			return recon.Result{RequeueAfter: constants.RequeueShort}, true, nil
 		}
@@ -80,6 +84,13 @@ func (m *Manager) ensureUpgradeLock(
 }
 
 func (m *Manager) releaseIdleUpgradeLock(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) error {
+	if cluster.Status.RollingPreparation() != nil {
+		if pending, err := m.pendingSnapshot(ctx, cluster); err != nil {
+			return err
+		} else if pending {
+			return errPartitionRetry
+		}
+	}
 	return core.ReleaseUpgradeLockIfHeldWithReader(ctx, m.reader, m.client, logger, cluster)
 }
 

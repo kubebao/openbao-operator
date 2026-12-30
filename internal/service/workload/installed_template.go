@@ -3,12 +3,10 @@ package workload
 import (
 	"context"
 	"fmt"
-	"strings"
 
 	"github.com/go-logr/logr"
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 	appsv1 "k8s.io/api/apps/v1"
-	corev1 "k8s.io/api/core/v1"
 	equality "k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -28,16 +26,7 @@ func (m *Manager) CheckGreenTemplate(ctx context.Context, c *api.OpenBaoCluster,
 		return err
 	}
 	spec := revisionSpec(c, image, initImage, c.Status.BlueGreen.GreenRevision, true)
-	committed := c.Status.BlueGreen.Commitment
-	if committed != nil && committed.GreenTemplateHash != "" {
-		fingerprint, err := portworkload.TemplateFingerprint(&set.Spec.Template)
-		if err != nil {
-			return err
-		}
-		if committed.GreenUID == "" || committed.GreenUID != set.UID || fingerprint != committed.GreenTemplateHash {
-			return fmt.Errorf("the installed Green template changed")
-		}
-	} else if err := m.checkProposedGreen(ctx, c, spec, content, set); err != nil {
+	if err := m.checkGreenIdentity(ctx, c, spec, content, set); err != nil {
 		return err
 	}
 	_, ok, err := m.readMountedConfig(ctx, c, set, configMapNameForSpec(c, spec), func() (string, error) {
@@ -58,7 +47,17 @@ func (m *Manager) CheckGreenTemplate(ctx context.Context, c *api.OpenBaoCluster,
 	return nil
 }
 
-func (m *Manager) checkProposedGreen(ctx context.Context, c *api.OpenBaoCluster, spec StatefulSetSpec, content string, set *appsv1.StatefulSet) error {
+func (m *Manager) checkGreenIdentity(ctx context.Context, c *api.OpenBaoCluster, spec StatefulSetSpec, content string, set *appsv1.StatefulSet) error {
+	if committed := c.Status.BlueGreen.Commitment; committed != nil && committed.GreenTemplateHash != "" {
+		fingerprint, err := portworkload.TemplateFingerprint(&set.Spec.Template)
+		if err != nil {
+			return err
+		}
+		if committed.GreenUID == "" || committed.GreenUID != set.UID || fingerprint != committed.GreenTemplateHash {
+			return fmt.Errorf("the installed Green template changed")
+		}
+		return nil
+	}
 	key, err := m.resolveStaticUnsealSource(ctx, logr.Discard(), c, set, spec)
 	if err != nil {
 		return err
@@ -115,93 +114,5 @@ func matchesInstalledTemplate(c *api.OpenBaoCluster, spec StatefulSetSpec, desir
 	if id := actual.Annotations[constants.AnnotationBootstrapCreationID]; id != "" {
 		expected.Annotations[constants.AnnotationBootstrapCreationID] = id
 	}
-	return equality.Semantic.DeepEqual(storedTemplate(expected), storedTemplate(&actual.Spec.Template))
-}
-
-// These defaults are assigned when Kubernetes stores the StatefulSet.
-// Compare the admitted values of all installation inputs, including fields
-// that normal publication preserves on an existing pool.
-func storedTemplate(template *corev1.PodTemplateSpec) *corev1.PodTemplateSpec {
-	t := template.DeepCopy()
-	s := &t.Spec
-	if s.RestartPolicy == corev1.RestartPolicyAlways {
-		s.RestartPolicy = ""
-	}
-	if s.DNSPolicy == corev1.DNSClusterFirst {
-		s.DNSPolicy = ""
-	}
-	if s.DeprecatedServiceAccount == s.ServiceAccountName {
-		s.DeprecatedServiceAccount = ""
-	}
-	if s.SchedulerName == corev1.DefaultSchedulerName {
-		s.SchedulerName = ""
-	}
-	if ptr.Deref(s.TerminationGracePeriodSeconds, 0) == corev1.DefaultTerminationGracePeriodSeconds {
-		s.TerminationGracePeriodSeconds = nil
-	}
-	normalizeVolumes(s.Volumes)
-	normalizeContainers(s.Containers)
-	normalizeContainers(s.InitContainers)
-	return t
-}
-
-func normalizeVolumes(volumes []corev1.Volume) {
-	for i := range volumes {
-		v := &volumes[i]
-		if v.ConfigMap != nil && ptr.Deref(v.ConfigMap.DefaultMode, 0) == corev1.ConfigMapVolumeSourceDefaultMode {
-			v.ConfigMap.DefaultMode = nil
-		}
-		if v.Projected != nil {
-			v.VolumeSource = defaultedProjectedVolumeSource(v.VolumeSource)
-			for _, item := range v.Projected.Sources {
-				if item.DownwardAPI != nil {
-					for _, file := range item.DownwardAPI.Items {
-						defaultFieldRef(file.FieldRef)
-					}
-				}
-			}
-		}
-	}
-}
-
-func defaultFieldRef(field *corev1.ObjectFieldSelector) {
-	if field != nil && field.APIVersion == "v1" {
-		field.APIVersion = ""
-	}
-}
-
-// The last path component distinguishes a tag from a registry port.
-// An untagged digest does not imply the latest tag.
-func defaultPullPolicy(image string) corev1.PullPolicy {
-	ref, _, digest := strings.Cut(image, "@")
-	_, tag, tagged := strings.Cut(ref[strings.LastIndexByte(ref, '/')+1:], ":")
-	if tag == "latest" || (!tagged && !digest) {
-		return corev1.PullAlways
-	}
-	return corev1.PullIfNotPresent
-}
-
-func normalizeContainers(containers []corev1.Container) {
-	for i := range containers {
-		c := &containers[i]
-		if c.TerminationMessagePath == corev1.TerminationMessagePathDefault {
-			c.TerminationMessagePath = ""
-		}
-		if c.TerminationMessagePolicy == corev1.TerminationMessageReadFile {
-			c.TerminationMessagePolicy = ""
-		}
-		if c.ImagePullPolicy == defaultPullPolicy(c.Image) {
-			c.ImagePullPolicy = ""
-		}
-		for _, env := range c.Env {
-			if env.ValueFrom != nil {
-				defaultFieldRef(env.ValueFrom.FieldRef)
-			}
-		}
-		for _, probe := range []*corev1.Probe{c.StartupProbe, c.LivenessProbe, c.ReadinessProbe} {
-			if probe != nil && probe.SuccessThreshold == 1 {
-				probe.SuccessThreshold = 0
-			}
-		}
-	}
+	return equality.Semantic.DeepEqual(portworkload.StoredTemplate(expected), portworkload.StoredTemplate(&actual.Spec.Template))
 }

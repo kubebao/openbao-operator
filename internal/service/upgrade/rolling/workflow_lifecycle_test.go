@@ -299,7 +299,7 @@ func TestRollingExecutionCheckpointFailurePreventsExecutorEffects(t *testing.T) 
 						IsLeaderFunc:  func(context.Context) (bool, error) { return true, nil },
 					}, nil
 				}, nil).WithAdminOpsStatusMutator(testAdminOpsMutator(c)).WithVoterRolloutGuard(renderingRetryGuard{})
-			next := publishedCandidate(sts)
+			next := publishedCandidate(t, sts)
 			publish := next.Publish
 			next.Publish = func(ctx context.Context, logger logr.Logger, live *openbaov1alpha1.OpenBaoCluster) (recon.Result, error) {
 				require.NotNil(t, live.Status.RollingPreparation())

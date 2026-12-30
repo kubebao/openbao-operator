@@ -30,12 +30,9 @@ func (m *Manager) ensureMinimumSyncDuration(
 	if err != nil {
 		return phaseOutcome{}, true, err
 	}
-	if commit := cluster.Status.BlueGreen.Commitment; commit != nil {
-		minimum, err := syncDuration(commit.MinSyncDuration)
-		if err != nil {
-			return phaseOutcome{}, true, err
-		}
-		minDuration = max(minimum, minDuration)
+	minDuration, err = minimumSyncDuration(minDuration, cluster.Status.BlueGreen.Commitment)
+	if err != nil {
+		return phaseOutcome{}, true, err
 	}
 	if minDuration == 0 {
 		return phaseOutcome{}, false, nil

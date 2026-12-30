@@ -18,6 +18,13 @@ import (
 	"github.com/kubebao/openbao-operator/internal/service/upgrade"
 )
 
+// Keep the quoted field order used by persisted targets, sync Jobs and
+// promotion receipts. A restart must recover the same identities.
+func greenEvidenceHash(fields ...string) string {
+	sum := sha256.Sum256(fmt.Appendf(nil, "%q", fields))
+	return hex.EncodeToString(sum[:])
+}
+
 // Only inputs that affect the Green workload belong to its identity. An
 // approval or a backup schedule change must not replace the target.
 type greenWorkload struct {
@@ -82,9 +89,9 @@ func renderGreen(c *api.OpenBaoCluster, revision, image, initImage string) (gree
 	if err != nil {
 		return greenWorkload{}, fmt.Errorf("identify Green workload: %w", err)
 	}
-	sum := sha256.Sum256(fmt.Appendf(nil, "%q", []string{string(c.UID), c.Status.CurrentVersion, bg.BlueRevision,
-		bg.BlueControllerRevision, revision, config, image, initImage, string(inputs)}))
-	return greenWorkload{config: config, image: image, init: initImage, hash: hex.EncodeToString(sum[:])}, nil
+	hash := greenEvidenceHash(string(c.UID), c.Status.CurrentVersion, bg.BlueRevision,
+		bg.BlueControllerRevision, revision, config, image, initImage, string(inputs))
+	return greenWorkload{config: config, image: image, init: initImage, hash: hash}, nil
 }
 
 func verification(c *api.OpenBaoCluster) api.VerificationConfig {
@@ -108,14 +115,14 @@ func syncDuration(raw string) (time.Duration, error) {
 	return d, nil
 }
 
-func promotionRequirements(c *api.OpenBaoCluster) (time.Duration, string, error) {
-	v := verification(c)
-	d, err := syncDuration(v.MinSyncDuration)
-	if err != nil || v.PrePromotionHook == nil {
-		return d, "", err
+// Waiting and admission enforce the same lower bound, including after
+// a request shortens the configured duration.
+func minimumSyncDuration(requested time.Duration, commit *api.BlueGreenCommitment) (time.Duration, error) {
+	if commit == nil {
+		return requested, nil
 	}
-	hook, err := validationHookSpecHash(v.PrePromotionHook)
-	return d, hook, err
+	minimum, err := syncDuration(commit.MinSyncDuration)
+	return max(requested, minimum), err
 }
 
 func (m *Manager) acceptGreen(logger logr.Logger, c *api.OpenBaoCluster, blue *appsv1.StatefulSet, target greenWorkload) error {
@@ -123,17 +130,13 @@ func (m *Manager) acceptGreen(logger logr.Logger, c *api.OpenBaoCluster, blue *a
 	if !ownedPool(c, blue, bg.BlueRevision) {
 		return fmt.Errorf("cannot accept upgrade without the managed Blue voter pool")
 	}
-	d, hook, err := promotionRequirements(c)
+	commit, err := commitmentWithRequirements(c)
 	if err != nil {
 		return err
 	}
-	auto, limit := rollbackSettings(c.Spec.Upgrade)
-	bg.Commitment = &api.BlueGreenCommitment{
-		BlueUID: blue.UID, TargetHash: target.hash, SnapshotRequired: blueGreenPreUpgradeSnapshotEnabled(c),
-		HookSpecHash: hook, MinSyncDuration: d.String(), MaxJobFailures: limit,
-		RollbackOnJobFailure:        auto.Enabled && auto.OnJobFailure,
-		RollbackOnValidationFailure: auto.Enabled && auto.OnValidationFailure,
-	}
+	commit.BlueUID, commit.TargetHash = blue.UID, target.hash
+	commit.SnapshotRequired = blueGreenPreUpgradeSnapshotEnabled(c)
+	bg.Commitment = &commit
 	m.recordBlueGreenUpgradeStart(logger, c)
 	return nil
 }
@@ -195,26 +198,44 @@ func permittedRollback(c *api.OpenBaoCluster) (api.AutoRollbackConfig, int32) {
 	return auto, limit
 }
 
-// A required check cannot be removed or replaced. While the original
-// snapshot is pending, the accepted requirements can still be strengthened.
-func effectiveRequirements(c *api.OpenBaoCluster) (string, string, error) {
+// Compute the same limits for initial admission and later policy changes.
+// Copy the accepted commitment so checking a new request never changes the
+// operation, the candidate or an existing promotion receipt.
+func commitmentWithRequirements(c *api.OpenBaoCluster) (api.BlueGreenCommitment, error) {
 	bg := c.Status.BlueGreen
-	commit := bg.Commitment
-	duration, hook, err := promotionRequirements(c)
+	var next api.BlueGreenCommitment
+	v := verification(c)
+	d, err := syncDuration(v.MinSyncDuration)
 	if err != nil {
-		return "", "", err
+		return next, err
 	}
-	minimum, err := syncDuration(commit.MinSyncDuration)
+	var hook string
+	if v.PrePromotionHook != nil {
+		hook, err = validationHookSpecHash(v.PrePromotionHook)
+		if err != nil {
+			return next, err
+		}
+	}
+	d, err = minimumSyncDuration(d, bg.Commitment)
 	if err != nil {
-		return "", "", err
+		return next, err
 	}
-	if commit.HookSpecHash != "" && hook != commit.HookSpecHash {
-		return "", "", fmt.Errorf("required Green validation hook changed after admission")
+	if bg.Commitment != nil {
+		next = *bg.Commitment
+		if next.HookSpecHash != "" && hook != next.HookSpecHash {
+			return next, fmt.Errorf("required Green validation hook changed after admission")
+		}
+		if blueGreenPreUpgradeSnapshotEnabled(c) && bg.PreUpgradeSnapshotJobName == "" && bg.Phase != api.PhaseIdle {
+			return next, fmt.Errorf("cannot establish the required pre-upgrade snapshot after Green admission")
+		}
 	}
-	if blueGreenPreUpgradeSnapshotEnabled(c) && bg.PreUpgradeSnapshotJobName == "" && bg.Phase != api.PhaseIdle {
-		return "", "", fmt.Errorf("cannot establish the required pre-upgrade snapshot after Green admission")
-	}
-	return max(minimum, duration).String(), hook, nil
+	auto, limit := permittedRollback(c)
+	next.MaxJobFailures = limit
+	next.RollbackOnJobFailure = auto.Enabled && auto.OnJobFailure
+	next.RollbackOnValidationFailure = auto.Enabled && auto.OnValidationFailure
+	next.HookSpecHash = hook
+	next.MinSyncDuration = d.String()
+	return next, nil
 }
 
 // Persist a stronger requirement before using it.
@@ -223,18 +244,14 @@ func strengthenRequirements(c *api.OpenBaoCluster) (bool, error) {
 	if bg == nil || bg.Commitment == nil || (bg.Phase != api.PhaseIdle && upgrade.RecoveryForPhase(bg.Phase) != upgrade.DiscardCandidate) {
 		return false, nil
 	}
-	commit := bg.Commitment
-	duration, hook, err := effectiveRequirements(c)
+	next, err := commitmentWithRequirements(c)
 	if err != nil {
 		return false, err
 	}
-	previous, manual := *commit, bg.ManualPromotionRequired
-	auto, limit := permittedRollback(c)
-	commit.MaxJobFailures = limit
-	commit.RollbackOnJobFailure = auto.Enabled && auto.OnJobFailure
-	commit.RollbackOnValidationFailure = auto.Enabled && auto.OnValidationFailure
-	commit.HookSpecHash = hook
-	commit.MinSyncDuration = duration
-	bg.ManualPromotionRequired = requiresApproval(c)
-	return previous != *commit || manual != bg.ManualPromotionRequired, nil
+	manual := requiresApproval(c)
+	if next == *bg.Commitment && manual == bg.ManualPromotionRequired {
+		return false, nil
+	}
+	*bg.Commitment, bg.ManualPromotionRequired = next, manual
+	return true, nil
 }

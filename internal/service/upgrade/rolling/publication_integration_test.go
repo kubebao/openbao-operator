@@ -68,10 +68,42 @@ func TestRollingUpgradeRetainsPublishedTemplate(t *testing.T) {
 		testReaderTimeoutRetrySnapshot(t, live, 2)
 	})
 	t.Run("restart during an older controller's late snapshot", func(t *testing.T) {
-		testLateSnapshotRestart(t, live)
+		testLateSnapshotRestart(t, live, false)
+	})
+	t.Run("older checkpoint cannot lose a late snapshot after opt out", func(t *testing.T) {
+		testLateSnapshotRestart(t, live, true)
 	})
 	t.Run("a schedule edit retains a running snapshot but a new destination needs a fresh recovery point", func(t *testing.T) {
 		testRollingSnapshotGeneration(t, live)
+	})
+	t.Run("restart with another default cannot approve the frozen template", func(t *testing.T) {
+		cluster, sts := publishRollingUpgrade(t, live, workload, "changed-default", 3)
+		next := assessedPublication(t, live, workload, cluster, sts)
+		original := next.TargetHash
+		spec := workloadsvc.StatefulSetSpec{
+			Name: sts.Name, Replicas: cluster.Spec.Replicas, Image: cluster.Spec.Image,
+			Pool:               constants.LabelValueOpenBaoWorkloadPoolVoter,
+			InitContainerImage: "example.com/config-init:new",
+		}
+		var err error
+		next.TargetHash, err = workload.RollingTarget(ctx, logger, cluster, sts, spec, "fixture")
+		require.NoError(t, err)
+		require.NotEqual(t, original, next.TargetHash)
+		// The voter template remains under a full partition. The callback
+		// can finish reader work even when it cannot stage the new default.
+		require.ErrorIs(t, workload.EnsureStatefulSet(ctx, logger, cluster, "fixture", spec), portworkload.ErrVoterTemplateRolloutPending)
+		manager := newManager().WithCandidate(next)
+		_, err = manager.acquireUpgradeLock(ctx, logger, cluster, nil, "rolling")
+		require.NoError(t, err)
+		require.NoError(t, manager.acceptPreparation(ctx, cluster))
+		p := cluster.Status.RollingPreparation().DeepCopy()
+		require.NotNil(t, p)
+		require.ErrorIs(t, newManager().WithCandidate(next).startUpgradeExecutionIfNeeded(ctx, logger, cluster, nil, "rolling", ""), errPartitionRetry)
+		require.NoError(t, live.Get(ctx, client.ObjectKeyFromObject(cluster), cluster))
+		require.Nil(t, cluster.Status.Upgrade)
+		require.Equal(t, p, cluster.Status.RollingPreparation())
+		require.NoError(t, live.Get(ctx, client.ObjectKeyFromObject(sts), sts))
+		require.EqualValues(t, 3, *sts.Spec.UpdateStrategy.RollingUpdate.Partition)
 	})
 	t.Run("restore a frozen publication before starting", func(t *testing.T) {
 		cluster, sts := publishRollingUpgrade(t, live, workload, "rolling-upgrade-growth", 1)
@@ -449,7 +481,7 @@ func testReaderTimeoutRetrySnapshot(t *testing.T, live client.WithWatch, partiti
 	require.Equal(t, failed, cluster.Status.Operations.Upgrade.Last, "a late snapshot does not change the previous failure")
 }
 
-func testLateSnapshotRestart(t *testing.T, live client.WithWatch) {
+func testLateSnapshotRestart(t *testing.T, live client.WithWatch, legacy bool) {
 	t.Helper()
 	ctx, logger := t.Context(), logr.Discard()
 	_, _, _, observer := rollingRaftFixture(t, 3)
@@ -458,7 +490,11 @@ func testLateSnapshotRestart(t *testing.T, live client.WithWatch) {
 		return newManagerWithClientFactory(live, live.Scheme(), backup.NewUpgradeStrategyRuntime(live, live.Scheme()), rollingTestClientFactory(), nil).
 			WithVoterRolloutGuard(workload).WithAdminOpsStatusMutator(testAdminOpsMutator(live))
 	}
-	cluster, sts := publishRollingUpgrade(t, live, workload, "late-snapshot", 3)
+	ns := "late-snapshot"
+	if legacy {
+		ns += "-legacy"
+	}
+	cluster, sts := publishRollingUpgrade(t, live, workload, ns, 3)
 	for i := range 3 {
 		createRollingVoter(t, live, cluster, sts, i, oldRaftRevision)
 	}
@@ -466,6 +502,14 @@ func testLateSnapshotRestart(t *testing.T, live client.WithWatch) {
 	require.NoError(t, manager.startUpgradeExecutionIfNeeded(ctx, logger, cluster, nil, "rolling", ""))
 	key := client.ObjectKeyFromObject(cluster)
 	require.NoError(t, live.Get(ctx, key, cluster))
+	if legacy {
+		require.NotNil(t, cluster.Status.Upgrade.StartedAt)
+		cluster.Status.Upgrade.ExecutionID = ""
+		cluster.Status.Upgrade.Inputs = nil
+		seedUpgradeStatus(t, live, cluster)
+		require.NoError(t, live.Get(ctx, key, cluster))
+		require.Empty(t, cluster.Status.Upgrade.ExecutionID)
+	}
 	prior := cluster.Generation
 	cluster.Spec.Upgrade.PreUpgradeSnapshot = true
 	cluster.Spec.Backup = newPreUpgradeSnapshotCluster().Spec.Backup
@@ -501,6 +545,32 @@ func testLateSnapshotRestart(t *testing.T, live client.WithWatch) {
 	require.NoError(t, live.Get(ctx, jobKey, job))
 	require.Equal(t, uid, job.UID)
 	require.Equal(t, resumedSnapshotPrefix(cluster, cluster.Status.Upgrade)+strconv.FormatInt(prior+1, 10), job.Annotations[constants.AnnotationSnapshotTransition])
+	if !legacy {
+		now = metav1.Now()
+		job.Status = batchv1.JobStatus{StartTime: job.Status.StartTime, Failed: 1, Conditions: []batchv1.JobCondition{
+			{Type: batchv1.JobFailureTarget, Status: corev1.ConditionTrue, LastTransitionTime: now},
+			{Type: batchv1.JobFailed, Status: corev1.ConditionTrue, LastTransitionTime: now},
+		}}
+		require.NoError(t, live.Status().Update(ctx, job))
+		_, err = newManager().Reconcile(ctx, logger, cluster)
+		require.ErrorContains(t, err, "failed")
+		require.NoError(t, live.Get(ctx, key, cluster))
+		require.Nil(t, cluster.Status.Upgrade.Failure)
+		cluster.Spec.Upgrade.Requests = &api.UpgradeRequestConfig{Retry: "storage-repaired"}
+		require.NoError(t, live.Update(ctx, cluster))
+		_, err = newManager().Reconcile(ctx, logger, cluster)
+		require.NoError(t, err)
+		require.NoError(t, live.Get(ctx, key, cluster))
+		p := cluster.Status.RollingPreparation()
+		require.NotNil(t, p)
+		require.NotEqual(t, oldName, p.SnapshotJob)
+		require.Equal(t, "storage-repaired", p.SnapshotRetry)
+		oldName = p.SnapshotJob
+		jobKey.Name = oldName
+		require.NoError(t, live.Get(ctx, jobKey, job))
+		require.NotEqual(t, uid, job.UID)
+		require.Equal(t, string(job.UID), p.SnapshotUID)
+	}
 	completeRollingSnapshot(t, live, job)
 	name, ready, err := newManager().prepareRollingSnapshot(ctx, logger, cluster)
 	require.NoError(t, err)
@@ -533,7 +603,7 @@ func assessedPublication(t *testing.T, live client.Client, workload *workloadsvc
 	spec.Name = portworkload.StableVoterStatefulSetName(cluster)
 	spec.Revision = portworkload.StableVoterRevision(cluster)
 	spec.Pool = constants.LabelValueOpenBaoWorkloadPoolVoter
-	next := publishedCandidate(sts.DeepCopy())
+	next := publishedCandidate(t, sts.DeepCopy())
 	next.TargetHash, err = workload.RollingTarget(t.Context(), logr.Discard(), cluster, sts, spec, "fixture")
 	require.NoError(t, err)
 	return next

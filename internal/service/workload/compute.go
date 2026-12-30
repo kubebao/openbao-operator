@@ -13,7 +13,6 @@ import (
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/types"
-	"k8s.io/utils/ptr"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
@@ -125,15 +124,8 @@ func (m *Manager) EnsureStatefulSet(ctx context.Context, logger logr.Logger, clu
 	if err != nil {
 		return err
 	}
-	if spec.RollingTarget != "" {
-		accepted := cluster.Status.RollingPreparation()
-		observed, err := rollingTarget(desired)
-		if err != nil {
-			return err
-		}
-		if accepted == nil || existing == nil || string(existing.UID) != accepted.PoolUID || observed != spec.RollingTarget || observed != accepted.TargetHash {
-			return fmt.Errorf("rolling preparation changed: %w", portworkload.ErrVoterRolloutWaiting)
-		}
+	if err := spec.checkRollingTarget(cluster, existing, desired); err != nil {
+		return err
 	}
 
 	// Protect existing Pods before staging configuration. The requested count
@@ -363,33 +355,13 @@ func StatefulSetAzureWorkloadIdentityRequiresRecreate(cluster *openbaov1alpha1.O
 	desired := azureTokenProjection()
 	desiredMount := desired.mount
 	return !apiequality.Semantic.DeepEqual(
-		defaultedProjectedVolumeSource(existingVolume.VolumeSource),
-		defaultedProjectedVolumeSource(desired.volume.VolumeSource),
+		portworkload.DefaultedProjectedVolumeSource(existingVolume.VolumeSource),
+		portworkload.DefaultedProjectedVolumeSource(desired.volume.VolumeSource),
 	) ||
 		existingMount.MountPath != desiredMount.MountPath ||
 		existingMount.SubPath != desiredMount.SubPath ||
 		existingMount.SubPathExpr != desiredMount.SubPathExpr ||
 		existingMount.ReadOnly != desiredMount.ReadOnly
-}
-
-// defaultedProjectedVolumeSource applies the API server defaults for projected volumes, which
-// the rendered volume leaves unset, so a StatefulSet read back from the API server compares
-// equal to the one the operator renders.
-func defaultedProjectedVolumeSource(source corev1.VolumeSource) corev1.VolumeSource {
-	if source.Projected == nil {
-		return source
-	}
-	source = *source.DeepCopy()
-	if source.Projected.DefaultMode == nil {
-		source.Projected.DefaultMode = ptr.To(corev1.ProjectedVolumeSourceDefaultMode)
-	}
-	for i := range source.Projected.Sources {
-		token := source.Projected.Sources[i].ServiceAccountToken
-		if token != nil && token.ExpirationSeconds == nil {
-			token.ExpirationSeconds = ptr.To(int64(3600))
-		}
-	}
-	return source
 }
 
 // CheckAzureWorkloadIdentityStatefulSet returns ErrAzureWorkloadIdentityStatefulSetRequiresRecreate

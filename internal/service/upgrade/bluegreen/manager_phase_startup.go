@@ -191,16 +191,9 @@ func (m *Manager) prepareGreenStatefulSetImages(ctx context.Context, logger logr
 
 // handlePhaseJoiningMesh joins Green pods to the Raft cluster as non-voters.
 func (m *Manager) handlePhaseJoiningMesh(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) (phaseOutcome, error) {
-	if cluster.Status.BlueGreen == nil {
-		return phaseOutcome{}, fmt.Errorf("blue/green status is nil")
-	}
-
 	step, err := m.runExecutorJobStep(ctx, logger, cluster, ActionJoinGreenNonVoters, "job failure threshold exceeded")
-	if err != nil {
-		return phaseOutcome{}, err
-	}
-	if !step.Completed {
-		return step.Outcome, nil
+	if err != nil || !step.Completed {
+		return step.Outcome, err
 	}
 
 	bg := cluster.Status.BlueGreen

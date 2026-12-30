@@ -2,10 +2,9 @@ package workload
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"testing"
-
-	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 
 	"github.com/stretchr/testify/require"
 	appsv1 "k8s.io/api/apps/v1"
@@ -22,6 +21,8 @@ import (
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceapply"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
+	"github.com/kubebao/openbao-operator/internal/port/initmanager"
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 )
 
 func TestRestoreHeldVoterConfig(t *testing.T) {
@@ -207,6 +208,10 @@ func TestOnDeleteConfigCleanupChecksLiveVoters(t *testing.T) {
 		{name: "different configuration renderer", change: func(p *corev1.Pod) {
 			portworkload.FindContainer(p.Spec.InitContainers, configInitContainerName).Image += "-new"
 		}},
+		{name: "source hash added to an unprojected renderer", change: func(p *corev1.Pod) {
+			renderer := portworkload.FindContainer(p.Spec.InitContainers, configInitContainerName)
+			renderer.Env = append(renderer.Env, corev1.EnvVar{Name: constants.EnvConfigSourceHash, Value: "unexpected-input"})
+		}},
 		{name: "unmounted configuration", change: func(p *corev1.Pod) {
 			portworkload.FindContainer(p.Spec.InitContainers, configInitContainerName).VolumeMounts = nil
 		}},
@@ -298,4 +303,127 @@ func TestCreateRetainsStagedSourcesAndChecksCapacity(t *testing.T) {
 	cm := &corev1.ConfigMap{}
 	require.NoError(t, c.Get(t.Context(), client.ObjectKey{Namespace: cluster.Namespace, Name: name}, cm))
 	require.Equal(t, data, cm.Data)
+}
+
+func publishedRendererPod(t *testing.T) (*appsv1.StatefulSet, *corev1.Pod) {
+	t.Helper()
+	c := newMinimalCluster("bao", "ns")
+	c.Spec.SelfInit = &api.SelfInitConfig{Enabled: true}
+	sts, err := buildStatefulSet(c, "published", false, "", "", "")
+	require.NoError(t, err)
+	bindConfig(nil, sts, resourceidentity.ConfigMapName(c))
+	addSelfInitSecretInputs(&sts.Spec.Template.Spec, []initmanager.SecretInput{{SecretName: "bootstrap", SecretKey: "input", FileName: "input"}})
+	sts.Status.UpdateRevision = "current"
+	pod := newRevisionInferencePod(sts, 0, true)
+	pod.Annotations = sts.Spec.Template.ObjectMeta.DeepCopy().Annotations
+	pod.Labels[appsv1.StatefulSetRevisionLabel] = sts.Status.UpdateRevision
+	require.True(t, portworkload.ReadyWithPublishedConfig(sts, pod))
+	return sts, pod
+}
+
+func TestPublishedRendererEnvironment(t *testing.T) {
+	sts, pod := publishedRendererPod(t)
+	renderer := portworkload.FindContainer(pod.Spec.InitContainers, configInitContainerName)
+	require.NotNil(t, renderer)
+	require.NotNil(t, findEnvVar(renderer.Env, constants.EnvConfigSourceHash))
+	for _, name := range []string{constants.EnvHostname, constants.EnvPodIP} {
+		v := findEnvVar(renderer.Env, name)
+		require.NotNil(t, v)
+		require.NotNil(t, v.ValueFrom)
+		require.NotNil(t, v.ValueFrom.FieldRef)
+		v.ValueFrom.FieldRef.APIVersion = "v1"
+	}
+	renderer.Env = append(renderer.Env, corev1.EnvVar{Name: "INJECTED", Value: "unrelated"})
+	slices.Reverse(renderer.Env)
+	renderer.VolumeMounts = append(renderer.VolumeMounts, corev1.VolumeMount{Name: "injected", MountPath: "/extra"})
+	before := sts.DeepCopy()
+	require.True(t, portworkload.ReadyWithPublishedConfig(sts, pod))
+	require.Equal(t, before, sts, "comparison must not default the stored template")
+	for _, tc := range []struct {
+		name   string
+		change func(*corev1.Container)
+	}{
+		{"wrong hostname field", func(c *corev1.Container) {
+			findEnvVar(c.Env, constants.EnvHostname).ValueFrom.FieldRef.FieldPath = "metadata.namespace"
+		}},
+		{"wrong Pod IP field", func(c *corev1.Container) {
+			findEnvVar(c.Env, constants.EnvPodIP).ValueFrom.FieldRef.FieldPath = "status.hostIP"
+		}},
+		{"wrong field API version", func(c *corev1.Container) {
+			findEnvVar(c.Env, constants.EnvHostname).ValueFrom.FieldRef.APIVersion = "v2"
+		}},
+		{"literal Pod IP", func(c *corev1.Container) {
+			*findEnvVar(c.Env, constants.EnvPodIP) = corev1.EnvVar{Name: constants.EnvPodIP, Value: "127.0.0.1"}
+		}},
+		{"missing hostname", func(c *corev1.Container) {
+			c.Env = slices.DeleteFunc(c.Env, func(v corev1.EnvVar) bool { return v.Name == constants.EnvHostname })
+		}},
+		{"missing hash", func(c *corev1.Container) {
+			c.Env = slices.DeleteFunc(c.Env, func(v corev1.EnvVar) bool { return v.Name == constants.EnvConfigSourceHash })
+		}},
+		{"different hash", func(c *corev1.Container) {
+			findEnvVar(c.Env, constants.EnvConfigSourceHash).Value = computeConfigHash("another configuration")
+		}},
+		{"hash from a field", func(c *corev1.Container) {
+			*findEnvVar(c.Env, constants.EnvConfigSourceHash) = fieldEnv(constants.EnvConfigSourceHash, "metadata.name")
+		}},
+		{"earlier conflicting hash", func(c *corev1.Container) {
+			c.Env = append([]corev1.EnvVar{{Name: constants.EnvConfigSourceHash, Value: "unexpected-input"}}, c.Env...)
+		}},
+		{"later conflicting hostname", func(c *corev1.Container) {
+			c.Env = append(c.Env, corev1.EnvVar{Name: constants.EnvHostname, Value: "unexpected-input"})
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			changed := pod.DeepCopy()
+			tc.change(portworkload.FindContainer(changed.Spec.InitContainers, configInitContainerName))
+			require.False(t, portworkload.ReadyWithPublishedConfig(sts, changed))
+		})
+	}
+}
+
+func TestPublishedRendererConflictingDuplicates(t *testing.T) {
+	sts, pod := publishedRendererPod(t)
+	want := portworkload.FindContainer(sts.Spec.Template.Spec.InitContainers, configInitContainerName)
+	got := portworkload.FindContainer(pod.Spec.InitContainers, configInitContainerName)
+	duplicate := fieldEnv(constants.EnvPodIP, "status.podIP")
+	duplicate.ValueFrom.FieldRef.APIVersion = "v1"
+	got.Env = append(got.Env, duplicate)
+	require.True(t, portworkload.ReadyWithPublishedConfig(sts, pod), "both declarations resolve to the Pod IP")
+	conflict := fieldEnv(constants.EnvPodIP, "status.hostIP")
+	want.Env = append(want.Env, conflict)
+	require.False(t, portworkload.ReadyWithPublishedConfig(sts, pod))
+	got.Env[len(got.Env)-1] = conflict
+	require.False(t, portworkload.ReadyWithPublishedConfig(sts, pod), "matching conflicts are still ambiguous")
+}
+
+func TestPublishedRendererFiles(t *testing.T) {
+	sts, pod := publishedRendererPod(t)
+	for _, tc := range []struct {
+		name   string
+		change func(*corev1.PodSpec)
+	}{
+		{"bootstrap projection", func(spec *corev1.PodSpec) {
+			v, _ := portworkload.FindVolume(spec.Volumes, selfInitInputsVolumeName)
+			v.Projected.Sources[0].Secret.Name = "different-bootstrap-secret"
+		}},
+		{"bootstrap path", func(spec *corev1.PodSpec) {
+			mount, _ := getVolumeMount(portworkload.FindContainer(spec.InitContainers, configInitContainerName).VolumeMounts, selfInitInputsVolumeName)
+			mount.MountPath = "/elsewhere"
+		}},
+		{"wrapper output", func(spec *corev1.PodSpec) {
+			mount, _ := getVolumeMount(portworkload.FindContainer(spec.InitContainers, configInitContainerName).VolumeMounts, utilsVolumeName)
+			mount.MountPath = "/elsewhere"
+		}},
+		{"wrapper input", func(spec *corev1.PodSpec) {
+			mount, _ := getVolumeMount(portworkload.FindContainer(spec.Containers, constants.ContainerBao).VolumeMounts, utilsVolumeName)
+			mount.Name = "unrelated-volume"
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			changed := pod.DeepCopy()
+			tc.change(&changed.Spec)
+			require.False(t, portworkload.ReadyWithPublishedConfig(sts, changed))
+		})
+	}
 }

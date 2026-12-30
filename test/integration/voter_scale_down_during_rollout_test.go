@@ -217,7 +217,9 @@ func reconcilePreparedPools(deps app.InfraDependencies, cluster *api.OpenBaoClus
 	if err != nil || next.Publish == nil {
 		return err
 	}
-	_, err = next.Publish(ctx, logr.Discard(), cluster)
+	accepted := cluster.DeepCopy()
+	accepted.Status.SetRollingPreparation(&api.RollingPreparation{PoolUID: string(next.Voters.UID), TargetHash: next.TargetHash})
+	_, err = next.Publish(ctx, logr.Discard(), accepted)
 	return err
 }
 

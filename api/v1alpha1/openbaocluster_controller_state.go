@@ -45,6 +45,10 @@ type RollingPreparation struct {
 	// SnapshotUID binds observations to one instance of the reserved Job.
 	// +optional
 	SnapshotUID string `json:"snapshotUID,omitempty"`
+	// SnapshotRetry identifies the retry request in effect when the operator
+	// reserved this Job. A failed Job needs a different request to try again.
+	// +optional
+	SnapshotRetry string `json:"snapshotRetry,omitempty"`
 	// SnapshotStopping prevents a cancelled Job from authorizing the rollout
 	// even if the request changes back before the worker exits.
 	// +optional

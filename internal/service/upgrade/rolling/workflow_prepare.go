@@ -180,6 +180,34 @@ func (m *Manager) publishedVotersForStart(ctx context.Context, cluster *openbaov
 	return sts, replicas, err
 }
 
+// A deferred update can leave an earlier template behind the same full
+// partition. Bind the execution only after checking what Kubernetes stored.
+func (m *Manager) startingExecutionID(c *openbaov1alpha1.OpenBaoCluster, sts *appsv1.StatefulSet, snapshotJob string) (string, error) {
+	var id string
+	if p := c.Status.RollingPreparation(); p != nil {
+		target, err := portworkload.RollingTarget(sts)
+		if err != nil {
+			return "", err
+		}
+		if string(sts.UID) != p.PoolUID || target != p.TargetHash {
+			return "", fmt.Errorf("%w: published voter pool differs from the accepted target", errPartitionRetry)
+		}
+		if p.Attempt == "" || snapshotJob != p.SnapshotJob || snapshotJob != "" && (!p.SnapshotComplete || p.SnapshotUID == "" || p.SnapshotStopping) {
+			return "", rollingAttemptChanged()
+		}
+		id = p.Attempt
+	} else {
+		id = string(uuid.NewUUID())
+	}
+	if *sts.Spec.Replicas > 1 {
+		id = m.newRollingPublicationID(sts, c, id)
+		if id == "" {
+			return "", operatorerrors.WrapTransientClusterState(fmt.Errorf("%w: waiting for the published voter upgrade template", errPartitionRetry))
+		}
+	}
+	return id, nil
+}
+
 func (m *Manager) startUpgradeExecutionIfNeeded(
 	ctx context.Context,
 	logger logr.Logger,
@@ -195,18 +223,9 @@ func (m *Manager) startUpgradeExecutionIfNeeded(
 		return err
 	}
 	inputs := attemptInputs(cluster, replicas)
-	executionID := string(uuid.NewUUID())
-	if p := cluster.Status.RollingPreparation(); p != nil {
-		if string(sts.UID) != p.PoolUID || snapshotJob != p.SnapshotJob || snapshotJob != "" && !p.SnapshotComplete {
-			return rollingAttemptChanged()
-		}
-		executionID = p.Attempt
-	}
-	if replicas > 1 {
-		executionID = m.newRollingPublicationID(sts, cluster, executionID)
-		if executionID == "" {
-			return operatorerrors.WrapTransientClusterState(fmt.Errorf("%w: waiting for the published voter upgrade template", errPartitionRetry))
-		}
+	executionID, err := m.startingExecutionID(cluster, sts, snapshotJob)
+	if err != nil {
+		return err
 	}
 	fromVersion, toVersion := cluster.Status.CurrentVersion, cluster.Spec.Version
 	logger.Info("Initializing upgrade", "from", fromVersion, "to", toVersion, "replicas", replicas)

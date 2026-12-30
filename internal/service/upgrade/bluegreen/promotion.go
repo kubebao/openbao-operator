@@ -1,8 +1,6 @@
 package bluegreen
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"fmt"
 	"strings"
 
@@ -29,8 +27,8 @@ func withdrawOffer(bg *api.BlueGreenStatus) {
 // Keep it with the decision so a restart can verify the accepted checks after
 // the Job expires without running synchronization again.
 func promotionBinding(commit *api.BlueGreenCommitment, jobUID types.UID) string {
-	sum := sha256.Sum256(fmt.Appendf(nil, "%q", []string{commit.SyncBinding, commit.HookSpecHash, commit.MinSyncDuration, string(jobUID)}))
-	return hex.EncodeToString(sum[:]) + "/" + string(jobUID)
+	uid := string(jobUID)
+	return greenEvidenceHash(commit.SyncBinding, commit.HookSpecHash, commit.MinSyncDuration, uid) + "/" + uid
 }
 
 // A handled token can mean rejection. Only an accepted decision paired with
@@ -38,22 +36,21 @@ func promotionBinding(commit *api.BlueGreenCommitment, jobUID types.UID) string 
 func (m *Manager) decideSyncPromotion(logger logr.Logger, c *api.OpenBaoCluster, binding string, jobUID types.UID) (phaseOutcome, error) {
 	bg := c.Status.BlueGreen
 	request := upgrade.PendingRequests(c).Promote
+	approved := !requiresApproval(c)
+	var published string
 	if commit := bg.Commitment; commit != nil {
 		if binding == "" || binding != commit.SyncBinding || jobUID == "" {
 			return phaseOutcome{}, fmt.Errorf("missing candidate evidence for promotion")
 		}
 		binding = promotionBinding(commit, jobUID)
-	}
-	published := upgrade.PublishedPromotion(c, binding)
-	approved := !requiresApproval(c)
-	if accepted := bg.Commitment; accepted != nil {
+		published = upgrade.PublishedPromotion(c, binding)
 		switch {
 		case approved:
-			accepted.Promotion = &api.BlueGreenPromotion{ID: "auto-" + bg.OperationID, Binding: binding, Accepted: true}
+			commit.Promotion = &api.BlueGreenPromotion{ID: "auto-" + bg.OperationID, Binding: binding, Accepted: true}
 		case published == "":
-			accepted.Promotion = &api.BlueGreenPromotion{ID: upgrade.PromotionPrefix + string(uuid.NewUUID()), Binding: binding}
+			commit.Promotion = &api.BlueGreenPromotion{ID: upgrade.PromotionPrefix + string(uuid.NewUUID()), Binding: binding}
 		case request == published:
-			accepted.Promotion.Accepted = true
+			commit.Promotion.Accepted = true
 			approved = true
 		}
 	} else if request != "" && !strings.HasPrefix(request, upgrade.PromotionPrefix) {

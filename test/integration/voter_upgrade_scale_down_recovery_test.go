@@ -83,6 +83,17 @@ func TestVoterUpgradeHoldsPublicationForSnapshot(t *testing.T) {
 		return next
 	}
 	stale := prepare()
+	for _, p := range []*api.RollingPreparation{
+		nil,
+		{PoolUID: string(stale.Voters.UID), TargetHash: "different-workload"},
+		{PoolUID: "different-pool", TargetHash: stale.TargetHash},
+	} {
+		current := f.cluster.DeepCopy()
+		current.Status.SetRollingPreparation(p)
+		_, err := stale.Publish(ctx, logr.Discard(), current)
+		require.ErrorIs(t, err, portworkload.ErrVoterRolloutWaiting)
+		requireUnchanged()
+	}
 	f.cluster.Spec.Replicas = 5
 	require.NoError(t, k8sClient.Update(ctx, f.cluster))
 	result, err := stale.Publish(ctx, logr.Discard(), f.cluster)

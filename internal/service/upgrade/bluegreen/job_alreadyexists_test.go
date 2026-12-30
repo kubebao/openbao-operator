@@ -73,9 +73,8 @@ func TestEnsureJob_CreateAlreadyExists(t *testing.T) {
 	assert.False(t, result.Failed)
 }
 
-func TestGetJobStatusRejectsForeignSucceededJob(t *testing.T) {
-	scheme := runtime.NewScheme()
-	require.NoError(t, batchv1.AddToScheme(scheme))
+func TestEnsureJobRejectsForeignSucceededJob(t *testing.T) {
+	scheme := newBlueGreenTestScheme(t)
 
 	cluster := &openbaov1alpha1.OpenBaoCluster{ObjectMeta: metav1.ObjectMeta{
 		Name:      "test-cluster",
@@ -89,9 +88,33 @@ func TestGetJobStatusRejectsForeignSucceededJob(t *testing.T) {
 		},
 		Status: batchv1.JobStatus{Succeeded: 1},
 	}
-	k8sClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(foreignJob).Build()
-
-	result, err := getJobStatus(context.Background(), k8sClient, cluster, foreignJob.Name)
-	require.Nil(t, result)
-	assert.ErrorContains(t, err, "requires managed controller owner OpenBaoCluster")
+	for _, tc := range []struct {
+		name string
+		race bool
+	}{
+		{name: "already present"},
+		{name: "appears during creation", race: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			builder := fake.NewClientBuilder().WithScheme(scheme)
+			if tc.race {
+				builder.WithInterceptorFuncs(interceptor.Funcs{Create: func(ctx context.Context, live client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+					require.NoError(t, live.Create(ctx, foreignJob.DeepCopy()))
+					return live.Create(ctx, obj, opts...)
+				}})
+			} else {
+				builder.WithObjects(foreignJob.DeepCopy())
+			}
+			m := &Manager{client: builder.Build(), scheme: scheme}
+			result, err := m.ensureJob(t.Context(), logr.Discard(), cluster, foreignJob.Name, func(name string) (*batchv1.Job, error) {
+				require.True(t, tc.race, "a foreign Job must block preparation")
+				return &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: cluster.Namespace}}, nil
+			})
+			require.Nil(t, result)
+			require.ErrorContains(t, err, "requires managed controller owner OpenBaoCluster")
+			if tc.race {
+				require.ErrorContains(t, err, "collided with an untrusted existing Job")
+			}
+		})
+	}
 }

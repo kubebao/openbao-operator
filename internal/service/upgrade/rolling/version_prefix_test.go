@@ -117,7 +117,7 @@ func TestVersionPrefixSnapshotHandoff(t *testing.T) {
 			plan, err := workloadsvc.NewManager(c, scheme, "").AssessVoters(t.Context(), cluster, sts, spec)
 			require.NoError(t, err)
 			if plan.Upgrade() {
-				manager = manager.WithCandidate(publishedCandidate(sts))
+				manager = manager.WithCandidate(publishedCandidate(t, sts))
 			}
 			_, err = manager.Reconcile(t.Context(), logr.Discard(), cluster)
 			require.NoError(t, err)
@@ -159,7 +159,7 @@ func resumeAfterPrefixSnapshotExpiry(t *testing.T, c client.WithWatch, cluster *
 		if cluster.Status.Upgrade == nil {
 			sts := &appsv1.StatefulSet{}
 			require.NoError(t, c.Get(ctx, client.ObjectKey{Namespace: cluster.Namespace, Name: portworkload.StableVoterStatefulSetName(cluster)}, sts))
-			manager = manager.WithCandidate(publishedCandidate(sts))
+			manager = manager.WithCandidate(publishedCandidate(t, sts))
 		}
 		_, err := manager.Reconcile(ctx, logr.Discard(), cluster)
 		require.NoError(t, err)

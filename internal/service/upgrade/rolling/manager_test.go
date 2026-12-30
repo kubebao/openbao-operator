@@ -34,8 +34,11 @@ import (
 )
 
 // publishedCandidate models a verified template already held at its partition.
-func publishedCandidate(sts *appsv1.StatefulSet) *portworkload.UpgradeCandidate {
-	return &portworkload.UpgradeCandidate{Voters: sts, TargetHash: "candidate", Publish: func(context.Context, logr.Logger, *openbaov1alpha1.OpenBaoCluster) (recon.Result, error) {
+func publishedCandidate(t *testing.T, sts *appsv1.StatefulSet) *portworkload.UpgradeCandidate {
+	t.Helper()
+	target, err := portworkload.RollingTarget(sts)
+	require.NoError(t, err)
+	return &portworkload.UpgradeCandidate{Voters: sts, TargetHash: target, Publish: func(context.Context, logr.Logger, *openbaov1alpha1.OpenBaoCluster) (recon.Result, error) {
 		return recon.Result{}, nil
 	}}
 }
@@ -1144,8 +1147,8 @@ func TestReconcile_ReleasesUpgradeLockOnValidationFailureBeforeStart(t *testing.
 				WithStatusSubresource(&openbaov1alpha1.OpenBaoCluster{}).
 				WithObjects(cluster).
 				Build()
-			sts := &appsv1.StatefulSet{Status: appsv1.StatefulSetStatus{CurrentRevision: "a", UpdateRevision: "b"}}
-			mgr := NewManager(k8sClient, scheme, nil, portopenbao.ClientConfig{}, nil, "").WithCandidate(publishedCandidate(sts))
+			sts := &appsv1.StatefulSet{Spec: appsv1.StatefulSetSpec{Replicas: &cluster.Spec.Replicas}, Status: appsv1.StatefulSetStatus{CurrentRevision: "a", UpdateRevision: "b"}}
+			mgr := NewManager(k8sClient, scheme, nil, portopenbao.ClientConfig{}, nil, "").WithCandidate(publishedCandidate(t, sts))
 
 			_, err := mgr.Reconcile(context.Background(), testLogger(), cluster)
 			if err == nil || !strings.Contains(err.Error(), tt.wantErrSubstr) {

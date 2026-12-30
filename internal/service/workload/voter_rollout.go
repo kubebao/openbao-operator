@@ -133,15 +133,22 @@ func (m *Manager) RollingTarget(ctx context.Context, logger logr.Logger, c *open
 	if err != nil {
 		return "", err
 	}
-	return rollingTarget(desired)
+	return portworkload.RollingTarget(desired)
 }
 
-func rollingTarget(desired *appsv1.StatefulSet) (string, error) {
-	digest, err := portworkload.TemplateFingerprint(&desired.Spec.Template)
-	if err != nil {
-		return "", err
+func (spec StatefulSetSpec) checkRollingTarget(cluster *openbaov1alpha1.OpenBaoCluster, existing, desired *appsv1.StatefulSet) error {
+	if spec.RollingTarget == "" {
+		return nil
 	}
-	return fmt.Sprintf("v1:%d:%s", *desired.Spec.Replicas, digest), nil
+	accepted := cluster.Status.RollingPreparation()
+	observed, err := portworkload.RollingTarget(desired)
+	if err != nil {
+		return err
+	}
+	if accepted == nil || existing == nil || string(existing.UID) != accepted.PoolUID || observed != spec.RollingTarget || observed != accepted.TargetHash {
+		return fmt.Errorf("rolling preparation changed: %w", portworkload.ErrVoterRolloutWaiting)
+	}
+	return nil
 }
 
 func (m *Manager) prepareVoterPublication(

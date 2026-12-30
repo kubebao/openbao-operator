@@ -2,8 +2,6 @@ package bluegreen
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"fmt"
 	"slices"
 
@@ -89,7 +87,7 @@ func (m *Manager) observeDeployment(ctx context.Context, c *api.OpenBaoCluster, 
 		}
 		commit.GreenUID, commit.GreenTemplateHash = set.UID, fingerprint
 	}
-	if !portworkload.CurrentReplicasReady(set) || set.Status.UpdateRevision == "" || set.Status.UpdateRevision != set.Status.CurrentRevision {
+	if !greenRevisionReady(set) {
 		return requeueAfterOutcome(constants.RequeueShort), true, nil
 	}
 	if commit.GreenControllerRevision == "" {
@@ -155,6 +153,11 @@ func matchesGreen(c *api.OpenBaoCluster, set *appsv1.StatefulSet) bool {
 		portworkload.OpenBaoContainerImage(&set.Spec.Template.Spec) == bg.GreenImage
 }
 
+func greenRevisionReady(set *appsv1.StatefulSet) bool {
+	return set.Status.UpdateRevision != "" && set.Status.UpdateRevision == set.Status.CurrentRevision &&
+		portworkload.CurrentReplicasReady(set)
+}
+
 // Bind synchronization to the deployed workload and its Pod identities.
 // Strengthening validation for the same Pods does not replace the workload.
 func candidateBinding(c *api.OpenBaoCluster, set *appsv1.StatefulSet, pods []corev1.Pod) (string, error) {
@@ -163,21 +166,19 @@ func candidateBinding(c *api.OpenBaoCluster, set *appsv1.StatefulSet, pods []cor
 	if !matchesGreen(c, set) || set.UID != commit.GreenUID {
 		return "", fmt.Errorf("deployed Green workload no longer matches the accepted upgrade")
 	}
-	revision := set.Status.UpdateRevision
-	if revision == "" || revision != set.Status.CurrentRevision || !portworkload.CurrentReplicasReady(set) ||
-		len(pods) != int(bg.GreenReplicas) {
+	if !greenRevisionReady(set) || len(pods) != int(bg.GreenReplicas) {
 		return "", nil
 	}
-	if revision != commit.GreenControllerRevision {
+	if set.Status.UpdateRevision != commit.GreenControllerRevision {
 		return "", fmt.Errorf("the Green controller revision changed after admission")
 	}
 	ids, ok := readyCandidatePods(set, pods)
 	if !ok {
 		return "", nil
 	}
-	digest := sha256.Sum256(fmt.Appendf(nil, "%q", append(ids, string(c.UID), bg.OperationID,
-		string(commit.BlueUID), string(set.UID), bg.GreenRevision, revision, commit.TargetHash, commit.GreenTemplateHash)))
-	return hex.EncodeToString(digest[:]), nil
+	ids = append(ids, string(c.UID), bg.OperationID, string(commit.BlueUID), string(set.UID),
+		bg.GreenRevision, commit.GreenControllerRevision, commit.TargetHash, commit.GreenTemplateHash)
+	return greenEvidenceHash(ids...), nil
 }
 
 func readyCandidatePods(set *appsv1.StatefulSet, pods []corev1.Pod) ([]string, bool) {
@@ -216,11 +217,12 @@ func (m *Manager) verifyPromotion(ctx context.Context, c *api.OpenBaoCluster) er
 		return err
 	}
 	commit := bg.Commitment
-	duration, hook, err := effectiveRequirements(c)
+	next, err := commitmentWithRequirements(c)
 	if err != nil {
 		return err
 	}
-	if duration != commit.MinSyncDuration || hook != commit.HookSpecHash || requiresApproval(c) && !bg.ManualPromotionRequired {
+	if next.MinSyncDuration != commit.MinSyncDuration || next.HookSpecHash != commit.HookSpecHash ||
+		requiresApproval(c) != bg.ManualPromotionRequired {
 		return fmt.Errorf("the Green promotion requirements changed since acceptance")
 	}
 	return m.checkSyncCandidate(ctx, c)

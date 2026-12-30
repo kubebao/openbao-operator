@@ -56,6 +56,11 @@ func decideUpgrade(cluster *openbaov1alpha1.OpenBaoCluster) upgradeDecision {
 	default:
 		decision.action = upgradeWaitForRetry
 	}
+	// A snapshot can fail independently of an otherwise active rollout.
+	// Do not discard a retry before its replacement reservation commits.
+	if p := cluster.Status.RollingPreparation(); p != nil && p.SnapshotJob != "" && p.SnapshotRetry != retry && !p.SnapshotComplete {
+		return decision
+	}
 	if decision.retryRequest == "" {
 		decision.acknowledgements.Retry = retry
 	}

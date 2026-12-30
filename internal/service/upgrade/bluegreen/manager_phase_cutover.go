@@ -32,11 +32,8 @@ func (m *Manager) handlePhaseSyncing(ctx context.Context, logger logr.Logger, cl
 	}
 
 	step, err := m.runExecutorJobStep(ctx, logger, cluster, ActionWaitGreenSynced, "job failure threshold exceeded")
-	if err != nil {
-		return phaseOutcome{}, err
-	}
-	if !step.Completed {
-		return step.Outcome, nil
+	if err != nil || !step.Completed {
+		return step.Outcome, err
 	}
 
 	// A Pod can be replaced while we observe the successful sync Job.
@@ -57,16 +54,9 @@ func (m *Manager) handlePhaseSyncing(ctx context.Context, logger logr.Logger, cl
 
 // handlePhasePromoting promotes Green nodes to voters.
 func (m *Manager) handlePhasePromoting(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) (phaseOutcome, error) {
-	if cluster.Status.BlueGreen == nil {
-		return phaseOutcome{}, fmt.Errorf("blue/green status is nil")
-	}
-
 	step, err := m.runExecutorJobStep(ctx, logger, cluster, ActionPromoteGreenVoters, "promotion job failure threshold exceeded")
-	if err != nil {
-		return phaseOutcome{}, err
-	}
-	if !step.Completed {
-		return step.Outcome, nil
+	if err != nil || !step.Completed {
+		return step.Outcome, err
 	}
 
 	return advance(openbaov1alpha1.PhaseDemotingBlue), nil
@@ -88,11 +78,8 @@ func (m *Manager) handlePhaseDemotingBlue(ctx context.Context, logger logr.Logge
 	}
 
 	step, err := m.runExecutorJobStep(ctx, logger, cluster, ActionDemoteBlueNonVotersStepDown, "demotion job failure threshold exceeded")
-	if err != nil {
-		return phaseOutcome{}, err
-	}
-	if !step.Completed {
-		return step.Outcome, nil
+	if err != nil || !step.Completed {
+		return step.Outcome, err
 	}
 
 	if outcome, waiting, err := m.waitForGreenLeaderAfterBlueDemotion(ctx, logger, cluster); waiting || err != nil {

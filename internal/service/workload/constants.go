@@ -11,7 +11,8 @@ const (
 	configRenderedVolumeName = constants.VolumeConfigRendered
 	unsealVolumeName         = constants.VolumeUnseal
 	tmpVolumeName            = "tmp"
-	utilsVolumeName          = "utils"
+	utilsVolumeName          = constants.VolumeUtils
+	selfInitInputsVolumeName = constants.VolumeSelfInitInputs
 	acmeCacheVolumeName      = "acme-cache"
 	kubeAPIAccessVolumeName  = "kube-api-access"
 	configInitContainerName  = constants.ContainerConfigInit

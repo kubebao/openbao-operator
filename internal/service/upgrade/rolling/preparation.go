@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"time"
 
 	"github.com/go-logr/logr"
 	batchv1 "k8s.io/api/batch/v1"
@@ -15,6 +16,7 @@ import (
 	"github.com/kubebao/openbao-operator/internal/platform/resourceownership"
 	"github.com/kubebao/openbao-operator/internal/port/adminops"
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
+	"github.com/kubebao/openbao-operator/internal/service/upgrade"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade/core"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade/snapshot"
 )
@@ -37,8 +39,24 @@ func (m *Manager) acceptPreparation(ctx context.Context, c *api.OpenBaoCluster) 
 			return rollingAttemptChanged()
 		}
 		p = p.DeepCopy()
+		if p.TargetHash != candidate.TargetHash && p.SnapshotJob == "" {
+			p.Attempt = string(uuid.NewUUID())
+			p.TargetHash = candidate.TargetHash
+		}
 	}
 	return m.reservePreparation(ctx, c, p)
+}
+
+// Earlier versions identified the execution only by its start time.
+func snapshotAttempt(progress *api.UpgradeProgress) string {
+	if progress.ExecutionID == "" && progress.StartedAt != nil {
+		return "started-" + progress.StartedAt.UTC().Format(time.RFC3339Nano)
+	}
+	return progress.ExecutionID
+}
+
+func snapshotBelongsTo(p *api.RollingPreparation, progress *api.UpgradeProgress) bool {
+	return p.Attempt != "" && p.Attempt == snapshotAttempt(progress) && p.FromVersion == progress.FromVersion && p.TargetVersion == progress.TargetVersion
 }
 
 // A snapshot requested after publication still belongs to the accepted
@@ -46,48 +64,54 @@ func (m *Manager) acceptPreparation(ctx context.Context, c *api.OpenBaoCluster) 
 func (m *Manager) acceptLateSnapshot(ctx context.Context, c *api.OpenBaoCluster) error {
 	progress := c.Status.Upgrade
 	if p := c.Status.RollingPreparation(); p != nil {
-		if p.Attempt != progress.ExecutionID || p.TargetVersion != progress.TargetVersion || p.SnapshotJob == "" {
+		if !snapshotBelongsTo(p, progress) || p.SnapshotJob == "" {
 			return rollingAttemptChanged()
 		}
 		return nil
 	}
-	if progress.ExecutionID == "" || progress.PreUpgradeSnapshotJobName != "" || c.Spec.Upgrade == nil || !c.Spec.Upgrade.PreUpgradeSnapshot {
+	id := snapshotAttempt(progress)
+	if id == "" || progress.PreUpgradeSnapshotJobName != "" || c.Spec.Upgrade == nil || !c.Spec.Upgrade.PreUpgradeSnapshot {
 		return nil
 	}
-	held, err := m.snapshotBeforeFirstRelease(ctx, c)
-	if err != nil || !held {
+	sts, err := m.snapshotSource(ctx, c)
+	if err != nil || sts == nil {
 		return err
 	}
-	sts, _, err := m.getVoterRolloutStatefulSet(ctx, c)
-	if err != nil {
-		return err
-	}
-	target, err := portworkload.TemplateFingerprint(&sts.Spec.Template)
+	target, err := portworkload.RollingTarget(sts)
 	if err != nil {
 		return err
 	}
 	return m.reservePreparation(ctx, c, &api.RollingPreparation{
-		Attempt: progress.ExecutionID, FromVersion: progress.FromVersion, TargetVersion: progress.TargetVersion,
+		Attempt: id, FromVersion: progress.FromVersion, TargetVersion: progress.TargetVersion,
 		PoolUID: string(sts.UID), TargetHash: target,
 	})
 }
 
-func (m *Manager) confirmLateSnapshot(ctx context.Context, c *api.OpenBaoCluster, p *api.RollingPreparation) error {
-	if p.Attempt != c.Status.Upgrade.ExecutionID || p.TargetVersion != c.Status.Upgrade.TargetVersion {
-		return rollingAttemptChanged()
+// Only a failed rollout can stage a correction after publication. Require
+// the same voter pool and proof that no voter has been released.
+func (m *Manager) snapshotTarget(ctx context.Context, c *api.OpenBaoCluster, p *api.RollingPreparation) (string, error) {
+	progress := c.Status.Upgrade
+	if progress == nil {
+		if next := m.candidate; next != nil && next.TargetHash != "" {
+			return next.TargetHash, nil
+		}
+		return p.TargetHash, nil
 	}
-	sts, _, err := m.getVoterRolloutStatefulSet(ctx, c)
+	if !snapshotBelongsTo(p, progress) {
+		return "", rollingAttemptChanged()
+	}
+	sts, err := m.snapshotSource(ctx, c)
 	if err != nil {
-		return err
+		return "", err
 	}
-	target, err := portworkload.TemplateFingerprint(&sts.Spec.Template)
-	if err != nil {
-		return err
+	if sts == nil || string(sts.UID) != p.PoolUID {
+		return "", rollingAttemptChanged()
 	}
-	if target != p.TargetHash || string(sts.UID) != p.PoolUID {
-		return rollingAttemptChanged()
+	target, err := portworkload.RollingTarget(sts)
+	if err == nil && target != p.TargetHash && progress.Failure == nil {
+		return "", rollingAttemptChanged()
 	}
-	return nil
+	return target, err
 }
 
 func (m *Manager) reservePreparation(ctx context.Context, c *api.OpenBaoCluster, p *api.RollingPreparation) error {
@@ -97,6 +121,7 @@ func (m *Manager) reservePreparation(ctx context.Context, c *api.OpenBaoCluster,
 			return err
 		}
 		p.SnapshotJob = name
+		p.SnapshotRetry = upgrade.Requests(c).Retry
 		p.SnapshotPolicy, err = recoveryPolicy(c.Spec.Backup)
 		if err != nil {
 			return err
@@ -124,7 +149,7 @@ func recoveryPolicy(backup *api.BackupSchedule) (string, error) {
 }
 
 func matchesPreparation(p *api.RollingPreparation, c *api.OpenBaoCluster, candidate *portworkload.UpgradeCandidate) bool {
-	return p.FromVersion == c.Status.CurrentVersion && p.TargetVersion == c.Spec.Version && p.PoolUID == string(candidate.Voters.UID) && p.TargetHash == candidate.TargetHash
+	return p.FromVersion == c.Status.CurrentVersion && p.TargetVersion == c.Spec.Version && p.PoolUID == string(candidate.Voters.UID)
 }
 
 func (m *Manager) savePreparation(ctx context.Context, c *api.OpenBaoCluster, next *api.RollingPreparation) error {
@@ -178,11 +203,12 @@ func (m *Manager) keepPreparedSnapshot(ctx context.Context, c *api.OpenBaoCluste
 	if err != nil {
 		return false, err
 	}
-	if !p.SnapshotStopping && (policy == "" || policy == p.SnapshotPolicy) {
-		return true, nil
+	target, err := m.snapshotTarget(ctx, c, p)
+	if err != nil {
+		return false, err
 	}
-	if p.SnapshotJob == m.backupJobName(c) {
-		return false, rollingAttemptChanged()
+	if !p.SnapshotStopping && target == p.TargetHash && (policy == "" || policy == p.SnapshotPolicy) {
+		return true, nil
 	}
 	if !p.SnapshotComplete {
 		pending, err := m.stopPreparedSnapshot(ctx, c, p)
@@ -190,13 +216,19 @@ func (m *Manager) keepPreparedSnapshot(ctx context.Context, c *api.OpenBaoCluste
 			return false, err
 		}
 	}
+	return true, m.replaceSnapshot(ctx, c, p, target, policy)
+}
+
+func (m *Manager) replaceSnapshot(ctx context.Context, c *api.OpenBaoCluster, p *api.RollingPreparation, target, policy string) error {
 	next := *p
-	next.SnapshotJob, next.SnapshotPolicy = m.backupJobName(c), policy
-	next.SnapshotUID, next.SnapshotComplete, next.SnapshotStopping = "", false, false
-	if err := m.savePreparation(ctx, c, &next); err != nil {
-		return false, err
+	if target != p.TargetHash && c.Status.Upgrade == nil {
+		next.Attempt = string(uuid.NewUUID())
 	}
-	return true, nil
+	next.TargetHash = target
+	next.SnapshotRetry = upgrade.Requests(c).Retry
+	next.SnapshotJob, next.SnapshotPolicy = m.replacementSnapshotName(c, p.SnapshotJob), policy
+	next.SnapshotUID, next.SnapshotComplete, next.SnapshotStopping = "", false, false
+	return m.savePreparation(ctx, c, &next)
 }
 
 func (m *Manager) stopPreparedSnapshot(ctx context.Context, c *api.OpenBaoCluster, p *api.RollingPreparation) (bool, error) {
@@ -224,6 +256,11 @@ func (m *Manager) saveSnapshotObservation(ctx context.Context, c *api.OpenBaoClu
 	next := *p
 	next.SnapshotUID = string(job.UID)
 	next.SnapshotComplete = complete
+	// A retry received while the worker is running cannot be reused if
+	// that worker later fails. Removing the request cannot reset it.
+	if retry := upgrade.Requests(c).Retry; retry != "" {
+		next.SnapshotRetry = retry
+	}
 	return m.savePreparation(ctx, c, &next)
 }
 
@@ -235,7 +272,7 @@ func (m *Manager) superseded(c *api.OpenBaoCluster, p *api.RollingPreparation) b
 	if next == nil {
 		return false
 	}
-	return next.Serving && p.FromVersion == c.Spec.Version || next.TargetHash != "" && next.TargetHash != p.TargetHash
+	return next.Serving && p.FromVersion == c.Spec.Version
 }
 
 // Withdraw only before any activation. A separate pass must reassess the

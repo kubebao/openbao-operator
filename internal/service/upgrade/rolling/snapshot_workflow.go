@@ -27,11 +27,6 @@ func (m *Manager) prepareRollingSnapshot(
 	ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster,
 ) (string, bool, error) {
 	if p := cluster.Status.RollingPreparation(); p != nil && p.SnapshotJob != "" {
-		if cluster.Status.Upgrade != nil {
-			if err := m.confirmLateSnapshot(ctx, cluster, p); err != nil {
-				return "", false, err
-			}
-		}
 		keep, err := m.keepPreparedSnapshot(ctx, cluster, p)
 		if err != nil || !keep {
 			return "", false, err
@@ -81,6 +76,16 @@ func (m *Manager) reconcileRollingSnapshotJob(ctx context.Context, logger logr.L
 	if job == nil {
 		return "", false, m.createPreUpgradeBackupJob(ctx, logger, cluster, name)
 	}
+	if p := cluster.Status.RollingPreparation(); p != nil && snapshot.JobStateFromBatchJob(job) == snapshot.JobStateFailed {
+		if retry := upgrade.PendingRequests(cluster).Retry; retry != "" && retry != p.SnapshotRetry {
+			// A new request can retry storage after the Job exhausts its own
+			// attempts. Persist its name and request together before creating it.
+			if err := m.replaceSnapshot(ctx, cluster, p, p.TargetHash, p.SnapshotPolicy); err != nil {
+				return "", false, err
+			}
+			return "", false, m.createPreUpgradeBackupJob(ctx, logger, cluster, cluster.Status.RollingPreparation().SnapshotJob)
+		}
+	}
 	ready, err := m.reconcileExistingPreUpgradeBackupJob(ctx, logger, cluster, job)
 	if err == nil {
 		err = m.saveSnapshotObservation(ctx, cluster, job, ready)
@@ -129,7 +134,7 @@ func (m *Manager) recordResumedSnapshot(ctx context.Context, cluster *openbaov1a
 			if err := confirmRollingStart(cluster, obj); err != nil {
 				return err
 			}
-			if p.Attempt != progress.ExecutionID || p.SnapshotJob != name || !p.SnapshotComplete || p.SnapshotUID == "" {
+			if !snapshotBelongsTo(p, progress) || p.SnapshotJob != name || !p.SnapshotComplete || p.SnapshotStopping || p.SnapshotUID == "" {
 				return rollingAttemptChanged()
 			}
 			obj.Status.SetRollingPreparation(nil)
@@ -153,14 +158,28 @@ func (m *Manager) recordResumedSnapshot(ctx context.Context, cluster *openbaov1a
 // A full checkpoint can outlive a partition change. Check the live voters
 // when retry preparation has already replaced the partition with OnDelete.
 func (m *Manager) snapshotBeforeFirstRelease(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster) (bool, error) {
-	progress := cluster.Status.Upgrade
+	sts, err := m.snapshotSource(ctx, cluster)
+	return sts != nil, err
+}
+
+func (m *Manager) snapshotSource(ctx context.Context, c *openbaov1alpha1.OpenBaoCluster) (*appsv1.StatefulSet, error) {
+	progress := c.Status.Upgrade
 	if progress.CurrentPartition == 0 || len(progress.CompletedPods) != 0 {
-		return false, nil
+		return nil, nil
 	}
-	sts, replicas, err := m.getVoterRolloutStatefulSet(ctx, cluster)
+	sts, replicas, err := m.getVoterRolloutStatefulSet(ctx, c)
 	if err != nil {
-		return false, err
+		return nil, err
 	}
+	held, err := m.snapshotHeld(ctx, c, sts, replicas)
+	if !held || err != nil {
+		return nil, err
+	}
+	return sts, nil
+}
+
+func (m *Manager) snapshotHeld(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, sts *appsv1.StatefulSet, replicas int32) (bool, error) {
+	progress := cluster.Status.Upgrade
 	if sts.DeletionTimestamp != nil ||
 		!resourceownership.HasExactControllerOwnerReference(sts, cluster, openbaov1alpha1.GroupVersion.WithKind("OpenBaoCluster")) ||
 		progress.CurrentPartition < 0 || progress.CurrentPartition > replicas {

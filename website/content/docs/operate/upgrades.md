@@ -107,7 +107,8 @@ the rollout, even if it reports success or you restore the original destination.
 Check the cluster events for the Job name. The usual name is
 `pre-upgrade-backup-<cluster>-gen<generation>`. If you enable snapshots after publication but before
 the first voter replacement, the operator can use `pre-upgrade-<id>-gen<generation>` to distinguish
-two upgrades at the same generation. It continues to watch the original Job across controller restarts.
+two upgrades at the same generation. If the target changes at the same generation, the operator
+reserves a different Job name for the replacement. It continues to watch the reserved Job across restarts.
 After a voter replacement, a new snapshot cannot capture the original cluster.
 
 ### Recover a failed rolling snapshot
@@ -121,12 +122,13 @@ the retry count. Keep the Job until the operator records its outcome. Deleting t
 another Job with the same name can block the upgrade.
 
 - If you correct the backup destination before publication, wait for a new snapshot Job.
-- If you repaired an external dependency, check `status.upgrade`. If it is absent and all voters
-  still run the original image, restore the original version and image in the spec. Wait for the
-  original workload to settle and the operation lock to clear. Then
-  [request the upgrade again](#request-the-version-change). The operator creates a new Job.
-- If `status.upgrade` already identifies a rolling attempt, keep the accepted target. Check the
-  [rolling recovery procedure](#recover-a-held-rolling-failure) before changing any inputs.
+- If you repaired an external dependency, set `spec.upgrade.requests.retry` to a new value.
+  Wait for the replacement Job to succeed. A schedule change or the previous retry value cannot
+  restart a failed snapshot.
+- If you want to withdraw the upgrade before publication, restore the original version and image.
+  Wait for the original workload to settle and the operation lock to clear.
+- If `status.upgrade` already identifies a rolling attempt, keep the accepted target. Follow the
+  [rolling recovery procedure](#recover-a-held-rolling-failure) if the upgrade itself also failed.
 
 ## Change strategies on an existing cluster
 

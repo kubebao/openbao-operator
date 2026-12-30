@@ -17,6 +17,7 @@ import (
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 )
 
 func azureKeyVaultCluster(name string, workloadIdentity bool) *openbaov1alpha1.OpenBaoCluster {
@@ -80,7 +81,7 @@ func TestStatefulSetAzureWorkloadIdentityRequiresRecreate(t *testing.T) {
 	apiServerDefaulted := withTokenProjection(func(volume *corev1.Volume, _ *corev1.VolumeMount) {
 		volume.Projected.DefaultMode = ptr.To(corev1.ProjectedVolumeSourceDefaultMode)
 	})
-	if !reflect.DeepEqual(storedTemplate(&withIdentity.Spec.Template), storedTemplate(&apiServerDefaulted.Spec.Template)) {
+	if !reflect.DeepEqual(portworkload.StoredTemplate(&withIdentity.Spec.Template), portworkload.StoredTemplate(&apiServerDefaulted.Spec.Template)) {
 		t.Error("the projected token volume default must preserve the installation identity")
 	}
 	otherAudience := withTokenProjection(func(volume *corev1.Volume, _ *corev1.VolumeMount) {

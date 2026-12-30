@@ -10,7 +10,6 @@ import (
 	"github.com/go-logr/logr"
 	batchv1 "k8s.io/api/batch/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
@@ -47,11 +46,25 @@ func (m *Manager) ensureJob(
 	if build == nil {
 		return nil, fmt.Errorf("build function is required")
 	}
-	reader := m.executionReader()
-	result, err := getJobStatus(ctx, reader, cluster, jobName)
-	if err != nil || result.Exists {
-		return result, err
+	if cluster == nil {
+		return nil, fmt.Errorf("cluster is required")
 	}
+	if jobName == "" {
+		return nil, fmt.Errorf("jobName is required")
+	}
+	reader := m.executionReader()
+	key := client.ObjectKey{Namespace: cluster.Namespace, Name: jobName}
+	read := func(action string) (*batchv1.Job, error) {
+		return opslifecycle.ReadManagedJob(ctx, reader, key, cluster, openbaov1alpha1.GroupVersion.WithKind("OpenBaoCluster"), action)
+	}
+	job, err := read("observe blue-green upgrade")
+	if err == nil {
+		return jobResultFromJob(job), nil
+	}
+	if !apierrors.IsNotFound(err) {
+		return nil, fmt.Errorf("failed to get Job %s/%s: %w", cluster.Namespace, jobName, err)
+	}
+
 	built, err := build(jobName)
 	if err != nil {
 		return nil, err
@@ -70,14 +83,7 @@ func (m *Manager) ensureJob(
 	if !apierrors.IsAlreadyExists(err) {
 		return nil, fmt.Errorf("failed to create Job %s/%s: %w", cluster.Namespace, jobName, err)
 	}
-	existing, err := opslifecycle.ReadManagedJob(
-		ctx,
-		reader,
-		types.NamespacedName{Namespace: cluster.Namespace, Name: jobName},
-		cluster,
-		openbaov1alpha1.GroupVersion.WithKind("OpenBaoCluster"),
-		"use existing blue-green upgrade",
-	)
+	existing, err := read("use existing blue-green upgrade")
 	if err != nil {
 		return nil, fmt.Errorf("job create collided with an untrusted existing Job: %w", err)
 	}
@@ -86,55 +92,16 @@ func (m *Manager) ensureJob(
 }
 
 func jobResultFromJob(job *batchv1.Job) *JobResult {
-	jobName := job.Name
-	if kube.JobSucceeded(job) {
-		return &JobResult{
-			Name:      jobName,
-			Exists:    true,
-			Succeeded: true,
-		}
+	result := &JobResult{Name: job.Name, Exists: true}
+	switch {
+	case kube.JobSucceeded(job):
+		result.Succeeded = true
+	case kube.JobFailed(job):
+		result.Failed = true
+	default:
+		result.Running = true
 	}
-
-	if kube.JobFailed(job) {
-		return &JobResult{
-			Name:   jobName,
-			Exists: true,
-			Failed: true,
-		}
-	}
-
-	return &JobResult{
-		Name:    jobName,
-		Exists:  true,
-		Running: true,
-	}
-}
-
-func getJobStatus(ctx context.Context, reader client.Reader, cluster *openbaov1alpha1.OpenBaoCluster, jobName string) (*JobResult, error) {
-	if cluster == nil {
-		return nil, fmt.Errorf("cluster is required")
-	}
-	if jobName == "" {
-		return nil, fmt.Errorf("jobName is required")
-	}
-
-	jobKey := types.NamespacedName{Namespace: cluster.Namespace, Name: jobName}
-	job, err := opslifecycle.ReadManagedJob(
-		ctx,
-		reader,
-		jobKey,
-		cluster,
-		openbaov1alpha1.GroupVersion.WithKind("OpenBaoCluster"),
-		"observe blue-green upgrade",
-	)
-	if err != nil {
-		if apierrors.IsNotFound(err) {
-			return &JobResult{Name: jobName, Exists: false}, nil
-		}
-		return nil, fmt.Errorf("failed to get Job %s/%s: %w", cluster.Namespace, jobName, err)
-	}
-
-	return jobResultFromJob(job), nil
+	return result
 }
 
 func preUpgradeSnapshotJobName(cluster *openbaov1alpha1.OpenBaoCluster) string {

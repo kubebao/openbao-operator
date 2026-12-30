@@ -7,13 +7,17 @@ import (
 
 	"github.com/go-logr/logr"
 	"github.com/stretchr/testify/require"
+	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	api "github.com/kubebao/openbao-operator/api/v1alpha1"
+	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	recon "github.com/kubebao/openbao-operator/internal/platform/reconcile"
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
+	"github.com/kubebao/openbao-operator/internal/service/upgrade"
 )
 
 func TestRollingPreparationProtectsPublication(t *testing.T) {
@@ -36,7 +40,7 @@ func TestRollingPreparationProtectsPublication(t *testing.T) {
 				job.Status = batchv1.JobStatus{Conditions: []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}}}
 			}
 			mgr := readySnapshotManager(c, sts, job)
-			next := publishedCandidate(sts)
+			next := publishedCandidate(t, sts)
 			publishes := 0
 			next.Publish = func(context.Context, logr.Logger, *api.OpenBaoCluster) (recon.Result, error) {
 				publishes++
@@ -94,7 +98,7 @@ func TestRollingPreparationWithdrawal(t *testing.T) {
 			ctx := t.Context()
 			read := func() { require.NoError(t, m.reader.Get(ctx, client.ObjectKeyFromObject(c), c)) }
 			read()
-			_, err := m.WithCandidate(publishedCandidate(sts)).Reconcile(ctx, testLogger(), c)
+			_, err := m.WithCandidate(publishedCandidate(t, sts)).Reconcile(ctx, testLogger(), c)
 			require.NoError(t, err)
 			read()
 			before := c.Status.RollingPreparation().DeepCopy()
@@ -104,7 +108,7 @@ func TestRollingPreparationWithdrawal(t *testing.T) {
 			c.Spec.Version = c.Status.CurrentVersion
 			if tc.newTarget {
 				c.Spec.Version = "2.4.5"
-				m = m.WithCandidate(publishedCandidate(sts))
+				m = m.WithCandidate(publishedCandidate(t, sts))
 			}
 			c.Generation++
 			require.NoError(t, m.client.Update(ctx, c))
@@ -140,6 +144,197 @@ func TestRollingPreparationWithdrawal(t *testing.T) {
 			require.Nil(t, c.Status.OperationLock)
 			require.Nil(t, c.Status.RollingPreparation())
 			require.Nil(t, c.Status.Upgrade, "settling an old recovery point cannot start another upgrade")
+		})
+	}
+}
+
+// A restart can change defaults without changing the generation. Replacing
+// a preparation must not spend the previous Job's result on a new target.
+func TestRollingPreparationNewTargetAtSameGeneration(t *testing.T) {
+	for _, terminal := range []batchv1.JobConditionType{batchv1.JobComplete, batchv1.JobFailed} {
+		t.Run(string(terminal), func(t *testing.T) {
+			c := newPreUpgradeSnapshotCluster()
+			c.Generation = 7
+			sts := servingSnapshotVoters(c)
+			sts.OwnerReferences = []metav1.OwnerReference{*metav1.NewControllerRef(c, api.GroupVersion.WithKind("OpenBaoCluster"))}
+			sts.Status.Replicas, sts.Status.CurrentReplicas = c.Spec.Replicas, c.Spec.Replicas
+			job := newPreUpgradeSnapshotJob(c, batchv1.JobStatus{Active: 1})
+			job.Name = snapshotJobPrefix(c) + "7"
+			m := readySnapshotManager(c, sts, job)
+			next := publishedCandidate(t, sts)
+			next.Publish = func(context.Context, logr.Logger, *api.OpenBaoCluster) (recon.Result, error) {
+				t.Fatal("cancelled snapshot authorized publication")
+				return recon.Result{}, nil
+			}
+			ctx := t.Context()
+			read := func() { require.NoError(t, m.reader.Get(ctx, client.ObjectKeyFromObject(c), c)) }
+			reconcile := func() {
+				t.Helper()
+				read()
+				_, err := m.WithCandidate(next).Reconcile(ctx, testLogger(), c)
+				require.NoError(t, err)
+				read()
+			}
+			reconcile()
+			next.TargetHash = "updated-default"
+			reconcile()
+			require.NoError(t, m.reader.Get(ctx, client.ObjectKeyFromObject(job), job))
+			require.NotNil(t, job.Spec.ActiveDeadlineSeconds)
+			job.Status = batchv1.JobStatus{Conditions: []batchv1.JobCondition{{Type: terminal, Status: corev1.ConditionTrue}}}
+			require.NoError(t, m.client.Status().Update(ctx, job))
+			reconcile()
+			reconcile()
+			p := c.Status.RollingPreparation()
+			require.NotNil(t, p)
+			require.NotEqual(t, job.Name, p.SnapshotJob)
+			require.False(t, p.SnapshotComplete)
+			require.NoError(t, m.reader.Get(ctx, client.ObjectKey{Namespace: c.Namespace, Name: p.SnapshotJob}, &batchv1.Job{}))
+		})
+	}
+}
+
+func lateRecovery(t *testing.T, failed, legacy bool) (*Manager, *api.OpenBaoCluster, *appsv1.StatefulSet, *batchv1.Job) {
+	t.Helper()
+	c := newPreUpgradeSnapshotCluster()
+	c.Generation = 2
+	c.Spec.Profile = api.ProfileDevelopment
+	now := metav1.Now()
+	progress := &api.UpgradeProgress{ExecutionID: "accepted", FromVersion: c.Status.CurrentVersion, TargetVersion: c.Spec.Version, CurrentPartition: 3, StartedAt: &now}
+	if legacy {
+		progress.ExecutionID = ""
+	}
+	if failed {
+		progress.Failure = &api.ControllerErrorStatus{Reason: upgrade.ReasonStepDownTimeout}
+		c.Spec.Upgrade.Requests = &api.UpgradeRequestConfig{Retry: "corrected"}
+	}
+	c.Status.Upgrade = progress
+	sts := snapshotVoters(c, 3)
+	image := constants.GetOpenBaoImage(c.Spec.Version)
+	sts.Annotations[constants.AnnotationResolvedMainImage] = image
+	sts.Spec.Template.Spec.Containers = []corev1.Container{{Name: constants.ContainerBao, Image: image}}
+	sts.Status.CurrentRevision, sts.Status.UpdateRevision = oldRaftRevision, updatedRaftRevision
+	m := newPreUpgradeSnapshotManager(withoutUpgradeStatus(c), retrySnapshotVoters(c, sts)...)
+	m.WithAdminOpsStatusMutator(testAdminOpsMutator(m.client))
+	seedUpgradeStatus(t, m.client, c)
+	ctx := t.Context()
+	_, err := m.acquireUpgradeLock(ctx, testLogger(), c, nil, "rolling")
+	require.NoError(t, err)
+	require.NoError(t, m.acceptLateSnapshot(ctx, c))
+	_, ready, err := m.prepareRollingSnapshot(ctx, testLogger(), c)
+	require.NoError(t, err)
+	require.False(t, ready)
+	job := &batchv1.Job{}
+	require.NoError(t, m.client.Get(ctx, client.ObjectKey{Namespace: c.Namespace, Name: m.backupJobName(c)}, job))
+	require.NoError(t, m.client.Get(ctx, client.ObjectKeyFromObject(sts), sts))
+	require.NoError(t, m.client.Get(ctx, client.ObjectKeyFromObject(c), c))
+	return m, c, sts, job
+}
+
+func TestRollingPreparationLegacySnapshot(t *testing.T) {
+	ctx := t.Context()
+	m, c, _, job := lateRecovery(t, false, true)
+	c.Generation++
+	c.Spec.Upgrade.PreUpgradeSnapshot = false
+	require.NoError(t, m.client.Update(ctx, c))
+	require.NoError(t, m.acceptLateSnapshot(ctx, c))
+	_, ready, err := m.prepareRollingSnapshot(ctx, testLogger(), c)
+	require.NoError(t, err)
+	require.False(t, ready)
+	require.NotNil(t, c.Status.RollingPreparation())
+	require.Equal(t, job.Name, c.Status.RollingPreparation().SnapshotJob)
+}
+
+func TestRollingPreparationWithdrawRetry(t *testing.T) {
+	ctx := t.Context()
+	m, c, _, job := lateRecovery(t, true, false)
+	c.Generation++
+	c.Spec.Upgrade.Requests = nil
+	require.NoError(t, m.client.Update(ctx, c))
+	_, err := m.Reconcile(ctx, testLogger(), c)
+	require.NoError(t, err)
+	require.NoError(t, m.client.Get(ctx, client.ObjectKeyFromObject(c), c))
+	require.NotNil(t, c.Status.OperationLock)
+	require.NotNil(t, c.Status.RollingPreparation())
+	require.NoError(t, m.client.Get(ctx, client.ObjectKeyFromObject(job), job))
+	job.Status = batchv1.JobStatus{Conditions: []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}}}
+	require.NoError(t, m.client.Status().Update(ctx, job))
+	_, err = m.Reconcile(ctx, testLogger(), c)
+	require.NoError(t, err)
+	require.NoError(t, m.client.Get(ctx, client.ObjectKeyFromObject(c), c))
+	require.Nil(t, c.Status.OperationLock)
+	require.NotNil(t, c.Status.Upgrade.Failure)
+}
+
+func TestRollingPreparationAnotherCorrection(t *testing.T) {
+	ctx := t.Context()
+	m, c, sts, job := lateRecovery(t, true, false)
+	// Workload stages a second correction before the first voter moves.
+	c.Generation++
+	c.Spec.Image = "mirror.example/bao:2.4.4"
+	require.NoError(t, m.client.Update(ctx, c))
+	before := sts.DeepCopy()
+	sts.Spec.Template.Spec.Containers[0].Image = c.Spec.Image
+	sts.Spec.UpdateStrategy = appsv1.StatefulSetUpdateStrategy{Type: appsv1.OnDeleteStatefulSetStrategyType}
+	sts.Annotations[constants.AnnotationVoterRetryHold] = voterRetryHoldValue
+	portworkload.RecordVoterRetryPartition(c, before, sts)
+	require.NoError(t, m.client.Update(ctx, sts))
+	reconcile := func() {
+		t.Helper()
+		_, err := m.Reconcile(ctx, testLogger(), c)
+		require.NoError(t, err)
+		require.NoError(t, m.client.Get(ctx, client.ObjectKeyFromObject(c), c))
+	}
+	reconcile()
+	require.NoError(t, m.client.Get(ctx, client.ObjectKeyFromObject(job), job))
+	require.NotNil(t, job.Spec.ActiveDeadlineSeconds)
+	job.Status = batchv1.JobStatus{Conditions: []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}}}
+	require.NoError(t, m.client.Status().Update(ctx, job))
+	reconcile()
+	p := c.Status.RollingPreparation()
+	require.NotNil(t, p)
+	require.NotEqual(t, job.Name, p.SnapshotJob)
+	require.False(t, p.SnapshotComplete)
+	require.Empty(t, c.Status.Upgrade.PreUpgradeSnapshotJobName)
+	require.NoError(t, m.client.Get(ctx, client.ObjectKey{Namespace: c.Namespace, Name: p.SnapshotJob}, &batchv1.Job{}))
+}
+
+func TestRollingPreparationRetryFailedSnapshot(t *testing.T) {
+	for _, failed := range []bool{false, true} {
+		t.Run(map[bool]string{true: "failed upgrade", false: "running upgrade"}[failed], func(t *testing.T) {
+			ctx := t.Context()
+			m, c, _, job := lateRecovery(t, failed, false)
+			reconcile := func() error {
+				t.Helper()
+				err := m.acceptLateSnapshot(ctx, c)
+				if err == nil {
+					_, _, err = m.prepareRollingSnapshot(ctx, testLogger(), c)
+				}
+				require.NoError(t, m.client.Get(ctx, client.ObjectKeyFromObject(c), c))
+				return err
+			}
+			c.Spec.Upgrade.Requests = &api.UpgradeRequestConfig{Retry: "before-failure"}
+			c.Generation++
+			require.NoError(t, m.client.Update(ctx, c))
+			require.NoError(t, reconcile())
+			require.NoError(t, m.client.Get(ctx, client.ObjectKeyFromObject(job), job))
+			job.Status = batchv1.JobStatus{Conditions: []batchv1.JobCondition{{Type: batchv1.JobFailed, Status: corev1.ConditionTrue}}}
+			require.NoError(t, m.client.Status().Update(ctx, job))
+			require.ErrorContains(t, reconcile(), "failed")
+			c.Generation++
+			c.Spec.Backup.Schedule = "0 1 * * *"
+			require.NoError(t, m.client.Update(ctx, c))
+			require.ErrorContains(t, reconcile(), "failed")
+			c.Generation++
+			c.Spec.Upgrade.Requests = &api.UpgradeRequestConfig{Retry: "storage-restored"}
+			require.NoError(t, m.client.Update(ctx, c))
+			require.NoError(t, reconcile())
+			p := c.Status.RollingPreparation()
+			require.NotNil(t, p)
+			require.NotEqual(t, job.Name, p.SnapshotJob)
+			require.False(t, p.SnapshotComplete)
+			require.NoError(t, m.client.Get(ctx, client.ObjectKey{Namespace: c.Namespace, Name: p.SnapshotJob}, job))
+			require.NoError(t, reconcile())
+			require.Equal(t, job.Name, c.Status.RollingPreparation().SnapshotJob)
 		})
 	}
 }

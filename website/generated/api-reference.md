@@ -2280,6 +2280,7 @@ _Appears in:_
 | `snapshotJob` _string_ | SnapshotJob reserves the required recovery point before submission. |  | Optional: \{\} <br /> |
 | `snapshotPolicy` _string_ | SnapshotPolicy identifies the requested backup inputs without the<br />schedule or retention of periodic backups. |  | Optional: \{\} <br /> |
 | `snapshotUID` _string_ | SnapshotUID binds observations to one instance of the reserved Job. |  | Optional: \{\} <br /> |
+| `snapshotRetry` _string_ | SnapshotRetry identifies the retry request in effect when the operator<br />reserved this Job. A failed Job needs a different request to try again. |  | Optional: \{\} <br /> |
 | `snapshotStopping` _boolean_ | SnapshotStopping prevents a cancelled Job from authorizing the rollout<br />even if the request changes back before the worker exits. |  | Optional: \{\} <br /> |
 | `snapshotComplete` _boolean_ | SnapshotComplete records success independently of Job retention. |  | Optional: \{\} <br /> |
 
@@ -3089,7 +3090,7 @@ _Appears in:_
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
-| `retry` _string_ | Retry requests another attempt after a failed rolling upgrade or a<br />completed blue/green rollback. For blue/green, set a new value after<br />rollback finishes. A value present at completion cannot start a retry.<br />For an older rolling attempt without an execution ID, a new value also permits<br />deletion of a matching step-down Job without checking its creation time.<br />During a target change or completion, the request only authorizes cleanup.<br />Use a non-empty value that differs from status.upgradeRequests.lastHandledRetry,<br />such as an RFC3339 timestamp. |  | MinLength: 1 <br />Optional: \{\} <br /> |
+| `retry` _string_ | Retry requests another attempt after a failed rolling upgrade, a<br />failed rolling snapshot or a completed blue/green rollback. For a<br />failed snapshot, correct the cause and set a new value. The operator<br />keeps the original upgrade target and reserves a new snapshot Job.<br />For blue/green, set a new value after<br />rollback finishes. A value present at completion cannot start a retry.<br />For an older rolling attempt without an execution ID, a new value also permits<br />deletion of a matching step-down Job without checking its creation time.<br />During a target change or completion, the request only authorizes cleanup.<br />Use a non-empty value that differs from status.upgradeRequests.lastHandledRetry,<br />such as an RFC3339 timestamp. |  | MinLength: 1 <br />Optional: \{\} <br /> |
 | `promote` _string_ | Promote approves the current blue/green candidate. Copy the ID from<br />status.operations.upgrade.active.promotion.id while the stage is<br />AwaitingPromotion. If validation changes, review the new offer.<br />An upgrade started by an older operator without promotion IDs<br />uses a fresh token that does not start with the reserved p1- prefix. |  | MinLength: 1 <br />Optional: \{\} <br /> |
 | `rollback` _string_ | Rollback requests a manual abort or rollback of the current blue/green<br />upgrade when changed to a new non-empty value.<br />The operator compares this value against<br />status.upgradeRequests.lastHandledRollback and acts only when the value<br />changes. Recommended value is an RFC3339 timestamp string. |  | MinLength: 1 <br />Optional: \{\} <br /> |
 
