@@ -20,22 +20,6 @@ const (
 	configMaxRequestDuration    = "90s"
 	configNodeIDTemplate        = "${HOSTNAME}"
 	configScrapeProfileAllNodes = "AllNodes"
-
-	jwtPolicyHealthStepDownAutopilot = `path "sys/health" { capabilities = ["read"] }
-path "sys/step-down" { capabilities = ["sudo", "update"] }
-path "sys/storage/raft/configuration" { capabilities = ["read"] }
-path "sys/storage/raft/remove-peer" { capabilities = ["update"] }
-path "sys/storage/raft/autopilot/configuration" { capabilities = ["read", "update"] }
-path "sys/storage/raft/autopilot/state" { capabilities = ["read"] }`
-
-	jwtPolicyUpgradeRolling = `path "sys/health" { capabilities = ["read"] }
-path "sys/step-down" { capabilities = ["sudo", "update"] }
-path "sys/storage/raft/snapshot" { capabilities = ["read"] }
-path "sys/storage/raft/autopilot/state" { capabilities = ["read"] }`
-
-	jwtPolicyBackupSnapshot  = `path "sys/storage/raft/snapshot" { capabilities = ["read"] }`
-	jwtPolicyRestoreSnapshot = `path "sys/storage/raft/snapshot" { capabilities = ["update"] }
-path "sys/storage/raft/snapshot-force" { capabilities = ["update"] }`
 )
 
 // OperatorBootstrapConfig holds configuration for operator bootstrap.

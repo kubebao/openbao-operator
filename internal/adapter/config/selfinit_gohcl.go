@@ -118,7 +118,7 @@ func buildSelfInitBootstrapInitializeBlock(cluster *openbaov1alpha1.OpenBaoClust
 	bootstrapEnabled := portauth.OperatorJWTBootstrapEnabled(cluster)
 	additionalSubjects := selfInitOIDCAdditionalSubjects(cluster)
 
-	// 1. Enable JWT Auth
+	// Enable JWT auth.
 	{
 		req := buildInitializeRequestBlock(reqEnableJWTAuth, opUpdate, pathSysAuthJWT, false)
 		req.Body().AppendBlock(gohcl.EncodeAsBlock(hclJWTAuthEnableData{
@@ -128,109 +128,85 @@ func buildSelfInitBootstrapInitializeBlock(cluster *openbaov1alpha1.OpenBaoClust
 		initBody.AppendBlock(req)
 	}
 
-	// 2. Configure OIDC
+	// Configure OIDC.
 	{
 		req := buildInitializeRequestBlock(reqConfigJWTAuth, opUpdate, pathAuthJWTConfig, false)
 		req.Body().AppendBlock(gohcl.EncodeAsBlock(jwtConfigData(config), "data"))
 		initBody.AppendBlock(req)
 	}
 
-	// 3. Create Policy
-	{
-		req := buildInitializeRequestBlock(reqCreateOperatorPolicy, opUpdate, fmt.Sprintf("%s%s", pathSysPoliciesACLPrefix, authPolicyNameOperator), false)
-		req.Body().AppendBlock(gohcl.EncodeAsBlock(hclPolicyData{Policy: jwtPolicyHealthStepDownAutopilot}, "data"))
-		initBody.AppendBlock(req)
-	}
-
-	// 4. Bind Role (+ policies mirror to match existing golden)
+	// Only the controller can receive the bootstrap approval.
+	controller := controllerPolicy()
+	initBody.AppendBlock(buildPolicyRequestBlock(reqCreateOperatorPolicy, controller))
+	controllerPolicies := []string{controller.Name}
 	if portauth.PolicyReconciliationEnabled(cluster) {
-		req := buildInitializeRequestBlock("create-policy-approval", opUpdate, pathSysPoliciesACLPrefix+portauth.PolicyNameApproval, false)
-		req.Body().AppendBlock(gohcl.EncodeAsBlock(hclPolicyData{Policy: OperatorPolicyApproval(cluster)}, "data"))
-		initBody.AppendBlock(req)
+		approval := OperatorPolicy{Name: portauth.PolicyNameApproval, Policy: OperatorPolicyApproval(cluster)}
+		initBody.AppendBlock(buildPolicyRequestBlock("create-policy-approval", approval))
+		controllerPolicies = append(controllerPolicies, approval.Name)
 	}
-	{
-		subject := fmt.Sprintf("system:serviceaccount:%s:%s", config.OperatorNS, config.OperatorSA)
-		req := buildInitializeRequestBlock(reqCreateOperatorRole, opUpdate, fmt.Sprintf("%s%s", pathAuthJWTRolePrefix, authRoleNameOperator), false)
-		role := operatorJWTRoleData(subject, additionalSubjects.Operator, authPolicyNameOperator, controllerAudiences)
-		if portauth.PolicyReconciliationEnabled(cluster) {
-			role.TokenPolicies = append(role.TokenPolicies, portauth.PolicyNameApproval)
-			role.Policies = &role.TokenPolicies
+	controllerSubject := fmt.Sprintf("system:serviceaccount:%s:%s", config.OperatorNS, config.OperatorSA)
+	controllerRole := operatorJWTRoleData(controllerSubject, additionalSubjects.Operator,
+		controllerAudiences, controllerPolicies...)
+	initBody.AppendBlock(buildJWTRoleRequestBlock(reqCreateOperatorRole, portauth.RoleNameOperator, controllerRole))
+
+	// Job role overrides affect only the role path. Each job keeps its fixed policy.
+	appendJob := func(job, roleName string, policy OperatorPolicy, policyLabel, roleLabel string,
+		additional []openbaov1alpha1.KubernetesServiceAccountSubject,
+	) {
+		if roleName == "" {
+			return
 		}
-		req.Body().AppendBlock(gohcl.EncodeAsBlock(role, "data"))
-		initBody.AppendBlock(req)
+		initBody.AppendBlock(buildPolicyRequestBlock(policyLabel, policy))
+		subject := fmt.Sprintf("system:serviceaccount:%s:%s-%s-serviceaccount", cluster.Namespace, cluster.Name, job)
+		role := operatorJWTRoleData(subject, additional, jwtAudiences, policy.Name)
+		initBody.AppendBlock(buildJWTRoleRequestBlock(roleLabel, roleName, role))
 	}
 
-	// 5. Auto-create backup policy and role if backup is configured (and OIDC enabled)
 	if cluster.Spec.Backup != nil {
-		roleName := portauth.EffectiveJWTRole(cluster.Spec.Backup.JWTAuthRole, bootstrapEnabled, authRoleNameBackup)
-		// Only create if we have a role name (either explicit or defaulted)
-		if roleName != "" {
-			{
-				req := buildInitializeRequestBlock(reqCreateBackupPolicy, opUpdate, fmt.Sprintf("%s%s", pathSysPoliciesACLPrefix, authPolicyNameBackup), false)
-				req.Body().AppendBlock(gohcl.EncodeAsBlock(hclPolicyData{Policy: jwtPolicyBackupSnapshot}, "data"))
-				initBody.AppendBlock(req)
-			}
-			{
-				subject := fmt.Sprintf("system:serviceaccount:%s:%s-backup-serviceaccount", cluster.Namespace, cluster.Name)
-				req := buildInitializeRequestBlock(reqCreateBackupRole, opUpdate, fmt.Sprintf("%s%s", pathAuthJWTRolePrefix, roleName), false)
-				req.Body().AppendBlock(gohcl.EncodeAsBlock(operatorJWTRoleData(subject, additionalSubjects.Backup, authPolicyNameBackup, jwtAudiences), "data"))
-				initBody.AppendBlock(req)
-			}
-		}
+		roleName := portauth.EffectiveJWTRole(cluster.Spec.Backup.JWTAuthRole, bootstrapEnabled, portauth.RoleNameBackup)
+		appendJob("backup", roleName, backupPolicy(),
+			reqCreateBackupPolicy, reqCreateBackupRole, additionalSubjects.Backup)
 	}
 
-	// 6. Auto-create upgrade policy and role if OIDC is enabled (or if upgrade is explicitly configured)
-	// Upgrade is auto-created when OIDC is enabled to support upgrade operations
-	roleName := ""
+	upgradeRole := ""
 	if cluster.Spec.Upgrade != nil {
-		roleName = cluster.Spec.Upgrade.JWTAuthRole
+		upgradeRole = cluster.Spec.Upgrade.JWTAuthRole
 	}
-	roleName = portauth.EffectiveJWTRole(roleName, bootstrapEnabled, authRoleNameUpgrade)
-	if roleName != "" {
-		{
-			req := buildInitializeRequestBlock(reqCreateUpgradePolicy, opUpdate, fmt.Sprintf("%s%s", pathSysPoliciesACLPrefix, authPolicyNameUpgrade), false)
-			req.Body().AppendBlock(gohcl.EncodeAsBlock(hclPolicyData{Policy: jwtPolicyUpgradeRolling}, "data"))
-			initBody.AppendBlock(req)
-		}
-		{
-			subject := fmt.Sprintf("system:serviceaccount:%s:%s-upgrade-serviceaccount", cluster.Namespace, cluster.Name)
-			req := buildInitializeRequestBlock(reqCreateUpgradeRole, opUpdate, fmt.Sprintf("%s%s", pathAuthJWTRolePrefix, roleName), false)
-			req.Body().AppendBlock(gohcl.EncodeAsBlock(operatorJWTRoleData(subject, additionalSubjects.Upgrade, authPolicyNameUpgrade, jwtAudiences), "data"))
-			initBody.AppendBlock(req)
-		}
-	}
+	upgradeRole = portauth.EffectiveJWTRole(upgradeRole, bootstrapEnabled, portauth.RoleNameUpgrade)
+	appendJob("upgrade", upgradeRole, upgradePolicy(),
+		reqCreateUpgradePolicy, reqCreateUpgradeRole, additionalSubjects.Upgrade)
 
-	// 7. Auto-create restore policy and role if OIDC is enabled (or if restore is explicitly configured)
-	// Restore is auto-created when OIDC is enabled to support disaster recovery scenarios
-	restoreRoleName := ""
+	restoreRole := ""
 	if cluster.Spec.Restore != nil {
-		restoreRoleName = strings.TrimSpace(cluster.Spec.Restore.JWTAuthRole)
+		restoreRole = cluster.Spec.Restore.JWTAuthRole
 	}
-	restoreRoleName = portauth.EffectiveJWTRole(restoreRoleName, bootstrapEnabled, authRoleNameRestore)
-	if restoreRoleName != "" {
-		{
-			req := buildInitializeRequestBlock(reqCreateRestorePolicy, opUpdate, fmt.Sprintf("%s%s", pathSysPoliciesACLPrefix, authPolicyNameRestore), false)
-			req.Body().AppendBlock(gohcl.EncodeAsBlock(hclPolicyData{Policy: jwtPolicyRestoreSnapshot}, "data"))
-			initBody.AppendBlock(req)
-		}
-		{
-			subject := fmt.Sprintf("system:serviceaccount:%s:%s-restore-serviceaccount", cluster.Namespace, cluster.Name)
-			req := buildInitializeRequestBlock(reqCreateRestoreRole, opUpdate, fmt.Sprintf("%s%s", pathAuthJWTRolePrefix, restoreRoleName), false)
-			req.Body().AppendBlock(gohcl.EncodeAsBlock(operatorJWTRoleData(subject, additionalSubjects.Restore, authPolicyNameRestore, jwtAudiences), "data"))
-			initBody.AppendBlock(req)
-		}
-	}
+	restoreRole = portauth.EffectiveJWTRole(restoreRole, bootstrapEnabled, portauth.RoleNameRestore)
+	appendJob("restore", restoreRole, restorePolicy(),
+		reqCreateRestorePolicy, reqCreateRestoreRole, additionalSubjects.Restore)
 
 	return initBlock
 }
 
-func operatorJWTRoleData(subject string, additionalSubjects []openbaov1alpha1.KubernetesServiceAccountSubject, policy string, audiences []string) hclJWTRoleData {
-	policies := []string{policy}
+func buildPolicyRequestBlock(label string, policy OperatorPolicy) *hclwrite.Block {
+	req := buildInitializeRequestBlock(label, opUpdate, pathSysPoliciesACLPrefix+policy.Name, false)
+	req.Body().AppendBlock(gohcl.EncodeAsBlock(hclPolicyData{Policy: policy.Policy}, "data"))
+	return req
+}
+
+func buildJWTRoleRequestBlock(label, name string, role hclJWTRoleData) *hclwrite.Block {
+	req := buildInitializeRequestBlock(label, opUpdate, pathAuthJWTRolePrefix+name, false)
+	req.Body().AppendBlock(gohcl.EncodeAsBlock(role, "data"))
+	return req
+}
+
+func operatorJWTRoleData(subject string, additionalSubjects []openbaov1alpha1.KubernetesServiceAccountSubject,
+	audiences []string, policies ...string,
+) hclJWTRoleData {
 	data := hclJWTRoleData{
 		RoleType:             authMethodJWT,
 		UserClaim:            "sub",
 		BoundAudiences:       audiences,
-		TokenPolicies:        []string{policy},
+		TokenPolicies:        policies,
 		Policies:             &policies,
 		TTL:                  operatorJWTTokenTTL,
 		TokenTTL:             operatorJWTTokenTTL,
