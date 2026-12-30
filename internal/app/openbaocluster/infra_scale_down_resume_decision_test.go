@@ -24,6 +24,7 @@ import (
 	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
 	upgradesvc "github.com/kubebao/openbao-operator/internal/service/upgrade"
+	workloadsvc "github.com/kubebao/openbao-operator/internal/service/workload"
 )
 
 type scaleDownResumeClusterChange struct {
@@ -215,9 +216,7 @@ func TestWaitForUncertainVotersBeforeUpgrade(t *testing.T) {
 				tt.change(cfg)
 			}
 			r := NewInfraReconciler(InfraDependencies{ScaleDown: InfraScaleDownRuntime{Membership: f.membership}})
-			observed := guardedStatefulSet{sts: f.voters}
-			observed.spec.Replicas = f.desired
-			require.Equal(t, tt.wait, r.recoverBeforeUpgrade(t.Context(), logr.Discard(), f.cluster, observed))
+			require.Equal(t, tt.wait, r.recoverBeforeUpgrade(t.Context(), logr.Discard(), f.cluster, f.voters))
 		})
 	}
 }
@@ -316,7 +315,8 @@ func TestScaleDownStartupErrorDuringFrozenPublication(t *testing.T) {
 			// when the user has requested fewer voters.
 			voters.spec.Replicas = 3
 			voters.sts.Spec.Replicas = &voters.spec.Replicas
-			wait, err := (&infraReconciler{}).reconcileBeforeVoterScaleDown(t.Context(), logr.Discard(), &c, voters)
+			wait, err := (&infraReconciler{}).prepareVoters(t.Context(), logr.Discard(), &c, voters,
+				workloadsvc.VoterChange{Replicas: 3, Action: workloadsvc.WithdrawVoterUpgrade})
 			require.NoError(t, err)
 			require.False(t, wait)
 			if tc.cleared {
@@ -338,6 +338,7 @@ func TestScaleDownOwnerCheckSkipsMaintenance(t *testing.T) {
 		{name: "stale ownership check", paused: true, wantErr: errScaleDownChanged},
 		{name: "record owner UID"},
 		{name: "wait for publication", rollout: true},
+		{name: "publication wait after pause", rollout: true, paused: true, wantErr: errScaleDownChanged},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newScaleDownResumeFixture(t, false, -1)
@@ -362,12 +363,13 @@ func TestScaleDownOwnerCheckSkipsMaintenance(t *testing.T) {
 			c := f.client(t, interceptor.Funcs{})
 			r := &infraReconciler{deps: InfraDependencies{Kubernetes: InfraKubernetesRuntime{Client: c, APIReader: c}}}
 			voters := guardedStatefulSet{sts: f.sts, spec: r.computeStatefulSetSpec(logr.Discard(), observed, "", "")}
-			wait, err := r.reconcileBeforeVoterScaleDown(t.Context(), logr.Discard(), observed, voters)
+			wait, err := r.prepareVoters(t.Context(), logr.Discard(), observed, voters,
+				workloadsvc.VoterChange{Replicas: voters.spec.Replicas})
 			require.ErrorIs(t, err, tc.wantErr)
 			require.True(t, wait)
 			stored := &appsv1.StatefulSet{}
 			require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(reader), stored))
-			if tc.rollout {
+			if tc.rollout && !tc.paused {
 				require.Equal(t, "true", stored.Annotations[constants.AnnotationMaintenance])
 			} else {
 				require.Equal(t, reader.ResourceVersion, stored.ResourceVersion, "ownership checks must leave readers unchanged")

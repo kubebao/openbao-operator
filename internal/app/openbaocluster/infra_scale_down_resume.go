@@ -36,9 +36,8 @@ func (r *infraReconciler) handleInterruptedScaleDown(
 // the same recovery checks as an interrupted scale-down must still prove
 // the complete retained topology before the count can change.
 func (r *infraReconciler) recoverBeforeUpgrade(
-	ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, voters guardedStatefulSet,
+	ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, sts *appsv1.StatefulSet,
 ) bool {
-	sts := voters.sts
 	published := *sts.Spec.Replicas
 	if sts.Status.Replicas > published {
 		return true
@@ -56,7 +55,7 @@ func (r *infraReconciler) recoverBeforeUpgrade(
 		logger.Info("Waiting for Raft voters to match the published workload")
 		return true
 	}
-	if _, err := r.finishRemovedPeerScaleDown(ctx, logger, cluster, sts, voters.spec.Replicas, false); err != nil {
+	if _, err := r.finishRemovedPeerScaleDown(ctx, logger, cluster, sts, cluster.Spec.Replicas, false); err != nil {
 		logger.Info("Waiting for the previous voter removal before upgrade", "reason", err.Error())
 	}
 	return true
@@ -80,11 +79,10 @@ func (r *infraReconciler) finishRemovedPeerScaleDown(
 	observed *appsv1.StatefulSet, desired int32, readReplica bool,
 ) (bool, error) {
 	reader := r.infraReader()
-	currentCluster, err := r.scaleDownResumeCluster(ctx, cluster, observed.Name, desired, readReplica)
+	cluster, err := r.scaleDownResumeCluster(ctx, cluster, observed.Name, desired, readReplica)
 	if err != nil {
 		return false, err
 	}
-	cluster = currentCluster
 	sts := &appsv1.StatefulSet{}
 	if err := reader.Get(ctx, client.ObjectKeyFromObject(observed), sts); err != nil {
 		return false, fmt.Errorf("read current workload before scale-down resume: %w", err)
@@ -96,13 +94,7 @@ func (r *infraReconciler) finishRemovedPeerScaleDown(
 	if err != nil {
 		return false, err
 	}
-	// Raft permits one pending configuration change. Preserve a majority of
-	// the pre-decrement voter population even if the latest observed removal
-	// is not committed. This fence applies to every interrupted voter resume.
 	next := *sts.Spec.Replicas - 1
-	if !readReplica && next < *sts.Spec.Replicas/2+1 {
-		return false, fmt.Errorf("interrupted voter scale down requires a retained pre-decrement majority; manual recovery is required")
-	}
 	victim := fmt.Sprintf("%s-%d", sts.Name, next)
 	if err := r.confirmScaleDownResumeMembership(ctx, logger, cluster, victim, retained.roles); err != nil {
 		return false, err
@@ -166,8 +158,10 @@ func scaleDownResumeRetainedPods(
 		return nil, err
 	}
 	next := *target.Spec.Replicas - 1
-	if next < 0 || !readReplica && next == 0 {
-		return nil, fmt.Errorf("cannot resume removal without a retained voter")
+	// Raft may still be committing the removal. Keep a majority of the
+	// previous voter population when resuming without an acknowledgement.
+	if next < 0 || !readReplica && next < *target.Spec.Replicas/2+1 {
+		return nil, fmt.Errorf("interrupted scale down requires a retained pre-decrement majority; manual recovery is required")
 	}
 	t := &scaleDownResumeTopology{roles: make(map[string]bool), pinned: make(map[string]types.UID)}
 	if err := t.observeCompanion(ctx, reader, cluster, desired, readReplica); err != nil {
@@ -177,23 +171,12 @@ func scaleDownResumeRetainedPods(
 		return nil, err
 	}
 
-	// A terminating victim can account for one missing current Pod.
-	// Pin it also when a frozen upgrade is waiting on this count patch.
-	mixed := target.Status.CurrentRevision != target.Status.UpdateRevision
-	if mixed && (readReplica || target.Status.ReadyReplicas != next || !workloadsvc.FrozenVoterUpgrade(cluster, target)) {
-		return nil, fmt.Errorf("scale-down target has an unconfirmed version transition")
-	}
-	deficit := *target.Spec.Replicas - target.Status.CurrentReplicas
-	if deficit < 0 || deficit > 1 {
-		return nil, fmt.Errorf("workload current replica deficit is not one terminating scale-down victim")
-	}
-	if !mixed && deficit == 0 && t.frozen == nil {
-		return t, nil
-	}
-	return t, t.pinVictim(ctx, reader, target, next, deficit)
+	return t, t.checkVictim(ctx, reader, cluster, target, readReplica)
 }
 
-func (t *scaleDownResumeTopology) observeCompanion(ctx context.Context, reader client.Reader, cluster *openbaov1alpha1.OpenBaoCluster, desired int32, readReplica bool) error {
+func (t *scaleDownResumeTopology) observeCompanion(
+	ctx context.Context, reader client.Reader, cluster *openbaov1alpha1.OpenBaoCluster, desired int32, readReplica bool,
+) error {
 	name := resourceidentity.ReadReplicaStatefulSetName(cluster)
 	if readReplica {
 		name = portworkload.StableVoterStatefulSetName(cluster)
@@ -225,7 +208,23 @@ func (t *scaleDownResumeTopology) observeCompanion(ctx context.Context, reader c
 	return t.addReadyPods(ctx, reader, other, count, readReplica)
 }
 
-func (t *scaleDownResumeTopology) pinVictim(ctx context.Context, reader client.Reader, sts *appsv1.StatefulSet, ordinal, deficit int32) error {
+// A terminating victim can account for one missing current Pod.
+// Pin it also when a frozen upgrade is waiting on this count patch.
+func (t *scaleDownResumeTopology) checkVictim(
+	ctx context.Context, reader client.Reader, cluster *openbaov1alpha1.OpenBaoCluster, sts *appsv1.StatefulSet, readReplica bool,
+) error {
+	ordinal := *sts.Spec.Replicas - 1
+	mixed := sts.Status.CurrentRevision != sts.Status.UpdateRevision
+	if mixed && (readReplica || sts.Status.ReadyReplicas != ordinal || !workloadsvc.FrozenVoterUpgrade(cluster, sts)) {
+		return fmt.Errorf("scale-down target has an unconfirmed version transition")
+	}
+	deficit := *sts.Spec.Replicas - sts.Status.CurrentReplicas
+	if deficit < 0 || deficit > 1 {
+		return fmt.Errorf("workload current replica deficit is not one terminating scale-down victim")
+	}
+	if !mixed && deficit == 0 && t.frozen == nil {
+		return nil
+	}
 	pod, err := scaleDownPod(ctx, reader, sts, ordinal)
 	if err != nil {
 		return err
@@ -269,7 +268,7 @@ func (t *scaleDownResumeTopology) addReadyPods(
 	ctx context.Context, reader client.Reader, sts *appsv1.StatefulSet, replicas int32,
 	voter bool,
 ) error {
-	for ordinal := int32(0); ordinal < replicas; ordinal++ {
+	for ordinal := range replicas {
 		pod, err := scaleDownPod(ctx, reader, sts, ordinal)
 		if err != nil {
 			return err

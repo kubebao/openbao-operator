@@ -193,7 +193,9 @@ func (f *voterScaleDownFixture) growUnderPartition(t *testing.T, frozen *appsv1.
 	return f.growAndObserve(t, frozen, *frozen.Spec.Replicas+2)
 }
 
-func (f *voterScaleDownFixture) growAndObserve(t *testing.T, frozen *appsv1.StatefulSet, present int32) *appsv1.StatefulSet {
+func (f *voterScaleDownFixture) growAndObserve(
+	t *testing.T, frozen *appsv1.StatefulSet, present int32,
+) *appsv1.StatefulSet {
 	t.Helper()
 	initial := *frozen.Spec.Replicas
 	target := initial + 2
@@ -234,7 +236,10 @@ func (f *voterScaleDownFixture) observeGrowth(t *testing.T, grown *appsv1.Statef
 
 func TestWithdrawAfterFrozenGrowth(t *testing.T) {
 	t.Setenv("RELATED_IMAGE_OPENBAO", "openbao/openbao")
-	for _, tc := range []struct{ name, version string }{{"version", scaleDownTargetVersion}, {"prefix", "v" + scaleDownInitialVersion}} {
+	for _, tc := range []struct{ name, version string }{
+		{"version", scaleDownTargetVersion},
+		{"prefix", "v" + scaleDownInitialVersion},
+	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f, grown := growFrozenVoters(t, 1, tc.version)
 			f.cluster.Spec.Version = scaleDownInitialVersion
@@ -345,7 +350,8 @@ func TestGrowthAfterFrozenVoterPublication(t *testing.T) {
 				target := initial + 2
 				refreshed := f.reconcile(t)
 				if initial == 1 {
-					require.NotEmpty(t, refreshed.Annotations[constants.AnnotationVoterRolloutTemplate], "restore the multi-voter marker from the exact published template")
+					require.NotEmpty(t, refreshed.Annotations[constants.AnnotationVoterRolloutTemplate],
+						"restore the multi-voter marker from the exact published template")
 					require.Equal(t, target, portworkload.VoterPartition(refreshed))
 					refreshed = f.reconcile(t)
 				}
@@ -376,7 +382,9 @@ func TestUpgradeWaitsForCapacity(t *testing.T) {
 	f.updateVersion(t, scaleDownTargetVersion)
 	require.Equal(t, f.original.Spec, f.reconcile(t).Spec)
 	pvc.Status.Capacity = pvc.Spec.Resources.Requests.DeepCopy()
-	pvc.Status.Conditions = []corev1.PersistentVolumeClaimCondition{{Type: corev1.PersistentVolumeClaimFileSystemResizePending, Status: corev1.ConditionTrue}}
+	pvc.Status.Conditions = []corev1.PersistentVolumeClaimCondition{{
+		Type: corev1.PersistentVolumeClaimFileSystemResizePending, Status: corev1.ConditionTrue,
+	}}
 	require.NoError(t, k8sClient.Status().Update(ctx, pvc))
 	require.Equal(t, f.original.Spec, f.reconcile(t).Spec)
 	pvc.Status.Conditions = nil

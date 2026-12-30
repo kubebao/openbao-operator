@@ -9,6 +9,7 @@ import (
 
 	"github.com/go-logr/logr"
 	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -178,27 +179,35 @@ func scaleDownMetadata(sts *appsv1.StatefulSet) metav1.ObjectMeta {
 	return meta
 }
 
-func clearVoterStartupInputError(cluster *openbaov1alpha1.OpenBaoCluster) {
+func clearScaleDownError(cluster *openbaov1alpha1.OpenBaoCluster, reason string) {
 	status := cluster.Status.Workload
-	if status != nil && status.LastError != nil && status.LastError.Reason == constants.ReasonVoterStartupInputsMissing {
+	if status != nil && status.LastError != nil && status.LastError.Reason == reason {
 		status.LastError = nil
 	}
 }
 
-// Finish a published rollout or an interrupted decrement before preparing a
-// new removal. Neither path publishes a pending template.
-func (r *infraReconciler) reconcileBeforeVoterScaleDown(
-	ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, voters guardedStatefulSet,
+// Finish an interrupted removal or a published rollout before either pool
+// changes again. The selected count can mask a pending reduction.
+func (r *infraReconciler) prepareVoters(
+	ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster,
+	voters guardedStatefulSet, plan workloadsvc.VoterChange,
 ) (bool, error) {
-	if !voters.shrinking() {
-		// A frozen publication can mask a pending reduction. Use the actual
-		// request before retiring the scale-down input check on withdrawal.
-		if voters.sts != nil && voters.sts.Spec.Replicas != nil && cluster.Spec.Replicas >= *voters.sts.Spec.Replicas {
-			clearVoterStartupInputError(cluster)
-		}
+	if voters.sts == nil || voters.sts.Spec.Replicas == nil {
 		return false, nil
 	}
-	return r.finishPublishedVoters(ctx, logger, cluster, voters)
+	finishing := plan.Action == workloadsvc.FinishVoterRollout
+	reduction := cluster.Spec.Replicas < *voters.sts.Spec.Replicas
+	if reduction && (finishing || plan.Upgrade()) && r.recoverBeforeUpgrade(ctx, logger, cluster, voters.sts) {
+		return true, nil
+	}
+	if finishing || voters.shrinking() {
+		wait, err := r.finishPublishedVoters(ctx, logger, cluster, voters)
+		return finishing || wait, err
+	}
+	if !reduction {
+		clearScaleDownError(cluster, constants.ReasonVoterStartupInputsMissing)
+	}
+	return false, nil
 }
 
 func (r *infraReconciler) finishPublishedVoters(
@@ -213,16 +222,12 @@ func (r *infraReconciler) finishPublishedVoters(
 		if err != nil {
 			return false, err
 		}
-		if finishingRepair {
-			clearVoterStartupInputError(cluster)
-			return true, nil
-		}
-		ready, err := r.newBootstrapManager(nil).PublishedVoterInputsReady(ctx, current, &voters.sts.Spec.Template.Spec, content)
-		if errors.Is(err, operatorerrors.ErrPermanentPrerequisitesMissing) {
-			return false, operatorerrors.WithReason(constants.ReasonVoterStartupInputsMissing, err)
+		ready := finishingRepair
+		if !ready {
+			ready, err = r.publishedVoterInputsReady(ctx, current, &voters.sts.Spec.Template.Spec, content)
 		}
 		if ready && err == nil {
-			clearVoterStartupInputError(cluster)
+			clearScaleDownError(cluster, constants.ReasonVoterStartupInputsMissing)
 		}
 		return ready, err
 	}
@@ -232,11 +237,8 @@ func (r *infraReconciler) finishPublishedVoters(
 	}
 	// A rollout hold precedes audit storage validation and may require
 	// maintenance for recreation. An ownership pass may only record the UID.
-	if result == workloadsvc.VoterScaleDownWaitForRollout &&
-		cluster.Spec.Maintenance != nil && cluster.Spec.Maintenance.Enabled {
-		if syncErr := manager.ReconcileOwnedMaintenance(ctx, cluster); syncErr != nil {
-			err = errors.Join(err, fmt.Errorf("reconcile maintenance during voter rollout: %w", syncErr))
-		}
+	if result == workloadsvc.VoterScaleDownWaitForRollout {
+		err = errors.Join(err, r.grantScaleDownMaintenance(ctx, cluster))
 	}
 	if err != nil {
 		err = r.mapManagerReconcileError(err)
@@ -247,17 +249,14 @@ func (r *infraReconciler) finishPublishedVoters(
 	}
 	// Clear only this check's error. A wait ends the workload pass before
 	// later reconcilers can run.
-	if status := cluster.Status.Workload; status != nil && status.LastError != nil &&
-		status.LastError.Reason == constants.ReasonVoterScaleDownCheckFailed {
-		status.LastError = nil
-	}
+	clearScaleDownError(cluster, constants.ReasonVoterScaleDownCheckFailed)
 	if result != workloadsvc.VoterScaleDownCheckSafety {
 		return true, nil
 	}
 	// The StatefulSet can finish a rollout before Workload saves the
 	// status clear. Recover it even if a separate safety check must wait.
 	if workloadsvc.VoterRevisionsConverged(cluster, voters.sts) {
-		clearVoterStartupInputError(cluster)
+		clearScaleDownError(cluster, constants.ReasonVoterStartupInputsMissing)
 	}
 	return r.handleInterruptedScaleDown(ctx, logger, cluster, voters.sts, voters.spec.Replicas, false), nil
 }
@@ -359,10 +358,7 @@ func (r *infraReconciler) checkVoterStartupInputs(ctx context.Context, cluster *
 		return configuration.Render(cluster, configuration.RenderOptions{})
 	})
 	if err == nil && ready {
-		ready, err = r.newBootstrapManager(nil).PublishedVoterInputsReady(ctx, cluster, pod, content)
-	}
-	if errors.Is(err, operatorerrors.ErrPermanentPrerequisitesMissing) {
-		return operatorerrors.WithReason(constants.ReasonVoterStartupInputsMissing, err)
+		ready, err = r.publishedVoterInputsReady(ctx, cluster, pod, content)
 	}
 	if err != nil {
 		return err
@@ -374,6 +370,16 @@ func (r *infraReconciler) checkVoterStartupInputs(ctx context.Context, cluster *
 }
 
 // checkRemovalTarget verifies the static key and the live pool, then checks restore authority last.
+func (r *infraReconciler) publishedVoterInputsReady(
+	ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, pod *corev1.PodSpec, content string,
+) (bool, error) {
+	ready, err := r.newBootstrapManager(nil).PublishedVoterInputsReady(ctx, cluster, pod, content)
+	if errors.Is(err, operatorerrors.ErrPermanentPrerequisitesMissing) {
+		return false, operatorerrors.WithReason(constants.ReasonVoterStartupInputsMissing, err)
+	}
+	return ready, err
+}
+
 func (r *infraReconciler) checkRemovalTarget(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, target *appsv1.StatefulSet) error {
 	if err := r.checkStaticUnsealSource(ctx, cluster, target); err != nil {
 		return err
@@ -424,19 +430,8 @@ func (r *infraReconciler) recordLegacyReadOwner(
 }
 
 func statefulSetSettledAtReplicas(sts *appsv1.StatefulSet, replicas int32) bool {
-	if sts == nil {
-		return false
-	}
-	if sts.Status.ObservedGeneration < sts.Generation {
-		return false
-	}
-	if sts.Status.Replicas != replicas {
-		return false
-	}
-	if sts.Status.ReadyReplicas != replicas {
-		return false
-	}
-	return sts.Status.CurrentReplicas == replicas
+	return sts != nil && sts.Status.ObservedGeneration >= sts.Generation && sts.Status.Replicas == replicas &&
+		sts.Status.ReadyReplicas == replicas && sts.Status.CurrentReplicas == replicas
 }
 
 // Missing startup inputs need an administrator, so report them in status.

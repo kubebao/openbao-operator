@@ -79,7 +79,10 @@ func TestWithdrawSingleVoterPrefixBeforeReaderReduction(t *testing.T) {
 	ensureDefaultAdmissionPoliciesApplied(t)
 	installStatefulSetMutationPolicy(t)
 	t.Setenv("RELATED_IMAGE_OPENBAO", "openbao/openbao")
-	for _, change := range []string{"remove pool", "request zero", "expand voters first", "different reader version", "restore v after bare registration"} {
+	for _, change := range []string{
+		"remove pool", "request zero", "expand voters first",
+		"different reader version", "restore v after bare registration",
+	} {
 		t.Run(change, func(t *testing.T) {
 			originalVersion, targetVersion := scaleDownInitialVersion, "v"+scaleDownInitialVersion
 			if change == "restore v after bare registration" {

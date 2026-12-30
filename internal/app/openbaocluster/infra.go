@@ -218,21 +218,8 @@ func (r *infraReconciler) reconcile(ctx context.Context, logger logr.Logger, clu
 		return recon.Result{}, err
 	}
 	plan := workloadsvc.AssessVoters(cluster, voters.sts, voterSpec)
-	if (plan.Upgrade() || plan.Action == workloadsvc.FinishVoterRollout) && voters.shrinking() {
-		// Raft may already have removed the highest ordinal, even while
-		// Kubernetes still reports every Pod ready. Resolve that effect first.
-		if r.recoverBeforeUpgrade(ctx, logger, cluster, voters) {
-			return recon.Result{RequeueAfter: infraRequeueShort}, nil
-		}
-	}
-	// Finish the published rollout at its live count. No new peer
-	// removal or template change is authorized by this decision.
 	voters.spec.Replicas = plan.Replicas
-	if plan.Action == workloadsvc.FinishVoterRollout {
-		_, err := r.finishPublishedVoters(ctx, logger, cluster, voters)
-		return recon.Result{RequeueAfter: infraRequeueShort}, err
-	}
-	if wait, err := r.reconcileBeforeVoterScaleDown(ctx, logger, cluster, voters); err != nil || wait {
+	if wait, err := r.prepareVoters(ctx, logger, cluster, voters, plan); err != nil || wait {
 		return recon.Result{RequeueAfter: infraRequeueShort}, err
 	}
 

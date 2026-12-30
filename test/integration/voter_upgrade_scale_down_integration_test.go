@@ -51,7 +51,9 @@ func TestVoterScaleDownWaitsForUpgradeRetirement(t *testing.T) {
 					s.Upgrade = &api.UpgradeProgress{CompletedAt: &completed, FromVersion: "2.7.1", TargetVersion: s.CurrentVersion}
 				}
 				if state != "checkpoint" {
-					s.OperationLock = &api.OperationLockStatus{Operation: api.ClusterOperationUpgrade, Holder: constants.UpgradeLockHolder, AcquiredAt: &completed}
+					s.OperationLock = &api.OperationLockStatus{
+						Operation: api.ClusterOperationUpgrade, Holder: constants.UpgradeLockHolder, AcquiredAt: &completed,
+					}
 				}
 			})
 			// A successful checkpoint can still have a step-down executor.
