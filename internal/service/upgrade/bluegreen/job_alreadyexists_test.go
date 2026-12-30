@@ -4,115 +4,129 @@ import (
 	"context"
 	"testing"
 
-	"github.com/go-logr/logr"
-	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	batchv1 "k8s.io/api/batch/v1"
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
+	"github.com/kubebao/openbao-operator/internal/platform/constants"
+	"github.com/kubebao/openbao-operator/internal/service/backup"
 )
 
-func TestEnsureJob_CreateAlreadyExists(t *testing.T) {
-	scheme := runtime.NewScheme()
-	require.NoError(t, openbaov1alpha1.AddToScheme(scheme))
-	require.NoError(t, batchv1.AddToScheme(scheme))
-
-	cluster := &openbaov1alpha1.OpenBaoCluster{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "test-cluster",
-			Namespace: "default",
-			UID:       "test-cluster-uid",
-		},
+func reservedSnapshotCluster() *openbaov1alpha1.OpenBaoCluster {
+	c := newBlueGreenCluster()
+	c.Spec.Upgrade.PreUpgradeSnapshot = true
+	c.Spec.Backup = &openbaov1alpha1.BackupSchedule{
+		Image: "example.com/backup:v1", JWTAuthRole: "backup",
+		Target: openbaov1alpha1.BackupTarget{Endpoint: "https://s3.example.com", Bucket: "snapshot"},
 	}
+	bg := c.Status.BlueGreen
+	bg.Phase, bg.OperationID = openbaov1alpha1.PhaseIdle, legacySnapshotAttempt
+	bg.PreUpgradeSnapshotJobName = preUpgradeSnapshotJobName(c)
+	return c
+}
 
-	k8sClient := fake.NewClientBuilder().
-		WithScheme(scheme).
-		WithInterceptorFuncs(interceptor.Funcs{
-			Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
-				if _, ok := obj.(*batchv1.Job); ok {
-					if err := c.Create(ctx, obj, opts...); err != nil {
-						return err
+func TestEnsureJob_CreateAlreadyExists(t *testing.T) {
+	scheme := newBlueGreenTestScheme(t)
+	for _, tc := range []struct {
+		name     string
+		missing  bool
+		complete bool
+	}{
+		{name: "running"},
+		{name: "completed before readback", complete: true},
+		{name: "missing at readback", missing: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cluster := reservedSnapshotCluster()
+			creates := 0
+			cli := fake.NewClientBuilder().WithScheme(scheme).WithObjects(cluster).WithInterceptorFuncs(interceptor.Funcs{
+				Create: func(ctx context.Context, live client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+					job, ok := obj.(*batchv1.Job)
+					if !ok {
+						return live.Create(ctx, obj, opts...)
 					}
-					return apierrors.NewAlreadyExists(schema.GroupResource{Group: "batch", Resource: "jobs"}, obj.GetName())
-				}
-				return c.Create(ctx, obj, opts...)
-			},
-		}).
-		Build()
-
-	jobName := "upgrade-test-job"
-	m := &Manager{client: k8sClient, reader: k8sClient, scheme: scheme}
-	result, err := m.ensureJob(
-		context.Background(),
-		logr.Discard(),
-		cluster,
-		jobName,
-		func(name string) (*batchv1.Job, error) {
-			return &batchv1.Job{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      name,
-					Namespace: cluster.Namespace,
+					creates++
+					require.Equal(t, cluster.Status.BlueGreen.PreUpgradeSnapshotJobName, job.Name)
+					require.True(t, metav1.IsControlledBy(job, cluster))
+					require.Equal(t, string(cluster.UID), job.Annotations[constants.AnnotationOpenBaoOwnerUID])
+					if tc.complete {
+						job.Status.Conditions = []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}}
+					}
+					if !tc.missing {
+						require.NoError(t, live.Create(ctx, job, opts...))
+					}
+					return apierrors.NewAlreadyExists(batchv1.Resource("jobs"), job.Name)
 				},
-			}, nil
-		},
-	)
-	require.NoError(t, err)
-	require.NotNil(t, result)
-
-	assert.Equal(t, jobName, result.Name)
-	assert.True(t, result.Exists)
-	assert.True(t, result.Running)
-	assert.False(t, result.Succeeded)
-	assert.False(t, result.Failed)
+			}).Build()
+			m := &Manager{client: cli, reader: cli, scheme: scheme, backupRuntime: backup.NewUpgradeStrategyRuntime(cli, scheme)}
+			_, waiting, err := m.ensureBlueGreenPreUpgradeSnapshotComplete(t.Context(), testLogger(), cluster)
+			require.True(t, waiting, "the submit pass never authorizes an upgrade")
+			require.Equal(t, 1, creates)
+			if tc.missing {
+				require.ErrorContains(t, err, "collided with an untrusted existing Job")
+				require.True(t, apierrors.IsNotFound(err))
+				return
+			}
+			require.NoError(t, err)
+			running, err := m.reservedSnapshotRunning(t.Context(), cluster)
+			require.NoError(t, err)
+			require.Equal(t, !tc.complete, running)
+			_, waiting, err = m.ensureBlueGreenPreUpgradeSnapshotComplete(t.Context(), testLogger(), cluster)
+			require.NoError(t, err)
+			require.Equal(t, !tc.complete, waiting)
+			require.Equal(t, 1, creates)
+		})
+	}
 }
 
 func TestEnsureJobRejectsForeignSucceededJob(t *testing.T) {
 	scheme := newBlueGreenTestScheme(t)
-
-	cluster := &openbaov1alpha1.OpenBaoCluster{ObjectMeta: metav1.ObjectMeta{
-		Name:      "test-cluster",
-		Namespace: "default",
-		UID:       "test-cluster-uid",
-	}}
-	foreignJob := &batchv1.Job{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "upgrade-test-job",
-			Namespace: cluster.Namespace,
-		},
-		Status: batchv1.JobStatus{Succeeded: 1},
-	}
 	for _, tc := range []struct {
-		name string
-		race bool
+		name         string
+		afterRuntime bool
+		onCreate     bool
 	}{
 		{name: "already present"},
-		{name: "appears during creation", race: true},
+		{name: "appears during runtime preparation", afterRuntime: true},
+		{name: "appears during creation", onCreate: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			builder := fake.NewClientBuilder().WithScheme(scheme)
-			if tc.race {
-				builder.WithInterceptorFuncs(interceptor.Funcs{Create: func(ctx context.Context, live client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
-					require.NoError(t, live.Create(ctx, foreignJob.DeepCopy()))
-					return live.Create(ctx, obj, opts...)
-				}})
-			} else {
-				builder.WithObjects(foreignJob.DeepCopy())
+			cluster := reservedSnapshotCluster()
+			foreign := &batchv1.Job{
+				ObjectMeta: metav1.ObjectMeta{Name: cluster.Status.BlueGreen.PreUpgradeSnapshotJobName, Namespace: cluster.Namespace},
+				Status: batchv1.JobStatus{
+					Succeeded: 1, Conditions: []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}},
+				},
 			}
-			m := &Manager{client: builder.Build(), scheme: scheme}
-			result, err := m.ensureJob(t.Context(), logr.Discard(), cluster, foreignJob.Name, func(name string) (*batchv1.Job, error) {
-				require.True(t, tc.race, "a foreign Job must block preparation")
-				return &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: cluster.Namespace}}, nil
-			})
-			require.Nil(t, result)
+			builder := fake.NewClientBuilder().WithScheme(scheme).WithObjects(cluster)
+			if !tc.afterRuntime && !tc.onCreate {
+				builder.WithObjects(foreign)
+			}
+			cli := builder.WithInterceptorFuncs(interceptor.Funcs{
+				Create: func(ctx context.Context, live client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+					switch obj.(type) {
+					case *corev1.ServiceAccount:
+						if tc.afterRuntime {
+							require.NoError(t, live.Create(ctx, foreign))
+						}
+					case *batchv1.Job:
+						require.True(t, tc.onCreate, "a foreign Job must block creation")
+						require.NoError(t, live.Create(ctx, foreign))
+					}
+					return live.Create(ctx, obj, opts...)
+				},
+			}).Build()
+			m := &Manager{client: cli, reader: cli, scheme: scheme, backupRuntime: backup.NewUpgradeStrategyRuntime(cli, scheme)}
+			_, waiting, err := m.ensureBlueGreenPreUpgradeSnapshotComplete(t.Context(), testLogger(), cluster)
+			require.True(t, waiting)
 			require.ErrorContains(t, err, "requires managed controller owner OpenBaoCluster")
-			if tc.race {
+			if tc.onCreate {
 				require.ErrorContains(t, err, "collided with an untrusted existing Job")
 			}
 		})

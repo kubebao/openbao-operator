@@ -5,9 +5,11 @@ import (
 	"fmt"
 
 	"github.com/go-logr/logr"
+	batchv1 "k8s.io/api/batch/v1"
 	"k8s.io/apimachinery/pkg/util/uuid"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
+	"github.com/kubebao/openbao-operator/internal/adapter/kube"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	"github.com/kubebao/openbao-operator/internal/platform/logging"
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
@@ -67,12 +69,13 @@ func (m *Manager) ensureBlueGreenPreUpgradeSnapshotComplete(
 		return wait, true, nil
 	}
 	jobName := bg.PreUpgradeSnapshotJobName
-	observed, err := m.observeSnapshot(ctx, cluster)
+	job, err := m.observeSnapshot(ctx, cluster)
 	if err != nil {
 		return phaseOutcome{}, true, err
 	}
 
-	if observed == snapshot.JobStateRunning {
+	terminal := kube.JobTerminalCondition(job)
+	if job != nil && terminal == "" {
 		return wait, true, nil
 	}
 
@@ -84,20 +87,20 @@ func (m *Manager) ensureBlueGreenPreUpgradeSnapshotComplete(
 		// attempt before admitting the next one.
 		return wait, true, m.abandonIdleUpgrade(ctx, logger, cluster)
 	}
-	switch observed {
-	case snapshot.JobStateFailed:
+	switch {
+	case terminal == batchv1.JobFailed:
 		m.emitWarningEvent(cluster, upgrade.ReasonPreUpgradeSnapshotFailed, "Pre-upgrade snapshot Job %s failed", jobName)
 		return phaseOutcome{}, true, fmt.Errorf("pre-upgrade snapshot job failed: %s", jobName)
-	case snapshot.JobStateSucceeded:
+	case terminal == batchv1.JobComplete:
 		m.emitNormalEvent(cluster, upgrade.ReasonPreUpgradeSnapshotCompleted, "Pre-upgrade snapshot completed successfully with Job %s", jobName)
 		return phaseOutcome{}, false, nil
-	case snapshot.JobStateNone:
+	case job == nil:
 		if legacy {
 			// Older operators recorded the name only after creation. Its
 			// disappearance does not establish that the snapshot succeeded.
 			return phaseOutcome{}, true, fmt.Errorf("cannot verify the previous pre-upgrade snapshot Job %s", jobName)
 		}
-		if _, err := m.ensurePreUpgradeSnapshotJob(ctx, logger, cluster, jobName); err != nil {
+		if err := m.ensurePreUpgradeSnapshotJob(ctx, logger, cluster); err != nil {
 			return phaseOutcome{}, true, err
 		}
 		m.emitNormalEvent(cluster, upgrade.ReasonPreUpgradeSnapshotJobCreated, "Created pre-upgrade snapshot Job %s", jobName)
@@ -137,16 +140,16 @@ func (m *Manager) reservedSnapshotRunning(ctx context.Context, cluster *openbaov
 	if bg == nil || bg.OperationID == "" || bg.PreUpgradeSnapshotJobName == "" {
 		return false, nil
 	}
-	state, err := m.observeSnapshot(ctx, cluster)
-	return state == snapshot.JobStateRunning, err
+	job, err := m.observeSnapshot(ctx, cluster)
+	return job != nil && kube.JobTerminalCondition(job) == "", err
 }
 
-func (m *Manager) observeSnapshot(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster) (snapshot.JobState, error) {
+func (m *Manager) observeSnapshot(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster) (*batchv1.Job, error) {
 	job, err := snapshot.ReadJob(ctx, m.executionReader(), cluster, cluster.Status.BlueGreen.PreUpgradeSnapshotJobName)
 	if err != nil {
-		return snapshot.JobStateNone, fmt.Errorf("failed to check pre-upgrade snapshot job status: %w", err)
+		return nil, fmt.Errorf("failed to check pre-upgrade snapshot job status: %w", err)
 	}
-	return snapshot.JobStateFromBatchJob(job), nil
+	return job, nil
 }
 
 func (m *Manager) finalizeUpgradeTerminalState(

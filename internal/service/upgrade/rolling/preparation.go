@@ -13,6 +13,7 @@ import (
 	"k8s.io/utils/ptr"
 
 	api "github.com/kubebao/openbao-operator/api/v1alpha1"
+	"github.com/kubebao/openbao-operator/internal/adapter/kube"
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade/core"
@@ -182,18 +183,23 @@ func (m *Manager) savePreparation(ctx context.Context, c *api.OpenBaoCluster, ne
 
 // Once a Job has been seen, a new object with the same name cannot stand
 // in for it. After success, Job retention is independent of the upgrade.
-func (m *Manager) preparedSnapshot(ctx context.Context, c *api.OpenBaoCluster, p *api.RollingPreparation) (*batchv1.Job, string, error) {
+func (m *Manager) preparedSnapshot(
+	ctx context.Context, c *api.OpenBaoCluster, p *api.RollingPreparation,
+) (*batchv1.Job, error) {
+	if p == nil || p.SnapshotJob == "" {
+		return nil, rollingAttemptChanged()
+	}
 	job, err := snapshot.ReadJob(ctx, m.jobReader(), c, p.SnapshotJob)
 	if err != nil {
-		return nil, "", err
+		return nil, err
 	}
 	if p.SnapshotUID != "" && (job == nil || p.SnapshotUID != string(job.UID)) {
-		return nil, "", fmt.Errorf("pre-upgrade snapshot Job %s is missing or replaced", p.SnapshotJob)
+		return nil, fmt.Errorf("pre-upgrade snapshot Job %s is missing or replaced", p.SnapshotJob)
 	}
 	if job != nil && job.UID == "" {
-		return nil, "", fmt.Errorf("pre-upgrade snapshot Job %s has no identity", p.SnapshotJob)
+		return nil, fmt.Errorf("pre-upgrade snapshot Job %s has no identity", p.SnapshotJob)
 	}
-	return job, p.SnapshotJob, nil
+	return job, nil
 }
 
 // keepPreparedSnapshot preserves an accepted requirement until a qualified
@@ -241,8 +247,8 @@ func (m *Manager) stopPreparedSnapshot(ctx context.Context, c *api.OpenBaoCluste
 	if p.SnapshotJob == "" || p.SnapshotComplete {
 		return false, nil
 	}
-	job, _, err := m.preparedSnapshot(ctx, c, p)
-	if err != nil || snapshot.JobStateFromBatchJob(job) != snapshot.JobStateRunning {
+	job, err := m.preparedSnapshot(ctx, c, p)
+	if err != nil || job == nil || kube.JobTerminalCondition(job) != "" {
 		return false, err
 	}
 	if err := m.markSnapshotStopping(ctx, c, p, job); err != nil {
@@ -260,10 +266,8 @@ func (m *Manager) markSnapshotStopping(ctx context.Context, c *api.OpenBaoCluste
 
 func (m *Manager) saveSnapshotObservation(ctx context.Context, c *api.OpenBaoCluster, job *batchv1.Job, complete bool) error {
 	p := c.Status.RollingPreparation()
-	if p == nil {
-		return nil
-	}
-	if p.SnapshotStopping || p.SnapshotJob != job.Name || job.UID == "" || p.SnapshotUID != "" && p.SnapshotUID != string(job.UID) {
+	if p == nil || p.SnapshotStopping || p.SnapshotJob != job.Name || job.UID == "" ||
+		p.SnapshotUID != "" && p.SnapshotUID != string(job.UID) {
 		return rollingAttemptChanged()
 	}
 	next := *p

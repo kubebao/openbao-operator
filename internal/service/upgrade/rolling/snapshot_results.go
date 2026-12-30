@@ -14,33 +14,19 @@ import (
 	"github.com/kubebao/openbao-operator/internal/platform/logging"
 	portbackup "github.com/kubebao/openbao-operator/internal/port/backup"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade"
-	snapshothelpers "github.com/kubebao/openbao-operator/internal/service/upgrade/snapshot"
 )
 
-func (m *Manager) reconcileExistingPreUpgradeBackupJob(
-	ctx context.Context,
-	logger logr.Logger,
-	cluster *openbaov1alpha1.OpenBaoCluster,
-	job *batchv1.Job,
-) (bool, error) {
-	state := snapshothelpers.JobStateFromBatchJob(job)
-	if err := m.setSnapshotCleanup(ctx, job, keepSnapshot); err != nil {
-		return false, err
-	}
-	switch state {
-	case snapshothelpers.JobStateFailed:
-		logging.LogAuditEvent(logger, logging.EventPreUpgradeSnapshotFailed, map[string]string{
-			"cluster_namespace": cluster.Namespace, "cluster_name": cluster.Name, "job": job.Name,
-		})
-		m.emitWarningEvent(cluster, upgrade.ReasonPreUpgradeSnapshotFailed, "Pre-upgrade snapshot Job %s failed. Correct the cause before retrying.", job.Name)
-		return false, operatorerrors.WithReason(upgrade.ReasonPreUpgradeBackupFailed, fmt.Errorf("pre-upgrade snapshot Job %s failed for generation %d. Correct the cause before retrying", job.Name, cluster.Generation))
-	case snapshothelpers.JobStateSucceeded:
-		m.recordSuccessfulPreUpgradeBackupJob(logger, cluster, job.Name)
-		return true, nil
-	case snapshothelpers.JobStateRunning, snapshothelpers.JobStateNone:
-		return false, nil
-	}
-	return false, fmt.Errorf("unexpected snapshot state %q", state)
+func (m *Manager) recordFailedPreUpgradeBackupJob(
+	logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, jobName string,
+) error {
+	logging.LogAuditEvent(logger, logging.EventPreUpgradeSnapshotFailed, map[string]string{
+		"cluster_namespace": cluster.Namespace, "cluster_name": cluster.Name, "job": jobName,
+	})
+	m.emitWarningEvent(cluster, upgrade.ReasonPreUpgradeSnapshotFailed,
+		"Pre-upgrade snapshot Job %s failed. Correct the cause before retrying.", jobName)
+	return operatorerrors.WithReason(upgrade.ReasonPreUpgradeBackupFailed,
+		fmt.Errorf("pre-upgrade snapshot Job %s failed for generation %d. Correct the cause before retrying",
+			jobName, cluster.Generation))
 }
 
 // An older controller can leave a TTL on an unacknowledged Job. Update only

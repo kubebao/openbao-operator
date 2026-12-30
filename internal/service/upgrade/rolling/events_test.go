@@ -309,6 +309,7 @@ func TestHandlePreUpgradeSnapshot_EmitsSnapshotEvents(t *testing.T) {
 		job := managedRollingJob(&batchv1.Job{
 			ObjectMeta: metav1.ObjectMeta{
 				Name:      jobName,
+				UID:       "snapshot-uid",
 				Namespace: cluster.Namespace,
 				Labels: map[string]string{
 					constants.LabelAppInstance:       cluster.Name,
@@ -341,9 +342,10 @@ func TestHandlePreUpgradeSnapshot_EmitsSnapshotEvents(t *testing.T) {
 			recorder,
 		)
 
-		_, complete, err := manager.reconcileRollingSnapshotJob(context.Background(), logr.Discard(), cluster)
+		reserveTestSnapshot(t, manager, cluster)
+		_, complete, err := manager.prepareRollingSnapshot(t.Context(), logr.Discard(), cluster)
 		if err != nil {
-			t.Fatalf("reconcileRollingSnapshotJob() error = %v", err)
+			t.Fatalf("prepareRollingSnapshot() error = %v", err)
 		}
 		if !complete {
 			t.Fatal("complete = false, want true")

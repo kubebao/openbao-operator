@@ -82,7 +82,7 @@ func (m *Manager) ensureUpgradeLock(
 func (m *Manager) releaseIdleUpgradeLock(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) error {
 	return core.ReleaseUpgradeLockIfHeldWithReaderIf(ctx, m.reader, m.client, logger, cluster, func(live *openbaov1alpha1.OpenBaoCluster) error {
 		if p := live.Status.RollingPreparation(); p != nil && p.SnapshotJob != "" && !p.SnapshotComplete {
-			if _, _, err := m.preparedSnapshot(ctx, live, p); err != nil {
+			if _, err := m.preparedSnapshot(ctx, live, p); err != nil {
 				return err
 			}
 		}

@@ -11,7 +11,6 @@ import (
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
-	rbacv1 "k8s.io/api/rbac/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
@@ -21,6 +20,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
+	"github.com/kubebao/openbao-operator/internal/adapter/kube"
 	"github.com/kubebao/openbao-operator/internal/adapter/security"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	"github.com/kubebao/openbao-operator/internal/port/imageverify"
@@ -155,110 +155,54 @@ func TestBuildSnapshotJob_PodSecurityContext_Platform(t *testing.T) {
 	})
 }
 
+func TestSnapshotSubmissionRequiresReservation(t *testing.T) {
+	cluster := reservedSnapshotCluster()
+	cluster.Status.BlueGreen.PreUpgradeSnapshotJobName = ""
+	m := &Manager{}
+	err := m.ensurePreUpgradeSnapshotJob(t.Context(), testLogger(), cluster)
+	require.ErrorContains(t, err, "reservation is required")
+}
+
 func TestEnsurePreUpgradeSnapshotJob_RequiresBackupAuthUnlessOIDC(t *testing.T) {
-	scheme := runtime.NewScheme()
-	_ = openbaov1alpha1.AddToScheme(scheme)
-	_ = corev1.AddToScheme(scheme)
-	_ = batchv1.AddToScheme(scheme)
-	_ = rbacv1.AddToScheme(scheme)
-
-	cluster := &openbaov1alpha1.OpenBaoCluster{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "test-cluster",
-			Namespace: "default",
-			UID:       types.UID("test-cluster-uid"),
-		},
-		Spec: openbaov1alpha1.OpenBaoClusterSpec{
-			Profile: openbaov1alpha1.ProfileDevelopment,
-			Backup: &openbaov1alpha1.BackupSchedule{
-				Image: "test-image:latest",
-				Target: openbaov1alpha1.BackupTarget{
-					Endpoint: "http://test-endpoint",
-					Bucket:   "test-bucket",
-				},
-			},
-		},
-	}
-
-	fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(cluster).Build()
-	mgr := NewManager(fakeClient, scheme, nil, backup.NewUpgradeStrategyRuntime(fakeClient, scheme), portopenbao.ClientConfig{}, security.NewImageVerifier(testLogger(), fakeClient, nil), nil, "kubernetes")
-
-	_, err := mgr.ensurePreUpgradeSnapshotJob(context.Background(), testLogger(), cluster, "pre-upgrade-snapshot")
-	require.Error(t, err)
-	require.Contains(t, err.Error(), "backup authentication is required")
+	scheme := newBlueGreenTestScheme(t)
+	cluster := reservedSnapshotCluster()
+	cluster.Spec.Profile = openbaov1alpha1.ProfileDevelopment
+	cluster.Spec.Backup.JWTAuthRole = ""
+	cli := fake.NewClientBuilder().WithScheme(scheme).WithObjects(cluster).Build()
+	m := &Manager{client: cli, reader: cli, scheme: scheme, backupRuntime: backup.NewUpgradeStrategyRuntime(cli, scheme)}
+	err := m.ensurePreUpgradeSnapshotJob(t.Context(), testLogger(), cluster)
+	require.ErrorContains(t, err, "backup authentication is required")
 }
 
 func TestEnsurePreUpgradeSnapshotJob_AllowsOIDCDefaultRole(t *testing.T) {
-	scheme := runtime.NewScheme()
-	_ = openbaov1alpha1.AddToScheme(scheme)
-	_ = corev1.AddToScheme(scheme)
-	_ = batchv1.AddToScheme(scheme)
-	_ = rbacv1.AddToScheme(scheme)
-
-	cluster := &openbaov1alpha1.OpenBaoCluster{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "test-cluster",
-			Namespace: "default",
-			UID:       types.UID("test-cluster-uid"),
-		},
-		Spec: openbaov1alpha1.OpenBaoClusterSpec{
-			Profile: openbaov1alpha1.ProfileDevelopment,
-			SelfInit: &openbaov1alpha1.SelfInitConfig{
-				Enabled: true,
-				OIDC: &openbaov1alpha1.SelfInitOIDCConfig{
-					Enabled: true,
-				},
-			},
-			Backup: &openbaov1alpha1.BackupSchedule{
-				Image: "test-image:latest",
-				Target: openbaov1alpha1.BackupTarget{
-					Endpoint: "http://test-endpoint",
-					Bucket:   "test-bucket",
-				},
-			},
-		},
+	scheme := newBlueGreenTestScheme(t)
+	cluster := reservedSnapshotCluster()
+	cluster.Spec.Profile = openbaov1alpha1.ProfileDevelopment
+	cluster.Spec.Backup.JWTAuthRole = ""
+	cluster.Spec.SelfInit = &openbaov1alpha1.SelfInitConfig{
+		Enabled: true,
+		OIDC:    &openbaov1alpha1.SelfInitOIDCConfig{Enabled: true},
 	}
-
-	fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(cluster).Build()
-	mgr := NewManager(fakeClient, scheme, nil, backup.NewUpgradeStrategyRuntime(fakeClient, scheme), portopenbao.ClientConfig{}, security.NewImageVerifier(testLogger(), fakeClient, nil), nil, "kubernetes")
-
-	result, err := mgr.ensurePreUpgradeSnapshotJob(context.Background(), testLogger(), cluster, "pre-upgrade-snapshot")
-	require.NoError(t, err)
-	require.NotNil(t, result)
-	require.True(t, result.Running)
+	cli := fake.NewClientBuilder().WithScheme(scheme).WithObjects(cluster).Build()
+	m := &Manager{client: cli, reader: cli, scheme: scheme, backupRuntime: backup.NewUpgradeStrategyRuntime(cli, scheme)}
+	require.NoError(t, m.ensurePreUpgradeSnapshotJob(t.Context(), testLogger(), cluster))
+	key := client.ObjectKey{Name: cluster.Status.BlueGreen.PreUpgradeSnapshotJobName, Namespace: cluster.Namespace}
+	job := &batchv1.Job{}
+	require.NoError(t, cli.Get(t.Context(), key, job))
+	require.True(t, metav1.IsControlledBy(job, cluster))
+	require.Empty(t, kube.JobTerminalCondition(job))
 }
 
 func TestEnsurePreUpgradeSnapshotJob_VerifiesDefaultBackupExecutorImageForHardenedCluster(t *testing.T) {
 	t.Setenv(constants.EnvOperatorVersion, "0.1.0")
-
-	scheme := runtime.NewScheme()
-	_ = openbaov1alpha1.AddToScheme(scheme)
-	_ = corev1.AddToScheme(scheme)
-	_ = batchv1.AddToScheme(scheme)
-	_ = rbacv1.AddToScheme(scheme)
-
-	cluster := &openbaov1alpha1.OpenBaoCluster{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "test-cluster",
-			Namespace: "default",
-			UID:       types.UID("test-cluster-uid"),
-		},
-		Spec: openbaov1alpha1.OpenBaoClusterSpec{
-			Profile: openbaov1alpha1.ProfileHardened,
-			Backup: &openbaov1alpha1.BackupSchedule{
-				JWTAuthRole: "backup",
-				Target: openbaov1alpha1.BackupTarget{
-					Endpoint: "http://test-endpoint",
-					Bucket:   "test-bucket",
-					S3:       &openbaov1alpha1.S3TargetConfig{RoleARN: ptr.To("nested-snapshot-role")},
-				},
-			},
-			Network: &openbaov1alpha1.NetworkConfig{
-				EgressRules: []networkingv1.NetworkPolicyEgressRule{testExplicitEgressRule()},
-			},
-		},
+	scheme := newBlueGreenTestScheme(t)
+	cluster := reservedSnapshotCluster()
+	cluster.Spec.Profile = openbaov1alpha1.ProfileHardened
+	cluster.Spec.Backup.Image = ""
+	cluster.Spec.Backup.Target.S3 = &openbaov1alpha1.S3TargetConfig{RoleARN: ptr.To("nested-snapshot-role")}
+	cluster.Spec.Network = &openbaov1alpha1.NetworkConfig{
+		EgressRules: []networkingv1.NetworkPolicyEgressRule{testExplicitEgressRule()},
 	}
-
 	fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(cluster).Build()
 	operatorVerifier := &captureOperatorVerifier{
 		digest: constants.DefaultBackupImageRepository + "@sha256:3333333333333333333333333333333333333333333333333333333333333333",
@@ -274,16 +218,15 @@ func TestEnsurePreUpgradeSnapshotJob_VerifiesDefaultBackupExecutorImageForHarden
 		"kubernetes",
 	)
 
-	result, err := mgr.ensurePreUpgradeSnapshotJob(context.Background(), testLogger(), cluster, "pre-upgrade-snapshot")
+	key := client.ObjectKey{Name: cluster.Status.BlueGreen.PreUpgradeSnapshotJobName, Namespace: cluster.Namespace}
+	err := mgr.ensurePreUpgradeSnapshotJob(t.Context(), testLogger(), cluster)
 	require.NoError(t, err)
-	require.NotNil(t, result)
-	require.True(t, result.Running)
 	require.True(t, operatorVerifier.called)
 	require.Equal(t, constants.DefaultBackupImageRepository+":0.1.0", operatorVerifier.imageRef)
 
 	job := &batchv1.Job{}
-	err = fakeClient.Get(context.Background(), client.ObjectKey{Name: "pre-upgrade-snapshot", Namespace: cluster.Namespace}, job)
-	require.NoError(t, err)
+	require.NoError(t, fakeClient.Get(t.Context(), key, job))
+	require.Empty(t, kube.JobTerminalCondition(job))
 	require.Len(t, job.Spec.Template.Spec.Containers, 1)
 	assert.Equal(t, operatorVerifier.digest, job.Spec.Template.Spec.Containers[0].Image)
 	assert.Contains(t, job.Spec.Template.Spec.Containers[0].Env, corev1.EnvVar{
@@ -635,7 +578,27 @@ func TestSnapshotBeforeBlueGreenRelease(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, waiting)
 	require.Equal(t, "attempt", different.Status.BlueGreen.OperationID)
-	job.Status.Conditions = []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}}
+	complete := batchv1.JobCondition{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}
+	failed := batchv1.JobCondition{Type: batchv1.JobFailed, Status: corev1.ConditionTrue}
+	for _, status := range []batchv1.JobStatus{
+		{Succeeded: 1},
+		{Failed: 1},
+		{Active: 1, Conditions: []batchv1.JobCondition{complete}},
+		{Terminating: ptr.To(int32(1)), Conditions: []batchv1.JobCondition{failed}},
+		{Conditions: []batchv1.JobCondition{complete, failed}},
+		{Conditions: []batchv1.JobCondition{{Type: batchv1.JobSuccessCriteriaMet, Status: corev1.ConditionTrue}}},
+	} {
+		job.Status = status
+		require.NoError(t, cli.Status().Update(ctx, job))
+		running, err := m.reservedSnapshotRunning(ctx, different)
+		require.NoError(t, err)
+		require.True(t, running, "cannot release a snapshot with status %+v", status)
+		_, waiting, err := m.ensureBlueGreenPreUpgradeSnapshotComplete(ctx, testLogger(), different)
+		require.NoError(t, err)
+		require.True(t, waiting)
+		require.Equal(t, "attempt", different.Status.BlueGreen.OperationID)
+	}
+	job.Status = batchv1.JobStatus{Conditions: []batchv1.JobCondition{complete}}
 	require.NoError(t, cli.Status().Update(ctx, job))
 	_, waiting, err = m.ensureBlueGreenPreUpgradeSnapshotComplete(ctx, testLogger(), c.DeepCopy())
 	require.NoError(t, err)
@@ -680,7 +643,7 @@ func TestSnapshotCreationRechecksPauseAfterImageVerification(t *testing.T) {
 		},
 	}
 	m := &Manager{client: cli, reader: cli, scheme: scheme, backupRuntime: backup.NewUpgradeStrategyRuntime(cli, scheme), operatorImageVerifier: verifier}
-	_, err := m.ensurePreUpgradeSnapshotJob(ctx, testLogger(), cluster, bg.PreUpgradeSnapshotJobName)
+	err := m.ensurePreUpgradeSnapshotJob(ctx, testLogger(), cluster)
 	require.True(t, verifier.called, "snapshot failed before verification: %v", err)
 	require.ErrorContains(t, err, "request changed")
 	jobs := &batchv1.JobList{}
@@ -694,10 +657,10 @@ func TestSnapshotCreationRechecksPauseAfterImageVerification(t *testing.T) {
 	resumed.Spec.Paused = false
 	resumed.Generation++
 	require.NoError(t, cli.Update(ctx, resumed))
-	result, err := m.ensurePreUpgradeSnapshotJob(ctx, testLogger(), resumed, bg.PreUpgradeSnapshotJobName)
+	err = m.ensurePreUpgradeSnapshotJob(ctx, testLogger(), resumed)
 	require.NoError(t, err)
-	require.True(t, result.Running)
 	require.NoError(t, cli.List(ctx, jobs))
 	require.Len(t, jobs.Items, 1)
 	require.Equal(t, bg.PreUpgradeSnapshotJobName, jobs.Items[0].Name)
+	require.Empty(t, kube.JobTerminalCondition(&jobs.Items[0]))
 }

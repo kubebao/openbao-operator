@@ -30,13 +30,14 @@ func (m *Manager) createPreUpgradeBackupJob(ctx context.Context, logger logr.Log
 	jobName := p.SnapshotJob
 	logger.Info("Creating pre-upgrade backup job", "job", jobName)
 
-	if err := m.ensurePreUpgradeBackupRuntime(ctx, cluster); err != nil {
-		return err
+	if err := snapshothelpers.EnsureRuntime(ctx, m.backupRuntime, cluster); err != nil {
+		return operatorerrors.WithReason(upgrade.ReasonPreUpgradeBackupFailed, err)
 	}
-
-	verifiedExecutorDigest, err := m.resolvePreUpgradeBackupExecutorDigest(ctx, logger, cluster)
+	verifiedExecutorDigest, err := snapshothelpers.ResolvePreUpgradeSnapshotExecutorDigest(
+		ctx, logger, m.operatorImageVerifier, cluster, constants.ReasonPreUpgradeBackupImageVerificationFailed,
+		"pre-upgrade backup executor image verification failed")
 	if err != nil {
-		return err
+		return operatorerrors.WithReason(upgrade.ReasonPreUpgradeBackupFailed, err)
 	}
 
 	job, err := m.buildPreUpgradeBackupJob(ctx, cluster, jobName, verifiedExecutorDigest)
@@ -48,21 +49,16 @@ func (m *Manager) createPreUpgradeBackupJob(ctx context.Context, logger logr.Log
 		return err
 	}
 	if err := m.client.Create(ctx, job); err != nil {
-		if apierrors.IsAlreadyExists(err) {
-			if _, readErr := opslifecycle.ReadManagedJob(
-				ctx,
-				m.jobReader(),
-				client.ObjectKey{Namespace: cluster.Namespace, Name: jobName},
-				cluster,
-				openbaov1alpha1.GroupVersion.WithKind("OpenBaoCluster"),
-				"use existing pre-upgrade backup",
-			); readErr != nil {
-				return fmt.Errorf("pre-upgrade backup Job create collided with an untrusted existing Job: %w", readErr)
-			}
-			logger.V(1).Info("Pre-upgrade backup job already exists after create attempt; ownership verified", "job", jobName)
-			return nil
+		if !apierrors.IsAlreadyExists(err) {
+			return fmt.Errorf("failed to create backup job: %w", err)
 		}
-		return fmt.Errorf("failed to create backup job: %w", err)
+		key := client.ObjectKey{Namespace: cluster.Namespace, Name: jobName}
+		if _, readErr := opslifecycle.ReadManagedJob(ctx, m.jobReader(), key, cluster,
+			openbaov1alpha1.GroupVersion.WithKind("OpenBaoCluster"), "use existing pre-upgrade backup"); readErr != nil {
+			return fmt.Errorf("pre-upgrade backup Job create collided with an untrusted existing Job: %w", readErr)
+		}
+		logger.V(1).Info("Pre-upgrade backup job already exists after create attempt; ownership verified", "job", jobName)
+		return nil
 	}
 
 	if err := m.saveSnapshotObservation(ctx, cluster, job, false); err != nil {
@@ -76,35 +72,6 @@ func (m *Manager) createPreUpgradeBackupJob(ctx context.Context, logger logr.Log
 	})
 	m.emitNormalEvent(cluster, upgrade.ReasonPreUpgradeSnapshotJobCreated, "Created pre-upgrade snapshot Job %s", jobName)
 	return nil
-}
-
-func (m *Manager) ensurePreUpgradeBackupRuntime(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster) error {
-	if err := snapshothelpers.EnsureRuntime(ctx, m.backupRuntime, cluster); err != nil {
-		return operatorerrors.WithReason(upgrade.ReasonPreUpgradeBackupFailed, err)
-	}
-	return nil
-}
-
-func (m *Manager) resolvePreUpgradeBackupExecutorDigest(
-	ctx context.Context,
-	logger logr.Logger,
-	cluster *openbaov1alpha1.OpenBaoCluster,
-) (string, error) {
-	digest, err := snapshothelpers.ResolvePreUpgradeSnapshotExecutorDigest(
-		ctx,
-		logger,
-		m.operatorImageVerifier,
-		cluster,
-		constants.ReasonPreUpgradeBackupImageVerificationFailed,
-		"pre-upgrade backup executor image verification failed",
-	)
-	if err != nil {
-		return "", operatorerrors.WithReason(
-			upgrade.ReasonPreUpgradeBackupFailed,
-			err,
-		)
-	}
-	return digest, nil
 }
 
 func (m *Manager) buildPreUpgradeBackupJob(

@@ -6,9 +6,11 @@ import (
 
 	"github.com/go-logr/logr"
 	appsv1 "k8s.io/api/apps/v1"
+	batchv1 "k8s.io/api/batch/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
+	"github.com/kubebao/openbao-operator/internal/adapter/kube"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade"
@@ -42,7 +44,7 @@ func (m *Manager) prepareRollingSnapshot(
 	}
 	p = cluster.Status.RollingPreparation()
 	if !p.SnapshotComplete {
-		return m.reconcileRollingSnapshotJob(ctx, logger, cluster)
+		return m.reconcileRollingSnapshotJob(ctx, logger, cluster, p)
 	}
 	if p.SnapshotUID == "" {
 		return "", false, rollingAttemptChanged()
@@ -72,32 +74,40 @@ func (m *Manager) snapshotReceipt(ctx context.Context, cluster *openbaov1alpha1.
 	return progress.PreUpgradeSnapshotJobName, true, nil
 }
 
-func (m *Manager) reconcileRollingSnapshotJob(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) (string, bool, error) {
+func (m *Manager) reconcileRollingSnapshotJob(
+	ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster,
+	p *openbaov1alpha1.RollingPreparation,
+) (string, bool, error) {
 	if err := m.validatePreUpgradeSnapshotPrerequisites(ctx, cluster); err != nil {
 		return "", false, err
 	}
-	job, _, err := m.selectSnapshotJob(ctx, cluster)
+	job, err := m.preparedSnapshot(ctx, cluster, p)
 	if err != nil {
 		return "", false, fmt.Errorf("failed to check for existing pre-upgrade backup job: %w", err)
 	}
 	if job == nil {
 		return "", false, m.createPreUpgradeBackupJob(ctx, logger, cluster)
 	}
-	if p := cluster.Status.RollingPreparation(); p != nil && snapshot.JobStateFromBatchJob(job) == snapshot.JobStateFailed {
-		if retry := upgrade.PendingRequests(cluster).Retry; retry != "" && retry != p.SnapshotRetry {
-			// A new request can retry storage after the Job exhausts its own
-			// attempts. Persist its name and request together before creating it.
-			if err := m.replaceSnapshot(ctx, cluster, p, p.TargetHash, p.SnapshotPolicy); err != nil {
-				return "", false, err
-			}
-			return "", false, m.createPreUpgradeBackupJob(ctx, logger, cluster)
+	terminal := kube.JobTerminalCondition(job)
+	failed := terminal == batchv1.JobFailed
+	if retry := upgrade.PendingRequests(cluster).Retry; failed && retry != "" && retry != p.SnapshotRetry {
+		// Persist the replacement and request together before creating a new worker.
+		if err := m.replaceSnapshot(ctx, cluster, p, p.TargetHash, p.SnapshotPolicy); err != nil {
+			return "", false, err
 		}
+		return "", false, m.createPreUpgradeBackupJob(ctx, logger, cluster)
 	}
-	ready, err := m.reconcileExistingPreUpgradeBackupJob(ctx, logger, cluster, job)
-	if err == nil {
-		err = m.saveSnapshotObservation(ctx, cluster, job, ready)
+	if err := m.setSnapshotCleanup(ctx, job, keepSnapshot); err != nil {
+		return "", false, err
 	}
-	if !ready || err != nil {
+	if failed {
+		return "", false, m.recordFailedPreUpgradeBackupJob(logger, cluster, job.Name)
+	}
+	ready := terminal == batchv1.JobComplete
+	if ready {
+		m.recordSuccessfulPreUpgradeBackupJob(logger, cluster, job.Name)
+	}
+	if err := m.saveSnapshotObservation(ctx, cluster, job, ready); err != nil || !ready {
 		return "", false, err
 	}
 	return job.Name, true, nil

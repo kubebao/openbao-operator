@@ -9,7 +9,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	api "github.com/kubebao/openbao-operator/api/v1alpha1"
-	"github.com/kubebao/openbao-operator/internal/adapter/kube"
 	"github.com/kubebao/openbao-operator/internal/service/opslifecycle"
 )
 
@@ -24,32 +23,4 @@ func ReadJob(ctx context.Context, reader client.Reader, cluster *api.OpenBaoClus
 		return nil, fmt.Errorf("failed to get backup job %s: %w", name, err)
 	}
 	return job, nil
-}
-
-// JobState classifies the state of a pre-upgrade snapshot Job.
-type JobState string
-
-const (
-	JobStateNone      JobState = ""
-	JobStateRunning   JobState = "running"
-	JobStateFailed    JobState = "failed"
-	JobStateSucceeded JobState = "succeeded"
-)
-
-// JobStateFromBatchJob classifies a Kubernetes Job.
-func JobStateFromBatchJob(job *batchv1.Job) JobState {
-	if job == nil {
-		return JobStateNone
-	}
-	// Pod counters can change while Kubernetes is retrying or terminating
-	// an executor. Only a terminal Job condition settles the snapshot.
-	switch kube.JobTerminalCondition(job) {
-	case batchv1.JobComplete:
-		return JobStateSucceeded
-	case batchv1.JobFailed:
-		return JobStateFailed
-	case batchv1.JobSuspended, batchv1.JobFailureTarget, batchv1.JobSuccessCriteriaMet:
-		// These conditions can precede a terminal condition.
-	}
-	return JobStateRunning
 }

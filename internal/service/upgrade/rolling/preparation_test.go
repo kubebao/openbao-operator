@@ -513,7 +513,7 @@ func TestNoWorkerWithoutAcceptedSnapshot(t *testing.T) {
 			_, ready, err := m.prepareRollingSnapshot(ctx, testLogger(), c)
 			require.Error(t, err)
 			require.False(t, ready)
-			_, _, err = m.reconcileRollingSnapshotJob(ctx, testLogger(), c)
+			_, _, err = m.reconcileRollingSnapshotJob(ctx, testLogger(), c, c.Status.RollingPreparation())
 			require.Error(t, err)
 			var jobs batchv1.JobList
 			require.NoError(t, m.reader.List(ctx, &jobs, client.InNamespace(c.Namespace)))
@@ -607,7 +607,6 @@ func TestLateSnapshotLosesSourceDuringRetry(t *testing.T) {
 func TestLostSnapshotMatchesOnlyItsOwnTransition(t *testing.T) {
 	ctx := t.Context()
 	m, c, _, scoped := lateRecovery(t, true, false)
-	require.NoError(t, m.client.Delete(ctx, scoped))
 	c.Status.SetRollingPreparation(nil)
 	require.NoError(t, m.client.Status().Update(ctx, c))
 	old := scoped.DeepCopy()
@@ -615,6 +614,15 @@ func TestLostSnapshotMatchesOnlyItsOwnTransition(t *testing.T) {
 	old.Spec.ActiveDeadlineSeconds = nil
 	old.Annotations[constants.AnnotationSnapshotTransition] = "queued"
 	require.NoError(t, m.client.Create(ctx, old))
+
+	// A queued worker at the generation-only name must not hide this
+	// transition's scoped Job, even when both workers are still running.
+	require.ErrorIs(t, m.retireLostSnapshot(ctx, c, nil), errSnapshotPending)
+	require.NoError(t, m.reader.Get(ctx, client.ObjectKeyFromObject(scoped), scoped))
+	require.NotNil(t, scoped.Spec.ActiveDeadlineSeconds)
+	require.EqualValues(t, 1, *scoped.Spec.ActiveDeadlineSeconds)
+	require.NotNil(t, scoped.Spec.TTLSecondsAfterFinished)
+	require.NoError(t, m.client.Delete(ctx, scoped))
 	require.NoError(t, m.retireLostSnapshot(ctx, c, nil))
 	require.NoError(t, m.reader.Get(ctx, client.ObjectKeyFromObject(old), old))
 	require.Nil(t, old.Spec.ActiveDeadlineSeconds)
