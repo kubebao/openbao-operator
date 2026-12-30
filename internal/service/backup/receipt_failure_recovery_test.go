@@ -6,9 +6,11 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/go-logr/logr"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	batchv1 "k8s.io/api/batch/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -41,6 +43,110 @@ func TestInvalidBackupScheduleStillObservesBoundRestoreTest(t *testing.T) {
 	require.Nil(t, stored.Status.Backup.RestoreTest.Active)
 	require.NotNil(t, stored.Status.Backup.RestoreTest.Last)
 	require.Equal(t, api.RestoreTestFailed, stored.Status.Backup.RestoreTest.Last.Outcome)
+}
+
+func TestInvalidBackupReceiptStillObservesBoundRestoreTest(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		active   bool
+		childErr error
+	}{
+		{name: boundChildAbsent, active: true},
+		{name: "child read error", active: true, childErr: errors.New("child read unavailable")},
+		{name: "inactive but due"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) { checkRestoreTestOnInvalidReceipt(t, tc.active, tc.childErr) })
+		})
+	}
+}
+
+func checkRestoreTestOnInvalidReceipt(t *testing.T, active bool, childErr error) {
+	t.Helper()
+	ctx := t.Context()
+	now := time.Now().UTC()
+	cluster := newRestoreTestSource("receipt-error")
+	cluster.Status.Initialized = true
+	cluster.Spec.Backup.JWTAuthRole = testBackupJWTAuthRole
+	backup := cluster.Status.Backup
+	// The synctest clock starts at midnight. The next backup is due at 03:00 UTC.
+	backup.NextScheduledBackup = ptrToTime(now.Add(3 * time.Hour))
+	backup.ConsecutiveFailures = 2
+	backup.LastFailureTime = ptrToTime(now.Add(-24 * time.Hour))
+	backup.LastFailureReason = "EarlierFailure"
+	backup.LastFailureMessage = "earlier backup failed"
+	previous := backup.NextScheduledBackup.Add(-24 * time.Hour)
+	job := newBackupJobForCluster(cluster, "backup-receipt-error-19991231-030000", previous)
+	job.Status.Failed = 1
+	job.Status.Conditions = []batchv1.JobCondition{{Type: batchv1.JobFailed, Status: "True"}}
+	job.Annotations["kubebao.org/backup-attempt"] = ""
+
+	base := newTestClient(t, cluster, job)
+	run := &api.RestoreTestRun{
+		Name: "bound", Namespace: "destination", UID: "child-uid", Key: "earlier.snap",
+		StartedAt: metav1.NewTime(now.Add(-time.Hour)),
+	}
+	lastSuccess := ptrToTime(now.Add(-48 * time.Hour))
+	var wantGets []client.ObjectKey
+	if active {
+		wantGets = []client.ObjectKey{{Namespace: run.Namespace, Name: run.Name}}
+		require.NoError(t, newBackupManager(base).adminOpsMutator(ctx, cluster, func(current *api.OpenBaoCluster) error {
+			current.Status.Backup.RestoreTest = &api.RestoreTestStatus{Active: run, LastSuccessTime: lastSuccess}
+			return nil
+		}, adminops.ForceOwnership))
+	}
+	var gets, creates []client.ObjectKey
+	c := interceptor.NewClient(base.(client.WithWatch), interceptor.Funcs{
+		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			if _, ok := obj.(*api.OpenBaoRestore); ok {
+				gets = append(gets, key)
+				if childErr != nil {
+					return childErr
+				}
+			}
+			return c.Get(ctx, key, obj, opts...)
+		},
+		Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+			if _, ok := obj.(*api.OpenBaoRestore); ok {
+				creates = append(creates, client.ObjectKeyFromObject(obj))
+			}
+			return c.Create(ctx, obj, opts...)
+		},
+	})
+	key := client.ObjectKeyFromObject(cluster)
+	var stored api.OpenBaoCluster
+	require.NoError(t, base.Get(ctx, key, &stored))
+	want := stored.Status.Backup.DeepCopy()
+	for pass := range 2 {
+		gets = nil
+		_, err := newBackupManager(c).Reconcile(ctx, logr.Discard(), stored.DeepCopy())
+		require.ErrorContains(t, err, "decode backup attempt receipt for Job test/"+job.Name)
+		if childErr != nil {
+			assert.ErrorIs(t, err, childErr)
+		}
+		assert.Equal(t, wantGets, gets, "child reads on pass %d", pass+1)
+		require.Empty(t, creates, "a receipt error must not start another restore test")
+		require.NoError(t, base.Get(ctx, key, &stored))
+		require.Nil(t, stored.Status.OperationLock)
+		if active && childErr == nil && pass == 0 {
+			got := stored.Status.Backup.RestoreTest
+			require.NotNil(t, got)
+			assert.Nil(t, got.Active)
+			require.True(t, lastSuccess.Equal(got.LastSuccessTime))
+			if assert.NotNil(t, got.Last) {
+				require.Equal(t, run.Name, got.Last.Name)
+				require.Equal(t, run.Namespace, got.Last.Namespace)
+				require.Equal(t, run.Key, got.Last.Key)
+				require.Equal(t, "Failed", string(got.Last.Outcome))
+				require.Equal(t, "RequestMissing", got.Last.Reason)
+				require.True(t, got.Last.FinishedAt.Time.Equal(now))
+			}
+			want.RestoreTest = got.DeepCopy()
+			wantGets = nil
+		}
+		require.Equal(t, want, stored.Status.Backup, "backup progress on pass %d", pass+1)
+		<-time.After(time.Second) // A repeated finish would change the persisted timestamp.
+	}
 }
 
 func TestManualBackupTriggerByteBudget(t *testing.T) {

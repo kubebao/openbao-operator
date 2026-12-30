@@ -30,10 +30,9 @@ func (m *Manager) Reconcile(ctx context.Context, logger logr.Logger, cluster *op
 		}
 		return result, triggerErr
 	}
-	// Retention can start during backup finalization or resume on a later pass.
-	// A writer read failure must not delay binding or observing an existing
-	// restore test, which uses its own reader.
-	if errors.Is(err, errAzureRetentionCredentialRead) && restoreTestActive(cluster) {
+	// An invalid receipt or an unavailable retention writer must not delay
+	// an existing restore test. Its child has independent identity and access.
+	if restoreTestActive(cluster) && (errors.Is(err, errBackupReceipt) || errors.Is(err, errAzureRetentionCredentialRead)) {
 		err = errors.Join(err, m.reconcileRestoreTest(ctx, logger, cluster, time.Now().UTC()))
 	}
 	return result, errors.Join(err, triggerErr)
@@ -90,9 +89,13 @@ func (m *Manager) reconcileBackup(ctx context.Context, logger logr.Logger, clust
 		}
 		return recon.Result{}, err
 	}
-	result, err := m.applyBackupDecision(ctx, logger, cluster, metrics, decideBackup(observation))
+	decision := decideBackup(observation)
+	result, err := m.applyBackupDecision(ctx, logger, cluster, metrics, decision)
 	if err != nil {
 		return result, err
+	}
+	if decision.kind == backupDecisionFinalize && cluster.Status.Backup != nil {
+		metrics.syncLastDuration(cluster.Status.Backup.LastBackupDuration)
 	}
 	if err := m.reconcileRestoreTest(ctx, logger, cluster, now); err != nil {
 		return result, err

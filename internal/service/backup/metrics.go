@@ -1,6 +1,8 @@
 package backup
 
 import (
+	"time"
+
 	"github.com/prometheus/client_golang/prometheus"
 	"sigs.k8s.io/controller-runtime/pkg/metrics"
 )
@@ -166,6 +168,14 @@ func (m *Metrics) SetLastSuccessTimestamp(unixTimestamp float64) {
 // SetLastDuration sets the duration of the last backup in seconds.
 func (m *Metrics) SetLastDuration(durationSeconds float64) {
 	backupLastDurationSeconds.WithLabelValues(m.namespace, m.name).Set(durationSeconds)
+}
+
+func (m *Metrics) syncLastDuration(recorded string) {
+	if duration, err := time.ParseDuration(recorded); err == nil && duration > 0 {
+		m.SetLastDuration(duration.Seconds())
+		return
+	}
+	backupLastDurationSeconds.DeleteLabelValues(m.namespace, m.name)
 }
 
 // SetLastSize sets the size of the last backup in bytes.

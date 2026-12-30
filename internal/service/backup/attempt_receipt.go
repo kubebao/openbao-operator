@@ -3,6 +3,7 @@ package backup
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"time"
 
@@ -15,6 +16,8 @@ import (
 )
 
 const backupAttemptAnnotation = "kubebao.org/backup-attempt"
+
+var errBackupReceipt = errors.New("backup attempt receipt")
 
 // The Job carries its attempt receipt before it can execute. A new controller
 // can recover the receipt if its creator stops before recording Cluster status.
@@ -35,11 +38,11 @@ func decodeBackupAttempt(cluster *api.OpenBaoCluster, job *batchv1.Job) (*backup
 	}
 	var receipt backupAttemptReceipt
 	if err := json.Unmarshal([]byte(raw), &receipt); err != nil {
-		return nil, fmt.Errorf("decode backup attempt receipt for Job %s/%s: %w", job.Namespace, job.Name, err)
+		return nil, fmt.Errorf("decode %w for Job %s/%s: %w", errBackupReceipt, job.Namespace, job.Name, err)
 	}
 	if receipt.Time.IsZero() || receipt.ScheduledTime.IsZero() || !receipt.NextScheduled.After(receipt.ScheduledTime) ||
 		job.Name != backupJobName(cluster, receipt.ScheduledTime) {
-		return nil, fmt.Errorf("invalid backup attempt receipt for Job %s/%s", job.Namespace, job.Name)
+		return nil, fmt.Errorf("invalid %w for Job %s/%s", errBackupReceipt, job.Namespace, job.Name)
 	}
 	return &receipt, nil
 }

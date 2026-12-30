@@ -9,9 +9,11 @@ import (
 	"github.com/go-logr/logr"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -107,6 +109,149 @@ func assertBackupGaugeValue(
 	t.Helper()
 	if got := testutil.ToFloat64(gauge.WithLabelValues(cluster.Namespace, cluster.Name)); got != want {
 		t.Fatalf("backup gauge = %v, want %v", got, want)
+	}
+}
+
+func completedBackupForDurationTest() (*openbaov1alpha1.OpenBaoCluster, *batchv1.Job) {
+	cluster := newTestClusterWithBackup("duration", "backup-ns")
+	cluster.Status.Initialized = true
+	cluster.Spec.Backup.JWTAuthRole = testBackupJWTAuthRole
+	scheduled := time.Date(2025, 1, 15, 3, 0, 0, 0, time.UTC)
+	job := newBackupJobForCluster(cluster, "backup-duration-20250115-030000", scheduled)
+	job.Annotations["openbao.org/backup-key"] = "backups/backup-ns/duration/2025-01-15T03-00-00Z-12345678.snap"
+	job.Status.Succeeded = 1
+	job.Status.StartTime = ptrToTime(scheduled.Add(2 * time.Second))
+	job.Status.CompletionTime = ptrToTime(scheduled.Add(39 * time.Second))
+	return cluster, job
+}
+
+// Gather without creating a zero-valued series for an unknown duration.
+func backupDurationSamples(t *testing.T, cluster *openbaov1alpha1.OpenBaoCluster) []float64 {
+	t.Helper()
+	registry := prometheus.NewRegistry()
+	registry.MustRegister(backupLastDurationSeconds)
+	families, err := registry.Gather()
+	require.NoError(t, err)
+	var samples []float64
+	for _, family := range families {
+		for _, metric := range family.GetMetric() {
+			labels := make(map[string]string)
+			for _, label := range metric.GetLabel() {
+				labels[label.GetName()] = label.GetValue()
+			}
+			if labels["namespace"] == cluster.Namespace && labels["name"] == cluster.Name {
+				samples = append(samples, metric.GetGauge().GetValue())
+			}
+		}
+	}
+	return samples
+}
+
+func TestReconcileBackupDurationRequiresValidReceiptWhenPresent(t *testing.T) {
+	empty := ""
+	otherOccurrence := `{"time":"2025-01-14T03:00:00Z","scheduledTime":"2025-01-14T03:00:00Z",` +
+		`"nextScheduled":"2025-01-15T03:00:00Z"}`
+	for _, tc := range []struct {
+		name, prior    string
+		invalidReceipt *string
+	}{
+		{name: "empty receipt without duration", invalidReceipt: &empty},
+		{name: "empty receipt with recorded duration", prior: "11s", invalidReceipt: &empty},
+		{name: "receipt for a different occurrence", invalidReceipt: &otherOccurrence},
+		{name: "legacy Job without receipt"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cluster, job := completedBackupForDurationTest()
+			cluster.Status.Backup.LastBackupName = job.Annotations["openbao.org/backup-key"]
+			cluster.Status.Backup.LastBackupTime = job.Status.CompletionTime.DeepCopy()
+			cluster.Status.Backup.LastBackupDuration = tc.prior
+			cluster.Status.Backup.SuccessfulBackups = 1
+			if tc.invalidReceipt != nil {
+				job.Annotations["kubebao.org/backup-attempt"] = *tc.invalidReceipt
+			}
+			c := newTestClient(t, cluster, job)
+			t.Cleanup(NewMetrics(cluster.Namespace, cluster.Name).Clear)
+			for _, pass := range []string{"initial", "restart"} {
+				resetBackupTestState(cluster.Namespace, cluster.Name)
+				if pass == "initial" {
+					NewMetrics(cluster.Namespace, cluster.Name).SetLastDuration(19)
+				}
+				_, err := newBackupManager(c).Reconcile(t.Context(), logr.Discard(), cluster.DeepCopy())
+				require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(cluster), cluster))
+				require.Nil(t, cluster.Status.OperationLock, pass)
+				require.Equal(t, job.Annotations["openbao.org/backup-key"], cluster.Status.Backup.LastBackupName, pass)
+				require.EqualValues(t, 1, cluster.Status.Backup.SuccessfulBackups, pass)
+				assertBackupGaugeValue(t, backupLastSuccessTimestamp, cluster, float64(job.Status.CompletionTime.Unix()))
+				samples := backupDurationSamples(t, cluster)
+				if tc.invalidReceipt != nil {
+					require.ErrorContains(t, err, "backup attempt receipt", pass)
+					assert.Equal(t, tc.prior, cluster.Status.Backup.LastBackupDuration, "%s stored duration", pass)
+					if tc.prior == "" {
+						assert.Empty(t, samples, "%s unknown duration", pass)
+					} else {
+						assert.Equal(t, []float64{11}, samples, "%s duration gauge", pass)
+					}
+					continue
+				}
+				require.NoError(t, err, pass)
+				assert.Equal(t, "37s", cluster.Status.Backup.LastBackupDuration, "%s stored duration", pass)
+				assert.Equal(t, []float64{37}, samples, "%s duration gauge", pass)
+			}
+		})
+	}
+}
+
+func TestReconcileBackupDurationFollowsLastSuccess(t *testing.T) {
+	cluster, job := completedBackupForDurationTest()
+	cluster.Status.Backup.LastBackupName = "backups/backup-ns/duration/2025-01-14T03-00-00Z-abcdef01.snap"
+	cluster.Status.Backup.LastBackupTime = ptrToTime(job.CreationTimestamp.Add(-24*time.Hour + 11*time.Second))
+	cluster.Status.Backup.LastBackupDuration = "11s"
+	cluster.Status.Backup.SuccessfulBackups = 1
+	c := newTestClient(t, cluster)
+	resetBackupTestState(cluster.Namespace, cluster.Name)
+	t.Cleanup(NewMetrics(cluster.Namespace, cluster.Name).Clear)
+	reconcileTerminalBackup(t, c, cluster)
+	require.Equal(t, []float64{11}, backupDurationSamples(t, cluster))
+
+	checkNewSuccess := func(pass string) {
+		t.Helper()
+		reconcileTerminalBackup(t, c, cluster)
+		require.Nil(t, cluster.Status.OperationLock, pass)
+		require.Equal(t, job.Annotations["openbao.org/backup-key"], cluster.Status.Backup.LastBackupName, pass)
+		require.EqualValues(t, 2, cluster.Status.Backup.SuccessfulBackups, pass)
+		assert.Equal(t, "37s", cluster.Status.Backup.LastBackupDuration, "%s stored duration", pass)
+		assert.Equal(t, []float64{37}, backupDurationSamples(t, cluster), "%s duration gauge", pass)
+	}
+	stampTestBackupReceipt(t, job, testBackupAttempt(job.CreationTimestamp.Time))
+	require.NoError(t, c.Create(t.Context(), job))
+	checkNewSuccess("new success")
+
+	require.NoError(t, c.Delete(t.Context(), job))
+	var jobs batchv1.JobList
+	require.NoError(t, c.List(t.Context(), &jobs, client.InNamespace(cluster.Namespace)))
+	require.Empty(t, jobs.Items)
+	resetBackupTestState(cluster.Namespace, cluster.Name)
+	checkNewSuccess("restart after Job collection")
+
+	// A failure has no new successful key. A later unmeasured success does.
+	later := newBackupJobForCluster(cluster, "failed", cluster.Status.Backup.LastBackupTime.Add(time.Minute))
+	later.Status.Failed = 1
+	require.NoError(t, c.Create(t.Context(), later))
+	checkNewSuccess("failed Job")
+	require.EqualValues(t, 1, cluster.Status.Backup.ConsecutiveFailures)
+	next := newBackupJobForCluster(cluster, "unmeasured", later.CreationTimestamp.Add(time.Minute))
+	next.Annotations["openbao.org/backup-key"] = "unmeasured.snap"
+	next.Status.Succeeded = 1
+	require.NoError(t, c.Create(t.Context(), next))
+	for _, pass := range []string{"new key without timing", "after collection"} {
+		if pass == "after collection" {
+			require.NoError(t, c.Delete(t.Context(), next))
+			resetBackupTestState(cluster.Namespace, cluster.Name)
+		}
+		reconcileTerminalBackup(t, c, cluster)
+		require.Equal(t, "unmeasured.snap", cluster.Status.Backup.LastBackupName, pass)
+		require.Empty(t, cluster.Status.Backup.LastBackupDuration, pass)
+		require.Empty(t, backupDurationSamples(t, cluster), pass)
 	}
 }
 
@@ -404,10 +549,14 @@ func TestBackfillBackupGaugesFromLatestSuccess(t *testing.T) {
 	now := time.Unix(1700000000, 0).UTC()
 	start := ptrToTime(now)
 	completion := ptrToTime(now.Add(2 * time.Minute))
-	job := &batchv1.Job{Status: batchv1.JobStatus{StartTime: start, CompletionTime: completion}}
+	job := &batchv1.Job{
+		ObjectMeta: metav1.ObjectMeta{Name: "measured-job", Annotations: map[string]string{"openbao.org/backup-key": "measured.snap"}},
+		Status:     batchv1.JobStatus{StartTime: start, CompletionTime: completion, Succeeded: 1},
+	}
 
 	t.Run("backfills duration without a size report", func(t *testing.T) {
 		cluster := newTestClusterWithBackup("backfill-duration", "backup-ns")
+		cluster.Status.Backup.LastBackupName = "measured.snap"
 		k8sClient := newTestClient(t, cluster)
 		manager := newBackupManager(k8sClient)
 		metrics := NewMetrics(cluster.Namespace, cluster.Name)
@@ -439,6 +588,7 @@ func TestBackfillBackupGaugesFromLatestSuccess(t *testing.T) {
 
 	t.Run("patch failure is wrapped when backfill changes status", func(t *testing.T) {
 		cluster := newTestClusterWithBackup("backfill-error", "backup-ns")
+		cluster.Status.Backup.LastBackupName = "measured.snap"
 		k8sClient := fake.NewClientBuilder().
 			WithScheme(testScheme).
 			WithStatusSubresource(cluster).
@@ -456,7 +606,94 @@ func TestBackfillBackupGaugesFromLatestSuccess(t *testing.T) {
 		err := manager.backfillBackupGaugesFromLatestSuccess(t.Context(), cluster, metrics, job)
 		require.ErrorContains(t, err, "failed to patch backup status after metrics backfill: failed to apply adminops status")
 		require.ErrorContains(t, err, "apply failed")
+		require.Empty(t, backupDurationSamples(t, cluster), "do not publish a rejected duration")
 	})
+}
+
+func TestDurationBackfillRequiresCurrentKey(t *testing.T) {
+	for _, tc := range []struct {
+		name, stored, job string
+		invalidReceipt    bool
+	}{
+		{name: "unbound"},
+		{name: "missing key", stored: "saved.snap"},
+		{name: "other key", stored: "saved.snap", job: "other.snap"},
+		{name: "invalid receipt", stored: "saved.snap", job: "saved.snap", invalidReceipt: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cluster, job := completedBackupForDurationTest()
+			cluster.Status.Backup.LastBackupName = tc.stored
+			cluster.Status.Backup.LatestSnapshot = &openbaov1alpha1.BackupSnapshotSummary{Size: 8192}
+			job.Annotations["openbao.org/backup-key"] = tc.job
+			if tc.invalidReceipt {
+				job.Annotations["kubebao.org/backup-attempt"] = ""
+			}
+			c := newTestClient(t, cluster)
+			metrics := NewMetrics(cluster.Namespace, cluster.Name)
+			t.Cleanup(metrics.Clear)
+			require.NoError(t, newBackupManager(c).backfillBackupGaugesFromLatestSuccess(t.Context(), cluster, metrics, job))
+			require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(cluster), cluster))
+			require.EqualValues(t, 8192, cluster.Status.Backup.LastBackupSize)
+			require.Empty(t, cluster.Status.Backup.LastBackupDuration)
+			require.Empty(t, backupDurationSamples(t, cluster))
+		})
+	}
+}
+
+func TestDurationBackfillPublishesOnlyConfirmedStatus(t *testing.T) {
+	for _, tc := range []struct {
+		name, key, duration string
+		committed           bool
+	}{
+		{name: "changed key on retry", key: "b.snap"},
+		{name: "concurrent observation on retry", key: "a.snap", duration: "11s"},
+		{name: "changed key after apply", key: "b.snap", duration: "11s", committed: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cluster, job := completedBackupForDurationTest()
+			cluster.Status.Backup.LastBackupName = "a.snap"
+			job.Annotations["openbao.org/backup-key"] = " a.snap "
+			key := client.ObjectKeyFromObject(cluster)
+			metrics := NewMetrics(cluster.Namespace, cluster.Name)
+			t.Cleanup(metrics.Clear)
+			intercepted := false
+			c := interceptor.NewClient(newTestClient(t, cluster).(client.WithWatch), interceptor.Funcs{
+				SubResourceApply: func(ctx context.Context, c client.Client, sub string, config runtime.ApplyConfiguration, options ...client.SubResourceApplyOption) error {
+					if intercepted {
+						return c.SubResource(sub).Apply(ctx, config, options...)
+					}
+					intercepted = true
+					require.Empty(t, backupDurationSamples(t, cluster))
+					if tc.committed {
+						require.NoError(t, c.SubResource(sub).Apply(ctx, config, options...))
+					}
+					var live openbaov1alpha1.OpenBaoCluster
+					require.NoError(t, c.Get(ctx, key, &live))
+					if tc.committed {
+						require.Equal(t, "37s", live.Status.Backup.LastBackupDuration)
+					}
+					live.Status.Backup.LastBackupName = tc.key
+					live.Status.Backup.LastBackupDuration = tc.duration
+					require.NoError(t, c.Status().Update(ctx, &live))
+					if tc.committed {
+						return nil
+					}
+					return apierrors.NewConflict(openbaov1alpha1.GroupVersion.WithResource("openbaoclusters").GroupResource(), cluster.Name, errors.New("concurrent status"))
+				},
+			})
+			require.NoError(t, newBackupManager(c).backfillBackupGaugesFromLatestSuccess(t.Context(), cluster, metrics, job))
+			require.True(t, intercepted)
+			var persisted openbaov1alpha1.OpenBaoCluster
+			require.NoError(t, c.Get(t.Context(), key, &persisted))
+			require.Equal(t, tc.key, persisted.Status.Backup.LastBackupName)
+			require.Equal(t, tc.duration, persisted.Status.Backup.LastBackupDuration)
+			if tc.duration == "" {
+				require.Empty(t, backupDurationSamples(t, cluster))
+			} else {
+				require.Equal(t, []float64{11}, backupDurationSamples(t, cluster))
+			}
+		})
+	}
 }
 
 func TestSyncBackupMetricsLeavesUnreportedSizeUnknown(t *testing.T) {

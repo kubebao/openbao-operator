@@ -56,11 +56,7 @@ func (m *Manager) syncBackupStatusMetrics(cluster *openbaov1alpha1.OpenBaoCluste
 
 	metrics.syncLastSize(recordedBackupSize(cluster.Status.Backup))
 
-	if cluster.Status.Backup.LastBackupDuration != "" {
-		if d, err := time.ParseDuration(cluster.Status.Backup.LastBackupDuration); err == nil {
-			metrics.SetLastDuration(d.Seconds())
-		}
-	}
+	metrics.syncLastDuration(cluster.Status.Backup.LastBackupDuration)
 }
 
 func (m *Manager) collectBackupJobMetricsSnapshot(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, metrics *Metrics) (backupJobMetricsSnapshot, error) {
@@ -210,21 +206,32 @@ func (m *Manager) syncBackupSizeForRetention(ctx context.Context, logger logr.Lo
 	}
 }
 
+// A prior Job can outlive its snapshot. A legacy Job can lack a receipt,
+// but a present receipt must identify the same scheduled occurrence.
+func matchesRecordedBackup(cluster *openbaov1alpha1.OpenBaoCluster, job *batchv1.Job) bool {
+	key := cluster.Status.Backup.LastBackupName
+	if job == nil || key == "" || backupResultKey(job) != key {
+		return false
+	}
+	_, err := decodeBackupAttempt(cluster, job)
+	return err == nil
+}
+
 func (m *Manager) backfillBackupGaugesFromLatestSuccess(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, metrics *Metrics, newestSucceeded *batchv1.Job) error {
 	if metrics == nil || cluster == nil || cluster.Status.Backup == nil {
 		return nil
 	}
 
 	observed := cluster.Status.Backup
+	// Size comes from the live report even if the Job cannot supply timing.
+	if !matchesRecordedBackup(cluster, newestSucceeded) {
+		newestSucceeded = nil
+	}
 	if newestSucceeded != nil && observed.LastBackupTime == nil {
 		metrics.SetLastSuccessTimestamp(float64(backupJobTimestamp(newestSucceeded).Unix()))
 	}
 
 	duration, hasDuration := jobDuration(newestSucceeded)
-	if hasDuration {
-		metrics.SetLastDuration(duration.Seconds())
-	}
-
 	backfillDuration := hasDuration && observed.LastBackupDuration == ""
 	backfillSize := observed.LastBackupSize != recordedBackupSize(observed)
 	if !backfillDuration && !backfillSize {
@@ -260,6 +267,10 @@ func (m *Manager) backfillBackupGaugesFromLatestSuccess(ctx context.Context, clu
 
 	if cluster.Status.Backup != nil {
 		metrics.syncLastSize(cluster.Status.Backup.LastBackupSize)
+		if backfillDuration {
+			// The read-back may contain a later success or another writer's measurement.
+			metrics.syncLastDuration(cluster.Status.Backup.LastBackupDuration)
+		}
 	}
 	return nil
 }

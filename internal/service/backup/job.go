@@ -246,6 +246,10 @@ type backupJobProcessResult struct {
 	statusUpdated        bool
 }
 
+func backupResultKey(job *batchv1.Job) string {
+	return strings.TrimSpace(job.Annotations["openbao.org/backup-key"])
+}
+
 func (m *Manager) processBackupJob(
 	ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, job *batchv1.Job,
 ) (backupJobProcessResult, error) {
@@ -262,7 +266,7 @@ func (m *Manager) processBackupJob(
 	var backupKey, failureMessage string
 	switch {
 	case succeeded:
-		backupKey = strings.TrimSpace(job.Annotations["openbao.org/backup-key"])
+		backupKey = backupResultKey(job)
 		if backupKey == "" {
 			return backupJobProcessResult{}, fmt.Errorf(
 				"refusing to process successful backup Job %s/%s without openbao.org/backup-key", job.Namespace, job.Name)
@@ -305,6 +309,10 @@ func (m *Manager) processBackupJob(
 		now := metav1.NewTime(time.Now().Truncate(time.Second))
 		next.LastBackupTime = &now
 		next.LastBackupName = backupKey
+		next.LastBackupDuration = ""
+		if duration, ok := jobDuration(job); ok {
+			next.LastBackupDuration = duration.String()
+		}
 		next.ConsecutiveFailures = 0
 		clearBackupFailure(next)
 	} else {
