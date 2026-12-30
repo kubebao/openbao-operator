@@ -177,6 +177,24 @@ func TestPreparedDecrementRejectsWorkloadChanges(t *testing.T) {
 	}
 }
 
+// Inspect the single payload that both the probe and the store receive.
+// A fake store can accept a patch that omits its UID precondition.
+func requireReplicaDecrement(t *testing.T, before *appsv1.StatefulSet, obj client.Object, patch client.Patch) client.Patch {
+	t.Helper()
+	kind := patch.Type()
+	require.Equal(t, types.MergePatchType, kind)
+	require.Equal(t, client.ObjectKeyFromObject(before), client.ObjectKeyFromObject(obj))
+	payload, err := patch.Data(obj)
+	require.NoError(t, err)
+	var actual map[string]interface{}
+	require.NoError(t, json.Unmarshal(payload, &actual))
+	require.Equal(t, map[string]interface{}{
+		"metadata": map[string]interface{}{"uid": string(before.UID), "resourceVersion": before.ResourceVersion},
+		"spec":     map[string]interface{}{"replicas": float64(*before.Spec.Replicas - 1)},
+	}, actual, "recovery must not apply a new image, config, or template")
+	return client.RawPatch(kind, payload)
+}
+
 func TestResumeRemovedPeerScaleDown(t *testing.T) {
 	for _, tc := range []struct {
 		name        string
@@ -194,15 +212,7 @@ func TestResumeRemovedPeerScaleDown(t *testing.T) {
 			patches := 0
 			c := f.client(t, interceptor.Funcs{Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
 				patches++
-				payload, err := patch.Data(obj)
-				require.NoError(t, err)
-				var actual map[string]interface{}
-				require.NoError(t, json.Unmarshal(payload, &actual))
-				require.Equal(t, map[string]interface{}{
-					"metadata": map[string]interface{}{"uid": string(f.sts.UID), "resourceVersion": f.sts.ResourceVersion},
-					"spec":     map[string]interface{}{"replicas": float64(*f.sts.Spec.Replicas - 1)},
-				}, actual, "recovery must not apply a new image, config, or template")
-				return c.Patch(ctx, obj, patch, opts...)
+				return c.Patch(ctx, obj, requireReplicaDecrement(t, f.sts, obj, patch), opts...)
 			}})
 			r := &infraReconciler{deps: InfraDependencies{Kubernetes: InfraKubernetesRuntime{Client: c, APIReader: c}, ScaleDown: InfraScaleDownRuntime{Membership: f.membership}}}
 			resumed, err := r.resumeRemovedPeerScaleDown(t.Context(), logr.Discard(), f.cluster, f.sts, f.desired, tc.readReplica)
