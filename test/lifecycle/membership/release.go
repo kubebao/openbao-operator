@@ -165,8 +165,8 @@ func (o *observations) observeWorkload(e history.Event) {
 
 func (o *observations) record(e history.Event, ordinal int32) {
 	var target string
-	if pods := o.view.View.Pods; len(pods) == 3 {
-		target = pods[ordinal].Name
+	if o.view.View.HasOrderedVoters() {
+		target = o.view.View.Pods[ordinal].Name
 	}
 	peers, reason := bind(e.Sample, o.view.View.Pods, target)
 	if len(o.readings) == 2 && o.readings[0].Process != e.Process && o.recovered == 0 {
@@ -205,8 +205,8 @@ func checkReadings(f history.Finding, o observations, attempt history.Event) his
 		f.Reason = "Raft configuration predates an authenticated observation for this installation"
 	case last.ID < o.retry:
 		f.Reason = "missing new Lifecycle Raft reading after release attempt"
-	case len(pods) != 3 || o.view.View.Partition != attempt.Release.From:
-		f.Reason = "Raft readings need the three Pods for this partition"
+	case !o.view.View.HasOrderedVoters() || o.view.View.Partition != attempt.Release.From:
+		f.Reason = "Raft readings need the three Pods in ordinal order for this partition"
 		if o.view.ID == 0 && o.gap != 0 {
 			f.Verdict = history.Inconclusive
 		}

@@ -83,6 +83,7 @@ func project(before []history.Event, attempt history.Event) (publication, string
 		if e.Actor == history.Health {
 			continue
 		}
+		p.observeGeneration(e, attempt.Subject)
 		if e.Subject.MayReferTo(attempt.Subject) && (e.Kind == history.Gap ||
 			e.Kind == history.Observed && e.Subject != attempt.Subject) {
 			if p.locked.ID == 0 && p.partition == voters {
@@ -95,10 +96,6 @@ func project(before []history.Event, attempt history.Event) (publication, string
 		}
 		if e.Subject.ClusterUID != attempt.Subject.ClusterUID {
 			continue
-		}
-		if e.Kind == history.Observed && e.Subject.SetUID == attempt.Subject.SetUID &&
-			e.View.SetGeneration > p.latest.View.SetGeneration {
-			p.latest = e
 		}
 		if e.Subject != attempt.Subject {
 			// A later publication in this cluster supersedes the earlier read.
@@ -147,6 +144,15 @@ func project(before []history.Event, attempt history.Event) (publication, string
 	return p, ""
 }
 
+// A missing revision obscures readiness, but cannot undo a generation
+// already observed for this exact cluster and StatefulSet.
+func (p *publication) observeGeneration(e history.Event, target history.Subject) {
+	if e.Kind == history.Observed && e.Subject.ClusterUID == target.ClusterUID &&
+		e.Subject.SetUID == target.SetUID && e.View.SetGeneration > p.latest.View.SetGeneration {
+		p.latest = e
+	}
+}
+
 // A Pod can be replaced more than once while the partition is held.
 // An earlier incarnation can never return.
 func (p *publication) observePods(e history.Event, latestPod map[string]string) {
@@ -167,15 +173,15 @@ func checkView(e history.Event, partition int32) string {
 			e.View.SetGeneration, e.View.ObservedGeneration)
 	}
 	pods := e.View.Pods
-	if e.View.Partition != partition || len(pods) != voters {
-		return "the workload read does not confirm the partition and three voters"
+	if e.View.Partition != partition || !e.View.HasOrderedVoters() {
+		return "the workload read does not confirm the partition and three voters in ordinal order"
 	}
-	names, uids := map[string]bool{}, map[string]bool{}
+	uids := map[string]bool{}
 	for i, pod := range pods {
-		if pod.Name == "" || pod.UID == "" || names[pod.Name] || uids[pod.UID] {
+		if pod.UID == "" || uids[pod.UID] {
 			return fmt.Sprintf("missing or duplicate Pod identity at ordinal %d", i)
 		}
-		names[pod.Name], uids[pod.UID] = true, true
+		uids[pod.UID] = true
 		if !pod.Ready || pod.Revision == "" {
 			return fmt.Sprintf("Pod %s is not Ready or lacks a revision", pod.Name)
 		}

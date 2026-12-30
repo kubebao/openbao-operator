@@ -7,6 +7,7 @@ import (
 	jsonv2 "encoding/json/v2"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 )
 
@@ -65,6 +66,16 @@ type View struct {
 	RecoveredSample int `json:",omitempty"`
 	Partition       int32
 	Pods            []Pod
+}
+
+// HasOrderedVoters checks the V1 workload positions before either release
+// rule uses a partition as an index. Raft samples have no ordering requirement.
+func (v View) HasOrderedVoters() bool {
+	if len(v.Pods) != 3 {
+		return false
+	}
+	base, ok := strings.CutSuffix(v.Pods[0].Name, "-0")
+	return ok && base != "" && v.Pods[1].Name == base+"-1" && v.Pods[2].Name == base+"-2"
 }
 
 // Peer binds a membership reading to the Pod for which it was obtained.

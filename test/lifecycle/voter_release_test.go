@@ -102,6 +102,28 @@ func TestReleaseExamples(t *testing.T) {
 	}
 }
 
+func TestReleaseRequiresOrdinalPodOrder(t *testing.T) {
+	trace := exampleTrace("")
+	trace.Events = trace.Events[:4]
+	first, last := trace.Events[1].Sample.Voters, trace.Events[2].Sample.Voters
+	// Raft members can arrive in any order. The departing Pod is bao-2.
+	slices.Reverse(last)
+	check := func(wantWorkload, wantMembership history.Verdict) {
+		t.Helper()
+		got, err := lifecycle.CheckReleases(trace)
+		require.NoError(t, err)
+		require.Len(t, got, 2)
+		require.Equal(t, wantWorkload, got[0].Verdict, "%+v", got)
+		require.Equal(t, wantMembership, got[1].Verdict, "%+v", got)
+	}
+	check(history.Pass, history.Pass)
+	last[1] = first[1] // bao-1 did not advance.
+	check(history.Pass, history.Fail)
+	pods := trace.Events[0].View.Pods
+	pods[1], pods[2] = pods[2], pods[1]
+	check(history.Fail, history.Fail)
+}
+
 func TestReleaseVerdictNeedsEvidence(t *testing.T) {
 	require.Equal(t, history.Inconclusive, lifecycle.Verdict(nil))
 	mixed := []history.Finding{{Verdict: history.Inconclusive}, {Verdict: history.Fail}}
@@ -131,6 +153,19 @@ func TestPublicationConfirmation(t *testing.T) {
 	check(history.Inconclusive, confirmed, first, last, gap, attempt)
 	gap.Subject.ClusterUID = "another-cluster"
 	check(history.Pass, confirmed, first, last, gap, attempt)
+	// An incomplete publication can still identify a newer generation of this set.
+	newer := confirmed
+	newer.Subject.Revision = ""
+	newer.View.SetGeneration, newer.View.ObservedGeneration = 9, 9
+	check(history.Fail, newer, confirmed, first, last, attempt)
+	current := newer
+	current.Subject = confirmed.Subject
+	check(history.Pass, newer, current, first, last, attempt)
+	newer.Actor = history.Health
+	check(history.Pass, newer, confirmed, first, last, attempt)
+	newer.Actor, newer.Subject.SetUID = history.Lifecycle, ""
+	check(history.Pass, newer, confirmed, first, last, attempt)
+
 	// A manager restart cannot lower the highest known generation for this UID.
 	trace.Events[0] = confirmed
 	trace.Events[7].View.SetGeneration, trace.Events[7].View.ObservedGeneration = 7, 7
