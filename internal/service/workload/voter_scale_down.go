@@ -46,7 +46,7 @@ const (
 	WithdrawVoterUpgrade
 	PrepareVoterUpgrade
 	RefreshVoterUpgrade
-	comparePublishedImages
+	CheckVoterImages
 )
 
 // RefreshOnly requires an observation at the published count before either
@@ -59,10 +59,10 @@ func (v VoterChange) Upgrade() bool {
 	return v.Action == PrepareVoterUpgrade || v.Action == RefreshVoterUpgrade
 }
 
-// RequiresUpgradeStorage gates both the upgrade and any preceding growth
-// on storage for the serving population.
-func (v VoterChange) RequiresUpgradeStorage() bool {
-	return v.Upgrade() || v.Action == GrowServingVoters
+// PreparingUpgrade holds publication while identifying the serving
+// image, growing the serving population or preparing the upgrade itself.
+func (v VoterChange) PreparingUpgrade() bool {
+	return v.Upgrade() || v.Action == GrowServingVoters || v.Action == CheckVoterImages
 }
 
 // AssessVoters checks running images only for a same-version template
@@ -70,7 +70,7 @@ func (v VoterChange) RequiresUpgradeStorage() bool {
 // either a locked image change or an ordinary configuration rollout.
 func (m *Manager) AssessVoters(ctx context.Context, cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet, spec StatefulSetSpec) (VoterChange, error) {
 	change := assessVoters(cluster, sts, spec)
-	if change.Action != comparePublishedImages {
+	if change.Action != CheckVoterImages {
 		return change, nil
 	}
 	if err := resourceownership.RequireOwnerProof("assess published voter images", sts, cluster); err != nil {
@@ -86,7 +86,7 @@ func (m *Manager) AssessVoters(ctx context.Context, cluster *api.OpenBaoCluster,
 	case portworkload.PrefixUpgrade:
 		return readVoterTemplate(sts).assessUpgrade(cluster, spec), nil
 	default:
-		return VoterChange{}, portworkload.ErrVoterRolloutWaiting
+		return change, nil
 	}
 }
 
@@ -111,7 +111,7 @@ func assessVoters(cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet, spec Sta
 	}
 	if v.currentGeneration(cluster) && !v.hasReplacementHold() && portworkload.SameServerVersion(cluster) &&
 		portworkload.NeedsVoterImageCheck(cluster, sts) && image == portworkload.OpenBaoContainerImage(&sts.Spec.Template.Spec) {
-		return VoterChange{Replicas: current, Action: comparePublishedImages}
+		return VoterChange{Replicas: current, Action: CheckVoterImages}
 	}
 	if !v.upgradeRequested(cluster, image) {
 		return request

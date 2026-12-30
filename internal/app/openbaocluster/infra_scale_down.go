@@ -198,7 +198,7 @@ func (r *infraReconciler) prepareVoters(
 	}
 	finishing := plan.Action == workloadsvc.FinishVoterRollout
 	reduction := cluster.Spec.Replicas < *voters.sts.Spec.Replicas
-	if reduction && (finishing || plan.Upgrade()) && r.recoverBeforeUpgrade(ctx, logger, cluster, voters.sts) {
+	if reduction && (finishing || plan.PreparingUpgrade()) && r.recoverBeforeUpgrade(ctx, logger, cluster, voters.sts) {
 		return true, nil
 	}
 	if finishing || voters.shrinking() {

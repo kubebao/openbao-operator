@@ -906,6 +906,26 @@ func testInterruptedFrozenVoterScaleDown(t *testing.T, terminating bool) {
 	require.Equal(t, *expected, reconcile().Spec, "observe the count patch before starting the next step")
 }
 
+func TestInterruptedDecrementPrecedesMountRepair(t *testing.T) {
+	f := newVoterScaleDownFixture(t, 5)
+	f.reportSettledPool(t, f.original)
+	f.cluster.Spec.Replicas = 3
+	require.NoError(t, k8sClient.Update(ctx, f.cluster))
+	f.failReplicaPatch(t, f.original.Name)
+	f.raft.voters = 4
+	f.updateVersion(t, scaleDownTargetVersion)
+	markDepartingPodUnavailable(t, f.operator, f.original, false)
+	key := client.ObjectKey{Namespace: f.cluster.Namespace, Name: resourceidentity.ConfigMapName(f.cluster)}
+	cm := &corev1.ConfigMap{}
+	require.NoError(t, k8sClient.Get(ctx, key, cm))
+	require.NoError(t, f.operator.Delete(ctx, cm))
+	expected := f.original.Spec.DeepCopy()
+	*expected.Replicas = 4
+	require.Equal(t, *expected, f.beforeUpgrade(t).Spec)
+	require.True(t, apierrors.IsNotFound(k8sClient.Get(ctx, key, cm)), "an interrupted decrement changes only the replica count")
+	require.Equal(t, [][2]int32{{5, 4}}, f.raft.steps)
+}
+
 func TestVoterUpgradeRecoversPreviousReduction(t *testing.T) {
 	f := newVoterScaleDownFixture(t, 5)
 	f.reportSettledPool(t, f.original)

@@ -37,6 +37,12 @@ func (p *poolPublication) reconcile(
 		r.handleInterruptedScaleDown(ctx, logger, cluster, reads.sts, reads.spec.Replicas, true) {
 		return recon.Result{RequeueAfter: infraRequeueShort}, nil
 	}
+	// An interrupted removal in either pool takes precedence over repair.
+	if p.plan.PreparingUpgrade() {
+		if err := r.repairVoterMount(ctx, cluster, p.workload, voters.sts); err != nil || p.plan.Action == workloadsvc.CheckVoterImages {
+			return recon.Result{RequeueAfter: infraRequeueShort}, err
+		}
+	}
 	if err := r.guardAuditFileStorageScaleDown(cluster, voters, reads); err != nil {
 		return recon.Result{}, r.mapManagerReconcileError(err)
 	}
@@ -91,7 +97,7 @@ func (p *poolPublication) prepare(
 func (p *poolPublication) publishOrDefer(
 	ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster,
 ) (recon.Result, error) {
-	if !p.plan.RequiresUpgradeStorage() {
+	if !p.plan.PreparingUpgrade() {
 		return p.publish(ctx, logger, cluster)
 	}
 	if p.infra.next != nil {
