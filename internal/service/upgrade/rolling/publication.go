@@ -3,12 +3,14 @@ package rolling
 import (
 	"context"
 	"fmt"
+	"strconv"
 
 	appsv1 "k8s.io/api/apps/v1"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	api "github.com/kubebao/openbao-operator/api/v1alpha1"
+	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade"
 )
@@ -23,6 +25,13 @@ func (m *Manager) executionTemplateObserved(sts *appsv1.StatefulSet, cluster *ap
 	}
 	publication, ok := m.voterRolloutGuard.ObserveVoterUpgrade(cluster, sts)
 	return ok && upgrade.MatchesRollingPublication(cluster, sts, publication)
+}
+
+// statefulSetTemplateCurrent binds the rendered template to the desired cluster
+// generation without comparing an image tag with its verified digest.
+func statefulSetTemplateCurrent(sts *appsv1.StatefulSet, cluster *api.OpenBaoCluster) bool {
+	return sts.Annotations[constants.AnnotationClusterGeneration] == strconv.FormatInt(cluster.Generation, 10) &&
+		sts.Status.ObservedGeneration >= sts.Generation
 }
 
 func attemptInputs(cluster *api.OpenBaoCluster, voters int32) api.RollingUpgradeInputs {

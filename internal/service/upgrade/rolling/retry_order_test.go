@@ -28,13 +28,6 @@ func retryOrderFixture(t *testing.T) (*Manager, *openbaov1alpha1.OpenBaoCluster,
 	return m, cluster, sts, observer
 }
 
-func retryOrderPod(t *testing.T, m *Manager, name string) *corev1.Pod {
-	t.Helper()
-	pod := &corev1.Pod{}
-	require.NoError(t, m.client.Get(t.Context(), client.ObjectKey{Namespace: testNamespace, Name: name}, pod))
-	return pod
-}
-
 func TestRaftRetryRechecksReadinessAfterCheckpoint(t *testing.T) {
 	m, cluster, sts, observer := retryOrderFixture(t)
 	check := func() error { return m.resetRolloutPodsForRetry(t.Context(), logr.Discard(), cluster) }

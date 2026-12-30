@@ -115,6 +115,37 @@ func rollingRaftFixture(t *testing.T, partition int32) (*Manager, *openbaov1alph
 	return m, cluster, sts, observer
 }
 
+func retryOrderPod(t *testing.T, m *Manager, name string) *corev1.Pod {
+	t.Helper()
+	pod := &corev1.Pod{}
+	require.NoError(t, m.client.Get(t.Context(), client.ObjectKey{Namespace: testNamespace, Name: name}, pod))
+	return pod
+}
+
+func priorRollingVoter(t *testing.T, m *Manager, name string) *corev1.Pod {
+	t.Helper()
+	target := retryOrderPod(t, m, name)
+	target.Labels[appsv1.StatefulSetRevisionLabel] = oldRaftRevision
+	target.Spec.Containers[0].Image = priorVoterImage
+	require.NoError(t, m.client.Update(t.Context(), target))
+	return target
+}
+
+// Count attempts by the rolling writer, including no-op patches. The workload
+// guard keeps its own client for the persisted Raft observation.
+func rollingPartitionPatches(m *Manager) *int {
+	attempts := 0
+	m.client = interceptor.NewClient(m.client.(client.WithWatch), interceptor.Funcs{
+		Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+			if _, ok := obj.(*appsv1.StatefulSet); ok {
+				attempts++
+			}
+			return c.Patch(ctx, obj, patch, opts...)
+		},
+	})
+	return &attempts
+}
+
 func TestRollingPartitionDoesNotReleaseNextVoterWhilePreviousVoterLags(t *testing.T) {
 	m, cluster, sts, observer := rollingRaftFixture(t, 2)
 	// Retain converged aggregate status: fresh Pod observations must still hold
@@ -232,20 +263,52 @@ func TestRollingFinalPodUsesOneAllVoterConfirmation(t *testing.T) {
 // A controller can restart after the patch committed but before its own
 // checkpoint. Re-reading a ready voter must not re-arm an earlier partition.
 func TestActivationObservesReleasedVoter(t *testing.T) {
-	ctx := t.Context()
-	m, cluster, sts, observer := rollingRaftFixture(t, 3)
-	sts.Spec.UpdateStrategy.RollingUpdate.Partition = ptr.To(int32(1))
-	require.NoError(t, m.client.Update(ctx, sts))
-	complete, err := m.performPodByPodUpgrade(ctx, logr.Discard(), cluster)
-	require.False(t, complete)
-	require.ErrorIs(t, err, errPartitionRetry)
-	observer.refresh()
-	complete, err = m.performPodByPodUpgrade(ctx, logr.Discard(), cluster)
-	require.NoError(t, err)
-	require.False(t, complete)
-	require.NoError(t, m.client.Get(ctx, client.ObjectKeyFromObject(sts), sts))
-	require.EqualValues(t, 1, *sts.Spec.UpdateStrategy.RollingUpdate.Partition)
-	require.Equal(t, []int32{2}, cluster.Status.Upgrade.CompletedPods)
+	for _, tc := range []struct {
+		name       string
+		partition  int32
+		superseded bool
+	}{
+		{name: "below ordinal", partition: 1},
+		{name: "at ordinal", partition: 2},
+		{name: "new execution after Raft read", partition: 1, superseded: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			m, cluster, sts, observer := rollingRaftFixture(t, 3)
+			sts.Spec.UpdateStrategy.RollingUpdate.Partition = ptr.To(tc.partition)
+			require.NoError(t, m.client.Update(ctx, sts))
+			attempts := rollingPartitionPatches(m)
+			complete, err := m.performPodByPodUpgrade(ctx, logr.Discard(), cluster)
+			require.False(t, complete)
+			require.ErrorIs(t, err, errPartitionRetry)
+			require.Zero(t, *attempts)
+			require.Empty(t, cluster.Status.Upgrade.CompletedPods)
+			observer.refresh()
+			if tc.superseded {
+				observer.afterRead = func() {
+					live := &openbaov1alpha1.OpenBaoCluster{}
+					require.NoError(t, m.reader.Get(ctx, client.ObjectKeyFromObject(cluster), live))
+					live.Status.Upgrade.ExecutionID = "superseding-execution"
+					require.NoError(t, m.client.Status().Update(ctx, live))
+				}
+			}
+			complete, err = m.performPodByPodUpgrade(ctx, logr.Discard(), cluster)
+			require.False(t, complete)
+			require.Equal(t, 2, observer.observations)
+			require.Zero(t, *attempts)
+			require.NoError(t, m.client.Get(ctx, client.ObjectKeyFromObject(sts), sts))
+			require.Equal(t, tc.partition, *sts.Spec.UpdateStrategy.RollingUpdate.Partition)
+			if tc.superseded {
+				require.ErrorIs(t, err, errPartitionRetry)
+				require.Empty(t, cluster.Status.Upgrade.CompletedPods)
+				require.EqualValues(t, 3, cluster.Status.Upgrade.CurrentPartition)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, []int32{2}, cluster.Status.Upgrade.CompletedPods)
+			require.EqualValues(t, 2, cluster.Status.Upgrade.CurrentPartition)
+		})
+	}
 }
 
 func TestActivationRetainsOtherStrategyFields(t *testing.T) {
@@ -254,14 +317,17 @@ func TestActivationRetainsOtherStrategyFields(t *testing.T) {
 	one := intstr.FromInt32(1)
 	sts.Spec.UpdateStrategy.RollingUpdate.MaxUnavailable = &one
 	require.NoError(t, m.client.Update(ctx, sts))
+	attempts := rollingPartitionPatches(m)
 	_, err := m.performPodByPodUpgrade(ctx, logr.Discard(), cluster)
 	require.ErrorIs(t, err, errPartitionRetry)
+	require.Zero(t, *attempts)
 	observer.refresh()
 	_, err = m.performPodByPodUpgrade(ctx, logr.Discard(), cluster)
 	require.NoError(t, err)
 	require.NoError(t, m.client.Get(ctx, client.ObjectKeyFromObject(sts), sts))
 	require.EqualValues(t, 1, *sts.Spec.UpdateStrategy.RollingUpdate.Partition)
 	require.Equal(t, &one, sts.Spec.UpdateStrategy.RollingUpdate.MaxUnavailable)
+	require.Equal(t, 1, *attempts)
 }
 
 // A stale active label can outlive a transfer. The authenticated membership
@@ -269,10 +335,7 @@ func TestActivationRetainsOtherStrategyFields(t *testing.T) {
 func TestActivationRequiresTransferredLeadership(t *testing.T) {
 	ctx := t.Context()
 	m, cluster, sts, observer := rollingRaftFixture(t, 1)
-	target := retryOrderPod(t, m, "bao-0")
-	target.Labels[appsv1.StatefulSetRevisionLabel] = oldRaftRevision
-	target.Spec.Containers[0].Image = priorVoterImage
-	require.NoError(t, m.client.Update(ctx, target))
+	priorRollingVoter(t, m, "bao-0")
 	labelRollingLeader(t, m, "bao-1")
 	for _, contact := range []string{"1ms", refreshedRaftContact} {
 		for name, peer := range observer.state.Servers {
@@ -310,10 +373,7 @@ func checkLostRelease(t *testing.T, lost error) {
 	t.Helper()
 	ctx := t.Context()
 	m, cluster, sts, observer := rollingRaftFixture(t, 3)
-	target := retryOrderPod(t, m, "bao-2")
-	target.Labels[appsv1.StatefulSetRevisionLabel] = oldRaftRevision
-	target.Spec.Containers[0].Image = priorVoterImage
-	require.NoError(t, m.client.Update(ctx, target))
+	target := priorRollingVoter(t, m, "bao-2")
 	labelRollingLeader(t, m, "bao-0")
 	_, err := m.performPodByPodUpgrade(ctx, logr.Discard(), cluster)
 	require.ErrorIs(t, err, errPartitionRetry)
@@ -354,10 +414,7 @@ func TestActivationRechecksRequest(t *testing.T) {
 		t.Run(change, func(t *testing.T) {
 			ctx := t.Context()
 			m, cluster, sts, observer := rollingRaftFixture(t, 2)
-			target := retryOrderPod(t, m, "bao-1")
-			target.Labels[appsv1.StatefulSetRevisionLabel] = oldRaftRevision
-			target.Spec.Containers[0].Image = priorVoterImage
-			require.NoError(t, m.client.Update(ctx, target))
+			target := priorRollingVoter(t, m, "bao-1")
 			labelRollingLeader(t, m, "bao-0")
 			_, err := m.performPodByPodUpgrade(ctx, logr.Discard(), cluster)
 			require.ErrorIs(t, err, errPartitionRetry)
@@ -390,4 +447,84 @@ func TestActivationRechecksRequest(t *testing.T) {
 			require.False(t, done)
 		})
 	}
+}
+
+func TestRollingRaftGateUsesPublishedReplicasDuringScaleDown(t *testing.T) {
+	m, cluster, sts, observer := rollingRaftFixture(t, 2)
+	cluster.Spec.Replicas = 1
+	peer := observer.state.Servers["bao-2"]
+	peer.Healthy = false
+	observer.state.Servers["bao-2"] = peer
+	pod := &corev1.Pod{}
+	require.NoError(t, m.client.Get(t.Context(), client.ObjectKey{Namespace: cluster.Namespace, Name: "bao-1"}, pod))
+	pod.Labels[appsv1.StatefulSetRevisionLabel] = oldRaftRevision
+	require.NoError(t, m.client.Update(t.Context(), pod))
+	require.ErrorIs(t, m.checkRaftVoterRollout(t.Context(), logr.Discard(), cluster, sts, pod, true), errPartitionRetry)
+	labelRollingLeader(t, m, "bao-0")
+	_, err := m.performPodByPodUpgrade(t.Context(), logr.Discard(), cluster)
+	require.ErrorIs(t, err, errPartitionRetry)
+	require.NoError(t, m.client.Get(t.Context(), client.ObjectKeyFromObject(sts), sts))
+	require.EqualValues(t, 2, *sts.Spec.UpdateStrategy.RollingUpdate.Partition)
+}
+
+func TestRollingStartLocksAndRecordsPublishedReplicas(t *testing.T) {
+	cluster, objects := rollingLifecycleObjects(false)
+	cluster.Spec.Replicas = 1
+	for _, object := range objects {
+		if sts, ok := object.(*appsv1.StatefulSet); ok {
+			sts.Spec.Replicas = ptr.To(int32(3))
+			setStartPublication(cluster, sts)
+		}
+	}
+	c := fake.NewClientBuilder().WithScheme(newRollingEventTestScheme(t)).WithObjects(append(objects, cluster)...).
+		WithStatusSubresource(&openbaov1alpha1.OpenBaoCluster{}).Build()
+	cached := interceptor.NewClient(c, interceptor.Funcs{Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+		err := c.Get(ctx, key, obj, opts...)
+		if sts, ok := obj.(*appsv1.StatefulSet); ok && err == nil {
+			sts.Spec.Replicas = ptr.To(int32(1)) // The cache has not observed all voters.
+		}
+		return err
+	}})
+	m := &Manager{client: cached, reader: c, adminOpsMutator: testAdminOpsMutator(c), voterRolloutGuard: renderingRetryGuard{}}
+	require.NoError(t, m.startUpgradeExecutionIfNeeded(t.Context(), logr.Discard(), cluster, ""))
+	require.EqualValues(t, 3, cluster.Status.Upgrade.CurrentPartition)
+	sts := &appsv1.StatefulSet{}
+	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(cluster), sts))
+	require.EqualValues(t, 3, *sts.Spec.UpdateStrategy.RollingUpdate.Partition)
+	require.EqualValues(t, 1, cluster.Spec.Replicas)
+}
+
+func TestRollingRaftGateSkipsOnlyPublishedSingleVoter(t *testing.T) {
+	for _, actual := range []*int32{nil, ptr.To(int32(0)), ptr.To(int32(1))} {
+		name := "unset"
+		if actual != nil {
+			name = fmt.Sprint(*actual)
+		}
+		t.Run(name, func(t *testing.T) {
+			m, cluster, sts, _ := rollingRaftFixture(t, 2)
+			m.voterRolloutGuard = nil
+			sts.Spec.Replicas = actual
+			require.NoError(t, m.client.Update(t.Context(), sts))
+			err := m.checkRaftVoterRollout(t.Context(), logr.Discard(), cluster, sts, retryOrderPod(t, m, "bao-0"), true)
+			if actual != nil && *actual == 1 {
+				require.NoError(t, err)
+			} else {
+				require.ErrorIs(t, err, errPartitionRetry)
+				_, err = m.performPodByPodUpgrade(t.Context(), logr.Discard(), cluster)
+				require.ErrorIs(t, err, errPartitionRetry)
+				require.NoError(t, m.client.Get(t.Context(), client.ObjectKeyFromObject(sts), sts))
+				require.EqualValues(t, 2, *sts.Spec.UpdateStrategy.RollingUpdate.Partition)
+			}
+		})
+	}
+}
+
+func TestRollingRetryHoldsAllPublishedVotersDuringScaleDown(t *testing.T) {
+	m, cluster, sts, _ := raftRetryFixture(t)
+	cluster.Spec.Replicas = 1
+	m.voterRolloutGuard = nil
+	require.Error(t, m.resetRolloutPodsForRetry(t.Context(), logr.Discard(), cluster))
+	require.NoError(t, m.client.Get(t.Context(), client.ObjectKeyFromObject(sts), sts))
+	require.Equal(t, appsv1.OnDeleteStatefulSetStrategyType, sts.Spec.UpdateStrategy.Type)
+	require.NotEmpty(t, sts.Annotations[constants.AnnotationVoterRetryHold])
 }
