@@ -219,11 +219,11 @@ func (m *Manager) restoreFrozenVoterPublication(
 ) error {
 	image := desired.Annotations[constants.AnnotationResolvedMainImage]
 	existing := template.sts
-	if existing.DeletionTimestamp != nil || template.repair != "" ||
-		(template.version != "" && template.version != cluster.Spec.Version) || !template.frozenAtCurrentRevision() ||
-		desired.Spec.Replicas == nil || *desired.Spec.Replicas != *existing.Spec.Replicas || cluster.Spec.Replicas > *existing.Spec.Replicas ||
-		image == "" || image != template.image ||
-		!resourceownership.HasManagedControllerOwnerProof(existing, cluster, openbaov1alpha1.GroupVersion.WithKind("OpenBaoCluster")) {
+	_, observed := template.observedSourceGeneration(cluster)
+	if !observed || template.repair != "" || !template.frozenAtCurrentRevision() ||
+		(template.version != "" && template.version != cluster.Spec.Version) || image != template.image ||
+		desired.Spec.Replicas == nil || *desired.Spec.Replicas != *existing.Spec.Replicas ||
+		portworkload.RollingVoters(cluster, existing) != *existing.Spec.Replicas {
 		return portworkload.ErrVoterTemplateRolloutPending
 	}
 	candidate, err := m.previewTemplate(ctx, cluster, existing, desired)

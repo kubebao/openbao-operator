@@ -183,18 +183,20 @@ func PrefixCorrectionPending(cluster *api.OpenBaoCluster, sts *appsv1.StatefulSe
 		*rolling.Partition < *sts.Spec.Replicas || voterTemplateSettled(sts) {
 		return true
 	}
-	// A single-voter prefix hold can protect several voters after a
-	// count change. Keep it withdrawable until the fingerprint is restored.
+	// Keep an older hold withdrawable while its fingerprint is missing.
 	marker := sts.Annotations[constants.AnnotationVoterRolloutTemplate]
 	return *sts.Spec.Replicas > 1 && !strings.HasPrefix(marker, DeferredVoterTemplatePrefix) &&
-		!ExpandedVoterPrefixHold(sts)
+		!UnmarkedVoterPrefixHold(cluster, sts)
 }
 
-// ExpandedVoterPrefixHold identifies a single voter's prefix change
-// after growth but before publication of a multi-voter fingerprint.
-func ExpandedVoterPrefixHold(sts *appsv1.StatefulSet) bool {
-	return sts.Spec.Replicas != nil && *sts.Spec.Replicas > 1 && sts.Annotations[constants.AnnotationVoterRolloutTemplate] == "" &&
-		HasVoterPrefixHold(sts) && HasDistinctVoterRevisions(sts)
+// UnmarkedVoterPrefixHold recognizes the lock left by a single voter
+// after growth or by a promoted pool that already held every ordinal.
+// Callers still check the published version and the template itself.
+func UnmarkedVoterPrefixHold(cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet) bool {
+	if sts.Spec.Replicas == nil || *sts.Spec.Replicas <= 1 || sts.Annotations[constants.AnnotationVoterRolloutTemplate] != "" || !HasDistinctVoterRevisions(sts) {
+		return false
+	}
+	return HasVoterPrefixHold(sts) || (PromotedVotersHeld(cluster, sts) && VoterPartition(sts) >= *sts.Spec.Replicas)
 }
 
 // HasDistinctVoterRevisions reports whether Kubernetes has identified a

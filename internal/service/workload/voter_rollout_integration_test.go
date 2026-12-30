@@ -558,13 +558,17 @@ func testGrowthAfterPromotion(t *testing.T, live client.WithWatch, n int32, conv
 	c.Spec.Version, c.Spec.Image = target, "openbao/openbao:"+target
 	c.Spec.Replicas = n + 2
 	c.Generation++
-	for range 2 {
+	assess := func() {
+		t.Helper()
 		spec.Replicas = c.Spec.Replicas
 		next, err := NewManager(live, testScheme, "").AssessVoters(ctx, c, sts, spec)
 		require.NoError(t, err)
 		require.True(t, next.Upgrade(), "start the upgrade on the retained voters before growth, got %+v", next)
 		require.Equal(t, n, next.Replicas)
 		spec.Replicas = next.Replicas
+	}
+	for range 2 {
+		assess()
 		publish("target voter discovery", "target")
 		require.GreaterOrEqual(t, portworkload.VoterPartition(sts), n)
 		require.Equal(t, c.Spec.Image, portworkload.OpenBaoContainerImage(&sts.Spec.Template.Spec))
@@ -572,8 +576,26 @@ func testGrowthAfterPromotion(t *testing.T, live client.WithWatch, n int32, conv
 		require.Equal(t, computeConfigHash("target voter discovery"), sts.Spec.Template.Annotations[configHashAnnotation])
 	}
 	if n > 1 {
-		_, ok := NewManager(live, testScheme, "").ObserveVoterUpgrade(c, sts)
+		m := NewManager(live, testScheme, "")
+		_, ok := m.ObserveVoterUpgrade(c, sts)
 		require.True(t, ok)
+		// Older publications can lack the marker. Only the exact promoted
+		// target at the selected count can restore it while growth waits.
+		frozen := sts.DeepCopy()
+		delete(sts.Annotations, constants.AnnotationVoterRolloutTemplate)
+		require.NoError(t, live.Update(ctx, sts))
+		for _, content := range []string{"later edit", "target voter discovery"} {
+			assess()
+			require.ErrorIs(t, m.EnsureStatefulSet(ctx, logr.Discard(), c, content, spec), portworkload.ErrVoterTemplateRolloutPending)
+			require.NoError(t, live.Get(ctx, key, sts))
+			require.Equal(t, frozen.Spec, sts.Spec)
+			if content == "later edit" {
+				require.Empty(t, sts.Annotations[constants.AnnotationVoterRolloutTemplate])
+			}
+		}
+		require.Equal(t, frozen.Annotations[constants.AnnotationVoterRolloutTemplate], sts.Annotations[constants.AnnotationVoterRolloutTemplate])
+		_, ok = m.ObserveVoterUpgrade(c, sts)
+		require.True(t, ok, "recover the exact frozen publication while the promoted voters cannot grow")
 	}
 	if converted {
 		// A later upgrade uses the same StatefulSet but no longer
