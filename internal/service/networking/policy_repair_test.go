@@ -111,7 +111,7 @@ func TestRepairInstalledNetworkAfterRejectedImage(t *testing.T) {
 	m = NewManager(m.client, testScheme, "operators", "")
 	require.NoError(t, m.RepairInstallation(ctx, logr.Discard(), live))
 	require.NoError(t, m.reader.Get(ctx, client.ObjectKeyFromObject(headlessService(live)), &corev1.Service{}))
-	err := m.reader.Get(ctx, client.ObjectKey{Namespace: live.Namespace, Name: externalServiceName(live)}, &corev1.Service{})
+	err := m.reader.Get(ctx, client.ObjectKey{Namespace: live.Namespace, Name: resourceidentity.PublicServiceName(live)}, &corev1.Service{})
 	require.True(t, apierrors.IsNotFound(err))
 	require.Equal(t, main.Spec, observedPolicy(t, m, live, main.Name).Spec)
 	require.Equal(t, jobs.Spec, observedPolicy(t, m, live, jobs.Name).Spec)

@@ -115,7 +115,7 @@ func buildHTTPRoute(cluster *openbaov1alpha1.OpenBaoCluster) *gatewayv1.HTTPRout
 }
 
 func buildHTTPRouteBackends(cluster *openbaov1alpha1.OpenBaoCluster, port gatewayv1.PortNumber) []gatewayv1.HTTPBackendRef {
-	name := gatewayv1.ObjectName(externalServiceName(cluster))
+	name := gatewayv1.ObjectName(resourceidentity.PublicServiceName(cluster))
 	return []gatewayv1.HTTPBackendRef{
 		{
 			BackendRef: gatewayv1.BackendRef{

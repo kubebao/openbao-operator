@@ -15,8 +15,12 @@ import (
 	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
 )
 
+func metricsServiceName(cluster *openbaov1alpha1.OpenBaoCluster) string {
+	return cluster.Name + metricsServiceSuffix
+}
+
 func (m *Manager) ensureWorkloadServiceMonitor(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) error {
-	name := types.NamespacedName{Namespace: cluster.Namespace, Name: workloadServiceMonitorName(cluster)}
+	name := types.NamespacedName{Namespace: cluster.Namespace, Name: metricsServiceName(cluster)}
 
 	return reconcileOptionalResource(ctx, optionalResourceOptions{
 		kind:              "ServiceMonitor",
@@ -29,7 +33,7 @@ func (m *Manager) ensureWorkloadServiceMonitor(ctx context.Context, logger logr.
 		deleteDisabledMsg: "workload ServiceMonitor no longer enabled; deleting",
 		deleteInvalidMsg:  "workload ServiceMonitor configuration invalid; deleting existing ServiceMonitor",
 		newEmpty: func() client.Object {
-			return newServiceMonitorObject(cluster.Namespace, workloadServiceMonitorName(cluster))
+			return newServiceMonitorObject(cluster.Namespace, metricsServiceName(cluster))
 		},
 		buildDesired: func() (client.Object, bool, error) {
 			desired, err := buildWorkloadServiceMonitor(cluster)
@@ -141,7 +145,7 @@ func buildWorkloadServiceMonitor(cluster *openbaov1alpha1.OpenBaoCluster) (*unst
 		}
 	}
 
-	obj := newServiceMonitorObject(cluster.Namespace, workloadServiceMonitorName(cluster))
+	obj := newServiceMonitorObject(cluster.Namespace, metricsServiceName(cluster))
 	obj.SetLabels(labels)
 	obj.SetAnnotations(annotations)
 	obj.Object["spec"] = map[string]interface{}{

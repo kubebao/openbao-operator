@@ -65,7 +65,7 @@ func buildTLSRoute(cluster *openbaov1alpha1.OpenBaoCluster) *gatewayv1.TLSRoute 
 		gatewayNamespace = cluster.Namespace
 	}
 
-	backendServiceName := externalServiceName(cluster)
+	backendServiceName := resourceidentity.PublicServiceName(cluster)
 	hostname := gatewayv1.Hostname(gw.Hostname)
 	port := gatewayv1.PortNumber(constants.PortAPI)
 	if portworkload.ACMEChallengeRequired(cluster) {

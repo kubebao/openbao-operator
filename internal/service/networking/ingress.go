@@ -69,7 +69,7 @@ func buildIngress(cluster *openbaov1alpha1.OpenBaoCluster) *networkingv1.Ingress
 	case openbaov1alpha1.IngressPathTypeImplementationSpecific:
 		pathType = networkingv1.PathTypeImplementationSpecific
 	}
-	backendServiceName := externalServiceName(cluster)
+	backendServiceName := resourceidentity.PublicServiceName(cluster)
 
 	rule := networkingv1.IngressRule{
 		Host: ing.Host,

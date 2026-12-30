@@ -104,7 +104,7 @@ func buildBackendTLSPolicy(cluster *openbaov1alpha1.OpenBaoCluster) *gatewayv1.B
 		return nil
 	}
 
-	backendServiceName := externalServiceName(cluster)
+	backendServiceName := resourceidentity.PublicServiceName(cluster)
 	caConfigMapName := cluster.Name + constants.SuffixTLSCA
 
 	hostname := ""

@@ -175,8 +175,8 @@ func TestBuildHTTPRouteBackends_ServiceSelectorsDefault(t *testing.T) {
 		t.Fatalf("expected 1 backend, got %d", len(backends))
 	}
 
-	if string(backends[0].Name) != externalServiceName(cluster) {
-		t.Fatalf("expected backend name %q, got %q", externalServiceName(cluster), backends[0].Name)
+	if string(backends[0].Name) != resourceidentity.PublicServiceName(cluster) {
+		t.Fatalf("expected backend name %q, got %q", resourceidentity.PublicServiceName(cluster), backends[0].Name)
 	}
 
 	if backends[0].Weight != nil {
@@ -266,8 +266,8 @@ func TestBuildBackendTLSPolicy_DefaultOnlyMainService(t *testing.T) {
 		t.Fatalf("expected 1 target ref, got %d", len(policy.Spec.TargetRefs))
 	}
 
-	if string(policy.Spec.TargetRefs[0].Name) != externalServiceName(cluster) {
-		t.Fatalf("expected target ref name %q, got %q", externalServiceName(cluster), policy.Spec.TargetRefs[0].Name)
+	if string(policy.Spec.TargetRefs[0].Name) != resourceidentity.PublicServiceName(cluster) {
+		t.Fatalf("expected target ref name %q, got %q", resourceidentity.PublicServiceName(cluster), policy.Spec.TargetRefs[0].Name)
 	}
 }
 
@@ -301,8 +301,8 @@ func TestBuildBackendTLSPolicy_AfterUpgradeCompleteOnlyMainService(t *testing.T)
 		t.Fatalf("expected only the public Service, got %v", policy.Spec.TargetRefs)
 	}
 
-	if string(policy.Spec.TargetRefs[0].Name) != externalServiceName(cluster) {
-		t.Fatalf("expected target ref name %q, got %q", externalServiceName(cluster), policy.Spec.TargetRefs[0].Name)
+	if string(policy.Spec.TargetRefs[0].Name) != resourceidentity.PublicServiceName(cluster) {
+		t.Fatalf("expected target ref name %q, got %q", resourceidentity.PublicServiceName(cluster), policy.Spec.TargetRefs[0].Name)
 	}
 }
 

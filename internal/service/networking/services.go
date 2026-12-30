@@ -2,14 +2,15 @@ package networking
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"maps"
 	"strings"
 
 	"github.com/go-logr/logr"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -49,6 +50,7 @@ func headlessService(cluster *openbaov1alpha1.OpenBaoCluster) *corev1.Service {
 		},
 	}
 }
+
 func (m *Manager) ensureHeadlessService(ctx context.Context, _ logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) error {
 	service := headlessService(cluster)
 	if err := m.applyResource(ctx, service, cluster); err != nil {
@@ -58,142 +60,75 @@ func (m *Manager) ensureHeadlessService(ctx context.Context, _ logr.Logger, clus
 	return nil
 }
 
-// ensureExternalService manages the external-facing Service for the OpenBaoCluster using Server-Side Apply.
 func (m *Manager) ensureExternalService(ctx context.Context, _ logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) error {
-	serviceCfg := cluster.Spec.Service
-	svcName := externalServiceName(cluster)
-
-	// If service is not needed, check if it exists and delete it
-	if !portworkload.PublicServiceRequired(cluster) {
-		// Delete main external service
-		if err := m.deleteServiceIfExists(ctx, cluster, svcName); err != nil {
-			return fmt.Errorf("failed to delete external Service %s/%s: %w", cluster.Namespace, svcName, err)
+	name := resourceidentity.PublicServiceName(cluster)
+	if portworkload.PublicServiceRequired(cluster) {
+		cfg := ptr.Deref(cluster.Spec.Service, openbaov1alpha1.ServiceConfig{})
+		service := clientService(cluster, name, resourceidentity.ServicePodSelector(cluster), cfg)
+		if err := m.applyResource(ctx, service, cluster); err != nil {
+			return fmt.Errorf("failed to ensure external Service %s/%s: %w", cluster.Namespace, name, err)
 		}
-		// Delete any blue/green-specific services that might exist from previous runs
-		if err := m.deleteServiceIfExists(ctx, cluster, externalServiceNameBlue(cluster)); err != nil {
-			return fmt.Errorf("failed to delete blue external Service %s/%s: %w", cluster.Namespace, externalServiceNameBlue(cluster), err)
-		}
-		if err := m.deleteServiceIfExists(ctx, cluster, externalServiceNameGreen(cluster)); err != nil {
-			return fmt.Errorf("failed to delete green external Service %s/%s: %w", cluster.Namespace, externalServiceNameGreen(cluster), err)
-		}
-		return nil
+	} else if err := m.deleteServiceIfExists(ctx, cluster, name); err != nil {
+		return fmt.Errorf("failed to delete external Service %s/%s: %w", cluster.Namespace, name, err)
 	}
 
-	// Build the desired service spec
-	svcType := corev1.ServiceTypeClusterIP
-	annotations := map[string]string{}
-	if serviceCfg != nil {
-		if serviceCfg.Type != "" {
-			svcType = serviceCfg.Type
-		}
-		for k, v := range serviceCfg.Annotations {
-			annotations[k] = v
+	// Remove revision-specific backends only after the stable Service is reconciled.
+	for _, legacy := range []string{name + "-blue", name + "-green"} {
+		if err := m.deleteServiceIfExists(ctx, cluster, legacy); err != nil {
+			return fmt.Errorf("failed to delete legacy external Service %s/%s: %w", cluster.Namespace, legacy, err)
 		}
 	}
-
-	selectorLabels := resourceidentity.ServicePodSelector(cluster)
-
-	service := &corev1.Service{
-		TypeMeta: metav1.TypeMeta{
-			Kind:       "Service",
-			APIVersion: "v1",
-		},
-		ObjectMeta: metav1.ObjectMeta{
-			Name:        svcName,
-			Namespace:   cluster.Namespace,
-			Labels:      resourceidentity.Labels(cluster),
-			Annotations: annotations,
-		},
-		Spec: corev1.ServiceSpec{
-			Type:     svcType,
-			Selector: selectorLabels,
-			Ports: []corev1.ServicePort{
-				{
-					Name:     "api",
-					Port:     constants.PortAPI,
-					Protocol: corev1.ProtocolTCP,
-				},
-			},
-		},
-	}
-
-	if serviceCfg != nil {
-		service.Spec.IPFamilyPolicy = serviceCfg.IPFamilyPolicy
-		service.Spec.IPFamilies = serviceCfg.IPFamilies
-	}
-	if err := m.applyResource(ctx, service, cluster); err != nil {
-		return fmt.Errorf("failed to ensure external Service %s/%s: %w", cluster.Namespace, svcName, err)
-	}
-
-	// Gateway-weighted traffic switching was removed. Clean up any stale Services
-	// from previous iterations that used revision-specific HTTPRoute backends.
-	if err := m.deleteServiceIfExists(ctx, cluster, externalServiceNameBlue(cluster)); err != nil {
-		return fmt.Errorf("failed to delete stale blue external Service: %w", err)
-	}
-	if err := m.deleteServiceIfExists(ctx, cluster, externalServiceNameGreen(cluster)); err != nil {
-		return fmt.Errorf("failed to delete stale green external Service: %w", err)
-	}
-
 	return nil
 }
 
 func (m *Manager) ensureReadReplicaService(ctx context.Context, _ logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) error {
-	svcName := resourceidentity.ReadReplicaServiceName(cluster)
-
+	name := resourceidentity.ReadReplicaServiceName(cluster)
 	enabled := cluster.Spec.ReadReplicas != nil &&
 		portworkload.RollingInputsFor(cluster).ReadReplicas > 0 &&
 		cluster.Spec.ReadReplicas.Service != nil &&
 		cluster.Spec.ReadReplicas.Service.Enabled
 	if !enabled {
-		if err := m.deleteServiceIfExists(ctx, cluster, svcName); err != nil {
-			return fmt.Errorf("failed to delete read-replica Service %s/%s: %w", cluster.Namespace, svcName, err)
+		if err := m.deleteServiceIfExists(ctx, cluster, name); err != nil {
+			return fmt.Errorf("failed to delete read-replica Service %s/%s: %w", cluster.Namespace, name, err)
 		}
 		return nil
 	}
 
-	serviceCfg := cluster.Spec.ReadReplicas.Service
-	svcType := corev1.ServiceTypeClusterIP
-	annotations := map[string]string{}
-	if serviceCfg.Type != "" {
-		svcType = serviceCfg.Type
-	}
-	for k, v := range serviceCfg.Annotations {
-		annotations[k] = v
-	}
+	cfg := cluster.Spec.ReadReplicas.Service
 	selector := resourceidentity.ReadReplicaPodSelectorLabels(cluster)
 	selector[constants.LabelOpenBaoComponent] = constants.ComponentOpenBaoCluster
+	service := clientService(cluster, name, selector, openbaov1alpha1.ServiceConfig{
+		Type: cfg.Type, Annotations: cfg.Annotations,
+		IPFamilyPolicy: cfg.IPFamilyPolicy, IPFamilies: cfg.IPFamilies,
+	})
+	if err := m.applyResource(ctx, service, cluster); err != nil {
+		return fmt.Errorf("failed to ensure read-replica Service %s/%s: %w", cluster.Namespace, name, err)
+	}
+	return nil
+}
 
-	service := &corev1.Service{
-		TypeMeta: metav1.TypeMeta{
-			Kind:       "Service",
-			APIVersion: "v1",
-		},
+func clientService(cluster *openbaov1alpha1.OpenBaoCluster, name string, selector map[string]string,
+	cfg openbaov1alpha1.ServiceConfig,
+) *corev1.Service {
+	if cfg.Type == "" {
+		cfg.Type = corev1.ServiceTypeClusterIP
+	}
+	annotations := make(map[string]string, len(cfg.Annotations))
+	maps.Copy(annotations, cfg.Annotations)
+	return &corev1.Service{
+		TypeMeta: metav1.TypeMeta{Kind: "Service", APIVersion: "v1"},
 		ObjectMeta: metav1.ObjectMeta{
-			Name:        svcName,
-			Namespace:   cluster.Namespace,
-			Labels:      resourceidentity.Labels(cluster),
-			Annotations: annotations,
+			Name: name, Namespace: cluster.Namespace,
+			Labels: resourceidentity.Labels(cluster), Annotations: annotations,
 		},
 		Spec: corev1.ServiceSpec{
-			IPFamilyPolicy: serviceCfg.IPFamilyPolicy,
-			IPFamilies:     serviceCfg.IPFamilies,
-			Type:           svcType,
+			IPFamilyPolicy: cfg.IPFamilyPolicy,
+			IPFamilies:     cfg.IPFamilies,
+			Type:           cfg.Type,
 			Selector:       selector,
-			Ports: []corev1.ServicePort{
-				{
-					Name:     "api",
-					Port:     constants.PortAPI,
-					Protocol: corev1.ProtocolTCP,
-				},
-			},
+			Ports:          []corev1.ServicePort{{Name: "api", Port: constants.PortAPI, Protocol: corev1.ProtocolTCP}},
 		},
 	}
-
-	if err := m.applyResource(ctx, service, cluster); err != nil {
-		return fmt.Errorf("failed to ensure read-replica Service %s/%s: %w", cluster.Namespace, svcName, err)
-	}
-
-	return nil
 }
 
 func (m *Manager) ensureMetricsService(ctx context.Context, _ logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) error {
@@ -333,23 +268,42 @@ func (m *Manager) deleteServiceIfExists(ctx context.Context, cluster *openbaov1a
 	}
 
 	service := &corev1.Service{}
-	err := m.client.Get(ctx, types.NamespacedName{
-		Namespace: cluster.Namespace,
-		Name:      name,
-	}, service)
-	if err != nil {
-		if apierrors.IsNotFound(err) {
-			return nil
-		}
-		return err
+	key := client.ObjectKey{Namespace: cluster.Namespace, Name: name}
+	if err := m.reader.Get(ctx, key, service); err != nil {
+		return client.IgnoreNotFound(err)
 	}
 	if err := resourceownership.RequireOwnerProof("delete Service", service, cluster); err != nil {
 		return err
 	}
-
-	if err := m.client.Delete(ctx, service, client.Preconditions{UID: &service.UID}); err != nil && !apierrors.IsNotFound(err) {
-		return err
+	if service.UID == "" || service.ResourceVersion == "" {
+		return fmt.Errorf("cannot delete Service %s without its UID and resourceVersion", key)
 	}
+	// The same Service can change owners between the live read and the delete.
+	match := client.Preconditions{UID: &service.UID, ResourceVersion: &service.ResourceVersion}
+	return client.IgnoreNotFound(m.client.Delete(ctx, service, match))
+}
 
-	return nil
+// ErrServiceIPFamilyChangeNotSupported identifies a request to change an existing
+// Service's immutable primary IP family.
+var ErrServiceIPFamilyChangeNotSupported = errors.New("primary IP family change is not supported")
+
+func (m *Manager) validateServicePrimaryIPFamily(ctx context.Context, desired *corev1.Service) error {
+	if len(desired.Spec.IPFamilies) == 0 {
+		return nil
+	}
+	existing := &corev1.Service{}
+	if err := m.reader.Get(ctx, client.ObjectKeyFromObject(desired), existing); err != nil {
+		if apierrors.IsNotFound(err) {
+			return nil
+		}
+		return fmt.Errorf("failed to read Service %s/%s IP families: %w", desired.Namespace, desired.Name, err)
+	}
+	if len(existing.Spec.IPFamilies) == 0 || existing.Spec.IPFamilies[0] == desired.Spec.IPFamilies[0] {
+		return nil
+	}
+	return fmt.Errorf(
+		"%w: Service %s/%s uses %s, but the configuration requests %s; keep %s first in ipFamilies or omit ipFamilies to retain the allocated family",
+		ErrServiceIPFamilyChangeNotSupported, desired.Namespace, desired.Name,
+		existing.Spec.IPFamilies[0], desired.Spec.IPFamilies[0], existing.Spec.IPFamilies[0],
+	)
 }

@@ -4,6 +4,7 @@
 package integration
 
 import (
+	"context"
 	"testing"
 
 	"github.com/go-logr/logr"
@@ -16,6 +17,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
@@ -427,6 +429,76 @@ func TestInfraNetwork_GatewayCAConfigMap_CreatesUpdatesAndDeletes(t *testing.T) 
 	}
 }
 
+func createLegacyService(t *testing.T, cluster *openbaov1alpha1.OpenBaoCluster, suffix string) *corev1.Service {
+	t.Helper()
+	service := &corev1.Service{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:            cluster.Name + suffix,
+			Namespace:       cluster.Namespace,
+			OwnerReferences: []metav1.OwnerReference{integrationOwnerRef(cluster)},
+		},
+		Spec: corev1.ServiceSpec{
+			Ports: []corev1.ServicePort{{Name: "api", Port: constants.PortAPI, Protocol: corev1.ProtocolTCP}},
+		},
+	}
+	require.NoError(t, k8sClient.Create(ctx, service))
+	return service
+}
+
+func TestInfraNetwork_LegacyServiceDeleteConflictsAfterUpdate(t *testing.T) {
+	ensureDefaultAdmissionPoliciesApplied(t)
+	cluster := newMinimalClusterObj(newTestNamespace(t), "legacy-race")
+	cluster.Spec.Service = &openbaov1alpha1.ServiceConfig{}
+	require.NoError(t, k8sClient.Create(ctx, cluster))
+	blue := createLegacyService(t, cluster, "-public-blue")
+	green := createLegacyService(t, cluster, "-public-green")
+
+	var deletes []string
+	var firstDeleteErr error
+	controller := interceptor.NewClient(newControllerClient(t), interceptor.Funcs{
+		Delete: func(call context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+			deletes = append(deletes, obj.GetName())
+			if obj.GetName() == blue.Name && len(deletes) == 1 {
+				// Keep the UID and owner so only a version precondition can reject the delete.
+				changed := blue.DeepCopy()
+				changed.Annotations = map[string]string{"example.com/change": "concurrent"}
+				require.NoError(t, k8sClient.Update(call, changed))
+				require.Equal(t, blue.UID, changed.UID)
+				require.NotEqual(t, blue.ResourceVersion, changed.ResourceVersion)
+				firstDeleteErr = c.Delete(call, obj, opts...)
+				return firstDeleteErr
+			}
+			return c.Delete(call, obj, opts...)
+		},
+	})
+	manager := networkingmanager.NewManager(controller, k8sScheme, "openbao-operator-system", constants.PlatformKubernetes)
+	err := manager.Reconcile(ctx, logr.Discard(), cluster)
+	require.True(t, apierrors.IsConflict(err), "stale Service delete must conflict: %v", err)
+	require.Equal(t, []string{blue.Name}, deletes)
+	require.True(t, apierrors.IsConflict(firstDeleteErr), "DELETE response: %v", firstDeleteErr)
+	current := &corev1.Service{}
+	require.NoError(t, k8sClient.Get(ctx, client.ObjectKeyFromObject(blue), current))
+	require.Equal(t, blue.UID, current.UID)
+	require.Nil(t, current.DeletionTimestamp)
+	require.Equal(t, "concurrent", current.Annotations["example.com/change"])
+	require.NoError(t, k8sClient.Get(ctx, client.ObjectKeyFromObject(green), current))
+	require.Equal(t, green.UID, current.UID)
+	require.Equal(t, green.ResourceVersion, current.ResourceVersion)
+	require.Nil(t, current.DeletionTimestamp)
+	stable := client.ObjectKey{Namespace: cluster.Namespace, Name: cluster.Name + infraPublicServiceSuffix}
+	require.NoError(t, k8sClient.Get(ctx, stable, current))
+	require.Nil(t, current.DeletionTimestamp)
+	stableUID := current.UID
+
+	require.NoError(t, manager.Reconcile(ctx, logr.Discard(), cluster))
+	require.Equal(t, []string{blue.Name, blue.Name, green.Name}, deletes)
+	require.NoError(t, k8sClient.Get(ctx, stable, current))
+	require.Equal(t, stableUID, current.UID)
+	for _, service := range []*corev1.Service{blue, green} {
+		require.True(t, apierrors.IsNotFound(k8sClient.Get(ctx, client.ObjectKeyFromObject(service), current)))
+	}
+}
+
 func TestInfraNetwork_RetainedVotersUseStableServiceAndRemoveStaleEndpoints(t *testing.T) {
 	namespace := newTestNamespace(t)
 
@@ -448,36 +520,8 @@ func TestInfraNetwork_RetainedVotersUseStableServiceAndRemoveStaleEndpoints(t *t
 		t.Fatalf("get OpenBaoCluster: %v", err)
 	}
 
-	staleBlue := &corev1.Service{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:            cluster.Name + "-public-blue",
-			Namespace:       namespace,
-			OwnerReferences: []metav1.OwnerReference{integrationOwnerRef(cluster)},
-		},
-		Spec: corev1.ServiceSpec{
-			Ports: []corev1.ServicePort{
-				{Name: "api", Port: constants.PortAPI, Protocol: corev1.ProtocolTCP},
-			},
-		},
-	}
-	if err := k8sClient.Create(ctx, staleBlue); err != nil {
-		t.Fatalf("create stale blue Service: %v", err)
-	}
-	staleGreen := &corev1.Service{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:            cluster.Name + "-public-green",
-			Namespace:       namespace,
-			OwnerReferences: []metav1.OwnerReference{integrationOwnerRef(cluster)},
-		},
-		Spec: corev1.ServiceSpec{
-			Ports: []corev1.ServicePort{
-				{Name: "api", Port: constants.PortAPI, Protocol: corev1.ProtocolTCP},
-			},
-		},
-	}
-	if err := k8sClient.Create(ctx, staleGreen); err != nil {
-		t.Fatalf("create stale green Service: %v", err)
-	}
+	staleBlue := createLegacyService(t, cluster, "-public-blue")
+	staleGreen := createLegacyService(t, cluster, "-public-green")
 
 	updateClusterStatus(t, cluster, func(status *openbaov1alpha1.OpenBaoClusterStatus) {
 		status.Initialized = true
