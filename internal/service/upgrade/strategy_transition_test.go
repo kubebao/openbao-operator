@@ -465,3 +465,46 @@ func readyStrategyPod(
 		},
 	}
 }
+
+func TestIdleStrategyAdoptsOnlyAnObservedPool(t *testing.T) {
+	const strategy = openbaov1alpha1.UpdateStrategyBlueGreen
+	for _, tc := range []struct {
+		name, revision                                string
+		missingPod, stale, extra, registered, wantErr bool
+	}{
+		{name: "original"},
+		{name: "revisioned", revision: "one"},
+		{name: "no pod", missingPod: true, wantErr: true},
+		{name: "stale owner", stale: true, wantErr: true},
+		{name: "two pools", extra: true, wantErr: true},
+		{name: "recorded original", registered: true, extra: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := healthyStrategyTransitionCluster(strategy, strategy, "")
+			name := resourceidentity.VoterStatefulSetName(c, tc.revision)
+			set := steadyStrategyStatefulSet(c, name, tc.revision, "published")
+			if tc.registered {
+				c.Status.SetServingVoters(&openbaov1alpha1.VoterPoolIdentity{})
+			}
+			if tc.stale {
+				set.OwnerReferences[0].UID = "retired"
+			}
+			objects := []client.Object{set}
+			if !tc.missingPod {
+				objects = append(objects, readyStrategyPod(c, name, tc.revision, "published", 0))
+			}
+			if tc.extra {
+				objects = append(objects, steadyStrategyStatefulSet(c, "bao-two", "two", "second"))
+			}
+			_, err := strategyManagerForTest(t, objects...).Reconcile(t.Context(), logr.Discard(), c)
+			if tc.wantErr {
+				require.Error(t, err)
+				require.Nil(t, c.Status.ServingVoters())
+				return
+			}
+			require.NoError(t, err)
+			require.NotNil(t, c.Status.ServingVoters())
+			require.Equal(t, tc.revision, c.Status.ServingVoters().Revision)
+		})
+	}
+}

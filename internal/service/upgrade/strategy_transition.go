@@ -61,7 +61,9 @@ func (m *StrategyTransitionManager) Reconcile(
 	accepted := cluster.Status.AcceptedUpgradeStrategy
 	// An existing installation keeps the routing decision made by the
 	// previous operator, including a cutover already in cleanup.
-	adoptServingPool(&cluster.Status)
+	if err := m.adoptServingPool(ctx, cluster); err != nil {
+		return recon.Result{}, blockedStrategyTransition(err)
+	}
 	if desired == accepted {
 		return recon.Result{}, nil
 	}
@@ -109,19 +111,34 @@ func (m *StrategyTransitionManager) Reconcile(
 
 // An existing execution can be between releasing its lock and saving
 // the terminal status. Let the workflow resume before adopting the pool.
-func adoptServingPool(status *openbaov1alpha1.OpenBaoClusterStatus) {
+func (m *StrategyTransitionManager) adoptServingPool(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster) error {
+	status := &cluster.Status
 	if status.CurrentVersion == "" || status.ServingVoters() != nil {
-		return
-	}
-	if bg := status.BlueGreen; bg != nil {
-		if bg.Commitment != nil {
-			return
-		}
-	} else if status.AcceptedUpgradeStrategy != openbaov1alpha1.UpdateStrategyRollingUpdate {
-		return
+		return nil
 	}
 	pool := portworkload.ServingVoterPool(status)
+	bg := status.BlueGreen
+	if bg == nil {
+		if status.AcceptedUpgradeStrategy != openbaov1alpha1.UpdateStrategyRollingUpdate {
+			return nil
+		}
+	} else if bg.Commitment != nil {
+		return nil
+	} else if idleGreen(bg) && pool == (openbaov1alpha1.VoterPoolIdentity{}) {
+		// In legacy Idle status an empty Blue revision could mean that
+		// discovery never finished. It is not proof of the original pool.
+		set, _, err := resourceownership.DiscoverVoters(ctx, m.reader, cluster)
+		if err != nil {
+			return err
+		}
+		if set == nil {
+			return fmt.Errorf("no voter StatefulSet confirms the legacy serving pool")
+		}
+		pool.Revision = set.Spec.Template.Labels[constants.LabelOpenBaoRevision]
+		bg.BlueRevision = pool.Revision
+	}
 	status.SetServingVoters(&pool)
+	return nil
 }
 
 func blockedStrategyTransition(err error) error {

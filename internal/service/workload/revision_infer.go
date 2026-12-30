@@ -11,7 +11,6 @@ import (
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
-	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceownership"
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 )
@@ -50,11 +49,11 @@ func resolveBluePublication(ctx context.Context, reader client.Reader, cluster *
 		return observedServingImage(ctx, reader, cluster, portworkload.ServingVoterPool(&cluster.Status).Revision)
 	}
 
-	set, err := resourceownership.SoleVoterSet(ctx, reader, cluster)
+	set, pods, err := resourceownership.DiscoverVoters(ctx, reader, cluster)
 	if err != nil || set == nil {
 		return "", "", err
 	}
-	rev, image := ownedStatefulSetRevision(cluster, set)
+	rev, image := set.Spec.Template.Labels[constants.LabelOpenBaoRevision], portworkload.OpenBaoContainerImage(&set.Spec.Template.Spec)
 	// A switch from RollingUpdate can leave Blue on the original name.
 	// An empty revision identifies that publication only after adoption.
 	original := bg != nil && bg.Phase == openbaov1alpha1.PhaseIdle && cluster.Status.Initialized
@@ -62,22 +61,7 @@ func resolveBluePublication(ctx context.Context, reader client.Reader, cluster *
 		return "", "", fmt.Errorf("cannot adopt voter StatefulSet %s without a verified Blue revision", set.Name)
 	}
 
-	// A previous operator can leave stale labels on a Pod. Its controlling
-	// StatefulSet and ordinal identify the publication.
-	var pods corev1.PodList
-	if err := reader.List(ctx, &pods, client.InNamespace(cluster.Namespace), client.MatchingLabels(resourceidentity.Labels(cluster))); err != nil {
-		return "", "", fmt.Errorf("list Pods for voter adoption: %w", err)
-	}
-	for i := range pods.Items {
-		pod := &pods.Items[i]
-		if pod.DeletionTimestamp == nil && resourceownership.IsStatefulSetPod(pod, set) {
-			return rev, inferredBlueImageReference(cluster, set, pods.Items, image), nil
-		}
-	}
-	if !cluster.Status.Initialized && set.Spec.UpdateStrategy.Type == appsv1.OnDeleteStatefulSetStrategyType {
-		return rev, image, nil
-	}
-	return "", "", fmt.Errorf("no owned Pods confirm voter StatefulSet %s", set.Name)
+	return rev, inferredBlueImageReference(cluster, set, pods, image), nil
 }
 
 func observedServingImage(ctx context.Context, reader client.Reader, cluster *openbaov1alpha1.OpenBaoCluster, revision string) (string, string, error) {
