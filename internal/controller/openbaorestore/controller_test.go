@@ -207,8 +207,19 @@ func TestOpenBaoRestoreReconciler_AdmissionDependencyLoss(t *testing.T) {
 }
 
 func TestOpenBaoRestoreReconciler_DeletingRecoveryAdmission(t *testing.T) {
-	for _, action := range []string{"Resume", "Abandon", ""} {
-		t.Run(action, func(t *testing.T) {
+	for _, tc := range []struct {
+		name, acknowledgement string
+		restart, blocked      bool
+	}{
+		{name: "Resume", acknowledgement: "operation/Resume", blocked: true},
+		{name: "Abandon", acknowledgement: "operation/Abandon"},
+		{acknowledgement: "operation/"},
+		{name: "restart after removal", restart: true, blocked: true},
+		{name: "restart with foreign Abandon", restart: true, acknowledgement: "other/Abandon", blocked: true},
+		{name: "restart with malformed Abandon", restart: true, acknowledgement: "operation/Abandon/extra", blocked: true},
+		{name: "abandon restart", restart: true, acknowledgement: "operation/Abandon"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("OPENBAO_UNSAFE_ADMISSION_DISABLED", "")
 			admission.SetAdmissionDependenciesReady(false)
 			t.Cleanup(func() { admission.SetAdmissionDependenciesReady(false) })
@@ -221,7 +232,7 @@ func TestOpenBaoRestoreReconciler_DeletingRecoveryAdmission(t *testing.T) {
 					Namespace: "default", Name: "deleting", UID: "operation",
 					DeletionTimestamp: &now,
 					Finalizers:        []string{openbaov1alpha1.OpenBaoRestoreFinalizer},
-					Annotations:       map[string]string{constants.AnnotationRestoreAcknowledge: "operation/" + action},
+					Annotations:       map[string]string{constants.AnnotationRestoreAcknowledge: tc.acknowledgement},
 				},
 				Status: openbaov1alpha1.OpenBaoRestoreStatus{
 					Phase: openbaov1alpha1.RestorePhaseUnknown,
@@ -229,6 +240,12 @@ func TestOpenBaoRestoreReconciler_DeletingRecoveryAdmission(t *testing.T) {
 						OperationID: "operation", Stage: openbaov1alpha1.RestoreExecutionStageUnknown,
 					},
 				},
+			}
+			if tc.restart {
+				request.Status.Restart = &openbaov1alpha1.RestoreRestartStatus{}
+			}
+			if tc.acknowledgement == "" {
+				request.Annotations = nil
 			}
 			c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(request).Build()
 			tracker := admission.NewTracker(c, admission.DefaultDependencies(), admission.DefaultNamePrefixes(), time.Hour)
@@ -238,7 +255,7 @@ func TestOpenBaoRestoreReconciler_DeletingRecoveryAdmission(t *testing.T) {
 
 			result, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(request)})
 			require.NoError(t, err)
-			if action == "Resume" {
+			if tc.blocked {
 				assert.Zero(t, recorder.calls)
 				assert.Equal(t, constants.RequeueShort, result.RequeueAfter)
 			} else {

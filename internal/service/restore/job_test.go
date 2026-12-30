@@ -16,6 +16,7 @@ import (
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 	"github.com/kubebao/openbao-operator/internal/service/backup"
 )
 
@@ -432,7 +433,7 @@ func TestBuildRestoreEnvVars_ServingVoters(t *testing.T) {
 	cluster.Status.BlueGreen = nil
 	cluster.Spec.Version, cluster.Spec.Image, cluster.Spec.Replicas = "2.7.4", "openbao/openbao:2.7.4", 5
 	checkTarget("test-cluster-promoted")
-	require.Empty(t, restoreTargetStatefulSetName(nil))
+	require.Empty(t, portworkload.StableVoterStatefulSetName(nil))
 }
 
 func TestBuildRestoreEnvVars_S3Default(t *testing.T) {

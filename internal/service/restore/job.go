@@ -271,7 +271,7 @@ func buildRestoreEnvVars(
 		},
 		{
 			Name:  constants.EnvStatefulSetName,
-			Value: restoreTargetStatefulSetName(cluster),
+			Value: portworkload.StableVoterStatefulSetName(cluster),
 		},
 		{
 			Name:  constants.EnvClusterNamespace,
@@ -347,13 +347,6 @@ func buildRestoreEnvVars(
 	// as the executor reads credentials from the mounted secret.
 
 	return envVars
-}
-
-func restoreTargetStatefulSetName(cluster *openbaov1alpha1.OpenBaoCluster) string {
-	if cluster == nil {
-		return ""
-	}
-	return portworkload.StableVoterStatefulSetName(cluster)
 }
 
 // buildRestoreVolumes builds volumes for the restore job.

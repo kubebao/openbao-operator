@@ -29,7 +29,7 @@ func (m *Manager) observeRestore(
 		Name:      restore.Spec.Cluster,
 	}, cluster); err != nil {
 		if apierrors.IsNotFound(err) {
-			if restore.Status.Execution != nil && !restoreExecutionCommitted(restore.Status.Execution) {
+			if restore.Status.Execution != nil && !ExecutionCommitted(restore.Status.Execution) {
 				return restoreObservation{state: restoreState{failureMessage: "Original target disappeared before execution commitment"}}, nil
 			}
 			return unknownRestoreObservation(nil, "Original target is absent; acknowledge Abandon after administrator inspection."), nil
@@ -39,7 +39,7 @@ func (m *Manager) observeRestore(
 
 	if restore.Status.Execution != nil && restore.Status.Execution.TargetUID != "" &&
 		restore.Status.Execution.TargetUID != cluster.UID {
-		if !restoreExecutionCommitted(restore.Status.Execution) {
+		if !ExecutionCommitted(restore.Status.Execution) {
 			return restoreObservation{cluster: cluster, state: restoreState{failureMessage: "Original target cluster was replaced before execution commitment"}}, nil
 		}
 		return unknownRestoreObservation(cluster, "Original target cluster was replaced; administrator investigation is required."), nil

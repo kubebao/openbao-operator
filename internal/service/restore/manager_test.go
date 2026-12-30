@@ -30,6 +30,7 @@ import (
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	"github.com/kubebao/openbao-operator/internal/platform/testutil/robustness"
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 )
 
 // testLogger returns a no-op logger for testing.
@@ -404,7 +405,7 @@ func TestValidateClusterRequiresVerifiedHandoff(t *testing.T) {
 			}
 			require.NoError(t, err)
 			require.NotNil(t, target)
-			require.Equal(t, restore.Spec.Cluster+"-retained", restoreTargetStatefulSetName(target))
+			require.Equal(t, restore.Spec.Cluster+"-retained", portworkload.StableVoterStatefulSetName(target))
 		})
 	}
 }

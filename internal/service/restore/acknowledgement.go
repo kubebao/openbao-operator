@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
 
 	"github.com/go-logr/logr"
 	batchv1 "k8s.io/api/batch/v1"
@@ -86,6 +85,23 @@ func (m *Manager) holdTarget(
 	return m.client.Patch(ctx, live, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}))
 }
 
+// PendingRecoveryAction interprets the acknowledgement for the specified operation.
+// A persisted restart continues after annotation removal. Only a matching
+// Abandon can stop it before release. A recorded disposition ends both actions.
+func PendingRecoveryAction(request *openbaov1alpha1.OpenBaoRestore, operationID string) openbaov1alpha1.RestoreAdministratorDisposition {
+	if request.Status.AdministratorDisposition != "" {
+		return ""
+	}
+	ack := request.Annotations[constants.AnnotationRestoreAcknowledge]
+	if ack == operationID+"/Abandon" {
+		return openbaov1alpha1.RestoreAdministratorAbandon
+	}
+	if request.Status.Restart != nil || ack == operationID+"/Resume" {
+		return openbaov1alpha1.RestoreAdministratorResume
+	}
+	return ""
+}
+
 func (m *Manager) reconcileAcknowledgement(
 	ctx context.Context, logger logr.Logger,
 	request *openbaov1alpha1.OpenBaoRestore,
@@ -95,26 +111,14 @@ func (m *Manager) reconcileAcknowledgement(
 		return ctrl.Result{}, nil
 	}
 
-	value, valid := strings.CutPrefix(request.Annotations[constants.AnnotationRestoreAcknowledge], restoreExecutionOperationID(request)+"/")
-	action := openbaov1alpha1.RestoreAdministratorDisposition(value)
-	// Once persisted, Resume continues across annotation removal and controller
-	// restarts. A matching Abandon can still stop recovery before hold release.
-	if request.Status.Restart != nil && request.Status.AdministratorDisposition == "" &&
-		(!valid || action != openbaov1alpha1.RestoreAdministratorAbandon) {
-		action, valid = openbaov1alpha1.RestoreAdministratorResume, true
-	}
-	if !valid || (action != openbaov1alpha1.RestoreAdministratorResume && action != openbaov1alpha1.RestoreAdministratorAbandon) {
-		return ctrl.Result{}, nil
-	}
+	if action := PendingRecoveryAction(request, restoreExecutionOperationID(request)); action != "" {
+		if cleanupFailed && action == openbaov1alpha1.RestoreAdministratorResume {
+			return m.blockAcknowledgement(ctx, request, "Target cleanup failed; use Abandon after administrator cleanup")
+		}
+		if request.Spec.TargetLifecycle == openbaov1alpha1.RestoreTargetLifecycleDisposable && action == openbaov1alpha1.RestoreAdministratorResume {
+			return m.blockAcknowledgement(ctx, request, "Disposable targets cannot resume; use Abandon after administrator cleanup")
+		}
 
-	if cleanupFailed && action == openbaov1alpha1.RestoreAdministratorResume {
-		return m.blockAcknowledgement(ctx, request, "Target cleanup failed; use Abandon after administrator cleanup")
-	}
-	if request.Spec.TargetLifecycle == openbaov1alpha1.RestoreTargetLifecycleDisposable && action == openbaov1alpha1.RestoreAdministratorResume {
-		return m.blockAcknowledgement(ctx, request, "Disposable targets cannot resume; use Abandon after administrator cleanup")
-	}
-
-	if request.Status.AdministratorDisposition == "" {
 		blocked, err := m.releaseAcknowledgedTarget(ctx, request, action)
 		if err != nil {
 			if errors.Is(err, errRestoreObservationChanged) {
@@ -136,39 +140,43 @@ func (m *Manager) reconcileAcknowledgement(
 			return m.blockAcknowledgement(ctx, request, blocked)
 		}
 
-		// This records administrator responsibility, never proof of snapshot application.
-		before := request.DeepCopy()
-		request.Status.AdministratorDisposition = action
-		if action == openbaov1alpha1.RestoreAdministratorResume {
-			request.Status.Message = "Administrator accepted recovery; voter and read-replica restarts completed and management resumed. Snapshot application remains unconfirmed for existing targets"
-		}
-		if action == openbaov1alpha1.RestoreAdministratorAbandon {
-			request.Status.Message = "Administrator abandoned operator recovery; the original target is left paused if present"
-		}
-		if cleanupFailed {
-			request.Status.Phase = openbaov1alpha1.RestorePhaseFailed
-		}
-		now := metav1.Now()
-		request.Status.CompletionTime = &now
-		reason := ReasonRecoveryResumed
-		if action == openbaov1alpha1.RestoreAdministratorAbandon {
-			reason = ReasonRecoveryAbandoned
-		}
-		meta.SetStatusCondition(&request.Status.Conditions, metav1.Condition{Type: constants.RestoreRecoveryReleasedConditionType, Status: metav1.ConditionTrue,
-			Reason: reason, Message: "Administrator accepted responsibility for remaining processes and resources; this is not application or deletion proof.",
-			ObservedGeneration: request.Generation})
-		if err := m.patchStatus(ctx, request, before); err != nil {
+		if err := m.recordDisposition(ctx, request, action, cleanupFailed); err != nil {
 			return ctrl.Result{}, err
 		}
-
 		logger.Info("Administrator released restore management hold", "restore_name", request.Name, "disposition", action)
 	}
 
+	// A crash can separate the disposition and completion writes. The durable
+	// receipt survives removal of the acknowledgement that authorized release.
 	if retainedTargetAccepted(request) {
 		return ctrl.Result{}, m.completeRestore(ctx, logger, request, "Fresh target application confirmed; administrator accepted the retained target")
 	}
 
 	return ctrl.Result{}, nil
+}
+
+func (m *Manager) recordDisposition(ctx context.Context, request *openbaov1alpha1.OpenBaoRestore,
+	action openbaov1alpha1.RestoreAdministratorDisposition, cleanupFailed bool,
+) error {
+	// This records administrator responsibility, never proof of snapshot application.
+	before := request.DeepCopy()
+	request.Status.AdministratorDisposition = action
+	reason := ReasonRecoveryResumed
+	if action == openbaov1alpha1.RestoreAdministratorResume {
+		request.Status.Message = "Administrator accepted recovery; voter and read-replica restarts completed and management resumed. Snapshot application remains unconfirmed for existing targets"
+	} else {
+		reason = ReasonRecoveryAbandoned
+		request.Status.Message = "Administrator abandoned operator recovery; the original target is left paused if present"
+	}
+	if cleanupFailed {
+		request.Status.Phase = openbaov1alpha1.RestorePhaseFailed
+	}
+	now := metav1.Now()
+	request.Status.CompletionTime = &now
+	meta.SetStatusCondition(&request.Status.Conditions, metav1.Condition{Type: constants.RestoreRecoveryReleasedConditionType, Status: metav1.ConditionTrue,
+		Reason: reason, Message: "Administrator accepted responsibility for remaining processes and resources; this is not application or deletion proof.",
+		ObservedGeneration: request.Generation})
+	return m.patchStatus(ctx, request, before)
 }
 
 func (m *Manager) blockAcknowledgement(ctx context.Context, request *openbaov1alpha1.OpenBaoRestore, message string) (ctrl.Result, error) {

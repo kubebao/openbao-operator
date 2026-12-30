@@ -35,13 +35,9 @@ func CanContinueWithoutAdmission(restoreResource *openbaov1alpha1.OpenBaoRestore
 
 	// Managed Resume mutates workloads. It needs the current acknowledgement
 	// and controller-only restart-status policy; observation and Abandon can drain.
-	if restoreResource.Status.Phase == openbaov1alpha1.RestorePhaseUnknown && restoreResource.Status.AdministratorDisposition == "" {
-		acknowledgement := restoreResource.Annotations[constants.AnnotationRestoreAcknowledge]
-		operation := string(restoreResource.UID)
-		if acknowledgement != operation+"/Abandon" &&
-			(restoreResource.Status.Restart != nil || acknowledgement == operation+"/Resume") {
-			return false
-		}
+	if restoreResource.Status.Phase == openbaov1alpha1.RestorePhaseUnknown &&
+		restore.PendingRecoveryAction(restoreResource, string(restoreResource.UID)) == openbaov1alpha1.RestoreAdministratorResume {
+		return false
 	}
 
 	// Deletion may drain unsubmitted work and release finalizers, but it must
@@ -49,23 +45,14 @@ func CanContinueWithoutAdmission(restoreResource *openbaov1alpha1.OpenBaoRestore
 	if !restoreResource.DeletionTimestamp.IsZero() {
 		return true
 	}
-	if restoreResource.Status.Execution == nil {
+	if !restore.ExecutionCommitted(restoreResource.Status.Execution) {
 		return false
 	}
 
-	switch restoreResource.Status.Execution.Stage {
-	case openbaov1alpha1.RestoreExecutionStageCommitted,
-		openbaov1alpha1.RestoreExecutionStageCreated,
-		openbaov1alpha1.RestoreExecutionStageTerminalObserved,
-		openbaov1alpha1.RestoreExecutionStageFollowThroughComplete,
-		openbaov1alpha1.RestoreExecutionStageUnknown:
-		return restoreResource.Status.Phase == openbaov1alpha1.RestorePhaseRunning ||
-			restoreResource.Status.Phase == openbaov1alpha1.RestorePhaseCompleted ||
-			restoreResource.Status.Phase == openbaov1alpha1.RestorePhaseFailed ||
-			restoreResource.Status.Phase == openbaov1alpha1.RestorePhaseUnknown
-	default:
-		return false
-	}
+	return restoreResource.Status.Phase == openbaov1alpha1.RestorePhaseRunning ||
+		restoreResource.Status.Phase == openbaov1alpha1.RestorePhaseCompleted ||
+		restoreResource.Status.Phase == openbaov1alpha1.RestorePhaseFailed ||
+		restoreResource.Status.Phase == openbaov1alpha1.RestorePhaseUnknown
 }
 
 // RestoreDependencies contains the runtime inputs needed to build the restore reconciler.

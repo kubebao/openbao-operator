@@ -16,6 +16,7 @@ import (
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 )
 
 // RecoveryClient contains the authenticated operations required by Resume.
@@ -38,7 +39,10 @@ func (m *Manager) restartAcknowledgedTarget(ctx context.Context, request *api.Op
 
 	handoff := request.Status.Target != nil && cluster.Annotations[constants.AnnotationRestoreOrigin] == string(request.UID)
 
-	if restart != nil && restart.CompletedAt != nil && !handoff {
+	// Completion records the last observation. While we still own the hold,
+	// recheck the lock, replacements and membership before releasing it.
+	// An absent hold after the patch committed needs only lock cleanup.
+	if restart != nil && restart.CompletedAt != nil && !handoff && cluster.Annotations[constants.AnnotationRestoreHold] == "" {
 		return true, nil
 	}
 
@@ -172,7 +176,7 @@ func restorePools(cluster *api.OpenBaoCluster) [2]restorePool {
 		readers = cluster.Spec.ReadReplicas.Replicas
 	}
 	return [2]restorePool{
-		{restoreTargetStatefulSetName(cluster), cluster.Spec.Replicas},
+		{portworkload.StableVoterStatefulSetName(cluster), cluster.Spec.Replicas},
 		{resourceidentity.ReadReplicaStatefulSetName(cluster), readers},
 	}
 }

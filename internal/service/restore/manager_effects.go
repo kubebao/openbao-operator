@@ -152,7 +152,7 @@ func (m *Manager) renewRunningRestoreLock(
 				"restore_name":      restore.Name,
 			})
 			m.emitWarningEvent(restore, ReasonOperationLockLost, "Restore lost the cluster operation lock while running")
-			if restoreExecutionCommitted(restore.Status.Execution) {
+			if ExecutionCommitted(restore.Status.Execution) {
 				logger.Info("Restore lost the operation lock after execution commitment; continuing observation and post-restore recovery",
 					"operationID", restore.Status.Execution.OperationID,
 					"executionStage", restore.Status.Execution.Stage)
