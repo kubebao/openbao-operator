@@ -36,8 +36,7 @@ func TestCISelectionUsesRecordedRouting(t *testing.T) {
 	if output, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("build CI planner: %v\n%s", err, output)
 	}
-	upgrades := []string{rollingLaneID, "upgrade-operation-lock", "upgrade-bluegreen-core",
-		"upgrade-bluegreen-verification", "upgrade-bluegreen-recovery", "upgrade-gateway"}
+	upgrades := []string{rollingLaneID, "upgrade-operation-lock", "upgrade-gateway"}
 	all := slices.Concat([]string{"core", "controller-jwt", "security", "backup-restore", "restore-tests"},
 		upgrades, []string{"hardened", "hsm", "networking"})
 	tests := []struct {
@@ -220,8 +219,6 @@ func TestCISelectionUsesRecordedRouting(t *testing.T) {
 func assertLegacyCoverage(t *testing.T, matrix, planned githubMatrix, cases []catalogCase, full, pentest bool) {
 	t.Helper()
 	for _, row := range planned.Include {
-		// Each planned row uses the same full/PR predicate as the old
-		// runner, with only the declared strategy-switch overlap removed.
 		var raw matrixRow
 		for _, candidate := range matrix.Include {
 			if candidate.ID == row.ID {
@@ -241,14 +238,13 @@ func assertLegacyCoverage(t *testing.T, matrix, planned githubMatrix, cases []ca
 		if row.LabelFilter != legacyFilter {
 			t.Fatalf("lane %s effective filter changed: %s, want %s", row.ID, row.LabelFilter, legacyFilter)
 		}
-		legacyFilter = strings.ReplaceAll(legacyFilter, " && !case:idle-upgrade-strategy-switch", "")
 		filter, err := types.ParseLabelFilter(legacyFilter)
 		if err != nil {
 			t.Fatal(err)
 		}
 		var want []string
 		for _, tc := range cases {
-			if filter(tc.Labels) && (row.ID != rollingLaneID || tc.ID != "idle-upgrade-strategy-switch") {
+			if filter(tc.Labels) {
 				want = append(want, tc.ID)
 			}
 		}
@@ -295,7 +291,7 @@ func TestProfilesPreserveQualificationContexts(t *testing.T) {
 				assertOperationLockCoverage(t, planned)
 				legacyContexts, plannedContexts := map[string]bool{}, map[string]bool{}
 				for _, row := range matrix.Include {
-					legacyFilter := strings.ReplaceAll(row.LabelFilter, " && !case:idle-upgrade-strategy-switch", "")
+					legacyFilter := row.LabelFilter
 					filter, err := types.ParseLabelFilter(legacyFilter)
 					if err != nil {
 						t.Fatal(err)
@@ -322,7 +318,6 @@ func TestProfilesPreserveQualificationContexts(t *testing.T) {
 func assertOperationLockCoverage(t *testing.T, planned githubMatrix) {
 	t.Helper()
 	want := []string{
-		"backup-first-bluegreen-operation-order",
 		"backup-first-rolling-operation-order",
 		"upgrade-backup-lock-contention",
 	}
@@ -417,8 +412,6 @@ func TestUpgradePRCoversVoterIdentity(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := map[string]string{
-		"idle-upgrade-strategy-switch":           "upgrade-bluegreen-core",
-		"bluegreen-target-drift-restart":         "upgrade-bluegreen-core",
 		"rolling-consecutive-execution-identity": rollingLaneID,
 		"upgrade-protocol-boundary":              rollingLaneID,
 	}
@@ -499,7 +492,7 @@ func TestScenarioOwnershipRejectsDrift(t *testing.T) {
 			for i := range m.CILanes {
 				if m.CILanes[i].ID == rollingLaneID {
 					m.CILanes[i].LabelFilter = strings.ReplaceAll(
-						m.CILanes[i].LabelFilter, " && !case:idle-upgrade-strategy-switch", "",
+						m.CILanes[i].LabelFilter, " && !gateway", "",
 					)
 				}
 			}
@@ -574,18 +567,17 @@ func TestSelectionRejectsEmptyAndRepeatedContexts(t *testing.T) {
 	}
 }
 
-func TestSelectionStrategySwitchSequenceCompatibility(t *testing.T) {
+func TestSelectionRollingSequenceCompatibility(t *testing.T) {
 	m, cases := loadRepoManifest(t), repoCases(t)
 	for _, tc := range []struct {
 		name, lane, sequence string
 		wantErr              bool
 	}{
-		{name: "default", lane: "upgrade-bluegreen-core"},
-		{name: "legacy generation", lane: "upgrade-bluegreen-core", sequence: "2.4.4,2.5.4,2.5.5"},
-		{name: "modern", lane: "upgrade-bluegreen-core", sequence: "2.6.4,2.7.0,2.7.1"},
-		{name: "crossing boundary", lane: "upgrade-bluegreen-core", sequence: "2.5.5,2.6.4,2.7.1", wantErr: true},
-		{name: "prerelease boundary", lane: "upgrade-bluegreen-core", sequence: "2.5.5,2.6.0-rc.1,2.6.4", wantErr: true},
-		{name: "rolling crossing boundary", lane: rollingLaneID, sequence: "2.5.5,2.6.4,2.7.1", wantErr: true},
+		{name: "default", lane: rollingLaneID},
+		{name: "legacy generation", lane: rollingLaneID, sequence: "2.4.4,2.5.4,2.5.5"},
+		{name: "modern", lane: rollingLaneID, sequence: "2.6.4,2.7.0,2.7.1"},
+		{name: "crossing boundary", lane: rollingLaneID, sequence: "2.5.5,2.6.4,2.7.1", wantErr: true},
+		{name: "prerelease boundary", lane: rollingLaneID, sequence: "2.5.5,2.6.0-rc.1,2.6.4", wantErr: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			matrix, err := buildGithubNightlyMatrix(m, "release-gate", nightlyFilters{Lane: tc.lane})
@@ -601,7 +593,7 @@ func TestSelectionStrategySwitchSequenceCompatibility(t *testing.T) {
 				_, err := selectScenarios(matrix, m, cases, nil)
 				if tc.wantErr {
 					if err == nil || !strings.Contains(err.Error(), "blocked by the operator") {
-						t.Fatalf("strategy-switch compatibility error = %v", err)
+						t.Fatalf("rolling sequence compatibility error = %v", err)
 					}
 				} else if err != nil {
 					t.Fatal(err)

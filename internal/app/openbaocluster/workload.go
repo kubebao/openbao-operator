@@ -297,11 +297,14 @@ func (r *autopilotConfigReconciler) autopilotVoters(ctx context.Context, cluster
 	if r.statefulSetReader == nil || !portworkload.ServingPoolKnown(cluster) {
 		return 0, operatorerrors.WrapTransientClusterState(fmt.Errorf("serving voter pool is unknown"))
 	}
-	revision := portworkload.RecordedVoterTopology(cluster).ActiveRevision
+	revision := portworkload.StableVoterRevision(cluster)
 	key := client.ObjectKey{Namespace: cluster.Namespace, Name: resourceidentity.VoterStatefulSetName(cluster, revision)}
 	current := &appsv1.StatefulSet{}
 	if err := r.statefulSetReader.Get(ctx, key, current); err != nil {
 		return 0, operatorerrors.WrapTransientKubernetesAPI(fmt.Errorf("get StatefulSet %s for Autopilot: %w", key, err))
+	}
+	if installed := cluster.Status.Installation(); installed != nil && installed.Voters != nil && installed.Voters.StatefulSetUID != string(current.UID) {
+		return 0, operatorerrors.WrapTransientClusterState(fmt.Errorf("voter StatefulSet %s changed before Autopilot reconciliation", key))
 	}
 	if !portworkload.InstalledPool(cluster, current, constants.LabelValueOpenBaoWorkloadPoolVoter) {
 		return 0, operatorerrors.WrapTransientClusterState(fmt.Errorf("cannot confirm serving voters from StatefulSet %s", key))

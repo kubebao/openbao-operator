@@ -115,7 +115,7 @@ func (m *Manager) clearRetiredUpgrade(ctx context.Context, cluster *openbaov1alp
 			return err
 		}
 		if retry != "" {
-			if err := (upgrade.RequestAcknowledgements{Retry: retry}).ApplyTo(cluster.Status.UpgradeRequests, &obj.Status); err != nil {
+			if err := upgrade.RecordRetry(cluster.Status.UpgradeRequests, &obj.Status, retry); err != nil {
 				return rollingAttemptChanged()
 			}
 		}

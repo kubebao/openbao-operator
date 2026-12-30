@@ -12,6 +12,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	netv1 "k8s.io/api/networking/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -44,10 +45,13 @@ func TestRepairNeedsEstablishedServingVoters(t *testing.T) {
 		{"restore operation", func(c *api.OpenBaoCluster, _ *appsv1.StatefulSet) {
 			c.Status.OperationLock = &api.OperationLockStatus{Operation: api.ClusterOperationRestore}
 		}},
-		{"missing promoted pool", func(c *api.OpenBaoCluster, _ *appsv1.StatefulSet) {
-			c.Status.BlueGreen = &api.BlueGreenStatus{Phase: api.PhaseCleanup}
+		{"missing recorded voter pool", func(c *api.OpenBaoCluster, _ *appsv1.StatefulSet) {
+			c.Status.SetServingVoters(&api.VoterPoolIdentity{Revision: "retained"})
 		}},
-		{"unrecorded BlueGreen", func(c *api.OpenBaoCluster, _ *appsv1.StatefulSet) {
+		{"completed handoff awaiting verification", func(c *api.OpenBaoCluster, _ *appsv1.StatefulSet) {
+			c.Status.BlueGreen = &api.BlueGreenStatus{Phase: api.PhaseIdle}
+		}},
+		{"previous operator has not switched to rolling updates", func(c *api.OpenBaoCluster, _ *appsv1.StatefulSet) {
 			c.Status.AcceptedUpgradeStrategy = api.UpdateStrategyBlueGreen
 		}},
 		{"foreign controller", func(_ *api.OpenBaoCluster, v *appsv1.StatefulSet) { v.OwnerReferences[0].UID = foreignOwnerUID }},
@@ -84,30 +88,46 @@ func TestRepairNeedsEstablishedServingVoters(t *testing.T) {
 
 func TestRepairUsesRecordedPoolDuringUpgrade(t *testing.T) {
 	for _, tc := range []struct {
-		name     string
-		phase    api.BlueGreenPhase
-		observed string
-		want     bool
+		name, serving, observed string
+		want                    bool
 	}{
-		{"candidate does not prove installation", api.PhaseSyncing, "green", false},
-		{"serving source", api.PhasePromoting, "blue", true},
-		{"promoted voters after source deletion", api.PhaseCleanup, "green", true},
-		{"retired source", api.PhaseCleanup, "blue", false},
+		{"original voters", "", "", true},
+		{"candidate does not replace the original", "", "candidate", false},
+		{"retained voters after handoff", "retained", "retained", true},
+		{"original no longer serves", "retained", "", false},
+		{"candidate does not prove installation", "retained", "candidate", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
 			m, cluster, voters := networkFixture(t)
 			establishNetwork(t, m, cluster)
 			deletePolicies(t, m, cluster)
-			require.NoError(t, m.client.Delete(ctx, voters))
-			voters.Name = resourceidentity.VoterStatefulSetName(cluster, tc.observed)
-			voters.ResourceVersion = ""
-			voters.Spec.Template.Labels[constants.LabelOpenBaoRevision] = tc.observed
-			require.NoError(t, m.client.Create(ctx, voters))
-			cluster.Status.AcceptedUpgradeStrategy = api.UpdateStrategyBlueGreen
-			cluster.Status.BlueGreen = &api.BlueGreenStatus{BlueRevision: "blue", GreenRevision: "green", Phase: tc.phase}
+			require.NoError(t, m.client.Delete(ctx, headlessService(cluster)))
+			if tc.observed != "" {
+				require.NoError(t, m.client.Delete(ctx, voters))
+				voters.Name = resourceidentity.VoterStatefulSetName(cluster, tc.observed)
+				voters.ResourceVersion = ""
+				voters.Spec.Template.Labels[constants.LabelOpenBaoRevision] = tc.observed
+				require.NoError(t, m.client.Create(ctx, voters))
+			}
+			cluster.Spec.Version, cluster.Spec.Image, cluster.Spec.Replicas = "2.7.4", "openbao/openbao:2.7.4", 5
+			require.NoError(t, m.client.Update(ctx, cluster))
+			cluster.Status.SetServingVoters(&api.VoterPoolIdentity{Revision: tc.serving})
+			cluster.Status.Upgrade = &api.UpgradeProgress{
+				ExecutionID: "rolling", FromVersion: cluster.Status.CurrentVersion, TargetVersion: "2.7.3",
+				Inputs: &api.RollingUpgradeInputs{Replicas: 3},
+			}
 			require.NoError(t, m.client.Status().Update(ctx, cluster))
 			require.NoError(t, m.RepairInstallation(ctx, logr.Discard(), cluster))
+			service := &corev1.Service{}
+			err := m.reader.Get(ctx, client.ObjectKeyFromObject(headlessService(cluster)), service)
+			if tc.want {
+				require.NoError(t, err)
+				require.True(t, metav1.IsControlledBy(service, cluster))
+				require.Equal(t, resourceidentity.ServicePodSelector(cluster), service.Spec.Selector)
+			} else {
+				require.True(t, apierrors.IsNotFound(err))
+			}
 			for _, name := range []string{networkPolicyName(cluster), jobNetworkPolicyName(cluster)} {
 				if tc.want {
 					observedPolicy(t, m, cluster, name)
@@ -139,8 +159,13 @@ func TestRepairRechecksAfterEachWrite(t *testing.T) {
 	}{
 		{"proof withdrawn", func(c *api.OpenBaoCluster) { c.Status.SetInstalledNetworkGrants(nil) }},
 		{"break glass", func(c *api.OpenBaoCluster) { c.Status.BreakGlass = &api.BreakGlassStatus{Active: true} }},
-		{"serving pool changed", func(c *api.OpenBaoCluster) { c.Status.BlueGreen = &api.BlueGreenStatus{BlueRevision: "other"} }},
-		{"unresolved promotion", func(c *api.OpenBaoCluster) { c.Status.BlueGreen = &api.BlueGreenStatus{Phase: api.PhaseCleanup} }},
+		{"serving pool changed", func(c *api.OpenBaoCluster) {
+			c.Status.SetServingVoters(&api.VoterPoolIdentity{Revision: "other"})
+		}},
+		{"controller revision changed", func(c *api.OpenBaoCluster) {
+			c.Status.SetServingVoters(&api.VoterPoolIdentity{ControllerRevision: "other"})
+		}},
+		{"unfinished handoff", func(c *api.OpenBaoCluster) { c.Status.BlueGreen = &api.BlueGreenStatus{Phase: api.PhaseCleanup} }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			m, cluster, _ := networkFixture(t)

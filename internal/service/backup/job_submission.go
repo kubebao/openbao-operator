@@ -9,6 +9,7 @@ import (
 
 	api "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 	"github.com/kubebao/openbao-operator/internal/service/opslifecycle"
 )
 
@@ -47,8 +48,8 @@ func (m *Manager) markBackupSubmission(ctx context.Context, cluster *api.OpenBao
 			if live.DeletionTimestamp != nil || live.Spec.Paused || live.Annotations[constants.AnnotationRestoreHold] != "" {
 				return errBackupSubmissionBlocked
 			}
-			// A promotion changes the serving pool without changing generation.
-			if live.Generation != cluster.Generation || backupTargetStatefulSetName(live) != target {
+			// A status change can invalidate the serving identity at the same generation.
+			if live.Generation != cluster.Generation || !portworkload.ServingPoolKnown(live) || backupTargetStatefulSetName(live) != target {
 				return errBackupObservationStale
 			}
 			return nil

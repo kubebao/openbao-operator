@@ -206,7 +206,6 @@ func TestVoterHoldReplay(t *testing.T) {
 		action voterPublicationAction
 	}{
 		{"partition", freezeVoterPartition},
-		{"promotion", deferVoterPromotion},
 		{"retry", holdVoterRetry},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -366,25 +365,6 @@ func TestPrepareVoterTemplateDetectsRemovedFields(t *testing.T) {
 	require.EqualValues(t, 3, *sts.Spec.UpdateStrategy.RollingUpdate.Partition)
 }
 
-func TestPrepareVoterTemplatePreservesIdleBlueGreenTransition(t *testing.T) {
-	m, cluster, sts, _ := voterTemplateFixture(t)
-	sts.Spec.UpdateStrategy = appsv1.StatefulSetUpdateStrategy{Type: appsv1.OnDeleteStatefulSetStrategyType}
-	require.NoError(t, m.client.Update(t.Context(), sts))
-	desired := sts.DeepCopy()
-	spec := StatefulSetSpec{Pool: constants.LabelValueOpenBaoWorkloadPoolVoter}
-	require.NoError(t, m.prepareVoterTemplateRollout(t.Context(), cluster, spec, sts, desired))
-	require.NoError(t, m.reconcileStatefulSetUpdateStrategy(t.Context(), logr.Discard(), cluster, spec.Pool, sts))
-	require.Contains(t, desired.Annotations[constants.AnnotationVoterRolloutTemplate], deferredVoterTemplate)
-	require.NoError(t, m.client.Get(t.Context(), client.ObjectKeyFromObject(sts), sts))
-	sts.Annotations[constants.AnnotationVoterRolloutTemplate] = desired.Annotations[constants.AnnotationVoterRolloutTemplate]
-	require.NoError(t, m.client.Update(t.Context(), sts))
-	result, err := m.ReconcileVoterRollout(t.Context(), logr.Discard(), cluster)
-	require.NoError(t, err)
-	require.Zero(t, result.RequeueAfter)
-	require.NoError(t, m.client.Get(t.Context(), client.ObjectKeyFromObject(sts), sts))
-	require.EqualValues(t, 3, *sts.Spec.UpdateStrategy.RollingUpdate.Partition)
-}
-
 func TestVoterTemplateRolloutHoldsWithoutAuthenticatedObserver(t *testing.T) {
 	m, cluster, sts, _ := voterTemplateFixture(t)
 	m.WithRaftMembershipReader(nil)
@@ -508,6 +488,7 @@ func TestVersionPrefixRetainedVoterScaleUp(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			m, cluster, sts, _ := voterTemplateFixture(t)
 			cluster.Status.BlueGreen = &openbaov1alpha1.BlueGreenStatus{Phase: openbaov1alpha1.PhaseIdle}
+			cluster.Status.SetServingVoters(&openbaov1alpha1.VoterPoolIdentity{Revision: "", ControllerRevision: ""})
 			cluster.Status.AcceptedUpgradeStrategy = openbaov1alpha1.UpdateStrategyRollingUpdate
 			cluster.Spec.Version = "v" + cluster.Status.CurrentVersion
 			sts.Spec.Replicas = ptr.To(int32(1))
@@ -595,6 +576,7 @@ func TestVersionPrefixReviseHeldImage(t *testing.T) {
 			ctx := t.Context()
 			m, cluster, sts, _ := voterTemplateFixture(t)
 			cluster.Status.BlueGreen = &openbaov1alpha1.BlueGreenStatus{Phase: openbaov1alpha1.PhaseIdle}
+			cluster.Status.SetServingVoters(&openbaov1alpha1.VoterPoolIdentity{Revision: "", ControllerRevision: ""})
 			cluster.Status.AcceptedUpgradeStrategy = openbaov1alpha1.UpdateStrategyRollingUpdate
 			cluster.Spec.Version = "v" + cluster.Status.CurrentVersion
 			sts.Spec.UpdateStrategy.RollingUpdate.Partition = ptr.To(int32(0))
@@ -1028,6 +1010,7 @@ func TestLegacyVoterDigestHandoff(t *testing.T) {
 			sts.Spec.UpdateStrategy.RollingUpdate.Partition = ptr.To(int32(0))
 			if tc.retained {
 				cluster.Status.BlueGreen = &openbaov1alpha1.BlueGreenStatus{Phase: openbaov1alpha1.PhaseIdle}
+				cluster.Status.SetServingVoters(&openbaov1alpha1.VoterPoolIdentity{Revision: "", ControllerRevision: ""})
 				cluster.Status.AcceptedUpgradeStrategy = openbaov1alpha1.UpdateStrategyRollingUpdate
 				sts.Spec.UpdateStrategy.RollingUpdate.Partition = ptr.To(tc.voters)
 				sts.Annotations[constants.AnnotationVoterRolloutTemplate] = deferredVoterTemplate + "prior"

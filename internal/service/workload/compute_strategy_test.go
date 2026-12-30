@@ -7,48 +7,11 @@ import (
 
 	"github.com/go-logr/logr"
 	appsv1 "k8s.io/api/apps/v1"
-	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 )
-
-func TestReconcileStatefulSetUpdateStrategySwitchesToOnDeleteAtomically(t *testing.T) {
-	cluster := workloadOwnershipCluster()
-	cluster.Status.AcceptedUpgradeStrategy = openbaov1alpha1.UpdateStrategyBlueGreen
-	partition := int32(0)
-	statefulSet := workloadOwnershipStatefulSet(cluster.Name, cluster.Namespace, workloadOwnershipRef(cluster), 3)
-	statefulSet.UID = types.UID("stable-statefulset-uid")
-	statefulSet.Spec.UpdateStrategy = appsv1.StatefulSetUpdateStrategy{
-		Type: appsv1.RollingUpdateStatefulSetStrategyType,
-		RollingUpdate: &appsv1.RollingUpdateStatefulSetStrategy{
-			Partition: &partition,
-		},
-	}
-	mgr := workloadOwnershipManager(cluster, statefulSet)
-	if err := mgr.client.Get(t.Context(), client.ObjectKeyFromObject(statefulSet), statefulSet); err != nil {
-		t.Fatal(err)
-	}
-
-	if err := mgr.reconcileStatefulSetUpdateStrategy(context.Background(), logr.Discard(), cluster, constants.LabelValueOpenBaoWorkloadPoolVoter, statefulSet); err != nil {
-		t.Fatalf("reconcileStatefulSetUpdateStrategy() error = %v", err)
-	}
-
-	stored := &appsv1.StatefulSet{}
-	if err := mgr.client.Get(context.Background(), client.ObjectKeyFromObject(statefulSet), stored); err != nil {
-		t.Fatalf("get transitioned StatefulSet: %v", err)
-	}
-	if stored.UID != statefulSet.UID {
-		t.Fatalf("StatefulSet UID = %q, want stable UID %q", stored.UID, statefulSet.UID)
-	}
-	if stored.Spec.UpdateStrategy.Type != appsv1.OnDeleteStatefulSetStrategyType {
-		t.Fatalf("update strategy type = %q, want %q", stored.Spec.UpdateStrategy.Type, appsv1.OnDeleteStatefulSetStrategyType)
-	}
-	if stored.Spec.UpdateStrategy.RollingUpdate != nil {
-		t.Fatalf("rollingUpdate = %#v, want nil for OnDelete", stored.Spec.UpdateStrategy.RollingUpdate)
-	}
-}
 
 func TestReconcileStatefulSetUpdateStrategySwitchesToRollingUpdate(t *testing.T) {
 	cluster := workloadOwnershipCluster()
@@ -84,20 +47,20 @@ func TestReconcileStatefulSetUpdateStrategySwitchesToRollingUpdate(t *testing.T)
 
 func TestReconcileStatefulSetUpdateStrategyRejectsUnownedStatefulSet(t *testing.T) {
 	for _, pendingUpgrade := range []bool{false, true} {
-		name := "idle strategy transition"
+		name := "restore partition after repair"
 		if pendingUpgrade {
 			name = "pending version upgrade"
 		}
 		t.Run(name, func(t *testing.T) {
 			cluster := workloadOwnershipCluster()
-			cluster.Status.AcceptedUpgradeStrategy = openbaov1alpha1.UpdateStrategyBlueGreen
+			cluster.Status.AcceptedUpgradeStrategy = openbaov1alpha1.UpdateStrategyRollingUpdate
 			if pendingUpgrade {
 				cluster.Status.AcceptedUpgradeStrategy = openbaov1alpha1.UpdateStrategyRollingUpdate
 				cluster.Status.Initialized = true
 				cluster.Status.CurrentVersion = "2.5.5"
 			}
 			statefulSet := workloadOwnershipStatefulSet(cluster.Name, cluster.Namespace, nil, 3)
-			statefulSet.Spec.UpdateStrategy.Type = appsv1.RollingUpdateStatefulSetStrategyType
+			statefulSet.Spec.UpdateStrategy.Type = appsv1.OnDeleteStatefulSetStrategyType
 			mgr := workloadOwnershipManager(cluster, statefulSet)
 			if err := mgr.client.Get(t.Context(), client.ObjectKeyFromObject(statefulSet), statefulSet); err != nil {
 				t.Fatal(err)

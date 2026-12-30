@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"time"
 
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
+
 	"github.com/go-logr/logr"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -39,6 +41,12 @@ func (m *Manager) validateCluster(ctx context.Context, logger logr.Logger, resto
 		return nil, nil, fmt.Errorf("failed to get target cluster: %w", err)
 	}
 
+	if err := portworkload.RequireRollingUpdate(cluster); err != nil {
+		return nil, nil, fmt.Errorf("verify restore target: %w", err)
+	}
+	if cluster.Status.BlueGreen != nil && cluster.Status.ServingVoters() == nil {
+		return nil, nil, fmt.Errorf("wait for the controller to verify the RollingUpdate handoff before restoring")
+	}
 	if cluster.Spec.Profile == openbaov1alpha1.ProfileHardened &&
 		(cluster.Spec.Network == nil || len(cluster.Spec.Network.EgressRules) == 0) {
 		result, err := m.failRestore(ctx, logger, restore,

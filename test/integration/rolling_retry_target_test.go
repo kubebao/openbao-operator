@@ -130,7 +130,7 @@ func TestRollingRetryRequiresObservedRenderedTarget(t *testing.T) {
 				require.Nil(t, pod.DeletionTimestamp)
 				require.NotNil(t, stored.Status.Upgrade.Failure)
 				require.Equal(t, "initial-execution", stored.Status.Upgrade.ExecutionID)
-				require.NotEmpty(t, upgrade.PendingRequests(stored).Retry)
+				require.NotEmpty(t, upgrade.PendingRetry(stored))
 				return
 			}
 			// A current rendered target reaches the Raft gate. Without its
@@ -140,7 +140,7 @@ func TestRollingRetryRequiresObservedRenderedTarget(t *testing.T) {
 			require.Nil(t, pod.DeletionTimestamp)
 			require.NotNil(t, stored.Status.Upgrade.Failure)
 			require.Equal(t, "initial-execution", stored.Status.Upgrade.ExecutionID)
-			require.NotEmpty(t, upgrade.PendingRequests(stored).Retry)
+			require.NotEmpty(t, upgrade.PendingRetry(stored))
 		})
 	}
 }
@@ -224,7 +224,7 @@ func TestScaleDownRetryPublication(t *testing.T) {
 			require.Empty(t, sts.Annotations[constants.AnnotationVoterRetryHold])
 			require.Equal(t, appsv1.RollingUpdateStatefulSetStrategyType, sts.Spec.UpdateStrategy.Type)
 			require.NoError(t, k8sClient.Get(ctx, key, cluster))
-			require.Empty(t, upgrade.PendingRequests(cluster).Retry)
+			require.Empty(t, upgrade.PendingRetry(cluster))
 			require.NotEqual(t, "failed-execution", cluster.Status.Upgrade.ExecutionID)
 			require.NotNil(t, cluster.Status.Upgrade.Inputs)
 			require.Equal(t, tt.replicas, cluster.Status.Upgrade.Inputs.Replicas)

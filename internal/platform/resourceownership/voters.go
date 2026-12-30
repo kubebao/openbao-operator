@@ -102,8 +102,5 @@ func DiscoverVoters(ctx context.Context, reader client.Reader, cluster *api.Open
 			return set, nil
 		}
 	}
-	if !cluster.Status.Initialized && cluster.Status.CurrentVersion == "" && set.Spec.UpdateStrategy.Type == appsv1.OnDeleteStatefulSetStrategyType {
-		return set, nil
-	}
 	return nil, fmt.Errorf("no owned Pods confirm voter StatefulSet %s", set.Name)
 }

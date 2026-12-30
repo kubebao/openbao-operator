@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"time"
 
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
+
 	"github.com/go-logr/logr"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -127,6 +129,9 @@ func (r *lifecycleReconciler) reconcileOperations(ctx context.Context, logger lo
 	if current.UID != cluster.UID || current.Generation != cluster.Generation ||
 		skipLifecycle(current) || !controllerutil.ContainsFinalizer(current, openbaov1alpha1.OpenBaoClusterFinalizer) {
 		return ctrl.Result{RequeueAfter: constants.RequeueShort}, nil
+	}
+	if err := portworkload.RequireRollingUpdate(current); err != nil {
+		return ctrl.Result{}, err
 	}
 	if result, err, blocked := r.parent.pauseForTenantOnboarding(ctx, logger, controllerNameLifecycle, current.Namespace); blocked {
 		return result, err

@@ -353,8 +353,7 @@ func restoreTargetStatefulSetName(cluster *openbaov1alpha1.OpenBaoCluster) strin
 	if cluster == nil {
 		return ""
 	}
-	voters := portworkload.RecordedVoterTopology(cluster)
-	return resourceidentity.VoterStatefulSetName(cluster, voters.ActiveRevision)
+	return portworkload.StableVoterStatefulSetName(cluster)
 }
 
 // buildRestoreVolumes builds volumes for the restore job.

@@ -11,11 +11,6 @@ type ClusterControllerState struct {
 	// Installation records the commitments needed to repair lost resources.
 	// +optional
 	Installation *InstallationState `json:"installation,omitempty"`
-	// RolledBackRevision prevents another attempt at the discarded Green
-	// target until the request changes or an administrator requests a retry.
-	// +kubebuilder:validation:Pattern="^[a-f0-9]{16}$"
-	// +optional
-	RolledBackRevision string `json:"rolledBackRevision,omitempty"`
 	// Rolling records the accepted workload and any pending recovery point.
 	// +optional
 	Rolling *RollingPreparation `json:"rolling,omitempty"`

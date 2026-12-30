@@ -199,7 +199,7 @@ func (v voterTemplate) retainFailedPopulation(cluster *api.OpenBaoCluster, reque
 	if progress.Inputs != nil || requested > *sts.Spec.Replicas {
 		return true
 	}
-	return cluster.Status.Initialized && portworkload.EffectiveStrategy(cluster) == api.UpdateStrategyRollingUpdate &&
+	return cluster.Status.Initialized && portworkload.ServingPoolKnown(cluster) &&
 		progress.TargetVersion == cluster.Spec.Version && v.retry == voterRetryHoldValue && v.repair == "" &&
 		sts.Spec.UpdateStrategy.Type == appsv1.OnDeleteStatefulSetStrategyType && sts.DeletionTimestamp == nil &&
 		resourceownership.HasManagedControllerOwnerProof(sts, cluster, api.GroupVersion.WithKind("OpenBaoCluster"))
@@ -288,9 +288,11 @@ func (v voterTemplate) planVoterScaleDown(cluster *api.OpenBaoCluster, spec Stat
 		return checkScaleDownSafety
 	}
 	sts := v.sts
-	rolling := portworkload.EffectiveStrategy(cluster) == api.UpdateStrategyRollingUpdate
-	if !rolling || v.matchingRevisionsWithoutHold() {
-		return v.beforeVoterRemoval(spec, rolling)
+	if !portworkload.ServingPoolKnown(cluster) {
+		return waitForVoterPublication
+	}
+	if v.matchingRevisionsWithoutHold() {
+		return v.beforeVoterRemoval(spec)
 	}
 	if spec.SkipReconciliation || skipVoterRollout(cluster) || cluster.Status.CurrentVersion == "" {
 		return waitForVoterPublication
@@ -326,10 +328,9 @@ func (v voterTemplate) matchingRevisionsWithoutHold() bool {
 // A deferred template can await publication with matching revisions.
 // A missing peer cannot prove a majority of two voters. Check their
 // startup inputs before asking Raft to remove one of them.
-func (v voterTemplate) beforeVoterRemoval(spec StatefulSetSpec, rolling bool) voterScaleDownAction {
+func (v voterTemplate) beforeVoterRemoval(spec StatefulSetSpec) voterScaleDownAction {
 	sts := v.sts
-	deferred := rolling && v.deferred
-	if deferred && sts.Status.ObservedGeneration < sts.Generation {
+	if v.deferred && sts.Status.ObservedGeneration < sts.Generation {
 		return waitForVoterPublication
 	}
 	// The count patch bypasses the normal apply that records a legacy UID.
@@ -340,10 +341,10 @@ func (v voterTemplate) beforeVoterRemoval(spec StatefulSetSpec, rolling bool) vo
 		sts.DeletionTimestamp.IsZero() && spec.Replicas < *sts.Spec.Replicas {
 		return backfillVoterOwnerUID
 	}
-	if deferred && sts.Status.CurrentRevision == "" {
+	if v.deferred && sts.Status.CurrentRevision == "" {
 		return waitForVoterPublication
 	}
-	if deferred && *sts.Spec.Replicas == 2 {
+	if v.deferred && *sts.Spec.Replicas == 2 {
 		return checkDeferredVoterInputs
 	}
 	return checkScaleDownSafety
@@ -366,7 +367,7 @@ func FrozenVoterPublicationForReadRecovery(
 	cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet,
 ) (portworkload.VoterPublication, bool) {
 	if cluster == nil || sts == nil || !cluster.Status.Initialized ||
-		portworkload.EffectiveStrategy(cluster) != api.UpdateStrategyRollingUpdate {
+		!portworkload.ServingPoolKnown(cluster) {
 		return portworkload.VoterPublication{}, false
 	}
 	v := readVoterTemplate(sts)

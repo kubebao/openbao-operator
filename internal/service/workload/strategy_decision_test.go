@@ -139,29 +139,10 @@ func TestDecideStatefulSetUpdateStrategy(t *testing.T) {
 				c.Status.AcceptedUpgradeStrategy = api.UpdateStrategyRollingUpdate
 			},
 		},
-		{
-			name: "accepted BlueGreen strategy changes to OnDelete",
-			mutate: func(c *api.OpenBaoCluster, _ *appsv1.StatefulSet) {
-				c.Status.AcceptedUpgradeStrategy = api.UpdateStrategyBlueGreen
-				c.Status.CurrentVersion = previousVersion
-			},
-			want: statefulSetStrategyDecision{action: transitionStatefulSetStrategy, strategy: onDelete},
-		},
-		{
-			name: "preserve idle OnDelete strategy",
-			mutate: func(c *api.OpenBaoCluster, s *appsv1.StatefulSet) {
-				c.Status.AcceptedUpgradeStrategy = api.UpdateStrategyBlueGreen
-				s.Spec.UpdateStrategy = onDelete
-			},
-		},
-		{
-			name: "OnDelete transition clears rolling payload",
-			mutate: func(c *api.OpenBaoCluster, s *appsv1.StatefulSet) {
-				c.Status.AcceptedUpgradeStrategy = api.UpdateStrategyBlueGreen
-				s.Spec.UpdateStrategy.Type = appsv1.OnDeleteStatefulSetStrategyType
-			},
-			want: statefulSetStrategyDecision{action: transitionStatefulSetStrategy, strategy: onDelete},
-		},
+		{name: "do not convert an unverified installation", mutate: func(c *api.OpenBaoCluster, s *appsv1.StatefulSet) {
+			c.Status.AcceptedUpgradeStrategy = api.UpdateStrategyBlueGreen
+			s.Spec.UpdateStrategy = onDelete
+		}},
 		{
 			name: "restore rolling strategy with settled template",
 			mutate: func(_ *api.OpenBaoCluster, s *appsv1.StatefulSet) {

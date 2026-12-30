@@ -27,6 +27,11 @@ to move an existing 0.6.3 installation. It re-creates the custom resources and t
 keeping OpenBao data and storage in place. The destination operator can then roll the data Pods to its own template.
 Read [Plan for availability](#plan-for-availability) before scheduling the migration.
 
+The API group migration and the upgrade to 0.8 are separate steps. If a cluster uses BlueGreen,
+finish the migration to a compatible 0.7 release first. On 0.7.1,
+[verify the switch to RollingUpdate](../upgrade-operator/#switch-to-rollingupdate-before-upgrading)
+before upgrading to 0.8.
+
 {{< callout type="warning" title="Do not upgrade a 0.6 installation in place" >}}
 A `helm upgrade` to 0.7, or applying the 0.7 manifests, starts an operator that does not reconcile the existing
 `openbao.org` resources. Their workloads keep running without an operator. Use the migration command instead.
@@ -90,8 +95,8 @@ Meet these conditions before running `plan`. Your installation guide includes th
 - Every `OpenBaoCluster` is available at its current generation, or paused with the pause observed by the operator.
   If a paused Cluster already has a legacy voter StatefulSet without a bootstrap creation ID, finish initialization
   on the source operator before planning. A paused Cluster with no voter StatefulSet can migrate before initializing.
-- No upgrade, backup, restore, blue-green, or break-glass operation is in flight, and no backup trigger is pending:
-  no Cluster has the `openbao.org/trigger-backup` annotation. The controller removes it when it accepts a request.
+- All source upgrades, backups, restores, and rollback recovery have finished. No Cluster has a pending
+  `openbao.org/trigger-backup` annotation. The controller removes it when it accepts a request.
 - Every `OpenBaoRestore` is finished: `Completed`, `Failed`, or `Unknown` with a `Resume` or `Abandon` decision and
   no managed restart or target cleanup in progress.
 - No `OpenBaoTenant` is being deleted.
@@ -151,7 +156,8 @@ The migration keeps data and availability apart:
 - While ownership moves, OpenBao keeps serving: the command restarts no Pod and the Services keep their endpoints.
 - After the destination operator starts, it renders its own release's Pod template. Where that differs from the
   source's, it rolls the data Pods once, as any operator upgrade does. A single-replica Cluster is unavailable while
-  its Pod restarts. With three or more voters, the rolling update keeps quorum. Verification waits for the rollout.
+  its Pod restarts. A healthy three-voter cluster can keep quorum with one voter offline.
+  Verification waits for the rollout.
   Any client can receive errors for several seconds while a Pod restarts and the active node changes, whether it
   connects through the Service, an ingress, or a Gateway. Use a client that follows OpenBao redirects and retries
   operations according to their API semantics.
@@ -161,9 +167,9 @@ The migration keeps data and availability apart:
 To choose when that rollout happens, pause the Cluster before `plan` and resume it in a maintenance window after
 `commit`. A paused Cluster is not re-rendered, and it takes no scheduled backups while paused.
 
-An idle BlueGreen workload can retain old Pod revisions with `OnDelete`. An idle rolling workload can also hold
-older Pods behind a partition. Migration preserves those settings and does not require those Pods to be replaced.
-A rollout that has not reached the state required by its update strategy must settle first.
+The 0.6.3 to 0.7 migration preserves an idle StatefulSet's `OnDelete` setting or rolling partition.
+Either can retain older Pod revisions. Let any active rollout settle before migration. A successful migration
+alone does not verify that the workload can upgrade to 0.8.
 
 ## Download the command
 

@@ -287,7 +287,7 @@ func TestScaleDownPreparedReadRetries(t *testing.T) {
 				},
 			})
 			r := &infraReconciler{deps: InfraDependencies{Kubernetes: InfraKubernetesRuntime{Client: c, APIReader: c}}}
-			target := guardedStatefulSet{sts: f.sts, spec: r.computeStatefulSetSpec(logr.Discard(), f.cluster, "", "")}
+			target := guardedStatefulSet{sts: f.sts, spec: r.computeStatefulSetSpec(f.cluster, "", "")}
 			err := r.patchPreparedDecrement(t.Context(), f.cluster, target, tc.action)
 			require.ErrorIs(t, err, tc.err)
 			require.Equal(t, tc.reads, reads)
@@ -363,7 +363,7 @@ func TestScaleDownOwnerCheckSkipsMaintenance(t *testing.T) {
 			}
 			c := f.client(t, interceptor.Funcs{})
 			r := &infraReconciler{deps: InfraDependencies{Kubernetes: InfraKubernetesRuntime{Client: c, APIReader: c}}}
-			voters := guardedStatefulSet{sts: f.sts, spec: r.computeStatefulSetSpec(logr.Discard(), observed, "", "")}
+			voters := guardedStatefulSet{sts: f.sts, spec: r.computeStatefulSetSpec(observed, "", "")}
 			wait, err := r.prepareVoters(t.Context(), logr.Discard(), observed, voters,
 				workloadsvc.VoterChange{Replicas: voters.spec.Replicas})
 			require.ErrorIs(t, err, tc.wantErr)

@@ -79,7 +79,7 @@ for test coverage and the scope of best-effort support for the latest stable rel
 - **TLS, Your Way**: Operator-managed TLS with rotation, external TLS, and ACME mode where OpenBao owns certificates (with ACME challenge Service support).
 - **Streaming Raft Backups**: Snapshot streaming to S3/GCS/Azure with retention controls (no local staging).
 - **Declarative Restores**: Restore workflows via `OpenBaoRestore` with operation locking and safe overrides.
-- **Safe Upgrades**: Rolling and blue/green upgrade strategies, including pre-upgrade snapshots. `RollingUpdate` is the default recommended strategy.
+- **Rolling upgrades** replace one voter at a time and support pre-upgrade snapshots. [Switch existing BlueGreen clusters to RollingUpdate](website/content/docs/operate/upgrade-operator.md#switch-to-rollingupdate-before-upgrading) before upgrading the operator.
 - **Horizontal Read Scaling**: Steady-state read replicas as non-voters, with a dedicated read Service and a shared primary endpoint that can include read replicas.
 - **Multi-Tenancy**: Namespace-scoped tenancy model with policy enforcement via `OpenBaoTenant`. Multi-tenant mode is the default and recommended production operating model.
 

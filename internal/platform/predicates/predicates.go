@@ -34,8 +34,8 @@ type OpenBaoClusterPredicateOptions struct {
 	ReconcileOnUpgradeStatus bool
 	// ReconcileOnBackupStatus enables reconciliation when status.backup changes.
 	ReconcileOnBackupStatus bool
-	// ReconcileOnBlueGreenStatus enables reconciliation when status.blueGreen changes.
-	ReconcileOnBlueGreenStatus bool
+	// ReconcileOnServingVoters enables reconciliation when the serving voter identity changes.
+	ReconcileOnServingVoters bool
 	// ReconcileOnBreakGlass enables reconciliation when status.breakGlass changes.
 	ReconcileOnBreakGlass bool
 	// ReconcileOnWorkloadError enables reconciliation when status.workload.lastError changes.
@@ -92,7 +92,7 @@ func shouldReconcileOpenBaoClusterUpdate(
 		return true
 	}
 
-	if opts.ReconcileOnBlueGreenStatus && !equality.Semantic.DeepEqual(oldCluster.Status.BlueGreen, newCluster.Status.BlueGreen) {
+	if opts.ReconcileOnServingVoters && !equality.Semantic.DeepEqual(oldCluster.Status.ServingVoters(), newCluster.Status.ServingVoters()) {
 		return true
 	}
 	if opts.ReconcileOnBreakGlass && !equality.Semantic.DeepEqual(oldCluster.Status.BreakGlass, newCluster.Status.BreakGlass) {

@@ -3,6 +3,7 @@ package rolling
 import (
 	"context"
 	"errors"
+	"time"
 
 	"github.com/go-logr/logr"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -105,32 +106,35 @@ func (m *Manager) WithAdminOpsStatusMutator(mutator adminops.StatusMutator) *Man
 	return m
 }
 
-const rollingStrategy = string(openbaov1alpha1.UpdateStrategyRollingUpdate)
-
 func metricsFor(c *openbaov1alpha1.OpenBaoCluster) *upgrade.Metrics {
 	return upgrade.NewMetrics(c.Namespace, c.Name)
 }
 
-// Reconcile advances the selected rolling upgrade. The BlueGreen workflow
-// must persist any break-glass acknowledgement before rolling can resume.
-func (m *Manager) Reconcile(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) (outcome upgrade.ReconcileResult, err error) {
+// Reconcile advances one rolling attempt and collects superseded snapshot Jobs.
+// A cleanup failure never releases a reservation or hides an upgrade error.
+func (m *Manager) Reconcile(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) (recon.Result, error) {
+	if err := portworkload.RequireRollingUpdate(cluster); err != nil {
+		return recon.Result{}, err
+	}
 	hold := cluster.Status.BreakGlass
 	if !cluster.Status.Initialized || (hold != nil && hold.Active) {
-		outcome.RequeueAfter = constants.RequeueStandard
-		return outcome, nil
+		return recon.Result{RequeueAfter: constants.RequeueStandard}, nil
 	}
-	if portworkload.EffectiveStrategy(cluster) != openbaov1alpha1.UpdateStrategyRollingUpdate {
-		return outcome, nil
+	reservation := cluster.Status.OperationLock.DeepCopy()
+	result, err := m.reconcile(ctx, logger, cluster)
+	if err == nil && result.RequeueAfter <= 0 && !reservation.SameReservation(cluster.Status.OperationLock) {
+		result.RequeueAfter = constants.RequeueShort
 	}
-	outcome.Result, err = m.reconcile(ctx, logger, cluster, &outcome.Acknowledgements)
-	if errors.Is(err, errSnapshotPending) {
-		outcome.Result = recon.Result{RequeueAfter: constants.RequeueShort}
-		return outcome, nil
+	if cleanupErr := m.ScheduleSnapshotCleanup(ctx, cluster); cleanupErr != nil {
+		logger.Error(cleanupErr, "Failed to schedule cleanup of pre-upgrade snapshot Jobs")
+		if result.RequeueAfter <= 0 || result.RequeueAfter > time.Minute {
+			result.RequeueAfter = time.Minute
+		}
 	}
-	return outcome, err
+	return result, err
 }
 
-func (m *Manager) reconcile(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, acknowledgements *upgrade.RequestAcknowledgements) (recon.Result, error) {
+func (m *Manager) reconcile(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) (recon.Result, error) {
 	logger = logger.WithValues(
 		"specVersion", cluster.Spec.Version,
 		"statusVersion", cluster.Status.CurrentVersion,
@@ -150,7 +154,18 @@ func (m *Manager) reconcile(ctx context.Context, logger logr.Logger, cluster *op
 	}
 
 	decision := decideUpgrade(cluster)
-	acknowledgements.Merge(decision.acknowledgements)
+	observed := cluster.Status.UpgradeRequests.DeepCopy()
+	result, err := m.execute(ctx, logger, cluster, decision)
+	if errors.Is(err, errSnapshotPending) {
+		result, err = recon.Result{RequeueAfter: constants.RequeueShort}, nil
+	}
+	if writeErr := upgrade.CommitIgnoredRetry(ctx, m.adminOpsMutator, cluster, observed, decision.ignoredRetry); writeErr != nil {
+		return recon.Result{}, errors.Join(err, writeErr)
+	}
+	return result, err
+}
+
+func (m *Manager) execute(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, decision upgradeDecision) (recon.Result, error) {
 	if ready, err := m.prepareStart(ctx, logger, cluster, &decision); err != nil || !ready {
 		return recon.Result{RequeueAfter: constants.RequeueShort}, err
 	}

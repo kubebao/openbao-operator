@@ -6,6 +6,7 @@ verifiedBy:
   - hack/tools/upgrade_assessment/upgrade-assessment.sh
   - hack/tools/upgrade_assessment/project.jq
   - hack/tools/upgrade_assessment/assess.jq
+  - internal/service/workload/handoff.go
   - api/v1alpha1/openbaocluster_status_types.go
   - api/v1alpha1/openbaorestore_types.go
   - config/policy
@@ -25,6 +26,9 @@ the same checks by hand. Neither changes the cluster.
 The assessment can find reasons to wait. It cannot show that the upgrade is safe, and it always reports unknowns.
 Complete the manual checks and rehearse the upgrade in staging.
 {{< /callout >}}
+
+The inventory can identify incompatible upgrade settings. It cannot verify the Pods and Service selectors
+of a retained voter pool. Before you apply the new CRDs, [check the live installation](../upgrade-operator/#check-the-live-installation).
 
 ## Run the assessment
 
@@ -195,9 +199,13 @@ kubectl get statefulsets --all-namespaces -l app.kubernetes.io/managed-by=openba
 kubectl get jobs --all-namespaces -l app.kubernetes.io/managed-by=openbao-operator
 ```
 
-- **Operations:** Every cluster is `Running`, with equal generations and versions. No lock, upgrade, blue-green phase
-  other than `Idle`, restore test, retention run, restore, or Job is active. Every StatefulSet has equal generations and
-  a finished rollout, its partition is 0 or empty, and it is not being deleted. `WANTED`, `READY`, and `TOTAL` show the
+- **Upgrade strategy:** [Switch to RollingUpdate](../upgrade-operator/#switch-to-rollingupdate-before-upgrading)
+  on a compatible operator first. A previous BlueGreen record must be idle. After a switch, a full partition
+  can protect a retained voter pool. Use the live check to verify that hold. Leave the partition in place.
+- **Operations:** Every cluster is `Running`, with equal generations and versions. No lock, upgrade, restore test,
+  retention run, restore or Job is active. Every StatefulSet has equal generations and no deletion timestamp.
+  Except for a verified hold, the rollout is complete and the partition is 0 or empty.
+  `WANTED`, `READY`, and `TOTAL` show the
   same number. If `TOTAL` differs, Kubernetes still adds or removes Pods, even when the revisions match. A StatefulSet
   can want zero Pods. `TOTAL` is then 0, and an empty `READY` also means 0.
   Keep a pause in place until its owner approves resuming.

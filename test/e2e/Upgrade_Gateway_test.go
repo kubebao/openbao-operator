@@ -14,7 +14,6 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
@@ -26,21 +25,33 @@ import (
 )
 
 const (
-	e2eGatewayControllerName = gatewayv1.GatewayController("openbao.org/e2e-gateway")
-	gatewayPhasePollInterval = 250 * time.Millisecond
+	e2eGatewayControllerName   = gatewayv1.GatewayController("openbao.org/e2e-gateway")
+	gatewayUpgradePollInterval = 250 * time.Millisecond
 )
 
-func expectGatewayUpgradeSourceReady(g Gomega, cluster *openbaov1alpha1.OpenBaoCluster, version string) {
+func expectGatewayVersionReady(g Gomega, cluster *openbaov1alpha1.OpenBaoCluster, version string) {
 	g.Expect(cluster.Status.Initialized).To(BeTrue())
-	g.Expect(cluster.Status.CurrentVersion).To(Equal(version), "the source version must be established before requesting an upgrade")
+	g.Expect(cluster.Spec.Version).To(Equal(version))
+	g.Expect(cluster.Status.CurrentVersion).To(Equal(version))
 	g.Expect(cluster.Status.ReadyReplicas).To(Equal(cluster.Spec.Replicas))
-	g.Expect(cluster.Status.BlueGreen).NotTo(BeNil())
-	g.Expect(cluster.Status.BlueGreen.Phase).To(Equal(openbaov1alpha1.PhaseIdle))
-	g.Expect(cluster.Status.BlueGreen.BlueRevision).NotTo(BeEmpty())
-	g.Expect(cluster.Status.BlueGreen.GreenRevision).To(BeEmpty())
+	g.Expect(cluster.Status.Upgrade).To(BeNil())
+	g.Expect(cluster.Status.OperationLock).To(BeNil())
 	available := meta.FindStatusCondition(cluster.Status.Conditions, string(openbaov1alpha1.ConditionAvailable))
 	g.Expect(available).NotTo(BeNil())
 	g.Expect(available.Status).To(Equal(metav1.ConditionTrue))
+}
+
+func expectGatewayRollingUpgrade(g Gomega, cluster *openbaov1alpha1.OpenBaoCluster, from, to string) {
+	progress := cluster.Status.Upgrade
+	if progress == nil && cluster.Status.CurrentVersion == to {
+		StopTrying("upgrade completed without observing the HTTPRoute during rollout").Now()
+	}
+	g.Expect(progress).NotTo(BeNil())
+	g.Expect(cluster.Spec.Version).To(Equal(to))
+	g.Expect(progress.ExecutionID).NotTo(BeEmpty())
+	g.Expect(progress.FromVersion).To(Equal(from))
+	g.Expect(progress.TargetVersion).To(Equal(to))
+	g.Expect(progress.Failure).To(BeNil())
 }
 
 func ensureGatewayClassReady(
@@ -181,7 +192,7 @@ var _ = Describe("Upgrade Strategies: Gateway API", Label("upgrade", "upgrades",
 			}
 		})
 
-		Context("HTTPRoute Blue/Green Cutover", Label("bluegreen"), Ordered, func() {
+		Context("HTTPRoute rolling upgrade", Label("rolling"), Ordered, func() {
 			var (
 				tenantNamespace  string
 				tenantFW         *framework.Framework
@@ -218,7 +229,7 @@ var _ = Describe("Upgrade Strategies: Gateway API", Label("upgrade", "upgrades",
 				ensureGatewayClassReady(ctx, admin, gatewayClassName, gatewayv1.FeatureName("HTTPRoute"))
 				markGatewayProgrammed(ctx, admin, tenantNamespace, gw.Name)
 
-				initialVersion := blueGreenUpgradeFromVersion()
+				initialVersion := envOrDefault("E2E_UPGRADE_FROM_VERSION", defaultUpgradeFromVersion)
 				upgradeCluster = &openbaov1alpha1.OpenBaoCluster{
 					ObjectMeta: metav1.ObjectMeta{
 						Name:      "gateway-cluster",
@@ -231,14 +242,8 @@ var _ = Describe("Upgrade Strategies: Gateway API", Label("upgrade", "upgrades",
 						Image:             fmt.Sprintf("openbao/openbao:%s", initialVersion),
 						Replicas:          3,
 						Upgrade: &openbaov1alpha1.UpgradeConfig{
-							Strategy: openbaov1alpha1.UpdateStrategyBlueGreen,
+							Strategy: openbaov1alpha1.UpdateStrategyRollingUpdate,
 							Image:    upgradeExecutorImage,
-							BlueGreen: &openbaov1alpha1.BlueGreenConfig{
-								AutoPromote: true,
-								Verification: &openbaov1alpha1.VerificationConfig{
-									MinSyncDuration: "10s",
-								},
-							},
 						},
 						InitContainer: &openbaov1alpha1.InitContainerConfig{
 							Enabled: true,
@@ -279,7 +284,7 @@ var _ = Describe("Upgrade Strategies: Gateway API", Label("upgrade", "upgrades",
 				Eventually(func(g Gomega) {
 					updated := &openbaov1alpha1.OpenBaoCluster{}
 					g.Expect(admin.Get(ctx, types.NamespacedName{Name: upgradeCluster.Name, Namespace: tenantNamespace}, updated)).To(Succeed())
-					expectGatewayUpgradeSourceReady(g, updated, initialVersion)
+					expectGatewayVersionReady(g, updated, initialVersion)
 				}, framework.DefaultLongWaitTimeout, framework.DefaultPollInterval).Should(Succeed())
 			})
 
@@ -289,150 +294,92 @@ var _ = Describe("Upgrade Strategies: Gateway API", Label("upgrade", "upgrades",
 				}
 			})
 
-			It("keeps HTTPRoute stable and switches external Service selector at cutover", Label(
+			It("keeps the HTTPRoute and public Service stable during a rolling upgrade", Label(
 				"e2e-anchor",
-				"case:upgrade-gateway-httproute-cutover",
+				"case:upgrade-gateway-httproute-rolling",
 			), func() {
-				targetVersion := blueGreenUpgradeToVersion()
+				key := client.ObjectKeyFromObject(upgradeCluster)
+				initialVersion := upgradeCluster.Spec.Version
+				targetVersion := envOrDefault("E2E_UPGRADE_TO_VERSION", defaultUpgradeToVersion)
+				Expect(targetVersion).NotTo(Equal(initialVersion))
 
-				By("Capturing HTTPRoute before upgrade to verify stability")
-				var httpRouteBeforeUpgrade *gatewayv1.HTTPRoute
+				By("recording the HTTPRoute and its public Service before the upgrade")
+				routeKey := client.ObjectKey{Namespace: tenantNamespace, Name: upgradeCluster.Name + "-httproute"}
+				serviceKey := client.ObjectKey{Namespace: tenantNamespace, Name: upgradeCluster.Name + "-public"}
+				route := &gatewayv1.HTTPRoute{}
+				service := &corev1.Service{}
 				Eventually(func(g Gomega) {
-					httpRoute := &gatewayv1.HTTPRoute{}
-					g.Expect(admin.Get(ctx, types.NamespacedName{
-						Name:      fmt.Sprintf("%s-httproute", upgradeCluster.Name),
-						Namespace: tenantNamespace,
-					}, httpRoute)).To(Succeed())
-					httpRouteBeforeUpgrade = httpRoute.DeepCopy()
+					g.Expect(admin.Get(ctx, routeKey, route)).To(Succeed())
+					g.Expect(admin.Get(ctx, serviceKey, service)).To(Succeed())
+					g.Expect(route.UID).NotTo(BeEmpty())
+					g.Expect(service.UID).NotTo(BeEmpty())
+					g.Expect(route.Spec.ParentRefs).To(HaveLen(1))
+					g.Expect(route.Spec.ParentRefs[0].Name).To(Equal(gatewayv1.ObjectName(upgradeCluster.Spec.Gateway.GatewayRef.Name)))
+					g.Expect(route.Spec.Hostnames).To(ConsistOf(gatewayv1.Hostname(upgradeCluster.Spec.Gateway.Hostname)))
+					g.Expect(route.Spec.Rules).To(HaveLen(1))
+					g.Expect(route.Spec.Rules[0].BackendRefs).To(HaveLen(1))
+					backend := route.Spec.Rules[0].BackendRefs[0]
+					g.Expect(backend.Name).To(Equal(gatewayv1.ObjectName(service.Name)))
+					g.Expect(backend.Port).To(HaveValue(Equal(gatewayv1.PortNumber(constants.PortAPI))))
+					g.Expect(service.Spec.Selector).To(HaveKeyWithValue(constants.LabelOpenBaoCluster, upgradeCluster.Name))
+					g.Expect(service.Spec.Selector).To(HaveKeyWithValue(constants.LabelOpenBaoComponent, constants.ComponentOpenBaoCluster))
 				}, framework.DefaultWaitTimeout, framework.DefaultPollInterval).Should(Succeed())
 
-				By("Triggering upgrade")
+				checkRouting := func(g Gomega) {
+					currentRoute := &gatewayv1.HTTPRoute{}
+					currentService := &corev1.Service{}
+					g.Expect(admin.Get(ctx, routeKey, currentRoute)).To(Succeed())
+					g.Expect(admin.Get(ctx, serviceKey, currentService)).To(Succeed())
+					g.Expect(currentRoute.UID).To(Equal(route.UID))
+					g.Expect(currentRoute.Generation).To(Equal(route.Generation))
+					g.Expect(currentRoute.Spec).To(Equal(route.Spec))
+					g.Expect(currentService.UID).To(Equal(service.UID))
+					g.Expect(currentService.Generation).To(Equal(service.Generation))
+					g.Expect(currentService.Spec.Selector).To(Equal(service.Spec.Selector))
+					g.Expect(currentService.Spec.Ports).To(Equal(service.Spec.Ports))
+				}
+
+				By("requesting the rolling upgrade")
 				Eventually(func(g Gomega) {
 					updated := &openbaov1alpha1.OpenBaoCluster{}
-					g.Expect(admin.Get(ctx, types.NamespacedName{Name: upgradeCluster.Name, Namespace: tenantNamespace}, updated)).To(Succeed())
+					g.Expect(admin.Get(ctx, key, updated)).To(Succeed())
 					original := updated.DeepCopy()
 					updated.Spec.Version = targetVersion
-					updated.Spec.Image = fmt.Sprintf("openbao/openbao:%s", targetVersion)
+					updated.Spec.Image = "openbao/openbao:" + targetVersion
 					g.Expect(admin.Patch(ctx, updated, client.MergeFrom(original))).To(Succeed())
 				}, framework.DefaultWaitTimeout, framework.DefaultPollInterval).Should(Succeed())
 
-				// Start immediately and poll briefly to observe the cutover phases.
-				By("Verifying external Service remains on Blue while DemotingBlue is in progress")
-				Eventually(func(g Gomega) {
-					expectBlueGreenServiceSelectorDuringPhase(
-						g,
-						ctx,
-						admin,
-						tenantNamespace,
-						upgradeCluster.Name,
-						openbaov1alpha1.PhaseDemotingBlue,
-						func(status *openbaov1alpha1.BlueGreenStatus) string {
-							return status.BlueRevision
-						},
-						"GreenRevision should be set at cutover",
-					)
-				}, 20*time.Minute, gatewayPhasePollInterval).Should(Succeed())
-
-				By("Waiting for Cleanup phase and verifying the external Service selector switches to Green")
-				Eventually(func(g Gomega) {
-					expectBlueGreenServiceSelectorDuringPhase(
-						g,
-						ctx,
-						admin,
-						tenantNamespace,
-						upgradeCluster.Name,
-						openbaov1alpha1.PhaseCleanup,
-						func(status *openbaov1alpha1.BlueGreenStatus) string {
-							return status.GreenRevision
-						},
-						"GreenRevision should be set during cleanup",
-					)
-				}, 20*time.Minute, gatewayPhasePollInterval).Should(Succeed())
-
-				By("Waiting for Blue/Green upgrade to complete")
+				By("checking routing while the accepted rolling upgrade is active")
 				Eventually(func(g Gomega) {
 					updated := &openbaov1alpha1.OpenBaoCluster{}
-					g.Expect(admin.Get(ctx, types.NamespacedName{Name: upgradeCluster.Name, Namespace: tenantNamespace}, updated)).To(Succeed())
-					g.Expect(updated.Status.BlueGreen).NotTo(BeNil(), "BlueGreen status should be initialized")
+					g.Expect(admin.Get(ctx, key, updated)).To(Succeed())
+					expectGatewayRollingUpgrade(g, updated, initialVersion, targetVersion)
+					checkRouting(g)
+					// Both routing reads must fall within the same active execution.
+					after := &openbaov1alpha1.OpenBaoCluster{}
+					g.Expect(admin.Get(ctx, key, after)).To(Succeed())
+					expectGatewayRollingUpgrade(g, after, initialVersion, targetVersion)
+					g.Expect(after.Status.Upgrade.ExecutionID).To(Equal(updated.Status.Upgrade.ExecutionID))
+				}, framework.DefaultLongWaitTimeout, gatewayUpgradePollInterval).Should(Succeed())
 
-					// Explicitly require PhaseIdle - this will retry until phase is Idle
-					g.Expect(updated.Status.BlueGreen.Phase).To(Equal(openbaov1alpha1.PhaseIdle), "upgrade should complete and return to Idle")
-					g.Expect(updated.Status.CurrentVersion).To(Equal(targetVersion))
-					g.Expect(updated.Status.BlueGreen.GreenRevision).To(BeEmpty())
-
-					// Verify pods with the final Blue revision are healthy
-					labelSelector := labels.SelectorFromSet(map[string]string{
-						constants.LabelAppInstance:     upgradeCluster.Name,
-						constants.LabelAppName:         constants.LabelValueAppNameOpenBao,
-						constants.LabelOpenBaoRevision: updated.Status.BlueGreen.BlueRevision,
-					})
-					podList := &corev1.PodList{}
-					g.Expect(admin.List(ctx, podList, client.InNamespace(tenantNamespace), client.MatchingLabelsSelector{Selector: labelSelector})).To(Succeed())
-					g.Expect(podList.Items).To(HaveLen(3))
-
-					for _, pod := range podList.Items {
+				By("checking the same route and all voters behind the public Service after the upgrade")
+				Eventually(func(g Gomega) {
+					updated := &openbaov1alpha1.OpenBaoCluster{}
+					g.Expect(admin.Get(ctx, key, updated)).To(Succeed())
+					checkRouting(g)
+					expectGatewayVersionReady(g, updated, targetVersion)
+					pods := &corev1.PodList{}
+					g.Expect(admin.List(ctx, pods, client.InNamespace(tenantNamespace), client.MatchingLabels(service.Spec.Selector))).To(Succeed())
+					g.Expect(pods.Items).To(HaveLen(int(upgradeCluster.Spec.Replicas)))
+					for i := range pods.Items {
+						pod := &pods.Items[i]
+						g.Expect(pod.DeletionTimestamp).To(BeNil())
 						g.Expect(pod.Status.Phase).To(Equal(corev1.PodRunning))
+						g.Expect(isPodReady(pod)).To(BeTrue())
+						g.Expect(pod.Labels).To(HaveKeyWithValue(constants.LabelOpenBaoWorkloadPool, constants.LabelValueOpenBaoWorkloadPoolVoter))
+						e2ehelpers.ExpectOpenBaoPodVersion(g, *pod, targetVersion)
 					}
-				}, 30*time.Minute, 30*time.Second).Should(Succeed())
-
-				By("Verifying legacy blue/green Services do not exist")
-				Eventually(func(g Gomega) {
-					// Blue service should not exist
-					blueSvc := &corev1.Service{}
-					err := admin.Get(ctx, types.NamespacedName{
-						Namespace: tenantNamespace,
-						Name:      fmt.Sprintf("%s-public-blue", upgradeCluster.Name),
-					}, blueSvc)
-					g.Expect(err).To(HaveOccurred())
-					g.Expect(client.IgnoreNotFound(err)).To(Succeed(), "blue service should be deleted")
-
-					// Green service should not exist
-					greenSvc := &corev1.Service{}
-					err = admin.Get(ctx, types.NamespacedName{
-						Namespace: tenantNamespace,
-						Name:      fmt.Sprintf("%s-public-green", upgradeCluster.Name),
-					}, greenSvc)
-					g.Expect(err).To(HaveOccurred())
-					g.Expect(client.IgnoreNotFound(err)).To(Succeed(), "green service should be deleted")
-
-					// Main public service should still exist
-					mainSvc := &corev1.Service{}
-					g.Expect(admin.Get(ctx, types.NamespacedName{
-						Namespace: tenantNamespace,
-						Name:      fmt.Sprintf("%s-public", upgradeCluster.Name),
-					}, mainSvc)).To(Succeed())
-				}, framework.DefaultWaitTimeout, framework.DefaultPollInterval).Should(Succeed())
-
-				By("Verifying HTTPRoute remains stable throughout upgrade")
-				Eventually(func(g Gomega) {
-					httpRouteAfterUpgrade := &gatewayv1.HTTPRoute{}
-					g.Expect(admin.Get(ctx, types.NamespacedName{
-						Name:      fmt.Sprintf("%s-httproute", upgradeCluster.Name),
-						Namespace: tenantNamespace,
-					}, httpRouteAfterUpgrade)).To(Succeed())
-
-					// Verify HTTPRoute spec remains unchanged
-					g.Expect(httpRouteAfterUpgrade.Spec.ParentRefs).To(Equal(httpRouteBeforeUpgrade.Spec.ParentRefs),
-						"HTTPRoute ParentRefs should remain unchanged")
-					g.Expect(httpRouteAfterUpgrade.Spec.Hostnames).To(Equal(httpRouteBeforeUpgrade.Spec.Hostnames),
-						"HTTPRoute Hostnames should remain unchanged")
-					g.Expect(httpRouteAfterUpgrade.Spec.Rules).To(HaveLen(len(httpRouteBeforeUpgrade.Spec.Rules)),
-						"HTTPRoute Rules count should remain unchanged")
-					if len(httpRouteAfterUpgrade.Spec.Rules) > 0 && len(httpRouteBeforeUpgrade.Spec.Rules) > 0 {
-						g.Expect(httpRouteAfterUpgrade.Spec.Rules[0].Matches).To(Equal(httpRouteBeforeUpgrade.Spec.Rules[0].Matches),
-							"HTTPRoute Rules Matches should remain unchanged")
-						// BackendRefs should point to the same Service (only Service selector changes, not the Service name)
-						g.Expect(httpRouteAfterUpgrade.Spec.Rules[0].BackendRefs).To(
-							HaveLen(len(httpRouteBeforeUpgrade.Spec.Rules[0].BackendRefs)),
-							"HTTPRoute BackendRefs count should remain unchanged")
-						if len(httpRouteAfterUpgrade.Spec.Rules[0].BackendRefs) > 0 && len(httpRouteBeforeUpgrade.Spec.Rules[0].BackendRefs) > 0 {
-							g.Expect(httpRouteAfterUpgrade.Spec.Rules[0].BackendRefs[0].Name).To(Equal(httpRouteBeforeUpgrade.Spec.Rules[0].BackendRefs[0].Name),
-								"HTTPRoute BackendRef Service name should remain unchanged")
-							g.Expect(httpRouteAfterUpgrade.Spec.Rules[0].BackendRefs[0].Port).To(Equal(httpRouteBeforeUpgrade.Spec.Rules[0].BackendRefs[0].Port),
-								"HTTPRoute BackendRef Port should remain unchanged")
-						}
-					}
-				}, framework.DefaultWaitTimeout, framework.DefaultPollInterval).Should(Succeed())
+				}, 30*time.Minute, framework.DefaultPollInterval).Should(Succeed())
 			})
 		})
 

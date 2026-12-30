@@ -27,10 +27,7 @@ func RequiresSharedACMECache(cluster *openbaov1alpha1.OpenBaoCluster) bool {
 	if !UsesACMEMode(cluster) {
 		return false
 	}
-	if cluster.Spec.Replicas > 1 {
-		return true
-	}
-	return portworkload.EffectiveStrategy(cluster) == openbaov1alpha1.UpdateStrategyBlueGreen
+	return max(cluster.Spec.Replicas, portworkload.RollingInputsFor(cluster).Replicas, cluster.Status.ReadyReplicas) > 1
 }
 
 // HasACMESharedCache reports whether the cluster config includes a shared ACME cache.

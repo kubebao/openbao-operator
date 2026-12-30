@@ -10,9 +10,8 @@ verifiedBy:
   - internal/app/openbaocluster/infra_scale_down.go
   - internal/app/openbaocluster/storage.go
   - internal/service/networking/services.go
-  - internal/service/networking/service_revision.go
+  - internal/platform/resourceidentity/names.go
   - internal/service/upgrade/rolling/read_replicas.go
-  - internal/service/upgrade/bluegreen/read_replica_restore.go
   - internal/service/workload/statefulset_builder.go
 ---
 
@@ -58,7 +57,7 @@ delegated `use` permission.
 
 | Endpoint | Selection behavior | Limit |
 | --- | --- | --- |
-| `<cluster>-public` | With RollingUpdate, selects voter and steady read-replica Pods | A BlueGreen revision selector excludes the steady read pool |
+| `<cluster>-public` | Selects voters and read replicas | Requests can reach either pool |
 | `<cluster>-read` | When enabled, selects only the steady read-replica StatefulSet | The operator does not create a Gateway or Ingress route for it |
 
 The dedicated Service is an endpoint-selection tool, not a read-only enforcement boundary. The operator does not
@@ -94,9 +93,9 @@ Autopilot state before sending production traffic to the pool.
 ## Understand day-2 behavior
 
 - Scale-down removes the departing non-voter from Raft before reducing the StatefulSet one ordinal at a time.
-- A rolling upgrade waits for the read pool to reach the target revision and pass health checks before voters roll.
-- Blue-green upgrades drain steady read replicas, complete the destructive phase, and restore the pool before
-  reporting completion.
+- Before replacing voters in a [rolling upgrade](../../operate/upgrades/), the operator waits for the read pool
+  to reach the target revision. It checks the reader image, startup budget, Pod readiness, and OpenBao health.
+  Ready readers never count toward voter quorum.
 - Restores do not drain the read pool. After an administrator acknowledges `Resume`, the operator restarts voters and
   read replicas one at a time. See [Recover an uncertain restore](../../operate/restore/recover-uncertain/).
 - Removing `spec.readReplicas` drains the pool, deletes the read StatefulSet and ConfigMap, and removes the optional

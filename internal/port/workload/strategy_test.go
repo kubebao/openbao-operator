@@ -8,75 +8,52 @@ import (
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 )
 
-func TestEffectiveStrategy(t *testing.T) {
-	tests := []struct {
-		name      string
-		cluster   *openbaov1alpha1.OpenBaoCluster
-		desired   openbaov1alpha1.UpdateStrategyType
-		effective openbaov1alpha1.UpdateStrategyType
+func TestRollingStrategyAndServingPool(t *testing.T) {
+	const rolling = openbaov1alpha1.UpdateStrategyRollingUpdate
+	const retired = openbaov1alpha1.UpdateStrategyBlueGreen
+	for _, tt := range []struct {
+		name                          string
+		requested, accepted           openbaov1alpha1.UpdateStrategyType
+		initialized, legacy, recorded bool
+		desired                       openbaov1alpha1.UpdateStrategyType
+		compatible, known             bool
 	}{
-		{
-			name:      "nil cluster defaults to rolling",
-			desired:   openbaov1alpha1.UpdateStrategyRollingUpdate,
-			effective: openbaov1alpha1.UpdateStrategyRollingUpdate,
-		},
-		{
-			name: "spec strategy is effective before status initialization",
-			cluster: &openbaov1alpha1.OpenBaoCluster{Spec: openbaov1alpha1.OpenBaoClusterSpec{
-				Upgrade: &openbaov1alpha1.UpgradeConfig{Strategy: openbaov1alpha1.UpdateStrategyBlueGreen},
-			}},
-			desired:   openbaov1alpha1.UpdateStrategyBlueGreen,
-			effective: openbaov1alpha1.UpdateStrategyBlueGreen,
-		},
-		{
-			name: "initialized rolling cluster stays rolling before status migration",
-			cluster: &openbaov1alpha1.OpenBaoCluster{
-				Spec: openbaov1alpha1.OpenBaoClusterSpec{
-					Upgrade: &openbaov1alpha1.UpgradeConfig{Strategy: openbaov1alpha1.UpdateStrategyBlueGreen},
-				},
-				Status: openbaov1alpha1.OpenBaoClusterStatus{Initialized: true},
-			},
-			desired:   openbaov1alpha1.UpdateStrategyBlueGreen,
-			effective: openbaov1alpha1.UpdateStrategyRollingUpdate,
-		},
-		{
-			name: "initialized blue green cluster stays blue green before status migration",
-			cluster: &openbaov1alpha1.OpenBaoCluster{
-				Spec: openbaov1alpha1.OpenBaoClusterSpec{
-					Upgrade: &openbaov1alpha1.UpgradeConfig{Strategy: openbaov1alpha1.UpdateStrategyRollingUpdate},
-				},
-				Status: openbaov1alpha1.OpenBaoClusterStatus{
-					Initialized: true,
-					BlueGreen:   &openbaov1alpha1.BlueGreenStatus{Phase: openbaov1alpha1.PhaseIdle},
-				},
-			},
-			desired:   openbaov1alpha1.UpdateStrategyRollingUpdate,
-			effective: openbaov1alpha1.UpdateStrategyBlueGreen,
-		},
-		{
-			name: "accepted strategy remains effective while transition is pending",
-			cluster: &openbaov1alpha1.OpenBaoCluster{
-				Spec: openbaov1alpha1.OpenBaoClusterSpec{
-					Upgrade: &openbaov1alpha1.UpgradeConfig{Strategy: openbaov1alpha1.UpdateStrategyBlueGreen},
-				},
-				Status: openbaov1alpha1.OpenBaoClusterStatus{
-					AcceptedUpgradeStrategy: openbaov1alpha1.UpdateStrategyRollingUpdate,
-				},
-			},
-			desired:   openbaov1alpha1.UpdateStrategyBlueGreen,
-			effective: openbaov1alpha1.UpdateStrategyRollingUpdate,
-		},
-	}
-
-	for _, tt := range tests {
+		{name: "implicit rolling", desired: rolling, compatible: true, known: true},
+		{name: "retired request before initialization", requested: retired, desired: retired},
+		{name: "initialized original pool", initialized: true, desired: rolling, compatible: true, known: true},
+		{name: "retired request before status migration", initialized: true, requested: retired, desired: retired},
+		{name: "unconfirmed switch", initialized: true, legacy: true, requested: rolling, desired: rolling},
+		{name: "previous acceptance cannot authorize retired request", requested: retired, accepted: rolling, desired: retired},
+		{name: "handoff awaits verification", initialized: true, legacy: true, accepted: rolling, desired: rolling, compatible: true},
+		{name: "recorded handoff", initialized: true, legacy: true, recorded: true, accepted: rolling, desired: rolling,
+			compatible: true, known: true},
+	} {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := DesiredStrategy(tt.cluster); got != tt.desired {
+			cluster := &openbaov1alpha1.OpenBaoCluster{}
+			if tt.requested != "" {
+				cluster.Spec.Upgrade = &openbaov1alpha1.UpgradeConfig{Strategy: tt.requested}
+			}
+			cluster.Status.Initialized = tt.initialized
+			cluster.Status.AcceptedUpgradeStrategy = tt.accepted
+			if tt.legacy {
+				cluster.Status.BlueGreen = &openbaov1alpha1.BlueGreenStatus{Phase: openbaov1alpha1.PhaseIdle, BlueRevision: "retained"}
+			}
+			if tt.recorded {
+				cluster.Status.SetServingVoters(&openbaov1alpha1.VoterPoolIdentity{Revision: "retained"})
+			}
+			if got := DesiredStrategy(cluster); got != tt.desired {
 				t.Fatalf("DesiredStrategy() = %q, want %q", got, tt.desired)
 			}
-			if got := EffectiveStrategy(tt.cluster); got != tt.effective {
-				t.Fatalf("EffectiveStrategy() = %q, want %q", got, tt.effective)
+			if err := RequireRollingUpdate(cluster); (err == nil) != tt.compatible {
+				t.Fatalf("RequireRollingUpdate() = %v, want compatible %t", err, tt.compatible)
+			}
+			if got := ServingPoolKnown(cluster); got != tt.known {
+				t.Fatalf("ServingPoolKnown() = %t, want %t", got, tt.known)
 			}
 		})
+	}
+	if DesiredStrategy(nil) != rolling || RequireRollingUpdate(nil) == nil || ServingPoolKnown(nil) {
+		t.Fatal("a nil cluster has a default strategy but cannot authorize a workload")
 	}
 }
 
@@ -92,11 +69,12 @@ func TestStableVoterWorkloadIdentity(t *testing.T) {
 		t.Fatalf("StableVoterPodName() = %q, want bao-2", got)
 	}
 
-	cluster.Status.BlueGreen = &openbaov1alpha1.BlueGreenStatus{BlueRevision: "blue123"}
-	if got := StableVoterStatefulSetName(cluster); got != "bao-blue123" {
-		t.Fatalf("StableVoterStatefulSetName() = %q, want bao-blue123", got)
+	cluster.Status.AcceptedUpgradeStrategy = openbaov1alpha1.UpdateStrategyRollingUpdate
+	cluster.Status.BlueGreen = &openbaov1alpha1.BlueGreenStatus{Phase: openbaov1alpha1.PhaseIdle, BlueRevision: "retained"}
+	if got := StableVoterStatefulSetName(cluster); got != "bao-retained" {
+		t.Fatalf("StableVoterStatefulSetName() = %q, want bao-retained", got)
 	}
-	if got := StableVoterPodName(cluster, 1); got != "bao-blue123-1" {
-		t.Fatalf("StableVoterPodName() = %q, want bao-blue123-1", got)
+	if got := StableVoterPodName(cluster, 1); got != "bao-retained-1" {
+		t.Fatalf("StableVoterPodName() = %q, want bao-retained-1", got)
 	}
 }

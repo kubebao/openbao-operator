@@ -121,8 +121,8 @@ func (m *Manager) finishPublishedUpgrade(
 		metrics.RecordDuration(duration, fromVersion, toVersion)
 	}
 	upgrade.SetTerminalProgressMetrics(metrics, upgrade.UpgradeStatusSuccess)
-	metrics.IncrementSuccess(rollingStrategy)
-	logging.LogAuditEvent(logger, logging.EventUpgradeCompleted, upgrade.UpgradeCompletedAuditFields(cluster, rollingStrategy, toVersion))
+	metrics.IncrementSuccess()
+	logging.LogAuditEvent(logger, logging.EventUpgradeCompleted, upgrade.UpgradeCompletedAuditFields(cluster, toVersion))
 	m.emitNormalEvent(cluster, upgrade.ReasonUpgradeComplete, upgrade.MessageUpgradeComplete, fromVersion, toVersion)
 	logger.Info("Upgrade completed successfully", "version", toVersion, "duration", duration)
 	return recon.Result{RequeueAfter: constants.RequeueShort}, nil

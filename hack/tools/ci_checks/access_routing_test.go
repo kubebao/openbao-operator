@@ -162,10 +162,7 @@ func checkAccessCases(t *testing.T, rows []plannedLane, scopes string) {
 		case "upgrade":
 			want["upgrade-rolling"] = []string{"rolling-consecutive-execution-identity"}
 			want["upgrade-operation-lock"] = []string{"upgrade-backup-lock-contention"}
-			want["upgrade-bluegreen-core"] = []string{"upgrade-bluegreen-snapshot-promotion"}
-			want["upgrade-bluegreen-verification"] = []string{"upgrade-bluegreen-retry-identity"}
-			want["upgrade-bluegreen-recovery"] = []string{"upgrade-bluegreen-executor-failure-auto-abort"}
-			want["upgrade-gateway"] = []string{"upgrade-gateway-httproute-cutover"}
+			want["upgrade-gateway"] = []string{"upgrade-gateway-httproute-rolling"}
 		case "hardened":
 			want["hardened"] = []string{"cluster-profile-hardened-provisions-tenant-rbac-via-openbaotenant-90cecec2"}
 		case "seal":

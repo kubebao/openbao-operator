@@ -31,18 +31,10 @@ import (
 
 const (
 	heldBackupExecutorImage        = "invalid.invalid/openbao-backup:e2e-hold"
-	backupFirstMinSyncDuration     = "15s"
 	backupFirstTLSRotationPeriod   = "720h"
 	backupFirstStorageSize         = "1Gi"
 	backupFirstObjectStorageRegion = "us-east-1"
 )
-
-type backupFirstUpgradeCase struct {
-	clusterName    string
-	strategy       openbaov1alpha1.UpdateStrategyType
-	initialVersion string
-	targetVersion  string
-}
 
 func runBackupFirstUpgradeCase(
 	ctx context.Context,
@@ -51,16 +43,12 @@ func runBackupFirstUpgradeCase(
 	tenantFW *framework.Framework,
 	tenantNamespace string,
 	credentialsSecretName string,
-	testCase backupFirstUpgradeCase,
+	initialVersion, targetVersion string,
 ) {
-	if testCase.initialVersion == testCase.targetVersion {
-		Skip(fmt.Sprintf("Backup-first operation ordering test skipped: versions identical (%s)", testCase.initialVersion))
-	}
-
-	cluster := newBackupFirstUpgradeCluster(tenantNamespace, credentialsSecretName, testCase)
+	cluster := newBackupFirstUpgradeCluster(tenantNamespace, credentialsSecretName, initialVersion)
 	clusterKey := types.NamespacedName{Name: cluster.Name, Namespace: cluster.Namespace}
 
-	By(fmt.Sprintf("creating the %s backup-first operation ordering cluster", testCase.strategy))
+	By("creating the rolling upgrade cluster for the backup-first test")
 	Expect(admin.Create(ctx, cluster)).To(Succeed())
 	DeferCleanup(func() {
 		current := &openbaov1alpha1.OpenBaoCluster{}
@@ -76,7 +64,7 @@ func runBackupFirstUpgradeCase(
 		}, 5*time.Minute, 5*time.Second).Should(BeTrue())
 	})
 
-	waitForBackupFirstClusterReady(ctx, admin, clusterKey, testCase.strategy, testCase.initialVersion)
+	waitForBackupFirstClusterReady(ctx, admin, clusterKey, initialVersion)
 
 	By("configuring a backup Job that remains pending")
 	Eventually(func(g Gomega) {
@@ -167,7 +155,7 @@ func runBackupFirstUpgradeCase(
 		if !CurrentSpecReport().Failed() {
 			return
 		}
-		dumpBlueGreenUpgradeDiagnostics(cluster.Namespace, cluster.Name)
+		dumpRollingUpgradeDiagnostics(ctx, admin, cluster.Namespace, cluster.Name)
 		pods := &corev1.PodList{}
 		if err := admin.List(ctx, pods, client.InNamespace(cluster.Namespace), client.MatchingLabels{
 			constants.LabelOpenBaoCluster:   cluster.Name,
@@ -188,8 +176,8 @@ func runBackupFirstUpgradeCase(
 		updated := &openbaov1alpha1.OpenBaoCluster{}
 		g.Expect(admin.Get(ctx, clusterKey, updated)).To(Succeed())
 		original := updated.DeepCopy()
-		updated.Spec.Version = testCase.targetVersion
-		updated.Spec.Image = fmt.Sprintf("openbao/openbao:%s", testCase.targetVersion)
+		updated.Spec.Version = targetVersion
+		updated.Spec.Image = fmt.Sprintf("openbao/openbao:%s", targetVersion)
 		updated.Spec.Backup.Image = backupExecutorImage
 		g.Expect(admin.Patch(ctx, updated, client.MergeFrom(original))).To(Succeed())
 	}, framework.DefaultWaitTimeout, framework.DefaultPollInterval).Should(Succeed())
@@ -241,49 +229,30 @@ func runBackupFirstUpgradeCase(
 		}
 	}, 3*time.Minute, 2*time.Second).Should(Succeed())
 
-	By(fmt.Sprintf("verifying the %s upgrade starts after backup completion", testCase.strategy))
+	By("verifying the rolling upgrade starts after backup completion")
 	Eventually(func(g Gomega) {
 		updated := &openbaov1alpha1.OpenBaoCluster{}
 		g.Expect(admin.Get(ctx, clusterKey, updated)).To(Succeed())
 		g.Expect(updated.Status.OperationLock).NotTo(BeNil())
 		g.Expect(updated.Status.OperationLock.Operation).To(Equal(openbaov1alpha1.ClusterOperationUpgrade))
 
-		if testCase.strategy == openbaov1alpha1.UpdateStrategyBlueGreen {
-			g.Expect(updated.Status.BlueGreen).NotTo(BeNil())
-			g.Expect(updated.Status.BlueGreen.Phase).NotTo(Equal(openbaov1alpha1.PhaseIdle))
-			g.Expect(updated.Status.BlueGreen.GreenRevision).NotTo(BeEmpty())
-			return
-		}
 		g.Expect(updated.Status.Upgrade).NotTo(BeNil())
-		g.Expect(updated.Status.Upgrade.TargetVersion).To(Equal(testCase.targetVersion))
+		g.Expect(updated.Status.Upgrade.TargetVersion).To(Equal(targetVersion))
 	}, 5*time.Minute, 2*time.Second).Should(Succeed())
 }
 
 func newBackupFirstUpgradeCluster(
 	namespace string,
 	credentialsSecretName string,
-	testCase backupFirstUpgradeCase,
+	initialVersion string,
 ) *openbaov1alpha1.OpenBaoCluster {
-	upgradeConfig := &openbaov1alpha1.UpgradeConfig{
-		Strategy: testCase.strategy,
-		Image:    upgradeExecutorImage,
-	}
-	if testCase.strategy == openbaov1alpha1.UpdateStrategyBlueGreen {
-		upgradeConfig.BlueGreen = &openbaov1alpha1.BlueGreenConfig{
-			AutoPromote: true,
-			Verification: &openbaov1alpha1.VerificationConfig{
-				MinSyncDuration: backupFirstMinSyncDuration,
-			},
-		}
-	}
-
 	return &openbaov1alpha1.OpenBaoCluster{
-		ObjectMeta: metav1.ObjectMeta{Name: testCase.clusterName, Namespace: namespace},
+		ObjectMeta: metav1.ObjectMeta{Name: "backup-first-rolling", Namespace: namespace},
 		Spec: openbaov1alpha1.OpenBaoClusterSpec{
 			ControllerJWTMode: openbaov1alpha1.ControllerJWTModeTarget,
 			Profile:           openbaov1alpha1.ProfileDevelopment,
-			Version:           testCase.initialVersion,
-			Image:             fmt.Sprintf("openbao/openbao:%s", testCase.initialVersion),
+			Version:           initialVersion,
+			Image:             fmt.Sprintf("openbao/openbao:%s", initialVersion),
 			Replicas:          1,
 			InitContainer: &openbaov1alpha1.InitContainerConfig{
 				Enabled: true,
@@ -305,7 +274,10 @@ func newBackupFirstUpgradeCluster(
 				APIServerEndpointIPs: apiServerEndpointIPs,
 				APIServerEgress:      framework.APIServerEgressForNetworkProfile(),
 			},
-			Upgrade: upgradeConfig,
+			Upgrade: &openbaov1alpha1.UpgradeConfig{
+				Strategy: openbaov1alpha1.UpdateStrategyRollingUpdate,
+				Image:    upgradeExecutorImage,
+			},
 			Backup: &openbaov1alpha1.BackupSchedule{
 				Schedule: "0 5 * * *",
 				Image:    backupExecutorImage,
@@ -328,7 +300,6 @@ func waitForBackupFirstClusterReady(
 	ctx context.Context,
 	admin client.Client,
 	clusterKey types.NamespacedName,
-	strategy openbaov1alpha1.UpdateStrategyType,
 	initialVersion string,
 ) {
 	Eventually(func(g Gomega) {
@@ -340,10 +311,6 @@ func waitForBackupFirstClusterReady(
 		available := meta.FindStatusCondition(updated.Status.Conditions, string(openbaov1alpha1.ConditionAvailable))
 		g.Expect(available).NotTo(BeNil())
 		g.Expect(available.Status).To(Equal(metav1.ConditionTrue))
-		if strategy == openbaov1alpha1.UpdateStrategyBlueGreen {
-			g.Expect(updated.Status.BlueGreen).NotTo(BeNil())
-			g.Expect(updated.Status.BlueGreen.Phase).To(Equal(openbaov1alpha1.PhaseIdle))
-		}
 	}, framework.DefaultLongWaitTimeout, framework.DefaultPollInterval).Should(Succeed())
 
 	Eventually(func(g Gomega) {
@@ -547,27 +514,7 @@ var _ = Describe("Upgrade Strategies: Operation Lock Contention", Label("upgrade
 		"covers:backup-owner-first",
 		"covers:rolling-upgrade",
 	), func() {
-		runBackupFirstUpgradeCase(ctx, cfg, admin, tenantFW, tenantNamespace, credentialsSecret.Name, backupFirstUpgradeCase{
-			clusterName:    "backup-first-rolling",
-			strategy:       openbaov1alpha1.UpdateStrategyRollingUpdate,
-			initialVersion: initialVersion,
-			targetVersion:  targetVersion,
-		})
-	})
-
-	It("processes a completed backup before starting a blue-green upgrade", Label(
-		"e2e-anchor",
-		"case:backup-first-bluegreen-operation-order",
-		"covers:operation-lock",
-		"covers:backup-owner-first",
-		"covers:bluegreen-upgrade",
-	), func() {
-		runBackupFirstUpgradeCase(ctx, cfg, admin, tenantFW, tenantNamespace, credentialsSecret.Name, backupFirstUpgradeCase{
-			clusterName:    "backup-first-bluegreen",
-			strategy:       openbaov1alpha1.UpdateStrategyBlueGreen,
-			initialVersion: blueGreenUpgradeFromVersion(),
-			targetVersion:  blueGreenUpgradeToVersion(),
-		})
+		runBackupFirstUpgradeCase(ctx, cfg, admin, tenantFW, tenantNamespace, credentialsSecret.Name, initialVersion, targetVersion)
 	})
 
 	It("holds a manual backup request until the rolling upgrade lock is released", Label(

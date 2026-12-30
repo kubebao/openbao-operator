@@ -20,9 +20,9 @@ const (
 )
 
 type upgradeDecision struct {
-	action           upgradeAction
-	retryRequest     string
-	acknowledgements upgrade.RequestAcknowledgements
+	action       upgradeAction
+	retryRequest string
+	ignoredRetry string
 }
 
 // decideUpgrade selects work from the observed state without changing it.
@@ -30,7 +30,7 @@ type upgradeDecision struct {
 // commits ignored requests even when reconciliation returns an error.
 func decideUpgrade(cluster *openbaov1alpha1.OpenBaoCluster) upgradeDecision {
 	progress := cluster.Status.Upgrade
-	retry := upgrade.PendingRequests(cluster).Retry
+	retry := upgrade.PendingRetry(cluster)
 	target := portworkload.RollingInputsFor(cluster).Version
 	decision := upgradeDecision{}
 	switch {
@@ -63,7 +63,7 @@ func decideUpgrade(cluster *openbaov1alpha1.OpenBaoCluster) upgradeDecision {
 		return decision
 	}
 	if decision.retryRequest == "" {
-		decision.acknowledgements.Retry = retry
+		decision.ignoredRetry = retry
 	}
 	return decision
 }
@@ -75,7 +75,7 @@ func startedAttempt(progress *openbaov1alpha1.UpgradeProgress) bool {
 // Only an unhandled request can authorize cleanup without a reliable start time.
 func legacyCleanupRetry(cluster *openbaov1alpha1.OpenBaoCluster) string {
 	if progress := cluster.Status.Upgrade; progress != nil && progress.ExecutionID == "" {
-		return upgrade.PendingRequests(cluster).Retry
+		return upgrade.PendingRetry(cluster)
 	}
 	return ""
 }

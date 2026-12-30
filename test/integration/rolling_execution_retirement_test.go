@@ -22,7 +22,6 @@ import (
 	operatorerrors "github.com/kubebao/openbao-operator/internal/platform/errors"
 	"github.com/kubebao/openbao-operator/internal/port/adminops"
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
-	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 	"github.com/kubebao/openbao-operator/internal/service/opslifecycle"
 	"github.com/kubebao/openbao-operator/internal/service/restore"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade"
@@ -62,7 +61,7 @@ func TestRollingRetryWaitsForForegroundExecutorRetirement(t *testing.T) {
 	require.NoError(t, k8sClient.Get(ctx, client.ObjectKeyFromObject(cluster), cluster))
 	require.Equal(t, "old-execution", cluster.Status.Upgrade.ExecutionID)
 	require.NotNil(t, cluster.Status.Upgrade.Failure)
-	require.NotEmpty(t, upgrade.PendingRequests(cluster).Retry)
+	require.NotEmpty(t, upgrade.PendingRetry(cluster))
 
 	require.NoError(t, controller.Get(ctx, client.ObjectKeyFromObject(sts), sts))
 	require.Equal(t, appsv1.RollingUpdateStatefulSetStrategyType, sts.Spec.UpdateStrategy.Type)
@@ -72,7 +71,7 @@ func TestRollingRetryWaitsForForegroundExecutorRetirement(t *testing.T) {
 	require.NoError(t, controller.Get(ctx, client.ObjectKeyFromObject(sts), sts))
 	require.Equal(t, appsv1.OnDeleteStatefulSetStrategyType, sts.Spec.UpdateStrategy.Type)
 	require.Equal(t, "old-execution", cluster.Status.Upgrade.ExecutionID)
-	require.NotEmpty(t, upgrade.PendingRequests(cluster).Retry)
+	require.NotEmpty(t, upgrade.PendingRetry(cluster))
 
 	// Kubernetes observes the hold and all replacements. Only then can
 	// the retry complete, after two fresh Raft observations.
@@ -86,7 +85,7 @@ func TestRollingRetryWaitsForForegroundExecutorRetirement(t *testing.T) {
 	require.NotEmpty(t, cluster.Status.Upgrade.ExecutionID)
 	require.NotEqual(t, "old-execution", cluster.Status.Upgrade.ExecutionID)
 	require.Nil(t, cluster.Status.Upgrade.Failure)
-	require.Empty(t, upgrade.PendingRequests(cluster).Retry)
+	require.Empty(t, upgrade.PendingRetry(cluster))
 	accepted := cluster.Status.Upgrade.ExecutionID
 	_, err = newManager().Reconcile(ctx, logr.Discard(), cluster)
 	require.ErrorIs(t, err, operatorerrors.ErrTransientClusterState)
@@ -278,7 +277,7 @@ func createActiveStepDown(
 	runID := upgrade.RollingStepDownRunID(cluster, cluster.Name+"-2")
 	jobs := upgrade.ExecutorJobs{Client: controller, Reader: k8sClient, Scheme: k8sScheme}
 	result, err := jobs.Ensure(ctx, logr.Discard(), cluster,
-		upgrade.ExecutorActionRollingStepDownLeader, runID, portworkload.StableVoterRevision(cluster), "",
+		runID,
 		func(context.Context) error { return nil })
 	require.NoError(t, err)
 	job := &batchv1.Job{}

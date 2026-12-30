@@ -724,29 +724,41 @@ func TestEnsureBackupJob_CreatesJob(t *testing.T) {
 		cluster.Status.SetServingVoters(&openbaov1alpha1.VoterPoolIdentity{Revision: "promoted"})
 		verifyTarget(t, cluster, "test-cluster-promoted")
 	})
-	t.Run("legacy cleanup", func(t *testing.T) {
+	t.Run("verified handoff retains the previous installation record", func(t *testing.T) {
 		cluster := newTestClusterWithBackup("test-cluster", "default")
-		cluster.Status.AcceptedUpgradeStrategy = openbaov1alpha1.UpdateStrategyBlueGreen
+		cluster.Status.AcceptedUpgradeStrategy = openbaov1alpha1.UpdateStrategyRollingUpdate
 		cluster.Status.BlueGreen = &openbaov1alpha1.BlueGreenStatus{
-			Phase: openbaov1alpha1.PhaseCleanup, BlueRevision: "source", GreenRevision: "promoted",
+			Phase: openbaov1alpha1.PhaseIdle, BlueRevision: "promoted",
 		}
+		cluster.Status.SetServingVoters(&openbaov1alpha1.VoterPoolIdentity{Revision: "promoted"})
 		verifyTarget(t, cluster, "test-cluster-promoted")
+	})
+	t.Run("later edits cannot retarget the serving pool", func(t *testing.T) {
+		cluster := newTestClusterWithBackup("test-cluster", "default")
+		cluster.Status.AcceptedUpgradeStrategy = openbaov1alpha1.UpdateStrategyRollingUpdate
+		cluster.Status.SetServingVoters(&openbaov1alpha1.VoterPoolIdentity{Revision: "retained"})
+		cluster.Spec.Version, cluster.Spec.Image, cluster.Spec.Replicas = "2.7.4", "openbao/openbao:2.7.4", 5
+		verifyTarget(t, cluster, "test-cluster-retained")
 	})
 }
 
 func TestEnsureBackupJob_RechecksServingPoolOnRetry(t *testing.T) {
 	for _, tc := range []struct {
-		name, revision string
-		submit         bool
+		name   string
+		pool   *openbaov1alpha1.VoterPoolIdentity
+		submit bool
 	}{
-		{name: "serving pool changed", revision: "other"},
-		{name: "same pool recorded", revision: "promoted", submit: true},
+		{name: "serving pool changed", pool: &openbaov1alpha1.VoterPoolIdentity{Revision: "other"}},
+		{name: "serving identity lost with same retained name"},
+		{name: "same pool recorded", pool: &openbaov1alpha1.VoterPoolIdentity{Revision: "promoted"}, submit: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cluster := newTestClusterWithBackup("source", "default")
+			cluster.Status.AcceptedUpgradeStrategy = openbaov1alpha1.UpdateStrategyRollingUpdate
 			cluster.Status.BlueGreen = &openbaov1alpha1.BlueGreenStatus{
-				Phase: openbaov1alpha1.PhaseCleanup, BlueRevision: "old", GreenRevision: "promoted",
+				Phase: openbaov1alpha1.PhaseIdle, BlueRevision: "promoted",
 			}
+			cluster.Status.SetServingVoters(&openbaov1alpha1.VoterPoolIdentity{Revision: "promoted"})
 			reserveTestBackup(cluster, testBackupJobName)
 			patches := 0
 			c := fake.NewClientBuilder().WithScheme(testScheme).WithStatusSubresource(cluster).WithObjects(cluster).
@@ -759,8 +771,10 @@ func TestEnsureBackupJob_RechecksServingPoolOnRetry(t *testing.T) {
 							// Change only status after the fresh read, forcing an optimistic retry.
 							var live openbaov1alpha1.OpenBaoCluster
 							require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(cluster), &live))
-							live.Status.BlueGreen = nil
-							live.Status.SetServingVoters(&openbaov1alpha1.VoterPoolIdentity{Revision: tc.revision})
+							if tc.pool != nil {
+								live.Status.BlueGreen = nil
+							}
+							live.Status.SetServingVoters(tc.pool)
 							require.NoError(t, c.Status().Update(ctx, &live))
 						}
 						return c.SubResource(resource).Patch(ctx, obj, patch, opts...)
@@ -773,7 +787,10 @@ func TestEnsureBackupJob_RechecksServingPoolOnRetry(t *testing.T) {
 			var stored openbaov1alpha1.OpenBaoCluster
 			require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(cluster), &stored))
 			require.Equal(t, cluster.Generation, stored.Generation)
-			require.Equal(t, tc.revision, stored.Status.ServingVoters().Revision)
+			require.Equal(t, tc.pool, stored.Status.ServingVoters())
+			if tc.pool == nil {
+				require.Equal(t, "source-promoted", backupTargetStatefulSetName(&stored))
+			}
 			if tc.submit {
 				require.NoError(t, err)
 				require.True(t, created)

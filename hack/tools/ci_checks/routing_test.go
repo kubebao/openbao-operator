@@ -851,8 +851,7 @@ func TestSharedSelectionChangesSelectEveryLaneFamily(t *testing.T) {
 			}
 			lanes := plannedLanes(plan)
 			want := "core,controller-jwt,security,backup-restore,restore-tests,upgrade-rolling," +
-				"upgrade-operation-lock,upgrade-bluegreen-core,upgrade-bluegreen-verification," +
-				"upgrade-bluegreen-recovery,upgrade-gateway,hardened,hsm,networking"
+				"upgrade-operation-lock,upgrade-gateway,hardened,hsm,networking"
 			if strings.Join(lanes, ",") != want {
 				t.Fatalf("shared selection change planned %v, want all automatic lanes", lanes)
 			}
@@ -872,10 +871,9 @@ func TestSharedSelectionChangesSelectEveryLaneFamily(t *testing.T) {
 
 func TestChangesSelectOwningLaneFamily(t *testing.T) {
 	const (
-		core    = "core,controller-jwt,security,"
-		backup  = "backup-restore,restore-tests,"
-		upgrade = "upgrade-rolling,upgrade-operation-lock,upgrade-bluegreen-core," +
-			"upgrade-bluegreen-verification,upgrade-bluegreen-recovery,upgrade-gateway,"
+		core               = "core,controller-jwt,security,"
+		backup             = "backup-restore,restore-tests,"
+		upgrade            = "upgrade-rolling,upgrade-operation-lock,upgrade-gateway,"
 		defaultLanes       = core + "networking"
 		upgradeLanes       = core + upgrade + "networking"
 		bootstrapLanes     = core + backup + upgrade + "networking"
@@ -901,7 +899,6 @@ func TestChangesSelectOwningLaneFamily(t *testing.T) {
 		{"test/e2e/backup_observation.go", core + backup + "networking"},
 		{"test/e2e/Upgrade_Gateway_test.go", upgradeLanes},
 		{"test/e2e/Upgrade_Rolling_Execution_test.go", upgradeLanes},
-		{"test/e2e/Upgrade_Strategy_Switch_test.go", upgradeLanes},
 		{"test/e2e/Upgrade_Version_Boundary_test.go", upgradeLanes},
 		{"test/e2e/Upgrade_Café_test.go", upgradeLanes},
 		{"test/e2e/Upgrade__test.go", upgradeLanes},
@@ -912,7 +909,10 @@ func TestChangesSelectOwningLaneFamily(t *testing.T) {
 		{"test/e2e/upgrade_fixture.go", upgradeLanes},
 		{"test/e2e/upgrade_probe_observation_test.go", upgradeLanes},
 		{"test/e2e/upgradeversions/versions.go", upgradeLanes},
-		{"internal/port/workload/bluegreen.go", upgradeLanes},
+		{"internal/port/workload/upgrade_compatibility.go", bootstrapLanes},
+		{"internal/service/workload/handoff.go", bootstrapLanes},
+		{"cmd/controller/check_upgrade.go", core + upgrade + "hardened,networking"},
+		{"internal/app/openbaocluster/check_upgrade.go", core + upgrade + "hardened,networking"},
 		{"internal/port/workload/revision.go", upgradeLanes},
 		{"internal/port/workload/strategy.go", upgradeLanes},
 		{"internal/port/workload/topology.go", upgradeLanes},
@@ -934,8 +934,10 @@ func TestChangesSelectOwningLaneFamily(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if plan.E2E.Full || plan.E2E.IncludePentest {
-					t.Fatal("expected the default PR selector and pentest policy")
+				preflight := test.path == "cmd/controller/check_upgrade.go" ||
+					test.path == "internal/app/openbaocluster/check_upgrade.go"
+				if plan.E2E.Full || plan.E2E.IncludePentest != preflight {
+					t.Fatalf("unexpected PR selector for %s (full=%t, pentest=%t)", test.path, plan.E2E.Full, plan.E2E.IncludePentest)
 				}
 				if lanes := plannedLanes(plan); strings.Join(lanes, ",") != test.lanes {
 					t.Fatalf("PR from %s planned %v, want %s", head, lanes, test.lanes)

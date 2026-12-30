@@ -1,9 +1,12 @@
 package upgrade
 
 import (
+	"cmp"
+	"context"
 	"fmt"
 	"strings"
 
+	"github.com/go-logr/logr"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -20,18 +23,15 @@ import (
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 )
 
-func buildUpgradeExecutorJob(
-	cluster *openbaov1alpha1.OpenBaoCluster,
-	jobName string,
-	action ExecutorAction,
-	runID string,
-	blueRevision string,
-	greenRevision string,
-	verifiedExecutorDigest string,
-	clientConfig portopenbao.ClientConfig,
-	platform string,
+func (jobs ExecutorJobs) build(
+	ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, jobName, runID string,
 ) (*batchv1.Job, error) {
-	image, err := resolveUpgradeExecutorImage(cluster, verifiedExecutorDigest)
+	image, err := resolveUpgradeExecutorImage(cluster)
+	if err != nil {
+		return nil, fmt.Errorf("resolve upgrade executor image: %w", err)
+	}
+	digest, err := VerifyOperatorImageDigest(ctx, logger, jobs.Verifier, cluster, image, "",
+		"upgrade executor image verification failed")
 	if err != nil {
 		return nil, err
 	}
@@ -56,7 +56,7 @@ func buildUpgradeExecutorJob(
 			Name:        jobName,
 			Namespace:   cluster.Namespace,
 			Labels:      jobLabels,
-			Annotations: buildUpgradeExecutorJobAnnotations(action, runID),
+			Annotations: buildUpgradeExecutorJobAnnotations(runID),
 		},
 		Spec: batchv1.JobSpec{
 			BackoffLimit:            &backoffLimit,
@@ -66,24 +66,16 @@ func buildUpgradeExecutorJob(
 				Spec: corev1.PodSpec{
 					ServiceAccountName:           cluster.Name + constants.SuffixUpgradeServiceAccount,
 					AutomountServiceAccountToken: ptr.To(false),
-					SecurityContext:              buildUpgradeExecutorPodSecurityContext(cluster, platform),
+					SecurityContext:              buildUpgradeExecutorPodSecurityContext(cluster, jobs.Platform),
 					RestartPolicy:                corev1.RestartPolicyNever,
 					Containers: []corev1.Container{
 						{
 							Name:            "upgrade-executor",
-							Image:           image,
+							Image:           cmp.Or(digest, image),
 							SecurityContext: buildUpgradeExecutorContainerSecurityContext(),
 							Resources:       buildUpgradeExecutorResources(),
-							Env: buildUpgradeExecutorEnv(
-								cluster,
-								action,
-								jwtRole,
-								blueRevision,
-								greenRevision,
-								clientConfig,
-								tlsTrust,
-							),
-							VolumeMounts: buildUpgradeExecutorVolumeMounts(tlsTrust),
+							Env:             buildUpgradeExecutorEnv(cluster, jwtRole, jobs.ClientConfig, tlsTrust),
+							VolumeMounts:    buildUpgradeExecutorVolumeMounts(tlsTrust),
 						},
 					},
 					Volumes: buildUpgradeExecutorVolumes(tlsTrust),
@@ -95,13 +87,11 @@ func buildUpgradeExecutorJob(
 	return job, nil
 }
 
-func resolveUpgradeExecutorImage(cluster *openbaov1alpha1.OpenBaoCluster, verifiedExecutorDigest string) (string, error) {
-	image := verifiedExecutorDigest
-	if image == "" && cluster.Spec.Upgrade != nil {
-		image = strings.TrimSpace(cluster.Spec.Upgrade.Image)
-	}
-	if image != "" {
-		return image, nil
+func resolveUpgradeExecutorImage(cluster *openbaov1alpha1.OpenBaoCluster) (string, error) {
+	if cluster.Spec.Upgrade != nil {
+		if image := strings.TrimSpace(cluster.Spec.Upgrade.Image); image != "" {
+			return image, nil
+		}
 	}
 
 	image, err := constants.DefaultUpgradeImage()
@@ -127,22 +117,16 @@ func resolveUpgradeJWTAuthRole(cluster *openbaov1alpha1.OpenBaoCluster) string {
 
 func buildUpgradeExecutorEnv(
 	cluster *openbaov1alpha1.OpenBaoCluster,
-	action ExecutorAction,
 	jwtRole string,
-	blueRevision string,
-	greenRevision string,
 	clientConfig portopenbao.ClientConfig,
 	tlsTrust portopenbao.TrustBundleSource,
 ) []corev1.EnvVar {
-	replicas := BlueGreenTargetReplicas(cluster)
-	if action == ExecutorActionRollingStepDownLeader {
-		replicas = portworkload.RollingVoters(cluster, nil)
-	}
+	replicas := portworkload.RollingVoters(cluster, nil)
 	env := []corev1.EnvVar{
 		{Name: constants.EnvClusterNamespace, Value: cluster.Namespace},
 		{Name: constants.EnvClusterName, Value: cluster.Name},
 		{Name: constants.EnvClusterReplicas, Value: fmt.Sprintf("%d", replicas)},
-		{Name: constants.EnvUpgradeAction, Value: string(action)},
+		{Name: constants.EnvUpgradeAction, Value: ExecutorActionRollingStepDownLeader},
 		{Name: constants.EnvUpgradeJWTAuthRole, Value: jwtRole},
 		{
 			Name:  constants.EnvOpenBaoJWTAuthStrategy,
@@ -155,14 +139,8 @@ func buildUpgradeExecutorEnv(
 	if !tlsTrust.UseSystemRoots {
 		env = append(env, corev1.EnvVar{Name: constants.EnvTLSCAPath, Value: constants.PathTLSCACert})
 	}
-	if cluster.Status.BlueGreen != nil && cluster.Status.BlueGreen.Phase != openbaov1alpha1.PhaseIdle && cluster.Status.BlueGreen.BlueReplicas > 0 {
-		env = append(env, corev1.EnvVar{Name: constants.EnvUpgradeBlueReplicas, Value: fmt.Sprintf("%d", cluster.Status.BlueGreen.BlueReplicas)})
-	}
-	if blueRevision != "" {
-		env = append(env, corev1.EnvVar{Name: constants.EnvUpgradeBlueRevision, Value: blueRevision})
-	}
-	if greenRevision != "" {
-		env = append(env, corev1.EnvVar{Name: constants.EnvUpgradeGreenRevision, Value: greenRevision})
+	if revision := portworkload.StableVoterRevision(cluster); revision != "" {
+		env = append(env, corev1.EnvVar{Name: constants.EnvUpgradeVoterRevision, Value: revision})
 	}
 	if clientConfig.RateLimitQPS > 0 {
 		env = append(env, corev1.EnvVar{Name: constants.EnvClientQPS, Value: fmt.Sprintf("%f", clientConfig.RateLimitQPS)})

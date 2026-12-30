@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"time"
 
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
+
 	"github.com/go-logr/logr"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -14,6 +16,7 @@ import (
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	appopenbaocluster "github.com/kubebao/openbao-operator/internal/app/openbaocluster"
+	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	"github.com/kubebao/openbao-operator/internal/platform/observability"
 )
 
@@ -54,10 +57,31 @@ func (r *OpenBaoClusterReconciler) run(ctx context.Context, req ctrl.Request, co
 		}
 		return ctrl.Result{}, fmt.Errorf("read OpenBaoCluster %s: %w", req.NamespacedName, err)
 	}
+	if err := portworkload.RequireRollingUpdate(cluster); err != nil {
+		return ctrl.Result{}, fmt.Errorf("OpenBaoCluster %s needs a compatible operator: %w", req.NamespacedName, err)
+	}
 	if cluster.DeletionTimestamp.IsZero() {
 		if result, err, blocked := r.pauseForTenantOnboarding(ctx, logger, controller, cluster.Namespace); blocked {
 			return result, err
 		}
+	}
+	// Only the lifecycle reconciler can accept a previous operator's switch.
+	// Leave its readiness evidence untouched until the live handoff succeeds.
+	if !portworkload.ServingPoolKnown(cluster) {
+		if controller == controllerNameHealth {
+			return ctrl.Result{RequeueAfter: constants.RequeueShort}, nil
+		}
+		if r.Applications == nil || r.APIMigrationHold {
+			return ctrl.Result{}, fmt.Errorf("cannot verify the previous operator's RollingUpdate handoff for %s", req.NamespacedName)
+		}
+		changed, registerErr := r.Applications.RegisterVersion(ctx, cluster)
+		if registerErr != nil {
+			return ctrl.Result{}, fmt.Errorf("verify RollingUpdate handoff for %s: %w", req.NamespacedName, registerErr)
+		}
+		if !changed {
+			return ctrl.Result{}, fmt.Errorf("finish the RollingUpdate switch on the previous operator for %s", req.NamespacedName)
+		}
+		return ctrl.Result{RequeueAfter: constants.RequeueShort}, nil
 	}
 	result, err = handle(ctx, logger, cluster, recordError)
 	if err == nil && !cluster.DeletionTimestamp.IsZero() && !controllerutil.ContainsFinalizer(cluster, openbaov1alpha1.OpenBaoClusterFinalizer) {

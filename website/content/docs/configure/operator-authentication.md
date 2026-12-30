@@ -6,6 +6,7 @@ aliases:
   - /docs/get-started/operator-authentication/
   - /docs/operate/controller-jwt-mode/
 verifiedBy:
+  - internal/service/upgrade/raftops/actions.go
   - charts/openbao-operator/templates/controller/deployment.yaml
   - charts/openbao-operator/values.yaml
   - cmd/bao-config-init/render.go
@@ -41,7 +42,7 @@ with its projected token, OpenBao JWT role, and policy.
 | OpenBao Pods | Per-cluster ServiceAccount | Runtime and unseal integrations | Server workload identity |
 | Backup Job | Generated backup ServiceAccount | Projected JWT or backup token Secret | Snapshot read and object storage |
 | Restore Job | Generated restore ServiceAccount | Projected JWT or restore token Secret | Destructive snapshot restore |
-| Upgrade Job | Generated upgrade ServiceAccount | Projected JWT | Rolling or BlueGreen orchestration |
+| Upgrade Job | Generated upgrade ServiceAccount | Projected JWT | Leader step-down during rolling upgrades |
 
 Changing JWT transport does not merge these identities. Each actor retains its own ServiceAccount, role, audience,
 and policy.

@@ -369,6 +369,46 @@ func TestReconcilePhaseRouting(t *testing.T) {
 	}
 }
 
+func TestValidateClusterRequiresVerifiedHandoff(t *testing.T) {
+	scheme := runtime.NewScheme()
+	require.NoError(t, openbaov1alpha1.AddToScheme(scheme))
+	restore := &openbaov1alpha1.OpenBaoRestore{ObjectMeta: metav1.ObjectMeta{Name: "restore", Namespace: "default"}}
+	restore.Spec.Cluster = "promoted-cluster"
+
+	for _, tc := range []struct {
+		name, revision, candidate, wantErr string
+	}{
+		{name: "verified retained pool", revision: "retained"},
+		{name: "handoff not verified", wantErr: "verify the RollingUpdate handoff"},
+		{name: "different serving record", revision: "other", wantErr: "verify restore target"},
+		{name: "candidate still recorded", revision: "retained", candidate: "candidate", wantErr: "verify restore target"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cluster := &openbaov1alpha1.OpenBaoCluster{
+				ObjectMeta: metav1.ObjectMeta{Name: restore.Spec.Cluster, Namespace: restore.Namespace},
+			}
+			cluster.Status.AcceptedUpgradeStrategy = openbaov1alpha1.UpdateStrategyRollingUpdate
+			cluster.Status.BlueGreen = &openbaov1alpha1.BlueGreenStatus{
+				Phase: openbaov1alpha1.PhaseIdle, BlueRevision: "retained", GreenRevision: tc.candidate,
+			}
+			if tc.revision != "" {
+				cluster.Status.SetServingVoters(&openbaov1alpha1.VoterPoolIdentity{Revision: tc.revision})
+			}
+			m := &Manager{reader: fake.NewClientBuilder().WithScheme(scheme).WithObjects(cluster).Build()}
+			target, result, err := m.validateCluster(t.Context(), testLogger(), restore)
+			require.Nil(t, result)
+			if tc.wantErr != "" {
+				require.ErrorContains(t, err, tc.wantErr)
+				require.Nil(t, target)
+				return
+			}
+			require.NoError(t, err)
+			require.NotNil(t, target)
+			require.Equal(t, restore.Spec.Cluster+"-retained", restoreTargetStatefulSetName(target))
+		})
+	}
+}
+
 func TestValidateClusterState_AllowsAdministratorManagedReadReplicas(t *testing.T) {
 	scheme := runtime.NewScheme()
 	require.NoError(t, openbaov1alpha1.AddToScheme(scheme))

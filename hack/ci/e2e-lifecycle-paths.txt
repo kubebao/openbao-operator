@@ -1,7 +1,9 @@
 ^internal/app/openbaocluster/adminopsstatus/
 ^internal/app/openbaocluster/(applications|installation_version|operations|patch|runtime_applications)\.go$
 ^internal/controller/openbaocluster/(health|lifecycle|setup|split_reconcilers)\.go$
-^internal/service/upgrade/(commit|runner)\.go$
+^internal/service/upgrade/(requests|rolling/lifecycle)\.go$
+^internal/port/workload/upgrade_compatibility\.go$
+^internal/service/workload/handoff\.go$
 ^internal/service/backup/(manager_(decision|effects|observation|reconcile)|job_reservation)\.go$
 ^internal/platform/statusapply/
 ^internal/service/opslifecycle/
@@ -28,5 +30,5 @@
 ^internal/platform/resourceidentity/
 ^internal/service/workloadidentity/(metadata|description|readiness)\.go$
 ^internal/service/backup/(jobenv/|(config[^/]*|ensure|job|job_builder|naming|strategy_runtime|storage_endpoint_guard)\.go$)
-^internal/service/upgrade/(snapshot/|(bluegreen|rolling)/snapshot[^/]*\.go$)
+^internal/service/upgrade/(snapshot/|rolling/snapshot[^/]*\.go$)
 ^hack/ci/e2e-lifecycle-paths\.txt$

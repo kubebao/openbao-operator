@@ -3,13 +3,14 @@ title: Invariants and boundaries
 description: The safety properties, package layers, controller split, and status ownership model of OpenBao Operator.
 weight: 1
 verifiedBy:
+  - internal/platform/statusapply/openbaocluster.go
   - .agents/rules/architecture.md
   - .ast-grep/policy/architecture-boundaries.yml
   - internal/controller/openbaocluster/lifecycle.go
   - internal/controller/openbaocluster/health.go
   - internal/app/openbaocluster/operations.go
-  - internal/service/upgrade/runner.go
-  - internal/service/upgrade/commit.go
+  - internal/service/upgrade/rolling/workflow_prepare.go
+  - internal/service/upgrade/rolling/workflow_execute.go
   - internal/service/upgrade/report.go
   - internal/app/openbaocluster/statusops/voters.go
   - internal/app/openbaocluster/installation_version.go
@@ -26,7 +27,7 @@ verifiedBy:
   - internal/platform/statusapply/openbaocluster_test.go
   - internal/service/backup/manager_effects.go
   - internal/service/backup/manager_status.go
-  - internal/service/upgrade/acknowledgements.go
+  - internal/service/upgrade/requests.go
   - internal/service/upgrade/rolling/checkpoint_integration_test.go
   - internal/service/upgrade/rolling/failure.go
   - internal/service/upgrade/rolling/lifecycle.go
@@ -110,17 +111,16 @@ names also identify writes from older operator versions. A change to a controlle
 | --- | --- |
 | Health | Phase, leader, replica counts, voter and OpenBao observations, observed generation and conditions |
 | Lifecycle workload | Initialization, self-initialization and workload progress |
-| Lifecycle operations | Accepted version and upgrade strategy, upgrade report, backup, restore, upgrade and BlueGreen checkpoints, requests, recovery holds and operation errors |
+| Lifecycle operations | Installed version, serving voter identity, accepted strategy, rolling preparation and progress, upgrade report and retry receipt, backup, restore, recovery holds and operation errors |
 | Operation lock | `status.operationLock` and the backup reservation in `status.controllerState.backup`, in one optimistic merge patch |
 
 Health uses the same StatefulSet and Pod inventory for the [public observations](/next/docs/reference/status-and-events/#active-voters)
-and conditions. If a promotion changes the active voter pool during a status conflict, Health discards
-the old observation. The spec generation can stay the same throughout a promotion.
+and conditions. A change to the recorded serving pool can invalidate an observation without changing the spec
+generation. After a conflict, Health checks the pool identity before it reuses that observation.
 
-Lifecycle records `status.operations.upgrade` in the same write as the upgrade checkpoint.
-Only the workflow that verifies the promotion gate can report `AwaitingPromotion`. Treat the report as
-output. Reconciliation uses the accepted inputs, operation reservation and request receipts to decide
-what to do after a restart.
+Lifecycle records `status.operations.upgrade` in the same write as the rolling checkpoint. The report
+describes the attempt. Reconciliation uses the accepted inputs, operation reservation, checkpoint and
+request receipt to decide what to do after a restart.
 
 Lifecycle establishes `status.currentVersion` from the installed workload. It advances the version when an upgrade
 completes. Health preserves a version it still owns from an older release until Lifecycle takes ownership.
@@ -161,11 +161,10 @@ Resume validation can record a timeout directly in status without these reports.
 the controller sets the status gauge to Failed. It does not repeat warnings, audit records or counter
 increments. A restart before reporting can therefore leave a failure visible only in status and the gauge.
 
-Rolling retries and checkpoint retirement use an optimistic merge patch limited to `status.upgrade` and
-`status.upgradeRequests.lastHandledRetry`. Omitting fields from a server-side apply can leave values owned by
-another writer. A retry records the new execution ID and the request receipt in the same write that clears the
-failure and the last step-down time. If a retry authorizes cleanup of a legacy attempt, Lifecycle records the
-receipt when it removes the checkpoint.
+Rolling retries and checkpoint retirement use an optimistic merge patch for upgrade status.
+Omitting fields from a server-side apply can leave values owned by another writer. A retry records the new
+execution ID and the request receipt in the same write that clears the failure and the last step-down time.
+If a retry authorizes cleanup of a legacy attempt, Lifecycle records the receipt when it removes the checkpoint.
 
 Backup initializes status only if it is still absent. Before it records a Job result or an image verification
 failure, it compares the live attempt receipt, schedule and backup history with the values it observed. Each
@@ -174,18 +173,10 @@ next read observes newer progress, Backup emits the event and audit record for t
 requeues before starting retention or releasing the lock. Backup preserves the current retention and
 restore-test status when it records a result.
 
-Before saving a transition, Lifecycle checks the live receipt for each retry, promotion or rollback request it
-handled. If the receipt differs from both the value observed before the decision and the token being
-recorded, Lifecycle stops the write unless it is recording a rollback failure as described below. A different
-request in the spec stays pending. The check cannot detect an intervening receipt if a later pass restores the
-original value.
-
-Acknowledging a break-glass hold can advance the rollback attempt. Lifecycle checks the accepted strategy,
-BlueGreen status and hold together before writing that transition. During rollback, Lifecycle ignores promotion
-and rollback requests. If a rollback Job fails, Lifecycle preserves any changed receipts for those requests and
-records the new hold for the same attempt. If another pass has saved the same recovered strategy and BlueGreen
-status, Lifecycle can still record the failure while the previous hold is unchanged. A pass that only reports an
-error preserves the current hold.
+Before saving a retry receipt, Lifecycle compares `status.upgradeRequests.lastHandledRetry` with the
+value it observed and the token it handled. If the receipt matches neither, the write stops. A different
+request in the spec stays pending. Recording an ignored retry preserves any legacy receipts and does
+not start an attempt.
 
 ## Account for tenancy watch boundaries
 
@@ -196,7 +187,7 @@ events, explicit progress requeues, retries, and periodic status refresh instead
 Adding multi-tenant child watches changes the RBAC and trust model. Review the permissions, controller registration,
 repair latency, and tests together.
 
-{{< callout type="warning" title="Break glass is not normal ownership" >}}
+{{< callout type="warning" title="Keep recovery overrides separate" >}}
 Force ownership, restore lock override, and other escape hatches are explicit recovery paths. They must not become the
 default way to resolve reconciliation conflicts.
 {{< /callout >}}

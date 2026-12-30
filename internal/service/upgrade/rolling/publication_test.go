@@ -211,6 +211,7 @@ func testStartBeforeResize(t *testing.T, serving, desired int32) {
 	sts.Spec.Replicas = ptr.To(serving)
 	if desired > serving {
 		cluster.Status.BlueGreen = &api.BlueGreenStatus{BlueRevision: "green", Phase: api.PhaseIdle}
+		cluster.Status.SetServingVoters(&api.VoterPoolIdentity{Revision: "green", ControllerRevision: ""})
 		cluster.Status.AcceptedUpgradeStrategy = api.UpdateStrategyRollingUpdate
 		sts.Name = portworkload.StableVoterStatefulSetName(cluster)
 	}
@@ -371,13 +372,13 @@ func TestRollingRetryKeepsPublicationBinding(t *testing.T) {
 			require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(cluster), &got))
 			if !observed {
 				require.ErrorIs(t, err, errPartitionRetry)
-				require.NotEmpty(t, upgrade.PendingRequests(&got).Retry)
+				require.NotEmpty(t, upgrade.PendingRetry(&got))
 				require.NotNil(t, got.Status.Upgrade.Failure)
 				require.Equal(t, original, got.Status.Upgrade.ExecutionID)
 				return
 			}
 			require.NoError(t, err)
-			require.Empty(t, upgrade.PendingRequests(&got).Retry)
+			require.Empty(t, upgrade.PendingRetry(&got))
 			require.NotEqual(t, original, got.Status.Upgrade.ExecutionID)
 			require.True(t, upgrade.RollingPublicationBound(got.Status.Upgrade))
 			require.True(t, m.executionTemplateObserved(sts, &got))

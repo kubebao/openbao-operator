@@ -1,0 +1,42 @@
+{{- if .Release.IsUpgrade }}
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ include "openbao-operator.fullname" . | trunc 49 | trimSuffix "-" }}-check-upgrade
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "openbao-operator.labels" . | nindent 4 }}
+    app.kubernetes.io/component: check-upgrade
+  annotations:
+    helm.sh/hook: pre-upgrade
+    helm.sh/hook-weight: "-10"
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 240
+  template:
+    metadata:
+      labels:
+        {{- include "openbao-operator.labels" . | nindent 8 }}
+        app.kubernetes.io/component: check-upgrade
+    spec:
+      restartPolicy: Never
+      {{- include "openbao-operator.controllerPod" . | nindent 6 }}
+      containers:
+        - name: check-upgrade
+          image: {{ include "openbao-operator.managerImage" . }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command:
+            - /manager
+            - check-upgrade
+            {{- if eq .Values.tenancy.mode "single" }}
+            - --namespace={{ .Values.tenancy.targetNamespace | default .Release.Namespace }}
+            {{- end }}
+          {{- include "openbao-operator.controllerResources" . | nindent 10 }}
+          volumeMounts:
+            - name: kube-api-access
+              mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+              readOnly: true
+      volumes:
+        {{- include "openbao-operator.kubeAPIAccess" . | nindent 8 }}
+{{- end }}

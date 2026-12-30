@@ -12,28 +12,16 @@ import (
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
 )
 
-// ExecutorAction selects which upgrade operation the upgrade executor performs.
-type ExecutorAction string
-
-const (
-	ExecutorActionBlueGreenJoinGreenNonVoters          ExecutorAction = "bluegreen-join-green-nonvoters"
-	ExecutorActionBlueGreenWaitGreenSynced             ExecutorAction = "bluegreen-wait-green-synced"
-	ExecutorActionBlueGreenPromoteGreenVoters          ExecutorAction = "bluegreen-promote-green-voters"
-	ExecutorActionBlueGreenDemoteBlueNonVotersStepDown ExecutorAction = "bluegreen-demote-blue-nonvoters-stepdown"
-	ExecutorActionBlueGreenRemoveBluePeers             ExecutorAction = "bluegreen-remove-blue-peers"
-	ExecutorActionBlueGreenRemoveGreenPeers            ExecutorAction = "bluegreen-remove-green-peers"
-	ExecutorActionBlueGreenRepairConsensus             ExecutorAction = "bluegreen-repair-consensus"
-	ExecutorActionRollingStepDownLeader                ExecutorAction = "rolling-stepdown-leader"
-)
+// ExecutorActionRollingStepDownLeader is the only supported upgrade action.
+const ExecutorActionRollingStepDownLeader = "rolling-stepdown-leader"
 
 // ExecutorConfig holds the configuration for the upgrade executor Job.
 type ExecutorConfig struct {
 	ClusterNamespace string
 	ClusterName      string
 	ClusterReplicas  int32
-	BlueReplicas     int32
-
-	Action ExecutorAction
+	VoterRevision    string
+	Action           string
 
 	JWTAuthRole     string
 	JWTAuthStrategy string
@@ -42,11 +30,7 @@ type ExecutorConfig struct {
 	TLSCACert     []byte
 	TLSServerName string
 
-	BlueRevision  string
-	GreenRevision string
-
-	SyncThreshold uint64
-	Timeout       time.Duration
+	Timeout time.Duration
 
 	ClientQPS                            float64
 	ClientBurst                          int
@@ -56,6 +40,12 @@ type ExecutorConfig struct {
 
 // Validate validates the executor configuration.
 func (c *ExecutorConfig) Validate() error {
+	if c == nil {
+		return fmt.Errorf("config is required")
+	}
+	if err := validateAction(c.Action); err != nil {
+		return err
+	}
 	if strings.TrimSpace(c.ClusterNamespace) == "" {
 		return fmt.Errorf("cluster namespace is required")
 	}
@@ -64,9 +54,6 @@ func (c *ExecutorConfig) Validate() error {
 	}
 	if c.ClusterReplicas <= 0 {
 		return fmt.Errorf("cluster replicas must be greater than 0")
-	}
-	if strings.TrimSpace(string(c.Action)) == "" {
-		return fmt.Errorf("upgrade action is required")
 	}
 	if strings.TrimSpace(c.JWTAuthRole) == "" {
 		return fmt.Errorf("JWT auth role is required")
@@ -80,25 +67,6 @@ func (c *ExecutorConfig) Validate() error {
 	}
 	c.JWTAuthStrategy = jwtAuthStrategy
 
-	switch c.Action {
-	case ExecutorActionBlueGreenJoinGreenNonVoters,
-		ExecutorActionBlueGreenWaitGreenSynced,
-		ExecutorActionBlueGreenPromoteGreenVoters,
-		ExecutorActionBlueGreenDemoteBlueNonVotersStepDown,
-		ExecutorActionBlueGreenRemoveBluePeers,
-		ExecutorActionBlueGreenRemoveGreenPeers,
-		ExecutorActionBlueGreenRepairConsensus:
-		if strings.TrimSpace(c.GreenRevision) == "" {
-			return fmt.Errorf("green revision is required for blue/green actions")
-		}
-	case ExecutorActionRollingStepDownLeader:
-	default:
-		return fmt.Errorf("unknown upgrade action: %q", c.Action)
-	}
-
-	if c.SyncThreshold == 0 {
-		return fmt.Errorf("sync threshold must be greater than 0")
-	}
 	if c.Timeout <= 0 {
 		return fmt.Errorf("timeout must be greater than 0")
 	}
@@ -106,23 +74,36 @@ func (c *ExecutorConfig) Validate() error {
 	return nil
 }
 
-// LoadExecutorConfig loads the executor configuration from environment variables
-// and mounted files.
+func validateAction(action string) error {
+	if action != ExecutorActionRollingStepDownLeader {
+		return fmt.Errorf("unsupported action: %q", action)
+	}
+	return nil
+}
+
+// LoadExecutorConfig checks the requested action before reading mounted credentials.
 func LoadExecutorConfig() (*ExecutorConfig, error) {
 	cfg := &ExecutorConfig{
-		SyncThreshold: 100,
-		Timeout:       10 * time.Minute,
+		ClusterNamespace: strings.TrimSpace(os.Getenv(constants.EnvClusterNamespace)),
+		ClusterName:      strings.TrimSpace(os.Getenv(constants.EnvClusterName)),
+		VoterRevision:    strings.TrimSpace(os.Getenv(constants.EnvUpgradeVoterRevision)),
+		Action:           strings.TrimSpace(os.Getenv(constants.EnvUpgradeAction)),
+		JWTAuthRole:      strings.TrimSpace(os.Getenv(constants.EnvUpgradeJWTAuthRole)),
+		TLSServerName:    strings.TrimSpace(os.Getenv(constants.EnvTLSServerName)),
+		Timeout:          10 * time.Minute,
 	}
-
-	cfg.ClusterNamespace = strings.TrimSpace(os.Getenv(constants.EnvClusterNamespace))
+	if cfg.Action == "" {
+		return nil, fmt.Errorf("%s environment variable is required", constants.EnvUpgradeAction)
+	}
+	if err := validateAction(cfg.Action); err != nil {
+		return nil, err
+	}
 	if cfg.ClusterNamespace == "" {
 		return nil, fmt.Errorf("%s environment variable is required", constants.EnvClusterNamespace)
 	}
-	cfg.ClusterName = strings.TrimSpace(os.Getenv(constants.EnvClusterName))
 	if cfg.ClusterName == "" {
 		return nil, fmt.Errorf("%s environment variable is required", constants.EnvClusterName)
 	}
-
 	replicasStr := strings.TrimSpace(os.Getenv(constants.EnvClusterReplicas))
 	if replicasStr == "" {
 		return nil, fmt.Errorf("%s environment variable is required", constants.EnvClusterReplicas)
@@ -132,20 +113,6 @@ func LoadExecutorConfig() (*ExecutorConfig, error) {
 		return nil, fmt.Errorf("invalid %s value %q: %w", constants.EnvClusterReplicas, replicasStr, err)
 	}
 	cfg.ClusterReplicas = int32(replicas)
-	if value := strings.TrimSpace(os.Getenv(constants.EnvUpgradeBlueReplicas)); value != "" {
-		blueReplicas, err := strconv.ParseInt(value, 10, 32)
-		if err != nil || blueReplicas <= 0 {
-			return nil, fmt.Errorf("invalid %s value %q: must be a positive int32", constants.EnvUpgradeBlueReplicas, value)
-		}
-		cfg.BlueReplicas = int32(blueReplicas)
-	}
-
-	cfg.Action = ExecutorAction(strings.TrimSpace(os.Getenv(constants.EnvUpgradeAction)))
-	if cfg.Action == "" {
-		return nil, fmt.Errorf("%s environment variable is required", constants.EnvUpgradeAction)
-	}
-
-	cfg.JWTAuthRole = strings.TrimSpace(os.Getenv(constants.EnvUpgradeJWTAuthRole))
 	if cfg.JWTAuthRole == "" {
 		return nil, fmt.Errorf("%s environment variable is required", constants.EnvUpgradeJWTAuthRole)
 	}
@@ -155,9 +122,13 @@ func LoadExecutorConfig() (*ExecutorConfig, error) {
 	}
 	cfg.JWTAuthStrategy = jwtAuthStrategy
 
-	jwtTokenPath := constants.PathUpgradeJWTToken
-	if envPath := strings.TrimSpace(os.Getenv(constants.EnvJWTTokenPath)); envPath != "" {
-		jwtTokenPath = envPath
+	if err := cfg.loadLimits(); err != nil {
+		return nil, err
+	}
+
+	jwtTokenPath := strings.TrimSpace(os.Getenv(constants.EnvJWTTokenPath))
+	if jwtTokenPath == "" {
+		jwtTokenPath = constants.PathUpgradeJWTToken
 	}
 	jwtToken, err := os.ReadFile(jwtTokenPath) // #nosec G304 -- Path from constant or environment variable
 	if err != nil {
@@ -165,40 +136,38 @@ func LoadExecutorConfig() (*ExecutorConfig, error) {
 	}
 	cfg.JWTToken = strings.TrimSpace(string(jwtToken))
 
-	if envPath, ok := os.LookupEnv(constants.EnvTLSCAPath); ok {
-		caCertPath := strings.TrimSpace(envPath)
-		if caCertPath != "" {
-			caCert, err := os.ReadFile(caCertPath) // #nosec G304 -- Path from environment variable
-			if err != nil {
-				return nil, fmt.Errorf("failed to read TLS CA certificate from %q: %w", caCertPath, err)
-			}
-			cfg.TLSCACert = caCert
-		}
-	} else {
-		caCert, err := os.ReadFile(constants.PathTLSCACert) // #nosec G304 -- Constant path
-		if err == nil {
-			cfg.TLSCACert = caCert
-		} else if !errors.Is(err, os.ErrNotExist) {
-			return nil, fmt.Errorf("failed to read TLS CA certificate from %q: %w", constants.PathTLSCACert, err)
-		}
+	cfg.TLSCACert, err = loadExecutorCA()
+	if err != nil {
+		return nil, err
 	}
-	cfg.TLSServerName = strings.TrimSpace(os.Getenv(constants.EnvTLSServerName))
+	return cfg, nil
+}
 
-	cfg.BlueRevision = strings.TrimSpace(os.Getenv(constants.EnvUpgradeBlueRevision))
-	cfg.GreenRevision = strings.TrimSpace(os.Getenv(constants.EnvUpgradeGreenRevision))
-
-	if thresholdStr := strings.TrimSpace(os.Getenv(constants.EnvUpgradeSyncThreshold)); thresholdStr != "" {
-		threshold, err := strconv.ParseUint(thresholdStr, 10, 64)
-		if err != nil {
-			return nil, fmt.Errorf("invalid %s value %q: %w", constants.EnvUpgradeSyncThreshold, thresholdStr, err)
-		}
-		cfg.SyncThreshold = threshold
+func loadExecutorCA() ([]byte, error) {
+	path, configured := os.LookupEnv(constants.EnvTLSCAPath)
+	path = strings.TrimSpace(path)
+	if !configured {
+		path = constants.PathTLSCACert
 	}
+	// An explicitly empty path selects system roots.
+	if path == "" {
+		return nil, nil
+	}
+	cert, err := os.ReadFile(path) // #nosec G304 -- Path from constant or environment variable
+	if !configured && errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("failed to read TLS CA certificate from %q: %w", path, err)
+	}
+	return cert, nil
+}
 
+func (cfg *ExecutorConfig) loadLimits() error {
 	if timeoutStr := strings.TrimSpace(os.Getenv(constants.EnvUpgradeTimeout)); timeoutStr != "" {
 		timeout, err := time.ParseDuration(timeoutStr)
 		if err != nil {
-			return nil, fmt.Errorf("invalid %s value %q: %w", constants.EnvUpgradeTimeout, timeoutStr, err)
+			return fmt.Errorf("invalid %s value %q: %w", constants.EnvUpgradeTimeout, timeoutStr, err)
 		}
 		cfg.Timeout = timeout
 	}
@@ -206,7 +175,7 @@ func LoadExecutorConfig() (*ExecutorConfig, error) {
 	if qpsStr := strings.TrimSpace(os.Getenv(constants.EnvClientQPS)); qpsStr != "" {
 		qps, err := strconv.ParseFloat(qpsStr, 64)
 		if err != nil {
-			return nil, fmt.Errorf("invalid %s value %q: %w", constants.EnvClientQPS, qpsStr, err)
+			return fmt.Errorf("invalid %s value %q: %w", constants.EnvClientQPS, qpsStr, err)
 		}
 		cfg.ClientQPS = qps
 	}
@@ -214,7 +183,7 @@ func LoadExecutorConfig() (*ExecutorConfig, error) {
 	if burstStr := strings.TrimSpace(os.Getenv(constants.EnvClientBurst)); burstStr != "" {
 		burst, err := strconv.Atoi(burstStr)
 		if err != nil {
-			return nil, fmt.Errorf("invalid %s value %q: %w", constants.EnvClientBurst, burstStr, err)
+			return fmt.Errorf("invalid %s value %q: %w", constants.EnvClientBurst, burstStr, err)
 		}
 		cfg.ClientBurst = burst
 	}
@@ -222,7 +191,7 @@ func LoadExecutorConfig() (*ExecutorConfig, error) {
 	if thresholdStr := strings.TrimSpace(os.Getenv(constants.EnvClientCircuitBreakerFailureThreshold)); thresholdStr != "" {
 		threshold, err := strconv.Atoi(thresholdStr)
 		if err != nil {
-			return nil, fmt.Errorf("invalid %s value %q: %w", constants.EnvClientCircuitBreakerFailureThreshold, thresholdStr, err)
+			return fmt.Errorf("invalid %s value %q: %w", constants.EnvClientCircuitBreakerFailureThreshold, thresholdStr, err)
 		}
 		cfg.ClientCircuitBreakerFailureThreshold = threshold
 	}
@@ -230,18 +199,10 @@ func LoadExecutorConfig() (*ExecutorConfig, error) {
 	if durationStr := strings.TrimSpace(os.Getenv(constants.EnvClientCircuitBreakerOpenDuration)); durationStr != "" {
 		duration, err := time.ParseDuration(durationStr)
 		if err != nil {
-			return nil, fmt.Errorf("invalid %s value %q: %w", constants.EnvClientCircuitBreakerOpenDuration, durationStr, err)
+			return fmt.Errorf("invalid %s value %q: %w", constants.EnvClientCircuitBreakerOpenDuration, durationStr, err)
 		}
 		cfg.ClientCircuitBreakerOpenDuration = duration
 	}
 
-	return cfg, nil
-}
-
-// blueReplicaCount retains compatibility with Jobs created before Blue was pinned separately.
-func (c *ExecutorConfig) blueReplicaCount() int32 {
-	if c.BlueReplicas > 0 {
-		return c.BlueReplicas
-	}
-	return c.ClusterReplicas
+	return nil
 }

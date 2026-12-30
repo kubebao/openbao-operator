@@ -44,11 +44,9 @@ const (
 	EventPreUpgradeSnapshotCompleted  = "PreUpgradeSnapshotCompleted"
 	EventPreUpgradeSnapshotRetry      = "PreUpgradeSnapshotRetry"
 	EventPreUpgradeSnapshotFailed     = "PreUpgradeSnapshotFailed"
-	EventBlueGreenPhaseTransition     = "BlueGreenPhaseTransition"
-	EventRollbackInitiated            = "RollbackInitiated"
-	EventRollbackCompleted            = "RollbackCompleted"
-	EventBreakGlassEntered            = "BreakGlassEntered"
-	EventBreakGlassAcknowledged       = "BreakGlassAcknowledged"
+
+	EventBreakGlassEntered      = "BreakGlassEntered"
+	EventBreakGlassAcknowledged = "BreakGlassAcknowledged"
 
 	// Control-plane privilege mutation events.
 	EventTenantSecurityViolationBlocked = "TenantSecurityViolationBlocked"

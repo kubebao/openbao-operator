@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
 
 	imagename "github.com/google/go-containerregistry/pkg/name"
 	appsv1 "k8s.io/api/apps/v1"
@@ -41,7 +40,7 @@ func (v ServingVoters) Available() bool {
 // AwaitingRollingPublication reports that the serving set still carries an
 // earlier request. It cannot predict whether publication will replace a Pod.
 func (v ServingVoters) AwaitingRollingPublication(cluster *api.OpenBaoCluster) bool {
-	if v.StatefulSet == nil || portworkload.EffectiveStrategy(cluster) != api.UpdateStrategyRollingUpdate {
+	if v.StatefulSet == nil || !portworkload.ServingPoolKnown(cluster) {
 		return false
 	}
 	source, ok := portworkload.RecordedGeneration(cluster, v.StatefulSet)
@@ -49,7 +48,7 @@ func (v ServingVoters) AwaitingRollingPublication(cluster *api.OpenBaoCluster) b
 }
 
 // PublishedForRequest checks whether the serving template can describe
-// adoption of this request. Blue can be healthy while Green is still joining.
+// adoption of this request.
 func (v ServingVoters) PublishedForRequest(cluster *api.OpenBaoCluster) bool {
 	if v.StatefulSet == nil || len(v.Pods) == 0 || cluster.Generation < 1 || v.PublishedReplicas != cluster.Spec.Replicas {
 		return false
@@ -60,9 +59,6 @@ func (v ServingVoters) PublishedForRequest(cluster *api.OpenBaoCluster) bool {
 	}
 	if portworkload.PublishedRestartAt(v.StatefulSet) != portworkload.RequestedRestartAt(cluster) || !template.matchesRequestedImage(cluster) {
 		return false
-	}
-	if bg := cluster.Status.BlueGreen; bg != nil && bg.GreenRevision != "" {
-		return v.StatefulSet.Spec.Template.Labels[constants.LabelOpenBaoRevision] == strings.TrimSpace(bg.GreenRevision)
 	}
 	return true
 }
@@ -89,17 +85,9 @@ func (v voterTemplate) matchesRequestedImage(cluster *api.OpenBaoCluster) bool {
 	return err == nil && tag.Context().Name() == digest.Context().Name()
 }
 
-// RetainsPriorRevision reports a deliberate hold after promotion. An idle
-// BlueGreen set uses OnDelete. A switch back to rolling can preserve that
-// same hold with a partition until another rollout takes ownership.
+// RetainsPriorRevision recognizes a partition held by the previous operator.
 func (v ServingVoters) RetainsPriorRevision(cluster *api.OpenBaoCluster) bool {
-	bg := cluster.Status.BlueGreen
-	if (bg == nil && cluster.Status.ServingVoters() == nil) || (bg != nil && bg.Phase != api.PhaseIdle) || cluster.Status.Upgrade != nil || v.StatefulSet == nil {
-		return false
-	}
-	template := readVoterTemplate(v.StatefulSet)
-	return portworkload.SettledVoterPromotion(cluster, v.StatefulSet) ||
-		(portworkload.DesiredStrategy(cluster) == api.UpdateStrategyBlueGreen && template.blueGreenOnDelete(cluster) && !template.hasReplacementHold())
+	return v.StatefulSet != nil && cluster.Status.Upgrade == nil && portworkload.SettledVoterPromotion(cluster, v.StatefulSet)
 }
 
 // UpdatedReplicas counts Pods on the serving template, even if they are
@@ -127,8 +115,7 @@ func (v ServingVoters) UpdatedReplicas() *int32 {
 // Pod list. The cluster resource version alone cannot detect a concurrent
 // scale, template edit or replacement of the StatefulSet.
 func ObserveServingVoters(ctx context.Context, reader client.Reader, cluster *api.OpenBaoCluster) (ServingVoters, error) {
-	topology := portworkload.RecordedVoterTopology(cluster)
-	sts, err := servingVoterSet(ctx, reader, cluster, topology)
+	sts, err := servingVoterSet(ctx, reader, cluster)
 	if err != nil || sts == nil {
 		return ServingVoters{}, err
 	}
@@ -145,7 +132,7 @@ func ObserveServingVoters(ctx context.Context, reader client.Reader, cluster *ap
 	if err != nil || len(pods) == 0 {
 		return v, err
 	}
-	live, err := servingVoterSet(ctx, reader, cluster, topology)
+	live, err := servingVoterSet(ctx, reader, cluster)
 	if err != nil {
 		return ServingVoters{}, err
 	}
@@ -163,8 +150,7 @@ func servingVoterPods(
 	revision := sts.Spec.Template.Labels[constants.LabelOpenBaoRevision]
 	selector := labels.SelectorFromSet(resourceidentity.VoterPodSelectorLabelsWithRevision(cluster, revision))
 	if revision == "" {
-		// During a strategy change the original Blue set has no revision
-		// label. An unqualified list would also include the Green Pods.
+		// The original voter Pods have no revision label.
 		original, err := labels.NewRequirement(constants.LabelOpenBaoRevision, selection.DoesNotExist, nil)
 		if err != nil {
 			return nil, err
@@ -184,16 +170,15 @@ func servingVoterPods(
 }
 
 func servingVoterSet(
-	ctx context.Context, reader client.Reader, cluster *api.OpenBaoCluster, topology portworkload.VoterTopology,
+	ctx context.Context, reader client.Reader, cluster *api.OpenBaoCluster,
 ) (*appsv1.StatefulSet, error) {
-	bg := cluster.Status.BlueGreen
-	if bg == nil && cluster.Status.ServingVoters() == nil && cluster.Status.AcceptedUpgradeStrategy != api.UpdateStrategyRollingUpdate && cluster.Status.CurrentVersion == "" {
-		return bootstrapVoterSet(ctx, reader, cluster)
-	}
 	if !portworkload.ServingPoolKnown(cluster) {
 		return nil, nil
 	}
-	name := resourceidentity.VoterStatefulSetName(cluster, topology.ActiveRevision)
+	if cluster.Status.ServingVoters() == nil && cluster.Status.CurrentVersion == "" {
+		return bootstrapVoterSet(ctx, reader, cluster)
+	}
+	name := portworkload.StableVoterStatefulSetName(cluster)
 	if name == resourceidentity.ReadReplicaStatefulSetName(cluster) {
 		return nil, nil
 	}
@@ -207,8 +192,7 @@ func servingVoterSet(
 	return &sts, nil
 }
 
-// Until the first strategy and revision are recorded, use the unique managed
-// publication. Neither the requested image nor the more ready pool identifies Blue.
+// Before registration, require a unique managed RollingUpdate publication.
 func bootstrapVoterSet(ctx context.Context, reader client.Reader, cluster *api.OpenBaoCluster) (*appsv1.StatefulSet, error) {
 	set, err := resourceownership.SoleVoterSet(ctx, reader, cluster)
 	if errors.Is(err, resourceownership.ErrMultipleVoterSets) || errors.Is(err, resourceownership.ErrIncompleteVoterSets) {
@@ -217,10 +201,7 @@ func bootstrapVoterSet(ctx context.Context, reader client.Reader, cluster *api.O
 	if err != nil || set == nil {
 		return nil, err
 	}
-	if set.Name == cluster.Name && cluster.Status.AcceptedUpgradeStrategy == api.UpdateStrategyBlueGreen {
-		return nil, nil
-	}
-	if !resourceownership.IsVoterSet(cluster, set) || (set.Name != cluster.Name && initialBlueStatus(set) == nil) {
+	if !resourceownership.IsVoterSet(cluster, set) || set.Name != cluster.Name || set.Spec.UpdateStrategy.Type != appsv1.RollingUpdateStatefulSetStrategyType {
 		return nil, nil
 	}
 	return set, nil

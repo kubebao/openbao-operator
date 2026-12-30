@@ -5,8 +5,6 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/go-logr/logr"
-	corev1 "k8s.io/api/core/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
@@ -99,13 +97,6 @@ func IsClusterPodLeader(
 		return false, fmt.Errorf("failed to load cluster trust bundle: %w", err)
 	}
 
-	return checkPodLeadership(ctx, cluster, podName, caCert, clientFactory, opts)
-}
-
-func checkPodLeadership(
-	ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, podName string,
-	caCert []byte, clientFactory OpenBaoClientFactory, opts ClusterPodClientOptions,
-) (bool, error) {
 	apiClient, err := NewClusterPodClient(cluster, podName, caCert, clientFactory, opts)
 	if err != nil {
 		return false, err
@@ -117,46 +108,4 @@ func checkPodLeadership(
 	}
 
 	return isLeader, nil
-}
-
-// FindClusterLeaderPod first trusts an unambiguous leader label and then falls
-// back to direct API probing across eligible pods.
-func FindClusterLeaderPod(
-	ctx context.Context,
-	logger logr.Logger,
-	k8sClient client.Client,
-	clientFactory OpenBaoClientFactory,
-	cluster *openbaov1alpha1.OpenBaoCluster,
-	pods []corev1.Pod,
-	opts ClusterPodClientOptions,
-) (podName string, source string, ok bool) {
-	leaderPod, found, err := FindLeaderPodByLabel(pods)
-	if err != nil {
-		logger.V(1).Info("Unable to determine leader from pod labels; falling back to API leader check", "error", err)
-	} else if found {
-		return leaderPod, "label", true
-	}
-
-	caCert, err := LoadClusterCACert(ctx, k8sClient, cluster)
-	if err != nil {
-		logger.V(1).Info("Failed to load cluster CA certificate; cannot use API leader fallback", "error", err)
-		return "", "", false
-	}
-
-	for i := range pods {
-		pod := &pods[i]
-		if !eligibleLeaderProbePod(pod) {
-			continue
-		}
-		leader, err := checkPodLeadership(ctx, cluster, pod.Name, caCert, clientFactory, opts)
-		if err != nil {
-			logger.V(1).Info("Leader check failed for pod", "pod", pod.Name, "error", err)
-			continue
-		}
-		if leader {
-			return pod.Name, "api", true
-		}
-	}
-
-	return "", "", false
 }

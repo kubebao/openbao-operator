@@ -32,6 +32,8 @@ func registerBootstrapVoter(ctx context.Context, parent *OpenBaoClusterReconcile
 		Replicas: 1, ReadyReplicas: 1,
 	}
 	Expect(k8sClient.Status().Update(ctx, &sts)).To(Succeed())
+	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: sts.Name + "-0", Namespace: sts.Namespace, Labels: sts.Spec.Template.Labels, OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(&sts, appsv1.SchemeGroupVersion.WithKind("StatefulSet"))}}, Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: constants.ContainerBao, Image: sts.Spec.Template.Spec.Containers[0].Image}}}}
+	Expect(k8sClient.Create(ctx, pod)).To(Succeed())
 
 	var cluster openbaov1alpha1.OpenBaoCluster
 	Expect(k8sClient.Get(ctx, req.NamespacedName, &cluster)).To(Succeed())

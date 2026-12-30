@@ -150,7 +150,7 @@ func retryHealthStatus(observed, live *openbaov1alpha1.OpenBaoCluster, desired o
 	if live.DeletionTimestamp != nil || live.Spec.Paused != observed.Spec.Paused {
 		return openbaov1alpha1.OpenBaoClusterStatus{}, fmt.Errorf("cluster deletion or pause changed before status apply")
 	}
-	if portworkload.RecordedVoterTopology(observed) != portworkload.RecordedVoterTopology(live) ||
+	if !portworkload.ServingPoolKnown(live) || !reflect.DeepEqual(observed.Status.ServingVoters(), live.Status.ServingVoters()) ||
 		observed.Status.AcceptedUpgradeStrategy != live.Status.AcceptedUpgradeStrategy ||
 		observed.Status.Initialized != live.Status.Initialized || observed.Status.SelfInitialized != live.Status.SelfInitialized {
 		return openbaov1alpha1.OpenBaoClusterStatus{}, fmt.Errorf("active pool or initialization changed before status apply")

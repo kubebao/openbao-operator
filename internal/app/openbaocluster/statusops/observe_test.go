@@ -213,7 +213,7 @@ func TestGatherState_ObservesReadServingAndMembership(t *testing.T) {
 	require.EqualValues(t, 1, state.ReadReplicaHealthyReplicas)
 }
 
-func TestGatherState_FollowsVotersAcrossStrategyChanges(t *testing.T) {
+func TestGatherStateUsesOnlyRegisteredVoters(t *testing.T) {
 	scheme := runtime.NewScheme()
 	require.NoError(t, clientgoscheme.AddToScheme(scheme))
 	require.NoError(t, openbaov1alpha1.AddToScheme(scheme))
@@ -222,13 +222,7 @@ func TestGatherState_FollowsVotersAcrossStrategyChanges(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{Name: "example", Namespace: "default", UID: "cluster"},
 		Spec:       openbaov1alpha1.OpenBaoClusterSpec{Replicas: 3},
 		Status: openbaov1alpha1.OpenBaoClusterStatus{
-			AcceptedUpgradeStrategy: openbaov1alpha1.UpdateStrategyBlueGreen,
-			BlueGreen: &openbaov1alpha1.BlueGreenStatus{
-				BlueControllerRevision: "blue-controller-revision",
-				GreenRevision:          "green-revision",
-				GreenReplicas:          5,
-				Phase:                  openbaov1alpha1.PhaseDemotingBlue,
-			},
+			AcceptedUpgradeStrategy: openbaov1alpha1.UpdateStrategyRollingUpdate,
 		},
 	}
 	labelsForPod := func(controllerRevision, revision string) map[string]string {
@@ -281,21 +275,13 @@ func TestGatherState_FollowsVotersAcrossStrategyChanges(t *testing.T) {
 		require.Equal(t, wantPod.Name, state.Pod0.Name)
 	}
 
-	// Before cleanup, Green cannot replace the original Blue voters.
+	cluster.Status.SetServingVoters(&openbaov1alpha1.VoterPoolIdentity{})
 	checkVoters(t, blue, bluePod)
-	cluster.Status.BlueGreen.BlueControllerRevision = ""
+	// A legacy controller revision can predate an ordinary replacement.
+	cluster.Status.SetServingVoters(&openbaov1alpha1.VoterPoolIdentity{ControllerRevision: "stale"})
 	checkVoters(t, blue, bluePod)
-	// The revision captured at handoff can predate a Blue Pod replacement.
-	cluster.Status.BlueGreen.BlueControllerRevision = "stale"
-	checkVoters(t, blue, bluePod)
-	cluster.Status.BlueGreen.Phase = openbaov1alpha1.PhaseCleanup
-	checkVoters(t, green, greenPod)
-
-	// A switch to RollingUpdate keeps the promoted StatefulSet and its Pods.
-	cluster.Status.AcceptedUpgradeStrategy = openbaov1alpha1.UpdateStrategyRollingUpdate
-	cluster.Status.BlueGreen = &openbaov1alpha1.BlueGreenStatus{
-		Phase: openbaov1alpha1.PhaseIdle, BlueRevision: "green-revision",
-	}
+	cluster.Status.BlueGreen = &openbaov1alpha1.BlueGreenStatus{Phase: openbaov1alpha1.PhaseIdle, BlueRevision: "green-revision"}
+	cluster.Status.SetServingVoters(&openbaov1alpha1.VoterPoolIdentity{Revision: "green-revision"})
 	checkVoters(t, green, greenPod)
 }
 

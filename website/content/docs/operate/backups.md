@@ -3,6 +3,7 @@ title: Back up a cluster
 description: Schedule Raft snapshots, choose storage and OpenBao identities, trigger a backup, and verify the result.
 weight: 10
 verifiedBy:
+  - internal/service/upgrade/rolling/snapshot_workflow.go
   - cmd/bao-backup/backup_flow.go
   - cmd/bao-backup/storage_config.go
   - internal/adapter/storage/s3.go
@@ -195,7 +196,7 @@ backup Job. Bind the generated backup ServiceAccount or supply storage credentia
 ## Verify HTTPS for Hardened Azure Blob jobs
 
 Hardened clusters require verified HTTPS for Azure Blob Storage. This applies to scheduled
-and manual backups, RollingUpdate and BlueGreen pre-upgrade snapshots, retention, and restores
+and manual backups, pre-upgrade snapshots, retention, and restores
 into Hardened clusters. A [scheduled restore test](../restore/tests/) from a Hardened source keeps this requirement
 even though the disposable target uses Development. Development clusters can use HTTP emulators with shared keys or connection strings.
 
@@ -433,9 +434,9 @@ upload and never turns a retention error into a failed snapshot. Retention alway
 snapshot recorded in `status.backup.lastBackupName`, even when they are older than `maxAge`. Snapshot object keys use
 the time the backup Job was created, so a backup delayed past its schedule is not treated as old.
 
-Retention only manages scheduled and manual snapshots stored directly under the cluster prefix. It leaves pre-upgrade
-and blue-green phase snapshots, nested objects, and any other files in that prefix untouched. Remove those by hand or
-with storage lifecycle rules.
+Retention manages only scheduled and manual snapshots stored directly under the cluster prefix.
+It leaves pre-upgrade snapshots, snapshots from earlier upgrade workflows, nested objects, and other files
+untouched. Manage those objects separately or with storage lifecycle rules.
 
 Retention runs in a separate Job with the successful backup's writer ServiceAccount and storage credentials.
 This supports credential Secrets, S3 web identity, and GCS or Azure workload identity. The storage identity needs
@@ -494,9 +495,9 @@ uncertainty.
 
 ### Require a pre-upgrade snapshot
 
-Enable `spec.upgrade.preUpgradeSnapshot: true` to require a snapshot before either upgrade strategy. Blue-green also
-accepts `spec.upgrade.blueGreen.preUpgradeSnapshot`, but the top-level field keeps one policy across strategies. The
-upgrade does not continue if its required snapshot fails.
+Set `spec.upgrade.preUpgradeSnapshot: true` and configure `spec.backup` before you request a rolling upgrade.
+The operator waits for the required snapshot to succeed before replacing a voter. If it fails,
+[recover the snapshot Job](../upgrades/#recover-a-failed-rolling-snapshot) before continuing.
 
 A backup is complete only after you [restore it into an isolated target](../restore/) and validate the recovered data.
 [Schedule restore tests](../restore/tests/) to do this automatically for the latest backup.

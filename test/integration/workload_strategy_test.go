@@ -18,7 +18,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	api "github.com/kubebao/openbao-operator/api/v1alpha1"
-	workloadsvc "github.com/kubebao/openbao-operator/internal/service/workload"
 )
 
 func TestWorkloadStrategyLockPrecedesTemplateApply(t *testing.T) {
@@ -135,25 +134,4 @@ func TestWorkloadStrategyLockPrecedesTemplateApply(t *testing.T) {
 			require.Equal(t, ptr.To(int32(1)), updated.Spec.UpdateStrategy.RollingUpdate.Partition)
 		})
 	}
-}
-
-func TestWorkloadIdleStrategyTransitionClearsRollingPayload(t *testing.T) {
-	ensureDefaultAdmissionPoliciesApplied(t)
-	namespace := newTestNamespace(t)
-	cluster := createMinimalCluster(t, namespace, "idle-strategy")
-	createTLSSecret(t, namespace, cluster.Name)
-	controller := newControllerClient(t)
-	require.NoError(t, reconcileClusterResources(ctx, logr.Discard(), controller, k8sScheme,
-		cluster, newTestStatefulSetSpec(cluster)))
-
-	// Project an accepted BlueGreen transition at the workload boundary. The
-	// strategy admission and acceptance workflow has separate integration tests.
-	cluster.Status.AcceptedUpgradeStrategy = api.UpdateStrategyBlueGreen
-	manager := workloadsvc.NewManager(controller, k8sScheme, "")
-	require.NoError(t, manager.EnsureStatefulSet(ctx, logr.Discard(), cluster,
-		"listener \"tcp\" {}", newTestStatefulSetSpec(cluster)))
-	current := &appsv1.StatefulSet{}
-	require.NoError(t, controller.Get(ctx, client.ObjectKeyFromObject(cluster), current))
-	require.Equal(t, appsv1.OnDeleteStatefulSetStrategyType, current.Spec.UpdateStrategy.Type)
-	require.Nil(t, current.Spec.UpdateStrategy.RollingUpdate)
 }

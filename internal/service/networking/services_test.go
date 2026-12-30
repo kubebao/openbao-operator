@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/go-logr/logr"
+	"github.com/stretchr/testify/require"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -16,6 +17,7 @@ import (
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
+	"github.com/kubebao/openbao-operator/internal/platform/resourceapply"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
 )
@@ -99,122 +101,48 @@ func TestEnsureExternalService_UsesSharedClientSelector(t *testing.T) {
 	}
 }
 
-func TestEnsureExternalService_BlueGreenSelectorStillPinsActiveRevision(t *testing.T) {
-	cluster := newMinimalCluster("svc-bluegreen", "default")
-	cluster.Spec.Service = &openbaov1alpha1.ServiceConfig{}
-	cluster.Spec.Upgrade = &openbaov1alpha1.UpgradeConfig{
-		Strategy: openbaov1alpha1.UpdateStrategyBlueGreen,
-	}
-	cluster.Status.BlueGreen = &openbaov1alpha1.BlueGreenStatus{
-		Phase:        openbaov1alpha1.PhasePromoting,
-		BlueRevision: "blue123",
-	}
+func TestRollingServicesRemovePreviousVoterSelectors(t *testing.T) {
+	for _, tt := range []struct {
+		name, revision, selector, value string
+	}{
+		{"original pool", "", appsv1.ControllerRevisionHashLabelKey, "previous-template"},
+		{"retained pool", "retained", constants.LabelOpenBaoRevision, "retained"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := t.Context()
+			cluster := newMinimalCluster("svc-rolling", "default")
+			cluster.Spec.Service = &openbaov1alpha1.ServiceConfig{}
+			cluster.Spec.TLS.Mode = openbaov1alpha1.TLSModeACME
+			cluster.Spec.TLS.ACME = &openbaov1alpha1.ACMEConfig{}
+			cluster.Status.AcceptedUpgradeStrategy = openbaov1alpha1.UpdateStrategyRollingUpdate
+			cluster.Status.SetServingVoters(&openbaov1alpha1.VoterPoolIdentity{
+				Revision: tt.revision, ControllerRevision: "previous-template",
+			})
+			c := fake.NewClientBuilder().WithScheme(testScheme).WithObjects(cluster).WithReturnManagedFields().Build()
+			m := NewManager(c, testScheme, "operators", constants.PlatformKubernetes)
+			for _, name := range []string{externalServiceName(cluster), resourceidentity.ACMEServiceName(cluster)} {
+				service := &corev1.Service{
+					ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: cluster.Namespace, UID: types.UID(name)},
+					Spec:       corev1.ServiceSpec{Selector: resourceidentity.ServicePodSelector(cluster)},
+				}
+				service.Spec.Selector[tt.selector] = tt.value
+				require.NoError(t, resourceapply.PrepareOwned(service, cluster, testScheme))
+				require.NoError(t, c.Create(ctx, service, client.FieldOwner(constants.FieldOwnerOpenBaoOperator)))
+			}
 
-	k8sClient := fake.NewClientBuilder().
-		WithScheme(testScheme).
-		WithObjects(cluster).
-		WithReturnManagedFields().
-		Build()
-	manager := NewManager(k8sClient, testScheme, "operators", constants.PlatformKubernetes)
-
-	if err := manager.ensureExternalService(context.Background(), logr.Discard(), cluster); err != nil {
-		t.Fatalf("ensureExternalService() error = %v", err)
-	}
-
-	service := &corev1.Service{}
-	if err := k8sClient.Get(context.Background(), types.NamespacedName{
-		Namespace: cluster.Namespace,
-		Name:      externalServiceName(cluster),
-	}, service); err != nil {
-		t.Fatalf("failed to get external Service: %v", err)
-	}
-
-	if got := service.Spec.Selector[constants.LabelOpenBaoRevision]; got != "blue123" {
-		t.Fatalf("selector revision = %q, want %q", got, "blue123")
-	}
-	if _, ok := service.Spec.Selector[constants.LabelOpenBaoWorkloadPool]; ok {
-		t.Fatalf("did not expect external Service selector to pin a workload pool during blue/green")
-	}
-}
-
-func TestEnsureExternalService_BlueGreenSelectorPinsUnrevisionedBlueControllerRevision(t *testing.T) {
-	cluster := newMinimalCluster("svc-bluegreen-unrevisioned", "default")
-	cluster.Spec.Service = &openbaov1alpha1.ServiceConfig{}
-	cluster.Spec.Upgrade = &openbaov1alpha1.UpgradeConfig{
-		Strategy: openbaov1alpha1.UpdateStrategyBlueGreen,
-	}
-	cluster.Status.AcceptedUpgradeStrategy = openbaov1alpha1.UpdateStrategyBlueGreen
-	cluster.Status.BlueGreen = &openbaov1alpha1.BlueGreenStatus{
-		Phase:                  openbaov1alpha1.PhaseIdle,
-		BlueControllerRevision: "svc-bluegreen-unrevisioned-6d89f76c4b",
-	}
-
-	k8sClient := fake.NewClientBuilder().
-		WithScheme(testScheme).
-		WithObjects(cluster).
-		WithReturnManagedFields().
-		Build()
-	manager := NewManager(k8sClient, testScheme, "operators", constants.PlatformKubernetes)
-
-	if err := manager.ensureExternalService(context.Background(), logr.Discard(), cluster); err != nil {
-		t.Fatalf("ensureExternalService() error = %v", err)
-	}
-
-	service := &corev1.Service{}
-	if err := k8sClient.Get(context.Background(), types.NamespacedName{
-		Namespace: cluster.Namespace,
-		Name:      externalServiceName(cluster),
-	}, service); err != nil {
-		t.Fatalf("failed to get external Service: %v", err)
-	}
-
-	if got := service.Spec.Selector[appsv1.ControllerRevisionHashLabelKey]; got != cluster.Status.BlueGreen.BlueControllerRevision {
-		t.Fatalf("selector controller revision = %q, want %q", got, cluster.Status.BlueGreen.BlueControllerRevision)
-	}
-	if _, ok := service.Spec.Selector[constants.LabelOpenBaoRevision]; ok {
-		t.Fatalf("did not expect revision selector for unrevisioned Blue: %#v", service.Spec.Selector)
-	}
-}
-
-func TestEnsureExternalService_SwitchToRollingRemovesBlueGreenSelector(t *testing.T) {
-	cluster := newMinimalCluster("svc-switch-rolling", "default")
-	cluster.Spec.Service = &openbaov1alpha1.ServiceConfig{}
-	cluster.Spec.Upgrade = &openbaov1alpha1.UpgradeConfig{Strategy: openbaov1alpha1.UpdateStrategyBlueGreen}
-	cluster.Status.AcceptedUpgradeStrategy = openbaov1alpha1.UpdateStrategyBlueGreen
-	cluster.Status.BlueGreen = &openbaov1alpha1.BlueGreenStatus{
-		Phase:        openbaov1alpha1.PhaseIdle,
-		BlueRevision: "blue123",
-	}
-
-	k8sClient := fake.NewClientBuilder().
-		WithScheme(testScheme).
-		WithObjects(cluster).
-		WithReturnManagedFields().
-		Build()
-	manager := NewManager(k8sClient, testScheme, "operators", constants.PlatformKubernetes)
-	ctx := context.Background()
-
-	if err := manager.ensureExternalService(ctx, logr.Discard(), cluster); err != nil {
-		t.Fatalf("ensureExternalService() BlueGreen error = %v", err)
-	}
-	cluster.Spec.Upgrade.Strategy = openbaov1alpha1.UpdateStrategyRollingUpdate
-	cluster.Status.AcceptedUpgradeStrategy = openbaov1alpha1.UpdateStrategyRollingUpdate
-	if err := manager.ensureExternalService(ctx, logr.Discard(), cluster); err != nil {
-		t.Fatalf("ensureExternalService() RollingUpdate error = %v", err)
-	}
-
-	service := &corev1.Service{}
-	if err := k8sClient.Get(ctx, types.NamespacedName{
-		Namespace: cluster.Namespace,
-		Name:      externalServiceName(cluster),
-	}, service); err != nil {
-		t.Fatalf("failed to get external Service: %v", err)
-	}
-	if _, ok := service.Spec.Selector[constants.LabelOpenBaoRevision]; ok {
-		t.Fatalf("did not expect rolling Service to retain the BlueGreen revision selector: %#v", service.Spec.Selector)
-	}
-	if _, ok := service.Spec.Selector[appsv1.ControllerRevisionHashLabelKey]; ok {
-		t.Fatalf("did not expect rolling Service to retain the Blue controller selector: %#v", service.Spec.Selector)
+			require.NoError(t, m.ensureExternalService(ctx, logr.Discard(), cluster))
+			require.NoError(t, m.ensureACMEChallengeService(ctx, logr.Discard(), cluster))
+			want := resourceidentity.Labels(cluster)
+			want[constants.LabelOpenBaoComponent] = constants.ComponentOpenBaoCluster
+			for _, name := range []string{externalServiceName(cluster), resourceidentity.ACMEServiceName(cluster)} {
+				service := &corev1.Service{}
+				require.NoError(t, c.Get(ctx, client.ObjectKey{Namespace: cluster.Namespace, Name: name}, service))
+				require.Equal(t, types.UID(name), service.UID)
+				require.True(t, metav1.IsControlledBy(service, cluster))
+				require.Equal(t, string(cluster.UID), service.Annotations[constants.AnnotationOpenBaoOwnerUID])
+				require.Equal(t, want, service.Spec.Selector, name)
+			}
+		})
 	}
 }
 

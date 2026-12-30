@@ -3,11 +3,17 @@ title: Operations
 description: The coordination model for backup, restore, upgrade, status persistence, and operation locks.
 weight: 3
 verifiedBy:
+  - internal/service/upgrade/rolling/snapshot_workflow.go
+  - internal/port/workload/upgrade_compatibility.go
+  - internal/service/workload/handoff.go
+  - api/v1alpha1/openbaocluster_controller_state.go
   - api/v1alpha1/openbaocluster_status_types.go
   - config/policy/openbao-lock-managed-resource-mutations.yaml
   - internal/app/openbaocluster/operations.go
-  - internal/service/upgrade/runner.go
-  - internal/service/upgrade/commit.go
+  - internal/service/upgrade/rolling/workflow_prepare.go
+  - internal/service/upgrade/rolling/workflow_execute.go
+  - internal/service/upgrade/report.go
+  - internal/service/upgrade/requests.go
   - internal/service/configuration/policies.go
   - internal/app/openbaocluster/patch_test.go
   - internal/app/openbaorestore/reconcile.go
@@ -39,7 +45,9 @@ verifiedBy:
   - test/integration/restore_request_identity_test.go
   - internal/service/restore/manager_test.go
   - internal/service/upgrade/rolling/manager_test.go
-  - internal/service/upgrade/bluegreen/manager_phase_machine_test.go
+  - internal/service/upgrade/rolling/read_replicas.go
+  - internal/service/upgrade/rolling/rollout.go
+  - internal/service/upgrade/raftops/actions.go
   - internal/service/upgrade/snapshot/job_state_test.go
 ---
 
@@ -56,8 +64,8 @@ progress is persisted so reconciliation can resume after a process restart or a 
 | Restore controller | Validate and execute explicit `OpenBaoRestore` requests outside normal cluster reconciliation |
 | Operation lifecycle service | Standardize lock identity, acquire and release behavior, retry intent, and phase audit fields |
 
-`internal/service/opslifecycle` coordinates operations; it does not choose an upgrade strategy, validate a restore
-source, or decide whether a backup target is usable. Those decisions remain in the domain services.
+`internal/service/opslifecycle` coordinates operations. The domain services decide when to release the next
+voter, whether a restore source is valid, and whether a backup target is usable.
 
 ## Use one persisted operation lock
 
@@ -193,32 +201,22 @@ intervention. Check application readiness separately after a retained restore re
 
 ## Advance one upgrade decision at a time
 
-Lifecycle selects the accepted strategy before it runs a workflow. A new strategy requires a steady installation.
-During an operation, the current strategy continues to own recovery. Each workflow checks version and image
-policy, health, the operation lock and any requested snapshot before it advances. It records the decision and
-the requests it handled before returning control to Lifecycle.
+Lifecycle runs only rolling upgrades. If a prior operator managed a BlueGreen cluster, Lifecycle requires
+a [verified switch to RollingUpdate](/next/docs/operate/upgrade-operator/#switch-to-rollingupdate-before-upgrading)
+before it adopts the serving StatefulSet. It cannot finish an earlier promotion or rollback.
+
+The rolling manager checks version and image policy, operation ownership, health, and any required snapshot
+before proceeding. It waits for the read pool to converge on the target before replacing voters. It then
+releases one voter at a time in reverse ordinal order. On a multi-voter cluster, it coordinates leader
+step-down and checks Raft health and catch-up before it releases the next voter. A partial rollout can
+leave voters at different versions. Recovery resumes from the recorded attempt.
 
 | Package | Responsibility |
 | --- | --- |
-| `internal/service/upgrade/rolling` | StatefulSet partition progression, reverse-ordinal replacement, leader step-down, health checks, retries, and convergence |
-| `internal/service/upgrade/bluegreen` | Green deployment, synchronization, promotion, cutover, rollback, cleanup, and break-glass |
-| `internal/service/upgrade/core` | Shared lock, status, metrics session, and strategy-neutral lifecycle mechanics |
-| `internal/service/upgrade/snapshot` | Shared pre-upgrade snapshot validation, Job preparation, and existing-Job result handling |
-| `internal/service/upgrade/raftops` | OpenBao and Raft leader, membership, promotion, demotion, removal, and Autopilot actions |
-
-### Rolling strategy
-
-The manager holds the StatefulSet partition and replaces one pod at a time in reverse ordinal order. It transfers
-leadership before replacing the leader, waits for Kubernetes and OpenBao health after each step, and finalizes only when
-revision and workload state converge.
-
-### Blue-green strategy
-
-The manager creates a parallel green revision, joins and synchronizes it, promotes it through explicit phases, and
-switches the client Service only after the green side can safely take over. Late failures enter rollback. If consensus
-repair cannot continue safely, the manager records break-glass state and stops risky automation.
-
-Blue-green needs a second workload revision and approximately doubles storage use during the transition.
+| `internal/service/upgrade/rolling` | Snapshot orchestration, StatefulSet partition, reader and voter checks, retries, and completion |
+| `internal/service/upgrade/core` | Operation lock and status helpers |
+| `internal/service/upgrade/snapshot` | Snapshot validation, Job preparation, and existing Job results |
+| `internal/service/upgrade/raftops` | Upgrade executor discovery and leader step-down within the accepted voter pool |
 
 ## Persist enough state to resume
 
@@ -227,17 +225,16 @@ Blue-green needs a second workload revision and approximately doubles storage us
 | `status.backup` | Schedule window, last attempt and success, next run, and failure counters |
 | `OpenBaoRestore.status` | Validation, running, terminal result, conditions, and Job progress |
 | `status.upgrade` | Rolling progress, completed pods, failure, and finalization state |
-| `status.blueGreen` | Active phase, promotion, cutover, cleanup, or rollback progress |
-| `status.upgradeRequests` | Edge-trigger bookkeeping for retry, promote, and rollback requests |
-| `status.breakGlass` | Nonce and diagnostics for manual acknowledgement |
+| `status.controllerState.servingVoters` | Serving StatefulSet identity across rolling attempts |
+| `status.operations.upgrade` | Current attempt and last recorded outcome |
+| `status.upgradeRequests.lastHandledRetry` | Last retry token observed, including ignored requests |
 | `status.operationLock` | Current disruptive operation and exact holder |
 | `status.restoreCancellationUID` | Last restore request that needed a separate write to invalidate a pending lock acquisition |
 
-Pre-upgrade snapshot flows and routine backup flows share backup port types and Job-building/runtime contracts, but the
-upgrade snapshot package owns pre-upgrade orchestration. This preserves the service dependency boundary while keeping
-executor behavior consistent.
+Pre-upgrade snapshots and routine backups use the same backup port types and Job runtime contracts.
+The rolling manager owns the pre-upgrade snapshot and records its Job name in the upgrade checkpoint.
 
-{{< callout type="warning" title="Availability wins over automatic progress" >}}
-An ambiguous health result pauses or retries a rolling upgrade. A late blue-green failure rolls back or enters break
-glass. A restore never becomes a routine reconcile side effect.
+{{< callout type="warning" title="Check health before replacing a voter" >}}
+An ambiguous health result holds the rollout. A restore requires a separate request and can overwrite
+OpenBao data. It never runs automatically to undo a failed upgrade.
 {{< /callout >}}

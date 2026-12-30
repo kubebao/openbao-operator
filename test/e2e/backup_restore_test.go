@@ -884,23 +884,23 @@ var _ = Describe("DR: Storage Providers Backup & Restore", Label("dr", "backup",
 		), func() {
 			Expect(backupKey).NotTo(BeEmpty(), "backup key should be available before restore restart test")
 
-			By("switching the idle cluster to BlueGreen so voters use OnDelete")
-			// Cluster status can still report the preceding restore's hold until
-			// normal reconciliation observes the resumed workload.
+			By("waiting for the previous restore hold to clear and the rolling workload to settle")
 			Eventually(func(g Gomega) {
 				g.Expect(admin.Get(ctx, client.ObjectKeyFromObject(drCluster), drCluster)).To(Succeed())
-				beforeStrategy := drCluster.DeepCopy()
-				drCluster.Spec.Upgrade = &openbaov1alpha1.UpgradeConfig{
-					Strategy: openbaov1alpha1.UpdateStrategyBlueGreen, Image: upgradeExecutorImage,
-				}
-				g.Expect(admin.Patch(ctx, drCluster, client.MergeFrom(beforeStrategy))).To(Succeed())
-			}, framework.DefaultLongWaitTimeout, framework.DefaultPollInterval).Should(Succeed())
-			Eventually(func(g Gomega) {
-				g.Expect(admin.Get(ctx, client.ObjectKeyFromObject(drCluster), drCluster)).To(Succeed())
-				g.Expect(drCluster.Status.AcceptedUpgradeStrategy).To(Equal(openbaov1alpha1.UpdateStrategyBlueGreen))
+				g.Expect(drCluster.Annotations[constants.AnnotationRestoreHold]).To(BeEmpty())
+				g.Expect(drCluster.Status.OperationLock).To(BeNil())
+				g.Expect(drCluster.Status.AcceptedUpgradeStrategy).To(Equal(openbaov1alpha1.UpdateStrategyRollingUpdate))
+				g.Expect(drCluster.Status.Upgrade).To(BeNil())
+				g.Expect(drCluster.Status.ReadyReplicas).To(Equal(drCluster.Spec.Replicas))
+				g.Expect(drCluster.Status.ReadReplicas).NotTo(BeNil())
+				g.Expect(drCluster.Status.ReadReplicas.ReadyReplicas).To(Equal(int32(1)))
 				sts := &appsv1.StatefulSet{}
-				g.Expect(admin.Get(ctx, client.ObjectKey{Namespace: tenantNamespace, Name: drCluster.Name}, sts)).To(Succeed())
-				g.Expect(sts.Spec.UpdateStrategy.Type).To(Equal(appsv1.OnDeleteStatefulSetStrategyType))
+				g.Expect(admin.Get(ctx, client.ObjectKeyFromObject(drCluster), sts)).To(Succeed())
+				g.Expect(sts.Spec.UpdateStrategy.Type).To(Equal(appsv1.RollingUpdateStatefulSetStrategyType))
+				g.Expect(sts.Status.ObservedGeneration).To(Equal(sts.Generation))
+				g.Expect(sts.Status.CurrentRevision).NotTo(BeEmpty())
+				g.Expect(sts.Status.CurrentRevision).To(Equal(sts.Status.UpdateRevision))
+				g.Expect(sts.Status.ReadyReplicas).To(Equal(drCluster.Spec.Replicas))
 			}, framework.DefaultLongWaitTimeout, framework.DefaultPollInterval).Should(Succeed())
 
 			restoreName := "s3-restore-restart"
@@ -954,6 +954,8 @@ var _ = Describe("DR: Storage Providers Backup & Restore", Label("dr", "backup",
 			}, time.Minute, 10*time.Second).Should(Succeed())
 			By("authorizing managed voter and read-replica restarts")
 			acknowledgeHealthyRestore(ctx, admin, restore)
+			Expect(restore.Status.Restart.Pods).To(HaveLen(4))
+			Expect(restore.Status.Restart.CompletedAt).NotTo(BeNil())
 		})
 	})
 

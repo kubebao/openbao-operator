@@ -83,35 +83,6 @@ func (m *Manager) checkStatefulSetPrerequisites(ctx context.Context, cluster *op
 	return nil
 }
 
-// EnsureStatefulSetWithRevision manages the StatefulSet for the OpenBaoCluster using Server-Side Apply.
-// This is exported for use by BlueGreenManager.
-// verifiedImageDigest is the verified image digest to use (if provided, overrides cluster.Spec.Image).
-// verifiedInitContainerDigest is the resolved init container image to use.
-// When operator image verification is enabled, this should be a digest.
-// revision is an optional revision identifier for blue/green deployments (e.g., "blue-v1hash" or "green-v2hash").
-// disableSelfInit prevents the pod from attempting to initialize itself (used for Green pods that must join).
-// If revision is empty, uses the cluster name (backward compatible behavior).
-//
-// Workload sets the initial strategy and freezes the partition before publication.
-func (m *Manager) EnsureStatefulSetWithRevision(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, configContent string, verifiedImageDigest string, verifiedInitContainerDigest string, revision string, disableSelfInit bool) error {
-	spec := revisionSpec(cluster, verifiedImageDigest, verifiedInitContainerDigest, revision, disableSelfInit)
-	return m.EnsureStatefulSet(ctx, logger, cluster, configContent, spec)
-}
-
-func revisionSpec(cluster *openbaov1alpha1.OpenBaoCluster, image, initImage, revision string, disableSelfInit bool) StatefulSetSpec {
-	return StatefulSetSpec{
-		Name:               resourceidentity.VoterStatefulSetName(cluster, revision),
-		Pool:               constants.LabelValueOpenBaoWorkloadPoolVoter,
-		Revision:           revision,
-		Image:              image,
-		InitContainerImage: initImage,
-		Replicas:           cluster.Spec.Replicas,
-		DisableSelfInit:    disableSelfInit,
-
-		verifyGeneratedUnsealKey: true,
-	}
-}
-
 func (m *Manager) EnsureStatefulSet(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, configContent string, spec StatefulSetSpec) error {
 	if spec.Pool == "" {
 		spec.Pool = constants.LabelValueOpenBaoWorkloadPoolVoter

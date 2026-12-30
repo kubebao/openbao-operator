@@ -185,3 +185,66 @@ The release namespace is always included. Users may extend the deny set via:
 {{- end -}}
 {{- toJson $callers -}}
 {{- end -}}
+
+{{- define "openbao-operator.controllerPod" -}}
+{{- $isOpenShift := or (eq .Values.platform "openshift") (and (eq .Values.platform "auto") (.Capabilities.APIVersions.Has "security.openshift.io/v1")) -}}
+{{- with .Values.imagePullSecrets }}
+imagePullSecrets:
+  {{- toYaml . | nindent 2 }}
+{{- end }}
+automountServiceAccountToken: false
+serviceAccountName: {{ include "openbao-operator.controllerServiceAccountName" . }}
+securityContext:
+  {{- if $isOpenShift }}
+  {{- omit .Values.controller.podSecurityContext "runAsUser" "runAsGroup" "fsGroup" | toYaml | nindent 2 }}
+  {{- else }}
+  {{- toYaml .Values.controller.podSecurityContext | nindent 2 }}
+  {{- end }}
+{{- with .Values.controller.nodeSelector }}
+nodeSelector:
+  {{- toYaml . | nindent 2 }}
+{{- end }}
+{{- with .Values.controller.affinity }}
+affinity:
+  {{- toYaml . | nindent 2 }}
+{{- end }}
+{{- with .Values.controller.tolerations }}
+tolerations:
+  {{- toYaml . | nindent 2 }}
+{{- end }}
+{{- end -}}
+
+{{- define "openbao-operator.controllerResources" -}}
+{{- $isOpenShift := or (eq .Values.platform "openshift") (and (eq .Values.platform "auto") (.Capabilities.APIVersions.Has "security.openshift.io/v1")) -}}
+resources:
+  {{- toYaml .Values.controller.resources | nindent 2 }}
+securityContext:
+  {{- if $isOpenShift }}
+  {{- omit .Values.controller.securityContext "runAsUser" "runAsGroup" "fsGroup" | toYaml | nindent 2 }}
+  {{- else }}
+  {{- toYaml .Values.controller.securityContext | nindent 2 }}
+  {{- end }}
+{{- end -}}
+
+{{- define "openbao-operator.kubeAPIAccess" -}}
+- name: kube-api-access
+  projected:
+    sources:
+      - serviceAccountToken:
+          path: token
+          expirationSeconds: 3600
+          {{- if .Values.serviceAccountToken.kubernetesAudience }}
+          audience: {{ .Values.serviceAccountToken.kubernetesAudience | quote }}
+          {{- end }}
+      - configMap:
+          name: kube-root-ca.crt
+          items:
+            - key: ca.crt
+              path: ca.crt
+      - downwardAPI:
+          items:
+            - path: namespace
+              fieldRef:
+                fieldPath: metadata.namespace
+    defaultMode: 292
+{{- end -}}

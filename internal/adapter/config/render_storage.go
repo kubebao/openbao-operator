@@ -25,23 +25,13 @@ func buildStorageBlock(cluster *openbaov1alpha1.OpenBaoCluster, infra Infrastruc
 	}
 
 	var autoJoinExpr string
-	switch {
-	case strings.TrimSpace(infra.RetryJoinLabelSelector) != "":
+	if strings.TrimSpace(infra.RetryJoinLabelSelector) != "" {
 		autoJoinExpr = fmt.Sprintf(
 			`provider=k8s namespace=%s label_selector="%s"`,
 			infra.Namespace,
 			strings.TrimSpace(infra.RetryJoinLabelSelector),
 		)
-	case infra.TargetRevisionForJoin != "":
-		autoJoinExpr = fmt.Sprintf(
-			`provider=k8s namespace=%s label_selector="%s=%s,%s=%s"`,
-			infra.Namespace,
-			openBaoLabelCluster,
-			cluster.Name,
-			openBaoLabelRevision,
-			infra.TargetRevisionForJoin,
-		)
-	default:
+	} else {
 		autoJoinExpr = fmt.Sprintf(
 			`provider=k8s namespace=%s label_selector="%s=%s"`,
 			infra.Namespace,
@@ -50,7 +40,7 @@ func buildStorageBlock(cluster *openbaov1alpha1.OpenBaoCluster, infra Infrastruc
 		)
 	}
 
-	if infra.RetryJoinAsNonVoter || infra.TargetRevisionForJoin != "" {
+	if infra.RetryJoinAsNonVoter {
 		storageAttrs.RetryJoinAsNonVoter = boolPtrValue(true)
 	}
 

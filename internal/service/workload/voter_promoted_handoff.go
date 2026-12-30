@@ -3,76 +3,16 @@ package workload
 import (
 	"context"
 	"fmt"
-	"slices"
 	"strconv"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
-	apiequality "k8s.io/apimachinery/pkg/api/equality"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 )
-
-func (v voterTemplate) promotionCandidate(cluster *openbaov1alpha1.OpenBaoCluster, desired *appsv1.StatefulSet) bool {
-	existing := v.sts
-	if cluster.Status.Upgrade != nil || v.repair != "" || v.deferred || v.retry != "" ||
-		existing.Spec.UpdateStrategy.Type != appsv1.OnDeleteStatefulSetStrategyType {
-		return false
-	}
-	settled := settledPromotion(cluster, existing)
-	if existing.Status.CurrentRevision != existing.Status.UpdateRevision {
-		return settled || apiequality.Semantic.DeepDerivative(desired.Spec.Template, existing.Spec.Template)
-	}
-	if !settled || existing.Status.CurrentRevision == "" || !handoffGeneration(cluster, existing) {
-		return false
-	}
-	// The rolling configuration can create the first distinct revision.
-	// Defer it before publishing the template, even if all promoted voters
-	// still match the OnDelete template. Leave image changes and requested
-	// restarts to their own rollout paths.
-	current, next := &existing.Spec.Template, &desired.Spec.Template
-	return current.Annotations[configHashAnnotation] != next.Annotations[configHashAnnotation] &&
-		current.Annotations[constants.AnnotationRestartAt] == next.Annotations[constants.AnnotationRestartAt] &&
-		portworkload.OpenBaoContainerImage(&current.Spec) == portworkload.OpenBaoContainerImage(&next.Spec)
-}
-
-func settledPromotion(cluster *openbaov1alpha1.OpenBaoCluster, existing *appsv1.StatefulSet) bool {
-	return portworkload.IdlePromotion(cluster) && existing.Name == portworkload.StableVoterStatefulSetName(cluster) &&
-		cluster.Status.CurrentVersion == cluster.Spec.Version && portworkload.CurrentReplicasReady(existing) && *existing.Spec.Replicas == cluster.Spec.Replicas
-}
-
-// Workload can publish the request on OnDelete before AdminOps accepts it.
-// A subsequent generation then represents a separate request.
-func handoffGeneration(cluster *openbaov1alpha1.OpenBaoCluster, existing *appsv1.StatefulSet) bool {
-	source := existing.Annotations[constants.AnnotationClusterGeneration]
-	if pending := existing.Annotations[constants.AnnotationVoterHandoffGeneration]; pending != "" {
-		return pending == source && pending == strconv.FormatInt(cluster.Generation, 10)
-	}
-	return source == strconv.FormatInt(cluster.Generation-1, 10)
-}
-
-// Only an idle handoff with matching revisions needs an admission preview.
-// Kubernetes resolves defaults, list merge keys and fields shared with other
-// managers. An unavailable preview must not authorize a replacement.
-func (m *Manager) idlePromotion(
-	ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, v voterTemplate, desired *appsv1.StatefulSet,
-) (bool, error) {
-	if !v.promotionCandidate(cluster, desired) {
-		return false, nil
-	}
-	if v.sts.Status.CurrentRevision != v.sts.Status.UpdateRevision {
-		return true, nil
-	}
-	admitted, err := m.previewTemplate(ctx, cluster, v.sts, desired)
-	if err != nil {
-		return false, err
-	}
-	return onlyPromotionConfigChanged(v.sts, admitted), nil
-}
 
 func (m *Manager) previewTemplate(
 	ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, existing, desired *appsv1.StatefulSet,
@@ -85,24 +25,6 @@ func (m *Manager) previewTemplate(
 		return nil, fmt.Errorf("StatefulSet %s changed during publication preview", existing.Name)
 	}
 	return &response.Spec.Template, nil
-}
-
-// Reproduce the allowed differences on the observed, already defaulted Pod.
-func onlyPromotionConfigChanged(existing *appsv1.StatefulSet, admitted *corev1.PodTemplateSpec) bool {
-	expected := existing.DeepCopy()
-	metav1.SetMetaDataAnnotation(&expected.Spec.Template.ObjectMeta, configHashAnnotation, admitted.Annotations[configHashAnnotation])
-	// Reproduce the ConfigMap key and init input that bindConfig
-	// derives from the new hash. The running template can already be bound.
-	if volume, ok := statefulSetVolume(existing, configVolumeName); ok && volume.ConfigMap != nil {
-		for i := range expected.Spec.Template.Spec.InitContainers {
-			c := &expected.Spec.Template.Spec.InitContainers[i]
-			if c.Name == configInitContainerName {
-				c.Env = slices.DeleteFunc(c.Env, func(e corev1.EnvVar) bool { return e.Name == constants.EnvConfigSourceHash })
-			}
-		}
-		bindConfig(existing, expected, volume.ConfigMap.Name)
-	}
-	return apiequality.Semantic.DeepEqual(&expected.Spec.Template, admitted)
 }
 
 func sameHandoffRequest(cluster *openbaov1alpha1.OpenBaoCluster, existing *appsv1.StatefulSet) bool {
@@ -185,25 +107,6 @@ func prepareSingleVoterChange(cluster *openbaov1alpha1.OpenBaoCluster, existing,
 	// Include the latest fingerprint on every apply under this hold.
 	// Omitting it deletes the receipt when a second edit arrives.
 	desired.Annotations[constants.AnnotationVoterRolloutTemplate] = fingerprint
-}
-
-// A return to BlueGreen removes the rolling hold, but does not replace
-// the Pods. Carry their recorded image through OnDelete applies and the
-// next switch while the same promoted revision remains current. A tag
-// fallback can temporarily make the current and update revisions equal.
-func keepReversedVoterImage(cluster *openbaov1alpha1.OpenBaoCluster, existing, desired *appsv1.StatefulSet) {
-	if previous := reversedVoterImage(cluster, existing); previous != "" {
-		desired.Annotations[constants.AnnotationVoterPreviousImage] = previous
-	}
-}
-
-func reversedVoterImage(cluster *openbaov1alpha1.OpenBaoCluster, existing *appsv1.StatefulSet) string {
-	pool := portworkload.ServingVoterPool(&cluster.Status)
-	if pool.Revision == "" || pool.ControllerRevision == "" ||
-		pool.ControllerRevision != existing.Status.CurrentRevision || existing.Name != portworkload.StableVoterStatefulSetName(cluster) {
-		return ""
-	}
-	return existing.Annotations[constants.AnnotationVoterPreviousImage]
 }
 
 // The current revision can outlive several image resolutions. Keep the

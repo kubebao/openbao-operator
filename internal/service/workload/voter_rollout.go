@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strconv"
 
 	"github.com/go-logr/logr"
 	appsv1 "k8s.io/api/apps/v1"
@@ -40,9 +39,8 @@ func (m *Manager) prepareVoterTemplateRollout(
 		existing.Spec.Replicas == nil || *existing.Spec.Replicas < 1 {
 		return nil
 	}
-	if portworkload.EffectiveStrategy(cluster) != openbaov1alpha1.UpdateStrategyRollingUpdate {
-		keepReversedVoterImage(cluster, existing, desired)
-		return nil
+	if !portworkload.ServingPoolKnown(cluster) {
+		return portworkload.ErrVoterTemplateRolloutPending
 	}
 	if err := prepareLegacyVoterDigest(cluster, existing, desired); err != nil {
 		return err
@@ -70,10 +68,6 @@ func (m *Manager) prepareRollingTemplate(
 	if held, err := prepareResolvedPromotion(cluster, existing, desired, fingerprint); err != nil || held {
 		return err
 	}
-	promotion, err := m.idlePromotion(ctx, cluster, template, desired)
-	if err != nil {
-		return err
-	}
 	// Check a retained expansion before treating ordinal zero as a
 	// standalone voter. The same hold can also protect a larger pool.
 	if template.expandingHeldVoter(cluster) {
@@ -83,21 +77,21 @@ func (m *Manager) prepareRollingTemplate(
 		}
 		return m.prepareHeldVoterTemplate(ctx, cluster, existing, desired, fingerprint, requested)
 	}
-	if handled, err := m.prepareSingleVoter(ctx, cluster, template, desired, fingerprint, promotion); handled || err != nil {
+	if handled, err := m.prepareSingleVoter(ctx, cluster, template, desired, fingerprint); handled || err != nil {
 		return err
 	}
 	if repairingOriginal && template.repair == template.marker &&
 		(template.marker == fingerprint || apiequality.Semantic.DeepEqual(existing.Spec.Template, desired.Spec.Template)) {
 		return portworkload.ErrVoterTemplateRolloutPending
 	}
-	return m.prepareVoterPublication(ctx, cluster, template, desired, fingerprint, promotion)
+	return m.prepareVoterPublication(ctx, cluster, template, desired, fingerprint)
 }
 
 // A single voter can adopt an ordinary change directly. A version
-// change, promotion or interrupted expansion still needs its partition.
+// change or interrupted expansion still needs its partition.
 func (m *Manager) prepareSingleVoter(
 	ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, template voterTemplate,
-	desired *appsv1.StatefulSet, fingerprint string, promotion bool,
+	desired *appsv1.StatefulSet, fingerprint string,
 ) (bool, error) {
 	existing := template.sts
 	if *existing.Spec.Replicas != 1 || template.holdsUpgradeGrowth(cluster) {
@@ -118,9 +112,6 @@ func (m *Manager) prepareSingleVoter(
 	}
 	if portworkload.PrefixChangesImage(cluster, existing, desired) {
 		return true, m.lockVoterPartition(ctx, cluster, existing, desired, frozenVoterPartition(cluster, existing))
-	}
-	if promotion {
-		return false, nil
 	}
 	prepareSingleVoterChange(cluster, existing, desired, fingerprint)
 	return template.marker != deferredVoterTemplate+fingerprint, nil
@@ -166,10 +157,10 @@ func (spec StatefulSetSpec) checkRollingTarget(cluster *openbaov1alpha1.OpenBaoC
 
 func (m *Manager) prepareVoterPublication(
 	ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, template voterTemplate,
-	desired *appsv1.StatefulSet, fingerprint string, promotion bool,
+	desired *appsv1.StatefulSet, fingerprint string,
 ) error {
 	existing := template.sts
-	action := template.planPublication(cluster, desired, fingerprint, promotion)
+	action := template.planPublication(cluster, desired, fingerprint)
 	if action == rebindVoterRepair {
 		if err := m.holdVoterTemplate(ctx, cluster, existing, constants.AnnotationVoterTemplateRepair, fingerprint); err != nil {
 			return err
@@ -177,7 +168,7 @@ func (m *Manager) prepareVoterPublication(
 		// The patch can activate a deferred marker. Use the returned object
 		// for both the scale decision and any subsequent write.
 		template = readVoterTemplate(existing)
-		action = template.planPublication(cluster, desired, fingerprint, false)
+		action = template.planPublication(cluster, desired, fingerprint)
 	}
 
 	if template.needsHeldImageCheck(action) {
@@ -239,9 +230,6 @@ func (m *Manager) applyVoterHold(
 			return fingerprint, nil
 		}
 		return fingerprint, m.holdVoterTemplate(ctx, cluster, existing, constants.AnnotationVoterRetryHold, voterRetryHoldValue)
-	case deferVoterPromotion:
-		marker := deferredVoterTemplate + fingerprint
-		return marker, m.deferPromotedVoterTemplate(ctx, cluster, existing, desired, marker)
 	case freezeVoterPartition, refreshVoterPreparation:
 		return m.freezeVoterPublication(ctx, cluster, existing, desired, fingerprint, action == refreshVoterPreparation)
 	case restoreVoterMarkers:
@@ -346,7 +334,7 @@ func (m *Manager) lockVoterPartition(
 // frozen. Keep the published voter restart and fingerprint all other changes.
 func (spec StatefulSetSpec) preserveFrozenRestart(cluster *openbaov1alpha1.OpenBaoCluster, existing, desired *appsv1.StatefulSet) {
 	if spec.RestartAt == nil || spec.Pool != constants.LabelValueOpenBaoWorkloadPoolVoter || !cluster.Status.Initialized ||
-		portworkload.EffectiveStrategy(cluster) != openbaov1alpha1.UpdateStrategyRollingUpdate || existing.Spec.Replicas == nil || (*existing.Spec.Replicas <= 1 && cluster.Spec.Replicas <= 1) {
+		!portworkload.ServingPoolKnown(cluster) || existing.Spec.Replicas == nil || (*existing.Spec.Replicas <= 1 && cluster.Spec.Replicas <= 1) {
 		return
 	}
 	v := readVoterTemplate(existing)
@@ -394,22 +382,6 @@ func prepareLockedVoterAnnotations(locked, desired *appsv1.StatefulSet) {
 	}
 }
 
-// Persist the deferred receipt with the full partition. A failed ConfigMap or
-// template publication can then resume without releasing the promoted Pods.
-func (m *Manager) deferPromotedVoterTemplate(
-	ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, existing, desired *appsv1.StatefulSet, marker string,
-) error {
-	return m.updateVoterHold(ctx, cluster, existing, func(live *appsv1.StatefulSet) *appsv1.StatefulSet {
-		keepReversedVoterImage(cluster, live, desired)
-		locked := portworkload.WithPartition(live, frozenVoterPartition(cluster, live))
-		metav1.SetMetaDataAnnotation(&locked.ObjectMeta, constants.AnnotationVoterRolloutTemplate, marker)
-		// Keep the generation that acquired the lock until the template commits.
-		locked.Annotations[constants.AnnotationVoterHandoffGeneration] = strconv.FormatInt(cluster.Generation, 10)
-		prepareLockedVoterAnnotations(locked, desired)
-		return locked
-	})
-}
-
 // Stage a corrected template without raising an in-flight partition or allowing
 // Kubernetes to advance on readiness alone. Guarded repairs own replacements
 // until every voter has the requested template and fresh Raft health.
@@ -442,17 +414,12 @@ func VoterRolloutOwnsReplacements(cluster *openbaov1alpha1.OpenBaoCluster, sts *
 		return true
 	}
 	return sts.Status.CurrentRevision != sts.Status.UpdateRevision &&
-		!template.blueGreenOnDelete(cluster) && !template.retainsCurrentRevision(cluster)
+		!template.retainsCurrentRevision(cluster)
 }
 
 // A repair or retry can still own the voters after the revisions converge.
 func (v voterTemplate) hasReplacementHold() bool {
 	return v.repair != "" || v.retry != ""
-}
-
-func (v voterTemplate) blueGreenOnDelete(cluster *openbaov1alpha1.OpenBaoCluster) bool {
-	return portworkload.EffectiveStrategy(cluster) == openbaov1alpha1.UpdateStrategyBlueGreen &&
-		v.sts.Spec.UpdateStrategy.Type == appsv1.OnDeleteStatefulSetStrategyType
 }
 
 // workloadOwnsRollout selects ordinary rollouts and repairs. AdminOps keeps
@@ -590,7 +557,7 @@ func skipVoterRollout(cluster *openbaov1alpha1.OpenBaoCluster) bool {
 	return cluster.Spec.Paused || cluster.DeletionTimestamp != nil ||
 		(cluster.Status.BreakGlass != nil && cluster.Status.BreakGlass.Active && cluster.Spec.BreakGlassAck != cluster.Status.BreakGlass.Nonce) ||
 		!cluster.Status.Initialized || cluster.Status.Upgrade != nil ||
-		portworkload.EffectiveStrategy(cluster) != openbaov1alpha1.UpdateStrategyRollingUpdate
+		!portworkload.ServingPoolKnown(cluster)
 }
 
 func (m *Manager) voterRolloutHeld(logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, pod *corev1.Pod, err error) (recon.Result, error) {

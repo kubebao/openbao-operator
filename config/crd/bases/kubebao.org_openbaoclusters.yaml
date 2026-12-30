@@ -3138,7 +3138,7 @@ spec:
               operatorImageVerification:
                 description: |-
                   OperatorImageVerification configures supply chain security checks for operator-managed helper images
-                  (init container and backup/upgrade/restore executors) and custom BlueGreen validation-hook images.
+                  (init container and backup, upgrade and restore executors).
                   Helper images are typically signed by the operator project (e.g., kubebao/openbao-operator)
                   rather than the OpenBao upstream project.
                   If omitted, helper image verification does not fall back to ImageVerification.
@@ -6421,16 +6421,13 @@ spec:
                   authentication rather than spec.upgrade credentials.
                 properties:
                   blueGreen:
-                    description: BlueGreen configures the behavior when Strategy is
-                      BlueGreen.
+                    description: |-
+                      BlueGreen is retired. Remove this field after the previous operator
+                      accepts RollingUpdate.
                     properties:
                       autoPromote:
                         default: true
-                        description: |-
-                          AutoPromote permits automatic promotion after Green passes validation.
-                          Set it to false before starting an upgrade to require manual approval.
-                          The operator can add this requirement before it accepts a promotion.
-                          Setting it back to true does not waive an accepted requirement.
+                        description: AutoPromote records the previous promotion setting.
                         type: boolean
                       autoRollback:
                         description: AutoRollback configures automatic rollback behavior.
@@ -6470,8 +6467,8 @@ spec:
                           Requires spec.backup to be configured.
                         type: boolean
                       verification:
-                        description: VerificationConfig allows defining custom health
-                          checks before promotion.
+                        description: VerificationConfig preserves legacy BlueGreen
+                          checks for existing objects.
                         properties:
                           minSyncDuration:
                             description: |-
@@ -6479,14 +6476,8 @@ spec:
                               for at least this duration before promotion (e.g., "5m").
                             type: string
                           prePromotionHook:
-                            description: |-
-                              PrePromotionHook specifies a Job template to run before promoting Green.
-                              The job must complete successfully (exit 0) for promotion to proceed.
-                              If the job fails, the operator either aborts or rolls back automatically
-                              when blueGreen.autoRollback.onValidationFailure is enabled; otherwise it
-                              holds for manual resolution.
-                              The operator assigns the hook a stable identity for each upgrade attempt.
-                              It does not recreate a missing Job after Job creation is committed.
+                            description: PrePromotionHook records the retired validation
+                              Job template.
                             properties:
                               args:
                                 description: Args are arguments passed to the command.
@@ -6520,9 +6511,8 @@ spec:
                     description: |-
                       Image is the container image to use for upgrade operations.
 
-                      This image is used by Kubernetes Jobs created during upgrades (for example, blue/green
-                      cluster orchestration actions). The executor runs inside the tenant namespace and
-                      authenticates to OpenBao using a projected ServiceAccount token (JWT auth).
+                      The step-down Job uses this image to transfer leadership before a voter
+                      restart. It authenticates to OpenBao with a projected ServiceAccount token.
 
                       If not specified, OPERATOR_UPGRADE_IMAGE can supply a complete image reference, including a digest.
                       Otherwise, defaults to "<repo>:X.Y.Z" where <repo> is derived from OPERATOR_UPGRADE_IMAGE_REPOSITORY
@@ -6534,14 +6524,9 @@ spec:
                       for upgrade executor Jobs. The executor authenticates with a projected
                       ServiceAccount token from <cluster-name>-upgrade-serviceaccount.
 
-                      The role must be configured in OpenBao and must grant the permissions
-                      required by the selected upgrade strategy, including:
-                      - "read" capability on sys/health
-                      - "sudo" and "update" capability on sys/step-down
-                      - "read" capability on sys/storage/raft/autopilot/state
-                      - for Blue/Green, raft join/configuration/remove-peer/promote/demote operations
-                      The role must bind to the upgrade ServiceAccount (<cluster-name>-upgrade-serviceaccount),
-                      which is automatically created by the operator.
+                      Bind the role to the operator-managed upgrade ServiceAccount. Grant read
+                      access to sys/health and sys/storage/raft/autopilot/state and the sudo and
+                      update capabilities on sys/step-down.
 
                       If OIDC is enabled during initial SelfInit bootstrap and this field is
                       empty, a default role named "openbao-operator-upgrade" will be created.
@@ -6569,22 +6554,15 @@ spec:
                       upgrade workflow. The operator acts only when a request value changes.
                     properties:
                       promote:
-                        description: |-
-                          Promote approves the current blue/green candidate. Copy the ID from
-                          status.operations.upgrade.active.promotion.id while the stage is
-                          AwaitingPromotion. If validation changes, review the new offer.
-                          An upgrade started by an older operator without promotion IDs
-                          uses a fresh token that does not start with the reserved p1- prefix.
+                        description: Promote records a retired request. Remove it
+                          before upgrading.
                         minLength: 1
                         type: string
                       retry:
                         description: |-
-                          Retry requests another attempt after a failed rolling upgrade, a
-                          failed rolling snapshot or a completed blue/green rollback. For a
-                          failed snapshot, correct the cause and set a new value. The operator
+                          Retry requests another attempt after a failed rolling upgrade or snapshot.
+                          For a failed snapshot, correct the cause and set a new value. The operator
                           keeps the original upgrade target and reserves a new snapshot Job.
-                          For blue/green, set a new value after
-                          rollback finishes. A value present at completion cannot start a retry.
 
                           For an older rolling attempt without an execution ID, a new value also permits
                           deletion of a matching step-down Job without checking its creation time.
@@ -6595,19 +6573,16 @@ spec:
                         minLength: 1
                         type: string
                       rollback:
-                        description: |-
-                          Rollback requests a manual abort or rollback of the current blue/green
-                          upgrade when changed to a new non-empty value.
-
-                          The operator compares this value against
-                          status.upgradeRequests.lastHandledRollback and acts only when the value
-                          changes. Recommended value is an RFC3339 timestamp string.
+                        description: Rollback records a retired request. Remove it
+                          before upgrading.
                         minLength: 1
                         type: string
                     type: object
                   strategy:
                     default: RollingUpdate
-                    description: Strategy defines the update strategy to use.
+                    description: |-
+                      Strategy must be RollingUpdate. Existing BlueGreen installations must
+                      switch on a compatible operator before upgrading.
                     enum:
                     - RollingUpdate
                     - BlueGreen
@@ -7155,8 +7130,9 @@ spec:
                     type: integer
                 type: object
               blueGreen:
-                description: BlueGreen tracks the state of blue/green upgrades (if
-                  enabled).
+                description: |-
+                  BlueGreen preserves the previous operator’s voter identity. A switch to
+                  RollingUpdate must finish on a compatible operator before an upgrade.
                 properties:
                   blueControllerRevision:
                     description: |-
@@ -7180,89 +7156,6 @@ spec:
                     description: BlueRevision is the hash/name of the currently active
                       cluster.
                     type: string
-                  commitment:
-                    description: Commitment identifies the accepted attempt. Older
-                      attempts can lack this record.
-                    properties:
-                      bluePeersRemoved:
-                        description: BluePeersRemoved records successful peer removal
-                          before cleanup deletes Blue.
-                        type: boolean
-                      blueUID:
-                        description: BlueUID identifies the source StatefulSet.
-                        type: string
-                      greenControllerRevision:
-                        description: GreenControllerRevision identifies the candidate
-                          that completed validation.
-                        type: string
-                      greenTemplateHash:
-                        description: GreenTemplateHash fixes the stored Green template
-                          at first adoption.
-                        type: string
-                      greenUID:
-                        description: GreenUID identifies the admitted candidate StatefulSet.
-                        type: string
-                      hookSpecHash:
-                        description: HookSpecHash identifies the accepted validation
-                          requirements.
-                        type: string
-                      maxJobFailures:
-                        description: MaxJobFailures limits consecutive executor failures.
-                        format: int32
-                        type: integer
-                      minSyncDuration:
-                        description: MinSyncDuration is the shortest accepted synchronization
-                          interval.
-                        type: string
-                      promotion:
-                        description: Promotion records the current decision and its
-                          validation evidence.
-                        properties:
-                          accepted:
-                            description: Accepted records that the operator accepted
-                              the matching answer.
-                            type: boolean
-                          binding:
-                            description: Binding identifies the attempt, candidate
-                              and checks that support this offer.
-                            type: string
-                          id:
-                            description: ID identifies this opportunity to approve
-                              a promotion.
-                            type: string
-                        required:
-                        - accepted
-                        - binding
-                        - id
-                        type: object
-                      rollbackOnJobFailure:
-                        description: RollbackOnJobFailure permits automatic rollback
-                          after repeated Job failures.
-                        type: boolean
-                      rollbackOnValidationFailure:
-                        description: RollbackOnValidationFailure permits automatic
-                          rollback after failed validation.
-                        type: boolean
-                      snapshotRequired:
-                        description: SnapshotRequired records whether the attempt
-                          needs a backup before it can proceed.
-                        type: boolean
-                      syncBinding:
-                        description: SyncBinding identifies the candidate that the
-                          synchronization Job checks.
-                        type: string
-                      targetHash:
-                        description: TargetHash binds the target workload to this
-                          attempt.
-                        type: string
-                    required:
-                    - blueUID
-                    - maxJobFailures
-                    - rollbackOnJobFailure
-                    - rollbackOnValidationFailure
-                    - snapshotRequired
-                    - targetHash
-                    type: object
                   greenImage:
                     description: |-
                       GreenImage records the Green target image or the verified tag for a
@@ -7622,12 +7515,6 @@ spec:
                         - statefulSetUID
                         type: object
                     type: object
-                  rolledBackRevision:
-                    description: |-
-                      RolledBackRevision prevents another attempt at the discarded Green
-                      target until the request changes or an administrator requests a retry.
-                    pattern: ^[a-f0-9]{16}$
-                    type: string
                   rolling:
                     description: Rolling records the accepted workload and any pending
                       recovery point.
@@ -7788,8 +7675,7 @@ spec:
                   accepted operations.
                 properties:
                   upgrade:
-                    description: Upgrade covers rolling and BlueGreen upgrades on
-                      this cluster.
+                    description: Upgrade reports rolling upgrades on this cluster.
                     properties:
                       active:
                         description: Active identifies the attempt still in progress.
@@ -7802,33 +7688,11 @@ spec:
                             description: FromVersion is the installed version at the
                               start of this attempt.
                             type: string
-                          promotion:
-                            description: Promotion is present while this attempt can
-                              accept a promotion decision.
-                            properties:
-                              greenRevision:
-                                description: GreenRevision identifies the candidate
-                                  that would take over.
-                                type: string
-                              id:
-                                description: ID is the value to set in spec.upgrade.requests.promote.
-                                type: string
-                            required:
-                            - greenRevision
-                            - id
-                            type: object
                           stage:
-                            description: |-
-                              Stage identifies the work in progress. AwaitingPromotion means the
-                              controller completed the synchronization checks and requested approval.
+                            description: Stage identifies the work in progress.
                             enum:
                             - Preparing
                             - UpdatingVoters
-                            - Syncing
-                            - AwaitingPromotion
-                            - Promoting
-                            - Cleanup
-                            - RollingBack
                             type: string
                           startedAt:
                             description: StartedAt records the start of this attempt
@@ -7875,7 +7739,6 @@ spec:
                             enum:
                             - Succeeded
                             - Failed
-                            - RolledBack
                             - Cancelled
                             type: string
                           reason:

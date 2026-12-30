@@ -19,7 +19,6 @@ import (
 	"github.com/kubebao/openbao-operator/internal/adapter/kube"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	"github.com/kubebao/openbao-operator/internal/platform/logging"
-	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
 	portbackup "github.com/kubebao/openbao-operator/internal/port/backup"
 	"github.com/kubebao/openbao-operator/internal/port/security"
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
@@ -115,8 +114,7 @@ func clearBackupFailure(status *openbaov1alpha1.BackupStatus) {
 }
 
 func backupTargetStatefulSetName(cluster *openbaov1alpha1.OpenBaoCluster) string {
-	voters := portworkload.RecordedVoterTopology(cluster)
-	return resourceidentity.VoterStatefulSetName(cluster, voters.ActiveRevision)
+	return portworkload.StableVoterStatefulSetName(cluster)
 }
 
 // ensureBackupJob reports whether the Job was created or is still running.

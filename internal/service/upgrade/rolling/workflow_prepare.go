@@ -243,8 +243,8 @@ func (m *Manager) startUpgradeExecutionIfNeeded(
 		return err
 	}
 
-	metricsFor(cluster).IncrementTotal(rollingStrategy)
-	logging.LogAuditEvent(logger, logging.EventUpgradeStarted, upgrade.UpgradeStartedAuditFields(cluster, rollingStrategy, fromVersion, toVersion))
+	metricsFor(cluster).IncrementTotal()
+	logging.LogAuditEvent(logger, logging.EventUpgradeStarted, upgrade.UpgradeStartedAuditFields(cluster, fromVersion, toVersion))
 	m.emitNormalEvent(cluster, upgrade.ReasonUpgradeStarted, upgrade.MessageUpgradeStarted, fromVersion, toVersion)
 	logger.Info("Upgrade initialized", "partition", replicas)
 	return nil

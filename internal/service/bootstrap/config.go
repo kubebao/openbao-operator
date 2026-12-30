@@ -116,18 +116,15 @@ func (m *Manager) unsealKeyMayBeInUse(ctx context.Context, cluster *openbaov1alp
 	if _, completed, err := m.SelfInitState(ctx, cluster); err != nil || completed {
 		return completed, err
 	}
-	voter := resourceidentity.VoterStatefulSetName(cluster, portworkload.ResolveVoterTopology(cluster).ActiveRevision)
+	voter := portworkload.StableVoterStatefulSetName(cluster)
 	if voters, err := m.statefulSetMetadata(ctx, cluster.Namespace, voter); err != nil || voters != nil {
 		return voters != nil, err
 	}
-	for _, name := range portworkload.SurvivingPoolNames(cluster) {
-		pool, err := m.statefulSetMetadata(ctx, cluster.Namespace, name)
-		if err != nil {
-			return false, err
-		}
-		if pool == nil {
-			continue
-		}
+	pool, err := m.statefulSetMetadata(ctx, cluster.Namespace, resourceidentity.ReadReplicaStatefulSetName(cluster))
+	if err != nil {
+		return false, err
+	}
+	if pool != nil {
 		recorded, err := resourceownership.RecordsClusterHistory(pool, cluster)
 		if err != nil {
 			return false, fmt.Errorf("%w: %w", portopenbao.ErrStaticUnsealSourceUnverified, err)

@@ -65,17 +65,6 @@ var (
 		[]string{"namespace", "name", "strategy"},
 	)
 
-	// upgradeRollbackTotalCounter tracks rollbacks triggered during upgrades.
-	upgradeRollbackTotalCounter = prometheus.NewCounterVec(
-		prometheus.CounterOpts{
-			Namespace: "openbao",
-			Subsystem: "upgrade",
-			Name:      "rollback_total",
-			Help:      "Total number of upgrade rollbacks triggered",
-		},
-		[]string{"namespace", "name", "strategy"},
-	)
-
 	// upgradeDurationHistogram tracks the total duration of upgrades.
 	upgradeDurationHistogram = prometheus.NewHistogramVec(
 		prometheus.HistogramOpts{
@@ -174,7 +163,6 @@ func init() {
 		upgradeTotalCounter,
 		upgradeSuccessTotalCounter,
 		upgradeFailureTotalCounter,
-		upgradeRollbackTotalCounter,
 		upgradeDurationHistogram,
 		upgradePodDurationHistogram,
 		upgradeStepDownCounter,
@@ -206,23 +194,18 @@ func (m *Metrics) SetStatus(status UpgradeStatus) {
 }
 
 // IncrementTotal increments the total upgrades initiated counter.
-func (m *Metrics) IncrementTotal(strategy string) {
-	upgradeTotalCounter.WithLabelValues(m.namespace, m.name, strategy).Inc()
+func (m *Metrics) IncrementTotal() {
+	upgradeTotalCounter.WithLabelValues(m.namespace, m.name, rollingStrategy).Inc()
 }
 
 // IncrementSuccess increments the successful upgrades counter.
-func (m *Metrics) IncrementSuccess(strategy string) {
-	upgradeSuccessTotalCounter.WithLabelValues(m.namespace, m.name, strategy).Inc()
+func (m *Metrics) IncrementSuccess() {
+	upgradeSuccessTotalCounter.WithLabelValues(m.namespace, m.name, rollingStrategy).Inc()
 }
 
 // IncrementFailure increments the failed upgrades counter.
-func (m *Metrics) IncrementFailure(strategy string) {
-	upgradeFailureTotalCounter.WithLabelValues(m.namespace, m.name, strategy).Inc()
-}
-
-// IncrementRollback increments the rollbacks triggered counter.
-func (m *Metrics) IncrementRollback(strategy string) {
-	upgradeRollbackTotalCounter.WithLabelValues(m.namespace, m.name, strategy).Inc()
+func (m *Metrics) IncrementFailure() {
+	upgradeFailureTotalCounter.WithLabelValues(m.namespace, m.name, rollingStrategy).Inc()
 }
 
 // RecordDuration records the total duration of an upgrade.
@@ -318,12 +301,10 @@ func (m *Metrics) SetPartition(partition int32) {
 // Clear resets all metrics for this cluster (used on deletion).
 func (m *Metrics) Clear() {
 	upgradeStatusGauge.DeleteLabelValues(m.namespace, m.name)
-	for _, strategy := range []string{"RollingUpdate", "BlueGreen"} {
-		upgradeTotalCounter.DeleteLabelValues(m.namespace, m.name, strategy)
-		upgradeSuccessTotalCounter.DeleteLabelValues(m.namespace, m.name, strategy)
-		upgradeFailureTotalCounter.DeleteLabelValues(m.namespace, m.name, strategy)
-		upgradeRollbackTotalCounter.DeleteLabelValues(m.namespace, m.name, strategy)
-	}
+	upgradeTotalCounter.DeleteLabelValues(m.namespace, m.name, rollingStrategy)
+	upgradeSuccessTotalCounter.DeleteLabelValues(m.namespace, m.name, rollingStrategy)
+	upgradeFailureTotalCounter.DeleteLabelValues(m.namespace, m.name, rollingStrategy)
+
 	upgradeInProgressGauge.DeleteLabelValues(m.namespace, m.name)
 	upgradePodsCompletedGauge.DeleteLabelValues(m.namespace, m.name)
 	upgradeTotalPodsGauge.DeleteLabelValues(m.namespace, m.name)

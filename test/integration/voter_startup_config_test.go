@@ -299,37 +299,3 @@ func TestVoterRepairSourceAfterFailedApply(t *testing.T) {
 	require.Equal(t, live.Spec.Template, f.reconcile(t).Spec.Template)
 	require.Equal(t, sources.Data, f.voterConfig(t).Data)
 }
-
-func TestOnDeleteVoterSourceRetirement(t *testing.T) {
-	f := newVoterScaleDownFixture(t, 3)
-	updateClusterStatus(t, f.cluster, func(status *api.OpenBaoClusterStatus) {
-		status.Phase = api.ClusterPhaseRunning
-		status.ReadyReplicas = f.cluster.Spec.Replicas
-		status.AcceptedUpgradeStrategy = api.UpdateStrategyRollingUpdate
-		status.Conditions = []metav1.Condition{{Type: "Available", Status: metav1.ConditionTrue, Reason: "Ready",
-			LastTransitionTime: metav1.Now()}}
-	})
-	require.NoError(t, k8sClient.Get(ctx, client.ObjectKeyFromObject(f.cluster), f.cluster))
-	f.cluster.Spec.Upgrade = &api.UpgradeConfig{Strategy: api.UpdateStrategyBlueGreen}
-	f.cluster.Spec.Configuration = &api.OpenBaoConfiguration{LogLevel: "debug"}
-	require.NoError(t, k8sClient.Update(ctx, f.cluster))
-	updateClusterStatus(t, f.cluster, func(status *api.OpenBaoClusterStatus) {
-		// Match the idle transition from RollingUpdate. The empty revision
-		// keeps the original name even before the first OnDelete replacement.
-		status.AcceptedUpgradeStrategy = api.UpdateStrategyBlueGreen
-		status.SetServingVoters(&api.VoterPoolIdentity{ControllerRevision: f.original.Status.CurrentRevision})
-		status.BlueGreen = &api.BlueGreenStatus{Phase: api.PhaseIdle, BlueControllerRevision: f.original.Status.CurrentRevision}
-	})
-	sts := f.reconcile(t)
-	require.Equal(t, appsv1.OnDeleteStatefulSetStrategyType, sts.Spec.UpdateStrategy.Type)
-	staged := f.voterConfig(t)
-	require.Len(t, staged.Data, 2)
-	accepted := voterStartupSource(t, sts, staged)
-
-	// OnDelete leaves currentRevision behind even after every replacement.
-	reportVoterRollout(t, f.original, sts, 0, scaleDownInitialVersion)
-	f.reconcile(t)
-	retired := f.voterConfig(t)
-	require.Len(t, retired.Data, 1)
-	require.Equal(t, accepted, voterStartupSource(t, sts, retired))
-}

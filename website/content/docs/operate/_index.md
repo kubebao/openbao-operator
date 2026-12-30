@@ -48,7 +48,7 @@ Start with [Review production readiness](production-readiness/) before a cluster
 | Find the cause of a degraded service | [Troubleshoot a cluster](troubleshoot/) |
 | Repair leadership or quorum | [Recover from no leader](recover-no-leader/) |
 | Repair a sealed cluster | [Recover a sealed cluster](recover-sealed/) |
-| Continue after a failed blue-green rollback | [Recover a failed rollback](recover-failed-rollback/) |
+| Resolve an unfinished rollback before upgrading the operator | [Resolve a legacy BlueGreen rollback](recover-failed-rollback/) |
 | Finish a restore that ended `Unknown` | [Recover an uncertain restore](restore/recover-uncertain/) |
 
 ## Start every incident with status

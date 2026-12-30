@@ -1,8 +1,6 @@
 package workload
 
 import (
-	appsv1 "k8s.io/api/apps/v1"
-
 	api "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
@@ -21,30 +19,16 @@ func ACMEChallengeRequired(c *api.OpenBaoCluster) bool {
 	return tls.Enabled && tls.Mode == api.TLSModeACME && tls.ACME != nil
 }
 
-// RevisionService is an endpoint that must follow a BlueGreen promotion.
-// An optional Service still needs to drain if it selects the previous voters.
+// RevisionService identifies an endpoint to check before accepting a handoff.
 type RevisionService struct {
 	Name     string
 	Required bool
 }
 
-// RevisionServices lists the endpoints shared by both revisions.
+// RevisionServices lists the endpoints that must select the serving voters.
 func RevisionServices(c *api.OpenBaoCluster) [2]RevisionService {
 	return [2]RevisionService{
 		{resourceidentity.PublicServiceName(c), PublicServiceRequired(c)},
 		{resourceidentity.ACMEServiceName(c), ACMEChallengeRequired(c)},
 	}
-}
-
-// ServiceSelector selects only the serving revision while two voter pools can coexist.
-func (v VoterTopology) ServiceSelector(c *api.OpenBaoCluster) map[string]string {
-	selector := resourceidentity.ServicePodSelector(c)
-	if v.BlueGreen {
-		if v.ActiveRevision != "" {
-			selector[constants.LabelOpenBaoRevision] = v.ActiveRevision
-		} else if v.ControllerRevision != "" {
-			selector[appsv1.ControllerRevisionHashLabelKey] = v.ControllerRevision
-		}
-	}
-	return selector
 }

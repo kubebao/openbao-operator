@@ -23,15 +23,15 @@ func TestUpgradeAuditFields(t *testing.T) {
 		},
 	}
 
-	started := UpgradeStartedAuditFields(cluster, "rolling", testFromVersion, testToVersion)
+	started := UpgradeStartedAuditFields(cluster, testFromVersion, testToVersion)
 	if started["cluster_namespace"] != "default" {
 		t.Fatalf("cluster_namespace=%q, want default", started["cluster_namespace"])
 	}
 	if started["cluster_name"] != "upgrade-cluster" {
 		t.Fatalf("cluster_name=%q, want upgrade-cluster", started["cluster_name"])
 	}
-	if started["strategy"] != "rolling" {
-		t.Fatalf("strategy=%q, want rolling", started["strategy"])
+	if started["strategy"] != "RollingUpdate" {
+		t.Fatalf("strategy=%q, want RollingUpdate", started["strategy"])
 	}
 	if started["from_version"] != testFromVersion {
 		t.Fatalf("from_version=%q, want %s", started["from_version"], testFromVersion)
@@ -40,11 +40,11 @@ func TestUpgradeAuditFields(t *testing.T) {
 		t.Fatalf("to_version=%q, want %s", started["to_version"], testToVersion)
 	}
 
-	completed := UpgradeCompletedAuditFields(cluster, "bluegreen", testToVersion)
+	completed := UpgradeCompletedAuditFields(cluster, testToVersion)
 	if completed["version"] != testToVersion {
 		t.Fatalf("version=%q, want %s", completed["version"], testToVersion)
 	}
-	if completed["strategy"] != "bluegreen" {
-		t.Fatalf("strategy=%q, want bluegreen", completed["strategy"])
+	if completed["strategy"] != "RollingUpdate" {
+		t.Fatalf("strategy=%q, want RollingUpdate", completed["strategy"])
 	}
 }

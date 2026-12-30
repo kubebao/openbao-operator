@@ -46,11 +46,10 @@ func nextPodNeedingFSResizeRestart(
 	cluster *openbaov1alpha1.OpenBaoCluster,
 	claims []dataClaim,
 ) (*resizeRestartTarget, error) {
-	voters := portworkload.ResolveVoterTopology(cluster)
 	slices.SortFunc(claims, compareResizeOrder)
 	var followerCandidate, leaderCandidate *resizeRestartTarget
 	for _, candidate := range claims {
-		target, err := resizeCandidate(ctx, reader, cluster, voters, candidate)
+		target, err := resizeCandidate(ctx, reader, cluster, candidate)
 		if err != nil {
 			if operatorerrors.IsTransientKubernetesAPI(err) || apierrors.IsConflict(err) {
 				return nil, operatorerrors.WrapTransientKubernetesAPI(err)
@@ -88,7 +87,6 @@ func resizeCandidate(
 	ctx context.Context,
 	reader client.Reader,
 	cluster *openbaov1alpha1.OpenBaoCluster,
-	voters portworkload.VoterTopology,
 	candidate dataClaim,
 ) (*resizeRestartTarget, error) {
 	candidatePodName := strings.TrimPrefix(candidate.pvc.Name, constants.VolumeData+"-")
@@ -100,17 +98,14 @@ func resizeCandidate(
 		return nil, fmt.Errorf("failed to get pod %s/%s for filesystem resize restart: %w", cluster.Namespace, candidatePodName, err)
 	}
 
-	if voters.BlueGreen && voters.ActiveRevision != "" {
-		if gotRev := strings.TrimSpace(pod.Labels[labelOpenBaoRevision]); gotRev != voters.ActiveRevision {
-			return nil, nil
-		}
-	}
-
 	owner, err := verifyResizeRestartTarget(ctx, reader, cluster, pod, candidate.pvc.Name)
 	if err != nil {
 		return nil, err
 	}
 	if owner == nil || (owner.Name != portworkload.StableVoterStatefulSetName(cluster) && owner.Name != resourceidentity.ReadReplicaStatefulSetName(cluster)) {
+		return nil, nil
+	}
+	if owner.Name == portworkload.StableVoterStatefulSetName(cluster) && pod.Labels[labelOpenBaoRevision] != portworkload.StableVoterRevision(cluster) {
 		return nil, nil
 	}
 	return &resizeRestartTarget{pod: pod, owner: owner, claim: candidate.pvc}, nil
@@ -232,5 +227,5 @@ func resizeRestartBlocked(cluster *openbaov1alpha1.OpenBaoCluster) bool {
 		return true
 	}
 	return cluster.Status.Upgrade != nil || cluster.Status.Phase == openbaov1alpha1.ClusterPhaseUpgrading ||
-		(cluster.Status.BlueGreen != nil && cluster.Status.BlueGreen.Phase != "" && cluster.Status.BlueGreen.Phase != openbaov1alpha1.PhaseIdle)
+		!portworkload.ServingPoolKnown(cluster)
 }

@@ -171,6 +171,20 @@ def maps_path:
   .spec.unseal | .type == "pkcs11" and .credentialsSecretRef != null
     and any(.pkcs11.runtime | (.env, .fileEnv)[]?; .name == "PATH");
 
+# Record the decision, never request tokens or the candidate configuration.
+# Only the live check can confirm the voters, revision and Service selectors.
+def rolling:
+  .spec.upgrade as $u | .status.blueGreen as $b
+  | if any($u.strategy, .status.acceptedUpgradeStrategy; isset and . != "RollingUpdate")
+      or ($b != null and .status.acceptedUpgradeStrategy != "RollingUpdate") then "switch"
+    elif $u.blueGreen != null or any($u.requests.promote, $u.requests.rollback; isset) then "remove"
+    elif $b == null then "original"
+    elif $b.phase != "Idle" or any($b.operationID, $b.greenImage, $b.greenRevision, $b.greenVersion,
+      $b.lastJobFailure, $b.startTime, $b.rollbackStartTime; isset) or $b.validationHook != null
+      or any($b.greenReplicas, $b.jobFailureCount; . != null and . != 0) or $b.manualPromotionRequired == true
+      then "finish"
+    else "retained" end;
+
 def cluster:
   audit + {
     mapsPath: maps_path,
@@ -186,6 +200,7 @@ def cluster:
     phase: (.status.phase | known(["Initializing", "Running", "Upgrading", "BackingUp", "Failed"])),
     lock: (.status.operationLock.operation | known(["Upgrade", "Backup", "Restore"])),
     upgrade: (.status.upgrade | isset),
+    rolling: rolling,
     blueGreen: (.status.blueGreen.phase | known(["Idle", "DeployingGreen", "JoiningMesh", "Syncing", "Promoting",
       "DemotingBlue", "Cleanup", "RestoringReadReplicas", "RollingBack", "RollbackCleanup"])),
     breakGlass: (.status.breakGlass.active == true),
@@ -240,6 +255,7 @@ def statefulset($clusters):
     sameRevision: ((.status.currentRevision | isset) and .status.currentRevision == .status.updateRevision),
     strategy: (.spec.updateStrategy.type | known(["RollingUpdate", "OnDelete"])),
     partition: (.spec.updateStrategy.rollingUpdate.partition // 0 | count),
+    deferred: (.metadata.annotations["openbao.org/voter-rollout-template"] | type == "string" and test("\\Adeferred:[0-9a-f]{64}\\z")),
     auditMountOutside: any(audit_containers | .volumeMounts[] | select(.name == "audit-file-storage") | .mountPath;
       (audit_mount and . == clean) | not),
     auditMounted: any(audit_containers; .name == "openbao"),

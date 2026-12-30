@@ -86,7 +86,7 @@ func healthy() installation {
 			"metadata": object{"namespace": "team", "name": "bao", "uid": clusterUID, "generation": 2},
 			"spec":     object{"version": "2.6.5", "replicas": 3, "tls": object{"enabled": true, "mode": "OperatorManaged"}},
 			"status": object{"observedGeneration": 2, "initialized": true, "phase": "Running", "currentVersion": "2.6.5",
-				"blueGreen": object{"phase": "Idle"}},
+				"acceptedUpgradeStrategy": "RollingUpdate", "blueGreen": object{"phase": "Idle"}},
 		}},
 		restores: {}, jobs: {},
 		tenants: {object{"metadata": object{"namespace": "openbao-operator-system", "name": "team"},
@@ -489,6 +489,17 @@ func TestFindings(t *testing.T) {
 			"[blocker] operations: team/bao: status.upgrade is set."},
 		"pending version": {status("currentVersion", "2.6.4"),
 			"[blocker] operations: team/bao: The current version differs"},
+		"old strategy": {spec("upgrade", object{"strategy": "BlueGreen"}),
+			"[blocker] operations: team/bao: Switch to RollingUpdate"},
+		"unverified switch": {status("acceptedUpgradeStrategy", "BlueGreen"),
+			"[blocker] operations: team/bao: Switch to RollingUpdate"},
+		"unacknowledged pool": {status("acceptedUpgradeStrategy", nil),
+			"[blocker] operations: team/bao: Switch to RollingUpdate"},
+		"retired configuration": {spec("upgrade", object{"blueGreen": object{}}), "[blocker] operations: team/bao: Remove"},
+		"promotion token": {spec("upgrade", object{"requests": object{"promote": canary}}),
+			"[blocker] operations: team/bao: Remove"},
+		"withdrawn request": {status("blueGreen", object{"phase": "Idle", "greenRevision": canary}),
+			"[blocker] operations: team/bao: Complete"},
 		"blue-green": {status("blueGreen", object{"phase": "Syncing"}),
 			"[blocker] operations: team/bao: A blue-green upgrade is in phase Syncing."},
 		"break glass": {status("breakGlass", object{"active": true}), "[blocker] operations: team/bao: Break glass"},
@@ -502,6 +513,13 @@ func TestFindings(t *testing.T) {
 		"uncertain restore": {restore(object{"phase": "Unknown"}), "[blocker] operations: team/again: The restore outcome"},
 		"restore cleanup": {restore(object{"phase": "Failed", "target": object{"cleanup": "Pending"}}),
 			"[review] operations: team/again:"},
+		"retained voter hold": {func(i installation) {
+			annotations := within(i.at(sets, "metadata"), "annotations")
+			annotations["openbao.org/voter-rollout-template"] = "deferred:" + strings.Repeat("a", 64)
+			i.at(sets, "spec")["updateStrategy"] = object{"type": "RollingUpdate", "rollingUpdate": object{"partition": 3}}
+			counts := i.at(sets, "status")
+			counts["updatedReplicas"], counts["currentReplicas"], counts["updateRevision"] = 0, 3, "bao-2"
+		}, "[review] operations: team/bao: Verify the retained voters"},
 		"held partition": {set("spec", "updateStrategy",
 			object{"type": "RollingUpdate", "rollingUpdate": object{"partition": 3}}),
 			"[blocker] operations: team/bao: The rollout is held at partition 3."},
@@ -1334,6 +1352,9 @@ func TestStatefulSetPodCount(t *testing.T) {
 			} {
 				t.Run(name+" "+strategy+" "+title, func(t *testing.T) {
 					t.Parallel()
+					if strategy == "OnDelete" && name == "bao" {
+						test.want = append(test.want, blocker+"Verify the switch to RollingUpdate on a compatible release.")
+					}
 					check(t, pool(name, wanted, strategy, test.status), test.want...)
 				})
 			}

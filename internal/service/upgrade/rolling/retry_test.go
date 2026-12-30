@@ -112,7 +112,7 @@ func TestRetryRequestPending_TableDriven(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			if got := upgrade.PendingRequests(tt.cluster).Retry != ""; got != tt.want {
+			if got := upgrade.PendingRetry(tt.cluster) != ""; got != tt.want {
 				t.Fatalf("pending retry=%v, want %v", got, tt.want)
 			}
 		})
@@ -313,7 +313,7 @@ func TestPrepareFailedUpgradeRetry_WaitsForStatefulSetTemplateToMatchRetryTarget
 
 	mgr := &Manager{client: k8sClient, scheme: scheme}
 
-	err := mgr.prepareFailedUpgradeRetry(context.Background(), logr.Discard(), cluster, upgrade.Requests(cluster).Retry)
+	err := mgr.prepareFailedUpgradeRetry(context.Background(), logr.Discard(), cluster, upgrade.RetryRequest(cluster))
 	if err == nil {
 		t.Fatal("prepareFailedUpgradeRetry() error=nil, want transient retry wait")
 	}
@@ -456,9 +456,9 @@ func TestPrepareFailedUpgradeRetry_DeletesStaleCompletedPod(t *testing.T) {
 		voterRolloutGuard: renderingRetryGuard{},
 	}
 
-	err := manager.prepareFailedUpgradeRetry(context.Background(), logr.Discard(), cluster, upgrade.Requests(cluster).Retry)
+	err := manager.prepareFailedUpgradeRetry(context.Background(), logr.Discard(), cluster, upgrade.RetryRequest(cluster))
 	require.ErrorIs(t, err, operatorerrors.ErrTransientKubernetesAPI)
-	require.NotEmpty(t, upgrade.PendingRequests(cluster).Retry)
+	require.NotEmpty(t, upgrade.PendingRetry(cluster))
 
 	remainingTargetPod := &corev1.Pod{}
 	if err := k8sClient.Get(context.Background(), types.NamespacedName{Name: currentTargetPod.Name, Namespace: cluster.Namespace}, remainingTargetPod); err != nil {
@@ -584,7 +584,7 @@ func TestPrepareFailedUpgradeRetry_SuccessClearsFailureAndRemovesRetrySignal(t *
 				t.Fatalf("targetOrdinal=%d, want 1", targetOrdinal)
 			}
 
-			jobName := upgrade.ExecutorJobName(cluster.Name, upgrade.ExecutorActionRollingStepDownLeader, targetPod, "", "")
+			jobName := upgrade.ExecutorJobName(cluster, targetPod)
 			cluster.Status.OperationLock = heldUpgradeLock()
 			staleJob := runningStepDown(cluster, targetPod)
 			sts := &appsv1.StatefulSet{
@@ -632,12 +632,12 @@ func TestPrepareFailedUpgradeRetry_SuccessClearsFailureAndRemovesRetrySignal(t *
 				voterRolloutGuard: renderingRetryGuard{},
 			}
 
-			err := mgr.prepareFailedUpgradeRetry(context.Background(), logr.Discard(), cluster, upgrade.Requests(cluster).Retry)
+			err := mgr.prepareFailedUpgradeRetry(context.Background(), logr.Discard(), cluster, upgrade.RetryRequest(cluster))
 			require.ErrorIs(t, err, operatorerrors.ErrTransientKubernetesAPI)
-			require.NotEmpty(t, upgrade.PendingRequests(cluster).Retry)
+			require.NotEmpty(t, upgrade.PendingRetry(cluster))
 			require.NotNil(t, cluster.Status.Upgrade.Failure)
 			replacement := createRetryReplacement(t, mgr, cluster, sts, staleTargetPod)
-			err = mgr.prepareFailedUpgradeRetry(t.Context(), logr.Discard(), cluster, upgrade.Requests(cluster).Retry)
+			err = mgr.prepareFailedUpgradeRetry(t.Context(), logr.Discard(), cluster, upgrade.RetryRequest(cluster))
 			if err != nil {
 				t.Fatalf("prepareFailedUpgradeRetry() unexpected error: %v", err)
 			}

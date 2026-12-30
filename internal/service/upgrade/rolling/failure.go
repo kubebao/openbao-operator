@@ -73,11 +73,11 @@ func (m *Manager) recordUpgradeFailure(
 	metrics.SetStatus(upgrade.UpgradeStatusFailed)
 
 	if details.FirstFailure {
-		metrics.IncrementFailure(rollingStrategy)
+		metrics.IncrementFailure()
 		logging.LogAuditEvent(logger, logging.EventUpgradeFailed, map[string]string{
 			"cluster_namespace": cluster.Namespace,
 			"cluster_name":      cluster.Name,
-			"strategy":          rollingStrategy,
+			"strategy":          string(openbaov1alpha1.UpdateStrategyRollingUpdate),
 			"reason":            details.Reason,
 		})
 		m.emitWarningEvent(cluster, details.Reason, upgrade.MessageUpgradeFailed, details.Message)

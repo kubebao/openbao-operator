@@ -75,8 +75,9 @@ Edge packages populate these values and the manager digest from the verified can
 
 ## Upgrade
 
-Follow [Upgrade the operator](https://docs.kubebao.org/docs/get-started/install/#upgrade-the-operator)
-to update CRDs and review OpenBao policy changes before upgrading the controller.
+[Check the live installation](https://docs.kubebao.org/docs/operate/upgrade-operator/#check-the-live-installation)
+before applying CRDs. Finish any BlueGreen operation and switch to RollingUpdate on a compatible release first.
+The Helm pre-upgrade Job repeats the check with the controller ServiceAccount. Keep hooks enabled.
 
 ## Uninstall
 

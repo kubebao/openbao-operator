@@ -141,8 +141,7 @@ _Appears in:_
 | `fromVersion` _string_ | FromVersion is the installed version at the start of this attempt. |  |  |
 | `targetVersion` _string_ | TargetVersion is the accepted version, even if spec.version changes. |  |  |
 | `startedAt` _[Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.35/#time-v1-meta)_ | StartedAt records the start of this attempt when known. |  | Optional: \{\} <br /> |
-| `stage` _[UpgradeStage](#upgradestage)_ | Stage identifies the work in progress. AwaitingPromotion means the<br />controller completed the synchronization checks and requested approval. |  | Enum: [Preparing UpdatingVoters Syncing AwaitingPromotion Promoting Cleanup RollingBack] <br /> |
-| `promotion` _[PromotionOffer](#promotionoffer)_ | Promotion is present while this attempt can accept a promotion decision. |  | Optional: \{\} <br /> |
+| `stage` _[UpgradeStage](#upgradestage)_ | Stage identifies the work in progress. |  | Enum: [Preparing UpdatingVoters] <br /> |
 
 
 #### AdminOpsControllerStatus
@@ -233,7 +232,7 @@ _Appears in:_
 
 
 
-AutoRollbackConfig defines conditions that trigger automatic rollback.
+AutoRollbackConfig preserves legacy BlueGreen rollback settings.
 
 
 
@@ -552,41 +551,11 @@ _Appears in:_
 | `insecureSkipVerify` _boolean_ | InsecureSkipVerify allows skipping TLS verification (useful for MinIO/LocalStack/Azurite with self-signed certs).<br />This applies to all providers that support TLS.<br />Hardened clusters reject insecureSkipVerify. |  | Optional: \{\} <br /> |
 
 
-#### BlueGreenCommitment
-
-
-
-BlueGreenCommitment records the installation and protection requirements
-accepted for one upgrade. An operator restart must not weaken them.
-
-
-
-_Appears in:_
-- [BlueGreenStatus](#bluegreenstatus)
-
-| Field | Description | Default | Validation |
-| --- | --- | --- | --- |
-| `blueUID` _[UID](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.35/#uid-types-pkg)_ | BlueUID identifies the source StatefulSet. |  |  |
-| `greenUID` _[UID](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.35/#uid-types-pkg)_ | GreenUID identifies the admitted candidate StatefulSet. |  | Optional: \{\} <br /> |
-| `targetHash` _string_ | TargetHash binds the target workload to this attempt. |  |  |
-| `greenTemplateHash` _string_ | GreenTemplateHash fixes the stored Green template at first adoption. |  | Optional: \{\} <br /> |
-| `greenControllerRevision` _string_ | GreenControllerRevision identifies the candidate that completed validation. |  | Optional: \{\} <br /> |
-| `syncBinding` _string_ | SyncBinding identifies the candidate that the synchronization Job checks. |  | Optional: \{\} <br /> |
-| `bluePeersRemoved` _boolean_ | BluePeersRemoved records successful peer removal before cleanup deletes Blue. |  | Optional: \{\} <br /> |
-| `hookSpecHash` _string_ | HookSpecHash identifies the accepted validation requirements. |  | Optional: \{\} <br /> |
-| `minSyncDuration` _string_ | MinSyncDuration is the shortest accepted synchronization interval. |  | Optional: \{\} <br /> |
-| `snapshotRequired` _boolean_ | SnapshotRequired records whether the attempt needs a backup before it can proceed. |  |  |
-| `rollbackOnJobFailure` _boolean_ | RollbackOnJobFailure permits automatic rollback after repeated Job failures. |  |  |
-| `rollbackOnValidationFailure` _boolean_ | RollbackOnValidationFailure permits automatic rollback after failed validation. |  |  |
-| `maxJobFailures` _integer_ | MaxJobFailures limits consecutive executor failures. |  |  |
-| `promotion` _[BlueGreenPromotion](#bluegreenpromotion)_ | Promotion records the current decision and its validation evidence. |  | Optional: \{\} <br /> |
-
-
 #### BlueGreenConfig
 
 
 
-BlueGreenConfig configures the behavior when Type is BlueGreen.
+BlueGreenConfig preserves retired settings so the upgrade check can detect them.
 
 
 
@@ -595,8 +564,8 @@ _Appears in:_
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
-| `autoPromote` _boolean_ | AutoPromote permits automatic promotion after Green passes validation.<br />Set it to false before starting an upgrade to require manual approval.<br />The operator can add this requirement before it accepts a promotion.<br />Setting it back to true does not waive an accepted requirement. | true |  |
-| `verification` _[VerificationConfig](#verificationconfig)_ | VerificationConfig allows defining custom health checks before promotion. |  | Optional: \{\} <br /> |
+| `autoPromote` _boolean_ | AutoPromote records the previous promotion setting. | true |  |
+| `verification` _[VerificationConfig](#verificationconfig)_ | VerificationConfig preserves legacy BlueGreen checks for existing objects. |  | Optional: \{\} <br /> |
 | `maxJobFailures` _integer_ | MaxJobFailures is the maximum consecutive job failures before aborting/rolling back.<br />Defaults to 5 if not specified. | 5 | Minimum: 1 <br />Optional: \{\} <br /> |
 | `preUpgradeSnapshot` _boolean_ | PreUpgradeSnapshot triggers a backup at the start of an upgrade.<br />Creates a recovery point before any changes are made.<br />Requires spec.backup to be configured. |  | Optional: \{\} <br /> |
 | `autoRollback` _[AutoRollbackConfig](#autorollbackconfig)_ | AutoRollback configures automatic rollback behavior. |  | Optional: \{\} <br /> |
@@ -628,29 +597,12 @@ _Appears in:_
 | `RollbackCleanup` | PhaseRollbackCleanup indicates Green StatefulSet is being deleted after rollback.<br /> |
 
 
-#### BlueGreenPromotion
-
-
-
-BlueGreenPromotion binds one offer to the candidate that the operator validated.
-
-
-
-_Appears in:_
-- [BlueGreenCommitment](#bluegreencommitment)
-
-| Field | Description | Default | Validation |
-| --- | --- | --- | --- |
-| `id` _string_ | ID identifies this opportunity to approve a promotion. |  |  |
-| `binding` _string_ | Binding identifies the attempt, candidate and checks that support this offer. |  |  |
-| `accepted` _boolean_ | Accepted records that the operator accepted the matching answer. |  |  |
-
-
 #### BlueGreenStatus
 
 
 
-BlueGreenStatus tracks the lifecycle of the "Green" revision during blue/green upgrades.
+BlueGreenStatus preserves the last handoff from an earlier operator.
+A completed switch can retain an idle record that identifies the serving voters.
 
 
 
@@ -659,7 +611,6 @@ _Appears in:_
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
-| `commitment` _[BlueGreenCommitment](#bluegreencommitment)_ | Commitment identifies the accepted attempt. Older attempts can lack this record. |  | Optional: \{\} <br /> |
 | `phase` _[BlueGreenPhase](#bluegreenphase)_ | Phase is the current phase of the blue/green upgrade. |  | Enum: [Idle DeployingGreen JoiningMesh Syncing Promoting DemotingBlue Cleanup RestoringReadReplicas RollingBack RollbackCleanup] <br /> |
 | `operationID` _string_ | OperationID identifies the current blue/green upgrade attempt. |  | Optional: \{\} <br /> |
 | `blueRevision` _string_ | BlueRevision is the hash/name of the currently active cluster. |  |  |
@@ -805,7 +756,6 @@ _Appears in:_
 | --- | --- | --- | --- |
 | `servingVoters` _[VoterPoolIdentity](#voterpoolidentity)_ | ServingVoters retains the serving pool across operations and strategy changes. |  | Optional: \{\} <br /> |
 | `installation` _[InstallationState](#installationstate)_ | Installation records the commitments needed to repair lost resources. |  | Optional: \{\} <br /> |
-| `rolledBackRevision` _string_ | RolledBackRevision prevents another attempt at the discarded Green<br />target until the request changes or an administrator requests a retry. |  | Pattern: `^[a-f0-9]\{16\}$` <br />Optional: \{\} <br /> |
 | `rolling` _[RollingPreparation](#rollingpreparation)_ | Rolling records the accepted workload and any pending recovery point. |  | Optional: \{\} <br /> |
 | `backup` _[BackupOperationState](#backupoperationstate)_ | Backup identifies the Job reserved by the current backup owner. |  | Optional: \{\} <br /> |
 
@@ -843,7 +793,7 @@ _Appears in:_
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
-| `upgrade` _[UpgradeReport](#upgradereport)_ | Upgrade covers rolling and BlueGreen upgrades on this cluster. |  | Optional: \{\} <br /> |
+| `upgrade` _[UpgradeReport](#upgradereport)_ | Upgrade reports rolling upgrades on this cluster. |  | Optional: \{\} <br /> |
 
 
 #### ClusterPhase
@@ -1524,7 +1474,7 @@ _Appears in:_
 | `upgrade` _[UpgradeConfig](#upgradeconfig)_ | Upgrade configures upgrade operations.<br />Built-in upgrade executor Jobs authenticate with JWT auth using the<br />upgrade ServiceAccount (&lt;cluster-name&gt;-upgrade-serviceaccount). If<br />spec.selfInit.oidc.enabled is true during initial SelfInit bootstrap and<br />spec.upgrade.jwtAuthRole is empty, the operator creates the default<br />"openbao-operator-upgrade" role. Already-initialized clusters must keep<br />that role or configure spec.upgrade.jwtAuthRole explicitly.<br />Pre-upgrade snapshots use spec.backup configuration and backup<br />authentication rather than spec.upgrade credentials. |  | Optional: \{\} <br /> |
 | `unseal` _[UnsealConfig](#unsealconfig)_ | Unseal defines the auto-unseal configuration.<br />If omitted, defaults to "static" mode managed by the operator. |  | Optional: \{\} <br /> |
 | `imageVerification` _[ImageVerificationConfig](#imageverificationconfig)_ | ImageVerification configures supply chain security checks. |  | Optional: \{\} <br /> |
-| `operatorImageVerification` _[ImageVerificationConfig](#imageverificationconfig)_ | OperatorImageVerification configures supply chain security checks for operator-managed helper images<br />(init container and backup/upgrade/restore executors) and custom BlueGreen validation-hook images.<br />Helper images are typically signed by the operator project (e.g., kubebao/openbao-operator)<br />rather than the OpenBao upstream project.<br />If omitted, helper image verification does not fall back to ImageVerification.<br />In Development, omitted means disabled. In Hardened, omitted means enabled. |  | Optional: \{\} <br /> |
+| `operatorImageVerification` _[ImageVerificationConfig](#imageverificationconfig)_ | OperatorImageVerification configures supply chain security checks for operator-managed helper images<br />(init container and backup, upgrade and restore executors).<br />Helper images are typically signed by the operator project (e.g., kubebao/openbao-operator)<br />rather than the OpenBao upstream project.<br />If omitted, helper image verification does not fall back to ImageVerification.<br />In Development, omitted means disabled. In Hardened, omitted means enabled. |  | Optional: \{\} <br /> |
 | `workloadHardening` _[WorkloadHardeningConfig](#workloadhardeningconfig)_ | WorkloadHardening configures opt-in workload hardening features. |  | Optional: \{\} <br /> |
 | `securityContext` _[PodSecurityContext](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.35/#podsecuritycontext-v1-core)_ | SecurityContext allows specifying the PodSecurityContext for the OpenBao Pods.<br />If set, these values override the default security context generated by the operator.<br />This is useful for OpenShift (SCC) compatibility or custom security requirements. |  | Optional: \{\} <br /> |
 | `profile` _[Profile](#profile)_ | Profile defines the security posture for this cluster.<br />When set to "Hardened", the operator enforces strict security requirements:<br />- TLS must use External or ACME trust, with no TLS disablement or skip-verify paths<br />- Unseal must use external KMS (no static unseal)<br />- SelfInit must be enabled (no root token)<br />- Network additions must be explicit and least-privilege<br />- Backup/restore storage identity must be explicit<br />- Dangerous runtime flags and backend HTTP are rejected<br />When set to "Development", relaxed security is allowed but a security warning<br />condition is set. |  | Enum: [Hardened Development] <br /> |
@@ -1559,7 +1509,7 @@ _Appears in:_
 | `upgradeRequests` _[UpgradeRequestStatus](#upgraderequeststatus)_ | UpgradeRequests tracks which explicit upgrade request values have already<br />been handled so one-shot requests are edge-triggered instead of level-triggered. |  | Optional: \{\} <br /> |
 | `backup` _[BackupStatus](#backupstatus)_ | Backup tracks the state of backups for this cluster. |  | Optional: \{\} <br /> |
 | `restore` _[ClusterRestoreStatus](#clusterrestorestatus)_ | Restore retains post-restore restart status written by earlier releases.<br />It is deprecated: new restores report status on OpenBaoRestore, and the<br />operator reads this field only to preserve legacy Pod templates. |  | Optional: \{\} <br /> |
-| `blueGreen` _[BlueGreenStatus](#bluegreenstatus)_ | BlueGreen tracks the state of blue/green upgrades (if enabled). |  | Optional: \{\} <br /> |
+| `blueGreen` _[BlueGreenStatus](#bluegreenstatus)_ | BlueGreen preserves the previous operator’s voter identity. A switch to<br />RollingUpdate must finish on a compatible operator before an upgrade. |  | Optional: \{\} <br /> |
 | `controllerState` _[ClusterControllerState](#clustercontrollerstate)_ | ControllerState holds recovery checkpoints for the operator. Clients<br />use conditions and operation results to monitor the cluster. |  | Optional: \{\} <br /> |
 | `operationLock` _[OperationLockStatus](#operationlockstatus)_ | OperationLock prevents concurrent long-running operations (upgrade/backup/restore)<br />from acting on the same cluster at the same time. |  | Optional: \{\} <br /> |
 | `restoreCancellationUID` _[UID](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.35/#uid-types-pkg)_ | RestoreCancellationUID identifies the last restore request that needed a<br />separate status write to invalidate a pending lock acquisition. It does<br />not indicate lock ownership or completion of cancellation. |  | Optional: \{\} <br /> |
@@ -1840,23 +1790,6 @@ _Appears in:_
 | --- | --- |
 | `Hardened` | ProfileHardened enforces strict security requirements and rejects unsafe escape hatches.<br /> |
 | `Development` | ProfileDevelopment allows relaxed security for development/testing.<br /> |
-
-
-#### PromotionOffer
-
-
-
-PromotionOffer identifies the validated candidate that an operator can promote.
-
-
-
-_Appears in:_
-- [ActiveUpgrade](#activeupgrade)
-
-| Field | Description | Default | Validation |
-| --- | --- | --- | --- |
-| `id` _string_ | ID is the value to set in spec.upgrade.requests.promote. |  |  |
-| `greenRevision` _string_ | GreenRevision identifies the candidate that would take over. |  |  |
 
 
 #### RaftAutopilotConfig
@@ -2975,7 +2908,7 @@ _Appears in:_
 | Field | Description |
 | --- | --- |
 | `RollingUpdate` | UpdateStrategyRollingUpdate uses a rolling update strategy (default).<br /> |
-| `BlueGreen` | UpdateStrategyBlueGreen uses a blue/green deployment strategy.<br /> |
+| `BlueGreen` | UpdateStrategyBlueGreen identifies a retired strategy on existing objects.<br /> |
 
 
 #### UpgradeConfig
@@ -2991,12 +2924,12 @@ _Appears in:_
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
-| `image` _string_ | Image is the container image to use for upgrade operations.<br />This image is used by Kubernetes Jobs created during upgrades (for example, blue/green<br />cluster orchestration actions). The executor runs inside the tenant namespace and<br />authenticates to OpenBao using a projected ServiceAccount token (JWT auth).<br />If not specified, OPERATOR_UPGRADE_IMAGE can supply a complete image reference, including a digest.<br />Otherwise, defaults to "&lt;repo&gt;:X.Y.Z" where &lt;repo&gt; is derived from OPERATOR_UPGRADE_IMAGE_REPOSITORY<br />(default: "ghcr.io/kubebao/openbao-upgrade") and the tag matches OPERATOR_VERSION. |  | Optional: \{\} <br /> |
+| `image` _string_ | Image is the container image to use for upgrade operations.<br />The step-down Job uses this image to transfer leadership before a voter<br />restart. It authenticates to OpenBao with a projected ServiceAccount token.<br />If not specified, OPERATOR_UPGRADE_IMAGE can supply a complete image reference, including a digest.<br />Otherwise, defaults to "&lt;repo&gt;:X.Y.Z" where &lt;repo&gt; is derived from OPERATOR_UPGRADE_IMAGE_REPOSITORY<br />(default: "ghcr.io/kubebao/openbao-upgrade") and the tag matches OPERATOR_VERSION. |  | Optional: \{\} <br /> |
 | `preUpgradeSnapshot` _boolean_ | PreUpgradeSnapshot, when true, triggers a backup before any upgrade.<br />When enabled, the upgrade manager will create a backup using the backup<br />configuration (spec.backup.target, spec.backup.image, etc.) and<br />wait for it to complete before proceeding with the upgrade.<br />If the backup fails, the upgrade will be blocked and a Degraded condition<br />will be set with Reason=PreUpgradeBackupFailed.<br />Requires spec.backup to be configured with target, image, and<br />authentication (jwtAuthRole or tokenSecretRef). |  | Optional: \{\} <br /> |
-| `jwtAuthRole` _string_ | JWTAuthRole is the name of the JWT Auth role configured in OpenBao<br />for upgrade executor Jobs. The executor authenticates with a projected<br />ServiceAccount token from &lt;cluster-name&gt;-upgrade-serviceaccount.<br />The role must be configured in OpenBao and must grant the permissions<br />required by the selected upgrade strategy, including:<br />- "read" capability on sys/health<br />- "sudo" and "update" capability on sys/step-down<br />- "read" capability on sys/storage/raft/autopilot/state<br />- for Blue/Green, raft join/configuration/remove-peer/promote/demote operations<br />The role must bind to the upgrade ServiceAccount (&lt;cluster-name&gt;-upgrade-serviceaccount),<br />which is automatically created by the operator.<br />If OIDC is enabled during initial SelfInit bootstrap and this field is<br />empty, a default role named "openbao-operator-upgrade" will be created.<br />For already-initialized clusters, configure this role explicitly or keep<br />the default role created during initial bootstrap.<br />This is the supported authentication mechanism for built-in upgrade orchestration. |  | Optional: \{\} <br /> |
-| `strategy` _[UpdateStrategyType](#updatestrategytype)_ | Strategy defines the update strategy to use. | RollingUpdate | Enum: [RollingUpdate BlueGreen] <br /> |
+| `jwtAuthRole` _string_ | JWTAuthRole is the name of the JWT Auth role configured in OpenBao<br />for upgrade executor Jobs. The executor authenticates with a projected<br />ServiceAccount token from &lt;cluster-name&gt;-upgrade-serviceaccount.<br />Bind the role to the operator-managed upgrade ServiceAccount. Grant read<br />access to sys/health and sys/storage/raft/autopilot/state and the sudo and<br />update capabilities on sys/step-down.<br />If OIDC is enabled during initial SelfInit bootstrap and this field is<br />empty, a default role named "openbao-operator-upgrade" will be created.<br />For already-initialized clusters, configure this role explicitly or keep<br />the default role created during initial bootstrap.<br />This is the supported authentication mechanism for built-in upgrade orchestration. |  | Optional: \{\} <br /> |
+| `strategy` _[UpdateStrategyType](#updatestrategytype)_ | Strategy must be RollingUpdate. Existing BlueGreen installations must<br />switch on a compatible operator before upgrading. | RollingUpdate | Enum: [RollingUpdate BlueGreen] <br /> |
 | `requests` _[UpgradeRequestConfig](#upgraderequestconfig)_ | Requests defines explicit one-shot operator requests for the current<br />upgrade workflow. The operator acts only when a request value changes. |  | Optional: \{\} <br /> |
-| `blueGreen` _[BlueGreenConfig](#bluegreenconfig)_ | BlueGreen configures the behavior when Strategy is BlueGreen. |  | Optional: \{\} <br /> |
+| `blueGreen` _[BlueGreenConfig](#bluegreenconfig)_ | BlueGreen is retired. Remove this field after the previous operator<br />accepts RollingUpdate. |  | Optional: \{\} <br /> |
 
 
 #### UpgradeExecution
@@ -3027,7 +2960,7 @@ _Underlying type:_ _string_
 UpgradeOutcome describes how one attempt ended.
 
 _Validation:_
-- Enum: [Succeeded Failed RolledBack Cancelled]
+- Enum: [Succeeded Failed Cancelled]
 
 _Appears in:_
 - [UpgradeResult](#upgraderesult)
@@ -3036,7 +2969,6 @@ _Appears in:_
 | --- | --- |
 | `Succeeded` |  |
 | `Failed` |  |
-| `RolledBack` |  |
 | `Cancelled` |  |
 
 
@@ -3097,9 +3029,9 @@ _Appears in:_
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
-| `retry` _string_ | Retry requests another attempt after a failed rolling upgrade, a<br />failed rolling snapshot or a completed blue/green rollback. For a<br />failed snapshot, correct the cause and set a new value. The operator<br />keeps the original upgrade target and reserves a new snapshot Job.<br />For blue/green, set a new value after<br />rollback finishes. A value present at completion cannot start a retry.<br />For an older rolling attempt without an execution ID, a new value also permits<br />deletion of a matching step-down Job without checking its creation time.<br />During a target change or completion, the request only authorizes cleanup.<br />Use a non-empty value that differs from status.upgradeRequests.lastHandledRetry,<br />such as an RFC3339 timestamp. |  | MinLength: 1 <br />Optional: \{\} <br /> |
-| `promote` _string_ | Promote approves the current blue/green candidate. Copy the ID from<br />status.operations.upgrade.active.promotion.id while the stage is<br />AwaitingPromotion. If validation changes, review the new offer.<br />An upgrade started by an older operator without promotion IDs<br />uses a fresh token that does not start with the reserved p1- prefix. |  | MinLength: 1 <br />Optional: \{\} <br /> |
-| `rollback` _string_ | Rollback requests a manual abort or rollback of the current blue/green<br />upgrade when changed to a new non-empty value.<br />The operator compares this value against<br />status.upgradeRequests.lastHandledRollback and acts only when the value<br />changes. Recommended value is an RFC3339 timestamp string. |  | MinLength: 1 <br />Optional: \{\} <br /> |
+| `retry` _string_ | Retry requests another attempt after a failed rolling upgrade or snapshot.<br />For a failed snapshot, correct the cause and set a new value. The operator<br />keeps the original upgrade target and reserves a new snapshot Job.<br />For an older rolling attempt without an execution ID, a new value also permits<br />deletion of a matching step-down Job without checking its creation time.<br />During a target change or completion, the request only authorizes cleanup.<br />Use a non-empty value that differs from status.upgradeRequests.lastHandledRetry,<br />such as an RFC3339 timestamp. |  | MinLength: 1 <br />Optional: \{\} <br /> |
+| `promote` _string_ | Promote records a retired request. Remove it before upgrading. |  | MinLength: 1 <br />Optional: \{\} <br /> |
+| `rollback` _string_ | Rollback records a retired request. Remove it before upgrading. |  | MinLength: 1 <br />Optional: \{\} <br /> |
 
 
 #### UpgradeRequestStatus
@@ -3138,7 +3070,7 @@ _Appears in:_
 | `fromVersion` _string_ | FromVersion is the installed version at the start of this attempt. |  |  |
 | `targetVersion` _string_ | TargetVersion is the accepted version, even if spec.version changes. |  |  |
 | `startedAt` _[Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.35/#time-v1-meta)_ | StartedAt records the start of this attempt when known. |  | Optional: \{\} <br /> |
-| `outcome` _[UpgradeOutcome](#upgradeoutcome)_ | Outcome applies only to this execution. |  | Enum: [Succeeded Failed RolledBack Cancelled] <br /> |
+| `outcome` _[UpgradeOutcome](#upgradeoutcome)_ | Outcome applies only to this execution. |  | Enum: [Succeeded Failed Cancelled] <br /> |
 | `reason` _string_ | Reason identifies a reported failure. |  | Optional: \{\} <br /> |
 | `finishedAt` _[Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.35/#time-v1-meta)_ | FinishedAt records when the controller confirmed this outcome. |  | Optional: \{\} <br /> |
 
@@ -3150,7 +3082,7 @@ _Underlying type:_ _string_
 UpgradeStage describes work in progress. A stage is not a readiness check.
 
 _Validation:_
-- Enum: [Preparing UpdatingVoters Syncing AwaitingPromotion Promoting Cleanup RollingBack]
+- Enum: [Preparing UpdatingVoters]
 
 _Appears in:_
 - [ActiveUpgrade](#activeupgrade)
@@ -3159,18 +3091,13 @@ _Appears in:_
 | --- | --- |
 | `Preparing` |  |
 | `UpdatingVoters` |  |
-| `Syncing` |  |
-| `AwaitingPromotion` |  |
-| `Promoting` |  |
-| `Cleanup` |  |
-| `RollingBack` |  |
 
 
 #### ValidationHookConfig
 
 
 
-ValidationHookConfig defines a user-supplied validation Job.
+ValidationHookConfig describes a legacy BlueGreen validation Job.
 
 
 
@@ -3189,7 +3116,7 @@ _Appears in:_
 
 
 
-VerificationConfig allows defining custom health checks before promotion.
+VerificationConfig preserves legacy BlueGreen checks for existing objects.
 
 
 
@@ -3199,7 +3126,7 @@ _Appears in:_
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
 | `minSyncDuration` _string_ | MinSyncDuration ensures the Green cluster stays healthy as a non-voter<br />for at least this duration before promotion (e.g., "5m"). |  | Optional: \{\} <br /> |
-| `prePromotionHook` _[ValidationHookConfig](#validationhookconfig)_ | PrePromotionHook specifies a Job template to run before promoting Green.<br />The job must complete successfully (exit 0) for promotion to proceed.<br />If the job fails, the operator either aborts or rolls back automatically<br />when blueGreen.autoRollback.onValidationFailure is enabled; otherwise it<br />holds for manual resolution.<br />The operator assigns the hook a stable identity for each upgrade attempt.<br />It does not recreate a missing Job after Job creation is committed. |  | Optional: \{\} <br /> |
+| `prePromotionHook` _[ValidationHookConfig](#validationhookconfig)_ | PrePromotionHook records the retired validation Job template. |  | Optional: \{\} <br /> |
 
 
 #### VoterPoolIdentity

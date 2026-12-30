@@ -31,8 +31,8 @@ is valid.
 
 | Configuration | Images covered |
 | --- | --- |
-| `spec.imageVerification` | OpenBao server images, including blue-green target images |
-| `spec.operatorImageVerification` | Config init, backup, restore, upgrade executor, and BlueGreen validation-hook images |
+| `spec.imageVerification` | OpenBao server images for voters and read replicas |
+| `spec.operatorImageVerification` | Config init and the backup, restore, and upgrade executor images |
 
 {{< command label="configure" title="Require both image policies" >}}
 spec:
@@ -126,16 +126,10 @@ capabilities. See [policy enrollment](../../operate/operator-policies/#get-an-ap
 The in-cluster verifier does not verify the Helm chart, CRDs, operator installation image, GitHub Actions, or other
 release artifacts. Verify those in the installation and release process.
 
-Custom blue-green validation-hook images pass through `operatorImageVerification` before the Job is created. A
-successful verification is pinned by digest; `Block` prevents Job creation on failure and `Warn` retains the original
-reference. Hardened requires the blocking policy. The CR author also needs `usecustomexecutables`, and custom hook
-publishers normally need explicit operator-image trust roots.
-
 {{< checklist title="Artifact review" >}}
 - verify the publisher identity for both OpenBao and operator helper images
 - test verification against the actual registry or mirror and its authentication path
 - require `Block` and inspect rendered digest references for production workloads
-- include custom validation-hook publishers in `operatorImageVerification`
 - validate plugin artifacts outside the operator's managed image-verification surfaces
 - retain chart, CRD, image-digest, signature, and provenance evidence with the deployed release
 {{< /checklist >}}

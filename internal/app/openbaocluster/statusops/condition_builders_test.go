@@ -133,19 +133,6 @@ func TestBuildDegradedCondition(t *testing.T) {
 	}
 }
 
-func TestRollbackRetryCondition(t *testing.T) {
-	t.Parallel()
-	spec := openbaov1alpha1.OpenBaoClusterSpec{Version: "2.6.3", Replicas: 3}
-	status := openbaov1alpha1.OpenBaoClusterStatus{CurrentVersion: "2.6.2",
-		ControllerState: &openbaov1alpha1.ClusterControllerState{RolledBackRevision: portworkload.OpenBaoClusterRevision("2.6.3", "", 3)}}
-	cond := buildUpgradingCondition(&status, &spec)
-	assert.Equal(t, metav1.ConditionFalse, cond.Status)
-	assert.Equal(t, "UpgradeRolledBack", cond.Reason)
-	assert.Contains(t, cond.Message, "spec.upgrade.requests.retry")
-	spec.Version = "2.6.4"
-	assert.Equal(t, reasonIdle, buildUpgradingCondition(&status, &spec).Reason)
-}
-
 func TestBuildUpgradingCondition(t *testing.T) {
 	tests := []struct {
 		name       string
@@ -188,60 +175,11 @@ func TestBuildUpgradingCondition(t *testing.T) {
 			wantStatus: metav1.ConditionFalse,
 			wantInMsg:  upgradeRequestRetryFieldPath,
 		},
-		{
-			name: "blue green syncing with manual approval",
-			cluster: &openbaov1alpha1.OpenBaoCluster{
-				Spec: openbaov1alpha1.OpenBaoClusterSpec{
-					Version: "2.1.0",
-					Upgrade: &openbaov1alpha1.UpgradeConfig{
-						Strategy: openbaov1alpha1.UpdateStrategyBlueGreen,
-						BlueGreen: &openbaov1alpha1.BlueGreenConfig{
-							AutoPromote: false,
-						},
-					},
-				},
-				Status: openbaov1alpha1.OpenBaoClusterStatus{
-					CurrentVersion: "2.0.0",
-					BlueGreen: &openbaov1alpha1.BlueGreenStatus{
-						Phase:                   openbaov1alpha1.PhaseSyncing,
-						GreenRevision:           "green-abc",
-						ManualPromotionRequired: true,
-						OperationID:             "upgrade-1",
-					},
-					Operations: &openbaov1alpha1.ClusterOperationsStatus{Upgrade: &openbaov1alpha1.UpgradeReport{Active: &openbaov1alpha1.ActiveUpgrade{
-						UpgradeExecution: openbaov1alpha1.UpgradeExecution{ExecutionID: "upgrade-1", Strategy: openbaov1alpha1.UpdateStrategyBlueGreen}, Stage: openbaov1alpha1.UpgradeStageAwaitingPromotion,
-					}}},
-				},
-			},
-			wantStatus: metav1.ConditionTrue,
-			wantInMsg:  upgradeRequestPromoteFieldPath,
-		},
-		{
-			name: "blue green rollback includes rollback reason",
-			cluster: &openbaov1alpha1.OpenBaoCluster{
-				Spec: openbaov1alpha1.OpenBaoClusterSpec{
-					Version: "2.1.0",
-					Upgrade: &openbaov1alpha1.UpgradeConfig{
-						Strategy: openbaov1alpha1.UpdateStrategyBlueGreen,
-					},
-				},
-				Status: openbaov1alpha1.OpenBaoClusterStatus{
-					CurrentVersion: "2.0.0",
-					BlueGreen: &openbaov1alpha1.BlueGreenStatus{
-						Phase:          openbaov1alpha1.PhaseRollingBack,
-						BlueRevision:   "blue-123",
-						RollbackReason: "quorum lost",
-					},
-				},
-			},
-			wantStatus: metav1.ConditionTrue,
-			wantInMsg:  "Rollback reason: quorum lost.",
-		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			cond := buildUpgradingCondition(&tt.cluster.Status, &tt.cluster.Spec)
+			cond := buildUpgradingCondition(&tt.cluster.Status)
 
 			assert.Equal(t, string(openbaov1alpha1.ConditionUpgrading), cond.Type)
 			assert.Equal(t, tt.wantStatus, cond.Status)

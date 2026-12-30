@@ -486,12 +486,12 @@ func TestStorageResizeRestartReconciler_StepsDownLeaderFirst(t *testing.T) {
 	for _, scenario := range []struct {
 		name           string
 		change         string
-		blueGreen      bool
+		retained       bool
 		unrelatedError bool
 		wantStepDown   bool
 	}{
 		{name: "guard uses three published voters during a scale request", wantStepDown: true},
-		{name: "idle blue-green revision", blueGreen: true, wantStepDown: true},
+		{name: "retained serving revision", retained: true, wantStepDown: true},
 		{name: "guard unavailable", change: "no guard"},
 		{name: "guard waiting", change: "wait"},
 		{name: "guard waiting with unrelated error", change: "wait", unrelatedError: true},
@@ -510,8 +510,8 @@ func TestStorageResizeRestartReconciler_StepsDownLeaderFirst(t *testing.T) {
 			ctx := t.Context()
 			cluster, pod, pvc := cluster.DeepCopy(), pod.DeepCopy(), pvc.DeepCopy()
 			setName := cluster.Name
-			if scenario.blueGreen {
-				cluster.Status.BlueGreen = &openbaov1alpha1.BlueGreenStatus{BlueRevision: "blue", Phase: openbaov1alpha1.PhaseIdle}
+			if scenario.retained {
+				cluster.Status.SetServingVoters(&openbaov1alpha1.VoterPoolIdentity{Revision: "blue"})
 				setName += "-blue"
 				pod.Name, pvc.Name = setName+"-0", "data-"+setName+"-0"
 				pod.Labels[labelOpenBaoRevision] = "blue"
@@ -522,10 +522,6 @@ func TestStorageResizeRestartReconciler_StepsDownLeaderFirst(t *testing.T) {
 				previous.Reason = constants.ReasonVoterScaleDownCheckFailed
 			}
 			cluster.Status.Workload = &openbaov1alpha1.WorkloadControllerStatus{LastError: previous}
-			if scenario.blueGreen {
-				sts.Spec.UpdateStrategy.Type = appsv1.OnDeleteStatefulSetStrategyType
-				sts.Status.CurrentRevision = "previous"
-			}
 			cluster.Spec.Replicas = 1 // The published StatefulSet still has three voters.
 			c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(cluster, pvc, pod, sts).Build()
 			guarded, steppedDown := false, false

@@ -6,10 +6,10 @@ verifiedBy:
   - api/v1alpha1/openbaocluster_operations_types.go
   - api/v1alpha1/openbaorestore_types.go
   - api/v1alpha1/openbaocluster_status_types.go
-  - internal/service/upgrade/strategy_transition.go
-  - internal/service/upgrade/strategy_transition_test.go
+  - internal/service/upgrade/rolling/rollout.go
+  - internal/service/workload/handoff.go
   - config/policy/openbao-validate-openbaocluster.yaml
-  - docs/user-guide/openbaocluster/operations/upgrades.md
+  - internal/service/upgrade/version_compatibility.go
 ---
 
 A running cluster proves the installation path. Complete these controls before teams depend on it as a production
@@ -25,7 +25,7 @@ service.
 | Recovery | Scheduled snapshots and a successful restore rehearsal |
 | Exposure | Reviewed TLS, service, DNS, ingress or Gateway API, and NetworkPolicy boundary |
 | Observability | Alerts for status conditions, sealing, leadership, storage, Jobs, and reconciliation failures |
-| Change | A staged upgrade procedure with backup, rollback, and post-change checks |
+| Change | A rehearsed rolling upgrade with backup, recovery, and post-change checks |
 | Ownership | Named responders for Kubernetes, OpenBao administration, unseal, backup storage, and external dependencies |
 
 Use the [configuration guide](../../configure/) to replace evaluation defaults. Use the
@@ -60,59 +60,18 @@ evaluation exposure must not become the production boundary by accident.
 
 ## Plan upgrades
 
-Start with `RollingUpdate` unless parallel Green validation or manual promotion justifies the extra BlueGreen
-resources and authority. Before changing a version:
+Rehearse the [rolling upgrade](../../operate/upgrades/) with the production topology and integrations.
+Test client behavior during a leader change and recovery from an interrupted rollout.
 
-- verify the exact operator, Kubernetes, and OpenBao versions in the [compatibility matrix](../../reference/compatibility/);
-- make a restorable pre-upgrade snapshot;
-- confirm the upgrade Job's JWT role and image;
-- define hold, retry, rollback, and post-upgrade checks;
-- stage the exact topology and integrations outside production.
+- Check the operator, Kubernetes, and OpenBao versions in the [compatibility matrix](../../reference/compatibility/).
+  The operator blocks upgrades from OpenBao versions before 2.6 to 2.6 or newer.
+- Check the upgrade Job's image, JWT role, and
+  [policy](../../configure/operator-authorization/#define-the-upgrade-policy).
+- Take a snapshot and test the restore procedure. A failed rollout can require a retry or recovery from a snapshot.
+- Verify the target version, voter readiness, Raft membership, and client access after the upgrade.
 
-## Switch an idle upgrade strategy
-
-OpenBao Operator 0.4.2 and later can switch an existing cluster from `RollingUpdate` to `BlueGreen` or from `BlueGreen` to
-`RollingUpdate` without renaming the active StatefulSet or replacing its PVCs.
-
-The cluster must be initialized and idle. Every voter and configured read replica must be Ready,
-`status.currentVersion` must equal `spec.version`, and no upgrade, backup, restore, resize, restart, Green workload,
-pending request, failure, operation lock, or safe-mode recovery can be active.
-
-1. Finish or recover every active disruptive operation.
-2. Verify `status.phase=Running`, `Available=True`, all replicas Ready, and BlueGreen absent or `Idle` without a Green
-   revision.
-3. Before switching to `BlueGreen`, configure a resolvable upgrade executor image. Enroll
-   [approved policy reconciliation](../../operate/operator-policies/) or give the upgrade JWT role the
-   [BlueGreen peer-management capabilities](../../configure/operator-authorization/#define-the-upgrade-policy).
-4. Patch only `spec.upgrade.strategy`.
-5. Wait for `status.acceptedUpgradeStrategy` to report the requested value and, when policy reconciliation is enabled,
-   `PolicyReconciliationReady=True`.
-6. Change the OpenBao version, image, replicas, storage, or restart controls in a later request.
-
-{{< command label="switch" title="Switch BlueGreen to RollingUpdate" >}}
-kubectl -n <namespace> patch openbaocluster <name> \
-  --type merge \
-  -p '{"spec":{"upgrade":{"strategy":"RollingUpdate"}}}'
-kubectl -n <namespace> get openbaocluster <name> \
-  -o jsonpath='{.status.acceptedUpgradeStrategy}{"\n"}'
-{{< /command >}}
-
-{{< command label="switch" title="Switch RollingUpdate to BlueGreen" >}}
-kubectl -n <namespace> patch openbaocluster <name> \
-  --type merge \
-  -p '{"spec":{"upgrade":{"strategy":"BlueGreen"}}}'
-kubectl -n <namespace> get openbaocluster <name> \
-  -o jsonpath='{.status.acceptedUpgradeStrategy}{"\n"}'
-{{< /command >}}
-
-{{< callout type="warning" title="Separate the strategy and version requests" >}}
-Do not combine a strategy change with a workload change. Neither strategy provides a qualified upgrade path from
-an OpenBao version before 2.6 to 2.6 or newer. Keep the current server version until a compatible path is qualified.
-See the [upgrade limitation](../../operate/upgrades/#choose-the-strategy).
-{{< /callout >}}
-
-Self-init policies are not rewritten after bootstrap. A cluster initialized with rolling-only upgrade permissions
-needs a manual policy update before it can switch to `BlueGreen`.
+If an existing installation uses `BlueGreen`, keep the compatible operator in place until you
+[verify the switch to RollingUpdate](../../operate/upgrade-operator/#switch-to-rollingupdate-before-upgrading).
 
 ## Monitor the operating contract
 

@@ -37,12 +37,12 @@ func (r *OpenBaoClusterReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	}
 	return ctrl.NewControllerManagedBy(mgr).For(&openbaov1alpha1.OpenBaoCluster{}).
 		WithEventFilter(operatorpredicates.OpenBaoClusterPredicateWithOptions(operatorpredicates.OpenBaoClusterPredicateOptions{
-			ReconcileOnUpgradeStatus:   true,
-			ReconcileOnBackupStatus:    true,
-			ReconcileOnBlueGreenStatus: true,
-			ReconcileOnBreakGlass:      true,
-			ReconcileOnWorkloadError:   true,
-			ReconcileOnAdminOpsError:   true,
+			ReconcileOnUpgradeStatus: true,
+			ReconcileOnBackupStatus:  true,
+			ReconcileOnServingVoters: true,
+			ReconcileOnBreakGlass:    true,
+			ReconcileOnWorkloadError: true,
+			ReconcileOnAdminOpsError: true,
 		})).WithOptions(controller.Options{MaxConcurrentReconciles: 1, RateLimiter: newControllerRateLimiter()}).
 		Named(controllerNameHealth).Complete(&healthReconciler{parent: r})
 }
@@ -57,7 +57,7 @@ func newControllerRateLimiter() workqueue.TypedRateLimiter[ctrl.Request] {
 func lifecyclePredicate() predicate.Predicate {
 	return operatorpredicates.OpenBaoClusterPredicateWithOptions(operatorpredicates.OpenBaoClusterPredicateOptions{
 		ReconcileOnAcceptedUpgradeStrategy: true,
-		ReconcileOnBlueGreenStatus:         true,
+		ReconcileOnServingVoters:           true,
 		ReconcileOnOperationLock:           true,
 		ReconcileOnUpgradeStatus:           true,
 		ReconcileOnBackupStatus:            true,

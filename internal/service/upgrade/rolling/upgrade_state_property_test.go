@@ -63,8 +63,8 @@ func TestUpgradeDecisionProperties(t *testing.T) {
 				wantIgnored = strings.TrimSpace(retryRequest)
 			}
 		}
-		if decision.retryRequest != wantRetry || decision.acknowledgements.Retry != wantIgnored {
-			rt.Fatalf("retry=%q ignored=%q, want retry=%q ignored=%q", decision.retryRequest, decision.acknowledgements.Retry, wantRetry, wantIgnored)
+		if decision.retryRequest != wantRetry || decision.ignoredRetry != wantIgnored {
+			rt.Fatalf("retry=%q ignored=%q, want retry=%q ignored=%q", decision.retryRequest, decision.ignoredRetry, wantRetry, wantIgnored)
 		}
 	})
 }

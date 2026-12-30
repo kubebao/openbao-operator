@@ -1,7 +1,6 @@
 package cluster
 
 import (
-	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -65,7 +64,7 @@ func TestComputeRequiredDNSSANs_BlueRevisionOnly(t *testing.T) {
 	}, ComputeRequiredDNSSANs(cluster))
 }
 
-func TestComputeRequiredDNSSANs_BothRevisions(t *testing.T) {
+func TestComputeRequiredDNSSANs_OnlyServingRevision(t *testing.T) {
 	cluster := &openbaov1alpha1.OpenBaoCluster{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      "test-cluster",
@@ -94,16 +93,10 @@ func TestComputeRequiredDNSSANs_BothRevisions(t *testing.T) {
 		"test-cluster-green-rev-1.test-cluster.production.svc",
 		"test-cluster-green-rev-1.test-cluster.production.svc.cluster.local",
 	}
-	both := slices.Concat(blue, green)
-	require.ElementsMatch(t, both, ComputeRequiredDNSSANs(cluster))
-
-	cluster.Status.AcceptedUpgradeStrategy = openbaov1alpha1.UpdateStrategyBlueGreen
-	cluster.Status.BlueGreen.BlueReplicas, cluster.Status.BlueGreen.GreenReplicas = 2, 2
+	require.ElementsMatch(t, blue, ComputeRequiredDNSSANs(cluster))
 	cluster.Spec.Replicas = 1
-	cluster.Status.BlueGreen.Phase = openbaov1alpha1.PhaseCleanup
 	cluster.Status.SetServingVoters(&openbaov1alpha1.VoterPoolIdentity{Revision: "green-rev"})
-	require.ElementsMatch(t, both, ComputeRequiredDNSSANs(cluster))
-
+	require.ElementsMatch(t, green[:2], ComputeRequiredDNSSANs(cluster))
 	cluster.Status.AcceptedUpgradeStrategy = openbaov1alpha1.UpdateStrategyRollingUpdate
 	cluster.Status.BlueGreen = nil
 	cluster.Status.Upgrade = &openbaov1alpha1.UpgradeProgress{Inputs: &openbaov1alpha1.RollingUpgradeInputs{Replicas: 2}}

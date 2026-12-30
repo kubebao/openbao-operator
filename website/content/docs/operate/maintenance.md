@@ -3,6 +3,7 @@ title: Run planned maintenance
 description: Drain, scale, restart, or pause a cluster without bypassing quorum and admission safeguards.
 weight: 14
 verifiedBy:
+  - internal/port/workload/upgrade_compatibility.go
   - api/v1alpha1/openbaocluster_types.go
   - api/v1alpha1/openbaocluster_workload_types.go
   - config/policy/openbao-lock-managed-resource-mutations.yaml
@@ -191,7 +192,7 @@ Read-replica recovery retains every voter and requires all voters to be healthy.
 
 This recovery applies to voters and read replicas. Status observations and operation-lock renewals do not block
 it. The operator checks the scale decision and operation identity again before changing the replica count. A
-changed operation, active restore hold, or break-glass state blocks recovery.
+changed operation or an active restore hold blocks recovery.
 
 You can disable maintenance during a two-to-one hold. If you enable it, the grant can stay pending, for example
 while the second voter is not Ready. Before you rely on direct access, verify that `openbao.org/maintenance` is
@@ -292,8 +293,8 @@ Resume only after you record the manual change and its desired-state consequence
 kubectl -n <namespace> patch openbaocluster <name> --type merge -p '{"spec":{"paused":false}}'
 {{< /command >}}
 
-Pause is independent of blue-green break glass. If `status.breakGlass.active=true`, follow
-[Recover a failed rollback](../recover-failed-rollback/) and acknowledge its current nonce only after repair.
+Pausing reconciliation cannot complete a previous operator's upgrade. If a legacy rollback is unresolved,
+[recover it on the compatible operator](../recover-failed-rollback/) before you upgrade the operator.
 
 ## Close the window
 

@@ -75,13 +75,4 @@ func copyUpgradeStatus(dst, src *openbaov1alpha1.OpenBaoClusterStatus) {
 	dst.BreakGlass = src.BreakGlass
 	dst.SetRollingPreparation(src.RollingPreparation())
 	dst.SetServingVoters(src.ServingVoters())
-	if dst.ControllerState != nil {
-		dst.ControllerState.RolledBackRevision = ""
-	}
-	if state := src.ControllerState; state != nil && state.RolledBackRevision != "" {
-		if dst.ControllerState == nil {
-			dst.ControllerState = &openbaov1alpha1.ClusterControllerState{}
-		}
-		dst.ControllerState.RolledBackRevision = state.RolledBackRevision
-	}
 }

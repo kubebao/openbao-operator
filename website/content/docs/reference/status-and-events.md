@@ -3,6 +3,12 @@ title: Status and events
 description: Condition types, phases, Kubernetes Events, and audit-log signals exposed by the operator.
 weight: 2
 verifiedBy:
+  - api/v1alpha1/openbaocluster_controller_state.go
+  - internal/port/openbao/acme_cache.go
+  - internal/port/workload/topology.go
+  - internal/service/upgrade/requests.go
+  - internal/service/upgrade/report.go
+  - internal/service/upgrade/rolling/workflow_execute.go
   - api/v1alpha1/openbaocluster_status_types.go
   - api/v1alpha1/openbaocluster_upgrade_report.go
   - internal/app/openbaocluster/statusops/voters.go
@@ -60,7 +66,7 @@ the running voters and the upgrade separately.
 kubectl -n <namespace> get openbaocluster <name> -o json | jq '{
   uid: .metadata.uid, requested: .metadata.generation, observed: .status.observedGeneration,
   version: .spec.version, installed: .status.currentVersion, requestedVoters: .spec.replicas, voters: .status.voters,
-  openbao: .status.openbao, upgrade: .status.operations.upgrade,
+  servingVoters: .status.controllerState.servingVoters, openbao: .status.openbao, upgrade: .status.operations.upgrade,
   conditions: [.status.conditions[]? |
     select(.type == "Available" or .type == "VoterTemplateCurrent" or .type == "Degraded")]
 }'
@@ -84,32 +90,28 @@ During a rolling upgrade or template rollout, it requests another check in five 
 are Ready. If the serving StatefulSet still refers to an earlier request under the rolling strategy,
 the operator also checks more often for up to one normal interval after `VoterTemplateCurrent` becomes `Unknown`.
 If the request has to wait for an upgrade, that interval starts when the upgrade finishes.
-Reconciliation can take longer. A deliberate hold after promotion does not trigger faster checks.
+Reconciliation can take longer. A partition retained from the previous operator does not trigger faster checks.
 
 For example, if you request three voters while five still serve, `Available=True` means all five are Ready.
 If two lose readiness, `Available=False` once the Pod and StatefulSet counts agree.
 While the counts disagree, `Available` is `Unknown` and `voters.readyReplicas` is absent.
 
-During a blue-green upgrade, Health checks Blue until promotion enters cleanup. It then checks Green.
-A candidate pool cannot make the serving pool available. A replacement in the same pool still counts
-toward readiness when its Pod revision differs from the original revision.
+After registration, `status.controllerState.servingVoters` identifies the serving StatefulSet. An empty
+`revision` names `<cluster>`. A nonempty revision names `<cluster>-<revision>`. A missing object does
+not establish which pool serves. If an earlier operator used BlueGreen,
+[verify the switch](../../operate/upgrade-operator/#switch-to-rollingupdate-before-upgrading)
+before upgrading the operator. Never edit status to select a pool.
 
-Health checks the published restart annotation and OpenBao image before reporting template adoption.
-For example, the voter template can keep an earlier restart time while the read replicas restart.
-Health leaves `voters.updatedReplicas` unset and reports `VoterTemplateCurrent=Unknown` when it
-cannot match the publication to the request. Immediately after Green starts serving, wait for the
-operator to publish the normal voter configuration. The operator records the image reference in
-`openbao.org/voter-template-source` on the StatefulSet. Adding this annotation alone does not restart Pods.
+A Ready voter can run an earlier Pod revision. To check adoption, Health compares the published count,
+generation, version, restart annotation, and image with the request. It uses `openbao.org/voter-template-source`
+on the StatefulSet to identify the requested image even when verification resolves a tag to a digest.
+A digest alone cannot identify the original tag. Do not edit the annotation.
 
-A blue-green cluster can retain a digest without a record of the tag that produced it. This can
-happen on older StatefulSets or after a change from a tag to a digest and back. Repeated reconciliation
-of the digest cannot confirm the tag. Adoption stays unknown until the operator publishes the requested
-reference or you request the same verified digest. Check the image before changing the request.
-Do not edit the annotation.
-
-After promotion, the operator can keep the running voters on the earlier revision. In this case,
-`VoterTemplateCurrent=False` with reason `VoterTemplateRetained` means that automatic replacement
-is on hold. The upgrade can have succeeded even though the voters still use the earlier template.
+When Health cannot match the publication to the request, it leaves `voters.updatedReplicas` unset and
+reports `VoterTemplateCurrent=Unknown`. If a verified switch left voters on an earlier revision behind
+a full partition, `VoterTemplateCurrent=False` with reason `VoterTemplateRetained` indicates a deliberate
+hold. [Check the retained voter revision](../../operate/upgrades/#check-a-retained-voter-revision)
+before planning a separate rollout.
 
 | Field under `status` | What the operator observed |
 | --- | --- |
@@ -128,26 +130,17 @@ versions. It can also be absent when a label cannot distinguish a prerelease fro
 
 ### Upgrade attempts
 
-Read `status.operations.upgrade` for both RollingUpdate and BlueGreen. Match the cluster UID and the
-full `executionID` before attributing an outcome to a request. The accepted `targetVersion` can differ
-from a newer edit to `spec.version`.
+Read `status.operations.upgrade` and match the cluster UID and the full `executionID` before attributing an
+outcome to a request. The accepted `targetVersion` can differ from a newer edit to `spec.version`.
 
-- `active` identifies an attempt in progress. Its `stage` describes the last observed step. For BlueGreen,
-  `Syncing` can include unfinished checks. Only `AwaitingPromotion` indicates that the operator is waiting
-  for [manual promotion](../../operate/upgrades/#control-a-blue-green-promotion).
-- `last` retains one confirmed outcome. A retry gets a new ID, so a failed attempt can appear under
-  `last` while the retry is active. The possible outcomes are `Succeeded`, `Failed`, `RolledBack` and
-  `Cancelled`. An outcome describes that attempt only. Check current health separately.
-
-For BlueGreen, `RolledBack` also covers a discarded candidate that never became a voter.
-After cleanup, the operator clears the rollback timer, reason, and retry count in `status.blueGreen`.
-Use `last.executionID` and `last.outcome` to check the completed attempt. If `Upgrading=False` has reason
-`UpgradeRolledBack`, the operator waits for [a retry or a new target](../../operate/upgrades/#retry-a-blue-green-upgrade-after-rollback).
-
-The BlueGreen upgrade counters track recorded phase changes. A rollback counts as one failure when
-recovery starts. A successful promotion can finish after the operator restores the read replicas.
-The operator records `openbao_upgrade_duration_seconds` only when it knows both timestamps for the
-same execution. Its version labels identify the accepted upgrade, even if you edit the request again.
+- `active` identifies the current rolling attempt. Its `stage` is `UpdatingVoters`. Check the StatefulSet
+  and Pod revisions to see how far the rollout has progressed.
+- `last` retains one confirmed outcome. A rolling attempt can be `Succeeded`, `Failed`, or `Cancelled`.
+  A retry gets a new ID, so a failed attempt can appear under `last` while the retry is active.
+  A BlueGreen outcome such as `RolledBack` describes an earlier operator's attempt.
+- `status.upgradeRequests.lastHandledRetry` records the retry value the operator observed, even if it
+  ignored the request. Check the execution ID and [retry Events](../../operate/upgrades/#recover-a-held-rolling-failure)
+  to confirm that a new attempt started.
 
 An older checkpoint or a preparatory snapshot can lack an execution identity or a confirmed target.
 An absent report does not prove that the cluster is idle. Use the documented checks for the operation
@@ -162,7 +155,7 @@ the restore test recorded under `status.backup.restoreTest`. A successful backup
 | `VoterTemplateCurrent` | All requested voters use the published Pod template. Unknown while publication or adoption cannot be verified. |
 | `TLSReady` | TLS assets required by the selected mode |
 | `ACMEIntegrationReady` | Operator-known ACME reachability and Gateway prerequisites |
-| `ACMECacheReady` | Shared ACME state for HA or blue-green topologies |
+| `ACMECacheReady` | Shared ACME state when the requested, accepted, or Ready voter count exceeds one |
 | `GatewayIntegrationReady` | Referenced Gateway, GatewayClass, listener, and managed Route attachment |
 | `IngressIntegrationReady` | Managed Ingress prerequisites and load-balancer progress |
 | `APIServerNetworkReady` | Kubernetes API egress configuration in standard NetworkPolicies and the optional Cilium policy; does not probe live connectivity |
@@ -193,7 +186,7 @@ the restore test recorded under `status.backup.restoreTest`. A successful backup
 | `ReadReplicasRegistered` | The observed non-voter count matches the requested steady read pool size |
 | `RaftMembershipReady` | The same registration check for existing clients. True when no read replicas are requested. |
 | `ReadReplicasAutopilotHealthy` | Autopilot reports healthy read-replica peers |
-| `Degraded` | A workload, operation, configuration, or break-glass problem needs attention |
+| `Degraded` | A workload, operation, or configuration problem needs attention |
 
 ### Observed OpenBao conditions
 
@@ -256,7 +249,7 @@ The operator emits these lifecycle reasons on parent resources. `Normal` records
 | Initialization | `InitStarted`, `InitCompleted`, `InitFailed` |
 | Policy repair | `PolicyReconciliationFailed` |
 | Tenant Secret RBAC | `TenantSecretRBACSynchronized` |
-| Upgrade | `UpgradeStarted`, `PreUpgradeSnapshotJobCreated`, `PreUpgradeSnapshotCompleted`, `PreUpgradeSnapshotFailed`, `RollingRetryRequested`, `RollingRetryAccepted`, `BlueGreenHoldEntered`, `BlueGreenPromotionApproved`, `UpgradeComplete`, `UpgradeFailed`, `RollbackStarted`, `BreakGlassEntered`, `BreakGlassAcknowledged`, `OperationLockBlocked` |
+| Upgrade | `UpgradeStarted`, `PreUpgradeSnapshotJobCreated`, `PreUpgradeSnapshotCompleted`, `PreUpgradeSnapshotFailed`, `RollingRetryRequested`, `RollingRetryAccepted`, `UpgradeComplete`, `UpgradeFailed`, `OperationLockBlocked` |
 | Backup | `BackupManualTriggerAccepted`, `BackupSkipped`, `BackupStarted`, `BackupIdentityConfiguration`, `BackupJobCreated`, `BackupCompleted`, `BackupFailed`, `OperationLockBlocked` |
 | Restore | `RestoreValidationStarted`, `RestoreStarted`, `RestoreIdentityConfiguration`, `RestoreJobCreated`, `RestoreCompleted`, `RestoreFailed`, `OperationLockBlocked`, `OperationLockLost`, `OperationLockOverride` |
 | Tenant provisioning | `TenantProvisioned`, `TenantRBACCleaned`, `TenantProvisioningBlocked`, `TenantProvisioningFailed` |

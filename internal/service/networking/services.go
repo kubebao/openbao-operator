@@ -91,7 +91,7 @@ func (m *Manager) ensureExternalService(ctx context.Context, _ logr.Logger, clus
 		}
 	}
 
-	selectorLabels := portworkload.ResolveVoterTopology(cluster).ServiceSelector(cluster)
+	selectorLabels := resourceidentity.ServicePodSelector(cluster)
 
 	service := &corev1.Service{
 		TypeMeta: metav1.TypeMeta{
@@ -285,7 +285,7 @@ func (m *Manager) ensureACMEChallengeService(ctx context.Context, _ logr.Logger,
 		return nil
 	}
 
-	selectorLabels := portworkload.ResolveVoterTopology(cluster).ServiceSelector(cluster)
+	selectorLabels := resourceidentity.ServicePodSelector(cluster)
 
 	service := &corev1.Service{
 		TypeMeta: metav1.TypeMeta{

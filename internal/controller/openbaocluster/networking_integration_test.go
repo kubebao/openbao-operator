@@ -17,6 +17,7 @@ import (
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
+	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
 	networkingmanager "github.com/kubebao/openbao-operator/internal/service/networking"
 )
 
@@ -33,10 +34,10 @@ var _ = Describe("OpenBaoCluster Networking", func() {
 			}
 		})
 
-		It("creates Gateway HTTPRoute backends and switches external Service selector during cutover", func() {
+		It("keeps the Gateway HTTPRoute and stable Service selector for a retained voter pool", func() {
 			cluster := &openbaov1alpha1.OpenBaoCluster{
 				ObjectMeta: metav1.ObjectMeta{
-					Name:      "test-gateway-bluegreen-cutover",
+					Name:      "test-gateway-retained",
 					Namespace: "default",
 				},
 				Spec: openbaov1alpha1.OpenBaoClusterSpec{
@@ -55,7 +56,7 @@ var _ = Describe("OpenBaoCluster Networking", func() {
 						Image: "openbao/openbao-init:latest",
 					},
 					Upgrade: &openbaov1alpha1.UpgradeConfig{
-						Strategy: openbaov1alpha1.UpdateStrategyBlueGreen,
+						Strategy: openbaov1alpha1.UpdateStrategyRollingUpdate,
 					},
 					Gateway: &openbaov1alpha1.GatewayConfig{
 						Enabled: true,
@@ -66,24 +67,17 @@ var _ = Describe("OpenBaoCluster Networking", func() {
 					},
 				},
 				Status: openbaov1alpha1.OpenBaoClusterStatus{
-					Initialized: true,
-					BlueGreen: &openbaov1alpha1.BlueGreenStatus{
-						Phase:         openbaov1alpha1.PhasePromoting,
-						BlueRevision:  "blue123",
-						GreenRevision: "green456",
-					},
+					Initialized:             true,
+					AcceptedUpgradeStrategy: openbaov1alpha1.UpdateStrategyRollingUpdate,
 				},
 			}
 
 			Expect(k8sClient.Create(ctx, cluster)).To(Succeed())
 			cluster.Status = openbaov1alpha1.OpenBaoClusterStatus{
-				Initialized: true,
-				BlueGreen: &openbaov1alpha1.BlueGreenStatus{
-					Phase:         openbaov1alpha1.PhasePromoting,
-					BlueRevision:  "blue123",
-					GreenRevision: "green456",
-				},
+				Initialized:             true,
+				AcceptedUpgradeStrategy: openbaov1alpha1.UpdateStrategyRollingUpdate,
 			}
+			cluster.Status.SetServingVoters(&openbaov1alpha1.VoterPoolIdentity{Revision: "retained"})
 			Expect(k8sClient.Status().Update(ctx, cluster)).To(Succeed())
 
 			serverSecret := &corev1.Secret{
@@ -126,25 +120,14 @@ var _ = Describe("OpenBaoCluster Networking", func() {
 				Expect(*backends[0].Weight).To(Equal(int32(1)))
 			}
 
-			By("ensuring the external Service selects the Blue revision before cutover")
+			By("checking the stable external Service selector")
 			svc := &corev1.Service{}
 			err = k8sClient.Get(ctx, types.NamespacedName{
 				Namespace: cluster.Namespace,
 				Name:      cluster.Name + "-public",
 			}, svc)
 			Expect(err).NotTo(HaveOccurred())
-			Expect(svc.Spec.Selector).To(HaveKeyWithValue(constants.LabelOpenBaoRevision, "blue123"))
-
-			By("switching to Cleanup and ensuring the external Service selects the Green revision")
-			cluster.Status.BlueGreen.Phase = openbaov1alpha1.PhaseCleanup
-			err = networkingMgr.Reconcile(ctx, logr.Discard(), cluster)
-			Expect(err).NotTo(HaveOccurred())
-			err = k8sClient.Get(ctx, types.NamespacedName{
-				Namespace: cluster.Namespace,
-				Name:      cluster.Name + "-public",
-			}, svc)
-			Expect(err).NotTo(HaveOccurred())
-			Expect(svc.Spec.Selector).To(HaveKeyWithValue(constants.LabelOpenBaoRevision, "green456"))
+			Expect(svc.Spec.Selector).To(Equal(resourceidentity.ServicePodSelector(cluster)))
 
 			By("ensuring any legacy blue/green backend Services do not exist")
 			legacySvc := &corev1.Service{}

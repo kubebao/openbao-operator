@@ -34,16 +34,12 @@ type StatefulSetSpec struct {
 	// workload pool. Nil falls back to the cluster-level runtime request.
 	RestartAt *string
 
-	// DisableSelfInit prevents pod self-initialization (used for Green pods in BlueGreen)
+	// DisableSelfInit prevents read replicas from initializing the cluster.
 	DisableSelfInit bool
 
-	// SkipReconciliation indicates the StatefulSet should not be reconciled
-	// (e.g., during BlueGreen cleanup phases)
+	// SkipReconciliation leaves an unconfigured reader pool alone.
 	SkipReconciliation bool
 
 	// staticUnsealSecret keeps an existing operator-generated static key.
 	staticUnsealSecret string
-
-	// verifyGeneratedUnsealKey is set for Green, which is published without Bootstrap.
-	verifyGeneratedUnsealKey bool
 }

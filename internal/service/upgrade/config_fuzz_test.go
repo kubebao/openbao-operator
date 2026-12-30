@@ -20,11 +20,12 @@ func FuzzLoadUpgradeExecutorConfig(f *testing.F) {
 		f.Fatalf("failed to write CA file: %v", err)
 	}
 
-	f.Add("default", "openbao", "3", string(ExecutorActionRollingStepDownLeader), "upgrade-role", "", "", "100", "10m")
-	f.Add("ns", "cluster", "3", string(ExecutorActionBlueGreenRepairConsensus), "role", "blue", "green", "250", "2m")
-	f.Add("", "cluster", "x", "", "", "", "", "bad", "forever")
+	f.Add("default", "openbao", "3", ExecutorActionRollingStepDownLeader, "upgrade-role", "", "10m")
+	f.Add("ns", "cluster", "5", ExecutorActionRollingStepDownLeader, "role", "serving", "2m")
+	f.Add("ns", "cluster", "3", "unknown", "role", "rev", "10m")
+	f.Add("", "cluster", "x", "", "", "", "forever")
 
-	f.Fuzz(func(t *testing.T, namespace, clusterName, replicas, action, jwtRole, blueRevision, greenRevision, syncThreshold, timeout string) {
+	f.Fuzz(func(t *testing.T, namespace, clusterName, replicas, action, jwtRole, revision, timeout string) {
 		t.Setenv(constants.EnvClusterNamespace, sanitizeUpgradeConfigText(namespace))
 		t.Setenv(constants.EnvClusterName, sanitizeUpgradeConfigText(clusterName))
 		t.Setenv(constants.EnvClusterReplicas, sanitizeUpgradeConfigText(replicas))
@@ -33,9 +34,7 @@ func FuzzLoadUpgradeExecutorConfig(f *testing.F) {
 		t.Setenv(constants.EnvOpenBaoJWTAuthStrategy, "")
 		t.Setenv(constants.EnvJWTTokenPath, jwtPath)
 		t.Setenv(constants.EnvTLSCAPath, caPath)
-		t.Setenv(constants.EnvUpgradeBlueRevision, sanitizeUpgradeConfigText(blueRevision))
-		t.Setenv(constants.EnvUpgradeGreenRevision, sanitizeUpgradeConfigText(greenRevision))
-		t.Setenv(constants.EnvUpgradeSyncThreshold, sanitizeUpgradeConfigText(syncThreshold))
+		t.Setenv(constants.EnvUpgradeVoterRevision, sanitizeUpgradeConfigText(revision))
 		t.Setenv(constants.EnvUpgradeTimeout, sanitizeUpgradeConfigText(timeout))
 
 		cfg, err := LoadExecutorConfig()
@@ -48,6 +47,9 @@ func FuzzLoadUpgradeExecutorConfig(f *testing.F) {
 			}
 			if strings.TrimSpace(cfg.JWTAuthRole) == "" {
 				t.Fatalf("successful config load requires JWT auth role")
+			}
+			if cfg.Action != ExecutorActionRollingStepDownLeader || cfg.VoterRevision != strings.TrimSpace(sanitizeUpgradeConfigText(revision)) {
+				t.Fatal("loaded a different action or voter pool")
 			}
 			_ = cfg.Validate()
 		}

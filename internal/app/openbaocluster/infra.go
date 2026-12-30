@@ -156,7 +156,7 @@ func (r *infraReconciler) reconcileInfrastructure(ctx context.Context, logger lo
 func (r *infraReconciler) grantStaticUnsealHoldMaintenance(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) error {
 	manager := r.newWorkloadManager()
 	for _, spec := range []workloadsvc.StatefulSetSpec{
-		r.computeStatefulSetSpec(logger, cluster, "", ""), r.computeReadReplicaStatefulSetSpec(cluster, "", ""),
+		r.computeStatefulSetSpec(cluster, "", ""), r.computeReadReplicaStatefulSetSpec(cluster, "", ""),
 	} {
 		pool, err := r.observeStatefulSet(ctx, cluster.Namespace, spec)
 		if err != nil {
@@ -188,10 +188,9 @@ func (r *infraReconciler) reconcile(ctx context.Context, logger logr.Logger, clu
 		return recon.Result{}, errors.Join(err, r.repairPoolConfigs(ctx, cluster))
 	}
 
-	voterSpec := r.computeStatefulSetSpec(logger, cluster, resolvedImages.mainImage, resolvedImages.initImage)
+	voterSpec := r.computeStatefulSetSpec(cluster, resolvedImages.mainImage, resolvedImages.initImage)
 	voterSpec.VoterImageSource = resolvedImages.mainSource
 	readSpec := r.computeReadReplicaStatefulSetSpec(cluster, resolvedImages.mainImage, resolvedImages.initImage)
-	applyOperationalReadReplicaStageDown(cluster, &readSpec)
 
 	voters, err := r.observeStatefulSet(ctx, cluster.Namespace, voterSpec)
 	if err != nil {
@@ -285,7 +284,7 @@ func (r *infraReconciler) repairPoolConfigs(ctx context.Context, cluster *openba
 	if !portworkload.RepairAllowed(cluster) {
 		return nil
 	}
-	voters := workloadsvc.StatefulSetSpec{Pool: constants.LabelValueOpenBaoWorkloadPoolVoter, Revision: portworkload.RecordedVoterTopology(cluster).ActiveRevision}
+	voters := workloadsvc.StatefulSetSpec{Pool: constants.LabelValueOpenBaoWorkloadPoolVoter, Revision: portworkload.StableVoterRevision(cluster)}
 	readers := workloadsvc.StatefulSetSpec{Pool: constants.LabelValueOpenBaoWorkloadPoolReadReplica}
 	m := r.newWorkloadManager()
 	render := r.newBootstrapManager(nil).RenderConfig

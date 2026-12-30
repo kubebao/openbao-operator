@@ -31,9 +31,6 @@ func (m *Manager) resolveStaticUnsealSource(
 		return "", nil
 	}
 	if cluster.Spec.Unseal == nil || cluster.Spec.Unseal.CredentialsSecretRef == nil {
-		if spec.verifyGeneratedUnsealKey {
-			return "", m.requireGeneratedUnsealKey(ctx, cluster, "publish Green StatefulSet with")
-		}
 		return "", nil
 	}
 	generated, err := m.staticUnsealSecretName(ctx, logger, cluster)
@@ -129,7 +126,7 @@ func (m *Manager) checkStaticUnsealMounts(
 			return err
 		}
 	}
-	voter := resourceidentity.VoterStatefulSetName(cluster, portworkload.ResolveVoterTopology(cluster).ActiveRevision)
+	voter := portworkload.StableVoterStatefulSetName(cluster)
 	if target != voter {
 		active, err := m.staticUnsealPool(ctx, cluster, voter)
 		if err != nil {
@@ -145,32 +142,18 @@ func (m *Manager) checkStaticUnsealMounts(
 	if hasMounts {
 		return nil
 	}
-	return m.checkSurvivingMounts(ctx, cluster, selected)
-}
-
-func (m *Manager) checkSurvivingMounts(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, selected string) error {
-	// The voter is being recreated. Another pool can be the last record of the
-	// original key. Conflicting ownership holds the voter whatever the pool mounts.
-	for _, name := range portworkload.SurvivingPoolNames(cluster) {
-		pool, err := m.staticUnsealPool(ctx, cluster, name)
-		if err != nil {
-			return err
-		}
-		if pool == nil {
-			continue
-		}
-		recorded, err := resourceownership.RecordsClusterHistory(pool, cluster)
-		if err != nil {
-			return fmt.Errorf("%w: %w", portopenbao.ErrStaticUnsealSourceUnverified, err)
-		}
-		if !recorded {
-			continue
-		}
-		if err := requireStaticUnsealMount(pool, selected); err != nil {
-			return err
-		}
+	pool, err := m.staticUnsealPool(ctx, cluster, resourceidentity.ReadReplicaStatefulSetName(cluster))
+	if err != nil || pool == nil {
+		return err
 	}
-	return nil
+	recorded, err := resourceownership.RecordsClusterHistory(pool, cluster)
+	if err != nil {
+		return fmt.Errorf("%w: %w", portopenbao.ErrStaticUnsealSourceUnverified, err)
+	}
+	if !recorded {
+		return nil
+	}
+	return requireStaticUnsealMount(pool, selected)
 }
 
 func (m *Manager) staticUnsealPool(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, name string) (*appsv1.StatefulSet, error) {

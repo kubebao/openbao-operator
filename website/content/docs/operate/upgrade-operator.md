@@ -6,6 +6,10 @@ aliases:
   - /docs/reference/operator-upgrades/
 verifiedBy:
   - cmd/api-migration/README.md
+  - cmd/controller/check_upgrade.go
+  - internal/service/workload/handoff.go
+  - internal/port/workload/upgrade_compatibility.go
+  - charts/openbao-operator/templates/controller/check-upgrade.yaml
   - website/content/docs/get-started/install.md
   - website/content/docs/configure/initialize.md
   - charts/openbao-operator/README.md
@@ -28,8 +32,9 @@ verifiedBy:
   - .github/workflows/release.yml
 ---
 
-Upgrade the CRDs before the controller whenever the target release changes the CRD bundle. This page covers the
-operator installation. Changes to the OpenBao workload version use `spec.version` and the cluster upgrade strategy.
+Check every managed cluster before you change the operator or its custom resource definitions (CRDs).
+If the release changes the CRDs, install them before the controller. To change the OpenBao version instead,
+see [Upgrade OpenBao](../upgrades/).
 
 ## Supported paths
 
@@ -89,6 +94,58 @@ If a cluster uses a static seal, check its key source before upgrading:
   StatefulSet if the mounted Secret differs from the one it selects. A cluster that has only ever used the
   referenced Secret does not need a generated one.
 
+## Switch to RollingUpdate before upgrading
+
+This controller runs only rolling upgrades. It cannot finish a BlueGreen promotion or rollback.
+A rolling pause gives you a chance to check a partial rollout. It does not provide a complete candidate
+pool or undo changes to Raft data.
+
+If a cluster uses BlueGreen, keep a compatible operator such as 0.7.1 running until the switch succeeds.
+If the cluster has never used BlueGreen, go to [Check the live installation](#check-the-live-installation).
+
+1. Finish or [recover the current operation](../recover-failed-rollback/) with the compatible release.
+   Wait for the cluster to be healthy, with all voters ready at `spec.version`. Check that no operation
+   holds the lock. Save the names and UIDs of the serving StatefulSet, its Pods and its data claims.
+   Record the Service selectors and verify an application read.
+2. In your deployment source, change only `spec.upgrade.strategy` to `RollingUpdate` and apply the change.
+   Keep the same version, images, storage, replica counts and restart settings.
+3. Wait for the controller to accept the change. Replace `team` and `vault` with your namespace and cluster name.
+
+   ```bash
+   kubectl -n team get openbaocluster vault \
+     -o custom-columns='GENERATION:.metadata.generation,OBSERVED:.status.observedGeneration,ACCEPTED:.status.acceptedUpgradeStrategy,PHASE:.status.blueGreen.phase'
+   ```
+
+   The generations must match. `ACCEPTED` must be `RollingUpdate`. If a BlueGreen record remains,
+   `PHASE` must be `Idle`. The StatefulSet must use `RollingUpdate` and continue to serve the same Pods.
+   A promoted StatefulSet can keep its revision suffix and a partition that holds every voter.
+   Do not lower the partition, rename the StatefulSet or edit status.
+4. Remove `spec.upgrade.blueGreen`, `spec.upgrade.requests.promote` and `spec.upgrade.requests.rollback`
+   from the deployment source, if present. Apply the change and wait for the observed generation to catch up.
+   Check the workload and storage UIDs, routing and application read again. Stop if anything changed unexpectedly.
+
+## Check the live installation
+
+Run the target operator's read-only check **before you apply its CRDs**. Use the same Kubernetes context
+and scope as the installation. For example, from the target source tree with the Go version in `go.mod`,
+run the following command for a cluster-wide installation.
+
+```bash
+go run -mod=vendor ./cmd check-upgrade --kubeconfig "$HOME/.kube/config"
+```
+
+For a single-tenant installation, add `--namespace team` with the tenant namespace. The check needs
+read access to OpenBaoClusters, StatefulSets, Pods and Services. Compare the reported namespace scope
+and count with the clusters you manage. An empty scope cannot verify an existing deployment.
+
+If the command fails, keep the previous controller running. Fix the reported problem and rerun the check.
+If you cannot verify a switch, stop the upgrade. A spec edit alone does not establish which voters
+serve the data. Keep the installation unchanged between the check and the upgrade.
+
+Helm repeats the check in a pre-upgrade Job with the controller ServiceAccount. The Job runs after any
+separate CRD installation. Keep hooks enabled. For GitOps or manifest-based installs, run the live check
+as a required step before syncing the CRDs and controller.
+
 ## Upgrade a Helm installation
 
 If the target release requires explicit CSI provisioner trust,
@@ -98,7 +155,7 @@ in your Helm values before upgrading.
 If the target release restricts audit file storage mounts, check any custom mount paths and follow
 [the audit mount migration guidance](../../configure/storage/#migrate-a-custom-audit-mount) before upgrading.
 
-1. Replace `X.Y.Z` with the exact target release.
+1. [Check the live installation](#check-the-live-installation). In the commands below, replace `X.Y.Z` with the target release.
 2. Apply the release CRDs with server-side apply. The `OpenBaoCluster` CRD is too large for the client-side
    `last-applied-configuration` annotation.
 

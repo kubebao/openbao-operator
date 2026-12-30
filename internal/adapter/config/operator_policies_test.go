@@ -38,17 +38,17 @@ func TestOperatorPolicyApproval(t *testing.T) {
 				require.NotContains(t, rule.Name, "custom-")
 				require.Equal(t, []string{"read", "update"}, rule.Capabilities)
 				require.Empty(t, rule.Required, "parameterless policy reads must be allowed")
-				contents := []string{policy.Policy}
 				if policy.Name == portauth.PolicyNameUpgrade {
-					contents = []string{jwtPolicyUpgradeRolling, jwtPolicyUpgradeBlueGreen}
+					require.NotContains(t, policy.Policy, "sys/storage/raft/remove-peer")
 				}
+				contents := []string{policy.Policy}
 				require.Equal(t, map[string][]string{"policy": contents}, rule.Allowed)
 			}
 		})
 	}
 }
 
-func TestApprovalDoesNotChangeWithUpgradeStrategy(t *testing.T) {
+func TestRetiredStrategyCannotExpandApproval(t *testing.T) {
 	cluster := &openbaov1alpha1.OpenBaoCluster{}
 	rolling := OperatorPolicyApproval(cluster)
 	cluster.Spec.Upgrade = &openbaov1alpha1.UpgradeConfig{Strategy: openbaov1alpha1.UpdateStrategyBlueGreen}

@@ -242,19 +242,14 @@ func TestEnsureRBACCreatesRoleAndRoleBinding(t *testing.T) {
 	}
 }
 
-func TestEnsureRBAC_IncludesBlueGreenPodResourceNames(t *testing.T) {
+func TestEnsureRBAC_OnlyRetainedVotersCanBePatched(t *testing.T) {
 	k8sClient, scheme := envtestClientForPackage(t)
 	manager := NewManager(k8sClient, scheme)
 
 	ns := testNamespace(t)
-	cluster := newMinimalCluster("infra-rbac-bluegreen", ns)
-	cluster.Spec.Upgrade = &openbaov1alpha1.UpgradeConfig{
-		Strategy: openbaov1alpha1.UpdateStrategyBlueGreen,
-	}
-	cluster.Status.BlueGreen = &openbaov1alpha1.BlueGreenStatus{
-		BlueRevision:  "rev-blue",
-		GreenRevision: "rev-green",
-	}
+	cluster := newMinimalCluster("infra-rbac-retained", ns)
+	cluster.Status.AcceptedUpgradeStrategy = openbaov1alpha1.UpdateStrategyRollingUpdate
+	cluster.Status.SetServingVoters(&openbaov1alpha1.VoterPoolIdentity{Revision: "retained"})
 	createClusterCRForTest(t, k8sClient, cluster)
 
 	ctx := context.Background()
@@ -286,13 +281,13 @@ func TestEnsureRBAC_IncludesBlueGreenPodResourceNames(t *testing.T) {
 		t.Fatalf("expected pod mutation rule to exist")
 	}
 
-	for _, expected := range []string{
-		cluster.Name + "-rev-blue-0",
-		cluster.Name + "-rev-green-0",
-	} {
-		if !slices.Contains(mutationRule.ResourceNames, expected) {
-			t.Fatalf("expected mutation rule to include %q, got %v", expected, mutationRule.ResourceNames)
-		}
+	expected := []string{
+		cluster.Name + "-retained-0",
+		cluster.Name + "-retained-1",
+		cluster.Name + "-retained-2",
+	}
+	if !slices.Equal(mutationRule.ResourceNames, expected) {
+		t.Fatalf("pod mutation rule grants %v, want only %v", mutationRule.ResourceNames, expected)
 	}
 }
 

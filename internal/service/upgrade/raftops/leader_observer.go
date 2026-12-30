@@ -31,17 +31,3 @@ func FindLeaderPodByLabel(pods []corev1.Pod) (string, bool, error) {
 	}
 	return leader, count == 1, nil
 }
-
-// API probes require a running, ready Pod. Only an explicit seal blocks a probe.
-func eligibleLeaderProbePod(pod *corev1.Pod) bool {
-	if pod == nil || pod.DeletionTimestamp != nil || pod.Status.Phase != corev1.PodRunning {
-		return false
-	}
-	for _, condition := range pod.Status.Conditions {
-		if condition.Type == corev1.PodReady && condition.Status == corev1.ConditionTrue {
-			sealed, present, err := portopenbao.ParseBoolLabel(pod.Labels, portopenbao.LabelSealed)
-			return err != nil || !present || !sealed
-		}
-	}
-	return false
-}

@@ -12,102 +12,40 @@ import (
 func TestRequiresSharedACMECache(t *testing.T) {
 	t.Parallel()
 
-	tests := []struct {
-		name    string
-		cluster *openbaov1alpha1.OpenBaoCluster
-		want    bool
+	for _, tt := range []struct {
+		name                       string
+		requested, accepted, ready int32
+		want                       bool
 	}{
-		{
-			name: "single replica rolling ACME does not require shared cache",
-			cluster: &openbaov1alpha1.OpenBaoCluster{
-				ObjectMeta: metav1.ObjectMeta{Name: "example", Namespace: "default"},
-				Spec: openbaov1alpha1.OpenBaoClusterSpec{
-					Replicas: 1,
-					TLS: openbaov1alpha1.TLSConfig{
-						Enabled: true,
-						Mode:    openbaov1alpha1.TLSModeACME,
-						ACME:    &openbaov1alpha1.ACMEConfig{DirectoryURL: "https://acme.example/directory"},
-					},
-				},
-			},
-			want: false,
-		},
-		{
-			name: "multi replica ACME requires shared cache",
-			cluster: &openbaov1alpha1.OpenBaoCluster{
-				ObjectMeta: metav1.ObjectMeta{Name: "example", Namespace: "default"},
-				Spec: openbaov1alpha1.OpenBaoClusterSpec{
-					Replicas: 3,
-					TLS: openbaov1alpha1.TLSConfig{
-						Enabled: true,
-						Mode:    openbaov1alpha1.TLSModeACME,
-						ACME:    &openbaov1alpha1.ACMEConfig{DirectoryURL: "https://acme.example/directory"},
-					},
-				},
-			},
-			want: true,
-		},
-		{
-			name: "blue green ACME requires shared cache even with one replica",
-			cluster: &openbaov1alpha1.OpenBaoCluster{
-				ObjectMeta: metav1.ObjectMeta{Name: "example", Namespace: "default"},
-				Spec: openbaov1alpha1.OpenBaoClusterSpec{
-					Replicas: 1,
-					TLS: openbaov1alpha1.TLSConfig{
-						Enabled: true,
-						Mode:    openbaov1alpha1.TLSModeACME,
-						ACME:    &openbaov1alpha1.ACMEConfig{DirectoryURL: "https://acme.example/directory"},
-					},
-					Upgrade: &openbaov1alpha1.UpgradeConfig{Strategy: openbaov1alpha1.UpdateStrategyBlueGreen},
-				},
-			},
-			want: true,
-		},
-		{
-			name: "pending blue green transition keeps rolling cache requirements",
-			cluster: &openbaov1alpha1.OpenBaoCluster{
-				ObjectMeta: metav1.ObjectMeta{Name: "example", Namespace: "default"},
-				Spec: openbaov1alpha1.OpenBaoClusterSpec{
-					Replicas: 1,
-					TLS: openbaov1alpha1.TLSConfig{
-						Enabled: true,
-						Mode:    openbaov1alpha1.TLSModeACME,
-						ACME:    &openbaov1alpha1.ACMEConfig{DirectoryURL: "https://acme.example/directory"},
-					},
-					Upgrade: &openbaov1alpha1.UpgradeConfig{Strategy: openbaov1alpha1.UpdateStrategyBlueGreen},
-				},
-				Status: openbaov1alpha1.OpenBaoClusterStatus{
-					AcceptedUpgradeStrategy: openbaov1alpha1.UpdateStrategyRollingUpdate,
-				},
-			},
-			want: false,
-		},
-		{
-			name: "pending rolling transition keeps blue green cache requirements",
-			cluster: &openbaov1alpha1.OpenBaoCluster{
-				ObjectMeta: metav1.ObjectMeta{Name: "example", Namespace: "default"},
-				Spec: openbaov1alpha1.OpenBaoClusterSpec{
-					Replicas: 1,
-					TLS: openbaov1alpha1.TLSConfig{
-						Enabled: true,
-						Mode:    openbaov1alpha1.TLSModeACME,
-						ACME:    &openbaov1alpha1.ACMEConfig{DirectoryURL: "https://acme.example/directory"},
-					},
-					Upgrade: &openbaov1alpha1.UpgradeConfig{Strategy: openbaov1alpha1.UpdateStrategyRollingUpdate},
-				},
-				Status: openbaov1alpha1.OpenBaoClusterStatus{
-					AcceptedUpgradeStrategy: openbaov1alpha1.UpdateStrategyBlueGreen,
-				},
-			},
-			want: true,
-		},
-	}
-
-	for _, tt := range tests {
+		{"single replica", 1, 0, 1, false},
+		{"multi replica", 3, 0, 3, true},
+		{"single voter rolling upgrade", 1, 1, 1, false},
+		{"requested scale up while a single voter is upgrading", 3, 1, 1, true},
+		{"later reduction cannot shrink the accepted upgrade", 1, 3, 1, true},
+		{"ready voters still serving during scale down", 1, 0, 3, true},
+	} {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			if got := RequiresSharedACMECache(tt.cluster); got != tt.want {
+			cluster := &openbaov1alpha1.OpenBaoCluster{}
+			cluster.Spec.Replicas = tt.requested
+			cluster.Spec.TLS = openbaov1alpha1.TLSConfig{
+				Enabled: true,
+				Mode:    openbaov1alpha1.TLSModeACME,
+				ACME:    &openbaov1alpha1.ACMEConfig{DirectoryURL: "https://acme.example/directory"},
+			}
+			cluster.Status.ReadyReplicas = tt.ready
+			if tt.accepted > 0 {
+				cluster.Status.Upgrade = &openbaov1alpha1.UpgradeProgress{
+					ExecutionID: "active",
+					Inputs:      &openbaov1alpha1.RollingUpgradeInputs{Replicas: tt.accepted},
+				}
+			}
+			if got := RequiresSharedACMECache(cluster); got != tt.want {
 				t.Fatalf("RequiresSharedACMECache()=%v, want %v", got, tt.want)
+			}
+			cluster.Spec.TLS.Mode = openbaov1alpha1.TLSModeOperatorManaged
+			if RequiresSharedACMECache(cluster) {
+				t.Fatal("operator-managed TLS must not require an ACME cache")
 			}
 		})
 	}

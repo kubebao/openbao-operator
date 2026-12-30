@@ -14,16 +14,23 @@ import (
 func TestDataClaimPoolUsesRecordedRevisions(t *testing.T) {
 	c := &api.OpenBaoCluster{}
 	c.Name = "db"
-	c.Status.BlueGreen = &api.BlueGreenStatus{BlueRevision: "blue", GreenRevision: "green", Phase: api.PhaseCleanup}
+	c.Status.AcceptedUpgradeStrategy = api.UpdateStrategyRollingUpdate
 	for _, check := range []struct {
-		name, pool string
-		ordinal    int64
+		revision, name, pool string
+		ordinal              int64
 	}{
-		{"data-db-blue-12", constants.LabelValueOpenBaoWorkloadPoolVoter, 12},
-		{"data-db-green-0", constants.LabelValueOpenBaoWorkloadPoolVoter, 0},
-		{"data-db-read-4", constants.LabelValueOpenBaoWorkloadPoolReadReplica, 4},
-		{"data-db-0", "", 0}, {"data-db-read-01", "", 0}, {"data-db-other-4", "", 0}, {"data-db-blue--1", "", 0},
+		{"", "data-db-0", constants.LabelValueOpenBaoWorkloadPoolVoter, 0},
+		{"", "data-db-candidate-0", "", 0},
+		{"retained", "data-db-retained-12", constants.LabelValueOpenBaoWorkloadPoolVoter, 12},
+		{"retained", "data-db-candidate-0", "", 0},
+		{"retained", "data-db-read-4", constants.LabelValueOpenBaoWorkloadPoolReadReplica, 4},
+		{"retained", "data-db-0", "", 0},
+		{"retained", "data-db-read-01", "", 0},
+		{"retained", "data-db-other-4", "", 0},
+		{"retained", "data-db-retained--1", "", 0},
+		{"retained", "data-db-retained-01", "", 0},
 	} {
+		c.Status.SetServingVoters(&api.VoterPoolIdentity{Revision: check.revision})
 		got, ordinal := DataClaimPool(c, check.name)
 		require.Equal(t, check.pool, got, check.name)
 		require.Equal(t, check.ordinal, ordinal, check.name)

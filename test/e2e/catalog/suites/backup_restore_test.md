@@ -166,7 +166,7 @@ Covers: _none_
 Labels: `dr`, `backup`, `restore`, `storage-providers`, `nightly`, `slow`, `e2e-anchor`, `failure-injection`
 
 Recorded checkpoints:
-- switching the idle cluster to BlueGreen so voters use OnDelete
+- waiting for the previous restore hold to clear and the rolling workload to settle
 - waiting for restore to enter Running phase
 - restarting controller deployment during restore execution
 - authorizing managed voter and read-replica restarts

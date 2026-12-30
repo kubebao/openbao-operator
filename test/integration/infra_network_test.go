@@ -4,8 +4,6 @@
 package integration
 
 import (
-	"context"
-	"errors"
 	"testing"
 
 	"github.com/go-logr/logr"
@@ -18,7 +16,6 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
@@ -430,12 +427,12 @@ func TestInfraNetwork_GatewayCAConfigMap_CreatesUpdatesAndDeletes(t *testing.T) 
 	}
 }
 
-func TestInfraNetwork_BlueGreenExternalService_UsesRevisionSelectorAndCleansStaleServices(t *testing.T) {
+func TestInfraNetwork_RetainedVotersUseStableServiceAndRemoveStaleEndpoints(t *testing.T) {
 	namespace := newTestNamespace(t)
 
-	cluster := newMinimalClusterObj(namespace, "infra-bluegreen-service-selector")
+	cluster := newMinimalClusterObj(namespace, "infra-retained-voters")
 	cluster.Spec.Upgrade = &openbaov1alpha1.UpgradeConfig{
-		Strategy: openbaov1alpha1.UpdateStrategyBlueGreen,
+		Strategy: openbaov1alpha1.UpdateStrategyRollingUpdate,
 	}
 	cluster.Spec.Gateway = &openbaov1alpha1.GatewayConfig{
 		Enabled: true,
@@ -484,11 +481,8 @@ func TestInfraNetwork_BlueGreenExternalService_UsesRevisionSelectorAndCleansStal
 
 	updateClusterStatus(t, cluster, func(status *openbaov1alpha1.OpenBaoClusterStatus) {
 		status.Initialized = true
-		status.BlueGreen = &openbaov1alpha1.BlueGreenStatus{
-			Phase:         openbaov1alpha1.PhasePromoting,
-			BlueRevision:  "blue123",
-			GreenRevision: "green456",
-		}
+		status.AcceptedUpgradeStrategy = openbaov1alpha1.UpdateStrategyRollingUpdate
+		status.SetServingVoters(&openbaov1alpha1.VoterPoolIdentity{Revision: "retained"})
 	})
 
 	manager := networkingmanager.NewManager(newControllerClient(t), k8sScheme, "openbao-operator-system", constants.PlatformKubernetes)
@@ -501,9 +495,7 @@ func TestInfraNetwork_BlueGreenExternalService_UsesRevisionSelectorAndCleansStal
 	if err := k8sClient.Get(ctx, types.NamespacedName{Namespace: namespace, Name: mainSvcName}, mainSvc); err != nil {
 		t.Fatalf("expected main external Service to exist: %v", err)
 	}
-	if mainSvc.Spec.Selector[constants.LabelOpenBaoRevision] != "blue123" {
-		t.Fatalf("expected main Service selector revision=blue123 got %#v", mainSvc.Spec.Selector)
-	}
+	require.Equal(t, resourceidentity.ServicePodSelector(cluster), mainSvc.Spec.Selector)
 
 	if err := k8sClient.Get(ctx, types.NamespacedName{Namespace: namespace, Name: staleBlue.Name}, staleBlue); err == nil {
 		t.Fatalf("expected stale blue Service to be deleted")
@@ -530,31 +522,14 @@ func TestInfraNetwork_BlueGreenExternalService_UsesRevisionSelectorAndCleansStal
 		t.Fatalf("expected HTTPRoute backend %q got %q", mainSvcName, route.Spec.Rules[0].BackendRefs[0].Name)
 	}
 
-	updateClusterStatus(t, cluster, func(status *openbaov1alpha1.OpenBaoClusterStatus) {
-		status.BlueGreen.Phase = openbaov1alpha1.PhaseDemotingBlue
-	})
-	if err := manager.Reconcile(ctx, logr.Discard(), cluster); err != nil {
-		t.Fatalf("Reconcile() during demoting blue error = %v", err)
-	}
-	if err := k8sClient.Get(ctx, types.NamespacedName{Namespace: namespace, Name: mainSvcName}, mainSvc); err != nil {
-		t.Fatalf("get main Service during demoting blue: %v", err)
-	}
-	if mainSvc.Spec.Selector[constants.LabelOpenBaoRevision] != "blue123" {
-		t.Fatalf("expected main Service selector revision=blue123 during demoting blue, got %#v", mainSvc.Spec.Selector)
-	}
-
-	updateClusterStatus(t, cluster, func(status *openbaov1alpha1.OpenBaoClusterStatus) {
-		status.BlueGreen.Phase = openbaov1alpha1.PhaseCleanup
-	})
-	if err := manager.Reconcile(ctx, logr.Discard(), cluster); err != nil {
-		t.Fatalf("Reconcile() during cleanup error = %v", err)
-	}
-	if err := k8sClient.Get(ctx, types.NamespacedName{Namespace: namespace, Name: mainSvcName}, mainSvc); err != nil {
-		t.Fatalf("get main Service during cleanup: %v", err)
-	}
-	if mainSvc.Spec.Selector[constants.LabelOpenBaoRevision] != "green456" {
-		t.Fatalf("expected main Service selector revision=green456 during cleanup, got %#v", mainSvc.Spec.Selector)
-	}
+	// Repair a selector left behind by a previous operator in place.
+	uid := mainSvc.UID
+	mainSvc.Spec.Selector[constants.LabelOpenBaoRevision] = "retired"
+	require.NoError(t, newControllerClient(t).Update(ctx, mainSvc))
+	require.NoError(t, manager.Reconcile(ctx, logr.Discard(), cluster))
+	require.NoError(t, k8sClient.Get(ctx, client.ObjectKeyFromObject(mainSvc), mainSvc))
+	require.Equal(t, uid, mainSvc.UID)
+	require.Equal(t, resourceidentity.ServicePodSelector(cluster), mainSvc.Spec.Selector)
 }
 
 func TestInfraNetwork_TLSRoute_CreatesAndDeletes(t *testing.T) {
@@ -779,92 +754,4 @@ func TestInfraNetwork_RepairInstalledPolicies(t *testing.T) {
 		require.NoError(t, m.RepairInstallation(ctx, logr.Discard(), c))
 		require.Equal(t, after.ResourceVersion, get(p.Name).ResourceVersion)
 	}
-}
-
-// A rejected proposal between promotion and cleanup cannot publish new
-// Service settings or leave the endpoint on the demoted voters.
-func TestInfraNetwork_RepairPublishedSwitch(t *testing.T) {
-	c := newMinimalClusterObj(newTestNamespace(t), "repair-switch")
-	c.Spec.Service = &openbaov1alpha1.ServiceConfig{}
-	c.Spec.Replicas = 1
-	c.Spec.TLS.Enabled = true
-	c.Spec.TLS.Mode = openbaov1alpha1.TLSModeACME
-	c.Spec.TLS.ACME = &openbaov1alpha1.ACMEConfig{
-		DirectoryURL: "https://acme.example/directory",
-		SharedCache: &openbaov1alpha1.ACMESharedCacheConfig{
-			Mode: openbaov1alpha1.ACMESharedCacheModeManagedPVC, Size: "1Gi",
-		},
-	}
-	c.Spec.Upgrade = &openbaov1alpha1.UpgradeConfig{Strategy: openbaov1alpha1.UpdateStrategyBlueGreen, Image: "openbao-upgrade:dev", JWTAuthRole: "upgrade"}
-	require.NoError(t, k8sClient.Create(ctx, c))
-	operator := newControllerClient(t)
-	green := newUpgradeTestVoters(c, "green", c.Spec.Version)
-	require.NoError(t, operator.Create(ctx, green))
-	updateClusterStatus(t, c, func(status *openbaov1alpha1.OpenBaoClusterStatus) {
-		status.Initialized = true
-		status.AcceptedUpgradeStrategy = openbaov1alpha1.UpdateStrategyBlueGreen
-		status.BlueGreen = &openbaov1alpha1.BlueGreenStatus{
-			OperationID: "switch", Phase: openbaov1alpha1.PhaseDemotingBlue, BlueRevision: "blue", GreenRevision: "green",
-			Commitment: &openbaov1alpha1.BlueGreenCommitment{BlueUID: "first", GreenUID: green.UID, TargetHash: "target", MaxJobFailures: 3},
-		}
-		status.OperationLock = &openbaov1alpha1.OperationLockStatus{Operation: openbaov1alpha1.ClusterOperationUpgrade, Holder: constants.UpgradeLockHolder}
-	})
-	m := networkingmanager.NewManager(operator, k8sScheme, "openbao-operator-system", constants.PlatformKubernetes)
-	require.NoError(t, m.Reconcile(ctx, logr.Discard(), c))
-	service := func(suffix string) *corev1.Service {
-		t.Helper()
-		live := &corev1.Service{}
-		require.NoError(t, k8sClient.Get(ctx, client.ObjectKey{Namespace: c.Namespace, Name: c.Name + suffix}, live))
-		return live
-	}
-	before := []*corev1.Service{service(infraPublicServiceSuffix), service("-acme")}
-	require.True(t, before[1].Spec.PublishNotReadyAddresses)
-	for _, svc := range before {
-		require.Equal(t, "blue", svc.Spec.Selector[constants.LabelOpenBaoRevision])
-	}
-	updateClusterStatus(t, c, func(status *openbaov1alpha1.OpenBaoClusterStatus) {
-		status.BlueGreen.Phase = openbaov1alpha1.PhaseCleanup
-		status.SetServingVoters(&openbaov1alpha1.VoterPoolIdentity{Revision: "green"})
-	})
-	require.NoError(t, k8sClient.Get(ctx, client.ObjectKeyFromObject(c), c))
-	image := c.Spec.Image
-	c.Spec.Image = "openbao/openbao:9.9.9"
-	c.Spec.Service.Annotations = map[string]string{"example.org/change": "queued"}
-	require.NoError(t, k8sClient.Update(ctx, c))
-	// Interrupt the two-Service handoff after only the public selector commits.
-	interrupted := errors.New("ACME selector write did not commit")
-	failing := interceptor.NewClient(operator, interceptor.Funcs{Patch: func(ctx context.Context, inner client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
-		if obj.GetName() == before[1].Name {
-			return interrupted
-		}
-		return inner.Patch(ctx, obj, patch, opts...)
-	}})
-	first := networkingmanager.NewManager(failing, k8sScheme, "openbao-operator-system", constants.PlatformKubernetes)
-	require.ErrorIs(t, first.RepairInstallation(ctx, logr.Discard(), c), interrupted)
-	switched := service(infraPublicServiceSuffix)
-	require.Equal(t, "green", switched.Spec.Selector[constants.LabelOpenBaoRevision])
-	require.Equal(t, "blue", service("-acme").Spec.Selector[constants.LabelOpenBaoRevision])
-	require.NoError(t, m.RepairInstallation(ctx, logr.Discard(), c))
-	require.Equal(t, switched.ResourceVersion, service(infraPublicServiceSuffix).ResourceVersion)
-	for _, svc := range before {
-		after := &corev1.Service{}
-		key := client.ObjectKeyFromObject(svc)
-		require.NoError(t, k8sClient.Get(ctx, key, after))
-		svc.Spec.Selector[constants.LabelOpenBaoRevision] = "green"
-		require.Equal(t, svc.Spec, after.Spec)
-		require.Equal(t, svc.UID, after.UID)
-		require.Equal(t, svc.Annotations, after.Annotations)
-		svc.ResourceVersion = after.ResourceVersion
-	}
-	require.NoError(t, m.RepairInstallation(ctx, logr.Discard(), c))
-	for _, svc := range before {
-		live := &corev1.Service{}
-		require.NoError(t, k8sClient.Get(ctx, client.ObjectKeyFromObject(svc), live))
-		require.Equal(t, svc.ResourceVersion, live.ResourceVersion)
-	}
-
-	c.Spec.Image = image
-	require.NoError(t, k8sClient.Update(ctx, c))
-	require.NoError(t, m.Reconcile(ctx, logr.Discard(), c))
-	require.Equal(t, "queued", service(infraPublicServiceSuffix).Annotations["example.org/change"])
 }

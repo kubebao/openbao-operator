@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"strconv"
-	"strings"
 
 	"github.com/go-logr/logr"
 	corev1 "k8s.io/api/core/v1"
@@ -157,36 +156,17 @@ func (m *Manager) applyResource(ctx context.Context, obj client.Object, cluster 
 
 func openBaoPodResourceNames(cluster *openbaov1alpha1.OpenBaoCluster, voters int32) []string {
 	voterReplicas := max(portworkload.RollingInputsFor(cluster).Replicas, voters, 3)
-	topology := portworkload.ResolveVoterTopology(cluster)
-	prefixReplicaCounts := map[string]int32{
-		resourceidentity.VoterStatefulSetName(cluster, topology.ActiveRevision): voterReplicas,
-	}
-	if topology.BlueGreen {
-		// BlueGreen bootstrap and strategy transitions can retain the original name.
-		prefixReplicaCounts[cluster.Name] = voterReplicas
-		if bg := cluster.Status.BlueGreen; bg != nil {
-			prefixReplicaCounts[resourceidentity.VoterStatefulSetName(cluster, topology.BlueRevision)] = voterReplicas
-			prefixReplicaCounts[resourceidentity.VoterStatefulSetName(cluster, strings.TrimSpace(bg.GreenRevision))] = voterReplicas
-		}
-	}
-
 	readReplicas := portworkload.ReaderPodCount(cluster)
 	if readers := cluster.Status.ReadReplicas; readers != nil {
 		readReplicas = max(readReplicas, readers.RegisteredReplicas)
 	}
-	if readReplicas > 0 {
-		prefixReplicaCounts[resourceidentity.ReadReplicaStatefulSetName(cluster)] = readReplicas
+	names := make([]string, 0, int(voterReplicas)+int(readReplicas))
+	for i := range voterReplicas {
+		names = append(names, portworkload.StableVoterPodName(cluster, i))
 	}
-
-	total := 0
-	for _, replicas := range prefixReplicaCounts {
-		total += int(replicas)
-	}
-	names := make([]string, 0, total)
-	for prefix, replicas := range prefixReplicaCounts {
-		for i := int32(0); i < replicas; i++ {
-			names = append(names, prefix+"-"+strconv.FormatInt(int64(i), 10))
-		}
+	prefix := resourceidentity.ReadReplicaStatefulSetName(cluster)
+	for i := range readReplicas {
+		names = append(names, prefix+"-"+strconv.FormatInt(int64(i), 10))
 	}
 	return names
 }

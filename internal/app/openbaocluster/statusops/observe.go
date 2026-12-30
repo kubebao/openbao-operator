@@ -54,7 +54,7 @@ func GatherState(
 
 	// Compute upgrade state from cluster.Status.
 	state.UpgradeFailed = upgrade.UpgradeFailed(cluster.Status.Upgrade)
-	state.UpgradeInProgress = (cluster.Status.Upgrade != nil && !state.UpgradeFailed) || blueGreenInProgress(cluster.Status.BlueGreen)
+	state.UpgradeInProgress = cluster.Status.Upgrade != nil && !state.UpgradeFailed
 
 	if err := gatherBackupState(ctx, reader, cluster, state); err != nil {
 		return nil, err

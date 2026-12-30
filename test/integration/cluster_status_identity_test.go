@@ -63,7 +63,7 @@ func TestAdminOpsRejectsReplacedStatusTarget(t *testing.T) {
 				var writeErr error
 				switch path {
 				case "acknowledgement":
-					writeErr = upgrade.CommitTransition(ctx, adminopsstatus.NewMutator(k8sClient, writer), original, caller, upgrade.ReconcileResult{Acknowledgements: upgrade.RequestAcknowledgements{Promote: "first"}})
+					writeErr = upgrade.CommitIgnoredRetry(ctx, adminopsstatus.NewMutator(k8sClient, writer), caller, original.Status.UpgradeRequests, "first")
 				case "manager":
 					writeErr = adminopsstatus.MutateWithReader(ctx, k8sClient, writer, caller, func(obj *api.OpenBaoCluster) error {
 						obj.Status.Backup = &api.BackupStatus{SuccessfulBackups: 9}
@@ -357,22 +357,18 @@ func TestWorkloadInstallationConflict(t *testing.T) {
 	require.NoError(t, patch(first, "b", false))
 	require.ErrorContains(t, patch(first, "c", false), "workload status changed")
 
-	const revision = "0123456789abcdef"
 	pool := &api.VoterPoolIdentity{Revision: "", ControllerRevision: "bao-initial"}
 	current := reload()
 	require.NoError(t, adminopsstatus.MutateWithReader(ctx, k8sClient, k8sClient, current, func(c *api.OpenBaoCluster) error {
-		c.Status.ControllerState.RolledBackRevision = revision
 		c.Status.SetServingVoters(pool)
 		return nil
 	}, adminops.RespectOwnership))
 	require.NoError(t, patch(first, "c", true))
 	live := reload()
 	require.True(t, live.Status.Initialized)
-	require.Equal(t, revision, live.Status.ControllerState.RolledBackRevision)
 	require.Equal(t, []string{"v1:" + strings.Repeat("b", 64)}, live.Status.InstalledNetworkGrants())
 	require.NoError(t, patch(live, "d", true))
 	live = reload()
-	require.Equal(t, revision, live.Status.ControllerState.RolledBackRevision)
 	require.Equal(t, []string{"v1:" + strings.Repeat("d", 64)}, live.Status.InstalledNetworkGrants())
 	require.Equal(t, pool, live.Status.ServingVoters(), "workload publication must preserve the original serving pool")
 	promoted := &api.VoterPoolIdentity{Revision: "promoted"}
@@ -380,5 +376,5 @@ func TestWorkloadInstallationConflict(t *testing.T) {
 		c.Status.SetServingVoters(promoted)
 		return nil
 	}, adminops.RespectOwnership))
-	require.Equal(t, promoted, reload().Status.ServingVoters(), "promotion must retire the original selector")
+	require.Equal(t, promoted, reload().Status.ServingVoters(), "registration must replace the original selector")
 }

@@ -50,21 +50,21 @@ func TestFlattenSpecsInheritsLabelsAndSteps(t *testing.T) {
 			Nodes: []outlineNode{
 				{
 					Name:   "Context",
-					Text:   "Blue/Green Drift",
-					Labels: []string{"bluegreen"},
+					Text:   "Rolling Upgrade",
+					Labels: []string{"rolling"},
 					Nodes: []outlineNode{
 						{
 							Name: "It",
-							Text: "abandons an outdated green revision",
+							Text: "performs rolling upgrade",
 							Spec: true,
 							Labels: []string{
-								"case:bluegreen-target-drift-restart",
-								"covers:target-revision-drift",
-								"covers:stale-green-cleanup",
+								"case:upgrade-rolling-happy-path",
+								"covers:rolling-upgrade",
+								"covers:voter-readiness",
 							},
 							Nodes: []outlineNode{
-								{Name: "By", Text: "starting a blue/green upgrade"},
-								{Name: "By", Text: "verifying the stale green workload is cleaned up"},
+								{Name: "By", Text: "starting a rolling upgrade"},
+								{Name: "By", Text: "verifying that each voter is ready"},
 							},
 						},
 					},
@@ -73,7 +73,7 @@ func TestFlattenSpecsInheritsLabelsAndSteps(t *testing.T) {
 		},
 	}
 
-	cases := flattenSpecs(nodes, "test/e2e/Upgrade_Target_Drift_test.go", nil, nil)
+	cases := flattenSpecs(nodes, "test/e2e/Upgrade_Strategies_test.go", nil, nil)
 	if len(cases) != 1 {
 		t.Fatalf("expected 1 case, got %d", len(cases))
 	}
@@ -82,28 +82,28 @@ func TestFlattenSpecsInheritsLabelsAndSteps(t *testing.T) {
 	if tc.ID == "" {
 		t.Fatal("expected case id to be populated")
 	}
-	if got, want := tc.ID, "bluegreen-target-drift-restart"; got != want {
+	if got, want := tc.ID, "upgrade-rolling-happy-path"; got != want {
 		t.Fatalf("id = %q, want %q", got, want)
 	}
-	if got, want := tc.GeneratedID, "upgrade-target-drift-abandons-an-outdated-green-revision-19f1f2eb"; got != want {
+	if got, want := tc.GeneratedID, "upgrade-strategies-performs-rolling-upgrade-2302a23d"; got != want {
 		t.Fatalf("generated id = %q, want %q", got, want)
 	}
-	if got, want := tc.CaseLabel, "bluegreen-target-drift-restart"; got != want {
+	if got, want := tc.CaseLabel, "upgrade-rolling-happy-path"; got != want {
 		t.Fatalf("case label = %q, want %q", got, want)
 	}
-	if got, want := strings.Join(tc.Coverage, ","), "target-revision-drift,stale-green-cleanup"; got != want {
+	if got, want := strings.Join(tc.Coverage, ","), "rolling-upgrade,voter-readiness"; got != want {
 		t.Fatalf("coverage = %q, want %q", got, want)
 	}
 	if got, want := strings.Join(tc.Path, " > "),
-		"Upgrade Strategies > Blue/Green Drift > abandons an outdated green revision"; got != want {
+		"Upgrade Strategies > Rolling Upgrade > performs rolling upgrade"; got != want {
 		t.Fatalf("path = %q, want %q", got, want)
 	}
 	if got, want := strings.Join(tc.Labels, ","),
-		"upgrade,slow,bluegreen,case:bluegreen-target-drift-restart,"+
-			"covers:target-revision-drift,covers:stale-green-cleanup"; got != want {
+		"upgrade,slow,rolling,case:upgrade-rolling-happy-path,"+
+			"covers:rolling-upgrade,covers:voter-readiness"; got != want {
 		t.Fatalf("raw labels = %q, want %q", got, want)
 	}
-	if got, want := strings.Join(tc.DomainLabels, ","), "upgrade,slow,bluegreen"; got != want {
+	if got, want := strings.Join(tc.DomainLabels, ","), "upgrade,slow,rolling"; got != want {
 		t.Fatalf("domain labels = %q, want %q", got, want)
 	}
 	if got, want := len(tc.Steps), 2; got != want {

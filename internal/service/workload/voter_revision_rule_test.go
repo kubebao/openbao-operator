@@ -23,8 +23,7 @@ func TestVoterRevisionRule(t *testing.T) {
 	frozen.Annotations[constants.AnnotationVoterRolloutTemplate] = deferredVoterTemplate + marker
 	onDelete := rolling.DeepCopy()
 	onDelete.Spec.UpdateStrategy = appsv1.StatefulSetUpdateStrategy{Type: appsv1.OnDeleteStatefulSetStrategyType}
-	blueGreen := cluster.DeepCopy()
-	blueGreen.Status.AcceptedUpgradeStrategy = api.UpdateStrategyBlueGreen
+
 	repair := onDelete.DeepCopy()
 	repair.Annotations[constants.AnnotationVoterTemplateRepair] = marker
 	retry := onDelete.DeepCopy()
@@ -54,14 +53,13 @@ func TestVoterRevisionRule(t *testing.T) {
 		{"completion", cluster, rolling, voterDisruption{}, allUpdated},
 		{"repair", cluster, repair, replace, [3]string{}},
 		{"repair completion", cluster, repair, voterDisruption{}, allUpdated},
-		{"BlueGreen OnDelete", blueGreen, onDelete, replace, [3]string{}},
-		{"BlueGreen rolling", blueGreen, rolling, replace, higherUpdated},
+		{"unmarked OnDelete", cluster, onDelete, replace, higherUpdated},
+
 		{"retained promotion", cluster, frozen, replace, [3]string{"old", "old", "old"}},
 		{"promotion without replacement", cluster, frozen, voterDisruption{target: replace.target}, higherUpdated},
 		{"promotion completion", cluster, frozen, voterDisruption{}, allUpdated},
 		{"unavailable retry", cluster, retry, unavailable, [3]string{}},
 		{"ready retry", cluster, retry, ready, higherUpdated},
-		{"ready retry takes precedence over BlueGreen", blueGreen, retry, ready, higherUpdated},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			rule, err := tt.action.revisionRule(tt.cluster, tt.set)

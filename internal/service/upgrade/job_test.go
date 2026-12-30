@@ -87,19 +87,10 @@ func TestBuildUpgradeExecutorJob_SecurityContext(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			job, err := buildUpgradeExecutorJob(
-				cluster,
-				"test-job",
-				ExecutorAction("test"),
-				"run-id",
-				"",
-				"",
-				"",
-				portopenbao.ClientConfig{},
-				tt.platform,
-			)
+			jobs := ExecutorJobs{Platform: tt.platform}
+			job, err := jobs.build(t.Context(), logr.Discard(), cluster, "test-job", "run-id")
 			if err != nil {
-				t.Fatalf("buildUpgradeExecutorJob() error = %v", err)
+				t.Fatalf("jobs.build() error = %v", err)
 			}
 
 			sc := job.Spec.Template.Spec.SecurityContext
@@ -141,19 +132,13 @@ func TestBuildUpgradeExecutorJob_AllowsOIDCWithoutUpgradeConfig(t *testing.T) {
 		},
 	}
 
-	job, err := buildUpgradeExecutorJob(
-		cluster,
-		"test-job",
-		ExecutorActionRollingStepDownLeader,
-		"pod-0",
-		"",
-		"",
-		"",
-		portopenbao.ClientConfig{JWTAuthStrategy: portopenbao.JWTAuthStrategyStandard},
-		constants.PlatformKubernetes,
-	)
+	jobs := ExecutorJobs{
+		Platform:     constants.PlatformKubernetes,
+		ClientConfig: portopenbao.ClientConfig{JWTAuthStrategy: portopenbao.JWTAuthStrategyStandard},
+	}
+	job, err := jobs.build(t.Context(), logr.Discard(), cluster, "test-job", "pod-0")
 	if err != nil {
-		t.Fatalf("buildUpgradeExecutorJob() error = %v", err)
+		t.Fatalf("jobs.build() error = %v", err)
 	}
 
 	if job.Spec.Template.Spec.ServiceAccountName != "test-cluster-upgrade-serviceaccount" {
@@ -199,19 +184,10 @@ func TestBuildUpgradeExecutorJob_SetsResourceRequirements(t *testing.T) {
 		},
 	}
 
-	job, err := buildUpgradeExecutorJob(
-		cluster,
-		"test-job",
-		ExecutorAction("test"),
-		"run-id",
-		"",
-		"",
-		"",
-		portopenbao.ClientConfig{},
-		constants.PlatformKubernetes,
-	)
+	jobs := ExecutorJobs{Platform: constants.PlatformKubernetes}
+	job, err := jobs.build(t.Context(), logr.Discard(), cluster, "test-job", "run-id")
 	if err != nil {
-		t.Fatalf("buildUpgradeExecutorJob() error = %v", err)
+		t.Fatalf("jobs.build() error = %v", err)
 	}
 
 	resources := job.Spec.Template.Spec.Containers[0].Resources
@@ -249,19 +225,10 @@ func TestBuildUpgradeExecutorJob_RequiresJWTAuthWhenOIDCDisabled(t *testing.T) {
 		},
 	}
 
-	_, err := buildUpgradeExecutorJob(
-		cluster,
-		"test-job",
-		ExecutorActionRollingStepDownLeader,
-		"pod-0",
-		"",
-		"",
-		"",
-		portopenbao.ClientConfig{},
-		constants.PlatformKubernetes,
-	)
+	jobs := ExecutorJobs{Platform: constants.PlatformKubernetes}
+	_, err := jobs.build(t.Context(), logr.Discard(), cluster, "test-job", "pod-0")
 	if err == nil {
-		t.Fatalf("buildUpgradeExecutorJob() expected error, got nil")
+		t.Fatalf("jobs.build() expected error, got nil")
 	}
 }
 
@@ -284,19 +251,10 @@ func TestBuildUpgradeExecutorJob_DefaultImageConfigurationError(t *testing.T) {
 		},
 	}
 
-	_, err := buildUpgradeExecutorJob(
-		cluster,
-		"test-job",
-		ExecutorActionRollingStepDownLeader,
-		"pod-0",
-		"",
-		"",
-		"",
-		portopenbao.ClientConfig{},
-		constants.PlatformKubernetes,
-	)
+	jobs := ExecutorJobs{Platform: constants.PlatformKubernetes}
+	_, err := jobs.build(t.Context(), logr.Discard(), cluster, "test-job", "pod-0")
 	if err == nil {
-		t.Fatal("buildUpgradeExecutorJob() error = nil, want error")
+		t.Fatal("jobs.build() error = nil, want error")
 	}
 	if reason, ok := operatorerrors.Reason(err); !ok || reason != constants.ReasonHelperImageConfigurationInvalid {
 		t.Fatalf("reason = %q,%v want %q,true", reason, ok, constants.ReasonHelperImageConfigurationInvalid)
@@ -359,17 +317,16 @@ func TestEnsureExecutorJob_CreateAlreadyExists(t *testing.T) {
 		Build()
 
 	jobs := ExecutorJobs{Client: k8sClient, Scheme: scheme, Verifier: nil}
-	result, err := jobs.Ensure(t.Context(), logr.Discard(), cluster, ExecutorActionRollingStepDownLeader, "run-1", "", "", allowTestJob)
+	result, err := jobs.Ensure(t.Context(), logr.Discard(), cluster, "run-1", allowTestJob)
 	require.NoError(t, err)
 	require.NotNil(t, result)
 
-	assert.Equal(t, ExecutorJobName(cluster.Name, ExecutorActionRollingStepDownLeader, "run-1", "", ""), result.Name)
-	assert.True(t, result.Exists)
-	assert.True(t, result.Running)
-	assert.False(t, result.Succeeded)
-	assert.False(t, result.Failed)
+	require.Equal(t, "upgrade-test-cluster-rolling-stepdown-leader-bf2b656ea0", result.Name)
+	require.Empty(t, result.Status.Conditions)
+	require.Zero(t, result.Status.Succeeded)
+	require.Zero(t, result.Status.Failed)
 	// Existing Jobs remain observable after the authority to start one expires.
-	read, err := jobs.Ensure(t.Context(), logr.Discard(), cluster, ExecutorActionRollingStepDownLeader, "run-1", "", "", nil)
+	read, err := jobs.Ensure(t.Context(), logr.Discard(), cluster, "run-1", nil)
 	require.NoError(t, err)
 	require.Equal(t, result, read)
 }
@@ -384,13 +341,7 @@ func TestEnsureExecutorJob_RejectsForeignSucceededJob(t *testing.T) {
 		Namespace: "default",
 		UID:       "test-cluster-uid",
 	}}
-	jobName := ExecutorJobName(
-		cluster.Name,
-		ExecutorActionRollingStepDownLeader,
-		"run-1",
-		"",
-		"",
-	)
+	jobName := ExecutorJobName(cluster, "run-1")
 	foreignJob := &batchv1.Job{
 		ObjectMeta: metav1.ObjectMeta{Name: jobName, Namespace: cluster.Namespace},
 		Status:     batchv1.JobStatus{Succeeded: 1},
@@ -398,7 +349,7 @@ func TestEnsureExecutorJob_RejectsForeignSucceededJob(t *testing.T) {
 	k8sClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(foreignJob).Build()
 
 	jobs := ExecutorJobs{Client: k8sClient, Scheme: scheme, Verifier: nil}
-	result, err := jobs.Ensure(t.Context(), logr.Discard(), cluster, ExecutorActionRollingStepDownLeader, "run-1", "", "", allowTestJob)
+	result, err := jobs.Ensure(t.Context(), logr.Discard(), cluster, "run-1", allowTestJob)
 	require.Nil(t, result)
 	assert.ErrorContains(t, err, "requires managed controller owner OpenBaoCluster")
 }
@@ -431,8 +382,8 @@ func TestEnsureExecutorJob_VerifiesDefaultUpgradeExecutorImageForHardenedCluster
 	k8sClient := fake.NewClientBuilder().WithScheme(scheme).Build()
 
 	jobs := ExecutorJobs{Client: k8sClient, Scheme: scheme, Verifier: verifier}
-	publish := func(allow func(context.Context) error) (*JobResult, error) {
-		return jobs.Ensure(t.Context(), logr.Discard(), cluster, ExecutorActionRollingStepDownLeader, "run-1", "", "", allow)
+	publish := func(allow func(context.Context) error) (*batchv1.Job, error) {
+		return jobs.Ensure(t.Context(), logr.Discard(), cluster, "run-1", allow)
 	}
 	_, err := publish(nil)
 	require.ErrorContains(t, err, "authorization")
@@ -464,32 +415,68 @@ func TestEnsureExecutorJob_VerifiesDefaultUpgradeExecutorImageForHardenedCluster
 
 func allowTestJob(context.Context) error { return nil }
 
-func TestObservedExecutorRequiresCommittedRun(t *testing.T) {
-	const action = ExecutorActionBlueGreenPromoteGreenVoters
-	const id = "bg-v2-p1-approved"
-	c := &openbaov1alpha1.OpenBaoCluster{}
-	c.Status.BlueGreen = &openbaov1alpha1.BlueGreenStatus{OperationID: id, Commitment: &openbaov1alpha1.BlueGreenCommitment{}}
-	for _, tc := range []struct {
-		name, request, run string
-		match              bool
-	}{
-		{"exact", id + "/", id + "/", true},
-		{"earlier retry", id + "/retry-1", id + "/", false},
-		{"empty", "", "", false},
-		{"other upgrade", "bg-v2-p1-before/", "bg-v2-p1-before/", false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			job := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: "promote", UID: "original", Annotations: buildUpgradeExecutorJobAnnotations(action, tc.run)}}
-			job.Status.Conditions = []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}}
-			result, err := observedExecutorResult(c, job, action, tc.request)
-			if tc.match {
-				require.NoError(t, err)
-				require.True(t, result.Succeeded)
-				require.Equal(t, job.UID, result.UID)
-			} else {
-				require.ErrorContains(t, err, "attempt")
-				require.Nil(t, result)
-			}
-		})
+func TestInterruptedStepDownFindsExactReceipt(t *testing.T) {
+	t.Parallel()
+	scheme := runtime.NewScheme()
+	require.NoError(t, openbaov1alpha1.AddToScheme(scheme))
+	require.NoError(t, batchv1.AddToScheme(scheme))
+	cluster := &openbaov1alpha1.OpenBaoCluster{
+		ObjectMeta: metav1.ObjectMeta{Name: "test-cluster", Namespace: "default", UID: "original"},
+		Spec: openbaov1alpha1.OpenBaoClusterSpec{Replicas: 3, Upgrade: &openbaov1alpha1.UpgradeConfig{
+			Image: "executor:test", JWTAuthRole: "upgrade",
+		}},
+		Status: openbaov1alpha1.OpenBaoClusterStatus{Upgrade: &openbaov1alpha1.UpgradeProgress{
+			ExecutionID: "attempt-3", Inputs: &openbaov1alpha1.RollingUpgradeInputs{Replicas: 5},
+		}},
 	}
+	cluster.Status.SetServingVoters(&openbaov1alpha1.VoterPoolIdentity{Revision: "rev"})
+	runID := RollingStepDownRunID(cluster, "test-cluster-rev-4")
+	require.Equal(t, "upgrade-test-cluster-rolling-stepdown-leader-d53c14ab78", ExecutorJobName(cluster, runID))
+	require.Equal(t, "upgrade-test-cluster-rolling-stepdown-leader-53c341c769", ExecutorJobName(cluster, "test-cluster-rev-4"))
+	var creates int
+	c := fake.NewClientBuilder().WithScheme(scheme).WithInterceptorFuncs(interceptor.Funcs{
+		Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+			creates++
+			job := obj.(*batchv1.Job)
+			job.UID = "receipt"
+			job.Status.Conditions = []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}}
+			if err := c.Create(ctx, job, opts...); err != nil {
+				return err
+			}
+			return context.DeadlineExceeded
+		},
+	}).Build()
+	jobs := ExecutorJobs{Client: c, Reader: c, Scheme: scheme}
+	result, err := jobs.Ensure(t.Context(), logr.Discard(), cluster, runID, allowTestJob)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	require.Nil(t, result)
+	// The receipt survives loss of authority and a subsequent edit of the request.
+	cluster.Spec.Replicas = 1
+	receipt, err := jobs.Ensure(t.Context(), logr.Discard(), cluster, runID, nil)
+	require.NoError(t, err)
+	require.Equal(t, 1, creates)
+	require.Equal(t, "receipt", string(receipt.UID))
+	require.Len(t, receipt.Status.Conditions, 1)
+	require.Equal(t, batchv1.JobComplete, receipt.Status.Conditions[0].Type)
+	require.Equal(t, corev1.ConditionTrue, receipt.Status.Conditions[0].Status)
+	require.Equal(t, runID, receipt.Annotations["openbao.org/upgrade-run-id"])
+	require.Equal(t, "rolling-stepdown-leader", receipt.Annotations["openbao.org/upgrade-action"])
+	require.Len(t, receipt.Spec.Template.Spec.Containers, 1)
+	env := make(map[string]string)
+	for _, v := range receipt.Spec.Template.Spec.Containers[0].Env {
+		require.NotContains(t, env, v.Name)
+		env[v.Name] = v.Value
+	}
+	require.Equal(t, "rolling-stepdown-leader", env[constants.EnvUpgradeAction])
+	require.Equal(t, "rev", env["UPGRADE_BLUE_REVISION"])
+	require.Equal(t, "5", env[constants.EnvClusterReplicas])
+	require.NotContains(t, env, "UPGRADE_GREEN_REVISION")
+	require.NotContains(t, env, "UPGRADE_BLUE_REPLICAS")
+
+	receipt.Annotations["openbao.org/upgrade-action"] = "bluegreen-repair-consensus"
+	require.NoError(t, c.Update(t.Context(), receipt))
+	result, err = jobs.Ensure(t.Context(), logr.Discard(), cluster, runID, allowTestJob)
+	require.ErrorContains(t, err, "unexpected action or attempt identity")
+	require.Nil(t, result)
+	require.Equal(t, 1, creates)
 }

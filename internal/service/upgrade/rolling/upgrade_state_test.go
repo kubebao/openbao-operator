@@ -71,7 +71,7 @@ func TestDecideUpgrade(t *testing.T) {
 			decision := decideUpgrade(cluster)
 			require.Equal(t, upgradeDecision{
 				action: tt.wantAction, retryRequest: tt.wantRetry,
-				acknowledgements: upgrade.RequestAcknowledgements{Retry: tt.wantIgnoredRetry},
+				ignoredRetry: tt.wantIgnoredRetry,
 			}, decision)
 			require.Equal(t, before, cluster, "decisions must preserve observed state")
 		})

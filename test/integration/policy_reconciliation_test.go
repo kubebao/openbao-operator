@@ -148,7 +148,7 @@ func TestPolicyReconciliationWithoutSelfInit(t *testing.T) {
 	require.Empty(t, cluster.Spec.ControllerJWTMode)
 }
 
-func TestPolicyRepairAfterDeclaredIdleStrategyChange(t *testing.T) {
+func TestPolicyRepairAfterBackupEnrollment(t *testing.T) {
 	cluster := newMinimalClusterObj(newTestNamespace(t), "policy-bundle-change")
 	waitForOpenBaoClusterAdmissionPolicies(t, cluster.Namespace)
 	cluster.Spec.ReconcilePolicies = true
@@ -188,7 +188,7 @@ func TestPolicyRepairAfterDeclaredIdleStrategyChange(t *testing.T) {
 	reconcile()
 	require.Zero(t, store.writes, "a fresh manager must honor the persisted verification cache")
 	before := cluster.DeepCopy()
-	cluster.Spec.Upgrade = &openbaov1alpha1.UpgradeConfig{Strategy: openbaov1alpha1.UpdateStrategyBlueGreen}
+	cluster.Spec.Backup = &openbaov1alpha1.BackupSchedule{Schedule: "0 0 * * *", JWTAuthRole: "backup", Target: openbaov1alpha1.BackupTarget{Endpoint: "https://storage.example", Bucket: "snapshots"}}
 	require.NoError(t, k8sClient.Patch(ctx, cluster, client.MergeFrom(before)))
 	require.Equal(t, verified, cluster.Status.Workload.PolicyReconciliation.LastVerified)
 	reconcile()

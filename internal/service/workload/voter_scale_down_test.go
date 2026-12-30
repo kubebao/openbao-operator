@@ -243,7 +243,7 @@ func TestRetryKeepsRestoredStrategyWithPendingGrowth(t *testing.T) {
 	desired := sts.DeepCopy()
 	desired.Spec.Replicas = &plan.Replicas
 	v := readVoterTemplate(sts)
-	require.Equal(t, keepVoterTemplate, v.planPublication(c, desired, v.fingerprint, false), "the completed retry reset must survive a delayed acknowledgement")
+	require.Equal(t, keepVoterTemplate, v.planPublication(c, desired, v.fingerprint), "the completed retry reset must survive a delayed acknowledgement")
 }
 
 func TestVoterReplicasDuringRetry(t *testing.T) {
@@ -592,6 +592,7 @@ func TestScaleDownAfterDeferredPromotion(t *testing.T) {
 			cluster.Status.CurrentVersion = cluster.Spec.Version
 			cluster.Status.AcceptedUpgradeStrategy = api.UpdateStrategyRollingUpdate
 			cluster.Status.BlueGreen = &api.BlueGreenStatus{BlueRevision: revision, Phase: api.PhaseIdle}
+			cluster.Status.SetServingVoters(&api.VoterPoolIdentity{Revision: revision, ControllerRevision: ""})
 			sts, err := buildStatefulSetWithRevision(cluster, published, true, "", "", revision, "")
 			require.NoError(t, err)
 			require.NoError(t, resourceapply.PrepareOwned(sts, cluster, testScheme))

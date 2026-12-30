@@ -56,6 +56,7 @@ func TestVersionPrefixSnapshotHandoff(t *testing.T) {
 			if tc.retained {
 				cluster.Status.AcceptedUpgradeStrategy = api.UpdateStrategyRollingUpdate
 				cluster.Status.BlueGreen = &api.BlueGreenStatus{Phase: api.PhaseIdle, BlueRevision: "promoted", BlueControllerRevision: "rev-a"}
+				cluster.Status.SetServingVoters(&api.VoterPoolIdentity{Revision: "promoted", ControllerRevision: "rev-a"})
 			}
 			desired := constants.GetOpenBaoImage(cluster.Spec.Version)
 			original := constants.GetOpenBaoImage(cluster.Status.CurrentVersion)
@@ -161,7 +162,7 @@ func resumeAfterPrefixSnapshotExpiry(t *testing.T, c client.WithWatch, cluster *
 			require.NoError(t, c.Get(ctx, client.ObjectKey{Namespace: cluster.Namespace, Name: portworkload.StableVoterStatefulSetName(cluster)}, sts))
 			manager = manager.WithCandidate(publishedCandidate(t, sts))
 		}
-		_, err := manager.snapshotRunner().Reconcile(ctx, logr.Discard(), cluster)
+		_, err := manager.Reconcile(ctx, logr.Discard(), cluster)
 		require.NoError(t, err)
 		require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(cluster), cluster))
 		require.NotNil(t, cluster.Status.Upgrade)

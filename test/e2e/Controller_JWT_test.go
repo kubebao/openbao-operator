@@ -67,6 +67,10 @@ var _ = Describe("Controller JWT lifecycle", Label("lifecycle", "controller-jwt"
 		targetAPI.expectJWT(targetToken, true)
 		targetAPI.expectJWT(sharedToken, false)
 		initialPolicyRevision := target.Status.Workload.PolicyRevision
+		installed, err := targetAPI.read("sys/policies/acl/openbao-operator")
+		Expect(err).NotTo(HaveOccurred())
+		approvedPolicy, _ := installed["policy"].(string)
+		Expect(approvedPolicy).NotTo(BeEmpty())
 
 		By("deleting an operational policy while the original Target credential ages")
 		targetAPI.request(http.MethodDelete, "sys/policies/acl/openbao-operator", nil, http.StatusNoContent)
@@ -129,7 +133,7 @@ var _ = Describe("Controller JWT lifecycle", Label("lifecycle", "controller-jwt"
 		recoveryAPI.repairAutopilot(ctx, f, recovery)
 
 		By("observing periodic policy repair during the original Target credential's lifetime")
-		targetAPI.waitForOperatorPolicy(6 * time.Minute)
+		targetAPI.waitForOperatorPolicy(approvedPolicy, 6*time.Minute)
 		periodicRepairElapsed := time.Since(started)
 		Expect(f.Client.Get(ctx, client.ObjectKeyFromObject(target), target)).To(Succeed())
 		Expect(target.Status.Workload.PolicyRevision).To(Equal(initialPolicyRevision),
@@ -154,18 +158,29 @@ var _ = Describe("Controller JWT lifecycle", Label("lifecycle", "controller-jwt"
 		targetAPI.expectAudiences([]string{targetAudience}, controller)
 		targetAPI.repairAutopilot(ctx, f, target)
 
-		By("repairing a deleted operational policy using the renewed Target credential")
-		targetAPI.request(http.MethodDelete, "sys/policies/acl/openbao-operator", nil, http.StatusNoContent)
-		// Both strategies are already approved. An idle strategy change changes
-		// the desired bundle and bypasses its successful verification cache.
-		// It does not change the Pod-bound credential's cache key or lifetime.
-		Expect(f.Client.Patch(ctx, target, client.RawPatch("application/merge-patch+json",
-			[]byte(`{"spec":{"upgrade":{"strategy":"BlueGreen"}}}`)))).To(Succeed())
-		targetAPI.waitForOperatorPolicy(2 * time.Minute)
+		By("repairing a changed operational policy using the renewed Target credential")
+		Expect(f.Client.Get(ctx, client.ObjectKeyFromObject(target), target)).To(Succeed())
+		Expect(target.Status.Workload).NotTo(BeNil())
+		Expect(target.Status.Workload.PolicyReconciliation).NotTo(BeNil())
+		Expect(target.Status.Workload.PolicyReconciliation.LastVerified).NotTo(BeNil())
+		verified := target.Status.Workload.PolicyReconciliation.LastVerified.Time
+		const changedPolicy = "path \"sys/health\" { capabilities = [\"read\"] }"
+		Expect(changedPolicy).NotTo(Equal(approvedPolicy))
+		targetAPI.write("sys/policies/acl/openbao-operator", map[string]any{"policy": changedPolicy})
+		// Leave the desired bundle and credential unchanged. Wait for the next
+		// periodic verification to observe and repair the actual policy drift.
+		Expect(f.TriggerReconcile(ctx, target.Name)).To(Succeed())
+		targetAPI.waitForOperatorPolicy(approvedPolicy, 6*time.Minute)
 		Eventually(func(g Gomega) {
 			g.Expect(f.Client.Get(ctx, client.ObjectKeyFromObject(target), target)).To(Succeed())
-			g.Expect(target.Status.Workload.PolicyRevision).NotTo(Equal(initialPolicyRevision))
-			g.Expect(target.Status.Workload.PolicyReconciliation.LastError).To(BeNil())
+			g.Expect(target.UID).To(Equal(targetUID))
+			g.Expect(target.Status.Workload).NotTo(BeNil())
+			g.Expect(target.Status.Workload.PolicyRevision).To(Equal(initialPolicyRevision))
+			status := target.Status.Workload.PolicyReconciliation
+			g.Expect(status).NotTo(BeNil())
+			g.Expect(status.LastVerified).NotTo(BeNil())
+			g.Expect(status.LastVerified.Time).To(BeTemporally(">", verified))
+			g.Expect(status.LastError).To(BeNil())
 		}, 2*time.Minute, 2*time.Second).Should(Succeed())
 		targetAPI.repairAutopilot(ctx, f, target)
 		finalController := controllerJWTPod(ctx, f.Client)
@@ -205,18 +220,15 @@ func controllerJWTCredentialFor(ctx context.Context, c kubernetes.Interface, pod
 	return response.Status
 }
 
-func (a *controllerJWTAPI) waitForOperatorPolicy(timeout time.Duration) {
-	Eventually(func() error {
+func (a *controllerJWTAPI) waitForOperatorPolicy(want string, timeout time.Duration) {
+	Eventually(func() (string, error) {
 		data, err := a.read("sys/policies/acl/openbao-operator")
 		if err != nil {
-			return err
+			return "", err
 		}
 		policy, _ := data["policy"].(string)
-		if policy == "" {
-			return fmt.Errorf("operational policy has not been repaired")
-		}
-		return nil
-	}, timeout, 2*time.Second).Should(Succeed())
+		return policy, nil
+	}, timeout, 2*time.Second).Should(Equal(want))
 }
 
 type controllerJWTAPI struct {

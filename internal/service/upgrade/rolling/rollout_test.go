@@ -406,7 +406,7 @@ func TestStepDownLeader_PassesStableRevisionToExecutorJob(t *testing.T) {
 			},
 		},
 		Status: openbaov1alpha1.OpenBaoClusterStatus{
-			BlueGreen: &openbaov1alpha1.BlueGreenStatus{BlueRevision: stableRevision},
+			AcceptedUpgradeStrategy: openbaov1alpha1.UpdateStrategyRollingUpdate,
 			Upgrade: &openbaov1alpha1.UpgradeProgress{
 				ExecutionID:   "test-execution",
 				TargetVersion: "2.6.2",
@@ -415,6 +415,7 @@ func TestStepDownLeader_PassesStableRevisionToExecutorJob(t *testing.T) {
 		},
 	}
 
+	cluster.Status.SetServingVoters(&openbaov1alpha1.VoterPoolIdentity{Revision: stableRevision})
 	require.NoError(t, appsv1.AddToScheme(scheme))
 	sts := &appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{Name: name + "-" + stableRevision, Namespace: testNamespace}}
 	target := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: podName, Namespace: testNamespace}}
@@ -444,15 +445,15 @@ func TestStepDownLeader_PassesStableRevisionToExecutorJob(t *testing.T) {
 	}
 	foundRevision := false
 	for _, env := range job.Spec.Template.Spec.Containers[0].Env {
-		if env.Name == constants.EnvUpgradeBlueRevision {
+		if env.Name == constants.EnvUpgradeVoterRevision {
 			foundRevision = true
 			if env.Value != stableRevision {
-				t.Fatalf("%s = %q, want %q", constants.EnvUpgradeBlueRevision, env.Value, stableRevision)
+				t.Fatalf("%s = %q, want %q", constants.EnvUpgradeVoterRevision, env.Value, stableRevision)
 			}
 		}
 	}
 	if !foundRevision {
-		t.Fatalf("step-down Job is missing %s", constants.EnvUpgradeBlueRevision)
+		t.Fatalf("step-down Job is missing %s", constants.EnvUpgradeVoterRevision)
 	}
 }
 

@@ -8,36 +8,11 @@ Note: recorded checkpoints are best-effort extracts from literal `By(...)` calls
 
 | Case ID | Spec | State | Covers | Labels |
 | --- | --- | --- | --- | --- |
-| `hardened-bluegreen-upgrade` | performs a hardened blue/green upgrade | active | _none_ | `profile-hardened`, `security`, `cluster`, `upgrade`, `bluegreen`, `hardened` |
 | `hardened-rolling-upgrade` | performs a hardened rolling upgrade | active | _none_ | `profile-hardened`, `security`, `cluster`, `upgrade`, `rolling`, `hardened` |
 | `hardened-self-init-auto-unseal` | creates a Hardened cluster that self-initializes and stays unsealed across restarts | active | _none_ | `profile-hardened`, `security`, `cluster` |
 | `cluster-profile-hardened-provisions-tenant-rbac-via-openbaotenant-90cecec2` | provisions tenant RBAC via OpenBaoTenant | active | _none_ | `profile-hardened`, `security`, `cluster` |
 | `hardened-external-ml-dsa-rollover` | rolls a Hardened External TLS cluster to ML-DSA-87 and replaces a Raft voter | active | `ml-dsa-ca-rollover`, `raft-rejoin` | `profile-hardened`, `security`, `cluster` |
 | `cluster-profile-hardened-verifies-raft-autopilot-is-configured-with-f66c15e2` | verifies Raft Autopilot is configured with cleanup_dead_servers enabled | active | _none_ | `profile-hardened`, `security`, `cluster` |
-
-## `hardened-bluegreen-upgrade`
-
-Path: `Hardened profile (External TLS + Transit auto-unseal + SelfInit) > Hardened Blue/Green Upgrade > performs a hardened blue/green upgrade`
-
-State: `active`
-
-Generated fallback ID: `cluster-profile-hardened-performs-a-hardened-blue-green-upgrade-6ad6aecb`
-
-Covers: _none_
-
-Labels: `profile-hardened`, `security`, `cluster`, `upgrade`, `bluegreen`, `hardened`
-
-Recorded checkpoints:
-- verifying the tenant is provisioned for the hardened blue/green cluster
-- ensuring the transit credentials secret exists for hardened blue/green unseal
-- creating external TLS secrets for the hardened blue/green cluster
-- creating a hardened cluster configured for blue/green upgrades
-- writing a secret before the hardened blue/green upgrade
-- triggering the hardened blue/green upgrade
-- verifying the hardened blue/green upgrade starts
-- waiting for the hardened blue/green upgrade to complete
-- verifying the test secret persists after the hardened blue/green upgrade
-
 
 ## `hardened-rolling-upgrade`
 

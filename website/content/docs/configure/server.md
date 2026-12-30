@@ -3,6 +3,7 @@ title: Configure the server runtime
 description: Tune OpenBao server settings, audit devices, plugins, and Raft Autopilot after the baseline works.
 weight: 8
 verifiedBy:
+  - internal/service/workload/voter_rollout.go
   - api/v1alpha1/openbaocluster_configuration_types.go
   - config/policy/openbao-validate-openbaocluster.yaml
   - internal/adapter/config/builder.go
@@ -138,9 +139,10 @@ new TLS connection and record both TLS 1.3 and the negotiated hybrid group. TLS 
 key exchange. Confirm that a classical-only TLS 1.3 client and a TLS 1.2 client both fail to connect.
 
 Listener changes use the workload configuration update path and require server restarts. Certificate hot reload does
-not apply changed key exchange settings. Follow the configured rolling or blue/green update procedure and verify each
-replica after it restarts. To permit classical clients again, add a classical group or remove the key exchange list,
-then apply the same update procedure.
+not apply changed key exchange settings. Monitor the
+[rolling replacement](../../operate/upgrades/#wait-for-raft-catch-up-between-voter-replacements)
+and verify each replica after it restarts. To permit classical clients again, add a classical group or remove the
+key exchange list, then repeat the rollout checks.
 
 ## Configure audit devices
 

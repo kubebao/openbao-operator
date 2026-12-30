@@ -33,16 +33,6 @@ path "sys/step-down" { capabilities = ["sudo", "update"] }
 path "sys/storage/raft/snapshot" { capabilities = ["read"] }
 path "sys/storage/raft/autopilot/state" { capabilities = ["read"] }`
 
-	jwtPolicyUpgradeBlueGreen = `path "sys/health" { capabilities = ["read"] }
-path "sys/step-down" { capabilities = ["sudo", "update"] }
-path "sys/storage/raft/snapshot" { capabilities = ["read"] }
-path "sys/storage/raft/autopilot/state" { capabilities = ["read"] }
-path "sys/storage/raft/join" { capabilities = ["update"] }
-path "sys/storage/raft/configuration" { capabilities = ["read", "update"] }
-path "sys/storage/raft/remove-peer" { capabilities = ["update"] }
-path "sys/storage/raft/promote" { capabilities = ["update"] }
-path "sys/storage/raft/demote" { capabilities = ["update"] }`
-
 	jwtPolicyBackupSnapshot  = `path "sys/storage/raft/snapshot" { capabilities = ["read"] }`
 	jwtPolicyRestoreSnapshot = `path "sys/storage/raft/snapshot" { capabilities = ["update"] }
 path "sys/storage/raft/snapshot-force" { capabilities = ["update"] }`
@@ -107,10 +97,6 @@ type InfrastructureDetails struct {
 	Namespace           string
 	APIPort             int
 	ClusterPort         int
-	// TargetRevisionForJoin is an optional revision identifier for blue/green deployments.
-	// When set, the retry_join label selector will include this revision to ensure
-	// Green pods only discover Blue pods (not each other).
-	TargetRevisionForJoin string
 	// RetryJoinLabelSelector overrides the generated Kubernetes retry_join label selector.
 	// This is used for workload topologies such as steady-state read replicas that must
 	// only discover a subset of pods.
@@ -320,11 +306,4 @@ func validateMetricsOnlyListenerCompatibility(cluster *openbaov1alpha1.OpenBaoCl
 
 func openBaoVersionAtLeast(version string, wantMajor, wantMinor, wantPatch int) (bool, error) {
 	return platformsemver.AtLeast(version, wantMajor, wantMinor, wantPatch)
-}
-
-func upgradePolicyForCluster(cluster *openbaov1alpha1.OpenBaoCluster) string {
-	if cluster.Spec.Upgrade != nil && cluster.Spec.Upgrade.Strategy == openbaov1alpha1.UpdateStrategyBlueGreen {
-		return jwtPolicyUpgradeBlueGreen
-	}
-	return jwtPolicyUpgradeRolling
 }

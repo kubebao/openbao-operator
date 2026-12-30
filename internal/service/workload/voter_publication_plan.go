@@ -16,7 +16,6 @@ const (
 	rebindVoterRepair
 	keepVoterTemplate
 	holdVoterRetry
-	deferVoterPromotion
 	freezeVoterPartition
 	refreshVoterPreparation
 	restoreVoterMarkers
@@ -29,7 +28,7 @@ const (
 // A repair hold can outlive a failed publication. Rebind it to the matching
 // template before deciding whether that template can accept a scale change.
 func (v voterTemplate) planPublication(
-	cluster *api.OpenBaoCluster, desired *appsv1.StatefulSet, fingerprint string, idlePromotion bool,
+	cluster *api.OpenBaoCluster, desired *appsv1.StatefulSet, fingerprint string,
 ) voterPublicationAction {
 	if v.fingerprint == fingerprint {
 		if v.repair != "" && v.repair != fingerprint {
@@ -47,9 +46,6 @@ func (v voterTemplate) planPublication(
 		return holdVoterRetry
 	}
 	// Keep the promoted Pods when switching an idle BlueGreen workload to RollingUpdate.
-	if idlePromotion {
-		return deferVoterPromotion
-	}
 	// Raising the partition during replacement can recreate an upgraded Pod
 	// at currentRevision. Keep the published template and configuration.
 	if cluster.Status.Upgrade != nil || (v.marker != "" && v.sts.Status.ObservedGeneration < v.sts.Generation) {

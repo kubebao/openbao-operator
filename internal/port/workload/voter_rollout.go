@@ -36,7 +36,7 @@ func CurrentRollingRequest(cluster, live *openbaov1alpha1.OpenBaoCluster) bool {
 		live.DeletionTimestamp == nil && !live.Spec.Paused && live.Annotations[constants.AnnotationRestoreHold] == "" &&
 		(live.Status.BreakGlass == nil || !live.Status.BreakGlass.Active) &&
 		live.Status.CurrentVersion == cluster.Status.CurrentVersion &&
-		EffectiveStrategy(live) == EffectiveStrategy(cluster) &&
+		RequireRollingUpdate(live) == nil && RequireRollingUpdate(cluster) == nil &&
 		ServingVoterPool(&live.Status) == ServingVoterPool(&cluster.Status) &&
 		SameOperation(cluster.Status.OperationLock, live.Status.OperationLock)
 }

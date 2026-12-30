@@ -408,18 +408,9 @@
           "expr": "sum(rate(openbao_upgrade_failure_total{exported_namespace=\"$namespace\", name=\"$cluster\"}[1h])) by (strategy)",
           "legendFormat": "Failure ({{strategy}})",
           "refId": "B"
-        },
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${DS_PROMETHEUS}"
-          },
-          "expr": "sum(rate(openbao_upgrade_rollback_total{exported_namespace=\"$namespace\", name=\"$cluster\"}[1h])) by (strategy)",
-          "legendFormat": "Rollback ({{strategy}})",
-          "refId": "C"
         }
       ],
-      "title": "Upgrade Success/Failure/Rollback",
+      "title": "Upgrade Success/Failure",
       "type": "timeseries"
     }
   ],

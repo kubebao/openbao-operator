@@ -18,7 +18,6 @@ import (
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	operatorerrors "github.com/kubebao/openbao-operator/internal/platform/errors"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceapply"
-	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceownership"
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 )
@@ -35,16 +34,12 @@ func (m *Manager) RepairInstallation(ctx context.Context, logger logr.Logger, cl
 	missingService := apierrors.IsNotFound(readErr)
 	missing, policyErr := m.missingPolicies(ctx, cluster)
 	failures := errors.Join(client.IgnoreNotFound(readErr), policyErr)
-	cutover := committedSwitch(cluster)
-	if !missingService && len(missing) == 0 && !cutover {
+	if !missingService && len(missing) == 0 {
 		return failures
 	}
 	voters, err := m.discoveryVoters(ctx, cluster)
 	if err != nil || voters == nil {
 		return errors.Join(failures, err)
-	}
-	if cutover {
-		failures = errors.Join(failures, m.repairCutover(ctx, cluster, voters))
 	}
 	if missingService {
 		failures = errors.Join(failures, m.repairDiscovery(ctx, cluster, voters, service))
@@ -93,8 +88,7 @@ func (m *Manager) missingPolicies(ctx context.Context, c *api.OpenBaoCluster) ([
 }
 
 func (m *Manager) discoveryVoters(ctx context.Context, cluster *api.OpenBaoCluster) (*appsv1.StatefulSet, error) {
-	topology := portworkload.RecordedVoterTopology(cluster)
-	name := resourceidentity.VoterStatefulSetName(cluster, topology.ActiveRevision)
+	name := portworkload.StableVoterStatefulSetName(cluster)
 	key := client.ObjectKey{Namespace: cluster.Namespace, Name: name}
 	voters := &appsv1.StatefulSet{}
 	if err := m.reader.Get(ctx, key, voters); err != nil {
@@ -155,7 +149,7 @@ func (m *Manager) repairTarget(ctx context.Context, cluster *api.OpenBaoCluster,
 		return nil, client.IgnoreNotFound(err)
 	}
 	if !portworkload.RepairAllowed(current) || current.UID != cluster.UID || current.Generation != cluster.Generation ||
-		portworkload.RecordedVoterTopology(current) != portworkload.RecordedVoterTopology(cluster) ||
+		portworkload.ServingVoterPool(&current.Status) != portworkload.ServingVoterPool(&cluster.Status) ||
 		current.Annotations[constants.AnnotationRestoreOrigin] != cluster.Annotations[constants.AnnotationRestoreOrigin] {
 		return nil, nil
 	}

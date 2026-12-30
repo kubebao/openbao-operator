@@ -19,8 +19,6 @@ import (
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 	"github.com/kubebao/openbao-operator/internal/service/backup"
 	"github.com/kubebao/openbao-operator/internal/service/configuration"
-	"github.com/kubebao/openbao-operator/internal/service/upgrade"
-	"github.com/kubebao/openbao-operator/internal/service/upgrade/bluegreen"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade/rolling"
 	"github.com/kubebao/openbao-operator/internal/service/workload"
 )
@@ -35,7 +33,7 @@ type Operations struct {
 	Mutate          adminops.StatusMutator
 }
 
-// NewOperationFactory wires the rolling and BlueGreen managers once.
+// NewOperationFactory wires the rolling and backup managers once.
 // Only a candidate from this pass can start a rolling upgrade. An accepted
 // attempt can resume from its checkpoint without a candidate.
 func NewOperationFactory(config RuntimeApplicationsConfig) func(*portworkload.UpgradeCandidate) *Operations {
@@ -49,19 +47,10 @@ func NewOperationFactory(config RuntimeApplicationsConfig) func(*portworkload.Up
 	snapshots := backup.NewUpgradeStrategyRuntime(k.Client, k.Scheme).WithReader(reader)
 	manager := rolling.NewManager(k.Client, k.Scheme, snapshots, bao.SmartClientConfig, images.OperatorImageVerifier, k.Platform, k.Recorder).
 		WithReader(reader).WithAdminOpsStatusMutator(mutate).WithVoterRolloutGuard(voters)
-	upgrades := upgrade.Runner{
-		Strategy: upgrade.NewStrategyTransitionManager(reader),
-		BlueGreen: bluegreen.NewManager(k.Client, k.Scheme, voters, snapshots, bao.SmartClientConfig, images.ImageVerifier,
-			images.OperatorImageVerifier, k.Platform, k.Recorder).WithReader(reader).WithAdminOpsStatusMutator(mutate).Reconcile,
-		CollectSnapshots: manager.ScheduleSnapshotCleanup,
-		Mutate:           mutate,
-	}
 	backups := backup.NewManager(k.Client, k.Scheme, bao.SmartClientConfig, images.OperatorImageVerifier, k.Platform, k.Recorder).
 		WithReader(reader).WithAdminOpsStatusMutator(mutate)
 	return func(next *portworkload.UpgradeCandidate) *Operations {
-		run := upgrades
-		run.Rolling = manager.WithCandidate(next).Reconcile
-		return &Operations{Upgrade: run.Reconcile, Backup: backups.Reconcile, Mutate: mutate}
+		return &Operations{Upgrade: manager.WithCandidate(next).Reconcile, Backup: backups.Reconcile, Mutate: mutate}
 	}
 }
 

@@ -90,7 +90,7 @@ func (m *Manager) reconcileRollingSnapshotJob(
 	}
 	terminal := kube.JobTerminalCondition(job)
 	failed := terminal == batchv1.JobFailed
-	if retry := upgrade.PendingRequests(cluster).Retry; failed && retry != "" && retry != p.SnapshotRetry {
+	if retry := upgrade.PendingRetry(cluster); failed && retry != "" && retry != p.SnapshotRetry {
 		// Persist the replacement and request together before creating a new worker.
 		if err := m.replaceSnapshot(ctx, cluster, p, p.TargetHash, p.SnapshotPolicy); err != nil {
 			return "", false, err

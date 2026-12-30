@@ -42,13 +42,20 @@ func TestStaticUnsealKeyIsNotReplaced(t *testing.T) {
 			return &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Name: "data-existing-0", Namespace: "default"}}
 		}},
 		{name: "first voter published", used: func(*openbaov1alpha1.OpenBaoCluster) client.Object { return voter("existing") }},
-		{
-			name: "first BlueGreen voter published",
-			status: openbaov1alpha1.OpenBaoClusterStatus{
-				BlueGreen: &openbaov1alpha1.BlueGreenStatus{Phase: openbaov1alpha1.PhaseIdle, BlueRevision: "blue"},
-			},
-			used: func(*openbaov1alpha1.OpenBaoCluster) client.Object { return voter("existing-blue") },
-		},
+		{name: "retained voter published", used: func(c *openbaov1alpha1.OpenBaoCluster) client.Object {
+			c.Status.SetServingVoters(&openbaov1alpha1.VoterPoolIdentity{Revision: "retained"})
+			return voter("existing-retained")
+		}},
+		{name: "retained pool removed with surviving data", used: func(c *openbaov1alpha1.OpenBaoCluster) client.Object {
+			c.Status.SetServingVoters(&openbaov1alpha1.VoterPoolIdentity{Revision: "retained"})
+			return &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Name: "data-existing-retained-1", Namespace: c.Namespace}}
+		}},
+		{name: "earlier pool data after loss of serving identity", used: func(c *openbaov1alpha1.OpenBaoCluster) client.Object {
+			return &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{
+				Name: "data-existing-earlier-0", Namespace: c.Namespace,
+				Annotations: map[string]string{constants.AnnotationOpenBaoOwnerUID: string(c.UID)},
+			}}
+		}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			cluster := newMinimalCluster("existing", "default")
@@ -92,21 +99,15 @@ func TestStaticUnsealKeyIsNotReplaced(t *testing.T) {
 	}
 }
 
-// Initialization status and the voter are both lost. A surviving pool still shows
-// that an earlier key was used, whichever Secret it mounts.
+// After losing the voter and initialization status, an owned reader still
+// records earlier use of the key, whichever Secret the reader now mounts.
 func TestStaticUnsealKeyChecksSurvivingPools(t *testing.T) {
 	const earlierUID = "earlier-cluster"
-	blueGreen := func(phase openbaov1alpha1.BlueGreenPhase) *openbaov1alpha1.BlueGreenStatus {
-		return &openbaov1alpha1.BlueGreenStatus{Phase: phase, BlueRevision: "blue", GreenRevision: "green"}
-	}
 	for _, pool := range []struct {
-		name     string
-		survivor string
-		status   *openbaov1alpha1.BlueGreenStatus
+		name, revision string
 	}{
-		{name: "reader", survivor: "existing-read"},
-		{name: "Green", survivor: "existing-green", status: blueGreen(openbaov1alpha1.PhaseDeployingGreen)},
-		{name: "Blue during cleanup", survivor: "existing-blue", status: blueGreen(openbaov1alpha1.PhaseCleanup)},
+		{name: "original voter missing"},
+		{name: "retained voter missing", revision: "retained"},
 	} {
 		for _, tt := range []struct {
 			name    string
@@ -131,13 +132,13 @@ func TestStaticUnsealKeyChecksSurvivingPools(t *testing.T) {
 		} {
 			t.Run(pool.name+"/"+tt.name, func(t *testing.T) {
 				cluster := newMinimalCluster("existing", "default")
-				cluster.Status.BlueGreen = pool.status
-				if pool.status != nil {
-					cluster.Spec.Upgrade = &openbaov1alpha1.UpgradeConfig{Strategy: openbaov1alpha1.UpdateStrategyBlueGreen}
+				if pool.revision != "" {
+					cluster.Status.AcceptedUpgradeStrategy = openbaov1alpha1.UpdateStrategyRollingUpdate
+					cluster.Status.SetServingVoters(&openbaov1alpha1.VoterPoolIdentity{Revision: pool.revision})
 				}
 				original := ownedUnsealSecret(cluster)
 				set := &appsv1.StatefulSet{ObjectMeta: *original.ObjectMeta.DeepCopy()}
-				set.Name, set.Labels = pool.survivor, resourceidentity.Labels(cluster)
+				set.Name, set.Labels = "existing-read", resourceidentity.Labels(cluster)
 				tt.change(set)
 				c := fake.NewClientBuilder().WithScheme(testScheme).WithObjects(set).Build()
 				manager := NewManager(c, testScheme, "openbao-operator-system")

@@ -41,9 +41,6 @@ func TestPlanVoterPublication(t *testing.T) {
 			c.Status.Upgrade = &api.UpgradeProgress{Failure: &api.ControllerErrorStatus{}}
 			s.Generation++
 		}, holdVoterRetry},
-		{"idle promotion", func(_ *api.OpenBaoCluster, s *appsv1.StatefulSet) {
-			s.Spec.UpdateStrategy = appsv1.StatefulSetUpdateStrategy{Type: appsv1.OnDeleteStatefulSetStrategyType}
-		}, deferVoterPromotion},
 		{"active upgrade before partition lock", func(c *api.OpenBaoCluster, s *appsv1.StatefulSet) {
 			c.Status.Upgrade = &api.UpgradeProgress{}
 			s.Status.UpdateRevision = s.Status.CurrentRevision
@@ -77,7 +74,7 @@ func TestPlanVoterPublication(t *testing.T) {
 			delete(desired.Annotations, constants.AnnotationVoterRolloutTemplate)
 			before, rendered, originalCluster := sts.DeepCopy(), desired.DeepCopy(), cluster.DeepCopy()
 			template := readVoterTemplate(sts)
-			require.Equal(t, tt.want, template.planPublication(cluster, desired, requested, template.promotionCandidate(cluster, desired)))
+			require.Equal(t, tt.want, template.planPublication(cluster, desired, requested))
 			require.Equal(t, before, sts)
 			require.Equal(t, rendered, desired)
 			require.Equal(t, originalCluster, cluster)
@@ -143,10 +140,10 @@ func TestInterruptedVoterPublicationAtServingCount(t *testing.T) {
 				})
 			}
 			v := readVoterTemplate(sts)
-			require.Equal(t, tt.refresh, v.planPublication(cluster, desired, "next", false), "refresh")
+			require.Equal(t, tt.refresh, v.planPublication(cluster, desired, "next"), "refresh")
 			cluster.Spec.Version = cluster.Status.CurrentVersion
 			cluster.Status.SetRollingPreparation(nil)
-			require.Equal(t, tt.withdraw, v.planPublication(cluster, desired, "next", false), "withdrawal")
+			require.Equal(t, tt.withdraw, v.planPublication(cluster, desired, "next"), "withdrawal")
 		})
 	}
 }

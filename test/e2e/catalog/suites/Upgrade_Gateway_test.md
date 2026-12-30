@@ -9,7 +9,7 @@ Note: recorded checkpoints are best-effort extracts from literal `By(...)` calls
 | Case ID | Spec | State | Covers | Labels |
 | --- | --- | --- | --- | --- |
 | `upgrade-strategies-creates-a-tlsroute-and-reports-healthy-79be45e7` | creates a TLSRoute and reports healthy passthrough integration | active | _none_ | `upgrade`, `upgrades`, `cluster`, `slow`, `gateway`, `requires-gateway-api`, `tls-passthrough` |
-| `upgrade-gateway-httproute-cutover` | keeps HTTPRoute stable and switches external Service selector at cutover | active | _none_ | `upgrade`, `upgrades`, `cluster`, `slow`, `gateway`, `requires-gateway-api`, `bluegreen`, `e2e-anchor` |
+| `upgrade-gateway-httproute-rolling` | keeps the HTTPRoute and public Service stable during a rolling upgrade | active | _none_ | `upgrade`, `upgrades`, `cluster`, `slow`, `gateway`, `requires-gateway-api`, `rolling`, `e2e-anchor` |
 
 ## `upgrade-strategies-creates-a-tlsroute-and-reports-healthy-79be45e7`
 
@@ -29,23 +29,20 @@ Recorded checkpoints:
 - verifying BackendTLSPolicy is not created for passthrough mode
 
 
-## `upgrade-gateway-httproute-cutover`
+## `upgrade-gateway-httproute-rolling`
 
-Path: `Upgrade Strategies: Gateway API > Gateway API > HTTPRoute Blue/Green Cutover > keeps HTTPRoute stable and switches external Service selector at cutover`
+Path: `Upgrade Strategies: Gateway API > Gateway API > HTTPRoute rolling upgrade > keeps the HTTPRoute and public Service stable during a rolling upgrade`
 
 State: `active`
 
-Generated fallback ID: `upgrade-gateway-keeps-httproute-stable-and-switches-external-954a56f0`
+Generated fallback ID: `upgrade-gateway-keeps-the-httproute-and-public-service-b46ee8f3`
 
 Covers: _none_
 
-Labels: `upgrade`, `upgrades`, `cluster`, `slow`, `gateway`, `requires-gateway-api`, `bluegreen`, `e2e-anchor`
+Labels: `upgrade`, `upgrades`, `cluster`, `slow`, `gateway`, `requires-gateway-api`, `rolling`, `e2e-anchor`
 
 Recorded checkpoints:
-- Capturing HTTPRoute before upgrade to verify stability
-- Triggering upgrade
-- Verifying external Service remains on Blue while DemotingBlue is in progress
-- Waiting for Cleanup phase and verifying the external Service selector switches to Green
-- Waiting for Blue/Green upgrade to complete
-- Verifying legacy blue/green Services do not exist
-- Verifying HTTPRoute remains stable throughout upgrade
+- recording the HTTPRoute and its public Service before the upgrade
+- requesting the rolling upgrade
+- checking routing while the accepted rolling upgrade is active
+- checking the same route and all voters behind the public Service after the upgrade

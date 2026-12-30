@@ -19,7 +19,7 @@ type OperatorPolicy struct {
 func OperatorPolicies(cluster *openbaov1alpha1.OpenBaoCluster) []OperatorPolicy {
 	policies := []OperatorPolicy{
 		{Name: portauth.PolicyNameOperator, Policy: jwtPolicyHealthStepDownAutopilot},
-		{Name: portauth.PolicyNameUpgrade, Policy: upgradePolicyForCluster(cluster)},
+		{Name: portauth.PolicyNameUpgrade, Policy: jwtPolicyUpgradeRolling},
 		{Name: portauth.PolicyNameRestore, Policy: jwtPolicyRestoreSnapshot},
 	}
 	if cluster.Spec.Backup != nil {
@@ -29,15 +29,12 @@ func OperatorPolicies(cluster *openbaov1alpha1.OpenBaoCluster) []OperatorPolicy 
 }
 
 // OperatorPolicyApproval renders an ACL that permits only the exact policy
-// contents for this cluster, including both supported upgrade strategies.
+// contents for this cluster.
 // Runtime reconciliation must never write this ACL.
 func OperatorPolicyApproval(cluster *openbaov1alpha1.OpenBaoCluster) string {
 	file := hclwrite.NewEmptyFile()
 	for _, policy := range OperatorPolicies(cluster) {
 		contents := []cty.Value{cty.StringVal(policy.Policy)}
-		if policy.Name == portauth.PolicyNameUpgrade {
-			contents = []cty.Value{cty.StringVal(jwtPolicyUpgradeRolling), cty.StringVal(jwtPolicyUpgradeBlueGreen)}
-		}
 		body := file.Body().AppendNewBlock("path", []string{pathSysPoliciesACLPrefix + policy.Name}).Body()
 		body.SetAttributeValue("capabilities", cty.ListVal([]cty.Value{cty.StringVal("read"), cty.StringVal("update")}))
 		// required_parameters would also block parameterless reads. The policy

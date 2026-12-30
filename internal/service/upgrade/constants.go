@@ -137,24 +137,9 @@ const (
 	MessageInvalidVersion             = "invalid target version %q"
 	MessageInvalidImageReference      = "invalid spec.image %q"
 	MessageImageVersionMismatch       = "spec.image tag %q does not match spec.version %q"
-	MessageUpgradeVersionIncompatible = "upgrade from OpenBao %s to %s is blocked for RollingUpdate and BlueGreen because pre-2.6 peers cannot forward requests to a 2.6 or newer leader; keep the current server version until a compatible upgrade path is qualified"
+	MessageUpgradeVersionIncompatible = "upgrade from OpenBao %s to %s is blocked for RollingUpdate because pre-2.6 peers cannot forward requests to a 2.6 or newer leader; keep the current server version until a compatible upgrade path is qualified"
 	MessageClusterNotReady            = "Cluster is not ready for upgrade: %s"
 )
 
-// ExecutorAction selects which upgrade operation the upgrade executor performs.
-type ExecutorAction = raftops.ExecutorAction
-
-const (
-	ExecutorActionBlueGreenJoinGreenNonVoters          ExecutorAction = raftops.ExecutorActionBlueGreenJoinGreenNonVoters
-	ExecutorActionBlueGreenWaitGreenSynced             ExecutorAction = raftops.ExecutorActionBlueGreenWaitGreenSynced
-	ExecutorActionBlueGreenPromoteGreenVoters          ExecutorAction = raftops.ExecutorActionBlueGreenPromoteGreenVoters
-	ExecutorActionBlueGreenDemoteBlueNonVotersStepDown ExecutorAction = raftops.ExecutorActionBlueGreenDemoteBlueNonVotersStepDown
-	ExecutorActionBlueGreenRemoveBluePeers             ExecutorAction = raftops.ExecutorActionBlueGreenRemoveBluePeers
-	ExecutorActionBlueGreenRemoveGreenPeers            ExecutorAction = raftops.ExecutorActionBlueGreenRemoveGreenPeers
-
-	// ExecutorActionBlueGreenRepairConsensus repairs Raft consensus during rollback by
-	// ensuring Blue nodes are voters and Green nodes are non-voters in a single pass.
-	ExecutorActionBlueGreenRepairConsensus ExecutorAction = raftops.ExecutorActionBlueGreenRepairConsensus
-
-	ExecutorActionRollingStepDownLeader ExecutorAction = raftops.ExecutorActionRollingStepDownLeader
-)
+// ExecutorActionRollingStepDownLeader is the action accepted by the upgrade executor.
+const ExecutorActionRollingStepDownLeader = raftops.ExecutorActionRollingStepDownLeader

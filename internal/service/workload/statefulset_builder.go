@@ -50,7 +50,6 @@ type statefulSetTopology struct {
 	selector map[string]string
 	service  string
 	replicas int32
-	strategy appsv1.StatefulSetUpdateStrategyType
 }
 
 func resolveTopology(
@@ -66,18 +65,8 @@ func resolveTopology(
 	if cluster.Spec.Maintenance != nil && cluster.Spec.Maintenance.Enabled {
 		annotations[constants.AnnotationMaintenance] = maintenanceAnnotationEnabledValue
 	}
-	// Readers always use RollingUpdate. The upgrade manager owns voter partitions.
-	strategy := appsv1.RollingUpdateStatefulSetStrategyType
-	if spec.Pool != constants.LabelValueOpenBaoWorkloadPoolReadReplica &&
-		portworkload.EffectiveStrategy(cluster) == openbaov1alpha1.UpdateStrategyBlueGreen {
-		strategy = appsv1.OnDeleteStatefulSetStrategyType
-	}
 	if spec.Pool == constants.LabelValueOpenBaoWorkloadPoolVoter {
 		annotations[constants.AnnotationVoterTemplateVersion] = portworkload.RollingInputsFor(cluster).Version
-		if strategy == appsv1.OnDeleteStatefulSetStrategyType &&
-			portworkload.DesiredStrategy(cluster) == openbaov1alpha1.UpdateStrategyRollingUpdate {
-			annotations[constants.AnnotationVoterHandoffGeneration] = generation
-		}
 	}
 	labels := resourceidentity.Labels(cluster)
 	security.AddManagedWorkloadSecurityLabels(labels, cluster)
@@ -91,7 +80,6 @@ func resolveTopology(
 		selector: resourceidentity.PodSelectorLabelsForPoolWithRevision(cluster, spec.Pool, spec.Revision),
 		service:  resourceidentity.HeadlessServiceName(cluster),
 		replicas: desiredStatefulSetReplicas(portworkload.RollingInputsFor(cluster).Replicas, initialized, spec),
-		strategy: strategy,
 	}
 }
 
@@ -141,7 +129,7 @@ func renderStatefulSet(
 			ServiceName:          topology.service,
 			Replicas:             ptr.To(topology.replicas),
 			Selector:             &metav1.LabelSelector{MatchLabels: topology.selector},
-			UpdateStrategy:       appsv1.StatefulSetUpdateStrategy{Type: topology.strategy},
+			UpdateStrategy:       appsv1.StatefulSetUpdateStrategy{Type: appsv1.RollingUpdateStatefulSetStrategyType},
 			Template:             template,
 			VolumeClaimTemplates: []corev1.PersistentVolumeClaim{claim},
 			// Scale-down removes the Raft peer first. A later scale-up must

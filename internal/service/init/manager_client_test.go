@@ -55,21 +55,20 @@ func TestRevisionedVoterOnlySupportsSelfInit(t *testing.T) {
 	manager := newTestManager(t, &rest.Config{}, kubernetesfake.NewClientset(), clients)
 	cluster := &openbaov1alpha1.OpenBaoCluster{
 		ObjectMeta: metav1.ObjectMeta{Namespace: "tenant-a", Name: "cluster"},
-		Status: openbaov1alpha1.OpenBaoClusterStatus{
-			BlueGreen: &openbaov1alpha1.BlueGreenStatus{BlueRevision: "blue"},
-		},
+		Status:     openbaov1alpha1.OpenBaoClusterStatus{AcceptedUpgradeStrategy: openbaov1alpha1.UpdateStrategyRollingUpdate},
 	}
-	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: cluster.Namespace, Name: "cluster-blue-0"}}
+	cluster.Status.SetServingVoters(&openbaov1alpha1.VoterPoolIdentity{Revision: "retained"})
+	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: cluster.Namespace, Name: "cluster-retained-0"}}
 	client, err := manager.newOpenBaoClient(t.Context(), cluster, pod)
 	require.NoError(t, err)
-	require.Equal(t, "https://cluster-blue-0.cluster.tenant-a.svc:8200", client.BaseURL())
+	require.Equal(t, "https://cluster-retained-0.cluster.tenant-a.svc:8200", client.BaseURL())
 
 	client, _, err = manager.prepareOperatorInit(t.Context(), cluster, pod)
 	require.Nil(t, client)
 	require.ErrorContains(t, err, "requires an unrevisioned voter")
 	require.True(t, operatorerrors.IsTransient(err))
 
-	pod.Name = "cluster-green-0"
+	pod.Name = "cluster-candidate-0"
 	_, err = manager.newOpenBaoClient(t.Context(), cluster, pod)
 	require.ErrorContains(t, err, "requires the first voter")
 }
@@ -125,16 +124,16 @@ func TestSelfInitHealthRequiresTheSameVoter(t *testing.T) {
 			p.ResourceVersion = "2"
 		}},
 		{name: "owner lost", change: func(p *corev1.Pod) { p.OwnerReferences = nil }},
+		{name: "different voter controller", change: func(p *corev1.Pod) { p.OwnerReferences[0].Name = "cluster-candidate" }},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			cluster := &openbaov1alpha1.OpenBaoCluster{
 				ObjectMeta: metav1.ObjectMeta{Name: "cluster", Namespace: "default"},
-				Status: openbaov1alpha1.OpenBaoClusterStatus{
-					BlueGreen: &openbaov1alpha1.BlueGreenStatus{BlueRevision: "blue"},
-				},
+				Status:     openbaov1alpha1.OpenBaoClusterStatus{AcceptedUpgradeStrategy: openbaov1alpha1.UpdateStrategyRollingUpdate},
 			}
+			cluster.Status.SetServingVoters(&openbaov1alpha1.VoterPoolIdentity{Revision: "retained"})
 			pod := registeredBootstrapPod(cluster)
-			pod.Name, pod.ResourceVersion = "cluster-blue-0", "1"
+			pod.Name, pod.ResourceVersion = "cluster-retained-0", "1"
 			pod.Status.PodIP = "192.0.2.1"
 			pod.Labels[portopenbao.LabelSealed] = "true"
 			sts := bindBootstrapTestPod(cluster, pod)

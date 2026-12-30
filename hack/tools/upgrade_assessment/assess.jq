@@ -27,6 +27,7 @@ def fields:
       paused: "boolean", initialized: "boolean", selfInitialized: "boolean", selfInit: "boolean",
       phase: known(["Initializing", "Running", "Upgrading", "BackingUp", "Failed"]),
       lock: known(["Upgrade", "Backup", "Restore"]), upgrade: "boolean",
+      rolling: ["original", "retained", "remove", "switch", "finish"],
       blueGreen: known(["Idle", "DeployingGreen", "JoiningMesh", "Syncing", "Promoting", "DemotingBlue", "Cleanup",
         "RestoringReadReplicas", "RollingBack", "RollbackCleanup"]),
       breakGlass: "boolean", restoreTest: "boolean", retention: "boolean", versionPending: "boolean", replicas: "count",
@@ -39,7 +40,7 @@ def fields:
     tenants: {namespace: "string", name: "string", provisioned: "boolean"},
     statefulsets: (owner + {namespace: "string", name: "string", current: "boolean", deleting: "boolean",
       replicas: "count", ready: "count", updated: "count", total: "count", sameRevision: "boolean",
-      strategy: known(["RollingUpdate", "OnDelete"]), partition: "count", auditMountOutside: "boolean",
+      strategy: known(["RollingUpdate", "OnDelete"]), partition: "count", deferred: "boolean", auditMountOutside: "boolean",
       auditMounted: "boolean", auditPathOverride: "boolean"}),
     claims: (owner + {namespace: "string", name: "string", phase: known(["Pending", "Bound", "Lost"]),
       deleting: "boolean", resizing: "boolean"}),
@@ -192,6 +193,12 @@ def operations($i):
         elif .lock then blocker($id; "A \(.lock) operation holds the lock.") else empty end),
       (if .upgrade then blocker($id; "status.upgrade is set. Wait for it to clear.") else empty end),
       (if .versionPending then blocker($id; "The current version differs from spec.version.") else empty end),
+      (if .rolling == "switch" then blocker($id; "Switch to RollingUpdate on a compatible release and wait for acceptance.")
+        elif .rolling == "remove" then blocker($id; "Remove BlueGreen settings and requests after the switch.")
+        elif .rolling == "finish" and (.blueGreen == null or .blueGreen == "Idle")
+        then blocker($id; "Complete or recover the BlueGreen operation on the previous release.")
+        elif .rolling == "unrecognized" then unknown($id; "Collect a new inventory to check the upgrade strategy.")
+        else empty end),
       (if .blueGreen == "unrecognized" then unknown($id; "The blue-green phase is not known.")
         elif .blueGreen and .blueGreen != "Idle" then blocker($id; "A blue-green upgrade is in phase \(.blueGreen).")
         else empty end),
@@ -214,10 +221,17 @@ def operations($i):
       elif .phase == null or .phase == "unrecognized" then unknown(id; "The restore phase is not known.")
       else blocker(id; "The restore is in phase \(.phase).") end),
   ($i.statefulsets[] | select(.deleting) | blocker(id; "The StatefulSet is being deleted.")),
-  ($i.statefulsets[]
+  ($i.statefulsets[] | select(.strategy == "OnDelete" and .name != .cluster + "-read")
+    | blocker(id; "Verify the switch to RollingUpdate on a compatible release.")),
+  ($i.statefulsets[] | . as $set
     | if .current | not then unknown(id; "The StatefulSet status is not current.")
       elif differs(.ready; .replicas) then blocker(id; "\(.ready) of \(.replicas) replicas are ready.")
       elif differs(.total; .replicas) then blocker(id; "\(.total) Pods exist, but \(.replicas) are wanted.")
+      elif .deferred and .partition > 0 and .partition == .replicas and .strategy == "RollingUpdate"
+        and .updated == 0 and .sameRevision == false and .ready == .replicas and .total == .replicas
+        and any($i.clusters[]; .rolling == "retained" and .namespace == $set.namespace and .name == $set.cluster)
+        and .controller == "match" and .name != .cluster + "-read"
+      then review(id; "Verify the retained voters with check-upgrade before installing the new operator.")
       elif differs(.partition; 0) then blocker(id; "The rollout is held at partition \(.partition).")
       elif differs(.updated; .replicas) or .sameRevision == false
       then if .strategy == "RollingUpdate" then blocker(id; "The rollout is not finished.")
@@ -318,7 +332,7 @@ def checks: [
   {name: "install method", reads: ["deployments"], limits: "A rendered chart has the same labels as a Helm release."},
   {name: "admission", reads: ["policies", "bindings", "deployments"], limits: ""},
   {name: "rbac", reads: ["tenants"], limits: ""},
-  {name: "operations", reads: ["clusters", "restores", "statefulsets", "jobs"], limits: "Work can start after collection."},
+  {name: "operations", reads: ["clusters", "restores", "statefulsets", "jobs"], limits: "Work can start after collection. Run check-upgrade against the live cluster before upgrading."},
   {name: "bootstrap", reads: ["clusters"], limits: "Status does not show which requests ran."},
   {name: "ownership", reads: ["clusters", "statefulsets", "claims"], limits: "Generated Secrets are not checked."},
   {name: "images", reads: ["clusters", "restores", "deployments"], limits: "Mirrors and registries are not checked."},

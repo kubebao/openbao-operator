@@ -44,7 +44,7 @@ func TestVAP_PodMetadataSync(t *testing.T) {
 	}, 5*time.Second, 50*time.Millisecond, "configured annotation update must become allowed")
 
 	for _, component := range []string{
-		"openbaocluster", "backup", "restore", "upgrade", "upgrade-snapshot", "validation-hook",
+		"openbaocluster", "backup", "restore", "upgrade", "upgrade-snapshot",
 	} {
 		t.Run(component, func(t *testing.T) {
 			for _, test := range []struct {
@@ -78,6 +78,7 @@ func TestVAP_PodMetadataSync(t *testing.T) {
 				{name: "managed-label", change: func(p *corev1.Pod) { delete(p.Labels, "app.kubernetes.io/managed-by") }},
 				{name: "native-controller-pod", allowed: true},
 				{name: "missing-owner", before: func(p *corev1.Pod) { p.OwnerReferences = nil }},
+				{name: "retired-hook", before: func(p *corev1.Pod) { p.Labels["openbao.org/component"] = "validation-hook" }},
 				{name: "wrong-component", before: func(p *corev1.Pod) { p.Labels["openbao.org/component"] = "unknown" }},
 				{name: "server-with-job-owner", before: func(p *corev1.Pod) {
 					p.Labels["openbao.org/component"] = "openbaocluster"

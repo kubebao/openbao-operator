@@ -187,7 +187,7 @@ func TestVoterRolloutAcceptsAdvancedFollowerIndex(t *testing.T) {
 	require.NoError(t, observer.guard(c).CheckVoterRollout(t.Context(), logr.Discard(), cluster, sts, rolloutFollower(), true))
 }
 
-func TestBlueGreenResizeChecksHealthWithoutPartitionOrder(t *testing.T) {
+func TestResizeRequiresBothUpdatedVotersAndFreshHealth(t *testing.T) {
 	ctx := t.Context()
 	c, cluster, sts, observer := rolloutGateFixture(t)
 	sts.Spec.UpdateStrategy.Type = appsv1.OnDeleteStatefulSetStrategyType
@@ -205,8 +205,8 @@ func TestBlueGreenResizeChecksHealthWithoutPartitionOrder(t *testing.T) {
 	}
 	require.True(t, VoterRolloutOwnsReplacements(cluster, sts))
 	require.ErrorContains(t, check(), "updated revision on voter Pod bao-2")
-	cluster.Status.AcceptedUpgradeStrategy = openbaov1alpha1.UpdateStrategyBlueGreen
-	require.False(t, VoterRolloutOwnsReplacements(cluster, sts))
+	pod.Labels[appsv1.StatefulSetRevisionLabel] = sts.Status.UpdateRevision
+	require.NoError(t, c.Update(ctx, pod))
 	require.ErrorContains(t, check(), "awaiting a fresh Autopilot observation")
 	require.ErrorContains(t, check(), "has not refreshed")
 	peer := observer.state.Servers["bao-2"]

@@ -118,7 +118,7 @@ primary:
             url: docs/operate/recover-no-leader/
           - title: Recover a sealed cluster
             url: docs/operate/recover-sealed/
-          - title: Recover a failed rollback
+          - title: Resolve a legacy BlueGreen rollback
             url: docs/operate/recover-failed-rollback/
           - title: Recover an uncertain restore
             url: docs/operate/restore/recover-uncertain/

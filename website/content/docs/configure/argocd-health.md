@@ -13,10 +13,10 @@ verifiedBy:
   - internal/app/openbaocluster/statusops/voters.go
   - internal/service/workload/serving_voters.go
   - internal/app/openbaocluster/installation_version.go
-  - internal/service/upgrade/commit.go
+  - internal/service/upgrade/rolling/workflow_execute.go
   - internal/service/restore/acknowledgement.go
   - internal/service/restore/target.go
-  - internal/service/upgrade/bluegreen_target.go
+  - internal/service/workload/handoff.go
   - internal/service/upgrade/rolling/upgrade_state.go
 ---
 
@@ -206,11 +206,10 @@ The operator sets `Available` to `Unknown` with reason `Paused` while `spec.paus
 evaluate availability during a pause. A paused cluster keeps its last phase, so a cluster paused after a failed upgrade
 reports Suspended. A sync stops at a wave that contains a suspended cluster.
 
-After a blue-green promotion, the upgrade can succeed while the new voters still use the template that
-joined them to the cluster. The operator can publish the steady-state template without replacing those
-voters. In that case, `VoterTemplateCurrent=False` has reason `VoterTemplateRetained`. Argo CD reports
-Suspended because the operator does not automatically replace these Pods. A later template edit can also
-leave voters on an earlier revision.
+A [verified switch to RollingUpdate](../../operate/upgrade-operator/#switch-to-rollingupdate-before-upgrading)
+can leave the serving voters on an earlier Pod revision behind a full partition. When
+`VoterTemplateCurrent=False` has reason `VoterTemplateRetained`, Argo CD reports Suspended.
+The operator keeps these voters on the earlier template until a separate rollout.
 
 Check the [active voters](../../reference/status-and-events/#active-voters) and the upgrade outcome.
 If the next wave requires every voter to use the published template, plan a separate rollout.
@@ -244,8 +243,8 @@ A new cluster that requests `2.7.3+build.1` can initially report `2.7.3-build.1`
 Argo CD reports Progressing because that value can also identify a prerelease.
 
 After a successful upgrade, the operator records the target version in `status.currentVersion`.
-The health check compares the requested version with this recorded version, even when the blue-green phase is
-already `Idle`.
+The health check compares the requested version with this recorded version. A successful outcome for an
+earlier attempt cannot satisfy a newer version request.
 
 `OpenBaoSealed` and `RaftMembershipReady` do not affect health. Healthy does not show that clients can reach OpenBao
 through your Gateway or Ingress, that people can sign in, or that a backup restores. Test those outcomes directly. For

@@ -131,6 +131,10 @@ func bindBootstrapTestPod(cluster *openbaov1alpha1.OpenBaoCluster, pod *corev1.P
 	for key, value := range resourceidentity.VoterPodSelectorLabels(cluster) {
 		pod.Labels[key] = value
 	}
+	if pool := cluster.Status.ServingVoters(); pool != nil && pool.Revision != "" {
+		pod.Labels[constants.LabelOpenBaoRevision] = pool.Revision
+		sts.Spec.Template.Labels = resourceidentity.VoterPodSelectorLabelsWithRevision(cluster, pool.Revision)
+	}
 	pod.UID = types.UID(pod.Name + "-uid")
 	pod.OwnerReferences = []metav1.OwnerReference{*metav1.NewControllerRef(sts, appsv1.SchemeGroupVersion.WithKind("StatefulSet"))}
 	return sts
@@ -173,9 +177,9 @@ func TestReconcileSelfInitRequiresServerEvidence(t *testing.T) {
 		{name: "negative labels override ready", initialized: "false", sealed: "true", ready: true},
 		{name: "sealed registration needs live confirmation", initialized: "true", sealed: "true", wantHealthCheck: true},
 		{name: "ready with a replayed seal label", initialized: "true", sealed: "true", ready: true, wantHealthCheck: true},
-		{name: "BlueGreen with a replayed seal label", revisioned: true, initialized: "true", sealed: "true", ready: true, wantHealthCheck: true},
-		{name: "BlueGreen without registration", revisioned: true, ready: true, wantHealthCheck: true},
-		{name: "BlueGreen with incomplete registration", revisioned: true, sealed: "true", ready: true},
+		{name: "retained voter with a replayed seal label", revisioned: true, initialized: "true", sealed: "true", ready: true, wantHealthCheck: true},
+		{name: "retained voter without registration", revisioned: true, ready: true, wantHealthCheck: true},
+		{name: "retained voter with incomplete registration", revisioned: true, sealed: "true", ready: true},
 		{name: "not initialized", initialized: "false", sealed: "false", ready: true},
 		{name: "missing seal state", initialized: "true", ready: true},
 		{name: "missing initialization state", sealed: "false", ready: true},
@@ -199,9 +203,9 @@ func TestReconcileSelfInitRequiresServerEvidence(t *testing.T) {
 			pod := registeredBootstrapPod(cluster)
 			pod.Status.PodIP = "192.0.2.1"
 			if tt.revisioned {
-				cluster.Status.AcceptedUpgradeStrategy = openbaov1alpha1.UpdateStrategyBlueGreen
-				cluster.Status.BlueGreen = &openbaov1alpha1.BlueGreenStatus{BlueRevision: "blue"}
-				pod.Name = "cluster-blue-0"
+				cluster.Status.AcceptedUpgradeStrategy = openbaov1alpha1.UpdateStrategyRollingUpdate
+				cluster.Status.SetServingVoters(&openbaov1alpha1.VoterPoolIdentity{Revision: "retained"})
+				pod.Name = "cluster-retained-0"
 			}
 			if tt.initialized == "" {
 				delete(pod.Labels, portopenbao.LabelInitialized)
@@ -724,8 +728,10 @@ func TestReconcileOperatorInitLeavesRevisionedVoterUntouched(t *testing.T) {
 	cluster := &openbaov1alpha1.OpenBaoCluster{
 		ObjectMeta: metav1.ObjectMeta{Name: "cluster", Namespace: "default"},
 	}
+	cluster.Status.AcceptedUpgradeStrategy = openbaov1alpha1.UpdateStrategyRollingUpdate
+	cluster.Status.SetServingVoters(&openbaov1alpha1.VoterPoolIdentity{Revision: "retained"})
 	pod := &corev1.Pod{
-		ObjectMeta: metav1.ObjectMeta{Name: "cluster-blue-0", Namespace: cluster.Namespace},
+		ObjectMeta: metav1.ObjectMeta{Name: "cluster-retained-0", Namespace: cluster.Namespace},
 	}
 	clientset := kubernetesfake.NewClientset()
 	manager := newTestManager(t, &rest.Config{}, clientset, nil)

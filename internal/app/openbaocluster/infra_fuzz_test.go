@@ -150,7 +150,7 @@ func FuzzComputeStatefulSetSpec(f *testing.F) {
 			}
 		}
 
-		spec := (&infraReconciler{}).computeStatefulSetSpec(logr.Discard(), cluster, sanitizeInfraText(mainDigest, "sha256:main"), sanitizeInfraText(initDigest, "sha256:init"))
+		spec := (&infraReconciler{}).computeStatefulSetSpec(cluster, sanitizeInfraText(mainDigest, "sha256:main"), sanitizeInfraText(initDigest, "sha256:init"))
 		if spec.Replicas != cluster.Spec.Replicas {
 			t.Fatalf("replicas mismatch: got %d want %d", spec.Replicas, cluster.Spec.Replicas)
 		}

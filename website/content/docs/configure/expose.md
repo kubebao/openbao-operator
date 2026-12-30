@@ -10,7 +10,7 @@ verifiedBy:
   - config/policy/openbao-validate-openbaocluster.yaml
   - internal/platform/openbaotls/validation.go
   - internal/service/networking/ingress.go
-  - internal/service/networking/service_revision.go
+  - internal/platform/resourceidentity/names.go
   - internal/service/networking/services.go
   - test/e2e/tlskeyexchange/external_test.go
 ---
@@ -32,10 +32,9 @@ that path. Ingress remains useful where it is already the platform standard. A d
 parts, but leaves perimeter policy to the load balancer and network. Configure one managed edge path unless you have a
 deliberate reason to publish both Gateway and Ingress; admission does not make them mutually exclusive.
 
-The main client Service is `<cluster>-public`. With RollingUpdate, it can select voters and configured steady read
-replicas; OpenBao serves eligible reads locally and forwards writes to the active leader. BlueGreen revision scoping
-currently excludes steady read replicas from this Service. The operator does not create a second Gateway or Ingress
-route for the opt-in dedicated read-replica Service.
+The main client Service, `<cluster>-public`, selects voters and configured read replicas. OpenBao can serve
+eligible reads locally and forwards writes to the active leader. The operator does not create a second
+Gateway or Ingress route for the optional [read-replica Service](../read-replicas/#choose-the-endpoint).
 
 Use `spec.service.ipFamilyPolicy` and `spec.service.ipFamilies` to select the main Service's IP families. The dedicated
 read Service has the same fields under `spec.readReplicas.service`. See [IPv6 and dual-stack networking](../network/#use-ipv6-and-dual-stack-networks)

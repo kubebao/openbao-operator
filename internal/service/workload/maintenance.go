@@ -94,10 +94,10 @@ func (m *Manager) unlistedPools(
 	for i := range listed {
 		seen[listed[i].Name] = true
 	}
-	voter := resourceidentity.VoterStatefulSetName(cluster, portworkload.ResolveVoterTopology(cluster).ActiveRevision)
+	voter := portworkload.StableVoterStatefulSetName(cluster)
 	var pools []appsv1.StatefulSet
 	var errs []error
-	for _, name := range append(portworkload.SurvivingPoolNames(cluster), voter) {
+	for _, name := range []string{resourceidentity.ReadReplicaStatefulSetName(cluster), voter} {
 		if seen[name] {
 			continue
 		}

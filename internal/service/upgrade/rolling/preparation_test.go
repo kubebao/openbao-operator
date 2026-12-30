@@ -181,7 +181,7 @@ func TestRollingPreparationNewTargetAtSameGeneration(t *testing.T) {
 			reconcile := func() {
 				t.Helper()
 				read()
-				_, err := m.WithCandidate(next).snapshotRunner().Reconcile(ctx, testLogger(), c)
+				_, err := m.WithCandidate(next).Reconcile(ctx, testLogger(), c)
 				require.NoError(t, err)
 				read()
 			}
@@ -263,7 +263,7 @@ func TestLegacySnapshotBeforePreparation(t *testing.T) {
 			reconcile := func() {
 				t.Helper()
 				require.NoError(t, m.reader.Get(ctx, client.ObjectKeyFromObject(c), c))
-				_, err := m.snapshotRunner().Reconcile(ctx, testLogger(), c)
+				_, err := m.Reconcile(ctx, testLogger(), c)
 				require.NoError(t, err)
 				require.NoError(t, m.reader.Get(ctx, client.ObjectKeyFromObject(c), c))
 			}
@@ -309,7 +309,7 @@ func TestRollingPreparationLegacyRelease(t *testing.T) {
 			require.NoError(t, m.client.Update(ctx, c))
 			reconcile := func() {
 				t.Helper()
-				_, err := m.snapshotRunner().Reconcile(ctx, testLogger(), c)
+				_, err := m.Reconcile(ctx, testLogger(), c)
 				require.NoError(t, err)
 				require.NoError(t, m.client.Get(ctx, client.ObjectKeyFromObject(c), c))
 			}

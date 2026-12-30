@@ -47,13 +47,15 @@ func decideStatefulSetUpdateStrategy(cluster *openbaov1alpha1.OpenBaoCluster, po
 		return statefulSetStrategyDecision{}
 	}
 
-	rolling := portworkload.EffectiveStrategy(cluster) == openbaov1alpha1.UpdateStrategyRollingUpdate
+	if !portworkload.ServingPoolKnown(cluster) {
+		return statefulSetStrategyDecision{}
+	}
 	template := readVoterTemplate(existing)
-	if rolling && existing.Spec.UpdateStrategy.Type == appsv1.OnDeleteStatefulSetStrategyType &&
+	if existing.Spec.UpdateStrategy.Type == appsv1.OnDeleteStatefulSetStrategyType &&
 		(template.repair != "" || (cluster.Status.Upgrade != nil && template.retry != "")) {
 		return statefulSetStrategyDecision{}
 	}
-	if rolling && pendingVersionUpgrade(cluster) {
+	if pendingVersionUpgrade(cluster) {
 		partition := frozenVoterPartition(cluster, existing)
 		if template.partition != nil && *template.partition == partition {
 			return statefulSetStrategyDecision{}
@@ -64,16 +66,6 @@ func decideStatefulSetUpdateStrategy(cluster *openbaov1alpha1.OpenBaoCluster, po
 		}
 	}
 
-	if !rolling {
-		if existing.Spec.UpdateStrategy.Type == appsv1.OnDeleteStatefulSetStrategyType &&
-			existing.Spec.UpdateStrategy.RollingUpdate == nil {
-			return statefulSetStrategyDecision{}
-		}
-		return statefulSetStrategyDecision{
-			action:   transitionStatefulSetStrategy,
-			strategy: appsv1.StatefulSetUpdateStrategy{Type: appsv1.OnDeleteStatefulSetStrategyType},
-		}
-	}
 	if existing.Spec.UpdateStrategy.Type != appsv1.OnDeleteStatefulSetStrategyType {
 		return statefulSetStrategyDecision{}
 	}
@@ -114,13 +106,6 @@ func (m *Manager) reconcileStatefulSetUpdateStrategy(ctx context.Context, logger
 	// API-defaulted rollingUpdate payload while switching to OnDelete.
 	patched := existing.DeepCopy()
 	patched.Spec.UpdateStrategy = decision.strategy
-	// Return ownership to BlueGreen in the same write as the strategy.
-	// The rolling field manager also owns the marker, so omitting it from
-	// the next StatefulSet apply would leave it on the OnDelete template.
-	if decision.strategy.Type == appsv1.OnDeleteStatefulSetStrategyType && portworkload.DeferredVoterPromotion(cluster, existing) {
-		delete(patched.Annotations, constants.AnnotationVoterRolloutTemplate)
-		delete(patched.Annotations, constants.AnnotationVoterHandoffGeneration)
-	}
 	// Re-observe ownership and strategy after a replacement or concurrent write.
 	if err := resourceapply.PatchVoterRollout(ctx, m.client, existing, patched); err != nil {
 		return fmt.Errorf("failed to %s: %w", operation, err)

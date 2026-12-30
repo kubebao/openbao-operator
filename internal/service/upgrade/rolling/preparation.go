@@ -123,7 +123,7 @@ func (m *Manager) reservePreparation(ctx context.Context, c *api.OpenBaoCluster,
 			return err
 		}
 		p.SnapshotJob = name
-		p.SnapshotRetry = upgrade.Requests(c).Retry
+		p.SnapshotRetry = upgrade.RetryRequest(c)
 		p.SnapshotPolicy, err = recoveryPolicy(c.Spec.Backup)
 		if err != nil {
 			return err
@@ -237,7 +237,7 @@ func (m *Manager) replaceSnapshot(ctx context.Context, c *api.OpenBaoCluster, p 
 		next.Attempt = string(uuid.NewUUID())
 	}
 	next.TargetHash = target
-	next.SnapshotRetry = upgrade.Requests(c).Retry
+	next.SnapshotRetry = upgrade.RetryRequest(c)
 	next.SnapshotJob, next.SnapshotPolicy = m.replacementSnapshotName(c, p.SnapshotJob), policy
 	next.SnapshotUID, next.SnapshotComplete, next.SnapshotStopping = "", false, false
 	return m.savePreparation(ctx, c, &next)
@@ -275,7 +275,7 @@ func (m *Manager) saveSnapshotObservation(ctx context.Context, c *api.OpenBaoClu
 	next.SnapshotComplete = complete
 	// A retry received while the worker is running cannot be reused if
 	// that worker later fails. Removing the request cannot reset it.
-	if retry := upgrade.Requests(c).Retry; retry != "" {
+	if retry := upgrade.RetryRequest(c); retry != "" {
 		next.SnapshotRetry = retry
 	}
 	return m.savePreparation(ctx, c, &next)

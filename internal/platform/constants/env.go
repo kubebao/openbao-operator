@@ -19,12 +19,10 @@ const (
 	EnvStatefulSetName  = "STATEFULSET_NAME" // StatefulSet name for pod discovery (may include revision for Blue/Green)
 
 	// Upgrade executor
-	EnvUpgradeAction        = "UPGRADE_ACTION"
-	EnvUpgradeJWTAuthRole   = "UPGRADE_JWT_AUTH_ROLE"
-	EnvUpgradeBlueReplicas  = "UPGRADE_BLUE_REPLICAS"
-	EnvUpgradeBlueRevision  = "UPGRADE_BLUE_REVISION"
-	EnvUpgradeGreenRevision = "UPGRADE_GREEN_REVISION"
-	EnvUpgradeSyncThreshold = "UPGRADE_SYNC_THRESHOLD"
+	EnvUpgradeAction      = "UPGRADE_ACTION"
+	EnvUpgradeJWTAuthRole = "UPGRADE_JWT_AUTH_ROLE"
+	// EnvUpgradeVoterRevision retains the variable used by existing rolling executors.
+	EnvUpgradeVoterRevision = "UPGRADE_BLUE_REVISION"
 	EnvUpgradeTimeout       = "UPGRADE_TIMEOUT"
 
 	// Autopilot executor

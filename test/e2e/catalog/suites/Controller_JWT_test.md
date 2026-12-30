@@ -31,4 +31,4 @@ Recorded checkpoints:
 - repairing restored audience trust through the independent administrator login
 - observing periodic policy repair during the original Target credential's lifetime
 - keeping the same controller process alive beyond the initial JWT's ten-minute lifetime
-- repairing a deleted operational policy using the renewed Target credential
+- repairing a changed operational policy using the renewed Target credential

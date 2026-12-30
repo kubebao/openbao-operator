@@ -181,15 +181,15 @@ func TestVoterConfigCleanupRechecksSettledGeneration(t *testing.T) {
 	require.Equal(t, data, got.Data)
 }
 
-func TestOnDeleteConfigCleanupChecksLiveVoters(t *testing.T) {
+func TestSettledConfigCleanupChecksLiveVoters(t *testing.T) {
 	cluster := newMinimalCluster("bao", "ns")
-	cluster.Status.AcceptedUpgradeStrategy = api.UpdateStrategyBlueGreen
+	cluster.Status.AcceptedUpgradeStrategy = api.UpdateStrategyRollingUpdate
 	sts, err := buildStatefulSet(cluster, "accepted", true, "", "", "")
 	require.NoError(t, err)
 	sts.UID = "voters"
-	sts.Spec.UpdateStrategy = appsv1.StatefulSetUpdateStrategy{Type: appsv1.OnDeleteStatefulSetStrategyType}
+	sts.Spec.UpdateStrategy = appsv1.StatefulSetUpdateStrategy{Type: appsv1.RollingUpdateStatefulSetStrategyType}
 	sts.Status = appsv1.StatefulSetStatus{
-		Replicas: 3, ReadyReplicas: 3, UpdatedReplicas: 3, CurrentRevision: "old", UpdateRevision: "next",
+		Replicas: 3, ReadyReplicas: 3, UpdatedReplicas: 3, CurrentReplicas: 3, CurrentRevision: "next", UpdateRevision: "next",
 	}
 	for _, tc := range []struct {
 		name            string
@@ -198,7 +198,7 @@ func TestOnDeleteConfigCleanupChecksLiveVoters(t *testing.T) {
 	}{
 		{name: "all replaced", retire: true},
 		{name: "missing", missing: true},
-		{name: "old revision", change: func(p *corev1.Pod) { p.Labels[appsv1.StatefulSetRevisionLabel] = sts.Status.CurrentRevision }},
+		{name: "old revision", change: func(p *corev1.Pod) { p.Labels[appsv1.StatefulSetRevisionLabel] = "previous-config" }},
 		{name: "foreign voter", change: func(p *corev1.Pod) { p.OwnerReferences[0].UID = "another-set" }},
 		{name: "unready", change: func(p *corev1.Pod) { p.Status.Conditions = nil }},
 		{name: "terminating", change: func(p *corev1.Pod) {
@@ -247,7 +247,7 @@ func TestOnDeleteConfigCleanupChecksLiveVoters(t *testing.T) {
 				objects = append(objects, pod)
 			}
 			m := NewManager(revisionInferenceTestClient(t, objects...), testScheme, "")
-			retire, err := m.canRetireConfig(t.Context(), cluster, sts)
+			retire, err := m.canRetireConfig(t.Context(), sts)
 			require.NoError(t, err)
 			require.Equal(t, tc.retire, retire)
 		})

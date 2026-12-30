@@ -91,7 +91,7 @@ environment, decide deliberately whether your verification design can use transp
 changes that trust contract and requires delegated image-trust-root authority on Hardened clusters.
 
 {{< callout type="warning" title="Custom images are delegated executable authority" >}}
-Setting a custom init, backup, upgrade, validation-hook, or plugin executable requires `usecustomexecutables` on the
+Setting a custom init, backup, upgrade, or plugin executable requires `usecustomexecutables` on the
 target cluster. The older `usehelperimages` verb remains a compatibility alias. This permission is separate from
 registry access and signature trust.
 {{< /callout >}}

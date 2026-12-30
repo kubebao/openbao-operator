@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
+
 	"github.com/go-logr/logr"
 	"github.com/stretchr/testify/assert"
 	appsv1 "k8s.io/api/apps/v1"
@@ -628,125 +630,13 @@ func TestResolveVerifiedImages(t *testing.T) {
 	assert.Equal(t, resolvedInfraImages{mainSource: cluster.Spec.Image, mainImage: cluster.Spec.Image, initImage: helper.digest}, got)
 }
 
-func TestComputeStatefulSetSpec_BlueGreenCleanupRetainsStatefulSetName(t *testing.T) {
-	cluster := &openbaov1alpha1.OpenBaoCluster{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "bluegreen-cluster",
-			Namespace: "default",
-		},
-		Spec: openbaov1alpha1.OpenBaoClusterSpec{
-			Replicas: 3,
-			Upgrade: &openbaov1alpha1.UpgradeConfig{
-				Strategy: openbaov1alpha1.UpdateStrategyBlueGreen,
-			},
-		},
-		Status: openbaov1alpha1.OpenBaoClusterStatus{
-			BlueGreen: &openbaov1alpha1.BlueGreenStatus{
-				Phase:        openbaov1alpha1.PhaseCleanup,
-				BlueRevision: "blue123",
-			},
-		},
-	}
-
-	spec := (&infraReconciler{}).computeStatefulSetSpec(logr.Discard(), cluster, "sha256:main", "sha256:init")
-	assert.True(t, spec.SkipReconciliation)
-	assert.Equal(t, "blue123", spec.Revision)
-	assert.Equal(t, "bluegreen-cluster-blue123", spec.Name)
-}
-
-func TestInfraReconciler_ResolveTargetMainImage_BlueGreenRecoversOwnedTemplate(t *testing.T) {
-	scheme := runtime.NewScheme()
-	_ = clientgoscheme.AddToScheme(scheme)
-	_ = openbaov1alpha1.AddToScheme(scheme)
-
-	cluster := &openbaov1alpha1.OpenBaoCluster{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "test-cluster",
-			Namespace: "default",
-			UID:       "cluster-uid",
-		},
-		Spec: openbaov1alpha1.OpenBaoClusterSpec{
-			Version:  "2.4.4",
-			Image:    "openbao/openbao:2.4.4",
-			Replicas: 3,
-			Upgrade: &openbaov1alpha1.UpgradeConfig{
-				Strategy: openbaov1alpha1.UpdateStrategyBlueGreen,
-				BlueGreen: &openbaov1alpha1.BlueGreenConfig{
-					AutoPromote: false,
-				},
-			},
-		},
-		Status: openbaov1alpha1.OpenBaoClusterStatus{
-			CurrentVersion: "2.4.3", // upgrade pending
-			BlueGreen: &openbaov1alpha1.BlueGreenStatus{
-				Phase:        openbaov1alpha1.PhaseIdle,
-				BlueRevision: "rev-old",
-				BlueImage:    "", // missing in status; should be inferred
-			},
-		},
-	}
-
-	const activeImage = "registry.example.test/openbao:2.4.3"
-	set := &appsv1.StatefulSet{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:            "test-cluster-rev-old",
-			Namespace:       cluster.Namespace,
-			UID:             "active-set-uid",
-			Labels:          resourceidentity.Labels(cluster),
-			Annotations:     map[string]string{constants.AnnotationOpenBaoOwnerUID: string(cluster.UID)},
-			OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(cluster, openbaov1alpha1.GroupVersion.WithKind("OpenBaoCluster"))},
-		},
-		Spec: appsv1.StatefulSetSpec{
-			Replicas: ptr.To(int32(1)),
-			Template: corev1.PodTemplateSpec{
-				ObjectMeta: metav1.ObjectMeta{Labels: resourceidentity.VoterPodSelectorLabelsWithRevision(cluster, "rev-old")},
-				Spec:       corev1.PodSpec{Containers: []corev1.Container{{Name: constants.ContainerBao, Image: activeImage}}},
-			},
-		},
-	}
-	activePod := &corev1.Pod{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "test-cluster-rev-old-0",
-			Namespace: "default",
-			OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(set,
-				appsv1.SchemeGroupVersion.WithKind("StatefulSet"))},
-			Labels: map[string]string{
-				"app.kubernetes.io/name":       "openbao",
-				"app.kubernetes.io/instance":   "test-cluster",
-				"app.kubernetes.io/managed-by": "openbao-operator",
-				"openbao.org/cluster":          "test-cluster",
-				"openbao.org/revision":         "rev-old",
-			},
-		},
-		Spec: corev1.PodSpec{
-			Containers: []corev1.Container{
-				{Name: "openbao", Image: "openbao/openbao:2.4.3"},
-			},
-		},
-		Status: corev1.PodStatus{
-			Phase: corev1.PodRunning,
-			Conditions: []corev1.PodCondition{
-				{Type: corev1.PodReady, Status: corev1.ConditionTrue},
-			},
-		},
-	}
-
-	k8sClient := fake.NewClientBuilder().
-		WithScheme(scheme).
-		WithObjects(cluster, set, activePod).
-		Build()
-
-	r := &infraReconciler{deps: InfraDependencies{
-		Kubernetes: InfraKubernetesRuntime{
-			Client: k8sClient,
-			Scheme: scheme,
-		},
-	}}
-
-	got, err := r.resolveTargetMainImage(context.Background(), cluster)
-	assert.NoError(t, err)
-	assert.Equal(t, activeImage, got)
-	assert.Equal(t, activeImage, cluster.Status.BlueGreen.BlueImage)
+func TestComputeStatefulSetSpecRetainsVerifiedPool(t *testing.T) {
+	cluster := &openbaov1alpha1.OpenBaoCluster{ObjectMeta: metav1.ObjectMeta{Name: "cluster", Namespace: "default"}, Spec: openbaov1alpha1.OpenBaoClusterSpec{Replicas: 3}}
+	cluster.Status.SetServingVoters(&openbaov1alpha1.VoterPoolIdentity{Revision: "retained"})
+	spec := (&infraReconciler{}).computeStatefulSetSpec(cluster, "sha256:main", "sha256:init")
+	assert.False(t, spec.SkipReconciliation)
+	assert.Equal(t, "retained", spec.Revision)
+	assert.Equal(t, "cluster-retained", spec.Name)
 }
 
 func TestInfraReconciler_Reconcile_BlocksInvalidVersionSelection(t *testing.T) {
@@ -1439,18 +1329,16 @@ func TestPinnedPoolsAndLiveRequests(t *testing.T) {
 	}
 	before := c.DeepCopy()
 	r := &infraReconciler{}
-	image, err := r.resolveTargetMainImage(t.Context(), c)
-	assert.NoError(t, err)
+	image := portworkload.RollingInputsFor(c).ServerImage()
 	assert.Equal(t, "test/accepted:2.7.3", image)
-	v := r.computeStatefulSetSpec(logr.Discard(), c, image, "")
+	v := r.computeStatefulSetSpec(c, image, "")
 	reads := r.computeReadReplicaStatefulSetSpec(c, image, "")
 	assert.EqualValues(t, 5, v.Replicas)
 	assert.EqualValues(t, 2, reads.Replicas)
 	assert.False(t, reads.SkipReconciliation)
 	assert.Equal(t, before, c)
 	c.Status.Upgrade.Failure = &openbaov1alpha1.ControllerErrorStatus{Reason: "PodTimeout"}
-	after, err := r.resolveTargetMainImage(t.Context(), c)
-	assert.NoError(t, err)
+	after := portworkload.RollingInputsFor(c).ServerImage()
 	assert.Equal(t, c.Spec.Image, after)
 	assert.True(t, r.computeReadReplicaStatefulSetSpec(c, after, "").SkipReconciliation)
 }

@@ -1012,6 +1012,12 @@ contents = re.sub(r"(?m)^appVersion:.*$", f"appVersion: {version}", contents, co
 chart_path.write_text(contents, encoding="utf-8")
 PY
 
+echo "Checking existing clusters before changing the CRDs..." >&2
+(
+  cd "${ROOT_DIR}"
+  go run -mod=vendor ./cmd check-upgrade --kubeconfig "${KUBECONFIG_PATH}"
+)
+
 echo "Applying candidate CRDs before the Helm upgrade..." >&2
 make build-crds >/dev/null
 "${KUBECTL_BIN}" apply --server-side --force-conflicts -f "${ROOT_DIR}/dist/crds.yaml" >/dev/null

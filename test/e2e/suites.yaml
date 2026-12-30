@@ -118,9 +118,8 @@ ciLanes:
 
   - id: upgrade-rolling
     name: "Upgrade Rolling"
-    # The idle strategy-switch scenario belongs to upgrade-bluegreen-core.
-    labelFilter: "((upgrade && (rolling || snapshot || recovery) && !operation-lock && !hardened) && !openshift && !case:idle-upgrade-strategy-switch)"
-    prLabelFilter: "((upgrade && e2e-anchor && rolling && !operation-lock && !hardened) && !openshift && !case:idle-upgrade-strategy-switch)"
+    labelFilter: "((upgrade && (rolling || snapshot || recovery) && !operation-lock && !hardened) && !openshift && !gateway)"
+    prLabelFilter: "((upgrade && e2e-anchor && rolling && !operation-lock && !hardened) && !openshift && !gateway)"
     prScope: upgrade
     timeoutMinutes: 45
     parallelNodes: 2
@@ -155,58 +154,6 @@ ciLanes:
     preloadHardenedAssets: false
     preloadStorageEmulators:
       - rustfs
-
-  - id: upgrade-bluegreen-core
-    name: "Upgrade Blue/Green Core"
-    labelFilter: "((upgrade && bluegreen && !verification && !failure && !rollback && !chaos && !gateway && !hardened) && !openshift)"
-    # Run all core cases on upgrade PRs, including both idle strategy transitions.
-    prScope: upgrade
-    timeoutMinutes: 45
-    parallelNodes: 2
-    e2eTimeout: 40m
-    excludePentestOnDefaultPR: false
-    hardenedSigned: false
-    hardenedInitImage: ""
-    hardenedUpgradeExecutorImage: ""
-    loadBackupExecutorImage: true
-    loadUpgradeExecutorImage: true
-    preloadUpgradeImages: true
-    preloadHardenedAssets: false
-    preloadStorageEmulators:
-      - rustfs
-
-  - id: upgrade-bluegreen-verification
-    name: "Upgrade Blue/Green Verification"
-    labelFilter: "((upgrade && bluegreen && verification && !hardened) && !openshift)"
-    prScope: upgrade
-    timeoutMinutes: 30
-    e2eTimeout: 25m
-    excludePentestOnDefaultPR: false
-    hardenedSigned: false
-    hardenedInitImage: ""
-    hardenedUpgradeExecutorImage: ""
-    loadBackupExecutorImage: false
-    loadUpgradeExecutorImage: true
-    preloadUpgradeImages: true
-    preloadHardenedAssets: false
-    preloadStorageEmulators: []
-
-  - id: upgrade-bluegreen-recovery
-    name: "Upgrade Blue/Green Recovery"
-    labelFilter: "((upgrade && bluegreen && (failure || rollback || chaos) && !verification && !hardened) && !openshift)"
-    prLabelFilter: "((upgrade && e2e-anchor && bluegreen && failure && !verification && !hardened) && !openshift)"
-    prScope: upgrade
-    timeoutMinutes: 30
-    e2eTimeout: 25m
-    excludePentestOnDefaultPR: false
-    hardenedSigned: false
-    hardenedInitImage: ""
-    hardenedUpgradeExecutorImage: ""
-    loadBackupExecutorImage: false
-    loadUpgradeExecutorImage: true
-    preloadUpgradeImages: true
-    preloadHardenedAssets: false
-    preloadStorageEmulators: []
 
   - id: upgrade-gateway
     name: "Upgrade Gateway"
@@ -310,9 +257,6 @@ nightly:
             - restore-tests
             - upgrade-rolling
             - upgrade-operation-lock
-            - upgrade-bluegreen-core
-            - upgrade-bluegreen-verification
-            - upgrade-bluegreen-recovery
             - upgrade-gateway
             - hardened
             - networking
@@ -346,9 +290,6 @@ nightly:
             - restore-tests
             - upgrade-rolling
             - upgrade-operation-lock
-            - upgrade-bluegreen-core
-            - upgrade-bluegreen-verification
-            - upgrade-bluegreen-recovery
             - upgrade-gateway
             - hardened
             - networking
@@ -414,9 +355,6 @@ nightly:
             - security
             - backup-restore
             - restore-tests
-            - upgrade-bluegreen-core
-            - upgrade-bluegreen-verification
-            - upgrade-bluegreen-recovery
             - upgrade-gateway
             - hardened
             - networking
@@ -437,11 +375,6 @@ nightly:
           coverage: upgrade-sequence-latest
           labelFilter: "case:rolling-consecutive-execution-identity"
           upgradeSequence: "2.6.4,2.6.5,2.7.4"
-        - lane: upgrade-bluegreen-core
-          kubernetes: "@primary"
-          coverage: upgrade-sequence-latest
-          labelFilter: "case:idle-upgrade-strategy-switch"
-          upgradeSequence: "2.6.4,2.7.0,2.7.4"
         - lane: core
           kubernetes: "@primary"
           coverage: network-ipv6
@@ -650,7 +583,6 @@ suites:
       - security
       - cluster
       - upgrade
-      - bluegreen
       - hardened
       - rolling
     coverage:
@@ -956,7 +888,6 @@ suites:
     coverage:
       - backup-queueing
       - backup-owner-first
-      - bluegreen-upgrade
       - operation-lock
       - rolling-upgrade
     runtime:
@@ -987,22 +918,12 @@ suites:
       - rolling
       - snapshot
       - recovery
-      - bluegreen
-      - verification
-      - failure
-      - rollback
-      - chaos
     coverage:
       - lifecycle-job-owner-proof
-      - bluegreen-operation-identity
-      - bluegreen-replica-drift
       - rolling-retry-rendered-target
     ci:
       lanes:
         - upgrade-rolling
-        - upgrade-bluegreen-core
-        - upgrade-bluegreen-verification
-        - upgrade-bluegreen-recovery
       pullRequest: changed-paths
     nightly:
       policy: primary-version-full
@@ -1066,62 +987,11 @@ suites:
       - gateway
       - requires-gateway-api
       - tls-passthrough
-      - bluegreen
+      - rolling
     coverage: []
     ci:
       lanes:
         - upgrade-gateway
-      pullRequest: changed-paths
-    nightly:
-      policy: primary-version-full
-
-  - id: upgrade-target-drift
-    title: "Upgrade Strategies: Blue/Green Drift"
-    owner: upgrade
-    riskTier: high
-    isolation: parallel-safe
-    files:
-      - test/e2e/Upgrade_Target_Drift_test.go
-    labels:
-      - upgrade
-      - bluegreen
-      - slow
-      - e2e-anchor
-    coverage:
-      - bluegreen-drift
-      - stale-green-cleanup
-      - target-revision-drift
-    runtime:
-      observed: 8m6.824s
-      budget: 12m
-    ci:
-      lanes:
-        - upgrade-bluegreen-core
-      pullRequest: changed-paths
-    nightly:
-      policy: primary-version-full
-
-  - id: upgrade-strategy-switch
-    title: "Upgrade Strategy Switching"
-    owner: upgrade
-    riskTier: critical
-    isolation: parallel-safe
-    files:
-      - test/e2e/Upgrade_Strategy_Switch_test.go
-    labels:
-      - upgrade
-      - rolling
-      - bluegreen
-      - slow
-    coverage:
-      - upgrade-strategy-switch
-      - stable-workload-identity
-    runtime:
-      observed: 15m
-      budget: 25m
-    ci:
-      lanes:
-        - upgrade-bluegreen-core
       pullRequest: changed-paths
     nightly:
       policy: primary-version-full

@@ -65,7 +65,7 @@ trusted template. Both self-init and standard initialization use these checks.
 
 The operator records self-init completion when the verified voter reports that it is initialized and unsealed.
 Pod readiness alone cannot confirm completion. The operator checks the Kubernetes service registration labels
-on the first voter, including a revisioned BlueGreen voter.
+on the first voter of the serving StatefulSet, including a StatefulSet with a retained revision suffix.
 
 - If `openbao-initialized=true` and `openbao-sealed=false`, the operator records completion.
 - If both labels are absent or both are `true`, the operator checks the voter's health over HTTPS. A delayed
@@ -283,9 +283,9 @@ stop the procedure. Defer the upgrade and have the administrator check which req
    rendered file. For example, verify a changed, non-sensitive setting. Keep the full configuration out of
    logs and support tickets.
 7. If the file contains the old requests, arrange a controlled Pod replacement with the administrator.
-   Restarting only the OpenBao container can reuse the same file. With an `OnDelete` StatefulSet, updating
-   the Pod template alone leaves the existing Pod in place. Confirm that the Pod UID changed and repeat
-   the file check. A new Pod UID alone cannot confirm which input the init container read.
+   Restarting only the OpenBao container can reuse the same file. A template change alone does not prove that
+   Kubernetes replaced the Pod. Confirm that the Pod UID changed and repeat the file check. A new Pod UID alone
+   cannot confirm which input the init container read.
 8. Release the block only for the Pod whose file you verified. If the Pod changes or `bao-config-init`
    runs again before startup, verify the new file before allowing OpenBao to start.
 9. Confirm that the first voter is initialized and unsealed and that the required settings took effect. Wait for

@@ -62,17 +62,10 @@ also leaves namespace policy to the platform.
 `spec.workloadHardening.appArmorEnabled: true` adds `RuntimeDefault` AppArmor to StatefulSets and the built-in backup
 and upgrade executors when the platform supports it.
 
-{{< callout type="note" title="Custom validation hooks retain a separate command boundary" >}}
-Blue-green validation-hook Jobs disable token automounting, run non-root with a read-only root filesystem, drop
-capabilities, use RuntimeDefault seccomp, and receive fixed resource bounds. Their image is verified through
-`operatorImageVerification`. They do not currently receive the optional AppArmor setting, and the supplied command
-remains author-controlled; require `usecustomexecutables` and apply platform policy for that remaining boundary.
-{{< /callout >}}
-
 {{< checklist title="Runtime review" >}}
 - render a voter StatefulSet, read-replica StatefulSet, and each enabled lifecycle Job
 - verify the init container has no Kubernetes token mount
 - test writable data, temporary, audit, and credential paths under the effective UID and fsGroup
 - verify tenant namespaces enforce the intended Pod Security level
-- confirm custom hooks and plugin executables meet controls the operator does not supply
+- verify the source and integrity of plugin executables before deployment
 {{< /checklist >}}

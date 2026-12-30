@@ -2,11 +2,14 @@
 title: Upgrade OpenBao to 2.7
 description: Prepare external seal and application plugins before upgrading OpenBao to 2.7.
 weight: 22
+verifiedBy:
+  - api/v1alpha1/openbaocluster_types.go
+  - internal/service/upgrade/version_compatibility.go
 ---
 
 OpenBao 2.7 removes several built-in seal, authentication, and secrets plugins.
 Prepare their replacements before changing `spec.version` and `spec.image`.
-Validate the exact image, plugin version, platform, and upgrade strategy in staging.
+Test the rolling upgrade in staging with the exact image, plugin version, and platform.
 
 ## Prepare seal plugins
 
@@ -108,10 +111,9 @@ plugin are removed in 2.7. Install their external replacements on every Pod and
 verify existing mounts, authentication, lease operations, and restarts in staging.
 The operator does not discover these mounts from `OpenBaoCluster` configuration.
 
-The pre-2.6 to 2.6-or-newer compatibility limitation applies to both upgrade strategies until
-specific version pairs pass lifecycle qualification. A request-forwarding fix
-does not establish datastore downgrade compatibility. Use the backup and restore
-procedure for recovery when an in-place downgrade is not supported.
+The operator blocks [upgrades from before OpenBao 2.6 to 2.6 or newer](../upgrades/#check-version-compatibility).
+A request-forwarding fix does not establish datastore downgrade compatibility. Rehearse recovery with a
+[compatible snapshot and target version](../../reference/compatibility/#restore-version-support).
 
 See the [OpenBao 2.7 release notes](https://github.com/openbao/openbao/releases/tag/v2.7.0)
 and [plugin upgrade guide](https://openbao.org/docs/guides/upgrade/plugins/).

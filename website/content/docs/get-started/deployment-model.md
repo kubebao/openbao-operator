@@ -3,6 +3,7 @@ title: Choose a deployment model
 description: Choose tenancy, security, bootstrap, TLS, installation, and upgrade contracts for the environment.
 weight: 1
 verifiedBy:
+  - internal/service/upgrade/rolling/rollout.go
   - charts/openbao-operator/values.yaml
   - api/v1alpha1/openbaocluster_types.go
   - api/v1alpha1/openbaocluster_networking_types.go
@@ -30,7 +31,7 @@ deployment must be shared. Use [single-tenant mode](../../configure/installation
 | TLS | `OperatorManaged` | `External` or `ACME` | TLS mode defaults to `OperatorManaged`; `Hardened` rejects it |
 | Unseal | Static auto-unseal | External KMS, transit, KMIP, OCI KMS, or PKCS#11 | Omitted unseal defaults to static |
 | Initialization | Operator-managed evaluation flow | Self-init with operator and human authentication | Self-init defaults to disabled; `Hardened` requires it |
-| Upgrade | `RollingUpdate` | Start with `RollingUpdate`; choose `BlueGreen` for controlled cutover | Rolling update is the API default |
+| Upgrade | `RollingUpdate` | Plan for voter replacement and client retries | `RollingUpdate` is the only supported strategy |
 | Admission | Leave enabled | Leave enabled | Chart default is enabled |
 
 Do not create a `Hardened` cluster until all required fields are complete. Admission requires External or ACME TLS,
@@ -59,14 +60,10 @@ Operator lifecycle access and human login are different contracts:
 Review [operator authentication](../../configure/operator-authentication/) and [operator authorization](../../configure/operator-authorization/)
 before a production bootstrap or any custom controller identity.
 
-## Decide whether BlueGreen is justified
+## Plan for rolling upgrades
 
-Start with `RollingUpdate` when sequential Pod replacement and lower resource overhead are acceptable. Choose
-`BlueGreen` when parallel validation, manual promotion, or a stronger cutover boundary justifies the extra workloads,
-PVCs, states, and peer-management authority.
-
-The operator can switch either strategy on an existing healthy, idle cluster. The strategy change must be a separate
-request from any version, image, replica, storage, or restart change. See
-[prepare for production operations](../prepare-day-2/#switch-an-idle-upgrade-strategy).
+The operator upgrades voters in place, one Pod at a time. One or two voters cannot maintain a write quorum
+during replacement. With three or more voters, plan for clients to reconnect and retry requests during leader
+changes. Test [the rollout and recovery plan](../prepare-day-2/#plan-upgrades) before serving production traffic.
 
 Continue with [installation](../install/) only when these choices are explicit.

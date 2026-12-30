@@ -2,7 +2,6 @@ package workload
 
 import (
 	"fmt"
-	"strings"
 
 	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/utils/ptr"
@@ -54,20 +53,14 @@ func ResolveDataStorage(spec *api.OpenBaoClusterSpec, pool string) (DataStorage,
 	return DataStorage{Size: size, ClassName: name, SizeField: field, ClassField: classField}, nil
 }
 
-// DataClaimPool identifies the reader pool and the recorded Blue and Green
-// voter pools. A matching prefix alone does not make a PVC a cluster volume.
+// DataClaimPool identifies reader and installed voter claims.
+// A matching prefix alone does not make a PVC a cluster volume.
 func DataClaimPool(c *api.OpenBaoCluster, name string) (pool string, ordinal int64) {
 	if n, ok := resourceidentity.DataClaimOrdinal(resourceidentity.ReadReplicaStatefulSetName(c), name); ok {
 		return constants.LabelValueOpenBaoWorkloadPoolReadReplica, n
 	}
-	blue := ResolveVoterTopology(c).BlueRevision
-	if n, ok := resourceidentity.DataClaimOrdinal(resourceidentity.VoterStatefulSetName(c, blue), name); ok {
+	if n, ok := resourceidentity.DataClaimOrdinal(StableVoterStatefulSetName(c), name); ok {
 		return constants.LabelValueOpenBaoWorkloadPoolVoter, n
-	}
-	if bg := c.Status.BlueGreen; bg != nil && strings.TrimSpace(bg.GreenRevision) != "" {
-		if n, ok := resourceidentity.DataClaimOrdinal(resourceidentity.VoterStatefulSetName(c, strings.TrimSpace(bg.GreenRevision)), name); ok {
-			return constants.LabelValueOpenBaoWorkloadPoolVoter, n
-		}
 	}
 	return "", 0
 }

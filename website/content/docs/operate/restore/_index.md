@@ -369,8 +369,9 @@ spec:
 {{< /command >}}
 
 `overrideOperationLock` requires `force: true`. The controller can replace a non-restore operation lock and records an
-`OperationLockOverride` condition, Warning Event, and audit signal. It does not acknowledge
-`status.breakGlass`; that is a separate rollback-recovery decision.
+`OperationLockOverride` condition, Warning Event, and audit signal. Even with both options set, the operator
+requires a compatible target. If the cluster previously used BlueGreen, the operator must first verify
+[the switch to RollingUpdate](../upgrade-operator/#switch-to-rollingupdate-before-upgrading).
 
 After a forced restore, verify `bao status`, `bao operator raft list-peers`, declared replica readiness, client login,
 and representative application data before returning traffic. If the target remains sealed or leaderless, continue

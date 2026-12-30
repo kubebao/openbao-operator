@@ -31,7 +31,7 @@ func (action voterDisruption) revisionRule(cluster *openbaov1alpha1.OpenBaoClust
 		return voterRevisionRule{}, fmt.Errorf("voter StatefulSet has not observed the desired voter template")
 	}
 	template := readVoterTemplate(sts)
-	ordered := template.repair == "" && !template.blueGreenOnDelete(cluster)
+	ordered := template.repair == ""
 	if action.retryPod != nil {
 		if sts.Spec.UpdateStrategy.Type != appsv1.OnDeleteStatefulSetStrategyType ||
 			template.retry != voterRetryHoldValue ||

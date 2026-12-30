@@ -457,6 +457,7 @@ func publishInitialVoterRevision(
 	cluster.Status.Initialized, cluster.Status.CurrentVersion = true, cluster.Spec.Version
 	if revision != "" {
 		cluster.Status.BlueGreen = &api.BlueGreenStatus{Phase: api.PhaseIdle, BlueRevision: revision}
+		cluster.Status.SetServingVoters(&api.VoterPoolIdentity{Revision: revision})
 		cluster.Status.AcceptedUpgradeStrategy = api.UpdateStrategyRollingUpdate
 	}
 	require.NoError(t, live.Status().Update(ctx, cluster))
@@ -735,7 +736,7 @@ func testLateSnapshotRestart(t *testing.T, live client.WithWatch, restart lateRe
 				observer.state.Servers[id] = peer
 			}
 			require.NoError(t, live.Get(ctx, key, cluster))
-			_, err := newManager().snapshotRunner().Reconcile(ctx, logger, cluster)
+			_, err := newManager().Reconcile(ctx, logger, cluster)
 			require.NoError(t, err)
 			require.NoError(t, live.Get(ctx, key, cluster))
 			require.NoError(t, live.Get(ctx, key, sts))
@@ -959,7 +960,7 @@ func testPrefixUpgradeAfterSnapshot(t *testing.T, live client.WithWatch) {
 		require.NoError(t, live.Get(ctx, key, cluster))
 		manager := newManagerWithClientFactory(c, live.Scheme(), backup.NewUpgradeStrategyRuntime(live, live.Scheme()), rollingTestClientFactory(), nil).
 			WithVoterRolloutGuard(workload).WithAdminOpsStatusMutator(testAdminOpsMutator(live))
-		_, err := manager.WithCandidate(assessedPublication(t, live, workload, cluster, sts)).snapshotRunner().Reconcile(ctx, logger, cluster)
+		_, err := manager.WithCandidate(assessedPublication(t, live, workload, cluster, sts)).Reconcile(ctx, logger, cluster)
 		require.NoError(t, live.Get(ctx, key, sts))
 		require.NoError(t, live.Get(ctx, key, cluster))
 		return err
@@ -1091,14 +1092,20 @@ func testPinnedLegacyVoterSnapshot(t *testing.T, live client.WithWatch) {
 
 			publishLegacyVoterDigest(t, live, cluster, sts, original)
 			if tc.retained {
-				if tc.revision != "" {
-					sts.Spec.UpdateStrategy = appsv1.StatefulSetUpdateStrategy{Type: appsv1.OnDeleteStatefulSetStrategyType}
-				} else {
+				if tc.revision == "" {
 					cluster.Status.BlueGreen = &api.BlueGreenStatus{Phase: api.PhaseIdle}
 					cluster.Status.AcceptedUpgradeStrategy = api.UpdateStrategyRollingUpdate
+					cluster.Status.SetServingVoters(&api.VoterPoolIdentity{})
 					require.NoError(t, live.Status().Update(ctx, cluster))
-					sts.Spec.UpdateStrategy.RollingUpdate.Partition = ptr.To(initial)
 				}
+				// A compatible controller leaves the fingerprint of the deferred template
+				// when it switches an installed voter pool to RollingUpdate.
+				if tc.revision != "" {
+					fingerprint, err := portworkload.TemplateFingerprint(&sts.Spec.Template)
+					require.NoError(t, err)
+					sts.Annotations[constants.AnnotationVoterRolloutTemplate] = portworkload.DeferredVoterTemplatePrefix + fingerprint
+				}
+				sts.Spec.UpdateStrategy.RollingUpdate.Partition = ptr.To(initial)
 				require.NoError(t, live.Update(ctx, sts))
 				sts.Status.ObservedGeneration, sts.Status.UpdateRevision, sts.Status.UpdatedReplicas = sts.Generation, "promoted", 0
 				require.NoError(t, live.Status().Update(ctx, sts))

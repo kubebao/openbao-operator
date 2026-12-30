@@ -151,13 +151,28 @@ func TestCheckPreconditions(t *testing.T) {
 			expectNil: true,
 		},
 		{
-			name: "passes for a retained BlueGreen voter on the same image",
+			name: "passes for an original voter held across a completed handoff on the same image",
 			mutate: func(cluster *openbaov1alpha1.OpenBaoCluster) []client.Object {
-				cluster.Status.BlueGreen = &openbaov1alpha1.BlueGreenStatus{Phase: openbaov1alpha1.PhaseIdle}
+				cluster.Status.SetServingVoters(&openbaov1alpha1.VoterPoolIdentity{ControllerRevision: "retained"})
 				cluster.Status.AcceptedUpgradeStrategy = openbaov1alpha1.UpdateStrategyRollingUpdate
 				objects := prefixBackupVoters(cluster, 1, true)
 				sts := objects[0].(*appsv1.StatefulSet)
-				sts.Status.CurrentRevision, sts.Status.UpdateRevision = "retained-blue", "configuration"
+				sts.Status.CurrentRevision, sts.Status.UpdateRevision = "retained", "configuration"
+				return objects
+			},
+			expectNil: true,
+		},
+		{
+			name: "compares the retained voter's image after a prefix edit",
+			mutate: func(cluster *openbaov1alpha1.OpenBaoCluster) []client.Object {
+				cluster.Status.AcceptedUpgradeStrategy = openbaov1alpha1.UpdateStrategyRollingUpdate
+				cluster.Status.SetServingVoters(&openbaov1alpha1.VoterPoolIdentity{Revision: "promoted"})
+				objects := prefixBackupVoters(cluster, 1, true)
+				sts := objects[0].(*appsv1.StatefulSet)
+				sts.Name = cluster.Name + "-promoted"
+				sts.Status.CurrentRevision, sts.Status.UpdateRevision = "retained", "configuration"
+				pod := objects[1].(*corev1.Pod)
+				pod.Name, pod.OwnerReferences[0].Name = sts.Name+"-0", sts.Name
 				return objects
 			},
 			expectNil: true,
@@ -220,11 +235,21 @@ func TestCheckPreconditions(t *testing.T) {
 			exactErr: true,
 		},
 		{
-			name: "fails when blue/green spec version differs only by a leading v",
+			name: "matching images do not verify a pending handoff after a prefix edit",
 			mutate: func(cluster *openbaov1alpha1.OpenBaoCluster) []client.Object {
-				cluster.Status.AcceptedUpgradeStrategy = openbaov1alpha1.UpdateStrategyBlueGreen
-				cluster.Spec.Version = "v" + cluster.Status.CurrentVersion
-				return nil
+				cluster.Status.AcceptedUpgradeStrategy = openbaov1alpha1.UpdateStrategyRollingUpdate
+				cluster.Status.BlueGreen = &openbaov1alpha1.BlueGreenStatus{Phase: openbaov1alpha1.PhaseIdle}
+				return prefixBackupVoters(cluster, 0, true)
+			},
+			wantErr:  "upgrade pending",
+			exactErr: true,
+		},
+		{
+			name: "missing retained voters cannot be replaced by original pool evidence after a prefix edit",
+			mutate: func(cluster *openbaov1alpha1.OpenBaoCluster) []client.Object {
+				cluster.Status.AcceptedUpgradeStrategy = openbaov1alpha1.UpdateStrategyRollingUpdate
+				cluster.Status.SetServingVoters(&openbaov1alpha1.VoterPoolIdentity{Revision: "promoted"})
+				return prefixBackupVoters(cluster, 0, true)
 			},
 			wantErr:  "upgrade pending",
 			exactErr: true,

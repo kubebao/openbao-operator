@@ -1,0 +1,47 @@
+package openbaocluster
+
+import (
+	"context"
+	"errors"
+	"fmt"
+
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	api "github.com/kubebao/openbao-operator/api/v1alpha1"
+	"github.com/kubebao/openbao-operator/internal/service/workload"
+)
+
+// CheckUpgrade reads the clusters in the operator's scope before a schema or
+// controller upgrade. An empty namespace includes every namespace. Use a
+// direct API reader so that missing access never looks like an empty cache.
+func CheckUpgrade(ctx context.Context, reader client.Reader, namespace string) (int, error) {
+	var clusters api.OpenBaoClusterList
+	if err := reader.List(ctx, &clusters, client.InNamespace(namespace)); err != nil {
+		return 0, fmt.Errorf("list OpenBaoClusters before the operator upgrade: %w", err)
+	}
+	if clusters.Continue != "" || (clusters.RemainingItemCount != nil && *clusters.RemainingItemCount != 0) {
+		return 0, fmt.Errorf("cannot verify an incomplete list of OpenBaoClusters")
+	}
+	var failures []error
+	for i := range clusters.Items {
+		c := &clusters.Items[i]
+		if err := checkUpgradeCluster(ctx, reader, c); err != nil {
+			failures = append(failures, fmt.Errorf("OpenBaoCluster %s: %w", client.ObjectKeyFromObject(c), err))
+		}
+	}
+	return len(clusters.Items), errors.Join(failures...)
+}
+
+func checkUpgradeCluster(ctx context.Context, reader client.Reader, c *api.OpenBaoCluster) error {
+	if _, err := workload.CheckRollingHandoff(ctx, reader, c); err != nil {
+		return err
+	}
+	var current api.OpenBaoCluster
+	if err := reader.Get(ctx, client.ObjectKeyFromObject(c), &current); err != nil {
+		return fmt.Errorf("confirm the cluster after checking its voters: %w", err)
+	}
+	if c.UID == "" || c.UID != current.UID || c.ResourceVersion == "" || c.ResourceVersion != current.ResourceVersion {
+		return fmt.Errorf("cluster changed during the upgrade check, run the check again")
+	}
+	return nil
+}

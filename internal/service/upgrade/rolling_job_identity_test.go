@@ -47,7 +47,7 @@ func TestRollingStepDownJobProvenance(t *testing.T) {
 			}
 			runID := RollingStepDownRunID(cluster, "cluster-2")
 			job := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{
-				Name: "step-down", Annotations: buildUpgradeExecutorJobAnnotations(ExecutorActionRollingStepDownLeader, runID),
+				Name: "step-down", Annotations: buildUpgradeExecutorJobAnnotations(runID),
 			}}
 			if tc.created != 0 {
 				job.CreationTimestamp = metav1.NewTime(time.Unix(tc.created, 0))
@@ -89,18 +89,20 @@ func TestRollingExecutorIgnoresRetainedPriorAttempt(t *testing.T) {
 			}
 			oldRunID := RollingStepDownRunID(cluster, "cluster-2")
 			old := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{
-				Name: ExecutorJobName(cluster.Name, ExecutorActionRollingStepDownLeader, oldRunID, "", ""), Namespace: cluster.Namespace,
-				Annotations: buildUpgradeExecutorJobAnnotations(ExecutorActionRollingStepDownLeader, oldRunID),
+				Name: ExecutorJobName(cluster, oldRunID), Namespace: cluster.Namespace,
+				Annotations: buildUpgradeExecutorJobAnnotations(oldRunID),
 			}, Status: tc.status}
 			require.NoError(t, opslifecycle.PrepareManagedJobOwner(old, cluster, scheme))
 			c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(old).Build()
 			cluster.Status.Upgrade.ExecutionID = "attempt-2"
 			runID := RollingStepDownRunID(cluster, "cluster-2")
 			jobs := ExecutorJobs{Client: c, Scheme: scheme}
-			result, err := jobs.Ensure(t.Context(), logr.Discard(), cluster,
-				ExecutorActionRollingStepDownLeader, runID, "", "", allowTestJob)
+			result, err := jobs.Ensure(t.Context(), logr.Discard(), cluster, runID, allowTestJob)
 			require.NoError(t, err)
-			require.True(t, result.Running)
+			require.NotNil(t, result)
+			require.Empty(t, result.Status.Conditions)
+			require.Zero(t, result.Status.Succeeded)
+			require.Zero(t, result.Status.Failed)
 			require.NotEqual(t, old.Name, result.Name)
 			require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(old), &batchv1.Job{}))
 		})
@@ -126,8 +128,7 @@ func TestRollingExecutorRejectsCreateCollisionWithWrongAttempt(t *testing.T) {
 		},
 	}).Build()
 	jobs := ExecutorJobs{Client: c, Scheme: scheme}
-	result, err := jobs.Ensure(t.Context(), logr.Discard(), cluster,
-		ExecutorActionRollingStepDownLeader, RollingStepDownRunID(cluster, "cluster-2"), "", "", allowTestJob)
+	result, err := jobs.Ensure(t.Context(), logr.Discard(), cluster, RollingStepDownRunID(cluster, "cluster-2"), allowTestJob)
 	require.Nil(t, result)
 	require.ErrorContains(t, err, "unexpected action or attempt identity")
 }

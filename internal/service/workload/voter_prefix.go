@@ -228,7 +228,7 @@ func (v voterTemplate) singleVoterHeld(cluster *openbaov1alpha1.OpenBaoCluster) 
 	return portworkload.VoterPartition(v.sts) <= 0 ||
 		cluster.Spec.Replicas != 1 || cluster.Status.CurrentVersion == "" || cluster.Status.CurrentVersion != cluster.Spec.Version ||
 		cluster.Status.OperationLock != nil || v.sts.DeletionTimestamp != nil ||
-		v.hasReplacementHold() || !v.currentGeneration(cluster)
+		v.hasReplacementHold() || !v.currentGeneration(cluster) || portworkload.DeferredVoterPromotion(cluster, v.sts)
 }
 
 func singleVoterReadyForRelease(sts *appsv1.StatefulSet, pod *corev1.Pod, retained bool) bool {

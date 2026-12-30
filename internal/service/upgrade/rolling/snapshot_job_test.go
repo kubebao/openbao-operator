@@ -813,14 +813,6 @@ func testExplicitEgressRule() networkingv1.NetworkPolicyEgressRule {
 	}
 }
 
-// Include the independent collection pass for tests that exercise Job retirement.
-func (m *Manager) snapshotRunner() upgrade.Runner {
-	return upgrade.Runner{
-		Strategy: upgrade.NewStrategyTransitionManager(nil),
-		Rolling:  m.Reconcile, CollectSnapshots: m.ScheduleSnapshotCleanup, Mutate: m.adminOpsMutator,
-	}
-}
-
 func TestSupersededPrefixSnapshotsRegainCleanup(t *testing.T) {
 	ctx := t.Context()
 	cluster := newPreUpgradeSnapshotCluster()
@@ -841,7 +833,7 @@ func TestSupersededPrefixSnapshotsRegainCleanup(t *testing.T) {
 	current, newer := job("6"), job("7")
 	m := newPreUpgradeSnapshotManager(cluster, running, failed, finished, foreign, other, configured, current, newer)
 	for range 2 {
-		_, err := m.snapshotRunner().Reconcile(ctx, testLogger(), cluster)
+		_, err := m.Reconcile(ctx, testLogger(), cluster)
 		require.NoError(t, err)
 	}
 	for _, j := range []*batchv1.Job{running, failed, finished, current, newer, foreign, other, configured} {
@@ -893,11 +885,11 @@ func TestSupersededSnapshotCleanupDoesNotHoldUpgradeLock(t *testing.T) {
 				},
 			})
 
-			result, err := m.snapshotRunner().Reconcile(ctx, testLogger(), cluster)
+			result, err := m.Reconcile(ctx, testLogger(), cluster)
 			require.True(t, blocked)
 			require.NoError(t, err)
 			require.Equal(t, constants.RequeueShort, result.RequeueAfter, "observe the lock release before the longer collection retry")
-			result, err = m.snapshotRunner().Reconcile(ctx, testLogger(), cluster)
+			result, err = m.Reconcile(ctx, testLogger(), cluster)
 			require.NoError(t, err)
 			require.Equal(t, time.Minute, result.RequeueAfter)
 			require.NoError(t, live.Get(ctx, client.ObjectKeyFromObject(cluster), cluster))
@@ -908,7 +900,7 @@ func TestSupersededSnapshotCleanupDoesNotHoldUpgradeLock(t *testing.T) {
 			}
 
 			m.client = live
-			result, err = m.snapshotRunner().Reconcile(ctx, testLogger(), cluster)
+			result, err = m.Reconcile(ctx, testLogger(), cluster)
 			require.NoError(t, err)
 			require.Zero(t, result.RequeueAfter)
 			require.NoError(t, live.Get(ctx, client.ObjectKeyFromObject(old), old))
@@ -1385,7 +1377,7 @@ func TestPrefixRetrySnapshotBeforeVoterReset(t *testing.T) {
 				require.NoError(t, m.client.Get(ctx, client.ObjectKeyFromObject(cluster), cluster))
 				require.NoError(t, m.client.Get(ctx, client.ObjectKeyFromObject(sts), sts))
 				require.NotNil(t, cluster.Status.Upgrade.Failure)
-				require.NotEmpty(t, upgrade.PendingRequests(cluster).Retry)
+				require.NotEmpty(t, upgrade.PendingRetry(cluster))
 			}
 			if tc.enableAfterRestart {
 				// Stop the first retry before the StatefulSet controller observes
@@ -1550,7 +1542,7 @@ func TestPrefixRetrySnapshotOnEqualRevisions(t *testing.T) {
 
 	cluster.Spec.Upgrade.PreUpgradeSnapshot = true
 	require.NoError(t, m.client.Update(ctx, cluster))
-	err = m.prepareFailedUpgradeRetry(ctx, testLogger(), cluster, upgrade.Requests(cluster).Retry)
+	err = m.prepareFailedUpgradeRetry(ctx, testLogger(), cluster, upgrade.RetryRequest(cluster))
 	require.ErrorIs(t, err, errSnapshotPending)
 	jobKey := client.ObjectKey{Namespace: cluster.Namespace, Name: m.backupJobName(cluster)}
 	require.NoError(t, m.client.Get(ctx, jobKey, &batchv1.Job{}))

@@ -409,19 +409,29 @@ func TestBuildRestoreEnvVars_Force(t *testing.T) {
 func TestBuildRestoreEnvVars_ServingVoters(t *testing.T) {
 	restore := &openbaov1alpha1.OpenBaoRestore{}
 	cluster := &openbaov1alpha1.OpenBaoCluster{ObjectMeta: metav1.ObjectMeta{Name: "test-cluster"}}
-	cluster.Status.AcceptedUpgradeStrategy = openbaov1alpha1.UpdateStrategyBlueGreen
-	cluster.Status.BlueGreen = &openbaov1alpha1.BlueGreenStatus{
-		Phase: openbaov1alpha1.PhaseSyncing, BlueRevision: "abc123", GreenRevision: "candidate",
-	}
-	assert.Contains(t, buildRestoreEnvVars(restore, cluster), corev1.EnvVar{Name: constants.EnvStatefulSetName, Value: "test-cluster-abc123"})
-
-	cluster.Status.BlueGreen.Phase = openbaov1alpha1.PhaseCleanup
-	assert.Contains(t, buildRestoreEnvVars(restore, cluster), corev1.EnvVar{Name: constants.EnvStatefulSetName, Value: "test-cluster-candidate"})
-
-	cluster.Status.BlueGreen = nil
 	cluster.Status.AcceptedUpgradeStrategy = openbaov1alpha1.UpdateStrategyRollingUpdate
+	checkTarget := func(want string) {
+		t.Helper()
+		var targets []string
+		for _, env := range buildRestoreEnvVars(restore, cluster) {
+			if env.Name == constants.EnvStatefulSetName {
+				targets = append(targets, env.Value)
+			}
+		}
+		require.Equal(t, []string{want}, targets)
+	}
+	checkTarget("test-cluster")
+	cluster.Status.SetServingVoters(&openbaov1alpha1.VoterPoolIdentity{ControllerRevision: "original"})
+	checkTarget("test-cluster")
+
 	cluster.Status.SetServingVoters(&openbaov1alpha1.VoterPoolIdentity{Revision: "promoted"})
-	assert.Contains(t, buildRestoreEnvVars(restore, cluster), corev1.EnvVar{Name: constants.EnvStatefulSetName, Value: "test-cluster-promoted"})
+	cluster.Status.BlueGreen = &openbaov1alpha1.BlueGreenStatus{
+		Phase: openbaov1alpha1.PhaseIdle, BlueRevision: "promoted",
+	}
+	checkTarget("test-cluster-promoted")
+	cluster.Status.BlueGreen = nil
+	cluster.Spec.Version, cluster.Spec.Image, cluster.Spec.Replicas = "2.7.4", "openbao/openbao:2.7.4", 5
+	checkTarget("test-cluster-promoted")
 	require.Empty(t, restoreTargetStatefulSetName(nil))
 }
 

@@ -3,8 +3,11 @@ package raftops
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/go-logr/logr"
 	"github.com/stretchr/testify/require"
@@ -12,131 +15,132 @@ import (
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
 )
 
-const testRollingLeaderURL0 = "https://vault-0"
+type stepDownFunc func(context.Context) error
 
-type rollingStepDownStubClient struct {
-	stepDownCalls int
-	stepDownErr   error
-}
+func (f stepDownFunc) StepDownLeader(ctx context.Context) error { return f(ctx) }
 
-func (c *rollingStepDownStubClient) ReadRaftConfiguration(context.Context) (*portopenbao.RaftConfigurationResponse, error) {
-	return nil, nil
-}
+const (
+	firstVoter = "https://vault-rev-0.vault.ns.svc:8200"
+	nextVoter  = "https://vault-rev-1.vault.ns.svc:8200"
+)
 
-func (c *rollingStepDownStubClient) DemoteRaftPeer(context.Context, string) error {
-	return nil
-}
-
-func (c *rollingStepDownStubClient) StepDown(ctx context.Context) error {
-	c.stepDownCalls++
-	return c.stepDownErr
-}
-
-func TestRunRollingStepDownLeaderWithFuncs(t *testing.T) {
+func TestTransferLeadership(t *testing.T) {
 	t.Parallel()
-	const next = "https://vault-1"
-	cfg := &ExecutorConfig{ClusterName: "vault", ClusterReplicas: 3, BlueRevision: "active-revision"}
+	lost := errors.New("connection lost after step-down")
 	for _, tc := range []struct {
-		name                    string
-		maxAttempts             int
-		firstError              error
-		elections               []string
-		wantAttempts, wantWaits int
-		wantError               string
-		wantFatal               bool
+		name         string
+		firstError   error
+		afterFirst   string
+		wantAttempts int
+		wantErr      string
 	}{
-		{name: "same leader then a new one", maxAttempts: 3, elections: []string{testRollingLeaderURL0, next},
-			wantAttempts: 2, wantWaits: 2},
-		{name: "no URL then a new leader", maxAttempts: 2, elections: []string{" ", next}, wantAttempts: 2, wantWaits: 2},
-		{name: "retryable error rescans before waiting", maxAttempts: 2, firstError: errors.New("connection lost"),
-			elections: []string{next}, wantAttempts: 2, wantWaits: 1},
-		{name: "bounded same leader retries", maxAttempts: 3, wantAttempts: 3, wantWaits: 3,
-			wantError: "leader step-down did not transfer leadership after 3 attempts"},
-		{name: "default budget", wantAttempts: 10, wantWaits: 10,
-			wantError: "leader step-down did not transfer leadership after 10 attempts"},
-		{name: "fatal step-down stops immediately", maxAttempts: 3, wantAttempts: 1, wantFatal: true,
-			firstError: portopenbao.NewAPIError("step-down forbidden", http.StatusForbidden, nil)},
+		{name: "observed successor", afterFirst: nextVoter, wantAttempts: 1},
+		{name: "lost reply with observed successor", firstError: lost, afterFirst: nextVoter, wantAttempts: 1},
+		{name: "lost reply with no leader", firstError: lost, wantAttempts: 1, wantErr: "no leader found"},
+		{name: "same leader gets another attempt", afterFirst: firstVoter, wantAttempts: 2},
+		{name: "lost reply with confirmed same leader", firstError: lost, afterFirst: firstVoter, wantAttempts: 2},
+		{name: "unauthorized", firstError: portopenbao.NewAPIError("unauthorized", http.StatusUnauthorized, nil),
+			wantAttempts: 1, wantErr: "unauthorized"},
+		{name: "forbidden", firstError: fmt.Errorf("wrapped: %w", portopenbao.NewAPIError("forbidden", http.StatusForbidden, nil)),
+			wantAttempts: 1, wantErr: "forbidden"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			var searches, waits int
-			var clients []*rollingStepDownStubClient
-			find := func(_ context.Context, _ *ExecutorConfig, revision string) (string, error) {
-				require.Equal(t, cfg.BlueRevision, revision)
-				searches++
-				return testRollingLeaderURL0, nil
-			}
-			resolve := func(_ context.Context, url string) (LeaderTransferClient, error) {
-				require.Equal(t, testRollingLeaderURL0, url)
-				client := &rollingStepDownStubClient{}
-				if len(clients) == 0 {
-					client.stepDownErr = tc.firstError
+			synctest.Test(t, func(t *testing.T) {
+				cfg := &ExecutorConfig{ClusterName: "vault", ClusterNamespace: "ns", VoterRevision: "rev", ClusterReplicas: 2}
+				leader := firstVoter
+				var attempts, preparations int
+				probe := func(_ context.Context, url string) (bool, error) {
+					require.Contains(t, []string{firstVoter, nextVoter}, url)
+					return url == leader, nil
 				}
-				clients = append(clients, client)
-				return client, nil
-			}
-			wait := func(_ context.Context, _ logr.Logger, _ *ExecutorConfig, previous string) (string, error) {
-				require.Equal(t, testRollingLeaderURL0, previous)
-				waits++
-				if waits <= len(tc.elections) {
-					return tc.elections[waits-1], nil
+				prepare := func(_ context.Context, url string) (portopenbao.LeaderStepDown, error) {
+					require.Equal(t, firstVoter, url, "the successor must never receive a step-down")
+					preparations++
+					return stepDownFunc(func(context.Context) error {
+						attempts++
+						if attempts == 1 {
+							leader = tc.afterFirst
+							return tc.firstError
+						}
+						leader = nextVoter
+						return nil
+					}), nil
 				}
-				return previous, nil
-			}
-			err := runRollingStepDownLeaderWithFuncs(t.Context(), logr.Discard(), cfg,
-				RetryPolicy{MaxAttempts: tc.maxAttempts}, find, resolve, wait)
-			switch {
-			case tc.wantError != "":
-				require.EqualError(t, err, tc.wantError)
-			case tc.wantFatal:
-				require.ErrorIs(t, err, tc.firstError)
-			default:
-				require.NoError(t, err)
-			}
-			require.Equal(t, tc.wantAttempts, searches)
-			require.Equal(t, tc.wantWaits, waits)
-			require.Len(t, clients, tc.wantAttempts)
-			for _, client := range clients {
-				require.Equal(t, 1, client.stepDownCalls)
-			}
+
+				err := cfg.transferLeadership(t.Context(), logr.Discard(), probe, prepare)
+				if tc.wantErr != "" {
+					require.ErrorContains(t, err, tc.wantErr)
+				} else {
+					require.NoError(t, err)
+				}
+				require.Equal(t, tc.wantAttempts, attempts)
+				require.Equal(t, attempts, preparations)
+			})
 		})
 	}
 }
 
-func TestCheckGreenPresence(t *testing.T) {
+func TestTransferRechecksLeaderAfterLogin(t *testing.T) {
 	t.Parallel()
-	cfg := &ExecutorConfig{ClusterName: "vault", ClusterNamespace: "default", GreenRevision: testGreenRevision, ClusterReplicas: 2, BlueReplicas: 5}
+	interrupted := errors.New("read interrupted")
 	for _, tc := range []struct {
-		name     string
-		ordinals []int32
-		readErr  error
-		wantErr  string
+		name                       string
+		loginErr, readErr, wantErr error
+		cancel                     bool
 	}{
-		{name: "both Green peers", ordinals: []int32{0, 1}},
-		{name: "one Green peer missing", ordinals: []int32{0}, wantErr: "missing=1"},
-		{name: "ordinal prefix", ordinals: []int32{0, 10}, wantErr: "missing=1"},
-		{name: "missing first", ordinals: []int32{1, 2}, wantErr: "missing=1"},
-		{name: "no Green", wantErr: "missing=2"},
-		{name: "read failed", readErr: errors.New("disconnected"), wantErr: "failed to read Raft configuration"},
+		{name: "successor elected during login"},
+		{name: "login failed", loginErr: interrupted, wantErr: interrupted},
+		{name: "discard positive answer with error", readErr: interrupted, wantErr: interrupted},
+		{name: "interrupted after fresh read", cancel: true, wantErr: context.Canceled},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			servers := repairTestServers(cfg, cfg.BlueRevision, true, 0)
-			servers[0].Leader = true
-			servers = append(servers, repairTestServers(cfg, cfg.GreenRevision, false, tc.ordinals...)...)
-			if len(servers) > 1 {
-				servers[len(servers)-1].NodeID = "recovered"
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			cfg := &ExecutorConfig{ClusterName: "vault", ClusterNamespace: "ns", VoterRevision: "rev", ClusterReplicas: 2}
+			loggedIn := false
+			probe := func(_ context.Context, url string) (bool, error) {
+				if !loggedIn {
+					return url == firstVoter, nil
+				}
+				if tc.cancel {
+					cancel()
+					return true, nil
+				}
+				if tc.readErr != nil {
+					return true, tc.readErr
+				}
+				return url == nextVoter, nil
 			}
-			reader := &raftPeerPromoterStub{
-				config:    &portopenbao.RaftConfigurationResponse{Config: portopenbao.RaftConfiguration{Servers: servers}},
-				configErr: tc.readErr,
+			prepare := func(_ context.Context, url string) (portopenbao.LeaderStepDown, error) {
+				require.Equal(t, firstVoter, url)
+				loggedIn = true
+				return stepDownFunc(func(context.Context) error {
+					t.Fatal("sent a step-down without fresh leadership evidence")
+					return nil
+				}), tc.loginErr
 			}
-			err := checkGreenPresence(t.Context(), logr.Discard(), cfg, reader)
-			if tc.wantErr == "" {
-				require.NoError(t, err)
-			} else {
-				require.ErrorContains(t, err, tc.wantErr)
-			}
-			require.Equal(t, 1, reader.readCalls)
-			require.Zero(t, reader.promoteCalls)
+			err := cfg.transferLeadership(ctx, logr.Discard(), probe, prepare)
+			require.True(t, loggedIn)
+			require.ErrorIs(t, err, tc.wantErr)
 		})
 	}
+}
+
+func TestTransferStopsAfterTenAttempts(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		cfg := &ExecutorConfig{ClusterName: "vault", ClusterNamespace: "ns", VoterRevision: "rev", ClusterReplicas: 2}
+		var attempts int
+		probe := func(_ context.Context, url string) (bool, error) { return url == firstVoter, nil }
+		prepare := func(context.Context, string) (portopenbao.LeaderStepDown, error) {
+			return stepDownFunc(func(context.Context) error {
+				attempts++
+				return nil
+			}), nil
+		}
+		start := time.Now()
+		err := cfg.transferLeadership(t.Context(), logr.Discard(), probe, prepare)
+		require.ErrorContains(t, err, "did not transfer leadership after 10 attempts")
+		require.Equal(t, 10, attempts)
+		require.Equal(t, 50*time.Second, time.Since(start))
+	})
 }

@@ -74,29 +74,23 @@ type UpdateStrategyType string
 const (
 	// UpdateStrategyRollingUpdate uses a rolling update strategy (default).
 	UpdateStrategyRollingUpdate UpdateStrategyType = "RollingUpdate"
-	// UpdateStrategyBlueGreen uses a blue/green deployment strategy.
+	// UpdateStrategyBlueGreen identifies a retired strategy on existing objects.
 	UpdateStrategyBlueGreen UpdateStrategyType = "BlueGreen"
 )
 
-// VerificationConfig allows defining custom health checks before promotion.
+// VerificationConfig preserves legacy BlueGreen checks for existing objects.
 type VerificationConfig struct {
 	// MinSyncDuration ensures the Green cluster stays healthy as a non-voter
 	// for at least this duration before promotion (e.g., "5m").
 	// +optional
 	MinSyncDuration string `json:"minSyncDuration,omitempty"`
 
-	// PrePromotionHook specifies a Job template to run before promoting Green.
-	// The job must complete successfully (exit 0) for promotion to proceed.
-	// If the job fails, the operator either aborts or rolls back automatically
-	// when blueGreen.autoRollback.onValidationFailure is enabled; otherwise it
-	// holds for manual resolution.
-	// The operator assigns the hook a stable identity for each upgrade attempt.
-	// It does not recreate a missing Job after Job creation is committed.
+	// PrePromotionHook records the retired validation Job template.
 	// +optional
 	PrePromotionHook *ValidationHookConfig `json:"prePromotionHook,omitempty"`
 }
 
-// ValidationHookConfig defines a user-supplied validation Job.
+// ValidationHookConfig describes a legacy BlueGreen validation Job.
 type ValidationHookConfig struct {
 	// Image is the container image for the validation job.
 	// +kubebuilder:validation:MinLength=1
@@ -113,7 +107,7 @@ type ValidationHookConfig struct {
 	TimeoutSeconds *int32 `json:"timeoutSeconds,omitempty"`
 }
 
-// AutoRollbackConfig defines conditions that trigger automatic rollback.
+// AutoRollbackConfig preserves legacy BlueGreen rollback settings.
 type AutoRollbackConfig struct {
 	// Enabled controls whether automatic rollback is active.
 	// +kubebuilder:default=true
@@ -128,16 +122,13 @@ type AutoRollbackConfig struct {
 	OnValidationFailure bool `json:"onValidationFailure,omitempty"`
 }
 
-// BlueGreenConfig configures the behavior when Type is BlueGreen.
+// BlueGreenConfig preserves retired settings so the upgrade check can detect them.
 type BlueGreenConfig struct {
-	// AutoPromote permits automatic promotion after Green passes validation.
-	// Set it to false before starting an upgrade to require manual approval.
-	// The operator can add this requirement before it accepts a promotion.
-	// Setting it back to true does not waive an accepted requirement.
+	// AutoPromote records the previous promotion setting.
 	// +kubebuilder:default=true
 	AutoPromote bool `json:"autoPromote"`
 
-	// VerificationConfig allows defining custom health checks before promotion.
+	// VerificationConfig preserves legacy BlueGreen checks for existing objects.
 	// +optional
 	Verification *VerificationConfig `json:"verification,omitempty"`
 
@@ -161,12 +152,9 @@ type BlueGreenConfig struct {
 
 // UpgradeRequestConfig defines one-shot operator requests for upgrade workflows.
 type UpgradeRequestConfig struct {
-	// Retry requests another attempt after a failed rolling upgrade, a
-	// failed rolling snapshot or a completed blue/green rollback. For a
-	// failed snapshot, correct the cause and set a new value. The operator
+	// Retry requests another attempt after a failed rolling upgrade or snapshot.
+	// For a failed snapshot, correct the cause and set a new value. The operator
 	// keeps the original upgrade target and reserves a new snapshot Job.
-	// For blue/green, set a new value after
-	// rollback finishes. A value present at completion cannot start a retry.
 	//
 	// For an older rolling attempt without an execution ID, a new value also permits
 	// deletion of a matching step-down Job without checking its creation time.
@@ -177,20 +165,11 @@ type UpgradeRequestConfig struct {
 	// +kubebuilder:validation:MinLength=1
 	// +optional
 	Retry string `json:"retry,omitempty"`
-	// Promote approves the current blue/green candidate. Copy the ID from
-	// status.operations.upgrade.active.promotion.id while the stage is
-	// AwaitingPromotion. If validation changes, review the new offer.
-	// An upgrade started by an older operator without promotion IDs
-	// uses a fresh token that does not start with the reserved p1- prefix.
+	// Promote records a retired request. Remove it before upgrading.
 	// +kubebuilder:validation:MinLength=1
 	// +optional
 	Promote string `json:"promote,omitempty"`
-	// Rollback requests a manual abort or rollback of the current blue/green
-	// upgrade when changed to a new non-empty value.
-	//
-	// The operator compares this value against
-	// status.upgradeRequests.lastHandledRollback and acts only when the value
-	// changes. Recommended value is an RFC3339 timestamp string.
+	// Rollback records a retired request. Remove it before upgrading.
 	// +kubebuilder:validation:MinLength=1
 	// +optional
 	Rollback string `json:"rollback,omitempty"`
@@ -200,9 +179,8 @@ type UpgradeRequestConfig struct {
 type UpgradeConfig struct {
 	// Image is the container image to use for upgrade operations.
 	//
-	// This image is used by Kubernetes Jobs created during upgrades (for example, blue/green
-	// cluster orchestration actions). The executor runs inside the tenant namespace and
-	// authenticates to OpenBao using a projected ServiceAccount token (JWT auth).
+	// The step-down Job uses this image to transfer leadership before a voter
+	// restart. It authenticates to OpenBao with a projected ServiceAccount token.
 	//
 	// If not specified, OPERATOR_UPGRADE_IMAGE can supply a complete image reference, including a digest.
 	// Otherwise, defaults to "<repo>:X.Y.Z" where <repo> is derived from OPERATOR_UPGRADE_IMAGE_REPOSITORY
@@ -226,14 +204,9 @@ type UpgradeConfig struct {
 	// for upgrade executor Jobs. The executor authenticates with a projected
 	// ServiceAccount token from <cluster-name>-upgrade-serviceaccount.
 	//
-	// The role must be configured in OpenBao and must grant the permissions
-	// required by the selected upgrade strategy, including:
-	// - "read" capability on sys/health
-	// - "sudo" and "update" capability on sys/step-down
-	// - "read" capability on sys/storage/raft/autopilot/state
-	// - for Blue/Green, raft join/configuration/remove-peer/promote/demote operations
-	// The role must bind to the upgrade ServiceAccount (<cluster-name>-upgrade-serviceaccount),
-	// which is automatically created by the operator.
+	// Bind the role to the operator-managed upgrade ServiceAccount. Grant read
+	// access to sys/health and sys/storage/raft/autopilot/state and the sudo and
+	// update capabilities on sys/step-down.
 	//
 	// If OIDC is enabled during initial SelfInit bootstrap and this field is
 	// empty, a default role named "openbao-operator-upgrade" will be created.
@@ -243,7 +216,8 @@ type UpgradeConfig struct {
 	// This is the supported authentication mechanism for built-in upgrade orchestration.
 	// +optional
 	JWTAuthRole string `json:"jwtAuthRole,omitempty"`
-	// Strategy defines the update strategy to use.
+	// Strategy must be RollingUpdate. Existing BlueGreen installations must
+	// switch on a compatible operator before upgrading.
 	// +kubebuilder:default="RollingUpdate"
 	Strategy UpdateStrategyType `json:"strategy,omitempty"`
 
@@ -252,7 +226,8 @@ type UpgradeConfig struct {
 	// +optional
 	Requests *UpgradeRequestConfig `json:"requests,omitempty"`
 
-	// BlueGreen configures the behavior when Strategy is BlueGreen.
+	// BlueGreen is retired. Remove this field after the previous operator
+	// accepts RollingUpdate.
 	// +optional
 	BlueGreen *BlueGreenConfig `json:"blueGreen,omitempty"`
 }

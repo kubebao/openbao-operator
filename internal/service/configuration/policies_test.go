@@ -112,7 +112,7 @@ func TestPolicyReconciliation(t *testing.T) {
 			require.NoError(t, RequirePolicyReady(cluster, portauth.PolicyNameUpgrade))
 		})
 	}
-	cluster.Spec.Upgrade = &openbaov1alpha1.UpgradeConfig{Strategy: "BlueGreen"}
+	cluster.Status.Workload.PolicyReconciliation.Revisions[portauth.PolicyNameUpgrade] = "stale-policy"
 	require.Error(t, RequirePolicyReady(cluster, portauth.PolicyNameUpgrade))
 	require.NoError(t, RequirePolicyReady(cluster, portauth.PolicyNameBackup), "an upgrade permission change leaves backup ready")
 	cluster.Spec.ReconcilePolicies = false
@@ -200,7 +200,7 @@ func TestPolicyVerificationInterval(t *testing.T) {
 	require.Equal(t, 3, logins, "desired changes bypass the successful verification interval")
 }
 
-func TestIdleStrategyChangeRepairsDeletedPolicyWithoutWaitingForVerificationInterval(t *testing.T) {
+func TestLegacyPolicyRevisionTriggersRepairBeforeVerificationInterval(t *testing.T) {
 	cluster := &openbaov1alpha1.OpenBaoCluster{}
 	cluster.UID = "stable-target"
 	cluster.Spec.ReconcilePolicies, cluster.Status.Initialized = true, true
@@ -212,7 +212,7 @@ func TestIdleStrategyChangeRepairsDeletedPolicyWithoutWaitingForVerificationInte
 	}}
 	_, err := manager.Reconcile(t.Context(), logr.Discard(), cluster)
 	require.NoError(t, err)
-	initialRevision := cluster.Status.Workload.PolicyRevision
+	initialRevision := "previous-bundle"
 	verified := cluster.Status.Workload.PolicyReconciliation.LastVerified.DeepCopy()
 	approval := configbuilder.OperatorPolicyApproval(cluster)
 	delete(store.values, portauth.PolicyNameOperator)
@@ -221,83 +221,17 @@ func TestIdleStrategyChangeRepairsDeletedPolicyWithoutWaitingForVerificationInte
 	require.NoError(t, err)
 	require.Empty(t, store.writes)
 	require.Equal(t, 1, logins, "unchanged desired state retains the verification cache")
-	cluster.Spec.Upgrade = &openbaov1alpha1.UpgradeConfig{Strategy: openbaov1alpha1.UpdateStrategyBlueGreen}
-	require.Equal(t, approval, configbuilder.OperatorPolicyApproval(cluster), "both strategies are already approved")
+	cluster.Status.Workload.PolicyRevision = initialRevision
+	store.values[portauth.PolicyNameUpgrade] += "\npath \"sys/storage/raft/remove-peer\" {capabilities=[\"update\"]}"
+	require.Equal(t, approval, configbuilder.OperatorPolicyApproval(cluster), "the desired permissions did not change")
 	require.Equal(t, verified, cluster.Status.Workload.PolicyReconciliation.LastVerified, "do not backdate verification")
 	_, err = manager.Reconcile(t.Context(), logr.Discard(), cluster)
 	require.NoError(t, err)
 	require.Equal(t, 2, logins, "the changed desired bundle requires fresh authenticated verification")
 	require.Contains(t, store.writes, portauth.PolicyNameOperator)
 	require.Contains(t, store.writes, portauth.PolicyNameUpgrade)
+	require.NotContains(t, store.values[portauth.PolicyNameUpgrade], "sys/storage/raft/remove-peer")
 	require.NotEqual(t, initialRevision, cluster.Status.Workload.PolicyRevision)
 	require.NoError(t, RequirePolicyReady(cluster, portauth.PolicyNameOperator))
 	require.Nil(t, cluster.Status.Workload.PolicyReconciliation.LastError)
-}
-
-func TestPolicyReconciliationDuringStrategyChange(t *testing.T) {
-	for _, tc := range []struct {
-		name     string
-		lock     bool
-		accepted openbaov1alpha1.UpdateStrategyType
-	}{
-		{name: "active upgrade", lock: true, accepted: openbaov1alpha1.UpdateStrategyBlueGreen},
-		{name: "lost operation lock", accepted: openbaov1alpha1.UpdateStrategyBlueGreen},
-		{name: "inferred strategy"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			cluster := &openbaov1alpha1.OpenBaoCluster{}
-			cluster.Spec.ReconcilePolicies, cluster.Status.Initialized = true, true
-			cluster.Spec.Upgrade = &openbaov1alpha1.UpgradeConfig{Strategy: openbaov1alpha1.UpdateStrategyBlueGreen}
-			cluster.Status.AcceptedUpgradeStrategy = tc.accepted
-			cluster.Status.BlueGreen = &openbaov1alpha1.BlueGreenStatus{Phase: openbaov1alpha1.PhaseCleanup}
-			if tc.lock {
-				cluster.Status.OperationLock = &openbaov1alpha1.OperationLockStatus{Operation: openbaov1alpha1.ClusterOperationUpgrade}
-			}
-			store := &policyStore{values: map[string]string{}}
-			manager := &PolicyManager{ClientFor: func(context.Context, *openbaov1alpha1.OpenBaoCluster) (portopenbao.PolicyClient, error) {
-				return store, nil
-			}}
-			_, err := manager.Reconcile(t.Context(), logr.Discard(), cluster)
-			require.NoError(t, err)
-			activeRevision := cluster.Status.Workload.PolicyRevision
-			approval := configbuilder.OperatorPolicyApproval(cluster)
-			activePolicy := store.values[portauth.PolicyNameUpgrade]
-			require.Contains(t, activePolicy, "sys/storage/raft/remove-peer")
-
-			cluster.Spec.Upgrade.Strategy = openbaov1alpha1.UpdateStrategyRollingUpdate
-			require.Equal(t, approval, configbuilder.OperatorPolicyApproval(cluster), "strategy changes need no new approval")
-			store.writes = nil
-			_, err = manager.Reconcile(t.Context(), logr.Discard(), cluster)
-			require.NoError(t, err)
-			require.Empty(t, store.writes, "retain the policy used by the running upgrade")
-			require.Equal(t, activeRevision, cluster.Status.Workload.PolicyRevision)
-			require.NoError(t, RequirePolicyReady(cluster, portauth.PolicyNameUpgrade), "allow operation lock recovery")
-
-			delete(store.values, portauth.PolicyNameUpgrade)
-			cluster.Status.Workload.PolicyReconciliation.LastVerified = nil
-			_, err = manager.Reconcile(t.Context(), logr.Discard(), cluster)
-			require.NoError(t, err)
-			require.Equal(t, []string{portauth.PolicyNameUpgrade}, store.writes)
-			require.Equal(t, activePolicy, store.values[portauth.PolicyNameUpgrade], "repair with the running strategy's contents")
-
-			delete(store.values, portauth.PolicyNameUpgrade)
-			cluster.Status.Workload.PolicyReconciliation.LastVerified = nil
-			store.deny = portauth.PolicyNameUpgrade
-			result, err := manager.Reconcile(t.Context(), logr.Discard(), cluster)
-			require.Error(t, err)
-			require.Equal(t, 5*time.Minute, result.RequeueAfter)
-			require.Error(t, RequirePolicyReady(cluster, portauth.PolicyNameUpgrade))
-
-			cluster.Status.OperationLock = nil
-			cluster.Status.BlueGreen.Phase = openbaov1alpha1.PhaseIdle
-			store.deny, store.writes = "", nil
-			_, err = manager.Reconcile(t.Context(), logr.Discard(), cluster)
-			require.NoError(t, err)
-			require.Equal(t, []string{portauth.PolicyNameUpgrade}, store.writes, "completion bypasses the old bundle's cooldown")
-			require.NotContains(t, store.values[portauth.PolicyNameUpgrade], "sys/storage/raft/remove-peer")
-			require.NotEqual(t, activeRevision, cluster.Status.Workload.PolicyRevision)
-			require.NoError(t, RequirePolicyReady(cluster, portauth.PolicyNameUpgrade))
-			require.Equal(t, openbaov1alpha1.UpdateStrategyRollingUpdate, cluster.Spec.Upgrade.Strategy)
-		})
-	}
 }

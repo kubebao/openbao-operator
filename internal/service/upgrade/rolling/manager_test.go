@@ -765,7 +765,7 @@ func TestReconcile_NoUpgradeNeeded(t *testing.T) {
 	}
 }
 
-func TestReconcile_SkipsBlueGreenStrategy(t *testing.T) {
+func TestReconcile_BlocksBlueGreenStrategy(t *testing.T) {
 	cluster := &openbaov1alpha1.OpenBaoCluster{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      "test-cluster",
@@ -788,10 +788,8 @@ func TestReconcile_SkipsBlueGreenStrategy(t *testing.T) {
 	m := &Manager{}
 	result, err := m.Reconcile(context.Background(), testLogger(), cluster)
 
-	if err != nil {
-		t.Fatalf("Reconcile() error = %v, want nil", err)
-	}
-	if result != (upgrade.ReconcileResult{}) {
+	require.ErrorContains(t, err, "compatible operator")
+	if result != (recon.Result{}) {
 		t.Fatalf("Reconcile() result = %+v, want empty result", result)
 	}
 }
@@ -893,9 +891,7 @@ func TestReconcile_ReleasesStaleUpgradeLockWhenUpgradeIsIdle(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Reconcile() error = %v, want nil", err)
 			}
-			if result != (upgrade.ReconcileResult{}) {
-				t.Fatalf("Reconcile() result = %+v, want empty result", result)
-			}
+			require.Equal(t, constants.RequeueShort, result.RequeueAfter, "requeue after releasing the operation lock")
 
 			if len(patchPayloads) != 1 {
 				t.Fatalf("expected one optimistic lock clear patch, got %d payloads", len(patchPayloads))
@@ -986,9 +982,7 @@ func TestReconcile_RetriesStaleUpgradeLockReleaseAfterFailure(t *testing.T) {
 	if err != nil {
 		t.Fatalf("second Reconcile() error = %v, want nil", err)
 	}
-	if result != (upgrade.ReconcileResult{}) {
-		t.Fatalf("second Reconcile() result = %+v, want empty result", result)
-	}
+	require.Equal(t, constants.RequeueShort, result.RequeueAfter, "requeue after releasing the operation lock")
 	if freshCluster.Status.OperationLock != nil {
 		t.Fatalf("second Reconcile() operation lock = %+v, want nil", freshCluster.Status.OperationLock)
 	}

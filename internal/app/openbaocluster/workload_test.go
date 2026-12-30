@@ -152,7 +152,7 @@ func TestAutopilotFollowsPromotedVoters(t *testing.T) {
 		{name: "original", revision: ""},
 		{name: "revisioned", revision: "blue"},
 		{name: "recorded cutover", revision: "green"},
-		{name: "legacy cutover", revision: "green", legacy: true},
+		{name: "unverified handoff", revision: "green", legacy: true, wait: true},
 		{name: "missing serving workload", revision: "green", wait: true},
 		{name: "other cluster", revision: "green", alter: func(s *appsv1.StatefulSet) { s.OwnerReferences[0].UID = "successor-cluster-uid" }, wait: true},
 		{name: "unknown population", revision: "green", alter: func(s *appsv1.StatefulSet) { s.Spec.Replicas = nil }, wait: true},
@@ -162,17 +162,15 @@ func TestAutopilotFollowsPromotedVoters(t *testing.T) {
 			c := autopilotTestCluster()
 			actual := int32(2)
 			if test.revision != "" {
-				c.Status.AcceptedUpgradeStrategy = openbaov1alpha1.UpdateStrategyBlueGreen
-				c.Status.BlueGreen = &openbaov1alpha1.BlueGreenStatus{BlueRevision: "blue", Phase: openbaov1alpha1.PhaseIdle}
+				c.Status.AcceptedUpgradeStrategy = openbaov1alpha1.UpdateStrategyRollingUpdate
+				c.Status.BlueGreen = &openbaov1alpha1.BlueGreenStatus{BlueRevision: test.revision, Phase: openbaov1alpha1.PhaseIdle}
+				if !test.legacy {
+					c.Status.SetServingVoters(&openbaov1alpha1.VoterPoolIdentity{Revision: test.revision})
+					c.Status.EnsureInstallation().Voters = &openbaov1alpha1.InstalledPool{StatefulSetUID: "pool"}
+				}
 			}
 			if test.revision == "green" {
 				c.Spec.Replicas, actual = 3, 5
-				bg := c.Status.BlueGreen
-				bg.Phase, bg.GreenRevision = openbaov1alpha1.PhaseCleanup, "green"
-				if !test.legacy {
-					c.Status.SetServingVoters(&openbaov1alpha1.VoterPoolIdentity{Revision: "green"})
-					bg.Commitment = &openbaov1alpha1.BlueGreenCommitment{GreenUID: "pool"}
-				}
 			}
 			requested := c.Spec.Replicas
 			reader := fake.NewClientBuilder().WithScheme(clientgoscheme.Scheme)

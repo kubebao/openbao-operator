@@ -86,7 +86,7 @@ func bindConfig(existing, desired *appsv1.StatefulSet, name string) {
 	}
 }
 
-func (v voterTemplate) configCleanupCandidate(cluster *api.OpenBaoCluster) bool {
+func (v voterTemplate) configCleanupCandidate() bool {
 	sts := v.sts
 	s := sts.Status
 	if sts.DeletionTimestamp != nil || sts.Spec.Replicas == nil || s.ObservedGeneration < sts.Generation ||
@@ -94,18 +94,13 @@ func (v voterTemplate) configCleanupCandidate(cluster *api.OpenBaoCluster) bool 
 		s.UpdatedReplicas != s.Replicas || s.ReadyReplicas != s.Replicas {
 		return false
 	}
-	if v.blueGreenOnDelete(cluster) {
-		return s.Replicas > 0 && !v.hasReplacementHold()
-	}
 	// A rolling partition can recreate an old voter until the revisions converge.
 	return s.CurrentRevision == s.UpdateRevision && s.CurrentReplicas == s.Replicas
 }
 
-func (m *Manager) canRetireConfig(
-	ctx context.Context, cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet,
-) (bool, error) {
+func (m *Manager) canRetireConfig(ctx context.Context, sts *appsv1.StatefulSet) (bool, error) {
 	template := readVoterTemplate(sts)
-	if !template.configCleanupCandidate(cluster) {
+	if !template.configCleanupCandidate() {
 		return false, nil
 	}
 	updated, err := m.podsUseConfig(ctx, sts)
@@ -118,7 +113,7 @@ func (m *Manager) canRetireConfig(
 		return false, err
 	}
 	if live.UID != sts.UID || live.Generation != sts.Generation || live.Status.UpdateRevision != sts.Status.UpdateRevision ||
-		!readVoterTemplate(live).configCleanupCandidate(cluster) {
+		!readVoterTemplate(live).configCleanupCandidate() {
 		return false, fmt.Errorf("StatefulSet %s changed before configuration cleanup", sts.Name)
 	}
 	return updated, nil
@@ -253,7 +248,7 @@ func (m *Manager) retainSources(ctx context.Context, cluster *api.OpenBaoCluster
 	}
 	maps.Copy(cm.Data, active)
 	if len(cm.Data) > len(active) {
-		retire, err := m.canRetireConfig(ctx, cluster, existing)
+		retire, err := m.canRetireConfig(ctx, existing)
 		if err != nil {
 			return "", err
 		}

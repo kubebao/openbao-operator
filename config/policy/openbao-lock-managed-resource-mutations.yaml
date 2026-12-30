@@ -3,7 +3,7 @@ kind: ValidatingAdmissionPolicy
 metadata:
   name: openbao-lock-managed-resource-mutations
   annotations:
-    openbao.org/admission-policy-fingerprint: sha256:39b5d0f72c0dd3d4d61caab2757d80998a2e3c02776bc20339ada196942ebf8b
+    openbao.org/admission-policy-fingerprint: sha256:2f0fb9f9d2aa26de94c7425660a4cae7844bbf1ed236c029f38050fd5bdb0456
 spec:
   failurePolicy: Fail
   matchConstraints:
@@ -575,7 +575,7 @@ spec:
           ((oldObject.metadata.labels["openbao.org/component"] == "openbaocluster" &&
               ref.apiVersion == "apps/v1" && ref.kind == "StatefulSet") ||
             (oldObject.metadata.labels["openbao.org/component"] in
-              ["backup", "restore", "upgrade", "upgrade-snapshot", "validation-hook"] &&
+              ["backup", "restore", "upgrade", "upgrade-snapshot"] &&
               ref.apiVersion == "batch/v1" && ref.kind == "Job"))) &&
         object.spec == oldObject.spec &&
         (has(object.status) == has(oldObject.status) && (!has(object.status) || object.status == oldObject.status)) &&

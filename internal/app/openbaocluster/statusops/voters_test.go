@@ -189,12 +189,12 @@ func TestSameVersionDoesNotProveTemplateAdoption(t *testing.T) {
 func TestPromotedVotersAwaitOrdinaryPublication(t *testing.T) {
 	t.Parallel()
 	c, s := activePool()
-	c.Status.AcceptedUpgradeStrategy = api.UpdateStrategyBlueGreen
+	c.Status.AcceptedUpgradeStrategy = api.UpdateStrategyRollingUpdate
 	c.Status.CurrentVersion = c.Spec.Version
-	c.Status.BlueGreen = &api.BlueGreenStatus{Phase: api.PhaseIdle, BlueRevision: "green", BlueImage: c.Spec.Image}
+	c.Status.SetServingVoters(&api.VoterPoolIdentity{Revision: "green"})
 	sts := s.StatefulSet
 	sts.Name = c.Name + "-green"
-	sts.Spec.UpdateStrategy.Type = appsv1.OnDeleteStatefulSetStrategyType
+	sts.Spec.UpdateStrategy.Type = appsv1.RollingUpdateStatefulSetStrategyType
 	sts.Spec.Template.Labels = map[string]string{constants.LabelOpenBaoRevision: "green"}
 	delete(sts.Annotations, constants.AnnotationVoterTemplateSource)
 	for i := range s.Pods {
@@ -282,16 +282,16 @@ func TestReaderFirstRestartHoldsVoterAdoption(t *testing.T) {
 	require.Equal(t, metav1.ConditionTrue, findCondition(t, c, api.ConditionVoterTemplateCurrent).Status)
 }
 
-func TestOriginalBlueReplacementStillCounts(t *testing.T) {
+func TestRevisionChangeAfterHandoffCountsReplacements(t *testing.T) {
 	t.Parallel()
 	c, f := activePool()
 	c.Status.CurrentVersion = c.Spec.Version
-	c.Status.AcceptedUpgradeStrategy = api.UpdateStrategyBlueGreen
-	c.Spec.Upgrade = &api.UpgradeConfig{Strategy: api.UpdateStrategyBlueGreen}
-	c.Status.BlueGreen = &api.BlueGreenStatus{Phase: api.PhaseIdle, BlueControllerRevision: "old-blue", BlueImage: c.Spec.Image}
+	c.Status.AcceptedUpgradeStrategy = api.UpdateStrategyRollingUpdate
+	c.Spec.Upgrade = &api.UpgradeConfig{Strategy: api.UpdateStrategyRollingUpdate}
+	c.Status.SetServingVoters(&api.VoterPoolIdentity{ControllerRevision: "prior-promotion"})
 	sts := f.StatefulSet
-	sts.Spec.UpdateStrategy.Type = appsv1.OnDeleteStatefulSetStrategyType
-	sts.Status.CurrentRevision, sts.Status.UpdatedReplicas = c.Status.BlueGreen.BlueControllerRevision, 1
+	sts.Spec.UpdateStrategy.Type = appsv1.RollingUpdateStatefulSetStrategyType
+	sts.Status.CurrentRevision, sts.Status.UpdatedReplicas = c.Status.ServingVoters().ControllerRevision, 1
 	for i := 1; i < len(f.Pods); i++ {
 		f.Pods[i].Labels[appsv1.StatefulSetRevisionLabel] = sts.Status.CurrentRevision
 	}
@@ -351,7 +351,6 @@ func TestReadyVoterRefreshBeforePublication(t *testing.T) {
 	for _, tc := range []struct {
 		name, stamp string
 		elapsed     time.Duration
-		blue        bool
 		want        time.Duration
 	}{
 		{name: "publication has not started", stamp: "4", want: constants.RequeueShort},
@@ -361,15 +360,10 @@ func TestReadyVoterRefreshBeforePublication(t *testing.T) {
 		{name: "future generation", stamp: "6"},
 		{name: "invalid generation", stamp: "broken"},
 		{name: "transition timestamp in the future", stamp: "4", elapsed: -time.Second},
-		{name: "idle Blue pool", stamp: "4", blue: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c, f := activePool()
 			c.Status.CurrentVersion = c.Spec.Version
-			if tc.blue {
-				c.Status.AcceptedUpgradeStrategy = api.UpdateStrategyBlueGreen
-				c.Status.BlueGreen = &api.BlueGreenStatus{BlueControllerRevision: "rev", Phase: api.PhaseIdle}
-			}
 			f.StatefulSet.Annotations[constants.AnnotationClusterGeneration] = tc.stamp
 			state := observePool(t, c, f)
 			require.True(t, state.Available())
@@ -417,37 +411,28 @@ func TestRetainedVotersAfterPromotion(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name      string
-		phase     api.BlueGreenPhase
-		strategy  api.UpdateStrategyType
 		partition int32
 		reason    string
 	}{
-		{"idle BlueGreen pool", api.PhaseIdle, api.UpdateStrategyBlueGreen, 0, "VoterTemplateRetained"},
-		{"restoring readers", api.PhaseRestoringReadReplicas, api.UpdateStrategyBlueGreen, 0, "RolloutInProgress"},
-		{"strategy change requested", api.PhaseIdle, api.UpdateStrategyRollingUpdate, 0, "RolloutInProgress"},
-		{"promoted voters retained", api.PhaseIdle, api.UpdateStrategyRollingUpdate, 3, "VoterTemplateRetained"},
-		{"rollout resumed", api.PhaseIdle, api.UpdateStrategyRollingUpdate, 2, "RolloutInProgress"},
+		{"promoted voters retained", 3, "VoterTemplateRetained"},
+		{"rollout resumed", 2, "RolloutInProgress"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c, f := activePool()
 			c.Status.CurrentVersion = c.Spec.Version
-			c.Spec.Upgrade = &api.UpgradeConfig{Strategy: tc.strategy}
-			c.Status.AcceptedUpgradeStrategy = api.UpdateStrategyBlueGreen
-			c.Status.BlueGreen = &api.BlueGreenStatus{Phase: tc.phase, BlueRevision: "promoted", BlueImage: c.Spec.Image}
+
+			c.Status.AcceptedUpgradeStrategy = api.UpdateStrategyRollingUpdate
+			c.Status.SetServingVoters(&api.VoterPoolIdentity{Revision: "promoted"})
 			sts := f.StatefulSet
 			sts.Name = resourceidentity.VoterStatefulSetName(c, "promoted")
 			sts.Spec.Template.Labels = resourceidentity.VoterPodSelectorLabelsWithRevision(c, "promoted")
-			sts.Spec.UpdateStrategy.Type = appsv1.OnDeleteStatefulSetStrategyType
 			sts.Status.CurrentRevision, sts.Status.UpdatedReplicas = "join", 0
-			if tc.partition > 0 {
-				c.Status.AcceptedUpgradeStrategy = tc.strategy
-				sts.Spec.UpdateStrategy = appsv1.StatefulSetUpdateStrategy{
-					Type:          appsv1.RollingUpdateStatefulSetStrategyType,
-					RollingUpdate: &appsv1.RollingUpdateStatefulSetStrategy{Partition: ptr.To(tc.partition)},
-				}
-				sts.Annotations[constants.AnnotationVoterRolloutTemplate] = portworkload.DeferredVoterTemplatePrefix + strings.Repeat("a", 64)
-				sts.Status.CurrentReplicas = sts.Status.Replicas
+			sts.Spec.UpdateStrategy = appsv1.StatefulSetUpdateStrategy{
+				Type:          appsv1.RollingUpdateStatefulSetStrategyType,
+				RollingUpdate: &appsv1.RollingUpdateStatefulSetStrategy{Partition: ptr.To(tc.partition)},
 			}
+			sts.Annotations[constants.AnnotationVoterRolloutTemplate] = portworkload.DeferredVoterTemplatePrefix + strings.Repeat("a", 64)
+			sts.Status.CurrentReplicas = sts.Status.Replicas
 			for i := range f.Pods {
 				p := &f.Pods[i]
 				p.Name = fmt.Sprintf("%s-%d", sts.Name, i)
@@ -469,20 +454,15 @@ func TestRetainedVotersAfterPromotion(t *testing.T) {
 	}
 }
 
-func TestServingBlueCannotProveCandidateAdoption(t *testing.T) {
+func TestUnverifiedPoolCannotProveAvailabilityOrAdoption(t *testing.T) {
 	t.Parallel()
-	c, fixture := activePool()
+	c, f := activePool()
 	c.Status.AcceptedUpgradeStrategy = api.UpdateStrategyBlueGreen
-	c.Status.BlueGreen = &api.BlueGreenStatus{
-		BlueControllerRevision: "rev", GreenRevision: "candidate", GreenReplicas: 3, Phase: api.PhaseSyncing,
-	}
-	state := observePool(t, c, fixture)
-	require.Equal(t, ptr.To(int32(3)), state.UpdatedReplicas())
-	require.Equal(t, metav1.ConditionTrue, findCondition(t, c, api.ConditionAvailable).Status)
-	require.Equal(t, activeVoterVersion, c.Status.OpenBao.Version)
+	c.Status.BlueGreen = &api.BlueGreenStatus{BlueControllerRevision: "rev", GreenRevision: "candidate", GreenReplicas: 3, Phase: api.PhaseSyncing}
+	state := observePool(t, c, f)
+	require.False(t, state.Available())
 	require.Nil(t, c.Status.Voters.UpdatedReplicas)
 	require.Equal(t, metav1.ConditionUnknown, findCondition(t, c, api.ConditionVoterTemplateCurrent).Status)
-	require.Zero(t, determineStatusRequeue(logr.Discard(), PolicyInput{State: state, Original: c, Cluster: c, Now: metav1.Now()}).RequeueAfter)
 }
 
 func TestPartialPoolCannotReportWholePool(t *testing.T) {

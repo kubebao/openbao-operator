@@ -522,51 +522,6 @@
     "suiteTitle": ""
   },
   {
-    "id": "hardened-bluegreen-upgrade",
-    "generatedId": "cluster-profile-hardened-performs-a-hardened-blue-green-upgrade-6ad6aecb",
-    "caseLabel": "hardened-bluegreen-upgrade",
-    "file": "test/e2e/Cluster_Profile_Hardened_test.go",
-    "type": "It",
-    "name": "performs a hardened blue/green upgrade",
-    "path": [
-      "Hardened profile (External TLS + Transit auto-unseal + SelfInit)",
-      "Hardened Blue/Green Upgrade",
-      "performs a hardened blue/green upgrade"
-    ],
-    "labels": [
-      "profile-hardened",
-      "security",
-      "cluster",
-      "upgrade",
-      "bluegreen",
-      "hardened",
-      "case:hardened-bluegreen-upgrade"
-    ],
-    "domainLabels": [
-      "profile-hardened",
-      "security",
-      "cluster",
-      "upgrade",
-      "bluegreen",
-      "hardened"
-    ],
-    "steps": [
-      "verifying the tenant is provisioned for the hardened blue/green cluster",
-      "ensuring the transit credentials secret exists for hardened blue/green unseal",
-      "creating external TLS secrets for the hardened blue/green cluster",
-      "creating a hardened cluster configured for blue/green upgrades",
-      "writing a secret before the hardened blue/green upgrade",
-      "triggering the hardened blue/green upgrade",
-      "verifying the hardened blue/green upgrade starts",
-      "waiting for the hardened blue/green upgrade to complete",
-      "verifying the test secret persists after the hardened blue/green upgrade"
-    ],
-    "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
-  },
-  {
     "id": "hardened-rolling-upgrade",
     "generatedId": "cluster-profile-hardened-performs-a-hardened-rolling-upgrade-514bbfcf",
     "caseLabel": "hardened-rolling-upgrade",
@@ -1197,7 +1152,7 @@
       "repairing restored audience trust through the independent administrator login",
       "observing periodic policy repair during the original Target credential's lifetime",
       "keeping the same controller process alive beyond the initial JWT's ten-minute lifetime",
-      "repairing a deleted operational policy using the renewed Target credential"
+      "repairing a changed operational policy using the renewed Target credential"
     ],
     "focused": false,
     "pending": false,
@@ -2482,17 +2437,17 @@
     "suiteTitle": ""
   },
   {
-    "id": "upgrade-gateway-httproute-cutover",
-    "generatedId": "upgrade-gateway-keeps-httproute-stable-and-switches-external-954a56f0",
-    "caseLabel": "upgrade-gateway-httproute-cutover",
+    "id": "upgrade-gateway-httproute-rolling",
+    "generatedId": "upgrade-gateway-keeps-the-httproute-and-public-service-b46ee8f3",
+    "caseLabel": "upgrade-gateway-httproute-rolling",
     "file": "test/e2e/Upgrade_Gateway_test.go",
     "type": "It",
-    "name": "keeps HTTPRoute stable and switches external Service selector at cutover",
+    "name": "keeps the HTTPRoute and public Service stable during a rolling upgrade",
     "path": [
       "Upgrade Strategies: Gateway API",
       "Gateway API",
-      "HTTPRoute Blue/Green Cutover",
-      "keeps HTTPRoute stable and switches external Service selector at cutover"
+      "HTTPRoute rolling upgrade",
+      "keeps the HTTPRoute and public Service stable during a rolling upgrade"
     ],
     "labels": [
       "upgrade",
@@ -2501,9 +2456,9 @@
       "slow",
       "gateway",
       "requires-gateway-api",
-      "bluegreen",
+      "rolling",
       "e2e-anchor",
-      "case:upgrade-gateway-httproute-cutover"
+      "case:upgrade-gateway-httproute-rolling"
     ],
     "domainLabels": [
       "upgrade",
@@ -2512,17 +2467,14 @@
       "slow",
       "gateway",
       "requires-gateway-api",
-      "bluegreen",
+      "rolling",
       "e2e-anchor"
     ],
     "steps": [
-      "Capturing HTTPRoute before upgrade to verify stability",
-      "Triggering upgrade",
-      "Verifying external Service remains on Blue while DemotingBlue is in progress",
-      "Waiting for Cleanup phase and verifying the external Service selector switches to Green",
-      "Waiting for Blue/Green upgrade to complete",
-      "Verifying legacy blue/green Services do not exist",
-      "Verifying HTTPRoute remains stable throughout upgrade"
+      "recording the HTTPRoute and its public Service before the upgrade",
+      "requesting the rolling upgrade",
+      "checking routing while the accepted rolling upgrade is active",
+      "checking the same route and all voters behind the public Service after the upgrade"
     ],
     "focused": false,
     "pending": false,
@@ -2572,46 +2524,6 @@
       "re-triggering reconcile so the queued backup request is picked up immediately",
       "verifying the queued backup starts once the upgrade lock is released"
     ],
-    "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
-  },
-  {
-    "id": "backup-first-bluegreen-operation-order",
-    "generatedId": "upgrade-operation-lock-processes-a-completed-backup-before-starting-45917e47",
-    "caseLabel": "backup-first-bluegreen-operation-order",
-    "coverage": [
-      "operation-lock",
-      "backup-owner-first",
-      "bluegreen-upgrade"
-    ],
-    "file": "test/e2e/Upgrade_Operation_Lock_test.go",
-    "type": "It",
-    "name": "processes a completed backup before starting a blue-green upgrade",
-    "path": [
-      "Upgrade Strategies: Operation Lock Contention",
-      "processes a completed backup before starting a blue-green upgrade"
-    ],
-    "labels": [
-      "upgrade",
-      "backup",
-      "operation-lock",
-      "slow",
-      "e2e-anchor",
-      "case:backup-first-bluegreen-operation-order",
-      "covers:operation-lock",
-      "covers:backup-owner-first",
-      "covers:bluegreen-upgrade"
-    ],
-    "domainLabels": [
-      "upgrade",
-      "backup",
-      "operation-lock",
-      "slow",
-      "e2e-anchor"
-    ],
-    "steps": null,
     "focused": false,
     "pending": false,
     "suiteFile": "",
@@ -2691,238 +2603,6 @@
     ],
     "steps": [
       "Retaining successful prior-attempt Jobs for every ordinal before the next upgrade"
-    ],
-    "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
-  },
-  {
-    "id": "upgrade-bluegreen-retry-identity",
-    "generatedId": "upgrade-strategies-holds-in-syncing-and-creates-fresh-d60f290d",
-    "caseLabel": "upgrade-bluegreen-retry-identity",
-    "coverage": [
-      "bluegreen-operation-identity",
-      "bluegreen-replica-drift"
-    ],
-    "file": "test/e2e/Upgrade_Strategies_test.go",
-    "type": "It",
-    "name": "holds in Syncing and creates fresh executor Jobs after rollback before manual promotion",
-    "path": [
-      "Upgrade Strategies",
-      "Blue/Green Syncing Gates",
-      "holds in Syncing and creates fresh executor Jobs after rollback before manual promotion"
-    ],
-    "labels": [
-      "upgrade",
-      "upgrades",
-      "cluster",
-      "slow",
-      "bluegreen",
-      "verification",
-      "case:upgrade-bluegreen-retry-identity",
-      "covers:bluegreen-operation-identity",
-      "covers:bluegreen-replica-drift"
-    ],
-    "domainLabels": [
-      "upgrade",
-      "upgrades",
-      "cluster",
-      "slow",
-      "bluegreen",
-      "verification"
-    ],
-    "steps": [
-      "Triggering a blue/green upgrade with manual promotion",
-      "Waiting for Syncing hold with the hook completed successfully",
-      "Consistently holding in Syncing while no promote request is set",
-      "Recording completed executor Jobs before rollback",
-      "Recording Blue and Green data claims before rollback",
-      "Requesting rollback while increasing the desired replica count",
-      "Waiting for rollback to finish before requesting another upgrade",
-      "Verifying rollback removed Green non-voters using the captured populations",
-      "Verifying rollback retires Green data claims and preserves Blue data claims",
-      "Requesting the same target again while completed Jobs remain",
-      "Verifying the new attempt completes fresh join and sync Jobs while old Jobs remain",
-      "Verifying the retry uses fresh Green data claims while Blue claims remain unchanged",
-      "Verifying native Raft membership includes all new Green non-voters before promotion",
-      "Checking that the previous attempt cannot approve the same Green revision",
-      "Approving promotion via spec.upgrade.requests.promote",
-      "Verifying the upgrade resumes and completes cleanly"
-    ],
-    "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
-  },
-  {
-    "id": "upgrade-bluegreen-snapshot-promotion",
-    "generatedId": "upgrade-strategies-executes-blue-green-upgrade-cycle-with-bc1db3b7",
-    "caseLabel": "upgrade-bluegreen-snapshot-promotion",
-    "file": "test/e2e/Upgrade_Strategies_test.go",
-    "type": "It",
-    "name": "executes Blue/Green upgrade cycle with pre-upgrade snapshot",
-    "path": [
-      "Upgrade Strategies",
-      "Blue/Green Upgrade",
-      "executes Blue/Green upgrade cycle with pre-upgrade snapshot"
-    ],
-    "labels": [
-      "upgrade",
-      "upgrades",
-      "cluster",
-      "slow",
-      "bluegreen",
-      "e2e-anchor",
-      "case:upgrade-bluegreen-snapshot-promotion"
-    ],
-    "domainLabels": [
-      "upgrade",
-      "upgrades",
-      "cluster",
-      "slow",
-      "bluegreen",
-      "e2e-anchor"
-    ],
-    "steps": [
-      "Recording the managed Blue workload and its retained data claims",
-      "Writing a secret before upgrade",
-      "Ensuring the external Service exists for zero-downtime probing",
-      "Continuously probing Service availability during the full Blue/Green upgrade",
-      "Triggering upgrade",
-      "Verifying pre-upgrade snapshot job is created",
-      "Waiting for pre-upgrade snapshot job to complete",
-      "Waiting for upgrade to complete",
-      "Verifying upgrade completed successfully with snapshots",
-      "Verifying only the retired Blue workload is removed and its data claims remain",
-      "Verifying Service availability remained continuous during the upgrade",
-      "Verifying critical blue/green executor actions completed successfully",
-      "Verifying secret persists after upgrade"
-    ],
-    "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
-  },
-  {
-    "id": "upgrade-strategies-aborts-before-promotion-when-the-pre-230729f6",
-    "generatedId": "upgrade-strategies-aborts-before-promotion-when-the-pre-230729f6",
-    "caseLabel": "upgrade-strategies-aborts-before-promotion-when-the-pre-230729f6",
-    "file": "test/e2e/Upgrade_Strategies_test.go",
-    "type": "It",
-    "name": "aborts before promotion when the pre-promotion hook fails",
-    "path": [
-      "Upgrade Strategies",
-      "Blue/Green Validation Hook Failure",
-      "aborts before promotion when the pre-promotion hook fails"
-    ],
-    "labels": [
-      "upgrade",
-      "upgrades",
-      "cluster",
-      "slow",
-      "bluegreen",
-      "verification",
-      "failure",
-      "case:upgrade-strategies-aborts-before-promotion-when-the-pre-230729f6"
-    ],
-    "domainLabels": [
-      "upgrade",
-      "upgrades",
-      "cluster",
-      "slow",
-      "bluegreen",
-      "verification",
-      "failure"
-    ],
-    "steps": [
-      "Writing a secret before the failed validation hook upgrade",
-      "Triggering a blue/green upgrade guarded by a failing pre-promotion hook",
-      "Waiting for the pre-promotion hook to fail after green finishes syncing",
-      "Waiting for the failed execution to release the operation lock",
-      "Restarting the controller and repairing the hook without requesting another attempt",
-      "Verifying that neither restart nor hook repair starts a new attempt",
-      "Verifying the original cluster remains readable after the failed upgrade",
-      "Authorizing one new execution of the same target after the rollback"
-    ],
-    "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
-  },
-  {
-    "id": "upgrade-bluegreen-executor-failure-auto-abort",
-    "generatedId": "upgrade-strategies-induces-executor-failure-and-validates-retry-f587a124",
-    "caseLabel": "upgrade-bluegreen-executor-failure-auto-abort",
-    "file": "test/e2e/Upgrade_Strategies_test.go",
-    "type": "It",
-    "name": "induces executor failure and validates retry plus auto-abort behavior",
-    "path": [
-      "Upgrade Strategies",
-      "Failure Scenarios",
-      "induces executor failure and validates retry plus auto-abort behavior"
-    ],
-    "labels": [
-      "upgrade",
-      "upgrades",
-      "cluster",
-      "slow",
-      "failure",
-      "bluegreen",
-      "e2e-anchor",
-      "case:upgrade-bluegreen-executor-failure-auto-abort"
-    ],
-    "domainLabels": [
-      "upgrade",
-      "upgrades",
-      "cluster",
-      "slow",
-      "failure",
-      "bluegreen",
-      "e2e-anchor"
-    ],
-    "steps": [
-      "Checking both failed attempts of the same early action",
-      "Checking automatic abort and the hold when peer removal also lacks access"
-    ],
-    "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
-  },
-  {
-    "id": "upgrade-strategies-triggers-late-phase-rollback-after-promotion-c44db935",
-    "generatedId": "upgrade-strategies-rolls-back-automatically-when-the-upgrade-d78e2d5e",
-    "caseLabel": "upgrade-strategies-triggers-late-phase-rollback-after-promotion-c44db935",
-    "file": "test/e2e/Upgrade_Strategies_test.go",
-    "type": "It",
-    "name": "rolls back automatically when the upgrade policy denies promotion",
-    "path": [
-      "Upgrade Strategies",
-      "Late-Phase Rollback Scenarios",
-      "rolls back automatically when the upgrade policy denies promotion"
-    ],
-    "labels": [
-      "upgrade",
-      "upgrades",
-      "cluster",
-      "slow",
-      "failure",
-      "bluegreen",
-      "rollback",
-      "case:upgrade-strategies-triggers-late-phase-rollback-after-promotion-c44db935"
-    ],
-    "domainLabels": [
-      "upgrade",
-      "upgrades",
-      "cluster",
-      "slow",
-      "failure",
-      "bluegreen",
-      "rollback"
-    ],
-    "steps": [
-      "Checking the promotion retry failed and consensus repair succeeded under the same policy"
     ],
     "focused": false,
     "pending": false,
@@ -3079,184 +2759,18 @@
     "suiteTitle": ""
   },
   {
-    "id": "upgrade-bluegreen-safe-mode-break-glass-recovery",
-    "generatedId": "upgrade-strategies-acknowledges-break-glass-and-resumes-rollback-5f7cfbf4",
-    "caseLabel": "upgrade-bluegreen-safe-mode-break-glass-recovery",
-    "file": "test/e2e/Upgrade_Strategies_test.go",
-    "type": "It",
-    "name": "acknowledges break glass and resumes rollback after the upgrade role is repaired",
-    "path": [
-      "Upgrade Strategies",
-      "Safe Mode (chaos)",
-      "acknowledges break glass and resumes rollback after the upgrade role is repaired"
-    ],
-    "labels": [
-      "upgrade",
-      "upgrades",
-      "cluster",
-      "slow",
-      "chaos",
-      "bluegreen",
-      "case:upgrade-bluegreen-safe-mode-break-glass-recovery"
-    ],
-    "domainLabels": [
-      "upgrade",
-      "upgrades",
-      "cluster",
-      "slow",
-      "chaos",
-      "bluegreen"
-    ],
-    "steps": [
-      "Checking the original cluster version and the rollback result after recovery"
-    ],
-    "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
-  },
-  {
-    "id": "upgrade-bluegreen-safe-mode-consensus-repair-failure",
-    "generatedId": "upgrade-strategies-enters-safe-mode-when-rollback-consensus-e82ce327",
-    "caseLabel": "upgrade-bluegreen-safe-mode-consensus-repair-failure",
-    "file": "test/e2e/Upgrade_Strategies_test.go",
-    "type": "It",
-    "name": "enters safe mode when rollback consensus repair job fails",
-    "path": [
-      "Upgrade Strategies",
-      "Safe Mode (chaos)",
-      "enters safe mode when rollback consensus repair job fails"
-    ],
-    "labels": [
-      "upgrade",
-      "upgrades",
-      "cluster",
-      "slow",
-      "chaos",
-      "bluegreen",
-      "case:upgrade-bluegreen-safe-mode-consensus-repair-failure"
-    ],
-    "domainLabels": [
-      "upgrade",
-      "upgrades",
-      "cluster",
-      "slow",
-      "chaos",
-      "bluegreen"
-    ],
-    "steps": [
-      "Verifying secret persists in safe mode"
-    ],
-    "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
-  },
-  {
-    "id": "idle-upgrade-strategy-switch",
-    "generatedId": "upgrade-strategy-switch-switches-both-directions-at-idle-and-ac0fc484",
-    "caseLabel": "idle-upgrade-strategy-switch",
-    "coverage": [
-      "upgrade-strategy-switch",
-      "stable-workload-identity"
-    ],
-    "file": "test/e2e/Upgrade_Strategy_Switch_test.go",
-    "type": "It",
-    "name": "switches both directions at idle and preserves the active workload",
-    "path": [
-      "Upgrade Strategy Switching",
-      "switches both directions at idle and preserves the active workload"
-    ],
-    "labels": [
-      "upgrade",
-      "rolling",
-      "bluegreen",
-      "slow",
-      "case:idle-upgrade-strategy-switch",
-      "covers:upgrade-strategy-switch",
-      "covers:stable-workload-identity"
-    ],
-    "domainLabels": [
-      "upgrade",
-      "rolling",
-      "bluegreen",
-      "slow"
-    ],
-    "steps": [
-      "recording the initial rolling StatefulSet identity",
-      "switching only the idle strategy from RollingUpdate to BlueGreen",
-      "performing a blue-green upgrade to the intermediate version",
-      "switching only the idle strategy from BlueGreen to RollingUpdate",
-      "keeping the promoted Pods intact after the strategy handoff",
-      "performing a rolling upgrade to the final version against the same StatefulSet"
-    ],
-    "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
-  },
-  {
-    "id": "bluegreen-target-drift-restart",
-    "generatedId": "upgrade-target-drift-discards-an-outdated-green-revision-and-c43c8e38",
-    "caseLabel": "bluegreen-target-drift-restart",
-    "coverage": [
-      "bluegreen-drift",
-      "target-revision-drift",
-      "stale-green-cleanup"
-    ],
-    "file": "test/e2e/Upgrade_Target_Drift_test.go",
-    "type": "It",
-    "name": "discards an outdated Green revision and preserves the Blue voters",
-    "path": [
-      "Upgrade Strategies: Blue/Green Drift",
-      "discards an outdated Green revision and preserves the Blue voters"
-    ],
-    "labels": [
-      "upgrade",
-      "bluegreen",
-      "slow",
-      "case:bluegreen-target-drift-restart",
-      "e2e-anchor",
-      "covers:bluegreen-drift",
-      "covers:target-revision-drift",
-      "covers:stale-green-cleanup"
-    ],
-    "domainLabels": [
-      "upgrade",
-      "bluegreen",
-      "slow",
-      "e2e-anchor"
-    ],
-    "steps": [
-      "recording Blue ownership and data before the aborted upgrade",
-      "starting a blue/green upgrade",
-      "waiting for the first green revision to enter an early phase",
-      "holding one Green Pod so that its data remains in use during cleanup",
-      "changing the desired target image while the first Green revision is still in flight",
-      "verifying the stale green workload is cleaned up",
-      "checking both sets of claims while the discarded Pod is terminating",
-      "checking the separate results for the discarded and replacement attempts",
-      "checking that only the discarded Green data was retired",
-      "verifying no stale workload remains in the namespace"
-    ],
-    "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
-  },
-  {
     "id": "upgrade-protocol-boundary",
-    "generatedId": "upgrade-version-boundary-rejects-a-pre-2-6-crossing-e78a85ce",
+    "generatedId": "upgrade-version-boundary-rejects-a-pre-2-6-rolling-d58704bc",
     "caseLabel": "upgrade-protocol-boundary",
     "coverage": [
       "upgrade-version-compatibility"
     ],
     "file": "test/e2e/Upgrade_Version_Boundary_test.go",
     "type": "It",
-    "name": "rejects a pre-2.6 crossing in both strategies without replacing voters",
+    "name": "rejects a pre-2.6 rolling upgrade without replacing voters",
     "path": [
       "Upgrade protocol boundary",
-      "rejects a pre-2.6 crossing in both strategies without replacing voters"
+      "rejects a pre-2.6 rolling upgrade without replacing voters"
     ],
     "labels": [
       "upgrade",
@@ -3271,7 +2785,7 @@
       "e2e-anchor"
     ],
     "steps": [
-      "clearing only the rejected version request before any strategy change"
+      "clearing the rejected version request and verifying recovery"
     ],
     "focused": false,
     "pending": false,
@@ -3700,7 +3214,7 @@
       "failure-injection"
     ],
     "steps": [
-      "switching the idle cluster to BlueGreen so voters use OnDelete",
+      "waiting for the previous restore hold to clear and the rolling workload to settle",
       "waiting for restore to enter Running phase",
       "restarting controller deployment during restore execution",
       "authorizing managed voter and read-replica restarts"

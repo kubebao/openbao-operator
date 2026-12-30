@@ -43,7 +43,7 @@ func FuzzRollingHelpers(f *testing.F) {
 		}
 
 		_, _ = resourceidentity.StatefulSetPodOrdinal("cluster", podName)
-		_ = upgrade.Requests(cluster).Retry
+		_ = upgrade.RetryRequest(cluster)
 		clearUpgradeFailureForRetry(cluster)
 		if cluster.Status.Upgrade != nil {
 			if cluster.Status.Upgrade.Failure != nil {

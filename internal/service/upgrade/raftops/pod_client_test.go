@@ -4,13 +4,10 @@ import (
 	"context"
 	"errors"
 	"io"
-	"strings"
 	"testing"
 	"time"
 
-	"github.com/go-logr/logr"
 	"github.com/stretchr/testify/require"
-	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
@@ -80,56 +77,4 @@ func TestIsClusterPodLeaderDiscardsObservationOnError(t *testing.T) {
 	require.False(t, leader)
 	require.ErrorIs(t, err, interrupted)
 	require.ErrorContains(t, err, "failed to check leadership for pod cluster-a-0")
-}
-
-func TestFindClusterLeaderPodFallsBackToAPI(t *testing.T) {
-	t.Parallel()
-
-	cluster := &openbaov1alpha1.OpenBaoCluster{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "cluster-a",
-			Namespace: "ns-a",
-		},
-	}
-	pods := []corev1.Pod{
-		{
-			ObjectMeta: metav1.ObjectMeta{Name: "cluster-a-0"},
-			Status: corev1.PodStatus{
-				Phase: corev1.PodRunning,
-				Conditions: []corev1.PodCondition{{
-					Type:   corev1.PodReady,
-					Status: corev1.ConditionTrue,
-				}},
-			},
-		},
-		{
-			ObjectMeta: metav1.ObjectMeta{Name: "cluster-a-1"},
-			Status: corev1.PodStatus{
-				Phase: corev1.PodRunning,
-				Conditions: []corev1.PodCondition{{
-					Type:   corev1.PodReady,
-					Status: corev1.ConditionTrue,
-				}},
-			},
-		},
-	}
-
-	leaderPod, source, ok := FindClusterLeaderPod(
-		context.Background(),
-		logr.Discard(),
-		nil,
-		func(cfg portopenbao.ClientConfig) (portopenbao.ClusterActions, error) {
-			return stubClusterActions{isLeader: strings.Contains(cfg.BaseURL, "cluster-a-1")}, nil
-		},
-		cluster,
-		pods,
-		ClusterPodClientOptions{
-			ConnectionTimeout:   2 * time.Second,
-			RequestTimeout:      2 * time.Second,
-			SmartClientDisabled: true,
-		},
-	)
-	require.True(t, ok)
-	require.Equal(t, "cluster-a-1", leaderPod)
-	require.Equal(t, "api", source)
 }

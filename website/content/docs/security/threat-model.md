@@ -92,8 +92,10 @@ own lifetimes. Pod binding and short issuance periods do not replace role restri
 `sys/policy/` path, auth methods, JWT roles, and the approval policy itself. Broader grants attached to the controller
 can defeat this restriction.
 
-Approval authorizes both upgrade variants, including installing BlueGreen permissions on a RollingUpdate cluster.
-Runtime reconciliation selects the required variant. Changed policy contents require new administrator approval.
+The current approval permits only the rolling policy for the upgrade Job. An older approval can still authorize
+a policy that changes Raft membership. After the compatible operator has finished the switch, an administrator
+must [replace that approval](../../operate/operator-policies/#approve-changed-capabilities) to remove the old grant.
+Changing the operator image alone leaves existing grants in place.
 
 Self-init can bootstrap approval; administrators own later approval changes and authentication repair. Only the
 controller role receives the approval grant. Executor roles retain their operation-specific policies.

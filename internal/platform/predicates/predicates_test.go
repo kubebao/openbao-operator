@@ -159,10 +159,10 @@ func TestShouldReconcileOpenBaoClusterUpdate_StatusOptions(t *testing.T) {
 			want: true,
 		},
 		{
-			name: "bluegreen status change with option enabled",
-			opts: OpenBaoClusterPredicateOptions{ReconcileOnBlueGreenStatus: true},
+			name: "serving voters registered",
+			opts: OpenBaoClusterPredicateOptions{ReconcileOnServingVoters: true},
 			mutate: func(newC *openbaov1alpha1.OpenBaoCluster) {
-				newC.Status.BlueGreen = &openbaov1alpha1.BlueGreenStatus{Phase: openbaov1alpha1.PhaseCleanup}
+				newC.Status.SetServingVoters(&openbaov1alpha1.VoterPoolIdentity{Revision: "retained"})
 			},
 			want: true,
 		},

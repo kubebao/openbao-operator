@@ -331,24 +331,28 @@ resources:
         classification: beta-stable
         owner: upgrade
         omission: controller uses RollingUpdate without creating an upgrade executor flow
-      - path: spec.upgrade.blueGreen.verification.prePromotionHook.timeoutSeconds
-        omission: hook timeout is 300 seconds
+      - path: spec.upgrade.blueGreen
+        classification: deprecated
+        mutability: transition-guarded
+        rationale: Remove these settings after a compatible controller accepts RollingUpdate. The new controller never runs them.
       - path: spec.upgrade.image
         omission: controller derives the upgrade image repository and operator-version tag
       - path: spec.upgrade.jwtAuthRole
         omission: self-init OIDC uses the operator-managed upgrade role
       - path: spec.upgrade.requests.promote
-        mutability: request-token
-        rationale: A changed non-empty value requests promotion of a held blue-green upgrade.
+        classification: deprecated
+        mutability: transition-guarded
+        rationale: Remove the request on the compatible controller after the switch. RollingUpdate has no promotion step.
       - path: spec.upgrade.requests.retry
         mutability: request-token
-        rationale: A new non-empty value requests a retry after a rolling failure or a completed blue-green rollback.
+        rationale: A new non-empty value requests a retry after a rolling upgrade or snapshot failure.
       - path: spec.upgrade.requests.rollback
-        mutability: request-token
-        rationale: A changed non-empty value requests abort or rollback of the current blue-green upgrade.
+        classification: deprecated
+        mutability: transition-guarded
+        rationale: Complete recovery and remove the request on the compatible controller. RollingUpdate cannot roll back a cutover.
       - path: spec.upgrade.strategy
         mutability: transition-guarded
-        rationale: Admission permits isolated strategy changes only while the cluster is healthy and idle.
+        rationale: Only RollingUpdate is accepted. Keep the BlueGreen wire value so the operator can detect and reject an incomplete switch.
       - path: spec.version
         classification: beta-stable
         owner: workload
@@ -392,8 +396,9 @@ resources:
         owner: restore-status
         rationale: Written only by earlier releases; read to preserve the legacy restore-revision annotation.
       - path: status.blueGreen
-        classification: informational
+        classification: deprecated
         owner: upgrade-status
+        rationale: An idle record identifies a previous voter pool during import. Use status.voters for serving counts.
       - path: status.breakGlass
         classification: stable-automation
         owner: lifecycle-safety
@@ -496,6 +501,12 @@ resources:
       - path: status.upgradeRequests
         classification: informational
         owner: upgrade-status
+      - path: status.upgradeRequests.lastHandledPromote
+        classification: deprecated
+        rationale: Preserved as history only. No new promotion requests are accepted.
+      - path: status.upgradeRequests.lastHandledRollback
+        classification: deprecated
+        rationale: Preserved as history only. No new rollback requests are accepted.
       - path: status.voters
         classification: stable-automation
         owner: status-controller

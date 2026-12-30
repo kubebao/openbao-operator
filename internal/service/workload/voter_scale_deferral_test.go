@@ -66,7 +66,7 @@ func TestMatchingVoterTemplateUsesReboundMarker(t *testing.T) {
 	require.NoError(t, m.client.Update(t.Context(), sts))
 
 	desired := sts.DeepCopy()
-	require.NoError(t, m.prepareVoterPublication(t.Context(), cluster, readVoterTemplate(sts), desired, fingerprint, false))
+	require.NoError(t, m.prepareVoterPublication(t.Context(), cluster, readVoterTemplate(sts), desired, fingerprint))
 	require.Equal(t, fingerprint, sts.Annotations[constants.AnnotationVoterTemplateRepair])
 	require.Equal(t, fingerprint, desired.Annotations[constants.AnnotationVoterRolloutTemplate])
 }
@@ -99,7 +99,7 @@ func TestVoterPublicationRechecksAfterRebindingRepair(t *testing.T) {
 		},
 	})
 	m := NewManager(live, testScheme, "").WithReader(reader)
-	err := m.prepareVoterPublication(t.Context(), cluster, readVoterTemplate(sts), desired, fingerprint, false)
+	err := m.prepareVoterPublication(t.Context(), cluster, readVoterTemplate(sts), desired, fingerprint)
 	require.True(t, apierrors.IsConflict(err), "expected a conflict before the retry hold, got %v", err)
 	require.NotContains(t, desired.Annotations, constants.AnnotationVoterRolloutTemplate)
 	require.NoError(t, live.Get(t.Context(), client.ObjectKeyFromObject(sts), sts))
@@ -159,7 +159,7 @@ func TestResumeFrozenVersionGrowth(t *testing.T) {
 			if tt.different {
 				fingerprint = "different-template"
 			}
-			action := readVoterTemplate(sts).planPublication(cluster, desired, fingerprint, false)
+			action := readVoterTemplate(sts).planPublication(cluster, desired, fingerprint)
 			require.Equal(t, tt.allow, action == keepVoterTemplate)
 		})
 	}

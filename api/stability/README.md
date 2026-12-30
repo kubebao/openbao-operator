@@ -78,6 +78,11 @@ unchanged inputs preserves the running workload. Preserve the differences betwee
 explicit values and inherited defaults. Moving a field requires a migration path for its readers and
 a way to resume any outstanding operation without repeating it.
 
+The current controller supports only RollingUpdate. Retain the former BlueGreen fields and strategy value so
+existing data survives a CRD update. An incompatible request blocks the upgrade. A compatible controller must
+complete the switch and record its acceptance first. The new controller verifies the serving voter pool before
+importing its identity. See [Switch to RollingUpdate](../../website/content/docs/operate/upgrade-operator.md#switch-to-rollingupdate-before-upgrading).
+
 Before serving a second version, verify round trips across both schemas, field ownership under
 server-side apply, admission rules and owner references, client discovery, and the behavior of the
 CLI, Console and GitOps integrations. Test interrupted upgrades and restores with retained data.

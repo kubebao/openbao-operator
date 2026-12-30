@@ -1,10 +1,7 @@
 package workload
 
 import (
-	"strings"
-
 	appsv1 "k8s.io/api/apps/v1"
-	"k8s.io/apimachinery/pkg/types"
 
 	api "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
@@ -25,16 +22,7 @@ func RepairAllowed(cluster *api.OpenBaoCluster) bool {
 // ServingPoolKnown requires an unambiguous serving name before reading or
 // repairing an established installation.
 func ServingPoolKnown(cluster *api.OpenBaoCluster) bool {
-	topology := RecordedVoterTopology(cluster)
-	bg := cluster.Status.BlueGreen
-	if bg == nil {
-		return !topology.BlueGreen || cluster.Status.ServingVoters() != nil
-	}
-	green := strings.TrimSpace(bg.GreenRevision)
-	if green == "" {
-		return bg.Phase != api.PhaseCleanup
-	}
-	return green != topology.BlueRevision
+	return RequireRollingUpdate(cluster) == nil && (cluster.Status.BlueGreen == nil || cluster.Status.ServingVoters() != nil)
 }
 
 // Use the cluster UID and the controller reference even when an object
@@ -56,19 +44,8 @@ func InstalledPool(c *api.OpenBaoCluster, sts *appsv1.StatefulSet, pool string) 
 	if pool == constants.LabelValueOpenBaoWorkloadPoolReadReplica {
 		return role == pool && sts.Name == resourceidentity.ReadReplicaStatefulSetName(c) && labels[constants.LabelOpenBaoRevision] == ""
 	}
-	revision := RecordedVoterTopology(c).ActiveRevision
-	return matchesCommittedPool(c.Status.BlueGreen, revision, sts.UID) && pool == constants.LabelValueOpenBaoWorkloadPoolVoter && (role == "" || role == pool) &&
+	revision := StableVoterRevision(c)
+	return ServingPoolKnown(c) && pool == constants.LabelValueOpenBaoWorkloadPoolVoter && (role == "" || role == pool) &&
 		sts.Name == resourceidentity.VoterStatefulSetName(c, revision) && sts.Name != resourceidentity.ReadReplicaStatefulSetName(c) &&
 		labels[constants.LabelOpenBaoRevision] == revision
-}
-
-// During reader restoration, Green has already taken Blue's place in status.
-func matchesCommittedPool(bg *api.BlueGreenStatus, revision string, uid types.UID) bool {
-	if bg == nil || bg.Commitment == nil {
-		return true
-	}
-	if bg.Phase == api.PhaseRestoringReadReplicas || (revision != "" && revision == bg.GreenRevision) {
-		return uid == bg.Commitment.GreenUID
-	}
-	return uid == bg.Commitment.BlueUID
 }

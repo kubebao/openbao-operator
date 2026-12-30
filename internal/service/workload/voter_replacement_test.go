@@ -80,12 +80,12 @@ func TestVoterReplacementOwnership(t *testing.T) {
 			resizeYields: true, scaleDown: waitForVoterPublication,
 		},
 		{
-			name: "idle BlueGreen voters",
+			name: "hold a retired strategy",
 			change: func(c *api.OpenBaoCluster, s *appsv1.StatefulSet) {
 				c.Status.AcceptedUpgradeStrategy = api.UpdateStrategyBlueGreen
 				s.Spec.UpdateStrategy = onDelete
 			},
-			resizeYields: false, scaleDown: checkScaleDownSafety,
+			resizeYields: true, scaleDown: waitForVoterPublication,
 		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

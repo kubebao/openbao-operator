@@ -25,12 +25,8 @@ type scaleDownPoolDecision struct {
 // Compare the intended pools across live reads. Readiness can change independently.
 type scaleDownDecision struct {
 	voter, reader                                         scaleDownPoolDecision
-	strategy                                              openbaov1alpha1.UpdateStrategyType
-	readDrain, blueGreen, rolling                         bool
-	phase                                                 openbaov1alpha1.BlueGreenPhase
-	operationID, controllerRevision                       string
-	greenRevision                                         string
-	greenReplicas                                         int32
+	rolling                                               bool
+	controllerRevision                                    string
 	restoreOrigin                                         string
 	currentVersion, fromVersion, targetVersion, startedAt string
 	executionID                                           string
@@ -40,21 +36,15 @@ type scaleDownDecision struct {
 }
 
 func (r *infraReconciler) scaleDownDecision(cluster *openbaov1alpha1.OpenBaoCluster) scaleDownDecision {
-	voter := r.computeStatefulSetSpec(logr.Discard(), cluster, "", "")
+	voter := r.computeStatefulSetSpec(cluster, "", "")
 	reader := r.computeReadReplicaStatefulSetSpec(cluster, "", "")
 	decision := scaleDownDecision{
 		voter:              scaleDownPoolDecision{voter.Name, voter.Revision, voter.Replicas, voter.SkipReconciliation},
-		strategy:           portworkload.EffectiveStrategy(cluster),
-		readDrain:          applyOperationalReadReplicaStageDown(cluster, &reader),
 		restoreOrigin:      cluster.Annotations[constants.AnnotationRestoreOrigin],
 		currentVersion:     cluster.Status.CurrentVersion,
 		controllerRevision: portworkload.ServingVoterPool(&cluster.Status).ControllerRevision,
 	}
 	decision.reader = scaleDownPoolDecision{reader.Name, reader.Revision, reader.Replicas, reader.SkipReconciliation}
-	if bg := cluster.Status.BlueGreen; bg != nil {
-		decision.blueGreen, decision.phase, decision.operationID = true, bg.Phase, bg.OperationID
-		decision.greenRevision, decision.greenReplicas = bg.GreenRevision, bg.GreenReplicas
-	}
 	if rolling := cluster.Status.Upgrade; rolling != nil {
 		decision.rolling, decision.fromVersion, decision.targetVersion = true, rolling.FromVersion, rolling.TargetVersion
 		decision.executionID = rolling.ExecutionID
@@ -109,7 +99,7 @@ func (r *infraReconciler) currentScaleDownCluster(
 		}
 		return nil, infraReadError(fmt.Errorf("read current cluster before scale down: %w", err))
 	}
-	if observed.UID == "" || current.UID != observed.UID ||
+	if portworkload.RequireRollingUpdate(current) != nil || observed.UID == "" || current.UID != observed.UID ||
 		!current.DeletionTimestamp.IsZero() || current.Status.Initialized != observed.Status.Initialized || current.Spec.Paused ||
 		current.Annotations[constants.AnnotationRestoreHold] != "" ||
 		(current.Status.BreakGlass != nil && current.Status.BreakGlass.Active) {

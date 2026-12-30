@@ -15,32 +15,16 @@ func DesiredStrategy(cluster *openbaov1alpha1.OpenBaoCluster) openbaov1alpha1.Up
 	return cluster.Spec.Upgrade.Strategy
 }
 
-// EffectiveStrategy returns the strategy that owns the workload. Once recorded,
-// the accepted strategy stays in effect while a requested change is pending.
-func EffectiveStrategy(cluster *openbaov1alpha1.OpenBaoCluster) openbaov1alpha1.UpdateStrategyType {
-	if cluster != nil && cluster.Status.AcceptedUpgradeStrategy != "" {
-		return cluster.Status.AcceptedUpgradeStrategy
-	}
-	// Existing clusters may briefly lack acceptedUpgradeStrategy while upgrading
-	// the operator or restoring status. Keep them on the observable workload
-	// shape until the transition manager initializes the durable field instead of
-	// allowing a concurrent spec change to select a new manager prematurely.
-	if cluster != nil && cluster.Status.Initialized {
-		if cluster.Status.BlueGreen != nil {
-			return openbaov1alpha1.UpdateStrategyBlueGreen
-		}
-		return openbaov1alpha1.UpdateStrategyRollingUpdate
-	}
-	return DesiredStrategy(cluster)
-}
-
-// StableVoterRevision identifies the source pool until its retirement.
+// StableVoterRevision identifies the installed voter pool.
 // The original StatefulSet has no revision suffix.
 func StableVoterRevision(cluster *openbaov1alpha1.OpenBaoCluster) string {
-	return RecordedVoterTopology(cluster).BlueRevision
+	if cluster == nil {
+		return ""
+	}
+	return ServingVoterPool(&cluster.Status).Revision
 }
 
-// StableVoterStatefulSetName keeps the recorded voter name across strategy changes.
+// StableVoterStatefulSetName returns the name of the recorded voter pool.
 func StableVoterStatefulSetName(cluster *openbaov1alpha1.OpenBaoCluster) string {
 	if cluster == nil {
 		return ""

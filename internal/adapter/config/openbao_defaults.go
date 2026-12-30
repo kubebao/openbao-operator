@@ -9,6 +9,5 @@ const (
 	openBaoPathTLSServerCert = "/etc/bao/tls/tls.crt"
 	openBaoPathTLSServerKey  = "/etc/bao/tls/tls.key"
 
-	openBaoLabelCluster  = "openbao.org/cluster"
-	openBaoLabelRevision = "openbao.org/revision"
+	openBaoLabelCluster = "openbao.org/cluster"
 )

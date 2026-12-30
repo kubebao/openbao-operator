@@ -272,7 +272,6 @@ func TestBuildBackendTLSPolicy_DefaultOnlyMainService(t *testing.T) {
 }
 
 func TestBuildBackendTLSPolicy_AfterUpgradeCompleteOnlyMainService(t *testing.T) {
-	// After upgrade completes, GreenRevision is cleared, so only main service should be targeted
 	cluster := &openbaov1alpha1.OpenBaoCluster{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      "tls-policy-post-upgrade",
@@ -290,18 +289,16 @@ func TestBuildBackendTLSPolicy_AfterUpgradeCompleteOnlyMainService(t *testing.T)
 				Hostname: "bao.example.com",
 			},
 		},
-		Status: openbaov1alpha1.OpenBaoClusterStatus{
-			BlueGreen: &openbaov1alpha1.BlueGreenStatus{
-				BlueRevision:  "green456", // After upgrade, BlueRevision = former GreenRevision
-				GreenRevision: "",         // GreenRevision is cleared
-				Phase:         openbaov1alpha1.PhaseIdle,
-			},
-		},
+		Status: openbaov1alpha1.OpenBaoClusterStatus{AcceptedUpgradeStrategy: openbaov1alpha1.UpdateStrategyRollingUpdate},
 	}
+	cluster.Status.SetServingVoters(&openbaov1alpha1.VoterPoolIdentity{Revision: "retained"})
 
 	policy := buildBackendTLSPolicy(cluster)
 	if policy == nil {
 		t.Fatalf("expected non-nil BackendTLSPolicy")
+	}
+	if len(policy.Spec.TargetRefs) != 1 {
+		t.Fatalf("expected only the public Service, got %v", policy.Spec.TargetRefs)
 	}
 
 	if string(policy.Spec.TargetRefs[0].Name) != externalServiceName(cluster) {

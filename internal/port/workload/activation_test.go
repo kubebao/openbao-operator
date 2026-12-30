@@ -18,7 +18,7 @@ import (
 
 func activationPool(replicas, partition int32) (*appsv1.StatefulSet, map[string]*corev1.Pod) {
 	sts := &appsv1.StatefulSet{
-		ObjectMeta: metav1.ObjectMeta{Name: "bao-blue"},
+		ObjectMeta: metav1.ObjectMeta{Name: "bao-retained"},
 		Spec:       appsv1.StatefulSetSpec{Replicas: &replicas},
 		Status:     appsv1.StatefulSetStatus{UpdateRevision: "new"},
 	}
@@ -41,7 +41,8 @@ func activationPool(replicas, partition int32) (*appsv1.StatefulSet, map[string]
 func TestRetainedVoterTemplateSource(t *testing.T) {
 	cluster := &api.OpenBaoCluster{ObjectMeta: metav1.ObjectMeta{Name: "bao", Namespace: "test", UID: "original", Generation: 3}}
 	cluster.Status.CurrentVersion = "2.7.2"
-	cluster.Status.BlueGreen = &api.BlueGreenStatus{BlueRevision: "blue", Phase: api.PhaseIdle}
+	cluster.Status.AcceptedUpgradeStrategy = api.UpdateStrategyRollingUpdate
+	cluster.Status.SetServingVoters(&api.VoterPoolIdentity{Revision: "retained"})
 	sts, _ := activationPool(3, 3)
 	sts.Namespace, sts.UID, sts.Generation = cluster.Namespace, "serving", 7
 	sts.OwnerReferences = []metav1.OwnerReference{*metav1.NewControllerRef(cluster, api.GroupVersion.WithKind("OpenBaoCluster"))}

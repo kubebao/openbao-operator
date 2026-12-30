@@ -12,7 +12,6 @@ verifiedBy:
 
 Set `spec.reconcilePolicies: true` to let the operator repair its built-in OpenBao policies. The feature is disabled
 by default. An administrator approves exact policy contents; the operator restores them when they are missing or changed.
-Approval covers both supported upgrade strategies, so switching strategies needs no new approval.
 
 The operator replaces custom edits to `openbao-operator`, `openbao-operator-upgrade`, and `openbao-operator-restore`.
 It also manages `openbao-operator-backup` when `spec.backup` is configured. Custom JWT role names do not change these
@@ -55,8 +54,8 @@ If the cluster is already initialized, use the enrollment procedure below, inclu
 3. Review the approved paths and capabilities. Save the file as `policy-approval.hcl` in your administrator-managed
    configuration repository. Preserve its contents: approval matches exact policy text, including formatting.
 
-Both files approve the RollingUpdate and BlueGreen variants. The operator installs only the variant required by the
-current strategy and preserves the permissions needed by an unfinished upgrade.
+Both files approve the same [rolling upgrade policy](../../configure/operator-authorization/#define-the-upgrade-policy).
+Only the second file also approves the backup policy.
 
 ## Enroll an existing cluster
 
@@ -85,9 +84,15 @@ Get and review a new approval file when an operator release changes policy conte
 Apply it with `bao policy write` as above, or CAS when required, before deploying the change. Role enrollment is not
 repeated. For a shared operator, approve every affected cluster before upgrading the operator.
 
-Replace the previous approval rather than accumulating old policy versions. Each retained version remains available
-to the controller. An operator upgrade with unchanged policies, or a switch between supported upgrade strategies,
-needs no new approval. An existing administrator-managed fleet workflow can apply the reviewed files.
+For an installation that used BlueGreen,
+[complete the switch on the compatible operator](../upgrade-operator/#switch-to-rollingupdate-before-upgrading)
+before removing permissions that it might need for recovery. Then replace any approval that still permits
+the old peer-management policy with the reviewed approval for the target release. The controller cannot
+revoke its own approval. Verify the installed upgrade policy after reconciliation. Replacing the approval
+alone does not remove grants from an existing policy. Review custom role grants separately.
+
+Each retained policy version remains available to the controller. An operator upgrade with unchanged policies
+and approval contents needs no new approval. An administrator-managed fleet workflow can apply the reviewed files.
 
 ## Verify reconciliation
 

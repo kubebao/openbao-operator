@@ -10,27 +10,18 @@ import (
 )
 
 func TestRenderCompatibilityRaftNonVoter(t *testing.T) {
-	for _, blueGreen := range []bool{false, true} {
-		t.Run(map[bool]string{false: "read replica", true: "blue green"}[blueGreen], func(t *testing.T) {
-			cluster := newMinimalCluster("raft-options", "default")
-			cluster.Spec.Configuration = &openbaov1alpha1.OpenBaoConfiguration{
-				Raft: &openbaov1alpha1.RaftConfig{PerformanceMultiplier: int32Ptr(3)},
-			}
-			infra := InfrastructureDetails{Namespace: cluster.Namespace, APIPort: 8200, ClusterPort: 8201}
-			if blueGreen {
-				infra.TargetRevisionForJoin = "blue"
-			} else {
-				infra.RetryJoinAsNonVoter = true
-			}
-			got, err := RenderHCL(cluster, infra)
-			require.NoError(t, err)
-			require.Contains(t, string(got), "retry_join_as_non_voter = true")
-			require.NotContains(t, string(got), "election_timeout")
-			if !blueGreen {
-				compareGolden(t, "render_hcl_raft_non_voter", got)
-			}
-		})
+	t.Parallel()
+	cluster := newMinimalCluster("raft-options", "default")
+	cluster.Spec.Configuration = &openbaov1alpha1.OpenBaoConfiguration{
+		Raft: &openbaov1alpha1.RaftConfig{PerformanceMultiplier: int32Ptr(3)},
 	}
+	infra := InfrastructureDetails{Namespace: cluster.Namespace, APIPort: 8200, ClusterPort: 8201}
+	infra.RetryJoinAsNonVoter = true
+	got, err := RenderHCL(cluster, infra)
+	require.NoError(t, err)
+	require.Contains(t, string(got), "retry_join_as_non_voter = true")
+	require.NotContains(t, string(got), "election_timeout")
+	compareGolden(t, "render_hcl_raft_non_voter", got)
 }
 
 func TestRenderCompatibilityTelemetry(t *testing.T) {

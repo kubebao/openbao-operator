@@ -75,10 +75,6 @@ func (m *Manager) WithRecorder(recorder events.EventRecorder) *Manager {
 	return m
 }
 
-func (m *Manager) EnsureBlueGreenStatus(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster) error {
-	return EnsureBlueGreenStatus(ctx, m.reader, cluster)
-}
-
 func (m *Manager) Reconcile(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, configContent string, spec StatefulSetSpec) error {
 	if spec.SkipReconciliation {
 		logger.Info("Skipping StatefulSet reconciliation per spec", "reason", "skip flag set")
@@ -244,11 +240,7 @@ func publicationObject(existing, desired *appsv1.StatefulSet) (client.Object, er
 		desired.Spec.VolumeClaimTemplates = existing.Spec.VolumeClaimTemplates
 		desired.Spec.Replicas = existing.Spec.Replicas
 	}
-	// A BlueGreen pool starts with OnDelete. RollingUpdate uses the API
-	// default at creation and the independently guarded partition thereafter.
-	if desired.Spec.UpdateStrategy.Type == appsv1.OnDeleteStatefulSetStrategyType {
-		return desired, nil
-	}
+	// Kubernetes supplies the creation default. Activation owns the partition.
 	fields, err := runtime.DefaultUnstructuredConverter.ToUnstructured(desired)
 	if err != nil {
 		return nil, fmt.Errorf("encode StatefulSet publication: %w", err)

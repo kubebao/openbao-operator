@@ -56,12 +56,8 @@ func TestReleaseApprovals(t *testing.T) {
 		}
 		contents, err := os.ReadFile(filepath.Join(dir, name))
 		require.NoError(t, err)
-		for _, strategy := range []openbaov1alpha1.UpdateStrategyType{
-			openbaov1alpha1.UpdateStrategyRollingUpdate, openbaov1alpha1.UpdateStrategyBlueGreen,
-		} {
-			cluster.Spec.Upgrade = &openbaov1alpha1.UpgradeConfig{Strategy: strategy}
-			require.Equal(t, configbuilder.OperatorPolicyApproval(cluster), string(contents),
-				"release artifact must match bootstrap approval for either strategy")
-		}
+		cluster.Spec.Upgrade = &openbaov1alpha1.UpgradeConfig{Strategy: openbaov1alpha1.UpdateStrategyRollingUpdate}
+		require.Equal(t, configbuilder.OperatorPolicyApproval(cluster), string(contents),
+			"release artifact must match rolling upgrade approval")
 	}
 }

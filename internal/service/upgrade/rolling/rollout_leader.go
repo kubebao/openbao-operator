@@ -16,7 +16,6 @@ import (
 	"github.com/kubebao/openbao-operator/internal/platform/logging"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceapply"
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
-	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade/core"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade/raftops"
@@ -120,8 +119,7 @@ func (m *Manager) startStepDown(
 		})
 		return nil
 	}
-	_, err = jobs.Ensure(ctx, logger, cluster, upgrade.ExecutorActionRollingStepDownLeader, upgrade.RollingStepDownRunID(cluster, podName),
-		portworkload.StableVoterRevision(cluster), "", beforeCreate)
+	_, err = jobs.Ensure(ctx, logger, cluster, upgrade.RollingStepDownRunID(cluster, podName), beforeCreate)
 	if err != nil {
 		return false, fmt.Errorf("failed to ensure step-down Job: %w", err)
 	}
@@ -196,11 +194,5 @@ func rollingStepDownJobName(cluster *openbaov1alpha1.OpenBaoCluster, podName str
 	if cluster == nil {
 		return ""
 	}
-	return upgrade.ExecutorJobName(
-		cluster.Name,
-		upgrade.ExecutorActionRollingStepDownLeader,
-		upgrade.RollingStepDownRunID(cluster, podName),
-		portworkload.StableVoterRevision(cluster),
-		"",
-	)
+	return upgrade.ExecutorJobName(cluster, upgrade.RollingStepDownRunID(cluster, podName))
 }

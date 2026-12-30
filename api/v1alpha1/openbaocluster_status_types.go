@@ -243,62 +243,9 @@ type BlueGreenValidationHookStatus struct {
 	TerminalObservedAt *metav1.Time `json:"terminalObservedAt,omitempty"`
 }
 
-// BlueGreenCommitment records the installation and protection requirements
-// accepted for one upgrade. An operator restart must not weaken them.
-type BlueGreenCommitment struct {
-	// BlueUID identifies the source StatefulSet.
-	BlueUID types.UID `json:"blueUID"`
-	// GreenUID identifies the admitted candidate StatefulSet.
-	// +optional
-	GreenUID types.UID `json:"greenUID,omitempty"`
-	// TargetHash binds the target workload to this attempt.
-	TargetHash string `json:"targetHash"`
-	// GreenTemplateHash fixes the stored Green template at first adoption.
-	// +optional
-	GreenTemplateHash string `json:"greenTemplateHash,omitempty"`
-	// GreenControllerRevision identifies the candidate that completed validation.
-	// +optional
-	GreenControllerRevision string `json:"greenControllerRevision,omitempty"`
-	// SyncBinding identifies the candidate that the synchronization Job checks.
-	// +optional
-	SyncBinding string `json:"syncBinding,omitempty"`
-	// BluePeersRemoved records successful peer removal before cleanup deletes Blue.
-	// +optional
-	BluePeersRemoved bool `json:"bluePeersRemoved,omitempty"`
-	// HookSpecHash identifies the accepted validation requirements.
-	// +optional
-	HookSpecHash string `json:"hookSpecHash,omitempty"`
-	// MinSyncDuration is the shortest accepted synchronization interval.
-	// +optional
-	MinSyncDuration string `json:"minSyncDuration,omitempty"`
-	// SnapshotRequired records whether the attempt needs a backup before it can proceed.
-	SnapshotRequired bool `json:"snapshotRequired"`
-	// RollbackOnJobFailure permits automatic rollback after repeated Job failures.
-	RollbackOnJobFailure bool `json:"rollbackOnJobFailure"`
-	// RollbackOnValidationFailure permits automatic rollback after failed validation.
-	RollbackOnValidationFailure bool `json:"rollbackOnValidationFailure"`
-	// MaxJobFailures limits consecutive executor failures.
-	MaxJobFailures int32 `json:"maxJobFailures"`
-	// Promotion records the current decision and its validation evidence.
-	// +optional
-	Promotion *BlueGreenPromotion `json:"promotion,omitempty"`
-}
-
-// BlueGreenPromotion binds one offer to the candidate that the operator validated.
-type BlueGreenPromotion struct {
-	// ID identifies this opportunity to approve a promotion.
-	ID string `json:"id"`
-	// Binding identifies the attempt, candidate and checks that support this offer.
-	Binding string `json:"binding"`
-	// Accepted records that the operator accepted the matching answer.
-	Accepted bool `json:"accepted"`
-}
-
-// BlueGreenStatus tracks the lifecycle of the "Green" revision during blue/green upgrades.
+// BlueGreenStatus preserves the last handoff from an earlier operator.
+// A completed switch can retain an idle record that identifies the serving voters.
 type BlueGreenStatus struct {
-	// Commitment identifies the accepted attempt. Older attempts can lack this record.
-	// +optional
-	Commitment *BlueGreenCommitment `json:"commitment,omitempty"`
 	// Phase is the current phase of the blue/green upgrade.
 	Phase BlueGreenPhase `json:"phase,omitempty"`
 	// OperationID identifies the current blue/green upgrade attempt.
@@ -597,7 +544,8 @@ type OpenBaoClusterStatus struct {
 	// +optional
 	// +kubebuilder:validation:Nullable
 	Restore *ClusterRestoreStatus `json:"restore,omitempty"`
-	// BlueGreen tracks the state of blue/green upgrades (if enabled).
+	// BlueGreen preserves the previous operator’s voter identity. A switch to
+	// RollingUpdate must finish on a compatible operator before an upgrade.
 	// +optional
 	// +kubebuilder:validation:Nullable
 	BlueGreen *BlueGreenStatus `json:"blueGreen,omitempty"`

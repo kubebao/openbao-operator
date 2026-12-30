@@ -211,7 +211,7 @@ func TestRollingCheckpointWrites(t *testing.T) {
 				if !changed {
 					changed = true
 					return testAdminOpsMutator(live)(ctx, cluster.DeepCopy(), func(current *api.OpenBaoCluster) error {
-						upgrade.MarkRetryRequestHandled(&current.Status, "retry-b")
+						require.NoError(t, upgrade.RecordRetry(current.Status.UpgradeRequests, &current.Status, "retry-b"))
 						return nil
 					}, adminops.RespectOwnership)
 				}

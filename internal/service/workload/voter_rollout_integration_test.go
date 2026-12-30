@@ -37,7 +37,6 @@ func TestVoterTemplateRolloutRealAPI(t *testing.T) {
 	ctx, logger := t.Context(), logr.Discard()
 	require.NoError(t, live.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "voter-rollout"}}))
 	require.NoError(t, live.Create(ctx, &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Name: "default", Namespace: "voter-rollout"}}))
-	t.Run("green-template", func(t *testing.T) { testGreenTemplate(t, live) })
 	t.Run("adopt-installed-pool", func(t *testing.T) { testAdoptInstalledPool(t, live, "existing") })
 	t.Run("adopt-joined-pool", func(t *testing.T) { testAdoptInstalledPool(t, live, "joined") })
 	t.Run("adopt-reader", func(t *testing.T) { testAdoptInstalledPool(t, live, "reader") })
@@ -45,9 +44,9 @@ func TestVoterTemplateRolloutRealAPI(t *testing.T) {
 	t.Run("separate-growth-upgrade", func(t *testing.T) { testSeparateGrowth(t, live, 3, true) })
 	t.Run("single-growth-upgrade", func(t *testing.T) { testSeparateGrowth(t, live, 1, true) })
 	for _, n := range []int32{1, 3} {
-		for _, converted := range []bool{false, true} {
+		for _, pinned := range []bool{false, true} {
 			for _, target := range []string{requestedVoterVersion, "v" + previousVoterVersion} {
-				t.Run(fmt.Sprintf("growth-after-promotion-%d-converted-%t-%s", n, converted, target), func(t *testing.T) { testGrowthAfterPromotion(t, live, n, converted, target) })
+				t.Run(fmt.Sprintf("growth-after-promotion-%d-pinned-%t-%s", n, pinned, target), func(t *testing.T) { testGrowthAfterPromotion(t, live, n, pinned, target) })
 			}
 		}
 	}
@@ -57,16 +56,16 @@ func TestVoterTemplateRolloutRealAPI(t *testing.T) {
 		for _, tc := range []singleVoterHandoffCase{
 			{name: "withdrawn", current: requestedVoterVersion, requested: requestedVoterVersion},
 			{name: "digest-only", current: requestedVoterVersion, requested: requestedVoterVersion, changeImage: true},
-			{name: "digest-before-conversion", current: requestedVoterVersion, requested: requestedVoterVersion, changeImage: true, onDelete: true},
+
 			{name: "add-prefix", current: requestedVoterVersion, requested: "v" + requestedVoterVersion},
 			{name: "drop-prefix", current: "v" + requestedVoterVersion, requested: requestedVoterVersion},
 			{name: "changed-image", current: requestedVoterVersion, requested: "v" + requestedVoterVersion, changeImage: true},
 			{name: "published-image", current: requestedVoterVersion, requested: "v" + requestedVoterVersion, changeImage: true, published: true},
 			{name: "reverted-image", current: requestedVoterVersion, requested: "v" + requestedVoterVersion, published: true},
-			{name: "before-conversion", current: "v" + requestedVoterVersion, requested: requestedVoterVersion, onDelete: true},
-			{name: "both-changes", current: "v" + requestedVoterVersion, requested: requestedVoterVersion, onDelete: true, changeImage: true},
+
+			{name: "both-changes", current: "v" + requestedVoterVersion, requested: requestedVoterVersion, revisioned: true, changeImage: true},
 			{name: "withdraw-image", current: requestedVoterVersion, requested: "v" + requestedVoterVersion, changeImage: true, withdrawImage: true},
-			{name: "converted-withdraw-prefix", current: requestedVoterVersion, requested: "v" + requestedVoterVersion, changeImage: true, withdrawPrefix: true, onDelete: true, settled: true},
+			{name: "settled-withdraw-prefix", current: requestedVoterVersion, requested: "v" + requestedVoterVersion, changeImage: true, withdrawPrefix: true, revisioned: true, settled: true},
 			{name: "withdraw-prefix", current: requestedVoterVersion, requested: "v" + requestedVoterVersion, changeImage: true, withdrawPrefix: true},
 			{name: "rolling", current: requestedVoterVersion, requested: "v" + requestedVoterVersion, rolling: true, changeImage: true},
 			{name: "rolling-withdraw-prefix", current: requestedVoterVersion, requested: "v" + requestedVoterVersion, rolling: true, changeImage: true, withdrawPrefix: true},
@@ -196,9 +195,9 @@ func TestVoterTemplateRolloutRealAPI(t *testing.T) {
 }
 
 type singleVoterHandoffCase struct {
-	name, current, requested                        string
-	onDelete, changeImage, withdrawImage, published bool
-	withdrawPrefix, rolling, settled                bool
+	name, current, requested                          string
+	revisioned, changeImage, withdrawImage, published bool
+	withdrawPrefix, rolling, settled                  bool
 }
 
 func testSingleVoterHandoff(t *testing.T, live client.WithWatch, tc singleVoterHandoffCase) {
@@ -217,11 +216,12 @@ func testSingleVoterHandoff(t *testing.T, live client.WithWatch, tc singleVoterH
 	cluster.Status.Initialized = true
 	cluster.Status.CurrentVersion = cluster.Spec.Version
 	if !tc.rolling {
-		cluster.Status.AcceptedUpgradeStrategy = openbaov1alpha1.UpdateStrategyBlueGreen
+		cluster.Status.AcceptedUpgradeStrategy = openbaov1alpha1.UpdateStrategyRollingUpdate
 		cluster.Status.BlueGreen = &openbaov1alpha1.BlueGreenStatus{Phase: openbaov1alpha1.PhaseIdle, BlueControllerRevision: "old"}
-		if tc.onDelete {
+		if tc.revisioned {
 			cluster.Status.BlueGreen.BlueRevision = "promoted"
 		}
+		cluster.Status.SetServingVoters(&openbaov1alpha1.VoterPoolIdentity{Revision: cluster.Status.BlueGreen.BlueRevision, ControllerRevision: "old"})
 	}
 	spec := StatefulSetSpec{Name: portworkload.StableVoterStatefulSetName(cluster), Revision: portworkload.StableVoterRevision(cluster),
 		Pool: constants.LabelValueOpenBaoWorkloadPoolVoter, Replicas: 1}
@@ -253,20 +253,19 @@ func testSingleVoterHandoff(t *testing.T, live client.WithWatch, tc singleVoterH
 		cluster.Spec.Probes = &openbaov1alpha1.ProbeConfig{Startup: &openbaov1alpha1.StartupProbeConfig{FailureThreshold: 62}}
 		cluster.Generation++
 		publish(rolloutNewRevision)
-	}
-	if !tc.rolling {
-		require.Equal(t, appsv1.OnDeleteStatefulSetStrategyType, sts.Spec.UpdateStrategy.Type)
-		cluster.Status.AcceptedUpgradeStrategy = openbaov1alpha1.UpdateStrategyRollingUpdate
-		cluster.Generation++
-	}
-	if !tc.rolling && !tc.onDelete {
+		// The previous controller has already converted this workload to RollingUpdate.
+		// Seed the full partition it leaves on a divergent template.
+		held := portworkload.WithPartition(sts, 1)
+		require.NoError(t, live.Update(ctx, held))
+		held.Status.ObservedGeneration = held.Generation
+		require.NoError(t, live.Status().Update(ctx, held))
 		for range 2 {
 			publish(rolloutNewRevision)
 			require.EqualValues(t, 1, portworkload.VoterPartition(sts))
 			_, err := NewManager(live, testScheme, "").ReconcileVoterRollout(ctx, logger, cluster)
 			require.NoError(t, err)
 			require.NoError(t, live.Get(ctx, key, sts))
-			require.EqualValues(t, 1, portworkload.VoterPartition(sts), "a strategy transition must retain the only voter")
+			require.EqualValues(t, 1, portworkload.VoterPartition(sts), "replaying a verified handoff must retain the only voter")
 		}
 	}
 	if tc.current == tc.requested && !tc.changeImage {
@@ -308,8 +307,8 @@ func testSingleVoterHandoff(t *testing.T, live client.WithWatch, tc singleVoterH
 			partition = 3
 		}
 	}
-	if !tc.rolling || tc.published {
-		// Verify the original voter before changing either the strategy or the replica count.
+	if retained || tc.published {
+		// Verify the original voter before changing the replica count.
 		before := sts.ResourceVersion
 		unavailable := interceptor.NewClient(live, interceptor.Funcs{Get: func(
 			ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption,
@@ -519,48 +518,34 @@ func createRetainedVoter(t *testing.T, live client.WithWatch, sts *appsv1.Statef
 		pod.Spec.Volumes = append(pod.Spec.Volumes, corev1.Volume{Name: claim.Name, VolumeSource: corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: claim.Name + "-" + pod.Name}}})
 	}
 	require.NoError(t, live.Create(t.Context(), pod))
+	pod.Status.Phase = corev1.PodRunning
 	pod.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue, LastTransitionTime: metav1.Now()}}
 	require.NoError(t, live.Status().Update(t.Context(), pod))
 }
 
 // A promoted voter can still mount a configuration that joins the
 // retired Blue pool as a non-voter. Never create an ordinal from it.
-func testGrowthAfterPromotion(t *testing.T, live client.WithWatch, n int32, converted bool, target string) {
+func testGrowthAfterPromotion(t *testing.T, live client.WithWatch, n int32, pinned bool, target string) {
 	t.Helper()
 	ctx := t.Context()
-	c := newMinimalCluster(fmt.Sprintf("promoted-%d-%t-%s", n, converted, strings.ReplaceAll(target, ".", "-")), "voter-rollout")
+	c := newMinimalCluster(fmt.Sprintf("promoted-%d-%t-%s", n, pinned, strings.ReplaceAll(target, ".", "-")), "voter-rollout")
 	c.Spec.Replicas, c.Generation, c.Spec.TLS.Enabled = n, 1, false
 	c.Spec.Version, c.Spec.Image = previousVoterVersion, "openbao/openbao:"+previousVoterVersion
-	c.Status.Initialized, c.Status.CurrentVersion = true, c.Spec.Version
-	c.Status.BlueGreen = &openbaov1alpha1.BlueGreenStatus{BlueRevision: "green", Phase: openbaov1alpha1.PhaseIdle}
-	c.Status.AcceptedUpgradeStrategy = openbaov1alpha1.UpdateStrategyBlueGreen
-	spec := StatefulSetSpec{Name: portworkload.StableVoterStatefulSetName(c), Revision: "green", Pool: constants.LabelValueOpenBaoWorkloadPoolVoter, Replicas: n}
-	seedVotersWithContent(t, live, c, spec.Name, n, "", "retry_join_as_non_voter = true")
-	key := client.ObjectKey{Namespace: c.Namespace, Name: spec.Name}
-	sts := &appsv1.StatefulSet{}
+	spec := StatefulSetSpec{Name: c.Name + "-green", Revision: "green", Pool: constants.LabelValueOpenBaoWorkloadPoolVoter, Replicas: n}
+	sts := seedPromotedVoterHandoff(t, live, c, spec)
+	key := client.ObjectKeyFromObject(sts)
+	if pinned {
+		c.Status.BlueGreen.BlueControllerRevision = sts.Status.CurrentRevision
+		c.Status.SetServingVoters(&openbaov1alpha1.VoterPoolIdentity{Revision: spec.Revision, ControllerRevision: sts.Status.CurrentRevision})
+	}
 	publish := func(content, revision string) {
 		t.Helper()
 		require.NoError(t, NewManager(live, testScheme, "").EnsureStatefulSet(ctx, logr.Discard(), c, content, spec))
 		require.NoError(t, live.Get(ctx, key, sts))
 		require.Equal(t, n, *sts.Spec.Replicas)
 		sts.Status = appsv1.StatefulSetStatus{ObservedGeneration: sts.Generation, Replicas: n, CurrentReplicas: n, ReadyReplicas: n, CurrentRevision: "joining", UpdateRevision: revision}
-		if revision == "joining" {
-			sts.Status.UpdatedReplicas = n
-		}
+
 		require.NoError(t, live.Status().Update(ctx, sts))
-	}
-	publish("retry_join_as_non_voter = true", "joining")
-	for i := range n {
-		createRetainedVoter(t, live, sts, i)
-	}
-	publish("normal voter discovery", "serving")
-	require.Equal(t, appsv1.OnDeleteStatefulSetStrategyType, sts.Spec.UpdateStrategy.Type)
-	c.Status.AcceptedUpgradeStrategy = openbaov1alpha1.UpdateStrategyRollingUpdate
-	c.Generation++
-	if converted {
-		c.Status.BlueGreen.BlueControllerRevision = sts.Status.CurrentRevision
-		publish("normal voter discovery", "serving")
-		require.Equal(t, n, portworkload.VoterPartition(sts))
 	}
 	c.Spec.Version, c.Spec.Image = target, "openbao/openbao:"+target
 	c.Spec.Replicas = n + 2
@@ -604,7 +589,7 @@ func testGrowthAfterPromotion(t *testing.T, live client.WithWatch, n int32, conv
 		_, ok = m.ObserveVoterUpgrade(c, sts)
 		require.True(t, ok, "recover the exact frozen publication while the promoted voters cannot grow")
 	}
-	if converted {
+	if pinned {
 		// A later upgrade uses the same StatefulSet but no longer
 		// depends on the retired pool for discovery.
 		sts.Status.CurrentRevision = "ordinary-serving"
@@ -626,6 +611,7 @@ func testRetargetDuringScaleDown(t *testing.T, live client.WithWatch) {
 	cluster.Status.CurrentVersion, cluster.Status.Initialized = cluster.Spec.Version, true
 	cluster.Status.AcceptedUpgradeStrategy = openbaov1alpha1.UpdateStrategyRollingUpdate
 	cluster.Status.BlueGreen = &openbaov1alpha1.BlueGreenStatus{Phase: openbaov1alpha1.PhaseIdle, BlueControllerRevision: "old"}
+	cluster.Status.SetServingVoters(&openbaov1alpha1.VoterPoolIdentity{ControllerRevision: "old"})
 	spec := StatefulSetSpec{Name: cluster.Name, Pool: constants.LabelValueOpenBaoWorkloadPoolVoter, Replicas: 5}
 	seedVoterClaims(t, live, cluster, spec.Name, spec.Replicas)
 	key := client.ObjectKeyFromObject(cluster)
@@ -821,6 +807,7 @@ func testSingleVoterScaleUp(t *testing.T, live client.WithWatch) {
 			if tt.history {
 				cluster.Status.AcceptedUpgradeStrategy = openbaov1alpha1.UpdateStrategyRollingUpdate
 				cluster.Status.BlueGreen = &openbaov1alpha1.BlueGreenStatus{Phase: openbaov1alpha1.PhaseIdle, BlueControllerRevision: "old"}
+				cluster.Status.SetServingVoters(&openbaov1alpha1.VoterPoolIdentity{ControllerRevision: "old"})
 				sts.Status = appsv1.StatefulSetStatus{ObservedGeneration: sts.Generation, Replicas: 1, ReadyReplicas: 1,
 					CurrentRevision: "old", CurrentReplicas: 1, UpdateRevision: "old", UpdatedReplicas: 1}
 				require.NoError(t, live.Status().Update(ctx, sts))

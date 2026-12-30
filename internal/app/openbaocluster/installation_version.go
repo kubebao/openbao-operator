@@ -3,6 +3,7 @@ package openbaocluster
 import (
 	"context"
 	"fmt"
+	"reflect"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -16,13 +17,15 @@ import (
 	"github.com/kubebao/openbao-operator/internal/port/adminops"
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
-	"github.com/kubebao/openbao-operator/internal/service/upgrade"
 	"github.com/kubebao/openbao-operator/internal/service/workload"
 )
 
 // RegisterVersion establishes the first baseline and consumes legacy
 // publications. A running upgrade owns its target through completion.
 func (a *Applications) RegisterVersion(ctx context.Context, cluster *api.OpenBaoCluster) (bool, error) {
+	if err := portworkload.RequireRollingUpdate(cluster); err != nil {
+		return false, err
+	}
 	if !needsRegistration(cluster) {
 		return false, nil
 	}
@@ -36,62 +39,69 @@ func (a *Applications) RegisterVersion(ctx context.Context, cluster *api.OpenBao
 	if !a.mayNeedVersionChange(ctx, cluster) {
 		return false, nil
 	}
-	target := cluster.DeepCopy()
-	sts, observed, err := registrationEvidence(ctx, reader, target)
+	sts, observed, err := registrationEvidence(ctx, reader, cluster)
 	if err != nil || sts == nil {
 		return false, err
 	}
-	version := registrationVersion(target, sts, observed)
-	if version == "" || version == cluster.Status.CurrentVersion {
+	version := registrationVersion(cluster, sts, observed)
+	if version == "" || (version == cluster.Status.CurrentVersion && cluster.Status.ServingVoters() != nil && cluster.Status.AcceptedUpgradeStrategy != "") {
 		return false, nil
 	}
-	return true, a.writeVersion(ctx, reader, cluster, version, target.Status.BlueGreen)
+	return true, a.writeVersion(ctx, reader, cluster, version)
 }
 
-// Initialization can finish before the first upgrade reconciliation records
-// the bootstrap revision. Recover it on the private registration copy so the
-// version and revision come from one publication and reach status together.
-func registrationPublication(ctx context.Context, reader client.Reader, target *api.OpenBaoCluster) (*appsv1.StatefulSet, error) {
-	if set, err := upgrade.AdoptLegacyBlue(ctx, reader, target); set != nil || err != nil {
-		return set, err
+// A revisioned name can only come from the previous controller's completed
+// handoff. Never infer it from the image or the sole remaining StatefulSet.
+func registrationPublication(ctx context.Context, reader client.Reader, c *api.OpenBaoCluster) (*appsv1.StatefulSet, error) {
+	if c.Status.ServingVoters() != nil {
+		return voterPublication(ctx, reader, c)
 	}
-	if target.Status.ServingVoters() == nil && target.Status.CurrentVersion == "" && target.Status.BlueGreen == nil && target.Status.AcceptedUpgradeStrategy != api.UpdateStrategyRollingUpdate {
-		sts, blue, err := workload.InitialVoterPublication(ctx, reader, target)
-		target.Status.BlueGreen = blue
-		return sts, err
+	if c.Status.BlueGreen != nil {
+		return workload.CheckRollingHandoff(ctx, reader, c)
 	}
-	return voterPublication(ctx, reader, target)
+	set, err := resourceownership.DiscoverVoters(ctx, reader, c)
+	if err != nil || set == nil {
+		return nil, err
+	}
+	if set.Name != c.Name || set.Spec.UpdateStrategy.Type != appsv1.RollingUpdateStatefulSetStrategyType {
+		return nil, fmt.Errorf("cannot adopt voter StatefulSet %s without a completed RollingUpdate handoff", set.Name)
+	}
+	return set, nil
 }
 
 // The cache may postpone a spelling correction. Confirm each change
 // against a direct read before writing it.
 func (a *Applications) mayNeedVersionChange(ctx context.Context, cluster *api.OpenBaoCluster) bool {
-	if cluster.Status.CurrentVersion == "" || portworkload.EffectiveStrategy(cluster) != api.UpdateStrategyRollingUpdate {
+	if cluster.Status.CurrentVersion == "" || cluster.Status.ServingVoters() == nil || cluster.Status.AcceptedUpgradeStrategy == "" {
 		return true
 	}
 	sts, err := voterPublication(ctx, a.config.Client, cluster)
 	return err != nil || portworkload.SettledVoterVersion(cluster, sts, cluster.Status.CurrentVersion) != cluster.Status.CurrentVersion
 }
 
-func (a *Applications) writeVersion(ctx context.Context, reader client.Reader, cluster *api.OpenBaoCluster, version string, blue *api.BlueGreenStatus) error {
+func (a *Applications) writeVersion(ctx context.Context, reader client.Reader, cluster *api.OpenBaoCluster, version string) error {
 	err := adminopsstatus.MutateWithReader(ctx, reader, a.config.Client, cluster, func(live *api.OpenBaoCluster) error {
 		if live.Generation != cluster.Generation || live.DeletionTimestamp != nil || live.Spec.Paused ||
 			live.Annotations[constants.AnnotationRestoreHold] != "" || live.Status.CurrentVersion != cluster.Status.CurrentVersion ||
-			!needsRegistration(live) || !upgrade.SameStrategyState(&live.Status, &cluster.Status) {
+			!needsRegistration(live) || portworkload.RequireRollingUpdate(live) != nil ||
+			live.Status.AcceptedUpgradeStrategy != cluster.Status.AcceptedUpgradeStrategy ||
+			!reflect.DeepEqual(live.Status.ServingVoters(), cluster.Status.ServingVoters()) ||
+			!reflect.DeepEqual(live.Status.BlueGreen, cluster.Status.BlueGreen) ||
+			(live.Status.BlueGreen != nil && live.Status.ServingVoters() == nil && live.ResourceVersion != cluster.ResourceVersion) {
 			return fmt.Errorf("installation changed before version registration")
 		}
 		live.Status.CurrentVersion = version
-		live.Status.BlueGreen = blue
+		live.Status.AcceptedUpgradeStrategy = api.UpdateStrategyRollingUpdate
 		if live.Status.ServingVoters() == nil {
 			pool := portworkload.ServingVoterPool(&live.Status)
 			live.Status.SetServingVoters(&pool)
 		}
 		return nil
-	}, adminops.ForceOwnershipOnConflict)
+	}, adminops.PatchUpgradeCheckpoint)
 	if err != nil {
 		return fmt.Errorf("register installation version: %w", err)
 	}
-	if cluster.Status.CurrentVersion != version {
+	if cluster.Status.CurrentVersion != version || cluster.Status.ServingVoters() == nil || cluster.Status.AcceptedUpgradeStrategy != api.UpdateStrategyRollingUpdate {
 		return fmt.Errorf("version registration changed before read-back")
 	}
 	return nil
@@ -104,17 +114,7 @@ func awaitingVersion(cluster *api.OpenBaoCluster) bool {
 }
 
 func needsRegistration(cluster *api.OpenBaoCluster) bool {
-	if cluster == nil || !cluster.Status.Initialized || cluster.Status.Upgrade != nil {
-		return false
-	}
-	if bg := cluster.Status.BlueGreen; bg != nil && bg.Phase != "" && bg.Phase != api.PhaseIdle {
-		return false
-	}
-	if portworkload.EffectiveStrategy(cluster) == api.UpdateStrategyRollingUpdate {
-		return true
-	}
-	target := upgrade.BlueGreenCompletionVersion(cluster)
-	return cluster.Status.CurrentVersion == "" || (target != "" && target != cluster.Status.CurrentVersion)
+	return cluster != nil && cluster.Status.Initialized && cluster.Status.Upgrade == nil
 }
 
 func voterPublication(ctx context.Context, reader client.Reader, cluster *api.OpenBaoCluster) (*appsv1.StatefulSet, error) {
@@ -131,7 +131,7 @@ func voterPublication(ctx context.Context, reader client.Reader, cluster *api.Op
 
 func registrationEvidence(ctx context.Context, reader client.Reader, cluster *api.OpenBaoCluster) (*appsv1.StatefulSet, string, error) {
 	sts, err := registrationPublication(ctx, reader, cluster)
-	if err != nil || sts == nil || (cluster.Status.CurrentVersion != "" && portworkload.EffectiveStrategy(cluster) == api.UpdateStrategyRollingUpdate) {
+	if err != nil || sts == nil || cluster.Status.CurrentVersion != "" {
 		return sts, "", err
 	}
 	key := client.ObjectKey{Namespace: cluster.Namespace, Name: portworkload.StableVoterPodName(cluster, 0)}
@@ -147,17 +147,8 @@ func registrationEvidence(ctx context.Context, reader client.Reader, cluster *ap
 
 func registrationVersion(cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet, observed string) string {
 	current := cluster.Status.CurrentVersion
-	if target := upgrade.BlueGreenCompletionVersion(cluster); target != "" {
-		if observed == "" || portopenbao.MatchesVersionLabel(observed, target) {
-			return target
-		}
-		return current
-	}
 	if current != "" {
-		if portworkload.EffectiveStrategy(cluster) == api.UpdateStrategyRollingUpdate {
-			return portworkload.SettledVoterVersion(cluster, sts, current)
-		}
-		return current
+		return portworkload.SettledVoterVersion(cluster, sts, current)
 	}
 	return initialVersion(cluster, sts, observed)
 }

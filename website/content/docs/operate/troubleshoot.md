@@ -3,12 +3,14 @@ title: Troubleshoot a cluster
 description: Use conditions, events, workloads, and dependency checks to isolate an OpenBao failure before recovery.
 weight: 30
 verifiedBy:
+  - internal/port/workload/upgrade_compatibility.go
+  - internal/service/workload/handoff.go
   - api/v1alpha1/openbaocluster_types.go
-  - internal/controller/openbaocluster/status_condition_builders.go
-  - internal/controller/openbaocluster/status_tls.go
-  - internal/controller/openbaocluster/status_api_server_network.go
-  - internal/controller/openbaocluster/status_gateway_integration.go
-  - internal/controller/openbaocluster/status_acme_integration.go
+  - internal/app/openbaocluster/statusops/condition_builders.go
+  - internal/app/openbaocluster/prerequisite_status.go
+  - internal/app/openbaocluster/api_server_network.go
+  - internal/app/openbaocluster/gateway_integration.go
+  - internal/app/openbaocluster/acme_integration.go
   - internal/service/networking
   - internal/service/workload/configuration.go
   - internal/service/workload/voter_scale_down.go
@@ -57,7 +59,7 @@ finished, see [OpenBaoCluster status](../../reference/status-and-events/#openbao
 | `NodeSecurityCapabilityMismatch=True` | Requested AppArmor or other node hardening is unavailable on scheduled nodes |
 | `OpenBaoSealed=True` | [Recover a sealed cluster](../recover-sealed/) |
 | `OpenBaoLeader=False` or no active leader | [Recover from no leader](../recover-no-leader/) |
-| `Degraded=True` with break glass | [Recover a failed rollback](../recover-failed-rollback/) |
+| The operator cannot verify the previous switch to `RollingUpdate` | [Check the live installation](../upgrade-operator/#check-the-live-installation). If a legacy rollback failed, [resolve it on the compatible operator](../recover-failed-rollback/). |
 
 Observed `OpenBaoInitialized`, `OpenBaoSealed`, and `OpenBaoLeader` conditions come from OpenBao service-registration
 labels on Pods. Confirm critical incidents with `bao status` from a reachable Pod.
@@ -115,8 +117,8 @@ edit and reduce its size before retrying. Do not remove earlier keys to make roo
 
 ## Escalate deliberately
 
-Move to recovery when you have identified a seal dependency, leadership failure, failed rollback, or need for
-snapshot restore. Do not use restore as a generic diagnostic action: it overwrites current OpenBao state.
+Move to recovery when you have identified a seal dependency, leadership failure, or need for a snapshot restore.
+Avoid using restore as a diagnostic step. It overwrites current OpenBao state.
 
 If you need to stop operator changes while preserving evidence, use a bounded [cluster pause](../maintenance/). A pause
 does not stop Kubernetes controllers or prove the workload is healthy.

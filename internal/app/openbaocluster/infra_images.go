@@ -7,14 +7,12 @@ import (
 
 	"github.com/go-logr/logr"
 	corev1 "k8s.io/api/core/v1"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	operatorerrors "github.com/kubebao/openbao-operator/internal/platform/errors"
 	portsecurity "github.com/kubebao/openbao-operator/internal/port/security"
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
-	workloadsvc "github.com/kubebao/openbao-operator/internal/service/workload"
 )
 
 type imageVerificationOptions struct {
@@ -104,10 +102,7 @@ func (r *infraReconciler) resolveVerifiedImages(
 	logger logr.Logger,
 	cluster *openbaov1alpha1.OpenBaoCluster,
 ) (resolvedInfraImages, error) {
-	targetImage, err := r.resolveTargetMainImage(ctx, cluster)
-	if err != nil {
-		return resolvedInfraImages{}, err
-	}
+	targetImage := portworkload.RollingInputsFor(cluster).ServerImage()
 
 	verifiedMainImage, err := r.verifyMainImageDigest(ctx, logger, cluster, targetImage)
 	if err != nil {
@@ -136,26 +131,4 @@ func (r *infraReconciler) resolveVerifiedImages(
 		mainImage:  verifiedMainImage,
 		initImage:  verifiedInitImage,
 	}, nil
-}
-
-// resolveTargetMainImage determines the image reference to use for infrastructure reconciliation.
-func (r *infraReconciler) resolveTargetMainImage(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster) (string, error) {
-	targetImage := portworkload.RollingInputsFor(cluster).ServerImage()
-	if portworkload.EffectiveStrategy(cluster) != openbaov1alpha1.UpdateStrategyBlueGreen {
-		return targetImage, nil
-	}
-
-	podReader := client.Reader(r.deps.Kubernetes.Client)
-	if r.deps.Kubernetes.APIReader != nil {
-		podReader = r.deps.Kubernetes.APIReader
-	}
-
-	if err := workloadsvc.EnsureBlueGreenStatus(ctx, podReader, cluster); err != nil {
-		return "", err
-	}
-
-	if cluster.Status.BlueGreen != nil && strings.TrimSpace(cluster.Status.BlueGreen.BlueImage) != "" {
-		return strings.TrimSpace(cluster.Status.BlueGreen.BlueImage), nil
-	}
-	return targetImage, nil
 }

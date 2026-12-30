@@ -18,7 +18,7 @@ import (
 
 // findBootstrapPod matches ordinal zero against the live voter StatefulSet.
 func (m *Manager) findBootstrapPod(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster) (*corev1.Pod, error) {
-	if portworkload.EffectiveStrategy(cluster) == openbaov1alpha1.UpdateStrategyBlueGreen && cluster.Status.BlueGreen == nil {
+	if !portworkload.ServingPoolKnown(cluster) {
 		// Infrastructure selects the stable revision before creating the first
 		// voter. Do not guess its identity while that revision is unknown.
 		return nil, nil

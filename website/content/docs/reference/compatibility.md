@@ -8,7 +8,7 @@ verifiedBy:
   - test/e2e/e2e_versions.go
   - test/e2e/Upgrade_Strategies_test.go
   - test/e2e/backup_restore_test.go
-  - internal/service/upgrade/bluegreen/version_compatibility.go
+  - internal/service/upgrade/version_compatibility.go
 ---
 
 The operator and Helm chart require Kubernetes 1.34 or newer. The tables describe configured validation targets
@@ -60,10 +60,10 @@ provides best-effort support centered on the latest release and does not promise
 {{< callout type="warning" title="OpenBao 2.6 mixed-version limitation" >}}
 OpenBao 2.6 changed its internal request-forwarding gRPC service name. Reproduction with 2.5.5 and 2.6.5 shows that
 older voters cannot forward requests to an upgraded leader. The newer client's fallback does not provide the legacy
-server endpoint that older clients need. Neither RollingUpdate nor BlueGreen provides a qualified crossing from
-pre-2.6 servers to 2.6 or newer. Keep the current server version until a compatible upgrade path is qualified.
-See the [upgrade limitation](../../operate/upgrades/#choose-the-strategy). This does not establish datastore downgrade
-compatibility or qualify a cross-version snapshot restore.
+server endpoint that older clients need. The operator blocks rolling upgrades from pre-2.6 servers to 2.6 or newer.
+Keep the current server version until a compatible upgrade path is qualified.
+See [Check version compatibility](../../operate/upgrades/#check-version-compatibility). These results do not
+establish datastore downgrade compatibility or qualify a cross-version snapshot restore.
 {{< /callout >}}
 
 ## Restore version support
@@ -120,4 +120,5 @@ These local checks cover the stated Kubernetes version, architecture, storage fi
 
 ## Production upgrade rule
 
-Validate the exact Kubernetes distribution, OpenBao version, unseal mechanism, storage, networking, and upgrade strategy in staging before changing production—even when both versions appear in the validated matrix.
+Test the rolling upgrade in staging with the production Kubernetes distribution, OpenBao versions, unseal
+mechanism, storage, and networking, even when both versions appear in the validated matrix.
