@@ -35,12 +35,17 @@ func (m *Manager) recordBlueGreenUpgradeStart(logger logr.Logger, cluster *openb
 	core.InitializeBlueGreenManualPromotion(bg, cluster.Spec.Upgrade)
 	// An idle status retains the last Job as history until the next admission.
 	bg.PreUpgradeSnapshotJobName = ""
-	bg.OperationID = executorOperationIDPrefix + string(uuid.NewUUID())
+	bg.OperationID = upgrade.BlueGreenCommitmentPrefix + string(uuid.NewUUID())
 }
 
 func blueGreenPreUpgradeSnapshotEnabled(cluster *openbaov1alpha1.OpenBaoCluster) bool {
-	return cluster.Spec.Upgrade.PreUpgradeSnapshot ||
-		(cluster.Spec.Upgrade.BlueGreen != nil && cluster.Spec.Upgrade.BlueGreen.PreUpgradeSnapshot)
+	u := cluster.Spec.Upgrade
+	return u != nil && (u.PreUpgradeSnapshot || u.BlueGreen != nil && u.BlueGreen.PreUpgradeSnapshot)
+}
+
+func requiresSnapshot(c *openbaov1alpha1.OpenBaoCluster) bool {
+	commit := c.Status.BlueGreen.Commitment
+	return commit != nil && commit.SnapshotRequired || blueGreenPreUpgradeSnapshotEnabled(c)
 }
 
 // Reserve the operation and its exact Job name in one status write. A
@@ -55,7 +60,7 @@ func (m *Manager) ensureBlueGreenPreUpgradeSnapshotComplete(
 	}
 	wait := requeueAfterOutcome(constants.RequeueShort)
 	if bg.PreUpgradeSnapshotJobName == "" {
-		if !blueGreenPreUpgradeSnapshotEnabled(cluster) {
+		if !requiresSnapshot(cluster) {
 			return phaseOutcome{}, false, nil
 		}
 		bg.PreUpgradeSnapshotJobName = preUpgradeSnapshotJobName(cluster)

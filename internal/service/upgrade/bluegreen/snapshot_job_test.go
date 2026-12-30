@@ -562,7 +562,8 @@ func TestSnapshotBelongsToOneBlueGreenAttempt(t *testing.T) {
 	c.Spec.Upgrade.PreUpgradeSnapshot = true
 	c.Spec.Upgrade.BlueGreen.AutoPromote = false
 	scheme := newBlueGreenTestScheme(t)
-	cli := fake.NewClientBuilder().WithScheme(scheme).Build()
+	blue := executionTestStatefulSet(c, bg.BlueRevision, c.Spec.Replicas, "openbao:2.4.4")
+	cli := fake.NewClientBuilder().WithScheme(scheme).WithObjects(blue).Build()
 	m := &Manager{client: cli, reader: cli, scheme: scheme}
 	// No backup configuration yet. Persist intent before touching prerequisites.
 	outcome, err := m.handlePhaseIdle(t.Context(), testLogger(), c)

@@ -47,6 +47,9 @@ func writeTransition(ctx context.Context, mutate adminops.StatusMutator, origina
 	}
 	return mutate(ctx, cluster, func(obj *openbaov1alpha1.OpenBaoCluster) error {
 		pending := outcome.Acknowledgements
+		if err := checkPromotion(original, cluster, obj, pending); err != nil {
+			return err
+		}
 		if reportChanged {
 			if !sameObservation(obj, original, transitionChanged, outcome.BlueGreen.AwaitingPromotion) {
 				return fmt.Errorf("upgrade observation changed during reconciliation")
@@ -71,8 +74,16 @@ func writeTransition(ctx context.Context, mutate adminops.StatusMutator, origina
 // A promotion hold depends on the sync duration and verification settings
 // in the generation that the workflow observed, even on an executor retry.
 func sameObservation(live, original *openbaov1alpha1.OpenBaoCluster, transitionChanged, awaitingPromotion bool) bool {
-	if awaitingPromotion && live.Generation != original.Generation {
-		return false
+	if awaitingPromotion {
+		if live.Generation != original.Generation {
+			return false
+		}
+		// A status conflict can outlive the reservation even when no new
+		// operation checkpoint accompanies this observation.
+		if !transitionChanged && currentOffer(original.Status.BlueGreen) != nil &&
+			checkGreenAuthority(original, original, live) != nil {
+			return false
+		}
 	}
 	return reflect.DeepEqual(live.Status.Operations, original.Status.Operations) &&
 		live.Status.CurrentVersion == original.Status.CurrentVersion &&

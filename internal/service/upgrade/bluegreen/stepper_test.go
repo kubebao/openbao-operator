@@ -47,7 +47,7 @@ func TestExecutorRunID(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := executorRunID(tt.autoRollback, tt.jobFailureCount); got != tt.expectedExecutor {
+			if got := executorRunID(tt.autoRollback, &openbaov1alpha1.BlueGreenStatus{JobFailureCount: tt.jobFailureCount}); got != tt.expectedExecutor {
 				t.Fatalf("executorRunID() = %q, expected %q", got, tt.expectedExecutor)
 			}
 		})

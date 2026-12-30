@@ -37,6 +37,11 @@ func (m *Manager) ensurePreUpgradeSnapshotJob(
 		)
 	}
 
+	if cluster.Status.BlueGreen != nil && cluster.Status.BlueGreen.Commitment != nil {
+		if err := m.checkLiveExecution(ctx, cluster); err != nil {
+			return nil, err
+		}
+	}
 	// Image defaults to constants.DefaultBackupImage() when not specified
 	if err := snapshothelpers.EnsureRuntime(ctx, m.backupRuntime, cluster); err != nil {
 		return nil, err

@@ -29,7 +29,7 @@ func (m *Manager) ensureGreenReadyForBlueDemotion(
 		return nil, fmt.Errorf("green revision is empty in DemotingBlue phase")
 	}
 
-	greenPods, err := m.getPodsByRevision(ctx, cluster, greenRevision)
+	greenPods, _, err := m.greenVoters(ctx, cluster)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get Green pods: %w", err)
 	}
@@ -52,11 +52,14 @@ func (m *Manager) waitForGreenLeaderAfterBlueDemotion(
 	logger logr.Logger,
 	cluster *openbaov1alpha1.OpenBaoCluster,
 ) (phaseOutcome, bool, error) {
-	greenPods, err := m.getPodsByRevision(ctx, cluster, cluster.Status.BlueGreen.GreenRevision)
+	greenPods, _, err := m.greenVoters(ctx, cluster)
 	if err != nil {
 		return phaseOutcome{}, true, fmt.Errorf("failed to get Green pods after demotion: %w", err)
 	}
 
+	if len(greenPods) == 0 {
+		return requeueAfterOutcome(constants.RequeueShort), true, nil
+	}
 	leaderPod, source, ok := m.clusterOps.FindLeaderPod(ctx, logger, cluster, greenPods)
 	if !ok {
 		logger.Info("Green leader not yet elected after demotion, waiting...")
@@ -77,7 +80,7 @@ func (m *Manager) ensureGreenReadyForBlueCleanup(
 		return phaseOutcome{}, true, fmt.Errorf("green revision is empty in Cleanup phase")
 	}
 
-	greenPods, err := m.getPodsByRevision(ctx, cluster, greenRevision)
+	greenPods, _, err := m.greenVoters(ctx, cluster)
 	if err != nil {
 		return phaseOutcome{}, true, fmt.Errorf("failed to get Green pods: %w", err)
 	}
@@ -121,12 +124,8 @@ func (m *Manager) ensureBlueStatefulSetDeleted(
 	if blueStatefulSetName == resourceidentity.ReadReplicaStatefulSetName(cluster) {
 		return phaseOutcome{}, true, fmt.Errorf("cannot retire the read-replica workload during Blue cleanup")
 	}
-	reader := m.reader
-	if reader == nil {
-		reader = m.client
-	}
 	blueStatefulSet := &appsv1.StatefulSet{}
-	if err := reader.Get(ctx, types.NamespacedName{
+	if err := m.executionReader().Get(ctx, types.NamespacedName{
 		Namespace: cluster.Namespace,
 		Name:      blueStatefulSetName,
 	}, blueStatefulSet); err != nil {
@@ -137,20 +136,15 @@ func (m *Manager) ensureBlueStatefulSetDeleted(
 		return phaseOutcome{}, true, fmt.Errorf("failed to get Blue StatefulSet: %w", err)
 	}
 
-	if err := resourceownership.RequireManagedControllerOwnerProof("delete Blue StatefulSet", blueStatefulSet, cluster,
-		openbaov1alpha1.GroupVersion.WithKind("OpenBaoCluster")); err != nil {
+	if err := verifyRetiredBlue(cluster, blueStatefulSet); err != nil {
 		return phaseOutcome{}, true, err
 	}
-	if blueStatefulSet.Spec.Template.Labels[constants.LabelOpenBaoRevision] != blueRevision {
-		return phaseOutcome{}, true, fmt.Errorf("StatefulSet %s does not identify the retired Blue revision", blueStatefulSetName)
-	}
-	// Older status can identify the original unrevisioned workload by owner
-	// provenance alone. When recorded, also require its captured controller revision.
-	if blueRevision == "" && status.BlueControllerRevision != "" &&
-		blueStatefulSet.Status.CurrentRevision != status.BlueControllerRevision {
-		return phaseOutcome{}, true, fmt.Errorf("StatefulSet %s does not match the captured Blue controller revision", blueStatefulSetName)
-	}
 	if blueStatefulSet.DeletionTimestamp == nil {
+		if status.Commitment != nil {
+			if err := m.checkLiveExecution(ctx, cluster); err != nil {
+				return phaseOutcome{}, true, err
+			}
+		}
 		err := m.client.Delete(ctx, blueStatefulSet, client.Preconditions{
 			UID: &blueStatefulSet.UID, ResourceVersion: &blueStatefulSet.ResourceVersion,
 		})
@@ -161,6 +155,28 @@ func (m *Manager) ensureBlueStatefulSetDeleted(
 
 	logger.Info("Waiting for Blue StatefulSet deletion", "blueRevision", blueRevision)
 	return requeueAfterOutcome(constants.RequeueShort), true, nil
+}
+
+func verifyRetiredBlue(cluster *openbaov1alpha1.OpenBaoCluster, blueStatefulSet *appsv1.StatefulSet) error {
+	status := cluster.Status.BlueGreen
+	blueRevision := strings.TrimSpace(status.BlueRevision)
+	if err := resourceownership.RequireManagedControllerOwnerProof("delete Blue StatefulSet", blueStatefulSet, cluster,
+		openbaov1alpha1.GroupVersion.WithKind("OpenBaoCluster")); err != nil {
+		return err
+	}
+	if commit := status.Commitment; commit != nil && commit.BlueUID != blueStatefulSet.UID {
+		return fmt.Errorf("refusing to retire a replacement Blue StatefulSet")
+	}
+	if blueStatefulSet.Spec.Template.Labels[constants.LabelOpenBaoRevision] != blueRevision {
+		return fmt.Errorf("StatefulSet %s does not identify the retired Blue revision", blueStatefulSet.Name)
+	}
+	// Older status can identify the original unrevisioned workload by owner
+	// provenance alone. When recorded, also require its captured controller revision.
+	if blueRevision == "" && status.BlueControllerRevision != "" &&
+		blueStatefulSet.Status.CurrentRevision != status.BlueControllerRevision {
+		return fmt.Errorf("StatefulSet %s does not match the captured Blue controller revision", blueStatefulSet.Name)
+	}
+	return nil
 }
 
 func (m *Manager) ensureBluePodsTerminated(

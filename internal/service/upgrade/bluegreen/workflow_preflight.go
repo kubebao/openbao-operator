@@ -6,7 +6,6 @@ import (
 
 	"github.com/go-logr/logr"
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
-	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	recon "github.com/kubebao/openbao-operator/internal/platform/reconcile"
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 	"github.com/kubebao/openbao-operator/internal/service/opslifecycle"
@@ -57,61 +56,25 @@ func (m *Manager) prepareBlueGreenReconcile(
 	cluster *openbaov1alpha1.OpenBaoCluster,
 	acknowledgements *upgrade.RequestAcknowledgements,
 ) (recon.Result, bool, error) {
-	if err := upgrade.EnsureUpgradeServiceAccount(ctx, m.client, cluster, constants.FieldOwnerOpenBaoOperator); err != nil {
-		return recon.Result{}, false, fmt.Errorf("failed to ensure upgrade ServiceAccount: %w", err)
-	}
-
-	// A restart can deliver the completion to AdminOps before Status. Avoid
-	// inferring a different Blue from Pods while the handoff is pending.
-	completed := upgrade.BlueGreenCompletionVersion(cluster)
-	if reconcileVerifiedSpelling(&cluster.Status, completed) {
+	if m.acknowledgeCompletedUpgrade(ctx, logger, cluster) {
 		return requeueShort(), true, nil
 	}
-	if completed == "" {
-		m.ensureBlueGreenStatus(ctx, logger, cluster)
-		completed = upgrade.BlueGreenCompletionVersion(cluster)
-	}
-	if completed != "" {
-		if cluster.Status.CurrentVersion != completed {
-			return requeueShort(), true, nil
-		}
-		cluster.Status.BlueGreen.GreenVersion = ""
-		// Commit the acknowledgement before handling a different request.
-		// A recovered Pod label can omit the requested version's v prefix.
-		if cluster.Spec.Version != completed || portworkload.DesiredStrategy(cluster) != portworkload.EffectiveStrategy(cluster) {
-			return requeueShort(), true, nil
-		}
-	}
-
 	if waiting, err := m.checkIdleBlueTarget(ctx, logger, cluster); err != nil {
 		return recon.Result{}, true, err
 	} else if waiting {
 		return requeueShort(), true, nil
 	}
 
-	if handled, result, err := m.reconcileValidationHookOutsideSyncing(ctx, logger, cluster); handled || err != nil {
+	if handled, result, err := m.settleValidationHook(ctx, logger, cluster); handled || err != nil {
 		return result, true, err
 	}
 
-	m.handleUnexpectedPromoteRequest(logger, cluster, acknowledgements)
 	if result, done := reconcileRolledBackTarget(cluster, acknowledgements); done {
 		return result, true, nil
 	}
 
-	if handled, res, err := m.maybeAcquireUpgradeLock(ctx, logger, cluster); handled || err != nil {
-		return res, true, err
-	}
-
-	if handled, res, err := m.handleNoUpgradeNeeded(ctx, logger, cluster); handled || err != nil {
-		return res, true, err
-	}
-
-	if handled, res, err := m.maybeHandleTargetRevisionDrift(logger, cluster); handled || err != nil {
-		return res, true, err
-	}
-
-	if err := m.validateIdleUpgradeInputs(ctx, logger, cluster); err != nil {
-		return recon.Result{}, true, err
+	if result, done, err := m.prepareUpgradeTarget(ctx, logger, cluster); done || err != nil {
+		return result, true, err
 	}
 
 	if handled, res, err := m.maybeAbortUpgrade(ctx, logger, cluster); handled || err != nil {
@@ -127,23 +90,59 @@ func (m *Manager) prepareBlueGreenReconcile(
 	return recon.Result{}, false, nil
 }
 
-func shouldWaitForSteadyReadReplicaDrain(status *openbaov1alpha1.BlueGreenStatus) bool {
-	return core.CurrentBlueGreenPhase(status) != openbaov1alpha1.PhaseRestoringReadReplicas
+func (m *Manager) acknowledgeCompletedUpgrade(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) bool {
+	// A restart can deliver the completion to AdminOps before Status. Avoid
+	// inferring a different Blue from Pods while the handoff is pending.
+	completed := upgrade.BlueGreenCompletionVersion(cluster)
+	if reconcileVerifiedSpelling(&cluster.Status, completed) {
+		return true
+	}
+	// Recovery from Pods is only for an installation without a committed
+	// source. In particular, a reserved snapshot is still in Idle.
+	if bg := cluster.Status.BlueGreen; completed == "" && (bg == nil || bg.Commitment == nil) {
+		m.ensureBlueGreenStatus(ctx, logger, cluster)
+		completed = upgrade.BlueGreenCompletionVersion(cluster)
+	}
+	if completed != "" {
+		if cluster.Status.CurrentVersion != completed {
+			return true
+		}
+		cluster.Status.BlueGreen.GreenVersion = ""
+		// Commit the acknowledgement before handling a different request.
+		// A recovered Pod label can omit the requested version's v prefix.
+		if cluster.Spec.Version != completed || portworkload.DesiredStrategy(cluster) != portworkload.EffectiveStrategy(cluster) {
+			return true
+		}
+	}
+
+	return false
 }
 
-func (m *Manager) handleUnexpectedPromoteRequest(logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, acknowledgements *upgrade.RequestAcknowledgements) {
-	promoteRequest := upgrade.PendingRequests(cluster).Promote
-	if promoteRequest == "" {
-		return
-	}
-	if bg := cluster.Status.BlueGreen; bg != nil && bg.Phase == openbaov1alpha1.PhaseSyncing && bg.ManualPromotionRequired {
-		return
+func (m *Manager) prepareUpgradeTarget(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) (recon.Result, bool, error) {
+	if handled, res, err := m.maybeAcquireUpgradeLock(ctx, logger, cluster); handled || err != nil {
+		return res, true, err
 	}
 
-	acknowledgements.Promote = promoteRequest
-	logger.Info("Ignoring promote request because no held blue/green upgrade is waiting for approval",
-		"promoteRequest", promoteRequest,
-		"promoteRequestField", upgrade.RequestPromoteFieldPath)
+	if handled, res, err := m.handleNoUpgradeNeeded(ctx, logger, cluster); handled || err != nil {
+		return res, true, err
+	}
+
+	if handled, res, err := m.maybeHandleTargetRevisionDrift(ctx, logger, cluster); handled || err != nil {
+		return res, true, err
+	}
+
+	if changed, err := strengthenRequirements(cluster); changed || err != nil {
+		return requeueShort(), true, err
+	}
+	if err := m.validateIdleUpgradeInputs(ctx, logger, cluster); err != nil {
+		return recon.Result{}, true, err
+	}
+
+	return recon.Result{}, false, nil
+}
+
+func shouldWaitForSteadyReadReplicaDrain(status *openbaov1alpha1.BlueGreenStatus) bool {
+	return core.CurrentBlueGreenPhase(status) != openbaov1alpha1.PhaseRestoringReadReplicas
 }
 
 func (m *Manager) validateIdleUpgradeInputs(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) error {
@@ -238,52 +237,29 @@ func (m *Manager) ensureIdleAndCleanupGreen(ctx context.Context, logger logr.Log
 	return m.releaseUpgradeLockIfHeld(ctx, logger, cluster)
 }
 
-// maybeHandleTargetRevisionDrift unwinds an in-flight blue/green upgrade when
-// the desired Green revision changes mid-upgrade. This prevents the operator
-// from silently continuing an outdated target after spec.version/image/replicas
-// were changed by the user.
-func (m *Manager) maybeHandleTargetRevisionDrift(logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) (bool, recon.Result, error) {
-	if cluster.Status.BlueGreen == nil {
+// A new target can replace a disposable candidate. After acceptance the
+// operator must resolve the approved cutover, even if Git changes again.
+// Older operations retain the recovery direction they started with.
+func (m *Manager) maybeHandleTargetRevisionDrift(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) (bool, recon.Result, error) {
+	bg := cluster.Status.BlueGreen
+	if bg == nil || bg.GreenRevision == "" {
 		return false, recon.Result{}, nil
 	}
-
-	recovery := upgrade.RecoveryForPhase(cluster.Status.BlueGreen.Phase)
-	if recovery == upgrade.RecoveryIdle || recovery == upgrade.RecoveryUnderway {
+	direction := upgrade.RecoveryForPhase(bg.Phase)
+	if direction != upgrade.DiscardCandidate && (direction != upgrade.RestoreSource || bg.Commitment != nil) {
 		return false, recon.Result{}, nil
 	}
-
-	if cluster.Status.BlueGreen.GreenRevision == "" {
-		return false, recon.Result{}, nil
+	if bg.GreenRevision == upgrade.RequestedGreenRevision(&cluster.Spec) {
+		if bg.Commitment == nil {
+			return false, recon.Result{}, nil
+		}
+		target, err := m.resolveGreen(ctx, logger, cluster)
+		if err != nil || target.hash == bg.Commitment.TargetHash {
+			return false, recon.Result{}, err
+		}
 	}
-
-	desiredGreenRevision := upgrade.RequestedGreenRevision(&cluster.Spec)
-	if cluster.Status.BlueGreen.GreenRevision == desiredGreenRevision {
-		return false, recon.Result{}, nil
-	}
-
-	if recovery == upgrade.CompleteTarget {
-		logger.Info("Spec drift detected after Blue peer removal started; completing current target before re-evaluating",
-			"phase", cluster.Status.BlueGreen.Phase,
-			"activeGreenRevision", cluster.Status.BlueGreen.GreenRevision,
-			"desiredGreenRevision", desiredGreenRevision)
-		return false, recon.Result{}, nil
-	}
-
-	logger.Info("Spec drift detected during blue/green upgrade; unwinding current target before re-evaluating",
-		"phase", cluster.Status.BlueGreen.Phase,
-		"activeGreenRevision", cluster.Status.BlueGreen.GreenRevision,
-		"desiredGreenRevision", desiredGreenRevision,
-		"currentVersion", cluster.Status.CurrentVersion,
-		"targetVersion", cluster.Spec.Version)
-
 	result, err := m.recoverUpgrade(logger, cluster, upgrade.ReasonVersionMismatch)
-	if err != nil {
-		return true, recon.Result{}, err
-	}
-	if result == (recon.Result{}) {
-		return true, requeueShort(), nil
-	}
-	return true, result, nil
+	return true, result, err
 }
 
 func (m *Manager) maybeAbortUpgrade(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) (bool, recon.Result, error) {

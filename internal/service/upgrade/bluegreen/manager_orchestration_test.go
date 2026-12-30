@@ -347,7 +347,7 @@ func TestManager_MaybeHandleTargetRevisionDrift(t *testing.T) {
 			Build()
 		mgr := &Manager{client: client, scheme: scheme}
 
-		handled, result, err := mgr.maybeHandleTargetRevisionDrift(logr.Discard(), cluster)
+		handled, result, err := mgr.maybeHandleTargetRevisionDrift(t.Context(), logr.Discard(), cluster)
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -372,7 +372,7 @@ func TestManager_MaybeHandleTargetRevisionDrift(t *testing.T) {
 			cluster.Status.BlueGreen.GreenRevision = staleGreenRevision
 
 			mgr := &Manager{}
-			handled, _, err := mgr.maybeHandleTargetRevisionDrift(logr.Discard(), cluster)
+			handled, _, err := mgr.maybeHandleTargetRevisionDrift(t.Context(), logr.Discard(), cluster)
 			if err != nil {
 				t.Fatalf("unexpected error: %v", err)
 			}
@@ -394,7 +394,7 @@ func TestManager_MaybeHandleTargetRevisionDrift(t *testing.T) {
 		cluster.Status.BlueGreen.GreenRevision = staleGreenRevision
 
 		mgr := &Manager{}
-		handled, result, err := mgr.maybeHandleTargetRevisionDrift(logr.Discard(), cluster)
+		handled, result, err := mgr.maybeHandleTargetRevisionDrift(t.Context(), logr.Discard(), cluster)
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}

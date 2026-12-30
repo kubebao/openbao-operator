@@ -561,16 +561,28 @@ func (a recoveryAttempt) job(ctx context.Context, g Gomega, action bluegreen.Exe
 	return job
 }
 
+func promotionID(g Gomega, c *openbaov1alpha1.OpenBaoCluster) string {
+	GinkgoHelper()
+	g.Expect(c.Status.Operations).NotTo(BeNil())
+	g.Expect(c.Status.Operations.Upgrade).NotTo(BeNil())
+	active := c.Status.Operations.Upgrade.Active
+	g.Expect(active).NotTo(BeNil())
+	g.Expect(active.Stage).To(Equal(openbaov1alpha1.UpgradeStageAwaitingPromotion))
+	g.Expect(active.ExecutionID).To(Equal(c.Status.BlueGreen.OperationID))
+	g.Expect(active.Promotion).NotTo(BeNil())
+	g.Expect(active.Promotion.GreenRevision).To(Equal(c.Status.BlueGreen.GreenRevision))
+	g.Expect(active.Promotion.ID).To(HavePrefix(upgrade.PromotionPrefix))
+	return active.Promotion.ID
+}
+
 func (a recoveryAttempt) waitForPromotion(ctx context.Context) {
 	GinkgoHelper()
 	By("Waiting for all Green peers to sync and the promotion decision to be available")
 	Eventually(func(g Gomega) {
 		current := a.cluster(ctx, g)
 		g.Expect(current.Status.BlueGreen.Phase).To(Equal(openbaov1alpha1.PhaseSyncing))
-		active := current.Status.Operations.Upgrade.Active
-		g.Expect(active).NotTo(BeNil())
-		g.Expect(active.ExecutionID).To(Equal(a.started.Status.BlueGreen.OperationID))
-		g.Expect(active.Stage).To(Equal(openbaov1alpha1.UpgradeStageAwaitingPromotion))
+		g.Expect(current.Status.BlueGreen.OperationID).To(Equal(a.started.Status.BlueGreen.OperationID))
+		_ = promotionID(g, current)
 		g.Expect(jobSucceeded(a.job(ctx, g, bluegreen.ActionWaitGreenSynced, ""))).To(BeTrue())
 	}, 20*time.Minute, framework.DefaultPollInterval).Should(Succeed())
 }
@@ -578,8 +590,8 @@ func (a recoveryAttempt) waitForPromotion(ctx context.Context) {
 func (a recoveryAttempt) failPromotion(ctx context.Context, role string) {
 	GinkgoHelper()
 	By("Requesting promotion and checking that the promotion Job fails")
-	token := time.Now().UTC().Format(time.RFC3339Nano)
 	current := a.cluster(ctx, Default)
+	token := promotionID(Default, current)
 	original := current.DeepCopy()
 	current.Spec.Upgrade.JWTAuthRole = role
 	current.Spec.Upgrade.Requests = &openbaov1alpha1.UpgradeRequestConfig{Promote: token}
@@ -2570,6 +2582,7 @@ var _ = Describe("Upgrade Strategies", Label("upgrade", "upgrades", "cluster", "
 				"upgrade must capture the configured Blue population after bootstrap")
 			Expect(beforeRollback.Status.BlueGreen.GreenReplicas).To(Equal(gatedCluster.Spec.Replicas))
 			firstOperationID := beforeRollback.Status.BlueGreen.OperationID
+			firstOffer := promotionID(Default, beforeRollback)
 			blueRevision := beforeRollback.Status.BlueGreen.BlueRevision
 			greenRevision := beforeRollback.Status.BlueGreen.GreenRevision
 			oldJobs := make(map[bluegreen.ExecutorAction]string)
@@ -2749,8 +2762,25 @@ var _ = Describe("Upgrade Strategies", Label("upgrade", "upgrades", "cluster", "
 				}
 			}, framework.DefaultLongWaitTimeout, 10*time.Second).Should(Succeed())
 
-			promoteToken := time.Now().UTC().Format(time.RFC3339Nano)
-
+			By("Checking that the previous attempt cannot approve the same Green revision")
+			var promoteToken string
+			Eventually(func(g Gomega) {
+				c := &openbaov1alpha1.OpenBaoCluster{}
+				g.Expect(admin.Get(ctx, client.ObjectKeyFromObject(gatedCluster), c)).To(Succeed())
+				promoteToken = promotionID(g, c)
+				g.Expect(promoteToken).NotTo(Equal(firstOffer))
+				original := c.DeepCopy()
+				c.Spec.Upgrade.Requests.Promote = firstOffer
+				g.Expect(admin.Patch(ctx, c, client.MergeFrom(original))).To(Succeed())
+			}, framework.DefaultLongWaitTimeout, framework.DefaultPollInterval).Should(Succeed())
+			Eventually(func(g Gomega) {
+				c := &openbaov1alpha1.OpenBaoCluster{}
+				g.Expect(admin.Get(ctx, client.ObjectKeyFromObject(gatedCluster), c)).To(Succeed())
+				g.Expect(c.Status.UpgradeRequests).NotTo(BeNil())
+				g.Expect(c.Status.UpgradeRequests.LastHandledPromote).To(Equal(firstOffer))
+				g.Expect(promotionID(g, c)).To(Equal(promoteToken))
+				g.Expect(c.Status.BlueGreen.Phase).To(Equal(openbaov1alpha1.PhaseSyncing))
+			}, framework.DefaultWaitTimeout, framework.DefaultPollInterval).Should(Succeed())
 			By("Approving promotion via spec.upgrade.requests.promote")
 			Eventually(func(g Gomega) {
 				updated := &openbaov1alpha1.OpenBaoCluster{}

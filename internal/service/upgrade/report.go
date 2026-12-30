@@ -1,6 +1,8 @@
 package upgrade
 
 import (
+	"strings"
+
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	api "github.com/kubebao/openbao-operator/api/v1alpha1"
@@ -87,7 +89,9 @@ func reportBlueGreen(before, after *api.OpenBaoClusterStatus, observed BlueGreen
 		finishBlueGreen(before, after, observed.Outcome)
 		return
 	}
-	stage := blueGreenStage(bg.Phase, observed.AwaitingPromotion)
+	offer := currentOffer(bg)
+	awaiting := observed.AwaitingPromotion && (bg.Commitment == nil || offer != nil)
+	stage := blueGreenStage(bg.Phase, awaiting)
 	execution, ok := greenExecution(before, bg.OperationID, bg.GreenVersion)
 	if !ok || stage == "" {
 		return
@@ -95,7 +99,30 @@ func reportBlueGreen(before, after *api.OpenBaoClusterStatus, observed BlueGreen
 	if bg.Phase == api.PhaseDeployingGreen && (before.BlueGreen == nil || before.BlueGreen.Phase == api.PhaseIdle) {
 		execution.StartedAt = bg.StartTime.DeepCopy()
 	}
-	upgradeReport(after).Active = &api.ActiveUpgrade{UpgradeExecution: execution, Stage: stage}
+	active := &api.ActiveUpgrade{UpgradeExecution: execution, Stage: stage}
+	if stage == api.UpgradeStageAwaitingPromotion {
+		active.Promotion = offer
+	}
+	upgradeReport(after).Active = active
+}
+
+// PromotionPrefix distinguishes a revision-bound offer from a legacy request token.
+const PromotionPrefix = "p1-"
+
+// BlueGreenCommitmentPrefix identifies operations that persist accepted inputs.
+const BlueGreenCommitmentPrefix = "bg-v2-" + PromotionPrefix
+
+// A phase can survive invalidation of the validation evidence. Only a
+// previously saved offer can supply the ID that an administrator must echo.
+func currentOffer(bg *api.BlueGreenStatus) *api.PromotionOffer {
+	if bg == nil || bg.Commitment == nil || bg.Phase != api.PhaseSyncing || !bg.ManualPromotionRequired || bg.GreenRevision == "" {
+		return nil
+	}
+	p := bg.Commitment.Promotion
+	if p == nil || p.Accepted || !strings.HasPrefix(p.ID, PromotionPrefix) || len(p.ID) == len(PromotionPrefix) || p.Binding == "" {
+		return nil
+	}
+	return &api.PromotionOffer{ID: p.ID, GreenRevision: bg.GreenRevision}
 }
 
 func greenExecution(before *api.OpenBaoClusterStatus, id, target string) (api.UpgradeExecution, bool) {

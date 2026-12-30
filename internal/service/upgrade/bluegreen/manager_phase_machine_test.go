@@ -100,9 +100,9 @@ func succeededExecutorJobWithRunID(cluster *openbaov1alpha1.OpenBaoCluster, acti
 			Succeeded: 1,
 		},
 	}, cluster)
+	job.Annotations["openbao.org/upgrade-run-id"] = runID
+	job.Annotations["openbao.org/upgrade-action"] = string(action)
 	if action == ActionRemoveGreenPeers {
-		job.Annotations["openbao.org/upgrade-run-id"] = runID
-		job.Annotations["openbao.org/upgrade-action"] = string(action)
 		job.Spec.Template.Spec.Containers = []corev1.Container{{Name: "upgrade-executor", Env: []corev1.EnvVar{
 			{Name: constants.EnvClusterReplicas, Value: fmt.Sprint(upgrade.BlueGreenTargetReplicas(cluster))},
 			{Name: constants.EnvUpgradeGreenRevision, Value: cluster.Status.BlueGreen.GreenRevision},

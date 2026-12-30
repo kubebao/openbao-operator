@@ -30,10 +30,18 @@ func (m *Manager) ensureExecutionState(ctx context.Context, cluster *openbaov1al
 	if status == nil {
 		return nil
 	}
+	if err := checkCommitment(status); err != nil || status.Commitment != nil {
+		return err
+	}
 	if status.Phase == openbaov1alpha1.PhaseIdle {
 		core.ClearSettledRollback(status)
 		return nil
 	}
+	return m.recoverLegacyExecution(ctx, cluster)
+}
+
+func (m *Manager) recoverLegacyExecution(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster) error {
+	status := cluster.Status.BlueGreen
 	if status.GreenReplicas > 0 && status.GreenImage != "" && status.BlueReplicas > 0 {
 		return nil
 	}
@@ -116,6 +124,9 @@ func (m *Manager) promotedVersion(ctx context.Context, cluster *openbaov1alpha1.
 	if revision == "" {
 		return "", nil
 	}
+	if status.Commitment != nil {
+		return status.GreenVersion, nil
+	}
 	if status.GreenVersion != "" {
 		// If spec.image was omitted, recovery fills GreenImage from the
 		// StatefulSet, but the revision still hashes the empty image field.
@@ -143,9 +154,7 @@ func (m *Manager) readPromotedVoters(ctx context.Context, cluster *openbaov1alph
 	if err != nil {
 		return nil, nil, client.IgnoreNotFound(err)
 	}
-	if sts.DeletionTimestamp != nil || sts.Name == resourceidentity.ReadReplicaStatefulSetName(cluster) ||
-		sts.Spec.Template.Labels[constants.LabelOpenBaoRevision] != revision ||
-		!resourceownership.HasManagedControllerOwnerProof(sts, cluster, openbaov1alpha1.GroupVersion.WithKind("OpenBaoCluster")) {
+	if !ownedPool(cluster, sts, revision) {
 		return nil, nil, nil
 	}
 	var pods corev1.PodList
@@ -210,4 +219,25 @@ func (m *Manager) readExecutionStatefulSet(ctx context.Context, cluster *openbao
 		return nil, fmt.Errorf("StatefulSet %s has no positive replica count", name)
 	}
 	return sts, nil
+}
+
+// Recheck the accepted execution and reservation after observing the candidate
+// and before starting work. Kubernetes writes to separate objects can race.
+func (m *Manager) checkLiveExecution(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster) error {
+	live := &openbaov1alpha1.OpenBaoCluster{}
+	if err := m.executionReader().Get(ctx, client.ObjectKeyFromObject(cluster), live); err != nil {
+		return fmt.Errorf("read accepted BlueGreen execution: %w", err)
+	}
+	return checkExecution(cluster, live)
+}
+
+func checkExecution(cluster, live *openbaov1alpha1.OpenBaoCluster) error {
+	if err := upgrade.CheckGreenReservation(cluster, live); err != nil {
+		return err
+	}
+	if !core.IsUpgradeOperationLockHeldByUs(live.Status.OperationLock) ||
+		!live.Status.OperationLock.SameReservation(cluster.Status.OperationLock) || !upgrade.SameStrategyState(&cluster.Status, &live.Status) {
+		return fmt.Errorf("the BlueGreen execution or reservation changed before starting work")
+	}
+	return nil
 }

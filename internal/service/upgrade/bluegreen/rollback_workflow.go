@@ -50,24 +50,7 @@ func (m *Manager) ensureRollbackExecutorJob(
 	if running, err := m.forwardJobRunning(ctx, cluster); err != nil || running {
 		return requeueAfterOutcome(constants.RequeueShort), true, err
 	}
-	blueRevision := cluster.Status.BlueGreen.BlueRevision
-	greenRevision := cluster.Status.BlueGreen.GreenRevision
-
-	result, err := upgrade.EnsureExecutorJob(
-		ctx,
-		m.client,
-		m.reader,
-		m.scheme,
-		logger,
-		cluster,
-		action,
-		rollbackRunID(cluster.Status.BlueGreen),
-		blueRevision,
-		greenRevision,
-		m.clientConfig,
-		m.operatorImageVerifier,
-		m.Platform,
-	)
+	result, err := m.ensureExecutorJob(ctx, logger, cluster, action, rollbackRunID(cluster.Status.BlueGreen))
 	if err != nil {
 		return phaseOutcome{}, true, err
 	}

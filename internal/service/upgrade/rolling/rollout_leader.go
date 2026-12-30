@@ -88,39 +88,40 @@ func (m *Manager) startStepDown(
 		return true, nil
 	}
 
-	// The leadership probe can outlive the observed Pod or publication.
-	// Check authority again before handing this voter to an executor.
-	if err := m.checkReplacement(ctx, cluster, sts); err != nil {
-		return false, err
-	}
-	live, _, err := m.getVoterRolloutStatefulSet(ctx, cluster)
-	if err != nil {
-		return false, err
-	}
-	if live.UID != sts.UID || live.ResourceVersion != sts.ResourceVersion {
-		return false, fmt.Errorf("%w: voter publication changed during leader check", errPartitionRetry)
-	}
-	current, err := resourceapply.ReadVoter(ctx, m.jobReader(), live, podName)
-	if err != nil {
-		return false, fmt.Errorf("%w: recheck step-down target: %w", errPartitionRetry, err)
-	}
-	if current.UID != target.UID || current.ResourceVersion != target.ResourceVersion || current.DeletionTimestamp != nil {
-		return false, fmt.Errorf("%w: voter %s changed during leader check", errPartitionRetry, podName)
-	}
-	metrics.IncrementStepDownTotal()
+	jobs := upgrade.ExecutorJobs{Client: m.client, Reader: m.jobReader(), Scheme: m.scheme, ClientConfig: m.clientConfig, Verifier: m.operatorImageVerifier, Platform: m.Platform}
+	beforeCreate := func(ctx context.Context) error {
+		// The leadership probe can outlive the observed Pod or publication.
+		// Check authority again before handing this voter to an executor.
+		if err := m.checkReplacement(ctx, cluster, sts); err != nil {
+			return err
+		}
+		live, _, err := m.getVoterRolloutStatefulSet(ctx, cluster)
+		if err != nil {
+			return err
+		}
+		if live.UID != sts.UID || live.ResourceVersion != sts.ResourceVersion {
+			return fmt.Errorf("%w: voter publication changed during leader check", errPartitionRetry)
+		}
+		current, err := resourceapply.ReadVoter(ctx, m.jobReader(), live, podName)
+		if err != nil {
+			return fmt.Errorf("%w: recheck step-down target: %w", errPartitionRetry, err)
+		}
+		if current.UID != target.UID || current.ResourceVersion != target.ResourceVersion || current.DeletionTimestamp != nil {
+			return fmt.Errorf("%w: voter %s changed during leader check", errPartitionRetry, podName)
+		}
+		metrics.IncrementStepDownTotal()
 
-	logging.LogAuditEvent(logger, logging.EventStepDownStarted, map[string]string{
-		"cluster_namespace": cluster.Namespace,
-		"cluster_name":      cluster.Name,
-		"pod":               podName,
-		"target_version":    cluster.Status.Upgrade.TargetVersion,
-		"from_version":      cluster.Status.Upgrade.FromVersion,
-	})
-	_, err = upgrade.EnsureExecutorJob(
-		ctx, m.client, m.jobReader(), m.scheme, logger, cluster,
-		upgrade.ExecutorActionRollingStepDownLeader, upgrade.RollingStepDownRunID(cluster, podName),
-		portworkload.StableVoterRevision(cluster), "", m.clientConfig, m.operatorImageVerifier, m.Platform,
-	)
+		logging.LogAuditEvent(logger, logging.EventStepDownStarted, map[string]string{
+			"cluster_namespace": cluster.Namespace,
+			"cluster_name":      cluster.Name,
+			"pod":               podName,
+			"target_version":    cluster.Status.Upgrade.TargetVersion,
+			"from_version":      cluster.Status.Upgrade.FromVersion,
+		})
+		return nil
+	}
+	_, err = jobs.Ensure(ctx, logger, cluster, upgrade.ExecutorActionRollingStepDownLeader, upgrade.RollingStepDownRunID(cluster, podName),
+		portworkload.StableVoterRevision(cluster), "", beforeCreate)
 	if err != nil {
 		return false, fmt.Errorf("failed to ensure step-down Job: %w", err)
 	}

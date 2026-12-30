@@ -212,7 +212,7 @@ func TestValidationHookChecksGenerationAndCommitBeforeCreatingJob(t *testing.T) 
 		require.Equal(t, "operation-1", next.Status.BlueGreen.OperationID)
 		require.True(t, next.Spec.Paused)
 		require.Equal(t, stale.Generation, next.Generation)
-		handled, _, err := manager.reconcileValidationHookOutsideSyncing(t.Context(), logr.Discard(), next)
+		handled, _, err := manager.settleValidationHook(t.Context(), logr.Discard(), next)
 		require.NoError(t, err)
 		require.False(t, handled, "a skipped Job must not block rollback")
 		require.Nil(t, next.Status.BlueGreen.ValidationHook)
@@ -244,7 +244,7 @@ func TestValidationHookPreservesAnAmbiguousCommitmentDuringRollback(t *testing.T
 	for _, message := range []string{"is missing", "will not be recreated"} {
 		next := &openbaov1alpha1.OpenBaoCluster{}
 		require.NoError(t, live.Get(t.Context(), client.ObjectKeyFromObject(cluster), next))
-		handled, _, err := manager.reconcileValidationHookOutsideSyncing(t.Context(), logr.Discard(), next)
+		handled, _, err := manager.settleValidationHook(t.Context(), logr.Discard(), next)
 		require.True(t, handled)
 		require.ErrorContains(t, err, message)
 		require.Equal(t, openbaov1alpha1.BlueGreenValidationHookStageUnknown, next.Status.BlueGreen.ValidationHook.Stage)
@@ -386,7 +386,7 @@ func TestValidationHookRetainedUntilTerminalReceiptAndPhaseAdvance(t *testing.T)
 	if err := k8sClient.Status().Update(t.Context(), cluster); err != nil {
 		t.Fatal(err)
 	}
-	handled, resultAfter, err := manager.reconcileValidationHookOutsideSyncing(context.Background(), logr.Discard(), cluster)
+	handled, resultAfter, err := manager.settleValidationHook(context.Background(), logr.Discard(), cluster)
 	if err != nil {
 		t.Fatal(err)
 	}

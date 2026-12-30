@@ -120,7 +120,16 @@ func requeueAfter(duration time.Duration) recon.Result {
 // target images are validated when ImageVerification is enabled.
 func (m *Manager) Reconcile(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) (outcome upgrade.ReconcileResult, err error) {
 	outcome.BlueGreen = &upgrade.BlueGreenObservation{}
+	bg := cluster.Status.BlueGreen
+	// A legacy manual request may stay pending throughout Syncing. New
+	// offers always reject early answers, including during validation.
+	if bg == nil || bg.Commitment != nil || bg.Phase != openbaov1alpha1.PhaseSyncing || !bg.ManualPromotionRequired {
+		outcome.Acknowledgements.Promote = upgrade.PendingRequests(cluster).Promote
+	}
 	outcome.Result, err = m.reconcile(ctx, logger, cluster, &outcome)
+	if !outcome.BlueGreen.AwaitingPromotion {
+		withdrawOffer(cluster.Status.BlueGreen)
+	}
 	return outcome, err
 }
 

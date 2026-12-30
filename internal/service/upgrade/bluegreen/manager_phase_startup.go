@@ -20,27 +20,64 @@ import (
 
 // handlePhaseIdle transitions from Idle to DeployingGreen when an upgrade is detected.
 func (m *Manager) handlePhaseIdle(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) (phaseOutcome, error) {
-	m.recordBlueGreenUpgradeStart(logger, cluster)
-
-	if outcome, waiting, err := m.ensureBlueGreenPreUpgradeSnapshotComplete(ctx, logger, cluster); waiting || err != nil {
-		return outcome, err
+	bg := cluster.Status.BlueGreen
+	// An older in-flight snapshot can already be running without a recorded
+	// Blue UID. Observe it before consulting a replacement request.
+	legacy := bg.OperationID != "" && bg.Commitment == nil
+	if legacy {
+		if outcome, waiting, err := m.ensureBlueGreenPreUpgradeSnapshotComplete(ctx, logger, cluster); waiting || err != nil {
+			return outcome, err
+		}
 	}
-
-	sts, err := m.readExecutionStatefulSet(ctx, cluster, portworkload.StableVoterStatefulSetName(cluster))
-	if err != nil {
-		return phaseOutcome{}, fmt.Errorf("capture Blue replica count: %w", err)
+	target, ready, err := m.prepareGreenTarget(ctx, logger, cluster)
+	if err != nil || !ready {
+		return requeueAfterOutcome(constants.RequeueShort), err
 	}
-	// Bootstrap uses one replica until initialization completes. Stay Idle until
-	// infra applies the desired count so the upgrade cannot pin that temporary size.
-	if *sts.Spec.Replicas != cluster.Spec.Replicas {
-		logger.Info("Waiting for Blue replica reconciliation before starting upgrade",
-			"statefulSetReplicas", *sts.Spec.Replicas, "desiredReplicas", cluster.Spec.Replicas)
-		return requeueAfterOutcome(constants.RequeueShort), nil
+	if !legacy {
+		if outcome, waiting, err := m.ensureBlueGreenPreUpgradeSnapshotComplete(ctx, logger, cluster); waiting || err != nil {
+			return outcome, err
+		}
 	}
 	core.CaptureBlueGreenTarget(cluster)
-	cluster.Status.BlueGreen.BlueReplicas = *sts.Spec.Replicas
-	cluster.Status.BlueGreen.GreenRevision = upgrade.RequestedGreenRevision(&cluster.Spec)
+	if !legacy {
+		bg.GreenImage = target.image
+	}
+	bg.GreenRevision = upgrade.RequestedGreenRevision(&cluster.Spec)
 	return advance(openbaov1alpha1.PhaseDeployingGreen), nil
+}
+
+// A partial bootstrap population cannot establish the upgrade target. A
+// pending snapshot remains useful only for the source and request it reserved.
+func (m *Manager) prepareGreenTarget(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) (greenWorkload, bool, error) {
+	bg := cluster.Status.BlueGreen
+	sts, err := m.readExecutionStatefulSet(ctx, cluster, portworkload.StableVoterStatefulSetName(cluster))
+	if err != nil {
+		return greenWorkload{}, false, fmt.Errorf("capture Blue replica count: %w", err)
+	}
+	if *sts.Spec.Replicas != cluster.Spec.Replicas {
+		if bg.Commitment != nil && bg.PreUpgradeSnapshotJobName != preUpgradeSnapshotJobName(cluster) {
+			core.ResetBlueGreenTransientState(bg)
+		}
+		return greenWorkload{}, false, nil
+	}
+	if bg.OperationID != "" && bg.Commitment == nil {
+		return greenWorkload{}, true, nil
+	}
+	target, err := m.resolveGreen(ctx, logger, cluster)
+	if err != nil {
+		return greenWorkload{}, false, err
+	}
+	if bg.Commitment == nil {
+		return target, true, m.acceptGreen(logger, cluster, sts, target)
+	}
+	if !ownedPool(cluster, sts, bg.BlueRevision) || sts.UID != bg.Commitment.BlueUID {
+		return greenWorkload{}, false, fmt.Errorf("the Blue voters changed during snapshot preparation")
+	}
+	if bg.Commitment.TargetHash != target.hash {
+		core.ResetBlueGreenTransientState(bg)
+		return greenWorkload{}, false, nil
+	}
+	return target, true, nil
 }
 
 // handlePhaseDeployingGreen creates the Green StatefulSet.
@@ -53,29 +90,35 @@ func (m *Manager) handlePhaseDeployingGreen(ctx context.Context, logger logr.Log
 	if outcome, waiting, err := m.ensureBlueClusterReadyForGreen(ctx, logger, cluster, blueRevision); waiting || err != nil {
 		return outcome, err
 	}
-	if outcome, waiting, err := m.ensureGreenStatefulSetReady(ctx, logger, cluster, blueRevision, greenRevision); waiting || err != nil {
+	if outcome, waiting, err := m.ensureGreenStatefulSetReady(ctx, logger, cluster, greenRevision); waiting || err != nil {
 		return outcome, err
 	}
 
 	return advance(openbaov1alpha1.PhaseJoiningMesh), nil
 }
 
-func (m *Manager) createGreenStatefulSet(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, blueRevision string, greenRevision string) (phaseOutcome, error) {
+func (m *Manager) createGreenStatefulSet(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, greenRevision string) (phaseOutcome, error) {
 	if m.workloadRuntime == nil {
 		return phaseOutcome{}, fmt.Errorf("workload runtime is not configured")
 	}
 
-	configContent, err := configurationservice.Render(cluster, greenRenderOptions(cluster, blueRevision))
-	if err != nil {
-		return phaseOutcome{}, fmt.Errorf("failed to render config for Green cluster: %w", err)
-	}
-
-	greenImage, greenInitImage, err := m.prepareGreenStatefulSetImages(ctx, logger, cluster)
+	target, err := m.resolveGreen(ctx, logger, cluster)
 	if err != nil {
 		return phaseOutcome{}, err
 	}
+	if commit := cluster.Status.BlueGreen.Commitment; commit != nil {
+		if commit.GreenUID != "" || commit.TargetHash != target.hash {
+			return phaseOutcome{}, fmt.Errorf("the Green workload changed before publication")
+		}
+		if err := m.verifyBlue(ctx, cluster); err != nil {
+			return phaseOutcome{}, err
+		}
+		if err := m.checkLiveExecution(ctx, cluster); err != nil {
+			return phaseOutcome{}, err
+		}
+	}
 
-	if err := m.workloadRuntime.EnsureStatefulSetWithRevision(ctx, logger, cluster, configContent, greenImage, greenInitImage, greenRevision, true); err != nil {
+	if err := m.workloadRuntime.EnsureStatefulSetWithRevision(ctx, logger, cluster, target.config, target.image, target.init, greenRevision, true); err != nil {
 		return phaseOutcome{}, fmt.Errorf("failed to create Green StatefulSet: %w", err)
 	}
 

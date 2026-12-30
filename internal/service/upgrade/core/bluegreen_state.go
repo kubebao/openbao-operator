@@ -80,6 +80,7 @@ func ResetBlueGreenTransientState(status *openbaov1alpha1.BlueGreenStatus) {
 	status.GreenVersion = ""
 	status.GreenReplicas = 0
 	status.ManualPromotionRequired = false
+	status.Commitment = nil
 	if status.ValidationHook == nil {
 		status.OperationID = ""
 	}

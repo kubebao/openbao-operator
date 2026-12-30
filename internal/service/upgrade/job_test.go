@@ -358,21 +358,8 @@ func TestEnsureExecutorJob_CreateAlreadyExists(t *testing.T) {
 		}).
 		Build()
 
-	result, err := EnsureExecutorJob(
-		context.Background(),
-		k8sClient,
-		k8sClient,
-		scheme,
-		logr.Discard(),
-		cluster,
-		ExecutorActionRollingStepDownLeader,
-		"run-1",
-		"",
-		"",
-		portopenbao.ClientConfig{},
-		nil,
-		"",
-	)
+	jobs := ExecutorJobs{Client: k8sClient, Scheme: scheme, Verifier: nil}
+	result, err := jobs.Ensure(t.Context(), logr.Discard(), cluster, ExecutorActionRollingStepDownLeader, "run-1", "", "", allowTestJob)
 	require.NoError(t, err)
 	require.NotNil(t, result)
 
@@ -381,6 +368,10 @@ func TestEnsureExecutorJob_CreateAlreadyExists(t *testing.T) {
 	assert.True(t, result.Running)
 	assert.False(t, result.Succeeded)
 	assert.False(t, result.Failed)
+	// Existing Jobs remain observable after the authority to start one expires.
+	read, err := jobs.Ensure(t.Context(), logr.Discard(), cluster, ExecutorActionRollingStepDownLeader, "run-1", "", "", nil)
+	require.NoError(t, err)
+	require.Equal(t, result, read)
 }
 
 func TestEnsureExecutorJob_RejectsForeignSucceededJob(t *testing.T) {
@@ -406,21 +397,8 @@ func TestEnsureExecutorJob_RejectsForeignSucceededJob(t *testing.T) {
 	}
 	k8sClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(foreignJob).Build()
 
-	result, err := EnsureExecutorJob(
-		context.Background(),
-		k8sClient,
-		k8sClient,
-		scheme,
-		logr.Discard(),
-		cluster,
-		ExecutorActionRollingStepDownLeader,
-		"run-1",
-		"",
-		"",
-		portopenbao.ClientConfig{},
-		nil,
-		"",
-	)
+	jobs := ExecutorJobs{Client: k8sClient, Scheme: scheme, Verifier: nil}
+	result, err := jobs.Ensure(t.Context(), logr.Discard(), cluster, ExecutorActionRollingStepDownLeader, "run-1", "", "", allowTestJob)
 	require.Nil(t, result)
 	assert.ErrorContains(t, err, "requires managed controller owner OpenBaoCluster")
 }
@@ -452,21 +430,23 @@ func TestEnsureExecutorJob_VerifiesDefaultUpgradeExecutorImageForHardenedCluster
 	}
 	k8sClient := fake.NewClientBuilder().WithScheme(scheme).Build()
 
-	result, err := EnsureExecutorJob(
-		context.Background(),
-		k8sClient,
-		k8sClient,
-		scheme,
-		logr.Discard(),
-		cluster,
-		ExecutorActionRollingStepDownLeader,
-		"run-1",
-		"",
-		"",
-		portopenbao.ClientConfig{},
-		verifier,
-		"",
-	)
+	jobs := ExecutorJobs{Client: k8sClient, Scheme: scheme, Verifier: verifier}
+	publish := func(allow func(context.Context) error) (*JobResult, error) {
+		return jobs.Ensure(t.Context(), logr.Discard(), cluster, ExecutorActionRollingStepDownLeader, "run-1", "", "", allow)
+	}
+	_, err := publish(nil)
+	require.ErrorContains(t, err, "authorization")
+	verifier.called = false
+	denied := apierrors.NewServiceUnavailable("lock expired")
+	_, err = publish(func(context.Context) error {
+		require.True(t, verifier.called, "authorization must follow image verification")
+		return denied
+	})
+	require.ErrorIs(t, err, denied)
+	list := &batchv1.JobList{}
+	require.NoError(t, k8sClient.List(t.Context(), list))
+	require.Empty(t, list.Items)
+	result, err := publish(allowTestJob)
 	require.NoError(t, err)
 	require.NotNil(t, result)
 	require.True(t, verifier.called)
@@ -480,4 +460,35 @@ func TestEnsureExecutorJob_VerifiesDefaultUpgradeExecutorImageForHardenedCluster
 	require.NoError(t, err)
 	require.Len(t, job.Spec.Template.Spec.Containers, 1)
 	assert.Equal(t, verifier.digest, job.Spec.Template.Spec.Containers[0].Image)
+}
+
+func allowTestJob(context.Context) error { return nil }
+
+func TestObservedExecutorRequiresCommittedRun(t *testing.T) {
+	const action = ExecutorActionBlueGreenPromoteGreenVoters
+	const id = "bg-v2-p1-approved"
+	c := &openbaov1alpha1.OpenBaoCluster{}
+	c.Status.BlueGreen = &openbaov1alpha1.BlueGreenStatus{OperationID: id, Commitment: &openbaov1alpha1.BlueGreenCommitment{}}
+	for _, tc := range []struct {
+		name, request, run string
+		match              bool
+	}{
+		{"exact", id + "/", id + "/", true},
+		{"earlier retry", id + "/retry-1", id + "/", false},
+		{"empty", "", "", false},
+		{"other upgrade", "bg-v2-p1-before/", "bg-v2-p1-before/", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			job := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: "promote", Annotations: buildUpgradeExecutorJobAnnotations(action, tc.run)}}
+			job.Status.Conditions = []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}}
+			result, err := observedExecutorResult(c, job, action, tc.request)
+			if tc.match {
+				require.NoError(t, err)
+				require.True(t, result.Succeeded)
+			} else {
+				require.ErrorContains(t, err, "attempt")
+				require.Nil(t, result)
+			}
+		})
+	}
 }

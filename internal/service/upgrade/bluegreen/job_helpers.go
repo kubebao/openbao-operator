@@ -2,12 +2,14 @@ package bluegreen
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
 	"github.com/go-logr/logr"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
+	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade"
 )
 
@@ -41,25 +43,15 @@ func (m *Manager) runExecutorJobStep(ctx context.Context, logger logr.Logger, cl
 		return executorJobStep{}, fmt.Errorf("blue/green status is nil")
 	}
 
-	autoRollback, maxFailures := rollbackSettings(cluster.Spec.Upgrade)
-	runID := operationScopedRunID(bg.OperationID,
-		executorRunID(autoRollback, bg.JobFailureCount))
-
-	result, err := upgrade.EnsureExecutorJob(
-		ctx,
-		m.client,
-		m.reader,
-		m.scheme,
-		logger,
-		cluster,
-		action,
-		runID,
-		bg.BlueRevision,
-		bg.GreenRevision,
-		m.clientConfig,
-		m.operatorImageVerifier,
-		m.Platform,
-	)
+	autoRollback, maxFailures := permittedRollback(cluster)
+	run := executorRunID(autoRollback, bg)
+	result, err := m.ensureExecutorJob(ctx, logger, cluster, action, operationScopedRunID(bg.OperationID, run))
+	if errors.Is(err, errRetryDisabled) {
+		return executorJobStep{Outcome: hold()}, nil
+	}
+	if errors.Is(err, errJobLimit) {
+		return executorJobStep{Outcome: rollback(abortMessage)}, nil
+	}
 	if err != nil {
 		return executorJobStep{}, err
 	}
@@ -70,8 +62,12 @@ func (m *Manager) runExecutorJobStep(ctx context.Context, logger logr.Logger, cl
 	}
 
 	if decision.Completed {
-		bg.JobFailureCount = 0
-		bg.LastJobFailure = ""
+		// Keep the successful retry addressable while validation, a decision
+		// or retirement still keeps us in this phase. Advancing clears it.
+		if bg.Commitment == nil {
+			bg.JobFailureCount = 0
+			bg.LastJobFailure = ""
+		}
 		return executorJobStep{Completed: true}, nil
 	}
 
@@ -112,4 +108,60 @@ func operationScopedRunID(operationID, runID string) string {
 		return operationID + "/" + runID
 	}
 	return runID
+}
+
+var (
+	errRetryDisabled = errors.New("automatic executor retry disabled")
+	errJobLimit      = errors.New("executor failure limit reached")
+)
+
+// Observe a previous attempt even if its prerequisites have changed. The
+// executor calls beforeCreate only when it needs to start a new Job.
+func (m *Manager) ensureExecutorJob(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, action ExecutorAction, runID string) (*JobResult, error) {
+	bg := cluster.Status.BlueGreen
+	jobs := upgrade.ExecutorJobs{
+		Client: m.client, Reader: m.reader, Scheme: m.scheme,
+		ClientConfig: m.clientConfig, Verifier: m.operatorImageVerifier, Platform: m.Platform,
+	}
+	beforeCreate := func(ctx context.Context) error {
+		if bg.Commitment != nil {
+			if err := m.checkExecutorAction(ctx, cluster, action); err != nil {
+				return err
+			}
+			if err := m.checkLiveExecution(ctx, cluster); err != nil {
+				return err
+			}
+		}
+		return upgrade.EnsureUpgradeServiceAccount(ctx, m.client, cluster, constants.FieldOwnerOpenBaoOperator)
+	}
+	return jobs.Ensure(ctx, logger, cluster, action, runID, bg.BlueRevision, bg.GreenRevision, beforeCreate)
+}
+
+func (m *Manager) checkExecutorAction(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, action ExecutorAction) error {
+	if action == ActionRepairConsensus || action == ActionRemoveGreenPeers {
+		return m.verifyBlue(ctx, cluster)
+	}
+	bg := cluster.Status.BlueGreen
+	if bg.JobFailureCount > 0 {
+		auto, limit := permittedRollback(cluster)
+		if !auto.Enabled || !auto.OnJobFailure {
+			return errRetryDisabled
+		}
+		if bg.JobFailureCount >= limit && upgrade.RecoveryForPhase(bg.Phase) != upgrade.CompleteTarget {
+			return errJobLimit
+		}
+	}
+	switch action {
+	case ActionPromoteGreenVoters:
+		return m.verifyPromotion(ctx, cluster)
+	case ActionJoinGreenNonVoters, ActionDemoteBlueNonVotersStepDown, ActionRemoveBluePeers:
+		binding, err := m.observeCandidate(ctx, cluster)
+		if err != nil {
+			return err
+		}
+		if binding == "" {
+			return fmt.Errorf("the Green workload is not ready for %s", action)
+		}
+	}
+	return nil
 }

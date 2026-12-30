@@ -76,7 +76,6 @@ func (m *Manager) ensureGreenStatefulSetReady(
 	ctx context.Context,
 	logger logr.Logger,
 	cluster *openbaov1alpha1.OpenBaoCluster,
-	blueRevision string,
 	greenRevision string,
 ) (phaseOutcome, bool, error) {
 	greenStatefulSet, found, err := m.getGreenStatefulSet(ctx, cluster, greenRevision)
@@ -84,8 +83,11 @@ func (m *Manager) ensureGreenStatefulSetReady(
 		return phaseOutcome{}, true, err
 	}
 	if !found {
-		outcome, err := m.createGreenStatefulSet(ctx, logger, cluster, blueRevision, greenRevision)
+		outcome, err := m.createGreenStatefulSet(ctx, logger, cluster, greenRevision)
 		return outcome, true, err
+	}
+	if cluster.Status.BlueGreen.Commitment != nil {
+		return m.observeDeployment(ctx, cluster, greenStatefulSet)
 	}
 
 	if !greenStatefulSetReady(logger, cluster.Spec.Replicas, greenStatefulSet) {
@@ -107,7 +109,7 @@ func (m *Manager) getGreenStatefulSet(
 ) (*appsv1.StatefulSet, bool, error) {
 	greenStatefulSetName := fmt.Sprintf("%s-%s", cluster.Name, greenRevision)
 	greenStatefulSet := &appsv1.StatefulSet{}
-	if err := m.client.Get(ctx, types.NamespacedName{
+	if err := m.executionReader().Get(ctx, types.NamespacedName{
 		Namespace: cluster.Namespace,
 		Name:      greenStatefulSetName,
 	}, greenStatefulSet); err != nil {

@@ -90,6 +90,7 @@ func (m *Manager) recoverUpgrade(logger logr.Logger, cluster *openbaov1alpha1.Op
 func (m *Manager) triggerRollback(logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, reason string) (recon.Result, error) {
 	bg := cluster.Status.BlueGreen
 	discard := upgrade.RecoveryForPhase(bg.Phase) == upgrade.DiscardCandidate
+	withdrawOffer(bg)
 	core.BeginBlueGreenRollback(bg, reason)
 	if discard {
 		// Even non-voters may have joined Raft and acquired data. Persist

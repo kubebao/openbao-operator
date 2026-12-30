@@ -1,0 +1,177 @@
+package upgrade
+
+import (
+	"context"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	api "github.com/kubebao/openbao-operator/api/v1alpha1"
+	"github.com/kubebao/openbao-operator/internal/port/adminops"
+	"github.com/kubebao/openbao-operator/internal/service/upgrade/core"
+)
+
+const offeredID = "p1-first"
+
+func promotionCluster() *api.OpenBaoCluster {
+	c := &api.OpenBaoCluster{}
+	c.Generation = 3
+	c.UID = "installation"
+	c.Spec.Upgrade = &api.UpgradeConfig{Requests: &api.UpgradeRequestConfig{Promote: offeredID}}
+	c.Status.CurrentVersion = "2.6.4"
+	c.Status.AcceptedUpgradeStrategy = api.UpdateStrategyBlueGreen
+	c.Status.OperationLock = &api.OperationLockStatus{Operation: api.ClusterOperationUpgrade, Holder: core.UpgradeOperationLockHolder}
+	c.Status.BlueGreen = &api.BlueGreenStatus{
+		OperationID: "bg-v2-p1-one", Phase: api.PhaseSyncing, GreenVersion: "2.6.5", GreenRevision: nextRevision, ManualPromotionRequired: true,
+		Commitment: &api.BlueGreenCommitment{BlueUID: "source", GreenUID: "admitted", GreenControllerRevision: "green-1", TargetHash: "target", Promotion: &api.BlueGreenPromotion{ID: offeredID, Binding: "validated"}},
+	}
+	return c
+}
+
+func TestPromotionOfferProjection(t *testing.T) {
+	c := promotionCluster()
+	before := c.Status.DeepCopy()
+	reportBlueGreen(before, &c.Status, BlueGreenObservation{AwaitingPromotion: true})
+	active := c.Status.Operations.Upgrade.Active
+	require.Equal(t, api.UpgradeStageAwaitingPromotion, active.Stage)
+	require.Equal(t, &api.PromotionOffer{ID: offeredID, GreenRevision: nextRevision}, active.Promotion)
+	// An earlier observation must not resurrect an offer after validation was withdrawn.
+	c.Status.BlueGreen.Commitment.Promotion = nil
+	reportBlueGreen(before, &c.Status, BlueGreenObservation{AwaitingPromotion: true})
+	active = c.Status.Operations.Upgrade.Active
+	require.Equal(t, api.UpgradeStageSyncing, active.Stage)
+	require.Nil(t, active.Promotion)
+	core.ResetBlueGreenTransientState(c.Status.BlueGreen)
+	require.Nil(t, c.Status.BlueGreen.Commitment)
+}
+
+func TestPromotionAnswerNeedsPublishedOffer(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		edit func(*api.OpenBaoCluster, *api.OpenBaoCluster, *ReconcileResult)
+	}{
+		{"not published", func(c, _ *api.OpenBaoCluster, _ *ReconcileResult) { c.Status.Operations = nil }},
+		{"another attempt", func(c, _ *api.OpenBaoCluster, _ *ReconcileResult) {
+			c.Status.Operations.Upgrade.Active.ExecutionID = "earlier-execution"
+		}},
+		{"another revision", func(c, _ *api.OpenBaoCluster, _ *ReconcileResult) {
+			c.Status.Operations.Upgrade.Active.Promotion.GreenRevision = "earlier-green"
+		}},
+		{"changed binding", func(_, next *api.OpenBaoCluster, _ *ReconcileResult) {
+			next.Status.BlueGreen.Commitment.Promotion.Binding = "different-binding"
+		}},
+		{"missing receipt", func(_, _ *api.OpenBaoCluster, out *ReconcileResult) { out.Acknowledgements.Promote = "" }},
+		{"missing approval", func(_, next *api.OpenBaoCluster, _ *ReconcileResult) {
+			next.Status.BlueGreen.Commitment.Promotion = nil
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := promotionCluster()
+			reportBlueGreen(c.Status.DeepCopy(), &c.Status, BlueGreenObservation{AwaitingPromotion: true})
+			next := c.DeepCopy()
+			next.Status.BlueGreen.Phase = api.PhasePromoting
+			next.Status.BlueGreen.Commitment.Promotion.Accepted = true
+			out := ReconcileResult{BlueGreen: &BlueGreenObservation{}, Acknowledgements: RequestAcknowledgements{Promote: offeredID}}
+			tc.edit(c, next, &out)
+			writer := func(_ context.Context, _ *api.OpenBaoCluster, apply func(*api.OpenBaoCluster) error, _ adminops.OwnershipPolicy) error {
+				return apply(c.DeepCopy())
+			}
+			require.Error(t, CommitTransition(t.Context(), writer, c, next, out))
+		})
+	}
+}
+
+func TestPromotionAnswerCommit(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		intervene func(*api.OpenBaoCluster)
+	}{
+		{"same observation", nil},
+		{"answer already handled", func(c *api.OpenBaoCluster) { MarkPromoteRequestHandled(&c.Status, offeredID) }},
+		{"revoked answer", func(c *api.OpenBaoCluster) { c.Spec.Upgrade.Requests.Promote = "" }},
+		{"new answer", func(c *api.OpenBaoCluster) { c.Generation++; c.Spec.Upgrade.Requests.Promote = "changed" }},
+		{"settings changed", func(c *api.OpenBaoCluster) { c.Generation++ }},
+		{"different cluster", func(c *api.OpenBaoCluster) { c.UID = "replaced" }},
+		{"terminating", func(c *api.OpenBaoCluster) { now := metav1.Now(); c.DeletionTimestamp = &now }},
+		{"paused", func(c *api.OpenBaoCluster) { c.Spec.Paused = true }},
+		{"stolen reservation", func(c *api.OpenBaoCluster) { c.Status.OperationLock = nil }},
+		{"new reservation", func(c *api.OpenBaoCluster) { now := metav1.Now(); c.Status.OperationLock.AcquiredAt = &now }},
+		{"new candidate", func(c *api.OpenBaoCluster) { c.Status.BlueGreen.Commitment.GreenUID = "replacement-uid" }},
+		{"validation withdrawn", func(c *api.OpenBaoCluster) { c.Status.BlueGreen.Commitment.Promotion = nil }},
+		{"different offer", func(c *api.OpenBaoCluster) { c.Status.BlueGreen.Commitment.Promotion.ID = "p1-second" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			before := promotionCluster()
+			reportBlueGreen(before.Status.DeepCopy(), &before.Status, BlueGreenObservation{AwaitingPromotion: true})
+			next := before.DeepCopy()
+			next.Status.BlueGreen.Phase = api.PhasePromoting
+			next.Status.BlueGreen.Commitment.Promotion.Accepted = true
+			outcome := ReconcileResult{BlueGreen: &BlueGreenObservation{}, Acknowledgements: RequestAcknowledgements{Promote: offeredID}}
+			live := before.DeepCopy()
+			var concurrent *api.UpgradeRequestStatus
+			writer := func(_ context.Context, _ *api.OpenBaoCluster, apply func(*api.OpenBaoCluster) error, _ adminops.OwnershipPolicy) error {
+				// The API server rejects the first resourceVersion. Re-run the same decision on a fresh object.
+				if err := apply(before.DeepCopy()); err != nil {
+					return err
+				}
+				if tc.intervene != nil {
+					tc.intervene(live)
+					concurrent = live.Status.UpgradeRequests.DeepCopy()
+				}
+				retry := live.DeepCopy()
+				if err := apply(retry); err != nil {
+					return err
+				}
+				live = retry
+				return nil
+			}
+			err := CommitTransition(t.Context(), writer, before, next, outcome)
+			if tc.intervene != nil {
+				require.Error(t, err)
+				require.Equal(t, concurrent, live.Status.UpgradeRequests)
+				require.Equal(t, api.PhaseSyncing, live.Status.BlueGreen.Phase)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, offeredID, live.Status.UpgradeRequests.LastHandledPromote)
+			require.True(t, live.Status.BlueGreen.Commitment.Promotion.Accepted)
+			active := live.Status.Operations.Upgrade.Active
+			require.Nil(t, active.Promotion)
+			require.Equal(t, api.UpgradeStagePromoting, active.Stage)
+		})
+	}
+}
+
+func TestRepublishingPromotionRequiresCurrentReservation(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(*api.OpenBaoCluster)
+	}{
+		{"same reservation", nil},
+		{"released", func(c *api.OpenBaoCluster) { c.Status.OperationLock = nil }},
+		{"reacquired", func(c *api.OpenBaoCluster) { now := metav1.Now(); c.Status.OperationLock.AcquiredAt = &now }},
+		{"different workload", func(c *api.OpenBaoCluster) { c.UID = "replaced" }},
+		{"paused", func(c *api.OpenBaoCluster) { c.Spec.Paused = true }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			before := promotionCluster()
+			live := before.DeepCopy()
+			if tc.change != nil {
+				tc.change(live)
+			}
+			writer := func(_ context.Context, _ *api.OpenBaoCluster, apply func(*api.OpenBaoCluster) error, _ adminops.OwnershipPolicy) error {
+				return apply(live)
+			}
+			outcome := ReconcileResult{BlueGreen: &BlueGreenObservation{AwaitingPromotion: true}}
+			err := CommitTransition(t.Context(), writer, before, before.DeepCopy(), outcome)
+			if tc.change != nil {
+				require.Error(t, err)
+				require.Nil(t, live.Status.Operations)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, offeredID, PublishedPromotion(live, "validated"))
+		})
+	}
+}

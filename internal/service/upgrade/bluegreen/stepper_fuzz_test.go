@@ -67,7 +67,7 @@ func FuzzBlueGreenStepperHelpers(f *testing.F) {
 			}
 		}
 
-		_ = executorRunID(autoRollback, clampStepFailures(currentFailures))
+		_ = executorRunID(autoRollback, &openbaov1alpha1.BlueGreenStatus{JobFailureCount: clampStepFailures(currentFailures)})
 	})
 }
 

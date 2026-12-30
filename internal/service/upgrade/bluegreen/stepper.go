@@ -74,12 +74,13 @@ func cleanupPreconditionsSatisfied(greenPods []podSnapshot, desiredGreenPods int
 	return true, ""
 }
 
-func executorRunID(autoRollback openbaov1alpha1.AutoRollbackConfig, currentFailureCount int32) string {
-	shouldRetryOrRollback := autoRollback.Enabled && autoRollback.OnJobFailure
-	if !shouldRetryOrRollback || currentFailureCount <= 0 {
+// A policy edit must not change the identity of an outstanding retry.
+// Only legacy attempts used the live retry setting to select their Job.
+func executorRunID(autoRollback openbaov1alpha1.AutoRollbackConfig, bg *openbaov1alpha1.BlueGreenStatus) string {
+	if bg.JobFailureCount <= 0 || bg.Commitment == nil && (!autoRollback.Enabled || !autoRollback.OnJobFailure) {
 		return ""
 	}
-	return fmt.Sprintf("retry-%d", currentFailureCount)
+	return fmt.Sprintf("retry-%d", bg.JobFailureCount)
 }
 
 type executorDecision struct {

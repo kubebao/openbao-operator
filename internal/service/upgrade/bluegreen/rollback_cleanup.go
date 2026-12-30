@@ -31,10 +31,22 @@ func (m *Manager) retireRollbackGreenData(ctx context.Context, cluster *openbaov
 	if greenName == resourceidentity.ReadReplicaStatefulSetName(cluster) {
 		return false, fmt.Errorf("rollback cleanup cannot retire the read-replica workload")
 	}
+	if status.Commitment != nil {
+		if err := m.verifyBlue(ctx, cluster); err != nil {
+			return false, err
+		}
+		if err := m.checkLiveExecution(ctx, cluster); err != nil {
+			return false, err
+		}
+	}
 	gone, err := m.retireGreenStatefulSet(ctx, cluster, greenName)
 	if err != nil || !gone {
 		return false, err
 	}
+	return m.retireGreenClaims(ctx, cluster, greenName)
+}
+
+func (m *Manager) retireGreenClaims(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, greenName string) (bool, error) {
 	pods := &corev1.PodList{}
 	reader := m.executionReader()
 	if err := reader.List(ctx, pods, client.InNamespace(cluster.Namespace)); err != nil {
@@ -74,6 +86,9 @@ func (m *Manager) retireGreenStatefulSet(ctx context.Context, cluster *openbaov1
 	if err := resourceownership.RequireManagedControllerOwnerProof("delete discarded Green StatefulSet", sts, cluster,
 		openbaov1alpha1.GroupVersion.WithKind("OpenBaoCluster")); err != nil {
 		return false, err
+	}
+	if commit := status.Commitment; commit != nil && commit.GreenUID != "" && commit.GreenUID != sts.UID {
+		return false, fmt.Errorf("refusing to retire a replacement Green StatefulSet")
 	}
 	if sts.Spec.Template.Labels[constants.LabelOpenBaoRevision] != status.GreenRevision {
 		return false, fmt.Errorf("StatefulSet %s does not identify the discarded Green revision", greenName)

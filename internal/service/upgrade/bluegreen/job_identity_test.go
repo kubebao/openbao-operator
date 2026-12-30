@@ -22,7 +22,7 @@ func TestExecutorJobsAreScopedToUpgradeOperation(t *testing.T) {
 	for _, action := range []ExecutorAction{
 		ActionJoinGreenNonVoters, ActionWaitGreenSynced, ActionRepairConsensus, ActionRemoveGreenPeers,
 	} {
-		for _, legacyID := range []string{"", "legacy-operation", "new-operation"} {
+		for _, legacyID := range []string{"", "legacy-operation", "bg-v2-first"} {
 			t.Run(string(action)+"/"+legacyID, func(t *testing.T) {
 				ctx := context.Background()
 				scheme := runtime.NewScheme()
@@ -35,10 +35,6 @@ func TestExecutorJobsAreScopedToUpgradeOperation(t *testing.T) {
 				cluster.Status.BlueGreen.OperationID = legacyID
 				c := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&batchv1.Job{}).Build()
 				manager := &Manager{client: c, reader: c, scheme: scheme}
-				if legacyID == "new-operation" {
-					cluster.Status.BlueGreen.OperationID = ""
-					manager.recordBlueGreenUpgradeStart(logr.Discard(), cluster)
-				}
 				// Recovery establishes the original membership before dispatch.
 				core.CaptureBlueGreenTarget(cluster)
 				previousID := cluster.Status.BlueGreen.OperationID
@@ -74,7 +70,8 @@ func TestExecutorJobsAreScopedToUpgradeOperation(t *testing.T) {
 				// Rollback leaves completed executor Jobs until their TTL expires.
 				blueRevision, greenRevision := cluster.Status.BlueGreen.BlueRevision, cluster.Status.BlueGreen.GreenRevision
 				core.FinalizeBlueGreenTerminalState(cluster.Status.BlueGreen, false)
-				manager.recordBlueGreenUpgradeStart(logr.Discard(), cluster)
+				// Operations recorded before promotion offers used this address format.
+				cluster.Status.BlueGreen.OperationID = "bg-v2-next"
 				require.NotEmpty(t, cluster.Status.BlueGreen.OperationID)
 				require.NotEqual(t, previousID, cluster.Status.BlueGreen.OperationID)
 				cluster.Status.BlueGreen.BlueRevision = blueRevision

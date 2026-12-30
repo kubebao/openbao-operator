@@ -17,7 +17,8 @@ func buildUpgradeExecutorJobAnnotations(action ExecutorAction, runID string) map
 	return annotations
 }
 
-func upgradeExecutorJobName(clusterName string, action ExecutorAction, runID string, blueRevision, greenRevision string) string {
+// ExecutorJobName identifies an executor attempt across reconciliations.
+func ExecutorJobName(clusterName string, action ExecutorAction, runID string, blueRevision, greenRevision string) string {
 	payload := fmt.Sprintf("%s|%s|%s|%s|%s", clusterName, action, runID, blueRevision, greenRevision)
 	sum := sha256.Sum256([]byte(payload))
 	suffix := hex.EncodeToString(sum[:])[:10]

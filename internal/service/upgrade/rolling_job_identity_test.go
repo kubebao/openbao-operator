@@ -17,7 +17,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	api "github.com/kubebao/openbao-operator/api/v1alpha1"
-	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
+
 	"github.com/kubebao/openbao-operator/internal/service/opslifecycle"
 )
 
@@ -96,8 +96,9 @@ func TestRollingExecutorIgnoresRetainedPriorAttempt(t *testing.T) {
 			c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(old).Build()
 			cluster.Status.Upgrade.ExecutionID = "attempt-2"
 			runID := RollingStepDownRunID(cluster, "cluster-2")
-			result, err := EnsureExecutorJob(t.Context(), c, c, scheme, logr.Discard(), cluster,
-				ExecutorActionRollingStepDownLeader, runID, "", "", portopenbao.ClientConfig{}, nil, "")
+			jobs := ExecutorJobs{Client: c, Scheme: scheme}
+			result, err := jobs.Ensure(t.Context(), logr.Discard(), cluster,
+				ExecutorActionRollingStepDownLeader, runID, "", "", allowTestJob)
 			require.NoError(t, err)
 			require.True(t, result.Running)
 			require.NotEqual(t, old.Name, result.Name)
@@ -124,8 +125,9 @@ func TestRollingExecutorRejectsCreateCollisionWithWrongAttempt(t *testing.T) {
 			return apierrors.NewAlreadyExists(schema.GroupResource{Group: "batch", Resource: "jobs"}, obj.GetName())
 		},
 	}).Build()
-	result, err := EnsureExecutorJob(t.Context(), c, c, scheme, logr.Discard(), cluster,
-		ExecutorActionRollingStepDownLeader, RollingStepDownRunID(cluster, "cluster-2"), "", "", portopenbao.ClientConfig{}, nil, "")
+	jobs := ExecutorJobs{Client: c, Scheme: scheme}
+	result, err := jobs.Ensure(t.Context(), logr.Discard(), cluster,
+		ExecutorActionRollingStepDownLeader, RollingStepDownRunID(cluster, "cluster-2"), "", "", allowTestJob)
 	require.Nil(t, result)
 	require.ErrorContains(t, err, "unexpected action or attempt identity")
 }

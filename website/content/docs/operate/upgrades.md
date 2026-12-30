@@ -457,26 +457,32 @@ or synchronization check can still be running.
 kubectl -n <namespace> get openbaocluster <name> -o json | jq '.status.operations.upgrade.active'
 {{< /command >}}
 
-Confirm the cluster, execution ID and target version. To approve that promotion, change the one-shot request value.
+Check the cluster, `executionID`, `targetVersion`, and `promotion.greenRevision`. To approve this candidate,
+copy `promotion.id` from the output you reviewed. Replace `<promotion-id>` with that value.
 
-{{< command label="apply" title="Approve a held promotion" >}}
-kubectl -n <namespace> patch openbaocluster <name> --type merge -p "{
-  \"spec\": {
-    \"upgrade\": {
-      \"requests\": {
-        \"promote\": \"$(date -u +%Y-%m-%dT%H:%M:%SZ)\"
-      }
-    }
-  }
-}"
+{{< command label="apply" title="Approve the reviewed Green revision" >}}
+kubectl -n <namespace> patch openbaocluster <name> --type merge \
+  -p '{"spec":{"upgrade":{"requests":{"promote":"<promotion-id>"}}}}'
 {{< /command >}}
 
-`autoPromote` is snapshotted when an upgrade starts. Changing it during an in-flight upgrade affects only the next
-upgrade.
+Check the active upgrade again. The operator verifies the candidate before it starts promotion.
+If the Pods or validation results change, the operator can withdraw the offer. Review any new ID
+before you approve it. A timestamp or an ID from a previous attempt cannot approve the new offer.
+A change to `status.upgradeRequests.lastHandledPromote` means the operator read the request.
+[Verify the result](#verify-the-result) before you make another change.
 
-When a BlueGreen validation hook is configured, the operator verifies its image through
-`spec.operatorImageVerification` before creating the Job and pins a successful result by digest. `Block` stops the
-upgrade when verification fails; `Warn` keeps the original reference and is not permitted by the Hardened profile.
+For an upgrade that started on an older operator, the stage can report `AwaitingPromotion` without
+a `promotion` field. Only for that case, use a fresh request value such as a UTC timestamp.
+The operator reserves the `p1-` prefix for promotion IDs.
+
+Setting `autoPromote` to `true` cannot cancel a requirement for manual approval. You can require
+approval before the operator accepts the promotion. After it accepts a promotion, changing this
+setting has no effect on that decision.
+
+When you configure a BlueGreen validation hook, the operator verifies its image through
+`spec.operatorImageVerification` before it creates the Job. It pins a verified image by digest.
+`Block` stops the upgrade when verification fails. `Warn` keeps the original reference.
+The Hardened profile requires `Block` when you enable verification.
 The Job disables ServiceAccount token automounting, runs non-root with a read-only root filesystem, drops all
 capabilities, uses RuntimeDefault seccomp, inherits `spec.imagePullSecrets`, and receives bounded resources.
 

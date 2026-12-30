@@ -24,9 +24,5 @@ func (m *Manager) reconcileBlueGreen(ctx context.Context, logger logr.Logger, cl
 		return result, err
 	}
 
-	logger.Info("Upgrade detected; CurrentVersion differs from Spec.Version",
-		"currentVersion", cluster.Status.CurrentVersion,
-		"specVersion", cluster.Spec.Version)
-
 	return m.executeStateMachine(ctx, logger, cluster, report)
 }

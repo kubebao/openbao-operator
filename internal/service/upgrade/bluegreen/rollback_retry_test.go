@@ -35,13 +35,13 @@ func rollbackFixture(t *testing.T) (*api.OpenBaoCluster, client.Client) {
 }
 
 // Each pass starts a new manager and reads only persisted status.
-func reconcileDiscard(t *testing.T, c client.Client, cluster *api.OpenBaoCluster) *api.OpenBaoCluster {
+func reconcileGreenAttempt(t *testing.T, c client.Client, cluster *api.OpenBaoCluster) *api.OpenBaoCluster {
 	t.Helper()
 	ctx := t.Context()
 	key := client.ObjectKeyFromObject(cluster)
 	current := &api.OpenBaoCluster{}
 	require.NoError(t, c.Get(ctx, key, current))
-	mgr := &Manager{client: c, reader: c, scheme: c.Scheme(),
+	mgr := &Manager{client: c, reader: c, scheme: c.Scheme(), adminOpsMutator: testBlueGreenAdminOpsMutator(c),
 		clusterOps: &clusterOpsStub{ok: true, podName: "example-blue-0"}}
 	before := current.DeepCopy()
 	result, err := mgr.Reconcile(ctx, logr.Discard(), current)
@@ -64,12 +64,12 @@ func reconcileDiscard(t *testing.T, c client.Client, cluster *api.OpenBaoCluster
 func TestRolledBackTargetWaitsForRetry(t *testing.T) {
 	t.Parallel()
 	cluster, c := rollbackFixture(t)
-	settled := reconcileDiscard(t, c, cluster)
+	settled := reconcileGreenAttempt(t, c, cluster)
 	require.Equal(t, api.PhaseIdle, settled.Status.BlueGreen.Phase)
 	require.Equal(t, api.UpgradeRolledBack, settled.Status.Operations.Upgrade.Last.Outcome)
 	require.Nil(t, settled.Status.OperationLock)
 	for range 2 {
-		next := reconcileDiscard(t, c, cluster)
+		next := reconcileGreenAttempt(t, c, cluster)
 		require.Nil(t, next.Status.OperationLock, "An unchanged failed target must not take another upgrade lock")
 		require.Equal(t, settled.Status, next.Status)
 	}
@@ -82,21 +82,21 @@ func TestRolledBackTargetRequiresFreshToken(t *testing.T) {
 	require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(cluster), cluster))
 	cluster.Spec.Upgrade.Requests = &api.UpgradeRequestConfig{Retry: "during-rollback"}
 	require.NoError(t, c.Update(ctx, cluster))
-	settled := reconcileDiscard(t, c, cluster)
+	settled := reconcileGreenAttempt(t, c, cluster)
 	require.True(t, upgrade.RolledBackTarget(&settled.Spec, &settled.Status))
 	require.Equal(t, "during-rollback", settled.Status.UpgradeRequests.LastHandledRetry)
 	settled.Spec.Upgrade.BlueGreen.AutoPromote = false
 	require.NoError(t, c.Update(ctx, settled))
-	held := reconcileDiscard(t, c, cluster)
+	held := reconcileGreenAttempt(t, c, cluster)
 	require.Equal(t, settled.Status, held.Status)
 	held.Spec.Upgrade.Requests.Retry = "after-rollback"
 	require.NoError(t, c.Update(ctx, held))
-	released := reconcileDiscard(t, c, cluster)
+	released := reconcileGreenAttempt(t, c, cluster)
 	require.Nil(t, released.Status.OperationLock)
 	require.Equal(t, "after-rollback", released.Status.UpgradeRequests.LastHandledRetry)
 	require.False(t, upgrade.RolledBackTarget(&released.Spec, &released.Status))
 	require.Empty(t, released.Status.BlueGreen.OperationID)
-	started := reconcileDiscard(t, c, cluster)
+	started := reconcileGreenAttempt(t, c, cluster)
 	require.NotNil(t, started.Status.OperationLock)
 	require.NotEmpty(t, started.Status.BlueGreen.OperationID)
 	require.NotEqual(t, cluster.Status.BlueGreen.OperationID, started.Status.BlueGreen.OperationID)
@@ -121,17 +121,17 @@ func TestRolledBackTargetReplacement(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cluster, c := rollbackFixture(t)
-			settled := reconcileDiscard(t, c, cluster)
+			settled := reconcileGreenAttempt(t, c, cluster)
 			tc.replace(settled)
 			require.NoError(t, c.Update(t.Context(), settled))
-			released := reconcileDiscard(t, c, settled)
+			released := reconcileGreenAttempt(t, c, settled)
 			require.Nil(t, released.Status.OperationLock)
 			require.Empty(t, released.Status.ControllerState.RolledBackRevision)
 			require.Equal(t, settled.Status.Operations, released.Status.Operations)
 			if tc.name == "withdraw" {
 				released.Spec = cluster.Spec
 				require.NoError(t, c.Update(t.Context(), released))
-				started := reconcileDiscard(t, c, released)
+				started := reconcileGreenAttempt(t, c, released)
 				require.Equal(t, api.PhaseDeployingGreen, started.Status.BlueGreen.Phase)
 			}
 		})
@@ -141,13 +141,13 @@ func TestRolledBackTargetReplacement(t *testing.T) {
 func TestRolledBackTargetRefusesStaleAcquisition(t *testing.T) {
 	t.Parallel()
 	cluster, c := rollbackFixture(t)
-	saved := reconcileDiscard(t, c, cluster)
+	saved := reconcileGreenAttempt(t, c, cluster)
 	stale := saved.DeepCopy()
 	stale.Status.ControllerState = nil
 	mgr := &Manager{client: c, reader: c, scheme: c.Scheme()}
 	_, err := mgr.Reconcile(t.Context(), logr.Discard(), stale)
 	require.ErrorContains(t, err, "committed release")
-	require.Equal(t, saved.Status, reconcileDiscard(t, c, cluster).Status)
+	require.Equal(t, saved.Status, reconcileGreenAttempt(t, c, cluster).Status)
 }
 
 func TestRolledBackTargetCommitUsesCurrentRequest(t *testing.T) {
@@ -226,10 +226,10 @@ func TestGreenReleaseRejectsReacquiredLock(t *testing.T) {
 func releasedRetry(t *testing.T) (*api.OpenBaoCluster, client.Client) {
 	t.Helper()
 	cluster, c := rollbackFixture(t)
-	settled := reconcileDiscard(t, c, cluster)
+	settled := reconcileGreenAttempt(t, c, cluster)
 	settled.Spec.Upgrade.Requests = &api.UpgradeRequestConfig{Retry: "operator-approved"}
 	require.NoError(t, c.Update(t.Context(), settled))
-	released := reconcileDiscard(t, c, cluster)
+	released := reconcileGreenAttempt(t, c, cluster)
 	require.Empty(t, released.Status.BlueGreen.OperationID)
 	require.Nil(t, released.Status.OperationLock)
 	require.False(t, upgrade.RolledBackTarget(&released.Spec, &released.Status))

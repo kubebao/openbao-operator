@@ -45,6 +45,7 @@ Recorded checkpoints:
 - Verifying the new attempt completes fresh join and sync Jobs while old Jobs remain
 - Verifying the retry uses fresh Green data claims while Blue claims remain unchanged
 - Verifying native Raft membership includes all new Green non-voters before promotion
+- Checking that the previous attempt cannot approve the same Green revision
 - Approving promotion via spec.upgrade.requests.promote
 - Verifying the upgrade resumes and completes cleanly
 

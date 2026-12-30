@@ -276,9 +276,10 @@ func createActiveStepDown(
 ) (*batchv1.Job, *corev1.Pod) {
 	t.Helper()
 	runID := upgrade.RollingStepDownRunID(cluster, cluster.Name+"-2")
-	result, err := upgrade.EnsureExecutorJob(ctx, controller, k8sClient, k8sScheme, logr.Discard(), cluster,
+	jobs := upgrade.ExecutorJobs{Client: controller, Reader: k8sClient, Scheme: k8sScheme}
+	result, err := jobs.Ensure(ctx, logr.Discard(), cluster,
 		upgrade.ExecutorActionRollingStepDownLeader, runID, portworkload.StableVoterRevision(cluster), "",
-		portopenbao.ClientConfig{}, nil, "")
+		func(context.Context) error { return nil })
 	require.NoError(t, err)
 	job := &batchv1.Job{}
 	require.NoError(t, k8sClient.Get(ctx, client.ObjectKey{Namespace: cluster.Namespace, Name: result.Name}, job))

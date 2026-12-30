@@ -20,6 +20,14 @@ func (m *Manager) handlePhaseSyncing(ctx context.Context, logger logr.Logger, cl
 		return outcome, err
 	}
 
+	var binding string
+	if cluster.Status.BlueGreen.Commitment != nil {
+		var err error
+		binding, err = m.observeCandidate(ctx, cluster)
+		if err != nil || binding == "" {
+			return requeueAfterOutcome(constants.RequeueShort), err
+		}
+	}
 	step, err := m.runExecutorJobStep(ctx, logger, cluster, ActionWaitGreenSynced, "job failure threshold exceeded")
 	if err != nil {
 		return phaseOutcome{}, err
@@ -32,7 +40,7 @@ func (m *Manager) handlePhaseSyncing(ctx context.Context, logger logr.Logger, cl
 		return outcome, err
 	}
 
-	return m.decideSyncPromotion(logger, cluster)
+	return m.decideSyncPromotion(logger, cluster, binding)
 }
 
 // handlePhasePromoting promotes Green nodes to voters.
