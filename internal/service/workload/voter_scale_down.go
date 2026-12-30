@@ -59,6 +59,12 @@ func (v VoterChange) Upgrade() bool {
 	return v.Action == PrepareVoterUpgrade || v.Action == RefreshVoterUpgrade
 }
 
+// RequiresUpgradeStorage gates both the upgrade and any preceding growth
+// on storage for the serving population.
+func (v VoterChange) RequiresUpgradeStorage() bool {
+	return v.Upgrade() || v.Action == GrowServingVoters
+}
+
 // AssessVoters checks running images only for a same-version template
 // already published by this generation. An older controller can leave
 // either a locked image change or an ordinary configuration rollout.

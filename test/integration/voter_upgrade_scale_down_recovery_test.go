@@ -147,6 +147,67 @@ func TestGrowthRepairsServingConfig(t *testing.T) {
 	require.EqualValues(t, 5, *f.beforeUpgrade(t).Spec.Replicas)
 }
 
+// OrderedReady cannot create the fifth claim while the fourth voter is
+// waiting for its mount. Serving repair must precede both waits.
+func TestGrowthRepairsServingMountAfterCountWrite(t *testing.T) {
+	for _, scenario := range []string{"version", "same image", "additional growth"} {
+		t.Run(scenario, func(t *testing.T) {
+			f := newVoterScaleDownFixture(t, 3)
+			createVoterPodsFrom(t, f.original, f.original, 0, scaleDownInitialVersion)
+			f.cluster.Spec.Replicas = 5
+			if scenario == "same image" {
+				f.cluster.Spec.Version = "v" + scaleDownInitialVersion
+				require.NoError(t, k8sClient.Update(ctx, f.cluster))
+			} else {
+				f.updateVersion(t, scaleDownTargetVersion)
+			}
+			grown := f.beforeUpgrade(t)
+			require.EqualValues(t, 5, *grown.Spec.Replicas)
+			require.Equal(t, f.original.Spec.Template.Spec.Containers[0].Image, grown.Spec.Template.Spec.Containers[0].Image)
+			f.observeGrowth(t, grown, 3, 4)
+			key := client.ObjectKey{Namespace: f.cluster.Namespace, Name: resourceidentity.ConfigMapName(f.cluster)}
+			cm := &corev1.ConfigMap{}
+			require.NoError(t, k8sClient.Get(ctx, key, cm))
+			want := cm.DeepCopy()
+			require.Len(t, want.Data, 1)
+			cm.Data = nil
+			require.NoError(t, f.operator.Update(ctx, cm))
+			pod := &corev1.Pod{}
+			require.NoError(t, k8sClient.Get(ctx, client.ObjectKey{Namespace: key.Namespace, Name: grown.Name + "-3"}, pod))
+			pod.Status.Conditions[0].Status = corev1.ConditionFalse
+			require.NoError(t, k8sClient.Status().Update(ctx, pod))
+			grown.Status.ReadyReplicas = 3
+			grown.Status.UpdatedReplicas = 4
+			require.NoError(t, k8sClient.Status().Update(ctx, grown))
+			if scenario == "additional growth" {
+				f.cluster.Spec.Replicas = 7
+				f.cluster.Spec.Configuration = &api.OpenBaoConfiguration{LogLevel: "warn"}
+				require.NoError(t, k8sClient.Update(ctx, f.cluster))
+				require.Equal(t, grown.Spec, f.beforeUpgrade(t).Spec)
+				require.NoError(t, k8sClient.Get(ctx, key, cm))
+				require.Empty(t, cm.Data, "a different render cannot replace the serving key")
+				f.cluster.Spec.Configuration = nil
+				require.NoError(t, k8sClient.Update(ctx, f.cluster))
+			}
+			require.Equal(t, grown.Spec, f.beforeUpgrade(t).Spec)
+			got := &corev1.ConfigMap{}
+			require.NoError(t, k8sClient.Get(ctx, key, got))
+			require.Equal(t, want.Data, got.Data, "restore the mount before waiting for the fifth voter")
+			require.Equal(t, grown.Spec, f.beforeUpgrade(t).Spec, "repair alone does not grant publication")
+			pod.Status.Conditions[0].Status = corev1.ConditionTrue
+			require.NoError(t, k8sClient.Status().Update(ctx, pod))
+			grown.Status.UpdatedReplicas = 5
+			f.observeGrowth(t, grown, 4, 5)
+			if scenario == "version" {
+				published := f.reconcile(t)
+				require.Equal(t, f.cluster.Spec.Image, published.Annotations[constants.AnnotationResolvedMainImage])
+				require.EqualValues(t, 5, portworkload.VoterPartition(published))
+			}
+			require.Empty(t, f.raft.steps)
+		})
+	}
+}
+
 func TestGrowthRequiresRetainedConfig(t *testing.T) {
 	f := newVoterScaleDownFixture(t, 3)
 	key := client.ObjectKey{Namespace: f.cluster.Namespace, Name: resourceidentity.ConfigMapName(f.cluster)}

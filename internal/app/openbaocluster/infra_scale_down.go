@@ -349,6 +349,24 @@ func (r *infraReconciler) checkVoterRemoval(ctx context.Context, cluster *openba
 	return r.checkRemovalTarget(ctx, cluster, target)
 }
 
+// OrderedReady stops creating Pods and claims when one voter loses its
+// mount. Repair only a reproducible serving key before waiting for the
+// complete image inventory or storage for an upgrade.
+func (r *infraReconciler) repairVoterMount(
+	ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, manager *workloadsvc.Manager, sts *appsv1.StatefulSet,
+) error {
+	if sts.Status.ReadyReplicas >= *sts.Spec.Replicas {
+		return nil
+	}
+	_, _, _, err := manager.ReadVoterRestartConfig(ctx, cluster, sts, func() (string, error) {
+		if err := r.checkTopology(ctx, cluster); err != nil {
+			return "", err
+		}
+		return configuration.Render(cluster, configuration.RenderOptions{})
+	})
+	return err
+}
+
 // A retained voter must be able to restart with its own inputs. This check can
 // restore a missing configuration or completed marker, so it needs authority first.
 func (r *infraReconciler) checkVoterStartupInputs(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, target *appsv1.StatefulSet) error {

@@ -91,7 +91,7 @@ func (p *poolPublication) prepare(
 func (p *poolPublication) publishOrDefer(
 	ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster,
 ) (recon.Result, error) {
-	if !p.plan.Upgrade() && p.plan.Action != workloadsvc.GrowServingVoters {
+	if !p.plan.RequiresUpgradeStorage() {
 		return p.publish(ctx, logger, cluster)
 	}
 	if p.infra.next != nil {

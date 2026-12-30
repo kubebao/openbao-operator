@@ -219,8 +219,11 @@ func (r *infraReconciler) reconcile(ctx context.Context, logger logr.Logger, clu
 	}
 	workload := r.newWorkloadManager()
 	plan, err := workload.AssessVoters(ctx, cluster, voters.sts, voterSpec)
-	if errors.Is(err, portworkload.ErrVoterRolloutWaiting) {
-		return recon.Result{RequeueAfter: infraRequeueShort}, nil
+	waiting := errors.Is(err, portworkload.ErrVoterRolloutWaiting)
+	if waiting || plan.RequiresUpgradeStorage() {
+		if repairErr := r.repairVoterMount(ctx, cluster, workload, voters.sts); repairErr != nil || waiting {
+			return recon.Result{RequeueAfter: infraRequeueShort}, repairErr
+		}
 	}
 	if err != nil {
 		return recon.Result{}, err
