@@ -1,6 +1,7 @@
 package journey
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -21,6 +22,7 @@ type restoreFixture struct {
 	job      *batch.Job
 	pods     []core.Pod
 	target   *core.Pod
+	reader   *core.Pod
 }
 
 func (f *restoreFixture) check() error {
@@ -274,29 +276,112 @@ func TestRestoreExecutorStorage(t *testing.T) {
 }
 
 // Use a voter and a reader to distinguish controller ordering from ordinal order.
-func recoveryPopulation(t *testing.T, c *api.OpenBaoCluster) (*RestartPods, []core.Pod) {
-	t.Helper()
-	c.Spec.Replicas = 1
+func restoreInventory(c *api.OpenBaoCluster, voters int32) ([]apps.StatefulSet, []core.Pod) {
+	c.Spec.Replicas = voters
 	c.Spec.ReadReplicas = &api.ReadReplicaConfig{Replicas: 1}
 	sets := make([]apps.StatefulSet, 0, 2)
-	pods := make([]core.Pod, 0, 2)
-	for name, uid := range map[string]types.UID{c.Name: "voter-id", c.Name + "-read": "reader-id"} {
-		set := apps.StatefulSet{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: c.Namespace, UID: uid + "-set",
+	pods := make([]core.Pod, 0, voters+1)
+	for _, pool := range []struct {
+		name, role string
+		count      int32
+	}{{c.Name, "voter", voters}, {c.Name + "-read", "reader", 1}} {
+		id := pool.role + "-id"
+		set := apps.StatefulSet{ObjectMeta: metav1.ObjectMeta{Name: pool.name, Namespace: c.Namespace, UID: types.UID(id + "-set"),
 			OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(c, api.GroupVersion.WithKind("OpenBaoCluster"))}}}
-		set.Spec.Replicas = ptr.To(int32(1))
-		pod := core.Pod{ObjectMeta: metav1.ObjectMeta{Name: name + "-0", UID: uid, Namespace: c.Namespace,
-			OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(&set, apps.SchemeGroupVersion.WithKind("StatefulSet"))}},
-			Status: core.PodStatus{Phase: core.PodRunning, Conditions: []core.PodCondition{{Type: core.PodReady, Status: core.ConditionTrue}}}}
+		set.Spec.Replicas = ptr.To(pool.count)
 		sets = append(sets, set)
-		pods = append(pods, pod)
+		for n := int32(0); n < pool.count; n++ {
+			uid := id
+			if n != 0 {
+				uid += fmt.Sprint(n)
+			}
+			pod := core.Pod{ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("%s-%d", pool.name, n), UID: types.UID(uid), Namespace: c.Namespace,
+				Labels:          map[string]string{"openbao.org/cluster": c.Name, "openbao.org/workload-pool": pool.role},
+				OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(&set, apps.SchemeGroupVersion.WithKind("StatefulSet"))}},
+				Status: core.PodStatus{Phase: core.PodRunning, Conditions: []core.PodCondition{{Type: core.PodReady, Status: core.ConditionTrue}}}}
+			pods = append(pods, pod)
+		}
 	}
-	population, err := CaptureRestartPods(c, sets, pods)
+	return sets, pods
+}
+
+func recoveryPopulation(t *testing.T) (*RestartPods, []core.Pod) {
+	t.Helper()
+	c := &api.OpenBaoCluster{ObjectMeta: metav1.ObjectMeta{Namespace: "tenant", Name: "source", UID: "cluster-id"}}
+	sets, pods := restoreInventory(c, 1)
+	population, err := captureRestartPods(c, sets, pods)
 	require.NoError(t, err)
-	_, err = CaptureRestartPods(c, sets[:1], pods)
-	require.Error(t, err)
-	_, err = CaptureRestartPods(c, sets, pods[:1])
-	require.Error(t, err)
 	return population, pods
+}
+
+func TestRestoreOriginalPopulation(t *testing.T) {
+	c := &api.OpenBaoCluster{ObjectMeta: metav1.ObjectMeta{Namespace: "tenant", Name: "source", UID: "cluster-id"}}
+	sets, pods := restoreInventory(c, 3)
+	step := &BackupStep{Execution: &Execution{contract: contract{id: S3Restore}, attempts: map[Action]int{}}}
+	_, err := step.ObserveOriginal(c, sets[:1], pods)
+	require.Error(t, err, "missing reader StatefulSet")
+	_, err = step.ObserveOriginal(c, sets, pods[:3])
+	require.Error(t, err, "missing reader Pod")
+	first, err := step.ObserveOriginal(c, sets, pods)
+	require.NoError(t, err)
+	step.attempts[SubmitRestore] = 1
+	pods[0].UID, pods[2].UID = pods[2].UID, pods[0].UID
+	_, err = step.ObserveOriginal(c, sets, pods)
+	require.Error(t, err, "same voter UIDs at different ordinals")
+	pods[0].UID, pods[2].UID = pods[2].UID, pods[0].UID
+	sets[1].UID = "new-set"
+	pods[3].OwnerReferences[0].UID = sets[1].UID
+	_, err = step.ObserveOriginal(c, sets, pods)
+	require.Error(t, err, "changed reader pool with a matching owner reference")
+	sets, pods = restoreInventory(c, 3)
+	pods[3].UID = "new-reader"
+	_, err = step.ObserveOriginal(c, sets, pods)
+	require.Error(t, err, "changed reader UID")
+	sets, pods = restoreInventory(c, 3)
+	again, err := step.ObserveOriginal(c, sets, pods)
+	require.NoError(t, err)
+	require.Same(t, first, again)
+	c.Generation++
+	_, err = step.ObserveOriginal(c, sets, pods)
+	require.Error(t, err, "changed generation")
+}
+
+func TestS3RestoreVoterSelector(t *testing.T) {
+	c := &api.OpenBaoCluster{ObjectMeta: metav1.ObjectMeta{Namespace: "tenant", Name: "source", UID: "cluster-id"}}
+	sets, pods := restoreInventory(c, 3)
+	extra := core.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: "tenant", Name: "extra", UID: "extra", Labels: map[string]string{"openbao.org/cluster": "source"}}}
+	pods = append(pods, extra)
+	// Three voters, one reader and an unrelated Pod. Only the first three
+	// may match, even if a different selection has the same size.
+	for mask := 0; mask < 32; mask++ {
+		for i := range pods {
+			delete(pods[i].Labels, "openbao.org/workload-pool")
+			if mask&(1<<i) != 0 {
+				pods[i].Labels["openbao.org/workload-pool"] = "voter"
+			}
+		}
+		step := &BackupStep{Execution: &Execution{contract: contract{id: S3Restore}}}
+		_, err := step.ObserveOriginal(c, sets, pods)
+		require.Equal(t, mask == 7, err == nil, "voter mask %05b: %v", mask, err)
+	}
+	pods[4].DeletionTimestamp = ptr.To(metav1.Now())
+	pods[3].Labels["openbao.org/workload-pool"] = "reader"
+	check := func() error {
+		step := &BackupStep{Execution: &Execution{contract: contract{id: S3Restore}}}
+		_, err := step.ObserveOriginal(c, sets, pods)
+		return err
+	}
+	require.Error(t, check(), "a terminating extra voter still matches the selector")
+	pods[4].DeletionTimestamp = nil
+	pods[4].Labels["openbao.org/cluster"] = "unrelated-cluster"
+	require.NoError(t, check(), "ignore a voter from another cluster")
+	delete(pods[1].Labels, "openbao.org/cluster")
+	require.Error(t, check(), "a pool label alone is insufficient")
+	sets, pods = restoreInventory(c, 1)
+	require.Error(t, check(), "the S3 case needs three voters")
+	sets, pods = restoreInventory(c, 3)
+	c.Spec.ReadReplicas = nil
+	require.Error(t, check(), "the S3 case needs a reader")
 }
 
 func retiring(pod core.Pod) *core.Pod {
@@ -308,7 +393,7 @@ func retiring(pod core.Pod) *core.Pod {
 func TestSerialReplacement(t *testing.T) {
 	for _, name := range []string{"serial", "no maintenance", "two deleting", "next while unready", "wrong owner", "missed deletion", "third UID", "lost readiness", "old UID at release"} {
 		t.Run(name, func(t *testing.T) {
-			population, pods := recoveryPopulation(t, &api.OpenBaoCluster{ObjectMeta: metav1.ObjectMeta{Namespace: "tenant", Name: "source", UID: "cluster-id"}})
+			population, pods := recoveryPopulation(t)
 			for i := range pods {
 				old := retiring(pods[i])
 				if name == "no maintenance" {
@@ -374,7 +459,7 @@ func TestRestartWaitsForHealthyPeers(t *testing.T) {
 		{"unavailable replacement", true, false}, {"recovered replacement", true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			population, pods := recoveryPopulation(t, &api.OpenBaoCluster{ObjectMeta: metav1.ObjectMeta{Namespace: "tenant", Name: "source", UID: "cluster-id"}})
+			population, pods := recoveryPopulation(t)
 			peer := pods[0].DeepCopy()
 			if tc.replacement {
 				require.NoError(t, population.Observe(retiring(pods[0]), true))
@@ -394,7 +479,7 @@ func TestRestartWaitsForHealthyPeers(t *testing.T) {
 }
 
 func TestRestartReadyAtRelease(t *testing.T) {
-	population, pods := recoveryPopulation(t, &api.OpenBaoCluster{ObjectMeta: metav1.ObjectMeta{Namespace: "tenant", Name: "source", UID: "cluster-id"}})
+	population, pods := recoveryPopulation(t)
 	for i := range pods {
 		require.NoError(t, population.Observe(retiring(pods[i]), true))
 		pods[i].UID += ".replacement"
@@ -407,7 +492,7 @@ func TestRestartReadyAtRelease(t *testing.T) {
 	require.False(t, population.verified)
 }
 
-func restoreWithPopulation(t *testing.T) (restoreFixture, *api.OpenBaoCluster, *RestartPods, *BackupStep) {
+func restoreWithPopulation(t *testing.T) (restoreFixture, *api.OpenBaoCluster, *BackupStep) {
 	t.Helper()
 	f := successfulRestore()
 	request := f.request
@@ -421,31 +506,55 @@ func restoreWithPopulation(t *testing.T) (restoreFixture, *api.OpenBaoCluster, *
 	c.Status.OperationLock = &api.OperationLockStatus{Operation: "Restore", Holder: "openbaorestore/recover", RequestUID: request.UID, AcquiredAt: ptr.To(metav1.Now())}
 	c.Spec.Backup = &api.BackupSchedule{Target: request.Spec.Source.Target}
 	c.Status.Backup = &api.BackupStatus{SuccessfulBackups: 1, LastBackupTime: &metav1.Time{Time: f.artifact.completed}, LastAttemptTime: &metav1.Time{Time: f.artifact.Time}, LastAttemptScheduledTime: &metav1.Time{Time: f.artifact.ScheduledTime}, LastBackupName: f.artifact.Key, LastBackupSize: 456, LatestSnapshot: &f.artifact.Summary}
-	population, _ := recoveryPopulation(t, c)
-	step := &BackupStep{Execution: &Execution{attempts: map[Action]int{SubmitRestore: 1}}, input: f.artifact}
-	return f, c, population, step
+	sets, pods := restoreInventory(c, 1)
+	pods[0].Status = f.target.Status
+	pods[1].Status = *f.target.Status.DeepCopy()
+	pods[1].Status.PodIP = "10.1.2.4"
+	pods[1].Status.ContainerStatuses[0].ContainerID = "containerd://reader"
+	f.target, f.reader = &pods[0], &pods[1]
+	step := &BackupStep{Execution: &Execution{attempts: map[Action]int{}}, input: f.artifact}
+	_, err := step.ObserveOriginal(c, sets, pods)
+	require.NoError(t, err)
+	step.attempts[SubmitRestore] = 1
+	return f, c, step
 }
 
 func TestRestoreTargetRequiresVoter(t *testing.T) {
-	f, c, population, step := restoreWithPopulation(t)
-	reader := population.Original["source-read-0"]
-	target := f.target
-	target.Name, target.UID = reader.Name, reader.UID
-	target.Status.PodIP = "10.1.2.4"
-	target.Status.ContainerStatuses[0].ContainerID = "containerd://reader"
+	f, c, step := restoreWithPopulation(t)
+	target := f.reader
 	claim := f.request.Status.SubmissionClaim
 	claim.TargetPodName, claim.TargetPodUID = target.Name, target.UID
 	claim.TargetPodIP, claim.TargetContainerID = target.Status.PodIP, target.Status.ContainerStatuses[0].ContainerID
 	require.NoError(t, f.artifact.CheckRestoreExecutor(f.request, f.job, f.pods, target))
-	_, err := step.Hold(f.request, c, f.job, f.pods, population, target)
-	require.Error(t, err, "a reader participates in restart but cannot receive a snapshot")
+	_, err := step.Hold(f.request, c, f.job, f.pods)
+	require.ErrorContains(t, err, "original voter", "a reader participates in restart but cannot receive a snapshot")
+}
+
+func TestRestoreBindsOriginalProcess(t *testing.T) {
+	f, c, step := restoreWithPopulation(t)
+	// Mutate the nested status in the original LIST. The same Pod can have
+	// a different OpenBao process on a later read.
+	claim := f.request.Status.SubmissionClaim
+	f.target.Status.ContainerStatuses[0].ContainerID = "containerd://other"
+	sets, pods := restoreInventory(c, 1)
+	pods[0] = *f.target
+	_, err := step.ObserveOriginal(c, sets, pods)
+	require.NoError(t, err)
+	current := append(f.pods, pods...)
+	claim.TargetContainerID = "containerd://other"
+	require.NoError(t, f.check(), "a late read alone would accept the wrong process")
+	_, err = step.Hold(f.request, c, f.job, current)
+	require.ErrorContains(t, err, "original openbao container")
+	claim.TargetContainerID = "containerd://original"
+	_, err = step.Hold(f.request, c, f.job, current)
+	require.NoError(t, err, "the original claim must still match")
 }
 
 func heldRecovery(t *testing.T) (*Recovery, *api.OpenBaoRestore, *api.OpenBaoCluster) {
 	t.Helper()
-	f, c, population, step := restoreWithPopulation(t)
+	f, c, step := restoreWithPopulation(t)
 	request := f.request
-	r, err := step.Hold(request, c, f.job, f.pods, population, f.target)
+	r, err := step.Hold(request, c, f.job, f.pods)
 	require.NoError(t, err)
 	return r, request, c
 }

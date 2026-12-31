@@ -5,7 +5,6 @@ package e2e
 import (
 	"context"
 	"fmt"
-	"maps"
 	"testing"
 
 	api "github.com/kubebao/openbao-operator/api/v1alpha1"
@@ -38,7 +37,6 @@ type observedRestore struct {
 	source   *api.OpenBaoCluster
 	request  *api.OpenBaoRestore
 	uid      types.UID
-	before   []core.Pod
 	pods     *journey.RestartPods
 	recovery *journey.Recovery
 	requests *objectHistory[*api.OpenBaoRestore]
@@ -48,13 +46,13 @@ type observedRestore struct {
 func submitObservedRestore(ctx context.Context, c client.WithWatch, step *journey.BackupStep, source *api.OpenBaoCluster, request *api.OpenBaoRestore) *observedRestore {
 	GinkgoHelper()
 	r := &observedRestore{c: c, step: step, source: source, request: request}
-	live, pods, err := r.originalPods(ctx)
+	live, _, err := r.originalPods(ctx)
 	Expect(err).NotTo(HaveOccurred())
 	Expect(idleBackupSource(live)).To(Succeed())
 	Expect(step.Submit(live, request)).To(Succeed())
 	Expect(c.Create(ctx, request)).To(Succeed())
 	Expect(request.UID).NotTo(BeEmpty())
-	r.uid, r.source, r.before = request.UID, live, pods.Items
+	r.uid, r.source = request.UID, live
 	r.start = journey.RestoreStart{Target: live.UID, Generation: request.Generation}
 	r.requests, err = watchObject(ctx, c, request, &api.OpenBaoRestoreList{})
 	Expect(err).NotTo(HaveOccurred())
@@ -136,19 +134,12 @@ func (r *observedRestore) awaitHold(ctx context.Context) {
 	waitForHeldRestore(ctx, r.c, request)
 	Expect(r.requests.through(ctx, request, r.start.Observe)).To(Succeed())
 	Expect(r.start.Prepared()).To(BeTrue())
-	claim := request.Status.SubmissionClaim
-	var target *core.Pod
-	for i := range r.before {
-		if r.before[i].Name == claim.TargetPodName {
-			target = &r.before[i]
-		}
-	}
 	job := &batch.Job{}
 	Expect(r.c.Get(ctx, client.ObjectKey{Namespace: request.Namespace, Name: request.Status.Execution.JobName}, job)).To(Succeed())
 	c, pods, err := r.originalPods(ctx)
 	Expect(err).NotTo(HaveOccurred())
 	Expect(r.clusters.through(ctx, c, r.observeReservation)).To(Succeed())
-	r.recovery, err = r.step.Hold(request, c, job, pods.Items, r.pods, target)
+	r.recovery, err = r.step.Hold(request, c, job, pods.Items)
 	Expect(err).NotTo(HaveOccurred())
 }
 
@@ -170,16 +161,9 @@ func (r *observedRestore) originalPods(ctx context.Context) (*api.OpenBaoCluster
 	if live.UID != r.source.UID || live.DeletionTimestamp != nil {
 		return nil, nil, fmt.Errorf("lost restore target %s", r.source.Name)
 	}
-	current, err := journey.CaptureRestartPods(live, sets.Items, pods.Items)
-	if err != nil {
-		return nil, nil, err
-	}
-	if r.pods == nil {
-		r.pods = current
-	} else if live.Generation != r.source.Generation || !maps.Equal(current.Original, r.pods.Original) {
-		return nil, nil, fmt.Errorf("restore target generation or original Pods changed")
-	}
-	return live, &pods, nil
+	var err error
+	r.pods, err = r.step.ObserveOriginal(live, sets.Items, pods.Items)
+	return live, &pods, err
 }
 
 func (r *observedRestore) checkHold(ctx context.Context) error {
@@ -204,6 +188,7 @@ func (r *observedRestore) resume(ctx context.Context) {
 	_, pods, err := r.originalPods(ctx)
 	Expect(err).NotTo(HaveOccurred())
 	Expect(pods.ResourceVersion).NotTo(BeEmpty())
+	Expect(pods.ResourceVersion).NotTo(Equal("0"))
 	// Seed the watch with readiness at the same LIST version. An original
 	// peer can be unavailable even if no subsequent event mentions it.
 	for i := range pods.Items {
@@ -329,7 +314,7 @@ func TestE2EFixtureResumeAuthority(t *testing.T) {
 			objects := func() client.WithWatch {
 				return fake.NewClientBuilder().WithScheme(scheme).WithObjects(c, set, pod).Build()
 			}
-			r := &observedRestore{c: objects(), source: c.DeepCopy()}
+			r := &observedRestore{c: objects(), source: c.DeepCopy(), step: &journey.BackupStep{Execution: &journey.Execution{}}}
 			_, _, err := r.originalPods(t.Context())
 			require.NoError(t, err)
 			c.Annotations = map[string]string{"note": "observed"}

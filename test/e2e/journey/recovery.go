@@ -25,6 +25,9 @@ func (s *BackupStep) Submit(c *api.OpenBaoCluster, request *api.OpenBaoRestore) 
 	if err := s.input.CheckCurrent(c); err != nil {
 		return err
 	}
+	if s.population == nil || s.population.generation != c.Generation {
+		return fmt.Errorf("missing original Pods for the current restore target")
+	}
 	source := request.Spec.Source
 	if c.Namespace != request.Namespace || c.Name != request.Spec.Cluster || source.Key != s.input.Key ||
 		destination(source.Target) != s.input.store || request.UID != "" || s.attempts[SubmitRestore] != 0 {
@@ -206,7 +209,6 @@ func checkRestoreTarget(namespace string, claim *api.RestoreSubmissionClaim, tar
 type Recovery struct {
 	population                 *RestartPods
 	held                       *api.OpenBaoRestore
-	original                   map[string]api.RestoreRestartPod
 	acquired                   *metav1.Time
 	generation                 int64
 	acknowledged, intent       bool
@@ -216,9 +218,14 @@ type Recovery struct {
 
 // Hold pins the successful executor and the original population. Check the
 // voter and reader identities before Create, again while held and at Resume.
-func (s *BackupStep) Hold(request *api.OpenBaoRestore, c *api.OpenBaoCluster, job *batch.Job, pods []core.Pod, population *RestartPods, target *core.Pod) (*Recovery, error) {
-	if s.recovery != nil || s.attempts[SubmitRestore] != 1 || population == nil || len(population.Original) == 0 {
+func (s *BackupStep) Hold(request *api.OpenBaoRestore, c *api.OpenBaoCluster, job *batch.Job, pods []core.Pod) (*Recovery, error) {
+	population := s.population
+	if s.recovery != nil || s.attempts[SubmitRestore] != 1 || population == nil || request == nil || request.Status.SubmissionClaim == nil {
 		return nil, fmt.Errorf("expected a single submitted restore and its original Pods")
+	}
+	target := population.voters[request.Status.SubmissionClaim.TargetPodName]
+	if target == nil {
+		return nil, fmt.Errorf("restore claim does not identify an original voter")
 	}
 	if err := s.input.CheckRestoreExecutor(request, job, pods, target); err != nil {
 		return nil, err
@@ -226,13 +233,10 @@ func (s *BackupStep) Hold(request *api.OpenBaoRestore, c *api.OpenBaoCluster, jo
 	if err := s.input.CheckCurrent(c); err != nil {
 		return nil, err
 	}
-	if pod := population.Original[target.Name]; pod.UID != target.UID || pod.StatefulSetUID != population.voterSet {
-		return nil, fmt.Errorf("restore claim does not identify an original voter")
-	}
 	if c.Status.OperationLock == nil || c.Status.OperationLock.AcquiredAt.IsZero() {
 		return nil, fmt.Errorf("missing restore reservation")
 	}
-	r := &Recovery{held: request.DeepCopy(), generation: c.Generation, population: population, original: maps.Clone(population.Original), acquired: c.Status.OperationLock.AcquiredAt.DeepCopy()}
+	r := &Recovery{held: request.DeepCopy(), generation: c.Generation, population: population, acquired: c.Status.OperationLock.AcquiredAt.DeepCopy()}
 	if err := r.ObserveRequest(request); err != nil {
 		return nil, err
 	}
@@ -319,7 +323,7 @@ func (r *Recovery) observeRestart(current *api.OpenBaoRestore) error {
 		}
 		return nil
 	}
-	expected := maps.Clone(r.original)
+	expected := maps.Clone(r.population.original)
 	for _, pod := range restart.Pods {
 		if pod.Name == "" || expected[pod.Name] != pod {
 			return fmt.Errorf("unexpected restart identity %q", pod.Name)
@@ -365,7 +369,9 @@ func (r *Recovery) Released() bool        { return r.unlocked && r.resumed }
 // choose any ordinal. It must finish one replacement before deleting another.
 type RestartPods struct {
 	verified     bool
-	Original     map[string]api.RestoreRestartPod
+	generation   int64
+	original     map[string]api.RestoreRestartPod
+	voters       map[string]*core.Pod
 	voterSet     types.UID
 	namespace    string
 	changing     string
@@ -374,12 +380,68 @@ type RestartPods struct {
 	unready      map[string]bool
 }
 
-func CaptureRestartPods(source *api.OpenBaoCluster, sets []apps.StatefulSet, pods []core.Pod) (*RestartPods, error) {
+// ObserveOriginal pins the population before Create. A later LIST can check
+// ownership and readiness but cannot supply the process named by the claim.
+func (s *BackupStep) ObserveOriginal(source *api.OpenBaoCluster, sets []apps.StatefulSet, pods []core.Pod) (*RestartPods, error) {
+	current, err := captureRestartPods(source, sets, pods)
+	if err != nil {
+		return nil, err
+	}
+	if original := s.population; original != nil {
+		if current.generation != original.generation || !maps.Equal(current.original, original.original) {
+			return nil, fmt.Errorf("restore target generation or original Pods changed")
+		}
+		return original, nil
+	}
+	if s.attempts[SubmitRestore] != 0 {
+		return nil, fmt.Errorf("missing restore population before Create")
+	}
+	current.voters = make(map[string]*core.Pod)
+	for i := range pods {
+		pod := &pods[i]
+		if member, ok := current.original[pod.Name]; ok && member.StatefulSetUID == current.voterSet && member.UID == pod.UID {
+			current.voters[pod.Name] = pod.DeepCopy()
+		}
+	}
+	if s.contract.id == S3Restore {
+		if err := current.checkS3Voters(source, pods); err != nil {
+			return nil, err
+		}
+	}
+	s.population = current
+	return current, nil
+}
+
+// The S3 fixture also checks the voter selector. Owner references alone
+// cannot detect a reader or another Pod that advertises the voter labels.
+func (p *RestartPods) checkS3Voters(source *api.OpenBaoCluster, pods []core.Pod) error {
+	if source.Spec.Replicas != 3 || source.Spec.ReadReplicas == nil || source.Spec.ReadReplicas.Replicas != 1 {
+		return fmt.Errorf("expected three voters and one reader before the S3 restore")
+	}
+	missing := maps.Clone(p.voters)
+	for i := range pods {
+		pod := &pods[i]
+		if pod.Labels["openbao.org/cluster"] != source.Name || pod.Labels["openbao.org/workload-pool"] != "voter" {
+			continue
+		}
+		original := missing[pod.Name]
+		if original == nil || original.UID != pod.UID || pod.DeletionTimestamp != nil {
+			return fmt.Errorf("unexpected voter label on Pod %s", pod.Name)
+		}
+		delete(missing, pod.Name)
+	}
+	if len(missing) != 0 {
+		return fmt.Errorf("missing voter labels on %d original Pods", len(missing))
+	}
+	return nil
+}
+
+func captureRestartPods(source *api.OpenBaoCluster, sets []apps.StatefulSet, pods []core.Pod) (*RestartPods, error) {
 	pools := map[string]int32{source.Name: source.Spec.Replicas}
 	if read := source.Spec.ReadReplicas; read != nil && read.Replicas > 0 {
 		pools[source.Name+"-read"] = read.Replicas
 	}
-	p := &RestartPods{namespace: source.Namespace, Original: map[string]api.RestoreRestartPod{}, replacements: map[string]types.UID{}, unready: map[string]bool{}}
+	p := &RestartPods{namespace: source.Namespace, generation: source.Generation, original: map[string]api.RestoreRestartPod{}, replacements: map[string]types.UID{}, unready: map[string]bool{}}
 	expected := map[string]types.UID{}
 	for i := range sets {
 		set := &sets[i]
@@ -409,10 +471,10 @@ func CaptureRestartPods(source *api.OpenBaoCluster, sets []apps.StatefulSet, pod
 		if !p.owned(pod, uid) || pod.DeletionTimestamp != nil {
 			return nil, fmt.Errorf("lost original restore Pod %s", pod.Name)
 		}
-		p.Original[pod.Name] = api.RestoreRestartPod{Name: pod.Name, UID: pod.UID, StatefulSetUID: uid}
+		p.original[pod.Name] = api.RestoreRestartPod{Name: pod.Name, UID: pod.UID, StatefulSetUID: uid}
 		delete(expected, pod.Name)
 	}
-	if len(pools) != 0 || len(expected) != 0 || len(p.Original) == 0 {
+	if len(pools) != 0 || len(expected) != 0 || len(p.original) == 0 {
 		return nil, fmt.Errorf("incomplete restore population on %s", source.Name)
 	}
 	return p, nil
@@ -438,7 +500,7 @@ func (p *RestartPods) recordReadiness(pod *core.Pod) {
 }
 
 func (p *RestartPods) Observe(pod *core.Pod, deleted bool) error {
-	original, tracked := p.Original[pod.Name]
+	original, tracked := p.original[pod.Name]
 	if !tracked {
 		return nil
 	}
@@ -481,7 +543,7 @@ func (p *RestartPods) Observe(pod *core.Pod, deleted bool) error {
 }
 
 func (p *RestartPods) Ready() bool {
-	return p.changing == "" && len(p.unready) == 0 && len(p.Original) > 0 && len(p.replacements) == len(p.Original)
+	return p.changing == "" && len(p.unready) == 0 && len(p.original) > 0 && len(p.replacements) == len(p.original)
 }
 
 // CheckReady pins the same replacement UIDs through the release read.

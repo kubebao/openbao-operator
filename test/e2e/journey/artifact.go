@@ -60,6 +60,7 @@ type BackupStep struct {
 	trigger                       string
 	failure                       failedAttempt
 	retryAccepted, retryPublished bool
+	population                    *RestartPods
 	recovery                      *Recovery
 	// Authenticated reads around an upload or a restore. An action permit
 	// cannot substitute for either data observation.

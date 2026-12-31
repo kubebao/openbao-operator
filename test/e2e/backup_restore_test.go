@@ -612,25 +612,6 @@ var _ = Describe("DR: Storage Providers Backup & Restore", Label("dr", "backup",
 			By("checking that the source value changed after the selected upload")
 			step.BeforeValue = readValue("after-first")
 
-			voterPodUIDsBeforeRestore := map[string]types.UID{}
-			By("recording voter Pod identities before restore")
-			Eventually(func(g Gomega) {
-				pods := &corev1.PodList{}
-				err := admin.List(ctx, pods,
-					client.InNamespace(tenantNamespace),
-					client.MatchingLabels{
-						constants.LabelOpenBaoCluster:      drCluster.Name,
-						constants.LabelOpenBaoWorkloadPool: constants.LabelValueOpenBaoWorkloadPoolVoter,
-					},
-				)
-				g.Expect(err).NotTo(HaveOccurred())
-				g.Expect(pods.Items).To(HaveLen(int(drCluster.Spec.Replicas)))
-				voterPodUIDsBeforeRestore = map[string]types.UID{}
-				for i := range pods.Items {
-					voterPodUIDsBeforeRestore[pods.Items[i].Name] = pods.Items[i].UID
-				}
-			}, framework.DefaultLongWaitTimeout, framework.DefaultPollInterval).Should(Succeed())
-
 			restore := &openbaov1alpha1.OpenBaoRestore{
 				ObjectMeta: metav1.ObjectMeta{
 					Name:      "s3-restore",
@@ -657,18 +638,13 @@ var _ = Describe("DR: Storage Providers Backup & Restore", Label("dr", "backup",
 				},
 			}
 
+			By("recording voter Pod identities before restore")
 			_, _ = fmt.Fprintf(GinkgoWriter, "Creating OpenBaoRestore CR: %s\n", restore.Name)
 			recovery := submitObservedRestore(ctx, admin, step, drCluster, restore)
 			By("verifying restore configuration is accepted before execution")
 			recovery.awaitRunning(ctx)
-			recovery.awaitHold(ctx)
-
 			By("verifying the operator did not restart voters on HTTP acceptance")
-			for name, uid := range voterPodUIDsBeforeRestore {
-				pod := &corev1.Pod{}
-				Expect(admin.Get(ctx, client.ObjectKey{Namespace: tenantNamespace, Name: name}, pod)).To(Succeed())
-				Expect(pod.UID).To(Equal(uid))
-			}
+			recovery.awaitHold(ctx)
 
 			By("acknowledging recovery and waiting for managed voter and read-replica restarts")
 			recovery.resume(ctx)

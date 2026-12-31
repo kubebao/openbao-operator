@@ -174,6 +174,10 @@ func TestAzureRestoreSource(t *testing.T) {
 			request := &api.OpenBaoRestore{ObjectMeta: metav1.ObjectMeta{Name: "restore-artifact", Namespace: "tenant"}}
 			request.Spec.Cluster = "source"
 			request.Spec.Source = api.RestoreSource{Target: f.recorded.Spec.Backup.Target, Key: want.Key}
+			require.Error(t, step.Submit(f.recorded, request), "missing original population")
+			sets, pods := restoreInventory(f.recorded, 1)
+			_, err = step.ObserveOriginal(f.recorded, sets, pods)
+			require.NoError(t, err)
 			wrong := request.DeepCopy()
 			wrong.Spec.Source.Key = "different-key"
 			require.Error(t, step.Submit(f.recorded, wrong))
