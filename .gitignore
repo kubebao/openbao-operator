@@ -54,7 +54,6 @@ dist/crds.yaml
 dist/operator-policy-approval*.hcl
 dist/checksums.txt
 dist/sbom-*.spdx.json
-dist/architecture/
 dist/bench/
 dist/fuzz/
 dist/licenses/

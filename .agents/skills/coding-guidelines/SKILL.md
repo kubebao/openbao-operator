@@ -97,5 +97,4 @@ make generate-ast-rules
 make verify-arch-policy
 make test-ast
 make lint-ast
-make report-internal-deps
 ```

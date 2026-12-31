@@ -22,7 +22,7 @@ verify-devenv: ## Verify the pinned devenv toolchain contract without external s
 clean-artifacts: ## Remove known local build, test, documentation, and report artifacts.
 	@$(RM) cover.out coverage.out report.xml
 	@$(RM) -r website/public site artifacts
-	@$(RM) -r dist/architecture dist/bench dist/fuzz dist/perf dist/test dist/licenses dist/semgrep
+	@$(RM) -r dist/bench dist/fuzz dist/perf dist/test dist/licenses dist/semgrep
 	@$(RM) dist/install.yaml dist/crds.yaml dist/checksums.txt dist/sbom-*.spdx.json
 	@echo "Removed known local artifacts."
 
@@ -261,22 +261,6 @@ verify-ast-rules-generated: generate-ast-rules ## Verify generated ast-grep rule
 
 .PHONY: verify-arch-policy
 verify-arch-policy: verify-ast-rules-generated ## Verify architecture policy generation integrity.
-
-.PHONY: report-internal-deps
-report-internal-deps: ## Generate internal runtime dependency graph/report locally (report-only; non-failing).
-	@bash hack/architecture/report-internal-deps.sh
-
-.PHONY: report-internal-deps-snapshot
-report-internal-deps-snapshot: report-internal-deps ## Save current internal dependency report as local baseline snapshot.
-	@cp dist/architecture/internal-dependency-report.md dist/architecture/internal-dependency-report.baseline.md
-	@echo "Saved baseline snapshot:"
-	@echo "  dist/architecture/internal-dependency-report.baseline.md"
-
-.PHONY: report-internal-deps-diff
-report-internal-deps-diff: ## Compare internal dependency report against local baseline snapshot (report-only; non-failing).
-	@bash hack/architecture/diff-internal-deps.sh \
-		"$${BASELINE_REPORT:-dist/architecture/internal-dependency-report.baseline.md}" \
-		"$${CURRENT_REPORT:-dist/architecture/internal-dependency-report.md}"
 
 .PHONY: admission-contracts
 admission-contracts: kustomize ## Embed release admission policy and binding specifications.

@@ -205,7 +205,6 @@ devops:
           - 'hack/ci/**/*'
           - 'hack/dev/**/*'
           - 'hack/tools/**/*'
-          - 'hack/architecture/**/*'
           - 'hack/build*'
           - 'hack/release*'
           - '.golangci.yml'
