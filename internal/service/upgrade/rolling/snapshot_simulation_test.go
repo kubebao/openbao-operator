@@ -252,7 +252,7 @@ func TestSnapshotJobReadersRejectStaleSuccess(t *testing.T) {
 		require.Equal(t, history.Fail, w.finding.Verdict)
 		require.Equal(t, "RecoveryEvidenceCurrent", w.finding.Rule)
 		require.Equal(t, "selected Job has no verified capture", w.finding.Reason)
-		require.Equal(t, w.finding, lifecycle.CheckSnapshot(w.trace().Events))
+		require.Equal(t, w.finding, lifecycle.CheckSnapshot(w.trace()))
 	})
 }
 

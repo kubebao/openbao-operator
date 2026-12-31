@@ -1,7 +1,6 @@
 package lifecycle_test
 
 import (
-	"encoding/json"
 	"fmt"
 	"slices"
 	"testing"
@@ -83,12 +82,7 @@ func TestReleaseExamples(t *testing.T) {
 		{"", history.Pass}, {"lag", history.Fail}, {"old Pod", history.Fail}, {"gap", history.Inconclusive},
 	} {
 		t.Run("restart/"+tc.name, func(t *testing.T) {
-			trace := exampleTrace(tc.name)
-			encoded, err := json.Marshal(trace)
-			require.NoError(t, err)
-			copy, err := history.Decode(encoded)
-			require.NoError(t, err)
-			findings, err := lifecycle.CheckReleases(copy)
+			findings, err := lifecycle.CheckReleases(exampleTrace(tc.name))
 			require.NoError(t, err)
 			require.Len(t, findings, 6)
 			require.Equal(t, tc.want, lifecycle.Verdict(findings), "%+v", findings)

@@ -417,7 +417,7 @@ func (w *snapshotWorld) recordResetPlan(name string) {
 // A Job name can contain a generated execution ID. Keep the actual names
 // for all checks against Kubernetes. Assign a stable name on export, in
 // observation order. Equal names remain equal even when a Job is recreated.
-func (w *snapshotWorld) trace() lifecycle.SnapshotTrace {
+func (w *snapshotWorld) trace() []lifecycle.SnapshotEvent {
 	names := make(map[string]string)
 	alias := func(id string) string {
 		if id != "" && names[id] == "" {
@@ -430,7 +430,7 @@ func (w *snapshotWorld) trace() lifecycle.SnapshotTrace {
 		events[i].Job.ID = alias(events[i].Job.ID)
 		events[i].Receipt.ID = alias(events[i].Receipt.ID)
 	}
-	return lifecycle.SnapshotTrace{Version: lifecycle.SnapshotVersion, Events: events}
+	return events
 }
 
 func TestSnapshotTraceKeepsJobIdentity(t *testing.T) {
@@ -442,7 +442,7 @@ func TestSnapshotTraceKeepsJobIdentity(t *testing.T) {
 		{Kind: lifecycle.SnapshotJob, Job: evidence.Job{Execution: replacement}},
 		{Kind: lifecycle.SnapshotJob, Job: evidence.Job{Execution: other}},
 	}}
-	events := w.trace().Events
+	events := w.trace()
 	require.Equal(t, "job-1", events[0].Receipt.ID)
 	require.Equal(t, events[0].Receipt.ID, events[1].Job.ID)
 	require.NotEqual(t, events[0].Receipt.JobUID, events[1].Job.JobUID)
@@ -490,11 +490,7 @@ func (w *snapshotWorld) verify() {
 	}
 	require.Equal(t, history.Pass, w.finding.Verdict)
 	require.Equal(t, len(w.observations), w.finding.Attempt)
-	data, err := json.Marshal(w.trace())
-	require.NoError(t, err)
-	trace, err := lifecycle.DecodeSnapshot(data)
-	require.NoError(t, err)
-	replay := trace.Events
+	replay := w.trace()
 	require.Equal(t, w.finding, lifecycle.CheckSnapshot(replay))
 	// A later success cannot make an earlier attempted disruption safe.
 	action := replay[len(replay)-1]

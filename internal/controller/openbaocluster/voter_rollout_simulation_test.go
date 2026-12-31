@@ -125,10 +125,7 @@ func (w *voterWorld) verify() {
 func (w *voterWorld) verifyEvidence(attempts int) {
 	t := w.t
 	t.Helper()
-	data, err := json.Marshal(w.trace)
-	require.NoError(t, err)
-	trace, err := history.Decode(data)
-	require.NoError(t, err)
+	trace := w.trace
 	replay, err := lifecycle.CheckReleases(trace)
 	require.NoError(t, err)
 	require.Equal(t, w.online, replay)

@@ -3,8 +3,6 @@
 package history
 
 import (
-	"encoding/json"
-	jsonv2 "encoding/json/v2"
 	"fmt"
 	"slices"
 	"strings"
@@ -135,55 +133,7 @@ func (t *Trace) Record(event Event) int {
 	return event.ID
 }
 
-// Decode rejects recordings whose format or causal order cannot be replayed.
-func Decode(data []byte) (Trace, error) {
-	var trace Trace
-	err := jsonv2.Unmarshal(data, &trace, jsonv2.RejectUnknownMembers(true), json.FormatDurationAsNano(true))
-	if err != nil {
-		return Trace{}, fmt.Errorf("read rollout history: %w", err)
-	}
-	if err := trace.Validate(); err != nil {
-		return Trace{}, err
-	}
-	if err := checkRecordedZeros(data, trace); err != nil {
-		return Trace{}, err
-	}
-	return trace, nil
-}
-
-// Zero is a valid timestamp, a fresh heartbeat and the last partition.
-// Check field presence at the wire boundary before using those values.
-func checkRecordedZeros(data []byte, trace Trace) error {
-	var wire struct {
-		Events []struct {
-			At      *int64
-			Sample  struct{ Voters []struct{ Contact *int64 } }
-			Release struct{ To *int32 }
-		}
-	}
-	if err := jsonv2.Unmarshal(data, &wire); err != nil {
-		return fmt.Errorf("read rollout fields: %w", err)
-	}
-	for i, event := range wire.Events {
-		if event.At == nil {
-			return fmt.Errorf("event %d: missing logical time", i+1)
-		}
-		switch trace.Events[i].Kind {
-		case Sampled:
-			for j, peer := range event.Sample.Voters {
-				if peer.Contact == nil {
-					return fmt.Errorf("event %d: missing contact age for peer %d", i+1, j)
-				}
-			}
-		case Attempted, Committed, Rejected, Lost:
-			if event.Release.To == nil {
-				return fmt.Errorf("event %d: missing partition target", i+1)
-			}
-		}
-	}
-	return nil
-}
-
+// Validate rejects histories whose causal order cannot support a verdict.
 func (t Trace) Validate() error {
 	if t.Version != Version || len(t.Events) == 0 {
 		return fmt.Errorf("unsupported or empty rollout history (version %d)", t.Version)

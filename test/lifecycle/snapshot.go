@@ -1,7 +1,6 @@
 package lifecycle
 
 import (
-	"encoding/json/v2"
 	"fmt"
 	"slices"
 	"strings"
@@ -60,39 +59,6 @@ type SnapshotEvent struct {
 	// history with no selection may evaluate any applicable receipt.
 	SelectionRequired bool          `json:",omitempty"`
 	Data              recovery.Data `json:",omitzero"`
-}
-
-// SnapshotTrace stores the evidence prefix for one first submission.
-// The schedule is a separate artifact and is never an oracle input.
-type SnapshotTrace struct {
-	Version int
-	Events  []SnapshotEvent
-}
-
-const SnapshotVersion = 1
-
-func DecodeSnapshot(data []byte) (SnapshotTrace, error) {
-	var trace SnapshotTrace
-	if err := json.Unmarshal(data, &trace, json.RejectUnknownMembers(true)); err != nil {
-		return SnapshotTrace{}, fmt.Errorf("read snapshot history: %w", err)
-	}
-	if trace.Version != SnapshotVersion || len(trace.Events) == 0 {
-		return SnapshotTrace{}, fmt.Errorf("unsupported or empty snapshot history (version %d)", trace.Version)
-	}
-	// Absence of the restore observation cannot establish Pending=false.
-	var wire struct {
-		Events []struct{ Data struct{ Pending *bool } }
-	}
-	if err := json.Unmarshal(data, &wire); err != nil {
-		return SnapshotTrace{}, fmt.Errorf("read restore observations: %w", err)
-	}
-	for i, e := range trace.Events {
-		if (e.Kind == SnapshotCaptured || e.Kind == SnapshotData || e.Kind == SnapshotRestored) &&
-			wire.Events[i].Data.Pending == nil {
-			return SnapshotTrace{}, fmt.Errorf("event %d: missing restore state", i+1)
-		}
-	}
-	return trace, nil
 }
 
 // CheckSnapshot checks only protection at the first disruptive submission,

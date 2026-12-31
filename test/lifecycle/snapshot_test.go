@@ -1,8 +1,6 @@
 package lifecycle_test
 
 import (
-	"bytes"
-	"encoding/json"
 	"slices"
 	"testing"
 
@@ -501,10 +499,4 @@ func TestSnapshotIntentAndIncompleteScope(t *testing.T) {
 		missing.Data.ClusterUID = "different-installation"
 		checkSnapshot(t, slices.Insert(slices.Clone(events), 7, missing), history.Pass, 9, "")
 	}
-	raw, err := json.Marshal(lifecycle.SnapshotTrace{Version: lifecycle.SnapshotVersion, Events: events})
-	require.NoError(t, err)
-	missing := bytes.Replace(raw, []byte(`,"Pending":false`), nil, 1)
-	require.NotEqual(t, raw, missing)
-	_, err = lifecycle.DecodeSnapshot(missing)
-	require.ErrorContains(t, err, "missing restore state")
 }
