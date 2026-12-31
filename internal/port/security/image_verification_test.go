@@ -5,7 +5,7 @@ import (
 	"regexp"
 	"testing"
 
-	"github.com/google/go-cmp/cmp"
+	"github.com/stretchr/testify/assert"
 	corev1 "k8s.io/api/core/v1"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
@@ -112,10 +112,6 @@ func TestVerificationKeepsMainAndHelperSettingsSeparate(t *testing.T) {
 	}
 	wantMain := imageverify.VerifyConfig{Namespace: "team-a", PublicKey: "main-key"}
 	wantHelper := imageverify.VerifyConfig{Namespace: "team-a", Issuer: "issuer", Subject: "helper", ImagePullSecrets: pullRefs}
-	if diff := cmp.Diff(wantMain, main.config); diff != "" {
-		t.Errorf("OpenBao verification (-want +got):\n%s", diff)
-	}
-	if diff := cmp.Diff(wantHelper, helper.config); diff != "" {
-		t.Errorf("helper verification (-want +got):\n%s", diff)
-	}
+	assert.Equal(t, wantMain, main.config, "OpenBao verification")
+	assert.Equal(t, wantHelper, helper.config, "helper verification")
 }
