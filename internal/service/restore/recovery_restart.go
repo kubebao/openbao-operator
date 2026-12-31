@@ -92,24 +92,44 @@ func (m *Manager) restartAcknowledgedTarget(ctx context.Context, request *api.Op
 		if pods[0].Name != restart.Pods[0].Name || metav1.GetControllerOf(&pods[0]).UID != restart.Pods[0].StatefulSetUID {
 			return false, recoveryBlocked("workload identity changed during Resume; use Abandon")
 		}
-		return false, m.restartRecoveryPod(ctx, request, cluster, &pods[0], 0, pods)
+		return false, m.restartRecoveryPod(ctx, &pods[0], 0, 1, func() error {
+			return m.checkRestartTarget(ctx, request, cluster)
+		})
 	}
 	if err := checkRecoveryPods(pods, restart); err != nil {
 		return false, err
 	}
 
-	leader, err := m.recoveryLeaderForTarget(ctx, cluster, pods)
+	session, err := m.openRecoverySession(ctx, cluster)
 	if err != nil {
 		return false, err
 	}
 
+	// Recheck Raft after login or a previous write, and the Kubernetes
+	// identities after the Raft call. None of these reads fence an election.
+	checkRestart := func() error {
+		if err := session.checkMembership(ctx, cluster, pods); err != nil {
+			return err
+		}
+		if err := m.confirmRecoveryPods(ctx, cluster, restart, pods); err != nil {
+			return err
+		}
+		return m.checkRestartTarget(ctx, request, cluster)
+	}
 	if restart == nil {
+		if err := checkRestart(); err != nil {
+			return false, err
+		}
 		return false, m.recordRecoveryRestart(ctx, request, pods)
 	}
 
-	candidate, replaced := nextRecoveryPod(pods, restart, leader)
+	// Select against the observed membership. Confirm it again at the action.
+	if err := session.checkMembership(ctx, cluster, pods); err != nil {
+		return false, err
+	}
+	candidate, replaced := nextRecoveryPod(pods, restart, session.active)
 	if candidate == nil {
-		if err := m.confirmRecoveryPods(ctx, cluster, restart, pods); err != nil {
+		if err := checkRestart(); err != nil {
 			return false, err
 		}
 		if restart.CompletedAt != nil {
@@ -121,20 +141,20 @@ func (m *Manager) restartAcknowledgedTarget(ctx context.Context, request *api.Op
 		return false, m.patchStatus(ctx, request, before)
 	}
 
-	if candidate.Name == leader && cluster.Spec.Replicas > 1 {
-		bao, err := m.recoveryClientFor(ctx, cluster, candidate.Name)
+	if candidate.Name == session.active && cluster.Spec.Replicas > 1 {
+		session.client, err = m.recoveryClientFor(ctx, cluster, candidate.Name)
 		if err != nil {
 			return false, err
 		}
-		if err := m.checkRestart(ctx, request, cluster, pods); err != nil {
+		if err := checkRestart(); err != nil {
 			return false, err
 		}
-		err = bao.StepDownLeader(ctx)
+		err = session.client.StepDownLeader(ctx)
 		return false, &recoveryIssue{reason: ReasonRecoveryRestarting,
 			message: fmt.Sprintf("Waiting for leader %s to step down; %d/%d Pods replaced and ready", candidate.Name, replaced, len(pods)), cause: err}
 	}
 
-	return false, m.restartRecoveryPod(ctx, request, cluster, candidate, replaced, pods)
+	return false, m.restartRecoveryPod(ctx, candidate, replaced, len(pods), checkRestart)
 }
 
 // nextRecoveryPod selects a remaining standby first. checkRecoveryPods
@@ -156,15 +176,7 @@ func nextRecoveryPod(pods []corev1.Pod, restart *api.RestoreRestartStatus, leade
 
 // The executor and Raft checks can span an election or a controller upgrade.
 // Recheck the target and the administrator's request at the point of action.
-func (m *Manager) checkRestart(ctx context.Context, request *api.OpenBaoRestore, cluster *api.OpenBaoCluster, pods []corev1.Pod) error {
-	// The target Pod write has its own optimistic precondition. Other Pods
-	// can disappear while we read membership, log in or mark maintenance.
-	// A single voter has no peers and may need repair before it is Ready.
-	if len(pods) > 1 {
-		if err := m.confirmRecoveryPods(ctx, cluster, request.Status.Restart, pods); err != nil {
-			return err
-		}
-	}
+func (m *Manager) checkRestartTarget(ctx context.Context, request *api.OpenBaoRestore, cluster *api.OpenBaoCluster) error {
 	live, err := m.readLockedTarget(ctx, request, cluster)
 	if err != nil {
 		return err
@@ -178,10 +190,10 @@ func (m *Manager) checkRestart(ctx context.Context, request *api.OpenBaoRestore,
 	return m.checkRequest(ctx, request)
 }
 
-func (m *Manager) restartRecoveryPod(ctx context.Context, request *api.OpenBaoRestore,
-	cluster *api.OpenBaoCluster, candidate *corev1.Pod, replaced int, pods []corev1.Pod,
+func (m *Manager) restartRecoveryPod(ctx context.Context, candidate *corev1.Pod,
+	replaced, total int, checkRestart func() error,
 ) error {
-	if err := m.checkRestart(ctx, request, cluster, pods); err != nil {
+	if err := checkRestart(); err != nil {
 		return err
 	}
 	// Maintenance prevents the termination hook from removing this Raft member.
@@ -196,12 +208,12 @@ func (m *Manager) restartRecoveryPod(ctx context.Context, request *api.OpenBaoRe
 	if err := m.client.Patch(ctx, candidate, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{})); err != nil {
 		return err
 	}
-	if err := m.checkRestart(ctx, request, cluster, pods); err != nil {
+	if err := checkRestart(); err != nil {
 		return err
 	}
 	err := m.client.Delete(ctx, candidate, client.Preconditions{UID: &candidate.UID, ResourceVersion: &candidate.ResourceVersion})
 	return &recoveryIssue{reason: ReasonRecoveryRestarting,
-		message: fmt.Sprintf("Restarting Pod %s; %d/%d Pods replaced and ready", candidate.Name, replaced, len(pods)), cause: client.IgnoreNotFound(err)}
+		message: fmt.Sprintf("Restarting Pod %s; %d/%d Pods replaced and ready", candidate.Name, replaced, total), cause: client.IgnoreNotFound(err)}
 }
 
 type restorePool struct {
@@ -266,22 +278,34 @@ func recoveryLeader(cluster *api.OpenBaoCluster, pods []corev1.Pod, membership *
 	if membership == nil {
 		return "", fmt.Errorf("target returned no Raft membership")
 	}
+	// Every additional voter can change quorum. A nonvoting follower
+	// outside the workload does not affect it.
+	isVoter := make(map[string]bool, len(membership.Config.Servers))
 	leader := ""
-	for i := range pods {
-		index := slices.IndexFunc(membership.Config.Servers, func(server portopenbao.RaftServer) bool {
-			return server.NodeID == pods[i].Name
-		})
-		if index < 0 || membership.Config.Servers[index].Voter != (i < int(cluster.Spec.Replicas)) {
-			return "", fmt.Errorf("workload Pod %s does not have its expected Raft membership", pods[i].Name)
+	voters := 0
+	for _, server := range membership.Config.Servers {
+		if _, seen := isVoter[server.NodeID]; seen || server.NodeID == "" {
+			return "", fmt.Errorf("target Raft membership has a missing or duplicate node ID")
 		}
-		if membership.Config.Servers[index].Leader {
-			if leader != "" || i >= int(cluster.Spec.Replicas) {
+		isVoter[server.NodeID] = server.Voter
+		if server.Voter {
+			voters++
+		}
+		if server.Leader {
+			if leader != "" || !server.Voter {
 				return "", fmt.Errorf("target Raft membership has an invalid leader")
 			}
-			leader = pods[i].Name
+			leader = server.NodeID
 		}
 	}
-
+	if voters != int(cluster.Spec.Replicas) {
+		return "", fmt.Errorf("target Raft membership has %d voters, expected %d", voters, cluster.Spec.Replicas)
+	}
+	for i := range pods {
+		if voter, ok := isVoter[pods[i].Name]; !ok || voter != (i < voters) {
+			return "", fmt.Errorf("workload Pod %s does not have its expected Raft membership", pods[i].Name)
+		}
+	}
 	if leader == "" {
 		return "", fmt.Errorf("target Raft membership has no workload leader")
 	}
@@ -341,39 +365,49 @@ func (m *Manager) confirmRecoveryPods(ctx context.Context, cluster *api.OpenBaoC
 	return nil
 }
 
-// recoveryLeaderForTarget checks health, restored operator access, and membership.
-func (m *Manager) recoveryLeaderForTarget(ctx context.Context, cluster *api.OpenBaoCluster, pods []corev1.Pod) (string, error) {
+// A session lasts one reconciliation. Reuse the authenticated connection,
+// never a previously returned Raft configuration.
+type recoverySession struct {
+	active string
+	client RecoveryClient
+}
+
+func (m *Manager) openRecoverySession(ctx context.Context, cluster *api.OpenBaoCluster) (*recoverySession, error) {
 	active, err := m.targetHealth(ctx, cluster)
 	if err != nil {
-		return "", &recoveryIssue{reason: ReasonRecoveryHealthUnavailable,
+		return nil, &recoveryIssue{reason: ReasonRecoveryHealthUnavailable,
 			message: "Cannot confirm every voter is initialized, unsealed, and healthy; inspect voter health and TLS trust", cause: err}
 	}
 
 	if m.recoveryClientFor == nil {
-		return "", recoveryBlocked("authenticated restore recovery client is required")
+		return nil, recoveryBlocked("authenticated restore recovery client is required")
 	}
 
 	// A standby can still serve pre-restore auth or membership data.
 	bao, err := m.recoveryClientFor(ctx, cluster, active.podName)
 	if err != nil {
-		return "", &recoveryIssue{reason: ReasonRecoveryAccessUnavailable,
+		return nil, &recoveryIssue{reason: ReasonRecoveryAccessUnavailable,
 			message: "Cannot authenticate to active voter " + active.podName + "; repair restored operator JWT and TLS trust", cause: err}
 	}
-	membership, err := bao.ReadRaftConfiguration(ctx)
+	return &recoverySession{active: active.podName, client: bao}, nil
+}
+
+func (s *recoverySession) checkMembership(ctx context.Context, cluster *api.OpenBaoCluster, pods []corev1.Pod) error {
+	membership, err := s.client.ReadRaftConfiguration(ctx)
 	if err != nil {
-		return "", &recoveryIssue{reason: ReasonRecoveryAccessUnavailable,
-			message: "Cannot read Raft membership through active voter " + active.podName + "; check operator authentication, permissions, and connectivity", cause: err}
+		return &recoveryIssue{reason: ReasonRecoveryAccessUnavailable,
+			message: "Cannot read Raft membership through active voter " + s.active + "; check operator authentication, permissions, and connectivity", cause: err}
 	}
 	leader, err := recoveryLeader(cluster, pods, membership)
 	if err != nil {
-		return "", &recoveryIssue{reason: ReasonRecoveryMembershipChanged, message: err.Error() + "; inspect Raft membership before continuing"}
+		return &recoveryIssue{reason: ReasonRecoveryMembershipChanged, message: err.Error() + "; inspect Raft membership before continuing"}
 	}
-	if leader != active.podName {
-		return "", &recoveryIssue{reason: ReasonRecoveryHealthUnavailable,
-			message: fmt.Sprintf("Health identified %s as active, but Raft reported %s as leader. Waiting to recheck voter health and operator access", active.podName, leader)}
+	if leader != s.active {
+		return &recoveryIssue{reason: ReasonRecoveryHealthUnavailable,
+			message: fmt.Sprintf("Health identified %s as active, but Raft reported %s as leader. Waiting to recheck voter health and operator access", s.active, leader)}
 	}
 
-	return leader, nil
+	return nil
 }
 
 func (m *Manager) prepareRecoveryWorkload(ctx context.Context, request *api.OpenBaoRestore, cluster *api.OpenBaoCluster, handoff bool) (string, error) {

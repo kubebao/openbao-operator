@@ -33,10 +33,13 @@ type restartClient struct {
 }
 
 func (c *restartClient) ReadRaftConfiguration(context.Context) (*portopenbao.RaftConfigurationResponse, error) {
+	// A later change must not rewrite the response already observed.
+	got := c.membership
+	got.Config.Servers = slices.Clone(got.Config.Servers)
 	if c.afterRead != nil {
 		c.afterRead()
 	}
-	return &c.membership, c.err
+	return &got, c.err
 }
 
 func (c *restartClient) StepDownLeader(context.Context) error {
@@ -387,6 +390,135 @@ func observeRestartPodWrites(t *testing.T, f *restoreRecoveryFixture, standby ty
 	return writes
 }
 
+func TestRecoveryLeaderRequiresWorkloadVoters(t *testing.T) {
+	cluster := &api.OpenBaoCluster{}
+	cluster.Spec.Replicas = 3
+	pods := make([]corev1.Pod, 4)
+	pods[0].Name, pods[1].Name, pods[2].Name, pods[3].Name = "a", "b", "c", "read"
+	leader := portopenbao.RaftServer{NodeID: "a", Voter: true, Leader: true}
+	standby := portopenbao.RaftServer{NodeID: "b", Voter: true}
+	third := portopenbao.RaftServer{NodeID: "c", Voter: true}
+	reader := portopenbao.RaftServer{NodeID: "read"}
+	other := portopenbao.RaftServer{NodeID: "unexpected", Voter: true}
+	otherLeader, noLeader, readerLeader := third, leader, reader
+	otherLeader.Leader, noLeader.Leader, readerLeader.Leader = true, false, true
+	promoted, demoted := reader, third
+	promoted.Voter, demoted.Voter = true, false
+	for name, members := range map[string][]portopenbao.RaftServer{
+		"no leader":                       {noLeader, standby, third, reader},
+		"two voting leaders":              {leader, standby, otherLeader, reader},
+		"reader leads":                    {noLeader, standby, third, readerLeader},
+		"missing ID":                      {leader, standby, third, reader, {}},
+		"voting reader":                   {leader, standby, third, promoted},
+		"extra voter":                     {leader, standby, third, reader, other},
+		"other voter in place of desired": {leader, standby, other, reader},
+		"reader missing":                  {leader, standby, third},
+		"roles exchanged":                 {leader, standby, demoted, promoted},
+		"duplicate reader":                {leader, standby, third, reader, reader},
+		"duplicate first":                 {demoted, leader, standby, third, reader},
+		"duplicate last":                  {leader, standby, third, reader, demoted},
+		"stray leader":                    {leader, standby, third, reader, {NodeID: "stray", Leader: true}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var response portopenbao.RaftConfigurationResponse
+			response.Config.Servers = members
+			_, err := recoveryLeader(cluster, pods, &response)
+			require.Error(t, err)
+		})
+	}
+	t.Run("unordered with another nonvoting follower", func(t *testing.T) {
+		var response portopenbao.RaftConfigurationResponse
+		response.Config.Servers = []portopenbao.RaftServer{reader, third, {NodeID: "another-follower"}, standby, leader}
+		got, err := recoveryLeader(cluster, pods, &response)
+		require.NoError(t, err)
+		require.Equal(t, "a", got)
+	})
+}
+
+func (c *restartClient) addVoter() {
+	c.membership.Config.Servers = append(c.membership.Config.Servers, portopenbao.RaftServer{NodeID: "outside-workload", Voter: true})
+}
+
+func TestResumeRejectsUnexpectedVoter(t *testing.T) {
+	for _, at := range []string{"before intent", "before marking", "after maintenance", "before step-down"} {
+		t.Run(at, func(t *testing.T) {
+			f, bao, pods := restartFixture(t)
+			ctx := t.Context()
+			if at != "before intent" {
+				_, err := restartManager(f, bao).Reconcile(ctx, logr.Discard(), f.restore(t))
+				require.NoError(t, err)
+				require.NotNil(t, f.restore(t).Status.Restart)
+			}
+			intent := f.restore(t).Status.Restart
+			var afterMark func()
+			switch at {
+			case "before intent":
+				bao.addVoter()
+			case "before marking":
+				bao.afterRead = func() { bao.afterRead = nil; bao.addVoter() }
+			case "after maintenance":
+				afterMark = bao.addVoter
+			case "before step-down":
+				for i := 1; i < len(pods); i++ {
+					replaceRestartPod(t, f, &pods[i])
+				}
+			}
+			writes := observeRestartPodWrites(t, f, pods[1].UID, afterMark)
+			m := restartManager(f, bao)
+			if at == "before step-down" {
+				logins := 0
+				m.recoveryClientFor = func(_ context.Context, _ *api.OpenBaoCluster, pod string) (RecoveryClient, error) {
+					require.Equal(t, pods[0].Name, pod)
+					logins++
+					if logins == 2 {
+						bao.addVoter()
+					}
+					return bao, nil
+				}
+			}
+			_, err := m.Reconcile(ctx, logr.Discard(), f.restore(t))
+			require.NoError(t, err)
+			require.Len(t, bao.membership.Config.Servers, 5, "test did not inject the fourth voter")
+			if at == "after maintenance" {
+				require.Equal(t, []types.UID{pods[1].UID}, writes.marked)
+			} else {
+				require.Empty(t, writes.marked)
+			}
+			require.Empty(t, writes.deleted)
+			require.Zero(t, bao.stepDowns)
+			current := f.restore(t)
+			require.Equal(t, intent, current.Status.Restart)
+			requirePendingRecovery(t, current, ReasonRecoveryMembershipChanged)
+			require.Equal(t, string(current.UID), f.cluster(t).Annotations[constants.AnnotationRestoreHold])
+			f.requireLockHeld(t)
+		})
+	}
+}
+
+func TestResumeStopsWhenStandbyBecomesLeader(t *testing.T) {
+	f, bao, pods := restartFixture(t)
+	ctx := t.Context()
+	_, err := restartManager(f, bao).Reconcile(ctx, logr.Discard(), f.restore(t))
+	require.NoError(t, err)
+	intent := f.restore(t).Status.Restart
+	require.NotNil(t, intent)
+	writes := observeRestartPodWrites(t, f, pods[1].UID, func() {
+		peers := bao.membership.Config.Servers
+		peers[0].Leader, peers[1].Leader = false, true
+	})
+	_, err = restartManager(f, bao).Reconcile(ctx, logr.Discard(), f.restore(t))
+	require.NoError(t, err)
+	require.Equal(t, []types.UID{pods[1].UID}, writes.marked)
+	require.True(t, bao.membership.Config.Servers[1].Leader)
+	require.Empty(t, writes.deleted)
+	require.Zero(t, bao.stepDowns)
+	current := f.restore(t)
+	require.Equal(t, intent, current.Status.Restart)
+	requirePendingRecovery(t, current, ReasonRecoveryHealthUnavailable)
+	require.Equal(t, string(current.UID), f.cluster(t).Annotations[constants.AnnotationRestoreHold])
+	f.requireLockHeld(t)
+}
+
 func TestResumeConfirmsPeersBeforeDisruption(t *testing.T) {
 	const (
 		duringLogin      = "login"
@@ -512,7 +644,7 @@ func TestResumeRechecksCompletedRestartBeforeRelease(t *testing.T) {
 	)
 	for _, change := range []string{
 		"ready", "reader unready", "lock lost", "membership changed", replacedTarget, lostRelease,
-		readerLost, readerReplaced, readerMetadata, beforeCompletion, superseded,
+		readerLost, readerReplaced, readerMetadata, beforeCompletion, superseded, "extra voter", "voter joins during release check",
 	} {
 		t.Run(change, func(t *testing.T) {
 			f, bao, pods := restartFixture(t)
@@ -647,9 +779,16 @@ func TestResumeRechecksCompletedRestartBeforeRelease(t *testing.T) {
 						require.NoError(t, f.base.Status().Update(t.Context(), reader))
 					}
 				}
-			case "membership changed":
+			case "membership changed", "extra voter", "voter joins during release check":
 				servers := bao.membership.Config.Servers
-				bao.membership.Config.Servers = servers[:1]
+				switch change {
+				case "membership changed":
+					bao.membership.Config.Servers = servers[:1]
+				case "extra voter":
+					bao.addVoter()
+				default:
+					bao.afterRead = func() { bao.afterRead = nil; bao.addVoter() }
+				}
 				reconcileBlocked(ReasonRecoveryMembershipChanged)
 				bao.membership.Config.Servers = servers
 			case "lock lost":
