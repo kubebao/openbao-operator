@@ -804,14 +804,6 @@ debug-test: dlv ## Debug a Go test package with Delve. Set PKG=./path and option
 		exec "$(DLV)" $$args; \
 	fi
 
-.PHONY: air-controller
-air-controller: air ## Run the cluster controller with live reload via Air.
-	"$(AIR)" -c hack/dev/air.controller.toml
-
-.PHONY: air-provisioner
-air-provisioner: air ## Run the provisioner with live reload via Air.
-	"$(AIR)" -c hack/dev/air.provisioner.toml
-
 .PHONY: bench
 bench: ## Run Go benchmarks. Override BENCH_PKG, BENCH_FILTER, and BENCH_COUNT as needed.
 	GOFLAGS="$(GOFLAGS_VENDOR)" go test -run='^$$' -bench="$(BENCH_FILTER)" -benchmem -count="$(BENCH_COUNT)" $(BENCH_PKG)

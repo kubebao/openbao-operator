@@ -21,7 +21,6 @@ GOVULNCHECK_IGNORE ?= $(LOCALBIN)/govulncheck-ignore
 GO_LICENSES ?= $(LOCALBIN)/go-licenses
 GOTESTSUM ?= $(LOCALBIN)/gotestsum
 DLV ?= $(LOCALBIN)/dlv
-AIR ?= $(LOCALBIN)/air
 BENCHSTAT ?= $(LOCALBIN)/benchstat
 SEMGREP ?= $(LOCALBIN)/semgrep
 SEMGREP_VENV ?= $(LOCALBIN)/semgrep-venv
@@ -64,7 +63,6 @@ GOVULNCHECK_IGNORE_VERSION ?= v1.0.0
 GO_LICENSES_VERSION ?= v2.0.1
 GOTESTSUM_VERSION ?= v1.13.0
 DLV_VERSION ?= v1.26.1
-AIR_VERSION ?= v1.64.5
 BENCHSTAT_VERSION ?= v0.0.0-20260211190930-8161c38c6cdc
 SEMGREP_VERSION ?= 1.157.0
 
@@ -135,11 +133,6 @@ $(GOTESTSUM): $(LOCALBIN)
 dlv: $(DLV) ## Download Delve locally if necessary.
 $(DLV): $(LOCALBIN)
 	$(call go-install-tool,$(DLV),github.com/go-delve/delve/cmd/dlv,$(DLV_VERSION))
-
-.PHONY: air
-air: $(AIR) ## Download Air locally if necessary.
-$(AIR): $(LOCALBIN)
-	$(call go-install-tool,$(AIR),github.com/air-verse/air,$(AIR_VERSION))
 
 .PHONY: benchstat
 benchstat: $(BENCHSTAT) ## Download benchstat locally if necessary.
