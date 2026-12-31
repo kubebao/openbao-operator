@@ -13,9 +13,8 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-
-	"github.com/kubebao/openbao-operator/test/e2e/framework"
 )
 
 const (
@@ -32,58 +31,94 @@ func getControllerDeployment(ctx context.Context, c client.Reader, namespace str
 	return deploy, nil
 }
 
-func scaleControllerDeployment(ctx context.Context, c client.Client, namespace string, replicas int32) error {
-	deploy, err := getControllerDeployment(ctx, c, namespace)
+func controllerForScale(ctx context.Context, c client.Reader, original *appsv1.Deployment) (*appsv1.Deployment, error) {
+	d, err := getControllerDeployment(ctx, c, original.Namespace)
 	if err != nil {
-		return err
+		return nil, err
 	}
-
-	original := deploy.DeepCopy()
-	deploy.Spec.Replicas = &replicas
-	if err := c.Patch(ctx, deploy, client.MergeFrom(original)); err != nil {
-		return fmt.Errorf("patch controller deployment replicas: %w", err)
+	if d.UID != original.UID || d.ResourceVersion == "" || d.Generation < 1 || d.Spec.Replicas == nil ||
+		d.DeletionTimestamp != nil || d.Spec.Paused {
+		return nil, fmt.Errorf("cannot scale controller Deployment %s: invalid or replaced by %s", original.UID, d.UID)
 	}
-
-	return waitForControllerDeploymentReplicas(ctx, c, namespace, replicas, 5*time.Minute, framework.DefaultPollInterval)
+	return d, nil
 }
 
-func waitForControllerDeploymentReplicas(
-	ctx context.Context,
-	c client.Client,
-	namespace string,
-	replicas int32,
-	timeout time.Duration,
-	pollInterval time.Duration,
-) error {
-	deadline := time.Now().Add(timeout)
-	for time.Now().Before(deadline) {
-		deploy, err := getControllerDeployment(ctx, c, namespace)
+// Scale only the Deployment captured by the scenario. Cleanup can run after a
+// failed request, so even a no-op must verify the live object and its Pods.
+func scaleControllerDeployment(ctx context.Context, c client.Client, original *appsv1.Deployment, replicas int32) (*appsv1.Deployment, error) {
+	if original == nil || original.UID == "" || original.Spec.Replicas == nil {
+		return nil, fmt.Errorf("missing original controller Deployment")
+	}
+	d, err := controllerForScale(ctx, c, original)
+	if err != nil {
+		return nil, err
+	}
+	election, err := controllerLeaderElection(d.Spec.Template.Spec.Containers)
+	if err != nil {
+		return nil, err
+	}
+	var stopping map[string]controllerPodIdentity
+	// An intentional restart must follow the exact stop. A status update
+	// can change resourceVersion without changing the Deployment generation.
+	if *original.Spec.Replicas == 0 && (*d.Spec.Replicas != 0 || d.Generation != original.Generation) {
+		return nil, fmt.Errorf("controller Deployment %s changed during outage", d.UID)
+	}
+	if replicas == 0 {
+		if *d.Spec.Replicas < 1 {
+			return nil, fmt.Errorf("controller Deployment %s was already stopped", d.UID)
+		}
+		stopping, err = observeControllerPods(ctx, c, d, election)
+		if err != nil {
+			return nil, fmt.Errorf("identify controller Pods before stopping: %w", err)
+		}
+	}
+	if *d.Spec.Replicas != replicas {
+		before := d.DeepCopy()
+		d.Spec.Replicas = ptr.To(replicas)
+		patch := client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{})
+		if err := c.Patch(ctx, d, patch); err != nil {
+			return nil, fmt.Errorf("scale controller to %d: %w", replicas, err)
+		}
+		if d.UID != original.UID || d.DeletionTimestamp != nil || d.Generation != before.Generation+1 ||
+			d.Spec.Replicas == nil || *d.Spec.Replicas != replicas {
+			return nil, fmt.Errorf("unexpected response scaling controller Deployment %s to %d", original.UID, replicas)
+		}
+	}
+	if err := waitForControllerScale(ctx, c, d, election, stopping); err != nil {
+		return nil, err
+	}
+	return d, nil
+}
+
+func waitForControllerScale(ctx context.Context, c client.Reader, d *appsv1.Deployment, election bool, stopping map[string]controllerPodIdentity) error {
+	replicas := *d.Spec.Replicas
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+	defer cancel()
+	return waitForController(ctx, func() error {
+		current, err := controllerForScale(ctx, c, d)
 		if err != nil {
 			return err
 		}
-
-		if deploy.Generation <= deploy.Status.ObservedGeneration {
-			if replicas == 0 {
-				pods, err := listControllerPods(ctx, c, namespace)
-				if err != nil {
-					return err
-				}
-				if len(pods) == 0 {
-					return nil
-				}
-			} else if controllerRolloutComplete(deploy.Status, replicas) {
-				return nil
+		if current.Generation != d.Generation || *current.Spec.Replicas != replicas {
+			return fmt.Errorf("controller Deployment %s changed while scaling to %d", d.UID, replicas)
+		}
+		if current.Status.ObservedGeneration != d.Generation || !controllerRolloutComplete(current.Status, replicas) {
+			return fmt.Errorf("%w: controller rollout to %d replicas, generation %d", errControllerPending, replicas, d.Generation)
+		}
+		pods, err := observeControllerPods(ctx, c, current, election)
+		if err != nil {
+			return err
+		}
+		if len(pods) != int(replicas) {
+			return fmt.Errorf("%w: found %d controller Pods, want %d", errControllerPending, len(pods), replicas)
+		}
+		for name, pod := range stopping {
+			if err := controllerPodGone(ctx, c, current.Namespace, name, pod.UID); err != nil {
+				return err
 			}
 		}
-
-		select {
-		case <-ctx.Done():
-			return fmt.Errorf("context canceled while waiting for controller replicas=%d: %w", replicas, ctx.Err())
-		case <-time.After(pollInterval):
-		}
-	}
-
-	return fmt.Errorf("timed out waiting for controller deployment replicas=%d", replicas)
+		return nil
+	})
 }
 
 // During a rolling update an old ready Pod and a pending replacement can
@@ -92,50 +127,6 @@ func controllerRolloutComplete(status appsv1.DeploymentStatus, desired int32) bo
 	return status.Replicas == desired && status.ReadyReplicas == desired &&
 		status.UpdatedReplicas == desired && status.AvailableReplicas == desired &&
 		status.UnavailableReplicas == 0 && (status.TerminatingReplicas == nil || *status.TerminatingReplicas == 0)
-}
-
-func listControllerPods(ctx context.Context, c client.Client, namespace string) ([]corev1.Pod, error) {
-	var pods corev1.PodList
-	if err := c.List(ctx, &pods,
-		client.InNamespace(namespace),
-		client.MatchingLabels{
-			"app.kubernetes.io/name":      "openbao-operator",
-			"app.kubernetes.io/component": "controller",
-		},
-	); err != nil {
-		return nil, fmt.Errorf("list controller pods: %w", err)
-	}
-
-	ready := make([]corev1.Pod, 0, len(pods.Items))
-	for i := range pods.Items {
-		pod := pods.Items[i]
-		if pod.DeletionTimestamp != nil {
-			continue
-		}
-		ready = append(ready, pod)
-	}
-	return ready, nil
-}
-
-func waitForReadyControllerPods(ctx context.Context, c client.Client, namespace string, count int) error {
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
-	defer cancel()
-	return waitForController(ctx, func() error {
-		pods, err := listControllerPods(ctx, c, namespace)
-		if err != nil {
-			return err
-		}
-		ready := 0
-		for i := range pods {
-			if isPodReady(&pods[i]) {
-				ready++
-			}
-		}
-		if ready != count {
-			return fmt.Errorf("%w: %d Ready controller Pods, want %d", errControllerPending, ready, count)
-		}
-		return nil
-	})
 }
 
 func getControllerLeaderLease(ctx context.Context, c client.Reader, namespace string) (*coordinationv1.Lease, error) {

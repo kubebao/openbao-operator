@@ -77,12 +77,12 @@ func (f controllerFixture) client(extra ...client.Object) client.WithWatch {
 
 // Switch the reads at the write boundary. The fake client has no Deployment
 // controller and does not model API server generation increments.
-type controllerRestartClient struct {
+type controllerPatchClient struct {
 	client.Client
 	patch func(*appsv1.Deployment, client.Patch) error
 }
 
-func (c *controllerRestartClient) Patch(_ context.Context, obj client.Object, patch client.Patch, _ ...client.PatchOption) error {
+func (c *controllerPatchClient) Patch(_ context.Context, obj client.Object, patch client.Patch, _ ...client.PatchOption) error {
 	return c.patch(obj.(*appsv1.Deployment), patch)
 }
 
@@ -104,7 +104,7 @@ func TestE2EFixtureControllerRestartBoundaries(t *testing.T) {
 			terminating := old.pod.DeepCopy()
 			terminating.Name, terminating.UID, terminating.Labels = "older", "older-uid", nil
 			terminating.DeletionTimestamp, terminating.Finalizers = ptr.To(metav1.Now()), []string{"test/hold"}
-			c := &controllerRestartClient{Client: old.client(terminating)}
+			c := &controllerPatchClient{Client: old.client(terminating)}
 			var steps, gets []string
 			c.patch = func(deploy *appsv1.Deployment, p client.Patch) error {
 				steps = append(steps, "patch")
@@ -190,7 +190,7 @@ func TestE2EFixtureControllerRestartBoundaries(t *testing.T) {
 func TestE2EFixtureControllerRestartWaitsForHandoff(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		old := controllerFixtureFor("old", 4, "")
-		c := &controllerRestartClient{Client: old.client()}
+		c := &controllerPatchClient{Client: old.client()}
 		var steps []string
 		c.patch = func(deploy *appsv1.Deployment, _ client.Patch) error {
 			steps = append(steps, "patch")
@@ -275,7 +275,7 @@ func TestE2EFixtureControllerRestartRefusesUnstablePatch(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			old := controllerFixtureFor("old", 4, "")
-			c := &controllerRestartClient{Client: old.client(), patch: func(*appsv1.Deployment, client.Patch) error {
+			c := &controllerPatchClient{Client: old.client(), patch: func(*appsv1.Deployment, client.Patch) error {
 				t.Fatal("restart patch reached the client")
 				return nil
 			}}
@@ -309,7 +309,7 @@ func TestE2EFixtureControllerRestartPatchIsNeverRetried(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			calls := 0
-			c := &controllerRestartClient{
+			c := &controllerPatchClient{
 				Client: controllerFixtureFor("old", 4, "").client(),
 				patch:  func(*appsv1.Deployment, client.Patch) error { calls++; return tt.err },
 			}
@@ -356,7 +356,7 @@ func TestE2EFixtureControllerRestartWithoutElectionReplacesBothReplicas(t *testi
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			old, second := pair("old", 4, "previous")
-			c := &controllerRestartClient{Client: old.client(second)}
+			c := &controllerPatchClient{Client: old.client(second)}
 			calls := 0
 			c.patch = func(deploy *appsv1.Deployment, _ client.Patch) error {
 				calls++
@@ -460,7 +460,7 @@ func TestE2EFixtureControllerRestartChecksOriginalPodEvenWhenAbsentFromList(t *t
 			hidden := old.pod.DeepCopy()
 			hidden.Name, hidden.UID = "older", "older-uid"
 			hidden.DeletionTimestamp, hidden.Finalizers = ptr.To(metav1.Now()), []string{"test/hold"}
-			c := &controllerRestartClient{Client: old.client(hidden)}
+			c := &controllerPatchClient{Client: old.client(hidden)}
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			c.patch = func(deploy *appsv1.Deployment, _ client.Patch) error {
@@ -777,6 +777,162 @@ func TestE2EFixtureControllerFailoverRequiresLiveSuccessor(t *testing.T) {
 					require.ErrorContains(t, err, tt.want)
 				}
 			})
+		})
+	}
+}
+
+func TestE2EFixtureControllerScaleChecksCurrentDeployment(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		change func(controllerFixture)
+		want   string
+	}{
+		{"already ready", func(controllerFixture) {}, ""},
+		{"replacement", func(f controllerFixture) { f.deploy.UID = replacementControllerUID }, "replaced"},
+		{"ready counts but unready Pod", func(f controllerFixture) { f.pod.Status.Conditions = nil }, "is not Ready"},
+		{"old status", func(f controllerFixture) { f.deploy.Status.ObservedGeneration-- }, "controller rollout"},
+		{"foreign Pod", func(f controllerFixture) { f.pod.OwnerReferences[0].UID = replacementControllerUID }, "cannot link"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				f := controllerFixtureFor("controller", 4, "")
+				original := f.deploy.DeepCopy()
+				tt.change(f)
+				c := &controllerPatchClient{Client: f.client(), patch: func(*appsv1.Deployment, client.Patch) error {
+					t.Fatal("unexpected scale patch")
+					return nil
+				}}
+				ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+				defer cancel()
+				_, err := scaleControllerDeployment(ctx, c, original, 1)
+				if tt.want == "" {
+					require.NoError(t, err)
+				} else {
+					require.ErrorContains(t, err, tt.want)
+				}
+			})
+		})
+	}
+}
+
+func TestE2EFixtureControllerStop(t *testing.T) {
+	for _, tt := range []struct {
+		name, want string
+	}{
+		{"stopped", ""},
+		{"unknown delivery", "deadline exceeded"},
+		{"wrong response UID", "unexpected response"},
+		{"wrong response count", "unexpected response"},
+		{"stale generation", "unexpected response"},
+		{"recreated", "replaced"},
+		{"rescaled", "changed while scaling"},
+		{"terminating", "found 1 controller Pods"},
+		{"lost labels and owner", "has not disappeared"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				f := controllerFixtureFor("controller", 4, "")
+				original := f.deploy.DeepCopy()
+				original.ResourceVersion = "10"
+				c := &controllerPatchClient{Client: f.client()}
+				calls := 0
+				c.patch = func(deploy *appsv1.Deployment, p client.Patch) error {
+					calls++
+					body, err := p.Data(deploy)
+					require.NoError(t, err)
+					require.Equal(t, types.MergePatchType, p.Type())
+					require.JSONEq(t, `{"metadata":{"resourceVersion":"42"},"spec":{"replicas":0}}`, string(body))
+					deploy.Generation = 5
+					deploy.ResourceVersion = "43"
+					current := deploy.DeepCopy()
+					current.Status = appsv1.DeploymentStatus{ObservedGeneration: 5}
+					after := fake.NewClientBuilder().WithObjects(current, f.set)
+					switch tt.name {
+					case "unknown delivery":
+						return context.DeadlineExceeded
+					case "wrong response UID":
+						deploy.UID = replacementControllerUID
+					case "wrong response count":
+						*deploy.Spec.Replicas = 1
+					case "stale generation":
+						deploy.Generation = 4
+					case "recreated":
+						current.UID = replacementControllerUID
+					case "rescaled":
+						current.Generation++
+					case "terminating", "lost labels and owner":
+						f.pod.Labels = nil
+						f.pod.DeletionTimestamp, f.pod.Finalizers = ptr.To(metav1.Now()), []string{"test/hold"}
+						if tt.name == "lost labels and owner" {
+							f.pod.OwnerReferences = nil
+						} else {
+							// A new terminating Pod was never in the captured name set.
+							f.pod.Name, f.pod.UID = "other-controller", replacementControllerUID
+						}
+						after.WithObjects(f.pod)
+					}
+					c.Client = after.Build()
+					return nil
+				}
+				ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+				defer cancel()
+				stopped, err := scaleControllerDeployment(ctx, c, original, 0)
+				require.Equal(t, 1, calls)
+				if tt.want == "" {
+					require.NoError(t, err)
+					require.Equal(t, original.UID, stopped.UID)
+					require.Equal(t, int64(5), stopped.Generation)
+					require.Zero(t, *stopped.Spec.Replicas)
+				} else {
+					require.ErrorContains(t, err, tt.want)
+				}
+			})
+		})
+	}
+}
+
+func TestE2EFixtureControllerRestartAfterStop(t *testing.T) {
+	for _, tt := range []struct {
+		name       string
+		generation int64
+		live, want int32
+		failure    string
+	}{
+		{"status update", 5, 0, 1, ""},
+		{"external start", 6, 1, 1, "changed during outage"},
+		{"external start and stop", 7, 0, 1, "changed during outage"},
+		{"not stopped", 5, 1, 1, "changed during outage"},
+		{"already stopped", 5, 0, 0, "was already stopped"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			stopped := controllerFixtureFor("old", 5, "").deploy
+			stopped.Spec.Replicas = ptr.To(int32(0))
+			f := controllerFixtureFor("old", tt.generation, "")
+			f.deploy.ResourceVersion = "57"
+			f.deploy.Spec.Replicas = ptr.To(tt.live)
+			c := &controllerPatchClient{Client: f.client()}
+			calls := 0
+			c.patch = func(deploy *appsv1.Deployment, p client.Patch) error {
+				calls++
+				require.Empty(t, tt.failure, "unexpected restart")
+				body, err := p.Data(deploy)
+				require.NoError(t, err)
+				require.JSONEq(t, `{"metadata":{"resourceVersion":"57"},"spec":{"replicas":1}}`, string(body))
+				deploy.Generation = 6
+				deploy.ResourceVersion = "58"
+				c.Client = controllerFixtureFor("new", 6, "").client()
+				return nil
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+			defer cancel()
+			_, err := scaleControllerDeployment(ctx, c, stopped, tt.want)
+			if tt.failure != "" {
+				require.ErrorContains(t, err, tt.failure)
+				require.Zero(t, calls)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, 1, calls)
 		})
 	}
 }

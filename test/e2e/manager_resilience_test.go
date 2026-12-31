@@ -27,9 +27,9 @@ var _ = Describe("Manager Resilience", Label("manager", "cluster"), Serial, Orde
 	ctx := context.Background()
 
 	var (
-		f                          *framework.Framework
-		c                          client.Client
-		originalControllerReplicas int32
+		f          *framework.Framework
+		c          client.Client
+		controller *appsv1.Deployment
 	)
 
 	countDataPVCs := func(clusterName string) int {
@@ -63,15 +63,18 @@ var _ = Describe("Manager Resilience", Label("manager", "cluster"), Serial, Orde
 		Expect(err).NotTo(HaveOccurred())
 		c = f.Client
 
-		deploy, err := getControllerDeployment(ctx, c, operatorNamespace)
+		controller, err = getControllerDeployment(ctx, c, operatorNamespace)
 		Expect(err).NotTo(HaveOccurred())
-		Expect(deploy.Spec.Replicas).NotTo(BeNil())
-		originalControllerReplicas = *deploy.Spec.Replicas
+		Expect(controller.Spec.Replicas).NotTo(BeNil())
+		Expect(*controller.Spec.Replicas).To(BeNumerically(">", 0))
+		Expect(controller.UID).NotTo(BeEmpty())
 	})
 
 	AfterEach(func() {
-		Expect(scaleControllerDeployment(ctx, c, operatorNamespace, originalControllerReplicas)).To(Succeed())
-		Expect(waitForReadyControllerPods(ctx, c, operatorNamespace, int(originalControllerReplicas))).To(Succeed())
+		if controller != nil && controller.Spec.Replicas != nil {
+			_, err := scaleControllerDeployment(ctx, c, controller, *controller.Spec.Replicas)
+			Expect(err).NotTo(HaveOccurred())
+		}
 	})
 
 	AfterAll(func() {
@@ -226,13 +229,16 @@ var _ = Describe("Manager Resilience", Label("manager", "cluster"), Serial, Orde
 		f.WaitForCondition(clusterName, openbaov1alpha1.ConditionAvailable, metav1.ConditionTrue)
 
 		By("scaling the controller deployment to two replicas")
-		Expect(scaleControllerDeployment(ctx, c, operatorNamespace, 2)).To(Succeed())
+		scaled, err := scaleControllerDeployment(ctx, c, controller, 2)
+		Expect(err).NotTo(HaveOccurred())
 
 		By("capturing the current controller lease holder")
 		captureCtx, cancelCapture := context.WithTimeout(ctx, 2*time.Minute)
 		defer cancelCapture()
 		before, err := waitForControllerPair(captureCtx, c, operatorNamespace)
 		Expect(err).NotTo(HaveOccurred())
+		Expect(before.DeploymentUID).To(Equal(controller.UID))
+		Expect(before.Generation).To(Equal(scaled.Generation))
 
 		By("deleting the current leader pod to force failover")
 		Expect(deleteControllerLeader(captureCtx, c, operatorNamespace, before)).To(Succeed())
@@ -290,7 +296,8 @@ var _ = Describe("Manager Resilience", Label("manager", "cluster"), Serial, Orde
 		originalUID := sts.UID
 
 		By("scaling the controller deployment to zero replicas")
-		Expect(scaleControllerDeployment(ctx, c, operatorNamespace, 0)).To(Succeed())
+		stopped, err := scaleControllerDeployment(ctx, c, controller, 0)
+		Expect(err).NotTo(HaveOccurred())
 
 		By("changing cluster desired state while the controller is offline")
 		Eventually(func(g Gomega) {
@@ -308,8 +315,8 @@ var _ = Describe("Manager Resilience", Label("manager", "cluster"), Serial, Orde
 		}, 20*time.Second, framework.DefaultPollInterval).Should(Equal(int32(1)))
 
 		By("scaling the controller deployment back to one replica")
-		Expect(scaleControllerDeployment(ctx, c, operatorNamespace, 1)).To(Succeed())
-		Expect(waitForReadyControllerPods(ctx, c, operatorNamespace, 1)).To(Succeed())
+		_, err = scaleControllerDeployment(ctx, c, stopped, 1)
+		Expect(err).NotTo(HaveOccurred())
 
 		By("verifying the existing cluster is adopted and reconciled to the new desired state")
 		current, err := f.WaitForStatefulSetReady(ctx, clusterName, 2, 10*time.Minute, framework.DefaultPollInterval)

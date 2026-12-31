@@ -138,16 +138,12 @@ func runBackupFirstUpgradeCase(
 			action,
 		)
 	}
-	originalControllerReplicas := int32(1)
-	if controllerDeployment.Spec.Replicas != nil {
-		originalControllerReplicas = *controllerDeployment.Spec.Replicas
-	}
+	Expect(controllerDeployment.Spec.Replicas).NotTo(BeNil())
+	originalControllerReplicas := *controllerDeployment.Spec.Replicas
+	Expect(originalControllerReplicas).To(BeNumerically(">", 0))
 	DeferCleanup(func() {
-		current, err := getControllerDeployment(ctx, admin, operatorNamespace)
+		_, err := scaleControllerDeployment(ctx, admin, controllerDeployment, originalControllerReplicas)
 		Expect(err).NotTo(HaveOccurred())
-		if current.Spec.Replicas == nil || *current.Spec.Replicas != originalControllerReplicas {
-			Expect(scaleControllerDeployment(ctx, admin, operatorNamespace, originalControllerReplicas)).To(Succeed())
-		}
 	})
 	// Register after controller restoration so failure evidence is captured
 	// before cleanup restarts reconciliation or removes the backup workload.
@@ -170,7 +166,8 @@ func runBackupFirstUpgradeCase(
 			dumpKubectlOutput("logs", pod.Name, "-n", pod.Namespace, "--all-containers=true", "--tail=200")
 		}
 	})
-	Expect(scaleControllerDeployment(ctx, admin, operatorNamespace, 0)).To(Succeed())
+	stopped, err := scaleControllerDeployment(ctx, admin, controllerDeployment, 0)
+	Expect(err).NotTo(HaveOccurred())
 
 	By("requesting the upgrade while the backup owns the operation lock")
 	Eventually(func(g Gomega) {
@@ -216,7 +213,8 @@ func runBackupFirstUpgradeCase(
 	}, 5*time.Second, time.Second).Should(Succeed())
 
 	By("starting the controller with a terminal backup Job and a pending upgrade")
-	Expect(scaleControllerDeployment(ctx, admin, operatorNamespace, originalControllerReplicas)).To(Succeed())
+	_, err = scaleControllerDeployment(ctx, admin, stopped, originalControllerReplicas)
+	Expect(err).NotTo(HaveOccurred())
 	Expect(tenantFW.TriggerReconcile(ctx, cluster.Name)).To(Succeed())
 
 	By("verifying the backup result is processed and the backup lock is released")
