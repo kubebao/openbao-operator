@@ -106,20 +106,23 @@ path "sys/storage/raft/remove-peer" {
 		}, time.Minute, time.Second).Should(Succeed())
 
 		By("removing the highest ordinal peer through its constrained test JWT role")
-		membership, _, err := readNativeRaft(ctx, f, cluster, role)
-		Expect(err).NotTo(HaveOccurred())
-		victimFound := false
-		for _, peer := range membership.Config.Servers {
-			if peer.NodeID == victim {
-				victimFound = true
-				Expect(peer.Voter).To(BeTrue())
-				if peer.Leader {
-					_, err = command("bao operator step-down")
-					Expect(err).NotTo(HaveOccurred())
+		victimLeads := false
+		// OpenBao promotes a new member some seconds after its Pod is ready.
+		Eventually(func(g Gomega) {
+			membership, _, err := readNativeRaft(ctx, f, cluster, role)
+			g.Expect(err).NotTo(HaveOccurred())
+			victimVotes := false
+			for _, peer := range membership.Config.Servers {
+				if peer.NodeID == victim {
+					victimVotes, victimLeads = peer.Voter, peer.Leader
 				}
 			}
+			g.Expect(victimVotes).To(BeTrue(), "the highest ordinal must be a native Raft voter")
+		}, time.Minute, 2*time.Second).Should(Succeed())
+		if victimLeads {
+			_, err = command("bao operator step-down")
+			Expect(err).NotTo(HaveOccurred())
 		}
-		Expect(victimFound).To(BeTrue(), "the highest ordinal must be a real native Raft member")
 		Eventually(func(g Gomega) {
 			config, _, err := readNativeRaft(ctx, f, cluster, role)
 			g.Expect(err).NotTo(HaveOccurred())
