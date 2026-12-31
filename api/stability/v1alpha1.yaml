@@ -16,6 +16,19 @@ groupTransitions:
     to: kubebao.org
     release: 0.7.0
     migration: https://github.com/kubebao/openbao-operator/tree/release-0.7/cmd/api-migration
+acceptedChanges:
+  # Incompatible changes approved for one release. The CRD compatibility gate accepts
+  # only an exact match. Remove an entry once every baseline includes its release.
+  - release: 0.8.0
+    kind: OpenBaoCluster
+    path: spec.replicas
+    classification: validation-tightened
+    detail: maximum changed from <unset> to "15"
+  - release: 0.8.0
+    kind: OpenBaoCluster
+    path: spec.readReplicas.replicas
+    classification: validation-tightened
+    detail: maximum changed from <unset> to "100"
 resources:
   - kind: OpenBaoCluster
     crd: config/crd/bases/kubebao.org_openbaoclusters.yaml

@@ -59,6 +59,12 @@ Render the fully resolved field table for review with:
 go run ./hack/tools/api_inventory --format markdown
 ```
 
+## Approve an incompatible change
+
+The gate rejects removed fields and tighter validation. When a release needs one, add the change to
+`acceptedChanges` in `v1alpha1.yaml` with the kind, path, classification and detail from the report. Describe the
+change in the upgrade guide and make `check-upgrade` report affected clusters.
+
 ## OpenBaoCluster status compatibility
 
 Keep both the data available to readers and the data required to resume work when you change status.
