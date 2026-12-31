@@ -89,7 +89,7 @@ func (s *RestoreStart) Observe(r *api.OpenBaoRestore) error {
 	return nil
 }
 
-// ObserveReservation follows one target from the first turnover guard to
+// ObserveReservation follows one target from preparation to
 // recovery. Preparation can precede the hold. Once installed, the hold must
 // remain in place even if the request watch is further ahead.
 func (s *RestoreStart) ObserveReservation(c *api.OpenBaoCluster, request *api.OpenBaoRestore) error {

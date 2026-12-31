@@ -26,6 +26,7 @@ import (
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 )
 
 // This observation belongs to an existing target. Disposable targets have
@@ -63,9 +64,27 @@ func submitObservedRestore(ctx context.Context, c client.WithWatch, step *journe
 
 func (r *observedRestore) awaitRunning(ctx context.Context) {
 	GinkgoHelper()
+	live, err := r.watchPrepared(ctx)
+	Expect(err).NotTo(HaveOccurred())
+	DeferCleanup(r.clusters.stopWatching)
+	Expect(r.observeReservation(live)).To(Succeed())
+}
+
+// The reservation watch belongs to the entire restore. The preparation
+// wait and both controller restart guards cancel their own contexts.
+func (r *observedRestore) watchPrepared(ctx context.Context) (*api.OpenBaoCluster, error) {
 	wait, cancel := context.WithTimeout(ctx, framework.DefaultLongWaitTimeout)
 	defer cancel()
-	Expect(r.requests.until(wait, r.start.Prepared, r.start.Observe)).To(Succeed())
+	if err := r.requests.until(wait, r.start.Prepared, r.start.Observe); err != nil {
+		return nil, err
+	}
+	live := &api.OpenBaoCluster{}
+	if err := r.c.Get(ctx, client.ObjectKeyFromObject(r.source), live); err != nil {
+		return nil, err
+	}
+	var err error
+	r.clusters, err = watchObject(ctx, r.c, live, &api.OpenBaoClusterList{})
+	return live, err
 }
 
 // A Running observation can precede the claim. It does not establish
@@ -82,7 +101,7 @@ func (r *observedRestore) checkExecution(ctx context.Context) error {
 	if err := r.c.Get(ctx, client.ObjectKeyFromObject(r.source), live); err != nil {
 		return err
 	}
-	if err := r.trackReservation(ctx, live); err != nil {
+	if err := r.clusters.through(ctx, live, r.observeReservation); err != nil {
 		return err
 	}
 	if live.Annotations[constants.AnnotationRestoreHold] == "" && (request.Status.Execution == nil || request.Status.Execution.Stage != api.RestoreExecutionStagePrepared) {
@@ -91,30 +110,14 @@ func (r *observedRestore) checkExecution(ctx context.Context) error {
 	return nil
 }
 
-// Start at the first replacement guard, or at the hold for uninterrupted
-// restores. Hand the same watch to recovery without a new LIST.
-func (r *observedRestore) trackReservation(ctx context.Context, live *api.OpenBaoCluster) error {
-	observe := func(c *api.OpenBaoCluster) error {
-		if c.Generation != r.source.Generation {
-			return fmt.Errorf("restore target generation changed")
-		}
-		if err := r.step.Source().CheckCurrent(c); err != nil {
-			return err
-		}
-		return r.start.ObserveReservation(c, r.request)
+func (r *observedRestore) observeReservation(c *api.OpenBaoCluster) error {
+	if c.Generation != r.source.Generation {
+		return fmt.Errorf("restore target generation changed")
 	}
-	if r.clusters != nil {
-		return r.clusters.through(ctx, live, observe)
-	}
-	if err := observe(live); err != nil {
+	if err := r.step.Source().CheckCurrent(c); err != nil {
 		return err
 	}
-	var err error
-	r.clusters, err = watchObject(ctx, r.c, live, &api.OpenBaoClusterList{})
-	if err == nil {
-		DeferCleanup(r.clusters.stopWatching)
-	}
-	return err
+	return r.start.ObserveReservation(c, r.request)
 }
 
 func (r *observedRestore) restartController(ctx context.Context, action journey.Action, check func(context.Context) error) {
@@ -150,10 +153,9 @@ func (r *observedRestore) awaitHold(ctx context.Context) {
 	Expect(r.c.Get(ctx, client.ObjectKey{Namespace: request.Namespace, Name: request.Status.Execution.JobName}, job)).To(Succeed())
 	c, pods, err := r.originalPods(ctx)
 	Expect(err).NotTo(HaveOccurred())
-	Expect(r.trackReservation(ctx, c)).To(Succeed())
+	Expect(r.clusters.through(ctx, c, r.observeReservation)).To(Succeed())
 	r.recovery, err = r.step.Hold(request, c, job, pods.Items, r.pods, target)
 	Expect(err).NotTo(HaveOccurred())
-
 }
 
 // Capture the original set before Create. Recheck the desired counts, live
@@ -279,6 +281,54 @@ func awaitManagedReplacements(ctx context.Context, stream watch.Interface, pods 
 		}
 	}
 	return nil
+}
+
+func TestE2EFixtureRestoreWatchLifetime(t *testing.T) {
+	scheme := runtime.NewScheme()
+	require.NoError(t, api.AddToScheme(scheme))
+	target := &api.OpenBaoCluster{ObjectMeta: metav1.ObjectMeta{Name: "target", Namespace: "tenant", UID: "target-uid", ResourceVersion: "initial"}}
+	request := &api.OpenBaoRestore{ObjectMeta: metav1.ObjectMeta{Name: "restore", Namespace: "tenant", UID: "request-uid", ResourceVersion: "prepared", Generation: 1}}
+	request.Status.Phase = api.RestorePhaseRunning
+	request.Status.Execution = &api.RestoreExecutionStatus{OperationID: string(request.UID), TargetUID: target.UID, Stage: api.RestoreExecutionStagePrepared, JobName: "restore-job"}
+	request.Status.Conditions = []metav1.Condition{{Type: "RestoreConfigurationReady", Status: metav1.ConditionTrue, Reason: "Ready", ObservedGeneration: 1}}
+	requests, targets := watch.NewRaceFreeFake(), watch.NewRaceFreeFake()
+	defer requests.Stop()
+	defer targets.Stop()
+	requests.Modify(request)
+	var watchCtx context.Context
+	admin := fake.NewClientBuilder().WithScheme(scheme).WithObjects(target).WithInterceptorFuncs(interceptor.Funcs{
+		Watch: func(ctx context.Context, _ client.WithWatch, obj client.ObjectList, _ ...client.ListOption) (watch.Interface, error) {
+			require.IsType(t, &api.OpenBaoClusterList{}, obj)
+			require.Nil(t, watchCtx, "the target watch must not restart")
+			watchCtx = ctx
+			return targets, nil
+		},
+	}).Build()
+	r := &observedRestore{c: admin, source: target, start: journey.RestoreStart{Target: target.UID, Generation: 1},
+		requests: &objectHistory[*api.OpenBaoRestore]{stream: requests, uid: request.UID, key: client.ObjectKeyFromObject(request), version: "created"}}
+	ctx, stop := context.WithCancel(t.Context())
+	defer stop()
+	live, err := r.watchPrepared(ctx)
+	require.NoError(t, err)
+	require.NotNil(t, watchCtx)
+	var versions []string
+	observe := func(c *api.OpenBaoCluster) error { versions = append(versions, c.ResourceVersion); return nil }
+	for range 2 {
+		guard, cancel := context.WithCancel(ctx)
+		err = r.clusters.through(guard, live, observe)
+		cancel()
+		require.NoError(t, err)
+	}
+	// The guards can see the same version throughout the hold. Release
+	// needs the first new event after the second guard has returned.
+	require.NoError(t, watchCtx.Err())
+	released := live.DeepCopy()
+	released.ResourceVersion = "released"
+	targets.Modify(released)
+	require.NoError(t, r.clusters.through(ctx, released, observe))
+	require.Equal(t, []string{"released"}, versions)
+	stop()
+	require.ErrorIs(t, watchCtx.Err(), context.Canceled)
 }
 
 func TestE2EFixtureResumeAuthority(t *testing.T) {
