@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"os/exec"
+	"slices"
 	"strconv"
 	"time"
 
@@ -105,6 +106,38 @@ func dumpRollingUpgradeDiagnostics(ctx context.Context, admin client.Client, nam
 		dumpKubectlOutput("describe", "job", job.Name, "-n", namespace)
 		dumpKubectlOutput("get", "pods", "-n", namespace, "-l", fmt.Sprintf("job-name=%s", job.Name), "-o", "wide")
 		dumpKubectlOutput("logs", fmt.Sprintf("job/%s", job.Name), "-n", namespace, "--all-containers=true")
+	}
+}
+
+func newThreeVoterUpgradeCluster(namespace, name, version string) *openbaov1alpha1.OpenBaoCluster {
+	return &openbaov1alpha1.OpenBaoCluster{
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace},
+		Spec: openbaov1alpha1.OpenBaoClusterSpec{
+			ControllerJWTMode: openbaov1alpha1.ControllerJWTModeTarget,
+			Profile:           openbaov1alpha1.ProfileDevelopment,
+			Version:           version,
+			Image:             fmt.Sprintf("openbao/openbao:%s", version),
+			Replicas:          3,
+			InitContainer:     &openbaov1alpha1.InitContainerConfig{Enabled: true, Image: configInitImage},
+			SelfInit: &openbaov1alpha1.SelfInitConfig{
+				Enabled:  true,
+				OIDC:     &openbaov1alpha1.SelfInitOIDCConfig{Enabled: true},
+				Requests: e2ehelpers.CreateE2ERequests(namespace),
+			},
+			TLS: openbaov1alpha1.TLSConfig{
+				Enabled:        true,
+				Mode:           openbaov1alpha1.TLSModeOperatorManaged,
+				RotationPeriod: "720h",
+			},
+			Storage: openbaov1alpha1.StorageConfig{Size: "1Gi"},
+			Network: &openbaov1alpha1.NetworkConfig{
+				APIServerCIDR:        apiServerCIDR,
+				APIServerEndpointIPs: slices.Clone(apiServerEndpointIPs),
+				APIServerEgress:      framework.APIServerEgressForNetworkProfile(),
+			},
+			Upgrade:        &openbaov1alpha1.UpgradeConfig{Image: upgradeExecutorImage},
+			DeletionPolicy: openbaov1alpha1.DeletionPolicyDeleteAll,
+		},
 	}
 }
 
@@ -221,52 +254,10 @@ var _ = Describe("Upgrade Strategies", Label("upgrade", "upgrades", "cluster", "
 				Skip(fmt.Sprintf("Upgrade test skipped: versions identical (%s)", initialVersion))
 			}
 
-			upgradeCluster = &openbaov1alpha1.OpenBaoCluster{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      "upgrade-cluster",
-					Namespace: tenantNamespace,
-				},
-				Spec: openbaov1alpha1.OpenBaoClusterSpec{
-					ControllerJWTMode: openbaov1alpha1.ControllerJWTModeTarget,
-					Profile:           openbaov1alpha1.ProfileDevelopment,
-					Version:           initialVersion,
-					Image:             initialImage,
-					Replicas:          3,
-					ReadReplicas: &openbaov1alpha1.ReadReplicaConfig{
-						Replicas: 1,
-						Service: &openbaov1alpha1.ReadReplicaServiceConfig{
-							Enabled: true,
-						},
-					},
-					InitContainer: &openbaov1alpha1.InitContainerConfig{
-						Enabled: true,
-						Image:   configInitImage,
-					},
-					SelfInit: &openbaov1alpha1.SelfInitConfig{
-						Enabled: true,
-						OIDC: &openbaov1alpha1.SelfInitOIDCConfig{
-							Enabled: true,
-						}, // Operator will auto-create upgrade role
-						Requests: e2ehelpers.CreateE2ERequests(tenantNamespace),
-					},
-					TLS: openbaov1alpha1.TLSConfig{
-						Enabled:        true,
-						Mode:           openbaov1alpha1.TLSModeOperatorManaged,
-						RotationPeriod: "720h",
-					},
-					Storage: openbaov1alpha1.StorageConfig{
-						Size: "1Gi",
-					},
-					Network: &openbaov1alpha1.NetworkConfig{
-						APIServerCIDR:        apiServerCIDR,
-						APIServerEndpointIPs: apiServerEndpointIPs,
-						APIServerEgress:      framework.APIServerEgressForNetworkProfile(),
-					},
-					Upgrade: &openbaov1alpha1.UpgradeConfig{
-						Image: upgradeExecutorImage,
-					},
-					DeletionPolicy: openbaov1alpha1.DeletionPolicyDeleteAll,
-				},
+			upgradeCluster = newThreeVoterUpgradeCluster(tenantNamespace, "upgrade-cluster", initialVersion)
+			upgradeCluster.Spec.ReadReplicas = &openbaov1alpha1.ReadReplicaConfig{
+				Replicas: 1,
+				Service:  &openbaov1alpha1.ReadReplicaServiceConfig{Enabled: true},
 			}
 			Expect(admin.Create(ctx, upgradeCluster)).To(Succeed())
 
@@ -693,7 +684,6 @@ var _ = Describe("Upgrade Strategies", Label("upgrade", "upgrades", "cluster", "
 			recoveryCluster *openbaov1alpha1.OpenBaoCluster
 			initialVersion  string
 			targetVersion   string
-			initialImage    string
 			targetImage     string
 			admin           client.Client
 			cfg             *rest.Config
@@ -711,7 +701,6 @@ var _ = Describe("Upgrade Strategies", Label("upgrade", "upgrades", "cluster", "
 
 			initialVersion = envOrDefault("E2E_UPGRADE_FROM_VERSION", defaultUpgradeFromVersion)
 			targetVersion = envOrDefault("E2E_UPGRADE_TO_VERSION", defaultUpgradeToVersion)
-			initialImage = fmt.Sprintf("openbao/openbao:%s", initialVersion)
 			targetImage = fmt.Sprintf("openbao/openbao:%s", targetVersion)
 
 			if initialVersion == targetVersion {
@@ -754,63 +743,28 @@ var _ = Describe("Upgrade Strategies", Label("upgrade", "upgrades", "cluster", "
 }`,
 			)
 
-			recoveryCluster = &openbaov1alpha1.OpenBaoCluster{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      "rolling-snapshot-cluster",
-					Namespace: tenantNamespace,
-				},
-				Spec: openbaov1alpha1.OpenBaoClusterSpec{
-					ControllerJWTMode: openbaov1alpha1.ControllerJWTModeTarget,
-					Profile:           openbaov1alpha1.ProfileDevelopment,
-					Version:           initialVersion,
-					Image:             initialImage,
-					Replicas:          3,
-					InitContainer: &openbaov1alpha1.InitContainerConfig{
-						Enabled: true,
-						Image:   configInitImage,
+			recoveryCluster = newThreeVoterUpgradeCluster(tenantNamespace, "rolling-snapshot-cluster", initialVersion)
+			recoveryCluster.Spec.SelfInit.Requests = slices.Concat(
+				adminRequests,
+				[]openbaov1alpha1.SelfInitRequest{brokenBackupPolicyRequest},
+				recoveryCluster.Spec.SelfInit.Requests,
+			)
+			recoveryCluster.Spec.Backup = &openbaov1alpha1.BackupSchedule{
+				Schedule: "*/5 * * * *",
+				Image:    backupExecutorImage,
+				Target: openbaov1alpha1.BackupTarget{
+					Provider:     constants.StorageProviderS3,
+					Endpoint:     upgradeStorageEndpoint(storage.Name),
+					Bucket:       rustfsBucket,
+					PathPrefix:   "clusters",
+					UsePathStyle: true,
+					CredentialsSecretRef: &corev1.LocalObjectReference{
+						Name: credentialsSecret.Name,
 					},
-					SelfInit: &openbaov1alpha1.SelfInitConfig{
-						Enabled: true,
-						OIDC: &openbaov1alpha1.SelfInitOIDCConfig{
-							Enabled: true,
-						},
-						Requests: append(append([]openbaov1alpha1.SelfInitRequest{}, adminRequests...), append([]openbaov1alpha1.SelfInitRequest{brokenBackupPolicyRequest}, e2ehelpers.CreateE2ERequests(tenantNamespace)...)...),
-					},
-					TLS: openbaov1alpha1.TLSConfig{
-						Enabled:        true,
-						Mode:           openbaov1alpha1.TLSModeOperatorManaged,
-						RotationPeriod: "720h",
-					},
-					Storage: openbaov1alpha1.StorageConfig{
-						Size: "1Gi",
-					},
-					Network: &openbaov1alpha1.NetworkConfig{
-						APIServerCIDR:        apiServerCIDR,
-						APIServerEndpointIPs: apiServerEndpointIPs,
-						APIServerEgress:      framework.APIServerEgressForNetworkProfile(),
-					},
-					Backup: &openbaov1alpha1.BackupSchedule{
-						Schedule: "*/5 * * * *",
-						Image:    backupExecutorImage,
-						Target: openbaov1alpha1.BackupTarget{
-							Provider:     constants.StorageProviderS3,
-							Endpoint:     upgradeStorageEndpoint(storage.Name),
-							Bucket:       rustfsBucket,
-							PathPrefix:   "clusters",
-							UsePathStyle: true,
-							CredentialsSecretRef: &corev1.LocalObjectReference{
-								Name: credentialsSecret.Name,
-							},
-						},
-					},
-					Upgrade: &openbaov1alpha1.UpgradeConfig{
-						Image:              upgradeExecutorImage,
-						PreUpgradeSnapshot: true,
-						Strategy:           openbaov1alpha1.UpdateStrategyRollingUpdate,
-					},
-					DeletionPolicy: openbaov1alpha1.DeletionPolicyDeleteAll,
 				},
 			}
+			recoveryCluster.Spec.Upgrade.PreUpgradeSnapshot = true
+			recoveryCluster.Spec.Upgrade.Strategy = openbaov1alpha1.UpdateStrategyRollingUpdate
 			Expect(admin.Create(ctx, recoveryCluster)).To(Succeed())
 
 			snapshotNetworkPolicy := newBackupNetworkPolicy(tenantNamespace, recoveryCluster.Name, storage.Name, 9000, "backup")
@@ -895,47 +849,7 @@ var _ = Describe("Upgrade Strategies", Label("upgrade", "upgrades", "cluster", "
 				Skip(fmt.Sprintf("Rolling retry recovery test skipped: versions identical (%s)", initialVersion))
 			}
 
-			recoveryCluster = &openbaov1alpha1.OpenBaoCluster{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      "rolling-retry-cluster",
-					Namespace: tenantNamespace,
-				},
-				Spec: openbaov1alpha1.OpenBaoClusterSpec{
-					ControllerJWTMode: openbaov1alpha1.ControllerJWTModeTarget,
-					Profile:           openbaov1alpha1.ProfileDevelopment,
-					Version:           initialVersion,
-					Image:             initialImage,
-					Replicas:          3,
-					InitContainer: &openbaov1alpha1.InitContainerConfig{
-						Enabled: true,
-						Image:   configInitImage,
-					},
-					SelfInit: &openbaov1alpha1.SelfInitConfig{
-						Enabled: true,
-						OIDC: &openbaov1alpha1.SelfInitOIDCConfig{
-							Enabled: true,
-						},
-						Requests: e2ehelpers.CreateE2ERequests(tenantNamespace),
-					},
-					TLS: openbaov1alpha1.TLSConfig{
-						Enabled:        true,
-						Mode:           openbaov1alpha1.TLSModeOperatorManaged,
-						RotationPeriod: "720h",
-					},
-					Storage: openbaov1alpha1.StorageConfig{
-						Size: "1Gi",
-					},
-					Network: &openbaov1alpha1.NetworkConfig{
-						APIServerCIDR:        apiServerCIDR,
-						APIServerEndpointIPs: apiServerEndpointIPs,
-						APIServerEgress:      framework.APIServerEgressForNetworkProfile(),
-					},
-					Upgrade: &openbaov1alpha1.UpgradeConfig{
-						Image: upgradeExecutorImage,
-					},
-					DeletionPolicy: openbaov1alpha1.DeletionPolicyDeleteAll,
-				},
-			}
+			recoveryCluster = newThreeVoterUpgradeCluster(tenantNamespace, "rolling-retry-cluster", initialVersion)
 			Expect(admin.Create(ctx, recoveryCluster)).To(Succeed())
 
 			Eventually(func(g Gomega) {

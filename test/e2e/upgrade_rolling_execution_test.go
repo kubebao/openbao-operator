@@ -10,13 +10,11 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	batchv1 "k8s.io/api/batch/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	api "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/test/e2e/framework"
-	e2ehelpers "github.com/kubebao/openbao-operator/test/e2e/helpers"
 	"github.com/kubebao/openbao-operator/test/e2e/journey"
 )
 
@@ -31,26 +29,7 @@ var _ = Describe("Rolling execution identity", Label("upgrade", "upgrades", "rol
 		f, err := framework.NewSetup(ctx, "tenant-rolling-executions", operatorNamespace)
 		Expect(err).NotTo(HaveOccurred())
 		DeferCleanup(func() { cleanupUpgradeFixture(ctx, f) })
-		cluster := &api.OpenBaoCluster{
-			ObjectMeta: metav1.ObjectMeta{Name: "rolling-executions", Namespace: f.Namespace},
-			Spec: api.OpenBaoClusterSpec{
-				ControllerJWTMode: api.ControllerJWTModeTarget,
-				Profile:           api.ProfileDevelopment, Version: versions[0],
-				Image: fmt.Sprintf("openbao/openbao:%s", versions[0]), Replicas: 3,
-				InitContainer: &api.InitContainerConfig{Enabled: true, Image: configInitImage},
-				SelfInit: &api.SelfInitConfig{
-					Enabled: true, OIDC: &api.SelfInitOIDCConfig{Enabled: true},
-					Requests: e2ehelpers.CreateE2ERequests(f.Namespace),
-				},
-				TLS:     api.TLSConfig{Enabled: true, Mode: api.TLSModeOperatorManaged, RotationPeriod: "720h"},
-				Storage: api.StorageConfig{Size: "1Gi"},
-				Network: &api.NetworkConfig{
-					APIServerCIDR: apiServerCIDR, APIServerEndpointIPs: apiServerEndpointIPs,
-					APIServerEgress: framework.APIServerEgressForNetworkProfile(),
-				},
-				Upgrade: &api.UpgradeConfig{Image: upgradeExecutorImage}, DeletionPolicy: api.DeletionPolicyDeleteAll,
-			},
-		}
+		cluster := newThreeVoterUpgradeCluster(f.Namespace, "rolling-executions", versions[0])
 		Expect(f.Client.Create(ctx, cluster)).To(Succeed())
 		DeferCleanup(func() {
 			if CurrentSpecReport().Failed() {

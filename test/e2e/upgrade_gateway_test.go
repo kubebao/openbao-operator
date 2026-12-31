@@ -230,54 +230,14 @@ var _ = Describe("Upgrade Strategies: Gateway API", Label("upgrade", "upgrades",
 				markGatewayProgrammed(ctx, admin, tenantNamespace, gw.Name)
 
 				initialVersion := envOrDefault("E2E_UPGRADE_FROM_VERSION", defaultUpgradeFromVersion)
-				upgradeCluster = &openbaov1alpha1.OpenBaoCluster{
-					ObjectMeta: metav1.ObjectMeta{
-						Name:      "gateway-cluster",
-						Namespace: tenantNamespace,
+				upgradeCluster = newThreeVoterUpgradeCluster(tenantNamespace, "gateway-cluster", initialVersion)
+				upgradeCluster.Spec.Upgrade.Strategy = openbaov1alpha1.UpdateStrategyRollingUpdate
+				upgradeCluster.Spec.Gateway = &openbaov1alpha1.GatewayConfig{
+					Enabled: true,
+					GatewayRef: openbaov1alpha1.GatewayReference{
+						Name: "tenant-gateway",
 					},
-					Spec: openbaov1alpha1.OpenBaoClusterSpec{
-						ControllerJWTMode: openbaov1alpha1.ControllerJWTModeTarget,
-						Profile:           openbaov1alpha1.ProfileDevelopment,
-						Version:           initialVersion,
-						Image:             fmt.Sprintf("openbao/openbao:%s", initialVersion),
-						Replicas:          3,
-						Upgrade: &openbaov1alpha1.UpgradeConfig{
-							Strategy: openbaov1alpha1.UpdateStrategyRollingUpdate,
-							Image:    upgradeExecutorImage,
-						},
-						InitContainer: &openbaov1alpha1.InitContainerConfig{
-							Enabled: true,
-							Image:   configInitImage,
-						},
-						SelfInit: &openbaov1alpha1.SelfInitConfig{
-							Enabled: true,
-							OIDC: &openbaov1alpha1.SelfInitOIDCConfig{
-								Enabled: true,
-							},
-							Requests: e2ehelpers.CreateE2ERequests(tenantNamespace),
-						},
-						TLS: openbaov1alpha1.TLSConfig{
-							Enabled:        true,
-							Mode:           openbaov1alpha1.TLSModeOperatorManaged,
-							RotationPeriod: "720h",
-						},
-						Storage: openbaov1alpha1.StorageConfig{
-							Size: "1Gi",
-						},
-						Network: &openbaov1alpha1.NetworkConfig{
-							APIServerCIDR:        apiServerCIDR,
-							APIServerEndpointIPs: apiServerEndpointIPs,
-							APIServerEgress:      framework.APIServerEgressForNetworkProfile(),
-						},
-						Gateway: &openbaov1alpha1.GatewayConfig{
-							Enabled: true,
-							GatewayRef: openbaov1alpha1.GatewayReference{
-								Name: "tenant-gateway",
-							},
-							Hostname: "bao.example.local",
-						},
-						DeletionPolicy: openbaov1alpha1.DeletionPolicyDeleteAll,
-					},
+					Hostname: "bao.example.local",
 				}
 				Expect(admin.Create(ctx, upgradeCluster)).To(Succeed())
 
