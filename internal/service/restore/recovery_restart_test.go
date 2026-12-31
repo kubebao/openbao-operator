@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -150,53 +151,74 @@ func TestResumeUsesActiveVoterForOperatorAccess(t *testing.T) {
 
 func TestResumeRestartsOnceAcrossLostResponses(t *testing.T) {
 	const lostRelease = "release"
-	for _, lostAt := range []string{"intent", "delete", "completion", lostRelease, "disposition"} {
+	const lostUnlock = "bound unlock"
+	for _, lostAt := range []string{"intent", "delete", "completion", lostRelease, lostUnlock, "disposition"} {
 		t.Run(lostAt, func(t *testing.T) {
 			f, bao, originals := restartFixture(t)
+			// Retain the five original histories with a legacy unbound target.
+			// Current requests pin the target before the first restart.
+			target := f.cluster(t).UID
+			require.NotEmpty(t, target)
+			if lostAt == lostUnlock {
+				request := f.restore(t)
+				request.Status.Execution.TargetUID = target
+				require.NoError(t, f.base.Status().Update(t.Context(), request))
+			}
 			lostResponse := errors.New("response lost")
 			lost := false
+			reply := func(action string, err error) error {
+				if err == nil && action == lostAt && !lost {
+					lost = true
+					return lostResponse
+				}
+				return err
+			}
 			deletes := map[string]int{}
 			f.client = interceptor.NewClient(f.base, interceptor.Funcs{
 				Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
 					pod, ok := obj.(*corev1.Pod)
 					require.True(t, ok)
-					require.NotNil(t, f.restore(t).Status.Restart, "intent must precede deletion")
+					require.Equal(t, target, f.cluster(t).UID)
+					requireRestartProgress(t, f, originals, pod)
 					require.Equal(t, "true", pod.Annotations[constants.AnnotationMaintenance])
-					require.NotEmpty(t, f.cluster(t).Annotations[constants.AnnotationRestoreHold])
-					f.requireLockHeld(t)
 					deletes[pod.Name]++
 					require.Equal(t, 1, deletes[pod.Name], "replacement must never be restarted again")
-					if err := c.Delete(ctx, obj, opts...); err != nil {
-						return err
-					}
-					if lostAt == "delete" && !lost {
-						lost = true
-						return lostResponse
-					}
-					return nil
+					return reply("delete", c.Delete(ctx, obj, opts...))
 				},
 				Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
-					if err := c.Patch(ctx, obj, patch, opts...); err != nil {
-						return err
+					cluster, ok := obj.(*api.OpenBaoCluster)
+					if !ok {
+						return c.Patch(ctx, obj, patch, opts...)
 					}
-					if _, ok := obj.(*api.OpenBaoCluster); ok && lostAt == lostRelease && !lost {
-						lost = true
-						return lostResponse
-					}
-					return nil
+					require.Empty(t, cluster.Annotations[constants.AnnotationRestoreHold])
+					prior := f.restore(t).Status
+					require.NotNil(t, prior.Restart)
+					require.NotNil(t, prior.Restart.CompletedAt, "hold removal before durable completion")
+					require.Empty(t, prior.AdministratorDisposition)
+					requireHeldTarget(t, f)
+					return reply(lostRelease, c.Patch(ctx, obj, patch, opts...))
 				},
 				SubResourcePatch: func(ctx context.Context, c client.Client, sub string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
-					if err := c.SubResource(sub).Patch(ctx, obj, patch, opts...); err != nil {
-						return err
+					require.Equal(t, target, f.cluster(t).UID)
+					switch next := obj.(type) {
+					case *api.OpenBaoRestore:
+						action := checkResumeWrite(t, f, originals, next)
+						return reply(action, c.SubResource(sub).Patch(ctx, obj, patch, opts...))
+					case *api.OpenBaoCluster:
+						// The lock writer sends a raw patch. Check the persisted objects on both sides.
+						prior := f.cluster(t)
+						require.Empty(t, prior.Annotations[constants.AnnotationRestoreHold], "unlock attempted before hold removal")
+						f.requireLockHeld(t)
+						require.Equal(t, f.restore(t).UID, prior.Status.OperationLock.RequestUID)
+						if err := c.SubResource(sub).Patch(ctx, obj, patch, opts...); err != nil {
+							return err
+						}
+						require.Nil(t, f.cluster(t).Status.OperationLock)
+						require.Empty(t, f.restore(t).Status.AdministratorDisposition)
+						return reply(lostUnlock, nil)
+					default:
+						return c.SubResource(sub).Patch(ctx, obj, patch, opts...)
 					}
-					if r, ok := obj.(*api.OpenBaoRestore); ok && !lost && r.Status.Restart != nil &&
-						((lostAt == "intent" && r.Status.Restart.CompletedAt == nil) ||
-							(lostAt == "completion" && r.Status.Restart.CompletedAt != nil) ||
-							(lostAt == "disposition" && r.Status.AdministratorDisposition != "")) {
-						lost = true
-						return lostResponse
-					}
-					return nil
 				},
 			})
 			for range 20 {
@@ -246,6 +268,80 @@ func TestResumeRestartsOnceAcrossLostResponses(t *testing.T) {
 			require.Equal(t, 1, f.jobCreates)
 		})
 	}
+}
+
+// Inspect persisted objects before each write. Watch delivery and controller
+// scheduling cannot establish the relative order of writes to different kinds.
+func checkResumeWrite(t *testing.T, f *restoreRecoveryFixture, originals []corev1.Pod, next *api.OpenBaoRestore) string {
+	t.Helper()
+	prior := f.restore(t).Status.Restart
+	switch {
+	case next.Status.AdministratorDisposition != "":
+		require.NotNil(t, prior)
+		require.NotNil(t, prior.CompletedAt, "disposition before durable restart completion")
+		cluster := f.cluster(t)
+		require.Empty(t, cluster.Annotations[constants.AnnotationRestoreHold])
+		require.Nil(t, cluster.Status.OperationLock, "disposition before unlock")
+		return "disposition"
+	case next.Status.Restart == nil:
+		return ""
+	case next.Status.Restart.CompletedAt == nil:
+		return "intent"
+	case prior != nil && prior.CompletedAt != nil:
+		// A diagnostic can follow a committed release whose response was lost.
+		return ""
+	default:
+		require.NotNil(t, prior, "completion before durable intent")
+		requireRestartProgress(t, f, originals, nil)
+		return "completion"
+	}
+}
+
+func requireHeldTarget(t *testing.T, f *restoreRecoveryFixture) {
+	t.Helper()
+	r, c := f.restore(t), f.cluster(t)
+	if uid := r.Status.Execution.TargetUID; uid != "" {
+		require.Equal(t, uid, c.UID)
+	}
+	require.Equal(t, string(r.UID), c.Annotations[constants.AnnotationRestoreHold])
+	f.requireLockHeld(t)
+	require.Equal(t, r.UID, c.Status.OperationLock.RequestUID)
+}
+
+// At a deletion all peers must be Ready. At completion every original must
+// already have a different Ready replacement under the same controller.
+func requireRestartProgress(t *testing.T, f *restoreRecoveryFixture, originals []corev1.Pod, deleting *corev1.Pod) {
+	t.Helper()
+	requireHeldTarget(t, f)
+	restart := f.restore(t).Status.Restart
+	require.NotNil(t, restart, "missing durable restart intent")
+	require.Nil(t, restart.CompletedAt, "deletion after restart completion")
+	expected := make([]api.RestoreRestartPod, 0, len(originals))
+	for i := range originals {
+		original := &originals[i]
+		pool := metav1.GetControllerOfNoCopy(original).UID
+		expected = append(expected, api.RestoreRestartPod{Name: original.Name, UID: original.UID, StatefulSetUID: pool})
+		current := &corev1.Pod{}
+		require.NoError(t, f.base.Get(t.Context(), client.ObjectKeyFromObject(original), current))
+		require.NotEmpty(t, current.UID)
+		require.Nil(t, current.DeletionTimestamp)
+		owner := metav1.GetControllerOfNoCopy(current)
+		require.NotNil(t, owner)
+		require.Equal(t, pool, owner.UID)
+		require.True(t, slices.ContainsFunc(current.Status.Conditions, func(c corev1.PodCondition) bool {
+			return c.Type == corev1.PodReady && c.Status == corev1.ConditionTrue
+		}), "%s is not Ready", current.Name)
+		if deleting == nil {
+			require.NotEqual(t, original.UID, current.UID, "completion before replacement")
+		}
+	}
+	require.ElementsMatch(t, expected, restart.Pods)
+	if deleting != nil {
+		require.True(t, slices.ContainsFunc(expected, func(p api.RestoreRestartPod) bool {
+			return p.Name == deleting.Name && p.UID == deleting.UID
+		}), "deletion outside the original population")
+	}
+
 }
 
 func replaceRestartPod(t *testing.T, f *restoreRecoveryFixture, pod *corev1.Pod) {
