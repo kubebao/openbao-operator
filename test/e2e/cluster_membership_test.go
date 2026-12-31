@@ -101,16 +101,11 @@ func (f *scalingFixture) editVoters(action journey.Action) {
 			c.Spec.Replicas = target
 		}
 		Expect(f.run.Permit(action, string(c.UID))).To(Succeed())
-		err := f.tenant.Client.Patch(f.ctx, c, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}))
+		c, err := patchClusterOnce(f.ctx, f.tenant.Client, before, c)
 		if apierrors.IsConflict(err) {
 			g.Expect(err).NotTo(HaveOccurred())
 		}
-		if err != nil {
-			GinkgoWriter.Printf("checking delivery of %s at generation %d\n", action, generation)
-			c = &api.OpenBaoCluster{}
-			Expect(f.tenant.Client.Get(f.ctx, client.ObjectKeyFromObject(before), c)).To(Succeed())
-		}
-		Expect(c.UID).To(Equal(before.UID))
+		Expect(err).NotTo(HaveOccurred())
 		Expect(c.Generation).To(Equal(generation))
 		Expect(c.Spec.Replicas).To(Equal(target))
 		if action == journey.RefreshQuorum {
@@ -139,28 +134,33 @@ func (f *scalingFixture) verifyServingVoters() {
 	}, framework.DefaultLongWaitTimeout, framework.DefaultPollInterval).Should(Succeed())
 }
 
-func (f *scalingFixture) readScalingValue(path string, action journey.Action, value string) string {
+func (f *scalingFixture) activeAddress(g Gomega) string {
 	GinkgoHelper()
-	labels := map[string]string{"role": "test-verifier"}
 	c := f.stage.Request
-	address := func(g Gomega) string {
-		addr, err := helpers.ResolveActiveOpenBaoAddress(f.ctx, f.tenant.Client, c.Namespace, c.Name)
-		g.Expect(err).NotTo(HaveOccurred())
-		return addr
-	}
-	if action != "" {
-		addr := address(Default)
-		f.readVoterPool(Default)
-		live := f.readVoterCluster(Default)
-		Expect(f.run.Permit(action, string(live.UID))).To(Succeed())
-		phase, err := helpers.RunMutationViaJWT(f.ctx, f.tenant.Client, c.Namespace, c.Spec.Image, addr, "default", "e2e-test", labels, fmt.Sprintf("bao kv put %s foo=%s", path, value))
-		Expect(err).NotTo(HaveOccurred())
-		GinkgoWriter.Printf("%s executor phase %s\n", action, phase)
-	}
+	addr, err := helpers.ResolveActiveOpenBaoAddress(f.ctx, f.tenant.Client, c.Namespace, c.Name)
+	g.Expect(err).NotTo(HaveOccurred())
+	return addr
+}
+
+// Dispatch once, then verify the value with a separate authenticated read.
+func (f *scalingFixture) writeScalingValue(action journey.Action, path, value string) string {
+	GinkgoHelper()
+	addr := f.activeAddress(Default)
+	f.readVoterPool(Default)
+	c := f.readVoterCluster(Default)
+	Expect(f.run.Permit(action, string(c.UID))).To(Succeed())
+	phase, err := helpers.RunMutationViaJWT(f.ctx, f.tenant.Client, c.Namespace, c.Spec.Image, addr, "default", "e2e-test", map[string]string{"role": "test-verifier"}, fmt.Sprintf("bao kv put %s foo=%s", path, value))
+	Expect(err).NotTo(HaveOccurred())
+	GinkgoWriter.Printf("%s executor phase %s\n", action, phase)
+	return f.readScalingValue(path, value)
+}
+
+func (f *scalingFixture) readScalingValue(path, value string) string {
+	GinkgoHelper()
 	var actual string
 	Eventually(func(g Gomega) {
-		f.readVoterCluster(g)
-		v, err := helpers.ReadSecretViaJWT(f.ctx, f.cfg, f.tenant.Client, c.Namespace, c.Spec.Image, address(g), "default", "e2e-test", path, labels, "foo")
+		c := f.readVoterCluster(g)
+		v, err := helpers.ReadSecretViaJWT(f.ctx, f.cfg, f.tenant.Client, c.Namespace, c.Spec.Image, f.activeAddress(g), "default", "e2e-test", path, map[string]string{"role": "test-verifier"}, "foo")
 		g.Expect(err).NotTo(HaveOccurred())
 		g.Expect(v).To(Equal(value))
 		f.readVoterCluster(g)

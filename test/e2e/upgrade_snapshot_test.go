@@ -208,14 +208,11 @@ func (r *snapshotRecovery) editUpgradeTarget(action journey.Action, prior int64,
 		before := c.DeepCopy()
 		c.Spec.Version, c.Spec.Image = version, image
 		Expect(r.run.Permit(action, string(c.UID))).To(Succeed())
-		err := r.admin.Patch(r.ctx, c, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}))
+		c, err := patchClusterOnce(r.ctx, r.admin, before, c)
 		if apierrors.IsConflict(err) {
 			g.Expect(err).NotTo(HaveOccurred())
 		}
-		if err != nil {
-			GinkgoWriter.Printf("checking delivery of %s at generation %d\n", action, prior)
-			c = r.readClusterGeneration(Default, prior+1)
-		}
+		Expect(err).NotTo(HaveOccurred())
 		Expect(c.Generation).To(Equal(prior + 1))
 		Expect(c.Spec.Version).To(Equal(version))
 		Expect(c.Spec.Image).To(Equal(image))

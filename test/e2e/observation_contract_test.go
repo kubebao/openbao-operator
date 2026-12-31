@@ -25,6 +25,85 @@ import (
 	"github.com/kubebao/openbao-operator/test/e2e/journey"
 )
 
+// patchClusterOnce sends one edit against the version the caller checked.
+// Only a rejected PATCH may return a conflict for a fresh attempt. On an
+// uncertain reply read back once and let the caller check the intended effect.
+func patchClusterOnce(ctx context.Context, c client.Client, before, edited *api.OpenBaoCluster) (*api.OpenBaoCluster, error) {
+	key := client.ObjectKeyFromObject(before)
+	if before.UID == "" || before.UID != edited.UID || before.ResourceVersion == "" || before.DeletionTimestamp != nil || client.ObjectKeyFromObject(edited) != key {
+		return nil, fmt.Errorf("missing live cluster identity for %s", key)
+	}
+	err := c.Patch(ctx, edited, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}))
+	if apierrors.IsConflict(err) {
+		return nil, err
+	}
+	if err != nil {
+		edited = &api.OpenBaoCluster{}
+		if readErr := c.Get(ctx, key, edited); readErr != nil {
+			return nil, fmt.Errorf("cannot determine delivery to %s after %v: %v", key, err, readErr)
+		}
+	}
+	if edited.UID != before.UID || edited.DeletionTimestamp != nil {
+		return nil, fmt.Errorf("lost cluster %s UID %s after edit", key, before.UID)
+	}
+	return edited, nil
+}
+
+func TestE2EFixtureClusterEdit(t *testing.T) {
+	before := &api.OpenBaoCluster{ObjectMeta: metav1.ObjectMeta{Name: "source", Namespace: "tenant", UID: "original", ResourceVersion: "18", Generation: 2}}
+	before.Spec.Replicas = 1
+	applied := before.DeepCopy()
+	applied.Generation, applied.Spec.Replicas = 3, 3
+	replaced := applied.DeepCopy()
+	replaced.UID = "replacement-cluster"
+	conflict := apierrors.NewConflict(core.Resource("clusters"), before.Name, errors.New("changed"))
+	lost := errors.New("connection lost")
+	for _, tc := range []struct {
+		name              string
+		patchErr, readErr error
+		read, want        *api.OpenBaoCluster
+		wantReads         int
+		retry             bool
+	}{
+		{"applied", nil, nil, nil, applied, 0, false},
+		{"conflict", conflict, nil, nil, nil, 0, true},
+		{"lost reply", lost, nil, applied, applied, 1, false},
+		{"uncommitted", lost, nil, before, before, 1, false},
+		{"replaced", lost, nil, replaced, nil, 1, false},
+		{"unresolved read", lost, conflict, nil, nil, 1, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			edited := before.DeepCopy()
+			edited.Spec.Replicas = 3
+			writes, reads := 0, 0
+			c := fake.NewClientBuilder().WithInterceptorFuncs(interceptor.Funcs{
+				Patch: func(_ context.Context, _ client.WithWatch, obj client.Object, patch client.Patch, _ ...client.PatchOption) error {
+					writes++
+					data, err := patch.Data(obj)
+					require.NoError(t, err)
+					require.JSONEq(t, `{"metadata":{"resourceVersion":"18"},"spec":{"replicas":3}}`, string(data))
+					obj.SetGeneration(3)
+					return tc.patchErr
+				},
+				Get: func(_ context.Context, _ client.WithWatch, key client.ObjectKey, obj client.Object, _ ...client.GetOption) error {
+					reads++
+					require.Equal(t, client.ObjectKeyFromObject(before), key)
+					if tc.read != nil {
+						tc.read.DeepCopyInto(obj.(*api.OpenBaoCluster))
+					}
+					return tc.readErr
+				},
+			}).Build()
+			got, err := patchClusterOnce(t.Context(), c, before, edited)
+			require.Equal(t, 1, writes)
+			require.Equal(t, tc.wantReads, reads)
+			require.Equal(t, tc.retry, apierrors.IsConflict(err))
+			require.Equal(t, tc.want == nil, err != nil)
+			require.Equal(t, tc.want, got)
+		})
+	}
+}
+
 // objectHistory watches one existing object. A caller advances it to a
 // fresh read of that same object. Resource versions are opaque and are
 // never compared across resources.
