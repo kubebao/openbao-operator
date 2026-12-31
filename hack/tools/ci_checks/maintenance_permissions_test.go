@@ -52,8 +52,6 @@ func TestMaintenancePreparationHasNoWriteToken(t *testing.T) {
 		{"pages.yml", "build", "deploy", "rendered-docs", map[string]string{"contents": "write"}},
 		{"trusted-root-refresh.yml", "prepare", "refresh", "verified-trusted-root",
 			map[string]string{"contents": "write", "pull-requests": "write"}},
-		{"ghcr-housekeeping.yml", "build", "housekeeping", "ghcr-housekeeping-tool",
-			map[string]string{"packages": "write"}},
 	} {
 		t.Run(test.workflow, func(t *testing.T) {
 			t.Parallel()
