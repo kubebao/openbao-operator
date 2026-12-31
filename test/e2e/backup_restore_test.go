@@ -146,32 +146,22 @@ func triggerObservedBackup(ctx context.Context, c client.Client, source *openbao
 	Eventually(func(g Gomega) {
 		cluster := &openbaov1alpha1.OpenBaoCluster{}
 		g.Expect(c.Get(ctx, client.ObjectKeyFromObject(source), cluster)).To(Succeed())
-		g.Expect(cluster.UID).To(Equal(source.UID))
-		g.Expect(cluster.Status.OperationLock).To(BeNil())
+		Expect(cluster.UID).To(Equal(source.UID))
+		g.Expect(idleBackupSource(cluster)).To(Succeed())
 		var err error
 		observation, err = captureBackupObservation(ctx, c, cluster)
 		g.Expect(err).NotTo(HaveOccurred())
 	}, framework.DefaultLongWaitTimeout, framework.DefaultPollInterval).Should(Succeed())
 	observation.manualTrigger = time.Now().UTC().Format(time.RFC3339Nano)
-	Expect(patchManualBackupTrigger(ctx, c, source, observation.manualTrigger, func(live *openbaov1alpha1.OpenBaoCluster) error {
-		if live.Status.OperationLock != nil {
-			return fmt.Errorf("backup source %s is no longer idle", live.Name)
-		}
-		return nil
-	})).To(Succeed())
+
+	Expect(patchManualBackupTrigger(ctx, c, source, observation.manualTrigger, observation.checkSource)).To(Succeed())
 	return observation
 }
 
 func waitForBackupJobCreated(ctx context.Context, c client.Client, observation backupObservation) *batchv1.Job {
-	var job *batchv1.Job
-	Eventually(func(g Gomega) {
-		var jobs batchv1.JobList
-		g.Expect(c.List(ctx, &jobs, client.InNamespace(observation.cluster.Namespace),
-			backupJobLabels(observation.cluster.Name))).To(Succeed())
-		var err error
-		job, err = observation.newJob(jobs.Items)
-		g.Expect(err).NotTo(HaveOccurred())
-	}, framework.DefaultLongWaitTimeout, framework.DefaultPollInterval).Should(Succeed())
+	GinkgoHelper()
+	job, err := observation.awaitJob(ctx, c, framework.DefaultPollInterval, framework.DefaultLongWaitTimeout)
+	Expect(err).NotTo(HaveOccurred())
 	return job
 }
 

@@ -4,6 +4,7 @@ package e2e
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"regexp"
 	"slices"
@@ -13,8 +14,10 @@ import (
 	"github.com/onsi/ginkgo/v2"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/util/retry"
@@ -99,6 +102,34 @@ func patchManualBackupTrigger(ctx context.Context, c client.Client, source *api.
 	})
 }
 
+// Freeze attempt and retention evidence across conflicts. Changes to the next
+// deadline or a restore drill do not establish another backup attempt.
+func backupHistory(c *api.OpenBaoCluster) api.BackupStatus {
+	if c.Status.Backup == nil {
+		return api.BackupStatus{}
+	}
+	b := *c.Status.Backup
+	b.NextScheduledBackup, b.RestoreTest = nil, nil
+	return b
+}
+
+func idleBackupSource(c *api.OpenBaoCluster) error {
+	if c.Status.OperationLock != nil || c.Annotations[constants.AnnotationTriggerBackup] != "" ||
+		(c.Status.ControllerState != nil && c.Status.ControllerState.Backup != nil) ||
+		(c.Status.Backup != nil && c.Status.Backup.Retention != nil && c.Status.Backup.Retention.Active != nil) {
+		return fmt.Errorf("backup source %s is not idle", c.Name)
+	}
+	return nil
+}
+
+func (o backupObservation) checkSource(live *api.OpenBaoCluster) error {
+	if live.UID != o.cluster.UID || live.DeletionTimestamp != nil || live.Generation != o.cluster.Generation ||
+		!equality.Semantic.DeepEqual(backupHistory(live), backupHistory(o.cluster)) {
+		return fmt.Errorf("backup source %s or its attempt history changed", live.Name)
+	}
+	return idleBackupSource(live)
+}
+
 func captureBackupObservation(ctx context.Context, c client.Client, cluster *api.OpenBaoCluster) (backupObservation, error) {
 	var jobs batchv1.JobList
 	if err := c.List(ctx, &jobs, client.InNamespace(cluster.Namespace), backupJobLabels(cluster.Name)); err != nil {
@@ -109,6 +140,27 @@ func captureBackupObservation(ctx context.Context, c client.Client, cluster *api
 		observation.previousJobUIDs[jobs.Items[i].UID] = true
 	}
 	return observation, nil
+}
+
+var errNoBackupJob = errors.New("no new backup Job")
+
+// Only absence can turn into a match. Do not retry an ambiguous list until
+// one of the competing Jobs disappears.
+func (o backupObservation) awaitJob(ctx context.Context, c client.Reader, interval, timeout time.Duration) (*batchv1.Job, error) {
+	var job *batchv1.Job
+	err := wait.PollUntilContextTimeout(ctx, interval, timeout, true, func(ctx context.Context) (bool, error) {
+		var jobs batchv1.JobList
+		if err := c.List(ctx, &jobs, client.InNamespace(o.cluster.Namespace), backupJobLabels(o.cluster.Name)); err != nil {
+			return false, err
+		}
+		var err error
+		job, err = o.newJob(jobs.Items)
+		if errors.Is(err, errNoBackupJob) {
+			return false, nil
+		}
+		return err == nil, err
+	})
+	return job, err
 }
 
 func (o backupObservation) newJob(jobs []batchv1.Job) (*batchv1.Job, error) {
@@ -130,7 +182,7 @@ func (o backupObservation) newJob(jobs []batchv1.Job) (*batchv1.Job, error) {
 		selected = job.DeepCopy()
 	}
 	if selected == nil {
-		return nil, fmt.Errorf("no new backup Job exists for %s/%s", o.cluster.Namespace, o.cluster.Name)
+		return nil, fmt.Errorf("%w for %s/%s", errNoBackupJob, o.cluster.Namespace, o.cluster.Name)
 	}
 	return selected, nil
 }
@@ -157,11 +209,7 @@ func (o backupObservation) successfulJob(expected, current *batchv1.Job, cluster
 	}
 	// Callers can restore or remove the source next. Do not race the retention
 	// executor, whose termination evidence must remain available to the controller.
-	if cluster.Status.OperationLock != nil ||
-		(cluster.Status.Backup.Retention != nil && cluster.Status.Backup.Retention.Active != nil) {
-		return fmt.Errorf("backup or retention operation has not released the source")
-	}
-	return nil
+	return idleBackupSource(cluster)
 }
 
 func newScheduledBackupCluster(source *api.OpenBaoCluster, now time.Time) (*api.OpenBaoCluster, time.Time) {

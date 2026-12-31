@@ -54,6 +54,7 @@ func TestE2EFixtureBackupSubmission(t *testing.T) {
 		{"uncertain delivery", 1, false},
 		{"replacement after conflict", 1, false},
 		{"rejected then accepted", 2, true},
+		{"failure after conflict", 1, false},
 		{"different request pending", 0, false},
 		{"source replaced", 0, false},
 	} {
@@ -87,17 +88,25 @@ func TestE2EFixtureBackupSubmission(t *testing.T) {
 					case "replacement after conflict":
 						live.UID = "another-source"
 						return apierrors.NewConflict(api.GroupVersion.WithResource("openbaoclusters").GroupResource(), live.Name, errors.New("competing edit"))
+					case "failure after conflict":
+						live.Status.Backup.ConsecutiveFailures++
+						return apierrors.NewConflict(api.GroupVersion.WithResource("openbaoclusters").GroupResource(), live.Name, errors.New("concurrent failed attempt"))
 					case "rejected then accepted":
 						if writes == 2 {
 							return nil
 						}
 						live.ResourceVersion = "12"
+						live.Status.Phase = "Running"
+						live.Status.Backup.NextScheduledBackup = ptr.To(metav1.NewTime(time.Now()))
 						return apierrors.NewConflict(api.GroupVersion.WithResource("openbaoclusters").GroupResource(), live.Name, errors.New("concurrent status"))
 					}
 					return errors.New("delivery unknown")
 				},
 			}).Build()
 			err := patchManualBackupTrigger(t.Context(), c, original, token, func(source *api.OpenBaoCluster) error {
+				if err := (backupObservation{cluster: original}).checkSource(source); err != nil {
+					return err
+				}
 				checks++
 				require.Equal(t, original.UID, source.UID)
 				return nil
@@ -109,6 +118,71 @@ func TestE2EFixtureBackupSubmission(t *testing.T) {
 			}
 			require.Equal(t, test.writes, writes)
 			require.Equal(t, test.writes, checks)
+		})
+	}
+}
+
+func TestE2EFixtureBackupHistory(t *testing.T) {
+	source, _ := observedBackupFixture()
+	o := backupObservation{cluster: source}
+	for name, change := range map[string]func(*api.OpenBaoCluster){
+		"changed request": func(c *api.OpenBaoCluster) { c.Generation++ },
+		"pending": func(c *api.OpenBaoCluster) {
+			c.Annotations = map[string]string{constants.AnnotationTriggerBackup: "later"}
+		},
+		"reservation": func(c *api.OpenBaoCluster) {
+			c.Status.ControllerState = &api.ClusterControllerState{Backup: &api.BackupOperationState{JobName: "other"}}
+		},
+		"intervening success": func(c *api.OpenBaoCluster) { c.Status.Backup.SuccessfulBackups++ },
+		"last token":          func(c *api.OpenBaoCluster) { c.Status.Backup.LastHandledManualTrigger = "intervening-request" },
+		"attempt":             func(c *api.OpenBaoCluster) { c.Status.Backup.LastAttemptTime = ptr.To(metav1.Now()) },
+		"scheduled":           func(c *api.OpenBaoCluster) { c.Status.Backup.LastAttemptScheduledTime = ptr.To(metav1.Now()) },
+		"key":                 func(c *api.OpenBaoCluster) { c.Status.Backup.LastBackupName = "different" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			live := source.DeepCopy()
+			change(live)
+			require.Error(t, o.checkSource(live))
+		})
+	}
+}
+
+func TestE2EFixtureBackupPoll(t *testing.T) {
+	source, selected := observedBackupFixture()
+	other := selected.DeepCopy()
+	other.Name, other.UID = "conflict", "conflict-uid"
+	foreign := selected.DeepCopy()
+	foreign.OwnerReferences[0].UID = "unrelated"
+	for _, tc := range []struct {
+		name  string
+		first []batchv1.Job
+		reads int
+	}{
+		{"waiting", nil, 2},
+		{"ambiguous", []batchv1.Job{*selected, *other}, 1},
+		{"wrong owner", []batchv1.Job{*foreign}, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reads := 0
+			c := fake.NewClientBuilder().WithInterceptorFuncs(interceptor.Funcs{List: func(_ context.Context, _ client.WithWatch, list client.ObjectList, _ ...client.ListOption) error {
+				reads++
+				jobs := list.(*batchv1.JobList)
+				if reads == 1 {
+					jobs.Items = tc.first
+				} else {
+					jobs.Items = []batchv1.Job{*selected}
+				}
+				return nil
+			}}).Build()
+			job, err := (backupObservation{cluster: source}).awaitJob(t.Context(), c, time.Millisecond, time.Second)
+			require.Equal(t, tc.reads, reads)
+			if tc.reads == 1 {
+				require.Error(t, err)
+				require.Nil(t, job)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, selected.UID, job.UID)
 		})
 	}
 }
