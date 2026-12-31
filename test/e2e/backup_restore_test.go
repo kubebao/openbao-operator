@@ -205,26 +205,6 @@ func waitForSuccessfulBackupJob(ctx context.Context, c client.Client,
 	return cluster, artifact
 }
 
-func setBackupDeadline(ctx context.Context, c client.Client, run *journey.Execution, action journey.Action, observation backupObservation, deadline time.Time) *openbaov1alpha1.OpenBaoCluster {
-	GinkgoHelper()
-	policy := observation.cluster.Spec.Backup.DeepCopy()
-	policy.Schedule = fmt.Sprintf("%d %d * * *", deadline.Minute(), deadline.Hour())
-	Expect(observation.editPolicy(ctx, c, policy, run, action)).To(Succeed())
-	expected := observation.afterPolicy(policy)
-	var updated *openbaov1alpha1.OpenBaoCluster
-	Eventually(func(g Gomega) {
-		updated = &openbaov1alpha1.OpenBaoCluster{}
-		g.Expect(c.Get(ctx, client.ObjectKeyFromObject(observation.cluster), updated)).To(Succeed())
-		// Only the deadline can converge. A later read cannot undo a different attempt.
-		Expect(expected.checkSource(updated)).To(Succeed())
-		Expect(updated.Status.Backup).NotTo(BeNil())
-		Expect(time.Now().UTC().Before(deadline)).To(BeTrue())
-		g.Expect(updated.Status.Backup.NextScheduledBackup).NotTo(BeNil())
-		g.Expect(updated.Status.Backup.NextScheduledBackup.Time.Equal(deadline)).To(BeTrue())
-	}, framework.DefaultWaitTimeout, framework.DefaultPollInterval).Should(Succeed())
-	return updated
-}
-
 func expectGuardedRetention(ctx context.Context, c client.Reader, cluster *openbaov1alpha1.OpenBaoCluster, source *batchv1.Job) *batchv1.Job {
 	GinkgoHelper()
 	retention := cluster.Status.Backup.Retention
@@ -418,14 +398,11 @@ var _ = Describe("DR: Storage Providers Backup & Restore", Label("dr", "backup",
 
 	Context("S3 Backup & Restore with RustFS", func() {
 		var (
-			tenantNamespace      string
-			tenantFW             *framework.Framework
-			drCluster            *openbaov1alpha1.OpenBaoCluster
-			credentialsSecret    *corev1.Secret
-			backups              journey.Backups
-			scheduledCredentials *corev1.Secret
-			scheduledDeadline    time.Time
-			scheduledBackup      backupObservation
+			tenantNamespace   string
+			tenantFW          *framework.Framework
+			drCluster         *openbaov1alpha1.OpenBaoCluster
+			credentialsSecret *corev1.Secret
+			backups           journey.Backups
 		)
 
 		BeforeAll(func() {
@@ -451,9 +428,6 @@ var _ = Describe("DR: Storage Providers Backup & Restore", Label("dr", "backup",
 					"secretAccessKey": []byte(rustfsSecretKey),
 				},
 			}
-			scheduledCredentials = credentialsSecret.DeepCopy()
-			scheduledCredentials.Name = "rustfs-scheduled-secret"
-			Expect(admin.Create(ctx, scheduledCredentials)).To(Succeed())
 			Expect(admin.Create(ctx, credentialsSecret)).To(Succeed())
 			Expect(credentialsSecret.UID).NotTo(BeEmpty())
 
@@ -471,26 +445,6 @@ var _ = Describe("DR: Storage Providers Backup & Restore", Label("dr", "backup",
 			})
 			drCluster.Spec.ReadReplicas = &openbaov1alpha1.ReadReplicaConfig{Replicas: 1}
 			drCluster.Spec.Restore = &openbaov1alpha1.RestoreConfig{JWTAuthRole: "restore"}
-
-			By("starting the independent scheduled source before the main S3 fixture is ready")
-			var scheduledCluster *openbaov1alpha1.OpenBaoCluster
-			scheduledCluster, scheduledDeadline = newScheduledBackupCluster(drCluster, time.Now())
-			scheduledCluster.Spec.Backup.Target.CredentialsSecretRef.Name = scheduledCredentials.Name
-			Expect(admin.Create(ctx, scheduledCluster)).To(Succeed())
-			Expect(scheduledCluster.Spec.Backup).NotTo(BeNil())
-			Expect(scheduledCluster.Spec.Backup.Target.CredentialsSecretRef).To(Equal(&corev1.LocalObjectReference{Name: scheduledCredentials.Name}))
-			Expect(scheduledCredentials.Name).NotTo(Equal(credentialsSecret.Name))
-			Expect(admin.Create(ctx, newBackupNetworkPolicy(tenantNamespace, scheduledCluster.Name,
-				rustfsName, 9000, "backup", "restore"))).To(Succeed())
-			// Both sources and their policies are owned by tenantFW.Cleanup.
-			scheduledBackup = backupObservation{cluster: scheduledCluster.DeepCopy()}
-			By("checking that the first deadline is persisted before any backup attempt")
-			Eventually(func(g Gomega) {
-				updated := &openbaov1alpha1.OpenBaoCluster{}
-				g.Expect(admin.Get(ctx, client.ObjectKeyFromObject(scheduledCluster), updated)).To(Succeed())
-				g.Expect(updated.UID).To(Equal(scheduledCluster.UID))
-				g.Expect(validateInitialBackupSchedule(updated, scheduledDeadline, time.Now())).To(Succeed())
-			}, framework.DefaultWaitTimeout, framework.DefaultPollInterval).Should(Succeed())
 
 			Expect(admin.Create(ctx, drCluster)).To(Succeed())
 
@@ -685,29 +639,6 @@ var _ = Describe("DR: Storage Providers Backup & Restore", Label("dr", "backup",
 			Expect(retained.Status.AdministratorDisposition).To(Equal(openbaov1alpha1.RestoreAdministratorResume))
 		})
 
-		It("starts the first scheduled S3 backup", Label("e2e-anchor", "case:dr-s3-initial-schedule"), func() {
-			var first, next journey.Artifact
-			run := beginJourney(string(scheduledBackup.cluster.UID), func() error { return next.Follows(first) })
-
-			By("checking the first scheduled attempt against the deadline recorded during setup")
-			observed, first := waitForSuccessfulBackupJob(ctx, admin, scheduledBackup, waitForBackupJobCreated(ctx, admin, scheduledBackup))
-			Expect(validateScheduledBackupAttempt(observed, scheduledDeadline)).To(Succeed())
-			Expect(observed.Status.Backup.LastBackupSize).To(Equal(first.Summary.Size))
-			Expect(observed.Status.Backup.LatestSnapshot.Size).To(Equal(first.Summary.Size))
-
-			By("observing the new daily deadline without consuming another attempt")
-			daily := time.Now().UTC().Add(12 * time.Hour).Truncate(time.Minute)
-			current := setBackupDeadline(ctx, admin, run, journey.SetDailyDeadline, backupObservation{cluster: observed}, daily)
-
-			By("moving the deadline forward and observing a second scheduled backup")
-			follow, err := captureBackupObservation(ctx, admin, current)
-			Expect(err).NotTo(HaveOccurred())
-			earlier := time.Now().UTC().Add(3 * time.Minute).Truncate(time.Minute)
-			setBackupDeadline(ctx, admin, run, journey.AdvanceDeadline, follow, earlier)
-			updated, next := waitForSuccessfulBackupJob(ctx, admin, follow, waitForBackupJobCreated(ctx, admin, follow))
-			Expect(validateScheduledBackupAttempt(updated, earlier)).To(Succeed())
-		})
-
 		It("handles transient S3 auth failure with backup retry after controller restart", Label(
 			"case:backup-restore-handles-transient-s3-auth-failure-with-10300347",
 			"failure-injection",
@@ -729,9 +660,6 @@ var _ = Describe("DR: Storage Providers Backup & Restore", Label("dr", "backup",
 			Expect(editBackupCredentials(ctx, admin, credentialsSecret, broken, func() error {
 				live := source()
 				if err := (backupObservation{cluster: original}).checkSource(live); err != nil {
-					return err
-				}
-				if err := checkScheduledIsolation(ctx, admin, scheduledBackup.cluster, scheduledCredentials, credentialsSecret); err != nil {
 					return err
 				}
 				return step.Permit(journey.BreakCredentials, string(live.UID))

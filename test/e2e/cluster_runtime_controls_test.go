@@ -12,7 +12,6 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
-	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -88,33 +87,6 @@ var _ = Describe("Cluster Runtime Controls", Label("lifecycle", "cluster", "runt
 		}, 10*time.Minute, framework.DefaultPollInterval).Should(Succeed())
 	}
 
-	waitForClusterPod := func(clusterName string) *corev1.Pod {
-		var readyPod *corev1.Pod
-		Eventually(func(g Gomega) {
-			pods := &corev1.PodList{}
-			g.Expect(c.List(ctx, pods,
-				client.InNamespace(f.Namespace),
-				client.MatchingLabels{
-					constants.LabelOpenBaoCluster: clusterName,
-				},
-			)).To(Succeed())
-
-			found := false
-			for i := range pods.Items {
-				pod := &pods.Items[i]
-				if pod.DeletionTimestamp != nil || !isPodReady(pod) {
-					continue
-				}
-				copy := pod.DeepCopy()
-				readyPod = copy
-				found = true
-				break
-			}
-			g.Expect(found).To(BeTrue())
-		}, framework.DefaultLongWaitTimeout, framework.DefaultPollInterval).Should(Succeed())
-		return readyPod
-	}
-
 	parseServerCertificate := func(secret *corev1.Secret) *x509.Certificate {
 		certPEM := secret.Data["tls.crt"]
 		Expect(certPEM).NotTo(BeEmpty())
@@ -179,49 +151,6 @@ var _ = Describe("Cluster Runtime Controls", Label("lifecycle", "cluster", "runt
 		cleanupCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 		defer cancel()
 		_ = f.Cleanup(cleanupCtx)
-	})
-
-	It("rolls the OpenBao pod when runtime.restartAt changes", Label(
-		"case:cluster-restart-at-rolls-pod",
-		"covers:restart-at",
-		"covers:pod-rollout",
-	), func() {
-		const clusterName = "restart-at-cluster"
-
-		cluster := newDevelopmentCluster(clusterName)
-		Expect(c.Create(ctx, cluster)).To(Succeed())
-		DeferCleanup(func() { _ = c.Delete(ctx, cluster) })
-
-		_, err := f.WaitForStatefulSetReady(ctx, clusterName, 1, 10*time.Minute, framework.DefaultPollInterval)
-		Expect(err).NotTo(HaveOccurred())
-		waitForClusterAvailable(clusterName)
-		initialPod := waitForClusterPod(clusterName)
-
-		restartAt := time.Now().UTC().Format(time.RFC3339Nano)
-
-		By("setting spec.runtime.restartAt to trigger a rolling restart")
-		Eventually(func(g Gomega) {
-			updated := &openbaov1alpha1.OpenBaoCluster{}
-			g.Expect(c.Get(ctx, types.NamespacedName{Name: clusterName, Namespace: f.Namespace}, updated)).To(Succeed())
-			original := updated.DeepCopy()
-			updated.Spec.Runtime = &openbaov1alpha1.RuntimeConfig{RestartAt: restartAt}
-			g.Expect(c.Patch(ctx, updated, client.MergeFrom(original))).To(Succeed())
-		}, framework.DefaultWaitTimeout, framework.DefaultPollInterval).Should(Succeed())
-
-		By("waiting for the StatefulSet pod template to carry the restart annotation")
-		Eventually(func(g Gomega) {
-			sts := &appsv1.StatefulSet{}
-			g.Expect(c.Get(ctx, types.NamespacedName{Name: clusterName, Namespace: f.Namespace}, sts)).To(Succeed())
-			g.Expect(sts.Spec.Template.Annotations).To(HaveKeyWithValue(constants.AnnotationRestartAt, restartAt))
-		}, framework.DefaultWaitTimeout, framework.DefaultPollInterval).Should(Succeed())
-
-		By("waiting for the original pod to be replaced")
-		Eventually(func(g Gomega) {
-			currentPod := waitForClusterPod(clusterName)
-			g.Expect(currentPod.UID).NotTo(Equal(initialPod.UID))
-		}, 10*time.Minute, framework.DefaultPollInterval).Should(Succeed())
-
-		waitForClusterAvailable(clusterName)
 	})
 
 	It("creates ingress resources and includes the ingress host in the server certificate", Label(

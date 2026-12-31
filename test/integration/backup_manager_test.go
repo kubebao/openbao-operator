@@ -88,8 +88,11 @@ func TestBackupManager_InitialSchedulePersistsAcrossReconciles(t *testing.T) {
 
 			// Use a new manager and a fresh API read to model a controller restart.
 			manager = newIntegrationBackupManager(t)
-			_, err = manager.Reconcile(ctx, logr.Discard(), &stored)
+			result, err = manager.Reconcile(ctx, logr.Discard(), &stored)
 			require.NoError(t, err)
+			if initialized {
+				requireBackupWakeup(t, result.RequeueAfter, next.Time)
+			}
 			require.NoError(t, k8sClient.Get(ctx, key, &latest))
 			require.Equal(t, next, latest.Status.Backup.NextScheduledBackup)
 			require.Equal(t, "keep-me", latest.Status.UpgradeRequests.LastHandledRetry)
@@ -98,6 +101,12 @@ func TestBackupManager_InitialSchedulePersistsAcrossReconciles(t *testing.T) {
 			require.Empty(t, jobs.Items, "future schedule must not start a backup")
 		})
 	}
+}
+
+// Without a later event, only this timer starts the next scheduled backup.
+func requireBackupWakeup(t *testing.T, requeueAfter time.Duration, deadline time.Time) {
+	t.Helper()
+	require.WithinDuration(t, deadline, time.Now().Add(requeueAfter), 5*time.Second)
 }
 
 func TestBackupManager_ScheduleChangesRefreshPersistedDeadline(t *testing.T) {
@@ -553,6 +562,11 @@ func TestBackupManager_CompletedFailureThenSuccess_ClearsStaleFailureStatus(t *t
 	require.NotNil(t, afterRecovery.Status.Backup.LatestSnapshot)
 	require.EqualValues(t, 4096, afterRecovery.Status.Backup.LastBackupSize)
 	require.Equal(t, afterRecovery.Status.Backup.LatestSnapshot.Size, afterRecovery.Status.Backup.LastBackupSize)
+
+	settled, err := mgr.Reconcile(ctx, logr.Discard(), &afterRecovery)
+	require.NoError(t, err)
+	require.NoError(t, k8sClient.Get(ctx, client.ObjectKeyFromObject(cluster), &latest))
+	requireBackupWakeup(t, settled.RequeueAfter, latest.Status.Backup.NextScheduledBackup.Time)
 }
 
 func TestBackupManager_UnreportedSizeClearsPreviousResult(t *testing.T) {

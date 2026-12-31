@@ -19,7 +19,6 @@ const (
 	S3Restore       = "dr-s3-restore-cr"
 	S3Recovered     = "backup-restore-handles-transient-s3-auth-failure-with-10300347"
 	S3Interrupted   = "dr-s3-restore-controller-restart"
-	ScheduledS3     = "dr-s3-initial-schedule"
 	RollingSnapshot = "upgrade-strategies-retries-a-failed-rolling-pre-upgrade-fade7ad8"
 )
 
@@ -40,8 +39,6 @@ const (
 	LimitRetention      Action = "retain one Azure backup"
 	SubmitRestore       Action = "submit a restore"
 	ResumeRestore       Action = "acknowledge a held restore"
-	SetDailyDeadline    Action = "set a new daily deadline"
-	AdvanceDeadline     Action = "advance the next deadline"
 	WriteMarker         Action = "write pre-resize value"
 	IncreaseVoters      Action = "grow to three voters"
 	DecreaseVoters      Action = "reduce to one voter"
@@ -84,7 +81,6 @@ func contracts(selected map[string]bool) []contract {
 		{id: CreateVoters, actions: []Action{WriteMarker}},
 		{id: GrowVoters, requires: []string{CreateVoters}, actions: []Action{IncreaseVoters, RefreshQuorum}},
 		{id: ReduceVoters, requires: []string{GrowVoters}, actions: []Action{DecreaseVoters, RefreshQuorum, WriteSmoke}},
-		{id: ScheduledS3, actions: []Action{SetDailyDeadline, AdvanceDeadline}},
 		{id: RollingSnapshot, actions: []Action{RequestUpgrade, RepairPolicy, WithdrawUpgrade, RetryUpgrade}},
 	}
 }

@@ -11,7 +11,6 @@ import (
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/client-go/util/retry"
@@ -326,19 +325,6 @@ func checkBackupCredentials(ctx context.Context, c client.Reader, source *api.Op
 	return nil
 }
 
-// The scheduled cluster can advance its deadline while the manual
-// fixture runs. Its identity and separate credential source must remain.
-func checkScheduledIsolation(ctx context.Context, c client.Reader, scheduled *api.OpenBaoCluster, want, manual *corev1.Secret) error {
-	live := &api.OpenBaoCluster{}
-	if err := c.Get(ctx, client.ObjectKeyFromObject(scheduled), live); err != nil {
-		return err
-	}
-	if scheduled.UID == "" || live.UID != scheduled.UID || live.DeletionTimestamp != nil || want.Name == manual.Name || want.UID == manual.UID {
-		return fmt.Errorf("lost isolated scheduled backup source %s", scheduled.Name)
-	}
-	return checkBackupCredentials(ctx, c, live, want)
-}
-
 // Only the manual S3 source uses these credentials. Cleanup can restore
 // the injected value, but must never overwrite someone else's edit.
 func editBackupCredentials(ctx context.Context, c client.Client, from, to *corev1.Secret, authorize func() error) error {
@@ -397,43 +383,4 @@ func (o backupObservation) editPolicy(ctx context.Context, c client.Client, poli
 		}
 		return nil
 	})
-}
-
-func newScheduledBackupCluster(source *api.OpenBaoCluster, now time.Time) (*api.OpenBaoCluster, time.Time) {
-	scheduled := source.DeepCopy()
-	scheduled.ObjectMeta = metav1.ObjectMeta{Name: "s3-scheduled-cluster", Namespace: source.Namespace}
-	scheduled.Status = api.OpenBaoClusterStatus{}
-	scheduled.Spec.Replicas = 1
-	scheduled.Spec.ReadReplicas = nil
-	// Retain the real cron wait and leave time to observe its persisted deadline.
-	deadline := now.UTC().Add(3 * time.Minute).Truncate(time.Minute)
-	scheduled.Spec.Backup.Schedule = fmt.Sprintf("%d %d * * *", deadline.Minute(), deadline.Hour())
-	return scheduled, deadline
-}
-
-func validateInitialBackupSchedule(cluster *api.OpenBaoCluster, deadline, now time.Time) error {
-	if !now.Before(deadline) {
-		return fmt.Errorf("first scheduled deadline passed before the initial observation")
-	}
-	b := cluster.Status.Backup
-	if b == nil || b.NextScheduledBackup == nil || !b.NextScheduledBackup.Time.Equal(deadline) {
-		return fmt.Errorf("first scheduled deadline has not been persisted")
-	}
-	if b.LastAttemptTime != nil || b.LastBackupName != "" || b.LastHandledManualTrigger != "" ||
-		cluster.Annotations[constants.AnnotationTriggerBackup] != "" {
-		return fmt.Errorf("scheduled fixture already has an attempt, backup, or manual trigger")
-	}
-	return nil
-}
-
-func validateScheduledBackupAttempt(cluster *api.OpenBaoCluster, deadline time.Time) error {
-	b := cluster.Status.Backup
-	if b == nil || b.LastAttemptTime == nil || b.LastAttemptTime.Time.Before(deadline) ||
-		b.LastAttemptScheduledTime == nil || !b.LastAttemptScheduledTime.Time.Equal(deadline) {
-		return fmt.Errorf("backup has not executed at the original scheduled deadline")
-	}
-	if b.LastHandledManualTrigger != "" || cluster.Annotations[constants.AnnotationTriggerBackup] != "" {
-		return fmt.Errorf("scheduled fixture received a manual backup trigger")
-	}
-	return nil
 }

@@ -20,7 +20,7 @@ import (
 
 var _ = Describe("Rolling execution identity", Label("upgrade", "upgrades", "rolling", "cluster", "slow"), func() {
 	It("completes consecutive upgrades while prior step-down Jobs remain", Label(
-		"case:rolling-consecutive-execution-identity", "covers:rolling-execution-identity", "e2e-anchor",
+		"case:rolling-consecutive-execution-identity", "covers:rolling-execution-identity",
 	), func() {
 		versions, err := twoStepUpgradeVersions()
 		Expect(err).NotTo(HaveOccurred())

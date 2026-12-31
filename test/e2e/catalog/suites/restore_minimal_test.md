@@ -9,8 +9,6 @@ Note: recorded checkpoints are best-effort extracts from literal `By(...)` calls
 | Case ID | Spec | State | Covers | Labels |
 | --- | --- | --- | --- | --- |
 | `restore-minimal-cancel` | cleans a cancelled disposable target and its data volume | active | _none_ | `restore-minimal`, `dr`, `backup`, `restore`, `e2e-anchor` |
-| `restore-minimal-missing-source` | cleans a disposable target when the source object is missing | active | _none_ | `restore-minimal`, `dr`, `backup`, `restore`, `e2e-anchor` |
-| `restore-minimal-digest` | rejects changed snapshot bytes before submission | active | _none_ | `restore-minimal`, `dr`, `backup`, `restore`, `e2e-anchor` |
 | `restore-minimal-static` | restores a static-sealed snapshot with the original key and removes the disposable target | active | _none_ | `restore-minimal`, `dr`, `backup`, `restore`, `e2e-anchor` |
 | `restore-minimal-retain` | retains an applied target until the administrator accepts a paused handoff | active | _none_ | `restore-minimal`, `dr`, `backup`, `restore`, `e2e-anchor` |
 | `restore-minimal-scheduled` | reuses a reader account across scheduled restores and removes disposable targets | active | _none_ | `restore-minimal`, `dr`, `backup`, `restore`, `e2e-anchor` |
@@ -29,32 +27,6 @@ Labels: `restore-minimal`, `dr`, `backup`, `restore`, `e2e-anchor`
 
 Recorded checkpoints:
 - withdrawing approval without blocking cleanup of the admitted target
-
-
-## `restore-minimal-missing-source`
-
-Path: `Minimal fresh restore and scheduled restore tests > Fresh target journeys > cleans a disposable target when the source object is missing`
-
-State: `active`
-
-Generated fallback ID: `restore-minimal-cleans-a-disposable-target-when-the-ef59e827`
-
-Covers: _none_
-
-Labels: `restore-minimal`, `dr`, `backup`, `restore`, `e2e-anchor`
-
-
-## `restore-minimal-digest`
-
-Path: `Minimal fresh restore and scheduled restore tests > Fresh target journeys > rejects changed snapshot bytes before submission`
-
-State: `active`
-
-Generated fallback ID: `restore-minimal-rejects-changed-snapshot-bytes-before-submission-976cbeb6`
-
-Covers: _none_
-
-Labels: `restore-minimal`, `dr`, `backup`, `restore`, `e2e-anchor`
 
 
 ## `restore-minimal-static`

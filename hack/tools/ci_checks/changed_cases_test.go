@@ -15,7 +15,7 @@ import (
 
 const (
 	managerSpecs = "test/e2e/manager_resilience_test.go"
-	outageCase   = "manager-outage-adopts-existing-cluster"
+	managerCase  = "manager-leader-failover"
 )
 
 func plannedCases(lanes []previewLane) map[string][]string {
@@ -550,7 +550,7 @@ func TestExternalFixturesNeedPathRules(t *testing.T) {
 		for _, fork := range []string{routingFalse, routingTrue} {
 			plan := makePlan(t, dir, base, "CI_PLAN_MATCHER="+matcher, "CI_PLAN_FORK="+fork)
 			if !slices.Equal(plan.Expected.E2E.Cases, want) ||
-				!slices.Contains(plannedCases(plan.Lanes)["core"], outageCase) {
+				!slices.Contains(plannedCases(plan.Lanes)["core"], managerCase) {
 				t.Errorf("%s matcher, fork = %s: selected %q, want %q", matcher, fork, plan.Expected.E2E.Cases, want)
 			}
 		}
@@ -653,8 +653,8 @@ func TestWorkflowPlansChangedCases(t *testing.T) {
 		if recorded.Checks["fork-e2e"] != fork || recorded.Checks["build-e2e-image-artifacts"] != fork {
 			t.Errorf("fork = %t selects the wrong image transport", fork)
 		}
-		if !slices.Contains(plannedCases(lanes)["core"], outageCase) {
-			t.Errorf("fork = %t: the workflow matrix lacks %s", fork, outageCase)
+		if !slices.Contains(recorded.E2E.Cases, managerCase) || !slices.Contains(plannedCases(lanes)["core"], managerCase) {
+			t.Errorf("fork = %t: the workflow lacks %s", fork, managerCase)
 		}
 		preview := makePlan(t, dir, base, "CI_PLAN_MODE=committed", fmt.Sprintf("CI_PLAN_FORK=%t", fork))
 		if !reflect.DeepEqual(preview.Expected, recorded) || !reflect.DeepEqual(preview.Lanes, lanes) {
@@ -717,7 +717,7 @@ func TestChangedCasesUseTheMatcherOfTheirPlan(t *testing.T) {
 					t.Errorf("%s does not report %q: %v", source, test.missing, err)
 				case passes && err != nil:
 					t.Errorf("%s: %v", source, err)
-				case passes && (!slices.Equal(plan.E2E.Cases, want) || !slices.Contains(plannedCases(lanes)["core"], outageCase)):
+				case passes && (!slices.Equal(plan.E2E.Cases, want) || !slices.Contains(plannedCases(lanes)["core"], managerCase)):
 					t.Errorf("%s selects %q, want %q", source, plan.E2E.Cases, want)
 				}
 			}
@@ -752,8 +752,8 @@ func TestPreviewSelectsRenamedAndNewSpecs(t *testing.T) {
 	writeFile(t, manifest, strings.ReplaceAll(string(data), managerSpecs, "test/e2e/Manager Renamed_test.go"))
 	for _, state := range []string{"untracked", "staged"} {
 		plan := makePlan(t, dir, base)
-		if !slices.Contains(plan.Paths, managerSpecs) || !slices.Contains(plan.Expected.E2E.Cases, outageCase) ||
-			!slices.Contains(plannedCases(plan.Lanes)["core"], outageCase) {
+		if !slices.Contains(plan.Paths, managerSpecs) || !slices.Contains(plan.Expected.E2E.Cases, managerCase) ||
+			!slices.Contains(plannedCases(plan.Lanes)["core"], managerCase) {
 			t.Errorf("%s rename lost the changed scenario: %+v", state, plan.Expected.E2E)
 		}
 		gitCommand(t, dir, "add", "--all")
@@ -786,7 +786,7 @@ func TestPreviewSelectsNamedRegistration(t *testing.T) {
 	for _, matcher := range []string{shellMatcher, goMatcher} {
 		plan := makePlan(t, dir, base, "CI_PLAN_MATCHER="+matcher)
 		if !slices.Equal(plan.Expected.E2E.Cases, want) ||
-			!slices.Contains(plannedCases(plan.Lanes)["core"], outageCase) {
+			!slices.Contains(plannedCases(plan.Lanes)["core"], managerCase) {
 			t.Errorf("the %s matcher does not run the changed scenario: %+v", matcher, plan.Expected.E2E)
 		}
 	}

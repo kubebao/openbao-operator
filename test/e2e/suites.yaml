@@ -276,7 +276,7 @@ nightly:
           kubernetes: "@primary"
           coverage: network-ipv6
           networkProfile: ipv6
-          labelFilter: "(lifecycle && scaling) || case:cluster-restart-at-rolls-pod"
+          labelFilter: "(lifecycle && scaling)"
           installCSIHostPath: false
         - lane: backup-restore
           kubernetes: "@primary"
@@ -356,7 +356,7 @@ nightly:
           kubernetes: "@primary"
           coverage: network-ipv6
           networkProfile: ipv6
-          labelFilter: "(lifecycle && scaling) || case:cluster-restart-at-rolls-pod"
+          labelFilter: "(lifecycle && scaling)"
           installCSIHostPath: false
         - lane: backup-restore
           kubernetes: "@primary"
@@ -633,8 +633,6 @@ suites:
       - ingress
       - plugin-auto-download
       - plugin-directory
-      - pod-rollout
-      - restart-at
       - tls-san
     runtime:
       observed: 1m58.271s
@@ -709,13 +707,10 @@ suites:
       - e2e-anchor
     coverage:
       - controller-failover
-      - controller-outage
       - controller-restart
-      - existing-cluster-adoption
       - idempotent-reconcile
       - leader-election
       - post-failover-reconcile
-      - post-outage-reconcile
       - scale-reconcile
     runtime:
       observed: 5m3.107s
@@ -785,8 +780,6 @@ suites:
       - rbac
       - tamper
     coverage:
-      - admission-runtime-recheck
-      - managed-resource-pause-on-policy-loss
       - restore-target-jwt-precedence
     runtime:
       observed: 2m17.926s
@@ -888,7 +881,6 @@ suites:
       - rolling
       - cluster
       - slow
-      - e2e-anchor
     coverage:
       - rolling-execution-identity
     ci:

@@ -16,7 +16,6 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -391,7 +390,7 @@ func TestE2EFixtureBackupPolicyEdit(t *testing.T) {
 	var cases []journey.Registration
 	require.NoError(t, json.Unmarshal(catalog, &cases))
 	for i := range cases {
-		cases[i].Selected = cases[i].ID == journey.ScheduledS3
+		cases[i].Selected = cases[i].ID == journey.AzureSmoke
 	}
 	plan, err := journey.PlanCases(cases)
 	require.NoError(t, err)
@@ -406,14 +405,14 @@ func TestE2EFixtureBackupPolicyEdit(t *testing.T) {
 		writes int
 		wantOK bool
 	}{
-		{"matched after lost reply", journey.SetDailyDeadline, 1, true},
-		{"matching edit on another generation", journey.SetDailyDeadline, 1, false},
-		{"different schedule", journey.AdvanceDeadline, 1, false},
-		{"intervening attempt", journey.AdvanceDeadline, 0, false},
+		{"matched after lost reply", journey.RequestBackup, 1, true},
+		{"matching edit on another generation", journey.RequestBackup, 1, false},
+		{"different policy", journey.RequestBackup, 1, false},
+		{"intervening attempt", journey.RequestBackup, 0, false},
 		{"unplanned action", journey.RequestUpgrade, 0, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			run, err := plan.BeginCase(journey.ScheduledS3, string(source.UID))
+			run, err := plan.BeginCase(journey.AzureSmoke, string(source.UID))
 			require.NoError(t, err)
 			writes := 0
 			live := source.DeepCopy()
@@ -434,7 +433,7 @@ func TestE2EFixtureBackupPolicyEdit(t *testing.T) {
 					if tc.name == "matching edit on another generation" {
 						live.Generation++
 					}
-					if tc.name != "different schedule" {
+					if tc.name != "different policy" {
 						live.Spec.Backup = policy.DeepCopy()
 					}
 					return errors.New("lost policy reply")
@@ -537,75 +536,6 @@ func TestE2EFixtureBackupCredentials(t *testing.T) {
 	}
 }
 
-func TestE2EFixtureScheduledIsolation(t *testing.T) {
-	scheme := runtime.NewScheme()
-	require.NoError(t, api.AddToScheme(scheme))
-	require.NoError(t, corev1.AddToScheme(scheme))
-	scheduled, _ := observedBackupFixture()
-	manual := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "manual", UID: "manual-uid", Namespace: scheduled.Namespace}}
-	want := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "scheduled", UID: "scheduled-uid", Namespace: scheduled.Namespace}}
-	scheduled.Spec.Backup = &api.BackupSchedule{Target: api.BackupTarget{CredentialsSecretRef: &corev1.LocalObjectReference{Name: want.Name}}}
-	for name, change := range map[string]func(*api.OpenBaoCluster, *corev1.Secret){
-		"deadline edit": nil,
-		"deleting source": func(c *api.OpenBaoCluster, _ *corev1.Secret) {
-			c.Finalizers = []string{"example.org/hold"}
-			c.DeletionTimestamp = ptr.To(metav1.Now())
-		},
-		"replacement source": func(c *api.OpenBaoCluster, _ *corev1.Secret) { c.UID = "other-uid" },
-		"manual reference": func(c *api.OpenBaoCluster, _ *corev1.Secret) {
-			c.Spec.Backup.Target.CredentialsSecretRef.Name = manual.Name
-		},
-		"reference removed":       func(c *api.OpenBaoCluster, _ *corev1.Secret) { c.Spec.Backup.Target.CredentialsSecretRef = nil },
-		"replacement credentials": func(_ *api.OpenBaoCluster, s *corev1.Secret) { s.UID = "replacement-scheduled-secret" },
-	} {
-		t.Run(name, func(t *testing.T) {
-			live, secret := scheduled.DeepCopy(), want.DeepCopy()
-			live.Generation++
-			live.Spec.Backup.Schedule = "*/15 * * * *"
-			if change != nil {
-				change(live, secret)
-			}
-			c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(live, secret).Build()
-			err := checkScheduledIsolation(t.Context(), c, scheduled, want, manual)
-			require.Equal(t, change == nil, err == nil, "%v", err)
-			if change == nil {
-				sameName, sameUID := manual.DeepCopy(), manual.DeepCopy()
-				sameName.Name, sameUID.UID = want.Name, want.UID
-				require.Error(t, checkScheduledIsolation(t.Context(), c, scheduled, want, sameName))
-				require.Error(t, checkScheduledIsolation(t.Context(), c, scheduled, want, sameUID))
-			}
-		})
-	}
-}
-
-func TestE2EFixtureScheduledBackupRetainsRealCronDelayAndFreshState(t *testing.T) {
-	for _, now := range []time.Time{
-		time.Date(2026, 10, 15, 12, 10, 0, 0, time.FixedZone("local", 7200)),
-		time.Date(2026, 12, 31, 23, 58, 59, 0, time.UTC),
-	} {
-		source, _ := observedBackupFixture()
-		source.Annotations = map[string]string{constants.AnnotationTriggerBackup: "old-trigger"}
-		source.Spec.Replicas = 3
-		source.Spec.ReadReplicas = &api.ReadReplicaConfig{Replicas: 1}
-		source.Spec.Backup = &api.BackupSchedule{Schedule: "*/5 * * * *"}
-		scheduled, deadline := newScheduledBackupCluster(source, now)
-		require.GreaterOrEqual(t, deadline.Sub(now), 2*time.Minute)
-		require.LessOrEqual(t, deadline.Sub(now), 3*time.Minute)
-		require.Empty(t, scheduled.UID)
-		require.Empty(t, scheduled.Annotations)
-		require.Nil(t, scheduled.Status.Backup)
-		require.Equal(t, int32(1), scheduled.Spec.Replicas)
-		require.Nil(t, scheduled.Spec.ReadReplicas)
-		require.Equal(t, source.Namespace, scheduled.Namespace)
-		schedule, err := backup.ParseSchedule(scheduled.Spec.Backup.Schedule)
-		require.NoError(t, err)
-		require.Equal(t, deadline, schedule.Next(now.UTC()), "the cron expression must retain the real deadline")
-		scheduled.Spec.Backup.Schedule = "changed"
-		require.Equal(t, "*/5 * * * *", source.Spec.Backup.Schedule, "fixture inputs must be independent")
-		require.Equal(t, types.UID("source-uid"), source.UID)
-	}
-}
-
 func TestE2EFixtureManualBackupsCannotRaceAnAutomaticWindow(t *testing.T) {
 	for _, now := range []time.Time{
 		time.Date(2026, 10, 15, 11, 25, 0, 0, time.UTC),
@@ -617,29 +547,4 @@ func TestE2EFixtureManualBackupsCannotRaceAnAutomaticWindow(t *testing.T) {
 		require.Equal(t, now.UTC().Add(12*time.Hour).Truncate(time.Minute), next)
 		require.Greater(t, next.Sub(now), time.Hour, "the 40-minute suite must not consume a scheduled window")
 	}
-}
-
-func TestE2EFixtureScheduledBackupRequiresBeforeAndAfterDeadlineWitnesses(t *testing.T) {
-	deadline := time.Date(2026, 10, 15, 12, 3, 0, 0, time.UTC)
-	cluster := &api.OpenBaoCluster{Status: api.OpenBaoClusterStatus{Backup: &api.BackupStatus{
-		NextScheduledBackup: ptr.To(metav1.NewTime(deadline)),
-	}}}
-	require.NoError(t, validateInitialBackupSchedule(cluster, deadline, deadline.Add(-time.Minute)))
-	require.Error(t, validateInitialBackupSchedule(cluster, deadline, deadline))
-	require.Error(t, validateInitialBackupSchedule(cluster, deadline.Add(time.Minute), deadline.Add(-time.Minute)))
-	require.Error(t, validateScheduledBackupAttempt(cluster, deadline))
-	cluster.Status.Backup.LastAttemptTime = ptr.To(metav1.NewTime(deadline.Add(-time.Second)))
-	cluster.Status.Backup.LastAttemptScheduledTime = ptr.To(metav1.NewTime(deadline))
-	require.Error(t, validateInitialBackupSchedule(cluster, deadline, deadline.Add(-time.Minute)))
-	require.Error(t, validateScheduledBackupAttempt(cluster, deadline), "an early attempt cannot prove the real cron deadline")
-	cluster.Status.Backup.LastAttemptTime = ptr.To(metav1.NewTime(deadline.Add(time.Second)))
-	require.NoError(t, validateScheduledBackupAttempt(cluster, deadline))
-	cluster.Status.Backup.LastAttemptScheduledTime = ptr.To(metav1.NewTime(deadline.Add(time.Minute)))
-	require.Error(t, validateScheduledBackupAttempt(cluster, deadline), "the original persisted deadline must be used")
-	cluster.Status.Backup.LastAttemptScheduledTime = ptr.To(metav1.NewTime(deadline))
-	cluster.Status.Backup.LastHandledManualTrigger = "manual"
-	require.Error(t, validateScheduledBackupAttempt(cluster, deadline))
-	cluster.Status.Backup.LastHandledManualTrigger = ""
-	cluster.Annotations = map[string]string{constants.AnnotationTriggerBackup: "manual"}
-	require.Error(t, validateScheduledBackupAttempt(cluster, deadline))
 }

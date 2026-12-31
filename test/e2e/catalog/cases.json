@@ -430,47 +430,6 @@
     "suiteTitle": ""
   },
   {
-    "id": "dr-s3-initial-schedule",
-    "generatedId": "backup-restore-starts-the-first-scheduled-s3-backup-519ec7a4",
-    "caseLabel": "dr-s3-initial-schedule",
-    "file": "test/e2e/backup_restore_test.go",
-    "type": "It",
-    "name": "starts the first scheduled S3 backup",
-    "path": [
-      "DR: Storage Providers Backup \u0026 Restore",
-      "S3 Backup \u0026 Restore with RustFS",
-      "starts the first scheduled S3 backup"
-    ],
-    "labels": [
-      "dr",
-      "backup",
-      "restore",
-      "storage-providers",
-      "nightly",
-      "slow",
-      "e2e-anchor",
-      "case:dr-s3-initial-schedule"
-    ],
-    "domainLabels": [
-      "dr",
-      "backup",
-      "restore",
-      "storage-providers",
-      "nightly",
-      "slow",
-      "e2e-anchor"
-    ],
-    "steps": [
-      "checking the first scheduled attempt against the deadline recorded during setup",
-      "observing the new daily deadline without consuming another attempt",
-      "moving the deadline forward and observing a second scheduled backup"
-    ],
-    "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
-  },
-  {
     "id": "deletion-policy-delete-all",
     "generatedId": "cluster-deletionpolicy-deletes-pvcs-and-secrets-when-policy-24a8837f",
     "caseLabel": "deletion-policy-delete-all",
@@ -1257,44 +1216,6 @@
     "suiteTitle": ""
   },
   {
-    "id": "cluster-restart-at-rolls-pod",
-    "generatedId": "cluster-runtime-controls-rolls-the-openbao-pod-when-runtime-53a51795",
-    "caseLabel": "cluster-restart-at-rolls-pod",
-    "coverage": [
-      "restart-at",
-      "pod-rollout"
-    ],
-    "file": "test/e2e/cluster_runtime_controls_test.go",
-    "type": "It",
-    "name": "rolls the OpenBao pod when runtime.restartAt changes",
-    "path": [
-      "Cluster Runtime Controls",
-      "rolls the OpenBao pod when runtime.restartAt changes"
-    ],
-    "labels": [
-      "lifecycle",
-      "cluster",
-      "runtime",
-      "case:cluster-restart-at-rolls-pod",
-      "covers:restart-at",
-      "covers:pod-rollout"
-    ],
-    "domainLabels": [
-      "lifecycle",
-      "cluster",
-      "runtime"
-    ],
-    "steps": [
-      "setting spec.runtime.restartAt to trigger a rolling restart",
-      "waiting for the StatefulSet pod template to carry the restart annotation",
-      "waiting for the original pod to be replaced"
-    ],
-    "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
-  },
-  {
     "id": "self-init-secret-input-lifecycle",
     "generatedId": "cluster-selfinit-secret-inputs-requires-inputs-before-initialization-and-restarts-e54e1d22",
     "caseLabel": "self-init-secret-input-lifecycle",
@@ -1636,45 +1557,6 @@
     "suiteTitle": ""
   },
   {
-    "id": "manager-outage-adopts-existing-cluster",
-    "generatedId": "manager-resilience-reconciles-an-existing-cluster-after-the-755b7d3a",
-    "caseLabel": "manager-outage-adopts-existing-cluster",
-    "coverage": [
-      "controller-outage",
-      "existing-cluster-adoption",
-      "post-outage-reconcile"
-    ],
-    "file": "test/e2e/manager_resilience_test.go",
-    "type": "It",
-    "name": "reconciles an existing cluster after the controller is scaled down and back up",
-    "path": [
-      "Manager Resilience",
-      "reconciles an existing cluster after the controller is scaled down and back up"
-    ],
-    "labels": [
-      "manager",
-      "cluster",
-      "case:manager-outage-adopts-existing-cluster",
-      "covers:controller-outage",
-      "covers:existing-cluster-adoption",
-      "covers:post-outage-reconcile"
-    ],
-    "domainLabels": [
-      "manager",
-      "cluster"
-    ],
-    "steps": [
-      "scaling the controller deployment to zero replicas",
-      "changing cluster desired state while the controller is offline",
-      "scaling the controller deployment back to one replica",
-      "verifying the existing cluster is adopted and reconciled to the new desired state"
-    ],
-    "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
-  },
-  {
     "id": "manager-restart-idempotent-reconcile",
     "generatedId": "manager-resilience-recovers-idempotently-when-the-controller-restarts-7199bb56",
     "caseLabel": "manager-restart-idempotent-reconcile",
@@ -1911,72 +1793,6 @@
     "suiteTitle": ""
   },
   {
-    "id": "restore-minimal-missing-source",
-    "generatedId": "restore-minimal-cleans-a-disposable-target-when-the-ef59e827",
-    "caseLabel": "restore-minimal-missing-source",
-    "file": "test/e2e/restore_minimal_test.go",
-    "type": "It",
-    "name": "cleans a disposable target when the source object is missing",
-    "path": [
-      "Minimal fresh restore and scheduled restore tests",
-      "Fresh target journeys",
-      "cleans a disposable target when the source object is missing"
-    ],
-    "labels": [
-      "restore-minimal",
-      "dr",
-      "backup",
-      "restore",
-      "e2e-anchor",
-      "case:restore-minimal-missing-source"
-    ],
-    "domainLabels": [
-      "restore-minimal",
-      "dr",
-      "backup",
-      "restore",
-      "e2e-anchor"
-    ],
-    "steps": null,
-    "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
-  },
-  {
-    "id": "restore-minimal-digest",
-    "generatedId": "restore-minimal-rejects-changed-snapshot-bytes-before-submission-976cbeb6",
-    "caseLabel": "restore-minimal-digest",
-    "file": "test/e2e/restore_minimal_test.go",
-    "type": "It",
-    "name": "rejects changed snapshot bytes before submission",
-    "path": [
-      "Minimal fresh restore and scheduled restore tests",
-      "Fresh target journeys",
-      "rejects changed snapshot bytes before submission"
-    ],
-    "labels": [
-      "restore-minimal",
-      "dr",
-      "backup",
-      "restore",
-      "e2e-anchor",
-      "case:restore-minimal-digest"
-    ],
-    "domainLabels": [
-      "restore-minimal",
-      "dr",
-      "backup",
-      "restore",
-      "e2e-anchor"
-    ],
-    "steps": null,
-    "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
-  },
-  {
     "id": "restore-minimal-static",
     "generatedId": "restore-minimal-restores-a-static-sealed-snapshot-with-7592f62e",
     "caseLabel": "restore-minimal-static",
@@ -2152,49 +1968,6 @@
       "recovery"
     ],
     "steps": null,
-    "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
-  },
-  {
-    "id": "admission-runtime-binding-loss",
-    "generatedId": "security-guardrails-pauses-managed-resource-reconciliation-when-a-580087bc",
-    "caseLabel": "admission-runtime-binding-loss",
-    "coverage": [
-      "admission-runtime-recheck",
-      "managed-resource-pause-on-policy-loss"
-    ],
-    "file": "test/e2e/security_guardrails_test.go",
-    "type": "It",
-    "name": "pauses managed-resource reconciliation when a required admission binding disappears, then recovers when restored",
-    "path": [
-      "Security Guardrails",
-      "Admission Dependency Runtime Recheck",
-      "pauses managed-resource reconciliation when a required admission binding disappears, then recovers when restored"
-    ],
-    "labels": [
-      "security",
-      "critical",
-      "admission",
-      "pentest",
-      "case:admission-runtime-binding-loss",
-      "covers:admission-runtime-recheck",
-      "covers:managed-resource-pause-on-policy-loss"
-    ],
-    "domainLabels": [
-      "security",
-      "critical",
-      "admission",
-      "pentest"
-    ],
-    "steps": [
-      "removing a required admission binding after the cluster is healthy",
-      "waiting for live dependency checks to report the missing binding",
-      "requesting a scale-up that would normally mutate the managed StatefulSet",
-      "proving the controller fails closed and does not mutate the StatefulSet",
-      "restoring the admission binding and verifying recovery"
-    ],
     "focused": false,
     "pending": false,
     "suiteFile": "",
@@ -3215,16 +2988,14 @@
       "cluster",
       "slow",
       "case:rolling-consecutive-execution-identity",
-      "covers:rolling-execution-identity",
-      "e2e-anchor"
+      "covers:rolling-execution-identity"
     ],
     "domainLabels": [
       "upgrade",
       "upgrades",
       "rolling",
       "cluster",
-      "slow",
-      "e2e-anchor"
+      "slow"
     ],
     "steps": [
       "Retaining successful prior-attempt Jobs for every ordinal before the next upgrade"

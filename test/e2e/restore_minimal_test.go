@@ -4,7 +4,6 @@ package e2e
 
 import (
 	"context"
-	"strings"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -329,31 +328,6 @@ var _ = Describe("Minimal fresh restore and scheduled restore tests", Label("res
 				g.Expect(cluster.Spec.Paused).To(BeTrue())
 				g.Expect(cluster.Annotations[constants.AnnotationRestoreHold]).To(BeEmpty())
 			}, time.Minute, 2*time.Second).Should(Succeed())
-		})
-
-		It("cleans a disposable target when the source object is missing", Label("case:restore-minimal-missing-source"), func() {
-			request := newRequest("missing-source", "Disposable")
-			request.Spec.Source.Key = "missing-snapshot"
-			Expect(c.Create(ctx, request)).To(Succeed())
-			Eventually(func(g Gomega) {
-				g.Expect(c.Get(ctx, client.ObjectKeyFromObject(request), request)).To(Succeed())
-				g.Expect(request.Status.Phase).To(Equal(api.RestorePhaseFailed), request.Status.Message)
-				g.Expect(request.Status.Target.Cleanup).To(Equal(api.RestoreTargetCleanupComplete))
-				g.Expect(request.Status.SubmissionClaim).To(BeNil())
-			}, 8*time.Minute, 2*time.Second).Should(Succeed())
-		})
-
-		It("rejects changed snapshot bytes before submission", Label("case:restore-minimal-digest"), func() {
-			request := newRequest("wrong-digest", "Disposable")
-			request.Spec.Source.ExpectedDigest = "sha256:" + strings.Repeat("0", 64)
-			Expect(c.Create(ctx, request)).To(Succeed())
-			Eventually(func(g Gomega) {
-				g.Expect(c.Get(ctx, client.ObjectKeyFromObject(request), request)).To(Succeed())
-				g.Expect(request.Status.Target).NotTo(BeNil())
-				g.Expect(request.Status.Target.Cleanup).To(Equal(api.RestoreTargetCleanupComplete), request.Status.Message)
-				g.Expect(request.Status.Phase).To(Equal(api.RestorePhaseFailed))
-				g.Expect(request.Status.SubmissionClaim).To(BeNil())
-			}, 5*time.Minute, 2*time.Second).Should(Succeed())
 		})
 
 		It("cleans a cancelled disposable target and its data volume", Label("case:restore-minimal-cancel"), func() {

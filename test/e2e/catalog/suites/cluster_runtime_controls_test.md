@@ -10,7 +10,6 @@ Note: recorded checkpoints are best-effort extracts from literal `By(...)` calls
 | --- | --- | --- | --- | --- |
 | `cluster-ingress-host-san` | creates ingress resources and includes the ingress host in the server certificate | active | `ingress`, `external-service`, `tls-san` | `lifecycle`, `cluster`, `runtime` |
 | `cluster-oci-plugin-install` | registers an OCI plugin with a writable plugin directory | active | `plugin-auto-download`, `plugin-directory` | `lifecycle`, `cluster`, `runtime` |
-| `cluster-restart-at-rolls-pod` | rolls the OpenBao pod when runtime.restartAt changes | active | `restart-at`, `pod-rollout` | `lifecycle`, `cluster`, `runtime` |
 
 ## `cluster-ingress-host-san`
 
@@ -45,21 +44,3 @@ Recorded checkpoints:
 - waiting for the OpenBao pod to become ready
 - verifying the StatefulSet mounts a writable plugin directory
 - verifying OpenBao registered the declarative OCI plugin
-
-
-## `cluster-restart-at-rolls-pod`
-
-Path: `Cluster Runtime Controls > rolls the OpenBao pod when runtime.restartAt changes`
-
-State: `active`
-
-Generated fallback ID: `cluster-runtime-controls-rolls-the-openbao-pod-when-runtime-53a51795`
-
-Covers: `restart-at`, `pod-rollout`
-
-Labels: `lifecycle`, `cluster`, `runtime`
-
-Recorded checkpoints:
-- setting spec.runtime.restartAt to trigger a rolling restart
-- waiting for the StatefulSet pod template to carry the restart annotation
-- waiting for the original pod to be replaced

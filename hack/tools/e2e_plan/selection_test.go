@@ -336,7 +336,6 @@ func TestNetworkQualificationContexts(t *testing.T) {
 		"network-addresses-and-policy/ipv6":         "",
 		"network-addresses-and-policy/dual-ipv4":    "",
 		"network-addresses-and-policy/dual-ipv6":    "",
-		"cluster-restart-at-rolls-pod/ipv6":         "",
 		"upgrade-rolling-happy-path/ipv6":           "",
 		"dr-s3-restorable-backup/ipv6":              "",
 		"dr-s3-restore-cr/ipv6":                     "",
@@ -374,8 +373,8 @@ func TestUpgradePRCoversVoterIdentity(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := map[string]string{
-		"rolling-consecutive-execution-identity": rollingLaneID,
-		"upgrade-rolling-happy-path":             rollingLaneID,
+		"upgrade-rolling-happy-path":                                          rollingLaneID,
+		"upgrade-strategies-recovers-a-failed-rolling-upgrade-after-5a3c4b87": rollingLaneID,
 	}
 	for _, row := range planned.Include {
 		for _, id := range row.ExpectedCaseIDs {
@@ -409,7 +408,7 @@ func TestWaitOverlapKeepsDedicatedJWTAndParallelRestoreWitnesses(t *testing.T) {
 		}
 		if row.ID == "restore-tests" {
 			want := []string{"restore-minimal-static", "restore-minimal-scheduled", "restore-minimal-retain",
-				"restore-minimal-missing-source", "restore-minimal-digest", "restore-minimal-cancel"}
+				"restore-minimal-cancel"}
 			if row.ParallelNodes != 2 || len(row.ExpectedCaseIDs) != len(want) {
 				t.Fatalf("restore witnesses no longer overlap with full case ownership: %+v", row)
 			}
@@ -587,21 +586,21 @@ func TestChangedCasesExtendTheirLane(t *testing.T) {
 		}
 		return rows
 	}
+	const consecutive = "rolling-consecutive-execution-identity"
 	const snapshot = "upgrade-strategies-retries-a-failed-rolling-pre-upgrade-fade7ad8"
 	const tokens = "security-guardrails-uses-projected-kubernetes-api-token-with-51dbf1f2"
-	usual, got := plan(), plan("manager-outage-adopts-existing-cluster", snapshot, tokens, "deletion-policy-retain")
+	usual, got := plan(), plan(consecutive, snapshot, tokens, "deletion-policy-retain")
 	for id, row := range usual {
 		want := row
 		switch id {
-		case "core", rollingLaneID:
-			// The added case completes the lane, so its full selector applies.
+		case rollingLaneID:
+			// The added cases complete the lane, so its full selector applies.
 			for _, lane := range matrix.Include {
 				if lane.ID == id {
 					want.LabelFilter = lane.LabelFilter
 				}
 			}
-			added := map[string]string{"core": "manager-outage-adopts-existing-cluster", rollingLaneID: snapshot}[id]
-			want.ExpectedCaseIDs = append(slices.Clone(row.ExpectedCaseIDs), added)
+			want.ExpectedCaseIDs = append(slices.Clone(row.ExpectedCaseIDs), consecutive, snapshot)
 		case "security":
 			want.LabelFilter = "(" + row.LabelFilter + ") || case:" + tokens
 			want.ExpectedCaseIDs = append(slices.Clone(row.ExpectedCaseIDs), tokens)

@@ -82,18 +82,18 @@ func TestBackupOrder(t *testing.T) {
 }
 
 func TestS3Selection(t *testing.T) {
-	// Bits follow declaration order. The schedule runs on another installation.
+	// Bits follow declaration order.
 	valid := map[int]bool{0: true, 1: true, 3: true, 5: true, 7: true, 15: true}
-	for mask := range 32 {
-		t.Run(fmt.Sprintf("%05b", mask), func(t *testing.T) {
+	for mask := range 16 {
+		t.Run(fmt.Sprintf("%04b", mask), func(t *testing.T) {
 			var ids []string
-			for i, id := range []string{S3Initial, S3Restore, S3Recovered, S3Interrupted, ScheduledS3} {
+			for i, id := range []string{S3Initial, S3Restore, S3Recovered, S3Interrupted} {
 				if mask&(1<<i) != 0 {
 					ids = append(ids, id)
 				}
 			}
 			p, err := backupPlan(ids...)
-			require.Equal(t, valid[mask&15], err == nil, "%v", err)
+			require.Equal(t, valid[mask], err == nil, "%v", err)
 			if err != nil {
 				return
 			}
