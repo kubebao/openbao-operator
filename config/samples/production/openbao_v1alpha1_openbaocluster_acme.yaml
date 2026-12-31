@@ -109,8 +109,7 @@ spec:
           fileOptions:
             filePath: /var/log/openbao/audit.log
       # OIDC bootstrap (opt-in via spec.selfInit.oidc.enabled: true)
-      # Backup and upgrade policies/roles are also automatically created when
-      # spec.backup.jwtAuthRole and spec.upgrade.jwtAuthRole are configured
+      # The backup policy and role are also created automatically when spec.backup is configured
       # Create an admin policy
       - name: create-admin-policy
         operation: update
@@ -172,9 +171,8 @@ spec:
     retention:
       maxCount: 7
       maxAge: "168h" # 7 days
-  # Upgrade configuration with JWT Auth
+  # Upgrade configuration
   upgrade:
-    jwtAuthRole: upgrade
     preUpgradeSnapshot: true
 ---
 # Note: When using ACME mode:

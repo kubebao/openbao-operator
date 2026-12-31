@@ -32,7 +32,7 @@ def fields:
         "RestoringReadReplicas", "RollingBack", "RollbackCleanup"]),
       breakGlass: "boolean", restoreTest: "boolean", retention: "boolean", versionPending: "boolean", replicas: "count",
       readReplicas: "count", tls: (known(["OperatorManaged", "External", "ACME"]) + ["disabled"]),
-      overrides: {each: "string"}},
+      removed: {each: "string"}, overrides: {each: "string"}},
     restores: {namespace: "string", name: "string",
       phase: known(["Pending", "Validating", "Running", "Completed", "Failed", "Unknown"]),
       cleanup: known(["Pending", "Complete", "Failed"]), disposition: known(["Resume", "Abandon"]), released: "boolean",
@@ -267,6 +267,8 @@ def images($i):
   ($i.deployments[] | select(.overrides != []) | review(.name; "Helper image settings: \(.overrides | list).")),
   ($i.deployments[] | select(.hiddenOverrides != [])
     | unknown(.name; "envFrom can supply these helper image settings: \(.hiddenOverrides | list). Check its sources.")),
+  ($i.clusters[] | select(.removed != [])
+    | blocker(id; "0.8 has no upgrade executor. Remove these fields before the upgrade: \(.removed | list).")),
   ($i.clusters[], $i.restores[] | select(.overrides != [])
     | review(id; "Image overrides: \(.overrides | list)."));
 

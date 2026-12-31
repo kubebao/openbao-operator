@@ -128,7 +128,7 @@ spec:
   #
   # imageVerification: Verifies the main OpenBao server image (openbao/openbao).
   # operatorImageVerification: Verifies operator-provided helper images (init container,
-  #   backup executor, upgrade executor, etc.). This is independent from imageVerification.
+  #   backup executor). This is independent from imageVerification.
   imageVerification:
     enabled: true
     issuer: "https://token.actions.githubusercontent.com"
@@ -191,14 +191,12 @@ spec:
   # Self-initialization configuration (required for Hardened profile)
   # OIDC bootstrap (opt-in)
   # Set spec.selfInit.oidc.enabled: true to have the operator automatically configure
-  # JWT auth, OIDC discovery, operator policy/role, and backup/upgrade policies/roles.
-  # Backup and upgrade policies/roles are also automatically created when
-  # spec.backup.jwtAuthRole and spec.upgrade.jwtAuthRole are configured
+  # JWT auth, OIDC discovery, and the operator, backup and restore policies and roles.
   selfInit:
     enabled: true # Required for Hardened profile
     # Opt-in to JWT bootstrap to automatically configure JWT auth, OIDC, and policies/roles
-    # This enables the operator to authenticate via JWT and automatically creates
-    # backup/upgrade policies and roles when spec.backup.jwtAuthRole and spec.upgrade.jwtAuthRole are set
+    # This enables the operator to authenticate via JWT. It also creates the backup policy and role
+    # when spec.backup is configured
     oidc:
       enabled: true
     requests:
@@ -242,7 +240,6 @@ spec:
       bao-full.adfinis.localhost/backend-protocol: HTTPS
 
   upgrade:
-    #jwtAuthRole: upgrade
     # Take a snapshot before any version upgrade.
     preUpgradeSnapshot: true
 

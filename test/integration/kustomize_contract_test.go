@@ -530,7 +530,6 @@ func TestKustomizeDefault_OpenBaoClusterPolicyProtectsTransitUnseal(t *testing.T
 			strings.Contains(expression, `variables.custom_executables_authorized`) &&
 			strings.Contains(expression, `object.spec.initContainer.image`) &&
 			strings.Contains(expression, `object.spec.backup.image`) &&
-			strings.Contains(expression, `object.spec.upgrade.image`) &&
 			strings.Contains(expression, `object.spec.plugins.all`):
 			foundCustomExecutablesAuthorizer = true
 		case strings.Contains(message, "custom image verification trust roots") &&

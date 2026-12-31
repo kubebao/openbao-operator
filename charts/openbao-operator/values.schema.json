@@ -71,7 +71,9 @@
           "type": "string"
         },
         "upgrade": {
-          "type": "string"
+          "type": "string",
+          "description": "Removed in 0.8.0. Accepts only an empty value.",
+          "maxLength": 0
         }
       }
     },

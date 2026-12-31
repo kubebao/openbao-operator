@@ -54,7 +54,7 @@ type RuntimeRaft interface {
 	initmanagerport.AutopilotRuntime
 	initmanagerport.ScaleDownRuntime
 	initmanagerport.ReadReplicaScaleDownRuntime
-	StorageLeaderRuntime
+	portopenbao.LeaderRuntime
 	StatusMembershipRuntime
 }
 

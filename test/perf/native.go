@@ -77,7 +77,6 @@ type Config struct {
 	UpgradeToVersion       string
 	UpgradeToImage         string
 	BackupExecutorImage    string
-	UpgradeExecutorImage   string
 	ConfigInitImage        string
 	APIServerCIDR          string
 	StorageClass           string
@@ -721,7 +720,6 @@ func (n *nativeScenarioContext) buildRollingUpgradeCluster() *openbaov1alpha1.Op
 		3,
 	)
 	cluster.Spec.Service = &openbaov1alpha1.ServiceConfig{}
-	cluster.Spec.Upgrade = &openbaov1alpha1.UpgradeConfig{Image: n.opts.UpgradeExecutorImage}
 	return cluster
 }
 

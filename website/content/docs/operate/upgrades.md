@@ -29,14 +29,13 @@ verifiedBy:
   - internal/port/workload/upgrade_compatibility.go
   - internal/service/upgrade/version.go
   - internal/service/upgrade/rolling
-  - internal/service/upgrade/rolling_job_identity.go
   - internal/service/upgrade/rolling_publication.go
   - test/integration/rolling_execution_retirement_test.go
   - test/integration/single_voter_reader_withdrawal_test.go
   - internal/service/workload/voter_rollout_health.go
   - internal/service/upgrade/version_compatibility.go
   - internal/service/upgrade/version_compatibility_test.go
-  - internal/service/upgrade/raftops/actions.go
+  - internal/service/upgrade/rolling/step_down.go
 ---
 
 The operator supports only `RollingUpdate`. It upgrades the existing cluster in place. When you use read
@@ -83,8 +82,8 @@ also extends the rolling-upgrade readiness deadline for the sequential voter rol
 - `status.currentVersion` matches the current `spec.version`.
 - No backup, restore, resize, restart, upgrade, or recovery is active.
 - A recent snapshot exists and its restore path has been rehearsed.
-- The upgrade Job has a working JWT role with the
-  [rolling upgrade policy](../../configure/operator-authorization/#define-the-upgrade-policy).
+- The controller can log in to OpenBao, and its policy allows it to
+  [transfer leadership](../../configure/operator-authorization/#authorize-rolling-upgrades).
   For clusters with [policy reconciliation](../operator-policies/), check `PolicyReconciliationReady=True`.
 - The target version and any explicit image are allowed by the compatibility and image-verification policies.
 {{< /checklist >}}
@@ -179,8 +178,6 @@ the voters to `OnDelete`, even if it has not replaced one yet. Enable snapshots 
 to ensure that the operator takes one before releasing a voter.
 
 When the operator records a missing snapshot result, it restarts the first voter's readiness timeout.
-If an older attempt has no execution ID and a step-down Job exists for the first voter, the operator
-keeps the original start time to identify that Job. The original timeout still applies in this case.
 
 If the Job expires, the same rollout can resume or retry without taking another snapshot of a partially
 updated cluster. Changing the target version starts a separate upgrade.
@@ -228,8 +225,7 @@ observation. Single-voter and two-voter clusters still require a write outage du
 
 The controller needs authenticated read access to `sys/storage/raft/configuration` and
 `sys/storage/raft/autopilot/state`. The default self-init OIDC controller policy provides this access. If you manage
-a custom controller identity or policy, grant these reads before requesting a rollout. The upgrade helper's JWT
-role does not replace the controller identity.
+a custom controller identity or policy, grant these reads before requesting a rollout.
 
 A `VoterRolloutWaiting` event records why an ordinary rollout is held. Managed upgrades record the reason in
 `RollingPartitionRetry` events. Check these events, operator logs, Raft health, and the StatefulSet partition when
@@ -304,24 +300,27 @@ If the image differs or the resolved-image annotation is missing, the retry wait
 
 Follow the `Upgrading` condition from preparation through voter replacement. After the attempt ends, check its
 [outcome](../../reference/status-and-events/#upgrade-attempts) in `status.lastUpgrade`.
-Controller restarts preserve the execution ID. A new attempt gets a new ID, so a retained leader step-down Job
-cannot satisfy a later attempt.
-If the target voter has a step-down Job, the operator waits for it to finish even if leadership has moved.
-If the voter is already a follower and has no step-down Job, the operator skips this step.
+Controller restarts preserve the execution ID. A new attempt gets a new ID.
 
-After a failure, the operator checks the step-down Jobs for the current voter and the voters listed in
-`status.upgrade.completedPods`. It keeps the upgrade lock while it deletes unfinished Jobs and waits for their
-Pods to terminate. An ordinary restore waits for this lock. The same check runs before the operator accepts
-a retry, changes the upgrade target, or clears a completed attempt. If a forced restore takes the lock during
-completion, the operator waits to reacquire it before deleting an unfinished Job.
+If you change the target version while a retry request is pending, the operator starts the new upgrade and
+acknowledges the request without repeating the old attempt.
 
-For an older attempt without an execution ID, the operator compares the Job's creation time with
-`status.upgrade.startedAt`. If either timestamp is missing or the Job predates the attempt, inspect the Job
-and `status.adminOps.lastError` before requesting a retry. A new retry request permits cleanup without
-the timestamp check. The cluster owner, step-down action, and run ID must still match.
+## Transfer leadership before replacing the leader
 
-During a target change or completion, the retry authorizes cleanup only. The operator acknowledges the
-request when it clears the old checkpoint.
+Before the operator replaces the voter that leads Raft, it asks that voter to step down. It sends the request only to
+that voter, and only after the [Raft checks](#wait-for-raft-catch-up-between-voter-replacements) pass for the others.
+If another voter wins an election first, it keeps its leadership. The operator does not replace the old leader until
+Raft shows a different one. A single voter has no successor, so the operator replaces it without a step-down.
+
+If the reply gets lost or the controller restarts, the operator checks the leader again and repeats the request if
+necessary. `status.upgrade.lastStepDownTime` shows when it first asked the current voter.
+
+| Failure reason | Cause | Action |
+| --- | --- | --- |
+| `StepDownFailed` | OpenBao refused the request with 401 or 403 | Fix the [controller role or policy](../../configure/operator-authorization/#troubleshoot-authorization), then [retry](#recover-a-held-rolling-failure) |
+| `StepDownTimeout` | The voter still leads 60 seconds after the first request | Check Raft health and the controller logs, then [retry](#recover-a-held-rolling-failure) |
+
+In both cases the voter keeps running, and the operator does not release it.
 
 ## Recover a single voter after a correction
 

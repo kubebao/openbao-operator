@@ -6,9 +6,9 @@ aliases:
   - /docs/get-started/operator-authorization/
 verifiedBy:
   - internal/adapter/config/operator_policies.go
-  - internal/service/upgrade/raftops/actions.go
+  - internal/service/upgrade/rolling/step_down.go
   - internal/adapter/config/builder.go
-  - internal/adapter/config/testdata/render_self_init_backup_upgrade_policies.hcl
+  - internal/adapter/config/testdata/render_self_init_backup_policy.hcl
   - internal/service/backup
   - internal/service/restore
   - internal/service/upgrade
@@ -21,10 +21,9 @@ the actor's identity; these policies decide what that actor can do.
 
 | Policy | Actor | Required capabilities | Reason for separation |
 | --- | --- | --- | --- |
-| Controller | Controller Deployment | Health, step-down, Raft configuration, peer removal, and Autopilot | Routine reconciliation must not receive restore authority |
+| Controller | Controller Deployment | Health, step-down, Raft configuration, peer removal, and Autopilot | Routine reconciliation and rolling upgrades must not receive snapshot or restore authority |
 | Backup | Backup Job | Read `sys/storage/raft/snapshot` | Snapshot streaming is independent of storage credentials |
 | Restore | Restore Job | Update `sys/storage/raft/snapshot`; add `sys/storage/raft/snapshot-force` only for forced restores | Restore can replace the complete cluster state |
-| Rolling upgrade | Upgrade Job | Health, step-down, snapshot read, and Autopilot state | The executor can transfer leadership without changing Raft membership |
 
 {{< callout type="warning" title="Restore is destructive" >}}
 Both restore endpoints can replace data, policies, and keys across the cluster. The
@@ -60,34 +59,14 @@ ServiceAccount the correct identity for either operation. Self-init in 0.5.0 giv
 restore capabilities. A custom policy can omit the force capability when forced restore is not part of its recovery
 procedure.
 
-## Define the upgrade policy
+## Authorize rolling upgrades
 
-The built-in `openbao-operator-upgrade` policy grants the following capabilities to the upgrade Job.
-The controller uses its own policy to check Raft membership and catch-up.
+A rolling upgrade has no identity of its own. The controller checks Raft and transfers leadership with the
+[controller policy](../operator-authentication/#configure-a-manual-controller-role). The pre-upgrade snapshot uses the
+backup identity.
 
-{{< command label="configure" title="RollingUpdate policy" >}}
-path "sys/health" {
-  capabilities = ["read"]
-}
-
-path "sys/step-down" {
-  capabilities = ["sudo", "update"]
-}
-
-path "sys/storage/raft/snapshot" {
-  capabilities = ["read"]
-}
-
-path "sys/storage/raft/autopilot/state" {
-  capabilities = ["read"]
-}
-{{< /command >}}
-
-The upgrade executor authenticates with a projected JWT. It does not need permission to add, remove,
-promote, or demote Raft peers. After completing the
-[switch on a compatible operator](../../operate/upgrade-operator/#switch-to-rollingupdate-before-upgrading),
-review any custom upgrade policy and remove obsolete peer-management grants. Keep the controller's separate
-scale-down permissions.
+Releases before 0.8 transferred leadership in a Job with its own role and policy.
+[Remove that role and policy](../../operate/upgrade-operator/#remove-the-upgrade-executor) after you upgrade the operator.
 
 ## Maintain policies after bootstrap
 
@@ -119,6 +98,6 @@ the controller. Self-init does not update an existing policy.
 | Backup works but a normal restore returns 403 | Restore policy lacks update on `sys/storage/raft/snapshot` | Restore ServiceAccount, role, and policy binding |
 | Normal restore works but `force: true` returns 403 | Restore policy lacks update on `sys/storage/raft/snapshot-force` | Forced-restore policy and recovery procedure |
 | Controller has restore or broad upgrade powers | Job policies were merged into the controller | Remove the shortcut and restore separate roles |
-| Leader step-down returns 403 | The upgrade identity lacks step-down authority | Upgrade JWT role and `sudo` and `update` on `sys/step-down` |
+| Leader step-down returns 403 | The controller lacks step-down authority | Controller JWT role and `sudo` and `update` on `sys/step-down` |
 
 Return to [operator authentication](../operator-authentication/) when the failure occurs before a policy decision.

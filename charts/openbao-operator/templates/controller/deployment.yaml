@@ -100,10 +100,6 @@ spec:
             - name: OPERATOR_BACKUP_IMAGE
               value: {{ .Values.helperImages.backup | quote }}
             {{- end }}
-            {{- if and .Values.helperImages .Values.helperImages.upgrade }}
-            - name: OPERATOR_UPGRADE_IMAGE
-              value: {{ .Values.helperImages.upgrade | quote }}
-            {{- end }}
             - name: OPENBAO_JWT_AUDIENCE
               value: {{ .Values.serviceAccountToken.openBaoAudience | quote }}
             {{- if not .Values.admissionPolicies.enabled }}

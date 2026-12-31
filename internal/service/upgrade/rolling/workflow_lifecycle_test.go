@@ -12,7 +12,6 @@ import (
 	"github.com/go-logr/logr/funcr"
 	"github.com/stretchr/testify/require"
 	appsv1 "k8s.io/api/apps/v1"
-	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -229,14 +228,14 @@ func TestRollingRetryWaitRestoresFailedGauge(t *testing.T) {
 	require.Equal(t, before, lifecycleMetric(t, "openbao_upgrade_failure_total", cluster.Namespace))
 }
 
-func TestRollingExecutionCheckpointFailurePreventsExecutorEffects(t *testing.T) {
+func TestExecutionCheckpointFailurePreventsStepDown(t *testing.T) {
 	for _, failure := range []string{"none", "preparation-write", "preparation-pruned", lifecycleStatusWrite, "read-back", "identity-pruned"} {
 		t.Run(failure, func(t *testing.T) {
 			cluster, objects := rollingLifecycleObjects(false)
 			cluster.UID = "checkpoint-cluster"
 			cluster.Spec.Replicas = 3
 			cluster.Status.Initialized = true
-			cluster.Spec.Upgrade = &openbaov1alpha1.UpgradeConfig{Image: "executor:test", JWTAuthRole: "upgrade"}
+			cluster.Spec.Upgrade = &openbaov1alpha1.UpgradeConfig{}
 			sts := objects[0].(*appsv1.StatefulSet)
 			sts.Spec.Replicas = ptr.To(cluster.Spec.Replicas)
 			setStartPublication(cluster, sts)
@@ -256,7 +255,7 @@ func TestRollingExecutionCheckpointFailurePreventsExecutorEffects(t *testing.T) 
 			base := fake.NewClientBuilder().WithScheme(newSchemeWithRBAC()).
 				WithObjects(append(objects, cluster)...).WithStatusSubresource(&openbaov1alpha1.OpenBaoCluster{}).Build()
 			writeErr := errors.New("injected execution checkpoint failure")
-			applied, published, jobCreates := false, false, 0
+			applied, published := false, false
 			c := interceptor.NewClient(base, interceptor.Funcs{
 				SubResourcePatch: func(ctx context.Context, c client.Client, subresource string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
 					checkpoint, ok := obj.(*openbaov1alpha1.OpenBaoCluster)
@@ -283,23 +282,18 @@ func TestRollingExecutionCheckpointFailurePreventsExecutorEffects(t *testing.T) 
 					}
 					return err
 				},
-				Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
-					if _, ok := obj.(*batchv1.Job); ok {
-						jobCreates++
-						stored := &openbaov1alpha1.OpenBaoCluster{}
-						require.NoError(t, base.Get(ctx, client.ObjectKeyFromObject(cluster), stored))
-						require.NotEmpty(t, stored.Status.Upgrade.ExecutionID, "attempt checkpoint must precede executor creation")
-					}
-					return c.Create(ctx, obj, opts...)
-				},
 			})
+			leaders := &leaderStub{onRequest: func() {
+				stored := &openbaov1alpha1.OpenBaoCluster{}
+				require.NoError(t, base.Get(t.Context(), client.ObjectKeyFromObject(cluster), stored))
+				require.NotEmpty(t, stored.Status.Upgrade.ExecutionID, "attempt checkpoint must precede the step-down")
+			}}
 			m := newManagerWithClientFactory(c, newSchemeWithRBAC(), nil,
 				func(portopenbao.ClientConfig) (portopenbao.ClusterActions, error) {
 					return &openbaoapi.MockClusterActions{
 						IsHealthyFunc: func(context.Context) (bool, error) { return true, nil },
-						IsLeaderFunc:  func(context.Context) (bool, error) { return true, nil },
 					}, nil
-				}, nil).WithAdminOpsStatusMutator(testAdminOpsMutator(c)).WithVoterRolloutGuard(renderingRetryGuard{})
+				}, nil).WithAdminOpsStatusMutator(testAdminOpsMutator(c)).WithVoterRolloutGuard(renderingRetryGuard{}).WithLeaderRuntime(leaders)
 			next := publishedCandidate(t, sts)
 			publish := next.Publish
 			next.Publish = func(ctx context.Context, logger logr.Logger, live *openbaov1alpha1.OpenBaoCluster) (recon.Result, error) {
@@ -312,23 +306,23 @@ func TestRollingExecutionCheckpointFailurePreventsExecutorEffects(t *testing.T) 
 			switch failure {
 			case "none":
 				require.NoError(t, err)
-				require.Equal(t, 1, jobCreates)
+				require.Equal(t, 1, leaders.requests)
 			case "preparation-write", "preparation-pruned":
 				require.Error(t, err)
 				require.False(t, published)
-				require.Zero(t, jobCreates)
+				require.Zero(t, leaders.requests)
 				require.Nil(t, cluster.Status.Upgrade)
 				return
 			case "identity-pruned":
 				require.ErrorContains(t, err, "execution identity was not persisted")
-				require.Zero(t, jobCreates)
+				require.Zero(t, leaders.requests)
 				require.NotNil(t, cluster.Status.Upgrade.Failure, "the failure must hold subsequent reconciles")
 				_, err = m.Reconcile(t.Context(), logr.Discard(), cluster)
 				require.NoError(t, err)
-				require.Zero(t, jobCreates)
+				require.Zero(t, leaders.requests)
 			default:
 				require.ErrorIs(t, err, writeErr)
-				require.Zero(t, jobCreates)
+				require.Zero(t, leaders.requests)
 			}
 			require.True(t, published, "execution failures occur after preparation and publication")
 		})

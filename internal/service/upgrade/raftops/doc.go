@@ -1,2 +1,2 @@
-// Package raftops observes voter Pods and transfers leadership during rolling upgrades.
+// Package raftops observes voter Pods during rolling upgrades.
 package raftops

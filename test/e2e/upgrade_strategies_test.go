@@ -14,7 +14,6 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	appsv1 "k8s.io/api/apps/v1"
-	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -32,17 +31,14 @@ import (
 	"github.com/kubebao/openbao-operator/internal/service/upgrade"
 	"github.com/kubebao/openbao-operator/test/e2e/framework"
 	e2ehelpers "github.com/kubebao/openbao-operator/test/e2e/helpers"
-	"github.com/kubebao/openbao-operator/test/e2e/journey"
 	"github.com/kubebao/openbao-operator/test/utils"
 )
 
 // === Shared Helpers ===
 
 const (
-	upgradeActionAnnotationKey = "openbao.org/upgrade-action"
-	upgradeRunIDAnnotationKey  = "openbao.org/upgrade-run-id"
-	e2eAdminPolicyName         = "e2e-admin"
-	e2eAdminRoleName           = "e2e-admin"
+	e2eAdminPolicyName = "e2e-admin"
+	e2eAdminRoleName   = "e2e-admin"
 )
 
 func ptrTo[T any](v T) *T {
@@ -63,7 +59,7 @@ func dumpKubectlOutput(args ...string) {
 	_, _ = fmt.Fprintln(GinkgoWriter, output)
 }
 
-func dumpRollingUpgradeDiagnostics(ctx context.Context, admin client.Client, namespace, clusterName string) {
+func dumpRollingUpgradeDiagnostics(namespace, clusterName string) {
 	if namespace == "" || clusterName == "" {
 		return
 	}
@@ -77,37 +73,6 @@ func dumpRollingUpgradeDiagnostics(ctx context.Context, admin client.Client, nam
 
 	dumpKubectlOutput("logs", "deployment/openbao-operator-controller", "-n", operatorNamespace, "--tail=400")
 
-	if admin == nil || ctx == nil {
-		_, _ = fmt.Fprintln(GinkgoWriter, "Skipping step-down job diagnostics: client/context unavailable")
-		return
-	}
-
-	jobList := &batchv1.JobList{}
-	if err := admin.List(ctx, jobList,
-		client.InNamespace(namespace),
-		client.MatchingLabels{
-			constants.LabelOpenBaoCluster:   clusterName,
-			constants.LabelOpenBaoComponent: upgrade.ComponentUpgrade,
-		},
-	); err != nil {
-		_, _ = fmt.Fprintf(GinkgoWriter, "Failed to list upgrade jobs for diagnostics: %v\n", err)
-		return
-	}
-
-	for i := range jobList.Items {
-		job := &jobList.Items[i]
-		if job.Annotations == nil {
-			continue
-		}
-		if job.Annotations[upgradeActionAnnotationKey] != upgrade.ExecutorActionRollingStepDownLeader {
-			continue
-		}
-
-		_, _ = fmt.Fprintf(GinkgoWriter, "\n------ Step-down job diagnostics: %s ------\n", job.Name)
-		dumpKubectlOutput("describe", "job", job.Name, "-n", namespace)
-		dumpKubectlOutput("get", "pods", "-n", namespace, "-l", fmt.Sprintf("job-name=%s", job.Name), "-o", "wide")
-		dumpKubectlOutput("logs", fmt.Sprintf("job/%s", job.Name), "-n", namespace, "--all-containers=true")
-	}
 }
 
 func newThreeVoterUpgradeCluster(namespace, name, version string) *openbaov1alpha1.OpenBaoCluster {
@@ -136,87 +101,9 @@ func newThreeVoterUpgradeCluster(namespace, name, version string) *openbaov1alph
 				APIServerEndpointIPs: slices.Clone(apiServerEndpointIPs),
 				APIServerEgress:      framework.APIServerEgressForNetworkProfile(),
 			},
-			Upgrade:        &openbaov1alpha1.UpgradeConfig{Image: upgradeExecutorImage},
 			DeletionPolicy: openbaov1alpha1.DeletionPolicyDeleteAll,
 		},
 	}
-}
-
-func newStaleRollingStepDownJob(cluster *openbaov1alpha1.OpenBaoCluster, podName, image string) *batchv1.Job {
-	var backoffLimit int32
-	runID := upgrade.RollingStepDownRunID(cluster, podName)
-
-	return &batchv1.Job{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      upgrade.ExecutorJobName(cluster, runID),
-			Namespace: cluster.Namespace,
-			Annotations: map[string]string{
-				constants.AnnotationOpenBaoOwnerUID: string(cluster.UID),
-				upgradeActionAnnotationKey:          upgrade.ExecutorActionRollingStepDownLeader,
-				upgradeRunIDAnnotationKey:           runID,
-			},
-			Labels: map[string]string{
-				constants.LabelOpenBaoCluster:        cluster.Name,
-				constants.LabelOpenBaoComponent:      upgrade.ComponentUpgrade,
-				"e2e.openbao.org/stale-stepdown-job": "true",
-			},
-			OwnerReferences: []metav1.OwnerReference{
-				{
-					APIVersion:         openbaov1alpha1.GroupVersion.String(),
-					Kind:               "OpenBaoCluster",
-					Name:               cluster.Name,
-					UID:                cluster.UID,
-					Controller:         ptrTo(true),
-					BlockOwnerDeletion: ptrTo(true),
-				},
-			},
-		},
-		Spec: batchv1.JobSpec{
-			BackoffLimit: &backoffLimit,
-			Template: corev1.PodTemplateSpec{
-				Spec: corev1.PodSpec{
-					RestartPolicy: corev1.RestartPolicyNever,
-					SecurityContext: &corev1.PodSecurityContext{
-						RunAsNonRoot: ptrTo(true),
-						RunAsUser:    ptrTo(int64(100)),
-						RunAsGroup:   ptrTo(int64(1000)),
-						FSGroup:      ptrTo(int64(1000)),
-						SeccompProfile: &corev1.SeccompProfile{
-							Type: corev1.SeccompProfileTypeRuntimeDefault,
-						},
-					},
-					Containers: []corev1.Container{
-						{
-							Name:    "stale-stepdown",
-							Image:   image,
-							Command: []string{"/bin/sh", "-ec"},
-							Args:    []string{"echo stale-stepdown-job"},
-							SecurityContext: &corev1.SecurityContext{
-								AllowPrivilegeEscalation: ptrTo(false),
-								Capabilities: &corev1.Capabilities{
-									Drop: []corev1.Capability{"ALL"},
-								},
-								RunAsNonRoot: ptrTo(true),
-							},
-						},
-					},
-				},
-			},
-		},
-	}
-}
-
-func createRollingStepDownFixtureJob(ctx context.Context, admin client.Client, job *batchv1.Job) error {
-	cfg, err := ctrlconfig.GetConfig()
-	if err != nil {
-		return err
-	}
-	controllerUser := fmt.Sprintf("system:serviceaccount:%s:openbao-operator-controller", operatorNamespace)
-	controllerGroups := []string{
-		"system:serviceaccounts", "system:serviceaccounts:" + operatorNamespace, "system:authenticated",
-	}
-	return e2ehelpers.RunWithImpersonation(ctx, cfg, admin.Scheme(), controllerUser, controllerGroups,
-		func(controllerClient client.Client) error { return controllerClient.Create(ctx, job) })
 }
 
 // === Tests ===
@@ -358,7 +245,7 @@ var _ = Describe("Upgrade Strategies", Label("upgrade", "upgrades", "cluster", "
 			}
 
 			By("Collecting rolling upgrade diagnostics")
-			dumpRollingUpgradeDiagnostics(ctx, admin, tenantNamespace, upgradeCluster.Name)
+			dumpRollingUpgradeDiagnostics(tenantNamespace, upgradeCluster.Name)
 		})
 
 		It("performs rolling upgrade", Label(
@@ -624,41 +511,16 @@ var _ = Describe("Upgrade Strategies", Label("upgrade", "upgrades", "cluster", "
 				expectReaderPoolReady(g)
 			}, 20*time.Minute, 10*time.Second).Should(Succeed())
 
-			By("Verifying rolling step-down jobs are deterministic and successful")
-			jobs := &batchv1.JobList{}
-			Expect(admin.List(ctx, jobs,
-				client.InNamespace(tenantNamespace),
-				client.MatchingLabels{
-					constants.LabelOpenBaoCluster:   upgradeCluster.Name,
-					constants.LabelOpenBaoComponent: upgrade.ComponentUpgrade,
-				},
-			)).To(Succeed())
-
-			stepDownRunIDs := map[string]struct{}{}
-			for i := range jobs.Items {
-				job := &jobs.Items[i]
-				if job.Annotations == nil {
-					continue
-				}
-				if job.Annotations[upgradeActionAnnotationKey] != upgrade.ExecutorActionRollingStepDownLeader {
-					continue
-				}
-				Expect(journey.CheckJobOwner(job, upgradeCluster)).To(Succeed())
-
-				Expect(job.Status.Failed).To(Equal(int32(0)), "step-down job should not fail: %s", job.Name)
-				Expect(job.Status.Active).To(BeZero(), "step-down Job %s still has active Pods", job.Name)
-				Expect(job.Status.Terminating).To(Or(BeNil(), HaveValue(BeZero())), "step-down Job %s has terminating Pods", job.Name)
-				Expect(job.Status.Conditions).To(ContainElement(And(
-					HaveField("Type", batchv1.JobComplete), HaveField("Status", corev1.ConditionTrue),
-				)), "step-down Job %s has no completion condition", job.Name)
-
-				runID := job.Annotations[upgradeRunIDAnnotationKey]
-				Expect(runID).NotTo(BeEmpty(), "step-down job should carry run ID annotation")
-				_, duplicate := stepDownRunIDs[runID]
-				Expect(duplicate).To(BeFalse(), "step-down jobs should not duplicate run IDs")
-				stepDownRunIDs[runID] = struct{}{}
-			}
-			Expect(len(stepDownRunIDs)).To(BeNumerically("<=", int(upgradeCluster.Spec.Replicas)))
+			By("Verifying the controller stepped down the leader")
+			// Every voter is replaced, so at least one of them had to hand over.
+			metricsOutput, metricErr := framework.WaitForControllerMetricSubstrings(
+				operatorNamespace,
+				3*time.Minute,
+				"openbao_upgrade_stepdown_total{",
+				fmt.Sprintf(`namespace="%s"`, tenantNamespace),
+				fmt.Sprintf(`name="%s"`, upgradeCluster.Name),
+			)
+			Expect(metricErr).NotTo(HaveOccurred(), "Last metrics output:\n%s", metricsOutput)
 
 			By("Verifying secret persists after upgrade")
 			Eventually(func(g Gomega) {
@@ -670,7 +532,7 @@ var _ = Describe("Upgrade Strategies", Label("upgrade", "upgrades", "cluster", "
 			}, framework.DefaultLongWaitTimeout, 10*time.Second).Should(Succeed())
 
 			By("Verifying upgrade metrics reflect idle state")
-			metricsOutput, metricErr := framework.WaitForControllerMetricSubstrings(
+			metricsOutput, metricErr = framework.WaitForControllerMetricSubstrings(
 				operatorNamespace,
 				3*time.Minute,
 				"openbao_upgrade_in_progress{",
@@ -831,7 +693,6 @@ var _ = Describe("Upgrade Strategies", Label("upgrade", "upgrades", "cluster", "
 			recoveryCluster *openbaov1alpha1.OpenBaoCluster
 			initialVersion  string
 			targetVersion   string
-			initialImage    string
 			targetImage     string
 			brokenTarget    string
 			admin           client.Client
@@ -846,7 +707,6 @@ var _ = Describe("Upgrade Strategies", Label("upgrade", "upgrades", "cluster", "
 
 			initialVersion = envOrDefault("E2E_UPGRADE_FROM_VERSION", defaultUpgradeFromVersion)
 			targetVersion = envOrDefault("E2E_UPGRADE_TO_VERSION", defaultUpgradeToVersion)
-			initialImage = fmt.Sprintf("openbao/openbao:%s", initialVersion)
 			targetImage = fmt.Sprintf("openbao/openbao:%s", targetVersion)
 			brokenTarget = "openbao/openbao:retry-image-does-not-exist"
 
@@ -885,7 +745,7 @@ var _ = Describe("Upgrade Strategies", Label("upgrade", "upgrades", "cluster", "
 				return
 			}
 			By("Collecting rolling retry diagnostics")
-			dumpRollingUpgradeDiagnostics(ctx, admin, tenantNamespace, recoveryCluster.Name)
+			dumpRollingUpgradeDiagnostics(tenantNamespace, recoveryCluster.Name)
 		})
 
 		It("recovers a failed rolling upgrade after a retry request clears stale state", Label(
@@ -894,7 +754,6 @@ var _ = Describe("Upgrade Strategies", Label("upgrade", "upgrades", "cluster", "
 			"covers:lifecycle-job-owner-proof",
 			"covers:rolling-retry-rendered-target",
 		), func() {
-			var failedPartition int32
 
 			By("Triggering a rolling upgrade with a bad non-semver image tag")
 			Eventually(func(g Gomega) {
@@ -948,18 +807,11 @@ var _ = Describe("Upgrade Strategies", Label("upgrade", "upgrades", "cluster", "
 				g.Expect(updated.Status.Upgrade.Failure).NotTo(BeNil())
 				g.Expect(updated.Status.Upgrade.Failure.Reason).To(Equal(upgrade.ReasonPodNotReady))
 				g.Expect(updated.Status.Upgrade.CurrentPartition).To(BeNumerically(">", 0))
-				failedPartition = updated.Status.Upgrade.CurrentPartition
 			}, framework.DefaultLongWaitTimeout, framework.DefaultPollInterval).Should(Succeed())
 
-			By("Injecting a stale deterministic step-down job for the retry cleanup path")
-			targetPod := fmt.Sprintf("%s-%d", recoveryCluster.Name, failedPartition-1)
 			Expect(admin.Get(ctx, client.ObjectKeyFromObject(recoveryCluster), recoveryCluster)).To(Succeed())
 			failedExecutionID := recoveryCluster.Status.Upgrade.ExecutionID
 			Expect(failedExecutionID).NotTo(BeEmpty())
-			staleJob := newStaleRollingStepDownJob(recoveryCluster, targetPod, initialImage)
-			Expect(journey.CheckJobOwner(staleJob, recoveryCluster)).To(Succeed())
-			Expect(createRollingStepDownFixtureJob(ctx, admin, staleJob)).To(Succeed())
-			staleJobUID := staleJob.UID
 
 			By("Restoring the target image and requesting a rolling retry")
 			retryToken := time.Now().UTC().Format(time.RFC3339Nano)
@@ -979,7 +831,7 @@ var _ = Describe("Upgrade Strategies", Label("upgrade", "upgrades", "cluster", "
 			}, framework.DefaultWaitTimeout, framework.DefaultPollInterval).Should(Succeed())
 			Expect(tenantFW.TriggerReconcile(ctx, recoveryCluster.Name)).To(Succeed())
 
-			By("Verifying retry preparation clears failed status, records the handled request, and removes the stale step-down job")
+			By("Verifying retry preparation clears failed status and records the handled request")
 			Eventually(func(g Gomega) {
 				updated := &openbaov1alpha1.OpenBaoCluster{}
 				g.Expect(admin.Get(ctx, types.NamespacedName{Name: recoveryCluster.Name, Namespace: tenantNamespace}, updated)).To(Succeed())
@@ -997,14 +849,6 @@ var _ = Describe("Upgrade Strategies", Label("upgrade", "upgrades", "cluster", "
 				g.Expect(sts.Annotations[constants.AnnotationResolvedMainImage]).To(Equal(targetImage))
 				g.Expect(sts.Status.ObservedGeneration).To(BeNumerically(">=", sts.Generation))
 				g.Expect(sts.Spec.Template.Spec.Containers[0].Image).To(Equal(targetImage))
-
-				job := &batchv1.Job{}
-				err := admin.Get(ctx, types.NamespacedName{Name: staleJob.Name, Namespace: tenantNamespace}, job)
-				if err == nil {
-					g.Expect(job.UID).NotTo(Equal(staleJobUID), "stale step-down job should be deleted before any replacement job is observed")
-					return
-				}
-				g.Expect(client.IgnoreNotFound(err)).To(Succeed())
 			}, framework.DefaultLongWaitTimeout, framework.DefaultPollInterval).Should(Succeed())
 
 			By("Verifying the rolling upgrade resumes and completes successfully")

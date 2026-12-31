@@ -1,11 +1,8 @@
 package raftops
 
 import (
-	"context"
 	"fmt"
 	"time"
-
-	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
@@ -49,31 +46,4 @@ func NewClusterPodClient(
 		return nil, fmt.Errorf("failed to create OpenBao client for pod %s: %w", podName, err)
 	}
 	return apiClient, nil
-}
-
-// IsClusterPodLeader checks whether a specific cluster pod currently serves as leader.
-func IsClusterPodLeader(
-	ctx context.Context,
-	k8sClient client.Client,
-	clientFactory OpenBaoClientFactory,
-	cluster *openbaov1alpha1.OpenBaoCluster,
-	podName string,
-	opts ClusterPodClientOptions,
-) (bool, error) {
-	caCert, err := LoadClusterCACert(ctx, k8sClient, cluster)
-	if err != nil {
-		return false, fmt.Errorf("failed to load cluster trust bundle: %w", err)
-	}
-
-	apiClient, err := NewClusterPodClient(cluster, podName, caCert, clientFactory, opts)
-	if err != nil {
-		return false, err
-	}
-
-	isLeader, err := apiClient.IsLeader(ctx)
-	if err != nil {
-		return false, fmt.Errorf("failed to check leadership for pod %s: %w", podName, err)
-	}
-
-	return isLeader, nil
 }

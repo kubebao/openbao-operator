@@ -88,7 +88,7 @@ func TestPolicyReconciliationStatus(t *testing.T) {
 		writes       int
 	}{
 		{readDenied: true}, // Enabling before enrollment preserves existing operations.
-		{writes: 3},
+		{writes: 2},
 		{}, // A matching revision still reads live policies without rewriting them.
 		{readDenied: true},
 		{},

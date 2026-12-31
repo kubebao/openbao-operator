@@ -102,47 +102,29 @@ func (m *Manager) patchUpgradeStatus(
 	return nil
 }
 
-// A legacy cleanup request stays pending until the same write retires its
-// checkpoint. A changed target starts separately, and completion never restarts.
-func (m *Manager) clearRetiredUpgrade(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, retry string) error {
-	checkAttempt := retirementGuard(cluster, retry)
+// Forget a completed or withdrawn attempt only if it is still the recorded one.
+func (m *Manager) clearRetiredUpgrade(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster) error {
+	expected := cluster.Status.Upgrade.DeepCopy()
 	// Completion and cancellation bypass snapshot preparation. Retain the
 	// association before the queued upgrade can claim a generation-only Job.
 	if err := m.bindRecordedSnapshot(ctx, cluster); err != nil {
 		return err
 	}
 	if err := m.commitProgress(ctx, cluster, func(obj *openbaov1alpha1.OpenBaoCluster) error {
-		if err := checkAttempt(obj); err != nil {
-			return err
-		}
-		if retry != "" {
-			if err := upgrade.RecordRetry(cluster.Status.UpgradeRequests, &obj.Status, retry); err != nil {
-				return rollingAttemptChanged()
-			}
+		if expected == nil || !portworkload.CurrentRollingRequest(cluster, obj) ||
+			!equality.Semantic.DeepEqual(obj.Status.Upgrade, expected) ||
+			(expected.CompletedAt != nil && obj.Status.CurrentVersion != expected.TargetVersion) {
+			return rollingAttemptChanged()
 		}
 		core.ClearUpgrade(&obj.Status)
 		return nil
 	}); err != nil {
 		return fmt.Errorf("failed to clear retired rolling upgrade: %w", err)
 	}
-	if cluster.Status.Upgrade != nil || (retry != "" && !retryAcknowledged(cluster, retry)) {
+	if cluster.Status.Upgrade != nil {
 		return rollingAttemptChanged()
 	}
 	return nil
-}
-
-// The same attempt must still own the reservation before we retire its
-// last worker or forget its checkpoint. The lock can be acquired in between.
-func retirementGuard(cluster *openbaov1alpha1.OpenBaoCluster, retry string) func(*openbaov1alpha1.OpenBaoCluster) error {
-	expected := cluster.Status.Upgrade.DeepCopy()
-	return func(live *openbaov1alpha1.OpenBaoCluster) error {
-		if expected == nil || !portworkload.CurrentRollingRequest(cluster, live) ||
-			!equality.Semantic.DeepEqual(live.Status.Upgrade, expected) || legacyCleanupRetry(live) != retry ||
-			(expected.CompletedAt != nil && live.Status.CurrentVersion != expected.TargetVersion) {
-			return rollingAttemptChanged()
-		}
-		return nil
-	}
 }
 
 func rollingAttemptChanged() error {

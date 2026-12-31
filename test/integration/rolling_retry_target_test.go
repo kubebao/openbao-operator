@@ -21,7 +21,6 @@ import (
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	operatorerrors "github.com/kubebao/openbao-operator/internal/platform/errors"
 	"github.com/kubebao/openbao-operator/internal/port/adminops"
-	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade/rolling"
 	"github.com/kubebao/openbao-operator/internal/service/workload"
@@ -49,7 +48,7 @@ func TestRollingRetryRequiresObservedRenderedTarget(t *testing.T) {
 				Enabled: true, FailurePolicy: constants.ImageVerificationFailurePolicyBlock,
 			}
 			cluster.Spec.Upgrade = &openbaov1alpha1.UpgradeConfig{
-				JWTAuthRole: "upgrade", Requests: &openbaov1alpha1.UpgradeRequestConfig{Retry: "retry-now"},
+				Requests: &openbaov1alpha1.UpgradeRequestConfig{Retry: "retry-now"},
 			}
 			require.NoError(t, k8sClient.Create(ctx, cluster))
 			updateClusterStatus(t, cluster, func(status *openbaov1alpha1.OpenBaoClusterStatus) {
@@ -121,7 +120,7 @@ func TestRollingRetryRequiresObservedRenderedTarget(t *testing.T) {
 				}
 				require.NoError(t, k8sClient.Create(ctx, pod))
 			}
-			manager := rolling.NewManager(controller, k8sScheme, nil, portopenbao.ClientConfig{}, nil, "").
+			manager := rolling.NewManager(controller, k8sScheme, nil, nil).
 				WithAdminOpsStatusMutator(mutateStatus)
 			require.NoError(t, k8sClient.Get(ctx, client.ObjectKeyFromObject(cluster), cluster))
 			_, err := manager.Reconcile(ctx, logr.Discard(), cluster)
@@ -164,7 +163,7 @@ func TestScaleDownRetryPublication(t *testing.T) {
 			cluster.Spec.Version = scaleDownTargetVersion
 			cluster.Spec.Image = "openbao/openbao:" + cluster.Spec.Version
 			cluster.Spec.Upgrade = &openbaov1alpha1.UpgradeConfig{
-				JWTAuthRole: "upgrade", Requests: &openbaov1alpha1.UpgradeRequestConfig{Retry: "retry-now"},
+				Requests: &openbaov1alpha1.UpgradeRequestConfig{Retry: "retry-now"},
 			}
 			require.NoError(t, k8sClient.Update(ctx, cluster))
 			sts := f.reconcile(t)
@@ -188,7 +187,7 @@ func TestScaleDownRetryPublication(t *testing.T) {
 				t.Helper()
 				require.NoError(t, k8sClient.Get(ctx, key, cluster))
 				guard := workload.NewManager(f.operator, k8sScheme, "").WithRaftMembershipReader(f.raft)
-				manager := rolling.NewManager(f.operator, k8sScheme, nil, portopenbao.ClientConfig{}, nil, "").
+				manager := rolling.NewManager(f.operator, k8sScheme, nil, nil).
 					WithAdminOpsStatusMutator(mutate).WithVoterRolloutGuard(guard)
 				_, err := manager.Reconcile(ctx, logr.Discard(), cluster)
 				require.NoError(t, k8sClient.Get(ctx, key, sts))

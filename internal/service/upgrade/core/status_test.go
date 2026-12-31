@@ -128,7 +128,7 @@ func TestSetUpgradeProgressNilUpgrade(t *testing.T) {
 	}
 }
 
-func TestSetStepDownPerformed(t *testing.T) {
+func TestSetStepDownRequested(t *testing.T) {
 	t.Run("sets step down time", func(t *testing.T) {
 		status := &openbaov1alpha1.OpenBaoClusterStatus{
 			Upgrade: &openbaov1alpha1.UpgradeProgress{
@@ -137,7 +137,7 @@ func TestSetStepDownPerformed(t *testing.T) {
 			},
 		}
 
-		core.SetStepDownPerformed(status)
+		core.SetStepDownRequested(status)
 
 		if status.Upgrade.LastStepDownTime == nil {
 			t.Error("expected LastStepDownTime to be set")
@@ -146,7 +146,7 @@ func TestSetStepDownPerformed(t *testing.T) {
 
 	t.Run("nil upgrade does not panic", func(t *testing.T) {
 		status := &openbaov1alpha1.OpenBaoClusterStatus{}
-		core.SetStepDownPerformed(status)
+		core.SetStepDownRequested(status)
 	})
 }
 

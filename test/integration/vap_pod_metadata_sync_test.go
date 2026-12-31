@@ -44,7 +44,7 @@ func TestVAP_PodMetadataSync(t *testing.T) {
 	}, 5*time.Second, 50*time.Millisecond, "configured annotation update must become allowed")
 
 	for _, component := range []string{
-		"openbaocluster", "backup", "restore", "upgrade", "upgrade-snapshot",
+		"openbaocluster", "backup", "restore", "upgrade-snapshot",
 	} {
 		t.Run(component, func(t *testing.T) {
 			for _, test := range []struct {

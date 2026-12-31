@@ -93,8 +93,7 @@ spec:
           fileOptions:
             filePath: /var/log/openbao/audit.log
       # JWT authentication is automatically bootstrapped by spec.selfInit.oidc.enabled
-      # Backup and upgrade policies/roles are also automatically created when
-      # spec.backup.jwtAuthRole and spec.upgrade.jwtAuthRole are configured
+      # The backup policy and role are also created automatically when spec.backup is configured
       # You can still add additional configuration if needed
       # Create an admin policy with broad permissions
       - name: create-admin-policy
@@ -159,9 +158,8 @@ spec:
     retention:
       maxCount: 7
       maxAge: "168h" # 7 days
-  # Upgrade configuration with JWT Auth
+  # Upgrade configuration
   upgrade:
-    jwtAuthRole: upgrade
     # Take a snapshot before any version upgrade
     preUpgradeSnapshot: true
 ---

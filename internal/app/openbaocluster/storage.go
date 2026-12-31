@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/http"
 	"slices"
 	"time"
 
@@ -94,11 +93,6 @@ type StoragePodClient interface {
 	IsLeader(ctx context.Context) (bool, error)
 }
 
-// StorageLeaderRuntime prepares an authenticated step-down only for the current leader.
-type StorageLeaderRuntime interface {
-	PrepareVoterStepDown(context.Context, *openbaov1alpha1.OpenBaoCluster, string) (portopenbao.LeaderStepDown, error)
-}
-
 // StoragePodClientFactory constructs pod-targeted OpenBao API clients.
 type StoragePodClientFactory func(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, podName string) (StoragePodClient, error)
 
@@ -110,7 +104,7 @@ type StoragePodRuntime struct {
 // StorageResizeRestartDependencies provides dependencies for filesystem resize restarts.
 type StorageResizeRestartDependencies struct {
 	VoterGuard portworkload.VoterRestartGuard
-	Leaders    StorageLeaderRuntime
+	Leaders    portopenbao.LeaderRuntime
 	Resources  StorageResourceRuntime
 	Events     StorageEventRuntime
 	Pods       StoragePodRuntime
@@ -249,7 +243,7 @@ func (target *resizeRestartTarget) restartIfSafe(
 	if leader != nil {
 		logger.Info("Stepping down leader before filesystem resize restart", "pod", targetPod.Name)
 		if err := leader.StepDownLeader(ctx); err != nil {
-			if stepDownRedirected(err) {
+			if portopenbao.IsRedirect(err) {
 				// The selected Pod is now a standby. Recheck the voters next pass.
 				return recon.Result{RequeueAfter: storageRequeueShort}, nil
 			}
@@ -281,11 +275,6 @@ func (target *resizeRestartTarget) restartIfSafe(
 	return recon.Result{RequeueAfter: storageRequeueShort}, nil
 }
 
-func stepDownRedirected(err error) bool {
-	code, ok := portopenbao.StatusCode(err)
-	return ok && code >= http.StatusMultipleChoices && code < http.StatusBadRequest
-}
-
 // Authenticate before checking readiness so a slow login cannot invalidate
 // the final voter observation. Preparing the client does not transfer leadership.
 func (target *resizeRestartTarget) prepareVoterRestart(
@@ -309,7 +298,7 @@ func (target *resizeRestartTarget) prepareVoterRestart(
 		}
 		var err error
 		leader, err = deps.Leaders.PrepareVoterStepDown(ctx, cluster, target.pod.Name)
-		if stepDownRedirected(err) {
+		if portopenbao.IsRedirect(err) {
 			return nil, fmt.Errorf("%w: %s redirected step-down preparation", portworkload.ErrVoterRolloutWaiting, target.pod.Name)
 		}
 		if err != nil {

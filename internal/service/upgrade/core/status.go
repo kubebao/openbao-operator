@@ -30,9 +30,9 @@ func SetUpgradeProgress(status *openbaov1alpha1.OpenBaoClusterStatus, partition 
 	status.Upgrade.CompletedPods = append(status.Upgrade.CompletedPods, completedPod)
 }
 
-// SetStepDownPerformed records that a leader step-down was performed.
-func SetStepDownPerformed(status *openbaov1alpha1.OpenBaoClusterStatus) {
-	if status.Upgrade == nil {
+// SetStepDownRequested records the first step-down request for the voter being replaced.
+func SetStepDownRequested(status *openbaov1alpha1.OpenBaoClusterStatus) {
+	if status.Upgrade == nil || status.Upgrade.LastStepDownTime != nil {
 		return
 	}
 

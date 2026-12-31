@@ -26,7 +26,7 @@ initialize "operator-bootstrap" {
     operation = "update"
     path      = "sys/policies/acl/openbao-operator-policy-approval"
     data {
-      policy = "path \"sys/policies/acl/openbao-operator\" {\n  capabilities = [\"read\", \"update\"]\n  allowed_parameters = {\n    policy = [\"path \\\"sys/health\\\" { capabilities = [\\\"read\\\"] }\\npath \\\"sys/step-down\\\" { capabilities = [\\\"sudo\\\", \\\"update\\\"] }\\npath \\\"sys/storage/raft/configuration\\\" { capabilities = [\\\"read\\\"] }\\npath \\\"sys/storage/raft/remove-peer\\\" { capabilities = [\\\"update\\\"] }\\npath \\\"sys/storage/raft/autopilot/configuration\\\" { capabilities = [\\\"read\\\", \\\"update\\\"] }\\npath \\\"sys/storage/raft/autopilot/state\\\" { capabilities = [\\\"read\\\"] }\"]\n  }\n}\npath \"sys/policies/acl/openbao-operator-upgrade\" {\n  capabilities = [\"read\", \"update\"]\n  allowed_parameters = {\n    policy = [\"path \\\"sys/health\\\" { capabilities = [\\\"read\\\"] }\\npath \\\"sys/step-down\\\" { capabilities = [\\\"sudo\\\", \\\"update\\\"] }\\npath \\\"sys/storage/raft/snapshot\\\" { capabilities = [\\\"read\\\"] }\\npath \\\"sys/storage/raft/autopilot/state\\\" { capabilities = [\\\"read\\\"] }\"]\n  }\n}\npath \"sys/policies/acl/openbao-operator-restore\" {\n  capabilities = [\"read\", \"update\"]\n  allowed_parameters = {\n    policy = [\"path \\\"sys/storage/raft/snapshot\\\" { capabilities = [\\\"update\\\"] }\\npath \\\"sys/storage/raft/snapshot-force\\\" { capabilities = [\\\"update\\\"] }\"]\n  }\n}\npath \"sys/policies/acl/openbao-operator-backup\" {\n  capabilities = [\"read\", \"update\"]\n  allowed_parameters = {\n    policy = [\"path \\\"sys/storage/raft/snapshot\\\" { capabilities = [\\\"read\\\"] }\"]\n  }\n}\n"
+      policy = "path \"sys/policies/acl/openbao-operator\" {\n  capabilities = [\"read\", \"update\"]\n  allowed_parameters = {\n    policy = [\"path \\\"sys/health\\\" { capabilities = [\\\"read\\\"] }\\npath \\\"sys/step-down\\\" { capabilities = [\\\"sudo\\\", \\\"update\\\"] }\\npath \\\"sys/storage/raft/configuration\\\" { capabilities = [\\\"read\\\"] }\\npath \\\"sys/storage/raft/remove-peer\\\" { capabilities = [\\\"update\\\"] }\\npath \\\"sys/storage/raft/autopilot/configuration\\\" { capabilities = [\\\"read\\\", \\\"update\\\"] }\\npath \\\"sys/storage/raft/autopilot/state\\\" { capabilities = [\\\"read\\\"] }\"]\n  }\n}\npath \"sys/policies/acl/openbao-operator-restore\" {\n  capabilities = [\"read\", \"update\"]\n  allowed_parameters = {\n    policy = [\"path \\\"sys/storage/raft/snapshot\\\" { capabilities = [\\\"update\\\"] }\\npath \\\"sys/storage/raft/snapshot-force\\\" { capabilities = [\\\"update\\\"] }\"]\n  }\n}\npath \"sys/policies/acl/openbao-operator-backup\" {\n  capabilities = [\"read\", \"update\"]\n  allowed_parameters = {\n    policy = [\"path \\\"sys/storage/raft/snapshot\\\" { capabilities = [\\\"read\\\"] }\"]\n  }\n}\n"
     }
   }
   request "create-operator-role" {
@@ -65,32 +65,6 @@ initialize "operator-bootstrap" {
       bound_subject           = "system:serviceaccount:tenant:bao-backup-serviceaccount"
       token_policies          = ["openbao-operator-backup"]
       policies                = ["openbao-operator-backup"]
-      ttl                     = "1h"
-      token_ttl               = "1h"
-      token_max_ttl           = "1h"
-      token_no_default_policy = true
-      clock_skew_leeway       = "30s"
-      expiration_leeway       = "30s"
-      not_before_leeway       = "30s"
-    }
-  }
-  request "create-upgrade-policy" {
-    operation = "update"
-    path      = "sys/policies/acl/openbao-operator-upgrade"
-    data {
-      policy = "path \"sys/health\" { capabilities = [\"read\"] }\npath \"sys/step-down\" { capabilities = [\"sudo\", \"update\"] }\npath \"sys/storage/raft/snapshot\" { capabilities = [\"read\"] }\npath \"sys/storage/raft/autopilot/state\" { capabilities = [\"read\"] }"
-    }
-  }
-  request "create-upgrade-jwt-role" {
-    operation = "update"
-    path      = "auth/jwt-operator/role/openbao-operator-upgrade"
-    data {
-      role_type               = "jwt"
-      user_claim              = "sub"
-      bound_audiences         = ["legacy-audience"]
-      bound_subject           = "system:serviceaccount:tenant:bao-upgrade-serviceaccount"
-      token_policies          = ["openbao-operator-upgrade"]
-      policies                = ["openbao-operator-upgrade"]
       ttl                     = "1h"
       token_ttl               = "1h"
       token_max_ttl           = "1h"

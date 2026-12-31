@@ -26,13 +26,6 @@ path "sys/storage/raft/remove-peer" { capabilities = ["update"] }
 path "sys/storage/raft/autopilot/configuration" { capabilities = ["read", "update"] }
 path "sys/storage/raft/autopilot/state" { capabilities = ["read"] }`,
 	}
-	wantUpgradePolicy = OperatorPolicy{
-		Name: "openbao-operator-upgrade",
-		Policy: `path "sys/health" { capabilities = ["read"] }
-path "sys/step-down" { capabilities = ["sudo", "update"] }
-path "sys/storage/raft/snapshot" { capabilities = ["read"] }
-path "sys/storage/raft/autopilot/state" { capabilities = ["read"] }`,
-	}
 	wantRestorePolicy = OperatorPolicy{
 		Name: "openbao-operator-restore",
 		Policy: `path "sys/storage/raft/snapshot" { capabilities = ["update"] }
@@ -47,14 +40,12 @@ path "sys/storage/raft/snapshot-force" { capabilities = ["update"] }`,
 func TestJWTPolicyCapabilityContracts(t *testing.T) {
 	cluster := &openbaov1alpha1.OpenBaoCluster{}
 	cluster.Spec.Backup = &openbaov1alpha1.BackupSchedule{JWTAuthRole: "custom-backup-role"}
-	cluster.Spec.Upgrade = &openbaov1alpha1.UpgradeConfig{JWTAuthRole: "custom-upgrade-role"}
 	cluster.Spec.Restore = &openbaov1alpha1.RestoreConfig{JWTAuthRole: "custom-restore-role"}
 	want := []struct {
 		name   string
 		policy OperatorPolicy
 	}{
 		{"controller maintenance policy", wantControllerPolicy},
-		{"rolling upgrade policy", wantUpgradePolicy},
 		{"restore policy", wantRestorePolicy},
 		{"backup policy", wantBackupPolicy},
 	}
@@ -67,18 +58,18 @@ func TestJWTPolicyCapabilityContracts(t *testing.T) {
 	}
 
 	cluster.Spec.Backup = nil
-	require.Equal(t, []OperatorPolicy{wantControllerPolicy, wantUpgradePolicy, wantRestorePolicy}, OperatorPolicies(cluster))
+	require.Equal(t, []OperatorPolicy{wantControllerPolicy, wantRestorePolicy}, OperatorPolicies(cluster))
 }
 
 func TestOperatorPolicyApproval(t *testing.T) {
 	for _, strategy := range []openbaov1alpha1.UpdateStrategyType{"RollingUpdate", "BlueGreen"} {
 		t.Run(string(strategy), func(t *testing.T) {
 			cluster := &openbaov1alpha1.OpenBaoCluster{}
-			cluster.Spec.Upgrade = &openbaov1alpha1.UpgradeConfig{Strategy: strategy, JWTAuthRole: "custom-upgrade-role"}
+			cluster.Spec.Upgrade = &openbaov1alpha1.UpgradeConfig{Strategy: strategy}
 			cluster.Spec.Backup = &openbaov1alpha1.BackupSchedule{JWTAuthRole: "custom-backup-role"}
 			cluster.Spec.Restore = &openbaov1alpha1.RestoreConfig{JWTAuthRole: "custom-restore-role"}
 			requirePolicyApproval(t, OperatorPolicyApproval(cluster), []OperatorPolicy{
-				wantControllerPolicy, wantUpgradePolicy, wantRestorePolicy, wantBackupPolicy,
+				wantControllerPolicy, wantRestorePolicy, wantBackupPolicy,
 			})
 		})
 	}
@@ -107,16 +98,13 @@ func requirePolicyApproval(t *testing.T, rendered string, want []OperatorPolicy)
 		require.Equal(t, []string{"read", "update"}, rule.Capabilities)
 		require.Empty(t, rule.Required, "parameterless policy reads must be allowed")
 		require.Equal(t, map[string][]string{"policy": {policy.Policy}}, rule.Allowed, rule.Name)
-		if policy.Name == "openbao-operator-upgrade" {
-			require.NotContains(t, rule.Allowed["policy"][0], "sys/storage/raft/remove-peer")
-		}
 	}
 }
 
 func TestRetiredStrategyCannotExpandApproval(t *testing.T) {
 	cluster := &openbaov1alpha1.OpenBaoCluster{}
 	rolling := OperatorPolicyApproval(cluster)
-	requirePolicyApproval(t, rolling, []OperatorPolicy{wantControllerPolicy, wantUpgradePolicy, wantRestorePolicy})
+	requirePolicyApproval(t, rolling, []OperatorPolicy{wantControllerPolicy, wantRestorePolicy})
 	cluster.Spec.Upgrade = &openbaov1alpha1.UpgradeConfig{Strategy: openbaov1alpha1.UpdateStrategyBlueGreen}
 	require.Equal(t, rolling, OperatorPolicyApproval(cluster))
 	require.NotContains(t, rolling, "sys/policies/acl/openbao-operator-backup")
@@ -141,8 +129,6 @@ func TestPolicyApprovalBootstrapIsOptIn(t *testing.T) {
 		{"create-backup-jwt-role", "auth/jwt-operator/role/openbao-operator-backup", []string{"openbao-operator-backup"}},
 	}
 	jobs := []bootstrapRequest{
-		{"create-upgrade-policy", "sys/policies/acl/openbao-operator-upgrade", nil},
-		{"create-upgrade-jwt-role", "auth/jwt-operator/role/openbao-operator-upgrade", []string{"openbao-operator-upgrade"}},
 		{"create-restore-policy", "sys/policies/acl/openbao-operator-restore", nil},
 		{"create-restore-jwt-role", "auth/jwt-operator/role/openbao-operator-restore", []string{"openbao-operator-restore"}},
 	}
@@ -175,17 +161,16 @@ func TestPolicyApprovalBootstrapIsOptIn(t *testing.T) {
 		cluster := &openbaov1alpha1.OpenBaoCluster{}
 		cluster.Spec.ReconcilePolicies = true
 		cluster.Spec.Backup = &openbaov1alpha1.BackupSchedule{TokenSecretRef: &corev1.LocalObjectReference{Name: "backup-token"}}
-		cluster.Spec.Upgrade = &openbaov1alpha1.UpgradeConfig{JWTAuthRole: "  alternate-upgrader  "}
-		cluster.Spec.Restore = &openbaov1alpha1.RestoreConfig{JWTAuthRole: "  "}
+		cluster.Spec.Restore = &openbaov1alpha1.RestoreConfig{JWTAuthRole: "  alternate-restorer  "}
 		// With defaults disabled only the named role is provisioned. The
-		// approval still covers all four built-in policies.
-		upgrade := []bootstrapRequest{
-			{"create-upgrade-policy", "sys/policies/acl/openbao-operator-upgrade", nil},
-			{"create-upgrade-jwt-role", "auth/jwt-operator/role/alternate-upgrader", []string{"openbao-operator-upgrade"}},
+		// approval still covers all three built-in policies.
+		restore := []bootstrapRequest{
+			{"create-restore-policy", "sys/policies/acl/openbao-operator-restore", nil},
+			{"create-restore-jwt-role", "auth/jwt-operator/role/alternate-restorer", []string{"openbao-operator-restore"}},
 		}
 		block := buildSelfInitBootstrapInitializeBlock(cluster, config)
-		requireBootstrapRequests(t, block, slices.Concat(start, on, upgrade), true)
-		require.Equal(t, []OperatorPolicy{wantControllerPolicy, wantUpgradePolicy, wantRestorePolicy, wantBackupPolicy}, OperatorPolicies(cluster))
+		requireBootstrapRequests(t, block, slices.Concat(start, on, restore), true)
+		require.Equal(t, []OperatorPolicy{wantControllerPolicy, wantRestorePolicy, wantBackupPolicy}, OperatorPolicies(cluster))
 	})
 }
 
@@ -222,14 +207,13 @@ func requireBootstrapRequests(t *testing.T, block *hclwrite.Block, want []bootst
 	}
 	require.Equal(t, 1, operatorRoles, "create-operator-role request count")
 	require.Len(t, bootstrap.Requests, len(want))
-	approved := []OperatorPolicy{wantControllerPolicy, wantUpgradePolicy, wantRestorePolicy}
+	approved := []OperatorPolicy{wantControllerPolicy, wantRestorePolicy}
 	if withBackup {
 		approved = append(approved, wantBackupPolicy)
 	}
 	fixed := map[string]string{
 		"create-operator-policy": wantControllerPolicy.Policy,
 		"create-backup-policy":   wantBackupPolicy.Policy,
-		"create-upgrade-policy":  wantUpgradePolicy.Policy,
 		"create-restore-policy":  wantRestorePolicy.Policy,
 	}
 	for i, req := range bootstrap.Requests {

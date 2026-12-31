@@ -156,10 +156,6 @@ type UpgradeRequestConfig struct {
 	// For a failed snapshot, correct the cause and set a new value. The operator
 	// keeps the original upgrade target and reserves a new snapshot Job.
 	//
-	// For an older rolling attempt without an execution ID, a new value also permits
-	// deletion of a matching step-down Job without checking its creation time.
-	// During a target change or completion, the request only authorizes cleanup.
-	//
 	// Use a non-empty value that differs from status.upgradeRequests.lastHandledRetry,
 	// such as an RFC3339 timestamp.
 	// +kubebuilder:validation:MinLength=1
@@ -177,17 +173,6 @@ type UpgradeRequestConfig struct {
 
 // UpgradeConfig defines configuration for upgrade operations.
 type UpgradeConfig struct {
-	// Image is the container image to use for upgrade operations.
-	//
-	// The step-down Job uses this image to transfer leadership before a voter
-	// restart. It authenticates to OpenBao with a projected ServiceAccount token.
-	//
-	// If not specified, OPERATOR_UPGRADE_IMAGE can supply a complete image reference, including a digest.
-	// Otherwise, defaults to "<repo>:X.Y.Z" where <repo> is derived from OPERATOR_UPGRADE_IMAGE_REPOSITORY
-	// (default: "ghcr.io/kubebao/openbao-upgrade") and the tag matches OPERATOR_VERSION.
-	// +optional
-	Image string `json:"image,omitempty"`
-
 	// PreUpgradeSnapshot, when true, triggers a backup before any upgrade.
 	// When enabled, the upgrade manager will create a backup using the backup
 	// configuration (spec.backup.target, spec.backup.image, etc.) and
@@ -200,22 +185,6 @@ type UpgradeConfig struct {
 	// authentication (jwtAuthRole or tokenSecretRef).
 	// +optional
 	PreUpgradeSnapshot bool `json:"preUpgradeSnapshot,omitempty"`
-	// JWTAuthRole is the name of the JWT Auth role configured in OpenBao
-	// for upgrade executor Jobs. The executor authenticates with a projected
-	// ServiceAccount token from <cluster-name>-upgrade-serviceaccount.
-	//
-	// Bind the role to the operator-managed upgrade ServiceAccount. Grant read
-	// access to sys/health and sys/storage/raft/autopilot/state and the sudo and
-	// update capabilities on sys/step-down.
-	//
-	// If OIDC is enabled during initial SelfInit bootstrap and this field is
-	// empty, a default role named "openbao-operator-upgrade" will be created.
-	// For already-initialized clusters, configure this role explicitly or keep
-	// the default role created during initial bootstrap.
-	//
-	// This is the supported authentication mechanism for built-in upgrade orchestration.
-	// +optional
-	JWTAuthRole string `json:"jwtAuthRole,omitempty"`
 	// Strategy must be RollingUpdate. Existing BlueGreen installations must
 	// switch on a compatible operator before upgrading.
 	// +kubebuilder:default="RollingUpdate"

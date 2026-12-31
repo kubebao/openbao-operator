@@ -23,7 +23,6 @@ import (
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	operatorerrors "github.com/kubebao/openbao-operator/internal/platform/errors"
-	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade"
 )
 
@@ -130,7 +129,6 @@ func TestPrepareFailedUpgradeRetry_EmitsRetryEvents(t *testing.T) {
 
 	targetPod := fmt.Sprintf("%s-%d", cluster.Name, cluster.Status.Upgrade.CurrentPartition-1)
 	cluster.Status.OperationLock = heldUpgradeLock()
-	staleJob := runningStepDown(cluster, targetPod)
 	sts := &appsv1.StatefulSet{
 		ObjectMeta: metav1.ObjectMeta{
 			Annotations: map[string]string{
@@ -155,12 +153,12 @@ func TestPrepareFailedUpgradeRetry_EmitsRetryEvents(t *testing.T) {
 		},
 	}
 	staleTargetPod := retryPodForResetTest(cluster.Namespace, targetPod, "rev-bad", "openbao/openbao:2.4.0", false)
-	adoptRetryResetObjects(cluster, sts, staleJob)
+	adoptRetryResetObjects(cluster, sts)
 	voters := retryPool(cluster, sts, staleTargetPod)
 	recorder := events.NewFakeRecorder(10)
 	k8sClient := fake.NewClientBuilder().
 		WithScheme(scheme).
-		WithObjects(withoutUpgradeStatus(cluster), staleJob, sts).WithObjects(voters...).
+		WithObjects(withoutUpgradeStatus(cluster), sts).WithObjects(voters...).
 		WithStatusSubresource(&openbaov1alpha1.OpenBaoCluster{}).
 		WithReturnManagedFields().
 		Build()
@@ -232,9 +230,7 @@ func TestHandlePreUpgradeSnapshot_EmitsSnapshotEvents(t *testing.T) {
 			k8sClient,
 			scheme,
 			snapshotBackups(k8sClient),
-			portopenbao.ClientConfig{},
 			security.NewImageVerifier(logr.Discard(), k8sClient, nil),
-			"",
 			recorder,
 		)
 
@@ -312,9 +308,7 @@ func TestHandlePreUpgradeSnapshot_EmitsSnapshotEvents(t *testing.T) {
 			k8sClient,
 			scheme,
 			snapshotBackups(k8sClient),
-			portopenbao.ClientConfig{},
 			security.NewImageVerifier(logr.Discard(), k8sClient, nil),
-			"",
 			recorder,
 		)
 

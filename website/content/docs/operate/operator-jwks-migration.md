@@ -18,7 +18,7 @@ mount in place so the operator and its Jobs keep using the same login path and r
 
 ## Prepare the change
 
-1. Migrate one cluster at a time. Finish active backup, restore, and upgrade Jobs before the cutover. Establish
+1. Migrate one cluster at a time. Finish active backup and restore Jobs and rolling upgrades before the cutover. Establish
    an OpenBao administrator session through a login path independent of `jwt-operator`. The session needs access to
    the live mount configuration and to enable, configure, and disable a temporary JWT mount. If another tool
    manages the mount, coordinate its writes so it does not overwrite the cutover.

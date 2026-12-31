@@ -224,7 +224,7 @@ kubectl get jobs --all-namespaces -l app.kubernetes.io/managed-by=openbao-operat
   which requests ran.
 - **Image overrides:** Decide whether each override suits the target release. Include the images for restore tests and
   restore targets. Also check the
-  `OPERATOR_INIT_IMAGE`, `OPERATOR_BACKUP_IMAGE`, and `OPERATOR_UPGRADE_IMAGE` settings, and their `_REPOSITORY`
+  `OPERATOR_INIT_IMAGE` and `OPERATOR_BACKUP_IMAGE` settings, and their `_REPOSITORY`
   variants, on the operator Deployments. `ENV-FROM` in the Deployment commands can
   [supply missing settings](#find-settings-from-other-sources). The script reports those as unknown.
 - **External TLS:** For `External`, check the keys, serving chain, and expiry in `<cluster>-tls-ca` and
@@ -295,7 +295,7 @@ kubectl get statefulsets --all-namespaces -l app.kubernetes.io/managed-by=openba
 ## Change settings that 0.8 rejects
 
 Release 0.8 rejects settings that 0.7 accepted. The [live check](../upgrade-operator/#check-the-live-installation) names
-each affected cluster and setting. The assessment script checks only the PKCS#11 `PATH` variable. Change these settings
+each affected cluster and setting. The assessment script checks only the PKCS#11 `PATH` variable and the upgrade executor fields. Change these settings
 with the 0.7 operator, before the upgrade. If you skip this, OpenBao keeps running after the upgrade, but the operator
 reports `Degraded=True` and stops applying changes to the cluster.
 
@@ -311,6 +311,9 @@ reports `Degraded=True` and stops applying changes to the cluster.
 `source.allowUnverifiedSnapshot: true`. Update your restore manifests and tools, and record the
 [digest of each snapshot](../restore/#find-the-snapshot-digest). A request that already finished is not affected. The
 operator marks a request without a digest that has not started as `Failed`. `check-upgrade` does not list restore requests.
+
+0.8 removes the upgrade executor and its fields. The check refuses clusters that still set them.
+[Remove these settings](../upgrade-operator/#remove-the-upgrade-executor) and finish any OpenBao upgrade first.
 
 ## Compare a manifest installation
 

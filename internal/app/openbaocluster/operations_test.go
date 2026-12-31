@@ -189,7 +189,7 @@ func TestPolicyGateBeforeNewOperations(t *testing.T) {
 	cluster := &api.OpenBaoCluster{}
 	cluster.Spec.ReconcilePolicies = true
 	cluster.Spec.SelfInit = &api.SelfInitConfig{Enabled: true, OIDC: &api.SelfInitOIDCConfig{Enabled: true}}
-	op := scheduledOperation{policy: portauth.PolicyNameUpgrade}
+	op := scheduledOperation{policy: portauth.PolicyNameOperator}
 	err := op.checkPolicy(cluster)
 	require.NoError(t, err, "incomplete enrollment must preserve existing operation behavior")
 	cluster.Status.Workload = &api.WorkloadControllerStatus{
@@ -200,7 +200,7 @@ func TestPolicyGateBeforeNewOperations(t *testing.T) {
 	}
 	err = op.checkPolicy(cluster)
 	require.NoError(t, err)
-	cluster.Status.Workload.PolicyReconciliation.Revisions[portauth.PolicyNameUpgrade] = ""
+	cluster.Status.Workload.PolicyReconciliation.Revisions[portauth.PolicyNameOperator] = ""
 	cluster.Status.OperationLock = &api.OperationLockStatus{Operation: api.ClusterOperationUpgrade}
 	err = op.checkPolicy(cluster)
 	require.NoError(t, err, "running operations must observe completion and release their lock")
@@ -212,7 +212,7 @@ func TestPolicyGateBeforeNewOperations(t *testing.T) {
 }
 
 func TestUnapprovedUpgradeDoesNotBlockBackup(t *testing.T) {
-	for _, blocked := range []string{portauth.PolicyNameUpgrade, portauth.PolicyNameBackup} {
+	for _, blocked := range []string{portauth.PolicyNameOperator, portauth.PolicyNameBackup} {
 		t.Run(blocked, func(t *testing.T) {
 			cluster := &api.OpenBaoCluster{}
 			cluster.Spec.ReconcilePolicies = true
@@ -227,7 +227,7 @@ func TestUnapprovedUpgradeDoesNotBlockBackup(t *testing.T) {
 			}
 			cluster.Status.Workload.PolicyReconciliation.Revisions[blocked] = ""
 			var calls []string
-			app := Operations{Upgrade: trackOperation(&calls, portauth.PolicyNameUpgrade, 0), Backup: trackOperation(&calls, portauth.PolicyNameBackup, 0), Mutate: saveDiagnostic}
+			app := Operations{Upgrade: trackOperation(&calls, portauth.PolicyNameOperator, 0), Backup: trackOperation(&calls, portauth.PolicyNameBackup, 0), Mutate: saveDiagnostic}
 			result, err := app.Reconcile(t.Context(), logr.Discard(), cluster, DefaultWorkloadResultPolicy(), nil)
 			require.NoError(t, err)
 			require.Len(t, calls, 1)

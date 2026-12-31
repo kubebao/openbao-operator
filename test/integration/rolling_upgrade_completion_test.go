@@ -16,7 +16,6 @@ import (
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	"github.com/kubebao/openbao-operator/internal/platform/statusapply"
 	"github.com/kubebao/openbao-operator/internal/port/adminops"
-	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade/rolling"
 )
 
@@ -50,7 +49,7 @@ func TestRollingCompletionHandoffAfterManagerRestart(t *testing.T) {
 	expected := cluster.Status.Upgrade.DeepCopy()
 	require.NotNil(t, expected.CompletedAt)
 
-	manager := rolling.NewManager(operator, k8sScheme, nil, portopenbao.ClientConfig{}, nil, "").
+	manager := rolling.NewManager(operator, k8sScheme, nil, nil).
 		WithAdminOpsStatusMutator(mutateStatus)
 	require.NoError(t, operator.Get(ctx, key, cluster))
 	result, err := manager.Reconcile(ctx, logger, cluster)

@@ -1489,10 +1489,10 @@ func TestEnvFromPrefix(t *testing.T) {
 		return "[unknown] images" + subject + "envFrom can supply these helper image settings: " + settings +
 			". Check its sources."
 	}
-	images := image("OPERATOR_INIT_IMAGE, OPERATOR_BACKUP_IMAGE, OPERATOR_UPGRADE_IMAGE, " +
-		"OPERATOR_INIT_IMAGE_REPOSITORY, OPERATOR_BACKUP_IMAGE_REPOSITORY, OPERATOR_UPGRADE_IMAGE_REPOSITORY")
+	images := image("OPERATOR_INIT_IMAGE, OPERATOR_BACKUP_IMAGE, " +
+		"OPERATOR_INIT_IMAGE_REPOSITORY, OPERATOR_BACKUP_IMAGE_REPOSITORY")
 	empty := object{name: "", account: "", unsafeAdmission: ""}
-	for _, setting := range []string{"INIT", "BACKUP", "UPGRADE"} {
+	for _, setting := range []string{"INIT", "BACKUP"} {
 		empty["OPERATOR_"+setting+"_IMAGE"], empty["OPERATOR_"+setting+"_IMAGE_REPOSITORY"] = "", ""
 	}
 	own := object{account: "openbao-operator-controller"}
@@ -1885,11 +1885,20 @@ func TestImageOverrides(t *testing.T) {
 		path := strings.Split(field, ".")
 		within(o, path[:len(path)-1]...)[path[len(path)-1]] = "registry.example/" + canary
 	}
-	for _, field := range []string{"spec.image", "spec.initContainer.image", "spec.backup.image", "spec.upgrade.image",
+	for _, field := range []string{"spec.image", "spec.initContainer.image", "spec.backup.image",
 		"spec.backup.restoreTest.clusterTemplate.image", "spec.backup.restoreTest.clusterTemplate.initContainer.image"} {
 		i := healthy()
 		set(i[clusters][0].(object), field)
 		require.Equal(t, []string{"[review] images: team/bao: Image overrides: " + field + "."},
+			findings(collect(t, i, nil).assess(), "blocker", "review", "unknown"))
+	}
+	for _, field := range []string{
+		"spec.upgrade.image", "spec.upgrade.jwtAuthRole", "spec.selfInit.oidc.additionalSubjects.upgrade",
+	} {
+		i := healthy()
+		set(i[clusters][0].(object), field)
+		require.Equal(t, []string{"[blocker] images: team/bao: 0.8 has no upgrade executor. " +
+			"Remove these fields before the upgrade: " + field + "."},
 			findings(collect(t, i, nil).assess(), "blocker", "review", "unknown"))
 	}
 	for _, field := range []string{
@@ -1908,8 +1917,8 @@ func TestImageOverrides(t *testing.T) {
 func TestHelperImagesFromOtherSources(t *testing.T) {
 	t.Parallel()
 	const hidden = "[unknown] images: openbao-operator-controller: envFrom can supply these helper image settings: "
-	settings := []string{"OPERATOR_INIT_IMAGE", "OPERATOR_BACKUP_IMAGE", "OPERATOR_UPGRADE_IMAGE",
-		"OPERATOR_INIT_IMAGE_REPOSITORY", "OPERATOR_BACKUP_IMAGE_REPOSITORY", "OPERATOR_UPGRADE_IMAGE_REPOSITORY"}
+	settings := []string{"OPERATOR_INIT_IMAGE", "OPERATOR_BACKUP_IMAGE",
+		"OPERATOR_INIT_IMAGE_REPOSITORY", "OPERATOR_BACKUP_IMAGE_REPOSITORY"}
 	from := func(d any, kind string) { manager(d)["envFrom"] = list{object{kind: object{"name": canary}}} }
 	for _, kind := range []string{"configMapRef", "secretRef"} {
 		i := healthy()

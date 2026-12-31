@@ -18,14 +18,6 @@ const (
 	EnvClusterReplicas  = "CLUSTER_REPLICAS"
 	EnvStatefulSetName  = "STATEFULSET_NAME" // StatefulSet name for pod discovery (may include revision for Blue/Green)
 
-	// Upgrade executor
-	EnvUpgradeAction      = "UPGRADE_ACTION"
-	EnvUpgradeJWTAuthRole = "UPGRADE_JWT_AUTH_ROLE"
-	EnvUpgradeStepDownPod = "UPGRADE_STEP_DOWN_POD"
-	// EnvUpgradeVoterRevision retains the variable used by existing rolling executors.
-	EnvUpgradeVoterRevision = "UPGRADE_BLUE_REVISION"
-	EnvUpgradeTimeout       = "UPGRADE_TIMEOUT"
-
 	// Autopilot executor
 	EnvAutopilotJWTAuthRole             = "AUTOPILOT_JWT_AUTH_ROLE"
 	EnvAutopilotMinQuorum               = "AUTOPILOT_MIN_QUORUM"
@@ -100,23 +92,18 @@ const (
 	EnvTenantNamespacePodSecurityLabelsMode = "OPENBAO_TENANT_NAMESPACE_POD_SECURITY_LABELS_MODE"
 
 	// Operator-managed image repositories
-	EnvOperatorBackupImageRepo  = "OPERATOR_BACKUP_IMAGE_REPOSITORY"
-	EnvOperatorUpgradeImageRepo = "OPERATOR_UPGRADE_IMAGE_REPOSITORY"
-	EnvOperatorInitImageRepo    = "OPERATOR_INIT_IMAGE_REPOSITORY"
+	EnvOperatorBackupImageRepo = "OPERATOR_BACKUP_IMAGE_REPOSITORY"
+	EnvOperatorInitImageRepo   = "OPERATOR_INIT_IMAGE_REPOSITORY"
 
 	// Complete helper image references take precedence over repository/version defaults.
-	EnvOperatorBackupImage  = "OPERATOR_BACKUP_IMAGE"
-	EnvOperatorUpgradeImage = "OPERATOR_UPGRADE_IMAGE"
-	EnvOperatorInitImage    = "OPERATOR_INIT_IMAGE"
+	EnvOperatorBackupImage = "OPERATOR_BACKUP_IMAGE"
+	EnvOperatorInitImage   = "OPERATOR_INIT_IMAGE"
 )
 
 // Default image repositories.
 const (
 	// DefaultBackupImageRepository is the default image repository used for backup executor.
 	DefaultBackupImageRepository = "ghcr.io/kubebao/openbao-backup"
-
-	// DefaultUpgradeImageRepository is the default image repository used for upgrade executor.
-	DefaultUpgradeImageRepository = "ghcr.io/kubebao/openbao-upgrade"
 
 	// DefaultInitImageRepository is the default image repository used for the init (config rendering + wrapper) container.
 	DefaultInitImageRepository = "ghcr.io/kubebao/openbao-init"

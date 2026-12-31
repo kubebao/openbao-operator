@@ -147,9 +147,6 @@ func TestTenantSecretsRBACReconcile_ProvisionedNamespaceSyncsAllowlists(t *testi
 				},
 				TokenSecretRef: &corev1.LocalObjectReference{Name: "backup-token"},
 			},
-			Upgrade: &openbaov1alpha1.UpgradeConfig{
-				JWTAuthRole: "upgrade-role",
-			},
 			ImageVerification: &openbaov1alpha1.ImageVerificationConfig{
 				Enabled: true,
 				ImagePullSecrets: []corev1.LocalObjectReference{

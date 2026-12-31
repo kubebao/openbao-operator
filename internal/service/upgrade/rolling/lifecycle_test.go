@@ -227,11 +227,11 @@ func TestPatchFinalizedUpgradeStatus_RequiresPublishedVersionAndSameExecution(t 
 	require.Equal(t, stored.Status.Upgrade.TargetVersion, stored.Status.CurrentVersion)
 	stale := cluster.DeepCopy()
 	stale.Status.Upgrade.ExecutionID = "stale"
-	require.ErrorIs(t, mgr.clearRetiredUpgrade(t.Context(), stale, ""), operatorerrors.ErrTransientKubernetesAPI)
+	require.ErrorIs(t, mgr.clearRetiredUpgrade(t.Context(), stale), operatorerrors.ErrTransientKubernetesAPI)
 	lostLock = cluster.DeepCopy()
 	lostLock.Status.OperationLock = heldUpgradeLock()
-	require.ErrorIs(t, mgr.clearRetiredUpgrade(t.Context(), lostLock, ""), operatorerrors.ErrTransientKubernetesAPI)
-	require.NoError(t, mgr.clearRetiredUpgrade(t.Context(), cluster, ""))
+	require.ErrorIs(t, mgr.clearRetiredUpgrade(t.Context(), lostLock), operatorerrors.ErrTransientKubernetesAPI)
+	require.NoError(t, mgr.clearRetiredUpgrade(t.Context(), cluster))
 	require.Nil(t, cluster.Status.Upgrade)
 	require.Equal(t, "2.4.4", cluster.Status.CurrentVersion)
 }

@@ -128,7 +128,7 @@ func TestPodMetadataSyncMutationBoundaries(t *testing.T) {
 	}
 	policy := readClusterPolicySpec(t, "../../../config/policy/openbao-lock-managed-resource-mutations.yaml")
 	for _, component := range []string{
-		"openbaocluster", "backup", "restore", "upgrade", "upgrade-snapshot",
+		"openbaocluster", "backup", "restore", "upgrade-snapshot",
 	} {
 		t.Run(component, func(t *testing.T) {
 			for _, test := range tests {

@@ -283,7 +283,7 @@ func newRollingSnapshotCluster(t *testing.T, requests *api.UpgradeRequestConfig)
 	t.Helper()
 	cluster := newMinimalClusterObj(newTestNamespace(t), "rolling-snapshot")
 	cluster.Spec.Upgrade = &api.UpgradeConfig{
-		PreUpgradeSnapshot: true, JWTAuthRole: "upgrade", Image: "upgrade:test", Requests: requests,
+		PreUpgradeSnapshot: true, Requests: requests,
 	}
 	cluster.Spec.Backup = &api.BackupSchedule{
 		Schedule: "0 0 * * *", JWTAuthRole: "backup", Image: "openbao-backup:dev",

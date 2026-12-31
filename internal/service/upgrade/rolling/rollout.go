@@ -39,9 +39,6 @@ func (m *Manager) performPodByPodUpgrade(ctx context.Context, logger logr.Logger
 	if err != nil || step.Action == portworkload.WaitForVoter {
 		return false, err
 	}
-	if settled, err := m.previousStepDownsSettled(ctx, cluster); err != nil || !settled {
-		return false, err
-	}
 	switch step.Action {
 	case portworkload.ReleaseVoterPartition, portworkload.RepairVoter:
 		return false, m.replaceUpgradeVoter(ctx, logger, cluster, sts, step)
@@ -77,11 +74,6 @@ func (m *Manager) confirmUpgradeVoter(
 	ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, sts *appsv1.StatefulSet,
 	step portworkload.VoterStep, started time.Time,
 ) (bool, error) {
-	if *sts.Spec.Replicas > 1 {
-		if _, settled, err := m.observeStepDown(ctx, cluster, step.Pod.Name); err != nil || !settled {
-			return false, err
-		}
-	}
 	// The last Pod already released is checked with the entire pool during
 	// finalization. Do not start a second, incompatible observation here.
 	if step.Ordinal == 0 && !step.NeedsRelease {
@@ -111,13 +103,14 @@ func (m *Manager) replaceUpgradeVoter(
 	ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, sts *appsv1.StatefulSet,
 	step portworkload.VoterStep,
 ) error {
-	settled, err := m.ensureTargetPodLeadershipTransferred(ctx, logger, cluster, sts, step.Pod)
-	if err != nil || !settled {
+	transferred, err := m.transferLeadership(ctx, logger, cluster, sts, step.Pod)
+	if err != nil || !transferred {
 		return err
 	}
 	if err := m.checkRaftVoterRollout(ctx, logger, cluster, sts, step.Pod, true); err != nil {
 		return err
 	}
+	recordStepDownCompleted(logger, cluster, step.Pod.Name)
 	if step.Action == portworkload.ReleaseVoterPartition {
 		return m.releaseUpgradeVoter(ctx, cluster, sts, step.Ordinal)
 	}
@@ -156,6 +149,8 @@ func recordCompletedTargetPodUpgrade(
 		metrics.RecordPodDuration(duration, podName)
 		logger.Info("Pod upgrade completed", "pod", podName, "duration", duration, "remainingPartition", ordinal)
 	}
+	// The next voter gets its own step-down deadline.
+	cluster.Status.Upgrade.LastStepDownTime = nil
 	metrics.SetPodsCompleted(len(cluster.Status.Upgrade.CompletedPods))
 	metrics.SetPartition(ordinal)
 }

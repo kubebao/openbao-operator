@@ -121,7 +121,7 @@ not a transition mode; admission rejects it.
 ## Add AppArmor only when the platform supports it
 
 Set `spec.workloadHardening.appArmorEnabled: true` to request the runtime-default AppArmor profile on OpenBao
-StatefulSets and the built-in backup and upgrade Jobs. Restore Jobs do not receive this setting.
+StatefulSets and the built-in backup Jobs. Restore Jobs do not receive this setting.
 Check node support before you enable AppArmor. Unsupported nodes can leave the workload unschedulable.
 Apply the required controls for restore Jobs through platform policy.
 

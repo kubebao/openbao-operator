@@ -26,16 +26,6 @@ path "sys/storage/raft/autopilot/state" { capabilities = ["read"] }`,
 	}
 }
 
-func upgradePolicy() OperatorPolicy {
-	return OperatorPolicy{
-		Name: portauth.PolicyNameUpgrade,
-		Policy: `path "sys/health" { capabilities = ["read"] }
-path "sys/step-down" { capabilities = ["sudo", "update"] }
-path "sys/storage/raft/snapshot" { capabilities = ["read"] }
-path "sys/storage/raft/autopilot/state" { capabilities = ["read"] }`,
-	}
-}
-
 func restorePolicy() OperatorPolicy {
 	return OperatorPolicy{
 		Name: portauth.PolicyNameRestore,
@@ -52,9 +42,9 @@ func backupPolicy() OperatorPolicy {
 }
 
 // OperatorPolicies returns the fixed policies in revision and approval order.
-// Self-init writes backup before upgrade and skips jobs without a JWT role.
+// Self-init skips jobs without a JWT role.
 func OperatorPolicies(cluster *openbaov1alpha1.OpenBaoCluster) []OperatorPolicy {
-	policies := []OperatorPolicy{controllerPolicy(), upgradePolicy(), restorePolicy()}
+	policies := []OperatorPolicy{controllerPolicy(), restorePolicy()}
 	if cluster.Spec.Backup != nil {
 		policies = append(policies, backupPolicy())
 	}

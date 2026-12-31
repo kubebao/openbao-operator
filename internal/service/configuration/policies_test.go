@@ -59,7 +59,7 @@ func TestPolicyReconciliation(t *testing.T) {
 	cluster.Status.Initialized = true
 	_, err = manager.Reconcile(t.Context(), logr.Discard(), cluster)
 	require.NoError(t, err)
-	require.Len(t, store.writes, 4)
+	require.Len(t, store.writes, 3)
 	require.NotContains(t, store.values, portauth.PolicyNameApproval)
 	complete := cluster.Status.Workload.PolicyRevision
 
@@ -75,11 +75,11 @@ func TestPolicyReconciliation(t *testing.T) {
 		{name: "transient read", change: func() { store.readErr = fmt.Errorf("connection reset") }, err: "connection reset"},
 		{name: "read recovery", change: func() { store.readErr = nil }},
 		{name: "partial repair", change: func() {
-			delete(store.values, portauth.PolicyNameUpgrade)
+			delete(store.values, portauth.PolicyNameOperator)
 			delete(store.values, portauth.PolicyNameBackup)
-			store.deny = portauth.PolicyNameUpgrade
-		}, writes: []string{portauth.PolicyNameUpgrade, portauth.PolicyNameBackup}, err: "approval denied"},
-		{name: "write recovery", change: func() { store.deny = "" }, writes: []string{portauth.PolicyNameUpgrade}},
+			store.deny = portauth.PolicyNameOperator
+		}, writes: []string{portauth.PolicyNameOperator, portauth.PolicyNameBackup}, err: "approval denied"},
+		{name: "write recovery", change: func() { store.deny = "" }, writes: []string{portauth.PolicyNameOperator}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cluster.Status.Workload.PolicyReconciliation.RetryAfter = nil
@@ -90,7 +90,7 @@ func TestPolicyReconciliation(t *testing.T) {
 			store.reads, store.writes = nil, nil
 			result, err := manager.Reconcile(t.Context(), logr.Discard(), cluster)
 			require.Equal(t, tc.writes, store.writes)
-			require.Len(t, store.reads, 4, "one policy failure must not stop the rest")
+			require.Len(t, store.reads, 3, "one policy failure must not stop the rest")
 			require.Equal(t, complete, cluster.Status.Workload.PolicyRevision, "retain last complete observation")
 			require.NoError(t, RequirePolicyReady(cluster, portauth.PolicyNameBackup))
 			if tc.err != "" {
@@ -102,21 +102,21 @@ func TestPolicyReconciliation(t *testing.T) {
 				require.Empty(t, store.reads)
 				if store.deny != "" {
 					require.Equal(t, 5*time.Minute, result.RequeueAfter)
-					require.Error(t, RequirePolicyReady(cluster, portauth.PolicyNameUpgrade))
+					require.Error(t, RequirePolicyReady(cluster, portauth.PolicyNameOperator))
 				} else {
-					require.NoError(t, RequirePolicyReady(cluster, portauth.PolicyNameUpgrade), "read failures retain observations")
+					require.NoError(t, RequirePolicyReady(cluster, portauth.PolicyNameOperator), "read failures retain observations")
 				}
 				return
 			}
 			require.NoError(t, err)
-			require.NoError(t, RequirePolicyReady(cluster, portauth.PolicyNameUpgrade))
+			require.NoError(t, RequirePolicyReady(cluster, portauth.PolicyNameOperator))
 		})
 	}
-	cluster.Status.Workload.PolicyReconciliation.Revisions[portauth.PolicyNameUpgrade] = "stale-policy"
-	require.Error(t, RequirePolicyReady(cluster, portauth.PolicyNameUpgrade))
-	require.NoError(t, RequirePolicyReady(cluster, portauth.PolicyNameBackup), "an upgrade permission change leaves backup ready")
+	cluster.Status.Workload.PolicyReconciliation.Revisions[portauth.PolicyNameOperator] = "stale-policy"
+	require.Error(t, RequirePolicyReady(cluster, portauth.PolicyNameOperator))
+	require.NoError(t, RequirePolicyReady(cluster, portauth.PolicyNameBackup), "an operator permission change leaves backup ready")
 	cluster.Spec.ReconcilePolicies = false
-	require.NoError(t, RequirePolicyReady(cluster, portauth.PolicyNameUpgrade))
+	require.NoError(t, RequirePolicyReady(cluster, portauth.PolicyNameOperator))
 }
 
 func TestPolicyAuthenticationBackoff(t *testing.T) {
@@ -155,15 +155,15 @@ func TestPolicyEnrollmentObservations(t *testing.T) {
 	}}
 	_, err := manager.Reconcile(t.Context(), logr.Discard(), cluster)
 	require.Error(t, err)
-	for _, name := range []string{portauth.PolicyNameBackup, portauth.PolicyNameUpgrade} {
+	for _, name := range []string{portauth.PolicyNameBackup, portauth.PolicyNameOperator} {
 		require.NoError(t, RequirePolicyReady(cluster, name), "an enrollment failure must not stop existing operations")
 	}
-	store.readErr, store.deny = nil, portauth.PolicyNameUpgrade
+	store.readErr, store.deny = nil, portauth.PolicyNameOperator
 	cluster.Status.Workload.PolicyReconciliation.RetryAfter = nil
 	_, err = manager.Reconcile(t.Context(), logr.Discard(), cluster)
 	require.Error(t, err)
 	require.Empty(t, cluster.Status.Workload.PolicyRevision, "the complete bundle has never succeeded")
-	require.Error(t, RequirePolicyReady(cluster, portauth.PolicyNameUpgrade), "a known missing policy blocks its operation")
+	require.Error(t, RequirePolicyReady(cluster, portauth.PolicyNameOperator), "a known missing policy blocks its operation")
 	require.NoError(t, RequirePolicyReady(cluster, portauth.PolicyNameBackup))
 }
 
@@ -189,12 +189,12 @@ func TestPolicyVerificationInterval(t *testing.T) {
 	require.Equal(t, 1, logins)
 	require.Empty(t, store.reads)
 	require.Equal(t, verified, cluster.Status.Workload.PolicyReconciliation.LastVerified)
-	delete(store.values, portauth.PolicyNameUpgrade)
+	delete(store.values, portauth.PolicyNameOperator)
 	cluster.Status.Workload.PolicyReconciliation.LastVerified.Time = time.Now().Add(-6 * time.Minute)
 	_, err = manager.Reconcile(t.Context(), logr.Discard(), cluster)
 	require.NoError(t, err)
-	require.Equal(t, []string{portauth.PolicyNameUpgrade}, store.writes)
-	require.Len(t, store.reads, 3)
+	require.Equal(t, []string{portauth.PolicyNameOperator}, store.writes)
+	require.Len(t, store.reads, 2)
 	cluster.Spec.Backup = &openbaov1alpha1.BackupSchedule{}
 	_, err = manager.Reconcile(t.Context(), logr.Discard(), cluster)
 	require.NoError(t, err)
@@ -223,15 +223,15 @@ func TestLegacyPolicyRevisionTriggersRepairBeforeVerificationInterval(t *testing
 	require.Empty(t, store.writes)
 	require.Equal(t, 1, logins, "unchanged desired state retains the verification cache")
 	cluster.Status.Workload.PolicyRevision = initialRevision
-	store.values[portauth.PolicyNameUpgrade] += "\npath \"sys/storage/raft/remove-peer\" {capabilities=[\"update\"]}"
+	store.values[portauth.PolicyNameRestore] += "\npath \"sys/step-down\" {capabilities=[\"update\"]}"
 	require.Equal(t, approval, configbuilder.OperatorPolicyApproval(cluster), "the desired permissions did not change")
 	require.Equal(t, verified, cluster.Status.Workload.PolicyReconciliation.LastVerified, "do not backdate verification")
 	_, err = manager.Reconcile(t.Context(), logr.Discard(), cluster)
 	require.NoError(t, err)
 	require.Equal(t, 2, logins, "the changed desired bundle requires fresh authenticated verification")
 	require.Contains(t, store.writes, portauth.PolicyNameOperator)
-	require.Contains(t, store.writes, portauth.PolicyNameUpgrade)
-	require.NotContains(t, store.values[portauth.PolicyNameUpgrade], "sys/storage/raft/remove-peer")
+	require.Contains(t, store.writes, portauth.PolicyNameRestore)
+	require.NotContains(t, store.values[portauth.PolicyNameRestore], "sys/step-down")
 	require.NotEqual(t, initialRevision, cluster.Status.Workload.PolicyRevision)
 	require.NoError(t, RequirePolicyReady(cluster, portauth.PolicyNameOperator))
 	require.Nil(t, cluster.Status.Workload.PolicyReconciliation.LastError)

@@ -2,25 +2,18 @@ package rolling
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
-	"strconv"
 	"testing"
 	"time"
 
 	"github.com/go-logr/logr"
 	"github.com/stretchr/testify/require"
-	appsv1 "k8s.io/api/apps/v1"
-	batchv1 "k8s.io/api/batch/v1"
-	corev1 "k8s.io/api/core/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	api "github.com/kubebao/openbao-operator/api/v1alpha1"
-	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	operatorerrors "github.com/kubebao/openbao-operator/internal/platform/errors"
 	"github.com/kubebao/openbao-operator/internal/port/adminops"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade"
@@ -160,157 +153,6 @@ func TestRetargetKeepsStartedAttempts(t *testing.T) {
 	}
 }
 
-// A retry can consume its request only after the repaired publication exists.
-func retiredAttemptWorkload(t *testing.T, c client.Client, cluster *api.OpenBaoCluster) {
-	t.Helper()
-	const image = "openbao/openbao:2.6.2"
-	sts := &appsv1.StatefulSet{
-		ObjectMeta: metav1.ObjectMeta{Name: cluster.Name, Namespace: cluster.Namespace, Annotations: map[string]string{
-			constants.AnnotationResolvedMainImage: image, constants.AnnotationClusterGeneration: strconv.FormatInt(cluster.Generation, 10),
-		}},
-		Status: appsv1.StatefulSetStatus{UpdateRevision: "repaired"},
-	}
-	sts.Spec.Template.Spec.Containers = []corev1.Container{{Name: constants.ContainerBao, Image: image}}
-	adoptRetryResetObjects(cluster, sts)
-	data, err := json.Marshal(retryResetPlan{Version: 1, Context: retryResetIdentity(cluster, sts), Complete: true})
-	require.NoError(t, err)
-	sts.Annotations[constants.AnnotationVoterRetryReset] = string(data)
-	require.NoError(t, c.Create(t.Context(), sts))
-}
-
-func TestRollingAttemptRetirementWaitsBeforeRetryAndRetarget(t *testing.T) {
-	for _, action := range []upgradeAction{upgradeRetry, upgradeRetarget} {
-		t.Run(string(action), func(t *testing.T) {
-			cluster := retryExecutionCluster()
-			if action == upgradeRetarget {
-				// A retry can authorize cleanup of a legacy attempt during a target change.
-				cluster.Spec.Version = revisedUpgradeTarget
-				cluster.Status.Upgrade.ExecutionID, cluster.Status.Upgrade.StartedAt = "", nil
-			}
-			cluster.Status.OperationLock = heldUpgradeLock()
-			if action == upgradeRetry {
-				cluster.Status.Upgrade.CurrentPartition = 2
-				cluster.Status.Upgrade.CompletedPods = []int32{2}
-			}
-			job := runningStepDown(cluster, "execution-2")
-			job.Finalizers = []string{"test.openbao.org/hold"}
-			base := fake.NewClientBuilder().WithScheme(newSchemeWithRBAC()).
-				WithObjects(withoutUpgradeStatus(cluster), job).WithStatusSubresource(&api.OpenBaoCluster{}).Build()
-			seedUpgradeStatus(t, base, cluster)
-			deletes := 0
-			c := interceptor.NewClient(base, interceptor.Funcs{
-				Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
-					deletes++
-					options := &client.DeleteOptions{}
-					options.ApplyOptions(opts)
-					require.Equal(t, metav1.DeletePropagationForeground, *options.PropagationPolicy)
-					require.Equal(t, job.UID, *options.Preconditions.UID)
-					return c.Delete(ctx, obj, opts...)
-				},
-			})
-			m := &Manager{client: c, reader: c, adminOpsMutator: testAdminOpsMutator(c)}
-			decision := decideUpgrade(cluster)
-			require.Empty(t, decision.ignoredRetry, "AdminOps also applies acknowledgements on error")
-			checkpoint := cluster.Status.Upgrade.DeepCopy()
-			require.ErrorIs(t, m.applyUpgradeDecision(t.Context(), logr.Discard(), cluster, decision), operatorerrors.ErrTransientKubernetesAPI)
-			require.Equal(t, checkpoint, cluster.Status.Upgrade)
-			require.NotEmpty(t, upgrade.PendingRetry(cluster))
-			require.Equal(t, 1, deletes)
-			require.NoError(t, base.Get(t.Context(), client.ObjectKeyFromObject(job), job))
-			job.Finalizers = nil
-			require.NoError(t, base.Update(t.Context(), job))
-			if action == upgradeRetry {
-				require.True(t, apierrors.IsNotFound(m.applyUpgradeDecision(t.Context(), logr.Discard(), cluster, decision)))
-				require.Equal(t, checkpoint, cluster.Status.Upgrade)
-				require.NotEmpty(t, upgrade.PendingRetry(cluster))
-				retiredAttemptWorkload(t, base, cluster)
-			}
-			require.NoError(t, m.applyUpgradeDecision(t.Context(), logr.Discard(), cluster, decision))
-			if action == upgradeRetarget {
-				require.Nil(t, cluster.Status.Upgrade)
-				require.Empty(t, upgrade.PendingRetry(cluster))
-			} else {
-				require.NotEqual(t, "attempt-1", cluster.Status.Upgrade.ExecutionID)
-				require.Nil(t, cluster.Status.Upgrade.Failure)
-			}
-			require.Equal(t, 1, deletes)
-		})
-	}
-}
-
-func TestRollingAttemptRetirementConflictPreservesRetryAndRetargetCheckpoint(t *testing.T) {
-	for _, action := range []upgradeAction{upgradeRetry, upgradeRetarget} {
-		t.Run(string(action), func(t *testing.T) {
-			cluster := retryExecutionCluster()
-			cluster.Status.UpgradeRequests = &api.UpgradeRequestStatus{LastHandledRetry: "retry-1"}
-			if action == upgradeRetarget {
-				cluster.Spec.Version = revisedUpgradeTarget
-				cluster.Status.Upgrade.ExecutionID, cluster.Status.Upgrade.StartedAt = "", nil
-			}
-			cluster.Status.OperationLock = heldUpgradeLock()
-			job := runningStepDown(cluster, "execution-2")
-			base := fake.NewClientBuilder().WithScheme(newSchemeWithRBAC()).
-				WithObjects(withoutUpgradeStatus(cluster), job).
-				WithStatusSubresource(&api.OpenBaoCluster{}, &batchv1.Job{}).Build()
-			seedUpgradeStatus(t, base, cluster)
-			before := cluster.DeepCopy()
-			conflictErr := apierrors.NewConflict(batchv1.Resource("jobs"), job.Name, errors.New("status changed"))
-			deletes := 0
-			c := interceptor.NewClient(base, interceptor.Funcs{
-				Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-					if _, isJob := obj.(*batchv1.Job); isJob {
-						t.Fatal("executor retirement must use the live reader")
-					}
-					return c.Get(ctx, key, obj, opts...)
-				},
-				Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
-					deletes++
-					current := &batchv1.Job{}
-					require.NoError(t, base.Get(ctx, client.ObjectKeyFromObject(job), current))
-					options := &client.DeleteOptions{}
-					options.ApplyOptions(opts)
-					require.Equal(t, metav1.DeletePropagationForeground, *options.PropagationPolicy)
-					require.Equal(t, current.UID, *options.Preconditions.UID)
-					require.Equal(t, current.ResourceVersion, *options.Preconditions.ResourceVersion)
-					if deletes == 1 {
-						current.Status.Active++
-						require.NoError(t, base.Status().Update(ctx, current))
-						require.NotEqual(t, obj.GetResourceVersion(), current.ResourceVersion)
-						return conflictErr
-					}
-					return c.Delete(ctx, obj, opts...)
-				},
-			})
-			m := &Manager{client: c, reader: base, adminOpsMutator: testAdminOpsMutator(c)}
-			decision := decideUpgrade(cluster)
-			err := m.applyUpgradeDecision(t.Context(), logr.Discard(), cluster, decision)
-			require.ErrorIs(t, err, operatorerrors.ErrTransientKubernetesAPI)
-			require.True(t, apierrors.IsConflict(err))
-			require.Equal(t, before.Status, cluster.Status)
-			require.NoError(t, base.Get(t.Context(), client.ObjectKeyFromObject(cluster), cluster))
-			require.Equal(t, before.Status, cluster.Status, "conflict must preserve the persisted checkpoint")
-			require.NotEmpty(t, upgrade.PendingRetry(cluster))
-			require.NoError(t, base.Get(t.Context(), client.ObjectKeyFromObject(job), job))
-			require.Nil(t, job.DeletionTimestamp)
-			require.Equal(t, 1, deletes)
-
-			if action == upgradeRetry {
-				retiredAttemptWorkload(t, base, cluster)
-			}
-			// The next reconcile reads the changed Job and retries both preconditions.
-			require.NoError(t, m.applyUpgradeDecision(t.Context(), logr.Discard(), cluster, decision))
-			require.Equal(t, 2, deletes)
-			if action == upgradeRetarget {
-				require.Nil(t, cluster.Status.Upgrade)
-			} else {
-				require.NotEqual(t, before.Status.Upgrade.ExecutionID, cluster.Status.Upgrade.ExecutionID)
-				require.Nil(t, cluster.Status.Upgrade.Failure)
-				require.Empty(t, upgrade.PendingRetry(cluster))
-			}
-		})
-	}
-}
-
 func TestRollingExecutionIdentityPersistsAcrossRestartAndChangesForNewUpgrade(t *testing.T) {
 	cluster, objects := rollingLifecycleObjects(false)
 	c := fake.NewClientBuilder().WithScheme(newSchemeWithRBAC()).
@@ -326,7 +168,7 @@ func TestRollingExecutionIdentityPersistsAcrossRestartAndChangesForNewUpgrade(t 
 	original := cluster.DeepCopy()
 	cluster.Status.CurrentVersion = cluster.Status.Upgrade.TargetVersion
 	require.NoError(t, c.Status().Patch(t.Context(), cluster, client.MergeFrom(original)))
-	require.NoError(t, newManager().clearRetiredUpgrade(t.Context(), cluster, ""))
+	require.NoError(t, newManager().clearRetiredUpgrade(t.Context(), cluster))
 	cluster.Spec.Version = "2.6.3"
 	require.NoError(t, c.Update(t.Context(), cluster))
 	require.NoError(t, newManager().startUpgradeExecutionIfNeeded(t.Context(), logr.Discard(), cluster, ""))

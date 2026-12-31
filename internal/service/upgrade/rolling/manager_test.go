@@ -24,7 +24,6 @@ import (
 	operatorerrors "github.com/kubebao/openbao-operator/internal/platform/errors"
 	recon "github.com/kubebao/openbao-operator/internal/platform/reconcile"
 	"github.com/kubebao/openbao-operator/internal/port/adminops"
-	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade"
 	upgradecore "github.com/kubebao/openbao-operator/internal/service/upgrade/core"
@@ -879,7 +878,7 @@ func TestReconcile_ReleasesStaleUpgradeLockWhenUpgradeIsIdle(t *testing.T) {
 					},
 				}).
 				Build()
-			mgr := NewManager(k8sClient, scheme, nil, portopenbao.ClientConfig{}, nil, "")
+			mgr := NewManager(k8sClient, scheme, nil, nil)
 			mgr.WithReader(k8sClient).WithAdminOpsStatusMutator(testAdminOpsMutator(k8sClient))
 			// Read the lock at the API's time precision before comparing reservations.
 			require.NoError(t, k8sClient.Get(t.Context(), client.ObjectKeyFromObject(cluster), cluster))
@@ -955,7 +954,7 @@ func TestReconcile_RetriesStaleUpgradeLockReleaseAfterFailure(t *testing.T) {
 			},
 		}).
 		Build()
-	mgr := NewManager(k8sClient, scheme, nil, portopenbao.ClientConfig{}, nil, "")
+	mgr := NewManager(k8sClient, scheme, nil, nil)
 	mgr.WithReader(k8sClient).WithAdminOpsStatusMutator(testAdminOpsMutator(k8sClient))
 	// Read the lock at the API's time precision before comparing reservations.
 	require.NoError(t, k8sClient.Get(t.Context(), client.ObjectKeyFromObject(cluster), cluster))
@@ -1025,7 +1024,7 @@ func TestReconcile_PersistsFailureWhenUpgradeLockIsBlockedMidUpgrade(t *testing.
 		WithStatusSubresource(&openbaov1alpha1.OpenBaoCluster{}).
 		WithObjects(cluster).
 		Build()
-	mgr := NewManager(k8sClient, scheme, nil, portopenbao.ClientConfig{}, nil, "")
+	mgr := NewManager(k8sClient, scheme, nil, nil)
 	mgr.WithReader(k8sClient).WithAdminOpsStatusMutator(testAdminOpsMutator(k8sClient))
 
 	_, err := mgr.Reconcile(context.Background(), testLogger(), cluster)
@@ -1099,7 +1098,7 @@ func TestReconcile_ReleasesUpgradeLockOnValidationFailureBeforeStart(t *testing.
 				WithObjects(cluster).
 				Build()
 			sts := &appsv1.StatefulSet{Spec: appsv1.StatefulSetSpec{Replicas: &cluster.Spec.Replicas}, Status: appsv1.StatefulSetStatus{CurrentRevision: "a", UpdateRevision: "b"}}
-			mgr := NewManager(k8sClient, scheme, nil, portopenbao.ClientConfig{}, nil, "").WithCandidate(publishedCandidate(t, sts))
+			mgr := NewManager(k8sClient, scheme, nil, nil).WithCandidate(publishedCandidate(t, sts))
 
 			_, err := mgr.Reconcile(context.Background(), testLogger(), cluster)
 			if err == nil || !strings.Contains(err.Error(), tt.wantErrSubstr) {

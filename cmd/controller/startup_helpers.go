@@ -202,7 +202,6 @@ func unavailableHelperImageDefaultFields() []string {
 	}{
 		{field: "spec.initContainer.image", fn: constants.DefaultInitImage},
 		{field: "spec.backup.image", fn: constants.DefaultBackupImage},
-		{field: "spec.upgrade.image", fn: constants.DefaultUpgradeImage},
 	}
 
 	missing := make([]string, 0, len(checks))

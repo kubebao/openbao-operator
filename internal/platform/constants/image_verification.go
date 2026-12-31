@@ -10,7 +10,6 @@ const (
 	ReasonImageVerificationFailed                = "ImageVerificationFailed"
 	ReasonInitContainerImageVerificationFailed   = "InitContainerImageVerificationFailed"
 	ReasonBackupExecutorImageVerificationFailed  = "BackupExecutorImageVerificationFailed"
-	ReasonUpgradeExecutorImageVerificationFailed = "UpgradeExecutorImageVerificationFailed"
 	ReasonRestoreExecutorImageVerificationFailed = "RestoreExecutorImageVerificationFailed"
 
 	ReasonPreUpgradeBackupImageVerificationFailed = "PreUpgradeBackupImageVerificationFailed"

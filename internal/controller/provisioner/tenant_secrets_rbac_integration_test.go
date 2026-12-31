@@ -73,9 +73,6 @@ func TestTenantSecretsRBAC_SetupWithManager_SynchronizesSecretAllowlists(t *test
 				},
 				TokenSecretRef: &corev1.LocalObjectReference{Name: "backup-token"},
 			},
-			Upgrade: &openbaov1alpha1.UpgradeConfig{
-				JWTAuthRole: "upgrade-role",
-			},
 			Unseal: &openbaov1alpha1.UnsealConfig{
 				CredentialsSecretRef: &corev1.LocalObjectReference{Name: "unseal-creds"},
 			},

@@ -25,7 +25,7 @@ func (v *captureHelperVerifier) Verify(_ context.Context, imageRef string, confi
 
 func TestHelperVerificationDefaultsBindRepositoryToSigner(t *testing.T) {
 	for _, owner := range []string{"kubebao", "dc-tec"} {
-		for _, helper := range []string{"openbao-init", "openbao-backup", "openbao-upgrade"} {
+		for _, helper := range []string{"openbao-init", "openbao-backup"} {
 			t.Run(owner+"/"+helper, func(t *testing.T) {
 				cluster := &openbaov1alpha1.OpenBaoCluster{
 					Spec: openbaov1alpha1.OpenBaoClusterSpec{Profile: openbaov1alpha1.ProfileHardened},
@@ -107,7 +107,7 @@ func TestVerificationKeepsMainAndHelperSettingsSeparate(t *testing.T) {
 	if _, err := VerifyImageForCluster(t.Context(), main, cluster, "openbao/openbao:2.4.4"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := VerifyOperatorImageForCluster(t.Context(), helper, cluster, "ghcr.io/kubebao/openbao-upgrade:edge"); err != nil {
+	if _, err := VerifyOperatorImageForCluster(t.Context(), helper, cluster, "ghcr.io/kubebao/openbao-backup:edge"); err != nil {
 		t.Fatal(err)
 	}
 	wantMain := imageverify.VerifyConfig{Namespace: "team-a", PublicKey: "main-key"}

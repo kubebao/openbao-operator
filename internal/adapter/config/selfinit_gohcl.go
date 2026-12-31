@@ -168,14 +168,6 @@ func buildSelfInitBootstrapInitializeBlock(cluster *openbaov1alpha1.OpenBaoClust
 			reqCreateBackupPolicy, reqCreateBackupRole, additionalSubjects.Backup)
 	}
 
-	upgradeRole := ""
-	if cluster.Spec.Upgrade != nil {
-		upgradeRole = cluster.Spec.Upgrade.JWTAuthRole
-	}
-	upgradeRole = portauth.EffectiveJWTRole(upgradeRole, bootstrapEnabled, portauth.RoleNameUpgrade)
-	appendJob("upgrade", upgradeRole, upgradePolicy(),
-		reqCreateUpgradePolicy, reqCreateUpgradeRole, additionalSubjects.Upgrade)
-
 	restoreRole := ""
 	if cluster.Spec.Restore != nil {
 		restoreRole = cluster.Spec.Restore.JWTAuthRole

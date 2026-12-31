@@ -130,29 +130,11 @@ func (m *Manager) recordResumedSnapshot(ctx context.Context, cluster *openbaov1a
 	if err := checkPreparedPublication(p, source, name); err != nil {
 		return err
 	}
-	refreshDeadline, err := m.canRefreshDeadline(ctx, cluster)
-	if err != nil {
-		return err
-	}
 	next := progress.DeepCopy()
 	next.PreUpgradeSnapshotJobName = name
-	if refreshDeadline {
-		now := metav1.Now()
-		next.StartedAt = &now
-	}
+	now := metav1.Now()
+	next.StartedAt = &now
 	return m.commitExecution(ctx, cluster, next)
-}
-
-// A legacy step-down Job needs the original start time to prove which
-// attempt created it. A sole voter never steps down.
-func (m *Manager) canRefreshDeadline(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster) (bool, error) {
-	progress := cluster.Status.Upgrade
-	if progress.ExecutionID != "" || progress.CurrentPartition <= 1 {
-		return true, nil
-	}
-	pod := portworkload.StableVoterPodName(cluster, progress.CurrentPartition-1)
-	job, err := m.readStepDownJob(ctx, cluster, pod)
-	return job == nil, err
 }
 
 // A full checkpoint can outlive a partition change. Only a live partition

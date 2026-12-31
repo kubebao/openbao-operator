@@ -29,9 +29,8 @@ Recorded checkpoints:
 - Waiting for the rolling upgrade to initialize
 - Waiting for the first target to run the broken image before expiring its readiness deadline
 - Forcing the real timeout/retry path without waiting ten minutes
-- Injecting a stale deterministic step-down job for the retry cleanup path
 - Restoring the target image and requesting a rolling retry
-- Verifying retry preparation clears failed status, records the handled request, and removes the stale step-down job
+- Verifying retry preparation clears failed status and records the handled request
 - Verifying the rolling upgrade resumes and completes successfully
 
 
@@ -75,6 +74,6 @@ Recorded checkpoints:
 - Verifying the steady read pool and editing the probe while the first voter replacement is pending
 - Verifying the voter rollout starts on the target version
 - Monitoring rolling invariants during upgrade
-- Verifying rolling step-down jobs are deterministic and successful
+- Verifying the controller stepped down the leader
 - Verifying secret persists after upgrade
 - Verifying upgrade metrics reflect idle state

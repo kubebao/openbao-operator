@@ -369,7 +369,7 @@ func TestRollingUpgradeRetainsPublishedTemplate(t *testing.T) {
 		target := &corev1.Pod{}
 		targetKey := client.ObjectKey{Namespace: cluster.Namespace, Name: portworkload.StableVoterPodName(cluster, 1)}
 		require.NoError(t, live.Get(ctx, targetKey, target))
-		_, err := newManager().ensureTargetPodLeadershipTransferred(ctx, logger, cluster, accepted, target)
+		_, err := newManager().transferLeadership(ctx, logger, cluster, accepted, target)
 		require.ErrorIs(t, err, errPartitionRetry)
 		require.ErrorIs(t, newManager().releaseUpgradeVoter(ctx, cluster, accepted, 1), errPartitionRetry)
 		_, err = newManager().performPodByPodUpgrade(ctx, logger, cluster)
@@ -447,7 +447,7 @@ func publishInitialVoterRevision(
 		Version: "2.7.1", Image: "openbao/openbao:2.7.1", Replicas: initial, Profile: api.ProfileDevelopment,
 		ControllerJWTMode: api.ControllerJWTModeTarget, Storage: api.StorageConfig{Size: "10Gi"},
 		InitContainer: &api.InitContainerConfig{Image: "openbao/openbao-init:latest"},
-		TLS:           api.TLSConfig{Enabled: true, RotationPeriod: "720h"}, Upgrade: &api.UpgradeConfig{JWTAuthRole: "upgrade"},
+		TLS:           api.TLSConfig{Enabled: true, RotationPeriod: "720h"}, Upgrade: &api.UpgradeConfig{},
 	}}
 	require.NoError(t, live.Create(ctx, cluster))
 	for _, name := range []string{resourceidentity.TLSServerSecretName(cluster), cluster.Name + constants.SuffixTLSCA} {

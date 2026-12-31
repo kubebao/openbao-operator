@@ -8,7 +8,6 @@ verifiedBy:
   - internal/service/backup/job_builder.go
   - internal/service/provisioner/manager_tenant.go
   - internal/service/restore/job.go
-  - internal/service/upgrade/job_builder.go
   - internal/service/workload/statefulset_builder.go
   - internal/service/workload/statefulset_builder_containers.go
   - internal/service/workload/statefulset_builder_probe_volumes.go
@@ -21,7 +20,7 @@ the baseline.
 
 ## Generated baseline
 
-| Control | OpenBao workload | Built-in backup, restore, and upgrade executors |
+| Control | OpenBao workload | Built-in backup and restore executors |
 | --- | --- | --- |
 | User | Non-root; UID 100 and GID/fsGroup 1000 on standard Kubernetes | Non-root; UID/GID/fsGroup 1000 on standard Kubernetes |
 | OpenShift | UID, GID, and fsGroup left to SCC | UID, GID, and fsGroup left to SCC |
@@ -60,7 +59,7 @@ warn. With external label ownership, the platform must set and maintain an equiv
 also leaves namespace policy to the platform.
 
 `spec.workloadHardening.appArmorEnabled: true` adds `RuntimeDefault` AppArmor to StatefulSets and the built-in backup
-and upgrade executors when the platform supports it.
+executor when the platform supports it.
 
 {{< checklist title="Runtime review" >}}
 - render a voter StatefulSet, read-replica StatefulSet, and each enabled lifecycle Job

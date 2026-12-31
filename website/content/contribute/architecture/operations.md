@@ -46,7 +46,7 @@ verifiedBy:
   - internal/service/upgrade/rolling/manager_test.go
   - internal/service/upgrade/rolling/read_replicas.go
   - internal/service/upgrade/rolling/rollout.go
-  - internal/service/upgrade/raftops/actions.go
+  - internal/service/upgrade/rolling/step_down.go
   - internal/service/upgrade/snapshot/job_state_test.go
 ---
 
@@ -212,10 +212,10 @@ leave voters at different versions. Recovery resumes from the recorded attempt.
 
 | Package | Responsibility |
 | --- | --- |
-| `internal/service/upgrade/rolling` | Snapshot orchestration, StatefulSet partition, reader and voter checks, retries, and completion |
+| `internal/service/upgrade/rolling` | Snapshot orchestration, StatefulSet partition, reader and voter checks, leader step-down, retries, and completion |
 | `internal/service/upgrade/core` | Operation lock and status helpers |
 | `internal/service/upgrade/snapshot` | Snapshot validation, Job preparation, and existing Job results |
-| `internal/service/upgrade/raftops` | Upgrade executor discovery and leader step-down within the accepted voter pool |
+| `internal/service/upgrade/raftops` | OpenBao clients for single voters and leader discovery from Pod labels |
 
 ## Persist enough state to resume
 

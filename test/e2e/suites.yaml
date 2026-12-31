@@ -35,10 +35,8 @@ ciLanes:
     excludePentestOnDefaultPR: false
     hardenedSigned: false
     hardenedInitImage: ""
-    hardenedUpgradeExecutorImage: ""
     installCSIHostPath: true
     loadBackupExecutorImage: false
-    loadUpgradeExecutorImage: false
     preloadUpgradeImages: false
     preloadHardenedAssets: false
     preloadStorageEmulators: []
@@ -54,10 +52,8 @@ ciLanes:
     excludePentestOnDefaultPR: false
     hardenedSigned: false
     hardenedInitImage: ""
-    hardenedUpgradeExecutorImage: ""
     installCSIHostPath: false
     loadBackupExecutorImage: false
-    loadUpgradeExecutorImage: false
     preloadUpgradeImages: false
     preloadHardenedAssets: false
     preloadStorageEmulators: []
@@ -71,9 +67,7 @@ ciLanes:
     excludePentestOnDefaultPR: true
     hardenedSigned: false
     hardenedInitImage: ""
-    hardenedUpgradeExecutorImage: ""
     loadBackupExecutorImage: false
-    loadUpgradeExecutorImage: false
     preloadUpgradeImages: false
     preloadHardenedAssets: false
     preloadStorageEmulators: []
@@ -87,9 +81,7 @@ ciLanes:
     excludePentestOnDefaultPR: false
     hardenedSigned: false
     hardenedInitImage: ""
-    hardenedUpgradeExecutorImage: ""
     loadBackupExecutorImage: true
-    loadUpgradeExecutorImage: false
     preloadUpgradeImages: false
     preloadHardenedAssets: false
     preloadStorageEmulators:
@@ -109,9 +101,7 @@ ciLanes:
     excludePentestOnDefaultPR: false
     hardenedSigned: false
     hardenedInitImage: ""
-    hardenedUpgradeExecutorImage: ""
     loadBackupExecutorImage: true
-    loadUpgradeExecutorImage: false
     preloadUpgradeImages: false
     preloadHardenedAssets: false
     preloadStorageEmulators:
@@ -128,9 +118,7 @@ ciLanes:
     excludePentestOnDefaultPR: false
     hardenedSigned: false
     hardenedInitImage: ""
-    hardenedUpgradeExecutorImage: ""
     loadBackupExecutorImage: true
-    loadUpgradeExecutorImage: true
     preloadUpgradeImages: true
     preloadHardenedAssets: false
     preloadStorageEmulators:
@@ -146,9 +134,7 @@ ciLanes:
     excludePentestOnDefaultPR: false
     hardenedSigned: false
     hardenedInitImage: ""
-    hardenedUpgradeExecutorImage: ""
     loadBackupExecutorImage: false
-    loadUpgradeExecutorImage: true
     preloadUpgradeImages: true
     preloadHardenedAssets: false
     preloadStorageEmulators: []
@@ -163,9 +149,7 @@ ciLanes:
     hardenedSigned: true
     # Signed helpers from the verified KubeBao edge publication at 93cb468ad1ad.
     hardenedInitImage: "ghcr.io/kubebao/openbao-init@sha256:e26ca8fb159dc8d15fe0408482e2219557a79bebaad314127cf1bd920523afe1"
-    hardenedUpgradeExecutorImage: "ghcr.io/kubebao/openbao-upgrade@sha256:c97b8c1aa4e7f15ebcaff501abda9309510126bc932b435ddc85ddc9796dd98b"
     loadBackupExecutorImage: true
-    loadUpgradeExecutorImage: true
     preloadUpgradeImages: true
     preloadHardenedAssets: true
     preloadStorageEmulators: []
@@ -181,9 +165,7 @@ ciLanes:
     hardenedSigned: false
     openbaoImage: "openbao-softhsm:dev"
     hardenedInitImage: ""
-    hardenedUpgradeExecutorImage: ""
     loadBackupExecutorImage: false
-    loadUpgradeExecutorImage: false
     preloadUpgradeImages: false
     preloadHardenedAssets: false
     preloadStorageEmulators: []
@@ -200,7 +182,6 @@ ciLanes:
     hardenedSigned: false
     installCSIHostPath: false
     loadBackupExecutorImage: false
-    loadUpgradeExecutorImage: false
     preloadUpgradeImages: false
     preloadHardenedAssets: false
     preloadStorageEmulators: []
@@ -215,9 +196,7 @@ ciLanes:
     excludePentestOnDefaultPR: false
     hardenedSigned: false
     hardenedInitImage: ""
-    hardenedUpgradeExecutorImage: ""
     loadBackupExecutorImage: false
-    loadUpgradeExecutorImage: false
     preloadUpgradeImages: false
     preloadHardenedAssets: false
     preloadStorageEmulators: []

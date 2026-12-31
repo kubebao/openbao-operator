@@ -9,17 +9,13 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
-	batchv1 "k8s.io/api/batch/v1"
-	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	api "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/test/e2e/framework"
-	"github.com/kubebao/openbao-operator/test/e2e/journey"
 )
 
 var _ = Describe("Rolling execution identity", Label("upgrade", "upgrades", "rolling", "cluster", "slow"), func() {
-	It("completes consecutive upgrades while prior step-down Jobs remain", Label(
+	It("starts a new execution for each consecutive upgrade", Label(
 		"case:rolling-consecutive-execution-identity", "covers:rolling-execution-identity",
 	), func() {
 		versions, err := twoStepUpgradeVersions()
@@ -33,7 +29,7 @@ var _ = Describe("Rolling execution identity", Label("upgrade", "upgrades", "rol
 		Expect(f.Client.Create(ctx, cluster)).To(Succeed())
 		DeferCleanup(func() {
 			if CurrentSpecReport().Failed() {
-				dumpRollingUpgradeDiagnostics(ctx, f.Client, f.Namespace, cluster.Name)
+				dumpRollingUpgradeDiagnostics(f.Namespace, cluster.Name)
 			}
 		})
 		Eventually(func(g Gomega) {
@@ -45,7 +41,6 @@ var _ = Describe("Rolling execution identity", Label("upgrade", "upgrades", "rol
 		Expect(err).NotTo(HaveOccurred())
 
 		priorExecution := ""
-		history := map[types.NamespacedName]types.UID{}
 		for _, target := range versions[1:] {
 			By("Requesting rolling target " + target)
 			Eventually(func(g Gomega) {
@@ -72,31 +67,6 @@ var _ = Describe("Rolling execution identity", Label("upgrade", "upgrades", "rol
 				g.Expect(cluster.Status.CurrentVersion).To(Equal(target))
 				g.Expect(cluster.Status.Upgrade).To(BeNil())
 			}, 15*time.Minute, framework.DefaultPollInterval).Should(Succeed())
-			for key, uid := range history {
-				job := &batchv1.Job{}
-				Expect(f.Client.Get(ctx, key, job)).To(Succeed())
-				Expect(job.UID).To(Equal(uid), "prior attempt evidence must remain unchanged")
-			}
-			if priorExecution == "" {
-				By("Retaining successful prior-attempt Jobs for every ordinal before the next upgrade")
-				fixture := cluster.DeepCopy()
-				fixture.Status.Upgrade = &api.UpgradeProgress{ExecutionID: execution}
-				for ordinal := int32(0); ordinal < cluster.Spec.Replicas; ordinal++ {
-					job := newStaleRollingStepDownJob(fixture, fmt.Sprintf("%s-%d", cluster.Name, ordinal), cluster.Spec.Image)
-					key := client.ObjectKeyFromObject(job)
-					if err := f.Client.Get(ctx, key, &batchv1.Job{}); client.IgnoreNotFound(err) != nil {
-						Expect(err).NotTo(HaveOccurred())
-					} else if err != nil {
-						Expect(createRollingStepDownFixtureJob(ctx, f.Client, job)).To(Succeed())
-					}
-					Eventually(func(g Gomega) {
-						g.Expect(f.Client.Get(ctx, key, job)).To(Succeed())
-						g.Expect(journey.CheckJobOwner(job, cluster)).To(Succeed())
-						g.Expect(job.Status.Succeeded).To(Equal(int32(1)))
-					}, framework.DefaultLongWaitTimeout, framework.DefaultPollInterval).Should(Succeed())
-					history[key] = job.UID
-				}
-			}
 			priorExecution = execution
 		}
 	})

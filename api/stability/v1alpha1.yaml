@@ -29,6 +29,27 @@ acceptedChanges:
     path: spec.readReplicas.replicas
     classification: validation-tightened
     detail: maximum changed from <unset> to "100"
+  # The controller transfers leadership itself. No Job needs an image or a role.
+  - release: 0.8.0
+    kind: OpenBaoCluster
+    path: spec.upgrade.image
+    classification: field-removed
+    detail: field is absent from the current schema
+  - release: 0.8.0
+    kind: OpenBaoCluster
+    path: spec.upgrade.jwtAuthRole
+    classification: field-removed
+    detail: field is absent from the current schema
+  - release: 0.8.0
+    kind: OpenBaoCluster
+    path: spec.selfInit.oidc.additionalSubjects.upgrade
+    classification: field-removed
+    detail: field is absent from the current schema
+  - release: 0.8.0
+    kind: OpenBaoCluster
+    path: spec.selfInit.oidc.additionalSubjects.upgrade[]
+    classification: field-removed
+    detail: field is absent from the current schema
   # Restores need expectedDigest or allowUnverifiedSnapshot.
   - release: 0.8.0
     kind: OpenBaoRestore
@@ -355,15 +376,11 @@ resources:
       - path: spec.upgrade
         classification: beta-stable
         owner: upgrade
-        omission: controller uses RollingUpdate without creating an upgrade executor flow
+        omission: controller uses RollingUpdate without a pre-upgrade snapshot
       - path: spec.upgrade.blueGreen
         classification: deprecated
         mutability: transition-guarded
         rationale: Remove these settings after a compatible controller accepts RollingUpdate. The new controller never runs them.
-      - path: spec.upgrade.image
-        omission: controller derives the upgrade image repository and operator-version tag
-      - path: spec.upgrade.jwtAuthRole
-        omission: self-init OIDC uses the operator-managed upgrade role
       - path: spec.upgrade.requests.promote
         classification: deprecated
         mutability: transition-guarded

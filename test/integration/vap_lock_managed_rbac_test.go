@@ -582,15 +582,15 @@ func TestVAP_LockManagedRBAC_DeniesForgedServiceAccountOwnerUID(t *testing.T) {
 			Kind:       "ServiceAccount",
 		},
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      cluster.Name + constants.SuffixUpgradeServiceAccount,
+			Name:      cluster.Name + constants.SuffixBackupServiceAccount,
 			Namespace: namespace,
 			Labels: map[string]string{
 				constants.LabelAppName:                   constants.LabelValueAppNameOpenBao,
 				constants.LabelAppInstance:               cluster.Name,
 				constants.LabelAppManagedBy:              constants.LabelValueAppManagedByOpenBaoOperator,
 				constants.LabelOpenBaoCluster:            cluster.Name,
-				constants.LabelOpenBaoComponent:          constants.ServiceAccountRoleUpgrade,
-				constants.LabelOpenBaoServiceAccountRole: constants.ServiceAccountRoleUpgrade,
+				constants.LabelOpenBaoComponent:          constants.ServiceAccountRoleBackup,
+				constants.LabelOpenBaoServiceAccountRole: constants.ServiceAccountRoleBackup,
 			},
 			Annotations: map[string]string{
 				constants.AnnotationOpenBaoOwnerUID: string(cluster.UID),

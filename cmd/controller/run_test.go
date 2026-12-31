@@ -29,8 +29,8 @@ func TestUnavailableHelperImageDefaultFields(t *testing.T) {
 		t.Setenv(constants.EnvOperatorVersion, "")
 
 		fields := unavailableHelperImageDefaultFields()
-		if len(fields) != 3 {
-			t.Fatalf("unavailableHelperImageDefaultFields() len = %d, want 3 (%v)", len(fields), fields)
+		if len(fields) != 2 {
+			t.Fatalf("unavailableHelperImageDefaultFields() len = %d, want 2 (%v)", len(fields), fields)
 		}
 	})
 

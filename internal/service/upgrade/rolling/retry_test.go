@@ -9,7 +9,6 @@ import (
 	"github.com/go-logr/logr"
 	"github.com/stretchr/testify/require"
 	appsv1 "k8s.io/api/apps/v1"
-	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -246,9 +245,6 @@ func TestPrepareFailedUpgradeRetry_WaitsForStatefulSetTemplateToMatchRetryTarget
 
 	targetPod := "test-cluster-1"
 	cluster.Status.OperationLock = heldUpgradeLock()
-	staleJob := runningStepDown(cluster, targetPod)
-	// A requested retry can retire a managed legacy Job without a reliable start time.
-	staleJob.CreationTimestamp = metav1.Time{}
 	sts := &appsv1.StatefulSet{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      cluster.Name,
@@ -291,11 +287,11 @@ func TestPrepareFailedUpgradeRetry_WaitsForStatefulSetTemplateToMatchRetryTarget
 		},
 	}
 
-	adoptRetryResetObjects(cluster, sts, staleJob, staleTargetPod)
+	adoptRetryResetObjects(cluster, sts, staleTargetPod)
 	k8sClient := fake.NewClientBuilder().
 		WithScheme(scheme).
 		WithStatusSubresource(&openbaov1alpha1.OpenBaoCluster{}).
-		WithObjects(cluster, staleJob, sts, staleTargetPod).
+		WithObjects(cluster, sts, staleTargetPod).
 		Build()
 
 	mgr := &Manager{client: k8sClient, scheme: scheme}
@@ -547,9 +543,7 @@ func TestPrepareFailedUpgradeRetry_SuccessClearsFailureAndRemovesRetrySignal(t *
 				t.Fatalf("targetOrdinal=%d, want 1", targetOrdinal)
 			}
 
-			jobName := upgrade.ExecutorJobName(cluster, targetPod)
 			cluster.Status.OperationLock = heldUpgradeLock()
-			staleJob := runningStepDown(cluster, targetPod)
 			sts := &appsv1.StatefulSet{
 				ObjectMeta: metav1.ObjectMeta{
 					Name:      cluster.Name,
@@ -576,12 +570,12 @@ func TestPrepareFailedUpgradeRetry_SuccessClearsFailureAndRemovesRetrySignal(t *
 				},
 			}
 			staleTargetPod := retryPodForResetTest(cluster.Namespace, targetPod, "rev-bad", "openbao/openbao:retry-image-does-not-exist", false)
-			adoptRetryResetObjects(cluster, sts, staleJob)
+			adoptRetryResetObjects(cluster, sts)
 			voters := retryPool(cluster, sts, staleTargetPod)
 			builder := fake.NewClientBuilder().
 				WithScheme(scheme).
 				WithStatusSubresource(&openbaov1alpha1.OpenBaoCluster{}).
-				WithObjects(withoutUpgradeStatus(cluster), staleJob, sts).WithObjects(voters...)
+				WithObjects(withoutUpgradeStatus(cluster), sts).WithObjects(voters...)
 			if tt.withManagedFields {
 				builder = builder.WithReturnManagedFields()
 			}
@@ -633,12 +627,6 @@ func TestPrepareFailedUpgradeRetry_SuccessClearsFailureAndRemovesRetrySignal(t *
 			}
 			if gotHandledRetry != "retry-now" {
 				t.Fatalf("LastHandledRetry=%q, want retry-now", gotHandledRetry)
-			}
-
-			deletedJob := &batchv1.Job{}
-			err = k8sClient.Get(context.Background(), types.NamespacedName{Name: jobName, Namespace: cluster.Namespace}, deletedJob)
-			if !apierrors.IsNotFound(err) {
-				t.Fatalf("expected stale step-down job to be deleted, got err=%v", err)
 			}
 
 			current := &corev1.Pod{}

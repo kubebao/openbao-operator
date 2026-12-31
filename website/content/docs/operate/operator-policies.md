@@ -13,7 +13,7 @@ verifiedBy:
 Set `spec.reconcilePolicies: true` to let the operator repair its built-in OpenBao policies. The feature is disabled
 by default. An administrator approves exact policy contents; the operator restores them when they are missing or changed.
 
-The operator replaces custom edits to `openbao-operator`, `openbao-operator-upgrade`, and `openbao-operator-restore`.
+The operator replaces custom edits to `openbao-operator` and `openbao-operator-restore`.
 It also manages `openbao-operator-backup` when `spec.backup` is configured. Custom JWT role names do not change these
 policy names. Auth methods, JWT roles, and the approval policy remain administrator-managed after initialization.
 
@@ -54,8 +54,7 @@ If the cluster is already initialized, use the enrollment procedure below, inclu
 3. Review the approved paths and capabilities. Save the file as `policy-approval.hcl` in your administrator-managed
    configuration repository. Preserve its contents: approval matches exact policy text, including formatting.
 
-Both files approve the same [rolling upgrade policy](../../configure/operator-authorization/#define-the-upgrade-policy).
-Only the second file also approves the backup policy.
+Both files approve the controller and restore policies. Only the second file also approves the backup policy.
 
 ## Enroll an existing cluster
 
@@ -73,7 +72,7 @@ or repair authentication configuration.
 2. Add `openbao-operator-policy-approval` to `token_policies` in the complete administrator-managed definition of
    `auth/jwt-operator/role/openbao-operator`. Apply that complete definition.
    Preserve its subject, audience, claims, and token settings; a partial role write can reset omitted settings.
-   Attach approval only to the controller role, not the backup, upgrade, or restore roles.
+   Attach approval only to the controller role, not the backup or restore roles.
 3. Set `spec.reconcilePolicies: true` and [verify reconciliation](#verify-reconciliation).
    With standard JWT authentication, cached tokens might lack the new policy until they expire. Restart the controller
    if it needs to obtain fresh tokens sooner. Inline JWT authentication uses the updated role on its next request.
@@ -88,8 +87,9 @@ For an installation that used BlueGreen,
 [complete the switch on the compatible operator](../upgrade-operator/#switch-to-rollingupdate-before-upgrading)
 before removing permissions that it might need for recovery. Then replace any approval that still permits
 the old peer-management policy with the reviewed approval for the target release. The controller cannot
-revoke its own approval. Verify the installed upgrade policy after reconciliation. Replacing the approval
-alone does not remove grants from an existing policy. Review custom role grants separately.
+revoke its own approval. An approval from before 0.8 also permits `openbao-operator-upgrade`, which 0.8 does not use.
+Replacing the approval does not remove that policy or its role.
+[Delete them](../upgrade-operator/#remove-the-upgrade-executor) and review custom role grants separately.
 
 Each retained policy version remains available to the controller. An operator upgrade with unchanged policies
 and approval contents needs no new approval. An administrator-managed fleet workflow can apply the reviewed files.

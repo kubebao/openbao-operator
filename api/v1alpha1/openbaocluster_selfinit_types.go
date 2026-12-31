@@ -366,10 +366,4 @@ type SelfInitOIDCAdditionalSubjects struct {
 	// +listType=set
 	// +optional
 	Restore []KubernetesServiceAccountSubject `json:"restore,omitempty"`
-
-	// Upgrade lists additional upgrade Job ServiceAccount subjects.
-	// +kubebuilder:validation:MaxItems=32
-	// +listType=set
-	// +optional
-	Upgrade []KubernetesServiceAccountSubject `json:"upgrade,omitempty"`
 }

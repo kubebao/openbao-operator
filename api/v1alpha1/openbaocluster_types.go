@@ -351,15 +351,9 @@ type OpenBaoClusterSpec struct {
 	Telemetry *TelemetryConfig `json:"telemetry,omitempty"`
 	// Upgrade configures upgrade operations.
 	//
-	// Built-in upgrade executor Jobs authenticate with JWT auth using the
-	// upgrade ServiceAccount (<cluster-name>-upgrade-serviceaccount). If
-	// spec.selfInit.oidc.enabled is true during initial SelfInit bootstrap and
-	// spec.upgrade.jwtAuthRole is empty, the operator creates the default
-	// "openbao-operator-upgrade" role. Already-initialized clusters must keep
-	// that role or configure spec.upgrade.jwtAuthRole explicitly.
-	//
-	// Pre-upgrade snapshots use spec.backup configuration and backup
-	// authentication rather than spec.upgrade credentials.
+	// The controller steps down the Raft leader before it replaces that voter.
+	// Pre-upgrade snapshots use the configuration and authentication of
+	// spec.backup.
 	// +optional
 	Upgrade *UpgradeConfig `json:"upgrade,omitempty"`
 	// Unseal defines the auto-unseal configuration.

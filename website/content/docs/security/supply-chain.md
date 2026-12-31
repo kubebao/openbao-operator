@@ -32,7 +32,7 @@ is valid.
 | Configuration | Images covered |
 | --- | --- |
 | `spec.imageVerification` | OpenBao server images for voters and read replicas |
-| `spec.operatorImageVerification` | Config init and the backup, restore, and upgrade executor images |
+| `spec.operatorImageVerification` | Config init and the backup and restore executor images |
 
 {{< command label="configure" title="Require both image policies" >}}
 spec:
@@ -52,7 +52,7 @@ Use either a public key or a complete keyless issuer-and-subject pair. The opera
 only for recognized official repositories. A mirror, fork, or internal image needs explicit trust configuration even
 when it was copied from an official registry.
 
-Helper images in `ghcr.io/kubebao/openbao-{init,backup,upgrade}` use KubeBao workflow identities. Historical helpers in `ghcr.io/dc-tec/openbao-{init,backup,upgrade}` use the original `dc-tec/openbao-operator` workflow identities. Each repository trusts only its corresponding publisher. The OpenBao server image trust policy is unchanged.
+Helper images in `ghcr.io/kubebao/openbao-{init,backup}` use KubeBao workflow identities. Historical helpers in `ghcr.io/dc-tec/openbao-{init,backup,upgrade}` use the original `dc-tec/openbao-operator` workflow identities. Each repository trusts only its corresponding publisher. The OpenBao server image trust policy is unchanged.
 
 Hardened clusters enable both verification surfaces when the blocks are omitted and require `Block`. Custom public
 keys, issuer or subject matchers, regular-expression matchers, or `ignoreTlog` require `useimagetrustroots` on the

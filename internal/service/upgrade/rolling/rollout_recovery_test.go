@@ -1,7 +1,6 @@
 package rolling
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"testing"
@@ -9,7 +8,6 @@ import (
 	"github.com/go-logr/logr"
 	"github.com/stretchr/testify/require"
 	appsv1 "k8s.io/api/apps/v1"
-	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -17,39 +15,10 @@ import (
 	api "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
-	openbaoapi "github.com/kubebao/openbao-operator/internal/platform/testutil/openbao"
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 	workloadsvc "github.com/kubebao/openbao-operator/internal/service/workload"
 )
-
-func TestActivationRejectsRecreatedLeaderDuringProbe(t *testing.T) {
-	ctx := t.Context()
-	m, cluster, sts, _ := rollingRaftFixture(t, 1)
-	cluster.Spec.Upgrade = &api.UpgradeConfig{Image: "openbao-upgrade:test", JWTAuthRole: "upgrade-role"}
-	require.NoError(t, m.client.Update(ctx, cluster))
-	labelRollingLeader(t, m, "bao-0")
-	target := retryOrderPod(t, m, "bao-0")
-	target.Labels[appsv1.StatefulSetRevisionLabel] = oldRaftRevision
-	require.NoError(t, m.client.Update(ctx, target))
-	m.clientFactory = func(portopenbao.ClientConfig) (portopenbao.ClusterActions, error) {
-		return &openbaoapi.MockClusterActions{IsLeaderFunc: func(context.Context) (bool, error) {
-			require.NoError(t, m.client.Delete(ctx, target))
-			target.ResourceVersion, target.UID = "", "other-leader"
-			require.NoError(t, m.client.Create(ctx, target))
-			return true, nil
-		}}, nil
-	}
-	done, err := m.performPodByPodUpgrade(ctx, logr.Discard(), cluster)
-	require.False(t, done)
-	require.EqualValues(t, "other-leader", retryOrderPod(t, m, target.Name).UID)
-	jobs := &batchv1.JobList{}
-	require.NoError(t, m.reader.List(ctx, jobs))
-	require.Empty(t, jobs.Items, "the probe referred to the previous Pod")
-	require.ErrorIs(t, err, errPartitionRetry)
-	require.NoError(t, m.reader.Get(ctx, client.ObjectKeyFromObject(sts), sts))
-	require.EqualValues(t, 1, portworkload.VoterPartition(sts))
-}
 
 func TestActivationIgnoresReaderLeaderLabel(t *testing.T) {
 	m, cluster, _, _ := rollingRaftFixture(t, 3)
@@ -196,37 +165,6 @@ func TestActivationObservesVotersBeyondCheckpoint(t *testing.T) {
 			require.NoError(t, m.client.Get(t.Context(), client.ObjectKeyFromObject(sts), sts))
 			require.Equal(t, checkpoint, portworkload.VoterPartition(sts))
 			require.Equal(t, previous.UID, retryOrderPod(t, m, previous.Name).UID)
-		})
-	}
-}
-
-func TestActivationWaitsForPreviousStepDown(t *testing.T) {
-	for _, leader := range []string{"bao-0", "bao-1"} {
-		t.Run(leader, func(t *testing.T) {
-			ctx := t.Context()
-			m, cluster, sts, observer := rollingRaftFixture(t, 2)
-			labelRollingLeader(t, m, leader)
-			observer.state.Leader = leader
-			for i := range observer.configuration.Config.Servers {
-				server := &observer.configuration.Config.Servers[i]
-				server.Leader = server.NodeID == leader
-			}
-			job := runningStepDown(cluster, "bao-2")
-			require.NoError(t, m.client.Create(ctx, job))
-			done, err := m.performPodByPodUpgrade(ctx, logr.Discard(), cluster)
-			require.NoError(t, err)
-			require.False(t, done)
-			require.Zero(t, observer.observations, "do not start the next confirmation while an earlier executor can still act")
-			require.NoError(t, m.client.Get(ctx, client.ObjectKeyFromObject(sts), sts))
-			require.EqualValues(t, 2, portworkload.VoterPartition(sts))
-
-			require.NoError(t, m.client.Delete(ctx, job))
-			_, err = m.performPodByPodUpgrade(ctx, logr.Discard(), cluster)
-			require.ErrorIs(t, err, errPartitionRetry)
-			observer.refresh()
-			_, err = m.performPodByPodUpgrade(ctx, logr.Discard(), cluster)
-			require.NoError(t, err)
-			require.Equal(t, []int32{2, 1}, cluster.Status.Upgrade.CompletedPods)
 		})
 	}
 }

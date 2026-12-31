@@ -740,7 +740,7 @@ var _ = Describe("Hardened profile (External TLS + Transit auto-unseal + SelfIni
 			}
 
 			By("Collecting hardened rolling upgrade diagnostics")
-			dumpRollingUpgradeDiagnostics(ctx, c, f.Namespace, upgradeCluster.Name)
+			dumpRollingUpgradeDiagnostics(f.Namespace, upgradeCluster.Name)
 		})
 
 		It("performs a hardened rolling upgrade", Label(
@@ -750,7 +750,6 @@ var _ = Describe("Hardened profile (External TLS + Transit auto-unseal + SelfIni
 			targetVersion := envOrDefault("E2E_UPGRADE_TO_VERSION", defaultUpgradeToVersion)
 			initialImage := fmt.Sprintf("openbao/openbao:%s", initialVersion)
 			targetImage := fmt.Sprintf("openbao/openbao:%s", targetVersion)
-			upgradeImage := hardenedSignedUpgradeExecutorImage()
 
 			if initialVersion == targetVersion {
 				Skip(fmt.Sprintf("Hardened upgrade test skipped: versions identical (%s)", initialVersion))
@@ -851,7 +850,6 @@ var _ = Describe("Hardened profile (External TLS + Transit auto-unseal + SelfIni
 						},
 					},
 					Upgrade: &openbaov1alpha1.UpgradeConfig{
-						Image:    upgradeImage,
 						Strategy: openbaov1alpha1.UpdateStrategyRollingUpdate,
 					},
 					DeletionPolicy: openbaov1alpha1.DeletionPolicyDeleteAll,

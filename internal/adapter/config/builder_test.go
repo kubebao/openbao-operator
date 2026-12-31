@@ -1252,7 +1252,7 @@ func TestRenderSelfInitHCL_WithBootstrapConfig(t *testing.T) {
 	compareGolden(t, "render_self_init_with_bootstrap", got)
 }
 
-func TestRenderSelfInitHCL_AutoCreatesBackupAndUpgradePolicies(t *testing.T) {
+func TestRenderSelfInitHCL_AutoCreatesBackupPolicy(t *testing.T) {
 	cluster := newMinimalCluster("hardened-cluster", "default")
 	cluster.Spec.Profile = openbaov1alpha1.ProfileHardened
 	cluster.Spec.SelfInit = &openbaov1alpha1.SelfInitConfig{
@@ -1260,8 +1260,7 @@ func TestRenderSelfInitHCL_AutoCreatesBackupAndUpgradePolicies(t *testing.T) {
 		OIDC: &openbaov1alpha1.SelfInitOIDCConfig{
 			Enabled: true,
 			AdditionalSubjects: &openbaov1alpha1.SelfInitOIDCAdditionalSubjects{
-				Backup:  []openbaov1alpha1.KubernetesServiceAccountSubject{"system:serviceaccount:recovery:recovery-backup-serviceaccount"},
-				Upgrade: []openbaov1alpha1.KubernetesServiceAccountSubject{"system:serviceaccount:recovery:recovery-upgrade-serviceaccount"},
+				Backup: []openbaov1alpha1.KubernetesServiceAccountSubject{"system:serviceaccount:recovery:recovery-backup-serviceaccount"},
 			},
 		},
 	}
@@ -1273,10 +1272,6 @@ func TestRenderSelfInitHCL_AutoCreatesBackupAndUpgradePolicies(t *testing.T) {
 			Bucket:   "backups",
 		},
 	}
-	cluster.Spec.Upgrade = &openbaov1alpha1.UpgradeConfig{
-		JWTAuthRole: "upgrade",
-	}
-
 	bootstrapConfig := &OperatorBootstrapConfig{
 		OIDCIssuerURL: "https://kubernetes.default.svc",
 		JWTKeysPEM:    []string{"-----BEGIN PUBLIC KEY-----\ntest-public-key\n-----END PUBLIC KEY-----\n"},
@@ -1289,7 +1284,7 @@ func TestRenderSelfInitHCL_AutoCreatesBackupAndUpgradePolicies(t *testing.T) {
 		t.Fatalf("RenderSelfInitHCL() error = %v", err)
 	}
 
-	compareGolden(t, "render_self_init_backup_upgrade_policies", got)
+	compareGolden(t, "render_self_init_backup_policy", got)
 }
 
 func TestRenderSelfInitHCL_AutoCreatesRestorePolicyAndRole(t *testing.T) {

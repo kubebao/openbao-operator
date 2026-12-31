@@ -96,6 +96,5 @@ func TestFreshTargetAuthorizesOnlySelectedRestoreSubject(t *testing.T) {
 	require.NotNil(t, subjects)
 	require.Equal(t, []api.KubernetesServiceAccountSubject{"system:serviceaccount:recovery:snapshot-reader"}, subjects.Restore)
 	require.Empty(t, subjects.Backup)
-	require.Empty(t, subjects.Upgrade)
 	require.Empty(t, subjects.Operator)
 }

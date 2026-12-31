@@ -140,6 +140,8 @@ type VoterPublication struct {
 // VoterRolloutGuard validates the workload publication and checks current Pod
 // identities and authenticated Raft catch-up before and after each replacement.
 type VoterRolloutGuard interface {
+	// The restart check authorizes a step-down before the target is replaced.
+	VoterRestartGuard
 	// ObserveVoterUpgrade validates the snapshot without reading or changing the workload.
 	ObserveVoterUpgrade(*openbaov1alpha1.OpenBaoCluster, *appsv1.StatefulSet) (VoterPublication, bool)
 	// CheckVoterConfig verifies the live ConfigMap against the accepted template.

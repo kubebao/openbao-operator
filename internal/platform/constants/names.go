@@ -11,7 +11,6 @@ const (
 	SuffixServiceAccount = "-serviceaccount"
 
 	SuffixBackupServiceAccount    = "-backup-serviceaccount"
-	SuffixUpgradeServiceAccount   = "-upgrade-serviceaccount"
 	SuffixRestoreServiceAccount   = "-restore-serviceaccount"
 	SuffixAutopilotServiceAccount = "-autopilot-serviceaccount"
 

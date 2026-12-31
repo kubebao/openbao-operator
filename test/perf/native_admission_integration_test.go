@@ -54,13 +54,12 @@ func TestNativeClusterAdmission(t *testing.T) {
 		namespace: namespace.Name,
 		runID:     "admission",
 		opts: Config{
-			ConfigInitImage:      "openbao-init:perf-admission",
-			OpenBaoVersion:       "2.6.4",
-			OpenBaoImage:         "openbao/openbao:2.6.4",
-			UpgradeFromVersion:   "2.6.1",
-			UpgradeFromImage:     "openbao/openbao:2.6.1",
-			UpgradeExecutorImage: "openbao-upgrade:perf-admission",
-			APIServerCIDR:        "10.96.0.0/12",
+			ConfigInitImage:    "openbao-init:perf-admission",
+			OpenBaoVersion:     "2.6.4",
+			OpenBaoImage:       "openbao/openbao:2.6.4",
+			UpgradeFromVersion: "2.6.1",
+			UpgradeFromImage:   "openbao/openbao:2.6.1",
+			APIServerCIDR:      "10.96.0.0/12",
 		},
 	}
 	legacy := native.buildCluster("legacy-perf-probe", "2.6.4", "openbao/openbao:2.6.4", 1)

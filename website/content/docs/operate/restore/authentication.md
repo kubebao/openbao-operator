@@ -11,7 +11,7 @@ verifiedBy:
 ---
 
 A snapshot replaces the target's auth configuration with the source's JWT roles. The first restore authenticates
-against the target's own configuration. Afterwards, the controller and the backup, restore, and upgrade Jobs must be
+against the target's own configuration. Afterwards, the controller and the backup and restore Jobs must be
 accepted by the restored roles. The operator does not change authentication mode or repair JWT roles after a restore;
 during `Resume` it reports `OperatorAccessUnavailable` and keeps the hold while controller access fails.
 
@@ -36,8 +36,6 @@ selfInit:
         - system:serviceaccount:recovery:prod-recovery-backup-serviceaccount
       restore:
         - system:serviceaccount:recovery:prod-recovery-restore-serviceaccount
-      upgrade:
-        - system:serviceaccount:recovery:prod-recovery-upgrade-serviceaccount
 {{< /command >}}
 
 The operator adds each subject only to its own generated role. Add `operator` subjects only when the recovery target
@@ -65,7 +63,7 @@ session in the restored state to update:
 | --- | --- |
 | `auth/jwt-operator/config` | Destination `bound_issuer` and signing-key validation. Import the destination public keys as `jwt_validation_pubkeys`, or configure a trusted, reachable JWKS endpoint. Remove conflicting validation methods. |
 | Controller role | Destination controller ServiceAccount subject and the audience selected by the target's `controllerJWTMode`. Target mode uses the new cluster CR's UID. |
-| Backup, restore, and upgrade roles | Corresponding destination ServiceAccount subjects. Preserve each role's own audiences, policies, token settings, and other restrictions. |
+| Backup and restore roles | Corresponding destination ServiceAccount subjects. Preserve each role's own audiences, policies, token settings, and other restrictions. |
 
 Read and update the existing roles; do not replace customized roles with bootstrap defaults. If a role uses both
 `bound_subject` and `bound_claims.sub`, both must match the destination identity.

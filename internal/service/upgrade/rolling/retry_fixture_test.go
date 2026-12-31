@@ -58,6 +58,10 @@ func (renderingRetryGuard) CheckVoterRollout(context.Context, logr.Logger, *open
 	return nil
 }
 
+func (renderingRetryGuard) CheckVoterRestart(context.Context, logr.Logger, *openbaov1alpha1.OpenBaoCluster, *appsv1.StatefulSet, string, bool) error {
+	return nil
+}
+
 func (renderingRetryGuard) CheckVoterRetry(context.Context, logr.Logger, *openbaov1alpha1.OpenBaoCluster, *appsv1.StatefulSet, *corev1.Pod) error {
 	return nil
 }

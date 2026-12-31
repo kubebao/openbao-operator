@@ -35,7 +35,7 @@ Use the [configuration guide](../../configure/) to replace evaluation defaults. 
 
 - Confirm the controller can authenticate through its projected JWT and perform its maintenance calls.
 - Test the human authentication method, role, policy, and network path with a real non-root identity.
-- Confirm backup, restore, and upgrade Jobs use their own ServiceAccounts and policies.
+- Confirm backup and restore Jobs use their own ServiceAccounts and policies.
 - Store no root token or unseal material in tickets, shell history, logs, or unencrypted support bundles.
 
 `ProductionReady=True` is not proof of a usable human login. The user-access condition is a heuristic, not an
@@ -65,8 +65,8 @@ Test client behavior during a leader change and recovery from an interrupted rol
 
 - Check the operator, Kubernetes, and OpenBao versions in the [compatibility matrix](../../reference/compatibility/).
   The operator blocks upgrades from OpenBao versions before 2.6 to 2.6 or newer.
-- Check the upgrade Job's image, JWT role, and
-  [policy](../../configure/operator-authorization/#define-the-upgrade-policy).
+- Check that the controller's OpenBao policy allows it to
+  [transfer leadership](../../configure/operator-authorization/#authorize-rolling-upgrades).
 - Take a snapshot and test the restore procedure. A failed rollout can require a retry or recovery from a snapshot.
 - Verify the target version, voter readiness, Raft membership, and client access after the upgrade.
 

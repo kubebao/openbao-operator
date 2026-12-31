@@ -102,8 +102,8 @@ def admission_disabled($env; $sources):
   | if has_reference or ($name | supplied($env; $sources)) then null else ascii_downcase | trimmed == "true" end;
 
 def helper_images: [
-    "OPERATOR_INIT_IMAGE", "OPERATOR_BACKUP_IMAGE", "OPERATOR_UPGRADE_IMAGE", "OPERATOR_INIT_IMAGE_REPOSITORY",
-    "OPERATOR_BACKUP_IMAGE_REPOSITORY", "OPERATOR_UPGRADE_IMAGE_REPOSITORY"
+    "OPERATOR_INIT_IMAGE", "OPERATOR_BACKUP_IMAGE", "OPERATOR_INIT_IMAGE_REPOSITORY",
+    "OPERATOR_BACKUP_IMAGE_REPOSITORY"
   ];
 
 # Helm name overrides change the name and labels, so identify the operator by its container.
@@ -133,7 +133,7 @@ def deployment:
       hiddenOverrides: [helper_images[] | select(supplied($env; $manager.envFrom))]
     };
 
-# Return the names of the fields that set an image, and never the image.
+# Return the names of the fields that have a value, and never the value.
 def overrides($fields): . as $o | [$fields[] | select(. as $field | $o | getpath($field | split(".")) | isset)];
 
 def audit_path($mount):
@@ -211,7 +211,9 @@ def cluster:
     readReplicas: (.spec.readReplicas.replicas // 0 | count),
     tls: (if .spec.tls.enabled == false then "disabled"
       else (.spec.tls.mode // "OperatorManaged" | known(["OperatorManaged", "External", "ACME"])) end),
-    overrides: overrides(["spec.image", "spec.initContainer.image", "spec.backup.image", "spec.upgrade.image",
+    removed: overrides(["spec.upgrade.image", "spec.upgrade.jwtAuthRole",
+      "spec.selfInit.oidc.additionalSubjects.upgrade"]),
+    overrides: overrides(["spec.image", "spec.initContainer.image", "spec.backup.image",
       "spec.backup.restoreTest.clusterTemplate.image", "spec.backup.restoreTest.clusterTemplate.initContainer.image"])
   };
 

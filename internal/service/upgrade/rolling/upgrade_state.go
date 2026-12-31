@@ -48,7 +48,6 @@ func decideUpgrade(cluster *openbaov1alpha1.OpenBaoCluster) upgradeDecision {
 		}
 	case target != progress.TargetVersion:
 		decision.action = upgradeRetarget
-		decision.retryRequest = legacyCleanupRetry(cluster)
 	case !upgrade.UpgradeFailed(progress):
 		decision.action = upgradeResume
 	case retry != "":
@@ -70,12 +69,4 @@ func decideUpgrade(cluster *openbaov1alpha1.OpenBaoCluster) upgradeDecision {
 
 func startedAttempt(progress *openbaov1alpha1.UpgradeProgress) bool {
 	return progress.ExecutionID != "" || progress.StartedAt != nil || len(progress.CompletedPods) > 0 || progress.LastStepDownTime != nil
-}
-
-// Only an unhandled request can authorize cleanup without a reliable start time.
-func legacyCleanupRetry(cluster *openbaov1alpha1.OpenBaoCluster) string {
-	if progress := cluster.Status.Upgrade; progress != nil && progress.ExecutionID == "" {
-		return upgrade.PendingRetry(cluster)
-	}
-	return ""
 }

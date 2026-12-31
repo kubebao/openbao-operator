@@ -27,9 +27,6 @@ func (m *Manager) prepareFailedUpgradeRetry(ctx context.Context, logger logr.Log
 		"currentPartition", cluster.Status.Upgrade.CurrentPartition)
 	m.emitNormalEvent(cluster, upgrade.ReasonRollingRetryRequested, "Rolling upgrade retry requested for target version %s", cluster.Status.Upgrade.TargetVersion)
 
-	if err := m.retireStepDownJobs(ctx, logger, cluster, upgradeRetry); err != nil {
-		return err
-	}
 	// A retry can span multiple reconciles. The snapshot must finish before
 	// reset preparation can replace a voter.
 	name, ready, err := m.prepareRollingSnapshot(ctx, logger, cluster)

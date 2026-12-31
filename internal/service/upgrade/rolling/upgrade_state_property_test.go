@@ -57,7 +57,7 @@ func TestUpgradeDecisionProperties(t *testing.T) {
 		}
 		wantRetry, wantIgnored := "", ""
 		if pending {
-			if decision.action == upgradeRetry || decision.action == upgradeRetarget {
+			if decision.action == upgradeRetry {
 				wantRetry = strings.TrimSpace(retryRequest)
 			} else {
 				wantIgnored = strings.TrimSpace(retryRequest)

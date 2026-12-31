@@ -66,7 +66,9 @@ type UpgradeProgress struct {
 	// CompletedPods lists ordinals of pods that have been successfully upgraded.
 	// +optional
 	CompletedPods []int32 `json:"completedPods,omitempty"`
-	// LastStepDownTime records when the last leader step-down was performed.
+	// LastStepDownTime records when the controller first asked the voter being
+	// replaced to step down as leader. The operator clears it when that voter
+	// is upgraded.
 	// +optional
 	LastStepDownTime *metav1.Time `json:"lastStepDownTime,omitempty"`
 	// Failure is the structured rolling-upgrade failure status.

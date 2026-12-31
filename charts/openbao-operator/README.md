@@ -66,7 +66,7 @@ tenancy:
 
 ### Pin default helper images
 
-Set `helperImages.init`, `helperImages.backup`, and `helperImages.upgrade` to complete image references when the
+Set `helperImages.init` and `helperImages.backup` to complete image references when the
 installation must pin default helpers by digest. Empty values use the configured repository and operator version.
 Image fields on an `OpenBaoCluster` or `OpenBaoRestore` still take precedence over these defaults.
 

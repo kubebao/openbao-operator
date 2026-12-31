@@ -51,7 +51,7 @@ target_audience="urn:openbao:controller:$cluster_uid"
 Using your OpenBao administrator session, add `target_audience` to the existing controller role's `bound_audiences`.
 Retain the existing audience temporarily. Preserve all other role fields, including the subject allowlist, policy
 assignments, issuer configuration, and TTL restrictions. Do not replace a customized role with the minimal bootstrap
-example. Keep backup, restore, and upgrade roles unchanged.
+example. Keep the backup and restore roles unchanged.
 
 Verify a fresh JWT issued for the target audience can log in as `openbao-operator` before changing the CR. Use the
 actual controller ServiceAccount and Kubernetes issuer. Handle test JWTs as credentials: do not print them, pass them

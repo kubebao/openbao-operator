@@ -4,7 +4,6 @@ import (
 	"time"
 
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
-	"github.com/kubebao/openbao-operator/internal/service/upgrade/raftops"
 )
 
 // Default timeouts and intervals for upgrade operations.
@@ -15,7 +14,8 @@ const (
 	// DefaultPodReadyCheckInterval is how often to check pod readiness.
 	DefaultPodReadyCheckInterval = 5 * time.Second
 
-	// DefaultStepDownTimeout is the maximum time to wait for a leader step-down.
+	// DefaultStepDownTimeout limits how long a voter can lead after the
+	// first request to step down.
 	DefaultStepDownTimeout = 60 * time.Second
 
 	// DefaultHealthCheckTimeout is the timeout for individual health check requests.
@@ -26,9 +26,6 @@ const (
 
 	// DefaultLeaderCheckInterval is how often to check for a leader.
 	DefaultLeaderCheckInterval = 5 * time.Second
-
-	// ComponentUpgrade is the component name for upgrade resources.
-	ComponentUpgrade = "upgrade"
 
 	// DefaultMaxPreUpgradeBackupRetries bounds Pod retries within one
 	// rolling version snapshot Job.
@@ -140,6 +137,3 @@ const (
 	MessageUpgradeVersionIncompatible = "upgrade from OpenBao %s to %s is blocked for RollingUpdate because pre-2.6 peers cannot forward requests to a 2.6 or newer leader; keep the current server version until a compatible upgrade path is qualified"
 	MessageClusterNotReady            = "Cluster is not ready for upgrade: %s"
 )
-
-// ExecutorActionRollingStepDownLeader is the action accepted by the upgrade executor.
-const ExecutorActionRollingStepDownLeader = raftops.ExecutorActionRollingStepDownLeader

@@ -46,8 +46,8 @@ func NewOperationFactory(config RuntimeApplicationsConfig) func(*portworkload.Up
 	voters := workload.NewManager(k.Client, k.Scheme, k.Platform).WithReader(reader).WithRaftMembershipReader(bao.Raft)
 	backups := backup.NewManager(k.Client, k.Scheme, bao.SmartClientConfig, images.OperatorImageVerifier, k.Platform, k.Recorder).
 		WithReader(reader).WithAdminOpsStatusMutator(mutate)
-	manager := rolling.NewManager(k.Client, k.Scheme, backups, bao.SmartClientConfig, images.OperatorImageVerifier, k.Platform, k.Recorder).
-		WithReader(reader).WithAdminOpsStatusMutator(mutate).WithVoterRolloutGuard(voters)
+	manager := rolling.NewManager(k.Client, k.Scheme, backups, images.OperatorImageVerifier, k.Recorder).
+		WithReader(reader).WithAdminOpsStatusMutator(mutate).WithVoterRolloutGuard(voters).WithLeaderRuntime(bao.Raft)
 	return func(next *portworkload.UpgradeCandidate) *Operations {
 		return &Operations{Upgrade: manager.WithCandidate(next).Reconcile, Backup: backups.Reconcile, Mutate: mutate}
 	}
@@ -98,7 +98,8 @@ type scheduledOperation struct {
 
 func (o *Operations) ordered(c *api.OpenBaoCluster) [2]scheduledOperation {
 	b := scheduledOperation{portauth.PolicyNameBackup, o.Backup}
-	u := scheduledOperation{portauth.PolicyNameUpgrade, o.Upgrade}
+	// The controller steps down leaders with its own policy.
+	u := scheduledOperation{portauth.PolicyNameOperator, o.Upgrade}
 	if awaitingVersion(c) {
 		u.run = nil
 	}
@@ -116,7 +117,7 @@ func (op scheduledOperation) checkPolicy(cluster *api.OpenBaoCluster) error {
 	if op.policy == portauth.PolicyNameBackup && (retentionActive(cluster) || (lock != nil && lock.Operation == api.ClusterOperationBackup)) {
 		return nil
 	}
-	if op.policy == portauth.PolicyNameUpgrade && lock != nil && lock.Operation == api.ClusterOperationUpgrade {
+	if op.policy == portauth.PolicyNameOperator && lock != nil && lock.Operation == api.ClusterOperationUpgrade {
 		return nil
 	}
 	return configuration.RequirePolicyReady(cluster, op.policy)

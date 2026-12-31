@@ -3,6 +3,8 @@ package openbao
 import (
 	"context"
 	"io"
+
+	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 )
 
 // RestoreOptions controls snapshot restore behavior.
@@ -14,6 +16,13 @@ type RestoreOptions struct {
 // LeaderStepDown requests an election through an authenticated client.
 type LeaderStepDown interface {
 	StepDownLeader(ctx context.Context) error
+}
+
+// LeaderRuntime prepares an authenticated step-down for one voter.
+type LeaderRuntime interface {
+	// PrepareVoterStepDown returns nil when the named Pod does not lead.
+	// Only that Pod can receive the prepared request.
+	PrepareVoterStepDown(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, pod string) (LeaderStepDown, error)
 }
 
 // ClusterActions defines the contract for performing cluster-level OpenBao operations.

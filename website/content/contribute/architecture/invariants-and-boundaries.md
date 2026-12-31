@@ -164,7 +164,6 @@ increments. A restart before reporting can therefore leave a failure visible onl
 Rolling retries and checkpoint retirement use an optimistic merge patch for upgrade status.
 Omitting fields from a server-side apply can leave values owned by another writer. A retry records the new
 execution ID and the request receipt in the same write that clears the failure and the last step-down time.
-If a retry authorizes cleanup of a legacy attempt, Lifecycle records the receipt when it removes the checkpoint.
 
 Backup initializes status only if it is still absent. Before it records a Job result or an image verification
 failure, it compares the live attempt receipt, schedule and backup history with the values it observed. Each

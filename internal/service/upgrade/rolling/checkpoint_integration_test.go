@@ -33,7 +33,7 @@ func TestRollingCheckpointWrites(t *testing.T) {
 			ControllerJWTMode: api.ControllerJWTModeTarget, Storage: api.StorageConfig{Size: "10Gi"},
 			InitContainer: &api.InitContainerConfig{Image: "openbao/openbao-init:latest"},
 			TLS:           api.TLSConfig{Enabled: true, RotationPeriod: "720h"},
-			Upgrade:       &api.UpgradeConfig{JWTAuthRole: "upgrade", Requests: &api.UpgradeRequestConfig{Retry: "retry-a"}},
+			Upgrade:       &api.UpgradeConfig{Requests: &api.UpgradeRequestConfig{Retry: "retry-a"}},
 		}}
 		require.NoError(t, live.Create(ctx, cluster))
 		cluster.Status.Initialized, cluster.Status.CurrentVersion = true, fromVersion
@@ -248,7 +248,7 @@ func TestRollingCheckpointWrites(t *testing.T) {
 			if retrying {
 				require.NoError(t, m.patchRetryStatus(ctx, cluster, "retry-a", cluster.Spec.Replicas))
 			} else {
-				require.NoError(t, m.clearRetiredUpgrade(ctx, cluster, ""))
+				require.NoError(t, m.clearRetiredUpgrade(ctx, cluster))
 			}
 			// The next ordinary AdminOps apply must preserve the committed transition.
 			require.NoError(t, m.adminOpsMutator(ctx, cluster, func(obj *api.OpenBaoCluster) error {

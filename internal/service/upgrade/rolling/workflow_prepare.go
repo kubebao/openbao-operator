@@ -126,9 +126,6 @@ func (m *Manager) ensureUpgradePrerequisites(ctx context.Context, logger logr.Lo
 			return err
 		}
 	}
-	if err := upgrade.EnsureUpgradeServiceAccount(ctx, m.client, cluster, constants.FieldOwnerOpenBaoOperator); err != nil {
-		return fmt.Errorf("failed to ensure upgrade ServiceAccount: %w", err)
-	}
 	return nil
 }
 
@@ -293,10 +290,7 @@ func (m *Manager) applyUpgradeDecision(ctx context.Context, logger logr.Logger, 
 		logger.Info("Spec.Version changed during upgrade; clearing upgrade state and starting fresh",
 			"previousTarget", cluster.Status.Upgrade.TargetVersion,
 			"newTarget", cluster.Spec.Version)
-		if err := m.retireStepDownJobs(ctx, logger, cluster, upgradeRetarget); err != nil {
-			return err
-		}
-		return m.clearRetiredUpgrade(ctx, cluster, decision.retryRequest)
+		return m.clearRetiredUpgrade(ctx, cluster)
 	case upgradeRetry:
 		return m.prepareFailedUpgradeRetry(ctx, logger, cluster, decision.retryRequest)
 	case upgradeIdle, upgradeStart, upgradeResume, upgradeHoldTarget, upgradeWaitForRetry:

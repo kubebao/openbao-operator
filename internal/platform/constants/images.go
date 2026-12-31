@@ -25,13 +25,6 @@ func DefaultBackupImage() (string, error) {
 	return defaultImage(EnvOperatorBackupImage, EnvOperatorBackupImageRepo, DefaultBackupImageRepository, "backup")
 }
 
-// DefaultUpgradeImage returns the default upgrade executor image.
-// If the cluster specifies an image, it should be used instead.
-// A complete image override takes precedence over the repository and OPERATOR_VERSION tag.
-func DefaultUpgradeImage() (string, error) {
-	return defaultImage(EnvOperatorUpgradeImage, EnvOperatorUpgradeImageRepo, DefaultUpgradeImageRepository, "upgrade")
-}
-
 // DefaultInitImage returns the default init container image.
 // If the cluster specifies an image, it should be used instead.
 // A complete image override takes precedence over the repository and OPERATOR_VERSION tag.

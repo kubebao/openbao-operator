@@ -67,7 +67,7 @@ func TestRenderSelfInitHCL_ControllerTargetAudience(t *testing.T) {
 	require.NotContains(t, controller, `"legacy-audience"`)
 	require.Contains(t, controller, `"system:serviceaccount:operator:controller"`)
 	require.Contains(t, controller, `"openbao-operator-policy-approval"`)
-	for _, role := range []string{"openbao-operator-backup", "openbao-operator-restore", "openbao-operator-upgrade"} {
+	for _, role := range []string{"openbao-operator-backup", "openbao-operator-restore"} {
 		job := selfInitRequestBlockForPath(t, string(output), "auth/jwt-operator/role/"+role)
 		require.Contains(t, job, `"legacy-audience"`)
 		require.NotContains(t, job, `urn:openbao:controller:`)
@@ -88,7 +88,6 @@ func TestRenderSelfInitHCL_AdditionalSubjectsRemainRoleScoped(t *testing.T) {
 				Operator: []openbaov1alpha1.KubernetesServiceAccountSubject{"system:serviceaccount:recovery-system:recovery-controller"},
 				Backup:   []openbaov1alpha1.KubernetesServiceAccountSubject{"system:serviceaccount:recovery:target-backup-serviceaccount"},
 				Restore:  []openbaov1alpha1.KubernetesServiceAccountSubject{"system:serviceaccount:recovery:target-restore-serviceaccount"},
-				Upgrade:  []openbaov1alpha1.KubernetesServiceAccountSubject{"system:serviceaccount:recovery:target-upgrade-serviceaccount"},
 			},
 		},
 	}
@@ -100,7 +99,6 @@ func TestRenderSelfInitHCL_AdditionalSubjectsRemainRoleScoped(t *testing.T) {
 		},
 	}
 	cluster.Spec.Restore = &openbaov1alpha1.RestoreConfig{}
-	cluster.Spec.Upgrade = &openbaov1alpha1.UpgradeConfig{}
 
 	got, err := RenderSelfInitHCL(cluster, &OperatorBootstrapConfig{
 		OIDCIssuerURL: "https://kubernetes.default.svc",
@@ -124,7 +122,6 @@ func TestRenderSelfInitHCL_AdditionalSubjectsRemainRoleScoped(t *testing.T) {
 			notAllowed: []string{
 				"system:serviceaccount:recovery:target-backup-serviceaccount",
 				"system:serviceaccount:recovery:target-restore-serviceaccount",
-				"system:serviceaccount:recovery:target-upgrade-serviceaccount",
 			},
 		},
 		{
@@ -133,7 +130,6 @@ func TestRenderSelfInitHCL_AdditionalSubjectsRemainRoleScoped(t *testing.T) {
 			notAllowed: []string{
 				"system:serviceaccount:recovery-system:recovery-controller",
 				"system:serviceaccount:recovery:target-restore-serviceaccount",
-				"system:serviceaccount:recovery:target-upgrade-serviceaccount",
 			},
 		},
 		{
@@ -142,16 +138,6 @@ func TestRenderSelfInitHCL_AdditionalSubjectsRemainRoleScoped(t *testing.T) {
 			notAllowed: []string{
 				"system:serviceaccount:recovery-system:recovery-controller",
 				"system:serviceaccount:recovery:target-backup-serviceaccount",
-				"system:serviceaccount:recovery:target-upgrade-serviceaccount",
-			},
-		},
-		{
-			role:    "openbao-operator-upgrade",
-			subject: "system:serviceaccount:recovery:target-upgrade-serviceaccount",
-			notAllowed: []string{
-				"system:serviceaccount:recovery-system:recovery-controller",
-				"system:serviceaccount:recovery:target-backup-serviceaccount",
-				"system:serviceaccount:recovery:target-restore-serviceaccount",
 			},
 		},
 	}

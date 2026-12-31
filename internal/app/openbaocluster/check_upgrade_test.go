@@ -3,12 +3,14 @@ package openbaocluster
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 	appsv1 "k8s.io/api/apps/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -128,4 +130,35 @@ func TestUpgradeCheckReportsRefusedSettings(t *testing.T) {
 		require.ErrorContains(t, err, "team/one")
 		require.ErrorContains(t, err, want)
 	}
+}
+
+func TestUpgradeCheckRefusesStepDownJobs(t *testing.T) {
+	t.Parallel()
+	scheme := runtime.NewScheme()
+	require.NoError(t, api.AddToScheme(scheme))
+	require.NoError(t, appsv1.AddToScheme(scheme))
+	c := &api.OpenBaoCluster{ObjectMeta: metav1.ObjectMeta{Name: "one", Namespace: "team", UID: "first"}}
+	for _, field := range []string{
+		"spec.upgrade.image", "spec.upgrade.jwtAuthRole", "spec.selfInit.oidc.additionalSubjects.upgrade",
+	} {
+		k := interceptor.NewClient(fake.NewClientBuilder().WithScheme(scheme).WithObjects(c.DeepCopy()).Build(), interceptor.Funcs{
+			List: func(ctx context.Context, k client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+				if err := k.List(ctx, list, opts...); err != nil {
+					return err
+				}
+				stored, ok := list.(*unstructured.UnstructuredList)
+				if !ok {
+					return nil
+				}
+				return unstructured.SetNestedField(stored.Items[0].Object, "custom", strings.Split(field, ".")...)
+			},
+		})
+		_, err := CheckUpgrade(t.Context(), k, "")
+		require.ErrorContains(t, err, "team/one: remove "+field)
+	}
+
+	c.Status.Upgrade = &api.UpgradeProgress{TargetVersion: "2.7.4"}
+	k := fake.NewClientBuilder().WithScheme(scheme).WithObjects(c).Build()
+	_, err := CheckUpgrade(t.Context(), k, "")
+	require.ErrorContains(t, err, "team/one: finish the OpenBao upgrade")
 }

@@ -50,13 +50,11 @@ const (
 	// JWT auth role names used by the operator and helper executors.
 	RoleNameOperator = "openbao-operator"
 	RoleNameBackup   = "openbao-operator-backup"
-	RoleNameUpgrade  = "openbao-operator-upgrade"
 	RoleNameRestore  = "openbao-operator-restore"
 
 	// Policy names used by the operator and helper executors.
 	PolicyNameOperator = "openbao-operator"
 	PolicyNameBackup   = "openbao-operator-backup"
-	PolicyNameUpgrade  = "openbao-operator-upgrade"
 	PolicyNameRestore  = "openbao-operator-restore"
 	PolicyNameApproval = "openbao-operator-policy-approval"
 )

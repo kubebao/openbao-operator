@@ -49,7 +49,6 @@ const (
 	ServiceAccountRoleMain    = "main"
 	ServiceAccountRoleBackup  = "backup"
 	ServiceAccountRoleRestore = "restore"
-	ServiceAccountRoleUpgrade = "upgrade"
 )
 
 // Backup type values for the openbao.org/backup-type label.

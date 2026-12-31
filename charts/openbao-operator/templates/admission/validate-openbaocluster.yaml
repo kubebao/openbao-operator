@@ -6,7 +6,7 @@ metadata:
   labels:
     {{- include "openbao-operator.labels" . | nindent 4 }}
   annotations:
-    openbao.org/admission-policy-fingerprint: sha256:993b4f1e823420f106de902b4d0482e3435c3495c5746956dcdcac5d95ca4ee2
+    openbao.org/admission-policy-fingerprint: sha256:737d64e8be8163d025faef8e86af49faba6364f049c38fc26217f411b5cd2837
 spec:
   failurePolicy: Fail
   matchConstraints:
@@ -833,10 +833,9 @@ spec:
         (
           (!has(object.spec.initContainer) || !has(object.spec.initContainer.image) || object.spec.initContainer.image == "") &&
           (!has(object.spec.backup) || !has(object.spec.backup.image) || object.spec.backup.image == "") &&
-          (!has(object.spec.upgrade) || !has(object.spec.upgrade.image) || object.spec.upgrade.image == "") &&
           (!has(object.spec.plugins) || object.spec.plugins.all(p, (!has(p.image) || p.image == "") && (!has(p.command) || p.command == "")))
         ) || variables.custom_executables_authorized
-      message: "Users configuring CR-selected custom executables (custom init, backup, upgrade, or plugin executable configuration) must be authorized to use custom executables on this OpenBaoCluster."
+      message: "Users configuring CR-selected custom executables (custom init, backup, or plugin executable configuration) must be authorized to use custom executables on this OpenBaoCluster."
     # Supply-chain protection: Hardened image verification may use official defaults without extra RBAC,
     # but CR-selected trust roots require a separate delegation.
     - expression: |-

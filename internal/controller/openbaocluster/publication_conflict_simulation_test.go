@@ -44,7 +44,7 @@ func TestPublicationConflictSimulation(t *testing.T) {
 		c.Spec.Replicas = 3
 		c.Spec.Version = publicationTarget
 		c.Spec.Image = "openbao/openbao:" + publicationTarget
-		c.Spec.Upgrade = &api.UpgradeConfig{Strategy: api.UpdateStrategyRollingUpdate, Image: "executor:test", JWTAuthRole: "upgrade"}
+		c.Spec.Upgrade = &api.UpgradeConfig{Strategy: api.UpdateStrategyRollingUpdate}
 		require.NoError(t, w.store.Update(ctx, c))
 		serving := w.servingPool()
 		require.Len(t, serving.Pods, 5)

@@ -51,7 +51,7 @@ type voterDisruption struct {
 }
 
 // CheckVoterRollout confirms the observed upgrade target after leadership
-// transfer. Workload-only replacements have no authority to run step-down.
+// transfer. Workload-only replacements have no authority to step it down.
 func (m *Manager) CheckVoterRollout(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, sts *appsv1.StatefulSet, pod *corev1.Pod, replacing bool) error {
 	action := voterDisruption{replacing: replacing}
 	if pod != nil {

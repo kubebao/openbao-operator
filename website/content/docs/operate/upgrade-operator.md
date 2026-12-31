@@ -16,6 +16,7 @@ verifiedBy:
   - internal/service/upgrade/rolling/workflow_prepare.go
   - internal/service/upgrade/rolling/publication.go
   - internal/service/upgrade/rolling/snapshot_workflow.go
+  - internal/app/openbaocluster/check_upgrade.go
   - website/content/docs/operate/backups.md
   - internal/service/workloadidentity/azure.go
   - internal/service/backup/config_storage.go
@@ -73,10 +74,8 @@ The 0.7.1 and updated executors reject each other's Hardened Azure Job modes. Up
 backup executor together, including mirrors and image overrides. If you update a pinned executor separately,
 pause all affected clusters before the first change. Verify backup coverage after you resume reconciliation.
 
-Wait for any voter rollout and leader transfer Job to finish. Use the upgrade executor from the same
-release as the controller. Check both the Helm value `helperImages.upgrade` and the cluster override
-`spec.upgrade.image`. The new executor needs the name of the voter selected by the controller.
-An older executor can step down the new leader if an election finishes before the Job starts.
+Wait for any voter rollout and OpenBao upgrade to finish. From 0.8, the controller transfers leadership itself.
+[Remove the settings of the upgrade executor](#remove-the-upgrade-executor) before you upgrade the operator.
 
 Install the matching admission policies with the controller. An older StatefulSet mutation policy
 can reject the first configuration change.
@@ -139,6 +138,40 @@ If the cluster has never used BlueGreen, go to [Check the live installation](#ch
 6. Remove `spec.upgrade.blueGreen`, `spec.upgrade.requests.promote` and `spec.upgrade.requests.rollback`
    from the deployment source, if present. Apply the change and wait for the observed generation to catch up.
    Check the StatefulSet and storage UIDs, routing and application read again. Only the Pod UIDs may change. Stop if anything changed unexpectedly.
+
+## Remove the upgrade executor
+
+Before 0.8, a Job with the `openbao-upgrade` image asked the leader to step down during a rolling upgrade.
+0.8 has no such Job, image, ServiceAccount or JWT role. The controller uses its own role instead.
+
+Before you upgrade the operator:
+
+1. Finish every OpenBao upgrade with the current operator. The check refuses a cluster that still has `status.upgrade`.
+2. If you manage the controller policy yourself, compare it with the
+   [required policy](../../configure/operator-authentication/#configure-a-manual-controller-role). It needs `sudo` and
+   `update` on `sys/step-down`. The policy from self-init already has these capabilities.
+3. Remove these fields from every cluster and from your deployment source. The check refuses a cluster that sets one of
+   them. After the CRD changes, Kubernetes drops the fields, and `kubectl apply` rejects a manifest that contains them.
+   - `spec.upgrade.image`
+   - `spec.upgrade.jwtAuthRole`
+   - `spec.selfInit.oidc.additionalSubjects.upgrade`
+4. Remove the Helm value `helperImages.upgrade`. Also remove `OPERATOR_UPGRADE_IMAGE` and
+   `OPERATOR_UPGRADE_IMAGE_REPOSITORY` from `controller.extraEnv`.
+
+After the upgrade, delete the old role and policy from each OpenBao cluster as an administrator. The policy allows
+its holder to step down the leader and to read Raft snapshots. If you used a custom role in `spec.upgrade.jwtAuthRole`,
+delete that role and its policy instead.
+
+```bash
+bao delete auth/jwt-operator/role/openbao-operator-upgrade
+bao policy delete openbao-operator-upgrade
+```
+
+If the cluster uses policy reconciliation,
+[replace the approval](../operator-policies/#approve-changed-capabilities) as well.
+
+The `<cluster>-upgrade-serviceaccount` ServiceAccount can stay. It has no Kubernetes permissions, and Kubernetes deletes
+it with the cluster. Kubernetes removes finished step-down Jobs after an hour.
 
 ## Check the live installation
 

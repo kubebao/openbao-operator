@@ -300,7 +300,6 @@ type options struct {
 	OperatorImage            string
 	ConfigInitImage          string
 	BackupExecutorImage      string
-	UpgradeExecutorImage     string
 	OpenBaoVersion           string
 	OpenBaoImage             string
 	UpgradeFromVersion       string

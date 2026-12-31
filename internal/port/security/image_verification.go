@@ -19,9 +19,8 @@ const (
 	operatorSubjectRegExp       = "^https://github\\.com/kubebao/openbao-operator/\\.github/workflows/(release\\.yml@refs/tags/.+|publish-edge\\.yml@refs/heads/main|publish-nightly\\.yml@refs/heads/main|reusable-build\\.yml@(refs/heads/main|refs/tags/.+))$"
 	legacyOperatorSubjectRegExp = "^https://github\\.com/dc-tec/openbao-operator/\\.github/workflows/(release\\.yml@refs/tags/.+|publish-edge\\.yml@refs/heads/main|publish-nightly\\.yml@refs/heads/main|reusable-build\\.yml@(refs/heads/main|refs/tags/.+))$"
 
-	operatorInitOfficialRepository    = "ghcr.io/kubebao/openbao-init"
-	operatorBackupOfficialRepository  = "ghcr.io/kubebao/openbao-backup"
-	operatorUpgradeOfficialRepository = "ghcr.io/kubebao/openbao-upgrade"
+	operatorInitOfficialRepository   = "ghcr.io/kubebao/openbao-init"
+	operatorBackupOfficialRepository = "ghcr.io/kubebao/openbao-backup"
 )
 
 var openBaoOfficialRepositories = map[string]struct{}{
@@ -71,7 +70,7 @@ func VerifyImageForCluster(ctx context.Context, verifier imageverify.Verifier, c
 	return verifyConfiguredImage(ctx, verifier, cluster.Namespace, imageRef, cluster.Spec.ImageVerification, false)
 }
 
-// VerifyOperatorImageForCluster verifies the init, backup, restore or upgrade helper.
+// VerifyOperatorImageForCluster verifies the init, backup or restore helper.
 func VerifyOperatorImageForCluster(ctx context.Context, verifier imageverify.Verifier, cluster *openbaov1alpha1.OpenBaoCluster, imageRef string) (string, error) {
 	if cluster == nil {
 		return "", fmt.Errorf("cluster is required")
@@ -173,9 +172,9 @@ func defaultSubjectRegExpForImage(repository string, isOperatorImage bool) strin
 	}
 
 	switch repository {
-	case operatorInitOfficialRepository, operatorBackupOfficialRepository, operatorUpgradeOfficialRepository:
+	case operatorInitOfficialRepository, operatorBackupOfficialRepository:
 		return operatorSubjectRegExp
-	case "ghcr.io/dc-tec/openbao-init", "ghcr.io/dc-tec/openbao-backup", "ghcr.io/dc-tec/openbao-upgrade":
+	case "ghcr.io/dc-tec/openbao-init", "ghcr.io/dc-tec/openbao-backup":
 		// Historical artifacts retain their original repository and signing identity.
 		return legacyOperatorSubjectRegExp
 	default:

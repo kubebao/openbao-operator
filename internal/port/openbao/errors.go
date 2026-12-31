@@ -3,6 +3,7 @@ package openbao
 import (
 	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 )
 
@@ -84,6 +85,12 @@ func StatusCode(err error) (int, bool) {
 		return statusErr.HTTPStatusCode(), true
 	}
 	return 0, false
+}
+
+// IsRedirect reports whether a standby redirected the request to the leader.
+func IsRedirect(err error) bool {
+	code, ok := StatusCode(err)
+	return ok && code >= http.StatusMultipleChoices && code < http.StatusBadRequest
 }
 
 // IsStatus reports whether an error chain contains an OpenBao API error with the given status code.

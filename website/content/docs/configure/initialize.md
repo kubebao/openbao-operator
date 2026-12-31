@@ -496,7 +496,7 @@ custodian can decrypt their share, record custody evidence, and remove the tempo
 
 3. Sign in through the human authentication method with a non-bootstrap identity.
 4. Read one allowed path and confirm one disallowed path is denied.
-5. If operator OIDC is enabled, run a lifecycle authentication check before depending on backup or upgrade Jobs.
+5. If operator OIDC is enabled, run a lifecycle authentication check before depending on backups or upgrades.
 6. Complete and record the recovery-share custody test.
 
 `status.selfInitialized: true` means the operator observed an initialized and unsealed cluster. The user-access

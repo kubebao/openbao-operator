@@ -5192,19 +5192,6 @@ spec:
                             maxItems: 32
                             type: array
                             x-kubernetes-list-type: set
-                          upgrade:
-                            description: Upgrade lists additional upgrade Job ServiceAccount
-                              subjects.
-                            items:
-                              description: |-
-                                KubernetesServiceAccountSubject is the exact subject claim in a projected
-                                Kubernetes ServiceAccount token.
-                              maxLength: 340
-                              pattern: ^system:serviceaccount:[a-z0-9]([-a-z0-9]*[a-z0-9])?:[a-z0-9]([-a-z0-9.]*[a-z0-9])?$
-                              type: string
-                            maxItems: 32
-                            type: array
-                            x-kubernetes-list-type: set
                         type: object
                       audience:
                         description: |-
@@ -6425,15 +6412,9 @@ spec:
                 description: |-
                   Upgrade configures upgrade operations.
 
-                  Built-in upgrade executor Jobs authenticate with JWT auth using the
-                  upgrade ServiceAccount (<cluster-name>-upgrade-serviceaccount). If
-                  spec.selfInit.oidc.enabled is true during initial SelfInit bootstrap and
-                  spec.upgrade.jwtAuthRole is empty, the operator creates the default
-                  "openbao-operator-upgrade" role. Already-initialized clusters must keep
-                  that role or configure spec.upgrade.jwtAuthRole explicitly.
-
-                  Pre-upgrade snapshots use spec.backup configuration and backup
-                  authentication rather than spec.upgrade credentials.
+                  The controller steps down the Raft leader before it replaces that voter.
+                  Pre-upgrade snapshots use the configuration and authentication of
+                  spec.backup.
                 properties:
                   blueGreen:
                     description: |-
@@ -6522,34 +6503,6 @@ spec:
                     required:
                     - autoPromote
                     type: object
-                  image:
-                    description: |-
-                      Image is the container image to use for upgrade operations.
-
-                      The step-down Job uses this image to transfer leadership before a voter
-                      restart. It authenticates to OpenBao with a projected ServiceAccount token.
-
-                      If not specified, OPERATOR_UPGRADE_IMAGE can supply a complete image reference, including a digest.
-                      Otherwise, defaults to "<repo>:X.Y.Z" where <repo> is derived from OPERATOR_UPGRADE_IMAGE_REPOSITORY
-                      (default: "ghcr.io/kubebao/openbao-upgrade") and the tag matches OPERATOR_VERSION.
-                    type: string
-                  jwtAuthRole:
-                    description: |-
-                      JWTAuthRole is the name of the JWT Auth role configured in OpenBao
-                      for upgrade executor Jobs. The executor authenticates with a projected
-                      ServiceAccount token from <cluster-name>-upgrade-serviceaccount.
-
-                      Bind the role to the operator-managed upgrade ServiceAccount. Grant read
-                      access to sys/health and sys/storage/raft/autopilot/state and the sudo and
-                      update capabilities on sys/step-down.
-
-                      If OIDC is enabled during initial SelfInit bootstrap and this field is
-                      empty, a default role named "openbao-operator-upgrade" will be created.
-                      For already-initialized clusters, configure this role explicitly or keep
-                      the default role created during initial bootstrap.
-
-                      This is the supported authentication mechanism for built-in upgrade orchestration.
-                    type: string
                   preUpgradeSnapshot:
                     description: |-
                       PreUpgradeSnapshot, when true, triggers a backup before any upgrade.
@@ -6578,10 +6531,6 @@ spec:
                           Retry requests another attempt after a failed rolling upgrade or snapshot.
                           For a failed snapshot, correct the cause and set a new value. The operator
                           keeps the original upgrade target and reserves a new snapshot Job.
-
-                          For an older rolling attempt without an execution ID, a new value also permits
-                          deletion of a matching step-down Job without checking its creation time.
-                          During a target change or completion, the request only authorizes cleanup.
 
                           Use a non-empty value that differs from status.upgradeRequests.lastHandledRetry,
                           such as an RFC3339 timestamp.
@@ -7895,8 +7844,10 @@ spec:
                     - replicas
                     type: object
                   lastStepDownTime:
-                    description: LastStepDownTime records when the last leader step-down
-                      was performed.
+                    description: |-
+                      LastStepDownTime records when the controller first asked the voter being
+                      replaced to step down as leader. The operator clears it when that voter
+                      is upgraded.
                     format: date-time
                     type: string
                   preUpgradeSnapshotJobName:

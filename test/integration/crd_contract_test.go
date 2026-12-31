@@ -1700,14 +1700,6 @@ func TestVAP_OpenBaoCluster_DeniesCustomExecutableFieldsWithoutDelegatedVerb(t *
 			},
 		},
 		{
-			name: "custom-upgrade-image",
-			configure: func(cluster *openbaov1alpha1.OpenBaoCluster) {
-				cluster.Spec.Upgrade = &openbaov1alpha1.UpgradeConfig{
-					Image: "ghcr.io/attacker/openbao-upgrade:latest",
-				}
-			},
-		},
-		{
 			name: "plugin-image",
 			configure: func(cluster *openbaov1alpha1.OpenBaoCluster) {
 				cluster.Spec.Plugins = []openbaov1alpha1.Plugin{
@@ -1766,7 +1758,6 @@ func TestVAP_OpenBaoCluster_AllowsCustomExecutableFieldsWithDelegatedVerb(t *tes
 		},
 	}
 	cluster.Spec.Upgrade = &openbaov1alpha1.UpgradeConfig{
-		Image:    "ghcr.io/platform/openbao-upgrade:1.2.3",
 		Strategy: openbaov1alpha1.UpdateStrategyRollingUpdate,
 	}
 	cluster.Spec.Plugins = []openbaov1alpha1.Plugin{

@@ -41,9 +41,8 @@ spec:
     logging:
       format: "json"
   # Self-initialization with backup policy (for JWT Auth)
-  # Note: For Hardened profile clusters, backup and upgrade policies/roles are
-  # automatically created when spec.backup.jwtAuthRole and spec.upgrade.jwtAuthRole
-  # are configured. This example shows manual configuration for non-Hardened clusters.
+  # Note: With spec.selfInit.oidc.enabled, the backup policy and role are created
+  # automatically when spec.backup is configured. This example shows manual configuration.
   selfInit:
     enabled: true
     oidc:

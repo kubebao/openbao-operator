@@ -50,7 +50,7 @@ func newSnapshotStore(t *testing.T, accepted bool) (client.Client, client.Object
 	cluster.UID = "snapshot-owner"
 	cluster.Spec.Replicas = 3
 	cluster.Status.Initialized = true
-	cluster.Spec.Upgrade = &api.UpgradeConfig{Image: "executor:test", JWTAuthRole: "upgrade", PreUpgradeSnapshot: true}
+	cluster.Spec.Upgrade = &api.UpgradeConfig{PreUpgradeSnapshot: true}
 	cluster.Spec.Backup = &api.BackupSchedule{
 		Image: "backup:test", JWTAuthRole: "backup", Schedule: "0 2 * * *",
 		Target: api.BackupTarget{Endpoint: "https://backup.example.org", Bucket: "test"},

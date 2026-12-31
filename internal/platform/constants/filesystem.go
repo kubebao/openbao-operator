@@ -50,11 +50,6 @@ const (
 	PathBackupJWTToken    = "/var/run/secrets/tokens/openbao-token" // #nosec G101 -- This is a file path constant, not a credential
 )
 
-// Upgrade executor mounted file paths.
-const (
-	PathUpgradeJWTToken = "/var/run/secrets/tokens/openbao-token" // #nosec G101 -- This is a file path constant, not a credential
-)
-
 // Operator controller mounted file paths.
 const (
 	PathOperatorJWTToken = "/var/run/secrets/tokens/openbao-token" // #nosec G101 -- This is a file path constant, not a credential

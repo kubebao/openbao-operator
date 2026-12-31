@@ -31,8 +31,6 @@ helperImages:
   init: ""
   # -- Backup and restore executor image reference
   backup: ""
-  # -- Upgrade executor image reference
-  upgrade: ""
 
 # -- Image pull secrets for operator images
 imagePullSecrets: []

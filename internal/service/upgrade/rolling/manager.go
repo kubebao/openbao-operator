@@ -23,11 +23,6 @@ import (
 	"github.com/kubebao/openbao-operator/internal/service/upgrade/raftops"
 )
 
-var (
-	// ErrNoUpgradeToken indicates that no suitable upgrade JWT role is configured.
-	ErrNoUpgradeToken = errors.New("no upgrade JWT role configured: set spec.upgrade.jwtAuthRole or enable spec.selfInit.oidc.enabled")
-)
-
 // WithCandidate binds a copy of the rolling manager to one Lifecycle pass.
 func (m Manager) WithCandidate(next *portworkload.UpgradeCandidate) *Manager {
 	m.candidate = next
@@ -43,11 +38,10 @@ type Manager struct {
 	backupRuntime         portbackup.PreUpgradeSnapshotRuntime
 	recorder              events.EventRecorder
 	clientFactory         raftops.OpenBaoClientFactory
-	clientConfig          portopenbao.ClientConfig
 	operatorImageVerifier imageverify.Verifier
 	adminOpsMutator       adminops.StatusMutator
 	voterRolloutGuard     portworkload.VoterRolloutGuard
-	Platform              string
+	leaders               portopenbao.LeaderRuntime
 }
 
 // NewManager constructs a Manager that uses the provided Kubernetes client and scheme.
@@ -55,9 +49,7 @@ func NewManager(
 	c client.Client,
 	scheme *runtime.Scheme,
 	backupRuntime portbackup.PreUpgradeSnapshotRuntime,
-	clientConfig portopenbao.ClientConfig,
 	operatorImageVerifier imageverify.Verifier,
-	platform string,
 	recorder ...events.EventRecorder,
 ) *Manager {
 	var eventRecorder events.EventRecorder
@@ -71,9 +63,7 @@ func NewManager(
 		backupRuntime:         backupRuntime,
 		recorder:              eventRecorder,
 		clientFactory:         raftops.DefaultOpenBaoClientFactory,
-		clientConfig:          clientConfig,
 		operatorImageVerifier: operatorImageVerifier,
-		Platform:              platform,
 	}
 }
 
@@ -88,6 +78,12 @@ func (m *Manager) WithReader(reader client.Reader) *Manager {
 // WithVoterRolloutGuard configures publication validation and Raft catch-up checks.
 func (m *Manager) WithVoterRolloutGuard(guard portworkload.VoterRolloutGuard) *Manager {
 	m.voterRolloutGuard = guard
+	return m
+}
+
+// WithLeaderRuntime configures authenticated leader step-down requests.
+func (m *Manager) WithLeaderRuntime(leaders portopenbao.LeaderRuntime) *Manager {
+	m.leaders = leaders
 	return m
 }
 

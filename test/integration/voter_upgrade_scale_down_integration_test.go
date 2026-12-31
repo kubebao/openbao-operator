@@ -102,7 +102,6 @@ func TestVoterScaleDownWaitsForUpgradeRetirement(t *testing.T) {
 					}
 				}
 			})
-			// A successful checkpoint can still have a step-down executor.
 			held := f.reconcile(t)
 			require.Empty(t, f.raft.steps, "do not start Raft removal during cleanup")
 			require.Equal(t, f.original.Spec, held.Spec)
