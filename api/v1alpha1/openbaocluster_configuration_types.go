@@ -466,6 +466,7 @@ type AuditDevice struct {
 	// If structured options (FileOptions, HTTPOptions, etc.) are provided, they take precedence.
 	// OpenBao audit options are string-to-string; scalar JSON values are rendered as strings,
 	// while nested objects and arrays are rejected. For HTTP headers, prefer httpOptions.headers.
+	// The operator rejects log_raw, because raw audit records contain secrets.
 	// +optional
 	Options *apiextensionsv1.JSON `json:"options,omitempty"`
 }
@@ -487,12 +488,14 @@ type FileAuditOptions struct {
 // See: https://openbao.org/docs/audit/http/
 type HTTPAuditOptions struct {
 	// URI is the URI of the remote server where the audit logs will be written.
+	// The operator rejects env and file references.
 	// +kubebuilder:validation:MinLength=1
 	URI string `json:"uri"`
 	// Headers is a JSON object describing headers. Must take the shape map[string][]string,
 	// i.e., an object of headers, with each having one or more values.
 	// Headers without values will be ignored. The operator renders this object as OpenBao's
-	// expected JSON-encoded options.headers string.
+	// expected JSON-encoded options.headers string. Values must be literal. The operator rejects
+	// env and file references, because OpenBao would read them from its own Pod.
 	// +optional
 	Headers *apiextensionsv1.JSON `json:"headers,omitempty"`
 }

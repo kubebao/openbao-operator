@@ -174,6 +174,16 @@ The structured field is `fileOptions.filePath` in camel case. File paths must li
 | Syslog | Optional `facility` and `tag` |
 | Socket | Optional `address`, `socketType`, and `writeTimeout` |
 
+The operator rejects two settings that can copy secrets out of the OpenBao Pod, in the structured fields and in
+`options`:
+
+- **`log_raw`:** raw audit records contain secrets. Without this option, OpenBao hashes sensitive values.
+- **`env:` and `file:` references** in the HTTP `uri` and `headers`: OpenBao replaces them with values from its own Pod.
+  Use literal values. Anyone who can read the `OpenBaoCluster` can read a header value.
+
+OpenBao does not start if you change the options of a declarative device in place. To remove a rejected option, declare
+the device without it under a new `path` and remove the old entry in the same change.
+
 The generic `options` object remains available for flat string-valued advanced options. Structured options take
 precedence and reject nested objects or arrays except the typed HTTP headers field.
 

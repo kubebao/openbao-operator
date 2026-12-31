@@ -7,6 +7,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	appsv1 "k8s.io/api/apps/v1"
+	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -99,4 +100,26 @@ func TestUpgradeCheckRequiresRestoreCleanup(t *testing.T) {
 	require.Equal(t, 2, n)
 	require.ErrorContains(t, err, "team/one: finish restore recovery")
 	require.ErrorContains(t, err, "team/two: finish restore recovery")
+}
+
+func TestUpgradeCheckReportsRefusedSettings(t *testing.T) {
+	t.Parallel()
+	scheme := runtime.NewScheme()
+	require.NoError(t, api.AddToScheme(scheme))
+	require.NoError(t, appsv1.AddToScheme(scheme))
+	for want, set := range map[string]func(*api.OpenBaoClusterSpec){
+		"options.log_raw": func(s *api.OpenBaoClusterSpec) {
+			s.Audit = []api.AuditDevice{{Type: "file", Path: "audit", Options: &apiextensionsv1.JSON{Raw: []byte(`{"file_path":"stdout","log_raw":true}`)}}}
+		},
+	} {
+		c := &api.OpenBaoCluster{ObjectMeta: metav1.ObjectMeta{Name: "one", Namespace: "team", UID: "first"}}
+		k := fake.NewClientBuilder().WithScheme(scheme).WithObjects(c).Build()
+		_, err := CheckUpgrade(t.Context(), k, "")
+		require.NoError(t, err)
+		set(&c.Spec)
+		k = fake.NewClientBuilder().WithScheme(scheme).WithObjects(c).Build()
+		_, err = CheckUpgrade(t.Context(), k, "")
+		require.ErrorContains(t, err, "team/one")
+		require.ErrorContains(t, err, want)
+	}
 }

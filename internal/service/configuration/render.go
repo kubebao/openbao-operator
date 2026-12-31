@@ -19,6 +19,11 @@ func ValidateAuditFileStorage(cluster *openbaov1alpha1.OpenBaoCluster) error {
 	return configbuilder.ValidateAuditFileStorageConfiguration(cluster)
 }
 
+// ValidateAuditDevices reports settings of spec.audit that Render refuses.
+func ValidateAuditDevices(cluster *openbaov1alpha1.OpenBaoCluster) error {
+	return configbuilder.ValidateAuditDevices(cluster)
+}
+
 // Render renders the operator-managed config.hcl for an OpenBaoCluster.
 func Render(cluster *openbaov1alpha1.OpenBaoCluster, opts RenderOptions) (string, error) {
 	renderedConfig, err := configbuilder.RenderHCL(cluster, configbuilder.InfrastructureDetails{

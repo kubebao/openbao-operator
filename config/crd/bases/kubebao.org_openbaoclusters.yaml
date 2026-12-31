@@ -97,11 +97,13 @@ spec:
                             Headers is a JSON object describing headers. Must take the shape map[string][]string,
                             i.e., an object of headers, with each having one or more values.
                             Headers without values will be ignored. The operator renders this object as OpenBao's
-                            expected JSON-encoded options.headers string.
+                            expected JSON-encoded options.headers string. Values must be literal. The operator rejects
+                            env and file references, because OpenBao would read them from its own Pod.
                           x-kubernetes-preserve-unknown-fields: true
                         uri:
-                          description: URI is the URI of the remote server where the
-                            audit logs will be written.
+                          description: |-
+                            URI is the URI of the remote server where the audit logs will be written.
+                            The operator rejects env and file references.
                           minLength: 1
                           type: string
                       required:
@@ -114,6 +116,7 @@ spec:
                         If structured options (FileOptions, HTTPOptions, etc.) are provided, they take precedence.
                         OpenBao audit options are string-to-string; scalar JSON values are rendered as strings,
                         while nested objects and arrays are rejected. For HTTP headers, prefer httpOptions.headers.
+                        The operator rejects log_raw, because raw audit records contain secrets.
                       x-kubernetes-preserve-unknown-fields: true
                     path:
                       description: Path is the path of the audit device in the root
@@ -5269,11 +5272,13 @@ spec:
                                     Headers is a JSON object describing headers. Must take the shape map[string][]string,
                                     i.e., an object of headers, with each having one or more values.
                                     Headers without values will be ignored. The operator renders this object as OpenBao's
-                                    expected JSON-encoded options.headers string.
+                                    expected JSON-encoded options.headers string. Values must be literal. The operator rejects
+                                    env and file references, because OpenBao would read them from its own Pod.
                                   x-kubernetes-preserve-unknown-fields: true
                                 uri:
-                                  description: URI is the URI of the remote server
-                                    where the audit logs will be written.
+                                  description: |-
+                                    URI is the URI of the remote server where the audit logs will be written.
+                                    The operator rejects env and file references.
                                   minLength: 1
                                   type: string
                               required:

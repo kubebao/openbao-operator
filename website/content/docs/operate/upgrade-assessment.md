@@ -17,6 +17,8 @@ verifiedBy:
   - internal/port/openbao/pkcs11.go
   - internal/service/backup/manager_preconditions.go
   - internal/service/workload/audit_file_storage.go
+  - internal/app/openbaocluster/check_upgrade.go
+  - internal/adapter/config/audit_options.go
 ---
 
 Use this page before you [upgrade the operator](../upgrade-operator/) from 0.7 to 0.8. Run the assessment script, or do
@@ -288,6 +290,18 @@ kubectl get statefulsets --all-namespaces -l app.kubernetes.io/managed-by=openba
   [generated Secrets](../../security/secrets/#know-the-generated-secrets) and keep the original seal key available. Even
   if `kubectl get secret` prints only metadata, it downloads the contents. Use an identity that is allowed to read them.
 - **Backups:** Verify a recent backup and its restore procedure. Status shows only that a backup ran.
+
+## Change settings that 0.8 rejects
+
+Release 0.8 rejects settings that 0.7 accepted. The [live check](../upgrade-operator/#check-the-live-installation) names
+each affected cluster and setting. The assessment script does not check them. Change them with the 0.7 operator, before
+the upgrade. If you skip this, OpenBao keeps running after the upgrade, but the operator reports `Degraded=True` and
+stops applying changes to the cluster.
+
+| Rejected setting | Change |
+| --- | --- |
+| `log_raw` in `spec.audit[].options` | [Declare the audit device](../../configure/server/#configure-audit-devices) without it under a new `path`, and remove the old entry |
+| An `env:` or `file:` reference in the `uri` or `headers` of an HTTP audit device | Use literal values under a new `path`, and remove the old entry |
 
 ## Compare a manifest installation
 

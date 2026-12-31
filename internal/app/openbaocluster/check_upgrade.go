@@ -10,6 +10,7 @@ import (
 	api "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
+	"github.com/kubebao/openbao-operator/internal/service/configuration"
 	"github.com/kubebao/openbao-operator/internal/service/workload"
 )
 
@@ -34,7 +35,16 @@ func CheckUpgrade(ctx context.Context, reader client.Reader, namespace string) (
 	return len(clusters.Items), errors.Join(failures...)
 }
 
+// checkRefusedSettings reports settings that the previous operator accepted.
+// The new controller would hold the cluster until they change.
+func checkRefusedSettings(c *api.OpenBaoCluster) error {
+	return configuration.ValidateAuditDevices(c)
+}
+
 func checkUpgradeCluster(ctx context.Context, reader client.Reader, c *api.OpenBaoCluster) error {
+	if err := checkRefusedSettings(c); err != nil {
+		return err
+	}
 	// A 0.7.1 restore lock carries only the request name. The new
 	// controller cannot distinguish the owner from a recreated request.
 	lock := c.Status.OperationLock

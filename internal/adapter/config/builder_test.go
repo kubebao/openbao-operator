@@ -1,6 +1,7 @@
 package config
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -320,7 +321,7 @@ func TestRenderHCLWithRawAuditOptionsCoercesScalarsToStrings(t *testing.T) {
 			Type: "socket",
 			Path: "custom-socket",
 			Options: &apiextensionsv1.JSON{
-				Raw: []byte(`{"address":"127.0.0.1:9000","log_raw":true,"timeout":42}`),
+				Raw: []byte(`{"address":"127.0.0.1:9000","log_raw":false,"timeout":42}`),
 			},
 		},
 	}
@@ -336,7 +337,7 @@ func TestRenderHCLWithRawAuditOptionsCoercesScalarsToStrings(t *testing.T) {
 	}
 
 	rendered := string(got)
-	for _, want := range []string{`log_raw = "true"`, `timeout = "42"`} {
+	for _, want := range []string{`log_raw = "false"`, `timeout = "42"`} {
 		if !strings.Contains(rendered, want) {
 			t.Fatalf("RenderHCL() missing %q:\n%s", want, rendered)
 		}
@@ -434,6 +435,55 @@ func TestRenderHCLRejectsInvalidAuditDevices(t *testing.T) {
 				t.Fatalf("RenderHCL() error = %v, want containing %q", err, tt.wantErr)
 			}
 		})
+	}
+}
+
+func TestRenderHCLRejectsRawAuditRecords(t *testing.T) {
+	for _, auditType := range []string{auditTypeFile, auditTypeHTTP, auditTypeSyslog, auditTypeSocket} {
+		for _, value := range []string{`true`, `"1"`, `"T"`, `"unparsable"`} {
+			t.Run(auditType+" "+value, func(t *testing.T) {
+				cluster := newMinimalCluster("raw-audit", "default")
+				cluster.Spec.Audit = []openbaov1alpha1.AuditDevice{{
+					Type: auditType, Path: "audit",
+					Options: &apiextensionsv1.JSON{Raw: []byte(
+						`{"file_path":"stdout","uri":"https://audit.example.test","log_raw":` + value + `}`)},
+				}}
+				_, err := RenderHCL(cluster, InfrastructureDetails{
+					HeadlessServiceName: cluster.Name, Namespace: cluster.Namespace, APIPort: 8200, ClusterPort: 8201,
+				})
+				require.ErrorContains(t, err, "options.log_raw must not be enabled")
+			})
+		}
+	}
+}
+
+func TestRenderHCLRejectsAuditReferencesToPodData(t *testing.T) {
+	const uri = "https://audit.example.test"
+	for _, reference := range []string{"env://BAO_HSM_PIN", "file:///var/run/secrets/token", " FILE:///token"} {
+		headers := &apiextensionsv1.JSON{Raw: []byte(`{"X-Audit":["literal","` + reference + `"]}`)}
+		quoted, err := json.Marshal(string(headers.Raw))
+		require.NoError(t, err)
+		for name, device := range map[string]openbaov1alpha1.AuditDevice{
+			"structured header": {HTTPOptions: &openbaov1alpha1.HTTPAuditOptions{URI: uri, Headers: headers}},
+			"structured uri":    {HTTPOptions: &openbaov1alpha1.HTTPAuditOptions{URI: reference}},
+			"raw header":        {Options: &apiextensionsv1.JSON{Raw: []byte(`{"uri":"` + uri + `","headers":` + string(quoted) + `}`)}},
+			"raw uri":           {Options: &apiextensionsv1.JSON{Raw: []byte(`{"uri":"` + reference + `"}`)}},
+		} {
+			t.Run(name+" "+reference, func(t *testing.T) {
+				cluster := newMinimalCluster("audit-reference", "default")
+				device.Type, device.Path = auditTypeHTTP, "audit"
+				cluster.Spec.Audit = []openbaov1alpha1.AuditDevice{device}
+				_, err := RenderHCL(cluster, InfrastructureDetails{
+					HeadlessServiceName: cluster.Name, Namespace: cluster.Namespace, APIPort: 8200, ClusterPort: 8201,
+				})
+				require.ErrorContains(t, err, "literal")
+				if device.HTTPOptions == nil {
+					return
+				}
+				_, err = buildAuditDeviceData(&openbaov1alpha1.SelfInitAuditDevice{Type: auditTypeHTTP, HTTPOptions: device.HTTPOptions})
+				require.ErrorContains(t, err, "literal")
+			})
+		}
 	}
 }
 
