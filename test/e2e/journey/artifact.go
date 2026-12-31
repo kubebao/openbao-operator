@@ -14,7 +14,10 @@ import (
 	api "github.com/kubebao/openbao-operator/api/v1alpha1"
 )
 
-const backupContainer = "backup"
+const (
+	backupContainer  = "backup"
+	restoreContainer = "restore"
+)
 
 // Artifact is a value captured at a successful backup. A later write to
 // cluster status cannot change the producer or select a different object.
@@ -27,6 +30,91 @@ type Artifact struct {
 
 type objectStore struct {
 	provider, endpoint, bucket, account string
+}
+
+// Backups belongs to one ordered provider fixture. Key by the execution
+// that supplied the result so another attempt cannot inherit its upload.
+type Backups struct {
+	receipts map[*Execution]Artifact
+}
+
+type BackupStep struct {
+	*Execution
+	history  *Backups
+	input    Artifact
+	trigger  string
+	recovery *Recovery
+}
+
+func (b *Backups) Start(run *Execution) (*BackupStep, error) {
+	step := &BackupStep{Execution: run, history: b}
+	if id := run.contract.source; id != "" {
+		prior := run.plan.completed[id]
+		a, ok := b.receipts[prior]
+		if !ok || string(a.ClusterUID) != run.uid {
+			return nil, fmt.Errorf("missing backup from completed case %s on UID %s", id, run.uid)
+		}
+		step.input = a
+	}
+	return step, nil
+}
+
+func (s *BackupStep) Source() Artifact { return s.input }
+
+// Request binds the token before the first write, including a rejected
+// version. A retry of that edit must still request the same backup.
+func (s *BackupStep) Request(c *api.OpenBaoCluster, token string) error {
+	if err := s.Permit(RequestBackup, string(c.UID)); err != nil {
+		return err
+	}
+	if token == "" || (s.trigger != "" && s.trigger != token) || token == s.input.Trigger {
+		s.rejected = fmt.Errorf("missing, changed or reused backup trigger in %s", s.contract.id)
+		return s.rejected
+	}
+	s.trigger = token
+	return nil
+}
+
+func (s *BackupStep) Uploaded(c *api.OpenBaoCluster, a Artifact) (err error) {
+	defer func() {
+		if err != nil && s.rejected == nil {
+			s.rejected = err
+		}
+	}()
+	if s.trigger == "" || a.Trigger != s.trigger || string(a.ClusterUID) != s.uid {
+		return fmt.Errorf("upload does not match the request in %s", s.contract.id)
+	}
+	if err := a.CheckCurrent(c); err != nil {
+		return err
+	}
+	if s.contract.source != "" {
+		if err := a.Follows(s.input); err != nil {
+			return err
+		}
+	}
+	if s.history.receipts == nil {
+		s.history.receipts = make(map[*Execution]Artifact)
+	}
+	if _, done := s.history.receipts[s.Execution]; done {
+		return fmt.Errorf("duplicate upload in %s", s.contract.id)
+	}
+	s.history.receipts[s.Execution] = a
+	return nil
+}
+
+// Check runs in per-spec cleanup. Only Execution.Finalize publishes the
+// completed producer to its consumers.
+func (s *BackupStep) Check() error {
+	if s == nil {
+		return fmt.Errorf("backup step never started")
+	}
+	if s.attempts[SubmitRestore] != 0 && (s.recovery == nil || !s.recovery.Released() || !s.recovery.population.verified) {
+		return fmt.Errorf("unverified restore release for %s", s.contract.id)
+	}
+	if _, ok := s.history.receipts[s.Execution]; !ok && s.attempts[RequestBackup] != 0 {
+		return fmt.Errorf("missing successful upload for %s", s.contract.id)
+	}
+	return nil
 }
 
 // These installations use explicit endpoints and an Azure container that
@@ -51,6 +139,12 @@ func (a Artifact) checkExecutor(job *batch.Job, pod *core.Pod, container string)
 	if container == backupContainer {
 		want["BACKUP_KEY"] = a.Key
 	} else {
+		owner := metav1.GetControllerOfNoCopy(job)
+		if owner == nil {
+			return fmt.Errorf("restore Job %s has no controller", job.Name)
+		}
+		want["RESTORE_REQUEST_NAME"] = owner.Name
+		want["RESTORE_REQUEST_UID"] = string(owner.UID)
 		want["RESTORE_KEY"] = a.Key
 		want["RESTORE_BUCKET"] = a.store.bucket
 		want["RESTORE_ENDPOINT"] = a.store.endpoint
@@ -186,9 +280,13 @@ func (a *Artifact) observeUpload(job *batch.Job, pods []core.Pod) error {
 	return nil
 }
 
+func (a Artifact) complete() bool {
+	return a.ClusterUID != "" && a.JobUID != "" && a.PodUID != "" && a.Key != "" && objectDigest.MatchString(a.Summary.Digest) &&
+		a.Summary.Size > 0 && a.Summary.ClusterID != "" && a.Summary.Version != ""
+}
+
 func (a Artifact) CheckCurrent(live *api.OpenBaoCluster) error {
-	if live == nil || a.ClusterUID == "" || a.JobUID == "" || a.PodUID == "" || a.Key == "" || !objectDigest.MatchString(a.Summary.Digest) ||
-		a.Summary.Size <= 0 || a.Summary.ClusterID == "" || a.Summary.Version == "" {
+	if live == nil || !a.complete() {
 		return fmt.Errorf("missing source, executor or snapshot evidence")
 	}
 	b := live.Status.Backup

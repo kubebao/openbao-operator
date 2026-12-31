@@ -125,6 +125,49 @@ func TestE2EFixtureBackupSubmission(t *testing.T) {
 	}
 }
 
+func TestE2EFixtureBackupReconcile(t *testing.T) {
+	const replacedCase = "replaced"
+	source, _ := observedBackupFixture()
+	source.ResourceVersion = "19"
+	o := backupObservation{cluster: source, manualTrigger: "frozen"}
+	for _, name := range []string{"pending", "consumed", "overtaken", replacedCase, "unconfirmed"} {
+		t.Run(name, func(t *testing.T) {
+			live := source.DeepCopy()
+			live.Status.Backup.LastHandledManualTrigger = o.manualTrigger
+			switch name {
+			case "pending":
+				live.Annotations = map[string]string{constants.AnnotationTriggerBackup: o.manualTrigger}
+				live.Status.Backup = nil
+			case replacedCase:
+				live.UID = "replacement-source"
+			case "overtaken":
+				live.Annotations = map[string]string{constants.AnnotationTriggerBackup: "superseded"}
+			}
+			writes := 0
+			c := fake.NewClientBuilder().WithInterceptorFuncs(interceptor.Funcs{
+				Get: func(_ context.Context, _ client.WithWatch, _ client.ObjectKey, obj client.Object, _ ...client.GetOption) error {
+					live.DeepCopyInto(obj.(*api.OpenBaoCluster))
+					return nil
+				},
+				Patch: func(_ context.Context, _ client.WithWatch, obj client.Object, p client.Patch, _ ...client.PatchOption) error {
+					writes++
+					body, err := p.Data(obj)
+					require.NoError(t, err)
+					require.JSONEq(t, `{"metadata":{"resourceVersion":"19","annotations":{"e2e.openbao.org/reconcile-trigger":"frozen"}}}`, string(body))
+					if name == "unconfirmed" {
+						return errors.New("unknown delivery")
+					}
+					return nil
+				},
+			}).Build()
+			err := o.requestReconcile(t.Context(), c)
+			require.Equal(t, name == "pending" || name == "consumed", err == nil, "%v", err)
+			require.Equal(t, name == "overtaken" || name == replacedCase, writes == 0)
+			require.LessOrEqual(t, writes, 1)
+		})
+	}
+}
+
 func TestE2EFixtureBackupHistory(t *testing.T) {
 	source, _ := observedBackupFixture()
 	o := backupObservation{cluster: source}

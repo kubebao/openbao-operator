@@ -47,6 +47,119 @@ func successfulUpload(t *testing.T) uploadFixture {
 	return uploadFixture{prior: before, recorded: current, job: job, pods: []core.Pod{pod}}
 }
 
+func backupPlan(ids ...string) (*Plan, error) {
+	cases := make([]Registration, 0, len(ids))
+	for _, id := range ids {
+		cases = append(cases, Registration{id, true})
+	}
+	return PlanCases(withFilteredCases(cases...))
+}
+
+func TestBackupOrder(t *testing.T) {
+	for _, ids := range [][]string{
+		{AzureRestore}, {AzureRetention}, {AzureSmoke, AzureRestore, AzureRetention}, {AzureRetention, AzureSmoke, AzureRestore},
+	} {
+		_, err := backupPlan(ids...)
+		require.ErrorContains(t, err, "requires earlier case")
+	}
+}
+
+func TestAzureRestoreSource(t *testing.T) {
+	for _, retention := range []bool{false, true} {
+		ids := []string{AzureSmoke, AzureRestore}
+		if retention {
+			ids = []string{AzureSmoke, AzureRetention, AzureRestore}
+		}
+		t.Run(ids[1], func(t *testing.T) {
+			p, err := backupPlan(ids...)
+			require.NoError(t, err)
+			var history Backups
+			f := successfulAzureUpload(t)
+			original, err := CaptureBackup(f.prior, f.recorded, f.job, f.pods, "requested")
+			require.NoError(t, err)
+			want := original
+			for _, id := range ids[:len(ids)-1] {
+				run, err := p.BeginCase(id, "source-id")
+				require.NoError(t, err)
+				step, err := history.Start(run)
+				require.NoError(t, err)
+				if id == AzureRetention {
+					require.Equal(t, original, step.Source())
+					require.NoError(t, step.Permit(LimitRetention, "source-id"))
+					want.JobUID, want.PodUID, want.Key, want.Trigger = "retained-job", "retained-pod", "retained-key", "retention-trigger"
+					f.recorded.Status.Backup.LastBackupName, f.recorded.Status.Backup.LastHandledManualTrigger = want.Key, want.Trigger
+				}
+				require.NoError(t, step.Request(f.recorded, want.Trigger))
+				require.NoError(t, step.Uploaded(f.recorded, want))
+				_, err = p.BeginCase(AzureRestore, "source-id")
+				require.Error(t, err, "cannot consume a pending producer")
+				require.NoError(t, run.Finalize(step.Check))
+			}
+			_, err = p.BeginCase(AzureRestore, "wrong-cluster")
+			require.Error(t, err)
+			run, err := p.BeginCase(AzureRestore, "source-id")
+			require.NoError(t, err)
+			step, err := history.Start(run)
+			require.NoError(t, err)
+			require.Equal(t, want, step.Source())
+			request := &api.OpenBaoRestore{ObjectMeta: metav1.ObjectMeta{Name: "restore-artifact", Namespace: "tenant"}}
+			request.Spec.Cluster = "source"
+			request.Spec.Source = api.RestoreSource{Target: f.recorded.Spec.Backup.Target, Key: want.Key}
+			wrong := request.DeepCopy()
+			wrong.Spec.Source.Key = "different-key"
+			require.Error(t, step.Submit(f.recorded, wrong))
+			wrong = request.DeepCopy()
+			wrong.Spec.Source.Target.Azure.Container = "different-container"
+			require.Error(t, step.Submit(f.recorded, wrong))
+			require.NoError(t, step.Submit(f.recorded, request))
+			require.Error(t, step.Submit(f.recorded, request))
+			require.NoError(t, step.Permit(ResumeRestore, "source-id"))
+			require.Error(t, run.Finalize(step.Check), "permission cannot replace the observed recovery")
+			_, err = (&Backups{}).Start(run)
+			require.Error(t, err, "same UID and plan, other provider installation")
+		})
+	}
+}
+
+func TestBackupAttemptIsolation(t *testing.T) {
+	f := successfulAzureUpload(t)
+	upload, err := CaptureBackup(f.prior, f.recorded, f.job, f.pods, "requested")
+	require.NoError(t, err)
+	for _, name := range []string{"omitted upload", "wrong token", "different cluster", "duplicate upload", "changed on conflict", "stale current status"} {
+		t.Run(name, func(t *testing.T) {
+			p, err := backupPlan(AzureSmoke, AzureRestore)
+			require.NoError(t, err)
+			var history Backups
+			run, err := p.BeginCase(AzureSmoke, "source-id")
+			require.NoError(t, err)
+			step, err := history.Start(run)
+			require.NoError(t, err)
+			require.NoError(t, step.Request(f.prior, "requested"))
+			current, receipt := f.recorded.DeepCopy(), upload
+			switch name {
+			case "wrong token":
+				receipt.Trigger = "other-attempt"
+				current.Status.Backup.LastHandledManualTrigger = receipt.Trigger
+			case "different cluster":
+				receipt.ClusterUID = "other-cluster"
+				current.UID = receipt.ClusterUID
+			case "duplicate upload":
+				require.NoError(t, step.Uploaded(current, receipt))
+			case "changed on conflict":
+				require.Error(t, step.Request(f.prior, "second-attempt"))
+			case "stale current status":
+				current.Status.Backup.LastBackupName = "preceding"
+			}
+			if name != "omitted upload" {
+				_ = step.Uploaded(current, receipt)
+			}
+			require.Error(t, run.Finalize(step.Check))
+			_, err = p.BeginCase(AzureRestore, "source-id")
+			require.Error(t, err)
+		})
+	}
+}
+
 func TestDistinctBackups(t *testing.T) {
 	f := successfulUpload(t)
 	first, err := CaptureBackup(f.prior, f.recorded, f.job, f.pods, "requested")
@@ -134,7 +247,8 @@ func TestBackupExecutorIsUnique(t *testing.T) {
 	require.Error(t, a.CheckCurrent(f.recorded))
 }
 
-func TestBackupAzureDestination(t *testing.T) {
+func successfulAzureUpload(t *testing.T) uploadFixture {
+	t.Helper()
 	f := successfulUpload(t)
 	for _, c := range []*api.OpenBaoCluster{f.prior, f.recorded} {
 		target := &c.Spec.Backup.Target
@@ -149,6 +263,11 @@ func TestBackupAzureDestination(t *testing.T) {
 		c.Env = append(c.Env, core.EnvVar{Name: "BACKUP_AZURE_STORAGE_ACCOUNT", Value: "emulated"},
 			core.EnvVar{Name: "BACKUP_AZURE_CONTAINER", Value: "chosen-container"})
 	}
+	return f
+}
+
+func TestBackupAzureDestination(t *testing.T) {
+	f := successfulAzureUpload(t)
 	_, err := CaptureBackup(f.prior, f.recorded, f.job, f.pods, "requested")
 	require.NoError(t, err)
 	env := f.pods[0].Spec.Containers[0].Env

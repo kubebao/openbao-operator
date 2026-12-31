@@ -1,0 +1,414 @@
+package journey
+
+import (
+	"fmt"
+	"maps"
+	"net"
+	"regexp"
+	"slices"
+	"strings"
+
+	apps "k8s.io/api/apps/v1"
+	batch "k8s.io/api/batch/v1"
+	core "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+
+	api "github.com/kubebao/openbao-operator/api/v1alpha1"
+)
+
+// Submit checks the live source and the actual restore request together.
+// The Kubernetes Create remains a separate operation.
+func (s *BackupStep) Submit(c *api.OpenBaoCluster, request *api.OpenBaoRestore) error {
+	if err := s.input.CheckCurrent(c); err != nil {
+		return err
+	}
+	source := request.Spec.Source
+	if c.Namespace != request.Namespace || c.Name != request.Spec.Cluster || source.Key != s.input.Key ||
+		destination(source.Target) != s.input.store || request.UID != "" || s.attempts[SubmitRestore] != 0 {
+		return fmt.Errorf("restore does not refer to the selected source or is a duplicate")
+	}
+	return s.Permit(SubmitRestore, string(c.UID))
+}
+
+// CheckRestoreExecutor binds the held restore to the uploaded bytes and the
+// original target process. Pass the namespace Pod list and the pre-restore
+// target Pod. A successful executor does not prove snapshot application.
+func (a Artifact) CheckRestoreExecutor(request *api.OpenBaoRestore, job *batch.Job, pods []core.Pod, target *core.Pod) error {
+	if request == nil || job == nil || target == nil || !a.complete() {
+		return fmt.Errorf("missing restore request, Job, target Pod or backup evidence")
+	}
+	if err := a.checkRestoreJob(request, job); err != nil {
+		return err
+	}
+	e := request.Status.Execution
+	if request.Status.Phase != api.RestorePhaseUnknown || e.Stage != api.RestoreExecutionStageUnknown ||
+		e.TerminalResult != api.RestoreExecutionResultSucceeded || e.TerminalObservedAt.IsZero() {
+		return fmt.Errorf("restore %s lacks a successful terminal receipt at Unknown", request.Name)
+	}
+	claim := request.Status.SubmissionClaim
+	if claim == nil || claim.ClaimedAt.IsZero() || claim.PodUID == "" || claim.PodUID == target.UID {
+		return fmt.Errorf("restore %s lacks a distinct executor claim", request.Name)
+	}
+	source, summary := request.Spec.Source, a.Summary
+	if source.Key != a.Key || request.Status.SnapshotKey != a.Key || destination(source.Target) != a.store ||
+		claim.Digest != summary.Digest || claim.Size != summary.Size {
+		return fmt.Errorf("restore %s did not stage the recorded backup object", request.Name)
+	}
+	if (source.ExpectedDigest != "" && source.ExpectedDigest != summary.Digest) ||
+		(source.ExpectedSize != 0 && source.ExpectedSize != summary.Size) ||
+		(source.ExpectedClusterID != "" && source.ExpectedClusterID != summary.ClusterID) ||
+		(source.ExpectedVersion != "" && source.ExpectedVersion != summary.Version) {
+		return fmt.Errorf("restore %s source expectations differ from the backup", request.Name)
+	}
+	if err := checkRestoreTarget(request.Namespace, claim, target); err != nil {
+		return err
+	}
+	return a.checkClaimant(job, pods, claim.PodUID)
+}
+
+func (a Artifact) checkRestoreJob(request *api.OpenBaoRestore, job *batch.Job) error {
+	e := request.Status.Execution
+	if request.UID == "" || request.Name == "" || request.Namespace == "" || request.Spec.Cluster == "" ||
+		e == nil || e.TargetUID != a.ClusterUID || e.OperationID != string(request.UID) ||
+		job.UID == "" || job.UID != e.JobUID || job.Name == "" || job.Name != e.JobName || job.Namespace != request.Namespace {
+		return fmt.Errorf("restore %s does not identify this cluster and Job", request.Name)
+	}
+	owner := metav1.GetControllerOfNoCopy(job)
+	if owner == nil || owner.APIVersion != api.GroupVersion.String() || owner.Kind != "OpenBaoRestore" ||
+		owner.Name != request.Name || owner.UID != request.UID || job.Annotations["openbao.org/owner-uid"] != string(request.UID) ||
+		job.Annotations["openbao.org/restore-execution-id"] != e.OperationID ||
+		job.Labels["openbao.org/component"] != restoreContainer || job.Labels["openbao.org/cluster"] != request.Spec.Cluster {
+		return fmt.Errorf("job %s does not belong to restore %s", job.Name, request.Name)
+	}
+	state, err := SnapshotJobState(job.Status)
+	pending := job.Status.UncountedTerminatedPods
+	if err != nil || state != SnapshotSucceeded || job.Status.Succeeded != 1 || job.Status.Failed != 0 ||
+		(pending != nil && len(pending.Succeeded)+len(pending.Failed) != 0) {
+		return fmt.Errorf("expected a single successful execution of restore Job %s", job.Name)
+	}
+	return nil
+}
+
+func (a Artifact) checkClaimant(job *batch.Job, pods []core.Pod, uid types.UID) error {
+	// Count every controlled Pod, including failed attempts without labels.
+	var pod *core.Pod
+	for i := range pods {
+		if !metav1.IsControlledBy(&pods[i], job) {
+			continue
+		}
+		if pod != nil {
+			return fmt.Errorf("multiple executor Pods for restore Job %s", job.Name)
+		}
+		pod = &pods[i]
+	}
+	if pod == nil || pod.Name == "" || pod.UID != uid || pod.Labels[batch.ControllerUidLabel] != string(job.UID) ||
+		pod.Labels[batch.JobNameLabel] != job.Name || pod.Status.Phase != core.PodSucceeded {
+		return fmt.Errorf("restore Job %s lacks its successful claimant Pod", job.Name)
+	}
+	status := singleContainerStatus(pod, restoreContainer)
+	if status == nil || status.RestartCount != 0 || status.LastTerminationState.Terminated != nil ||
+		status.State.Running != nil || status.State.Waiting != nil || status.State.Terminated == nil ||
+		status.State.Terminated.ExitCode != 0 || status.State.Terminated.StartedAt.IsZero() {
+		return fmt.Errorf("expected one successful restore container on Pod %s", pod.Name)
+	}
+	return a.checkExecutor(job, pod, restoreContainer)
+}
+
+var runtimeContainerID = regexp.MustCompile(`^[a-zA-Z0-9._-]+://[^[:space:]/]+$`)
+
+func checkRestoreTarget(namespace string, claim *api.RestoreSubmissionClaim, target *core.Pod) error {
+	if target.Namespace != namespace || target.Name == "" || target.Name != claim.TargetPodName ||
+		target.UID == "" || target.UID != claim.TargetPodUID || target.DeletionTimestamp != nil ||
+		target.Status.Phase != core.PodRunning || net.ParseIP(target.Status.PodIP) == nil || target.Status.PodIP != claim.TargetPodIP {
+		return fmt.Errorf("restore claim does not identify the original target Pod %s", target.Name)
+	}
+	status := singleContainerStatus(target, "openbao")
+	if status == nil || status.State.Running == nil || status.State.Terminated != nil || status.State.Waiting != nil ||
+		status.ContainerID != claim.TargetContainerID || !runtimeContainerID.MatchString(status.ContainerID) {
+		return fmt.Errorf("restore claim does not identify the original openbao container on Pod %s", target.Name)
+	}
+	return nil
+}
+
+func singleContainerStatus(pod *core.Pod, name string) *core.ContainerStatus {
+	var found *core.ContainerStatus
+	for i := range pod.Status.ContainerStatuses {
+		if s := &pod.Status.ContainerStatuses[i]; s.Name == name {
+			if found != nil {
+				return nil
+			}
+			found = s
+		}
+	}
+	return found
+}
+
+// Recovery verifies the two independent histories of an existing target.
+// Resource versions order observations of one object only. The caller takes
+// live reads at the boundaries between authorization, restart and release.
+type Recovery struct {
+	population                 *RestartPods
+	held                       *api.OpenBaoRestore
+	original                   map[string]api.RestoreRestartPod
+	acquired                   *metav1.Time
+	acknowledged, intent       bool
+	complete                   *metav1.Time
+	resumed, cleared, unlocked bool
+}
+
+// Hold pins the successful executor and the original population. Check the
+// voter and reader identities before Create, again while held and at Resume.
+func (s *BackupStep) Hold(request *api.OpenBaoRestore, c *api.OpenBaoCluster, job *batch.Job, pods []core.Pod, population *RestartPods, target *core.Pod) (*Recovery, error) {
+	if s.recovery != nil || s.attempts[SubmitRestore] != 1 || population == nil || len(population.Original) == 0 {
+		return nil, fmt.Errorf("expected a single submitted restore and its original Pods")
+	}
+	if err := s.input.CheckRestoreExecutor(request, job, pods, target); err != nil {
+		return nil, err
+	}
+	if err := s.input.CheckCurrent(c); err != nil {
+		return nil, err
+	}
+	if population.Original[target.Name].UID != target.UID || c.Status.OperationLock == nil || c.Status.OperationLock.AcquiredAt.IsZero() {
+		return nil, fmt.Errorf("missing original target or restore reservation")
+	}
+	r := &Recovery{held: request.DeepCopy(), population: population, original: maps.Clone(population.Original), acquired: c.Status.OperationLock.AcquiredAt.DeepCopy()}
+	if err := r.ObserveRequest(request); err != nil {
+		return nil, err
+	}
+	if err := r.ObserveCluster(c); err != nil {
+		return nil, err
+	}
+	s.recovery = r
+	return r, nil
+}
+
+// ObserveCluster accepts the operator's two-step release. It removes the
+// hold first and can still own the original lock until the next write.
+func (r *Recovery) ObserveCluster(c *api.OpenBaoCluster) error {
+	if c.UID != r.held.Status.Execution.TargetUID || c.DeletionTimestamp != nil || c.Name != r.held.Spec.Cluster || c.Namespace != r.held.Namespace {
+		return fmt.Errorf("lost restore target identity")
+	}
+	hold := c.Annotations["openbao.org/restore-hold"]
+	if hold == "" && r.complete != nil {
+		r.cleared = true
+	}
+	if !r.cleared && hold != string(r.held.UID) || r.cleared && hold != "" {
+		return fmt.Errorf("restore hold lost, changed or reacquired on %s", c.Name)
+	}
+	lock := c.Status.OperationLock
+	if r.cleared && lock == nil {
+		r.unlocked = true
+		return nil
+	}
+	if lock == nil || r.unlocked || lock.Operation != "Restore" || lock.Holder != "openbaorestore/"+r.held.Name ||
+		lock.RequestUID != r.held.UID || !r.acquired.Equal(lock.AcquiredAt) {
+		return fmt.Errorf("restore reservation lost or changed on %s", c.Name)
+	}
+	return nil
+}
+
+// ObserveRequest keeps the unconfirmed application outcome separate from
+// the operator's permission to manage the target again.
+func (r *Recovery) ObserveRequest(current *api.OpenBaoRestore) error {
+	prior, status := r.held, current.Status
+	if current.UID != prior.UID || current.Generation != prior.Generation || current.DeletionTimestamp != nil ||
+		status.Phase != "Unknown" || status.SnapshotKey != prior.Status.SnapshotKey ||
+		!equality.Semantic.DeepEqual(status.Execution, prior.Status.Execution) ||
+		!equality.Semantic.DeepEqual(status.SubmissionClaim, prior.Status.SubmissionClaim) {
+		return fmt.Errorf("restore request, executor or staged claim changed during recovery")
+	}
+	outcome := meta.FindStatusCondition(status.Conditions, "RestoreComplete")
+	release := meta.FindStatusCondition(status.Conditions, "RecoveryReleased")
+	if outcome == nil || outcome.Status != metav1.ConditionUnknown || outcome.ObservedGeneration != current.Generation ||
+		release == nil || release.ObservedGeneration != current.Generation {
+		return fmt.Errorf("missing current Unknown outcome or release condition")
+	}
+	if err := r.observeRestart(current); err != nil {
+		return err
+	}
+	if status.AdministratorDisposition == "" && !r.resumed && release.Status == metav1.ConditionFalse {
+		return nil
+	}
+	if r.complete == nil || status.AdministratorDisposition != "Resume" || release.Status != metav1.ConditionTrue ||
+		release.Reason != "Resumed" || status.CompletionTime.IsZero() {
+		return fmt.Errorf("missing or premature recovery disposition")
+	}
+	r.resumed = true
+	return nil
+}
+
+func (r *Recovery) observeRestart(current *api.OpenBaoRestore) error {
+	ack := current.Annotations["openbao.org/restore-acknowledge"]
+	restart := current.Status.Restart
+	if !r.acknowledged {
+		if ack != "" || restart != nil {
+			return fmt.Errorf("managed restart before acknowledgement")
+		}
+		return nil
+	}
+	if ack != string(r.held.UID)+"/Resume" && (!r.intent || ack != "") {
+		return fmt.Errorf("lost operation-bound Resume before restart authorization")
+	}
+	if restart == nil {
+		if r.intent {
+			return fmt.Errorf("restart intent disappeared")
+		}
+		return nil
+	}
+	expected := maps.Clone(r.original)
+	for _, pod := range restart.Pods {
+		if pod.Name == "" || expected[pod.Name] != pod {
+			return fmt.Errorf("unexpected restart identity %q", pod.Name)
+		}
+		delete(expected, pod.Name)
+	}
+	if len(expected) != 0 {
+		return fmt.Errorf("restart intent omitted %d original Pods", len(expected))
+	}
+	r.intent = true
+	if r.complete != nil && !r.complete.Equal(restart.CompletedAt) {
+		return fmt.Errorf("restart completion disappeared or changed")
+	}
+	if restart.CompletedAt != nil {
+		if restart.CompletedAt.IsZero() {
+			return fmt.Errorf("missing restart completion time")
+		}
+		r.complete = restart.CompletedAt.DeepCopy()
+	}
+	return nil
+}
+
+// ResumeSent follows the single UID- and version-guarded acknowledgement.
+func (r *Recovery) ResumeSent()           { r.acknowledged = true }
+func (r *Recovery) RestartRecorded() bool { return r.intent }
+func (r *Recovery) RestartComplete() bool { return r.complete != nil }
+func (r *Recovery) StillHeld() bool       { return !r.cleared }
+func (r *Recovery) Released() bool        { return r.unlocked && r.resumed }
+
+// RestartPods follows one continuous namespace watch. The operator can
+// choose any ordinal. It must finish one replacement before deleting another.
+type RestartPods struct {
+	verified     bool
+	Original     map[string]api.RestoreRestartPod
+	namespace    string
+	changing     string
+	removed      bool
+	replacements map[string]types.UID
+}
+
+func CaptureRestartPods(source *api.OpenBaoCluster, sets []apps.StatefulSet, pods []core.Pod) (*RestartPods, error) {
+	pools := map[string]int32{source.Name: source.Spec.Replicas}
+	if read := source.Spec.ReadReplicas; read != nil && read.Replicas > 0 {
+		pools[source.Name+"-read"] = read.Replicas
+	}
+	p := &RestartPods{namespace: source.Namespace, Original: map[string]api.RestoreRestartPod{}, replacements: map[string]types.UID{}}
+	expected := map[string]types.UID{}
+	for i := range sets {
+		set := &sets[i]
+		count, ok := pools[set.Name]
+		if !ok {
+			continue
+		}
+		owner := metav1.GetControllerOfNoCopy(set)
+		if source.UID == "" || set.UID == "" || set.Namespace != source.Namespace || set.DeletionTimestamp != nil || owner == nil ||
+			owner.UID != source.UID || owner.Kind != "OpenBaoCluster" || owner.Name != source.Name || set.Spec.Replicas == nil || *set.Spec.Replicas != count {
+			return nil, fmt.Errorf("unverified restore pool %s", set.Name)
+		}
+		for n := int32(0); n < count; n++ {
+			expected[fmt.Sprintf("%s-%d", set.Name, n)] = set.UID
+		}
+		delete(pools, set.Name)
+	}
+	for i := range pods {
+		pod := &pods[i]
+		uid, ok := expected[pod.Name]
+		if !ok {
+			continue
+		}
+		if !p.owned(pod, uid) || pod.DeletionTimestamp != nil {
+			return nil, fmt.Errorf("lost original restore Pod %s", pod.Name)
+		}
+		p.Original[pod.Name] = api.RestoreRestartPod{Name: pod.Name, UID: pod.UID, StatefulSetUID: uid}
+		delete(expected, pod.Name)
+	}
+	if len(pools) != 0 || len(expected) != 0 || len(p.Original) == 0 {
+		return nil, fmt.Errorf("incomplete restore population on %s", source.Name)
+	}
+	return p, nil
+}
+
+func (p *RestartPods) owned(pod *core.Pod, set types.UID) bool {
+	owner := metav1.GetControllerOfNoCopy(pod)
+	return pod.UID != "" && pod.Namespace == p.namespace && owner != nil && owner.Kind == "StatefulSet" && owner.UID == set &&
+		owner.Name != "" && strings.LastIndexByte(pod.Name, '-') == len(owner.Name) && strings.HasPrefix(pod.Name, owner.Name+"-")
+}
+
+func (p *RestartPods) Observe(pod *core.Pod, deleted bool) error {
+	original, tracked := p.Original[pod.Name]
+	if !tracked {
+		return nil
+	}
+	if !p.owned(pod, original.StatefulSetUID) {
+		return fmt.Errorf("changed owner of restore Pod %s", pod.Name)
+	}
+	replacement := p.replacements[pod.Name]
+	if pod.UID == original.UID {
+		if replacement != "" || (p.changing == pod.Name && p.removed) {
+			return fmt.Errorf("original Pod %s reappeared", pod.Name)
+		}
+		if pod.DeletionTimestamp == nil && !deleted {
+			return nil
+		}
+		if pod.Annotations["openbao.org/maintenance"] != "true" || (p.changing != "" && p.changing != pod.Name) {
+			return fmt.Errorf("unmarked or concurrent deletion of restore Pod %s", pod.Name)
+		}
+		p.changing, p.removed = pod.Name, deleted
+		return nil
+	}
+	if deleted || pod.DeletionTimestamp != nil || (replacement != "" && replacement != pod.UID) {
+		return fmt.Errorf("lost replacement Pod %s", pod.Name)
+	}
+	ready := pod.Status.Phase == core.PodRunning && slices.ContainsFunc(pod.Status.Conditions, func(c core.PodCondition) bool { return c.Type == core.PodReady && c.Status == core.ConditionTrue })
+	if replacement == "" {
+		if p.changing != pod.Name || !p.removed {
+			return fmt.Errorf("missing original deletion for %s", pod.Name)
+		}
+		p.replacements[pod.Name] = pod.UID
+	}
+	if !ready && p.changing != pod.Name {
+		return fmt.Errorf("replacement Pod %s lost readiness", pod.Name)
+	}
+	if ready && p.changing == pod.Name {
+		p.changing, p.removed = "", false
+	}
+	return nil
+}
+
+func (p *RestartPods) Ready() bool {
+	return p.changing == "" && len(p.Original) > 0 && len(p.replacements) == len(p.Original)
+}
+
+// CheckReady pins the same replacement UIDs through the release read.
+func (p *RestartPods) CheckReady(pods []core.Pod) error {
+	if !p.Ready() {
+		return fmt.Errorf("replacement watch incomplete")
+	}
+	remaining := maps.Clone(p.replacements)
+	for i := range pods {
+		pod := &pods[i]
+		if _, ok := remaining[pod.Name]; ok {
+			if err := p.Observe(pod, false); err != nil {
+				return err
+			}
+			delete(remaining, pod.Name)
+		}
+	}
+	if len(remaining) != 0 {
+		return fmt.Errorf("restore population changed during release")
+	}
+	p.verified = true
+	return nil
+}

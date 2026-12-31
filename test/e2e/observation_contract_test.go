@@ -110,23 +110,29 @@ func (h *objectHistory[T]) stopWatching() { h.stream.Stop() }
 // through visits each update once through the supplied uncached read.
 // A gap or a violation cannot be repaired by a later successful read.
 func (h *objectHistory[T]) through(ctx context.Context, current T, observe func(T) error) error {
-	if h.err == nil {
-		h.err = h.advance(ctx, current, observe)
+	if h.err == nil && !h.live(current) {
+		h.err = fmt.Errorf("lost identity of %s", h.key)
 	}
-	return h.err
+	wait, cancel := context.WithTimeout(ctx, framework.DefaultWaitTimeout)
+	defer cancel()
+	return h.until(wait, func() bool { return h.version == current.GetResourceVersion() }, observe)
 }
 
 func (h *objectHistory[T]) live(obj T) bool {
 	return obj.GetUID() == h.uid && client.ObjectKeyFromObject(obj) == h.key && obj.GetDeletionTimestamp() == nil && obj.GetResourceVersion() != ""
 }
 
-func (h *objectHistory[T]) advance(ctx context.Context, current T, observe func(T) error) error {
-	if !h.live(current) {
-		return fmt.Errorf("lost identity of %s", h.key)
+// until stops on the first event that establishes the required boundary.
+// The caller can take a live read before processing the next queued update.
+func (h *objectHistory[T]) until(ctx context.Context, done func() bool, observe func(T) error) error {
+	if h.err == nil {
+		h.err = h.advance(ctx, done, observe)
 	}
-	wait, cancel := context.WithTimeout(ctx, framework.DefaultWaitTimeout)
-	defer cancel()
-	for h.version != current.GetResourceVersion() {
+	return h.err
+}
+
+func (h *objectHistory[T]) advance(wait context.Context, done func() bool, observe func(T) error) error {
+	for !done() {
 		select {
 		case <-wait.Done():
 			return fmt.Errorf("incomplete watch of %s after %s: %w", h.key, h.version, wait.Err())
@@ -239,6 +245,10 @@ func TestE2EFixtureObjectHistory(t *testing.T) {
 				return nil
 			}
 			require.NoError(t, h.through(ctx, start, observe))
+			if name == "through read only" {
+				require.NoError(t, h.until(ctx, func() bool { return len(seen) != 0 }, observe))
+				require.Equal(t, []string{"middle"}, seen, "stop at the first qualifying event even with a later event queued")
+			}
 			err = h.through(ctx, end, observe)
 			if name == "through read only" {
 				require.NoError(t, err)

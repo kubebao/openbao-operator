@@ -1,0 +1,404 @@
+package journey
+
+import (
+	"strings"
+	"testing"
+	"time"
+
+	api "github.com/kubebao/openbao-operator/api/v1alpha1"
+	"github.com/stretchr/testify/require"
+	apps "k8s.io/api/apps/v1"
+	batch "k8s.io/api/batch/v1"
+	core "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/utils/ptr"
+)
+
+type restoreFixture struct {
+	artifact Artifact
+	request  *api.OpenBaoRestore
+	job      *batch.Job
+	pods     []core.Pod
+	target   *core.Pod
+}
+
+func (f *restoreFixture) check() error {
+	return f.artifact.CheckRestoreExecutor(f.request, f.job, f.pods, f.target)
+}
+
+// Model the persisted objects independently of the Job builder and the backup producer.
+func successfulRestore() restoreFixture {
+	at := metav1.NewTime(time.Unix(42, 0))
+	digest := "sha256:" + strings.Repeat("b", 64)
+	a := Artifact{ClusterUID: "cluster-id", JobUID: "upload-job", PodUID: "uploader", Key: "chosen.snap",
+		Summary: api.BackupSnapshotSummary{Digest: digest, Size: 456, ClusterID: "native-id", Version: "2.7.4"},
+		store:   objectStore{provider: "s3", endpoint: "http://store", bucket: "snapshots"}}
+	r := &api.OpenBaoRestore{ObjectMeta: metav1.ObjectMeta{Name: "recover", Namespace: "tenant", UID: "request-id"}}
+	r.Spec.Cluster = "source"
+	r.Spec.Source = api.RestoreSource{Key: "chosen.snap",
+		Target: api.BackupTarget{Provider: "s3", Endpoint: "http://store", Bucket: "snapshots"}}
+	r.Status = api.OpenBaoRestoreStatus{Phase: "Unknown", SnapshotKey: "chosen.snap",
+		Execution: &api.RestoreExecutionStatus{OperationID: "request-id", TargetUID: "cluster-id", Stage: "Unknown",
+			JobName: "restore-recover", JobUID: "job-id", TerminalResult: "Succeeded", TerminalObservedAt: &at},
+		SubmissionClaim: &api.RestoreSubmissionClaim{PodUID: "executor-id", Digest: digest, Size: 456, ClaimedAt: at,
+			TargetPodName: "source-0", TargetPodUID: "voter-id", TargetPodIP: "10.1.2.3", TargetContainerID: "containerd://original"}}
+	job := &batch.Job{ObjectMeta: metav1.ObjectMeta{Name: "restore-recover", Namespace: "tenant", UID: "job-id",
+		OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(r, api.GroupVersion.WithKind("OpenBaoRestore"))},
+		Labels:          map[string]string{"openbao.org/component": "restore", "openbao.org/cluster": "source"},
+		Annotations:     map[string]string{"openbao.org/owner-uid": "request-id", "openbao.org/restore-execution-id": "request-id"}},
+		Status: batch.JobStatus{Succeeded: 1, Conditions: []batch.JobCondition{{Type: batch.JobComplete, Status: core.ConditionTrue}}}}
+	job.Spec.Template.Spec.Containers = []core.Container{{Name: "restore", Env: []core.EnvVar{
+		{Name: "RESTORE_KEY", Value: "chosen.snap"}, {Name: "BACKUP_PROVIDER", Value: "s3"},
+		{Name: "BACKUP_BUCKET", Value: "snapshots"}, {Name: "RESTORE_BUCKET", Value: "snapshots"},
+		{Name: "BACKUP_ENDPOINT", Value: "http://store"}, {Name: "RESTORE_ENDPOINT", Value: "http://store"},
+		{Name: "RESTORE_REQUEST_NAME", Value: "recover"}, {Name: "RESTORE_REQUEST_UID", Value: "request-id"},
+	}}}
+	pod := core.Pod{ObjectMeta: metav1.ObjectMeta{Name: "executor", Namespace: "tenant", UID: "executor-id",
+		Labels:          map[string]string{"batch.kubernetes.io/controller-uid": "job-id", "batch.kubernetes.io/job-name": "restore-recover"},
+		OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(job, batch.SchemeGroupVersion.WithKind("Job"))}},
+		Spec: *job.Spec.Template.Spec.DeepCopy(), Status: core.PodStatus{Phase: core.PodSucceeded,
+			ContainerStatuses: []core.ContainerStatus{{Name: "restore", State: core.ContainerState{
+				Terminated: &core.ContainerStateTerminated{StartedAt: at, FinishedAt: at, ExitCode: 0}}}}}}
+	target := &core.Pod{ObjectMeta: metav1.ObjectMeta{Name: "source-0", Namespace: "tenant", UID: "voter-id"},
+		Status: core.PodStatus{Phase: core.PodRunning, PodIP: "10.1.2.3", ContainerStatuses: []core.ContainerStatus{
+			{Name: "openbao", ContainerID: "containerd://original", State: core.ContainerState{Running: &core.ContainerStateRunning{}}}}}}
+	return restoreFixture{artifact: a, request: r, job: job, pods: []core.Pod{pod}, target: target}
+}
+
+const otherValue = "other-value"
+
+func TestRestoreExecutor(t *testing.T) {
+	const priorUID = "prior-uid"
+	const malformedValue = "malformed"
+	f := successfulRestore()
+	require.NoError(t, f.check())
+	for name, change := range map[string]func(*restoreFixture){
+		"missing request":    func(f *restoreFixture) { f.request = nil },
+		"missing receipt":    func(f *restoreFixture) { f.request.Status.Execution = nil },
+		"missing Job":        func(f *restoreFixture) { f.job = nil },
+		"missing claim":      func(f *restoreFixture) { f.request.Status.SubmissionClaim = nil },
+		"missing voter":      func(f *restoreFixture) { f.target = nil },
+		"missing executor":   func(f *restoreFixture) { f.pods = nil },
+		"missing claim time": func(f *restoreFixture) { f.request.Status.SubmissionClaim.ClaimedAt = metav1.Time{} },
+		"other namespace":    func(f *restoreFixture) { f.job.Namespace = otherValue },
+		"different cluster":  func(f *restoreFixture) { f.request.Status.Execution.TargetUID = "target-replacement" },
+		"other operation": func(f *restoreFixture) {
+			f.request.Status.Execution.OperationID = otherValue
+			f.job.Annotations["openbao.org/restore-execution-id"] = otherValue
+		},
+		"no execution annotation": func(f *restoreFixture) { delete(f.job.Annotations, "openbao.org/restore-execution-id") },
+		"wrong owner annotation":  func(f *restoreFixture) { f.job.Annotations["openbao.org/owner-uid"] = otherValue },
+		"wrong component":         func(f *restoreFixture) { f.job.Labels["openbao.org/component"] = "backup" },
+		"wrong cluster label":     func(f *restoreFixture) { f.job.Labels["openbao.org/cluster"] = otherValue },
+		"missing controller":      func(f *restoreFixture) { f.job.OwnerReferences[0].Controller = nil },
+		"wrong owner group":       func(f *restoreFixture) { f.job.OwnerReferences[0].APIVersion = "other.org/v1alpha1" },
+		"wrong owner kind":        func(f *restoreFixture) { f.job.OwnerReferences[0].Kind = "OpenBaoCluster" },
+		"wrong owner UID": func(f *restoreFixture) {
+			// Both executor specs refer to the same foreign controller.
+			f.job.OwnerReferences[0].UID = priorUID
+			f.job.Spec.Template.Spec.Containers[0].Env[7].Value = priorUID
+			f.pods[0].Spec.Containers[0].Env[7].Value = priorUID
+		},
+		"wrong Job name":      func(f *restoreFixture) { f.request.Status.Execution.JobName = otherValue },
+		"replaced Job":        func(f *restoreFixture) { f.request.Status.Execution.JobUID = priorUID },
+		"no terminal receipt": func(f *restoreFixture) { f.request.Status.Execution.TerminalObservedAt = nil },
+		"wrong phase":         func(f *restoreFixture) { f.request.Status.Phase = "Running" },
+		"wrong stage":         func(f *restoreFixture) { f.request.Status.Execution.Stage = "Created" },
+		"failed receipt":      func(f *restoreFixture) { f.request.Status.Execution.TerminalResult = "Failed" },
+		"success count alone": func(f *restoreFixture) { f.job.Status.Conditions = nil },
+		"earlier failure":     func(f *restoreFixture) { f.job.Status.Failed++ },
+		"uncounted failure": func(f *restoreFixture) {
+			pending := &batch.UncountedTerminatedPods{}
+			pending.Failed = append(pending.Failed, "prior")
+			f.job.Status.UncountedTerminatedPods = pending
+		},
+		"extra success":          func(f *restoreFixture) { f.job.Status.Succeeded++ },
+		"foreign executor":       func(f *restoreFixture) { f.pods[0].OwnerReferences[0].Name = otherValue },
+		"wrong controller label": func(f *restoreFixture) { f.pods[0].Labels[batch.ControllerUidLabel] = otherValue },
+		"missing Job label":      func(f *restoreFixture) { delete(f.pods[0].Labels, batch.JobNameLabel) },
+		"other claimant":         func(f *restoreFixture) { f.request.Status.SubmissionClaim.PodUID = otherValue },
+		"claimant is voter": func(f *restoreFixture) {
+			f.pods[0].UID, f.request.Status.SubmissionClaim.PodUID = "voter-id", "voter-id"
+		},
+		"failed Pod":      func(f *restoreFixture) { f.pods[0].Status.Phase = core.PodFailed },
+		"sidecar success": func(f *restoreFixture) { f.pods[0].Status.ContainerStatuses[0].Name = "metrics-sidecar" },
+		"restarted":       func(f *restoreFixture) { f.pods[0].Status.ContainerStatuses[0].RestartCount++ },
+		"not terminated":  func(f *restoreFixture) { f.pods[0].Status.ContainerStatuses[0].State.Terminated = nil },
+		"unstarted": func(f *restoreFixture) {
+			f.pods[0].Status.ContainerStatuses[0].State.Terminated.StartedAt = metav1.Time{}
+		},
+		"failed container": func(f *restoreFixture) { f.pods[0].Status.ContainerStatuses[0].State.Terminated.ExitCode = 1 },
+		"previous attempt": func(f *restoreFixture) {
+			f.pods[0].Status.ContainerStatuses[0].LastTerminationState.Terminated = &core.ContainerStateTerminated{ExitCode: 1}
+		},
+		"duplicate executor status": func(f *restoreFixture) {
+			s := &f.pods[0].Status
+			s.ContainerStatuses = append(s.ContainerStatuses, s.ContainerStatuses[0])
+		},
+		"status key":            func(f *restoreFixture) { f.request.Status.SnapshotKey = otherValue },
+		"request key":           func(f *restoreFixture) { f.request.Spec.Source.Key = otherValue },
+		"request store":         func(f *restoreFixture) { f.request.Spec.Source.Target.Bucket = otherValue },
+		"same size other bytes": func(f *restoreFixture) { f.request.Status.SubmissionClaim.Digest = "sha256:" + strings.Repeat("c", 64) },
+		"wrong size":            func(f *restoreFixture) { f.request.Status.SubmissionClaim.Size++ },
+		"malformed digest": func(f *restoreFixture) {
+			f.artifact.Summary.Digest, f.request.Status.SubmissionClaim.Digest = malformedValue, malformedValue
+		},
+		"empty object":       func(f *restoreFixture) { f.artifact.Summary.Size, f.request.Status.SubmissionClaim.Size = 0, 0 },
+		"expected digest":    func(f *restoreFixture) { f.request.Spec.Source.ExpectedDigest = "sha256:" + strings.Repeat("c", 64) },
+		"expected size":      func(f *restoreFixture) { f.request.Spec.Source.ExpectedSize = 455 },
+		"expected cluster":   func(f *restoreFixture) { f.request.Spec.Source.ExpectedClusterID = otherValue },
+		"expected version":   func(f *restoreFixture) { f.request.Spec.Source.ExpectedVersion = "2.7.3" },
+		"other member":       func(f *restoreFixture) { f.target.Name = "source-1" },
+		"replacement member": func(f *restoreFixture) { f.target.UID = "new" },
+		"other IP":           func(f *restoreFixture) { f.target.Status.PodIP = "10.1.2.4" },
+		"invalid IP": func(f *restoreFixture) {
+			f.target.Status.PodIP, f.request.Status.SubmissionClaim.TargetPodIP = malformedValue, malformedValue
+		},
+		"malformed container ID": func(f *restoreFixture) {
+			f.target.Status.ContainerStatuses[0].ContainerID, f.request.Status.SubmissionClaim.TargetContainerID = malformedValue, malformedValue
+		},
+		"stopped target": func(f *restoreFixture) { f.target.Status.ContainerStatuses[0].State.Running = nil },
+		"other process":  func(f *restoreFixture) { f.target.Status.ContainerStatuses[0].ContainerID = "containerd://new" },
+		"sidecar target": func(f *restoreFixture) { f.target.Status.ContainerStatuses[0].Name = "config-sidecar" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := successfulRestore()
+			change(&f)
+			require.Error(t, f.check())
+		})
+	}
+}
+
+func TestRestoreExecutorAttempts(t *testing.T) {
+	f := successfulRestore()
+	prior := f.pods[0].DeepCopy()
+	prior.Name, prior.UID, prior.Status.Phase = "prior", otherValue, core.PodFailed
+	prior.Status.ContainerStatuses[0].State.Terminated.ExitCode = 1
+	prior.Labels = nil
+	f.pods = []core.Pod{*prior, f.pods[0]}
+	require.Error(t, f.check())
+	f.pods[0], f.pods[1] = f.pods[1], f.pods[0]
+	require.Error(t, f.check())
+	f.pods[1].OwnerReferences[0].UID = "separate-job"
+	require.NoError(t, f.check())
+}
+
+func TestRestoreExecutorStorage(t *testing.T) {
+	for _, provider := range []string{"s3", "azure"} {
+		t.Run(provider, func(t *testing.T) {
+			f := successfulRestore()
+			source := &f.request.Spec.Source
+			if provider != "s3" {
+				f.artifact.store = objectStore{provider: provider, bucket: "chosen", endpoint: "http://store", account: "account"}
+				source.Target.Provider, source.Target.Bucket = provider, "legacy"
+				source.Target.Azure = &api.AzureTargetConfig{StorageAccount: "account", Container: "chosen"}
+				c := &f.job.Spec.Template.Spec.Containers[0]
+				c.Env[1].Value, c.Env[2].Value, c.Env[3].Value = provider, "chosen", "chosen"
+				c.Env = append(c.Env, core.EnvVar{Name: "BACKUP_AZURE_CONTAINER", Value: "chosen"},
+					core.EnvVar{Name: "BACKUP_AZURE_STORAGE_ACCOUNT", Value: "account"})
+				f.pods[0].Spec = *f.job.Spec.Template.Spec.DeepCopy()
+			}
+			require.NoError(t, f.check())
+			source.ExpectedClusterID, source.ExpectedVersion = "native-id", "2.7.4"
+			source.ExpectedDigest, source.ExpectedSize = "sha256:"+strings.Repeat("b", 64), 456
+			require.NoError(t, f.check())
+			for _, spec := range []*core.PodSpec{&f.job.Spec.Template.Spec, &f.pods[0].Spec} {
+				env := spec.Containers[0].Env
+				for i, v := range env {
+					env[i].Value = "legacy"
+					require.ErrorContains(t, f.check(), v.Name)
+					env[i] = v
+				}
+			}
+		})
+	}
+}
+
+// Use a voter and a reader to distinguish controller ordering from ordinal order.
+func recoveryPopulation(t *testing.T, c *api.OpenBaoCluster) (*RestartPods, []core.Pod) {
+	t.Helper()
+	c.Spec.Replicas = 1
+	c.Spec.ReadReplicas = &api.ReadReplicaConfig{Replicas: 1}
+	sets := make([]apps.StatefulSet, 0, 2)
+	pods := make([]core.Pod, 0, 2)
+	for name, uid := range map[string]types.UID{c.Name: "voter-id", c.Name + "-read": "reader-id"} {
+		set := apps.StatefulSet{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: c.Namespace, UID: uid + "-set",
+			OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(c, api.GroupVersion.WithKind("OpenBaoCluster"))}}}
+		set.Spec.Replicas = ptr.To(int32(1))
+		pod := core.Pod{ObjectMeta: metav1.ObjectMeta{Name: name + "-0", UID: uid, Namespace: c.Namespace,
+			OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(&set, apps.SchemeGroupVersion.WithKind("StatefulSet"))}},
+			Status: core.PodStatus{Phase: core.PodRunning, Conditions: []core.PodCondition{{Type: core.PodReady, Status: core.ConditionTrue}}}}
+		sets = append(sets, set)
+		pods = append(pods, pod)
+	}
+	population, err := CaptureRestartPods(c, sets, pods)
+	require.NoError(t, err)
+	_, err = CaptureRestartPods(c, sets[:1], pods)
+	require.Error(t, err)
+	_, err = CaptureRestartPods(c, sets, pods[:1])
+	require.Error(t, err)
+	return population, pods
+}
+
+func retiring(pod core.Pod) *core.Pod {
+	pod.Annotations = map[string]string{"openbao.org/maintenance": "true"}
+	pod.DeletionTimestamp = ptr.To(metav1.Now())
+	return &pod
+}
+
+func TestSerialReplacement(t *testing.T) {
+	for _, name := range []string{"serial", "no maintenance", "two deleting", "next while unready", "wrong owner", "missed deletion", "third UID", "lost readiness", "old UID at release"} {
+		t.Run(name, func(t *testing.T) {
+			population, pods := recoveryPopulation(t, &api.OpenBaoCluster{ObjectMeta: metav1.ObjectMeta{Namespace: "tenant", Name: "source", UID: "cluster-id"}})
+			for i := range pods {
+				old := retiring(pods[i])
+				if name == "no maintenance" {
+					old.Annotations = nil
+					require.Error(t, population.Observe(old, false))
+					return
+				}
+				require.NoError(t, population.Observe(old, false))
+				require.False(t, population.Ready(), "a deleting Pod can still have Ready=True")
+				if name == "two deleting" {
+					require.Error(t, population.Observe(retiring(pods[1]), false))
+					return
+				}
+				next := pods[i].DeepCopy()
+				next.UID += ".new"
+				if name == "missed deletion" {
+					require.Error(t, population.Observe(next, false))
+					return
+				}
+				require.NoError(t, population.Observe(old, true))
+				if name == "wrong owner" {
+					next.OwnerReferences[0].UID = "new-pool"
+					require.Error(t, population.Observe(next, false))
+					return
+				}
+				next.Status.Conditions[0].Status = core.ConditionFalse
+				require.NoError(t, population.Observe(next, false))
+				if name == "next while unready" {
+					require.Error(t, population.Observe(retiring(pods[1]), false))
+					return
+				}
+				next.Status.Conditions[0].Status = core.ConditionTrue
+				require.NoError(t, population.Observe(next, false))
+				if name == "third UID" {
+					next.UID += ".again"
+					require.Error(t, population.Observe(next, false))
+					return
+				}
+				if name == "lost readiness" {
+					next.Status.Conditions = nil
+					require.Error(t, population.Observe(next, false))
+					return
+				}
+				if name != "old UID at release" {
+					pods[i] = *next
+				}
+			}
+			require.True(t, population.Ready())
+			require.Error(t, population.CheckReady(pods[:1]))
+			err := population.CheckReady(pods)
+			require.Equal(t, name == "serial", err == nil, "%v", err)
+		})
+	}
+}
+
+func heldRecovery(t *testing.T) (*Recovery, *api.OpenBaoRestore, *api.OpenBaoCluster) {
+	t.Helper()
+	f := successfulRestore()
+	request := f.request
+	request.Generation = 3
+	request.Status.Conditions = []metav1.Condition{
+		{Type: "RestoreComplete", Status: metav1.ConditionUnknown, ObservedGeneration: 3},
+		{Type: "RecoveryReleased", Status: metav1.ConditionFalse, ObservedGeneration: 3},
+	}
+	c := &api.OpenBaoCluster{ObjectMeta: metav1.ObjectMeta{Name: request.Spec.Cluster, Namespace: request.Namespace, UID: f.artifact.ClusterUID,
+		Annotations: map[string]string{"openbao.org/restore-hold": string(request.UID)}}}
+	c.Status.OperationLock = &api.OperationLockStatus{Operation: "Restore", Holder: "openbaorestore/recover", RequestUID: request.UID, AcquiredAt: ptr.To(metav1.Now())}
+	c.Spec.Backup = &api.BackupSchedule{Target: request.Spec.Source.Target}
+	c.Status.Backup = &api.BackupStatus{LastBackupName: f.artifact.Key, LastBackupSize: 456, LatestSnapshot: &f.artifact.Summary}
+	population, _ := recoveryPopulation(t, c)
+	step := &BackupStep{Execution: &Execution{attempts: map[Action]int{SubmitRestore: 1}}, input: f.artifact}
+	r, err := step.Hold(request, c, f.job, f.pods, population, f.target)
+	require.NoError(t, err)
+	return r, request, c
+}
+
+func TestRestoreHoldContinuity(t *testing.T) {
+	for name, change := range map[string]func(*api.OpenBaoRestore){
+		"replacement":           func(r *api.OpenBaoRestore) { r.UID = "reuse" },
+		"other claim":           func(r *api.OpenBaoRestore) { r.Status.SubmissionClaim.PodUID = "replayed" },
+		"other job":             func(r *api.OpenBaoRestore) { r.Status.Execution.JobUID = "new-job" },
+		"outcome changed":       func(r *api.OpenBaoRestore) { r.Status.Conditions[0].Status = metav1.ConditionTrue },
+		"stale release":         func(r *api.OpenBaoRestore) { r.Status.Conditions[1].ObservedGeneration-- },
+		"premature disposition": func(r *api.OpenBaoRestore) { r.Status.AdministratorDisposition = "Resume" },
+		"early restart":         func(r *api.OpenBaoRestore) { r.Status.Restart = &api.RestoreRestartStatus{} },
+	} {
+		t.Run(name, func(t *testing.T) {
+			r, request, _ := heldRecovery(t)
+			change(request)
+			require.Error(t, r.ObserveRequest(request))
+		})
+	}
+	for name, change := range map[string]func(*api.OpenBaoCluster){
+		"lost target":       func(c *api.OpenBaoCluster) { c.UID += ".new" },
+		"no hold":           func(c *api.OpenBaoCluster) { c.Annotations = nil },
+		"no lock":           func(c *api.OpenBaoCluster) { c.Status.OperationLock = nil },
+		"another request":   func(c *api.OpenBaoCluster) { c.Status.OperationLock.RequestUID = "" },
+		"another holder":    func(c *api.OpenBaoCluster) { c.Status.OperationLock.Holder = "some-other-controller" },
+		"another operation": func(c *api.OpenBaoCluster) { c.Status.OperationLock.Operation = "Backup" },
+		"lock reacquired": func(c *api.OpenBaoCluster) {
+			c.Status.OperationLock.AcquiredAt = ptr.To(metav1.NewTime(time.Unix(1, 0)))
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r, _, c := heldRecovery(t)
+			change(c)
+			require.Error(t, r.ObserveCluster(c))
+		})
+	}
+}
+
+func TestExistingTargetResume(t *testing.T) {
+	r, request, c := heldRecovery(t)
+	r.ResumeSent()
+	request.Annotations = map[string]string{"openbao.org/restore-acknowledge": "request-id/Resume"}
+	require.NoError(t, r.ObserveRequest(request))
+	request.Status.Restart = &api.RestoreRestartStatus{Pods: []api.RestoreRestartPod{
+		{Name: "source-0", UID: "voter-id", StatefulSetUID: "voter-id-set"},
+		{Name: "source-read-0", UID: "reader-id", StatefulSetUID: "reader-id-set"},
+	}}
+	wrong := request.DeepCopy()
+	wrong.Status.Restart.Pods[1] = wrong.Status.Restart.Pods[0]
+	require.Error(t, r.ObserveRequest(wrong))
+	require.NoError(t, r.ObserveRequest(request))
+	require.True(t, r.RestartRecorded())
+	request.Annotations = nil
+	require.NoError(t, r.ObserveRequest(request), "durable intent survives acknowledgement removal")
+	early := c.DeepCopy()
+	early.Annotations = nil
+	require.Error(t, r.ObserveCluster(early))
+	request.Status.Restart.CompletedAt = ptr.To(metav1.Now())
+	require.NoError(t, r.ObserveRequest(request))
+	require.True(t, r.RestartComplete())
+	require.NoError(t, r.ObserveCluster(c))
+	require.True(t, r.StillHeld())
+	c.Annotations = nil
+	require.NoError(t, r.ObserveCluster(c))
+	require.False(t, r.Released())
+	lock := c.Status.OperationLock
+	c.Status.OperationLock = nil
+	require.NoError(t, r.ObserveCluster(c))
+	require.False(t, r.Released())
+	request.Status.AdministratorDisposition = "Resume"
+	request.Status.CompletionTime = ptr.To(metav1.Now())
+	request.Status.Conditions[1].Status = metav1.ConditionTrue
+	request.Status.Conditions[1].Reason = "Resumed"
+	require.NoError(t, r.ObserveRequest(request))
+	require.True(t, r.Released())
+	c.Status.OperationLock = lock
+	require.Error(t, r.ObserveCluster(c))
+}

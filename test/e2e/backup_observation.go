@@ -26,6 +26,7 @@ import (
 
 	api "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
+	"github.com/kubebao/openbao-operator/test/e2e/framework"
 	"github.com/kubebao/openbao-operator/test/e2e/journey"
 )
 
@@ -97,6 +98,36 @@ func patchManualBackupTrigger(ctx context.Context, c client.Client, source *api.
 		if result.Annotations[constants.AnnotationTriggerBackup] != token &&
 			(result.Status.Backup == nil || result.Status.Backup.LastHandledManualTrigger != token) {
 			return fmt.Errorf("cannot confirm manual backup trigger on %s", key)
+		}
+		return nil
+	})
+}
+
+// Request another reconciliation only for the backup we just submitted.
+// The controller may already have consumed its trigger.
+func (o backupObservation) requestReconcile(ctx context.Context, c client.Client) error {
+	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		live := &api.OpenBaoCluster{}
+		if err := c.Get(ctx, client.ObjectKeyFromObject(o.cluster), live); err != nil {
+			return err
+		}
+		pending := live.Annotations[constants.AnnotationTriggerBackup]
+		handled := live.Status.Backup != nil && live.Status.Backup.LastHandledManualTrigger == o.manualTrigger
+		if live.UID != o.cluster.UID || live.Generation != o.cluster.Generation || o.manualTrigger == "" ||
+			(pending != o.manualTrigger && (pending != "" || !handled)) {
+			return fmt.Errorf("backup request changed before reconcile")
+		}
+		before := live.DeepCopy()
+		if live.Annotations == nil {
+			live.Annotations = make(map[string]string)
+		}
+		live.Annotations[framework.ReconcileTriggerAnnotationKey] = o.manualTrigger
+		result, err := patchClusterOnce(ctx, c, before, live)
+		if err != nil {
+			return err
+		}
+		if result.Annotations[framework.ReconcileTriggerAnnotationKey] != o.manualTrigger {
+			return fmt.Errorf("unconfirmed backup reconciliation request")
 		}
 		return nil
 	})

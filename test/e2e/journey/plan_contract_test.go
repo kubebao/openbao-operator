@@ -26,7 +26,7 @@ func TestJourneyCatalog(t *testing.T) {
 	if _, err := PlanCases(inventory); err != nil {
 		t.Fatal(err)
 	}
-	t.Logf("%d of %d installed cases have contracts", len(contracts()), len(inventory))
+	t.Logf("%d of %d installed cases have contracts", len(contracts(nil)), len(inventory))
 }
 
 func withFilteredCases(cases ...Registration) []Registration {
@@ -34,7 +34,7 @@ func withFilteredCases(cases ...Registration) []Registration {
 	for _, c := range cases {
 		seen[c.ID] = true
 	}
-	for _, c := range contracts() {
+	for _, c := range contracts(nil) {
 		if !seen[c.id] {
 			cases = append(cases, Registration{ID: c.id})
 		}

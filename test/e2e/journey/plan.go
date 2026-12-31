@@ -9,6 +9,9 @@ import (
 )
 
 const (
+	AzureSmoke      = "dr-azure-provider-backup-smoke"
+	AzureRetention  = "dr-azure-retention"
+	AzureRestore    = "backup-restore-restores-from-azure-backup-using-openbaorestore-b3ea354a"
 	CreateVoters    = "cluster-lifecycle-creates-a-cluster-with-1-replica-9792a98c"
 	GrowVoters      = "cluster-lifecycle-scales-up-to-3-replicas-and-9bd63a38"
 	ReduceVoters    = "cluster-lifecycle-scales-down-to-1-replica-remains-f03c312f"
@@ -21,6 +24,10 @@ const (
 type Action string
 
 const (
+	RequestBackup    Action = "trigger a manual backup"
+	LimitRetention   Action = "retain one Azure backup"
+	SubmitRestore    Action = "submit a restore"
+	ResumeRestore    Action = "acknowledge a held restore"
 	SetDailyDeadline Action = "set a new daily deadline"
 	AdvanceDeadline  Action = "advance the next deadline"
 	WriteMarker      Action = "write pre-resize value"
@@ -36,12 +43,22 @@ const (
 
 type contract struct {
 	id       string
+	source   string // earlier case supplying this operation’s input
 	requires []string
 	actions  []Action
 }
 
-func contracts() []contract {
+func contracts(selected map[string]bool) []contract {
+	// The IPv6 profiles select smoke and restore without the retention edit.
+	// Resolve from the entire filter, before validating registration order.
+	azureSource := AzureSmoke
+	if selected[AzureRetention] {
+		azureSource = AzureRetention
+	}
 	return []contract{
+		{id: AzureSmoke, actions: []Action{RequestBackup}},
+		{id: AzureRetention, source: AzureSmoke, actions: []Action{LimitRetention, RequestBackup}},
+		{id: AzureRestore, source: azureSource, actions: []Action{SubmitRestore, ResumeRestore}},
 		{id: CreateVoters, actions: []Action{WriteMarker}},
 		{id: GrowVoters, requires: []string{CreateVoters}, actions: []Action{IncreaseVoters, RefreshQuorum}},
 		{id: ReduceVoters, requires: []string{GrowVoters}, actions: []Action{DecreaseVoters, RefreshQuorum, WriteSmoke}},
@@ -62,26 +79,31 @@ type Plan struct {
 	filtered map[string]bool
 	// Ordered cases share a worker. Only a completed observation of this
 	// cluster can supply the history required by its next case.
-	completed map[string]string
+	completed map[string]*Execution
 }
 
 // PlanCases verifies the ordered history before suite setup. Never silently
 // widen a user's filter or substitute a different producer on a rerun.
 func PlanCases(cases []Registration) (*Plan, error) {
+	selected := make(map[string]bool, len(cases))
+	for _, item := range cases {
+		if _, ok := selected[item.ID]; item.ID == "" || ok {
+			return nil, fmt.Errorf("missing or duplicate registered case %q", item.ID)
+		}
+		selected[item.ID] = item.Selected
+	}
 	byID := make(map[string]contract)
-	for _, c := range contracts() {
+	for _, c := range contracts(selected) {
+		if c.source != "" {
+			c.requires = append(c.requires, c.source)
+		}
 		if _, ok := byID[c.id]; ok || c.id == "" || len(c.actions) == 0 {
 			return nil, fmt.Errorf("invalid or duplicate journey contract %q", c.id)
 		}
 		byID[c.id] = c
 	}
-	p := &Plan{selected: make(map[string]contract), filtered: make(map[string]bool), completed: make(map[string]string)}
-	registered := make(map[string]bool)
+	p := &Plan{selected: make(map[string]contract), filtered: make(map[string]bool), completed: make(map[string]*Execution)}
 	for _, item := range cases {
-		if item.ID == "" || registered[item.ID] {
-			return nil, fmt.Errorf("missing or duplicate registered case %q", item.ID)
-		}
-		registered[item.ID] = true
 		c, ok := byID[item.ID]
 		if !ok {
 			continue
@@ -120,7 +142,7 @@ func (p *Plan) BeginCase(id, clusterUID string) (*Execution, error) {
 		return nil, fmt.Errorf("case %q needs a selected contract and a cluster UID", id)
 	}
 	for _, producer := range c.requires {
-		if p.completed[producer] != clusterUID {
+		if prior := p.completed[producer]; prior == nil || prior.uid != clusterUID {
 			return nil, fmt.Errorf("case %s needs completed %s on cluster UID %q", id, producer, clusterUID)
 		}
 	}
@@ -153,7 +175,7 @@ func (e *Execution) Finalize(check func() error) error {
 	if err := errors.Join(problems...); err != nil {
 		return err
 	}
-	e.plan.completed[e.contract.id] = e.uid
+	e.plan.completed[e.contract.id] = e
 	return nil
 }
 
