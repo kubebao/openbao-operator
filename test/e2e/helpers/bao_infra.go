@@ -597,7 +597,7 @@ bao operator init -format=json
 		// If initialization already happened (e.g., pod restarted), ensure the Secret exists.
 		if getErr := c.Get(ctx, types.NamespacedName{Name: secretName, Namespace: cfg.Namespace},
 			&corev1.Secret{}); getErr == nil {
-			_ = DeletePodBestEffort(ctx, c, cfg.Namespace, pod.Name)
+			_ = DeletePodBestEffort(ctx, c, pod)
 			return nil
 		}
 		return fmt.Errorf("infra-bao init pod failed: %w", err)
@@ -631,7 +631,7 @@ bao operator init -format=json
 	if err := c.Create(ctx, rootTokenSecret); err != nil && !apierrors.IsAlreadyExists(err) {
 		return fmt.Errorf("failed to create root token Secret %s/%s: %w", cfg.Namespace, secretName, err)
 	}
-	_ = DeletePodBestEffort(ctx, c, cfg.Namespace, pod.Name)
+	_ = DeletePodBestEffort(ctx, c, pod)
 	return nil
 }
 
@@ -714,7 +714,7 @@ echo "ok"
 		return nil, err
 	}
 
-	_ = DeletePodBestEffort(ctx, c, namespace, pod.Name)
+	_ = DeletePodBestEffort(ctx, c, pod)
 	return result, nil
 }
 
@@ -803,7 +803,7 @@ echo "ok"
 		return nil, err
 	}
 
-	_ = DeletePodBestEffort(ctx, c, namespace, pod.Name)
+	_ = DeletePodBestEffort(ctx, c, pod)
 	return result, nil
 }
 
@@ -863,7 +863,7 @@ func FetchInfraBaoPKICA(
 		return nil, fmt.Errorf("PKI CA certificate is empty in response")
 	}
 
-	_ = DeletePodBestEffort(ctx, c, namespace, pod.Name)
+	_ = DeletePodBestEffort(ctx, c, pod)
 	return []byte(pkiCA), nil
 }
 

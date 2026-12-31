@@ -512,7 +512,7 @@ func createRustFSBuckets(
 		return fmt.Errorf("bucket creation pod failed, phase=%s, logs:\n%s", result.Phase, result.Logs)
 	}
 
-	_ = DeletePodBestEffort(ctx, c, cfg.Namespace, pod.Name)
+	_ = DeletePodBestEffort(ctx, c, pod)
 	return nil
 }
 

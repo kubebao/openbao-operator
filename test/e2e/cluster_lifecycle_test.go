@@ -781,7 +781,7 @@ echo "total_lines=$total"
 	}
 
 	result, err := e2ehelpers.RunPodUntilCompletion(ctx, cfg, c, pod, time.Minute)
-	_ = e2ehelpers.DeletePodBestEffort(ctx, c, namespace, pod.Name)
+	_ = e2ehelpers.DeletePodBestEffort(ctx, c, pod)
 	if err != nil {
 		return "", err
 	}

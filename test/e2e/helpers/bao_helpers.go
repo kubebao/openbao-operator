@@ -10,7 +10,6 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/client-go/rest"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -78,7 +77,7 @@ func executePod(
 	if err != nil {
 		return "", err
 	}
-	_ = DeletePodBestEffort(ctx, c, namespace, pod.Name)
+	_ = DeletePodBestEffort(ctx, c, pod)
 
 	if result.Phase != corev1.PodSucceeded {
 		return "", fmt.Errorf("pod failed, logs:\n%s", result.Logs)
@@ -389,26 +388,12 @@ func RunMutationViaJWT(
 ) (corev1.PodPhase, error) {
 	script := buildJWTCommandScript(address, role, jwtTLSValidationExport(""), command, false)
 	pod := jwtPod(namespace, image, account, labels, "", script)
-	if err := c.Create(ctx, pod); err != nil {
-		return "", fmt.Errorf("create mutation Pod: %w", err)
+	defer func() { _ = DeletePodBestEffort(ctx, c, pod) }()
+	final, err := runExecutor(ctx, c, pod, 4*time.Minute)
+	if err != nil {
+		return "", err
 	}
-	if pod.UID == "" {
-		return "", fmt.Errorf("mutation Pod has no UID")
-	}
-	defer func() { _ = c.Delete(ctx, pod, client.Preconditions{UID: &pod.UID}) }()
-	var phase corev1.PodPhase
-	err := wait.PollUntilContextTimeout(ctx, time.Second, 4*time.Minute, true, func(ctx context.Context) (bool, error) {
-		live := &corev1.Pod{}
-		if err := c.Get(ctx, client.ObjectKeyFromObject(pod), live); err != nil {
-			return false, err
-		}
-		if live.UID != pod.UID || live.DeletionTimestamp != nil {
-			return false, fmt.Errorf("lost mutation Pod %s/%s UID %s", pod.Namespace, pod.Name, pod.UID)
-		}
-		phase = live.Status.Phase
-		return phase == corev1.PodSucceeded || phase == corev1.PodFailed, nil
-	})
-	return phase, err
+	return final.Status.Phase, nil
 }
 
 var letters = []rune("abcdefghijklmnopqrstuvwxyz0123456789")
@@ -597,11 +582,11 @@ func executeJWTPodWithCASecret(
 	cmd string,
 ) (string, error) {
 	pod := jwtPod(namespace, clientImage, serviceAccountName, labels, caSecretName, cmd)
+	defer func() { _ = DeletePodBestEffort(ctx, c, pod) }()
 	result, err := RunPodUntilCompletion(ctx, restCfg, c, pod, 4*time.Minute)
 	if err != nil {
 		return "", err
 	}
-	_ = DeletePodBestEffort(ctx, c, namespace, pod.Name) // cleanup immediately
 
 	if result.Phase != corev1.PodSucceeded {
 		return "", fmt.Errorf("pod failed, logs:\n%s", result.Logs)

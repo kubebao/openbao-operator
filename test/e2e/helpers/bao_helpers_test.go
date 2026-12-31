@@ -3,6 +3,8 @@ package helpers
 import (
 	"context"
 	"errors"
+	"io"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -10,6 +12,9 @@ import (
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -89,53 +94,114 @@ bao() {
 	}
 }
 
+// Both JWT paths use the same Kubernetes Pod lifecycle. Simulate only
+// the API responses here. Each test checks its own dispatch and result.
+type executorFixture struct {
+	key                    client.ObjectKey
+	creates, deletes, logs int
+}
+
+func (f *executorFixture) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.Method != http.MethodGet || req.URL.Path != "/api/v1/namespaces/tenant/pods/"+f.key.Name+"/log" {
+		return nil, errors.New("unexpected executor log request")
+	}
+	f.logs++
+	return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader("marker"))}, nil
+}
+
+func (f *executorFixture) client(t *testing.T, fault string) client.Client {
+	t.Helper()
+	return fake.NewClientBuilder().WithInterceptorFuncs(interceptor.Funcs{
+		Create: func(_ context.Context, _ client.WithWatch, obj client.Object, _ ...client.CreateOption) error {
+			f.creates++
+			f.key = client.ObjectKeyFromObject(obj)
+			if fault == "collision" {
+				return apierrors.NewAlreadyExists(corev1.Resource("pods"), f.key.Name)
+			}
+			if fault != "missing UID" {
+				obj.SetUID("executor")
+			}
+			if fault == "unknown create" {
+				return errors.New("response lost")
+			}
+			return nil
+		},
+		Get: func(_ context.Context, _ client.WithWatch, key client.ObjectKey, obj client.Object, _ ...client.GetOption) error {
+			if key != f.key {
+				t.Fatalf("unexpected executor %s", key)
+			}
+			p := obj.(*corev1.Pod)
+			p.Namespace, p.Name, p.UID, p.Status.Phase = key.Namespace, key.Name, "executor", corev1.PodSucceeded
+			switch fault {
+			case "lost response":
+				p.Status.Phase = corev1.PodFailed
+			case "replacement":
+				p.UID = "foreign"
+			}
+			if f.logs > 0 {
+				switch fault {
+				case "replaced during logs":
+					p.UID = "foreign"
+				case "deleting during logs":
+					now := metav1.Now()
+					p.DeletionTimestamp = &now
+				case "disappeared during logs":
+					return apierrors.NewNotFound(corev1.Resource("pods"), key.Name)
+				}
+			}
+			return nil
+		},
+		Delete: func(_ context.Context, _ client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+			f.deletes++
+			guard := (&client.DeleteOptions{}).ApplyOptions(opts).Preconditions
+			if client.ObjectKeyFromObject(obj) != f.key || guard == nil || guard.UID == nil || *guard.UID != "executor" {
+				t.Error("unguarded deletion of executor")
+			}
+			return nil
+		},
+	}).Build()
+}
+
 func TestJWTMutationExecutor(t *testing.T) {
-	for _, name := range []string{"success", "lost response", "collision", "missing UID", "replacement"} {
+	for _, name := range []string{"success", "lost response", "collision", "missing UID", "replacement", "unknown create"} {
 		t.Run(name, func(t *testing.T) {
-			creates, deletes := 0, 0
-			c := fake.NewClientBuilder().WithInterceptorFuncs(interceptor.Funcs{
-				Create: func(_ context.Context, _ client.WithWatch, obj client.Object, _ ...client.CreateOption) error {
-					creates++
-					if name == "collision" {
-						return errors.New("already exists")
-					}
-					if name != "missing UID" {
-						obj.SetUID("executor")
-					}
-					return nil
-				},
-				Get: func(_ context.Context, _ client.WithWatch, _ client.ObjectKey, obj client.Object, _ ...client.GetOption) error {
-					obj.SetUID("executor")
-					if name == "replacement" {
-						obj.SetUID("foreign")
-					}
-					pod := obj.(*corev1.Pod)
-					pod.Status.Phase = corev1.PodSucceeded
-					if name == "lost response" {
-						pod.Status.Phase = corev1.PodFailed
-					}
-					return nil
-				},
-				Delete: func(_ context.Context, _ client.WithWatch, _ client.Object, opts ...client.DeleteOption) error {
-					deletes++
-					guard := (&client.DeleteOptions{}).ApplyOptions(opts).Preconditions
-					if guard == nil || guard.UID == nil || *guard.UID != "executor" {
-						t.Fatal("cleanup not bound to executor")
-					}
-					return nil
-				},
-			}).Build()
-			phase, err := RunMutationViaJWT(t.Context(), c, "tenant", "image", "https://unused", "default", "fixture", nil, "true")
+			f := &executorFixture{}
+			phase, err := RunMutationViaJWT(t.Context(), f.client(t, name), "tenant", "image", "https://unused", "default", "fixture", nil, "true")
 			wantDelete := 1
-			if name == "collision" || name == "missing UID" {
+			if name == "collision" || name == "missing UID" || name == "unknown create" {
 				wantDelete = 0
 			}
-			if creates != 1 || deletes != wantDelete {
-				t.Fatalf("creates %d, deletes %d", creates, deletes)
+			if f.creates != 1 || f.deletes != wantDelete {
+				t.Fatalf("creates %d, deletes %d", f.creates, f.deletes)
 			}
 			want := map[string]corev1.PodPhase{"success": corev1.PodSucceeded, "lost response": corev1.PodFailed}[name]
 			if (err == nil) != (want != "") || phase != want {
 				t.Fatalf("phase %s, error %v", phase, err)
+			}
+		})
+	}
+}
+
+func TestJWTReadExecutor(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		deletes, logs int
+	}{
+		{"success", 1, 1}, {"collision", 0, 0}, {"unknown create", 0, 0}, {"missing UID", 0, 0}, {"replacement", 1, 0},
+		{"replaced during logs", 1, 1}, {"deleting during logs", 1, 1}, {"disappeared during logs", 1, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := &executorFixture{}
+			out, err := RunCommandViaJWT(t.Context(), &rest.Config{Host: "https://executor.invalid", Transport: f}, f.client(t, tc.name), "tenant", "image", "https://unused", "default", "fixture", nil, "bao read fixture")
+			if f.creates != 1 || f.deletes != tc.deletes || f.logs != tc.logs {
+				t.Errorf("creates %d deletes %d logs %d", f.creates, f.deletes, f.logs)
+			}
+			if tc.name == "success" {
+				if err != nil || out != "marker" {
+					t.Fatalf("marker missing: %v", err)
+				}
+			} else if err == nil || out != "" {
+				t.Error("returned unverified executor output")
 			}
 		})
 	}

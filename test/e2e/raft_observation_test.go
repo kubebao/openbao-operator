@@ -79,7 +79,7 @@ export BAO_TOKEN
 			}},
 		},
 	}
-	defer func() { _ = e2ehelpers.DeletePodBestEffort(ctx, f.Client, f.Namespace, pod.Name) }()
+	defer func() { _ = e2ehelpers.DeletePodBestEffort(ctx, f.Client, pod) }()
 	result, err := e2ehelpers.RunPodUntilCompletion(ctx, cfg, f.Client, pod, 2*time.Minute)
 	if err != nil {
 		return "", err

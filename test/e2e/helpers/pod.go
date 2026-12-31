@@ -2,14 +2,14 @@ package helpers
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -91,115 +91,78 @@ func RunPodUntilCompletion(
 	if cfg == nil {
 		return nil, fmt.Errorf("rest config is required")
 	}
-	if c == nil {
-		return nil, fmt.Errorf("kubernetes client is required")
-	}
-	if pod == nil {
-		return nil, fmt.Errorf("pod is required")
-	}
-	if pod.Namespace == "" || pod.Name == "" {
-		return nil, fmt.Errorf("pod namespace and name are required")
-	}
-	if timeout <= 0 {
-		return nil, fmt.Errorf("timeout must be positive")
-	}
-
-	err := c.Create(ctx, pod)
-	if err != nil && !apierrors.IsAlreadyExists(err) {
-		return nil, fmt.Errorf("failed to create pod %s/%s: %w", pod.Namespace, pod.Name, err)
-	}
-
-	waitStart := time.Now()
-
-	deadline := time.NewTimer(timeout)
-	defer deadline.Stop()
-	ticker := time.NewTicker(1 * time.Second)
-	defer ticker.Stop()
-
-	var lastPhase corev1.PodPhase
-
-	for {
-		current := &corev1.Pod{}
-		if err := c.Get(ctx, types.NamespacedName{Name: pod.Name, Namespace: pod.Namespace}, current); err != nil {
-			if apierrors.IsNotFound(err) && time.Since(waitStart) < podNotFoundGracePeriod {
-				// The API server may not observe the object immediately, especially under load.
-				// Treat NotFound as transient for a short grace period to reduce flakes.
-				select {
-				case <-ctx.Done():
-					return nil, fmt.Errorf(
-						"context canceled while waiting for pod %s/%s to appear: %w",
-						pod.Namespace,
-						pod.Name,
-						ctx.Err(),
-					)
-				case <-deadline.C:
-					return nil, fmt.Errorf("timed out waiting for pod %s/%s to appear", pod.Namespace, pod.Name)
-				case <-ticker.C:
-					continue
-				}
-			}
-
-			if apierrors.IsNotFound(err) {
-				podsSummary, summaryErr := summarizePods(ctx, c, pod.Namespace)
-				if summaryErr != nil {
-					return nil, fmt.Errorf(
-						"pod %s/%s disappeared while waiting (failed to list pods for diagnostics: %v)",
-						pod.Namespace,
-						pod.Name,
-						summaryErr,
-					)
-				}
-				return nil, fmt.Errorf(
-					"pod %s/%s disappeared while waiting; pods in namespace:\n%s",
-					pod.Namespace,
-					pod.Name,
-					podsSummary,
-				)
-			}
-
-			return nil, fmt.Errorf("failed to get pod %s/%s: %w", pod.Namespace, pod.Name, err)
+	final, err := runExecutor(ctx, c, pod, timeout)
+	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) && final != nil {
+			return nil, fmt.Errorf("waiting for pod %s to complete (last phase: %s): %w\n%s", client.ObjectKeyFromObject(pod), final.Status.Phase, err, formatTimedOutPodDetails(ctx, cfg, c, final))
 		}
-
-		lastPhase = current.Status.Phase
-		switch current.Status.Phase {
-		case corev1.PodSucceeded, corev1.PodFailed:
-			logs, logsErr := getPodLogs(ctx, cfg, current.Namespace, current.Name)
-			if logsErr != nil {
-				return nil, fmt.Errorf("failed to get pod logs for %s/%s: %w", current.Namespace, current.Name, logsErr)
-			}
-
-			if current.Status.Phase == corev1.PodFailed && strings.TrimSpace(logs) == "" {
-				logs = "(no container logs)\n" + formatPodContainerStates(current)
-			}
-
-			return &PodResult{
-				Namespace: current.Namespace,
-				Name:      current.Name,
-				Phase:     current.Status.Phase,
-				Logs:      logs,
-			}, nil
-		}
-
-		select {
-		case <-ctx.Done():
-			return nil, fmt.Errorf(
-				"context canceled while waiting for pod %s/%s to complete: %w",
-				pod.Namespace,
-				pod.Name,
-				ctx.Err(),
-			)
-		case <-deadline.C:
-			timeoutDetails := formatTimedOutPodDetails(ctx, cfg, current)
-			return nil, fmt.Errorf(
-				"timed out waiting for pod %s/%s to complete (last phase: %s)\n%s",
-				pod.Namespace,
-				pod.Name,
-				lastPhase,
-				timeoutDetails,
-			)
-		case <-ticker.C:
-		}
+		return nil, err
 	}
+
+	logs, err := getPodLogs(ctx, cfg, c, final)
+	if err != nil {
+		return nil, fmt.Errorf("get pod logs for %s: %w", client.ObjectKeyFromObject(final), err)
+	}
+	if final.Status.Phase == corev1.PodFailed && strings.TrimSpace(logs) == "" {
+		logs = "(no container logs)\n" + formatPodContainerStates(final)
+	}
+	return &PodResult{Namespace: final.Namespace, Name: final.Name, Phase: final.Status.Phase, Logs: logs}, nil
+}
+
+// runExecutor creates exactly one Pod. A name collision cannot supply a
+// previous execution's outcome. Callers choose when to release the Pod.
+func runExecutor(ctx context.Context, c client.Client, pod *corev1.Pod, timeout time.Duration) (*corev1.Pod, error) {
+	if c == nil || pod == nil || pod.Namespace == "" || pod.Name == "" || pod.UID != "" || timeout <= 0 {
+		return nil, fmt.Errorf("expected a client, a new namespaced Pod and a positive timeout")
+	}
+	key := client.ObjectKeyFromObject(pod)
+	// A failed Create can still populate the response object. Only a
+	// successful response gives the caller a UID it can clean up.
+	created := pod.DeepCopy()
+	if err := c.Create(ctx, created); err != nil {
+		return nil, fmt.Errorf("create executor %s: %w", key, err)
+	}
+	pod.UID = created.UID
+	if pod.UID == "" {
+		return nil, fmt.Errorf("executor %s has no UID", key)
+	}
+
+	start := time.Now()
+	var last *corev1.Pod
+	err := wait.PollUntilContextTimeout(ctx, time.Second, timeout, true, func(ctx context.Context) (bool, error) {
+		current, err := readExecutor(ctx, c, pod)
+		if apierrors.IsNotFound(err) {
+			if last == nil && time.Since(start) < podNotFoundGracePeriod {
+				return false, nil
+			}
+			summary, listErr := summarizePods(ctx, c, pod.Namespace)
+			if listErr != nil {
+				return false, fmt.Errorf("executor %s disappeared, diagnostics unavailable: %w", key, listErr)
+			}
+			return false, fmt.Errorf("executor %s disappeared, pods in namespace:\n%s", key, summary)
+		}
+		if err != nil {
+			return false, err
+		}
+		last = current
+		return current.Status.Phase == corev1.PodSucceeded || current.Status.Phase == corev1.PodFailed, nil
+	})
+	if err != nil {
+		return last, fmt.Errorf("wait for executor %s: %w", key, err)
+	}
+	return last, nil
+}
+
+func readExecutor(ctx context.Context, c client.Client, pod *corev1.Pod) (*corev1.Pod, error) {
+	current := &corev1.Pod{}
+	key := client.ObjectKeyFromObject(pod)
+	if err := c.Get(ctx, key, current); err != nil {
+		return nil, err
+	}
+	if current.UID != pod.UID || current.DeletionTimestamp != nil {
+		return nil, fmt.Errorf("lost executor %s UID %s", key, pod.UID)
+	}
+	return current, nil
 }
 
 func summarizePods(ctx context.Context, c client.Client, namespace string) (string, error) {
@@ -211,7 +174,7 @@ func summarizePods(ctx context.Context, c client.Client, namespace string) (stri
 		return "(no pods found)", nil
 	}
 
-	lines := make([]string, 0, minInt(len(pods.Items), maxPodsInSummary))
+	lines := make([]string, 0, min(len(pods.Items), maxPodsInSummary))
 	for i := range pods.Items {
 		if len(lines) >= maxPodsInSummary {
 			break
@@ -225,28 +188,26 @@ func summarizePods(ctx context.Context, c client.Client, namespace string) (stri
 	return strings.Join(lines, "\n"), nil
 }
 
-func minInt(a, b int) int {
-	if a < b {
-		return a
-	}
-	return b
-}
-
-func getPodLogs(ctx context.Context, cfg *rest.Config, namespace string, name string) (string, error) {
+// The logs endpoint addresses a Pod by name. Discard its output if the
+// executor changed between the phase observation and the log response.
+func getPodLogs(ctx context.Context, cfg *rest.Config, c client.Client, pod *corev1.Pod) (string, error) {
 	clientset, err := kubernetes.NewForConfig(cfg)
 	if err != nil {
 		return "", fmt.Errorf("failed to create clientset: %w", err)
 	}
 
-	req := clientset.CoreV1().Pods(namespace).GetLogs(name, &corev1.PodLogOptions{})
+	req := clientset.CoreV1().Pods(pod.Namespace).GetLogs(pod.Name, &corev1.PodLogOptions{})
 	raw, err := req.DoRaw(ctx)
 	if err != nil {
+		return "", err
+	}
+	if _, err := readExecutor(ctx, c, pod); err != nil {
 		return "", err
 	}
 	return string(raw), nil
 }
 
-func formatTimedOutPodDetails(ctx context.Context, cfg *rest.Config, pod *corev1.Pod) string {
+func formatTimedOutPodDetails(ctx context.Context, cfg *rest.Config, c client.Client, pod *corev1.Pod) string {
 	if pod == nil {
 		return "(no pod object)"
 	}
@@ -256,7 +217,7 @@ func formatTimedOutPodDetails(ctx context.Context, cfg *rest.Config, pod *corev1
 		return strings.Join(sections, "\n")
 	}
 
-	logs, err := getPodLogs(ctx, cfg, pod.Namespace, pod.Name)
+	logs, err := getPodLogs(ctx, cfg, c, pod)
 	if err != nil {
 		sections = append(sections, fmt.Sprintf("log retrieval error: %v", err))
 		return strings.Join(sections, "\n")
@@ -271,18 +232,10 @@ func formatTimedOutPodDetails(ctx context.Context, cfg *rest.Config, pod *corev1
 	return strings.Join(sections, "\n")
 }
 
-// DeletePodBestEffort deletes a pod and ignores NotFound.
-func DeletePodBestEffort(ctx context.Context, c client.Client, namespace string, name string) error {
-	pod := &corev1.Pod{
-		ObjectMeta: metav1.ObjectMeta{
-			Namespace: namespace,
-			Name:      name,
-		},
+// DeletePodBestEffort releases only the executor that Create returned.
+func DeletePodBestEffort(ctx context.Context, c client.Client, pod *corev1.Pod) error {
+	if pod == nil || pod.UID == "" {
+		return fmt.Errorf("cannot delete a Pod without its UID")
 	}
-
-	err := c.Delete(ctx, pod)
-	if apierrors.IsNotFound(err) {
-		return nil
-	}
-	return err
+	return client.IgnoreNotFound(c.Delete(ctx, pod, client.Preconditions{UID: &pod.UID}))
 }

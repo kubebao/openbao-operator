@@ -223,7 +223,7 @@ var _ = Describe("ACME TLS (OpenBao native ACME client)", Label("tls", "security
 		Expect(err).NotTo(HaveOccurred())
 		Expect(verifyResult.Phase).To(Equal(corev1.PodSucceeded), "Token verification failed, logs:\n%s", verifyResult.Logs)
 		_, _ = fmt.Fprintf(GinkgoWriter, "Verified transit token can encrypt with transit key %q\n", infraBaoKeyName)
-		_ = e2ehelpers.DeletePodBestEffort(ctx, c, f.Namespace, verifyTokenPod.Name)
+		_ = e2ehelpers.DeletePodBestEffort(ctx, c, verifyTokenPod)
 
 		By("preparing ACME shared cache storage")
 		acmeCacheClaimName := clusterName + "-acme-cache"
@@ -605,7 +605,7 @@ var _ = Describe("ACME TLS (OpenBao native ACME client)", Label("tls", "security
 			"ACME certificate verification failed, logs:\n%s",
 			verifyACMECertResult.Logs,
 		)
-		_ = e2ehelpers.DeletePodBestEffort(ctx, c, f.Namespace, verifyACMECertPod.Name)
+		_ = e2ehelpers.DeletePodBestEffort(ctx, c, verifyACMECertPod)
 		_, _ = fmt.Fprintf(GinkgoWriter, "Verified ACME certificate trust via bao status against %q\n", acmeDomain)
 	})
 })
@@ -758,7 +758,7 @@ func ensureACMECacheHostPathPermissions(
 
 	result, err := e2ehelpers.RunPodUntilCompletion(ctx, cfg, c, prepPod, time.Minute)
 	defer func() {
-		_ = e2ehelpers.DeletePodBestEffort(context.Background(), c, prepPod.Namespace, prepPod.Name)
+		_ = e2ehelpers.DeletePodBestEffort(context.Background(), c, prepPod)
 	}()
 	if err != nil {
 		return fmt.Errorf("prepare ACME cache hostPath permissions: %w", err)

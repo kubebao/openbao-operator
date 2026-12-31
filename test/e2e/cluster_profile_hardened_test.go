@@ -233,7 +233,7 @@ var _ = Describe("Hardened profile (External TLS + Transit auto-unseal + SelfIni
 			verifyResult.Logs,
 		)
 		_, _ = fmt.Fprintf(GinkgoWriter, "Verified root token can encrypt with transit key %q\n", infraBaoKeyName)
-		_ = e2ehelpers.DeletePodBestEffort(ctx, c, f.Namespace, verifyPod.Name)
+		_ = e2ehelpers.DeletePodBestEffort(ctx, c, verifyPod)
 	})
 
 	AfterAll(func() {
@@ -352,7 +352,7 @@ var _ = Describe("Hardened profile (External TLS + Transit auto-unseal + SelfIni
 			"Verified transit token file can be read and used to encrypt with transit key %q\n",
 			infraBaoKeyName,
 		)
-		_ = e2ehelpers.DeletePodBestEffort(ctx, c, f.Namespace, verifyTokenPod.Name)
+		_ = e2ehelpers.DeletePodBestEffort(ctx, c, verifyTokenPod)
 
 		By(fmt.Sprintf("creating Hardened OpenBaoCluster %q with External TLS and Transit auto-unseal", clusterName))
 		// Infra-bao always runs with TLS in production mode
