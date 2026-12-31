@@ -429,9 +429,8 @@ func TestIsCRDMissingError(t *testing.T) {
 			want: true,
 		},
 		{
-			name: "requested resource fallback",
+			name: "untyped text",
 			err:  errors.New(missing),
-			want: true,
 		},
 		{
 			name: "missing API endpoint",

@@ -219,7 +219,7 @@ func TestReconcileOptionalResource_CRDMissingOnDelete_IsIgnored(t *testing.T) {
 	f := newOptionalResourceFixture(t)
 	f.opts.kind, f.opts.apiVersion = "HTTPRoute", "gateway.networking.k8s.io/v1"
 	f.opts.newEmpty = func() client.Object { return &gatewayv1.HTTPRoute{} }
-	f.deleteErr = errors.New("could not find the requested resource")
+	f.deleteErr = newHTTPRouteNoKindMatchError()
 	existing := &gatewayv1.HTTPRoute{ObjectMeta: f.ownedMetadata()}
 	require.NoError(t, f.reconcile(t, existing))
 	f.requireCalls(t, 1, 1, 0)

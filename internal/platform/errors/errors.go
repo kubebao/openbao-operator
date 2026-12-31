@@ -325,11 +325,7 @@ func IsCRDMissingError(err error) bool {
 	if errors.As(err, &status) {
 		return apierrors.IsNotFound(err) && strings.Contains(strings.ToLower(status.Status().Message), missing)
 	}
-	if meta.IsNoMatchError(err) || isRuntimeNotRegisteredError(err) {
-		return true
-	}
-
-	return strings.Contains(strings.ToLower(err.Error()), missing)
+	return meta.IsNoMatchError(err) || isRuntimeNotRegisteredError(err)
 }
 
 func isRuntimeNotRegisteredError(err error) bool {
