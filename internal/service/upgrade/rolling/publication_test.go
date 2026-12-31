@@ -166,7 +166,7 @@ func TestSingleVoterKeepsAcceptedRequestAfterRelease(t *testing.T) {
 	setStartPublication(cluster, sts)
 	cluster.Spec.Image = "openbao/openbao:2.6.2"
 	cluster.Status.Initialized = true
-	c := fake.NewClientBuilder().WithScheme(newRollingEventTestScheme(t)).WithObjects(cluster, sts).
+	c := fake.NewClientBuilder().WithScheme(newSchemeWithRBAC()).WithObjects(cluster, sts).
 		WithStatusSubresource(&api.OpenBaoCluster{}).Build()
 	m := &Manager{client: c, reader: c, adminOpsMutator: testAdminOpsMutator(c)}
 	require.NoError(t, m.startUpgradeExecutionIfNeeded(ctx, logr.Discard(), cluster, ""))
@@ -269,7 +269,7 @@ func TestRollingStartRequiresVoterPublication(t *testing.T) {
 			sts.Spec.Replicas = ptr.To(cluster.Spec.Replicas)
 			setStartPublication(cluster, sts)
 			change(sts)
-			c := fake.NewClientBuilder().WithScheme(newRollingEventTestScheme(t)).WithObjects(cluster, sts).
+			c := fake.NewClientBuilder().WithScheme(newSchemeWithRBAC()).WithObjects(cluster, sts).
 				WithStatusSubresource(&api.OpenBaoCluster{}).Build()
 			m := &Manager{client: c, reader: c, adminOpsMutator: testAdminOpsMutator(c), voterRolloutGuard: renderingRetryGuard{}}
 			require.ErrorIs(t, m.startUpgradeExecutionIfNeeded(t.Context(), logr.Discard(), cluster, ""), errPartitionRetry)
@@ -282,7 +282,7 @@ func TestRollingStartRequiresVoterPublication(t *testing.T) {
 
 func TestRollingStartWithdrawnAfterPartitionLock(t *testing.T) {
 	cluster, objects := rollingLifecycleObjects(false)
-	c := fake.NewClientBuilder().WithScheme(newRollingEventTestScheme(t)).WithObjects(append(objects, cluster)...).
+	c := fake.NewClientBuilder().WithScheme(newSchemeWithRBAC()).WithObjects(append(objects, cluster)...).
 		WithStatusSubresource(&api.OpenBaoCluster{}).Build()
 	key := client.ObjectKeyFromObject(cluster)
 	m := &Manager{client: c, reader: c}
@@ -362,7 +362,7 @@ func TestRollingRetryKeepsPublicationBinding(t *testing.T) {
 			if !observed {
 				sts.Generation++
 			}
-			c := fake.NewClientBuilder().WithScheme(newRollingEventTestScheme(t)).WithObjects(cluster, sts).
+			c := fake.NewClientBuilder().WithScheme(newSchemeWithRBAC()).WithObjects(cluster, sts).
 				WithStatusSubresource(&api.OpenBaoCluster{}).Build()
 			m.client, m.reader, m.adminOpsMutator = c, c, testAdminOpsMutator(c)
 			current := &api.OpenBaoCluster{}

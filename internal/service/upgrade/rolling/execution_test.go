@@ -44,7 +44,7 @@ func TestRollingRetryIdentityIsAtomicAndIdempotent(t *testing.T) {
 	for _, newerAttempt := range []bool{false, true} {
 		t.Run(map[bool]string{false: "duplicate request", true: "changed attempt"}[newerAttempt], func(t *testing.T) {
 			cluster := retryExecutionCluster()
-			c := fake.NewClientBuilder().WithScheme(newRollingEventTestScheme(t)).
+			c := fake.NewClientBuilder().WithScheme(newSchemeWithRBAC()).
 				WithObjects(withoutUpgradeStatus(cluster)).WithStatusSubresource(&api.OpenBaoCluster{}).Build()
 			seedUpgradeStatus(t, c, cluster)
 			stale := cluster.DeepCopy()
@@ -77,7 +77,7 @@ func TestRollingRetryRejectsStaleInputs(t *testing.T) {
 	cluster := retryExecutionCluster()
 	cluster.Generation = 2
 	cluster.Status.Upgrade.CurrentPartition = 2
-	c := fake.NewClientBuilder().WithScheme(newRollingEventTestScheme(t)).
+	c := fake.NewClientBuilder().WithScheme(newSchemeWithRBAC()).
 		WithObjects(withoutUpgradeStatus(cluster)).WithStatusSubresource(&api.OpenBaoCluster{}).Build()
 	seedUpgradeStatus(t, c, cluster)
 	m := &Manager{adminOpsMutator: testAdminOpsMutator(c)}
@@ -103,7 +103,7 @@ func TestRollingRetryIdentityWriteFailures(t *testing.T) {
 	for _, readBackFailure := range []bool{false, true} {
 		t.Run(map[bool]string{false: "patch", true: "read-back"}[readBackFailure], func(t *testing.T) {
 			cluster := retryExecutionCluster()
-			base := fake.NewClientBuilder().WithScheme(newRollingEventTestScheme(t)).
+			base := fake.NewClientBuilder().WithScheme(newSchemeWithRBAC()).
 				WithObjects(withoutUpgradeStatus(cluster)).WithStatusSubresource(&api.OpenBaoCluster{}).Build()
 			seedUpgradeStatus(t, base, cluster)
 			writeErr := errors.New("injected retry checkpoint failure")
@@ -194,7 +194,7 @@ func TestRollingAttemptRetirementWaitsBeforeRetryAndRetarget(t *testing.T) {
 			}
 			job := runningStepDown(cluster, "execution-2")
 			job.Finalizers = []string{"test.openbao.org/hold"}
-			base := fake.NewClientBuilder().WithScheme(newRollingEventTestScheme(t)).
+			base := fake.NewClientBuilder().WithScheme(newSchemeWithRBAC()).
 				WithObjects(withoutUpgradeStatus(cluster), job).WithStatusSubresource(&api.OpenBaoCluster{}).Build()
 			seedUpgradeStatus(t, base, cluster)
 			deletes := 0
@@ -249,7 +249,7 @@ func TestRollingAttemptRetirementConflictPreservesRetryAndRetargetCheckpoint(t *
 			}
 			cluster.Status.OperationLock = heldUpgradeLock()
 			job := runningStepDown(cluster, "execution-2")
-			base := fake.NewClientBuilder().WithScheme(newRollingEventTestScheme(t)).
+			base := fake.NewClientBuilder().WithScheme(newSchemeWithRBAC()).
 				WithObjects(withoutUpgradeStatus(cluster), job).
 				WithStatusSubresource(&api.OpenBaoCluster{}, &batchv1.Job{}).Build()
 			seedUpgradeStatus(t, base, cluster)
@@ -313,7 +313,7 @@ func TestRollingAttemptRetirementConflictPreservesRetryAndRetargetCheckpoint(t *
 
 func TestRollingExecutionIdentityPersistsAcrossRestartAndChangesForNewUpgrade(t *testing.T) {
 	cluster, objects := rollingLifecycleObjects(false)
-	c := fake.NewClientBuilder().WithScheme(newRollingEventTestScheme(t)).
+	c := fake.NewClientBuilder().WithScheme(newSchemeWithRBAC()).
 		WithObjects(append(objects, cluster)...).WithStatusSubresource(&api.OpenBaoCluster{}).Build()
 	newManager := func() *Manager { return &Manager{client: c, reader: c, adminOpsMutator: testAdminOpsMutator(c)} }
 	require.NoError(t, newManager().startUpgradeExecutionIfNeeded(t.Context(), logr.Discard(), cluster, ""))

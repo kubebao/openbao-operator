@@ -47,7 +47,7 @@ func TestVersionPrefixSnapshotHandoff(t *testing.T) {
 		{name: "changed image after handoff", voters: 3, partition: 3, retained: true, changed: true, wantSnapshots: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			scheme := newRollingEventTestScheme(t)
+			scheme := newSchemeWithRBAC()
 			cluster := newPreUpgradeSnapshotCluster()
 			cluster.Generation = 2
 			cluster.Spec.Profile = api.ProfileDevelopment

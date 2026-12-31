@@ -13,7 +13,6 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -210,19 +209,7 @@ func TestClearUpgradeFailureForRetry_TableDriven(t *testing.T) {
 func TestPrepareFailedUpgradeRetry_WaitsForStatefulSetTemplateToMatchRetryTarget(t *testing.T) {
 	t.Parallel()
 
-	scheme := runtime.NewScheme()
-	if err := openbaov1alpha1.AddToScheme(scheme); err != nil {
-		t.Fatalf("add openbaov1alpha1 scheme: %v", err)
-	}
-	if err := appsv1.AddToScheme(scheme); err != nil {
-		t.Fatalf("add appsv1 scheme: %v", err)
-	}
-	if err := batchv1.AddToScheme(scheme); err != nil {
-		t.Fatalf("add batchv1 scheme: %v", err)
-	}
-	if err := corev1.AddToScheme(scheme); err != nil {
-		t.Fatalf("add corev1 scheme: %v", err)
-	}
+	scheme := newScheme()
 
 	now := metav1.Now()
 	startedAt := metav1.NewTime(time.Now().Add(-10 * time.Minute))
@@ -340,7 +327,7 @@ func TestRetryPatchClearsFailureAndRecordsReceiptTogether(t *testing.T) {
 	now := metav1.Now()
 	cluster.Status.Upgrade.LastStepDownTime = &now
 	cluster.Status.UpgradeRequests = &openbaov1alpha1.UpgradeRequestStatus{LastHandledPromote: "keep"}
-	base := fake.NewClientBuilder().WithScheme(newRollingEventTestScheme(t)).
+	base := fake.NewClientBuilder().WithScheme(newSchemeWithRBAC()).
 		WithStatusSubresource(cluster).WithObjects(withoutUpgradeStatus(cluster)).Build()
 	seedUpgradeStatus(t, base, cluster)
 	var patches []string
@@ -369,19 +356,7 @@ func TestRetryPatchClearsFailureAndRecordsReceiptTogether(t *testing.T) {
 func TestPrepareFailedUpgradeRetry_DeletesStaleCompletedPod(t *testing.T) {
 	t.Parallel()
 
-	scheme := runtime.NewScheme()
-	if err := openbaov1alpha1.AddToScheme(scheme); err != nil {
-		t.Fatalf("add openbao scheme: %v", err)
-	}
-	if err := appsv1.AddToScheme(scheme); err != nil {
-		t.Fatalf("add appsv1 scheme: %v", err)
-	}
-	if err := batchv1.AddToScheme(scheme); err != nil {
-		t.Fatalf("add batchv1 scheme: %v", err)
-	}
-	if err := corev1.AddToScheme(scheme); err != nil {
-		t.Fatalf("add corev1 scheme: %v", err)
-	}
+	scheme := newScheme()
 
 	now := metav1.Now()
 	cluster := &openbaov1alpha1.OpenBaoCluster{
@@ -532,19 +507,7 @@ func TestPrepareFailedUpgradeRetry_SuccessClearsFailureAndRemovesRetrySignal(t *
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			scheme := runtime.NewScheme()
-			if err := openbaov1alpha1.AddToScheme(scheme); err != nil {
-				t.Fatalf("add openbao scheme: %v", err)
-			}
-			if err := appsv1.AddToScheme(scheme); err != nil {
-				t.Fatalf("add appsv1 scheme: %v", err)
-			}
-			if err := batchv1.AddToScheme(scheme); err != nil {
-				t.Fatalf("add batchv1 scheme: %v", err)
-			}
-			if err := corev1.AddToScheme(scheme); err != nil {
-				t.Fatalf("add corev1 scheme: %v", err)
-			}
+			scheme := newScheme()
 
 			now := metav1.Now()
 			startedAt := metav1.NewTime(time.Now().Add(-10 * time.Minute))

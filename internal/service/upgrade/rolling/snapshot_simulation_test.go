@@ -84,7 +84,7 @@ func newSnapshotStore(t *testing.T, accepted bool) (client.Client, client.Object
 		obj.SetNamespace(cluster.Namespace)
 	}
 	adoptRetryResetObjects(cluster, sts, objects[1:]...)
-	store := fake.NewClientBuilder().WithScheme(newRollingEventTestScheme(t)).
+	store := fake.NewClientBuilder().WithScheme(newSchemeWithRBAC()).
 		WithObjects(append(objects, cluster)...).WithReturnManagedFields().WithStatusSubresource(cluster).Build()
 	return store, client.ObjectKeyFromObject(cluster)
 }

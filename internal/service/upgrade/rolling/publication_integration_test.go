@@ -39,7 +39,7 @@ func newRollingTestAPI(t *testing.T) client.WithWatch {
 	cfg, err := env.Start()
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, env.Stop()) })
-	scheme := newRollingEventTestScheme(t)
+	scheme := newSchemeWithRBAC()
 	live, err := client.NewWithWatch(cfg, client.Options{Scheme: scheme})
 	require.NoError(t, err)
 	return live

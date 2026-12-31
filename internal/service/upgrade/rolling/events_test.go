@@ -13,9 +13,7 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
-	rbacv1 "k8s.io/api/rbac/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/events"
 	"k8s.io/utils/ptr"
@@ -45,32 +43,10 @@ func expectEventContains(t *testing.T, recorder *events.FakeRecorder, parts ...s
 	}
 }
 
-func newRollingEventTestScheme(t *testing.T) *runtime.Scheme {
-	t.Helper()
-
-	scheme := runtime.NewScheme()
-	if err := appsv1.AddToScheme(scheme); err != nil {
-		t.Fatalf("add appsv1 scheme: %v", err)
-	}
-	if err := batchv1.AddToScheme(scheme); err != nil {
-		t.Fatalf("add batchv1 scheme: %v", err)
-	}
-	if err := corev1.AddToScheme(scheme); err != nil {
-		t.Fatalf("add corev1 scheme: %v", err)
-	}
-	if err := rbacv1.AddToScheme(scheme); err != nil {
-		t.Fatalf("add rbacv1 scheme: %v", err)
-	}
-	if err := openbaov1alpha1.AddToScheme(scheme); err != nil {
-		t.Fatalf("add openbao scheme: %v", err)
-	}
-	return scheme
-}
-
 func TestInitializeUpgrade_EmitsUpgradeStartedEvent(t *testing.T) {
 	t.Parallel()
 
-	scheme := newRollingEventTestScheme(t)
+	scheme := newSchemeWithRBAC()
 	cluster := &openbaov1alpha1.OpenBaoCluster{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      "upgrade-cluster",
@@ -120,7 +96,7 @@ func TestInitializeUpgrade_EmitsUpgradeStartedEvent(t *testing.T) {
 func TestPrepareFailedUpgradeRetry_EmitsRetryEvents(t *testing.T) {
 	t.Parallel()
 
-	scheme := newRollingEventTestScheme(t)
+	scheme := newSchemeWithRBAC()
 	now := metav1.NewTime(time.Now())
 	startedAt := metav1.NewTime(time.Now().Add(-10 * time.Minute))
 	cluster := &openbaov1alpha1.OpenBaoCluster{
@@ -215,7 +191,7 @@ func TestHandlePreUpgradeSnapshot_EmitsSnapshotEvents(t *testing.T) {
 	t.Run("job created", func(t *testing.T) {
 		t.Parallel()
 
-		scheme := newRollingEventTestScheme(t)
+		scheme := newSchemeWithRBAC()
 		cluster := &openbaov1alpha1.OpenBaoCluster{
 			ObjectMeta: metav1.ObjectMeta{
 				Name:      "test-cluster",
@@ -277,7 +253,7 @@ func TestHandlePreUpgradeSnapshot_EmitsSnapshotEvents(t *testing.T) {
 	t.Run("job completed", func(t *testing.T) {
 		t.Parallel()
 
-		scheme := newRollingEventTestScheme(t)
+		scheme := newSchemeWithRBAC()
 		cluster := &openbaov1alpha1.OpenBaoCluster{
 			ObjectMeta: metav1.ObjectMeta{
 				Name:       "test-cluster",

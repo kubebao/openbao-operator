@@ -188,18 +188,6 @@ func readReplicaPodName(cluster *openbaov1alpha1.OpenBaoCluster, ordinal int) st
 	return resourceidentity.ReadReplicaStatefulSetName(cluster) + "-" + strconv.Itoa(ordinal)
 }
 
-func testClusterCASecret(cluster *openbaov1alpha1.OpenBaoCluster) *corev1.Secret {
-	return &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      cluster.Name + constants.SuffixTLSCA,
-			Namespace: cluster.Namespace,
-		},
-		Data: map[string][]byte{
-			"ca.crt": []byte("fake-ca"),
-		},
-	}
-}
-
 func unhealthyReadReplicaClientFactory() raftops.OpenBaoClientFactory {
 	return func(config portopenbao.ClientConfig) (portopenbao.ClusterActions, error) {
 		return &openbaoapi.MockClusterActions{

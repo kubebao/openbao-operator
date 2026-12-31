@@ -59,7 +59,7 @@ func TestRollingLifecyclePersistenceOrdering(t *testing.T) {
 				for _, obj := range objects {
 					obj.SetNamespace(cluster.Namespace)
 				}
-				base := fake.NewClientBuilder().WithScheme(newRollingEventTestScheme(t)).
+				base := fake.NewClientBuilder().WithScheme(newSchemeWithRBAC()).
 					WithObjects(append(objects, withoutUpgradeStatus(cluster))...).
 					WithStatusSubresource(&openbaov1alpha1.OpenBaoCluster{}).Build()
 				if completing {
@@ -253,7 +253,7 @@ func TestRollingExecutionCheckpointFailurePreventsExecutorEffects(t *testing.T) 
 				objects = append(objects, sibling)
 			}
 			adoptRetryResetObjects(cluster, sts, objects[1:]...)
-			base := fake.NewClientBuilder().WithScheme(newRollingEventTestScheme(t)).
+			base := fake.NewClientBuilder().WithScheme(newSchemeWithRBAC()).
 				WithObjects(append(objects, cluster)...).WithStatusSubresource(&openbaov1alpha1.OpenBaoCluster{}).Build()
 			writeErr := errors.New("injected execution checkpoint failure")
 			applied, published, jobCreates := false, false, 0
@@ -293,7 +293,7 @@ func TestRollingExecutionCheckpointFailurePreventsExecutorEffects(t *testing.T) 
 					return c.Create(ctx, obj, opts...)
 				},
 			})
-			m := newManagerWithClientFactory(c, newRollingEventTestScheme(t), nil,
+			m := newManagerWithClientFactory(c, newSchemeWithRBAC(), nil,
 				func(portopenbao.ClientConfig) (portopenbao.ClusterActions, error) {
 					return &openbaoapi.MockClusterActions{
 						IsHealthyFunc: func(context.Context) (bool, error) { return true, nil },

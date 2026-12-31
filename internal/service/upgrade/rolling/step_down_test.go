@@ -362,7 +362,7 @@ func TestFailedUpgradeRetiresOnlyUnfinishedStepDowns(t *testing.T) {
 			job := runningStepDown(cluster, "execution-2")
 			job.Finalizers = []string{"test.openbao.org/hold"}
 			job.Status = tc.status
-			c := fake.NewClientBuilder().WithScheme(newRollingEventTestScheme(t)).WithObjects(cluster, job).WithStatusSubresource(&api.OpenBaoCluster{}).Build()
+			c := fake.NewClientBuilder().WithScheme(newSchemeWithRBAC()).WithObjects(cluster, job).WithStatusSubresource(&api.OpenBaoCluster{}).Build()
 			require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(cluster), cluster))
 			m := &Manager{client: c, reader: c}
 			result, err := m.Reconcile(t.Context(), logr.Discard(), cluster)
@@ -382,7 +382,7 @@ func TestRollingLateReleasePreservesNewAttempt(t *testing.T) {
 	cluster.Spec.Upgrade.Requests = nil
 	cluster.Status.Initialized = true
 	cluster.Status.OperationLock = heldUpgradeLock()
-	base := fake.NewClientBuilder().WithScheme(newRollingEventTestScheme(t)).WithObjects(cluster).WithStatusSubresource(&api.OpenBaoCluster{}).Build()
+	base := fake.NewClientBuilder().WithScheme(newSchemeWithRBAC()).WithObjects(cluster).WithStatusSubresource(&api.OpenBaoCluster{}).Build()
 	require.NoError(t, base.Get(t.Context(), client.ObjectKeyFromObject(cluster), cluster))
 	changed := false
 	c := interceptor.NewClient(base, interceptor.Funcs{
@@ -444,7 +444,7 @@ func TestStepDownRetirementPreservesUnrelatedWork(t *testing.T) {
 			job := runningStepDown(cluster, "execution-2")
 			live := cluster.DeepCopy()
 			tc.change(live, job)
-			c := fake.NewClientBuilder().WithScheme(newRollingEventTestScheme(t)).WithObjects(live, job).Build()
+			c := fake.NewClientBuilder().WithScheme(newSchemeWithRBAC()).WithObjects(live, job).Build()
 			m := &Manager{client: c, reader: c}
 			require.Error(t, m.retireStepDownJobs(t.Context(), logr.Discard(), cluster, tc.action))
 			require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(job), job))
@@ -467,7 +467,7 @@ func TestRollingCompletionRetiresEarlierStepDownBeforeClearingProgress(t *testin
 	progress.Failure = nil
 	job := runningStepDown(cluster, "execution-2")
 	job.Finalizers = []string{"test.openbao.org/hold"}
-	c := fake.NewClientBuilder().WithScheme(newRollingEventTestScheme(t)).
+	c := fake.NewClientBuilder().WithScheme(newSchemeWithRBAC()).
 		WithObjects(withoutUpgradeStatus(cluster), job).WithStatusSubresource(&api.OpenBaoCluster{}).Build()
 	seedUpgradeStatus(t, c, cluster)
 	m := &Manager{client: c, reader: c, adminOpsMutator: testAdminOpsMutator(c)}
@@ -506,7 +506,7 @@ func TestRollingCompletionRejectsStaleLockAcquisition(t *testing.T) {
 			job := runningStepDown(cluster, "execution-2")
 			live := cluster.DeepCopy()
 			tc.change(live)
-			c := fake.NewClientBuilder().WithScheme(newRollingEventTestScheme(t)).
+			c := fake.NewClientBuilder().WithScheme(newSchemeWithRBAC()).
 				WithObjects(live, job).WithStatusSubresource(&api.OpenBaoCluster{}).Build()
 			m := &Manager{client: c, reader: c}
 			err := m.retireStepDownJobs(t.Context(), logr.Discard(), cluster, upgradeIdle)
@@ -533,7 +533,7 @@ func TestRollingCompletionWaitsForRestoreBeforeRetiring(t *testing.T) {
 			if running {
 				objects = append(objects, runningStepDown(c, "execution-2"))
 			}
-			live := fake.NewClientBuilder().WithScheme(newRollingEventTestScheme(t)).WithObjects(objects...).WithStatusSubresource(&api.OpenBaoCluster{}).Build()
+			live := fake.NewClientBuilder().WithScheme(newSchemeWithRBAC()).WithObjects(objects...).WithStatusSubresource(&api.OpenBaoCluster{}).Build()
 			seedUpgradeStatus(t, live, c)
 			m := &Manager{client: live, reader: live, adminOpsMutator: testAdminOpsMutator(live)}
 			before := c.Status.DeepCopy()

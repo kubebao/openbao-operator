@@ -12,10 +12,8 @@ import (
 	"github.com/go-logr/logr"
 	"github.com/stretchr/testify/require"
 	appsv1 "k8s.io/api/apps/v1"
-	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -25,7 +23,6 @@ import (
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	operatorerrors "github.com/kubebao/openbao-operator/internal/platform/errors"
 	recon "github.com/kubebao/openbao-operator/internal/platform/reconcile"
-	openbaoapi "github.com/kubebao/openbao-operator/internal/platform/testutil/openbao"
 	"github.com/kubebao/openbao-operator/internal/port/adminops"
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
@@ -1506,83 +1503,6 @@ func TestValidateBackupConfig(t *testing.T) {
 				}
 			}
 		})
-	}
-}
-
-// newScheme creates a scheme with all required types for testing
-func newScheme() *runtime.Scheme {
-	scheme := runtime.NewScheme()
-	_ = openbaov1alpha1.AddToScheme(scheme)
-	_ = appsv1.AddToScheme(scheme)
-	_ = batchv1.AddToScheme(scheme)
-	_ = corev1.AddToScheme(scheme)
-	return scheme
-}
-
-func rollingTestClientFactory() raftops.OpenBaoClientFactory {
-	return func(config portopenbao.ClientConfig) (portopenbao.ClusterActions, error) {
-		mock := &openbaoapi.MockClusterActions{
-			IsHealthyFunc: func(ctx context.Context) (bool, error) {
-				return true, nil
-			},
-		}
-		if strings.Contains(config.BaseURL, "-0.") {
-			mock.IsLeaderFunc = func(ctx context.Context) (bool, error) {
-				return true, nil
-			}
-		} else {
-			mock.IsLeaderFunc = func(ctx context.Context) (bool, error) {
-				return false, nil
-			}
-		}
-		return mock, nil
-	}
-}
-
-func readyRollingTestPod(cluster *openbaov1alpha1.OpenBaoCluster, ordinal int, leader bool) *corev1.Pod {
-	active := strconv.FormatBool(leader)
-
-	return &corev1.Pod{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      cluster.Name + "-" + strconv.Itoa(ordinal),
-			Namespace: cluster.Namespace,
-			Labels: map[string]string{
-				constants.LabelAppInstance:           cluster.Name,
-				constants.LabelAppName:               constants.LabelValueAppNameOpenBao,
-				constants.LabelAppManagedBy:          constants.LabelValueAppManagedByOpenBaoOperator,
-				constants.LabelOpenBaoCluster:        cluster.Name,
-				portopenbao.LabelActive:              active,
-				appsv1.StatefulSetRevisionLabel:      "rev-a",
-				"statefulset.kubernetes.io/pod-name": cluster.Name + "-" + strconv.Itoa(ordinal),
-			},
-		},
-		Status: corev1.PodStatus{
-			Phase: corev1.PodRunning,
-			Conditions: []corev1.PodCondition{
-				{
-					Type:   corev1.PodReady,
-					Status: corev1.ConditionTrue,
-				},
-			},
-		},
-	}
-}
-
-func pendingRollingTestPod(cluster *openbaov1alpha1.OpenBaoCluster, ordinal int) *corev1.Pod {
-	return &corev1.Pod{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      cluster.Name + "-" + strconv.Itoa(ordinal),
-			Namespace: cluster.Namespace,
-			Labels: map[string]string{
-				constants.LabelAppInstance:    cluster.Name,
-				constants.LabelAppName:        constants.LabelValueAppNameOpenBao,
-				constants.LabelAppManagedBy:   constants.LabelValueAppManagedByOpenBaoOperator,
-				constants.LabelOpenBaoCluster: cluster.Name,
-			},
-		},
-		Status: corev1.PodStatus{
-			Phase: corev1.PodPending,
-		},
 	}
 }
 

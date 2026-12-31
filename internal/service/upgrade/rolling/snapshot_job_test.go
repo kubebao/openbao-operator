@@ -20,6 +20,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
+	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -78,28 +79,6 @@ func newPreUpgradeSnapshotCluster() *openbaov1alpha1.OpenBaoCluster {
 	}
 }
 
-func managedRollingJob(
-	job *batchv1.Job,
-	cluster *openbaov1alpha1.OpenBaoCluster,
-) *batchv1.Job {
-	if cluster.UID == "" {
-		cluster.UID = types.UID(cluster.Name + "-uid")
-	}
-	controller := true
-	job.OwnerReferences = []metav1.OwnerReference{{
-		APIVersion: openbaov1alpha1.GroupVersion.String(),
-		Kind:       "OpenBaoCluster",
-		Name:       cluster.Name,
-		UID:        cluster.UID,
-		Controller: &controller,
-	}}
-	if job.Annotations == nil {
-		job.Annotations = map[string]string{}
-	}
-	job.Annotations[constants.AnnotationOpenBaoOwnerUID] = string(cluster.UID)
-	return job
-}
-
 func newPreUpgradeSnapshotJob(cluster *openbaov1alpha1.OpenBaoCluster, status batchv1.JobStatus) *batchv1.Job {
 	return managedRollingJob(&batchv1.Job{
 		ObjectMeta: metav1.ObjectMeta{
@@ -125,13 +104,18 @@ func assignSnapshotUID(ctx context.Context, cl client.WithWatch, obj client.Obje
 	return cl.Create(ctx, obj, opts...)
 }
 
-func newPreUpgradeSnapshotManager(cluster *openbaov1alpha1.OpenBaoCluster, objects ...client.Object) *Manager {
+// Snapshot Job tests that don't use a StatefulSet keep apps/v1 unregistered.
+func newSnapshotJobScheme() *runtime.Scheme {
 	scheme := runtime.NewScheme()
-	_ = appsv1.AddToScheme(scheme)
-	_ = batchv1.AddToScheme(scheme)
-	_ = corev1.AddToScheme(scheme)
-	_ = rbacv1.AddToScheme(scheme)
-	_ = openbaov1alpha1.AddToScheme(scheme)
+	utilruntime.Must(batchv1.AddToScheme(scheme))
+	utilruntime.Must(corev1.AddToScheme(scheme))
+	utilruntime.Must(rbacv1.AddToScheme(scheme))
+	utilruntime.Must(openbaov1alpha1.AddToScheme(scheme))
+	return scheme
+}
+
+func newPreUpgradeSnapshotManager(cluster *openbaov1alpha1.OpenBaoCluster, objects ...client.Object) *Manager {
+	scheme := newSchemeWithRBAC()
 
 	allObjects := append([]client.Object{cluster}, objects...)
 	k8sClient := fake.NewClientBuilder().
@@ -176,11 +160,7 @@ func TestHandlePreUpgradeSnapshot_NotEnabled(t *testing.T) {
 		},
 	}
 
-	scheme := runtime.NewScheme()
-	_ = batchv1.AddToScheme(scheme)
-	_ = corev1.AddToScheme(scheme)
-	_ = rbacv1.AddToScheme(scheme)
-	_ = openbaov1alpha1.AddToScheme(scheme)
+	scheme := newSnapshotJobScheme()
 
 	k8sClient := fake.NewClientBuilder().
 		WithScheme(scheme).
@@ -208,11 +188,7 @@ func TestHandlePreUpgradeSnapshot_NoBackupConfig(t *testing.T) {
 func TestHandlePreUpgradeSnapshot_RequiresBackupRuntime(t *testing.T) {
 	cluster := newPreUpgradeSnapshotCluster()
 
-	scheme := runtime.NewScheme()
-	_ = batchv1.AddToScheme(scheme)
-	_ = corev1.AddToScheme(scheme)
-	_ = rbacv1.AddToScheme(scheme)
-	_ = openbaov1alpha1.AddToScheme(scheme)
+	scheme := newSnapshotJobScheme()
 
 	k8sClient := fake.NewClientBuilder().
 		WithScheme(scheme).
@@ -258,11 +234,7 @@ func TestHandlePreUpgradeSnapshot_CreatesJob(t *testing.T) {
 		},
 	}
 
-	scheme := runtime.NewScheme()
-	_ = batchv1.AddToScheme(scheme)
-	_ = corev1.AddToScheme(scheme)
-	_ = rbacv1.AddToScheme(scheme)
-	_ = openbaov1alpha1.AddToScheme(scheme)
+	scheme := newSnapshotJobScheme()
 
 	// Create secret for backup token (if needed)
 	secret := &corev1.Secret{
@@ -331,11 +303,7 @@ func TestHandlePreUpgradeSnapshot_VerifiesDefaultBackupExecutorImageForHardenedC
 		},
 	}
 
-	scheme := runtime.NewScheme()
-	_ = batchv1.AddToScheme(scheme)
-	_ = corev1.AddToScheme(scheme)
-	_ = rbacv1.AddToScheme(scheme)
-	_ = openbaov1alpha1.AddToScheme(scheme)
+	scheme := newSnapshotJobScheme()
 
 	k8sClient := fake.NewClientBuilder().
 		WithScheme(scheme).
@@ -368,8 +336,7 @@ func TestHandlePreUpgradeSnapshot_VerifiesDefaultBackupExecutorImageForHardenedC
 }
 
 func TestHandlePreUpgradeSnapshot_CreateAlreadyExists(t *testing.T) {
-	scheme := newScheme()
-	require.NoError(t, rbacv1.AddToScheme(scheme))
+	scheme := newSchemeWithRBAC()
 	for _, tc := range []struct {
 		name    string
 		missing bool
@@ -477,11 +444,7 @@ func TestHandlePreUpgradeSnapshot_CreatesJobWithOIDCDefaultRole(t *testing.T) {
 		},
 	}
 
-	scheme := runtime.NewScheme()
-	_ = batchv1.AddToScheme(scheme)
-	_ = corev1.AddToScheme(scheme)
-	_ = rbacv1.AddToScheme(scheme)
-	_ = openbaov1alpha1.AddToScheme(scheme)
+	scheme := newSnapshotJobScheme()
 
 	secret := &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{

@@ -77,7 +77,6 @@ func rollingRaftConfig(cluster *openbaov1alpha1.OpenBaoCluster, sts *appsv1.Stat
 func rollingRaftFixture(t *testing.T, partition int32) (*Manager, *openbaov1alpha1.OpenBaoCluster, *appsv1.StatefulSet, *rollingMembershipStub) {
 	t.Helper()
 	scheme := newScheme()
-	require.NoError(t, batchv1.AddToScheme(scheme))
 	cluster := &openbaov1alpha1.OpenBaoCluster{ObjectMeta: metav1.ObjectMeta{Name: "bao", Namespace: testNamespace, UID: "cluster", Generation: 1},
 		Spec:   openbaov1alpha1.OpenBaoClusterSpec{Replicas: 3, Version: "2.7.2", Image: "openbao/openbao:2.7.2"},
 		Status: openbaov1alpha1.OpenBaoClusterStatus{Initialized: true, CurrentVersion: "2.7.1", Upgrade: &openbaov1alpha1.UpgradeProgress{StartedAt: ptr.To(metav1.Now()), CurrentPartition: partition, TargetVersion: "2.7.2", FromVersion: "2.7.1"}}}
@@ -476,7 +475,7 @@ func TestRollingStartLocksAndRecordsPublishedReplicas(t *testing.T) {
 			setStartPublication(cluster, sts)
 		}
 	}
-	c := fake.NewClientBuilder().WithScheme(newRollingEventTestScheme(t)).WithObjects(append(objects, cluster)...).
+	c := fake.NewClientBuilder().WithScheme(newSchemeWithRBAC()).WithObjects(append(objects, cluster)...).
 		WithStatusSubresource(&openbaov1alpha1.OpenBaoCluster{}).Build()
 	cached := interceptor.NewClient(c, interceptor.Funcs{Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
 		err := c.Get(ctx, key, obj, opts...)
