@@ -89,9 +89,8 @@ build-installer: manifests generate kustomize ## Generate a consolidated YAML wi
 
 .PHONY: build-crds
 build-crds: manifests kustomize ## Generate a consolidated YAML containing CRDs only.
-	@mkdir -p dist; \
-	out="$$( "$(KUSTOMIZE)" build config/crd 2>/dev/null || true )"; \
-	if [ -n "$$out" ]; then echo "$$out" > dist/crds.yaml; else echo "No CRDs to export; skipping."; fi
+	@mkdir -p dist
+	@"$(KUSTOMIZE)" build config/crd > dist/crds.yaml
 
 .PHONY: build-policy-approvals
 build-policy-approvals: ## Generate both release policy approval files from the built-in policies.
