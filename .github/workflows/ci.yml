@@ -4,7 +4,7 @@ run-name: ${{ github.event_name == 'workflow_dispatch' && format('CI Supplementa
 on:
   merge_group:
     types: [checks_requested]
-    branches: [main]
+    branches: [ci/queue-trial-7a282bad3]
   pull_request:
     types: [opened, synchronize, reopened]
   workflow_dispatch:
@@ -44,7 +44,7 @@ on:
         type: boolean
   push:
     branches:
-      - main
+      - ci/queue-trial-7a282bad3
 
 permissions:
   contents: read

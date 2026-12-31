@@ -3,14 +3,14 @@ name: CodeQL
 on:
   merge_group:
     types: [checks_requested]
-    branches: [main]
+    branches: [ci/queue-trial-7a282bad3]
   push:
     branches:
-      - main
+      - ci/queue-trial-7a282bad3
       - "release-[0-9]*.[0-9]*"
   pull_request:
     branches:
-      - main
+      - ci/queue-trial-7a282bad3
       - "release-[0-9]*.[0-9]*"
     types: [opened, synchronize, reopened, ready_for_review]
   schedule:

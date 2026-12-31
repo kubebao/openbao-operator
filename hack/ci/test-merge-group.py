@@ -43,11 +43,11 @@ class Queue:
     def __init__(self, root):
         self.origin, self.work, self.checkout, self.output = root / "origin", root / "work", root / "checkout", root / "output"
         self.release = root / "release"
-        git(root, "init", "--quiet", "--bare", "-b", "main", str(self.origin))
+        git(root, "init", "--quiet", "--bare", "-b", "ci/queue-trial-7a282bad3", str(self.origin))
         git(self.origin, "config", "uploadpack.allowAnySHA1InWant", "true")
-        git(root, "init", "--quiet", "-b", "main", str(self.work))
+        git(root, "init", "--quiet", "-b", "ci/queue-trial-7a282bad3", str(self.work))
         self.target = self.commit({MANIFEST: '{".": "0.7.1"}\n', "docs/a.md": "a\n", "docs/b.md": "b\n"})
-        self.push("refs/heads/main", self.target)
+        self.push("refs/heads/ci/queue-trial-7a282bad3", self.target)
         git(root, "clone", "--quiet", str(self.origin), str(self.checkout))
         self.pulls, self.members, self.tip = {}, [], self.target
         self.gates, self.gate_runs, self.jobs = [], {}, {}
@@ -79,14 +79,14 @@ class Queue:
             git(self.work, "checkout", "--quiet", "--detach", start or self.target)
             head = self.commit(files, f"pr {number}")
         self.push(f"refs/pull/{number}/head", head)
-        self.pulls[number] = {"number": number, "state": "open", "base": {"ref": "main"}, "labels": [{"name": label} for label in labels],
+        self.pulls[number] = {"number": number, "state": "open", "base": {"ref": "ci/queue-trial-7a282bad3"}, "labels": [{"name": label} for label in labels],
                               "head": {"sha": head, "repo": {"full_name": "fork/repo" if fork else merge_group.REPOSITORY}}}
         tree = git(self.work, "merge-tree", "--write-tree", self.tip, head)
         self.enqueue(number, git(self.work, "commit-tree", tree, "-p", self.tip, "-m", f"squash (#{number})"))
 
     def enqueue(self, number, commit, parent=None):
         parent = parent or self.tip
-        branch = f"refs/heads/gh-readonly-queue/main/pr-{number}-{parent}"
+        branch = f"refs/heads/gh-readonly-queue/ci/queue-trial-7a282bad3/pr-{number}-{parent}"
         self.push(branch, commit)
         self.members.append({"number": number, "commit": commit, "parent": parent, "branch": branch})
         self.tip = commit
@@ -99,7 +99,7 @@ class Queue:
             "id": run, "path": merge_group.PR_GATE_WORKFLOW, "event": "pull_request_target", "run_attempt": attempt,
             "run_started_at": started or START,
             "pull_requests": [{"number": pull, "url": f"https://api.github.com/repos/{merge_group.REPOSITORY}/pulls/{pull}",
-                               "base": {"ref": "main"}, "head": {"sha": head}}]}
+                               "base": {"ref": "ci/queue-trial-7a282bad3"}, "head": {"sha": head}}]}
         if job:
             self.gates.append(result | {"id": check, "app": {"id": 15368}, "started_at": started,
                                         "html_url": f"https://github.com/o/r/actions/runs/{run}/job/{check}",
@@ -109,7 +109,7 @@ class Queue:
     def event(self):
         last = self.members[-1]
         return {"action": "checks_requested", "repository": {"full_name": merge_group.REPOSITORY}, "merge_group": {
-            "base_ref": "refs/heads/main", "base_sha": last["parent"], "head_ref": last["branch"], "head_sha": last["commit"],
+            "base_ref": "refs/heads/ci/queue-trial-7a282bad3", "base_sha": last["parent"], "head_ref": last["branch"], "head_sha": last["commit"],
             "head_commit": {"id": last["commit"], "tree_id": git(self.work, "rev-parse", f"{last['commit']}^{{tree}}")}}}
 
     def page(self, path, key, entries):
@@ -170,11 +170,11 @@ class MergeGroup(unittest.TestCase):
     def test_a_landed_predecessor_belongs_to_the_target(self):
         self.two()
         first, second = self.queue.members
-        self.queue.push("refs/heads/main", first["commit"])
+        self.queue.push("refs/heads/ci/queue-trial-7a282bad3", first["commit"])
         self.queue.delete(first["branch"])
         status, errors, output = self.queue.run("inspect")
         self.assertEqual((status, output), (0, "release=false\n"), errors)
-        self.queue.push("refs/heads/main", second["commit"])
+        self.queue.push("refs/heads/ci/queue-trial-7a282bad3", second["commit"])
         self.held("already contains the group")
 
     def test_unproved_identities_hold_the_group(self):
@@ -214,7 +214,7 @@ class MergeGroup(unittest.TestCase):
             ("unknown origin", "KeyError", lambda queue: queue.pulls[4]["head"].update(repo={})),
             ("unreadable PR", "KeyError", lambda queue: queue.pulls.pop(3)),
             ("target without the first member", "not one squash commit", lambda queue: queue.push(
-                "refs/heads/main", queue.pulls[3]["head"]["sha"])),
+                "refs/heads/ci/queue-trial-7a282bad3", queue.pulls[3]["head"]["sha"])),
         ):
             with self.subTest(name), tempfile.TemporaryDirectory() as directory:
                 self.queue = Queue(Path(directory))
@@ -225,7 +225,7 @@ class MergeGroup(unittest.TestCase):
     def test_the_event_must_describe_the_tested_commit(self):
         self.two()
         valid = self.queue.event()
-        for field, value, reason in (("base_sha", self.queue.target, "another parent"), ("base_ref", "refs/heads/release-0.7", "for main"),
+        for field, value, reason in (("base_sha", self.queue.target, "another parent"), ("base_ref", "refs/heads/release-0.7", "for ci/queue-trial-7a282bad3"),
                                      ("head_commit", valid["merge_group"]["head_commit"] | {"tree_id": "0" * 40}, "commit or tree"),
                                      ("head_commit", valid["merge_group"]["head_commit"] | {"id": "0" * 40}, "commit or tree")):
             with self.subTest(field):
@@ -233,7 +233,7 @@ class MergeGroup(unittest.TestCase):
                 event["merge_group"][field] = value
                 self.held(reason, event=event)
         self.held("tested commit", GITHUB_SHA=self.queue.target)
-        self.held("tested commit", GITHUB_REF="refs/heads/main")
+        self.held("tested commit", GITHUB_REF="refs/heads/ci/queue-trial-7a282bad3")
 
     def test_only_squash_commits_are_verified(self):
         self.queue.add(3, {"docs/a.md": "a3\n"})
@@ -247,7 +247,7 @@ class MergeGroup(unittest.TestCase):
         for name, reason, change in (
             ("label", "PR 3", lambda queue: queue.pulls[3]["labels"].append({"name": "ci:full-e2e"})),
             ("head", "PR 3", lambda queue: queue.push("refs/pull/3/head", queue.target)),
-            ("target", "main moved", lambda queue: queue.push("refs/heads/main", queue.members[0]["commit"])),
+            ("target", "ci/queue-trial-7a282bad3 moved", lambda queue: queue.push("refs/heads/ci/queue-trial-7a282bad3", queue.members[0]["commit"])),
             ("queue entry", "no single queue entry", lambda queue: queue.delete(queue.members[0]["branch"])),
         ):
             with self.subTest(name), tempfile.TemporaryDirectory() as directory:
@@ -316,7 +316,7 @@ class MergeGroup(unittest.TestCase):
         # PR 4 is based on PR 3. After the squash merge of PR 3, PR 4 still lists the path of PR 3.
         self.queue.add(3, {"docs/a.md": "a3\n"})
         landed = self.queue.tip
-        self.queue.push("refs/heads/main", landed)
+        self.queue.push("refs/heads/ci/queue-trial-7a282bad3", landed)
         self.queue.add(4, {"docs/b.md": "b4\n"}, start=self.queue.pulls[3]["head"]["sha"])
         self.assertEqual(self.queue.run("inspect")[::2], (0, "release=false\n"))
 
@@ -344,7 +344,7 @@ class MergeGroup(unittest.TestCase):
             pull = json.loads(Path(arguments[arguments.index("--evidence") + 1]).read_text())["pull_request"]
             self.assertEqual((pull["number"], pull["checks"][0]["name"]), (7, "DCO"))
             report = copy.deepcopy(REPORTS[name]) | {"observed_at": observed}
-            report["candidate"].update(pull_request=7, head=queue.pulls[7]["head"]["sha"], base_ref="main", base=queue.target,
+            report["candidate"].update(pull_request=7, head=queue.pulls[7]["head"]["sha"], base_ref="ci/queue-trial-7a282bad3", base=queue.target,
                                        merge_tree=tree or git(queue.work, "rev-parse", f"{member['commit']}^{{tree}}"))
             # The real report selects the gate result.
             last, _, _ = real.Report.gate(types.SimpleNamespace(pull=pull | {"labels": [], "head": None}, original={},
@@ -430,7 +430,7 @@ class MergeGroup(unittest.TestCase):
             ("older than the job", "not ready", None, {"observed": "2026-12-20T14:14:59Z"}),
             ("other tree", "not ready", None, {"tree": "1" * 40}),
             ("another candidate", "changed since its inspection", replaced, {}),
-            ("target moved", "not one squash commit", lambda queue: queue.push("refs/heads/main", queue.pulls[7]["head"]["sha"]), {}),
+            ("target moved", "not one squash commit", lambda queue: queue.push("refs/heads/ci/queue-trial-7a282bad3", queue.pulls[7]["head"]["sha"]), {}),
         ):
             with self.subTest(name):
                 self.reset()

@@ -122,7 +122,7 @@ func TestReleaseGroupWorkflowReadsOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	trigger := map[string]any{eventMergeGroup: map[string]any{
-		"types": []any{"checks_requested"}, "branches": []any{"main"}}}
+		"types": []any{"checks_requested"}, "branches": []any{"ci/queue-trial-7a282bad3"}}}
 	read := map[string]string{"actions": "read", "contents": "read", "pull-requests": "read"}
 	gate := workflow.Jobs["gate"]
 	if !reflect.DeepEqual(workflow.On, trigger) || !maps.Equal(workflow.Permissions, read) || len(workflow.Jobs) != 1 ||
@@ -134,7 +134,7 @@ func TestReleaseGroupWorkflowReadsOnly(t *testing.T) {
 	}
 	for i, step := range gate.Steps {
 		if strings.HasPrefix(step.Uses, "actions/checkout@") && (step.With["persist-credentials"] != routingFalse ||
-			step.With["ref"] != "refs/heads/${{ github.event.repository.default_branch }}") {
+			step.With["ref"] != "refs/heads/ci/queue-trial-7a282bad3") {
 			t.Error("the release check must not check out the group or keep credentials")
 		}
 		if i > 1 && step.If != "steps.inspect.outputs.release != 'false'" {

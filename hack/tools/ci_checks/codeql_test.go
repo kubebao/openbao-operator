@@ -95,7 +95,7 @@ func TestCodeQLCoversForkPullRequests(t *testing.T) {
 		if err := trigger.Decode(&config); err != nil {
 			t.Fatal(err)
 		}
-		branches := []string{"main", "release-[0-9]*.[0-9]*"}
+		branches := []string{"ci/queue-trial-7a282bad3", "release-[0-9]*.[0-9]*"}
 		if event == eventMergeGroup {
 			branches = branches[:1]
 			if !reflect.DeepEqual(config.Types, []string{"checks_requested"}) {
