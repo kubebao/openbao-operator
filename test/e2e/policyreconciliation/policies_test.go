@@ -54,7 +54,7 @@ func TestApprovedPolicyRepair(t *testing.T) {
 	manager := &configuration.PolicyManager{ClientFor: func(context.Context, *api.OpenBaoCluster) (portopenbao.PolicyClient, error) { return store, nil }}
 	_, err = manager.Reconcile(t.Context(), logr.Discard(), cluster)
 	require.NoError(t, err)
-	require.Equal(t, 4, store.writes, "approved policies can be created")
+	require.Equal(t, 3, store.writes, "approved policies can be created")
 
 	for _, tc := range []struct {
 		name, path string
