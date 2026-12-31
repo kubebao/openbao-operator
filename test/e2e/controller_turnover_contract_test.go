@@ -905,12 +905,21 @@ func TestE2EFixtureControllerRestartAfterStop(t *testing.T) {
 		{"already stopped", 5, 0, 0, "was already stopped"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			stopped := controllerFixtureFor("old", 5, "").deploy
-			stopped.Spec.Replicas = ptr.To(int32(0))
+			original := controllerFixtureFor("old", 5, "").deploy
+			if tt.want > 0 {
+				original.Spec.Replicas = ptr.To(int32(0))
+				original.Status = appsv1.DeploymentStatus{ObservedGeneration: 5}
+			}
 			f := controllerFixtureFor("old", tt.generation, "")
 			f.deploy.ResourceVersion = "57"
 			f.deploy.Spec.Replicas = ptr.To(tt.live)
-			c := &controllerPatchClient{Client: f.client()}
+			c := &controllerPatchClient{}
+			if tt.live == 0 {
+				f.deploy.Status = appsv1.DeploymentStatus{ObservedGeneration: tt.generation}
+				c.Client = fake.NewClientBuilder().WithObjects(f.deploy, f.set).Build()
+			} else {
+				c.Client = f.client()
+			}
 			calls := 0
 			c.patch = func(deploy *appsv1.Deployment, p client.Patch) error {
 				calls++
@@ -925,7 +934,7 @@ func TestE2EFixtureControllerRestartAfterStop(t *testing.T) {
 			}
 			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 			defer cancel()
-			_, err := scaleControllerDeployment(ctx, c, stopped, tt.want)
+			_, err := scaleControllerDeployment(ctx, c, original, tt.want)
 			if tt.failure != "" {
 				require.ErrorContains(t, err, tt.failure)
 				require.Zero(t, calls)
