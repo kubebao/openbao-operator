@@ -42,7 +42,7 @@ func main() {
 	}
 
 	// Write to trusted_root.json in the same directory
-	outputPath := filepath.Join("internal", "security", "trusted_root.json")
+	outputPath := filepath.Join("internal", "adapter", "security", "trusted_root.json")
 	if err := os.WriteFile(outputPath, jsonData, 0644); err != nil {
 		fmt.Fprintf(os.Stderr, "Error writing file: %v\n", err)
 		os.Exit(1)
