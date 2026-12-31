@@ -231,7 +231,7 @@ A `VoterRolloutWaiting` event records why an ordinary rollout is held. Managed u
 `RollingPartitionRetry` events. Check these events, operator logs, Raft health, and the StatefulSet partition when
 progress stops. Restore authentication or peer health before continuing. Do not lower the partition manually to
 bypass the check. A managed upgrade retains its overall readiness deadline and requires a retry if that deadline
-expires.
+expires. A brief Kubernetes API error holds the upgrade in the same way. It does not fail the upgrade.
 
 A healthy active rollout finishes before the operator applies another template, replica count, or version. The
 active rollout uses its published voter count while a scale request waits. If an ordinary template leaves a voter

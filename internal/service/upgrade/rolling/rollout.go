@@ -10,7 +10,6 @@ import (
 	"github.com/go-logr/logr"
 	appsv1 "k8s.io/api/apps/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	operatorerrors "github.com/kubebao/openbao-operator/internal/platform/errors"
@@ -130,7 +129,7 @@ func (m *Manager) releaseUpgradeVoter(ctx context.Context, cluster *openbaov1alp
 	if err := m.checkReplacement(ctx, cluster, sts); err != nil {
 		return err
 	}
-	return m.partitionError(ctx, sts, resourceapply.ReleaseVoter(ctx, m.client, sts, ordinal))
+	return partitionError(resourceapply.ReleaseVoter(ctx, m.client, sts, ordinal))
 }
 
 func recordCompletedTargetPodUpgrade(
@@ -161,10 +160,10 @@ func (m *Manager) lockUpgrade(ctx context.Context, cluster *openbaov1alpha1.Open
 	if !m.executionTemplateObserved(sts, cluster) {
 		return fmt.Errorf("%w: waiting for the published voter template", errPartitionRetry)
 	}
-	return m.partitionError(ctx, sts, resourceapply.PatchVoterRollout(ctx, m.client, sts, portworkload.WithPartition(sts, replicas)))
+	return partitionError(resourceapply.PatchVoterRollout(ctx, m.client, sts, portworkload.WithPartition(sts, replicas)))
 }
 
-func (m *Manager) partitionError(ctx context.Context, observed *appsv1.StatefulSet, err error) error {
+func partitionError(err error) error {
 	if err == nil {
 		return nil
 	}
@@ -174,16 +173,15 @@ func (m *Manager) partitionError(ctx context.Context, observed *appsv1.StatefulS
 	if errors.Is(err, portworkload.ErrVoterRolloutWaiting) {
 		return fmt.Errorf("%w: %w", errPartitionRetry, err)
 	}
-	// A lost reply can follow a committed release. Never infer that the
-	// target is ready or retry the old patch against a newer observation.
-	if operatorerrors.IsTransientKubernetesAPI(err) || operatorerrors.IsInterruptedResponse(err) {
-		current := &appsv1.StatefulSet{}
-		if readErr := m.jobReader().Get(ctx, client.ObjectKeyFromObject(observed), current); readErr != nil ||
-			current.UID != observed.UID || current.ResourceVersion != observed.ResourceVersion {
-			return fmt.Errorf("%w: reobserve voter partition after uncertain write: %w", errPartitionRetry, err)
-		}
-	}
 	return fmt.Errorf("failed to update StatefulSet partition: %w", err)
+}
+
+// A brief API error or a lost reply does not fail an upgrade. The next pass
+// reads the voters again before it repeats a write, because the write can have
+// committed. The readiness deadline limits the retries.
+func retryUpgradeStep(err error) bool {
+	return errors.Is(err, errPartitionRetry) || operatorerrors.IsTransientKubernetesAPI(err) ||
+		operatorerrors.IsInterruptedResponse(err)
 }
 
 func (m *Manager) waitForPodHealthy(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, podName string) (bool, error) {

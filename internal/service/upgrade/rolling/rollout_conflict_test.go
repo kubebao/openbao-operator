@@ -3,6 +3,7 @@ package rolling
 import (
 	"context"
 	"errors"
+	"io"
 	"testing"
 	"time"
 
@@ -31,6 +32,7 @@ func TestReconcileUpgradeExecutionPartitionErrorPolicy(t *testing.T) {
 		name             string
 		sourceGeneration string
 		patchError       error
+		readError        error
 		wantRetry        bool
 		retryOnce        bool
 		expireAfterRetry bool
@@ -60,14 +62,39 @@ func TestReconcileUpgradeExecutionPartitionErrorPolicy(t *testing.T) {
 			patchError:       apierrors.NewForbidden(schema.GroupResource{Group: "apps", Resource: "statefulsets"}, "example", errors.New("denied")),
 		},
 		{
-			name:             "non-conflict patch API server error",
+			name:             "patch API server error",
 			sourceGeneration: "2",
 			patchError:       apierrors.NewInternalError(errors.New("server error")),
+			wantRetry:        true,
+			retryOnce:        true,
 		},
 		{
-			name:             "non-conflict patch request deadline",
+			name:             "patch request deadline",
 			sourceGeneration: "2",
 			patchError:       context.DeadlineExceeded,
+			wantRetry:        true,
+			retryOnce:        true,
+		},
+		{
+			name:             "patch reply lost",
+			sourceGeneration: "2",
+			patchError:       io.ErrUnexpectedEOF,
+			wantRetry:        true,
+			retryOnce:        true,
+		},
+		{
+			name:             "persistent API server error reaches upgrade timeout",
+			sourceGeneration: "2",
+			patchError:       apierrors.NewServiceUnavailable("unavailable"),
+			wantRetry:        true,
+			expireAfterRetry: true,
+		},
+		{
+			name:             "voter read API server error",
+			sourceGeneration: "2",
+			readError:        apierrors.NewServiceUnavailable("unavailable"),
+			wantRetry:        true,
+			retryOnce:        true,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -107,10 +134,17 @@ func TestReconcileUpgradeExecutionPartitionErrorPolicy(t *testing.T) {
 			}
 			adoptRetryResetObjects(cluster, sts, pod)
 			patchAttempts := 0
-			patchFailuresRemaining := 1
+			patchFailuresRemaining, readFailuresRemaining := 1, 1
 			statusWrites := 0
 			c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(sts, pod, cluster).
 				WithInterceptorFuncs(interceptor.Funcs{
+					Get: func(ctx context.Context, delegate client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+						if _, ok := obj.(*corev1.Pod); ok && tc.readError != nil && readFailuresRemaining > 0 {
+							readFailuresRemaining--
+							return tc.readError
+						}
+						return delegate.Get(ctx, key, obj, opts...)
+					},
 					Patch: func(ctx context.Context, delegate client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
 						if _, ok := obj.(*appsv1.StatefulSet); ok {
 							patchAttempts++
@@ -147,11 +181,11 @@ func TestReconcileUpgradeExecutionPartitionErrorPolicy(t *testing.T) {
 				require.Equal(t, 1, statusWrites)
 				expectEventContains(t, recorder, "Warning", upgrade.ReasonUpgradeFailed)
 			}
-			if tc.sourceGeneration == "2" {
-				require.Equal(t, 1, patchAttempts)
-			} else {
-				require.Zero(t, patchAttempts)
+			wantPatches := 1
+			if tc.sourceGeneration != "2" || tc.readError != nil {
+				wantPatches = 0
 			}
+			require.Equal(t, wantPatches, patchAttempts)
 			require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(sts), sts))
 			require.Equal(t, int32(1), *sts.Spec.UpdateStrategy.RollingUpdate.Partition)
 
@@ -161,7 +195,7 @@ func TestReconcileUpgradeExecutionPartitionErrorPolicy(t *testing.T) {
 				require.Equal(t, constants.RequeueShort, result.RequeueAfter)
 				require.Nil(t, cluster.Status.Upgrade.Failure)
 				require.Equal(t, 1, statusWrites)
-				require.Equal(t, 2, patchAttempts)
+				require.Equal(t, wantPatches+1, patchAttempts)
 				require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(sts), sts))
 				require.Equal(t, int32(0), *sts.Spec.UpdateStrategy.RollingUpdate.Partition)
 			}

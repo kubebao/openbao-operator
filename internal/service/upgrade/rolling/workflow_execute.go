@@ -37,7 +37,7 @@ func (m *Manager) reconcileUpgradeExecution(
 	podStartTime := time.Now()
 	readyToFinalize, err := m.performPodByPodUpgrade(ctx, logger, cluster)
 	if err != nil {
-		if errors.Is(err, errPartitionRetry) {
+		if retryUpgradeStep(err) {
 			logger.Info("Holding rolling upgrade until partition and Raft checks pass", "reason", err.Error(), "retryAfter", constants.RequeueShort)
 			m.emitWarningEvent(cluster, upgrade.ReasonRollingPartitionRetry, "Holding rolling upgrade: %s", err.Error())
 			return recon.Result{RequeueAfter: constants.RequeueShort}, nil
