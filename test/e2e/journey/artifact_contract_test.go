@@ -387,19 +387,23 @@ func TestBackupExecutorIsUnique(t *testing.T) {
 	require.Error(t, a.CheckCurrent(f.recorded))
 }
 
-// Switch both executor fixtures to Azure without keeping RustFS options.
-func azureFixtureEnv(c *core.Container, account, container string) {
+// Azure and GCS executors omit the RustFS addressing options.
+func cloudFixtureEnv(c *core.Container, provider, bucket string) {
 	c.Env = slices.DeleteFunc(c.Env, func(v core.EnvVar) bool {
 		return v.Name == backupPathStyle || v.Name == "RESTORE_USE_PATH_STYLE"
 	})
 	for i, v := range c.Env {
 		switch v.Name {
 		case "BACKUP_PROVIDER":
-			c.Env[i].Value = "azure"
+			c.Env[i].Value = provider
 		case "BACKUP_BUCKET", "RESTORE_BUCKET":
-			c.Env[i].Value = container
+			c.Env[i].Value = bucket
 		}
 	}
+}
+
+func azureFixtureEnv(c *core.Container, account, container string) {
+	cloudFixtureEnv(c, "azure", container)
 	c.Env = append(c.Env, core.EnvVar{Name: "BACKUP_AZURE_STORAGE_ACCOUNT", Value: account},
 		core.EnvVar{Name: "BACKUP_AZURE_CONTAINER", Value: container})
 }
@@ -829,8 +833,9 @@ func TestGuardedRetention(t *testing.T) {
 			o.Spec.Backup.Target.Provider = "gcs"
 			o.Spec.Backup.Retention = &api.BackupRetention{MaxCount: 1}
 		}
-		g.job.Spec.Template.Spec.Containers[0].Env[1].Value = "gcs"
-		g.job.Spec.Template.Spec.Containers[0].Image = mirror
+		source := &g.job.Spec.Template.Spec.Containers[0]
+		cloudFixtureEnv(source, "gcs", "source-bucket")
+		source.Image = mirror
 		g.pods[0].Spec = *g.job.Spec.Template.Spec.DeepCopy()
 		_, err := CaptureBackup(g.prior, g.recorded, g.job, g.pods, "requested")
 		require.NoError(t, err)
