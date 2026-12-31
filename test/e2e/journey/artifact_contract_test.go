@@ -12,6 +12,7 @@ import (
 	batch "k8s.io/api/batch/v1"
 	core "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 )
 
 const scheduledSecret = "scheduled"
@@ -42,7 +43,7 @@ func successfulUpload(t *testing.T) uploadFixture {
 		{Name: "BACKUP_KEY", Value: "selected"}, {Name: "BACKUP_PROVIDER", Value: "s3"}, {Name: "BACKUP_BUCKET", Value: "source-bucket"}, {Name: "BACKUP_ENDPOINT", Value: "http://store"},
 	}}}
 	mountFixtureCredentials(&job.Spec.Template.Spec, "creds", "injected")
-	pod := executorPod(job.Name, "executor", job.UID)
+	pod := backupWorker(job, "executor")
 	pod.Spec = *job.Spec.Template.Spec.DeepCopy()
 	pod.Status.Phase = core.PodSucceeded
 	end := pod.Status.ContainerStatuses[0].State.Terminated
@@ -327,8 +328,17 @@ func TestBackupProducer(t *testing.T) {
 		"wrong executor":             func(f uploadFixture) { f.pods[0].Spec.Containers[0].Name = "sidecar" },
 		"foreign Pod":                func(f uploadFixture) { f.pods[0].OwnerReferences[0].Name = "different-job" },
 		"unknown executor":           func(f uploadFixture) { f.pods[0].UID = "" },
-		"failed executor":            func(f uploadFixture) { f.pods[0].Status.ContainerStatuses[0].State.Terminated.ExitCode = 1 },
-		"missing result":             func(f uploadFixture) { f.pods[0].Status.ContainerStatuses[0].State.Terminated.Message = "{}" },
+		"prior failed worker":        func(f uploadFixture) { f.job.Status.Failed++ },
+		"uncounted worker": func(f uploadFixture) {
+			f.job.Status.UncountedTerminatedPods = &batch.UncountedTerminatedPods{Succeeded: []types.UID{"pending-worker"}}
+		},
+		"unstarted executor": func(f uploadFixture) {
+			f.pods[0].Status.ContainerStatuses[0].State.Terminated.StartedAt = metav1.Time{}
+		},
+		"missing worker label": func(f uploadFixture) { delete(f.pods[0].Labels, batch.JobNameLabel) },
+		"other Job label":      func(f uploadFixture) { f.pods[0].Labels[batch.ControllerUidLabel] = "other-job" },
+		"failed executor":      func(f uploadFixture) { f.pods[0].Status.ContainerStatuses[0].State.Terminated.ExitCode = 1 },
+		"missing result":       func(f uploadFixture) { f.pods[0].Status.ContainerStatuses[0].State.Terminated.Message = "{}" },
 		"same size other bytes": func(f uploadFixture) {
 			f.recorded.Status.Backup.LatestSnapshot.Digest = "sha256:" + strings.Repeat("d", 64)
 		},
@@ -357,7 +367,13 @@ func TestBackupExecutorIsUnique(t *testing.T) {
 	pods := append(f.pods, *another)
 	_, err := CaptureBackup(f.prior, f.recorded, f.job, pods, "requested")
 	require.Error(t, err)
+	pods[1].Status.Phase = core.PodFailed
+	pods[1].Status.ContainerStatuses[0].State.Terminated.ExitCode = 5
+	pods[1].Labels = nil
+	_, err = CaptureBackup(f.prior, f.recorded, f.job, pods, "requested")
+	require.Error(t, err, "an extra failed attempt with no labels")
 	pods[1].OwnerReferences[0].UID = "unrelated-owner"
+	pods[1].Labels = f.pods[0].Labels
 	a, err := CaptureBackup(f.prior, f.recorded, f.job, pods, "requested")
 	require.NoError(t, err)
 	f.recorded.Status.Backup.LatestSnapshot.Size++
@@ -384,8 +400,15 @@ func successfulAzureUpload(t *testing.T) uploadFixture {
 	return f
 }
 
+func backupWorker(job *batch.Job, name string) core.Pod {
+	pod := executorPod(job.Name, types.UID(name), job.UID)
+	pod.Name = name
+	pod.Labels = map[string]string{"batch.kubernetes.io/controller-uid": string(job.UID), "batch.kubernetes.io/job-name": job.Name}
+	return pod
+}
+
 func failedBackupPod(job *batch.Job) core.Pod {
-	pod := executorPod(job.Name, "failed-pod", job.UID)
+	pod := backupWorker(job, "failed-pod")
 	pod.Spec = *job.Spec.Template.Spec.DeepCopy()
 	pod.Status.ContainerStatuses[0].State.Terminated.ExitCode = 5
 	return pod
@@ -506,6 +529,7 @@ func TestS3FailurePreservesSuccess(t *testing.T) {
 		"changed success time": func(b *api.BackupStatus, _ *batch.Job) { b.LastBackupTime = b.LastFailureTime },
 		"other bytes":          func(b *api.BackupStatus, _ *batch.Job) { b.LatestSnapshot.Digest = "replaced-bytes" },
 		"wrong attempt":        func(b *api.BackupStatus, _ *batch.Job) { b.LastHandledManualTrigger = "unrelated-token" },
+		"two failed workers":   func(_ *api.BackupStatus, j *batch.Job) { j.Status.Failed++ },
 		"wrong Job endpoint": func(_ *api.BackupStatus, j *batch.Job) {
 			j.Spec.Template.Spec.Containers[0].Env[3].Value = "http://other"
 		},

@@ -198,9 +198,9 @@ func waitForSuccessfulBackupJob(ctx context.Context, c client.Client,
 	GinkgoHelper()
 	cluster, job, err := observation.awaitSuccess(ctx, c, expected, framework.DefaultPollInterval, 15*time.Minute)
 	Expect(err).NotTo(HaveOccurred())
-	var pods corev1.PodList
-	Expect(c.List(ctx, &pods, client.InNamespace(job.Namespace), client.MatchingLabels{batchv1.JobNameLabel: job.Name})).To(Succeed())
-	artifact, err := journey.CaptureBackup(observation.cluster, cluster, job, pods.Items, observation.manualTrigger)
+	pods, err := listBackupPods(ctx, c, job)
+	Expect(err).NotTo(HaveOccurred())
+	artifact, err := journey.CaptureBackup(observation.cluster, cluster, job, pods, observation.manualTrigger)
 	Expect(err).NotTo(HaveOccurred())
 	return cluster, artifact
 }

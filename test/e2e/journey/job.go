@@ -92,6 +92,61 @@ func executorOwnedBy(pod *core.Pod, job *batch.Job) bool {
 		ref.APIVersion == "batch/v1" && ref.Kind == "Job" && ref.Name == job.Name && ref.UID == job.UID
 }
 
+// Only the rolling snapshot case can succeed after a failed execution.
+func singleSuccess(job *batch.Job) bool {
+	s := job.Status
+	state, err := SnapshotJobState(s)
+	return err == nil && state == SnapshotSucceeded && s.Succeeded == 1 && s.Failed == 0 && countedExecutors(s)
+}
+
+func countedExecutors(s batch.JobStatus) bool {
+	pending := s.UncountedTerminatedPods
+	return pending == nil || len(pending.Succeeded)+len(pending.Failed) == 0
+}
+
+// The backup and restore Jobs in these journeys permit a single execution.
+// Count every controlled Pod before checking its labels, phase or exit.
+func finishedExecutor(job *batch.Job, pods []core.Pod, container string, exit int32) (*core.Pod, *core.ContainerStateTerminated, error) {
+	var pod *core.Pod
+	for i := range pods {
+		if !metav1.IsControlledBy(&pods[i], job) {
+			continue
+		}
+		if pod != nil {
+			return nil, nil, fmt.Errorf("multiple executor Pods for Job %s", job.Name)
+		}
+		pod = &pods[i]
+	}
+	phase := core.PodSucceeded
+	if exit != 0 {
+		phase = core.PodFailed
+	}
+	if pod == nil || pod.Name == "" || !executorOwnedBy(pod, job) || pod.Status.Phase != phase ||
+		pod.Labels[batch.ControllerUidLabel] != string(job.UID) || pod.Labels[batch.JobNameLabel] != job.Name {
+		return nil, nil, fmt.Errorf("missing %s executor Pod for Job %s", phase, job.Name)
+	}
+	status := singleContainerStatus(pod, container)
+	if status == nil || status.RestartCount != 0 || status.LastTerminationState.Terminated != nil ||
+		status.State.Running != nil || status.State.Waiting != nil || status.State.Terminated == nil ||
+		status.State.Terminated.ExitCode != exit || status.State.Terminated.StartedAt.IsZero() {
+		return nil, nil, fmt.Errorf("expected a single %s exit %d on Pod %s", container, exit, pod.Name)
+	}
+	return pod, status.State.Terminated, nil
+}
+
+func singleContainerStatus(pod *core.Pod, name string) *core.ContainerStatus {
+	var found *core.ContainerStatus
+	for i := range pod.Status.ContainerStatuses {
+		if s := &pod.Status.ContainerStatuses[i]; s.Name == name {
+			if found != nil {
+				return nil
+			}
+			found = s
+		}
+	}
+	return found
+}
+
 // RetriedSnapshot requires a second executor, not a scheduled backup or
 // the JWT client that repairs the policy using the same Pod labels.
 func RetriedSnapshot(job *batch.Job, pods []core.Pod) bool {

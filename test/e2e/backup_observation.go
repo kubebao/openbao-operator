@@ -277,6 +277,16 @@ func (o backupObservation) awaitSuccess(ctx context.Context, c client.Reader, ex
 	return cluster, job, err
 }
 
+// A label selector would hide a second controlled Pod with missing labels.
+// The journey verifies the owner before it uses any executor result.
+func listBackupPods(ctx context.Context, c client.Reader, job *batchv1.Job) ([]corev1.Pod, error) {
+	var pods corev1.PodList
+	if err := c.List(ctx, &pods, client.InNamespace(job.Namespace)); err != nil {
+		return nil, err
+	}
+	return pods.Items, nil
+}
+
 // Drain the status history even if the request finished while the controller
 // was being replaced. The Job and the reported failure must agree.
 func (o backupObservation) failedJob(ctx context.Context, c client.Reader, expected *batchv1.Job, step *journey.BackupStep, history *objectHistory[*api.OpenBaoCluster]) (bool, error) {
@@ -294,11 +304,11 @@ func (o backupObservation) failedJob(ctx context.Context, c client.Reader, expec
 	if err := history.through(ctx, live, step.ObserveFailure); err != nil {
 		return false, err
 	}
-	var pods corev1.PodList
-	if err := c.List(ctx, &pods, client.InNamespace(job.Namespace), client.MatchingLabels{batchv1.JobNameLabel: job.Name}); err != nil {
+	pods, err := listBackupPods(ctx, c, job)
+	if err != nil {
 		return false, err
 	}
-	ready, err := step.FailureReady(live, job, pods.Items)
+	ready, err := step.FailureReady(live, job, pods)
 	return ready && idleBackupSource(live) == nil, err
 }
 

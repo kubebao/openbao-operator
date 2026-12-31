@@ -133,6 +133,9 @@ func (s *BackupStep) FailureReady(c *api.OpenBaoCluster, job *batch.Job, pods []
 	if state != SnapshotFailed || !s.failureSeen {
 		return false, nil
 	}
+	if job.Status.Failed != 1 || !countedExecutors(job.Status) {
+		return false, fmt.Errorf("expected a single failed execution of Job %s", job.Name)
+	}
 	if err := receipt.checkRecorded(c.Status.Backup); err != nil {
 		return false, err
 	}
@@ -147,22 +150,9 @@ func (s *BackupStep) FailureReady(c *api.OpenBaoCluster, job *batch.Job, pods []
 // failed login cannot establish a storage failure. Exit 5 does not identify
 // the provider's reason for rejecting an operation.
 func (store objectStore) checkStorageFailure(job *batch.Job, pods []core.Pod) error {
-	var worker *core.Pod
-	for i := range pods {
-		if !metav1.IsControlledBy(&pods[i], job) {
-			continue
-		}
-		if worker != nil {
-			return fmt.Errorf("multiple executors for failed Job %s", job.Name)
-		}
-		worker = &pods[i]
-	}
-	if worker == nil || worker.Status.Phase != core.PodFailed {
-		return fmt.Errorf("no failed executor for Job %s", job.Name)
-	}
-	status := singleContainerStatus(worker, backupContainer)
-	if status == nil || status.RestartCount != 0 || status.State.Terminated == nil || status.State.Terminated.StartedAt.IsZero() || status.State.Terminated.ExitCode != 5 {
-		return fmt.Errorf("executor did not report a storage failure for Job %s", job.Name)
+	worker, _, err := finishedExecutor(job, pods, backupContainer, 5)
+	if err != nil {
+		return err
 	}
 	return store.checkExecutor(job, worker, backupContainer, job.Annotations["openbao.org/backup-key"])
 }
@@ -306,9 +296,6 @@ func destination(target api.BackupTarget) objectStore {
 }
 
 func (store objectStore) checkExecutor(job *batch.Job, pod *core.Pod, container, key string) error {
-	if !executorOwnedBy(pod, job) {
-		return fmt.Errorf("executor Pod %s does not belong to Job %s", pod.Name, job.Name)
-	}
 	if store.provider == "s3" && store.s3Secret == "" {
 		return fmt.Errorf("missing S3 credentials for %s", job.Name)
 	}
@@ -455,8 +442,7 @@ func CaptureBackup(before, live *api.OpenBaoCluster, job *batch.Job, pods []core
 	if err := CheckBackupAttempt(live, job, trigger); err != nil {
 		return Artifact{}, err
 	}
-	state, err := SnapshotJobState(job.Status)
-	if err != nil || state != SnapshotSucceeded || job.Status.Succeeded != 1 || before == nil || live.UID != before.UID || before.Spec.Backup == nil {
+	if !singleSuccess(job) || before == nil || live.UID != before.UID || before.Spec.Backup == nil {
 		return Artifact{}, fmt.Errorf("expected a single successful backup Job on the original source")
 	}
 	a := Artifact{ClusterUID: live.UID, JobUID: job.UID, Trigger: trigger, Key: job.Annotations["openbao.org/backup-key"], store: destination(before.Spec.Backup.Target)}
@@ -473,36 +459,18 @@ func CaptureBackup(before, live *api.OpenBaoCluster, job *batch.Job, pods []core
 	}
 	a.successes, a.completed = b.SuccessfulBackups, b.LastBackupTime.Time
 	a.attempted, a.scheduled = b.LastAttemptTime.Time, b.LastAttemptScheduledTime.Time
-	if err := a.observeUpload(job, pods); err != nil {
+	pod, term, err := finishedExecutor(job, pods, backupContainer, 0)
+	if err != nil {
 		return Artifact{}, err
 	}
-	return a, a.CheckCurrent(live)
-}
-
-func (a *Artifact) observeUpload(job *batch.Job, pods []core.Pod) error {
-	for i := range pods {
-		pod := &pods[i]
-		if !metav1.IsControlledBy(pod, job) {
-			continue
-		}
-		for _, status := range pod.Status.ContainerStatuses {
-			term := status.State.Terminated
-			if status.Name != backupContainer || term == nil || term.ExitCode != 0 {
-				continue
-			}
-			if a.PodUID != "" || pod.Status.Phase != core.PodSucceeded {
-				return fmt.Errorf("ambiguous successful executor for Job %s", job.Name)
-			}
-			if err := a.store.checkExecutor(job, pod, backupContainer, a.Key); err != nil {
-				return err
-			}
-			if err := json.Unmarshal([]byte(term.Message), &a.Summary); err != nil {
-				return fmt.Errorf("invalid backup summary for Job %s: %w", job.Name, err)
-			}
-			a.PodUID = pod.UID
-		}
+	if err := a.store.checkExecutor(job, pod, backupContainer, a.Key); err != nil {
+		return Artifact{}, err
 	}
-	return nil
+	if err := json.Unmarshal([]byte(term.Message), &a.Summary); err != nil {
+		return Artifact{}, fmt.Errorf("invalid backup summary for Job %s: %w", job.Name, err)
+	}
+	a.PodUID = pod.UID
+	return a, a.CheckCurrent(live)
 }
 
 func (a Artifact) complete() bool {

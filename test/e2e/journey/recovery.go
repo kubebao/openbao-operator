@@ -167,36 +167,19 @@ func (a Artifact) checkRestoreJob(request *api.OpenBaoRestore, job *batch.Job) e
 		job.Labels["openbao.org/component"] != restoreContainer || job.Labels["openbao.org/cluster"] != request.Spec.Cluster {
 		return fmt.Errorf("job %s does not belong to restore %s", job.Name, request.Name)
 	}
-	state, err := SnapshotJobState(job.Status)
-	pending := job.Status.UncountedTerminatedPods
-	if err != nil || state != SnapshotSucceeded || job.Status.Succeeded != 1 || job.Status.Failed != 0 ||
-		(pending != nil && len(pending.Succeeded)+len(pending.Failed) != 0) {
+	if !singleSuccess(job) {
 		return fmt.Errorf("expected a single successful execution of restore Job %s", job.Name)
 	}
 	return nil
 }
 
 func (a Artifact) checkClaimant(job *batch.Job, pods []core.Pod, uid types.UID) error {
-	// Count every controlled Pod, including failed attempts without labels.
-	var pod *core.Pod
-	for i := range pods {
-		if !metav1.IsControlledBy(&pods[i], job) {
-			continue
-		}
-		if pod != nil {
-			return fmt.Errorf("multiple executor Pods for restore Job %s", job.Name)
-		}
-		pod = &pods[i]
+	pod, _, err := finishedExecutor(job, pods, restoreContainer, 0)
+	if err != nil {
+		return err
 	}
-	if pod == nil || pod.Name == "" || pod.UID != uid || pod.Labels[batch.ControllerUidLabel] != string(job.UID) ||
-		pod.Labels[batch.JobNameLabel] != job.Name || pod.Status.Phase != core.PodSucceeded {
-		return fmt.Errorf("restore Job %s lacks its successful claimant Pod", job.Name)
-	}
-	status := singleContainerStatus(pod, restoreContainer)
-	if status == nil || status.RestartCount != 0 || status.LastTerminationState.Terminated != nil ||
-		status.State.Running != nil || status.State.Waiting != nil || status.State.Terminated == nil ||
-		status.State.Terminated.ExitCode != 0 || status.State.Terminated.StartedAt.IsZero() {
-		return fmt.Errorf("expected one successful restore container on Pod %s", pod.Name)
+	if pod.UID != uid {
+		return fmt.Errorf("restore Job %s ran on a different Pod from its claimant", job.Name)
 	}
 	return a.store.checkExecutor(job, pod, restoreContainer, a.Key)
 }
@@ -215,19 +198,6 @@ func checkRestoreTarget(namespace string, claim *api.RestoreSubmissionClaim, tar
 		return fmt.Errorf("restore claim does not identify the original openbao container on Pod %s", target.Name)
 	}
 	return nil
-}
-
-func singleContainerStatus(pod *core.Pod, name string) *core.ContainerStatus {
-	var found *core.ContainerStatus
-	for i := range pod.Status.ContainerStatuses {
-		if s := &pod.Status.ContainerStatuses[i]; s.Name == name {
-			if found != nil {
-				return nil
-			}
-			found = s
-		}
-	}
-	return found
 }
 
 // Recovery verifies the two independent histories of an existing target.

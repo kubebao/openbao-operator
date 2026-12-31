@@ -47,6 +47,30 @@ func observedBackupFixture() (*api.OpenBaoCluster, *batchv1.Job) {
 	return cluster, job
 }
 
+func TestE2EFixtureBackupPods(t *testing.T) {
+	_, job := observedBackupFixture()
+	worker := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "worker", Namespace: job.Namespace,
+		OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(job, batchv1.SchemeGroupVersion.WithKind("Job"))},
+		Labels:          map[string]string{batchv1.JobNameLabel: job.Name}}}
+	extra := worker.DeepCopy()
+	extra.Name, extra.Labels = "second", nil
+	unrelated := worker.DeepCopy()
+	unrelated.Name, unrelated.OwnerReferences = "foreign", nil
+	outside := worker.DeepCopy()
+	outside.Namespace = "outside"
+	c := fake.NewClientBuilder().WithObjects(worker, extra, unrelated, outside).Build()
+	pods, err := listBackupPods(t.Context(), c, job)
+	require.NoError(t, err)
+	var owned []string
+	for i := range pods {
+		require.Equal(t, job.Namespace, pods[i].Namespace)
+		if metav1.IsControlledBy(&pods[i], job) {
+			owned = append(owned, pods[i].Name)
+		}
+	}
+	require.ElementsMatch(t, []string{"worker", "second"}, owned)
+}
+
 func TestE2EFixtureBackupSubmission(t *testing.T) {
 	for _, test := range []struct {
 		state    string
