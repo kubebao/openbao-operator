@@ -90,6 +90,7 @@ func TestTenantSecretsRBAC_SetupWithManager_SynchronizesSecretAllowlists(t *test
 		Spec: openbaov1alpha1.OpenBaoRestoreSpec{
 			Cluster: "cluster-a",
 			Source: openbaov1alpha1.RestoreSource{
+				AllowUnverifiedSnapshot: true,
 				Target: openbaov1alpha1.BackupTarget{
 					Endpoint:             "https://objectstore.example.com",
 					Bucket:               "restore-backups",

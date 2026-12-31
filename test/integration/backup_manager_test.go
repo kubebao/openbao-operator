@@ -306,7 +306,8 @@ func TestBackupManager_RestoreInProgress_ReleasesStaleBackupLock(t *testing.T) {
 		Spec: openbaov1alpha1.OpenBaoRestoreSpec{
 			Cluster: cluster.Name,
 			Source: openbaov1alpha1.RestoreSource{
-				Key: "backup.enc",
+				AllowUnverifiedSnapshot: true,
+				Key:                     "backup.enc",
 				Target: openbaov1alpha1.BackupTarget{
 					Endpoint: "https://minio.example",
 					Bucket:   testBackupBucket,

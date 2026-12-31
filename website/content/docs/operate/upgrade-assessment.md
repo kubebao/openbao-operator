@@ -21,6 +21,7 @@ verifiedBy:
   - internal/port/workload/topology.go
   - internal/adapter/config/audit_options.go
   - internal/service/bootstrap/unseal_validation_hsm.go
+  - internal/service/restore/manager_validation.go
 ---
 
 Use this page before you [upgrade the operator](../upgrade-operator/) from 0.7 to 0.8. Run the assessment script, or do
@@ -305,6 +306,11 @@ reports `Degraded=True` and stops applying changes to the cluster.
 | An `env:` or `file:` reference in the `uri` or `headers` of an HTTP audit device | Use literal values under a new `path`, and remove the old entry |
 | A [reserved variable](../../configure/unseal/#configure-pkcs11) in `runtime.env` or `runtime.fileEnv` of a PKCS#11 seal | Remove it. Put programs, libraries and their settings in the OpenBao image |
 | `lib` or a `runtime.libraryPath` directory of a PKCS#11 seal that is relative, contains `$`, or is in a mounted volume | Put the library in the OpenBao image and use its absolute path |
+
+0.8 also rejects a new `OpenBaoRestore` without `source.expectedDigest`, unless it sets
+`source.allowUnverifiedSnapshot: true`. Update your restore manifests and tools, and record the
+[digest of each snapshot](../restore/#find-the-snapshot-digest). A request that already finished is not affected. The
+operator marks a request without a digest that has not started as `Failed`. `check-upgrade` does not list restore requests.
 
 ## Compare a manifest installation
 

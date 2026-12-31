@@ -209,7 +209,7 @@ func verifyBlockedCleanupHandoff(t *testing.T, namespace string) {
 		ObjectMeta: metav1.ObjectMeta{Name: "blocked-cleanup", Namespace: namespace,
 			Finalizers: []string{openbaov1alpha1.OpenBaoRestoreFinalizer}},
 		Spec: openbaov1alpha1.OpenBaoRestoreSpec{Cluster: "missing-original", TargetLifecycle: openbaov1alpha1.RestoreTargetLifecycleDisposable, Force: true,
-			Source: openbaov1alpha1.RestoreSource{Key: "snapshot", ExpectedClusterID: "source", ExpectedVersion: "2.7.0",
+			Source: openbaov1alpha1.RestoreSource{AllowUnverifiedSnapshot: true, Key: "snapshot", ExpectedClusterID: "source", ExpectedVersion: "2.7.0",
 				Target: openbaov1alpha1.BackupTarget{Bucket: "snapshots", Endpoint: "https://storage.example"}},
 			ClusterTemplate: &openbaov1alpha1.RestoreClusterTemplate{Version: "2.7.0", Storage: openbaov1alpha1.StorageConfig{Size: "1Gi"},
 				TLS: openbaov1alpha1.TLSConfig{Enabled: true, Mode: openbaov1alpha1.TLSModeOperatorManaged, RotationPeriod: "720h"},
@@ -247,7 +247,8 @@ func newClaimRequest(t *testing.T, namespace, name string, accounts ...string) *
 	request := &openbaov1alpha1.OpenBaoRestore{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace},
 		Spec: openbaov1alpha1.OpenBaoRestoreSpec{Cluster: "target", Source: openbaov1alpha1.RestoreSource{
-			Key: "snapshot", Target: openbaov1alpha1.BackupTarget{Bucket: "snapshots", Endpoint: "https://storage.example.com"},
+			AllowUnverifiedSnapshot: true,
+			Key:                     "snapshot", Target: openbaov1alpha1.BackupTarget{Bucket: "snapshots", Endpoint: "https://storage.example.com"},
 		}},
 	}
 	if len(accounts) != 0 {

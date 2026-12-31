@@ -69,8 +69,9 @@ a second operator before applying the request.
 
 {{< callout type="note" title="Guarantees and limits" >}}
 - The operator submits a snapshot at most once per request. It never retries or recreates a committed restore.
-- The executor stages and size-checks the whole snapshot before submitting it. With `expectedDigest`, it also
-  checks the SHA-256 digest. Without a digest, a key-only source can be replaced by another object.
+- The executor stages and size-checks the whole snapshot before submitting it. It also checks the SHA-256 digest in
+  `expectedDigest`. With `allowUnverifiedSnapshot: true`, you can leave out the digest, but then anyone who can write to
+  the storage can replace the object.
 - On an existing cluster, the operator can confirm that OpenBao accepted the snapshot, not that it finished applying.
   Such a restore ends `Unknown` and keeps the cluster held until an administrator acknowledges recovery.
 - The hold stops operator management. It does not stop running processes or client traffic.
@@ -86,6 +87,7 @@ a second operator before applying the request.
 - Select the target profile before starting the restore. While the restore hold is active, the
   `openbao-protect-restore-execution` admission policy prevents changes to `spec.profile`.
 - The exact snapshot key exists and has been tested in an isolated restore rehearsal.
+- You have the [SHA-256 digest of the snapshot](#find-the-snapshot-digest).
 - The restore Job can reach object storage and the target cluster.
 - For GCS OAuth or Azure token credentials, check that the source and its redirects use the same
   [approved storage host](../backups/#verify-the-storage-endpoint-and-certificate).
@@ -245,6 +247,7 @@ spec:
       credentialsSecretRef:
         name: s3-restore-credentials
     key: clusters/security/prod-cluster/last-good.snap
+    expectedDigest: sha256:<64 lowercase hexadecimal characters>
   jwtAuthRole: openbao-operator-restore
 {{< /command >}}
 
@@ -274,6 +277,21 @@ Admission requires the caller to have `restore` on the named target `OpenBaoClus
 `usecustomexecutables` or `usehelperimages`. The spec cannot be edited after creation; create a new request to change
 restore intent.
 
+### Find the snapshot digest
+
+A request needs `source.expectedDigest`. The operator rejects it otherwise, so that nobody with write access to the
+storage can choose which snapshot you restore.
+
+- **Latest backup:** Copy `digest` from `status.backup.latestSnapshot` of the source cluster, and check that
+  `status.backup.lastBackupName` is the key you want to restore.
+- **Older backup:** The operator records only the latest digest. Save `latestSnapshot` with your backup records after
+  each backup.
+- **No record:** Download the object, check its contents in an isolated restore, and compute the digest from that copy
+  with `sha256sum`. This proves only that you restore the file you checked.
+
+If you have no digest and cannot check the object first, for example in an emergency, set
+`source.allowUnverifiedSnapshot: true` instead. The operator then restores the object that the storage returns.
+
 ## Understand authorization and cancellation
 
 API acceptance authorizes one execution of the immutable request. The controller uses its own identity to prepare
@@ -284,7 +302,7 @@ The request names a target in its namespace. During preparation, the controller 
 `status.execution.targetUID`. It also binds the execution to the request UID, then records the Job and executor Pod
 identities. A replacement target does not inherit a prepared execution. Before preparation, the named target can be
 replaced. Referenced Secrets and ServiceAccounts are selected by name; API acceptance does not freeze their contents
-or pin their UIDs. Set `expectedDigest` to bind the request to expected snapshot bytes.
+or pin their UIDs. `expectedDigest` binds the request to the expected snapshot bytes.
 
 To cancel accepted work, delete the request before `status.execution.stage` changes from `Prepared` to `Committed`.
 You must have permission to delete the request. If deletion reaches the API server first, the stale commitment write

@@ -151,7 +151,7 @@ func TestAzureRestoreRechecksReaderBeforeHold(t *testing.T) {
 	request := &api.OpenBaoRestore{ObjectMeta: metav1.ObjectMeta{Name: "azure-read", Namespace: namespace},
 		Spec: api.OpenBaoRestoreSpec{
 			Cluster: cluster.Name, Image: "registry.example.test/backup:dev", JWTAuthRole: "restore",
-			Source: api.RestoreSource{Key: "snapshot.snap", Target: api.BackupTarget{
+			Source: api.RestoreSource{AllowUnverifiedSnapshot: true, Key: "snapshot.snap", Target: api.BackupTarget{
 				Provider: constants.StorageProviderAzure, Bucket: "snapshots",
 				Azure:                &api.AzureTargetConfig{StorageAccount: "reader"},
 				CredentialsSecretRef: &corev1.LocalObjectReference{Name: reader.Name},

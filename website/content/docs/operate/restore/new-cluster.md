@@ -22,7 +22,7 @@ To provision the target yourself, use a [restore request for an existing cluster
 {{< callout type="note" title="Guarantees and limits" >}}
 - The operator never adopts an existing cluster or data PVC, and never retries an uncertain target creation.
 - Check `status.target.appliedAt` for confirmation that the operator observed the expected source cluster ID
-  and version on a healthy leader. Set `expectedDigest` to pin the exact snapshot bytes.
+  and version on a healthy leader. `expectedDigest` pins the exact snapshot bytes.
 - Deleting a disposable target removes Kubernetes objects. It does not fence processes on unreachable nodes.
 - The operator does not create network isolation. See [Prepare a recovery namespace](../prepare-namespace/).
 {{< /callout >}}
@@ -40,7 +40,8 @@ To provision the target yourself, use a [restore request for an existing cluster
   `unseal` uses the same provider
   configuration as `OpenBaoCluster`. Supply required KMS plugins, credentials, workload identity, and network access,
   and rehearse your provider before relying on it.
-- You know the source cluster's native ID and version. Record the digest and size as well when available.
+- You know the source cluster's native ID and version, and the
+  [digest of the snapshot](../#find-the-snapshot-digest). Record the size as well when available.
   Copy `status.backup.latestSnapshot` from the source cluster before an outage. A successful backup can lack
   this metadata if no valid executor report is available or successful reports disagree. In that case, verify
   the source details independently before creating the request.
@@ -51,6 +52,7 @@ Admission requires these fields whenever `spec.clusterTemplate` is set:
 
 - `targetLifecycle` and `force: true`.
 - `source.expectedClusterID`, and `source.expectedVersion` equal to `clusterTemplate.version`.
+- `source.expectedDigest`, or `source.allowUnverifiedSnapshot: true`.
 - No `jwtAuthRole`, `tokenSecretRef`, or `overrideOperationLock`; the operator bootstraps the target itself.
 
 ## Restore in another Kubernetes cluster
@@ -138,7 +140,7 @@ spec:
     key: clusters/production/snapshot.snap
     expectedClusterID: REPLACE_WITH_SOURCE_NATIVE_CLUSTER_ID
     expectedVersion: "2.7.2"
-    # Recommended: expectedDigest: sha256:<64 lowercase hexadecimal characters>
+    expectedDigest: sha256:<64 lowercase hexadecimal characters>
     # Optional: expectedSize: <snapshot bytes>
   clusterTemplate:
     version: "2.7.2"

@@ -80,8 +80,8 @@ fixture data reads, and target restart. Its results apply to the versions and op
 Known incompatibilities require a documented exclusion and a regression test before adding a version-specific block.
 
 Runtime checks verify bootstrap, unseal, cluster identity, version, and healthy leadership. The snapshot digest is
-compared with a known value only when `source.expectedDigest` is supplied; scheduled tests supply it from backup
-metadata. Scheduled restore tests do not authenticate as application users or read their secrets. The additional
+compared with `source.expectedDigest`, unless the request sets `source.allowUnverifiedSnapshot`. Scheduled tests supply
+the digest from backup metadata. Scheduled restore tests do not authenticate as application users or read their secrets. The additional
 authentication and data checks belong to the CI fixture. A successful restore test establishes only its
 [documented checks](../../operate/restore/tests/).
 

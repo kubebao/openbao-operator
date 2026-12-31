@@ -42,7 +42,7 @@ func TestRestoreDefaultRoleChangesBeforeHold(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{Name: "default-role", Namespace: namespace},
 		Spec: api.OpenBaoRestoreSpec{
 			Cluster: cluster.Name, Image: "openbao-backup:dev",
-			Source: api.RestoreSource{Key: "snapshot.snap", Target: api.BackupTarget{
+			Source: api.RestoreSource{AllowUnverifiedSnapshot: true, Key: "snapshot.snap", Target: api.BackupTarget{
 				Bucket: testBackupBucket, Endpoint: "https://storage.example.com",
 			}},
 		},

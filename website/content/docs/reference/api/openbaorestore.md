@@ -742,7 +742,8 @@ _Appears in:_
 | `maxSnapshotSizeBytes` _integer_ | MaxSnapshotSizeBytes bounds the downloaded snapshot and reserves matching<br />disk-backed scratch storage for the restore Job. The default is 8 GiB. | 8589934592 | Minimum: 1 <br />Optional: \{\} <br /> |
 | `expectedClusterID` _string_ | ExpectedClusterID is the native ID observed on the snapshot source.<br />Required for a fresh target; supplied metadata is an administrator assertion. |  | MaxLength: 128 <br />Optional: \{\} <br /> |
 | `expectedVersion` _string_ | ExpectedVersion is the source version observed when taking the snapshot. |  | MaxLength: 64 <br />Optional: \{\} <br /> |
-| `expectedDigest` _string_ | ExpectedDigest pins the staged bytes before submission. |  | Pattern: `^sha256:[a-f0-9]\{64\}$` <br />Optional: \{\} <br /> |
+| `expectedDigest` _string_ | ExpectedDigest is the SHA-256 digest of the snapshot object. The executor<br />checks it before submission. Required unless AllowUnverifiedSnapshot is true. |  | Pattern: `^sha256:[a-f0-9]\{64\}$` <br />Optional: \{\} <br /> |
+| `allowUnverifiedSnapshot` _boolean_ | AllowUnverifiedSnapshot accepts a request without ExpectedDigest. Whoever can<br />write to the storage then decides which snapshot is restored. A supplied<br />ExpectedDigest is still checked. |  | Optional: \{\} <br /> |
 | `expectedSize` _integer_ | ExpectedSize is the expected snapshot object size in bytes.<br />It must not exceed MaxSnapshotSizeBytes, which defaults to 8 GiB when omitted. |  | Minimum: 1 <br />Optional: \{\} <br /> |
 | `target` _[BackupTarget](#backuptarget)_ | Target reuses BackupTarget for storage connection details.<br />This includes endpoint, bucket, region, credentials, etc. |  |  |
 | `key` _string_ | Key is the full path to the snapshot object in the bucket.<br />For example, "clusters/prod/2025-10-14-120000.snap". |  | MinLength: 1 <br /> |

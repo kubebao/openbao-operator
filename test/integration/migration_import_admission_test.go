@@ -153,7 +153,8 @@ func TestRestoreMigrationImportAdmission(t *testing.T) {
 	record := func(name string, marked bool) *openbaov1alpha1.OpenBaoRestore {
 		restore := &openbaov1alpha1.OpenBaoRestore{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace},
 			Spec: openbaov1alpha1.OpenBaoRestoreSpec{Cluster: "target", Source: openbaov1alpha1.RestoreSource{
-				Key: "snapshot", Target: openbaov1alpha1.BackupTarget{Bucket: "snapshots", Endpoint: "https://storage.example.com"},
+				AllowUnverifiedSnapshot: true,
+				Key:                     "snapshot", Target: openbaov1alpha1.BackupTarget{Bucket: "snapshots", Endpoint: "https://storage.example.com"},
 			}}}
 		if marked {
 			restore.Annotations = map[string]string{migrationSourceUIDAnnotation: "source-uid"}

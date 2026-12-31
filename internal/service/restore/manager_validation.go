@@ -40,6 +40,13 @@ func verifyRestoreHandoff(cluster *openbaov1alpha1.OpenBaoCluster) error {
 // validateCluster validates that the target cluster exists and checks hardened profile requirements.
 // Returns (cluster, result, error) where result is non-nil if validation failed and should return early.
 func (m *Manager) validateCluster(ctx context.Context, logger logr.Logger, restore *openbaov1alpha1.OpenBaoRestore) (*openbaov1alpha1.OpenBaoCluster, *ctrl.Result, error) {
+	// The CRD has the same rule. An earlier CRD could store a request without it.
+	if source := restore.Spec.Source; source.ExpectedDigest == "" && !source.AllowUnverifiedSnapshot {
+		result, err := m.failRestore(ctx, logger, restore,
+			"spec.source.expectedDigest is required unless allowUnverifiedSnapshot is true, create a new OpenBaoRestore")
+		return nil, &result, err
+	}
+
 	cluster := &openbaov1alpha1.OpenBaoCluster{}
 	if err := m.reader.Get(ctx, types.NamespacedName{
 		Namespace: restore.Namespace,

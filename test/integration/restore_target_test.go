@@ -210,7 +210,7 @@ func TestVAP_GarbageCollectionDoesNotNeedExecutableDelegation(t *testing.T) {
 func newFreshRestoreRequest(namespace, name string) *api.OpenBaoRestore {
 	return &api.OpenBaoRestore{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace}, Spec: api.OpenBaoRestoreSpec{
 		Cluster: name, Force: true, TargetLifecycle: api.RestoreTargetLifecycleRetain,
-		Source: api.RestoreSource{Key: "snapshot", ExpectedClusterID: "source", ExpectedVersion: "2.7.0",
+		Source: api.RestoreSource{AllowUnverifiedSnapshot: true, Key: "snapshot", ExpectedClusterID: "source", ExpectedVersion: "2.7.0",
 			Target: api.BackupTarget{Bucket: "snapshots", Endpoint: "https://storage.example"}},
 		ClusterTemplate: &api.RestoreClusterTemplate{Version: "2.7.0", Storage: api.StorageConfig{Size: "1Gi"},
 			TLS: api.TLSConfig{Enabled: true, Mode: api.TLSModeOperatorManaged, RotationPeriod: "720h"},

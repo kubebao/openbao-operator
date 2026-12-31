@@ -432,8 +432,9 @@ func preparedRestoreRequest() *openbaov1alpha1.OpenBaoRestore {
 	r := newRunningRestoreForObservation()
 	r.Spec.Image = "example.com/restore:0.5.0"
 	r.Spec.Source = openbaov1alpha1.RestoreSource{
-		Key:    "snapshots/restore.snap",
-		Target: openbaov1alpha1.BackupTarget{Endpoint: "https://s3.example.com", Bucket: "snapshots"},
+		AllowUnverifiedSnapshot: true,
+		Key:                     "snapshots/restore.snap",
+		Target:                  openbaov1alpha1.BackupTarget{Endpoint: "https://s3.example.com", Bucket: "snapshots"},
 	}
 	return r
 }

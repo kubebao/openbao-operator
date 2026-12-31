@@ -136,7 +136,7 @@ func TestFailedRollingUpgradeHoldsRestoreUntilStepDownRetires(t *testing.T) {
 				ObjectMeta: metav1.ObjectMeta{Name: "restore", Namespace: cluster.Namespace},
 				Spec: api.OpenBaoRestoreSpec{
 					Cluster: cluster.Name, JWTAuthRole: "restore-role", Image: "openbao-backup:dev",
-					Source: api.RestoreSource{Key: "snapshot.snap", Target: api.BackupTarget{
+					Source: api.RestoreSource{AllowUnverifiedSnapshot: true, Key: "snapshot.snap", Target: api.BackupTarget{
 						Bucket: testBackupBucket, Endpoint: "https://storage.example.com",
 					}},
 				},

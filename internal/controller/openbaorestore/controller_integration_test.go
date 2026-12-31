@@ -49,6 +49,7 @@ func TestOpenBaoRestore_SetupWithManager_InitializesRestoreStatusFromPending(t *
 		Spec: openbaov1alpha1.OpenBaoRestoreSpec{
 			Cluster: "test-cluster",
 			Source: openbaov1alpha1.RestoreSource{
+				AllowUnverifiedSnapshot: true,
 				Target: openbaov1alpha1.BackupTarget{
 					Endpoint: "https://objectstore.example.com",
 					Bucket:   "backups",
@@ -254,8 +255,9 @@ func TestOpenBaoRestore_StateMetricsWatchLifecycle(t *testing.T) {
 				Spec: openbaov1alpha1.OpenBaoRestoreSpec{
 					Cluster: cluster,
 					Source: openbaov1alpha1.RestoreSource{
-						Target: openbaov1alpha1.BackupTarget{Endpoint: "https://objectstore.example.com", Bucket: "backups"},
-						Key:    "snapshot.snap",
+						AllowUnverifiedSnapshot: true,
+						Target:                  openbaov1alpha1.BackupTarget{Endpoint: "https://objectstore.example.com", Bucket: "backups"},
+						Key:                     "snapshot.snap",
 					},
 				},
 			}

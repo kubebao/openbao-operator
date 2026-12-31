@@ -116,7 +116,7 @@ func TestRestoreReaderAccountRequiresDestinationUseAuthority(t *testing.T) {
 
 	request := &api.OpenBaoRestore{ObjectMeta: metav1.ObjectMeta{Name: "reader-request", Namespace: destination},
 		Spec: api.OpenBaoRestoreSpec{Cluster: "target", ServiceAccountName: "unapproved-reader",
-			Source: api.RestoreSource{Key: "snapshot", Target: source.Spec.Backup.Target}},
+			Source: api.RestoreSource{AllowUnverifiedSnapshot: true, Key: "snapshot", Target: source.Spec.Backup.Target}},
 	}
 	require.ErrorContains(t, user.Create(ctx, request.DeepCopy(), client.DryRunAll), "Restore executors require use authority")
 	request.Spec.ServiceAccountName = account.Name

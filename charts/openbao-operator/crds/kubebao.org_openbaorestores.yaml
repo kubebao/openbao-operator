@@ -1199,6 +1199,12 @@ spec:
               source:
                 description: Source defines where the snapshot comes from.
                 properties:
+                  allowUnverifiedSnapshot:
+                    description: |-
+                      AllowUnverifiedSnapshot accepts a request without ExpectedDigest. Whoever can
+                      write to the storage then decides which snapshot is restored. A supplied
+                      ExpectedDigest is still checked.
+                    type: boolean
                   expectedClusterID:
                     description: |-
                       ExpectedClusterID is the native ID observed on the snapshot source.
@@ -1206,7 +1212,9 @@ spec:
                     maxLength: 128
                     type: string
                   expectedDigest:
-                    description: ExpectedDigest pins the staged bytes before submission.
+                    description: |-
+                      ExpectedDigest is the SHA-256 digest of the snapshot object. The executor
+                      checks it before submission. Required unless AllowUnverifiedSnapshot is true.
                     pattern: ^sha256:[a-f0-9]{64}$
                     type: string
                   expectedSize:
@@ -1454,6 +1462,10 @@ spec:
                 - message: expectedSize exceeds maxSnapshotSizeBytes
                   rule: '!has(self.expectedSize) || self.expectedSize <= (has(self.maxSnapshotSizeBytes)
                     ? self.maxSnapshotSizeBytes : 8589934592)'
+                - message: set expectedDigest, or set allowUnverifiedSnapshot to restore
+                    the object without checking its digest
+                  rule: has(self.expectedDigest) || (has(self.allowUnverifiedSnapshot)
+                    && self.allowUnverifiedSnapshot)
               targetLifecycle:
                 description: TargetLifecycle retains recovery targets or deletes disposable
                   test resources.

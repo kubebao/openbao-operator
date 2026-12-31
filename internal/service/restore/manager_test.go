@@ -234,7 +234,8 @@ func TestReconcilePending(t *testing.T) {
 		Spec: openbaov1alpha1.OpenBaoRestoreSpec{
 			Cluster: "test-cluster",
 			Source: openbaov1alpha1.RestoreSource{
-				Key: "backup-key",
+				AllowUnverifiedSnapshot: true,
+				Key:                     "backup-key",
 			},
 		},
 		Status: openbaov1alpha1.OpenBaoRestoreStatus{
@@ -277,7 +278,8 @@ func TestReconcilePending_AfterGet(t *testing.T) {
 		Spec: openbaov1alpha1.OpenBaoRestoreSpec{
 			Cluster: "test-cluster",
 			Source: openbaov1alpha1.RestoreSource{
-				Key: "backup-key",
+				AllowUnverifiedSnapshot: true,
+				Key:                     "backup-key",
 			},
 		},
 		Status: openbaov1alpha1.OpenBaoRestoreStatus{
@@ -370,11 +372,28 @@ func TestReconcilePhaseRouting(t *testing.T) {
 	}
 }
 
+func TestRestoreWithoutDigestFailsBeforeReadingTarget(t *testing.T) {
+	scheme := runtime.NewScheme()
+	require.NoError(t, openbaov1alpha1.AddToScheme(scheme))
+	restore := &openbaov1alpha1.OpenBaoRestore{ObjectMeta: metav1.ObjectMeta{Name: "restore", Namespace: "default"}}
+	restore.Spec.Cluster = "missing"
+	restore.Spec.Source.Key = "snapshot.snap"
+	restore.Status.Phase = openbaov1alpha1.RestorePhaseValidating
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(restore).WithStatusSubresource(restore).Build()
+	m := &Manager{client: c, reader: c}
+
+	_, err := m.handleValidating(t.Context(), logr.Discard(), restore)
+	require.NoError(t, err)
+	require.Equal(t, openbaov1alpha1.RestorePhaseFailed, restore.Status.Phase)
+	require.Contains(t, restore.Status.Message, "spec.source.expectedDigest is required")
+}
+
 func TestValidateClusterRequiresVerifiedHandoff(t *testing.T) {
 	scheme := runtime.NewScheme()
 	require.NoError(t, openbaov1alpha1.AddToScheme(scheme))
 	restore := &openbaov1alpha1.OpenBaoRestore{ObjectMeta: metav1.ObjectMeta{Name: "restore", Namespace: "default"}}
 	restore.Spec.Cluster = "promoted-cluster"
+	restore.Spec.Source.AllowUnverifiedSnapshot = true
 
 	for _, tc := range []struct {
 		name, revision, candidate, wantErr string
@@ -507,7 +526,8 @@ func TestReconcileTerminalPhase_ReleasesOperationLock(t *testing.T) {
 		Spec: openbaov1alpha1.OpenBaoRestoreSpec{
 			Cluster: "test-cluster",
 			Source: openbaov1alpha1.RestoreSource{
-				Key: "snapshot-key",
+				AllowUnverifiedSnapshot: true,
+				Key:                     "snapshot-key",
 			},
 		},
 		Status: openbaov1alpha1.OpenBaoRestoreStatus{
@@ -573,7 +593,8 @@ func TestReconcileTerminalPhase_RetriesLockReleaseAfterTransientFailure(t *testi
 		Spec: openbaov1alpha1.OpenBaoRestoreSpec{
 			Cluster: "test-cluster",
 			Source: openbaov1alpha1.RestoreSource{
-				Key: "snapshot-key",
+				AllowUnverifiedSnapshot: true,
+				Key:                     "snapshot-key",
 			},
 		},
 		Status: openbaov1alpha1.OpenBaoRestoreStatus{
@@ -666,7 +687,8 @@ func TestHandleValidating_ForceRetryUsesCurrentNonRestoreOwner(t *testing.T) {
 			OverrideOperationLock: true,
 			Force:                 true,
 			Source: openbaov1alpha1.RestoreSource{
-				Key: "snapshot-key",
+				AllowUnverifiedSnapshot: true,
+				Key:                     "snapshot-key",
 			},
 		},
 		Status: openbaov1alpha1.OpenBaoRestoreStatus{
@@ -751,7 +773,8 @@ func TestHandleValidating_ForceRetryDoesNotReplaceCurrentRestoreOwner(t *testing
 			OverrideOperationLock: true,
 			Force:                 true,
 			Source: openbaov1alpha1.RestoreSource{
-				Key: "snapshot-key",
+				AllowUnverifiedSnapshot: true,
+				Key:                     "snapshot-key",
 			},
 		},
 		Status: openbaov1alpha1.OpenBaoRestoreStatus{
@@ -828,7 +851,8 @@ func TestHandleValidating_SetsActionableOperationLockWaitMessage(t *testing.T) {
 			Cluster:     "test-cluster",
 			JWTAuthRole: "restore-role",
 			Source: openbaov1alpha1.RestoreSource{
-				Key: "snapshot-key",
+				AllowUnverifiedSnapshot: true,
+				Key:                     "snapshot-key",
 			},
 		},
 		Status: openbaov1alpha1.OpenBaoRestoreStatus{
@@ -887,7 +911,8 @@ func TestHandleRunning_RestoreJobAlreadyExistsDuringCreate(t *testing.T) {
 			Image:       "ghcr.io/example/restore:0.1.0",
 			JWTAuthRole: "restore",
 			Source: openbaov1alpha1.RestoreSource{
-				Key: "snapshot-key",
+				AllowUnverifiedSnapshot: true,
+				Key:                     "snapshot-key",
 				Target: openbaov1alpha1.BackupTarget{
 					Endpoint: "https://s3.example.com",
 					Bucket:   "example-backups",
@@ -1068,7 +1093,8 @@ func TestHandleRunning_FailedJobSetsActionableMessage(t *testing.T) {
 		Spec: openbaov1alpha1.OpenBaoRestoreSpec{
 			Cluster: "test-cluster",
 			Source: openbaov1alpha1.RestoreSource{
-				Key: "snapshot-key",
+				AllowUnverifiedSnapshot: true,
+				Key:                     "snapshot-key",
 			},
 		},
 		Status: openbaov1alpha1.OpenBaoRestoreStatus{
@@ -1130,7 +1156,8 @@ func TestReconcilePending_AddsFinalizerThenPatchesStatus(t *testing.T) {
 		Spec: openbaov1alpha1.OpenBaoRestoreSpec{
 			Cluster: "test-cluster",
 			Source: openbaov1alpha1.RestoreSource{
-				Key: "backup-key",
+				AllowUnverifiedSnapshot: true,
+				Key:                     "backup-key",
 			},
 		},
 		Status: openbaov1alpha1.OpenBaoRestoreStatus{
@@ -1165,7 +1192,8 @@ func TestValidatingClusterNotFound(t *testing.T) {
 		Spec: openbaov1alpha1.OpenBaoRestoreSpec{
 			Cluster: "nonexistent-cluster",
 			Source: openbaov1alpha1.RestoreSource{
-				Key: "backup-key",
+				AllowUnverifiedSnapshot: true,
+				Key:                     "backup-key",
 			},
 		},
 		Status: openbaov1alpha1.OpenBaoRestoreStatus{
@@ -1222,7 +1250,8 @@ func TestValidatingUninitializedCluster(t *testing.T) {
 		Spec: openbaov1alpha1.OpenBaoRestoreSpec{
 			Cluster: "test-cluster",
 			Source: openbaov1alpha1.RestoreSource{
-				Key: "backup-key",
+				AllowUnverifiedSnapshot: true,
+				Key:                     "backup-key",
 			},
 			Force: false, // Force is not set
 		},
@@ -1281,7 +1310,8 @@ func TestValidatingNoAuthentication(t *testing.T) {
 		Spec: openbaov1alpha1.OpenBaoRestoreSpec{
 			Cluster: "test-cluster",
 			Source: openbaov1alpha1.RestoreSource{
-				Key: "backup-key",
+				AllowUnverifiedSnapshot: true,
+				Key:                     "backup-key",
 			},
 			// JWTAuthRole and TokenSecretRef are NOT set
 		},
@@ -1345,7 +1375,8 @@ func TestHandleValidating_RejectsUnlabeledStaticRestoreTokenSecret(t *testing.T)
 			Cluster:        "test-cluster",
 			TokenSecretRef: &corev1.LocalObjectReference{Name: "restore-token"},
 			Source: openbaov1alpha1.RestoreSource{
-				Key: "backup-key",
+				AllowUnverifiedSnapshot: true,
+				Key:                     "backup-key",
 				Target: openbaov1alpha1.BackupTarget{
 					Provider: "s3",
 					Bucket:   "backups",
@@ -1419,7 +1450,8 @@ func TestHandleValidating_AcceptsLabeledStaticRestoreTokenSecret(t *testing.T) {
 			Cluster:        "test-cluster",
 			TokenSecretRef: &corev1.LocalObjectReference{Name: "restore-token"},
 			Source: openbaov1alpha1.RestoreSource{
-				Key: "backup-key",
+				AllowUnverifiedSnapshot: true,
+				Key:                     "backup-key",
 				Target: openbaov1alpha1.BackupTarget{
 					Provider: "s3",
 					Bucket:   "backups",
@@ -1496,7 +1528,8 @@ func TestHandleValidating_SetsRestoreConfigurationConditionForAmbientIdentity(t 
 			Cluster:     "test-cluster",
 			JWTAuthRole: "restore-role",
 			Source: openbaov1alpha1.RestoreSource{
-				Key: "backup-key",
+				AllowUnverifiedSnapshot: true,
+				Key:                     "backup-key",
 				Target: openbaov1alpha1.BackupTarget{
 					Provider: "s3",
 					Bucket:   "backups",
@@ -1632,7 +1665,8 @@ func TestBuildRestoreEnvVars(t *testing.T) {
 	restore := &openbaov1alpha1.OpenBaoRestore{
 		Spec: openbaov1alpha1.OpenBaoRestoreSpec{
 			Source: openbaov1alpha1.RestoreSource{
-				Key: "backup-2024-01-01.snap",
+				AllowUnverifiedSnapshot: true,
+				Key:                     "backup-2024-01-01.snap",
 				Target: openbaov1alpha1.BackupTarget{
 					Endpoint:     "https://s3.example.com",
 					Bucket:       "my-bucket",
@@ -1718,6 +1752,7 @@ func TestBuildRestoreVolumes(t *testing.T) {
 					JWTAuthRole:    tt.jwtAuthRole,
 					TokenSecretRef: tt.tokenSecretRef,
 					Source: openbaov1alpha1.RestoreSource{
+						AllowUnverifiedSnapshot: true,
 						Target: openbaov1alpha1.BackupTarget{
 							CredentialsSecretRef: tt.credentialsSecret,
 						},

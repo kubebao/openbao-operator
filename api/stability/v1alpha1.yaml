@@ -29,6 +29,18 @@ acceptedChanges:
     path: spec.readReplicas.replicas
     classification: validation-tightened
     detail: maximum changed from <unset> to "100"
+  # Restores need expectedDigest or allowUnverifiedSnapshot.
+  - release: 0.8.0
+    kind: OpenBaoRestore
+    path: spec.source
+    classification: validation-tightened
+    detail: added 1 CEL validation rule(s)
+  # The 0.6.1 baseline also lacks the snapshot size rule, which old requests satisfy.
+  - release: 0.8.0
+    kind: OpenBaoRestore
+    path: spec.source
+    classification: validation-tightened
+    detail: added 2 CEL validation rule(s)
 resources:
   - kind: OpenBaoCluster
     crd: config/crd/bases/kubebao.org_openbaoclusters.yaml
@@ -563,6 +575,8 @@ resources:
       - path: spec.source.expectedDigest
         classification: additive-unfrozen
       - path: spec.source.expectedSize
+        classification: additive-unfrozen
+      - path: spec.source.allowUnverifiedSnapshot
         classification: additive-unfrozen
       - path: spec.source.maxSnapshotSizeBytes
         classification: additive-unfrozen

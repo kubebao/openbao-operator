@@ -366,6 +366,7 @@ func waitForOpenBaoRestoreAdmissionPolicies(t *testing.T, namespace string) {
 			Spec: openbaov1alpha1.OpenBaoRestoreSpec{
 				Cluster: "policy-probe",
 				Source: openbaov1alpha1.RestoreSource{
+					AllowUnverifiedSnapshot: true,
 					Target: openbaov1alpha1.BackupTarget{
 						Provider: "s3",
 						Endpoint: "http://example.com",
@@ -445,6 +446,25 @@ func TestCRD_OpenBaoTenant_RejectsMissingSpec(t *testing.T) {
 	requireInvalidRequest(t, err)
 }
 
+func TestCRD_OpenBaoRestore_RequiresDigestOrOptOut(t *testing.T) {
+	restore := &openbaov1alpha1.OpenBaoRestore{ObjectMeta: metav1.ObjectMeta{Name: "restore", Namespace: newTestNamespace(t)}}
+	restore.Spec.Cluster = "target"
+	restore.Spec.Source = openbaov1alpha1.RestoreSource{
+		Key: "snapshot.snap", Target: openbaov1alpha1.BackupTarget{Endpoint: "https://storage.example.com", Bucket: "backups"},
+	}
+	unpinned := restore.DeepCopy()
+	err := k8sClient.Create(ctx, unpinned, client.DryRunAll)
+	requireInvalidRequest(t, err)
+	require.ErrorContains(t, err, "set expectedDigest")
+
+	pinned := restore.DeepCopy()
+	pinned.Spec.Source.ExpectedDigest = "sha256:" + strings.Repeat("a", 64)
+	require.NoError(t, k8sClient.Create(ctx, pinned, client.DryRunAll))
+	optOut := restore.DeepCopy()
+	optOut.Spec.Source.AllowUnverifiedSnapshot = true
+	require.NoError(t, k8sClient.Create(ctx, optOut, client.DryRunAll))
+}
+
 func TestVAP_OpenBaoRestore_RejectsSpecMutation(t *testing.T) {
 	ensureDefaultAdmissionPoliciesApplied(t)
 	namespace := newTestNamespace(t)
@@ -459,7 +479,8 @@ func TestVAP_OpenBaoRestore_RejectsSpecMutation(t *testing.T) {
 			Spec: openbaov1alpha1.OpenBaoRestoreSpec{
 				Cluster: "cluster-1",
 				Source: openbaov1alpha1.RestoreSource{
-					Key: "backup.enc",
+					AllowUnverifiedSnapshot: true,
+					Key:                     "backup.enc",
 					Target: openbaov1alpha1.BackupTarget{
 						Endpoint: "https://objectstore.example.com",
 						Bucket:   "backups",
@@ -2346,6 +2367,7 @@ func TestVAP_OpenBaoRestore_DeniesRestoreWithoutTargetClusterRestoreVerb(t *test
 		Spec: openbaov1alpha1.OpenBaoRestoreSpec{
 			Cluster: "target-cluster",
 			Source: openbaov1alpha1.RestoreSource{
+				AllowUnverifiedSnapshot: true,
 				Target: openbaov1alpha1.BackupTarget{
 					Provider: "s3",
 					Endpoint: "https://objectstore.example.com",
@@ -2387,6 +2409,7 @@ func TestVAP_OpenBaoRestore_RequiresReferenceAuthorization(t *testing.T) {
 			Spec: openbaov1alpha1.OpenBaoRestoreSpec{
 				Cluster: clusterName,
 				Source: openbaov1alpha1.RestoreSource{
+					AllowUnverifiedSnapshot: true,
 					Target: openbaov1alpha1.BackupTarget{
 						Provider: "s3",
 						Endpoint: "https://objectstore.example.com",
@@ -2437,6 +2460,7 @@ func TestVAP_OpenBaoRestore_RequiresReferenceAuthorization(t *testing.T) {
 			Spec: openbaov1alpha1.OpenBaoRestoreSpec{
 				Cluster: clusterName,
 				Source: openbaov1alpha1.RestoreSource{
+					AllowUnverifiedSnapshot: true,
 					Target: openbaov1alpha1.BackupTarget{
 						Provider: "s3",
 						Endpoint: "https://objectstore.example.com",
@@ -2483,6 +2507,7 @@ func TestVAP_OpenBaoRestore_DeniesCustomImageWithoutHelperImageVerb(t *testing.T
 		Spec: openbaov1alpha1.OpenBaoRestoreSpec{
 			Cluster: "target-cluster",
 			Source: openbaov1alpha1.RestoreSource{
+				AllowUnverifiedSnapshot: true,
 				Target: openbaov1alpha1.BackupTarget{
 					Provider: "s3",
 					Endpoint: "https://objectstore.example.com",
@@ -2522,6 +2547,7 @@ func TestVAP_OpenBaoRestore_AllowsCustomImageWithHelperImageVerb(t *testing.T) {
 		Spec: openbaov1alpha1.OpenBaoRestoreSpec{
 			Cluster: clusterName,
 			Source: openbaov1alpha1.RestoreSource{
+				AllowUnverifiedSnapshot: true,
 				Target: openbaov1alpha1.BackupTarget{
 					Provider: "s3",
 					Endpoint: "https://objectstore.example.com",
@@ -2553,6 +2579,7 @@ func TestVAP_OpenBaoRestore_AllowsMetadataUpdateWithoutRedelegatingCustomImage(t
 		Spec: openbaov1alpha1.OpenBaoRestoreSpec{
 			Cluster: clusterName,
 			Source: openbaov1alpha1.RestoreSource{
+				AllowUnverifiedSnapshot: true,
 				Target: openbaov1alpha1.BackupTarget{
 					Provider: "s3",
 					Endpoint: "https://objectstore.example.com",
@@ -2652,6 +2679,7 @@ func TestVAP_OpenBaoRestore_RejectsUnsafeEndpoints(t *testing.T) {
 					Spec: openbaov1alpha1.OpenBaoRestoreSpec{
 						Cluster: "does-not-matter-for-admission",
 						Source: openbaov1alpha1.RestoreSource{
+							AllowUnverifiedSnapshot: true,
 							Target: openbaov1alpha1.BackupTarget{
 								Provider: "s3",
 								Endpoint: tt.endpoint,
@@ -2699,6 +2727,7 @@ func TestVAP_OpenBaoRestore_AllowsInClusterHTTPServiceEndpoint(t *testing.T) {
 		Spec: openbaov1alpha1.OpenBaoRestoreSpec{
 			Cluster: "target-cluster",
 			Source: openbaov1alpha1.RestoreSource{
+				AllowUnverifiedSnapshot: true,
 				Target: openbaov1alpha1.BackupTarget{
 					Provider: "s3",
 					Endpoint: "http://rustfs-svc.rustfs.svc.cluster.local:9000",

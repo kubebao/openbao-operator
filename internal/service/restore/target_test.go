@@ -234,7 +234,7 @@ func freshTargetFixture(t *testing.T) (client.WithWatch, *api.OpenBaoRestore) {
 	request := &api.OpenBaoRestore{
 		ObjectMeta: metav1.ObjectMeta{Name: "restore", Namespace: "recovery", UID: "request-uid"},
 		Spec: api.OpenBaoRestoreSpec{Cluster: "fresh", Force: true, TargetLifecycle: api.RestoreTargetLifecycleDisposable,
-			Source:          api.RestoreSource{ExpectedClusterID: "source-id", ExpectedVersion: "2.7.0"},
+			Source:          api.RestoreSource{AllowUnverifiedSnapshot: true, ExpectedClusterID: "source-id", ExpectedVersion: "2.7.0"},
 			ClusterTemplate: &api.RestoreClusterTemplate{Version: "2.7.0"}},
 		Status: api.OpenBaoRestoreStatus{Phase: api.RestorePhaseValidating},
 	}

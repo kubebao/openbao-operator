@@ -170,8 +170,9 @@ func foregroundRestore(namespace, name string) *openbaov1alpha1.OpenBaoRestore {
 			}},
 			Finalizers: []string{openbaov1alpha1.OpenBaoRestoreFinalizer}},
 		Spec: openbaov1alpha1.OpenBaoRestoreSpec{Cluster: "missing-target", Source: openbaov1alpha1.RestoreSource{
-			Key:    "snapshot",
-			Target: openbaov1alpha1.BackupTarget{Bucket: "snapshots", Endpoint: "https://storage.example.com"}}},
+			AllowUnverifiedSnapshot: true,
+			Key:                     "snapshot",
+			Target:                  openbaov1alpha1.BackupTarget{Bucket: "snapshots", Endpoint: "https://storage.example.com"}}},
 	}
 }
 

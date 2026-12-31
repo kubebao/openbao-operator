@@ -44,7 +44,8 @@ func TestRestoreManager_TransitionsAndCreatesJob(t *testing.T) {
 		Spec: openbaov1alpha1.OpenBaoRestoreSpec{
 			Cluster: cluster.Name,
 			Source: openbaov1alpha1.RestoreSource{
-				Key: "backup.enc",
+				AllowUnverifiedSnapshot: true,
+				Key:                     "backup.enc",
 				Target: openbaov1alpha1.BackupTarget{
 					Endpoint: "http://minio." + namespace + ".svc",
 					Bucket:   testBackupBucket,
@@ -170,7 +171,8 @@ func TestRestoreManager_GCSProvider(t *testing.T) {
 		Spec: openbaov1alpha1.OpenBaoRestoreSpec{
 			Cluster: cluster.Name,
 			Source: openbaov1alpha1.RestoreSource{
-				Key: "backup.enc",
+				AllowUnverifiedSnapshot: true,
+				Key:                     "backup.enc",
 				Target: openbaov1alpha1.BackupTarget{
 					Provider: "gcs",
 					Endpoint: "https://storage.googleapis.com",
@@ -291,7 +293,8 @@ func TestRestoreManager_AzureProvider(t *testing.T) {
 		Spec: openbaov1alpha1.OpenBaoRestoreSpec{
 			Cluster: cluster.Name,
 			Source: openbaov1alpha1.RestoreSource{
-				Key: "backup.enc",
+				AllowUnverifiedSnapshot: true,
+				Key:                     "backup.enc",
 				Target: openbaov1alpha1.BackupTarget{
 					Provider: "azure",
 					Endpoint: "https://myaccount.blob.core.windows.net",
@@ -412,7 +415,8 @@ func TestRestoreManager_ValidatingLockContention_RequeuesWithWaitingMessage(t *t
 		Spec: openbaov1alpha1.OpenBaoRestoreSpec{
 			Cluster: cluster.Name,
 			Source: openbaov1alpha1.RestoreSource{
-				Key: "backup.enc",
+				AllowUnverifiedSnapshot: true,
+				Key:                     "backup.enc",
 				Target: openbaov1alpha1.BackupTarget{
 					Endpoint: "http://minio." + namespace + ".svc",
 					Bucket:   testBackupBucket,
@@ -491,7 +495,8 @@ func TestRestoreManager_RunningLockTaken_FailsDeterministically(t *testing.T) {
 		Spec: openbaov1alpha1.OpenBaoRestoreSpec{
 			Cluster: cluster.Name,
 			Source: openbaov1alpha1.RestoreSource{
-				Key: "backup.enc",
+				AllowUnverifiedSnapshot: true,
+				Key:                     "backup.enc",
 				Target: openbaov1alpha1.BackupTarget{
 					Endpoint: "http://minio." + namespace + ".svc",
 					Bucket:   testBackupBucket,
@@ -575,7 +580,8 @@ func TestRestoreManager_FailedJob_RemainsTerminalAcrossReconcileRetries(t *testi
 		Spec: openbaov1alpha1.OpenBaoRestoreSpec{
 			Cluster: cluster.Name,
 			Source: openbaov1alpha1.RestoreSource{
-				Key: "backup.enc",
+				AllowUnverifiedSnapshot: true,
+				Key:                     "backup.enc",
 				Target: openbaov1alpha1.BackupTarget{
 					Endpoint: "http://minio." + namespace + ".svc",
 					Bucket:   testBackupBucket,
