@@ -46,6 +46,11 @@ func (a *SnapshotAttempt) observe(c *api.OpenBaoCluster) error {
 		return fmt.Errorf("scheduled backup manager processed a pre-upgrade Job")
 	}
 	if c.Generation < a.Generation && a.publicID == "" {
+		// The retry watch is armed before the new request. An update in
+		// that interval must still preserve the preceding cancellation.
+		if a.Previous != nil {
+			return a.Previous.ObserveCluster(c)
+		}
 		return nil
 	}
 	withdrawing := c.Generation == a.Generation+1 && c.Spec.Version == a.From
@@ -110,7 +115,7 @@ func (a *SnapshotAttempt) observeResult(s *api.OpenBaoClusterStatus, withdrawing
 		}
 		return nil
 	}
-	if !a.matches(last.UpgradeExecution) {
+	if s.ActiveUpgrade() != nil || !a.matches(last.UpgradeExecution) {
 		return fmt.Errorf("inconsistent result for %q", a.publicID)
 	}
 	switch last.Outcome {
@@ -119,8 +124,13 @@ func (a *SnapshotAttempt) observeResult(s *api.OpenBaoClusterStatus, withdrawing
 			return fmt.Errorf("unexpected cancellation of %q", a.publicID)
 		}
 	case api.UpgradeSucceeded:
-		if a.checkpoint == "" || last.VoterReplicas != a.Voters {
-			return fmt.Errorf("success without the expected checkpoint or voters")
+		if a.checkpoint == "" || last.VoterReplicas != a.Voters || s.CurrentVersion != a.Target || last.FinishedAt.IsZero() {
+			return fmt.Errorf("success without a finished rollout of %d voters at %s", a.Voters, a.Target)
+		}
+		// The controller can publish success while the completed checkpoint
+		// and operation lock still await cleanup.
+		if raw := s.Upgrade; raw != nil && !last.FinishedAt.Equal(raw.CompletedAt) {
+			return fmt.Errorf("success does not match checkpoint completion")
 		}
 	default:
 		return fmt.Errorf("unexpected outcome %q for %q", last.Outcome, a.publicID)
@@ -141,6 +151,9 @@ func (a *SnapshotAttempt) observePreparation(p *api.RollingPreparation) error {
 	if p.Attempt == "" || p.Attempt != a.publicID || p.PoolUID != string(a.PoolUID) || p.FromVersion != a.From || p.TargetVersion != a.Target || p.TargetHash == "" {
 		return fmt.Errorf("preparation does not match the accepted upgrade and serving voters")
 	}
+	if a.jobUID != "" && a.jobUID != p.SnapshotUID {
+		return fmt.Errorf("snapshot reservation lost or changed its bound Job")
+	}
 	if p.SnapshotJob != "" && p.SnapshotJob != a.JobName {
 		return fmt.Errorf("unexpected reserved Job %q", p.SnapshotJob)
 	}
@@ -153,7 +166,7 @@ func (a *SnapshotAttempt) observePreparation(p *api.RollingPreparation) error {
 		if !a.reserved {
 			return fmt.Errorf("snapshot Job was already bound at reservation")
 		}
-		if p.SnapshotJob != a.JobName || (a.jobUID != "" && a.jobUID != p.SnapshotUID) {
+		if p.SnapshotJob != a.JobName {
 			return fmt.Errorf("snapshot reservation changed Job identity")
 		}
 		a.jobUID = p.SnapshotUID

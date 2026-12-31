@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	apps "k8s.io/api/apps/v1"
 	batch "k8s.io/api/batch/v1"
 	core "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -95,6 +96,35 @@ func (h *objectHistory[T]) advance(ctx context.Context, current T, observe func(
 		}
 	}
 	return nil
+}
+
+func TestE2EFixtureSnapshotWithdrawal(t *testing.T) {
+	for _, changed := range []bool{false, true} {
+		start := &apps.StatefulSet{ObjectMeta: metav1.ObjectMeta{Name: "voters", Namespace: "tenant", UID: "pool", ResourceVersion: "before", Generation: 8}}
+		start.Spec.Template.Spec.Containers = []core.Container{{Name: "bao", Image: "previous"}}
+		end := start.DeepCopy()
+		end.Generation++
+		end.ResourceVersion = "again"
+		end.Spec.UpdateStrategy.RollingUpdate = &apps.RollingUpdateStatefulSetStrategy{}
+		stream := watch.NewRaceFreeFake()
+		r := snapshotRecovery{serving: start}
+		h := objectHistory[*apps.StatefulSet]{stream: stream, key: client.ObjectKeyFromObject(start), uid: start.UID, version: start.ResourceVersion}
+		if changed {
+			middle := end.DeepCopy()
+			middle.Spec.Template.Spec.Containers[0].Image = "proposed"
+			middle.ResourceVersion = "transient-template"
+			stream.Modify(middle)
+			end.Generation++
+		}
+		stream.Modify(end)
+		stream.Stop()
+		err := h.through(t.Context(), end, r.checkOriginalTemplate)
+		if changed {
+			require.ErrorContains(t, err, "serving template changed")
+		} else {
+			require.NoError(t, err)
+		}
+	}
 }
 
 func TestE2EFixtureObjectHistory(t *testing.T) {

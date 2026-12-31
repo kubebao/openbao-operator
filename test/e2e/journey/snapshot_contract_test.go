@@ -100,7 +100,8 @@ func snapshotTrace(gen int64, id, job string) (*SnapshotAttempt, []*api.OpenBaoC
 	execution.VoterReplicas = 3
 	published.Status.Operations.Upgrade.Active = &api.ActiveUpgrade{UpgradeExecution: execution, Stage: "UpdatingVoters"}
 	published.Status.Upgrade = &api.UpgradeProgress{ExecutionID: "wrapped-publication", PreUpgradeSnapshotJobName: job, FromVersion: "v1", TargetVersion: "v2"}
-	report.Last = &api.UpgradeResult{UpgradeExecution: execution, Outcome: "Succeeded"}
+	finished := metav1.NewTime(time.Unix(42, 0))
+	report.Last = &api.UpgradeResult{UpgradeExecution: execution, Outcome: "Succeeded", FinishedAt: &finished}
 	return a, []*api.OpenBaoCluster{accepted, confirmed, published, final}
 }
 
@@ -138,6 +139,7 @@ func TestSnapshotReceiptTransfer(t *testing.T) {
 				beforeUnlock.Status.OperationLock = &api.OperationLockStatus{Operation: api.ClusterOperationUpgrade}
 				beforeRetire := beforeUnlock.DeepCopy()
 				beforeRetire.Status.Upgrade = recovered[2].Status.Upgrade.DeepCopy()
+				beforeRetire.Status.Upgrade.CompletedAt = beforeRetire.Status.Operations.Upgrade.Last.FinishedAt.DeepCopy()
 				recovered = append(recovered[:3:3], beforeRetire, beforeUnlock, recovered[3])
 			case "no cancellation":
 				failed = failed[:1]
@@ -185,6 +187,58 @@ func TestSnapshotReceiptTransfer(t *testing.T) {
 			}
 			err := CheckSnapshotRecovery(a, b, "first-uid", "second-uid")
 			if (err == nil) != (name == "valid" || name == "staged cleanup") {
+				t.Fatalf("unexpected verdict %v", err)
+			}
+		})
+	}
+}
+
+// A later correction cannot undo an invalid transfer or early success.
+// Repeat the relevant observation so each case changes just one fact.
+func TestSnapshotReceiptContinuity(t *testing.T) {
+	for _, name := range []string{
+		"repeated reservation", "withdrawal still settled", "lost cancellation before new request", "lost Job binding",
+		"active at success", "old version at success", "missing finish time", "unfinished checkpoint", "unrelated finish time",
+	} {
+		t.Run(name, func(t *testing.T) {
+			a, failed := snapshotTrace(2, "A", "first")
+			b, recovered := snapshotTrace(4, "B", "second")
+			b.Previous = a
+			for _, c := range withUnboundReservation(failed) {
+				if err := a.ObserveCluster(c); err != nil {
+					t.Fatal(err)
+				}
+			}
+			withdrawn := failed[1].DeepCopy()
+			reserved := withUnboundReservation(recovered)[0]
+			bound, confirmed, published, final := recovered[0], recovered[1], recovered[2], recovered[3]
+			secondBinding, success := bound.DeepCopy(), final.DeepCopy()
+			switch name {
+			case "repeated reservation":
+				withdrawn = reserved.DeepCopy()
+			case "lost cancellation before new request":
+				withdrawn.Status.Operations.Upgrade.Last = nil
+			case "lost Job binding":
+				secondBinding.Status.RollingPreparation().SnapshotUID = ""
+			case "active at success":
+				success.Status.Operations.Upgrade.Active = published.Status.ActiveUpgrade().DeepCopy()
+			case "old version at success":
+				success.Status.CurrentVersion = "v1"
+			case "missing finish time":
+				success.Status.Operations.Upgrade.Last.FinishedAt = nil
+				final = success.DeepCopy()
+			case "unfinished checkpoint":
+				success.Status.Upgrade = published.Status.Upgrade.DeepCopy()
+			case "unrelated finish time":
+				early := metav1.NewTime(time.Unix(41, 0))
+				success.Status.Upgrade = published.Status.Upgrade.DeepCopy()
+				success.Status.Upgrade.CompletedAt = &early
+			}
+			for _, c := range []*api.OpenBaoCluster{withdrawn, reserved, bound, secondBinding, confirmed, published, success, final} {
+				_ = b.ObserveCluster(c)
+			}
+			err := CheckSnapshotRecovery(a, b, "first-uid", "second-uid")
+			if (err == nil) != (name == "repeated reservation" || name == "withdrawal still settled") {
 				t.Fatalf("unexpected verdict %v", err)
 			}
 		})

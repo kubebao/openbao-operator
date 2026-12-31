@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -37,6 +38,7 @@ type snapshotRecovery struct {
 	run                        *journey.Execution
 
 	serving       *appsv1.StatefulSet
+	templates     *objectHistory[*appsv1.StatefulSet]
 	config        *corev1.ConfigMap
 	configs       *objectHistory[*corev1.ConfigMap]
 	clusters      *objectHistory[*api.OpenBaoCluster]
@@ -73,8 +75,16 @@ func (r *snapshotRecovery) readClusterGeneration(g Gomega, generation int64) *ap
 	return c
 }
 
-// Arm both watches before the edit. Withdrawal can legitimately change
-// the partition, so take a fresh serving baseline for the second request.
+// Withdrawal can change the partition while the original Pod template
+// must remain in service until a new snapshot succeeds.
+func (r *snapshotRecovery) checkOriginalTemplate(pool *appsv1.StatefulSet) error {
+	if !reflect.DeepEqual(r.serving.Spec.Template, pool.Spec.Template) {
+		return fmt.Errorf("serving template changed before the replacement snapshot")
+	}
+	return nil
+}
+
+// Arm the watches before each edit, with no gap across withdrawal.
 func (r *snapshotRecovery) armSnapshotWatches(generation int64) *journey.SnapshotAttempt {
 	GinkgoHelper()
 	cluster := r.readClusterGeneration(Default, generation)
@@ -82,8 +92,22 @@ func (r *snapshotRecovery) armSnapshotWatches(generation int64) *journey.Snapsho
 	Expect(r.admin.Get(r.ctx, r.tenantKey(cluster.Name), serving)).To(Succeed())
 	Expect(serving.UID).NotTo(BeZero())
 	Expect(metav1.IsControlledBy(serving, cluster)).To(BeTrue())
-	if r.serving != nil {
-		Expect(serving.UID).To(Equal(r.serving.UID))
+	var err error
+	if r.serving == nil {
+		r.templates, err = watchObject(r.ctx, r.admin, serving, &appsv1.StatefulSetList{})
+		Expect(err).NotTo(HaveOccurred())
+		DeferCleanup(r.templates.stopWatching)
+		r.config = &corev1.ConfigMap{}
+		Expect(r.admin.Get(r.ctx, r.tenantKey(cluster.Name+"-config"), r.config)).To(Succeed())
+		r.configs, err = watchObject(r.ctx, r.admin, r.config, &corev1.ConfigMapList{})
+		Expect(err).NotTo(HaveOccurred())
+		DeferCleanup(r.configs.stopWatching)
+	} else {
+		Expect(r.templates.through(r.ctx, serving, r.checkOriginalTemplate)).To(Succeed())
+		r.templates.stopWatching()
+		r.expectUnchangedConfig()
+		Expect(r.clusters.through(r.ctx, cluster, r.failed.ObserveCluster)).To(Succeed())
+		r.clusters.stopWatching()
 	}
 	r.serving = serving
 	ids := r.servingVoterUIDs(Default, false)
@@ -91,18 +115,6 @@ func (r *snapshotRecovery) armSnapshotWatches(generation int64) *journey.Snapsho
 		r.evidence.Before = ids
 	} else {
 		Expect(ids).To(Equal(r.evidence.Before))
-	}
-	var err error
-	if r.config == nil {
-		r.config = &corev1.ConfigMap{}
-		Expect(r.admin.Get(r.ctx, r.tenantKey(cluster.Name+"-config"), r.config)).To(Succeed())
-		r.configs, err = watchObject(r.ctx, r.admin, r.config, &corev1.ConfigMapList{})
-		Expect(err).NotTo(HaveOccurred())
-		DeferCleanup(r.configs.stopWatching)
-	} else {
-		r.expectUnchangedConfig()
-		Expect(r.clusters.through(r.ctx, cluster, r.failed.ObserveCluster)).To(Succeed())
-		r.clusters.stopWatching()
 	}
 	r.clusters, err = watchObject(r.ctx, r.admin, cluster, &api.OpenBaoClusterList{})
 	Expect(err).NotTo(HaveOccurred())
