@@ -133,7 +133,7 @@ fi
 mapfile -t asset_names < <(jq -r '.assets[].name' <<<"${release_json}" | LC_ALL=C sort)
 missing_assets=()
 for asset in "${required_assets[@]}"; do
-  if ! printf '%s\n' "${asset_names[@]}" | grep -Fxq "${asset}"; then
+  if ! printf '%s\n' "${asset_names[@]}" | grep -Fx "${asset}" >/dev/null; then
     missing_assets+=("${asset}")
   fi
 done
