@@ -7,10 +7,10 @@ verifiedBy:
   - internal/port/openbao/acme_cache.go
   - internal/port/workload/topology.go
   - internal/service/upgrade/requests.go
-  - internal/service/upgrade/report.go
+  - internal/service/upgrade/outcome.go
   - internal/service/upgrade/rolling/workflow_execute.go
   - api/v1alpha1/openbaocluster_status_types.go
-  - api/v1alpha1/openbaocluster_upgrade_report.go
+  - api/v1alpha1/openbaocluster_upgrade_result.go
   - internal/app/openbaocluster/statusops/voters.go
   - internal/app/openbaocluster/statusops/observe.go
   - internal/app/openbaocluster/statusops/blocked_policy.go

@@ -5,7 +5,6 @@ weight: 2
 verifiedBy:
   - internal/service/configuration/render.go
   - internal/adapter/config/operator_policies.go
-  - internal/service/workload/voter_promoted_handoff.go
   - api/v1alpha1/openbaocluster_controller_state.go
   - config/policy/openbao-enforce-managed-image-digests.yaml
   - internal/adapter/security/workload_labels.go
@@ -15,7 +14,6 @@ verifiedBy:
   - internal/service/configuration/policies.go
   - internal/app/openbaocluster/runtime_applications.go
   - internal/app/openbaocluster/infra.go
-  - internal/port/workload/promotion.go
   - internal/port/workload/upgrade_compatibility.go
   - internal/service/workload/statefulset_builder.go
   - internal/app/openbaocluster/infra_statefulset.go
@@ -104,10 +102,9 @@ verifiedBy:
   - internal/service/upgrade/rolling/workflow_prepare.go
   - api/v1alpha1/openbaocluster_status_types.go
   - internal/service/upgrade/rolling/manager.go
-  - internal/service/upgrade/rolling/rollout_wait.go
+  - internal/service/upgrade/rolling/raft_rollout.go
   - internal/service/upgrade/rolling/publication_integration_test.go
   - internal/service/workload/reader_withdrawal.go
-  - internal/service/workload/voter_prefix.go
   - internal/service/workload/voter_publication.go
   - internal/service/workload/voter_rollout.go
   - internal/service/workload/voter_rollout_integration_test.go

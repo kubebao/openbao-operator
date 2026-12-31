@@ -11,7 +11,7 @@ verifiedBy:
   - internal/app/openbaocluster/operations.go
   - internal/service/upgrade/rolling/workflow_prepare.go
   - internal/service/upgrade/rolling/workflow_execute.go
-  - internal/service/upgrade/report.go
+  - internal/service/upgrade/outcome.go
   - internal/app/openbaocluster/statusops/voters.go
   - internal/app/openbaocluster/installation_version.go
   - internal/controller/openbaocluster/split_reconcilers_test.go

@@ -11,7 +11,7 @@ verifiedBy:
   - internal/app/openbaocluster/statusops/condition_builders.go
   - internal/app/openbaocluster/statusops/blocked_policy.go
   - internal/app/openbaocluster/statusops/condition_upgrade.go
-  - api/v1alpha1/openbaocluster_upgrade_report.go
+  - api/v1alpha1/openbaocluster_upgrade_result.go
   - internal/app/openbaocluster/statusops/voters.go
   - internal/service/workload/serving_voters.go
   - internal/app/openbaocluster/installation_version.go

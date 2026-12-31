@@ -24,7 +24,6 @@ verifiedBy:
   - internal/service/workload/static_unseal_source.go
   - internal/service/workload/configuration.go
   - internal/service/workload/voter_publication.go
-  - internal/service/workload/voter_prefix.go
   - internal/service/workload/voter_withdrawal_test.go
   - internal/adapter/storage/gcs_service_account.go
   - config/policy/openbao-lock-controller-statefulset-mutations.yaml

@@ -12,11 +12,11 @@ verifiedBy:
   - internal/app/openbaocluster/operations.go
   - internal/service/upgrade/rolling/workflow_prepare.go
   - internal/service/upgrade/rolling/workflow_execute.go
-  - internal/service/upgrade/report.go
+  - internal/service/upgrade/outcome.go
   - internal/service/upgrade/requests.go
   - internal/service/configuration/policies.go
   - internal/app/openbaocluster/patch_test.go
-  - internal/app/openbaorestore/reconcile.go
+  - internal/app/openbaorestore/restore.go
   - internal/app/openbaorestore/reconcile_test.go
   - internal/service/opslifecycle/lock.go
   - internal/service/opslifecycle/lock_test.go

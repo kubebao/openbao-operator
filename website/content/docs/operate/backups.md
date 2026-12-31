@@ -12,7 +12,6 @@ verifiedBy:
   - internal/service/workloadidentity/azure.go
   - internal/app/openbaocluster/statusops/blocked_policy.go
   - internal/app/openbaocluster/statusops/condition_contract.go
-  - internal/service/backup/strategy_runtime.go
   - api/v1alpha1/openbaocluster_operations_types.go
   - api/v1alpha1/openbaocluster_status_types.go
   - api/v1alpha1/restore_test_types.go

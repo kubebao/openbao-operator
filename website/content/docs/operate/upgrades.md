@@ -10,18 +10,16 @@ verifiedBy:
   - internal/adapter/kube/job.go
   - internal/app/openbaocluster/operations.go
   - internal/service/upgrade/requests.go
-  - internal/service/upgrade/report.go
+  - internal/service/upgrade/outcome.go
   - internal/app/openbaocluster/infra.go
   - internal/app/openbaocluster/infra_read_replica_cleanup.go
   - internal/app/openbaocluster/infra_scale_down.go
   - internal/app/openbaocluster/installation_version.go
   - internal/platform/constants/annotations.go
-  - internal/port/workload/promotion.go
   - internal/port/workload/voter_version.go
   - internal/service/backup/manager_jobs.go
   - internal/service/backup/manager_preconditions.go
   - internal/service/workload/reader_withdrawal.go
-  - internal/service/workload/voter_prefix.go
   - internal/service/workload/voter_publication.go
   - internal/service/workload/voter_rollout.go
   - internal/service/workload/voter_scale_down.go
