@@ -390,6 +390,10 @@ type BackupStatus struct {
 	// LastFailureTime is when the last backup failure was recorded.
 	// +optional
 	LastFailureTime *metav1.Time `json:"lastFailureTime,omitempty"`
+	// LastFailedJobUID identifies the latest failed backup Job counted in
+	// consecutiveFailures. A successful backup clears it.
+	// +optional
+	LastFailedJobUID types.UID `json:"lastFailedJobUID,omitempty"`
 }
 
 // ReadReplicaStorageStatus captures observed storage state for the read-replica

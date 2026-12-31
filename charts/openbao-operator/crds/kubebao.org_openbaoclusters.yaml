@@ -6715,6 +6715,11 @@ spec:
                       backup.
                     format: date-time
                     type: string
+                  lastFailedJobUID:
+                    description: |-
+                      LastFailedJobUID identifies the latest failed backup Job counted in
+                      consecutiveFailures. A successful backup clears it.
+                    type: string
                   lastFailureMessage:
                     description: LastFailureMessage is the detailed message for the
                       last backup failure (if applicable).

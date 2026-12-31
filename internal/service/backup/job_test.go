@@ -1027,7 +1027,7 @@ func failedBackupJob(t *testing.T) (*Manager, *openbaov1alpha1.OpenBaoCluster, *
 	t.Helper()
 	cluster := newTestClusterWithBackup("test-cluster", "default")
 	job := managedBackupJobForCluster(&batchv1.Job{
-		ObjectMeta: metav1.ObjectMeta{Name: "backup-test-cluster-20250115-030000", Namespace: cluster.Namespace},
+		ObjectMeta: metav1.ObjectMeta{Name: "backup-test-cluster-20250115-030000", Namespace: cluster.Namespace, UID: "failed-job"},
 		Status:     batchv1.JobStatus{Failed: 1},
 	}, cluster)
 	return newBackupJobManager(newTestClient(t, cluster, job)), cluster, job
@@ -1048,6 +1048,7 @@ func TestProcessBackupJobResult_JobFailed(t *testing.T) {
 	require.NotEmpty(t, status.LastFailureMessage)
 	require.Contains(t, status.LastFailureMessage, "kubectl logs job/"+job.Name)
 	require.Contains(t, status.LastFailureMessage, "generated ServiceAccount")
+	require.EqualValues(t, "failed-job", status.LastFailedJobUID)
 }
 
 func TestProcessBackupJobResult_JobFailedIdempotent(t *testing.T) {
@@ -1078,6 +1079,54 @@ func TestProcessBackupJobResult_JobFailedIdempotent(t *testing.T) {
 	require.Equal(t, recorded, stored.Status.Backup)
 	require.NoError(t, restarted.reader.Get(t.Context(), key, &stored))
 	require.Equal(t, recorded, stored.Status.Backup)
+}
+
+func TestFailedBackupJobCountsOncePerUID(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(*openbaov1alpha1.OpenBaoCluster, *batchv1.Job)
+		want   int32
+	}{
+		{name: "the failure condition arrives after the Pod counter", want: 1,
+			change: func(_ *openbaov1alpha1.OpenBaoCluster, job *batchv1.Job) {
+				job.Status.Conditions = []batchv1.JobCondition{{
+					Type: batchv1.JobFailed, Status: corev1.ConditionTrue, Message: "BackoffLimitExceeded",
+				}}
+			}},
+		{name: "the backup configuration is withdrawn", want: 1,
+			change: func(cluster *openbaov1alpha1.OpenBaoCluster, _ *batchv1.Job) { cluster.Spec.Backup = nil }},
+		{name: "a later image check failed before submission", want: 1,
+			change: func(cluster *openbaov1alpha1.OpenBaoCluster, _ *batchv1.Job) {
+				setBackupFailure(cluster.Status.Backup, constants.ReasonBackupExecutorImageVerificationFailed, "no signature")
+			}},
+		{name: "an earlier release recorded the failure", want: 1,
+			change: func(cluster *openbaov1alpha1.OpenBaoCluster, _ *batchv1.Job) {
+				cluster.Status.Backup.LastFailedJobUID = ""
+			}},
+		{name: "a replacement reuses the name in the same second", want: 2,
+			change: func(_ *openbaov1alpha1.OpenBaoCluster, job *batchv1.Job) { job.UID = "replacement-job" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			first, cluster, job := failedBackupJob(t)
+			_, err := first.processBackupJob(t.Context(), logr.Discard(), cluster, job, backupJobObservation{})
+			require.NoError(t, err)
+			require.EqualValues(t, 1, cluster.Status.Backup.ConsecutiveFailures)
+
+			tc.change(cluster, job)
+			before := cluster.Status.Backup.DeepCopy()
+			restarted := newBackupJobManager(newTestClient(t, cluster, job))
+			replay, err := restarted.processBackupJob(t.Context(), logr.Discard(), cluster, job, backupJobObservation{})
+			require.NoError(t, err)
+			require.True(t, replay.completed)
+			require.Equal(t, tc.want, cluster.Status.Backup.ConsecutiveFailures)
+			require.Equal(t, tc.want > 1, replay.statusUpdated)
+			if tc.want == 1 {
+				require.Equal(t, before, cluster.Status.Backup)
+				return
+			}
+			require.Equal(t, job.UID, cluster.Status.Backup.LastFailedJobUID)
+		})
+	}
 }
 
 func TestBackupJobFailureMessage_AppendsFailureHint(t *testing.T) {

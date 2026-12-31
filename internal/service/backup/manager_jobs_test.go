@@ -408,4 +408,21 @@ func checkOlderManualFailure(t *testing.T, reverse, recorded bool) {
 		require.Equal(t, 3, failures)
 		require.Equal(t, 3, audit[logging.EventBackupJobFailed])
 	}
+
+	// An administrator can delete the latest failed Job first. The older
+	// Jobs become the most recent ones without becoming new failures.
+	require.NoError(t, base.Delete(ctx, newBackupJobForCluster(cluster, third, time.Now())))
+	latest = cluster.Status.Backup.DeepCopy()
+	check("")
+	require.Equal(t, latest, cluster.Status.Backup)
+	check("A")
+	latest.LastHandledManualTrigger = "A"
+	require.Equal(t, latest, cluster.Status.Backup)
+	require.Equal(t, 3, failures)
+	require.Equal(t, 3, audit[logging.EventBackupJobFailed])
+	fourth := add("D")
+	check("D")
+	require.Contains(t, cluster.Status.Backup.LastFailureMessage, fourth)
+	require.EqualValues(t, 4, cluster.Status.Backup.ConsecutiveFailures)
+	require.Equal(t, 4, failures)
 }

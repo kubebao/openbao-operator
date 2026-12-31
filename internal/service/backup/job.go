@@ -108,29 +108,39 @@ func backupFailureText(message string) string {
 	return strings.ToValidUTF8(strings.TrimSpace(message), "\uFFFD")
 }
 
-func backupFailureMatches(status *openbaov1alpha1.BackupStatus, message string) bool {
-	if status == nil {
-		return false
+// isRecordedFailure identifies the failed Job that status counted last.
+// Releases before LastFailedJobUID left only its diagnostic.
+func isRecordedFailure(cluster *openbaov1alpha1.OpenBaoCluster, job *batchv1.Job) bool {
+	status := cluster.Status.Backup
+	if status.LastFailedJobUID != "" {
+		return status.LastFailedJobUID == job.UID
 	}
-	return status.LastFailureReason == ReasonBackupFailed && status.LastFailureMessage == backupFailureText(message)
+	return status.LastFailureReason == ReasonBackupFailed && scheduledBackupOutcome(job) == batchv1.JobFailed &&
+		status.LastFailureMessage == backupFailureText(backupFailureDiagnostic(cluster, job))
 }
 
-// An old manual request may still need acknowledgement. Replaying its
-// outcome must not replace a later failure that status already records.
-func (jobs backupJobObservation) hasNewerRecordedFailure(cluster *openbaov1alpha1.OpenBaoCluster, job *batchv1.Job) bool {
-	if job == jobs.mostRecentTerminal {
-		return false
+// failureRecorded reports whether status already counts this failed Job or a
+// later one. Acknowledging an old request, or deleting the latest Job, can
+// select an older failure again.
+func (jobs backupJobObservation) failureRecorded(cluster *openbaov1alpha1.OpenBaoCluster, job *batchv1.Job) bool {
+	if isRecordedFailure(cluster, job) {
+		return true
 	}
-	// A third, unprocessed Job can be the newest in this list. Compare
-	// against the failure actually recorded, in either list order.
 	for i := range jobs.listed {
-		later := &jobs.listed[i]
-		if newerTerminalJob(later, job) && scheduledBackupOutcome(later) == batchv1.JobFailed &&
-			backupFailureMatches(cluster.Status.Backup, backupFailureDiagnostic(cluster, later)) {
-			return true
+		if isRecordedFailure(cluster, &jobs.listed[i]) {
+			return newerTerminalJob(&jobs.listed[i], job)
 		}
 	}
-	return false
+
+	// The recorded Job is gone. The latest attempt must have failed after its
+	// submission. Compare receipts, since Job creation uses the API clock.
+	status := cluster.Status.Backup
+	if status.LastFailedJobUID == "" || status.LastAttemptTime == nil ||
+		status.LastFailureTime == nil || status.LastFailureTime.Before(status.LastAttemptTime) {
+		return false
+	}
+	receipt, err := decodeBackupAttempt(cluster, job)
+	return err == nil && receipt != nil && receipt.Time.Truncate(time.Second).Before(status.LastAttemptTime.Time)
 }
 
 func setBackupFailure(status *openbaov1alpha1.BackupStatus, reason, message string) {
@@ -150,6 +160,7 @@ func clearBackupFailure(status *openbaov1alpha1.BackupStatus) {
 	status.LastFailureReason = ""
 	status.LastFailureMessage = ""
 	status.LastFailureTime = nil
+	status.LastFailedJobUID = ""
 }
 
 // ensureBackupJob reports whether the Job was created or is still running.
@@ -317,14 +328,11 @@ func (m *Manager) processBackupJob(
 			return backupJobProcessResult{completed: true, successfulCompletion: true}, nil
 		}
 	case batchv1.JobFailed:
-		if jobs.hasNewerRecordedFailure(cluster, job) {
+		if jobs.failureRecorded(cluster, job) {
+			logger.V(1).Info("Backup Job failure already processed or superseded", "job", job.Name)
 			return backupJobProcessResult{completed: true}, nil
 		}
 		failureMessage = backupFailureDiagnostic(cluster, job)
-		if backupFailureMatches(status, failureMessage) {
-			logger.V(1).Info("Backup Job failure already processed", "job", job.Name)
-			return backupJobProcessResult{completed: true}, nil
-		}
 	default:
 		return backupJobProcessResult{}, nil
 	}
@@ -358,6 +366,7 @@ func (m *Manager) processBackupJob(
 	} else {
 		next.ConsecutiveFailures++
 		setBackupFailure(next, ReasonBackupFailed, failureMessage)
+		next.LastFailedJobUID = job.UID
 	}
 	return m.commitBackupJobResult(ctx, logger, cluster, job.Name, next, succeeded)
 }
