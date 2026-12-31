@@ -89,21 +89,21 @@ func TestDirtyPreviewPreservesCheckout(t *testing.T) {
 	gitCommand(t, dir, "add", "README.md")
 	writeFile(t, filepath.Join(dir, "README.md"), "base")
 	gitCommand(t, dir, "rm", ".github/actionlint.yaml")
-	writeFile(t, filepath.Join(dir, ".ast-grep/rules/café\nrule.yml"), "untracked")
+	writeFile(t, filepath.Join(dir, "scratch/café\nrule.yml"), "untracked")
 	writeFile(t, filepath.Join(dir, ".golangci.yml"), "unstaged")
 	snapshot := func() []string {
 		return []string{
 			gitCommand(t, dir, "rev-parse", "HEAD"), gitCommand(t, dir, "ls-files", "-s"),
 			gitCommand(t, dir, "diff", "--binary"), gitCommand(t, dir, "status", "--porcelain"),
-			gitCommand(t, dir, "hash-object", ".ast-grep/rules/café\nrule.yml"),
+			gitCommand(t, dir, "hash-object", "scratch/café\nrule.yml"),
 		}
 	}
 	before := snapshot()
 	plan := makePlan(t, dir, base)
-	want := []string{".ast-grep/rules/café\nrule.yml", ".github/actionlint.yaml", ".golangci.yml", "README.md",
-		"internal/service/upgrade/old.go", "old.go", "website/new.md"}
+	want := []string{".github/actionlint.yaml", ".golangci.yml", "README.md",
+		"internal/service/upgrade/old.go", "old.go", "scratch/café\nrule.yml", "website/new.md"}
 	if plan.Version != 1 || plan.Mode != localPreview || plan.Head != head || plan.Base != base ||
-		!slices.Equal(plan.Paths, want) || !slices.Equal(plan.Reasons["lint"], []string{"go_quality", "ast_grep"}) ||
+		!slices.Equal(plan.Paths, want) || !slices.Equal(plan.Reasons["lint"], []string{"go_quality"}) ||
 		!plan.Expected.E2E.Scopes["upgrade"] || !plan.Expected.Checks["workflow-lint"] {
 		t.Fatalf("unexpected preview: %+v", plan)
 	}
@@ -123,7 +123,6 @@ func TestCommittedPreviewMatchesWorkflow(t *testing.T) {
 		paths                 []string
 		fork                  bool
 	}{
-		{"AST lint", "", "", []string{".ast-grep/policy/architecture-boundaries.yml"}, false},
 		{"workflow lint", "", "", []string{".github/actionlint.yaml"}, true},
 		{"Go lint", "", "", []string{".golangci.yml"}, false},
 		{"release docs", "", "", []string{".github/pull_request_template.md", "SECURITY.md",

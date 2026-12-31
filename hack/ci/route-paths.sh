@@ -33,7 +33,7 @@ else
   echo "workflow=false"
 fi
 
-if changed_matches '^(devenv\.(nix|yaml|lock)$|\.hugo-version$|go\.mod$|hack/dev/(install-ast-grep|verify-devenv)\.sh$|hack/dev/tool-versions\.env$|Makefile|mk/)'; then
+if changed_matches '^(devenv\.(nix|yaml|lock)$|\.hugo-version$|go\.mod$|hack/dev/verify-devenv\.sh$|hack/dev/tool-versions\.env$|Makefile|mk/)'; then
   echo "toolchain=true"
 else
   echo "toolchain=false"
@@ -45,16 +45,10 @@ else
   echo "docs=false"
 fi
 
-if changed_matches '^(internal/|cmd/|api/|config/|test/|website/generated/api-reference\.md|go\.(mod|sum)$|vendor/|Makefile|mk/|hack/(ci/|security/osv/|perfcheck/|dev/install-ast-grep\.sh|tools/|helm(chart|values)/|boilerplate\.go\.txt)|\.golangci\.yml|osv-scanner\.toml$)'; then
+if changed_matches '^(internal/|cmd/|api/|config/|test/|website/generated/api-reference\.md|go\.(mod|sum)$|vendor/|Makefile|mk/|hack/(ci/|security/osv/|perfcheck/|tools/|helm(chart|values)/|boilerplate\.go\.txt)|\.golangci\.yml|osv-scanner\.toml$)'; then
   echo "go_quality=true"
 else
   echo "go_quality=false"
-fi
-
-if changed_matches '^\.ast-grep/(sgconfig\.yml$|policy/architecture-boundaries\.yml$|rules/|tests/)'; then
-  echo "ast_grep=true"
-else
-  echo "ast_grep=false"
 fi
 
 if changed_matches '^(api/|config/crd/|hack/ci/route-paths\.sh$|hack/tools/(api_inventory|crd_compatibility)/|test/manifests/apicontract/|go\.(mod|sum)$|vendor/|Makefile$|mk/|\.github/(workflows/(ci|release|release-candidate)\.yml|actions/setup-repo-tools/))'; then

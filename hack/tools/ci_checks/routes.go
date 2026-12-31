@@ -52,7 +52,7 @@ var routeRules = map[string]routeRule{
 	}},
 	"toolchain": {patterns: []string{
 		`^(devenv\.(nix|yaml|lock)$|\.hugo-version$|go\.mod$|Makefile|mk/)`,
-		`^hack/dev/((install-ast-grep|verify-devenv)\.sh$|tool-versions\.env$)`,
+		`^hack/dev/(verify-devenv\.sh$|tool-versions\.env$)`,
 	}},
 	"docs": {patterns: []string{
 		`^(\.hugo-version$|website/|release-notes/|hack/docs/|\.github/actions/docs-build/)`,
@@ -61,10 +61,7 @@ var routeRules = map[string]routeRule{
 	"go_quality": {patterns: []string{
 		`^(internal/|cmd/|api/|config/|test/|website/generated/api-reference\.md)`,
 		`^(go\.(mod|sum)$|vendor/|Makefile|mk/|\.golangci\.yml|osv-scanner\.toml$)`,
-		`^hack/(ci/|security/osv/|perfcheck/|dev/install-ast-grep\.sh|tools/|helm(chart|values)/|boilerplate\.go\.txt)`,
-	}},
-	"ast_grep": {patterns: []string{
-		`^\.ast-grep/(sgconfig\.yml$|policy/architecture-boundaries\.yml$|rules/|tests/)`,
+		`^hack/(ci/|security/osv/|perfcheck/|tools/|helm(chart|values)/|boilerplate\.go\.txt)`,
 	}},
 	"api_contract": {patterns: []string{
 		`^(api/|config/crd/|test/manifests/apicontract/|go\.(mod|sum)$|vendor/|Makefile$|mk/)`,

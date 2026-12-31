@@ -316,21 +316,13 @@ func TestSharedExecutionChangesSelectEveryLaneFamily(t *testing.T) {
 
 func TestLintInputRouting(t *testing.T) {
 	t.Parallel()
-	ast := []string{"lint"}
 	quality := []string{"lint", "repository-checks"}
 	for _, test := range []struct {
 		path string
 		jobs []string
 	}{
-		{".ast-grep/sgconfig.yml", ast},
-		{".ast-grep/rules/reconcile-shape/no-sleep-in-reconcile-path.yml", ast},
-		{".ast-grep/rules/generated/architecture-boundary/no-adapter-imports-in-app-layer.yml", ast},
-		{".ast-grep/policy/architecture-boundaries.yml", ast},
-		{".ast-grep/tests/reconcile-shape/no-sleep-in-reconcile-path-test.yml", ast},
-		{".ast-grep/tests/__snapshots__/no-sleep-in-reconcile-path-snapshot.yml", ast},
 		{".github/actionlint.yaml", []string{"workflow-lint"}},
 		{".golangci.yml", quality},
-		{".ast-grep/policy/README.md", nil},
 	} {
 		t.Run(test.path, func(t *testing.T) {
 			t.Parallel()
@@ -377,7 +369,7 @@ func TestMixedLintInputRouting(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	mixed, err := runRouting(t, "normal", path, "", eventPullRequest, ".ast-grep/sgconfig.yml", ".github/actionlint.yaml")
+	mixed, err := runRouting(t, "normal", path, "", eventPullRequest, ".golangci.yml", ".github/actionlint.yaml")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -387,6 +379,7 @@ func TestMixedLintInputRouting(t *testing.T) {
 			t.Fatal(err)
 		}
 		want.Checks["lint"] = true
+		want.Checks["repository-checks"] = true
 		want.Checks["workflow-lint"] = true
 		got, err := buildPlan(eventPullRequest, "refs/pull/1/merge", "owner/repo", "sha", prEvent(head), mixed)
 		if err != nil {
