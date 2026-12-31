@@ -377,7 +377,7 @@ every automatic scenario if it cannot determine the users, for example after a d
 setup. Changes confined to the suite manifest, the generated catalog, Markdown files, or the Go tests of a helper
 package add no scenarios.
 
-CI also follows paths under `test/` that E2E code names, such as the Gateway API CRDs. The CSI hostpath manifests
+CI also follows paths under `test/` that E2E code names, such as the CSI hostpath manifests. Those manifests
 add the scenarios of every lane with `installCSIHostPath`. If E2E code starts to use a fixture in another
 directory, add its path to `hack/ci/e2e-fixture-paths.txt`. If automatic scenarios use a changed fixture that no
 path rule covers, planning fails, even if another change or a label selects E2E. This also applies to a file under

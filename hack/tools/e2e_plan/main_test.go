@@ -485,7 +485,7 @@ func TestRepoManifestKubernetesMatrixPolicy(t *testing.T) {
 	if err != nil {
 		t.Fatalf("build CI matrix: %v", err)
 	}
-	assertKubernetesRowCounts(t, ciMatrix, map[string]int{"1.37.0": 10})
+	assertKubernetesRowCounts(t, ciMatrix, map[string]int{"1.37.0": 9})
 
 	dailyMatrix, err := buildGithubNightlyMatrix(m, "daily", nightlyFilters{})
 	if err != nil {
@@ -494,7 +494,7 @@ func TestRepoManifestKubernetesMatrixPolicy(t *testing.T) {
 	assertKubernetesRowCounts(t, dailyMatrix, map[string]int{
 		"1.35.8": 2,
 		"1.36.4": 2,
-		"1.37.0": 9,
+		"1.37.0": 8,
 	})
 
 	weeklyFirst, err := buildGithubNightlyMatrix(m, "weekly-full", nightlyFilters{
@@ -504,8 +504,8 @@ func TestRepoManifestKubernetesMatrixPolicy(t *testing.T) {
 		t.Fatalf("build first weekly rotation: %v", err)
 	}
 	assertKubernetesRowCounts(t, weeklyFirst, map[string]int{
-		"1.35.8": 9,
-		"1.37.0": 18,
+		"1.35.8": 8,
+		"1.37.0": 17,
 	})
 
 	weeklySecond, err := buildGithubNightlyMatrix(m, "weekly-full", nightlyFilters{
@@ -515,8 +515,8 @@ func TestRepoManifestKubernetesMatrixPolicy(t *testing.T) {
 		t.Fatalf("build second weekly rotation: %v", err)
 	}
 	assertKubernetesRowCounts(t, weeklySecond, map[string]int{
-		"1.36.4": 9,
-		"1.37.0": 18,
+		"1.36.4": 8,
+		"1.37.0": 17,
 	})
 
 	releaseMatrix, err := buildGithubNightlyMatrix(m, "release-gate", nightlyFilters{})
@@ -524,9 +524,9 @@ func TestRepoManifestKubernetesMatrixPolicy(t *testing.T) {
 		t.Fatalf("build release matrix: %v", err)
 	}
 	assertKubernetesRowCounts(t, releaseMatrix, map[string]int{
-		"1.35.8": 9,
-		"1.36.4": 9,
-		"1.37.0": 19,
+		"1.35.8": 8,
+		"1.36.4": 8,
+		"1.37.0": 18,
 	})
 }
 

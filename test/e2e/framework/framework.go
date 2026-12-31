@@ -9,7 +9,6 @@ import (
 	"encoding/hex"
 	"fmt"
 	"os"
-	"os/exec"
 	"strings"
 	"time"
 
@@ -24,10 +23,8 @@ import (
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	ctrlconfig "sigs.k8s.io/controller-runtime/pkg/client/config"
-	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
-	"github.com/kubebao/openbao-operator/test/utils"
 )
 
 const (
@@ -185,9 +182,6 @@ func NewSetup(ctx context.Context, baseName string, operatorNamespace string) (*
 	if err := openbaov1alpha1.AddToScheme(scheme); err != nil {
 		return nil, fmt.Errorf("failed to add openbao scheme: %w", err)
 	}
-	if err := gatewayv1.Install(scheme); err != nil {
-		return nil, fmt.Errorf("failed to add gateway scheme: %w", err)
-	}
 
 	c, err := client.New(cfg, client.Options{Scheme: scheme})
 	if err != nil {
@@ -195,52 +189,6 @@ func NewSetup(ctx context.Context, baseName string, operatorNamespace string) (*
 	}
 
 	return New(ctx, c, baseName, operatorNamespace)
-}
-
-// RequireGatewayAPI ensures Gateway API CRDs are installed.
-// It returns a cleanup function that should be called in AfterAll.
-func (f *Framework) RequireGatewayAPI() (func(), error) {
-	if err := f.InstallGatewayAPI(); err != nil {
-		return nil, err
-	}
-	return func() {
-		_ = f.UninstallGatewayAPI()
-	}, nil
-}
-
-// InstallGatewayAPI installs the Gateway API CRDs.
-func (f *Framework) InstallGatewayAPI() error {
-	// Re-using the logic from utils, but making it a method of Framework for convenience
-	manifestPath := "test/manifests/gateway-api/v1.5.1/crds"
-	// In a real framework, we might want to check env vars or default paths here
-	// For now, we assume the test/manifests path is correct relative to where tests run
-
-	// Use server-side apply
-	cmd := exec.Command("kubectl", "apply", "--server-side", "--field-manager=openbao-e2e", "-f", manifestPath)
-	if _, err := utils.Run(cmd); err != nil {
-		return fmt.Errorf("failed to install Gateway API CRDs: %w", err)
-	}
-
-	// Wait for established
-	cmd = exec.Command("kubectl", "wait", "--for", "condition=Established",
-		"crd/gateways.gateway.networking.k8s.io",
-		"crd/httproutes.gateway.networking.k8s.io",
-		"crd/tlsroutes.gateway.networking.k8s.io",
-		"--timeout", "5m")
-	if _, err := utils.Run(cmd); err != nil {
-		return fmt.Errorf("failed to wait for Gateway API CRDs: %w", err)
-	}
-	return nil
-}
-
-// UninstallGatewayAPI removes the Gateway API CRDs.
-func (f *Framework) UninstallGatewayAPI() error {
-	manifestPath := "test/manifests/gateway-api/v1.5.1/crds"
-	cmd := exec.Command("kubectl", "delete", "-f", manifestPath, "--ignore-not-found")
-	if _, err := utils.Run(cmd); err != nil {
-		return fmt.Errorf("failed to uninstall Gateway API CRDs: %w", err)
-	}
-	return nil
 }
 
 // WaitForPhase waits for the cluster to reach the specified phase.

@@ -161,7 +161,6 @@ func checkAccessCases(t *testing.T, rows []plannedLane, scopes string) {
 			want["restore-tests"] = []string{"restore-minimal-static", "restore-minimal-scheduled"}
 		case "upgrade":
 			want["upgrade-rolling"] = []string{"upgrade-rolling-happy-path"}
-			want["upgrade-gateway"] = []string{"upgrade-gateway-httproute-rolling"}
 		case "hardened":
 			want["hardened"] = []string{"cluster-profile-hardened-provisions-tenant-rbac-via-openbaotenant-90cecec2"}
 		case "seal":

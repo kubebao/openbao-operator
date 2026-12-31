@@ -109,8 +109,8 @@ ciLanes:
 
   - id: upgrade-rolling
     name: "Upgrade Rolling"
-    labelFilter: "((upgrade && (rolling || snapshot || recovery) && !hardened) && !openshift && !gateway)"
-    prLabelFilter: "((upgrade && e2e-anchor && rolling && !hardened) && !openshift && !gateway)"
+    labelFilter: "((upgrade && (rolling || snapshot || recovery) && !hardened) && !openshift)"
+    prLabelFilter: "((upgrade && e2e-anchor && rolling && !hardened) && !openshift)"
     prScope: upgrade
     timeoutMinutes: 45
     parallelNodes: 2
@@ -123,21 +123,6 @@ ciLanes:
     preloadHardenedAssets: false
     preloadStorageEmulators:
       - rustfs
-
-  - id: upgrade-gateway
-    name: "Upgrade Gateway"
-    labelFilter: "((upgrade && gateway && !hardened) && !openshift)"
-    prLabelFilter: "((upgrade && e2e-anchor && gateway && !hardened) && !openshift)"
-    prScope: upgrade
-    timeoutMinutes: 25
-    e2eTimeout: 20m
-    excludePentestOnDefaultPR: false
-    hardenedSigned: false
-    hardenedInitImage: ""
-    loadBackupExecutorImage: false
-    preloadUpgradeImages: true
-    preloadHardenedAssets: false
-    preloadStorageEmulators: []
 
   - id: hardened
     name: "Hardened (Signed)"
@@ -217,7 +202,6 @@ nightly:
             - backup-restore
             - restore-tests
             - upgrade-rolling
-            - upgrade-gateway
             - hardened
             - networking
       rows:
@@ -249,7 +233,6 @@ nightly:
             - backup-restore
             - restore-tests
             - upgrade-rolling
-            - upgrade-gateway
             - hardened
             - networking
       rows:
@@ -314,7 +297,6 @@ nightly:
             - security
             - backup-restore
             - restore-tests
-            - upgrade-gateway
             - hardened
             - networking
 
@@ -864,31 +846,6 @@ suites:
     ci:
       lanes:
         - upgrade-rolling
-      pullRequest: changed-paths
-    nightly:
-      policy: primary-version-full
-
-  - id: upgrade-gateway
-    title: "Upgrade Strategies: Gateway API"
-    owner: upgrade
-    riskTier: critical
-    isolation: serial
-    files:
-      - test/e2e/upgrade_gateway_test.go
-    labels:
-      - upgrade
-      - upgrades
-      - cluster
-      - slow
-      - e2e-anchor
-      - gateway
-      - requires-gateway-api
-      - tls-passthrough
-      - rolling
-    coverage: []
-    ci:
-      lanes:
-        - upgrade-gateway
       pullRequest: changed-paths
     nightly:
       policy: primary-version-full

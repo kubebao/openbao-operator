@@ -79,9 +79,6 @@ var (
 	skipCertManagerInstall = os.Getenv("CERT_MANAGER_INSTALL_SKIP") == e2eStringTrue
 	// suiteBootstrapState stores shared bootstrap and cleanup state on every worker.
 	suiteBootstrapState *suiteBootstrap
-	// Note: Gateway API CRDs are NOT installed by default in BeforeSuite.
-	// Individual tests that require Gateway API should use InstallGatewayAPI() and UninstallGatewayAPI()
-	// helper functions to manage Gateway API CRDs on a per-test basis.
 
 	// projectImage is the name of the image which will be build and loaded
 	// with the code source changes to be tested.
@@ -922,9 +919,6 @@ func cleanupSharedResources() {
 			})
 		})
 	}
-
-	// Gateway API CRDs are managed per-test, not in AfterSuite.
-	// Individual tests that install Gateway API should clean up using UninstallGatewayAPI.
 }
 
 func cleanupOpenBaoCustomResources(ctx context.Context) error {

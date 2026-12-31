@@ -32,8 +32,7 @@ select the upgrade lanes without a PR label. The `upgrade-bluegreen-core` lane r
 on upgrade PRs. It checks that changing strategy preserves the active StatefulSet and the promoted Pods.
 
 The `upgrade-rolling` and `upgrade-bluegreen-core` lanes use two Ginkgo workers. Each ordered scenario owns its tenant
-namespace and, where it takes snapshots, its own RustFS namespace. Gateway API scenarios use a separate serial
-suite because they install shared CRDs and GatewayClasses.
+namespace and, where it takes snapshots, its own RustFS namespace.
 
 ## Controller JWT
 

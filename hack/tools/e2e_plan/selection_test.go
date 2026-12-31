@@ -36,7 +36,7 @@ func TestCISelectionUsesRecordedRouting(t *testing.T) {
 	if output, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("build CI planner: %v\n%s", err, output)
 	}
-	upgrades := []string{rollingLaneID, "upgrade-gateway"}
+	upgrades := []string{rollingLaneID}
 	ordinary := []string{"core", "security"}
 	all := slices.Concat([]string{"core", "controller-jwt", "security", "backup-restore", "restore-tests"},
 		upgrades, []string{"hardened", "hsm", "networking"})
@@ -454,7 +454,7 @@ func TestScenarioOwnershipRejectsDrift(t *testing.T) {
 			for i := range m.CILanes {
 				if m.CILanes[i].ID == rollingLaneID {
 					m.CILanes[i].LabelFilter = strings.ReplaceAll(
-						m.CILanes[i].LabelFilter, " && !gateway", "",
+						m.CILanes[i].LabelFilter, " && !hardened", "",
 					)
 				}
 			}

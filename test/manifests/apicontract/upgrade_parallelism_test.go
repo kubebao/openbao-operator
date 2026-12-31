@@ -13,7 +13,7 @@ import (
 )
 
 // A manifest classification alone does not make Ginkgo serialize shared
-// controller mutations or Gateway API installation. Check the runtime decorators.
+// controller mutations. Check the runtime decorators.
 func TestUpgradeParallelismPreservesSerialMutators(t *testing.T) {
 	root := repositoryRoot(t)
 	data, err := os.ReadFile(filepath.Join(root, "test/e2e/suites.yaml"))
@@ -43,7 +43,7 @@ func TestUpgradeParallelismPreservesSerialMutators(t *testing.T) {
 		}
 		require.True(t, found, id)
 	}
-	for _, id := range []string{"upgrade-gateway"} {
+	for _, id := range []string{"manager-resilience"} {
 		found := false
 		for _, suite := range manifest.Suites {
 			if suite.ID != id {

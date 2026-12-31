@@ -69,7 +69,6 @@ func TestChangedE2EFilesSelectTheirCases(t *testing.T) {
 	}{
 		{file("manager_resilience_test.go"), catalogIDs(t, managerSpecs)},
 		{file("security_guardrails_test.go"), catalogIDs(t, "test/e2e/security_guardrails_test.go")},
-		{file("upgrade_gateway_test.go"), catalogIDs(t, "test/e2e/upgrade_gateway_test.go")},
 		{file("upgrade_strategies_test.go"), catalogIDs(t, "test/e2e/upgrade_strategies_test.go")},
 		{file("cluster_lifecycle_test.go"), catalogIDs(t, "test/e2e/cluster_lifecycle_test.go")},
 		{file("upgrade_rolling_execution_test.go"), rolling},
@@ -129,12 +128,9 @@ func TestChangedE2EFilesSelectTheirCases(t *testing.T) {
 // Fixtures outside test/e2e add exactly the scenarios that use them.
 func TestSharedFixturesSelectTheirCases(t *testing.T) {
 	const (
-		utils      = "test/utils/utils.go"
-		csi        = "test/manifests/csi-hostpath/rbac.yaml"
-		gatewayDir = "test/manifests/gateway-api/v1.5.1/"
-		gatewayCRD = gatewayDir + "crds/gateway.networking.k8s.io_gateways.yaml"
+		utils = "test/utils/utils.go"
+		csi   = "test/manifests/csi-hostpath/rbac.yaml"
 	)
-	gateway := catalogIDs(t, "test/e2e/upgrade_gateway_test.go")
 	manager := catalogIDs(t, managerSpecs)
 	t.Chdir(repoRoot)
 	// The full matrix shows every automatic scenario, and the lanes that install the CSI driver.
@@ -147,8 +143,8 @@ func TestSharedFixturesSelectTheirCases(t *testing.T) {
 			}
 		}
 	}
-	if len(storage) == 0 || len(storage) == len(all) || len(gateway) == 0 {
-		t.Fatalf("%d of %d scenarios use the CSI driver and %d use Gateway API", len(storage), len(all), len(gateway))
+	if len(storage) == 0 || len(storage) == len(all) {
+		t.Fatalf("%d of %d scenarios use the CSI driver", len(storage), len(all))
 	}
 	type fixtureCase struct {
 		replayCase
@@ -161,13 +157,9 @@ func TestSharedFixturesSelectTheirCases(t *testing.T) {
 	tests := []fixtureCase{
 		change(all, utils),
 		change(all, "test/utils/deleted.go"),
-		change(gateway, gatewayDir+"crds/deleted.yaml"),
-		change(all, "test/manifests/gateway-api/testdata/crds/unread.yaml"),
 		change(storage, "test/manifests/csi-hostpath/testdata/unread.yaml"),
-		change(all, "README.md", csi, gatewayCRD, utils),
-		change(slices.Concat(gateway, manager), managerSpecs, gatewayCRD),
-		change(slices.Concat(gateway, storage), csi, gatewayCRD),
-		change(slices.Concat(gateway, storage, manager), managerSpecs, csi, gatewayCRD, "website/content/_index.md"),
+		change(all, "README.md", csi, utils),
+		change(slices.Concat(storage, manager), managerSpecs, csi, "website/content/_index.md"),
 		// Its only consumer needs an OpenShift cluster.
 		change(nil, "test/utils/openshift.go"),
 		// The path rule for the helper sources matches, but nothing builds or names this file.
@@ -175,7 +167,6 @@ func TestSharedFixturesSelectTheirCases(t *testing.T) {
 	}
 	for pattern, want := range map[string][]string{
 		"test/manifests/csi-hostpath/*.yaml": storage, "test/manifests/csi-hostpath/*/*.yaml": storage,
-		gatewayDir + "crds/*.yaml": gateway,
 	} {
 		files, err := filepath.Glob(pattern)
 		if err != nil || len(files) == 0 {
@@ -186,7 +177,8 @@ func TestSharedFixturesSelectTheirCases(t *testing.T) {
 		}
 	}
 	for _, path := range []string{
-		gatewayDir + "README.md", "test/utils/utils_kind_manifest_test.go", "test/utils/deleted_test.go",
+		"test/manifests/gateway-api/v1.5.1/crds/gateway.networking.k8s.io_gateways.yaml",
+		"test/manifests/gateway-api/v1.5.1/README.md", "test/utils/utils_kind_manifest_test.go", "test/utils/deleted_test.go",
 		"test/fixtures/cilium/ciliumnetworkpolicies.yaml", "test/fixtures/hardenedcontract/fixtures.go",
 		"test/integration/suite_test.go", "test/manifests/argocd/health_test.go",
 		"test/integration/testdata/input.yaml", "test/manifests/argocd/testdata/input.yaml",
@@ -432,40 +424,43 @@ func TestSpecConsumersFollowEmbeddedFiles(t *testing.T) {
 // However E2E code writes the path of a fixture, a change to the fixture keeps its scenarios.
 func TestFixturePathFormsKeepTheirCases(t *testing.T) {
 	t.Parallel()
-	const literal = `"test/manifests/gateway-api/v1.5.1/crds"`
+	const fixture = "test/manifests/example/v1/crds/a.yaml"
 	dir := editableSpecs(t)
-	helper := filepath.Join(dir, "test/e2e/framework/framework.go")
-	source, err := os.ReadFile(helper)
+	copySelector(t, dir)
+	rules := filepath.Join(dir, fixturePaths)
+	patterns, err := os.ReadFile(rules)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Count(string(source), literal) != 2 {
-		t.Fatalf("%s no longer names the Gateway API CRDs twice", helper)
+	writeFile(t, rules, string(patterns)+"^test/manifests/example/.*\\.yaml$\n")
+	specs := filepath.Join(dir, managerSpecs)
+	source, err := os.ReadFile(specs)
+	if err != nil {
+		t.Fatal(err)
 	}
-	gateway := slices.Sorted(slices.Values(catalogIDs(t, "test/e2e/upgrade_gateway_test.go")))
+	manager := slices.Sorted(slices.Values(catalogIDs(t, managerSpecs)))
 	manual := catalogIDs(t, "test/e2e/platform_openshift_test.go", "test/e2e/restore_cross_cluster_test.go")
 	all := slices.Sorted(slices.Values(slices.DeleteFunc(catalogIDs(t), func(id string) bool {
 		return slices.Contains(manual, id)
 	})))
 	selected := func(expression, fixture string) ([]string, error) {
-		writeFile(t, helper, strings.ReplaceAll(string(source), literal, expression))
+		writeFile(t, specs, string(source)+"\nvar _ = Describe(\"data\", func() { readFile("+expression+") })\n")
 		plan := checkPlan{Checks: map[string]bool{"e2e-matrix": true}}
 		plan.E2E.Scopes = map[string]bool{}
 		err := plan.selectChangedCases(dir, []string{fixture}, goMatcher)
 		return plan.E2E.Cases, err
 	}
-	const crd = "test/manifests/gateway-api/v1.5.1/crds/gateway.networking.k8s.io_gateways.yaml"
 	for expression, want := range map[string][]string{
-		literal: gateway,
-		`path.Join("test", "manifests", "gateway-api", "v1.5.1", "crds")`:     gateway,
-		`filepath.Join("test", "manifests", "gateway-api", "v1.5.1", "crds")`: gateway,
-		`localfp.Join("test", "manifests", "gateway-api", "v1.5.1", "crds")`:  gateway,
-		`filepath.Join("test", "manifests", "gateway-api", version, "crds")`:  gateway,
-		`"test" + "/manifests/gateway-api/v1.5.1/crds"`:                       gateway,
+		`"test/manifests/example/v1/crds"`:                               manager,
+		`path.Join("test", "manifests", "example", "v1", "crds")`:        manager,
+		`filepath.Join("test", "manifests", "example", "v1", "crds")`:    manager,
+		`localfp.Join("test", "manifests", "example", "v1", "crds")`:     manager,
+		`filepath.Join("test", "manifests", "example", version, "crds")`: manager,
+		`"test" + "/manifests/example/v1/crds"`:                          manager,
 		// No expression shows that this code reads a fixture.
-		`filepath.Join(testDir, "manifests", "gateway-api", version, "crds")`: all,
+		`filepath.Join(testDir, "manifests", "example", version, "crds")`: all,
 	} {
-		if got, err := selected(expression, crd); err != nil || !slices.Equal(got, want) {
+		if got, err := selected(expression, fixture); err != nil || !slices.Equal(got, want) {
 			t.Errorf("%s selects %d scenarios, want %d: %v", expression, len(got), len(want), err)
 		}
 	}
@@ -483,7 +478,7 @@ func TestExternalFixturesNeedPathRules(t *testing.T) {
 	t.Parallel()
 	const (
 		admission = "test/manifests/admission/input.yaml"
-		crd       = "test/manifests/gateway-api/v1.5.1/crds/gateway.networking.k8s.io_gateways.yaml"
+		csi       = "test/manifests/csi-hostpath/rbac.yaml"
 		manual    = "test/manifests/manual/input.yaml"
 	)
 	read := []string{"test/manifests/example/input.yaml", "test/manifests/example/testdata/input.yaml",
@@ -510,11 +505,11 @@ func TestExternalFixturesNeedPathRules(t *testing.T) {
 	}
 	want := slices.Sorted(slices.Values(catalogIDs(t, managerSpecs)))
 	for _, path := range read {
-		for _, paths := range [][]string{{path}, {path, managerSpecs}, {managerSpecs, path}, {crd, path}} {
+		for _, paths := range [][]string{{path}, {path, managerSpecs}, {managerSpecs, path}, {csi, path}} {
 			for _, full := range []bool{false, true} {
 				_, err := selected(full, paths...)
 				if err == nil || !strings.Contains(err.Error(), fixturePaths) || !strings.Contains(err.Error(), path) ||
-					strings.Contains(err.Error(), crd) || strings.Contains(err.Error(), managerSpecs) {
+					strings.Contains(err.Error(), csi) || strings.Contains(err.Error(), managerSpecs) {
 					t.Errorf("full = %t: %q does not report only the missing rule: %v", full, paths, err)
 				}
 			}

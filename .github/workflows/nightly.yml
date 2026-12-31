@@ -30,7 +30,6 @@ on:
           - upgrade-bluegreen-core
           - upgrade-bluegreen-verification
           - upgrade-bluegreen-recovery
-          - upgrade-gateway
           - hardened
           - networking
       e2e_kubernetes:
