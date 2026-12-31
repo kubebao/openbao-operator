@@ -6,7 +6,6 @@ package e2e
 import (
 	"context"
 	"fmt"
-	"maps"
 	"os/exec"
 	"strconv"
 	"time"
@@ -16,11 +15,9 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
-	networkingv1 "k8s.io/api/networking/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
-	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	ctrlconfig "sigs.k8s.io/controller-runtime/pkg/client/config"
@@ -44,24 +41,6 @@ const (
 	e2eAdminPolicyName         = "e2e-admin"
 	e2eAdminRoleName           = "e2e-admin"
 )
-
-// A failed Pod can be retried by the same Job. Wait for Kubernetes to
-// finish the Job before attributing an outcome to that attempt.
-func jobFinished(job *batchv1.Job, want batchv1.JobConditionType) bool {
-	if job == nil || job.Status.Active != 0 || (job.Status.Terminating != nil && *job.Status.Terminating != 0) {
-		return false
-	}
-	for _, cond := range job.Status.Conditions {
-		if cond.Type == want && cond.Status == corev1.ConditionTrue {
-			return true
-		}
-	}
-	return false
-}
-
-func jobFailed(job *batchv1.Job) bool { return jobFinished(job, batchv1.JobFailed) }
-
-func jobSucceeded(job *batchv1.Job) bool { return jobFinished(job, batchv1.JobComplete) }
 
 func ptrTo[T any](v T) *T {
 	return &v
@@ -126,19 +105,6 @@ func dumpRollingUpgradeDiagnostics(ctx context.Context, admin client.Client, nam
 		dumpKubectlOutput("get", "pods", "-n", namespace, "-l", fmt.Sprintf("job-name=%s", job.Name), "-o", "wide")
 		dumpKubectlOutput("logs", fmt.Sprintf("job/%s", job.Name), "-n", namespace, "--all-containers=true")
 	}
-}
-
-func rollingPreUpgradeBackupJobName(clusterName string, generation int64) string {
-	return fmt.Sprintf("pre-upgrade-backup-%s-gen%d", clusterName, generation)
-}
-
-func policyWriteCommand(policyName, policy string) string {
-	return fmt.Sprintf(`
-cat <<'EOF' >/tmp/policy.hcl
-%s
-EOF
-bao policy write %s /tmp/policy.hcl
-`, policy, policyName)
 }
 
 func newStaleRollingStepDownJob(cluster *openbaov1alpha1.OpenBaoCluster, podName, image string) *batchv1.Job {
@@ -846,98 +812,8 @@ var _ = Describe("Upgrade Strategies", Label("upgrade", "upgrades", "cluster", "
 			}
 			Expect(admin.Create(ctx, recoveryCluster)).To(Succeed())
 
-			snapshotNetworkPolicy := &networkingv1.NetworkPolicy{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      fmt.Sprintf("%s-snapshot-network-policy", recoveryCluster.Name),
-					Namespace: tenantNamespace,
-				},
-				Spec: networkingv1.NetworkPolicySpec{
-					PodSelector: metav1.LabelSelector{
-						MatchLabels: map[string]string{
-							constants.LabelOpenBaoCluster: recoveryCluster.Name,
-						},
-						MatchExpressions: []metav1.LabelSelectorRequirement{
-							{
-								Key:      constants.LabelOpenBaoComponent,
-								Operator: metav1.LabelSelectorOpIn,
-								Values:   []string{"backup"},
-							},
-						},
-					},
-					PolicyTypes: []networkingv1.PolicyType{networkingv1.PolicyTypeEgress},
-					Egress: []networkingv1.NetworkPolicyEgressRule{
-						{
-							To: []networkingv1.NetworkPolicyPeer{
-								{
-									NamespaceSelector: &metav1.LabelSelector{
-										MatchLabels: map[string]string{
-											"kubernetes.io/metadata.name": "kube-system",
-										},
-									},
-								},
-							},
-							Ports: []networkingv1.NetworkPolicyPort{
-								{
-									Protocol: func() *corev1.Protocol {
-										p := corev1.ProtocolUDP
-										return &p
-									}(),
-									Port: func() *intstr.IntOrString {
-										p := intstr.FromInt(53)
-										return &p
-									}(),
-								},
-							},
-						},
-						{
-							To: []networkingv1.NetworkPolicyPeer{
-								{
-									NamespaceSelector: &metav1.LabelSelector{
-										MatchLabels: map[string]string{
-											"kubernetes.io/metadata.name": storage.Name,
-										},
-									},
-								},
-							},
-							Ports: []networkingv1.NetworkPolicyPort{
-								{
-									Protocol: func() *corev1.Protocol {
-										p := corev1.ProtocolTCP
-										return &p
-									}(),
-									Port: func() *intstr.IntOrString {
-										p := intstr.FromInt(9000)
-										return &p
-									}(),
-								},
-							},
-						},
-						{
-							To: []networkingv1.NetworkPolicyPeer{
-								{
-									PodSelector: &metav1.LabelSelector{
-										MatchLabels: map[string]string{
-											constants.LabelOpenBaoCluster: recoveryCluster.Name,
-										},
-									},
-								},
-							},
-							Ports: []networkingv1.NetworkPolicyPort{
-								{
-									Protocol: func() *corev1.Protocol {
-										p := corev1.ProtocolTCP
-										return &p
-									}(),
-									Port: func() *intstr.IntOrString {
-										p := intstr.FromInt(8200)
-										return &p
-									}(),
-								},
-							},
-						},
-					},
-				},
-			}
+			snapshotNetworkPolicy := newBackupNetworkPolicy(tenantNamespace, recoveryCluster.Name, storage.Name, 9000, "backup")
+			snapshotNetworkPolicy.Name = recoveryCluster.Name + "-snapshot-network-policy"
 			Expect(admin.Create(ctx, snapshotNetworkPolicy)).To(Succeed())
 
 			Eventually(func(g Gomega) {
@@ -966,164 +842,25 @@ var _ = Describe("Upgrade Strategies", Label("upgrade", "upgrades", "cluster", "
 		It("retries a failed rolling pre-upgrade snapshot before starting rollout", Label(
 			"case:upgrade-strategies-retries-a-failed-rolling-pre-upgrade-fade7ad8",
 		), func() {
-			clusterKey := client.ObjectKeyFromObject(recoveryCluster)
-			setTarget := func(version, image string) int64 {
-				GinkgoHelper()
-				var generation int64
-				Eventually(func(g Gomega) {
-					updated := &openbaov1alpha1.OpenBaoCluster{}
-					g.Expect(admin.Get(ctx, clusterKey, updated)).To(Succeed())
-					g.Expect(updated.UID).To(Equal(recoveryCluster.UID))
-					original := updated.DeepCopy()
-					updated.Spec.Version, updated.Spec.Image = version, image
-					g.Expect(admin.Patch(ctx, updated, client.MergeFromWithOptions(original, client.MergeFromWithOptimisticLock{}))).To(Succeed())
-					generation = updated.Generation
-				}, framework.DefaultWaitTimeout, framework.DefaultPollInterval).Should(Succeed())
-				return generation
-			}
-			voterUIDs := func(g Gomega) []types.UID {
-				ids := make([]types.UID, recoveryCluster.Spec.Replicas)
-				for i := range recoveryCluster.Spec.Replicas {
-					pod := &corev1.Pod{}
-					g.Expect(admin.Get(ctx, client.ObjectKey{Namespace: tenantNamespace, Name: fmt.Sprintf("%s-%d", recoveryCluster.Name, i)}, pod)).To(Succeed())
-					g.Expect(pod.DeletionTimestamp).To(BeNil())
-					ids[i] = pod.UID
-				}
-				return ids
-			}
+			recovery := beginSnapshotRecovery(ctx, admin, cfg, recoveryCluster, targetVersion, targetImage)
+
 			By("Checking that the snapshot Job retries its Pods before the rollout starts")
-			originalVoters := voterUIDs(Default)
-			serving := &appsv1.StatefulSet{}
-			Expect(admin.Get(ctx, clusterKey, serving)).To(Succeed())
-			configKey := client.ObjectKey{Namespace: tenantNamespace, Name: resourceidentity.ConfigMapName(recoveryCluster)}
-			config := &corev1.ConfigMap{}
-			Expect(admin.Get(ctx, configKey, config)).To(Succeed())
-			expectServing := func(g Gomega) {
-				sts := &appsv1.StatefulSet{}
-				g.Expect(admin.Get(ctx, clusterKey, sts)).To(Succeed())
-				g.Expect(sts.UID).To(Equal(serving.UID))
-				g.Expect(sts.Generation).To(Equal(serving.Generation), "a snapshot must succeed before the operator changes the partition or template")
-				mounted := &corev1.ConfigMap{}
-				g.Expect(admin.Get(ctx, configKey, mounted)).To(Succeed())
-				g.Expect(mounted.UID).To(Equal(config.UID))
-				g.Expect(maps.Equal(mounted.Data, config.Data)).To(BeTrue(), "the serving configuration must stay intact")
-				g.Expect(voterUIDs(g)).To(Equal(originalVoters))
-			}
-			generation := setTarget(targetVersion, targetImage)
-			failedKey := client.ObjectKey{Namespace: tenantNamespace, Name: rollingPreUpgradeBackupJobName(recoveryCluster.Name, generation)}
-			var failedJobUID types.UID
-			Eventually(func(g Gomega) {
-				job := &batchv1.Job{}
-				g.Expect(admin.Get(ctx, failedKey, job)).To(Succeed())
-				g.Expect(job.Spec.BackoffLimit).To(HaveValue(Equal(int32(upgrade.DefaultMaxPreUpgradeBackupRetries))))
-				g.Expect(job.Status.Failed).To(BeNumerically(">", 0))
-				g.Expect(jobFailed(job)).To(BeFalse())
-				pending := &openbaov1alpha1.OpenBaoCluster{}
-				g.Expect(admin.Get(ctx, clusterKey, pending)).To(Succeed())
-				g.Expect(pending.Generation).To(Equal(generation))
-				g.Expect(pending.Status.Upgrade).To(BeNil())
-				accepted := pending.Status.RollingPreparation()
-				g.Expect(accepted).NotTo(BeNil())
-				g.Expect(accepted.SnapshotJob).To(Equal(job.Name))
-				g.Expect(accepted.SnapshotUID).To(Equal(string(job.UID)))
-				g.Expect(accepted.SnapshotComplete).To(BeFalse())
-				g.Expect(pending.Status.OperationLock).NotTo(BeNil())
-				g.Expect(pending.Status.OperationLock.Operation).To(Equal(openbaov1alpha1.ClusterOperationUpgrade))
-				expectServing(g)
-				failedJobUID = job.UID
-			}, framework.DefaultLongWaitTimeout, framework.DefaultPollInterval).Should(Succeed())
+			recovery.requestSnapshot()
 
 			By("Waiting for a terminal failure without replacing any voter or the Job")
-			expectBlocked := func(g Gomega) {
-				job := &batchv1.Job{}
-				g.Expect(admin.Get(ctx, failedKey, job)).To(Succeed())
-				g.Expect(job.UID).To(Equal(failedJobUID))
-				g.Expect(jobFailed(job)).To(BeTrue())
-				g.Expect(job.Spec.TTLSecondsAfterFinished).To(BeNil())
-				updated := &openbaov1alpha1.OpenBaoCluster{}
-				g.Expect(admin.Get(ctx, clusterKey, updated)).To(Succeed())
-				g.Expect(updated.Generation).To(Equal(generation))
-				g.Expect(updated.Status.Upgrade).To(BeNil())
-				g.Expect(updated.Status.CurrentVersion).To(Equal(initialVersion))
-				expectServing(g)
-			}
-			Eventually(expectBlocked, framework.DefaultLongWaitTimeout, framework.DefaultPollInterval).Should(Succeed())
+			recovery.awaitSnapshotFailure()
 
 			By("Repairing the backup policy in OpenBao without changing the cluster generation")
-			bypassLabels := map[string]string{
-				constants.LabelOpenBaoCluster:   recoveryCluster.Name,
-				constants.LabelOpenBaoComponent: "backup",
-			}
-			Eventually(func(g Gomega) {
-				baoAddr, err := e2ehelpers.ResolveActiveOpenBaoAddress(ctx, admin, tenantNamespace, recoveryCluster.Name)
-				g.Expect(err).NotTo(HaveOccurred())
-				_, err = e2ehelpers.RunCommandViaJWT(
-					ctx,
-					cfg,
-					admin,
-					tenantNamespace,
-					initialImage,
-					baoAddr,
-					"default",
-					e2eAdminRoleName,
-					bypassLabels,
-					policyWriteCommand("openbao-operator-backup", `path "sys/storage/raft/snapshot" { capabilities = ["read"] }`),
-				)
-				g.Expect(err).NotTo(HaveOccurred())
-			}, framework.DefaultWaitTimeout, framework.DefaultPollInterval).Should(Succeed())
-
-			Eventually(expectBlocked, framework.DefaultWaitTimeout, framework.DefaultPollInterval).Should(Succeed())
+			recovery.repairBackupPolicy()
 
 			By("Withdrawing the request and waiting for cleanup of the failed snapshot")
-			withdrawn := setTarget(initialVersion, initialImage)
-			Expect(withdrawn).To(BeNumerically(">", generation))
-			Eventually(func(g Gomega) {
-				updated := &openbaov1alpha1.OpenBaoCluster{}
-				g.Expect(admin.Get(ctx, clusterKey, updated)).To(Succeed())
-				g.Expect(updated.Status.ObservedGeneration).To(Equal(withdrawn))
-				g.Expect(updated.Status.OperationLock).To(BeNil())
-				g.Expect(updated.Status.RollingPreparation()).To(BeNil())
-				g.Expect(updated.Status.CurrentVersion).To(Equal(initialVersion))
-				g.Expect(updated.Status.Upgrade).To(BeNil())
-				g.Expect(updated.Status.Phase).To(Equal(openbaov1alpha1.ClusterPhaseRunning))
-				job := &batchv1.Job{}
-				g.Expect(admin.Get(ctx, failedKey, job)).To(Succeed())
-				g.Expect(job.UID).To(Equal(failedJobUID))
-				g.Expect(job.Spec.TTLSecondsAfterFinished).NotTo(BeNil())
-				g.Expect(voterUIDs(g)).To(Equal(originalVoters))
-			}, framework.DefaultLongWaitTimeout, framework.DefaultPollInterval).Should(Succeed())
+			recovery.withdrawUpgrade()
 
 			By("Resubmitting the upgrade and checking the snapshot for the new generation")
-			retry := setTarget(targetVersion, targetImage)
-			Expect(retry).To(BeNumerically(">", withdrawn))
-			expectedJobName := rollingPreUpgradeBackupJobName(recoveryCluster.Name, retry)
-			var successfulJobUID types.UID
-			Eventually(func(g Gomega) {
-				job := &batchv1.Job{}
-				g.Expect(admin.Get(ctx, types.NamespacedName{Name: expectedJobName, Namespace: tenantNamespace}, job)).To(Succeed())
-				g.Expect(job.UID).NotTo(Equal(failedJobUID), "the new generation needs its own snapshot")
-				g.Expect(jobSucceeded(job)).To(BeTrue(), "the new snapshot Job must succeed")
-				g.Expect(job.Labels).To(HaveKeyWithValue(constants.LabelOpenBaoBackupType, constants.BackupTypePreUpgrade))
-				g.Expect(job.Annotations).NotTo(HaveKey("openbao.org/backup-key"))
-				successfulJobUID = job.UID
-			}, 20*time.Minute, framework.DefaultPollInterval).Should(Succeed())
-			Expect(successfulJobUID).NotTo(BeZero())
+			recovery.resubmitUpgrade()
 
 			By("Verifying the rolling upgrade proceeds only after the snapshot succeeds")
-			Eventually(func(g Gomega) {
-				updated := &openbaov1alpha1.OpenBaoCluster{}
-				g.Expect(admin.Get(ctx, types.NamespacedName{Name: recoveryCluster.Name, Namespace: tenantNamespace}, updated)).To(Succeed())
-				g.Expect(updated.Generation).To(Equal(retry))
-				g.Expect(updated.Status.OperationLock).To(BeNil())
-				g.Expect(updated.Status.CurrentVersion).To(Equal(targetVersion))
-				g.Expect(updated.Status.Upgrade).To(BeNil())
-				g.Expect(updated.Status.Phase).To(Equal(openbaov1alpha1.ClusterPhaseRunning))
-				degraded := meta.FindStatusCondition(updated.Status.Conditions, string(openbaov1alpha1.ConditionDegraded))
-				if degraded != nil {
-					g.Expect(degraded.Message).NotTo(ContainSubstring("without openbao.org/backup-key"),
-						"scheduled backup manager must ignore successful pre-upgrade snapshot Jobs")
-				}
-			}, 30*time.Minute, 10*time.Second).Should(Succeed())
+			recovery.awaitSuccessfulRollout()
 		})
 	})
 

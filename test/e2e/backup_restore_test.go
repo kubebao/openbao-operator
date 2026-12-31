@@ -194,40 +194,6 @@ func waitForBackupJobCreated(ctx context.Context, c client.Client, observation b
 	return job
 }
 
-func validateManagedLifecycleJobOwnerProof(
-	job *batchv1.Job,
-	owner *openbaov1alpha1.OpenBaoCluster,
-) error {
-	if job == nil || owner == nil || owner.UID == "" {
-		return fmt.Errorf("job and owner with UID are required")
-	}
-	if got := job.Annotations[constants.AnnotationOpenBaoOwnerUID]; got != string(owner.UID) {
-		return fmt.Errorf("job %s/%s owner UID annotation = %q, want %q", job.Namespace, job.Name, got, owner.UID)
-	}
-	controllerRef := metav1.GetControllerOfNoCopy(job)
-	if controllerRef == nil {
-		return fmt.Errorf("job %s/%s has no controller owner reference", job.Namespace, job.Name)
-	}
-	if controllerRef.APIVersion != openbaov1alpha1.GroupVersion.String() ||
-		controllerRef.Kind != "OpenBaoCluster" ||
-		controllerRef.Name != owner.Name ||
-		controllerRef.UID != owner.UID {
-		return fmt.Errorf(
-			"job %s/%s controller owner = %s %s/%s with UID %q, want OpenBaoCluster %s/%s with UID %q",
-			job.Namespace,
-			job.Name,
-			controllerRef.Kind,
-			owner.Namespace,
-			controllerRef.Name,
-			controllerRef.UID,
-			owner.Namespace,
-			owner.Name,
-			owner.UID,
-		)
-	}
-	return nil
-}
-
 func waitForSuccessfulBackupJob(ctx context.Context, c client.Client,
 	observation backupObservation, expected *batchv1.Job) *openbaov1alpha1.OpenBaoCluster {
 	var cluster *openbaov1alpha1.OpenBaoCluster

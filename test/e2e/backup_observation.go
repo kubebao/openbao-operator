@@ -63,6 +63,40 @@ func captureBackupObservation(ctx context.Context, c client.Client, cluster *api
 	return observation, nil
 }
 
+func validateManagedLifecycleJobOwnerProof(
+	job *batchv1.Job,
+	owner *api.OpenBaoCluster,
+) error {
+	if job == nil || owner == nil || owner.UID == "" {
+		return fmt.Errorf("job and owner with UID are required")
+	}
+	if got := job.Annotations[constants.AnnotationOpenBaoOwnerUID]; got != string(owner.UID) {
+		return fmt.Errorf("job %s/%s owner UID annotation = %q, want %q", job.Namespace, job.Name, got, owner.UID)
+	}
+	controllerRef := metav1.GetControllerOfNoCopy(job)
+	if controllerRef == nil {
+		return fmt.Errorf("job %s/%s has no controller owner reference", job.Namespace, job.Name)
+	}
+	if controllerRef.APIVersion != api.GroupVersion.String() ||
+		controllerRef.Kind != "OpenBaoCluster" ||
+		controllerRef.Name != owner.Name ||
+		controllerRef.UID != owner.UID {
+		return fmt.Errorf(
+			"job %s/%s controller owner = %s %s/%s with UID %q, want OpenBaoCluster %s/%s with UID %q",
+			job.Namespace,
+			job.Name,
+			controllerRef.Kind,
+			owner.Namespace,
+			controllerRef.Name,
+			controllerRef.UID,
+			owner.Namespace,
+			owner.Name,
+			owner.UID,
+		)
+	}
+	return nil
+}
+
 func (o backupObservation) newJob(jobs []batchv1.Job) (*batchv1.Job, error) {
 	var selected *batchv1.Job
 	for i := range jobs {
