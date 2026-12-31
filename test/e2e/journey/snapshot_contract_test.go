@@ -1,9 +1,11 @@
 package journey
 
 import (
+	"slices"
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
 	batch "k8s.io/api/batch/v1"
 	core "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -112,83 +114,95 @@ func withUnboundReservation(events []*api.OpenBaoCluster) []*api.OpenBaoCluster 
 }
 
 func TestSnapshotReceiptTransfer(t *testing.T) {
-	for _, name := range []string{"valid", "no cancellation", "reused public ID", "wrong cluster", "wrong pool", "unconfirmed", "wrong UID", "wrong transfer", "same-write transfer", "lost history", "replaced history", "temporary violation", "unrelated success", "missing result", "receipt gap", "replaced checkpoint", "lost earlier cancellation", "replaced earlier cancellation", "staged cleanup", "adopted existing Job"} {
-		t.Run(name, func(t *testing.T) {
+	type history struct {
+		first, retry                       []*api.OpenBaoCluster
+		bound, confirmed, published, final *api.OpenBaoCluster
+	}
+	for _, tc := range []struct {
+		name   string
+		accept bool
+		change func(*history)
+	}{
+		{"valid", true, nil},
+		{"no cancellation", false, func(h *history) { h.first = h.first[:2] }},
+		{"reused public ID", false, func(h *history) {
+			_, events := snapshotTrace(4, "A", "second")
+			h.retry = withUnboundReservation(events)
+		}},
+		{"wrong cluster", false, func(h *history) { h.confirmed.UID = "replacement-cluster" }},
+		{"wrong pool", false, func(h *history) {
+			for _, c := range h.retry[:2] {
+				c.Status.RollingPreparation().PoolUID = "foreign-pool"
+			}
+		}},
+		{"unconfirmed", false, func(h *history) { h.confirmed.Status.RollingPreparation().SnapshotComplete = false }},
+		{"wrong UID", false, func(h *history) {
+			h.bound.Status.RollingPreparation().SnapshotUID = "replacement"
+			h.confirmed.Status.RollingPreparation().SnapshotUID = "replacement"
+		}},
+		{"wrong transfer", false, func(h *history) { h.published.Status.Upgrade.PreUpgradeSnapshotJobName = "scheduled" }},
+		{"same-write transfer", false, func(h *history) {
+			h.confirmed.Status.Upgrade = h.published.Status.Upgrade.DeepCopy()
+			h.retry = slices.Delete(h.retry, 3, 4)
+		}},
+		{"lost history", false, func(h *history) {
+			later := h.final.DeepCopy()
+			later.Status.Operations = nil
+			h.retry = append(h.retry, later)
+		}},
+		{"replaced history", false, func(h *history) {
+			later := h.final.DeepCopy()
+			later.Status.Operations.Upgrade.Last.ExecutionID = "unrelated"
+			h.retry = append(h.retry, later)
+		}},
+		{"temporary violation", false, func(h *history) {
+			bad := h.published.DeepCopy()
+			bad.Status.Upgrade.PreUpgradeSnapshotJobName = "first"
+			h.retry = slices.Insert(h.retry, 3, bad)
+		}},
+		{"unrelated success", false, func(h *history) { h.final.Status.Operations.Upgrade.Last.ExecutionID = "foreign-attempt" }},
+		{"missing result", false, func(h *history) { h.retry = h.retry[:4] }},
+		{"receipt gap", false, func(h *history) {
+			gap := h.confirmed.DeepCopy()
+			gap.Status.SetRollingPreparation(nil)
+			h.retry = slices.Insert(h.retry, 3, gap)
+		}},
+		{"replaced checkpoint", false, func(h *history) {
+			swap := h.published.DeepCopy()
+			swap.Status.Upgrade.ExecutionID = "foreign-checkpoint"
+			h.retry = slices.Insert(h.retry, 4, swap)
+		}},
+		{"lost earlier cancellation", false, func(h *history) { h.published.Status.Operations.Upgrade.Last = nil }},
+		{"replaced earlier cancellation", false, func(h *history) { h.confirmed.Status.Operations.Upgrade.Last.ExecutionID = "unrelated" }},
+		{"staged cleanup", true, func(h *history) {
+			locked := h.final.DeepCopy()
+			locked.Status.OperationLock = &api.OperationLockStatus{Operation: api.ClusterOperationUpgrade}
+			retiring := locked.DeepCopy()
+			retiring.Status.Upgrade = h.published.Status.Upgrade.DeepCopy()
+			retiring.Status.Upgrade.CompletedAt = retiring.Status.Operations.Upgrade.Last.FinishedAt.DeepCopy()
+			h.retry = slices.Insert(h.retry, 4, retiring, locked)
+		}},
+		{"adopted existing Job", false, func(h *history) { h.retry = h.retry[1:] }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			a, failed := snapshotTrace(2, "A", "first")
-			id := "B"
-			if name == "reused public ID" {
-				id = "A"
-			}
-			b, recovered := snapshotTrace(4, id, "second")
+			b, events := snapshotTrace(4, "B", "second")
 			b.Previous = a
-			switch name {
-			case "receipt gap":
-				gap := recovered[1].DeepCopy()
-				gap.Status.SetRollingPreparation(nil)
-				recovered = append(recovered[:2:2], gap, recovered[2], recovered[3])
-			case "replaced checkpoint":
-				swap := recovered[2].DeepCopy()
-				swap.Status.Upgrade.ExecutionID = "foreign-checkpoint"
-				recovered = append(recovered[:3:3], swap, recovered[3])
-			case "lost earlier cancellation":
-				recovered[2].Status.Operations.Upgrade.Last = nil
-			case "replaced earlier cancellation":
-				recovered[1].Status.Operations.Upgrade.Last.ExecutionID = "unrelated"
-			case "staged cleanup":
-				beforeUnlock := recovered[3].DeepCopy()
-				beforeUnlock.Status.OperationLock = &api.OperationLockStatus{Operation: api.ClusterOperationUpgrade}
-				beforeRetire := beforeUnlock.DeepCopy()
-				beforeRetire.Status.Upgrade = recovered[2].Status.Upgrade.DeepCopy()
-				beforeRetire.Status.Upgrade.CompletedAt = beforeRetire.Status.Operations.Upgrade.Last.FinishedAt.DeepCopy()
-				recovered = append(recovered[:3:3], beforeRetire, beforeUnlock, recovered[3])
-			case "no cancellation":
-				failed = failed[:1]
-			case "wrong cluster":
-				recovered[1].UID = "replacement"
-			case "wrong pool":
-				recovered[0].Status.RollingPreparation().PoolUID = "foreign-pool"
-			case "unconfirmed":
-				recovered[1].Status.RollingPreparation().SnapshotComplete = false
-			case "wrong UID":
-				for _, c := range recovered[:2] {
-					c.Status.RollingPreparation().SnapshotUID = "replacement"
-				}
-			case "same-write transfer":
-				recovered[1].Status.Upgrade = recovered[2].Status.Upgrade.DeepCopy()
-				recovered = append(recovered[:2:2], recovered[3])
-			case "lost history", "replaced history":
-				later := recovered[3].DeepCopy()
-				if name == "lost history" {
-					later.Status.Operations = nil
-				} else {
-					later.Status.Operations.Upgrade.Last.ExecutionID = "unrelated"
-				}
-				recovered = append(recovered, later)
-			case "wrong transfer":
-				recovered[2].Status.Upgrade.PreUpgradeSnapshotJobName = "scheduled"
-			case "temporary violation":
-				bad := recovered[2].DeepCopy()
-				bad.Status.Upgrade.PreUpgradeSnapshotJobName = "first"
-				recovered = append(recovered[:2:2], bad, recovered[2], recovered[3])
-			case "unrelated success":
-				recovered[3].Status.Operations.Upgrade.Last.ExecutionID = "foreign-attempt"
-			case "missing result":
-				recovered = recovered[:3]
+			h := history{
+				first: withUnboundReservation(failed), retry: withUnboundReservation(events),
+				bound: events[0], confirmed: events[1], published: events[2], final: events[3],
 			}
-			failed = withUnboundReservation(failed)
-			if name != "adopted existing Job" {
-				recovered = withUnboundReservation(recovered)
+			if tc.change != nil {
+				tc.change(&h)
 			}
-			for _, c := range failed {
+			for _, c := range h.first {
 				_ = a.ObserveCluster(c)
 			}
-			for _, c := range recovered {
+			for _, c := range h.retry {
 				_ = b.ObserveCluster(c)
 			}
 			err := CheckSnapshotRecovery(a, b, "first-uid", "second-uid")
-			if (err == nil) != (name == "valid" || name == "staged cleanup") {
-				t.Fatalf("unexpected verdict %v", err)
-			}
+			require.Equal(t, tc.accept, err == nil, "verdict: %v", err)
 		})
 	}
 }
@@ -197,7 +211,8 @@ func TestSnapshotReceiptTransfer(t *testing.T) {
 // Repeat the relevant observation so each case changes just one fact.
 func TestSnapshotReceiptContinuity(t *testing.T) {
 	for _, name := range []string{
-		"repeated reservation", "withdrawal still settled", "lost cancellation before new request", "lost Job binding", "lost preparation before confirmation",
+		"repeated reservation", "withdrawal still settled", "lost cancellation before new request",
+		"lost Job binding", "lost preparation before confirmation", "lost unbound reservation",
 		"active at success", "old version at success", "missing finish time", "unfinished checkpoint", "unrelated finish time",
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -205,9 +220,7 @@ func TestSnapshotReceiptContinuity(t *testing.T) {
 			b, recovered := snapshotTrace(4, "B", "second")
 			b.Previous = a
 			for _, c := range withUnboundReservation(failed) {
-				if err := a.ObserveCluster(c); err != nil {
-					t.Fatal(err)
-				}
+				require.NoError(t, a.ObserveCluster(c))
 			}
 			withdrawn := failed[1].DeepCopy()
 			reserved := withUnboundReservation(recovered)[0]
@@ -218,6 +231,9 @@ func TestSnapshotReceiptContinuity(t *testing.T) {
 				withdrawn = reserved.DeepCopy()
 			case "lost cancellation before new request":
 				withdrawn.Status.Operations.Upgrade.Last = nil
+			case "lost unbound reservation":
+				withdrawn = reserved.DeepCopy()
+				reserved.Status.RollingPreparation().SnapshotJob = ""
 			case "lost Job binding":
 				secondBinding.Status.RollingPreparation().SnapshotUID = ""
 			case "lost preparation before confirmation":
@@ -252,14 +268,10 @@ func TestSnapshotFinalization(t *testing.T) {
 	retry, next := snapshotTrace(4, "B", "second")
 	retry.Previous = first
 	for _, c := range withUnboundReservation(events) {
-		if err := first.ObserveCluster(c); err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, first.ObserveCluster(c))
 	}
 	for _, c := range withUnboundReservation(next) {
-		if err := retry.ObserveCluster(c); err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, retry.ObserveCluster(c))
 	}
 	job := func(name string, condition batch.JobConditionType) *batch.Job {
 		j := &batch.Job{ObjectMeta: metav1.ObjectMeta{Name: name, UID: types.UID(name + "-uid"), Namespace: "tenant", Labels: map[string]string{"openbao.org/backup-type": "pre-upgrade"}}}
@@ -284,9 +296,7 @@ func TestSnapshotFinalization(t *testing.T) {
 		return e
 	}
 	ok := sample()
-	if err := ok.Verify(first, retry); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, ok.Verify(first, retry))
 	for name, change := range map[string]func(*SnapshotEvidence){
 		"missed retry":           func(e *SnapshotEvidence) { e.Retrying = nil },
 		"wrong retry Pod":        func(e *SnapshotEvidence) { e.Executors[1].OwnerReferences[0].UID = "other" },
@@ -295,7 +305,7 @@ func TestSnapshotFinalization(t *testing.T) {
 		"premature TTL":          func(e *SnapshotEvidence) { e.Failed.Spec.TTLSecondsAfterFinished = ptr.To(int32(1)) },
 		"missing TTL":            func(e *SnapshotEvidence) { e.Released.Spec.TTLSecondsAfterFinished = nil },
 		"scheduled result": func(e *SnapshotEvidence) {
-			e.Successful.Annotations = map[string]string{"openbao.org/backup-key": "unrelated"}
+			e.Successful.Annotations["openbao.org/backup-key"] = "scheduled.snap"
 		},
 		"lock held": func(e *SnapshotEvidence) {
 			e.Final.Status.OperationLock = &api.OperationLockStatus{Operation: api.ClusterOperationUpgrade}
@@ -303,23 +313,25 @@ func TestSnapshotFinalization(t *testing.T) {
 		"wrong final phase":     func(e *SnapshotEvidence) { e.Final.Status.Phase = api.ClusterPhaseUpgrading },
 		"stale withdrawal":      func(e *SnapshotEvidence) { e.Withdrawn.Status.ObservedGeneration = 2 },
 		"wrong current version": func(e *SnapshotEvidence) { e.Final.Status.CurrentVersion = "v1" },
-		"wrong final prior":     func(e *SnapshotEvidence) { e.Final.Status.Operations.Upgrade.Last.ExecutionID = "foreign" },
-		"missing owner":         func(e *SnapshotEvidence) { e.Successful.OwnerReferences = nil },
-		"wrong budget":          func(e *SnapshotEvidence) { e.Failed.Spec.BackoffLimit = ptr.To(int32(0)) },
-		"moved executor":        func(e *SnapshotEvidence) { e.Failed.Namespace = "foreign" },
-		"retiring Job":          func(e *SnapshotEvidence) { e.Successful.DeletionTimestamp = &metav1.Time{} },
-		"incomplete Job":        func(e *SnapshotEvidence) { e.Successful.Status.Active = 1 },
-		"wrong Job type":        func(e *SnapshotEvidence) { e.Successful.Labels["openbao.org/backup-type"] = "scheduled" },
-		"missing boundary":      func(e *SnapshotEvidence) { e.Protected = nil },
-		"changed original":      func(e *SnapshotEvidence) { e.Protected[0] = "new" },
-		"same voter":            func(e *SnapshotEvidence) { e.Replaced[0] = "c" },
+		"wrong final prior": func(e *SnapshotEvidence) {
+			e.Final.Status.Operations.Upgrade.Last.ExecutionID = "foreign-attempt-result"
+		},
+		"missing owner":            func(e *SnapshotEvidence) { e.Successful.OwnerReferences = nil },
+		"wrong budget":             func(e *SnapshotEvidence) { e.Failed.Spec.BackoffLimit = ptr.To(int32(0)) },
+		"moved executor":           func(e *SnapshotEvidence) { e.Executors[1].Namespace = "foreign" },
+		"foreign Job namespace":    func(e *SnapshotEvidence) { e.Failed.Namespace = "foreign" },
+		"missing owner annotation": func(e *SnapshotEvidence) { delete(e.Successful.Annotations, "openbao.org/owner-uid") },
+		"retiring Job":             func(e *SnapshotEvidence) { e.Successful.DeletionTimestamp = &metav1.Time{} },
+		"incomplete Job":           func(e *SnapshotEvidence) { e.Successful.Status.Active = 1 },
+		"wrong Job type":           func(e *SnapshotEvidence) { e.Successful.Labels["openbao.org/backup-type"] = "scheduled" },
+		"missing boundary":         func(e *SnapshotEvidence) { e.Protected = nil },
+		"changed original":         func(e *SnapshotEvidence) { e.Protected[0] = "new" },
+		"same voter":               func(e *SnapshotEvidence) { e.Replaced[0] = "c" },
 	} {
 		t.Run(name, func(t *testing.T) {
 			e := sample()
 			change(&e)
-			if e.Verify(first, retry) == nil {
-				t.Fatal("unearned credit")
-			}
+			require.Error(t, e.Verify(first, retry), "unearned credit")
 		})
 	}
 }

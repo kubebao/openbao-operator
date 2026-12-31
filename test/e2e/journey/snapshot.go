@@ -154,7 +154,7 @@ func (a *SnapshotAttempt) observePreparation(p *api.RollingPreparation) error {
 	if a.jobUID != "" && a.jobUID != p.SnapshotUID {
 		return fmt.Errorf("snapshot reservation lost or changed its bound Job")
 	}
-	if p.SnapshotJob != "" && p.SnapshotJob != a.JobName {
+	if (a.reserved || p.SnapshotJob != "") && p.SnapshotJob != a.JobName {
 		return fmt.Errorf("unexpected reserved Job %q", p.SnapshotJob)
 	}
 	// This fixture always starts with an absent Job. A pre-existing Job
@@ -165,9 +165,6 @@ func (a *SnapshotAttempt) observePreparation(p *api.RollingPreparation) error {
 	if p.SnapshotUID != "" {
 		if !a.reserved {
 			return fmt.Errorf("snapshot Job was already bound at reservation")
-		}
-		if p.SnapshotJob != a.JobName {
-			return fmt.Errorf("snapshot reservation changed Job identity")
 		}
 		a.jobUID = p.SnapshotUID
 	}
