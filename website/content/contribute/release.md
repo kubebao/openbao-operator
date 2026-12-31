@@ -18,6 +18,7 @@ verifiedBy:
   - hack/ci/find-release-candidate-run.sh
   - hack/ci/resolve-release-candidate.sh
   - hack/ci/release-readiness.py
+  - hack/ci/merge-group.py
   - hack/ci/release-group.py
   - hack/ci/create-release-tag-and-draft.sh
   - hack/ci/remove-unpublished-release.sh
@@ -430,8 +431,19 @@ the label check in the gate, add the label again and rerun the gate. Do not merg
 ### Release PRs in a merge group
 
 `main` has no merge queue, so this section applies only after a maintainer enables one. `Release Group Gate` then
-reports `Gate Release PR Merge` for each group on `main`. It passes a group without a release PR after it
-[verifies the members]({{< relref "/contribute/ci.md#merge-groups" >}}). For a group with a release PR, it:
+reports `Gate Release PR Merge` for each group on `main`.
+
+The event names the group commit and the commit before it, but no pull requests. `hack/ci/merge-group.py` starts at the
+tip of `main` and finds the pull request of each commit from the queue branch
+`gh-readonly-queue/main/pr-<number>-<parent>`. It then checks that:
+
+- Each commit is one squash commit on the commit before it.
+- The pull request is open, targets `main`, and has the same head in the API and in Git.
+- A merge of that head into the parent gives the tree of the commit.
+- All of this, including the labels, is unchanged at the end of the check.
+
+If one of these points fails, the job fails and the group cannot merge. If the queue still contains the group, rerun
+the job. A group without a release PR passes after these checks. For a group with a release PR, the gate:
 
 1. Requires that the release PR is the only member, comes from this repository, changes only the
    [allowed paths](#run-the-release), and that `main` is still the commit that it was qualified on.
@@ -453,6 +465,13 @@ group that changes `release-group.yml` can also change or remove this check, inc
 alone. Keep release PRs separate from workflow changes: before you queue a release PR, make sure that no queued PR
 changes a file in `.github/workflows/`, and add none until the release has merged. Before you enable a queue, decide how
 to enforce this before a PR enters it. A check in the group is not enough.
+
+Before you enable a queue, prove these assumptions with a rehearsal:
+
+- GitHub documents only the `gh-readonly-queue/main` prefix. The rest of the branch name comes from earlier rehearsals.
+- The workflow token can read pull requests, checks and approvals with the current read permissions.
+- GitHub lists the pull request on each `Release PR Gate` run while that pull request is in the queue.
+- The branches of all entries still exist when the jobs start.
 
 Releases from `release-X.Y` branches do not use a queue. This includes the supported 0.7.x patches from `release-0.7`,
 with a Nightly run or a [local migration matrix](#record-a-local-migration-matrix).

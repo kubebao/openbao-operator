@@ -191,6 +191,7 @@ func TestMatchersProduceTheSamePlan(t *testing.T) {
 		{name: "full label", paths: releaseDocs, labels: "ci:full-e2e", fork: true, jobs: "docs fork-e2e", lanes: 9},
 		{name: "unknown impact", paths: []string{"new-component/main.rs"}},
 		{name: "push", event: eventPush, paths: releaseDocs, jobs: "docs e2e security test-unit", lanes: 9},
+		{name: "merge group", event: eventMergeGroup, jobs: "docs fork-e2e fuzz security test-unit", lanes: 9},
 		{name: "manual", event: eventWorkflowDispatch, manual: "backup,seal", jobs: "repository-checks e2e", lanes: 3},
 		{name: "manual without requests", event: eventWorkflowDispatch, jobs: "repository-checks"},
 	}

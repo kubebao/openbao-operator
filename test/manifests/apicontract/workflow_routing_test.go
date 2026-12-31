@@ -66,7 +66,8 @@ esac
 	return []string{
 		"PATH=" + bin + string(os.PathListSeparator) + os.Getenv("PATH"),
 		"EVENT_NAME=pull_request", "GITHUB_SHA=head", "PR_BASE_SHA=base", "PR_HEAD_SHA=head",
-		"GITHUB_OUTPUT=" + output,
+		"GITHUB_OUTPUT=" + output, "MANUAL_E2E_REQUESTED=false", "MANUAL_FULL_E2E=false", "MANUAL_BACKUP_E2E=false",
+		"MANUAL_UPGRADE_E2E=false", "MANUAL_HARDENED_E2E=false", "MANUAL_SEAL_E2E=false",
 	}
 }
 

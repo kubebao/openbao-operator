@@ -254,12 +254,12 @@ func TestAdvancedTargetExpectsEveryRecordedInstance(t *testing.T) {
 	f := newTargetFixture(t)
 	sha := f.merge(t, f.advanced)
 	plan := makePlan(t, f.dir, f.event, f.options(routingFalse, shellMatcher)...)
-	evidence, err := loadResults(examples, "", filepath.Join(examples, "event.json"), "../../../"+ciWorkflow, "")
+	evidence, err := loadResults(examples, "", filepath.Join(examples, "event.json"), "../../../"+ciWorkflow)
 	if err != nil {
 		t.Fatal(err)
 	}
 	evidence.Plan, evidence.Recorded, evidence.Jobs = plan, plan.Expected, nil
-	evidence.testedRun = testedRun{sha, plan.Source[0].Tree, []string{f.advanced, f.head}, f.event, 1001, 1}
+	evidence.testedRun = testedRun{sha, plan.Source.Tree, []string{f.advanced, f.head}, f.event, 1001, 1}
 	pr := &evidence.Event.PullRequest
 	pr.Base.SHA, pr.Head.SHA, evidence.Run.HeadSHA = f.event, f.head, f.head
 	want := []string{}

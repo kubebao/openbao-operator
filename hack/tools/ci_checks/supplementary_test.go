@@ -249,7 +249,7 @@ exit "$RESPONSE"
 	}
 }
 
-func TestManualDiffRequiresMatchingHead(t *testing.T) {
+func TestRoutesWithoutADiff(t *testing.T) {
 	var script string
 	for _, step := range readWorkflow(t)[changesJob].Steps {
 		if step.ID == "diff" {
@@ -257,22 +257,24 @@ func TestManualDiffRequiresMatchingHead(t *testing.T) {
 		}
 	}
 	for _, test := range []struct {
-		name, expected string
-		rejected       bool
+		name, event, expected string
+		rejected              bool
 	}{
-		{"manual", "", false},
-		{"same revision", "a", false},
-		{"branch advanced", "b", true},
+		{"manual", eventWorkflowDispatch, "", false},
+		{"same revision", eventWorkflowDispatch, "a", false},
+		{"branch advanced", eventWorkflowDispatch, "b", true},
+		{"merge group", eventMergeGroup, "", false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			output := filepath.Join(t.TempDir(), "outputs")
+			manual := strconv.FormatBool(test.event == eventWorkflowDispatch)
 			cmd := exec.Command("bash", "-c", script)
 			cmd.Dir = t.TempDir()
 			cmd.Env = []string{
-				"PATH=" + os.Getenv("PATH"), "EVENT_NAME=workflow_dispatch", "GITHUB_SHA=a", "EXPECTED_HEAD_SHA=" + test.expected,
-				"GITHUB_OUTPUT=" + output, "MANUAL_E2E_REQUESTED=true", "MANUAL_FULL_E2E=false",
-				"MANUAL_BACKUP_E2E=true", "MANUAL_UPGRADE_E2E=false", "MANUAL_HARDENED_E2E=false",
-				"MANUAL_SEAL_E2E=true",
+				"PATH=" + os.Getenv("PATH"), "EVENT_NAME=" + test.event, "GITHUB_SHA=a", "EXPECTED_HEAD_SHA=" + test.expected,
+				"GITHUB_OUTPUT=" + output, "MANUAL_E2E_REQUESTED=" + manual, "MANUAL_FULL_E2E=false",
+				"MANUAL_BACKUP_E2E=" + manual, "MANUAL_UPGRADE_E2E=false", "MANUAL_HARDENED_E2E=false",
+				"MANUAL_SEAL_E2E=" + manual,
 			}
 			log, err := cmd.CombinedOutput()
 			if test.rejected {
@@ -282,7 +284,7 @@ func TestManualDiffRequiresMatchingHead(t *testing.T) {
 				return
 			}
 			if err != nil {
-				t.Fatalf("workflow dispatch: %v, %s", err, log)
+				t.Fatalf("%s: %v, %s", test.event, err, log)
 			}
 			data, err := os.ReadFile(output)
 			if err != nil {
@@ -294,10 +296,16 @@ func TestManualDiffRequiresMatchingHead(t *testing.T) {
 				got[key] = value
 			}
 			want := emptyRouting()
-			want["manual_e2e_requested"] = routingTrue
-			want["manual_backup_e2e"], want["manual_seal_e2e"] = routingTrue, routingTrue
+			for _, key := range []string{"manual_e2e_requested", "manual_backup_e2e", "manual_seal_e2e"} {
+				want[key] = manual
+			}
+			if test.event == eventMergeGroup {
+				for key := range routeRules {
+					want[key] = routingTrue
+				}
+			}
 			if !reflect.DeepEqual(got, want) {
-				t.Fatalf("unexpected manual routes: %v", got)
+				t.Fatalf("unexpected routes: %v", got)
 			}
 		})
 	}

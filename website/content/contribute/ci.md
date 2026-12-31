@@ -19,7 +19,6 @@ verifiedBy:
   - hack/tools/ci_report/history.go
   - hack/tools/ci_report/main.go
   - hack/tools/ci_checks/routes.go
-  - hack/tools/ci_checks/group.go
   - hack/tools/ci_checks/results.go
   - hack/tools/ci_checks/results_compare.go
   - hack/ci/configure-e2e-lane.py
@@ -78,8 +77,8 @@ make ci-plan CI_PLAN_MODE=committed CI_PLAN_EVENT=workflow_dispatch CI_PLAN_BASE
 
 The default event is a same-repository pull request that is ready for review and has no labels. Set
 `CI_PLAN_DRAFT=true` to preview a draft. Use `CI_PLAN_EVENT=push` in committed mode with the previous main SHA
-for a push. Manual runs have no base. They accept `full`, `backup`, `upgrade`, `hardened`, and `seal` as
-comma-separated requests.
+for a push. Manual runs and merge groups have no base. Manual runs accept `full`, `backup`, `upgrade`, `hardened`, and
+`seal` as comma-separated requests.
 
 ### Compare the path matchers
 
@@ -154,10 +153,6 @@ replay --reports "$examples/failed-reports"
 Take `--sha`, `--tree`, `--parents`, `--run-id`, and `--attempt` from the checkout and the run that you want to
 verify, not from the downloaded records. For a pull request, set `--merge-base` to the output of `git merge-base` for
 the event base and the first parent. It must be the event base.
-
-For a merge group, set `--group` to the participants recorded when the group formed and generate `plan.json` from the
-checkout. The comparison uses the commits in that plan to check the member order and that each group commit contains
-the listed pull request head.
 
 ### Investigate a failed attempt
 
@@ -249,65 +244,22 @@ and the plan comparison to verify the selected jobs and cases.
 
 ### Merge groups
 
-`main` has no merge queue. CI, CodeQL and the Release Group Gate have `merge_group` triggers for `main`, but GitHub
-starts them only if a maintainer enables a queue. That is a separate decision. The checks for pull requests, pushes and
-manual runs do not change.
+CI, CodeQL and the Release Group Gate have `merge_group` triggers for `main`. GitHub starts them only while a merge
+queue is on for `main`.
 
-The event names the group commit and the commit before it, but no pull requests. `hack/ci/merge-group.py` starts at the
-tip of `main` and finds the pull request of each commit from the queue branch
-`gh-readonly-queue/main/pr-<number>-<parent>`. It then checks that:
+CI runs every job and the full E2E set for each group. The paths and `ci:` labels of the pull requests in the group do
+not change this. The jobs pass the E2E images as artifacts and do not publish them. CodeQL analyzes all four language
+groups on the group commit. The [Release Group Gate]({{< relref "/contribute/release.md#release-prs-in-a-merge-group" >}})
+decides whether a release PR can merge.
 
-- Each commit is one squash commit on the commit before it.
-- The pull request is open, targets `main`, and has the same head in the API and in Git.
-- A merge of that head into the parent gives the tree of the commit.
-- All of this, including the labels, is unchanged at the end of the check.
+GitHub runs the workflow files from the group commit. A pull request that changes them also changes the checks of its
+own group, so review these changes with care.
 
-If one of these points fails, the job fails and the group cannot merge. If the queue still contains the group, rerun
-the job.
-
-The CI plan of a group combines the paths and `ci:` labels of all its pull requests, even if a later one reverts a
-change. Every group passes its E2E images between jobs as artifacts and never publishes them to the registry. CodeQL
-analyzes all four language groups on the group commit.
-
-Before you enable a queue, prove these assumptions with a rehearsal:
-
-- GitHub documents only the `gh-readonly-queue/main` prefix. The rest of the branch name comes from earlier rehearsals.
-- The workflow token can read pull requests, checks and approvals with the current read permissions.
-- GitHub lists the pull request on each `Release PR Gate` run while that pull request is in the queue.
-- The branches of all entries still exist when the jobs start.
-- GitHub runs the workflow files from the group commit. A pull request that changes them also changes the checks of its
-  own group, so these checks cannot guarantee their own isolation. Their review stays essential, and maintainers must
-  [keep release PRs separate from workflow changes]({{< relref "/contribute/release.md#release-prs-in-a-merge-group" >}})
-  before a pull request enters the queue.
-
-### Preview a merge group
-
-The preview can plan several pull requests as one group. Check out the group head and describe the group in a JSON file outside the checkout, such as `/tmp/group.json`:
-
-```json
-{
-  "target": "<target branch commit before the first member>",
-  "base": "<base commit from the event>",
-  "head": "<group head commit>",
-  "members": [
-    {"number": 101, "head": "<PR head>", "commit": "<commit in the group>", "fork": false, "requests": []},
-    {"number": 102, "head": "<PR head>", "commit": "<commit in the group>", "fork": true, "requests": ["ci:seal"]}
-  ]
-}
-```
+To see the plan of a group, run this command from a clean checkout:
 
 ```sh
-make ci-plan CI_PLAN_MODE=committed CI_PLAN_EVENT=merge_group CI_PLAN_BASE="$target_sha" CI_PLAN_GROUP=/tmp/group.json
+make ci-plan CI_PLAN_MODE=committed CI_PLAN_EVENT=merge_group CI_PLAN_BASE=
 ```
-
-CI stores this file as `group.json` in the `ci-routing` artifact. Use full commit SHAs. Set `CI_PLAN_BASE` to the same commit as `target`. Record this commit when the group forms.
-The target branch can advance to an earlier member, and a later replay from that commit would leave the member out.
-
-List every member in order, including members already contained in the event base. The plan
-combines the paths and requests of all members, even if a later member reverts a change. The preview rejects
-missing or reordered members. If a path matches no rule, the plan selects every route and the full E2E matrix.
-Each matcher decides this with its own rules. If the group needs E2E images, the plan selects the fork image jobs,
-which use artifacts. `fork` in the plan shows whether a member comes from a fork.
 
 ## Pull-request jobs
 

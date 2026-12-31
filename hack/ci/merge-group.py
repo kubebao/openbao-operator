@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Verify the PRs of a merge group, and hold a group that contains a release PR until its evidence permits the merge.
+"""Hold a merge group that contains a release PR until the evidence of that PR permits the merge.
 
 The merge_group event names the group commit and the commit before it, but not the PRs. This script takes the PR of each
 commit from the branch that GitHub creates for a queue entry, `gh-readonly-queue/<target>/pr-<number>-<parent>`. GitHub
 documents only the prefix. A missing branch, a changed name or an identity that moves during the check holds the group.
 
-`members` writes the verified PRs for the CI plan. The other commands are the steps of the Release Group Gate. They run
-from a trusted checkout and read the group only as Git objects:
+The commands are the steps of the Release Group Gate. They run from a trusted checkout and read the group only as Git
+objects:
   inspect  verifies the group and looks for a release PR
   prepare  renders the documentation preview and the test matrix without a token
   decide   collects new evidence and applies hack/ci/release-group.py
@@ -27,7 +27,6 @@ CHECKOUT = ROOT  # The tests use another repository.
 REPOSITORY = "kubebao/openbao-operator"
 TARGET = "main"
 QUEUE = re.compile(rf"refs/heads/gh-readonly-queue/{TARGET}/pr-(?P<number>[1-9]\d*)-(?P<parent>[0-9a-f]{{40}})")
-REQUEST = re.compile(r"ci:(full-e2e|backup|upgrade|hardened|seal)")
 GATE = "Gate Release PR Merge"
 ACTIONS_APP = 15368
 GROUP_WORKFLOW = ".github/workflows/release-group.yml"
@@ -121,7 +120,7 @@ def verify(event):
     last = members[-1]
     require((last["parent"], last["commit"], last["tree"]) == (
         group["base_sha"], group["head_commit"]["id"], group["head_commit"]["tree_id"]), "the event has another parent, commit or tree")
-    return {"target": target, "base": group["base_sha"], "head": head, "members": members}
+    return {"target": target, "head": head, "members": members}
 
 
 def confirm(group):
@@ -170,18 +169,6 @@ def release_record(group, formed_at):
 def write_output(**values):
     with open(os.environ["GITHUB_OUTPUT"], "a") as output:
         output.writelines(f"{name}={value}\n" for name, value in values.items())
-
-
-def write_members(event, path):
-    group = verify(event)
-    confirm(group)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps({name: group[name] for name in ("target", "base", "head")} | {"members": [
-        {"number": member["number"], "head": member["head"], "commit": member["commit"],
-         "fork": member["head_repository"] != REPOSITORY,
-         "requests": sorted({label.lower() for label in member["labels"] if REQUEST.fullmatch(label.lower())})}
-        for member in group["members"]]}, indent=2) + "\n")
-    write_output(target=group["target"])
 
 
 def qualification(readiness, head):
@@ -371,7 +358,6 @@ def decide(event, directory):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     commands = parser.add_subparsers(dest="command", required=True)
-    commands.add_parser("members", help="write the verified PRs for ci_checks").add_argument("--output", type=Path, required=True)
     for name, text in (("inspect", "verify the group and look for a release PR"),
                        ("prepare", "render the preview and the matrix without a token"),
                        ("decide", "collect new evidence and decide")):
@@ -382,7 +368,7 @@ def main(argv=None):
             prepare(args.output)
         else:
             event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
-            {"members": write_members, "inspect": inspect, "decide": decide}[args.command](event, args.output)
+            {"inspect": inspect, "decide": decide}[args.command](event, args.output)
     except (Held, subprocess.CalledProcessError, OSError, KeyError, TypeError, ValueError, AttributeError, IndexError) as error:
         detail = getattr(error, "stderr", None) or ""
         detail = detail.decode(errors="replace") if isinstance(detail, bytes) else detail
