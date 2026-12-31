@@ -992,6 +992,27 @@ jobs:
         with:
           persist-credentials: false
 
+      # This takes less than two minutes, but on a slow runner it can use up the whole job. A composite action cannot
+      # limit the time of a step, so the jobs download the images themselves.
+      - &download-e2e-images
+        name: Download E2E images
+        id: images
+        continue-on-error: true
+        timeout-minutes: 5
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ needs.build-e2e-image-artifacts.outputs.artifact_name }}
+          path: ${{ runner.temp }}/e2e-image-artifacts
+
+      - &retry-e2e-images
+        name: Download E2E images again
+        if: steps.images.outcome != 'success'
+        timeout-minutes: 5
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ needs.build-e2e-image-artifacts.outputs.artifact_name }}
+          path: ${{ runner.temp }}/e2e-image-artifacts
+
       - name: Configure Docker Hub cache
         uses: ./.github/actions/setup-docker-mirror
 
@@ -1149,6 +1170,9 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      - *download-e2e-images
+      - *retry-e2e-images
 
       - name: Run planned E2E lane
         uses: ./.github/actions/run-e2e-lane
