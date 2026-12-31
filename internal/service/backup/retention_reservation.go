@@ -3,7 +3,6 @@ package backup
 import (
 	"context"
 	"crypto/sha256"
-	"errors"
 	"fmt"
 	"strconv"
 	"time"
@@ -105,5 +104,3 @@ func validateRetentionReservationAuthority(
 	}
 	return nil
 }
-
-var errBackupOperationChanged = errors.New("backup operation changed")

@@ -10,9 +10,7 @@ import (
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
-	"github.com/kubebao/openbao-operator/internal/platform/logging"
 	recon "github.com/kubebao/openbao-operator/internal/platform/reconcile"
-	"github.com/kubebao/openbao-operator/internal/service/opslifecycle"
 )
 
 // A stale decision must also stop follow-up work such as restore tests.
@@ -116,22 +114,6 @@ func (m *Manager) ensureBackupStatus(ctx context.Context, cluster *openbaov1alph
 
 	if _, err := m.patchBackupProgress(ctx, cluster, &openbaov1alpha1.BackupStatus{}); err != nil {
 		return fmt.Errorf("failed to initialize backup status: %w", err)
-	}
-	return nil
-}
-
-func (m *Manager) releaseBackupLock(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, contextNote string) error {
-	reservation := heldBackupReservation(cluster)
-	if err := opslifecycle.ReleaseWithReaderIf(ctx, m.reader, m.client, cluster, backupOperationLock, reservation.check); err != nil && !opslifecycle.IsLockHeld(err) {
-		logger.Error(err, "Failed to release backup operation lock", "context", contextNote)
-		return fmt.Errorf("failed to release backup operation lock %s: %w", contextNote, err)
-	} else if err == nil {
-		logging.LogAuditEvent(logger, logging.EventOperationLockReleased, map[string]string{
-			"cluster_namespace": cluster.Namespace,
-			"cluster_name":      cluster.Name,
-			"operation":         string(openbaov1alpha1.ClusterOperationBackup),
-			"holder":            backupOperationLockHolder,
-		})
 	}
 	return nil
 }

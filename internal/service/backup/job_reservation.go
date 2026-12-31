@@ -6,13 +6,25 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/go-logr/logr"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 
 	api "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
+	"github.com/kubebao/openbao-operator/internal/platform/logging"
+	recon "github.com/kubebao/openbao-operator/internal/platform/reconcile"
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 	"github.com/kubebao/openbao-operator/internal/service/opslifecycle"
 )
+
+const backupOperationLockHolder = constants.BackupLockHolder
+
+var backupOperationLock = opslifecycle.OperationLock{
+	Holder:    backupOperationLockHolder,
+	Operation: api.ClusterOperationBackup,
+}
+
+var errBackupOperationChanged = errors.New("backup operation changed")
 
 // These prefixes are part of the persisted lock format. Keep the Job name
 // verbatim so a malformed message cannot match a different Job.
@@ -85,6 +97,45 @@ func (m *Manager) reserveBackupJob(ctx context.Context, cluster *api.OpenBaoClus
 			return nil
 		},
 	})
+}
+
+func backupLockAuditFields(cluster *api.OpenBaoCluster) map[string]string {
+	return map[string]string{
+		"cluster_namespace": cluster.Namespace,
+		"cluster_name":      cluster.Name,
+		"operation":         string(backupOperationLock.Operation),
+		"holder":            backupOperationLock.Holder,
+	}
+}
+
+func (m *Manager) handleBackupReservationError(
+	logger logr.Logger, cluster *api.OpenBaoCluster, err error,
+) (recon.Result, error) {
+	if !opslifecycle.IsLockHeld(err) {
+		return recon.Result{}, fmt.Errorf("failed to acquire backup operation lock: %w", err)
+	}
+	fields := backupLockAuditFields(cluster)
+	opslifecycle.AddHeldAuditFields(fields, err)
+	logging.LogAuditEvent(logger, logging.EventOperationLockBlocked, fields)
+	m.emitWarningEvent(cluster, ReasonOperationLockBlocked, "Backup blocked by operation lock: %v", err)
+	logger.Info("Backup blocked by operation lock", "error", err.Error())
+	return recon.Result{RequeueAfter: opslifecycle.RequeueDelay(opslifecycle.RetryClassStandard)}, nil
+}
+
+func (m *Manager) releaseBackupLock(
+	ctx context.Context, logger logr.Logger, cluster *api.OpenBaoCluster, contextNote string,
+) error {
+	reservation := heldBackupReservation(cluster)
+	err := opslifecycle.ReleaseWithReaderIf(ctx, m.reader, m.client, cluster, backupOperationLock, reservation.check)
+	if opslifecycle.IsLockHeld(err) {
+		return nil
+	}
+	if err != nil {
+		logger.Error(err, "Failed to release backup operation lock", "context", contextNote)
+		return fmt.Errorf("failed to release backup operation lock %s: %w", contextNote, err)
+	}
+	logging.LogAuditEvent(logger, logging.EventOperationLockReleased, backupLockAuditFields(cluster))
+	return nil
 }
 
 // An owned Job can resolve either phase if the name matches exactly.

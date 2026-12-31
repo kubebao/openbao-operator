@@ -1,15 +1,20 @@
 package backup
 
 import (
+	"context"
+	"encoding/json"
+	"errors"
 	"testing"
 	"time"
 
 	"github.com/go-logr/logr"
 	"github.com/stretchr/testify/require"
 	batchv1 "k8s.io/api/batch/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/tools/events"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	api "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
@@ -109,9 +114,8 @@ func TestBackupIdentityIsIndependentOfLockDescription(t *testing.T) {
 	cluster := newTestClusterWithBackup("source", "default")
 	c := newTestClient(t, cluster)
 	m := newBackupManager(c)
-	blocked, err := m.acquireBackupLock(t.Context(), logr.Discard(), cluster, "snapshot")
-	require.NoError(t, err)
-	require.Nil(t, blocked)
+	require.NoError(t, m.reserveBackupJob(t.Context(), cluster, "snapshot"))
+	require.Equal(t, &api.BackupOperationState{JobName: "snapshot"}, cluster.Status.ControllerState.Backup)
 	require.NoError(t, m.markBackupSubmission(t.Context(), cluster, "snapshot", cluster.Name, ""))
 	current := &api.OpenBaoCluster{}
 	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(cluster), current))
@@ -253,13 +257,32 @@ func TestRestoreHoldAllowsBackupJobRecovery(t *testing.T) {
 	require.Equal(t, "restore", cluster.Annotations[constants.AnnotationRestoreHold])
 }
 
+func requireNoRecordedBackupAttempt(t *testing.T, stored *api.OpenBaoCluster, trigger string) {
+	t.Helper()
+	require.Nil(t, stored.Status.OperationLock)
+	if state := stored.Status.ControllerState; state != nil {
+		require.Nil(t, state.Backup)
+	}
+	require.Nil(t, stored.Status.Backup.LastAttemptTime)
+	require.Nil(t, stored.Status.Backup.LastAttemptScheduledTime)
+	require.Empty(t, stored.Status.Backup.LastHandledManualTrigger)
+	require.Equal(t, trigger, stored.Annotations[constants.AnnotationTriggerBackup])
+}
+
 func TestManualBackupSubmissionEvents(t *testing.T) {
 	for _, tc := range []struct {
-		name   string
-		paused bool
+		name  string
+		block func(*api.OpenBaoCluster)
 	}{
 		{name: "accepted"},
-		{name: "paused", paused: true},
+		{name: "paused", block: func(live *api.OpenBaoCluster) { live.Spec.Paused = true }},
+		{name: "restore-hold", block: func(live *api.OpenBaoCluster) {
+			live.Annotations[constants.AnnotationRestoreHold] = "restore"
+		}},
+		{name: "deleting", block: func(live *api.OpenBaoCluster) {
+			live.Finalizers = []string{api.OpenBaoClusterFinalizer}
+			live.DeletionTimestamp = ptrToTime(time.Now())
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cluster := newTestClusterWithBackup("events-"+tc.name, "default")
@@ -267,16 +290,23 @@ func TestManualBackupSubmissionEvents(t *testing.T) {
 			cluster.Spec.Backup.JWTAuthRole = testBackupJWTAuthRole
 			cluster.Annotations = map[string]string{constants.AnnotationTriggerBackup: "request"}
 			live := cluster.DeepCopy()
-			live.Spec.Paused = tc.paused
-			manager := newBackupManager(newTestClient(t, live))
+			if tc.block != nil {
+				tc.block(live)
+			}
+			c := &backupCreateRecorder{Client: newTestClient(t, live)}
+			manager := newBackupManager(c)
 			recorder := events.NewFakeRecorder(10)
 			manager.recorder = recorder
 			_, err := manager.Reconcile(t.Context(), logr.Discard(), cluster)
 			require.NoError(t, err)
-			if tc.paused {
+			if tc.block != nil {
+				require.Empty(t, c.submitted)
 				require.Empty(t, recorder.Events)
+				require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(cluster), cluster))
+				requireNoRecordedBackupAttempt(t, cluster, "request")
 				return
 			}
+			require.Len(t, c.submitted, 1)
 			expectEventContains(t, recorder, "Normal", ReasonBackupIdentityConfiguration)
 			expectEventContains(t, recorder, "Normal", ReasonBackupJobCreated)
 			expectEventContains(t, recorder, "Normal", ReasonBackupManualTriggerAccepted)
@@ -320,10 +350,7 @@ func TestBackupSubmissionUsesThePreparedManualRequest(t *testing.T) {
 			if !tc.wantJob {
 				require.Empty(t, c.submitted)
 				require.Empty(t, recorder.Events)
-				require.Nil(t, cluster.Status.OperationLock)
-				require.Nil(t, cluster.Status.Backup.LastAttemptTime)
-				require.Empty(t, cluster.Status.Backup.LastHandledManualTrigger)
-				require.Equal(t, tc.live, cluster.Annotations[constants.AnnotationTriggerBackup])
+				requireNoRecordedBackupAttempt(t, cluster, tc.live)
 				if tc.live == "" {
 					return
 				}
@@ -341,4 +368,133 @@ func TestBackupSubmissionUsesThePreparedManualRequest(t *testing.T) {
 			require.NotContains(t, cluster.Annotations, constants.AnnotationTriggerBackup)
 		})
 	}
+}
+
+func TestBackupSubmissionRechecksManualRequestOnRetry(t *testing.T) {
+	cluster := newTestClusterWithBackup("intent-retry", "default")
+	cluster.Status.Initialized = true
+	cluster.Spec.Backup.JWTAuthRole = testBackupJWTAuthRole
+	cluster.Annotations = map[string]string{constants.AnnotationTriggerBackup: "A"}
+	base := newTestClient(t, cluster)
+	key := client.ObjectKeyFromObject(cluster)
+	intentWrites := 0
+	var firstConflict bool
+	c := &backupCreateRecorder{Client: interceptor.NewClient(base, interceptor.Funcs{
+		SubResourcePatch: func(ctx context.Context, c client.Client, resource string, obj client.Object,
+			patch client.Patch, opts ...client.SubResourcePatchOption,
+		) error {
+			data, err := patch.Data(obj)
+			require.NoError(t, err)
+			var update api.OpenBaoCluster
+			require.NoError(t, json.Unmarshal(data, &update))
+			state := update.Status.ControllerState
+			if state == nil || state.Backup == nil || !state.Backup.Submitting {
+				return c.SubResource(resource).Patch(ctx, obj, patch, opts...)
+			}
+			intentWrites++
+			if intentWrites == 1 {
+				// Replace A after the successful check. Forward the original patch.
+				var live api.OpenBaoCluster
+				require.NoError(t, c.Get(ctx, key, &live))
+				require.Equal(t, "A", live.Annotations[constants.AnnotationTriggerBackup])
+				require.False(t, live.Status.ControllerState.Backup.Submitting)
+				live.Annotations[constants.AnnotationTriggerBackup] = "B"
+				require.NoError(t, c.Update(ctx, &live))
+			}
+			err = c.SubResource(resource).Patch(ctx, obj, patch, opts...)
+			if intentWrites == 1 {
+				firstConflict = apierrors.IsConflict(err)
+			}
+			return err
+		},
+	})}
+	m := newBackupManager(c)
+	recorder := events.NewFakeRecorder(10)
+	m.recorder = recorder
+	logger, audits := recordBackupAudits(t)
+	result, err := m.Reconcile(t.Context(), logger, cluster)
+	require.True(t, firstConflict, "the first intent patch must conflict, reconcile returned %v", err)
+	require.Empty(t, c.submitted)
+	require.Equal(t, 1, intentWrites)
+	require.NoError(t, err)
+	require.Equal(t, constants.RequeueStandard, result.RequeueAfter)
+	require.Equal(t, 1, audits["OperationLockAcquired"])
+	require.Equal(t, 1, audits["OperationLockReleased"])
+	require.Empty(t, recorder.Events)
+	require.NoError(t, base.Get(t.Context(), key, cluster))
+	requireNoRecordedBackupAttempt(t, cluster, "B")
+}
+
+func TestBackupJobReadDuringSubmission(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		creates int
+	}{{"before Create", 0}, {"recover receipt after Create", 1}} {
+		t.Run(tc.name, func(t *testing.T) {
+			cluster := newTestClusterWithBackup("job-read", "default")
+			cluster.Spec.Backup.JWTAuthRole = testBackupJWTAuthRole
+			cluster.Status.Initialized = true
+			cluster.Annotations = map[string]string{constants.AnnotationTriggerBackup: "pending"}
+			base := newTestClient(t, cluster)
+			c := &backupCreateRecorder{Client: base}
+			readFailure := errors.New("Job lookup unavailable")
+			reader := interceptor.NewClient(base, interceptor.Funcs{
+				Get: func(ctx context.Context, cached client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+					if _, ok := obj.(*batchv1.Job); ok && len(c.submitted) == tc.creates {
+						return readFailure
+					}
+					return cached.Get(ctx, key, obj, opts...)
+				},
+			})
+			_, err := newBackupManager(c).WithReader(reader).Reconcile(t.Context(), logr.Discard(), cluster)
+			require.ErrorIs(t, err, readFailure)
+			require.Len(t, c.submitted, tc.creates)
+			key := client.ObjectKeyFromObject(cluster)
+			require.NoError(t, base.Get(t.Context(), key, cluster))
+			if tc.creates == 0 {
+				requireNoRecordedBackupAttempt(t, cluster, "pending")
+			} else {
+				require.NotNil(t, cluster.Status.OperationLock)
+				require.NotNil(t, cluster.Status.ControllerState)
+				require.Equal(t, &api.BackupOperationState{JobName: c.submitted[0].Name, Submitting: true}, cluster.Status.ControllerState.Backup)
+				require.Equal(t, "pending", cluster.Annotations[constants.AnnotationTriggerBackup])
+				require.Empty(t, cluster.Status.Backup.LastHandledManualTrigger)
+				require.Nil(t, cluster.Status.Backup.LastAttemptTime)
+			}
+			_, err = newBackupManager(c).Reconcile(t.Context(), logr.Discard(), cluster)
+			require.NoError(t, err)
+			require.Len(t, c.submitted, 1)
+			require.NoError(t, base.Get(t.Context(), key, cluster))
+			require.Equal(t, "pending", cluster.Status.Backup.LastHandledManualTrigger)
+			require.NotContains(t, cluster.Annotations, constants.AnnotationTriggerBackup)
+		})
+	}
+}
+
+func TestBackupReservationPreservesOtherOperation(t *testing.T) {
+	cluster := newTestClusterWithBackup("contention", "default")
+	cluster.Status.Initialized = true
+	cluster.Spec.Backup.JWTAuthRole = testBackupJWTAuthRole
+	cluster.Annotations = map[string]string{constants.AnnotationTriggerBackup: "pending"}
+	live := cluster.DeepCopy()
+	live.Status.OperationLock = &api.OperationLockStatus{Operation: api.ClusterOperationRestore, Holder: "restore-owner"}
+	c := &backupCreateRecorder{Client: newTestClient(t, live)}
+	m := newBackupManager(c)
+	recorder := events.NewFakeRecorder(10)
+	m.recorder = recorder
+	logger, audits := recordBackupAudits(t)
+
+	result, err := m.Reconcile(t.Context(), logger, cluster)
+	require.NoError(t, err)
+	require.Equal(t, constants.RequeueStandard, result.RequeueAfter)
+	require.Empty(t, c.submitted)
+	require.Equal(t, 1, audits["OperationLockBlocked"])
+	require.Zero(t, audits["OperationLockAcquired"])
+	require.Zero(t, audits["OperationLockReleased"])
+	expectEventContains(t, recorder, "Warning", "OperationLockBlocked", "restore-owner")
+	require.Empty(t, recorder.Events)
+	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(cluster), cluster))
+	require.Equal(t, live.Status.OperationLock, cluster.Status.OperationLock)
+	require.Nil(t, cluster.Status.Backup.LastAttemptTime)
+	require.Equal(t, "pending", cluster.Annotations[constants.AnnotationTriggerBackup])
 }

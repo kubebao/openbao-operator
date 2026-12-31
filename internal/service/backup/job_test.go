@@ -18,7 +18,6 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
@@ -26,7 +25,6 @@ import (
 	"github.com/kubebao/openbao-operator/internal/adapter/security"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	operatorerrors "github.com/kubebao/openbao-operator/internal/platform/errors"
-	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 )
 
@@ -699,25 +697,25 @@ func TestEnsureBackupJob_RechecksServingPoolOnRetry(t *testing.T) {
 			cluster.Status.SetServingVoters(&openbaov1alpha1.VoterPoolIdentity{Revision: "promoted"})
 			reserveTestBackup(cluster, testBackupJobName)
 			patches := 0
-			c := fake.NewClientBuilder().WithScheme(testScheme).WithStatusSubresource(cluster).WithObjects(cluster).
-				WithInterceptorFuncs(interceptor.Funcs{
-					SubResourcePatch: func(ctx context.Context, c client.Client, resource string, obj client.Object,
-						patch client.Patch, opts ...client.SubResourcePatchOption,
-					) error {
-						patches++
-						if patches == 1 {
-							// Change only status after the fresh read, forcing an optimistic retry.
-							var live openbaov1alpha1.OpenBaoCluster
-							require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(cluster), &live))
-							if tc.pool != nil {
-								live.Status.BlueGreen = nil
-							}
-							live.Status.SetServingVoters(tc.pool)
-							require.NoError(t, c.Status().Update(ctx, &live))
+			base := newTestClient(t, cluster)
+			c := &backupCreateRecorder{Client: interceptor.NewClient(base, interceptor.Funcs{
+				SubResourcePatch: func(ctx context.Context, c client.Client, resource string, obj client.Object,
+					patch client.Patch, opts ...client.SubResourcePatchOption,
+				) error {
+					patches++
+					if patches == 1 {
+						// Change only status after the fresh read, forcing an optimistic retry.
+						var live openbaov1alpha1.OpenBaoCluster
+						require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(cluster), &live))
+						if tc.pool != nil {
+							live.Status.BlueGreen = nil
 						}
-						return c.SubResource(resource).Patch(ctx, obj, patch, opts...)
-					},
-				}).Build()
+						live.Status.SetServingVoters(tc.pool)
+						require.NoError(t, c.Status().Update(ctx, &live))
+					}
+					return c.SubResource(resource).Patch(ctx, obj, patch, opts...)
+				},
+			})}
 			created, err := newBackupManager(c).ensureBackupJob(t.Context(), logr.Discard(), cluster,
 				testBackupJobName, testBackupAttempt(time.Now()))
 			var jobs batchv1.JobList
@@ -733,12 +731,15 @@ func TestEnsureBackupJob_RechecksServingPoolOnRetry(t *testing.T) {
 				require.NoError(t, err)
 				require.True(t, created)
 				require.Equal(t, 2, patches)
+				require.Equal(t, []client.ObjectKey{{Namespace: "default", Name: testBackupJobName}}, c.submitted)
 				require.Len(t, jobs.Items, 1)
 				require.Contains(t, jobs.Items[0].Spec.Template.Spec.Containers[0].Env,
 					corev1.EnvVar{Name: constants.EnvStatefulSetName, Value: "source-promoted"})
 				return
 			}
 			require.ErrorIs(t, err, errBackupObservationStale)
+			require.Equal(t, 1, patches)
+			require.Empty(t, c.submitted)
 			require.False(t, created)
 			require.Empty(t, jobs.Items)
 			require.True(t, backupJobReserved(&stored, testBackupJobName))
@@ -747,88 +748,65 @@ func TestEnsureBackupJob_RechecksServingPoolOnRetry(t *testing.T) {
 }
 
 func TestEnsureBackupJob_CreateAlreadyExists(t *testing.T) {
-	ctx := context.Background()
-	logger := logr.Discard()
 	cluster := newTestClusterWithBackup("test-cluster", "default")
 	scheduled := time.Date(2025, 1, 15, 3, 0, 0, 0, time.UTC)
-	jobName := backupJobName(cluster, scheduled)
-	reserveTestBackup(cluster, jobName)
-
-	k8sClient := fake.NewClientBuilder().
-		WithScheme(testScheme).
-		WithStatusSubresource(cluster).
-		WithObjects(cluster).
-		WithInterceptorFuncs(interceptor.Funcs{
-			Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
-				if _, ok := obj.(*batchv1.Job); ok {
-					if err := c.Create(ctx, obj, opts...); err != nil {
-						return err
-					}
-					return apierrors.NewAlreadyExists(schema.GroupResource{Group: "batch", Resource: "jobs"}, obj.GetName())
-				}
-				return c.Create(ctx, obj, opts...)
-			},
-		}).
-		Build()
-
-	manager := newBackupJobManager(k8sClient)
-
-	created, err := manager.ensureBackupJob(ctx, logger, cluster, jobName, testBackupAttempt(scheduled))
-	if err != nil {
-		t.Fatalf("ensureBackupJob() error = %v", err)
-	}
-	if !created {
-		t.Error("ensureBackupJob() should return true when create receives AlreadyExists")
-	}
+	name := backupJobName(cluster, scheduled)
+	reserveTestBackup(cluster, name)
+	base := newTestClient(t, cluster)
+	key := client.ObjectKey{Namespace: cluster.Namespace, Name: name}
+	var calls []string
+	c := interceptor.NewClient(base, interceptor.Funcs{
+		Get: func(ctx context.Context, c client.WithWatch, got client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			if _, ok := obj.(*batchv1.Job); ok {
+				require.Equal(t, key, got)
+				calls = append(calls, "get")
+			}
+			return c.Get(ctx, got, obj, opts...)
+		},
+		Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+			if err := c.Create(ctx, obj, opts...); err != nil {
+				return err
+			}
+			if _, ok := obj.(*batchv1.Job); ok {
+				require.Equal(t, key, client.ObjectKeyFromObject(obj))
+				calls = append(calls, "create")
+				return apierrors.NewAlreadyExists(schema.GroupResource{Group: "batch", Resource: "jobs"}, obj.GetName())
+			}
+			return nil
+		},
+	})
+	manager := newBackupJobManager(c)
+	created, err := manager.ensureBackupJob(t.Context(), logr.Discard(), cluster, name, testBackupAttempt(scheduled))
+	require.NoError(t, err)
+	require.True(t, created)
+	require.Equal(t, []string{"get", "create", "get"}, calls)
 }
 
 func TestEnsureBackupJob_CreateAlreadyExistsRejectsForeignJob(t *testing.T) {
-	ctx := context.Background()
 	cluster := newTestClusterWithBackup("test-cluster", "default")
 	scheduled := time.Date(2025, 1, 15, 3, 0, 0, 0, time.UTC)
-	jobName := backupJobName(cluster, scheduled)
-	foreignJob := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{
-		Name:      jobName,
-		Namespace: cluster.Namespace,
-	}}
-	firstJobRead := true
-	reserveTestBackup(cluster, jobName)
-
-	k8sClient := fake.NewClientBuilder().
-		WithScheme(testScheme).
-		WithStatusSubresource(cluster).
-		WithObjects(cluster, foreignJob).
-		WithInterceptorFuncs(interceptor.Funcs{
-			Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-				if _, ok := obj.(*batchv1.Job); ok && firstJobRead {
-					firstJobRead = false
-					return apierrors.NewNotFound(schema.GroupResource{Group: "batch", Resource: "jobs"}, key.Name)
-				}
-				return c.Get(ctx, key, obj, opts...)
-			},
-			Create: func(_ context.Context, _ client.WithWatch, obj client.Object, _ ...client.CreateOption) error {
-				if _, ok := obj.(*batchv1.Job); ok {
-					return apierrors.NewAlreadyExists(schema.GroupResource{Group: "batch", Resource: "jobs"}, obj.GetName())
-				}
-				return nil
-			},
-		}).
-		Build()
-	manager := NewManager(
-		k8sClient,
-		testScheme,
-		portopenbao.ClientConfig{},
-		security.NewImageVerifier(logr.Discard(), k8sClient, nil),
-		"",
-	)
-
-	created, err := manager.ensureBackupJob(ctx, logr.Discard(), cluster, jobName, testBackupAttempt(scheduled))
+	name := backupJobName(cluster, scheduled)
+	reserveTestBackup(cluster, name)
+	foreign := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: cluster.Namespace}}
+	base := newTestClient(t, cluster)
+	c := &backupCreateRecorder{Client: interceptor.NewClient(base, interceptor.Funcs{
+		Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+			// A foreign Job appears between the initial read and Create.
+			require.NoError(t, c.Create(ctx, foreign))
+			return c.Create(ctx, obj, opts...)
+		},
+	})}
+	manager := newBackupJobManager(c)
+	created, err := manager.ensureBackupJob(t.Context(), logr.Discard(), cluster, name, testBackupAttempt(scheduled))
 	assert.False(t, created)
 	assert.ErrorContains(t, err, "collided with an untrusted existing Job")
 	assert.ErrorContains(t, err, "requires managed controller owner OpenBaoCluster")
-
-	preserved := &batchv1.Job{}
-	assert.NoError(t, k8sClient.Get(ctx, client.ObjectKeyFromObject(foreignJob), preserved))
+	key := client.ObjectKeyFromObject(foreign)
+	require.Equal(t, []client.ObjectKey{key}, c.submitted)
+	var preserved batchv1.Job
+	require.NoError(t, base.Get(t.Context(), key, &preserved))
+	require.Equal(t, foreign.ResourceVersion, preserved.ResourceVersion)
+	require.Empty(t, preserved.OwnerReferences)
 }
 
 func ensureExistingBackupJob(t *testing.T, status batchv1.JobStatus) bool {

@@ -7,20 +7,10 @@ import (
 	"k8s.io/client-go/tools/events"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
-	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	"github.com/kubebao/openbao-operator/internal/port/adminops"
 	"github.com/kubebao/openbao-operator/internal/port/imageverify"
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
-	"github.com/kubebao/openbao-operator/internal/service/opslifecycle"
 )
-
-const backupOperationLockHolder = constants.BackupLockHolder
-
-var backupOperationLock = opslifecycle.OperationLock{
-	Holder:    backupOperationLockHolder,
-	Operation: openbaov1alpha1.ClusterOperationBackup,
-}
 
 // Manager reconciles backup configuration and execution for an OpenBaoCluster.
 type Manager struct {

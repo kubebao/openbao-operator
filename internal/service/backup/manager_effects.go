@@ -16,7 +16,6 @@ import (
 	"github.com/kubebao/openbao-operator/internal/platform/logging"
 	recon "github.com/kubebao/openbao-operator/internal/platform/reconcile"
 	"github.com/kubebao/openbao-operator/internal/port/adminops"
-	"github.com/kubebao/openbao-operator/internal/service/opslifecycle"
 )
 
 func (m *Manager) applyBackupDecision(
@@ -168,18 +167,11 @@ func (m *Manager) applyCreateBackup(
 		}
 	}
 
-	if blockedResult, err := m.acquireBackupLock(ctx, logger, cluster, jobName); err != nil {
-		return recon.Result{}, err
-	} else if blockedResult != nil {
-		return *blockedResult, nil
+	if err := m.reserveBackupJob(ctx, cluster, jobName); err != nil {
+		return m.handleBackupReservationError(logger, cluster, err)
 	}
 	if !lockHeldByUs {
-		logging.LogAuditEvent(logger, logging.EventOperationLockAcquired, map[string]string{
-			"cluster_namespace": cluster.Namespace,
-			"cluster_name":      cluster.Name,
-			"operation":         string(openbaov1alpha1.ClusterOperationBackup),
-			"holder":            backupOperationLockHolder,
-		})
+		logging.LogAuditEvent(logger, logging.EventOperationLockAcquired, backupLockAuditFields(cluster))
 	}
 
 	attempt := backupAttemptReceipt{
@@ -242,10 +234,8 @@ func (m *Manager) applyObserveBackup(
 	if !observation.ownsLock {
 		job = observation.jobs.activeJob
 		if job != nil {
-			if blocked, err := m.acquireBackupLock(ctx, logger, cluster, job.Name); err != nil {
-				return recon.Result{}, err
-			} else if blocked != nil {
-				return *blocked, nil
+			if err := m.reserveBackupJob(ctx, cluster, job.Name); err != nil {
+				return m.handleBackupReservationError(logger, cluster, err)
 			}
 		}
 	}
@@ -287,10 +277,8 @@ func (m *Manager) applyFinalizeBackup(
 			return recon.Result{}, err
 		}
 		if observation.jobs.pendingTerminal != nil {
-			if blocked, err := m.acquireBackupLock(ctx, logger, cluster, job.Name); err != nil {
-				return recon.Result{}, err
-			} else if blocked != nil {
-				return *blocked, nil
+			if err := m.reserveBackupJob(ctx, cluster, job.Name); err != nil {
+				return m.handleBackupReservationError(logger, cluster, err)
 			}
 			observation.ownsLock = true
 		}
@@ -344,31 +332,4 @@ func (m *Manager) applyFinalizeBackup(
 		return recon.Result{RequeueAfter: constants.RequeueShort}, nil
 	}
 	return recon.Result{RequeueAfter: observation.scheduledTime.Sub(observation.now)}, nil
-}
-
-func (m *Manager) acquireBackupLock(
-	ctx context.Context,
-	logger logr.Logger,
-	cluster *openbaov1alpha1.OpenBaoCluster,
-	jobName string,
-) (*recon.Result, error) {
-	if err := m.reserveBackupJob(ctx, cluster, jobName); err != nil {
-		if opslifecycle.IsLockHeld(err) {
-			fields := map[string]string{
-				"cluster_namespace": cluster.Namespace,
-				"cluster_name":      cluster.Name,
-				"operation":         string(openbaov1alpha1.ClusterOperationBackup),
-				"holder":            backupOperationLockHolder,
-			}
-			opslifecycle.AddHeldAuditFields(fields, err)
-			logging.LogAuditEvent(logger, logging.EventOperationLockBlocked, fields)
-			m.emitWarningEvent(cluster, ReasonOperationLockBlocked, "Backup blocked by operation lock: %v", err)
-			logger.Info("Backup blocked by operation lock", "error", err.Error())
-			result := recon.Result{RequeueAfter: opslifecycle.RequeueDelay(opslifecycle.RetryClassStandard)}
-			return &result, nil
-		}
-		return nil, fmt.Errorf("failed to acquire backup operation lock: %w", err)
-	}
-
-	return nil, nil
 }
