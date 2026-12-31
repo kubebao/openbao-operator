@@ -10,6 +10,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/client-go/rest"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -379,6 +380,37 @@ func RunCommandViaJWT(
 	return strings.TrimSpace(logs), nil
 }
 
+// RunMutationViaJWT retries login and readiness, then dispatches one command.
+// A terminal executor can have lost the response. Resolve the outcome with a
+// separate read, without resending the write. Never adopt a Pod by name.
+func RunMutationViaJWT(
+	ctx context.Context, c client.Client,
+	namespace, image, address, account, role string, labels map[string]string, command string,
+) (corev1.PodPhase, error) {
+	script := buildJWTCommandScript(address, role, jwtTLSValidationExport(""), command, false)
+	pod := jwtPod(namespace, image, account, labels, "", script)
+	if err := c.Create(ctx, pod); err != nil {
+		return "", fmt.Errorf("create mutation Pod: %w", err)
+	}
+	if pod.UID == "" {
+		return "", fmt.Errorf("mutation Pod has no UID")
+	}
+	defer func() { _ = c.Delete(ctx, pod, client.Preconditions{UID: &pod.UID}) }()
+	var phase corev1.PodPhase
+	err := wait.PollUntilContextTimeout(ctx, time.Second, 4*time.Minute, true, func(ctx context.Context) (bool, error) {
+		live := &corev1.Pod{}
+		if err := c.Get(ctx, client.ObjectKeyFromObject(pod), live); err != nil {
+			return false, err
+		}
+		if live.UID != pod.UID || live.DeletionTimestamp != nil {
+			return false, fmt.Errorf("lost mutation Pod %s/%s UID %s", pod.Namespace, pod.Name, pod.UID)
+		}
+		phase = live.Status.Phase
+		return phase == corev1.PodSucceeded || phase == corev1.PodFailed, nil
+	})
+	return phase, err
+}
+
 var letters = []rune("abcdefghijklmnopqrstuvwxyz0123456789")
 
 func randString(n int) string {
@@ -543,7 +575,7 @@ func executeJWTPodWithCASecretForRole(
 	caSecretName string,
 	cmd string,
 ) (string, error) {
-	wrappedCmd := buildJWTCommandScript(baoAddr, roleName, jwtTLSValidationExport(caSecretName), cmd)
+	wrappedCmd := buildJWTCommandScript(baoAddr, roleName, jwtTLSValidationExport(caSecretName), cmd, true)
 	logs, err := executeJWTPodWithCASecret(
 		ctx, restCfg, c, namespace, clientImage, serviceAccountName, labels, caSecretName, wrappedCmd,
 	)
@@ -564,6 +596,20 @@ func executeJWTPodWithCASecret(
 	caSecretName string,
 	cmd string,
 ) (string, error) {
+	pod := jwtPod(namespace, clientImage, serviceAccountName, labels, caSecretName, cmd)
+	result, err := RunPodUntilCompletion(ctx, restCfg, c, pod, 4*time.Minute)
+	if err != nil {
+		return "", err
+	}
+	_ = DeletePodBestEffort(ctx, c, namespace, pod.Name) // cleanup immediately
+
+	if result.Phase != corev1.PodSucceeded {
+		return "", fmt.Errorf("pod failed, logs:\n%s", result.Logs)
+	}
+	return result.Logs, nil
+}
+
+func jwtPod(namespace, clientImage, serviceAccountName string, labels map[string]string, caSecretName, cmd string) *corev1.Pod {
 	expirationSeconds := int64(3600)
 	volumes := []corev1.Volume{
 		{
@@ -612,7 +658,7 @@ func executeJWTPodWithCASecret(
 		})
 	}
 
-	pod := &corev1.Pod{
+	return &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      "jwt-exec-" + randString(5),
 			Namespace: namespace,
@@ -649,20 +695,14 @@ func executeJWTPodWithCASecret(
 			},
 		},
 	}
-
-	result, err := RunPodUntilCompletion(ctx, restCfg, c, pod, 4*time.Minute)
-	if err != nil {
-		return "", err
-	}
-	_ = DeletePodBestEffort(ctx, c, namespace, pod.Name) // cleanup immediately
-
-	if result.Phase != corev1.PodSucceeded {
-		return "", fmt.Errorf("pod failed, logs:\n%s", result.Logs)
-	}
-	return result.Logs, nil
 }
 
-func buildJWTCommandScript(baoAddr string, roleName string, tlsValidationExport string, command string) string {
+func buildJWTCommandScript(baoAddr, roleName, tlsValidationExport, command string, retryCommand bool) string {
+	onFailure := fmt.Sprintf("sleep %d", jwtCommandSleepSecond)
+	if !retryCommand {
+		command = "export BAO_MAX_RETRIES=0 BAO_DISABLE_REDIRECTS=true\n" + command
+		onFailure = `exit "$COMMAND_EXIT"`
+	}
 	return fmt.Sprintf(`
 set -eu
 export BAO_ADDR=%q
@@ -710,7 +750,7 @@ for i in $(seq 1 %d); do
 	if [ -n "$COMMAND_OUTPUT" ]; then
 		printf '%%s\n' "$COMMAND_OUTPUT"
 	fi
-	sleep %d
+	%s
 done
 
 echo "timed out waiting for JWT command to succeed after %d attempts"
@@ -725,7 +765,7 @@ exit 1
 		roleName,
 		jwtCommandSleepSecond,
 		jwtCommandSleepSecond,
-		jwtCommandSleepSecond,
+		onFailure,
 		jwtCommandAttempts,
 	)
 }

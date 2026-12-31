@@ -2,77 +2,17 @@ package journey
 
 import (
 	"fmt"
+	"reflect"
 	"slices"
+	"strings"
 
 	batch "k8s.io/api/batch/v1"
 	core "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/types"
 
 	api "github.com/kubebao/openbao-operator/api/v1alpha1"
 )
-
-// SnapshotState distinguishes a retry opportunity from a decision that
-// Kubernetes is still draining. Failed Pods alone do not decide the Job.
-type SnapshotState string
-
-const (
-	SnapshotWaiting   SnapshotState = "waiting"
-	SnapshotRetrying  SnapshotState = "retrying"
-	SnapshotFailed    SnapshotState = "failed"
-	SnapshotSucceeded SnapshotState = "succeeded"
-)
-
-func SnapshotJobState(status batch.JobStatus) (SnapshotState, error) {
-	set := map[batch.JobConditionType]bool{}
-	for _, condition := range status.Conditions {
-		if condition.Status == core.ConditionTrue {
-			set[condition.Type] = true
-		}
-	}
-	failed := set[batch.JobFailed] || set[batch.JobFailureTarget]
-	succeeded := set[batch.JobComplete] || set[batch.JobSuccessCriteriaMet]
-	switch {
-	case failed && succeeded:
-		return "", fmt.Errorf("snapshot Job reports both failure and success")
-	case !failed && !succeeded && status.Failed > 0 && status.Succeeded == 0:
-		return SnapshotRetrying, nil
-	case status.Active != 0 || (status.Terminating != nil && *status.Terminating != 0):
-		return SnapshotWaiting, nil
-	case set[batch.JobFailed]:
-		return SnapshotFailed, nil
-	case set[batch.JobComplete]:
-		return SnapshotSucceeded, nil
-	default:
-		return SnapshotWaiting, nil
-	}
-}
-
-// RetriedSnapshot requires a second executor, not a scheduled backup or
-// the JWT client that repairs the policy using the same Pod labels.
-func RetriedSnapshot(job *batch.Job, pods []core.Pod) bool {
-	ran := make(map[types.UID]bool)
-	failure := false
-	for i := range pods {
-		p := &pods[i]
-		owner := metav1.GetControllerOfNoCopy(p)
-		if p.UID == "" || p.Namespace != job.Namespace || owner == nil || owner.APIVersion != "batch/v1" || owner.Kind != "Job" || owner.Name != job.Name || owner.UID != job.UID || job.UID == "" {
-			continue
-		}
-		for _, c := range p.Status.ContainerStatuses {
-			if c.Name != "backup" {
-				continue
-			}
-			if end := c.State.Terminated; end != nil && !end.StartedAt.IsZero() {
-				ran[p.UID] = true
-				failure = failure || (p.Status.Phase == core.PodFailed && end.ExitCode != 0)
-			} else if c.State.Running != nil {
-				ran[p.UID] = true
-			}
-		}
-	}
-	return failure && len(ran) > 1
-}
 
 // SnapshotAttempt follows one generation of a single cluster. Feed it
 // consecutive events from the cluster watch, never interleaved snapshots
@@ -83,10 +23,12 @@ type SnapshotAttempt struct {
 	From, Target, JobName string
 	Voters                int32
 
-	publicID, jobUID      string
-	complete, transferred bool
-	outcome               api.UpgradeOutcome
-	violation             error
+	Previous                     *SnapshotAttempt
+	publicID, jobUID, checkpoint string
+	reserved, complete, retired  bool
+	result                       *api.UpgradeResult
+
+	violation error
 }
 
 func (a *SnapshotAttempt) ObserveCluster(c *api.OpenBaoCluster) error {
@@ -100,6 +42,9 @@ func (a *SnapshotAttempt) observe(c *api.OpenBaoCluster) error {
 	if c.UID == "" || c.UID != a.ClusterUID || c.DeletionTimestamp != nil {
 		return fmt.Errorf("snapshot cluster disappeared or changed identity")
 	}
+	if degraded := meta.FindStatusCondition(c.Status.Conditions, string(api.ConditionDegraded)); degraded != nil && strings.Contains(degraded.Message, "without openbao.org/backup-key") {
+		return fmt.Errorf("scheduled backup manager processed a pre-upgrade Job")
+	}
 	if c.Generation < a.Generation && a.publicID == "" {
 		return nil
 	}
@@ -109,27 +54,46 @@ func (a *SnapshotAttempt) observe(c *api.OpenBaoCluster) error {
 	}
 	s := &c.Status
 	if active := s.ActiveUpgrade(); active != nil {
-		if a.outcome != "" || !a.matches(active.UpgradeExecution) {
+		if a.result != nil || !a.matches(active.UpgradeExecution) {
 			return fmt.Errorf("unexpected active upgrade %q", active.ExecutionID)
 		}
 		a.publicID = active.ExecutionID
 	}
+	if err := a.observeHandoff(s); err != nil {
+		return err
+	}
+	if err := a.observeResult(s, withdrawing); err != nil {
+		return err
+	}
+	if a.retired && a.result == nil {
+		return fmt.Errorf("lost checkpoint without a public outcome")
+	}
+	return nil
+}
+
+func (a *SnapshotAttempt) observeHandoff(s *api.OpenBaoClusterStatus) error {
 	if p := s.RollingPreparation(); p != nil {
-		if s.Upgrade != nil {
+		if s.Upgrade != nil || a.checkpoint != "" {
 			return fmt.Errorf("checkpoint did not consume an earlier snapshot receipt")
 		}
-		if err := a.observePreparation(p); err != nil {
-			return err
-		}
+		return a.observePreparation(p)
 	}
 	if raw := s.Upgrade; raw != nil {
 		// The checkpoint can wrap the public attempt ID in a publication ID.
 		if !a.complete || raw.PreUpgradeSnapshotJobName != a.JobName || raw.FromVersion != a.From || raw.TargetVersion != a.Target || raw.ExecutionID == "" {
 			return fmt.Errorf("upgrade checkpoint %q does not transfer the confirmed snapshot %q", raw.PreUpgradeSnapshotJobName, a.JobName)
 		}
-		a.transferred = true
+		if a.retired || a.checkpoint != "" && a.checkpoint != raw.ExecutionID {
+			return fmt.Errorf("replaced or revived snapshot checkpoint %q", raw.ExecutionID)
+		}
+		a.checkpoint = raw.ExecutionID
+	} else if a.complete {
+		if a.checkpoint == "" {
+			return fmt.Errorf("lost confirmed reservation before checkpoint transfer")
+		}
+		a.retired = true
 	}
-	return a.observeResult(s, withdrawing)
+	return nil
 }
 
 func (a *SnapshotAttempt) observeResult(s *api.OpenBaoClusterStatus, withdrawing bool) error {
@@ -138,27 +102,34 @@ func (a *SnapshotAttempt) observeResult(s *api.OpenBaoClusterStatus, withdrawing
 		last = s.Operations.Upgrade.Last
 	}
 	if last == nil || a.publicID == "" || last.ExecutionID != a.publicID {
-		if a.outcome != "" {
+		if a.Previous != nil && (a.Previous.result == nil || !reflect.DeepEqual(last, a.Previous.result)) {
+			return fmt.Errorf("lost the preceding cancellation before the retry finished")
+		}
+		if a.result != nil {
 			return fmt.Errorf("lost public result for %q", a.publicID)
 		}
 		return nil
 	}
-	if !a.matches(last.UpgradeExecution) || (a.outcome != "" && last.Outcome != a.outcome) {
+	if !a.matches(last.UpgradeExecution) {
 		return fmt.Errorf("inconsistent result for %q", a.publicID)
 	}
 	switch last.Outcome {
 	case api.UpgradeCancelled:
-		if !withdrawing || a.complete || a.transferred {
+		if !withdrawing || a.complete || a.checkpoint != "" {
 			return fmt.Errorf("unexpected cancellation of %q", a.publicID)
 		}
 	case api.UpgradeSucceeded:
-		if !a.transferred || last.VoterReplicas != a.Voters {
+		if a.checkpoint == "" || last.VoterReplicas != a.Voters {
 			return fmt.Errorf("success without the expected checkpoint or voters")
 		}
 	default:
 		return fmt.Errorf("unexpected outcome %q for %q", last.Outcome, a.publicID)
 	}
-	a.outcome = last.Outcome
+	if a.result == nil {
+		a.result = last.DeepCopy()
+	} else if !reflect.DeepEqual(a.result, last) {
+		return fmt.Errorf("public outcome changed for %q", a.publicID)
+	}
 	return nil
 }
 
@@ -173,7 +144,15 @@ func (a *SnapshotAttempt) observePreparation(p *api.RollingPreparation) error {
 	if p.SnapshotJob != "" && p.SnapshotJob != a.JobName {
 		return fmt.Errorf("unexpected reserved Job %q", p.SnapshotJob)
 	}
+	// This fixture always starts with an absent Job. A pre-existing Job
+	// can legitimately be adopted by the operator but cannot prove a retry.
+	if p.SnapshotJob == a.JobName && p.SnapshotUID == "" {
+		a.reserved = true
+	}
 	if p.SnapshotUID != "" {
+		if !a.reserved {
+			return fmt.Errorf("snapshot Job was already bound at reservation")
+		}
 		if p.SnapshotJob != a.JobName || (a.jobUID != "" && a.jobUID != p.SnapshotUID) {
 			return fmt.Errorf("snapshot reservation changed Job identity")
 		}
@@ -200,14 +179,14 @@ func CheckSnapshotRecovery(first, retry *SnapshotAttempt, failed, successful typ
 			return a.violation
 		}
 	}
-	if first.ClusterUID != retry.ClusterUID || first.PoolUID != retry.PoolUID || first.Generation+2 != retry.Generation ||
+	if retry.Previous != first || first.ClusterUID != retry.ClusterUID || first.PoolUID != retry.PoolUID || first.Generation+2 != retry.Generation ||
 		first.From != retry.From || first.Target != retry.Target || first.Voters != retry.Voters || first.JobName == retry.JobName {
 		return fmt.Errorf("retry does not continue the original request on the serving voters")
 	}
-	if failed == "" || string(failed) != first.jobUID || first.outcome != api.UpgradeCancelled {
+	if failed == "" || string(failed) != first.jobUID || first.result == nil || first.result.Outcome != api.UpgradeCancelled {
 		return fmt.Errorf("missing cancellation of the failed snapshot attempt")
 	}
-	if successful == "" || successful == failed || string(successful) != retry.jobUID || first.publicID == retry.publicID || retry.outcome != api.UpgradeSucceeded {
+	if successful == "" || successful == failed || string(successful) != retry.jobUID || first.publicID == retry.publicID || retry.result == nil || retry.result.Outcome != api.UpgradeSucceeded {
 		return fmt.Errorf("missing success of the distinct recovered attempt")
 	}
 	return nil
@@ -216,6 +195,7 @@ func CheckSnapshotRecovery(first, retry *SnapshotAttempt, failed, successful typ
 // SnapshotEvidence preserves the observations so finalization can
 // recheck them even after the installation is gone.
 type SnapshotEvidence struct {
+	Owner, Withdrawn, Final                             *api.OpenBaoCluster
 	Retrying, Failed, AfterRepair, Released, Successful *batch.Job
 	Executors                                           []core.Pod
 	Before, Protected, Replaced                         []types.UID
@@ -228,6 +208,15 @@ func (e *SnapshotEvidence) Verify(first, retry *SnapshotAttempt) error {
 	if err := CheckSnapshotRecovery(first, retry, e.Failed.UID, e.Successful.UID); err != nil {
 		return err
 	}
+	if e.Owner == nil || e.Owner.UID != first.ClusterUID {
+		return fmt.Errorf("missing original snapshot owner")
+	}
+	if err := first.CheckSettled(e.Withdrawn, first.Generation+1, first.From); err != nil {
+		return err
+	}
+	if err := retry.CheckSettled(e.Final, retry.Generation, retry.Target); err != nil {
+		return err
+	}
 	for _, check := range []struct {
 		job      *batch.Job
 		want     SnapshotState
@@ -238,7 +227,7 @@ func (e *SnapshotEvidence) Verify(first, retry *SnapshotAttempt) error {
 		{e.AfterRepair, SnapshotFailed, false},
 		{e.Released, SnapshotFailed, true},
 	} {
-		if err := checkSnapshotJob(check.job, first, check.want); err != nil {
+		if err := checkSnapshotJob(check.job, e.Owner, first, check.want); err != nil {
 			return err
 		}
 		if (check.job.Spec.TTLSecondsAfterFinished != nil) != check.released {
@@ -248,7 +237,7 @@ func (e *SnapshotEvidence) Verify(first, retry *SnapshotAttempt) error {
 	if !RetriedSnapshot(e.Failed, e.Executors) {
 		return fmt.Errorf("no distinct executor retry on the failed Job")
 	}
-	if err := checkSnapshotJob(e.Successful, retry, SnapshotSucceeded); err != nil {
+	if err := checkSnapshotJob(e.Successful, e.Owner, retry, SnapshotSucceeded); err != nil {
 		return err
 	}
 	if _, present := e.Successful.Annotations["openbao.org/backup-key"]; present {
@@ -257,8 +246,28 @@ func (e *SnapshotEvidence) Verify(first, retry *SnapshotAttempt) error {
 	return e.verifyVoters(first.Voters)
 }
 
-func checkSnapshotJob(job *batch.Job, a *SnapshotAttempt, want SnapshotState) error {
-	if job == nil || job.Name != a.JobName || string(job.UID) != a.jobUID || job.Labels["openbao.org/backup-type"] != "pre-upgrade" {
+// CheckSettled is evaluated after cleanup. The public outcome can be
+// recorded before the controller retires its checkpoint and lock.
+func (a *SnapshotAttempt) CheckSettled(c *api.OpenBaoCluster, generation int64, version string) error {
+	if c == nil || c.UID != a.ClusterUID || c.DeletionTimestamp != nil || c.Generation != generation || c.Spec.Version != version || c.Status.CurrentVersion != version ||
+		c.Status.ObservedGeneration != generation || c.Status.Phase != api.ClusterPhaseRunning || c.Status.OperationLock != nil ||
+		c.Status.Upgrade != nil || c.Status.RollingPreparation() != nil || c.Status.ActiveUpgrade() != nil {
+		return fmt.Errorf("request %d has not settled at %s", generation, version)
+	}
+	if a.result == nil || c.Status.Operations == nil || c.Status.Operations.Upgrade == nil || !reflect.DeepEqual(a.result, c.Status.Operations.Upgrade.Last) {
+		return fmt.Errorf("settled cluster lost outcome %q", a.publicID)
+	}
+	return nil
+}
+
+func checkSnapshotJob(job *batch.Job, owner *api.OpenBaoCluster, a *SnapshotAttempt, want SnapshotState) error {
+	if err := CheckJobOwner(job, owner); err != nil {
+		return err
+	}
+	if job.DeletionTimestamp != nil || job.Spec.BackoffLimit == nil || *job.Spec.BackoffLimit != 3 {
+		return fmt.Errorf("snapshot Job %s is retiring or has the wrong retry budget", job.Name)
+	}
+	if job.Name != a.JobName || string(job.UID) != a.jobUID || job.Labels["openbao.org/backup-type"] != "pre-upgrade" {
 		return fmt.Errorf("missing %s evidence for %q", want, a.JobName)
 	}
 	got, err := SnapshotJobState(job.Status)

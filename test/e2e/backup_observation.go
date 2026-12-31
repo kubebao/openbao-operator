@@ -23,6 +23,7 @@ import (
 
 	api "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
+	"github.com/kubebao/openbao-operator/test/e2e/journey"
 )
 
 const backupKeyAnnotation = "openbao.org/backup-key"
@@ -63,45 +64,11 @@ func captureBackupObservation(ctx context.Context, c client.Client, cluster *api
 	return observation, nil
 }
 
-func validateManagedLifecycleJobOwnerProof(
-	job *batchv1.Job,
-	owner *api.OpenBaoCluster,
-) error {
-	if job == nil || owner == nil || owner.UID == "" {
-		return fmt.Errorf("job and owner with UID are required")
-	}
-	if got := job.Annotations[constants.AnnotationOpenBaoOwnerUID]; got != string(owner.UID) {
-		return fmt.Errorf("job %s/%s owner UID annotation = %q, want %q", job.Namespace, job.Name, got, owner.UID)
-	}
-	controllerRef := metav1.GetControllerOfNoCopy(job)
-	if controllerRef == nil {
-		return fmt.Errorf("job %s/%s has no controller owner reference", job.Namespace, job.Name)
-	}
-	if controllerRef.APIVersion != api.GroupVersion.String() ||
-		controllerRef.Kind != "OpenBaoCluster" ||
-		controllerRef.Name != owner.Name ||
-		controllerRef.UID != owner.UID {
-		return fmt.Errorf(
-			"job %s/%s controller owner = %s %s/%s with UID %q, want OpenBaoCluster %s/%s with UID %q",
-			job.Namespace,
-			job.Name,
-			controllerRef.Kind,
-			owner.Namespace,
-			controllerRef.Name,
-			controllerRef.UID,
-			owner.Namespace,
-			owner.Name,
-			owner.UID,
-		)
-	}
-	return nil
-}
-
 func (o backupObservation) newJob(jobs []batchv1.Job) (*batchv1.Job, error) {
 	var selected *batchv1.Job
 	for i := range jobs {
 		job := &jobs[i]
-		if err := validateManagedLifecycleJobOwnerProof(job, o.cluster); err != nil {
+		if err := journey.CheckJobOwner(job, o.cluster); err != nil {
 			return nil, err
 		}
 		if o.previousJobUIDs[job.UID] {
@@ -125,7 +92,7 @@ func (o backupObservation) successfulJob(expected, current *batchv1.Job, cluster
 	if current.UID != expected.UID || current.Name != expected.Name || current.Namespace != expected.Namespace {
 		return fmt.Errorf("backup Job identity changed while waiting for completion")
 	}
-	if err := validateManagedLifecycleJobOwnerProof(current, o.cluster); err != nil {
+	if err := journey.CheckJobOwner(current, o.cluster); err != nil {
 		return err
 	}
 	if current.Status.Succeeded == 0 {

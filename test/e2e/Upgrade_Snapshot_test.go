@@ -16,9 +16,9 @@ import (
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/watch"
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -36,13 +36,13 @@ type snapshotRecovery struct {
 	targetVersion, targetImage string
 	run                        *journey.Execution
 
-	serving                  *appsv1.StatefulSet
-	config                   *corev1.ConfigMap
-	configs                  *objectHistory[*corev1.ConfigMap]
-	clusters                 *objectHistory[*api.OpenBaoCluster]
-	failed, retry            *journey.SnapshotAttempt
-	failedUID, successfulUID types.UID
-	evidence                 journey.SnapshotEvidence
+	serving       *appsv1.StatefulSet
+	config        *corev1.ConfigMap
+	configs       *objectHistory[*corev1.ConfigMap]
+	clusters      *objectHistory[*api.OpenBaoCluster]
+	failed, retry *journey.SnapshotAttempt
+	jobs          watch.Interface
+	evidence      journey.SnapshotEvidence
 }
 
 func beginSnapshotRecovery(ctx context.Context, admin client.Client, cfg *rest.Config, original *api.OpenBaoCluster, targetVersion, targetImage string) *snapshotRecovery {
@@ -50,6 +50,7 @@ func beginSnapshotRecovery(ctx context.Context, admin client.Client, cfg *rest.C
 	observer, err := client.NewWithWatch(cfg, client.Options{Scheme: admin.Scheme()})
 	Expect(err).NotTo(HaveOccurred())
 	r := &snapshotRecovery{ctx: ctx, admin: observer, cfg: cfg, original: original, targetVersion: targetVersion, targetImage: targetImage}
+	r.evidence.Owner = original
 	r.run = beginJourney(string(original.UID), r.verifyRecovery)
 	return r
 }
@@ -91,17 +92,27 @@ func (r *snapshotRecovery) armSnapshotWatches(generation int64) *journey.Snapsho
 	} else {
 		Expect(ids).To(Equal(r.evidence.Before))
 	}
-	r.config = &corev1.ConfigMap{}
-	Expect(r.admin.Get(r.ctx, r.tenantKey(cluster.Name+"-config"), r.config)).To(Succeed())
 	var err error
-	r.configs, err = watchObject(r.ctx, r.admin, r.config, &corev1.ConfigMapList{})
-	Expect(err).NotTo(HaveOccurred())
-	DeferCleanup(r.configs.stopWatching)
+	if r.config == nil {
+		r.config = &corev1.ConfigMap{}
+		Expect(r.admin.Get(r.ctx, r.tenantKey(cluster.Name+"-config"), r.config)).To(Succeed())
+		r.configs, err = watchObject(r.ctx, r.admin, r.config, &corev1.ConfigMapList{})
+		Expect(err).NotTo(HaveOccurred())
+		DeferCleanup(r.configs.stopWatching)
+	} else {
+		r.expectUnchangedConfig()
+		Expect(r.clusters.through(r.ctx, cluster, r.failed.ObserveCluster)).To(Succeed())
+		r.clusters.stopWatching()
+	}
 	r.clusters, err = watchObject(r.ctx, r.admin, cluster, &api.OpenBaoClusterList{})
 	Expect(err).NotTo(HaveOccurred())
 	DeferCleanup(r.clusters.stopWatching)
-	return &journey.SnapshotAttempt{ClusterUID: cluster.UID, PoolUID: serving.UID, Generation: generation + 1, From: r.original.Spec.Version, Target: r.targetVersion,
-		Voters: r.original.Spec.Replicas, JobName: fmt.Sprintf("pre-upgrade-backup-%s-gen%d", cluster.Name, generation+1)}
+	attempt := &journey.SnapshotAttempt{ClusterUID: cluster.UID, PoolUID: serving.UID, Generation: generation + 1, From: r.original.Spec.Version, Target: r.targetVersion,
+		Previous: r.failed, Voters: r.original.Spec.Replicas, JobName: fmt.Sprintf("pre-upgrade-backup-%s-gen%d", cluster.Name, generation+1)}
+	r.jobs, err = watchNewJob(r.ctx, r.admin, r.tenantKey(attempt.JobName))
+	Expect(err).NotTo(HaveOccurred())
+	DeferCleanup(r.jobs.Stop)
+	return attempt
 }
 
 func (r *snapshotRecovery) servingVoterUIDs(g Gomega, requireReady bool) []types.UID {
@@ -146,6 +157,11 @@ func (r *snapshotRecovery) expectUnchangedServing(afterSuccess bool) {
 	if afterSuccess {
 		r.evidence.Protected = ids
 	}
+	r.expectUnchangedConfig()
+}
+
+func (r *snapshotRecovery) expectUnchangedConfig() {
+	GinkgoHelper()
 	mounted := &corev1.ConfigMap{}
 	Expect(r.admin.Get(r.ctx, client.ObjectKeyFromObject(r.config), mounted)).To(Succeed())
 	Expect(r.configs.through(r.ctx, mounted, func(c *corev1.ConfigMap) error {
@@ -169,6 +185,12 @@ func (r *snapshotRecovery) editUpgradeTarget(action journey.Action, prior int64,
 			Expect(c.Status.RollingPreparation()).To(BeNil())
 			Expect(c.Status.ActiveUpgrade()).To(BeNil())
 			Expect(c.Spec.Version).To(Equal(r.original.Spec.Version))
+			attempt := r.failed
+			if action == journey.RetryUpgrade {
+				attempt = r.retry
+			}
+			err := r.admin.Get(r.ctx, r.tenantKey(attempt.JobName), &batchv1.Job{})
+			Expect(apierrors.IsNotFound(err)).To(BeTrue(), "snapshot Job must be absent before %s: %v", action, err)
 		}
 		Expect(c.Status.Upgrade).To(BeNil())
 		before := c.DeepCopy()
@@ -194,40 +216,42 @@ func (r *snapshotRecovery) requireReservation(c *api.OpenBaoCluster) {
 	p := c.Status.RollingPreparation()
 	Expect(p).NotTo(BeNil())
 	Expect(p.SnapshotJob).To(Equal(r.failed.JobName))
-	Expect(p.SnapshotUID).To(Equal(string(r.failedUID)))
+	Expect(p.SnapshotUID).To(Equal(string(r.evidence.Retrying.UID)))
 	Expect(p.SnapshotComplete || p.SnapshotStopping).To(BeFalse())
 	Expect(p.PoolUID).To(Equal(string(r.serving.UID)))
 	Expect(c.Status.ActiveUpgrade()).NotTo(BeNil())
 	Expect(c.Status.ActiveUpgrade().ExecutionID).To(Equal(p.Attempt))
 }
 
-func (r *snapshotRecovery) readSnapshotJob(g Gomega, attempt *journey.SnapshotAttempt, uid *types.UID, want journey.SnapshotState) *batchv1.Job {
+func (r *snapshotRecovery) failedJob(g Gomega) *batchv1.Job {
 	GinkgoHelper()
 	j := &batchv1.Job{}
-	g.Expect(r.admin.Get(r.ctx, r.tenantKey(attempt.JobName), j)).To(Succeed())
-	Expect(j.UID).NotTo(BeZero())
+	g.Expect(r.admin.Get(r.ctx, r.tenantKey(r.failed.JobName), j)).To(Succeed())
+	Expect(j.UID).To(Equal(r.evidence.Retrying.UID))
 	Expect(j.DeletionTimestamp).To(BeNil())
-	Expect(j.Namespace).To(Equal(r.original.Namespace))
-	Expect(j.Name).To(Equal(attempt.JobName))
-	Expect(validateManagedLifecycleJobOwnerProof(j, r.original)).To(Succeed())
-	Expect(j.Labels).To(HaveKeyWithValue("openbao.org/backup-type", "pre-upgrade"))
-	Expect(j.Spec.BackoffLimit).To(HaveValue(Equal(int32(3))))
-	if *uid == "" {
-		*uid = j.UID
-	}
-	Expect(j.UID).To(Equal(*uid))
+	Expect(journey.CheckJobOwner(j, r.original)).To(Succeed())
 	state, err := journey.SnapshotJobState(j.Status)
 	Expect(err).NotTo(HaveOccurred())
-	g.Expect(state).To(Equal(want))
+	g.Expect(state).To(Equal(journey.SnapshotFailed))
 	return j
+}
+
+func (r *snapshotRecovery) awaitJob(attempt *journey.SnapshotAttempt, want journey.SnapshotState, timeout time.Duration) *batchv1.Job {
+	GinkgoHelper()
+	ctx, cancel := context.WithTimeout(r.ctx, timeout)
+	defer cancel()
+	job, err := awaitSnapshotState(ctx, r.jobs, r.tenantKey(attempt.JobName), r.original, want)
+	Expect(err).NotTo(HaveOccurred())
+	r.jobs.Stop()
+	return job
 }
 
 func (r *snapshotRecovery) requestSnapshot() {
 	GinkgoHelper()
 	r.failed = r.armSnapshotWatches(r.original.Generation)
 	r.editUpgradeTarget(journey.RequestUpgrade, r.original.Generation, r.targetVersion, r.targetImage)
+	r.evidence.Retrying = r.awaitJob(r.failed, journey.SnapshotRetrying, framework.DefaultLongWaitTimeout)
 	Eventually(func(g Gomega) {
-		r.evidence.Retrying = r.readSnapshotJob(g, r.failed, &r.failedUID, journey.SnapshotRetrying)
 		c := r.readClusterGeneration(g, r.failed.Generation)
 		g.Expect(c.Status.RollingPreparation()).NotTo(BeNil())
 		g.Expect(c.Status.RollingPreparation().SnapshotUID).NotTo(BeEmpty())
@@ -241,7 +265,7 @@ func (r *snapshotRecovery) requestSnapshot() {
 
 func (r *snapshotRecovery) expectBlockedSnapshot(g Gomega) (*api.OpenBaoCluster, *batchv1.Job) {
 	GinkgoHelper()
-	job := r.readSnapshotJob(g, r.failed, &r.failedUID, journey.SnapshotFailed)
+	job := r.failedJob(g)
 	Expect(job.Spec.TTLSecondsAfterFinished).To(BeNil())
 	r.expectUnchangedServing(false)
 	c := r.readClusterGeneration(g, r.failed.Generation)
@@ -262,41 +286,39 @@ func (r *snapshotRecovery) awaitSnapshotFailure() {
 	}, framework.DefaultLongWaitTimeout, framework.DefaultPollInterval).Should(Succeed())
 }
 
-func policyWriteCommand(policyName, policy string) string {
-	return fmt.Sprintf(`
-cat <<'EOF' >/tmp/policy.hcl
-%s
-EOF
-bao policy write %s /tmp/policy.hcl
-`, policy, policyName)
-}
-
 func (r *snapshotRecovery) repairBackupPolicy() {
 	GinkgoHelper()
-	const policy = `path "sys/storage/raft/snapshot" { capabilities = ["read"] }`
+	const original = `path "sys/health" {
+  capabilities = ["read"]
+}`
+	const repaired = `path "sys/storage/raft/snapshot" { capabilities = ["read"] }`
 	labels := map[string]string{"openbao.org/cluster": r.original.Name, "openbao.org/component": "backup"}
-	unknown := false
-	Eventually(func(g Gomega) {
+	readPolicy := func(g Gomega) (string, string) {
 		address, err := helpers.ResolveActiveOpenBaoAddress(r.ctx, r.admin, r.original.Namespace, r.original.Name)
 		g.Expect(err).NotTo(HaveOccurred())
-		command := func(cmd string) (string, error) {
-			return helpers.RunCommandViaJWT(r.ctx, r.cfg, r.admin, r.original.Namespace, r.original.Spec.Image, address, "default", e2eAdminRoleName, labels, cmd)
-		}
-		if unknown {
-			current, err := command("bao policy read openbao-operator-backup")
-			g.Expect(err).NotTo(HaveOccurred())
-			if strings.Contains(current, policy) {
-				return
-			}
-			Expect(current).To(ContainSubstring("sys/health"), "unresolved policy write")
-		}
-		c, _ := r.expectBlockedSnapshot(g)
-		Expect(r.run.Permit(journey.RepairPolicy, string(c.UID))).To(Succeed())
-		_, err = command(policyWriteCommand("openbao-operator-backup", policy))
-		unknown = err != nil
+		current, err := helpers.RunCommandViaJWT(r.ctx, r.cfg, r.admin, r.original.Namespace, r.original.Spec.Image, address, "default", e2eAdminRoleName, labels, "bao policy read openbao-operator-backup")
 		g.Expect(err).NotTo(HaveOccurred())
+		return address, strings.TrimSpace(current)
+	}
+
+	var address string
+	Eventually(func(g Gomega) {
+		active, current := readPolicy(g)
+		Expect(current).To(Equal(original), "unexpected original backup policy")
+		address = active
 	}, framework.DefaultWaitTimeout, framework.DefaultPollInterval).Should(Succeed())
-	Eventually(func(g Gomega) { _, r.evidence.AfterRepair = r.expectBlockedSnapshot(g) }, framework.DefaultWaitTimeout, framework.DefaultPollInterval).Should(Succeed())
+	c, _ := r.expectBlockedSnapshot(Default)
+	Expect(r.run.Permit(journey.RepairPolicy, string(c.UID))).To(Succeed())
+	phase, err := helpers.RunMutationViaJWT(r.ctx, r.admin, c.Namespace, r.original.Spec.Image, address, "default", e2eAdminRoleName, labels,
+		"bao policy write openbao-operator-backup - <<'EOF'\n"+repaired+"\nEOF")
+	Expect(err).NotTo(HaveOccurred())
+	// A lost reply can follow a committed write. Retry only the read.
+	Eventually(func(g Gomega) {
+		_, current := readPolicy(g)
+		Expect(current).To(BeElementOf(original, repaired))
+		g.Expect(current).To(Equal(repaired), "repair executor finished in phase %s", phase)
+		_, r.evidence.AfterRepair = r.expectBlockedSnapshot(g)
+	}, framework.DefaultWaitTimeout, framework.DefaultPollInterval).Should(Succeed())
 }
 
 func (r *snapshotRecovery) withdrawUpgrade() {
@@ -305,20 +327,15 @@ func (r *snapshotRecovery) withdrawUpgrade() {
 	withdrawn := r.failed.Generation + 1
 	Eventually(func(g Gomega) {
 		c := r.readClusterGeneration(g, withdrawn)
-		g.Expect(c.Status.ObservedGeneration).To(Equal(withdrawn))
-		g.Expect(c.Status.OperationLock).To(BeNil())
-		g.Expect(c.Status.RollingPreparation()).To(BeNil())
-		g.Expect(c.Status.CurrentVersion).To(Equal(r.original.Spec.Version))
-		g.Expect(c.Status.Upgrade).To(BeNil())
-		g.Expect(c.Status.Phase).To(Equal(api.ClusterPhaseRunning))
-		job := r.readSnapshotJob(g, r.failed, &r.failedUID, journey.SnapshotFailed)
+		Expect(r.clusters.through(r.ctx, c, r.failed.ObserveCluster)).To(Succeed())
+		g.Expect(r.failed.CheckSettled(c, withdrawn, r.original.Spec.Version)).To(Succeed())
+		r.evidence.Withdrawn = c
+		job := r.failedJob(g)
 		g.Expect(job.Spec.TTLSecondsAfterFinished).NotTo(BeNil())
 		r.evidence.Released = job
 		Expect(r.servingVoterUIDs(Default, false)).To(Equal(r.evidence.Before))
-		Expect(r.clusters.through(r.ctx, c, r.failed.ObserveCluster)).To(Succeed())
+		r.expectUnchangedConfig()
 	}, framework.DefaultLongWaitTimeout, framework.DefaultPollInterval).Should(Succeed())
-	r.clusters.stopWatching()
-	r.configs.stopWatching()
 }
 
 func (r *snapshotRecovery) resubmitUpgrade() {
@@ -326,12 +343,7 @@ func (r *snapshotRecovery) resubmitUpgrade() {
 	withdrawn := r.failed.Generation + 1
 	r.retry = r.armSnapshotWatches(withdrawn)
 	r.editUpgradeTarget(journey.RetryUpgrade, withdrawn, r.targetVersion, r.targetImage)
-	Eventually(func(g Gomega) {
-		job := r.readSnapshotJob(g, r.retry, &r.successfulUID, journey.SnapshotSucceeded)
-		r.evidence.Successful = job
-		Expect(job.UID).NotTo(Equal(r.failedUID))
-		Expect(job.Annotations).NotTo(HaveKey("openbao.org/backup-key"))
-	}, 20*time.Minute, framework.DefaultPollInterval).Should(Succeed())
+	r.evidence.Successful = r.awaitJob(r.retry, journey.SnapshotSucceeded, 20*time.Minute)
 	r.expectUnchangedServing(true)
 	r.configs.stopWatching()
 }
@@ -341,13 +353,8 @@ func (r *snapshotRecovery) awaitSuccessfulRollout() {
 	Eventually(func(g Gomega) {
 		c := r.readClusterGeneration(g, r.retry.Generation)
 		Expect(r.clusters.through(r.ctx, c, r.retry.ObserveCluster)).To(Succeed())
-		g.Expect(c.Status.OperationLock).To(BeNil())
-		g.Expect(c.Status.CurrentVersion).To(Equal(r.targetVersion))
-		g.Expect(c.Status.Upgrade).To(BeNil())
-		g.Expect(c.Status.Phase).To(Equal(api.ClusterPhaseRunning))
-		if degraded := meta.FindStatusCondition(c.Status.Conditions, string(api.ConditionDegraded)); degraded != nil {
-			g.Expect(degraded.Message).NotTo(ContainSubstring("without openbao.org/backup-key"), "scheduled backup manager must ignore successful pre-upgrade snapshot Jobs")
-		}
+		g.Expect(r.retry.CheckSettled(c, r.retry.Generation, r.targetVersion)).To(Succeed())
+		r.evidence.Final = c
 		r.evidence.Replaced = r.servingVoterUIDs(g, true)
 		for _, id := range r.evidence.Replaced {
 			g.Expect(slices.Contains(r.evidence.Before, id)).To(BeFalse(), "a voter was not replaced")

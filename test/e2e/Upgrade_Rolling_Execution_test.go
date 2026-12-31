@@ -17,6 +17,7 @@ import (
 	api "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/test/e2e/framework"
 	e2ehelpers "github.com/kubebao/openbao-operator/test/e2e/helpers"
+	"github.com/kubebao/openbao-operator/test/e2e/journey"
 )
 
 var _ = Describe("Rolling execution identity", Label("upgrade", "upgrades", "rolling", "cluster", "slow"), func() {
@@ -111,7 +112,7 @@ var _ = Describe("Rolling execution identity", Label("upgrade", "upgrades", "rol
 					}
 					Eventually(func(g Gomega) {
 						g.Expect(f.Client.Get(ctx, key, job)).To(Succeed())
-						g.Expect(validateManagedLifecycleJobOwnerProof(job, cluster)).To(Succeed())
+						g.Expect(journey.CheckJobOwner(job, cluster)).To(Succeed())
 						g.Expect(job.Status.Succeeded).To(Equal(int32(1)))
 					}, framework.DefaultLongWaitTimeout, framework.DefaultPollInterval).Should(Succeed())
 					history[key] = job.UID

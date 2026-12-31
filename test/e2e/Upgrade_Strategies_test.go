@@ -30,6 +30,7 @@ import (
 	"github.com/kubebao/openbao-operator/internal/service/upgrade"
 	"github.com/kubebao/openbao-operator/test/e2e/framework"
 	e2ehelpers "github.com/kubebao/openbao-operator/test/e2e/helpers"
+	"github.com/kubebao/openbao-operator/test/e2e/journey"
 	"github.com/kubebao/openbao-operator/test/utils"
 )
 
@@ -646,7 +647,7 @@ var _ = Describe("Upgrade Strategies", Label("upgrade", "upgrades", "cluster", "
 				if job.Annotations[upgradeActionAnnotationKey] != upgrade.ExecutorActionRollingStepDownLeader {
 					continue
 				}
-				Expect(validateManagedLifecycleJobOwnerProof(job, upgradeCluster)).To(Succeed())
+				Expect(journey.CheckJobOwner(job, upgradeCluster)).To(Succeed())
 
 				Expect(job.Status.Failed).To(Equal(int32(0)), "step-down job should not fail: %s", job.Name)
 				Expect(job.Status.Active).To(BeZero(), "step-down Job %s still has active Pods", job.Name)
@@ -1037,7 +1038,7 @@ var _ = Describe("Upgrade Strategies", Label("upgrade", "upgrades", "cluster", "
 			failedExecutionID := recoveryCluster.Status.Upgrade.ExecutionID
 			Expect(failedExecutionID).NotTo(BeEmpty())
 			staleJob := newStaleRollingStepDownJob(recoveryCluster, targetPod, initialImage)
-			Expect(validateManagedLifecycleJobOwnerProof(staleJob, recoveryCluster)).To(Succeed())
+			Expect(journey.CheckJobOwner(staleJob, recoveryCluster)).To(Succeed())
 			Expect(createRollingStepDownFixtureJob(ctx, admin, staleJob)).To(Succeed())
 			staleJobUID := staleJob.UID
 

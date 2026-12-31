@@ -78,17 +78,25 @@ func snapshotTrace(gen int64, id, job string) (*SnapshotAttempt, []*api.OpenBaoC
 	accepted.Status.SetRollingPreparation(&api.RollingPreparation{Attempt: id, FromVersion: "v1", TargetVersion: "v2", PoolUID: "pool", TargetHash: "hash", SnapshotJob: job, SnapshotUID: job + "-uid"})
 	final := accepted.DeepCopy()
 	final.Status.SetRollingPreparation(nil)
+	final.Status.Phase = api.ClusterPhaseRunning
+	final.Status.CurrentVersion = "v2"
+	final.Status.ObservedGeneration = gen
 	report := final.Status.Operations.Upgrade
 	report.Active = nil
 	if gen == 2 {
 		final.Generation = 3
+		final.Status.CurrentVersion = "v1"
+		final.Status.ObservedGeneration = 3
 		final.Spec.Version = "v1"
 		report.Last = &api.UpgradeResult{UpgradeExecution: execution, Outcome: "Cancelled"}
 		return a, []*api.OpenBaoCluster{accepted, final}
 	}
+	cancelled := &api.UpgradeResult{UpgradeExecution: api.UpgradeExecution{ExecutionID: "A", Strategy: "RollingUpdate", FromVersion: "v1", TargetVersion: "v2"}, Outcome: "Cancelled"}
+	accepted.Status.Operations.Upgrade.Last = cancelled
 	confirmed := accepted.DeepCopy()
 	confirmed.Status.RollingPreparation().SnapshotComplete = true
 	published := final.DeepCopy()
+	published.Status.Operations.Upgrade.Last = cancelled.DeepCopy()
 	execution.VoterReplicas = 3
 	published.Status.Operations.Upgrade.Active = &api.ActiveUpgrade{UpgradeExecution: execution, Stage: "UpdatingVoters"}
 	published.Status.Upgrade = &api.UpgradeProgress{ExecutionID: "wrapped-publication", PreUpgradeSnapshotJobName: job, FromVersion: "v1", TargetVersion: "v2"}
@@ -96,8 +104,14 @@ func snapshotTrace(gen int64, id, job string) (*SnapshotAttempt, []*api.OpenBaoC
 	return a, []*api.OpenBaoCluster{accepted, confirmed, published, final}
 }
 
+func withUnboundReservation(events []*api.OpenBaoCluster) []*api.OpenBaoCluster {
+	first := events[0].DeepCopy()
+	first.Status.RollingPreparation().SnapshotUID = ""
+	return append([]*api.OpenBaoCluster{first}, events...)
+}
+
 func TestSnapshotReceiptTransfer(t *testing.T) {
-	for _, name := range []string{"valid", "no cancellation", "reused public ID", "wrong cluster", "wrong pool", "unconfirmed", "wrong UID", "wrong transfer", "same-write transfer", "lost history", "replaced history", "temporary violation", "unrelated success", "missing result"} {
+	for _, name := range []string{"valid", "no cancellation", "reused public ID", "wrong cluster", "wrong pool", "unconfirmed", "wrong UID", "wrong transfer", "same-write transfer", "lost history", "replaced history", "temporary violation", "unrelated success", "missing result", "receipt gap", "replaced checkpoint", "lost earlier cancellation", "replaced earlier cancellation", "staged cleanup", "adopted existing Job"} {
 		t.Run(name, func(t *testing.T) {
 			a, failed := snapshotTrace(2, "A", "first")
 			id := "B"
@@ -105,7 +119,26 @@ func TestSnapshotReceiptTransfer(t *testing.T) {
 				id = "A"
 			}
 			b, recovered := snapshotTrace(4, id, "second")
+			b.Previous = a
 			switch name {
+			case "receipt gap":
+				gap := recovered[1].DeepCopy()
+				gap.Status.SetRollingPreparation(nil)
+				recovered = append(recovered[:2:2], gap, recovered[2], recovered[3])
+			case "replaced checkpoint":
+				swap := recovered[2].DeepCopy()
+				swap.Status.Upgrade.ExecutionID = "foreign-checkpoint"
+				recovered = append(recovered[:3:3], swap, recovered[3])
+			case "lost earlier cancellation":
+				recovered[2].Status.Operations.Upgrade.Last = nil
+			case "replaced earlier cancellation":
+				recovered[1].Status.Operations.Upgrade.Last.ExecutionID = "unrelated"
+			case "staged cleanup":
+				beforeUnlock := recovered[3].DeepCopy()
+				beforeUnlock.Status.OperationLock = &api.OperationLockStatus{Operation: api.ClusterOperationUpgrade}
+				beforeRetire := beforeUnlock.DeepCopy()
+				beforeRetire.Status.Upgrade = recovered[2].Status.Upgrade.DeepCopy()
+				recovered = append(recovered[:3:3], beforeRetire, beforeUnlock, recovered[3])
 			case "no cancellation":
 				failed = failed[:1]
 			case "wrong cluster":
@@ -140,6 +173,10 @@ func TestSnapshotReceiptTransfer(t *testing.T) {
 			case "missing result":
 				recovered = recovered[:3]
 			}
+			failed = withUnboundReservation(failed)
+			if name != "adopted existing Job" {
+				recovered = withUnboundReservation(recovered)
+			}
 			for _, c := range failed {
 				_ = a.ObserveCluster(c)
 			}
@@ -147,7 +184,7 @@ func TestSnapshotReceiptTransfer(t *testing.T) {
 				_ = b.ObserveCluster(c)
 			}
 			err := CheckSnapshotRecovery(a, b, "first-uid", "second-uid")
-			if (err == nil) != (name == "valid") {
+			if (err == nil) != (name == "valid" || name == "staged cleanup") {
 				t.Fatalf("unexpected verdict %v", err)
 			}
 		})
@@ -157,18 +194,22 @@ func TestSnapshotReceiptTransfer(t *testing.T) {
 func TestSnapshotFinalization(t *testing.T) {
 	first, events := snapshotTrace(2, "A", "first")
 	retry, next := snapshotTrace(4, "B", "second")
-	for _, c := range events {
+	retry.Previous = first
+	for _, c := range withUnboundReservation(events) {
 		if err := first.ObserveCluster(c); err != nil {
 			t.Fatal(err)
 		}
 	}
-	for _, c := range next {
+	for _, c := range withUnboundReservation(next) {
 		if err := retry.ObserveCluster(c); err != nil {
 			t.Fatal(err)
 		}
 	}
 	job := func(name string, condition batch.JobConditionType) *batch.Job {
 		j := &batch.Job{ObjectMeta: metav1.ObjectMeta{Name: name, UID: types.UID(name + "-uid"), Namespace: "tenant", Labels: map[string]string{"openbao.org/backup-type": "pre-upgrade"}}}
+		j.Annotations = map[string]string{"openbao.org/owner-uid": "cluster"}
+		j.OwnerReferences = []metav1.OwnerReference{{APIVersion: api.GroupVersion.String(), Kind: "OpenBaoCluster", Name: "source", UID: "cluster", Controller: ptr.To(true)}}
+		j.Spec.BackoffLimit = ptr.To(int32(3))
 		if condition == "" {
 			j.Status.Failed = 1
 		} else {
@@ -177,7 +218,10 @@ func TestSnapshotFinalization(t *testing.T) {
 		return j
 	}
 	sample := func() SnapshotEvidence {
-		e := SnapshotEvidence{Retrying: job("first", ""), Failed: job("first", "Failed"), AfterRepair: job("first", "Failed"), Released: job("first", "Failed"), Successful: job("second", "Complete"),
+		e := SnapshotEvidence{
+			Owner:     &api.OpenBaoCluster{ObjectMeta: metav1.ObjectMeta{Name: "source", Namespace: "tenant", UID: "cluster"}},
+			Withdrawn: events[len(events)-1].DeepCopy(), Final: next[len(next)-1].DeepCopy(),
+			Retrying: job("first", ""), Failed: job("first", "Failed"), AfterRepair: job("first", "Failed"), Released: job("first", "Failed"), Successful: job("second", "Complete"),
 			Before: []types.UID{"a", "b", "c"}, Protected: []types.UID{"a", "b", "c"}, Replaced: []types.UID{"d", "e", "f"},
 			Executors: []core.Pod{executorPod("first", "p1", "first-uid"), executorPod("first", "p2", "first-uid")}}
 		e.Released.Spec.TTLSecondsAfterFinished = ptr.To(int32(3600))
@@ -197,11 +241,22 @@ func TestSnapshotFinalization(t *testing.T) {
 		"scheduled result": func(e *SnapshotEvidence) {
 			e.Successful.Annotations = map[string]string{"openbao.org/backup-key": "unrelated"}
 		},
-		"incomplete Job":   func(e *SnapshotEvidence) { e.Successful.Status.Active = 1 },
-		"wrong Job type":   func(e *SnapshotEvidence) { e.Successful.Labels["openbao.org/backup-type"] = "scheduled" },
-		"missing boundary": func(e *SnapshotEvidence) { e.Protected = nil },
-		"changed original": func(e *SnapshotEvidence) { e.Protected[0] = "new" },
-		"same voter":       func(e *SnapshotEvidence) { e.Replaced[0] = "c" },
+		"lock held": func(e *SnapshotEvidence) {
+			e.Final.Status.OperationLock = &api.OperationLockStatus{Operation: api.ClusterOperationUpgrade}
+		},
+		"wrong final phase":     func(e *SnapshotEvidence) { e.Final.Status.Phase = api.ClusterPhaseUpgrading },
+		"stale withdrawal":      func(e *SnapshotEvidence) { e.Withdrawn.Status.ObservedGeneration = 2 },
+		"wrong current version": func(e *SnapshotEvidence) { e.Final.Status.CurrentVersion = "v1" },
+		"wrong final prior":     func(e *SnapshotEvidence) { e.Final.Status.Operations.Upgrade.Last.ExecutionID = "foreign" },
+		"missing owner":         func(e *SnapshotEvidence) { e.Successful.OwnerReferences = nil },
+		"wrong budget":          func(e *SnapshotEvidence) { e.Failed.Spec.BackoffLimit = ptr.To(int32(0)) },
+		"moved executor":        func(e *SnapshotEvidence) { e.Failed.Namespace = "foreign" },
+		"retiring Job":          func(e *SnapshotEvidence) { e.Successful.DeletionTimestamp = &metav1.Time{} },
+		"incomplete Job":        func(e *SnapshotEvidence) { e.Successful.Status.Active = 1 },
+		"wrong Job type":        func(e *SnapshotEvidence) { e.Successful.Labels["openbao.org/backup-type"] = "scheduled" },
+		"missing boundary":      func(e *SnapshotEvidence) { e.Protected = nil },
+		"changed original":      func(e *SnapshotEvidence) { e.Protected[0] = "new" },
+		"same voter":            func(e *SnapshotEvidence) { e.Replaced[0] = "c" },
 	} {
 		t.Run(name, func(t *testing.T) {
 			e := sample()
