@@ -3,6 +3,7 @@
 package integration
 
 import (
+	"net/http"
 	"slices"
 	"testing"
 	"time"
@@ -101,7 +102,12 @@ func TestCiliumAPIServerPolicyLifecycle(t *testing.T) {
 	denied := func(err error, message string) {
 		t.Helper()
 		requireManagedMutationDenied(t, err)
-		require.True(t, apierrors.IsForbidden(err), "%v", err)
+		// The admission policy omits reason, so Kubernetes returns Invalid.
+		// The missing RBAC permission during cleanup returns Forbidden.
+		var status *apierrors.StatusError
+		require.ErrorAs(t, err, &status)
+		require.Equal(t, metav1.StatusReasonInvalid, status.ErrStatus.Reason)
+		require.EqualValues(t, http.StatusUnprocessableEntity, status.ErrStatus.Code)
 		require.ErrorContains(t, err, "denied request: "+message)
 	}
 	user := newPrivilegedImpersonatedClient(t, "cilium-test-user")
