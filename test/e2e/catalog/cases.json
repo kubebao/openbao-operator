@@ -1771,49 +1771,6 @@
     "pending": false
   },
   {
-    "id": "scale-down-voter-interruption",
-    "generatedId": "scale-down-recovery-finishes-a-voter-decrement-with-the-6e1c3036",
-    "caseLabel": "scale-down-voter-interruption",
-    "coverage": [
-      "interrupted-scale-down"
-    ],
-    "file": "test/e2e/scale_down_recovery_test.go",
-    "type": "It",
-    "name": "finishes a voter decrement with the removed victim held terminating",
-    "path": [
-      "Scale-down recovery",
-      "finishes a voter decrement with the removed victim held terminating"
-    ],
-    "labels": [
-      "lifecycle",
-      "cluster",
-      "scaling",
-      "recovery",
-      "case:scale-down-voter-interruption",
-      "covers:interrupted-scale-down"
-    ],
-    "domainLabels": [
-      "lifecycle",
-      "cluster",
-      "scaling",
-      "recovery"
-    ],
-    "steps": [
-      "creating a disposable cluster with a victim-specific Raft maintenance role",
-      "pausing only this cluster and waiting for the controller to acknowledge the pause",
-      "removing the highest ordinal peer through its constrained test JWT role",
-      "confirming native peer removal and retained member health before terminating only the victim",
-      "holding and deleting only the removed victim through the controller principal",
-      "observing real container termination and a stable held victim with retained data",
-      "resuming with one fewer desired replica and preserving the workload template and surviving Pods",
-      "proving the replica-only decrement completes while the exact victim is still held",
-      "releasing only the test finalizer and waiting for retained members to settle",
-      "checking the client Service remains responsive after recovery"
-    ],
-    "focused": false,
-    "pending": false
-  },
-  {
     "id": "security-guardrails-accepts-structured-configuration-protected-stanzas-cannot-2a18b9bd",
     "generatedId": "security-guardrails-accepts-structured-configuration-protected-stanzas-cannot-d08bc1bd",
     "caseLabel": "security-guardrails-accepts-structured-configuration-protected-stanzas-cannot-2a18b9bd",
