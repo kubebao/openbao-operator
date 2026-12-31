@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/go-logr/logr"
+	"github.com/go-logr/logr/testr"
 	"github.com/stretchr/testify/require"
 	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
@@ -21,9 +22,12 @@ import (
 	api "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	operatorerrors "github.com/kubebao/openbao-operator/internal/platform/errors"
+	openbaoapi "github.com/kubebao/openbao-operator/internal/platform/testutil/openbao"
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
+	"github.com/kubebao/openbao-operator/internal/service/backup"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade/core"
+	"github.com/kubebao/openbao-operator/internal/service/upgrade/raftops"
 )
 
 func runningStepDown(cluster *api.OpenBaoCluster, pod string) *batchv1.Job {
@@ -37,6 +41,244 @@ func runningStepDown(cluster *api.OpenBaoCluster, pod string) *batchv1.Job {
 			},
 		}, Status: batchv1.JobStatus{Active: 1},
 	}, cluster)
+}
+
+func stepDownCluster() *api.OpenBaoCluster {
+	return &api.OpenBaoCluster{
+		ObjectMeta: metav1.ObjectMeta{Name: "c1", Namespace: testNamespace},
+		Spec:       api.OpenBaoClusterSpec{Replicas: 3, TLS: api.TLSConfig{Enabled: true}},
+		Status: api.OpenBaoClusterStatus{Upgrade: &api.UpgradeProgress{
+			ExecutionID: "test-execution", TargetVersion: "2.5.0", FromVersion: "2.4.4",
+		}},
+	}
+}
+
+func stepDownManager(factory raftops.OpenBaoClientFactory, objects ...client.Object) *Manager {
+	scheme := newScheme()
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(objects...).Build()
+	return newManagerWithClientFactory(c, scheme, backup.NewUpgradeStrategyRuntime(c, scheme), factory, nil)
+}
+
+func pendingStepDown(t *testing.T, started *metav1.Time, created metav1.Time) (*api.UpgradeProgress, bool, error) {
+	t.Helper()
+	cluster := stepDownCluster()
+	cluster.Status.Upgrade.StartedAt = started
+	target := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "c1-0"}}
+	job := runningStepDown(cluster, target.Name)
+	job.CreationTimestamp = created
+	m := stepDownManager(func(portopenbao.ClientConfig) (portopenbao.ClusterActions, error) {
+		t.Fatal("an unfinished Job cannot confirm leadership transfer")
+		return nil, nil
+	}, job)
+	done, err := m.stepDownLeader(t.Context(), testr.New(t), cluster, nil, target)
+	return cluster.Status.Upgrade, done, err
+}
+
+func requireStepDownTimeout(t *testing.T, progress *api.UpgradeProgress, done bool, err error) {
+	t.Helper()
+	require.ErrorContains(t, err, "step-down timeout for pod c1-0")
+	require.False(t, done)
+	require.NotNil(t, progress)
+	require.NotNil(t, progress.Failure)
+	require.Equal(t, "StepDownTimeout", progress.Failure.Reason)
+	require.Equal(t, "Leader step-down timed out for pod c1-0", progress.Failure.Message)
+	require.Nil(t, progress.LastStepDownTime)
+}
+
+func TestStepDownLeader_DoesNotTimeoutFromUpgradeStart(t *testing.T) {
+	started := metav1.NewTime(time.Now().Add(-20 * time.Minute))
+	progress, done, err := pendingStepDown(t, &started, metav1.NewTime(time.Now().Add(-10*time.Second)))
+	require.NoError(t, err)
+	require.False(t, done)
+	require.Nil(t, progress.Failure)
+}
+
+func TestStepDownLeader_WaitsForJobCreationTime(t *testing.T) {
+	progress, done, err := pendingStepDown(t, nil, metav1.Time{})
+	require.NoError(t, err)
+	require.False(t, done)
+	require.Nil(t, progress.Failure)
+}
+
+func TestStepDownLeader_TimesOutBasedOnJobAge(t *testing.T) {
+	created := metav1.NewTime(time.Now().Add(-(upgrade.DefaultStepDownTimeout + time.Second)))
+	progress, done, err := pendingStepDown(t, nil, created)
+	requireStepDownTimeout(t, progress, done, err)
+}
+
+func TestStepDownLeader_UnfinishedJobBlocksProbe(t *testing.T) {
+	cluster := stepDownCluster()
+	target := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{
+		Name: "c1-0", Namespace: testNamespace, Labels: map[string]string{portopenbao.LabelActive: "true"},
+	}}
+	job := runningStepDown(cluster, target.Name)
+	job.CreationTimestamp = metav1.NewTime(time.Now().Add(-(upgrade.DefaultStepDownTimeout + time.Second)))
+	// An active Pod takes precedence over the completion condition.
+	job.Status.Conditions = []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}}
+	m := stepDownManager(func(portopenbao.ClientConfig) (portopenbao.ClusterActions, error) {
+		t.Fatal("an active Job must time out before a leadership probe")
+		return nil, nil
+	}, job, target, testClusterCASecret(cluster))
+	done, err := m.stepDownLeader(t.Context(), testr.New(t), cluster, nil, target)
+	requireStepDownTimeout(t, cluster.Status.Upgrade, done, err)
+}
+
+// The active label can outlive a transfer. Supply a target and trust bundle
+// so a missing probe cannot masquerade as a failed probe.
+func probeAfterStepDown(t *testing.T, age time.Duration, leader bool, probeErr error) (*api.UpgradeProgress, bool, error) {
+	t.Helper()
+	cluster := stepDownCluster()
+	target := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{
+		Name: "c1-0", Namespace: testNamespace, Labels: map[string]string{portopenbao.LabelActive: "true"},
+	}}
+	job := runningStepDown(cluster, target.Name)
+	job.CreationTimestamp = metav1.NewTime(time.Now().Add(-age))
+	job.Status = batchv1.JobStatus{
+		Succeeded:  1,
+		Conditions: []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}},
+	}
+
+	probed := false
+	m := stepDownManager(func(config portopenbao.ClientConfig) (portopenbao.ClusterActions, error) {
+		require.Equal(t, "https://c1-0.c1.ns1.svc:8200", config.BaseURL)
+		require.Equal(t, []byte("fake-ca"), config.CACert)
+		return &openbaoapi.MockClusterActions{IsLeaderFunc: func(context.Context) (bool, error) {
+			probed = true
+			return leader, probeErr
+		}}, nil
+	}, job, target, testClusterCASecret(cluster))
+	done, err := m.stepDownLeader(t.Context(), testr.New(t), cluster, nil, target)
+	require.True(t, probed, "a completed Job alone cannot establish transfer or timeout")
+	return cluster.Status.Upgrade, done, err
+}
+
+func TestStepDownLeader_FailsWhenSucceededJobStillLeavesTargetAsLeader(t *testing.T) {
+	progress, done, err := probeAfterStepDown(t, upgrade.DefaultStepDownTimeout+30*time.Second, true, nil)
+	requireStepDownTimeout(t, progress, done, err)
+}
+
+func TestStepDownLeader_WaitsForCurrentLeader(t *testing.T) {
+	progress, done, err := probeAfterStepDown(t, 5*time.Second, true, nil)
+	require.NoError(t, err)
+	require.False(t, done)
+	require.Nil(t, progress.Failure)
+	require.Nil(t, progress.LastStepDownTime)
+}
+
+func TestStepDownLeader_VerifiesTransferViaAPIWhenLabelsLag(t *testing.T) {
+	progress, done, err := probeAfterStepDown(t, 5*time.Second, false, nil)
+	require.NoError(t, err)
+	require.True(t, done)
+	require.NotNil(t, progress.LastStepDownTime)
+	require.Nil(t, progress.Failure)
+}
+
+func TestStepDownLeader_ExpiredSuccessNeedsFreshLeadership(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		probeErr    error
+		transferred bool
+	}{
+		{name: "target is a follower", transferred: true},
+		{name: "leadership unknown", probeErr: context.DeadlineExceeded},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			progress, done, err := probeAfterStepDown(t, upgrade.DefaultStepDownTimeout+30*time.Second, false, tc.probeErr)
+			require.NoError(t, err)
+			require.Equal(t, tc.transferred, done)
+			require.Equal(t, tc.transferred, progress.LastStepDownTime != nil)
+			require.Nil(t, progress.Failure)
+		})
+	}
+}
+
+func TestStepDownLeader_SkipsJobWhenTargetPodIsNotLeader(t *testing.T) {
+	cluster := stepDownCluster()
+	cluster.Spec.TLS.Enabled = false
+	target := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "c1-1"}}
+	probed := false
+	m := stepDownManager(func(portopenbao.ClientConfig) (portopenbao.ClusterActions, error) {
+		return &openbaoapi.MockClusterActions{IsLeaderFunc: func(context.Context) (bool, error) {
+			probed = true
+			return false, nil
+		}}, nil
+	}, testClusterCASecret(cluster))
+	done, err := m.stepDownLeader(t.Context(), testr.New(t), cluster, nil, target)
+	require.NoError(t, err)
+	require.True(t, probed)
+	require.True(t, done)
+	jobs := &batchv1.JobList{}
+	require.NoError(t, m.client.List(t.Context(), jobs))
+	require.Empty(t, jobs.Items)
+}
+
+func TestStepDownLeader_PassesStableRevisionToExecutorJob(t *testing.T) {
+	const stableRevision = "active-revision"
+	cluster := &api.OpenBaoCluster{
+		ObjectMeta: metav1.ObjectMeta{Name: "c1", Namespace: testNamespace, UID: "cluster-uid"},
+		Spec: api.OpenBaoClusterSpec{
+			Replicas: 3,
+			Upgrade:  &api.UpgradeConfig{Image: "openbao-upgrade:test", JWTAuthRole: "upgrade-role"},
+		},
+		Status: api.OpenBaoClusterStatus{
+			AcceptedUpgradeStrategy: api.UpdateStrategyRollingUpdate,
+			Upgrade: &api.UpgradeProgress{
+				ExecutionID: "test-execution", TargetVersion: "2.6.2", FromVersion: "2.5.5",
+			},
+		},
+	}
+	cluster.Status.SetServingVoters(&api.VoterPoolIdentity{Revision: stableRevision})
+	sts := &appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{Name: "c1-active-revision", Namespace: testNamespace}}
+	target := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "c1-active-revision-0", Namespace: testNamespace}}
+	adoptRetryResetObjects(cluster, sts, target)
+	m := stepDownManager(func(portopenbao.ClientConfig) (portopenbao.ClusterActions, error) {
+		return &openbaoapi.MockClusterActions{IsLeaderFunc: func(context.Context) (bool, error) {
+			return true, nil
+		}}, nil
+	}, cluster, sts, target)
+	require.NoError(t, m.client.Get(t.Context(), client.ObjectKeyFromObject(sts), sts))
+	require.NoError(t, m.client.Get(t.Context(), client.ObjectKeyFromObject(target), target))
+	m.WithVoterRolloutGuard(renderingRetryGuard{})
+	done, err := m.stepDownLeader(t.Context(), testr.New(t), cluster, sts, target)
+	require.NoError(t, err)
+	require.False(t, done, "the executor Job still has to run")
+
+	job := &batchv1.Job{}
+	key := client.ObjectKey{Namespace: testNamespace, Name: rollingStepDownJobName(cluster, target.Name)}
+	require.NoError(t, m.client.Get(t.Context(), key, job))
+	require.Equal(t, "rolling-stepdown-leader", job.Annotations["openbao.org/upgrade-action"])
+	require.Equal(t, "test-execution/c1-active-revision-0", job.Annotations["openbao.org/upgrade-run-id"])
+	foundRevision := false
+	for _, env := range job.Spec.Template.Spec.Containers[0].Env {
+		if env.Name == constants.EnvUpgradeVoterRevision {
+			foundRevision = true
+			require.Equal(t, stableRevision, env.Value, constants.EnvUpgradeVoterRevision)
+		}
+	}
+	require.True(t, foundRevision, "step-down Job is missing %s", constants.EnvUpgradeVoterRevision)
+}
+
+func TestEnsureTargetPodLeadershipTransferred_SkipsSingleReplicaStepDown(t *testing.T) {
+	cluster := &api.OpenBaoCluster{
+		ObjectMeta: metav1.ObjectMeta{Name: "c1", Namespace: testNamespace},
+		Spec:       api.OpenBaoClusterSpec{Replicas: 1},
+		Status:     api.OpenBaoClusterStatus{Upgrade: &api.UpgradeProgress{TargetVersion: "2.5.0", FromVersion: "2.4.4"}},
+	}
+	sts := &appsv1.StatefulSet{
+		ObjectMeta: metav1.ObjectMeta{Name: cluster.Name, Namespace: testNamespace},
+		Spec:       appsv1.StatefulSetSpec{Replicas: ptr.To(int32(1))},
+	}
+	m := stepDownManager(func(portopenbao.ClientConfig) (portopenbao.ClusterActions, error) {
+		t.Fatal("client factory should not be called for single-replica step-down skip")
+		return nil, nil
+	}, sts)
+	target := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "c1-0"}}
+	done, err := m.ensureTargetPodLeadershipTransferred(t.Context(), testr.New(t), cluster, sts, target)
+	require.NoError(t, err)
+	require.True(t, done)
+	jobs := &batchv1.JobList{}
+	require.NoError(t, m.client.List(t.Context(), jobs, client.InNamespace(testNamespace)))
+	require.Empty(t, jobs.Items)
 }
 
 func heldUpgradeLock() *api.OperationLockStatus {

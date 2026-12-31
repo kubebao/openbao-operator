@@ -9,7 +9,6 @@ import (
 
 	"github.com/go-logr/logr"
 	appsv1 "k8s.io/api/apps/v1"
-	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -139,33 +138,6 @@ func (m *Manager) releaseUpgradeVoter(ctx context.Context, cluster *openbaov1alp
 		return err
 	}
 	return m.partitionError(ctx, sts, resourceapply.ReleaseVoter(ctx, m.client, sts, ordinal))
-}
-
-func (m *Manager) ensureTargetPodLeadershipTransferred(
-	ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, sts *appsv1.StatefulSet,
-	target *corev1.Pod,
-) (bool, error) {
-	podName := target.Name
-	if *sts.Spec.Replicas == 1 {
-		logger.Info("Skipping leader step-down for single-replica rolling upgrade", "pod", podName)
-		return true, nil
-	}
-
-	if err := m.checkReplacement(ctx, cluster, sts); err != nil {
-		return false, err
-	}
-	leaderPodName, err := m.currentLeaderPodByLabel(ctx, cluster)
-	if err != nil {
-		logger.Info("Unable to determine current leader from pod labels; attempting safe step-down", "error", err)
-	}
-
-	if leaderPodName != "" && leaderPodName != podName {
-		_, settled, err := m.observeStepDown(ctx, cluster, podName)
-		return settled, err
-	}
-
-	logger.Info("Initiating leader step-down before updating pod", "pod", podName, "currentLeader", leaderPodName)
-	return m.stepDownLeader(ctx, logger, cluster, sts, target)
 }
 
 func recordCompletedTargetPodUpgrade(
