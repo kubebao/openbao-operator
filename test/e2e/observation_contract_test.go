@@ -101,11 +101,13 @@ func (h *objectHistory[T]) advance(ctx context.Context, current T, observe func(
 func TestE2EFixtureSnapshotWithdrawal(t *testing.T) {
 	for _, changed := range []bool{false, true} {
 		start := &apps.StatefulSet{ObjectMeta: metav1.ObjectMeta{Name: "voters", Namespace: "tenant", UID: "pool", ResourceVersion: "before", Generation: 8}}
+		held, released := int32(3), int32(0)
+		start.Spec.UpdateStrategy = apps.StatefulSetUpdateStrategy{Type: apps.RollingUpdateStatefulSetStrategyType, RollingUpdate: &apps.RollingUpdateStatefulSetStrategy{Partition: &held}}
 		start.Spec.Template.Spec.Containers = []core.Container{{Name: "bao", Image: "previous"}}
 		end := start.DeepCopy()
 		end.Generation++
 		end.ResourceVersion = "again"
-		end.Spec.UpdateStrategy.RollingUpdate = &apps.RollingUpdateStatefulSetStrategy{}
+		end.Spec.UpdateStrategy.RollingUpdate.Partition = &released
 		stream := watch.NewRaceFreeFake()
 		r := snapshotRecovery{serving: start}
 		h := objectHistory[*apps.StatefulSet]{stream: stream, key: client.ObjectKeyFromObject(start), uid: start.UID, version: start.ResourceVersion}

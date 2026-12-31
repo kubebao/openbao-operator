@@ -197,7 +197,7 @@ func TestSnapshotReceiptTransfer(t *testing.T) {
 // Repeat the relevant observation so each case changes just one fact.
 func TestSnapshotReceiptContinuity(t *testing.T) {
 	for _, name := range []string{
-		"repeated reservation", "withdrawal still settled", "lost cancellation before new request", "lost Job binding",
+		"repeated reservation", "withdrawal still settled", "lost cancellation before new request", "lost Job binding", "lost preparation before confirmation",
 		"active at success", "old version at success", "missing finish time", "unfinished checkpoint", "unrelated finish time",
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -220,6 +220,8 @@ func TestSnapshotReceiptContinuity(t *testing.T) {
 				withdrawn.Status.Operations.Upgrade.Last = nil
 			case "lost Job binding":
 				secondBinding.Status.RollingPreparation().SnapshotUID = ""
+			case "lost preparation before confirmation":
+				secondBinding.Status.SetRollingPreparation(nil)
 			case "active at success":
 				success.Status.Operations.Upgrade.Active = published.Status.ActiveUpgrade().DeepCopy()
 			case "old version at success":

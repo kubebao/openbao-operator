@@ -70,8 +70,8 @@ func (a *SnapshotAttempt) observe(c *api.OpenBaoCluster) error {
 	if err := a.observeResult(s, withdrawing); err != nil {
 		return err
 	}
-	if a.retired && a.result == nil {
-		return fmt.Errorf("lost checkpoint without a public outcome")
+	if a.result == nil && a.reserved && s.RollingPreparation() == nil && s.Upgrade == nil {
+		return fmt.Errorf("lost snapshot reservation or checkpoint without a public outcome")
 	}
 	return nil
 }
