@@ -15,6 +15,7 @@ const (
 	planVersion           = 1
 	eventPullRequest      = "pull_request"
 	eventPush             = "push"
+	eventMergeGroup       = "merge_group"
 	eventWorkflowDispatch = "workflow_dispatch"
 	routingTrue           = "true"
 	routingFalse          = "false"
@@ -54,10 +55,6 @@ type eventPayload struct {
 		} `json:"head"`
 		Labels []requestLabel `json:"labels"`
 	} `json:"pull_request"`
-	MergeGroup struct {
-		BaseSHA string `json:"base_sha"`
-		HeadSHA string `json:"head_sha"`
-	} `json:"merge_group"`
 }
 
 type jobResult struct {
@@ -98,8 +95,6 @@ func run(args []string) error {
 	repository := flags.String("repository", "", "GitHub repository name")
 	routingPath := flags.String("routing", "", "change-detection outputs JSON path")
 	changedPath := flags.String("changed-paths", "", "NUL-delimited changed path list; empty without a diff")
-	groupPath := flags.String("group", "", "merge group JSON path; needs the merge_group event")
-	target := flags.String("target", "", "original target commit of the merge group")
 	needsPath := flags.String("needs", "", "completed GitHub needs JSON path")
 	outputPath := flags.String("github-output", "", "GitHub step output path")
 	if err := flags.Parse(args[1:]); err != nil {
@@ -110,7 +105,7 @@ func run(args []string) error {
 	}
 	switch args[0] {
 	case "plan":
-		inputs := planInputs{*eventName, *eventPath, *ref, *repository, *sha, *routingPath, *changedPath, *groupPath, *target}
+		inputs := planInputs{*eventName, *eventPath, *ref, *repository, *sha, *routingPath, *changedPath}
 		plan, err := inputs.build()
 		if err != nil {
 			return err
@@ -141,27 +136,12 @@ func run(args []string) error {
 type planInputs struct {
 	EventName, Event, Ref, Repository, SHA string
 	Routing, ChangedPaths                  string
-	Group, Target                          string
 }
 
-// build plans a merge group from its members. Every other event supplies its routing and changed paths.
 func (in planInputs) build() (checkPlan, error) {
 	var event eventPayload
 	if err := readJSON(in.Event, &event); err != nil {
 		return checkPlan{}, err
-	}
-	if (in.EventName == eventMergeGroup) != (in.Group != "") || (in.Group != "") != (in.Target != "") {
-		return checkPlan{}, errors.New("merge_group, --group and --target must be used together")
-	}
-	if in.Group != "" {
-		plan, err := planEventGroup(in.Group, in.Target, in.SHA, event)
-		if err != nil {
-			return checkPlan{}, err
-		}
-		// CI Measurement compares these files with an independent plan.
-		err = errors.Join(writeJSON(in.Routing, plan.Routing),
-			os.WriteFile(in.ChangedPaths, []byte(joinPaths(plan.Paths)), 0600))
-		return plan.Expected, err
 	}
 	var routing map[string]string
 	if err := readJSON(in.Routing, &routing); err != nil {
@@ -207,7 +187,7 @@ func buildPlan(
 	eventName, ref, repository, sha string,
 	event eventPayload, routing map[string]string,
 ) (checkPlan, error) {
-	if eventName != eventPullRequest && eventName != eventPush && eventName != eventWorkflowDispatch {
+	if !slices.Contains([]string{eventPullRequest, eventPush, eventMergeGroup, eventWorkflowDispatch}, eventName) {
 		return checkPlan{}, fmt.Errorf("unsupported event %q", eventName)
 	}
 	if repository == "" || sha == "" {
@@ -220,9 +200,11 @@ func buildPlan(
 	if err != nil {
 		return checkPlan{}, err
 	}
-	mainPush := eventName == eventPush && ref == "refs/heads/main"
-	selection := buildE2ESelection(eventName, mainPush, event, routes)
-	fork := eventName == eventPullRequest && event.PullRequest.Head.Repo.FullName != repository
+	everything := eventName == eventMergeGroup || (eventName == eventPush && ref == mainRef)
+	selection := buildE2ESelection(eventName, everything, event, routes)
+	// Forks and merge groups must not publish images, so their images travel as artifacts.
+	artifacts := eventName == eventMergeGroup ||
+		(eventName == eventPullRequest && event.PullRequest.Head.Repo.FullName != repository)
 	e2e := false
 	for _, selected := range selection.Scopes {
 		e2e = e2e || selected
@@ -230,13 +212,13 @@ func buildPlan(
 	build := e2e || routes["operator_upgrade_e2e"]
 	checks := map[string]bool{
 		changesJob: true,
-		"lint":     mainPush || routes["go_quality"] || routes["ast_grep"],
-		"repository-checks": mainPush || eventName == eventWorkflowDispatch || routes["go_quality"] ||
+		"lint":     everything || routes["go_quality"] || routes["ast_grep"],
+		"repository-checks": everything || eventName == eventWorkflowDispatch || routes["go_quality"] ||
 			routes["go_toolchain"] || routes["dependency_licenses"] || routes["api_contract"],
-		"build-artifacts": build, "build-e2e-images": build && !fork,
-		"build-e2e-image-artifacts": build && fork,
-		"operator-upgrade-e2e":      build && !fork, "fork-operator-upgrade-e2e": build && fork,
-		"e2e-matrix": e2e, "e2e": e2e && !fork, "fork-e2e": e2e && fork,
+		"build-artifacts": build, "build-e2e-images": build && !artifacts,
+		"build-e2e-image-artifacts": build && artifacts,
+		"operator-upgrade-e2e":      build && !artifacts, "fork-operator-upgrade-e2e": build && artifacts,
+		"e2e-matrix": e2e, "e2e": e2e && !artifacts, "fork-e2e": e2e && artifacts,
 	}
 	for job, route := range map[string]string{
 		"security": "security_scan", "security-image": "security_image",
@@ -245,7 +227,7 @@ func buildPlan(
 		"openbao-components":    "go_tests",
 		"openbao-config-compat": "config_compat", "docs": "docs", "helm": "chart",
 	} {
-		checks[job] = mainPush || routes[route]
+		checks[job] = everything || routes[route]
 	}
 	plan := checkPlan{Version: planVersion, SHA: sha, Event: eventName, Draft: event.PullRequest.Draft, Checks: checks}
 	plan.E2E = selection
@@ -255,14 +237,14 @@ func buildPlan(
 	return plan, nil
 }
 
-func buildE2ESelection(eventName string, mainPush bool, event eventPayload, routes map[string]bool) e2eSelection {
+func buildE2ESelection(eventName string, everything bool, event eventPayload, routes map[string]bool) e2eSelection {
 	labels := map[string]bool{}
 	if eventName == eventPullRequest {
 		for _, label := range event.PullRequest.Labels {
 			labels[strings.ToLower(label.Name)] = true
 		}
 	}
-	full := mainPush || routes["manual_full_e2e"] || labels["ci:full-e2e"]
+	full := everything || routes["manual_full_e2e"] || labels["ci:full-e2e"]
 	hardened := routes["manual_hardened_e2e"] || labels["ci:hardened"] || routes["e2e_hardened_extended"]
 	return e2eSelection{
 		Full: full,

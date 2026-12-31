@@ -200,9 +200,8 @@ func TestPreviewRejectsInvalidInputs(t *testing.T) {
 		{"--mode=committed", "--event-name=push", "--fork=true"},
 		{"--mode=committed", "--event-name=push", "--draft=true"},
 		{"--mode=committed", "--event-name=push", "--labels=ci:backup"},
-		{"--mode=committed", "--event-name=schedule"}, {"--matcher=other"}, {"--group=missing.json"},
+		{"--mode=committed", "--event-name=schedule"}, {"--matcher=other"},
 		{"--mode=committed", "--event-name=merge_group"},
-		{"--mode=committed", "--event-name=merge_group", "--group=missing.json"},
 	} {
 		if err := preview(append([]string{"--base=" + base}, args...)); err == nil {
 			t.Errorf("accepted %v", args)
@@ -326,6 +325,14 @@ func TestAdvisoryComparison(t *testing.T) {
 	compare(eventWorkflowDispatch, true)
 	writeFile(t, filepath.Join(artifacts, "event.json"), `{"inputs":{"expected_head_sha":"stale"}}`)
 	compare(eventWorkflowDispatch, false)
+
+	group := makePlan(t, dir, "", "CI_PLAN_MODE=committed", "CI_PLAN_EVENT=merge_group")
+	if !group.Expected.E2E.Full || !group.Expected.Checks["fork-e2e"] || !group.Expected.Checks["test-unit"] {
+		t.Fatalf("a merge group does not run everything: %+v", group.Expected)
+	}
+	record(group)
+	summary(group, false)
+	compare(eventMergeGroup, true)
 
 	plain := makePlan(t, dir, "", "CI_PLAN_MODE=committed", "CI_PLAN_EVENT=workflow_dispatch")
 	record(plain)

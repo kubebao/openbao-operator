@@ -69,7 +69,7 @@ jobs:
       manual_seal_e2e: ${{ steps.diff.outputs.manual_seal_e2e }}
       chart: ${{ steps.diff.outputs.chart }}
       workflow: ${{ steps.diff.outputs.workflow }}
-      toolchain: ${{ steps.diff.outputs.toolchain || steps.plan.outputs.toolchain }}
+      toolchain: ${{ steps.diff.outputs.toolchain }}
       docs: ${{ steps.diff.outputs.docs }}
       go_quality: ${{ steps.diff.outputs.go_quality }}
       ast_grep: ${{ steps.diff.outputs.ast_grep }}
@@ -94,17 +94,8 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
 
-      # The event names only the preceding group. Verify every member before the planner reads them.
-      - name: Verify merge group members
-        id: group
-        if: github.event_name == 'merge_group'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: python3 hack/ci/merge-group.py members --output artifacts/ci-routing/group.json
-
       - name: Detect chart changes
         id: diff
-        if: github.event_name != 'merge_group'
         shell: bash
         env:
           EVENT_NAME: ${{ github.event_name }}
@@ -133,29 +124,28 @@ jobs:
               echo "::error::The requested revision no longer matches the dispatch ref."
               exit 1
             fi
-            {
-              echo "manual_e2e_requested=${MANUAL_E2E_REQUESTED}"
-              echo "manual_full_e2e=${MANUAL_FULL_E2E}"
-              echo "manual_backup_e2e=${MANUAL_BACKUP_E2E}"
-              echo "manual_upgrade_e2e=${MANUAL_UPGRADE_E2E}"
-              echo "manual_hardened_e2e=${MANUAL_HARDENED_E2E}"
-              echo "manual_seal_e2e=${MANUAL_SEAL_E2E}"
-              for key in chart workflow toolchain docs go_quality ast_grep api_contract go_toolchain go_tests config_compat security_scan dependency_licenses security_image fuzz e2e operator_upgrade_e2e e2e_backup e2e_upgrade e2e_hardened e2e_hardened_extended e2e_seal; do
-                echo "${key}=false"
-              done
-            } >> "${GITHUB_OUTPUT}"
-            echo "::notice::workflow_dispatch run: skipping diff-based routing and using manual inputs."
-            exit 0
           fi
 
           {
-            echo "manual_e2e_requested=false"
-            echo "manual_full_e2e=false"
-            echo "manual_backup_e2e=false"
-            echo "manual_upgrade_e2e=false"
-            echo "manual_hardened_e2e=false"
-            echo "manual_seal_e2e=false"
+            echo "manual_e2e_requested=${MANUAL_E2E_REQUESTED}"
+            echo "manual_full_e2e=${MANUAL_FULL_E2E}"
+            echo "manual_backup_e2e=${MANUAL_BACKUP_E2E}"
+            echo "manual_upgrade_e2e=${MANUAL_UPGRADE_E2E}"
+            echo "manual_hardened_e2e=${MANUAL_HARDENED_E2E}"
+            echo "manual_seal_e2e=${MANUAL_SEAL_E2E}"
           } >> "${GITHUB_OUTPUT}"
+
+          selected=""
+          case "${EVENT_NAME}" in
+            merge_group) selected=true ;; # A group runs everything.
+            workflow_dispatch) selected=false ;; # A manual run adds only the suites that it names.
+          esac
+          if [[ -n "${selected}" ]]; then
+            for key in chart workflow toolchain docs go_quality ast_grep api_contract go_toolchain go_tests config_compat security_scan dependency_licenses security_image fuzz e2e operator_upgrade_e2e e2e_backup e2e_upgrade e2e_hardened e2e_hardened_extended e2e_seal; do
+              echo "${key}=${selected}"
+            done >> "${GITHUB_OUTPUT}"
+            exit 0
+          fi
 
           if [[ "${EVENT_NAME}" == "pull_request" ]]; then
             base_sha="${PR_BASE_SHA}"
@@ -191,25 +181,17 @@ jobs:
         id: plan
         env:
           GOFLAGS: -mod=vendor
-          GROUP_TARGET: ${{ steps.group.outputs.target }}
           ROUTING_JSON: ${{ toJSON(steps.diff.outputs) }}
         run: |
           set -euo pipefail
           mkdir -p artifacts/ci-routing
-          group=()
-          if [[ "${GITHUB_EVENT_NAME}" == merge_group ]]; then
-            # The planner collects the paths and requests of every member and writes the routing record.
-            group=(--group artifacts/ci-routing/group.json --target "${GROUP_TARGET}")
-          else
-            printf '%s\n' "${ROUTING_JSON}" > artifacts/ci-routing/routing.json
-          fi
+          printf '%s\n' "${ROUTING_JSON}" > artifacts/ci-routing/routing.json
           go build -o artifacts/ci-routing/ ./hack/tools/ci_checks ./hack/tools/ci_report
           artifacts/ci-routing/ci_checks plan \
             --event "${GITHUB_EVENT_PATH}" --event-name "${GITHUB_EVENT_NAME}" \
             --ref "${GITHUB_REF}" --repository "${GITHUB_REPOSITORY}" --sha "${GITHUB_SHA}" \
             --routing artifacts/ci-routing/routing.json --changed-paths artifacts/ci-routing/changed-paths \
-            --plan artifacts/ci-routing/expected-checks.json --github-output "${GITHUB_OUTPUT}" "${group[@]}"
-          jq -r '"toolchain=\(.toolchain)"' artifacts/ci-routing/routing.json >> "${GITHUB_OUTPUT}"
+            --plan artifacts/ci-routing/expected-checks.json --github-output "${GITHUB_OUTPUT}"
           jq -r '"build_seal_fixtures=\(.e2eSelection.scopes.seal)"' artifacts/ci-routing/expected-checks.json >> "${GITHUB_OUTPUT}"
           {
             echo '## Planned jobs'
@@ -354,7 +336,7 @@ jobs:
   devenv-contract:
     name: Devenv Contract (advisory)
     needs: changes
-    if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || needs.changes.outputs.toolchain == 'true'
+    if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name != 'merge_group' && needs.changes.outputs.toolchain == 'true')
     runs-on: *runner
     continue-on-error: true
     steps:
@@ -498,7 +480,7 @@ jobs:
         run: |
           case "$GITHUB_EVENT_NAME" in
             push) owner='Integration must check the landed revision before proceeding.' ;;
-            merge_group) owner='Integration must check the combined revision and member plans.' ;;
+            merge_group) owner='The PRs of this group must be checked together.' ;;
             *) owner='The author must inspect the first failed step on this revision.' ;;
           esac
           case "$GITHUB_JOB" in
@@ -1508,9 +1490,7 @@ jobs:
             event_base="$(jq -er .pull_request.base.sha "${GITHUB_EVENT_PATH}")"
             merge_base="$(git merge-base "${event_base}" "${GITHUB_SHA}^1" || true)"
           fi
-          group=()
-          if [[ -f ../artifacts/ci-routing/group.json ]]; then group=(--group ../artifacts/ci-routing/group.json); fi
-          go run ./hack/tools/ci_checks results --artifacts ../artifacts "${group[@]}" \
+          go run ./hack/tools/ci_checks results --artifacts ../artifacts \
             --event "${GITHUB_EVENT_PATH}" --sha "${GITHUB_SHA}" --tree "${tree}" \
             --parents "${parents}" --merge-base "${merge_base}" \
             --run-id "${GITHUB_RUN_ID}" --attempt "${GITHUB_RUN_ATTEMPT}" \

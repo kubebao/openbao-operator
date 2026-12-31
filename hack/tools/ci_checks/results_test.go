@@ -33,7 +33,7 @@ func exampleEvidence(t *testing.T) resultEvidence {
 func loadExample(t *testing.T, dir, reports string) resultEvidence {
 	t.Helper()
 	event, workflow := filepath.Join(examples, "event.json"), filepath.Join(examples, "ci.yml")
-	evidence, err := loadResults(dir, reports, event, workflow, "")
+	evidence, err := loadResults(dir, reports, event, workflow)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -242,9 +242,9 @@ func TestResultsRejectMismatchedEvidence(t *testing.T) {
 		{"another revision", "planned commit", func(e *resultEvidence) { e.SHA = otherCommit }},
 		{"moved base", "planned base", func(e *resultEvidence) { e.Event.PullRequest.Base.SHA = otherCommit }},
 		{"changed head", "planned head", func(e *resultEvidence) { e.Event.PullRequest.Head.SHA = otherCommit }},
-		{"wrong parents", "planned parents", func(e *resultEvidence) { e.Plan.Source[0].Parents[0] = otherCommit }},
+		{"wrong parents", "planned parents", func(e *resultEvidence) { e.Plan.Source.Parents[0] = otherCommit }},
 		{"substituted tested base", "but Git records", func(e *resultEvidence) {
-			e.Plan.TestedBase, e.Plan.Source[0].Parents[0] = otherCommit, otherCommit
+			e.Plan.TestedBase, e.Plan.Source.Parents[0] = otherCommit, otherCommit
 		}},
 		{"older or unrelated tested base", "does not descend from the event base", func(e *resultEvidence) {
 			e.advanceTarget()
@@ -256,20 +256,20 @@ func TestResultsRejectMismatchedEvidence(t *testing.T) {
 		}},
 		{"plan without a tested base", "planned tested base", func(e *resultEvidence) { e.Plan.TestedBase = "" }},
 		{"merge of another head", "does not merge", func(e *resultEvidence) {
-			e.Parents[1], e.Plan.Source[0].Parents[1] = otherCommit, otherCommit
+			e.Parents[1], e.Plan.Source.Parents[1] = otherCommit, otherCommit
 		}},
 		{"tested commit without a merge", "does not merge", func(e *resultEvidence) {
-			e.Parents, e.Plan.Source[0].Parents = e.Parents[1:], e.Parents[1:]
+			e.Parents, e.Plan.Source.Parents = e.Parents[1:], e.Parents[1:]
 		}},
 		{"tested commit without parents", "does not merge", func(e *resultEvidence) {
-			e.Parents, e.Plan.Source[0].Parents = nil, nil
+			e.Parents, e.Plan.Source.Parents = nil, nil
 		}},
 		{"failed job after the target advanced", `"Detect Changes": failure`, func(e *resultEvidence) {
 			e.advanceTarget()
 			e.job("Detect").Conclusion = jobFailure
 		}},
-		{"wrong tree", "planned tree", func(e *resultEvidence) { e.Plan.Source[0].Tree = otherCommit }},
-		{"missing tree", "planned tree", func(e *resultEvidence) { e.Plan.Source[0].Tree = "" }},
+		{"wrong tree", "planned tree", func(e *resultEvidence) { e.Plan.Source.Tree = otherCommit }},
+		{"missing tree", "planned tree", func(e *resultEvidence) { e.Plan.Source.Tree = "" }},
 		{"consistent records from another run", "records describe run 2002", func(e *resultEvidence) {
 			e.replaceRun(2002, 1)
 		}},
@@ -279,7 +279,6 @@ func TestResultsRejectMismatchedEvidence(t *testing.T) {
 		{"missing target", "target branch", func(e *resultEvidence) { e.Event.PullRequest.Base.Ref = "" }},
 		{"hidden fork", "fork status", func(e *resultEvidence) { e.Event.PullRequest.Head.Repo.FullName = "fork/x" }},
 		{"local preview", "committed revision", func(e *resultEvidence) { e.Plan.Mode = localPreview }},
-		{"unexpected participants", "only a merge group", func(e *resultEvidence) { e.Group = &mergeGroup{} }},
 		{"Nightly run", "run workflow", func(e *resultEvidence) { e.Run.Path = ".github/workflows/nightly.yml" }},
 		{"supplementary run", "run event", func(e *resultEvidence) { e.Run.Event = eventWorkflowDispatch }},
 		{"job from another run", "belongs to run 7", func(e *resultEvidence) { e.job("E2E").RunID = 7 }},
@@ -483,7 +482,7 @@ func TestResultsRejectMismatchedEvidence(t *testing.T) {
 
 // advanceTarget moves the first parent of the tested merge past the event base.
 func (e *resultEvidence) advanceTarget() {
-	e.Plan.TestedBase, e.Parents[0], e.Plan.Source[0].Parents[0] = otherCommit, otherCommit, otherCommit
+	e.Plan.TestedBase, e.Parents[0], e.Plan.Source.Parents[0] = otherCommit, otherCommit, otherCommit
 }
 
 func TestResultsReportEachSource(t *testing.T) {
@@ -706,20 +705,13 @@ func (e *resultEvidence) useImageArtifacts() {
 	}
 }
 
-// A group never uses the registry, even if every member comes from this repository.
+// A group never uses the registry, even if every PR comes from this repository.
 func TestGroupResultsUseImageArtifacts(t *testing.T) {
 	evidence := exampleEvidence(t)
 	evidence.onRef(eventMergeGroup, "")
 	evidence.Workflow["fork-e2e"], evidence.Workflow["build-e2e-image-artifacts"] =
 		evidence.Workflow["e2e"], evidence.Workflow["build-e2e-images"]
-	target, fork := strings.Repeat("a", 40), false
-	group := mergeGroup{target, target, evidence.SHA, []groupMember{
-		{11, strings.Repeat("b", 40), evidence.SHA, &fork, []string{}}}}
-	evidence.Group, evidence.Plan.Group, evidence.Plan.Base = &group, &group, target
-	evidence.Plan.Source = []testedCommit{{evidence.SHA, evidence.Tree, []string{target}, evidence.Tree}}
-	evidence.Parents = []string{target}
-	event := &evidence.Event.MergeGroup
-	event.BaseRef, event.BaseSHA, event.HeadSHA = mainRef, target, evidence.SHA
+	evidence.Event.MergeGroup.BaseRef, evidence.Event.MergeGroup.HeadSHA = mainRef, evidence.SHA
 	requireResult(t, compareResults(evidence), statusFailed, `want "openbao-fork-e2e-manager:1001-1"`)
 	evidence.useImageArtifacts()
 	requireResult(t, compareResults(evidence), statusPassed)
@@ -823,110 +815,6 @@ func TestLaneEvidenceLayouts(t *testing.T) {
 	requireResult(t, compareResults(missing), statusFailed, "1.36.0: found 0 report sets", "1.37.0: found 0 report sets")
 }
 
-// groupEvidence records a passing documentation run for a group that contains real commits.
-func groupEvidence(t *testing.T, plan changePlan, group mergeGroup) resultEvidence {
-	t.Helper()
-	evidence := exampleEvidence(t)
-	evidence.SHA, evidence.Plan, evidence.Recorded = group.Head, plan, plan.Expected
-	evidence.Tree = gitCommand(t, ".", "rev-parse", group.Head+"^{tree}")
-	evidence.Parents = strings.Fields(gitCommand(t, ".", "show", "-s", "--format=%P", group.Head))
-	evidence.Group, evidence.Matrix, evidence.Reports = &group, nil, nil
-	evidence.Event = resultEvent{}
-	event := &evidence.Event.MergeGroup
-	event.BaseRef, event.BaseSHA, event.HeadSHA = mainRef, group.Base, group.Head
-	evidence.Run.Event, evidence.Run.HeadSHA = eventMergeGroup, group.Head
-	for i := range evidence.Jobs {
-		evidence.Jobs[i].HeadSHA, evidence.Jobs[i].Conclusion = group.Head, "success"
-	}
-	return evidence
-}
-
-func TestResultsBindGroupParticipants(t *testing.T) {
-	dir := previewRepo(t)
-	// Runners have no Git identity, and git merge --squash also needs one.
-	gitCommand(t, dir, "config", "user.name", "CI test")
-	gitCommand(t, dir, "config", "user.email", "ci@example.invalid")
-	target := commitFixture(t, dir)
-	t.Chdir(dir)
-	branch := func(path, data string) string {
-		gitCommand(t, dir, "checkout", "--quiet", "--detach", target)
-		writeFile(t, filepath.Join(dir, path), data)
-		return commitFixture(t, dir)
-	}
-	heads := make([]string, 0, 3)
-	for _, name := range []string{"one", "two", "three"} {
-		heads = append(heads, branch("website/"+name+".md", name+"\n"))
-	}
-	replacement := branch("website/one.md", "changed\n")
-	build := func(squash bool) mergeGroup {
-		group := mergeGroup{Target: target}
-		for i, head := range heads {
-			gitCommand(t, dir, "checkout", "--quiet", "--detach", group.tip())
-			if squash {
-				gitCommand(t, dir, "merge", "--quiet", "--squash", head)
-				commitFixture(t, dir)
-			} else {
-				gitCommand(t, dir, "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false",
-					"merge", "--quiet", "--no-ff", "-m", "fixture", head)
-			}
-			fork := false
-			commit := gitCommand(t, dir, "rev-parse", "HEAD")
-			group.Members = append(group.Members, groupMember{11 + i, head, commit, &fork, []string{}})
-		}
-		group.Base, group.Head = group.Members[1].Commit, group.tip()
-		return group
-	}
-	compare := func(planned, recorded mergeGroup) resultRecord {
-		t.Helper()
-		plan, err := planGroup(t, planned.Target, planned, goMatcher)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return compareResults(groupEvidence(t, plan, recorded))
-	}
-	withHead := func(group mergeGroup, index int, head string) mergeGroup {
-		group.Members = slices.Clone(group.Members)
-		group.Members[index].Head = head
-		return group
-	}
-	group := build(false)
-	requireResult(t, compare(group, group), statusPassed)
-	replaced := withHead(group, 0, replacement)
-	requireResult(t, compare(replaced, replaced), statusFailed, "member #11 does not contain head")
-
-	group = build(true)
-	record := compare(group, group)
-	requireResult(t, record, statusPassed)
-	if len(record.Source.Members) != 3 || record.Source.Base != target || record.Source.Target != mainRef {
-		t.Errorf("record lacks the group source: %+v", record.Source)
-	}
-	// Both records can name a new head while the group still contains the previous one.
-	replaced = withHead(group, 0, replacement)
-	requireResult(t, compare(replaced, replaced), statusFailed, "member #11 does not contain head")
-	requireResult(t, compare(group, replaced), statusFailed, "participants differ")
-
-	absent := group
-	absent.Target, absent.Members = group.Members[0].Commit, group.Members[1:]
-	requireResult(t, compare(absent, group), statusFailed, "participants differ", "planned base")
-	reordered := group
-	reordered.Members = []groupMember{group.Members[1], group.Members[0], group.Members[2]}
-	requireResult(t, compare(group, reordered), statusFailed, "participants differ")
-
-	plan, err := planGroup(t, target, group, goMatcher)
-	if err != nil {
-		t.Fatal(err)
-	}
-	evidence := groupEvidence(t, plan, group)
-	evidence.Event.MergeGroup.BaseSHA = target
-	requireResult(t, compareResults(evidence), statusFailed, "group base")
-	evidence = groupEvidence(t, plan, group)
-	evidence.Group = nil
-	requireResult(t, compareResults(evidence), statusFailed, "participants are missing")
-	evidence = groupEvidence(t, plan, group)
-	evidence.Plan.Source = evidence.Plan.Source[1:]
-	requireResult(t, compareResults(evidence), statusFailed, "every commit")
-}
-
 // The comparison must know every job that feeds the gate.
 func TestResultsNameEveryGateJob(t *testing.T) {
 	routing := emptyRouting()
@@ -940,7 +828,7 @@ func TestResultsNameEveryGateJob(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		evidence, err := loadResults(examples, "", filepath.Join(examples, "event.json"), "../../../"+ciWorkflow, "")
+		evidence, err := loadResults(examples, "", filepath.Join(examples, "event.json"), "../../../"+ciWorkflow)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -973,7 +861,7 @@ func TestResultsCommandRequiresIndependentInputs(t *testing.T) {
 		slices.Delete(slices.Clone(valid), 5, 6), slices.Delete(slices.Clone(valid), 6, 7),
 		slices.Delete(slices.Clone(valid), 8, 9), slices.Delete(slices.Clone(valid), 9, 10),
 		append(slices.Clone(valid), "extra"),
-		append(slices.Clone(valid), "--group=missing.json"), append(slices.Clone(valid), "--workflow=missing.yml"),
+		append(slices.Clone(valid), "--workflow=missing.yml"),
 		append(slices.Clone(valid), "--reports="+filepath.Join(examples, "failed-reports")),
 	} {
 		if err := results(args); err == nil {

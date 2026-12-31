@@ -7,7 +7,7 @@ ci-plan: ## Preview CI jobs and E2E cases for local changes against origin/main.
 		--head="$${CI_PLAN_HEAD-}" --event-name="$${CI_PLAN_EVENT-pull_request}" \
 		--fork="$${CI_PLAN_FORK-false}" --draft="$${CI_PLAN_DRAFT-false}" \
 		--labels="$${CI_PLAN_LABELS-}" --manual="$${CI_PLAN_MANUAL-}" \
-		--matcher="$${CI_PLAN_MATCHER-shell}" --group="$${CI_PLAN_GROUP-}"
+		--matcher="$${CI_PLAN_MATCHER-shell}"
 
 # CI_INCLUDE_E2E controls whether E2E tests are run as part of the ci target.
 # Set to "true" to include E2E tests (creates a disposable Kind cluster).

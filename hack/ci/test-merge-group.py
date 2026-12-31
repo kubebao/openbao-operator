@@ -159,40 +159,21 @@ class MergeGroup(unittest.TestCase):
         self.queue = Queue(Path(directory.name))
 
     def two(self):
-        self.queue.add(3, {"docs/a.md": "a3\n"}, labels=["CI:backup", "size/s"])
-        self.queue.add(4, {"docs/b.md": "b4\n"}, fork=True, labels=["ci:seal", "ci:backup"])
-
-    def members(self, **options):
-        path = self.queue.output.parent / "group.json"
-        path.unlink(missing_ok=True)
-        status, errors, output = self.queue.run("members", output=path, **options)
-        self.assertEqual(path.exists(), status == 0)
-        return status, errors, output, json.loads(path.read_text()) if status == 0 else None
+        self.queue.add(3, {"docs/a.md": "a3\n"})
+        self.queue.add(4, {"docs/b.md": "b4\n"}, fork=True)
 
     def held(self, reason, **options):
-        status, errors, output, _ = self.members(**options)
+        status, errors, output = self.queue.run("inspect", **options)
         self.assertEqual((status, output), (1, ""), errors)
         self.assertIn(reason, errors)
-
-    def test_lists_every_member_from_the_original_target(self):
-        self.two()
-        first, second = self.queue.members
-        status, errors, output, group = self.members()
-        self.assertEqual(status, 0, errors)
-        self.assertEqual(output, f"target={self.queue.target}\n")
-        self.assertEqual(group, {"target": self.queue.target, "base": first["commit"], "head": second["commit"], "members": [
-            {"number": 3, "head": self.queue.pulls[3]["head"]["sha"], "commit": first["commit"], "fork": False, "requests": ["ci:backup"]},
-            {"number": 4, "head": self.queue.pulls[4]["head"]["sha"], "commit": second["commit"], "fork": True,
-             "requests": ["ci:backup", "ci:seal"]}]})
 
     def test_a_landed_predecessor_belongs_to_the_target(self):
         self.two()
         first, second = self.queue.members
         self.queue.push("refs/heads/main", first["commit"])
         self.queue.delete(first["branch"])
-        status, errors, _, group = self.members()
-        self.assertEqual(status, 0, errors)
-        self.assertEqual((group["target"], [member["number"] for member in group["members"]]), (first["commit"], [4]))
+        status, errors, output = self.queue.run("inspect")
+        self.assertEqual((status, output), (0, "release=false\n"), errors)
         self.queue.push("refs/heads/main", second["commit"])
         self.held("already contains the group")
 

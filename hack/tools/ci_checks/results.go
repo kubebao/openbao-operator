@@ -63,14 +63,13 @@ type runRecord struct {
 }
 
 type sourceRecord struct {
-	Commit      string        `json:"commit"`
-	Tree        string        `json:"tree"`
-	Target      string        `json:"target"`
-	Base        string        `json:"base"`
-	TestedBase  string        `json:"testedBase,omitempty"`
-	Head        string        `json:"head"`
-	PullRequest int           `json:"pullRequest,omitempty"`
-	Members     []groupMember `json:"members,omitempty"`
+	Commit      string `json:"commit"`
+	Tree        string `json:"tree"`
+	Target      string `json:"target"`
+	Base        string `json:"base"`
+	TestedBase  string `json:"testedBase,omitempty"`
+	Head        string `json:"head"`
+	PullRequest int    `json:"pullRequest,omitempty"`
 }
 
 type planRecord struct {
@@ -133,7 +132,6 @@ type resultEvent struct {
 	} `json:"pull_request"`
 	MergeGroup struct {
 		BaseRef string `json:"base_ref"`
-		BaseSHA string `json:"base_sha"`
 		HeadSHA string `json:"head_sha"`
 	} `json:"merge_group"`
 }
@@ -238,7 +236,6 @@ type resultEvidence struct {
 	Plan      changePlan
 	Recorded  checkPlan
 	Matrix    []previewLane
-	Group     *mergeGroup
 	Reports   []laneEvidence
 }
 
@@ -256,7 +253,6 @@ func results(args []string) error {
 	flags.Int64Var(&tested.ID, "run-id", 0, "workflow run ID")
 	flags.IntVar(&tested.Attempt, "attempt", 0, "workflow run attempt")
 	workflow := flags.String("workflow", ciWorkflow, "CI workflow at the tested commit")
-	group := flags.String("group", "", "merge group participants recorded independently of the plan")
 	out := flags.String("out", "", "result record path")
 	if err := flags.Parse(args); err != nil {
 		return err
@@ -270,7 +266,7 @@ func results(args []string) error {
 	if *reports == "" {
 		*reports = filepath.Join(*dir, "e2e-measurements")
 	}
-	evidence, err := loadResults(*dir, *reports, *event, *workflow, *group)
+	evidence, err := loadResults(*dir, *reports, *event, *workflow)
 	if err != nil {
 		return err
 	}
@@ -287,7 +283,7 @@ func results(args []string) error {
 	return nil
 }
 
-func loadResults(dir, reports, event, workflow, group string) (resultEvidence, error) {
+func loadResults(dir, reports, event, workflow string) (resultEvidence, error) {
 	var e resultEvidence
 	var jobs struct {
 		Jobs []actionsJob `json:"jobs"`
@@ -316,11 +312,6 @@ func loadResults(dir, reports, event, workflow, group string) (resultEvidence, e
 		return e, err
 	}
 	e.Matrix = matrix.Include
-	if group != "" {
-		if err := readJSON(group, &e.Group); err != nil {
-			return e, err
-		}
-	}
 	data, err := os.ReadFile(workflow)
 	if err != nil {
 		return e, fmt.Errorf("read workflow: %w", err)

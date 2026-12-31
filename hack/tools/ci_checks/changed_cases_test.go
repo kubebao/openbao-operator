@@ -61,8 +61,6 @@ func TestChangedE2EFilesSelectTheirCases(t *testing.T) {
 	mixed.paths = []string{managerSpecs, "test/e2e/upgrade_rolling_execution_test.go", ".trivyignore"}
 	labels := file(filepath.Base(managerSpecs))
 	labels.name, labels.labels, labels.fork = "request label on a fork", "ci:backup", true
-	group := file(filepath.Base(managerSpecs))
-	group.name, group.event = "merge group", eventMergeGroup
 	tests := []struct {
 		replayCase
 		want []string
@@ -75,7 +73,6 @@ func TestChangedE2EFilesSelectTheirCases(t *testing.T) {
 		{file("upgrade_rolling_execution_test.go"), rolling},
 		{mixed, append(catalogIDs(t, managerSpecs), rolling...)},
 		{labels, append(catalogIDs(t, managerSpecs), restores...)},
-		{group, catalogIDs(t, managerSpecs)},
 		{file("restore_minimal_helpers.go"), restores},
 		{file("platform_openshift_test.go"), nil},
 		{file("README.md"), nil},
@@ -197,13 +194,9 @@ func TestSharedFixturesSelectTheirCases(t *testing.T) {
 		tests = append(tests, unrelated)
 	}
 	for i := range len(tests) {
-		fork, group := tests[i], tests[i]
+		fork := tests[i]
 		fork.name, fork.fork = "fork "+fork.name, true
 		tests = append(tests, fork)
-		if len(group.paths) > 1 {
-			group.name, group.event = "group "+group.name, eventMergeGroup
-			tests = append(tests, group)
-		}
 	}
 	replays := make([]replayCase, len(tests))
 	for i, test := range tests {
@@ -592,6 +585,11 @@ func workflowPlan(t *testing.T, dir, base, head string, fork bool) (checkPlan, [
 		"GITHUB_EVENT_PATH="+event, "GITHUB_OUTPUT="+output, "GITHUB_REF=refs/pull/1/merge",
 		"GITHUB_REPOSITORY="+target, "GITHUB_SHA="+head, "GITHUB_STEP_SUMMARY="+filepath.Join(temp, "summary"),
 		"GOFLAGS="+trimmedBuild, "PR_BASE_SHA="+base, "PR_HEAD_SHA="+head)
+	for _, key := range routingKeys {
+		if strings.HasPrefix(key, "manual_") {
+			env = append(env, strings.ToUpper(key)+"=false")
+		}
+	}
 	artifacts := filepath.Join(dir, "artifacts")
 	defer func() { _ = os.RemoveAll(artifacts) }()
 	jobs := readChannelWorkflow(t, "../../../.github/workflows/ci.yml").Jobs
