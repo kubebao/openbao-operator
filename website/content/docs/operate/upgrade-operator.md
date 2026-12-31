@@ -170,8 +170,14 @@ bao policy delete openbao-operator-upgrade
 If the cluster uses policy reconciliation,
 [replace the approval](../operator-policies/#approve-changed-capabilities) as well.
 
-The `<cluster>-upgrade-serviceaccount` ServiceAccount can stay. It has no Kubernetes permissions, and Kubernetes deletes
-it with the cluster. Kubernetes removes finished step-down Jobs after an hour.
+Also delete the ServiceAccount of the old step-down Jobs. It has no Kubernetes permissions, but it stays in the
+namespace even after you delete the cluster:
+
+```bash
+kubectl -n <namespace> delete serviceaccount <cluster>-upgrade-serviceaccount
+```
+
+Kubernetes removes finished step-down Jobs after an hour.
 
 ## Check the live installation
 
