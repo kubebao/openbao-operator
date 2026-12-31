@@ -393,6 +393,14 @@ func TestExistingTargetResume(t *testing.T) {
 		{Name: "source-0", UID: "voter-id", StatefulSetUID: "voter-id-set"},
 		{Name: "source-read-0", UID: "reader-id", StatefulSetUID: "reader-id-set"},
 	}}
+	pending := *r
+	intent := request.DeepCopy()
+	t.Run("missing intent", func(t *testing.T) {
+		observed := pending
+		complete := intent.DeepCopy()
+		complete.Status.Restart.CompletedAt = ptr.To(metav1.Now())
+		require.ErrorContains(t, observed.ObserveRequest(complete), "missing restart intent")
+	})
 	wrong := request.DeepCopy()
 	wrong.Status.Restart.Pods[1] = wrong.Status.Restart.Pods[0]
 	require.Error(t, r.ObserveRequest(wrong))
@@ -417,6 +425,30 @@ func TestExistingTargetResume(t *testing.T) {
 	require.True(t, r.RestartComplete())
 	require.NoError(t, r.ObserveCluster(c))
 	require.True(t, r.StillHeld())
+	t.Run("missing hold removal", func(t *testing.T) {
+		observed := *r
+		unlocked := c.DeepCopy()
+		unlocked.Annotations = nil
+		unlocked.Status.OperationLock = nil
+		require.ErrorContains(t, observed.ObserveCluster(unlocked), "missing hold removal")
+	})
+	t.Run("delayed consumer", func(t *testing.T) {
+		// The consumer starts after convergence. Each stream still contains all
+		// events. Deliver the entire request history before the cluster history.
+		observed := pending
+		cleared := c.DeepCopy()
+		cleared.Annotations = nil
+		unlocked := cleared.DeepCopy()
+		unlocked.Status.OperationLock = nil
+		for _, event := range []*api.OpenBaoRestore{intent, request, resumed} {
+			require.NoError(t, observed.ObserveRequest(event))
+		}
+		require.False(t, observed.Released())
+		require.NoError(t, observed.ObserveCluster(cleared))
+		require.NoError(t, observed.ObserveCluster(unlocked))
+		require.NoError(t, observed.CheckReleaseOrder())
+		require.True(t, observed.Released())
+	})
 	t.Run("lock after Resume", func(t *testing.T) {
 		observed := *r
 		require.NoError(t, observed.ObserveRequest(resumed))

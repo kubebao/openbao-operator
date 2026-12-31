@@ -189,13 +189,16 @@ func (s *BackupStep) Hold(request *api.OpenBaoRestore, c *api.OpenBaoCluster, jo
 }
 
 // ObserveCluster accepts the operator's two-step release. It removes the
-// hold first and can still own the original lock until the next write.
+// hold in a metadata write. A subsequent status write releases the lock.
 func (r *Recovery) ObserveCluster(c *api.OpenBaoCluster) error {
 	if c.UID != r.held.Status.Execution.TargetUID || c.DeletionTimestamp != nil || c.Name != r.held.Spec.Cluster || c.Namespace != r.held.Namespace {
 		return fmt.Errorf("lost restore target identity")
 	}
 	hold := c.Annotations["openbao.org/restore-hold"]
 	if hold == "" && r.complete != nil {
+		if !r.cleared && c.Status.OperationLock == nil {
+			return fmt.Errorf("missing hold removal under the original lock")
+		}
 		r.cleared = true
 	}
 	if !r.cleared && hold != string(r.held.UID) || r.cleared && hold != "" {
@@ -271,6 +274,9 @@ func (r *Recovery) observeRestart(current *api.OpenBaoRestore) error {
 	}
 	if len(expected) != 0 {
 		return fmt.Errorf("restart intent omitted %d original Pods", len(expected))
+	}
+	if !r.intent && restart.CompletedAt != nil {
+		return fmt.Errorf("missing restart intent before completion")
 	}
 	r.intent = true
 	if r.complete != nil && !r.complete.Equal(restart.CompletedAt) {

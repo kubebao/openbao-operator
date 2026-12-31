@@ -13,6 +13,7 @@ import (
 	core "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	k8swait "k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/apimachinery/pkg/watch"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -121,8 +122,9 @@ func (r *observedRestore) checkHold(ctx context.Context) error {
 	return r.recovery.CheckReleaseOrder()
 }
 
-// Each live read follows the watched event on a different resource. Do not
-// infer that ordering by comparing resource versions across kinds.
+// Watch each history from before acknowledgement. Delivery order across
+// resource kinds cannot prove the order of controller writes. The restore
+// package checks those dependencies at each write in its recovery tests.
 func (r *observedRestore) resume(ctx context.Context) {
 	GinkgoHelper()
 	pods := r.originalPods(ctx)
@@ -144,19 +146,14 @@ func (r *observedRestore) resume(ctx context.Context) {
 	wait, cancel := context.WithTimeout(ctx, framework.DefaultLongWaitTimeout)
 	defer cancel()
 	Expect(r.requests.until(wait, r.recovery.RestartRecorded, r.recovery.ObserveRequest)).To(Succeed())
-	r.originalPods(wait)
-	Expect(r.readTarget(wait)).To(Succeed())
 	Expect(awaitManagedReplacements(wait, stream, r.pods)).To(Succeed())
-	Expect(r.readRequest(wait)).To(Succeed())
-	Expect(r.recovery.RestartComplete()).To(BeFalse(), "missed the Ready population before restart completion")
-	Expect(r.readTarget(wait)).To(Succeed())
 	Expect(r.requests.until(wait, r.recovery.RestartComplete, r.recovery.ObserveRequest)).To(Succeed())
-	Expect(r.readTarget(wait)).To(Succeed())
-	Expect(r.recovery.StillHeld()).To(BeTrue(), "missed the hold between completion and release")
-	Eventually(func() bool {
-		Expect(r.checkHold(wait)).To(Succeed())
-		return r.recovery.Released()
-	}, framework.DefaultWaitTimeout, framework.DefaultPollInterval).Should(BeTrue())
+	// Drain the request and target histories through fresh reads. A pending
+	// disposition can take another pass. A broken history is terminal.
+	Expect(k8swait.PollUntilContextTimeout(wait, framework.DefaultPollInterval, framework.DefaultWaitTimeout, true, func(ctx context.Context) (bool, error) {
+		err := r.checkHold(ctx)
+		return r.recovery.Released(), err
+	})).To(Succeed())
 	var current core.PodList
 	Expect(r.c.List(ctx, &current, client.InNamespace(r.source.Namespace))).To(Succeed())
 	Expect(r.pods.CheckReady(current.Items)).To(Succeed())
