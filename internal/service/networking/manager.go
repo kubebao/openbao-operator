@@ -2,6 +2,7 @@ package networking
 
 import (
 	"context"
+	"fmt"
 
 	"github.com/go-logr/logr"
 	corev1 "k8s.io/api/core/v1"
@@ -11,6 +12,7 @@ import (
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceapply"
+	"github.com/kubebao/openbao-operator/internal/platform/resourceownership"
 )
 
 // Manager reconciles network-owned resources and validations for an OpenBaoCluster.
@@ -96,4 +98,17 @@ func (m *Manager) applyResource(ctx context.Context, obj client.Object, cluster 
 		}
 	}
 	return resourceapply.ApplyOwned(ctx, m.client, m.scheme, cluster, obj)
+}
+
+// A replacement changes UID. The same object can change owners between
+// the live read and the delete, so pin its resource version as well.
+func deletePreconditions(obj client.Object, cluster *openbaov1alpha1.OpenBaoCluster, kind string) (client.Preconditions, error) {
+	if err := resourceownership.RequireOwnerProof("delete "+kind, obj, cluster); err != nil {
+		return client.Preconditions{}, err
+	}
+	uid, rv := obj.GetUID(), obj.GetResourceVersion()
+	if uid == "" || rv == "" {
+		return client.Preconditions{}, fmt.Errorf("cannot delete %s %s without its UID and resourceVersion", kind, client.ObjectKeyFromObject(obj))
+	}
+	return client.Preconditions{UID: &uid, ResourceVersion: &rv}, nil
 }

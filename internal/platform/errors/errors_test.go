@@ -396,6 +396,8 @@ func TestIsTransientClusterState(t *testing.T) {
 }
 
 func TestIsCRDMissingError(t *testing.T) {
+	const missing = "could not find the requested resource"
+	resource := schema.GroupResource{Group: "gateway.networking.k8s.io", Resource: "gateways"}
 	tests := []struct {
 		name string
 		err  error
@@ -428,8 +430,33 @@ func TestIsCRDMissingError(t *testing.T) {
 		},
 		{
 			name: "requested resource fallback",
-			err:  errors.New("could not find the requested resource"),
+			err:  errors.New(missing),
 			want: true,
+		},
+		{
+			name: "missing API endpoint",
+			err:  apierrors.NewGenericServerResponse(404, "get", resource, "gateway", "", 0, false),
+			want: true,
+		},
+		{
+			name: "wrapper quotes missing endpoint for absent object",
+			err:  fmt.Errorf("%s: %w", missing, apierrors.NewNotFound(resource, "gateway")),
+		},
+		{
+			name: "unauthorized",
+			err:  apierrors.NewUnauthorized(missing),
+		},
+		{
+			name: "denied",
+			err:  fmt.Errorf("read Gateway: %w", apierrors.NewForbidden(resource, "gateway", errors.New(missing))),
+		},
+		{
+			name: "conflict",
+			err:  apierrors.NewConflict(resource, "gateway", errors.New(missing)),
+		},
+		{
+			name: "unavailable",
+			err:  apierrors.NewServiceUnavailable(missing),
 		},
 		{
 			name: "non-CRD error",

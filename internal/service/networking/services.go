@@ -18,7 +18,6 @@ import (
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
-	"github.com/kubebao/openbao-operator/internal/platform/resourceownership"
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 )
@@ -272,14 +271,10 @@ func (m *Manager) deleteServiceIfExists(ctx context.Context, cluster *openbaov1a
 	if err := m.reader.Get(ctx, key, service); err != nil {
 		return client.IgnoreNotFound(err)
 	}
-	if err := resourceownership.RequireOwnerProof("delete Service", service, cluster); err != nil {
+	match, err := deletePreconditions(service, cluster, "Service")
+	if err != nil {
 		return err
 	}
-	if service.UID == "" || service.ResourceVersion == "" {
-		return fmt.Errorf("cannot delete Service %s without its UID and resourceVersion", key)
-	}
-	// The same Service can change owners between the live read and the delete.
-	match := client.Preconditions{UID: &service.UID, ResourceVersion: &service.ResourceVersion}
 	return client.IgnoreNotFound(m.client.Delete(ctx, service, match))
 }
 

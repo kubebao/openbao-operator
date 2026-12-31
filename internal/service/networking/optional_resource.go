@@ -1,30 +1,26 @@
 package networking
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 
 	"github.com/go-logr/logr"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime/schema"
-	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	api "github.com/kubebao/openbao-operator/api/v1alpha1"
 	operatorerrors "github.com/kubebao/openbao-operator/internal/platform/errors"
-	"github.com/kubebao/openbao-operator/internal/platform/resourceownership"
 )
 
 type optionalResourceOptions struct {
 	kind       string
 	apiVersion string
-
-	enabled bool
-	name    types.NamespacedName
-	owner   client.Object
-
-	logger logr.Logger
-
-	logKey string
+	enabled    bool
+	name       client.ObjectKey
+	logger     logr.Logger
+	logKey     string
 
 	deleteDisabledMsg string
 	deleteInvalidMsg  string
@@ -32,58 +28,15 @@ type optionalResourceOptions struct {
 	newEmpty     func() client.Object
 	buildDesired func() (client.Object, bool, error)
 
-	get    func(context.Context, client.ObjectKey, client.Object, ...client.GetOption) error
-	delete func(context.Context, client.Object, ...client.DeleteOption) error
-	apply  func(context.Context, client.Object) error
-
 	degradeOnCRDMissing bool
 	ignoreCRDMissing    bool
 }
 
-func reconcileOptionalResource(ctx context.Context, opts optionalResourceOptions) error {
-	if opts.get == nil || opts.delete == nil || opts.apply == nil {
-		return fmt.Errorf("optional %s %s/%s: missing get/delete/apply functions", opts.kind, opts.name.Namespace, opts.name.Name)
-	}
-
-	deleteIfExists := func(msg string) error {
-		empty := opts.newEmpty()
-		if empty == nil {
-			return fmt.Errorf("optional %s %s/%s: newEmpty returned nil", opts.kind, opts.name.Namespace, opts.name.Name)
-		}
-
-		if err := opts.get(ctx, opts.name, empty); err != nil {
-			if operatorerrors.IsCRDMissingError(err) || apierrors.IsNotFound(err) {
-				return nil
-			}
-			return fmt.Errorf("failed to get %s %s/%s: %w", opts.kind, opts.name.Namespace, opts.name.Name, err)
-		}
-		if opts.owner != nil {
-			if err := resourceownership.RequireOwnerProof("delete optional "+opts.kind, empty, opts.owner); err != nil {
-				return err
-			}
-		}
-
-		if msg != "" {
-			if opts.logKey != "" {
-				opts.logger.Info(msg, opts.logKey, opts.name.Name)
-			} else {
-				opts.logger.Info(msg, "name", opts.name.Name)
-			}
-		}
-
-		uid := empty.GetUID()
-		if err := opts.delete(ctx, empty, client.Preconditions{UID: &uid}); err != nil {
-			if operatorerrors.IsCRDMissingError(err) || apierrors.IsNotFound(err) {
-				return nil
-			}
-			return fmt.Errorf("failed to delete %s %s/%s: %w", opts.kind, opts.name.Namespace, opts.name.Name, err)
-		}
-
-		return nil
-	}
-
+func (m *Manager) reconcileOptionalResource(
+	ctx context.Context, cluster *api.OpenBaoCluster, opts optionalResourceOptions,
+) error {
 	if !opts.enabled {
-		return deleteIfExists(opts.deleteDisabledMsg)
+		return m.deleteOptionalResource(ctx, cluster, opts, opts.deleteDisabledMsg, allowMissingAPIOnReadOrDelete)
 	}
 
 	desired, valid, err := opts.buildDesired()
@@ -91,22 +44,69 @@ func reconcileOptionalResource(ctx context.Context, opts optionalResourceOptions
 		return err
 	}
 	if !valid || desired == nil {
-		return deleteIfExists(opts.deleteInvalidMsg)
+		return m.deleteOptionalResource(ctx, cluster, opts, opts.deleteInvalidMsg, allowMissingAPIOnReadOrDelete)
 	}
 
 	gvk := schema.FromAPIVersionAndKind(opts.apiVersion, opts.kind)
 	desired.GetObjectKind().SetGroupVersionKind(gvk)
 
-	if err := opts.apply(ctx, desired); err != nil {
-		if opts.ignoreCRDMissing && (operatorerrors.IsCRDMissingError(err) || apierrors.IsNotFound(err)) {
-			opts.logger.V(1).Info("Optional resource CRD missing; skipping reconciliation", "kind", opts.kind, "name", opts.name.Name)
-			return nil
+	if err := m.applyResource(ctx, desired, cluster); err != nil {
+		if operatorerrors.IsCRDMissingError(err) || apierrors.IsNotFound(err) {
+			if opts.ignoreCRDMissing {
+				opts.logger.V(1).Info("Optional resource CRD missing; skipping reconciliation",
+					"kind", opts.kind, "name", opts.name.Name)
+				return nil
+			}
+			if opts.degradeOnCRDMissing {
+				return ErrGatewayAPIMissing
+			}
 		}
-		if opts.degradeOnCRDMissing && (operatorerrors.IsCRDMissingError(err) || apierrors.IsNotFound(err)) {
-			return ErrGatewayAPIMissing
-		}
-		return fmt.Errorf("failed to ensure %s %s/%s: %w", opts.kind, opts.name.Namespace, opts.name.Name, err)
+		return fmt.Errorf("failed to ensure %s %s: %w", opts.kind, opts.name, err)
 	}
 
 	return nil
+}
+
+// Cleanup ignores Kubernetes NotFound on both requests. For other discovery
+// failures, passthrough tolerates a missing BackendTLSPolicy API only on read.
+// Core ConfigMaps require the API on both requests.
+type missingAPIPolicy int
+
+const (
+	requireAPI missingAPIPolicy = iota
+	allowMissingAPIOnRead
+	allowMissingAPIOnReadOrDelete
+)
+
+func (m *Manager) deleteOptionalResource(ctx context.Context, cluster *api.OpenBaoCluster,
+	opts optionalResourceOptions, msg string, missing missingAPIPolicy,
+) error {
+	obj := opts.newEmpty()
+	if obj == nil {
+		return fmt.Errorf("optional %s %s: newEmpty returned nil", opts.kind, opts.name)
+	}
+	if err := m.reader.Get(ctx, opts.name, obj); err != nil {
+		if ignoreCleanupError(err, missing != requireAPI) {
+			return nil
+		}
+		return fmt.Errorf("failed to get %s %s: %w", opts.kind, opts.name, err)
+	}
+	match, err := deletePreconditions(obj, cluster, opts.kind)
+	if err != nil {
+		return err
+	}
+	if msg != "" {
+		opts.logger.Info(msg, cmp.Or(opts.logKey, "name"), opts.name.Name)
+	}
+	if err := m.client.Delete(ctx, obj, match); err != nil {
+		if ignoreCleanupError(err, missing == allowMissingAPIOnReadOrDelete) {
+			return nil
+		}
+		return fmt.Errorf("failed to delete %s %s: %w", opts.kind, opts.name, err)
+	}
+	return nil
+}
+
+func ignoreCleanupError(err error, allowMissingAPI bool) bool {
+	return apierrors.IsNotFound(err) || (allowMissingAPI && operatorerrors.IsCRDMissingError(err))
 }

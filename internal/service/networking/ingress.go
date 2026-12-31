@@ -20,29 +20,20 @@ func (m *Manager) ensureIngress(ctx context.Context, logger logr.Logger, cluster
 	enabled := ingressCfg != nil && ingressCfg.Enabled
 	name := types.NamespacedName{Namespace: cluster.Namespace, Name: cluster.Name}
 
-	return reconcileOptionalResource(ctx, optionalResourceOptions{
+	return m.reconcileOptionalResource(ctx, cluster, optionalResourceOptions{
 		kind:              "Ingress",
 		apiVersion:        "networking.k8s.io/v1",
 		enabled:           enabled,
 		name:              name,
-		owner:             cluster,
 		logger:            logger,
 		logKey:            "ingress",
 		deleteDisabledMsg: "Ingress no longer enabled; deleting",
 		deleteInvalidMsg:  "Ingress configuration invalid; deleting existing Ingress",
-		newEmpty: func() client.Object {
-			return &networkingv1.Ingress{}
-		},
+		newEmpty:          func() client.Object { return &networkingv1.Ingress{} },
 		buildDesired: func() (client.Object, bool, error) {
 			desired := buildIngress(cluster)
-			if desired == nil {
-				return nil, false, nil
-			}
-			return desired, true, nil
+			return desired, desired != nil, nil
 		},
-		get:    m.client.Get,
-		delete: m.client.Delete,
-		apply:  func(ctx context.Context, obj client.Object) error { return m.applyResource(ctx, obj, cluster) },
 	})
 }
 

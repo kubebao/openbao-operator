@@ -312,19 +312,24 @@ func ShouldRequeue(err error) (bool, time.Duration) {
 	return true, 0
 }
 
-// IsCRDMissingError checks if an error indicates that a CRD is not installed.
-// This is a permanent configuration error that requires user intervention.
+// IsCRDMissingError reports a missing resource API or an unregistered kind.
 func IsCRDMissingError(err error) bool {
 	if err == nil {
 		return false
 	}
 
+	// A denial or a wrapper can quote the discovery error. For a Kubernetes
+	// status, only a 404 describing the missing endpoint counts.
+	const missing = "could not find the requested resource"
+	var status apierrors.APIStatus
+	if errors.As(err, &status) {
+		return apierrors.IsNotFound(err) && strings.Contains(strings.ToLower(status.Status().Message), missing)
+	}
 	if meta.IsNoMatchError(err) || isRuntimeNotRegisteredError(err) {
 		return true
 	}
 
-	errStr := strings.ToLower(err.Error())
-	return strings.Contains(errStr, "could not find the requested resource")
+	return strings.Contains(strings.ToLower(err.Error()), missing)
 }
 
 func isRuntimeNotRegisteredError(err error) bool {

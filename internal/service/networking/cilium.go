@@ -60,25 +60,18 @@ func buildCiliumAPIServerPolicy(cluster *openbaov1alpha1.OpenBaoCluster) (*unstr
 
 func (m *Manager) ensureCiliumAPIServerPolicy(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) error {
 	obj := newCiliumAPIServerPolicy(cluster)
-	err := reconcileOptionalResource(ctx, optionalResourceOptions{
+	enabled := ciliumAPIServerEnabled(cluster)
+	err := m.reconcileOptionalResource(ctx, cluster, optionalResourceOptions{
 		kind: "CiliumNetworkPolicy", apiVersion: "cilium.io/v2",
-		enabled: ciliumAPIServerEnabled(cluster), name: client.ObjectKeyFromObject(obj), owner: cluster,
+		enabled: enabled, name: client.ObjectKeyFromObject(obj),
 		logger: logger, deleteDisabledMsg: "Cilium API server egress disabled; deleting owned policy",
 		newEmpty: func() client.Object { return newCiliumAPIServerPolicy(cluster) },
 		buildDesired: func() (client.Object, bool, error) {
 			desired, err := buildCiliumAPIServerPolicy(cluster)
 			return desired, true, err
 		},
-		get: m.reader.Get,
-		delete: func(ctx context.Context, obj client.Object, _ ...client.DeleteOption) error {
-			// Refuse to delete a replacement created after the ownership check.
-			uid, rv := obj.GetUID(), obj.GetResourceVersion()
-			return m.client.Delete(ctx, obj, client.Preconditions{UID: &uid, ResourceVersion: &rv})
-		},
-		apply: func(ctx context.Context, obj client.Object) error { return m.applyResource(ctx, obj, cluster) },
 	})
-	if err != nil && (operatorerrors.IsCRDMissingError(err) ||
-		(apierrors.IsForbidden(err) && ciliumAPIServerEnabled(cluster))) {
+	if enabled && (operatorerrors.IsCRDMissingError(err) || apierrors.IsForbidden(err)) {
 		return operatorerrors.WrapPermanentConfig(fmt.Errorf("%w: cannot manage the namespaced Cilium API server policy; install the CiliumNetworkPolicy API and grant the operator get/create/patch/delete permissions required by spec.network.apiServerEgress: %w", ErrAPIServerNetworkConfigurationInvalid, err))
 	}
 	return err

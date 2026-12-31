@@ -134,12 +134,15 @@ func TestCiliumAPIServerDisablePreservesUnownedPolicy(t *testing.T) {
 	obj, err := buildCiliumAPIServerPolicy(cluster)
 	require.NoError(t, err)
 	cluster.Spec.Network.APIServerEgress = nil
+	obj.SetUID("foreign-policy")
+	obj.SetResourceVersion("17")
 	c := fake.NewClientBuilder().WithScheme(testScheme).WithObjects(obj).Build()
 	m := NewManager(c, testScheme, "operator", "")
-	require.Error(t, m.ensureCiliumAPIServerPolicy(context.Background(), logr.Discard(), cluster))
+	require.ErrorContains(t, m.ensureCiliumAPIServerPolicy(t.Context(), logr.Discard(), cluster), "owner proof")
 	current := &unstructured.Unstructured{}
 	current.SetGroupVersionKind(obj.GroupVersionKind())
-	require.NoError(t, c.Get(context.Background(), client.ObjectKeyFromObject(obj), current))
+	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(obj), current))
+	require.Equal(t, obj.GetUID(), current.GetUID())
 }
 
 func TestCiliumAPIServerDisableRetriesForbiddenCleanup(t *testing.T) {
@@ -148,6 +151,8 @@ func TestCiliumAPIServerDisableRetriesForbiddenCleanup(t *testing.T) {
 			cluster := ciliumTestCluster()
 			obj, err := buildCiliumAPIServerPolicy(cluster)
 			require.NoError(t, err)
+			obj.SetUID("observed-policy")
+			obj.SetResourceVersion("17")
 			require.NoError(t, resourceapply.PrepareOwned(obj, cluster, testScheme))
 			cluster.Spec.Network.APIServerEgress = nil
 			blocked := true

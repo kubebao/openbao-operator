@@ -22,12 +22,11 @@ func metricsServiceName(cluster *openbaov1alpha1.OpenBaoCluster) string {
 func (m *Manager) ensureWorkloadServiceMonitor(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) error {
 	name := types.NamespacedName{Namespace: cluster.Namespace, Name: metricsServiceName(cluster)}
 
-	return reconcileOptionalResource(ctx, optionalResourceOptions{
+	return m.reconcileOptionalResource(ctx, cluster, optionalResourceOptions{
 		kind:              "ServiceMonitor",
 		apiVersion:        "monitoring.coreos.com/v1",
 		enabled:           workloadServiceMonitorEnabled(cluster),
 		name:              name,
-		owner:             cluster,
 		logger:            logger,
 		logKey:            "servicemonitor",
 		deleteDisabledMsg: "workload ServiceMonitor no longer enabled; deleting",
@@ -37,18 +36,9 @@ func (m *Manager) ensureWorkloadServiceMonitor(ctx context.Context, logger logr.
 		},
 		buildDesired: func() (client.Object, bool, error) {
 			desired, err := buildWorkloadServiceMonitor(cluster)
-			if err != nil {
-				return nil, false, err
-			}
-			if desired == nil {
-				return nil, false, nil
-			}
-			return desired, true, nil
+			return desired, desired != nil, err
 		},
 		ignoreCRDMissing: true,
-		get:              m.client.Get,
-		delete:           m.client.Delete,
-		apply:            func(ctx context.Context, obj client.Object) error { return m.applyResource(ctx, obj, cluster) },
 	})
 }
 
