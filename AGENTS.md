@@ -23,12 +23,14 @@ report. Prefer deleting or simplifying tooling over extending it.
 `make help` lists everything. The usual loop:
 
 ```sh
-make test                          # unit tests
-make test-integration              # envtest
-make lint                          # golangci-lint
-make verify-generated              # generated files are committed and current
-make ci-core                       # everything that CI runs without a cluster
-make test-e2e E2E_FOCUS="Backup"   # Kind cluster
+make test                # unit tests
+make test-integration    # envtest
+make lint                # golangci-lint
+make verify-generated    # generated files are committed and current
+make ci-core             # everything that CI runs without a cluster
+
+# Kind cluster. Fails when no test matches.
+make test-e2e E2E_FOCUS="Backup" E2E_FAIL_ON_EMPTY=true
 ```
 
 `make bootstrap` installs pinned tools in `bin/`. Put `bin/` first on `PATH`: newer versions of `kustomize` fail on
