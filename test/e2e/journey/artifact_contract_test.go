@@ -630,7 +630,11 @@ func TestS3FailurePreservesSuccess(t *testing.T) {
 			require.NoError(t, step.Request(f.recorded, "retry"))
 			changed := f.recorded.DeepCopy()
 			changed.Status.Backup.LastAttemptTime = nil
+			require.Error(t, step.ObserveFailure(changed))
 			require.Error(t, step.Request(changed, "retry"))
+			changed = f.recorded.DeepCopy()
+			changed.Status.Backup.LastAttemptScheduledTime = nil
+			require.Error(t, step.ObserveFailure(changed))
 			b.ConsecutiveFailures++
 			require.Error(t, step.Request(f.recorded, "retry"), "failed attempt changed across conflict")
 		})

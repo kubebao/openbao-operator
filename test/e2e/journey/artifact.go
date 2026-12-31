@@ -109,6 +109,11 @@ func (s *BackupStep) ObserveFailure(c *api.OpenBaoCluster) error {
 	if s.failure.ManualTrigger == "" || b.LastHandledManualTrigger != s.failure.ManualTrigger {
 		return fmt.Errorf("failure does not identify the requested backup")
 	}
+	if s.failure.job != "" {
+		if err := s.failure.checkRecorded(b); err != nil {
+			return err
+		}
+	}
 	return s.failure.observe(b)
 }
 
@@ -239,9 +244,6 @@ func (s *BackupStep) Request(c *api.OpenBaoCluster, token string) error {
 			return fmt.Errorf("missing failure or reused failed token")
 		}
 		if err := s.ObserveFailure(c); err != nil {
-			return err
-		}
-		if err := s.failure.checkRecorded(c.Status.Backup); err != nil {
 			return err
 		}
 	} else if s.contract.source != "" {
