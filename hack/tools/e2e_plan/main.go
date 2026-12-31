@@ -744,6 +744,7 @@ func validNetworkProfile(profile string) bool {
 var allowedPRScopes = map[string]bool{
 	"always":   true,
 	"backup":   true,
+	"full":     true,
 	"hardened": true,
 	"manual":   true,
 	"seal":     true,

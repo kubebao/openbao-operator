@@ -112,7 +112,9 @@ func TestGroupPlanIncludesEveryMember(t *testing.T) {
 		!checks["docs"] || !checks["test-unit"] || !checks["fork-e2e"] || checks["build-e2e-images"] {
 		t.Errorf("incorrect group expectations: %+v", got.Expected)
 	}
-	want := map[string]bool{"always": true, "backup": true, "upgrade": true, "hardened": false, "seal": true}
+	want := map[string]bool{
+		"always": true, "backup": true, "upgrade": true, "hardened": false, "seal": true, "full": false,
+	}
 	if !maps.Equal(got.Expected.E2E.Scopes, want) || !slices.Equal(got.Reasons[changesJob], []string{eventMergeGroup}) {
 		t.Errorf("scopes %v, want %v; reasons %v", got.Expected.E2E.Scopes, want, got.Reasons[changesJob])
 	}

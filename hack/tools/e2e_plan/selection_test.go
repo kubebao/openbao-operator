@@ -37,6 +37,7 @@ func TestCISelectionUsesRecordedRouting(t *testing.T) {
 		t.Fatalf("build CI planner: %v\n%s", err, output)
 	}
 	upgrades := []string{rollingLaneID, "upgrade-gateway"}
+	ordinary := []string{"core", "security"}
 	all := slices.Concat([]string{"core", "controller-jwt", "security", "backup-restore", "restore-tests"},
 		upgrades, []string{"hardened", "hsm", "networking"})
 	tests := []struct {
@@ -46,23 +47,23 @@ func TestCISelectionUsesRecordedRouting(t *testing.T) {
 		full, pentest     bool
 		blocked           bool
 	}{
-		{name: "source PR", lanes: append(append([]string{}, all[:3]...), "networking"), routes: []string{"e2e"}},
+		{name: "source PR", lanes: slices.Concat(ordinary, []string{"networking"}), routes: []string{"e2e"}},
 		{
 			name: "fork source PR", head: "fork/repo",
-			lanes: append(append([]string{}, all[:3]...), "networking"), routes: []string{"e2e"},
+			lanes: slices.Concat(ordinary, []string{"networking"}), routes: []string{"e2e"},
 		},
 		{
 			name: "fork hardened and seal", head: "fork/repo", labels: []string{"ci:hardened"},
-			lanes:  []string{"core", "controller-jwt", "security", "hardened", "hsm", "networking"},
+			lanes:  []string{"core", "security", "hardened", "hsm", "networking"},
 			routes: []string{"e2e", "e2e_hardened", "e2e_seal"}, pentest: true,
 		},
 		{
-			name: "backup path", lanes: append(append([]string{}, all[:5]...), "networking"),
+			name: "backup path", lanes: slices.Concat(ordinary, all[3:5], []string{"networking"}),
 			routes: []string{"e2e", "e2e_backup"},
 		},
 		{
 			name:   "upgrade path",
-			lanes:  append(append(append([]string{}, all[:3]...), upgrades...), "networking"),
+			lanes:  slices.Concat(ordinary, upgrades, []string{"networking"}),
 			routes: []string{"e2e", "e2e_upgrade"},
 		},
 		{name: "backup planner path", lanes: all[3:5], routes: []string{"e2e_backup"}},
@@ -72,12 +73,12 @@ func TestCISelectionUsesRecordedRouting(t *testing.T) {
 		{name: "seal label", lanes: []string{"hsm"}, labels: []string{"ci:seal"}},
 		{
 			name:    "extended hardened path without labels",
-			lanes:   []string{"core", "controller-jwt", "security", "hardened", "networking"},
+			lanes:   []string{"core", "security", "hardened", "networking"},
 			routes:  []string{"e2e", "e2e_hardened", "e2e_hardened_extended"},
 			pentest: true,
 		},
 		{
-			name: "hardened path", lanes: []string{"core", "controller-jwt", "security", "hardened", "networking"},
+			name: "hardened path", lanes: []string{"core", "security", "hardened", "networking"},
 			routes: []string{"e2e", "e2e_hardened"},
 		},
 		{name: "seal path", lanes: []string{"hsm"}, routes: []string{"e2e_seal"}},
@@ -622,7 +623,7 @@ func TestChangedCasesExtendTheirLane(t *testing.T) {
 func TestLoadCISelectionRejectsInvalidPlans(t *testing.T) {
 	valid := map[string]any{"version": 1, "sha": "sha", "checks": map[string]bool{"e2e": true, "e2e-matrix": true},
 		"e2eSelection": ciSelection{Cases: []string{}, Scopes: map[string]bool{
-			"always": true, "backup": false, "upgrade": false, "hardened": false, "seal": false,
+			"always": true, "backup": false, "upgrade": false, "hardened": false, "seal": false, "full": false,
 		}},
 	}
 	validPath := filepath.Join(t.TempDir(), "plan.json")

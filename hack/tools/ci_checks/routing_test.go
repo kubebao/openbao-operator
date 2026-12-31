@@ -850,7 +850,7 @@ func TestSharedSelectionChangesSelectEveryLaneFamily(t *testing.T) {
 				t.Fatal("matcher changes must run the API contract routing tests")
 			}
 			lanes := plannedLanes(plan)
-			want := "core,controller-jwt,security,backup-restore,restore-tests,upgrade-rolling," +
+			want := "core,security,backup-restore,restore-tests,upgrade-rolling," +
 				"upgrade-gateway,hardened,hsm,networking"
 			if strings.Join(lanes, ",") != want {
 				t.Fatalf("shared selection change planned %v, want all automatic lanes", lanes)
@@ -871,7 +871,7 @@ func TestSharedSelectionChangesSelectEveryLaneFamily(t *testing.T) {
 
 func TestChangesSelectOwningLaneFamily(t *testing.T) {
 	const (
-		core               = "core,controller-jwt,security,"
+		core               = "core,security,"
 		backup             = "backup-restore,restore-tests,"
 		upgrade            = "upgrade-rolling,upgrade-gateway,"
 		defaultLanes       = core + "networking"

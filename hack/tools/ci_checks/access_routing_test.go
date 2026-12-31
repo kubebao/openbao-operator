@@ -147,7 +147,6 @@ func checkAccessCases(t *testing.T, rows []plannedLane, scopes string) {
 			"operator-manager-metrics-endpoint",
 			"cluster-lifecycle-provisions-tenant-rbac-via-openbaotenant-1798196a",
 		},
-		"controller-jwt": {"controller-jwt-renewal-recovery"},
 		"security": {
 			"tenant-data-plane-isolation",
 			"security-guardrails-has-required-validatingadmissionpolicy-dependencies-installed-and-87ec7cda",

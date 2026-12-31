@@ -275,6 +275,8 @@ func buildE2ESelection(eventName string, mainPush bool, event eventPayload, rout
 			"upgrade":  full || routes["manual_upgrade_e2e"] || labels["ci:upgrade"] || routes["e2e_upgrade"],
 			"hardened": full || hardened || routes["e2e_hardened"],
 			"seal":     full || routes["manual_seal_e2e"] || labels["ci:seal"] || routes["e2e_seal"],
+			// Slow lanes that a pull request runs only on request or when their own specs change.
+			"full": full,
 		},
 		IncludePentest: full || hardened,
 		Cases:          []string{},

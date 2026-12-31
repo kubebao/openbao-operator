@@ -30,7 +30,7 @@ var (
 		"build-e2e-images":    {"Build E2E Images Once"},
 		"changes":             {"Detect Changes"},
 		"dependency-licenses": {"Dependency Licenses"},
-		"e2e": {"E2E (Controller JWT Lifecycle)", "E2E (Core Lifecycle & Manager)", "E2E (Networking)",
+		"e2e": {"E2E (Core Lifecycle & Manager)", "E2E (Networking)",
 			"E2E (Security & Tenants)"},
 		"e2e-matrix":           {"Plan E2E Matrix"},
 		"fuzz":                 {"Fuzz Smoke"},
@@ -294,7 +294,7 @@ func TestAdvancedTargetExpectsEveryRecordedInstance(t *testing.T) {
 	}
 	slices.Sort(got)
 	slices.Sort(want)
-	if len(advancedInstances) != 22 || len(want) != 28 || !slices.Equal(got, want) || len(record.Problems) != 0 {
+	if len(advancedInstances) != 22 || len(want) != 27 || !slices.Equal(got, want) || len(record.Problems) != 0 {
 		t.Errorf("planned instances %q, want %q, problems %q", got, want, record.Problems)
 	}
 	// On a partial rerun, only the affected version has a new start time.

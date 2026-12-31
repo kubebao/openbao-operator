@@ -97,13 +97,13 @@ func loadCISelection(path, sha string) (*ciSelection, error) {
 		Full: *plan.Selection.Full, Scopes: plan.Selection.Scopes, IncludePentest: *plan.Selection.IncludePentest,
 		Cases: plan.Selection.Cases,
 	}
-	for _, scope := range []string{"always", "backup", "upgrade", "hardened", "seal"} {
+	for _, scope := range []string{"always", "backup", "upgrade", "hardened", "seal", "full"} {
 		selected, exists := selection.Scopes[scope]
 		if !exists || (selection.Full && !selected) {
 			return nil, fmt.Errorf("missing or inconsistent E2E scope %q", scope)
 		}
 	}
-	if len(selection.Scopes) != 5 || (selection.Full && !selection.IncludePentest) {
+	if len(selection.Scopes) != 6 || (selection.Full && !selection.IncludePentest) {
 		return nil, fmt.Errorf("inconsistent E2E selection policy")
 	}
 	return selection, nil

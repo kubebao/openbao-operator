@@ -46,7 +46,8 @@ ciLanes:
   - id: controller-jwt
     name: "Controller JWT Lifecycle"
     labelFilter: "(case:controller-jwt-renewal-recovery && !openshift)"
-    prScope: always
+    # Waits for a real ten-minute token to expire. Unit tests check the same rules with a fake clock.
+    prScope: full
     timeoutMinutes: 45
     e2eTimeout: 40m
     parallelNodes: 1
