@@ -68,6 +68,50 @@ func (r *observedRestore) awaitRunning(ctx context.Context) {
 	Expect(r.requests.until(wait, r.start.Prepared, r.start.Observe)).To(Succeed())
 }
 
+// A Running observation can precede the claim. It does not establish
+// that the controller was replaced during snapshot transfer.
+func (r *observedRestore) checkExecution(ctx context.Context) error {
+	request := &api.OpenBaoRestore{}
+	if err := r.c.Get(ctx, r.requests.key, request); err != nil {
+		return err
+	}
+	if err := r.requests.through(ctx, request, r.start.Observe); err != nil {
+		return err
+	}
+	live := &api.OpenBaoCluster{}
+	if err := r.c.Get(ctx, client.ObjectKeyFromObject(r.source), live); err != nil {
+		return err
+	}
+	if err := r.step.Source().CheckCurrent(live); err != nil {
+		return err
+	}
+	lock := live.Status.OperationLock
+	if live.Generation != r.source.Generation || lock == nil || lock.Operation != "Restore" || lock.RequestUID != r.uid ||
+		lock.Holder != "openbaorestore/"+request.Name || lock.AcquiredAt.IsZero() {
+		return fmt.Errorf("lost locked target during restore controller replacement")
+	}
+	hold := live.Annotations[constants.AnnotationRestoreHold]
+	if hold != string(r.uid) && (hold != "" || request.Status.Execution.Stage != api.RestoreExecutionStagePrepared) {
+		return fmt.Errorf("restore hold does not match the running execution")
+	}
+	return nil
+}
+
+func (r *observedRestore) restartController(ctx context.Context, action journey.Action, check func(context.Context) error) {
+	GinkgoHelper()
+	guards := controllerRestartGuards{
+		BeforePatch: func(ctx context.Context) error {
+			if err := check(ctx); err != nil {
+				return err
+			}
+			return r.step.Permit(action, string(r.source.UID))
+		},
+		AfterReplacement: check,
+	}
+	_, err := restartControllerDeploymentWithGuards(ctx, r.c, operatorNamespace, guards)
+	Expect(err).NotTo(HaveOccurred())
+}
+
 func (r *observedRestore) awaitHold(ctx context.Context) {
 	GinkgoHelper()
 	request := r.request
@@ -153,7 +197,8 @@ func (r *observedRestore) checkHold(ctx context.Context) error {
 	return r.recovery.CheckReleaseOrder()
 }
 
-// Watch each history from before acknowledgement. Delivery order across
+// This exercises healthy local nodes. It does not qualify process fencing
+// on an unreachable node. Watch each history from before acknowledgement. Delivery order across
 // resource kinds cannot prove the order of controller writes. The restore
 // package checks those dependencies at each write in its recovery tests.
 func (r *observedRestore) resume(ctx context.Context) {

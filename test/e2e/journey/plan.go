@@ -15,6 +15,10 @@ const (
 	CreateVoters    = "cluster-lifecycle-creates-a-cluster-with-1-replica-9792a98c"
 	GrowVoters      = "cluster-lifecycle-scales-up-to-3-replicas-and-9bd63a38"
 	ReduceVoters    = "cluster-lifecycle-scales-down-to-1-replica-remains-f03c312f"
+	S3Initial       = "dr-s3-restorable-backup"
+	S3Restore       = "dr-s3-restore-cr"
+	S3Recovered     = "backup-restore-handles-transient-s3-auth-failure-with-10300347"
+	S3Interrupted   = "dr-s3-restore-controller-restart"
 	ScheduledS3     = "dr-s3-initial-schedule"
 	RollingSnapshot = "upgrade-strategies-retries-a-failed-rolling-pre-upgrade-fade7ad8"
 )
@@ -24,21 +28,29 @@ const (
 type Action string
 
 const (
-	RequestBackup    Action = "trigger a manual backup"
-	LimitRetention   Action = "retain one Azure backup"
-	SubmitRestore    Action = "submit a restore"
-	ResumeRestore    Action = "acknowledge a held restore"
-	SetDailyDeadline Action = "set a new daily deadline"
-	AdvanceDeadline  Action = "advance the next deadline"
-	WriteMarker      Action = "write pre-resize value"
-	IncreaseVoters   Action = "grow to three voters"
-	DecreaseVoters   Action = "reduce to one voter"
-	RefreshQuorum    Action = "refresh Autopilot"
-	WriteSmoke       Action = "write after reduction"
-	RequestUpgrade   Action = "request upgrade"
-	RepairPolicy     Action = "repair snapshot policy"
-	WithdrawUpgrade  Action = "withdraw upgrade"
-	RetryUpgrade     Action = "retry upgrade"
+	RequestBackup       Action = "trigger a manual backup"
+	WriteOriginal       Action = "write a value before backup"
+	WriteDifferent      Action = "change the value after backup"
+	BreakCredentials    Action = "invalidate fixture credentials"
+	FailBackup          Action = "request a backup with invalid credentials"
+	RestoreCredentials  Action = "repair fixture credentials"
+	RestartAfterJob     Action = "replace controller after observing the backup Job"
+	RestartAfterRunning Action = "replace controller after observing Running"
+	RestartWhileHeld    Action = "replace controller during the recovery hold"
+	LimitRetention      Action = "retain one Azure backup"
+	SubmitRestore       Action = "submit a restore"
+	ResumeRestore       Action = "acknowledge a held restore"
+	SetDailyDeadline    Action = "set a new daily deadline"
+	AdvanceDeadline     Action = "advance the next deadline"
+	WriteMarker         Action = "write pre-resize value"
+	IncreaseVoters      Action = "grow to three voters"
+	DecreaseVoters      Action = "reduce to one voter"
+	RefreshQuorum       Action = "refresh Autopilot"
+	WriteSmoke          Action = "write after reduction"
+	RequestUpgrade      Action = "request upgrade"
+	RepairPolicy        Action = "repair snapshot policy"
+	WithdrawUpgrade     Action = "withdraw upgrade"
+	RetryUpgrade        Action = "retry upgrade"
 )
 
 type contract struct {
@@ -55,7 +67,17 @@ func contracts(selected map[string]bool) []contract {
 	if selected[AzureRetention] {
 		azureSource = AzureRetention
 	}
+	// The first restore takes a new backup after release. When selected,
+	// that upload is the last success the failure case must preserve.
+	beforeFailure := S3Initial
+	if selected[S3Restore] {
+		beforeFailure = S3Restore
+	}
 	return []contract{
+		{id: S3Initial, actions: []Action{WriteOriginal, RequestBackup, WriteDifferent}},
+		{id: S3Restore, source: S3Initial, actions: []Action{SubmitRestore, ResumeRestore, RequestBackup}},
+		{id: S3Recovered, source: beforeFailure, actions: []Action{BreakCredentials, FailBackup, RestartAfterJob, RestoreCredentials, WriteOriginal, RequestBackup, WriteDifferent}},
+		{id: S3Interrupted, source: S3Recovered, requires: []string{S3Restore}, actions: []Action{SubmitRestore, RestartAfterRunning, RestartWhileHeld, ResumeRestore}},
 		{id: AzureSmoke, actions: []Action{RequestBackup}},
 		{id: AzureRetention, source: AzureSmoke, actions: []Action{LimitRetention, RequestBackup}},
 		{id: AzureRestore, source: azureSource, actions: []Action{SubmitRestore, ResumeRestore}},

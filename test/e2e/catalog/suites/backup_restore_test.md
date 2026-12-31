@@ -103,11 +103,9 @@ Covers: `lifecycle-job-owner-proof`
 Labels: `dr`, `backup`, `restore`, `storage-providers`, `nightly`, `slow`, `e2e-anchor`, `read-replicas`, `read-replicas-restore`
 
 Recorded checkpoints:
-- Writing a secret before backup
-- waiting for the source operation lock before requesting a new snapshot
-- waiting for the S3 backup job to complete successfully
-- waiting for a new snapshot that includes the pre-backup secret
-- retaining the observed S3 Job's backup key for restore
+- writing and reading the original value before backup
+- verifying a new snapshot from the requested S3 backup Job
+- changing the live value after the upload
 
 
 ## `backup-restore-handles-transient-s3-auth-failure-with-10300347`
@@ -121,14 +119,12 @@ Covers: _none_
 Labels: `dr`, `backup`, `restore`, `storage-providers`, `nightly`, `slow`, `failure-injection`
 
 Recorded checkpoints:
-- injecting invalid backup credentials
+- injecting invalid credentials only on the manual source
 - triggering a manual backup with invalid credentials
-- waiting for backup activity
-- restarting the controller while failed backup status is being reconciled
-- observing failure status with invalid credentials
-- restoring valid credentials and retriggering backup
-- verifying backup recovery clears stale failure fields
-- ensuring backup operation lock is released after recovery
+- replacing the controller after observing the failed attempt's Job
+- verifying exactly one failure and the previous successful snapshot
+- restoring credentials and writing a distinct value for the retry
+- verifying a new Job clears the failure and releases the backup lock
 
 
 ## `dr-s3-restore-cr`
@@ -144,11 +140,12 @@ Covers: _none_
 Labels: `dr`, `backup`, `restore`, `storage-providers`, `nightly`, `slow`, `e2e-anchor`, `read-replicas`, `read-replicas-restore`
 
 Recorded checkpoints:
+- checking that the source value changed after the selected upload
 - recording voter Pod identities before restore
 - verifying restore configuration is accepted before execution
 - verifying the operator did not restart voters on HTTP acceptance
 - acknowledging recovery and waiting for managed voter and read-replica restarts
-- Verifying secret persists after restore
+- verifying the snapshot replaced the newer live value
 - Verifying restore metrics are emitted
 - running a new backup while the released restore remains Unknown
 
@@ -167,9 +164,10 @@ Labels: `dr`, `backup`, `restore`, `storage-providers`, `nightly`, `slow`, `e2e-
 
 Recorded checkpoints:
 - waiting for the previous restore hold to clear and the rolling workload to settle
-- waiting for restore to enter Running phase
-- restarting controller deployment during restore execution
+- replacing the controller after observing the restore enter Running
+- replacing the controller during the hold and verifying the original claim for one minute
 - authorizing managed voter and read-replica restarts
+- verifying the recovered upload replaced the live value
 
 
 ## `dr-s3-initial-schedule`

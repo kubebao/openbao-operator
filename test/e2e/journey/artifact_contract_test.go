@@ -2,6 +2,7 @@ package journey
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -28,7 +29,7 @@ func successfulUpload(t *testing.T) uploadFixture {
 	current := before.DeepCopy()
 	summary := api.BackupSnapshotSummary{Digest: "sha256:" + strings.Repeat("b", 64), Size: 456, Version: "2.7.4", ClusterID: "native-id"}
 	current.Status.Backup = &api.BackupStatus{SuccessfulBackups: 2, LastBackupName: "selected", LastBackupSize: 456,
-		LastAttemptTime: &at, LastAttemptScheduledTime: at.DeepCopy(), LastHandledManualTrigger: "requested", LatestSnapshot: &summary}
+		LastBackupTime: at.DeepCopy(), LastAttemptTime: &at, LastAttemptScheduledTime: at.DeepCopy(), LastHandledManualTrigger: "requested", LatestSnapshot: &summary}
 	job := &batch.Job{ObjectMeta: metav1.ObjectMeta{Name: "backup", Namespace: "tenant", UID: "selected-job",
 		OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(current, api.GroupVersion.WithKind("OpenBaoCluster"))},
 		Annotations: map[string]string{"openbao.org/owner-uid": "source-id", "openbao.org/backup-key": "selected",
@@ -64,6 +65,56 @@ func TestBackupOrder(t *testing.T) {
 	}
 }
 
+func TestS3Selection(t *testing.T) {
+	// Bits follow declaration order. The schedule runs on another installation.
+	valid := map[int]bool{0: true, 1: true, 3: true, 5: true, 7: true, 15: true}
+	for mask := range 32 {
+		t.Run(fmt.Sprintf("%05b", mask), func(t *testing.T) {
+			var ids []string
+			for i, id := range []string{S3Initial, S3Restore, S3Recovered, S3Interrupted, ScheduledS3} {
+				if mask&(1<<i) != 0 {
+					ids = append(ids, id)
+				}
+			}
+			p, err := backupPlan(ids...)
+			require.Equal(t, valid[mask&15], err == nil, "%v", err)
+			if err != nil {
+				return
+			}
+			if mask&4 != 0 {
+				source := S3Initial
+				if mask&2 != 0 {
+					source = S3Restore
+				}
+				require.Equal(t, source, p.selected[S3Recovered].source)
+			}
+			if mask&8 != 0 {
+				require.Equal(t, S3Recovered, p.selected[S3Interrupted].source)
+			}
+		})
+	}
+	_, err := backupPlan(S3Initial, S3Recovered, S3Restore, S3Interrupted)
+	require.Error(t, err)
+}
+
+func TestS3SnapshotValues(t *testing.T) {
+	for _, tc := range []struct{ id, before, after string }{
+		{S3Initial, "bar", "after-first"}, {S3Restore, "after-first", "bar"},
+		{S3Recovered, "recovered", "after-retry"}, {S3Interrupted, "after-retry", "recovered"},
+	} {
+		t.Run(tc.id, func(t *testing.T) {
+			step := &BackupStep{Execution: &Execution{contract: contract{id: tc.id}}, BeforeValue: tc.before, AfterValue: tc.after}
+			require.NoError(t, step.checkData())
+			for _, value := range []string{"", tc.before, "older-snapshot"} {
+				step.AfterValue = value
+				require.Error(t, step.checkData())
+			}
+			step.BeforeValue, step.AfterValue = tc.after, tc.after
+			require.Error(t, step.checkData(), "ineffective restore or no write after upload")
+		})
+	}
+}
+
 func TestAzureRestoreSource(t *testing.T) {
 	for _, retention := range []bool{false, true} {
 		ids := []string{AzureSmoke, AzureRestore}
@@ -86,10 +137,12 @@ func TestAzureRestoreSource(t *testing.T) {
 				if id == AzureRetention {
 					require.Equal(t, original, step.Source())
 					require.NoError(t, step.Permit(LimitRetention, "source-id"))
+					require.NoError(t, step.Request(f.recorded, "retention-trigger"))
 					want.JobUID, want.PodUID, want.Key, want.Trigger = "retained-job", "retained-pod", "retained-key", "retention-trigger"
 					f.recorded.Status.Backup.LastBackupName, f.recorded.Status.Backup.LastHandledManualTrigger = want.Key, want.Trigger
+				} else {
+					require.NoError(t, step.Request(f.prior, want.Trigger))
 				}
-				require.NoError(t, step.Request(f.recorded, want.Trigger))
 				require.NoError(t, step.Uploaded(f.recorded, want))
 				_, err = p.BeginCase(AzureRestore, "source-id")
 				require.Error(t, err, "cannot consume a pending producer")
@@ -160,6 +213,52 @@ func TestBackupAttemptIsolation(t *testing.T) {
 	}
 }
 
+func TestS3RetryPreservesAllUploads(t *testing.T) {
+	f := successfulUpload(t)
+	first, err := CaptureBackup(f.prior, f.recorded, f.job, f.pods, "requested")
+	require.NoError(t, err)
+	postResume := first
+	postResume.JobUID, postResume.PodUID, postResume.Key, postResume.Trigger = "post-job", "post-pod", "after-resume", "post-trigger"
+	postResume.successes++
+	for _, tc := range []struct {
+		name    string
+		restore bool
+		key     string
+		accept  bool
+	}{
+		{"reused first key after Resume", true, first.Key, false},
+		{"new third key", true, "recovery-key", true},
+		{"restore filtered out", false, "recovery-key", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// Seed only the completed producer receipts. Each row has a fresh
+			// trigger, Job, executor and matching success count, even on key reuse.
+			receipts := map[*Execution]Artifact{{contract: contract{id: S3Initial}}: first}
+			previous := first
+			if tc.restore {
+				receipts[&Execution{contract: contract{id: S3Restore}}] = postResume
+				previous = postResume
+			}
+			next := previous
+			next.JobUID, next.PodUID, next.Key, next.Trigger = "retry-job", "retry-pod", tc.key, "retry-trigger"
+			next.successes++
+			live := f.recorded.DeepCopy()
+			b := live.Status.Backup
+			b.SuccessfulBackups, b.LastBackupName, b.LastHandledManualTrigger = next.successes, next.Key, next.Trigger
+			step := BackupStep{Execution: &Execution{uid: "source-id", contract: contract{id: S3Recovered, source: S3Initial}}, input: previous, history: &Backups{receipts: receipts},
+				trigger: next.Trigger, BeforeValue: "recovered", AfterValue: "after-retry"}
+			if tc.restore {
+				step.contract.source = S3Restore
+			}
+			require.NoError(t, step.checkData())
+			require.NoError(t, next.CheckCurrent(live))
+			require.NoError(t, next.Follows(previous))
+			err := step.Uploaded(live, next)
+			require.Equal(t, tc.accept, err == nil, "%v", err)
+		})
+	}
+}
+
 func TestDistinctBackups(t *testing.T) {
 	f := successfulUpload(t)
 	first, err := CaptureBackup(f.prior, f.recorded, f.job, f.pods, "requested")
@@ -189,7 +288,13 @@ func TestBackupProducer(t *testing.T) {
 		"prior UID":                 func(f uploadFixture) { f.prior.UID = "old-source" },
 		"stale key despite trigger": func(f uploadFixture) { f.prior.Status.Backup.LastBackupName = "selected" },
 		"same count":                func(f uploadFixture) { f.recorded.Status.Backup.SuccessfulBackups-- },
-		"two successes":             func(f uploadFixture) { f.recorded.Status.Backup.SuccessfulBackups++ },
+		"stale failure time": func(f uploadFixture) {
+			f.recorded.Status.Backup.LastFailureTime = f.recorded.Status.Backup.LastAttemptTime
+		},
+		"stale failure count": func(f uploadFixture) { f.recorded.Status.Backup.ConsecutiveFailures++ },
+		"stale reason":        func(f uploadFixture) { f.recorded.Status.Backup.LastFailureReason = "Failed" },
+		"stale message":       func(f uploadFixture) { f.recorded.Status.Backup.LastFailureMessage = "old" },
+		"two successes":       func(f uploadFixture) { f.recorded.Status.Backup.SuccessfulBackups++ },
 		"receipt from another request": func(f uploadFixture) {
 			a := f.job.Annotations
 			a["kubebao.org/backup-attempt"] = strings.Replace(a["kubebao.org/backup-attempt"], "requested", "other", 1)
@@ -264,6 +369,129 @@ func successfulAzureUpload(t *testing.T) uploadFixture {
 			core.EnvVar{Name: "BACKUP_AZURE_CONTAINER", Value: "chosen-container"})
 	}
 	return f
+}
+
+func failedBackupPod(job *batch.Job) core.Pod {
+	pod := executorPod(job.Name, "failed-pod", job.UID)
+	pod.Spec.Containers = []core.Container{{Name: "backup", VolumeMounts: []core.VolumeMount{{Name: "creds", ReadOnly: true, MountPath: "/etc/bao/backup/credentials"}}}}
+	pod.Spec.Volumes = []core.Volume{{Name: "creds", VolumeSource: core.VolumeSource{Secret: &core.SecretVolumeSource{SecretName: "injected"}}}}
+	return pod
+}
+
+func TestS3FailedExecutor(t *testing.T) {
+	job := successfulUpload(t).job
+	pod := failedBackupPod(job)
+	require.False(t, failedWithCredentials(job, nil, "injected"), "deadline without an executor")
+	for name, change := range map[string]func(*core.Pod){
+		"foreign owner":       func(p *core.Pod) { p.OwnerReferences[0].UID = "another-job" },
+		"other Secret":        func(p *core.Pod) { p.Spec.Volumes[0].Secret.SecretName = "different-secret" },
+		"unmounted":           func(p *core.Pod) { p.Spec.Containers[0].VolumeMounts[0].Name = "unrelated-volume" },
+		"wrong path":          func(p *core.Pod) { p.Spec.Containers[0].VolumeMounts[0].MountPath = "/elsewhere" },
+		"never started":       func(p *core.Pod) { p.Status.ContainerStatuses[0].State.Terminated.StartedAt = metav1.Time{} },
+		"other process":       func(p *core.Pod) { p.Status.ContainerStatuses[0].Name = "sidecar" },
+		"successful executor": func(p *core.Pod) { p.Status.ContainerStatuses[0].State.Terminated.ExitCode = 0 },
+	} {
+		t.Run(name, func(t *testing.T) {
+			other := pod.DeepCopy()
+			other.UID = "another-pod"
+			change(other)
+			require.False(t, failedWithCredentials(job, []core.Pod{*other}, "injected"))
+			require.True(t, failedWithCredentials(job, []core.Pod{*other, pod}, "injected"))
+		})
+	}
+}
+
+func TestS3FailurePreservesSuccess(t *testing.T) {
+	for name, change := range map[string]func(*api.BackupStatus, *batch.Job){
+		"reported once":        nil,
+		"uncredited":           func(b *api.BackupStatus, _ *batch.Job) { b.ConsecutiveFailures = 0 },
+		"double counted":       func(b *api.BackupStatus, _ *batch.Job) { b.ConsecutiveFailures++ },
+		"no diagnostic":        func(b *api.BackupStatus, _ *batch.Job) { b.LastFailureMessage = "" },
+		"missing time":         func(b *api.BackupStatus, _ *batch.Job) { b.LastFailureTime = nil },
+		"missing reason":       func(b *api.BackupStatus, _ *batch.Job) { b.LastFailureReason = "" },
+		"advanced success":     func(b *api.BackupStatus, _ *batch.Job) { b.SuccessfulBackups++ },
+		"lost size":            func(b *api.BackupStatus, _ *batch.Job) { b.LastBackupSize = 0 },
+		"replaced key":         func(b *api.BackupStatus, j *batch.Job) { b.LastBackupName = j.Annotations["openbao.org/backup-key"] },
+		"changed success time": func(b *api.BackupStatus, _ *batch.Job) { b.LastBackupTime = b.LastFailureTime },
+		"other bytes":          func(b *api.BackupStatus, _ *batch.Job) { b.LatestSnapshot.Digest = "replaced-bytes" },
+		"wrong attempt":        func(b *api.BackupStatus, _ *batch.Job) { b.LastHandledManualTrigger = "unrelated-token" },
+		"different job":        func(_ *api.BackupStatus, j *batch.Job) { j.UID = "selected-job" },
+		"failed pod only":      func(_ *api.BackupStatus, j *batch.Job) { j.Status.Conditions = nil },
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := successfulUpload(t)
+			original, err := CaptureBackup(f.prior, f.recorded, f.job, f.pods, "requested")
+			require.NoError(t, err)
+			p, err := backupPlan(S3Initial, S3Recovered)
+			require.NoError(t, err)
+			run, err := p.BeginCase(S3Initial, "source-id")
+			require.NoError(t, err)
+			var history Backups
+			first, err := history.Start(run)
+			require.NoError(t, err)
+			require.NoError(t, first.Permit(WriteOriginal, run.uid))
+			first.BeforeValue = "bar"
+			require.NoError(t, first.Request(f.prior, "requested"))
+			require.NoError(t, first.Uploaded(f.recorded, original))
+			require.NoError(t, first.Permit(WriteDifferent, run.uid))
+			first.AfterValue = "after-first"
+			require.NoError(t, run.Finalize(first.Check))
+			run, err = p.BeginCase(S3Recovered, "source-id")
+			require.NoError(t, err)
+			step, err := history.Start(run)
+			require.NoError(t, err)
+			f.recorded.Spec.Backup.Target.CredentialsSecretRef = &core.LocalObjectReference{Name: "injected"}
+			require.NoError(t, step.FailRequest(f.recorded, "unsuccessful"))
+			require.NoError(t, step.ObserveFailure(f.recorded))
+			damaged := f.recorded.DeepCopy()
+			damaged.Status.Backup.LastBackupName = "discarded"
+			require.Error(t, step.ObserveFailure(damaged))
+			failed := f.job.DeepCopy()
+			failed.UID = "failed-job"
+			failed.Annotations["openbao.org/backup-key"] = "missing.snap"
+			failed.Annotations["kubebao.org/backup-attempt"] = `{"manualTrigger":"unsuccessful","time":"2026-01-01T01:03:03Z","scheduledTime":"2026-01-01T01:03:03Z"}`
+			failed.Status = batch.JobStatus{Failed: 1, Conditions: []batch.JobCondition{{Type: batch.JobFailed, Status: core.ConditionTrue}}}
+			b := f.recorded.Status.Backup
+			at := metav1.NewTime(b.LastAttemptTime.Add(time.Minute))
+			b.LastAttemptTime, b.LastAttemptScheduledTime, b.LastFailureTime = &at, at.DeepCopy(), at.DeepCopy()
+			b.LastHandledManualTrigger = "unsuccessful"
+			b.LastFailureReason, b.LastFailureMessage, b.ConsecutiveFailures = "BackupFailed", "Storage failed", 1
+
+			pods := []core.Pod{failedBackupPod(failed)}
+			if change != nil {
+				change(b, failed)
+				ready, _ := step.FailureReady(f.recorded, failed, pods)
+				require.False(t, ready)
+				require.Error(t, step.Request(f.recorded, "another"))
+				return
+			}
+			other := f.recorded.DeepCopy()
+			other.Spec.Backup.Target.CredentialsSecretRef.Name = "other-credentials"
+			otherPod := pods[0].DeepCopy()
+			otherPod.Spec.Volumes[0].Secret.SecretName = "other-credentials"
+			_, err = step.FailureReady(other, failed, []core.Pod{*otherPod})
+			require.Error(t, err)
+			ready, err := step.FailureReady(f.recorded, failed, nil)
+			require.Error(t, err)
+			require.False(t, ready)
+			require.Error(t, step.Request(f.recorded, "retry"))
+			ready, err = step.FailureReady(f.recorded, failed, pods)
+			require.NoError(t, err)
+			require.True(t, ready)
+			lost := f.recorded.DeepCopy()
+			lost.Status.Backup.ConsecutiveFailures = 0
+			require.Error(t, step.ObserveFailure(lost))
+			lost.Status.Backup.ConsecutiveFailures = 2
+			require.Error(t, step.ObserveFailure(lost))
+			require.Error(t, step.Request(f.recorded, "unsuccessful"))
+			require.NoError(t, step.Request(f.recorded, "retry"))
+			changed := f.recorded.DeepCopy()
+			changed.Status.Backup.LastAttemptTime = nil
+			require.Error(t, step.Request(changed, "retry"))
+			b.ConsecutiveFailures++
+			require.Error(t, step.Request(f.recorded, "retry"), "failed attempt changed across conflict")
+		})
+	}
 }
 
 func TestBackupAzureDestination(t *testing.T) {
