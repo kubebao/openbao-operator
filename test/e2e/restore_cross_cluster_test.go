@@ -448,7 +448,7 @@ func crossClusterAdministrator(ctx context.Context, c client.Client, target *api
 }
 
 func crossClusterRepairSubjects(admin *controllerJWTAPI, target *api.OpenBaoCluster, controller corev1.Pod) {
-	for _, kind := range []string{"operator", "backup", "restore", "upgrade"} {
+	for _, kind := range []string{"operator", "backup", "restore"} {
 		path := "auth/jwt-operator/role/openbao-operator"
 		subject := "system:serviceaccount:" + controller.Namespace + ":" + controller.Spec.ServiceAccountName
 		if kind != "operator" {
