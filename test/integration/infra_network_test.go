@@ -373,6 +373,18 @@ func TestInfraNetwork_Ingress_CreatesAndDeletes(t *testing.T) {
 	if err := k8sClient.Get(ctx, types.NamespacedName{Namespace: namespace, Name: cluster.Name}, ing); err != nil {
 		t.Fatalf("expected Ingress to exist: %v", err)
 	}
+	require.Equal(t, []networkingv1.IngressTLS{{
+		Hosts: []string{"bao.example.local"}, SecretName: resourceidentity.TLSServerSecretName(cluster),
+	}}, ing.Spec.TLS)
+	require.Len(t, ing.Spec.Rules, 1)
+	require.Equal(t, "bao.example.local", ing.Spec.Rules[0].Host)
+	require.NotNil(t, ing.Spec.Rules[0].HTTP)
+	require.Len(t, ing.Spec.Rules[0].HTTP.Paths, 1)
+	backend := ing.Spec.Rules[0].HTTP.Paths[0].Backend.Service
+	require.NotNil(t, backend)
+	require.Equal(t, cluster.Name+"-public", backend.Name)
+	serviceKey := types.NamespacedName{Namespace: namespace, Name: backend.Name}
+	require.NoError(t, k8sClient.Get(ctx, serviceKey, &corev1.Service{}), "the Ingress needs a Service behind it")
 
 	// Disable ingress and ensure deletion.
 	cluster.Spec.Ingress.Enabled = false

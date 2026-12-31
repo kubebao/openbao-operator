@@ -12,9 +12,9 @@ Notes:
 ## Summary
 
 - Files: `25`
-- Specs: `85`
-- Explicit case IDs: `85`
-- Coverage tags: `43`
+- Specs: `83`
+- Explicit case IDs: `83`
+- Coverage tags: `40`
 
 ## Suites
 
@@ -26,7 +26,7 @@ Notes:
 | [Cluster Lifecycle](suites/cluster_lifecycle_test.md) | 9 | 9 | 0 | `lifecycle`, `cluster`, `profile-development`, `scaling`, `autopilot`, `smoke`, `critical`, `tenant`, `audit` | `test/e2e/cluster_lifecycle_test.go` |
 | [Cluster Networking](suites/cluster_networking_test.md) | 2 | 2 | 0 | `networking`, `critical`, `e2e-anchor` | `test/e2e/cluster_networking_test.go` |
 | [Hardened profile (External TLS + Transit auto-unseal + SelfInit)](suites/cluster_profile_hardened_test.md) | 5 | 5 | 0 | `profile-hardened`, `security`, `cluster`, `upgrade`, `rolling`, `hardened` | `test/e2e/cluster_profile_hardened_test.go` |
-| [Cluster Runtime Controls](suites/cluster_runtime_controls_test.md) | 2 | 2 | 0 | `lifecycle`, `cluster`, `runtime` | `test/e2e/cluster_runtime_controls_test.go` |
+| [Cluster Runtime Controls](suites/cluster_runtime_controls_test.md) | 1 | 1 | 0 | `lifecycle`, `cluster`, `runtime` | `test/e2e/cluster_runtime_controls_test.go` |
 | [Self-init Secret inputs](suites/cluster_selfinit_secret_inputs_test.md) | 1 | 1 | 0 | `lifecycle`, `cluster`, `self-init-inputs` | `test/e2e/cluster_selfinit_secret_inputs_test.go` |
 | [ACME TLS (OpenBao native ACME client)](suites/cluster_tls_acme_test.md) | 2 | 2 | 0 | `tls`, `security`, `slow` | `test/e2e/cluster_tls_acme_test.go` |
 | [Cluster TLS Lifecycle](suites/cluster_tls_lifecycle_test.md) | 1 | 1 | 0 | `tls`, `cluster`, `lifecycle` | `test/e2e/cluster_tls_lifecycle_test.go` |
@@ -38,7 +38,7 @@ Notes:
 | [OpenShift Platform](suites/platform_openshift_test.md) | 2 | 2 | 0 | `openshift`, `platform` | `test/e2e/platform_openshift_test.go` |
 | [Restore across independent Kubernetes clusters](suites/restore_cross_cluster_test.md) | 2 | 2 | 0 | `restore-cross-cluster`, `dr`, `restore`, `slow` | `test/e2e/restore_cross_cluster_test.go` |
 | [Minimal fresh restore and scheduled restore tests](suites/restore_minimal_test.md) | 4 | 4 | 0 | `restore-minimal`, `dr`, `backup`, `restore`, `e2e-anchor` | `test/e2e/restore_minimal_test.go` |
-| [Scale-down recovery](suites/scale_down_recovery_test.md) | 2 | 2 | 0 | `lifecycle`, `cluster`, `scaling`, `recovery` | `test/e2e/scale_down_recovery_test.go` |
+| [Scale-down recovery](suites/scale_down_recovery_test.md) | 1 | 1 | 0 | `lifecycle`, `cluster`, `scaling`, `recovery` | `test/e2e/scale_down_recovery_test.go` |
 | [Security Guardrails](suites/security_guardrails_test.md) | 21 | 21 | 0 | `security`, `critical`, `admission`, `config`, `pentest`, `tokens`, `rbac`, `tamper` | `test/e2e/security_guardrails_test.go` |
 | [Tenant Data Isolation](suites/tenant_data_isolation_test.md) | 1 | 1 | 0 | `security`, `tenant`, `tenancy` | `test/e2e/tenant_data_isolation_test.go` |
 | [Tenant Isolation](suites/tenant_isolation_test.md) | 6 | 6 | 0 | `security`, `tenant`, `tenancy`, `critical`, `single-tenant` | `test/e2e/tenant_isolation_test.go` |
@@ -53,7 +53,6 @@ Notes:
 | `deletion-policy` | 3 |
 | `lifecycle-job-owner-proof` | 3 |
 | `anti-tamper` | 2 |
-| `interrupted-scale-down` | 2 |
 | `network-policy-enforcement` | 2 |
 | `pod-ip-advertisement` | 2 |
 | `pvc-cleanup` | 2 |
@@ -66,9 +65,8 @@ Notes:
 | `controller-jwt-renewal` | 1 |
 | `controller-restart` | 1 |
 | `data-plane-isolation` | 1 |
-| `external-service` | 1 |
 | `idempotent-reconcile` | 1 |
-| `ingress` | 1 |
+| `interrupted-scale-down` | 1 |
 | `leader-election` | 1 |
 | `manager-metrics-endpoint` | 1 |
 | `ml-dsa-ca-rollover` | 1 |
@@ -90,6 +88,5 @@ Notes:
 | `tenant-isolation` | 1 |
 | `tls-hot-reload` | 1 |
 | `tls-lifecycle` | 1 |
-| `tls-san` | 1 |
 | `tls-secret-cleanup` | 1 |
 | `tls-verification` | 1 |

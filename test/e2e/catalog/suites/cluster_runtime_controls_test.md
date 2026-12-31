@@ -8,25 +8,7 @@ Note: recorded checkpoints are best-effort extracts from literal `By(...)` calls
 
 | Case ID | Spec | State | Covers | Labels |
 | --- | --- | --- | --- | --- |
-| `cluster-ingress-host-san` | creates ingress resources and includes the ingress host in the server certificate | active | `ingress`, `external-service`, `tls-san` | `lifecycle`, `cluster`, `runtime` |
 | `cluster-oci-plugin-install` | registers an OCI plugin with a writable plugin directory | active | `plugin-auto-download`, `plugin-directory` | `lifecycle`, `cluster`, `runtime` |
-
-## `cluster-ingress-host-san`
-
-Path: `Cluster Runtime Controls > creates ingress resources and includes the ingress host in the server certificate`
-
-State: `active`
-
-Generated fallback ID: `cluster-runtime-controls-creates-ingress-resources-and-includes-the-1893fa25`
-
-Covers: `ingress`, `external-service`, `tls-san`
-
-Labels: `lifecycle`, `cluster`, `runtime`
-
-Recorded checkpoints:
-- verifying the ingress and public service are created for external access
-- verifying the operator-managed server certificate includes the ingress host
-
 
 ## `cluster-oci-plugin-install`
 

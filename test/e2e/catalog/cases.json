@@ -1139,45 +1139,6 @@
     "suiteTitle": ""
   },
   {
-    "id": "cluster-ingress-host-san",
-    "generatedId": "cluster-runtime-controls-creates-ingress-resources-and-includes-the-1893fa25",
-    "caseLabel": "cluster-ingress-host-san",
-    "coverage": [
-      "ingress",
-      "external-service",
-      "tls-san"
-    ],
-    "file": "test/e2e/cluster_runtime_controls_test.go",
-    "type": "It",
-    "name": "creates ingress resources and includes the ingress host in the server certificate",
-    "path": [
-      "Cluster Runtime Controls",
-      "creates ingress resources and includes the ingress host in the server certificate"
-    ],
-    "labels": [
-      "lifecycle",
-      "cluster",
-      "runtime",
-      "case:cluster-ingress-host-san",
-      "covers:ingress",
-      "covers:external-service",
-      "covers:tls-san"
-    ],
-    "domainLabels": [
-      "lifecycle",
-      "cluster",
-      "runtime"
-    ],
-    "steps": [
-      "verifying the ingress and public service are created for external access",
-      "verifying the operator-managed server certificate includes the ingress host"
-    ],
-    "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
-  },
-  {
     "id": "cluster-oci-plugin-install",
     "generatedId": "cluster-runtime-controls-registers-an-oci-plugin-with-a-ca7d5dc4",
     "caseLabel": "cluster-oci-plugin-install",
@@ -1906,40 +1867,6 @@
     "suiteTitle": ""
   },
   {
-    "id": "scale-down-read-replica-interruption",
-    "generatedId": "scale-down-recovery-finishes-a-read-replica-decrement-with-b25dddb5",
-    "caseLabel": "scale-down-read-replica-interruption",
-    "coverage": [
-      "interrupted-scale-down"
-    ],
-    "file": "test/e2e/scale_down_recovery_test.go",
-    "type": "It",
-    "name": "finishes a read-replica decrement with the removed victim held terminating",
-    "path": [
-      "Scale-down recovery",
-      "finishes a read-replica decrement with the removed victim held terminating"
-    ],
-    "labels": [
-      "lifecycle",
-      "cluster",
-      "scaling",
-      "recovery",
-      "case:scale-down-read-replica-interruption",
-      "covers:interrupted-scale-down"
-    ],
-    "domainLabels": [
-      "lifecycle",
-      "cluster",
-      "scaling",
-      "recovery"
-    ],
-    "steps": null,
-    "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
-  },
-  {
     "id": "scale-down-voter-interruption",
     "generatedId": "scale-down-recovery-finishes-a-voter-decrement-with-the-6e1c3036",
     "caseLabel": "scale-down-voter-interruption",
@@ -1967,7 +1894,18 @@
       "scaling",
       "recovery"
     ],
-    "steps": null,
+    "steps": [
+      "creating a disposable cluster with a victim-specific Raft maintenance role",
+      "pausing only this cluster and waiting for the controller to acknowledge the pause",
+      "removing the highest ordinal peer through its constrained test JWT role",
+      "confirming native peer removal and retained member health before terminating only the victim",
+      "holding and deleting only the removed victim through the controller principal",
+      "observing real container termination and a stable held victim with retained data",
+      "resuming with one fewer desired replica and preserving the workload template and surviving Pods",
+      "proving the replica-only decrement completes while the exact victim is still held",
+      "releasing only the test finalizer and waiting for retained members to settle",
+      "checking the client Service remains responsive after recovery"
+    ],
     "focused": false,
     "pending": false,
     "suiteFile": "",

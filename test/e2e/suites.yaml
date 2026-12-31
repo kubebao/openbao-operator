@@ -629,11 +629,8 @@ suites:
       - cluster
       - runtime
     coverage:
-      - external-service
-      - ingress
       - plugin-auto-download
       - plugin-directory
-      - tls-san
     runtime:
       observed: 1m58.271s
       budget: 12m

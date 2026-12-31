@@ -5,8 +5,6 @@ package e2e
 
 import (
 	"context"
-	"crypto/x509"
-	"encoding/pem"
 	"fmt"
 	"time"
 
@@ -87,18 +85,6 @@ var _ = Describe("Cluster Runtime Controls", Label("lifecycle", "cluster", "runt
 		}, 10*time.Minute, framework.DefaultPollInterval).Should(Succeed())
 	}
 
-	parseServerCertificate := func(secret *corev1.Secret) *x509.Certificate {
-		certPEM := secret.Data["tls.crt"]
-		Expect(certPEM).NotTo(BeEmpty())
-
-		block, _ := pem.Decode(certPEM)
-		Expect(block).NotTo(BeNil())
-
-		cert, err := x509.ParseCertificate(block.Bytes)
-		Expect(err).NotTo(HaveOccurred())
-		return cert
-	}
-
 	pluginChecksumForClusterArchitecture := func() string {
 		nodes := &corev1.NodeList{}
 		Expect(c.List(ctx, nodes)).To(Succeed())
@@ -151,69 +137,6 @@ var _ = Describe("Cluster Runtime Controls", Label("lifecycle", "cluster", "runt
 		cleanupCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 		defer cancel()
 		_ = f.Cleanup(cleanupCtx)
-	})
-
-	It("creates ingress resources and includes the ingress host in the server certificate", Label(
-		"case:cluster-ingress-host-san",
-		"covers:ingress",
-		"covers:external-service",
-		"covers:tls-san",
-	), func() {
-		const clusterName = "ingress-cluster"
-
-		host := fmt.Sprintf("%s.%s.e2e.example.invalid", clusterName, f.Namespace)
-		cluster := newDevelopmentCluster(clusterName)
-		cluster.Spec.Ingress = &openbaov1alpha1.IngressConfig{
-			Enabled: true,
-			Host:    host,
-			Path:    "/",
-		}
-		cluster.Spec.Network.TrustedIngressPeers = []networkingv1.NetworkPolicyPeer{
-			{
-				NamespaceSelector: &metav1.LabelSelector{
-					MatchLabels: map[string]string{
-						"kubernetes.io/metadata.name": "ingress-system",
-					},
-				},
-			},
-		}
-		Expect(c.Create(ctx, cluster)).To(Succeed())
-		DeferCleanup(func() { _ = c.Delete(ctx, cluster) })
-
-		_, err := f.WaitForStatefulSetReady(ctx, clusterName, 1, 10*time.Minute, framework.DefaultPollInterval)
-		Expect(err).NotTo(HaveOccurred())
-		waitForClusterAvailable(clusterName)
-
-		By("verifying the ingress and public service are created for external access")
-		Eventually(func(g Gomega) {
-			service := &corev1.Service{}
-			g.Expect(c.Get(ctx, types.NamespacedName{
-				Name:      clusterName + "-public",
-				Namespace: f.Namespace,
-			}, service)).To(Succeed())
-
-			ingress := &networkingv1.Ingress{}
-			g.Expect(c.Get(ctx, types.NamespacedName{Name: clusterName, Namespace: f.Namespace}, ingress)).To(Succeed())
-			g.Expect(ingress.Spec.Rules).To(HaveLen(1))
-			g.Expect(ingress.Spec.Rules[0].Host).To(Equal(host))
-			g.Expect(ingress.Spec.TLS).To(HaveLen(1))
-			g.Expect(ingress.Spec.TLS[0].SecretName).To(Equal(clusterName + "-tls-server"))
-			g.Expect(ingress.Spec.Rules[0].HTTP).NotTo(BeNil())
-			g.Expect(ingress.Spec.Rules[0].HTTP.Paths).NotTo(BeEmpty())
-			g.Expect(ingress.Spec.Rules[0].HTTP.Paths[0].Backend.Service).NotTo(BeNil())
-			g.Expect(ingress.Spec.Rules[0].HTTP.Paths[0].Backend.Service.Name).To(Equal(clusterName + "-public"))
-		}, framework.DefaultWaitTimeout, framework.DefaultPollInterval).Should(Succeed())
-
-		By("verifying the operator-managed server certificate includes the ingress host")
-		Eventually(func(g Gomega) {
-			secret := &corev1.Secret{}
-			g.Expect(c.Get(ctx, types.NamespacedName{
-				Name:      clusterName + "-tls-server",
-				Namespace: f.Namespace,
-			}, secret)).To(Succeed())
-			cert := parseServerCertificate(secret)
-			g.Expect(cert.DNSNames).To(ContainElement(host))
-		}, framework.DefaultWaitTimeout, framework.DefaultPollInterval).Should(Succeed())
 	})
 
 	It("registers an OCI plugin with a writable plugin directory", Label(

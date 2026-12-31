@@ -176,8 +176,9 @@ func TestPolicyVerificationInterval(t *testing.T) {
 		logins++
 		return store, nil
 	}}
-	_, err := manager.Reconcile(t.Context(), logr.Discard(), cluster)
+	result, err := manager.Reconcile(t.Context(), logr.Discard(), cluster)
 	require.NoError(t, err)
+	require.Equal(t, policyVerificationInterval, result.RequeueAfter, "only this timer finds a policy changed in OpenBao")
 	verified := cluster.Status.Workload.PolicyReconciliation.LastVerified.DeepCopy()
 	store.reads, store.writes = nil, nil
 	for range 3 {

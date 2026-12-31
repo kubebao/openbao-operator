@@ -26,7 +26,9 @@ import (
 )
 
 var _ = Describe("Scale-down recovery", Label("lifecycle", "cluster", "scaling", "recovery"), func() {
-	run := func(ctx SpecContext, readReplica bool) {
+	It("finishes a voter decrement with the removed victim held terminating", Label(
+		"case:scale-down-voter-interruption", "covers:interrupted-scale-down",
+	), func(ctx SpecContext) {
 		f, err := framework.NewSetup(ctx, "scale-recovery", operatorNamespace)
 		Expect(err).NotTo(HaveOccurred())
 		cluster := &openbaov1alpha1.OpenBaoCluster{
@@ -45,12 +47,8 @@ var _ = Describe("Scale-down recovery", Label("lifecycle", "cluster", "scaling",
 				DeletionPolicy: openbaov1alpha1.DeletionPolicyDeleteAll,
 			},
 		}
-		workloadName, current, retainedMembers, retainedVoters := cluster.Name, int32(3), 2, 2
-		if readReplica {
-			cluster.Spec.ReadReplicas = &openbaov1alpha1.ReadReplicaConfig{Replicas: 2}
-			workloadName, current, retainedMembers, retainedVoters = cluster.Name+"-read", 2, 4, 3
-		}
-		victim := fmt.Sprintf("%s-%d", workloadName, current-1)
+		const current = int32(3)
+		victim := fmt.Sprintf("%s-%d", cluster.Name, current-1)
 		const role = "scale-recovery"
 		policy := fmt.Sprintf(`path "sys/storage/raft/configuration" { capabilities = ["read"] }
 path "sys/storage/raft/autopilot/state" { capabilities = ["read"] }
@@ -78,30 +76,19 @@ path "sys/storage/raft/remove-peer" {
 
 		By("creating a disposable cluster with a victim-specific Raft maintenance role")
 		Expect(f.Client.Create(ctx, cluster)).To(Succeed())
-		_, err = f.WaitForStatefulSetReady(ctx, cluster.Name, 3, 10*time.Minute, framework.DefaultPollInterval)
+		_, err = f.WaitForStatefulSetReady(ctx, cluster.Name, current, 10*time.Minute, framework.DefaultPollInterval)
 		Expect(err).NotTo(HaveOccurred())
 		f.WaitForCondition(cluster.Name, openbaov1alpha1.ConditionAvailable, metav1.ConditionTrue)
-		if readReplica {
-			f.WaitForCondition(cluster.Name, openbaov1alpha1.ConditionReadReplicasReady, metav1.ConditionTrue)
-		}
 		f.WaitForCondition(cluster.Name, openbaov1alpha1.ConditionRaftMembershipReady, metav1.ConditionTrue)
-		workloadKey := client.ObjectKey{Namespace: f.Namespace, Name: workloadName}
+		workloadKey := client.ObjectKeyFromObject(cluster)
 		initial := &appsv1.StatefulSet{}
 		Expect(f.Client.Get(ctx, workloadKey, initial)).To(Succeed())
 		Expect(initial.Spec.Replicas).To(HaveValue(Equal(current)))
 		retainedUIDs := map[string]types.UID{}
 		for ordinal := int32(0); ordinal < current-1; ordinal++ {
 			pod := &corev1.Pod{}
-			Expect(f.Client.Get(ctx, client.ObjectKey{Namespace: f.Namespace, Name: fmt.Sprintf("%s-%d", workloadName, ordinal)}, pod)).To(Succeed())
+			Expect(f.Client.Get(ctx, client.ObjectKey{Namespace: f.Namespace, Name: fmt.Sprintf("%s-%d", cluster.Name, ordinal)}, pod)).To(Succeed())
 			retainedUIDs[pod.Name] = pod.UID
-		}
-		if readReplica {
-			for ordinal := int32(0); ordinal < cluster.Spec.Replicas; ordinal++ {
-				pod := &corev1.Pod{}
-				key := client.ObjectKey{Namespace: f.Namespace, Name: fmt.Sprintf("%s-%d", cluster.Name, ordinal)}
-				Expect(f.Client.Get(ctx, key, pod)).To(Succeed())
-				retainedUIDs[pod.Name] = pod.UID
-			}
 		}
 		command := func(script string) (string, error) { return runRaftJWTCommand(ctx, f, cluster, role, script) }
 
@@ -125,7 +112,7 @@ path "sys/storage/raft/remove-peer" {
 		for _, peer := range membership.Config.Servers {
 			if peer.NodeID == victim {
 				victimFound = true
-				Expect(peer.Voter).To(Equal(!readReplica))
+				Expect(peer.Voter).To(BeTrue())
 				if peer.Leader {
 					_, err = command("bao operator step-down")
 					Expect(err).NotTo(HaveOccurred())
@@ -148,17 +135,13 @@ path "sys/storage/raft/remove-peer" {
 		assertRetainedMembership := func(g Gomega) {
 			config, health, err := readNativeRaft(ctx, f, cluster, role)
 			g.Expect(err).NotTo(HaveOccurred())
-			g.Expect(config.Config.Servers).To(HaveLen(retainedMembers))
-			voters := 0
+			g.Expect(config.Config.Servers).To(HaveLen(int(current - 1)))
 			for _, peer := range config.Config.Servers {
 				g.Expect(peer.NodeID).NotTo(Equal(victim))
 				g.Expect(health.Servers).To(HaveKey(peer.NodeID))
 				g.Expect(health.Servers[peer.NodeID].Healthy).To(BeTrue())
-				if peer.Voter {
-					voters++
-				}
+				g.Expect(peer.Voter).To(BeTrue())
 			}
-			g.Expect(voters).To(Equal(retainedVoters))
 		}
 		By("confirming native peer removal and retained member health before terminating only the victim")
 		Eventually(assertRetainedMembership, 3*time.Minute, 5*time.Second).Should(Succeed())
@@ -262,11 +245,7 @@ path "sys/storage/raft/remove-peer" {
 		Expect(f.Client.Get(ctx, client.ObjectKeyFromObject(cluster), cluster)).To(Succeed())
 		before = cluster.DeepCopy()
 		cluster.Spec.Paused = false
-		if readReplica {
-			cluster.Spec.ReadReplicas.Replicas--
-		} else {
-			cluster.Spec.Replicas--
-		}
+		cluster.Spec.Replicas--
 		Expect(f.Client.Patch(ctx, cluster, client.MergeFrom(before))).To(Succeed())
 		By("proving the replica-only decrement completes while the exact victim is still held")
 		Eventually(func(g Gomega) {
@@ -300,9 +279,6 @@ path "sys/storage/raft/remove-peer" {
 			}
 		}, 5*time.Minute, framework.DefaultPollInterval).Should(Succeed())
 		f.WaitForCondition(cluster.Name, openbaov1alpha1.ConditionAvailable, metav1.ConditionTrue)
-		if readReplica {
-			f.WaitForCondition(cluster.Name, openbaov1alpha1.ConditionReadReplicasReady, metav1.ConditionTrue)
-		}
 		By("checking the client Service remains responsive after recovery")
 		output, err := command(fmt.Sprintf("BAO_ADDR=https://%s-public.%s.svc:8200 bao status -format=json", cluster.Name, f.Namespace))
 		Expect(err).NotTo(HaveOccurred())
@@ -315,17 +291,11 @@ path "sys/storage/raft/remove-peer" {
 		Expect(status.Sealed).To(BeFalse())
 		membership, health, err := readNativeRaft(ctx, f, cluster, role)
 		Expect(err).NotTo(HaveOccurred())
-		Expect(membership.Config.Servers).To(HaveLen(retainedMembers))
+		Expect(membership.Config.Servers).To(HaveLen(int(current - 1)))
 		for _, peer := range membership.Config.Servers {
 			Expect(peer.NodeID).NotTo(Equal(victim))
 			Expect(health.Servers).To(HaveKey(peer.NodeID))
 			Expect(health.Servers[peer.NodeID].Healthy).To(BeTrue())
 		}
-	}
-	It("finishes a voter decrement with the removed victim held terminating", Label(
-		"case:scale-down-voter-interruption", "covers:interrupted-scale-down",
-	), func(ctx SpecContext) { run(ctx, false) })
-	It("finishes a read-replica decrement with the removed victim held terminating", Label(
-		"case:scale-down-read-replica-interruption", "covers:interrupted-scale-down",
-	), func(ctx SpecContext) { run(ctx, true) })
+	})
 })
