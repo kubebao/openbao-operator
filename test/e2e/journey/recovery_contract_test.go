@@ -68,6 +68,61 @@ func successfulRestore() restoreFixture {
 
 const otherValue = "other-value"
 
+func TestRestorePreparation(t *testing.T) {
+	f := successfulRestore()
+	held := f.request
+	held.Generation = 2
+	prepared := held.DeepCopy()
+	prepared.Status.Phase = "Running"
+	prepared.Status.Execution.Stage = "Prepared"
+	prepared.Status.Execution.JobUID = ""
+	prepared.Status.Execution.TerminalResult = ""
+	prepared.Status.Execution.TerminalObservedAt = nil
+	prepared.Status.SubmissionClaim = nil
+	prepared.Status.Conditions = []metav1.Condition{{Type: "RestoreConfigurationReady", Status: metav1.ConditionTrue, Reason: "Ready", ObservedGeneration: 2}}
+	for name, change := range map[string]func(*api.OpenBaoRestore){
+		"missing readiness":         func(r *api.OpenBaoRestore) { r.Status.Conditions = nil },
+		"stale readiness":           func(r *api.OpenBaoRestore) { r.Status.Conditions[0].ObservedGeneration-- },
+		"not ready":                 func(r *api.OpenBaoRestore) { r.Status.Conditions[0].Reason = "Pending" },
+		"other target":              func(r *api.OpenBaoRestore) { r.Status.Execution.TargetUID = "replaced" },
+		"already created":           func(r *api.OpenBaoRestore) { r.Status.Execution.Stage = api.RestoreExecutionStageCreated },
+		"premature claim":           func(r *api.OpenBaoRestore) { r.Status.SubmissionClaim = held.Status.SubmissionClaim },
+		"premature terminal result": func(r *api.OpenBaoRestore) { r.Status.Execution.TerminalResult = "Succeeded" },
+		"premature terminal time":   func(r *api.OpenBaoRestore) { r.Status.Execution.TerminalObservedAt = ptr.To(metav1.Now()) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := RestoreStart{Generation: 2, Target: f.artifact.ClusterUID}
+			current := prepared.DeepCopy()
+			change(current)
+			require.Error(t, s.Observe(current))
+		})
+	}
+	s := RestoreStart{Generation: 2, Target: f.artifact.ClusterUID}
+	require.NoError(t, s.Observe(prepared))
+	require.True(t, s.Prepared())
+	running := prepared.DeepCopy()
+	running.Status.Execution.Stage = "Created"
+	running.Status.SubmissionClaim = held.Status.SubmissionClaim.DeepCopy()
+	t.Run("claim before Job UID", func(t *testing.T) {
+		observer := s
+		require.ErrorContains(t, observer.Observe(running), "first restore claim")
+	})
+	running.Status.Execution.JobUID = held.Status.Execution.JobUID
+	t.Run("claim first seen at Unknown", func(t *testing.T) {
+		observer := s
+		noClaim := running.DeepCopy()
+		noClaim.Status.SubmissionClaim = nil
+		require.NoError(t, observer.Observe(noClaim))
+		require.ErrorContains(t, observer.Observe(held), "first restore claim")
+	})
+	require.NoError(t, s.Observe(running))
+	require.NoError(t, s.Observe(held))
+	running.Status.SubmissionClaim.PodUID = "replaced"
+	require.Error(t, s.Observe(running))
+	held.Status.Execution.JobUID = ""
+	require.Error(t, s.Observe(held))
+}
+
 func TestRestoreExecutor(t *testing.T) {
 	const priorUID = "prior-uid"
 	const malformedValue = "malformed"
@@ -366,12 +421,13 @@ func TestRestoreHoldContinuity(t *testing.T) {
 		})
 	}
 	for name, change := range map[string]func(*api.OpenBaoCluster){
-		"lost target":       func(c *api.OpenBaoCluster) { c.UID += ".new" },
-		"no hold":           func(c *api.OpenBaoCluster) { c.Annotations = nil },
-		"no lock":           func(c *api.OpenBaoCluster) { c.Status.OperationLock = nil },
-		"another request":   func(c *api.OpenBaoCluster) { c.Status.OperationLock.RequestUID = "" },
-		"another holder":    func(c *api.OpenBaoCluster) { c.Status.OperationLock.Holder = "some-other-controller" },
-		"another operation": func(c *api.OpenBaoCluster) { c.Status.OperationLock.Operation = "Backup" },
+		"lost target":         func(c *api.OpenBaoCluster) { c.UID += ".new" },
+		"target spec changed": func(c *api.OpenBaoCluster) { c.Generation++ },
+		"no hold":             func(c *api.OpenBaoCluster) { c.Annotations = nil },
+		"no lock":             func(c *api.OpenBaoCluster) { c.Status.OperationLock = nil },
+		"another request":     func(c *api.OpenBaoCluster) { c.Status.OperationLock.RequestUID = "" },
+		"another holder":      func(c *api.OpenBaoCluster) { c.Status.OperationLock.Holder = "some-other-controller" },
+		"another operation":   func(c *api.OpenBaoCluster) { c.Status.OperationLock.Operation = "Backup" },
 		"lock reacquired": func(c *api.OpenBaoCluster) {
 			c.Status.OperationLock.AcquiredAt = ptr.To(metav1.NewTime(time.Unix(1, 0)))
 		},

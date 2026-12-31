@@ -1267,6 +1267,7 @@ var _ = Describe("DR: Storage Providers Backup & Restore", Label("dr", "backup",
 
 			_, _ = fmt.Fprintf(GinkgoWriter, "Creating OpenBaoRestore CR: %s\n", restore.Name)
 			recovery := submitObservedRestore(ctx, admin, step, drCluster, restore)
+			recovery.awaitRunning(ctx)
 			recovery.awaitHold(ctx)
 			recovery.resume(ctx)
 		})
@@ -1345,18 +1346,21 @@ func acknowledgeHealthyRestore(ctx context.Context, c client.Client, request *op
 
 func verifyReleaseAndDelete(ctx context.Context, c client.Client, request *openbaov1alpha1.OpenBaoRestore) {
 	GinkgoHelper()
-	metricsOutput, metricErr := framework.WaitForControllerMetricSubstrings(operatorNamespace, time.Minute,
-		fmt.Sprintf(`openbao_restore_state{name="%s",namespace="%s"} 6`, request.Spec.Cluster, request.Namespace))
-	Expect(metricErr).NotTo(HaveOccurred(), "Last metrics output:\n%s", metricsOutput)
-
-	// A new decision cannot silently overwrite an already released recovery.
-	conflicting := request.DeepCopy()
-	conflicting.Annotations[constants.AnnotationRestoreAcknowledge] = string(request.UID) + "/Abandon"
-	Expect(c.Patch(ctx, conflicting, client.MergeFrom(request), client.DryRunAll)).To(MatchError(ContainSubstring("Recovery has already been released")))
-
 	// Keep the request for the rest of the spec. Delete it before tenant
 	// teardown removes the controller's permission to finish its finalizer.
 	DeferCleanup(func() {
 		Expect(deleteMinimalFixtureObject(ctx, c, request)).To(Succeed())
 	})
+
+	metricsOutput, metricErr := framework.WaitForControllerMetricSubstrings(operatorNamespace, time.Minute,
+		fmt.Sprintf(`openbao_restore_state{name="%s",namespace="%s"} 6`, request.Spec.Cluster, request.Namespace))
+	Expect(metricErr).NotTo(HaveOccurred(), "Last metrics output:\n%s", metricsOutput)
+
+	// A new decision cannot silently overwrite an already released recovery.
+	released := &openbaov1alpha1.OpenBaoRestore{}
+	Expect(c.Get(ctx, client.ObjectKeyFromObject(request), released)).To(Succeed())
+	Expect(released.UID).To(Equal(request.UID))
+	Expect(released.Status.AdministratorDisposition).To(Equal(openbaov1alpha1.RestoreAdministratorResume))
+	conflicting := restoreDecision(released, "Abandon")
+	Expect(c.Patch(ctx, conflicting, client.MergeFromWithOptions(released, client.MergeFromWithOptimisticLock{}), client.DryRunAll)).To(MatchError(ContainSubstring("Recovery has already been released")))
 }

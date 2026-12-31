@@ -5,22 +5,27 @@ package e2e
 import (
 	"context"
 	"fmt"
-
-	. "github.com/onsi/ginkgo/v2"
-	. "github.com/onsi/gomega"
-	apps "k8s.io/api/apps/v1"
-	batch "k8s.io/api/batch/v1"
-	core "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/types"
-	k8swait "k8s.io/apimachinery/pkg/util/wait"
-	"k8s.io/apimachinery/pkg/watch"
-	"sigs.k8s.io/controller-runtime/pkg/client"
+	"maps"
+	"testing"
 
 	api "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	"github.com/kubebao/openbao-operator/test/e2e/framework"
 	"github.com/kubebao/openbao-operator/test/e2e/journey"
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+	"github.com/stretchr/testify/require"
+	apps "k8s.io/api/apps/v1"
+	batch "k8s.io/api/batch/v1"
+	core "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
+	k8swait "k8s.io/apimachinery/pkg/util/wait"
+	"k8s.io/apimachinery/pkg/watch"
+	"k8s.io/utils/ptr"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
 
 // This observation belongs to an existing target. Disposable targets have
@@ -28,10 +33,10 @@ import (
 type observedRestore struct {
 	c        client.WithWatch
 	step     *journey.BackupStep
+	start    journey.RestoreStart
 	source   *api.OpenBaoCluster
 	request  *api.OpenBaoRestore
 	uid      types.UID
-	sets     []apps.StatefulSet
 	before   []core.Pod
 	pods     *journey.RestartPods
 	recovery *journey.Recovery
@@ -41,17 +46,26 @@ type observedRestore struct {
 
 func submitObservedRestore(ctx context.Context, c client.WithWatch, step *journey.BackupStep, source *api.OpenBaoCluster, request *api.OpenBaoRestore) *observedRestore {
 	GinkgoHelper()
-	var sets apps.StatefulSetList
-	var pods core.PodList
-	Expect(c.List(ctx, &sets, client.InNamespace(source.Namespace))).To(Succeed())
-	Expect(c.List(ctx, &pods, client.InNamespace(source.Namespace))).To(Succeed())
-	live := readBackupSource(ctx, c, source, step.Source())
-	population, err := journey.CaptureRestartPods(live, sets.Items, pods.Items)
+	r := &observedRestore{c: c, step: step, source: source, request: request}
+	live, pods, err := r.originalPods(ctx)
 	Expect(err).NotTo(HaveOccurred())
+	Expect(idleBackupSource(live)).To(Succeed())
 	Expect(step.Submit(live, request)).To(Succeed())
 	Expect(c.Create(ctx, request)).To(Succeed())
 	Expect(request.UID).NotTo(BeEmpty())
-	return &observedRestore{c: c, step: step, source: live, request: request, uid: request.UID, sets: sets.Items, before: pods.Items, pods: population}
+	r.uid, r.source, r.before = request.UID, live, pods.Items
+	r.start = journey.RestoreStart{Target: live.UID, Generation: request.Generation}
+	r.requests, err = watchObject(ctx, c, request, &api.OpenBaoRestoreList{})
+	Expect(err).NotTo(HaveOccurred())
+	DeferCleanup(r.requests.stopWatching)
+	return r
+}
+
+func (r *observedRestore) awaitRunning(ctx context.Context) {
+	GinkgoHelper()
+	wait, cancel := context.WithTimeout(ctx, framework.DefaultLongWaitTimeout)
+	defer cancel()
+	Expect(r.requests.until(wait, r.start.Prepared, r.start.Observe)).To(Succeed())
 }
 
 func (r *observedRestore) awaitHold(ctx context.Context) {
@@ -59,6 +73,8 @@ func (r *observedRestore) awaitHold(ctx context.Context) {
 	request := r.request
 	Expect(request.UID).To(Equal(r.uid))
 	waitForHeldRestore(ctx, r.c, request)
+	Expect(r.requests.through(ctx, request, r.start.Observe)).To(Succeed())
+	Expect(r.start.Prepared()).To(BeTrue())
 	claim := request.Status.SubmissionClaim
 	var target *core.Pod
 	for i := range r.before {
@@ -68,28 +84,43 @@ func (r *observedRestore) awaitHold(ctx context.Context) {
 	}
 	job := &batch.Job{}
 	Expect(r.c.Get(ctx, client.ObjectKey{Namespace: request.Namespace, Name: request.Status.Execution.JobName}, job)).To(Succeed())
-	pods := r.originalPods(ctx)
-	c := &api.OpenBaoCluster{}
-	Expect(r.c.Get(ctx, client.ObjectKeyFromObject(r.source), c)).To(Succeed())
-	var err error
+	c, pods, err := r.originalPods(ctx)
+	Expect(err).NotTo(HaveOccurred())
 	r.recovery, err = r.step.Hold(request, c, job, pods.Items, r.pods, target)
 	Expect(err).NotTo(HaveOccurred())
-	r.requests, err = watchObject(ctx, r.c, request, &api.OpenBaoRestoreList{})
-	Expect(err).NotTo(HaveOccurred())
-	DeferCleanup(r.requests.stopWatching)
 	r.clusters, err = watchObject(ctx, r.c, c, &api.OpenBaoClusterList{})
 	Expect(err).NotTo(HaveOccurred())
 	DeferCleanup(r.clusters.stopWatching)
 }
 
-func (r *observedRestore) originalPods(ctx context.Context) *core.PodList {
-	GinkgoHelper()
+// Capture the original set before Create. Recheck the desired counts, live
+// StatefulSet owners and Pod UIDs while held and before authorizing Resume.
+func (r *observedRestore) originalPods(ctx context.Context) (*api.OpenBaoCluster, *core.PodList, error) {
+	var sets apps.StatefulSetList
 	var pods core.PodList
-	Expect(r.c.List(ctx, &pods, client.InNamespace(r.source.Namespace))).To(Succeed())
-	current, err := journey.CaptureRestartPods(r.source, r.sets, pods.Items)
-	Expect(err).NotTo(HaveOccurred(), "could not witness all original Pods before deletion")
-	Expect(current.Original).To(Equal(r.pods.Original))
-	return &pods
+	if err := r.c.List(ctx, &sets, client.InNamespace(r.source.Namespace)); err != nil {
+		return nil, nil, err
+	}
+	if err := r.c.List(ctx, &pods, client.InNamespace(r.source.Namespace)); err != nil {
+		return nil, nil, err
+	}
+	live := &api.OpenBaoCluster{}
+	if err := r.c.Get(ctx, client.ObjectKeyFromObject(r.source), live); err != nil {
+		return nil, nil, err
+	}
+	if live.UID != r.source.UID || live.DeletionTimestamp != nil {
+		return nil, nil, fmt.Errorf("lost restore target %s", r.source.Name)
+	}
+	current, err := journey.CaptureRestartPods(live, sets.Items, pods.Items)
+	if err != nil {
+		return nil, nil, err
+	}
+	if r.pods == nil {
+		r.pods = current
+	} else if live.Generation != r.source.Generation || !maps.Equal(current.Original, r.pods.Original) {
+		return nil, nil, fmt.Errorf("restore target generation or original Pods changed")
+	}
+	return live, &pods, nil
 }
 
 func (r *observedRestore) readRequest(ctx context.Context) error {
@@ -127,20 +158,17 @@ func (r *observedRestore) checkHold(ctx context.Context) error {
 // package checks those dependencies at each write in its recovery tests.
 func (r *observedRestore) resume(ctx context.Context) {
 	GinkgoHelper()
-	pods := r.originalPods(ctx)
+	_, pods, err := r.originalPods(ctx)
+	Expect(err).NotTo(HaveOccurred())
 	Expect(pods.ResourceVersion).NotTo(BeEmpty())
 	stream, err := r.c.Watch(ctx, &core.PodList{}, client.InNamespace(r.source.Namespace),
 		&client.ListOptions{Raw: &metav1.ListOptions{ResourceVersion: pods.ResourceVersion}})
 	Expect(err).NotTo(HaveOccurred())
 	defer stream.Stop()
 	Expect(r.checkHold(ctx)).To(Succeed())
-	before := r.request.DeepCopy()
-	if r.request.Annotations == nil {
-		r.request.Annotations = make(map[string]string)
-	}
-	r.request.Annotations[constants.AnnotationRestoreAcknowledge] = string(r.uid) + "/Resume"
+	resume := restoreDecision(r.request, "Resume")
 	Expect(r.step.Permit(journey.ResumeRestore, string(r.source.UID))).To(Succeed())
-	Expect(r.c.Patch(ctx, r.request, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}))).To(Succeed())
+	Expect(r.c.Patch(ctx, resume, client.MergeFromWithOptions(r.request, client.MergeFromWithOptimisticLock{}))).To(Succeed())
 	r.recovery.ResumeSent()
 
 	wait, cancel := context.WithTimeout(ctx, framework.DefaultLongWaitTimeout)
@@ -182,4 +210,69 @@ func awaitManagedReplacements(ctx context.Context, stream watch.Interface, pods 
 		}
 	}
 	return nil
+}
+
+func TestE2EFixtureResumeAuthority(t *testing.T) {
+	scheme := runtime.NewScheme()
+	require.NoError(t, api.AddToScheme(scheme))
+	require.NoError(t, apps.AddToScheme(scheme))
+	require.NoError(t, core.AddToScheme(scheme))
+	for name, change := range map[string]func(*api.OpenBaoCluster, *apps.StatefulSet){
+		"metadata only": nil,
+		"deleting pool with unchanged Pods": func(_ *api.OpenBaoCluster, s *apps.StatefulSet) {
+			s.Finalizers = []string{"example.org/hold"}
+			s.DeletionTimestamp = ptr.To(metav1.Now())
+		},
+		"replacement pool": func(_ *api.OpenBaoCluster, s *apps.StatefulSet) { s.UID = "replacement-set" },
+		"changed desired readers": func(c *api.OpenBaoCluster, _ *apps.StatefulSet) {
+			c.Spec.ReadReplicas = &api.ReadReplicaConfig{Replicas: 1}
+		},
+		"changed generation": func(c *api.OpenBaoCluster, _ *apps.StatefulSet) { c.Generation++ },
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := &api.OpenBaoCluster{ObjectMeta: metav1.ObjectMeta{Name: "target", Namespace: "tenant", UID: "target-uid"}}
+			c.Spec.Replicas = 1
+			set := &apps.StatefulSet{ObjectMeta: metav1.ObjectMeta{Name: c.Name, Namespace: c.Namespace, UID: "pool-uid",
+				OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(c, api.GroupVersion.WithKind("OpenBaoCluster"))}}}
+			set.Spec.Replicas = ptr.To(int32(1))
+			pod := &core.Pod{ObjectMeta: metav1.ObjectMeta{Name: "target-0", Namespace: c.Namespace, UID: "voter-uid",
+				OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(set, apps.SchemeGroupVersion.WithKind("StatefulSet"))}}}
+			objects := func() client.WithWatch {
+				return fake.NewClientBuilder().WithScheme(scheme).WithObjects(c, set, pod).Build()
+			}
+			r := &observedRestore{c: objects(), source: c.DeepCopy()}
+			_, _, err := r.originalPods(t.Context())
+			require.NoError(t, err)
+			c.Annotations = map[string]string{"note": "observed"}
+			if change != nil {
+				change(c, set)
+			}
+			r.c = objects()
+			current, _, err := r.originalPods(t.Context())
+			require.Equal(t, change == nil, err == nil, "%v", err)
+			if change == nil {
+				require.Equal(t, "observed", current.Annotations["note"])
+			}
+		})
+	}
+}
+
+func restoreDecision(request *api.OpenBaoRestore, action api.RestoreAdministratorDisposition) *api.OpenBaoRestore {
+	next := request.DeepCopy()
+	if next.Annotations == nil {
+		next.Annotations = make(map[string]string)
+	}
+	next.Annotations[constants.AnnotationRestoreAcknowledge] = string(request.UID) + "/" + string(action)
+	return next
+}
+
+func TestE2EFixtureRestoreDecision(t *testing.T) {
+	request := &api.OpenBaoRestore{ObjectMeta: metav1.ObjectMeta{UID: "restore-owner", ResourceVersion: "18"}}
+	for _, action := range []api.RestoreAdministratorDisposition{"Resume", "Abandon"} {
+		changed := restoreDecision(request, action)
+		require.Nil(t, request.Annotations)
+		body, err := client.MergeFromWithOptions(request, client.MergeFromWithOptimisticLock{}).Data(changed)
+		require.NoError(t, err)
+		require.JSONEq(t, fmt.Sprintf(`{"metadata":{"resourceVersion":"18","annotations":{"openbao.org/restore-acknowledge":"restore-owner/%s"}}}`, action), string(body))
+	}
 }

@@ -33,6 +33,60 @@ func (s *BackupStep) Submit(c *api.OpenBaoCluster, request *api.OpenBaoRestore) 
 	return s.Permit(SubmitRestore, string(c.UID))
 }
 
+// RestoreStart consumes the request watch from Create until the hold.
+// Ready on a later read cannot establish readiness at preparation.
+type RestoreStart struct {
+	Target     types.UID
+	Generation int64
+	job        string
+	uid        types.UID
+	claim      *api.RestoreSubmissionClaim
+}
+
+func (s *RestoreStart) Prepared() bool { return s.job != "" }
+
+func checkPreparation(status api.OpenBaoRestoreStatus, generation int64) error {
+	e := status.Execution
+	c := meta.FindStatusCondition(status.Conditions, "RestoreConfigurationReady")
+	if status.Phase != api.RestorePhaseRunning || e == nil || e.Stage != api.RestoreExecutionStagePrepared || e.JobName == "" ||
+		c == nil || c.ObservedGeneration != generation || c.Status != metav1.ConditionTrue || c.Reason != "Ready" {
+		return fmt.Errorf("expected current configuration readiness at restore preparation")
+	}
+	return nil
+}
+
+func (s *RestoreStart) Observe(r *api.OpenBaoRestore) error {
+	status := r.Status
+	e := status.Execution
+	if r.Generation != s.Generation || status.Phase == "Failed" || status.AdministratorDisposition != "" || status.Restart != nil {
+		return fmt.Errorf("unexpected restore generation, failure or release before acknowledgement")
+	}
+	if !s.Prepared() {
+		if e == nil && status.Phase != api.RestorePhaseRunning && status.Phase != "Unknown" && status.SubmissionClaim == nil {
+			return nil
+		}
+		if err := checkPreparation(status, s.Generation); err != nil {
+			return err
+		}
+		s.job = e.JobName
+	}
+	if e == nil || e.TargetUID != s.Target || e.OperationID != string(r.UID) || e.JobName != s.job || (s.uid != "" && s.uid != e.JobUID) ||
+		(s.claim != nil && !equality.Semantic.DeepEqual(s.claim, status.SubmissionClaim)) {
+		return fmt.Errorf("restore target, Job or claim changed before recovery")
+	}
+	if e.Stage == "Prepared" && (e.TerminalResult != "" || e.TerminalObservedAt != nil || e.JobUID != "") {
+		return fmt.Errorf("restore already has a Job or terminal result at preparation")
+	}
+	if s.claim == nil && status.SubmissionClaim != nil {
+		if status.Phase != api.RestorePhaseRunning || e.Stage != api.RestoreExecutionStageCreated || e.JobUID == "" {
+			return fmt.Errorf("first restore claim lacks a running, created Job")
+		}
+		s.claim = status.SubmissionClaim.DeepCopy()
+	}
+	s.uid = e.JobUID
+	return nil
+}
+
 // CheckRestoreExecutor binds the held restore to the uploaded bytes and the
 // original target process. Pass the namespace Pod list and the pre-restore
 // target Pod. A successful executor does not prove snapshot application.
@@ -154,6 +208,7 @@ type Recovery struct {
 	held                       *api.OpenBaoRestore
 	original                   map[string]api.RestoreRestartPod
 	acquired                   *metav1.Time
+	generation                 int64
 	acknowledged, intent       bool
 	complete                   *metav1.Time
 	resumed, cleared, unlocked bool
@@ -177,7 +232,7 @@ func (s *BackupStep) Hold(request *api.OpenBaoRestore, c *api.OpenBaoCluster, jo
 	if c.Status.OperationLock == nil || c.Status.OperationLock.AcquiredAt.IsZero() {
 		return nil, fmt.Errorf("missing restore reservation")
 	}
-	r := &Recovery{held: request.DeepCopy(), population: population, original: maps.Clone(population.Original), acquired: c.Status.OperationLock.AcquiredAt.DeepCopy()}
+	r := &Recovery{held: request.DeepCopy(), generation: c.Generation, population: population, original: maps.Clone(population.Original), acquired: c.Status.OperationLock.AcquiredAt.DeepCopy()}
 	if err := r.ObserveRequest(request); err != nil {
 		return nil, err
 	}
@@ -191,7 +246,7 @@ func (s *BackupStep) Hold(request *api.OpenBaoRestore, c *api.OpenBaoCluster, jo
 // ObserveCluster accepts the operator's two-step release. It removes the
 // hold in a metadata write. A subsequent status write releases the lock.
 func (r *Recovery) ObserveCluster(c *api.OpenBaoCluster) error {
-	if c.UID != r.held.Status.Execution.TargetUID || c.DeletionTimestamp != nil || c.Name != r.held.Spec.Cluster || c.Namespace != r.held.Namespace {
+	if c.Generation != r.generation || c.UID != r.held.Status.Execution.TargetUID || c.DeletionTimestamp != nil || c.Name != r.held.Spec.Cluster || c.Namespace != r.held.Namespace {
 		return fmt.Errorf("lost restore target identity")
 	}
 	hold := c.Annotations["openbao.org/restore-hold"]
