@@ -12,7 +12,6 @@ import (
 	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -118,38 +117,25 @@ func listControllerPods(ctx context.Context, c client.Client, namespace string) 
 	return ready, nil
 }
 
-func waitForReadyControllerPods(
-	ctx context.Context,
-	c client.Client,
-	namespace string,
-	count int,
-	timeout time.Duration,
-) ([]corev1.Pod, error) {
-	deadline := time.Now().Add(timeout)
-	for time.Now().Before(deadline) {
+func waitForReadyControllerPods(ctx context.Context, c client.Client, namespace string, count int) error {
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+	return waitForController(ctx, func() error {
 		pods, err := listControllerPods(ctx, c, namespace)
 		if err != nil {
-			return nil, err
+			return err
 		}
-
-		ready := make([]corev1.Pod, 0, len(pods))
+		ready := 0
 		for i := range pods {
 			if isPodReady(&pods[i]) {
-				ready = append(ready, pods[i])
+				ready++
 			}
 		}
-		if len(ready) == count {
-			return ready, nil
+		if ready != count {
+			return fmt.Errorf("%w: %d Ready controller Pods, want %d", errControllerPending, ready, count)
 		}
-
-		select {
-		case <-ctx.Done():
-			return nil, fmt.Errorf("context canceled while waiting for %d ready controller pods: %w", count, ctx.Err())
-		case <-time.After(framework.DefaultPollInterval):
-		}
-	}
-
-	return nil, fmt.Errorf("timed out waiting for %d ready controller pods", count)
+		return nil
+	})
 }
 
 func getControllerLeaderLease(ctx context.Context, c client.Reader, namespace string) (*coordinationv1.Lease, error) {
@@ -161,21 +147,18 @@ func getControllerLeaderLease(ctx context.Context, c client.Reader, namespace st
 	return lease, nil
 }
 
-func controllerLeaderHolderIdentity(ctx context.Context, c client.Client, namespace string) (string, error) {
-	lease, err := getControllerLeaderLease(ctx, c, namespace)
+// A terminating Pod can lose its selector labels before it disappears.
+func controllerPodGone(ctx context.Context, c client.Reader, namespace, name string, uid types.UID) error {
+	pod := &corev1.Pod{}
+	err := c.Get(ctx, client.ObjectKey{Namespace: namespace, Name: name}, pod)
+	if apierrors.IsNotFound(err) {
+		return nil
+	}
 	if err != nil {
-		return "", err
+		return fmt.Errorf("check original controller Pod %s (%s): %w", name, uid, err)
 	}
-	if lease.Spec.HolderIdentity == nil {
-		return "", fmt.Errorf("controller leader lease %s/%s has no holder identity", namespace, controllerLeaderLease)
-	}
-	return *lease.Spec.HolderIdentity, nil
-}
-
-func deleteControllerPod(ctx context.Context, c client.Client, namespace, name string) error {
-	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace}}
-	if err := c.Delete(ctx, pod); err != nil && !apierrors.IsNotFound(err) {
-		return fmt.Errorf("delete controller pod %s/%s: %w", namespace, name, err)
+	if pod.UID == uid || pod.UID == "" {
+		return fmt.Errorf("%w: original controller Pod %s (%s) has not disappeared", errControllerPending, name, uid)
 	}
 	return nil
 }

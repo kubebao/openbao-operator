@@ -39,6 +39,24 @@ type controllerObservation struct {
 	LeaderElection bool
 	LeaseUID       types.UID
 	HolderIdentity string
+	LeaseRenewed   time.Time
+	LeaseDuration  time.Duration
+}
+
+// controller-runtime uses <hostname>_<uuid>. Pod name prefixes can overlap.
+func (o controllerObservation) leaderPodName() string {
+	name, suffix, _ := strings.Cut(o.HolderIdentity, "_")
+	if suffix == "" {
+		return ""
+	}
+	return name
+}
+
+// A normal renewal changes the Lease timestamp without changing the actors.
+func (o controllerObservation) sameActors(other controllerObservation) bool {
+	return o.DeploymentUID == other.DeploymentUID && o.Generation == other.Generation &&
+		o.LeaseUID == other.LeaseUID && o.HolderIdentity == other.HolderIdentity &&
+		o.LeaderElection == other.LeaderElection && maps.Equal(o.Pods, other.Pods)
 }
 
 // RestartMarker records the attempt even if the patch response is lost.
@@ -127,9 +145,7 @@ func (result *controllerTurnover) patchControllerRestart(
 		return nil, fmt.Errorf("recheck controller before patch: %w", err)
 	}
 	before := result.Before
-	if current.DeploymentUID != before.DeploymentUID || current.Generation != before.Generation ||
-		current.LeaseUID != before.LeaseUID || current.HolderIdentity != before.HolderIdentity ||
-		current.LeaderElection != before.LeaderElection || !maps.Equal(current.Pods, before.Pods) {
+	if !current.sameActors(before) {
 		return nil, fmt.Errorf("controller identity changed before patch: before=%+v current=%+v", before, current)
 	}
 	if deploy.Status.UpdatedReplicas != *deploy.Spec.Replicas {
@@ -193,9 +209,12 @@ func observeController(ctx context.Context, c client.Reader, deploy *appsv1.Depl
 	}
 	observed.LeaseUID = lease.UID
 	observed.HolderIdentity = ptr.Deref(lease.Spec.HolderIdentity, "")
-	// controller-runtime uses <hostname>_<uuid>. Pod name prefixes can overlap.
-	name, suffix, _ := strings.Cut(observed.HolderIdentity, "_")
-	if pod, found := pods[name]; election && (!found || pod.Terminating || suffix == "") {
+	if lease.Spec.RenewTime != nil {
+		observed.LeaseRenewed = lease.Spec.RenewTime.Time
+	}
+	observed.LeaseDuration = time.Duration(ptr.Deref(lease.Spec.LeaseDurationSeconds, 0)) * time.Second
+	name := observed.leaderPodName()
+	if pod, found := pods[name]; election && (name == "" || !found || pod.Terminating) {
 		return controllerObservation{}, fmt.Errorf("%w: Lease holder %q does not identify a Ready controller Pod",
 			errControllerPending, observed.HolderIdentity)
 	}
@@ -303,6 +322,114 @@ func observeControllerPods(
 	return result, nil
 }
 
+func observeControllerPair(ctx context.Context, c client.Reader, namespace string) (controllerObservation, error) {
+	var empty controllerObservation
+	deploy, err := getControllerDeployment(ctx, c, namespace)
+	if err != nil {
+		return empty, err
+	}
+	if ptr.Deref(deploy.Spec.Replicas, 0) != 2 {
+		return empty, fmt.Errorf("controller failover requires two replicas")
+	}
+	current, err := observeController(ctx, c, deploy)
+	if err != nil {
+		return empty, err
+	}
+	if !current.LeaderElection {
+		return empty, fmt.Errorf("controller failover requires leader election")
+	}
+	if len(current.Pods) != 2 || !controllerRolloutComplete(deploy.Status, 2) {
+		return empty, fmt.Errorf("%w: controller pair is still rolling out", errControllerPending)
+	}
+	leader := current.leaderPodName()
+	for name, pod := range current.Pods {
+		if name != leader && pod.UID == current.Pods[leader].UID {
+			return empty, fmt.Errorf("controller Pods %s and %s share UID %s", name, leader, pod.UID)
+		}
+	}
+	if age := time.Since(current.LeaseRenewed); age < 0 || age >= current.LeaseDuration {
+		return empty, fmt.Errorf("%w: controller Lease %s has no current renewal (age %s, duration %s)",
+			errControllerPending, current.LeaseUID, age, current.LeaseDuration)
+	}
+	return current, nil
+}
+
+// A Lease can still name a Ready Pod after its manager stopped renewing it.
+// Observe a renewal by the same process on the same pair of Pods.
+func waitForControllerPair(ctx context.Context, c client.Reader, namespace string) (controllerObservation, error) {
+	var last controllerObservation
+	err := waitForController(ctx, func() error {
+		current, err := observeControllerPair(ctx, c, namespace)
+		if err != nil {
+			last = controllerObservation{}
+			return err
+		}
+		renewed := current.sameActors(last) && current.LeaseRenewed.After(last.LeaseRenewed)
+		last = current
+		if !renewed {
+			return fmt.Errorf("%w: waiting for controller %q to renew Lease %s", errControllerPending,
+				current.HolderIdentity, current.LeaseUID)
+		}
+		return nil
+	})
+	return last, err
+}
+
+func deleteControllerLeader(
+	ctx context.Context, c client.Client, namespace string, before controllerObservation,
+) error {
+	current, err := observeControllerPair(ctx, c, namespace)
+	if err != nil {
+		return fmt.Errorf("recheck controller before leader deletion: %w", err)
+	}
+	if !current.sameActors(before) || current.LeaseRenewed.Before(before.LeaseRenewed) {
+		return fmt.Errorf("controller changed before leader deletion: before=%+v current=%+v", before, current)
+	}
+	name := before.leaderPodName()
+	uid := before.Pods[name].UID
+	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace}}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := c.Delete(ctx, pod, client.Preconditions{UID: &uid}); err != nil {
+		return fmt.Errorf("delete controller leader Pod %s (%s): %w", name, uid, err)
+	}
+	return nil
+}
+
+func waitForControllerFailover(
+	ctx context.Context, c client.Reader, namespace string, before controllerObservation,
+) error {
+	leader := before.leaderPodName()
+	uid := before.Pods[leader].UID
+	if err := waitForController(ctx, func() error {
+		return controllerPodGone(ctx, c, namespace, leader, uid)
+	}); err != nil {
+		return err
+	}
+	after, err := waitForControllerPair(ctx, c, namespace)
+	if err != nil {
+		return err
+	}
+	if after.DeploymentUID != before.DeploymentUID || after.Generation != before.Generation ||
+		after.LeaseUID != before.LeaseUID || after.leaderPodName() == leader {
+		return fmt.Errorf("expected a different leader on the original Deployment and Lease: before=%+v after=%+v",
+			before, after)
+	}
+	// A single leader deletion must leave the other replica in place.
+	for name, pod := range before.Pods {
+		if name != leader && after.Pods[name] != pod {
+			return fmt.Errorf("controller follower %s (%s) changed during failover", name, pod.UID)
+		}
+	}
+	for name, pod := range after.Pods {
+		if pod.UID == uid {
+			return fmt.Errorf("controller Pod %s still has leader UID %s", name, uid)
+		}
+	}
+	return nil
+}
+
 func observeControllerReplacement(
 	ctx context.Context, c client.Reader, patched *appsv1.Deployment, before controllerObservation,
 ) (controllerObservation, error) {
@@ -316,17 +443,8 @@ func observeControllerReplacement(
 		return empty, fmt.Errorf("controller restart superseded by Deployment %s generation %d", current.UID, current.Generation)
 	}
 	for _, name := range slices.Sorted(maps.Keys(before.Pods)) {
-		old := before.Pods[name]
-		pod := &corev1.Pod{}
-		err := c.Get(ctx, client.ObjectKey{Namespace: patched.Namespace, Name: name}, pod)
-		if apierrors.IsNotFound(err) {
-			continue
-		}
-		if err != nil {
-			return empty, fmt.Errorf("check original controller Pod %s (%s): %w", name, old.UID, err)
-		}
-		if pod.UID == old.UID || pod.UID == "" {
-			return empty, fmt.Errorf("%w: original controller Pod %s (%s) has not disappeared", errControllerPending, name, old.UID)
+		if err := controllerPodGone(ctx, c, patched.Namespace, name, before.Pods[name].UID); err != nil {
+			return empty, err
 		}
 	}
 	after, err := observeController(ctx, c, current)

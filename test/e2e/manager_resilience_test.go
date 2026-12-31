@@ -71,14 +71,7 @@ var _ = Describe("Manager Resilience", Label("manager", "cluster"), Serial, Orde
 
 	AfterEach(func() {
 		Expect(scaleControllerDeployment(ctx, c, operatorNamespace, originalControllerReplicas)).To(Succeed())
-		_, err := waitForReadyControllerPods(
-			ctx,
-			c,
-			operatorNamespace,
-			int(originalControllerReplicas),
-			2*time.Minute,
-		)
-		Expect(err).NotTo(HaveOccurred())
+		Expect(waitForReadyControllerPods(ctx, c, operatorNamespace, int(originalControllerReplicas))).To(Succeed())
 	})
 
 	AfterAll(func() {
@@ -234,54 +227,20 @@ var _ = Describe("Manager Resilience", Label("manager", "cluster"), Serial, Orde
 
 		By("scaling the controller deployment to two replicas")
 		Expect(scaleControllerDeployment(ctx, c, operatorNamespace, 2)).To(Succeed())
-		controllerPods, err := waitForReadyControllerPods(
-			ctx,
-			c,
-			operatorNamespace,
-			2,
-			2*time.Minute,
-		)
-		Expect(err).NotTo(HaveOccurred())
 
 		By("capturing the current controller lease holder")
-		holderBefore, err := controllerLeaderHolderIdentity(ctx, c, operatorNamespace)
+		captureCtx, cancelCapture := context.WithTimeout(ctx, 2*time.Minute)
+		defer cancelCapture()
+		before, err := waitForControllerPair(captureCtx, c, operatorNamespace)
 		Expect(err).NotTo(HaveOccurred())
-		var leaderPodName string
-		for i := range controllerPods {
-			if strings.Contains(holderBefore, controllerPods[i].Name) {
-				leaderPodName = controllerPods[i].Name
-				break
-			}
-		}
-		Expect(leaderPodName).NotTo(BeEmpty(), "lease holder should match one of the ready controller pods")
 
 		By("deleting the current leader pod to force failover")
-		Expect(deleteControllerPod(ctx, c, operatorNamespace, leaderPodName)).To(Succeed())
+		Expect(deleteControllerLeader(captureCtx, c, operatorNamespace, before)).To(Succeed())
 
 		By("waiting for a different controller pod to acquire leadership")
-		Eventually(func(g Gomega) {
-			holderAfter, err := controllerLeaderHolderIdentity(ctx, c, operatorNamespace)
-			g.Expect(err).NotTo(HaveOccurred())
-			g.Expect(holderAfter).NotTo(Equal(holderBefore))
-			g.Expect(holderAfter).NotTo(ContainSubstring(leaderPodName))
-
-			currentPods, err := waitForReadyControllerPods(
-				ctx,
-				c,
-				operatorNamespace,
-				2,
-				30*time.Second,
-			)
-			g.Expect(err).NotTo(HaveOccurred())
-			matchesReadyPod := false
-			for i := range currentPods {
-				if strings.Contains(holderAfter, currentPods[i].Name) {
-					matchesReadyPod = true
-					break
-				}
-			}
-			g.Expect(matchesReadyPod).To(BeTrue(), "new lease holder should correspond to a ready controller pod")
-		}, 3*time.Minute, framework.DefaultPollInterval).Should(Succeed())
+		failoverCtx, cancelFailover := context.WithTimeout(ctx, 3*time.Minute)
+		defer cancelFailover()
+		Expect(waitForControllerFailover(failoverCtx, c, operatorNamespace, before)).To(Succeed())
 
 		By("updating the cluster after failover and verifying reconciliation still works")
 		Eventually(func(g Gomega) {
@@ -350,14 +309,7 @@ var _ = Describe("Manager Resilience", Label("manager", "cluster"), Serial, Orde
 
 		By("scaling the controller deployment back to one replica")
 		Expect(scaleControllerDeployment(ctx, c, operatorNamespace, 1)).To(Succeed())
-		_, err = waitForReadyControllerPods(
-			ctx,
-			c,
-			operatorNamespace,
-			1,
-			2*time.Minute,
-		)
-		Expect(err).NotTo(HaveOccurred())
+		Expect(waitForReadyControllerPods(ctx, c, operatorNamespace, 1)).To(Succeed())
 
 		By("verifying the existing cluster is adopted and reconciled to the new desired state")
 		current, err := f.WaitForStatefulSetReady(ctx, clusterName, 2, 10*time.Minute, framework.DefaultPollInterval)
