@@ -3,6 +3,7 @@ package journey
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -15,7 +16,11 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 )
 
-const scheduledSecret = "scheduled"
+const (
+	scheduledSecret  = "scheduled"
+	backupPathStyle  = "BACKUP_USE_PATH_STYLE"
+	fixturePathStyle = "true"
+)
 
 type uploadFixture struct {
 	prior, recorded *api.OpenBaoCluster
@@ -41,6 +46,7 @@ func successfulUpload(t *testing.T) uploadFixture {
 		Status: batch.JobStatus{Succeeded: 1, Conditions: []batch.JobCondition{{Type: batch.JobComplete, Status: core.ConditionTrue}}}}
 	job.Spec.Template.Spec.Containers = []core.Container{{Name: "backup", Env: []core.EnvVar{
 		{Name: "BACKUP_KEY", Value: "selected"}, {Name: "BACKUP_PROVIDER", Value: "s3"}, {Name: "BACKUP_BUCKET", Value: "source-bucket"}, {Name: "BACKUP_ENDPOINT", Value: "http://store"},
+		{Name: backupPathStyle, Value: fixturePathStyle},
 	}}}
 	mountFixtureCredentials(&job.Spec.Template.Spec, "creds", "injected")
 	pod := backupWorker(job, "executor")
@@ -381,6 +387,23 @@ func TestBackupExecutorIsUnique(t *testing.T) {
 	require.Error(t, a.CheckCurrent(f.recorded))
 }
 
+// Switch both executor fixtures to Azure without keeping RustFS options.
+func azureFixtureEnv(c *core.Container, account, container string) {
+	c.Env = slices.DeleteFunc(c.Env, func(v core.EnvVar) bool {
+		return v.Name == backupPathStyle || v.Name == "RESTORE_USE_PATH_STYLE"
+	})
+	for i, v := range c.Env {
+		switch v.Name {
+		case "BACKUP_PROVIDER":
+			c.Env[i].Value = "azure"
+		case "BACKUP_BUCKET", "RESTORE_BUCKET":
+			c.Env[i].Value = container
+		}
+	}
+	c.Env = append(c.Env, core.EnvVar{Name: "BACKUP_AZURE_STORAGE_ACCOUNT", Value: account},
+		core.EnvVar{Name: "BACKUP_AZURE_CONTAINER", Value: container})
+}
+
 func successfulAzureUpload(t *testing.T) uploadFixture {
 	t.Helper()
 	f := successfulUpload(t)
@@ -391,11 +414,7 @@ func successfulAzureUpload(t *testing.T) uploadFixture {
 		target.Azure = &api.AzureTargetConfig{StorageAccount: "emulated", Container: "chosen-container"}
 	}
 	for _, s := range []*core.PodSpec{&f.job.Spec.Template.Spec, &f.pods[0].Spec} {
-		c := &s.Containers[0]
-		c.Env[1].Value = "azure"
-		c.Env[2].Value = "chosen-container"
-		c.Env = append(c.Env, core.EnvVar{Name: "BACKUP_AZURE_STORAGE_ACCOUNT", Value: "emulated"},
-			core.EnvVar{Name: "BACKUP_AZURE_CONTAINER", Value: "chosen-container"})
+		azureFixtureEnv(&s.Containers[0], "emulated", "chosen-container")
 	}
 	return f
 }
@@ -619,6 +638,59 @@ func TestS3FailureBeforeFirstRead(t *testing.T) {
 			// A GET after turnover can show the correct timestamps again.
 			require.Error(t, step.ObserveFailure(first))
 			require.NoError(t, CheckBackupAttempt(f.recorded, f.job, "unsuccessful"))
+		})
+	}
+}
+
+func TestS3FailureRequiresPathStyle(t *testing.T) {
+	for _, source := range []string{"Job", "Pod"} {
+		for _, missing := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/missing=%t", source, missing), func(t *testing.T) {
+				f, step := failedUpload(t)
+				c := &f.job.Spec.Template.Spec.Containers[0]
+				if source == "Pod" {
+					c = &f.pods[0].Spec.Containers[0]
+				}
+				i := slices.IndexFunc(c.Env, func(v core.EnvVar) bool { return v.Name == backupPathStyle })
+				require.GreaterOrEqual(t, i, 0)
+				if missing {
+					c.Env = slices.Delete(c.Env, i, i+1)
+				} else {
+					c.Env[i].Value = "false"
+				}
+				ready, err := step.FailureReady(f.recorded, f.job, f.pods)
+				require.ErrorContains(t, err, backupPathStyle)
+				require.False(t, ready)
+			})
+		}
+	}
+}
+
+func TestS3ExpandedKey(t *testing.T) {
+	// All persisted strings agree. Only expansion in the container would
+	// turn the selected key into an earlier one.
+	setKey := func(f uploadFixture, key, prior string) {
+		f.job.Annotations["openbao.org/backup-key"] = key
+		for _, spec := range []*core.PodSpec{&f.job.Spec.Template.Spec, &f.pods[0].Spec} {
+			c := &spec.Containers[0]
+			c.Env[0].Value = key
+			c.Env = append([]core.EnvVar{{Name: "PRIOR_KEY", Value: prior}}, c.Env...)
+		}
+	}
+	for _, key := range []string{"$(PRIOR_KEY)", "snap$$.name"} {
+		t.Run("success/"+key, func(t *testing.T) {
+			f := successfulUpload(t)
+			setKey(f, key, f.prior.Status.Backup.LastBackupName)
+			f.recorded.Status.Backup.LastBackupName = key
+			_, err := CaptureBackup(f.prior, f.recorded, f.job, f.pods, "requested")
+			require.ErrorContains(t, err, "object key")
+		})
+		t.Run("failure/"+key, func(t *testing.T) {
+			f, step := failedUpload(t)
+			setKey(f, key, step.input.Key)
+			ready, err := step.FailureReady(f.recorded, f.job, f.pods)
+			require.ErrorContains(t, err, "object key")
+			require.False(t, ready)
 		})
 	}
 }

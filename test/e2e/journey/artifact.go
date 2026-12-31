@@ -373,14 +373,25 @@ func destination(target api.BackupTarget) objectStore {
 }
 
 func (store objectStore) checkExecutor(job *batch.Job, pod *core.Pod, container, key string) error {
-	if key == "" || key != strings.TrimSpace(key) {
+	// These fixtures use literal object keys. Kubelet can expand $(NAME)
+	// or replace $$ before the executor reads the environment.
+	if key == "" || key != strings.TrimSpace(key) || strings.Contains(key, "$") {
 		return fmt.Errorf("missing or noncanonical object key for %s", job.Name)
 	}
-	if store.provider == "s3" && store.s3Secret == "" {
-		return fmt.Errorf("missing S3 credentials for %s", job.Name)
-	}
 	want := map[string]string{"BACKUP_PROVIDER": store.provider, "BACKUP_BUCKET": store.bucket, "BACKUP_ENDPOINT": store.endpoint}
-	if store.provider == "azure" {
+	switch store.provider {
+	case "s3":
+		if store.s3Secret == "" {
+			return fmt.Errorf("missing S3 credentials for %s", job.Name)
+		}
+		// RustFS uses path-style requests. A virtual-host lookup failure
+		// could otherwise satisfy the storage failure check.
+		const pathStyle = "true"
+		want["BACKUP_USE_PATH_STYLE"] = pathStyle
+		if container == restoreContainer {
+			want["RESTORE_USE_PATH_STYLE"] = pathStyle
+		}
+	case "azure":
 		want["BACKUP_AZURE_STORAGE_ACCOUNT"] = store.account
 		want["BACKUP_AZURE_CONTAINER"] = store.bucket
 	}

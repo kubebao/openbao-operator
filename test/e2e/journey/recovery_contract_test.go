@@ -54,6 +54,7 @@ func successfulRestore() restoreFixture {
 		{Name: "BACKUP_BUCKET", Value: "snapshots"}, {Name: "RESTORE_BUCKET", Value: "snapshots"},
 		{Name: "BACKUP_ENDPOINT", Value: "http://store"}, {Name: "RESTORE_ENDPOINT", Value: "http://store"},
 		{Name: "RESTORE_REQUEST_NAME", Value: "recover"}, {Name: "RESTORE_REQUEST_UID", Value: "request-id"},
+		{Name: backupPathStyle, Value: fixturePathStyle}, {Name: "RESTORE_USE_PATH_STYLE", Value: fixturePathStyle},
 	}}}
 	mountFixtureCredentials(&job.Spec.Template.Spec, "storage", "manual")
 	pod := core.Pod{ObjectMeta: metav1.ObjectMeta{Name: "executor", Namespace: "tenant", UID: "executor-id",
@@ -253,10 +254,7 @@ func TestRestoreExecutorStorage(t *testing.T) {
 				f.artifact.store = objectStore{provider: provider, bucket: "chosen", endpoint: "http://store", account: "account"}
 				source.Target.Provider, source.Target.Bucket = provider, "legacy"
 				source.Target.Azure = &api.AzureTargetConfig{StorageAccount: "account", Container: "chosen"}
-				c := &f.job.Spec.Template.Spec.Containers[0]
-				c.Env[1].Value, c.Env[2].Value, c.Env[3].Value = provider, "chosen", "chosen"
-				c.Env = append(c.Env, core.EnvVar{Name: "BACKUP_AZURE_CONTAINER", Value: "chosen"},
-					core.EnvVar{Name: "BACKUP_AZURE_STORAGE_ACCOUNT", Value: "account"})
+				azureFixtureEnv(&f.job.Spec.Template.Spec.Containers[0], "account", "chosen")
 				f.pods[0].Spec = *f.job.Spec.Template.Spec.DeepCopy()
 			}
 			require.NoError(t, f.check())
