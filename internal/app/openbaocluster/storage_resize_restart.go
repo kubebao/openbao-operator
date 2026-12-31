@@ -227,6 +227,6 @@ func resizeRestartBlocked(cluster *openbaov1alpha1.OpenBaoCluster) bool {
 	if recovery := cluster.Status.BreakGlass; recovery != nil && recovery.Active && cluster.Spec.BreakGlassAck != recovery.Nonce {
 		return true
 	}
-	return cluster.Status.Upgrade != nil || cluster.Status.Phase == openbaov1alpha1.ClusterPhaseUpgrading ||
-		!portworkload.ServingPoolKnown(cluster)
+	// A prepared upgrade without the lock waits for this restart.
+	return cluster.Status.Upgrade != nil || !portworkload.ServingPoolKnown(cluster)
 }

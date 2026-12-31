@@ -436,6 +436,68 @@ func TestStorageResizeRestartReconciler_RestartsFollowerPod(t *testing.T) {
 	require.True(t, apierrors.IsNotFound(err), "expected resized Pod to be deleted, got %v", err)
 }
 
+// A prepared upgrade waits for the filesystem resize, so only its lock may
+// hold the restart.
+func TestStorageResizeRestartReconciler_PreparedUpgrade(t *testing.T) {
+	scheme := runtime.NewScheme()
+	require.NoError(t, clientgoscheme.AddToScheme(scheme))
+	require.NoError(t, openbaov1alpha1.AddToScheme(scheme))
+
+	for _, tt := range []struct {
+		name string
+		lock *openbaov1alpha1.OperationLockStatus
+	}{
+		{name: "without the lock"},
+		{name: "with the lock", lock: &openbaov1alpha1.OperationLockStatus{Operation: openbaov1alpha1.ClusterOperationUpgrade}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			cluster := &openbaov1alpha1.OpenBaoCluster{
+				ObjectMeta: metav1.ObjectMeta{Name: "test", Namespace: "default"},
+				Spec: openbaov1alpha1.OpenBaoClusterSpec{
+					Maintenance: &openbaov1alpha1.MaintenanceConfig{Enabled: true},
+				},
+				Status: openbaov1alpha1.OpenBaoClusterStatus{
+					Initialized: true, Phase: openbaov1alpha1.ClusterPhaseUpgrading, OperationLock: tt.lock,
+				},
+			}
+			cluster.Status.SetRollingPreparation(&openbaov1alpha1.RollingPreparation{Attempt: "prepared"})
+			pvc := &corev1.PersistentVolumeClaim{
+				ObjectMeta: metav1.ObjectMeta{
+					Name: "data-test-0", Namespace: "default", Labels: map[string]string{labelOpenBaoCluster: "test"},
+				},
+				Status: corev1.PersistentVolumeClaimStatus{
+					Conditions: []corev1.PersistentVolumeClaimCondition{
+						{Type: corev1.PersistentVolumeClaimFileSystemResizePending, Status: corev1.ConditionTrue},
+					},
+				},
+			}
+			markStorageTestPVC(cluster, pvc)
+			pod := &corev1.Pod{
+				ObjectMeta: metav1.ObjectMeta{Name: "test-0", Namespace: "default"},
+				Status: corev1.PodStatus{
+					Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}},
+				},
+			}
+			sts := bindStorageRestartTestPod(cluster, pod, pvc, cluster.Name)
+			c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(cluster, pvc, pod, sts).Build()
+
+			_, err := ReconcileStorageResizeRestart(t.Context(), logr.Discard(), cluster, StorageResizeRestartDependencies{
+				Resources: StorageResourceRuntime{Client: c, APIReader: c},
+				Pods: StoragePodRuntime{
+					ClientForPodFunc: func(context.Context, *openbaov1alpha1.OpenBaoCluster, string) (StoragePodClient, error) {
+						return &openbao.MockClusterActions{
+							IsLeaderFunc: func(context.Context) (bool, error) { return false, nil },
+						}, nil
+					},
+				},
+			})
+			require.NoError(t, err)
+			err = c.Get(t.Context(), client.ObjectKeyFromObject(pod), &corev1.Pod{})
+			require.Equal(t, tt.lock == nil, apierrors.IsNotFound(err), "Pod deletion: %v", err)
+		})
+	}
+}
+
 func TestStorageResizeRestartReconciler_StepsDownLeaderFirst(t *testing.T) {
 	scheme := runtime.NewScheme()
 	require.NoError(t, clientgoscheme.AddToScheme(scheme))
