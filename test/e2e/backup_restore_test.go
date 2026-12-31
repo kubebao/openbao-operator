@@ -187,6 +187,27 @@ func waitForSuccessfulBackupJob(ctx context.Context, c client.Client,
 	return cluster, artifact
 }
 
+func setBackupDeadline(ctx context.Context, c client.Client, run *journey.Execution, action journey.Action, observation backupObservation, deadline time.Time) *openbaov1alpha1.OpenBaoCluster {
+	GinkgoHelper()
+	policy := observation.cluster.Spec.Backup.DeepCopy()
+	policy.Schedule = fmt.Sprintf("%d %d * * *", deadline.Minute(), deadline.Hour())
+	Expect(observation.editPolicy(ctx, c, policy, run, action)).To(Succeed())
+	var updated *openbaov1alpha1.OpenBaoCluster
+	Eventually(func(g Gomega) {
+		updated = &openbaov1alpha1.OpenBaoCluster{}
+		g.Expect(c.Get(ctx, client.ObjectKeyFromObject(observation.cluster), updated)).To(Succeed())
+		Expect(updated.UID).To(Equal(observation.cluster.UID))
+		Expect(updated.Generation).To(Equal(observation.cluster.Generation + 1))
+		Expect(updated.Spec.Backup.Schedule).To(Equal(policy.Schedule))
+		Expect(backupHistory(updated)).To(Equal(backupHistory(observation.cluster)))
+		Expect(idleBackupSource(updated)).To(Succeed())
+		Expect(time.Now().UTC().Before(deadline)).To(BeTrue())
+		g.Expect(updated.Status.Backup.NextScheduledBackup).NotTo(BeNil())
+		g.Expect(updated.Status.Backup.NextScheduledBackup.Time.Equal(deadline)).To(BeTrue())
+	}, framework.DefaultWaitTimeout, framework.DefaultPollInterval).Should(Succeed())
+	return updated
+}
+
 func expectGuardedRetention(ctx context.Context, c client.Reader, cluster *openbaov1alpha1.OpenBaoCluster, source *batchv1.Job) {
 	GinkgoHelper()
 	retention := cluster.Status.Backup.Retention
@@ -657,56 +678,26 @@ var _ = Describe("DR: Storage Providers Backup & Restore", Label("dr", "backup",
 		})
 
 		It("starts the first scheduled S3 backup", Label("e2e-anchor", "case:dr-s3-initial-schedule"), func() {
-			By("waiting for the original cron deadline without sending a manual trigger")
-			job := waitForBackupJobCreated(ctx, admin, scheduledBackup)
-			_, first := waitForSuccessfulBackupJob(ctx, admin, scheduledBackup, job)
-			reportedSize := first.Summary.Size
-			Eventually(func(g Gomega) {
-				updated := &openbaov1alpha1.OpenBaoCluster{}
-				g.Expect(admin.Get(ctx, client.ObjectKeyFromObject(scheduledCluster), updated)).To(Succeed())
-				g.Expect(validateScheduledBackupAttempt(updated, scheduledDeadline)).To(Succeed())
-				g.Expect(updated.Status.Backup.LatestSnapshot).NotTo(BeNil())
-				g.Expect(updated.Status.Backup.LastBackupSize).To(Equal(reportedSize))
-				g.Expect(updated.Status.Backup.LatestSnapshot.Size).To(Equal(reportedSize))
-			}, framework.DefaultWaitTimeout, framework.DefaultPollInterval).Should(Succeed())
+			var first, next journey.Artifact
+			run := beginJourney(string(scheduledBackup.cluster.UID), func() error { return next.Follows(first) })
 
-			By("moving the persisted cron deadline later without a manual backup")
-			laterDeadline := time.Now().UTC().Add(12 * time.Hour).Truncate(time.Minute)
-			Expect(admin.Get(ctx, client.ObjectKeyFromObject(scheduledCluster), scheduledCluster)).To(Succeed())
-			previous := scheduledCluster.DeepCopy()
-			scheduledCluster.Spec.Backup.Schedule = fmt.Sprintf("%d %d * * *", laterDeadline.Minute(), laterDeadline.Hour())
-			Expect(admin.Patch(ctx, scheduledCluster, client.MergeFrom(previous))).To(Succeed())
-			Eventually(func(g Gomega) {
-				updated := &openbaov1alpha1.OpenBaoCluster{}
-				g.Expect(admin.Get(ctx, client.ObjectKeyFromObject(scheduledCluster), updated)).To(Succeed())
-				g.Expect(updated.Status.Backup.NextScheduledBackup).NotTo(BeNil())
-				g.Expect(updated.Status.Backup.NextScheduledBackup.Time.Equal(laterDeadline)).To(BeTrue())
-				g.Expect(updated.Status.Backup.LastBackupName).To(Equal(job.Annotations[backupKeyAnnotation]))
-			}, framework.DefaultWaitTimeout, framework.DefaultPollInterval).Should(Succeed())
+			By("checking the first scheduled attempt against the deadline recorded during setup")
+			observed, first := waitForSuccessfulBackupJob(ctx, admin, scheduledBackup, waitForBackupJobCreated(ctx, admin, scheduledBackup))
+			Expect(validateScheduledBackupAttempt(observed, scheduledDeadline)).To(Succeed())
+			Expect(observed.Status.Backup.LastBackupSize).To(Equal(first.Summary.Size))
+			Expect(observed.Status.Backup.LatestSnapshot.Size).To(Equal(first.Summary.Size))
 
-			By("moving the cron deadline earlier and observing a new schedule-originated backup")
-			earlierDeadline := time.Now().UTC().Add(3 * time.Minute).Truncate(time.Minute)
-			observation, err := captureBackupObservation(ctx, admin, scheduledCluster)
+			By("observing the new daily deadline without consuming another attempt")
+			daily := time.Now().UTC().Add(12 * time.Hour).Truncate(time.Minute)
+			current := setBackupDeadline(ctx, admin, run, journey.SetDailyDeadline, backupObservation{cluster: observed}, daily)
+
+			By("moving the deadline forward and observing a second scheduled backup")
+			follow, err := captureBackupObservation(ctx, admin, current)
 			Expect(err).NotTo(HaveOccurred())
-			Expect(admin.Get(ctx, client.ObjectKeyFromObject(scheduledCluster), scheduledCluster)).To(Succeed())
-			previous = scheduledCluster.DeepCopy()
-			scheduledCluster.Spec.Backup.Schedule = fmt.Sprintf("%d %d * * *", earlierDeadline.Minute(), earlierDeadline.Hour())
-			Expect(admin.Patch(ctx, scheduledCluster, client.MergeFrom(previous))).To(Succeed())
-			Eventually(func(g Gomega) {
-				updated := &openbaov1alpha1.OpenBaoCluster{}
-				g.Expect(admin.Get(ctx, client.ObjectKeyFromObject(scheduledCluster), updated)).To(Succeed())
-				g.Expect(updated.Status.Backup.NextScheduledBackup).NotTo(BeNil())
-				g.Expect(updated.Status.Backup.NextScheduledBackup.Time.Equal(earlierDeadline)).To(BeTrue())
-				g.Expect(time.Now().UTC().Before(earlierDeadline)).To(BeTrue())
-				g.Expect(updated.Status.Backup.LastBackupName).To(Equal(job.Annotations[backupKeyAnnotation]))
-			}, framework.DefaultWaitTimeout, framework.DefaultPollInterval).Should(Succeed())
-			nextJob := waitForBackupJobCreated(ctx, admin, observation)
-			waitForSuccessfulBackupJob(ctx, admin, observation, nextJob)
-			Eventually(func(g Gomega) {
-				updated := &openbaov1alpha1.OpenBaoCluster{}
-				g.Expect(admin.Get(ctx, client.ObjectKeyFromObject(scheduledCluster), updated)).To(Succeed())
-				g.Expect(validateScheduledBackupAttempt(updated, earlierDeadline)).To(Succeed())
-			}, framework.DefaultWaitTimeout, framework.DefaultPollInterval).Should(Succeed())
+			earlier := time.Now().UTC().Add(3 * time.Minute).Truncate(time.Minute)
+			setBackupDeadline(ctx, admin, run, journey.AdvanceDeadline, follow, earlier)
+			updated, next := waitForSuccessfulBackupJob(ctx, admin, follow, waitForBackupJobCreated(ctx, admin, follow))
+			Expect(validateScheduledBackupAttempt(updated, earlier)).To(Succeed())
 		})
 
 		It("handles transient S3 auth failure with backup retry after controller restart", Label(

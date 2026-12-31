@@ -185,6 +185,6 @@ Covers: _none_
 Labels: `dr`, `backup`, `restore`, `storage-providers`, `nightly`, `slow`, `e2e-anchor`
 
 Recorded checkpoints:
-- waiting for the original cron deadline without sending a manual trigger
-- moving the persisted cron deadline later without a manual backup
-- moving the cron deadline earlier and observing a new schedule-originated backup
+- checking the first scheduled attempt against the deadline recorded during setup
+- observing the new daily deadline without consuming another attempt
+- moving the deadline forward and observing a second scheduled backup

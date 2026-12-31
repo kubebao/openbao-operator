@@ -4,10 +4,12 @@ package e2e
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -27,6 +29,7 @@ import (
 	api "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	"github.com/kubebao/openbao-operator/internal/service/backup"
+	"github.com/kubebao/openbao-operator/test/e2e/journey"
 )
 
 func observedBackupFixture() (*api.OpenBaoCluster, *batchv1.Job) {
@@ -260,6 +263,68 @@ func TestE2EFixtureBackupCompletionRequiresPinnedIdentityAndResult(t *testing.T)
 			require.NoError(t, observation.successfulJob(expected, current, cluster))
 			test.change(current, cluster)
 			require.Error(t, observation.successfulJob(expected, current, cluster))
+		})
+	}
+}
+
+func TestE2EFixtureBackupPolicyEdit(t *testing.T) {
+	catalog, err := os.ReadFile("catalog/cases.json")
+	require.NoError(t, err)
+	var cases []journey.Registration
+	require.NoError(t, json.Unmarshal(catalog, &cases))
+	for i := range cases {
+		cases[i].Selected = cases[i].ID == journey.ScheduledS3
+	}
+	plan, err := journey.PlanCases(cases)
+	require.NoError(t, err)
+	source, _ := observedBackupFixture()
+	source.Spec.Backup = &api.BackupSchedule{Schedule: "0 1 * * *"}
+	source.Generation, source.ResourceVersion = 4, "17"
+	policy := source.Spec.Backup.DeepCopy()
+	policy.Schedule = "0 6 * * *"
+	for _, tc := range []struct {
+		name   string
+		action journey.Action
+		writes int
+		wantOK bool
+	}{
+		{"matched after lost reply", journey.SetDailyDeadline, 1, true},
+		{"matching edit on another generation", journey.SetDailyDeadline, 1, false},
+		{"different schedule", journey.AdvanceDeadline, 1, false},
+		{"intervening attempt", journey.AdvanceDeadline, 0, false},
+		{"unplanned action", journey.RequestUpgrade, 0, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			run, err := plan.BeginCase(journey.ScheduledS3, string(source.UID))
+			require.NoError(t, err)
+			writes := 0
+			live := source.DeepCopy()
+			if tc.name == "intervening attempt" {
+				live.Status.Backup.ConsecutiveFailures++
+			}
+			c := fake.NewClientBuilder().WithInterceptorFuncs(interceptor.Funcs{
+				Get: func(_ context.Context, _ client.WithWatch, _ client.ObjectKey, obj client.Object, _ ...client.GetOption) error {
+					live.DeepCopyInto(obj.(*api.OpenBaoCluster))
+					return nil
+				},
+				Patch: func(_ context.Context, _ client.WithWatch, obj client.Object, p client.Patch, _ ...client.PatchOption) error {
+					writes++
+					body, err := p.Data(obj)
+					require.NoError(t, err)
+					require.JSONEq(t, `{"metadata":{"resourceVersion":"17"},"spec":{"backup":{"schedule":"0 6 * * *"}}}`, string(body))
+					live.Generation++
+					if tc.name == "matching edit on another generation" {
+						live.Generation++
+					}
+					if tc.name != "different schedule" {
+						live.Spec.Backup = policy.DeepCopy()
+					}
+					return errors.New("lost policy reply")
+				},
+			}).Build()
+			err = (backupObservation{cluster: source}).editPolicy(t.Context(), c, policy, run, tc.action)
+			require.Equal(t, tc.writes, writes)
+			require.Equal(t, tc.wantOK, err == nil, "%v", err)
 		})
 	}
 }

@@ -12,6 +12,7 @@ const (
 	CreateVoters    = "cluster-lifecycle-creates-a-cluster-with-1-replica-9792a98c"
 	GrowVoters      = "cluster-lifecycle-scales-up-to-3-replicas-and-9bd63a38"
 	ReduceVoters    = "cluster-lifecycle-scales-down-to-1-replica-remains-f03c312f"
+	ScheduledS3     = "dr-s3-initial-schedule"
 	RollingSnapshot = "upgrade-strategies-retries-a-failed-rolling-pre-upgrade-fade7ad8"
 )
 
@@ -20,15 +21,17 @@ const (
 type Action string
 
 const (
-	WriteMarker     Action = "write pre-resize value"
-	IncreaseVoters  Action = "grow to three voters"
-	DecreaseVoters  Action = "reduce to one voter"
-	RefreshQuorum   Action = "refresh Autopilot"
-	WriteSmoke      Action = "write after reduction"
-	RequestUpgrade  Action = "request upgrade"
-	RepairPolicy    Action = "repair snapshot policy"
-	WithdrawUpgrade Action = "withdraw upgrade"
-	RetryUpgrade    Action = "retry upgrade"
+	SetDailyDeadline Action = "set a new daily deadline"
+	AdvanceDeadline  Action = "advance the next deadline"
+	WriteMarker      Action = "write pre-resize value"
+	IncreaseVoters   Action = "grow to three voters"
+	DecreaseVoters   Action = "reduce to one voter"
+	RefreshQuorum    Action = "refresh Autopilot"
+	WriteSmoke       Action = "write after reduction"
+	RequestUpgrade   Action = "request upgrade"
+	RepairPolicy     Action = "repair snapshot policy"
+	WithdrawUpgrade  Action = "withdraw upgrade"
+	RetryUpgrade     Action = "retry upgrade"
 )
 
 type contract struct {
@@ -42,6 +45,7 @@ func contracts() []contract {
 		{id: CreateVoters, actions: []Action{WriteMarker}},
 		{id: GrowVoters, requires: []string{CreateVoters}, actions: []Action{IncreaseVoters, RefreshQuorum}},
 		{id: ReduceVoters, requires: []string{GrowVoters}, actions: []Action{DecreaseVoters, RefreshQuorum, WriteSmoke}},
+		{id: ScheduledS3, actions: []Action{SetDailyDeadline, AdvanceDeadline}},
 		{id: RollingSnapshot, actions: []Action{RequestUpgrade, RepairPolicy, WithdrawUpgrade, RetryUpgrade}},
 	}
 }

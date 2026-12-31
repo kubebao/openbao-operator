@@ -47,6 +47,30 @@ func successfulUpload(t *testing.T) uploadFixture {
 	return uploadFixture{prior: before, recorded: current, job: job, pods: []core.Pod{pod}}
 }
 
+func TestDistinctBackups(t *testing.T) {
+	f := successfulUpload(t)
+	first, err := CaptureBackup(f.prior, f.recorded, f.job, f.pods, "requested")
+	require.NoError(t, err)
+	next := first
+	next.JobUID, next.PodUID, next.Key, next.Trigger = "second-job", "second-pod", "new-key", "second-trigger"
+	require.NoError(t, next.Follows(first))
+	for name, change := range map[string]func(*Artifact){
+		"source":                      func(a *Artifact) { a.ClusterUID = "different" },
+		"destination":                 func(a *Artifact) { a.store.bucket = "other-bucket" },
+		"job":                         func(a *Artifact) { a.JobUID = first.JobUID },
+		"pod":                         func(a *Artifact) { a.PodUID = first.PodUID },
+		"key":                         func(a *Artifact) { a.Key = first.Key },
+		"trigger":                     func(a *Artifact) { a.Trigger = first.Trigger },
+		"scheduled instead of manual": func(a *Artifact) { a.Trigger = "" },
+	} {
+		t.Run(name, func(t *testing.T) { copy := next; change(&copy); require.Error(t, copy.Follows(first)) })
+	}
+	first.Trigger, next.Trigger = "", ""
+	require.NoError(t, next.Follows(first))
+	require.Error(t, Artifact{}.Follows(first))
+	require.Error(t, next.Follows(Artifact{}))
+}
+
 func TestBackupProducer(t *testing.T) {
 	for name, change := range map[string]func(uploadFixture){
 		"prior UID":                 func(f uploadFixture) { f.prior.UID = "old-source" },

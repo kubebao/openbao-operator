@@ -97,6 +97,19 @@ func checkStorageEnv(spec *core.PodSpec, container string, want map[string]strin
 	return nil
 }
 
+// Follows checks two successful receipts from a single source. A later
+// snapshot may contain the same bytes, but cannot reuse a Job, Pod or key.
+func (a Artifact) Follows(first Artifact) error {
+	if a.ClusterUID == "" || a.ClusterUID != first.ClusterUID || first.store != a.store ||
+		a.JobUID == "" || first.JobUID == "" || a.JobUID == first.JobUID ||
+		a.PodUID == "" || first.PodUID == "" || a.PodUID == first.PodUID ||
+		a.Key == "" || first.Key == "" || a.Key == first.Key ||
+		(first.Trigger == "") != (a.Trigger == "") || (first.Trigger != "" && a.Trigger == first.Trigger) {
+		return fmt.Errorf("expected a separate backup of cluster UID %q after Job UID %q", first.ClusterUID, first.JobUID)
+	}
+	return nil
+}
+
 // CheckBackupAttempt ties the accepted trigger to this Job, including a
 // failed attempt that has no snapshot. Stored timestamps use whole seconds.
 func CheckBackupAttempt(c *api.OpenBaoCluster, job *batch.Job, trigger string) error {

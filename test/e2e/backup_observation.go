@@ -212,6 +212,34 @@ func (o backupObservation) successfulJob(expected, current *batchv1.Job, cluster
 	return idleBackupSource(cluster)
 }
 
+// Apply the requested policy once to the idle source whose attempts we
+// recorded. A conflict can refresh the version, never the expected history.
+func (o backupObservation) editPolicy(ctx context.Context, c client.Client, policy *api.BackupSchedule, run *journey.Execution, action journey.Action) error {
+	key := client.ObjectKeyFromObject(o.cluster)
+	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		live := &api.OpenBaoCluster{}
+		if err := c.Get(ctx, key, live); err != nil {
+			return err
+		}
+		if err := o.checkSource(live); err != nil {
+			return err
+		}
+		if err := run.Permit(action, string(live.UID)); err != nil {
+			return err
+		}
+		before := live.DeepCopy()
+		live.Spec.Backup = policy.DeepCopy()
+		updated, err := patchClusterOnce(ctx, c, before, live)
+		if err != nil {
+			return err
+		}
+		if updated.Generation != before.Generation+1 || !equality.Semantic.DeepEqual(updated.Spec.Backup, policy) {
+			return fmt.Errorf("cannot confirm backup policy edit on %s", key)
+		}
+		return nil
+	})
+}
+
 func newScheduledBackupCluster(source *api.OpenBaoCluster, now time.Time) (*api.OpenBaoCluster, time.Time) {
 	scheduled := source.DeepCopy()
 	scheduled.ObjectMeta = metav1.ObjectMeta{Name: "s3-scheduled-cluster", Namespace: source.Namespace}
