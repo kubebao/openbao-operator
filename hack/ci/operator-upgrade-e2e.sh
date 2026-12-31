@@ -1012,6 +1012,10 @@ contents = re.sub(r"(?m)^appVersion:.*$", f"appVersion: {version}", contents, co
 chart_path.write_text(contents, encoding="utf-8")
 PY
 
+echo "Removing fields that the candidate no longer supports..." >&2
+"${KUBECTL_BIN}" patch "${CLUSTER_KIND}/api-stability-migration" -n "${TENANT_NAMESPACE}" \
+  --type=json -p '[{"op":"remove","path":"/spec/upgrade/jwtAuthRole"}]' >/dev/null
+
 echo "Checking existing clusters before changing the CRDs..." >&2
 (
   cd "${ROOT_DIR}"
