@@ -149,11 +149,11 @@ func renderOpenBao(in podInputs, mounts []corev1.VolumeMount) corev1.Container {
 			FailureThreshold: 6,
 		},
 		ReadinessProbe: &corev1.Probe{
-			ProbeHandler:        rt.probe("readiness", "10s"),
-			InitialDelaySeconds: 20,
-			TimeoutSeconds:      10,
-			PeriodSeconds:       10,
-			FailureThreshold:    6,
+			// Kubernetes starts this probe after the startup probe passes.
+			ProbeHandler:     rt.probe("readiness", "10s"),
+			TimeoutSeconds:   10,
+			PeriodSeconds:    10,
+			FailureThreshold: 6,
 		},
 	}
 }

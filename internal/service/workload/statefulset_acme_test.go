@@ -155,8 +155,8 @@ func TestStatefulSet_ProbeDefaults(t *testing.T) {
 	if openBaoContainer.ReadinessProbe == nil {
 		t.Fatal("expected readiness probe")
 	}
-	if openBaoContainer.ReadinessProbe.InitialDelaySeconds != 20 {
-		t.Fatalf("readiness initial delay=%d, want 20", openBaoContainer.ReadinessProbe.InitialDelaySeconds)
+	if openBaoContainer.ReadinessProbe.InitialDelaySeconds != 0 {
+		t.Fatalf("readiness initial delay=%d, want 0", openBaoContainer.ReadinessProbe.InitialDelaySeconds)
 	}
 }
 
