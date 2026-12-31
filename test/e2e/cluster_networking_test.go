@@ -137,7 +137,7 @@ var _ = Describe("Cluster Networking", Label("networking", "critical"), func() {
 		Expect(f.Client.List(ctx, &pods, client.InNamespace(f.Namespace), client.MatchingLabels{
 			constants.LabelOpenBaoCluster: cluster.Name, constants.LabelOpenBaoComponent: "openbaocluster",
 		})).To(Succeed())
-		Expect(pods.Items).To(HaveLen(4))
+		Expect(pods.Items).To(HaveLen(5))
 		advertised := make([]string, 0, len(pods.Items))
 		var leaderCommands []string
 		for _, pod := range pods.Items {
