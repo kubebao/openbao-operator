@@ -27,8 +27,6 @@ make api-reference      # website API reference from api/v1alpha1
 make admission-contracts # embedded release admission policy specifications
 make helm-sync          # charts/openbao-operator (CRDs, admission policies, RBAC)
 make update-api-stability-inventory # resolved API stability path snapshot
-make generate-ast-rules # generate architecture-boundary rules from policy
-make verify-arch-policy # verify generated ast rules are up to date
 make test-update-golden # internal/adapter/config/testdata golden HCL
 ```
 
@@ -39,5 +37,4 @@ make test-update-golden # internal/adapter/config/testdata golden HCL
   `make update-api-stability-inventory` and review `api/stability/v1alpha1-paths.tsv`.
 - Touching `go.mod`, `go.sum`, or `hack/security/osv/`: run `make vendor`, verify with `make verify-vendor`, and commit `vendor/` updates.
 - Touching `dist/install.yaml` or `charts/openbao-operator/`: run `make helm-sync`.
-- Touching `.ast-grep/policy/architecture-boundaries.yml`: run `make generate-ast-rules verify-arch-policy`.
 - Touching `internal/adapter/config/*`: consider `make test-update-golden`.

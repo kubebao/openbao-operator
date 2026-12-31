@@ -5,7 +5,8 @@ weight: 1
 verifiedBy:
   - internal/platform/statusapply/openbaocluster.go
   - .agents/rules/architecture.md
-  - .ast-grep/policy/architecture-boundaries.yml
+  - .golangci.yml
+  - test/unit/conventions/conventions_test.go
   - internal/controller/openbaocluster/lifecycle.go
   - internal/controller/openbaocluster/health.go
   - internal/app/openbaocluster/operations.go
@@ -79,9 +80,10 @@ Dependencies point inward through the declared seams:
 - adapters may call ports and platform utilities, but never services or controllers;
 - ports never import adapters.
 
-`.ast-grep/policy/architecture-boundaries.yml` declares the package allowlists, and `make lint-ast` enforces the rules
-generated from it. A new import across these boundaries requires an explicit
-architecture decision, not only a compiling build.
+The `depguard` section of `.golangci.yml` declares the allowed imports, and `make lint` enforces them. A new import
+across these boundaries requires an explicit architecture decision, not only a compiling build. A test in
+`test/unit/conventions` checks who writes each status field, which resources controllers watch, and that reads stay
+in one namespace.
 
 ## Keep controller work separated
 

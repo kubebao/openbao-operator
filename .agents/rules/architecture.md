@@ -122,16 +122,9 @@ Disallowed direction:
 For architecture-impacting changes, run:
 
 ```sh
-make generate-ast-rules
-make verify-arch-policy
-make test-ast
-make lint-ast
+make lint
+go test ./test/unit/conventions/
 ```
 
-Review:
-
-- `.ast-grep/policy/architecture-boundaries.yml`
-
-Expectation:
-
-- Keep ast-grep architecture and reconcile guardrails green.
+The `depguard` section of `.golangci.yml` lists which packages may import which. Allow a new import there only as a
+deliberate decision. The conventions test checks status ownership, watches, and namespaced reads.

@@ -5,7 +5,8 @@ weight: 3
 hideChildren: true
 verifiedBy:
   - .agents/rules/architecture.md
-  - .ast-grep/policy/architecture-boundaries.yml
+  - .golangci.yml
+  - test/unit/conventions/conventions_test.go
   - internal/app/openbaocluster/runtime_applications.go
   - internal/controller/openbaocluster/setup.go
   - internal/controller/openbaocluster/lifecycle.go

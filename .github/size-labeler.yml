@@ -19,7 +19,6 @@ ignore:
   - charts/openbao-operator/crds/**/*
   - charts/openbao-operator/templates/rbac/**/*
   - charts/openbao-operator/templates/admission/**/*
-  - .ast-grep/rules/generated/**/*
   - internal/adapter/config/testdata/**/*
 
 comment:

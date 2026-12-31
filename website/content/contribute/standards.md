@@ -5,7 +5,8 @@ weight: 2
 verifiedBy:
   - .github/workflows/prepare-backport.yml
   - hack/ci/prepare_backport.py
-  - .ast-grep/policy/architecture-boundaries.yml
+  - .golangci.yml
+  - test/unit/conventions/conventions_test.go
   - Makefile
   - mk/development.mk
   - .github/workflows/pr-standards.yml
@@ -21,7 +22,7 @@ Keep changes typed, level-triggered, reviewable, and aligned with the repository
 - Wait for a repeated pattern before extracting a shared abstraction.
 - Use defined types for enum-like values. Avoid packages named `util`, `common`, or `shared`.
 - Prefer additive CRD evolution. Document and test any unavoidable migration.
-- Update architecture policy before introducing a boundary the current policy forbids.
+- Decide on a new package boundary before you allow it in the `depguard` section of `.golangci.yml`.
 
 Controllers observe current state, delegate work, patch status, and requeue. They must be idempotent. Do not use unmanaged goroutines, `time.Sleep`, or shell commands such as `kubectl`, `helm`, or `bao` in controller paths.
 
@@ -58,7 +59,6 @@ Never edit generated output by hand.
 | API comments or shapes | `make api-reference` |
 | Served CRD stability decisions | `make update-api-stability-inventory` |
 | Chart CRD, admission, policy, or RBAC inputs | `make helm-sync` |
-| Architecture boundary policy | `make generate-ast-rules` |
 | Configuration renderer behavior | `make test-update-golden` |
 
 Review every regenerated diff and commit source and output together. `make verify-generated` fails when generated

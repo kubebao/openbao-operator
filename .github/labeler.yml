@@ -28,7 +28,6 @@ tests:
   - changed-files:
       - any-glob-to-any-file:
           - '**/*_test.go'
-          - '.ast-grep/tests/**/*'
           - 'test/**/*'
           - 'tests/**/*'
           - 'hack/ci/**/*'
@@ -61,8 +60,6 @@ rbac:
           - 'config/samples/RBAC/**/*'
           - 'charts/openbao-operator/templates/rbac/**/*'
           - 'internal/service/provisioner/rbac*.go'
-          - '.ast-grep/rules/rbac-vap/**/*'
-          - '.ast-grep/tests/rbac-vap/**/*'
           - '**/*role*.yaml'
           - '**/*Role*.yaml'
 
@@ -76,7 +73,6 @@ dependencies:
           - 'Dockerfile*'
           - '.github/dependabot.yml'
           - 'mk/dependencies.mk'
-          - 'hack/dev/install-ast-grep.sh'
           - 'hack/dev/tool-versions.env'
 
 # API / CRD changes
@@ -278,8 +274,6 @@ vap:
       - any-glob-to-any-file:
           - 'config/policy/**/*'
           - 'charts/openbao-operator/templates/admission/**/*'
-          - '.ast-grep/rules/rbac-vap/**/*'
-          - '.ast-grep/tests/rbac-vap/**/*'
           - '**/vap*/**/*'
           - '**/validating*'
 

@@ -25,8 +25,6 @@ AIR ?= $(LOCALBIN)/air
 BENCHSTAT ?= $(LOCALBIN)/benchstat
 SEMGREP ?= $(LOCALBIN)/semgrep
 SEMGREP_VENV ?= $(LOCALBIN)/semgrep-venv
-AST_GREP_LOCAL_BIN ?= $(LOCALBIN)/ast-grep
-AST_GREP ?= $(AST_GREP_LOCAL_BIN)
 
 define go-install-tool
 @set -e; \
@@ -69,7 +67,6 @@ DLV_VERSION ?= v1.26.1
 AIR_VERSION ?= v1.64.5
 BENCHSTAT_VERSION ?= v0.0.0-20260211190930-8161c38c6cdc
 SEMGREP_VERSION ?= 1.157.0
-AST_GREP_VERSION ?= 0.42.3
 
 .PHONY: kustomize
 kustomize: $(KUSTOMIZE) ## Download kustomize locally if necessary.
@@ -167,9 +164,3 @@ $(SEMGREP): $(LOCALBIN)
 		"$(SEMGREP_VENV)/bin/pip" install "semgrep==$(SEMGREP_VERSION)"; \
 	fi
 	@ln -sf "$$(realpath "$(SEMGREP_VENV)/bin/semgrep")" "$(SEMGREP)"
-
-.PHONY: ast-grep
-ast-grep: $(LOCALBIN) ## Install the pinned ast-grep release binary locally if necessary.
-	@AST_GREP_VERSION="$(AST_GREP_VERSION)" \
-		AST_GREP_DESTINATION="$(AST_GREP_LOCAL_BIN)" \
-		bash hack/dev/install-ast-grep.sh

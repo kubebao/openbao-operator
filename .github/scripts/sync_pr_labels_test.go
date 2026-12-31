@@ -216,7 +216,7 @@ func TestLabelerConfigMatchesCIRoutingLabels(t *testing.T) {
 		},
 		{
 			name:       "repo tool dependencies route dependency and devops labels",
-			path:       "hack/dev/install-ast-grep.sh",
+			path:       "hack/dev/tool-versions.env",
 			wantLabels: []string{"dependencies", "devops"},
 		},
 	}

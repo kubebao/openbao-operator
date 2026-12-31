@@ -1,10 +1,6 @@
 package devtools_test
 
 import (
-	"archive/zip"
-	"bytes"
-	"crypto/sha256"
-	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -112,91 +108,6 @@ RAW
 			leftovers, err := filepath.Glob(published + ".tmp.*")
 			if err != nil || len(leftovers) > 0 {
 				t.Fatalf("temporary output retained: %v, %v", leftovers, err)
-			}
-		})
-	}
-}
-
-func TestASTGrepInstaller(t *testing.T) {
-	for _, name := range []string{"native", "explicit loader", "bad checksum"} {
-		t.Run(name, func(t *testing.T) {
-			root := t.TempDir()
-			script := sourceScript(t, "hack/dev/install-ast-grep.sh", root)
-			binary := "#!" + bashPath(t) + "\n"
-			if name == "explicit loader" {
-				binary += "[[ ${AST_GREP_TEST_LOADED:-} == yes ]] || exit 127\n"
-			}
-			binary += "echo 'ast-grep 0.42.3'\n"
-			var archive bytes.Buffer
-			zw := zip.NewWriter(&archive)
-			file, err := zw.Create("ast-grep")
-			if err != nil {
-				t.Fatal(err)
-			}
-			if _, err := file.Write([]byte(binary)); err != nil {
-				t.Fatal(err)
-			}
-			if err := zw.Close(); err != nil {
-				t.Fatal(err)
-			}
-			archivePath := filepath.Join(root, "release.zip")
-			if err := os.WriteFile(archivePath, archive.Bytes(), 0600); err != nil {
-				t.Fatal(err)
-			}
-			data, err := os.ReadFile(script)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if name != "bad checksum" {
-				// Substitute only the fixture archive digest in this isolated copy.
-				data = bytes.ReplaceAll(data,
-					[]byte("4191ac4247d183c502778e740a68b7cf45fe477b6423c43b8b8d6e732ba3b333"),
-					[]byte(fmt.Sprintf("%x", sha256.Sum256(archive.Bytes()))))
-			}
-			if err := os.WriteFile(script, data, 0755); err != nil {
-				t.Fatal(err)
-			}
-			bin := filepath.Join(root, "fake-bin")
-			write(t, filepath.Join(bin, "uname"), "#!"+bashPath(t)+
-				"\nif [[ $1 == -s ]]; then echo Linux; else echo x86_64; fi\n", 0755)
-			write(t, filepath.Join(bin, "curl"), "#!"+bashPath(t)+`
-while [[ $# -gt 0 ]]; do
- if [[ $1 == --output ]]; then cp "$AST_GREP_TEST_ARCHIVE" "$2"; exit; fi
- shift
-done
-exit 2
-`, 0755)
-			destination := filepath.Join(root, "bin/ast-grep")
-			write(t, destination, "previous tool\n", 0755)
-			env := append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"),
-				"AST_GREP_VERSION=0.42.3", "AST_GREP_DESTINATION="+destination,
-				"AST_GREP_TEST_ARCHIVE="+archivePath, "AST_GREP_LINUX_LOADER=", "AST_GREP_LINUX_LIBRARY_PATH=")
-			if name == "explicit loader" {
-				loader := filepath.Join(root, "loader")
-				write(t, loader, "#!"+bashPath(t)+
-					"\n[[ $1 == --library-path ]] || exit 2\nshift 2\n"+
-					"export AST_GREP_TEST_LOADED=yes\nexec \"$@\"\n", 0755)
-				env = append(env, "AST_GREP_LINUX_LOADER="+loader, "AST_GREP_LINUX_LIBRARY_PATH="+root)
-			}
-			cmd := exec.Command(bashPath(t), script)
-			cmd.Env = env
-			log, err := cmd.CombinedOutput()
-			if name == "bad checksum" {
-				if err == nil || !strings.Contains(string(log), "checksum mismatch") {
-					t.Fatalf("checksum accepted: %v\n%s", err, log)
-				}
-				got, err := os.ReadFile(destination)
-				if err != nil || string(got) != "previous tool\n" {
-					t.Fatalf("prior tool changed: %q, %v", got, err)
-				}
-				return
-			}
-			if err != nil {
-				t.Fatalf("install: %v\n%s", err, log)
-			}
-			got, err := exec.Command(destination, "--version").CombinedOutput()
-			if err != nil || strings.TrimSpace(string(got)) != "ast-grep 0.42.3" {
-				t.Fatalf("installed tool: %v\n%s", err, got)
 			}
 		})
 	}

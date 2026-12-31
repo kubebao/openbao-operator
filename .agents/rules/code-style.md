@@ -16,8 +16,8 @@ description: Go coding standards for the OpenBao Operator
 ## Critical Rules
 
 1. Format with `gofmt`/`goimports`
-2. Run `make lint-ci` for CI-equivalent linting (`golangci-lint` + ast-grep checks)
-3. Keep ast-grep rule families green: `architecture-boundary`, `runtime-safety`, `reconcile-shape`, `status-ownership`, `rbac-vap`
+2. Run `make lint-ci` for CI-equivalent linting
+3. Run `go test ./test/unit/conventions/` for the rules that golangci-lint cannot express
 4. Wrap errors with context: `fmt.Errorf("context: %w", err)`
 5. Use structured logging with fields: `cluster_namespace`, `cluster_name`
 6. In controllers, avoid legacy log keys (`namespace`, `name`) for request-scoped logs

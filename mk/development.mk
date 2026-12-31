@@ -5,7 +5,7 @@ GO_SOURCE_DIRS := api cmd hack internal test
 GO_PACKAGE_PATTERNS := $(addsuffix /...,$(addprefix ./,$(GO_SOURCE_DIRS)))
 
 .PHONY: bootstrap
-bootstrap: controller-gen kustomize crd-ref-docs setup-envtest golangci-lint actionlint ginkgo govulncheck govulncheck-ignore go-licenses gotestsum semgrep ast-grep ## Install tools required by the core contributor workflow.
+bootstrap: controller-gen kustomize crd-ref-docs setup-envtest golangci-lint actionlint ginkgo govulncheck govulncheck-ignore go-licenses gotestsum semgrep ## Install tools required by the core contributor workflow.
 	@echo "Bootstrap complete."
 	@echo "Devenv configures Git hooks automatically."
 	@echo "Run 'make doctor' to validate external prerequisites."
@@ -228,39 +228,9 @@ report-openbao-config-schema-drift: ## Validate config compatibility and report 
 report-openbao-operator-schema-drift: ## Validate config compatibility and report operator-vs-upstream schema drift.
 	@REPORT_SCHEMA_DRIFT=true bash hack/ci/openbao-config-compat.sh
 
-.PHONY: report-ast
-report-ast: generate-ast-rules ast-grep ## Run ast-grep rules in report mode (non-failing; warnings only).
-	@"$(AST_GREP)" scan -c .ast-grep/sgconfig.yml --report-style=medium .
-
-.PHONY: lint-ast
-lint-ast: generate-ast-rules ast-grep ## Run ast-grep rules in strict mode (treat all findings as errors).
-	@"$(AST_GREP)" scan -c .ast-grep/sgconfig.yml --report-style=medium --error .
-
 .PHONY: lint-testonly-exports
 lint-testonly-exports: ## Verify production exports are not referenced only from tests.
 	@GOFLAGS="$(GOFLAGS_VENDOR)" go run ./hack/tools/testonly_exports
-
-.PHONY: test-ast
-test-ast: generate-ast-rules ast-grep ## Run ast-grep rule tests.
-	@"$(AST_GREP)" test -c .ast-grep/sgconfig.yml
-
-.PHONY: generate-ast-rules
-generate-ast-rules: ## Generate ast-grep architecture boundary rules from policy.
-	@GOFLAGS="$(GOFLAGS_VENDOR)" go run ./hack/tools/ast_rulegen \
-		-policy .ast-grep/policy/architecture-boundaries.yml \
-		-out-dir .ast-grep/rules/generated/architecture-boundary
-
-.PHONY: verify-ast-rules-generated
-verify-ast-rules-generated: generate-ast-rules ## Verify generated ast-grep rules are up-to-date.
-	@status="$$(git status --porcelain -- .ast-grep/rules/generated/architecture-boundary)"; \
-	if [ -n "$$status" ]; then \
-		echo "Generated ast-grep rules are out of date. Run 'make generate-ast-rules' and commit the result."; \
-		echo "$$status"; \
-		exit 1; \
-	fi
-
-.PHONY: verify-arch-policy
-verify-arch-policy: verify-ast-rules-generated ## Verify architecture policy generation integrity.
 
 .PHONY: admission-contracts
 admission-contracts: kustomize ## Embed release admission policy and binding specifications.
@@ -806,7 +776,7 @@ lint-config: golangci-lint ## Verify golangci-lint linter configuration
 	"$(GOLANGCI_LINT)" config verify
 
 .PHONY: lint-ci
-lint-ci: lint-config lint vet-tagged verify-arch-policy lint-testonly-exports test-ast lint-ast ## Run CI lint gates (golangci-lint + tagged vet + test-only export audit + ast-grep tests/scans).
+lint-ci: lint-config lint vet-tagged lint-testonly-exports ## Run CI lint gates (golangci-lint + tagged vet + test-only export audit).
 
 .PHONY: vulncheck
 vulncheck: govulncheck govulncheck-ignore ## Run govulncheck to scan for known vulnerabilities (production code only). Findings listed in .govulnignore are ignored. Set VULNCHECK_SHOW_IGNORED=true to print traces even if all findings are ignored.

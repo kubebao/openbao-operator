@@ -37,7 +37,6 @@ printf 'Repository: %s\n\n' "${ROOT_DIR}"
 expected_go="$(sed -n 's/^go //p' go.mod | head -n 1)"
 expected_actionlint="$(sed -n 's/^ACTIONLINT_VERSION ?= v\{0,1\}//p' mk/dependencies.mk | head -n 1)"
 expected_semgrep="$(sed -n 's/^SEMGREP_VERSION ?= //p' mk/dependencies.mk | head -n 1)"
-expected_ast_grep="$(sed -n 's/^AST_GREP_VERSION ?= //p' mk/dependencies.mk | head -n 1)"
 expected_hugo="$(tr -d '[:space:]' < .hugo-version)"
 if command -v go >/dev/null 2>&1; then
   current_go="$(go env GOVERSION 2>/dev/null || true)"
@@ -80,17 +79,6 @@ if command -v tilt >/dev/null 2>&1; then
   ok "tilt: $(command -v tilt)"
 else
   warn "tilt missing (optional for the local Kubernetes dev loop)"
-fi
-
-if [ -x "${ROOT_DIR}/bin/ast-grep" ]; then
-  current_ast_grep="$("${ROOT_DIR}/bin/ast-grep" --version 2>/dev/null || true)"
-  if [ "${current_ast_grep}" = "ast-grep ${expected_ast_grep}" ]; then
-    ok "ast-grep bootstrapped locally (${current_ast_grep})"
-  else
-    warn "ast-grep version mismatch: expected ${expected_ast_grep}, found ${current_ast_grep:-unknown} (run 'make ast-grep')"
-  fi
-else
-  warn "ast-grep not bootstrapped locally yet (run 'make bootstrap' or 'make ast-grep')"
 fi
 
 if [ -x "${ROOT_DIR}/bin/semgrep-venv/bin/python" ]; then

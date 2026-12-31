@@ -79,6 +79,6 @@ knowledge_base:
       - files: ".agents/rules/generated-artifacts.md"
         applyTo: >-
           api/**,config/**,charts/**,dist/**,hack/**,go.mod,go.sum,vendor/**,
-          website/generated/**,.ast-grep/**
+          website/generated/**
       - files: ".agents/rules/documentation.md,website/EDITORIAL.md"
         applyTo: "**/*.md"
