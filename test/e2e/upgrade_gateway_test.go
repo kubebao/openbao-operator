@@ -231,7 +231,7 @@ var _ = Describe("Upgrade Strategies: Gateway API", Label("upgrade", "upgrades",
 
 				initialVersion := envOrDefault("E2E_UPGRADE_FROM_VERSION", defaultUpgradeFromVersion)
 				upgradeCluster = newThreeVoterUpgradeCluster(tenantNamespace, "gateway-cluster", initialVersion)
-				upgradeCluster.Spec.Upgrade.Strategy = openbaov1alpha1.UpdateStrategyRollingUpdate
+				upgradeCluster.Spec.Upgrade = &openbaov1alpha1.UpgradeConfig{Strategy: openbaov1alpha1.UpdateStrategyRollingUpdate}
 				upgradeCluster.Spec.Gateway = &openbaov1alpha1.GatewayConfig{
 					Enabled: true,
 					GatewayRef: openbaov1alpha1.GatewayReference{

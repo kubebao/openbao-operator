@@ -630,8 +630,10 @@ var _ = Describe("Upgrade Strategies", Label("upgrade", "upgrades", "cluster", "
 					},
 				},
 			}
-			recoveryCluster.Spec.Upgrade.PreUpgradeSnapshot = true
-			recoveryCluster.Spec.Upgrade.Strategy = openbaov1alpha1.UpdateStrategyRollingUpdate
+			recoveryCluster.Spec.Upgrade = &openbaov1alpha1.UpgradeConfig{
+				Strategy:           openbaov1alpha1.UpdateStrategyRollingUpdate,
+				PreUpgradeSnapshot: true,
+			}
 			Expect(admin.Create(ctx, recoveryCluster)).To(Succeed())
 
 			snapshotNetworkPolicy := newBackupNetworkPolicy(tenantNamespace, recoveryCluster.Name, storage.Name, 9000, "backup")
