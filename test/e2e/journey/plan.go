@@ -8,13 +8,23 @@ import (
 	"slices"
 )
 
-const RollingSnapshot = "upgrade-strategies-retries-a-failed-rolling-pre-upgrade-fade7ad8"
+const (
+	CreateVoters    = "cluster-lifecycle-creates-a-cluster-with-1-replica-9792a98c"
+	GrowVoters      = "cluster-lifecycle-scales-up-to-3-replicas-and-9bd63a38"
+	ReduceVoters    = "cluster-lifecycle-scales-down-to-1-replica-remains-f03c312f"
+	RollingSnapshot = "upgrade-strategies-retries-a-failed-rolling-pre-upgrade-fade7ad8"
+)
 
 // Action identifies a privileged change. Permission never substitutes for
 // evidence that the change took effect.
 type Action string
 
 const (
+	WriteMarker     Action = "write pre-resize value"
+	IncreaseVoters  Action = "grow to three voters"
+	DecreaseVoters  Action = "reduce to one voter"
+	RefreshQuorum   Action = "refresh Autopilot"
+	WriteSmoke      Action = "write after reduction"
 	RequestUpgrade  Action = "request upgrade"
 	RepairPolicy    Action = "repair snapshot policy"
 	WithdrawUpgrade Action = "withdraw upgrade"
@@ -29,6 +39,9 @@ type contract struct {
 
 func contracts() []contract {
 	return []contract{
+		{id: CreateVoters, actions: []Action{WriteMarker}},
+		{id: GrowVoters, requires: []string{CreateVoters}, actions: []Action{IncreaseVoters, RefreshQuorum}},
+		{id: ReduceVoters, requires: []string{GrowVoters}, actions: []Action{DecreaseVoters, RefreshQuorum, WriteSmoke}},
 		{id: RollingSnapshot, actions: []Action{RequestUpgrade, RepairPolicy, WithdrawUpgrade, RetryUpgrade}},
 	}
 }
@@ -43,6 +56,9 @@ type Registration struct {
 type Plan struct {
 	selected map[string]contract
 	filtered map[string]bool
+	// Ordered cases share a worker. Only a completed observation of this
+	// cluster can supply the history required by its next case.
+	completed map[string]string
 }
 
 // PlanCases verifies the ordered history before suite setup. Never silently
@@ -55,7 +71,7 @@ func PlanCases(cases []Registration) (*Plan, error) {
 		}
 		byID[c.id] = c
 	}
-	p := &Plan{selected: make(map[string]contract), filtered: make(map[string]bool)}
+	p := &Plan{selected: make(map[string]contract), filtered: make(map[string]bool), completed: make(map[string]string)}
 	registered := make(map[string]bool)
 	for _, item := range cases {
 		if item.ID == "" || registered[item.ID] {
@@ -87,6 +103,7 @@ func PlanCases(cases []Registration) (*Plan, error) {
 // Execution is local to one invocation. A rejected action stays rejected
 // across Eventually retries, even when the caller ignores the error.
 type Execution struct {
+	plan     *Plan
 	contract contract
 	uid      string
 	attempts map[Action]int
@@ -98,7 +115,12 @@ func (p *Plan) BeginCase(id, clusterUID string) (*Execution, error) {
 	if !ok || clusterUID == "" {
 		return nil, fmt.Errorf("case %q needs a selected contract and a cluster UID", id)
 	}
-	return &Execution{contract: c, uid: clusterUID, attempts: make(map[Action]int)}, nil
+	for _, producer := range c.requires {
+		if p.completed[producer] != clusterUID {
+			return nil, fmt.Errorf("case %s needs completed %s on cluster UID %q", id, producer, clusterUID)
+		}
+	}
+	return &Execution{plan: p, contract: c, uid: clusterUID, attempts: make(map[Action]int)}, nil
 }
 
 // Permit checks the fresh subject on every write attempt. The caller also
@@ -124,7 +146,11 @@ func (e *Execution) Finalize(check func() error) error {
 			problems = append(problems, fmt.Errorf("missing action %q", a))
 		}
 	}
-	return errors.Join(problems...)
+	if err := errors.Join(problems...); err != nil {
+		return err
+	}
+	e.plan.completed[e.contract.id] = e.uid
+	return nil
 }
 
 // A completion travels in the report of the It that produced it. A string

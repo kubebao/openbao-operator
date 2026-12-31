@@ -29,8 +29,21 @@ func TestJourneyCatalog(t *testing.T) {
 	t.Logf("%d of %d installed cases have contracts", len(contracts()), len(inventory))
 }
 
+func withFilteredCases(cases ...Registration) []Registration {
+	seen := map[string]bool{}
+	for _, c := range cases {
+		seen[c.ID] = true
+	}
+	for _, c := range contracts() {
+		if !seen[c.id] {
+			cases = append(cases, Registration{ID: c.id})
+		}
+	}
+	return cases
+}
+
 func TestJourneyExecution(t *testing.T) {
-	registrations := []Registration{{ID: RollingSnapshot, Selected: true}, {ID: "neighbor"}}
+	registrations := withFilteredCases(Registration{ID: RollingSnapshot, Selected: true}, Registration{ID: "neighbor"})
 	for _, reg := range [][]Registration{nil, append(registrations, registrations[0]), append(registrations, Registration{})} {
 		if _, err := PlanCases(reg); err == nil {
 			t.Errorf("accepted incomplete or duplicate inventory %v", reg)
@@ -88,11 +101,11 @@ func TestJourneyExecution(t *testing.T) {
 }
 
 func TestJourneyMissingResults(t *testing.T) {
-	p, err := PlanCases([]Registration{{ID: RollingSnapshot, Selected: true}, {ID: "neighbor"}})
+	p, err := PlanCases(withFilteredCases(Registration{ID: RollingSnapshot, Selected: true}, Registration{ID: "neighbor"}))
 	if err != nil {
 		t.Fatal(err)
 	}
-	filtered, err := PlanCases([]Registration{{ID: RollingSnapshot}})
+	filtered, err := PlanCases(withFilteredCases())
 	if err != nil {
 		t.Fatal(err)
 	}

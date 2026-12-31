@@ -13,7 +13,6 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
-	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	storagev1 "k8s.io/api/storage/v1"
@@ -33,6 +32,7 @@ import (
 	platformconstants "github.com/kubebao/openbao-operator/internal/platform/constants"
 	"github.com/kubebao/openbao-operator/test/e2e/framework"
 	e2ehelpers "github.com/kubebao/openbao-operator/test/e2e/helpers"
+	"github.com/kubebao/openbao-operator/test/e2e/journey"
 )
 
 var _ = Describe("Cluster Lifecycle", Label("lifecycle", "cluster"), Ordered, func() {
@@ -92,79 +92,18 @@ var _ = Describe("Cluster Lifecycle", Label("lifecycle", "cluster"), Ordered, fu
 				auditFileStorage.StorageClassName = &sc
 			}
 
-			cluster := &openbaov1alpha1.OpenBaoCluster{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      clusterName,
-					Namespace: f.Namespace,
-				},
-				Spec: openbaov1alpha1.OpenBaoClusterSpec{
-					ControllerJWTMode: openbaov1alpha1.ControllerJWTModeTarget,
-					Profile:           openbaov1alpha1.ProfileDevelopment,
-					Version:           openBaoVersion,
-					Image:             openBaoImage,
-					Replicas:          1,
-					InitContainer: &openbaov1alpha1.InitContainerConfig{
-						Enabled: true,
-						Image:   configInitImage,
+			cluster := lifecycleCluster(f.Namespace, clusterName, append(framework.DefaultAdminSelfInitRequests(), e2ehelpers.CreateE2ERequests(f.Namespace)...))
+			cluster.Spec.ReconcilePolicies = true
+			cluster.Spec.Maintenance = &openbaov1alpha1.MaintenanceConfig{Enabled: true}
+			cluster.Spec.AuditFileStorage = auditFileStorage
+			cluster.Spec.Audit = []openbaov1alpha1.AuditDevice{
+				{
+					Type:        "file",
+					Path:        "file",
+					Description: "E2E file audit log",
+					FileOptions: &openbaov1alpha1.FileAuditOptions{
+						FilePath: "/openbao/audit/audit.jsonl",
 					},
-					ReconcilePolicies: true,
-					SelfInit: &openbaov1alpha1.SelfInitConfig{
-						Enabled: true,
-						OIDC: &openbaov1alpha1.SelfInitOIDCConfig{
-							Enabled: true,
-						},
-						Requests: append(
-							framework.DefaultAdminSelfInitRequests(),
-							e2ehelpers.CreateE2ERequests(f.Namespace)...,
-						),
-					},
-					TLS: openbaov1alpha1.TLSConfig{
-						Enabled:        true,
-						Mode:           openbaov1alpha1.TLSModeOperatorManaged,
-						RotationPeriod: "720h",
-					},
-					Storage: openbaov1alpha1.StorageConfig{
-						Size: "1Gi",
-					},
-					Maintenance: &openbaov1alpha1.MaintenanceConfig{
-						Enabled: true,
-					},
-					Network: &openbaov1alpha1.NetworkConfig{
-						APIServerCIDR:        apiServerCIDR,
-						APIServerEndpointIPs: apiServerEndpointIPs,
-						APIServerEgress:      framework.APIServerEgressForNetworkProfile(),
-						IngressRules: []networkingv1.NetworkPolicyIngressRule{
-							{
-								From: []networkingv1.NetworkPolicyPeer{
-									{
-										PodSelector: &metav1.LabelSelector{
-											MatchLabels: map[string]string{
-												"role": "test-verifier",
-											},
-										},
-									},
-								},
-								Ports: []networkingv1.NetworkPolicyPort{
-									{
-										Protocol: ptr.To(corev1.ProtocolTCP),
-										Port:     ptr.To(intstr.FromInt(8200)),
-									},
-								},
-							},
-						},
-					},
-					AuditFileStorage: auditFileStorage,
-					Audit: []openbaov1alpha1.AuditDevice{
-						{
-							Type:        "file",
-							Path:        "file",
-							Description: "E2E file audit log",
-							FileOptions: &openbaov1alpha1.FileAuditOptions{
-								FilePath: "/openbao/audit/audit.jsonl",
-							},
-						},
-					},
-					DeletionPolicy: openbaov1alpha1.DeletionPolicyDeleteAll,
 				},
 			}
 			if sc := os.Getenv("E2E_STORAGE_CLASS"); strings.TrimSpace(sc) != "" {
@@ -534,13 +473,15 @@ var _ = Describe("Cluster Lifecycle", Label("lifecycle", "cluster"), Ordered, fu
 		"smoke",
 	), func() {
 		var (
-			f   *framework.Framework
-			c   client.Client
-			cfg *rest.Config
+			f       *framework.Framework
+			c       client.Client
+			cfg     *rest.Config
+			scaling *scalingFixture
 		)
 
 		const (
 			clusterName = "scaling-cluster"
+			markerPath  = "secret/scaling-cluster-before-resize"
 		)
 
 		BeforeAll(func() {
@@ -560,47 +501,8 @@ var _ = Describe("Cluster Lifecycle", Label("lifecycle", "cluster"), Ordered, fu
 			}
 			cleanupCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 			defer cancel()
-			_ = f.Cleanup(cleanupCtx)
+			Expect(f.Cleanup(cleanupCtx)).To(Succeed())
 		})
-
-		verifyClusterServesJWTAuthenticatedKV := func(secretPath, expectedValue string) {
-			verifierLabels := map[string]string{"role": "test-verifier"}
-
-			Eventually(func(g Gomega) {
-				baoAddr, err := e2ehelpers.ResolveActiveOpenBaoAddress(ctx, c, f.Namespace, clusterName)
-				g.Expect(err).NotTo(HaveOccurred())
-
-				g.Expect(e2ehelpers.WriteSecretViaJWT(
-					ctx,
-					cfg,
-					c,
-					f.Namespace,
-					openBaoImage,
-					baoAddr,
-					"default",
-					"e2e-test",
-					secretPath,
-					verifierLabels,
-					map[string]string{"foo": expectedValue},
-				)).To(Succeed())
-
-				value, err := e2ehelpers.ReadSecretViaJWT(
-					ctx,
-					cfg,
-					c,
-					f.Namespace,
-					openBaoImage,
-					baoAddr,
-					"default",
-					"e2e-test",
-					secretPath,
-					verifierLabels,
-					"foo",
-				)
-				g.Expect(err).NotTo(HaveOccurred())
-				g.Expect(value).To(Equal(expectedValue))
-			}, framework.DefaultLongWaitTimeout, 10*time.Second).Should(Succeed())
-		}
 
 		checkQuorum := func(svc *corev1.Service, want int, timeout time.Duration) {
 			GinkgoHelper()
@@ -611,19 +513,7 @@ var _ = Describe("Cluster Lifecycle", Label("lifecycle", "cluster"), Ordered, fu
 					"default", map[string]string{"role": "test-verifier"}, want,
 				)
 			}, timeout, 5*time.Second).Should(Succeed(), "expected Raft Autopilot min_quorum=%d", want)
-		}
-
-		setReplicas := func(replicas int32) {
-			GinkgoHelper()
-			key := types.NamespacedName{Name: clusterName, Namespace: f.Namespace}
-			Expect(retry.RetryOnConflict(retry.DefaultRetry, func() error {
-				cluster := &openbaov1alpha1.OpenBaoCluster{}
-				if err := c.Get(ctx, key, cluster); err != nil {
-					return err
-				}
-				cluster.Spec.Replicas = replicas
-				return c.Update(ctx, cluster)
-			})).To(Succeed())
+			scaling.stage.MinQuorum = want
 		}
 
 		waitForReady := func(replicas int32) {
@@ -635,11 +525,8 @@ var _ = Describe("Cluster Lifecycle", Label("lifecycle", "cluster"), Ordered, fu
 		// WaitForStatefulSetReady also accepts a larger count during a reduction.
 		waitForExactCount := func(replicas int32) {
 			GinkgoHelper()
-			key := types.NamespacedName{Name: clusterName, Namespace: f.Namespace}
 			Eventually(func(g Gomega) {
-				sts := &appsv1.StatefulSet{}
-				g.Expect(c.Get(ctx, key, sts)).To(Succeed())
-				g.Expect(sts.Status.ReadyReplicas).To(Equal(replicas))
+				g.Expect(scaling.readVoterPool(g).Status.ReadyReplicas).To(Equal(replicas))
 			}, framework.DefaultLongWaitTimeout, framework.DefaultPollInterval).Should(Succeed())
 		}
 
@@ -654,73 +541,16 @@ var _ = Describe("Cluster Lifecycle", Label("lifecycle", "cluster"), Ordered, fu
 			"case:cluster-lifecycle-creates-a-cluster-with-1-replica-9792a98c",
 		), func() {
 			By(fmt.Sprintf("creating OpenBaoCluster %q with 1 replica", clusterName))
-			requests := append(
-				append([]openbaov1alpha1.SelfInitRequest{}, e2ehelpers.CreateAutopilotVerificationRequests(f.Namespace)...),
-				e2ehelpers.CreateE2ERequests(f.Namespace)...,
-			)
-			cluster := &openbaov1alpha1.OpenBaoCluster{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      clusterName,
-					Namespace: f.Namespace,
-				},
-				Spec: openbaov1alpha1.OpenBaoClusterSpec{
-					ControllerJWTMode: openbaov1alpha1.ControllerJWTModeTarget,
-					Profile:           openbaov1alpha1.ProfileDevelopment,
-					Version:           openBaoVersion,
-					Image:             openBaoImage,
-					Replicas:          1,
-					InitContainer: &openbaov1alpha1.InitContainerConfig{
-						Enabled: true,
-						Image:   configInitImage,
-					},
-					SelfInit: &openbaov1alpha1.SelfInitConfig{
-						Enabled: true,
-						OIDC: &openbaov1alpha1.SelfInitOIDCConfig{
-							Enabled: true,
-						},
-						Requests: requests,
-					},
-					TLS: openbaov1alpha1.TLSConfig{
-						Enabled:        true,
-						Mode:           openbaov1alpha1.TLSModeOperatorManaged,
-						RotationPeriod: "720h",
-					},
-					Storage: openbaov1alpha1.StorageConfig{
-						Size: "1Gi",
-					},
-					Network: &openbaov1alpha1.NetworkConfig{
-						APIServerCIDR:        apiServerCIDR,
-						APIServerEndpointIPs: apiServerEndpointIPs,
-						APIServerEgress:      framework.APIServerEgressForNetworkProfile(),
-						IngressRules: []networkingv1.NetworkPolicyIngressRule{
-							{
-								From: []networkingv1.NetworkPolicyPeer{
-									{
-										PodSelector: &metav1.LabelSelector{
-											MatchLabels: map[string]string{
-												"role": "test-verifier",
-											},
-										},
-									},
-								},
-								Ports: []networkingv1.NetworkPolicyPort{
-									{
-										Protocol: &[]corev1.Protocol{corev1.ProtocolTCP}[0],
-										Port:     &[]intstr.IntOrString{intstr.FromInt(8200)}[0],
-									},
-								},
-							},
-						},
-					},
-					// Establish a stable ClusterIP Service for verification (DNS is more reliable than Headless in Kind)
-					Service: &openbaov1alpha1.ServiceConfig{
-						Type: "ClusterIP",
-					},
-					DeletionPolicy: openbaov1alpha1.DeletionPolicyDeleteAll,
-				},
-			}
+			requests := append(e2ehelpers.CreateAutopilotVerificationRequests(f.Namespace), e2ehelpers.CreateE2ERequests(f.Namespace)...)
+			requests = append(requests, e2ehelpers.CreateJWTPolicyRoleRequests(f.Namespace, "default", "read-membership", "read-membership", `path "sys/storage/raft/configuration" { capabilities = ["read"] }
+path "sys/storage/raft/autopilot/state" { capabilities = ["read"] }`)...)
+			cluster := lifecycleCluster(f.Namespace, clusterName, requests)
+			cluster.Spec.Service = &openbaov1alpha1.ServiceConfig{Type: "ClusterIP"}
 
+			Expect(installedCaseID(CurrentSpecReport())).To(Equal(journey.CreateVoters))
 			Expect(c.Create(ctx, cluster)).To(Succeed())
+			scaling = &scalingFixture{ctx: ctx, tenant: f, cfg: cfg}
+			scaling.beginVoterStage(cluster)
 
 			By("waiting for StatefulSet to be ready with 1 replica")
 			waitForReady(1)
@@ -754,13 +584,16 @@ var _ = Describe("Cluster Lifecycle", Label("lifecycle", "cluster"), Ordered, fu
 			time.Sleep(5 * time.Second)
 			By("verifying Raft Autopilot min_quorum=1 (Development profile with 1 replica)")
 			checkQuorum(svc, 1, 2*time.Minute)
+			By("confirming the initial voting member and recording a value before resizing")
+			scaling.verifyServingVoters()
+			scaling.stage.Marker = scaling.readScalingValue(markerPath, journey.WriteMarker, "before-"+string(cluster.UID))
 		})
 
 		It("scales up to 3 replicas and verifies autopilot min_quorum=3", Label(
 			"case:cluster-lifecycle-scales-up-to-3-replicas-and-9bd63a38",
 		), func() {
 			By("updating cluster to 3 replicas")
-			setReplicas(3)
+			scaling.editVoters(journey.IncreaseVoters)
 			By("waiting for the StatefulSet to reach at least 3 ready replicas")
 			waitForReady(3)
 			By("confirming exactly 3 ready StatefulSet replicas")
@@ -769,16 +602,19 @@ var _ = Describe("Cluster Lifecycle", Label("lifecycle", "cluster"), Ordered, fu
 			By("getting public service for autopilot verification")
 			svc := publicService()
 			By("triggering reconcile after scale up so autopilot settings are refreshed promptly")
-			Expect(f.TriggerReconcile(ctx, clusterName)).To(Succeed())
+			scaling.editVoters(journey.RefreshQuorum)
 			By("verifying Raft Autopilot min_quorum=3 (Development profile with 3 replicas)")
 			checkQuorum(svc, 3, framework.DefaultLongWaitTimeout)
+			By("confirming the serving voting members and reading the pre-resize value")
+			scaling.verifyServingVoters()
+			scaling.stage.Marker = scaling.readScalingValue(markerPath, "", "before-"+string(scaling.stage.Request.UID))
 		})
 
 		It("scales down to 1 replica, remains responsive, and verifies autopilot min_quorum=1", Label(
 			"case:cluster-lifecycle-scales-down-to-1-replica-remains-f03c312f",
 		), func() {
 			By("updating cluster to 1 replica")
-			setReplicas(1)
+			scaling.editVoters(journey.DecreaseVoters)
 			By("waiting for the StatefulSet to have at least 1 ready replica")
 			waitForReady(1)
 			By("confirming exactly 1 ready StatefulSet replica")
@@ -789,18 +625,78 @@ var _ = Describe("Cluster Lifecycle", Label("lifecycle", "cluster"), Ordered, fu
 			By("getting public service for autopilot verification")
 			svc := publicService()
 			By("triggering reconcile after scale down so autopilot settings are refreshed promptly")
-			Expect(f.TriggerReconcile(ctx, clusterName)).To(Succeed())
+			scaling.editVoters(journey.RefreshQuorum)
 			By("verifying Raft Autopilot min_quorum=1 (Development profile with 1 replica)")
 			checkQuorum(svc, 1, framework.DefaultLongWaitTimeout)
+			By("confirming the serving voting members and reading the pre-resize value")
+			scaling.verifyServingVoters()
+			scaling.stage.Marker = scaling.readScalingValue(markerPath, "", "before-"+string(scaling.stage.Request.UID))
 
 			By("verifying the remaining cluster still serves JWT-authenticated KV traffic")
-			verifyClusterServesJWTAuthenticatedKV(
-				fmt.Sprintf("secret/%s-scaledown-smoke", clusterName),
-				"still-responsive-after-3-to-1",
-			)
+			scaling.stage.Smoke = scaling.readScalingValue("secret/scaling-cluster-scaledown-smoke", journey.WriteSmoke, "still-responsive-after-3-to-1")
 		})
 	})
 })
+
+func lifecycleCluster(namespace, name string, requests []openbaov1alpha1.SelfInitRequest) *openbaov1alpha1.OpenBaoCluster {
+	return &openbaov1alpha1.OpenBaoCluster{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      name,
+			Namespace: namespace,
+		},
+		Spec: openbaov1alpha1.OpenBaoClusterSpec{
+			ControllerJWTMode: openbaov1alpha1.ControllerJWTModeTarget,
+			Profile:           openbaov1alpha1.ProfileDevelopment,
+			Version:           openBaoVersion,
+			Image:             openBaoImage,
+			Replicas:          1,
+			InitContainer: &openbaov1alpha1.InitContainerConfig{
+				Enabled: true,
+				Image:   configInitImage,
+			},
+			SelfInit: &openbaov1alpha1.SelfInitConfig{
+				Enabled: true,
+				OIDC: &openbaov1alpha1.SelfInitOIDCConfig{
+					Enabled: true,
+				},
+				Requests: requests,
+			},
+			TLS: openbaov1alpha1.TLSConfig{
+				Enabled:        true,
+				Mode:           openbaov1alpha1.TLSModeOperatorManaged,
+				RotationPeriod: "720h",
+			},
+			Storage: openbaov1alpha1.StorageConfig{
+				Size: "1Gi",
+			},
+			Network: &openbaov1alpha1.NetworkConfig{
+				APIServerCIDR:        apiServerCIDR,
+				APIServerEndpointIPs: apiServerEndpointIPs,
+				APIServerEgress:      framework.APIServerEgressForNetworkProfile(),
+				IngressRules: []networkingv1.NetworkPolicyIngressRule{
+					{
+						From: []networkingv1.NetworkPolicyPeer{
+							{
+								PodSelector: &metav1.LabelSelector{
+									MatchLabels: map[string]string{
+										"role": "test-verifier",
+									},
+								},
+							},
+						},
+						Ports: []networkingv1.NetworkPolicyPort{
+							{
+								Protocol: ptr.To(corev1.ProtocolTCP),
+								Port:     ptr.To(intstr.FromInt(8200)),
+							},
+						},
+					},
+				},
+			},
+			DeletionPolicy: openbaov1alpha1.DeletionPolicyDeleteAll,
+		},
+	}
+}
 
 func readAuditRecordsFromPVC(
 	ctx context.Context,

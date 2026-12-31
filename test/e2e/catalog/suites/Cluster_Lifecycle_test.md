@@ -35,6 +35,7 @@ Recorded checkpoints:
 - ensuring public service exists for autopilot verification
 - allowing five seconds for the initial Autopilot update
 - verifying Raft Autopilot min_quorum=1 (Development profile with 1 replica)
+- confirming the initial voting member and recording a value before resizing
 
 
 ## `cluster-lifecycle-scales-down-to-1-replica-remains-f03c312f`
@@ -55,6 +56,7 @@ Recorded checkpoints:
 - getting public service for autopilot verification
 - triggering reconcile after scale down so autopilot settings are refreshed promptly
 - verifying Raft Autopilot min_quorum=1 (Development profile with 1 replica)
+- confirming the serving voting members and reading the pre-resize value
 - verifying the remaining cluster still serves JWT-authenticated KV traffic
 
 
@@ -75,6 +77,7 @@ Recorded checkpoints:
 - getting public service for autopilot verification
 - triggering reconcile after scale up so autopilot settings are refreshed promptly
 - verifying Raft Autopilot min_quorum=3 (Development profile with 3 replicas)
+- confirming the serving voting members and reading the pre-resize value
 
 
 ## `cluster-lifecycle-requires-target-self-init-for-new-clusters`

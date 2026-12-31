@@ -6,10 +6,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"strings"
 	"time"
 
-	"github.com/google/uuid"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	appsv1 "k8s.io/api/apps/v1"
@@ -18,13 +16,11 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
-	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	ctrlconfig "sigs.k8s.io/controller-runtime/pkg/client/config"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
-	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
 	"github.com/kubebao/openbao-operator/test/e2e/framework"
 	e2ehelpers "github.com/kubebao/openbao-operator/test/e2e/helpers"
 )
@@ -108,24 +104,6 @@ path "sys/storage/raft/remove-peer" {
 			}
 		}
 		command := func(script string) (string, error) { return runRaftJWTCommand(ctx, f, cluster, role, script) }
-		readState := func() (portopenbao.RaftConfigurationResponse, portopenbao.RaftAutopilotStateResponse, error) {
-			output, err := command("bao read -format=json sys/storage/raft/configuration\nbao read -format=json sys/storage/raft/autopilot/state")
-			var membership struct {
-				Data portopenbao.RaftConfigurationResponse `json:"data"`
-			}
-			var health struct {
-				Data portopenbao.RaftAutopilotStateResponse `json:"data"`
-			}
-			if err != nil {
-				return membership.Data, health.Data, err
-			}
-			decoder := json.NewDecoder(strings.NewReader(output))
-			if err := decoder.Decode(&membership); err != nil {
-				return membership.Data, health.Data, err
-			}
-			err = decoder.Decode(&health)
-			return membership.Data, health.Data, err
-		}
 
 		By("pausing only this cluster and waiting for the controller to acknowledge the pause")
 		Expect(f.Client.Get(ctx, client.ObjectKeyFromObject(cluster), cluster)).To(Succeed())
@@ -141,7 +119,7 @@ path "sys/storage/raft/remove-peer" {
 		}, time.Minute, time.Second).Should(Succeed())
 
 		By("removing the highest ordinal peer through its constrained test JWT role")
-		membership, _, err := readState()
+		membership, _, err := readNativeRaft(ctx, f, cluster, role)
 		Expect(err).NotTo(HaveOccurred())
 		victimFound := false
 		for _, peer := range membership.Config.Servers {
@@ -156,7 +134,7 @@ path "sys/storage/raft/remove-peer" {
 		}
 		Expect(victimFound).To(BeTrue(), "the highest ordinal must be a real native Raft member")
 		Eventually(func(g Gomega) {
-			config, _, err := readState()
+			config, _, err := readNativeRaft(ctx, f, cluster, role)
 			g.Expect(err).NotTo(HaveOccurred())
 			for _, peer := range config.Config.Servers {
 				if peer.NodeID == victim {
@@ -168,7 +146,7 @@ path "sys/storage/raft/remove-peer" {
 		Expect(err).NotTo(HaveOccurred())
 
 		assertRetainedMembership := func(g Gomega) {
-			config, health, err := readState()
+			config, health, err := readNativeRaft(ctx, f, cluster, role)
 			g.Expect(err).NotTo(HaveOccurred())
 			g.Expect(config.Config.Servers).To(HaveLen(retainedMembers))
 			voters := 0
@@ -335,7 +313,7 @@ path "sys/storage/raft/remove-peer" {
 		Expect(json.Unmarshal([]byte(output), &status)).To(Succeed())
 		Expect(status.Initialized).To(BeTrue())
 		Expect(status.Sealed).To(BeFalse())
-		membership, health, err := readState()
+		membership, health, err := readNativeRaft(ctx, f, cluster, role)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(membership.Config.Servers).To(HaveLen(retainedMembers))
 		for _, peer := range membership.Config.Servers {
@@ -351,52 +329,3 @@ path "sys/storage/raft/remove-peer" {
 		"case:scale-down-read-replica-interruption", "covers:interrupted-scale-down",
 	), func(ctx SpecContext) { run(ctx, true) })
 })
-
-func runRaftJWTCommand(ctx context.Context, f *framework.Framework, cluster *openbaov1alpha1.OpenBaoCluster, role, command string) (string, error) {
-	cfg, err := ctrlconfig.GetConfig()
-	if err != nil {
-		return "", err
-	}
-	address, err := e2ehelpers.ResolveActiveOpenBaoAddress(ctx, f.Client, f.Namespace, cluster.Name)
-	if err != nil {
-		return "", err
-	}
-	script := fmt.Sprintf(`set -eu
-export BAO_ADDR=%q BAO_CACERT=/ca/ca.crt BAO_TLS_SERVER_NAME=%q BAO_CLIENT_TIMEOUT=10s
-BAO_TOKEN=$(bao write -field=token auth/jwt-operator/login role=%q jwt=@/jwt/token)
-export BAO_TOKEN
-%s`, address, "openbao-cluster-"+cluster.Name+".local", role, command)
-	pod := &corev1.Pod{
-		ObjectMeta: metav1.ObjectMeta{Name: "scale-client-" + uuid.NewString()[:8], Namespace: f.Namespace,
-			Labels: map[string]string{constants.LabelOpenBaoCluster: cluster.Name, constants.LabelOpenBaoComponent: constants.ComponentBackup}},
-		Spec: corev1.PodSpec{
-			ServiceAccountName: "default", AutomountServiceAccountToken: ptr.To(false), RestartPolicy: corev1.RestartPolicyNever,
-			SecurityContext: &corev1.PodSecurityContext{RunAsNonRoot: ptr.To(true), RunAsUser: ptr.To(int64(100)),
-				RunAsGroup: ptr.To(int64(1000)), FSGroup: ptr.To(int64(1000)),
-				SeccompProfile: &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault}},
-			Volumes: []corev1.Volume{
-				{Name: "ca", VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
-					SecretName: cluster.Name + "-tls-ca", Items: []corev1.KeyToPath{{Key: "ca.crt", Path: "ca.crt"}},
-				}}},
-				{Name: "jwt", VolumeSource: corev1.VolumeSource{Projected: &corev1.ProjectedVolumeSource{Sources: []corev1.VolumeProjection{{
-					ServiceAccountToken: &corev1.ServiceAccountTokenProjection{Audience: "openbao-internal", ExpirationSeconds: ptr.To(int64(3600)), Path: "token"},
-				}}}}},
-			},
-			Containers: []corev1.Container{{Name: "bao", Image: cluster.Spec.Image, ImagePullPolicy: corev1.PullIfNotPresent,
-				Command: []string{"/bin/sh", "-ec"}, Args: []string{script},
-				VolumeMounts: []corev1.VolumeMount{{Name: "ca", MountPath: "/ca", ReadOnly: true}, {Name: "jwt", MountPath: "/jwt", ReadOnly: true}},
-				SecurityContext: &corev1.SecurityContext{AllowPrivilegeEscalation: ptr.To(false),
-					Capabilities: &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}}},
-			}},
-		},
-	}
-	defer func() { _ = e2ehelpers.DeletePodBestEffort(ctx, f.Client, f.Namespace, pod.Name) }()
-	result, err := e2ehelpers.RunPodUntilCompletion(ctx, cfg, f.Client, pod, 2*time.Minute)
-	if err != nil {
-		return "", err
-	}
-	if result.Phase != corev1.PodSucceeded {
-		return "", fmt.Errorf("authenticated Raft client failed: %s", result.Logs)
-	}
-	return strings.TrimSpace(result.Logs), nil
-}
