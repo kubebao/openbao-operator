@@ -197,13 +197,7 @@ func (r *infraReconciler) reconcile(ctx context.Context, logger logr.Logger, clu
 		return recon.Result{}, err
 	}
 	workload := r.newWorkloadManager()
-	plan, err := workload.AssessVoters(ctx, cluster, voters.sts, voterSpec)
-	if errors.Is(err, portworkload.ErrVoterRolloutWaiting) {
-		return recon.Result{RequeueAfter: infraRequeueShort}, nil
-	}
-	if err != nil {
-		return recon.Result{}, err
-	}
+	plan := workloadsvc.AssessVoters(cluster, voters.sts, voterSpec)
 	voters.spec.Replicas = plan.Replicas
 	if wait, err := r.prepareVoters(ctx, logger, cluster, voters, plan); err != nil || wait {
 		return recon.Result{RequeueAfter: infraRequeueShort}, err
@@ -305,9 +299,7 @@ func (r *infraReconciler) handleVoterWorkloadError(
 	ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, err error,
 ) error {
 	pending := errors.Is(err, portworkload.ErrVoterTemplateRolloutPending)
-	// A failed reader health request must still reach the retry path.
-	if cluster.Spec.Maintenance != nil && cluster.Spec.Maintenance.Enabled &&
-		(pending || errors.Is(err, workloadsvc.ErrReaderVersionUnavailable)) {
+	if pending && cluster.Spec.Maintenance != nil && cluster.Spec.Maintenance.Enabled {
 		if syncErr := r.newWorkloadManager().ReconcileOwnedMaintenance(ctx, cluster); syncErr != nil {
 			return errors.Join(err, fmt.Errorf("reconcile maintenance during voter template hold: %w", syncErr))
 		}

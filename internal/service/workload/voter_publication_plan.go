@@ -64,7 +64,7 @@ func (v voterTemplate) planInterruptedPublication(cluster *api.OpenBaoCluster, d
 	// A fully held target can change at the published count. Returning
 	// to the running version takes precedence over a new preparation.
 	if ptr.Equal(desired.Spec.Replicas, v.sts.Spec.Replicas) && v.canWithdrawVoters(cluster) {
-		if v.withdrawalRequested(cluster, portworkload.OpenBaoContainerImage(&desired.Spec.Template.Spec)) {
+		if v.withdrawalRequested(cluster) {
 			return withdrawVoterUpgrade
 		}
 		if v.approvedRefresh(cluster, desired) {
@@ -72,7 +72,7 @@ func (v voterTemplate) planInterruptedPublication(cluster *api.OpenBaoCluster, d
 		}
 	}
 	// Finish the published count and version before changing either.
-	if *v.sts.Spec.Replicas != cluster.Spec.Replicas || pendingVersionUpgrade(cluster) || portworkload.PrefixChangesImage(cluster, v.sts, desired) {
+	if *v.sts.Spec.Replicas != cluster.Spec.Replicas || pendingVersionUpgrade(cluster) {
 		if v.deferred {
 			return activateDeferredVoterTemplate
 		}

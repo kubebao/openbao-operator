@@ -92,7 +92,7 @@ func TestDecideStatefulSetUpdateStrategy(t *testing.T) {
 			want: lock,
 		},
 		{
-			name: "v prefix alone is not a pending version upgrade",
+			name: "a leading v is not a pending version upgrade",
 			mutate: func(c *api.OpenBaoCluster, _ *appsv1.StatefulSet) {
 				c.Spec.Version = "v" + c.Status.CurrentVersion
 			},

@@ -32,16 +32,10 @@ func TestResolvedVoterHandoff(t *testing.T) {
 	edited.Spec.Template.Annotations = map[string]string{"example.org/change": "restart"}
 	require.False(t, samePromotionWithResolvedImage(cluster, sts, edited))
 	edited = desired.DeepCopy()
-	edited.Annotations[constants.AnnotationVoterDigestSource] = cluster.Spec.Image
-	require.False(t, samePromotionWithResolvedImage(cluster, sts, edited))
-	edited = desired.DeepCopy()
 	*edited.Spec.Replicas--
 	require.False(t, samePromotionWithResolvedImage(cluster, sts, edited))
 	edited.Spec.Replicas = nil
 	require.False(t, samePromotionWithResolvedImage(cluster, sts, edited))
-	prefixed := cluster.DeepCopy()
-	prefixed.Spec.Version = "v" + cluster.Status.CurrentVersion
-	require.False(t, samePromotionWithResolvedImage(prefixed, sts, desired), "a prefix change needs image evidence")
 	cluster.Generation++
 	require.False(t, samePromotionWithResolvedImage(cluster, sts, desired))
 }

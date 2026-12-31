@@ -60,7 +60,7 @@ func samePromotionWithResolvedImage(cluster *openbaov1alpha1.OpenBaoCluster, exi
 	prior := existing.Annotations[constants.AnnotationResolvedMainImage]
 	if existing.Spec.Replicas == nil || *existing.Spec.Replicas <= 1 ||
 		!sameHandoffRequest(cluster, existing) || !portworkload.DeferredVoterPromotion(cluster, existing) ||
-		cluster.Status.CurrentVersion != cluster.Spec.Version || portworkload.NeedsVoterImageCheck(cluster, desired) ||
+		!portworkload.ServesRequestedVersion(cluster) ||
 		desired.Spec.Replicas == nil || *desired.Spec.Replicas != *existing.Spec.Replicas || cluster.Spec.Replicas != *existing.Spec.Replicas {
 		return false
 	}
@@ -85,11 +85,7 @@ func samePromotionWithResolvedImage(cluster *openbaov1alpha1.OpenBaoCluster, exi
 // ordinary fingerprint with the new template, keeping partition one until
 // Kubernetes observes that write. A retry of the switch itself stays held.
 func prepareSingleVoterChange(cluster *openbaov1alpha1.OpenBaoCluster, existing, desired *appsv1.StatefulSet, fingerprint string) {
-	if cluster.Spec.Replicas != 1 || cluster.Spec.Version != cluster.Status.CurrentVersion ||
-		desired.Annotations[constants.AnnotationVoterDigestSource] != "" {
-		return
-	}
-	if desired.Annotations[constants.AnnotationResolvedMainImage] == "" {
+	if cluster.Spec.Replicas != 1 || !portworkload.ServesRequestedVersion(cluster) || desired.Annotations[constants.AnnotationResolvedMainImage] == "" {
 		return
 	}
 	if portworkload.DeferredVoterPromotion(cluster, existing) {
@@ -123,10 +119,10 @@ func preservePromotedVoterImage(existing, desired *appsv1.StatefulSet) {
 
 // A changed resolution under a deferred promotion is not a version upgrade.
 // Require all retained voters to confirm the same original reference before
-// allowing the normal repair. Prefix and legacy digest holds keep their checks.
+// allowing the normal repair.
 func (m *Manager) allowHeldVoterRepair(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, existing, desired *appsv1.StatefulSet, fingerprint string) (bool, error) {
 	if *existing.Spec.Replicas > 1 && existing.Annotations[constants.AnnotationVoterPreviousImage] != "" &&
-		cluster.Status.CurrentVersion == cluster.Spec.Version && !portworkload.NeedsVoterImageCheck(cluster, desired) {
+		portworkload.ServesRequestedVersion(cluster) {
 		err := m.checkPromotedVoters(ctx, cluster, existing)
 		return err == nil, err
 	}
@@ -134,7 +130,7 @@ func (m *Manager) allowHeldVoterRepair(ctx context.Context, cluster *openbaov1al
 	if err != nil {
 		return false, err
 	}
-	if published == portworkload.PrefixUpgrade || desired.Annotations[constants.AnnotationVoterDigestSource] != "" {
+	if published == portworkload.PrefixUpgrade {
 		return false, m.prepareHeldVoterTemplate(ctx, cluster, existing, desired, fingerprint, requested)
 	}
 	return true, nil

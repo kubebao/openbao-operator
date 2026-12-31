@@ -22,74 +22,47 @@ import (
 	workloadsvc "github.com/kubebao/openbao-operator/internal/service/workload"
 )
 
-func TestVersionPrefixSnapshotHandoff(t *testing.T) {
+func TestSnapshotHandoff(t *testing.T) {
 	for _, tc := range []struct {
 		name          string
 		voters        int32
-		partition     int32
-		changed       bool
-		retained      bool
-		legacyDigest  bool
+		version       string
 		wantSnapshots int
 	}{
-		{name: "legacy digest change", voters: 1, partition: 1, changed: true, legacyDigest: true, wantSnapshots: 1},
-		{name: "legacy digest withdrawal", voters: 1, partition: 1, legacyDigest: true},
-		{name: "legacy digest change with multiple voters", voters: 3, partition: 3, changed: true, legacyDigest: true, wantSnapshots: 1},
-		{name: "unlocked single voter on the same image", voters: 1},
-		{name: "single voter locked before controller replacement", voters: 1, partition: 1, wantSnapshots: 1},
-		{name: "single voter with changed default tag", voters: 1, partition: 1, changed: true, wantSnapshots: 1},
-		{name: "retained single voter on the same image", voters: 1, partition: 1, retained: true},
-		{name: "retained single voter on a different image", voters: 1, partition: 1, retained: true, changed: true, wantSnapshots: 1},
-		{name: "configuration rollout on the same image", voters: 3, partition: 3},
-		{name: "changed tag on the last voter", voters: 3, partition: 3, changed: true, wantSnapshots: 1},
-		{name: "same image after handoff", voters: 3, partition: 1, retained: true},
-		{name: "changed image after handoff", voters: 3, partition: 3, retained: true, changed: true, wantSnapshots: 1},
+		{name: "version change with one voter", voters: 1, version: "2.4.4", wantSnapshots: 1},
+		{name: "version change with three voters", voters: 3, version: "2.4.4", wantSnapshots: 1},
+		{name: "new image at the same version", voters: 3, version: "2.4.3"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			scheme := newSchemeWithRBAC()
 			cluster := newPreUpgradeSnapshotCluster()
 			cluster.Generation = 2
 			cluster.Spec.Profile = api.ProfileDevelopment
-			cluster.Spec.Version = "v" + cluster.Status.CurrentVersion
+			cluster.Spec.Version = tc.version
 			cluster.Spec.Replicas = tc.voters
-			if tc.retained {
-				cluster.Status.AcceptedUpgradeStrategy = api.UpdateStrategyRollingUpdate
-				cluster.Status.BlueGreen = &api.BlueGreenStatus{Phase: api.PhaseIdle, BlueRevision: "promoted", BlueControllerRevision: "rev-a"}
-				cluster.Status.SetServingVoters(&api.VoterPoolIdentity{Revision: "promoted", ControllerRevision: "rev-a"})
-			}
-			desired := constants.GetOpenBaoImage(cluster.Spec.Version)
-			original := constants.GetOpenBaoImage(cluster.Status.CurrentVersion)
-			if tc.legacyDigest {
-				cluster.Spec.Version = cluster.Status.CurrentVersion
-				original = fmt.Sprintf("index.docker.io/openbao/openbao@sha256:%064x", 1)
-				desired = fmt.Sprintf("index.docker.io/openbao/openbao@sha256:%064x", 2)
-			}
+			original := fmt.Sprintf("openbao/openbao@sha256:%064x", 1)
+			desired := fmt.Sprintf("openbao/openbao@sha256:%064x", 2)
+			cluster.Spec.Image = desired
 			sts := &appsv1.StatefulSet{
 				ObjectMeta: metav1.ObjectMeta{
 					Name: portworkload.StableVoterStatefulSetName(cluster), Namespace: cluster.Namespace, UID: "set",
 					OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(cluster, api.GroupVersion.WithKind("OpenBaoCluster"))},
-					Annotations:     map[string]string{constants.AnnotationClusterGeneration: "2", constants.AnnotationResolvedMainImage: desired},
+					Annotations: map[string]string{
+						constants.AnnotationClusterGeneration: "2", constants.AnnotationResolvedMainImage: desired,
+						constants.AnnotationOpenBaoOwnerUID: string(cluster.UID), constants.AnnotationVoterTemplateVersion: tc.version,
+						constants.AnnotationVoterRolloutTemplate: fmt.Sprintf("%064x", 1),
+					},
 				},
 				Spec: appsv1.StatefulSetSpec{
 					Replicas: ptr.To(tc.voters),
 					UpdateStrategy: appsv1.StatefulSetUpdateStrategy{
 						Type:          appsv1.RollingUpdateStatefulSetStrategyType,
-						RollingUpdate: &appsv1.RollingUpdateStatefulSetStrategy{Partition: ptr.To(tc.partition)},
+						RollingUpdate: &appsv1.RollingUpdateStatefulSetStrategy{Partition: ptr.To(tc.voters)},
 					},
 				},
-				Status: appsv1.StatefulSetStatus{ReadyReplicas: tc.voters, Replicas: tc.voters, CurrentRevision: "rev-a", UpdateRevision: "rev-a"},
-			}
-			if tc.legacyDigest {
-				sts.Annotations[constants.AnnotationVoterDigestSource] = original
-				sts.Annotations[constants.AnnotationVoterTemplateVersion] = cluster.Spec.Version
+				Status: appsv1.StatefulSetStatus{ReadyReplicas: tc.voters, Replicas: tc.voters, CurrentRevision: "rev-a", UpdateRevision: "rev-b"},
 			}
 			sts.Spec.Template.Spec.Containers = []corev1.Container{{Name: constants.ContainerBao, Image: desired}}
-			if tc.retained || (tc.voters > 1 && tc.changed) {
-				sts.Annotations[constants.AnnotationVoterRolloutTemplate] = portworkload.DeferredVoterTemplatePrefix + fmt.Sprintf("%064x", 1)
-				sts.Annotations[constants.AnnotationVoterTemplateVersion] = cluster.Spec.Version
-				sts.Annotations[constants.AnnotationOpenBaoOwnerUID] = string(cluster.UID)
-				sts.Status.CurrentRevision, sts.Status.UpdateRevision = "rev-a", "rev-b"
-			}
 			ca := &corev1.Secret{
 				ObjectMeta: metav1.ObjectMeta{Name: cluster.Name + constants.SuffixTLSCA, Namespace: cluster.Namespace},
 				Data:       map[string][]byte{"ca.crt": []byte("fake-ca")},
@@ -101,10 +74,7 @@ func TestVersionPrefixSnapshotHandoff(t *testing.T) {
 				pod.Name = portworkload.StableVoterPodName(cluster, int32(i))
 				pod.Labels[appsv1.StatefulSetPodNameLabel] = pod.Name
 				pod.OwnerReferences = []metav1.OwnerReference{*metav1.NewControllerRef(sts, appsv1.SchemeGroupVersion.WithKind("StatefulSet"))}
-				pod.Spec.Containers = []corev1.Container{{Name: constants.ContainerBao, Image: desired}}
-				if tc.changed && (tc.retained || i == int(tc.voters)-1) {
-					pod.Spec.Containers[0].Image = original
-				}
+				pod.Spec.Containers = []corev1.Container{{Name: constants.ContainerBao, Image: original}}
 				adoptRetryResetObjects(cluster, sts, pod)
 				objects = append(objects, pod)
 			}
@@ -114,12 +84,12 @@ func TestVersionPrefixSnapshotHandoff(t *testing.T) {
 			manager := newManagerWithClientFactory(c, scheme, snapshotBackups(c), rollingTestClientFactory(), nil).
 				WithAdminOpsStatusMutator(testAdminOpsMutator(c)).WithVoterRolloutGuard(renderingRetryGuard{})
 			spec := workloadsvc.StatefulSetSpec{Replicas: tc.voters, Image: desired}
-			plan, err := workloadsvc.NewManager(c, scheme, "").AssessVoters(t.Context(), cluster, sts, spec)
-			require.NoError(t, err)
+			plan := workloadsvc.AssessVoters(cluster, sts, spec)
+			require.Equal(t, tc.wantSnapshots > 0, plan.Upgrade())
 			if plan.Upgrade() {
 				manager = manager.WithCandidate(publishedCandidate(t, sts))
 			}
-			_, err = manager.Reconcile(t.Context(), logr.Discard(), cluster)
+			_, err := manager.Reconcile(t.Context(), logr.Discard(), cluster)
 			require.NoError(t, err)
 			jobs := &batchv1.JobList{}
 			require.NoError(t, c.List(t.Context(), jobs, client.InNamespace(cluster.Namespace)))
@@ -130,16 +100,16 @@ func TestVersionPrefixSnapshotHandoff(t *testing.T) {
 				require.Contains(t, container.Env, corev1.EnvVar{Name: constants.EnvStatefulSetName, Value: sts.Name})
 			}
 			require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(sts), sts))
-			require.EqualValues(t, tc.partition, *sts.Spec.UpdateStrategy.RollingUpdate.Partition, "partition must not advance before the snapshot completes")
+			require.EqualValues(t, tc.voters, *sts.Spec.UpdateStrategy.RollingUpdate.Partition, "partition must not advance before the snapshot completes")
 			require.Nil(t, cluster.Status.Upgrade)
 			if tc.wantSnapshots != 0 {
-				resumeAfterPrefixSnapshotExpiry(t, c, cluster, &jobs.Items[0])
+				resumeAfterSnapshotExpiry(t, c, cluster, &jobs.Items[0])
 			}
 		})
 	}
 }
 
-func resumeAfterPrefixSnapshotExpiry(t *testing.T, c client.WithWatch, cluster *api.OpenBaoCluster, job *batchv1.Job) {
+func resumeAfterSnapshotExpiry(t *testing.T, c client.WithWatch, cluster *api.OpenBaoCluster, job *batchv1.Job) {
 	t.Helper()
 	ctx := t.Context()
 	jobKey := client.ObjectKeyFromObject(job)
@@ -168,23 +138,6 @@ func resumeAfterPrefixSnapshotExpiry(t *testing.T, c client.WithWatch, cluster *
 		require.Equal(t, jobKey.Name, cluster.Status.Upgrade.PreUpgradeSnapshotJobName)
 	}
 	reconcile()
-	if cluster.Spec.Replicas == 1 && portworkload.StableVoterRevision(cluster) != "" {
-		// Model the StatefulSet controller replacing the stale voter.
-		pod := readyRollingTestPod(cluster, 0, true)
-		pod.Name = portworkload.StableVoterPodName(cluster, 0)
-		pod.Labels[appsv1.StatefulSetPodNameLabel] = pod.Name
-		pod.Labels[appsv1.StatefulSetRevisionLabel] = "rev-b"
-		pod.Spec.Containers = []corev1.Container{{Name: constants.ContainerBao, Image: constants.GetOpenBaoImage(cluster.Spec.Version)}}
-		sts := &appsv1.StatefulSet{}
-		require.NoError(t, c.Get(ctx, client.ObjectKey{Namespace: cluster.Namespace, Name: portworkload.StableVoterStatefulSetName(cluster)}, sts))
-		require.Zero(t, portworkload.VoterPartition(sts))
-		old := &corev1.Pod{}
-		require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(pod), old), "a partition release must not also delete the Pod")
-		require.NoError(t, c.Delete(ctx, old))
-		adoptRetryResetObjects(cluster, sts, pod)
-		pod.UID = "replaced"
-		require.NoError(t, c.Create(ctx, pod))
-	}
 	require.NoError(t, c.Get(ctx, jobKey, job))
 	require.NotNil(t, job.Spec.TTLSecondsAfterFinished)
 	require.NoError(t, c.Delete(ctx, job))

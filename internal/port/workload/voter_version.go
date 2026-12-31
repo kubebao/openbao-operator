@@ -2,7 +2,6 @@ package workload
 
 import (
 	"fmt"
-	"strings"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -16,16 +15,10 @@ import (
 // DeferredVoterTemplatePrefix marks a template held for a promotion or upgrade.
 const DeferredVoterTemplatePrefix = "deferred:"
 
-// VersionPrefixDiffers reports the one spelling difference that can describe
-// the same server version and still select a different container tag.
-func VersionPrefixDiffers(cluster *api.OpenBaoCluster) bool {
-	return cluster.Status.CurrentVersion != RollingInputsFor(cluster).Version && SameServerVersion(cluster)
-}
-
-// SameServerVersion covers image changes that do not change the server
-// version, including a legacy digest whose original tag is unknown.
-func SameServerVersion(cluster *api.OpenBaoCluster) bool {
-	return cluster.Status.CurrentVersion != "" && semver.SameVersion(cluster.Status.CurrentVersion, RollingInputsFor(cluster).Version)
+// ServesRequestedVersion reports whether the installed server already has the
+// requested version. A leading v selects another tag but not another version.
+func ServesRequestedVersion(cluster *api.OpenBaoCluster) bool {
+	return cluster.Status.CurrentVersion != "" && semver.SameVersion(cluster.Status.CurrentVersion, cluster.Spec.Version)
 }
 
 // RecordVoterRetryPartition saves the release boundary in the same patch
@@ -92,9 +85,8 @@ func InitialVoterVersion(cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet, r
 	}
 	version := sts.Annotations[constants.AnnotationVoterTemplateVersion]
 	if version == "" {
-		image := OpenBaoContainerImage(&sts.Spec.Template.Spec)
-		version = legacyVoterVersion(cluster.Spec.Version, image)
-		if image != constants.GetOpenBaoImage(version) {
+		version = cluster.Spec.Version
+		if OpenBaoContainerImage(&sts.Spec.Template.Spec) != constants.GetOpenBaoImage(version) {
 			return ""
 		}
 	}
@@ -135,68 +127,10 @@ func publishedVoterVersion(cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet,
 		return version
 	}
 	declared := sts.Annotations[constants.AnnotationVoterTemplateVersion]
-	if declared == "" {
-		return legacyVoterVersion(version, OpenBaoContainerImage(&sts.Spec.Template.Spec))
-	}
-	if !semver.SameVersion(declared, version) {
+	if declared == "" || !semver.SameVersion(declared, version) {
 		return version
 	}
 	return declared
-}
-
-// Older controllers recorded the resolved image but not the version spelling.
-// Only an exact default image can establish the other spelling. A tag on a
-// custom repository or a digest does not identify the original spec.version.
-func legacyVoterVersion(version, image string) string {
-	other, prefixed := strings.CutPrefix(version, "v")
-	if !prefixed {
-		other = "v" + version
-	}
-	if image == constants.GetOpenBaoImage(other) {
-		return other
-	}
-	return version
-}
-
-// PrefixCorrectionPending covers an older controller that copied the bare
-// registration label into status before the user removed a leading v.
-func PrefixCorrectionPending(cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet) bool {
-	current := cluster.Status.CurrentVersion
-	requested := cluster.Spec.Version
-	if cluster.Status.Upgrade != nil || (current != "" && current != requested) ||
-		publishedVoterVersion(cluster, sts, requested) == requested {
-		return false
-	}
-	// An ordinary rollout can replace a voter even under a full partition.
-	// An unready voter can also enter OnDelete repair. Let both finish on
-	// the published image before changing the tag.
-	strategy := &sts.Spec.UpdateStrategy
-	if sts.Annotations[constants.AnnotationVoterTemplateRepair] != "" {
-		return true
-	}
-	if strategy.Type == appsv1.OnDeleteStatefulSetStrategyType {
-		// A divergent BlueGreen handoff retains the promoted voters.
-		return !HasDistinctVoterRevisions(sts) || !RetainedBlueVoter(cluster, sts)
-	}
-	rolling := strategy.RollingUpdate
-	if rolling == nil || rolling.Partition == nil || sts.Spec.Replicas == nil ||
-		*rolling.Partition < *sts.Spec.Replicas || voterTemplateSettled(sts) {
-		return true
-	}
-	// Keep an older hold withdrawable while its fingerprint is missing.
-	marker := sts.Annotations[constants.AnnotationVoterRolloutTemplate]
-	return *sts.Spec.Replicas > 1 && !strings.HasPrefix(marker, DeferredVoterTemplatePrefix) &&
-		!UnmarkedVoterPrefixHold(cluster, sts)
-}
-
-// UnmarkedVoterPrefixHold recognizes the lock left by a single voter
-// after growth or by a promoted pool that already held every ordinal.
-// Callers still check the published version and the template itself.
-func UnmarkedVoterPrefixHold(cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet) bool {
-	if sts.Spec.Replicas == nil || *sts.Spec.Replicas <= 1 || sts.Annotations[constants.AnnotationVoterRolloutTemplate] != "" || !HasDistinctVoterRevisions(sts) {
-		return false
-	}
-	return HasVoterPrefixHold(sts) || (PromotedVotersHeld(cluster, sts) && VoterPartition(sts) >= *sts.Spec.Replicas)
 }
 
 // HasDistinctVoterRevisions reports whether Kubernetes has identified a
@@ -204,19 +138,6 @@ func UnmarkedVoterPrefixHold(cluster *api.OpenBaoCluster, sts *appsv1.StatefulSe
 func HasDistinctVoterRevisions(sts *appsv1.StatefulSet) bool {
 	s := &sts.Status
 	return s.CurrentRevision != "" && s.UpdateRevision != "" && s.CurrentRevision != s.UpdateRevision
-}
-
-// NeedsVoterImageCheck includes legacy digest changes where only the
-// published images can distinguish two spellings of the same version.
-func NeedsVoterImageCheck(cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet) bool {
-	return VersionPrefixDiffers(cluster) || sts.Annotations[constants.AnnotationVoterDigestSource] != ""
-}
-
-// PrefixChangesImage checks the rendered image, including a verified digest,
-// before Workload publishes the new template.
-func PrefixChangesImage(cluster *api.OpenBaoCluster, existing, desired *appsv1.StatefulSet) bool {
-	return NeedsVoterImageCheck(cluster, desired) &&
-		OpenBaoContainerImage(&existing.Spec.Template.Spec) != OpenBaoContainerImage(&desired.Spec.Template.Spec)
 }
 
 // PrefixRollout describes the voter evidence for an idle rolling cluster
@@ -234,49 +155,8 @@ const (
 )
 
 // RetainedBlueVoter identifies a revision held across a BlueGreen handoff.
-// A later prefix edit can lock its own partition after the handoff finishes.
 func RetainedBlueVoter(cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet) bool {
-	return retainsBlueRevision(cluster, sts) && sts.Status.CurrentRevision != sts.Status.UpdateRevision && !HasVoterPrefixHold(sts)
-}
-
-// HasVoterPrefixHold checks that the current StatefulSet acquired the prefix lock.
-func HasVoterPrefixHold(sts *appsv1.StatefulSet) bool {
-	return sts.UID != "" && sts.Annotations[constants.AnnotationVoterPrefixHold] == string(sts.UID)
-}
-
-// ComparePrefixRollout checks the image of each published voter against the
-// resolved template. A missing voter or a stale owner leaves the result unknown.
-func ComparePrefixRollout(
-	cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet, lookup func(string) (*corev1.Pod, error),
-) (PrefixRollout, error) {
-	voters, err := VoterReplicaCount(sts)
-	if err != nil {
-		return PrefixWaiting, err
-	}
-	// A previous controller could lock a single voter before recording progress.
-	// The ordinary rollout controller only advances multi-voter partitions.
-	rolling := sts.Spec.UpdateStrategy.RollingUpdate
-	// A BlueGreen handoff also leaves partition one. Compare the retained
-	// voter's image before assigning this partition to the rolling manager.
-	// With equal version strings the hold can also be a withdrawal.
-	// Compare the actual Pod in that case, even for one voter.
-	if voters == 1 && VersionPrefixDiffers(cluster) && rolling != nil && rolling.Partition != nil &&
-		*rolling.Partition >= voters && !RetainedBlueVoter(cluster, sts) {
-		return PrefixUpgrade, nil
-	}
-	if OpenBaoContainerImage(&sts.Spec.Template.Spec) == "" {
-		return PrefixWaiting, nil
-	}
-	for ordinal := int32(0); ordinal < voters; ordinal++ {
-		pod, err := lookup(fmt.Sprintf("%s-%d", sts.Name, ordinal))
-		if err != nil {
-			return PrefixWaiting, err
-		}
-		if state := CompareVoterImage(sts, pod); state != PrefixUnchanged {
-			return state, nil
-		}
-	}
-	return PrefixUnchanged, nil
+	return retainsBlueRevision(cluster, sts) && sts.Status.CurrentRevision != sts.Status.UpdateRevision
 }
 
 // CompareVoterImage compares a live voter with the resolved template without

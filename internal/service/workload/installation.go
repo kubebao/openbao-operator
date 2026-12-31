@@ -129,7 +129,7 @@ func (m *Manager) checkNewOrdinals(ctx context.Context, cluster *api.OpenBaoClus
 func settledPool(cluster *api.OpenBaoCluster) bool {
 	s := &cluster.Status
 	return s.Initialized && s.Upgrade == nil && s.OperationLock == nil &&
-		s.CurrentVersion != "" && s.CurrentVersion == cluster.Spec.Version &&
+		portworkload.ServesRequestedVersion(cluster) &&
 		(s.BlueGreen == nil || s.BlueGreen.Phase == api.PhaseIdle)
 }
 

@@ -29,7 +29,6 @@ type Manager struct {
 	scheme         *runtime.Scheme
 	platform       string
 	raftMembership portopenbao.RaftMembershipReader
-	readPodVersion PodVersionReader
 	recorder       events.EventRecorder
 	readTopology   func(context.Context, *openbaov1alpha1.OpenBaoCluster) (*openbaov1alpha1.OpenBaoCluster, error)
 }
@@ -220,7 +219,7 @@ func (m *Manager) clearRetiredVoterAnnotations(ctx context.Context, desired, app
 		return nil
 	}
 	var before *appsv1.StatefulSet
-	for _, key := range []string{constants.AnnotationVoterDigestSource, constants.AnnotationVoterHandoffGeneration} {
+	for _, key := range []string{constants.AnnotationVoterHandoffGeneration} {
 		if _, ok := applied.Annotations[key]; ok && desired.Annotations[key] == "" {
 			if before == nil {
 				before = applied.DeepCopy()

@@ -3,7 +3,7 @@ kind: ValidatingAdmissionPolicy
 metadata:
   name: openbao-validate-openbaocluster
   annotations:
-    openbao.org/admission-policy-fingerprint: sha256:30f1dd8adb9348d7e8a2d7552e60ddc79db68fd8b6e863255fb50f7007c6288c
+    openbao.org/admission-policy-fingerprint: sha256:993b4f1e823420f106de902b4d0482e3435c3495c5746956dcdcac5d95ca4ee2
 spec:
   failurePolicy: Fail
   matchConstraints:
@@ -1290,6 +1290,11 @@ spec:
     - expression: >-
         !variables.requested_below_current_version
       message: "spec.version cannot be downgraded below status.currentVersion."
+    # Another tag for the same version belongs in spec.image, not in the version spelling.
+    - expression: >-
+        request.operation != "UPDATE" ||
+        (object.spec.version != "v" + oldObject.spec.version && oldObject.spec.version != "v" + object.spec.version)
+      message: "spec.version cannot add or remove a leading v without changing the version. Set spec.image to select another tag."
     # Upgrade Safety: once rolling progress has started, do not allow lowering the target version.
     - expression: >-
         !variables.requested_below_rolling_target

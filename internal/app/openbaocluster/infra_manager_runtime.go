@@ -12,7 +12,6 @@ import (
 	bootstrapmanager "github.com/kubebao/openbao-operator/internal/service/bootstrap"
 	identitymanager "github.com/kubebao/openbao-operator/internal/service/identity"
 	networkingmanager "github.com/kubebao/openbao-operator/internal/service/networking"
-	"github.com/kubebao/openbao-operator/internal/service/upgrade"
 	workloadsvc "github.com/kubebao/openbao-operator/internal/service/workload"
 )
 
@@ -40,8 +39,7 @@ func (r *infraReconciler) newWorkloadManager() *workloadsvc.Manager {
 		r.deps.Kubernetes.Platform,
 	).WithReader(r.infraReader()).
 		WithTopologyReader(r.readTopology).
-		WithRaftMembershipReader(r.deps.ScaleDown.Membership).
-		WithPodVersionReader(upgrade.ReadClusterPodVersion)
+		WithRaftMembershipReader(r.deps.ScaleDown.Membership)
 }
 
 func (r *infraReconciler) newNetworkingManager() *networkingmanager.Manager {

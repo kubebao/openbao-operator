@@ -23,7 +23,7 @@ func (m *Manager) poolPod(ctx context.Context, namespace, name string) (*corev1.
 }
 
 // Read ordinals in order and stop at the first mismatch. A missing Pod is
-// an observation. A reader withdrawal can allow it and must check it again.
+// an observation that the caller can accept.
 func (m *Manager) checkPoolPods(
 	ctx context.Context, pool *appsv1.StatefulSet, accept func(int32, *corev1.Pod) bool,
 ) error {
@@ -58,31 +58,17 @@ func observedPodImage(sts *appsv1.StatefulSet, pod *corev1.Pod, currentVersion s
 	return portworkload.OpenBaoContainerImage(&pod.Spec), version != "" && portworkload.PodReady(pod)
 }
 
-// Keep one entry per ordinal, including missing readers. The optimistic
-// check before the patch must cover Pods that appeared during verification.
-func (m *Manager) readPoolPods(ctx context.Context, pool *appsv1.StatefulSet, allowed func(*corev1.Pod) bool) ([]*corev1.Pod, error) {
-	var pods []*corev1.Pod
-	err := m.checkPoolPods(ctx, pool, func(_ int32, pod *corev1.Pod) bool {
-		pods = append(pods, pod)
-		return allowed(pod)
-	})
-	if err != nil {
-		return nil, err
-	}
-	return pods, nil
-}
-
 func (m *Manager) currentPodsOnImage(
-	ctx context.Context, pool *appsv1.StatefulSet, image, version string, requireRegistration bool,
-) ([]*corev1.Pod, error) {
+	ctx context.Context, pool *appsv1.StatefulSet, image, version string,
+) error {
 	if !portworkload.CurrentReplicasReady(pool) || *pool.Spec.Replicas <= 0 || pool.Status.CurrentRevision == "" {
-		return nil, portworkload.ErrVoterTemplateRolloutPending
+		return portworkload.ErrVoterTemplateRolloutPending
 	}
-	return m.readPoolPods(ctx, pool, func(pod *corev1.Pod) bool {
+	return m.checkPoolPods(ctx, pool, func(_ int32, pod *corev1.Pod) bool {
 		if !portworkload.PodReady(pod) || pod.Labels[appsv1.StatefulSetRevisionLabel] != pool.Status.CurrentRevision {
 			return false
 		}
-		actual, registered := observedPodImage(pool, pod, version)
-		return actual != "" && actual == image && (!requireRegistration || registered)
+		actual, _ := observedPodImage(pool, pod, version)
+		return actual != "" && actual == image
 	})
 }

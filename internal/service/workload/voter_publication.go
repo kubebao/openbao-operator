@@ -45,34 +45,7 @@ func readVoterTemplate(sts *appsv1.StatefulSet) voterTemplate {
 }
 
 func (v voterTemplate) publishedUpgrade(cluster *api.OpenBaoCluster) bool {
-	if v.deferred {
-		return cluster.Status.Upgrade == nil && v.heldPrefixImage(cluster) && v.version == cluster.Spec.Version && v.currentGeneration(cluster)
-	}
-	return pendingVersionUpgrade(cluster) && v.currentGeneration(cluster)
-}
-
-// A held prefix edit has the same semantic version as the running voters.
-// Use the stored version so a later request cannot change who owns the hold.
-func (v voterTemplate) heldPrefixImage(cluster *api.OpenBaoCluster) bool {
-	return (v.deferred || portworkload.UnmarkedVoterPrefixHold(cluster, v.sts)) && v.prefixTarget(cluster)
-}
-
-// A single voter can publish a prefix change without a rollout fingerprint.
-// The initial partition patch sets the hold before the template changes.
-// A converged revision at that point still describes the original image.
-// Keep guarding the readers while observation of a newer template is pending.
-func (v voterTemplate) singleVoterPrefixHold(cluster *api.OpenBaoCluster) bool {
-	return v.marker == "" && v.sts.Spec.Replicas != nil && *v.sts.Spec.Replicas == 1 &&
-		portworkload.HasVoterPrefixHold(v.sts) && v.prefixTarget(cluster) && !VoterRevisionsConverged(cluster, v.sts)
-}
-
-func (v voterTemplate) prefixTarget(cluster *api.OpenBaoCluster) bool {
-	current := cluster.Status.CurrentVersion
-	// During withdrawal a running voter can report the bare version of
-	// its prefixed tag. The UID-bound hold still identifies the edit.
-	return current != "" && semver.SameVersion(v.version, current) &&
-		(v.version != current || v.sts.Annotations[constants.AnnotationVoterDigestSource] != "" ||
-			portworkload.HasVoterPrefixHold(v.sts) && portworkload.VersionPrefixDiffers(cluster))
+	return !v.deferred && pendingVersionUpgrade(cluster) && v.currentGeneration(cluster)
 }
 
 func (v voterTemplate) currentGeneration(cluster *api.OpenBaoCluster) bool {
@@ -94,7 +67,7 @@ func (v voterTemplate) retainsSource(cluster *api.OpenBaoCluster, image string) 
 // the published version rollout. Only AdminOps can release those voters.
 func (v voterTemplate) changesVersion(cluster *api.OpenBaoCluster) bool {
 	current := cluster.Status.CurrentVersion
-	return v.version != "" && current != "" && (v.heldPrefixImage(cluster) || !semver.SameVersion(v.version, current))
+	return v.version != "" && current != "" && !semver.SameVersion(v.version, current)
 }
 
 func (v voterTemplate) hasDistinctRevisions() bool {
@@ -158,10 +131,9 @@ func (v voterTemplate) upgradePublication(cluster *api.OpenBaoCluster) (portwork
 	return v.versionPublication(cluster)
 }
 
-// Bind the upgrade to the published fingerprint. Only a held prefix image can
-// supply a deferred fingerprint. Ordinary rollouts still reject all holds.
+// Bind the upgrade to the published fingerprint and reject all holds.
 func (v voterTemplate) versionPublication(cluster *api.OpenBaoCluster) (portworkload.VoterPublication, bool) {
-	if v.repair != "" || (v.deferred && !v.heldPrefixImage(cluster)) || !portworkload.ValidVoterFingerprint(v.fingerprint) {
+	if v.repair != "" || v.deferred || !portworkload.ValidVoterFingerprint(v.fingerprint) {
 		return portworkload.VoterPublication{}, false
 	}
 	return v.publication(cluster)

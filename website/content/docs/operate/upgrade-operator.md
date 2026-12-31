@@ -180,9 +180,9 @@ If the target release restricts audit file storage mounts, check any custom moun
 
    Confirm that all three CRDs apply successfully before upgrading the chart.
 
-   For a rolling image change caused by adding or removing the version prefix, the controller records
-   the successful pre-upgrade snapshot Job in `status.upgrade.preUpgradeSnapshotJobName`. If an older
-   `OpenBaoCluster` CRD rejects or drops this field, the controller waits before replacing a voter.
+   For an upgrade with a snapshot, the controller records the successful pre-upgrade snapshot
+   Job in `status.upgrade.preUpgradeSnapshotJobName`. If an older `OpenBaoCluster` CRD rejects or drops this
+   field, the controller waits before replacing a voter.
    Apply the matching CRD and leave the successful Job in place.
 
 3. Upgrade the chart. Replace `operator-values.yaml` with your updated values file. Pass each values file you
@@ -233,19 +233,14 @@ Do not copy status between resources or edit a checkpoint to make a pending oper
 
 ## Recover from a failed operator upgrade
 
-If adding or removing the leading `v` in `spec.version` changes the OpenBao image, keep the current operator
-in place until the rolling upgrade finishes. An older controller might not recognize the pending image change
-or resume a rollout while the voter partition is held.
+Wait for `status.upgrade` to clear before you switch controllers. If an older controller stalls during a
+rollout, restore the operator version that started it. Leave the voter partition and upgrade checkpoint intact
+so that the controller can verify the pending template and resume the rollout.
 
-The same precaution applies when the image digest changes on a multi-voter cluster and `spec.version`
-stays the same. Wait for `status.upgrade` to clear before you switch controllers. If an older controller
-stalls during this rollout, restore the operator version that started it. Leave the voter partition and
-upgrade checkpoint intact so that the controller can verify the pending template and resume the rollout.
-
-If the upgrade has not started, you can [withdraw the prefix edit](../upgrades/#withdraw-an-interrupted-prefix-edit)
+If the upgrade has not started, you can
+[withdraw the version change](../upgrades/#withdraw-a-version-change-before-the-upgrade-starts)
 with the current operator. Before switching controllers, verify that the voter and reader StatefulSet templates
-and their Pods use the intended image and that all requested replicas are ready. The reported OpenBao version
-alone cannot distinguish the two image tags.
+and their Pods use the intended image and that all requested replicas are ready.
 
 Prefer a forward fix on a newer stable release. If that is not possible, validate the exact older controller and CRD
 combination in staging before changing production. Use backup and restore procedures when the failure affects the

@@ -79,7 +79,7 @@ func checkSwitchedCluster(c *api.OpenBaoCluster) error {
 		return fmt.Errorf("finish or recover the operation on the previous controller before upgrading")
 	}
 	available := meta.FindStatusCondition(s.Conditions, string(api.ConditionAvailable))
-	if !s.Initialized || s.CurrentVersion == "" || s.CurrentVersion != c.Spec.Version || s.ReadyReplicas != c.Spec.Replicas ||
+	if !s.Initialized || !portworkload.ServesRequestedVersion(c) || s.ReadyReplicas != c.Spec.Replicas ||
 		s.ObservedGeneration != c.Generation || available == nil || available.Status != metav1.ConditionTrue || available.ObservedGeneration != c.Generation ||
 		meta.IsStatusConditionTrue(s.Conditions, string(api.ConditionDegraded)) {
 		return fmt.Errorf("wait for the previous operator to report the current generation available with every voter Ready")

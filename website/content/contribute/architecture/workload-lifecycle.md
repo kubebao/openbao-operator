@@ -88,8 +88,7 @@ verifiedBy:
   - internal/service/init/manager_test.go
   - internal/service/workload/manager.go
   - internal/platform/constants/annotations.go
-  - internal/port/workload/rolling_prefix.go
-  - internal/adapter/kube/rolling_prefix.go
+  - internal/port/workload/voter_version.go
   - internal/service/backup/manager_preconditions.go
   - internal/app/openbaocluster/operations.go
   - internal/app/openbaocluster/installation_version.go
@@ -107,8 +106,6 @@ verifiedBy:
   - internal/service/upgrade/rolling/manager.go
   - internal/service/upgrade/rolling/rollout_wait.go
   - internal/service/upgrade/rolling/publication_integration_test.go
-  - internal/service/workload/reader_confirmation.go
-  - test/integration/reader_digest_withdrawal_test.go
   - internal/service/workload/reader_withdrawal.go
   - internal/service/workload/voter_prefix.go
   - internal/service/workload/voter_publication.go
@@ -400,28 +397,22 @@ StatefulSet agree that the voter is unready, Workload can still lower the partit
 separate correction. It clears the previous image when it releases the partition. Kubernetes can
 wait for the old Pod to become ready under `OrderedReady`. Workload does not delete the sole voter.
 
-### Change the version prefix during a rolling update
+### Distinguish an image change from an upgrade
 
-A leading `v` has no effect on semantic version comparison, but it can change the default image tag. Lifecycle uses
-the published version spelling when the owned voter StatefulSet has converged and the resolved image matches
-the template. This preserves a leading `v` that Pod registration can omit. Before publishing a changed image,
-Lifecycle records any pending spelling correction. Regular backups also wait for this correction.
+Only a different semantic version starts an upgrade. A leading `v` or another image for the installed version
+is an ordinary rollout: Workload publishes the template under a full partition and releases one voter at a time
+after the Raft checks. Admission rejects an edit that only adds or removes the leading `v`. If an earlier edit
+left the two spellings in spec and status, `ServesRequestedVersion` treats them as equal.
 
-When `spec.version` and `status.currentVersion` differ only by this prefix, upgrades and backups wait for Lifecycle to
-publish the current generation. They compare the image in the StatefulSet template with the image in each
-owned voter Pod. If the images match, an ordinary configuration rollout can continue. Lifecycle resumes a locked
-single voter even when its image matches. A deferred template inherited from the earlier operator
-can still hold the voter on a different revision.
+Registration can omit the leading `v`. When the voter StatefulSet has converged, Lifecycle keeps the spelling
+that Workload recorded with the template.
 
-For a prefix change, Lifecycle records the successful snapshot Job name in
-`status.upgrade.preUpgradeSnapshotJobName` when it starts the rolling upgrade. A resumed upgrade without
-that field must save the observed success against the same checkpoint before it can advance. A retry of
-the same rollout keeps the snapshot record. Retargeting clears it with the old checkpoint.
+### Keep the snapshot across retries
 
-When Lifecycle switches a failed same-version rollout to `OnDelete`, the same patch records
-whether the previous partition held all voters in `openbao.org/voter-retry-partition`. The record identifies
-the StatefulSet and upgrade attempt. If the partition had released a voter or a legacy retry hold has no
-record, Lifecycle skips a newly requested snapshot. It waits if the record belongs to another attempt.
+When Lifecycle switches a failed rollout to `OnDelete`, the same patch records whether the previous partition
+held all voters in `openbao.org/voter-retry-partition`. The record identifies the StatefulSet and upgrade
+attempt. If the partition had released a voter or a legacy retry hold has no record, Lifecycle skips a newly
+requested snapshot. It waits if the record belongs to another attempt.
 
 For a full partition, Lifecycle checks the live voter Pods before starting a snapshot Job and before recording
 success. The update revision alone proves replacement only when it differs from the current revision.
@@ -430,38 +421,16 @@ and compares its UID with the recorded UID. A different UID confirms a replaceme
 the original revision. Lifecycle waits for missing or terminating voters before replacing the plan.
 It carries confirmed replacements into the next plan. Each remaining reset still requires a fresh Raft check.
 
-For a prefix change, the rolling manager retains the Job until the checkpoint records success or a
-later generation supersedes the Job. A failed Job blocks another attempt for that generation while it exists.
+The manager selects the snapshot Job by cluster generation before scheduling cleanup. A spec edit supersedes an
+unfinished Job even when the target version stays the same. The manager checks ownership and uses a resource
+version precondition to set the older Job's active deadline to one second. It preserves any existing cleanup
+delay after completion. A late success from the older Job cannot satisfy the new generation's snapshot
+requirement. If cleanup fails, Lifecycle can still release an idle lock or process a regular backup. It schedules
+a retry after one minute or at the next earlier reconciliation.
 
-For all rolling upgrades, the manager selects the snapshot Job by cluster generation before scheduling
-cleanup. A spec edit supersedes an unfinished Job even when the target version stays the same.
-The manager checks ownership and uses a resource version precondition to set the older Job's active
-deadline to one second. It preserves any existing cleanup delay after completion. A late success from
-the older Job cannot satisfy the new generation's snapshot requirement.
-If cleanup fails, Lifecycle can still release an idle lock or process a regular backup. It schedules a retry
-after one minute or at the next earlier reconciliation.
-
-Workload sets the partition before it publishes a changed image. If a legacy template lacks the original
-version tag, Workload saves the source digest in the same patch, including for a deferred template.
-Before the upgrade starts, pinning the pending image preserves the snapshot
-requirement if the partition holds all voters and `openbao.org/voter-digest-source` records the original
-image. To recover a missing source after pinning, Workload checks that `openbao.org/voter-prefix-hold` matches
-the StatefulSet UID and that the partition holds all voters. The template must lack its version annotation,
-the requested and reported versions must match exactly, and the recorded digest image must match
-the OpenBao container template. A retained partition alone is insufficient.
-Before clearing the source on a matching deferred template, Workload rechecks the live upgrade status.
-If the StatefulSet changes before the apply, Workload retries with the new partition and template.
-
-For multiple voters, Workload defers the template so an ordinary rollout cannot release a voter before the
-configured snapshot. Lifecycle binds the upgrade to the published fingerprint and checks Raft health before
-each replacement. If the request changes before the first replacement, Workload checks the retained voters
-before it replaces the deferred template.
-A pending scale-down refreshes the publication at the live replica count before preparing a peer removal.
-
-When a prefix edit raises a rolling partition from zero, Workload records the StatefulSet UID in
-`openbao.org/voter-prefix-hold`. This distinguishes the new hold from a partition inherited from the
-previous operator. After withdrawal, Workload checks the current generation and the original Pod image
-before releasing a single voter. An inherited partition stays in place.
+Workload sets the partition before it publishes the new template. Lifecycle binds the upgrade to the published
+fingerprint and checks Raft health before each replacement. A pending scale-down refreshes the publication at
+the live replica count before preparing a peer removal.
 
 ### Scale down during a voter rollout
 
@@ -515,40 +484,15 @@ resumes reader publication. The readers must use the verified voter image and th
 budget. A later probe edit waits. If the pools cannot converge by the original deadline, Lifecycle
 records a failed upgrade and keeps the remaining voters in place.
 
-For a deferred voter template, `VoterPublicationReplicas` compares the recorded template version with
-`status.currentVersion`. If both identify the same server version, Workload holds the read pool during
-withdrawal when the prefixes differ or `openbao.org/voter-digest-source` records the original image.
-With a recorded source, withdrawal requires a return to that image. Otherwise, restoring the original
-version withdraws the prefix change. If the read StatefulSet is absent, requesting new readers in the
-same edit blocks withdrawal.
-
-A single voter can keep partition 1 without a deferred fingerprint. For that path, Workload checks
-`openbao.org/voter-prefix-hold` against the StatefulSet UID, the earlier source generation and the
-running voter's image and revision. The hold permits reader recovery. It grants no authority to release
-a voter. If the read StatefulSet is absent, the operator checks status and queries the API server for
-reader Pods and data claims by name. It also checks that the held voter is the only Raft member.
-Only then can Infrastructure publish the original voter template and create a requested pool.
+`AssessVoters` compares the version recorded on the voter template with `status.currentVersion`. If the request
+returns to the installed version while the template holds another one, Workload withdraws the upgrade. It never
+rolls a reader back. If the read StatefulSet is absent, the operator checks status and queries the API server
+for reader Pods and data claims by name. It also checks that the held voters are the only Raft members. Only
+then can Infrastructure publish the original voter template and create a requested pool.
 
 - **Hold both replica counts.** A frozen voter upgrade needs a refresh or withdrawal. Even an interrupted
-  read-replica decrement waits. During withdrawal of a held prefix or digest change, Workload confirms that all
-  frozen voters still use the original image. Workload stops withdrawal if it observes a conflicting
-  reader version. A running reader on the held target must report the original version. A failed
-  pull or a container in `CrashLoopBackOff` after a nonzero exit can recover without registration.
-  During a partial rollout, a reader on an earlier image must be Ready and report the original
-  version. Workload checks the Pod owner and revision against the observed read StatefulSet.
-  If successive target changes leave a Pod on an intermediate revision, the replica counts must
-  account for a Pod outside the current and update revisions. For a version label with a hyphen,
-  Workload reads the full version from the Pod without following redirects. It skips this read
-  for an unready reader whose image reference already matches the original voter image pinned by
-  digest. If the request fails, Infrastructure reconciles authorized maintenance on owned
-  workloads and returns the error for retry. The reader template stays unchanged.
-  Workload rechecks each reader's UID and resource version before it patches the image,
-  annotation and profile labels. The optimistic lock covers only the StatefulSet. If a reader
-  registers after its last check, Kubernetes can accept the patch and replace the Pod before
-  Workload observes the new registration.
-  Returning to Development clears the digest requirement. Returning to Hardened also restores the rendered
-  digest for the configuration init container. Workload waits for the readers to converge before it publishes
-  the voter template at the live replica count.
+  read-replica decrement waits. Before a withdrawal, Workload confirms that every frozen voter and every reader
+  still runs the original image. A drained read pool also satisfies this check if the request has no readers.
 - **Allow recovery only.** Both pools must shrink, or the voter StatefulSet's `status.replicas` still exceeds
   `spec.replicas` while the read pool must shrink. Voter recovery needs the remaining read peers. The operator
   can finish an interrupted read-replica decrement, but it defers new read peer removals.

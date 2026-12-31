@@ -12,7 +12,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
-	"github.com/kubebao/openbao-operator/internal/adapter/kube"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	operatorerrors "github.com/kubebao/openbao-operator/internal/platform/errors"
 	"github.com/kubebao/openbao-operator/internal/platform/hardenedcontract"
@@ -96,17 +95,6 @@ func restoreRecoveryReleased(request *openbaov1alpha1.OpenBaoRestore) bool {
 	}
 }
 
-// versionChangePending uses the same published voter evidence as AdminOps
-// before allowing regular backups across a rolling version prefix change.
-func (m *Manager) versionChangePending(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster) (bool, error) {
-	if cluster.Status.Upgrade == nil && (cluster.Status.CurrentVersion == cluster.Spec.Version || portworkload.VersionPrefixDiffers(cluster)) &&
-		portworkload.ServingPoolKnown(cluster) {
-		state, err := kube.ObservePrefixRollout(ctx, m.reader, cluster)
-		return state != portworkload.PrefixUnchanged, err
-	}
-	return cluster.Spec.Version != cluster.Status.CurrentVersion, nil
-}
-
 // checkPreconditions verifies that backup can proceed.
 func (m *Manager) checkPreconditions(ctx context.Context, _ logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) error {
 	// Check cluster is initialized.
@@ -121,17 +109,11 @@ func (m *Manager) checkPreconditions(ctx context.Context, _ logr.Logger, cluster
 
 	// The upgrade manager owns pre-upgrade snapshots. Hold regular backups
 	// even before it records the first checkpoint or creates a snapshot Job.
-	if cluster.Status.CurrentVersion != "" {
-		pending, err := m.versionChangePending(ctx, cluster)
-		if err != nil {
-			return fmt.Errorf("observe voters before backup: %w", err)
+	if cluster.Status.CurrentVersion != "" && !portworkload.ServesRequestedVersion(cluster) {
+		if cluster.Spec.Upgrade != nil && cluster.Spec.Upgrade.PreUpgradeSnapshot {
+			return newBackupSkipError("upgrade pending with pre-upgrade snapshot enabled")
 		}
-		if pending {
-			if cluster.Spec.Upgrade != nil && cluster.Spec.Upgrade.PreUpgradeSnapshot {
-				return newBackupSkipError("upgrade pending with pre-upgrade snapshot enabled")
-			}
-			return newBackupSkipError("upgrade pending")
-		}
+		return newBackupSkipError("upgrade pending")
 	}
 
 	// Check if upgrade is in progress - skip scheduled backups during upgrades.

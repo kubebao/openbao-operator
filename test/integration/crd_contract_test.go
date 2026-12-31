@@ -2151,6 +2151,26 @@ func TestVAP_OpenBaoCluster_RejectsDowngradeBelowCurrentVersion(t *testing.T) {
 	}
 }
 
+func TestVAP_OpenBaoCluster_KeepsVersionSpelling(t *testing.T) {
+	namespace := newTestNamespace(t)
+	waitForOpenBaoClusterAdmissionPolicies(t, namespace)
+	for _, spelling := range [][2]string{{"2.5.0", "v2.5.0"}, {"v2.5.0", "2.5.0"}} {
+		cluster := newMinimalClusterObj(namespace, "cluster-spelling-"+strings.ReplaceAll(spelling[0], ".", "-"))
+		cluster.Spec.Version = spelling[0]
+		require.NoError(t, k8sClient.Create(ctx, cluster))
+		edit := cluster.DeepCopy()
+		edit.Spec.Version = spelling[1]
+		err := k8sClient.Update(ctx, edit)
+		requireAdmissionDenied(t, err)
+		require.ErrorContains(t, err, "Set spec.image to select another tag")
+		// Another edit and a new version in either spelling still work.
+		cluster.Spec.Replicas = 3
+		require.NoError(t, k8sClient.Update(ctx, cluster))
+		cluster.Spec.Version = "v2.6.0"
+		require.NoError(t, k8sClient.Update(ctx, cluster))
+	}
+}
+
 func TestVAP_OpenBaoCluster_RejectsRollingTargetRegressionAfterRolloutStarts(t *testing.T) {
 	for _, tc := range []struct {
 		name      string

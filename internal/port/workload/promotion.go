@@ -61,7 +61,7 @@ func MatchesPromotedVoter(sts *appsv1.StatefulSet, pod *corev1.Pod) bool {
 // one. The controller can publish a later edit before Kubernetes observes
 // the previous one, but it cannot release the voter on that evidence alone.
 func SingleVoterRolloutHeld(cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet) bool {
-	return cluster.Spec.Replicas == 1 && cluster.Status.CurrentVersion == cluster.Spec.Version &&
+	return cluster.Spec.Replicas == 1 && ServesRequestedVersion(cluster) &&
 		heldVoterPromotion(cluster, sts, sts.Annotations[constants.AnnotationVoterRolloutTemplate]) &&
 		*sts.Spec.Replicas == 1
 }
@@ -110,7 +110,6 @@ func heldVoterPromotion(cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet, fi
 	return sts.Spec.UpdateStrategy.Type == appsv1.RollingUpdateStatefulSetStrategyType && VoterPartition(sts) == *sts.Spec.Replicas &&
 		a[constants.AnnotationVoterTemplateVersion] == cluster.Status.CurrentVersion &&
 		a[constants.AnnotationVoterTemplateRepair] == "" && a[constants.AnnotationVoterRetryHold] == "" &&
-		a[constants.AnnotationVoterDigestSource] == "" && a[constants.AnnotationVoterPrefixHold] == "" &&
 		ValidVoterFingerprint(fingerprint)
 }
 

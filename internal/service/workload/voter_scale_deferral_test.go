@@ -143,7 +143,7 @@ func TestResumeFrozenVersionGrowth(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			_, cluster, sts, _ := voterTemplateFixture(t)
 			cluster.Spec.Replicas = 5
-			cluster.Spec.Version = "2.7.3"
+			cluster.Spec.Version = servingTestVersion
 			cluster.Status.CurrentVersion = "2.7.2"
 			sts.Annotations[constants.AnnotationClusterGeneration] = "1"
 			sts.Annotations[constants.AnnotationVoterTemplateVersion] = cluster.Spec.Version

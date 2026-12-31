@@ -702,15 +702,11 @@ func TestRollingUpgradeRequiresAnAssessedWorkload(t *testing.T) {
 
 func TestPreUpgradeSnapshotBlocksUpgradeInitialization(t *testing.T) {
 	for _, tc := range []struct {
-		name        string
-		state       batchv1.JobConditionType
-		unprepared  bool
-		legacyImage bool
+		name       string
+		state      batchv1.JobConditionType
+		unprepared bool
 	}{
 		{name: "running"},
-		{name: "same version image change", legacyImage: true, state: batchv1.JobComplete},
-		{name: "same version snapshot still running during a hold", legacyImage: true, unprepared: true},
-		{name: "stale image during a storage hold", legacyImage: true, unprepared: true, state: batchv1.JobComplete},
 		{name: "failed", state: batchv1.JobFailed},
 		{name: "complete", state: batchv1.JobComplete},
 		{name: "workload blocked", state: batchv1.JobComplete, unprepared: true},
@@ -719,16 +715,10 @@ func TestPreUpgradeSnapshotBlocksUpgradeInitialization(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			cluster := newPreUpgradeSnapshotCluster()
 			cluster.Generation = 7
-			if tc.legacyImage {
-				cluster.Status.CurrentVersion = cluster.Spec.Version
-			}
 			if tc.unprepared {
 				cluster.Status.OperationLock = heldUpgradeLock()
 			}
 			sts := servingSnapshotVoters(cluster)
-			if tc.legacyImage && tc.unprepared && tc.state != "" {
-				sts.Annotations = map[string]string{constants.AnnotationVoterDigestSource: "old", constants.AnnotationClusterGeneration: "6"}
-			}
 			status := batchv1.JobStatus{Active: 1}
 			if tc.state != "" {
 				status = batchv1.JobStatus{Conditions: []batchv1.JobCondition{{Type: tc.state, Status: corev1.ConditionTrue}}}
@@ -786,7 +776,7 @@ func testExplicitEgressRule() networkingv1.NetworkPolicyEgressRule {
 	}
 }
 
-func TestSupersededPrefixSnapshotsRegainCleanup(t *testing.T) {
+func TestSupersededSnapshotsRegainCleanup(t *testing.T) {
 	ctx := t.Context()
 	cluster := newPreUpgradeSnapshotCluster()
 	cluster.Generation = 6
@@ -882,13 +872,12 @@ func TestSupersededSnapshotCleanupDoesNotHoldUpgradeLock(t *testing.T) {
 	}
 }
 
-func TestPrefixSnapshotSurvivesReconciliation(t *testing.T) {
+func TestSnapshotSurvivesReconciliation(t *testing.T) {
 	const succeeded = "succeeded"
 	for _, outcome := range []string{"created", "failed", "legacy", succeeded} {
 		t.Run(outcome, func(t *testing.T) {
 			ctx := t.Context()
 			cluster := newPreUpgradeSnapshotCluster()
-			cluster.Spec.Version = "v" + cluster.Status.CurrentVersion
 			m := newPreUpgradeSnapshotManager(cluster)
 			reserveTestSnapshot(t, m, cluster)
 			_, complete, err := m.prepareRollingSnapshot(ctx, testLogger(), cluster)
@@ -1182,18 +1171,14 @@ func TestQueuedVersionNeedsItsOwnSnapshot(t *testing.T) {
 }
 
 func TestRollingSnapshotCheckpointOnResume(t *testing.T) {
-	for _, name := range []string{"prefix", "version"} {
+	for name, inputs := range map[string]bool{"recorded inputs": true, "earlier checkpoint without inputs": false} {
 		t.Run(name, func(t *testing.T) {
-			cluster := newPreUpgradeSnapshotCluster()
-			if name == "prefix" {
-				cluster.Spec.Version = "v" + cluster.Status.CurrentVersion
-			}
-			checkSnapshotCheckpoint(t, cluster)
+			checkSnapshotCheckpoint(t, newPreUpgradeSnapshotCluster(), inputs)
 		})
 	}
 }
 
-func checkSnapshotCheckpoint(t *testing.T, cluster *openbaov1alpha1.OpenBaoCluster) {
+func checkSnapshotCheckpoint(t *testing.T, cluster *openbaov1alpha1.OpenBaoCluster, inputs bool) {
 	t.Helper()
 	ctx := t.Context()
 	cluster.Generation = 2
@@ -1201,7 +1186,7 @@ func checkSnapshotCheckpoint(t *testing.T, cluster *openbaov1alpha1.OpenBaoClust
 	cluster.Status.Upgrade = &openbaov1alpha1.UpgradeProgress{
 		ExecutionID: "original", TargetVersion: cluster.Spec.Version, FromVersion: cluster.Status.CurrentVersion, CurrentPartition: 3,
 	}
-	if cluster.Spec.Version != "v"+cluster.Status.CurrentVersion {
+	if inputs {
 		cluster.Status.Upgrade.Inputs = ptr.To(attemptInputs(cluster, 3))
 	}
 	job := newPreUpgradeSnapshotJob(cluster, batchv1.JobStatus{Succeeded: 1, Conditions: []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}}})
@@ -1301,7 +1286,7 @@ func retrySnapshotVoters(cluster *openbaov1alpha1.OpenBaoCluster, sts *appsv1.St
 	return objects
 }
 
-func TestPrefixRetrySnapshotBeforeVoterReset(t *testing.T) {
+func TestRetrySnapshotBeforeVoterReset(t *testing.T) {
 	for _, tc := range []struct {
 		name               string
 		partition          int32
@@ -1321,7 +1306,6 @@ func TestPrefixRetrySnapshotBeforeVoterReset(t *testing.T) {
 			cluster.Generation = 2
 			cluster.Spec.Upgrade.PreUpgradeSnapshot = !tc.enableAfterRestart
 			cluster.Spec.Profile = openbaov1alpha1.ProfileDevelopment
-			cluster.Spec.Version = "v" + cluster.Status.CurrentVersion
 			cluster.Spec.Upgrade.Requests = &openbaov1alpha1.UpgradeRequestConfig{Retry: "retry-1"}
 			cluster.Status.Upgrade = &openbaov1alpha1.UpgradeProgress{
 				ExecutionID: "original", TargetVersion: cluster.Spec.Version, FromVersion: cluster.Status.CurrentVersion,
@@ -1476,12 +1460,11 @@ func TestPrefixRetrySnapshotBeforeVoterReset(t *testing.T) {
 	}
 }
 
-func TestPrefixRetrySnapshotOnEqualRevisions(t *testing.T) {
+func TestRetrySnapshotOnEqualRevisions(t *testing.T) {
 	ctx := t.Context()
 	cluster := newPreUpgradeSnapshotCluster()
 	cluster.Generation = 2
 	cluster.Spec.Profile = openbaov1alpha1.ProfileDevelopment
-	cluster.Spec.Version = cluster.Status.CurrentVersion
 	cluster.Spec.Upgrade.PreUpgradeSnapshot = false
 	cluster.Spec.Upgrade.Requests = &openbaov1alpha1.UpgradeRequestConfig{Retry: "repair-voter"}
 	cluster.Status.Upgrade = &openbaov1alpha1.UpgradeProgress{
@@ -1494,6 +1477,9 @@ func TestPrefixRetrySnapshotOnEqualRevisions(t *testing.T) {
 	sts.Spec.Template.Spec.Containers = []corev1.Container{{Name: constants.ContainerBao, Image: image}}
 	sts.Status.CurrentRevision, sts.Status.UpdateRevision = "shared", "shared"
 	objects := retrySnapshotVoters(cluster, sts)
+	for _, voter := range objects[1:] {
+		voter.(*corev1.Pod).Spec.Containers[0].Image = image
+	}
 	unready := objects[1].(*corev1.Pod)
 	unready.Status.Conditions[0].Status = corev1.ConditionFalse
 	cluster.Status.OperationLock = heldUpgradeLock()
@@ -1535,20 +1521,17 @@ func TestPrefixRetrySnapshotOnEqualRevisions(t *testing.T) {
 const replacementSnapshotVoterUID = "replacement-voter-uid"
 
 type retrySnapshotCase struct {
-	name          string
-	replan        bool
-	versionChange bool
-	interrupted   bool
-	reverted      bool
-	invalidate    func(*retryResetPlan)
+	name        string
+	replan      bool
+	interrupted bool
+	reverted    bool
+	invalidate  func(*retryResetPlan)
 }
 
-func TestPrefixRetrySnapshotAfterAnotherCorrection(t *testing.T) {
+func TestRetrySnapshotAfterAnotherCorrection(t *testing.T) {
 	for _, tc := range []retrySnapshotCase{
 		{name: "replacement on the first correction"},
 		{name: "replacement survives replanning", replan: true},
-		{name: "version upgrade replanned after replacement", versionChange: true, replan: true},
-		{name: "version upgrade replanned during recreation", versionChange: true, replan: true, interrupted: true},
 		{name: "correction during recreation", interrupted: true},
 		{name: "replan during recreation", interrupted: true, replan: true},
 		{name: "restored template before another correction", interrupted: true, reverted: true},
@@ -1571,13 +1554,6 @@ func (tc retrySnapshotCase) exerciseRetry(t *testing.T) {
 	cluster := newPreUpgradeSnapshotCluster()
 	cluster.Generation = 2
 	cluster.Spec.Upgrade.PreUpgradeSnapshot = false
-	if !tc.versionChange {
-		cluster.Spec.Version = "v" + cluster.Status.CurrentVersion
-	}
-	if tc.reverted {
-		// A probe correction can restore the original template without changing the image.
-		cluster.Spec.Version = cluster.Status.CurrentVersion
-	}
 	cluster.Spec.Upgrade.Requests = &openbaov1alpha1.UpgradeRequestConfig{Retry: "correct-probe"}
 	cluster.Status.Upgrade = &openbaov1alpha1.UpgradeProgress{
 		ExecutionID: "attempt", TargetVersion: cluster.Spec.Version, CurrentPartition: 3,
@@ -1697,7 +1673,7 @@ func seedCompletedSnapshot(t *testing.T, c *openbaov1alpha1.OpenBaoCluster, sts 
 	})
 }
 
-func TestPrefixRetryRechecksLiveVotersBeforeRecordingSnapshot(t *testing.T) {
+func TestRetryRechecksLiveVotersBeforeRecordingSnapshot(t *testing.T) {
 	for _, tc := range []struct {
 		name        string
 		change      func(*appsv1.StatefulSet, *corev1.Pod)
@@ -1723,7 +1699,6 @@ func TestPrefixRetryRechecksLiveVotersBeforeRecordingSnapshot(t *testing.T) {
 			ctx := t.Context()
 			cluster := newPreUpgradeSnapshotCluster()
 			cluster.Spec.Upgrade.PreUpgradeSnapshot = true
-			cluster.Spec.Version = "v" + cluster.Status.CurrentVersion
 			cluster.Status.Upgrade = &openbaov1alpha1.UpgradeProgress{
 				TargetVersion: cluster.Spec.Version, CurrentPartition: 3,
 				Failure: &openbaov1alpha1.ControllerErrorStatus{Reason: upgrade.ReasonStepDownTimeout},
@@ -1782,7 +1757,6 @@ func TestLegacySnapshotKeepsStepDownProvenance(t *testing.T) {
 	ctx := t.Context()
 	cluster := newPreUpgradeSnapshotCluster()
 	cluster.Generation = 2
-	cluster.Spec.Version = "v" + cluster.Status.CurrentVersion
 	start := metav1.NewTime(time.Now().Truncate(time.Second).Add(-time.Minute))
 	cluster.Status.Upgrade = &openbaov1alpha1.UpgradeProgress{
 		FromVersion: cluster.Status.CurrentVersion, TargetVersion: cluster.Spec.Version,
@@ -1824,7 +1798,6 @@ func TestSnapshotBackfillReadinessDeadline(t *testing.T) {
 			ctx := t.Context()
 			cluster := newPreUpgradeSnapshotCluster()
 			cluster.Generation = 2
-			cluster.Spec.Version = "v" + cluster.Status.CurrentVersion
 			old := metav1.NewTime(time.Now().Add(-24 * time.Hour).Truncate(time.Second))
 			cluster.Status.Upgrade = &openbaov1alpha1.UpgradeProgress{
 				ExecutionID: "original", TargetVersion: cluster.Spec.Version, FromVersion: cluster.Status.CurrentVersion,
@@ -1887,7 +1860,6 @@ func TestLegacySnapshotRestartsReadinessWithoutStepDown(t *testing.T) {
 			cluster := newPreUpgradeSnapshotCluster()
 			cluster.Generation = 2
 			cluster.Spec.Replicas = voters
-			cluster.Spec.Version = "v" + cluster.Status.CurrentVersion
 			old := metav1.NewTime(time.Now().Truncate(time.Second).Add(-24 * time.Hour))
 			cluster.Status.Upgrade = &openbaov1alpha1.UpgradeProgress{
 				FromVersion: cluster.Status.CurrentVersion, TargetVersion: cluster.Spec.Version,

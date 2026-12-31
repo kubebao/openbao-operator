@@ -22,10 +22,6 @@ const (
 	AnnotationVoterTemplateSource = "openbao.org/voter-template-source"
 	// AnnotationVoterRolloutTemplate identifies the rendered template protected by a partition.
 	AnnotationVoterRolloutTemplate = "openbao.org/voter-rollout-template"
-	// AnnotationVoterDigestSource records the previous image during a legacy digest handoff.
-	AnnotationVoterDigestSource = "openbao.org/voter-digest-source"
-	// AnnotationVoterPrefixHold identifies a rolling partition acquired for a version prefix edit.
-	AnnotationVoterPrefixHold = "openbao.org/voter-prefix-hold"
 	// AnnotationVoterRolloutObservation binds a Raft catch-up observation to the current Pods.
 	AnnotationVoterRolloutObservation = "openbao.org/voter-rollout-observation"
 	// AnnotationVoterTemplateRepair holds an ordinary template correction under OnDelete.

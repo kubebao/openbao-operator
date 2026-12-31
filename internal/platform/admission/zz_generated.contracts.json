@@ -4156,6 +4156,10 @@
           "message": "spec.version cannot be downgraded below status.currentVersion."
         },
         {
+          "expression": "request.operation != \"UPDATE\" || (object.spec.version != \"v\" + oldObject.spec.version \u0026\u0026 oldObject.spec.version != \"v\" + object.spec.version)",
+          "message": "spec.version cannot add or remove a leading v without changing the version. Set spec.image to select another tag."
+        },
+        {
           "expression": "!variables.requested_below_rolling_target",
           "message": "spec.version cannot be reduced below status.upgrade.targetVersion after rolling progress has started."
         }
@@ -4933,6 +4937,10 @@
           {
             "expression": "!variables.requested_below_current_version",
             "message": "spec.version cannot be downgraded below status.currentVersion."
+          },
+          {
+            "expression": "request.operation != \"UPDATE\" || (object.spec.version != \"v\" + oldObject.spec.version \u0026\u0026 oldObject.spec.version != \"v\" + object.spec.version)",
+            "message": "spec.version cannot add or remove a leading v without changing the version. Set spec.image to select another tag."
           },
           {
             "expression": "!variables.requested_below_rolling_target",

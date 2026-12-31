@@ -49,7 +49,7 @@ func (p *poolPublication) reconcile(
 	}
 	// An interrupted removal in either pool takes precedence over repair.
 	if p.plan.PreparingUpgrade() {
-		if err := r.repairVoterMount(ctx, cluster, voters.sts); err != nil || p.plan.Action == workloadsvc.CheckVoterImages {
+		if err := r.repairVoterMount(ctx, cluster, voters.sts); err != nil {
 			return recon.Result{RequeueAfter: infraRequeueShort}, err
 		}
 	}

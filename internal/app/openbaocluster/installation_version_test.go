@@ -22,7 +22,7 @@ func TestRollingVersionUsesSettledVoterSpelling(t *testing.T) {
 	const label, declared = "2.7.2", "v2.7.2"
 	cluster := &openbaov1alpha1.OpenBaoCluster{ObjectMeta: metav1.ObjectMeta{Name: "bao", Namespace: "test", UID: "cluster"}}
 	cluster.Status.Initialized = true
-	cluster.Spec.Version = label // A prefix removal can arrive before registration.
+	cluster.Spec.Version = label
 	image := constants.GetOpenBaoImage(declared)
 	sts := &appsv1.StatefulSet{
 		ObjectMeta: metav1.ObjectMeta{
@@ -51,30 +51,8 @@ func TestRollingVersionUsesSettledVoterSpelling(t *testing.T) {
 		}},
 		{"correction", declared, label, declared, nil},
 		{"a report alone cannot advance the baseline", label, "2.7.3", declared, nil},
-		{"legacy default image", label, label, declared, func(sts *appsv1.StatefulSet) {
+		{"no recorded version", label, label, label, func(sts *appsv1.StatefulSet) {
 			delete(sts.Annotations, constants.AnnotationVoterTemplateVersion)
-		}},
-		{"legacy without registration", "", "", declared, func(sts *appsv1.StatefulSet) {
-			delete(sts.Annotations, constants.AnnotationVoterTemplateVersion)
-		}},
-		{"legacy bare image", declared, declared, label, func(sts *appsv1.StatefulSet) {
-			delete(sts.Annotations, constants.AnnotationVoterTemplateVersion)
-			sts.Annotations[constants.AnnotationResolvedMainImage] = constants.GetOpenBaoImage(label)
-			sts.Spec.Template.Spec.Containers[0].Image = sts.Annotations[constants.AnnotationResolvedMainImage]
-		}},
-		{"legacy stale image", label, label, label, func(sts *appsv1.StatefulSet) {
-			delete(sts.Annotations, constants.AnnotationVoterTemplateVersion)
-			sts.Annotations[constants.AnnotationResolvedMainImage] = constants.GetOpenBaoImage(label)
-		}},
-		{"legacy custom repository", label, label, label, func(sts *appsv1.StatefulSet) {
-			delete(sts.Annotations, constants.AnnotationVoterTemplateVersion)
-			sts.Annotations[constants.AnnotationResolvedMainImage] = "example.invalid/custom:" + declared
-			sts.Spec.Template.Spec.Containers[0].Image = sts.Annotations[constants.AnnotationResolvedMainImage]
-		}},
-		{"legacy digest", label, label, label, func(sts *appsv1.StatefulSet) {
-			delete(sts.Annotations, constants.AnnotationVoterTemplateVersion)
-			sts.Annotations[constants.AnnotationResolvedMainImage] = image + "@sha256:0123456789"
-			sts.Spec.Template.Spec.Containers[0].Image = sts.Annotations[constants.AnnotationResolvedMainImage]
 		}},
 		{"wrong UID", "", label, label, func(sts *appsv1.StatefulSet) { sts.OwnerReferences[0].UID = "unrelated-voter" }},
 		{"stale status", "", label, label, func(sts *appsv1.StatefulSet) { sts.Status.ObservedGeneration-- }},

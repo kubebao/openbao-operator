@@ -56,7 +56,6 @@ func ReleaseVoter(sts *appsv1.StatefulSet, ordinal int32) (*appsv1.StatefulSet, 
 	}
 	next := WithPartition(sts, ordinal)
 	if ordinal == 0 {
-		delete(next.Annotations, constants.AnnotationVoterPrefixHold)
 		delete(next.Annotations, constants.AnnotationVoterPreviousImage)
 	}
 	return next, nil

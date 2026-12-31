@@ -3,7 +3,6 @@ package workload
 import (
 	"context"
 	"fmt"
-	"strings"
 
 	"github.com/go-logr/logr"
 	appsv1 "k8s.io/api/apps/v1"
@@ -26,14 +25,14 @@ import (
 func (m *Manager) guardPoolsOnWithdrawal(
 	ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, template voterTemplate, desired *appsv1.StatefulSet,
 ) error {
-	image := portworkload.OpenBaoContainerImage(&desired.Spec.Template.Spec)
-	if !template.withdrawalRequested(cluster, image) {
+	if !template.withdrawalRequested(cluster) {
 		return nil
 	}
 	// A single voter can grow before Workload restores the fingerprint.
 	// Verify that every original and new voter still serves the requested image.
 	if template.marker == "" && *template.sts.Spec.Replicas > 1 {
-		if _, err := m.currentPodsOnImage(ctx, template.sts, image, cluster.Status.CurrentVersion, false); err != nil {
+		image := portworkload.OpenBaoContainerImage(&desired.Spec.Template.Spec)
+		if err := m.currentPodsOnImage(ctx, template.sts, image, cluster.Status.CurrentVersion); err != nil {
 			return err
 		}
 	}
@@ -49,47 +48,30 @@ func (m *Manager) guardPoolsOnWithdrawal(
 		!resourceownership.HasManagedControllerOwnerProof(reads, cluster, openbaov1alpha1.GroupVersion.WithKind("OpenBaoCluster")):
 		return fmt.Errorf("%w: cannot confirm read pool ownership for withdrawal", portworkload.ErrVoterTemplateRolloutPending)
 	default:
-		return m.withdrawReaders(ctx, cluster, template, desired, reads)
+		return m.checkReadersBeforeWithdrawal(ctx, cluster, desired, reads)
 	}
 }
 
-func (m *Manager) withdrawReaders(
-	ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, template voterTemplate, desired, reads *appsv1.StatefulSet,
+// Withdrawal cannot roll a reader back. Every reader must still run the
+// original image, or the previous read pool must have drained.
+func (m *Manager) checkReadersBeforeWithdrawal(
+	ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, desired, reads *appsv1.StatefulSet,
 ) error {
-	held := fmt.Errorf("%w: cannot confirm that the read pool is on the original OpenBao image", portworkload.ErrVoterTemplateRolloutPending)
-	requested := desired.Annotations[constants.AnnotationResolvedMainImage]
-	published := reads.Annotations[constants.AnnotationResolvedMainImage]
-	if requested == "" || published == "" || published != portworkload.OpenBaoContainerImage(&reads.Spec.Template.Spec) {
-		return held
+	image := desired.Annotations[constants.AnnotationResolvedMainImage]
+	drained := ptr.Deref(reads.Spec.Replicas, 1) == 0
+	if drained && readPoolDrained(cluster, reads) && portworkload.DesiredReaders(cluster.Spec.ReadReplicas) == 0 {
+		return nil
 	}
-	var pods []*corev1.Pod
-	var err error
-	restore := published != requested
-	switch {
-	case ptr.Deref(reads.Spec.Replicas, 1) == 0:
-		// Restore a drained pool before re-enabling readers.
-		if !readPoolDrained(cluster, reads) {
-			return held
-		}
-		if portworkload.DesiredReaders(cluster.Spec.ReadReplicas) == 0 {
-			return nil
-		}
-	case restore && published == template.image:
-		pods, err = m.checkHeldReaders(ctx, reads, requested, cluster.Status.CurrentVersion)
-	case reads.Status.CurrentRevision != reads.Status.UpdateRevision:
-		return held
-	default:
-		// Readers can still run a previous target. Require a matching server
-		// registration on every reader before rolling that image back.
-		pods, err = m.currentPodsOnImage(ctx, reads, published, cluster.Status.CurrentVersion, restore)
+	if image == "" || image != reads.Annotations[constants.AnnotationResolvedMainImage] ||
+		image != portworkload.OpenBaoContainerImage(&reads.Spec.Template.Spec) ||
+		(drained && !readPoolDrained(cluster, reads)) ||
+		(!drained && reads.Status.CurrentRevision != reads.Status.UpdateRevision) {
+		return fmt.Errorf("%w: cannot confirm that the read pool is on the original OpenBao image", portworkload.ErrVoterTemplateRolloutPending)
 	}
-	if err != nil || !restore {
-		return err
+	if drained {
+		return nil
 	}
-	if err := m.restoreReaderImage(ctx, cluster, template, desired, reads, pods); err != nil {
-		return err
-	}
-	return held
+	return m.currentPodsOnImage(ctx, reads, image, cluster.Status.CurrentVersion)
 }
 
 // A zero-sized pool can retain storage. For a missing pool, even a
@@ -103,69 +85,6 @@ func readPoolDrained(cluster *openbaov1alpha1.OpenBaoCluster, reads *appsv1.Stat
 		return status.Storage.BoundPVCs <= 0
 	}
 	return portworkload.CurrentReplicasReady(reads) && reads.Status.AvailableReplicas == 0 && reads.Status.UpdatedReplicas == 0
-}
-
-// A held target can have a missing Pod or a failed launch. A conflicting
-// registration still blocks withdrawal.
-func (m *Manager) checkHeldReaders(ctx context.Context, reads *appsv1.StatefulSet, original, version string) ([]*corev1.Pod, error) {
-	target := reads.Annotations[constants.AnnotationResolvedMainImage]
-	return m.readPoolPods(ctx, reads, func(pod *corev1.Pod) bool {
-		if pod == nil {
-			return true
-		}
-		image, registered := observedPodImage(reads, pod, version)
-		switch image {
-		case "":
-			return false
-		case target:
-			return strings.TrimSpace(pod.Labels[portopenbao.LabelVersion]) != "" || !readerNeedsRegistration(pod)
-		case original:
-			return true
-		default:
-			return registered && previousReaderRevision(reads, pod)
-		}
-	})
-}
-
-// A second retarget can leave a Ready, registered reader between the
-// current and update revisions. Require an observed rollout that accounts
-// for a Pod outside those revisions before accepting an intermediate image.
-func previousReaderRevision(reads *appsv1.StatefulSet, pod *corev1.Pod) bool {
-	s := &reads.Status
-	revision := pod.Labels[appsv1.StatefulSetRevisionLabel]
-	if s.ObservedGeneration < reads.Generation || s.CurrentRevision == "" || s.UpdateRevision == "" ||
-		revision == "" || revision == s.UpdateRevision {
-		return false
-	}
-	if revision == s.CurrentRevision {
-		return s.CurrentReplicas > 0
-	}
-	// During rollback the current and update counts can cover the same Pods.
-	other := s.Replicas - s.UpdatedReplicas
-	if s.CurrentRevision != s.UpdateRevision {
-		other -= s.CurrentReplicas
-	}
-	return other > 0
-}
-
-func readerNeedsRegistration(pod *corev1.Pod) bool {
-	if portworkload.PodReady(pod) {
-		return true
-	}
-	for _, status := range pod.Status.ContainerStatuses {
-		if status.Name != constants.ContainerBao {
-			continue
-		}
-		running := status.Ready || status.State.Running != nil
-		// The wrapper can fail before it starts bao. A failed launch can
-		// leave the container in backoff with no version to register.
-		wait, last := status.State.Waiting, status.LastTerminationState.Terminated
-		if wait != nil && wait.Reason == "CrashLoopBackOff" && last != nil && last.ExitCode != 0 {
-			return running
-		}
-		return running || status.State.Terminated != nil || last != nil || status.RestartCount > 0
-	}
-	return false
 }
 
 // Status can lag behind a deleted StatefulSet. Only treat a requested pool

@@ -92,11 +92,8 @@ func (m *Manager) buildPreUpgradeBackupJob(
 
 	// Keep the result until the operator records success or retires this Job.
 	job.Spec.TTLSecondsAfterFinished = nil
-	// Keep retry accounting on the Job, including across controller
-	// restarts. Prefix-only changes still require operator intervention.
-	if !portworkload.SameServerVersion(cluster) {
-		job.Spec.BackoffLimit = ptr.To(int32(upgrade.DefaultMaxPreUpgradeBackupRetries))
-	}
+	// Keep retry accounting on the Job, including across controller restarts.
+	job.Spec.BackoffLimit = ptr.To(int32(upgrade.DefaultMaxPreUpgradeBackupRetries))
 
 	if err := opslifecycle.PrepareManagedJobOwner(job, cluster, m.scheme); err != nil {
 		return nil, fmt.Errorf("failed to prepare backup Job ownership: %w", err)
