@@ -64,6 +64,7 @@ jobs:
     outputs:
       expected_checks: ${{ steps.plan.outputs.expected_checks }}
       build_seal_fixtures: ${{ steps.plan.outputs.build_seal_fixtures }}
+      build_shipped_images: ${{ steps.plan.outputs.build_shipped_images }}
       manual_e2e_requested: ${{ steps.diff.outputs.manual_e2e_requested }}
       manual_full_e2e: ${{ steps.diff.outputs.manual_full_e2e }}
       manual_backup_e2e: ${{ steps.diff.outputs.manual_backup_e2e }}
@@ -207,6 +208,13 @@ jobs:
             --tested-by "${TESTED_BY}" \
             --plan artifacts/ci-routing/expected-checks.json --github-output "${GITHUB_OUTPUT}"
           jq -r '"build_seal_fixtures=\(.e2eSelection.scopes.seal)"' artifacts/ci-routing/expected-checks.json >> "${GITHUB_OUTPUT}"
+          # The merge queue always builds the shipped Dockerfiles. A fast pull request builds them only if it changes one.
+          shipped=true
+          if jq -e '.fast' artifacts/ci-routing/expected-checks.json >/dev/null &&
+            ! grep -qzE '^(Dockerfile(\..*)?|\.dockerignore)$' artifacts/ci-routing/changed-paths; then
+            shipped=false
+          fi
+          echo "build_shipped_images=${shipped}" >> "${GITHUB_OUTPUT}"
           {
             echo '## Planned jobs'
             echo '```json'
@@ -277,7 +285,27 @@ jobs:
       - name: Configure Docker Hub cache
         uses: ./.github/actions/setup-docker-mirror
 
-      - name: Build images
+      - name: Setup repo tools
+        if: needs.changes.outputs.build_shipped_images != 'true'
+        uses: ./.github/actions/setup-repo-tools
+        with:
+          build-cache: "true"
+
+      # The same programs on the same base image. The shipped Dockerfiles compile everything again without a cache.
+      - name: Build images like the E2E tests
+        if: needs.changes.outputs.build_shipped_images != 'true'
+        env:
+          GOFLAGS: -mod=vendor
+        run: |
+          set -euo pipefail
+          make build-linux
+          docker build -t local/openbao-operator:scan -f hack/ci/Dockerfile.fast.manager \
+            --build-arg BINARY=bin/linux_amd64/manager --build-arg TARGET=/manager .
+          docker build -t local/openbao-init:scan -f hack/ci/Dockerfile.fast.init .
+          docker build -t local/openbao-backup:scan -f hack/ci/Dockerfile.fast.backup .
+
+      - name: Build the shipped images
+        if: needs.changes.outputs.build_shipped_images == 'true'
         run: |
           set -euo pipefail
           make docker-build IMG=local/openbao-operator:scan

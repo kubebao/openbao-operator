@@ -304,7 +304,9 @@ make ci-plan CI_PLAN_MODE=committed CI_PLAN_EVENT=push CI_PLAN_BASE= CI_PLAN_TES
 | Operator Upgrade E2E | `make test-e2e-operator-upgrade` |
 | E2E lanes | `make test-e2e E2E_LABEL_FILTER=...` (see [Run E2E tests](../testing/#run-e2e-tests)) |
 
-A pull request to `main` skips Fuzz Smoke. It runs Operator Upgrade E2E and E2E lanes only with a request label.
+A pull request to `main` skips Fuzz Smoke. It runs Operator Upgrade E2E and E2E lanes only with a request label. Its image
+scan uses the quick Dockerfiles of the E2E tests, unless it changes a shipped Dockerfile. The merge queue always builds and
+scans the shipped ones.
 
 `Unit Tests` covers the tooling in `hack/`. `Envtest Integration` runs all other unit tests with the integration tests, so
 no test runs twice.
