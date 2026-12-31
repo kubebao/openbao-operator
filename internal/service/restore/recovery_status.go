@@ -2,6 +2,8 @@ package restore
 
 import (
 	"context"
+	"errors"
+	"fmt"
 
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -34,11 +36,34 @@ type recoveryIssue struct {
 func (e *recoveryIssue) Error() string { return e.message }
 func (e *recoveryIssue) Unwrap() error { return e.cause }
 
-func (m *Manager) reportRecovery(ctx context.Context, request *api.OpenBaoRestore, reason, message string) (ctrl.Result, error) {
+// recoveryBlocked keeps the regular poll for a known recovery precondition.
+func recoveryBlocked(format string, args ...any) error {
+	return &recoveryIssue{reason: ReasonRecoveryBlocked, message: fmt.Sprintf(format, args...)}
+}
+
+// A stale request requires another observation. Only Resume reports an
+// unexpected provider failure in status, without exposing its response.
+func (m *Manager) reportRecovery(ctx context.Context, request *api.OpenBaoRestore,
+	action api.RestoreAdministratorDisposition, err error,
+) (ctrl.Result, error) {
+	if errors.Is(err, errRestoreObservationChanged) {
+		return ctrl.Result{}, err
+	}
+	poll := ctrl.Result{RequeueAfter: restoreRequeueJobCheck}
+	var issue *recoveryIssue
+	if !errors.As(err, &issue) {
+		if action != api.RestoreAdministratorResume {
+			return poll, err
+		}
+		issue = &recoveryIssue{reason: ReasonRecoveryBlocked, cause: err,
+			message: "Resume is waiting for recovery prerequisites; inspect the controller error and repair the target, or use Abandon for administrator recovery"}
+	}
+
+	reason, message := issue.reason, issue.message
 	current := meta.FindStatusCondition(request.Status.Conditions, constants.RestoreRecoveryReleasedConditionType)
 	if request.Status.Message == message && current != nil && current.Status == metav1.ConditionFalse &&
 		current.Reason == reason && current.Message == message && current.ObservedGeneration == request.Generation {
-		return ctrl.Result{RequeueAfter: restoreRequeueJobCheck}, nil
+		return poll, issue.cause
 	}
 
 	before := request.DeepCopy()
@@ -47,5 +72,5 @@ func (m *Manager) reportRecovery(ctx context.Context, request *api.OpenBaoRestor
 		Type: constants.RestoreRecoveryReleasedConditionType, Status: metav1.ConditionFalse,
 		Reason: reason, Message: message, ObservedGeneration: request.Generation,
 	})
-	return ctrl.Result{RequeueAfter: restoreRequeueJobCheck}, m.patchStatus(ctx, request, before)
+	return poll, errors.Join(issue.cause, m.patchStatus(ctx, request, before))
 }

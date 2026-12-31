@@ -6,10 +6,10 @@ import (
 	"fmt"
 
 	"github.com/go-logr/logr"
-	batchv1 "k8s.io/api/batch/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -112,32 +112,18 @@ func (m *Manager) reconcileAcknowledgement(
 	}
 
 	if action := PendingRecoveryAction(request, restoreExecutionOperationID(request)); action != "" {
-		if cleanupFailed && action == openbaov1alpha1.RestoreAdministratorResume {
-			return m.blockAcknowledgement(ctx, request, "Target cleanup failed; use Abandon after administrator cleanup")
+		resume := action == openbaov1alpha1.RestoreAdministratorResume
+		var err error
+		switch {
+		case resume && cleanupFailed:
+			err = recoveryBlocked("Target cleanup failed; use Abandon after administrator cleanup")
+		case resume && request.Spec.TargetLifecycle == openbaov1alpha1.RestoreTargetLifecycleDisposable:
+			err = recoveryBlocked("Disposable targets cannot resume; use Abandon after administrator cleanup")
+		default:
+			err = m.releaseAcknowledgedTarget(ctx, request, action)
 		}
-		if request.Spec.TargetLifecycle == openbaov1alpha1.RestoreTargetLifecycleDisposable && action == openbaov1alpha1.RestoreAdministratorResume {
-			return m.blockAcknowledgement(ctx, request, "Disposable targets cannot resume; use Abandon after administrator cleanup")
-		}
-
-		blocked, err := m.releaseAcknowledgedTarget(ctx, request, action)
 		if err != nil {
-			if errors.Is(err, errRestoreObservationChanged) {
-				return ctrl.Result{}, err
-			}
-			if action == openbaov1alpha1.RestoreAdministratorResume {
-				var issue *recoveryIssue
-				if errors.As(err, &issue) {
-					result, patchErr := m.reportRecovery(ctx, request, issue.reason, issue.message)
-					return result, errors.Join(issue.cause, patchErr)
-				}
-				result, patchErr := m.blockAcknowledgement(ctx, request,
-					"Resume is waiting for recovery prerequisites; inspect the controller error and repair the target, or use Abandon for administrator recovery")
-				return result, errors.Join(err, patchErr)
-			}
-			return ctrl.Result{RequeueAfter: restoreRequeueJobCheck}, err
-		}
-		if blocked != "" {
-			return m.blockAcknowledgement(ctx, request, blocked)
+			return m.reportRecovery(ctx, request, action, err)
 		}
 
 		if err := m.recordDisposition(ctx, request, action, cleanupFailed); err != nil {
@@ -153,6 +139,25 @@ func (m *Manager) reconcileAcknowledgement(
 	}
 
 	return ctrl.Result{}, nil
+}
+
+// The execution's target UID takes precedence. If it is missing, use the
+// fresh target record even when its UID is empty. Legacy requests without
+// either binding identify an existing cluster by name.
+func recoveryTargetMatches(request *openbaov1alpha1.OpenBaoRestore, uid types.UID) bool {
+	if execution := request.Status.Execution; execution != nil && execution.TargetUID != "" {
+		return execution.TargetUID == uid
+	}
+	return request.Status.Target == nil || request.Status.Target.UID == uid
+}
+
+func retainedTargetAccepted(request *openbaov1alpha1.OpenBaoRestore) bool {
+	// An imported historical disposition belongs to its original request.
+	execution, target := request.Status.Execution, request.Status.Target
+	return request.Spec.TargetLifecycle == openbaov1alpha1.RestoreTargetLifecycleRetain &&
+		request.Status.AdministratorDisposition == openbaov1alpha1.RestoreAdministratorResume &&
+		execution != nil && request.UID != "" && execution.OperationID == string(request.UID) &&
+		target != nil && target.UID != "" && target.AppliedAt != nil && recoveryTargetMatches(request, target.UID)
 }
 
 func (m *Manager) recordDisposition(ctx context.Context, request *openbaov1alpha1.OpenBaoRestore,
@@ -179,35 +184,28 @@ func (m *Manager) recordDisposition(ctx context.Context, request *openbaov1alpha
 	return m.patchStatus(ctx, request, before)
 }
 
-func (m *Manager) blockAcknowledgement(ctx context.Context, request *openbaov1alpha1.OpenBaoRestore, message string) (ctrl.Result, error) {
-	return m.reportRecovery(ctx, request, ReasonRecoveryBlocked, message)
-}
-
 // Abandon can release a request after its target was replaced. It never changes
 // the replacement. The administrator assumes responsibility for remaining resources.
-func (m *Manager) releaseAcknowledgedTarget(ctx context.Context, request *openbaov1alpha1.OpenBaoRestore, action openbaov1alpha1.RestoreAdministratorDisposition) (string, error) {
+func (m *Manager) releaseAcknowledgedTarget(ctx context.Context, request *openbaov1alpha1.OpenBaoRestore,
+	action openbaov1alpha1.RestoreAdministratorDisposition,
+) error {
+	abandon := action == openbaov1alpha1.RestoreAdministratorAbandon
 	cluster := &openbaov1alpha1.OpenBaoCluster{}
 	if err := m.reader.Get(ctx, client.ObjectKey{Namespace: request.Namespace, Name: request.Spec.Cluster}, cluster); err != nil {
 		if apierrors.IsNotFound(err) {
-			if action == openbaov1alpha1.RestoreAdministratorAbandon {
-				return "", nil
+			if abandon {
+				return nil
 			}
-			return "Target is absent; use Abandon after administrator recovery", nil
+			return recoveryBlocked("Target is absent; use Abandon after administrator recovery")
 		}
-		return "", err
+		return err
 	}
 
-	targetUID := cluster.UID
-	if request.Status.Execution != nil && request.Status.Execution.TargetUID != "" {
-		targetUID = request.Status.Execution.TargetUID
-	} else if request.Status.Target != nil {
-		targetUID = request.Status.Target.UID
-	}
-	if cluster.UID != targetUID {
-		if action == openbaov1alpha1.RestoreAdministratorAbandon {
-			return "", nil
+	if !recoveryTargetMatches(request, cluster.UID) {
+		if abandon {
+			return nil
 		}
-		return "Target UID differs; use Abandon after administrator recovery; the replacement will not be changed", nil
+		return recoveryBlocked("Target UID differs; use Abandon after administrator recovery; the replacement will not be changed")
 	}
 
 	// A lock written by 0.7.1 identifies only a name. Keep the hold in
@@ -215,74 +213,51 @@ func (m *Manager) releaseAcknowledgedTarget(ctx context.Context, request *openba
 	expected := restoreOperationLock(request)
 	if held := cluster.Status.OperationLock; held != nil && !expected.IsHeldBy(held) {
 		if held.Operation == expected.Operation && held.Holder == expected.Holder && held.RequestUID == "" {
-			return "Cannot verify ownership of the target lock. Finish recovery with the previous operator before upgrading", nil
+			return recoveryBlocked("Cannot verify ownership of the target lock. Finish recovery with the previous operator before upgrading")
 		}
-		return "Target is locked by another operation. Wait for it to finish before retrying", nil
+		return recoveryBlocked("Target is locked by another operation. Wait for it to finish before retrying")
 	}
 	if action == openbaov1alpha1.RestoreAdministratorResume {
-		if blocked, err := m.resumeAcknowledgedTarget(ctx, request, cluster); blocked != "" || err != nil {
-			return blocked, err
+		done, err := m.restartAcknowledgedTarget(ctx, request, cluster)
+		if err != nil {
+			return err
+		}
+		if !done {
+			return &recoveryIssue{reason: ReasonRecoveryRestarting,
+				message: "Managed restart intent is recorded; the hold remains until all Pod replacements are ready"}
 		}
 	}
 
+	hold := cluster.Annotations[constants.AnnotationRestoreHold]
+	ownsHold := hold == restoreExecutionOperationID(request)
+	if action == openbaov1alpha1.RestoreAdministratorResume && hold != "" && !ownsHold {
+		return recoveryBlocked("Target has another restore hold; use Abandon for administrator recovery")
+	}
+	// Abandon must still pause the original after an interrupted release.
+	origin := cluster.Annotations[constants.AnnotationRestoreOrigin] == string(request.UID)
+	pauseUnheld := abandon && hold == "" && (origin || request.Status.Restart != nil)
 	var releaseErr error
-	if cluster.Annotations[constants.AnnotationRestoreHold] == restoreExecutionOperationID(request) ||
-		(action == openbaov1alpha1.RestoreAdministratorAbandon && cluster.Annotations[constants.AnnotationRestoreHold] == "" &&
-			(cluster.Annotations[constants.AnnotationRestoreOrigin] == string(request.UID) || request.Status.Restart != nil)) {
+	if ownsHold || pauseUnheld {
 		if err := m.checkRequest(ctx, request); err != nil {
-			return "", err
+			return err
 		}
 		before := cluster.DeepCopy()
-		if action == openbaov1alpha1.RestoreAdministratorAbandon {
+		if abandon {
 			cluster.Spec.Paused = true
 		}
 		delete(cluster.Annotations, constants.AnnotationRestoreHold)
-		if request.Status.Target != nil && cluster.Annotations[constants.AnnotationRestoreOrigin] == string(request.UID) {
+		if request.Status.Target != nil && origin {
 			delete(cluster.Annotations, constants.AnnotationRestoreOrigin)
 		}
 		if err := m.client.Patch(ctx, cluster, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{})); err != nil {
-			return "", err
+			return err
 		}
 		releaseErr = m.finishHoldRelease(ctx, request, cluster)
 	} else {
 		releaseErr = m.releaseRestoreLock(ctx, request, cluster)
 	}
 	if opslifecycle.IsLockHeld(releaseErr) {
-		return "Target lock changed during recovery. Verify ownership before retrying", nil
+		return recoveryBlocked("Target lock changed during recovery. Verify ownership before retrying")
 	}
-	return "", releaseErr
-}
-
-func (m *Manager) resumeAcknowledgedTarget(ctx context.Context, request *openbaov1alpha1.OpenBaoRestore, cluster *openbaov1alpha1.OpenBaoCluster) (string, error) {
-	if err := verifyRestoreHandoff(cluster); err != nil {
-		return err.Error() + "; use Abandon for administrator recovery", nil
-	}
-	if cluster.Spec.Paused || cluster.DeletionTimestamp != nil {
-		return "Target is paused or deleting. Use Abandon for administrator recovery", nil
-	}
-	execution := request.Status.Execution
-	if execution == nil || execution.JobUID == "" {
-		return "Executor identity is unbound; use Abandon for administrator recovery", nil
-	}
-	job := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Namespace: request.Namespace, Name: execution.JobName, UID: execution.JobUID}}
-	pending, err := m.restoreExecutorPending(ctx, job)
-	if err != nil {
-		return "", err
-	}
-	if pending != "" {
-		return "", &recoveryIssue{reason: ReasonRecoveryBlocked, message: pending}
-	}
-	done, err := m.restartAcknowledgedTarget(ctx, request, cluster)
-	if err != nil {
-		return "", err
-	}
-	if !done {
-		return "", &recoveryIssue{reason: ReasonRecoveryRestarting,
-			message: "Managed restart intent is recorded; the hold remains until all Pod replacements are ready"}
-	}
-	if hold := cluster.Annotations[constants.AnnotationRestoreHold]; hold != "" && hold != restoreExecutionOperationID(request) {
-		return "Target has another restore hold; use Abandon for administrator recovery", nil
-	}
-
-	return "", nil
+	return releaseErr
 }

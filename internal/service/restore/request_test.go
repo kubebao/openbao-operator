@@ -36,7 +36,7 @@ func TestRestoreHoldRequiresCurrentRequest(t *testing.T) {
 			case "prepare":
 				err = m.holdTarget(t.Context(), request, f.cluster(t))
 			case "abandon":
-				_, err = m.releaseAcknowledgedTarget(t.Context(), request, api.RestoreAdministratorAbandon)
+				err = m.releaseAcknowledgedTarget(t.Context(), request, api.RestoreAdministratorAbandon)
 			case "cancel":
 				err = m.releaseClusterLock(t.Context(), testLogger(), request)
 			}

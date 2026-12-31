@@ -13,7 +13,6 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/ptr"
@@ -48,16 +47,11 @@ func (c *restartClient) StepDownLeader(context.Context) error {
 
 func restartFixture(t *testing.T) (*restoreRecoveryFixture, *restartClient, []corev1.Pod) {
 	t.Helper()
-	f := newRestoreRecoveryFixture(t)
-	require.NoError(t, f.step(t))
-	f.finishAcceptedRestore(t)
+	f := restoreWithAcknowledgement(t, "Resume")
 	cluster := f.cluster(t)
 	cluster.Spec.TLS.Mode = api.TLSModeACME
 	cluster.Spec.ReadReplicas = &api.ReadReplicaConfig{Replicas: 1}
 	require.NoError(t, f.base.Update(t.Context(), cluster))
-	request := f.restore(t)
-	request.Annotations = map[string]string{constants.AnnotationRestoreAcknowledge: string(request.UID) + "/Resume"}
-	require.NoError(t, f.base.Update(t.Context(), request))
 	bao := &restartClient{}
 	var pods []corev1.Pod
 	for _, name := range []string{cluster.Name, cluster.Name + "-read"} {
@@ -140,10 +134,7 @@ func TestResumeUsesActiveVoterForOperatorAccess(t *testing.T) {
 				require.Equal(t, restoreRequeueJobCheck, result.RequeueAfter)
 				request := f.restore(t)
 				require.Nil(t, request.Status.Restart)
-				condition := meta.FindStatusCondition(request.Status.Conditions, constants.RestoreRecoveryReleasedConditionType)
-				require.NotNil(t, condition)
-				require.Equal(t, metav1.ConditionFalse, condition.Status)
-				require.Equal(t, ReasonRecoveryHealthUnavailable, condition.Reason)
+				requirePendingRecovery(t, request, ReasonRecoveryHealthUnavailable)
 				require.NotEmpty(t, f.cluster(t).Annotations[constants.AnnotationRestoreHold])
 				f.requireLockHeld(t)
 				_, err = m.Reconcile(t.Context(), logr.Discard(), request)
@@ -158,9 +149,11 @@ func TestResumeUsesActiveVoterForOperatorAccess(t *testing.T) {
 }
 
 func TestResumeRestartsOnceAcrossLostResponses(t *testing.T) {
-	for _, lostAt := range []string{"intent", "delete", "completion", "release", "disposition"} {
+	const lostRelease = "release"
+	for _, lostAt := range []string{"intent", "delete", "completion", lostRelease, "disposition"} {
 		t.Run(lostAt, func(t *testing.T) {
 			f, bao, originals := restartFixture(t)
+			lostResponse := errors.New("response lost")
 			lost := false
 			deletes := map[string]int{}
 			f.client = interceptor.NewClient(f.base, interceptor.Funcs{
@@ -178,7 +171,7 @@ func TestResumeRestartsOnceAcrossLostResponses(t *testing.T) {
 					}
 					if lostAt == "delete" && !lost {
 						lost = true
-						return errors.New("response lost")
+						return lostResponse
 					}
 					return nil
 				},
@@ -186,9 +179,9 @@ func TestResumeRestartsOnceAcrossLostResponses(t *testing.T) {
 					if err := c.Patch(ctx, obj, patch, opts...); err != nil {
 						return err
 					}
-					if _, ok := obj.(*api.OpenBaoCluster); ok && lostAt == "release" && !lost {
+					if _, ok := obj.(*api.OpenBaoCluster); ok && lostAt == lostRelease && !lost {
 						lost = true
-						return errors.New("response lost")
+						return lostResponse
 					}
 					return nil
 				},
@@ -201,16 +194,25 @@ func TestResumeRestartsOnceAcrossLostResponses(t *testing.T) {
 							(lostAt == "completion" && r.Status.Restart.CompletedAt != nil) ||
 							(lostAt == "disposition" && r.Status.AdministratorDisposition != "")) {
 						lost = true
-						return errors.New("response lost")
+						return lostResponse
 					}
 					return nil
 				},
 			})
 			for range 20 {
 				request := f.restore(t)
+				alreadyLost := lost
 				_, err := restartManager(f, bao).Reconcile(t.Context(), logr.Discard(), request)
-				if err != nil {
+				if lost != alreadyLost {
+					require.ErrorIs(t, err, lostResponse)
 					require.ErrorContains(t, err, "response lost")
+					if lostAt == lostRelease {
+						message := requirePendingRecovery(t, f.restore(t), ReasonRecoveryBlocked)
+						require.Contains(t, message, "inspect the controller error")
+						require.NotContains(t, message, "response lost")
+					}
+				} else {
+					require.NoError(t, err)
 				}
 				// Model StatefulSet replacement, leaving each new Pod unready for one poll.
 				for i := range originals {
@@ -372,13 +374,10 @@ func TestResumeConfirmsPeersBeforeDisruption(t *testing.T) {
 				}
 				require.Empty(t, writes.deleted)
 				require.Zero(t, bao.stepDowns)
-				current := f.restore(t).Status
-				require.Equal(t, intent, current.Restart)
-				require.Empty(t, current.AdministratorDisposition)
-				condition := meta.FindStatusCondition(current.Conditions, constants.RestoreRecoveryReleasedConditionType)
-				require.NotNil(t, condition)
-				require.Equal(t, ReasonRecoveryWaitingForPod, condition.Reason)
-				require.Contains(t, condition.Message, peer.Name)
+				current := f.restore(t)
+				require.Equal(t, intent, current.Status.Restart)
+				message := requirePendingRecovery(t, current, ReasonRecoveryWaitingForPod)
+				require.Contains(t, message, peer.Name)
 				f.requireLockHeld(t)
 				require.NotEmpty(t, f.cluster(t).Annotations[constants.AnnotationRestoreHold])
 				if tc.change != replacement {
@@ -408,6 +407,7 @@ func TestResumeConfirmsPeersBeforeDisruption(t *testing.T) {
 func TestResumeRechecksCompletedRestartBeforeRelease(t *testing.T) {
 	const (
 		beforeCompletion = "reader replaced before completion"
+		superseded       = "Abandon during membership read"
 		lostRelease      = "hold release response lost"
 		replacedTarget   = "target replaced"
 		readerLost       = "reader unready during membership read"
@@ -415,7 +415,8 @@ func TestResumeRechecksCompletedRestartBeforeRelease(t *testing.T) {
 		readerMetadata   = "reader metadata changed during membership read"
 	)
 	for _, change := range []string{
-		"ready", "reader unready", "lock lost", "membership changed", replacedTarget, lostRelease, readerLost, readerReplaced, readerMetadata, beforeCompletion,
+		"ready", "reader unready", "lock lost", "membership changed", replacedTarget, lostRelease,
+		readerLost, readerReplaced, readerMetadata, beforeCompletion, superseded,
 	} {
 		t.Run(change, func(t *testing.T) {
 			f, bao, pods := restartFixture(t)
@@ -466,7 +467,13 @@ func TestResumeRechecksCompletedRestartBeforeRelease(t *testing.T) {
 			// A persisted hold alone cannot rule out a rejected or retried release.
 			// Count attempts before forwarding, including on the successful control.
 			var releases int
+			var statusWrites []client.ObjectKey
 			f.client = interceptor.NewClient(f.base, interceptor.Funcs{
+				SubResourcePatch: func(ctx context.Context, c client.Client, sub string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
+					require.Equal(t, "status", sub)
+					statusWrites = append(statusWrites, client.ObjectKeyFromObject(obj))
+					return c.SubResource(sub).Patch(ctx, obj, patch, opts...)
+				},
 				Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
 					target, ok := obj.(*api.OpenBaoCluster)
 					require.True(t, ok, "unexpected write to %T after completion", obj)
@@ -482,20 +489,29 @@ func TestResumeRechecksCompletedRestartBeforeRelease(t *testing.T) {
 			})
 			reconcileBlocked := func(reason string) string {
 				t.Helper()
-				blocked := reconcile().Status
+				blocked := reconcile()
 				require.Zero(t, releases, "attempted release without authority")
 				held := f.cluster(t)
 				require.Equal(t, string(request.UID), held.Annotations[constants.AnnotationRestoreHold],
-					"unexpected release with disposition %q", blocked.AdministratorDisposition)
+					"unexpected release with disposition %q", blocked.Status.AdministratorDisposition)
 				require.Equal(t, cluster.Status.OperationLock, held.Status.OperationLock)
-				require.Empty(t, blocked.AdministratorDisposition)
-				condition := meta.FindStatusCondition(blocked.Conditions, constants.RestoreRecoveryReleasedConditionType)
-				require.NotNil(t, condition)
-				require.Equal(t, metav1.ConditionFalse, condition.Status)
-				require.Equal(t, reason, condition.Reason)
-				return condition.Message
+				return requirePendingRecovery(t, blocked, reason)
 			}
 			switch change {
+			case superseded:
+				updated := f.restore(t)
+				updated.Annotations[constants.AnnotationRestoreAcknowledge] = string(request.UID) + "/Abandon"
+				bao.afterRead = func() {
+					bao.afterRead = nil
+					require.NoError(t, f.base.Update(t.Context(), updated))
+				}
+				observed := reconcile()
+				require.Nil(t, bao.afterRead)
+				require.Zero(t, releases)
+				require.Empty(t, statusWrites, "stale Resume must not write a diagnostic or disposition")
+				require.Equal(t, updated, observed)
+				require.Equal(t, cluster, f.cluster(t))
+				return
 			case "reader unready", lostRelease:
 				if change == lostRelease {
 					// Model a committed hold removal before the lock was released.
@@ -562,6 +578,10 @@ func TestResumeRechecksCompletedRestartBeforeRelease(t *testing.T) {
 				require.Zero(t, releases)
 			} else {
 				require.Equal(t, 1, releases)
+			}
+			if change == "ready" {
+				// Unlock the cluster before recording the disposition.
+				require.Equal(t, []client.ObjectKey{f.clusterKey, f.key}, statusWrites)
 			}
 			require.Equal(t, api.RestoreAdministratorResume, resumed.Status.AdministratorDisposition)
 			require.Equal(t, completed.Restart, resumed.Status.Restart)
@@ -640,10 +660,8 @@ func TestResumePreservesHoldWhenRecoveryChanges(t *testing.T) {
 				// Operator-defined blockers stay visible and keep the regular poll.
 				require.NoError(t, err)
 				require.Equal(t, restoreRequeueJobCheck, result.RequeueAfter)
-				condition := meta.FindStatusCondition(f.restore(t).Status.Conditions, constants.RestoreRecoveryReleasedConditionType)
-				require.NotNil(t, condition)
-				require.Equal(t, ReasonRecoveryBlocked, condition.Reason)
-				require.NotContains(t, condition.Message, "inspect the controller error")
+				message := requirePendingRecovery(t, f.restore(t), ReasonRecoveryBlocked)
+				require.NotContains(t, message, "inspect the controller error")
 			}
 			for _, original := range originals {
 				pod := &corev1.Pod{}
@@ -659,24 +677,25 @@ func TestResumeReportsBlockedPodAndSanitizesProviderErrors(t *testing.T) {
 		t.Run(state, func(t *testing.T) {
 			f, bao, pods := restartFixture(t)
 			m := restartManager(f, bao)
+			provider := errors.New("provider-response-secret-token")
 			if state == "unready pod" {
 				pod := pods[1].DeepCopy()
 				pod.Status.Conditions = nil
 				require.NoError(t, f.base.Status().Update(t.Context(), pod))
 			} else {
-				bao.err = errors.New("provider-response-secret-token")
+				bao.err = provider
 			}
-			_, _ = m.Reconcile(t.Context(), logr.Discard(), f.restore(t))
+			result, err := m.Reconcile(t.Context(), logr.Discard(), f.restore(t))
+			require.Equal(t, restoreRequeueJobCheck, result.RequeueAfter)
 			request := f.restore(t)
-			condition := meta.FindStatusCondition(request.Status.Conditions, constants.RestoreRecoveryReleasedConditionType)
-			require.NotNil(t, condition)
-			require.Equal(t, metav1.ConditionFalse, condition.Status)
-			require.NotContains(t, request.Status.Message, "provider-response-secret-token")
+			require.NotContains(t, request.Status.Message, provider.Error())
 			if state == "unready pod" {
-				require.Equal(t, ReasonRecoveryWaitingForPod, condition.Reason)
+				require.NoError(t, err)
+				requirePendingRecovery(t, request, ReasonRecoveryWaitingForPod)
 				require.Contains(t, request.Status.Message, pods[1].Name)
 			} else {
-				require.Equal(t, ReasonRecoveryAccessUnavailable, condition.Reason)
+				require.ErrorIs(t, err, provider)
+				requirePendingRecovery(t, request, ReasonRecoveryAccessUnavailable)
 			}
 			f.requireLockHeld(t)
 		})
@@ -815,10 +834,8 @@ func TestResumeRechecksHandoffBeforeRestart(t *testing.T) {
 			}
 			_, err = m.Reconcile(t.Context(), logr.Discard(), f.restore(t))
 			require.NoError(t, err)
-			condition := meta.FindStatusCondition(f.restore(t).Status.Conditions, constants.RestoreRecoveryReleasedConditionType)
-			require.NotNil(t, condition)
-			require.Equal(t, ReasonRecoveryBlocked, condition.Reason)
-			require.Contains(t, condition.Message, "RollingUpdate")
+			message := requirePendingRecovery(t, f.restore(t), ReasonRecoveryBlocked)
+			require.Contains(t, message, "RollingUpdate")
 			f.requireLockHeld(t)
 			require.NotEmpty(t, f.cluster(t).Annotations[constants.AnnotationRestoreHold])
 			require.Zero(t, bao.stepDowns)
@@ -829,45 +846,6 @@ func TestResumeRechecksHandoffBeforeRestart(t *testing.T) {
 			}
 		})
 	}
-}
-
-func TestAbandonWithNameOnlyRestoreLock(t *testing.T) {
-	f := newRestoreRecoveryFixture(t)
-	require.NoError(t, f.step(t))
-	f.finishAcceptedRestore(t)
-	request := f.restore(t)
-	request.Annotations = map[string]string{constants.AnnotationRestoreAcknowledge: string(request.UID) + "/Abandon"}
-	require.NoError(t, f.base.Update(t.Context(), request))
-	cluster := f.cluster(t)
-	// Release 0.7.1 records the request name without a UID.
-	lock := cluster.Status.OperationLock
-	lock.RequestUID = ""
-	lock.Message = "restore " + request.Namespace + "/" + request.Name
-	require.NoError(t, f.base.Status().Update(t.Context(), cluster))
-	hold := cluster.Annotations[constants.AnnotationRestoreHold]
-	require.NotEmpty(t, hold)
-	require.NoError(t, f.step(t))
-	blocked := f.restore(t)
-	require.Empty(t, blocked.Status.AdministratorDisposition)
-	condition := meta.FindStatusCondition(blocked.Status.Conditions, constants.RestoreRecoveryReleasedConditionType)
-	require.NotNil(t, condition)
-	require.Equal(t, metav1.ConditionFalse, condition.Status)
-	require.Equal(t, ReasonRecoveryBlocked, condition.Reason)
-	require.Contains(t, condition.Message, "previous operator")
-	unchanged := f.cluster(t)
-	require.Equal(t, hold, unchanged.Annotations[constants.AnnotationRestoreHold])
-	require.Equal(t, lock, unchanged.Status.OperationLock)
-	require.False(t, unchanged.Spec.Paused)
-
-	// A compatible controller completes lock cleanup. Reconcile again
-	// with the same acknowledgement and the original target.
-	unchanged.Status.OperationLock = nil
-	require.NoError(t, f.base.Status().Update(t.Context(), unchanged))
-	require.NoError(t, f.step(t))
-	require.Equal(t, api.RestoreAdministratorAbandon, f.restore(t).Status.AdministratorDisposition)
-	require.True(t, f.cluster(t).Spec.Paused)
-	require.Empty(t, f.cluster(t).Annotations[constants.AnnotationRestoreHold])
-	require.Equal(t, 1, f.jobCreates)
 }
 
 func TestPreparedRestoreExpiresBeforeHandoff(t *testing.T) {

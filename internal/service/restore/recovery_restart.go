@@ -6,6 +6,7 @@ import (
 	"slices"
 
 	appsv1 "k8s.io/api/apps/v1"
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -31,12 +32,37 @@ type RecoveryClientFactory func(context.Context, *api.OpenBaoCluster, string) (R
 // RetainedTargetPreparer prepares a fresh target template and returns its config hash.
 type RetainedTargetPreparer func(context.Context, *api.OpenBaoCluster, types.UID) (string, error)
 
+// Check the target and executor even when a previous pass removed the hold.
+func (m *Manager) checkResumePrerequisites(ctx context.Context, request *api.OpenBaoRestore, cluster *api.OpenBaoCluster) error {
+	if err := verifyRestoreHandoff(cluster); err != nil {
+		return recoveryBlocked("%s; use Abandon for administrator recovery", err)
+	}
+	if cluster.Spec.Paused || cluster.DeletionTimestamp != nil {
+		return recoveryBlocked("Target is paused or deleting. Use Abandon for administrator recovery")
+	}
+	execution := request.Status.Execution
+	if execution == nil || execution.JobUID == "" {
+		return recoveryBlocked("Executor identity is unbound; use Abandon for administrator recovery")
+	}
+	job := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Namespace: request.Namespace, Name: execution.JobName, UID: execution.JobUID}}
+	pending, err := m.restoreExecutorPending(ctx, job)
+	if err != nil {
+		return err
+	}
+	if pending != "" {
+		return recoveryBlocked("%s", pending)
+	}
+	return nil
+}
+
 // restartAcknowledgedTarget keeps the hold and lock until every recorded Pod has
 // a ready replacement. Fresh retained targets first receive the normal workload
 // configuration. The administrator remains responsible for process fencing.
 func (m *Manager) restartAcknowledgedTarget(ctx context.Context, request *api.OpenBaoRestore, cluster *api.OpenBaoCluster) (bool, error) {
+	if err := m.checkResumePrerequisites(ctx, request, cluster); err != nil {
+		return false, err
+	}
 	restart := request.Status.Restart
-
 	handoff := request.Status.Target != nil && cluster.Annotations[constants.AnnotationRestoreOrigin] == string(request.UID)
 
 	// Completion records the last observation. While we still own the hold,
@@ -46,8 +72,7 @@ func (m *Manager) restartAcknowledgedTarget(ctx context.Context, request *api.Op
 		return true, nil
 	}
 
-	if cluster.DeletionTimestamp != nil || cluster.Spec.Paused ||
-		cluster.Annotations[constants.AnnotationRestoreHold] != restoreExecutionOperationID(request) ||
+	if cluster.Annotations[constants.AnnotationRestoreHold] != restoreExecutionOperationID(request) ||
 		!restoreOperationLock(request).IsHeldBy(cluster.Status.OperationLock) {
 		return false, recoveryBlocked("managed Resume requires the original held, locked, unpaused target; use Abandon for administrator recovery")
 	}
@@ -67,7 +92,7 @@ func (m *Manager) restartAcknowledgedTarget(ctx context.Context, request *api.Op
 		if pods[0].Name != restart.Pods[0].Name || metav1.GetControllerOf(&pods[0]).UID != restart.Pods[0].StatefulSetUID {
 			return false, recoveryBlocked("workload identity changed during Resume; use Abandon")
 		}
-		return m.restartRecoveryPod(ctx, request, cluster, &pods[0], 0, pods)
+		return false, m.restartRecoveryPod(ctx, request, cluster, &pods[0], 0, pods)
 	}
 	if err := checkRecoveryPods(pods, restart); err != nil {
 		return false, err
@@ -109,7 +134,7 @@ func (m *Manager) restartAcknowledgedTarget(ctx context.Context, request *api.Op
 			message: fmt.Sprintf("Waiting for leader %s to step down; %d/%d Pods replaced and ready", candidate.Name, replaced, len(pods)), cause: err}
 	}
 
-	return m.restartRecoveryPod(ctx, request, cluster, candidate, replaced, pods)
+	return false, m.restartRecoveryPod(ctx, request, cluster, candidate, replaced, pods)
 }
 
 // nextRecoveryPod selects a remaining standby first. checkRecoveryPods
@@ -153,9 +178,11 @@ func (m *Manager) checkRestart(ctx context.Context, request *api.OpenBaoRestore,
 	return m.checkRequest(ctx, request)
 }
 
-func (m *Manager) restartRecoveryPod(ctx context.Context, request *api.OpenBaoRestore, cluster *api.OpenBaoCluster, candidate *corev1.Pod, replaced int, pods []corev1.Pod) (bool, error) {
+func (m *Manager) restartRecoveryPod(ctx context.Context, request *api.OpenBaoRestore,
+	cluster *api.OpenBaoCluster, candidate *corev1.Pod, replaced int, pods []corev1.Pod,
+) error {
 	if err := m.checkRestart(ctx, request, cluster, pods); err != nil {
-		return false, err
+		return err
 	}
 	// Maintenance prevents the termination hook from removing this Raft member.
 	// Keep normal management held so its maintenance reconciler cannot undo this.
@@ -167,13 +194,13 @@ func (m *Manager) restartRecoveryPod(ctx context.Context, request *api.OpenBaoRe
 	candidate.Annotations[constants.AnnotationMaintenance] = "true"
 
 	if err := m.client.Patch(ctx, candidate, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{})); err != nil {
-		return false, err
+		return err
 	}
 	if err := m.checkRestart(ctx, request, cluster, pods); err != nil {
-		return false, err
+		return err
 	}
 	err := m.client.Delete(ctx, candidate, client.Preconditions{UID: &candidate.UID, ResourceVersion: &candidate.ResourceVersion})
-	return false, &recoveryIssue{reason: ReasonRecoveryRestarting,
+	return &recoveryIssue{reason: ReasonRecoveryRestarting,
 		message: fmt.Sprintf("Restarting Pod %s; %d/%d Pods replaced and ready", candidate.Name, replaced, len(pods)), cause: client.IgnoreNotFound(err)}
 }
 
@@ -364,12 +391,6 @@ func (m *Manager) prepareRecoveryWorkload(ctx context.Context, request *api.Open
 // RetainedTargetPreparer. The message is shown in restore status.
 func RetainedTargetBlocked(message string) error {
 	return recoveryBlocked("%s; use Abandon for administrator recovery", message)
-}
-
-// recoveryBlocked reports an operator-defined Resume precondition in status. It
-// keeps the regular recovery poll instead of controller error backoff.
-func recoveryBlocked(format string, args ...any) error {
-	return &recoveryIssue{reason: ReasonRecoveryBlocked, message: fmt.Sprintf(format, args...)}
 }
 
 func (m *Manager) recordRecoveryRestart(ctx context.Context, request *api.OpenBaoRestore, pods []corev1.Pod) error {
