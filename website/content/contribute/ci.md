@@ -300,6 +300,10 @@ make ci-plan CI_PLAN_MODE=committed CI_PLAN_EVENT=push CI_PLAN_BASE= CI_PLAN_TES
 `Unit Tests` covers the tooling in `hack/`. `Envtest Integration` runs all other unit tests with the integration tests, so
 no test runs twice.
 
+Lint and the test jobs restore one build cache with compiled packages, lint results and tools. Only Nightly saves it, on
+`main`, when the dependencies or tools changed. It contains no test results. Until the next Nightly run, a pull request
+that changes `go.mod` compiles more and takes longer.
+
 Run the API enforcement tests before checking the contract against the latest release.
 
 ```sh

@@ -55,6 +55,44 @@ jobs:
 
       - name: Setup repo tools
         uses: ./.github/actions/setup-repo-tools
+        with:
+          cache-go: false
+          cache-tools: false
+
+      # The path and the key must match the build cache in setup-repo-tools. The key changes only with the dependencies
+      # and tools, because rebuilding the packages of this repository is quick.
+      - name: Look for the build cache of the pull request checks
+        id: build-cache
+        if: github.ref == 'refs/heads/main'
+        uses: actions/cache/restore@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
+        with:
+          path: &build-cache-path |
+            ~/.cache/go-build
+            ~/.cache/golangci-lint
+            bin/
+          key: &build-cache-key go-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('go.mod', 'go.sum', 'mk/dependencies.mk') }}
+          lookup-only: true
+
+      # Build with the flags of the checks, but run no tests, so their results never enter the cache.
+      - name: Fill the build cache
+        id: fill
+        if: github.ref == 'refs/heads/main' && steps.build-cache.outputs.cache-hit != 'true'
+        continue-on-error: true # A missing cache only makes pull requests slower.
+        env:
+          CGO_ENABLED: "0"
+          GOFLAGS: -mod=vendor
+        run: |
+          make controller-gen kustomize setup-envtest gotestsum vet lint-ci
+          go test -exec true -coverprofile /dev/null ./hack/...
+          go test -exec true -coverprofile /dev/null -tags=integration ./api/... ./cmd/... ./internal/... ./test/...
+          go test -exec true -tags=e2e ./test/e2e/...
+
+      - name: Save the build cache
+        if: steps.fill.outcome == 'success'
+        uses: actions/cache/save@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
+        with:
+          path: *build-cache-path
+          key: *build-cache-key
 
       - name: Run vulncheck
         env:

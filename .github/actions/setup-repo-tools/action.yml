@@ -14,6 +14,10 @@ inputs:
     description: Whether to enable the built-in Go module/build cache.
     required: false
     default: "true"
+  build-cache:
+    description: Whether to restore the build, lint and tool caches that Nightly saves. Replaces cache-go and cache-tools.
+    required: false
+    default: "false"
   cache-tools:
     description: Whether to restore/save the repo-local tool cache under bin/.
     required: false
@@ -35,7 +39,7 @@ runs:
       with:
         go-version-file: ${{ inputs.go-version-file }}
         check-latest: ${{ inputs.check-latest }}
-        cache: ${{ inputs.cache-go == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+        cache: ${{ inputs.cache-go == 'true' && inputs.build-cache != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
 
     - name: Add repo-local tools to PATH
       shell: bash
@@ -44,7 +48,7 @@ runs:
       run: echo "${GITHUB_WORKSPACE}/${TOOL_CACHE_PATH}" >> "${GITHUB_PATH}"
 
     - name: Cache repo tools
-      if: inputs.cache-tools == 'true' && github.event_name != 'merge_group' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+      if: inputs.cache-tools == 'true' && inputs.build-cache != 'true' && github.event_name != 'merge_group' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
       uses: actions/cache@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
       with:
         path: ${{ inputs.tool-cache-path }}
@@ -52,11 +56,30 @@ runs:
 
     # No other branch can read a cache that a merge group saves, so a group only restores the tools of main.
     - name: Restore repo tools
-      if: inputs.cache-tools == 'true' && github.event_name == 'merge_group'
+      if: inputs.cache-tools == 'true' && inputs.build-cache != 'true' && github.event_name == 'merge_group'
       uses: actions/cache/restore@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
       with:
         path: ${{ inputs.tool-cache-path }}
         key: ${{ runner.os }}-${{ runner.arch }}-tools-${{ hashFiles('Makefile', 'mk/*.mk', 'go.mod', 'go.sum') }}
+
+    # Only Nightly saves this cache, on main. If every run saved its own, they would fill the 10 GB of the repository.
+    # Go and the linter check the content of each entry, so an older cache only makes a job slower.
+    - name: Restore build cache
+      if: inputs.build-cache == 'true'
+      uses: actions/cache/restore@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
+      with:
+        path: |
+          ~/.cache/go-build
+          ~/.cache/golangci-lint
+          bin/
+        key: go-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('go.mod', 'go.sum', 'mk/dependencies.mk') }}
+        restore-keys: go-${{ runner.os }}-${{ runner.arch }}-
+
+    # The shipped programs do not use cgo. Entries that were built with cgo would not match.
+    - name: Build without cgo
+      if: inputs.build-cache == 'true'
+      shell: bash
+      run: echo "CGO_ENABLED=0" >> "${GITHUB_ENV}"
 
     - name: Bootstrap repo tools
       if: inputs.bootstrap-targets != ''
