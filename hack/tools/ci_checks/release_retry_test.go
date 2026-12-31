@@ -9,6 +9,8 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
+const readPermission = "read"
+
 func checkEvidenceUpload(t *testing.T, step codeQLStep, name, condition string) {
 	t.Helper()
 	if step.Name != name || step.If != condition ||
@@ -18,7 +20,6 @@ func checkEvidenceUpload(t *testing.T, step codeQLStep, name, condition string) 
 }
 
 func checksRetainedCandidate(step codeQLStep, permissions map[string]string) bool {
-	const readPermission = "read"
 	return step.Run == "bash hack/ci/check-release-artifact.sh release-candidate" &&
 		step.If == "" && permissions["actions"] == readPermission &&
 		step.Env["GH_TOKEN"] == "${{ secrets.GITHUB_TOKEN }}"

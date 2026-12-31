@@ -139,14 +139,10 @@ func runRouting(
 	if base == "missing" {
 		baseSHA = strings.Repeat("f", 40)
 	}
-	if base == "initial push" {
-		baseSHA = strings.Repeat("0", 40)
-		paths = gitPaths(t, dir, "ls-tree", "-r", "--name-only", "-z", headSHA)
-	}
 	outputPath := filepath.Join(t.TempDir(), "outputs")
 	writeFile(t, outputPath, "")
 	env := append(os.Environ(), "EVENT_NAME="+event, "GITHUB_SHA="+headSHA, "PR_BASE_SHA="+baseSHA,
-		"PR_HEAD_SHA="+headSHA, "PUSH_BEFORE_SHA="+baseSHA, "GITHUB_OUTPUT="+outputPath)
+		"PR_HEAD_SHA="+headSHA, "GITHUB_OUTPUT="+outputPath)
 	for _, key := range routingKeys {
 		if strings.HasPrefix(key, "manual_") {
 			env = append(env, strings.ToUpper(key)+"=false")
@@ -225,9 +221,6 @@ func TestChangeDetectionFailsClosed(t *testing.T) {
 	if _, err := runRouting(t, "missing", "", "", eventPullRequest); err == nil {
 		t.Fatal("unavailable base accepted")
 	}
-	if _, err := runRouting(t, "initial push", "", "ls-tree", eventPush); err == nil {
-		t.Fatal("failed initial tree listing accepted")
-	}
 }
 
 func TestChangeDetectionRoutesRealGitDiffs(t *testing.T) {
@@ -250,8 +243,7 @@ func TestChangeDetectionRoutesRealGitDiffs(t *testing.T) {
 			[]string{"docs", "go_tests"}},
 		{"argocd health script", "", "config/argocd/kubebao.org/OpenBaoCluster/health.lua", eventPullRequest,
 			[]string{"go_tests"}},
-		{"initial push", "initial push", "", eventPush, []string{"docs"}},
-		{"initial push with quoted path", "initial push", "hack/tools/e2e_plan/café.go", eventPush,
+		{"quoted path", "", "hack/tools/e2e_plan/café.go", eventPullRequest,
 			[]string{"workflow", "e2e", "e2e_upgrade"}},
 		{"existing base ignores failed fetch", "", "README.md", eventPullRequest, []string{"docs"}},
 	}

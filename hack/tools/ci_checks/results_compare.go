@@ -117,7 +117,6 @@ func (c *comparison) checkSource() {
 		}
 	case eventPush:
 		source.Target = c.Event.Ref
-		c.same("planned base", p.Base, c.Event.Before)
 		c.same("pushed commit", c.Event.After, c.SHA)
 	case eventWorkflowDispatch:
 		source.Target = c.Event.Ref

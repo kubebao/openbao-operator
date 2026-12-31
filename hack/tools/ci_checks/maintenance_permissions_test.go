@@ -36,7 +36,7 @@ func readMaintenanceWorkflow(t *testing.T, name string) maintenanceWorkflow {
 		t.Fatal(err)
 	}
 	for scope, permission := range workflow.Permissions {
-		if permission != "read" && permission != "none" {
+		if permission != readPermission && permission != "none" {
 			t.Fatalf("workflow default grants %s: %s", scope, permission)
 		}
 	}
@@ -61,7 +61,7 @@ func TestMaintenancePreparationHasNoWriteToken(t *testing.T) {
 				t.Fatal("missing preparation job")
 			}
 			for scope, permission := range prepare.Permissions {
-				if permission != "read" && permission != "none" {
+				if permission != readPermission && permission != "none" {
 					t.Fatalf("preparation job grants %s: %s", scope, permission)
 				}
 			}

@@ -209,11 +209,10 @@ func TestComparisonExplainsMakeFailures(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(stubs, "make"), []byte("#!/bin/sh\nexit 3\n"), 0755); err != nil {
 		t.Fatal(err)
 	}
-	push := `{"before":"` + base + `"}`
 	pullRequest := `{"pull_request":{"base":{"sha":"` + base + `"},"labels":[{"name":"ci:seal"}],` +
 		`"head":{"sha":"` + base + `","repo":{"full_name":"fork/injected"}}}}`
 	for _, test := range []struct{ name, path, event, payload, log, want string }{
-		{"syntax error", realPath, eventPush, push, "Makefile:2:",
+		{"syntax error", realPath, eventPullRequest, pullRequest, "Makefile:2:",
 			"exit status 2. See `preview.log` in the `ci-change-plan-1` artifact."},
 		// The default inputs preview another change, so the hint must name every input of a pull request.
 		{"empty log", stubs + ":" + realPath, eventPullRequest, pullRequest, "",

@@ -28,8 +28,10 @@ type checkPlan struct {
 	Event   string          `json:"event"`
 	Draft   bool            `json:"draft,omitempty"`
 	Checks  map[string]bool `json:"checks"`
-	Reason  string          `json:"e2eExclusionReason,omitempty"`
-	E2E     e2eSelection    `json:"e2eSelection"`
+	// TestedBy is the merge group run that tested the pushed commit. A push then only builds and publishes it.
+	TestedBy string       `json:"testedBy,omitempty"`
+	Reason   string       `json:"e2eExclusionReason,omitempty"`
+	E2E      e2eSelection `json:"e2eSelection"`
 }
 
 // e2eSelection records lane routing once, before the matrix is expanded.
@@ -95,6 +97,7 @@ func run(args []string) error {
 	repository := flags.String("repository", "", "GitHub repository name")
 	routingPath := flags.String("routing", "", "change-detection outputs JSON path")
 	changedPath := flags.String("changed-paths", "", "NUL-delimited changed path list; empty without a diff")
+	testedBy := flags.String("tested-by", "", "URL of the merge group run that tested the pushed commit")
 	needsPath := flags.String("needs", "", "completed GitHub needs JSON path")
 	outputPath := flags.String("github-output", "", "GitHub step output path")
 	if err := flags.Parse(args[1:]); err != nil {
@@ -105,7 +108,7 @@ func run(args []string) error {
 	}
 	switch args[0] {
 	case "plan":
-		inputs := planInputs{*eventName, *eventPath, *ref, *repository, *sha, *routingPath, *changedPath}
+		inputs := planInputs{*eventName, *eventPath, *ref, *repository, *sha, *routingPath, *changedPath, *testedBy}
 		plan, err := inputs.build()
 		if err != nil {
 			return err
@@ -135,7 +138,7 @@ func run(args []string) error {
 
 type planInputs struct {
 	EventName, Event, Ref, Repository, SHA string
-	Routing, ChangedPaths                  string
+	Routing, ChangedPaths, TestedBy        string
 }
 
 func (in planInputs) build() (checkPlan, error) {
@@ -160,8 +163,24 @@ func (in planInputs) build() (checkPlan, error) {
 	if err != nil {
 		return checkPlan{}, err
 	}
+	if in.TestedBy != "" {
+		return plan, plan.skipTested(in.TestedBy)
+	}
 	err = plan.selectChangedCases(".", paths, shellMatcher)
 	return plan, err
+}
+
+// skipTested keeps only change detection, because a merge group run already tested the pushed commit.
+func (p *checkPlan) skipTested(run string) error {
+	if p.Event != eventPush {
+		return errors.New("only a push can use the result of a merge group run")
+	}
+	for job := range p.Checks {
+		p.Checks[job] = job == changesJob
+	}
+	p.E2E = buildE2ESelection(p.Event, false, eventPayload{}, nil)
+	p.TestedBy, p.Reason = run, "A merge group run already tested this commit."
+	return nil
 }
 
 func (p checkPlan) record(path, output string) error {

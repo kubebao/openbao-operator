@@ -579,7 +579,7 @@ func workflowPlan(t *testing.T, dir, base, head string, fork bool) (checkPlan, [
 	env := append(os.Environ(), "EVENT_NAME="+eventPullRequest, "GITHUB_EVENT_NAME="+eventPullRequest,
 		"GITHUB_EVENT_PATH="+event, "GITHUB_OUTPUT="+output, "GITHUB_REF=refs/pull/1/merge",
 		"GITHUB_REPOSITORY="+target, "GITHUB_SHA="+head, "GITHUB_STEP_SUMMARY="+filepath.Join(temp, "summary"),
-		"GOFLAGS="+trimmedBuild, "PR_BASE_SHA="+base, "PR_HEAD_SHA="+head)
+		"GOFLAGS="+trimmedBuild, "PR_BASE_SHA="+base, "PR_HEAD_SHA="+head, "TESTED_BY=")
 	for _, key := range routingKeys {
 		if strings.HasPrefix(key, "manual_") {
 			env = append(env, strings.ToUpper(key)+"=false")

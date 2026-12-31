@@ -114,7 +114,6 @@ type caseRecord struct {
 // resultEvent holds the event fields that identify the tested revision independently of the plan.
 type resultEvent struct {
 	Ref         string `json:"ref"`
-	Before      string `json:"before"`
 	After       string `json:"after"`
 	PullRequest struct {
 		Number int  `json:"number"`

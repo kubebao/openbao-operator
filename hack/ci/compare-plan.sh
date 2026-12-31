@@ -8,6 +8,7 @@ trap 'echo "Advisory CI comparison failed. See the comparison step and change pl
 
 export CI_PLAN_MODE=committed CI_PLAN_EVENT="$GITHUB_EVENT_NAME"
 export CI_PLAN_HEAD="" CI_PLAN_BASE="" CI_PLAN_LABELS="" CI_PLAN_MANUAL="" CI_PLAN_FORK=false CI_PLAN_DRAFT=false
+export CI_PLAN_TESTED_BY=""
 case "$CI_PLAN_EVENT" in
   pull_request)
     CI_PLAN_HEAD=$(jq -er '.pull_request.head.sha | select(test("^[a-f0-9]{40}$"))' "$GITHUB_EVENT_PATH")
@@ -19,14 +20,7 @@ case "$CI_PLAN_EVENT" in
       select(test("^ci:(full-e2e|backup|upgrade|hardened|seal)$"))] | join(",")' "$GITHUB_EVENT_PATH")
     ;;
   merge_group) ;; # A group runs everything.
-  push)
-    CI_PLAN_BASE=$(jq -er '.before | select(test("^[a-f0-9]{40}$"))' "$GITHUB_EVENT_PATH")
-    # Match Detect Changes when the previous tip is no longer reachable from a branch.
-    if [[ ! "$CI_PLAN_BASE" =~ ^0+$ ]] && ! git cat-file -e "${CI_PLAN_BASE}^{commit}" 2>/dev/null; then
-      git fetch --no-tags --depth=1 origin "$CI_PLAN_BASE"
-      git cat-file -e "${CI_PLAN_BASE}^{commit}"
-    fi
-    ;;
+  push) CI_PLAN_TESTED_BY=$(jq -r '.testedBy // ""' "$artifacts/ci-routing/expected-checks.json") ;;
   workflow_dispatch)
     CI_PLAN_MANUAL=$(jq -er '
       .inputs | select((.expected_head_sha // "") == "" or .expected_head_sha == env.GITHUB_SHA) |

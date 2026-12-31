@@ -295,16 +295,33 @@ func TestComparisonDetectsLostSelectorRule(t *testing.T) {
 	writeFile(t, selector, strings.Replace(string(data), rule, "", 1))
 	base := commitFixture(t, dir)
 	writeFile(t, filepath.Join(dir, path), "head\n")
-	commitFixture(t, dir)
-	recorded := makePlan(t, dir, base, "CI_PLAN_MODE=committed", "CI_PLAN_EVENT=push")
+	head := commitFixture(t, dir)
+	mergeFixture(t, dir, base, head)
+	recorded := makePlan(t, dir, base, "CI_PLAN_MODE=committed", "CI_PLAN_HEAD="+head)
 	if recorded.Routing["e2e_upgrade"] != routingFalse {
 		t.Fatal("fixture still selects upgrade tests")
 	}
-	artifacts := recordComparison(t, advisoryMatrixPath(t), recorded, map[string]string{"before": base})
-	log, err := comparePlans(dir, artifacts, eventPush, recorded.Expected.SHA)
+	artifacts := recordComparison(t, advisoryMatrixPath(t), recorded, mergeEvent(base, head))
+	log, err := comparePlans(dir, artifacts, eventPullRequest, recorded.Expected.SHA)
 	if err == nil || !strings.Contains(log, `+    "e2e_upgrade": "true"`) {
 		t.Fatalf("comparison accepted a selector that lost upgrade coverage: %v\n%s", err, log)
 	}
+}
+
+// mergeFixture tests the pull request head as GitHub does, in a merge with its base.
+func mergeFixture(t *testing.T, dir, base, head string) string {
+	t.Helper()
+	gitCommand(t, dir, "checkout", "--quiet", "--detach", base)
+	gitCommand(t, dir, "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false", "-c", "user.name=CI test",
+		"-c", "user.email=ci@example.invalid", "merge", "--quiet", "--no-ff", "-m", "test", head)
+	return gitCommand(t, dir, "rev-parse", "HEAD")
+}
+
+func mergeEvent(base, head string) any {
+	return map[string]any{"pull_request": map[string]any{
+		"base": map[string]string{"sha": base}, "labels": []string{},
+		"head": map[string]any{"sha": head, "repo": map[string]string{"full_name": "owner/repo"}},
+	}}
 }
 
 // recordComparison stores the artifacts that a successful CI attempt supplies.
@@ -357,19 +374,20 @@ func TestShellPlanSurvivesGoMatcherFailure(t *testing.T) {
 	// Valid for grep, unsupported by Go.
 	writeFile(t, filepath.Join(dir, sealPaths), `^(x)\1$`+"\n")
 	writeFile(t, filepath.Join(dir, "website/new.md"), "head\n")
-	commitFixture(t, dir)
-	plan := makePlan(t, dir, base, "CI_PLAN_MODE=committed", "CI_PLAN_EVENT=push")
+	head := commitFixture(t, dir)
+	mergeFixture(t, dir, base, head)
+	plan := makePlan(t, dir, base, "CI_PLAN_MODE=committed", "CI_PLAN_HEAD="+head)
 	if plan.Matcher != shellMatcher || !plan.Expected.Checks["docs"] {
 		t.Fatalf("incorrect fallback plan: %+v", plan)
 	}
-	artifacts := recordComparison(t, advisoryMatrixPath(t), plan, map[string]string{"before": base})
-	log, err := comparePlans(dir, artifacts, eventPush, plan.Expected.SHA)
+	artifacts := recordComparison(t, advisoryMatrixPath(t), plan, mergeEvent(base, head))
+	log, err := comparePlans(dir, artifacts, eventPullRequest, plan.Expected.SHA)
 	if err == nil || !strings.Contains(log, "compile e2e_seal routing") || strings.Contains(log, "+++") {
 		t.Fatalf("comparison hid a failed Go matcher or lost the shell result: %v\n%s", err, log)
 	}
 	// A failed Go plan must not hide a shell difference.
 	writeFile(t, filepath.Join(artifacts, "ci-routing/routing.json"), "{}")
-	log, err = comparePlans(dir, artifacts, eventPush, plan.Expected.SHA)
+	log, err = comparePlans(dir, artifacts, eventPullRequest, plan.Expected.SHA)
 	if err == nil || !strings.Contains(log, "+++") {
 		t.Fatalf("comparison lost the shell difference: %v\n%s", err, log)
 	}

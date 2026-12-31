@@ -58,16 +58,14 @@ func TestComponentJobEvidence(t *testing.T) {
 	if err := yaml.Unmarshal(data, &workflow); err != nil {
 		t.Fatal(err)
 	}
-	for _, gate := range []string{"ci-required", "build-edge-candidate"} {
-		var needs []string
-		node := workflow.Jobs[gate].Needs
-		if err := node.Decode(&needs); err != nil {
-			t.Fatal(err)
-		}
-		for _, name := range componentJobs {
-			if !slices.Contains(needs, name) {
-				t.Errorf("%s does not wait for %s", gate, name)
-			}
+	var needs []string
+	node := workflow.Jobs["ci-required"].Needs
+	if err := node.Decode(&needs); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range componentJobs {
+		if !slices.Contains(needs, name) {
+			t.Errorf("CI Required does not wait for %s", name)
 		}
 	}
 	for _, name := range componentJobs {
