@@ -1,6 +1,6 @@
 # Manager
 
-Source: `test/e2e/Operator_Manager_test.go`
+Source: `test/e2e/operator_manager_test.go`
 
 Note: recorded checkpoints are best-effort extracts from literal `By(...)` calls visible to `ginkgo outline`.
 
@@ -16,7 +16,7 @@ Path: `Manager > Manager > should ensure the metrics endpoint is serving metrics
 
 State: `active`
 
-Generated fallback ID: `operator-manager-should-ensure-the-metrics-endpoint-is-71a02c09`
+Generated fallback ID: `operator-manager-should-ensure-the-metrics-endpoint-is-ff7aa949`
 
 Covers: `manager-metrics-endpoint`
 

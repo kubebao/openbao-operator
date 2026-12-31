@@ -14,7 +14,7 @@ import (
 )
 
 const (
-	managerSpecs = "test/e2e/Manager_Resilience_test.go"
+	managerSpecs = "test/e2e/manager_resilience_test.go"
 	outageCase   = "manager-outage-adopts-existing-cluster"
 )
 
@@ -45,8 +45,8 @@ func catalogIDs(t *testing.T, files ...string) []string {
 }
 
 func TestChangedE2EFilesSelectTheirCases(t *testing.T) {
-	manual := catalogIDs(t, "test/e2e/Platform_OpenShift_test.go", "test/e2e/restore_cross_cluster_test.go")
-	locks := catalogIDs(t, "test/e2e/Upgrade_Operation_Lock_test.go")
+	manual := catalogIDs(t, "test/e2e/platform_openshift_test.go", "test/e2e/restore_cross_cluster_test.go")
+	locks := catalogIDs(t, "test/e2e/upgrade_operation_lock_test.go")
 	restores := catalogIDs(t, "test/e2e/restore_minimal_test.go", "test/e2e/backup_restore_test.go")
 	var all []string
 	for _, id := range catalogIDs(t) {
@@ -58,7 +58,7 @@ func TestChangedE2EFilesSelectTheirCases(t *testing.T) {
 		return replayCase{name: name, paths: []string{"test/e2e/" + name}}
 	}
 	mixed := file("mixed.go")
-	mixed.paths = []string{managerSpecs, "test/e2e/Upgrade_Operation_Lock_test.go", ".trivyignore"}
+	mixed.paths = []string{managerSpecs, "test/e2e/upgrade_operation_lock_test.go", ".trivyignore"}
 	labels := file(filepath.Base(managerSpecs))
 	labels.name, labels.labels, labels.fork = "request label on a fork", "ci:backup", true
 	group := file(filepath.Base(managerSpecs))
@@ -67,17 +67,17 @@ func TestChangedE2EFilesSelectTheirCases(t *testing.T) {
 		replayCase
 		want []string
 	}{
-		{file("Manager_Resilience_test.go"), catalogIDs(t, managerSpecs)},
-		{file("Security_Guardrails_test.go"), catalogIDs(t, "test/e2e/Security_Guardrails_test.go")},
-		{file("Upgrade_Gateway_test.go"), catalogIDs(t, "test/e2e/Upgrade_Gateway_test.go")},
-		{file("Upgrade_Strategies_test.go"), catalogIDs(t, "test/e2e/Upgrade_Strategies_test.go")},
-		{file("Cluster_Lifecycle_test.go"), catalogIDs(t, "test/e2e/Cluster_Lifecycle_test.go")},
-		{file("Upgrade_Operation_Lock_test.go"), locks},
+		{file("manager_resilience_test.go"), catalogIDs(t, managerSpecs)},
+		{file("security_guardrails_test.go"), catalogIDs(t, "test/e2e/security_guardrails_test.go")},
+		{file("upgrade_gateway_test.go"), catalogIDs(t, "test/e2e/upgrade_gateway_test.go")},
+		{file("upgrade_strategies_test.go"), catalogIDs(t, "test/e2e/upgrade_strategies_test.go")},
+		{file("cluster_lifecycle_test.go"), catalogIDs(t, "test/e2e/cluster_lifecycle_test.go")},
+		{file("upgrade_operation_lock_test.go"), locks},
 		{mixed, append(catalogIDs(t, managerSpecs), locks...)},
 		{labels, append(catalogIDs(t, managerSpecs), restores...)},
 		{group, catalogIDs(t, managerSpecs)},
 		{file("restore_minimal_helpers.go"), restores},
-		{file("Platform_OpenShift_test.go"), nil},
+		{file("platform_openshift_test.go"), nil},
 		{file("README.md"), nil},
 		// The consumers of these files are uncertain.
 		{file("e2e_suite_test.go"), all},
@@ -134,7 +134,7 @@ func TestSharedFixturesSelectTheirCases(t *testing.T) {
 		gatewayDir = "test/manifests/gateway-api/v1.5.1/"
 		gatewayCRD = gatewayDir + "crds/gateway.networking.k8s.io_gateways.yaml"
 	)
-	gateway := catalogIDs(t, "test/e2e/Upgrade_Gateway_test.go")
+	gateway := catalogIDs(t, "test/e2e/upgrade_gateway_test.go")
 	manager := catalogIDs(t, managerSpecs)
 	t.Chdir(repoRoot)
 	// The full matrix shows every automatic scenario, and the lanes that install the CSI driver.
@@ -442,8 +442,8 @@ func TestFixturePathFormsKeepTheirCases(t *testing.T) {
 	if strings.Count(string(source), literal) != 2 {
 		t.Fatalf("%s no longer names the Gateway API CRDs twice", helper)
 	}
-	gateway := slices.Sorted(slices.Values(catalogIDs(t, "test/e2e/Upgrade_Gateway_test.go")))
-	manual := catalogIDs(t, "test/e2e/Platform_OpenShift_test.go", "test/e2e/restore_cross_cluster_test.go")
+	gateway := slices.Sorted(slices.Values(catalogIDs(t, "test/e2e/upgrade_gateway_test.go")))
+	manual := catalogIDs(t, "test/e2e/platform_openshift_test.go", "test/e2e/restore_cross_cluster_test.go")
 	all := slices.Sorted(slices.Values(slices.DeleteFunc(catalogIDs(t), func(id string) bool {
 		return slices.Contains(manual, id)
 	})))
@@ -491,7 +491,7 @@ func TestExternalFixturesNeedPathRules(t *testing.T) {
 	dir := editableSpecs(t)
 	copySelector(t, dir)
 	for file, paths := range map[string][]string{
-		managerSpecs: append([]string{admission}, read...), "test/e2e/Platform_OpenShift_test.go": {manual},
+		managerSpecs: append([]string{admission}, read...), "test/e2e/platform_openshift_test.go": {manual},
 	} {
 		source, err := os.ReadFile(filepath.Join(dir, file))
 		if err != nil {

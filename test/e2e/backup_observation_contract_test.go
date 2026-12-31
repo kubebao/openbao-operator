@@ -238,7 +238,7 @@ func TestE2EFixtureBackupProgressEvidenceIsBoundedAndSafe(t *testing.T) {
 }
 
 func TestE2EFixtureOperationLockCollectsEvidenceBeforeTeardown(t *testing.T) {
-	file, err := parser.ParseFile(token.NewFileSet(), "Upgrade_Operation_Lock_test.go", nil, 0)
+	file, err := parser.ParseFile(token.NewFileSet(), "upgrade_operation_lock_test.go", nil, 0)
 	require.NoError(t, err)
 	callTo := func(node ast.Node, name string) *ast.CallExpr {
 		var found *ast.CallExpr

@@ -1,6 +1,6 @@
 # Cluster TLS Lifecycle
 
-Source: `test/e2e/Cluster_TLS_Lifecycle_test.go`
+Source: `test/e2e/cluster_tls_lifecycle_test.go`
 
 Note: recorded checkpoints are best-effort extracts from literal `By(...)` calls visible to `ginkgo outline`.
 
@@ -16,7 +16,7 @@ Path: `Cluster TLS Lifecycle > verifies operator-managed TLS with the cluster CA
 
 State: `active`
 
-Generated fallback ID: `cluster-tls-lifecycle-verifies-operator-managed-tls-with-the-6dd4a6e5`
+Generated fallback ID: `cluster-tls-lifecycle-verifies-operator-managed-tls-with-the-f5dfdd85`
 
 Covers: `tls-lifecycle`, `tls-verification`, `secret-regeneration`, `cert-replacement`, `tls-hot-reload`, `pod-stability`
 

@@ -1,6 +1,6 @@
 # Hardened profile (External TLS + Transit auto-unseal + SelfInit)
 
-Source: `test/e2e/Cluster_Profile_Hardened_test.go`
+Source: `test/e2e/cluster_profile_hardened_test.go`
 
 Note: recorded checkpoints are best-effort extracts from literal `By(...)` calls visible to `ginkgo outline`.
 
@@ -20,7 +20,7 @@ Path: `Hardened profile (External TLS + Transit auto-unseal + SelfInit) > Harden
 
 State: `active`
 
-Generated fallback ID: `cluster-profile-hardened-performs-a-hardened-rolling-upgrade-514bbfcf`
+Generated fallback ID: `cluster-profile-hardened-performs-a-hardened-rolling-upgrade-0eb5d0ef`
 
 Covers: _none_
 
@@ -44,7 +44,7 @@ Path: `Hardened profile (External TLS + Transit auto-unseal + SelfInit) > create
 
 State: `active`
 
-Generated fallback ID: `cluster-profile-hardened-creates-a-hardened-cluster-that-self-a3cf527d`
+Generated fallback ID: `cluster-profile-hardened-creates-a-hardened-cluster-that-self-8008695d`
 
 Covers: _none_
 
@@ -72,6 +72,8 @@ Path: `Hardened profile (External TLS + Transit auto-unseal + SelfInit) > provis
 
 State: `active`
 
+Generated fallback ID: `cluster-profile-hardened-provisions-tenant-rbac-via-openbaotenant-e24ef7a2`
+
 Covers: _none_
 
 Labels: `profile-hardened`, `security`, `cluster`
@@ -86,7 +88,7 @@ Path: `Hardened profile (External TLS + Transit auto-unseal + SelfInit) > rolls 
 
 State: `active`
 
-Generated fallback ID: `cluster-profile-hardened-rolls-a-hardened-external-tls-cluster-e591ea93`
+Generated fallback ID: `cluster-profile-hardened-rolls-a-hardened-external-tls-cluster-db66b773`
 
 Covers: `ml-dsa-ca-rollover`, `raft-rejoin`
 
@@ -98,6 +100,8 @@ Labels: `profile-hardened`, `security`, `cluster`
 Path: `Hardened profile (External TLS + Transit auto-unseal + SelfInit) > verifies Raft Autopilot is configured with cleanup_dead_servers enabled`
 
 State: `active`
+
+Generated fallback ID: `cluster-profile-hardened-verifies-raft-autopilot-is-configured-with-d1cf5f82`
 
 Covers: _none_
 

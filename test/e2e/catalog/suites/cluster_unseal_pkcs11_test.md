@@ -1,6 +1,6 @@
 # Cluster PKCS#11 Unseal
 
-Source: `test/e2e/Cluster_Unseal_PKCS11_test.go`
+Source: `test/e2e/cluster_unseal_pkcs11_test.go`
 
 Note: recorded checkpoints are best-effort extracts from literal `By(...)` calls visible to `ginkgo outline`.
 
@@ -15,6 +15,8 @@ Note: recorded checkpoints are best-effort extracts from literal `By(...)` calls
 Path: `Cluster PKCS#11 Unseal > initializes, restarts, and scales using a SoftHSM-backed PKCS#11 seal`
 
 State: `active`
+
+Generated fallback ID: `cluster-unseal-pkcs11-initializes-restarts-and-scales-using-a-e14a1f7b`
 
 Covers: _none_
 

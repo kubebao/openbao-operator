@@ -1,6 +1,6 @@
 # Tenant Data Isolation
 
-Source: `test/e2e/Tenant_Data_Isolation_test.go`
+Source: `test/e2e/tenant_data_isolation_test.go`
 
 Note: recorded checkpoints are best-effort extracts from literal `By(...)` calls visible to `ginkgo outline`.
 
@@ -16,7 +16,7 @@ Path: `Tenant Data Isolation > isolates tenant data plane access across namespac
 
 State: `active`
 
-Generated fallback ID: `tenant-data-isolation-isolates-tenant-data-plane-access-across-eb142963`
+Generated fallback ID: `tenant-data-isolation-isolates-tenant-data-plane-access-across-b69b2703`
 
 Covers: `tenant-isolation`, `data-plane-isolation`, `network-isolation`
 

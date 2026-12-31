@@ -1,6 +1,6 @@
 # Cluster Runtime Controls
 
-Source: `test/e2e/Cluster_Runtime_Controls_test.go`
+Source: `test/e2e/cluster_runtime_controls_test.go`
 
 Note: recorded checkpoints are best-effort extracts from literal `By(...)` calls visible to `ginkgo outline`.
 
@@ -19,7 +19,7 @@ Path: `Cluster Runtime Controls > creates ingress resources and includes the ing
 
 State: `active`
 
-Generated fallback ID: `cluster-runtime-controls-creates-ingress-resources-and-includes-the-11208c05`
+Generated fallback ID: `cluster-runtime-controls-creates-ingress-resources-and-includes-the-1893fa25`
 
 Covers: `ingress`, `external-service`, `tls-san`
 
@@ -36,7 +36,7 @@ Path: `Cluster Runtime Controls > extends the startup window for a slow-starting
 
 State: `active`
 
-Generated fallback ID: `cluster-runtime-controls-extends-the-startup-window-for-a-ecb67ee8`
+Generated fallback ID: `cluster-runtime-controls-extends-the-startup-window-for-a-ea810608`
 
 Covers: `startup-probe`, `pod-rollout`
 
@@ -54,7 +54,7 @@ Path: `Cluster Runtime Controls > registers an OCI plugin with a writable plugin
 
 State: `active`
 
-Generated fallback ID: `cluster-runtime-controls-registers-an-oci-plugin-with-a-b5786be4`
+Generated fallback ID: `cluster-runtime-controls-registers-an-oci-plugin-with-a-ca7d5dc4`
 
 Covers: `plugin-auto-download`, `plugin-directory`
 
@@ -72,7 +72,7 @@ Path: `Cluster Runtime Controls > rolls the OpenBao pod when runtime.restartAt c
 
 State: `active`
 
-Generated fallback ID: `cluster-runtime-controls-rolls-the-openbao-pod-when-runtime-c0619ab5`
+Generated fallback ID: `cluster-runtime-controls-rolls-the-openbao-pod-when-runtime-53a51795`
 
 Covers: `restart-at`, `pod-rollout`
 

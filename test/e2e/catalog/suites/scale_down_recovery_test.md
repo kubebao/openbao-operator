@@ -1,6 +1,6 @@
 # Scale-down recovery
 
-Source: `test/e2e/Scale_Down_Recovery_test.go`
+Source: `test/e2e/scale_down_recovery_test.go`
 
 Note: recorded checkpoints are best-effort extracts from literal `By(...)` calls visible to `ginkgo outline`.
 
@@ -17,7 +17,7 @@ Path: `Scale-down recovery > finishes a read-replica decrement with the removed 
 
 State: `active`
 
-Generated fallback ID: `scale-down-recovery-finishes-a-read-replica-decrement-with-d7710c95`
+Generated fallback ID: `scale-down-recovery-finishes-a-read-replica-decrement-with-b25dddb5`
 
 Covers: `interrupted-scale-down`
 
@@ -30,7 +30,7 @@ Path: `Scale-down recovery > finishes a voter decrement with the removed victim 
 
 State: `active`
 
-Generated fallback ID: `scale-down-recovery-finishes-a-voter-decrement-with-the-6b7f4696`
+Generated fallback ID: `scale-down-recovery-finishes-a-voter-decrement-with-the-6e1c3036`
 
 Covers: `interrupted-scale-down`
 

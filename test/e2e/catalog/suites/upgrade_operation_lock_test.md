@@ -1,6 +1,6 @@
 # Upgrade Strategies: Operation Lock Contention
 
-Source: `test/e2e/Upgrade_Operation_Lock_test.go`
+Source: `test/e2e/upgrade_operation_lock_test.go`
 
 Note: recorded checkpoints are best-effort extracts from literal `By(...)` calls visible to `ginkgo outline`.
 
@@ -17,7 +17,7 @@ Path: `Upgrade Strategies: Operation Lock Contention > holds a manual backup req
 
 State: `active`
 
-Generated fallback ID: `upgrade-operation-lock-holds-a-manual-backup-request-until-805368c4`
+Generated fallback ID: `upgrade-operation-lock-holds-a-manual-backup-request-until-d76a2124`
 
 Covers: `operation-lock`, `rolling-upgrade`, `backup-queueing`
 
@@ -39,7 +39,7 @@ Path: `Upgrade Strategies: Operation Lock Contention > processes a completed bac
 
 State: `active`
 
-Generated fallback ID: `upgrade-operation-lock-processes-a-completed-backup-before-starting-a10c668a`
+Generated fallback ID: `upgrade-operation-lock-processes-a-completed-backup-before-starting-a4fa296a`
 
 Covers: `operation-lock`, `backup-owner-first`, `rolling-upgrade`
 

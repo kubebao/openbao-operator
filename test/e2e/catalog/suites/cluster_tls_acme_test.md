@@ -1,6 +1,6 @@
 # ACME TLS (OpenBao native ACME client)
 
-Source: `test/e2e/Cluster_TLS_ACME_test.go`
+Source: `test/e2e/cluster_tls_acme_test.go`
 
 Note: recorded checkpoints are best-effort extracts from literal `By(...)` calls visible to `ginkgo outline`.
 
@@ -17,7 +17,7 @@ Path: `ACME TLS (OpenBao native ACME client) > creates an ACME TLS cluster and b
 
 State: `active`
 
-Generated fallback ID: `cluster-tls-acme-creates-an-acme-tls-cluster-and-4caefad8`
+Generated fallback ID: `cluster-tls-acme-creates-an-acme-tls-cluster-and-9c5103d8`
 
 Covers: _none_
 
@@ -45,6 +45,8 @@ Recorded checkpoints:
 Path: `ACME TLS (OpenBao native ACME client) > provisions tenant RBAC via OpenBaoTenant`
 
 State: `active`
+
+Generated fallback ID: `cluster-tls-acme-provisions-tenant-rbac-via-openbaotenant-5a289767`
 
 Covers: _none_
 

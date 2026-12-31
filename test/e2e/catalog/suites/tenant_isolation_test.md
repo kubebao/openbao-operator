@@ -1,6 +1,6 @@
 # Tenant Isolation
 
-Source: `test/e2e/Tenant_Isolation_test.go`
+Source: `test/e2e/tenant_isolation_test.go`
 
 Note: recorded checkpoints are best-effort extracts from literal `By(...)` calls visible to `ginkgo outline`.
 
@@ -21,6 +21,8 @@ Path: `Tenant Isolation > Multi-Tenant: Self-Service (Confused Deputy Prevention
 
 State: `active`
 
+Generated fallback ID: `tenant-isolation-allows-self-service-provisioning-within-own-0dabb03d`
+
 Covers: _none_
 
 Labels: `security`, `tenant`, `tenancy`, `critical`
@@ -32,6 +34,8 @@ Path: `Tenant Isolation > Multi-Tenant: Self-Service (Confused Deputy Prevention
 
 State: `active`
 
+Generated fallback ID: `tenant-isolation-blocks-cross-namespace-provisioning-attempts-15a69261`
+
 Covers: _none_
 
 Labels: `security`, `tenant`, `tenancy`, `critical`
@@ -42,6 +46,8 @@ Labels: `security`, `tenant`, `tenancy`, `critical`
 Path: `Tenant Isolation > Single-Tenant Mode > creates an OpenBaoCluster without OpenBaoTenant`
 
 State: `active`
+
+Generated fallback ID: `tenant-isolation-creates-an-openbaocluster-without-openbaotenant-66efcebd`
 
 Covers: _none_
 
@@ -56,6 +62,8 @@ Recorded checkpoints:
 Path: `Tenant Isolation > Single-Tenant Mode > reacts to StatefulSet deletion via event-driven reconciliation`
 
 State: `active`
+
+Generated fallback ID: `tenant-isolation-reacts-to-statefulset-deletion-via-event-d7829f02`
 
 Covers: _none_
 
@@ -73,6 +81,8 @@ Path: `Tenant Isolation > Single-Tenant Mode > reconciles the cluster to Availab
 
 State: `active`
 
+Generated fallback ID: `tenant-isolation-reconciles-the-cluster-to-available-via-1b36fec3`
+
 Covers: _none_
 
 Labels: `security`, `tenant`, `tenancy`, `single-tenant`
@@ -88,6 +98,8 @@ Recorded checkpoints:
 Path: `Tenant Isolation > Single-Tenant Mode > sets up single-tenant mode environment`
 
 State: `active`
+
+Generated fallback ID: `tenant-isolation-sets-up-single-tenant-mode-environment-bf62eee0`
 
 Covers: _none_
 

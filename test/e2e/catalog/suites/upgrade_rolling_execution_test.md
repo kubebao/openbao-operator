@@ -1,6 +1,6 @@
 # Rolling execution identity
 
-Source: `test/e2e/Upgrade_Rolling_Execution_test.go`
+Source: `test/e2e/upgrade_rolling_execution_test.go`
 
 Note: recorded checkpoints are best-effort extracts from literal `By(...)` calls visible to `ginkgo outline`.
 
@@ -16,7 +16,7 @@ Path: `Rolling execution identity > completes consecutive upgrades while prior s
 
 State: `active`
 
-Generated fallback ID: `upgrade-rolling-execution-completes-consecutive-upgrades-while-prior-step-32eaae65`
+Generated fallback ID: `upgrade-rolling-execution-completes-consecutive-upgrades-while-prior-step-bf8c8805`
 
 Covers: `rolling-execution-identity`
 

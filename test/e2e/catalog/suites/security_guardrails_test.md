@@ -1,6 +1,6 @@
 # Security Guardrails
 
-Source: `test/e2e/Security_Guardrails_test.go`
+Source: `test/e2e/security_guardrails_test.go`
 
 Note: recorded checkpoints are best-effort extracts from literal `By(...)` calls visible to `ginkgo outline`.
 
@@ -37,7 +37,7 @@ Path: `Security Guardrails > Admission Dependency Runtime Recheck > pauses manag
 
 State: `active`
 
-Generated fallback ID: `security-guardrails-pauses-managed-resource-reconciliation-when-a-ee48afbc`
+Generated fallback ID: `security-guardrails-pauses-managed-resource-reconciliation-when-a-580087bc`
 
 Covers: `admission-runtime-recheck`, `managed-resource-pause-on-policy-loss`
 
@@ -57,6 +57,8 @@ Path: `Security Guardrails > Admission Policy Enforcement > accepts structured c
 
 State: `active`
 
+Generated fallback ID: `security-guardrails-accepts-structured-configuration-protected-stanzas-cannot-d08bc1bd`
+
 Covers: _none_
 
 Labels: `security`, `critical`, `admission`
@@ -67,6 +69,8 @@ Labels: `security`, `critical`, `admission`
 Path: `Security Guardrails > Admission Policy Enforcement > blocks cross-namespace tenant targeting (self-service mode)`
 
 State: `active`
+
+Generated fallback ID: `security-guardrails-blocks-cross-namespace-tenant-targeting-self-457df9fd`
 
 Covers: _none_
 
@@ -79,6 +83,8 @@ Path: `Security Guardrails > Admission Policy Enforcement > enforces Hardened pr
 
 State: `active`
 
+Generated fallback ID: `security-guardrails-enforces-hardened-profile-invariants-95ef7cb0`
+
 Covers: _none_
 
 Labels: `security`, `critical`, `admission`
@@ -89,6 +95,8 @@ Labels: `security`, `critical`, `admission`
 Path: `Security Guardrails > Admission Policy Enforcement > enforces digest-pinned images for managed workloads when digest enforcement is required`
 
 State: `active`
+
+Generated fallback ID: `security-guardrails-enforces-digest-pinned-images-for-managed-b73479a3`
 
 Covers: _none_
 
@@ -101,6 +109,8 @@ Path: `Security Guardrails > Admission Policy Enforcement > requires backup and 
 
 State: `active`
 
+Generated fallback ID: `security-guardrails-requires-backup-and-restore-credential-secret-51670e63`
+
 Covers: _none_
 
 Labels: `security`, `critical`, `admission`
@@ -111,6 +121,8 @@ Labels: `security`, `critical`, `admission`
 Path: `Security Guardrails > Admission Policy Enforcement > requires transit credential Secret read authorization`
 
 State: `active`
+
+Generated fallback ID: `security-guardrails-requires-transit-credential-secret-read-authorization-808a5d39`
 
 Covers: _none_
 
@@ -123,6 +135,8 @@ Path: `Security Guardrails > Configuration Handling > reports Degraded when Gate
 
 State: `active`
 
+Generated fallback ID: `security-guardrails-reports-degraded-when-gateway-api-crds-c58aedff`
+
 Covers: _none_
 
 Labels: `security`, `critical`, `config`
@@ -133,6 +147,8 @@ Labels: `security`, `critical`, `config`
 Path: `Security Guardrails > Operator Pod Hardening > applies admission guardrails to controller RBAC writes`
 
 State: `active`
+
+Generated fallback ID: `security-guardrails-applies-admission-guardrails-to-controller-rbac-92f0b868`
 
 Covers: _none_
 
@@ -149,6 +165,8 @@ Path: `Security Guardrails > Operator Pod Hardening > applies admission guardrai
 
 State: `active`
 
+Generated fallback ID: `security-guardrails-applies-admission-guardrails-to-provisioner-namespace-453e6f4f`
+
 Covers: _none_
 
 Labels: `security`, `critical`, `pentest`, `tokens`, `rbac`
@@ -163,6 +181,8 @@ Recorded checkpoints:
 Path: `Security Guardrails > Operator Pod Hardening > applies admission guardrails to provisioner identity`
 
 State: `active`
+
+Generated fallback ID: `security-guardrails-applies-admission-guardrails-to-provisioner-identity-c687d0f6`
 
 Covers: _none_
 
@@ -181,6 +201,8 @@ Path: `Security Guardrails > Operator Pod Hardening > disables default ServiceAc
 
 State: `active`
 
+Generated fallback ID: `security-guardrails-disables-default-serviceaccount-token-automount-da2c5869`
+
 Covers: _none_
 
 Labels: `security`, `critical`, `pentest`, `tokens`
@@ -191,6 +213,8 @@ Labels: `security`, `critical`, `pentest`, `tokens`
 Path: `Security Guardrails > Operator Pod Hardening > prevents operator identities from cluster-scoped RBAC writes`
 
 State: `active`
+
+Generated fallback ID: `security-guardrails-prevents-operator-identities-from-cluster-scoped-ccb86452`
 
 Covers: _none_
 
@@ -207,6 +231,8 @@ Path: `Security Guardrails > Operator Pod Hardening > uses projected Kubernetes 
 
 State: `active`
 
+Generated fallback ID: `security-guardrails-uses-projected-kubernetes-api-token-with-a42149f2`
+
 Covers: _none_
 
 Labels: `security`, `critical`, `pentest`, `tokens`
@@ -222,6 +248,8 @@ Path: `Security Guardrails > RBAC & Dependencies > has required ValidatingAdmiss
 
 State: `active`
 
+Generated fallback ID: `security-guardrails-has-required-validatingadmissionpolicy-dependencies-installed-and-bdb254da`
+
 Covers: _none_
 
 Labels: `security`, `critical`, `rbac`
@@ -235,6 +263,8 @@ Recorded checkpoints:
 Path: `Security Guardrails > RBAC & Dependencies > restricts OpenBao pod ServiceAccount pod patching to cluster pods`
 
 State: `active`
+
+Generated fallback ID: `security-guardrails-restricts-openbao-pod-serviceaccount-pod-patching-65df2f16`
 
 Covers: _none_
 
@@ -252,6 +282,8 @@ Path: `Security Guardrails > Resource Locking (anti-tamper) > allows managed Pod
 
 State: `active`
 
+Generated fallback ID: `security-guardrails-allows-managed-pod-deletion-during-maintenance-7a14460d`
+
 Covers: _none_
 
 Labels: `security`, `critical`, `tamper`
@@ -262,6 +294,8 @@ Labels: `security`, `critical`, `tamper`
 Path: `Security Guardrails > Resource Locking (anti-tamper) > prevents managed Pod deletion during maintenance without cluster maintenance permission`
 
 State: `active`
+
+Generated fallback ID: `security-guardrails-prevents-managed-pod-deletion-during-maintenance-a8d320f8`
 
 Covers: _none_
 
@@ -274,6 +308,8 @@ Path: `Security Guardrails > Resource Locking (anti-tamper) > prevents sidecar i
 
 State: `active`
 
+Generated fallback ID: `security-guardrails-prevents-sidecar-injection-via-statefulset-updates-55aec9ee`
+
 Covers: _none_
 
 Labels: `security`, `critical`, `tamper`
@@ -284,6 +320,8 @@ Labels: `security`, `critical`, `tamper`
 Path: `Security Guardrails > Resource Locking (anti-tamper) > prevents unauthorized deletion of the TLS CA secret`
 
 State: `active`
+
+Generated fallback ID: `security-guardrails-prevents-unauthorized-deletion-of-the-tls-72a19935`
 
 Covers: _none_
 
@@ -296,6 +334,8 @@ Path: `Security Guardrails > Resource Locking (anti-tamper) > prevents unauthori
 
 State: `active`
 
+Generated fallback ID: `security-guardrails-prevents-unauthorized-deletion-of-the-unseal-0342bdde`
+
 Covers: _none_
 
 Labels: `security`, `critical`, `tamper`
@@ -307,7 +347,7 @@ Path: `Security Guardrails > Restore Token Guardrails > uses Target JWT authenti
 
 State: `active`
 
-Generated fallback ID: `security-guardrails-uses-target-jwt-authentication-without-mounting-1cf38427`
+Generated fallback ID: `security-guardrails-uses-target-jwt-authentication-without-mounting-24091c27`
 
 Covers: `restore-target-jwt-precedence`
 

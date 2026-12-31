@@ -897,6 +897,12 @@ func TestChangesSelectOwningLaneFamily(t *testing.T) {
 		{"internal/adapter/openbao/client.go", defaultLanes},
 		{"test/e2e/restore_minimal_helpers.go", core + backup + "networking"},
 		{"test/e2e/backup_observation.go", core + backup + "networking"},
+		{"test/e2e/upgrade_gateway_test.go", upgradeLanes},
+		{"test/e2e/upgrade_operation_lock_test.go", upgradeLanes},
+		{"test/e2e/upgrade_rolling_execution_test.go", upgradeLanes},
+		{"test/e2e/upgrade_snapshot_test.go", upgradeLanes},
+		{"test/e2e/upgrade_strategies_test.go", upgradeLanes},
+		{"test/e2e/upgrade_version_boundary_test.go", upgradeLanes},
 		{"test/e2e/Upgrade_Gateway_test.go", upgradeLanes},
 		{"test/e2e/Upgrade_Rolling_Execution_test.go", upgradeLanes},
 		{"test/e2e/Upgrade_Version_Boundary_test.go", upgradeLanes},
@@ -919,6 +925,7 @@ func TestChangesSelectOwningLaneFamily(t *testing.T) {
 		{"internal/port/workload/voter_rollout.go", upgradeLanes},
 		{"internal/port/workload/probes.go", defaultLanes},
 		{"test/e2e/upgrade_versions_contract_test.go", defaultLanes},
+		{"test/e2e/upgrade_gateway_observation_contract_test.go", defaultLanes},
 	} {
 		t.Run(test.path, func(t *testing.T) {
 			routing, err := runRouting(t, "normal", test.path, "", eventPullRequest)

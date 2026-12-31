@@ -69,7 +69,7 @@ func testNightlyPlan(lane string) nightlyPlanConfig {
 func TestValidateManifestAcceptsCatalogMatchedSuite(t *testing.T) {
 	t.Parallel()
 
-	file := writeTempE2EFile(t, "Cluster_Lifecycle_test.go")
+	file := writeTempE2EFile(t, "cluster_lifecycle_test.go")
 
 	facts := buildSuiteFacts([]catalogCase{
 		{
@@ -121,7 +121,7 @@ func TestValidateManifestAcceptsCatalogMatchedSuite(t *testing.T) {
 func TestValidateManifestRejectsInvalidRuntimeMetadata(t *testing.T) {
 	t.Parallel()
 
-	file := writeTempE2EFile(t, "Cluster_Lifecycle_test.go")
+	file := writeTempE2EFile(t, "cluster_lifecycle_test.go")
 
 	facts := buildSuiteFacts([]catalogCase{
 		{
@@ -173,7 +173,7 @@ func TestValidateManifestRejectsInvalidRuntimeMetadata(t *testing.T) {
 func TestValidateManifestRejectsLabelDrift(t *testing.T) {
 	t.Parallel()
 
-	file := writeTempE2EFile(t, "Security_Guardrails_test.go")
+	file := writeTempE2EFile(t, "security_guardrails_test.go")
 
 	facts := buildSuiteFacts([]catalogCase{
 		{
@@ -221,7 +221,7 @@ func TestValidateManifestRejectsLabelDrift(t *testing.T) {
 func TestValidateManifestRejectsDuplicateFileOwnership(t *testing.T) {
 	t.Parallel()
 
-	file := writeTempE2EFile(t, "Operator_Manager_test.go")
+	file := writeTempE2EFile(t, "operator_manager_test.go")
 
 	facts := buildSuiteFacts([]catalogCase{
 		{
@@ -320,7 +320,7 @@ func TestValidateManifestCanRequireExplicitCaseIDs(t *testing.T) {
 func TestValidateManifestRejectsInvalidNightlyLane(t *testing.T) {
 	t.Parallel()
 
-	file := writeTempE2EFile(t, "Operator_Manager_test.go")
+	file := writeTempE2EFile(t, "operator_manager_test.go")
 	facts := buildSuiteFacts([]catalogCase{
 		{
 			File:         file,
@@ -367,7 +367,7 @@ func TestValidateManifestRejectsInvalidNightlyLane(t *testing.T) {
 func TestValidateManifestRequiresSafeIsolationForParallelLane(t *testing.T) {
 	t.Parallel()
 
-	file := writeTempE2EFile(t, "Cluster_Lifecycle_test.go")
+	file := writeTempE2EFile(t, "cluster_lifecycle_test.go")
 	facts := buildSuiteFacts([]catalogCase{
 		{
 			File:         file,

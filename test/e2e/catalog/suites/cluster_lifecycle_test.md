@@ -1,6 +1,6 @@
 # Cluster Lifecycle
 
-Source: `test/e2e/Cluster_Lifecycle_test.go`
+Source: `test/e2e/cluster_lifecycle_test.go`
 
 Note: recorded checkpoints are best-effort extracts from literal `By(...)` calls visible to `ginkgo outline`.
 
@@ -24,6 +24,8 @@ Path: `Cluster Lifecycle > Development Profile: Scaling with Autopilot Reconcili
 
 State: `active`
 
+Generated fallback ID: `cluster-lifecycle-creates-a-cluster-with-1-replica-b3e1facc`
+
 Covers: _none_
 
 Labels: `lifecycle`, `cluster`, `profile-development`, `scaling`, `autopilot`, `smoke`
@@ -43,6 +45,8 @@ Recorded checkpoints:
 Path: `Cluster Lifecycle > Development Profile: Scaling with Autopilot Reconciliation > scales down to 1 replica, remains responsive, and verifies autopilot min_quorum=1`
 
 State: `active`
+
+Generated fallback ID: `cluster-lifecycle-scales-down-to-1-replica-remains-b50f3aef`
 
 Covers: _none_
 
@@ -66,6 +70,8 @@ Path: `Cluster Lifecycle > Development Profile: Scaling with Autopilot Reconcili
 
 State: `active`
 
+Generated fallback ID: `cluster-lifecycle-scales-up-to-3-replicas-and-308877f8`
+
 Covers: _none_
 
 Labels: `lifecycle`, `cluster`, `profile-development`, `scaling`, `autopilot`, `smoke`
@@ -86,7 +92,7 @@ Path: `Cluster Lifecycle > Development Profile: Target Self-Initialization > req
 
 State: `active`
 
-Generated fallback ID: `cluster-lifecycle-requires-target-self-init-for-new-9603cf9f`
+Generated fallback ID: `cluster-lifecycle-requires-target-self-init-for-new-f494925f`
 
 Covers: _none_
 
@@ -103,6 +109,8 @@ Recorded checkpoints:
 Path: `Cluster Lifecycle > Tenant + Cluster lifecycle (Self-Init) > creates an OpenBaoCluster and converges to Available`
 
 State: `active`
+
+Generated fallback ID: `cluster-lifecycle-creates-an-openbaocluster-and-converges-to-642295cb`
 
 Covers: _none_
 
@@ -123,6 +131,8 @@ Path: `Cluster Lifecycle > Tenant + Cluster lifecycle (Self-Init) > expands stor
 
 State: `active`
 
+Generated fallback ID: `cluster-lifecycle-expands-storage-by-increasing-spec-storage-aea0038d`
+
 Covers: _none_
 
 Labels: `lifecycle`, `cluster`, `critical`, `tenant`
@@ -142,6 +152,8 @@ Path: `Cluster Lifecycle > Tenant + Cluster lifecycle (Self-Init) > provisions t
 
 State: `active`
 
+Generated fallback ID: `cluster-lifecycle-provisions-tenant-rbac-via-openbaotenant-6ecbcfaa`
+
 Covers: _none_
 
 Labels: `lifecycle`, `cluster`, `critical`, `tenant`
@@ -156,7 +168,7 @@ Path: `Cluster Lifecycle > Tenant + Cluster lifecycle (Self-Init) > terminates O
 
 State: `active`
 
-Generated fallback ID: `cluster-lifecycle-terminates-openbao-gracefully-when-deleting-a-0a25963e`
+Generated fallback ID: `cluster-lifecycle-terminates-openbao-gracefully-when-deleting-a-f4932d7e`
 
 Covers: _none_
 
@@ -173,6 +185,8 @@ Recorded checkpoints:
 Path: `Cluster Lifecycle > Tenant + Cluster lifecycle (Self-Init) > writes file audit records to managed audit storage`
 
 State: `active`
+
+Generated fallback ID: `cluster-lifecycle-writes-file-audit-records-to-managed-16d962ef`
 
 Covers: _none_
 

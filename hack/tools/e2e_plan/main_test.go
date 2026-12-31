@@ -722,7 +722,7 @@ func TestSealChangePathPatterns(t *testing.T) {
 		{path: "internal/port/openbao/pkcs11.go", want: true},
 		{path: "test/e2e/images/openbao-softhsm/Dockerfile", want: true},
 		{path: "test/e2e/images/pykmip-server/Dockerfile", want: true},
-		{path: "test/e2e/Cluster_Unseal_KMIP_test.go", want: true},
+		{path: "test/e2e/cluster_unseal_kmip_test.go", want: true},
 		{path: "test/e2e/e2e_suite_test.go", want: true},
 		{path: "hack/tools/e2e_plan/main.go", want: true},
 		{path: ".github/actions/prepare-e2e-lane/action.yml", want: true},

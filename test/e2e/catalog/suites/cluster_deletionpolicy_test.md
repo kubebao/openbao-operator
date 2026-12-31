@@ -1,6 +1,6 @@
 # Cluster Lifecycle: Deletion Policy
 
-Source: `test/e2e/Cluster_DeletionPolicy_test.go`
+Source: `test/e2e/cluster_deletionpolicy_test.go`
 
 Note: recorded checkpoints are best-effort extracts from literal `By(...)` calls visible to `ginkgo outline`.
 
@@ -18,7 +18,7 @@ Path: `Cluster Lifecycle: Deletion Policy > deletes PVCs and Secrets when policy
 
 State: `active`
 
-Generated fallback ID: `cluster-deletionpolicy-deletes-pvcs-and-secrets-when-policy-4358a35f`
+Generated fallback ID: `cluster-deletionpolicy-deletes-pvcs-and-secrets-when-policy-24a8837f`
 
 Covers: `deletion-policy`, `pvc-cleanup`, `recoverability-secret-cleanup`, `tls-secret-cleanup`
 
@@ -31,7 +31,7 @@ Path: `Cluster Lifecycle: Deletion Policy > deletes PVCs and Secrets when policy
 
 State: `active`
 
-Generated fallback ID: `cluster-deletionpolicy-deletes-pvcs-and-secrets-when-policy-8c40239c`
+Generated fallback ID: `cluster-deletionpolicy-deletes-pvcs-and-secrets-when-policy-6e1b4a3c`
 
 Covers: `deletion-policy`, `pvc-cleanup`, `recoverability-secret-cleanup`
 
@@ -44,7 +44,7 @@ Path: `Cluster Lifecycle: Deletion Policy > retains PVCs and recoverability secr
 
 State: `active`
 
-Generated fallback ID: `cluster-deletionpolicy-retains-pvcs-and-recoverability-secrets-when-cbc6acaa`
+Generated fallback ID: `cluster-deletionpolicy-retains-pvcs-and-recoverability-secrets-when-38c0284a`
 
 Covers: `deletion-policy`, `pvc-retention`, `recoverability-secret-retention`
 

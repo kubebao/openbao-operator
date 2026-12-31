@@ -1,6 +1,6 @@
 # Cluster KMIP Unseal
 
-Source: `test/e2e/Cluster_Unseal_KMIP_test.go`
+Source: `test/e2e/cluster_unseal_kmip_test.go`
 
 Note: recorded checkpoints are best-effort extracts from literal `By(...)` calls visible to `ginkgo outline`.
 
@@ -15,6 +15,8 @@ Note: recorded checkpoints are best-effort extracts from literal `By(...)` calls
 Path: `Cluster KMIP Unseal > initializes, restarts, and scales using a PyKMIP-backed KMIP seal`
 
 State: `active`
+
+Generated fallback ID: `cluster-unseal-kmip-initializes-restarts-and-scales-using-a-cc4a9d15`
 
 Covers: _none_
 

@@ -1,6 +1,6 @@
 # Controller JWT lifecycle
 
-Source: `test/e2e/Controller_JWT_test.go`
+Source: `test/e2e/controller_jwt_test.go`
 
 Note: recorded checkpoints are best-effort extracts from literal `By(...)` calls visible to `ginkgo outline`.
 
@@ -16,7 +16,7 @@ Path: `Controller JWT lifecycle > renews Target credentials and recovers older s
 
 State: `active`
 
-Generated fallback ID: `controller-jwt-renews-target-credentials-and-recovers-older-b9ed93f0`
+Generated fallback ID: `controller-jwt-renews-target-credentials-and-recovers-older-841bc870`
 
 Covers: `controller-jwt-renewal`, `controller-jwt-recovery`
 

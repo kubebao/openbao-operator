@@ -91,7 +91,7 @@ func TestLabelerConfigMatchesCIRoutingLabels(t *testing.T) {
 		},
 		{
 			name:       "upgrade e2e routes upgrade lane",
-			path:       "test/e2e/Upgrade_Strategies_test.go",
+			path:       "test/e2e/upgrade_strategies_test.go",
 			wantLabels: []string{"tests", "upgrades"},
 		},
 		{
@@ -251,6 +251,12 @@ func TestUpgradeLabels(t *testing.T) {
 		{"internal/port/workload/strategy.go", true},
 		{"internal/port/workload/topology.go", true},
 		{"internal/port/workload/voter_rollout.go", true},
+		{"test/e2e/upgrade_gateway_test.go", true},
+		{"test/e2e/upgrade_operation_lock_test.go", true},
+		{"test/e2e/upgrade_rolling_execution_test.go", true},
+		{"test/e2e/upgrade_snapshot_test.go", true},
+		{"test/e2e/upgrade_strategies_test.go", true},
+		{"test/e2e/upgrade_version_boundary_test.go", true},
 		{"test/e2e/Upgrade_Gateway_test.go", true},
 		{"test/e2e/Upgrade_Rolling_Execution_test.go", true},
 		{"test/e2e/Upgrade_Strategy_Switch_test.go", true},
@@ -266,6 +272,7 @@ func TestUpgradeLabels(t *testing.T) {
 		{"test/e2e/upgradeversions/versions.go", true},
 		{"internal/port/workload/probes.go", false},
 		{"test/e2e/upgrade_versions_contract_test.go", false},
+		{"test/e2e/upgrade_gateway_observation_contract_test.go", false},
 	} {
 		labels := syncer.matchingContentLabels([]pullRequestFile{{Filename: tc.path}})
 		if containsLabel(labels, "upgrades") != tc.want {

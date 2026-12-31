@@ -20,33 +20,33 @@ Notes:
 
 | Suite | Cases | Tracked | Pending | Labels | Source |
 | --- | ---: | ---: | ---: | --- | --- |
-| [Cluster Lifecycle: Deletion Policy](suites/Cluster_DeletionPolicy_test.md) | 3 | 3 | 0 | `lifecycle`, `cluster`, `deletion` | `test/e2e/Cluster_DeletionPolicy_test.go` |
-| [Cluster Lifecycle](suites/Cluster_Lifecycle_test.md) | 9 | 9 | 0 | `lifecycle`, `cluster`, `profile-development`, `scaling`, `autopilot`, `smoke`, `critical`, `tenant`, `audit` | `test/e2e/Cluster_Lifecycle_test.go` |
-| [Cluster Networking](suites/Cluster_Networking_test.md) | 2 | 2 | 0 | `networking`, `critical`, `e2e-anchor` | `test/e2e/Cluster_Networking_test.go` |
-| [Hardened profile (External TLS + Transit auto-unseal + SelfInit)](suites/Cluster_Profile_Hardened_test.md) | 5 | 5 | 0 | `profile-hardened`, `security`, `cluster`, `upgrade`, `rolling`, `hardened` | `test/e2e/Cluster_Profile_Hardened_test.go` |
-| [Cluster Runtime Controls](suites/Cluster_Runtime_Controls_test.md) | 4 | 4 | 0 | `lifecycle`, `cluster`, `runtime`, `slow` | `test/e2e/Cluster_Runtime_Controls_test.go` |
-| [Self-init Secret inputs](suites/Cluster_SelfInit_Secret_Inputs_test.md) | 1 | 1 | 0 | `lifecycle`, `cluster`, `self-init-inputs` | `test/e2e/Cluster_SelfInit_Secret_Inputs_test.go` |
-| [ACME TLS (OpenBao native ACME client)](suites/Cluster_TLS_ACME_test.md) | 2 | 2 | 0 | `tls`, `security`, `slow` | `test/e2e/Cluster_TLS_ACME_test.go` |
-| [Cluster TLS Lifecycle](suites/Cluster_TLS_Lifecycle_test.md) | 1 | 1 | 0 | `tls`, `cluster`, `lifecycle` | `test/e2e/Cluster_TLS_Lifecycle_test.go` |
-| [Cluster KMIP Unseal](suites/Cluster_Unseal_KMIP_test.md) | 1 | 1 | 0 | `cluster`, `lifecycle`, `unseal`, `kmip`, `hsm` | `test/e2e/Cluster_Unseal_KMIP_test.go` |
-| [Cluster PKCS#11 Unseal](suites/Cluster_Unseal_PKCS11_test.md) | 1 | 1 | 0 | `cluster`, `lifecycle`, `unseal`, `pkcs11`, `hsm` | `test/e2e/Cluster_Unseal_PKCS11_test.go` |
-| [Controller JWT lifecycle](suites/Controller_JWT_test.md) | 1 | 1 | 0 | `lifecycle`, `controller-jwt`, `slow` | `test/e2e/Controller_JWT_test.go` |
-| [Manager Resilience](suites/Manager_Resilience_test.md) | 3 | 3 | 0 | `manager`, `cluster`, `e2e-anchor` | `test/e2e/Manager_Resilience_test.go` |
-| [Manager](suites/Operator_Manager_test.md) | 1 | 1 | 0 | `manager`, `critical`, `smoke` | `test/e2e/Operator_Manager_test.go` |
-| [OpenShift Platform](suites/Platform_OpenShift_test.md) | 2 | 2 | 0 | `openshift`, `platform` | `test/e2e/Platform_OpenShift_test.go` |
-| [Scale-down recovery](suites/Scale_Down_Recovery_test.md) | 2 | 2 | 0 | `lifecycle`, `cluster`, `scaling`, `recovery` | `test/e2e/Scale_Down_Recovery_test.go` |
-| [Security Guardrails](suites/Security_Guardrails_test.md) | 22 | 22 | 0 | `security`, `critical`, `admission`, `pentest`, `config`, `tokens`, `rbac`, `tamper` | `test/e2e/Security_Guardrails_test.go` |
-| [Tenant Data Isolation](suites/Tenant_Data_Isolation_test.md) | 1 | 1 | 0 | `security`, `tenant`, `tenancy` | `test/e2e/Tenant_Data_Isolation_test.go` |
-| [Tenant Isolation](suites/Tenant_Isolation_test.md) | 6 | 6 | 0 | `security`, `tenant`, `tenancy`, `critical`, `single-tenant` | `test/e2e/Tenant_Isolation_test.go` |
-| [Upgrade Strategies: Gateway API](suites/Upgrade_Gateway_test.md) | 2 | 2 | 0 | `upgrade`, `upgrades`, `cluster`, `slow`, `gateway`, `requires-gateway-api`, `tls-passthrough`, `rolling`, `e2e-anchor` | `test/e2e/Upgrade_Gateway_test.go` |
-| [Upgrade Strategies: Operation Lock Contention](suites/Upgrade_Operation_Lock_test.md) | 2 | 2 | 0 | `upgrade`, `backup`, `operation-lock`, `slow`, `e2e-anchor` | `test/e2e/Upgrade_Operation_Lock_test.go` |
-| [Rolling execution identity](suites/Upgrade_Rolling_Execution_test.md) | 1 | 1 | 0 | `upgrade`, `upgrades`, `rolling`, `cluster`, `slow`, `e2e-anchor` | `test/e2e/Upgrade_Rolling_Execution_test.go` |
-| [Upgrade Strategies](suites/Upgrade_Strategies_test.md) | 3 | 3 | 0 | `upgrade`, `upgrades`, `cluster`, `slow`, `rolling`, `recovery`, `e2e-anchor`, `snapshot`, `read-replicas`, `read-replicas-rolling` | `test/e2e/Upgrade_Strategies_test.go` |
-| [Upgrade protocol boundary](suites/Upgrade_Version_Boundary_test.md) | 1 | 1 | 0 | `upgrade`, `rolling`, `e2e-anchor` | `test/e2e/Upgrade_Version_Boundary_test.go` |
 | [Security: Anti-Tamper Policy](suites/anti_tamper_policy_test.md) | 2 | 2 | 0 | `security`, `tamper`, `cluster`, `slow` | `test/e2e/anti_tamper_policy_test.go` |
 | [DR: Storage Providers Backup & Restore](suites/backup_restore_test.md) | 9 | 9 | 0 | `dr`, `backup`, `restore`, `storage-providers`, `nightly`, `slow`, `e2e-anchor`, `provider-smoke`, `read-replicas`, `read-replicas-restore`, `failure-injection` | `test/e2e/backup_restore_test.go` |
+| [Cluster Lifecycle: Deletion Policy](suites/cluster_deletionpolicy_test.md) | 3 | 3 | 0 | `lifecycle`, `cluster`, `deletion` | `test/e2e/cluster_deletionpolicy_test.go` |
+| [Cluster Lifecycle](suites/cluster_lifecycle_test.md) | 9 | 9 | 0 | `lifecycle`, `cluster`, `profile-development`, `scaling`, `autopilot`, `smoke`, `critical`, `tenant`, `audit` | `test/e2e/cluster_lifecycle_test.go` |
+| [Cluster Networking](suites/cluster_networking_test.md) | 2 | 2 | 0 | `networking`, `critical`, `e2e-anchor` | `test/e2e/cluster_networking_test.go` |
+| [Hardened profile (External TLS + Transit auto-unseal + SelfInit)](suites/cluster_profile_hardened_test.md) | 5 | 5 | 0 | `profile-hardened`, `security`, `cluster`, `upgrade`, `rolling`, `hardened` | `test/e2e/cluster_profile_hardened_test.go` |
+| [Cluster Runtime Controls](suites/cluster_runtime_controls_test.md) | 4 | 4 | 0 | `lifecycle`, `cluster`, `runtime`, `slow` | `test/e2e/cluster_runtime_controls_test.go` |
+| [Self-init Secret inputs](suites/cluster_selfinit_secret_inputs_test.md) | 1 | 1 | 0 | `lifecycle`, `cluster`, `self-init-inputs` | `test/e2e/cluster_selfinit_secret_inputs_test.go` |
+| [ACME TLS (OpenBao native ACME client)](suites/cluster_tls_acme_test.md) | 2 | 2 | 0 | `tls`, `security`, `slow` | `test/e2e/cluster_tls_acme_test.go` |
+| [Cluster TLS Lifecycle](suites/cluster_tls_lifecycle_test.md) | 1 | 1 | 0 | `tls`, `cluster`, `lifecycle` | `test/e2e/cluster_tls_lifecycle_test.go` |
+| [Cluster KMIP Unseal](suites/cluster_unseal_kmip_test.md) | 1 | 1 | 0 | `cluster`, `lifecycle`, `unseal`, `kmip`, `hsm` | `test/e2e/cluster_unseal_kmip_test.go` |
+| [Cluster PKCS#11 Unseal](suites/cluster_unseal_pkcs11_test.md) | 1 | 1 | 0 | `cluster`, `lifecycle`, `unseal`, `pkcs11`, `hsm` | `test/e2e/cluster_unseal_pkcs11_test.go` |
+| [Controller JWT lifecycle](suites/controller_jwt_test.md) | 1 | 1 | 0 | `lifecycle`, `controller-jwt`, `slow` | `test/e2e/controller_jwt_test.go` |
+| [Manager Resilience](suites/manager_resilience_test.md) | 3 | 3 | 0 | `manager`, `cluster`, `e2e-anchor` | `test/e2e/manager_resilience_test.go` |
+| [Manager](suites/operator_manager_test.md) | 1 | 1 | 0 | `manager`, `critical`, `smoke` | `test/e2e/operator_manager_test.go` |
+| [OpenShift Platform](suites/platform_openshift_test.md) | 2 | 2 | 0 | `openshift`, `platform` | `test/e2e/platform_openshift_test.go` |
 | [Restore across independent Kubernetes clusters](suites/restore_cross_cluster_test.md) | 2 | 2 | 0 | `restore-cross-cluster`, `dr`, `restore`, `slow` | `test/e2e/restore_cross_cluster_test.go` |
 | [Minimal fresh restore and scheduled restore tests](suites/restore_minimal_test.md) | 7 | 7 | 0 | `restore-minimal`, `dr`, `backup`, `restore`, `e2e-anchor` | `test/e2e/restore_minimal_test.go` |
+| [Scale-down recovery](suites/scale_down_recovery_test.md) | 2 | 2 | 0 | `lifecycle`, `cluster`, `scaling`, `recovery` | `test/e2e/scale_down_recovery_test.go` |
+| [Security Guardrails](suites/security_guardrails_test.md) | 22 | 22 | 0 | `security`, `critical`, `admission`, `pentest`, `config`, `tokens`, `rbac`, `tamper` | `test/e2e/security_guardrails_test.go` |
+| [Tenant Data Isolation](suites/tenant_data_isolation_test.md) | 1 | 1 | 0 | `security`, `tenant`, `tenancy` | `test/e2e/tenant_data_isolation_test.go` |
+| [Tenant Isolation](suites/tenant_isolation_test.md) | 6 | 6 | 0 | `security`, `tenant`, `tenancy`, `critical`, `single-tenant` | `test/e2e/tenant_isolation_test.go` |
+| [Upgrade Strategies: Gateway API](suites/upgrade_gateway_test.md) | 2 | 2 | 0 | `upgrade`, `upgrades`, `cluster`, `slow`, `gateway`, `requires-gateway-api`, `tls-passthrough`, `rolling`, `e2e-anchor` | `test/e2e/upgrade_gateway_test.go` |
+| [Upgrade Strategies: Operation Lock Contention](suites/upgrade_operation_lock_test.md) | 2 | 2 | 0 | `upgrade`, `backup`, `operation-lock`, `slow`, `e2e-anchor` | `test/e2e/upgrade_operation_lock_test.go` |
+| [Rolling execution identity](suites/upgrade_rolling_execution_test.md) | 1 | 1 | 0 | `upgrade`, `upgrades`, `rolling`, `cluster`, `slow`, `e2e-anchor` | `test/e2e/upgrade_rolling_execution_test.go` |
+| [Upgrade Strategies](suites/upgrade_strategies_test.md) | 3 | 3 | 0 | `upgrade`, `upgrades`, `cluster`, `slow`, `rolling`, `recovery`, `e2e-anchor`, `snapshot`, `read-replicas`, `read-replicas-rolling` | `test/e2e/upgrade_strategies_test.go` |
+| [Upgrade protocol boundary](suites/upgrade_version_boundary_test.md) | 1 | 1 | 0 | `upgrade`, `rolling`, `e2e-anchor` | `test/e2e/upgrade_version_boundary_test.go` |
 
 ## Coverage Tags
 

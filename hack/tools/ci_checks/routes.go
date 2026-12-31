@@ -126,6 +126,7 @@ var routeRules = map[string]routeRule{
 		`^internal/port/workload/(upgrade_compatibility|revision|strategy|topology|voter_rollout)\.go$`,
 		`^test/e2e/(framework/|helpers/|upgradeversions/versions\.go$)`,
 		`^test/e2e/(e2e_suite_test|e2e_versions|operator_helpers|pod_finalizer_test|Upgrade_[^/]*_test)\.go$`,
+		`^test/e2e/upgrade_(gateway|operation_lock|rolling_execution|snapshot|strategies|version_boundary)_test\.go$`,
 		`^test/e2e/(upgrade_fixture|upgrade_probe_observation_test)\.go$`,
 	}},
 	"e2e_hardened_extended": {files: []string{hardenedPaths}},

@@ -1,6 +1,6 @@
 # Cluster Networking
 
-Source: `test/e2e/Cluster_Networking_test.go`
+Source: `test/e2e/cluster_networking_test.go`
 
 Note: recorded checkpoints are best-effort extracts from literal `By(...)` calls visible to `ginkgo outline`.
 
@@ -17,7 +17,7 @@ Path: `Cluster Networking > advertises valid Pod IP URLs and enforces workload e
 
 State: `active`
 
-Generated fallback ID: `cluster-networking-advertises-valid-pod-ip-urls-and-4de2c193`
+Generated fallback ID: `cluster-networking-advertises-valid-pod-ip-urls-and-74fb00d3`
 
 Covers: `pod-ip-advertisement`, `network-policy-enforcement`
 
@@ -30,7 +30,7 @@ Path: `Cluster Networking > uses External TLS with only the stable server name`
 
 State: `active`
 
-Generated fallback ID: `cluster-networking-uses-external-tls-with-only-the-2e2c13a7`
+Generated fallback ID: `cluster-networking-uses-external-tls-with-only-the-84cce767`
 
 Covers: `pod-ip-advertisement`, `network-policy-enforcement`
 

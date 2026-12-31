@@ -6,7 +6,7 @@ verifiedBy:
   - test/e2e/suites.yaml
   - .github/workflows/release-candidate.yml
   - test/e2e/e2e_versions.go
-  - test/e2e/Upgrade_Strategies_test.go
+  - test/e2e/upgrade_strategies_test.go
   - test/e2e/backup_restore_test.go
   - internal/service/upgrade/version_compatibility.go
 ---

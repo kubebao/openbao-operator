@@ -1,6 +1,6 @@
 # Self-init Secret inputs
 
-Source: `test/e2e/Cluster_SelfInit_Secret_Inputs_test.go`
+Source: `test/e2e/cluster_selfinit_secret_inputs_test.go`
 
 Note: recorded checkpoints are best-effort extracts from literal `By(...)` calls visible to `ginkgo outline`.
 
@@ -16,7 +16,7 @@ Path: `Self-init Secret inputs > requires inputs before initialization and resta
 
 State: `active`
 
-Generated fallback ID: `cluster-selfinit-secret-inputs-requires-inputs-before-initialization-and-restarts-c76fd642`
+Generated fallback ID: `cluster-selfinit-secret-inputs-requires-inputs-before-initialization-and-restarts-e54e1d22`
 
 Covers: `self-init-secret-inputs`, `bootstrap-secret-removal`
 

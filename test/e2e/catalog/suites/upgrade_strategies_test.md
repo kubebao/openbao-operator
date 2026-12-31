@@ -1,6 +1,6 @@
 # Upgrade Strategies
 
-Source: `test/e2e/Upgrade_Strategies_test.go`
+Source: `test/e2e/upgrade_strategies_test.go`
 
 Note: recorded checkpoints are best-effort extracts from literal `By(...)` calls visible to `ginkgo outline`.
 
@@ -17,6 +17,8 @@ Note: recorded checkpoints are best-effort extracts from literal `By(...)` calls
 Path: `Upgrade Strategies > Rolling Failure Recovery > recovers a failed rolling upgrade after a retry request clears stale state`
 
 State: `active`
+
+Generated fallback ID: `upgrade-strategies-recovers-a-failed-rolling-upgrade-after-437ba4c7`
 
 Covers: `lifecycle-job-owner-proof`, `rolling-retry-rendered-target`
 
@@ -39,6 +41,8 @@ Path: `Upgrade Strategies > Rolling Snapshot Recovery > retries a failed rolling
 
 State: `active`
 
+Generated fallback ID: `upgrade-strategies-retries-a-failed-rolling-pre-upgrade-4ea0ed18`
+
 Covers: _none_
 
 Labels: `upgrade`, `upgrades`, `cluster`, `slow`, `rolling`, `snapshot`, `recovery`
@@ -58,7 +62,7 @@ Path: `Upgrade Strategies > Rolling Upgrade > performs rolling upgrade`
 
 State: `active`
 
-Generated fallback ID: `upgrade-strategies-performs-rolling-upgrade-2302a23d`
+Generated fallback ID: `upgrade-strategies-performs-rolling-upgrade-a830f37d`
 
 Covers: `lifecycle-job-owner-proof`
 

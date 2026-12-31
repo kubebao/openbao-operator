@@ -1,6 +1,6 @@
 # Manager Resilience
 
-Source: `test/e2e/Manager_Resilience_test.go`
+Source: `test/e2e/manager_resilience_test.go`
 
 Note: recorded checkpoints are best-effort extracts from literal `By(...)` calls visible to `ginkgo outline`.
 
@@ -18,7 +18,7 @@ Path: `Manager Resilience > fails over leader election and continues reconciling
 
 State: `active`
 
-Generated fallback ID: `manager-resilience-fails-over-leader-election-and-continues-2baefc75`
+Generated fallback ID: `manager-resilience-fails-over-leader-election-and-continues-df1feab5`
 
 Covers: `leader-election`, `controller-failover`, `post-failover-reconcile`
 
@@ -38,7 +38,7 @@ Path: `Manager Resilience > reconciles an existing cluster after the controller 
 
 State: `active`
 
-Generated fallback ID: `manager-resilience-reconciles-an-existing-cluster-after-the-232e887a`
+Generated fallback ID: `manager-resilience-reconciles-an-existing-cluster-after-the-755b7d3a`
 
 Covers: `controller-outage`, `existing-cluster-adoption`, `post-outage-reconcile`
 
@@ -57,7 +57,7 @@ Path: `Manager Resilience > recovers idempotently when the controller restarts d
 
 State: `active`
 
-Generated fallback ID: `manager-resilience-recovers-idempotently-when-the-controller-restarts-635ba796`
+Generated fallback ID: `manager-resilience-recovers-idempotently-when-the-controller-restarts-7199bb56`
 
 Covers: `controller-restart`, `idempotent-reconcile`, `scale-reconcile`
 

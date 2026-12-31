@@ -297,7 +297,7 @@ func TestBuildSummaryAggregatesRuntimeAndWarnsOnBudget(t *testing.T) {
 					LeafNodeType:             types.NodeTypeIt,
 					LeafNodeText:             "creates a cluster",
 					LeafNodeLocation: types.CodeLocation{
-						FileName: "test/e2e/Cluster_TLS_ACME_test.go",
+						FileName: "test/e2e/cluster_tls_acme_test.go",
 					},
 					LeafNodeLabels: []string{"security"},
 					State:          types.SpecStatePassed,
@@ -309,7 +309,7 @@ func TestBuildSummaryAggregatesRuntimeAndWarnsOnBudget(t *testing.T) {
 					LeafNodeType:             types.NodeTypeIt,
 					LeafNodeText:             "validates auth",
 					LeafNodeLocation: types.CodeLocation{
-						FileName: "test/e2e/Cluster_TLS_ACME_test.go",
+						FileName: "test/e2e/cluster_tls_acme_test.go",
 					},
 					State:   types.SpecStatePassed,
 					RunTime: time.Second,
@@ -322,7 +322,7 @@ func TestBuildSummaryAggregatesRuntimeAndWarnsOnBudget(t *testing.T) {
 		TopSpecs: 10,
 		Lane:     "Hardened",
 		SuiteBudgets: map[string]runtimeBudget{
-			"test/e2e/Cluster_TLS_ACME_test.go": {
+			"test/e2e/cluster_tls_acme_test.go": {
 				SuiteID: "cluster-tls-acme",
 				Budget:  2 * time.Second,
 			},
@@ -395,10 +395,10 @@ func TestFormatDurationRoundsToMilliseconds(t *testing.T) {
 
 func TestPrecompiledReportLocationsRetainSuiteBudgets(t *testing.T) {
 	for _, file := range []string{
-		"/builder/work/operator/test/e2e/Cluster_Lifecycle_test.go",
-		"github.com/kubebao/openbao-operator/test/e2e/Cluster_Lifecycle_test.go",
+		"/builder/work/operator/test/e2e/cluster_lifecycle_test.go",
+		"github.com/kubebao/openbao-operator/test/e2e/cluster_lifecycle_test.go",
 	} {
-		if got := normalizeReportFile(file); got != "test/e2e/Cluster_Lifecycle_test.go" {
+		if got := normalizeReportFile(file); got != "test/e2e/cluster_lifecycle_test.go" {
 			t.Fatalf("precompiled report location = %s", got)
 		}
 	}

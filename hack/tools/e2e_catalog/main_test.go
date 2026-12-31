@@ -73,7 +73,7 @@ func TestFlattenSpecsInheritsLabelsAndSteps(t *testing.T) {
 		},
 	}
 
-	cases := flattenSpecs(nodes, "test/e2e/Upgrade_Strategies_test.go", nil, nil)
+	cases := flattenSpecs(nodes, "test/e2e/upgrade_strategies_test.go", nil, nil)
 	if len(cases) != 1 {
 		t.Fatalf("expected 1 case, got %d", len(cases))
 	}
@@ -85,7 +85,7 @@ func TestFlattenSpecsInheritsLabelsAndSteps(t *testing.T) {
 	if got, want := tc.ID, "upgrade-rolling-happy-path"; got != want {
 		t.Fatalf("id = %q, want %q", got, want)
 	}
-	if got, want := tc.GeneratedID, "upgrade-strategies-performs-rolling-upgrade-2302a23d"; got != want {
+	if got, want := tc.GeneratedID, "upgrade-strategies-performs-rolling-upgrade-a830f37d"; got != want {
 		t.Fatalf("generated id = %q, want %q", got, want)
 	}
 	if got, want := tc.CaseLabel, "upgrade-rolling-happy-path"; got != want {
@@ -141,8 +141,8 @@ func TestRenderIndexMarkdownIncludesSuiteRows(t *testing.T) {
 
 	suites := []suiteCatalog{
 		{
-			SourceFile: "test/e2e/Manager_Resilience_test.go",
-			OutputFile: "suites/Manager_Resilience_test.md",
+			SourceFile: "test/e2e/manager_resilience_test.go",
+			OutputFile: "suites/manager_resilience_test.md",
 			Title:      "Manager Resilience",
 			Labels:     []string{"manager", "cluster"},
 			Cases: []testCase{
@@ -159,13 +159,13 @@ func TestRenderIndexMarkdownIncludesSuiteRows(t *testing.T) {
 	}
 
 	out := renderIndexMarkdown(suites[0].Cases, suites)
-	if !strings.Contains(out, "[Manager Resilience](suites/Manager_Resilience_test.md)") {
+	if !strings.Contains(out, "[Manager Resilience](suites/manager_resilience_test.md)") {
 		t.Fatalf("index markdown missing suite link:\n%s", out)
 	}
-	if !strings.Contains(out, "`test/e2e/Manager_Resilience_test.go`") {
+	if !strings.Contains(out, "`test/e2e/manager_resilience_test.go`") {
 		t.Fatalf("index markdown missing source file:\n%s", out)
 	}
-	if !strings.Contains(out, "| [Manager Resilience](suites/Manager_Resilience_test.md) | 1 | 1 | 1 |") {
+	if !strings.Contains(out, "| [Manager Resilience](suites/manager_resilience_test.md) | 1 | 1 | 1 |") {
 		t.Fatalf("index markdown missing tracked/pending counts:\n%s", out)
 	}
 	if !strings.Contains(out, "`steps` are optional recorded checkpoints derived from literal `By(...)` text") {
@@ -231,8 +231,8 @@ func TestRenderSuiteMarkdownShowsRecordedCheckpoints(t *testing.T) {
 	t.Parallel()
 
 	suite := suiteCatalog{
-		SourceFile: "test/e2e/Manager_Resilience_test.go",
-		OutputFile: "suites/Manager_Resilience_test.md",
+		SourceFile: "test/e2e/manager_resilience_test.go",
+		OutputFile: "suites/manager_resilience_test.md",
 		Title:      "Manager Resilience",
 		Cases: []testCase{
 			{

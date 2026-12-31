@@ -1,6 +1,6 @@
 # Upgrade Strategies: Gateway API
 
-Source: `test/e2e/Upgrade_Gateway_test.go`
+Source: `test/e2e/upgrade_gateway_test.go`
 
 Note: recorded checkpoints are best-effort extracts from literal `By(...)` calls visible to `ginkgo outline`.
 
@@ -17,7 +17,7 @@ Path: `Upgrade Strategies: Gateway API > Gateway API > Gateway TLS Passthrough >
 
 State: `active`
 
-Generated fallback ID: `upgrade-gateway-creates-a-tlsroute-and-reports-healthy-1c3566a0`
+Generated fallback ID: `upgrade-gateway-creates-a-tlsroute-and-reports-healthy-6bb58660`
 
 Covers: _none_
 
@@ -35,7 +35,7 @@ Path: `Upgrade Strategies: Gateway API > Gateway API > HTTPRoute rolling upgrade
 
 State: `active`
 
-Generated fallback ID: `upgrade-gateway-keeps-the-httproute-and-public-service-b46ee8f3`
+Generated fallback ID: `upgrade-gateway-keeps-the-httproute-and-public-service-56882833`
 
 Covers: _none_
 
