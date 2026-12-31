@@ -178,7 +178,7 @@ func (m *Manager) applyCreateBackup(
 		Time: observation.now, ScheduledTime: observation.scheduledTime,
 		NextScheduled: observation.nextSchedule, ManualTrigger: observation.manualTriggerToken,
 	}
-	if _, err := m.ensureBackupJob(ctx, logger, cluster, jobName, attempt); err != nil {
+	if err := m.ensureBackupJob(ctx, logger, cluster, jobName, attempt); err != nil {
 		if errors.Is(err, errBackupSubmissionBlocked) {
 			metrics.SetInProgress(false)
 			if releaseErr := m.releaseBackupLock(ctx, logger, cluster, "after blocked submission"); releaseErr != nil {

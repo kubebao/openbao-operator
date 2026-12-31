@@ -106,9 +106,7 @@ func TestEnsureBackupJob_EmitsIdentityConfigurationEvent(t *testing.T) {
 	recorder := events.NewFakeRecorder(10)
 	manager := newBackupJobManager(newTestClient(t, cluster), recorder)
 
-	inProgress, err := manager.ensureBackupJob(t.Context(), logr.Discard(), cluster, name, testBackupAttempt(scheduled))
-	require.NoError(t, err)
-	require.True(t, inProgress)
+	require.NoError(t, manager.ensureBackupJob(t.Context(), logr.Discard(), cluster, name, testBackupAttempt(scheduled)))
 	expectAnyEventContains(t, recorder, 2, "Normal", ReasonBackupIdentityConfiguration)
 	expectAnyEventContains(t, recorder, 2, "Normal", ReasonBackupJobCreated)
 }

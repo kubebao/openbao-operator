@@ -16,6 +16,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/tools/events"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -640,9 +641,7 @@ func TestEnsureBackupJob_CreatesJob(t *testing.T) {
 		k8sClient := newTestClient(t, cluster)
 		manager := newBackupJobManager(k8sClient)
 
-		created, err := manager.ensureBackupJob(t.Context(), logr.Discard(), cluster, jobName, testBackupAttempt(scheduled))
-		require.NoError(t, err)
-		require.True(t, created)
+		require.NoError(t, manager.ensureBackupJob(t.Context(), logr.Discard(), cluster, jobName, testBackupAttempt(scheduled)))
 
 		job := &batchv1.Job{}
 		require.NoError(t, k8sClient.Get(t.Context(), types.NamespacedName{Namespace: cluster.Namespace, Name: jobName}, job))
@@ -714,7 +713,7 @@ func TestEnsureBackupJob_RechecksServingPoolOnRetry(t *testing.T) {
 					return c.SubResource(resource).Patch(ctx, obj, patch, opts...)
 				},
 			})}
-			created, err := newBackupManager(c).ensureBackupJob(t.Context(), logr.Discard(), cluster,
+			err := newBackupManager(c).ensureBackupJob(t.Context(), logr.Discard(), cluster,
 				testBackupJobName, testBackupAttempt(time.Now()))
 			var jobs batchv1.JobList
 			require.NoError(t, c.List(t.Context(), &jobs))
@@ -727,7 +726,6 @@ func TestEnsureBackupJob_RechecksServingPoolOnRetry(t *testing.T) {
 			}
 			if tc.submit {
 				require.NoError(t, err)
-				require.True(t, created)
 				require.Equal(t, 2, patches)
 				require.Equal(t, []client.ObjectKey{{Namespace: "default", Name: testBackupJobName}}, c.submitted)
 				require.Len(t, jobs.Items, 1)
@@ -738,7 +736,6 @@ func TestEnsureBackupJob_RechecksServingPoolOnRetry(t *testing.T) {
 			require.ErrorIs(t, err, errBackupObservationStale)
 			require.Equal(t, 1, patches)
 			require.Empty(t, c.submitted)
-			require.False(t, created)
 			require.Empty(t, jobs.Items)
 			require.True(t, backupJobReserved(&stored, testBackupJobName))
 		})
@@ -774,9 +771,7 @@ func TestEnsureBackupJob_CreateAlreadyExists(t *testing.T) {
 		},
 	})
 	manager := newBackupJobManager(c)
-	created, err := manager.ensureBackupJob(t.Context(), logr.Discard(), cluster, name, testBackupAttempt(scheduled))
-	require.NoError(t, err)
-	require.True(t, created)
+	require.NoError(t, manager.ensureBackupJob(t.Context(), logr.Discard(), cluster, name, testBackupAttempt(scheduled)))
 	require.Equal(t, []string{"get", "create", "get"}, calls)
 }
 
@@ -795,8 +790,7 @@ func TestEnsureBackupJob_CreateAlreadyExistsRejectsForeignJob(t *testing.T) {
 		},
 	})}
 	manager := newBackupJobManager(c)
-	created, err := manager.ensureBackupJob(t.Context(), logr.Discard(), cluster, name, testBackupAttempt(scheduled))
-	assert.False(t, created)
+	err := manager.ensureBackupJob(t.Context(), logr.Discard(), cluster, name, testBackupAttempt(scheduled))
 	assert.ErrorContains(t, err, "collided with an untrusted existing Job")
 	assert.ErrorContains(t, err, "requires managed controller owner OpenBaoCluster")
 	key := client.ObjectKeyFromObject(foreign)
@@ -807,35 +801,36 @@ func TestEnsureBackupJob_CreateAlreadyExistsRejectsForeignJob(t *testing.T) {
 	require.Empty(t, preserved.OwnerReferences)
 }
 
-func ensureExistingBackupJob(t *testing.T, status batchv1.JobStatus) bool {
-	t.Helper()
-	cluster := newTestClusterWithBackup("test-cluster", "default")
-	scheduled := time.Date(2025, 1, 15, 3, 0, 0, 0, time.UTC)
-	job := managedBackupJobForCluster(&batchv1.Job{
-		ObjectMeta: metav1.ObjectMeta{Name: backupJobName(cluster, scheduled), Namespace: cluster.Namespace},
-		Status:     status,
-	}, cluster)
-	manager := newBackupJobManager(newTestClient(t, job))
-	active, err := manager.ensureBackupJob(t.Context(), logr.Discard(), cluster, job.Name, testBackupAttempt(scheduled))
-	require.NoError(t, err)
-	return active
-}
-
-func TestEnsureBackupJob_JobAlreadyRunning(t *testing.T) {
-	require.True(t, ensureExistingBackupJob(t, batchv1.JobStatus{Active: 1}))
-}
-
-func TestEnsureBackupJob_JobCompleted(t *testing.T) {
-	require.False(t, ensureExistingBackupJob(t, batchv1.JobStatus{Succeeded: 1}))
-}
-
-func TestEnsureBackupJob_JobFailed(t *testing.T) {
-	require.False(t, ensureExistingBackupJob(t, batchv1.JobStatus{
-		Failed: 1,
-		Conditions: []batchv1.JobCondition{{
+func TestEnsureBackupJobKeepsExistingJob(t *testing.T) {
+	for name, status := range map[string]batchv1.JobStatus{
+		"running":   {Active: 1},
+		"completed": {Succeeded: 1},
+		"failed": {Failed: 1, Conditions: []batchv1.JobCondition{{
 			Type: batchv1.JobFailed, Status: corev1.ConditionTrue, Message: "snapshot upload failed",
-		}},
-	}))
+		}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cluster := newTestClusterWithBackup("test-cluster", "default")
+			scheduled := time.Date(2025, 1, 15, 3, 0, 0, 0, time.UTC)
+			job := newBackupJobForCluster(cluster, backupJobName(cluster, scheduled), scheduled)
+			job.Status = status
+			// A different receipt exposes an accidental overwrite.
+			stampTestBackupReceipt(t, job, testBackupAttempt(scheduled.Add(time.Minute)))
+			base := newTestClient(t, cluster, job)
+			key := client.ObjectKeyFromObject(job)
+			var before, after batchv1.Job
+			require.NoError(t, base.Get(t.Context(), key, &before))
+
+			c := &backupCreateRecorder{Client: base}
+			recorder := events.NewFakeRecorder(10)
+			manager := newBackupJobManager(c, recorder)
+			require.NoError(t, manager.ensureBackupJob(t.Context(), logr.Discard(), cluster, job.Name, testBackupAttempt(scheduled)))
+			require.Empty(t, c.submitted)
+			require.Empty(t, recorder.Events)
+			require.NoError(t, base.Get(t.Context(), key, &after))
+			require.Equal(t, before, after)
+		})
+	}
 }
 
 func TestProcessBackupJob_OlderResult(t *testing.T) {

@@ -163,20 +163,19 @@ func clearBackupFailure(status *openbaov1alpha1.BackupStatus) {
 	status.LastFailedJobUID = ""
 }
 
-// ensureBackupJob reports whether the Job was created or is still running.
+// ensureBackupJob submits the Job unless one with this name already exists.
 func (m *Manager) ensureBackupJob(
 	ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster,
 	jobName string, attempt backupAttemptReceipt,
-) (bool, error) {
+) error {
 	key := types.NamespacedName{Namespace: cluster.Namespace, Name: jobName}
 	job, err := opslifecycle.ReadManagedJob(ctx, m.reader, key, cluster,
 		openbaov1alpha1.GroupVersion.WithKind("OpenBaoCluster"), "observe backup")
 	if apierrors.IsNotFound(err) {
-		err = m.submitBackupJob(ctx, logger, cluster, key, attempt)
-		return err == nil, err
+		return m.submitBackupJob(ctx, logger, cluster, key, attempt)
 	}
 	if err != nil {
-		return false, fmt.Errorf("failed to get backup Job %s: %w", key, err)
+		return fmt.Errorf("failed to get backup Job %s: %w", key, err)
 	}
 	switch scheduledBackupOutcome(job) {
 	case batchv1.JobComplete:
@@ -186,9 +185,8 @@ func (m *Manager) ensureBackupJob(
 	default:
 		logger.V(1).Info("Backup Job is in progress", "job", jobName,
 			"active", job.Status.Active, "succeeded", job.Status.Succeeded, "failed", job.Status.Failed)
-		return true, nil
 	}
-	return false, nil
+	return nil
 }
 
 func (m *Manager) submitBackupJob(

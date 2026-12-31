@@ -145,7 +145,7 @@ func TestBackupExecutorVerificationFailurePolicy(t *testing.T) {
 			c := newTestClient(t, cluster)
 
 			// A missing verifier must record the same diagnostic under both policies.
-			created, err := newBackupManager(c).ensureBackupJob(t.Context(), logr.Discard(), cluster,
+			err := newBackupManager(c).ensureBackupJob(t.Context(), logr.Discard(), cluster,
 				testBackupJobName, testBackupAttempt(time.Now()))
 			var stored api.OpenBaoCluster
 			require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(cluster), &stored))
@@ -156,13 +156,11 @@ func TestBackupExecutorVerificationFailurePolicy(t *testing.T) {
 			require.NoError(t, c.List(t.Context(), &jobs))
 			if policy == "Block" {
 				require.ErrorContains(t, err, "policy=Block")
-				require.False(t, created)
 				require.Empty(t, jobs.Items)
 				require.True(t, backupJobReserved(&stored, testBackupJobName))
 				return
 			}
 			require.NoError(t, err)
-			require.True(t, created)
 			require.Len(t, jobs.Items, 1)
 			require.Equal(t, cluster.Spec.Backup.Image, jobs.Items[0].Spec.Template.Spec.Containers[0].Image)
 		})
@@ -183,7 +181,7 @@ func TestBackupVerificationFailurePreservesReplacementStatus(t *testing.T) {
 			c := newTestClient(t, replacement)
 
 			// A missing verifier fails during Job preparation, before submission.
-			_, err := newBackupManager(c).ensureBackupJob(t.Context(), logr.Discard(), original,
+			err := newBackupManager(c).ensureBackupJob(t.Context(), logr.Discard(), original,
 				testBackupJobName, testBackupAttempt(time.Now()))
 			require.Error(t, err)
 			require.Empty(t, original.Status.Backup.LastFailureReason, "do not publish a rejected result to the caller")
