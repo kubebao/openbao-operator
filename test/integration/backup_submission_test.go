@@ -15,6 +15,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/tools/events"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
@@ -55,6 +56,7 @@ func TestBackupSubmissionRechecksTarget(t *testing.T) {
 	}
 	submitting := nextBackup.DeepCopy()
 	submitting.Message = "submitting backup job newer-backup"
+	submitting.RenewedAt = ptr.To(metav1.Now().Rfc3339Copy())
 	hold := func(t *testing.T, c *api.OpenBaoCluster) {
 		t.Helper()
 		before := c.DeepCopy()
@@ -111,11 +113,19 @@ func TestBackupSubmissionRechecksTarget(t *testing.T) {
 			},
 			retry: func(t *testing.T, reconcile func() backupSubmissionPass) {
 				t.Helper()
+				var pass backupSubmissionPass
 				for range 3 {
-					pass := reconcile()
-					require.ErrorContains(t, pass.err, "submission is uncertain")
-					pass.requireBlocked(t, submitting)
+					pass = reconcile()
+					require.NoError(t, pass.err)
+					require.Positive(t, pass.requeueAfter)
+					pass.requirePending(t)
+					require.Empty(t, pass.creates.jobs)
+					require.Equal(t, submitting, pass.cluster.Status.OperationLock)
 				}
+				updateClusterStatus(t, pass.cluster, func(s *api.OpenBaoClusterStatus) {
+					s.OperationLock.RenewedAt = ptr.To(metav1.NewTime(time.Now().Add(-time.Hour)))
+				})
+				checkUnusedBackupReservation(t, reconcile)
 			},
 		},
 		{name: "restore takeover", wantLock: restoreLock, change: func(t *testing.T, c *api.OpenBaoCluster) {

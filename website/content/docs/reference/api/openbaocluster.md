@@ -316,7 +316,7 @@ _Appears in:_
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
 | `jobName` _string_ | JobName is the exact name in the cluster namespace. |  | MaxLength: 253 <br />MinLength: 1 <br /> |
-| `submitting` _boolean_ | Submitting prevents a second submission until the operator<br />observes the owned Job or confirms that creation failed. |  | Optional: \{\} <br /> |
+| `submitting` _boolean_ | Submitting prevents a second submission until the operator observes the<br />owned Job, confirms that creation failed, or stops waiting for the Job. |  | Optional: \{\} <br /> |
 
 
 #### BackupRetention

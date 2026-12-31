@@ -367,15 +367,12 @@ the status update but the controller loses the response, cannot read back status
 the events, recovery does not replay them. Event delivery is best effort. Use backup status and the Job to
 verify the attempt.
 
-If the controller loses the Job creation response, it retains the backup operation lock and recovers the receipt
-when it observes the owned Job. If the Job remains absent, it holds the operation instead of submitting another Job.
-This hold also covers a controller interruption after it records submission intent but before it sends Create.
-Check the named Job, backup status and object storage. The operator records the Job name and submission intent
-in `status.controllerState.backup`. For older reservations without these fields, the operator reads the Job name
-from `status.operationLock.message`. A message of `submitting backup job <name>` indicates an uncertain submission.
-A timed-out create call or an absent Job alone does not prove that no Job ran. This version has no self-service command to
-release an uncertain backup submission. Contact the [maintainers](https://github.com/kubebao/openbao-operator/issues)
-with the Cluster UID, operation lock, Job state, and backup observations before changing status or retrying.
+If the controller loses the Job creation response, or stops just before it sends the request, it keeps the backup
+operation lock and recovers the receipt when it observes the owned Job. If the Job is still absent two minutes
+after the submission, the controller releases the lock and takes the pending request or the overdue schedule again.
+In rare cases, such as a Job that ran and was collected while the operator was down, this creates one extra backup.
+The operator records the Job name and submission intent in `status.controllerState.backup`. For older reservations
+without these fields, it reads the Job name from `status.operationLock.message`.
 
 {{< command label="verify" title="Inspect backup readiness and outcome" >}}
 kubectl -n <namespace> get openbaocluster <name> \

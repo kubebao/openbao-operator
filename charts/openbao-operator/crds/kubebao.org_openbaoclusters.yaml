@@ -7390,8 +7390,8 @@ spec:
                         type: string
                       submitting:
                         description: |-
-                          Submitting prevents a second submission until the operator
-                          observes the owned Job or confirms that creation failed.
+                          Submitting prevents a second submission until the operator observes the
+                          owned Job, confirms that creation failed, or stops waiting for the Job.
                         type: boolean
                     required:
                     - jobName

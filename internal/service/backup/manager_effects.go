@@ -266,9 +266,10 @@ func (m *Manager) applyFinalizeBackup(
 		// Job. An unrelated terminal Job must not prevent lock release.
 		job = observation.jobs.operationJob
 		reservation := heldBackupReservation(cluster)
-		if job == nil && reservation.phase == backupSubmitting && reservation.jobName != "" {
-			return recon.Result{}, fmt.Errorf("backup Job %s/%s submission is uncertain and the Job is not observable; inspect its outcome before clearing the operation lock",
-				cluster.Namespace, reservation.jobName)
+		if wait := reservation.submissionWait(cluster, observation.now); job == nil && wait > 0 {
+			logger.Info("Waiting for the submitted backup Job to appear", "job", reservation.jobName, "retryAfter", wait)
+			metrics.SetInProgress(true)
+			return recon.Result{RequeueAfter: wait}, nil
 		}
 	} else if job != nil {
 		// Invalid terminal evidence cannot reserve an idle cluster or

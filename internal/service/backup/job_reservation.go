@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/go-logr/logr"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -201,7 +202,21 @@ func (m *Manager) markBackupSubmission(ctx context.Context, cluster *api.OpenBao
 	})
 }
 
-// Only an owned Job can resolve uncertainty about a previous submission.
+// backupSubmissionGrace exceeds the API server's default request timeout. A
+// Create request that lost its reply has been handled or dropped by then.
+const backupSubmissionGrace = 2 * time.Minute
+
+// submissionWait returns how long an absent Job can still appear. After that,
+// the lock is released and the next pass decides again. The request or the
+// overdue schedule is still pending, so the worst outcome is an extra backup.
+func (r backupReservation) submissionWait(cluster *api.OpenBaoCluster, now time.Time) time.Duration {
+	submitted := cluster.Status.OperationLock.RenewedAt
+	if r.phase != backupSubmitting || submitted == nil {
+		return 0
+	}
+	return submitted.Add(backupSubmissionGrace).Sub(now)
+}
+
 func (m *Manager) observeBackupSubmission(ctx context.Context, cluster *api.OpenBaoCluster, name string) error {
 	reservation := heldBackupReservation(cluster)
 	switch reservation.phaseFor(name) {

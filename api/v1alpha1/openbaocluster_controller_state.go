@@ -183,8 +183,8 @@ type BackupOperationState struct {
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=253
 	JobName string `json:"jobName"`
-	// Submitting prevents a second submission until the operator
-	// observes the owned Job or confirms that creation failed.
+	// Submitting prevents a second submission until the operator observes the
+	// owned Job, confirms that creation failed, or stops waiting for the Job.
 	// +optional
 	Submitting bool `json:"submitting,omitempty"`
 }

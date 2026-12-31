@@ -199,7 +199,7 @@ func TestManualBackupTriggerByteBudget(t *testing.T) {
 	}
 }
 
-func TestBackupUncertainCreateKeepsLockAndRequest(t *testing.T) {
+func TestBackupLostCreateReply(t *testing.T) {
 	for _, tc := range []struct {
 		name                                     string
 		committed, forbidden, replaced, collided bool
@@ -212,99 +212,190 @@ func TestBackupUncertainCreateKeepsLockAndRequest(t *testing.T) {
 		{name: "not committed after replacement", replaced: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			cluster := newTestClusterWithBackup("uncertain-create", "default")
-			cluster.Spec.Backup.JWTAuthRole = testBackupJWTAuthRole
-			cluster.Status.Initialized = true
-			cluster.Status.CurrentVersion = cluster.Spec.Version
-			cluster.Annotations = map[string]string{constants.AnnotationTriggerBackup: "pending-request"}
-			base := newTestClient(t, cluster)
-			creates := 0
-			expectedPending := "pending-request"
-			c := interceptor.NewClient(base, interceptor.Funcs{
-				Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
-					if _, ok := obj.(*batchv1.Job); !ok {
-						return c.Create(ctx, obj, opts...)
-					}
-					creates++
-					if tc.collided {
-						other := obj.(*batchv1.Job).DeepCopy()
-						other.UID = "concurrent-job"
-						other.Annotations["kubebao.org/backup-attempt"] = ""
-						other.Status.Failed = 1
-						require.NoError(t, c.Create(ctx, other))
-						return apierrors.NewAlreadyExists(schema.GroupResource{Group: "batch", Resource: "jobs"}, other.Name)
-					}
-					if tc.replaced {
-						// Interleave after the intent write, before the API receives Create.
-						var live api.OpenBaoCluster
-						require.NoError(t, base.Get(ctx, client.ObjectKeyFromObject(cluster), &live))
-						require.Equal(t, &api.BackupOperationState{JobName: obj.GetName(), Submitting: true}, live.Status.ControllerState.Backup)
-						var receipt map[string]any
-						require.NoError(t, json.Unmarshal([]byte(obj.GetAnnotations()["kubebao.org/backup-attempt"]), &receipt))
-						require.Equal(t, "pending-request", receipt["manualTrigger"])
-						expectedPending = "replacement-request"
-						live.Annotations[constants.AnnotationTriggerBackup] = expectedPending
-						require.NoError(t, base.Update(ctx, &live))
-					}
-					if tc.forbidden {
-						return apierrors.NewForbidden(schema.GroupResource{Group: "batch", Resource: "jobs"}, obj.GetName(), nil)
-					}
-					if tc.committed {
-						obj.SetUID(types.UID("committed-job-uid"))
-						if err := c.Create(ctx, obj, opts...); err != nil {
-							return err
-						}
-					}
-					return apierrors.NewTimeoutError("create response lost", 1)
-				},
+			synctest.Test(t, func(t *testing.T) {
+				checkLostCreateReply(t, tc.committed, tc.forbidden, tc.replaced, tc.collided)
 			})
-			_, err := newBackupManager(c).Reconcile(t.Context(), logr.Discard(), cluster)
-			require.Error(t, err)
-			var stored api.OpenBaoCluster
-			require.NoError(t, base.Get(t.Context(), client.ObjectKeyFromObject(cluster), &stored))
-			require.Equal(t, expectedPending, stored.Annotations[constants.AnnotationTriggerBackup])
-			require.Empty(t, stored.Status.Backup.LastHandledManualTrigger)
-			if tc.forbidden {
-				require.Nil(t, stored.Status.OperationLock)
-				return
-			}
-			require.NotNil(t, stored.Status.OperationLock)
-			_, err = newBackupManager(c).Reconcile(t.Context(), logr.Discard(), &stored)
-			if tc.collided {
-				require.ErrorContains(t, err, "backup attempt receipt")
-				require.NoError(t, base.Get(t.Context(), client.ObjectKeyFromObject(cluster), &stored))
-				require.NotNil(t, stored.Status.OperationLock)
-				require.NotNil(t, stored.Status.ControllerState.Backup)
-				require.False(t, stored.Status.ControllerState.Backup.Submitting)
-				require.Equal(t, expectedPending, stored.Annotations[constants.AnnotationTriggerBackup])
-				require.Empty(t, stored.Status.Backup.LastHandledManualTrigger)
-				require.Zero(t, stored.Status.Backup.ConsecutiveFailures)
-				require.Equal(t, 1, creates)
-				return
-			}
-			if tc.committed {
-				require.NoError(t, err)
-				require.NoError(t, base.Get(t.Context(), client.ObjectKeyFromObject(cluster), &stored))
-				require.Equal(t, "pending-request", stored.Status.Backup.LastHandledManualTrigger)
-				if tc.replaced {
-					require.Equal(t, "replacement-request", stored.Annotations[constants.AnnotationTriggerBackup])
-				} else {
-					require.Empty(t, stored.Annotations[constants.AnnotationTriggerBackup])
-				}
-				var jobs batchv1.JobList
-				require.NoError(t, base.List(t.Context(), &jobs))
-				require.Len(t, jobs.Items, 1)
-				require.Equal(t, types.UID("committed-job-uid"), jobs.Items[0].UID)
-			} else {
-				require.Error(t, err)
-				require.NoError(t, base.Get(t.Context(), client.ObjectKeyFromObject(cluster), &stored))
-				require.NotNil(t, stored.Status.OperationLock)
-				require.True(t, stored.Status.ControllerState.Backup.Submitting)
-				require.Equal(t, expectedPending, stored.Annotations[constants.AnnotationTriggerBackup])
-			}
-			require.Equal(t, 1, creates, "an uncertain submission must not authorize another Create")
 		})
 	}
+}
+
+func checkLostCreateReply(t *testing.T, committed, forbidden, replaced, collided bool) {
+	t.Helper()
+	cluster := newTestClusterWithBackup("uncertain-create", "default")
+	cluster.Spec.Backup.JWTAuthRole = testBackupJWTAuthRole
+	cluster.Status.Initialized = true
+	cluster.Status.CurrentVersion = cluster.Spec.Version
+	cluster.Annotations = map[string]string{constants.AnnotationTriggerBackup: "pending-request"}
+	base := newTestClient(t, cluster)
+	creates := 0
+	expectedPending := "pending-request"
+	c := interceptor.NewClient(base, interceptor.Funcs{
+		Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+			if _, ok := obj.(*batchv1.Job); !ok {
+				return c.Create(ctx, obj, opts...)
+			}
+			creates++
+			if creates > 1 {
+				return c.Create(ctx, obj, opts...)
+			}
+			if collided {
+				other := obj.(*batchv1.Job).DeepCopy()
+				other.UID = "concurrent-job"
+				other.Annotations["kubebao.org/backup-attempt"] = ""
+				other.Status.Failed = 1
+				require.NoError(t, c.Create(ctx, other))
+				return apierrors.NewAlreadyExists(schema.GroupResource{Group: "batch", Resource: "jobs"}, other.Name)
+			}
+			if replaced {
+				// Interleave after the intent write, before the API receives Create.
+				var live api.OpenBaoCluster
+				require.NoError(t, base.Get(ctx, client.ObjectKeyFromObject(cluster), &live))
+				require.Equal(t, &api.BackupOperationState{JobName: obj.GetName(), Submitting: true}, live.Status.ControllerState.Backup)
+				var receipt map[string]any
+				require.NoError(t, json.Unmarshal([]byte(obj.GetAnnotations()["kubebao.org/backup-attempt"]), &receipt))
+				require.Equal(t, "pending-request", receipt["manualTrigger"])
+				expectedPending = "replacement-request"
+				live.Annotations[constants.AnnotationTriggerBackup] = expectedPending
+				require.NoError(t, base.Update(ctx, &live))
+			}
+			if forbidden {
+				return apierrors.NewForbidden(schema.GroupResource{Group: "batch", Resource: "jobs"}, obj.GetName(), nil)
+			}
+			if committed {
+				obj.SetUID(types.UID("committed-job-uid"))
+				if err := c.Create(ctx, obj, opts...); err != nil {
+					return err
+				}
+			}
+			return apierrors.NewTimeoutError("create response lost", 1)
+		},
+	})
+	var stored api.OpenBaoCluster
+	reconcile := func() (time.Duration, error) {
+		t.Helper()
+		require.NoError(t, base.Get(t.Context(), client.ObjectKeyFromObject(cluster), &stored))
+		result, err := newBackupManager(c).Reconcile(t.Context(), logr.Discard(), &stored)
+		require.NoError(t, base.Get(t.Context(), client.ObjectKeyFromObject(cluster), &stored))
+		return result.RequeueAfter, err
+	}
+	requirePending := func() {
+		t.Helper()
+		require.Equal(t, expectedPending, stored.Annotations[constants.AnnotationTriggerBackup])
+		require.Empty(t, stored.Status.Backup.LastHandledManualTrigger)
+	}
+
+	_, err := reconcile()
+	require.Error(t, err)
+	requirePending()
+	if forbidden {
+		require.Nil(t, stored.Status.OperationLock)
+		return
+	}
+	require.NotNil(t, stored.Status.OperationLock)
+	wait, err := reconcile()
+	switch {
+	case collided:
+		require.ErrorContains(t, err, "backup attempt receipt")
+		requirePending()
+		require.NotNil(t, stored.Status.OperationLock)
+		require.NotNil(t, stored.Status.ControllerState.Backup)
+		require.False(t, stored.Status.ControllerState.Backup.Submitting)
+		require.Zero(t, stored.Status.Backup.ConsecutiveFailures)
+		require.Equal(t, 1, creates)
+		return
+	case committed:
+		require.NoError(t, err)
+		require.Equal(t, "pending-request", stored.Status.Backup.LastHandledManualTrigger)
+		if replaced {
+			require.Equal(t, "replacement-request", stored.Annotations[constants.AnnotationTriggerBackup])
+		} else {
+			require.Empty(t, stored.Annotations[constants.AnnotationTriggerBackup])
+		}
+		var jobs batchv1.JobList
+		require.NoError(t, base.List(t.Context(), &jobs))
+		require.Len(t, jobs.Items, 1)
+		require.Equal(t, types.UID("committed-job-uid"), jobs.Items[0].UID)
+		require.Equal(t, 1, creates)
+		return
+	}
+
+	// The Job never appeared. Hold other operations while it still can, then
+	// take the pending request again.
+	require.NoError(t, err)
+	requirePending()
+	require.True(t, stored.Status.ControllerState.Backup.Submitting)
+	require.Equal(t, 1, creates)
+	require.InDelta(t, backupSubmissionGrace, wait, float64(time.Second))
+	time.Sleep(wait)
+	_, err = reconcile()
+	require.NoError(t, err)
+	requirePending()
+	require.Nil(t, stored.Status.OperationLock)
+	require.Equal(t, 1, creates)
+	_, err = reconcile()
+	require.NoError(t, err)
+	require.Equal(t, 2, creates)
+	require.Equal(t, expectedPending, stored.Status.Backup.LastHandledManualTrigger)
+	require.Empty(t, stored.Annotations[constants.AnnotationTriggerBackup])
+	require.False(t, stored.Status.ControllerState.Backup.Submitting)
+}
+
+// A stopped operator can wake up and create its Job after another replica
+// has retried the request. Both Jobs finish and the request counts once.
+func TestBackupJobAppearsAfterRetry(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		cluster := newTestClusterWithBackup("late-job", "default")
+		cluster.Spec.Backup.JWTAuthRole = testBackupJWTAuthRole
+		cluster.Status.Initialized = true
+		cluster.Status.CurrentVersion = cluster.Spec.Version
+		cluster.Annotations = map[string]string{constants.AnnotationTriggerBackup: "request"}
+		base := newTestClient(t, cluster)
+		var late *batchv1.Job
+		c := interceptor.NewClient(base, interceptor.Funcs{
+			Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+				if job, ok := obj.(*batchv1.Job); ok && late == nil {
+					late = job.DeepCopy()
+					return errors.New("operator stopped")
+				}
+				return c.Create(ctx, obj, opts...)
+			},
+		})
+		key := client.ObjectKeyFromObject(cluster)
+		reconcile := func() error {
+			t.Helper()
+			require.NoError(t, base.Get(t.Context(), key, cluster))
+			_, err := newBackupManager(c).Reconcile(t.Context(), logr.Discard(), cluster)
+			require.NoError(t, base.Get(t.Context(), key, cluster))
+			return err
+		}
+		require.Error(t, reconcile())
+		time.Sleep(backupSubmissionGrace)
+		require.NoError(t, reconcile())
+		require.NoError(t, reconcile())
+		require.Equal(t, "request", cluster.Status.Backup.LastHandledManualTrigger)
+
+		require.NoError(t, base.Create(t.Context(), late))
+		var jobs batchv1.JobList
+		require.NoError(t, base.List(t.Context(), &jobs))
+		require.Len(t, jobs.Items, 2)
+		for i := range jobs.Items {
+			require.NoError(t, reconcile())
+			require.NotNil(t, cluster.Status.OperationLock)
+			job := &jobs.Items[i]
+			job.Status.Failed = 1
+			job.Status.Conditions = []batchv1.JobCondition{{Type: batchv1.JobFailed, Status: "True"}}
+			require.NoError(t, base.Status().Update(t.Context(), job))
+			require.NoError(t, reconcile())
+		}
+		for range 3 {
+			require.NoError(t, reconcile())
+		}
+		require.Nil(t, cluster.Status.OperationLock)
+		require.NotContains(t, cluster.Annotations, constants.AnnotationTriggerBackup)
+		require.Equal(t, "request", cluster.Status.Backup.LastHandledManualTrigger)
+		require.NoError(t, base.List(t.Context(), &jobs))
+		require.Len(t, jobs.Items, 2)
+	})
 }
 
 func TestActiveBackupRecoveryUsesLockedJobRegardlessOfListOrder(t *testing.T) {
