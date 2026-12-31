@@ -4,13 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
 
-	"github.com/go-logr/logr"
-	"github.com/go-logr/logr/funcr"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	batchv1 "k8s.io/api/batch/v1"
@@ -141,8 +140,8 @@ func TestObserveBackupJobs_ReturnsListError(t *testing.T) {
 }
 
 type terminalListOrder struct {
-	reverse     bool
-	firstListed string
+	newestFirst bool
+	listed      []string
 }
 
 func (order *terminalListOrder) record(base client.WithWatch) *backupCreateRecorder {
@@ -151,28 +150,23 @@ func (order *terminalListOrder) record(base client.WithWatch) *backupCreateRecor
 			if err := c.List(ctx, list, opts...); err != nil {
 				return err
 			}
-			if jobs, ok := list.(*batchv1.JobList); ok && len(jobs.Items) == 2 {
-				if (jobs.Items[0].Name > jobs.Items[1].Name) != order.reverse {
-					jobs.Items[0], jobs.Items[1] = jobs.Items[1], jobs.Items[0]
+			if jobs, ok := list.(*batchv1.JobList); ok && len(jobs.Items) >= 2 {
+				// For three jobs, put unprocessed C before A and recorded B.
+				// Reversing the list would still leave B in the middle.
+				slices.SortFunc(jobs.Items, func(a, b batchv1.Job) int { return strings.Compare(a.Name, b.Name) })
+				if order.newestFirst {
+					last := jobs.Items[len(jobs.Items)-1]
+					copy(jobs.Items[1:], jobs.Items)
+					jobs.Items[0] = last
 				}
-				order.firstListed = jobs.Items[0].Name
+				order.listed = nil
+				for i := range jobs.Items {
+					order.listed = append(order.listed, jobs.Items[i].Name)
+				}
 			}
 			return nil
 		},
 	})}
-}
-
-func recordBackupAudits(t *testing.T) (logr.Logger, map[string]int) {
-	t.Helper()
-	count := map[string]int{}
-	log := funcr.NewJSON(func(line string) {
-		var fields map[string]any
-		require.NoError(t, json.Unmarshal([]byte(line), &fields))
-		if event, ok := fields["event_type"].(string); ok {
-			count[event]++
-		}
-	}, funcr.Options{})
-	return log, count
 }
 
 func TestBackupTerminalSelectionSurvivesListReordering(t *testing.T) {
@@ -203,17 +197,18 @@ func TestBackupTerminalSelectionSurvivesListReordering(t *testing.T) {
 			require.Empty(t, c.submitted)
 		}
 		check()
-		require.Equal(t, "backup-a", order.firstListed)
+		require.Equal(t, []string{"backup-a", "backup-b"}, order.listed)
 		first := cluster.Status.Backup.DeepCopy()
 		require.Contains(t, first.LastFailureMessage, "backup-a")
 		require.EqualValues(t, 1, first.ConsecutiveFailures)
 		require.NotNil(t, first.LastFailureTime)
 		for i, wantFirst := range []string{"backup-b", "backup-a"} {
 			time.Sleep(time.Second)
-			order.reverse = i == 0
-			order.firstListed = ""
+			order.newestFirst = i == 0
+			order.listed = nil
 			check()
-			require.Equal(t, wantFirst, order.firstListed)
+			require.Len(t, order.listed, 2)
+			require.Equal(t, wantFirst, order.listed[0])
 			require.Equal(t, first, cluster.Status.Backup)
 			require.Len(t, recorder.Events, 1)
 			require.Equal(t, 1, audits[logging.EventBackupJobFailed])
@@ -313,7 +308,7 @@ func checkOlderManualFailure(t *testing.T, reverse, recorded bool) {
 	cluster := newTerminalSiblingCluster()
 	cluster.Status.Backup.NextScheduledBackup = ptrToTime(time.Now().UTC().Add(3 * time.Hour))
 	base := newTestClient(t, cluster)
-	order := terminalListOrder{reverse: reverse}
+	order := terminalListOrder{newestFirst: reverse}
 	c := order.record(base)
 	logger, audit := recordBackupAudits(t)
 	recorder := events.NewFakeRecorder(20)
@@ -376,9 +371,10 @@ func checkOlderManualFailure(t *testing.T, reverse, recorded bool) {
 	before.LastHandledManualTrigger = "A"
 	require.Equal(t, int(before.ConsecutiveFailures), failures)
 	require.Equal(t, failures, audit[logging.EventBackupJobFailed])
-	order.firstListed = ""
+	order.listed = nil
 	check("A")
-	require.Equal(t, wantFirst, order.firstListed)
+	require.Len(t, order.listed, 2)
+	require.Equal(t, wantFirst, order.listed[0])
 	assert.Equal(t, before, cluster.Status.Backup)
 	check("")
 	assert.Contains(t, cluster.Status.Backup.LastFailureMessage, second)
@@ -387,7 +383,13 @@ func checkOlderManualFailure(t *testing.T, reverse, recorded bool) {
 	assert.Equal(t, 2, audit[logging.EventBackupJobFailed])
 	third := add("C")
 	// B remains the recorded failure even when C has arrived.
+	order.listed = nil
 	check("A")
+	wantOrder := []string{first, second, third}
+	if reverse {
+		wantOrder = []string{third, first, second}
+	}
+	require.Equal(t, wantOrder, order.listed)
 	require.Contains(t, cluster.Status.Backup.LastFailureMessage, second)
 	require.EqualValues(t, 2, cluster.Status.Backup.ConsecutiveFailures)
 	check("C")
@@ -395,4 +397,15 @@ func checkOlderManualFailure(t *testing.T, reverse, recorded bool) {
 	require.EqualValues(t, 3, cluster.Status.Backup.ConsecutiveFailures)
 	require.Equal(t, 3, failures)
 	require.Equal(t, 3, audit[logging.EventBackupJobFailed])
+
+	// C's receipt and failure are durable. Only the acknowledgement can
+	// change as each fresh manager sees another pending A or B.
+	latest := cluster.Status.Backup.DeepCopy()
+	for _, token := range []string{"A", "B", "A", "B"} {
+		check(token)
+		latest.LastHandledManualTrigger = token
+		require.Equal(t, latest, cluster.Status.Backup)
+		require.Equal(t, 3, failures)
+		require.Equal(t, 3, audit[logging.EventBackupJobFailed])
+	}
 }

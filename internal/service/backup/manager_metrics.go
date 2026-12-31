@@ -10,7 +10,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
-	"github.com/kubebao/openbao-operator/internal/adapter/kube"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	"github.com/kubebao/openbao-operator/internal/port/adminops"
 	"github.com/kubebao/openbao-operator/internal/service/opslifecycle"
@@ -81,13 +80,13 @@ func (m *Manager) collectBackupJobMetricsSnapshot(ctx context.Context, cluster *
 			return backupJobMetricsSnapshot{}, err
 		}
 
-		switch {
-		case kube.JobSucceeded(job):
+		switch scheduledBackupOutcome(job) {
+		case batchv1.JobComplete:
 			if markBackupJobMetricsSeen(cluster.Namespace, cluster.Name, job.UID, "success") {
 				metrics.IncrementSuccessTotal()
 			}
 			snapshot.newestSucceeded = newestBackupJob(snapshot.newestSucceeded, job)
-		case kube.JobFailed(job):
+		case batchv1.JobFailed:
 			if markBackupJobMetricsSeen(cluster.Namespace, cluster.Name, job.UID, "failure") {
 				metrics.IncrementFailureTotal()
 			}

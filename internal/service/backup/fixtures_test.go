@@ -2,18 +2,21 @@ package backup
 
 import (
 	"context"
+	"encoding/json"
 	"maps"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/go-logr/logr"
+	"github.com/go-logr/logr/funcr"
 	"github.com/stretchr/testify/require"
 	batchv1 "k8s.io/api/batch/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	"k8s.io/client-go/tools/events"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
@@ -98,9 +101,10 @@ func reserveTestBackup(cluster *openbaov1alpha1.OpenBaoCluster, name string) {
 	}
 }
 
-func newBackupJobManager(c client.Client) *Manager {
+func newBackupJobManager(c client.Client, recorder ...events.EventRecorder) *Manager {
 	verifier := security.NewImageVerifier(logr.Discard(), c, nil)
-	return withTestAdminOpsStatusPersistence(NewManager(c, testScheme, portopenbao.ClientConfig{}, verifier, ""), c)
+	manager := NewManager(c, testScheme, portopenbao.ClientConfig{}, verifier, "", recorder...)
+	return withTestAdminOpsStatusPersistence(manager, c)
 }
 
 func resetBackupTestState(namespace, name string) {
@@ -184,4 +188,17 @@ func (c *backupCreateRecorder) Create(ctx context.Context, obj client.Object, op
 		c.submitted = append(c.submitted, client.ObjectKeyFromObject(obj))
 	}
 	return c.Client.Create(ctx, obj, opts...)
+}
+
+func recordBackupAudits(t *testing.T) (logr.Logger, map[string]int) {
+	t.Helper()
+	count := map[string]int{}
+	log := funcr.NewJSON(func(line string) {
+		var fields map[string]any
+		require.NoError(t, json.Unmarshal([]byte(line), &fields))
+		if event, ok := fields["event_type"].(string); ok {
+			count[event]++
+		}
+	}, funcr.Options{})
+	return log, count
 }

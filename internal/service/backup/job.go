@@ -46,6 +46,19 @@ const (
 	backupTLSCAVolumeName        = "tls-ca"
 )
 
+// Scheduled backups accept legacy counters and give success precedence.
+// Pre-upgrade snapshots require a terminal condition after all Pods stop.
+func scheduledBackupOutcome(job *batchv1.Job) batchv1.JobConditionType {
+	switch {
+	case kube.JobSucceeded(job):
+		return batchv1.JobComplete
+	case kube.JobFailed(job):
+		return batchv1.JobFailed
+	default:
+		return ""
+	}
+}
+
 func backupFailureDiagnostic(cluster *openbaov1alpha1.OpenBaoCluster, job *batchv1.Job) string {
 	hint := ""
 	if cluster.Spec.Backup != nil {
@@ -102,6 +115,24 @@ func backupFailureMatches(status *openbaov1alpha1.BackupStatus, message string) 
 	return status.LastFailureReason == ReasonBackupFailed && status.LastFailureMessage == backupFailureText(message)
 }
 
+// An old manual request may still need acknowledgement. Replaying its
+// outcome must not replace a later failure that status already records.
+func (jobs backupJobObservation) hasNewerRecordedFailure(cluster *openbaov1alpha1.OpenBaoCluster, job *batchv1.Job) bool {
+	if job == jobs.mostRecentTerminal {
+		return false
+	}
+	// A third, unprocessed Job can be the newest in this list. Compare
+	// against the failure actually recorded, in either list order.
+	for i := range jobs.listed {
+		later := &jobs.listed[i]
+		if newerTerminalJob(later, job) && scheduledBackupOutcome(later) == batchv1.JobFailed &&
+			backupFailureMatches(cluster.Status.Backup, backupFailureDiagnostic(cluster, later)) {
+			return true
+		}
+	}
+	return false
+}
+
 func setBackupFailure(status *openbaov1alpha1.BackupStatus, reason, message string) {
 	if status == nil {
 		return
@@ -136,10 +167,10 @@ func (m *Manager) ensureBackupJob(
 	if err != nil {
 		return false, fmt.Errorf("failed to get backup Job %s: %w", key, err)
 	}
-	switch {
-	case kube.JobSucceeded(job):
+	switch scheduledBackupOutcome(job) {
+	case batchv1.JobComplete:
 		logger.Info("Backup Job completed successfully", "job", jobName)
-	case kube.JobFailed(job):
+	case batchv1.JobFailed:
 		logger.Info("Backup Job failed", "job", jobName, "failed", job.Status.Failed)
 	default:
 		logger.V(1).Info("Backup Job is in progress", "job", jobName,
@@ -259,7 +290,8 @@ func backupResultKey(job *batchv1.Job) string {
 }
 
 func (m *Manager) processBackupJob(
-	ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, job *batchv1.Job,
+	ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster,
+	job *batchv1.Job, jobs backupJobObservation,
 ) (backupJobProcessResult, error) {
 	if job == nil {
 		return backupJobProcessResult{}, nil
@@ -270,10 +302,10 @@ func (m *Manager) processBackupJob(
 	}
 
 	status := cluster.Status.Backup
-	succeeded := kube.JobSucceeded(job)
+	outcome := scheduledBackupOutcome(job)
 	var backupKey, failureMessage string
-	switch {
-	case succeeded:
+	switch outcome {
+	case batchv1.JobComplete:
 		backupKey = backupResultKey(job)
 		if backupKey == "" {
 			return backupJobProcessResult{}, fmt.Errorf(
@@ -284,7 +316,10 @@ func (m *Manager) processBackupJob(
 			logger.V(1).Info("Backup Job success already processed", "job", job.Name, "backupKey", backupKey)
 			return backupJobProcessResult{completed: true, successfulCompletion: true}, nil
 		}
-	case kube.JobFailed(job):
+	case batchv1.JobFailed:
+		if jobs.hasNewerRecordedFailure(cluster, job) {
+			return backupJobProcessResult{completed: true}, nil
+		}
 		failureMessage = backupFailureDiagnostic(cluster, job)
 		if backupFailureMatches(status, failureMessage) {
 			logger.V(1).Info("Backup Job failure already processed", "job", job.Name)
@@ -299,6 +334,7 @@ func (m *Manager) processBackupJob(
 	}
 
 	next := status.DeepCopy()
+	succeeded := outcome == batchv1.JobComplete
 	if succeeded {
 		summary, err := m.snapshotSummary(ctx, job)
 		if err != nil {

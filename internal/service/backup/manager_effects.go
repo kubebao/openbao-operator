@@ -295,15 +295,9 @@ func (m *Manager) applyFinalizeBackup(
 		}
 	}
 
-	jobResult := backupJobProcessResult{}
-	if observation.jobs.hasNewerRecordedFailure(cluster, job) {
-		jobResult.completed = true
-	} else if job != nil {
-		var err error
-		jobResult, err = m.processBackupJob(ctx, logger, cluster, job)
-		if err != nil {
-			return recon.Result{}, fmt.Errorf("failed to process backup Job: %w", err)
-		}
+	jobResult, err := m.processBackupJob(ctx, logger, cluster, job, observation.jobs)
+	if err != nil {
+		return recon.Result{}, fmt.Errorf("failed to process backup Job: %w", err)
 	}
 	// Snapshot status can survive a lost read-back or a controller restart before
 	// retention is reserved. The source Job identity, not statusUpdated, deduplicates cleanup.

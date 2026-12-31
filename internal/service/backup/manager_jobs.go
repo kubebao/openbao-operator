@@ -92,7 +92,7 @@ func (m *Manager) observeBackupJobs(ctx context.Context, cluster *openbaov1alpha
 		); err != nil {
 			return backupJobObservation{}, err
 		}
-		active := !kube.JobSucceeded(job) && !kube.JobFailed(job)
+		active := scheduledBackupOutcome(job) == ""
 		if reservation.phaseFor(job.Name) != backupUnbound {
 			observation.operationJob = job
 			observation.operationActive = active
@@ -127,24 +127,6 @@ func (jobs backupJobObservation) checkExistingReceipt(cluster *openbaov1alpha1.O
 	return nil
 }
 
-// An old manual request may still need acknowledgement. Replaying its
-// outcome must not replace a later failure that status already records.
-func (jobs backupJobObservation) hasNewerRecordedFailure(cluster *openbaov1alpha1.OpenBaoCluster, job *batchv1.Job) bool {
-	if job == nil || job == jobs.mostRecentTerminal || kube.JobSucceeded(job) || !kube.JobFailed(job) {
-		return false
-	}
-	// A third, unprocessed Job can be the newest in this list. Compare
-	// against the failure actually recorded, in either list order.
-	for i := range jobs.listed {
-		later := &jobs.listed[i]
-		if newerTerminalJob(later, job) && kube.JobFailed(later) && !kube.JobSucceeded(later) &&
-			backupFailureMatches(cluster.Status.Backup, backupFailureDiagnostic(cluster, later)) {
-			return true
-		}
-	}
-	return false
-}
-
 // Jobs can have the same second-resolution creation time. Break ties by
 // name so list ordering cannot change which result a restart processes.
 func newerTerminalJob(job, previous *batchv1.Job) bool {
@@ -170,7 +152,7 @@ func backupTerminalNeedsProcessing(cluster *openbaov1alpha1.OpenBaoCluster, job 
 }
 
 func backupSuccessNeedsProcessing(cluster *openbaov1alpha1.OpenBaoCluster, job *batchv1.Job) bool {
-	if job == nil || !kube.JobSucceeded(job) {
+	if scheduledBackupOutcome(job) != batchv1.JobComplete {
 		return false
 	}
 	status := cluster.Status.Backup
