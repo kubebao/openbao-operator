@@ -34,9 +34,9 @@ func CheckUpgrade(ctx context.Context, reader client.Reader, namespace string) (
 	}
 	var failures []error
 	for i := range clusters.Items {
-		stored := clusters.Items[i].Object
+		stored := &clusters.Items[i]
 		c := &api.OpenBaoCluster{}
-		err := runtime.DefaultUnstructuredConverter.FromUnstructured(stored, c)
+		err := runtime.DefaultUnstructuredConverter.FromUnstructured(stored.Object, c)
 		if err == nil {
 			err = errors.Join(checkRemovedFields(stored), checkUpgradeCluster(ctx, reader, c))
 		}
@@ -50,12 +50,12 @@ func CheckUpgrade(ctx context.Context, reader client.Reader, namespace string) (
 
 // checkRemovedFields reports settings of the step-down Job. The controller now
 // transfers leadership itself, so these fields no longer exist.
-func checkRemovedFields(cluster map[string]any) error {
+func checkRemovedFields(cluster *unstructured.Unstructured) error {
 	var failures []error
 	for _, field := range []string{
 		"spec.upgrade.image", "spec.upgrade.jwtAuthRole", "spec.selfInit.oidc.additionalSubjects.upgrade",
 	} {
-		if _, found, err := unstructured.NestedFieldNoCopy(cluster, strings.Split(field, ".")...); err != nil {
+		if _, found, err := unstructured.NestedFieldNoCopy(cluster.Object, strings.Split(field, ".")...); err != nil {
 			failures = append(failures, err)
 		} else if found {
 			failures = append(failures, fmt.Errorf("remove %s, the controller no longer uses a step-down Job", field))
