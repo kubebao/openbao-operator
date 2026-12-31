@@ -45,6 +45,7 @@ type Backups struct {
 
 type failedAttempt struct {
 	attemptReceipt
+	acknowledged    bool
 	job             types.UID
 	key             string
 	reported        time.Time
@@ -95,6 +96,20 @@ func (s *BackupStep) FailRequest(c *api.OpenBaoCluster, token string) error {
 	return nil
 }
 
+// SelectFailedJob pins the expected times before the first history read.
+// Only FailureReady can confirm that a worker ran and failed in storage.
+func (s *BackupStep) SelectFailedJob(c *api.OpenBaoCluster, job *batch.Job) error {
+	if s.failure.ManualTrigger == "" || !s.failure.Time.IsZero() {
+		return fmt.Errorf("expected one Job for the failed request")
+	}
+	attempt, err := readAttempt(c, job, s.failure.ManualTrigger)
+	if err != nil {
+		return err
+	}
+	s.failure.attemptReceipt = attempt
+	return nil
+}
+
 // ObserveFailure follows every status update from before the failing
 // trigger until the retry. Never accept a transient second failure or loss
 // of the previous snapshot just because a subsequent update repairs it.
@@ -103,16 +118,19 @@ func (s *BackupStep) ObserveFailure(c *api.OpenBaoCluster) error {
 		return err
 	}
 	b := c.Status.Backup
-	if s.failure.reported.IsZero() && b.ConsecutiveFailures == 0 {
+	pending := s.failure.reported.IsZero() && b.ConsecutiveFailures == 0
+	if pending && !s.failure.acknowledged && b.LastHandledManualTrigger == s.input.Trigger {
+		return s.input.checkAttempt(b)
+	}
+	if s.failure.Time.IsZero() {
+		return fmt.Errorf("no Job selected for the failed request")
+	}
+	if err := s.failure.checkRecorded(b); err != nil {
+		return err
+	}
+	s.failure.acknowledged = true
+	if pending {
 		return nil
-	}
-	if s.failure.ManualTrigger == "" || b.LastHandledManualTrigger != s.failure.ManualTrigger {
-		return fmt.Errorf("failure does not identify the requested backup")
-	}
-	if s.failure.job != "" {
-		if err := s.failure.checkRecorded(b); err != nil {
-			return err
-		}
 	}
 	return s.failure.observe(b)
 }
@@ -191,7 +209,7 @@ func (s *BackupStep) FailureReady(c *api.OpenBaoCluster, job *batch.Job, pods []
 	if err := s.input.store.checkStorageFailure(job, pods); err != nil {
 		return false, err
 	}
-	s.failure.job, s.failure.key, s.failure.attemptReceipt = job.UID, key, receipt
+	s.failure.job, s.failure.key = job.UID, key
 	return true, nil
 }
 
@@ -210,6 +228,16 @@ func (store objectStore) checkStorageFailure(job *batch.Job, pods []core.Pod) er
 // credential directory. A nested mount can hide one of the files.
 func mountsCredentials(spec *core.PodSpec, executor *core.Container, secret string) bool {
 	const dir = "/etc/bao/backup/credentials"
+	// These S3 fixtures rely on the default directory. An indirect
+	// environment can select another mount even with the expected Secret here.
+	if len(executor.EnvFrom) != 0 {
+		return false
+	}
+	for _, v := range executor.Env {
+		if v.Name == "BACKUP_CREDENTIALS_PATH" {
+			return false
+		}
+	}
 	var name string
 	for _, m := range executor.VolumeMounts {
 		p := path.Clean(m.MountPath)
@@ -345,6 +373,9 @@ func destination(target api.BackupTarget) objectStore {
 }
 
 func (store objectStore) checkExecutor(job *batch.Job, pod *core.Pod, container, key string) error {
+	if key == "" || key != strings.TrimSpace(key) {
+		return fmt.Errorf("missing or noncanonical object key for %s", job.Name)
+	}
 	if store.provider == "s3" && store.s3Secret == "" {
 		return fmt.Errorf("missing S3 credentials for %s", job.Name)
 	}

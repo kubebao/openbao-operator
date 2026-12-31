@@ -536,6 +536,47 @@ func TestE2EFixtureBackupCredentials(t *testing.T) {
 	}
 }
 
+func TestE2EFixtureScheduledIsolation(t *testing.T) {
+	scheme := runtime.NewScheme()
+	require.NoError(t, api.AddToScheme(scheme))
+	require.NoError(t, corev1.AddToScheme(scheme))
+	scheduled, _ := observedBackupFixture()
+	manual := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "manual", UID: "manual-uid", Namespace: scheduled.Namespace}}
+	want := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "scheduled", UID: "scheduled-uid", Namespace: scheduled.Namespace}}
+	scheduled.Spec.Backup = &api.BackupSchedule{Target: api.BackupTarget{CredentialsSecretRef: &corev1.LocalObjectReference{Name: want.Name}}}
+	for name, change := range map[string]func(*api.OpenBaoCluster, *corev1.Secret){
+		"deadline edit": nil,
+		"deleting source": func(c *api.OpenBaoCluster, _ *corev1.Secret) {
+			c.Finalizers = []string{"example.org/hold"}
+			c.DeletionTimestamp = ptr.To(metav1.Now())
+		},
+		"replacement source": func(c *api.OpenBaoCluster, _ *corev1.Secret) { c.UID = "other-uid" },
+		"manual reference": func(c *api.OpenBaoCluster, _ *corev1.Secret) {
+			c.Spec.Backup.Target.CredentialsSecretRef.Name = manual.Name
+		},
+		"reference removed":       func(c *api.OpenBaoCluster, _ *corev1.Secret) { c.Spec.Backup.Target.CredentialsSecretRef = nil },
+		"replacement credentials": func(_ *api.OpenBaoCluster, s *corev1.Secret) { s.UID = "replacement-scheduled-secret" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			live, secret := scheduled.DeepCopy(), want.DeepCopy()
+			live.Generation++
+			live.Spec.Backup.Schedule = "*/15 * * * *"
+			if change != nil {
+				change(live, secret)
+			}
+			c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(live, secret).Build()
+			err := checkScheduledIsolation(t.Context(), c, scheduled, want, manual)
+			require.Equal(t, change == nil, err == nil, "%v", err)
+			if change == nil {
+				sameName, sameUID := manual.DeepCopy(), manual.DeepCopy()
+				sameName.Name, sameUID.UID = want.Name, want.UID
+				require.Error(t, checkScheduledIsolation(t.Context(), c, scheduled, want, sameName))
+				require.Error(t, checkScheduledIsolation(t.Context(), c, scheduled, want, sameUID))
+			}
+		})
+	}
+}
+
 func TestE2EFixtureScheduledBackupRetainsRealCronDelayAndFreshState(t *testing.T) {
 	for _, now := range []time.Time{
 		time.Date(2026, 10, 15, 12, 10, 0, 0, time.FixedZone("local", 7200)),

@@ -414,6 +414,37 @@ func failedBackupPod(job *batch.Job) core.Pod {
 	return pod
 }
 
+func TestS3CredentialDirectory(t *testing.T) {
+	const override = "BACKUP_CREDENTIALS_PATH"
+	for name, change := range map[string]func(*core.Container){
+		"path": func(c *core.Container) {
+			c.Env = append(c.Env, core.EnvVar{Name: override, Value: "/scheduled"})
+		},
+		"indirect path": func(c *core.Container) {
+			c.Env = append(c.Env, core.EnvVar{Name: override, ValueFrom: &core.EnvVarSource{FieldRef: &core.ObjectFieldSelector{FieldPath: "metadata.name"}}})
+		},
+		"indirect environment": func(c *core.Container) {
+			c.EnvFrom = []core.EnvFromSource{{ConfigMapRef: &core.ConfigMapEnvSource{LocalObjectReference: core.LocalObjectReference{Name: "options"}}}}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := successfulUpload(t)
+			for _, spec := range []*core.PodSpec{&f.job.Spec.Template.Spec, &f.pods[0].Spec} {
+				saved := spec.DeepCopy()
+				executor := &spec.Containers[0]
+				executor.VolumeMounts = append(executor.VolumeMounts, core.VolumeMount{Name: scheduledSecret, MountPath: "/scheduled", ReadOnly: true})
+				spec.Volumes = append(spec.Volumes, core.Volume{Name: scheduledSecret, VolumeSource: core.VolumeSource{Secret: &core.SecretVolumeSource{SecretName: scheduledSecret}}})
+				_, err := CaptureBackup(f.prior, f.recorded, f.job, f.pods, "requested")
+				require.NoError(t, err, "a second mount does not select it")
+				change(executor)
+				_, err = CaptureBackup(f.prior, f.recorded, f.job, f.pods, "requested")
+				require.Error(t, err)
+				*spec = *saved
+			}
+		})
+	}
+}
+
 func TestS3FailedExecutor(t *testing.T) {
 	job := successfulUpload(t).job
 	pod := failedBackupPod(job)
@@ -495,6 +526,7 @@ func failedUpload(t *testing.T) (uploadFixture, *BackupStep) {
 	b.LastFailureReason, b.LastFailureMessage, b.ConsecutiveFailures = "BackupFailed", "Storage failed", 1
 
 	f.pods = []core.Pod{failedBackupPod(failed)}
+	require.NoError(t, step.SelectFailedJob(f.prior, failed))
 	return f, step
 }
 
@@ -552,6 +584,53 @@ func TestS3RetryHistory(t *testing.T) {
 			require.NoError(t, step.Check())
 		})
 	}
+}
+
+func TestS3FailureBeforeFirstRead(t *testing.T) {
+	t.Run("acknowledged without a worker", func(t *testing.T) {
+		f, step := failedUpload(t)
+		require.NoError(t, step.ObserveFailure(f.prior))
+		accepted := f.prior.DeepCopy()
+		a, b := accepted.Status.Backup, f.recorded.Status.Backup
+		a.LastHandledManualTrigger = b.LastHandledManualTrigger
+		a.LastAttemptTime, a.LastAttemptScheduledTime = b.LastAttemptTime, b.LastAttemptScheduledTime
+		require.NoError(t, step.ObserveFailure(accepted))
+		regression := *step
+		require.Error(t, regression.ObserveFailure(f.prior), "acknowledgement regressed before the failure")
+		a.LastAttemptTime = nil
+		require.Error(t, step.ObserveFailure(accepted))
+		require.Error(t, step.SelectFailedJob(f.prior, f.job))
+		require.NoError(t, step.ObserveFailure(f.recorded))
+		require.Error(t, step.Request(f.recorded, "retry"))
+	})
+
+	for name, change := range map[string]func(*api.BackupStatus){
+		"lost attempt":  func(b *api.BackupStatus) { b.LastAttemptTime = nil },
+		"lost schedule": func(b *api.BackupStatus) { b.LastAttemptScheduledTime = nil },
+		"wrong attempt": func(b *api.BackupStatus) {
+			previous := metav1.NewTime(b.LastAttemptTime.Add(-time.Minute))
+			b.LastAttemptTime = &previous
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, step := failedUpload(t)
+			first := f.recorded.DeepCopy()
+			change(first.Status.Backup)
+			// A GET after turnover can show the correct timestamps again.
+			require.Error(t, step.ObserveFailure(first))
+			require.NoError(t, CheckBackupAttempt(f.recorded, f.job, "unsuccessful"))
+		})
+	}
+}
+
+func TestS3PaddedKey(t *testing.T) {
+	f, step := failedUpload(t)
+	key := " " + step.input.Key + " "
+	f.job.Annotations["openbao.org/backup-key"] = key
+	f.job.Spec.Template.Spec.Containers[0].Env[0].Value = key
+	ready, err := step.FailureReady(f.recorded, f.job, []core.Pod{failedBackupPod(f.job)})
+	require.Error(t, err)
+	require.False(t, ready)
 }
 
 func TestS3FailedKey(t *testing.T) {

@@ -343,14 +343,14 @@ var _ = Describe("DR: Storage Providers Backup & Restore", Label("dr", "backup",
 
 	Context("S3 Backup & Restore with RustFS", func() {
 		var (
-			tenantNamespace   string
-			tenantFW          *framework.Framework
-			drCluster         *openbaov1alpha1.OpenBaoCluster
-			credentialsSecret *corev1.Secret
-			backups           journey.Backups
-			scheduledCluster  *openbaov1alpha1.OpenBaoCluster
-			scheduledDeadline time.Time
-			scheduledBackup   backupObservation
+			tenantNamespace      string
+			tenantFW             *framework.Framework
+			drCluster            *openbaov1alpha1.OpenBaoCluster
+			credentialsSecret    *corev1.Secret
+			backups              journey.Backups
+			scheduledCredentials *corev1.Secret
+			scheduledDeadline    time.Time
+			scheduledBackup      backupObservation
 		)
 
 		BeforeAll(func() {
@@ -376,7 +376,7 @@ var _ = Describe("DR: Storage Providers Backup & Restore", Label("dr", "backup",
 					"secretAccessKey": []byte(rustfsSecretKey),
 				},
 			}
-			scheduledCredentials := credentialsSecret.DeepCopy()
+			scheduledCredentials = credentialsSecret.DeepCopy()
 			scheduledCredentials.Name = "rustfs-scheduled-secret"
 			Expect(admin.Create(ctx, scheduledCredentials)).To(Succeed())
 			Expect(admin.Create(ctx, credentialsSecret)).To(Succeed())
@@ -448,9 +448,13 @@ var _ = Describe("DR: Storage Providers Backup & Restore", Label("dr", "backup",
 				},
 			}
 			By("starting the independent scheduled source before the main S3 fixture is ready")
+			var scheduledCluster *openbaov1alpha1.OpenBaoCluster
 			scheduledCluster, scheduledDeadline = newScheduledBackupCluster(drCluster, time.Now())
 			scheduledCluster.Spec.Backup.Target.CredentialsSecretRef.Name = scheduledCredentials.Name
 			Expect(admin.Create(ctx, scheduledCluster)).To(Succeed())
+			Expect(scheduledCluster.Spec.Backup).NotTo(BeNil())
+			Expect(scheduledCluster.Spec.Backup.Target.CredentialsSecretRef).To(Equal(&corev1.LocalObjectReference{Name: scheduledCredentials.Name}))
+			Expect(scheduledCredentials.Name).NotTo(Equal(credentialsSecret.Name))
 			Expect(admin.Create(ctx, newBackupNetworkPolicy(tenantNamespace, scheduledCluster.Name,
 				rustfsName, 9000, "backup", "restore"))).To(Succeed())
 			// Both sources and their policies are owned by tenantFW.Cleanup.
@@ -724,7 +728,6 @@ var _ = Describe("DR: Storage Providers Backup & Restore", Label("dr", "backup",
 			step := beginBackupJourney(drCluster, &backups)
 			original := readBackupSource(ctx, admin, drCluster, step.Source())
 			Expect(original.Spec.Backup.Target.CredentialsSecretRef.Name).To(Equal(credentialsSecret.Name))
-			Expect(scheduledCluster.Spec.Backup.Target.CredentialsSecretRef.Name).NotTo(Equal(credentialsSecret.Name))
 			history, err := watchObject(ctx, admin, original, &openbaov1alpha1.OpenBaoClusterList{})
 			Expect(err).NotTo(HaveOccurred())
 			DeferCleanup(history.stopWatching)
@@ -741,6 +744,9 @@ var _ = Describe("DR: Storage Providers Backup & Restore", Label("dr", "backup",
 				if err := (backupObservation{cluster: original}).checkSource(live); err != nil {
 					return err
 				}
+				if err := checkScheduledIsolation(ctx, admin, scheduledBackup.cluster, scheduledCredentials, credentialsSecret); err != nil {
+					return err
+				}
 				return step.Permit(journey.BreakCredentials, string(live.UID))
 			})).To(Succeed())
 
@@ -753,6 +759,7 @@ var _ = Describe("DR: Storage Providers Backup & Restore", Label("dr", "backup",
 			})
 			Expect(failure.requestReconcile(ctx, admin)).To(Succeed())
 			failed := waitForBackupJobCreated(ctx, admin, failure)
+			Expect(step.SelectFailedJob(failure.cluster, failed)).To(Succeed())
 
 			By("replacing the controller after observing the failed attempt's Job")
 			observe := func(ctx context.Context) (bool, error) { return failure.failedJob(ctx, admin, failed, step, history) }

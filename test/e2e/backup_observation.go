@@ -336,6 +336,19 @@ func checkBackupCredentials(ctx context.Context, c client.Reader, source *api.Op
 	return nil
 }
 
+// The scheduled cluster can advance its deadline while the manual
+// fixture runs. Its identity and separate credential source must remain.
+func checkScheduledIsolation(ctx context.Context, c client.Reader, scheduled *api.OpenBaoCluster, want, manual *corev1.Secret) error {
+	live := &api.OpenBaoCluster{}
+	if err := c.Get(ctx, client.ObjectKeyFromObject(scheduled), live); err != nil {
+		return err
+	}
+	if scheduled.UID == "" || live.UID != scheduled.UID || live.DeletionTimestamp != nil || want.Name == manual.Name || want.UID == manual.UID {
+		return fmt.Errorf("lost isolated scheduled backup source %s", scheduled.Name)
+	}
+	return checkBackupCredentials(ctx, c, live, want)
+}
+
 // Only the manual S3 source uses these credentials. Cleanup can restore
 // the injected value, but must never overwrite someone else's edit.
 func editBackupCredentials(ctx context.Context, c client.Client, from, to *corev1.Secret, authorize func() error) error {
