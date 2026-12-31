@@ -91,17 +91,11 @@ func (r *observedRestore) watchPrepared(ctx context.Context) (*api.OpenBaoCluste
 // that the controller was replaced during snapshot transfer.
 func (r *observedRestore) checkExecution(ctx context.Context) error {
 	request := &api.OpenBaoRestore{}
-	if err := r.c.Get(ctx, r.requests.key, request); err != nil {
-		return err
-	}
-	if err := r.requests.through(ctx, request, r.start.Observe); err != nil {
+	if err := r.requests.readThrough(ctx, r.c, request, r.start.Observe); err != nil {
 		return err
 	}
 	live := &api.OpenBaoCluster{}
-	if err := r.c.Get(ctx, client.ObjectKeyFromObject(r.source), live); err != nil {
-		return err
-	}
-	if err := r.clusters.through(ctx, live, r.observeReservation); err != nil {
+	if err := r.clusters.readThrough(ctx, r.c, live, r.observeReservation); err != nil {
 		return err
 	}
 	if live.Annotations[constants.AnnotationRestoreHold] == "" && (request.Status.Execution == nil || request.Status.Execution.Stage != api.RestoreExecutionStagePrepared) {
@@ -188,31 +182,14 @@ func (r *observedRestore) originalPods(ctx context.Context) (*api.OpenBaoCluster
 	return live, &pods, nil
 }
 
-func (r *observedRestore) readRequest(ctx context.Context) error {
-	current := &api.OpenBaoRestore{}
-	if err := r.c.Get(ctx, r.requests.key, current); err != nil {
-		return err
-	}
-	if err := r.requests.through(ctx, current, r.recovery.ObserveRequest); err != nil {
-		return err
-	}
-	*r.request = *current
-	return nil
-}
-
-func (r *observedRestore) readTarget(ctx context.Context) error {
-	live := &api.OpenBaoCluster{}
-	if err := r.c.Get(ctx, r.clusters.key, live); err != nil {
-		return err
-	}
-	return r.clusters.through(ctx, live, r.recovery.ObserveCluster)
-}
-
 func (r *observedRestore) checkHold(ctx context.Context) error {
-	if err := r.readRequest(ctx); err != nil {
+	current := &api.OpenBaoRestore{}
+	if err := r.requests.readThrough(ctx, r.c, current, r.recovery.ObserveRequest); err != nil {
 		return err
 	}
-	if err := r.readTarget(ctx); err != nil {
+	// The Resume patch uses this exact request version.
+	*r.request = *current
+	if err := r.clusters.readThrough(ctx, r.c, &api.OpenBaoCluster{}, r.recovery.ObserveCluster); err != nil {
 		return err
 	}
 	return r.recovery.CheckReleaseOrder()
@@ -261,23 +238,16 @@ func (r *observedRestore) resume(ctx context.Context) {
 
 func awaitManagedReplacements(ctx context.Context, stream watch.Interface, pods *journey.RestartPods) error {
 	for !pods.Ready() {
-		select {
-		case <-ctx.Done():
-			return fmt.Errorf("waiting for replacement Pods: %w", ctx.Err())
-		case e, ok := <-stream.ResultChan():
-			if !ok {
-				return fmt.Errorf("Pod watch closed before every replacement became Ready")
-			}
-			if e.Type == watch.Bookmark {
-				continue
-			}
-			pod, ok := e.Object.(*core.Pod)
-			if !ok || (e.Type != watch.Modified && e.Type != watch.Deleted && e.Type != watch.Added) {
-				return fmt.Errorf("unexpected Pod watch event %s for %T", e.Type, e.Object)
-			}
-			if err := pods.Observe(pod, e.Type == watch.Deleted); err != nil {
-				return err
-			}
+		e, err := nextWatchEvent(ctx, stream)
+		if err != nil {
+			return fmt.Errorf("waiting for replacement Pods: %w", err)
+		}
+		pod, ok := e.Object.(*core.Pod)
+		if !ok || (e.Type != watch.Modified && e.Type != watch.Deleted && e.Type != watch.Added) {
+			return fmt.Errorf("unexpected Pod watch event %s for %T", e.Type, e.Object)
+		}
+		if err := pods.Observe(pod, e.Type == watch.Deleted); err != nil {
+			return err
 		}
 	}
 	return nil

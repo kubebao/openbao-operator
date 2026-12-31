@@ -298,10 +298,7 @@ func (o backupObservation) failedJob(ctx context.Context, c client.Reader, expec
 		return false, err
 	}
 	live := &api.OpenBaoCluster{}
-	if err := c.Get(ctx, history.key, live); err != nil {
-		return false, err
-	}
-	if err := history.through(ctx, live, step.ObserveFailure); err != nil {
+	if err := history.readThrough(ctx, c, live, step.ObserveFailure); err != nil {
 		return false, err
 	}
 	pods, err := listBackupPods(ctx, c, job)

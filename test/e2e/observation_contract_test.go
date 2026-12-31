@@ -25,6 +25,30 @@ import (
 	"github.com/kubebao/openbao-operator/test/e2e/journey"
 )
 
+// patchClusterOnce sends one edit against the version the caller checked.
+// Only a rejected PATCH may return a conflict for a fresh attempt. On an
+// uncertain reply read back once and let the caller check the intended effect.
+func patchClusterOnce(ctx context.Context, c client.Client, before, edited *api.OpenBaoCluster) (*api.OpenBaoCluster, error) {
+	key := client.ObjectKeyFromObject(before)
+	if before.UID == "" || before.UID != edited.UID || before.ResourceVersion == "" || before.DeletionTimestamp != nil || client.ObjectKeyFromObject(edited) != key {
+		return nil, fmt.Errorf("missing live cluster identity for %s", key)
+	}
+	err := c.Patch(ctx, edited, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}))
+	if apierrors.IsConflict(err) {
+		return nil, err
+	}
+	if err != nil {
+		edited = &api.OpenBaoCluster{}
+		if readErr := c.Get(ctx, key, edited); readErr != nil {
+			return nil, fmt.Errorf("cannot determine delivery to %s after %v: %v", key, err, readErr)
+		}
+	}
+	if edited.UID != before.UID || edited.DeletionTimestamp != nil {
+		return nil, fmt.Errorf("lost cluster %s UID %s after edit", key, before.UID)
+	}
+	return edited, nil
+}
+
 func TestE2EFixtureClusterEdit(t *testing.T) {
 	before := &api.OpenBaoCluster{ObjectMeta: metav1.ObjectMeta{Name: "source", Namespace: "tenant", UID: "original", ResourceVersion: "18", Generation: 2}}
 	before.Spec.Replicas = 1
@@ -80,6 +104,28 @@ func TestE2EFixtureClusterEdit(t *testing.T) {
 	}
 }
 
+// Each watch enforces its own event types and identities. None can recover
+// missing history by listing the current objects again.
+func nextWatchEvent(ctx context.Context, stream watch.Interface) (watch.Event, error) {
+	for {
+		select {
+		case <-ctx.Done():
+			return watch.Event{}, ctx.Err()
+		case event, ok := <-stream.ResultChan():
+			if !ok {
+				return watch.Event{}, errors.New("watch closed")
+			}
+			switch event.Type {
+			case watch.Bookmark:
+				continue
+			case watch.Error:
+				return watch.Event{}, apierrors.FromObject(event.Object)
+			}
+			return event, nil
+		}
+	}
+}
+
 // objectHistory watches one existing object. A caller advances it to a
 // fresh read of that same object. Resource versions are opaque and are
 // never compared across resources.
@@ -107,6 +153,18 @@ func watchObject[T client.Object](ctx context.Context, c client.WithWatch, initi
 
 func (h *objectHistory[T]) stopWatching() { h.stream.Stop() }
 
+// readThrough gets the object and drains its watch to that exact version.
+// A failed GET leaves the cursor intact. A failed watch stays failed.
+func (h *objectHistory[T]) readThrough(ctx context.Context, c client.Reader, current T, observe func(T) error) error {
+	if h.err != nil {
+		return h.err
+	}
+	if err := c.Get(ctx, h.key, current); err != nil {
+		return err
+	}
+	return h.through(ctx, current, observe)
+}
+
 // through visits each update once through the supplied uncached read.
 // A gap or a violation cannot be repaired by a later successful read.
 func (h *objectHistory[T]) through(ctx context.Context, current T, observe func(T) error) error {
@@ -133,32 +191,21 @@ func (h *objectHistory[T]) until(ctx context.Context, done func() bool, observe 
 
 func (h *objectHistory[T]) advance(wait context.Context, done func() bool, observe func(T) error) error {
 	for !done() {
-		select {
-		case <-wait.Done():
-			return fmt.Errorf("incomplete watch of %s after %s: %w", h.key, h.version, wait.Err())
-		case event, ok := <-h.stream.ResultChan():
-			if !ok {
-				return fmt.Errorf("watch of %s closed after %s", h.key, h.version)
-			}
-			if event.Type == watch.Bookmark {
-				continue
-			}
-			if event.Type == watch.Error {
-				return fmt.Errorf("watch of %s: %w", h.key, apierrors.FromObject(event.Object))
-			}
-			obj, ok := event.Object.(T)
-			if !ok || event.Type != watch.Modified || !h.live(obj) {
-				return fmt.Errorf("unexpected %s of %T while watching %s", event.Type, event.Object, h.key)
-			}
-			if err := observe(obj); err != nil {
-				return fmt.Errorf("%s at %s: %w", h.key, obj.GetResourceVersion(), err)
-			}
-			h.version = obj.GetResourceVersion()
+		event, err := nextWatchEvent(wait, h.stream)
+		if err != nil {
+			return fmt.Errorf("watch of %s after %s: %w", h.key, h.version, err)
 		}
+		obj, ok := event.Object.(T)
+		if !ok || event.Type != watch.Modified || !h.live(obj) {
+			return fmt.Errorf("unexpected %s of %T while watching %s", event.Type, event.Object, h.key)
+		}
+		if err := observe(obj); err != nil {
+			return fmt.Errorf("%s at %s: %w", h.key, obj.GetResourceVersion(), err)
+		}
+		h.version = obj.GetResourceVersion()
 	}
 	return nil
 }
-
 func TestE2EFixtureSnapshotWithdrawal(t *testing.T) {
 	for _, changed := range []bool{false, true} {
 		start := &apps.StatefulSet{ObjectMeta: metav1.ObjectMeta{Name: "voters", Namespace: "tenant", UID: "pool", ResourceVersion: "before", Generation: 8}}
@@ -190,8 +237,11 @@ func TestE2EFixtureSnapshotWithdrawal(t *testing.T) {
 	}
 }
 
+const watchExpired = "expired"
+
 func TestE2EFixtureObjectHistory(t *testing.T) {
-	for _, name := range []string{"through read only", "temporary violation", "closed", "expired", "replaced", "deleted", "wrong kind", "wrong key", "canceled"} {
+	const failedRead = "read failed"
+	for _, name := range []string{"through read only", failedRead, "temporary violation", "closed", watchExpired, "replaced", "deleted", "wrong kind", "wrong key", "canceled"} {
 		t.Run(name, func(t *testing.T) {
 			start := &core.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "config", Namespace: "tenant", UID: "original", ResourceVersion: "before"}}
 			middle := start.DeepCopy()
@@ -199,7 +249,17 @@ func TestE2EFixtureObjectHistory(t *testing.T) {
 			end := start.DeepCopy()
 			end.ResourceVersion = "after"
 			stream := watch.NewRaceFreeFake()
+			reads := 0
 			c := fake.NewClientBuilder().WithInterceptorFuncs(interceptor.Funcs{
+				Get: func(_ context.Context, _ client.WithWatch, key client.ObjectKey, obj client.Object, _ ...client.GetOption) error {
+					require.Equal(t, client.ObjectKey{Namespace: "tenant", Name: "config"}, key)
+					reads++
+					if name == failedRead && reads == 1 {
+						return errors.New("unavailable")
+					}
+					end.DeepCopyInto(obj.(*core.ConfigMap))
+					return nil
+				},
 				Watch: func(_ context.Context, _ client.WithWatch, list client.ObjectList, opts ...client.ListOption) (watch.Interface, error) {
 					options := (&client.ListOptions{}).ApplyOptions(opts)
 					require.IsType(t, &core.ConfigMapList{}, list)
@@ -217,7 +277,7 @@ func TestE2EFixtureObjectHistory(t *testing.T) {
 			switch name {
 			case "closed":
 				stream.Stop()
-			case "expired":
+			case watchExpired:
 				stream.Error(&metav1.Status{Code: 410, Reason: metav1.StatusReasonExpired})
 			case "deleted":
 				stream.Delete(middle)
@@ -232,6 +292,7 @@ func TestE2EFixtureObjectHistory(t *testing.T) {
 				if name == "wrong key" {
 					middle.Namespace = "other-tenant"
 				}
+				stream.Action(watch.Bookmark, end)
 				stream.Modify(middle)
 				stream.Modify(end)
 				stream.Delete(end)
@@ -249,8 +310,14 @@ func TestE2EFixtureObjectHistory(t *testing.T) {
 				require.NoError(t, h.until(ctx, func() bool { return len(seen) != 0 }, observe))
 				require.Equal(t, []string{"middle"}, seen, "stop at the first qualifying event even with a later event queued")
 			}
-			err = h.through(ctx, end, observe)
-			if name == "through read only" {
+			live := &core.ConfigMap{}
+			if name == failedRead {
+				require.ErrorContains(t, h.readThrough(ctx, c, live, observe), "unavailable")
+				require.Empty(t, seen)
+			}
+			err = h.readThrough(ctx, c, live, observe)
+			if name == "through read only" || name == failedRead {
+				require.Equal(t, end, live)
 				require.NoError(t, err)
 				require.NoError(t, h.through(ctx, end, observe))
 				require.Equal(t, []string{"middle", "after"}, seen)
@@ -258,6 +325,11 @@ func TestE2EFixtureObjectHistory(t *testing.T) {
 			}
 			require.Error(t, err)
 			require.ErrorIs(t, h.through(ctx, start, observe), err)
+			require.ErrorIs(t, h.readThrough(ctx, c, live, observe), err)
+			require.Equal(t, 1, reads)
+			if name == watchExpired {
+				require.True(t, apierrors.IsResourceExpired(err))
+			}
 		})
 	}
 }
@@ -280,41 +352,31 @@ func watchNewJob(ctx context.Context, c client.WithWatch, key client.ObjectKey) 
 func awaitSnapshotState(ctx context.Context, stream watch.Interface, key client.ObjectKey, owner *api.OpenBaoCluster, want journey.SnapshotState) (*batch.Job, error) {
 	var uid types.UID
 	for {
-		select {
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		case event, ok := <-stream.ResultChan():
-			if !ok {
-				return nil, fmt.Errorf("inconclusive Job watch for %s", key)
-			}
-			if event.Type == watch.Bookmark {
-				continue
-			}
-			if event.Type == watch.Error {
-				return nil, apierrors.FromObject(event.Object)
-			}
-			j, ok := event.Object.(*batch.Job)
-			if !ok || j.UID == "" || j.DeletionTimestamp != nil || client.ObjectKeyFromObject(j) != key {
-				return nil, fmt.Errorf("unexpected Job event for %s", key)
-			}
-			if uid == "" && event.Type == watch.Added {
-				uid = j.UID
-			} else if uid != j.UID || event.Type != watch.Modified {
-				return nil, fmt.Errorf("lost Job creation or identity for %s", key)
-			}
-			if err := journey.CheckJobOwner(j, owner); err != nil {
-				return nil, err
-			}
-			got, err := journey.SnapshotJobState(j.Status)
-			if err != nil {
-				return nil, err
-			}
-			if got == want {
-				return j, nil
-			}
-			if got == journey.SnapshotFailed || got == journey.SnapshotSucceeded {
-				return nil, fmt.Errorf("Job %s reached %s before observing %s", key, got, want)
-			}
+		event, err := nextWatchEvent(ctx, stream)
+		if err != nil {
+			return nil, fmt.Errorf("watch snapshot Job %s: %w", key, err)
+		}
+		j, ok := event.Object.(*batch.Job)
+		if !ok || j.UID == "" || j.DeletionTimestamp != nil || client.ObjectKeyFromObject(j) != key {
+			return nil, fmt.Errorf("unexpected Job event for %s", key)
+		}
+		if uid == "" && event.Type == watch.Added {
+			uid = j.UID
+		} else if uid != j.UID || event.Type != watch.Modified {
+			return nil, fmt.Errorf("lost Job creation or identity for %s", key)
+		}
+		if err := journey.CheckJobOwner(j, owner); err != nil {
+			return nil, err
+		}
+		got, err := journey.SnapshotJobState(j.Status)
+		if err != nil {
+			return nil, err
+		}
+		if got == want {
+			return j, nil
+		}
+		if got == journey.SnapshotFailed || got == journey.SnapshotSucceeded {
+			return nil, fmt.Errorf("Job %s reached %s before observing %s", key, got, want)
 		}
 	}
 }
@@ -325,7 +387,7 @@ func TestE2EFixtureSnapshotWatch(t *testing.T) {
 	start := &batch.Job{ObjectMeta: metav1.ObjectMeta{Namespace: key.Namespace, Name: key.Name, UID: "new",
 		OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(owner, api.GroupVersion.WithKind("OpenBaoCluster"))},
 		Annotations:     map[string]string{"openbao.org/owner-uid": string(owner.UID)}}}
-	for _, name := range []string{"complete", "existing", "missing version", "missed create", "UID swap", "foreign owner", "premature terminal", "closed"} {
+	for _, name := range []string{"complete", "existing", "missing version", "missed create", "UID swap", "foreign owner", "premature terminal", "closed", watchExpired} {
 		t.Run(name, func(t *testing.T) {
 			events := watch.NewRaceFreeFake()
 			c := fake.NewClientBuilder().WithInterceptorFuncs(interceptor.Funcs{
@@ -355,6 +417,10 @@ func TestE2EFixtureSnapshotWatch(t *testing.T) {
 				return
 			}
 			require.NoError(t, err)
+			if name == watchExpired {
+				events.Error(&metav1.Status{Code: 410, Reason: metav1.StatusReasonExpired})
+			}
+			events.Action(watch.Bookmark, start)
 			if name != "missed create" {
 				events.Add(start)
 			}

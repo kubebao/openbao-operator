@@ -174,9 +174,7 @@ func (r *snapshotRecovery) expectUnchangedServing(afterSuccess bool) {
 
 func (r *snapshotRecovery) expectUnchangedConfig() {
 	GinkgoHelper()
-	mounted := &corev1.ConfigMap{}
-	Expect(r.admin.Get(r.ctx, client.ObjectKeyFromObject(r.config), mounted)).To(Succeed())
-	Expect(r.configs.through(r.ctx, mounted, func(c *corev1.ConfigMap) error {
+	Expect(r.configs.readThrough(r.ctx, r.admin, &corev1.ConfigMap{}, func(c *corev1.ConfigMap) error {
 		if !maps.Equal(c.Data, r.config.Data) {
 			return fmt.Errorf("serving configuration changed during snapshot preparation")
 		}
