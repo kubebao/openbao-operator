@@ -460,6 +460,10 @@ func TestE2EFixturePolicyBeforeTrigger(t *testing.T) {
 	expected := (backupObservation{cluster: source}).afterPolicy(policy)
 	for name, change := range map[string]func(*api.OpenBaoCluster){
 		"accepted policy":     nil,
+		"replaced source":     func(c *api.OpenBaoCluster) { c.UID += "-replaced" },
+		"deleting source":     func(c *api.OpenBaoCluster) { c.DeletionTimestamp = ptr.To(metav1.Now()) },
+		"changed schedule":    func(c *api.OpenBaoCluster) { c.Spec.Backup.Schedule = "0 5 * * *" },
+		"lost history":        func(c *api.OpenBaoCluster) { c.Status.Backup = nil },
 		"restored after edit": func(c *api.OpenBaoCluster) { c.Generation += 2 },
 		"wrong frozen count":  func(c *api.OpenBaoCluster) { c.Spec.Backup.Retention.MaxCount = 7 },
 		"intervening attempt": func(c *api.OpenBaoCluster) { c.Status.Backup.ConsecutiveFailures++ },
@@ -468,6 +472,7 @@ func TestE2EFixturePolicyBeforeTrigger(t *testing.T) {
 			live := source.DeepCopy()
 			live.Generation = 5
 			live.Spec.Backup = policy.DeepCopy()
+			live.Status.Backup.NextScheduledBackup = ptr.To(metav1.NewTime(time.Unix(7200, 0)))
 			if change != nil {
 				change(live)
 			}

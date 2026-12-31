@@ -210,15 +210,14 @@ func setBackupDeadline(ctx context.Context, c client.Client, run *journey.Execut
 	policy := observation.cluster.Spec.Backup.DeepCopy()
 	policy.Schedule = fmt.Sprintf("%d %d * * *", deadline.Minute(), deadline.Hour())
 	Expect(observation.editPolicy(ctx, c, policy, run, action)).To(Succeed())
+	expected := observation.afterPolicy(policy)
 	var updated *openbaov1alpha1.OpenBaoCluster
 	Eventually(func(g Gomega) {
 		updated = &openbaov1alpha1.OpenBaoCluster{}
 		g.Expect(c.Get(ctx, client.ObjectKeyFromObject(observation.cluster), updated)).To(Succeed())
-		Expect(updated.UID).To(Equal(observation.cluster.UID))
-		Expect(updated.Generation).To(Equal(observation.cluster.Generation + 1))
-		Expect(updated.Spec.Backup.Schedule).To(Equal(policy.Schedule))
-		Expect(backupHistory(updated)).To(Equal(backupHistory(observation.cluster)))
-		Expect(idleBackupSource(updated)).To(Succeed())
+		// Only the deadline can converge. A later read cannot undo a different attempt.
+		Expect(expected.checkSource(updated)).To(Succeed())
+		Expect(updated.Status.Backup).NotTo(BeNil())
 		Expect(time.Now().UTC().Before(deadline)).To(BeTrue())
 		g.Expect(updated.Status.Backup.NextScheduledBackup).NotTo(BeNil())
 		g.Expect(updated.Status.Backup.NextScheduledBackup.Time.Equal(deadline)).To(BeTrue())
