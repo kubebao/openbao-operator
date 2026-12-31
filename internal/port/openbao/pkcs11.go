@@ -1,6 +1,11 @@
 package openbao
 
-import openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
+import (
+	"strings"
+
+	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
+	"github.com/kubebao/openbao-operator/internal/platform/constants"
+)
 
 const (
 	EnvBaoSealType           = "BAO_SEAL_TYPE"
@@ -58,21 +63,20 @@ func PKCS11RuntimeMappings(runtime *openbaov1alpha1.PKCS11RuntimeConfig) []PKCS1
 	return mappings
 }
 
-// IsPKCS11SealOwnedEnvVar reports whether name is managed by the operator from
-// spec.unseal.pkcs11 and must not be supplied through runtime env mappings.
-func IsPKCS11SealOwnedEnvVar(name string) bool {
+// IsPKCS11ReservedEnvVar reports whether name configures OpenBao, the operator's
+// container, or the programs and libraries that a process loads. Runtime
+// mappings are for the HSM vendor's own variables.
+func IsPKCS11ReservedEnvVar(name string) bool {
+	for _, prefix := range []string{"BAO_", "VAULT_", "LD_"} {
+		if strings.HasPrefix(name, prefix) {
+			return true
+		}
+	}
 	switch name {
-	case EnvBaoSealType,
-		EnvBaoHSMLib,
-		EnvBaoHSMSlot,
-		EnvBaoHSMTokenLabel,
-		EnvBaoHSMPIN,
-		EnvBaoHSMKeyLabel,
-		EnvBaoHSMDefaultKeyLabel,
-		EnvBaoHSMKeyID,
-		EnvBaoHSMMechanism,
-		EnvBaoHSMRSAOAEPHash,
-		EnvLDLibraryPath:
+	case constants.EnvHostname, constants.EnvPodIP, "UMASK",
+		"PATH", "SHELL", "ENV", "BASH_ENV",
+		"GLIBC_TUNABLES", "GCONV_PATH", "GODEBUG",
+		"OPENSSL_CONF", "OPENSSL_MODULES", "OPENSSL_ENGINES":
 		return true
 	default:
 		return false

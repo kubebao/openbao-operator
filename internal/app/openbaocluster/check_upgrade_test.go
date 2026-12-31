@@ -113,6 +113,10 @@ func TestUpgradeCheckReportsRefusedSettings(t *testing.T) {
 		"options.log_raw": func(s *api.OpenBaoClusterSpec) {
 			s.Audit = []api.AuditDevice{{Type: "file", Path: "audit", Options: &apiextensionsv1.JSON{Raw: []byte(`{"file_path":"stdout","log_raw":true}`)}}}
 		},
+		"spec.unseal.pkcs11.runtime.env[PATH]": func(s *api.OpenBaoClusterSpec) {
+			s.Unseal = &api.UnsealConfig{Type: "pkcs11", PKCS11: &api.PKCS11SealConfig{Lib: "/usr/lib/vendor.so",
+				Runtime: &api.PKCS11RuntimeConfig{Env: []api.PKCS11RuntimeEnvVar{{Name: "PATH", SecretKey: "path"}}}}}
+		},
 	} {
 		c := &api.OpenBaoCluster{ObjectMeta: metav1.ObjectMeta{Name: "one", Namespace: "team", UID: "first"}}
 		k := fake.NewClientBuilder().WithScheme(scheme).WithObjects(c).Build()

@@ -10,6 +10,7 @@ import (
 	api "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
+	"github.com/kubebao/openbao-operator/internal/service/bootstrap"
 	"github.com/kubebao/openbao-operator/internal/service/configuration"
 	"github.com/kubebao/openbao-operator/internal/service/workload"
 )
@@ -38,7 +39,11 @@ func CheckUpgrade(ctx context.Context, reader client.Reader, namespace string) (
 // checkRefusedSettings reports settings that the previous operator accepted.
 // The new controller would hold the cluster until they change.
 func checkRefusedSettings(c *api.OpenBaoCluster) error {
-	return errors.Join(portworkload.CheckReplicaLimits(c), configuration.ValidateAuditDevices(c))
+	var pkcs11 error
+	if c.Spec.Unseal != nil {
+		pkcs11 = bootstrap.ValidatePKCS11Runtime(c.Spec.Unseal.PKCS11)
+	}
+	return errors.Join(portworkload.CheckReplicaLimits(c), configuration.ValidateAuditDevices(c), pkcs11)
 }
 
 func checkUpgradeCluster(ctx context.Context, reader client.Reader, c *api.OpenBaoCluster) error {

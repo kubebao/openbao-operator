@@ -41,7 +41,7 @@ def fields:
     statefulsets: (owner + {namespace: "string", name: "string", current: "boolean", deleting: "boolean",
       replicas: "count", ready: "count", updated: "count", total: "count", sameRevision: "boolean",
       strategy: known(["RollingUpdate", "OnDelete"]), partition: "count", auditMountOutside: "boolean",
-      auditMounted: "boolean", auditPathOverride: "boolean"}),
+      auditPathOverride: "boolean"}),
     claims: (owner + {namespace: "string", name: "string", phase: known(["Pending", "Bound", "Lost"]),
       deleting: "boolean", resizing: "boolean"}),
     jobs: {namespace: "string", name: "string", finished: "boolean"}
@@ -301,15 +301,10 @@ def storage($i):
       else empty end),
   ([$i.clusters[] | select(.auditMount == "outside")] + [$i.statefulsets[] | select(.auditMountOutside)] | map(id)
     | unique[] | blocker(.; "The audit mount is outside /openbao/audit. Migrate it before the upgrade.")),
-  # The cluster can be ahead of its StatefulSets, which keep an audit mount that the cluster no longer requests.
-  ($i.clusters[] | . as $c
-    | [pool($i; $c; false, true)[].auditMounted] as $mounted
-    | if .mapsPath == false or (.mapsPath and .auditMount == "none" and all($mounted[]; . == false)) then empty
-      elif .mapsPath and (.auditMount == "valid" or .auditMount == "outside" or any($mounted[]; . == true))
-      then blocker(id; "The PKCS#11 runtime settings map PATH, and OpenBao mounts audit storage. "
-        + "Remove the mapping before the upgrade.")
-      else unknown(id; "The inventory does not show whether PATH from the PKCS#11 runtime settings reaches an audit mount.")
-      end),
+  ($i.clusters[]
+    | if .mapsPath == false then empty
+      elif .mapsPath == true then blocker(id; "The PKCS#11 runtime settings map PATH. Remove the mapping before the upgrade.")
+      else unknown(id; "The inventory does not show whether the PKCS#11 runtime settings map PATH.") end),
   ($i.statefulsets[] | select(.auditPathOverride)
     | blocker(id; "A container with the audit mount sets PATH. Remove it before the upgrade."));
 

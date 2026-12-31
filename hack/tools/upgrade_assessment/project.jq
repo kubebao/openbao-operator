@@ -257,7 +257,6 @@ def statefulset($clusters):
     partition: (.spec.updateStrategy.rollingUpdate.partition // 0 | count),
     auditMountOutside: any(audit_containers | .volumeMounts[] | select(.name == "audit-file-storage") | .mountPath;
       (audit_mount and . == clean) | not),
-    auditMounted: any(audit_containers; .name == "openbao"),
     auditPathOverride: any(audit_containers | .env[]?; .name == "PATH")
   };
 

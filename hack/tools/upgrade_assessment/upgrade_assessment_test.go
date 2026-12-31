@@ -1790,11 +1790,10 @@ func TestAuditStorage(t *testing.T) {
 	}
 }
 
-// The operator takes the environment from the cluster but keeps the mounts of the StatefulSet.
 func TestRequestedPath(t *testing.T) {
 	t.Parallel()
-	const requested = "[blocker] storage: team/bao: The PKCS#11 runtime settings map PATH, " +
-		"and OpenBao mounts audit storage. Remove the mapping before the upgrade."
+	const requested = "[blocker] storage: team/bao: The PKCS#11 runtime settings map PATH. " +
+		"Remove the mapping before the upgrade."
 	const live = "[blocker] storage: team/bao: A container with the audit mount sets PATH. Remove it before the upgrade."
 	runtime := func(field string, names ...string) func(installation) {
 		return func(i installation) {
@@ -1805,50 +1804,15 @@ func TestRequestedPath(t *testing.T) {
 			unseal := i.at(clusters, "spec", "unseal")
 			unseal["type"], unseal["credentialsSecretRef"] = "pkcs11", object{"name": canary}
 			within(unseal, "pkcs11", "runtime")[field] = mappings
-			i.at(clusters, "spec")["auditFileStorage"] = object{"mode": "ManagedPVC"}
 		}
 	}
 	unseal := func(field string, value any) func(installation) {
 		return func(i installation) { i.at(clusters, "spec", "unseal")[field] = value }
 	}
-	noStorage := func(i installation) { delete(i.at(clusters, "spec"), "auditFileStorage") }
 	mounted := func(container string, env ...any) func(installation) {
 		return func(i installation) {
 			i.at(sets, "spec", "template", "spec")["containers"] = list{object{"name": container, "env": env,
 				"volumeMounts": list{object{"name": "audit-file-storage", "mountPath": "/openbao/audit"}}}}
-		}
-	}
-	// readers adds a read-replica StatefulSet. Only this one mounts audit storage.
-	readers := func(i installation) {
-		data, err := json.Marshal(i[sets][0])
-		require.NoError(t, err)
-		voters := object{}
-		require.NoError(t, json.Unmarshal(data, &voters))
-		mounted("openbao")(i)
-		i.at(sets, "metadata")["name"] = readPool
-		i[sets] = append(i[sets], voters)
-		within(i.at(clusters, "spec"), "readReplicas")["replicas"] = 3
-	}
-	// unrelated adds a StatefulSet with an audit mount that this cluster does not own.
-	unrelated := func(field string, value any) func(installation) {
-		return func(i installation) {
-			owned := i[sets][0]
-			data, err := json.Marshal(owned)
-			require.NoError(t, err)
-			other := object{}
-			require.NoError(t, json.Unmarshal(data, &other))
-			i[sets][0] = other
-			mounted("openbao")(i)
-			within(other, "metadata")["name"] = "other"
-			switch field {
-			case "namespace":
-				within(other, "metadata")[field] = value
-			case "cluster":
-				within(other, "metadata", "labels")["openbao.org/cluster"] = value
-			default:
-				within(other, "metadata")["ownerReferences"] = value
-			}
-			i[sets] = append(i[sets], owned)
 		}
 	}
 	all := func(changes ...func(installation)) []func(installation) { return changes }
@@ -1860,26 +1824,17 @@ func TestRequestedPath(t *testing.T) {
 		changes []func(installation)
 		want    []string
 	}{
-		"env":                      {all(env), []string{requested}},
-		"fileEnv":                  {all(fileEnv), []string{requested}},
-		"paused":                   {all(env, pause), []string{requested}},
-		"other names":              {all(otherNames, runtime("fileEnv", "PATHS")), nil},
-		"static seal":              {all(env, unseal("type", "static")), nil},
-		"default seal":             {all(env, unseal("type", nil)), nil},
-		"other seal":               {all(fileEnv, unseal("type", "kmip")), nil},
-		"no credentials":           {all(env, unseal("credentialsSecretRef", nil)), nil},
-		"no audit storage":         {all(env, noStorage), nil},
-		"env, retained mount":      {all(env, noStorage, mounted("openbao")), []string{requested}},
-		"fileEnv, retained mount":  {all(fileEnv, noStorage, mounted("openbao")), []string{requested}},
-		"retained reader mount":    {all(env, noStorage, readers), []string{requested}},
-		"sidecar mount":            {all(env, noStorage, mounted("sidecar")), nil},
-		"mount in other namespace": {all(env, noStorage, unrelated("namespace", "other")), nil},
-		"mount of other cluster":   {all(env, noStorage, unrelated("cluster", "other")), nil},
-		"mount without owner":      {all(env, noStorage, unrelated("owner", nil)), nil},
-		"retained mount, no PATH":  {all(otherNames, noStorage, mounted("openbao")), nil},
-		"requested and live":       {all(env, livePath), []string{requested, live}},
-		"live":                     {all(otherNames, livePath), []string{live}},
-		"live PATH in a sidecar":   {all(otherNames, mounted("sidecar", object{"name": "PATH"})), []string{live}},
+		"env":                    {all(env), []string{requested}},
+		"fileEnv":                {all(fileEnv), []string{requested}},
+		"paused":                 {all(env, pause), []string{requested}},
+		"other names":            {all(otherNames, runtime("fileEnv", "PATHS")), nil},
+		"static seal":            {all(env, unseal("type", "static")), nil},
+		"default seal":           {all(env, unseal("type", nil)), nil},
+		"other seal":             {all(fileEnv, unseal("type", "kmip")), nil},
+		"no credentials":         {all(env, unseal("credentialsSecretRef", nil)), nil},
+		"requested and live":     {all(env, livePath), []string{requested, live}},
+		"live":                   {all(otherNames, livePath), []string{live}},
+		"live PATH in a sidecar": {all(otherNames, mounted("sidecar", object{"name": "PATH"})), []string{live}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -1905,46 +1860,22 @@ func TestRequestedPath(t *testing.T) {
 	}
 
 	// Use only values that the collector can write. Another value or no value is not evidence.
-	const unknown = "[unknown] storage: team/bao: The inventory does not show whether PATH from " +
-		"the PKCS#11 runtime settings reaches an audit mount."
-	invalid := map[string]any{"missing": missing, "null": nil, "text": "yes", "true text": "true", "number": 1,
-		"list": list{true}, "object": object{}}
-	other := func(value any) map[string]any {
-		values := maps.Clone(invalid)
-		values["boolean"] = value
-		return values
-	}
-	kept := all(env, noStorage, mounted("openbao"))
-	for name, test := range map[string]struct {
-		read, field string
-		values      map[string]any
-		changes     []func(installation)
-		want        string
-	}{
-		"mapping":                   {"clusters", "mapsPath", invalid, all(env), unknown},
-		"mapping, retained mount":   {"clusters", "mapsPath", invalid, kept, unknown},
-		"request":                   {"clusters", "auditMount", other(true), all(env), unknown},
-		"no request":                {"clusters", "auditMount", other(false), all(env, noStorage), unknown},
-		"request, retained mount":   {"clusters", "auditMount", other(true), kept, requested},
-		"retained mount":            {"statefulsets", "auditMounted", invalid, kept, unknown},
-		"retained mount, requested": {"statefulsets", "auditMounted", invalid, all(env, mounted("openbao")), requested},
-	} {
-		for kind, value := range test.values {
-			t.Run(name+" "+kind, func(t *testing.T) {
-				t.Parallel()
-				i := healthy()
-				for _, change := range test.changes {
-					change(i)
-				}
-				f := collect(t, i, nil)
-				f.item(test.read, "", change(test.field, value))
-				report := f.assess()
-				require.Contains(t, report, test.want)
-				require.NotContains(t, report, map[string]string{unknown: requested, requested: unknown}[test.want])
-				require.Contains(t, report,
-					"[unknown] storage: "+test.read+" (all namespaces): The read did not succeed: incomplete.")
-			})
-		}
+	const unknown = "[unknown] storage: team/bao: The inventory does not show whether " +
+		"the PKCS#11 runtime settings map PATH."
+	for kind, value := range map[string]any{"missing": missing, "null": nil, "text": "yes", "true text": "true",
+		"number": 1, "list": list{true}, "object": object{}} {
+		t.Run("mapping "+kind, func(t *testing.T) {
+			t.Parallel()
+			i := healthy()
+			env(i)
+			f := collect(t, i, nil)
+			f.item("clusters", "", change("mapsPath", value))
+			report := f.assess()
+			require.Contains(t, report, unknown)
+			require.NotContains(t, report, requested)
+			require.Contains(t, report,
+				"[unknown] storage: clusters (all namespaces): The read did not succeed: incomplete.")
+		})
 	}
 }
 

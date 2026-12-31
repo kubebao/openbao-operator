@@ -8,6 +8,7 @@ verifiedBy:
   - config/policy/openbao-validate-openbaocluster.yaml
   - internal/service/bootstrap/config.go
   - internal/service/bootstrap/unseal_validation_cloud.go
+  - internal/service/bootstrap/unseal_validation_hsm.go
   - internal/service/bootstrap/unseal_validation_secret_refs.go
   - internal/service/bootstrap/unseal_validation_transit.go
   - internal/service/workload/seal_wiring.go
@@ -331,6 +332,15 @@ spec:
 
 The Secret must contain `BAO_HSM_PIN`, `cryptoserver`, and `cs_pkcs11_R3.cfg`. Only `fileEnv` keys are mounted as files.
 The wrapper fails early when the library is missing or points to a directory.
+
+`lib` and each directory in `runtime.libraryPath` must be absolute paths in the image. The operator rejects paths that
+contain `$` or are in a mounted volume, such as `/etc/bao`, `/bao`, `/openbao/audit`, `/openbao/plugins`, and `/tmp`.
+
+`runtime.env` and `runtime.fileEnv` are for the variables of the HSM vendor. The operator rejects these names:
+
+- `BAO_*`, `VAULT_*`, `HOSTNAME`, `POD_IP`, and `UMASK`, which configure OpenBao and its container;
+- `PATH`, `SHELL`, `ENV`, `BASH_ENV`, `LD_*`, `GLIBC_TUNABLES`, `GCONV_PATH`, `GODEBUG`, `OPENSSL_CONF`,
+  `OPENSSL_MODULES`, and `OPENSSL_ENGINES`, which affect the programs and libraries that a process loads.
 
 ## Protect the static key
 

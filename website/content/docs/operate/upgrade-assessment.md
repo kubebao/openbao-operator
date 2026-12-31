@@ -20,6 +20,7 @@ verifiedBy:
   - internal/app/openbaocluster/check_upgrade.go
   - internal/port/workload/topology.go
   - internal/adapter/config/audit_options.go
+  - internal/service/bootstrap/unseal_validation_hsm.go
 ---
 
 Use this page before you [upgrade the operator](../upgrade-operator/) from 0.7 to 0.8. Run the assessment script, or do
@@ -283,10 +284,8 @@ kubectl get statefulsets --all-namespaces -l app.kubernetes.io/managed-by=openba
   path follows the same rule and has no trailing slash. No listed container sets `PATH`. If no container mounts
   audit storage, the command prints only the header.
 - **PKCS#11 variables:** `mapsPath` is `true` if the `pkcs11` seal has a `credentialsSecretRef` and sets `PATH` in
-  `runtime.env` or `runtime.fileEnv`. This is a blocker if `auditStorage` is `true`, or if the last command lists the
-  `openbao` container of a StatefulSet that this cluster owns. A StatefulSet keeps its audit mount after you remove
-  `spec.auditFileStorage`. Check the cluster even if no container sets `PATH` yet, because a change can wait for
-  reconciliation, for example during a pause. Remove the mapping before the upgrade.
+  `runtime.env` or `runtime.fileEnv`. This is a blocker. [Remove the mapping](#change-settings-that-08-rejects) before
+  the upgrade, even if no container sets `PATH` yet. A change can wait for reconciliation, for example during a pause.
 - **Secrets:** The script never reads them. Check the owners of the
   [generated Secrets](../../security/secrets/#know-the-generated-secrets) and keep the original seal key available. Even
   if `kubectl get secret` prints only metadata, it downloads the contents. Use an identity that is allowed to read them.
@@ -295,15 +294,17 @@ kubectl get statefulsets --all-namespaces -l app.kubernetes.io/managed-by=openba
 ## Change settings that 0.8 rejects
 
 Release 0.8 rejects settings that 0.7 accepted. The [live check](../upgrade-operator/#check-the-live-installation) names
-each affected cluster and setting. The assessment script does not check them. Change them with the 0.7 operator, before
-the upgrade. If you skip this, OpenBao keeps running after the upgrade, but the operator reports `Degraded=True` and
-stops applying changes to the cluster.
+each affected cluster and setting. The assessment script checks only the PKCS#11 `PATH` variable. Change these settings
+with the 0.7 operator, before the upgrade. If you skip this, OpenBao keeps running after the upgrade, but the operator
+reports `Degraded=True` and stops applying changes to the cluster.
 
 | Rejected setting | Change |
 | --- | --- |
 | More than 15 voters in `spec.replicas`, or more than 100 in `spec.readReplicas.replicas` | [Scale down](../maintenance/#scale-with-the-parent-resource) to the limit |
 | `log_raw` in `spec.audit[].options` | [Declare the audit device](../../configure/server/#configure-audit-devices) without it under a new `path`, and remove the old entry |
 | An `env:` or `file:` reference in the `uri` or `headers` of an HTTP audit device | Use literal values under a new `path`, and remove the old entry |
+| A [reserved variable](../../configure/unseal/#configure-pkcs11) in `runtime.env` or `runtime.fileEnv` of a PKCS#11 seal | Remove it. Put programs, libraries and their settings in the OpenBao image |
+| `lib` or a `runtime.libraryPath` directory of a PKCS#11 seal that is relative, contains `$`, or is in a mounted volume | Put the library in the OpenBao image and use its absolute path |
 
 ## Compare a manifest installation
 
