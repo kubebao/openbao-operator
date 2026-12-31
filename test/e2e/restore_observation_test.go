@@ -206,6 +206,11 @@ func (r *observedRestore) resume(ctx context.Context) {
 	_, pods, err := r.originalPods(ctx)
 	Expect(err).NotTo(HaveOccurred())
 	Expect(pods.ResourceVersion).NotTo(BeEmpty())
+	// Seed the watch with readiness at the same LIST version. An original
+	// peer can be unavailable even if no subsequent event mentions it.
+	for i := range pods.Items {
+		Expect(r.pods.Observe(&pods.Items[i], false)).To(Succeed())
+	}
 	stream, err := r.c.Watch(ctx, &core.PodList{}, client.InNamespace(r.source.Namespace),
 		&client.ListOptions{Raw: &metav1.ListOptions{ResourceVersion: pods.ResourceVersion}})
 	Expect(err).NotTo(HaveOccurred())

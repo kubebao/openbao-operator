@@ -346,7 +346,8 @@ func TestSerialReplacement(t *testing.T) {
 				}
 				if name == "lost readiness" {
 					next.Status.Conditions = nil
-					require.Error(t, population.Observe(next, false))
+					require.NoError(t, population.Observe(next, false))
+					require.Error(t, population.Observe(retiring(pods[1]), false))
 					return
 				}
 				if name != "old UID at release" {
@@ -359,6 +360,48 @@ func TestSerialReplacement(t *testing.T) {
 			require.Equal(t, name == "serial", err == nil, "%v", err)
 		})
 	}
+}
+
+func TestRestartWaitsForHealthyPeers(t *testing.T) {
+	for _, tc := range []struct {
+		name                  string
+		replacement, recovers bool
+	}{
+		{"unavailable original", false, false}, {"recovered original", false, true},
+		{"unavailable replacement", true, false}, {"recovered replacement", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			population, pods := recoveryPopulation(t, &api.OpenBaoCluster{ObjectMeta: metav1.ObjectMeta{Namespace: "tenant", Name: "source", UID: "cluster-id"}})
+			peer := pods[0].DeepCopy()
+			if tc.replacement {
+				require.NoError(t, population.Observe(retiring(pods[0]), true))
+				peer.UID = "replaced-peer"
+				require.NoError(t, population.Observe(peer, false))
+			}
+			peer.Status.Conditions[0].Status = core.ConditionFalse
+			require.NoError(t, population.Observe(peer, false), "waiting is valid while a peer is unavailable")
+			if tc.recovers {
+				peer.Status.Conditions[0].Status = core.ConditionTrue
+				require.NoError(t, population.Observe(peer, false))
+			}
+			err := population.Observe(retiring(pods[1]), false)
+			require.Equal(t, tc.recovers, err == nil, "%v", err)
+		})
+	}
+}
+
+func TestRestartReadyAtRelease(t *testing.T) {
+	population, pods := recoveryPopulation(t, &api.OpenBaoCluster{ObjectMeta: metav1.ObjectMeta{Namespace: "tenant", Name: "source", UID: "cluster-id"}})
+	for i := range pods {
+		require.NoError(t, population.Observe(retiring(pods[i]), true))
+		pods[i].UID += ".replacement"
+		require.NoError(t, population.Observe(&pods[i], false))
+	}
+	require.True(t, population.Ready())
+	pods[0].Status.Conditions = nil
+	require.Error(t, population.CheckReady(pods))
+	require.False(t, population.Ready())
+	require.False(t, population.verified)
 }
 
 func restoreWithPopulation(t *testing.T) (restoreFixture, *api.OpenBaoCluster, *RestartPods, *BackupStep) {

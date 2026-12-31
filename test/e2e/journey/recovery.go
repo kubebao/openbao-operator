@@ -372,6 +372,7 @@ type RestartPods struct {
 	changing     string
 	removed      bool
 	replacements map[string]types.UID
+	unready      map[string]bool
 }
 
 func CaptureRestartPods(source *api.OpenBaoCluster, sets []apps.StatefulSet, pods []core.Pod) (*RestartPods, error) {
@@ -379,7 +380,7 @@ func CaptureRestartPods(source *api.OpenBaoCluster, sets []apps.StatefulSet, pod
 	if read := source.Spec.ReadReplicas; read != nil && read.Replicas > 0 {
 		pools[source.Name+"-read"] = read.Replicas
 	}
-	p := &RestartPods{namespace: source.Namespace, Original: map[string]api.RestoreRestartPod{}, replacements: map[string]types.UID{}}
+	p := &RestartPods{namespace: source.Namespace, Original: map[string]api.RestoreRestartPod{}, replacements: map[string]types.UID{}, unready: map[string]bool{}}
 	expected := map[string]types.UID{}
 	for i := range sets {
 		set := &sets[i]
@@ -424,6 +425,19 @@ func (p *RestartPods) owned(pod *core.Pod, set types.UID) bool {
 		owner.Name != "" && strings.LastIndexByte(pod.Name, '-') == len(owner.Name) && strings.HasPrefix(pod.Name, owner.Name+"-")
 }
 
+// A peer may temporarily lose readiness while the controller waits.
+// Check availability when the next deletion starts and again at release.
+func (p *RestartPods) recordReadiness(pod *core.Pod) {
+	ready := pod.Status.Phase == core.PodRunning && slices.ContainsFunc(pod.Status.Conditions, func(c core.PodCondition) bool {
+		return c.Type == core.PodReady && c.Status == core.ConditionTrue
+	})
+	if ready {
+		delete(p.unready, pod.Name)
+	} else {
+		p.unready[pod.Name] = true
+	}
+}
+
 func (p *RestartPods) Observe(pod *core.Pod, deleted bool) error {
 	original, tracked := p.Original[pod.Name]
 	if !tracked {
@@ -438,7 +452,11 @@ func (p *RestartPods) Observe(pod *core.Pod, deleted bool) error {
 			return fmt.Errorf("original Pod %s reappeared", pod.Name)
 		}
 		if pod.DeletionTimestamp == nil && !deleted {
+			p.recordReadiness(pod)
 			return nil
+		}
+		if p.changing == "" && len(p.unready) != 0 {
+			return fmt.Errorf("deletion of %s began with an unready restore population", pod.Name)
 		}
 		if pod.Annotations["openbao.org/maintenance"] != "true" || (p.changing != "" && p.changing != pod.Name) {
 			return fmt.Errorf("unmarked or concurrent deletion of restore Pod %s", pod.Name)
@@ -449,24 +467,22 @@ func (p *RestartPods) Observe(pod *core.Pod, deleted bool) error {
 	if deleted || pod.DeletionTimestamp != nil || (replacement != "" && replacement != pod.UID) {
 		return fmt.Errorf("lost replacement Pod %s", pod.Name)
 	}
-	ready := pod.Status.Phase == core.PodRunning && slices.ContainsFunc(pod.Status.Conditions, func(c core.PodCondition) bool { return c.Type == core.PodReady && c.Status == core.ConditionTrue })
+
 	if replacement == "" {
 		if p.changing != pod.Name || !p.removed {
 			return fmt.Errorf("missing original deletion for %s", pod.Name)
 		}
 		p.replacements[pod.Name] = pod.UID
 	}
-	if !ready && p.changing != pod.Name {
-		return fmt.Errorf("replacement Pod %s lost readiness", pod.Name)
-	}
-	if ready && p.changing == pod.Name {
+	p.recordReadiness(pod)
+	if !p.unready[pod.Name] && p.changing == pod.Name {
 		p.changing, p.removed = "", false
 	}
 	return nil
 }
 
 func (p *RestartPods) Ready() bool {
-	return p.changing == "" && len(p.Original) > 0 && len(p.replacements) == len(p.Original)
+	return p.changing == "" && len(p.unready) == 0 && len(p.Original) > 0 && len(p.replacements) == len(p.Original)
 }
 
 // CheckReady pins the same replacement UIDs through the release read.
@@ -484,8 +500,8 @@ func (p *RestartPods) CheckReady(pods []core.Pod) error {
 			delete(remaining, pod.Name)
 		}
 	}
-	if len(remaining) != 0 {
-		return fmt.Errorf("restore population changed during release")
+	if len(remaining) != 0 || !p.Ready() {
+		return fmt.Errorf("restore population changed or lost readiness during release")
 	}
 	p.verified = true
 	return nil
