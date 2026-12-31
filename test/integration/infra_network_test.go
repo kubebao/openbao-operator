@@ -14,7 +14,9 @@ import (
 	networkingv1 "k8s.io/api/networking/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -254,6 +256,64 @@ func TestInfraNetwork_ExternalService_CreatesAndDeletes(t *testing.T) {
 	} else if !apierrors.IsNotFound(err) {
 		t.Fatalf("get external Service: %v", err)
 	}
+}
+
+func TestInfraNetwork_ActiveMetricsListenerChangesPort(t *testing.T) {
+	ensureDefaultAdmissionPoliciesApplied(t)
+	cluster := newMinimalClusterObj(newTestNamespace(t), "observed")
+	cluster.Spec.Version, cluster.Spec.Image = testOpenBaoVersion250, testOpenBaoImage250
+	cluster.Spec.Observability = &openbaov1alpha1.ObservabilityConfig{
+		Metrics: &openbaov1alpha1.MetricsConfig{Enabled: true, ScrapeProfile: "Active"},
+	}
+	require.NoError(t, k8sClient.Create(ctx, cluster))
+	manager := networkingmanager.NewManager(newControllerClient(t), k8sScheme, "openbao-operator-system", constants.PlatformKubernetes)
+	key := client.ObjectKey{Namespace: cluster.Namespace, Name: "observed-metrics"}
+	monitor := &unstructured.Unstructured{}
+	monitor.SetAPIVersion("monitoring.coreos.com/v1")
+	monitor.SetKind("ServiceMonitor")
+	require.NoError(t, manager.Reconcile(ctx, logr.Discard(), cluster))
+	require.NoError(t, k8sClient.Get(ctx, key, monitor))
+	require.NotEmpty(t, monitor.GetUID())
+
+	readPort := func(port int32, target string) *corev1.Service {
+		t.Helper()
+		svc := &corev1.Service{}
+		require.NoError(t, k8sClient.Get(ctx, key, svc))
+		require.Equal(t, "true", svc.Spec.Selector["openbao-active"])
+		require.False(t, svc.Spec.PublishNotReadyAddresses)
+		// A stale entry can survive a port change in a server-side apply list.
+		require.Equal(t, []corev1.ServicePort{{
+			Name: "https-metrics", Protocol: corev1.ProtocolTCP, Port: port, TargetPort: intstr.FromString(target),
+		}}, svc.Spec.Ports)
+		return svc
+	}
+	first := readPort(8200, "api")
+	require.NotEmpty(t, first.UID)
+	require.NotEmpty(t, first.Spec.ClusterIPs)
+	require.NotContains(t, first.Spec.ClusterIPs, "None")
+	configure := func(listener, scrape bool) {
+		t.Helper()
+		current := &openbaov1alpha1.OpenBaoCluster{}
+		require.NoError(t, k8sClient.Get(ctx, client.ObjectKeyFromObject(cluster), current))
+		require.Equal(t, cluster.UID, current.UID)
+		current.Spec.Observability.Metrics.MetricsOnlyListener = &openbaov1alpha1.MetricsOnlyListenerConfig{
+			Enabled: ptr.To(listener), Port: 9202,
+		}
+		current.Spec.Observability.Metrics.ServiceMonitor = &openbaov1alpha1.ServiceMonitorConfig{Enabled: scrape}
+		require.NoError(t, k8sClient.Update(ctx, current))
+		require.NoError(t, manager.Reconcile(ctx, logr.Discard(), current))
+	}
+	configure(true, true)
+	dedicated := readPort(9202, "metrics")
+	configure(false, true)
+	for _, svc := range []*corev1.Service{dedicated, readPort(8200, "api")} {
+		require.Equal(t, first.UID, svc.UID)
+		require.Equal(t, first.Spec.ClusterIPs, svc.Spec.ClusterIPs)
+		require.Equal(t, first.Spec.Selector, svc.Spec.Selector)
+	}
+	configure(true, false)
+	require.True(t, apierrors.IsNotFound(k8sClient.Get(ctx, key, &corev1.Service{})))
+	require.True(t, apierrors.IsNotFound(k8sClient.Get(ctx, key, monitor)))
 }
 
 func TestInfraNetwork_Ingress_CreatesAndDeletes(t *testing.T) {

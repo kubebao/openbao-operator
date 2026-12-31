@@ -302,6 +302,40 @@ func TestBuildStatefulSet_SourceGenerationDoesNotRollPods(t *testing.T) {
 	}
 }
 
+func TestBuildStatefulSetMetricsListener(t *testing.T) {
+	for _, tc := range []struct {
+		name, profile string
+		metrics       bool
+		enabled       *bool
+		port, want    int32
+	}{
+		{"metrics off", "AllNodes", false, ptr.To(true), 9202, 0},
+		{"active", "Active", true, nil, 9202, 0},
+		{"all nodes", "AllNodes", true, nil, 0, 8202},
+		{"custom", "Active", true, ptr.To(true), 9202, 9202},
+		{"withdraw", "Active", true, ptr.To(false), 9202, 0},
+		{"padded profile", " AllNodes ", true, nil, 9202, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cluster := newMinimalCluster("metrics", "default")
+			cluster.Spec.Observability = &openbaov1alpha1.ObservabilityConfig{Metrics: &openbaov1alpha1.MetricsConfig{
+				Enabled: tc.metrics, ScrapeProfile: tc.profile,
+				MetricsOnlyListener: &openbaov1alpha1.MetricsOnlyListenerConfig{Enabled: tc.enabled, Port: tc.port},
+			}}
+			sts, err := buildStatefulSet(cluster, "test-config", true, "", "", "kubernetes")
+			require.NoError(t, err)
+			containers := sts.Spec.Template.Spec.Containers
+			require.NotEmpty(t, containers)
+			require.Equal(t, "openbao", containers[0].Name)
+			want := []corev1.ContainerPort{{Name: "api", ContainerPort: 8200, Protocol: "TCP"}, {Name: "cluster", ContainerPort: 8201, Protocol: "TCP"}}
+			if tc.want != 0 {
+				want = append(want, corev1.ContainerPort{Name: "metrics", ContainerPort: tc.want, Protocol: "TCP"})
+			}
+			require.ElementsMatch(t, want, containers[0].Ports)
+		})
+	}
+}
+
 func TestBuildStatefulSet_ResolvedMainImageMatchesTemplate(t *testing.T) {
 	t.Setenv(constants.EnvOpenBaoImageRepo, "example.org/openbao")
 	const digest = "example.org/openbao@sha256:verified"

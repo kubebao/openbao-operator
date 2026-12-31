@@ -7,8 +7,8 @@ import (
 	"github.com/hashicorp/hcl/v2/hclwrite"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
-	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 )
 
 func buildListenerBlocks(cluster *openbaov1alpha1.OpenBaoCluster) ([]*hclwrite.Block, error) {
@@ -17,8 +17,11 @@ func buildListenerBlocks(cluster *openbaov1alpha1.OpenBaoCluster) ([]*hclwrite.B
 		return nil, err
 	}
 	blocks := []*hclwrite.Block{primary}
-	if metricsOnlyListenerEnabled(cluster) {
-		metricsListener, err := buildMetricsOnlyListenerBlock(cluster)
+	if port := portworkload.MetricsOnlyListenerPort(cluster.Spec.Observability); port != 0 {
+		primary.Body().AppendBlock(gohcl.EncodeAsBlock(hclListenerTelemetry{
+			DisallowMetrics: boolPtrValue(true),
+		}, "telemetry"))
+		metricsListener, err := buildMetricsOnlyListenerBlock(cluster, port)
 		if err != nil {
 			return nil, err
 		}
@@ -76,16 +79,10 @@ func buildListenerBlock(cluster *openbaov1alpha1.OpenBaoCluster) (*hclwrite.Bloc
 	}
 
 	configureListenerTLSPolicy(&listener, cluster)
-	block := gohcl.EncodeAsBlock(listener, "listener")
-	if metricsOnlyListenerEnabled(cluster) {
-		block.Body().AppendBlock(gohcl.EncodeAsBlock(hclListenerTelemetry{
-			DisallowMetrics: boolPtrValue(true),
-		}, "telemetry"))
-	}
-	return block, nil
+	return gohcl.EncodeAsBlock(listener, "listener"), nil
 }
 
-func buildMetricsOnlyListenerBlock(cluster *openbaov1alpha1.OpenBaoCluster) (*hclwrite.Block, error) {
+func buildMetricsOnlyListenerBlock(cluster *openbaov1alpha1.OpenBaoCluster, port int32) (*hclwrite.Block, error) {
 	tlsMode := cluster.Spec.TLS.Mode
 	if tlsMode == "" {
 		tlsMode = openbaov1alpha1.TLSModeOperatorManaged
@@ -96,7 +93,7 @@ func buildMetricsOnlyListenerBlock(cluster *openbaov1alpha1.OpenBaoCluster) (*hc
 
 	listener := hclListenerTCP{
 		Type:               "tcp",
-		Address:            fmt.Sprintf("[::]:%d", metricsOnlyListenerPort(cluster)),
+		Address:            fmt.Sprintf("[::]:%d", port),
 		TLSDisable:         0,
 		MaxRequestDuration: configMaxRequestDuration,
 		TLSCertFile:        stringPtr(openBaoPathTLSServerCert),
@@ -142,27 +139,6 @@ func workloadMetricsEnabled(cluster *openbaov1alpha1.OpenBaoCluster) bool {
 		cluster.Spec.Observability != nil &&
 		cluster.Spec.Observability.Metrics != nil &&
 		cluster.Spec.Observability.Metrics.Enabled
-}
-
-func metricsOnlyListenerEnabled(cluster *openbaov1alpha1.OpenBaoCluster) bool {
-	if !workloadMetricsEnabled(cluster) {
-		return false
-	}
-	listener := cluster.Spec.Observability.Metrics.MetricsOnlyListener
-	if listener != nil && listener.Enabled != nil {
-		return *listener.Enabled
-	}
-	return cluster.Spec.Observability.Metrics.ScrapeProfile == configScrapeProfileAllNodes
-}
-
-func metricsOnlyListenerPort(cluster *openbaov1alpha1.OpenBaoCluster) int32 {
-	if workloadMetricsEnabled(cluster) && cluster.Spec.Observability.Metrics.MetricsOnlyListener != nil {
-		port := cluster.Spec.Observability.Metrics.MetricsOnlyListener.Port
-		if port > 0 {
-			return port
-		}
-	}
-	return constants.PortMetrics
 }
 
 func metricsOnlyListenerUnauthenticatedAccess(cluster *openbaov1alpha1.OpenBaoCluster) bool {

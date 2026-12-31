@@ -92,11 +92,9 @@ func resolvePodInputs(
 		initImage:       cmp.Or(spec.InitContainerImage, initImage),
 		pullSecrets:     slices.Clone(cluster.Spec.ImagePullSecrets),
 		startupFailures: portworkload.StartupProbeFailureThreshold(cluster.Spec.Probes),
+		metricsPort:     portworkload.MetricsOnlyListenerPort(cluster.Spec.Observability),
 		probeServerName: portopenbao.ComputeTLSServerName(cluster),
 		probeCAFile:     constants.PathTLSCACert,
-	}
-	if metricsOnlyListenerEnabled(cluster) {
-		runtime.metricsPort = metricsOnlyListenerPort(cluster)
 	}
 	config := podConfig{
 		configMap:  configMapNameForSpec(cluster, spec),

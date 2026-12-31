@@ -32,3 +32,24 @@ func RevisionServices(c *api.OpenBaoCluster) [2]RevisionService {
 		{resourceidentity.ACMEServiceName(c), ACMEChallengeRequired(c)},
 	}
 }
+
+// MetricsOnlyListenerPort returns zero when metrics use the main listener
+// or are disabled. Configuring a port alone does not enable a listener.
+func MetricsOnlyListenerPort(observability *api.ObservabilityConfig) int32 {
+	if observability == nil || observability.Metrics == nil || !observability.Metrics.Enabled {
+		return 0
+	}
+	metrics := observability.Metrics
+	listener := metrics.MetricsOnlyListener
+	enabled := metrics.ScrapeProfile == "AllNodes"
+	if listener != nil && listener.Enabled != nil {
+		enabled = *listener.Enabled
+	}
+	if !enabled {
+		return 0
+	}
+	if listener != nil && listener.Port > 0 {
+		return listener.Port
+	}
+	return constants.PortMetrics
+}

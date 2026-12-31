@@ -102,8 +102,8 @@ func (r *policyRules) trustedIngress(cluster *api.OpenBaoCluster, policy *netv1.
 	if !r.permitIngress(policy, rule, false) {
 		return
 	}
-	if metricsOnlyListenerEnabled(cluster) {
-		listener := netv1.NetworkPolicyIngressRule{From: rule.From, Ports: []netv1.NetworkPolicyPort{tcp(int(metricsOnlyListenerPort(cluster)))}}
+	if port := metricsOnlyListenerPort(cluster); port != 0 {
+		listener := netv1.NetworkPolicyIngressRule{From: rule.From, Ports: []netv1.NetworkPolicyPort{tcp(int(port))}}
 		if r.permitIngress(policy, listener, false) {
 			rule.Ports = append(rule.Ports, listener.Ports...)
 		}

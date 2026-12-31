@@ -3,12 +3,15 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/utils/ptr"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 )
@@ -510,6 +513,47 @@ func TestRenderHCLWithAllNodeMetricsListener(t *testing.T) {
 		if !strings.Contains(gotText, want) {
 			t.Fatalf("RenderHCL() output missing %q:\n%s", want, gotText)
 		}
+	}
+}
+
+func TestRenderHCLMetricsListenerOverrides(t *testing.T) {
+	cluster := newMinimalCluster("listeners", "default")
+	cluster.Spec.Version = testOpenBaoVersion250
+	cluster.Spec.Image = testOpenBaoImage250
+	infra := InfrastructureDetails{HeadlessServiceName: cluster.Name, Namespace: cluster.Namespace, APIPort: 8200, ClusterPort: 8201}
+	for _, tc := range []struct {
+		name, profile               string
+		enabled, anonymous          *bool
+		wantListener, wantAnonymous bool
+	}{
+		{"port alone", "Active", nil, nil, false, false},
+		{"active", "Active", ptr.To(true), nil, true, false},
+		{"allow anonymous", "Active", ptr.To(true), ptr.To(true), true, true},
+		{"require auth", "AllNodes", nil, ptr.To(false), true, false},
+		{"disabled", "Active", ptr.To(false), nil, false, false},
+		{"padded profile", " AllNodes ", nil, nil, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cluster.Spec.Observability = &openbaov1alpha1.ObservabilityConfig{Metrics: &openbaov1alpha1.MetricsConfig{
+				Enabled: true, ScrapeProfile: tc.profile,
+				MetricsOnlyListener: &openbaov1alpha1.MetricsOnlyListenerConfig{Enabled: tc.enabled, Port: 9202, UnauthenticatedMetricsAccess: tc.anonymous},
+			}}
+			got, err := RenderHCL(cluster, infra)
+			require.NoError(t, err)
+			hcl := strings.Join(strings.Fields(string(got)), " ")
+			require.Contains(t, hcl, `address = "[::]:8200"`)
+			if !tc.wantListener {
+				require.Equal(t, 1, strings.Count(hcl, `listener "tcp"`))
+				require.NotContains(t, hcl, "disallow_metrics")
+				require.NotContains(t, hcl, "metrics_only")
+				return
+			}
+			require.Equal(t, 2, strings.Count(hcl, `listener "tcp"`))
+			require.Contains(t, hcl, `address = "[::]:9202"`)
+			require.Contains(t, hcl, "disallow_metrics = true")
+			require.Contains(t, hcl, "metrics_only = true")
+			require.Contains(t, hcl, "unauthenticated_metrics_access = "+strconv.FormatBool(tc.wantAnonymous))
+		})
 	}
 }
 

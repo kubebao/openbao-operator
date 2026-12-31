@@ -1,14 +1,14 @@
-//go:build integration
-// +build integration
-
 package networking
 
 import (
 	"testing"
 
+	"github.com/stretchr/testify/require"
+	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/intstr"
+	"k8s.io/utils/ptr"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
@@ -155,7 +155,7 @@ func TestBuildTLSRoute_ACMEModeTargetsChallengeService(t *testing.T) {
 	if string(backend.Name) != resourceidentity.ACMEServiceName(cluster) {
 		t.Fatalf("expected ACME backend name %q, got %q", resourceidentity.ACMEServiceName(cluster), backend.Name)
 	}
-	if backend.Port == nil || int32(*backend.Port) != 443 {
+	if backend.Port == nil || *backend.Port != 443 {
 		t.Fatalf("expected ACME backend port 443, got %v", backend.Port)
 	}
 }
@@ -652,57 +652,50 @@ func TestBuildNetworkPolicy_GatewayDoesNotImplicitlyAllowGatewayNamespace(t *tes
 }
 
 func TestBuildNetworkPolicy_TrustedIngressPeersAllowMetricsListenerPort(t *testing.T) {
-	cluster := &openbaov1alpha1.OpenBaoCluster{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "trusted-metrics",
-			Namespace: "openbao",
-		},
-		Spec: openbaov1alpha1.OpenBaoClusterSpec{
-			Observability: &openbaov1alpha1.ObservabilityConfig{
-				Metrics: &openbaov1alpha1.MetricsConfig{
-					Enabled:       true,
-					ScrapeProfile: metricsScrapeProfileAllNode,
-					MetricsOnlyListener: &openbaov1alpha1.MetricsOnlyListenerConfig{
-						Port: 9202,
-					},
-				},
-			},
-			Network: &openbaov1alpha1.NetworkConfig{
-				TrustedIngressPeers: []networkingv1.NetworkPolicyPeer{
-					{
-						NamespaceSelector: &metav1.LabelSelector{
-							MatchLabels: map[string]string{
-								"kubernetes.io/metadata.name": "monitoring",
-							},
-						},
-					},
-				},
-			},
-		},
-	}
-
-	policies, err := buildNetworkPolicies(cluster, &apiServerInfo{ServiceNetworkCIDR: "10.96.0.0/12"}, "openbao-operator-system", nil)
-	if err != nil {
-		t.Fatalf("buildNetworkPolicies() error: %v", err)
-	}
-	policy := policies.workload
-
-	var foundMonitoringRule bool
-	for _, rule := range policy.Spec.Ingress {
-		if !networkPolicyRuleAllowsPort(rule.Ports, constants.PortAPI) ||
-			!networkPolicyRuleAllowsPort(rule.Ports, 9202) {
-			continue
-		}
-		for _, peer := range rule.From {
-			if peer.NamespaceSelector != nil &&
-				peer.NamespaceSelector.MatchLabels["kubernetes.io/metadata.name"] == "monitoring" {
-				foundMonitoringRule = true
+	for _, tc := range []struct {
+		name, profile string
+		enabled       *bool
+		port          int32
+		want          []int32
+	}{
+		{"all nodes", "AllNodes", nil, 9202, []int32{8200, 9202}},
+		{"active", "Active", ptr.To(true), 9202, []int32{8200, 9202}},
+		{"new port", "Active", ptr.To(true), 9203, []int32{8200, 9203}},
+		{"withdraw", "Active", ptr.To(false), 9202, []int32{8200}},
+		{"default", "Active", nil, 9202, []int32{8200}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cluster := newMinimalCluster("trusted-metrics", "openbao")
+			cluster.Spec.Observability = &openbaov1alpha1.ObservabilityConfig{Metrics: &openbaov1alpha1.MetricsConfig{
+				Enabled: true, ScrapeProfile: tc.profile,
+				MetricsOnlyListener: &openbaov1alpha1.MetricsOnlyListenerConfig{Enabled: tc.enabled, Port: tc.port},
+			}}
+			cluster.Spec.Network = &openbaov1alpha1.NetworkConfig{TrustedIngressPeers: []networkingv1.NetworkPolicyPeer{ingressPeer("monitoring")}}
+			policies, err := buildNetworkPolicies(cluster, &apiServerInfo{ServiceNetworkCIDR: "10.96.0.0/12"}, "openbao-operator-system", nil)
+			require.NoError(t, err)
+			var grants [][]int32
+			for _, rule := range policies.workload.Spec.Ingress {
+				for _, peer := range rule.From {
+					if peer.NamespaceSelector == nil || peer.NamespaceSelector.MatchLabels["kubernetes.io/metadata.name"] != "monitoring" {
+						continue
+					}
+					require.Len(t, rule.From, 1)
+					require.Nil(t, peer.PodSelector)
+					require.Nil(t, peer.IPBlock)
+					var ports []int32
+					for _, port := range rule.Ports {
+						require.Equal(t, ptr.To(corev1.ProtocolTCP), port.Protocol)
+						require.NotNil(t, port.Port)
+						require.Equal(t, intstr.Int, port.Port.Type)
+						require.Nil(t, port.EndPort)
+						ports = append(ports, port.Port.IntVal)
+					}
+					grants = append(grants, ports)
+				}
 			}
-		}
-	}
-
-	if !foundMonitoringRule {
-		t.Fatal("expected trusted monitoring peer to allow API and metrics listener ports")
+			require.Len(t, grants, 1)
+			require.ElementsMatch(t, tc.want, grants[0])
+		})
 	}
 }
 
