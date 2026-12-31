@@ -36,7 +36,7 @@ Start with [Review production readiness](production-readiness/) before a cluster
 
 | Goal | Start here |
 | --- | --- |
-| Move a 0.6 installation to the kubebao.org API group | [Migrate to the kubebao.org API group](api-group-migration/) |
+| Move a 0.6 installation to 0.7 before this release | [Migrate to the kubebao.org API group](api-group-migration/) |
 | Replace the shared controller credential on an existing cluster | [Migrate controller JWT authentication](controller-jwt-migration/) |
 | Use dynamic signing keys after self-init | [Migrate operator JWT verification to dynamic JWKS](operator-jwks-migration/) |
 | Prepare seal and application plugins for OpenBao 2.7 | [Upgrade OpenBao to 2.7](openbao-270/) |

@@ -55,7 +55,7 @@ class Queue:
         self.paged = lambda key, number, reply: reply  # Changes one page of the PR gate history.
         self.collected = lambda checks: checks  # Changes only the PR gate checks in the readiness evidence.
         self.candidates, self.selected = {}, 101  # The runs that qualify PR 7.
-        self.nightly, self.attempt = [], 1
+        self.attempt = 1
         self.on_read = lambda path: None
 
     def commit(self, files, message="change"):
@@ -134,8 +134,6 @@ class Queue:
             return copy.deepcopy(self.jobs[int(path[13:])])
         if path.startswith("actions/runs/") and path[13:].isdigit():
             return copy.deepcopy((self.gate_runs | self.candidates)[int(path[13:])])
-        if path.startswith("actions/workflows/nightly.yml/"):
-            return {"workflow_runs": self.nightly}
         raise ValueError(f"unexpected request {path}")
 
     def run(self, command, event=None, output=None, **variables):
@@ -385,7 +383,7 @@ class MergeGroup(unittest.TestCase):
             return queue.selected
 
         real = load("release-readiness")
-        script = types.SimpleNamespace(MIGRATION_LINE="0.7.", WORKFLOW=real.WORKFLOW, read_run=real.read_run, Report=real.Report, main=main,
+        script = types.SimpleNamespace(WORKFLOW=real.WORKFLOW, read_run=real.read_run, Report=real.Report, main=main,
                                        selected_run=selected_run, calls=calls, tokens=tokens)
         patch = mock.patch.object(merge_group, "load", lambda name: script if name == "release-readiness" else load(name))
         patch.start()
@@ -429,10 +427,9 @@ class MergeGroup(unittest.TestCase):
                 self.reset()
                 (status, errors, _), script = self.decide(observed=observed)
                 self.assertEqual(status, 0, errors)
-                collect, report = script.calls
+                _, report = script.calls
                 # Only the report runs without the token. The inspection was the first caller.
                 self.assertEqual(script.tokens, [None, "token", None, "token"])
-                self.assertNotIn("--migration-run", collect)
                 self.assertEqual(report[report.index("--base") + 1], self.queue.target)
                 self.assertEqual(report[report.index("--docs-base") + 1], self.queue.target)
 
@@ -780,17 +777,6 @@ class MergeGroup(unittest.TestCase):
         status, errors, _ = self.queue.run("inspect")
         self.assertEqual(status, 1)
         self.assertIn("trusted checkout", errors)
-
-    def test_the_migration_line_uses_a_nightly_run_of_the_qualified_commit(self):
-        for runs, found in (([{"id": 55}], True), ([], False)):
-            with self.subTest(found):
-                self.reset()
-                self.queue.nightly = runs
-                self.queue.add(7, {MANIFEST: '{".": "0.7.2"}\n', "CHANGELOG.md": "0.7.2\n"})
-                (status, errors, _), script = self.inspect_release()
-                self.assertEqual(status, 0, errors)
-                self.queue.run("decide")
-                self.assertEqual("--migration-run" in script.calls[0], found)
 
     def test_preparation_refuses_a_token(self):
         for name in ("GH_TOKEN", "GITHUB_TOKEN"):

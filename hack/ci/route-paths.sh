@@ -123,7 +123,7 @@ else
   echo "e2e=false"
 fi
 
-if changed_matches '^(api/stability/v1alpha1\.yaml|charts/openbao-operator/|cmd/api-migration/|release-notes/|test/e2e/suites\.yaml|test/fixtures/(api-migration|operator-upgrade)/|Dockerfile(\.init)?$|hack/ci/(operator-upgrade[^/]*|test-operator-upgrade[^/]*|test_e2e_operator_upgrade[^/]*)$|hack/dev/tool-versions\.env$|Makefile|mk/)'; then
+if changed_matches '^(api/stability/v1alpha1\.yaml|charts/openbao-operator/|release-notes/|test/e2e/suites\.yaml|test/fixtures/(api-migration|operator-upgrade)/|Dockerfile(\.init)?$|hack/ci/(operator-upgrade[^/]*|test-operator-upgrade[^/]*|test_e2e_operator_upgrade[^/]*)$|hack/dev/tool-versions\.env$|Makefile|mk/)'; then
   echo "operator_upgrade_e2e=true"
 else
   echo "operator_upgrade_e2e=false"

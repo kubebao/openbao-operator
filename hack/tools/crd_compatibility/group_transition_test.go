@@ -8,7 +8,8 @@ import (
 )
 
 var openBaoToKubeBao = []groupTransition{{
-	From: "openbao.org", To: "kubebao.org", Release: "0.7.0", Migration: "cmd/api-migration",
+	From: "openbao.org", To: "kubebao.org", Release: "0.7.0",
+	Migration: "https://github.com/kubebao/openbao-operator/tree/release-0.7/cmd/api-migration",
 }}
 
 func groupNodes(group string) []schemaNode {

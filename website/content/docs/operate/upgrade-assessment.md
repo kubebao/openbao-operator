@@ -118,7 +118,7 @@ kubectl get openbaotenants.kubebao.org --all-namespaces \
 ```
 
 - **CRDs:** All three exist, store only `v1alpha1`, and are established. Compare any local schema changes with the
-  release. If only `openbao.org` CRDs exist, use [the API group migration](../api-group-migration/).
+  release. If only `openbao.org` CRDs exist, [move the installation to 0.7](../api-group-migration/) first.
 - **Version:** The image tag and `OPERATOR_VERSION` name the same 0.7 release. If the image has only a digest, find its
   release in your deployment records. From 0.7.0, also follow the upgrade notes for 0.7.1. The controller Deployment is
   present, both generations are equal, and no Deployment is being deleted. `READY`, `UPDATED`, `TOTAL`, and `WANTED`

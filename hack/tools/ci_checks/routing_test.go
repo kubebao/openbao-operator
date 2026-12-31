@@ -243,8 +243,6 @@ func TestChangeDetectionRoutesRealGitDiffs(t *testing.T) {
 			[]string{"go_quality", "go_tests", "security_scan"}},
 		{"renamed upgrade", "remove:internal/service/upgrade/old.go", "website/old.go", eventPullRequest,
 			[]string{"e2e_upgrade"}},
-		{"api migration command", "", "cmd/api-migration/main.go", eventPullRequest,
-			[]string{"operator_upgrade_e2e", "go_tests"}},
 		{"operator upgrade jwt helper", "", "hack/ci/operator-upgrade-jwt-migration.py", eventPullRequest,
 			[]string{"operator_upgrade_e2e"}},
 		{"manifest tests", "", "test/manifests/argocd/health_test.go", eventPullRequest, []string{"go_tests"}},
@@ -477,7 +475,6 @@ func TestScannerInputRouting(t *testing.T) {
 		{[]string{"api/v1alpha1/zz_generated.deepcopy.go"}, scanners},
 		{[]string{"internal/example.go"}, scanners},
 		{[]string{"cmd/bao-probe/main.go"}, scanners},
-		{[]string{"cmd/api-migration/main.go"}, scanners},
 		{[]string{"vendor/modules.txt"}, scanners},
 		{[]string{"Dockerfile.init"}, scanners},
 		{[]string{"mk/development.mk"}, scanners},
@@ -552,7 +549,6 @@ func TestLicenseTargetsCoverShippedPrograms(t *testing.T) {
 		}
 		return found
 	}
-	const cli = "./cmd/api-migration"
 	want := map[string][]string{}
 	for _, platform := range strings.Split(matches(".github/workflows/reusable-build.yml", `platforms: (\S+)`)[0], ",") {
 		for _, dockerfile := range []string{"Dockerfile", "Dockerfile.init", "Dockerfile.backup", "Dockerfile.upgrade"} {
@@ -560,9 +556,6 @@ func TestLicenseTargetsCoverShippedPrograms(t *testing.T) {
 				want[platform] = append(want[platform], "./"+strings.TrimSuffix(program, "/main.go"))
 			}
 		}
-	}
-	for _, platform := range strings.Fields(matches("hack/ci/build-api-migration.sh", `for platform in (.+); do`)[0]) {
-		want[platform] = append(want[platform], cli)
 	}
 	goroot, err := exec.Command("go", "env", "GOROOT").Output()
 	if err != nil {
@@ -635,7 +628,7 @@ exec "`+sort+`" "$@"
 
 	// A failure must leave the previous report, or none, and only remove the temporary file of its own run.
 	const (
-		rows   = "darwin-arm64,url,MIT\nlinux-amd64,url,MIT\nlinux-arm64,url,MIT\nshared,url,MIT\n"
+		rows   = "linux-amd64,url,MIT\nlinux-arm64,url,MIT\nshared,url,MIT\n"
 		csv    = "go-licenses-report.csv"
 		stderr = "go-licenses-report.stderr.log"
 		other  = csv + ".other"
@@ -686,7 +679,7 @@ func TestLicenseReportRejectsDirectory(t *testing.T) {
 				}
 				// The stand-ins create the directory during the last scan, or after the last check in the recipe.
 				for path, script := range map[string]string{
-					tool:                          `echo row,url,MIT; [ "$WHEN $GOOS" != "scan darwin" ] || eval "$CREATE"`,
+					tool:                          `echo row,url,MIT; [ "$WHEN $GOARCH" != "scan arm64" ] || eval "$CREATE"`,
 					filepath.Join(dir, "python3"): `[ "$WHEN" != replace ] || eval "$CREATE"; exec "$PYTHON" "$@"`,
 				} {
 					writeFile(t, path, "#!/bin/sh\n"+script+"\n")

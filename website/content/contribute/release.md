@@ -5,7 +5,6 @@ weight: 7
 verifiedBy:
   - .github/workflows/prepare-backport.yml
   - hack/ci/prepare_backport.py
-  - cmd/api-migration/README.md
   - .github/workflows/prepare-release.yml
   - hack/ci/run-release-please-exact.js
   - hack/ci/release-please/proposal.cjs
@@ -96,25 +95,23 @@ tool line, fixtures and guidance together. Retire `backport:0.7` from regular us
 requests individually. The stable release check stops automatic 0.7 preparation at publication.
 Handle eligible migrator exceptions manually during the announced window.
 
-### Check the migration support window
+### Support the 0.7.x migrator
 
-Before removing the migrator from `main` or publishing 0.8.0, decide and announce when 0.7.x migration support
-ends. Retain the published 0.7.x binaries, charts, images, checksums, signatures, attestations and versioned
-migration guidance. Follow the
+Support for the 0.7.x API migrator ends on 30 April 2027. `main` no longer contains the migrator. Fix its security and
+correctness problems on `release-0.7`, and accept no other changes there after publishing 0.8.0. Keep the published
+0.7.x binaries, charts, images, checksums, signatures, attestations and migration guide available. Follow the
 [migrator retirement policy](https://github.com/kubebao/openbao-operator/blob/release-0.7/cmd/api-migration/README.md#retirement-policy).
 
-For the retirement PR, verify both parts of the upgrade path before merging. Record both commits and link the
-passing results in the PR.
+Before you publish 0.8.0, verify both parts of the upgrade path. Record the commits and link the passing results in the
+release PR.
 
 1. Run the full migration matrix on the `release-0.7` commit for the latest supported 0.7.x release.
 2. Use the matching 0.7.x binary to migrate an installation from 0.6.3 and finish `commit`. Upgrade that
-   installation to the reviewed retirement revision on `main`. Verify existing data, workload ownership and
-   controller authentication. Document the upgrade and repeat it for the 0.8.0 candidate.
+   installation to the 0.8.0 candidate. Verify existing data, workload ownership and controller authentication.
+   `make test-e2e-operator-upgrade` follows this path.
 
-Keep the full matrix available on `release-0.7` throughout the support window. For changes that affect the
-0.7.x migrator, run the full matrix on the reviewed revision and link the passing results before merging.
-Repeat the check for every 0.7.x release. After publishing 0.8.0, create `release-0.8` from the stable commit.
-Limit subsequent `release-0.7` fixes to migrator security and correctness during the announced window.
+Keep the full matrix available on `release-0.7` until support ends. Run it for each change that affects the migrator and
+for every 0.7.x release. Link the passing results before you merge.
 
 ## Prepare before the release PR
 
@@ -168,8 +165,7 @@ gh workflow run prepare-release.yml --ref main -f version=0.8.0-rc.1 -f operatio
 The workflow reads the manifest on the selected source branch. It prepares 0.8.0 RCs and stable on `main`.
 Until stable 0.8.0 is published, including during RC testing, 0.7.x patches use `release-0.7`. After publication,
 regular patches use `release-0.8`. For a 0.7.x migrator fix after that transition, confirm `migration_only=true`.
-The exception stays closed until maintainers set the announced cutoff in `hack/ci/release-please/proposal.cjs`
-through a reviewed change. Requests at or after the cutoff fail.
+The exception ends after 30 April 2027 (UTC), the cutoff in `hack/ci/release-please/proposal.cjs`. Later requests fail.
 
 Before the first write on a maintenance line, retire its push workflow and marker workflow in a separate
 reviewed change. Updating `main` alone leaves old workflows active on existing branches. Prepare Release
@@ -208,7 +204,7 @@ Normal pushes on branches with the new workflow do not open or refresh proposals
 4. **Wait for `Qualified Release Candidate`.** The workflow runs the API contract and generated-file checks,
    govulncheck, Semgrep, two independent image builds, Trivy scans, the release-gate E2E matrix, the previous-stable
    operator upgrade, provenance verification, and byte-for-byte reproducibility of images and payloads.
-   On branches that include the migrator, the workflow also runs the core API migration E2E scenarios.
+   On `release-0.7`, the workflow also runs the core API migration E2E scenarios.
    The `release-candidate` artifact retains digests and payloads for 30 days.
 5. **Verify migration results.** Only for 0.7.x releases during the migration support window, run the
    [full migration matrix](https://github.com/kubebao/openbao-operator/blob/release-0.7/cmd/api-migration/README.md#run-the-scenarios)
@@ -461,11 +457,6 @@ to enforce this before a PR enters it. A check in the group is not enough.
 
 Releases from `release-X.Y` branches do not use a queue. This includes the supported 0.7.x patches from `release-0.7`,
 with a Nightly run or a [local migration matrix](#record-a-local-migration-matrix).
-
-If a release PR on `main` ever has a 0.7.x version, the gate reads only the latest Nightly run on the qualified merge
-commit. It holds the group if there is no such run, or if a migration case in it is missing, not complete or failed,
-even if an earlier run passed. It cannot read a local migration matrix, so a release that depends on one cannot use the
-queue.
 
 #### Evidence from the PR gate
 

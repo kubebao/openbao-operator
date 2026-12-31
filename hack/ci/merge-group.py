@@ -349,9 +349,6 @@ def decide(event, directory):
         candidate[name] for name in ("base", "number", "head", "tree")), "the group changed since its inspection")
     collect = ["collect", "--pull-request", str(candidate["number"]), "--run", str(candidate["run"]),
                "--output", str(directory / "evidence.json")]
-    if candidate["version"].startswith(readiness.MIGRATION_LINE):
-        nightly = get(f"actions/workflows/nightly.yml/runs?head_sha={candidate['merge']}&per_page=1")["workflow_runs"]
-        collect += ["--migration-run", str(nightly[0]["id"])] if nightly else []
     require(readiness.main(collect) == 0, "the release evidence could not be collected")
     evidence = gate_evidence(json.loads((directory / "evidence.json").read_text()), candidate["number"], candidate["head"])
     (directory / "group-evidence.json").write_text(json.dumps(evidence, indent=1) + "\n")

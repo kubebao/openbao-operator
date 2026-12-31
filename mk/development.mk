@@ -377,22 +377,6 @@ update-operator-upgrade-baseline: ## Refresh runtime upgrade pins from one publi
 test-e2e-operator-upgrade: ## Upgrade previous-stable Development and Hardened resources to the local candidate in Kind.
 	@bash hack/ci/operator-upgrade-e2e.sh
 
-API_MIGRATION_E2E_IMAGE ?=
-API_MIGRATION_E2E_ARTIFACT_DIR ?= dist/test/api-migration
-API_MIGRATION_E2E_BACKUP_IMAGE ?=
-API_MIGRATION_E2E_SOFTHSM_IMAGE ?=
-API_MIGRATION_E2E_KMIP_IMAGE ?=
-API_MIGRATION_E2E_CASE ?=
-API_MIGRATION_E2E_NODE_IMAGE ?=
-
-.PHONY: test-e2e-api-migration
-test-e2e-api-migration: kustomize ## Migrate released installations to API_MIGRATION_E2E_IMAGE in Kind (one case: API_MIGRATION_E2E_CASE=commit).
-	@test -n "$(API_MIGRATION_E2E_IMAGE)" || { echo "API_MIGRATION_E2E_IMAGE is required" >&2; exit 1; }
-	@GOFLAGS="$(GOFLAGS_VENDOR)" go test -tags apimigration_e2e -count=1 -timeout 120m -v ./cmd/api-migration \
-		-run 'TestAPIMigrationE2E/^$(or $(API_MIGRATION_E2E_CASE),.*)$$' \
-		-args -artifacts-dir "$(abspath $(API_MIGRATION_E2E_ARTIFACT_DIR))" -destination-image "$(API_MIGRATION_E2E_IMAGE)" $(if $(API_MIGRATION_E2E_BACKUP_IMAGE),-destination-backup-image "$(API_MIGRATION_E2E_BACKUP_IMAGE)") $(if $(API_MIGRATION_E2E_NODE_IMAGE),-node-image "$(API_MIGRATION_E2E_NODE_IMAGE)") \
-		$(if $(API_MIGRATION_E2E_SOFTHSM_IMAGE),-softhsm-image "$(API_MIGRATION_E2E_SOFTHSM_IMAGE)") $(if $(API_MIGRATION_E2E_KMIP_IMAGE),-kmip-image "$(API_MIGRATION_E2E_KMIP_IMAGE)")
-
 .PHONY: helm-template
 helm-template: helm-sync ## Template the Helm chart with default values (useful for debugging).
 	@helm template openbao-operator charts/openbao-operator \
@@ -871,9 +855,8 @@ BENCH_FILTER ?= .
 BENCH_COUNT ?= 10
 GO_LICENSES_ALLOWED ?= Apache-2.0 BSD-2-Clause BSD-3-Clause ISC MIT MPL-2.0 Unicode-DFS-2016
 GO_LICENSES_IGNORE ?= github.com/kubebao/openbao-operator
-# The programs in the release images, and api-migration, which also ships for macOS.
-GO_LICENSES_LINUX_PACKAGES ?= ./cmd ./cmd/bao-config-init ./cmd/bao-wrapper ./cmd/bao-probe ./cmd/bao-backup ./cmd/bao-upgrade ./cmd/api-migration
-GO_LICENSES_DARWIN_PACKAGES ?= ./cmd/api-migration
+# The programs in the release images.
+GO_LICENSES_PACKAGES ?= ./cmd ./cmd/bao-config-init ./cmd/bao-wrapper ./cmd/bao-probe ./cmd/bao-backup ./cmd/bao-upgrade
 LICENSE_REPORT_DIR ?= dist/licenses
 go_licenses_empty :=
 go_licenses_space := $(go_licenses_empty) $(go_licenses_empty)
@@ -925,9 +908,8 @@ endef
 
 .PHONY: license-check
 license-check: verify-vendor go-licenses ## Verify shipped Go dependencies use approved licenses.
-	@$(call go-licenses-for,linux,amd64,check --allowed_licenses="$(GO_LICENSES_ALLOWED_CSV)",$(GO_LICENSES_LINUX_PACKAGES))
-	@$(call go-licenses-for,linux,arm64,check --allowed_licenses="$(GO_LICENSES_ALLOWED_CSV)",$(GO_LICENSES_LINUX_PACKAGES))
-	@$(call go-licenses-for,darwin,arm64,check --allowed_licenses="$(GO_LICENSES_ALLOWED_CSV)",$(GO_LICENSES_DARWIN_PACKAGES))
+	@$(call go-licenses-for,linux,amd64,check --allowed_licenses="$(GO_LICENSES_ALLOWED_CSV)",$(GO_LICENSES_PACKAGES))
+	@$(call go-licenses-for,linux,arm64,check --allowed_licenses="$(GO_LICENSES_ALLOWED_CSV)",$(GO_LICENSES_PACKAGES))
 
 # Replace the report only after every platform and the sort succeed. mktemp creates a private file, so chmod gives it
 # the default permissions. Unlike mv, os.replace never puts the file inside a directory at the report path.
@@ -942,9 +924,8 @@ license-report: verify-vendor go-licenses ## Write a CSV inventory for shipped G
 	trap 'exit 130' INT; \
 	trap 'exit 143' TERM; \
 	{ \
-		$(call go-licenses-for,linux,amd64,report,$(GO_LICENSES_LINUX_PACKAGES)); \
-		$(call go-licenses-for,linux,arm64,report,$(GO_LICENSES_LINUX_PACKAGES)); \
-		$(call go-licenses-for,darwin,arm64,report,$(GO_LICENSES_DARWIN_PACKAGES)); \
+		$(call go-licenses-for,linux,amd64,report,$(GO_LICENSES_PACKAGES)); \
+		$(call go-licenses-for,linux,arm64,report,$(GO_LICENSES_PACKAGES)); \
 	} > "$${tmp}" 2> "$(LICENSE_REPORT_DIR)/go-licenses-report.stderr.log"; \
 	sort -u -o "$${tmp}" "$${tmp}"; \
 	chmod =rw "$${tmp}"; \

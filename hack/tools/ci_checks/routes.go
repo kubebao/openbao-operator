@@ -104,7 +104,7 @@ var routeRules = map[string]routeRule{
 		`^(go\.(mod|sum)$|vendor/|Makefile|mk/)`,
 	}},
 	"operator_upgrade_e2e": {patterns: []string{
-		`^(api/stability/v1alpha1\.yaml|charts/openbao-operator/|cmd/api-migration/|release-notes/)`,
+		`^(api/stability/v1alpha1\.yaml|charts/openbao-operator/|release-notes/)`,
 		`^test/(e2e/suites\.yaml|fixtures/(api-migration|operator-upgrade)/)`,
 		`^hack/ci/(operator-upgrade[^/]*|test-operator-upgrade[^/]*|test_e2e_operator_upgrade[^/]*)$`,
 		`^(Dockerfile(\.init)?$|hack/dev/tool-versions\.env$|Makefile|mk/)`,

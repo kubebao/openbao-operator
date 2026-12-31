@@ -5,7 +5,6 @@ weight: 13
 aliases:
   - /docs/reference/operator-upgrades/
 verifiedBy:
-  - cmd/api-migration/README.md
   - cmd/controller/check_upgrade.go
   - internal/service/workload/handoff.go
   - internal/port/workload/upgrade_compatibility.go
@@ -48,8 +47,8 @@ see [Upgrade OpenBao](../upgrades/).
 Before upgrading from 0.7 to 0.8, [assess the installation](../upgrade-assessment/).
 
 {{< callout type="warning" title="0.6 to 0.7 moves the API group" >}}
-The 0.7 line serves `kubebao.org/v1alpha1` instead of `openbao.org/v1alpha1`. Move a 0.6 installation with
-[the API group migration](../api-group-migration/), not with the Helm upgrade on this page.
+The 0.7 line serves `kubebao.org/v1alpha1` instead of `openbao.org/v1alpha1`. Move a 0.6 installation to
+0.7 with [the API group migration](../api-group-migration/) first, not with the Helm upgrade on this page.
 {{< /callout >}}
 
 {{< callout type="warning" title="Back up before changing the operator" >}}

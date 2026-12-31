@@ -15,7 +15,7 @@ groupTransitions:
   - from: openbao.org
     to: kubebao.org
     release: 0.7.0
-    migration: cmd/api-migration
+    migration: https://github.com/kubebao/openbao-operator/tree/release-0.7/cmd/api-migration
 resources:
   - kind: OpenBaoCluster
     crd: config/crd/bases/kubebao.org_openbaoclusters.yaml

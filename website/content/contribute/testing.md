@@ -53,9 +53,8 @@ Functional CI runs OpenBao 2.7.4 on Kubernetes 1.37.0. The release matrix also i
 Run `make e2e-release-matrix` to inspect the selected scenarios. Single-step upgrades start at OpenBao 2.7.2.
 The two-step scenarios also test migration from 2.6.
 
-The API migration test uses an OpenBao 2.6.5 SoftHSM image and 2.6 plugin registration. Keep this image
-at 2.6.5. The separate Ginkgo SoftHSM suite also defaults to 2.6.5. If you build a different image for
-Ginkgo, set `E2E_OPENBAO_VERSION` to match. This override has no effect on the API migration test.
+The SoftHSM suite defaults to an OpenBao 2.6.5 image and 2.6 plugin registration. If you build a different image, set
+`E2E_OPENBAO_VERSION` to match.
 
 The release candidate checks operator upgrades on 1.37.0 and 1.34.11. The second check uses the
 [Kind 0.33.0](https://github.com/kubernetes-sigs/kind/releases/tag/v0.33.0) image for the oldest minor that
@@ -156,7 +155,6 @@ These need Docker unless noted.
 | Controller JWT | Token issuance and cross-target replay | `make test-controller-jwt-openbao` |
 | TLS key exchange | Hybrid post-quantum TLS on Raft and listeners | `make test-tls-key-exchange-openbao` |
 | Operator upgrade | Resources created by the previous stable operator | `make test-e2e-operator-upgrade` |
-| API migration | Released installations moved to `kubebao.org` | `make test-e2e-api-migration` |
 | Performance | Reconcile cost, convergence, and lifecycle timing | `make verify-perf` |
 | Existing cluster | An isolated test cluster with `KUBECONFIG` and `E2E_OPERATOR_IMAGE` | `make test-e2e-existing` |
 

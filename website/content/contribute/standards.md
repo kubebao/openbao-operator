@@ -74,9 +74,8 @@ structure, style, and version lines. Run `make docs-serve` to preview the site a
 Target `main` for features, routine dependency updates and fixes. If a fix also needs a patch, identify the affected
 release line and explain the urgency under **Risk and Compatibility**. Until 0.8.0 ships, propose backports to
 `release-0.7` only for urgent security or data integrity issues, regressions or broken backup, restore or upgrade
-paths. After 0.8.0 ships, target `release-0.8` for regular backports. Limit backports to `release-0.7` to
-migrator security and correctness fixes during the announced
-[migration support window](/contribute/release/#check-the-migration-support-window).
+paths. After 0.8.0 ships, target `release-0.8` for regular backports. Until 30 April 2027, limit backports to
+`release-0.7` to [migrator security and correctness fixes](/contribute/release/#support-the-07x-migrator).
 
 Before merging a fix on `main`, ask a maintainer to choose one of these options.
 

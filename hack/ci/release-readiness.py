@@ -26,7 +26,7 @@ ROOT = Path(__file__).resolve().parents[2]
 REPOSITORY = "kubebao/openbao-operator"
 GITHUB = f"https://github.com/{REPOSITORY}"
 WORKFLOW = ".github/workflows/release-candidate.yml"
-NIGHTLY = ".github/workflows/nightly.yml"  # Runs every API migration case.
+NIGHTLY = ".github/workflows/nightly.yml"  # Runs every API migration case on release-0.7.
 MANAGER = "dc-tec"  # The release manager that the Release PR Gate requires.
 SHA = re.compile(r"[0-9a-f]{40}")
 BRANCH = re.compile(r"main|release-[0-9]+\.[0-9]+")  # The branches that the Release Candidate workflow accepts.
@@ -45,7 +45,7 @@ SCANS = ("Security Gate (vulncheck + Semgrep)", *(
 UPGRADES = ("Operator Upgrade E2E (primary)", "Operator Upgrade E2E (Kubernetes 1.34)")
 MIGRATIONS = ("commit", "rollback", "recovery", "ha", "chart", "kustomize", "hardened", "argocd-3.6", "flux-2.10",
               "flux-2.10-helmrelease")
-MIGRATION_LINE = "0.7."  # The line that needs the full migration matrix during its support window.
+MIGRATION_LINE = "0.7."  # Only this line has the migrator. It needs the full matrix during its support window.
 # A job can succeed although one of its steps was skipped.
 STEPS = {
     "Approve Candidate Publication": ("Require release manager approval",),
@@ -59,7 +59,8 @@ STEPS = {
 SBOMS = {f"sbom-{name}.spdx.json": name for name in IMAGES.values()}
 CBOMS = {f"cbom-openbao-operator-linux-{arch}.cdx.json": arch for arch in ("amd64", "arm64")}
 PAYLOADS = {"install.yaml", "crds.yaml", "operator-policy-approval.hcl", "operator-policy-approval-with-backup.hcl",
-            "api-migration-darwin-arm64", "api-migration-linux-amd64", "api-migration-linux-arm64", *SBOMS, *CBOMS}
+            *SBOMS, *CBOMS}
+MIGRATORS = {"api-migration-darwin-arm64", "api-migration-linux-amd64", "api-migration-linux-arm64"}
 LANE = re.compile(r"e2e-artifacts-release-gate-kind-(?P<lane>.+)-(?P<attempt>[1-9]\d*)")
 LATER = (
     ("release-tag", "tag", "Signed tag that names a commit with the qualified tree"),
@@ -390,6 +391,7 @@ def executions(records):
 class Report:
     def __init__(self, evidence, expected, now, matrix=None, preview=None, docs_base=None):
         self.data, self.expected, self.now = evidence, expected, now
+        self.migrator = expected["version"].startswith(MIGRATION_LINE)
         self.matrix, self.preview, self.docs_base = matrix, preview, docs_base
         self.run, self.pull = evidence["run"], evidence["pull_request"]
         # The source, the checks and the gate were read for the head of the first observation. Labels and reviews come
@@ -538,10 +540,11 @@ class Report:
             return
         chart = f"openbao-operator-{self.expected['version']}.tgz"
         files, checksums = bundle["files"], bundle["checksums"]
-        check.need(not (missing := (PAYLOADS | {chart}) - files.keys()), f"the bundle lacks {', '.join(sorted(missing))}")
+        payloads = PAYLOADS | (MIGRATORS if self.migrator else set())
+        check.need(not (missing := (payloads | {chart}) - files.keys()), f"the bundle lacks {', '.join(sorted(missing))}")
         invalid = sorted(name for name, digest in files.items() if not HEX.fullmatch(digest or ""))
         check.need(not invalid, f"the bundle has no valid digest for {', '.join(invalid)}")
-        check.expect(checksums.keys() == PAYLOADS, "checksums.txt does not list the expected payloads")
+        check.expect(checksums.keys() == payloads, "checksums.txt does not list the expected payloads")
         wrong = sorted(name for name in checksums if files.get(name) != checksums[name])
         check.expect(not wrong, f"checksums.txt does not match {', '.join(wrong)}")
         check.expect(bundle["images"].keys() == IMAGES.keys() and all(map(DIGEST.fullmatch, bundle["images"].values())),
@@ -825,10 +828,9 @@ class Report:
     def build(self):
         specs = [("candidate", "Candidate identity"), ("merge_tree", "Qualified merge tree"),
                  ("qualification", "Qualification run"), ("head_checks", "Required PR checks"), ("bundle", "Candidate bundle"),
-                 ("e2e", "Planned E2E cases"), ("upgrade", "Upgrade from the previous stable release"),
-                 ("migration", "Core API migration")]
-        if self.expected["version"].startswith(MIGRATION_LINE):
-            specs.append(("full_migration", "Full API migration matrix"))
+                 ("e2e", "Planned E2E cases"), ("upgrade", "Upgrade from the previous stable release")]
+        if self.migrator:
+            specs += [("migration", "Core API migration"), ("full_migration", "Full API migration matrix")]
         specs += [("scans", "Security scans"), ("reproducibility", "Byte reproducibility"), ("provenance", "Image provenance"),
                   ("sbom", "SBOMs"), ("cbom", "CBOMs"), ("docs_preview", "Documentation preview")]
         advisory = [("retries", "Reruns"), ("nightly", "Nightly"), ("performance", "Performance")]
