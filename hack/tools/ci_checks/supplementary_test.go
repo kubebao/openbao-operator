@@ -20,11 +20,6 @@ func TestSupplementaryIdentity(t *testing.T) {
 		t.Fatal(err)
 	}
 	var workflow struct {
-		On struct {
-			PullRequest struct {
-				Types []string `yaml:"types"`
-			} `yaml:"pull_request"`
-		} `yaml:"on"`
 		Concurrency struct {
 			Group  string `yaml:"group"`
 			Cancel string `yaml:"cancel-in-progress"`
@@ -38,11 +33,7 @@ func TestSupplementaryIdentity(t *testing.T) {
 	}
 	// A skipped job with the required name could also satisfy branch protection.
 	// Use a single gate whose name depends only on the event.
-	const gate = "${{ github.event_name == 'workflow_dispatch' && 'CI Supplementary' || " +
-		"github.event.pull_request.draft && 'CI Draft' || 'CI Required' }}"
-	if !slices.Contains(workflow.On.PullRequest.Types, "ready_for_review") {
-		t.Error("a draft that becomes ready must start the full plan")
-	}
+	const gate = "${{ github.event_name == 'workflow_dispatch' && 'CI Supplementary' || 'CI Required' }}"
 	const group = "${{ github.workflow }}-${{ github.event_name }}-" +
 		"${{ github.event_name == 'workflow_dispatch' && github.run_id || github.event.pull_request.number || github.ref }}"
 	if workflow.Jobs["ci-required"].Name != gate {

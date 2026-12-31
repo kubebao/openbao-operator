@@ -29,12 +29,19 @@ verifiedBy:
 
 Pull-request CI selects checks from changed paths, including both sides of a rename. `CI Required` validates
 the recorded plan for that run. It fails if a selected job fails, is cancelled, is missing, or is skipped.
-Changes confined to the documentation site normally skip cluster E2E tests.
 
-A draft pull request skips the E2E lanes, the operator upgrade test, and the image and test binary builds that only
-they need. All other selected checks run. Mark the pull request ready for review to start the complete plan. A draft
-run reports `CI Draft` instead of `CI Required`, so it cannot satisfy the merge gate. To test a draft in a cluster,
-[add a request label](#request-more-e2e-coverage).
+A pull request to `main` runs only the fast checks. The E2E lanes, the operator upgrade test, and the fuzz tests run in
+the merge queue, on the commit that becomes `main`:
+
+| Event | What runs |
+| --- | --- |
+| Pull request to `main` | The fast checks that the changed paths select, plus the E2E suites that a [label](#request-more-e2e-coverage) requests |
+| [Merge group](#merge-groups) | Every check and the full E2E set |
+| [Push to `main`](#pushes-to-main) | The Edge build, without tests if a merge group tested the commit |
+| [Nightly](#nightly) | What the merge queue does not test |
+
+Release branches have no merge queue. A pull request to a `release-X.Y` branch also runs the fuzz and E2E tests that the
+changed paths select. Changes confined to the documentation site normally skip them.
 
 To reproduce the cluster-independent checks locally, run the [local baseline](../setup/#establish-the-local-baseline).
 `operator:ci-core` runs `make ci-core`, which needs Docker because it builds and scans the images.
@@ -75,8 +82,8 @@ make ci-plan CI_PLAN_FORK=true CI_PLAN_LABELS=ci:backup,ci:seal
 make ci-plan CI_PLAN_MODE=committed CI_PLAN_EVENT=workflow_dispatch CI_PLAN_BASE= CI_PLAN_MANUAL=backup,seal
 ```
 
-The default event is a same-repository pull request that is ready for review and has no labels. Set
-`CI_PLAN_DRAFT=true` to preview a draft. For `CI_PLAN_EVENT=push`, use committed mode and an empty `CI_PLAN_BASE`.
+The default event is a same-repository pull request to `main` without labels. For another target, set
+`CI_PLAN_BASE_REF` to the branch name. For `CI_PLAN_EVENT=push`, use committed mode and an empty `CI_PLAN_BASE`.
 Manual runs and merge groups also have no base. Manual runs accept `full`, `backup`, `upgrade`, `hardened`, and `seal`
 as comma-separated requests.
 
@@ -132,8 +139,7 @@ images, run, and attempt that the lane used.
 `unmeasured` lists successful work without a recorded duration. It does not change the status. On a rerun, a job
 without a start time is also `unverified`, because the start time shows which attempt ran it. The record has no times
 for inherited jobs. If a required record is missing, the comparison stops without a `results.json`. Do not treat this
-as a pass. Manual and label-triggered runs have the scope `supplementary`, and draft runs have the scope `draft`. They
-do not replace a required result.
+as a pass. Manual and label-triggered runs have the scope `supplementary`. They do not replace a required result.
 
 Replay the examples from the repository root. The first command passes. The second fails because one case was skipped
 on Kubernetes 1.36, although the recorded gate succeeded:
@@ -284,7 +290,7 @@ make ci-plan CI_PLAN_MODE=committed CI_PLAN_EVENT=push CI_PLAN_BASE= CI_PLAN_TES
 | Job | Local command |
 | --- | --- |
 | Lint | `make lint-ci` |
-| Repository Checks | `make verify-go-toolchain-sync verify-fmt verify-generated`, the API contract commands below, then `make license-check verify-tidy` |
+| Repository Checks | `make verify-go-toolchain-sync verify-fmt verify-generated verify-e2e-manifest`, the API contract commands below, then `make license-check verify-tidy` |
 | Unit Tests | `make test GO_PACKAGE_PATTERNS=./hack/...` |
 | Envtest Integration, in three parts | `make test-ci` |
 | OpenBao Components | Run the component commands below |
@@ -297,6 +303,8 @@ make ci-plan CI_PLAN_MODE=committed CI_PLAN_EVENT=push CI_PLAN_BASE= CI_PLAN_TES
 | Helm Chart | `make verify-helm helm-test helm-e2e-smoke`, then `bash hack/ci/verify-openshift-helm.sh` |
 | Operator Upgrade E2E | `make test-e2e-operator-upgrade` |
 | E2E lanes | `make test-e2e E2E_LABEL_FILTER=...` (see [Run E2E tests](../testing/#run-e2e-tests)) |
+
+A pull request to `main` skips Fuzz Smoke. It runs Operator Upgrade E2E and E2E lanes only with a request label.
 
 `Unit Tests` covers the tooling in `hack/`. `Envtest Integration` runs all other unit tests with the integration tests, so
 no test runs twice.
@@ -331,7 +339,8 @@ E2E lanes come from `test/e2e/suites.yaml`. Do not duplicate routing or version 
 ### Investigate an OpenBao component failure
 
 When CI selects the Go tests, `OpenBao Components` runs the five OpenBao checks one after another. All must pass
-for `CI Required`. Unit Tests and Envtest Integration can finish independently. The log prints the command that reproduces each check.
+for `CI Required`. Unit Tests and Envtest Integration can finish independently. The log prints the command that
+reproduces each check.
 
 1. Open the first failing attempt. Match the revision, run and attempt to
    `openbao-components-<run>-<attempt>`. CI retains each artifact for seven days. A cancelled runner might stop
@@ -345,6 +354,8 @@ for `CI Required`. Unit Tests and Envtest Integration can finish independently. 
    If the evidence or authorization is unclear, stop and ask a maintainer.
 
 ### Changed E2E files
+
+This section applies to pull requests to release branches. The merge queue runs every automatic scenario.
 
 When you change a file under `test/e2e/`, CI adds the scenarios that run it to the lanes selected by the path
 rules. A scenario file adds its own scenarios. A shared helper adds the scenarios in every file that uses it,
@@ -371,7 +382,10 @@ manual environment stay opt-in.
 
 ## Request more E2E coverage
 
-CI selects backup, upgrade, security, provisioner, admission, controller, and seal coverage directly from paths.
+The merge queue runs the full set. Request E2E tests earlier when a change can break a cluster operation and you want
+the result before review. On a pull request to a release branch, CI also selects backup, upgrade, security, provisioner,
+admission, controller, and seal coverage directly from paths.
+
 Automatic labels such as `backup`, `upgrades`, and `controller` are for triage. Adding or removing them does not
 change the plan.
 
