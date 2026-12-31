@@ -272,10 +272,9 @@ func TestInfraNetwork_ActiveMetricsListenerChangesPort(t *testing.T) {
 	monitor.SetAPIVersion("monitoring.coreos.com/v1")
 	monitor.SetKind("ServiceMonitor")
 	require.NoError(t, manager.Reconcile(ctx, logr.Discard(), cluster))
-	require.NoError(t, k8sClient.Get(ctx, key, monitor))
-	require.NotEmpty(t, monitor.GetUID())
-
-	readPort := func(port int32, target string) *corev1.Service {
+	var first *corev1.Service
+	var monitorUID types.UID
+	checkScrape := func(port int32, target string) {
 		t.Helper()
 		svc := &corev1.Service{}
 		require.NoError(t, k8sClient.Get(ctx, key, svc))
@@ -285,12 +284,28 @@ func TestInfraNetwork_ActiveMetricsListenerChangesPort(t *testing.T) {
 		require.Equal(t, []corev1.ServicePort{{
 			Name: "https-metrics", Protocol: corev1.ProtocolTCP, Port: port, TargetPort: intstr.FromString(target),
 		}}, svc.Spec.Ports)
-		return svc
+		require.NoError(t, k8sClient.Get(ctx, key, monitor))
+		endpoints, found, err := unstructured.NestedSlice(monitor.Object, "spec", "endpoints")
+		require.NoError(t, err)
+		require.True(t, found)
+		require.Len(t, endpoints, 1)
+		endpoint, ok := endpoints[0].(map[string]any)
+		require.True(t, ok)
+		require.Equal(t, "https-metrics", endpoint["port"])
+
+		if first == nil {
+			first, monitorUID = svc, monitor.GetUID()
+			require.NotEmpty(t, first.UID)
+			require.NotEmpty(t, first.Spec.ClusterIPs)
+			require.NotContains(t, first.Spec.ClusterIPs, "None")
+			require.NotEmpty(t, monitorUID)
+			return
+		}
+		require.Equal(t, first.UID, svc.UID)
+		require.Equal(t, first.Spec.ClusterIPs, svc.Spec.ClusterIPs)
+		require.Equal(t, first.Spec.Selector, svc.Spec.Selector)
+		require.Equal(t, monitorUID, monitor.GetUID())
 	}
-	first := readPort(8200, "api")
-	require.NotEmpty(t, first.UID)
-	require.NotEmpty(t, first.Spec.ClusterIPs)
-	require.NotContains(t, first.Spec.ClusterIPs, "None")
 	configure := func(listener, scrape bool) {
 		t.Helper()
 		current := &openbaov1alpha1.OpenBaoCluster{}
@@ -303,17 +318,25 @@ func TestInfraNetwork_ActiveMetricsListenerChangesPort(t *testing.T) {
 		require.NoError(t, k8sClient.Update(ctx, current))
 		require.NoError(t, manager.Reconcile(ctx, logr.Discard(), current))
 	}
+
+	checkScrape(8200, "api")
 	configure(true, true)
-	dedicated := readPort(9202, "metrics")
+	checkScrape(9202, "metrics")
 	configure(false, true)
-	for _, svc := range []*corev1.Service{dedicated, readPort(8200, "api")} {
-		require.Equal(t, first.UID, svc.UID)
-		require.Equal(t, first.Spec.ClusterIPs, svc.Spec.ClusterIPs)
-		require.Equal(t, first.Spec.Selector, svc.Spec.Selector)
-	}
+	checkScrape(8200, "api")
+	configure(true, true)
+	checkScrape(9202, "metrics")
+
+	// Disable only the monitor. The dedicated listener is still requested.
 	configure(true, false)
-	require.True(t, apierrors.IsNotFound(k8sClient.Get(ctx, key, &corev1.Service{})))
-	require.True(t, apierrors.IsNotFound(k8sClient.Get(ctx, key, monitor)))
+	for _, obj := range []client.Object{&corev1.Service{}, monitor} {
+		err := k8sClient.Get(ctx, key, obj)
+		require.True(t, apierrors.IsNotFound(err), "get %T: %v", obj, err)
+		var status *apierrors.StatusError
+		require.ErrorAs(t, err, &status)
+		require.NotNil(t, status.ErrStatus.Details)
+		require.Equal(t, key.Name, status.ErrStatus.Details.Name)
+	}
 }
 
 func TestInfraNetwork_Ingress_CreatesAndDeletes(t *testing.T) {
