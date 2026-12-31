@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/go-logr/logr"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	authorizationv1 "k8s.io/api/authorization/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
@@ -59,9 +60,23 @@ func TestCiliumAPIServerPolicyLifecycle(t *testing.T) {
 	require.EqualValues(t, 6443, cluster.Spec.Network.APIServerEgress.Port)
 	controller := newImpersonatedClient(t, controllerUsername)
 	manager := networking.NewManagerWithReader(controller, controller, k8sScheme, "openbao-operator-system", constants.PlatformKubernetes)
-	// Wait for admission to observe the installed policies, then exercise SSA as
-	// the real controller identity rather than the envtest administrator.
-	require.Eventually(t, func() bool { return manager.Reconcile(ctx, logr.Discard(), cluster) == nil }, 5*time.Second, 100*time.Millisecond)
+	// A permitted reconcile can succeed before the admission policy is active.
+	// Wait on a separate dry run. Never retry a mutation that must be denied.
+	const ownership = "The operator can only manage CiliumNetworkPolicies"
+	const direct = "Direct modification of OpenBao-managed resources is prohibited"
+	probe := ciliumPolicyObject(namespace, "admission-probe")
+	probe.Object["spec"] = map[string]interface{}{"endpointSelector": map[string]interface{}{}}
+	allowed := 0
+	require.EventuallyWithT(t, func(collect *assert.CollectT) {
+		err := controller.Create(ctx, probe.DeepCopy(), client.DryRunAll)
+		if err == nil {
+			allowed++
+		}
+		assert.ErrorContains(collect, err, managedMutationPolicyID)
+		assert.ErrorContains(collect, err, "denied request: "+ownership)
+	}, 5*time.Second, 50*time.Millisecond)
+	t.Logf("Cilium policy admission denied the probe after %d permitted dry runs", allowed)
+	require.NoError(t, manager.Reconcile(ctx, logr.Discard(), cluster))
 	policy := ciliumPolicyObject(namespace, cluster.Name+"-api-server")
 	require.NoError(t, k8sClient.Get(ctx, client.ObjectKeyFromObject(policy), policy))
 	require.Equal(t, string(cluster.UID), policy.GetAnnotations()[constants.AnnotationOpenBaoOwnerUID])
@@ -83,19 +98,32 @@ func TestCiliumAPIServerPolicyLifecycle(t *testing.T) {
 	require.Contains(t, egress[0], "toEntities")
 	require.Contains(t, policy.Object["spec"], "enableDefaultDeny")
 	// Direct edits, label removal, forged provenance, and adoption are denied.
+	denied := func(err error, message string) {
+		t.Helper()
+		requireManagedMutationDenied(t, err)
+		require.True(t, apierrors.IsForbidden(err), "%v", err)
+		require.ErrorContains(t, err, "denied request: "+message)
+	}
 	user := newPrivilegedImpersonatedClient(t, "cilium-test-user")
 	before := policy.DeepCopy()
 	policy.SetLabels(nil)
-	requireAdmissionDenied(t, user.Patch(ctx, policy, client.MergeFrom(before)))
-	requireAdmissionDenied(t, user.Delete(ctx, before))
+	denied(user.Patch(ctx, policy, client.MergeFrom(before)), direct)
+	denied(user.Delete(ctx, before), direct)
 	takeover := external.DeepCopy()
 	takeover.SetLabels(before.GetLabels())
 	takeover.SetOwnerReferences(before.GetOwnerReferences())
 	takeover.SetAnnotations(before.GetAnnotations())
-	requireAdmissionDenied(t, controller.Patch(ctx, takeover, client.MergeFrom(external)))
+	denied(controller.Patch(ctx, takeover, client.MergeFrom(external)), ownership)
 	rogue := ciliumPolicyObject(namespace, "rogue-api-server")
 	rogue.Object["spec"] = external.Object["spec"]
-	requireAdmissionDenied(t, controller.Create(ctx, rogue))
+	denied(controller.Create(ctx, rogue), ownership)
+	for _, prior := range []*unstructured.Unstructured{before, external} {
+		live := ciliumPolicyObject(namespace, prior.GetName())
+		require.NoError(t, k8sClient.Get(ctx, client.ObjectKeyFromObject(prior), live))
+		require.Equal(t, prior.GetUID(), live.GetUID())
+		require.Equal(t, prior.GetResourceVersion(), live.GetResourceVersion())
+	}
+	require.True(t, apierrors.IsNotFound(k8sClient.Get(ctx, client.ObjectKeyFromObject(rogue), rogue)))
 	cluster.Spec.Network.APIServerEgress = nil
 	require.NoError(t, k8sClient.Update(ctx, cluster))
 	// A controller upgraded before RBAC must retry cleanup after permissions return.

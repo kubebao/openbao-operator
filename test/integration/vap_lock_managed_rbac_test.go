@@ -28,6 +28,17 @@ import (
 	provisionerpkg "github.com/kubebao/openbao-operator/internal/service/provisioner"
 )
 
+const (
+	managedMutationPolicyName = "openbao-operator-openbao-lock-managed-resource-mutations"
+	managedMutationPolicyID   = "ValidatingAdmissionPolicy '" + managedMutationPolicyName + "'"
+)
+
+func requireManagedMutationDenied(t *testing.T, err error) {
+	t.Helper()
+	require.ErrorContains(t, err, managedMutationPolicyID)
+	require.ErrorContains(t, err, "denied request:")
+}
+
 func newPrivilegedImpersonatedClient(t *testing.T, username string) client.Client {
 	t.Helper()
 
@@ -833,7 +844,7 @@ func configureStorageProvisionerServiceAccounts(t *testing.T, usernames ...strin
 	value, err := json.Marshal(usernames)
 	require.NoError(t, err)
 	policy := &admissionv1.ValidatingAdmissionPolicy{}
-	key := client.ObjectKey{Name: pvcSyncPolicyName}
+	key := client.ObjectKey{Name: managedMutationPolicyName}
 	require.NoError(t, k8sClient.Get(ctx, key, policy))
 	original := policy.DeepCopy()
 	for i := range policy.Spec.Variables {

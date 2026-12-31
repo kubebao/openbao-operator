@@ -21,8 +21,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
-const pvcSyncPolicyName = "openbao-operator-openbao-lock-managed-resource-mutations"
-
 func TestVAP_PVCBindingSync(t *testing.T) {
 	// This test changes the shared policy and must remain sequential. Parallel
 	// top-level integration tests run after sequential tests finish.
@@ -230,15 +228,15 @@ func TestVAP_PVCBindingSync(t *testing.T) {
 			if test.allowed {
 				require.NoError(t, err)
 			} else {
-				requirePVCSyncDenied(t, err)
+				requireManagedMutationDenied(t, err)
 			}
 		})
 	}
 
 	t.Run("create-delete-and-other-resources", func(t *testing.T) {
 		claim := newManagedStatefulSetPVC(namespace, "example", "sync-create")
-		requirePVCSyncDenied(t, syncer.Create(ctx, claim, client.DryRunAll))
-		requirePVCSyncDenied(t, syncer.Delete(ctx, probe, client.DryRunAll))
+		requireManagedMutationDenied(t, syncer.Create(ctx, claim, client.DryRunAll))
+		requireManagedMutationDenied(t, syncer.Delete(ctx, probe, client.DryRunAll))
 		for _, obj := range []client.Object{
 			&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "sync-secret", Namespace: namespace, Labels: probe.Labels}},
 			&corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "sync-pod", Namespace: namespace, Labels: probe.Labels},
@@ -249,7 +247,7 @@ func TestVAP_PVCBindingSync(t *testing.T) {
 				RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: "sync-role"},
 			},
 		} {
-			requirePVCSyncDenied(t, syncer.Create(ctx, obj, client.DryRunAll))
+			requireManagedMutationDenied(t, syncer.Create(ctx, obj, client.DryRunAll))
 		}
 	})
 
@@ -286,7 +284,7 @@ func grantPVCBindingSyncWriteAccess(t *testing.T, namespace, username string) {
 func configurePVCBindingSync(t *testing.T, callers string) {
 	t.Helper()
 	policy := &admissionv1.ValidatingAdmissionPolicy{}
-	require.NoError(t, k8sClient.Get(ctx, client.ObjectKey{Name: pvcSyncPolicyName}, policy))
+	require.NoError(t, k8sClient.Get(ctx, client.ObjectKey{Name: managedMutationPolicyName}, policy))
 	before := policy.DeepCopy()
 	var value map[string][]string
 	require.NoError(t, json.Unmarshal([]byte(callers), &value))
@@ -299,7 +297,7 @@ func configurePVCBindingSync(t *testing.T, callers string) {
 		require.NoError(t, k8sClient.Patch(ctx, policy, client.MergeFrom(before)))
 		t.Cleanup(func() {
 			current := &admissionv1.ValidatingAdmissionPolicy{}
-			require.NoError(t, k8sClient.Get(ctx, client.ObjectKey{Name: pvcSyncPolicyName}, current))
+			require.NoError(t, k8sClient.Get(ctx, client.ObjectKey{Name: managedMutationPolicyName}, current))
 			original := current.DeepCopy()
 			current.Spec.Variables[i].Expression = old
 			require.NoError(t, k8sClient.Patch(ctx, current, client.MergeFrom(original)))
@@ -307,11 +305,4 @@ func configurePVCBindingSync(t *testing.T, callers string) {
 		return
 	}
 	t.Fatal("PVC binding sync caller variable is missing")
-}
-
-func requirePVCSyncDenied(t *testing.T, err error) {
-	t.Helper()
-	require.Error(t, err)
-	require.Contains(t, err.Error(), "ValidatingAdmissionPolicy '"+pvcSyncPolicyName+"'")
-	require.Contains(t, err.Error(), "denied request:")
 }
