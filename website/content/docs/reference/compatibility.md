@@ -23,7 +23,7 @@ method, distribution, seal, storage driver, or topology.
 
 | Version | Validation | Support posture |
 | --- | --- | --- |
-| 1.37.x | Pull requests, nightly tests, release checks, and operator upgrades on 1.37.0 | Primary target with OpenBao 2.7.4 |
+| 1.37.x | CI, weekly network tests, release checks, and operator upgrades on 1.37.0 | Primary target with OpenBao 2.7.4 |
 | 1.36.x | Daily smoke tests, alternating weekly tests, and release checks on 1.36.4 | Compatibility target |
 | 1.35.x | Daily smoke tests, alternating weekly tests, and release checks on 1.35.8 | Compatibility target |
 | 1.34.x | Operator upgrade from the previous stable release to the release candidate on 1.34.11 only | Helm minimum. [Upstream support ended on October 27, 2026](https://kubernetes.io/releases/1.34/). |
