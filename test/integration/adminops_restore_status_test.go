@@ -21,6 +21,7 @@ import (
 )
 
 func TestAdminOpsFinalPatchPreservesConcurrentRestore(t *testing.T) {
+	t.Parallel()
 	baseWriter, err := client.NewWithWatch(cfg, client.Options{Scheme: k8sScheme})
 	require.NoError(t, err)
 	completedAt := metav1.NewTime(time.Now().UTC().Truncate(time.Second))

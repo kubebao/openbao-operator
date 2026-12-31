@@ -23,6 +23,7 @@ import (
 )
 
 func TestTerminalPodCleanupRealAPI(t *testing.T) {
+	t.Parallel()
 	ensureDefaultAdmissionPoliciesApplied(t)
 	operator := newControllerClient(t)
 	syncer := newPrivilegedImpersonatedClient(t, "kubernetes-super-admin")

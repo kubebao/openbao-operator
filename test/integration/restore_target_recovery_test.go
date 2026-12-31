@@ -21,6 +21,7 @@ import (
 )
 
 func TestRestoreTargetRecoverySurvivesManagerReplacement(t *testing.T) {
+	t.Parallel()
 	ensureDefaultAdmissionPoliciesApplied(t)
 	for _, tc := range []struct {
 		name    string

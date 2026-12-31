@@ -19,6 +19,7 @@ import (
 )
 
 func TestAdminOpsFinalPatchPreservesUpgradeRequestSiblings(t *testing.T) {
+	t.Parallel()
 	baseWriter, err := client.NewWithWatch(cfg, client.Options{Scheme: k8sScheme})
 	require.NoError(t, err)
 	for _, racePatch := range []bool{false, true} {

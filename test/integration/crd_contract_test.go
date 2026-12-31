@@ -587,6 +587,7 @@ func TestCRD_OpenBaoCluster_AcceptsVoterResources(t *testing.T) {
 }
 
 func TestCRD_OpenBaoCluster_AcceptsMigratedStabilityFixture(t *testing.T) {
+	t.Parallel()
 	data, err := os.ReadFile(filepath.Join("..", "fixtures", "api-migration", "0.5.0-openbaocluster.yaml"))
 	if err != nil {
 		t.Fatalf("read migrated API fixture: %v", err)

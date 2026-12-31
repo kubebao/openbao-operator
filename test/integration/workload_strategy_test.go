@@ -21,6 +21,7 @@ import (
 )
 
 func TestWorkloadStrategyLockPrecedesTemplateApply(t *testing.T) {
+	t.Parallel()
 	ensureDefaultAdmissionPoliciesApplied(t)
 	for _, outcome := range []string{"success", "conflict", "lost response", "replacement"} {
 		t.Run(outcome, func(t *testing.T) {

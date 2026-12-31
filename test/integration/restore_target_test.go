@@ -114,6 +114,7 @@ func setRestoreDestinationApproval(t *testing.T, namespace, value string) {
 }
 
 func TestCRD_FreshRestoreOptions(t *testing.T) {
+	t.Parallel()
 	namespace := newTestNamespace(t)
 	setRestoreDestinationApproval(t, namespace, "true")
 	for _, tc := range []struct {

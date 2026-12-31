@@ -22,6 +22,7 @@ import (
 )
 
 func TestRestoreDefaultRoleChangesBeforeHold(t *testing.T) {
+	t.Parallel()
 	c, scheme, cfg := startIsolatedEnv(t, isolatedEnvOptions{
 		crdDirs: []string{filepath.Join("..", "..", "config", "crd", "bases")},
 	})

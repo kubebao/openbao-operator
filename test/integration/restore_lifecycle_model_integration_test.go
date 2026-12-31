@@ -49,6 +49,7 @@ type restoreLifecycleScenario struct {
 }
 
 func TestRestoreLifecycleModelIntegration(t *testing.T) {
+	t.Parallel()
 	setDefaultRestoreModelRapidChecks(t)
 
 	rapid.Check(t, func(rt *rapid.T) {

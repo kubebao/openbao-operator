@@ -73,6 +73,7 @@ func (backupDiagnosticVerifier) Verify(context.Context, string, imageverify.Veri
 }
 
 func TestBackupManagerVerificationPolicyAfterStatusEncoding(t *testing.T) {
+	t.Parallel()
 	for _, policy := range []string{"Warn", "Block"} {
 		t.Run(policy, func(t *testing.T) {
 			cluster := newBackupHistoryCluster(t)
@@ -110,6 +111,7 @@ func TestBackupManagerVerificationPolicyAfterStatusEncoding(t *testing.T) {
 }
 
 func TestBackupManagerStatusRetryPreservesNewerSuccess(t *testing.T) {
+	t.Parallel()
 	cluster := newBackupHistoryCluster(t)
 	key := client.ObjectKeyFromObject(cluster)
 	refresh := func() *api.OpenBaoCluster {

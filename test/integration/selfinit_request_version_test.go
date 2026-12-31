@@ -16,6 +16,7 @@ import (
 )
 
 func TestVAP_OpenBaoCluster_SelfInitRequestVersions(t *testing.T) {
+	t.Parallel()
 	namespace := newTestNamespace(t)
 	waitForOpenBaoClusterAdmissionPolicies(t, namespace)
 	tests := []struct {

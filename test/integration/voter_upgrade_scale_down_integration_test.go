@@ -39,6 +39,7 @@ func (r *voterScaleDownRecorder) PrepareScaleDown(
 }
 
 func TestResizeWaitsForReplacementIdentity(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		count   int32
@@ -83,6 +84,7 @@ func TestResizeWaitsForReplacementIdentity(t *testing.T) {
 }
 
 func TestVoterScaleDownWaitsForUpgradeRetirement(t *testing.T) {
+	t.Parallel()
 	for _, state := range []string{"checkpoint", "cleanup", "lock only"} {
 		t.Run(state, func(t *testing.T) {
 			f := newVoterScaleDownFixture(t, 5)
@@ -115,6 +117,7 @@ func TestVoterScaleDownWaitsForUpgradeRetirement(t *testing.T) {
 }
 
 func TestVoterUpgradeDuringStagedScaleDown(t *testing.T) {
+	t.Parallel()
 	const restartAt = "2026-12-11T12:00:00Z"
 	t.Run("upgrade at five before reducing to three", func(t *testing.T) {
 		testVoterUpgradeDuringStagedScaleDown(t, "", false, 3)

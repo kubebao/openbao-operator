@@ -31,6 +31,7 @@ import (
 )
 
 func TestPublishedSelfInitDuringIssuerOutage(t *testing.T) {
+	t.Parallel()
 	c, scheme, config := startIsolatedEnv(t, isolatedEnvOptions{
 		crdDirs: []string{filepath.Join("..", "..", "config", "crd", "bases")},
 	})
@@ -220,6 +221,7 @@ func testThrottledSelfInitRead(
 }
 
 func TestSelfInitDiscoveryBeforeFirstVoter(t *testing.T) {
+	t.Parallel()
 	c, scheme, config := startIsolatedEnv(t, isolatedEnvOptions{
 		crdDirs: []string{filepath.Join("..", "..", "config", "crd", "bases")},
 	})

@@ -15,6 +15,7 @@ import (
 )
 
 func TestCRD_AutopilotConfiguration(t *testing.T) {
+	t.Parallel()
 	namespace := newTestNamespace(t)
 	for _, voters := range []struct {
 		replicas      int32

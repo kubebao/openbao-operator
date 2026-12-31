@@ -21,6 +21,7 @@ import (
 // Supply Job-controller and kubelet observations through a real API server.
 // This test checks lifecycle decisions, not physical executor termination.
 func TestRestoreManager_WaitsForTerminalJobAndExecutorObservations(t *testing.T) {
+	t.Parallel()
 	for _, succeeded := range []bool{false, true} {
 		for _, deleting := range []bool{false, true} {
 			t.Run(fmt.Sprintf("succeeded=%t/deleting=%t", succeeded, deleting), func(t *testing.T) {

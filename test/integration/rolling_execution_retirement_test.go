@@ -31,6 +31,7 @@ import (
 )
 
 func TestRollingRetryWaitsForForegroundExecutorRetirement(t *testing.T) {
+	t.Parallel()
 	f := newVoterScaleDownFixture(t, 3)
 	cluster, controller := f.cluster, f.operator
 	cluster.Spec.Upgrade = &api.UpgradeConfig{
@@ -181,6 +182,7 @@ func TestFailedRollingUpgradeHoldsRestoreUntilStepDownRetires(t *testing.T) {
 }
 
 func TestRollingCompletionResumesAfterRestoreReleasesLock(t *testing.T) {
+	t.Parallel()
 	cluster := newMinimalClusterObj(newTestNamespace(t), "completed-upgrade")
 	cluster.Spec.Upgrade = &api.UpgradeConfig{JWTAuthRole: "upgrade", Image: "upgrade:test"}
 	require.NoError(t, k8sClient.Create(ctx, cluster))

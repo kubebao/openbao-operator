@@ -330,6 +330,7 @@ func TestSelfInitSecretInputMappingsImmutable(t *testing.T) {
 }
 
 func TestLegacySelfInitSecretInputMappingsAfterDisablement(t *testing.T) {
+	t.Parallel()
 	c, _, _ := startIsolatedEnv(t, isolatedEnvOptions{
 		crdDirs: []string{filepath.Join("..", "..", "config", "crd", "bases")},
 	})

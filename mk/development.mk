@@ -94,14 +94,15 @@ verify-coverage: ## Verify production code under internal/ meets the coverage re
 		--minimum "$(COVERAGE_MIN_INTERNAL)"
 
 .PHONY: test-ci
-test-ci: manifests generate vet kustomize setup-envtest gotestsum test-e2e-support ## Run unit, integration, and E2E support tests and enforce the coverage floor.
+# CI also runs "make test" for the same changes, which covers the tooling in hack/.
+test-ci: manifests generate vet kustomize setup-envtest gotestsum test-e2e-support ## Run unit, integration, and E2E support tests outside hack/ and enforce the coverage floor.
 	KUBEBUILDER_ASSETS="$(shell "$(ENVTEST)" use $(ENVTEST_K8S_VERSION) --bin-dir "$(LOCALBIN)" -p path)" \
 		GOFLAGS="$(GOFLAGS_VENDOR)" \
 		OPENBAO_JWT_TEST_IMAGE="" "$(GOTESTSUM)" --format="$(GOTESTSUM_FORMAT)" -- \
 		-tags=integration \
 		-count=1 \
 		-coverprofile "$(COVERAGE_PROFILE)" \
-		$$(GOFLAGS="$(GOFLAGS_VENDOR)" go list -tags=integration $(GO_PACKAGE_PATTERNS) | grep -vx '$(E2E_SUITE_PACKAGE)')
+		$$(GOFLAGS="$(GOFLAGS_VENDOR)" go list -tags=integration $(filter-out ./hack/...,$(GO_PACKAGE_PATTERNS)) | grep -vx '$(E2E_SUITE_PACKAGE)')
 	$(MAKE) verify-coverage COVERAGE_PROFILE="$(COVERAGE_PROFILE)" COVERAGE_MIN_INTERNAL="$(COVERAGE_MIN_INTERNAL)"
 
 .PHONY: test-integration

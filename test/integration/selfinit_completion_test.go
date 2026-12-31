@@ -29,6 +29,7 @@ import (
 )
 
 func TestSelfInitCompletionAfterRestart(t *testing.T) {
+	t.Parallel()
 	// Only existing Shared clusters can withdraw these requests. Create the
 	// fixtures before the admission policy starts requiring Target on create.
 	c, scheme, config := startIsolatedEnv(t, isolatedEnvOptions{

@@ -21,6 +21,7 @@ import (
 // The isolated API server prevents the hypothetical default from affecting
 // other integration tests.
 func TestControllerJWTMode_StorageDefaultingBoundary(t *testing.T) {
+	t.Parallel()
 	c, _, config := startIsolatedEnv(t, isolatedEnvOptions{
 		crdDirs: []string{filepath.Join("..", "..", "config", "crd", "bases")},
 	})

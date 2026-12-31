@@ -23,7 +23,11 @@ controller wiring, or a real workload.
 | Platform compatibility, disaster recovery, performance | Focused or scheduled validation | See [specialized checks](#run-specialized-checks) |
 
 `make test-ci` runs unit, integration, and E2E support tests together and enforces the coverage floor. It is what the
-`Envtest Integration` CI job runs.
+`Envtest Integration` CI job runs. It skips the tests of the tooling in `hack/`, which `make test` runs.
+
+Slow tests in `test/integration` run in parallel. Call `t.Parallel()` in a new one if it works only in its own
+namespace or starts its own API server. Leave it out when the test sets environment variables or changes
+cluster-wide objects, such as admission policies and CRDs.
 
 The controller-runtime fake client does not replace the API server. Use EnvTest when a test depends on validation,
 defaulting, subresources, watches, cache wiring, `Generation`, or `ResourceVersion`.

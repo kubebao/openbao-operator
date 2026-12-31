@@ -23,6 +23,7 @@ import (
 )
 
 func TestTerminalSiblingReceiptRecoveryAfterNewerBackup(t *testing.T) {
+	t.Parallel()
 	ensureDefaultAdmissionPoliciesApplied(t)
 	for _, failed := range []bool{false, true} {
 		t.Run(map[bool]string{false: "successful-sibling", true: "failed-sibling"}[failed], func(t *testing.T) {

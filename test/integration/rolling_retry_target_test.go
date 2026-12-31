@@ -28,6 +28,7 @@ import (
 )
 
 func TestRollingRetryRequiresObservedRenderedTarget(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name         string
 		oldSource    bool
@@ -146,6 +147,7 @@ func TestRollingRetryRequiresObservedRenderedTarget(t *testing.T) {
 }
 
 func TestScaleDownRetryPublication(t *testing.T) {
+	t.Parallel()
 	for _, tt := range []struct {
 		name      string
 		replicas  int32

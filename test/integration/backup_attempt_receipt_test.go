@@ -28,6 +28,7 @@ import (
 )
 
 func TestScheduledBackupPreservesManualAcknowledgement(t *testing.T) {
+	t.Parallel()
 	ensureDefaultAdmissionPoliciesApplied(t)
 	for _, legacy := range []bool{false, true} {
 		t.Run(map[bool]string{false: "new-receipt", true: "legacy-job"}[legacy], func(t *testing.T) {
@@ -93,6 +94,7 @@ func TestScheduledBackupPreservesManualAcknowledgement(t *testing.T) {
 }
 
 func TestBackupAttemptReceiptRecoveryAfterInterruptedStatus(t *testing.T) {
+	t.Parallel()
 	ensureDefaultAdmissionPoliciesApplied(t)
 	cases := []struct {
 		name       string

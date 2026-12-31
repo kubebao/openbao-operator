@@ -138,6 +138,7 @@ func TestRollingSnapshotWithdrawalConflict(t *testing.T) {
 // The receipt stores a Job name. The execution check covers this stale write.
 // A later retry can reuse a snapshot for the same transition.
 func TestRollingSnapshotReceiptConflict(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name        string
 		failed      bool

@@ -36,6 +36,7 @@ func replaceStatusTarget(t *testing.T, observed *api.OpenBaoCluster) *api.OpenBa
 }
 
 func TestAdminOpsRejectsReplacedStatusTarget(t *testing.T) {
+	t.Parallel()
 	base, err := client.NewWithWatch(cfg, client.Options{Scheme: k8sScheme})
 	require.NoError(t, err)
 	for _, path := range []string{"acknowledgement", "manager"} {
@@ -94,6 +95,7 @@ func assertStatusTargetUnchanged(t *testing.T, expected *api.OpenBaoCluster) {
 }
 
 func TestClusterStatusProjectionConflict(t *testing.T) {
+	t.Parallel()
 	const replace = "replacement"
 	const backup = "concurrent backup"
 	base, err := client.NewWithWatch(cfg, client.Options{Scheme: k8sScheme})
@@ -178,6 +180,7 @@ func TestClusterStatusProjectionConflict(t *testing.T) {
 }
 
 func TestWorkloadInitializationConflict(t *testing.T) {
+	t.Parallel()
 	// Create both legacy clusters before installing the admission policy.
 	// New clusters must use Target, which requires self-init.
 	c, scheme, config := startIsolatedEnv(t, isolatedEnvOptions{

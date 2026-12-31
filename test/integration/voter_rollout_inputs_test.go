@@ -27,6 +27,7 @@ import (
 )
 
 func TestScaleDownRechecksPublishedVoterInputs(t *testing.T) {
+	t.Parallel()
 	const input = "published-transit"
 	for _, tt := range []struct {
 		name                            string

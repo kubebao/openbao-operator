@@ -47,6 +47,7 @@ func editSubmissionAnnotation(key, value string) func(*testing.T, *api.OpenBaoCl
 }
 
 func TestBackupSubmissionRechecksTarget(t *testing.T) {
+	t.Parallel()
 	restoreLock := &api.OperationLockStatus{Operation: api.ClusterOperationRestore, Holder: "openbaorestore/recovery"}
 	nextBackup := &api.OperationLockStatus{
 		Operation: api.ClusterOperationBackup, Holder: constants.ControllerNameOpenBaoCluster + "/backup",

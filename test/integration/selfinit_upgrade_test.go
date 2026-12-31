@@ -104,6 +104,7 @@ func requirePendingSelfInitFiles(t *testing.T, pod *corev1.PodSpec, configMapNam
 }
 
 func TestSelfInitAfterRendererUpgrade(t *testing.T) {
+	t.Parallel()
 	// Model existing Shared clusters. New clusters require Target mode.
 	c, scheme, config := startIsolatedEnv(t, isolatedEnvOptions{
 		crdDirs: []string{filepath.Join("..", "..", "config", "crd", "bases")},

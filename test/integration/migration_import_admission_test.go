@@ -26,6 +26,7 @@ const migrationSourceUIDAnnotation = "migration.kubebao.org/source-uid"
 // An API migration import keeps a Shared Cluster's declared JWT mode, but only a
 // principal granted the migrate verb may mark a create as an import.
 func TestMigrationImportAdmission(t *testing.T) {
+	t.Parallel()
 	c, scheme, config := startIsolatedEnv(t, isolatedEnvOptions{
 		crdDirs: []string{filepath.Join("..", "..", "config", "crd", "bases")},
 	})
@@ -210,6 +211,7 @@ func TestRestoreMigrationImportAdmission(t *testing.T) {
 }
 
 func TestManualBackupTriggerAdmission(t *testing.T) {
+	t.Parallel()
 	c, _, _ := startIsolatedEnv(t, isolatedEnvOptions{
 		crdDirs: []string{filepath.Join("..", "..", "config", "crd", "bases")},
 	})

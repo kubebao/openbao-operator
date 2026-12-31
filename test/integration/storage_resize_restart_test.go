@@ -57,6 +57,7 @@ func (r *resizeRaft) ReconcileAutopilotConfig(context.Context, logr.Logger, *ope
 // Run the workload steps in production order. A storage requeue would
 // prevent the voter rollout reconciler from advancing the partition.
 func TestVoterResizeRestart(t *testing.T) {
+	t.Parallel()
 	t.Run("wait for the other voters", func(t *testing.T) {
 		f := newVoterResizeFixture(t, 0, "voters-1")
 		sibling := &corev1.Pod{}

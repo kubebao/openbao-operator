@@ -65,9 +65,9 @@ func TestMain(m *testing.M) {
 		panic(err)
 	}
 
-	// Conservative defaults; envtest runs in-process and should not require high QPS.
-	cfg.QPS = 20
-	cfg.Burst = 40
+	// Parallel tests share this client, so it must not be what they wait for.
+	cfg.QPS = 200
+	cfg.Burst = 400
 
 	k8sClient, err = client.New(cfg, client.Options{Scheme: k8sScheme})
 	if err != nil {

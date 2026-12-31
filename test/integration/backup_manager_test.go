@@ -49,6 +49,7 @@ func newIntegrationBackupManagerWithClient(
 }
 
 func TestBackupManager_InitialSchedulePersistsAcrossReconciles(t *testing.T) {
+	t.Parallel()
 	for _, initialized := range []bool{false, true} {
 		t.Run(fmt.Sprintf("initialized=%t", initialized), func(t *testing.T) {
 			namespace := newTestNamespace(t)
@@ -110,6 +111,7 @@ func requireBackupWakeup(t *testing.T, requeueAfter time.Duration, deadline time
 }
 
 func TestBackupManager_ScheduleChangesRefreshPersistedDeadline(t *testing.T) {
+	t.Parallel()
 	for _, offset := range []time.Duration{4 * time.Hour, 20 * time.Hour} {
 		t.Run(offset.String(), func(t *testing.T) {
 			now := time.Now().UTC()
@@ -359,6 +361,7 @@ func TestBackupManager_RestoreInProgress_ReleasesStaleBackupLock(t *testing.T) {
 }
 
 func TestBackupManager_ManualTrigger_WaitsForUpgradeLock(t *testing.T) {
+	t.Parallel()
 	namespace := newTestNamespace(t)
 	cluster := newMinimalClusterObj(namespace, "backup-lock-held")
 	cluster.Annotations = map[string]string{constants.AnnotationTriggerBackup: testTrueString}
@@ -418,6 +421,7 @@ func TestBackupManager_ManualTrigger_WaitsForUpgradeLock(t *testing.T) {
 }
 
 func TestBackupManager_CompletedFailureThenSuccess_ClearsStaleFailureStatus(t *testing.T) {
+	t.Parallel()
 	namespace := newTestNamespace(t)
 
 	cluster := newMinimalClusterObj(namespace, "backup-fail-recover")

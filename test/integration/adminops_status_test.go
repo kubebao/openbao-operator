@@ -19,6 +19,7 @@ import (
 )
 
 func TestAdminOpsStatusOwnershipPolicy(t *testing.T) {
+	t.Parallel()
 	for _, tt := range []struct {
 		name      string
 		ownership adminops.OwnershipPolicy
@@ -61,6 +62,7 @@ func TestAdminOpsStatusOwnershipPolicy(t *testing.T) {
 }
 
 func TestAdminOpsStatusReadBackAfterUpgradeClears(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name  string
 		clear func(*openbaov1alpha1.UpgradeProgress) *openbaov1alpha1.UpgradeProgress

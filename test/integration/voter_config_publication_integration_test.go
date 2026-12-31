@@ -20,6 +20,7 @@ import (
 )
 
 func TestVoterConfigWaitsForTemplatePublication(t *testing.T) {
+	t.Parallel()
 	testVoterConfigPublication(t, "2.7.2", "2.7.3", "")
 }
 

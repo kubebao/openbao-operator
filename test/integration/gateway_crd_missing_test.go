@@ -28,6 +28,7 @@ import (
 )
 
 func TestInfraNetwork_GatewayAPICRDsMissing_HTTPRouteMode_IsDegraded(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 
 	k8sClient, scheme, envCfg := startIsolatedEnv(t, isolatedEnvOptions{
@@ -63,6 +64,7 @@ func TestInfraNetwork_GatewayAPICRDsMissing_HTTPRouteMode_IsDegraded(t *testing.
 }
 
 func TestInfraNetwork_GatewayAPICRDsMissing_TLSPassthroughMode_IsDegraded(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 
 	k8sClient, scheme, envCfg := startIsolatedEnv(t, isolatedEnvOptions{
@@ -99,6 +101,7 @@ func TestInfraNetwork_GatewayAPICRDsMissing_TLSPassthroughMode_IsDegraded(t *tes
 }
 
 func TestInfraNetwork_GatewayAPIBackendTLSPolicyCRDMissing_IsDegraded(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 
 	gatewayCRDsWithoutBackendTLS := copyGatewayCRDsExcluding(t, []string{"backendtlspolicies"})

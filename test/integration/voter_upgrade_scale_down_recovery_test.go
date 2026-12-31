@@ -169,6 +169,7 @@ func TestGrowthRepairsServingConfig(t *testing.T) {
 // OrderedReady cannot create the fifth claim while the fourth voter is
 // waiting for its mount. Serving repair must precede both waits.
 func TestGrowthRepairsServingMountAfterCountWrite(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name      string
 		requested int32
@@ -488,6 +489,7 @@ func TestUpgradeWaitsForCapacity(t *testing.T) {
 }
 
 func TestScaleDownAfterFrozenUpgradePublication(t *testing.T) {
+	t.Parallel()
 	for _, changed := range []bool{false, true} {
 		t.Run(fmt.Sprintf("configurationChange=%t", changed), func(t *testing.T) {
 			f := newVoterScaleDownFixture(t, 5)
@@ -535,6 +537,7 @@ func TestScaleDownAfterFrozenUpgradePublication(t *testing.T) {
 }
 
 func TestReaderWithdrawalRetiresIdentityBeforeDeletion(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []string{"removed", "removed with upgrade", "zero"} {
 		t.Run(mode, func(t *testing.T) { checkReaderWithdrawal(t, mode) })
 	}
@@ -784,6 +787,7 @@ func TestInterruptedReadScaleDownBeforeVoterRemoval(t *testing.T) {
 }
 
 func TestFrozenVoterRefreshBeforeReadScaleDown(t *testing.T) {
+	t.Parallel()
 	t.Run("reduce readers", func(t *testing.T) { testFrozenVoterRefreshBeforeReadScaleDown(t, false) })
 	t.Run("disable readers after restart", func(t *testing.T) { testFrozenVoterRefreshBeforeReadScaleDown(t, true) })
 }
@@ -834,6 +838,7 @@ func testFrozenVoterRefreshBeforeReadScaleDown(t *testing.T, disableReaders bool
 }
 
 func TestInterruptedReadScaleDownWithFrozenVoters(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name       string
 		readers    int32
@@ -901,6 +906,7 @@ func TestInterruptedReadScaleDownWithFrozenVoters(t *testing.T) {
 }
 
 func TestFrozenVoterWithdrawalAfterReadUpgrade(t *testing.T) {
+	t.Parallel()
 	t.Run("with scale-down", func(t *testing.T) { testWithdrawalAfterReadUpgrade(t, 5, 3) })
 	t.Run("single voter", func(t *testing.T) { testWithdrawalAfterReadUpgrade(t, 1, 1) })
 }
@@ -1023,6 +1029,7 @@ func TestFrozenVoterRefreshMaintenance(t *testing.T) {
 }
 
 func TestFrozenVoterUpgradeWithdrawal(t *testing.T) {
+	t.Parallel()
 	for _, tt := range []struct {
 		name     string
 		replicas int32
@@ -1085,6 +1092,7 @@ func testFrozenVoterUpgradeWithdrawal(t *testing.T, replicas int32, replaced boo
 }
 
 func TestInterruptedFrozenVoterScaleDown(t *testing.T) {
+	t.Parallel()
 	for _, terminating := range []bool{false, true} {
 		t.Run(fmt.Sprintf("terminating=%t", terminating), func(t *testing.T) {
 			testInterruptedFrozenVoterScaleDown(t, terminating)

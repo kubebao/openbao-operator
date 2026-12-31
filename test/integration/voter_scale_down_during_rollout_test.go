@@ -247,6 +247,7 @@ func (f *voterScaleDownFixture) reconcile(t *testing.T) *appsv1.StatefulSet {
 }
 
 func TestScaleDownWaitsForPublishedVoterRollout(t *testing.T) {
+	t.Parallel()
 	const mirror = "mirror.example.com/openbao/openbao"
 	const taggedMirror = mirror + ":" + scaleDownInitialVersion
 	for _, tt := range []struct {
