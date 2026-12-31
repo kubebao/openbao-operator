@@ -160,6 +160,26 @@ func TestBuildTLSRoute_ACMEModeTargetsChallengeService(t *testing.T) {
 	}
 }
 
+func TestGatewayRoutesTargetPublicServiceAPI(t *testing.T) {
+	cluster := newMinimalCluster("routes", "default")
+	cluster.Spec.Gateway = &openbaov1alpha1.GatewayConfig{
+		Enabled: true, Hostname: "bao.example.local",
+		GatewayRef: openbaov1alpha1.GatewayReference{Name: "traefik-gateway"},
+	}
+	want := gatewayv1.BackendObjectReference{Name: "routes-public", Port: ptr.To(gatewayv1.PortNumber(8200))}
+
+	httpRoute := buildHTTPRoute(cluster)
+	require.Len(t, httpRoute.Spec.Rules, 1)
+	require.Len(t, httpRoute.Spec.Rules[0].BackendRefs, 1)
+	require.Equal(t, want, httpRoute.Spec.Rules[0].BackendRefs[0].BackendObjectReference)
+
+	cluster.Spec.Gateway.TLSPassthrough = true
+	tlsRoute := buildTLSRoute(cluster)
+	require.Len(t, tlsRoute.Spec.Rules, 1)
+	require.Len(t, tlsRoute.Spec.Rules[0].BackendRefs, 1)
+	require.Equal(t, want, tlsRoute.Spec.Rules[0].BackendRefs[0].BackendObjectReference)
+}
+
 func TestBuildHTTPRouteBackends_ServiceSelectorsDefault(t *testing.T) {
 	cluster := &openbaov1alpha1.OpenBaoCluster{
 		ObjectMeta: metav1.ObjectMeta{

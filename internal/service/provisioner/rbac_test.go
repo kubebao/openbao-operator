@@ -76,6 +76,7 @@ func TestGenerateTenantRole(t *testing.T) {
 			hasStatefulSetRule := false
 			hasPodRule := false
 			hasIngressRule := false
+			hasGatewayRule := false
 			hasEventsK8sRule := false
 			hasServiceMonitorRule := false
 			hasCiliumRule := false
@@ -136,6 +137,14 @@ func TestGenerateTenantRole(t *testing.T) {
 					hasIngressRule = true
 				}
 
+				if slices.Contains(rule.APIGroups, "gateway.networking.k8s.io") {
+					hasGatewayRule = true
+					if !slices.Equal(rule.Resources, []string{"httproutes", "tlsroutes", "backendtlspolicies"}) ||
+						!slices.Equal(rule.Verbs, []string{"create", "delete", "get", "list", "patch", "update", "watch"}) {
+						t.Errorf("unexpected Gateway API permissions: %#v", rule)
+					}
+				}
+
 				// controller-runtime v0.23 emits events via events.k8s.io.
 				if slices.Contains(rule.APIGroups, "events.k8s.io") &&
 					slices.Contains(rule.Resources, "events") &&
@@ -192,6 +201,9 @@ func TestGenerateTenantRole(t *testing.T) {
 			}
 			if !hasIngressRule {
 				t.Error("GenerateTenantRole() missing Ingress rule")
+			}
+			if !hasGatewayRule {
+				t.Error("GenerateTenantRole() missing Gateway API route rule")
 			}
 			if !hasEventsK8sRule {
 				t.Error("GenerateTenantRole() missing events.k8s.io Events rule")

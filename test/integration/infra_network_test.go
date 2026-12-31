@@ -452,6 +452,72 @@ func TestInfraNetwork_HTTPRoute_CreatesAndDeletes(t *testing.T) {
 	}
 }
 
+// Clients keep one route and one Service while the voters change version.
+func TestInfraNetwork_GatewayRoutingDuringRollingUpgrade(t *testing.T) {
+	for _, tt := range []struct {
+		name, suffix string
+		passthrough  bool
+	}{
+		{name: "HTTPRoute", suffix: infraHTTPRouteSuffix},
+		{name: "TLSRoute", suffix: infraTLSRouteSuffix, passthrough: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			namespace := newTestNamespace(t)
+			cluster := newMinimalClusterObj(namespace, "infra-gateway-upgrade")
+			cluster.Spec.Gateway = &openbaov1alpha1.GatewayConfig{
+				Enabled: true, TLSPassthrough: tt.passthrough, Hostname: "bao.example.local",
+				GatewayRef: openbaov1alpha1.GatewayReference{Name: "traefik-gateway"},
+			}
+			require.NoError(t, k8sClient.Create(ctx, cluster))
+			createTLSSecret(t, namespace, cluster.Name)
+			from, target := cluster.Spec.Version, "2.7.4"
+			manager := networkingmanager.NewManager(newControllerClient(t), k8sScheme, "openbao-operator-system", constants.PlatformKubernetes)
+
+			type routing struct {
+				routeUID, serviceUID               types.UID
+				routeGeneration, serviceGeneration int64
+				routeSpec                          any
+				serviceSpec                        corev1.ServiceSpec
+			}
+			reconcile := func(change func(*openbaov1alpha1.OpenBaoClusterStatus)) routing {
+				t.Helper()
+				updateClusterStatus(t, cluster, change)
+				require.NoError(t, k8sClient.Get(ctx, client.ObjectKeyFromObject(cluster), cluster))
+				require.NoError(t, manager.Reconcile(ctx, logr.Discard(), cluster))
+				service := &corev1.Service{}
+				require.NoError(t, k8sClient.Get(ctx, client.ObjectKey{Namespace: namespace, Name: cluster.Name + infraPublicServiceSuffix}, service))
+				seen := routing{serviceUID: service.UID, serviceGeneration: service.Generation, serviceSpec: service.Spec}
+				key := client.ObjectKey{Namespace: namespace, Name: cluster.Name + tt.suffix}
+				if tt.passthrough {
+					route := &gatewayv1.TLSRoute{}
+					require.NoError(t, k8sClient.Get(ctx, key, route))
+					seen.routeUID, seen.routeGeneration, seen.routeSpec = route.UID, route.Generation, route.Spec
+				} else {
+					route := &gatewayv1.HTTPRoute{}
+					require.NoError(t, k8sClient.Get(ctx, key, route))
+					seen.routeUID, seen.routeGeneration, seen.routeSpec = route.UID, route.Generation, route.Spec
+				}
+				return seen
+			}
+
+			before := reconcile(func(status *openbaov1alpha1.OpenBaoClusterStatus) {
+				status.Initialized, status.CurrentVersion = true, from
+				status.AcceptedUpgradeStrategy = openbaov1alpha1.UpdateStrategyRollingUpdate
+			})
+			cluster.Spec.Version, cluster.Spec.Image = target, "openbao/openbao:"+target
+			require.NoError(t, k8sClient.Update(ctx, cluster))
+			require.Equal(t, before, reconcile(func(status *openbaov1alpha1.OpenBaoClusterStatus) {
+				status.Upgrade = &openbaov1alpha1.UpgradeProgress{
+					ExecutionID: "upgrade", FromVersion: from, TargetVersion: target, CurrentPartition: 1, CompletedPods: []int32{2},
+				}
+			}), "during the upgrade")
+			require.Equal(t, before, reconcile(func(status *openbaov1alpha1.OpenBaoClusterStatus) {
+				status.CurrentVersion, status.Upgrade = target, nil
+			}), "after the upgrade")
+		})
+	}
+}
+
 func TestInfraNetwork_GatewayCAConfigMap_CreatesUpdatesAndDeletes(t *testing.T) {
 	namespace := newTestNamespace(t)
 
