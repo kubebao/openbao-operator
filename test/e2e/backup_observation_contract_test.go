@@ -372,6 +372,32 @@ func TestE2EFixtureBackupPolicyEdit(t *testing.T) {
 	}
 }
 
+func TestE2EFixturePolicyBeforeTrigger(t *testing.T) {
+	source, _ := observedBackupFixture()
+	source.Generation = 4
+	source.Spec.Backup = &api.BackupSchedule{Retention: &api.BackupRetention{MaxCount: 7}}
+	policy := source.Spec.Backup.DeepCopy()
+	policy.Retention.MaxCount = 1
+	expected := (backupObservation{cluster: source}).afterPolicy(policy)
+	for name, change := range map[string]func(*api.OpenBaoCluster){
+		"accepted policy":     nil,
+		"restored after edit": func(c *api.OpenBaoCluster) { c.Generation += 2 },
+		"wrong frozen count":  func(c *api.OpenBaoCluster) { c.Spec.Backup.Retention.MaxCount = 7 },
+		"intervening attempt": func(c *api.OpenBaoCluster) { c.Status.Backup.ConsecutiveFailures++ },
+	} {
+		t.Run(name, func(t *testing.T) {
+			live := source.DeepCopy()
+			live.Generation = 5
+			live.Spec.Backup = policy.DeepCopy()
+			if change != nil {
+				change(live)
+			}
+			err := expected.checkSource(live)
+			require.Equal(t, change == nil, err == nil, "%v", err)
+		})
+	}
+}
+
 func TestE2EFixtureScheduledBackupRetainsRealCronDelayAndFreshState(t *testing.T) {
 	for _, now := range []time.Time{
 		time.Date(2026, 10, 15, 12, 10, 0, 0, time.FixedZone("local", 7200)),

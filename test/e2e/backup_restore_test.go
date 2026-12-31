@@ -247,11 +247,8 @@ func expectGuardedRetention(ctx context.Context, c client.Reader, cluster *openb
 	Expect(retention.Last.Outcome).To(Equal(openbaov1alpha1.BackupRetentionSucceeded), "%s", retention.Last.Message)
 	worker := &batchv1.Job{}
 	Expect(c.Get(ctx, client.ObjectKey{Namespace: cluster.Namespace, Name: retention.Last.Name}, worker)).To(Succeed())
-	executor := worker.Spec.Template.Spec.Containers[0]
-	Expect(executor.Image).To(Equal(source.Spec.Template.Spec.Containers[0].Image))
-	Expect(executor.Env).To(ContainElement(corev1.EnvVar{
-		Name: constants.EnvExecutorMode, Value: constants.ExecutorModeRetentionGuarded,
-	}))
+	Expect(journey.CheckGuardedRetention(cluster, source, worker)).To(Succeed())
+	Expect(worker.Spec.Template.Spec.Containers[0].Image).To(Equal(source.Spec.Template.Spec.Containers[0].Image))
 	return worker
 }
 
@@ -1209,11 +1206,16 @@ var _ = Describe("DR: Storage Providers Backup & Restore", Label("dr", "backup",
 			policy.Retention.MaxCount = 1
 			before := backupObservation{cluster: original}
 			Expect(before.editPolicy(ctx, admin, policy, step.Execution, journey.LimitRetention)).To(Succeed())
-			observation := triggerObservedBackup(ctx, admin, drCluster, step.Request)
+			edited := before.afterPolicy(policy)
+			observation := triggerObservedBackup(ctx, admin, drCluster, func(live *openbaov1alpha1.OpenBaoCluster, token string) error {
+				if err := edited.checkSource(live); err != nil {
+					return err
+				}
+				return step.Request(live, token)
+			})
 			Expect(observation.requestReconcile(ctx, admin)).To(Succeed())
 			backupJob := waitForBackupJobCreated(ctx, admin, observation)
 			updated, uploaded := waitForSuccessfulBackupJob(ctx, admin, observation, backupJob)
-			Expect(step.Uploaded(updated, uploaded)).To(Succeed())
 			Expect(updated.Spec.Backup.Retention.MaxCount).To(BeNumerically("==", 1))
 			By("checking that the worker retains storage identity without OpenBao authentication")
 			worker := expectGuardedRetention(ctx, admin, updated, backupJob)
@@ -1225,6 +1227,7 @@ var _ = Describe("DR: Storage Providers Backup & Restore", Label("dr", "backup",
 			Expect(volume.Name).To(Equal("backup-credentials"))
 			Expect(volume.Secret).NotTo(BeNil())
 			Expect(volume.Secret.SecretName).To(Equal(credentialsSecret.Name))
+			Expect(step.Uploaded(updated, uploaded)).To(Succeed())
 		})
 
 		It("restores from Azure backup using OpenBaoRestore CR", Label(

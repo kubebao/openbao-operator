@@ -279,3 +279,35 @@ func TestBackupAzureDestination(t *testing.T) {
 		env[i].Value = saved
 	}
 }
+
+func TestGuardedRetention(t *testing.T) {
+	f := successfulUpload(t)
+	f.recorded.Spec.Backup.Retention = &api.BackupRetention{MaxCount: 1}
+	worker := f.job.DeepCopy()
+	worker.Name, worker.UID = "retention", "worker"
+	worker.Labels = map[string]string{"openbao.org/retention-run": "selected-job"}
+	worker.Spec.Template.Labels = map[string]string{"openbao.org/retention-run": "selected-job"}
+	worker.Spec.Template.Spec.Containers = []core.Container{{Name: "retention", Env: []core.EnvVar{
+		{Name: "EXECUTOR_MODE", Value: "retention-guarded-storage"},
+		{Name: "RETENTION_SOURCE_JOB_UID", Value: "selected-job"},
+		{Name: "RETENTION_KEY", Value: "selected"},
+		{Name: "RETENTION_MAX_COUNT", Value: "1"},
+	}}}
+	require.NoError(t, CheckGuardedRetention(f.recorded, f.job, worker))
+	for name, change := range map[string]func(*batch.Job){
+		"previous worker of same cluster": func(w *batch.Job) { w.Labels["openbao.org/retention-run"] = "prior-source" },
+		"other template":                  func(w *batch.Job) { w.Spec.Template.Labels = nil },
+		"foreign owner":                   func(w *batch.Job) { w.OwnerReferences[0].UID = "unrelated-cluster-uid" },
+		"pending worker":                  func(w *batch.Job) { w.Status.Conditions = nil },
+		"wrong frozen count":              func(w *batch.Job) { w.Spec.Template.Spec.Containers[0].Env[3].Value = "7" },
+		"other upload":                    func(w *batch.Job) { w.Spec.Template.Spec.Containers[0].Env[1].Value = "prior-source" },
+		"other key":                       func(w *batch.Job) { w.Spec.Template.Spec.Containers[0].Env[2].Value = "prior.snap" },
+		"wrong mode":                      func(w *batch.Job) { w.Spec.Template.Spec.Containers[0].Env[0].Value = "backup" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			changed := worker.DeepCopy()
+			change(changed)
+			require.Error(t, CheckGuardedRetention(f.recorded, f.job, changed))
+		})
+	}
+}

@@ -155,6 +155,7 @@ func idleBackupSource(c *api.OpenBaoCluster) error {
 
 func (o backupObservation) checkSource(live *api.OpenBaoCluster) error {
 	if live.UID != o.cluster.UID || live.DeletionTimestamp != nil || live.Generation != o.cluster.Generation ||
+		!equality.Semantic.DeepEqual(live.Spec.Backup, o.cluster.Spec.Backup) ||
 		!equality.Semantic.DeepEqual(backupHistory(live), backupHistory(o.cluster)) {
 		return fmt.Errorf("backup source %s or its attempt history changed", live.Name)
 	}
@@ -241,6 +242,15 @@ func (o backupObservation) successfulJob(expected, current *batchv1.Job, cluster
 	// Callers can restore or remove the source next. Do not race the retention
 	// executor, whose termination evidence must remain available to the controller.
 	return idleBackupSource(cluster)
+}
+
+// Only the policy and generation may change between the accepted edit
+// and the next trigger. Do not adopt a newer attempt as the starting point.
+func (o backupObservation) afterPolicy(policy *api.BackupSchedule) backupObservation {
+	expected := o.cluster.DeepCopy()
+	expected.Generation++
+	expected.Spec.Backup = policy.DeepCopy()
+	return backupObservation{cluster: expected}
 }
 
 // Apply the requested policy once to the idle source whose attempts we

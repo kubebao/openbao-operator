@@ -158,6 +158,29 @@ func (a Artifact) checkExecutor(job *batch.Job, pod *core.Pod, container string)
 	return nil
 }
 
+// CheckGuardedRetention ties the completed storage worker to the specific upload.
+// The deletion count in cluster status is a report, not a bucket inventory.
+func CheckGuardedRetention(c *api.OpenBaoCluster, source, worker *batch.Job) error {
+	if err := CheckJobOwner(worker, c); err != nil {
+		return err
+	}
+	state, err := SnapshotJobState(worker.Status)
+	if err != nil || state != SnapshotSucceeded || worker.Status.Succeeded != 1 || worker.UID == "" || worker.DeletionTimestamp != nil ||
+		len(worker.Spec.Template.Spec.Containers) != 1 || source.UID == "" || worker.UID == source.UID || c.Spec.Backup == nil || c.Spec.Backup.Retention == nil {
+		return fmt.Errorf("expected a separate completed retention worker for %s", source.Name)
+	}
+	run := string(source.UID)
+	if worker.Labels["openbao.org/retention-run"] != run || worker.Spec.Template.Labels["openbao.org/retention-run"] != run {
+		return fmt.Errorf("retention worker %s belongs to a different upload", worker.Name)
+	}
+	return checkStorageEnv(&worker.Spec.Template.Spec, "retention", map[string]string{
+		"EXECUTOR_MODE":            "retention-guarded-storage",
+		"RETENTION_SOURCE_JOB_UID": run,
+		"RETENTION_KEY":            source.Annotations["openbao.org/backup-key"],
+		"RETENTION_MAX_COUNT":      fmt.Sprint(c.Spec.Backup.Retention.MaxCount),
+	})
+}
+
 // A projected or duplicate value cannot prove which object the executor used.
 func checkStorageEnv(spec *core.PodSpec, container string, want map[string]string) error {
 	var executor *core.Container
