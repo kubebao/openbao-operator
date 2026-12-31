@@ -791,6 +791,7 @@ var _ = Describe("DR: Storage Providers Backup & Restore", Label("dr", "backup",
 				}
 				return step.Request(live, token)
 			})
+			Expect(history.through(ctx, updated, step.ObserveRetry)).To(Succeed())
 			Expect(updated.Status.Backup.LastBackupTime.Time.After(recoveryTriggerTime.Add(-2 * time.Minute))).To(BeTrue())
 			Expect(updated.Status.OperationLock).To(BeNil())
 			step.AfterValue = writeValue(step, journey.WriteDifferent, "after-retry")

@@ -43,17 +43,22 @@ type Backups struct {
 	receipts map[*Execution]Artifact
 }
 
+type failedAttempt struct {
+	attemptReceipt
+	job             types.UID
+	key             string
+	reported        time.Time
+	reason, message string
+}
+
 type BackupStep struct {
 	*Execution
-	history      *Backups
-	input        Artifact
-	trigger      string
-	failureToken string
-	failedKey    string
-	failureSeen  bool
-	failedUID    types.UID
-	failure      attemptReceipt
-	recovery     *Recovery
+	history                       *Backups
+	input                         Artifact
+	trigger                       string
+	failure                       failedAttempt
+	retryAccepted, retryPublished bool
+	recovery                      *Recovery
 	// Authenticated reads around an upload or a restore. An action permit
 	// cannot substitute for either data observation.
 	BeforeValue, AfterValue string
@@ -82,11 +87,11 @@ func (s *BackupStep) FailRequest(c *api.OpenBaoCluster, token string) error {
 	if err := s.input.CheckCurrent(c); err != nil {
 		return err
 	}
-	if token == "" || token == s.input.Trigger || (s.failureToken != "" && s.failureToken != token) {
+	if token == "" || token == s.input.Trigger || (s.failure.ManualTrigger != "" && s.failure.ManualTrigger != token) {
 		s.rejected = fmt.Errorf("missing, changed or reused failed-backup trigger")
 		return s.rejected
 	}
-	s.failureToken = token
+	s.failure.ManualTrigger = token
 	return nil
 }
 
@@ -98,15 +103,54 @@ func (s *BackupStep) ObserveFailure(c *api.OpenBaoCluster) error {
 		return err
 	}
 	b := c.Status.Backup
-	if !s.failureSeen && b.ConsecutiveFailures == 0 {
+	if s.failure.reported.IsZero() && b.ConsecutiveFailures == 0 {
 		return nil
 	}
-	if b.ConsecutiveFailures != 1 || s.failureToken == "" || b.LastHandledManualTrigger != s.failureToken ||
-		b.LastFailureTime.IsZero() || b.LastFailureReason == "" || b.LastFailureMessage == "" {
+	if s.failure.ManualTrigger == "" || b.LastHandledManualTrigger != s.failure.ManualTrigger {
+		return fmt.Errorf("failure does not identify the requested backup")
+	}
+	return s.failure.observe(b)
+}
+
+func (f *failedAttempt) observe(b *api.BackupStatus) error {
+	if b.ConsecutiveFailures != 1 || b.LastFailureTime.IsZero() || b.LastFailureReason == "" || b.LastFailureMessage == "" {
 		return fmt.Errorf("expected exactly one recorded failure on the requested backup")
 	}
-	s.failureSeen = true
+	if f.reported.IsZero() {
+		f.reported, f.reason, f.message = b.LastFailureTime.Time, b.LastFailureReason, b.LastFailureMessage
+	} else if !f.reported.Equal(b.LastFailureTime.Time) || f.reason != b.LastFailureReason || f.message != b.LastFailureMessage {
+		return fmt.Errorf("recorded failure changed before the retry succeeded")
+	}
 	return nil
+}
+
+// ObserveRetry drains the same watch through the live read used by Uploaded.
+// The isolated manual retry can be acknowledged before its result appears.
+// Until publication both the previous snapshot and its later failure remain.
+func (s *BackupStep) ObserveRetry(c *api.OpenBaoCluster) error {
+	next, ok := s.history.receipts[s.Execution]
+	if !ok || s.failure.job == "" {
+		return fmt.Errorf("missing failed or successful attempt")
+	}
+	b := c.Status.Backup
+	if s.retryPublished || (b != nil && b.LastBackupName == next.Key) {
+		if err := next.CheckCurrent(c); err != nil {
+			return err
+		}
+		s.retryPublished = true
+		return nil
+	}
+	if err := s.input.checkSuccess(c); err != nil {
+		return err
+	}
+	if err := s.failure.observe(b); err != nil {
+		return err
+	}
+	if !s.retryAccepted && b.LastHandledManualTrigger != next.Trigger {
+		return s.failure.checkRecorded(b)
+	}
+	s.retryAccepted = true
+	return next.checkAttempt(b)
 }
 
 // FailureReady binds a terminal Job to its reported failure. Either
@@ -115,13 +159,13 @@ func (s *BackupStep) FailureReady(c *api.OpenBaoCluster, job *batch.Job, pods []
 	if err := s.ObserveFailure(c); err != nil {
 		return false, err
 	}
-	receipt, err := readAttempt(c, job, s.failureToken)
+	receipt, err := readAttempt(c, job, s.failure.ManualTrigger)
 	if err != nil {
 		return false, err
 	}
 	state, err := SnapshotJobState(job.Status)
 	if err != nil || state == SnapshotSucceeded || job.Status.Succeeded != 0 ||
-		(s.failedUID != "" && job.UID != s.failedUID) {
+		(s.failure.job != "" && job.UID != s.failure.job) {
 		return false, fmt.Errorf("unexpected Job or result for the failed backup %s", job.Name)
 	}
 	key := job.Annotations["openbao.org/backup-key"]
@@ -130,7 +174,7 @@ func (s *BackupStep) FailureReady(c *api.OpenBaoCluster, job *batch.Job, pods []
 			return false, fmt.Errorf("failed Job %s reused an earlier backup", job.Name)
 		}
 	}
-	if state != SnapshotFailed || !s.failureSeen {
+	if state != SnapshotFailed || s.failure.reported.IsZero() {
 		return false, nil
 	}
 	if job.Status.Failed != 1 || !countedExecutors(job.Status) {
@@ -142,7 +186,7 @@ func (s *BackupStep) FailureReady(c *api.OpenBaoCluster, job *batch.Job, pods []
 	if err := s.input.store.checkStorageFailure(job, pods); err != nil {
 		return false, err
 	}
-	s.failedUID, s.failedKey, s.failure = job.UID, key, receipt
+	s.failure.job, s.failure.key, s.failure.attemptReceipt = job.UID, key, receipt
 	return true, nil
 }
 
@@ -191,7 +235,7 @@ func (s *BackupStep) Request(c *api.OpenBaoCluster, token string) error {
 		return err
 	}
 	if s.contract.id == S3Recovered {
-		if s.failedUID == "" || token == s.failureToken {
+		if s.failure.job == "" || token == s.failure.ManualTrigger {
 			return fmt.Errorf("missing failure or reused failed token")
 		}
 		if err := s.ObserveFailure(c); err != nil {
@@ -219,7 +263,7 @@ func (s *BackupStep) Uploaded(c *api.OpenBaoCluster, a Artifact) (err error) {
 			s.rejected = err
 		}
 	}()
-	if s.trigger == "" || a.Trigger != s.trigger || string(a.ClusterUID) != s.uid || a.JobUID == s.failedUID || a.Key == s.failedKey {
+	if s.trigger == "" || a.Trigger != s.trigger || string(a.ClusterUID) != s.uid || a.JobUID == s.failure.job || a.Key == s.failure.key {
 		return fmt.Errorf("upload does not match the request in %s", s.contract.id)
 	}
 	if err := a.CheckCurrent(c); err != nil {
@@ -247,6 +291,9 @@ func (s *BackupStep) Uploaded(c *api.OpenBaoCluster, a Artifact) (err error) {
 func (s *BackupStep) Check() error {
 	if s == nil {
 		return fmt.Errorf("backup step never started")
+	}
+	if s.contract.id == S3Recovered && !s.retryPublished {
+		return fmt.Errorf("retry publication was not observed")
 	}
 	if err := s.checkData(); err != nil {
 		return err
@@ -483,12 +530,17 @@ func (a Artifact) CheckCurrent(live *api.OpenBaoCluster) error {
 		return err
 	}
 	b := live.Status.Backup
-	if b.LastHandledManualTrigger != a.Trigger || b.LastAttemptTime == nil || !b.LastAttemptTime.Time.Equal(a.attempted) ||
-		b.LastAttemptScheduledTime == nil || !b.LastAttemptScheduledTime.Time.Equal(a.scheduled) ||
-		b.ConsecutiveFailures != 0 || b.LastFailureReason != "" || b.LastFailureMessage != "" || b.LastFailureTime != nil {
-		return fmt.Errorf("changed attempt or stale failure on source of Job UID %s", a.JobUID)
+	if err := a.checkAttempt(b); err != nil {
+		return err
+	}
+	if b.ConsecutiveFailures != 0 || b.LastFailureReason != "" || b.LastFailureMessage != "" || b.LastFailureTime != nil {
+		return fmt.Errorf("stale failure on source of Job UID %s", a.JobUID)
 	}
 	return nil
+}
+
+func (a Artifact) checkAttempt(b *api.BackupStatus) error {
+	return (attemptReceipt{ManualTrigger: a.Trigger, Time: a.attempted, ScheduledTime: a.scheduled}).checkRecorded(b)
 }
 
 func (a Artifact) checkSuccess(live *api.OpenBaoCluster) error {

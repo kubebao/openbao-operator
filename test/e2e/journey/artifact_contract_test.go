@@ -257,7 +257,7 @@ func TestS3RetryPreservesAllUploads(t *testing.T) {
 			b := live.Status.Backup
 			b.SuccessfulBackups, b.LastBackupName, b.LastHandledManualTrigger = next.successes, next.Key, next.Trigger
 			step := BackupStep{Execution: &Execution{uid: "source-id", contract: contract{id: S3Recovered, source: S3Initial}}, input: previous, history: &Backups{receipts: receipts},
-				trigger: next.Trigger, failedKey: "failed-key", BeforeValue: "recovered", AfterValue: "after-retry"}
+				trigger: next.Trigger, failure: failedAttempt{key: "failed-key"}, BeforeValue: "recovered", AfterValue: "after-retry"}
 			if tc.restore {
 				step.contract.source = S3Restore
 			}
@@ -496,6 +496,62 @@ func failedUpload(t *testing.T) (uploadFixture, *BackupStep) {
 
 	f.pods = []core.Pod{failedBackupPod(failed)}
 	return f, step
+}
+
+func TestS3RetryHistory(t *testing.T) {
+	for _, delay := range []time.Duration{0, time.Minute} {
+		t.Run(delay.String(), func(t *testing.T) {
+			f, step := failedUpload(t)
+			ready, err := step.FailureReady(f.recorded, f.job, f.pods)
+			require.NoError(t, err)
+			require.True(t, ready)
+			require.NoError(t, step.Request(f.recorded, "retry"))
+			step.BeforeValue, step.AfterValue = "recovered", "after-retry"
+			// Acknowledgement and publication can share the previous attempt's second.
+			accepted := f.recorded.DeepCopy()
+			accepted.Status.Backup.LastHandledManualTrigger = "retry"
+			at := metav1.NewTime(accepted.Status.Backup.LastAttemptTime.Add(delay))
+			accepted.Status.Backup.LastAttemptTime, accepted.Status.Backup.LastAttemptScheduledTime = &at, at.DeepCopy()
+			published := accepted.DeepCopy()
+			b := published.Status.Backup
+			b.ConsecutiveFailures, b.LastFailureReason, b.LastFailureMessage, b.LastFailureTime = 0, "", "", nil
+			b.LastBackupName = "retry.snap"
+			b.SuccessfulBackups++
+			b.LastBackupTime = b.LastAttemptTime.DeepCopy()
+			next := step.input
+			next.JobUID, next.PodUID, next.Trigger, next.Key = "retry-job", "retry-pod", "retry", "retry.snap"
+			next.successes++
+			next.attempted, next.scheduled, next.completed = b.LastAttemptTime.Time, b.LastAttemptScheduledTime.Time, b.LastBackupTime.Time
+			require.NoError(t, step.Uploaded(published, next))
+			require.ErrorContains(t, step.Check(), "publication")
+			require.NoError(t, step.ObserveRetry(f.recorded))
+			for name, change := range map[string]func(*api.BackupStatus){
+				"empty summary":      func(b *api.BackupStatus) { b.LatestSnapshot = nil },
+				"other object":       func(b *api.BackupStatus) { b.LastBackupName = "unrelated.snap" },
+				"lost failure":       func(b *api.BackupStatus) { b.ConsecutiveFailures = 0 },
+				"failure time":       func(b *api.BackupStatus) { b.LastFailureTime = b.LastBackupTime },
+				"failure reason":     func(b *api.BackupStatus) { b.LastFailureReason = "AnotherFailure" },
+				"failure diagnostic": func(b *api.BackupStatus) { b.LastFailureMessage = "changed" },
+				"other attempt":      func(b *api.BackupStatus) { b.LastAttemptTime = b.LastBackupTime },
+				"another trigger":    func(b *api.BackupStatus) { b.LastHandledManualTrigger = "outsider" },
+			} {
+				t.Run(name, func(t *testing.T) {
+					trace := *step
+					damaged := accepted.DeepCopy()
+					change(damaged.Status.Backup)
+					require.Error(t, trace.ObserveRetry(damaged))
+				})
+			}
+			require.NoError(t, step.ObserveRetry(accepted))
+			regression := *step
+			require.Error(t, regression.ObserveRetry(f.recorded), "acknowledgement regressed")
+			require.NoError(t, step.ObserveRetry(published))
+			regression = *step
+			require.Error(t, regression.ObserveRetry(accepted), "success regressed")
+			require.NoError(t, step.ObserveRetry(published.DeepCopy()))
+			require.NoError(t, step.Check())
+		})
+	}
 }
 
 func TestS3FailedKey(t *testing.T) {
