@@ -62,7 +62,7 @@ collect_namespace_snapshot() {
 
   kubectl --context "${ctx}" -n "${namespace}" get all,configmaps,persistentvolumeclaims,networkpolicies,endpoints,endpointslices.discovery.k8s.io \
     -o wide >"${namespace_dir}/resources-wide.txt" 2>&1 || true
-  kubectl --context "${ctx}" -n "${namespace}" get openbaoclusters.openbao.org,openbaotenants.openbao.org,openbaorestores.openbao.org \
+  kubectl --context "${ctx}" -n "${namespace}" get openbaoclusters.kubebao.org,openbaotenants.kubebao.org,openbaorestores.kubebao.org \
     -o yaml >"${namespace_dir}/openbao-resources.yaml" 2>&1 || true
   kubectl --context "${ctx}" -n "${namespace}" get configmaps -o yaml >"${namespace_dir}/configmaps.yaml" 2>&1 || true
   kubectl --context "${ctx}" -n "${namespace}" get secrets >"${namespace_dir}/secrets.txt" 2>&1 || true
