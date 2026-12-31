@@ -99,6 +99,7 @@ bao() {
 type executorFixture struct {
 	key                    client.ObjectKey
 	creates, deletes, logs int
+	output                 string
 }
 
 func (f *executorFixture) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -106,7 +107,7 @@ func (f *executorFixture) RoundTrip(req *http.Request) (*http.Response, error) {
 		return nil, errors.New("unexpected executor log request")
 	}
 	f.logs++
-	return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader("marker"))}, nil
+	return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(f.output))}, nil
 }
 
 func (f *executorFixture) client(t *testing.T, fault string) client.Client {
@@ -191,7 +192,7 @@ func TestJWTReadExecutor(t *testing.T) {
 		{"replaced during logs", 1, 1}, {"deleting during logs", 1, 1}, {"disappeared during logs", 1, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			f := &executorFixture{}
+			f := &executorFixture{output: "marker"}
 			out, err := RunCommandViaJWT(t.Context(), &rest.Config{Host: "https://executor.invalid", Transport: f}, f.client(t, tc.name), "tenant", "image", "https://unused", "default", "fixture", nil, "bao read fixture")
 			if f.creates != 1 || f.deletes != tc.deletes || f.logs != tc.logs {
 				t.Errorf("creates %d deletes %d logs %d", f.creates, f.deletes, f.logs)
@@ -246,5 +247,93 @@ func TestExtractJWTCommandOutput(t *testing.T) {
 				t.Fatalf("extractJWTCommandOutput() = %q, want %q", got, tt.want)
 			}
 		})
+	}
+}
+
+func TestJWTAutopilotScript(t *testing.T) {
+	// Each dot records a three-second wait. Fail login, then status, then return a stale quorum.
+	const stub = `
+attempt=1
+sleep() { [ "$1" = 3 ] || exit 9; printf .; attempt=$((attempt + 1)); }
+bao() {
+	echo private-diagnostic >&2
+	case "$*" in
+	"write -field=token auth/jwt-operator/login role=test-verifier jwt=@/var/run/secrets/openbao/token")
+		echo private-token
+		[ "$attempt" != 1 ] ;;
+	status)
+		echo private-status
+		[ "$BAO_TOKEN" = private-token ] && [ "$attempt" != 2 ] ;;
+	"read -field=leader_address sys/leader")
+		echo https://leader
+		[ "$MODE" != fallback ] ;;
+	"read -field=min_quorum sys/storage/raft/autopilot/configuration")
+		[ "$BAO_ADDR" = "$READ_AT" ] || return 1
+		if [ "$MODE" = failed ]; then echo 3; return 7; fi
+		if [ "$attempt" = 3 ]; then echo 1; else echo 3; fi ;;
+	*) return 1 ;;
+	esac
+}
+`
+	for _, tc := range []struct {
+		mode, address, output string
+		success               bool
+	}{
+		{"leader", "https://leader", "...min_quorum=3\n", true},
+		{"fallback", "https://public", "...min_quorum=3\n", true},
+		{"failed", "https://leader", strings.Repeat(".", 30), false},
+	} {
+		t.Run(tc.mode, func(t *testing.T) {
+			script := buildJWTAutopilotScript("https://public", "min_quorum", "3")
+			cmd := exec.CommandContext(t.Context(), "/bin/sh", "-ec", stub+script)
+			cmd.Env = []string{"MODE=" + tc.mode, "READ_AT=" + tc.address}
+			out, err := cmd.CombinedOutput()
+			if (err == nil) != tc.success || string(out) != tc.output {
+				t.Fatalf("unexpected verifier result or unsanitized output (success=%t, bytes=%d)", err == nil, len(out))
+			}
+		})
+	}
+}
+
+func TestJWTAutopilotMinQuorum(t *testing.T) {
+	for _, tc := range []struct {
+		name, logs, fault string
+		requested, want   int
+	}{
+		{"single voter", "min_quorum=1\n", "", 1, 1},
+		{"three voters", "min_quorum=3\n", "", 3, 3},
+		{"stale", "min_quorum=1\n", "", 3, 0},
+		{"missing", "", "", 3, 0},
+		{"malformed", "min_quorum=private-diagnostic\n", "", 3, 0},
+		{"noncanonical", "min_quorum=03\n", "", 3, 0},
+		{"duplicate", "min_quorum=3\nmin_quorum=3\n", "", 3, 0},
+		{"failed pod", "min_quorum=3\n", "lost response", 3, 0},
+		{"failed pod with diagnostics", "private-diagnostic\n", "lost response", 3, 0},
+		{"replaced pod", "min_quorum=3\n", "replaced during logs", 3, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := &executorFixture{output: tc.logs}
+			cfg := &rest.Config{Host: "https://executor.invalid", Transport: f}
+			got, err := VerifyRaftAutopilotMinQuorumViaJWT(t.Context(), cfg, f.client(t, tc.fault),
+				"tenant", "image", "https://public", "default", map[string]string{"role": "test-verifier"}, tc.requested)
+			if (err == nil) != (tc.want != 0) || got != tc.want {
+				t.Errorf("quorum=%d, success=%t", got, err == nil)
+			}
+			if err != nil && strings.Contains(err.Error(), "private") {
+				t.Error("exposed raw verifier output")
+			}
+		})
+	}
+}
+
+func TestJWTAutopilotCleanup(t *testing.T) {
+	for _, value := range []string{"true", "false", "TRUE", "1", "true\ncleanup_dead_servers=true"} {
+		f := &executorFixture{output: "cleanup_dead_servers=" + value + "\n"}
+		cfg := &rest.Config{Host: "https://executor.invalid", Transport: f}
+		err := VerifyRaftAutopilotViaJWT(t.Context(), cfg, f.client(t, "success"),
+			"tenant", "image", "https://public", "default", map[string]string{"role": "test-verifier"})
+		if (err == nil) != (value == "true") {
+			t.Errorf("unexpected result for cleanup_dead_servers=%q", value)
+		}
 	}
 }

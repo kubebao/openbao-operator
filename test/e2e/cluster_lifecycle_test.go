@@ -507,13 +507,16 @@ var _ = Describe("Cluster Lifecycle", Label("lifecycle", "cluster"), Ordered, fu
 		checkQuorum := func(svc *corev1.Service, want int, timeout time.Duration) {
 			GinkgoHelper()
 			Eventually(func() error {
-				return e2ehelpers.VerifyRaftAutopilotMinQuorumViaJWT(
+				observed, err := e2ehelpers.VerifyRaftAutopilotMinQuorumViaJWT(
 					ctx, cfg, c, f.Namespace, openBaoImage,
 					"https://"+net.JoinHostPort(svc.Spec.ClusterIP, "8200"),
 					"default", map[string]string{"role": "test-verifier"}, want,
 				)
+				if err == nil {
+					scaling.stage.MinQuorum = observed
+				}
+				return err
 			}, timeout, 5*time.Second).Should(Succeed(), "expected Raft Autopilot min_quorum=%d", want)
-			scaling.stage.MinQuorum = want
 		}
 
 		waitForReady := func(replicas int32) {

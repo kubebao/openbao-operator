@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math/rand"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -782,7 +783,7 @@ func extractJWTCommandOutput(logs string) string {
 	return strings.TrimSpace(strings.Join(lines[lastAttemptIdx+1:], "\n"))
 }
 
-// VerifyRaftAutopilotViaJWT performs a K8s JWT login and verifies Raft Autopilot configuration.
+// VerifyRaftAutopilotViaJWT waits for cleanup_dead_servers to be enabled.
 func VerifyRaftAutopilotViaJWT(
 	ctx context.Context,
 	restCfg *rest.Config,
@@ -793,70 +794,18 @@ func VerifyRaftAutopilotViaJWT(
 	serviceAccountName string,
 	labels map[string]string,
 ) error {
-	// Command sequence:
-	// 1. Login with JWT using the projected ServiceAccount token
-	// 2. Set BAO_TOKEN
-	// 3. Read autopilot config and verify cleanup_dead_servers is true
-	// retry loop is handled inside the pod script to handle network latency
-	cmd := fmt.Sprintf(`
-set -e
-export BAO_ADDR=%s
-export BAO_SKIP_VERIFY=true
-
-# Retry loop for login and verification
-	for i in $(seq 1 %d); do
-		echo "Attempt $i/%d..."
-		set +e
-		LOGIN_OUTPUT=$(bao write -field=token auth/jwt-operator/login \
-			role=test-verifier jwt=@/var/run/secrets/openbao/token 2>&1)
-		LOGIN_EXIT=$?
-		set -e
-		if [ $LOGIN_EXIT -eq 0 ] && [ -n "$LOGIN_OUTPUT" ] && [ "$LOGIN_OUTPUT" != "null" ]; then
-			export BAO_TOKEN=$LOGIN_OUTPUT
-			if ! bao status >/dev/null 2>&1; then
-				echo "OpenBao not ready yet"
-				sleep %d
-				continue
-			fi
-			READ_ADDR="$BAO_ADDR"
-			set +e
-			LEADER_ADDR=$(bao read -field=leader_address sys/leader 2>/dev/null | tr -d '\r\n')
-			LEADER_EXIT=$?
-			set -e
-			if [ $LEADER_EXIT -eq 0 ] && [ -n "$LEADER_ADDR" ] && [ "$LEADER_ADDR" != "null" ]; then
-				READ_ADDR="$LEADER_ADDR"
-			fi
-			set +e
-			DEAD_SERVERS=$(BAO_ADDR="$READ_ADDR" \
-				bao read -field=cleanup_dead_servers sys/storage/raft/autopilot/configuration 2>&1 | tr -d '\r\n')
-			READ_EXIT=$?
-			set -e
-			if [ $READ_EXIT -eq 0 ] && [ "$DEAD_SERVERS" = "true" ]; then
-				echo "AUTOPILOT_CONFIGURED"
-				exit 0
-			fi
-			echo "Autopilot config not yet propagated or incorrect"
-			echo "cleanup_dead_servers read output: $DEAD_SERVERS"
-		else
-			echo "Login failed"
-			echo "Login command output: $LOGIN_OUTPUT"
-		fi
-		sleep %d
-	done
-
-	echo "Failed to verify autopilot config after %d attempts"
-	exit 1
-`, baoAddr, jwtAutopilotVerifyAttempts, jwtAutopilotVerifyAttempts, jwtAutopilotVerifySleepSecond,
-		jwtAutopilotVerifySleepSecond, jwtAutopilotVerifyAttempts)
-
-	if _, err := executeJWTPod(ctx, restCfg, c, namespace, clientImage, serviceAccountName, labels, cmd); err != nil {
-		return fmt.Errorf("failed to verify autopilot via JWT: %w", err)
+	value, err := readAutopilotFieldViaJWT(ctx, restCfg, c, namespace, clientImage, baoAddr,
+		serviceAccountName, labels, "cleanup_dead_servers", "true")
+	if err != nil {
+		return err
 	}
-
+	if value != "true" {
+		return fmt.Errorf("expected Autopilot cleanup_dead_servers=true")
+	}
 	return nil
 }
 
-// VerifyRaftAutopilotMinQuorumViaJWT performs a K8s JWT login and verifies Raft Autopilot min_quorum value.
+// VerifyRaftAutopilotMinQuorumViaJWT returns the observed quorum after it converges.
 func VerifyRaftAutopilotMinQuorumViaJWT(
 	ctx context.Context,
 	restCfg *rest.Config,
@@ -867,66 +816,70 @@ func VerifyRaftAutopilotMinQuorumViaJWT(
 	serviceAccountName string,
 	labels map[string]string,
 	expectedMinQuorum int,
-) error {
-	// Command sequence:
-	// 1. Login with JWT using the projected ServiceAccount token
-	// 2. Set BAO_TOKEN
-	// 3. Read autopilot config and verify min_quorum matches expected value
-	// retry loop is handled inside the pod script to handle network latency
-	cmd := fmt.Sprintf(`
-set -e
-export BAO_ADDR=%s
-export BAO_SKIP_VERIFY=true
-
-	# Retry loop for login and verification
-	for i in $(seq 1 %d); do
-		echo "Attempt $i/%d..."
-		set +e
-		LOGIN_OUTPUT=$(bao write -field=token auth/jwt-operator/login \
-			role=test-verifier jwt=@/var/run/secrets/openbao/token 2>&1)
-		LOGIN_EXIT=$?
-		set -e
-		if [ $LOGIN_EXIT -eq 0 ] && [ -n "$LOGIN_OUTPUT" ] && [ "$LOGIN_OUTPUT" != "null" ]; then
-			export BAO_TOKEN=$LOGIN_OUTPUT
-			if ! bao status >/dev/null 2>&1; then
-				echo "OpenBao not ready yet"
-				sleep %d
-				continue
-			fi
-			READ_ADDR="$BAO_ADDR"
-			set +e
-			LEADER_ADDR=$(bao read -field=leader_address sys/leader 2>/dev/null | tr -d '\r\n')
-			LEADER_EXIT=$?
-			set -e
-			if [ $LEADER_EXIT -eq 0 ] && [ -n "$LEADER_ADDR" ] && [ "$LEADER_ADDR" != "null" ]; then
-				READ_ADDR="$LEADER_ADDR"
-			fi
-			set +e
-			MIN_QUORUM=$(BAO_ADDR="$READ_ADDR" \
-				bao read -field=min_quorum sys/storage/raft/autopilot/configuration 2>&1 | tr -d '\r\n')
-			READ_EXIT=$?
-			set -e
-			if [ $READ_EXIT -eq 0 ] && [ "$MIN_QUORUM" = "%d" ]; then
-				echo "MIN_QUORUM_VERIFIED"
-				exit 0
-			fi
-			echo "Autopilot config not yet propagated or incorrect"
-			echo "min_quorum read output: $MIN_QUORUM"
-		else
-			echo "Login failed"
-			echo "Login command output: $LOGIN_OUTPUT"
-		fi
-		sleep %d
-	done
-
-echo "Failed to verify min_quorum after %d attempts"
-exit 1
-`, baoAddr, jwtAutopilotVerifyAttempts, jwtAutopilotVerifyAttempts, jwtAutopilotVerifySleepSecond,
-		expectedMinQuorum, jwtAutopilotVerifySleepSecond, jwtAutopilotVerifyAttempts)
-
-	if _, err := executeJWTPod(ctx, restCfg, c, namespace, clientImage, serviceAccountName, labels, cmd); err != nil {
-		return fmt.Errorf("failed to verify min_quorum via JWT: %w", err)
+) (int, error) {
+	value, err := readAutopilotFieldViaJWT(ctx, restCfg, c, namespace, clientImage, baoAddr,
+		serviceAccountName, labels, "min_quorum", strconv.Itoa(expectedMinQuorum))
+	if err != nil {
+		return 0, err
 	}
+	observed, err := strconv.Atoi(value)
+	if err != nil || observed < 0 || strconv.Itoa(observed) != value {
+		return 0, fmt.Errorf("invalid Autopilot min_quorum observation")
+	}
+	if observed != expectedMinQuorum {
+		return 0, fmt.Errorf("observed Autopilot min_quorum=%d, expected %d", observed, expectedMinQuorum)
+	}
+	return observed, nil
+}
 
-	return nil
+func readAutopilotFieldViaJWT(
+	ctx context.Context, restCfg *rest.Config, c client.Client,
+	namespace, clientImage, baoAddr, serviceAccountName string, labels map[string]string,
+	field, target string,
+) (string, error) {
+	script := buildJWTAutopilotScript(baoAddr, field, target)
+	logs, err := executeJWTPod(ctx, restCfg, c, namespace, clientImage, serviceAccountName, labels, script)
+	if err != nil {
+		// Executor errors can contain Pod logs and authentication diagnostics.
+		return "", fmt.Errorf("failed to verify Autopilot %s", field)
+	}
+	value, ok := strings.CutPrefix(strings.TrimSuffix(logs, "\n"), field+"=")
+	if !ok {
+		return "", fmt.Errorf("missing Autopilot %s observation", field)
+	}
+	return value, nil
+}
+
+// Retry stale reads in the same Pod. Only the successful read supplies the observation.
+func buildJWTAutopilotScript(baoAddr, field, target string) string {
+	return fmt.Sprintf(`
+set -eu
+export BAO_ADDR=%q BAO_SKIP_VERIFY=true
+field=%q
+
+read_autopilot() {
+	unset BAO_TOKEN
+	BAO_TOKEN=$(bao write -field=token auth/jwt-operator/login \
+		role=test-verifier jwt=@/var/run/secrets/openbao/token) || return 1
+	[ -n "$BAO_TOKEN" ] && [ "$BAO_TOKEN" != null ] || return 1
+	export BAO_TOKEN
+	bao status >/dev/null || return 1
+
+	address=$BAO_ADDR
+	if leader=$(bao read -field=leader_address sys/leader) && [ -n "$leader" ] && [ "$leader" != null ]; then
+		address=$leader
+	fi
+	value=$(BAO_ADDR="$address" bao read -field="$field" sys/storage/raft/autopilot/configuration) || return 1
+	[ "$value" = %q ] || return 1
+	printf '%%s=%%s\n' "$field" "$value"
+}
+
+for i in $(seq 1 %d); do
+	if read_autopilot 2>/dev/null; then
+		exit 0
+	fi
+	sleep %d
+done
+exit 1
+`, baoAddr, field, target, jwtAutopilotVerifyAttempts, jwtAutopilotVerifySleepSecond)
 }
