@@ -1,0 +1,48 @@
+# OpenBao Operator: agent guide
+
+Kubernetes operator for OpenBao, written in Go with controller-runtime. `CLAUDE.md` links to this file.
+
+## Ask before you add tooling
+
+Do not add scripts, tools, lint rules, CI jobs, or tests about CI unless the maintainer explicitly said yes to that
+addition. Tests about CI are tests that check workflows, scripts, make targets, or other tests. A passing review
+or a found bug is not a yes. Fix the product code, add an ordinary test of its behavior, and suggest the tooling in your
+report. Prefer deleting or simplifying tooling over extending it.
+
+## Layout
+
+- `api/v1alpha1`: CRD types. `config/`: generated CRDs, RBAC, admission policies. `charts/`: Helm chart.
+- `cmd/`: the manager and its helper binaries.
+- `internal/`: layered packages (controller, app, service, port, adapter, platform). Lint enforces the import direction;
+  see `.agents/rules/architecture.md`.
+- `test/integration` uses envtest. `test/e2e` uses Ginkgo on Kind, with the suites in `test/e2e/suites.yaml`.
+- `hack/`: CI, release, and generation tooling. `website/`: Hugo documentation.
+
+## Commands
+
+`make help` lists everything. The usual loop:
+
+```sh
+make test                          # unit tests
+make test-integration              # envtest
+make lint                          # golangci-lint
+make verify-generated              # generated files are committed and current
+make ci-core                       # everything that CI runs without a cluster
+make test-e2e E2E_FOCUS="Backup"   # Kind cluster
+```
+
+`make bootstrap` installs pinned tools in `bin/`. Put `bin/` first on `PATH`: newer versions of `kustomize` fail on
+`config/default`. Go builds use the committed `vendor/` tree.
+
+## Rules and skills
+
+Read the rules that match your change before you edit.
+
+- `.agents/rules/`: architecture, code style, errors, naming, Kubernetes, security, testing, generated files, docs.
+- `.agents/skills/`: steps for status conditions, E2E tests, the local dev loop, and code review.
+- `website/content/contribute/`: the contributor guide. It wins when the rules differ from it.
+
+## Conventions
+
+- Pull request titles use Conventional Commits with a scope, such as `fix(upgrade): ...`. Merging squashes the commits.
+- Sign off every commit with `git commit -s`. Fill in `.github/pull_request_template.md`.

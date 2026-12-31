@@ -1,3 +1,8 @@
+---
+name: openbao-code-review
+description: Review operator changes that affect Hardened or ACME clusters.
+---
+
 # Skill: openbao-code-review
 
 Use this skill for a focused review of operator changes that affect Hardened/ACME clusters.

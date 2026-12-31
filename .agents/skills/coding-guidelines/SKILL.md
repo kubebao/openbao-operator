@@ -1,3 +1,8 @@
+---
+name: coding-guidelines
+description: Behavioral guidelines that reduce common LLM coding mistakes in this repository.
+---
+
 # Coding Guidelines
 
 Behavioral guidelines to reduce common LLM coding mistakes.

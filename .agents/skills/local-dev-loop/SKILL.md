@@ -1,3 +1,8 @@
+---
+name: local-dev-loop
+description: Choose the local run, debug, test, or benchmark loop for operator work.
+---
+
 # Skill: local-dev-loop
 
 Use this skill when you need to choose the right local iteration loop for OpenBao Operator work, especially when Air, Delve, Tilt, gotestsum, or benchstat are involved.

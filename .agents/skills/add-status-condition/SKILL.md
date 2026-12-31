@@ -1,3 +1,8 @@
+---
+name: add-status-condition
+description: Add or update an OpenBaoCluster status condition, its reason constants, and tests.
+---
+
 # Skill: add-status-condition
 
 Use this skill when you need to add or update an `OpenBaoCluster` Status Condition.

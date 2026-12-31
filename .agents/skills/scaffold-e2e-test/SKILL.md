@@ -1,3 +1,8 @@
+---
+name: scaffold-e2e-test
+description: Add a new end-to-end test scenario under test/e2e.
+---
+
 # Skill: scaffold-e2e-test
 
 Use this skill to add a new E2E test scenario under `test/e2e/`.
@@ -12,3 +17,5 @@ Use this skill to add a new E2E test scenario under `test/e2e/`.
    - Cluster reaches Ready state (replicas)
 4. Keep timeouts realistic but bounded.
 5. Ensure cleanup deletes created namespaces/resources.
+6. Give each `It` a `case:<id>` label, add the file to its suite in `test/e2e/suites.yaml`, then run
+   `make e2e-catalog verify-e2e-manifest`.
