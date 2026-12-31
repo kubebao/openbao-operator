@@ -115,7 +115,10 @@ func (r *observedRestore) checkHold(ctx context.Context) error {
 	if err := r.readRequest(ctx); err != nil {
 		return err
 	}
-	return r.readTarget(ctx)
+	if err := r.readTarget(ctx); err != nil {
+		return err
+	}
+	return r.recovery.CheckReleaseOrder()
 }
 
 // Each live read follows the watched event on a different resource. Do not

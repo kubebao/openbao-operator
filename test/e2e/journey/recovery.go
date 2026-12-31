@@ -171,8 +171,11 @@ func (s *BackupStep) Hold(request *api.OpenBaoRestore, c *api.OpenBaoCluster, jo
 	if err := s.input.CheckCurrent(c); err != nil {
 		return nil, err
 	}
-	if population.Original[target.Name].UID != target.UID || c.Status.OperationLock == nil || c.Status.OperationLock.AcquiredAt.IsZero() {
-		return nil, fmt.Errorf("missing original target or restore reservation")
+	if pod := population.Original[target.Name]; pod.UID != target.UID || pod.StatefulSetUID != population.voterSet {
+		return nil, fmt.Errorf("restore claim does not identify an original voter")
+	}
+	if c.Status.OperationLock == nil || c.Status.OperationLock.AcquiredAt.IsZero() {
+		return nil, fmt.Errorf("missing restore reservation")
 	}
 	r := &Recovery{held: request.DeepCopy(), population: population, original: maps.Clone(population.Original), acquired: c.Status.OperationLock.AcquiredAt.DeepCopy()}
 	if err := r.ObserveRequest(request); err != nil {
@@ -226,13 +229,14 @@ func (r *Recovery) ObserveRequest(current *api.OpenBaoRestore) error {
 		release == nil || release.ObservedGeneration != current.Generation {
 		return fmt.Errorf("missing current Unknown outcome or release condition")
 	}
+	completedBefore := r.RestartComplete()
 	if err := r.observeRestart(current); err != nil {
 		return err
 	}
 	if status.AdministratorDisposition == "" && !r.resumed && release.Status == metav1.ConditionFalse {
 		return nil
 	}
-	if r.complete == nil || status.AdministratorDisposition != "Resume" || release.Status != metav1.ConditionTrue ||
+	if !completedBefore || status.AdministratorDisposition != "Resume" || release.Status != metav1.ConditionTrue ||
 		release.Reason != "Resumed" || status.CompletionTime.IsZero() {
 		return fmt.Errorf("missing or premature recovery disposition")
 	}
@@ -281,6 +285,15 @@ func (r *Recovery) observeRestart(current *api.OpenBaoRestore) error {
 	return nil
 }
 
+// CheckReleaseOrder runs after a live target read following a request read.
+// Intermediate watch events can still show the original lock.
+func (r *Recovery) CheckReleaseOrder() error {
+	if r.resumed && !r.unlocked {
+		return fmt.Errorf("restore reported Resume before releasing the target")
+	}
+	return nil
+}
+
 // ResumeSent follows the single UID- and version-guarded acknowledgement.
 func (r *Recovery) ResumeSent()           { r.acknowledged = true }
 func (r *Recovery) RestartRecorded() bool { return r.intent }
@@ -293,6 +306,7 @@ func (r *Recovery) Released() bool        { return r.unlocked && r.resumed }
 type RestartPods struct {
 	verified     bool
 	Original     map[string]api.RestoreRestartPod
+	voterSet     types.UID
 	namespace    string
 	changing     string
 	removed      bool
@@ -316,6 +330,9 @@ func CaptureRestartPods(source *api.OpenBaoCluster, sets []apps.StatefulSet, pod
 		if source.UID == "" || set.UID == "" || set.Namespace != source.Namespace || set.DeletionTimestamp != nil || owner == nil ||
 			owner.UID != source.UID || owner.Kind != "OpenBaoCluster" || owner.Name != source.Name || set.Spec.Replicas == nil || *set.Spec.Replicas != count {
 			return nil, fmt.Errorf("unverified restore pool %s", set.Name)
+		}
+		if set.Name == source.Name {
+			p.voterSet = set.UID
 		}
 		for n := int32(0); n < count; n++ {
 			expected[fmt.Sprintf("%s-%d", set.Name, n)] = set.UID

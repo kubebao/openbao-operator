@@ -306,7 +306,7 @@ func TestSerialReplacement(t *testing.T) {
 	}
 }
 
-func heldRecovery(t *testing.T) (*Recovery, *api.OpenBaoRestore, *api.OpenBaoCluster) {
+func restoreWithPopulation(t *testing.T) (restoreFixture, *api.OpenBaoCluster, *RestartPods, *BackupStep) {
 	t.Helper()
 	f := successfulRestore()
 	request := f.request
@@ -322,6 +322,28 @@ func heldRecovery(t *testing.T) (*Recovery, *api.OpenBaoRestore, *api.OpenBaoClu
 	c.Status.Backup = &api.BackupStatus{LastBackupName: f.artifact.Key, LastBackupSize: 456, LatestSnapshot: &f.artifact.Summary}
 	population, _ := recoveryPopulation(t, c)
 	step := &BackupStep{Execution: &Execution{attempts: map[Action]int{SubmitRestore: 1}}, input: f.artifact}
+	return f, c, population, step
+}
+
+func TestRestoreTargetRequiresVoter(t *testing.T) {
+	f, c, population, step := restoreWithPopulation(t)
+	reader := population.Original["source-read-0"]
+	target := f.target
+	target.Name, target.UID = reader.Name, reader.UID
+	target.Status.PodIP = "10.1.2.4"
+	target.Status.ContainerStatuses[0].ContainerID = "containerd://reader"
+	claim := f.request.Status.SubmissionClaim
+	claim.TargetPodName, claim.TargetPodUID = target.Name, target.UID
+	claim.TargetPodIP, claim.TargetContainerID = target.Status.PodIP, target.Status.ContainerStatuses[0].ContainerID
+	require.NoError(t, f.artifact.CheckRestoreExecutor(f.request, f.job, f.pods, target))
+	_, err := step.Hold(f.request, c, f.job, f.pods, population, target)
+	require.Error(t, err, "a reader participates in restart but cannot receive a snapshot")
+}
+
+func heldRecovery(t *testing.T) (*Recovery, *api.OpenBaoRestore, *api.OpenBaoCluster) {
+	t.Helper()
+	f, c, population, step := restoreWithPopulation(t)
+	request := f.request
 	r, err := step.Hold(request, c, f.job, f.pods, population, f.target)
 	require.NoError(t, err)
 	return r, request, c
@@ -382,10 +404,32 @@ func TestExistingTargetResume(t *testing.T) {
 	early.Annotations = nil
 	require.Error(t, r.ObserveCluster(early))
 	request.Status.Restart.CompletedAt = ptr.To(metav1.Now())
+	resumed := request.DeepCopy()
+	resumed.Status.AdministratorDisposition = "Resume"
+	resumed.Status.CompletionTime = ptr.To(metav1.Now())
+	resumed.Status.Conditions[1].Status = metav1.ConditionTrue
+	resumed.Status.Conditions[1].Reason = "Resumed"
+	t.Run("premature disposition", func(t *testing.T) {
+		sameWrite := *r
+		require.Error(t, sameWrite.ObserveRequest(resumed))
+	})
 	require.NoError(t, r.ObserveRequest(request))
 	require.True(t, r.RestartComplete())
 	require.NoError(t, r.ObserveCluster(c))
 	require.True(t, r.StillHeld())
+	t.Run("lock after Resume", func(t *testing.T) {
+		observed := *r
+		require.NoError(t, observed.ObserveRequest(resumed))
+		require.NoError(t, observed.ObserveCluster(c))
+		require.Error(t, observed.CheckReleaseOrder())
+		released := c.DeepCopy()
+		released.Annotations = nil
+		require.NoError(t, observed.ObserveCluster(released))
+		require.Error(t, observed.CheckReleaseOrder())
+		released.Status.OperationLock = nil
+		require.NoError(t, observed.ObserveCluster(released))
+		require.NoError(t, observed.CheckReleaseOrder())
+	})
 	c.Annotations = nil
 	require.NoError(t, r.ObserveCluster(c))
 	require.False(t, r.Released())
@@ -393,11 +437,7 @@ func TestExistingTargetResume(t *testing.T) {
 	c.Status.OperationLock = nil
 	require.NoError(t, r.ObserveCluster(c))
 	require.False(t, r.Released())
-	request.Status.AdministratorDisposition = "Resume"
-	request.Status.CompletionTime = ptr.To(metav1.Now())
-	request.Status.Conditions[1].Status = metav1.ConditionTrue
-	request.Status.Conditions[1].Reason = "Resumed"
-	require.NoError(t, r.ObserveRequest(request))
+	require.NoError(t, r.ObserveRequest(resumed))
 	require.True(t, r.Released())
 	c.Status.OperationLock = lock
 	require.Error(t, r.ObserveCluster(c))
