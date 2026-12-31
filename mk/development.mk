@@ -153,11 +153,10 @@ verify-workflows: actionlint verify-release-automation test-ci-tools ## Validate
 	@"$(ACTIONLINT)" .github/workflows/*.yml
 
 .PHONY: test-ci-tools
-test-ci-tools: ## Test CI job expectations, diff routing, timing reports, E2E plans, and PR labels.
+test-ci-tools: ## Test CI job expectations, diff routing, timing reports, and E2E plans.
 	@GOFLAGS="$(GOFLAGS_VENDOR)" go test -count=1 \
 		./hack/tools/ci_checks ./hack/tools/ci_report ./hack/tools/openbao_component/... \
-		./hack/tools/e2e_plan ./hack/tools/e2e_report ./hack/tools/e2e_catalog ./hack/tools/e2e_manifest \
-		./.github/scripts
+		./hack/tools/e2e_plan ./hack/tools/e2e_report ./hack/tools/e2e_catalog ./hack/tools/e2e_manifest
 	@PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s hack/ci -p 'test_e2e_*.py'
 
 .PHONY: vendor
