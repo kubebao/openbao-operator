@@ -7,7 +7,7 @@ verifiedBy:
   - .github/workflows/release.yml
   - .github/workflows/nightly.yml
   - website/content/contribute/release.md
-  - cmd/api-migration/README.md
+  - hack/ci/release-please/proposal.cjs
   - config/crd/bases
 ---
 
@@ -63,8 +63,8 @@ After publishing a stable `X.Y.0`, maintainers create `release-X.Y` from the pub
 
 ### Temporary migration support for 0.7.x
 
-After 0.8.0 ships, only security and correctness fixes for the 0.7.x API migrator remain eligible on `release-0.7`.
-Maintainers must decide and announce the end date of this exception before publishing 0.8.0.
+Support for the 0.7.x API migrator ends on **30 April 2027**. Between the release of 0.8.0 and that date,
+`release-0.7` accepts only security and correctness fixes for the migrator. The published 0.7.x files stay available.
 
 To migrate from 0.6.3, use the migration binary that matches the latest supported 0.7.x destination.
 Finish `commit` on 0.7.x before upgrading to 0.8.0. Direct migration from 0.6.3 to 0.8.0 is unsupported.
