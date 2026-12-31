@@ -335,6 +335,9 @@ func TestPolicyCheckFollowsWorkloadAttempt(t *testing.T) {
 			if outcome == outcomeRequeue || outcome == outcomeDisabled {
 				require.Equal(t, "Previous", persisted.Status.Workload.LastError.Reason)
 			}
+			if outcome == "complete" {
+				require.Nil(t, persisted.Status.Workload.LastError, "a completed pass must clear the corrected error")
+			}
 		})
 	}
 }

@@ -23,7 +23,7 @@ increasing versions without build metadata, which the tests use as image tags. T
 (see `suites.yaml`).
 
 The first strategy-switch step uses BlueGreen and the second RollingUpdate. Both strategies reject a pre-2.6 to 2.6 or
-newer crossing, and the planner rejects such sequences before execution. The `upgrade-protocol-boundary` scenario
+newer crossing, and the planner rejects such sequences before execution. `TestUpgradeBoundaryPreservesWorkloadRealAPI`
 verifies that rejection separately. The sequence is independent of `E2E_UPGRADE_FROM_VERSION`,
 `E2E_UPGRADE_TO_VERSION`, and the blue-green overrides.
 
@@ -34,10 +34,6 @@ on upgrade PRs. It checks that changing strategy preserves the active StatefulSe
 The `upgrade-rolling` and `upgrade-bluegreen-core` lanes use two Ginkgo workers. Each ordered scenario owns its tenant
 namespace and, where it takes snapshots, its own RustFS namespace. Gateway API scenarios use a separate serial
 suite because they install shared CRDs and GatewayClasses.
-
-The `upgrade-operation-lock` lane runs the three `Serial, Ordered` cases on one worker in a separate Kind cluster.
-The cases pause that controller while rolling upgrades can run in parallel. For a manual nightly run, select
-`upgrade-operation-lock` to check backup and upgrade ordering. Selecting only `upgrade-rolling` omits those cases.
 
 ## Controller JWT
 

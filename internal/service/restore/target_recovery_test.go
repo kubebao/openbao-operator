@@ -111,7 +111,7 @@ func TestDecideTargetRecovery(t *testing.T) {
 }
 
 func TestTargetApplicationIdentityAndDeadlineSurviveManagerReplacement(t *testing.T) {
-	require.Equal(t, 10*time.Minute, targetApplicationTimeout, "the live identity scenario retains the production deadline")
+	require.Equal(t, 10*time.Minute, targetApplicationTimeout, "the default production deadline")
 	for _, identity := range []string{"matching", "wrong cluster", "wrong version", "health error"} {
 		for _, expired := range []bool{false, true} {
 			t.Run(identity+map[bool]string{false: "/before deadline", true: "/after deadline"}[expired], func(t *testing.T) {

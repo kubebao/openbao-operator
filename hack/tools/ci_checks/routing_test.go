@@ -851,7 +851,7 @@ func TestSharedSelectionChangesSelectEveryLaneFamily(t *testing.T) {
 			}
 			lanes := plannedLanes(plan)
 			want := "core,controller-jwt,security,backup-restore,restore-tests,upgrade-rolling," +
-				"upgrade-operation-lock,upgrade-gateway,hardened,hsm,networking"
+				"upgrade-gateway,hardened,hsm,networking"
 			if strings.Join(lanes, ",") != want {
 				t.Fatalf("shared selection change planned %v, want all automatic lanes", lanes)
 			}
@@ -873,7 +873,7 @@ func TestChangesSelectOwningLaneFamily(t *testing.T) {
 	const (
 		core               = "core,controller-jwt,security,"
 		backup             = "backup-restore,restore-tests,"
-		upgrade            = "upgrade-rolling,upgrade-operation-lock,upgrade-gateway,"
+		upgrade            = "upgrade-rolling,upgrade-gateway,"
 		defaultLanes       = core + "networking"
 		upgradeLanes       = core + upgrade + "networking"
 		bootstrapLanes     = core + backup + upgrade + "networking"
@@ -898,11 +898,9 @@ func TestChangesSelectOwningLaneFamily(t *testing.T) {
 		{"test/e2e/restore_minimal_helpers.go", core + backup + "networking"},
 		{"test/e2e/backup_observation.go", core + backup + "networking"},
 		{"test/e2e/upgrade_gateway_test.go", upgradeLanes},
-		{"test/e2e/upgrade_operation_lock_test.go", upgradeLanes},
 		{"test/e2e/upgrade_rolling_execution_test.go", upgradeLanes},
 		{"test/e2e/upgrade_snapshot_test.go", upgradeLanes},
 		{"test/e2e/upgrade_strategies_test.go", upgradeLanes},
-		{"test/e2e/upgrade_version_boundary_test.go", upgradeLanes},
 		{"test/e2e/Upgrade_Gateway_test.go", upgradeLanes},
 		{"test/e2e/Upgrade_Rolling_Execution_test.go", upgradeLanes},
 		{"test/e2e/Upgrade_Version_Boundary_test.go", upgradeLanes},

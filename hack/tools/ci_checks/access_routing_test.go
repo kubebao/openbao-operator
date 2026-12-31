@@ -159,10 +159,9 @@ func checkAccessCases(t *testing.T, rows []plannedLane, scopes string) {
 		case "backup":
 			want["backup-restore"] = []string{"dr-azure-provider-backup-smoke", "dr-gcs-provider-backup-smoke",
 				"dr-s3-restorable-backup"}
-			want["restore-tests"] = []string{"restore-minimal-identity", "restore-minimal-scheduled"}
+			want["restore-tests"] = []string{"restore-minimal-static", "restore-minimal-scheduled"}
 		case "upgrade":
 			want["upgrade-rolling"] = []string{"rolling-consecutive-execution-identity"}
-			want["upgrade-operation-lock"] = []string{"upgrade-backup-lock-contention"}
 			want["upgrade-gateway"] = []string{"upgrade-gateway-httproute-rolling"}
 		case "hardened":
 			want["hardened"] = []string{"cluster-profile-hardened-provisions-tenant-rbac-via-openbaotenant-90cecec2"}

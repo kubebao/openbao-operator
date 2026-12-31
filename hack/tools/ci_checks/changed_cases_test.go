@@ -46,7 +46,7 @@ func catalogIDs(t *testing.T, files ...string) []string {
 
 func TestChangedE2EFilesSelectTheirCases(t *testing.T) {
 	manual := catalogIDs(t, "test/e2e/platform_openshift_test.go", "test/e2e/restore_cross_cluster_test.go")
-	locks := catalogIDs(t, "test/e2e/upgrade_operation_lock_test.go")
+	rolling := catalogIDs(t, "test/e2e/upgrade_rolling_execution_test.go")
 	restores := catalogIDs(t, "test/e2e/restore_minimal_test.go", "test/e2e/backup_restore_test.go")
 	var all []string
 	for _, id := range catalogIDs(t) {
@@ -58,7 +58,7 @@ func TestChangedE2EFilesSelectTheirCases(t *testing.T) {
 		return replayCase{name: name, paths: []string{"test/e2e/" + name}}
 	}
 	mixed := file("mixed.go")
-	mixed.paths = []string{managerSpecs, "test/e2e/upgrade_operation_lock_test.go", ".trivyignore"}
+	mixed.paths = []string{managerSpecs, "test/e2e/upgrade_rolling_execution_test.go", ".trivyignore"}
 	labels := file(filepath.Base(managerSpecs))
 	labels.name, labels.labels, labels.fork = "request label on a fork", "ci:backup", true
 	group := file(filepath.Base(managerSpecs))
@@ -72,8 +72,8 @@ func TestChangedE2EFilesSelectTheirCases(t *testing.T) {
 		{file("upgrade_gateway_test.go"), catalogIDs(t, "test/e2e/upgrade_gateway_test.go")},
 		{file("upgrade_strategies_test.go"), catalogIDs(t, "test/e2e/upgrade_strategies_test.go")},
 		{file("cluster_lifecycle_test.go"), catalogIDs(t, "test/e2e/cluster_lifecycle_test.go")},
-		{file("upgrade_operation_lock_test.go"), locks},
-		{mixed, append(catalogIDs(t, managerSpecs), locks...)},
+		{file("upgrade_rolling_execution_test.go"), rolling},
+		{mixed, append(catalogIDs(t, managerSpecs), rolling...)},
 		{labels, append(catalogIDs(t, managerSpecs), restores...)},
 		{group, catalogIDs(t, managerSpecs)},
 		{file("restore_minimal_helpers.go"), restores},
@@ -107,7 +107,7 @@ func TestChangedE2EFilesSelectTheirCases(t *testing.T) {
 			}
 			for lane, ids := range lanes {
 				for _, id := range ids {
-					if slices.Contains(manual, id) || slices.Contains(locks, id) != (lane == "upgrade-operation-lock") {
+					if slices.Contains(manual, id) {
 						t.Errorf("%s runs in lane %s", id, lane)
 					}
 				}

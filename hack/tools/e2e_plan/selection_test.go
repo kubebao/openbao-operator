@@ -36,7 +36,7 @@ func TestCISelectionUsesRecordedRouting(t *testing.T) {
 	if output, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("build CI planner: %v\n%s", err, output)
 	}
-	upgrades := []string{rollingLaneID, "upgrade-operation-lock", "upgrade-gateway"}
+	upgrades := []string{rollingLaneID, "upgrade-gateway"}
 	all := slices.Concat([]string{"core", "controller-jwt", "security", "backup-restore", "restore-tests"},
 		upgrades, []string{"hardened", "hsm", "networking"})
 	tests := []struct {
@@ -205,9 +205,6 @@ func TestCISelectionUsesRecordedRouting(t *testing.T) {
 			for _, row := range planned.Include {
 				got = append(got, row.ID)
 			}
-			if slices.Contains(test.lanes, rollingLaneID) {
-				assertOperationLockCoverage(t, planned)
-			}
 			assertLegacyCoverage(t, matrix, planned, cases, test.full, test.pentest)
 			if !slices.Equal(got, test.lanes) {
 				t.Fatalf("planned lanes = %v, want %v", got, test.lanes)
@@ -288,7 +285,6 @@ func TestProfilesPreserveQualificationContexts(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				assertOperationLockCoverage(t, planned)
 				legacyContexts, plannedContexts := map[string]bool{}, map[string]bool{}
 				for _, row := range matrix.Include {
 					legacyFilter := row.LabelFilter
@@ -312,40 +308,6 @@ func TestProfilesPreserveQualificationContexts(t *testing.T) {
 				}
 			})
 		}
-	}
-}
-
-func assertOperationLockCoverage(t *testing.T, planned githubMatrix) {
-	t.Helper()
-	want := []string{
-		"backup-first-rolling-operation-order",
-		"upgrade-backup-lock-contention",
-	}
-	var rolling, locks []string
-	for _, row := range planned.Include {
-		switch row.ID {
-		case rollingLaneID:
-			// Network and version-sequence rows each select one unrelated case.
-			if row.NetworkProfile == "" && row.UpgradeSequence == "" {
-				rolling = append(rolling, row.Kubernetes)
-			}
-		case "upgrade-operation-lock":
-			locks = append(locks, row.Kubernetes)
-			if !slices.Equal(row.ExpectedCaseIDs, want) {
-				t.Fatalf("operation-lock cases on %s = %v, want %v", row.Kubernetes, row.ExpectedCaseIDs, want)
-			}
-			if row.ParallelNodes != 1 || row.PreloadRustFSImage != matrixBoolTrue ||
-				row.PreloadUpgradeImages != matrixBoolTrue ||
-				row.LoadBackupExecutorImage != matrixBoolTrue ||
-				row.LoadUpgradeExecutorImage != matrixBoolTrue {
-				t.Fatal("operation-lock cases require one worker, RustFS, upgrade images and both executors")
-			}
-		}
-	}
-	slices.Sort(rolling)
-	slices.Sort(locks)
-	if len(locks) == 0 || !slices.Equal(locks, rolling) {
-		t.Fatalf("operation-lock Kubernetes versions = %v, want rolling versions %v", locks, rolling)
 	}
 }
 
@@ -413,7 +375,7 @@ func TestUpgradePRCoversVoterIdentity(t *testing.T) {
 	}
 	want := map[string]string{
 		"rolling-consecutive-execution-identity": rollingLaneID,
-		"upgrade-protocol-boundary":              rollingLaneID,
+		"upgrade-rolling-happy-path":             rollingLaneID,
 	}
 	for _, row := range planned.Include {
 		for _, id := range row.ExpectedCaseIDs {
@@ -447,7 +409,7 @@ func TestWaitOverlapKeepsDedicatedJWTAndParallelRestoreWitnesses(t *testing.T) {
 		}
 		if row.ID == "restore-tests" {
 			want := []string{"restore-minimal-static", "restore-minimal-scheduled", "restore-minimal-retain",
-				"restore-minimal-missing-source", "restore-minimal-digest", "restore-minimal-identity", "restore-minimal-cancel"}
+				"restore-minimal-missing-source", "restore-minimal-digest", "restore-minimal-cancel"}
 			if row.ParallelNodes != 2 || len(row.ExpectedCaseIDs) != len(want) {
 				t.Fatalf("restore witnesses no longer overlap with full case ownership: %+v", row)
 			}

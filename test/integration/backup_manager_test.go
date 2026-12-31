@@ -349,77 +349,63 @@ func TestBackupManager_RestoreInProgress_ReleasesStaleBackupLock(t *testing.T) {
 	}
 }
 
-func TestBackupManager_ManualTrigger_BlockedByOperationLock(t *testing.T) {
+func TestBackupManager_ManualTrigger_WaitsForUpgradeLock(t *testing.T) {
 	namespace := newTestNamespace(t)
-
 	cluster := newMinimalClusterObj(namespace, "backup-lock-held")
+	cluster.Annotations = map[string]string{constants.AnnotationTriggerBackup: testTrueString}
 	cluster.Spec.Backup = &openbaov1alpha1.BackupSchedule{
-		Schedule: "0 0 * * *",
-		Target: openbaov1alpha1.BackupTarget{
-			Endpoint: "https://minio.example",
-			Bucket:   testBackupBucket,
-		},
+		Schedule:    "0 0 * * *",
+		Target:      openbaov1alpha1.BackupTarget{Endpoint: "https://minio.example", Bucket: testBackupBucket},
 		JWTAuthRole: "backup",
 		Image:       "openbao-backup:dev",
 	}
-	if err := k8sClient.Create(ctx, cluster); err != nil {
-		t.Fatalf("create OpenBaoCluster: %v", err)
+	require.NoError(t, k8sClient.Create(ctx, cluster))
+	upgradeLock := &openbaov1alpha1.OperationLockStatus{
+		Operation: openbaov1alpha1.ClusterOperationUpgrade,
+		Holder:    constants.ControllerNameOpenBaoCluster + "/upgrade",
+		Message:   "upgrade in progress",
 	}
-
 	updateClusterStatus(t, cluster, func(status *openbaov1alpha1.OpenBaoClusterStatus) {
 		status.Initialized = true
 		status.Phase = openbaov1alpha1.ClusterPhaseRunning
 		status.CurrentVersion = cluster.Spec.Version
-		status.OperationLock = &openbaov1alpha1.OperationLockStatus{
-			Operation: openbaov1alpha1.ClusterOperationUpgrade,
-			Holder:    constants.ControllerNameOpenBaoCluster + "/upgrade",
-			Message:   "upgrade in progress",
-		}
+		status.OperationLock = upgradeLock
 	})
 
-	var latest openbaov1alpha1.OpenBaoCluster
-	if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(cluster), &latest); err != nil {
-		t.Fatalf("get cluster: %v", err)
+	key := client.ObjectKeyFromObject(cluster)
+	reconcile := func() time.Duration {
+		require.NoError(t, k8sClient.Get(ctx, key, cluster))
+		// A new manager on each pass keeps the request independent of process memory.
+		result, err := newIntegrationBackupManager(t).Reconcile(ctx, logr.Discard(), cluster)
+		require.NoError(t, err)
+		require.NoError(t, k8sClient.Get(ctx, key, cluster))
+		return result.RequeueAfter
 	}
-	original := latest.DeepCopy()
-	if latest.Annotations == nil {
-		latest.Annotations = map[string]string{}
-	}
-	latest.Annotations[constants.AnnotationTriggerBackup] = testTrueString
-	if err := k8sClient.Patch(ctx, &latest, client.MergeFrom(original)); err != nil {
-		t.Fatalf("set trigger annotation: %v", err)
-	}
-
-	if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(cluster), &latest); err != nil {
-		t.Fatalf("get cluster after trigger: %v", err)
-	}
-
-	mgr := newIntegrationBackupManager(t)
-	result, err := mgr.Reconcile(ctx, logr.Discard(), &latest)
-	if err != nil {
-		t.Fatalf("reconcile: %v", err)
-	}
-	if result.RequeueAfter != constants.RequeueStandard {
-		t.Fatalf(
-			"expected requeue=%v when backup lock acquisition is blocked, got %v",
-			constants.RequeueStandard,
-			result.RequeueAfter,
-		)
-	}
-
-	var jobs batchv1.JobList
-	if err := k8sClient.List(ctx, &jobs,
-		client.InNamespace(namespace),
-		client.MatchingLabels(map[string]string{
+	backupJobs := func() []batchv1.Job {
+		jobs := &batchv1.JobList{}
+		require.NoError(t, k8sClient.List(ctx, jobs, client.InNamespace(namespace), client.MatchingLabels{
 			constants.LabelOpenBaoCluster:   cluster.Name,
 			constants.LabelOpenBaoComponent: backup.ComponentBackup,
-		}),
-	); err != nil {
-		t.Fatalf("list backup jobs: %v", err)
+		}))
+		return jobs.Items
 	}
-	if len(jobs.Items) != 0 {
-		t.Fatalf("expected no backup jobs when lock is held by another operation, got %d", len(jobs.Items))
+
+	for range 2 {
+		require.Equal(t, constants.RequeueStandard, reconcile())
+		require.Empty(t, backupJobs())
+		require.Contains(t, cluster.Annotations, constants.AnnotationTriggerBackup,
+			"the queued request must survive the upgrade")
+		require.Equal(t, upgradeLock.Operation, cluster.Status.OperationLock.Operation)
+		require.Equal(t, upgradeLock.Holder, cluster.Status.OperationLock.Holder)
 	}
+
+	updateClusterStatus(t, cluster, func(status *openbaov1alpha1.OpenBaoClusterStatus) { status.OperationLock = nil })
+	for range 3 {
+		reconcile()
+	}
+	require.Len(t, backupJobs(), 1, "the queued request must start one backup after the upgrade")
+	require.NotContains(t, cluster.Annotations, constants.AnnotationTriggerBackup)
+	require.Equal(t, openbaov1alpha1.ClusterOperationBackup, cluster.Status.OperationLock.Operation)
 }
 
 func TestBackupManager_CompletedFailureThenSuccess_ClearsStaleFailureStatus(t *testing.T) {

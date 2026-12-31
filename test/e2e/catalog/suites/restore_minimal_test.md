@@ -14,7 +14,6 @@ Note: recorded checkpoints are best-effort extracts from literal `By(...)` calls
 | `restore-minimal-static` | restores a static-sealed snapshot with the original key and removes the disposable target | active | _none_ | `restore-minimal`, `dr`, `backup`, `restore`, `e2e-anchor` |
 | `restore-minimal-retain` | retains an applied target until the administrator accepts a paused handoff | active | _none_ | `restore-minimal`, `dr`, `backup`, `restore`, `e2e-anchor` |
 | `restore-minimal-scheduled` | reuses a reader account across scheduled restores and removes disposable targets | active | _none_ | `restore-minimal`, `dr`, `backup`, `restore`, `e2e-anchor` |
-| `restore-minimal-identity` | does not confirm application when the source identity differs | active | _none_ | `restore-minimal`, `dr`, `backup`, `restore`, `e2e-anchor` |
 
 ## `restore-minimal-cancel`
 
@@ -112,16 +111,3 @@ Recorded checkpoints:
 - checking destination Service families before the disposable target is removed
 - reusing the same reader account for a second generated target after cleanup
 - taking a new backup with the writer before the second disposable restore
-
-
-## `restore-minimal-identity`
-
-Path: `Minimal fresh restore and scheduled restore tests > Source identity deadline > does not confirm application when the source identity differs`
-
-State: `active`
-
-Generated fallback ID: `restore-minimal-does-not-confirm-application-when-the-fd1a5ca4`
-
-Covers: _none_
-
-Labels: `restore-minimal`, `dr`, `backup`, `restore`, `e2e-anchor`

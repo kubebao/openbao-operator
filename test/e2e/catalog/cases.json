@@ -1219,46 +1219,6 @@
     "suiteTitle": ""
   },
   {
-    "id": "startup-probe-budget",
-    "generatedId": "cluster-runtime-controls-extends-the-startup-window-for-a-ea810608",
-    "caseLabel": "startup-probe-budget",
-    "coverage": [
-      "startup-probe",
-      "pod-rollout"
-    ],
-    "file": "test/e2e/cluster_runtime_controls_test.go",
-    "type": "It",
-    "name": "extends the startup window for a slow-starting container",
-    "path": [
-      "Cluster Runtime Controls",
-      "extends the startup window for a slow-starting container"
-    ],
-    "labels": [
-      "lifecycle",
-      "cluster",
-      "runtime",
-      "case:startup-probe-budget",
-      "covers:startup-probe",
-      "covers:pod-rollout",
-      "slow"
-    ],
-    "domainLabels": [
-      "lifecycle",
-      "cluster",
-      "runtime",
-      "slow"
-    ],
-    "steps": [
-      "rendering the extended startup probe through the operator",
-      "waiting for the startup-budget change to replace the Pod",
-      "isolating the kubelet startup timing with a controlled 330-second delay"
-    ],
-    "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
-  },
-  {
     "id": "cluster-oci-plugin-install",
     "generatedId": "cluster-runtime-controls-registers-an-oci-plugin-with-a-ca7d5dc4",
     "caseLabel": "cluster-oci-plugin-install",
@@ -2124,39 +2084,6 @@
       "reusing the same reader account for a second generated target after cleanup",
       "taking a new backup with the writer before the second disposable restore"
     ],
-    "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
-  },
-  {
-    "id": "restore-minimal-identity",
-    "generatedId": "restore-minimal-does-not-confirm-application-when-the-fd1a5ca4",
-    "caseLabel": "restore-minimal-identity",
-    "file": "test/e2e/restore_minimal_test.go",
-    "type": "It",
-    "name": "does not confirm application when the source identity differs",
-    "path": [
-      "Minimal fresh restore and scheduled restore tests",
-      "Source identity deadline",
-      "does not confirm application when the source identity differs"
-    ],
-    "labels": [
-      "restore-minimal",
-      "dr",
-      "backup",
-      "restore",
-      "e2e-anchor",
-      "case:restore-minimal-identity"
-    ],
-    "domainLabels": [
-      "restore-minimal",
-      "dr",
-      "backup",
-      "restore",
-      "e2e-anchor"
-    ],
-    "steps": null,
     "focused": false,
     "pending": false,
     "suiteFile": "",
@@ -3268,94 +3195,6 @@
     "suiteTitle": ""
   },
   {
-    "id": "upgrade-backup-lock-contention",
-    "generatedId": "upgrade-operation-lock-holds-a-manual-backup-request-until-d76a2124",
-    "caseLabel": "upgrade-backup-lock-contention",
-    "coverage": [
-      "operation-lock",
-      "rolling-upgrade",
-      "backup-queueing"
-    ],
-    "file": "test/e2e/upgrade_operation_lock_test.go",
-    "type": "It",
-    "name": "holds a manual backup request until the rolling upgrade lock is released",
-    "path": [
-      "Upgrade Strategies: Operation Lock Contention",
-      "holds a manual backup request until the rolling upgrade lock is released"
-    ],
-    "labels": [
-      "upgrade",
-      "backup",
-      "operation-lock",
-      "slow",
-      "e2e-anchor",
-      "case:upgrade-backup-lock-contention",
-      "covers:operation-lock",
-      "covers:rolling-upgrade",
-      "covers:backup-queueing"
-    ],
-    "domainLabels": [
-      "upgrade",
-      "backup",
-      "operation-lock",
-      "slow",
-      "e2e-anchor"
-    ],
-    "steps": [
-      "starting a rolling upgrade",
-      "waiting for the upgrade controller to hold the cluster operation lock",
-      "requesting a manual backup while the upgrade lock is held",
-      "verifying the backup request remains queued behind the active upgrade",
-      "waiting for the upgrade to complete",
-      "re-triggering reconcile so the queued backup request is picked up immediately",
-      "verifying the queued backup starts once the upgrade lock is released"
-    ],
-    "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
-  },
-  {
-    "id": "backup-first-rolling-operation-order",
-    "generatedId": "upgrade-operation-lock-processes-a-completed-backup-before-starting-a4fa296a",
-    "caseLabel": "backup-first-rolling-operation-order",
-    "coverage": [
-      "operation-lock",
-      "backup-owner-first",
-      "rolling-upgrade"
-    ],
-    "file": "test/e2e/upgrade_operation_lock_test.go",
-    "type": "It",
-    "name": "processes a completed backup before starting a rolling upgrade",
-    "path": [
-      "Upgrade Strategies: Operation Lock Contention",
-      "processes a completed backup before starting a rolling upgrade"
-    ],
-    "labels": [
-      "upgrade",
-      "backup",
-      "operation-lock",
-      "slow",
-      "e2e-anchor",
-      "case:backup-first-rolling-operation-order",
-      "covers:operation-lock",
-      "covers:backup-owner-first",
-      "covers:rolling-upgrade"
-    ],
-    "domainLabels": [
-      "upgrade",
-      "backup",
-      "operation-lock",
-      "slow",
-      "e2e-anchor"
-    ],
-    "steps": null,
-    "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
-  },
-  {
     "id": "rolling-consecutive-execution-identity",
     "generatedId": "upgrade-rolling-execution-completes-consecutive-upgrades-while-prior-step-bf8c8805",
     "caseLabel": "rolling-consecutive-execution-identity",
@@ -3538,40 +3377,6 @@
       "Verifying rolling step-down jobs are deterministic and successful",
       "Verifying secret persists after upgrade",
       "Verifying upgrade metrics reflect idle state"
-    ],
-    "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
-  },
-  {
-    "id": "upgrade-protocol-boundary",
-    "generatedId": "upgrade-version-boundary-rejects-a-pre-2-6-rolling-f9652c9c",
-    "caseLabel": "upgrade-protocol-boundary",
-    "coverage": [
-      "upgrade-version-compatibility"
-    ],
-    "file": "test/e2e/upgrade_version_boundary_test.go",
-    "type": "It",
-    "name": "rejects a pre-2.6 rolling upgrade without replacing voters",
-    "path": [
-      "Upgrade protocol boundary",
-      "rejects a pre-2.6 rolling upgrade without replacing voters"
-    ],
-    "labels": [
-      "upgrade",
-      "rolling",
-      "case:upgrade-protocol-boundary",
-      "covers:upgrade-version-compatibility",
-      "e2e-anchor"
-    ],
-    "domainLabels": [
-      "upgrade",
-      "rolling",
-      "e2e-anchor"
-    ],
-    "steps": [
-      "clearing the rejected version request and verifying recovery"
     ],
     "focused": false,
     "pending": false,

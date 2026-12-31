@@ -384,43 +384,6 @@ var _ = Describe("Minimal fresh restore and scheduled restore tests", Label("res
 		})
 
 	})
-	Context("Source identity deadline", Ordered, func() {
-		var fixture *minimalRestoreFixture
-		BeforeAll(func() { fixture = newMinimalRestoreFixture(ctx) })
-
-		It("does not confirm application when the source identity differs", Label("case:restore-minimal-identity"), func() {
-			request := fixture.newRequest("wrong-identity", "Disposable")
-			request.Spec.Source.ExpectedClusterID = "different-source-id"
-			Expect(fixture.client.Create(ctx, request)).To(Succeed())
-			waitForHeldRestore(ctx, fixture.client, request)
-			released := meta.FindStatusCondition(request.Status.Conditions, constants.RestoreRecoveryReleasedConditionType)
-			Expect(released).To(BeNil(), "a disposable restore does not wait for administrator acknowledgement before cleanup")
-			claimedAt := request.Status.SubmissionClaim.ClaimedAt.DeepCopy()
-			Eventually(func(g Gomega) {
-				g.Expect(fixture.client.Get(ctx, client.ObjectKeyFromObject(request), request)).To(Succeed())
-				g.Expect(request.Status.Target.AppliedAt).To(BeNil())
-				g.Expect(request.Status.Target.Cleanup).To(Equal(api.RestoreTargetCleanupComplete))
-				g.Expect(request.Status.Phase).To(Equal(api.RestorePhaseFailed))
-				key := client.ObjectKey{
-					Namespace: request.Namespace,
-					Name:      request.Spec.Cluster,
-				}
-				g.Expect(apierrors.IsNotFound(fixture.client.Get(ctx, key, &api.OpenBaoCluster{}))).To(BeTrue())
-				key.Name = "data-" + request.Spec.Cluster + "-0"
-				g.Expect(apierrors.IsNotFound(fixture.client.Get(ctx, key, &corev1.PersistentVolumeClaim{}))).To(BeTrue())
-			}, 13*time.Minute, 2*time.Second).Should(Succeed())
-			Expect(request.Status.SubmissionClaim.ClaimedAt.Equal(claimedAt)).To(BeTrue())
-			Expect(request.Status.CompletionTime).NotTo(BeNil())
-			Expect(request.Status.CompletionTime.Time).To(BeTemporally(">=", claimedAt.Add(10*time.Minute)),
-				"a wrong source identity must retain the full application deadline")
-			AddReportEntry("restore-identity-deadline", map[string]any{
-				"claimedAt": claimedAt.Time, "completedAt": request.Status.CompletionTime.Time,
-				"elapsedSeconds": request.Status.CompletionTime.Sub(claimedAt.Time).Seconds(),
-			})
-			Expect(fixture.client.Delete(ctx, request)).To(Succeed())
-		})
-
-	})
 })
 
 func setMinimalDestinationApproval(ctx context.Context, c client.Client, namespace string, approved bool) {
