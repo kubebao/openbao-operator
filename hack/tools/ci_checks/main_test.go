@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -86,6 +87,41 @@ func TestBuildPlanEventAndTrustPolicy(t *testing.T) {
 				t.Fatal("selected fork E2E is reported as excluded")
 			}
 		})
+	}
+}
+
+func TestDraftRunsE2EOnlyOnRequest(t *testing.T) {
+	routing := emptyRouting()
+	for _, key := range []string{"go_tests", "e2e", "operator_upgrade_e2e", "e2e_backup", "e2e_hardened_extended"} {
+		routing[key] = routingTrue
+	}
+	for label, scopes := range map[string][]string{"": nil, "ci:upgrade": {"upgrade"}} {
+		event := prEvent("owner/repo", label)
+		event.PullRequest.Draft = true
+		plan, err := buildPlan(eventPullRequest, "ref", "owner/repo", "sha", event, routing)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := plan.selectChangedCases(repoRoot, []string{managerSpecs}, shellMatcher); err != nil {
+			t.Fatal(err)
+		}
+		var selected []string
+		for scope, run := range plan.E2E.Scopes {
+			if run {
+				selected = append(selected, scope)
+			}
+		}
+		if !slices.Equal(selected, scopes) || plan.E2E.IncludePentest || len(plan.E2E.Cases) != 0 {
+			t.Errorf("draft with label %q selects %+v", label, plan.E2E)
+		}
+		if !plan.Checks["test-unit"] || !plan.Checks["test-integration"] {
+			t.Errorf("draft with label %q lost a fast check", label)
+		}
+		for _, job := range []string{"build-artifacts", "build-e2e-images", "operator-upgrade-e2e", "e2e-matrix", "e2e"} {
+			if plan.Checks[job] != (scopes != nil) {
+				t.Errorf("draft with label %q: %s = %t", label, job, plan.Checks[job])
+			}
+		}
 	}
 }
 

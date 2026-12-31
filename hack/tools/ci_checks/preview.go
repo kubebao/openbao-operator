@@ -37,6 +37,7 @@ type changePlan struct {
 
 	Head     string              `json:"head"`
 	Fork     bool                `json:"fork"`
+	Draft    bool                `json:"draft,omitempty"`
 	Group    *mergeGroup         `json:"group,omitempty"`
 	Source   []testedCommit      `json:"source,omitempty"`
 	Paths    []string            `json:"paths"`
@@ -59,6 +60,7 @@ func preview(args []string) error {
 	flags.StringVar(&plan.Head, "head", "", "PR head SHA when testing a merge commit")
 	event := flags.String("event-name", eventPullRequest, "CI event")
 	fork := flags.String("fork", routingFalse, "fork pull request")
+	draft := flags.String("draft", routingFalse, "draft pull request")
 	labels := flags.String("labels", "", "comma-separated CI request labels")
 	manual := flags.String("manual", "", "comma-separated manual suite requests")
 	flags.StringVar(&plan.Matcher, "matcher", shellMatcher, "path matcher: shell drives CI, go is compared with it")
@@ -66,14 +68,15 @@ func preview(args []string) error {
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
-	if flags.NArg() != 0 || (*fork != routingTrue && *fork != routingFalse) {
-		return errors.New("expected --fork=true or false and no positional arguments")
+	if flags.NArg() != 0 || (*fork != routingTrue && *fork != routingFalse) ||
+		(*draft != routingTrue && *draft != routingFalse) {
+		return errors.New("expected true or false for --fork and --draft, and no positional arguments")
 	}
 	if *format != "json" && *format != "text" {
 		return errors.New("expected --format=json or text")
 	}
 	plan.Version = 1
-	plan.Fork = *fork == routingTrue
+	plan.Fork, plan.Draft = *fork == routingTrue, *draft == routingTrue
 	if err := plan.build(*event, *labels, *manual, *group); err != nil {
 		return err
 	}
@@ -93,8 +96,8 @@ func (p *changePlan) build(event, labels, manual, group string) error {
 	if (event == eventMergeGroup) != (group != "") {
 		return errors.New("merge_group and --group must be used together")
 	}
-	if event != eventPullRequest && (p.Fork || labels != "" || p.Head != "" || p.Mode != committed) {
-		return errors.New("fork, labels, merge head and local changes apply only to pull requests")
+	if event != eventPullRequest && (p.Fork || p.Draft || labels != "" || p.Head != "" || p.Mode != committed) {
+		return errors.New("fork, draft, labels, merge head and local changes apply only to pull requests")
 	}
 	if event != eventWorkflowDispatch && manual != "" {
 		return errors.New("manual suites require workflow_dispatch")
@@ -450,6 +453,7 @@ func (p *changePlan) explain(event, sha, labels string) error {
 		event = eventPullRequest
 	}
 	var payload eventPayload
+	payload.PullRequest.Draft = p.Draft
 	payload.PullRequest.Head.Repo.FullName = repo
 	if p.usesImageArtifacts() {
 		payload.PullRequest.Head.Repo.FullName = "fork/repo"

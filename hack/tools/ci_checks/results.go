@@ -118,7 +118,8 @@ type resultEvent struct {
 	Before      string `json:"before"`
 	After       string `json:"after"`
 	PullRequest struct {
-		Number int `json:"number"`
+		Number int  `json:"number"`
+		Draft  bool `json:"draft"`
 		Base   struct {
 			Ref string `json:"ref"`
 			SHA string `json:"sha"`

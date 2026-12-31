@@ -194,10 +194,11 @@ func TestPreviewRejectsInvalidInputs(t *testing.T) {
 	t.Chdir(dir)
 	for _, args := range [][]string{
 		{"--mode=unknown"}, {"--event-name=other"}, {"--base="}, {"--base=missing"},
-		{"--fork=yes"}, {"--labels=ci:unknown"}, {"--manual=seal"}, {"--head=" + base},
+		{"--fork=yes"}, {"--draft=yes"}, {"--labels=ci:unknown"}, {"--manual=seal"}, {"--head=" + base},
 		{"--mode=committed", "--event-name=workflow_dispatch", "--base=" + base},
 		{"--mode=committed", "--event-name=workflow_dispatch", "--base=", "--manual=backup,unknown"},
 		{"--mode=committed", "--event-name=push", "--fork=true"},
+		{"--mode=committed", "--event-name=push", "--draft=true"},
 		{"--mode=committed", "--event-name=push", "--labels=ci:backup"},
 		{"--mode=committed", "--event-name=schedule"}, {"--matcher=other"}, {"--group=missing.json"},
 		{"--mode=committed", "--event-name=merge_group"},
@@ -276,12 +277,12 @@ func TestAdvisoryComparison(t *testing.T) {
 		write(matrix, map[string]any{"include": plan.Lanes})
 	}
 	plan := makePlan(t, dir, base, "CI_PLAN_MODE=committed", "CI_PLAN_HEAD="+head,
-		"CI_PLAN_FORK=true", "CI_PLAN_LABELS=ci:seal")
+		"CI_PLAN_FORK=true", "CI_PLAN_DRAFT=true", "CI_PLAN_LABELS=ci:seal")
 	if plan.Expected.SHA != sha || plan.Head != head || plan.Base != base || !plan.Expected.Checks["fork-e2e"] ||
 		!slices.Equal(plan.Paths, []string{"website/new.md"}) {
 		t.Fatalf("incorrect merge preview: %+v", plan)
 	}
-	writeFile(t, filepath.Join(artifacts, "event.json"), `{"pull_request":{"head":{"sha":"`+head+
+	writeFile(t, filepath.Join(artifacts, "event.json"), `{"pull_request":{"draft":true,"head":{"sha":"`+head+
 		`","repo":{"full_name":"external/repo"}},"base":{"sha":"`+base+`"},"labels":[{"name":"CI:seal"}]}}`)
 	record(plan)
 	summary(plan, false)

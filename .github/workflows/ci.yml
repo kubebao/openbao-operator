@@ -6,7 +6,7 @@ on:
     types: [checks_requested]
     branches: [main]
   pull_request:
-    types: [opened, synchronize, reopened]
+    types: [opened, synchronize, reopened, ready_for_review]
   workflow_dispatch:
     inputs:
       pr_number:
@@ -1173,7 +1173,8 @@ jobs:
       - *diagnose-failure
 
   ci-required:
-    name: ${{ github.event_name == 'workflow_dispatch' && 'CI Supplementary' || 'CI Required' }}
+    # A draft runs without E2E, so its result must not satisfy the merge gate.
+    name: ${{ github.event_name == 'workflow_dispatch' && 'CI Supplementary' || github.event.pull_request.draft && 'CI Draft' || 'CI Required' }}
     runs-on: *runner
     if: always()
     needs:

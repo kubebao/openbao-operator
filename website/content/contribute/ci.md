@@ -32,6 +32,11 @@ Pull-request CI selects checks from changed paths, including both sides of a ren
 the recorded plan for that run. It fails if a selected job fails, is cancelled, is missing, or is skipped.
 Changes confined to the documentation site normally skip cluster E2E tests.
 
+A draft pull request skips the E2E lanes, the operator upgrade test, and the image and test binary builds that only
+they need. All other selected checks run. Mark the pull request ready for review to start the complete plan. A draft
+run reports `CI Draft` instead of `CI Required`, so it cannot satisfy the merge gate. To test a draft in a cluster,
+[add a request label](#request-more-e2e-coverage).
+
 To reproduce the cluster-independent checks locally, run the [local baseline](../setup/#establish-the-local-baseline).
 `operator:ci-core` runs `make ci-core`, which needs Docker because it builds and scans the images.
 
@@ -71,9 +76,10 @@ make ci-plan CI_PLAN_FORK=true CI_PLAN_LABELS=ci:backup,ci:seal
 make ci-plan CI_PLAN_MODE=committed CI_PLAN_EVENT=workflow_dispatch CI_PLAN_BASE= CI_PLAN_MANUAL=backup,seal
 ```
 
-The default event is a same-repository pull request without labels. Use `CI_PLAN_EVENT=push` in committed
-mode with the previous main SHA for a push. Manual runs have no base. They accept `full`, `backup`,
-`upgrade`, `hardened`, and `seal` as comma-separated requests.
+The default event is a same-repository pull request that is ready for review and has no labels. Set
+`CI_PLAN_DRAFT=true` to preview a draft. Use `CI_PLAN_EVENT=push` in committed mode with the previous main SHA
+for a push. Manual runs have no base. They accept `full`, `backup`, `upgrade`, `hardened`, and `seal` as
+comma-separated requests.
 
 ### Compare the path matchers
 
@@ -127,7 +133,8 @@ images, run, and attempt that the lane used.
 `unmeasured` lists successful work without a recorded duration. It does not change the status. On a rerun, a job
 without a start time is also `unverified`, because the start time shows which attempt ran it. The record has no times
 for inherited jobs. If a required record is missing, the comparison stops without a `results.json`. Do not treat this
-as a pass. Manual and label-triggered runs have the scope `supplementary` and do not replace a required result.
+as a pass. Manual and label-triggered runs have the scope `supplementary`, and draft runs have the scope `draft`. They
+do not replace a required result.
 
 Replay the examples from the repository root. The first command passes. The second fails because one case was skipped
 on Kubernetes 1.36, although the recorded gate succeeded:

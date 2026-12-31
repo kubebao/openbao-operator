@@ -219,7 +219,7 @@ func TestComparisonExplainsMakeFailures(t *testing.T) {
 		{"empty log", stubs + ":" + realPath, eventPullRequest, pullRequest, "",
 			"exit status 3 and no error output. Check out `" + sha + "` and repeat the preview with all inputs of the " +
 				"original event. Use `CI_PLAN_MODE=committed` and the original `CI_PLAN_EVENT`. For a pull request, also " +
-				"reuse `CI_PLAN_BASE`, `CI_PLAN_HEAD`, `CI_PLAN_FORK` and `CI_PLAN_LABELS`.\n"},
+				"reuse `CI_PLAN_BASE`, `CI_PLAN_HEAD`, `CI_PLAN_FORK`, `CI_PLAN_DRAFT` and `CI_PLAN_LABELS`.\n"},
 	} {
 		t.Setenv("PATH", test.path)
 		artifacts := t.TempDir()

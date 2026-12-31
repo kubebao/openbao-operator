@@ -25,6 +25,7 @@ type checkPlan struct {
 	Version int             `json:"version"`
 	SHA     string          `json:"sha"`
 	Event   string          `json:"event"`
+	Draft   bool            `json:"draft,omitempty"`
 	Checks  map[string]bool `json:"checks"`
 	Reason  string          `json:"e2eExclusionReason,omitempty"`
 	E2E     e2eSelection    `json:"e2eSelection"`
@@ -45,7 +46,8 @@ type requestLabel struct {
 
 type eventPayload struct {
 	PullRequest struct {
-		Head struct {
+		Draft bool `json:"draft"`
+		Head  struct {
 			Repo struct {
 				FullName string `json:"full_name"`
 			} `json:"repo"`
@@ -214,7 +216,7 @@ func buildPlan(
 	if eventName == eventPullRequest && event.PullRequest.Head.Repo.FullName == "" {
 		return checkPlan{}, errors.New("pull request head repository is missing")
 	}
-	routes, err := parseRouting(eventName, routing)
+	routes, err := parseRouting(eventName, event.PullRequest.Draft, routing)
 	if err != nil {
 		return checkPlan{}, err
 	}
@@ -245,10 +247,10 @@ func buildPlan(
 	} {
 		checks[job] = mainPush || routes[route]
 	}
-	plan := checkPlan{Version: planVersion, SHA: sha, Event: eventName, Checks: checks}
+	plan := checkPlan{Version: planVersion, SHA: sha, Event: eventName, Draft: event.PullRequest.Draft, Checks: checks}
 	plan.E2E = selection
 	if !e2e {
-		plan.Reason = "Current path, label, and manual-input policy does not select the Ginkgo E2E matrix."
+		plan.Reason = "Current draft, path, label, and manual-input policy does not select the Ginkgo E2E matrix."
 	}
 	return plan, nil
 }
@@ -278,7 +280,7 @@ func buildE2ESelection(eventName string, mainPush bool, event eventPayload, rout
 	}
 }
 
-func parseRouting(eventName string, routing map[string]string) (map[string]bool, error) {
+func parseRouting(eventName string, draft bool, routing map[string]string) (map[string]bool, error) {
 	routes := make(map[string]bool, len(routingKeys))
 	for _, key := range routingKeys {
 		value := routing[key]
@@ -291,6 +293,12 @@ func parseRouting(eventName string, routing map[string]string) (map[string]bool,
 		routes["manual_hardened_e2e"] || routes["manual_seal_e2e"]
 	if routes["manual_e2e_requested"] != manual || (manual && eventName != eventWorkflowDispatch) {
 		return nil, errors.New("manual E2E outputs are inconsistent with the event or requested suites")
+	}
+	if draft {
+		// E2E waits until the pull request is ready. Request labels still select their suites.
+		for key := range routes {
+			routes[key] = routes[key] && !strings.Contains(key, "e2e")
+		}
 	}
 	return routes, nil
 }
