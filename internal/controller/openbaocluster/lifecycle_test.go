@@ -54,7 +54,7 @@ func TestLifecycleRechecksRequestBeforeOperations(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			scheme := newOpenBaoClusterTestScheme(t)
-			cluster := migrationHoldCluster()
+			cluster := settledCluster()
 			cluster.UID = "original"
 			cluster.Status.Workload = &api.WorkloadControllerStatus{}
 			c := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(cluster).WithObjects(cluster).Build()

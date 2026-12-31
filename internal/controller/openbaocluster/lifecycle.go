@@ -90,23 +90,21 @@ func (r *lifecycleReconciler) reconcileCluster(ctx context.Context, logger logr.
 		return ctrl.Result{}, fmt.Errorf("OpenBaoCluster applications are not configured")
 	}
 	observed := cluster.ObjectMeta
-	held := r.parent.APIMigrationHold || cluster.Annotations[constants.AnnotationRestoreHold] != ""
+	pass := r.parent.Applications.StartPass()
+	if cluster.Annotations[constants.AnnotationRestoreHold] != "" {
+		// A restore owns the cluster. This pass changes nothing and only schedules the next one.
+		return r.reconcileWorkload(ctx, logger, cluster, pass, recordError)
+	}
 	// Recover an existing installation before a newer desired template
 	// can replace the observation used to establish its version.
-	if !held {
-		registered, err := r.parent.Applications.RegisterVersion(ctx, cluster)
-		if err != nil {
-			return ctrl.Result{}, err
-		}
-		if registered {
-			return ctrl.Result{RequeueAfter: constants.RequeueShort}, nil
-		}
+	registered, err := r.parent.Applications.RegisterVersion(ctx, cluster)
+	if err != nil {
+		return ctrl.Result{}, err
 	}
-	pass := r.parent.Applications.StartPass()
+	if registered {
+		return ctrl.Result{RequeueAfter: constants.RequeueShort}, nil
+	}
 	workload, repairErr := r.reconcileWorkload(ctx, logger, cluster, pass, recordError)
-	if held {
-		return workload, repairErr
-	}
 	operations, opErr := r.reconcileOperations(ctx, logger, &observed, pass, recordError)
 	if err := errors.Join(repairErr, opErr); err != nil {
 		return ctrl.Result{}, err

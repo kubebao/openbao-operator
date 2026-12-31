@@ -30,10 +30,6 @@ type ControllerRuntime struct {
 	// When true, the controller uses Owns() watches for event-driven reconciliation
 	// and caching is enabled for the watched namespace.
 	SingleTenantMode bool
-	// APIMigrationHold suppresses administrative operations before application
-	// delegation. It requires an external admission freeze and a healthy, stable
-	// installation; workload reconciliation and deletion are not held.
-	APIMigrationHold bool
 }
 
 // OpenBaoClusterReconciler reconciles an OpenBaoCluster object.
@@ -95,7 +91,7 @@ func (r *OpenBaoClusterReconciler) run(ctx context.Context, req ctrl.Request, co
 		if controller == controllerNameHealth {
 			return ctrl.Result{RequeueAfter: constants.RequeueShort}, nil
 		}
-		if r.Applications == nil || r.APIMigrationHold {
+		if r.Applications == nil {
 			return ctrl.Result{}, fmt.Errorf("cannot verify the previous operator's RollingUpdate handoff for %s", req.NamespacedName)
 		}
 		changed, registerErr := r.Applications.RegisterVersion(ctx, cluster)

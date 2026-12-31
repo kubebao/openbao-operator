@@ -23,7 +23,7 @@ import (
 func legacyInstallation(t *testing.T, version, current string, next app.Operation) (*lifecycleReconciler, *api.OpenBaoCluster, *appsv1.StatefulSet) {
 	t.Helper()
 	scheme := newOpenBaoClusterTestScheme(t)
-	cluster := migrationHoldCluster()
+	cluster := settledCluster()
 	cluster.UID = "installed"
 	cluster.Spec.Version = version
 	cluster.Status.CurrentVersion = current

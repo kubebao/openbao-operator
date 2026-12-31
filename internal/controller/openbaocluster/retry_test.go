@@ -68,7 +68,7 @@ func TestLifecycleRechecksDependenciesAfterRepair(t *testing.T) {
 // queue. Limit the number of immediate passes so a regression cannot spin.
 func TestPendingUpgradeRespectsRetryDelay(t *testing.T) {
 	scheme := newOpenBaoClusterTestScheme(t)
-	cluster := migrationHoldCluster()
+	cluster := settledCluster()
 	cluster.UID = "current"
 	cluster.Spec.Version = "2.6.5"
 	cluster.Spec.Replicas = 3

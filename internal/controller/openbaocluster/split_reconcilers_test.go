@@ -84,7 +84,7 @@ func TestLifecycleReconcilerReconcile_UsesAPIReaderWhenAvailable(t *testing.T) {
 }
 
 func TestHealthNeverFinalizes(t *testing.T) {
-	cluster := migrationHoldCluster()
+	cluster := settledCluster()
 	cluster.UID = "retiring"
 	cluster.Spec.Paused = true
 	now := metav1.Now()
