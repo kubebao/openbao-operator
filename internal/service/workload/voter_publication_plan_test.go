@@ -25,8 +25,8 @@ func TestPlanVoterPublication(t *testing.T) {
 		change func(*api.OpenBaoCluster, *appsv1.StatefulSet)
 		want   voterPublicationAction
 	}{
-		{"matching deferred marker", func(_ *api.OpenBaoCluster, s *appsv1.StatefulSet) {
-			s.Annotations[constants.AnnotationVoterRolloutTemplate] = deferredVoterTemplate + requested
+		{"matching marker from the 0.7 controller", func(_ *api.OpenBaoCluster, s *appsv1.StatefulSet) {
+			s.Annotations[constants.AnnotationVoterRolloutTemplate] = "deferred:" + requested
 		}, keepVoterTemplate},
 		{"rebind before accepting a match", func(_ *api.OpenBaoCluster, s *appsv1.StatefulSet) {
 			s.Annotations[constants.AnnotationVoterRolloutTemplate] = requested
@@ -59,10 +59,10 @@ func TestPlanVoterPublication(t *testing.T) {
 			c.Spec.Replicas--
 			s.Annotations[constants.AnnotationVoterTemplateVersion] = requestedVoterVersion
 		}, withdrawVoterUpgrade},
-		{"activate the promotion before a version change", func(c *api.OpenBaoCluster, s *appsv1.StatefulSet) {
+		{"finish a template from the 0.7 controller before a version change", func(c *api.OpenBaoCluster, s *appsv1.StatefulSet) {
 			c.Status.CurrentVersion = previousVoterVersion
-			s.Annotations[constants.AnnotationVoterRolloutTemplate] = deferredVoterTemplate + "published"
-		}, activateDeferredVoterTemplate},
+			s.Annotations[constants.AnnotationVoterRolloutTemplate] = "deferred:published"
+		}, waitForVoterRollout},
 		{"in-flight correction needs live evidence", nil, repairVoterTemplate},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

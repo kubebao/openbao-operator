@@ -18,8 +18,8 @@ func TestServingVoterIdentityOutlivesStrategy(t *testing.T) {
 	c.Name = "bao"
 	c.Status.Initialized = true
 	c.Status.AcceptedUpgradeStrategy = openbaov1alpha1.UpdateStrategyRollingUpdate
-	c.Status.SetServingVoters(&openbaov1alpha1.VoterPoolIdentity{Revision: promoted, ControllerRevision: "controller"})
-	if got := StableVoterStatefulSetName(c); got != "bao-promoted" || !IdlePromotion(c) {
+	c.Status.SetServingVoters(&openbaov1alpha1.VoterPoolIdentity{Revision: promoted})
+	if got := StableVoterStatefulSetName(c); got != "bao-promoted" {
 		t.Fatalf("rolling after promotion selected %s", got)
 	}
 	c.Status.BlueGreen = &openbaov1alpha1.BlueGreenStatus{Phase: openbaov1alpha1.PhaseIdle, BlueRevision: promoted}

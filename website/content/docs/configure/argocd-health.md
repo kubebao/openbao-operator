@@ -206,10 +206,6 @@ can report Healthy while a replica change or a rollout at the same OpenBao versi
 
        if not legacy then
          local template = current("VoterTemplateCurrent")
-         if template and template.status == "False" and template.reason == "VoterTemplateRetained" then
-           local retained = message(template, "The operator has retained voters on an earlier Pod template")
-           return {status = "Suspended", message = retained}
-         end
          if not template or template.status ~= "True" or voters.updatedReplicas ~= requested then
            return waiting("Waiting for all voters to use the published template")
          end
@@ -278,7 +274,7 @@ ready voters on the requested Pod template.
 
 | Health | What to check |
 | --- | --- |
-| `Suspended` | Check `spec.paused` first. The check honors a pause even before the operator observes it. A retained voter template can also suspend a wave. |
+| `Suspended` | Check `spec.paused` first. The check honors a pause even before the operator observes it. |
 | `Degraded` | Read the current `Degraded` condition or the active `status.breakGlass` intervention. The root token warning is an exception. |
 | `Progressing` | Wait for the operator to observe the latest generation. Then check the active upgrade, voters, storage and read replicas. |
 | `Healthy` | The cluster meets the checks below. A backup can run while the cluster is healthy. |
@@ -300,11 +296,6 @@ If the voter Pods report different versions or omit the version label, Argo CD w
 in build metadata as a hyphen in the Pod label. The operator cannot distinguish that value from a prerelease, so it
 omits the observed version in both cases. A recorded `status.currentVersion` or a past upgrade outcome cannot
 confirm which version the Pods now run.
-
-A [verified switch to RollingUpdate](../../operate/upgrade-operator/#switch-to-rollingupdate-before-upgrading)
-can leave the serving voters on an earlier Pod revision behind a full partition. If the count and version match
-but `VoterTemplateCurrent=False` has reason `VoterTemplateRetained`, Argo CD suspends the wave.
-Check the [active voters](../../reference/status-and-events/#active-voters) and plan a separate rollout.
 
 ### Check the read replicas
 

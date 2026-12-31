@@ -360,7 +360,7 @@ func TestWorkloadInstallationConflict(t *testing.T) {
 	require.NoError(t, patch(first, "b", false))
 	require.ErrorContains(t, patch(first, "c", false), "workload status changed")
 
-	pool := &api.VoterPoolIdentity{Revision: "", ControllerRevision: "bao-initial"}
+	pool := &api.VoterPoolIdentity{}
 	current := reload()
 	require.NoError(t, adminopsstatus.MutateWithReader(ctx, k8sClient, k8sClient, current, func(c *api.OpenBaoCluster) error {
 		c.Status.SetServingVoters(pool)

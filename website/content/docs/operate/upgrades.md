@@ -81,7 +81,7 @@ also extends the rolling-upgrade readiness deadline for the sequential voter rol
 - `Available=True`, `Degraded` is not true, and the number of Ready voters matches the requested count.
 - The operator has observed the current generation. Check the
   [voter template](../../reference/status-and-events/#openbaocluster-status)
-  for a pending rollout or a retained revision.
+  for a pending rollout.
 - `status.currentVersion` matches the current `spec.version`.
 - No backup, restore, resize, restart, upgrade, or recovery is active.
 - A recent snapshot exists and its restore path has been rehearsed.
@@ -138,44 +138,6 @@ another Job with the same name can block the upgrade.
   Wait for the original workload to settle and the operation lock to clear.
 - If `status.upgrade` already identifies a rolling attempt, keep the accepted target. Follow the
   [rolling recovery procedure](#recover-a-held-rolling-failure) if the upgrade itself also failed.
-
-## Check a retained voter revision
-
-After a verified switch on an earlier release, the serving StatefulSet can keep its revision suffix and
-a rolling partition equal to the voter count. The partition keeps the original Pods running even if the new
-template contains different discovery settings. The cluster can be available while `VoterTemplateCurrent=False`.
-The partition alone does not establish that the switch succeeded.
-
-Leave the partition under operator control. To replace the retained Pods, submit a separate
-[restart request](../maintenance/#request-a-rolling-restart) with `spec.runtime.restartAt`.
-For a single voter, schedule an outage. If the voter becomes unready, you can submit a corrected template.
-Before lowering the partition to zero, the operator waits for the StatefulSet controller to observe the new
-template and for the Pod and StatefulSet to agree on readiness.
-
-### Recover a single voter after a correction
-
-With the default [`OrderedReady` policy](https://kubernetes.io/docs/concepts/workloads/controllers/statefulset/#forced-rollback),
-Kubernetes can wait for an unready Pod even after the operator releases the partition.
-If the original Pod stays unready, use the following procedure only for a single voter.
-
-1. Confirm that no upgrade or restore is in progress. Check that the StatefulSet has the corrected
-   template, `status.observedGeneration` matches
-   `metadata.generation`, and `spec.updateStrategy.rollingUpdate.partition` is `0`.
-2. Check that the Pod still runs the old revision. Compare its `controller-revision-hash` label with
-   `status.currentRevision` and `status.updateRevision`. Continue only if it matches the current
-   revision and differs from the update revision.
-3. [Authorize maintenance](../maintenance/#authorize-direct-maintenance-only-when-required).
-   Wait for the maintenance annotation. Confirm that the same Pod UID is still unready.
-4. Delete only that Pod with a UID precondition. Keep its persistent volume claim. The cluster
-   remains unavailable until the replacement becomes ready.
-5. Disable maintenance after the deletion request. Check that the operator removes the maintenance
-   annotation. Verify that the replacement has a new UID, runs `status.updateRevision` and is ready.
-
-On a single-voter cluster, let any subsequent restart or template change finish before you downgrade
-the operator. Wait for the replacement Pod to become ready on the StatefulSet's `status.updateRevision`.
-If you downgrade while the partition is still `1`, an older controller can keep the original Pod
-running and leave the change pending. Reinstall the controller version that started the change so it
-can finish the rollout.
 
 ## Request the version change
 
@@ -260,16 +222,6 @@ cleanup.
    Ready on that image.
 3. Add `spec.readReplicas` to [configure the read pool](../../configure/read-replicas/).
 
-### Add voters after a verified switch
-
-Finish the upgrade separately from a change in voter count. A retained revision can still contain the
-settings that let the original Pods join as non-voters. When an upgrade and growth are both pending, the
-operator can upgrade the existing voters before it adds new ones. Check the serving StatefulSet's replica
-count and the actual Raft membership before assuming that more voters are available.
-
-A partition left by the switch does not require a snapshot. Withdrawing an image change can leave that
-partition in place.
-
 ## Wait for Raft catch-up between voter replacements
 
 The operator checks Raft health before releasing each replacement in a multi-voter rollout. This check covers
@@ -297,9 +249,8 @@ expires.
 A healthy active rollout finishes before the operator applies another template, replica count, or version. The
 active rollout uses its published voter count while a scale request waits. If an ordinary template leaves a voter
 unready, a correction with the same version and replica count is staged under `OnDelete`. The operator repairs an
-unavailable voter first, then replaces other outdated voters under the Raft gate. The same repair path can apply a later
-change to a [retained template](#check-a-retained-voter-revision). The operator restores the StatefulSet's
-`RollingUpdate` policy only after all voters have the correction and fresh Raft health observations.
+unavailable voter first, then replaces other outdated voters under the Raft gate. The operator restores the
+StatefulSet's `RollingUpdate` policy only after all voters have the correction and fresh Raft health observations.
 
 When a rolling upgrade starts with multiple voters, the operator records the accepted voter template and its
 readiness deadline. If you edit a startup probe during the upgrade, the voters finish the version change with
@@ -375,6 +326,25 @@ the timestamp check. The cluster owner, step-down action, and run ID must still 
 
 During a target change or completion, the retry authorizes cleanup only. The operator acknowledges the
 request when it clears the old checkpoint.
+
+## Recover a single voter after a correction
+
+With the default [`OrderedReady` policy](https://kubernetes.io/docs/concepts/workloads/controllers/statefulset/#forced-rollback),
+Kubernetes can wait for an unready Pod even after the operator releases the partition.
+If the original Pod stays unready, use the following procedure only for a single voter.
+
+1. Confirm that no upgrade or restore is in progress. Check that the StatefulSet has the corrected
+   template, `status.observedGeneration` matches
+   `metadata.generation`, and `spec.updateStrategy.rollingUpdate.partition` is `0`.
+2. Check that the Pod still runs the old revision. Compare its `controller-revision-hash` label with
+   `status.currentRevision` and `status.updateRevision`. Continue only if it matches the current
+   revision and differs from the update revision.
+3. [Authorize maintenance](../maintenance/#authorize-direct-maintenance-only-when-required).
+   Wait for the maintenance annotation. Confirm that the same Pod UID is still unready.
+4. Delete only that Pod with a UID precondition. Keep its persistent volume claim. The cluster
+   remains unavailable until the replacement becomes ready.
+5. Disable maintenance after the deletion request. Check that the operator removes the maintenance
+   annotation. Verify that the replacement has a new UID, runs `status.updateRevision` and is ready.
 
 ## Verify the result
 

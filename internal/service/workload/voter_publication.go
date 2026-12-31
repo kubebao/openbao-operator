@@ -20,18 +20,18 @@ import (
 type voterTemplate struct {
 	sts                        *appsv1.StatefulSet
 	partition                  *int32
-	marker, fingerprint        string
-	deferred                   bool
+	marker                     string
 	repair, retry              string
 	generation, version, image string
 }
 
 func readVoterTemplate(sts *appsv1.StatefulSet) voterTemplate {
 	a := sts.Annotations
-	marker := a[constants.AnnotationVoterRolloutTemplate]
-	fingerprint, deferred := strings.CutPrefix(marker, deferredVoterTemplate)
 	template := voterTemplate{
-		sts: sts, marker: marker, fingerprint: fingerprint, deferred: deferred,
+		sts: sts,
+		// The 0.7 controller marks a template that it holds until a snapshot or
+		// a later request. This controller finishes it as an ordinary rollout.
+		marker:     strings.TrimPrefix(a[constants.AnnotationVoterRolloutTemplate], "deferred:"),
 		repair:     a[constants.AnnotationVoterTemplateRepair],
 		retry:      a[constants.AnnotationVoterRetryHold],
 		generation: a[constants.AnnotationClusterGeneration],
@@ -45,7 +45,7 @@ func readVoterTemplate(sts *appsv1.StatefulSet) voterTemplate {
 }
 
 func (v voterTemplate) publishedUpgrade(cluster *api.OpenBaoCluster) bool {
-	return !v.deferred && pendingVersionUpgrade(cluster) && v.currentGeneration(cluster)
+	return pendingVersionUpgrade(cluster) && v.currentGeneration(cluster)
 }
 
 func (v voterTemplate) currentGeneration(cluster *api.OpenBaoCluster) bool {
@@ -108,9 +108,6 @@ func (v voterTemplate) retainsCurrentRevision(cluster *api.OpenBaoCluster) bool 
 	if v.repair != "" || !v.hasDistinctRevisions() || !v.frozenAtCurrentRevision() {
 		return false
 	}
-	if v.deferred {
-		return v.fingerprint != ""
-	}
 	_, observed := v.upgradePublication(cluster)
 	return observed && pendingVersionUpgrade(cluster)
 }
@@ -131,9 +128,9 @@ func (v voterTemplate) upgradePublication(cluster *api.OpenBaoCluster) (portwork
 	return v.versionPublication(cluster)
 }
 
-// Bind the upgrade to the published fingerprint and reject all holds.
+// Bind the upgrade to the published fingerprint and reject a repair.
 func (v voterTemplate) versionPublication(cluster *api.OpenBaoCluster) (portworkload.VoterPublication, bool) {
-	if v.repair != "" || v.deferred || !portworkload.ValidVoterFingerprint(v.fingerprint) {
+	if v.repair != "" || !portworkload.ValidVoterFingerprint(v.marker) {
 		return portworkload.VoterPublication{}, false
 	}
 	return v.publication(cluster)
@@ -154,7 +151,7 @@ func (m *Manager) CheckVoterConfig(ctx context.Context, cluster *api.OpenBaoClus
 }
 
 func (v voterTemplate) publication(cluster *api.OpenBaoCluster) (portworkload.VoterPublication, bool) {
-	if v.fingerprint == "" || v.retry != "" || v.awaitingRepairTemplate() ||
+	if v.marker == "" || v.retry != "" || v.awaitingRepairTemplate() ||
 		(v.repair == "" && v.sts.Spec.UpdateStrategy.Type != appsv1.RollingUpdateStatefulSetStrategyType) {
 		return portworkload.VoterPublication{}, false
 	}
@@ -164,7 +161,7 @@ func (v voterTemplate) publication(cluster *api.OpenBaoCluster) (portworkload.Vo
 	}
 	return portworkload.VoterPublication{
 		ClusterUID: cluster.UID, StatefulSetUID: v.sts.UID, Generation: source, Replicas: *v.sts.Spec.Replicas,
-		Revision: v.sts.Status.UpdateRevision, Fingerprint: v.fingerprint, Image: v.image, Version: v.version,
+		Revision: v.sts.Status.UpdateRevision, Fingerprint: v.marker, Image: v.image, Version: v.version,
 	}, true
 }
 

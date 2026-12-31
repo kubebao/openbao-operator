@@ -86,9 +86,6 @@ func voterTemplateCondition(cluster *api.OpenBaoCluster, state *StatusState) met
 	c.Message = fmt.Sprintf("%d of %d voters use the published Pod template", *status.UpdatedReplicas, published)
 	if *status.UpdatedReplicas == published {
 		c.Status, c.Reason = metav1.ConditionTrue, ReasonAllVotersUpdated
-	} else if state.RetainsPriorRevision(cluster) {
-		c.Reason = ReasonVoterTemplateRetained
-		c.Message += ". The operator retains the earlier revision until a separate rollout"
 	}
 	return c
 }

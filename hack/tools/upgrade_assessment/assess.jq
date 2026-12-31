@@ -40,7 +40,7 @@ def fields:
     tenants: {namespace: "string", name: "string", provisioned: "boolean"},
     statefulsets: (owner + {namespace: "string", name: "string", current: "boolean", deleting: "boolean",
       replicas: "count", ready: "count", updated: "count", total: "count", sameRevision: "boolean",
-      strategy: known(["RollingUpdate", "OnDelete"]), partition: "count", deferred: "boolean", auditMountOutside: "boolean",
+      strategy: known(["RollingUpdate", "OnDelete"]), partition: "count", auditMountOutside: "boolean",
       auditMounted: "boolean", auditPathOverride: "boolean"}),
     claims: (owner + {namespace: "string", name: "string", phase: known(["Pending", "Bound", "Lost"]),
       deleting: "boolean", resizing: "boolean"}),
@@ -223,15 +223,10 @@ def operations($i):
   ($i.statefulsets[] | select(.deleting) | blocker(id; "The StatefulSet is being deleted.")),
   ($i.statefulsets[] | select(.strategy == "OnDelete" and .name != .cluster + "-read")
     | blocker(id; "Verify the switch to RollingUpdate on a compatible release.")),
-  ($i.statefulsets[] | . as $set
+  ($i.statefulsets[]
     | if .current | not then unknown(id; "The StatefulSet status is not current.")
       elif differs(.ready; .replicas) then blocker(id; "\(.ready) of \(.replicas) replicas are ready.")
       elif differs(.total; .replicas) then blocker(id; "\(.total) Pods exist, but \(.replicas) are wanted.")
-      elif .deferred and .partition > 0 and .partition == .replicas and .strategy == "RollingUpdate"
-        and .updated == 0 and .sameRevision == false and .ready == .replicas and .total == .replicas
-        and any($i.clusters[]; .rolling == "retained" and .namespace == $set.namespace and .name == $set.cluster)
-        and .controller == "match" and .name != .cluster + "-read"
-      then review(id; "Verify the retained voters with check-upgrade before installing the new operator.")
       elif differs(.partition; 0) then blocker(id; "The rollout is held at partition \(.partition).")
       elif differs(.updated; .replicas) or .sameRevision == false
       then if .strategy == "RollingUpdate" then blocker(id; "The rollout is not finished.")

@@ -105,12 +105,6 @@ func RollingVoters(cluster *openbaov1alpha1.OpenBaoCluster, sts *appsv1.Stateful
 	if sts == nil || sts.Spec.Replicas == nil {
 		return cluster.Spec.Replicas
 	}
-	// The retained Green revision can still join the retired Blue pool
-	// as a non-voter. Install the target with normal discovery before
-	// adding ordinals. Other pools can grow on the serving version.
-	if PromotedVotersHeld(cluster, sts) {
-		return *sts.Spec.Replicas
-	}
 	return max(cluster.Spec.Replicas, *sts.Spec.Replicas)
 }
 

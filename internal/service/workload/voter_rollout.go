@@ -1,7 +1,6 @@
 package workload
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -23,10 +22,7 @@ import (
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 )
 
-const (
-	deferredVoterTemplate = portworkload.DeferredVoterTemplatePrefix
-	voterRetryHoldValue   = "true"
-)
+const voterRetryHoldValue = "true"
 
 // prepareVoterTemplateRollout protects the published voters before the caller
 // writes the ConfigMap and StatefulSet. Hash the rendered template before API
@@ -53,24 +49,11 @@ func (m *Manager) prepareRollingTemplate(
 	ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, template voterTemplate,
 	desired *appsv1.StatefulSet,
 ) error {
-	existing := template.sts
 	fingerprint, err := portworkload.TemplateFingerprint(&desired.Spec.Template)
 	if err != nil {
 		return err
 	}
-	if held, err := prepareResolvedPromotion(cluster, existing, desired, fingerprint); err != nil || held {
-		return err
-	}
-	// Check a retained expansion before treating ordinal zero as a
-	// standalone voter. The same hold can also protect a larger pool.
-	if template.expandingHeldVoter(cluster) {
-		_, requested, err := m.heldVoterImages(ctx, existing, desired)
-		if err != nil {
-			return err
-		}
-		return m.prepareHeldVoterTemplate(ctx, cluster, existing, desired, fingerprint, requested)
-	}
-	if handled, err := prepareSingleVoter(cluster, template, desired, fingerprint); handled || err != nil {
+	if handled, err := prepareSingleVoter(cluster, template, desired); handled || err != nil {
 		return err
 	}
 	return m.prepareVoterPublication(ctx, cluster, template, desired, fingerprint)
@@ -79,7 +62,7 @@ func (m *Manager) prepareRollingTemplate(
 // A single voter can adopt an ordinary change directly. A version
 // change or interrupted expansion still needs its partition.
 func prepareSingleVoter(
-	cluster *openbaov1alpha1.OpenBaoCluster, template voterTemplate, desired *appsv1.StatefulSet, fingerprint string,
+	cluster *openbaov1alpha1.OpenBaoCluster, template voterTemplate, desired *appsv1.StatefulSet,
 ) (bool, error) {
 	existing := template.sts
 	if *existing.Spec.Replicas != 1 || template.holdsUpgradeGrowth(cluster) {
@@ -96,8 +79,7 @@ func prepareSingleVoter(
 	if desired.Spec.Replicas != nil && *desired.Spec.Replicas > 1 {
 		return !pendingVersionUpgrade(cluster) && portworkload.VoterPartition(existing) == 0, nil
 	}
-	prepareSingleVoterChange(cluster, existing, desired, fingerprint)
-	return template.marker != deferredVoterTemplate+fingerprint, nil
+	return true, nil
 }
 
 // RollingTarget identifies the voter workload before a snapshot or
@@ -148,16 +130,10 @@ func (m *Manager) prepareVoterPublication(
 		if err := m.holdVoterTemplate(ctx, cluster, existing, constants.AnnotationVoterTemplateRepair, fingerprint); err != nil {
 			return err
 		}
-		// The patch can activate a deferred marker. Use the returned object
-		// for both the scale decision and any subsequent write.
+		// Use the patched object for both the scale decision and any
+		// subsequent write.
 		template = readVoterTemplate(existing)
 		action = template.planPublication(cluster, desired, fingerprint)
-	}
-
-	if template.needsHeldImageCheck(action) {
-		if allowed, err := m.allowHeldVoterRepair(ctx, cluster, existing, desired, fingerprint); err != nil || !allowed {
-			return err
-		}
 	}
 
 	marker, err := m.applyVoterHold(ctx, cluster, template, desired, fingerprint, action)
@@ -210,9 +186,6 @@ func (m *Manager) applyVoterHold(
 		return "", m.restoreFrozenVoterPublication(ctx, cluster, template, desired, fingerprint)
 	case withdrawVoterUpgrade:
 		return fingerprint, nil
-	case activateDeferredVoterTemplate:
-		err := m.holdVoterTemplate(ctx, cluster, existing, constants.AnnotationVoterTemplateRepair, template.fingerprint)
-		return "", cmp.Or(err, portworkload.ErrVoterTemplateRolloutPending)
 	case repairVoterTemplate:
 		if err := m.requireVoterTemplateRepair(ctx, template); err != nil {
 			return "", err
@@ -254,6 +227,19 @@ func (m *Manager) restoreFrozenVoterPublication(
 		return fmt.Errorf("restore frozen voter publication markers: %w", err)
 	}
 	return portworkload.ErrVoterTemplateRolloutPending
+}
+
+func (m *Manager) previewTemplate(
+	ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, existing, desired *appsv1.StatefulSet,
+) (*corev1.PodTemplateSpec, error) {
+	response, err := m.applyStatefulSet(ctx, client.NewDryRunClient(m.client), cluster, existing, desired.DeepCopy())
+	if err != nil {
+		return nil, fmt.Errorf("preview StatefulSet %s: %w", existing.Name, err)
+	}
+	if response.UID != existing.UID {
+		return nil, fmt.Errorf("StatefulSet %s changed during publication preview", existing.Name)
+	}
+	return &response.Spec.Template, nil
 }
 
 // A hold can precede a failed publication. Recheck even a no-op so a
@@ -343,16 +329,8 @@ func (m *Manager) holdVoterTemplate(ctx context.Context, cluster *openbaov1alpha
 		held := live.DeepCopy()
 		held.Spec.UpdateStrategy = appsv1.StatefulSetUpdateStrategy{Type: appsv1.OnDeleteStatefulSetStrategyType}
 		metav1.SetMetaDataAnnotation(&held.ObjectMeta, annotation, value)
-		switch annotation {
-		case constants.AnnotationVoterRetryHold:
+		if annotation == constants.AnnotationVoterRetryHold {
 			portworkload.RecordVoterRetryPartition(cluster, live, held)
-		case constants.AnnotationVoterTemplateRepair:
-			// Activate the deferred template under OnDelete while a new version
-			// or replica count waits.
-			if held.Annotations[constants.AnnotationVoterRolloutTemplate] == deferredVoterTemplate+value {
-				held.Annotations[constants.AnnotationVoterRolloutTemplate] = value
-			}
-			delete(held.Annotations, constants.AnnotationVoterPreviousImage)
 		}
 		return held
 	})
@@ -377,7 +355,7 @@ func (v voterTemplate) hasReplacementHold() bool {
 // workloadOwnsRollout selects ordinary rollouts and repairs. AdminOps keeps
 // a published version change even after a later edit changes the generation.
 func (v voterTemplate) workloadOwnsRollout(cluster *openbaov1alpha1.OpenBaoCluster) bool {
-	if v.marker == "" || (v.deferred && v.repair == "") {
+	if v.marker == "" {
 		return false
 	}
 	// A full partition can be the only write that committed before a
@@ -386,6 +364,45 @@ func (v voterTemplate) workloadOwnsRollout(cluster *openbaov1alpha1.OpenBaoClust
 		return false
 	}
 	return !v.publishedUpgrade(cluster) && !v.changesVersion(cluster)
+}
+
+// An interrupted scale-up or a withdrawn upgrade can leave the only voter
+// locked. Release it once the template matches the current request.
+func (m *Manager) reconcileSingleVoterPartition(
+	ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, template voterTemplate,
+) (recon.Result, error) {
+	if template.singleVoterHeld(cluster) {
+		return recon.Result{}, nil
+	}
+	sts := template.sts
+	if err := resourceownership.RequireOwnerProof("resume single voter rollout", sts, cluster); err != nil {
+		return recon.Result{}, err
+	}
+	wait := recon.Result{RequeueAfter: constants.RequeueShort}
+	if !observedVoterRevision(sts) {
+		return wait, nil
+	}
+	pod, err := m.poolPod(ctx, sts.Namespace, sts.Name+"-0")
+	if err != nil {
+		return wait, err
+	}
+	// OrderedReady can wait for an unready Pod after the release.
+	if pod == nil || pod.DeletionTimestamp != nil || !resourceownership.IsStatefulSetPod(pod, sts) {
+		return wait, nil
+	}
+	if err := m.checkActivation(ctx, logger, cluster, sts, pod); err != nil {
+		return m.voterRolloutHeld(logger, cluster, pod, err)
+	}
+	return m.advanceVoterPartition(ctx, logger, sts, 0)
+}
+
+// A pending version change or an active operation owns the partition.
+// Ordinary activation can proceed only on a publication for this request.
+func (v voterTemplate) singleVoterHeld(cluster *openbaov1alpha1.OpenBaoCluster) bool {
+	return portworkload.VoterPartition(v.sts) <= 0 ||
+		cluster.Spec.Replicas != 1 || !portworkload.ServesRequestedVersion(cluster) || v.changesVersion(cluster) ||
+		cluster.Status.OperationLock != nil || v.sts.DeletionTimestamp != nil ||
+		v.hasReplacementHold() || !v.currentGeneration(cluster)
 }
 
 // ReconcileVoterRollout advances ordinary template replacements after init and

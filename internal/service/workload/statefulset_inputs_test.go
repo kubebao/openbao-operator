@@ -206,7 +206,6 @@ func TestStatefulSetChangesStayOutsidePodTemplate(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, initial.Spec.Template, updated.Spec.Template)
 	require.Equal(t, "2", updated.Annotations[constants.AnnotationClusterGeneration])
-	require.NotContains(t, updated.Annotations, constants.AnnotationVoterHandoffGeneration)
 	require.Equal(t, maintenanceAnnotationEnabledValue, updated.Annotations[constants.AnnotationMaintenance])
 	require.Equal(t, cluster.Spec.Replicas, *updated.Spec.Replicas)
 	require.Equal(t, "20Gi", updated.Spec.VolumeClaimTemplates[0].Spec.Resources.Requests.Storage().String())
@@ -216,6 +215,5 @@ func TestStatefulSetChangesStayOutsidePodTemplate(t *testing.T) {
 	reader, err := buildStatefulSetForSpec(cluster, "config", true, spec, constants.PlatformKubernetes)
 	require.NoError(t, err)
 	require.Equal(t, appsv1.RollingUpdateStatefulSetStrategyType, reader.Spec.UpdateStrategy.Type)
-	require.NotContains(t, reader.Annotations, constants.AnnotationVoterHandoffGeneration)
 	require.NotContains(t, reader.Annotations, constants.AnnotationVoterTemplateVersion)
 }

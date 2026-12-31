@@ -25,10 +25,6 @@ type VoterPoolIdentity struct {
 	// Revision is the suffix of the serving StatefulSet name. An empty
 	// suffix selects the original StatefulSet named after the cluster.
 	Revision string `json:"revision"`
-	// ControllerRevision identifies the source Pods when a strategy change
-	// retains the original StatefulSet alongside a revisioned candidate.
-	// +optional
-	ControllerRevision string `json:"controllerRevision,omitempty"`
 }
 
 // ServingVoters returns the routing decision, or nil before adoption.

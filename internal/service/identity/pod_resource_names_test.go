@@ -44,7 +44,7 @@ func TestPodResourceNamesKeepOriginalVoters(t *testing.T) {
 	require.ElementsMatch(t, original, openBaoPodResourceNames(cluster, 3, 0))
 
 	cluster.Status.AcceptedUpgradeStrategy = api.UpdateStrategyRollingUpdate
-	cluster.Status.SetServingVoters(&api.VoterPoolIdentity{ControllerRevision: "retained"})
+	cluster.Status.SetServingVoters(&api.VoterPoolIdentity{})
 	cluster.Spec.Version, cluster.Spec.Image = "2.5.5", "openbao:2.5.5"
 	require.ElementsMatch(t, original, openBaoPodResourceNames(cluster, 3, 0))
 }

@@ -120,10 +120,7 @@ on the StatefulSet to identify the requested image even when verification resolv
 A digest alone cannot identify the original tag. Do not edit the annotation.
 
 When the operator cannot match the publication to the request, it leaves `voters.updatedReplicas` unset and
-reports `VoterTemplateCurrent=Unknown`. If a verified switch left voters on an earlier revision behind
-a full partition, `VoterTemplateCurrent=False` with reason `VoterTemplateRetained` indicates a deliberate
-hold. [Check the retained voter revision](../../operate/upgrades/#check-a-retained-voter-revision)
-before planning a separate rollout.
+reports `VoterTemplateCurrent=Unknown`.
 
 | Field under `status` | What the operator observed |
 | --- | --- |

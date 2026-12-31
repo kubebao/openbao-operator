@@ -222,9 +222,7 @@ func TestRollingServicesRemovePreviousVoterSelectors(t *testing.T) {
 			cluster.Spec.TLS.Mode = openbaov1alpha1.TLSModeACME
 			cluster.Spec.TLS.ACME = &openbaov1alpha1.ACMEConfig{}
 			cluster.Status.AcceptedUpgradeStrategy = openbaov1alpha1.UpdateStrategyRollingUpdate
-			cluster.Status.SetServingVoters(&openbaov1alpha1.VoterPoolIdentity{
-				Revision: tt.revision, ControllerRevision: "previous-template",
-			})
+			cluster.Status.SetServingVoters(&openbaov1alpha1.VoterPoolIdentity{Revision: tt.revision})
 			m, c := serviceFixture(cluster)
 			for _, name := range []string{resourceidentity.PublicServiceName(cluster), resourceidentity.ACMEServiceName(cluster)} {
 				service := &corev1.Service{

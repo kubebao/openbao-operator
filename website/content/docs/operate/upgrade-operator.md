@@ -123,11 +123,24 @@ If the cluster has never used BlueGreen, go to [Check the live installation](#ch
 
    The generations must match. `ACCEPTED` must be `RollingUpdate`. If a BlueGreen record remains,
    `PHASE` must be `Idle`. The StatefulSet must use `RollingUpdate` and continue to serve the same Pods.
-   A promoted StatefulSet can keep its revision suffix and a partition that holds every voter.
-   Do not lower the partition, rename the StatefulSet or edit status.
-4. Remove `spec.upgrade.blueGreen`, `spec.upgrade.requests.promote` and `spec.upgrade.requests.rollback`
+   It can keep its revision suffix. Do not rename the StatefulSet or edit status.
+4. Restart the voters. After the switch, 0.7.1 holds the new Pod template at a partition equal to the
+   voter count, so the Pods still run with the BlueGreen settings. In a separate change, set
+   `spec.runtime.restartAt` to the current time as described in
+   [Request a rolling restart](../maintenance/#request-a-rolling-restart). The operator replaces one voter
+   at a time. For a single voter, schedule an outage. Do not lower the partition yourself.
+5. Wait until every voter runs the new template.
+
+   ```bash
+   kubectl -n team get statefulsets -l app.kubernetes.io/instance=vault \
+     -o custom-columns='NAME:.metadata.name,WANTED:.spec.replicas,READY:.status.readyReplicas,UPDATED:.status.updatedReplicas,PARTITION:.spec.updateStrategy.rollingUpdate.partition,CURRENT:.status.currentRevision,UPDATE:.status.updateRevision'
+   ```
+
+   `WANTED`, `READY` and `UPDATED` must match. `PARTITION` must be `0`, and `CURRENT` must equal `UPDATE`.
+   The new operator refuses a cluster that does not meet these conditions.
+6. Remove `spec.upgrade.blueGreen`, `spec.upgrade.requests.promote` and `spec.upgrade.requests.rollback`
    from the deployment source, if present. Apply the change and wait for the observed generation to catch up.
-   Check the workload and storage UIDs, routing and application read again. Stop if anything changed unexpectedly.
+   Check the StatefulSet and storage UIDs, routing and application read again. Only the Pod UIDs may change. Stop if anything changed unexpectedly.
 
 ## Check the live installation
 

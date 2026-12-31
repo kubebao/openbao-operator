@@ -26,7 +26,6 @@ type scaleDownPoolDecision struct {
 type scaleDownDecision struct {
 	voter, reader                                         scaleDownPoolDecision
 	rolling                                               bool
-	controllerRevision                                    string
 	restoreOrigin                                         string
 	currentVersion, fromVersion, targetVersion, startedAt string
 	executionID                                           string
@@ -39,10 +38,9 @@ func (r *infraReconciler) scaleDownDecision(cluster *openbaov1alpha1.OpenBaoClus
 	voter := r.computeStatefulSetSpec(cluster, "", "")
 	reader := r.computeReadReplicaStatefulSetSpec(cluster, "", "")
 	decision := scaleDownDecision{
-		voter:              scaleDownPoolDecision{voter.Name, voter.Revision, voter.Replicas, voter.SkipReconciliation},
-		restoreOrigin:      cluster.Annotations[constants.AnnotationRestoreOrigin],
-		currentVersion:     cluster.Status.CurrentVersion,
-		controllerRevision: portworkload.ServingVoterPool(&cluster.Status).ControllerRevision,
+		voter:          scaleDownPoolDecision{voter.Name, voter.Revision, voter.Replicas, voter.SkipReconciliation},
+		restoreOrigin:  cluster.Annotations[constants.AnnotationRestoreOrigin],
+		currentVersion: cluster.Status.CurrentVersion,
 	}
 	decision.reader = scaleDownPoolDecision{reader.Name, reader.Revision, reader.Replicas, reader.SkipReconciliation}
 	if rolling := cluster.Status.Upgrade; rolling != nil {

@@ -373,29 +373,15 @@ voter StatefulSet, its name, its `RollingUpdate` strategy, and each voter Pod's 
 and readiness. It checks the public and ACME challenge Services for ownership and the expected selectors.
 It reads the StatefulSet again to detect a concurrent replacement or change.
 
-A full partition can deliberately retain every voter on the previous revision. The controller accepts
-that state only with evidence of a deferred template. Registration preserves the revision suffix and
-any recorded controller revision. It does not lower the partition. For an image resolution retry on the
-same multi-voter request, Workload substitutes the previous OpenBao and init container images and compares
-the resulting template fingerprint with the deferred fingerprint. An unrelated template change cannot
-inherit that hold.
+The partition must be zero and every voter must run the update revision. After a switch, 0.7.1 can hold the
+rolling template above all voters. Their Pods still use the settings of the retired pool, which let them join
+as non-voters. The controller refuses that state, so the administrator restarts the voters with the
+previous operator first. Registration preserves the revision suffix of the StatefulSet. After that, the pool rolls,
+grows and upgrades like any other.
 
-If image resolution changes during a retry, Workload records the original image reference in
-`openbao.org/voter-previous-image`. For example, the new template can use a digest while the
-retained Pods still use the tag. Before a repair or reduction, the operator checks that every retained
-Pod belongs to the StatefulSet, uses the current revision and runs the recorded image. Mixed references
-keep the operation pending. Reductions also require all voters to be ready. If only one of several voters
-is unavailable, Workload can stage a corrected template under `OnDelete`. The operator still checks Raft
-health before replacing a Pod.
-
-A later restart or image request at the same version can supersede the hold. For a single voter,
-Workload preserves the original reference across later edits. A restart that waits for read replicas
-can proceed when image resolution changes. Before releasing the voter, Workload checks that
-Kubernetes observed the latest template. The live Pod must belong to the StatefulSet, use the
-current revision and run the published image or the recorded previous image. If the Pod and
-StatefulSet agree that the voter is unready, Workload can still lower the partition to zero for a
-separate correction. It clears the previous image when it releases the partition. Kubernetes can
-wait for the old Pod to become ready under `OrderedReady`. Workload does not delete the sole voter.
+The 0.7 operator also holds an ordinary template in some cases, for example until a snapshot succeeds for a
+new image at the same version. It marks the fingerprint with `deferred:`. Workload ignores that prefix and
+finishes the template as an ordinary rollout.
 
 ### Distinguish an image change from an upgrade
 

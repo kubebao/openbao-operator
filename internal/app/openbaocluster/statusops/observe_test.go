@@ -247,9 +247,6 @@ func TestGatherStateUsesOnlyRegisteredVoters(t *testing.T) {
 
 	cluster.Status.SetServingVoters(&openbaov1alpha1.VoterPoolIdentity{})
 	checkVoters(t, blue, bluePod)
-	// A legacy controller revision can predate an ordinary replacement.
-	cluster.Status.SetServingVoters(&openbaov1alpha1.VoterPoolIdentity{ControllerRevision: "stale"})
-	checkVoters(t, blue, bluePod)
 	cluster.Status.BlueGreen = &openbaov1alpha1.BlueGreenStatus{Phase: openbaov1alpha1.PhaseIdle, BlueRevision: "green-revision"}
 	cluster.Status.SetServingVoters(&openbaov1alpha1.VoterPoolIdentity{Revision: "green-revision"})
 	checkVoters(t, green, greenPod)

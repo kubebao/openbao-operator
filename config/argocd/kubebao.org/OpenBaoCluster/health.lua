@@ -162,10 +162,6 @@ end
 
 if not legacy then
   local template = current("VoterTemplateCurrent")
-  if template and template.status == "False" and template.reason == "VoterTemplateRetained" then
-    local retained = message(template, "The operator has retained voters on an earlier Pod template")
-    return {status = "Suspended", message = retained}
-  end
   if not template or template.status ~= "True" or voters.updatedReplicas ~= requested then
     return waiting("Waiting for all voters to use the published template")
   end

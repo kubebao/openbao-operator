@@ -36,7 +36,6 @@ const (
 	ReasonAllReplicasReady               = "AllReplicasReady"
 	ReasonRolloutInProgress              = "RolloutInProgress"
 	ReasonAllVotersUpdated               = "AllVotersUpdated"
-	ReasonVoterTemplateRetained          = "VoterTemplateRetained"
 	ReasonNoReplicasReady                = "NoReplicasReady"
 	ReasonNoReadReplicasConfigured       = "NoReadReplicasConfigured"
 	ReasonAllReadReplicasReady           = "AllReadReplicasReady"

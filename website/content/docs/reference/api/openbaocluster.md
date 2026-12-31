@@ -3151,7 +3151,6 @@ _Appears in:_
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
 | `revision` _string_ | Revision is the suffix of the serving StatefulSet name. An empty<br />suffix selects the original StatefulSet named after the cluster. |  |  |
-| `controllerRevision` _string_ | ControllerRevision identifies the source Pods when a strategy change<br />retains the original StatefulSet alongside a revisioned candidate. |  | Optional: \{\} <br /> |
 
 
 #### VoterStatus

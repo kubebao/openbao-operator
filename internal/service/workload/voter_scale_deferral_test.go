@@ -60,8 +60,8 @@ func TestVoterTemplateDefersScaleOnlyWhileRepairActive(t *testing.T) {
 
 func TestMatchingVoterTemplateUsesReboundMarker(t *testing.T) {
 	m, cluster, sts, _ := voterTemplateFixture(t)
-	const fingerprint = "promoted-template"
-	sts.Annotations[constants.AnnotationVoterRolloutTemplate] = deferredVoterTemplate + fingerprint
+	const fingerprint = "published-by-0.7"
+	sts.Annotations[constants.AnnotationVoterRolloutTemplate] = "deferred:" + fingerprint
 	sts.Annotations[constants.AnnotationVoterTemplateRepair] = unpublishedVoterCorrection
 	require.NoError(t, m.client.Update(t.Context(), sts))
 
@@ -76,7 +76,7 @@ func TestVoterPublicationRechecksAfterRebindingRepair(t *testing.T) {
 	cluster.Spec.Replicas--
 	cluster.Status.Upgrade = &api.UpgradeProgress{Failure: &api.ControllerErrorStatus{}}
 	const fingerprint = "published"
-	sts.Annotations[constants.AnnotationVoterRolloutTemplate] = deferredVoterTemplate + fingerprint
+	sts.Annotations[constants.AnnotationVoterRolloutTemplate] = fingerprint
 	sts.Annotations[constants.AnnotationVoterTemplateRepair] = unpublishedVoterCorrection
 	desired := sts.DeepCopy()
 	delete(desired.Annotations, constants.AnnotationVoterRolloutTemplate)
@@ -117,9 +117,6 @@ func TestResumeFrozenVersionGrowth(t *testing.T) {
 	}{
 		{name: "matching frozen version", allow: true},
 		{name: "different fingerprint", different: true},
-		{name: "deferred template", mutate: func(_ *api.OpenBaoCluster, s *appsv1.StatefulSet) {
-			s.Annotations[constants.AnnotationVoterRolloutTemplate] = deferredVoterTemplate + "template"
-		}},
 		{name: "ordinary rollout", mutate: func(c *api.OpenBaoCluster, _ *appsv1.StatefulSet) { c.Spec.Version = c.Status.CurrentVersion }},
 		{name: "upgrade started", mutate: func(c *api.OpenBaoCluster, _ *appsv1.StatefulSet) { c.Status.Upgrade = &api.UpgradeProgress{} }},
 		{name: "later edit", mutate: func(c *api.OpenBaoCluster, _ *appsv1.StatefulSet) { c.Generation++ }},

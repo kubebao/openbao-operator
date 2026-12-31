@@ -40,7 +40,7 @@ func ServingVoterPool(status *openbaov1alpha1.OpenBaoClusterStatus) openbaov1alp
 		return *pool
 	}
 	if bg := status.BlueGreen; bg != nil {
-		return openbaov1alpha1.VoterPoolIdentity{Revision: strings.TrimSpace(bg.BlueRevision), ControllerRevision: strings.TrimSpace(bg.BlueControllerRevision)}
+		return openbaov1alpha1.VoterPoolIdentity{Revision: strings.TrimSpace(bg.BlueRevision)}
 	}
 	return openbaov1alpha1.VoterPoolIdentity{}
 }

@@ -251,31 +251,6 @@ func TestRefreshVoterPreparationRechecksSourceAndReservation(t *testing.T) {
 	require.Equal(t, *sts.Spec.Replicas, portworkload.VoterPartition(sts))
 }
 
-func TestDeferredVoterRepairPreservesConflict(t *testing.T) {
-	t.Parallel()
-	m, cluster, sts, _ := voterTemplateFixture(t)
-	ctx := t.Context()
-	sts.Spec.UpdateStrategy.RollingUpdate.Partition = ptr.To(*sts.Spec.Replicas)
-	sts.Annotations[constants.AnnotationVoterRolloutTemplate] = deferredVoterTemplate + "published"
-	sts.Annotations[constants.AnnotationVoterPreviousImage] = "original"
-	require.NoError(t, m.client.Update(ctx, sts))
-	stale := sts.DeepCopy()
-	activate := func(observed *appsv1.StatefulSet) error {
-		_, err := m.applyVoterHold(ctx, cluster, readVoterTemplate(observed), observed.DeepCopy(), "later", activateDeferredVoterTemplate)
-		return err
-	}
-
-	// A full same-version partition protects retries but must still allow repair.
-	require.ErrorIs(t, activate(sts), portworkload.ErrVoterTemplateRolloutPending)
-	require.Equal(t, appsv1.OnDeleteStatefulSetStrategyType, sts.Spec.UpdateStrategy.Type)
-	require.Equal(t, "published", sts.Annotations[constants.AnnotationVoterTemplateRepair])
-	require.Equal(t, "published", sts.Annotations[constants.AnnotationVoterRolloutTemplate])
-	require.NotContains(t, sts.Annotations, constants.AnnotationVoterPreviousImage)
-	err := activate(stale)
-	require.True(t, apierrors.IsConflict(err), "stale activation returned %v", err)
-	require.NotErrorIs(t, err, portworkload.ErrVoterTemplateRolloutPending)
-}
-
 func TestPrepareVoterTemplateLocksBeforeChangingTemplate(t *testing.T) {
 	m, cluster, sts, _ := voterTemplateFixture(t)
 	sts.Status.CurrentRevision = sts.Status.UpdateRevision
@@ -392,7 +367,7 @@ func TestSingleVoterRejectsRetargetDuringLegacyUpgrade(t *testing.T) {
 // A withdrawn change can leave the only voter locked. Release it once the
 // published template belongs to the current request.
 func TestReleaseHeldSingleVoter(t *testing.T) {
-	for _, name := range []string{"withdrawn", "registered withdrawal", "image change", "version pending", "active upgrade", "operation lock", "old generation", "another owner", "retry hold", "pending scale"} {
+	for _, name := range []string{"withdrawn", "registered withdrawal", "image change", "held by the 0.7 controller", "version pending", "active upgrade", "operation lock", "old generation", "another owner", "retry hold", "pending scale"} {
 		t.Run(name, func(t *testing.T) {
 			m, c, sts, _ := voterTemplateFixture(t)
 			c.Spec.Replicas = 1
@@ -413,6 +388,8 @@ func TestReleaseHeldSingleVoter(t *testing.T) {
 				c.Generation++
 			case "image change":
 				sts.Spec.Template.Spec.Containers[0].Image = "new"
+			case "held by the 0.7 controller":
+				sts.Annotations[constants.AnnotationVoterRolloutTemplate] = "deferred:template"
 			case "another owner":
 				pod := &corev1.Pod{}
 				require.NoError(t, m.client.Get(t.Context(), client.ObjectKey{Namespace: sts.Namespace, Name: sts.Name + "-0"}, pod))
@@ -428,7 +405,7 @@ func TestReleaseHeldSingleVoter(t *testing.T) {
 			require.NoError(t, err)
 			require.NoError(t, m.client.Get(t.Context(), client.ObjectKeyFromObject(sts), sts))
 			want := int32(1)
-			if name == "withdrawn" || name == "registered withdrawal" || name == "image change" {
+			if name == "withdrawn" || name == "registered withdrawal" || name == "image change" || name == "held by the 0.7 controller" {
 				want = 0
 			}
 			require.Equal(t, want, *sts.Spec.UpdateStrategy.RollingUpdate.Partition)

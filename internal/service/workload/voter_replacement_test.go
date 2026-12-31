@@ -46,13 +46,13 @@ func TestVoterReplacementOwnership(t *testing.T) {
 			resizeYields: true, scaleDown: waitForVoterPublication,
 		},
 		{
-			name: "frozen promotion retains current voters",
+			name: "template held by the 0.7 controller",
 			change: func(_ *api.OpenBaoCluster, s *appsv1.StatefulSet) {
 				marker := s.Annotations[constants.AnnotationVoterRolloutTemplate]
-				s.Annotations[constants.AnnotationVoterRolloutTemplate] = deferredVoterTemplate + marker
+				s.Annotations[constants.AnnotationVoterRolloutTemplate] = "deferred:" + marker
 				*s.Spec.UpdateStrategy.RollingUpdate.Partition = 3
 			},
-			resizeYields: false, scaleDown: waitForVoterPublication,
+			resizeYields: true, scaleDown: continueVoterRollout, observeRaft: true,
 		},
 		{
 			name: "missing marker with mixed revisions",

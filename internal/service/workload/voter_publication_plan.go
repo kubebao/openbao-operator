@@ -6,7 +6,6 @@ import (
 
 	api "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
-	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 )
 
 type voterPublicationAction uint8
@@ -20,7 +19,6 @@ const (
 	refreshVoterPreparation
 	restoreVoterMarkers
 	withdrawVoterUpgrade
-	activateDeferredVoterTemplate
 	repairVoterTemplate
 )
 
@@ -30,7 +28,7 @@ const (
 func (v voterTemplate) planPublication(
 	cluster *api.OpenBaoCluster, desired *appsv1.StatefulSet, fingerprint string,
 ) voterPublicationAction {
-	if v.fingerprint == fingerprint {
+	if v.marker == fingerprint {
 		if v.repair != "" && v.repair != fingerprint {
 			return rebindVoterRepair
 		}
@@ -45,7 +43,6 @@ func (v voterTemplate) planPublication(
 		}
 		return holdVoterRetry
 	}
-	// Keep the promoted Pods when switching an idle BlueGreen workload to RollingUpdate.
 	// Raising the partition during replacement can recreate an upgraded Pod
 	// at currentRevision. Keep the published template and configuration.
 	if cluster.Status.Upgrade != nil || (v.marker != "" && v.sts.Status.ObservedGeneration < v.sts.Generation) {
@@ -73,9 +70,6 @@ func (v voterTemplate) planInterruptedPublication(cluster *api.OpenBaoCluster, d
 	}
 	// Finish the published count and version before changing either.
 	if *v.sts.Spec.Replicas != cluster.Spec.Replicas || pendingVersionUpgrade(cluster) {
-		if v.deferred {
-			return activateDeferredVoterTemplate
-		}
 		return waitForVoterRollout
 	}
 	return repairVoterTemplate
@@ -99,15 +93,4 @@ func approvedRollingTarget(c *api.OpenBaoCluster, existing *appsv1.StatefulSet, 
 		return false
 	}
 	return !p.SnapshotStopping && (p.SnapshotJob == "" || p.SnapshotComplete && p.SnapshotUID != "")
-}
-
-// Recheck the running images before revising a fully partitioned template.
-// A withheld image must never become an OnDelete repair.
-func (v voterTemplate) needsHeldImageCheck(action voterPublicationAction) bool {
-	switch action {
-	case activateDeferredVoterTemplate, repairVoterTemplate, withdrawVoterUpgrade:
-		return v.deferred && !v.hasReplacementHold() && portworkload.VoterPartition(v.sts) >= *v.sts.Spec.Replicas
-	default:
-		return false
-	}
 }

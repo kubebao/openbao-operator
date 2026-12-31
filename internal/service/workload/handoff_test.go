@@ -2,7 +2,6 @@ package workload
 
 import (
 	"context"
-	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -52,15 +51,12 @@ func switchedVoters() switchFixture {
 	return switchFixture{c, set, pod, svc}
 }
 
+// The old controller holds its new template above every voter after a switch.
 func (x switchFixture) hold() {
 	s := x.set
 	s.Spec.UpdateStrategy = portworkload.PartitionedStrategy(s, 1)
 	s.Status.UpdatedReplicas = 0
 	s.Status.UpdateRevision = "deferred"
-	s.Annotations[constants.AnnotationVoterTemplateVersion] = x.cluster.Spec.Version
-	s.Annotations[constants.AnnotationResolvedMainImage] = x.cluster.Spec.Image
-	s.Annotations[constants.AnnotationClusterGeneration] = "4"
-	s.Annotations[constants.AnnotationVoterRolloutTemplate] = portworkload.DeferredVoterTemplatePrefix + strings.Repeat("a", 64)
 }
 
 func TestRollingHandoff(t *testing.T) {
@@ -71,7 +67,7 @@ func TestRollingHandoff(t *testing.T) {
 		allowed bool
 	}{
 		{"settled", func(switchFixture) {}, true},
-		{"deferred template", switchFixture.hold, true},
+		{"held template", switchFixture.hold, false},
 		{"spec alone", func(x switchFixture) { x.cluster.Status.AcceptedUpgradeStrategy = api.UpdateStrategyBlueGreen }, false},
 		{"unobserved acceptance", func(x switchFixture) { x.cluster.Status.ObservedGeneration-- }, false},
 		{"old availability", func(x switchFixture) { x.cluster.Status.Conditions[0].ObservedGeneration-- }, false},
@@ -88,7 +84,9 @@ func TestRollingHandoff(t *testing.T) {
 		{"stale owner", func(x switchFixture) { x.set.OwnerReferences[0].UID = otherVoterOwner }, false},
 		{"different strategy", func(x switchFixture) { x.set.Spec.UpdateStrategy.Type = appsv1.OnDeleteStatefulSetStrategyType }, false},
 		{"new pod pending", func(x switchFixture) { x.set.Status.UpdatedReplicas = 0 }, false},
-		{"unidentified partition", func(x switchFixture) { x.hold(); delete(x.set.Annotations, constants.AnnotationVoterRolloutTemplate) }, false},
+		{"matching template under a partition", func(x switchFixture) {
+			x.set.Spec.UpdateStrategy = portworkload.PartitionedStrategy(x.set, 1)
+		}, false},
 		{"unobserved publication", func(x switchFixture) { x.set.Generation++ }, false},
 		{"old voter", func(x switchFixture) { x.pod.OwnerReferences[0].UID = "old-workload" }, false},
 		{"unready", func(x switchFixture) { x.pod.Status.Conditions[0].Status = corev1.ConditionFalse }, false},
@@ -113,6 +111,14 @@ func TestRollingHandoff(t *testing.T) {
 			require.Nil(t, got)
 		})
 	}
+}
+
+func TestHeldVotersNeedRestartBeforeUpgrade(t *testing.T) {
+	t.Parallel()
+	x := switchedVoters()
+	x.hold()
+	_, err := CheckRollingHandoff(t.Context(), revisionInferenceTestClient(t, x.set, x.pod, x.service), x.cluster)
+	require.ErrorContains(t, err, "spec.runtime.restartAt")
 }
 
 func TestRollingHandoffRequiresCompleteEvidence(t *testing.T) {

@@ -255,7 +255,6 @@ def statefulset($clusters):
     sameRevision: ((.status.currentRevision | isset) and .status.currentRevision == .status.updateRevision),
     strategy: (.spec.updateStrategy.type | known(["RollingUpdate", "OnDelete"])),
     partition: (.spec.updateStrategy.rollingUpdate.partition // 0 | count),
-    deferred: (.metadata.annotations["openbao.org/voter-rollout-template"] | type == "string" and test("\\Adeferred:[0-9a-f]{64}\\z")),
     auditMountOutside: any(audit_containers | .volumeMounts[] | select(.name == "audit-file-storage") | .mountPath;
       (audit_mount and . == clean) | not),
     auditMounted: any(audit_containers; .name == "openbao"),

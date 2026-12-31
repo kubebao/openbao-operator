@@ -194,29 +194,15 @@ func TestSingleVoterKeepsAcceptedRequestAfterRelease(t *testing.T) {
 }
 
 func TestRollingStartBeforeReduction(t *testing.T) {
-	testStartBeforeResize(t, 5, 3)
-}
-
-func TestRollingStartBeforePromotedGrowth(t *testing.T) {
-	testStartBeforeResize(t, 3, 5)
-}
-
-func testStartBeforeResize(t *testing.T, serving, desired int32) {
-	t.Helper()
+	const serving, desired = int32(5), int32(3)
 	ctx := t.Context()
 	cluster, objects := rollingLifecycleObjects(false)
 	cluster.Status.Initialized = true
 	cluster.Spec.Replicas = desired
 	sts := objects[0].(*appsv1.StatefulSet)
 	sts.Spec.Replicas = ptr.To(serving)
-	if desired > serving {
-		cluster.Status.BlueGreen = &api.BlueGreenStatus{BlueRevision: "green", Phase: api.PhaseIdle}
-		cluster.Status.SetServingVoters(&api.VoterPoolIdentity{Revision: "green", ControllerRevision: ""})
-		cluster.Status.AcceptedUpgradeStrategy = api.UpdateStrategyRollingUpdate
-		sts.Name = portworkload.StableVoterStatefulSetName(cluster)
-	}
 	setStartPublication(cluster, sts)
-	sts.Spec.UpdateStrategy.RollingUpdate.Partition = ptr.To(max(serving, desired))
+	sts.Spec.UpdateStrategy.RollingUpdate.Partition = ptr.To(serving)
 	scheme := newScheme()
 	f := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(cluster).WithObjects(cluster, sts, testClusterCASecret(cluster))
 	for i := range serving {

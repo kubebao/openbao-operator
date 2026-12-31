@@ -72,8 +72,7 @@ func decideStatefulSetUpdateStrategy(cluster *openbaov1alpha1.OpenBaoCluster, po
 
 	partition := int32(0)
 	if template.hasDistinctRevisions() {
-		// A promoted Blue workload can have a newer template than its healthy
-		// OnDelete pods. Keep those pods until the next orchestrated upgrade.
+		// Keep the running Pods until the rollout checks release each voter.
 		partition = frozenVoterPartition(cluster, existing)
 	}
 	return statefulSetStrategyDecision{

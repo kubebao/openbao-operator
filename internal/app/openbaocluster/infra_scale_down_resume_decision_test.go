@@ -59,9 +59,6 @@ func scaleDownResumeClusterChanges() []scaleDownResumeClusterChange {
 		{name: "active voter revision", setup: withBlueGreen, mutate: func(c *openbaov1alpha1.OpenBaoCluster) { c.Status.BlueGreen.BlueRevision = "other" }},
 		{name: "blue-green phase", setup: withBlueGreen, mutate: func(c *openbaov1alpha1.OpenBaoCluster) { c.Status.BlueGreen.Phase = openbaov1alpha1.PhaseSyncing }},
 		{name: "blue-green attempt", setup: withBlueGreen, mutate: func(c *openbaov1alpha1.OpenBaoCluster) { c.Status.BlueGreen.OperationID = "operation-2" }},
-		{name: "legacy voter revision", setup: withBlueGreen, mutate: func(c *openbaov1alpha1.OpenBaoCluster) {
-			c.Status.BlueGreen.BlueControllerRevision = "replacement-controller"
-		}},
 		{name: "reader drain cancelled", setup: func(f *scaleDownResumeFixture) {
 			withBlueGreen(f)
 			f.cluster.Status.BlueGreen.Phase = openbaov1alpha1.PhaseSyncing

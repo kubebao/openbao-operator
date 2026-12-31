@@ -343,37 +343,28 @@ func TestVoterRestartUsesPublishedMembershipAndRequestedThresholds(t *testing.T)
 	require.EqualValues(t, 3, *sts.Spec.Replicas)
 }
 
-func TestResizeOnRetainedRevision(t *testing.T) {
-	t.Run("promotion", func(t *testing.T) { testResizeOnRetainedRevision(t, false) })
-	t.Run("upgrade before acceptance", func(t *testing.T) { testResizeOnRetainedRevision(t, true) })
-}
-
-func testResizeOnRetainedRevision(t *testing.T, upgrade bool) {
-	t.Helper()
+func TestResizeBeforeUpgradeAcceptance(t *testing.T) {
 	ctx := t.Context()
 	c, cluster, sts, observer := rolloutGateFixture(t)
 	sts.Spec.UpdateStrategy = appsv1.StatefulSetUpdateStrategy{
 		Type:          appsv1.RollingUpdateStatefulSetStrategyType,
 		RollingUpdate: &appsv1.RollingUpdateStatefulSetStrategy{Partition: ptr.To(int32(3))},
 	}
-	sts.Annotations = map[string]string{constants.AnnotationVoterRolloutTemplate: deferredVoterTemplate + "template"}
-	if upgrade {
-		cluster.Status.Initialized = true
-		cluster.Status.CurrentVersion = previousVoterVersion
-		cluster.Spec.Version, cluster.Generation = requestedVoterVersion, 3
-		// Generation 2 published the target. Generation 3 requested more disk.
-		sts.Annotations = map[string]string{
-			constants.AnnotationVoterRolloutTemplate: fmt.Sprintf("%064x", 1),
-			constants.AnnotationVoterTemplateVersion: cluster.Spec.Version,
-			constants.AnnotationOpenBaoOwnerUID:      string(cluster.UID),
-			constants.AnnotationResolvedMainImage:    "target",
-			constants.AnnotationClusterGeneration:    "2",
-		}
-		sts.Spec.Template.Spec.Containers = []corev1.Container{{Name: constants.ContainerBao, Image: "target"}}
+	cluster.Status.Initialized = true
+	cluster.Status.CurrentVersion = previousVoterVersion
+	cluster.Spec.Version, cluster.Generation = requestedVoterVersion, 3
+	// Generation 2 published the target. Generation 3 requested more disk.
+	sts.Annotations = map[string]string{
+		constants.AnnotationVoterRolloutTemplate: fmt.Sprintf("%064x", 1),
+		constants.AnnotationVoterTemplateVersion: cluster.Spec.Version,
+		constants.AnnotationOpenBaoOwnerUID:      string(cluster.UID),
+		constants.AnnotationResolvedMainImage:    "target",
+		constants.AnnotationClusterGeneration:    "2",
 	}
+	sts.Spec.Template.Spec.Containers = []corev1.Container{{Name: constants.ContainerBao, Image: "target"}}
 	require.NoError(t, c.Update(ctx, sts))
 	sts.Status.Replicas, sts.Status.ReadyReplicas, sts.Status.CurrentReplicas = 3, 3, 3
-	sts.Status.CurrentRevision, sts.Status.UpdateRevision = rolloutNewRevision, "pending-after-handoff"
+	sts.Status.CurrentRevision, sts.Status.UpdateRevision = rolloutNewRevision, "target"
 	require.NoError(t, c.Status().Update(ctx, sts))
 	require.False(t, VoterRolloutOwnsReplacements(cluster, sts))
 	for _, hold := range []string{constants.AnnotationVoterTemplateRepair, constants.AnnotationVoterRetryHold} {
@@ -384,20 +375,18 @@ func testResizeOnRetainedRevision(t *testing.T, upgrade bool) {
 	released := sts.DeepCopy()
 	*released.Spec.UpdateStrategy.RollingUpdate.Partition = 2
 	require.True(t, VoterRolloutOwnsReplacements(cluster, released))
-	if upgrade {
-		active := cluster.DeepCopy()
-		active.Status.Upgrade = &openbaov1alpha1.UpgradeProgress{}
-		require.True(t, VoterRolloutOwnsReplacements(active, sts))
-		for _, change := range []func(*appsv1.StatefulSet){
-			func(s *appsv1.StatefulSet) { s.Status.UpdatedReplicas++ },
-			func(s *appsv1.StatefulSet) { s.Status.ReadyReplicas-- },
-			func(s *appsv1.StatefulSet) { s.Generation++ },
-			func(s *appsv1.StatefulSet) { s.Annotations[constants.AnnotationVoterRolloutTemplate] = "" },
-		} {
-			stale := sts.DeepCopy()
-			change(stale)
-			require.True(t, VoterRolloutOwnsReplacements(cluster, stale))
-		}
+	active := cluster.DeepCopy()
+	active.Status.Upgrade = &openbaov1alpha1.UpgradeProgress{}
+	require.True(t, VoterRolloutOwnsReplacements(active, sts))
+	for _, change := range []func(*appsv1.StatefulSet){
+		func(s *appsv1.StatefulSet) { s.Status.UpdatedReplicas++ },
+		func(s *appsv1.StatefulSet) { s.Status.ReadyReplicas-- },
+		func(s *appsv1.StatefulSet) { s.Generation++ },
+		func(s *appsv1.StatefulSet) { s.Annotations[constants.AnnotationVoterRolloutTemplate] = "" },
+	} {
+		stale := sts.DeepCopy()
+		change(stale)
+		require.True(t, VoterRolloutOwnsReplacements(cluster, stale))
 	}
 
 	check := func() error {
@@ -445,10 +434,18 @@ func TestVoterRevisionRule(t *testing.T) {
 	_, cluster, rolling, _ := voterTemplateFixture(t)
 	rolling.Name = "bao-17"
 	marker := rolling.Annotations[constants.AnnotationVoterRolloutTemplate]
+	upgrading := cluster.DeepCopy()
+	upgrading.Name, upgrading.Status.CurrentVersion = "bao-17", previousVoterVersion
 	frozen := rolling.DeepCopy()
 	*frozen.Spec.UpdateStrategy.RollingUpdate.Partition = 3
 	frozen.Status.Replicas, frozen.Status.CurrentReplicas, frozen.Status.ReadyReplicas = 3, 3, 3
-	frozen.Annotations[constants.AnnotationVoterRolloutTemplate] = deferredVoterTemplate + marker
+	frozen.OwnerReferences[0].Name = upgrading.Name
+	frozen.Spec.Template.Spec.Containers[0].Image = cluster.Spec.Image
+	frozen.Annotations[constants.AnnotationVoterRolloutTemplate] = fmt.Sprintf("%064x", 1)
+	frozen.Annotations[constants.AnnotationVoterTemplateVersion] = cluster.Spec.Version
+	frozen.Annotations[constants.AnnotationResolvedMainImage] = cluster.Spec.Image
+	frozen.Annotations[constants.AnnotationOpenBaoOwnerUID] = string(cluster.UID)
+	frozen.Annotations[constants.AnnotationClusterGeneration] = "1"
 	onDelete := rolling.DeepCopy()
 	onDelete.Spec.UpdateStrategy = appsv1.StatefulSetUpdateStrategy{Type: appsv1.OnDeleteStatefulSetStrategyType}
 
@@ -482,10 +479,9 @@ func TestVoterRevisionRule(t *testing.T) {
 		{"repair", cluster, repair, replace, [3]string{}},
 		{"repair completion", cluster, repair, voterDisruption{}, allUpdated},
 		{"unmarked OnDelete", cluster, onDelete, replace, higherUpdated},
-
-		{"retained promotion", cluster, frozen, replace, [3]string{"old", "old", "old"}},
-		{"promotion without replacement", cluster, frozen, voterDisruption{target: replace.target}, higherUpdated},
-		{"promotion completion", cluster, frozen, voterDisruption{}, allUpdated},
+		{"frozen upgrade", upgrading, frozen, replace, [3]string{"old", "old", "old"}},
+		{"frozen upgrade without replacement", upgrading, frozen, voterDisruption{target: replace.target}, higherUpdated},
+		{"frozen upgrade completion", upgrading, frozen, voterDisruption{}, allUpdated},
 		{"unavailable retry", cluster, retry, unavailable, [3]string{}},
 		{"ready retry", cluster, retry, ready, higherUpdated},
 	} {

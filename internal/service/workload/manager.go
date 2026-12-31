@@ -157,7 +157,7 @@ func (m *Manager) publishPool(
 		cleanup := m.discardRejectedConfig(ctx, existing, rollback, err)
 		return nil, fmt.Errorf("failed to ensure StatefulSet %s/%s: %w", cluster.Namespace, desired.Name, errors.Join(err, cleanup))
 	}
-	return applied, m.clearRetiredVoterAnnotations(ctx, desired, applied)
+	return applied, nil
 }
 
 func (m *Manager) applyStatefulSet(
@@ -209,29 +209,4 @@ func publicationObject(existing, desired *appsv1.StatefulSet) (client.Object, er
 	}
 	metav1unstructured.RemoveNestedField(fields, "spec", "updateStrategy")
 	return &metav1unstructured.Unstructured{Object: fields}, nil
-}
-
-// The partition patch can own annotations that the workload manager omits
-// from server-side apply. Clear them after the template commits. The returned
-// resource version protects any subsequent handoff.
-func (m *Manager) clearRetiredVoterAnnotations(ctx context.Context, desired, applied *appsv1.StatefulSet) error {
-	if desired.Annotations[constants.AnnotationVoterTemplateVersion] == "" {
-		return nil
-	}
-	var before *appsv1.StatefulSet
-	for _, key := range []string{constants.AnnotationVoterHandoffGeneration} {
-		if _, ok := applied.Annotations[key]; ok && desired.Annotations[key] == "" {
-			if before == nil {
-				before = applied.DeepCopy()
-			}
-			delete(applied.Annotations, key)
-		}
-	}
-	if before == nil {
-		return nil
-	}
-	if err := resourceapply.PatchVoterRollout(ctx, m.client, before, applied); err != nil {
-		return fmt.Errorf("clear retired voter annotations: %w", err)
-	}
-	return nil
 }

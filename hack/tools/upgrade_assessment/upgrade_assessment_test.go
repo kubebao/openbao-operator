@@ -513,13 +513,6 @@ func TestFindings(t *testing.T) {
 		"uncertain restore": {restore(object{"phase": "Unknown"}), "[blocker] operations: team/again: The restore outcome"},
 		"restore cleanup": {restore(object{"phase": "Failed", "target": object{"cleanup": "Pending"}}),
 			"[review] operations: team/again:"},
-		"retained voter hold": {func(i installation) {
-			annotations := within(i.at(sets, "metadata"), "annotations")
-			annotations["openbao.org/voter-rollout-template"] = "deferred:" + strings.Repeat("a", 64)
-			i.at(sets, "spec")["updateStrategy"] = object{"type": "RollingUpdate", "rollingUpdate": object{"partition": 3}}
-			counts := i.at(sets, "status")
-			counts["updatedReplicas"], counts["currentReplicas"], counts["updateRevision"] = 0, 3, "bao-2"
-		}, "[review] operations: team/bao: Verify the retained voters"},
 		"held partition": {set("spec", "updateStrategy",
 			object{"type": "RollingUpdate", "rollingUpdate": object{"partition": 3}}),
 			"[blocker] operations: team/bao: The rollout is held at partition 3."},

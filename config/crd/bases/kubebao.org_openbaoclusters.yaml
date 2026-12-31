@@ -7582,11 +7582,6 @@ spec:
                     description: ServingVoters retains the serving pool across operations
                       and strategy changes.
                     properties:
-                      controllerRevision:
-                        description: |-
-                          ControllerRevision identifies the source Pods when a strategy change
-                          retains the original StatefulSet alongside a revisioned candidate.
-                        type: string
                       revision:
                         description: |-
                           Revision is the suffix of the serving StatefulSet name. An empty

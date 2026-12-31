@@ -15,10 +15,10 @@ import (
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 )
 
-// A new repair needs an unavailable voter. Keep any existing repair or
-// deferred promotion active even if all voters have since become Ready.
+// A new repair needs an unavailable voter. Keep an existing repair active
+// even if all voters have since become Ready.
 func (m *Manager) requireVoterTemplateRepair(ctx context.Context, template voterTemplate) error {
-	if template.repair != "" || template.deferred {
+	if template.repair != "" {
 		return nil
 	}
 	sts := template.sts

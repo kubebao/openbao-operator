@@ -162,9 +162,6 @@ func TestRepairRechecksAfterEachWrite(t *testing.T) {
 		{"serving pool changed", func(c *api.OpenBaoCluster) {
 			c.Status.SetServingVoters(&api.VoterPoolIdentity{Revision: "other"})
 		}},
-		{"controller revision changed", func(c *api.OpenBaoCluster) {
-			c.Status.SetServingVoters(&api.VoterPoolIdentity{ControllerRevision: "other"})
-		}},
 		{"unfinished handoff", func(c *api.OpenBaoCluster) { c.Status.BlueGreen = &api.BlueGreenStatus{Phase: api.PhaseCleanup} }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

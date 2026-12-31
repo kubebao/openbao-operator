@@ -93,16 +93,11 @@ func checkSwitchedVoters(ctx context.Context, reader client.Reader, c *api.OpenB
 		set.Status.CurrentRevision == "" || set.Status.Replicas != n || set.Status.ReadyReplicas != n {
 		return fmt.Errorf("wait for the previous controller to observe all voters on %s", set.Name)
 	}
-	// On a completed switch the old controller can intentionally hold a new
-	// template above all voters. Do not force a restart to lower that partition.
-	held := portworkload.SettledVoterPromotion(c, set)
-	// A completed switch can omit the ControllerRevision. If present,
-	// it must identify the Pods that the partition still protects.
-	if pin := portworkload.ServingVoterPool(&c.Status).ControllerRevision; held && pin != "" && pin != set.Status.CurrentRevision {
-		return fmt.Errorf("verify the retained controller revision on %s with the previous operator", set.Name)
-	}
-	if !held && (portworkload.VoterPartition(set) != 0 || set.Status.CurrentRevision != set.Status.UpdateRevision || set.Status.UpdatedReplicas != n) {
-		return fmt.Errorf("wait for the previous operator to settle the partition on %s", set.Name)
+	// The old controller can leave its new template above every voter after a
+	// switch. The Pods then still run with the settings of the retired pool.
+	if portworkload.VoterPartition(set) != 0 || set.Status.CurrentRevision != set.Status.UpdateRevision || set.Status.UpdatedReplicas != n {
+		return fmt.Errorf("not every voter on %s runs the current Pod template: with the previous operator, "+
+			"set spec.runtime.restartAt and wait until the partition is 0 and all voters are updated", set.Name)
 	}
 	selector := resourceidentity.VoterPodSelectorLabels(c)
 	var pods corev1.PodList
@@ -116,7 +111,8 @@ func checkSwitchedVoters(ctx context.Context, reader client.Reader, c *api.OpenB
 	for i := range pods.Items {
 		p := &pods.Items[i]
 		if PodReadiness(p) != corev1.ConditionTrue || p.Labels[constants.LabelOpenBaoRevision] != portworkload.StableVoterRevision(c) ||
-			!portworkload.MatchesPromotedVoter(set, p) {
+			!portworkload.AtPublishedRevision(set, p) ||
+			!resourceownership.HasExactControllerOwnerReference(p, set, appsv1.SchemeGroupVersion.WithKind("StatefulSet")) {
 			return fmt.Errorf("verify the serving revision, image and readiness of voter %s", p.Name)
 		}
 	}

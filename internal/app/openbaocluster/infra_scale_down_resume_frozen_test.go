@@ -46,7 +46,7 @@ func TestScaleDownResumeFrozenVoterUpgrade(t *testing.T) {
 	for _, change := range []string{
 		unchanged, draining, "draining reader missing from Raft",
 		"ordinary rollout", "active upgrade", "new generation", "unobserved generation",
-		"released partition", "one updated", "deferred template", "repair", "retry", "missing template",
+		"released partition", "one updated", "repair", "retry", "missing template",
 		"wrong image", "wrong version", "another voter unavailable", "victim ready", "stale victim", "missing retained member",
 		"victim changes during observation", "version finishes during observation", "mixed read pool",
 	} {
@@ -74,8 +74,6 @@ func TestScaleDownResumeFrozenVoterUpgrade(t *testing.T) {
 				*sts.Spec.UpdateStrategy.RollingUpdate.Partition--
 			case "one updated":
 				sts.Status.UpdatedReplicas++
-			case "deferred template":
-				sts.Annotations[constants.AnnotationVoterRolloutTemplate] = "deferred:" + sts.Annotations[constants.AnnotationVoterRolloutTemplate]
 			case "repair":
 				sts.Annotations[constants.AnnotationVoterTemplateRepair] = sts.Annotations[constants.AnnotationVoterRolloutTemplate]
 			case "retry":

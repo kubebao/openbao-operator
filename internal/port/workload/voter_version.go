@@ -4,16 +4,12 @@ import (
 	"fmt"
 
 	appsv1 "k8s.io/api/apps/v1"
-	corev1 "k8s.io/api/core/v1"
 
 	api "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceownership"
 	"github.com/kubebao/openbao-operator/internal/platform/semver"
 )
-
-// DeferredVoterTemplatePrefix marks a template held for a promotion or upgrade.
-const DeferredVoterTemplatePrefix = "deferred:"
 
 // ServesRequestedVersion reports whether the installed server already has the
 // requested version. A leading v selects another tag but not another version.
@@ -138,64 +134,4 @@ func publishedVoterVersion(cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet,
 func HasDistinctVoterRevisions(sts *appsv1.StatefulSet) bool {
 	s := &sts.Status
 	return s.CurrentRevision != "" && s.UpdateRevision != "" && s.CurrentRevision != s.UpdateRevision
-}
-
-// PrefixRollout describes the voter evidence for an idle rolling cluster
-// whose requested and reported versions identify the same server version.
-type PrefixRollout uint8
-
-const (
-	// PrefixWaiting keeps the existing partition until Workload publishes the
-	// requested generation and the voter images can be observed.
-	PrefixWaiting PrefixRollout = iota
-	// PrefixUnchanged permits ordinary configuration rollouts and backups.
-	PrefixUnchanged
-	// PrefixUpgrade leaves the partition and pre-upgrade snapshot to AdminOps.
-	PrefixUpgrade
-)
-
-// RetainedBlueVoter identifies a revision held across a BlueGreen handoff.
-func RetainedBlueVoter(cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet) bool {
-	return retainsBlueRevision(cluster, sts) && sts.Status.CurrentRevision != sts.Status.UpdateRevision
-}
-
-// CompareVoterImage compares a live voter with the resolved template without
-// inferring an upgrade from the partition left by an interrupted request.
-func CompareVoterImage(sts *appsv1.StatefulSet, pod *corev1.Pod) PrefixRollout {
-	if pod == nil || pod.DeletionTimestamp != nil || !resourceownership.IsStatefulSetPod(pod, sts) {
-		return PrefixWaiting
-	}
-	published, running := OpenBaoContainerImage(&sts.Spec.Template.Spec), OpenBaoContainerImage(&pod.Spec)
-	if published == "" || running == "" {
-		return PrefixWaiting
-	}
-	if running != published {
-		return PrefixUpgrade
-	}
-	return PrefixUnchanged
-}
-
-// CompareRetainedVoterImages compares a retained voter with the published
-// and requested images. The template can already contain a superseded image.
-func CompareRetainedVoterImages(sts, desired *appsv1.StatefulSet, pod *corev1.Pod) (published, requested PrefixRollout) {
-	published = CompareVoterImage(sts, pod)
-	switch published {
-	case PrefixWaiting:
-		return PrefixWaiting, PrefixWaiting
-	case PrefixUpgrade:
-		// Accept only a mismatch backed by the operator's image annotation
-		// and a voter still running the retained revision.
-		if sts.Annotations[constants.AnnotationResolvedMainImage] != OpenBaoContainerImage(&sts.Spec.Template.Spec) ||
-			sts.Status.CurrentRevision == "" || pod.Labels[appsv1.StatefulSetRevisionLabel] != sts.Status.CurrentRevision {
-			return PrefixWaiting, PrefixWaiting
-		}
-	}
-	image := OpenBaoContainerImage(&desired.Spec.Template.Spec)
-	if image == "" {
-		return PrefixWaiting, PrefixWaiting
-	}
-	if image != OpenBaoContainerImage(&pod.Spec) {
-		return published, PrefixUpgrade
-	}
-	return published, PrefixUnchanged
 }

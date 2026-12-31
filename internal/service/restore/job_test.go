@@ -422,7 +422,7 @@ func TestBuildRestoreEnvVars_ServingVoters(t *testing.T) {
 		require.Equal(t, []string{want}, targets)
 	}
 	checkTarget("test-cluster")
-	cluster.Status.SetServingVoters(&openbaov1alpha1.VoterPoolIdentity{ControllerRevision: "original"})
+	cluster.Status.SetServingVoters(&openbaov1alpha1.VoterPoolIdentity{})
 	checkTarget("test-cluster")
 
 	cluster.Status.SetServingVoters(&openbaov1alpha1.VoterPoolIdentity{Revision: "promoted"})

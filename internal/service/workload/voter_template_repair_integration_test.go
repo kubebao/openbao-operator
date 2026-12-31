@@ -25,7 +25,7 @@ import (
 )
 
 func TestVoterTemplateCorrectionRealAPI(t *testing.T) {
-	for _, name := range []string{"failed", "deferred", "reverted"} {
+	for _, name := range []string{"failed", "reverted"} {
 		t.Run(name, func(t *testing.T) {
 			environment := &envtest.Environment{}
 			config, err := environment.Start()
@@ -56,10 +56,6 @@ func TestVoterTemplateCorrectionRealAPI(t *testing.T) {
 			require.NoError(t, m.EnsureStatefulSet(ctx, logger, cluster, "first-template", spec))
 			require.NoError(t, live.Get(ctx, key, sts))
 			sts.Spec.UpdateStrategy.RollingUpdate.Partition = ptr.To(int32(2))
-			if name == "deferred" {
-				sts.Spec.UpdateStrategy = appsv1.StatefulSetUpdateStrategy{Type: appsv1.OnDeleteStatefulSetStrategyType}
-				sts.Annotations[constants.AnnotationVoterRolloutTemplate] = deferredVoterTemplate + sts.Annotations[constants.AnnotationVoterRolloutTemplate]
-			}
 			require.NoError(t, live.Update(ctx, sts))
 			sts.Status = appsv1.StatefulSetStatus{Replicas: 3, ObservedGeneration: sts.Generation, CurrentRevision: "original", UpdateRevision: "first"}
 			require.NoError(t, live.Status().Update(ctx, sts))
@@ -75,7 +71,7 @@ func TestVoterTemplateCorrectionRealAPI(t *testing.T) {
 					Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: constants.ContainerBao, Image: cluster.Spec.Image}}}}
 				require.NoError(t, live.Create(ctx, pod))
 				ready := corev1.ConditionTrue
-				if ordinal == 2 && name != "deferred" {
+				if ordinal == 2 {
 					ready = corev1.ConditionFalse
 				}
 				pod.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodReady, Status: ready, LastTransitionTime: metav1.Now()}}

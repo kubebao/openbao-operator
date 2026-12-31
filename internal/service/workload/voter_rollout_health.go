@@ -208,7 +208,7 @@ func checkVoterProgress(ctx context.Context, c client.Client, live *appsv1.State
 	return nil
 }
 
-// A replacement after a frozen promotion requires currentRevision on every
+// A replacement under a frozen upgrade requires currentRevision on every
 // voter. Other actions require updateRevision from firstUpdated onward.
 // Setting firstUpdated to the replica count permits mixed revisions.
 type voterRevisionRule struct {

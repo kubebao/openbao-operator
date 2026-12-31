@@ -19,7 +19,6 @@ import (
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	operatorerrors "github.com/kubebao/openbao-operator/internal/platform/errors"
 	bao "github.com/kubebao/openbao-operator/internal/port/openbao"
-	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 )
 
 // removalAPI simulates the OpenBao API behind the real Raft adapter.
@@ -103,27 +102,11 @@ func (f *restoreScaleDownFixture) useRaftAdapter(t *testing.T, peers int) *remov
 	return r
 }
 
-// deferPromotion records a deferred template that the voters already run and
-// requests a configuration change.
-func (f *restoreScaleDownFixture) deferPromotion(t *testing.T) {
-	t.Helper()
-	live := f.liveTarget(t)
-	before := live.DeepCopy()
-	live.Annotations[constants.AnnotationVoterRolloutTemplate] = portworkload.DeferredVoterTemplatePrefix + live.Annotations[constants.AnnotationVoterRolloutTemplate]
-	*live.Spec.UpdateStrategy.RollingUpdate.Partition = *live.Spec.Replicas
-	require.NoError(t, f.operator.Patch(ctx, live, client.MergeFrom(before)))
-	live.Status.ObservedGeneration = live.Generation
-	require.NoError(t, k8sClient.Status().Update(ctx, live))
-	f.target = live
-	f.cluster.Spec.Configuration = &api.OpenBaoConfiguration{LogLevel: "debug"}
-	require.NoError(t, k8sClient.Update(ctx, f.cluster))
-}
-
 // The removed voter's Pod is still Ready, so only a Raft membership read can
 // show that an earlier pass removed the peer.
 func TestInterruptedVoterRemovalWithMissingInput(t *testing.T) {
 	installStatefulSetMutationPolicy(t)
-	for _, state := range []string{"changed Autopilot", "current Autopilot", "deferred promotion"} {
+	for _, state := range []string{"changed Autopilot", "current Autopilot"} {
 		for _, in := range voterStartupInputs() {
 			if in.recover {
 				continue
@@ -148,8 +131,6 @@ func TestInterruptedVoterRemovalWithMissingInput(t *testing.T) {
 					switch state {
 					case "changed Autopilot":
 						r.autopilot.MaxTrailingLogs++
-					case "deferred promotion":
-						f.deferPromotion(t)
 					}
 					restore := in.remove(t, f)
 					err := f.pass(t)

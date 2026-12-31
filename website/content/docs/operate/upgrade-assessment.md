@@ -28,7 +28,7 @@ Complete the manual checks and rehearse the upgrade in staging.
 {{< /callout >}}
 
 The inventory can identify incompatible upgrade settings. It cannot verify the Pods and Service selectors
-of a retained voter pool. Before you apply the new CRDs, [check the live installation](../upgrade-operator/#check-the-live-installation).
+of a voter pool that used BlueGreen. Before you apply the new CRDs, [check the live installation](../upgrade-operator/#check-the-live-installation).
 
 ## Run the assessment
 
@@ -200,11 +200,11 @@ kubectl get jobs --all-namespaces -l app.kubernetes.io/managed-by=openbao-operat
 ```
 
 - **Upgrade strategy:** [Switch to RollingUpdate](../upgrade-operator/#switch-to-rollingupdate-before-upgrading)
-  on a compatible operator first. A previous BlueGreen record must be idle. After a switch, a full partition
-  can protect a retained voter pool. Use the live check to verify that hold. Leave the partition in place.
+  on a compatible operator first. A previous BlueGreen record must be idle. If a full partition holds the
+  voters after the switch, restart them as that procedure describes. Do not lower the partition yourself.
 - **Operations:** Every cluster is `Running`, with equal generations and versions. No lock, upgrade, restore test,
   retention run, restore or Job is active. Every StatefulSet has equal generations and no deletion timestamp.
-  Except for a verified hold, the rollout is complete and the partition is 0 or empty.
+  The rollout is complete and the partition is 0 or empty.
   `WANTED`, `READY`, and `TOTAL` show the
   same number. If `TOTAL` differs, Kubernetes still adds or removes Pods, even when the revisions match. A StatefulSet
   can want zero Pods. `TOTAL` is then 0, and an empty `READY` also means 0.

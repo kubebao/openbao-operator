@@ -3,7 +3,6 @@ package statusops
 import (
 	"fmt"
 	"maps"
-	"strings"
 	"testing"
 	"time"
 
@@ -21,7 +20,6 @@ import (
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
-	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 )
 
 const (
@@ -291,10 +289,10 @@ func TestRevisionChangeAfterHandoffCountsReplacements(t *testing.T) {
 	c.Status.CurrentVersion = c.Spec.Version
 	c.Status.AcceptedUpgradeStrategy = api.UpdateStrategyRollingUpdate
 	c.Spec.Upgrade = &api.UpgradeConfig{Strategy: api.UpdateStrategyRollingUpdate}
-	c.Status.SetServingVoters(&api.VoterPoolIdentity{ControllerRevision: "prior-promotion"})
+	c.Status.SetServingVoters(&api.VoterPoolIdentity{})
 	sts := f.StatefulSet
 	sts.Spec.UpdateStrategy.Type = appsv1.RollingUpdateStatefulSetStrategyType
-	sts.Status.CurrentRevision, sts.Status.UpdatedReplicas = c.Status.ServingVoters().ControllerRevision, 1
+	sts.Status.CurrentRevision, sts.Status.UpdatedReplicas = "prior-promotion", 1
 	for i := 1; i < len(f.Pods); i++ {
 		f.Pods[i].Labels[appsv1.StatefulSetRevisionLabel] = sts.Status.CurrentRevision
 	}
@@ -441,53 +439,6 @@ func TestReadyVoterRefreshForEditQueuedDuringUpgrade(t *testing.T) {
 		got := ApplyPolicy(logr.Discard(), PolicyInput{Cluster: c, Original: c.DeepCopy(), State: state, Now: now})
 		require.Equal(t, tc.want, got.RequeueAfter, "time since the upgrade finished: %s", tc.elapsed)
 		require.Equal(t, pending, findCondition(t, c, api.ConditionVoterTemplateCurrent))
-	}
-}
-
-func TestRetainedVotersAfterPromotion(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name      string
-		partition int32
-		reason    string
-	}{
-		{"promoted voters retained", 3, "VoterTemplateRetained"},
-		{"rollout resumed", 2, "RolloutInProgress"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			c, f := activePool()
-			c.Status.CurrentVersion = c.Spec.Version
-
-			c.Status.AcceptedUpgradeStrategy = api.UpdateStrategyRollingUpdate
-			c.Status.SetServingVoters(&api.VoterPoolIdentity{Revision: "promoted"})
-			sts := f.StatefulSet
-			sts.Name = resourceidentity.VoterStatefulSetName(c, "promoted")
-			sts.Spec.Template.Labels = resourceidentity.VoterPodSelectorLabelsWithRevision(c, "promoted")
-			sts.Status.CurrentRevision, sts.Status.UpdatedReplicas = "join", 0
-			sts.Spec.UpdateStrategy = appsv1.StatefulSetUpdateStrategy{
-				Type:          appsv1.RollingUpdateStatefulSetStrategyType,
-				RollingUpdate: &appsv1.RollingUpdateStatefulSetStrategy{Partition: ptr.To(tc.partition)},
-			}
-			sts.Annotations[constants.AnnotationVoterRolloutTemplate] = portworkload.DeferredVoterTemplatePrefix + strings.Repeat("a", 64)
-			sts.Status.CurrentReplicas = sts.Status.Replicas
-			for i := range f.Pods {
-				p := &f.Pods[i]
-				p.Name = fmt.Sprintf("%s-%d", sts.Name, i)
-				p.OwnerReferences[0].Name = sts.Name
-				maps.Copy(p.Labels, sts.Spec.Template.Labels)
-				p.Labels[appsv1.StatefulSetRevisionLabel] = sts.Status.CurrentRevision
-			}
-			state := observePool(t, c, f)
-			require.Equal(t, ptr.To(int32(3)), c.Status.Voters.ReadyReplicas)
-			require.Equal(t, ptr.To(int32(0)), c.Status.Voters.UpdatedReplicas)
-			require.Equal(t, metav1.ConditionTrue, findCondition(t, c, api.ConditionAvailable).Status)
-			cond := findCondition(t, c, api.ConditionVoterTemplateCurrent)
-			require.Equal(t, metav1.ConditionFalse, cond.Status)
-			require.Equal(t, tc.reason, cond.Reason)
-			if tc.reason == ReasonVoterTemplateRetained {
-				require.Zero(t, determineStatusRequeue(logr.Discard(), PolicyInput{State: state, Original: c, Cluster: c, Now: metav1.Now()}).RequeueAfter)
-			}
-		})
 	}
 }
 

@@ -6,8 +6,6 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/types"
-
-	"github.com/kubebao/openbao-operator/internal/platform/constants"
 )
 
 // VoterPartition is the first ordinal Kubernetes can recreate from the new
@@ -54,11 +52,7 @@ func ReleaseVoter(sts *appsv1.StatefulSet, ordinal int32) (*appsv1.StatefulSet, 
 	if VoterPartition(sts) <= ordinal {
 		return nil, nil
 	}
-	next := WithPartition(sts, ordinal)
-	if ordinal == 0 {
-		delete(next.Annotations, constants.AnnotationVoterPreviousImage)
-	}
-	return next, nil
+	return WithPartition(sts, ordinal), nil
 }
 
 // CurrentReplicasReady reports whether Kubernetes has observed the published

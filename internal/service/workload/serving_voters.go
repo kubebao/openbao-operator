@@ -85,11 +85,6 @@ func (v voterTemplate) matchesRequestedImage(cluster *api.OpenBaoCluster) bool {
 	return err == nil && tag.Context().Name() == digest.Context().Name()
 }
 
-// RetainsPriorRevision recognizes a partition held by the previous operator.
-func (v ServingVoters) RetainsPriorRevision(cluster *api.OpenBaoCluster) bool {
-	return v.StatefulSet != nil && cluster.Status.Upgrade == nil && portworkload.SettledVoterPromotion(cluster, v.StatefulSet)
-}
-
 // UpdatedReplicas counts Pods on the serving template, even if they are
 // unready or the user has since requested another template.
 func (v ServingVoters) UpdatedReplicas() *int32 {

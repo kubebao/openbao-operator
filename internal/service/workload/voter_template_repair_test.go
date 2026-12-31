@@ -76,32 +76,23 @@ func TestVoterTemplateCorrectionRequiresAnOwnedVoter(t *testing.T) {
 }
 
 func TestVoterTemplateCorrectionStagesWithoutRecreatingFromCurrentRevision(t *testing.T) {
-	for _, deferred := range []bool{false, true} {
-		t.Run(map[bool]string{false: "unready replacement", true: "deferred blue-green template"}[deferred], func(t *testing.T) {
-			m, cluster, sts, _ := voterTemplateFixture(t)
-			if deferred {
-				sts.Annotations[constants.AnnotationVoterRolloutTemplate] = deferredVoterTemplate + "template"
-				require.NoError(t, m.client.Update(t.Context(), sts))
-			} else {
-				pod := &corev1.Pod{}
-				require.NoError(t, m.client.Get(t.Context(), client.ObjectKey{Namespace: cluster.Namespace, Name: "bao-2"}, pod))
-				pod.Status.Conditions[0].Status = corev1.ConditionFalse
-				require.NoError(t, m.client.Status().Update(t.Context(), pod))
-			}
-			desired := sts.DeepCopy()
-			desired.Spec.Template.Annotations = map[string]string{"example.com/correction": "B"}
-			err := m.prepareVoterTemplateRollout(t.Context(), cluster, StatefulSetSpec{Pool: constants.LabelValueOpenBaoWorkloadPoolVoter}, sts, desired)
-			require.NoError(t, err, "a corrected template must be publishable")
-			require.NoError(t, m.client.Get(t.Context(), client.ObjectKeyFromObject(sts), sts))
-			require.Equal(t, appsv1.OnDeleteStatefulSetStrategyType, sts.Spec.UpdateStrategy.Type, "OnDelete protects existing updated Pods from currentRevision recreation")
-			require.Nil(t, sts.Spec.UpdateStrategy.RollingUpdate)
-			require.Nil(t, sts.Spec.Template.Annotations, "holding replacements precedes publishing the correction")
-			require.Equal(t, desired.Annotations[constants.AnnotationVoterRolloutTemplate], sts.Annotations[constants.AnnotationVoterTemplateRepair])
-			_, err = m.ReconcileVoterRollout(t.Context(), logr.Discard(), cluster)
-			require.NoError(t, err)
-			require.NoError(t, m.client.Get(t.Context(), client.ObjectKey{Namespace: cluster.Namespace, Name: "bao-1"}, &corev1.Pod{}), "a hold alone does not publish the repair template")
-		})
-	}
+	m, cluster, sts, _ := voterTemplateFixture(t)
+	pod := &corev1.Pod{}
+	require.NoError(t, m.client.Get(t.Context(), client.ObjectKey{Namespace: cluster.Namespace, Name: "bao-2"}, pod))
+	pod.Status.Conditions[0].Status = corev1.ConditionFalse
+	require.NoError(t, m.client.Status().Update(t.Context(), pod))
+	desired := sts.DeepCopy()
+	desired.Spec.Template.Annotations = map[string]string{"example.com/correction": "B"}
+	err := m.prepareVoterTemplateRollout(t.Context(), cluster, StatefulSetSpec{Pool: constants.LabelValueOpenBaoWorkloadPoolVoter}, sts, desired)
+	require.NoError(t, err, "a corrected template must be publishable")
+	require.NoError(t, m.client.Get(t.Context(), client.ObjectKeyFromObject(sts), sts))
+	require.Equal(t, appsv1.OnDeleteStatefulSetStrategyType, sts.Spec.UpdateStrategy.Type, "OnDelete protects existing updated Pods from currentRevision recreation")
+	require.Nil(t, sts.Spec.UpdateStrategy.RollingUpdate)
+	require.Nil(t, sts.Spec.Template.Annotations, "holding replacements precedes publishing the correction")
+	require.Equal(t, desired.Annotations[constants.AnnotationVoterRolloutTemplate], sts.Annotations[constants.AnnotationVoterTemplateRepair])
+	_, err = m.ReconcileVoterRollout(t.Context(), logr.Discard(), cluster)
+	require.NoError(t, err)
+	require.NoError(t, m.client.Get(t.Context(), client.ObjectKey{Namespace: cluster.Namespace, Name: "bao-1"}, &corev1.Pod{}), "a hold alone does not publish the repair template")
 }
 
 func TestVoterTemplateRepairPrioritizesUnavailablePodAndSurvivesRestart(t *testing.T) {
@@ -197,40 +188,6 @@ func TestVoterTemplateCorrectionIgnoresVersionPrefix(t *testing.T) {
 		"a v prefix alone must not defer a configuration correction")
 	require.NoError(t, m.client.Get(t.Context(), client.ObjectKeyFromObject(sts), sts))
 	require.Equal(t, desired.Annotations[constants.AnnotationVoterRolloutTemplate], sts.Annotations[constants.AnnotationVoterTemplateRepair])
-}
-
-func TestDeferredTemplateCompletesBeforeRequestedVersionOrScale(t *testing.T) {
-	for _, change := range []string{"version", "replicas"} {
-		t.Run(change, func(t *testing.T) {
-			m, cluster, sts, observer := voterTemplateFixture(t)
-			sts.Annotations[constants.AnnotationVoterRolloutTemplate] = deferredVoterTemplate + "published-template"
-			require.NoError(t, m.client.Update(t.Context(), sts))
-			cluster.Generation++
-			if change == "version" {
-				cluster.Spec.Version = requestedVoterVersion
-			} else {
-				cluster.Spec.Replicas = 5
-			}
-			desired := sts.DeepCopy()
-			desired.Spec.Template.Annotations = map[string]string{"example.com/request": "next"}
-			require.ErrorIs(t, m.prepareVoterTemplateRollout(t.Context(), cluster, StatefulSetSpec{Pool: constants.LabelValueOpenBaoWorkloadPoolVoter}, sts, desired), portworkload.ErrVoterTemplateRolloutPending)
-			require.NoError(t, m.client.Get(t.Context(), client.ObjectKeyFromObject(sts), sts))
-			require.Equal(t, appsv1.OnDeleteStatefulSetStrategyType, sts.Spec.UpdateStrategy.Type)
-			require.Equal(t, "published-template", sts.Annotations[constants.AnnotationVoterRolloutTemplate])
-			require.Nil(t, sts.Spec.Template.Annotations, "the requested template remains deferred")
-			_, err := m.ReconcileVoterRollout(t.Context(), logr.Discard(), cluster)
-			require.NoError(t, err)
-			peer := observer.state.Servers["bao-2"]
-			peer.LastContact = freshVoterContact
-			observer.state.Servers["bao-2"] = peer
-			_, err = m.ReconcileVoterRollout(t.Context(), logr.Discard(), cluster)
-			require.NoError(t, err)
-			require.True(t, apierrors.IsNotFound(m.client.Get(t.Context(), client.ObjectKey{Namespace: cluster.Namespace, Name: "bao-1"}, &corev1.Pod{})))
-			promoted := &corev1.Pod{}
-			require.NoError(t, m.client.Get(t.Context(), client.ObjectKey{Namespace: cluster.Namespace, Name: "bao-2"}, promoted))
-			require.Equal(t, types.UID("bao-2"), promoted.UID, "a promoted voter remains protected while the published template converges")
-		})
-	}
 }
 
 func TestVoterTemplateRepairRebindsAfterInterruptedPublicationAndRevert(t *testing.T) {
