@@ -18,7 +18,7 @@ var localChecks = map[string]string{
 	"e2e-matrix": "verify-e2e-manifest", "security": "vulncheck semgrep-ci security-scan-fs",
 	"security-image": "security-scan-built-images",
 	"workflow-lint":  "verify-workflows",
-	"test-unit":      "test", "test-integration": "test-ci", "fuzz": "fuzz",
+	"test-unit":      "test GO_PACKAGE_PATTERNS=./hack/...", "test-integration": "test-ci", "fuzz": "fuzz",
 	"openbao-config-compat": "verify-openbao-config-compat", "docs": "docs-build",
 	"helm": "verify-helm helm-test helm-e2e-smoke",
 }

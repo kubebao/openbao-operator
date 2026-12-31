@@ -488,8 +488,9 @@ jobs:
         with:
           cache-tools: false
 
-      - name: Run unit tests
-        run: make test
+      # Envtest Integration runs all other unit tests.
+      - name: Run the unit tests of the tooling
+        run: make test GO_PACKAGE_PATTERNS=./hack/...
 
       - &diagnose-failure
         name: Explain failed validation
@@ -503,7 +504,7 @@ jobs:
             *) owner='The author must inspect the first failed step on this revision.' ;;
           esac
           case "$GITHUB_JOB" in
-            test-unit) action='Reproduce with make test.' ;;
+            test-unit) action='Reproduce with make test GO_PACKAGE_PATTERNS=./hack/...' ;;
             test-integration) action='Reproduce with make test-ci. Check setup and coverage separately.' ;;
             e2e|fork-e2e) action='Compare the lane report with expected-cases.json. Check selected skips.' ;;
             *) action='Compare the recorded plan with required job results. Missing evidence blocks validation.' ;;
@@ -512,10 +513,27 @@ jobs:
           echo "$owner $action Preserve the original attempt." >> "$GITHUB_STEP_SUMMARY"
 
   test-integration:
-    name: Envtest Integration
+    name: Envtest Integration (${{ matrix.name }})
     needs: changes
     if: fromJSON(needs.changes.outputs.expected_checks)['test-integration']
     runs-on: *runner
+    strategy:
+      fail-fast: false
+      matrix:
+        # Together these jobs run what "make test-ci" runs. The coverage floor applies to internal/ only. The last two
+        # use the same pattern to select and to skip tests, so a new test always runs in one of them.
+        include:
+          - name: API and internal packages
+            target: test-ci
+            packages: ./api/... ./internal/...
+          - name: commands and test packages, 1 of 2
+            target: test-integration-sum
+            packages: ./cmd/... ./test/...
+            flags: -run '^Test[A-P]'
+          - name: commands and test packages, 2 of 2
+            target: test-integration-sum
+            packages: ./cmd/... ./test/...
+            flags: -skip '^Test[A-P]'
     env:
       GOFLAGS: -mod=vendor
     steps:
@@ -527,8 +545,12 @@ jobs:
       - name: Setup repo tools
         uses: ./.github/actions/setup-repo-tools
 
-      - name: Run unit, integration, and cluster-independent E2E support tests with coverage gate
-        run: make test-ci
+      - name: Run unit, integration, and cluster-independent E2E support tests
+        env:
+          TARGET: ${{ matrix.target }}
+          PACKAGES: ${{ matrix.packages }}
+          FLAGS: ${{ matrix.flags }}
+        run: make "${TARGET}" GO_PACKAGE_PATTERNS="${PACKAGES}" INTEGRATION_TEST_FLAGS="${FLAGS}"
 
       - *diagnose-failure
 

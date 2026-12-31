@@ -34,8 +34,8 @@ failure requires a real cluster.
 | Real Raft membership, Pod replacement, storage, networking or images work together | Kind E2E | `make test-e2e E2E_LABEL_FILTER=...` |
 | Platform compatibility, disaster recovery, performance | Focused or scheduled validation | See [specialized checks](#run-specialized-checks) |
 
-`make test-ci` runs unit, integration, and E2E support tests together and enforces the coverage floor. It is what the
-`Envtest Integration` CI job runs. It skips the tests of the tooling in `hack/`, which `make test` runs.
+`make test-ci` runs unit, integration, and E2E support tests together and enforces the coverage floor. In CI, the three
+`Envtest Integration` jobs share this work. It skips the tests of the tooling in `hack/`, which `make test` runs.
 
 Slow tests in `test/integration` run in parallel. Call `t.Parallel()` in a new one if it works only in its own
 namespace or starts its own API server. Leave it out when the test sets environment variables or changes

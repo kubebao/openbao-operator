@@ -284,8 +284,8 @@ make ci-plan CI_PLAN_MODE=committed CI_PLAN_EVENT=push CI_PLAN_BASE= CI_PLAN_TES
 | --- | --- |
 | Lint | `make lint-ci` |
 | Repository Checks | `make verify-go-toolchain-sync verify-fmt verify-generated`, the API contract commands below, then `make license-check verify-tidy` |
-| Unit Tests | `make test` |
-| Envtest Integration | `make test-ci` |
+| Unit Tests | `make test GO_PACKAGE_PATTERNS=./hack/...` |
+| Envtest Integration, in three parts | `make test-ci` |
 | OpenBao Components | Run the component commands below |
 | Fuzz Smoke | `make fuzz` |
 | OpenBao Config Compatibility | `make verify-openbao-config-compat` |
@@ -296,6 +296,9 @@ make ci-plan CI_PLAN_MODE=committed CI_PLAN_EVENT=push CI_PLAN_BASE= CI_PLAN_TES
 | Helm Chart | `make verify-helm helm-test helm-e2e-smoke`, then `bash hack/ci/verify-openshift-helm.sh` |
 | Operator Upgrade E2E | `make test-e2e-operator-upgrade` |
 | E2E lanes | `make test-e2e E2E_LABEL_FILTER=...` (see [Run E2E tests](../testing/#run-e2e-tests)) |
+
+`Unit Tests` covers the tooling in `hack/`. `Envtest Integration` runs all other unit tests with the integration tests, so
+no test runs twice.
 
 Run the API enforcement tests before checking the contract against the latest release.
 

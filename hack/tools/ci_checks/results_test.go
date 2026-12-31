@@ -839,7 +839,7 @@ func TestResultsNameEveryGateJob(t *testing.T) {
 			if err != nil {
 				t.Errorf("%s: %v", job, err)
 			}
-			want := max(1, map[string]int{"e2e": 2, "fork-e2e": 2}[job])
+			want := max(1, map[string]int{"e2e": 2, "fork-e2e": 2, "test-integration": 3}[job])
 			if required && len(names) != want {
 				t.Errorf("%s has names %q", job, names)
 			}

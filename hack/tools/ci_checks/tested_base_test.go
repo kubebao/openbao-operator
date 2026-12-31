@@ -37,10 +37,12 @@ var (
 		"operator-upgrade-e2e": {"Operator Upgrade E2E"},
 		"security":             {"Security (vulncheck + Semgrep + Trivy FS)"},
 		"security-image":       {"Security (Trivy built images)"},
-		"test-integration":     {"Envtest Integration"},
-		"openbao-components":   {"OpenBao Components"},
-		"repository-checks":    {"Repository Checks"},
-		"test-unit":            {"Unit Tests"},
+		"test-integration": {"Envtest Integration (API and internal packages)",
+			"Envtest Integration (commands and test packages, 1 of 2)",
+			"Envtest Integration (commands and test packages, 2 of 2)"},
+		"openbao-components": {"OpenBao Components"},
+		"repository-checks":  {"Repository Checks"},
+		"test-unit":          {"Unit Tests"},
 	}
 )
 
@@ -284,7 +286,7 @@ func TestAdvancedTargetExpectsEveryRecordedInstance(t *testing.T) {
 	}
 	slices.Sort(got)
 	slices.Sort(want)
-	if len(advancedInstances) != 14 || len(want) != 16 || !slices.Equal(got, want) || len(record.Problems) != 0 {
+	if len(advancedInstances) != 14 || len(want) != 18 || !slices.Equal(got, want) || len(record.Problems) != 0 {
 		t.Errorf("planned instances %q, want %q, problems %q", got, want, record.Problems)
 	}
 	// On a partial rerun, only the affected job has a new start time.
