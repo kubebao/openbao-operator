@@ -166,7 +166,7 @@ func retryHealthStatus(observed, live *openbaov1alpha1.OpenBaoCluster, desired o
 // Health's own fields. One generation can span multiple attempts.
 func sameHealthInputs(observed, live *openbaov1alpha1.OpenBaoClusterStatus) bool {
 	return observed.CurrentVersion == live.CurrentVersion &&
-		reflect.DeepEqual(observed.Operations, live.Operations) &&
+		reflect.DeepEqual(observed.RollingPreparation(), live.RollingPreparation()) &&
 		reflect.DeepEqual(observed.Upgrade, live.Upgrade) &&
 		reflect.DeepEqual(observed.BlueGreen, live.BlueGreen) &&
 		reflect.DeepEqual(observed.BreakGlass, live.BreakGlass) &&

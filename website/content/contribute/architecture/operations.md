@@ -225,7 +225,7 @@ leave voters at different versions. Recovery resumes from the recorded attempt.
 | `OpenBaoRestore.status` | Validation, running, terminal result, conditions, and Job progress |
 | `status.upgrade` | Rolling progress, completed pods, failure, and finalization state |
 | `status.controllerState.servingVoters` | Serving StatefulSet identity across rolling attempts |
-| `status.operations.upgrade` | Current attempt and last recorded outcome |
+| `status.lastUpgrade` | Outcome of the last attempt that ended |
 | `status.upgradeRequests.lastHandledRetry` | Last retry token observed, including ignored requests |
 | `status.operationLock` | Current disruptive operation and exact holder |
 | `status.restoreCancellationUID` | Last restore request that needed a separate write to invalidate a pending lock acquisition |

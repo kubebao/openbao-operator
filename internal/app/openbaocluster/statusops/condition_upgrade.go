@@ -16,7 +16,7 @@ func upgradePhase(status *openbaov1alpha1.OpenBaoClusterStatus) openbaov1alpha1.
 	switch {
 	case upgrade.UpgradeFailed(status.Upgrade):
 		return openbaov1alpha1.ClusterPhaseFailed
-	case status.Upgrade != nil || status.ActiveUpgrade() != nil:
+	case status.Upgrade != nil || status.RollingPreparation() != nil:
 		return openbaov1alpha1.ClusterPhaseUpgrading
 	default:
 		return ""
@@ -27,7 +27,7 @@ func upgradePhase(status *openbaov1alpha1.OpenBaoClusterStatus) openbaov1alpha1.
 func buildUpgradingCondition(status *openbaov1alpha1.OpenBaoClusterStatus) metav1.Condition {
 	cond := metav1.Condition{Type: string(openbaov1alpha1.ConditionUpgrading), Status: metav1.ConditionTrue, Reason: ReasonInProgress}
 	rolling := status.Upgrade
-	active := status.ActiveUpgrade()
+	preparation := status.RollingPreparation()
 	switch {
 	case upgrade.UpgradeFailed(rolling):
 		cond.Status = metav1.ConditionFalse
@@ -36,15 +36,11 @@ func buildUpgradingCondition(status *openbaov1alpha1.OpenBaoClusterStatus) metav
 	case rolling != nil:
 		from, to := rollingVersionRange(rolling)
 		cond.Message = fmt.Sprintf("Rolling upgrade from %s to %s is in progress (partition=%d).", from, to, rolling.CurrentPartition)
-	case active != nil:
-		switch active.Stage {
-		case openbaov1alpha1.UpgradeStageTakingSnapshot:
-			cond.Message = fmt.Sprintf("Taking a snapshot before upgrading from %s to %s.", active.FromVersion, active.TargetVersion)
-		case openbaov1alpha1.UpgradeStagePreparing:
-			cond.Message = fmt.Sprintf("Preparing to upgrade from %s to %s.", active.FromVersion, active.TargetVersion)
-		default:
-			cond.Message = fmt.Sprintf("Rolling upgrade from %s to %s is in progress.", active.FromVersion, active.TargetVersion)
-		}
+	case preparation != nil && preparation.SnapshotJob != "" && !preparation.SnapshotComplete && !preparation.SnapshotStopping:
+		// The reservation precedes the Job.
+		cond.Message = fmt.Sprintf("Taking a snapshot before upgrading from %s to %s.", preparation.FromVersion, preparation.TargetVersion)
+	case preparation != nil:
+		cond.Message = fmt.Sprintf("Preparing to upgrade from %s to %s.", preparation.FromVersion, preparation.TargetVersion)
 	default:
 		cond.Status = metav1.ConditionFalse
 		cond.Reason = reasonIdle

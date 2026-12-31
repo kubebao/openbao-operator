@@ -3,6 +3,7 @@ package statusops
 import (
 	"fmt"
 	"maps"
+	"strings"
 	"testing"
 	"time"
 
@@ -380,20 +381,26 @@ func TestReadyVoterRefreshBeforePublication(t *testing.T) {
 
 func TestHealthReportsPreparationBeforeVoterChanges(t *testing.T) {
 	t.Parallel()
-	for _, stage := range []api.UpgradeStage{api.UpgradeStagePreparing, api.UpgradeStageTakingSnapshot} {
-		t.Run(string(stage), func(t *testing.T) {
+	for _, tc := range []struct {
+		prefix  string
+		prepare func(*api.RollingPreparation)
+	}{
+		{"Preparing", func(*api.RollingPreparation) {}},
+		{"Taking a snapshot", func(p *api.RollingPreparation) { p.SnapshotJob = "reserved" }},
+		{"Preparing", func(p *api.RollingPreparation) { p.SnapshotJob, p.SnapshotStopping = "draining", true }},
+		{"Preparing", func(p *api.RollingPreparation) { p.SnapshotJob, p.SnapshotComplete = "done", true }},
+	} {
+		p := &api.RollingPreparation{Attempt: "accepted", FromVersion: previousVoterVersion, TargetVersion: activeVoterVersion}
+		tc.prepare(p)
+		t.Run(tc.prefix+p.SnapshotJob, func(t *testing.T) {
 			c, f := activePool()
-			execution := api.UpgradeExecution{
-				ExecutionID: "accepted", Strategy: api.UpdateStrategyRollingUpdate,
-				FromVersion: previousVoterVersion, TargetVersion: activeVoterVersion,
-			}
-			report := &api.UpgradeReport{Active: &api.ActiveUpgrade{UpgradeExecution: execution, Stage: stage}}
-			c.Status.Operations = &api.ClusterOperationsStatus{Upgrade: report}
+			c.Status.SetRollingPreparation(p)
 			c.Spec.Version = "2.8.0"
 			state := observePool(t, c, f)
 			require.True(t, state.Available())
 			cond := findCondition(t, c, api.ConditionUpgrading)
 			require.Equal(t, metav1.ConditionTrue, cond.Status)
+			require.True(t, strings.HasPrefix(cond.Message, tc.prefix), cond.Message)
 			require.Contains(t, cond.Message, activeVoterVersion)
 			require.NotContains(t, cond.Message, c.Spec.Version)
 			require.Equal(t, api.ClusterPhaseUpgrading, c.Status.Phase)
@@ -403,8 +410,8 @@ func TestHealthReportsPreparationBeforeVoterChanges(t *testing.T) {
 			}
 			require.Equal(t, constants.RequeueShort, refresh())
 			// A terminal result is history. The caller can reuse the same Pod observation.
-			report.Active = nil
-			report.Last = &api.UpgradeResult{UpgradeExecution: execution, Outcome: api.UpgradeCancelled}
+			c.Status.SetRollingPreparation(nil)
+			c.Status.LastUpgrade = &api.UpgradeResult{ExecutionID: "accepted", Outcome: api.UpgradeCancelled}
 			refresh()
 			require.Equal(t, metav1.ConditionFalse, findCondition(t, c, api.ConditionUpgrading).Status)
 			require.Equal(t, api.ClusterPhaseRunning, c.Status.Phase)

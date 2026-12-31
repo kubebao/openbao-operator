@@ -530,12 +530,13 @@ type OpenBaoClusterStatus struct {
 	// exists for this cluster (the root token was auto-revoked).
 	// +optional
 	SelfInitialized bool `json:"selfInitialized,omitempty"`
-	// Operations reports progress and confirmed results for accepted operations.
+	// LastUpgrade is the most recent attempt with a confirmed outcome. It
+	// remains visible when a later attempt starts.
 	// +optional
-	Operations *ClusterOperationsStatus `json:"operations,omitempty"`
-	// Upgrade is the rolling recovery checkpoint. For progress and results,
-	// read operations.upgrade.
-	// The checkpoint can remain after an attempt finishes or fails.
+	LastUpgrade *UpgradeResult `json:"lastUpgrade,omitempty"`
+	// Upgrade is the rolling recovery checkpoint. For progress, read the
+	// Upgrading condition. The checkpoint can remain after an attempt
+	// finishes or fails.
 	// +optional
 	// +kubebuilder:validation:Nullable
 	Upgrade *UpgradeProgress `json:"upgrade,omitempty"`

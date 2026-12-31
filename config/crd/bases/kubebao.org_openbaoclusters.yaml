@@ -7603,6 +7603,46 @@ spec:
                   This is set to true after the first pod is initialized using bao operator init
                   or after self-initialization completes.
                 type: boolean
+              lastUpgrade:
+                description: |-
+                  LastUpgrade is the most recent attempt with a confirmed outcome. It
+                  remains visible when a later attempt starts.
+                properties:
+                  executionID:
+                    description: |-
+                      ExecutionID identifies the attempt within one cluster UID. A retry has
+                      a new ID.
+                    type: string
+                  finishedAt:
+                    description: FinishedAt records when the operator confirmed this
+                      outcome.
+                    format: date-time
+                    type: string
+                  fromVersion:
+                    description: FromVersion is the installed version at the start
+                      of the attempt.
+                    type: string
+                  outcome:
+                    description: Outcome applies only to this attempt.
+                    enum:
+                    - Succeeded
+                    - Failed
+                    - Cancelled
+                    type: string
+                  reason:
+                    description: Reason identifies a reported failure.
+                    type: string
+                  targetVersion:
+                    description: TargetVersion is the accepted version, even if spec.version
+                      changes.
+                    type: string
+                required:
+                - executionID
+                - fromVersion
+                - outcome
+                - targetVersion
+                type: object
+                x-kubernetes-map-type: atomic
               observedGeneration:
                 description: |-
                   ObservedGeneration is the most recent metadata.generation that has been
@@ -7670,126 +7710,6 @@ spec:
                     type: string
                 type: object
                 x-kubernetes-map-type: atomic
-              operations:
-                description: Operations reports progress and confirmed results for
-                  accepted operations.
-                properties:
-                  upgrade:
-                    description: Upgrade reports rolling upgrades on this cluster.
-                    properties:
-                      active:
-                        description: Active identifies the attempt still in progress.
-                        properties:
-                          executionID:
-                            description: |-
-                              ExecutionID identifies this attempt from preparation to completion.
-                              Compare the entire value within one cluster UID. The value can differ
-                              from the controller's recovery checkpoint.
-                            type: string
-                          fromVersion:
-                            description: FromVersion is the installed version at the
-                              start of this attempt.
-                            type: string
-                          stage:
-                            description: Stage identifies the work in progress.
-                            enum:
-                            - Preparing
-                            - TakingSnapshot
-                            - UpdatingVoters
-                            type: string
-                          startedAt:
-                            description: |-
-                              StartedAt records the start of the rollout when known. Preparation
-                              can start before this time.
-                            format: date-time
-                            type: string
-                          strategy:
-                            description: Strategy is the method chosen for this attempt.
-                            enum:
-                            - RollingUpdate
-                            - BlueGreen
-                            type: string
-                          targetVersion:
-                            description: TargetVersion is the accepted version, even
-                              if spec.version changes.
-                            type: string
-                          voterReplicas:
-                            description: |-
-                              VoterReplicas is the number of voters committed to this rollout.
-                              Preparation and older attempts can lack a confirmed count.
-                            format: int32
-                            minimum: 1
-                            type: integer
-                        required:
-                        - executionID
-                        - fromVersion
-                        - stage
-                        - strategy
-                        - targetVersion
-                        type: object
-                      last:
-                        description: |-
-                          Last is the most recent attempt with a confirmed outcome. It remains
-                          visible when a later attempt starts.
-                        properties:
-                          executionID:
-                            description: |-
-                              ExecutionID identifies this attempt from preparation to completion.
-                              Compare the entire value within one cluster UID. The value can differ
-                              from the controller's recovery checkpoint.
-                            type: string
-                          finishedAt:
-                            description: FinishedAt records when the controller confirmed
-                              this outcome.
-                            format: date-time
-                            type: string
-                          fromVersion:
-                            description: FromVersion is the installed version at the
-                              start of this attempt.
-                            type: string
-                          outcome:
-                            description: Outcome applies only to this execution.
-                            enum:
-                            - Succeeded
-                            - Failed
-                            - Cancelled
-                            type: string
-                          reason:
-                            description: Reason identifies a reported failure.
-                            type: string
-                          startedAt:
-                            description: |-
-                              StartedAt records the start of the rollout when known. Preparation
-                              can start before this time.
-                            format: date-time
-                            type: string
-                          strategy:
-                            description: Strategy is the method chosen for this attempt.
-                            enum:
-                            - RollingUpdate
-                            - BlueGreen
-                            type: string
-                          targetVersion:
-                            description: TargetVersion is the accepted version, even
-                              if spec.version changes.
-                            type: string
-                          voterReplicas:
-                            description: |-
-                              VoterReplicas is the number of voters committed to this rollout.
-                              Preparation and older attempts can lack a confirmed count.
-                            format: int32
-                            minimum: 1
-                            type: integer
-                        required:
-                        - executionID
-                        - fromVersion
-                        - outcome
-                        - strategy
-                        - targetVersion
-                        type: object
-                    type: object
-                    x-kubernetes-map-type: atomic
-                type: object
               phase:
                 description: Phase is a high-level summary of the cluster state.
                 enum:
@@ -7883,9 +7803,9 @@ spec:
                 type: boolean
               upgrade:
                 description: |-
-                  Upgrade is the rolling recovery checkpoint. For progress and results,
-                  read operations.upgrade.
-                  The checkpoint can remain after an attempt finishes or fails.
+                  Upgrade is the rolling recovery checkpoint. For progress, read the
+                  Upgrading condition. The checkpoint can remain after an attempt
+                  finishes or fails.
                 properties:
                   completedAt:
                     description: |-

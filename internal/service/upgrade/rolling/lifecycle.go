@@ -18,8 +18,8 @@ import (
 	"github.com/kubebao/openbao-operator/internal/service/upgrade/raftops"
 )
 
-// commitProgress publishes the operator-facing result in the same write as
-// the checkpoint. Retry the projection against the writer's fresh read.
+// commitProgress records the outcome in the same write as the checkpoint.
+// Derive it again from each fresh read by the writer.
 func (m *Manager) commitProgress(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, mutate func(*openbaov1alpha1.OpenBaoCluster) error) error {
 	if m.adminOpsMutator == nil {
 		return fmt.Errorf("adminops status mutator is required")
@@ -30,7 +30,7 @@ func (m *Manager) commitProgress(ctx context.Context, cluster *openbaov1alpha1.O
 		if err := mutate(obj); err != nil {
 			return err
 		}
-		upgrade.ReportRolling(&obj.Status, before, prepared)
+		upgrade.RecordOutcome(&obj.Status, before, prepared)
 		return nil
 	}, adminops.PatchUpgradeCheckpoint)
 }

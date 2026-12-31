@@ -70,7 +70,7 @@ the running voters and the upgrade separately.
 kubectl -n <namespace> get openbaocluster <name> -o json | jq '{
   uid: .metadata.uid, requested: .metadata.generation, observed: .status.observedGeneration,
   version: .spec.version, installed: .status.currentVersion, requestedVoters: .spec.replicas, voters: .status.voters,
-  openbao: .status.openbao, readers: .status.readReplicas, upgrade: .status.operations.upgrade,
+  openbao: .status.openbao, readers: .status.readReplicas, lastUpgrade: .status.lastUpgrade,
   conditions: [.status.conditions[]? |
     select(.type | IN("Available", "Degraded", "VoterTemplateCurrent", "VoterStorageReady", "Upgrading"))]
 }'
@@ -102,8 +102,7 @@ If the request has to wait for an upgrade, that interval starts when the upgrade
 Reconciliation can take longer. A partition retained from the previous operator does not trigger faster checks.
 
 For example, an upgrade can commit to five voters before you request a reduction to three.
-The operator reports five in `status.operations.upgrade.active.voterReplicas` and
-`status.voters.publishedReplicas`. The new request sets `spec.replicas` to three. At this point,
+The operator reports five in `status.voters.publishedReplicas`. The new request sets `spec.replicas` to three. At this point,
 `Available=True` means all five voters are Ready.
 If two lose readiness, `Available=False` once the Pod and StatefulSet counts agree.
 While the counts disagree, `Available` is `Unknown` and `voters.readyReplicas` is absent.
@@ -140,28 +139,25 @@ versions. It can also be absent when a label cannot distinguish a prerelease fro
 
 ### Upgrade attempts
 
-Read `status.operations.upgrade` and match the cluster UID and the full `executionID` before attributing an
-outcome to a request. The accepted `targetVersion` can differ from a newer edit to `spec.version`.
+While an attempt runs, `Upgrading` is `True`. Its message names the accepted versions, which can differ from a
+newer edit to `spec.version`.
 
-- `active` identifies the current attempt. Its ID stays the same through preparation, the snapshot and
-  voter replacement. The operator adds `voterReplicas` when it commits to the rollout size.
-  `startedAt` records the start of the rollout when known. It can be absent during preparation.
-- `last` retains one confirmed outcome. A rolling attempt can be `Succeeded`, `Failed`, or `Cancelled`.
-  A retry gets a new ID, so a failed attempt can appear under `last` while the retry is active.
-  A BlueGreen outcome such as `RolledBack` describes an earlier operator's attempt.
-- `status.upgradeRequests.lastHandledRetry` records the retry value the operator observed, even if it
-  ignored the request. Check the execution ID and [retry Events](../../operate/upgrades/#recover-a-held-rolling-failure)
-  to confirm that a new attempt started.
-
-| `active.stage` | What to check |
+| `Upgrading` message | What to check |
 | --- | --- |
-| `Preparing` | Compare the accepted version with the request. The operator can still be checking a replacement request or stopping an earlier snapshot. |
-| `TakingSnapshot` | Check the pre-upgrade snapshot Job. The operator waits for the required snapshot before it replaces a voter. |
-| `UpdatingVoters` | Compare the published voter count, Pod revisions and observed OpenBao version with the accepted target. |
+| Preparing to upgrade | Compare the accepted version with the request. The operator can still be checking a replacement request or stopping an earlier snapshot. |
+| Taking a snapshot | Check the pre-upgrade snapshot Job. The operator waits for the required snapshot before it replaces a voter. |
+| Rolling upgrade in progress | Compare the published voter count, Pod revisions and observed OpenBao version with the accepted target. |
 
-An older checkpoint can lack an execution identity or a confirmed target.
-An absent report does not prove that the cluster is idle. Use the documented checks for the operation
-you want to perform. For backups, inspect `status.backup.latestSnapshot` and compare the snapshot with
+`status.lastUpgrade` keeps the last attempt that ended. Its `outcome` is `Succeeded`, `Failed` or `Cancelled`.
+Match the cluster UID, the `targetVersion` and `finishedAt` before attributing an outcome to a request. A retry gets
+a new `executionID`, so a failed attempt remains visible while the retry runs. A cancelled attempt has no finish time.
+
+`status.upgradeRequests.lastHandledRetry` records the retry value the operator observed, even if it
+ignored the request. Check `Upgrading` and the [retry Events](../../operate/upgrades/#recover-a-held-rolling-failure)
+to confirm that a new attempt started.
+
+An absent `lastUpgrade` means that no attempt with a known identity has ended. It does not prove that the
+cluster is idle. Use the documented checks for the operation you want to perform. For backups, inspect `status.backup.latestSnapshot` and compare the snapshot with
 the restore test recorded under `status.backup.restoreTest`. A successful backup does not prove a restore.
 
 ### Service and integration conditions

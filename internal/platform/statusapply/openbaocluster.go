@@ -68,7 +68,7 @@ func ApplyOpenBaoClusterAdminOpsStatus(
 func copyUpgradeStatus(dst, src *openbaov1alpha1.OpenBaoClusterStatus) {
 	dst.CurrentVersion = src.CurrentVersion
 	dst.AcceptedUpgradeStrategy = src.AcceptedUpgradeStrategy
-	dst.Operations = src.Operations
+	dst.LastUpgrade = src.LastUpgrade
 	dst.Upgrade = src.Upgrade
 	dst.UpgradeRequests = src.UpgradeRequests
 	dst.BlueGreen = src.BlueGreen

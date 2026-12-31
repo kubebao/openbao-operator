@@ -39,7 +39,7 @@ end
 
 -- Even a partial public report rules out the legacy fallback. Older releases
 -- already published reader readiness, serving and Autopilot conditions.
-local legacy = status.voters == nil and status.openbao == nil and status.operations == nil and
+local legacy = status.voters == nil and status.openbao == nil and
   not conditions.VoterTemplateCurrent and not conditions.VoterStorageReady and
   not conditions.ReadReplicaTemplateCurrent and not conditions.ReadReplicasRegistered and
   not conditions.ReadReplicaStorageReady
@@ -96,15 +96,9 @@ if legacy and status.phase ~= "Running" and status.phase ~= "BackingUp" then
   return waiting("Cluster phase is " .. (type(status.phase) == "string" and status.phase or "not reported"))
 end
 
--- Preparation can precede a change to the running Pods. Ignore past outcomes.
-local operations = status.operations
-if operations ~= nil and type(operations) ~= "table" then
-  return waiting("Waiting for the operator to report current operations")
-end
-local upgrade = operations and operations.upgrade
+-- The condition covers preparation, which precedes a change to the running Pods.
 local upgrading = current("Upgrading")
-if (upgrade ~= nil and (type(upgrade) ~= "table" or upgrade.active ~= nil)) or
-    ((not legacy or conditions.Upgrading) and (not upgrading or upgrading.status ~= "False")) then
+if (not legacy or conditions.Upgrading) and (not upgrading or upgrading.status ~= "False") then
   return waiting("Waiting for the upgrade to finish")
 end
 

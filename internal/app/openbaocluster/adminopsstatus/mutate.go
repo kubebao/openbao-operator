@@ -71,7 +71,7 @@ func MutateWithReader(
 	cluster.Status.CurrentVersion = updated.Status.CurrentVersion
 	cluster.Status.AcceptedUpgradeStrategy = updated.Status.AcceptedUpgradeStrategy
 	cluster.Status.ControllerState = updated.Status.ControllerState
-	cluster.Status.Operations = updated.Status.Operations
+	cluster.Status.LastUpgrade = updated.Status.LastUpgrade
 	cluster.Status.Upgrade = updated.Status.Upgrade
 	cluster.Status.UpgradeRequests = updated.Status.UpgradeRequests
 	cluster.Status.Backup = updated.Status.Backup

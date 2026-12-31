@@ -454,6 +454,14 @@ resources:
       - path: status.initialized
         classification: stable-automation
         owner: bootstrap-status
+      - path: status.lastUpgrade
+        classification: stable-automation
+        owner: upgrade-status
+        omission: No attempt with a known identity and target has ended.
+        rationale: Identify each attempt by cluster UID and execution ID. Keep the last confirmed outcome during a retry.
+      - path: status.lastUpgrade.reason
+        classification: informational
+        rationale: Reason codes can expand independently of outcomes.
       - path: status.observedGeneration
         classification: stable-automation
         owner: status-controller
@@ -465,14 +473,6 @@ resources:
       - path: status.operationLock
         classification: informational
         owner: lifecycle-status
-      - path: status.operations
-        classification: stable-automation
-        owner: upgrade-status
-        omission: No confirmed attempt with a known identity and target has been reported.
-        rationale: Identify each attempt by cluster UID and execution ID. Keep the last confirmed outcome during a retry.
-      - path: status.operations.upgrade.last.reason
-        classification: informational
-        rationale: Reason codes can expand independently of outcomes.
       - path: status.phase
         classification: stable-automation
         owner: status-controller

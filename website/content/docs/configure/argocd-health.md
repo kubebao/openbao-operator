@@ -83,7 +83,7 @@ can report Healthy while a replica change or a rollout at the same OpenBao versi
 
        -- Even a partial public report rules out the legacy fallback. Older releases
        -- already published reader readiness, serving and Autopilot conditions.
-       local legacy = status.voters == nil and status.openbao == nil and status.operations == nil and
+       local legacy = status.voters == nil and status.openbao == nil and
          not conditions.VoterTemplateCurrent and not conditions.VoterStorageReady and
          not conditions.ReadReplicaTemplateCurrent and not conditions.ReadReplicasRegistered and
          not conditions.ReadReplicaStorageReady
@@ -140,15 +140,9 @@ can report Healthy while a replica change or a rollout at the same OpenBao versi
          return waiting("Cluster phase is " .. (type(status.phase) == "string" and status.phase or "not reported"))
        end
 
-       -- Preparation can precede a change to the running Pods. Ignore past outcomes.
-       local operations = status.operations
-       if operations ~= nil and type(operations) ~= "table" then
-         return waiting("Waiting for the operator to report current operations")
-       end
-       local upgrade = operations and operations.upgrade
+       -- The condition covers preparation, which precedes a change to the running Pods.
        local upgrading = current("Upgrading")
-       if (upgrade ~= nil and (type(upgrade) ~= "table" or upgrade.active ~= nil)) or
-           ((not legacy or conditions.Upgrading) and (not upgrading or upgrading.status ~= "False")) then
+       if (not legacy or conditions.Upgrading) and (not upgrading or upgrading.status ~= "False") then
          return waiting("Waiting for the upgrade to finish")
        end
 
@@ -288,8 +282,7 @@ automation returns control if a wave cannot proceed.
 - Check that `Available`, `VoterTemplateCurrent` and `VoterStorageReady` are `True` for the current generation.
 - Compare `status.voters.readyReplicas` and `status.voters.updatedReplicas` with `spec.replicas`.
   Both counts must match. If the operator reports `status.voters.publishedReplicas`, it must match too.
-- Check that `Upgrading=False` and that `status.operations.upgrade.active` is absent.
-  Preparation and a pre-upgrade snapshot both count as an active upgrade.
+- Check that `Upgrading=False`. Preparation and a pre-upgrade snapshot both count as an active upgrade.
 - Compare `status.openbao.version` with `spec.version`. The check ignores a leading `v` on either version.
 
 If the voter Pods report different versions or omit the version label, Argo CD waits. OpenBao writes a plus sign

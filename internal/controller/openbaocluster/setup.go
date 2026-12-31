@@ -65,12 +65,12 @@ func lifecyclePredicate() predicate.Predicate {
 
 func healthPredicate() predicate.Predicate {
 	return operatorpredicates.OpenBaoClusterPredicateWithOptions(operatorpredicates.OpenBaoClusterPredicateOptions{
-		ReconcileOnUpgradeStatus: true,
-		ReconcileOnActiveUpgrade: true,
-		ReconcileOnBackupStatus:  true,
-		ReconcileOnServingVoters: true,
-		ReconcileOnBreakGlass:    true,
-		ReconcileOnWorkloadError: true,
-		ReconcileOnAdminOpsError: true,
+		ReconcileOnUpgradeStatus:      true,
+		ReconcileOnUpgradePreparation: true,
+		ReconcileOnBackupStatus:       true,
+		ReconcileOnServingVoters:      true,
+		ReconcileOnBreakGlass:         true,
+		ReconcileOnWorkloadError:      true,
+		ReconcileOnAdminOpsError:      true,
 	})
 }

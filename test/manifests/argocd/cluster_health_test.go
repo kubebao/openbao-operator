@@ -77,7 +77,7 @@ func TestClusterHealthLegacy(t *testing.T) {
 		}},
 	)
 	// Even an incomplete new report must not inherit the flat legacy readiness.
-	for _, name := range []string{"voters", "openbao", "operations"} {
+	for _, name := range []string{"voters", "openbao"} {
 		cases = append(cases, clusterHealthCase{name, "Progressing", func(c clusterInput) {
 			c.status[name] = map[string]any{}
 		}})
@@ -158,18 +158,11 @@ func TestClusterHealthObservedVersion(t *testing.T) {
 			c.status["currentVersion"] = c.spec["version"]
 			c.status["openbao"] = map[string]any{"version": "2.7.2-build.1"}
 		}},
-		{"active preparation before rollout", "Progressing", func(c clusterInput) {
-			c.status["operations"] = map[string]any{"upgrade": map[string]any{"active": map[string]any{"stage": "Preparing"}}}
-		}},
-		{"bound rollout", "Progressing", func(c clusterInput) {
-			active := map[string]any{"stage": "UpdatingVoters", "targetVersion": "2.7.2", "voterReplicas": 3.0}
-			c.status["operations"] = map[string]any{"upgrade": map[string]any{"active": active}}
-		}},
 		{"current upgrade condition", "Progressing", func(c clusterInput) {
 			c.conditions["Upgrading"]["status"] = "True"
 		}},
 		{"historical outcome", "Healthy", func(c clusterInput) {
-			c.status["operations"] = map[string]any{"upgrade": map[string]any{"last": map[string]any{"outcome": "Failed"}}}
+			c.status["lastUpgrade"] = map[string]any{"outcome": "Failed"}
 		}},
 	})
 }
@@ -289,7 +282,6 @@ func TestClusterHealthIncompleteInput(t *testing.T) {
 		{"invalid intervention", "Progressing", func(c clusterInput) {
 			c.status["breakGlass"] = map[string]any{"active": "true"}
 		}},
-		{"invalid operation", "Progressing", func(c clusterInput) { c.status["operations"] = false }},
 		{"invalid version", "Progressing", func(c clusterInput) { c.spec["version"] = map[string]any{} }},
 		{"invalid condition", "Progressing", func(c clusterInput) { c.status["conditions"] = []any{true} }},
 		{"duplicate condition", "Progressing", func(c clusterInput) {

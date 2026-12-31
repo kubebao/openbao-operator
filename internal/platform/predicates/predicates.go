@@ -32,9 +32,9 @@ type OpenBaoClusterPredicateOptions struct {
 	ReconcileOnAcceptedUpgradeStrategy bool
 	// ReconcileOnUpgradeStatus enables reconciliation when status.upgrade changes.
 	ReconcileOnUpgradeStatus bool
-	// ReconcileOnActiveUpgrade wakes Health for preparation and cancellation
-	// before a rolling checkpoint exists. Ignore changes to upgrade history.
-	ReconcileOnActiveUpgrade bool
+	// ReconcileOnUpgradePreparation wakes Health for preparation and
+	// cancellation before a rolling checkpoint exists.
+	ReconcileOnUpgradePreparation bool
 	// ReconcileOnBackupStatus enables reconciliation when status.backup changes.
 	ReconcileOnBackupStatus bool
 	// ReconcileOnServingVoters enables reconciliation when the serving voter identity changes.
@@ -91,8 +91,8 @@ func shouldReconcileOpenBaoClusterUpdate(
 	if opts.ReconcileOnUpgradeStatus && !equality.Semantic.DeepEqual(oldCluster.Status.Upgrade, newCluster.Status.Upgrade) {
 		return true
 	}
-	if opts.ReconcileOnActiveUpgrade &&
-		!equality.Semantic.DeepEqual(oldCluster.Status.ActiveUpgrade(), newCluster.Status.ActiveUpgrade()) {
+	if opts.ReconcileOnUpgradePreparation &&
+		!equality.Semantic.DeepEqual(oldCluster.Status.RollingPreparation(), newCluster.Status.RollingPreparation()) {
 		return true
 	}
 	if opts.ReconcileOnBackupStatus && !equality.Semantic.DeepEqual(oldCluster.Status.Backup, newCluster.Status.Backup) {

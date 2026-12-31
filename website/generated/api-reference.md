@@ -117,28 +117,6 @@ _Appears in:_
 | `sessionToken` _string_ | SessionToken specifies the AWS session token. |  | Optional: \{\} <br /> |
 
 
-#### ActiveUpgrade
-
-
-
-ActiveUpgrade reports the last step observed by the upgrade controller.
-
-
-
-_Appears in:_
-- [UpgradeReport](#upgradereport)
-
-| Field | Description | Default | Validation |
-| --- | --- | --- | --- |
-| `executionID` _string_ | ExecutionID identifies this attempt from preparation to completion.<br />Compare the entire value within one cluster UID. The value can differ<br />from the controller's recovery checkpoint. |  |  |
-| `strategy` _[UpdateStrategyType](#updatestrategytype)_ | Strategy is the method chosen for this attempt. |  | Enum: [RollingUpdate BlueGreen] <br /> |
-| `fromVersion` _string_ | FromVersion is the installed version at the start of this attempt. |  |  |
-| `targetVersion` _string_ | TargetVersion is the accepted version, even if spec.version changes. |  |  |
-| `voterReplicas` _integer_ | VoterReplicas is the number of voters committed to this rollout.<br />Preparation and older attempts can lack a confirmed count. |  | Minimum: 1 <br />Optional: \{\} <br /> |
-| `startedAt` _[Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.35/#time-v1-meta)_ | StartedAt records the start of the rollout when known. Preparation<br />can start before this time. |  | Optional: \{\} <br /> |
-| `stage` _[UpgradeStage](#upgradestage)_ | Stage identifies the work in progress. |  | Enum: [Preparing TakingSnapshot UpdatingVoters] <br /> |
-
-
 #### AdminOpsControllerStatus
 
 
@@ -773,23 +751,6 @@ _Appears in:_
 | `Upgrade` |  |
 | `Backup` |  |
 | `Restore` |  |
-
-
-#### ClusterOperationsStatus
-
-
-
-ClusterOperationsStatus reports accepted operations. A report describes
-progress and outcomes. It does not grant permission to start or retry work.
-
-
-
-_Appears in:_
-- [OpenBaoClusterStatus](#openbaoclusterstatus)
-
-| Field | Description | Default | Validation |
-| --- | --- | --- | --- |
-| `upgrade` _[UpgradeReport](#upgradereport)_ | Upgrade reports rolling upgrades on this cluster. |  | Optional: \{\} <br /> |
 
 
 #### ClusterPhase
@@ -1500,8 +1461,8 @@ _Appears in:_
 | `acceptedUpgradeStrategy` _[UpdateStrategyType](#updatestrategytype)_ | AcceptedUpgradeStrategy is the upgrade strategy the operator has accepted<br />after applying idle-state transition guards. While a requested strategy<br />change is blocked, controllers continue using this strategy so an existing<br />operation can finish safely. |  | Enum: [RollingUpdate BlueGreen] <br />Optional: \{\} <br /> |
 | `initialized` _boolean_ | Initialized indicates whether the OpenBao cluster has been initialized.<br />This is set to true after the first pod is initialized using bao operator init<br />or after self-initialization completes. |  | Optional: \{\} <br /> |
 | `selfInitialized` _boolean_ | SelfInitialized indicates whether the cluster was initialized using<br />OpenBao's self-initialization feature. When true, no root token Secret<br />exists for this cluster (the root token was auto-revoked). |  | Optional: \{\} <br /> |
-| `operations` _[ClusterOperationsStatus](#clusteroperationsstatus)_ | Operations reports progress and confirmed results for accepted operations. |  | Optional: \{\} <br /> |
-| `upgrade` _[UpgradeProgress](#upgradeprogress)_ | Upgrade is the rolling recovery checkpoint. For progress and results,<br />read operations.upgrade.<br />The checkpoint can remain after an attempt finishes or fails. |  | Optional: \{\} <br /> |
+| `lastUpgrade` _[UpgradeResult](#upgraderesult)_ | LastUpgrade is the most recent attempt with a confirmed outcome. It<br />remains visible when a later attempt starts. |  | Optional: \{\} <br /> |
+| `upgrade` _[UpgradeProgress](#upgradeprogress)_ | Upgrade is the rolling recovery checkpoint. For progress, read the<br />Upgrading condition. The checkpoint can remain after an attempt<br />finishes or fails. |  | Optional: \{\} <br /> |
 | `upgradeRequests` _[UpgradeRequestStatus](#upgraderequeststatus)_ | UpgradeRequests tracks which explicit upgrade request values have already<br />been handled so one-shot requests are edge-triggered instead of level-triggered. |  | Optional: \{\} <br /> |
 | `backup` _[BackupStatus](#backupstatus)_ | Backup tracks the state of backups for this cluster. |  | Optional: \{\} <br /> |
 | `restore` _[ClusterRestoreStatus](#clusterrestorestatus)_ | Restore retains post-restore restart status written by earlier releases.<br />It is deprecated: new restores report status on OpenBaoRestore, and the<br />operator reads this field only to preserve legacy Pod templates. |  | Optional: \{\} <br /> |
@@ -2897,11 +2858,8 @@ _Validation:_
 - Enum: [RollingUpdate BlueGreen]
 
 _Appears in:_
-- [ActiveUpgrade](#activeupgrade)
 - [OpenBaoClusterStatus](#openbaoclusterstatus)
 - [UpgradeConfig](#upgradeconfig)
-- [UpgradeExecution](#upgradeexecution)
-- [UpgradeResult](#upgraderesult)
 
 | Field | Description |
 | --- | --- |
@@ -2928,28 +2886,6 @@ _Appears in:_
 | `strategy` _[UpdateStrategyType](#updatestrategytype)_ | Strategy must be RollingUpdate. Existing BlueGreen installations must<br />switch on a compatible operator before upgrading. | RollingUpdate | Enum: [RollingUpdate BlueGreen] <br /> |
 | `requests` _[UpgradeRequestConfig](#upgraderequestconfig)_ | Requests defines explicit one-shot operator requests for the current<br />upgrade workflow. The operator acts only when a request value changes. |  | Optional: \{\} <br /> |
 | `blueGreen` _[BlueGreenConfig](#bluegreenconfig)_ | BlueGreen is retired. Remove this field after the previous operator<br />accepts RollingUpdate. |  | Optional: \{\} <br /> |
-
-
-#### UpgradeExecution
-
-
-
-UpgradeExecution identifies one accepted attempt. A retry has a new ID.
-
-
-
-_Appears in:_
-- [ActiveUpgrade](#activeupgrade)
-- [UpgradeResult](#upgraderesult)
-
-| Field | Description | Default | Validation |
-| --- | --- | --- | --- |
-| `executionID` _string_ | ExecutionID identifies this attempt from preparation to completion.<br />Compare the entire value within one cluster UID. The value can differ<br />from the controller's recovery checkpoint. |  |  |
-| `strategy` _[UpdateStrategyType](#updatestrategytype)_ | Strategy is the method chosen for this attempt. |  | Enum: [RollingUpdate BlueGreen] <br /> |
-| `fromVersion` _string_ | FromVersion is the installed version at the start of this attempt. |  |  |
-| `targetVersion` _string_ | TargetVersion is the accepted version, even if spec.version changes. |  |  |
-| `voterReplicas` _integer_ | VoterReplicas is the number of voters committed to this rollout.<br />Preparation and older attempts can lack a confirmed count. |  | Minimum: 1 <br />Optional: \{\} <br /> |
-| `startedAt` _[Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.35/#time-v1-meta)_ | StartedAt records the start of the rollout when known. Preparation<br />can start before this time. |  | Optional: \{\} <br /> |
 
 
 #### UpgradeOutcome
@@ -2997,24 +2933,6 @@ _Appears in:_
 | `failure` _[ControllerErrorStatus](#controllererrorstatus)_ | Failure is the structured rolling-upgrade failure status.<br />When Failure.Reason is non-empty, the upgrade is considered failed. |  | Optional: \{\} <br /> |
 
 
-#### UpgradeReport
-
-
-
-UpgradeReport retains at most one active and one finished attempt.
-The operator replaces the report together with the recovery checkpoint.
-
-
-
-_Appears in:_
-- [ClusterOperationsStatus](#clusteroperationsstatus)
-
-| Field | Description | Default | Validation |
-| --- | --- | --- | --- |
-| `active` _[ActiveUpgrade](#activeupgrade)_ | Active identifies the attempt still in progress. |  | Optional: \{\} <br /> |
-| `last` _[UpgradeResult](#upgraderesult)_ | Last is the most recent attempt with a confirmed outcome. It remains<br />visible when a later attempt starts. |  | Optional: \{\} <br /> |
-
-
 #### UpgradeRequestConfig
 
 
@@ -3055,43 +2973,22 @@ _Appears in:_
 
 
 
-UpgradeResult records an outcome independently of current cluster health.
+UpgradeResult records how one attempt ended, independently of current
+cluster health. It does not grant permission to start or retry work.
 
 
 
 _Appears in:_
-- [UpgradeReport](#upgradereport)
+- [OpenBaoClusterStatus](#openbaoclusterstatus)
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
-| `executionID` _string_ | ExecutionID identifies this attempt from preparation to completion.<br />Compare the entire value within one cluster UID. The value can differ<br />from the controller's recovery checkpoint. |  |  |
-| `strategy` _[UpdateStrategyType](#updatestrategytype)_ | Strategy is the method chosen for this attempt. |  | Enum: [RollingUpdate BlueGreen] <br /> |
-| `fromVersion` _string_ | FromVersion is the installed version at the start of this attempt. |  |  |
+| `executionID` _string_ | ExecutionID identifies the attempt within one cluster UID. A retry has<br />a new ID. |  |  |
+| `fromVersion` _string_ | FromVersion is the installed version at the start of the attempt. |  |  |
 | `targetVersion` _string_ | TargetVersion is the accepted version, even if spec.version changes. |  |  |
-| `voterReplicas` _integer_ | VoterReplicas is the number of voters committed to this rollout.<br />Preparation and older attempts can lack a confirmed count. |  | Minimum: 1 <br />Optional: \{\} <br /> |
-| `startedAt` _[Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.35/#time-v1-meta)_ | StartedAt records the start of the rollout when known. Preparation<br />can start before this time. |  | Optional: \{\} <br /> |
-| `outcome` _[UpgradeOutcome](#upgradeoutcome)_ | Outcome applies only to this execution. |  | Enum: [Succeeded Failed Cancelled] <br /> |
+| `outcome` _[UpgradeOutcome](#upgradeoutcome)_ | Outcome applies only to this attempt. |  | Enum: [Succeeded Failed Cancelled] <br /> |
 | `reason` _string_ | Reason identifies a reported failure. |  | Optional: \{\} <br /> |
-| `finishedAt` _[Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.35/#time-v1-meta)_ | FinishedAt records when the controller confirmed this outcome. |  | Optional: \{\} <br /> |
-
-
-#### UpgradeStage
-
-_Underlying type:_ _string_
-
-UpgradeStage describes work in progress. A stage is not a readiness check.
-
-_Validation:_
-- Enum: [Preparing TakingSnapshot UpdatingVoters]
-
-_Appears in:_
-- [ActiveUpgrade](#activeupgrade)
-
-| Field | Description |
-| --- | --- |
-| `Preparing` | UpgradeStagePreparing means the operator has accepted the target and is<br />checking the prerequisites for publishing it.<br /> |
-| `TakingSnapshot` | UpgradeStageTakingSnapshot means the operator has reserved a snapshot<br />and is waiting for it to complete. The Job might not exist yet.<br /> |
-| `UpdatingVoters` | UpgradeStageUpdatingVoters covers the rollout and the final checks<br />that confirm the target version.<br /> |
+| `finishedAt` _[Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.35/#time-v1-meta)_ | FinishedAt records when the operator confirmed this outcome. |  | Optional: \{\} <br /> |
 
 
 #### ValidationHookConfig

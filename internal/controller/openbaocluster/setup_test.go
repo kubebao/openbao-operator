@@ -14,22 +14,14 @@ import (
 func TestClusterPredicatesAtSameGeneration(t *testing.T) {
 	t.Parallel()
 
-	preparing := &api.ActiveUpgrade{
-		UpgradeExecution: api.UpgradeExecution{
-			ExecutionID: "attempt", Strategy: api.UpdateStrategyRollingUpdate,
-			FromVersion: "2.6.3", TargetVersion: "2.6.4",
-		},
-		Stage: api.UpgradeStagePreparing,
-	}
-	snapshot := preparing.DeepCopy()
-	snapshot.Stage = api.UpgradeStageTakingSnapshot
-	from, target, retry := preparing.DeepCopy(), preparing.DeepCopy(), preparing.DeepCopy()
-	from.FromVersion, target.TargetVersion, retry.ExecutionID = "2.6.2", "2.6.6", "retry"
-	last := &api.UpgradeResult{UpgradeExecution: preparing.UpgradeExecution, Outcome: api.UpgradeCancelled}
-	report := func(active *api.ActiveUpgrade, last *api.UpgradeResult) api.OpenBaoClusterStatus {
-		return api.OpenBaoClusterStatus{Operations: &api.ClusterOperationsStatus{
-			Upgrade: &api.UpgradeReport{Active: active, Last: last},
-		}}
+	preparing := &api.RollingPreparation{Attempt: "attempt", FromVersion: "2.6.3", TargetVersion: "2.6.4"}
+	snapshot, retry := preparing.DeepCopy(), preparing.DeepCopy()
+	snapshot.SnapshotJob, retry.Attempt = "reserved", "retry"
+	last := &api.UpgradeResult{ExecutionID: "attempt", Outcome: api.UpgradeCancelled}
+	report := func(p *api.RollingPreparation, last *api.UpgradeResult) api.OpenBaoClusterStatus {
+		s := api.OpenBaoClusterStatus{LastUpgrade: last}
+		s.SetRollingPreparation(p)
+		return s
 	}
 	empty := api.OpenBaoClusterStatus{}
 	started, cancelled := report(preparing, nil), report(nil, last)
@@ -46,12 +38,8 @@ func TestClusterPredicatesAtSameGeneration(t *testing.T) {
 		before, after     api.OpenBaoClusterStatus
 		health, lifecycle bool
 	}{
-		{"empty operations", empty, api.OpenBaoClusterStatus{Operations: &api.ClusterOperationsStatus{}}, false, false},
-		{"empty report", empty, report(nil, nil), false, false},
 		{"preparing", empty, started, true, false},
 		{"snapshot", started, report(snapshot, nil), true, false},
-		{"source version", started, report(from, nil), true, false},
-		{"target version", started, report(target, nil), true, false},
 		{"replacement", started, report(retry, nil), true, false},
 		{"cleared", started, empty, true, false},
 		{"cancelled", report(snapshot, nil), cancelled, true, false},

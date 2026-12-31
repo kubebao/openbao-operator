@@ -153,8 +153,8 @@ kubectl -n <namespace> patch openbaocluster <name> --type merge -p '{
 }'
 {{< /command >}}
 
-The operator evaluates the request and reports progress in `status.operations.upgrade`. Check the target
-version and execution ID when the attempt starts. API acceptance alone does not confirm the rollout.
+The operator evaluates the request and reports progress in the `Upgrading` condition, including the accepted
+target version. API acceptance alone does not confirm the rollout.
 
 Use semantic version syntax. The operator blocks downgrades below `status.currentVersion`.
 For digest-pinned images, `spec.version` still declares the upgrade target.
@@ -305,11 +305,10 @@ and for the StatefulSet controller to observe that template. The Bao container i
 image recorded by workload reconciliation, including a verified digest when image verification succeeds.
 If the image differs or the resolved-image annotation is missing, the retry waits for workload reconciliation.
 
-Use `status.operations.upgrade.active.executionID` to follow an accepted attempt from preparation through
-voter replacement. For the last outcome, check `status.operations.upgrade.last`.
-Treat each [execution ID](../../reference/status-and-events/#upgrade-attempts) as opaque.
-Controller restarts preserve it. A new attempt gets a new ID, so a retained leader step-down Job cannot
-satisfy a later attempt. The controller can store a longer internal identifier in `status.upgrade.executionID`.
+Follow the `Upgrading` condition from preparation through voter replacement. After the attempt ends, check its
+[outcome](../../reference/status-and-events/#upgrade-attempts) in `status.lastUpgrade`.
+Controller restarts preserve the execution ID. A new attempt gets a new ID, so a retained leader step-down Job
+cannot satisfy a later attempt.
 If the target voter has a step-down Job, the operator waits for it to finish even if leadership has moved.
 If the voter is already a follower and has no step-down Job, the operator skips this step.
 

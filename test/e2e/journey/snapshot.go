@@ -58,12 +58,6 @@ func (a *SnapshotAttempt) observe(c *api.OpenBaoCluster) error {
 		return fmt.Errorf("unexpected upgrade target at generation %d", c.Generation)
 	}
 	s := &c.Status
-	if active := s.ActiveUpgrade(); active != nil {
-		if a.result != nil || !a.matches(active.UpgradeExecution) {
-			return fmt.Errorf("unexpected active upgrade %q", active.ExecutionID)
-		}
-		a.publicID = active.ExecutionID
-	}
 	if err := a.observeHandoff(s); err != nil {
 		return err
 	}
@@ -85,6 +79,9 @@ func (a *SnapshotAttempt) observeHandoff(s *api.OpenBaoClusterStatus) error {
 	}
 	if raw := s.Upgrade; raw != nil {
 		// The checkpoint can wrap the public attempt ID in a publication ID.
+		if raw.Inputs == nil || raw.Inputs.Replicas != a.Voters {
+			return fmt.Errorf("upgrade checkpoint does not cover %d voters", a.Voters)
+		}
 		if !a.complete || raw.PreUpgradeSnapshotJobName != a.JobName || raw.FromVersion != a.From || raw.TargetVersion != a.Target || raw.ExecutionID == "" {
 			return fmt.Errorf("upgrade checkpoint %q does not transfer the confirmed snapshot %q", raw.PreUpgradeSnapshotJobName, a.JobName)
 		}
@@ -102,10 +99,7 @@ func (a *SnapshotAttempt) observeHandoff(s *api.OpenBaoClusterStatus) error {
 }
 
 func (a *SnapshotAttempt) observeResult(s *api.OpenBaoClusterStatus, withdrawing bool) error {
-	var last *api.UpgradeResult
-	if s.Operations != nil && s.Operations.Upgrade != nil {
-		last = s.Operations.Upgrade.Last
-	}
+	last := s.LastUpgrade
 	if last == nil || a.publicID == "" || last.ExecutionID != a.publicID {
 		if a.Previous != nil && (a.Previous.result == nil || !reflect.DeepEqual(last, a.Previous.result)) {
 			return fmt.Errorf("lost the preceding cancellation before the retry finished")
@@ -115,7 +109,7 @@ func (a *SnapshotAttempt) observeResult(s *api.OpenBaoClusterStatus, withdrawing
 		}
 		return nil
 	}
-	if s.ActiveUpgrade() != nil || !a.matches(last.UpgradeExecution) {
+	if s.RollingPreparation() != nil || last.FromVersion != a.From || last.TargetVersion != a.Target {
 		return fmt.Errorf("inconsistent result for %q", a.publicID)
 	}
 	switch last.Outcome {
@@ -124,7 +118,7 @@ func (a *SnapshotAttempt) observeResult(s *api.OpenBaoClusterStatus, withdrawing
 			return fmt.Errorf("unexpected cancellation of %q", a.publicID)
 		}
 	case api.UpgradeSucceeded:
-		if a.checkpoint == "" || last.VoterReplicas != a.Voters || s.CurrentVersion != a.Target || last.FinishedAt.IsZero() {
+		if a.checkpoint == "" || s.CurrentVersion != a.Target || last.FinishedAt.IsZero() {
 			return fmt.Errorf("success without a finished rollout of %d voters at %s", a.Voters, a.Target)
 		}
 		// The controller can publish success while the completed checkpoint
@@ -143,11 +137,13 @@ func (a *SnapshotAttempt) observeResult(s *api.OpenBaoClusterStatus, withdrawing
 	return nil
 }
 
-func (a *SnapshotAttempt) matches(e api.UpgradeExecution) bool {
-	return e.ExecutionID != "" && (a.publicID == "" || e.ExecutionID == a.publicID) && e.Strategy == api.UpdateStrategyRollingUpdate && e.FromVersion == a.From && e.TargetVersion == a.Target
-}
-
 func (a *SnapshotAttempt) observePreparation(p *api.RollingPreparation) error {
+	if a.result != nil {
+		return fmt.Errorf("unexpected preparation %q after the outcome", p.Attempt)
+	}
+	if a.publicID == "" {
+		a.publicID = p.Attempt
+	}
 	if p.Attempt == "" || p.Attempt != a.publicID || p.PoolUID != string(a.PoolUID) || p.FromVersion != a.From || p.TargetVersion != a.Target || p.TargetHash == "" {
 		return fmt.Errorf("preparation does not match the accepted upgrade and serving voters")
 	}
@@ -261,10 +257,10 @@ func (e *SnapshotEvidence) Verify(first, retry *SnapshotAttempt) error {
 func (a *SnapshotAttempt) CheckSettled(c *api.OpenBaoCluster, generation int64, version string) error {
 	if c == nil || c.UID != a.ClusterUID || c.DeletionTimestamp != nil || c.Generation != generation || c.Spec.Version != version || c.Status.CurrentVersion != version ||
 		c.Status.ObservedGeneration != generation || c.Status.Phase != api.ClusterPhaseRunning || c.Status.OperationLock != nil ||
-		c.Status.Upgrade != nil || c.Status.RollingPreparation() != nil || c.Status.ActiveUpgrade() != nil {
+		c.Status.Upgrade != nil || c.Status.RollingPreparation() != nil {
 		return fmt.Errorf("request %d has not settled at %s", generation, version)
 	}
-	if a.result == nil || c.Status.Operations == nil || c.Status.Operations.Upgrade == nil || !reflect.DeepEqual(a.result, c.Status.Operations.Upgrade.Last) {
+	if a.result == nil || !reflect.DeepEqual(a.result, c.Status.LastUpgrade) {
 		return fmt.Errorf("settled cluster lost outcome %q", a.publicID)
 	}
 	return nil

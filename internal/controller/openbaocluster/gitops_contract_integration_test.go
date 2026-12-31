@@ -214,7 +214,7 @@ var _ = Describe("OpenBaoCluster GitOps contract", func() {
 			Expect(live.Generation).To(Equal(generation))
 			Expect(live.ResourceVersion).NotTo(Equal(rv))
 			Expect(live.Status.ObservedGeneration).To(Equal(generation))
-			Expect(live.Status.Operations).To(Equal(cluster.Status.Operations))
+			Expect(live.Status.LastUpgrade).To(Equal(cluster.Status.LastUpgrade))
 			Expect(live.Status.Upgrade).To(Equal(cluster.Status.Upgrade))
 			Expect(live.Status.Phase).To(Equal(phase))
 			cond := meta.FindStatusCondition(live.Status.Conditions, string(openbaov1alpha1.ConditionUpgrading))
@@ -225,49 +225,45 @@ var _ = Describe("OpenBaoCluster GitOps contract", func() {
 			Expect(cond.Message).To(Equal(message))
 			cluster = live
 		}
-		report := &openbaov1alpha1.UpgradeReport{}
+		preparation := &openbaov1alpha1.RollingPreparation{
+			Attempt: "accepted", FromVersion: "2.4.4", TargetVersion: "2.4.5", PoolUID: "voters", TargetHash: "target",
+		}
+		var last *openbaov1alpha1.UpgradeResult
 		publish := func(raw *openbaov1alpha1.UpgradeProgress) {
 			GinkgoHelper()
 			patch := client.MergeFromWithOptions(cluster.DeepCopy(), client.MergeFromWithOptimisticLock{})
-			want := &openbaov1alpha1.ClusterOperationsStatus{Upgrade: report}
-			cluster.Status.Operations = want.DeepCopy()
+			cluster.Status.SetRollingPreparation(preparation.DeepCopy())
+			cluster.Status.LastUpgrade = last.DeepCopy()
 			cluster.Status.Upgrade = raw.DeepCopy()
 			Expect(k8sClient.Status().Patch(ctx, cluster, patch)).To(Succeed())
-			Expect(cluster.Status.Operations).To(Equal(want))
+			Expect(cluster.Status.RollingPreparation()).To(Equal(preparation))
+			Expect(cluster.Status.LastUpgrade).To(Equal(last))
 			Expect(cluster.Status.Upgrade).To(Equal(raw))
 		}
 
 		const idle = "No upgrade is currently in progress"
 		check(openbaov1alpha1.ClusterPhaseRunning, metav1.ConditionFalse, "Idle", idle)
-		report.Active = &openbaov1alpha1.ActiveUpgrade{
-			UpgradeExecution: openbaov1alpha1.UpgradeExecution{
-				ExecutionID: "accepted", Strategy: openbaov1alpha1.UpdateStrategyRollingUpdate,
-				FromVersion: "2.4.4", TargetVersion: "2.4.5",
-			},
-			Stage: openbaov1alpha1.UpgradeStagePreparing,
-		}
 		publish(nil)
 		check(openbaov1alpha1.ClusterPhaseUpgrading, metav1.ConditionTrue, "InProgress",
 			"Preparing to upgrade from 2.4.4 to 2.4.5.")
-		report.Active.Stage = openbaov1alpha1.UpgradeStageTakingSnapshot
+		preparation.SnapshotJob = "reserved"
 		publish(nil)
 		check(openbaov1alpha1.ClusterPhaseUpgrading, metav1.ConditionTrue, "InProgress",
 			"Taking a snapshot before upgrading from 2.4.4 to 2.4.5.")
-		report.Active.TargetVersion = "2.4.6"
+		preparation.TargetVersion = "2.4.6"
 		publish(nil)
 		check(openbaov1alpha1.ClusterPhaseUpgrading, metav1.ConditionTrue, "InProgress",
 			"Taking a snapshot before upgrading from 2.4.4 to 2.4.6.")
-		report.Last = &openbaov1alpha1.UpgradeResult{
-			UpgradeExecution: report.Active.UpgradeExecution, Outcome: openbaov1alpha1.UpgradeCancelled,
+		last = &openbaov1alpha1.UpgradeResult{
+			ExecutionID: "accepted", FromVersion: "2.4.4", TargetVersion: "2.4.6", Outcome: openbaov1alpha1.UpgradeCancelled,
 		}
-		report.Active = nil
+		retry := preparation.DeepCopy()
+		preparation = nil
 		publish(nil)
 		check(openbaov1alpha1.ClusterPhaseRunning, metav1.ConditionFalse, "Idle", idle)
 
-		// A checkpoint takes precedence even if the public stage still says TakingSnapshot.
-		next := report.Last.UpgradeExecution
-		next.ExecutionID = "retry"
-		report.Active = &openbaov1alpha1.ActiveUpgrade{UpgradeExecution: next, Stage: openbaov1alpha1.UpgradeStageTakingSnapshot}
+		// A checkpoint takes precedence over a snapshot reserved after publication.
+		retry.Attempt, preparation = "retry", retry
 		raw := &openbaov1alpha1.UpgradeProgress{FromVersion: "2.4.4", TargetVersion: "2.4.6", CurrentPartition: 3}
 		publish(raw)
 		check(openbaov1alpha1.ClusterPhaseUpgrading, metav1.ConditionTrue, "InProgress",

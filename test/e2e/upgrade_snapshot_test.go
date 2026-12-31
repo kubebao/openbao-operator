@@ -193,7 +193,6 @@ func (r *snapshotRecovery) editUpgradeTarget(action journey.Action, prior int64,
 		} else {
 			c = r.readClusterGeneration(g, prior)
 			Expect(c.Status.RollingPreparation()).To(BeNil())
-			Expect(c.Status.ActiveUpgrade()).To(BeNil())
 			Expect(c.Spec.Version).To(Equal(r.original.Spec.Version))
 			attempt := r.failed
 			if action == journey.RetryUpgrade {
@@ -226,8 +225,6 @@ func (r *snapshotRecovery) requireReservation(c *api.OpenBaoCluster) {
 	Expect(p.SnapshotUID).To(Equal(string(r.evidence.Retrying.UID)))
 	Expect(p.SnapshotComplete || p.SnapshotStopping).To(BeFalse())
 	Expect(p.PoolUID).To(Equal(string(r.serving.UID)))
-	Expect(c.Status.ActiveUpgrade()).NotTo(BeNil())
-	Expect(c.Status.ActiveUpgrade().ExecutionID).To(Equal(p.Attempt))
 }
 
 func (r *snapshotRecovery) failedJob(g Gomega) *batchv1.Job {

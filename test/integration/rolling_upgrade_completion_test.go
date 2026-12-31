@@ -59,14 +59,11 @@ func TestRollingCompletionHandoffAfterManagerRestart(t *testing.T) {
 	require.NoError(t, operator.Get(ctx, key, cluster))
 	require.Equal(t, expected, cluster.Status.Upgrade)
 	require.Equal(t, cluster.Spec.Version, cluster.Status.CurrentVersion, "completion after restart does not require the health controller")
-	require.NotNil(t, cluster.Status.Operations)
-	require.NotNil(t, cluster.Status.Operations.Upgrade)
-	report := cluster.Status.Operations.Upgrade.DeepCopy()
-	require.Nil(t, report.Active)
-	require.NotNil(t, report.Last)
-	require.Equal(t, openbaov1alpha1.UpgradeSucceeded, report.Last.Outcome)
-	require.Equal(t, expected.ExecutionID, report.Last.ExecutionID)
-	require.Equal(t, expected.CompletedAt, report.Last.FinishedAt)
+	last := cluster.Status.LastUpgrade.DeepCopy()
+	require.NotNil(t, last)
+	require.Equal(t, openbaov1alpha1.UpgradeSucceeded, last.Outcome)
+	require.Equal(t, expected.ExecutionID, last.ExecutionID)
+	require.Equal(t, expected.CompletedAt, last.FinishedAt)
 	// A Health write racing the transition must never restore the old version.
 	require.NoError(t, appopenbaocluster.PatchStatusOwnedFields(ctx, operator, operator, original))
 	require.NoError(t, operator.Get(ctx, key, cluster))
@@ -79,7 +76,7 @@ func TestRollingCompletionHandoffAfterManagerRestart(t *testing.T) {
 	require.Nil(t, cluster.Status.Upgrade)
 	require.Equal(t, cluster.Spec.Version, cluster.Status.CurrentVersion)
 
-	require.Equal(t, report, cluster.Status.Operations.Upgrade, "retiring a checkpoint must preserve its result")
+	require.Equal(t, last, cluster.Status.LastUpgrade, "retiring a checkpoint must preserve its result")
 	// There is no StatefulSet in this test. A new execution would fail to start.
 	_, err = manager.Reconcile(ctx, logger, cluster)
 	require.NoError(t, err)

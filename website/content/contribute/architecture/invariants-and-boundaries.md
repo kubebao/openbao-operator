@@ -111,15 +111,15 @@ names also identify writes from older operator versions. A change to a controlle
 | --- | --- |
 | Health | Phase, leader, replica counts, voter and OpenBao observations, observed generation and conditions |
 | Lifecycle workload | Initialization, self-initialization and workload progress |
-| Lifecycle operations | Installed version, serving voter identity, accepted strategy, rolling preparation and progress, upgrade report and retry receipt, backup, restore, recovery holds and operation errors |
+| Lifecycle operations | Installed version, serving voter identity, accepted strategy, rolling preparation and progress, last upgrade outcome and retry receipt, backup, restore, recovery holds and operation errors |
 | Operation lock | `status.operationLock` and the backup reservation in `status.controllerState.backup`, in one optimistic merge patch |
 
 Health uses the same StatefulSet and Pod inventory for the [public observations](/next/docs/reference/status-and-events/#active-voters)
 and conditions. A change to the recorded serving pool can invalidate an observation without changing the spec
 generation. After a conflict, Health checks the pool identity before it reuses that observation.
 
-Lifecycle records `status.operations.upgrade` in the same write as the rolling checkpoint. The report
-describes the attempt. Reconciliation uses the accepted inputs, operation reservation, checkpoint and
+Lifecycle records `status.lastUpgrade` in the same write that ends an attempt. The result is history only.
+Reconciliation uses the accepted inputs, operation reservation, checkpoint and
 request receipt to decide what to do after a restart.
 
 Lifecycle establishes `status.currentVersion` from the installed workload. It advances the version when an upgrade

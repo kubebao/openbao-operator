@@ -82,9 +82,7 @@ func newSnapshotHistory(retryID string) snapshotHistory {
 		attempt := &SnapshotAttempt{ClusterUID: "cluster", PoolUID: "pool", From: "v1", Target: "v2", Voters: 3, Generation: gen, JobName: job}
 		reserved := &api.OpenBaoCluster{ObjectMeta: metav1.ObjectMeta{UID: "cluster", Generation: gen}}
 		reserved.Spec.Version = "v2"
-		execution := api.UpgradeExecution{ExecutionID: id, Strategy: "RollingUpdate", FromVersion: "v1", TargetVersion: "v2"}
-		active := &api.ActiveUpgrade{UpgradeExecution: execution, Stage: "TakingSnapshot"}
-		reserved.Status.Operations = &api.ClusterOperationsStatus{Upgrade: &api.UpgradeReport{Active: active, Last: last}}
+		reserved.Status.LastUpgrade = last
 		reserved.Status.SetRollingPreparation(&api.RollingPreparation{Attempt: id, FromVersion: "v1", TargetVersion: "v2",
 			PoolUID: "pool", TargetHash: "hash", SnapshotJob: job})
 		bound := reserved.DeepCopy()
@@ -98,8 +96,8 @@ func newSnapshotHistory(retryID string) snapshotHistory {
 	withdrawn.Spec.Version, withdrawn.Status.CurrentVersion = "v1", "v1"
 	withdrawn.Status.Phase = api.ClusterPhaseRunning
 	withdrawn.Status.SetRollingPreparation(nil)
-	cancelled := &api.UpgradeResult{UpgradeExecution: firstBound.Status.Operations.Upgrade.Active.UpgradeExecution, Outcome: "Cancelled"}
-	withdrawn.Status.Operations.Upgrade = &api.UpgradeReport{Last: cancelled}
+	cancelled := &api.UpgradeResult{ExecutionID: "A", FromVersion: "v1", TargetVersion: "v2", Outcome: "Cancelled"}
+	withdrawn.Status.LastUpgrade = cancelled
 
 	retry, reserved, bound := start(4, retryID, "second", cancelled.DeepCopy())
 	retry.Previous = first
@@ -109,14 +107,12 @@ func newSnapshotHistory(retryID string) snapshotHistory {
 	published.Status.SetRollingPreparation(nil)
 	published.Status.Phase = api.ClusterPhaseRunning
 	published.Status.CurrentVersion, published.Status.ObservedGeneration = "v2", 4
-	active := published.Status.Operations.Upgrade.Active
-	active.Stage, active.VoterReplicas = "UpdatingVoters", 3
-	published.Status.Upgrade = &api.UpgradeProgress{ExecutionID: "wrapped-publication", PreUpgradeSnapshotJobName: "second", FromVersion: "v1", TargetVersion: "v2"}
+	published.Status.Upgrade = &api.UpgradeProgress{ExecutionID: "wrapped-publication", PreUpgradeSnapshotJobName: "second", FromVersion: "v1", TargetVersion: "v2",
+		Inputs: &api.RollingUpgradeInputs{Replicas: 3}}
 	final := published.DeepCopy()
 	final.Status.Upgrade = nil
 	finished := metav1.NewTime(time.Unix(42, 0))
-	success := &api.UpgradeResult{UpgradeExecution: active.UpgradeExecution, Outcome: "Succeeded", FinishedAt: &finished}
-	final.Status.Operations.Upgrade = &api.UpgradeReport{Last: success}
+	final.Status.LastUpgrade = &api.UpgradeResult{ExecutionID: retryID, FromVersion: "v1", TargetVersion: "v2", Outcome: "Succeeded", FinishedAt: &finished}
 	return snapshotHistory{
 		first: first, retry: retry,
 		firstEvents: []*api.OpenBaoCluster{firstReserved, firstBound, withdrawn},
@@ -152,12 +148,12 @@ func TestSnapshotReceiptTransfer(t *testing.T) {
 		}},
 		{"lost history", false, func(h *snapshotHistory) {
 			later := h.final.DeepCopy()
-			later.Status.Operations = nil
+			later.Status.LastUpgrade = nil
 			h.retryEvents = append(h.retryEvents, later)
 		}},
 		{"replaced history", false, func(h *snapshotHistory) {
 			later := h.final.DeepCopy()
-			later.Status.Operations.Upgrade.Last.ExecutionID = "unrelated"
+			later.Status.LastUpgrade.ExecutionID = "unrelated"
 			h.retryEvents = append(h.retryEvents, later)
 		}},
 		{"temporary violation", false, func(h *snapshotHistory) {
@@ -165,7 +161,7 @@ func TestSnapshotReceiptTransfer(t *testing.T) {
 			bad.Status.Upgrade.PreUpgradeSnapshotJobName = "first"
 			h.retryEvents = slices.Insert(h.retryEvents, 3, bad)
 		}},
-		{"unrelated success", false, func(h *snapshotHistory) { h.final.Status.Operations.Upgrade.Last.ExecutionID = "foreign-attempt" }},
+		{"unrelated success", false, func(h *snapshotHistory) { h.final.Status.LastUpgrade.ExecutionID = "foreign-attempt" }},
 		{"missing result", false, func(h *snapshotHistory) { h.retryEvents = h.retryEvents[:4] }},
 		{"receipt gap", false, func(h *snapshotHistory) {
 			gap := h.confirmed.DeepCopy()
@@ -177,14 +173,14 @@ func TestSnapshotReceiptTransfer(t *testing.T) {
 			swap.Status.Upgrade.ExecutionID = "foreign-checkpoint"
 			h.retryEvents = slices.Insert(h.retryEvents, 4, swap)
 		}},
-		{"lost earlier cancellation", false, func(h *snapshotHistory) { h.published.Status.Operations.Upgrade.Last = nil }},
-		{"replaced earlier cancellation", false, func(h *snapshotHistory) { h.confirmed.Status.Operations.Upgrade.Last.ExecutionID = "unrelated" }},
+		{"lost earlier cancellation", false, func(h *snapshotHistory) { h.published.Status.LastUpgrade = nil }},
+		{"replaced earlier cancellation", false, func(h *snapshotHistory) { h.confirmed.Status.LastUpgrade.ExecutionID = "unrelated" }},
 		{"staged cleanup", true, func(h *snapshotHistory) {
 			locked := h.final.DeepCopy()
 			locked.Status.OperationLock = &api.OperationLockStatus{Operation: api.ClusterOperationUpgrade}
 			retiring := locked.DeepCopy()
 			retiring.Status.Upgrade = h.published.Status.Upgrade.DeepCopy()
-			retiring.Status.Upgrade.CompletedAt = retiring.Status.Operations.Upgrade.Last.FinishedAt.DeepCopy()
+			retiring.Status.Upgrade.CompletedAt = retiring.Status.LastUpgrade.FinishedAt.DeepCopy()
 			h.retryEvents = slices.Insert(h.retryEvents, 4, retiring, locked)
 		}},
 		{"adopted existing Job", false, func(h *snapshotHistory) { h.retryEvents = h.retryEvents[1:] }},
@@ -212,7 +208,7 @@ func TestSnapshotReceiptContinuity(t *testing.T) {
 	for _, name := range []string{
 		"repeated reservation", "withdrawal still settled", "lost cancellation before new request",
 		"lost Job binding", "lost preparation before confirmation", "lost unbound reservation",
-		"active at success", "old version at success", "missing finish time", "unfinished checkpoint", "unrelated finish time",
+		"wrong voter count", "old version at success", "missing finish time", "unfinished checkpoint", "unrelated finish time",
 	} {
 		t.Run(name, func(t *testing.T) {
 			h := newSnapshotHistory("B")
@@ -224,7 +220,7 @@ func TestSnapshotReceiptContinuity(t *testing.T) {
 			case "repeated reservation":
 				withdrawn = h.reserved.DeepCopy()
 			case "lost cancellation before new request":
-				withdrawn.Status.Operations.Upgrade.Last = nil
+				withdrawn.Status.LastUpgrade = nil
 			case "lost unbound reservation":
 				withdrawn = h.reserved.DeepCopy()
 				h.reserved.Status.RollingPreparation().SnapshotJob = ""
@@ -232,13 +228,13 @@ func TestSnapshotReceiptContinuity(t *testing.T) {
 				secondBinding.Status.RollingPreparation().SnapshotUID = ""
 			case "lost preparation before confirmation":
 				secondBinding.Status.SetRollingPreparation(nil)
-			case "active at success":
-				success.Status.Operations.Upgrade.Active = h.published.Status.ActiveUpgrade().DeepCopy()
+			case "wrong voter count":
+				h.published.Status.Upgrade.Inputs.Replicas = 5
 			case "old version at success":
 				success.Status.CurrentVersion = "v1"
 			case "missing finish time":
-				success.Status.Operations.Upgrade.Last.FinishedAt = nil
-				h.final.Status.Operations.Upgrade.Last.FinishedAt = nil
+				success.Status.LastUpgrade.FinishedAt = nil
+				h.final.Status.LastUpgrade.FinishedAt = nil
 			case "unfinished checkpoint":
 				success.Status.Upgrade = h.published.Status.Upgrade.DeepCopy()
 			case "unrelated finish time":
@@ -311,7 +307,7 @@ func TestSnapshotFinalization(t *testing.T) {
 		"stale withdrawal":      func(e *SnapshotEvidence) { e.Withdrawn.Status.ObservedGeneration = 2 },
 		"wrong current version": func(e *SnapshotEvidence) { e.Final.Status.CurrentVersion = "v1" },
 		"wrong final prior": func(e *SnapshotEvidence) {
-			e.Final.Status.Operations.Upgrade.Last.ExecutionID = "foreign-attempt-result"
+			e.Final.Status.LastUpgrade.ExecutionID = "foreign-attempt-result"
 		},
 		"missing owner":            func(e *SnapshotEvidence) { e.Successful.OwnerReferences = nil },
 		"wrong budget":             func(e *SnapshotEvidence) { e.Failed.Spec.BackoffLimit = ptr.To(int32(0)) },

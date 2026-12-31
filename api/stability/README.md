@@ -70,7 +70,7 @@ These are separate decisions. The served and storage version remains `kubebao.or
 | Requested voter rollout | `VoterTemplateCurrent`, `voters.readyReplicas` and `voters.updatedReplicas` | Require a current, true condition and both counts equal to `spec.replicas`. Missing counts are unknown. |
 | Server observations | `openbao` | A mixed pool can omit the version. Keep `currentVersion` as the installation baseline. |
 | Read-pool membership | `ReadReplicasRegistered` | Keep `RaftMembershipReady` for current consumers. Neither condition establishes voter quorum. |
-| Upgrade progress and outcome | `operations.upgrade` | Match the execution ID within one cluster UID. Never use public results to resume an operation. |
+| Upgrade progress and outcome | `Upgrading` and `lastUpgrade` | Match the execution ID within one cluster UID. Never use the last result to resume an operation. |
 | Controller recovery | `controllerState`, `operationLock`, `upgrade`, `blueGreen`, `upgradeRequests` and legacy restore data | Retain checkpoints needed by installed controllers, admission rules and recovery. Keep new recovery-only data under `controllerState`. |
 
 For new optional fields, test objects written without the fields and verify that an upgrade with
