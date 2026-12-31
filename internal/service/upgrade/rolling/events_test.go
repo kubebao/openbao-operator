@@ -24,7 +24,6 @@ import (
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	operatorerrors "github.com/kubebao/openbao-operator/internal/platform/errors"
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
-	"github.com/kubebao/openbao-operator/internal/service/backup"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade"
 )
 
@@ -231,7 +230,7 @@ func TestHandlePreUpgradeSnapshot_EmitsSnapshotEvents(t *testing.T) {
 		manager := NewManager(
 			k8sClient,
 			scheme,
-			backup.NewUpgradeStrategyRuntime(k8sClient, scheme),
+			snapshotBackups(k8sClient),
 			portopenbao.ClientConfig{},
 			security.NewImageVerifier(logr.Discard(), k8sClient, nil),
 			"",
@@ -311,7 +310,7 @@ func TestHandlePreUpgradeSnapshot_EmitsSnapshotEvents(t *testing.T) {
 		manager := NewManager(
 			k8sClient,
 			scheme,
-			backup.NewUpgradeStrategyRuntime(k8sClient, scheme),
+			snapshotBackups(k8sClient),
 			portopenbao.ClientConfig{},
 			security.NewImageVerifier(logr.Discard(), k8sClient, nil),
 			"",

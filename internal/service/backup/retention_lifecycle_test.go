@@ -131,7 +131,7 @@ func TestRetentionSubmissionRequiresAzureHTTPSForHardenedSources(t *testing.T) {
 			cluster.Spec.Backup.Target.WorkloadIdentity = &api.WorkloadIdentityConfig{PodLabels: map[string]string{"identity": "writer"}}
 			cluster.Spec.Backup.Target.RoleARN = ""
 			key := cluster.Status.Backup.LastBackupName
-			template, err := buildPreparedJob(t.Context(), nil, cluster, JobOptions{JobName: source.Name, JobType: JobTypeScheduled, BackupKey: key})
+			template, err := (&Manager{}).buildPreparedJob(t.Context(), cluster, JobOptions{JobName: source.Name, JobType: JobTypeScheduled, BackupKey: key})
 			require.NoError(t, err)
 			source.Spec.Template = template.Spec.Template
 			executor := &source.Spec.Template.Spec.Containers[0]
@@ -221,7 +221,7 @@ func TestAzureRetentionRechecksSuccessfulWriter(t *testing.T) {
 			storage := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "storage", Namespace: cluster.Namespace},
 				Data: map[string][]byte{"connectionString": []byte(connection), "accountKey": []byte("Zmlyc3Q=")}}
 			key := cluster.Status.Backup.LastBackupName
-			template, err := buildPreparedJob(t.Context(), newTestClient(t, storage), cluster, JobOptions{
+			template, err := newBackupManager(newTestClient(t, storage)).buildPreparedJob(t.Context(), cluster, JobOptions{
 				JobName: source.Name, JobType: JobTypeScheduled, BackupKey: key,
 			})
 			require.NoError(t, err)
@@ -282,7 +282,7 @@ func newAzureRetentionSource(t *testing.T) (*api.OpenBaoCluster, *batchv1.Job, *
 		CredentialsSecretRef: &corev1.LocalObjectReference{Name: "storage"}}
 	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "storage", Namespace: cluster.Namespace},
 		Data: map[string][]byte{"accountKey": []byte("Zmlyc3Q=")}}
-	template, err := buildPreparedJob(t.Context(), newTestClient(t, secret), cluster, JobOptions{
+	template, err := newBackupManager(newTestClient(t, secret)).buildPreparedJob(t.Context(), cluster, JobOptions{
 		JobName: source.Name, JobType: JobTypeScheduled, BackupKey: cluster.Status.Backup.LastBackupName,
 	})
 	require.NoError(t, err)
@@ -640,7 +640,7 @@ func TestRetentionWorkerTemplateContainsStorageOnly(t *testing.T) {
 			} else {
 				cluster.Spec.Backup.TokenSecretRef = &corev1.LocalObjectReference{Name: "bao-token"}
 			}
-			job, err := buildPreparedJob(t.Context(), newTestClient(t, secret), cluster, JobOptions{
+			job, err := newBackupManager(newTestClient(t, secret)).buildPreparedJob(t.Context(), cluster, JobOptions{
 				JobName: source.Name, JobType: JobTypeScheduled, BackupKey: cluster.Status.Backup.LastBackupName,
 				VerifiedExecutorDigest: "registry/executor@sha256:verified",
 			})

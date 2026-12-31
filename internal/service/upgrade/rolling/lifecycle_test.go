@@ -18,7 +18,6 @@ import (
 	operatorerrors "github.com/kubebao/openbao-operator/internal/platform/errors"
 	openbaoapi "github.com/kubebao/openbao-operator/internal/platform/testutil/openbao"
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
-	"github.com/kubebao/openbao-operator/internal/service/backup"
 )
 
 func TestPatchUpgradeStatus_PreservesSiblingAdminOpsFieldsFromLatestObject(t *testing.T) {
@@ -54,7 +53,7 @@ func TestPatchUpgradeStatus_PreservesSiblingAdminOpsFieldsFromLatestObject(t *te
 		WithStatusSubresource(&openbaov1alpha1.OpenBaoCluster{}).
 		WithObjects(stored.DeepCopy()).
 		Build()
-	mgr := newManagerWithClientFactory(c, scheme, backup.NewUpgradeStrategyRuntime(c, scheme), nil, nil).
+	mgr := newManagerWithClientFactory(c, scheme, snapshotBackups(c), nil, nil).
 		WithReader(c).
 		WithAdminOpsStatusMutator(testAdminOpsMutator(c))
 
@@ -118,7 +117,7 @@ func TestWaitForFinalizationConverged_WaitsForStatefulSetConvergence(t *testing.
 	}
 
 	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(sts).Build()
-	mgr := newManagerWithClientFactory(c, scheme, backup.NewUpgradeStrategyRuntime(c, scheme), func(config portopenbao.ClientConfig) (portopenbao.ClusterActions, error) {
+	mgr := newManagerWithClientFactory(c, scheme, snapshotBackups(c), func(config portopenbao.ClientConfig) (portopenbao.ClusterActions, error) {
 		return &openbaoapi.MockClusterActions{}, nil
 	}, nil)
 
@@ -207,7 +206,7 @@ func TestPatchFinalizedUpgradeStatus_RequiresPublishedVersionAndSameExecution(t 
 		WithObjects(withoutUpgradeStatus(cluster)).
 		Build()
 	seedUpgradeStatus(t, c, cluster)
-	mgr := newManagerWithClientFactory(c, scheme, backup.NewUpgradeStrategyRuntime(c, scheme), nil, nil).
+	mgr := newManagerWithClientFactory(c, scheme, snapshotBackups(c), nil, nil).
 		WithReader(c).
 		WithAdminOpsStatusMutator(testAdminOpsMutator(c))
 

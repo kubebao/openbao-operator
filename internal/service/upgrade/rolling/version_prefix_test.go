@@ -19,7 +19,6 @@ import (
 	api "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
-	"github.com/kubebao/openbao-operator/internal/service/backup"
 	workloadsvc "github.com/kubebao/openbao-operator/internal/service/workload"
 )
 
@@ -112,7 +111,7 @@ func TestVersionPrefixSnapshotHandoff(t *testing.T) {
 			c := fake.NewClientBuilder().WithScheme(scheme).
 				WithObjects(objects...).WithStatusSubresource(&api.OpenBaoCluster{}).
 				WithReturnManagedFields().WithInterceptorFuncs(interceptor.Funcs{Create: assignSnapshotUID}).Build()
-			manager := newManagerWithClientFactory(c, scheme, backup.NewUpgradeStrategyRuntime(c, scheme), rollingTestClientFactory(), nil).
+			manager := newManagerWithClientFactory(c, scheme, snapshotBackups(c), rollingTestClientFactory(), nil).
 				WithAdminOpsStatusMutator(testAdminOpsMutator(c)).WithVoterRolloutGuard(renderingRetryGuard{})
 			spec := workloadsvc.StatefulSetSpec{Replicas: tc.voters, Image: desired}
 			plan, err := workloadsvc.NewManager(c, scheme, "").AssessVoters(t.Context(), cluster, sts, spec)
@@ -155,7 +154,7 @@ func resumeAfterPrefixSnapshotExpiry(t *testing.T, c client.WithWatch, cluster *
 	reconcile := func() {
 		t.Helper()
 		require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(cluster), cluster))
-		manager := newManagerWithClientFactory(c, c.Scheme(), backup.NewUpgradeStrategyRuntime(c, c.Scheme()), rollingTestClientFactory(), nil).
+		manager := newManagerWithClientFactory(c, c.Scheme(), snapshotBackups(c), rollingTestClientFactory(), nil).
 			WithAdminOpsStatusMutator(testAdminOpsMutator(c)).WithVoterRolloutGuard(renderingRetryGuard{})
 		if cluster.Status.Upgrade == nil {
 			sts := &appsv1.StatefulSet{}

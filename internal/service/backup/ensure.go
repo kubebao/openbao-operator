@@ -7,8 +7,6 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/runtime"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
@@ -16,8 +14,8 @@ import (
 	"github.com/kubebao/openbao-operator/internal/service/workloadidentity"
 )
 
-// EnsureBackupServiceAccount creates or updates the ServiceAccount for backup/snapshot Jobs.
-func EnsureBackupServiceAccount(ctx context.Context, c client.Client, scheme *runtime.Scheme, cluster *openbaov1alpha1.OpenBaoCluster) error {
+// EnsureServiceAccount creates or updates the ServiceAccount for backup/snapshot Jobs.
+func (m *Manager) EnsureServiceAccount(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster) error {
 	saName := backupServiceAccountName(cluster)
 	sa := &corev1.ServiceAccount{
 		TypeMeta: metav1.TypeMeta{
@@ -32,15 +30,15 @@ func EnsureBackupServiceAccount(ctx context.Context, c client.Client, scheme *ru
 		},
 	}
 
-	if err := resourceapply.ApplyOwned(ctx, c, scheme, cluster, sa); err != nil {
+	if err := resourceapply.ApplyOwned(ctx, m.client, m.scheme, cluster, sa); err != nil {
 		return fmt.Errorf("failed to ensure backup ServiceAccount %s/%s: %w", cluster.Namespace, saName, err)
 	}
 
 	return nil
 }
 
-// EnsureBackupRBAC creates or updates the Role/RoleBinding required by backup Jobs for pod discovery.
-func EnsureBackupRBAC(ctx context.Context, c client.Client, scheme *runtime.Scheme, cluster *openbaov1alpha1.OpenBaoCluster) error {
+// EnsureRBAC creates or updates the Role/RoleBinding required by backup Jobs for pod discovery.
+func (m *Manager) EnsureRBAC(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster) error {
 	saName := backupServiceAccountName(cluster)
 	roleName := saName + "-role"
 	roleBindingName := saName + "-rolebinding"
@@ -65,7 +63,7 @@ func EnsureBackupRBAC(ctx context.Context, c client.Client, scheme *runtime.Sche
 		},
 	}
 
-	if err := resourceapply.ApplyOwned(ctx, c, scheme, cluster, role); err != nil {
+	if err := resourceapply.ApplyOwned(ctx, m.client, m.scheme, cluster, role); err != nil {
 		return fmt.Errorf("failed to ensure Role %s/%s: %w", cluster.Namespace, roleName, err)
 	}
 
@@ -93,7 +91,7 @@ func EnsureBackupRBAC(ctx context.Context, c client.Client, scheme *runtime.Sche
 		},
 	}
 
-	if err := resourceapply.ApplyOwned(ctx, c, scheme, cluster, roleBinding); err != nil {
+	if err := resourceapply.ApplyOwned(ctx, m.client, m.scheme, cluster, roleBinding); err != nil {
 		return fmt.Errorf("failed to ensure RoleBinding %s/%s: %w", cluster.Namespace, roleBindingName, err)
 	}
 

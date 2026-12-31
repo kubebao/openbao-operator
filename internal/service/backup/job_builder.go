@@ -1,6 +1,7 @@
 package backup
 
 import (
+	"context"
 	"fmt"
 	"strings"
 
@@ -14,6 +15,7 @@ import (
 	"github.com/kubebao/openbao-operator/internal/adapter/security"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	operatorerrors "github.com/kubebao/openbao-operator/internal/platform/errors"
+	portbackup "github.com/kubebao/openbao-operator/internal/port/backup"
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
 	"github.com/kubebao/openbao-operator/internal/service/backup/jobenv"
 	"github.com/kubebao/openbao-operator/internal/service/workloadidentity"
@@ -53,6 +55,37 @@ type JobOptions struct {
 	// TargetStatefulSetName is the name of the StatefulSet to target for pod discovery.
 	// If empty, defaults to cluster.Name.
 	TargetStatefulSetName string
+}
+
+// BuildPreUpgradeJob constructs a pre-upgrade snapshot backup job.
+func (m *Manager) BuildPreUpgradeJob(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, opts portbackup.JobBuildOptions) (*batchv1.Job, error) {
+	return m.buildPreparedJob(ctx, cluster, JobOptions{
+		JobName:                opts.JobName,
+		JobType:                JobTypePreUpgrade,
+		FilenamePrefix:         opts.FilenamePrefix,
+		VerifiedExecutorDigest: opts.VerifiedExecutorDigest,
+		TargetStatefulSetName:  opts.TargetStatefulSetName,
+	})
+}
+
+// Use the last Secret read to build the Job. Image verification and a backup
+// reservation can outlive an earlier readiness check.
+func (m *Manager) buildPreparedJob(ctx context.Context,
+	cluster *openbaov1alpha1.OpenBaoCluster, opts JobOptions,
+) (*batchv1.Job, error) {
+	opts.ClientConfig, opts.Platform = m.clientConfig, m.Platform
+	if backup := cluster.Spec.Backup; backup != nil && cluster.Spec.Profile == openbaov1alpha1.ProfileHardened &&
+		backup.Target.Provider == constants.StorageProviderAzure {
+		ready, err := workloadidentity.EvaluateAzureStorage(ctx, m.reader, cluster.Namespace, backup.Target, false)
+		if err != nil {
+			return nil, fmt.Errorf("check Azure backup credentials: %w", err)
+		}
+		if ready.Status != metav1.ConditionTrue {
+			return nil, newBackupWarningError(ready.Reason, ready.Message)
+		}
+		opts.AzureIdentity = ready.AzureIdentity
+	}
+	return BuildJob(cluster, opts)
 }
 
 // BuildJob creates a Kubernetes Job for executing a backup.

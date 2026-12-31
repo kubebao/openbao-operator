@@ -28,7 +28,6 @@ import (
 	operatorerrors "github.com/kubebao/openbao-operator/internal/platform/errors"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
-	"github.com/kubebao/openbao-operator/internal/service/backup"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade"
 	workloadsvc "github.com/kubebao/openbao-operator/internal/service/workload"
 )
@@ -592,7 +591,7 @@ func testReaderTimeoutRetrySnapshot(t *testing.T, live client.WithWatch, partiti
 	_, _, _, observer := rollingRaftFixture(t, 3)
 	workload := workloadsvc.NewManager(live, live.Scheme(), "").WithRaftMembershipReader(observer)
 	newManager := func() *Manager {
-		return newManagerWithClientFactory(live, live.Scheme(), backup.NewUpgradeStrategyRuntime(live, live.Scheme()), rollingTestClientFactory(), nil).
+		return newManagerWithClientFactory(live, live.Scheme(), snapshotBackups(live), rollingTestClientFactory(), nil).
 			WithVoterRolloutGuard(workload).WithAdminOpsStatusMutator(testAdminOpsMutator(live))
 	}
 	cluster, sts := publishRollingUpgrade(t, live, workload, "reader-timeout-"+strconv.Itoa(int(partition)), 3)
@@ -684,7 +683,7 @@ func testLateSnapshotRestart(t *testing.T, live client.WithWatch, restart lateRe
 	_, _, _, observer := rollingRaftFixture(t, 3)
 	workload := workloadsvc.NewManager(live, live.Scheme(), "").WithRaftMembershipReader(observer)
 	newManager := func() *Manager {
-		return newManagerWithClientFactory(live, live.Scheme(), backup.NewUpgradeStrategyRuntime(live, live.Scheme()), rollingTestClientFactory(), nil).
+		return newManagerWithClientFactory(live, live.Scheme(), snapshotBackups(live), rollingTestClientFactory(), nil).
 			WithVoterRolloutGuard(workload).WithAdminOpsStatusMutator(testAdminOpsMutator(live))
 	}
 	cluster, sts := publishRollingUpgrade(t, live, workload, ns, 3)
@@ -863,7 +862,7 @@ func testRollingSnapshotGeneration(t *testing.T, live client.WithWatch) {
 	key := client.ObjectKeyFromObject(cluster)
 	reconcile := func() {
 		t.Helper()
-		runtime := backup.NewUpgradeStrategyRuntime(live, live.Scheme())
+		runtime := snapshotBackups(live)
 		manager := newManagerWithClientFactory(live, live.Scheme(), runtime, rollingTestClientFactory(), nil).
 			WithVoterRolloutGuard(workload).WithAdminOpsStatusMutator(testAdminOpsMutator(live))
 		result, err := manager.WithCandidate(assessedPublication(t, live, workload, cluster, sts)).Reconcile(ctx, logr.Discard(), cluster)
@@ -977,7 +976,7 @@ func testPrefixUpgradeAfterSnapshot(t *testing.T, live client.WithWatch) {
 	attempt := func(c client.WithWatch) error {
 		t.Helper()
 		require.NoError(t, live.Get(ctx, key, cluster))
-		manager := newManagerWithClientFactory(c, live.Scheme(), backup.NewUpgradeStrategyRuntime(live, live.Scheme()), rollingTestClientFactory(), nil).
+		manager := newManagerWithClientFactory(c, live.Scheme(), snapshotBackups(live), rollingTestClientFactory(), nil).
 			WithVoterRolloutGuard(workload).WithAdminOpsStatusMutator(testAdminOpsMutator(live))
 		_, err := manager.WithCandidate(assessedPublication(t, live, workload, cluster, sts)).Reconcile(ctx, logger, cluster)
 		require.NoError(t, live.Get(ctx, key, sts))
@@ -1335,7 +1334,7 @@ func confirmPinnedSnapshot(
 	t.Helper()
 	ctx, logger := t.Context(), logr.Discard()
 	key := client.ObjectKeyFromObject(sts)
-	manager := newManagerWithClientFactory(live, live.Scheme(), backup.NewUpgradeStrategyRuntime(live, live.Scheme()), rollingTestClientFactory(), nil).
+	manager := newManagerWithClientFactory(live, live.Scheme(), snapshotBackups(live), rollingTestClientFactory(), nil).
 		WithVoterRolloutGuard(workload).WithAdminOpsStatusMutator(testAdminOpsMutator(live))
 	_, err := manager.WithCandidate(assessedPublication(t, live, workload, cluster, sts)).Reconcile(ctx, logger, cluster)
 	require.NoError(t, err)

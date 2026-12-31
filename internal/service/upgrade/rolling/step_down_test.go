@@ -24,7 +24,6 @@ import (
 	operatorerrors "github.com/kubebao/openbao-operator/internal/platform/errors"
 	openbaoapi "github.com/kubebao/openbao-operator/internal/platform/testutil/openbao"
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
-	"github.com/kubebao/openbao-operator/internal/service/backup"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade/core"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade/raftops"
@@ -56,7 +55,7 @@ func stepDownCluster() *api.OpenBaoCluster {
 func stepDownManager(factory raftops.OpenBaoClientFactory, objects ...client.Object) *Manager {
 	scheme := newScheme()
 	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(objects...).Build()
-	return newManagerWithClientFactory(c, scheme, backup.NewUpgradeStrategyRuntime(c, scheme), factory, nil)
+	return newManagerWithClientFactory(c, scheme, snapshotBackups(c), factory, nil)
 }
 
 func pendingStepDown(t *testing.T, started *metav1.Time, created metav1.Time) (*api.UpgradeProgress, bool, error) {

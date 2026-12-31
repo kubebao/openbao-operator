@@ -18,9 +18,10 @@ import (
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	openbaoapi "github.com/kubebao/openbao-operator/internal/platform/testutil/openbao"
-	"github.com/kubebao/openbao-operator/internal/port/backup"
+	portbackup "github.com/kubebao/openbao-operator/internal/port/backup"
 	"github.com/kubebao/openbao-operator/internal/port/imageverify"
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
+	"github.com/kubebao/openbao-operator/internal/service/backup"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade/raftops"
 )
 
@@ -39,10 +40,14 @@ func newSchemeWithRBAC() *runtime.Scheme {
 	return scheme
 }
 
+func snapshotBackups(c client.Client) *backup.Manager {
+	return backup.NewManager(c, c.Scheme(), portopenbao.ClientConfig{}, nil, "")
+}
+
 func newManagerWithClientFactory(
 	c client.Client,
 	scheme *runtime.Scheme,
-	backupRuntime backup.PreUpgradeSnapshotRuntime,
+	backupRuntime portbackup.PreUpgradeSnapshotRuntime,
 	factory raftops.OpenBaoClientFactory,
 	operatorImageVerifier imageverify.Verifier,
 ) *Manager {

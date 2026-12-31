@@ -69,6 +69,7 @@ func TestAccessRouting(t *testing.T) {
 		{"internal/adapter/storageenv/env.go", storage},
 		{"cmd/bao-backup/storage_config.go", storage},
 		{"internal/service/upgrade/snapshot/runtime.go", storage},
+		{"internal/service/upgrade/snapshot/prepare.go", storage},
 		{"api/v1alpha1/backup_target.go", storage},
 		{"api/v1alpha1/restore_test_types.go", "backup"},
 	} {

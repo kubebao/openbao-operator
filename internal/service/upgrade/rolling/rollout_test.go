@@ -23,7 +23,6 @@ import (
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	openbaoapi "github.com/kubebao/openbao-operator/internal/platform/testutil/openbao"
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
-	"github.com/kubebao/openbao-operator/internal/service/backup"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade"
 )
 
@@ -168,7 +167,7 @@ func TestRollingWaitStages_TimeoutsMarkUpgradeFailed(t *testing.T) {
 			}
 
 			c := fake.NewClientBuilder().WithScheme(scheme).Build()
-			mgr := newManagerWithClientFactory(c, scheme, backup.NewUpgradeStrategyRuntime(c, scheme), func(config portopenbao.ClientConfig) (portopenbao.ClusterActions, error) {
+			mgr := newManagerWithClientFactory(c, scheme, snapshotBackups(c), func(config portopenbao.ClientConfig) (portopenbao.ClusterActions, error) {
 				return &openbaoapi.MockClusterActions{}, nil
 			}, nil)
 

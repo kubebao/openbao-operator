@@ -3,6 +3,7 @@ package backup
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -107,13 +108,44 @@ func TestAzureBackupWaitsForWriterAndRechecksBeforeSubmission(t *testing.T) {
 			require.Equal(t, backupDecisionCreate, decideBackup(observation).kind)
 			secret.Data = nil
 			require.NoError(t, c.Update(t.Context(), secret))
-			_, err = buildPreparedJob(t.Context(), c, cluster, JobOptions{JobName: "scheduled"})
+			_, err = m.buildPreparedJob(t.Context(), cluster, JobOptions{JobName: "scheduled"})
 			require.ErrorContains(t, err, "accountKey")
-			runtime := NewUpgradeStrategyRuntime(c, testScheme)
-			_, err = runtime.BuildPreUpgradeJob(t.Context(), cluster, portbackup.JobBuildOptions{JobName: "upgrade"})
+			_, err = m.BuildPreUpgradeJob(t.Context(), cluster, portbackup.JobBuildOptions{JobName: "upgrade"})
 			require.ErrorContains(t, err, "accountKey")
 		})
 	}
+}
+
+func TestAzurePreUpgradeUsesLiveWriter(t *testing.T) {
+	cluster := newTestClusterWithBackup("source", "default")
+	cluster.Spec.Profile = api.ProfileHardened
+	cluster.Spec.Backup.JWTAuthRole = testBackupJWTAuthRole
+	cluster.Spec.Backup.Target = api.BackupTarget{Provider: constants.StorageProviderAzure, Bucket: "snapshots",
+		Azure:                &api.AzureTargetConfig{StorageAccount: "writer"},
+		CredentialsSecretRef: &corev1.LocalObjectReference{Name: "writer"}}
+	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "writer", Namespace: cluster.Namespace}}
+	secret.Data = map[string][]byte{"accountKey": []byte("d3JpdGVy")}
+	cached := newTestClient(t, secret.DeepCopy())
+	secret.Data = map[string][]byte{"connectionString": []byte("AccountName=writer;AccountKey=bmV3")}
+	live := newTestClient(t, secret)
+	snapshots := newBackupManager(cached).WithReader(live)
+	opts := portbackup.JobBuildOptions{JobName: "snapshot"}
+	job, err := snapshots.BuildPreUpgradeJob(t.Context(), cluster, opts)
+	require.NoError(t, err)
+	env := job.Spec.Template.Spec.Containers[0].Env
+	require.Contains(t, env, corev1.EnvVar{Name: constants.EnvBackupAzureRequireHTTPS, Value: "true"})
+	var method string
+	for _, v := range env {
+		if v.Name == constants.EnvBackupAzureIdentity {
+			method, _, _ = strings.Cut(v.Value, ":")
+		}
+	}
+	require.Equal(t, "connectionString-key", method)
+
+	require.NoError(t, live.Delete(t.Context(), secret))
+	job, err = snapshots.BuildPreUpgradeJob(t.Context(), cluster, opts)
+	require.Error(t, err)
+	require.Nil(t, job, "the usable cached Secret cannot authorize a Job")
 }
 
 func TestAzureHTTPSPreUpgradeJobs(t *testing.T) {
@@ -134,8 +166,8 @@ func TestAzureHTTPSPreUpgradeJobs(t *testing.T) {
 				Azure:            &api.AzureTargetConfig{StorageAccount: "writer"},
 				WorkloadIdentity: &api.WorkloadIdentityConfig{PodLabels: map[string]string{"identity": "writer"}}}
 			cluster.Spec.Backup.JWTAuthRole = testBackupJWTAuthRole
-			runtime := NewUpgradeStrategyRuntime(nil, nil)
-			job, err := runtime.BuildPreUpgradeJob(t.Context(), cluster, portbackup.JobBuildOptions{
+			manager := &Manager{}
+			job, err := manager.BuildPreUpgradeJob(t.Context(), cluster, portbackup.JobBuildOptions{
 				JobName: "snapshot", FilenamePrefix: constants.BackupTypePreUpgrade,
 				TargetStatefulSetName: "source-blue", VerifiedExecutorDigest: tc.digest,
 			})

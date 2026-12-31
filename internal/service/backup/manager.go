@@ -57,11 +57,3 @@ func (m *Manager) WithAdminOpsStatusMutator(mutator adminops.StatusMutator) *Man
 	}
 	return m
 }
-
-// BackupResult contains the result of a successful backup.
-type BackupResult struct {
-	// Key is the object storage key where the backup was stored.
-	Key string
-	// Size is the size of the backup in bytes.
-	Size int64
-}

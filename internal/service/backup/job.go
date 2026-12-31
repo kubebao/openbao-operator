@@ -197,10 +197,10 @@ func (m *Manager) submitBackupJob(
 		return err
 	}
 	target := portworkload.StableVoterStatefulSetName(cluster)
-	job, err := buildPreparedJob(ctx, m.reader, cluster, JobOptions{
+	job, err := m.buildPreparedJob(ctx, cluster, JobOptions{
 		JobName: key.Name, JobType: JobTypeScheduled, BackupKey: backupKey,
-		VerifiedExecutorDigest: digest, ClientConfig: m.clientConfig, Platform: m.Platform,
-		TargetStatefulSetName: target,
+		VerifiedExecutorDigest: digest,
+		TargetStatefulSetName:  target,
 	})
 	if err != nil {
 		return fmt.Errorf("failed to build backup Job %s: %w", key, err)

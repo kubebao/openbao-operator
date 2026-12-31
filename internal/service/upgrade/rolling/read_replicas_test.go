@@ -12,7 +12,6 @@ import (
 	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
 	openbaoapi "github.com/kubebao/openbao-operator/internal/platform/testutil/openbao"
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
-	"github.com/kubebao/openbao-operator/internal/service/backup"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade/raftops"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -36,7 +35,7 @@ func TestEnsureReadReplicaPoolReadyForRollingUpgrade_SkipsWhenReadReplicasAreNot
 	}
 
 	c := fake.NewClientBuilder().WithScheme(scheme).Build()
-	mgr := newManagerWithClientFactory(c, scheme, backup.NewUpgradeStrategyRuntime(c, scheme), rollingTestClientFactory(), nil)
+	mgr := newManagerWithClientFactory(c, scheme, snapshotBackups(c), rollingTestClientFactory(), nil)
 
 	result, err := mgr.ensureReadReplicaPoolReadyForRollingUpgrade(context.Background(), testr.New(t), cluster)
 	if err != nil {
@@ -55,7 +54,7 @@ func TestEnsureReadReplicaPoolReadyForRollingUpgrade_WaitsForStatefulSetConverge
 	readSTS.Status.CurrentRevision = readReplicaOldRevision
 
 	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(publishedVoters(cluster), readSTS).Build()
-	mgr := newManagerWithClientFactory(c, scheme, backup.NewUpgradeStrategyRuntime(c, scheme), rollingTestClientFactory(), nil)
+	mgr := newManagerWithClientFactory(c, scheme, snapshotBackups(c), rollingTestClientFactory(), nil)
 
 	result, err := mgr.ensureReadReplicaPoolReadyForRollingUpgrade(context.Background(), testr.New(t), cluster)
 	if err != nil {
@@ -75,7 +74,7 @@ func TestEnsureReadReplicaPoolReadyForRollingUpgrade_WaitsForPodHealth(t *testin
 	caSecret := testClusterCASecret(cluster)
 
 	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(publishedVoters(cluster), readSTS, pod0, pod1, caSecret).Build()
-	mgr := newManagerWithClientFactory(c, scheme, backup.NewUpgradeStrategyRuntime(c, scheme), unhealthyReadReplicaClientFactory(), nil)
+	mgr := newManagerWithClientFactory(c, scheme, snapshotBackups(c), unhealthyReadReplicaClientFactory(), nil)
 
 	result, err := mgr.ensureReadReplicaPoolReadyForRollingUpgrade(context.Background(), testr.New(t), cluster)
 	if err != nil {
@@ -95,7 +94,7 @@ func TestEnsureReadReplicaPoolReadyForRollingUpgrade_SucceedsWhenReadPoolConverg
 	caSecret := testClusterCASecret(cluster)
 
 	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(publishedVoters(cluster), readSTS, pod0, pod1, caSecret).Build()
-	mgr := newManagerWithClientFactory(c, scheme, backup.NewUpgradeStrategyRuntime(c, scheme), rollingTestClientFactory(), nil)
+	mgr := newManagerWithClientFactory(c, scheme, snapshotBackups(c), rollingTestClientFactory(), nil)
 
 	result, err := mgr.ensureReadReplicaPoolReadyForRollingUpgrade(context.Background(), testr.New(t), cluster)
 	if err != nil {
@@ -229,7 +228,7 @@ func TestReadReplicaConvergenceBeforeVoterRelease(t *testing.T) {
 			pod := readyReadReplicaTestPod(cluster, 0)
 			tc.change(sts, pod)
 			c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(publishedVoters(cluster), sts, pod, testClusterCASecret(cluster)).Build()
-			mgr := newManagerWithClientFactory(c, scheme, backup.NewUpgradeStrategyRuntime(c, scheme), rollingTestClientFactory(), nil)
+			mgr := newManagerWithClientFactory(c, scheme, snapshotBackups(c), rollingTestClientFactory(), nil)
 			result, err := mgr.ensureReadReplicaPoolReadyForRollingUpgrade(t.Context(), testr.New(t), cluster)
 			if err != nil || result.RequeueAfter != constants.RequeueShort {
 				t.Fatalf("expected to hold voters, got result %+v error %v", result, err)

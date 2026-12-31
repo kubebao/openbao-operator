@@ -20,7 +20,7 @@ func TestEnsureBackupServiceAccount_WithWorkloadIdentityAnnotations(t *testing.T
 	}
 
 	client := newTestClient(t, cluster)
-	err := EnsureBackupServiceAccount(context.Background(), client, testScheme, cluster)
+	err := newBackupManager(client).EnsureServiceAccount(t.Context(), cluster)
 	require.NoError(t, err)
 
 	var sa corev1.ServiceAccount

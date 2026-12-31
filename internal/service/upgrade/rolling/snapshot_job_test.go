@@ -126,7 +126,7 @@ func newPreUpgradeSnapshotManager(cluster *openbaov1alpha1.OpenBaoCluster, objec
 		WithReturnManagedFields().
 		Build()
 
-	return newManagerWithClientFactory(k8sClient, scheme, backup.NewUpgradeStrategyRuntime(k8sClient, scheme), nil, security.NewImageVerifier(testLogger(), k8sClient, nil))
+	return newManagerWithClientFactory(k8sClient, scheme, snapshotBackups(k8sClient), nil, security.NewImageVerifier(testLogger(), k8sClient, nil))
 }
 
 // Prepare the fake API with an accepted upgrade before exercising the Job worker.
@@ -168,7 +168,7 @@ func TestHandlePreUpgradeSnapshot_NotEnabled(t *testing.T) {
 		WithObjects(cluster).
 		WithReturnManagedFields().
 		Build()
-	manager := NewManager(k8sClient, scheme, backup.NewUpgradeStrategyRuntime(k8sClient, scheme), portopenbao.ClientConfig{}, security.NewImageVerifier(testLogger(), k8sClient, nil), "")
+	manager := NewManager(k8sClient, scheme, snapshotBackups(k8sClient), portopenbao.ClientConfig{}, security.NewImageVerifier(testLogger(), k8sClient, nil), "")
 
 	_, complete, err := manager.prepareRollingSnapshot(context.Background(), testLogger(), cluster)
 	assert.NoError(t, err, "should return nil when preUpgradeSnapshot is disabled")
@@ -206,67 +206,77 @@ func TestHandlePreUpgradeSnapshot_RequiresBackupRuntime(t *testing.T) {
 }
 
 func TestHandlePreUpgradeSnapshot_CreatesJob(t *testing.T) {
-	cluster := &openbaov1alpha1.OpenBaoCluster{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "test-cluster",
-			Namespace: "test-ns",
-			UID:       types.UID("test-cluster-uid"),
-		},
-		Spec: openbaov1alpha1.OpenBaoClusterSpec{
-			Profile:  openbaov1alpha1.ProfileDevelopment,
-			Version:  "2.4.4",
-			Replicas: 3,
-			Upgrade: &openbaov1alpha1.UpgradeConfig{
-				PreUpgradeSnapshot: true,
-			},
-			Backup: &openbaov1alpha1.BackupSchedule{
-				Image:       "test-image:latest",
-				JWTAuthRole: "backup",
-				Target: openbaov1alpha1.BackupTarget{
-					Endpoint: "http://test-endpoint",
-					Bucket:   "test-bucket",
-				},
-			},
-		},
-		Status: openbaov1alpha1.OpenBaoClusterStatus{
-			CurrentVersion: "2.4.3",
-			Initialized:    true,
-		},
+	for _, tc := range []struct {
+		platform, auth string
+	}{
+		{"kubernetes", "jwt"},
+		{"openshift", "jwt"},
+		{"kubernetes", "token"},
+	} {
+		t.Run(tc.platform+"/"+tc.auth, func(t *testing.T) {
+			cluster := newPreUpgradeSnapshotCluster()
+			cluster.Spec.Profile = openbaov1alpha1.ProfileDevelopment
+			scheme := newSnapshotJobScheme()
+			objects := []client.Object{cluster, testClusterCASecret(cluster)}
+			if tc.auth == "token" {
+				cluster.Spec.Backup.JWTAuthRole = ""
+				cluster.Spec.Backup.TokenSecretRef = &corev1.LocalObjectReference{Name: "backup-token"}
+				objects = append(objects, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "backup-token", Namespace: cluster.Namespace}})
+			}
+			c := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(cluster).WithObjects(objects...).
+				WithInterceptorFuncs(interceptor.Funcs{Create: assignSnapshotUID}).WithReturnManagedFields().Build()
+			config := portopenbao.ClientConfig{JWTAuthStrategy: "standard", RateLimitQPS: 3.25, RateLimitBurst: 7,
+				CircuitBreakerFailureThreshold: 11, CircuitBreakerOpenDuration: 17 * time.Second}
+			verifier := security.NewImageVerifier(testLogger(), c, nil)
+			snapshots := backup.NewManager(c, scheme, config, verifier, tc.platform)
+			manager := NewManager(c, scheme, snapshots, config, verifier, tc.platform)
+			reserveTestSnapshot(t, manager, cluster)
+			_, complete, err := manager.prepareRollingSnapshot(t.Context(), testLogger(), cluster)
+			require.NoError(t, err)
+			require.False(t, complete)
+
+			jobs := &batchv1.JobList{}
+			require.NoError(t, c.List(t.Context(), jobs, client.InNamespace(cluster.Namespace)))
+			require.Len(t, jobs.Items, 1)
+			job := &jobs.Items[0]
+			assert.Contains(t, job.Name, "pre-upgrade-backup")
+			assert.True(t, metav1.IsControlledBy(job, cluster))
+			assert.Nil(t, job.Spec.TTLSecondsAfterFinished)
+			pod := job.Spec.Template.Spec
+			sc := pod.SecurityContext
+			require.NotNil(t, sc)
+			assert.Equal(t, ptr.To(true), sc.RunAsNonRoot)
+			require.NotNil(t, sc.SeccompProfile)
+			assert.Equal(t, corev1.SeccompProfileTypeRuntimeDefault, sc.SeccompProfile.Type)
+			var wantID *int64
+			if tc.platform == "kubernetes" {
+				wantID = ptr.To(int64(1000))
+			}
+			assert.Equal(t, wantID, sc.RunAsUser)
+			assert.Equal(t, wantID, sc.RunAsGroup)
+			assert.Equal(t, wantID, sc.FSGroup)
+
+			require.Len(t, pod.Containers, 1)
+			env := map[string]string{}
+			for _, v := range pod.Containers[0].Env {
+				require.NotContains(t, env, v.Name)
+				env[v.Name] = v.Value
+			}
+			assert.Equal(t, tc.auth, env["BACKUP_AUTH_METHOD"])
+			if tc.auth == "jwt" {
+				assert.Equal(t, "backup", env["BACKUP_JWT_AUTH_ROLE"])
+				assert.Equal(t, "standard", env["OPENBAO_JWT_AUTH_STRATEGY"])
+			} else {
+				assert.Equal(t, "backup-token", env["BACKUP_TOKEN_SECRET_NAME"])
+				assert.NotContains(t, env, "OPENBAO_JWT_AUTH_STRATEGY")
+				assert.NotContains(t, env, "BACKUP_JWT_AUTH_ROLE")
+			}
+			assert.Equal(t, "3.250000", env["OPENBAO_CLIENT_QPS"])
+			assert.Equal(t, "7", env["OPENBAO_CLIENT_BURST"])
+			assert.Equal(t, "11", env["OPENBAO_CLIENT_CB_FAILURE_THRESHOLD"])
+			assert.Equal(t, "17s", env["OPENBAO_CLIENT_CB_OPEN_DURATION"])
+		})
 	}
-
-	scheme := newSnapshotJobScheme()
-
-	// Create secret for backup token (if needed)
-	secret := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "test-cluster-tls-ca",
-			Namespace: "test-ns",
-		},
-		Data: map[string][]byte{
-			"ca.crt": []byte("test-ca-cert"),
-		},
-	}
-
-	k8sClient := fake.NewClientBuilder().
-		WithScheme(scheme).
-		WithStatusSubresource(&openbaov1alpha1.OpenBaoCluster{}).
-		WithObjects(cluster, secret).
-		WithInterceptorFuncs(interceptor.Funcs{Create: assignSnapshotUID}).
-		WithReturnManagedFields().
-		Build()
-	manager := NewManager(k8sClient, scheme, backup.NewUpgradeStrategyRuntime(k8sClient, scheme), portopenbao.ClientConfig{}, security.NewImageVerifier(testLogger(), k8sClient, nil), "")
-
-	reserveTestSnapshot(t, manager, cluster)
-	_, complete, err := manager.prepareRollingSnapshot(context.Background(), testLogger(), cluster)
-	assert.NoError(t, err, "should create backup job successfully")
-	assert.False(t, complete, "should return complete=false when job is created")
-
-	// Verify job was created
-	jobList := &batchv1.JobList{}
-	err = k8sClient.List(context.Background(), jobList, client.InNamespace("test-ns"))
-	require.NoError(t, err)
-	assert.Len(t, jobList.Items, 1, "should have created one backup job")
-	assert.Contains(t, jobList.Items[0].Name, "pre-upgrade-backup", "job name should contain pre-upgrade-backup")
 }
 
 func TestHandlePreUpgradeSnapshot_VerifiesDefaultBackupExecutorImageForHardenedCluster(t *testing.T) {
@@ -315,7 +325,7 @@ func TestHandlePreUpgradeSnapshot_VerifiesDefaultBackupExecutorImageForHardenedC
 	verifier := &captureOperatorImageVerifier{
 		digest: constants.DefaultBackupImageRepository + "@sha256:2222222222222222222222222222222222222222222222222222222222222222",
 	}
-	manager := NewManager(k8sClient, scheme, backup.NewUpgradeStrategyRuntime(k8sClient, scheme), portopenbao.ClientConfig{}, verifier, "")
+	manager := NewManager(k8sClient, scheme, snapshotBackups(k8sClient), portopenbao.ClientConfig{}, verifier, "")
 
 	reserveTestSnapshot(t, manager, cluster)
 	_, complete, err := manager.prepareRollingSnapshot(context.Background(), testLogger(), cluster)
@@ -367,7 +377,7 @@ func TestHandlePreUpgradeSnapshot_CreateAlreadyExists(t *testing.T) {
 			cli := fake.NewClientBuilder().WithScheme(scheme).WithObjects(cluster).
 				WithStatusSubresource(cluster).WithReturnManagedFields().
 				WithInterceptorFuncs(interceptor.Funcs{Create: create}).Build()
-			m := NewManager(cli, scheme, backup.NewUpgradeStrategyRuntime(cli, scheme), portopenbao.ClientConfig{},
+			m := NewManager(cli, scheme, snapshotBackups(cli), portopenbao.ClientConfig{},
 				security.NewImageVerifier(testLogger(), cli, nil), "")
 			reserveTestSnapshot(t, m, cluster)
 			_, ready, err := m.prepareRollingSnapshot(t.Context(), testLogger(), cluster)
@@ -463,7 +473,7 @@ func TestHandlePreUpgradeSnapshot_CreatesJobWithOIDCDefaultRole(t *testing.T) {
 		WithInterceptorFuncs(interceptor.Funcs{Create: assignSnapshotUID}).
 		WithReturnManagedFields().
 		Build()
-	manager := NewManager(k8sClient, scheme, backup.NewUpgradeStrategyRuntime(k8sClient, scheme), portopenbao.ClientConfig{}, security.NewImageVerifier(testLogger(), k8sClient, nil), "")
+	manager := NewManager(k8sClient, scheme, snapshotBackups(k8sClient), portopenbao.ClientConfig{}, security.NewImageVerifier(testLogger(), k8sClient, nil), "")
 
 	reserveTestSnapshot(t, manager, cluster)
 	_, complete, err := manager.prepareRollingSnapshot(context.Background(), testLogger(), cluster)

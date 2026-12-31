@@ -28,7 +28,6 @@ import (
 	mock "github.com/kubebao/openbao-operator/internal/platform/testutil/openbao"
 	bao "github.com/kubebao/openbao-operator/internal/port/openbao"
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
-	"github.com/kubebao/openbao-operator/internal/service/backup"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade"
 	"github.com/kubebao/openbao-operator/test/lifecycle"
 	evidence "github.com/kubebao/openbao-operator/test/lifecycle/backup"
@@ -96,7 +95,7 @@ func newSnapshotManager(c, live client.Client) *Manager {
 			IsLeaderFunc:  func(context.Context) (bool, error) { return strings.Contains(cfg.BaseURL, "-0."), nil },
 		}, nil
 	}
-	snapshots := backup.NewUpgradeStrategyRuntime(c, c.Scheme()).WithReader(live)
+	snapshots := snapshotBackups(c).WithReader(live)
 	return newManagerWithClientFactory(c, c.Scheme(), snapshots, factory, nil).
 		WithReader(live).WithAdminOpsStatusMutator(testAdminOpsMutator(live)).WithVoterRolloutGuard(renderingRetryGuard{})
 }
