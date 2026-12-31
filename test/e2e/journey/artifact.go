@@ -24,12 +24,13 @@ const (
 // Artifact is a value captured at a successful backup. A later write to
 // cluster status cannot change the producer or select a different object.
 type Artifact struct {
-	ClusterUID, JobUID, PodUID      types.UID
-	Trigger, Key                    string
-	Summary                         api.BackupSnapshotSummary
-	store                           objectStore
-	successes                       int64
-	completed, attempted, scheduled time.Time
+	attemptReceipt
+	ClusterUID, JobUID, PodUID types.UID
+	Key                        string
+	Summary                    api.BackupSnapshotSummary
+	store                      objectStore
+	successes                  int64
+	completed                  time.Time
 }
 
 type objectStore struct {
@@ -88,7 +89,7 @@ func (s *BackupStep) FailRequest(c *api.OpenBaoCluster, token string) error {
 	if err := s.input.CheckCurrent(c); err != nil {
 		return err
 	}
-	if token == "" || token == s.input.Trigger || (s.failure.ManualTrigger != "" && s.failure.ManualTrigger != token) {
+	if token == "" || token == s.input.ManualTrigger || (s.failure.ManualTrigger != "" && s.failure.ManualTrigger != token) {
 		s.rejected = fmt.Errorf("missing, changed or reused failed-backup trigger")
 		return s.rejected
 	}
@@ -119,8 +120,8 @@ func (s *BackupStep) ObserveFailure(c *api.OpenBaoCluster) error {
 	}
 	b := c.Status.Backup
 	pending := s.failure.reported.IsZero() && b.ConsecutiveFailures == 0
-	if pending && !s.failure.acknowledged && b.LastHandledManualTrigger == s.input.Trigger {
-		return s.input.checkAttempt(b)
+	if pending && !s.failure.acknowledged && b.LastHandledManualTrigger == s.input.ManualTrigger {
+		return s.input.checkRecorded(b)
 	}
 	if s.failure.Time.IsZero() {
 		return fmt.Errorf("no Job selected for the failed request")
@@ -169,11 +170,11 @@ func (s *BackupStep) ObserveRetry(c *api.OpenBaoCluster) error {
 	if err := s.failure.observe(b); err != nil {
 		return err
 	}
-	if !s.retryAccepted && b.LastHandledManualTrigger != next.Trigger {
+	if !s.retryAccepted && b.LastHandledManualTrigger != next.ManualTrigger {
 		return s.failure.checkRecorded(b)
 	}
 	s.retryAccepted = true
-	return next.checkAttempt(b)
+	return next.checkRecorded(b)
 }
 
 // FailureReady binds a terminal Job to its reported failure. Either
@@ -279,7 +280,7 @@ func (s *BackupStep) Request(c *api.OpenBaoCluster, token string) error {
 			return err
 		}
 	}
-	if token == "" || (s.trigger != "" && s.trigger != token) || token == s.input.Trigger {
+	if token == "" || (s.trigger != "" && s.trigger != token) || token == s.input.ManualTrigger {
 		s.rejected = fmt.Errorf("missing, changed or reused backup trigger in %s", s.contract.id)
 		return s.rejected
 	}
@@ -293,7 +294,7 @@ func (s *BackupStep) Uploaded(c *api.OpenBaoCluster, a Artifact) (err error) {
 			s.rejected = err
 		}
 	}()
-	if s.trigger == "" || a.Trigger != s.trigger || string(a.ClusterUID) != s.uid || a.JobUID == s.failure.job || a.Key == s.failure.key {
+	if s.trigger == "" || a.ManualTrigger != s.trigger || string(a.ClusterUID) != s.uid || a.JobUID == s.failure.job || a.Key == s.failure.key {
 		return fmt.Errorf("upload does not match the request in %s", s.contract.id)
 	}
 	if err := a.CheckCurrent(c); err != nil {
@@ -488,7 +489,7 @@ func (a Artifact) Follows(first Artifact) error {
 		a.JobUID == "" || first.JobUID == "" || a.JobUID == first.JobUID ||
 		a.PodUID == "" || first.PodUID == "" || a.PodUID == first.PodUID ||
 		a.Key == "" || first.Key == "" || a.Key == first.Key ||
-		(first.Trigger == "") != (a.Trigger == "") || (first.Trigger != "" && a.Trigger == first.Trigger) {
+		(first.ManualTrigger == "") != (a.ManualTrigger == "") || (first.ManualTrigger != "" && a.ManualTrigger == first.ManualTrigger) {
 		return fmt.Errorf("expected a separate backup of cluster UID %q after Job UID %q", first.ClusterUID, first.JobUID)
 	}
 	return nil
@@ -513,16 +514,6 @@ func readAttempt(c *api.OpenBaoCluster, job *batch.Job, trigger string) (attempt
 	return receipt, nil
 }
 
-// CheckBackupAttempt ties the accepted trigger to this Job, including a
-// failed attempt that has no snapshot. Stored timestamps use whole seconds.
-func CheckBackupAttempt(c *api.OpenBaoCluster, job *batch.Job, trigger string) error {
-	receipt, err := readAttempt(c, job, trigger)
-	if err != nil {
-		return err
-	}
-	return receipt.checkRecorded(c.Status.Backup)
-}
-
 func (r attemptReceipt) checkRecorded(status *api.BackupStatus) error {
 	if status == nil || status.LastHandledManualTrigger != r.ManualTrigger ||
 		status.LastAttemptTime == nil || !status.LastAttemptTime.Time.Equal(r.Time.Truncate(time.Second)) ||
@@ -535,13 +526,14 @@ func (r attemptReceipt) checkRecorded(status *api.BackupStatus) error {
 var objectDigest = regexp.MustCompile(`^sha256:[a-f0-9]{64}$`)
 
 func CaptureBackup(before, live *api.OpenBaoCluster, job *batch.Job, pods []core.Pod, trigger string) (Artifact, error) {
-	if err := CheckBackupAttempt(live, job, trigger); err != nil {
+	attempt, err := readAttempt(live, job, trigger)
+	if err != nil {
 		return Artifact{}, err
 	}
 	if !singleSuccess(job) || before == nil || live.UID != before.UID || before.Spec.Backup == nil {
 		return Artifact{}, fmt.Errorf("expected a single successful backup Job on the original source")
 	}
-	a := Artifact{ClusterUID: live.UID, JobUID: job.UID, Trigger: trigger, Key: job.Annotations["openbao.org/backup-key"], store: destination(before.Spec.Backup.Target)}
+	a := Artifact{ClusterUID: live.UID, JobUID: job.UID, attemptReceipt: attempt, Key: job.Annotations["openbao.org/backup-key"], store: destination(before.Spec.Backup.Target)}
 	var count int64
 	if prior := before.Status.Backup; prior != nil {
 		count = prior.SuccessfulBackups
@@ -550,11 +542,10 @@ func CaptureBackup(before, live *api.OpenBaoCluster, job *batch.Job, pods []core
 		}
 	}
 	b := live.Status.Backup
-	if b.SuccessfulBackups != count+1 || b.LastBackupTime.IsZero() {
+	if b == nil || b.SuccessfulBackups != count+1 || b.LastBackupTime.IsZero() {
 		return Artifact{}, fmt.Errorf("expected one new successful backup for Job %s", job.Name)
 	}
 	a.successes, a.completed = b.SuccessfulBackups, b.LastBackupTime.Time
-	a.attempted, a.scheduled = b.LastAttemptTime.Time, b.LastAttemptScheduledTime.Time
 	pod, term, err := finishedExecutor(job, pods, backupContainer, 0)
 	if err != nil {
 		return Artifact{}, err
@@ -566,7 +557,10 @@ func CaptureBackup(before, live *api.OpenBaoCluster, job *batch.Job, pods []core
 		return Artifact{}, fmt.Errorf("invalid backup summary for Job %s: %w", job.Name, err)
 	}
 	a.PodUID = pod.UID
-	return a, a.CheckCurrent(live)
+	if err := a.CheckCurrent(live); err != nil {
+		return Artifact{}, err
+	}
+	return a, nil
 }
 
 func (a Artifact) complete() bool {
@@ -579,17 +573,13 @@ func (a Artifact) CheckCurrent(live *api.OpenBaoCluster) error {
 		return err
 	}
 	b := live.Status.Backup
-	if err := a.checkAttempt(b); err != nil {
+	if err := a.checkRecorded(b); err != nil {
 		return err
 	}
 	if b.ConsecutiveFailures != 0 || b.LastFailureReason != "" || b.LastFailureMessage != "" || b.LastFailureTime != nil {
 		return fmt.Errorf("stale failure on source of Job UID %s", a.JobUID)
 	}
 	return nil
-}
-
-func (a Artifact) checkAttempt(b *api.BackupStatus) error {
-	return (attemptReceipt{ManualTrigger: a.Trigger, Time: a.attempted, ScheduledTime: a.scheduled}).checkRecorded(b)
 }
 
 func (a Artifact) checkSuccess(live *api.OpenBaoCluster) error {

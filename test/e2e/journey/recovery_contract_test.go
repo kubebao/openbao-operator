@@ -31,7 +31,7 @@ func (f *restoreFixture) check() error {
 func successfulRestore() restoreFixture {
 	at := metav1.NewTime(time.Unix(42, 0))
 	digest := "sha256:" + strings.Repeat("b", 64)
-	a := Artifact{successes: 1, completed: at.Time, attempted: at.Time, scheduled: at.Time, ClusterUID: "cluster-id", JobUID: "upload-job", PodUID: "uploader", Key: "chosen.snap",
+	a := Artifact{successes: 1, completed: at.Time, attemptReceipt: attemptReceipt{Time: at.Time, ScheduledTime: at.Time}, ClusterUID: "cluster-id", JobUID: "upload-job", PodUID: "uploader", Key: "chosen.snap",
 		Summary: api.BackupSnapshotSummary{Digest: digest, Size: 456, ClusterID: "native-id", Version: "2.7.4"},
 		store:   objectStore{provider: "s3", endpoint: "http://store", bucket: "snapshots", s3Secret: "manual"}}
 	r := &api.OpenBaoRestore{ObjectMeta: metav1.ObjectMeta{Name: "recover", Namespace: "tenant", UID: "request-id"}}
@@ -420,7 +420,7 @@ func restoreWithPopulation(t *testing.T) (restoreFixture, *api.OpenBaoCluster, *
 		Annotations: map[string]string{"openbao.org/restore-hold": string(request.UID)}}}
 	c.Status.OperationLock = &api.OperationLockStatus{Operation: "Restore", Holder: "openbaorestore/recover", RequestUID: request.UID, AcquiredAt: ptr.To(metav1.Now())}
 	c.Spec.Backup = &api.BackupSchedule{Target: request.Spec.Source.Target}
-	c.Status.Backup = &api.BackupStatus{SuccessfulBackups: 1, LastBackupTime: &metav1.Time{Time: f.artifact.completed}, LastAttemptTime: &metav1.Time{Time: f.artifact.attempted}, LastAttemptScheduledTime: &metav1.Time{Time: f.artifact.scheduled}, LastBackupName: f.artifact.Key, LastBackupSize: 456, LatestSnapshot: &f.artifact.Summary}
+	c.Status.Backup = &api.BackupStatus{SuccessfulBackups: 1, LastBackupTime: &metav1.Time{Time: f.artifact.completed}, LastAttemptTime: &metav1.Time{Time: f.artifact.Time}, LastAttemptScheduledTime: &metav1.Time{Time: f.artifact.ScheduledTime}, LastBackupName: f.artifact.Key, LastBackupSize: 456, LatestSnapshot: &f.artifact.Summary}
 	population, _ := recoveryPopulation(t, c)
 	step := &BackupStep{Execution: &Execution{attempts: map[Action]int{SubmitRestore: 1}}, input: f.artifact}
 	return f, c, population, step
