@@ -264,6 +264,7 @@ func TestRoutesWithoutADiff(t *testing.T) {
 		{"same revision", eventWorkflowDispatch, "a", false},
 		{"branch advanced", eventWorkflowDispatch, "b", true},
 		{"merge group", eventMergeGroup, "", false},
+		{"push", eventPush, "", false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			output := filepath.Join(t.TempDir(), "outputs")
@@ -299,7 +300,7 @@ func TestRoutesWithoutADiff(t *testing.T) {
 			for _, key := range []string{"manual_e2e_requested", "manual_backup_e2e", "manual_seal_e2e"} {
 				want[key] = manual
 			}
-			if test.event == eventMergeGroup {
+			if test.event != eventWorkflowDispatch {
 				for key := range routeRules {
 					want[key] = routingTrue
 				}

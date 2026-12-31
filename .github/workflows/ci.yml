@@ -58,6 +58,9 @@ jobs:
   changes:
     name: Detect Changes
     runs-on: &runner ubuntu-24.04
+    permissions:
+      contents: read
+      actions: read
     outputs:
       expected_checks: ${{ steps.plan.outputs.expected_checks }}
       build_seal_fixtures: ${{ steps.plan.outputs.build_seal_fixtures }}
@@ -108,19 +111,16 @@ jobs:
           MANUAL_SEAL_E2E: ${{ inputs.force_seal_e2e && 'true' || 'false' }}
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha || '' }}
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha || '' }}
-          PUSH_BEFORE_SHA: ${{ github.event.before || '' }}
         run: |
           set -euo pipefail
 
-          head_sha="${GITHUB_SHA}"
-          base_sha=""
           # The planner reads this list again to select the scenarios of changed E2E files.
           changed_paths=artifacts/ci-routing/changed-paths
           mkdir -p "${changed_paths%/*}"
           : > "${changed_paths}"
 
           if [[ "${EVENT_NAME}" == "workflow_dispatch" ]]; then
-            if [[ -n "${EXPECTED_HEAD_SHA:-}" && "${EXPECTED_HEAD_SHA}" != "${head_sha}" ]]; then
+            if [[ -n "${EXPECTED_HEAD_SHA:-}" && "${EXPECTED_HEAD_SHA}" != "${GITHUB_SHA}" ]]; then
               echo "::error::The requested revision no longer matches the dispatch ref."
               exit 1
             fi
@@ -137,7 +137,7 @@ jobs:
 
           selected=""
           case "${EVENT_NAME}" in
-            merge_group) selected=true ;; # A group runs everything.
+            merge_group|push) selected=true ;; # A group and main run everything.
             workflow_dispatch) selected=false ;; # A manual run adds only the suites that it names.
           esac
           if [[ -n "${selected}" ]]; then
@@ -147,30 +147,43 @@ jobs:
             exit 0
           fi
 
-          if [[ "${EVENT_NAME}" == "pull_request" ]]; then
-            base_sha="${PR_BASE_SHA}"
-            head_sha="${PR_HEAD_SHA}"
-          elif [[ "${EVENT_NAME}" == "push" ]]; then
-            base_sha="${PUSH_BEFORE_SHA}"
-          else
+          if [[ "${EVENT_NAME}" != "pull_request" ]]; then
             echo "Unsupported event: ${EVENT_NAME}" >&2
             exit 1
           fi
 
           # Keep Git's NUL-delimited paths intact, including names Git would quote for display.
           # A failed diff must not become an empty change list.
-          git cat-file -e "${head_sha}^{commit}"
-          if [[ "${EVENT_NAME}" == "push" && "${base_sha}" =~ ^0+$ ]]; then
-            git ls-tree -r --name-only -z "${head_sha}" > "${changed_paths}"
-          else
-            if ! git cat-file -e "${base_sha}^{commit}" 2>/dev/null; then
-              git fetch --no-tags --depth=1 origin "${base_sha}"
-              git cat-file -e "${base_sha}^{commit}"
-            fi
-            # Include both paths of a rename in routing.
-            git diff --no-renames --name-only -z "${base_sha}" "${head_sha}" > "${changed_paths}"
+          git cat-file -e "${PR_HEAD_SHA}^{commit}"
+          if ! git cat-file -e "${PR_BASE_SHA}^{commit}" 2>/dev/null; then
+            git fetch --no-tags --depth=1 origin "${PR_BASE_SHA}"
+            git cat-file -e "${PR_BASE_SHA}^{commit}"
           fi
+          # Include both paths of a rename in routing.
+          git diff --no-renames --name-only -z "${PR_BASE_SHA}" "${PR_HEAD_SHA}" > "${changed_paths}"
           bash hack/ci/route-paths.sh "${changed_paths}" >> "${GITHUB_OUTPUT}"
+
+      # A merge queue moves main to the commit that its group tested. A PR run does not count, because it can test less.
+      # Without an answer from GitHub, this run tests everything.
+      - name: Find the merge group run that tested this commit
+        id: tested
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          api="repos/${GITHUB_REPOSITORY}/actions"
+          runs="$(gh api "${api}/workflows/ci.yml/runs?event=merge_group&head_sha=${GITHUB_SHA}&per_page=100" \
+            --jq '.workflow_runs[].id')" || runs=""
+          for run in ${runs}; do
+            # Advisory jobs can still run, so read the gate and not the result of the run.
+            gate="$(gh api --paginate "${api}/runs/${run}/jobs?per_page=100" \
+              --jq '.jobs[] | select(.name == "CI Required") | .conclusion')" || gate=""
+            if [[ "${gate}" == success ]]; then
+              echo "run=${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${run}" >> "${GITHUB_OUTPUT}"
+              break
+            fi
+          done
 
       - name: Setup repo tools
         uses: ./.github/actions/setup-repo-tools
@@ -182,6 +195,7 @@ jobs:
         env:
           GOFLAGS: -mod=vendor
           ROUTING_JSON: ${{ toJSON(steps.diff.outputs) }}
+          TESTED_BY: ${{ steps.tested.outputs.run }}
         run: |
           set -euo pipefail
           mkdir -p artifacts/ci-routing
@@ -191,6 +205,7 @@ jobs:
             --event "${GITHUB_EVENT_PATH}" --event-name "${GITHUB_EVENT_NAME}" \
             --ref "${GITHUB_REF}" --repository "${GITHUB_REPOSITORY}" --sha "${GITHUB_SHA}" \
             --routing artifacts/ci-routing/routing.json --changed-paths artifacts/ci-routing/changed-paths \
+            --tested-by "${TESTED_BY}" \
             --plan artifacts/ci-routing/expected-checks.json --github-output "${GITHUB_OUTPUT}"
           jq -r '"build_seal_fixtures=\(.e2eSelection.scopes.seal)"' artifacts/ci-routing/expected-checks.json >> "${GITHUB_OUTPUT}"
           {
@@ -1265,20 +1280,9 @@ jobs:
 
   build-edge-candidate:
     name: Build + Verify Edge Candidate
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs:
-      - prepare-edge-candidate
-      - security
-      - workflow-lint
-      - lint
-      - repository-checks
-      - test-unit
-      - test-integration
-      - openbao-components
-      - openbao-config-compat
-      - docs
-      - helm
-      - e2e
+    # By default, GitHub skips this job if any earlier job was skipped. CI Required accepts only the planned skips.
+    if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.prepare-edge-candidate.result == 'success' && needs.ci-required.result == 'success' }}
+    needs: [prepare-edge-candidate, ci-required]
     permissions:
       contents: read
       packages: write
@@ -1300,7 +1304,7 @@ jobs:
   assemble-edge-candidate-bundle:
     name: Assemble Edge Candidate Bundle
     runs-on: *runner
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: ${{ !cancelled() && needs.build-edge-candidate.result == 'success' }}
     needs: [prepare-edge-candidate, build-edge-candidate]
     permissions:
       contents: read

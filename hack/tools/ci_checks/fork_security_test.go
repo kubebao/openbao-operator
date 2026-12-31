@@ -44,7 +44,6 @@ func TestForkWorkflowKeepsExecutionUnprivileged(t *testing.T) {
 	if err := yaml.Unmarshal(data, &raw); err != nil {
 		t.Fatal(err)
 	}
-	readOnly := map[string]string{"contents": "read"}
 	for _, name := range append([]string{
 		changesJob, "build-artifacts", "e2e-matrix", "build-e2e-image-artifacts", "fork-e2e",
 		"fork-operator-upgrade-e2e", "ci-required",
@@ -56,6 +55,11 @@ func TestForkWorkflowKeepsExecutionUnprivileged(t *testing.T) {
 		permissions := job.Permissions
 		if permissions == nil {
 			permissions = workflow.Permissions
+		}
+		readOnly := map[string]string{"contents": readPermission}
+		if name == changesJob {
+			// A push to main looks for the merge group run that tested its commit.
+			readOnly["actions"] = readPermission
 		}
 		if !reflect.DeepEqual(permissions, readOnly) || job.RunsOn != "ubuntu-24.04" || job.Environment != "" {
 			t.Fatalf("fork dependency %s must use read-only hosted execution without environment secrets", name)

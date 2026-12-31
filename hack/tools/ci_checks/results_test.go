@@ -692,7 +692,7 @@ func TestResultsMatchImageProducer(t *testing.T) {
 
 	push := exampleEvidence(t)
 	push.onRef(eventPush, mainRef)
-	push.Event.Before, push.Event.After = push.Plan.Base, push.SHA
+	push.Event.After = push.SHA
 	requireResult(t, compareResults(push), statusPassed)
 	push.setImages("E2E_OPERATOR_IMAGE", "ghcr.io/example/pr-e2e-openbao-operator:e2e-1001-1")
 	requireResult(t, compareResults(push), statusFailed, "E2E_OPERATOR_IMAGE is")

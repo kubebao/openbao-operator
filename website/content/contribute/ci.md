@@ -76,9 +76,9 @@ make ci-plan CI_PLAN_MODE=committed CI_PLAN_EVENT=workflow_dispatch CI_PLAN_BASE
 ```
 
 The default event is a same-repository pull request that is ready for review and has no labels. Set
-`CI_PLAN_DRAFT=true` to preview a draft. Use `CI_PLAN_EVENT=push` in committed mode with the previous main SHA
-for a push. Manual runs and merge groups have no base. Manual runs accept `full`, `backup`, `upgrade`, `hardened`, and
-`seal` as comma-separated requests.
+`CI_PLAN_DRAFT=true` to preview a draft. For `CI_PLAN_EVENT=push`, use committed mode and an empty `CI_PLAN_BASE`.
+Manual runs and merge groups also have no base. Manual runs accept `full`, `backup`, `upgrade`, `hardened`, and `seal`
+as comma-separated requests.
 
 ### Compare the path matchers
 
@@ -157,7 +157,7 @@ the event base and the first parent. It must be the event base.
 ### Investigate a failed attempt
 
 Unit, integration, and E2E jobs and the CI gate add a warning and a job summary on failure.
-Inspect the first failed step before cleanup. On a group or a push to main, ask the integrator to check the
+Inspect the first failed step before cleanup. On a group or a push to `main`, ask the integrator to check the
 combined or landed revision. Preserve earlier failures when a retry passes. Check the original lane report
 for selected skips after a failure. A skipped case provides no evidence that the case passed or failed.
 
@@ -261,6 +261,23 @@ To see the plan of a group, run this command from a clean checkout:
 make ci-plan CI_PLAN_MODE=committed CI_PLAN_EVENT=merge_group CI_PLAN_BASE=
 ```
 
+### Pushes to main
+
+A merge queue moves `main` to the exact commit that a group tested. For each push, the `Detect Changes` job looks for a
+merge group run of CI on that commit in which `CI Required` passed.
+
+- If it finds one, CI skips the tests. Their result is on the group run, which the plan names in `testedBy`.
+- If it does not, CI runs every job and the full E2E set. This applies to a direct merge, to a merge while the queue is
+  off, and when GitHub does not answer. A passing pull request run does not count.
+
+The Edge candidate build waits for `CI Required` in both cases, and `Publish Edge` uses only a CI run that passed.
+
+To see the plan of a push after a passed group, set `CI_PLAN_TESTED_BY` to the address of the group run:
+
+```sh
+make ci-plan CI_PLAN_MODE=committed CI_PLAN_EVENT=push CI_PLAN_BASE= CI_PLAN_TESTED_BY="$run_url"
+```
+
 ## Pull-request jobs
 
 | Job | Local command |
@@ -306,8 +323,7 @@ E2E lanes come from `test/e2e/suites.yaml`. Do not duplicate routing or version 
 ### Investigate an OpenBao component failure
 
 When CI selects the Go tests, `OpenBao Components` runs the five OpenBao checks one after another. All must pass
-for `CI Required` and, on pushes to `main`, for the Edge candidate build. Unit Tests and Envtest Integration
-can finish independently. The log prints the command that reproduces each check.
+for `CI Required`. Unit Tests and Envtest Integration can finish independently. The log prints the command that reproduces each check.
 
 1. Open the first failing attempt. Match the revision, run and attempt to
    `openbao-components-<run>-<attempt>`. CI retains each artifact for seven days. A cancelled runner might stop

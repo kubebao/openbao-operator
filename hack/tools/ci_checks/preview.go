@@ -68,6 +68,7 @@ func preview(args []string) error {
 	labels := flags.String("labels", "", "comma-separated CI request labels")
 	manual := flags.String("manual", "", "comma-separated manual suite requests")
 	flags.StringVar(&plan.Matcher, "matcher", shellMatcher, "path matcher: shell drives CI, go is compared with it")
+	testedBy := flags.String("tested-by", "", "URL of the merge group run that tested the pushed commit")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
@@ -80,6 +81,7 @@ func preview(args []string) error {
 	}
 	plan.Version = 1
 	plan.Fork, plan.Draft = *fork == routingTrue, *draft == routingTrue
+	plan.Expected.TestedBy = *testedBy
 	if err := plan.build(*event, *labels, *manual); err != nil {
 		return err
 	}
@@ -137,7 +139,7 @@ func (p *changePlan) recordSource(sha string) error {
 // expect turns the collected paths and requests into job expectations.
 func (p *changePlan) expect(event, sha, labels, manual string) error {
 	var err error
-	if event == eventMergeGroup {
+	if event == eventMergeGroup || event == eventPush {
 		p.Routing = map[string]string{}
 		for key := range routeRules {
 			p.Routing[key] = routingTrue
@@ -252,14 +254,11 @@ func (p *changePlan) collect(event, sha string) error {
 	} else if err := p.verifyMerge(sha); err != nil {
 		return err
 	}
-	if event == eventWorkflowDispatch || event == eventMergeGroup {
+	if event != eventPullRequest {
 		if p.Base != "" {
 			return fmt.Errorf("%s has no diff; set CI_PLAN_BASE to empty", event)
 		}
 		return nil
-	}
-	if event == eventPush && p.Base == strings.Repeat("0", 40) {
-		return p.addPaths("ls-tree", "-r", "--name-only", "-z", p.Head)
 	}
 	base, err := commitSHA(p.Base)
 	if err != nil {
@@ -481,9 +480,14 @@ func (p *changePlan) explain(event, sha, labels string) error {
 			payload.PullRequest.Labels = append(payload.PullRequest.Labels, requestLabel{Name: label})
 		}
 	}
+	testedBy := p.Expected.TestedBy
 	p.Expected, err = buildPlan(event, mainRef, repo, sha, payload, p.Routing)
 	if err != nil {
 		return err
+	}
+	if testedBy != "" {
+		p.Reasons = map[string][]string{changesJob: {event}}
+		return p.Expected.skipTested(testedBy)
 	}
 	return p.Expected.selectChangedCases(".", p.Paths, p.Matcher)
 }

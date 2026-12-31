@@ -197,11 +197,12 @@ func TestPreviewRejectsInvalidInputs(t *testing.T) {
 		{"--fork=yes"}, {"--draft=yes"}, {"--labels=ci:unknown"}, {"--manual=seal"}, {"--head=" + base},
 		{"--mode=committed", "--event-name=workflow_dispatch", "--base=" + base},
 		{"--mode=committed", "--event-name=workflow_dispatch", "--base=", "--manual=backup,unknown"},
-		{"--mode=committed", "--event-name=push", "--fork=true"},
-		{"--mode=committed", "--event-name=push", "--draft=true"},
-		{"--mode=committed", "--event-name=push", "--labels=ci:backup"},
-		{"--mode=committed", "--event-name=schedule"}, {"--matcher=other"},
-		{"--mode=committed", "--event-name=merge_group"},
+		{"--mode=committed", "--event-name=push", "--base=", "--fork=true"},
+		{"--mode=committed", "--event-name=push", "--base=", "--draft=true"},
+		{"--mode=committed", "--event-name=push", "--base=", "--labels=ci:backup"},
+		{"--mode=committed", "--event-name=push"}, {"--mode=committed", "--event-name=merge_group"},
+		{"--mode=committed", "--event-name=schedule"}, {"--matcher=other"}, {"--tested-by=run"},
+		{"--mode=committed", "--event-name=merge_group", "--base=", "--tested-by=run"},
 	} {
 		if err := preview(append([]string{"--base=" + base}, args...)); err == nil {
 			t.Errorf("accepted %v", args)
@@ -235,10 +236,7 @@ func TestAdvisoryComparison(t *testing.T) {
 	base := commitFixture(t, dir)
 	writeFile(t, filepath.Join(dir, "website/new.md"), "head\n")
 	head := commitFixture(t, dir)
-	gitCommand(t, dir, "checkout", "--detach", base)
-	gitCommand(t, dir, "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false",
-		"-c", "user.name=CI test", "-c", "user.email=ci@example.invalid", "merge", "--no-ff", "-m", "test", head)
-	sha := gitCommand(t, dir, "rev-parse", "HEAD")
+	sha := mergeFixture(t, dir, base, head)
 	artifacts := t.TempDir()
 	write := func(name string, value any) {
 		t.Helper()
@@ -346,29 +344,25 @@ func TestAdvisoryComparison(t *testing.T) {
 	writeFile(t, filepath.Join(artifacts, "ci-routing/routing.json"), "{")
 	compare(eventWorkflowDispatch, false)
 
-	// A replaced main tip can be absent from the checkout but still available by SHA.
-	origin := previewRepo(t)
-	writeFile(t, filepath.Join(origin, "website/old.md"), "previous tip")
-	before := commitFixture(t, origin)
-	gitCommand(t, dir, "remote", "add", "origin", origin)
-	local := exec.Command("make", "ci-plan", "CI_PLAN_MODE=committed", "CI_PLAN_EVENT=push", "CI_PLAN_BASE="+before)
-	local.Dir = dir
-	if log, err := local.CombinedOutput(); err == nil || !strings.Contains(string(log), "resolve base") {
-		t.Fatalf("local preview must report the missing push base: %v\n%s", err, log)
+	push := makePlan(t, dir, "", "CI_PLAN_MODE=committed", "CI_PLAN_EVENT=push")
+	if !push.Expected.E2E.Full || !push.Expected.Checks["e2e"] || !push.Expected.Checks["test-unit"] {
+		t.Fatalf("an untested push does not run everything: %+v", push.Expected)
 	}
-	// Both bases select docs. Only the replaced tip also contributes the removed path.
-	push := makePlan(t, dir, base, "CI_PLAN_MODE=committed", "CI_PLAN_EVENT=push")
 	record(push)
 	summary(push, false)
-	write("event.json", map[string]string{"before": before})
 	compare(eventPush, true)
-	var recovered changePlan
-	if err := readJSON(filepath.Join(artifacts, "change-plan/plan.json"), &recovered); err != nil {
+	tested := makePlan(t, dir, "", "CI_PLAN_MODE=committed", "CI_PLAN_EVENT=push", "CI_PLAN_TESTED_BY=https://run/1")
+	for job, required := range tested.Expected.Checks {
+		if required != (job == changesJob) {
+			t.Errorf("a tested push has %s=%t", job, required)
+		}
+	}
+	record(tested)
+	summary(tested, false)
+	if err := os.Remove(filepath.Join(artifacts, matrix)); err != nil {
 		t.Fatal(err)
 	}
-	if recovered.Base != before || !slices.Equal(recovered.Paths, []string{"website/new.md", "website/old.md"}) {
-		t.Fatalf("wrong push diff: base %s, paths %v", recovered.Base, recovered.Paths)
-	}
+	compare(eventPush, true)
 }
 
 // JSON would replace the bytes of this path, so the preview cannot show it.
