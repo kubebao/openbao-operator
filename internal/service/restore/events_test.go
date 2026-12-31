@@ -9,10 +9,7 @@ import (
 	"github.com/kubebao/openbao-operator/internal/adapter/security"
 	"github.com/stretchr/testify/require"
 	appsv1 "k8s.io/api/apps/v1"
-	batchv1 "k8s.io/api/batch/v1"
-	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/tools/events"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
@@ -58,16 +55,6 @@ func expectAnyEventContains(t *testing.T, recorder *events.FakeRecorder, attempt
 	t.Fatalf("did not find event containing %q within %d attempts", strings.Join(parts, ", "), attempts)
 }
 
-func newRestoreEventScheme(t *testing.T) *runtime.Scheme {
-	t.Helper()
-
-	scheme := runtime.NewScheme()
-	require.NoError(t, openbaov1alpha1.AddToScheme(scheme))
-	require.NoError(t, corev1.AddToScheme(scheme))
-	require.NoError(t, batchv1.AddToScheme(scheme))
-	return scheme
-}
-
 func newRestoreEventCluster() *openbaov1alpha1.OpenBaoCluster {
 	return &openbaov1alpha1.OpenBaoCluster{
 		ObjectMeta: metav1.ObjectMeta{
@@ -110,7 +97,7 @@ func newRestoreEventResource() *openbaov1alpha1.OpenBaoRestore {
 func TestHandlePending_EmitsValidationStartedEvent(t *testing.T) {
 	t.Parallel()
 
-	scheme := newRestoreEventScheme(t)
+	scheme := newRestoreTestScheme(t)
 	restore := newRestoreEventResource()
 	recorder := events.NewFakeRecorder(10)
 	k8sClient := fake.NewClientBuilder().
@@ -135,7 +122,7 @@ func TestHandlePending_EmitsValidationStartedEvent(t *testing.T) {
 func TestCreateRestoreJob_WithoutPolicyReadiness(t *testing.T) {
 	t.Parallel()
 
-	scheme := newRestoreEventScheme(t)
+	scheme := newRestoreTestScheme(t)
 	require.NoError(t, appsv1.AddToScheme(scheme))
 	cluster := newRestoreEventCluster()
 	cluster.Spec.Profile = openbaov1alpha1.ProfileDevelopment
@@ -173,7 +160,7 @@ func TestRestoreTerminalEvents(t *testing.T) {
 	t.Run("failed", func(t *testing.T) {
 		t.Parallel()
 
-		scheme := newRestoreEventScheme(t)
+		scheme := newRestoreTestScheme(t)
 		cluster := newRestoreEventCluster()
 		restore := newRestoreEventResource()
 		restore.Status.Phase = openbaov1alpha1.RestorePhaseRunning
@@ -197,7 +184,7 @@ func TestRestoreTerminalEvents(t *testing.T) {
 	t.Run("completed", func(t *testing.T) {
 		t.Parallel()
 
-		scheme := newRestoreEventScheme(t)
+		scheme := newRestoreTestScheme(t)
 		cluster := newRestoreEventCluster()
 		restore := newRestoreEventResource()
 		restore.Status.Phase = openbaov1alpha1.RestorePhaseRunning

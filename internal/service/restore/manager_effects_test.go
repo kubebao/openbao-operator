@@ -10,7 +10,6 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -23,10 +22,7 @@ import (
 func TestApplyRestoreDecision_CommittedRecordsCreatedReceiptOnly(t *testing.T) {
 	t.Parallel()
 
-	scheme := runtime.NewScheme()
-	if err := openbaov1alpha1.AddToScheme(scheme); err != nil {
-		t.Fatalf("add OpenBao API to scheme: %v", err)
-	}
+	scheme := newRestoreTestScheme(t)
 
 	restore := newRunningRestoreForObservation()
 	setTestResourceVersion(restore)
@@ -52,7 +48,7 @@ func TestApplyRestoreDecision_CommittedRecordsCreatedReceiptOnly(t *testing.T) {
 		job: job,
 		state: restoreState{
 			executionStage: openbaov1alpha1.RestoreExecutionStageCommitted,
-			jobState:       restoreJobSucceeded,
+			jobTerminal:    batchv1.JobComplete,
 		},
 	}
 	decision := decideRestore(observation.state)
@@ -110,10 +106,7 @@ func TestHandleRunning_TerminalReceiptFailureOrdering(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			scheme := runtime.NewScheme()
-			require.NoError(t, openbaov1alpha1.AddToScheme(scheme))
-			require.NoError(t, batchv1.AddToScheme(scheme))
-			require.NoError(t, corev1.AddToScheme(scheme))
+			scheme := newRestoreTestScheme(t)
 
 			restore := newRunningRestoreForObservation()
 			setTestResourceVersion(restore)
@@ -182,10 +175,7 @@ func TestHandleRunning_LegacyAdoptionRechecksJobIdentity(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			scheme := runtime.NewScheme()
-			require.NoError(t, openbaov1alpha1.AddToScheme(scheme))
-			require.NoError(t, batchv1.AddToScheme(scheme))
-			require.NoError(t, corev1.AddToScheme(scheme))
+			scheme := newRestoreTestScheme(t)
 			restore := newRunningRestoreForObservation()
 			setTestResourceVersion(restore)
 			cluster := newRestoreObservationCluster(restore)
@@ -239,13 +229,7 @@ func TestHandleRunning_LegacyAdoptionRechecksJobIdentity(t *testing.T) {
 func TestHandleRunning_LegacyAdoptionContinuesObservation(t *testing.T) {
 	t.Parallel()
 
-	scheme := runtime.NewScheme()
-	if err := openbaov1alpha1.AddToScheme(scheme); err != nil {
-		t.Fatalf("add OpenBao API to scheme: %v", err)
-	}
-	if err := batchv1.AddToScheme(scheme); err != nil {
-		t.Fatalf("add batch API to scheme: %v", err)
-	}
+	scheme := newRestoreTestScheme(t)
 
 	restore := newRunningRestoreForObservation()
 	setTestResourceVersion(restore)
