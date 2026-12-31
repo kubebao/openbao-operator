@@ -41,7 +41,7 @@ make test-e2e E2E_FOCUS="Backup" E2E_FAIL_ON_EMPTY=true
 Read the rules that match your change before you edit.
 
 - `.agents/rules/`: architecture, code style, errors, naming, Kubernetes, security, testing, generated files, docs.
-- `.agents/skills/`: steps for status conditions, E2E tests, the local dev loop, and code review.
+- `.agents/skills/`: steps for status conditions, E2E tests, design models, the local dev loop, and code review.
 - `website/content/contribute/`: the contributor guide. It wins when the rules differ from it.
 
 ## Conventions
