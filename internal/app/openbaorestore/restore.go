@@ -3,6 +3,7 @@ package openbaorestore
 import (
 	"context"
 	"errors"
+	"fmt"
 
 	"github.com/go-logr/logr"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -23,6 +24,41 @@ import (
 // RestoreReconciler coordinates restore lifecycle transitions for OpenBaoRestore resources.
 type RestoreReconciler interface {
 	Reconcile(ctx context.Context, logger logr.Logger, restoreResource *openbaov1alpha1.OpenBaoRestore) (recon.Result, error)
+}
+
+// ReconcileOpenBaoRestore delegates lifecycle orchestration to the restore manager.
+func ReconcileOpenBaoRestore(
+	ctx context.Context,
+	restoreResource *openbaov1alpha1.OpenBaoRestore,
+	logger logr.Logger,
+	restoreManager RestoreReconciler,
+) (recon.Result, error) {
+	if restoreManager == nil {
+		return recon.Result{}, fmt.Errorf("restore manager is required")
+	}
+	if restoreResource == nil {
+		return recon.Result{}, fmt.Errorf("restore resource is required")
+	}
+
+	logger = logger.WithValues(
+		"restore", restoreResource.Name,
+		"namespace", restoreResource.Namespace,
+		"cluster", restoreResource.Spec.Cluster,
+		"phase", restoreResource.Status.Phase,
+	)
+	logger.Info("Reconciling OpenBaoRestore")
+
+	result, err := restoreManager.Reconcile(ctx, logger, restoreResource)
+	if err != nil {
+		logger.Error(err, "Reconciliation failed")
+		return result, err
+	}
+
+	if result.RequeueAfter > 0 {
+		logger.V(1).Info("Requeuing reconciliation", "requeueAfter", result.RequeueAfter)
+	}
+
+	return result, nil
 }
 
 // CanContinueWithoutAdmission reports whether reconciliation can only observe

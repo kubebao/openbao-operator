@@ -56,22 +56,14 @@ const controllerNameOpenBaoRestore = "openbaorestore"
 func (r *OpenBaoRestoreReconciler) Reconcile(ctx context.Context, req ctrl.Request) (result ctrl.Result, err error) {
 	start := time.Now()
 	reconcileMetrics := observability.NewReconcileMetrics(req.Namespace, req.Name, controllerNameOpenBaoRestore)
-	recordedError := false
-	recordError := func(e error) {
-		if e == nil {
-			return
-		}
-		reason := "Error"
-		if r, ok := operatorerrors.Reason(e); ok {
-			reason = r
-		}
-		reconcileMetrics.IncrementError(reason)
-		recordedError = true
-	}
 	defer func() {
 		reconcileMetrics.ObserveDuration(time.Since(start).Seconds())
-		if err != nil && !recordedError {
-			recordError(err)
+		if err != nil {
+			reason, ok := operatorerrors.Reason(err)
+			if !ok {
+				reason = "Error"
+			}
+			reconcileMetrics.IncrementError(reason)
 		}
 	}()
 
@@ -99,24 +91,12 @@ func (r *OpenBaoRestoreReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 		logger.Info("Admission policy dependencies are unavailable; continuing restore observation or cleanup")
 	}
 
-	appResult, appErr := appopenbaorestore.ReconcileOpenBaoRestore(
-		ctx,
-		restoreResource,
-		logger,
-		r.RestoreReconciler,
-	)
-	result = ctrl.Result{RequeueAfter: appResult.RequeueAfter}
-	err = appErr
-	if err != nil {
-		recordError(err)
-		return result, err
-	}
-	if !restoreResource.DeletionTimestamp.IsZero() &&
+	appResult, err := appopenbaorestore.ReconcileOpenBaoRestore(ctx, restoreResource, logger, r.RestoreReconciler)
+	if err == nil && !restoreResource.DeletionTimestamp.IsZero() &&
 		!controllerutil.ContainsFinalizer(restoreResource, openbaov1alpha1.OpenBaoRestoreFinalizer) {
 		reconcileMetrics.Clear()
 	}
-
-	return result, nil
+	return ctrl.Result{RequeueAfter: appResult.RequeueAfter}, err
 }
 
 func (r *OpenBaoRestoreReconciler) pauseForAdmissionDependencyLoss(ctx context.Context, logger logr.Logger) (ctrl.Result, bool) {
