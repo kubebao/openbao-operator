@@ -1,7 +1,7 @@
 package logging
 
 import (
-	"sort"
+	"slices"
 	"strings"
 
 	"github.com/go-logr/logr"
@@ -16,7 +16,7 @@ func LogAuditEvent(logger logr.Logger, eventType string, fields map[string]strin
 	for key := range fields {
 		keys = append(keys, key)
 	}
-	sort.Strings(keys)
+	slices.Sort(keys)
 
 	for _, key := range keys {
 		prefixedKey := auditFieldKey(key)
