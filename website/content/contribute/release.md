@@ -12,7 +12,6 @@ verifiedBy:
   - .github/workflows/release-candidate.yml
   - .github/workflows/release-tag.yml
   - .github/workflows/release.yml
-  - .github/workflows/reproducibility.yml
   - .github/workflows/post-release-verification.yml
   - hack/ci/check-release-pr-files.sh
   - hack/ci/check-release-artifact.sh
@@ -522,10 +521,9 @@ If promotion has started and its staged assets are missing, rerun **Package Rele
 jobs. Packaging verifies the candidate digests and payload bytes again before it stages the assets. It does not
 need a previous report. All publication and verification checks still apply.
 
-Each successful packaging attempt stores `release-reproducibility-report-<attempt>`. Failed comparisons use
-`release-reproducibility-report-failed-<attempt>`. The Reproducibility Report workflow selects the package used
-by the successful release attempt. A promotion-only retry can reuse an earlier package. If its report is missing,
-the reporting workflow stops. It never substitutes a report from another packaging attempt.
+Each successful packaging attempt shows its reproducibility report in the job summary and stores it as
+`release-reproducibility-report-<attempt>`. Failed comparisons use `release-reproducibility-report-failed-<attempt>`.
+A promotion-only retry can reuse an earlier package. Read the report of the attempt that packaged the release.
 
 To fix an unpublished release:
 
