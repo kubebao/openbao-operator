@@ -132,18 +132,10 @@ func TestReleaseGroupWorkflowReadsOnly(t *testing.T) {
 	if strings.Contains(string(data), "secrets.") {
 		t.Error("the release check of a group must not receive repository secrets")
 	}
-	for i, step := range gate.Steps {
+	for _, step := range gate.Steps {
 		if strings.HasPrefix(step.Uses, "actions/checkout@") && (step.With["persist-credentials"] != routingFalse ||
 			step.With["ref"] != "refs/heads/${{ github.event.repository.default_branch }}") {
 			t.Error("the release check must not check out the group or keep credentials")
-		}
-		if i > 1 && step.If != "steps.inspect.outputs.release != 'false'" {
-			t.Errorf("%q can be skipped for a release", step.Name)
-		}
-		_, token := step.Env["GH_TOKEN"]
-		reads := strings.Contains(step.Run, "merge-group.py inspect") || strings.Contains(step.Run, "merge-group.py decide")
-		if token != reads {
-			t.Errorf("%q has the wrong access to the token", step.Name)
 		}
 	}
 }

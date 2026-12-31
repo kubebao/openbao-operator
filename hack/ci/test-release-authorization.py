@@ -123,7 +123,7 @@ sha = os.environ['HEAD_SHA']
 case = os.environ['CASE']
 endpoint = next(arg for arg in sys.argv[1:] if arg.startswith('repos/'))
 if endpoint.endswith('/labels'):
-    print('release:ready')
+    print('release:ready' if case != 'missing_label' else 'release:candidate')
 elif endpoint.endswith('/pulls/7'):
     print(json.dumps({'head': {'sha': sha}, 'user': {'login': 'dc-tec' if case == 'self_authored' else 'release-bot'}}))
 elif endpoint.endswith('/reviews'):
@@ -146,20 +146,25 @@ else:
     raise SystemExit('unexpected endpoint: ' + endpoint)
 ''')
             binary.chmod(0o755)
-            (root / "release-pr-files.txt").write_text(".release-please-manifest.json\nCHANGELOG.md\n")
-            for case, success in [("reviewed", True), ("missing_review", False), ("self_authored", False),
+            for case, success in [("reviewed", True), ("changed_code", False), ("missing_label", False), ("missing_review", False), ("self_authored", False),
                                   ("stale_review", False), ("no_approval", False),
                                   ("changed_head", False), ("skipped", False)]:
                 with self.subTest(case=case):
+                    (root / "release-pr-files.txt").write_text(
+                        ".release-please-manifest.json\n" + ("go.mod\n" if case == "changed_code" else "CHANGELOG.md\n"))
                     env = dict(os.environ, PATH=str(root) + os.pathsep + os.environ["PATH"],
                                REPO="kubebao/openbao-operator", PR_NUMBER="7", HEAD_SHA=SHA,
-                               RUNNER_TEMP=str(root), REQUIRED_LABEL="release:ready",
-                               REQUIRED_APPROVER="dc-tec", CASE=case)
+                               RUNNER_TEMP=str(root), CASE=case)
                     result = subprocess.run(["bash", "-c", step("release-pr-gate.yml", "Evaluate release PR gate")],
                                             cwd=ROOT, env=env, stdin=subprocess.DEVNULL, text=True, capture_output=True)
                     self.assertEqual(result.returncode == 0, success, result.stdout + result.stderr)
                     if success:
-                        self.assertIn("Qualified by Release Candidate run 101", result.stdout)
+                        self.assertIn("Qualified by Release Candidate run 101", result.stderr)
+                        self.assertEqual(result.stdout, SHA + "\n")
+                    elif case == "changed_code":
+                        self.assertIn("outside release metadata and documentation content: go.mod", result.stderr)
+                    elif case == "missing_label":
+                        self.assertIn("Missing required label 'release:ready'", result.stderr)
                     elif case in ("missing_review", "stale_review", "self_authored"):
                         self.assertIn("Missing current-head approval", result.stderr)
                     elif case == "no_approval":
