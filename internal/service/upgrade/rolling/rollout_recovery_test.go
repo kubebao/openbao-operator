@@ -171,7 +171,6 @@ func TestRetryActivationRetainsHoldWhenRequestChangesDuringFinalCheck(t *testing
 	require.ErrorContains(t, check(), "rolling upgrade attempt changed")
 	require.NoError(t, m.reader.Get(ctx, client.ObjectKeyFromObject(sts), sts))
 	require.Equal(t, appsv1.OnDeleteStatefulSetStrategyType, sts.Spec.UpdateStrategy.Type)
-	require.Equal(t, voterRetryHoldValue, sts.Annotations[constants.AnnotationVoterRetryHold])
 	plan, found, err := readRetryResetPlan(sts)
 	require.NoError(t, err)
 	require.True(t, found)

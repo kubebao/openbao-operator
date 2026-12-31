@@ -149,7 +149,6 @@ func TestVoterTemplateRolloutRealAPI(t *testing.T) {
 	require.NoError(t, live.Get(ctx, key, sts))
 	require.Equal(t, appsv1.OnDeleteStatefulSetStrategyType, sts.Spec.UpdateStrategy.Type)
 	require.Nil(t, sts.Spec.UpdateStrategy.RollingUpdate)
-	require.NotEmpty(t, sts.Annotations[constants.AnnotationVoterRetryHold])
 	require.EqualValues(t, 62, sts.Spec.Template.Spec.Containers[0].StartupProbe.FailureThreshold)
 	beforeCheckpoint := sts.DeepCopy()
 	const checkpoint = `{"version":1,"pods":[]}`
@@ -159,7 +158,6 @@ func TestVoterTemplateRolloutRealAPI(t *testing.T) {
 	require.NoError(t, live.Get(ctx, key, sts))
 	require.Equal(t, appsv1.OnDeleteStatefulSetStrategyType, sts.Spec.UpdateStrategy.Type, "SSA must not release a held retry")
 	require.Equal(t, checkpoint, sts.Annotations[constants.AnnotationVoterRetryReset])
-	require.NotEmpty(t, sts.Annotations[constants.AnnotationVoterRetryHold])
 }
 
 // A failed scale must leave a usable publication and an unchanged count.

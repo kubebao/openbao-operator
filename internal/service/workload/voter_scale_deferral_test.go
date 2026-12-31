@@ -105,7 +105,6 @@ func TestVoterPublicationRechecksAfterRebindingRepair(t *testing.T) {
 	require.NoError(t, live.Get(t.Context(), client.ObjectKeyFromObject(sts), sts))
 	require.Equal(t, fingerprint, sts.Annotations[constants.AnnotationVoterTemplateRepair])
 	require.Equal(t, fingerprint, sts.Annotations[constants.AnnotationVoterRolloutTemplate])
-	require.NotContains(t, sts.Annotations, constants.AnnotationVoterRetryHold)
 }
 
 func TestResumeFrozenVersionGrowth(t *testing.T) {
@@ -132,9 +131,6 @@ func TestResumeFrozenVersionGrowth(t *testing.T) {
 		}},
 		{name: "repair", mutate: func(_ *api.OpenBaoCluster, s *appsv1.StatefulSet) {
 			s.Annotations[constants.AnnotationVoterTemplateRepair] = s.Annotations[constants.AnnotationVoterRolloutTemplate]
-		}},
-		{name: "retry hold", mutate: func(_ *api.OpenBaoCluster, s *appsv1.StatefulSet) {
-			s.Annotations[constants.AnnotationVoterRetryHold] = "true"
 		}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

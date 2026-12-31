@@ -11,7 +11,6 @@ import (
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/adapter/kube"
-	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade/snapshot"
@@ -156,8 +155,8 @@ func (m *Manager) canRefreshDeadline(ctx context.Context, cluster *openbaov1alph
 	return job == nil, err
 }
 
-// A full checkpoint can outlive a partition change. Check the live voters
-// when retry preparation has already replaced the partition with OnDelete.
+// A full checkpoint can outlive a partition change. Only a live partition
+// over all voters proves that the original cluster is still complete.
 func (m *Manager) snapshotSource(ctx context.Context, c *openbaov1alpha1.OpenBaoCluster) (*appsv1.StatefulSet, error) {
 	progress := c.Status.Upgrade
 	p := c.Status.RollingPreparation()
@@ -175,32 +174,21 @@ func (m *Manager) snapshotSource(ctx context.Context, c *openbaov1alpha1.OpenBao
 	if moved {
 		return nil, nil
 	}
-	held, err := m.snapshotHeld(ctx, c, sts, replicas)
+	held, err := snapshotHeld(progress, sts, replicas)
 	if !held || err != nil {
 		return nil, err
 	}
 	return sts, nil
 }
 
-func (m *Manager) snapshotHeld(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, sts *appsv1.StatefulSet, replicas int32) (bool, error) {
-	progress := cluster.Status.Upgrade
+func snapshotHeld(progress *openbaov1alpha1.UpgradeProgress, sts *appsv1.StatefulSet, replicas int32) (bool, error) {
 	if progress.CurrentPartition < 0 || progress.CurrentPartition > replicas {
 		return false, fmt.Errorf("%w: cannot confirm voter partition for pre-upgrade snapshot", errPartitionRetry)
 	}
 	strategy := sts.Spec.UpdateStrategy
-	if progress.Failure != nil && strategy.Type == appsv1.OnDeleteStatefulSetStrategyType &&
-		sts.Annotations[constants.AnnotationVoterRetryHold] == voterRetryHoldValue {
-		if progress.CurrentPartition < replicas {
-			return false, nil
-		}
-		held, err := portworkload.VoterRetryStartedBeforeRelease(progress, sts)
-		if err != nil {
-			return false, fmt.Errorf("%w: %w", errPartitionRetry, err)
-		}
-		if !held {
-			return false, nil
-		}
-		return m.retryBeforeFirstReplacement(ctx, cluster, sts, replicas)
+	if progress.Failure != nil && strategy.Type == appsv1.OnDeleteStatefulSetStrategyType {
+		// The retry can already have replaced a voter.
+		return false, nil
 	}
 	update := strategy.RollingUpdate
 	if strategy.Type != appsv1.RollingUpdateStatefulSetStrategyType || update == nil ||
@@ -208,45 +196,6 @@ func (m *Manager) snapshotHeld(ctx context.Context, cluster *openbaov1alpha1.Ope
 		return false, fmt.Errorf("%w: cannot confirm voter partition for pre-upgrade snapshot", errPartitionRetry)
 	}
 	return progress.CurrentPartition == replicas && *update.Partition == replicas, nil
-}
-
-// Recheck before starting a Job and again before recording its result.
-// A plan alone does not release a voter. Check the planned Pod identities
-// even when a later correction has changed the update revision.
-func (m *Manager) retryBeforeFirstReplacement(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, sts *appsv1.StatefulSet, replicas int32) (bool, error) {
-	plan, found, err := readRetryResetPlan(sts)
-	if err != nil {
-		return false, fmt.Errorf("%w: %w", errPartitionRetry, err)
-	}
-	if !found || !plan.sameAttempt(retryResetIdentity(cluster, sts)) {
-		plan = retryResetPlan{}
-	} else if err := validateRetryResetPlan(sts, plan); err != nil {
-		return false, fmt.Errorf("%w: %w", errPartitionRetry, err)
-	}
-	if plan.PriorReplacement {
-		return false, nil
-	}
-	if sts.Status.ObservedGeneration < sts.Generation || sts.Status.CurrentRevision == "" || sts.Status.UpdateRevision == "" {
-		return false, fmt.Errorf("%w: waiting for the voter revisions before a retry snapshot", errPartitionRetry)
-	}
-	// A correction can restore the original template. If the revisions
-	// match, only the retry plan can distinguish a replacement by UID.
-	distinctUpdate := sts.Status.UpdateRevision != sts.Status.CurrentRevision
-	for ordinal := range replicas {
-		name := fmt.Sprintf("%s-%d", sts.Name, ordinal)
-		pod, err := m.readRetryResetVoter(ctx, sts, name, true)
-		if err != nil {
-			return false, fmt.Errorf("%w: observe voter %s before a retry snapshot: %w", errPartitionRetry, name, err)
-		}
-		revision := pod.Labels[appsv1.StatefulSetRevisionLabel]
-		if (distinctUpdate && revision == sts.Status.UpdateRevision) || plan.observesReplacement(pod) {
-			return false, nil
-		}
-		if revision != sts.Status.CurrentRevision {
-			return false, fmt.Errorf("%w: cannot confirm revision of voter %s before a retry snapshot", errPartitionRetry, name)
-		}
-	}
-	return true, nil
 }
 
 func confirmSnapshotCheckpoint(status *openbaov1alpha1.OpenBaoClusterStatus, name string) error {

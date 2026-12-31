@@ -40,7 +40,11 @@ func TestPlanVoterPublication(t *testing.T) {
 		{"retry before observation", func(c *api.OpenBaoCluster, s *appsv1.StatefulSet) {
 			c.Status.Upgrade = &api.UpgradeProgress{Failure: &api.ControllerErrorStatus{}}
 			s.Generation++
+			*s.Spec.UpdateStrategy.RollingUpdate.Partition--
 		}, holdVoterRetry},
+		{"correction before the first release", func(c *api.OpenBaoCluster, _ *appsv1.StatefulSet) {
+			c.Status.Upgrade = &api.UpgradeProgress{Failure: &api.ControllerErrorStatus{}}
+		}, keepVoterPartition},
 		{"active upgrade before partition lock", func(c *api.OpenBaoCluster, s *appsv1.StatefulSet) {
 			c.Status.Upgrade = &api.UpgradeProgress{}
 			s.Status.UpdateRevision = s.Status.CurrentRevision

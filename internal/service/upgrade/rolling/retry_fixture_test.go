@@ -2,6 +2,7 @@ package rolling
 
 import (
 	"context"
+	"fmt"
 
 	"github.com/go-logr/logr"
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
@@ -19,6 +20,27 @@ import (
 func (m *Manager) resetRolloutPodsForRetry(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) error {
 	_, err := m.prepareRetryVoters(ctx, logger, cluster)
 	return err
+}
+
+// retryPool returns all published voters. Those not listed are Ready on the
+// published template.
+func retryPool(cluster *openbaov1alpha1.OpenBaoCluster, sts *appsv1.StatefulSet, voters ...*corev1.Pod) []client.Object {
+	adoptRetryResetObjects(cluster, sts)
+	listed := map[string]*corev1.Pod{}
+	for _, pod := range voters {
+		listed[pod.Name] = pod
+	}
+	pods := make([]client.Object, 0, *sts.Spec.Replicas)
+	for ordinal := range *sts.Spec.Replicas {
+		name := fmt.Sprintf("%s-%d", sts.Name, ordinal)
+		pod := listed[name]
+		if pod == nil {
+			pod = retryPodForResetTest(sts.Namespace, name, sts.Status.UpdateRevision, sts.Spec.Template.Spec.Containers[0].Image, true)
+		}
+		pods = append(pods, pod)
+	}
+	adoptRetryResetObjects(cluster, sts, pods...)
+	return pods
 }
 
 // Rendering and event tests isolate Raft IO. retry_raft_test uses the real guard.

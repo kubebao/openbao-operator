@@ -229,11 +229,7 @@ func TestRollingSnapshotReceiptConflict(t *testing.T) {
 			require.NoError(t, k8sClient.Get(ctx, client.ObjectKeyFromObject(sts), current))
 			require.Equal(t, sts.UID, current.UID)
 			require.Equal(t, sts.Spec.Replicas, current.Spec.Replicas)
-			// A retry may freeze automatic rollout with OnDelete once it
-			// records the receipt. Otherwise the full partition must remain.
-			if !tc.wantReceipt || current.Spec.UpdateStrategy.Type != appsv1.OnDeleteStatefulSetStrategyType {
-				require.Equal(t, sts.Spec.UpdateStrategy, current.Spec.UpdateStrategy)
-			}
+			require.Equal(t, sts.Spec.UpdateStrategy, current.Spec.UpdateStrategy)
 			if tc.wantReceipt {
 				// The unchanged attempt can record the receipt. The missing
 				// publication still blocks voter disruption.

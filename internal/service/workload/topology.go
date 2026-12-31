@@ -72,7 +72,7 @@ func (m *Manager) GrowServingVoters(ctx context.Context, logger logr.Logger, clu
 // A late growth request can arrive after publication but before acceptance.
 // A full partition keeps new ordinals on currentRevision too.
 func (v voterTemplate) canGrowServingRevision(cluster *api.OpenBaoCluster) bool {
-	if skipVoterRollout(cluster) || v.hasReplacementHold() {
+	if skipVoterRollout(cluster) || v.hasReplacementHold(cluster) {
 		return false
 	}
 	if !v.hasDistinctRevisions() {

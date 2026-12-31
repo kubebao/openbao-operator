@@ -173,18 +173,11 @@ even if you enable `spec.upgrade.preUpgradeSnapshot`. If you want a recovery poi
 ### Enable the snapshot during a retry
 
 If you enable snapshots during a retry, the operator checks whether the rollout has released a voter.
-When retry preparation switches the StatefulSet to `OnDelete`, the operator records whether the partition
-still held all voters. If it did, the operator checks the live voter revisions before starting a snapshot
-and before recording success. A template correction can make the current and update revisions identical.
-In that case, the operator still requires the snapshot unless it can confirm a replacement from the retry
-plan. For each voter selected for a reset, the operator keeps the original Pod UID until it can check
-the replacement. A new UID confirms replacement even when Kubernetes recreates the Pod from the original
-template. A later template edit does not change that result.
-If the operator cannot verify the Pod identity or revision, it waits.
+While the partition still holds all voters, the operator takes the snapshot before it continues.
 
 Once the partition releases a voter or a retry replaces one, a new snapshot cannot capture the original
-cluster. The operator skips the snapshot in that case. It also skips the snapshot if an older controller
-started the `OnDelete` retry without recording the partition. Enable snapshots before starting the upgrade
+cluster. The operator skips the snapshot in that case. It also skips the snapshot after a retry has switched
+the voters to `OnDelete`, even if it has not replaced one yet. Enable snapshots before starting the upgrade
 to ensure that the operator takes one before releasing a voter.
 
 When the operator records a missing snapshot result, it restarts the first voter's readiness timeout.
@@ -285,9 +278,14 @@ kubectl -n <namespace> patch openbaocluster <name> --type merge -p "{
 Check `status.upgradeRequests.lastHandledRetry` for the request value. The receipt confirms that the
 operator handled the request. Check the attempt and [verify the result](#verify-the-result) separately.
 
-For a multi-voter retry, the operator sets the voter StatefulSet to `OnDelete` and stages the corrected Pod template.
-It records the original Pod UIDs and checks readiness before each replacement. If one of those voters is unavailable,
-the operator repairs it first. Otherwise, it starts with the highest ordinal that needs repair.
+If the failed attempt has not released a voter and all voters are Ready, the retry continues from the full
+partition. It steps down the leader before replacing it, as in a first attempt. If the step-down failed, fix
+that cause before you retry.
+
+Otherwise, for more than one voter, the operator sets the voter StatefulSet to `OnDelete` and stages the
+corrected Pod template. It records the original Pod UIDs and checks readiness before each replacement. If one
+of those voters is unavailable, the operator repairs it first. Otherwise, it starts with the highest ordinal
+that needs repair.
 
 Raft and Autopilot must agree on a healthy leader and the voting members, including the unavailable voter.
 If Raft has removed that voter, the retry waits for membership to match the voter StatefulSet again.
@@ -297,8 +295,9 @@ ConfigMap matches the published template.
 
 The operator replaces one voter at a time. A controller restart preserves progress. The retry keeps a Pod that
 recovers on the requested template. After all voters have that template and fresh Raft health observations,
-the operator restores `RollingUpdate` and acknowledges the retry request. A repair can replace the leader.
-Clients must retry through a brief leadership change. Check `status.adminOps.lastError` when retry preparation waits.
+the operator restores `RollingUpdate` and acknowledges the retry request. A repair can replace the leader
+without a step-down. Clients must retry through a brief leadership change. Check `status.adminOps.lastError`
+when retry preparation waits.
 
 Before resetting failed Pods, the operator waits for the StatefulSet to reflect the current cluster generation
 and for the StatefulSet controller to observe that template. The Bao container image must match the resolved

@@ -87,8 +87,8 @@ func TestResetRolloutPodsForRetryUsesCurrentRenderedTarget(t *testing.T) {
 			if tc.staleRevision {
 				pod.Labels[appsv1.StatefulSetRevisionLabel] = oldRaftRevision
 			}
-			adoptRetryResetObjects(cluster, sts, pod)
-			c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(cluster, sts, pod).Build()
+			voters := retryPool(cluster, sts, pod)
+			c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(cluster, sts).WithObjects(voters...).Build()
 			manager := &Manager{client: c, reader: c, voterRolloutGuard: renderingRetryGuard{}}
 			err := manager.resetRolloutPodsForRetry(t.Context(), logr.Discard(), cluster)
 			if tc.wait || tc.deletePod {

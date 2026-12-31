@@ -30,8 +30,8 @@ func (m *Manager) prepareFailedUpgradeRetry(ctx context.Context, logger logr.Log
 	if err := m.retireStepDownJobs(ctx, logger, cluster, upgradeRetry); err != nil {
 		return err
 	}
-	// A retry can span multiple reconciles. Recheck the snapshot request
-	// even after reset preparation has switched the voters to OnDelete.
+	// A retry can span multiple reconciles. The snapshot must finish before
+	// reset preparation can replace a voter.
 	name, ready, err := m.prepareRollingSnapshot(ctx, logger, cluster)
 	if err != nil {
 		return err

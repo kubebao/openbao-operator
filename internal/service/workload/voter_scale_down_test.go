@@ -102,14 +102,6 @@ func TestPlanVoterScaleDown(t *testing.T) {
 			s.Spec.UpdateStrategy = appsv1.StatefulSetUpdateStrategy{Type: appsv1.OnDeleteStatefulSetStrategyType}
 			s.Annotations[constants.AnnotationVoterTemplateRepair] = "not-published"
 		}},
-		{name: "retry during repair", want: waitForVoterPublication, mutate: func(_ *api.OpenBaoCluster, s *appsv1.StatefulSet) {
-			s.Spec.UpdateStrategy = appsv1.StatefulSetUpdateStrategy{Type: appsv1.OnDeleteStatefulSetStrategyType}
-			s.Annotations[constants.AnnotationVoterTemplateRepair] = s.Annotations[constants.AnnotationVoterRolloutTemplate]
-			s.Annotations[constants.AnnotationVoterRetryHold] = "held"
-		}},
-		{name: "retry", want: waitForVoterPublication, mutate: func(_ *api.OpenBaoCluster, s *appsv1.StatefulSet) {
-			s.Annotations[constants.AnnotationVoterRetryHold] = "held"
-		}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			_, cluster, sts, _ := voterTemplateFixture(t)
@@ -145,7 +137,6 @@ func TestVoterRevisionsConverged(t *testing.T) {
 		{"repair", func(s *appsv1.StatefulSet) {
 			s.Annotations[constants.AnnotationVoterTemplateRepair] = s.Annotations[constants.AnnotationVoterRolloutTemplate]
 		}},
-		{"retry", func(s *appsv1.StatefulSet) { s.Annotations[constants.AnnotationVoterRetryHold] = voterRetryHoldValue }},
 		{"previous owner", func(s *appsv1.StatefulSet) { s.OwnerReferences[0].UID = "previous-cluster" }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -257,9 +248,6 @@ func TestVoterReplicasDuringRetry(t *testing.T) {
 		{name: "conflicting repair", want: 1, mutate: func(_ *api.OpenBaoCluster, s *appsv1.StatefulSet) {
 			s.Annotations[constants.AnnotationVoterTemplateRepair] = s.Annotations[constants.AnnotationVoterRolloutTemplate]
 		}},
-		{name: "retry hold absent", want: 1, mutate: func(_ *api.OpenBaoCluster, s *appsv1.StatefulSet) {
-			delete(s.Annotations, constants.AnnotationVoterRetryHold)
-		}},
 		{name: "automatic replacement enabled", want: 1, mutate: func(_ *api.OpenBaoCluster, s *appsv1.StatefulSet) {
 			s.Spec.UpdateStrategy.Type = appsv1.RollingUpdateStatefulSetStrategyType
 		}},
@@ -270,7 +258,6 @@ func TestVoterReplicasDuringRetry(t *testing.T) {
 				TargetVersion: cluster.Spec.Version, Failure: &api.ControllerErrorStatus{Reason: "PodNotReady"},
 			}
 			sts.Annotations[constants.AnnotationOpenBaoOwnerUID] = string(cluster.UID)
-			sts.Annotations[constants.AnnotationVoterRetryHold] = voterRetryHoldValue
 			sts.Spec.UpdateStrategy = appsv1.StatefulSetUpdateStrategy{Type: appsv1.OnDeleteStatefulSetStrategyType}
 			if tt.mutate != nil {
 				tt.mutate(cluster, sts)
@@ -390,9 +377,6 @@ func TestFrozenVoterPublicationReplicas(t *testing.T) {
 			s.Annotations[constants.AnnotationVoterTemplateVersion] = requestedVoterVersion
 		}},
 		{name: "another cluster", change: func(s *appsv1.StatefulSet) { s.OwnerReferences[0].UID = "other-cluster" }},
-		{name: "retry hold", change: func(s *appsv1.StatefulSet) {
-			s.Annotations[constants.AnnotationVoterRetryHold] = voterRetryHoldValue
-		}},
 		{name: "repair hold", change: func(s *appsv1.StatefulSet) {
 			s.Annotations[constants.AnnotationVoterTemplateRepair] = s.Annotations[constants.AnnotationVoterRolloutTemplate]
 		}},

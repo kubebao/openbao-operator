@@ -395,17 +395,16 @@ that Workload recorded with the template.
 
 ### Keep the snapshot across retries
 
-When Lifecycle switches a failed rollout to `OnDelete`, the same patch records whether the previous partition
-held all voters in `openbao.org/voter-retry-partition`. The record identifies the StatefulSet and upgrade
-attempt. If the partition had released a voter or a legacy retry hold has no record, Lifecycle skips a newly
-requested snapshot. It waits if the record belongs to another attempt.
+A partition over all voters proves that no voter has been replaced. Workload publishes a correction under that
+partition, and a retry with Ready voters continues from it. Lifecycle can still take a missing snapshot. It
+checks the partition before it starts the Job and again before it records success.
 
-For a full partition, Lifecycle checks the live voter Pods before starting a snapshot Job and before recording
-success. The update revision alone proves replacement only when it differs from the current revision.
-For each voter in the same attempt's reset plan, Lifecycle verifies the live Pod's owner and revision label
-and compares its UID with the recorded UID. A different UID confirms a replacement even if the Pod runs
-the original revision. Lifecycle waits for missing or terminating voters before replacing the plan.
-It carries confirmed replacements into the next plan. Each remaining reset still requires a fresh Raft check.
+After the first release, or if a voter is unavailable, the retry switches the StatefulSet to `OnDelete`.
+Lifecycle then skips a newly requested snapshot. The strategy itself marks the retry. An ordinary repair also
+uses `OnDelete` and records its template in `openbao.org/voter-template-repair`. The reset plan in
+`openbao.org/voter-retry-reset` lists the Pod UIDs that one retry can replace, so a restart cannot reset a
+voter twice. A new correction starts a new plan after Kubernetes has recreated every voter. Each remaining
+reset still requires a fresh Raft check.
 
 The manager selects the snapshot Job by cluster generation before scheduling cleanup. A spec edit supersedes an
 unfinished Job even when the target version stays the same. The manager checks ownership and uses a resource

@@ -111,7 +111,7 @@ func TestRollingPublicationV1(t *testing.T) {
 			s.Annotations[constants.AnnotationVoterRolloutTemplate] = strings.Repeat("b", 64)
 		}},
 		{"retry hold", func(_ *api.OpenBaoCluster, s *appsv1.StatefulSet) {
-			s.Annotations[constants.AnnotationVoterRetryHold] = voterRetryHoldValue
+			s.Spec.UpdateStrategy.Type = appsv1.OnDeleteStatefulSetStrategyType
 		}},
 		{"repair", func(_ *api.OpenBaoCluster, s *appsv1.StatefulSet) {
 			s.Annotations[constants.AnnotationVoterTemplateRepair] = s.Annotations[constants.AnnotationVoterRolloutTemplate]

@@ -525,5 +525,4 @@ func TestRollingRetryHoldsAllPublishedVotersDuringScaleDown(t *testing.T) {
 	require.Error(t, m.resetRolloutPodsForRetry(t.Context(), logr.Discard(), cluster))
 	require.NoError(t, m.client.Get(t.Context(), client.ObjectKeyFromObject(sts), sts))
 	require.Equal(t, appsv1.OnDeleteStatefulSetStrategyType, sts.Spec.UpdateStrategy.Type)
-	require.NotEmpty(t, sts.Annotations[constants.AnnotationVoterRetryHold])
 }

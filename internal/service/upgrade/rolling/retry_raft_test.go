@@ -109,7 +109,6 @@ func TestRaftRetryDoesNotResetReplacementAfterLostAcknowledgement(t *testing.T) 
 func TestRaftRetryRepairsFailedTemplateOneVoterAtATime(t *testing.T) {
 	m, cluster, sts, observer := raftRetryFixture(t)
 	sts.Spec.UpdateStrategy = appsv1.StatefulSetUpdateStrategy{Type: appsv1.OnDeleteStatefulSetStrategyType}
-	sts.Annotations[constants.AnnotationVoterRetryHold] = voterRetryHoldValue
 	require.NoError(t, m.client.Update(t.Context(), sts))
 	old := map[string]*corev1.Pod{}
 	for _, name := range []string{"bao-0", "bao-1", "bao-2"} {
@@ -151,7 +150,6 @@ func TestRaftRetryReleasesOnDeleteHoldOnlyAfterAllVotersCatchUp(t *testing.T) {
 	m, cluster, sts, observer := rollingRaftFixture(t, 0)
 	requestFailedRetry(t, m, cluster)
 	sts.Annotations[constants.AnnotationResolvedMainImage] = cluster.Spec.Image
-	sts.Annotations[constants.AnnotationVoterRetryHold] = voterRetryHoldValue
 	sts.Spec.UpdateStrategy = appsv1.StatefulSetUpdateStrategy{Type: appsv1.OnDeleteStatefulSetStrategyType}
 	sts.Status.CurrentRevision = oldRaftRevision
 	require.NoError(t, m.client.Update(t.Context(), sts))
@@ -167,7 +165,6 @@ func TestRaftRetryReleasesOnDeleteHoldOnlyAfterAllVotersCatchUp(t *testing.T) {
 	require.NoError(t, m.client.Get(t.Context(), client.ObjectKeyFromObject(sts), sts))
 	require.Equal(t, appsv1.RollingUpdateStatefulSetStrategyType, sts.Spec.UpdateStrategy.Type)
 	require.EqualValues(t, 0, *sts.Spec.UpdateStrategy.RollingUpdate.Partition)
-	require.Empty(t, sts.Annotations[constants.AnnotationVoterRetryHold])
 	for _, name := range []string{"bao-0", "bao-1", "bao-2"} {
 		pod := &corev1.Pod{}
 		require.NoError(t, m.client.Get(t.Context(), client.ObjectKey{Namespace: cluster.Namespace, Name: name}, pod))
@@ -195,7 +192,6 @@ func TestRaftRetryWaitsForCorrectedTemplateEvenWhenLogicalPartitionIsZero(t *tes
 	require.Error(t, m.resetRolloutPodsForRetry(t.Context(), logr.Discard(), cluster))
 	require.NoError(t, m.client.Get(t.Context(), client.ObjectKeyFromObject(sts), sts))
 	require.Equal(t, appsv1.OnDeleteStatefulSetStrategyType, sts.Spec.UpdateStrategy.Type)
-	require.NotEmpty(t, sts.Annotations[constants.AnnotationVoterRetryHold])
 }
 
 func TestRaftRetryKeepsPodThatRecoversBeforeReset(t *testing.T) {

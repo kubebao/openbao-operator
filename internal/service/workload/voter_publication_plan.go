@@ -14,6 +14,7 @@ const (
 	waitForVoterRollout voterPublicationAction = iota
 	rebindVoterRepair
 	keepVoterTemplate
+	keepVoterPartition
 	holdVoterRetry
 	freezeVoterPartition
 	refreshVoterPreparation
@@ -40,6 +41,9 @@ func (v voterTemplate) planPublication(
 	if progress := cluster.Status.Upgrade; progress != nil && progress.Failure != nil {
 		if progress.Inputs != nil && progress.TargetVersion != cluster.Spec.Version {
 			return waitForVoterRollout
+		}
+		if v.allOrdinalsHeld() {
+			return keepVoterPartition
 		}
 		return holdVoterRetry
 	}

@@ -89,7 +89,7 @@ func AssessVoters(cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet, spec Sta
 func (v voterTemplate) assessUpgrade(cluster *api.OpenBaoCluster, spec StatefulSetSpec) VoterChange {
 	current := *v.sts.Spec.Replicas
 	switch {
-	case v.workloadOwnsRollout(cluster) && (v.hasDistinctRevisions() || v.hasReplacementHold()):
+	case v.workloadOwnsRollout(cluster) && (v.hasDistinctRevisions() || v.hasReplacementHold(cluster)):
 		return VoterChange{Replicas: current, Action: FinishVoterRollout}
 	case spec.Replicas > current:
 		// New ordinals join on the serving version before the upgrade.
@@ -160,8 +160,7 @@ func (v voterTemplate) retainFailedPopulation(cluster *api.OpenBaoCluster, reque
 		return true
 	}
 	return cluster.Status.Initialized && portworkload.ServingPoolKnown(cluster) &&
-		progress.TargetVersion == cluster.Spec.Version && v.retry == voterRetryHoldValue && v.repair == "" &&
-		sts.Spec.UpdateStrategy.Type == appsv1.OnDeleteStatefulSetStrategyType && sts.DeletionTimestamp == nil &&
+		progress.TargetVersion == cluster.Spec.Version && v.heldForRetry(cluster) && sts.DeletionTimestamp == nil &&
 		resourceownership.HasManagedControllerOwnerProof(sts, cluster, api.GroupVersion.WithKind("OpenBaoCluster"))
 }
 
@@ -236,7 +235,7 @@ func (v voterTemplate) planVoterScaleDown(cluster *api.OpenBaoCluster, spec Stat
 	if !portworkload.ServingPoolKnown(cluster) {
 		return waitForVoterPublication
 	}
-	if v.matchingRevisionsWithoutHold() {
+	if v.matchingRevisionsWithoutHold(cluster) {
 		return v.beforeVoterRemoval(spec)
 	}
 	if spec.SkipReconciliation || skipVoterRollout(cluster) || cluster.Status.CurrentVersion == "" {
@@ -256,12 +255,12 @@ func (v voterTemplate) planVoterScaleDown(cluster *api.OpenBaoCluster, spec Stat
 func VoterRevisionsConverged(cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet) bool {
 	return sts != nil && sts.DeletionTimestamp.IsZero() &&
 		sts.Status.ObservedGeneration >= sts.Generation && sts.Status.CurrentRevision != "" &&
-		readVoterTemplate(sts).matchingRevisionsWithoutHold() &&
+		readVoterTemplate(sts).matchingRevisionsWithoutHold(cluster) &&
 		resourceownership.HasManagedControllerOwnerProof(sts, cluster, api.GroupVersion.WithKind("OpenBaoCluster"))
 }
 
-func (v voterTemplate) matchingRevisionsWithoutHold() bool {
-	return !v.hasReplacementHold() && v.sts.Status.CurrentRevision == v.sts.Status.UpdateRevision
+func (v voterTemplate) matchingRevisionsWithoutHold(cluster *api.OpenBaoCluster) bool {
+	return !v.hasReplacementHold(cluster) && v.sts.Status.CurrentRevision == v.sts.Status.UpdateRevision
 }
 
 func (v voterTemplate) beforeVoterRemoval(spec StatefulSetSpec) voterScaleDownAction {

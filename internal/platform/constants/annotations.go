@@ -20,10 +20,6 @@ const (
 	AnnotationVoterRolloutObservation = "openbao.org/voter-rollout-observation"
 	// AnnotationVoterTemplateRepair holds an ordinary template correction under OnDelete.
 	AnnotationVoterTemplateRepair = "openbao.org/voter-template-repair"
-	// AnnotationVoterRetryHold freezes automatic replacement while rolling retry repairs voters.
-	AnnotationVoterRetryHold = "openbao.org/voter-retry-hold"
-	// AnnotationVoterRetryPartition records whether the partition released a voter before a retry hold.
-	AnnotationVoterRetryPartition = "openbao.org/voter-retry-partition"
 	// AnnotationSnapshotTransition binds a generation-only Job to the rolling transition that used it.
 	AnnotationSnapshotTransition = "openbao.org/snapshot-transition"
 	// AnnotationVoterRetryReset records the Pod identities selected for one retry.

@@ -67,19 +67,8 @@ func TestRollingRetryWaitsForForegroundExecutorRetirement(t *testing.T) {
 	require.NoError(t, controller.Get(ctx, client.ObjectKeyFromObject(sts), sts))
 	require.Equal(t, appsv1.RollingUpdateStatefulSetStrategyType, sts.Spec.UpdateStrategy.Type)
 	finishStepDownDeletion(t, controller, job, pod)
-	_, err = newManager().Reconcile(ctx, logr.Discard(), cluster)
-	require.ErrorIs(t, err, operatorerrors.ErrTransientKubernetesAPI)
-	require.NoError(t, controller.Get(ctx, client.ObjectKeyFromObject(sts), sts))
-	require.Equal(t, appsv1.OnDeleteStatefulSetStrategyType, sts.Spec.UpdateStrategy.Type)
-	require.Equal(t, "old-execution", cluster.Status.Upgrade.ExecutionID)
-	require.NotEmpty(t, upgrade.PendingRetry(cluster))
-
-	// Kubernetes observes the hold and all replacements. Only then can
-	// the retry complete, after two fresh Raft observations.
-	reportVoterRollout(t, f.original, sts, 0, cluster.Spec.Version)
-	_, err = newManager().Reconcile(ctx, logr.Discard(), cluster)
-	require.ErrorContains(t, err, "awaiting a fresh Autopilot observation")
-	f.raft.index++
+	// No voter was released. The new attempt continues from the full partition.
+	reportVoterRollout(t, f.original, sts, 3, cluster.Spec.Version)
 	_, err = newManager().Reconcile(ctx, logr.Discard(), cluster)
 	require.ErrorIs(t, err, operatorerrors.ErrTransientClusterState)
 	require.NoError(t, k8sClient.Get(ctx, client.ObjectKeyFromObject(cluster), cluster))
@@ -87,6 +76,9 @@ func TestRollingRetryWaitsForForegroundExecutorRetirement(t *testing.T) {
 	require.NotEqual(t, "old-execution", cluster.Status.Upgrade.ExecutionID)
 	require.Nil(t, cluster.Status.Upgrade.Failure)
 	require.Empty(t, upgrade.PendingRetry(cluster))
+	held := sts.Spec.UpdateStrategy
+	require.NoError(t, controller.Get(ctx, client.ObjectKeyFromObject(sts), sts))
+	require.Equal(t, held, sts.Spec.UpdateStrategy)
 	accepted := cluster.Status.Upgrade.ExecutionID
 	_, err = newManager().Reconcile(ctx, logr.Discard(), cluster)
 	require.ErrorIs(t, err, operatorerrors.ErrTransientClusterState)

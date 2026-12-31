@@ -155,11 +155,12 @@ func TestPrepareFailedUpgradeRetry_EmitsRetryEvents(t *testing.T) {
 		},
 	}
 	staleTargetPod := retryPodForResetTest(cluster.Namespace, targetPod, "rev-bad", "openbao/openbao:2.4.0", false)
-	adoptRetryResetObjects(cluster, sts, staleJob, staleTargetPod)
+	adoptRetryResetObjects(cluster, sts, staleJob)
+	voters := retryPool(cluster, sts, staleTargetPod)
 	recorder := events.NewFakeRecorder(10)
 	k8sClient := fake.NewClientBuilder().
 		WithScheme(scheme).
-		WithObjects(withoutUpgradeStatus(cluster), staleJob, sts, staleTargetPod).
+		WithObjects(withoutUpgradeStatus(cluster), staleJob, sts).WithObjects(voters...).
 		WithStatusSubresource(&openbaov1alpha1.OpenBaoCluster{}).
 		WithReturnManagedFields().
 		Build()

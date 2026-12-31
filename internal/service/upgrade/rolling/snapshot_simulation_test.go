@@ -269,6 +269,11 @@ func (w *snapshotWorld) seedFailedUpgrade() {
 		Failure: &api.ControllerErrorStatus{Reason: upgrade.ReasonPodNotReady, At: &now},
 	}
 	require.NoError(w.t, w.Client.Status().Update(w.t.Context(), c))
+	// The retry resets this voter instead of continuing from its partition.
+	unavailable := &corev1.Pod{}
+	require.NoError(w.t, w.Get(w.t.Context(), client.ObjectKey{Namespace: w.key.Namespace, Name: w.key.Name + "-2"}, unavailable))
+	unavailable.Status.Conditions[0].Status = corev1.ConditionFalse
+	require.NoError(w.t, w.Client.Status().Update(w.t.Context(), unavailable))
 }
 
 func (w *snapshotWorld) scheduleRecovery() {

@@ -21,7 +21,7 @@ type voterTemplate struct {
 	sts                        *appsv1.StatefulSet
 	partition                  *int32
 	marker                     string
-	repair, retry              string
+	repair                     string
 	generation, version, image string
 }
 
@@ -33,7 +33,6 @@ func readVoterTemplate(sts *appsv1.StatefulSet) voterTemplate {
 		// a later request. This controller finishes it as an ordinary rollout.
 		marker:     strings.TrimPrefix(a[constants.AnnotationVoterRolloutTemplate], "deferred:"),
 		repair:     a[constants.AnnotationVoterTemplateRepair],
-		retry:      a[constants.AnnotationVoterRetryHold],
 		generation: a[constants.AnnotationClusterGeneration],
 		version:    a[constants.AnnotationVoterTemplateVersion],
 		image:      a[constants.AnnotationResolvedMainImage],
@@ -83,11 +82,15 @@ func (v voterTemplate) ordinalReleased(ordinal int32) bool {
 	return v.partition != nil && ordinal >= *v.partition
 }
 
+func (v voterTemplate) allOrdinalsHeld() bool {
+	return v.partition != nil && *v.partition >= *v.sts.Spec.Replicas
+}
+
 // A partition can hold the entire requested range before OrderedReady
 // creates every Pod. A verified retained Pod identifies its mount then.
 func (v voterTemplate) holdsAllOrdinals() bool {
 	sts := v.sts
-	return v.retry == "" && sts.Spec.Replicas != nil &&
+	return sts.Spec.Replicas != nil &&
 		sts.Spec.UpdateStrategy.Type == appsv1.RollingUpdateStatefulSetStrategyType &&
 		v.partition != nil && *v.partition >= *sts.Spec.Replicas &&
 		sts.Status.UpdatedReplicas == 0
@@ -151,7 +154,7 @@ func (m *Manager) CheckVoterConfig(ctx context.Context, cluster *api.OpenBaoClus
 }
 
 func (v voterTemplate) publication(cluster *api.OpenBaoCluster) (portworkload.VoterPublication, bool) {
-	if v.marker == "" || v.retry != "" || v.awaitingRepairTemplate() ||
+	if v.marker == "" || v.awaitingRepairTemplate() ||
 		(v.repair == "" && v.sts.Spec.UpdateStrategy.Type != appsv1.RollingUpdateStatefulSetStrategyType) {
 		return portworkload.VoterPublication{}, false
 	}

@@ -367,7 +367,7 @@ func TestSingleVoterRejectsRetargetDuringLegacyUpgrade(t *testing.T) {
 // A withdrawn change can leave the only voter locked. Release it once the
 // published template belongs to the current request.
 func TestReleaseHeldSingleVoter(t *testing.T) {
-	for _, name := range []string{"withdrawn", "registered withdrawal", "image change", "held by the 0.7 controller", "version pending", "active upgrade", "operation lock", "old generation", "another owner", "retry hold", "pending scale"} {
+	for _, name := range []string{"withdrawn", "registered withdrawal", "image change", "held by the 0.7 controller", "version pending", "active upgrade", "operation lock", "old generation", "another owner", "pending scale"} {
 		t.Run(name, func(t *testing.T) {
 			m, c, sts, _ := voterTemplateFixture(t)
 			c.Spec.Replicas = 1
@@ -395,8 +395,6 @@ func TestReleaseHeldSingleVoter(t *testing.T) {
 				require.NoError(t, m.client.Get(t.Context(), client.ObjectKey{Namespace: sts.Namespace, Name: sts.Name + "-0"}, pod))
 				pod.OwnerReferences[0].UID = otherVoterOwner
 				require.NoError(t, m.client.Update(t.Context(), pod))
-			case "retry hold":
-				sts.Annotations[constants.AnnotationVoterRetryHold] = voterRetryHoldValue
 			case "pending scale":
 				c.Spec.Replicas = 3
 			}
@@ -413,25 +411,31 @@ func TestReleaseHeldSingleVoter(t *testing.T) {
 	}
 }
 
-func TestFailedUpgradeRetryHoldsVoters(t *testing.T) {
-	for partition, state := range map[int32]string{3: "held/", 2: "released/"} {
-		t.Run(state, func(t *testing.T) {
+func TestCorrectionAfterFailedUpgrade(t *testing.T) {
+	onDelete := appsv1.StatefulSetUpdateStrategy{Type: appsv1.OnDeleteStatefulSetStrategyType}
+	for _, tt := range []struct {
+		name      string
+		partition int32
+		want      appsv1.StatefulSetUpdateStrategy
+	}{
+		{"before the first release", 3, portworkload.PartitionedStrategy(&appsv1.StatefulSet{}, 3)},
+		{"after the first release", 2, onDelete},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
 			m, cluster, sts, _ := voterTemplateFixture(t)
 			cluster.Status.CurrentVersion = previousVoterVersion
 			cluster.Status.Upgrade = &openbaov1alpha1.UpgradeProgress{
 				TargetVersion: cluster.Spec.Version, FromVersion: cluster.Status.CurrentVersion, CurrentPartition: 3,
 				Failure: &openbaov1alpha1.ControllerErrorStatus{Reason: "StepDownTimeout"},
 			}
-			sts.Spec.UpdateStrategy.RollingUpdate.Partition = &partition
+			sts.Spec.UpdateStrategy.RollingUpdate.Partition = &tt.partition
 			require.NoError(t, m.client.Update(t.Context(), sts))
 			desired := sts.DeepCopy()
 			desired.Spec.Template.Annotations = map[string]string{"config": "corrected"}
 			spec := StatefulSetSpec{Pool: constants.LabelValueOpenBaoWorkloadPoolVoter}
 			require.NoError(t, m.prepareVoterTemplateRollout(t.Context(), cluster, spec, sts, desired))
 			require.NoError(t, m.client.Get(t.Context(), client.ObjectKeyFromObject(sts), sts))
-			require.Equal(t, appsv1.OnDeleteStatefulSetStrategyType, sts.Spec.UpdateStrategy.Type)
-			require.Equal(t, voterRetryHoldValue, sts.Annotations[constants.AnnotationVoterRetryHold])
-			require.Contains(t, sts.Annotations[constants.AnnotationVoterRetryPartition], state)
+			require.Equal(t, tt.want, sts.Spec.UpdateStrategy)
 		})
 	}
 }

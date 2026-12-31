@@ -426,11 +426,7 @@ func TestRollingPreparationAnotherCorrection(t *testing.T) {
 	c.Generation++
 	c.Spec.Image = "mirror.example/bao:2.4.4"
 	require.NoError(t, m.client.Update(ctx, c))
-	before := sts.DeepCopy()
 	sts.Spec.Template.Spec.Containers[0].Image = c.Spec.Image
-	sts.Spec.UpdateStrategy = appsv1.StatefulSetUpdateStrategy{Type: appsv1.OnDeleteStatefulSetStrategyType}
-	sts.Annotations[constants.AnnotationVoterRetryHold] = voterRetryHoldValue
-	portworkload.RecordVoterRetryPartition(c, before, sts)
 	require.NoError(t, m.client.Update(ctx, sts))
 	reconcile := func() {
 		t.Helper()
@@ -527,8 +523,6 @@ func TestLateSnapshotLosesSourceDuringRetry(t *testing.T) {
 		t.Run(kind, func(t *testing.T) {
 			ctx := t.Context()
 			m, c, sts, job := lateRecovery(t, true, false)
-			require.NoError(t, m.holdVotersForRetry(ctx, c, sts))
-			require.NoError(t, m.client.Get(ctx, client.ObjectKeyFromObject(c), c))
 			if kind != "reserved worker" {
 				c.Status.SetRollingPreparation(nil)
 				require.NoError(t, m.client.Status().Update(ctx, c))
@@ -543,12 +537,7 @@ func TestLateSnapshotLosesSourceDuringRetry(t *testing.T) {
 			before, err := m.snapshotSource(ctx, c)
 			require.NoError(t, err)
 			require.NotNil(t, before)
-			pod := &corev1.Pod{}
-			require.NoError(t, m.client.Get(ctx, client.ObjectKey{Namespace: c.Namespace, Name: sts.Name + "-2"}, pod))
-			require.NoError(t, m.client.Delete(ctx, pod))
-			pod.UID, pod.ResourceVersion = replacementSnapshotVoterUID, ""
-			pod.Labels[appsv1.StatefulSetRevisionLabel] = sts.Status.UpdateRevision
-			require.NoError(t, m.client.Create(ctx, pod))
+			require.NoError(t, m.client.Update(ctx, portworkload.WithPartition(sts, 2)))
 			after, err := m.snapshotSource(ctx, c)
 			require.NoError(t, err)
 			require.Nil(t, after)

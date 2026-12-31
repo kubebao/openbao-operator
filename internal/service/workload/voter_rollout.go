@@ -22,8 +22,6 @@ import (
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 )
 
-const voterRetryHoldValue = "true"
-
 // prepareVoterTemplateRollout protects the published voters before the caller
 // writes the ConfigMap and StatefulSet. Hash the rendered template before API
 // defaulting to detect field removals as well as additions.
@@ -127,7 +125,7 @@ func (m *Manager) prepareVoterPublication(
 	existing := template.sts
 	action := template.planPublication(cluster, desired, fingerprint)
 	if action == rebindVoterRepair {
-		if err := m.holdVoterTemplate(ctx, cluster, existing, constants.AnnotationVoterTemplateRepair, fingerprint); err != nil {
+		if err := m.holdVoterTemplate(ctx, cluster, existing, fingerprint); err != nil {
 			return err
 		}
 		// Use the patched object for both the scale decision and any
@@ -178,8 +176,10 @@ func (m *Manager) applyVoterHold(
 		return "", portworkload.ErrVoterTemplateRolloutPending
 	case keepVoterTemplate:
 		return template.marker, nil
+	case keepVoterPartition:
+		return fingerprint, m.lockVoterPartition(ctx, cluster, existing, portworkload.VoterPartition(existing))
 	case holdVoterRetry:
-		return fingerprint, m.holdVoterTemplate(ctx, cluster, existing, constants.AnnotationVoterRetryHold, voterRetryHoldValue)
+		return fingerprint, m.holdVoterTemplate(ctx, cluster, existing, "")
 	case freezeVoterPartition, refreshVoterPreparation:
 		return fingerprint, m.freezeVoterPublication(ctx, cluster, existing, action == refreshVoterPreparation)
 	case restoreVoterMarkers:
@@ -190,7 +190,7 @@ func (m *Manager) applyVoterHold(
 		if err := m.requireVoterTemplateRepair(ctx, template); err != nil {
 			return "", err
 		}
-		return fingerprint, m.holdVoterTemplate(ctx, cluster, existing, constants.AnnotationVoterTemplateRepair, fingerprint)
+		return fingerprint, m.holdVoterTemplate(ctx, cluster, existing, fingerprint)
 	default:
 		return "", fmt.Errorf("unknown voter publication action %d", action)
 	}
@@ -323,14 +323,14 @@ func (v voterTemplate) scaleAllowed(cluster *openbaov1alpha1.OpenBaoCluster, des
 
 // Stage a corrected template without raising an in-flight partition or allowing
 // Kubernetes to advance on readiness alone. Guarded repairs own replacements
-// until every voter has the requested template and fresh Raft health.
-func (m *Manager) holdVoterTemplate(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, existing *appsv1.StatefulSet, annotation, value string) error {
+// until every voter has the requested template and fresh Raft health. Only an
+// ordinary repair records its template. An upgrade retry has no such record.
+func (m *Manager) holdVoterTemplate(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, existing *appsv1.StatefulSet, repair string) error {
 	return m.updateVoterHold(ctx, cluster, existing, func(live *appsv1.StatefulSet) *appsv1.StatefulSet {
 		held := live.DeepCopy()
 		held.Spec.UpdateStrategy = appsv1.StatefulSetUpdateStrategy{Type: appsv1.OnDeleteStatefulSetStrategyType}
-		metav1.SetMetaDataAnnotation(&held.ObjectMeta, annotation, value)
-		if annotation == constants.AnnotationVoterRetryHold {
-			portworkload.RecordVoterRetryPartition(cluster, live, held)
+		if repair != "" {
+			metav1.SetMetaDataAnnotation(&held.ObjectMeta, constants.AnnotationVoterTemplateRepair, repair)
 		}
 		return held
 	})
@@ -340,7 +340,7 @@ func (m *Manager) holdVoterTemplate(ctx context.Context, cluster *openbaov1alpha
 // Even an incomplete publication can block a restart while revisions differ.
 func VoterRolloutOwnsReplacements(cluster *openbaov1alpha1.OpenBaoCluster, sts *appsv1.StatefulSet) bool {
 	template := readVoterTemplate(sts)
-	if template.hasReplacementHold() {
+	if template.hasReplacementHold(cluster) {
 		return true
 	}
 	return sts.Status.CurrentRevision != sts.Status.UpdateRevision &&
@@ -348,8 +348,15 @@ func VoterRolloutOwnsReplacements(cluster *openbaov1alpha1.OpenBaoCluster, sts *
 }
 
 // A repair or retry can still own the voters after the revisions converge.
-func (v voterTemplate) hasReplacementHold() bool {
-	return v.repair != "" || v.retry != ""
+func (v voterTemplate) hasReplacementHold(cluster *openbaov1alpha1.OpenBaoCluster) bool {
+	return v.repair != "" || v.heldForRetry(cluster)
+}
+
+// OnDelete without a repair belongs to the failed upgrade. Without an upgrade
+// it is left over from a restore, and Workload returns it to RollingUpdate.
+func (v voterTemplate) heldForRetry(cluster *openbaov1alpha1.OpenBaoCluster) bool {
+	return v.repair == "" && cluster.Status.Upgrade != nil &&
+		v.sts.Spec.UpdateStrategy.Type == appsv1.OnDeleteStatefulSetStrategyType
 }
 
 // workloadOwnsRollout selects ordinary rollouts and repairs. AdminOps keeps
@@ -360,7 +367,7 @@ func (v voterTemplate) workloadOwnsRollout(cluster *openbaov1alpha1.OpenBaoClust
 	}
 	// A full partition can be the only write that committed before a
 	// publication conflict. There is no older rollout left to finish.
-	if !v.hasDistinctRevisions() && !v.hasReplacementHold() && !v.currentGeneration(cluster) {
+	if !v.hasDistinctRevisions() && !v.hasReplacementHold(cluster) && !v.currentGeneration(cluster) {
 		return false
 	}
 	return !v.publishedUpgrade(cluster) && !v.changesVersion(cluster)
@@ -402,7 +409,7 @@ func (v voterTemplate) singleVoterHeld(cluster *openbaov1alpha1.OpenBaoCluster) 
 	return portworkload.VoterPartition(v.sts) <= 0 ||
 		cluster.Spec.Replicas != 1 || !portworkload.ServesRequestedVersion(cluster) || v.changesVersion(cluster) ||
 		cluster.Status.OperationLock != nil || v.sts.DeletionTimestamp != nil ||
-		v.hasReplacementHold() || !v.currentGeneration(cluster)
+		v.hasReplacementHold(cluster) || !v.currentGeneration(cluster)
 }
 
 // ReconcileVoterRollout advances ordinary template replacements after init and

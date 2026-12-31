@@ -614,11 +614,15 @@ func testReaderTimeoutRetrySnapshot(t *testing.T, live client.WithWatch, partiti
 	require.NoError(t, live.Update(ctx, cluster))
 	require.NoError(t, publishAcceptedVoters(t, workload, cluster))
 	require.NoError(t, live.Get(ctx, key, sts))
-	require.Equal(t, appsv1.OnDeleteStatefulSetStrategyType, sts.Spec.UpdateStrategy.Type)
+	if partition < 3 {
+		require.Equal(t, appsv1.OnDeleteStatefulSetStrategyType, sts.Spec.UpdateStrategy.Type)
+	} else {
+		require.EqualValues(t, 3, portworkload.VoterPartition(sts), "no voter was released, so the correction stays held")
+	}
 	require.Equal(t, cluster.Spec.Image, portworkload.OpenBaoContainerImage(&sts.Spec.Template.Spec))
 	sts.Status.ObservedGeneration, sts.Status.UpdateRevision = sts.Generation, "corrected"
 	require.NoError(t, live.Status().Update(ctx, sts))
-	// A restarted controller can only use the persisted hold and live Pods.
+	// A restarted controller can only use the persisted strategy.
 	require.NoError(t, live.Get(ctx, key, cluster))
 	manager = newManager()
 	name, ready, err := manager.prepareRollingSnapshot(ctx, logger, cluster)

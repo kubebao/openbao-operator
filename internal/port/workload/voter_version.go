@@ -1,8 +1,6 @@
 package workload
 
 import (
-	"fmt"
-
 	appsv1 "k8s.io/api/apps/v1"
 
 	api "github.com/kubebao/openbao-operator/api/v1alpha1"
@@ -15,57 +13,6 @@ import (
 // requested version. A leading v selects another tag but not another version.
 func ServesRequestedVersion(cluster *api.OpenBaoCluster) bool {
 	return cluster.Status.CurrentVersion != "" && semver.SameVersion(cluster.Status.CurrentVersion, cluster.Spec.Version)
-}
-
-// RecordVoterRetryPartition saves the release boundary in the same patch
-// that switches the voters to OnDelete. A later template edit must keep it.
-func RecordVoterRetryPartition(cluster *api.OpenBaoCluster, before, held *appsv1.StatefulSet) {
-	strategy := before.Spec.UpdateStrategy
-	if strategy.Type == appsv1.OnDeleteStatefulSetStrategyType && before.Annotations[constants.AnnotationVoterRetryHold] != "" {
-		return
-	}
-	delete(held.Annotations, constants.AnnotationVoterRetryPartition)
-	progress := cluster.Status.Upgrade
-	if progress == nil || before.Spec.Replicas == nil ||
-		strategy.Type != appsv1.RollingUpdateStatefulSetStrategyType {
-		return
-	}
-	rolling := strategy.RollingUpdate
-	if rolling == nil || rolling.Partition == nil || *rolling.Partition < 0 || *rolling.Partition > *before.Spec.Replicas {
-		return
-	}
-	state := "released/"
-	if *rolling.Partition == *before.Spec.Replicas {
-		state = "held/"
-	}
-	held.Annotations[constants.AnnotationVoterRetryPartition] = state + retryReleaseID(progress, before)
-}
-
-// VoterRetryStartedBeforeRelease reports whether the hold replaced a full
-// partition. Older holds lost the partition, so keep their original behavior
-// and skip a late snapshot. Never use another attempt's evidence.
-func VoterRetryStartedBeforeRelease(progress *api.UpgradeProgress, sts *appsv1.StatefulSet) (bool, error) {
-	state, recorded := sts.Annotations[constants.AnnotationVoterRetryPartition]
-	if !recorded {
-		return false, nil
-	}
-	id := retryReleaseID(progress, sts)
-	switch state {
-	case "held/" + id:
-		return true, nil
-	case "released/" + id:
-		return false, nil
-	default:
-		return false, fmt.Errorf("voter retry partition does not match the upgrade attempt")
-	}
-}
-
-func retryReleaseID(progress *api.UpgradeProgress, sts *appsv1.StatefulSet) string {
-	var started int64
-	if progress.StartedAt != nil {
-		started = progress.StartedAt.Unix()
-	}
-	return fmt.Sprintf("%s/%s/%s/%d", sts.UID, progress.TargetVersion, progress.ExecutionID, started)
 }
 
 // InitialVoterVersion identifies the first published version. During

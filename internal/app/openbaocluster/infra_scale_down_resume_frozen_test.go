@@ -77,7 +77,7 @@ func TestScaleDownResumeFrozenVoterUpgrade(t *testing.T) {
 			case "repair":
 				sts.Annotations[constants.AnnotationVoterTemplateRepair] = sts.Annotations[constants.AnnotationVoterRolloutTemplate]
 			case "retry":
-				sts.Annotations[constants.AnnotationVoterRetryHold] = "held"
+				sts.Spec.UpdateStrategy = appsv1.StatefulSetUpdateStrategy{Type: appsv1.OnDeleteStatefulSetStrategyType}
 			case "missing template":
 				delete(sts.Annotations, constants.AnnotationVoterRolloutTemplate)
 			case "wrong image":

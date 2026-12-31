@@ -367,11 +367,9 @@ func TestResizeBeforeUpgradeAcceptance(t *testing.T) {
 	sts.Status.CurrentRevision, sts.Status.UpdateRevision = rolloutNewRevision, "target"
 	require.NoError(t, c.Status().Update(ctx, sts))
 	require.False(t, VoterRolloutOwnsReplacements(cluster, sts))
-	for _, hold := range []string{constants.AnnotationVoterTemplateRepair, constants.AnnotationVoterRetryHold} {
-		held := sts.DeepCopy()
-		held.Annotations[hold] = voterRetryHoldValue
-		require.True(t, VoterRolloutOwnsReplacements(cluster, held))
-	}
+	repair := sts.DeepCopy()
+	repair.Annotations[constants.AnnotationVoterTemplateRepair] = repair.Annotations[constants.AnnotationVoterRolloutTemplate]
+	require.True(t, VoterRolloutOwnsReplacements(cluster, repair))
 	released := sts.DeepCopy()
 	*released.Spec.UpdateStrategy.RollingUpdate.Partition = 2
 	require.True(t, VoterRolloutOwnsReplacements(cluster, released))
@@ -452,8 +450,9 @@ func TestVoterRevisionRule(t *testing.T) {
 	repair := onDelete.DeepCopy()
 	repair.Annotations[constants.AnnotationVoterTemplateRepair] = marker
 	retry := onDelete.DeepCopy()
-	retry.Annotations[constants.AnnotationVoterRetryHold] = voterRetryHoldValue
 	retry.Annotations[constants.AnnotationVoterRetryReset] = "checkpoint"
+	failed := cluster.DeepCopy()
+	failed.Status.Upgrade = &openbaov1alpha1.UpgradeProgress{Failure: &openbaov1alpha1.ControllerErrorStatus{Reason: "PodNotReady"}}
 
 	replace := voterDisruption{target: "bao-17-1", replacing: true}
 	unavailable := replace
@@ -482,8 +481,8 @@ func TestVoterRevisionRule(t *testing.T) {
 		{"frozen upgrade", upgrading, frozen, replace, [3]string{"old", "old", "old"}},
 		{"frozen upgrade without replacement", upgrading, frozen, voterDisruption{target: replace.target}, higherUpdated},
 		{"frozen upgrade completion", upgrading, frozen, voterDisruption{}, allUpdated},
-		{"unavailable retry", cluster, retry, unavailable, [3]string{}},
-		{"ready retry", cluster, retry, ready, higherUpdated},
+		{"unavailable retry", failed, retry, unavailable, [3]string{}},
+		{"ready retry", failed, retry, ready, higherUpdated},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			rule, err := tt.action.revisionRule(tt.cluster, tt.set)

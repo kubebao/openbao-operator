@@ -51,8 +51,7 @@ func decideStatefulSetUpdateStrategy(cluster *openbaov1alpha1.OpenBaoCluster, po
 		return statefulSetStrategyDecision{}
 	}
 	template := readVoterTemplate(existing)
-	if existing.Spec.UpdateStrategy.Type == appsv1.OnDeleteStatefulSetStrategyType &&
-		(template.repair != "" || (cluster.Status.Upgrade != nil && template.retry != "")) {
+	if existing.Spec.UpdateStrategy.Type == appsv1.OnDeleteStatefulSetStrategyType && template.hasReplacementHold(cluster) {
 		return statefulSetStrategyDecision{}
 	}
 	if pendingVersionUpgrade(cluster) {

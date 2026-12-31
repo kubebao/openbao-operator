@@ -78,7 +78,7 @@ func TestRetryRejectsVoterRecoveryBeforeDelete(t *testing.T) {
 	require.Equal(t, lower.UID, current.UID)
 	require.Nil(t, current.DeletionTimestamp)
 	require.NoError(t, live.Get(ctx, key, sts))
-	require.Equal(t, voterRetryHoldValue, sts.Annotations[constants.AnnotationVoterRetryHold])
+	require.True(t, votersOnDelete(sts))
 }
 
 func TestRetryTemplateRepairRestoresRollingStrategyThroughRealAPI(t *testing.T) {
@@ -97,7 +97,6 @@ func TestRetryTemplateRepairRestoresRollingStrategyThroughRealAPI(t *testing.T) 
 	// All replacements have returned, but Kubernetes still reports the old
 	// currentRevision until the controller releases the OnDelete hold.
 	sts.Spec.UpdateStrategy = appsv1.StatefulSetUpdateStrategy{Type: appsv1.OnDeleteStatefulSetStrategyType}
-	sts.Annotations[constants.AnnotationVoterRetryHold] = voterRetryHoldValue
 	sts.Annotations[constants.AnnotationClusterGeneration] = strconv.FormatInt(cluster.Generation, 10)
 	require.NoError(t, live.Update(ctx, sts))
 	sts.Status.ObservedGeneration, sts.Status.CurrentReplicas, sts.Status.UpdatedReplicas = sts.Generation, 0, 3
@@ -118,7 +117,6 @@ func TestRetryTemplateRepairRestoresRollingStrategyThroughRealAPI(t *testing.T) 
 	require.NoError(t, live.Get(ctx, client.ObjectKeyFromObject(sts), sts))
 	require.Equal(t, appsv1.RollingUpdateStatefulSetStrategyType, sts.Spec.UpdateStrategy.Type)
 	require.EqualValues(t, 0, *sts.Spec.UpdateStrategy.RollingUpdate.Partition)
-	require.Empty(t, sts.Annotations[constants.AnnotationVoterRetryHold])
 	for name, uid := range identities {
 		pod := &corev1.Pod{}
 		require.NoError(t, live.Get(ctx, client.ObjectKey{Namespace: cluster.Namespace, Name: name}, pod))

@@ -416,11 +416,11 @@ func TestPrepareFailedUpgradeRetry_DeletesStaleCompletedPod(t *testing.T) {
 	currentTargetPod := retryPodForResetTest(cluster.Namespace, "retry-cluster-1", "rev-good", "openbao/openbao:2.5.0", true)
 	staleCompletedPod := retryPodForResetTest(cluster.Namespace, "retry-cluster-2", "rev-bad", "openbao/openbao:retry-image-does-not-exist", false)
 
-	adoptRetryResetObjects(cluster, sts, currentTargetPod, staleCompletedPod)
+	voters := retryPool(cluster, sts, currentTargetPod, staleCompletedPod)
 	k8sClient := fake.NewClientBuilder().
 		WithScheme(scheme).
 		WithStatusSubresource(&openbaov1alpha1.OpenBaoCluster{}).
-		WithObjects(withoutUpgradeStatus(cluster), sts, currentTargetPod, staleCompletedPod).
+		WithObjects(withoutUpgradeStatus(cluster), sts).WithObjects(voters...).
 		Build()
 	seedUpgradeStatus(t, k8sClient, cluster)
 	manager := &Manager{
@@ -576,11 +576,12 @@ func TestPrepareFailedUpgradeRetry_SuccessClearsFailureAndRemovesRetrySignal(t *
 				},
 			}
 			staleTargetPod := retryPodForResetTest(cluster.Namespace, targetPod, "rev-bad", "openbao/openbao:retry-image-does-not-exist", false)
-			adoptRetryResetObjects(cluster, sts, staleJob, staleTargetPod)
+			adoptRetryResetObjects(cluster, sts, staleJob)
+			voters := retryPool(cluster, sts, staleTargetPod)
 			builder := fake.NewClientBuilder().
 				WithScheme(scheme).
 				WithStatusSubresource(&openbaov1alpha1.OpenBaoCluster{}).
-				WithObjects(withoutUpgradeStatus(cluster), staleJob, sts, staleTargetPod)
+				WithObjects(withoutUpgradeStatus(cluster), staleJob, sts).WithObjects(voters...)
 			if tt.withManagedFields {
 				builder = builder.WithReturnManagedFields()
 			}

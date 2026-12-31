@@ -79,7 +79,6 @@ func TestRollingRetryRequiresObservedRenderedTarget(t *testing.T) {
 					Annotations: map[string]string{
 						constants.AnnotationClusterGeneration: strconv.FormatInt(sourceGeneration, 10),
 						constants.AnnotationResolvedMainImage: resolvedImage,
-						constants.AnnotationVoterRetryHold:    "true",
 					},
 				},
 				Spec: appsv1.StatefulSetSpec{
@@ -109,16 +108,19 @@ func TestRollingRetryRequiresObservedRenderedTarget(t *testing.T) {
 				sts.Status.UpdateRevision = "target"
 				require.NoError(t, k8sClient.Status().Update(ctx, sts))
 			}
-			pod := &corev1.Pod{
-				ObjectMeta: metav1.ObjectMeta{
-					Name: cluster.Name + "-2", Namespace: namespace,
-					OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(sts, appsv1.SchemeGroupVersion.WithKind("StatefulSet"))},
-					Labels:          map[string]string{appsv1.StatefulSetRevisionLabel: "old"},
-					Finalizers:      []string{"test.openbao.org/retain"},
-				},
-				Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: constants.ContainerBao, Image: "openbao/openbao:old"}}},
+			var pod *corev1.Pod
+			for ordinal := range 3 {
+				pod = &corev1.Pod{
+					ObjectMeta: metav1.ObjectMeta{
+						Name: cluster.Name + "-" + strconv.Itoa(ordinal), Namespace: namespace,
+						OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(sts, appsv1.SchemeGroupVersion.WithKind("StatefulSet"))},
+						Labels:          map[string]string{appsv1.StatefulSetRevisionLabel: "old"},
+						Finalizers:      []string{"test.openbao.org/retain"},
+					},
+					Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: constants.ContainerBao, Image: "openbao/openbao:old"}}},
+				}
+				require.NoError(t, k8sClient.Create(ctx, pod))
 			}
-			require.NoError(t, k8sClient.Create(ctx, pod))
 			manager := rolling.NewManager(controller, k8sScheme, nil, portopenbao.ClientConfig{}, nil, "").
 				WithAdminOpsStatusMutator(mutateStatus)
 			require.NoError(t, k8sClient.Get(ctx, client.ObjectKeyFromObject(cluster), cluster))
@@ -193,7 +195,7 @@ func TestScaleDownRetryPublication(t *testing.T) {
 				return err
 			}
 			require.ErrorContains(t, retry(), "has not observed the rendered retry target")
-			require.NotEmpty(t, sts.Annotations[constants.AnnotationVoterRetryHold])
+			require.Equal(t, appsv1.OnDeleteStatefulSetStrategyType, sts.Spec.UpdateStrategy.Type)
 			sts.Status.ObservedGeneration = sts.Generation
 			require.NoError(t, k8sClient.Status().Update(ctx, sts))
 
@@ -215,7 +217,7 @@ func TestScaleDownRetryPublication(t *testing.T) {
 			require.Equal(t, tt.replicas, *sts.Spec.Replicas)
 			if tt.partition > 0 {
 				require.ErrorContains(t, err, "waiting for the reset voter")
-				require.NotEmpty(t, sts.Annotations[constants.AnnotationVoterRetryHold])
+				require.Equal(t, appsv1.OnDeleteStatefulSetStrategyType, sts.Spec.UpdateStrategy.Type)
 				pod := &corev1.Pod{}
 				key.Name += "-1"
 				require.True(t, apierrors.IsNotFound(k8sClient.Get(ctx, key, pod)))
@@ -223,7 +225,6 @@ func TestScaleDownRetryPublication(t *testing.T) {
 			}
 			// Envtest has no OpenBao server for the health check after retry acceptance.
 			require.ErrorIs(t, err, operatorerrors.ErrTransientClusterState)
-			require.Empty(t, sts.Annotations[constants.AnnotationVoterRetryHold])
 			require.Equal(t, appsv1.RollingUpdateStatefulSetStrategyType, sts.Spec.UpdateStrategy.Type)
 			require.NoError(t, k8sClient.Get(ctx, key, cluster))
 			require.Empty(t, upgrade.PendingRetry(cluster))

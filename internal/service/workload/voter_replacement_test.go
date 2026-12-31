@@ -75,7 +75,6 @@ func TestVoterReplacementOwnership(t *testing.T) {
 				c.Status.Upgrade = &api.UpgradeProgress{Failure: &api.ControllerErrorStatus{Reason: "PodNotReady"}}
 				s.Spec.UpdateStrategy = onDelete
 				s.Status.CurrentRevision = s.Status.UpdateRevision
-				s.Annotations[constants.AnnotationVoterRetryHold] = voterRetryHoldValue
 			},
 			resizeYields: true, scaleDown: waitForVoterPublication,
 		},

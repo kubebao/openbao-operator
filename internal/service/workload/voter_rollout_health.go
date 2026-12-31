@@ -229,9 +229,7 @@ func (action voterDisruption) revisionRule(cluster *openbaov1alpha1.OpenBaoClust
 	template := readVoterTemplate(sts)
 	ordered := template.repair == ""
 	if action.retryPod != nil {
-		if sts.Spec.UpdateStrategy.Type != appsv1.OnDeleteStatefulSetStrategyType ||
-			template.retry != voterRetryHoldValue ||
-			sts.Annotations[constants.AnnotationVoterRetryReset] == "" {
+		if !template.heldForRetry(cluster) || sts.Annotations[constants.AnnotationVoterRetryReset] == "" {
 			return voterRevisionRule{}, fmt.Errorf("waiting for the voter retry hold and checkpoint")
 		}
 		// An unavailable original voter can be repaired before higher ordinals.

@@ -14,6 +14,7 @@ import (
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	operatorerrors "github.com/kubebao/openbao-operator/internal/platform/errors"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 	workloadsvc "github.com/kubebao/openbao-operator/internal/service/workload"
 )
 
@@ -80,7 +81,6 @@ func TestRaftRetryRechecksReadinessAfterCheckpoint(t *testing.T) {
 	require.True(t, apierrors.IsNotFound(m.client.Get(t.Context(), client.ObjectKey{Namespace: testNamespace, Name: "bao-2"}, &corev1.Pod{})))
 	require.NoError(t, m.client.Get(t.Context(), key, sts))
 	require.Equal(t, appsv1.OnDeleteStatefulSetStrategyType, sts.Spec.UpdateStrategy.Type)
-	require.Equal(t, voterRetryHoldValue, sts.Annotations[constants.AnnotationVoterRetryHold])
 	current, _, err := readRetryResetPlan(sts)
 	require.NoError(t, err)
 	require.Equal(t, plan, current)
@@ -108,7 +108,7 @@ func TestRaftRetryRechecksAuthorityDuringObservation(t *testing.T) {
 				case "checkpoint", "hold":
 					require.NoError(t, m.client.Get(ctx, client.ObjectKeyFromObject(sts), sts))
 					if change == "hold" {
-						delete(sts.Annotations, constants.AnnotationVoterRetryHold)
+						sts = portworkload.WithPartition(sts, 0)
 					} else {
 						delete(sts.Annotations, constants.AnnotationVoterRetryReset)
 					}
@@ -150,6 +150,31 @@ func TestRaftRetryRechecksAuthorityDuringObservation(t *testing.T) {
 	}
 }
 
+// Another correction can arrive while Kubernetes is recreating a voter from
+// the previous one. The next plan must include that replacement.
+func TestRetryWaitsForRecreationBeforeNextCorrection(t *testing.T) {
+	ctx := t.Context()
+	m, cluster, sts, observer := retryOrderFixture(t)
+	check := func() error { return m.resetRolloutPodsForRetry(ctx, logr.Discard(), cluster) }
+	require.ErrorContains(t, check(), "awaiting a fresh Autopilot observation")
+	higher := retryOrderPod(t, m, "bao-2")
+	observer.refresh()
+	require.ErrorContains(t, check(), "waiting for the reset voter to rejoin")
+	require.NoError(t, m.client.Get(ctx, client.ObjectKeyFromObject(sts), sts))
+	higher.Labels[appsv1.StatefulSetRevisionLabel] = sts.Status.UpdateRevision
+	sts.Status.UpdateRevision = "second-correction"
+	require.NoError(t, m.client.Status().Update(ctx, sts))
+	require.ErrorContains(t, check(), "waiting for the recreation of voter bao-2")
+
+	higher.UID, higher.ResourceVersion = "recreated", ""
+	require.NoError(t, m.client.Create(ctx, higher))
+	require.Error(t, check())
+	require.NoError(t, m.client.Get(ctx, client.ObjectKeyFromObject(sts), sts))
+	plan, _, err := readRetryResetPlan(sts)
+	require.NoError(t, err)
+	require.Contains(t, plan.Pods, retryResetPod{Name: "bao-2", UID: "recreated"})
+}
+
 func TestRaftRetryLimitsTheOrderingException(t *testing.T) {
 	ctx, logger := t.Context(), logr.Discard()
 	m, cluster, sts, _ := retryOrderFixture(t)
@@ -173,9 +198,5 @@ func TestRaftRetryLimitsTheOrderingException(t *testing.T) {
 	require.NoError(t, m.client.Update(ctx, higher))
 	require.NoError(t, m.client.Delete(ctx, higher))
 	require.ErrorContains(t, check(), "previously requested Pod deletion")
-	require.NoError(t, m.client.Get(ctx, client.ObjectKeyFromObject(sts), sts))
-	sts.Annotations[constants.AnnotationVoterRetryHold] = "false"
-	require.NoError(t, m.client.Update(ctx, sts))
-	require.ErrorContains(t, check(), "invalid rolling retry hold")
 	require.Equal(t, lower.UID, retryOrderPod(t, m, lower.Name).UID)
 }
