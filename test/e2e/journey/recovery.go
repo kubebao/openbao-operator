@@ -41,6 +41,8 @@ type RestoreStart struct {
 	job        string
 	uid        types.UID
 	claim      *api.RestoreSubmissionClaim
+	acquired   *metav1.Time
+	holdSeen   bool
 }
 
 func (s *RestoreStart) Prepared() bool { return s.job != "" }
@@ -85,6 +87,34 @@ func (s *RestoreStart) Observe(r *api.OpenBaoRestore) error {
 	}
 	s.uid = e.JobUID
 	return nil
+}
+
+// ObserveReservation follows one target from the first turnover guard to
+// recovery. Preparation can precede the hold. Once installed, the hold must
+// remain in place even if the request watch is further ahead.
+func (s *RestoreStart) ObserveReservation(c *api.OpenBaoCluster, request *api.OpenBaoRestore) error {
+	if c.UID != s.Target || c.DeletionTimestamp != nil || c.Name != request.Spec.Cluster || c.Namespace != request.Namespace ||
+		!restoreLock(c.Status.OperationLock, request, s.acquired) {
+		return fmt.Errorf("lost restore reservation on %s before recovery", c.Name)
+	}
+	if s.acquired == nil {
+		s.acquired = c.Status.OperationLock.AcquiredAt.DeepCopy()
+	}
+	hold := c.Annotations["openbao.org/restore-hold"]
+	if hold == "" && !s.holdSeen {
+		return nil
+	}
+	if hold != string(request.UID) {
+		return fmt.Errorf("lost or changed restore hold on %s before recovery", c.Name)
+	}
+	s.holdSeen = true
+	return nil
+}
+
+func restoreLock(lock *api.OperationLockStatus, request *api.OpenBaoRestore, acquired *metav1.Time) bool {
+	return lock != nil && lock.Operation == "Restore" && request.UID != "" && lock.RequestUID == request.UID &&
+		lock.Holder == "openbaorestore/"+request.Name && !lock.AcquiredAt.IsZero() &&
+		(acquired == nil || acquired.Equal(lock.AcquiredAt))
 }
 
 // CheckRestoreExecutor binds the held restore to the uploaded bytes and the
@@ -264,8 +294,7 @@ func (r *Recovery) ObserveCluster(c *api.OpenBaoCluster) error {
 		r.unlocked = true
 		return nil
 	}
-	if lock == nil || r.unlocked || lock.Operation != "Restore" || lock.Holder != "openbaorestore/"+r.held.Name ||
-		lock.RequestUID != r.held.UID || !r.acquired.Equal(lock.AcquiredAt) {
+	if r.unlocked || !restoreLock(lock, r.held, r.acquired) {
 		return fmt.Errorf("restore reservation lost or changed on %s", c.Name)
 	}
 	return nil

@@ -82,19 +82,39 @@ func (r *observedRestore) checkExecution(ctx context.Context) error {
 	if err := r.c.Get(ctx, client.ObjectKeyFromObject(r.source), live); err != nil {
 		return err
 	}
-	if err := r.step.Source().CheckCurrent(live); err != nil {
+	if err := r.trackReservation(ctx, live); err != nil {
 		return err
 	}
-	lock := live.Status.OperationLock
-	if live.Generation != r.source.Generation || lock == nil || lock.Operation != "Restore" || lock.RequestUID != r.uid ||
-		lock.Holder != "openbaorestore/"+request.Name || lock.AcquiredAt.IsZero() {
-		return fmt.Errorf("lost locked target during restore controller replacement")
-	}
-	hold := live.Annotations[constants.AnnotationRestoreHold]
-	if hold != string(r.uid) && (hold != "" || request.Status.Execution.Stage != api.RestoreExecutionStagePrepared) {
-		return fmt.Errorf("restore hold does not match the running execution")
+	if live.Annotations[constants.AnnotationRestoreHold] == "" && (request.Status.Execution == nil || request.Status.Execution.Stage != api.RestoreExecutionStagePrepared) {
+		return fmt.Errorf("missing restore hold after preparation")
 	}
 	return nil
+}
+
+// Start at the first replacement guard, or at the hold for uninterrupted
+// restores. Hand the same watch to recovery without a new LIST.
+func (r *observedRestore) trackReservation(ctx context.Context, live *api.OpenBaoCluster) error {
+	observe := func(c *api.OpenBaoCluster) error {
+		if c.Generation != r.source.Generation {
+			return fmt.Errorf("restore target generation changed")
+		}
+		if err := r.step.Source().CheckCurrent(c); err != nil {
+			return err
+		}
+		return r.start.ObserveReservation(c, r.request)
+	}
+	if r.clusters != nil {
+		return r.clusters.through(ctx, live, observe)
+	}
+	if err := observe(live); err != nil {
+		return err
+	}
+	var err error
+	r.clusters, err = watchObject(ctx, r.c, live, &api.OpenBaoClusterList{})
+	if err == nil {
+		DeferCleanup(r.clusters.stopWatching)
+	}
+	return err
 }
 
 func (r *observedRestore) restartController(ctx context.Context, action journey.Action, check func(context.Context) error) {
@@ -130,11 +150,10 @@ func (r *observedRestore) awaitHold(ctx context.Context) {
 	Expect(r.c.Get(ctx, client.ObjectKey{Namespace: request.Namespace, Name: request.Status.Execution.JobName}, job)).To(Succeed())
 	c, pods, err := r.originalPods(ctx)
 	Expect(err).NotTo(HaveOccurred())
+	Expect(r.trackReservation(ctx, c)).To(Succeed())
 	r.recovery, err = r.step.Hold(request, c, job, pods.Items, r.pods, target)
 	Expect(err).NotTo(HaveOccurred())
-	r.clusters, err = watchObject(ctx, r.c, c, &api.OpenBaoClusterList{})
-	Expect(err).NotTo(HaveOccurred())
-	DeferCleanup(r.clusters.stopWatching)
+
 }
 
 // Capture the original set before Create. Recheck the desired counts, live

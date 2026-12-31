@@ -447,6 +447,36 @@ func heldRecovery(t *testing.T) (*Recovery, *api.OpenBaoRestore, *api.OpenBaoClu
 	return r, request, c
 }
 
+func TestReservationThroughControllerReplacement(t *testing.T) {
+	_, request, held := heldRecovery(t)
+	prepared := held.DeepCopy()
+	prepared.Annotations = nil
+	for name, change := range map[string]func(*api.OpenBaoCluster){
+		"before hold":     nil,
+		"unlocked":        func(c *api.OpenBaoCluster) { c.Status.OperationLock = nil },
+		"different owner": func(c *api.OpenBaoCluster) { c.Status.OperationLock.RequestUID = "another-restore" },
+		"reacquired": func(c *api.OpenBaoCluster) {
+			c.Status.OperationLock.AcquiredAt = ptr.To(metav1.NewTime(time.Unix(42, 0)))
+		},
+		"wrong hold": func(c *api.OpenBaoCluster) { c.Annotations["openbao.org/restore-hold"] = "another-restore" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			start := RestoreStart{Target: held.UID}
+			require.NoError(t, start.ObserveReservation(prepared, request))
+			current := held.DeepCopy()
+			if change != nil {
+				change(current)
+				require.Error(t, start.ObserveReservation(current, request))
+				return
+			}
+			require.NoError(t, start.ObserveReservation(prepared, request))
+			require.NoError(t, start.ObserveReservation(held, request))
+			require.NoError(t, start.ObserveReservation(held.DeepCopy(), request))
+			require.Error(t, start.ObserveReservation(prepared, request), "a new hold cannot repair an observed gap")
+		})
+	}
+}
+
 func TestRestoreHoldContinuity(t *testing.T) {
 	for name, change := range map[string]func(*api.OpenBaoRestore){
 		"replacement":           func(r *api.OpenBaoRestore) { r.UID = "reuse" },
