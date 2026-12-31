@@ -32,9 +32,7 @@
     ],
     "steps": null,
     "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
+    "pending": false
   },
   {
     "id": "anti-tamper-statefulset-delete-blocked",
@@ -69,9 +67,7 @@
     ],
     "steps": null,
     "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
+    "pending": false
   },
   {
     "id": "dr-azure-retention",
@@ -110,9 +106,7 @@
       "checking that the worker retains storage identity without OpenBao authentication"
     ],
     "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
+    "pending": false
   },
   {
     "id": "dr-azure-provider-backup-smoke",
@@ -156,9 +150,7 @@
       "retaining the observed Azure Job's backup key for restore"
     ],
     "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
+    "pending": false
   },
   {
     "id": "backup-restore-restores-from-azure-backup-using-openbaorestore-b3ea354a",
@@ -193,9 +185,7 @@
       "creating an OpenBaoRestore resource from the Azure backup key"
     ],
     "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
+    "pending": false
   },
   {
     "id": "dr-gcs-provider-backup-smoke",
@@ -237,9 +227,7 @@
       "waiting for the GCS backup job to complete successfully"
     ],
     "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
+    "pending": false
   },
   {
     "id": "dr-s3-restorable-backup",
@@ -286,9 +274,7 @@
       "changing the live value after the upload"
     ],
     "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
+    "pending": false
   },
   {
     "id": "backup-restore-handles-transient-s3-auth-failure-with-10300347",
@@ -330,9 +316,7 @@
       "verifying a new Job clears the failure and releases the backup lock"
     ],
     "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
+    "pending": false
   },
   {
     "id": "dr-s3-restore-cr",
@@ -380,9 +364,7 @@
       "running a new backup while the released restore remains Unknown"
     ],
     "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
+    "pending": false
   },
   {
     "id": "dr-s3-restore-controller-restart",
@@ -425,9 +407,7 @@
       "verifying the recovered upload replaced the live value"
     ],
     "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
+    "pending": false
   },
   {
     "id": "deletion-policy-delete-all",
@@ -463,9 +443,7 @@
     ],
     "steps": null,
     "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
+    "pending": false
   },
   {
     "id": "deletion-policy-delete-pvcs",
@@ -499,9 +477,7 @@
     ],
     "steps": null,
     "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
+    "pending": false
   },
   {
     "id": "deletion-policy-retain",
@@ -535,9 +511,7 @@
     ],
     "steps": null,
     "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
+    "pending": false
   },
   {
     "id": "cluster-lifecycle-creates-a-cluster-with-1-replica-9792a98c",
@@ -578,9 +552,7 @@
       "confirming the initial voting member and recording a value before resizing"
     ],
     "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
+    "pending": false
   },
   {
     "id": "cluster-lifecycle-scales-down-to-1-replica-remains-f03c312f",
@@ -623,9 +595,7 @@
       "verifying the remaining cluster still serves JWT-authenticated KV traffic"
     ],
     "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
+    "pending": false
   },
   {
     "id": "cluster-lifecycle-scales-up-to-3-replicas-and-9bd63a38",
@@ -666,9 +636,7 @@
       "confirming the serving voting members and reading the pre-resize value"
     ],
     "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
+    "pending": false
   },
   {
     "id": "cluster-lifecycle-requires-target-self-init-for-new-clusters",
@@ -699,9 +667,7 @@
       "waiting for native self-initialization without a stored root token"
     ],
     "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
+    "pending": false
   },
   {
     "id": "cluster-lifecycle-creates-an-openbaocluster-and-converges-to-00cd448b",
@@ -737,9 +703,7 @@
       "verifying Raft Autopilot is configured"
     ],
     "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
+    "pending": false
   },
   {
     "id": "cluster-lifecycle-expands-storage-by-increasing-spec-storage-212f934d",
@@ -775,9 +739,7 @@
       "waiting for the pod to restart OR the filesystem resize to complete"
     ],
     "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
+    "pending": false
   },
   {
     "id": "cluster-lifecycle-provisions-tenant-rbac-via-openbaotenant-1798196a",
@@ -808,9 +770,7 @@
       "verifying OpenBaoTenant is provisioned"
     ],
     "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
+    "pending": false
   },
   {
     "id": "wrapper-graceful-pod-termination",
@@ -843,9 +803,7 @@
       "releasing the Pod and waiting for its replacement to become ready"
     ],
     "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
+    "pending": false
   },
   {
     "id": "cluster-lifecycle-writes-file-audit-records-to-managed-fd0d4c2f",
@@ -882,9 +840,7 @@
       "reading audit records through a collector-style read-only PVC mount"
     ],
     "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
+    "pending": false
   },
   {
     "id": "network-addresses-and-policy",
@@ -916,9 +872,7 @@
     ],
     "steps": null,
     "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
+    "pending": false
   },
   {
     "id": "network-external-tls-and-policy",
@@ -950,9 +904,7 @@
     ],
     "steps": null,
     "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
+    "pending": false
   },
   {
     "id": "hardened-rolling-upgrade",
@@ -995,9 +947,7 @@
       "verifying the test secret persists after the hardened upgrade"
     ],
     "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
+    "pending": false
   },
   {
     "id": "hardened-self-init-auto-unseal",
@@ -1037,9 +987,7 @@
       "deleting pods to verify auto-unseal works after restart (maintenance mode)"
     ],
     "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
+    "pending": false
   },
   {
     "id": "cluster-profile-hardened-provisions-tenant-rbac-via-openbaotenant-90cecec2",
@@ -1067,9 +1015,7 @@
       "verifying OpenBaoTenant is provisioned"
     ],
     "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
+    "pending": false
   },
   {
     "id": "hardened-external-ml-dsa-rollover",
@@ -1101,9 +1047,7 @@
     ],
     "steps": null,
     "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
+    "pending": false
   },
   {
     "id": "cluster-profile-hardened-verifies-raft-autopilot-is-configured-with-f66c15e2",
@@ -1134,9 +1078,7 @@
       "reading autopilot configuration via JWT authenticated request"
     ],
     "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
+    "pending": false
   },
   {
     "id": "cluster-oci-plugin-install",
@@ -1172,9 +1114,7 @@
       "verifying OpenBao registered the declarative OCI plugin"
     ],
     "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
+    "pending": false
   },
   {
     "id": "self-init-secret-input-lifecycle",
@@ -1213,9 +1153,7 @@
       "deleting the bootstrap Secret and replacing the initialized Pod"
     ],
     "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
+    "pending": false
   },
   {
     "id": "tls-acme-self-init-ready",
@@ -1256,9 +1194,7 @@
       "verifying the ACME-issued certificate is trusted by the PKI CA"
     ],
     "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
+    "pending": false
   },
   {
     "id": "cluster-tls-acme-provisions-tenant-rbac-via-openbaotenant-cbd56667",
@@ -1286,9 +1222,7 @@
       "verifying OpenBaoTenant is provisioned"
     ],
     "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
+    "pending": false
   },
   {
     "id": "tls-lifecycle-server-secret-regeneration",
@@ -1343,9 +1277,7 @@
       "re-reading the secret over TLS with CA validation after regeneration"
     ],
     "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
+    "pending": false
   },
   {
     "id": "cluster-unseal-kmip-initializes-restarts-and-scales-using-a-d2fcee95",
@@ -1385,9 +1317,7 @@
       "scaling back down cleanly"
     ],
     "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
+    "pending": false
   },
   {
     "id": "cluster-unseal-pkcs11-initializes-restarts-and-scales-using-a-50e1c83b",
@@ -1427,9 +1357,7 @@
       "scaling back down cleanly"
     ],
     "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
+    "pending": false
   },
   {
     "id": "controller-jwt-renewal-recovery",
@@ -1471,9 +1399,7 @@
       "repairing a changed operational policy using the renewed Target credential"
     ],
     "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
+    "pending": false
   },
   {
     "id": "manager-leader-failover",
@@ -1513,9 +1439,7 @@
       "updating the cluster after failover and verifying reconciliation still works"
     ],
     "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
+    "pending": false
   },
   {
     "id": "manager-restart-idempotent-reconcile",
@@ -1555,9 +1479,7 @@
       "reconfirming the cluster returns to an available steady state"
     ],
     "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
+    "pending": false
   },
   {
     "id": "operator-manager-metrics-endpoint",
@@ -1594,9 +1516,7 @@
       "verifying that the controller metrics endpoint returns data"
     ],
     "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
+    "pending": false
   },
   {
     "id": "platform-openshift-creates-statefulset-pod-template-without-pinned-30198dd7",
@@ -1623,9 +1543,7 @@
       "verifying the StatefulSet pod template leaves UID, GID, and FSGroup unpinned"
     ],
     "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
+    "pending": false
   },
   {
     "id": "platform-openshift-does-not-pin-runasuser-runasgroup-in-ee682f26",
@@ -1649,9 +1567,7 @@
     ],
     "steps": null,
     "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
+    "pending": false
   },
   {
     "id": "restore-cross-cluster-disposable",
@@ -1679,9 +1595,7 @@
     ],
     "steps": null,
     "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
+    "pending": false
   },
   {
     "id": "restore-cross-cluster-retain",
@@ -1714,9 +1628,7 @@
       "reading the restored data after managed restart with the source still unavailable"
     ],
     "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
+    "pending": false
   },
   {
     "id": "restore-minimal-cancel",
@@ -1749,9 +1661,7 @@
       "withdrawing approval without blocking cleanup of the admitted target"
     ],
     "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
+    "pending": false
   },
   {
     "id": "restore-minimal-static",
@@ -1785,9 +1695,7 @@
       "preparing the original key as an administrator-owned destination Secret"
     ],
     "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
+    "pending": false
   },
   {
     "id": "restore-minimal-retain",
@@ -1822,9 +1730,7 @@
       "restarting the target and verifying that authentication and data survive"
     ],
     "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
+    "pending": false
   },
   {
     "id": "restore-minimal-scheduled",
@@ -1862,9 +1768,7 @@
       "taking a new backup with the writer before the second disposable restore"
     ],
     "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
+    "pending": false
   },
   {
     "id": "scale-down-voter-interruption",
@@ -1907,9 +1811,7 @@
       "checking the client Service remains responsive after recovery"
     ],
     "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
+    "pending": false
   },
   {
     "id": "security-guardrails-accepts-structured-configuration-protected-stanzas-cannot-2a18b9bd",
@@ -1936,9 +1838,7 @@
     ],
     "steps": null,
     "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
+    "pending": false
   },
   {
     "id": "security-guardrails-blocks-cross-namespace-tenant-targeting-self-6a21b1fd",
@@ -1965,9 +1865,7 @@
     ],
     "steps": null,
     "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
+    "pending": false
   },
   {
     "id": "security-guardrails-enforces-hardened-profile-invariants-446324b0",
@@ -1994,9 +1892,7 @@
     ],
     "steps": null,
     "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
+    "pending": false
   },
   {
     "id": "security-guardrails-enforces-digest-pinned-images-for-managed-a108b1a3",
@@ -2023,9 +1919,7 @@
     ],
     "steps": null,
     "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
+    "pending": false
   },
   {
     "id": "security-guardrails-requires-backup-and-restore-credential-secret-aa243663",
@@ -2052,9 +1946,7 @@
     ],
     "steps": null,
     "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
+    "pending": false
   },
   {
     "id": "security-guardrails-requires-transit-credential-secret-read-authorization-abe9d539",
@@ -2081,9 +1973,7 @@
     ],
     "steps": null,
     "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
+    "pending": false
   },
   {
     "id": "security-guardrails-reports-degraded-when-gateway-api-crds-d5cb95ff",
@@ -2110,9 +2000,7 @@
     ],
     "steps": null,
     "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
+    "pending": false
   },
   {
     "id": "security-guardrails-applies-admission-guardrails-to-controller-rbac-7093e068",
@@ -2146,9 +2034,7 @@
       "denying controller creation of RoleBindings that do not match the allowlisted pattern"
     ],
     "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
+    "pending": false
   },
   {
     "id": "security-guardrails-applies-admission-guardrails-to-provisioner-namespace-451d674f",
@@ -2182,9 +2068,7 @@
       "allowing Pod Security Standards enforce=restricted label enforcement"
     ],
     "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
+    "pending": false
   },
   {
     "id": "security-guardrails-applies-admission-guardrails-to-provisioner-identity-911cb8f6",
@@ -2220,9 +2104,7 @@
       "denying RBAC writes in system namespaces"
     ],
     "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
+    "pending": false
   },
   {
     "id": "security-guardrails-disables-default-serviceaccount-token-automount-67dd5069",
@@ -2251,9 +2133,7 @@
     ],
     "steps": null,
     "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
+    "pending": false
   },
   {
     "id": "security-guardrails-prevents-operator-identities-from-cluster-scoped-14024c52",
@@ -2287,9 +2167,7 @@
       "denying provisioner clusterrole/clusterrolebinding creation via RBAC"
     ],
     "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
+    "pending": false
   },
   {
     "id": "security-guardrails-uses-projected-kubernetes-api-token-with-51dbf1f2",
@@ -2321,9 +2199,7 @@
       "inspecting the provisioner projected Kubernetes API token when present"
     ],
     "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
+    "pending": false
   },
   {
     "id": "security-guardrails-has-required-validatingadmissionpolicy-dependencies-installed-and-87ec7cda",
@@ -2352,9 +2228,7 @@
       "waiting for every required policy to finish type checking without warnings"
     ],
     "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
+    "pending": false
   },
   {
     "id": "security-guardrails-restricts-openbao-pod-serviceaccount-pod-patching-abbf5716",
@@ -2387,9 +2261,7 @@
       "authenticating with a token bound to the OpenBao pod"
     ],
     "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
+    "pending": false
   },
   {
     "id": "security-guardrails-allows-managed-pod-deletion-during-maintenance-80b5ee0d",
@@ -2416,9 +2288,7 @@
     ],
     "steps": null,
     "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
+    "pending": false
   },
   {
     "id": "security-guardrails-prevents-managed-pod-deletion-during-maintenance-238e18f8",
@@ -2445,9 +2315,7 @@
     ],
     "steps": null,
     "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
+    "pending": false
   },
   {
     "id": "security-guardrails-prevents-sidecar-injection-via-statefulset-updates-145c71ee",
@@ -2474,9 +2342,7 @@
     ],
     "steps": null,
     "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
+    "pending": false
   },
   {
     "id": "security-guardrails-prevents-unauthorized-deletion-of-the-tls-9e011135",
@@ -2503,9 +2369,7 @@
     ],
     "steps": null,
     "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
+    "pending": false
   },
   {
     "id": "security-guardrails-prevents-unauthorized-deletion-of-the-unseal-2ea235de",
@@ -2532,9 +2396,7 @@
     ],
     "steps": null,
     "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
+    "pending": false
   },
   {
     "id": "restore-target-jwt-ignores-static-token-secret",
@@ -2571,9 +2433,7 @@
       "checking the restore Job uses JWT authentication and excludes the static token"
     ],
     "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
+    "pending": false
   },
   {
     "id": "tenant-data-plane-isolation",
@@ -2612,9 +2472,7 @@
       "verifying the same labeled access path works inside tenant B"
     ],
     "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
+    "pending": false
   },
   {
     "id": "tenant-isolation-allows-self-service-provisioning-within-own-67dc337d",
@@ -2643,9 +2501,7 @@
     ],
     "steps": null,
     "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
+    "pending": false
   },
   {
     "id": "tenant-isolation-blocks-cross-namespace-provisioning-attempts-15ee6ba1",
@@ -2674,9 +2530,7 @@
     ],
     "steps": null,
     "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
+    "pending": false
   },
   {
     "id": "tenant-isolation-creates-an-openbaocluster-without-openbaotenant-ffc0817d",
@@ -2707,9 +2561,7 @@
       "creating OpenBaoCluster directly (no tenant required)"
     ],
     "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
+    "pending": false
   },
   {
     "id": "tenant-isolation-reacts-to-statefulset-deletion-via-event-0a45a642",
@@ -2742,9 +2594,7 @@
       "waiting for StatefulSet to be recreated (event-driven, should be fast)"
     ],
     "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
+    "pending": false
   },
   {
     "id": "tenant-isolation-reconciles-the-cluster-to-available-via-ef2fac83",
@@ -2777,9 +2627,7 @@
       "waiting for cluster to become Available"
     ],
     "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
+    "pending": false
   },
   {
     "id": "tenant-isolation-sets-up-single-tenant-mode-environment-4b87e620",
@@ -2814,9 +2662,7 @@
       "waiting for controller to restart with new configuration"
     ],
     "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
+    "pending": false
   },
   {
     "id": "upgrade-strategies-creates-a-tlsroute-and-reports-healthy-79be45e7",
@@ -2856,9 +2702,7 @@
       "verifying BackendTLSPolicy is not created for passthrough mode"
     ],
     "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
+    "pending": false
   },
   {
     "id": "upgrade-gateway-httproute-rolling",
@@ -2901,9 +2745,7 @@
       "checking the same route and all voters behind the public Service after the upgrade"
     ],
     "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
+    "pending": false
   },
   {
     "id": "rolling-consecutive-execution-identity",
@@ -2937,9 +2779,7 @@
     ],
     "steps": null,
     "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
+    "pending": false
   },
   {
     "id": "upgrade-strategies-recovers-a-failed-rolling-upgrade-after-5a3c4b87",
@@ -2988,9 +2828,7 @@
       "Verifying the rolling upgrade resumes and completes successfully"
     ],
     "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
+    "pending": false
   },
   {
     "id": "upgrade-strategies-retries-a-failed-rolling-pre-upgrade-fade7ad8",
@@ -3032,9 +2870,7 @@
       "Verifying the rolling upgrade proceeds only after the snapshot succeeds"
     ],
     "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
+    "pending": false
   },
   {
     "id": "upgrade-rolling-happy-path",
@@ -3085,8 +2921,6 @@
       "Verifying upgrade metrics reflect idle state"
     ],
     "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
+    "pending": false
   }
 ]

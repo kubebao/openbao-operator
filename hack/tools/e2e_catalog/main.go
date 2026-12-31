@@ -52,16 +52,6 @@ type testCase struct {
 	Steps        []string `json:"steps"`
 	Focused      bool     `json:"focused"`
 	Pending      bool     `json:"pending"`
-	SuiteFile    string   `json:"suiteFile"`
-	SuiteTitle   string   `json:"suiteTitle"`
-}
-
-type suiteCatalog struct {
-	SourceFile string
-	OutputFile string
-	Title      string
-	Labels     []string
-	Cases      []testCase
 }
 
 func main() {
@@ -77,8 +67,7 @@ func main() {
 		os.Exit(1)
 	}
 
-	suites := groupSuites(cases)
-	if err := writeCatalog(opts.OutputDir, cases, suites); err != nil {
+	if err := writeCatalog(opts.OutputDir, cases); err != nil {
 		fmt.Fprintf(os.Stderr, "e2e_catalog: %v\n", err)
 		os.Exit(1)
 	}
@@ -266,198 +255,19 @@ func normalizeStep(raw string) (string, bool) {
 	return text, true
 }
 
-func groupSuites(cases []testCase) []suiteCatalog {
-	byFile := map[string][]testCase{}
-	for _, tc := range cases {
-		byFile[tc.File] = append(byFile[tc.File], tc)
+func writeCatalog(outputDir string, cases []testCase) error {
+	if err := os.MkdirAll(outputDir, 0o755); err != nil {
+		return fmt.Errorf("create output directory: %w", err)
 	}
-
-	files := make([]string, 0, len(byFile))
-	for file := range byFile {
-		files = append(files, file)
-	}
-	sort.Strings(files)
-
-	suites := make([]suiteCatalog, 0, len(files))
-	for _, file := range files {
-		fileCases := byFile[file]
-		title := suiteTitle(fileCases)
-		suiteName := strings.TrimSuffix(filepath.Base(file), filepath.Ext(file)) + ".md"
-		outputFile := filepath.ToSlash(filepath.Join("suites", suiteName))
-		labels := aggregateLabels(fileCases)
-		for i := range fileCases {
-			fileCases[i].SuiteFile = outputFile
-			fileCases[i].SuiteTitle = title
-		}
-		suites = append(suites, suiteCatalog{
-			SourceFile: file,
-			OutputFile: outputFile,
-			Title:      title,
-			Labels:     labels,
-			Cases:      fileCases,
-		})
-	}
-	return suites
-}
-
-func suiteTitle(cases []testCase) string {
-	if len(cases) == 0 {
-		return ""
-	}
-	first := cases[0].Path
-	if len(first) > 0 && strings.TrimSpace(first[0]) != "" {
-		return first[0]
-	}
-	return strings.TrimSuffix(filepath.Base(cases[0].File), filepath.Ext(cases[0].File))
-}
-
-func aggregateLabels(cases []testCase) []string {
-	var labels []string
-	for _, tc := range cases {
-		labels = mergeLabels(labels, tc.DomainLabels)
-	}
-	return labels
-}
-
-func writeCatalog(outputDir string, cases []testCase, suites []suiteCatalog) error {
-	outputDir = filepath.Clean(outputDir)
-	if err := os.RemoveAll(outputDir); err != nil {
-		return fmt.Errorf("reset output directory %s: %w", outputDir, err)
-	}
-	suitesDir := filepath.Join(outputDir, "suites")
-	if err := os.MkdirAll(suitesDir, 0o755); err != nil {
-		return fmt.Errorf("create output directories: %w", err)
-	}
-
-	jsonPath := filepath.Join(outputDir, "cases.json")
 	data, err := json.MarshalIndent(cases, "", "  ")
 	if err != nil {
 		return fmt.Errorf("marshal cases json: %w", err)
 	}
-	if err := os.WriteFile(jsonPath, append(data, '\n'), 0o644); err != nil {
-		return fmt.Errorf("write %s: %w", jsonPath, err)
+	path := filepath.Join(outputDir, "cases.json")
+	if err := os.WriteFile(path, append(data, '\n'), 0o644); err != nil {
+		return fmt.Errorf("write %s: %w", path, err)
 	}
-
-	readmePath := filepath.Join(outputDir, "README.md")
-	if err := os.WriteFile(readmePath, []byte(renderIndexMarkdown(cases, suites)), 0o644); err != nil {
-		return fmt.Errorf("write %s: %w", readmePath, err)
-	}
-
-	for _, suite := range suites {
-		path := filepath.Join(outputDir, filepath.FromSlash(suite.OutputFile))
-		if err := os.WriteFile(path, []byte(renderSuiteMarkdown(suite)), 0o644); err != nil {
-			return fmt.Errorf("write %s: %w", path, err)
-		}
-	}
-
 	return nil
-}
-
-func renderIndexMarkdown(cases []testCase, suites []suiteCatalog) string {
-	var b strings.Builder
-	b.WriteString("# E2E Case Catalog\n\n")
-	b.WriteString("Generated from `ginkgo outline` for the files under `test/e2e/`.\n\n")
-	b.WriteString("Notes:\n")
-	b.WriteString(
-		"- Suite and spec inventory comes from `ginkgo outline`; " +
-			"`case:` and `covers:` labels are the stable tracking fields.\n",
-	)
-	b.WriteString(
-		"- `steps` are optional recorded checkpoints derived from literal `By(...)` text that `ginkgo outline` can see.\n",
-	)
-	b.WriteString("- Missing checkpoints do not imply missing coverage.\n")
-	b.WriteString(
-		"- `case:` labels become the primary catalog IDs when present; otherwise a generated fallback ID is used.\n",
-	)
-	b.WriteString("- Use `cases.json` for automation; use the suite pages for human review.\n\n")
-	b.WriteString("## Summary\n\n")
-	fmt.Fprintf(&b, "- Files: `%d`\n", len(suites))
-	fmt.Fprintf(&b, "- Specs: `%d`\n", len(cases))
-	fmt.Fprintf(&b, "- Explicit case IDs: `%d`\n", countTracked(cases))
-	fmt.Fprintf(&b, "- Coverage tags: `%d`\n\n", len(coverageCounts(cases)))
-	b.WriteString("## Suites\n\n")
-	b.WriteString("| Suite | Cases | Tracked | Pending | Labels | Source |\n")
-	b.WriteString("| --- | ---: | ---: | ---: | --- | --- |\n")
-	for _, suite := range suites {
-		fmt.Fprintf(
-			&b,
-			"| [%s](%s) | %d | %d | %d | %s | `%s` |\n",
-			escapeTable(suite.Title),
-			suite.OutputFile,
-			len(suite.Cases),
-			countTracked(suite.Cases),
-			countPending(suite.Cases),
-			labelsCell(suite.Labels),
-			suite.SourceFile,
-		)
-	}
-	b.WriteString("\n## Coverage Tags\n\n")
-	b.WriteString("| Coverage | Cases |\n")
-	b.WriteString("| --- | ---: |\n")
-	for _, row := range sortedCoverageRows(cases) {
-		fmt.Fprintf(&b, "| `%s` | %d |\n", row.Name, row.Count)
-	}
-	return b.String()
-}
-
-func renderSuiteMarkdown(suite suiteCatalog) string {
-	var b strings.Builder
-	fmt.Fprintf(&b, "# %s\n\n", suite.Title)
-	fmt.Fprintf(&b, "Source: `%s`\n\n", suite.SourceFile)
-	b.WriteString(
-		"Note: recorded checkpoints are best-effort extracts from literal `By(...)` calls visible to `ginkgo outline`.\n\n",
-	)
-	b.WriteString("## Cases\n\n")
-	b.WriteString("| Case ID | Spec | State | Covers | Labels |\n")
-	b.WriteString("| --- | --- | --- | --- | --- |\n")
-	for _, tc := range suite.Cases {
-		fmt.Fprintf(
-			&b,
-			"| `%s` | %s | %s | %s | %s |\n",
-			tc.ID,
-			escapeTable(tc.Name),
-			caseState(tc),
-			labelsCell(tc.Coverage),
-			labelsCell(tc.DomainLabels),
-		)
-	}
-
-	for _, tc := range suite.Cases {
-		fmt.Fprintf(&b, "\n## `%s`\n\n", tc.ID)
-		fmt.Fprintf(&b, "Path: `%s`\n\n", strings.Join(tc.Path, " > "))
-		fmt.Fprintf(&b, "State: `%s`\n\n", caseState(tc))
-		if tc.GeneratedID != "" && tc.GeneratedID != tc.ID {
-			fmt.Fprintf(&b, "Generated fallback ID: `%s`\n\n", tc.GeneratedID)
-		}
-		fmt.Fprintf(&b, "Covers: %s\n\n", labelsList(tc.Coverage))
-		fmt.Fprintf(&b, "Labels: %s\n\n", labelsList(tc.DomainLabels))
-		if len(tc.Steps) > 0 {
-			b.WriteString("Recorded checkpoints:\n")
-			for _, step := range tc.Steps {
-				fmt.Fprintf(&b, "- %s\n", step)
-			}
-			b.WriteString("\n")
-		}
-	}
-	return strings.TrimRight(b.String(), "\n") + "\n"
-}
-
-func labelsCell(labels []string) string {
-	if len(labels) == 0 {
-		return "_none_"
-	}
-	parts := make([]string, 0, len(labels))
-	for _, label := range labels {
-		parts = append(parts, fmt.Sprintf("`%s`", label))
-	}
-	return strings.Join(parts, ", ")
-}
-
-func labelsList(labels []string) string {
-	if len(labels) == 0 {
-		return "_none_"
-	}
-	return strings.Join(wrapLabels(labels), ", ")
 }
 
 func buildCaseID(filePath string, path []string) string {
@@ -480,81 +290,6 @@ func buildCaseID(filePath string, path []string) string {
 	default:
 		return fmt.Sprintf("%s-%s-%08x", fileSlug, specSlug, sum.Sum32())
 	}
-}
-
-func countPending(cases []testCase) int {
-	total := 0
-	for _, tc := range cases {
-		if tc.Pending {
-			total++
-		}
-	}
-	return total
-}
-
-func countTracked(cases []testCase) int {
-	total := 0
-	for _, tc := range cases {
-		if tc.CaseLabel != "" {
-			total++
-		}
-	}
-	return total
-}
-
-func caseState(tc testCase) string {
-	switch {
-	case tc.Pending:
-		return "pending"
-	case tc.Focused:
-		return "focused"
-	default:
-		return "active"
-	}
-}
-
-func wrapLabels(labels []string) []string {
-	parts := make([]string, 0, len(labels))
-	for _, label := range labels {
-		parts = append(parts, fmt.Sprintf("`%s`", label))
-	}
-	return parts
-}
-
-func escapeTable(value string) string {
-	value = strings.ReplaceAll(value, "|", "\\|")
-	value = strings.ReplaceAll(value, "\n", "<br>")
-	return value
-}
-
-type coverageRow struct {
-	Name  string
-	Count int
-}
-
-func coverageCounts(cases []testCase) map[string]int {
-	counts := map[string]int{}
-	for _, tc := range cases {
-		for _, coverage := range tc.Coverage {
-			counts[coverage]++
-		}
-	}
-	return counts
-}
-
-func sortedCoverageRows(cases []testCase) []coverageRow {
-	counts := coverageCounts(cases)
-	rows := make([]coverageRow, 0, len(counts))
-	for name, count := range counts {
-		rows = append(rows, coverageRow{Name: name, Count: count})
-	}
-	sort.Slice(rows, func(i, j int) bool {
-		if rows[i].Count != rows[j].Count {
-			return rows[i].Count > rows[j].Count
-		}
-		return rows[i].Name < rows[j].Name
-	})
-	return rows
 }
 
 func firstPrefixedLabel(labels []string, prefix string) string {

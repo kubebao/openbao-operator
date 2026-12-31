@@ -438,7 +438,7 @@ build-e2e-binaries: ## Build the E2E suite, Ginkgo runner, and reporter once for
 	@bash hack/ci/build-e2e-binaries.sh "$(or $(E2E_BINARY_DIR),artifacts/e2e-binaries)" "$(E2E_SOURCE_SHA)"
 
 .PHONY: e2e-catalog
-e2e-catalog: ginkgo ## Generate a catalog of E2E suites, specs, labels, and By-steps under test/e2e/catalog/.
+e2e-catalog: ginkgo ## Generate test/e2e/catalog/cases.json with the E2E specs, labels, and By-steps.
 	@GOFLAGS="$(GOFLAGS_VENDOR)" go run ./hack/tools/e2e_catalog \
 		--ginkgo "$(GINKGO)" \
 		--input-dir test/e2e \
