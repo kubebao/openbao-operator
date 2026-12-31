@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/go-logr/logr"
 	"github.com/stretchr/testify/require"
@@ -224,6 +225,64 @@ func TestVoterRolloutRejectsChangedPodIdentity(t *testing.T) {
 	require.ErrorContains(t, observer.guard(c).CheckVoterRollout(t.Context(), logr.Discard(), cluster, sts, rolloutFollower(), true), "identities or readiness changed")
 	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(sts), sts))
 	require.Empty(t, sts.Annotations[constants.AnnotationVoterRolloutObservation])
+}
+
+func TestVoterRolloutRejectsChangedStatefulSet(t *testing.T) {
+	c, cluster, sts, observer := rolloutGateFixture(t)
+	key := client.ObjectKeyFromObject(sts)
+	check := func() error {
+		require.NoError(t, c.Get(t.Context(), key, sts))
+		return observer.guard(c).CheckVoterRollout(t.Context(), logr.Discard(), cluster, sts, rolloutFollower(), true)
+	}
+	require.ErrorIs(t, check(), portworkload.ErrVoterRolloutWaiting)
+	peer := observer.state.Servers["bao-2"]
+	peer.LastIndex++
+	observer.state.Servers["bao-2"] = peer
+	observer.onRead = func(operation string, _ *openbaov1alpha1.OpenBaoCluster) {
+		if operation == "autopilot" {
+			live := &appsv1.StatefulSet{}
+			require.NoError(t, c.Get(t.Context(), key, live))
+			live.Generation++
+			require.NoError(t, c.Update(t.Context(), live))
+			live.Status.ObservedGeneration = live.Generation
+			require.NoError(t, c.Status().Update(t.Context(), live))
+		}
+	}
+	require.ErrorContains(t, check(), "StatefulSet changed during Raft observation")
+	observer.onRead = nil
+	require.NoError(t, check())
+}
+
+// An old observation says nothing about the current health of a follower.
+func TestVoterRolloutRequiresRecentObservation(t *testing.T) {
+	for name, age := range map[string]time.Duration{"expired": voterObservationLifetime + time.Second, "from the future": -time.Hour} {
+		t.Run(name, func(t *testing.T) {
+			c, cluster, sts, observer := rolloutGateFixture(t)
+			check := func() error {
+				require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(sts), sts))
+				return observer.guard(c).CheckVoterRollout(t.Context(), logr.Discard(), cluster, sts, rolloutFollower(), true)
+			}
+			advance := func() {
+				peer := observer.state.Servers["bao-2"]
+				peer.LastIndex++
+				observer.state.Servers["bao-2"] = peer
+			}
+			require.ErrorIs(t, check(), portworkload.ErrVoterRolloutWaiting)
+			require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(sts), sts))
+			var saved voterRolloutObservation
+			require.NoError(t, json.Unmarshal([]byte(sts.Annotations[constants.AnnotationVoterRolloutObservation]), &saved))
+			saved.ObservedAt = saved.ObservedAt.Add(-age)
+			data, err := json.Marshal(saved)
+			require.NoError(t, err)
+			sts.Annotations[constants.AnnotationVoterRolloutObservation] = string(data)
+			require.NoError(t, c.Update(t.Context(), sts))
+
+			advance()
+			require.ErrorContains(t, check(), "awaiting a fresh Autopilot observation")
+			advance()
+			require.NoError(t, check())
+		})
+	}
 }
 
 func TestVoterRolloutClearsObservationOnLostRaftAccess(t *testing.T) {

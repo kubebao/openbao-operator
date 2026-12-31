@@ -264,10 +264,11 @@ func (m *Manager) markSnapshotStopping(ctx context.Context, c *api.OpenBaoCluste
 	return m.savePreparation(ctx, c, &next)
 }
 
+// The caller created the Job or read it with preparedSnapshot, which rejects
+// a different Job of the same name.
 func (m *Manager) saveSnapshotObservation(ctx context.Context, c *api.OpenBaoCluster, job *batchv1.Job, complete bool) error {
 	p := c.Status.RollingPreparation()
-	if p == nil || p.SnapshotStopping || p.SnapshotJob != job.Name || job.UID == "" ||
-		p.SnapshotUID != "" && p.SnapshotUID != string(job.UID) {
+	if p == nil || p.SnapshotStopping || p.SnapshotJob != job.Name || job.UID == "" {
 		return rollingAttemptChanged()
 	}
 	next := *p

@@ -187,6 +187,21 @@ func TestStepDownRequiresCurrentTargetAndSafePool(t *testing.T) {
 				require.NoError(f, f.m.client.Status().Update(f.Context(), live))
 			}
 		},
+		"StatefulSet changed during the Raft reads": func(f *stepDownFixture) {
+			f.observer.afterRead = func() {
+				live := &appsv1.StatefulSet{}
+				require.NoError(f, f.m.reader.Get(f.Context(), client.ObjectKeyFromObject(f.sts), live))
+				live.Labels = map[string]string{"example.com/edited": "now"}
+				require.NoError(f, f.m.client.Update(f.Context(), live))
+			}
+		},
+		"voter changed during the Raft reads": func(f *stepDownFixture) {
+			f.observer.afterRead = func() {
+				pod := retryOrderPod(f.T, f.m, stepDownTarget)
+				pod.Labels["example.com/edited"] = "now"
+				require.NoError(f, f.m.client.Update(f.Context(), pod))
+			}
+		},
 		"voter recreated after the login": func(f *stepDownFixture) {
 			f.leaders.afterLogin = func() {
 				pod := retryOrderPod(f.T, f.m, stepDownTarget)
