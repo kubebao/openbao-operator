@@ -276,6 +276,7 @@ func TestChangeDetectionRoutesRealGitDiffs(t *testing.T) {
 }
 
 func TestSharedExecutionChangesSelectEveryLaneFamily(t *testing.T) {
+	t.Parallel()
 	for _, path := range []string{
 		".github/actions/run-e2e-lane/action.yml",
 		".github/actions/prepare-e2e-lane/action.yml",
@@ -293,6 +294,7 @@ func TestSharedExecutionChangesSelectEveryLaneFamily(t *testing.T) {
 		"hack/tools/e2e_report/main.go",
 	} {
 		t.Run(path, func(t *testing.T) {
+			t.Parallel()
 			outputs, err := runRouting(t, "normal", path, "", eventPullRequest)
 			if err != nil {
 				t.Fatal(err)
@@ -791,6 +793,7 @@ func lanePlanner(t *testing.T) func(checkPlan) []string {
 }
 
 func TestSharedSelectionChangesSelectEveryLaneFamily(t *testing.T) {
+	t.Parallel()
 	plannedLanes := lanePlanner(t)
 	for _, path := range []string{
 		"hack/ci/create-network-kind.sh",
@@ -807,6 +810,7 @@ func TestSharedSelectionChangesSelectEveryLaneFamily(t *testing.T) {
 		"hack/ci/route-paths.sh",
 	} {
 		t.Run(path, func(t *testing.T) {
+			t.Parallel()
 			routing, err := runRouting(t, "normal", path, "", eventPullRequest)
 			if err != nil {
 				t.Fatal(err)
@@ -848,6 +852,7 @@ func TestSharedSelectionChangesSelectEveryLaneFamily(t *testing.T) {
 }
 
 func TestChangesSelectOwningLaneFamily(t *testing.T) {
+	t.Parallel()
 	const (
 		core               = "core,security,"
 		backup             = "backup-restore,restore-tests,"
@@ -901,6 +906,7 @@ func TestChangesSelectOwningLaneFamily(t *testing.T) {
 		{"test/e2e/upgrade_versions_contract_test.go", defaultLanes},
 	} {
 		t.Run(test.path, func(t *testing.T) {
+			t.Parallel()
 			routing, err := runRouting(t, "normal", test.path, "", eventPullRequest)
 			if err != nil {
 				t.Fatal(err)

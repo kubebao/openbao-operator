@@ -55,6 +55,7 @@ func TestSupplementaryIdentity(t *testing.T) {
 }
 
 func TestAutomaticCoverageWithoutLabels(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct {
 		path, scope, label string
 	}{
@@ -69,6 +70,7 @@ func TestAutomaticCoverageWithoutLabels(t *testing.T) {
 		{"cmd/provisioner/main.go", "hardened", "provisioner"},
 	} {
 		t.Run(test.path, func(t *testing.T) {
+			t.Parallel()
 			routes, err := runRouting(t, "", test.path, "", eventPullRequest)
 			if err != nil {
 				t.Fatal(err)

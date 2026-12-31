@@ -146,6 +146,7 @@ func TestMatchersAgreeOnEveryTrackedFile(t *testing.T) {
 }
 
 func TestRoutePathsRejectsIncompleteRules(t *testing.T) {
+	t.Parallel()
 	for name, pattern := range map[string]string{"empty line": "^a$\n\n", "unsupported pattern": `(a)\1` + "\n"} {
 		root := t.TempDir()
 		if err := os.CopyFS(filepath.Join(root, "hack/ci"), os.DirFS(filepath.Join(repoRoot, "hack/ci"))); err != nil {
@@ -281,6 +282,7 @@ func copySelector(t *testing.T, dir string) {
 }
 
 func TestComparisonDetectsLostSelectorRule(t *testing.T) {
+	t.Parallel()
 	const rule, path = "internal/service/upgrade/|", "internal/service/upgrade/manager.go"
 	dir := previewRepo(t)
 	copySelector(t, dir)
@@ -368,6 +370,7 @@ func comparePlans(dir, artifacts, event, sha string) (string, error) {
 
 // The Go matcher is advisory. If it fails, the shell plan stays available and the comparison reports the failure.
 func TestShellPlanSurvivesGoMatcherFailure(t *testing.T) {
+	t.Parallel()
 	dir := previewRepo(t)
 	copySelector(t, dir)
 	base := commitFixture(t, dir)

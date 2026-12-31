@@ -117,6 +117,7 @@ func TestDirtyPreviewPreservesCheckout(t *testing.T) {
 }
 
 func TestCommittedPreviewMatchesWorkflow(t *testing.T) {
+	t.Parallel()
 	matrix := matrixPlanner(t)
 	for _, tc := range []struct {
 		name, removed, labels string
@@ -134,6 +135,7 @@ func TestCommittedPreviewMatchesWorkflow(t *testing.T) {
 		{"labels", "", "ci:backup,ci:seal", []string{"website/docs.md"}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			dir := previewRepo(t)
 			remove := ""
 			if tc.removed != "" {
@@ -231,6 +233,7 @@ func advisoryMatrixPath(t *testing.T) string {
 }
 
 func TestAdvisoryComparison(t *testing.T) {
+	t.Parallel()
 	dir := previewRepo(t)
 	base := commitFixture(t, dir)
 	writeFile(t, filepath.Join(dir, "website/new.md"), "head\n")
@@ -380,6 +383,7 @@ func TestPreviewRejectsPathsThatJSONChanges(t *testing.T) {
 }
 
 func TestTextPreviewUsesSamePlan(t *testing.T) {
+	t.Parallel()
 	dir := previewRepo(t)
 	writeFile(t, filepath.Join(dir, "README.md"), "base")
 	base := commitFixture(t, dir)
