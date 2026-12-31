@@ -412,7 +412,7 @@ contributor's code trusted, so review workflow and action changes before you app
 
 | Workflow | When it runs | What it adds |
 | --- | --- | --- |
-| Nightly | Daily | Broader Kubernetes and OpenBao versions, the full E2E matrix, and a nightly channel build |
+| Nightly | Daily | What full CI runs do not cover; see [Nightly](#nightly) |
 | Restore Compatibility | Daily | Restore scenarios against the 2.7.0 minimum and the latest stable OpenBao release |
 | CodeQL | Pull requests, pushes, weekly | Code scanning for Actions, Go, JavaScript/TypeScript, and Python; `CodeQL Required` reports the result |
 | Scorecard | Pushes to `main`, weekly | Advisory OpenSSF Scorecard results; not a merge or release gate |
@@ -420,3 +420,15 @@ contributor's code trusted, so review workflow and action changes before you app
 
 Passing pull-request CI does not authorize publication. Edge, nightly, and release channels add their own
 reproducibility, provenance, and signing gates; see [supply-chain controls]({{< relref "/contribute/supply-chain.md" >}}).
+
+### Nightly
+
+Full CI runs test every E2E lane on the primary Kubernetes version, so Nightly runs only these checks:
+
+- Every day: vulnerability and security scans with current data, longer fuzzing, the configuration check with the
+  upstream schema changes, and E2E smoke tests on the older Kubernetes versions.
+- On Sunday, instead of the smoke tests: every nightly lane on one older Kubernetes version, which alternates each week,
+  and selected scenarios on IPv4, IPv6, and dual-stack clusters.
+
+Run `make e2e-nightly-matrix` to see the lanes of a day, and add `E2E_NIGHTLY_PROFILE=weekly-full` for Sunday. The
+nightly channel build waits for the scans, the configuration check, and the E2E lanes of that run.

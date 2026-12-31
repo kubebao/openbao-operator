@@ -494,7 +494,6 @@ func TestRepoManifestKubernetesMatrixPolicy(t *testing.T) {
 	assertKubernetesRowCounts(t, dailyMatrix, map[string]int{
 		"1.35.8": 2,
 		"1.36.4": 2,
-		"1.37.0": 8,
 	})
 
 	weeklyFirst, err := buildGithubNightlyMatrix(m, "weekly-full", nightlyFilters{
@@ -505,7 +504,7 @@ func TestRepoManifestKubernetesMatrixPolicy(t *testing.T) {
 	}
 	assertKubernetesRowCounts(t, weeklyFirst, map[string]int{
 		"1.35.8": 8,
-		"1.37.0": 17,
+		"1.37.0": 9,
 	})
 
 	weeklySecond, err := buildGithubNightlyMatrix(m, "weekly-full", nightlyFilters{
@@ -516,7 +515,7 @@ func TestRepoManifestKubernetesMatrixPolicy(t *testing.T) {
 	}
 	assertKubernetesRowCounts(t, weeklySecond, map[string]int{
 		"1.36.4": 8,
-		"1.37.0": 17,
+		"1.37.0": 9,
 	})
 
 	releaseMatrix, err := buildGithubNightlyMatrix(m, "release-gate", nightlyFilters{})

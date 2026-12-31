@@ -108,7 +108,7 @@ func TestValidateManifestAcceptsCatalogMatchedSuite(t *testing.T) {
 					PullRequest: "changed-paths",
 				},
 				Nightly: suiteNightly{
-					Policy: "primary-version-full",
+					Policy: "compatibility-full",
 				},
 			},
 		},
@@ -157,7 +157,7 @@ func TestValidateManifestRejectsInvalidRuntimeMetadata(t *testing.T) {
 					PullRequest: "changed-paths",
 				},
 				Nightly: suiteNightly{
-					Policy: "primary-version-full",
+					Policy: "compatibility-full",
 				},
 			},
 		},
@@ -205,7 +205,7 @@ func TestValidateManifestRejectsLabelDrift(t *testing.T) {
 					PullRequest: "changed-paths",
 				},
 				Nightly: suiteNightly{
-					Policy: "primary-version-full",
+					Policy: "compatibility-full",
 				},
 			},
 		},
@@ -243,7 +243,7 @@ func TestValidateManifestRejectsDuplicateFileOwnership(t *testing.T) {
 			PullRequest: "changed-paths",
 		},
 		Nightly: suiteNightly{
-			Policy: "primary-version-full",
+			Policy: "compatibility-full",
 		},
 	}
 	first := base
@@ -304,7 +304,7 @@ func TestValidateManifestCanRequireExplicitCaseIDs(t *testing.T) {
 					PullRequest: "changed-paths",
 				},
 				Nightly: suiteNightly{
-					Policy: "primary-version-full",
+					Policy: "compatibility-full",
 				},
 			},
 		},
@@ -351,7 +351,7 @@ func TestValidateManifestRejectsInvalidNightlyLane(t *testing.T) {
 					PullRequest: "changed-paths",
 				},
 				Nightly: suiteNightly{
-					Policy: "primary-version-full",
+					Policy: "compatibility-full",
 				},
 			},
 		},
@@ -391,7 +391,7 @@ func TestValidateManifestRequiresSafeIsolationForParallelLane(t *testing.T) {
 			PullRequest: "changed-paths",
 		},
 		Nightly: suiteNightly{
-			Policy: "primary-version-full",
+			Policy: "compatibility-full",
 		},
 	}
 	base := manifest{
