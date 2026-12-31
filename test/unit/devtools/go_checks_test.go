@@ -52,7 +52,9 @@ exec go test "$@"
 func runGoCheck(root, target string) ([]byte, error) {
 	cmd := exec.Command("make", target)
 	cmd.Dir = root
-	cmd.Env = append(os.Environ(), "GOWORK=off", "GOPROXY=off", "GOTOOLCHAIN=local")
+	// Keep the coverage file in the fixture when the caller sets COVERAGE_PROFILE.
+	cmd.Env = append(os.Environ(), "GOWORK=off", "GOPROXY=off", "GOTOOLCHAIN=local",
+		"MAKEFLAGS=", "COVERAGE_PROFILE=cover.out")
 	return cmd.CombinedOutput()
 }
 
