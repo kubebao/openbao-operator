@@ -224,10 +224,6 @@ verify-openbao-config-compat: ## Validate versioned HCL contracts, decoded value
 report-openbao-config-schema-drift: ## Validate config compatibility and report upstream schema drift across the matrix.
 	@REPORT_SCHEMA_DRIFT=true bash hack/ci/openbao-config-compat.sh
 
-.PHONY: report-openbao-operator-schema-drift
-report-openbao-operator-schema-drift: ## Validate config compatibility and report operator-vs-upstream schema drift.
-	@REPORT_SCHEMA_DRIFT=true bash hack/ci/openbao-config-compat.sh
-
 .PHONY: lint-testonly-exports
 lint-testonly-exports: ## Verify production exports are not referenced only from tests.
 	@GOFLAGS="$(GOFLAGS_VENDOR)" go run ./hack/tools/testonly_exports
@@ -331,77 +327,6 @@ update-operator-upgrade-baseline: ## Refresh runtime upgrade pins from one publi
 test-e2e-operator-upgrade: ## Upgrade previous-stable Development and Hardened resources to the local candidate in Kind.
 	@bash hack/ci/operator-upgrade-e2e.sh
 
-.PHONY: helm-template
-helm-template: helm-sync ## Template the Helm chart with default values (useful for debugging).
-	@helm template openbao-operator charts/openbao-operator \
-		--namespace openbao-operator-system \
-		--include-crds
-
-.PHONY: helm-package
-helm-package: helm-sync ## Package the Helm chart to verify it's valid.
-	@mkdir -p dist
-	@helm package charts/openbao-operator -d dist
-	@echo "Helm chart packaged successfully in dist/"
-
-.PHONY: helm-install
-helm-install: helm-sync ## Install the Helm chart from local charts directory. Use IMG=image:tag or IMG=image@digest to override the operator image.
-	@if [ -z "$(IMG)" ]; then \
-		echo "Warning: IMG not set. Using default image from values.yaml"; \
-		helm install openbao-operator charts/openbao-operator \
-			--namespace openbao-operator-system \
-			--create-namespace; \
-	else \
-		if echo "$(IMG)" | grep -q '@'; then \
-			image_repo=$$(echo "$(IMG)" | cut -d@ -f1); \
-			image_digest=$$(echo "$(IMG)" | cut -d@ -f2); \
-			echo "Installing with image: $(IMG) (using digest)"; \
-			helm install openbao-operator charts/openbao-operator \
-				--namespace openbao-operator-system \
-				--create-namespace \
-				--set image.repository=$$image_repo \
-				--set image.digest=$$image_digest; \
-		else \
-			image_repo=$$(echo "$(IMG)" | sed 's/:[^:]*$$//'); \
-			image_tag=$$(echo "$(IMG)" | sed 's/.*://'); \
-			echo "Installing with image: $(IMG) (using tag)"; \
-			helm install openbao-operator charts/openbao-operator \
-				--namespace openbao-operator-system \
-				--create-namespace \
-				--set image.repository=$$image_repo \
-				--set image.tag=$$image_tag; \
-		fi; \
-	fi
-
-.PHONY: helm-upgrade
-helm-upgrade: helm-sync ## Upgrade the Helm chart from local charts directory. Use IMG=image:tag or IMG=image@digest to override the operator image.
-	@if [ -z "$(IMG)" ]; then \
-		echo "Warning: IMG not set. Using default image from values.yaml"; \
-		helm upgrade openbao-operator charts/openbao-operator \
-			--namespace openbao-operator-system; \
-	else \
-		if echo "$(IMG)" | grep -q '@'; then \
-			image_repo=$$(echo "$(IMG)" | cut -d@ -f1); \
-			image_digest=$$(echo "$(IMG)" | cut -d@ -f2); \
-			echo "Upgrading with image: $(IMG) (using digest)"; \
-			helm upgrade openbao-operator charts/openbao-operator \
-				--namespace openbao-operator-system \
-				--set image.repository=$$image_repo \
-				--set image.digest=$$image_digest; \
-		else \
-			image_repo=$$(echo "$(IMG)" | sed 's/:[^:]*$$//'); \
-			image_tag=$$(echo "$(IMG)" | sed 's/.*://'); \
-			echo "Upgrading with image: $(IMG) (using tag)"; \
-			helm upgrade openbao-operator charts/openbao-operator \
-				--namespace openbao-operator-system \
-				--set image.repository=$$image_repo \
-				--set image.tag=$$image_tag; \
-		fi; \
-	fi
-
-.PHONY: helm-uninstall
-helm-uninstall: ## Uninstall the Helm chart from the cluster.
-	@helm uninstall openbao-operator --namespace openbao-operator-system || true
-
 .PHONY: test-update-golden
 test-update-golden: ## Update golden files for HCL generation tests. Run this when modifying internal/adapter/config/builder.go or related config generation logic.
 	UPDATE_GOLDEN=true go test ./internal/adapter/config/... -v
@@ -441,9 +366,6 @@ docs-serve: ## Serve the Hugo documentation locally. http://localhost:1313/
 	@"$(DOCS_DIR)/scripts/sync-api-reference.sh" --check
 	@"$(DOCS_DIR)/scripts/fetch-release-lines.sh"
 	@$(HUGO) server --source "$(DOCS_DIR)" --baseURL http://127.0.0.1:1313/
-
-.PHONY: docs-preview
-docs-preview: docs-serve ## Alias for the local Hugo server.
 
 E2E_PARALLEL_NODES ?= 1
 E2E_TIMEOUT ?= 1h
@@ -786,10 +708,6 @@ vulncheck: govulncheck govulncheck-ignore ## Run govulncheck to scan for known v
 semgrep-rules-test: semgrep ## Validate repo-local Semgrep custom rules against test fixtures.
 	"$(SEMGREP)" scan --test --config .semgrep/rules .semgrep/tests
 
-.PHONY: semgrep-scan
-semgrep-scan: semgrep ## Run Semgrep against security-relevant code, config, and CI surfaces (report-only).
-	"$(SEMGREP)" scan --metrics=off $(SEMGREP_CONFIG_FLAGS) $(SEMGREP_TARGETS)
-
 .PHONY: semgrep-ci
 semgrep-ci: semgrep semgrep-rules-test ## Run the blocking CI-equivalent Semgrep scan and write JSON output.
 	@mkdir -p "$(SEMGREP_ARTIFACT_DIR)"
@@ -831,9 +749,6 @@ license-report: verify-vendor go-licenses ## Write a CSV inventory for shipped G
 
 .PHONY: security-ci
 security-ci: vulncheck license-check semgrep-ci security-scan-fs ## Run CI-equivalent security checks.
-
-.PHONY: security-scan
-security-scan: security-scan-fs security-scan-image ## Run Trivy security scans (filesystem and container image).
 
 .PHONY: security-scan-fs
 security-scan-fs: ## Run the Trivy filesystem scan used by CI.

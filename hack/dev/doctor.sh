@@ -65,7 +65,7 @@ check_cmd curl "curl" "required to install pinned release tools"
 check_cmd docker "docker" "required for image builds and config compatibility checks"
 check_cmd kubectl "kubectl" "required for install/deploy workflows"
 check_cmd helm "helm" "required for verify-helm and helm-test"
-check_cmd trivy "trivy" "required for security-ci and security-scan"
+check_cmd trivy "trivy" "required for security-ci"
 check_cmd perl "perl" "required for API/reference generation"
 check_cmd python3 "python3" "required for manifest patch helpers, Tilt manifest rendering, and API/reference generation"
 

@@ -8,7 +8,7 @@
 # They do NOT reliably support "ignore this file path" across all scanner types.
 #
 # For intentionally-privileged RBAC manifests/templates we use Trivy's
-# --skip-files flags in CI and in `make security-scan` instead.
+# --skip-files flags in CI and in `make security-scan-fs` instead.
 
 # Trivy secret scanner false positive: the GCP sample contains a commented example
 # service-account JSON snippet that matches the detector.

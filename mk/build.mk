@@ -49,17 +49,9 @@ docker-push: ## Push docker image with the manager.
 docker-build-init: ## Build docker image with the init helper (config rendering + wrapper).
 	$(CONTAINER_TOOL) build $(E2E_IMAGE_LABEL) -f Dockerfile.init -t ${IMG} .
 
-.PHONY: docker-push-init
-docker-push-init: ## Push docker image with the init helper (config rendering + wrapper).
-	$(CONTAINER_TOOL) push ${IMG}
-
 .PHONY: docker-build-backup
 docker-build-backup: ## Build docker image with the backup helper.
 	$(CONTAINER_TOOL) build $(E2E_IMAGE_LABEL) -f Dockerfile.backup -t ${IMG} .
-
-.PHONY: docker-push-backup
-docker-push-backup: ## Push docker image with the backup helper.
-	$(CONTAINER_TOOL) push ${IMG}
 
 OPENBAO_SOFTHSM_BASE_IMAGE ?= $(shell sed -n 's/^ARG OPENBAO_BASE_IMAGE=//p' test/e2e/images/openbao-softhsm/Dockerfile)
 OPENBAO_SOFTHSM_IMG ?= openbao-softhsm:dev
@@ -81,37 +73,6 @@ docker-build-e2e-pykmip-server: ## Build the test-only PyKMIP server image used 
 		--build-arg PYKMIP_BASE_IMAGE=$(PYKMIP_BASE_IMAGE) \
 		-t $(PYKMIP_SERVER_IMG) \
 		test/e2e/images/pykmip-server
-
-.PHONY: docker-release
-docker-release: docker-release-build docker-release-push ## Build and push all images to registry with consistent VERSION.
-
-.PHONY: docker-release-build
-docker-release-build: ## Build all images with consistent VERSION (does not push).
-	@echo "Building images with VERSION=$(VERSION) to REGISTRY=$(REGISTRY)..."
-	$(CONTAINER_TOOL) build -t $(MANAGER_IMG) .
-	$(CONTAINER_TOOL) build -f Dockerfile.init -t $(INIT_IMG_RELEASE) .
-	$(CONTAINER_TOOL) build -f Dockerfile.backup -t $(BACKUP_IMG) .
-	@echo "✅ All images built successfully"
-
-.PHONY: docker-release-push
-docker-release-push: ## Push all images to registry.
-	@echo "Pushing images to $(REGISTRY)..."
-	$(CONTAINER_TOOL) push $(MANAGER_IMG)
-	$(CONTAINER_TOOL) push $(INIT_IMG_RELEASE)
-	$(CONTAINER_TOOL) push $(BACKUP_IMG)
-	@echo "✅ All images pushed successfully"
-
-.PHONY: docker-build-all
-
-PLATFORMS ?= linux/arm64,linux/amd64,linux/s390x,linux/ppc64le
-.PHONY: docker-buildx
-docker-buildx: ## Build and push docker image for the manager (dispatcher) for cross-platform support
-	sed -e '1 s/\(^FROM\)/FROM --platform=\$$\{BUILDPLATFORM\}/; t' -e ' 1,// s//FROM --platform=\$$\{BUILDPLATFORM\}/' Dockerfile > Dockerfile.cross
-	- $(CONTAINER_TOOL) buildx create --name openbao-operator-builder
-	$(CONTAINER_TOOL) buildx use openbao-operator-builder
-	- $(CONTAINER_TOOL) buildx build --push --platform=$(PLATFORMS) --tag ${IMG} -f Dockerfile.cross .
-	- $(CONTAINER_TOOL) buildx rm openbao-operator-builder
-	rm Dockerfile.cross
 
 .PHONY: build-installer
 build-installer: manifests generate kustomize ## Generate a consolidated YAML with CRDs and deployments (provisioner and controller).
