@@ -200,7 +200,7 @@ var _ = Describe("Restore across independent Kubernetes clusters", Ordered, Seri
 				g.Expect(sourceClient.Get(ctx, client.ObjectKeyFromObject(source), source)).To(Succeed())
 				g.Expect(meta.IsStatusConditionTrue(source.Status.Conditions, string(api.ConditionAvailable))).To(BeTrue())
 			}, 5*time.Minute, 2*time.Second).Should(Succeed())
-			Expect(triggerManualBackup(ctx, sourceClient, source.Namespace, source.Name)).To(Succeed())
+			Expect(triggerManualBackup(ctx, sourceClient, source)).To(Succeed())
 			Eventually(func(g Gomega) {
 				g.Expect(sourceClient.Get(ctx, client.ObjectKeyFromObject(source), source)).To(Succeed())
 				g.Expect(source.Status.Backup).NotTo(BeNil())

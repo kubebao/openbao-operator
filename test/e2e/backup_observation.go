@@ -18,6 +18,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
+	"k8s.io/client-go/util/retry"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -50,6 +51,53 @@ func backupJobLabels(clusterName string) client.MatchingLabels {
 		constants.LabelOpenBaoBackupType: constants.BackupTypeScheduled,
 		constants.LabelOpenBaoCluster:    clusterName,
 	}
+}
+
+// Contention tests also request backups while the cluster is locked.
+func triggerManualBackup(ctx context.Context, c client.Client, source *api.OpenBaoCluster) error {
+	return patchManualBackupTrigger(ctx, c, source, time.Now().UTC().Format(time.RFC3339Nano), nil)
+}
+
+// A conflict rejects a write. An uncertain reply can mean the controller
+// already consumed the trigger. Keep the token and recheck the original UID.
+func patchManualBackupTrigger(ctx context.Context, c client.Client, source *api.OpenBaoCluster, token string,
+	check func(*api.OpenBaoCluster) error,
+) error {
+	if source.UID == "" || token == "" {
+		return fmt.Errorf("backup requires a source UID and trigger")
+	}
+	key := client.ObjectKeyFromObject(source)
+	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		live := &api.OpenBaoCluster{}
+		if err := c.Get(ctx, key, live); err != nil {
+			return fmt.Errorf("get backup source %s: %w", key, err)
+		}
+		if live.UID != source.UID || live.DeletionTimestamp != nil {
+			return fmt.Errorf("lost backup source %s UID %s", key, source.UID)
+		}
+		if live.Annotations[constants.AnnotationTriggerBackup] != "" {
+			return fmt.Errorf("backup source %s already has a pending trigger", key)
+		}
+		if check != nil {
+			if err := check(live); err != nil {
+				return err
+			}
+		}
+		before := live.DeepCopy()
+		if live.Annotations == nil {
+			live.Annotations = make(map[string]string)
+		}
+		live.Annotations[constants.AnnotationTriggerBackup] = token
+		result, err := patchClusterOnce(ctx, c, before, live)
+		if err != nil {
+			return err
+		}
+		if result.Annotations[constants.AnnotationTriggerBackup] != token &&
+			(result.Status.Backup == nil || result.Status.Backup.LastHandledManualTrigger != token) {
+			return fmt.Errorf("cannot confirm manual backup trigger on %s", key)
+		}
+		return nil
+	})
 }
 
 func captureBackupObservation(ctx context.Context, c client.Client, cluster *api.OpenBaoCluster) (backupObservation, error) {

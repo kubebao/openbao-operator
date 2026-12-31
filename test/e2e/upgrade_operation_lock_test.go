@@ -77,7 +77,7 @@ func runBackupFirstUpgradeCase(
 	}, framework.DefaultWaitTimeout, framework.DefaultPollInterval).Should(Succeed())
 
 	preTriggerJobUIDs := backupJobUIDs(ctx, admin, cluster.Namespace, cluster.Name)
-	Expect(triggerManualBackup(ctx, admin, cluster.Namespace, cluster.Name)).To(Succeed())
+	Expect(triggerManualBackup(ctx, admin, cluster)).To(Succeed())
 	Expect(tenantFW.TriggerReconcile(ctx, cluster.Name)).To(Succeed())
 
 	By("waiting for the backup operation lock and held Job")
@@ -569,7 +569,7 @@ var _ = Describe("Upgrade Strategies: Operation Lock Contention", Label("upgrade
 				preTriggerJobUIDs[jobs.Items[i].UID] = struct{}{}
 			}
 		}
-		Expect(triggerManualBackup(ctx, admin, tenantNamespace, lockCluster.Name)).To(Succeed())
+		Expect(triggerManualBackup(ctx, admin, lockCluster)).To(Succeed())
 
 		By("verifying the backup request remains queued behind the active upgrade")
 		Consistently(func(g Gomega) {

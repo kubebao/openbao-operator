@@ -25,30 +25,6 @@ import (
 	"github.com/kubebao/openbao-operator/test/e2e/journey"
 )
 
-// patchClusterOnce sends one edit against the version the caller checked.
-// Only a rejected PATCH may return a conflict for a fresh attempt. On an
-// uncertain reply read back once and let the caller check the intended effect.
-func patchClusterOnce(ctx context.Context, c client.Client, before, edited *api.OpenBaoCluster) (*api.OpenBaoCluster, error) {
-	key := client.ObjectKeyFromObject(before)
-	if before.UID == "" || before.UID != edited.UID || before.ResourceVersion == "" || before.DeletionTimestamp != nil || client.ObjectKeyFromObject(edited) != key {
-		return nil, fmt.Errorf("missing live cluster identity for %s", key)
-	}
-	err := c.Patch(ctx, edited, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}))
-	if apierrors.IsConflict(err) {
-		return nil, err
-	}
-	if err != nil {
-		edited = &api.OpenBaoCluster{}
-		if readErr := c.Get(ctx, key, edited); readErr != nil {
-			return nil, fmt.Errorf("cannot determine delivery to %s after %v: %v", key, err, readErr)
-		}
-	}
-	if edited.UID != before.UID || edited.DeletionTimestamp != nil {
-		return nil, fmt.Errorf("lost cluster %s UID %s after edit", key, before.UID)
-	}
-	return edited, nil
-}
-
 func TestE2EFixtureClusterEdit(t *testing.T) {
 	before := &api.OpenBaoCluster{ObjectMeta: metav1.ObjectMeta{Name: "source", Namespace: "tenant", UID: "original", ResourceVersion: "18", Generation: 2}}
 	before.Spec.Replicas = 1

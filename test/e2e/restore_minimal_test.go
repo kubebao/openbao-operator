@@ -55,7 +55,7 @@ var _ = Describe("Minimal fresh restore and scheduled restore tests", Label("res
 			Expect(c.Create(ctx, staticSource)).To(Succeed())
 			Expect(c.Create(ctx, newBackupNetworkPolicy(sourceFW.Namespace, staticSource.Name, fixture.storageNamespace.Name, 9000, "backup"))).To(Succeed())
 			sourceFW.WaitForCondition(staticSource.Name, api.ConditionAvailable, metav1.ConditionTrue)
-			Expect(triggerManualBackup(ctx, c, staticSource.Namespace, staticSource.Name)).To(Succeed())
+			Expect(triggerManualBackup(ctx, c, staticSource)).To(Succeed())
 			Eventually(func(g Gomega) {
 				g.Expect(c.Get(ctx, client.ObjectKeyFromObject(staticSource), staticSource)).To(Succeed())
 				g.Expect(staticSource.Status.Backup).NotTo(BeNil())
@@ -230,7 +230,7 @@ var _ = Describe("Minimal fresh restore and scheduled restore tests", Label("res
 			source.Spec.Backup.RestoreTest.CleanupAfterSeconds = 0
 			Expect(c.Patch(ctx, source, client.MergeFrom(before))).To(Succeed())
 			By("taking a new backup with the writer before the second disposable restore")
-			Expect(triggerManualBackup(ctx, c, source.Namespace, source.Name)).To(Succeed())
+			Expect(triggerManualBackup(ctx, c, source)).To(Succeed())
 			Eventually(func(g Gomega) {
 				g.Expect(c.Get(ctx, client.ObjectKeyFromObject(source), source)).To(Succeed())
 				g.Expect(source.Status.Backup.RestoreTest.Last.Name).NotTo(Equal(firstRun))

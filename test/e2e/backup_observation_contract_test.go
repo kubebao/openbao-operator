@@ -3,6 +3,7 @@
 package e2e
 
 import (
+	"context"
 	"errors"
 	"go/ast"
 	"go/parser"
@@ -14,11 +15,14 @@ import (
 	"github.com/stretchr/testify/require"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/ptr"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	api "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
@@ -38,6 +42,75 @@ func observedBackupFixture() (*api.OpenBaoCluster, *batchv1.Job) {
 	}, Status: batchv1.JobStatus{Succeeded: 1}}
 	cluster.Status.Backup = &api.BackupStatus{LastBackupName: "snapshot-key", LastHandledManualTrigger: "manual-token"}
 	return cluster, job
+}
+
+func TestE2EFixtureBackupSubmission(t *testing.T) {
+	for _, test := range []struct {
+		state    string
+		writes   int
+		accepted bool
+	}{
+		{"lost after consumption", 1, true},
+		{"uncertain delivery", 1, false},
+		{"replacement after conflict", 1, false},
+		{"rejected then accepted", 2, true},
+		{"different request pending", 0, false},
+		{"source replaced", 0, false},
+	} {
+		t.Run(test.state, func(t *testing.T) {
+			original, _ := observedBackupFixture()
+			live := original.DeepCopy()
+			live.ResourceVersion = "11"
+			const token = "new-manual-trigger"
+			if test.state == "different request pending" {
+				live.Annotations = map[string]string{constants.AnnotationTriggerBackup: "another-request"}
+			}
+			if test.state == "source replaced" {
+				live.UID = "another-source"
+			}
+			writes, checks := 0, 0
+			c := fake.NewClientBuilder().WithInterceptorFuncs(interceptor.Funcs{
+				Get: func(_ context.Context, _ client.WithWatch, key client.ObjectKey, obj client.Object, _ ...client.GetOption) error {
+					require.Equal(t, client.ObjectKeyFromObject(original), key)
+					live.DeepCopyInto(obj.(*api.OpenBaoCluster))
+					return nil
+				},
+				Patch: func(_ context.Context, _ client.WithWatch, obj client.Object, p client.Patch, _ ...client.PatchOption) error {
+					writes++
+					require.Equal(t, writes, checks)
+					body, err := p.Data(obj)
+					require.NoError(t, err)
+					require.JSONEq(t, `{"metadata":{"resourceVersion":"`+live.ResourceVersion+`","annotations":{"openbao.org/trigger-backup":"new-manual-trigger"}}}`, string(body))
+					switch test.state {
+					case "lost after consumption":
+						live.Status.Backup.LastHandledManualTrigger = token
+					case "replacement after conflict":
+						live.UID = "another-source"
+						return apierrors.NewConflict(api.GroupVersion.WithResource("openbaoclusters").GroupResource(), live.Name, errors.New("competing edit"))
+					case "rejected then accepted":
+						if writes == 2 {
+							return nil
+						}
+						live.ResourceVersion = "12"
+						return apierrors.NewConflict(api.GroupVersion.WithResource("openbaoclusters").GroupResource(), live.Name, errors.New("concurrent status"))
+					}
+					return errors.New("delivery unknown")
+				},
+			}).Build()
+			err := patchManualBackupTrigger(t.Context(), c, original, token, func(source *api.OpenBaoCluster) error {
+				checks++
+				require.Equal(t, original.UID, source.UID)
+				return nil
+			})
+			if test.accepted {
+				require.NoError(t, err)
+			} else {
+				require.Error(t, err)
+			}
+			require.Equal(t, test.writes, writes)
+			require.Equal(t, test.writes, checks)
+		})
+	}
 }
 
 func TestE2EFixtureBackupObservationIgnoresEarlierSuccess(t *testing.T) {

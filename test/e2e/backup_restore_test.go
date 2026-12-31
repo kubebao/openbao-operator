@@ -138,29 +138,6 @@ func ensureRustFS(ctx context.Context, c client.Client, restCfg *rest.Config) er
 	return nil
 }
 
-func triggerManualBackup(ctx context.Context, c client.Client, namespace, clusterName string) error {
-	return patchManualBackupTrigger(ctx, c, namespace, clusterName, time.Now().UTC().Format(time.RFC3339Nano))
-}
-
-func patchManualBackupTrigger(ctx context.Context, c client.Client, namespace, clusterName, token string) error {
-	cluster := &openbaov1alpha1.OpenBaoCluster{}
-	if err := c.Get(ctx, types.NamespacedName{Name: clusterName, Namespace: namespace}, cluster); err != nil {
-		return fmt.Errorf("get cluster for manual backup trigger: %w", err)
-	}
-
-	original := cluster.DeepCopy()
-	if cluster.Annotations == nil {
-		cluster.Annotations = make(map[string]string)
-	}
-	cluster.Annotations[constants.AnnotationTriggerBackup] = token
-
-	if err := c.Patch(ctx, cluster, client.MergeFrom(original)); err != nil {
-		return fmt.Errorf("patch manual backup trigger annotation: %w", err)
-	}
-
-	return nil
-}
-
 // Capture existing Jobs before sending the trigger so earlier successful or
 // failed attempts cannot satisfy the new observation.
 func triggerObservedBackup(ctx context.Context, c client.Client, source *openbaov1alpha1.OpenBaoCluster) backupObservation {
@@ -175,9 +152,12 @@ func triggerObservedBackup(ctx context.Context, c client.Client, source *openbao
 		g.Expect(err).NotTo(HaveOccurred())
 	}, framework.DefaultLongWaitTimeout, framework.DefaultPollInterval).Should(Succeed())
 	observation.manualTrigger = time.Now().UTC().Format(time.RFC3339Nano)
-	Eventually(func() error {
-		return patchManualBackupTrigger(ctx, c, source.Namespace, source.Name, observation.manualTrigger)
-	}, framework.DefaultWaitTimeout, framework.DefaultPollInterval).Should(Succeed())
+	Expect(patchManualBackupTrigger(ctx, c, source, observation.manualTrigger, func(live *openbaov1alpha1.OpenBaoCluster) error {
+		if live.Status.OperationLock != nil {
+			return fmt.Errorf("backup source %s is no longer idle", live.Name)
+		}
+		return nil
+	})).To(Succeed())
 	return observation
 }
 
