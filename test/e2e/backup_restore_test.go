@@ -241,6 +241,82 @@ func expectGuardedRetention(ctx context.Context, c client.Reader, cluster *openb
 	return worker
 }
 
+func newBackupSourceCluster(
+	namespace, name string,
+	replicas int32,
+	target openbaov1alpha1.BackupTarget,
+) *openbaov1alpha1.OpenBaoCluster {
+	return &openbaov1alpha1.OpenBaoCluster{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      name,
+			Namespace: namespace,
+		},
+		Spec: openbaov1alpha1.OpenBaoClusterSpec{
+			ControllerJWTMode: openbaov1alpha1.ControllerJWTModeTarget,
+			Profile:           openbaov1alpha1.ProfileDevelopment,
+			Version:           openBaoVersion,
+			Image:             openBaoImage,
+			Replicas:          replicas,
+			InitContainer: &openbaov1alpha1.InitContainerConfig{
+				Enabled: true,
+				Image:   configInitImage,
+			},
+			SelfInit: &openbaov1alpha1.SelfInitConfig{
+				Enabled:  true,
+				OIDC:     &openbaov1alpha1.SelfInitOIDCConfig{Enabled: true},
+				Requests: e2ehelpers.CreateE2ERequests(namespace),
+			},
+			TLS: openbaov1alpha1.TLSConfig{
+				Enabled:        true,
+				Mode:           openbaov1alpha1.TLSModeOperatorManaged,
+				RotationPeriod: "720h",
+			},
+			Storage: openbaov1alpha1.StorageConfig{
+				Size: "1Gi",
+			},
+			Network: &openbaov1alpha1.NetworkConfig{
+				APIServerCIDR:        apiServerCIDR,
+				APIServerEndpointIPs: apiServerEndpointIPs,
+				APIServerEgress:      framework.APIServerEgressForNetworkProfile(),
+			},
+			// Leave JWTAuthRole unset to exercise automatic backup role creation.
+			Backup: &openbaov1alpha1.BackupSchedule{
+				Schedule: manualBackupSchedule(time.Now()),
+				Image:    backupExecutorImage,
+				Target:   target,
+				Retention: &openbaov1alpha1.BackupRetention{
+					MaxCount: 7,
+					MaxAge:   "168h",
+				},
+			},
+			DeletionPolicy: openbaov1alpha1.DeletionPolicyDeleteAll,
+		},
+	}
+}
+
+func waitForBackupSourceAvailable(
+	ctx context.Context,
+	admin client.Reader,
+	tenantFW *framework.Framework,
+	namespace, name string,
+) {
+	GinkgoHelper()
+	Eventually(func(g Gomega) {
+		_ = tenantFW.TriggerReconcile(ctx, name)
+
+		updated := &openbaov1alpha1.OpenBaoCluster{}
+		err := admin.Get(ctx, types.NamespacedName{Name: name, Namespace: namespace}, updated)
+		g.Expect(err).NotTo(HaveOccurred())
+
+		g.Expect(updated.Status.Initialized).To(BeTrue())
+		g.Expect(updated.Status.SelfInitialized).To(BeTrue())
+
+		available := meta.FindStatusCondition(updated.Status.Conditions, string(openbaov1alpha1.ConditionAvailable))
+		g.Expect(available).NotTo(BeNil())
+		g.Expect(available.Status).To(Equal(metav1.ConditionTrue))
+	}, framework.DefaultLongWaitTimeout, framework.DefaultPollInterval).Should(Succeed())
+}
+
 func newBackupNetworkPolicy(
 	namespace string,
 	clusterName string,
@@ -382,71 +458,21 @@ var _ = Describe("DR: Storage Providers Backup & Restore", Label("dr", "backup",
 			Expect(admin.Create(ctx, credentialsSecret)).To(Succeed())
 			Expect(credentialsSecret.UID).NotTo(BeEmpty())
 
-			// Create cluster with S3 backup/restore configuration
-			// Using BootstrapJWTAuth to auto-create backup and restore roles
-			drCluster = &openbaov1alpha1.OpenBaoCluster{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      "s3-dr-cluster",
-					Namespace: tenantNamespace,
+			drCluster = newBackupSourceCluster(tenantNamespace, "s3-dr-cluster", 3, openbaov1alpha1.BackupTarget{
+				Provider:   constants.StorageProviderS3,
+				Endpoint:   rustfsEndpoint,
+				Bucket:     rustfsBucket,
+				PathPrefix: "clusters",
+				S3: &openbaov1alpha1.S3TargetConfig{
+					Region: ptr.To("us-east-1"), UsePathStyle: ptr.To(true),
 				},
-				Spec: openbaov1alpha1.OpenBaoClusterSpec{
-					ControllerJWTMode: openbaov1alpha1.ControllerJWTModeTarget,
-					Profile:           openbaov1alpha1.ProfileDevelopment,
-					Version:           openBaoVersion,
-					Image:             openBaoImage,
-					Replicas:          3,
-					ReadReplicas: &openbaov1alpha1.ReadReplicaConfig{
-						Replicas: 1,
-					},
-					InitContainer: &openbaov1alpha1.InitContainerConfig{
-						Enabled: true,
-						Image:   configInitImage,
-					},
-					SelfInit: &openbaov1alpha1.SelfInitConfig{
-						Enabled:  true,
-						OIDC:     &openbaov1alpha1.SelfInitOIDCConfig{Enabled: true}, // Operator will auto-create backup and restore roles
-						Requests: e2ehelpers.CreateE2ERequests(tenantNamespace),
-					},
-					TLS: openbaov1alpha1.TLSConfig{
-						Enabled:        true,
-						Mode:           openbaov1alpha1.TLSModeOperatorManaged,
-						RotationPeriod: "720h",
-					},
-					Storage: openbaov1alpha1.StorageConfig{
-						Size: "1Gi",
-					},
-					Network: &openbaov1alpha1.NetworkConfig{
-						APIServerCIDR:        apiServerCIDR,
-						APIServerEndpointIPs: apiServerEndpointIPs,
-						APIServerEgress:      framework.APIServerEgressForNetworkProfile(),
-					},
-					Backup: &openbaov1alpha1.BackupSchedule{
-						Schedule: manualBackupSchedule(time.Now()),
-						Image:    backupExecutorImage,
-						// JWTAuthRole not set - operator will auto-create backup role when OIDC is enabled
-						Target: openbaov1alpha1.BackupTarget{
-							Provider:   constants.StorageProviderS3,
-							Endpoint:   rustfsEndpoint,
-							Bucket:     rustfsBucket,
-							PathPrefix: "clusters",
-							S3: &openbaov1alpha1.S3TargetConfig{
-								Region: ptr.To("us-east-1"), UsePathStyle: ptr.To(true),
-							},
-							CredentialsSecretRef: &corev1.LocalObjectReference{
-								Name: credentialsSecret.Name,
-							},
-						},
-						Retention: &openbaov1alpha1.BackupRetention{
-							MaxCount: 7,
-							MaxAge:   "168h",
-						},
-					},
-					Restore: &openbaov1alpha1.RestoreConfig{
-						JWTAuthRole: "restore", // Triggers auto-creation of restore policy/role via bootstrap
-					},
-					DeletionPolicy: openbaov1alpha1.DeletionPolicyDeleteAll,
+				CredentialsSecretRef: &corev1.LocalObjectReference{
+					Name: credentialsSecret.Name,
 				},
-			}
+			})
+			drCluster.Spec.ReadReplicas = &openbaov1alpha1.ReadReplicaConfig{Replicas: 1}
+			drCluster.Spec.Restore = &openbaov1alpha1.RestoreConfig{JWTAuthRole: "restore"}
+
 			By("starting the independent scheduled source before the main S3 fixture is ready")
 			var scheduledCluster *openbaov1alpha1.OpenBaoCluster
 			scheduledCluster, scheduledDeadline = newScheduledBackupCluster(drCluster, time.Now())
@@ -479,21 +505,7 @@ var _ = Describe("DR: Storage Providers Backup & Restore", Label("dr", "backup",
 			)
 			Expect(admin.Create(ctx, backupNetworkPolicy)).To(Succeed())
 
-			// Wait for cluster to be ready
-			Eventually(func(g Gomega) {
-				_ = tenantFW.TriggerReconcile(ctx, drCluster.Name)
-
-				updated := &openbaov1alpha1.OpenBaoCluster{}
-				err := admin.Get(ctx, types.NamespacedName{Name: drCluster.Name, Namespace: tenantNamespace}, updated)
-				g.Expect(err).NotTo(HaveOccurred())
-
-				g.Expect(updated.Status.Initialized).To(BeTrue())
-				g.Expect(updated.Status.SelfInitialized).To(BeTrue())
-
-				available := meta.FindStatusCondition(updated.Status.Conditions, string(openbaov1alpha1.ConditionAvailable))
-				g.Expect(available).NotTo(BeNil())
-				g.Expect(available.Status).To(Equal(metav1.ConditionTrue))
-			}, framework.DefaultLongWaitTimeout, framework.DefaultPollInterval).Should(Succeed())
+			waitForBackupSourceAvailable(ctx, admin, tenantFW, tenantNamespace, drCluster.Name)
 
 			Eventually(func(g Gomega) {
 				updated := &openbaov1alpha1.OpenBaoCluster{}
@@ -879,66 +891,19 @@ var _ = Describe("DR: Storage Providers Backup & Restore", Label("dr", "backup",
 			err = e2ehelpers.CreateFakeGCSBucket(ctx, cfg, admin, "gcs", fakeGCSEndpoint, fakeGCSBucket)
 			Expect(err).NotTo(HaveOccurred(), "Failed to create bucket in fake-gcs-server")
 
-			// Create cluster with GCS backup configuration.
-			// fake-gcs-server is used as a provider compatibility smoke for backup writes only.
-			drCluster = &openbaov1alpha1.OpenBaoCluster{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      "gcs-dr-cluster",
-					Namespace: tenantNamespace,
+			// The GCS emulator covers backup writes only.
+			drCluster = newBackupSourceCluster(tenantNamespace, "gcs-dr-cluster", 1, openbaov1alpha1.BackupTarget{
+				Provider:   constants.StorageProviderGCS,
+				Endpoint:   fakeGCSEndpoint,
+				Bucket:     fakeGCSBucket,
+				PathPrefix: "clusters",
+				GCS: &openbaov1alpha1.GCSTargetConfig{
+					Project: fakeGCSProject,
 				},
-				Spec: openbaov1alpha1.OpenBaoClusterSpec{
-					ControllerJWTMode: openbaov1alpha1.ControllerJWTModeTarget,
-					Profile:           openbaov1alpha1.ProfileDevelopment,
-					Version:           openBaoVersion,
-					Image:             openBaoImage,
-					Replicas:          1,
-					InitContainer: &openbaov1alpha1.InitContainerConfig{
-						Enabled: true,
-						Image:   configInitImage,
-					},
-					SelfInit: &openbaov1alpha1.SelfInitConfig{
-						Enabled: true,
-						OIDC: &openbaov1alpha1.SelfInitOIDCConfig{
-							Enabled: true,
-						}, // Operator will auto-create backup role
-						Requests: e2ehelpers.CreateE2ERequests(tenantNamespace),
-					},
-					TLS: openbaov1alpha1.TLSConfig{
-						Enabled:        true,
-						Mode:           openbaov1alpha1.TLSModeOperatorManaged,
-						RotationPeriod: "720h",
-					},
-					Storage: openbaov1alpha1.StorageConfig{
-						Size: "1Gi",
-					},
-					Network: &openbaov1alpha1.NetworkConfig{
-						APIServerCIDR:        apiServerCIDR,
-						APIServerEndpointIPs: apiServerEndpointIPs,
-						APIServerEgress:      framework.APIServerEgressForNetworkProfile(),
-					},
-					Backup: &openbaov1alpha1.BackupSchedule{
-						Schedule: manualBackupSchedule(time.Now()),
-						Image:    backupExecutorImage,
-						Target: openbaov1alpha1.BackupTarget{
-							Provider:   constants.StorageProviderGCS,
-							Endpoint:   fakeGCSEndpoint,
-							Bucket:     fakeGCSBucket,
-							PathPrefix: "clusters",
-							GCS: &openbaov1alpha1.GCSTargetConfig{
-								Project: fakeGCSProject,
-							},
-							CredentialsSecretRef: &corev1.LocalObjectReference{
-								Name: credentialsSecret.Name,
-							},
-						},
-						Retention: &openbaov1alpha1.BackupRetention{
-							MaxCount: 7,
-							MaxAge:   "168h",
-						},
-					},
-					DeletionPolicy: openbaov1alpha1.DeletionPolicyDeleteAll,
+				CredentialsSecretRef: &corev1.LocalObjectReference{
+					Name: credentialsSecret.Name,
 				},
-			}
+			})
 			Expect(admin.Create(ctx, drCluster)).To(Succeed())
 
 			backupNetworkPolicy := newBackupNetworkPolicy(
@@ -950,21 +915,7 @@ var _ = Describe("DR: Storage Providers Backup & Restore", Label("dr", "backup",
 			)
 			Expect(admin.Create(ctx, backupNetworkPolicy)).To(Succeed())
 
-			// Wait for cluster to be ready
-			Eventually(func(g Gomega) {
-				_ = tenantFW.TriggerReconcile(ctx, drCluster.Name)
-
-				updated := &openbaov1alpha1.OpenBaoCluster{}
-				err := admin.Get(ctx, types.NamespacedName{Name: drCluster.Name, Namespace: tenantNamespace}, updated)
-				g.Expect(err).NotTo(HaveOccurred())
-
-				g.Expect(updated.Status.Initialized).To(BeTrue())
-				g.Expect(updated.Status.SelfInitialized).To(BeTrue())
-
-				available := meta.FindStatusCondition(updated.Status.Conditions, string(openbaov1alpha1.ConditionAvailable))
-				g.Expect(available).NotTo(BeNil())
-				g.Expect(available.Status).To(Equal(metav1.ConditionTrue))
-			}, framework.DefaultLongWaitTimeout, framework.DefaultPollInterval).Should(Succeed())
+			waitForBackupSourceAvailable(ctx, admin, tenantFW, tenantNamespace, drCluster.Name)
 
 			Expect(tenantFW.TriggerReconcile(ctx, drCluster.Name)).To(Succeed())
 		})
@@ -1027,69 +978,20 @@ var _ = Describe("DR: Storage Providers Backup & Restore", Label("dr", "backup",
 			credentialsSecret = &corev1.Secret{}
 			Expect(admin.Get(ctx, types.NamespacedName{Name: "azure-credentials", Namespace: tenantNamespace}, credentialsSecret)).To(Succeed())
 
-			// Create cluster with Azure backup/restore configuration
-			// Using BootstrapJWTAuth to auto-create backup and restore roles
-			drCluster = &openbaov1alpha1.OpenBaoCluster{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      "azure-dr-cluster",
-					Namespace: tenantNamespace,
+			drCluster = newBackupSourceCluster(tenantNamespace, "azure-dr-cluster", 1, openbaov1alpha1.BackupTarget{
+				Provider:   constants.StorageProviderAzure,
+				Endpoint:   azuriteEndpoint,
+				Bucket:     "unused-legacy-container", // azure.container selects the actual destination.
+				PathPrefix: "clusters",
+				Azure: &openbaov1alpha1.AzureTargetConfig{
+					StorageAccount: e2ehelpers.AzuriteAccountName,
+					Container:      azuriteContainer,
 				},
-				Spec: openbaov1alpha1.OpenBaoClusterSpec{
-					ControllerJWTMode: openbaov1alpha1.ControllerJWTModeTarget,
-					Profile:           openbaov1alpha1.ProfileDevelopment,
-					Version:           openBaoVersion,
-					Image:             openBaoImage,
-					Replicas:          1,
-					InitContainer: &openbaov1alpha1.InitContainerConfig{
-						Enabled: true,
-						Image:   configInitImage,
-					},
-					SelfInit: &openbaov1alpha1.SelfInitConfig{
-						Enabled:  true,
-						OIDC:     &openbaov1alpha1.SelfInitOIDCConfig{Enabled: true}, // Operator will auto-create backup and restore roles
-						Requests: e2ehelpers.CreateE2ERequests(tenantNamespace),
-					},
-					TLS: openbaov1alpha1.TLSConfig{
-						Enabled:        true,
-						Mode:           openbaov1alpha1.TLSModeOperatorManaged,
-						RotationPeriod: "720h",
-					},
-					Storage: openbaov1alpha1.StorageConfig{
-						Size: "1Gi",
-					},
-					Network: &openbaov1alpha1.NetworkConfig{
-						APIServerCIDR:        apiServerCIDR,
-						APIServerEndpointIPs: apiServerEndpointIPs,
-						APIServerEgress:      framework.APIServerEgressForNetworkProfile(),
-					},
-					Backup: &openbaov1alpha1.BackupSchedule{
-						Schedule: manualBackupSchedule(time.Now()),
-						Image:    backupExecutorImage,
-						// JWTAuthRole not set - operator will auto-create backup role when OIDC is enabled
-						Target: openbaov1alpha1.BackupTarget{
-							Provider:   constants.StorageProviderAzure,
-							Endpoint:   azuriteEndpoint,
-							Bucket:     "unused-legacy-container", // azure.container selects the actual destination.
-							PathPrefix: "clusters",
-							Azure: &openbaov1alpha1.AzureTargetConfig{
-								StorageAccount: e2ehelpers.AzuriteAccountName,
-								Container:      azuriteContainer,
-							},
-							CredentialsSecretRef: &corev1.LocalObjectReference{
-								Name: credentialsSecret.Name,
-							},
-						},
-						Retention: &openbaov1alpha1.BackupRetention{
-							MaxCount: 7,
-							MaxAge:   "168h",
-						},
-					},
-					Restore: &openbaov1alpha1.RestoreConfig{
-						JWTAuthRole: "restore", // Triggers auto-creation of restore policy/role via bootstrap
-					},
-					DeletionPolicy: openbaov1alpha1.DeletionPolicyDeleteAll,
+				CredentialsSecretRef: &corev1.LocalObjectReference{
+					Name: credentialsSecret.Name,
 				},
-			}
+			})
+			drCluster.Spec.Restore = &openbaov1alpha1.RestoreConfig{JWTAuthRole: "restore"}
 			Expect(admin.Create(ctx, drCluster)).To(Succeed())
 
 			backupNetworkPolicy := newBackupNetworkPolicy(
@@ -1102,21 +1004,7 @@ var _ = Describe("DR: Storage Providers Backup & Restore", Label("dr", "backup",
 			)
 			Expect(admin.Create(ctx, backupNetworkPolicy)).To(Succeed())
 
-			// Wait for cluster to be ready
-			Eventually(func(g Gomega) {
-				_ = tenantFW.TriggerReconcile(ctx, drCluster.Name)
-
-				updated := &openbaov1alpha1.OpenBaoCluster{}
-				err := admin.Get(ctx, types.NamespacedName{Name: drCluster.Name, Namespace: tenantNamespace}, updated)
-				g.Expect(err).NotTo(HaveOccurred())
-
-				g.Expect(updated.Status.Initialized).To(BeTrue())
-				g.Expect(updated.Status.SelfInitialized).To(BeTrue())
-
-				available := meta.FindStatusCondition(updated.Status.Conditions, string(openbaov1alpha1.ConditionAvailable))
-				g.Expect(available).NotTo(BeNil())
-				g.Expect(available.Status).To(Equal(metav1.ConditionTrue))
-			}, framework.DefaultLongWaitTimeout, framework.DefaultPollInterval).Should(Succeed())
+			waitForBackupSourceAvailable(ctx, admin, tenantFW, tenantNamespace, drCluster.Name)
 
 			Expect(tenantFW.TriggerReconcile(ctx, drCluster.Name)).To(Succeed())
 		})
