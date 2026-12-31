@@ -10,7 +10,7 @@ build: verify-trusted-root manifests generate fmt vet ## Build manager binary (d
 	go build -o bin/manager cmd/main.go
 
 .PHONY: build-linux
-build-linux: verify-trusted-root manifests generate fmt vet ## Build all binaries for Linux/AMD64 (used by CI fast Dockerfiles).
+build-linux: verify-trusted-root ## Build all binaries for Linux/AMD64 (used by CI fast Dockerfiles). Other CI jobs vet and check generated files.
 	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o bin/linux_amd64/manager cmd/main.go
 	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o bin/linux_amd64/bao-init-config ./cmd/bao-config-init
 	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o bin/linux_amd64/bao-wrapper ./cmd/bao-wrapper
