@@ -198,7 +198,7 @@ func (a Artifact) checkClaimant(job *batch.Job, pods []core.Pod, uid types.UID) 
 		status.State.Terminated.ExitCode != 0 || status.State.Terminated.StartedAt.IsZero() {
 		return fmt.Errorf("expected one successful restore container on Pod %s", pod.Name)
 	}
-	return a.checkExecutor(job, pod, restoreContainer)
+	return a.store.checkExecutor(job, pod, restoreContainer, a.Key)
 }
 
 var runtimeContainerID = regexp.MustCompile(`^[a-zA-Z0-9._-]+://[^[:space:]/]+$`)

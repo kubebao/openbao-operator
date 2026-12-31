@@ -33,11 +33,12 @@ func successfulRestore() restoreFixture {
 	digest := "sha256:" + strings.Repeat("b", 64)
 	a := Artifact{successes: 1, completed: at.Time, attempted: at.Time, scheduled: at.Time, ClusterUID: "cluster-id", JobUID: "upload-job", PodUID: "uploader", Key: "chosen.snap",
 		Summary: api.BackupSnapshotSummary{Digest: digest, Size: 456, ClusterID: "native-id", Version: "2.7.4"},
-		store:   objectStore{provider: "s3", endpoint: "http://store", bucket: "snapshots"}}
+		store:   objectStore{provider: "s3", endpoint: "http://store", bucket: "snapshots", s3Secret: "manual"}}
 	r := &api.OpenBaoRestore{ObjectMeta: metav1.ObjectMeta{Name: "recover", Namespace: "tenant", UID: "request-id"}}
 	r.Spec.Cluster = "source"
 	r.Spec.Source = api.RestoreSource{Key: "chosen.snap",
 		Target: api.BackupTarget{Provider: "s3", Endpoint: "http://store", Bucket: "snapshots"}}
+	r.Spec.Source.Target.CredentialsSecretRef = &core.LocalObjectReference{Name: "manual"}
 	r.Status = api.OpenBaoRestoreStatus{Phase: "Unknown", SnapshotKey: "chosen.snap",
 		Execution: &api.RestoreExecutionStatus{OperationID: "request-id", TargetUID: "cluster-id", Stage: "Unknown",
 			JobName: "restore-recover", JobUID: "job-id", TerminalResult: "Succeeded", TerminalObservedAt: &at},
@@ -54,6 +55,7 @@ func successfulRestore() restoreFixture {
 		{Name: "BACKUP_ENDPOINT", Value: "http://store"}, {Name: "RESTORE_ENDPOINT", Value: "http://store"},
 		{Name: "RESTORE_REQUEST_NAME", Value: "recover"}, {Name: "RESTORE_REQUEST_UID", Value: "request-id"},
 	}}}
+	mountFixtureCredentials(&job.Spec.Template.Spec, "storage", "manual")
 	pod := core.Pod{ObjectMeta: metav1.ObjectMeta{Name: "executor", Namespace: "tenant", UID: "executor-id",
 		Labels:          map[string]string{"batch.kubernetes.io/controller-uid": "job-id", "batch.kubernetes.io/job-name": "restore-recover"},
 		OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(job, batch.SchemeGroupVersion.WithKind("Job"))}},
@@ -191,11 +193,14 @@ func TestRestoreExecutor(t *testing.T) {
 			s := &f.pods[0].Status
 			s.ContainerStatuses = append(s.ContainerStatuses, s.ContainerStatuses[0])
 		},
-		"status key":            func(f *restoreFixture) { f.request.Status.SnapshotKey = otherValue },
-		"request key":           func(f *restoreFixture) { f.request.Spec.Source.Key = otherValue },
-		"request store":         func(f *restoreFixture) { f.request.Spec.Source.Target.Bucket = otherValue },
-		"same size other bytes": func(f *restoreFixture) { f.request.Status.SubmissionClaim.Digest = "sha256:" + strings.Repeat("c", 64) },
-		"wrong size":            func(f *restoreFixture) { f.request.Status.SubmissionClaim.Size++ },
+		"status key":              func(f *restoreFixture) { f.request.Status.SnapshotKey = otherValue },
+		"request credentials":     func(f *restoreFixture) { f.request.Spec.Source.Target.CredentialsSecretRef.Name = scheduledSecret },
+		"restore Job credentials": func(f *restoreFixture) { f.job.Spec.Template.Spec.Volumes[0].Secret.SecretName = scheduledSecret },
+		"restore Pod credentials": func(f *restoreFixture) { f.pods[0].Spec.Volumes[0].Secret.SecretName = scheduledSecret },
+		"request key":             func(f *restoreFixture) { f.request.Spec.Source.Key = otherValue },
+		"request store":           func(f *restoreFixture) { f.request.Spec.Source.Target.Bucket = otherValue },
+		"same size other bytes":   func(f *restoreFixture) { f.request.Status.SubmissionClaim.Digest = "sha256:" + strings.Repeat("c", 64) },
+		"wrong size":              func(f *restoreFixture) { f.request.Status.SubmissionClaim.Size++ },
 		"malformed digest": func(f *restoreFixture) {
 			f.artifact.Summary.Digest, f.request.Status.SubmissionClaim.Digest = malformedValue, malformedValue
 		},

@@ -3,8 +3,9 @@ package journey
 import (
 	"encoding/json"
 	"fmt"
+	"path"
 	"regexp"
-	"slices"
+	"strings"
 	"time"
 
 	batch "k8s.io/api/batch/v1"
@@ -33,6 +34,7 @@ type Artifact struct {
 
 type objectStore struct {
 	provider, endpoint, bucket, account string
+	s3Secret                            string
 }
 
 // Backups belongs to one ordered provider fixture. Key by the execution
@@ -43,15 +45,15 @@ type Backups struct {
 
 type BackupStep struct {
 	*Execution
-	history       *Backups
-	input         Artifact
-	trigger       string
-	failureToken  string
-	failureSecret string
-	failureSeen   bool
-	failedUID     types.UID
-	failure       attemptReceipt
-	recovery      *Recovery
+	history      *Backups
+	input        Artifact
+	trigger      string
+	failureToken string
+	failedKey    string
+	failureSeen  bool
+	failedUID    types.UID
+	failure      attemptReceipt
+	recovery     *Recovery
 	// Authenticated reads around an upload or a restore. An action permit
 	// cannot substitute for either data observation.
 	BeforeValue, AfterValue string
@@ -84,11 +86,7 @@ func (s *BackupStep) FailRequest(c *api.OpenBaoCluster, token string) error {
 		s.rejected = fmt.Errorf("missing, changed or reused failed-backup trigger")
 		return s.rejected
 	}
-	ref := c.Spec.Backup.Target.CredentialsSecretRef
-	if ref == nil || ref.Name == "" || (s.failureSecret != "" && s.failureSecret != ref.Name) {
-		return fmt.Errorf("missing or changed injected credentials")
-	}
-	s.failureToken, s.failureSecret = token, ref.Name
+	s.failureToken = token
 	return nil
 }
 
@@ -98,10 +96,6 @@ func (s *BackupStep) FailRequest(c *api.OpenBaoCluster, token string) error {
 func (s *BackupStep) ObserveFailure(c *api.OpenBaoCluster) error {
 	if err := s.input.checkSuccess(c); err != nil {
 		return err
-	}
-	ref := c.Spec.Backup.Target.CredentialsSecretRef
-	if ref == nil || ref.Name != s.failureSecret {
-		return fmt.Errorf("source changed its injected credentials")
 	}
 	b := c.Status.Backup
 	if !s.failureSeen && b.ConsecutiveFailures == 0 {
@@ -127,8 +121,14 @@ func (s *BackupStep) FailureReady(c *api.OpenBaoCluster, job *batch.Job, pods []
 	}
 	state, err := SnapshotJobState(job.Status)
 	if err != nil || state == SnapshotSucceeded || job.Status.Succeeded != 0 ||
-		job.UID == s.input.JobUID || (s.failedUID != "" && job.UID != s.failedUID) {
+		(s.failedUID != "" && job.UID != s.failedUID) {
 		return false, fmt.Errorf("unexpected Job or result for the failed backup %s", job.Name)
+	}
+	key := job.Annotations["openbao.org/backup-key"]
+	for _, prior := range s.history.receipts {
+		if key == prior.Key || job.UID == prior.JobUID {
+			return false, fmt.Errorf("failed Job %s reused an earlier backup", job.Name)
+		}
 	}
 	if state != SnapshotFailed || !s.failureSeen {
 		return false, nil
@@ -136,44 +136,59 @@ func (s *BackupStep) FailureReady(c *api.OpenBaoCluster, job *batch.Job, pods []
 	if err := receipt.checkRecorded(c.Status.Backup); err != nil {
 		return false, err
 	}
-	if !failedWithCredentials(job, pods, s.failureSecret) {
-		return false, fmt.Errorf("no failed backup executor with the injected credentials for Job %s", job.Name)
+	if err := s.input.store.checkStorageFailure(job, pods); err != nil {
+		return false, err
 	}
-	s.failedUID, s.failure = job.UID, receipt
+	s.failedUID, s.failedKey, s.failure = job.UID, key, receipt
 	return true, nil
 }
 
-// A deadline can fail a Job without starting any backup executor. Require
-// at least one such process to have run with the intended Secret mounted.
-// The exit status alone cannot identify the cause of the failure.
-func failedWithCredentials(job *batch.Job, pods []core.Pod, secret string) bool {
+// These Jobs have no retries. An expired deadline, configuration error or
+// failed login cannot establish a storage failure. Exit 5 does not identify
+// the provider's reason for rejecting an operation.
+func (store objectStore) checkStorageFailure(job *batch.Job, pods []core.Pod) error {
+	var worker *core.Pod
 	for i := range pods {
-		p := &pods[i]
-		if !executorOwnedBy(p, job) || p.Status.Phase != core.PodFailed {
+		if !metav1.IsControlledBy(&pods[i], job) {
 			continue
 		}
-		ran := slices.ContainsFunc(p.Status.ContainerStatuses, func(c core.ContainerStatus) bool {
-			end := c.State.Terminated
-			return c.Name == backupContainer && end != nil && !end.StartedAt.IsZero() && end.ExitCode != 0
-		})
-		if ran && mountsCredentials(&p.Spec, secret) {
-			return true
+		if worker != nil {
+			return fmt.Errorf("multiple executors for failed Job %s", job.Name)
 		}
+		worker = &pods[i]
 	}
-	return false
+	if worker == nil || worker.Status.Phase != core.PodFailed {
+		return fmt.Errorf("no failed executor for Job %s", job.Name)
+	}
+	status := singleContainerStatus(worker, backupContainer)
+	if status == nil || status.RestartCount != 0 || status.State.Terminated == nil || status.State.Terminated.StartedAt.IsZero() || status.State.Terminated.ExitCode != 5 {
+		return fmt.Errorf("executor did not report a storage failure for Job %s", job.Name)
+	}
+	return store.checkExecutor(job, worker, backupContainer, job.Annotations["openbao.org/backup-key"])
 }
 
-func mountsCredentials(spec *core.PodSpec, secret string) bool {
-	for _, container := range spec.Containers {
-		if container.Name != backupContainer {
+// The backup and restore Jobs use different volume names for the same
+// credential directory. A nested mount can hide one of the files.
+func mountsCredentials(spec *core.PodSpec, executor *core.Container, secret string) bool {
+	const dir = "/etc/bao/backup/credentials"
+	var name string
+	for _, m := range executor.VolumeMounts {
+		p := path.Clean(m.MountPath)
+		if strings.HasPrefix(p, dir+"/") {
+			return false
+		}
+		if p != dir {
 			continue
 		}
-		for _, mount := range container.VolumeMounts {
-			if mount.MountPath == "/etc/bao/backup/credentials" && mount.ReadOnly && mount.SubPath == "" && mount.SubPathExpr == "" {
-				return slices.ContainsFunc(spec.Volumes, func(v core.Volume) bool {
-					return v.Name == mount.Name && v.Secret != nil && secret != "" && v.Secret.SecretName == secret && len(v.Secret.Items) == 0
-				})
-			}
+		if name != "" || !m.ReadOnly || m.SubPath != "" || m.SubPathExpr != "" {
+			return false
+		}
+		name = m.Name
+	}
+	for _, v := range spec.Volumes {
+		if name != "" && v.Name == name {
+			s := v.Secret
+			return s != nil && s.SecretName == secret && (s.Optional == nil || !*s.Optional) && len(s.Items) == 0
 		}
 	}
 	return false
@@ -214,7 +229,7 @@ func (s *BackupStep) Uploaded(c *api.OpenBaoCluster, a Artifact) (err error) {
 			s.rejected = err
 		}
 	}()
-	if s.trigger == "" || a.Trigger != s.trigger || string(a.ClusterUID) != s.uid || a.JobUID == s.failedUID {
+	if s.trigger == "" || a.Trigger != s.trigger || string(a.ClusterUID) != s.uid || a.JobUID == s.failedUID || a.Key == s.failedKey {
 		return fmt.Errorf("upload does not match the request in %s", s.contract.id)
 	}
 	if err := a.CheckCurrent(c); err != nil {
@@ -281,23 +296,29 @@ func (s *BackupStep) checkData() error {
 // differs from the legacy bucket field. Check the actual executor inputs.
 func destination(target api.BackupTarget) objectStore {
 	store := objectStore{provider: target.Provider, endpoint: target.Endpoint, bucket: target.Bucket}
+	if target.Provider == "s3" && target.CredentialsSecretRef != nil {
+		store.s3Secret = target.CredentialsSecretRef.Name
+	}
 	if target.Provider == "azure" && target.Azure != nil {
 		store.account, store.bucket = target.Azure.StorageAccount, target.Azure.Container
 	}
 	return store
 }
 
-func (a Artifact) checkExecutor(job *batch.Job, pod *core.Pod, container string) error {
+func (store objectStore) checkExecutor(job *batch.Job, pod *core.Pod, container, key string) error {
 	if !executorOwnedBy(pod, job) {
 		return fmt.Errorf("executor Pod %s does not belong to Job %s", pod.Name, job.Name)
 	}
-	want := map[string]string{"BACKUP_PROVIDER": a.store.provider, "BACKUP_BUCKET": a.store.bucket, "BACKUP_ENDPOINT": a.store.endpoint}
-	if a.store.provider == "azure" {
-		want["BACKUP_AZURE_STORAGE_ACCOUNT"] = a.store.account
-		want["BACKUP_AZURE_CONTAINER"] = a.store.bucket
+	if store.provider == "s3" && store.s3Secret == "" {
+		return fmt.Errorf("missing S3 credentials for %s", job.Name)
+	}
+	want := map[string]string{"BACKUP_PROVIDER": store.provider, "BACKUP_BUCKET": store.bucket, "BACKUP_ENDPOINT": store.endpoint}
+	if store.provider == "azure" {
+		want["BACKUP_AZURE_STORAGE_ACCOUNT"] = store.account
+		want["BACKUP_AZURE_CONTAINER"] = store.bucket
 	}
 	if container == backupContainer {
-		want["BACKUP_KEY"] = a.Key
+		want["BACKUP_KEY"] = key
 	} else {
 		owner := metav1.GetControllerOfNoCopy(job)
 		if owner == nil {
@@ -305,14 +326,14 @@ func (a Artifact) checkExecutor(job *batch.Job, pod *core.Pod, container string)
 		}
 		want["RESTORE_REQUEST_NAME"] = owner.Name
 		want["RESTORE_REQUEST_UID"] = string(owner.UID)
-		want["RESTORE_KEY"] = a.Key
-		want["RESTORE_BUCKET"] = a.store.bucket
-		want["RESTORE_ENDPOINT"] = a.store.endpoint
+		want["RESTORE_KEY"] = key
+		want["RESTORE_BUCKET"] = store.bucket
+		want["RESTORE_ENDPOINT"] = store.endpoint
 	}
-	if err := checkStorageEnv(&job.Spec.Template.Spec, container, want); err != nil {
+	if err := checkStorageEnv(&job.Spec.Template.Spec, container, store.s3Secret, want); err != nil {
 		return fmt.Errorf("executor Job %s: %w", job.Name, err)
 	}
-	if err := checkStorageEnv(&pod.Spec, container, want); err != nil {
+	if err := checkStorageEnv(&pod.Spec, container, store.s3Secret, want); err != nil {
 		return fmt.Errorf("executor Pod %s: %w", pod.Name, err)
 	}
 	return nil
@@ -333,7 +354,7 @@ func CheckGuardedRetention(c *api.OpenBaoCluster, source, worker *batch.Job) err
 	if worker.Labels["openbao.org/retention-run"] != run || worker.Spec.Template.Labels["openbao.org/retention-run"] != run {
 		return fmt.Errorf("retention worker %s belongs to a different upload", worker.Name)
 	}
-	return checkStorageEnv(&worker.Spec.Template.Spec, "retention", map[string]string{
+	return checkStorageEnv(&worker.Spec.Template.Spec, "retention", "", map[string]string{
 		"EXECUTOR_MODE":            "retention-guarded-storage",
 		"RETENTION_SOURCE_JOB_UID": run,
 		"RETENTION_KEY":            source.Annotations["openbao.org/backup-key"],
@@ -342,7 +363,7 @@ func CheckGuardedRetention(c *api.OpenBaoCluster, source, worker *batch.Job) err
 }
 
 // A projected or duplicate value cannot prove which object the executor used.
-func checkStorageEnv(spec *core.PodSpec, container string, want map[string]string) error {
+func checkStorageEnv(spec *core.PodSpec, container, secret string, want map[string]string) error {
 	var executor *core.Container
 	for i := range spec.Containers {
 		if spec.Containers[i].Name == container {
@@ -354,6 +375,9 @@ func checkStorageEnv(spec *core.PodSpec, container string, want map[string]strin
 	}
 	if executor == nil {
 		return fmt.Errorf("no %s container", container)
+	}
+	if secret != "" && !mountsCredentials(spec, executor, secret) {
+		return fmt.Errorf("unexpected S3 credential mount on %s", container)
 	}
 	seen := make(map[string]bool, len(want))
 	for _, v := range executor.Env {
@@ -469,7 +493,7 @@ func (a *Artifact) observeUpload(job *batch.Job, pods []core.Pod) error {
 			if a.PodUID != "" || pod.Status.Phase != core.PodSucceeded {
 				return fmt.Errorf("ambiguous successful executor for Job %s", job.Name)
 			}
-			if err := a.checkExecutor(job, pod, backupContainer); err != nil {
+			if err := a.store.checkExecutor(job, pod, backupContainer, a.Key); err != nil {
 				return err
 			}
 			if err := json.Unmarshal([]byte(term.Message), &a.Summary); err != nil {

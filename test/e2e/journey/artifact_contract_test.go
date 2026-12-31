@@ -14,6 +14,8 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
+const scheduledSecret = "scheduled"
+
 type uploadFixture struct {
 	prior, recorded *api.OpenBaoCluster
 	job             *batch.Job
@@ -25,6 +27,7 @@ func successfulUpload(t *testing.T) uploadFixture {
 	at := metav1.NewTime(time.Date(2026, 1, 1, 1, 2, 3, 0, time.UTC))
 	before := &api.OpenBaoCluster{ObjectMeta: metav1.ObjectMeta{Name: "source", Namespace: "tenant", UID: "source-id"}}
 	before.Spec.Backup = &api.BackupSchedule{Target: api.BackupTarget{Provider: "s3", Bucket: "source-bucket", Endpoint: "http://store"}}
+	before.Spec.Backup.Target.CredentialsSecretRef = &core.LocalObjectReference{Name: "injected"}
 	before.Status.Backup = &api.BackupStatus{SuccessfulBackups: 1, LastBackupName: "earlier"}
 	current := before.DeepCopy()
 	summary := api.BackupSnapshotSummary{Digest: "sha256:" + strings.Repeat("b", 64), Size: 456, Version: "2.7.4", ClusterID: "native-id"}
@@ -38,6 +41,7 @@ func successfulUpload(t *testing.T) uploadFixture {
 	job.Spec.Template.Spec.Containers = []core.Container{{Name: "backup", Env: []core.EnvVar{
 		{Name: "BACKUP_KEY", Value: "selected"}, {Name: "BACKUP_PROVIDER", Value: "s3"}, {Name: "BACKUP_BUCKET", Value: "source-bucket"}, {Name: "BACKUP_ENDPOINT", Value: "http://store"},
 	}}}
+	mountFixtureCredentials(&job.Spec.Template.Spec, "creds", "injected")
 	pod := executorPod(job.Name, "executor", job.UID)
 	pod.Spec = *job.Spec.Template.Spec.DeepCopy()
 	pod.Status.Phase = core.PodSucceeded
@@ -46,6 +50,11 @@ func successfulUpload(t *testing.T) uploadFixture {
 	require.NoError(t, err)
 	end.ExitCode, end.Message = 0, string(data)
 	return uploadFixture{prior: before, recorded: current, job: job, pods: []core.Pod{pod}}
+}
+
+func mountFixtureCredentials(spec *core.PodSpec, volume, secret string) {
+	spec.Containers[0].VolumeMounts = []core.VolumeMount{{Name: volume, ReadOnly: true, MountPath: "/etc/bao/backup/credentials"}}
+	spec.Volumes = []core.Volume{{Name: volume, VolumeSource: core.VolumeSource{Secret: &core.SecretVolumeSource{SecretName: secret}}}}
 }
 
 func backupPlan(ids ...string) (*Plan, error) {
@@ -228,6 +237,7 @@ func TestS3RetryPreservesAllUploads(t *testing.T) {
 	}{
 		{"reused first key after Resume", true, first.Key, false},
 		{"new third key", true, "recovery-key", true},
+		{"reused failed key", true, "failed-key", false},
 		{"restore filtered out", false, "recovery-key", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -246,7 +256,7 @@ func TestS3RetryPreservesAllUploads(t *testing.T) {
 			b := live.Status.Backup
 			b.SuccessfulBackups, b.LastBackupName, b.LastHandledManualTrigger = next.successes, next.Key, next.Trigger
 			step := BackupStep{Execution: &Execution{uid: "source-id", contract: contract{id: S3Recovered, source: S3Initial}}, input: previous, history: &Backups{receipts: receipts},
-				trigger: next.Trigger, BeforeValue: "recovered", AfterValue: "after-retry"}
+				trigger: next.Trigger, failedKey: "failed-key", BeforeValue: "recovered", AfterValue: "after-retry"}
 			if tc.restore {
 				step.contract.source = S3Restore
 			}
@@ -303,19 +313,22 @@ func TestBackupProducer(t *testing.T) {
 		"different attempt": func(f uploadFixture) {
 			f.recorded.Status.Backup.LastAttemptTime.Time = f.recorded.Status.Backup.LastAttemptTime.Add(time.Second)
 		},
-		"no terminal condition": func(f uploadFixture) { f.job.Status.Conditions = nil },
-		"annotation only":       func(f uploadFixture) { f.job.Annotations["openbao.org/backup-key"] = "another-key" },
-		"template key":          func(f uploadFixture) { f.job.Spec.Template.Spec.Containers[0].Env[0].Value = "other-object" },
-		"Pod key":               func(f uploadFixture) { f.pods[0].Spec.Containers[0].Env[0].Value = "other-object" },
-		"foreign bucket":        func(f uploadFixture) { f.pods[0].Spec.Containers[0].Env[2].Value = "different-bucket" },
-		"projected key":         func(f uploadFixture) { f.pods[0].Spec.Containers[0].Env[0].ValueFrom = &core.EnvVarSource{} },
-		"missing key":           func(f uploadFixture) { c := &f.pods[0].Spec.Containers[0]; c.Env = c.Env[1:] },
-		"duplicate key":         func(f uploadFixture) { c := &f.pods[0].Spec.Containers[0]; c.Env = append(c.Env, c.Env[0]) },
-		"wrong executor":        func(f uploadFixture) { f.pods[0].Spec.Containers[0].Name = "sidecar" },
-		"foreign Pod":           func(f uploadFixture) { f.pods[0].OwnerReferences[0].Name = "different-job" },
-		"unknown executor":      func(f uploadFixture) { f.pods[0].UID = "" },
-		"failed executor":       func(f uploadFixture) { f.pods[0].Status.ContainerStatuses[0].State.Terminated.ExitCode = 1 },
-		"missing result":        func(f uploadFixture) { f.pods[0].Status.ContainerStatuses[0].State.Terminated.Message = "{}" },
+		"no terminal condition":      func(f uploadFixture) { f.job.Status.Conditions = nil },
+		"annotation only":            func(f uploadFixture) { f.job.Annotations["openbao.org/backup-key"] = "another-key" },
+		"template key":               func(f uploadFixture) { f.job.Spec.Template.Spec.Containers[0].Env[0].Value = "other-object" },
+		"Pod key":                    func(f uploadFixture) { f.pods[0].Spec.Containers[0].Env[0].Value = "other-object" },
+		"other Job credentials":      func(f uploadFixture) { f.job.Spec.Template.Spec.Volumes[0].Secret.SecretName = scheduledSecret },
+		"other Pod credentials":      func(f uploadFixture) { f.pods[0].Spec.Volumes[0].Secret.SecretName = scheduledSecret },
+		"source credentials changed": func(f uploadFixture) { f.recorded.Spec.Backup.Target.CredentialsSecretRef.Name = scheduledSecret },
+		"foreign bucket":             func(f uploadFixture) { f.pods[0].Spec.Containers[0].Env[2].Value = "different-bucket" },
+		"projected key":              func(f uploadFixture) { f.pods[0].Spec.Containers[0].Env[0].ValueFrom = &core.EnvVarSource{} },
+		"missing key":                func(f uploadFixture) { c := &f.pods[0].Spec.Containers[0]; c.Env = c.Env[1:] },
+		"duplicate key":              func(f uploadFixture) { c := &f.pods[0].Spec.Containers[0]; c.Env = append(c.Env, c.Env[0]) },
+		"wrong executor":             func(f uploadFixture) { f.pods[0].Spec.Containers[0].Name = "sidecar" },
+		"foreign Pod":                func(f uploadFixture) { f.pods[0].OwnerReferences[0].Name = "different-job" },
+		"unknown executor":           func(f uploadFixture) { f.pods[0].UID = "" },
+		"failed executor":            func(f uploadFixture) { f.pods[0].Status.ContainerStatuses[0].State.Terminated.ExitCode = 1 },
+		"missing result":             func(f uploadFixture) { f.pods[0].Status.ContainerStatuses[0].State.Terminated.Message = "{}" },
 		"same size other bytes": func(f uploadFixture) {
 			f.recorded.Status.Backup.LatestSnapshot.Digest = "sha256:" + strings.Repeat("d", 64)
 		},
@@ -373,20 +386,40 @@ func successfulAzureUpload(t *testing.T) uploadFixture {
 
 func failedBackupPod(job *batch.Job) core.Pod {
 	pod := executorPod(job.Name, "failed-pod", job.UID)
-	pod.Spec.Containers = []core.Container{{Name: "backup", VolumeMounts: []core.VolumeMount{{Name: "creds", ReadOnly: true, MountPath: "/etc/bao/backup/credentials"}}}}
-	pod.Spec.Volumes = []core.Volume{{Name: "creds", VolumeSource: core.VolumeSource{Secret: &core.SecretVolumeSource{SecretName: "injected"}}}}
+	pod.Spec = *job.Spec.Template.Spec.DeepCopy()
+	pod.Status.ContainerStatuses[0].State.Terminated.ExitCode = 5
 	return pod
 }
 
 func TestS3FailedExecutor(t *testing.T) {
 	job := successfulUpload(t).job
 	pod := failedBackupPod(job)
-	require.False(t, failedWithCredentials(job, nil, "injected"), "deadline without an executor")
+	store := objectStore{provider: "s3", bucket: "source-bucket", endpoint: "http://store", s3Secret: "injected"}
+	require.Error(t, store.checkStorageFailure(job, nil), "deadline without an executor")
+	require.NoError(t, store.checkStorageFailure(job, []core.Pod{pod}))
+	foreign := pod.DeepCopy()
+	foreign.OwnerReferences[0].UID = "other-job"
+	require.NoError(t, store.checkStorageFailure(job, []core.Pod{*foreign, pod}))
+	second := pod.DeepCopy()
+	second.UID = "another-worker"
+	second.Status.ContainerStatuses[0].State.Terminated.ExitCode = 1
+	require.Error(t, store.checkStorageFailure(job, []core.Pod{*second, pod}))
 	for name, change := range map[string]func(*core.Pod){
-		"foreign owner":       func(p *core.Pod) { p.OwnerReferences[0].UID = "another-job" },
-		"other Secret":        func(p *core.Pod) { p.Spec.Volumes[0].Secret.SecretName = "different-secret" },
-		"unmounted":           func(p *core.Pod) { p.Spec.Containers[0].VolumeMounts[0].Name = "unrelated-volume" },
-		"wrong path":          func(p *core.Pod) { p.Spec.Containers[0].VolumeMounts[0].MountPath = "/elsewhere" },
+		"foreign owner":         func(p *core.Pod) { p.OwnerReferences[0].UID = "another-job" },
+		"other Secret":          func(p *core.Pod) { p.Spec.Volumes[0].Secret.SecretName = "different-secret" },
+		"unmounted":             func(p *core.Pod) { p.Spec.Containers[0].VolumeMounts[0].Name = "unrelated-volume" },
+		"wrong path":            func(p *core.Pod) { p.Spec.Containers[0].VolumeMounts[0].MountPath = "/elsewhere" },
+		"configuration failure": func(p *core.Pod) { p.Status.ContainerStatuses[0].State.Terminated.ExitCode = 1 },
+		"JWT failure":           func(p *core.Pod) { p.Status.ContainerStatuses[0].State.Terminated.ExitCode = 2 },
+		"wrong bucket":          func(p *core.Pod) { p.Spec.Containers[0].Env[2].Value = "another-bucket" },
+		"optional volume":       func(p *core.Pod) { optional := true; p.Spec.Volumes[0].Secret.Optional = &optional },
+		"partial volume": func(p *core.Pod) {
+			p.Spec.Volumes[0].Secret.Items = []core.KeyToPath{{Key: "accessKeyId", Path: "accessKeyId"}}
+		},
+		"shadowed key": func(p *core.Pod) {
+			c := &p.Spec.Containers[0]
+			c.VolumeMounts = append(c.VolumeMounts, core.VolumeMount{Name: "other", MountPath: "/etc/bao/backup/credentials/secretAccessKey"})
+		},
 		"never started":       func(p *core.Pod) { p.Status.ContainerStatuses[0].State.Terminated.StartedAt = metav1.Time{} },
 		"other process":       func(p *core.Pod) { p.Status.ContainerStatuses[0].Name = "sidecar" },
 		"successful executor": func(p *core.Pod) { p.Status.ContainerStatuses[0].State.Terminated.ExitCode = 0 },
@@ -395,8 +428,66 @@ func TestS3FailedExecutor(t *testing.T) {
 			other := pod.DeepCopy()
 			other.UID = "another-pod"
 			change(other)
-			require.False(t, failedWithCredentials(job, []core.Pod{*other}, "injected"))
-			require.True(t, failedWithCredentials(job, []core.Pod{*other, pod}, "injected"))
+			require.Error(t, store.checkStorageFailure(job, []core.Pod{*other}))
+		})
+	}
+}
+
+func failedUpload(t *testing.T) (uploadFixture, *BackupStep) {
+	t.Helper()
+	f := successfulUpload(t)
+	original, err := CaptureBackup(f.prior, f.recorded, f.job, f.pods, "requested")
+	require.NoError(t, err)
+	p, err := backupPlan(S3Initial, S3Recovered)
+	require.NoError(t, err)
+	run, err := p.BeginCase(S3Initial, "source-id")
+	require.NoError(t, err)
+	var history Backups
+	first, err := history.Start(run)
+	require.NoError(t, err)
+	require.NoError(t, first.Permit(WriteOriginal, run.uid))
+	first.BeforeValue = "bar"
+	require.NoError(t, first.Request(f.prior, "requested"))
+	require.NoError(t, first.Uploaded(f.recorded, original))
+	require.NoError(t, first.Permit(WriteDifferent, run.uid))
+	first.AfterValue = "after-first"
+	require.NoError(t, run.Finalize(first.Check))
+	run, err = p.BeginCase(S3Recovered, "source-id")
+	require.NoError(t, err)
+	step, err := history.Start(run)
+	require.NoError(t, err)
+	require.NoError(t, step.FailRequest(f.recorded, "unsuccessful"))
+	require.NoError(t, step.ObserveFailure(f.recorded))
+	f.prior = f.recorded.DeepCopy()
+	failed := f.job
+	failed.UID = "failed-job"
+	failed.Annotations["openbao.org/backup-key"] = "missing.snap"
+	failed.Spec.Template.Spec.Containers[0].Env[0].Value = "missing.snap"
+	failed.Annotations["kubebao.org/backup-attempt"] = `{"manualTrigger":"unsuccessful","time":"2026-01-01T01:03:03Z","scheduledTime":"2026-01-01T01:03:03Z"}`
+	failed.Status = batch.JobStatus{Failed: 1, Conditions: []batch.JobCondition{{Type: batch.JobFailed, Status: core.ConditionTrue}}}
+	b := f.recorded.Status.Backup
+	at := metav1.NewTime(b.LastAttemptTime.Add(time.Minute))
+	b.LastAttemptTime, b.LastAttemptScheduledTime, b.LastFailureTime = &at, at.DeepCopy(), at.DeepCopy()
+	b.LastHandledManualTrigger = "unsuccessful"
+	b.LastFailureReason, b.LastFailureMessage, b.ConsecutiveFailures = "BackupFailed", "Storage failed", 1
+
+	f.pods = []core.Pod{failedBackupPod(failed)}
+	return f, step
+}
+
+func TestS3FailedKey(t *testing.T) {
+	f, step := failedUpload(t)
+	prior := step.input
+	prior.Key, prior.JobUID = "initial-key", "initial-job"
+	step.history.receipts[&Execution{}] = prior
+	for _, key := range []string{step.input.Key, prior.Key} {
+		t.Run(key, func(t *testing.T) {
+			j := f.job.DeepCopy()
+			j.Annotations["openbao.org/backup-key"] = key
+			j.Spec.Template.Spec.Containers[0].Env[0].Value = key
+			ready, err := step.FailureReady(f.recorded, j, []core.Pod{failedBackupPod(j)})
+			require.ErrorContains(t, err, "reused")
+			require.False(t, ready)
 		})
 	}
 }
@@ -415,49 +506,18 @@ func TestS3FailurePreservesSuccess(t *testing.T) {
 		"changed success time": func(b *api.BackupStatus, _ *batch.Job) { b.LastBackupTime = b.LastFailureTime },
 		"other bytes":          func(b *api.BackupStatus, _ *batch.Job) { b.LatestSnapshot.Digest = "replaced-bytes" },
 		"wrong attempt":        func(b *api.BackupStatus, _ *batch.Job) { b.LastHandledManualTrigger = "unrelated-token" },
-		"different job":        func(_ *api.BackupStatus, j *batch.Job) { j.UID = "selected-job" },
-		"failed pod only":      func(_ *api.BackupStatus, j *batch.Job) { j.Status.Conditions = nil },
+		"wrong Job endpoint": func(_ *api.BackupStatus, j *batch.Job) {
+			j.Spec.Template.Spec.Containers[0].Env[3].Value = "http://other"
+		},
+		"wrong Job credentials": func(_ *api.BackupStatus, j *batch.Job) {
+			j.Spec.Template.Spec.Volumes[0].Secret.SecretName = scheduledSecret
+		},
+		"different job":   func(_ *api.BackupStatus, j *batch.Job) { j.UID = "selected-job" },
+		"failed pod only": func(_ *api.BackupStatus, j *batch.Job) { j.Status.Conditions = nil },
 	} {
 		t.Run(name, func(t *testing.T) {
-			f := successfulUpload(t)
-			original, err := CaptureBackup(f.prior, f.recorded, f.job, f.pods, "requested")
-			require.NoError(t, err)
-			p, err := backupPlan(S3Initial, S3Recovered)
-			require.NoError(t, err)
-			run, err := p.BeginCase(S3Initial, "source-id")
-			require.NoError(t, err)
-			var history Backups
-			first, err := history.Start(run)
-			require.NoError(t, err)
-			require.NoError(t, first.Permit(WriteOriginal, run.uid))
-			first.BeforeValue = "bar"
-			require.NoError(t, first.Request(f.prior, "requested"))
-			require.NoError(t, first.Uploaded(f.recorded, original))
-			require.NoError(t, first.Permit(WriteDifferent, run.uid))
-			first.AfterValue = "after-first"
-			require.NoError(t, run.Finalize(first.Check))
-			run, err = p.BeginCase(S3Recovered, "source-id")
-			require.NoError(t, err)
-			step, err := history.Start(run)
-			require.NoError(t, err)
-			f.recorded.Spec.Backup.Target.CredentialsSecretRef = &core.LocalObjectReference{Name: "injected"}
-			require.NoError(t, step.FailRequest(f.recorded, "unsuccessful"))
-			require.NoError(t, step.ObserveFailure(f.recorded))
-			damaged := f.recorded.DeepCopy()
-			damaged.Status.Backup.LastBackupName = "discarded"
-			require.Error(t, step.ObserveFailure(damaged))
-			failed := f.job.DeepCopy()
-			failed.UID = "failed-job"
-			failed.Annotations["openbao.org/backup-key"] = "missing.snap"
-			failed.Annotations["kubebao.org/backup-attempt"] = `{"manualTrigger":"unsuccessful","time":"2026-01-01T01:03:03Z","scheduledTime":"2026-01-01T01:03:03Z"}`
-			failed.Status = batch.JobStatus{Failed: 1, Conditions: []batch.JobCondition{{Type: batch.JobFailed, Status: core.ConditionTrue}}}
-			b := f.recorded.Status.Backup
-			at := metav1.NewTime(b.LastAttemptTime.Add(time.Minute))
-			b.LastAttemptTime, b.LastAttemptScheduledTime, b.LastFailureTime = &at, at.DeepCopy(), at.DeepCopy()
-			b.LastHandledManualTrigger = "unsuccessful"
-			b.LastFailureReason, b.LastFailureMessage, b.ConsecutiveFailures = "BackupFailed", "Storage failed", 1
-
-			pods := []core.Pod{failedBackupPod(failed)}
+			f, step := failedUpload(t)
+			b, failed, pods := f.recorded.Status.Backup, f.job, f.pods
 			if change != nil {
 				change(b, failed)
 				ready, _ := step.FailureReady(f.recorded, failed, pods)
@@ -465,11 +525,14 @@ func TestS3FailurePreservesSuccess(t *testing.T) {
 				require.Error(t, step.Request(f.recorded, "another"))
 				return
 			}
+			damaged := f.prior.DeepCopy()
+			damaged.Status.Backup.LastBackupName = "discarded"
+			require.Error(t, step.ObserveFailure(damaged))
 			other := f.recorded.DeepCopy()
 			other.Spec.Backup.Target.CredentialsSecretRef.Name = "other-credentials"
 			otherPod := pods[0].DeepCopy()
 			otherPod.Spec.Volumes[0].Secret.SecretName = "other-credentials"
-			_, err = step.FailureReady(other, failed, []core.Pod{*otherPod})
+			_, err := step.FailureReady(other, failed, []core.Pod{*otherPod})
 			require.Error(t, err)
 			ready, err := step.FailureReady(f.recorded, failed, nil)
 			require.Error(t, err)

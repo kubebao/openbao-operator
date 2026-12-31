@@ -569,7 +569,12 @@ var _ = Describe("DR: Storage Providers Backup & Restore", Label("dr", "backup",
 		}
 		upload := func(step *journey.BackupStep, permit func(*openbaov1alpha1.OpenBaoCluster, string) error) *openbaov1alpha1.OpenBaoCluster {
 			GinkgoHelper()
-			observation := triggerObservedBackup(ctx, admin, drCluster, permit)
+			observation := triggerObservedBackup(ctx, admin, drCluster, func(live *openbaov1alpha1.OpenBaoCluster, token string) error {
+				if err := checkBackupCredentials(ctx, admin, live, credentialsSecret); err != nil {
+					return err
+				}
+				return permit(live, token)
+			})
 			Expect(observation.requestReconcile(ctx, admin)).To(Succeed())
 			job := waitForBackupJobCreated(ctx, admin, observation)
 			updated, uploaded := waitForSuccessfulBackupJob(ctx, admin, observation, job)
@@ -782,9 +787,6 @@ var _ = Describe("DR: Storage Providers Backup & Restore", Label("dr", "backup",
 			recoveryTriggerTime := time.Now().UTC()
 			updated := upload(step, func(live *openbaov1alpha1.OpenBaoCluster, token string) error {
 				if err := history.through(ctx, live, step.ObserveFailure); err != nil {
-					return err
-				}
-				if err := checkBackupCredentials(ctx, admin, live, credentialsSecret); err != nil {
 					return err
 				}
 				return step.Request(live, token)
