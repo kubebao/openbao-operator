@@ -24,7 +24,7 @@ const (
 	controllerLeaderLease    = "openbao-controller-leader.openbao.org"
 )
 
-func getControllerDeployment(ctx context.Context, c client.Client, namespace string) (*appsv1.Deployment, error) {
+func getControllerDeployment(ctx context.Context, c client.Reader, namespace string) (*appsv1.Deployment, error) {
 	deploy := &appsv1.Deployment{}
 	key := types.NamespacedName{Name: controllerDeploymentName, Namespace: namespace}
 	if err := c.Get(ctx, key, deploy); err != nil {
@@ -152,11 +152,19 @@ func waitForReadyControllerPods(
 	return nil, fmt.Errorf("timed out waiting for %d ready controller pods", count)
 }
 
-func controllerLeaderHolderIdentity(ctx context.Context, c client.Client, namespace string) (string, error) {
+func getControllerLeaderLease(ctx context.Context, c client.Reader, namespace string) (*coordinationv1.Lease, error) {
 	lease := &coordinationv1.Lease{}
 	key := types.NamespacedName{Name: controllerLeaderLease, Namespace: namespace}
 	if err := c.Get(ctx, key, lease); err != nil {
-		return "", fmt.Errorf("get controller leader lease %s/%s: %w", namespace, controllerLeaderLease, err)
+		return nil, fmt.Errorf("get controller leader lease %s/%s: %w", namespace, controllerLeaderLease, err)
+	}
+	return lease, nil
+}
+
+func controllerLeaderHolderIdentity(ctx context.Context, c client.Client, namespace string) (string, error) {
+	lease, err := getControllerLeaderLease(ctx, c, namespace)
+	if err != nil {
+		return "", err
 	}
 	if lease.Spec.HolderIdentity == nil {
 		return "", fmt.Errorf("controller leader lease %s/%s has no holder identity", namespace, controllerLeaderLease)

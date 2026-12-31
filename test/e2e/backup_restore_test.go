@@ -297,30 +297,6 @@ func networkPolicyPort(protocol corev1.Protocol, port int) nativev1.NetworkPolic
 	}
 }
 
-func restartControllerDeployment(ctx context.Context, c client.Client, namespace string) error {
-	deploy := &appsv1.Deployment{}
-	key := types.NamespacedName{Name: "openbao-operator-controller", Namespace: namespace}
-	if err := c.Get(ctx, key, deploy); err != nil {
-		return fmt.Errorf("get controller deployment for restart: %w", err)
-	}
-
-	original := deploy.DeepCopy()
-	if deploy.Spec.Template.Annotations == nil {
-		deploy.Spec.Template.Annotations = make(map[string]string)
-	}
-	deploy.Spec.Template.Annotations["e2e.openbao.org/restarted-at"] = time.Now().UTC().Format(time.RFC3339Nano)
-
-	if err := c.Patch(ctx, deploy, client.MergeFrom(original)); err != nil {
-		return fmt.Errorf("patch controller deployment restart annotation: %w", err)
-	}
-
-	if err := waitForDeploymentsAvailable(namespace, 5*time.Minute); err != nil {
-		return fmt.Errorf("wait for operator deployments after controller restart: %w", err)
-	}
-
-	return nil
-}
-
 var _ = Describe("DR: Storage Providers Backup & Restore", Label("dr", "backup", "restore", "storage-providers", "nightly", "slow"), Ordered, func() {
 	ctx := context.Background()
 
