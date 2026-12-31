@@ -716,11 +716,15 @@ class Readiness(unittest.TestCase):
                 with self.subTest(version, seconds=seconds), mock.patch.object(readiness.Report, "docs_preview", lambda *_: None):
                     data, _ = self.approved(seconds)
                     data = json.loads(json.dumps(data).replace(EXPECTED["version"], version))
-                    if version.startswith("0.8."):  # This line has no migrator, so nothing may ask for it.
-                        data["jobs"] = [item for item in data["jobs"] if not item["name"].startswith("API Migration E2E")]
+                    if version.startswith("0.8."):  # This line has no migrator or upgrade image, so nothing may ask for them.
+                        data["jobs"] = [item for item in data["jobs"] if not item["name"].startswith("API Migration E2E")
+                                        and not re.search("openbao-upgrade|upgrade-executor", item["name"])]
                         data["source"]["migration_cases"], data["migration_run"] = [], None
                         for name, field in itertools.product(readiness.MIGRATORS, ("files", "checksums")):
                             del data["bundles"][0][field][name]
+                        for field in ("files", "checksums", "sboms"):
+                            del data["bundles"][0][field]["sbom-openbao-upgrade.spdx.json"]
+                        del data["bundles"][0]["images"]["UPGRADE_EXECUTOR_DIGEST"]
                     for name in ("pull_request", "pull_request_before"):
                         data[name]["base_ref"] = branch
                     report = self.report(data, at=LATER, version=version, base_ref=branch)

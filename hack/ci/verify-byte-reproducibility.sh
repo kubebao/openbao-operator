@@ -5,11 +5,9 @@ set -euo pipefail
 : "${MANAGER_DIGEST:?MANAGER_DIGEST is required}"
 : "${CONFIG_INIT_DIGEST:?CONFIG_INIT_DIGEST is required}"
 : "${BACKUP_EXECUTOR_DIGEST:?BACKUP_EXECUTOR_DIGEST is required}"
-: "${UPGRADE_EXECUTOR_DIGEST:?UPGRADE_EXECUTOR_DIGEST is required}"
 : "${MANAGER_REBUILD_DIGEST:?MANAGER_REBUILD_DIGEST is required}"
 : "${CONFIG_INIT_REBUILD_DIGEST:?CONFIG_INIT_REBUILD_DIGEST is required}"
 : "${BACKUP_EXECUTOR_REBUILD_DIGEST:?BACKUP_EXECUTOR_REBUILD_DIGEST is required}"
-: "${UPGRADE_EXECUTOR_REBUILD_DIGEST:?UPGRADE_EXECUTOR_REBUILD_DIGEST is required}"
 
 PRIMARY_DIR="${PRIMARY_DIR:-dist/primary}"
 REBUILD_DIR="${REBUILD_DIR:-dist/rebuild}"
@@ -71,7 +69,6 @@ compare_file() {
 compare_digest "openbao-operator" "${MANAGER_DIGEST}" "${MANAGER_REBUILD_DIGEST}"
 compare_digest "openbao-init" "${CONFIG_INIT_DIGEST}" "${CONFIG_INIT_REBUILD_DIGEST}"
 compare_digest "openbao-backup" "${BACKUP_EXECUTOR_DIGEST}" "${BACKUP_EXECUTOR_REBUILD_DIGEST}"
-compare_digest "openbao-upgrade" "${UPGRADE_EXECUTOR_DIGEST}" "${UPGRADE_EXECUTOR_REBUILD_DIGEST}"
 
 for rel in ${REPRO_REQUIRED_FILES}; do
   compare_file "${rel}" "false"

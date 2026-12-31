@@ -551,7 +551,7 @@ func TestLicenseTargetsCoverShippedPrograms(t *testing.T) {
 	}
 	want := map[string][]string{}
 	for _, platform := range strings.Split(matches(".github/workflows/reusable-build.yml", `platforms: (\S+)`)[0], ",") {
-		for _, dockerfile := range []string{"Dockerfile", "Dockerfile.init", "Dockerfile.backup", "Dockerfile.upgrade"} {
+		for _, dockerfile := range []string{"Dockerfile", "Dockerfile.init", "Dockerfile.backup"} {
 			for _, program := range matches(dockerfile, `go build .* (?:\./)?(cmd/\S+)`) {
 				want[platform] = append(want[platform], "./"+strings.TrimSuffix(program, "/main.go"))
 			}

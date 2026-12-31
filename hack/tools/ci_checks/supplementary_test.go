@@ -49,8 +49,6 @@ func TestAutomaticCoverageWithoutLabels(t *testing.T) {
 	for _, test := range []struct {
 		path, scope, label string
 	}{
-		{"Dockerfile.upgrade", "upgrade", "upgrades"},
-		{"hack/ci/Dockerfile.fast.upgrade", "upgrade", "upgrades"},
 		{"internal/platform/constants/upgrade.go", "upgrade", "upgrades"},
 		{"hack/ci/Dockerfile.fast.backup", "backup", "backup"},
 		{"internal/app/openbaocluster/patch.go", "hardened", "controller"},

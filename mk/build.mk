@@ -16,7 +16,6 @@ build-linux: verify-trusted-root manifests generate fmt vet ## Build all binarie
 	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o bin/linux_amd64/bao-wrapper ./cmd/bao-wrapper
 	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o bin/linux_amd64/bao-probe ./cmd/bao-probe
 	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o bin/linux_amd64/bao-backup ./cmd/bao-backup
-	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o bin/linux_amd64/bao-upgrade-executor ./cmd/bao-upgrade
 
 .PHONY: run
 run: manifests generate fmt vet ## Run a controller from your host (defaults to controller). Use COMMAND=provisioner to run the provisioner.
@@ -62,14 +61,6 @@ docker-build-backup: ## Build docker image with the backup helper.
 docker-push-backup: ## Push docker image with the backup helper.
 	$(CONTAINER_TOOL) push ${IMG}
 
-.PHONY: docker-build-upgrade
-docker-build-upgrade: ## Build docker image with the upgrade helper.
-	$(CONTAINER_TOOL) build $(E2E_IMAGE_LABEL) -f Dockerfile.upgrade -t ${IMG} .
-
-.PHONY: docker-push-upgrade
-docker-push-upgrade: ## Push docker image with the upgrade helper.
-	$(CONTAINER_TOOL) push ${IMG}
-
 OPENBAO_SOFTHSM_BASE_IMAGE ?= $(shell sed -n 's/^ARG OPENBAO_BASE_IMAGE=//p' test/e2e/images/openbao-softhsm/Dockerfile)
 OPENBAO_SOFTHSM_IMG ?= openbao-softhsm:dev
 PYKMIP_BASE_IMAGE ?= $(shell sed -n 's/^ARG PYKMIP_BASE_IMAGE=//p' test/e2e/images/pykmip-server/Dockerfile)
@@ -100,7 +91,6 @@ docker-release-build: ## Build all images with consistent VERSION (does not push
 	$(CONTAINER_TOOL) build -t $(MANAGER_IMG) .
 	$(CONTAINER_TOOL) build -f Dockerfile.init -t $(INIT_IMG_RELEASE) .
 	$(CONTAINER_TOOL) build -f Dockerfile.backup -t $(BACKUP_IMG) .
-	$(CONTAINER_TOOL) build -f Dockerfile.upgrade -t $(UPGRADE_IMG) .
 	@echo "✅ All images built successfully"
 
 .PHONY: docker-release-push
@@ -109,7 +99,6 @@ docker-release-push: ## Push all images to registry.
 	$(CONTAINER_TOOL) push $(MANAGER_IMG)
 	$(CONTAINER_TOOL) push $(INIT_IMG_RELEASE)
 	$(CONTAINER_TOOL) push $(BACKUP_IMG)
-	$(CONTAINER_TOOL) push $(UPGRADE_IMG)
 	@echo "✅ All images pushed successfully"
 
 .PHONY: docker-build-all

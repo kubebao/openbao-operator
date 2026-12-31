@@ -29,7 +29,6 @@ VERSION ?= latest
 MANAGER_IMG ?= $(REGISTRY)/openbao-operator:$(VERSION)
 INIT_IMG_RELEASE ?= $(REGISTRY)/openbao-init:$(VERSION)
 BACKUP_IMG ?= $(REGISTRY)/openbao-backup:$(VERSION)
-UPGRADE_IMG ?= $(REGISTRY)/openbao-upgrade:$(VERSION)
 
 # Setting SHELL to bash allows bash commands to be executed by recipes.
 # Options are set to exit when a recipe line exits non-zero or a piped command fails.

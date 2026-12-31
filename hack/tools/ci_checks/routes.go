@@ -116,9 +116,9 @@ var routeRules = map[string]routeRule{
 		`^(hack/tools/e2e_(manifest|plan)/|go\.(mod|sum)$|vendor/|Dockerfile\.backup$|Makefile|mk/)`,
 	}},
 	"e2e_upgrade": {files: []string{lifecyclePaths, executionPaths, selectionPaths}, patterns: []string{
-		`^(internal/service/upgrade/|cmd/bao-upgrade/|Makefile|mk/)`,
+		`^(internal/service/upgrade/|Makefile|mk/)`,
 		`^(cmd/controller/check_upgrade\.go$|internal/app/openbaocluster/check_upgrade\.go$)`,
-		`^(Dockerfile\.upgrade$|hack/ci/Dockerfile\.fast\.upgrade$|internal/platform/constants/upgrade[^/]*$)`,
+		`^internal/platform/constants/upgrade[^/]*$`,
 		`^internal/service/(identity/|workload/(handoff|statefulset_builder[^/]*|voter_publication[^/]*)\.go$)`,
 		`^api/v1alpha1/openbaocluster_workload_types\.go$`,
 		`^config/policy/openbao-restrict-workload-pod-registration(-binding)?\.yaml$`,

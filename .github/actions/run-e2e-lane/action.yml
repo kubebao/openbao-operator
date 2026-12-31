@@ -14,14 +14,8 @@ inputs:
   backup-executor-image:
     description: Per-run backup executor image reference.
     required: true
-  upgrade-executor-image:
-    description: Per-run upgrade executor image reference.
-    required: true
   hardened-init-image:
     description: Override the planned hardened init image for release qualification.
-    default: ""
-  hardened-upgrade-executor-image:
-    description: Override the planned hardened upgrade helper for release qualification.
     default: ""
   openbao-image:
     description: Override the planned OpenBao image for per-run seal fixtures.
@@ -65,9 +59,7 @@ runs:
         MANAGER_IMAGE: ${{ inputs.manager-image }}
         CONFIG_INIT_IMAGE: ${{ inputs.config-init-image }}
         BACKUP_EXECUTOR_IMAGE: ${{ inputs.backup-executor-image }}
-        UPGRADE_EXECUTOR_IMAGE: ${{ inputs.upgrade-executor-image }}
         HARDENED_INIT_IMAGE: ${{ inputs.hardened-init-image }}
-        HARDENED_UPGRADE_IMAGE: ${{ inputs.hardened-upgrade-executor-image }}
         OPENBAO_IMAGE: ${{ inputs.openbao-image }}
         KMIP_SERVER_IMAGE: ${{ inputs.kmip-server-image }}
         RELEASE_OPERATOR_VERSION: ${{ inputs.operator-version }}
@@ -128,10 +120,7 @@ runs:
         manager-image: ${{ inputs.manager-image }}
         config-init-image: ${{ inputs.config-init-image }}
         backup-executor-image: ${{ inputs.backup-executor-image }}
-        upgrade-executor-image: ${{ inputs.upgrade-executor-image }}
-        hardened-upgrade-executor-image: ${{ env.E2E_HARDENED_UPGRADE_EXECUTOR_IMAGE }}
         load-backup-executor-image: ${{ env.E2E_LOAD_BACKUP_EXECUTOR_IMAGE }}
-        load-upgrade-executor-image: ${{ env.E2E_LOAD_UPGRADE_EXECUTOR_IMAGE }}
         preload-storage-emulators: ${{ env.E2E_PRELOAD_STORAGE_EMULATORS }}
         preload-rustfs-image: ${{ env.E2E_PRELOAD_RUSTFS_IMAGE }}
         preload-fake-gcs-image: ${{ env.E2E_PRELOAD_FAKE_GCS_IMAGE }}

@@ -107,27 +107,25 @@ type nightlyRowConfig struct {
 }
 
 type ciLaneConfig struct {
-	NetworkProfile           string   `yaml:"networkProfile"`
-	ID                       string   `yaml:"id"`
-	Name                     string   `yaml:"name"`
-	LabelFilter              string   `yaml:"labelFilter"`
-	PRLabelFilter            string   `yaml:"prLabelFilter"`
-	PRScope                  string   `yaml:"prScope"`
-	TimeoutMinutes           int      `yaml:"timeoutMinutes"`
-	E2ETimeout               string   `yaml:"e2eTimeout"`
-	ParallelNodes            int      `yaml:"parallelNodes"`
-	IncludeInPRMatrix        *bool    `yaml:"includeInPRMatrix"`
-	ExcludePentestOnDefault  bool     `yaml:"excludePentestOnDefaultPR"`
-	HardenedSigned           bool     `yaml:"hardenedSigned"`
-	OpenBaoImage             string   `yaml:"openbaoImage"`
-	HardenedInitImage        string   `yaml:"hardenedInitImage"`
-	HardenedUpgradeImage     string   `yaml:"hardenedUpgradeExecutorImage"`
-	InstallCSIHostPath       bool     `yaml:"installCSIHostPath"`
-	LoadBackupExecutorImage  bool     `yaml:"loadBackupExecutorImage"`
-	LoadUpgradeExecutorImage bool     `yaml:"loadUpgradeExecutorImage"`
-	PreloadUpgradeImages     bool     `yaml:"preloadUpgradeImages"`
-	PreloadHardenedAssets    bool     `yaml:"preloadHardenedAssets"`
-	PreloadStorageEmulators  []string `yaml:"preloadStorageEmulators"`
+	NetworkProfile          string   `yaml:"networkProfile"`
+	ID                      string   `yaml:"id"`
+	Name                    string   `yaml:"name"`
+	LabelFilter             string   `yaml:"labelFilter"`
+	PRLabelFilter           string   `yaml:"prLabelFilter"`
+	PRScope                 string   `yaml:"prScope"`
+	TimeoutMinutes          int      `yaml:"timeoutMinutes"`
+	E2ETimeout              string   `yaml:"e2eTimeout"`
+	ParallelNodes           int      `yaml:"parallelNodes"`
+	IncludeInPRMatrix       *bool    `yaml:"includeInPRMatrix"`
+	ExcludePentestOnDefault bool     `yaml:"excludePentestOnDefaultPR"`
+	HardenedSigned          bool     `yaml:"hardenedSigned"`
+	OpenBaoImage            string   `yaml:"openbaoImage"`
+	HardenedInitImage       string   `yaml:"hardenedInitImage"`
+	InstallCSIHostPath      bool     `yaml:"installCSIHostPath"`
+	LoadBackupExecutorImage bool     `yaml:"loadBackupExecutorImage"`
+	PreloadUpgradeImages    bool     `yaml:"preloadUpgradeImages"`
+	PreloadHardenedAssets   bool     `yaml:"preloadHardenedAssets"`
+	PreloadStorageEmulators []string `yaml:"preloadStorageEmulators"`
 }
 
 type githubMatrix struct {
@@ -135,38 +133,36 @@ type githubMatrix struct {
 }
 
 type matrixRow struct {
-	UpgradeSequence          string   `json:"upgrade_sequence"`
-	NetworkProfile           string   `json:"network_profile"`
-	ID                       string   `json:"id"`
-	Name                     string   `json:"name"`
-	LabelFilter              string   `json:"label_filter"`
-	ExpectedCaseIDs          []string `json:"expected_case_ids"`
-	PRLabelFilter            string   `json:"pr_label_filter"`
-	PRScope                  string   `json:"pr_scope"`
-	TimeoutMinutes           int      `json:"timeout_minutes"`
-	E2ETimeout               string   `json:"e2e_timeout"`
-	ParallelNodes            int      `json:"parallel_nodes"`
-	Kubernetes               string   `json:"k8s,omitempty"`
-	KindNodeImage            string   `json:"kind_node_image,omitempty"`
-	Coverage                 string   `json:"coverage,omitempty"`
-	Profile                  string   `json:"profile,omitempty"`
-	ExcludePentestOnDefault  string   `json:"exclude_pentest_on_default_pr"`
-	HardenedSigned           string   `json:"hardened_signed"`
-	OpenBaoImage             string   `json:"openbao_image"`
-	HardenedInitImage        string   `json:"hardened_init_image"`
-	HardenedUpgradeImage     string   `json:"hardened_upgrade_executor_image"`
-	InstallCSIHostPath       string   `json:"install_csi_hostpath"`
-	LoadBackupExecutorImage  string   `json:"load_backup_executor_image"`
-	LoadUpgradeExecutorImage string   `json:"load_upgrade_executor_image"`
-	PreloadUpgradeImages     string   `json:"preload_upgrade_images"`
-	PreloadHardenedAssets    string   `json:"preload_hardened_assets"`
-	PreloadStorageEmulators  string   `json:"preload_storage_emulators"`
-	PreloadRustFSImage       string   `json:"preload_rustfs_image"`
-	PreloadFakeGCSImage      string   `json:"preload_fake_gcs_image"`
-	PreloadAzuriteImage      string   `json:"preload_azurite_image"`
-	RustFSImage              string   `json:"rustfs_image"`
-	FakeGCSImage             string   `json:"fake_gcs_image"`
-	AzuriteImage             string   `json:"azurite_image"`
+	UpgradeSequence         string   `json:"upgrade_sequence"`
+	NetworkProfile          string   `json:"network_profile"`
+	ID                      string   `json:"id"`
+	Name                    string   `json:"name"`
+	LabelFilter             string   `json:"label_filter"`
+	ExpectedCaseIDs         []string `json:"expected_case_ids"`
+	PRLabelFilter           string   `json:"pr_label_filter"`
+	PRScope                 string   `json:"pr_scope"`
+	TimeoutMinutes          int      `json:"timeout_minutes"`
+	E2ETimeout              string   `json:"e2e_timeout"`
+	ParallelNodes           int      `json:"parallel_nodes"`
+	Kubernetes              string   `json:"k8s,omitempty"`
+	KindNodeImage           string   `json:"kind_node_image,omitempty"`
+	Coverage                string   `json:"coverage,omitempty"`
+	Profile                 string   `json:"profile,omitempty"`
+	ExcludePentestOnDefault string   `json:"exclude_pentest_on_default_pr"`
+	HardenedSigned          string   `json:"hardened_signed"`
+	OpenBaoImage            string   `json:"openbao_image"`
+	HardenedInitImage       string   `json:"hardened_init_image"`
+	InstallCSIHostPath      string   `json:"install_csi_hostpath"`
+	LoadBackupExecutorImage string   `json:"load_backup_executor_image"`
+	PreloadUpgradeImages    string   `json:"preload_upgrade_images"`
+	PreloadHardenedAssets   string   `json:"preload_hardened_assets"`
+	PreloadStorageEmulators string   `json:"preload_storage_emulators"`
+	PreloadRustFSImage      string   `json:"preload_rustfs_image"`
+	PreloadFakeGCSImage     string   `json:"preload_fake_gcs_image"`
+	PreloadAzuriteImage     string   `json:"preload_azurite_image"`
+	RustFSImage             string   `json:"rustfs_image"`
+	FakeGCSImage            string   `json:"fake_gcs_image"`
+	AzuriteImage            string   `json:"azurite_image"`
 }
 
 func main() {
@@ -643,34 +639,32 @@ func matrixRowFromLane(policy versionPolicy, parallelism parallelismPolicy, lane
 	}
 	storageEmulators := storageEmulatorPreloadSet(lane.PreloadStorageEmulators)
 	return matrixRow{
-		NetworkProfile:           lane.NetworkProfile,
-		ID:                       lane.ID,
-		Name:                     lane.Name,
-		LabelFilter:              lane.LabelFilter,
-		PRLabelFilter:            lane.PRLabelFilter,
-		PRScope:                  lane.PRScope,
-		TimeoutMinutes:           lane.TimeoutMinutes,
-		E2ETimeout:               lane.E2ETimeout,
-		ParallelNodes:            effectiveParallelNodes(parallelism, lane),
-		Kubernetes:               policy.Kubernetes.Primary,
-		KindNodeImage:            "kindest/node:v" + policy.Kubernetes.Primary,
-		ExcludePentestOnDefault:  strconv.FormatBool(lane.ExcludePentestOnDefault),
-		HardenedSigned:           strconv.FormatBool(lane.HardenedSigned),
-		OpenBaoImage:             openBaoImage,
-		HardenedInitImage:        lane.HardenedInitImage,
-		HardenedUpgradeImage:     lane.HardenedUpgradeImage,
-		InstallCSIHostPath:       strconv.FormatBool(lane.InstallCSIHostPath),
-		LoadBackupExecutorImage:  strconv.FormatBool(lane.LoadBackupExecutorImage),
-		LoadUpgradeExecutorImage: strconv.FormatBool(lane.LoadUpgradeExecutorImage),
-		PreloadUpgradeImages:     strconv.FormatBool(lane.PreloadUpgradeImages),
-		PreloadHardenedAssets:    strconv.FormatBool(lane.PreloadHardenedAssets),
-		PreloadStorageEmulators:  strconv.FormatBool(len(storageEmulators) > 0),
-		PreloadRustFSImage:       strconv.FormatBool(storageEmulators["rustfs"]),
-		PreloadFakeGCSImage:      strconv.FormatBool(storageEmulators["fake-gcs"]),
-		PreloadAzuriteImage:      strconv.FormatBool(storageEmulators["azurite"]),
-		RustFSImage:              policy.StorageEmulators.RustFSImage,
-		FakeGCSImage:             policy.StorageEmulators.FakeGCSImage,
-		AzuriteImage:             policy.StorageEmulators.AzuriteImage,
+		NetworkProfile:          lane.NetworkProfile,
+		ID:                      lane.ID,
+		Name:                    lane.Name,
+		LabelFilter:             lane.LabelFilter,
+		PRLabelFilter:           lane.PRLabelFilter,
+		PRScope:                 lane.PRScope,
+		TimeoutMinutes:          lane.TimeoutMinutes,
+		E2ETimeout:              lane.E2ETimeout,
+		ParallelNodes:           effectiveParallelNodes(parallelism, lane),
+		Kubernetes:              policy.Kubernetes.Primary,
+		KindNodeImage:           "kindest/node:v" + policy.Kubernetes.Primary,
+		ExcludePentestOnDefault: strconv.FormatBool(lane.ExcludePentestOnDefault),
+		HardenedSigned:          strconv.FormatBool(lane.HardenedSigned),
+		OpenBaoImage:            openBaoImage,
+		HardenedInitImage:       lane.HardenedInitImage,
+		InstallCSIHostPath:      strconv.FormatBool(lane.InstallCSIHostPath),
+		LoadBackupExecutorImage: strconv.FormatBool(lane.LoadBackupExecutorImage),
+		PreloadUpgradeImages:    strconv.FormatBool(lane.PreloadUpgradeImages),
+		PreloadHardenedAssets:   strconv.FormatBool(lane.PreloadHardenedAssets),
+		PreloadStorageEmulators: strconv.FormatBool(len(storageEmulators) > 0),
+		PreloadRustFSImage:      strconv.FormatBool(storageEmulators["rustfs"]),
+		PreloadFakeGCSImage:     strconv.FormatBool(storageEmulators["fake-gcs"]),
+		PreloadAzuriteImage:     strconv.FormatBool(storageEmulators["azurite"]),
+		RustFSImage:             policy.StorageEmulators.RustFSImage,
+		FakeGCSImage:            policy.StorageEmulators.FakeGCSImage,
+		AzuriteImage:            policy.StorageEmulators.AzuriteImage,
 	}
 }
 

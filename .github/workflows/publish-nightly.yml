@@ -41,8 +41,6 @@ jobs:
       config_init_digest: ${{ steps.meta.outputs.config_init_digest }}
       backup_executor_image: ${{ steps.meta.outputs.backup_executor_image }}
       backup_executor_digest: ${{ steps.meta.outputs.backup_executor_digest }}
-      upgrade_executor_image: ${{ steps.meta.outputs.upgrade_executor_image }}
-      upgrade_executor_digest: ${{ steps.meta.outputs.upgrade_executor_digest }}
     steps:
       - name: Download nightly candidate bundle from triggering run
         env:
@@ -85,7 +83,6 @@ jobs:
           EXPECTED_MANAGER_IMAGE: ghcr.io/${{ github.repository_owner }}/openbao-operator
           EXPECTED_CONFIG_INIT_IMAGE: ghcr.io/${{ github.repository_owner }}/openbao-init
           EXPECTED_BACKUP_EXECUTOR_IMAGE: ghcr.io/${{ github.repository_owner }}/openbao-backup
-          EXPECTED_UPGRADE_EXECUTOR_IMAGE: ghcr.io/${{ github.repository_owner }}/openbao-upgrade
         run: |
           set -euo pipefail
           python3 - <<'PY'
@@ -105,7 +102,6 @@ jobs:
               ("images.manager.ref", images.get("manager", {}).get("ref"), os.environ["EXPECTED_MANAGER_IMAGE"]),
               ("images.config_init.ref", images.get("config_init", {}).get("ref"), os.environ["EXPECTED_CONFIG_INIT_IMAGE"]),
               ("images.backup_executor.ref", images.get("backup_executor", {}).get("ref"), os.environ["EXPECTED_BACKUP_EXECUTOR_IMAGE"]),
-              ("images.upgrade_executor.ref", images.get("upgrade_executor", {}).get("ref"), os.environ["EXPECTED_UPGRADE_EXECUTOR_IMAGE"]),
           ]
 
           errors = []
@@ -142,8 +138,6 @@ jobs:
               "config_init_digest": images["config_init"]["digest"],
               "backup_executor_image": images["backup_executor"]["ref"],
               "backup_executor_digest": images["backup_executor"]["digest"],
-              "upgrade_executor_image": images["upgrade_executor"]["ref"],
-              "upgrade_executor_digest": images["upgrade_executor"]["digest"],
           }
           for key, value in pairs.items():
               print(f"{key}={value}")
@@ -173,11 +167,9 @@ jobs:
       MANAGER_IMAGE: ${{ needs.load-candidate.outputs.manager_image }}
       CONFIG_INIT_IMAGE: ${{ needs.load-candidate.outputs.config_init_image }}
       BACKUP_EXECUTOR_IMAGE: ${{ needs.load-candidate.outputs.backup_executor_image }}
-      UPGRADE_EXECUTOR_IMAGE: ${{ needs.load-candidate.outputs.upgrade_executor_image }}
       MANAGER_DIGEST: ${{ needs.load-candidate.outputs.manager_digest }}
       CONFIG_INIT_DIGEST: ${{ needs.load-candidate.outputs.config_init_digest }}
       BACKUP_EXECUTOR_DIGEST: ${{ needs.load-candidate.outputs.backup_executor_digest }}
-      UPGRADE_EXECUTOR_DIGEST: ${{ needs.load-candidate.outputs.upgrade_executor_digest }}
     steps:
       - name: Checkout trusted workflow helper sources
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -216,17 +208,14 @@ jobs:
           docker buildx imagetools create -t "${MANAGER_IMAGE}:${VERSION}" "${MANAGER_IMAGE}@${MANAGER_DIGEST}"
           docker buildx imagetools create -t "${CONFIG_INIT_IMAGE}:${VERSION}" "${CONFIG_INIT_IMAGE}@${CONFIG_INIT_DIGEST}"
           docker buildx imagetools create -t "${BACKUP_EXECUTOR_IMAGE}:${VERSION}" "${BACKUP_EXECUTOR_IMAGE}@${BACKUP_EXECUTOR_DIGEST}"
-          docker buildx imagetools create -t "${UPGRADE_EXECUTOR_IMAGE}:${VERSION}" "${UPGRADE_EXECUTOR_IMAGE}@${UPGRADE_EXECUTOR_DIGEST}"
 
           docker buildx imagetools create -t "${MANAGER_IMAGE}:${DATE_TAG}" "${MANAGER_IMAGE}@${MANAGER_DIGEST}"
           docker buildx imagetools create -t "${CONFIG_INIT_IMAGE}:${DATE_TAG}" "${CONFIG_INIT_IMAGE}@${CONFIG_INIT_DIGEST}"
           docker buildx imagetools create -t "${BACKUP_EXECUTOR_IMAGE}:${DATE_TAG}" "${BACKUP_EXECUTOR_IMAGE}@${BACKUP_EXECUTOR_DIGEST}"
-          docker buildx imagetools create -t "${UPGRADE_EXECUTOR_IMAGE}:${DATE_TAG}" "${UPGRADE_EXECUTOR_IMAGE}@${UPGRADE_EXECUTOR_DIGEST}"
 
           docker buildx imagetools create -t "${MANAGER_IMAGE}:nightly" "${MANAGER_IMAGE}@${MANAGER_DIGEST}"
           docker buildx imagetools create -t "${CONFIG_INIT_IMAGE}:nightly" "${CONFIG_INIT_IMAGE}@${CONFIG_INIT_DIGEST}"
           docker buildx imagetools create -t "${BACKUP_EXECUTOR_IMAGE}:nightly" "${BACKUP_EXECUTOR_IMAGE}@${BACKUP_EXECUTOR_DIGEST}"
-          docker buildx imagetools create -t "${UPGRADE_EXECUTOR_IMAGE}:nightly" "${UPGRADE_EXECUTOR_IMAGE}@${UPGRADE_EXECUTOR_DIGEST}"
 
       - name: Install cosign
         uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
@@ -239,7 +228,6 @@ jobs:
           cosign sign --yes --new-bundle-format=true "${MANAGER_IMAGE}@${MANAGER_DIGEST}"
           cosign sign --yes --new-bundle-format=true "${CONFIG_INIT_IMAGE}@${CONFIG_INIT_DIGEST}"
           cosign sign --yes --new-bundle-format=true "${BACKUP_EXECUTOR_IMAGE}@${BACKUP_EXECUTOR_DIGEST}"
-          cosign sign --yes --new-bundle-format=true "${UPGRADE_EXECUTOR_IMAGE}@${UPGRADE_EXECUTOR_DIGEST}"
 
       - name: Verify signatures (keyless)
         env:
@@ -269,7 +257,6 @@ jobs:
           verify_signed "${MANAGER_IMAGE}@${MANAGER_DIGEST}"
           verify_signed "${CONFIG_INIT_IMAGE}@${CONFIG_INIT_DIGEST}"
           verify_signed "${BACKUP_EXECUTOR_IMAGE}@${BACKUP_EXECUTOR_DIGEST}"
-          verify_signed "${UPGRADE_EXECUTOR_IMAGE}@${UPGRADE_EXECUTOR_DIGEST}"
 
       - name: Attest nightly checksums provenance (GitHub)
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
@@ -333,8 +320,6 @@ jobs:
           CONFIG_INIT_DIGEST: ${{ needs.load-candidate.outputs.config_init_digest }}
           BACKUP_EXECUTOR_IMAGE: ${{ needs.load-candidate.outputs.backup_executor_image }}
           BACKUP_EXECUTOR_DIGEST: ${{ needs.load-candidate.outputs.backup_executor_digest }}
-          UPGRADE_EXECUTOR_IMAGE: ${{ needs.load-candidate.outputs.upgrade_executor_image }}
-          UPGRADE_EXECUTOR_DIGEST: ${{ needs.load-candidate.outputs.upgrade_executor_digest }}
         run: |
           set -euo pipefail
           (
@@ -376,11 +361,9 @@ jobs:
       MANAGER_IMAGE: ${{ needs.load-candidate.outputs.manager_image }}
       CONFIG_INIT_IMAGE: ${{ needs.load-candidate.outputs.config_init_image }}
       BACKUP_EXECUTOR_IMAGE: ${{ needs.load-candidate.outputs.backup_executor_image }}
-      UPGRADE_EXECUTOR_IMAGE: ${{ needs.load-candidate.outputs.upgrade_executor_image }}
       MANAGER_DIGEST: ${{ needs.load-candidate.outputs.manager_digest }}
       CONFIG_INIT_DIGEST: ${{ needs.load-candidate.outputs.config_init_digest }}
       BACKUP_EXECUTOR_DIGEST: ${{ needs.load-candidate.outputs.backup_executor_digest }}
-      UPGRADE_EXECUTOR_DIGEST: ${{ needs.load-candidate.outputs.upgrade_executor_digest }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -434,7 +417,6 @@ jobs:
                   "manager": {"ref": os.environ["MANAGER_IMAGE"], "digest": os.environ["MANAGER_DIGEST"]},
                   "config_init": {"ref": os.environ["CONFIG_INIT_IMAGE"], "digest": os.environ["CONFIG_INIT_DIGEST"]},
                   "backup_executor": {"ref": os.environ["BACKUP_EXECUTOR_IMAGE"], "digest": os.environ["BACKUP_EXECUTOR_DIGEST"]},
-                  "upgrade_executor": {"ref": os.environ["UPGRADE_EXECUTOR_IMAGE"], "digest": os.environ["UPGRADE_EXECUTOR_DIGEST"]},
               },
           }
 

@@ -166,7 +166,6 @@ jobs:
       manager_ref: ${{ steps.refs.outputs.manager_ref }}
       config_init_ref: ${{ steps.refs.outputs.config_init_ref }}
       backup_executor_ref: ${{ steps.refs.outputs.backup_executor_ref }}
-      upgrade_executor_ref: ${{ steps.refs.outputs.upgrade_executor_ref }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -206,7 +205,6 @@ jobs:
             echo "manager_repo=ghcr.io/${GITHUB_REPOSITORY_OWNER}/nightly-e2e-openbao-operator"
             echo "config_init_repo=ghcr.io/${GITHUB_REPOSITORY_OWNER}/nightly-e2e-openbao-init"
             echo "backup_executor_repo=ghcr.io/${GITHUB_REPOSITORY_OWNER}/nightly-e2e-openbao-backup"
-            echo "upgrade_executor_repo=ghcr.io/${GITHUB_REPOSITORY_OWNER}/nightly-e2e-openbao-upgrade"
           } >> "${GITHUB_OUTPUT}"
 
       - name: Build operator image
@@ -254,20 +252,6 @@ jobs:
           cache-from: type=gha,scope=nightly-e2e-openbao-backup
           cache-to: type=gha,mode=max,scope=nightly-e2e-openbao-backup
 
-      - name: Build upgrade image
-        id: build-upgrade
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
-        with:
-          context: .
-          file: hack/ci/Dockerfile.fast.upgrade
-          platforms: linux/amd64
-          push: true
-          provenance: false
-          sbom: false
-          tags: ${{ steps.image-repos.outputs.upgrade_executor_repo }}:${{ steps.tag.outputs.value }}
-          cache-from: type=gha,scope=nightly-e2e-openbao-upgrade
-          cache-to: type=gha,mode=max,scope=nightly-e2e-openbao-upgrade
-
       - name: Publish image refs
         id: refs
         run: |
@@ -276,7 +260,6 @@ jobs:
             echo "manager_ref=${{ steps.image-repos.outputs.manager_repo }}:${{ steps.tag.outputs.value }}"
             echo "config_init_ref=${{ steps.image-repos.outputs.config_init_repo }}:${{ steps.tag.outputs.value }}"
             echo "backup_executor_ref=${{ steps.image-repos.outputs.backup_executor_repo }}:${{ steps.tag.outputs.value }}"
-            echo "upgrade_executor_ref=${{ steps.image-repos.outputs.upgrade_executor_repo }}:${{ steps.tag.outputs.value }}"
           } >> "${GITHUB_OUTPUT}"
 
   e2e-matrix:
@@ -406,7 +389,6 @@ jobs:
           manager-image: ${{ needs.build-e2e-images.outputs.manager_ref }}
           config-init-image: ${{ needs.build-e2e-images.outputs.config_init_ref }}
           backup-executor-image: ${{ needs.build-e2e-images.outputs.backup_executor_ref }}
-          upgrade-executor-image: ${{ needs.build-e2e-images.outputs.upgrade_executor_ref }}
           report-dir: artifacts/e2e-reports/${{ matrix.profile }}/kind-${{ matrix.k8s }}/${{ matrix.id }}-${{ matrix.coverage }}
           artifact-name: e2e-artifacts-${{ matrix.profile }}-kind-${{ matrix.k8s }}-${{ matrix.id }}-${{ matrix.coverage }}-${{ github.run_attempt }}
           registry-token: ${{ secrets.GITHUB_TOKEN }}
@@ -513,7 +495,6 @@ jobs:
       manager_image: ${{ steps.vars.outputs.manager_image }}
       config_init_image: ${{ steps.vars.outputs.config_init_image }}
       backup_executor_image: ${{ steps.vars.outputs.backup_executor_image }}
-      upgrade_executor_image: ${{ steps.vars.outputs.upgrade_executor_image }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -552,7 +533,6 @@ jobs:
             echo "manager_image=ghcr.io/${owner}/openbao-operator"
             echo "config_init_image=ghcr.io/${owner}/openbao-init"
             echo "backup_executor_image=ghcr.io/${owner}/openbao-backup"
-            echo "upgrade_executor_image=ghcr.io/${owner}/openbao-upgrade"
           } >> "${GITHUB_OUTPUT}"
 
   build-nightly-candidate:
@@ -581,7 +561,6 @@ jobs:
       manager_image: ${{ needs.prepare-nightly-candidate.outputs.manager_image }}
       config_init_image: ${{ needs.prepare-nightly-candidate.outputs.config_init_image }}
       backup_executor_image: ${{ needs.prepare-nightly-candidate.outputs.backup_executor_image }}
-      upgrade_executor_image: ${{ needs.prepare-nightly-candidate.outputs.upgrade_executor_image }}
       byte_artifact_name: nightly-byte-verified-assets
 
   assemble-nightly-candidate-bundle:
@@ -612,8 +591,6 @@ jobs:
           CONFIG_INIT_DIGEST: ${{ needs.build-nightly-candidate.outputs.config_init_digest }}
           BACKUP_EXECUTOR_IMAGE: ${{ needs.prepare-nightly-candidate.outputs.backup_executor_image }}
           BACKUP_EXECUTOR_DIGEST: ${{ needs.build-nightly-candidate.outputs.backup_executor_digest }}
-          UPGRADE_EXECUTOR_IMAGE: ${{ needs.prepare-nightly-candidate.outputs.upgrade_executor_image }}
-          UPGRADE_EXECUTOR_DIGEST: ${{ needs.build-nightly-candidate.outputs.upgrade_executor_digest }}
         run: |
           set -euo pipefail
           python3 - <<'PY' > dist/candidate/metadata.json
@@ -640,7 +617,6 @@ jobs:
                   "manager": {"ref": os.environ["MANAGER_IMAGE"], "digest": os.environ["MANAGER_DIGEST"]},
                   "config_init": {"ref": os.environ["CONFIG_INIT_IMAGE"], "digest": os.environ["CONFIG_INIT_DIGEST"]},
                   "backup_executor": {"ref": os.environ["BACKUP_EXECUTOR_IMAGE"], "digest": os.environ["BACKUP_EXECUTOR_DIGEST"]},
-                  "upgrade_executor": {"ref": os.environ["UPGRADE_EXECUTOR_IMAGE"], "digest": os.environ["UPGRADE_EXECUTOR_DIGEST"]},
               },
           }
 

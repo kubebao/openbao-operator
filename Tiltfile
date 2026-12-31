@@ -1,14 +1,12 @@
 config.define_string("operator-version")
 config.define_string("init-image-repository")
 config.define_string("backup-image-repository")
-config.define_string("upgrade-image-repository")
 
 cfg = config.parse()
 
 operator_version = cfg.get("operator-version", "edge")
 init_image_repository = cfg.get("init-image-repository", "ghcr.io/kubebao/openbao-init")
 backup_image_repository = cfg.get("backup-image-repository", "ghcr.io/kubebao/openbao-backup")
-upgrade_image_repository = cfg.get("upgrade-image-repository", "ghcr.io/kubebao/openbao-upgrade")
 
 context = k8s_context()
 local_prefixes = [
@@ -45,7 +43,6 @@ render_env = {
     "OPERATOR_VERSION": operator_version,
     "OPERATOR_INIT_IMAGE_REPOSITORY": init_image_repository,
     "OPERATOR_BACKUP_IMAGE_REPOSITORY": backup_image_repository,
-    "OPERATOR_UPGRADE_IMAGE_REPOSITORY": upgrade_image_repository,
     "TILT_MANAGER_IMAGE": "controller",
 }
 

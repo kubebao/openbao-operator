@@ -42,7 +42,7 @@ class ForkImages(unittest.TestCase):
         self.files = {}
         self.manifest = []
         identity = run_identity(self.sha)
-        refs = images.image_refs(identity, list(images.ROLES)[:4])
+        refs = images.image_refs(identity, list(images.ROLES)[:3])
         self.records = {}
         for role, ref in refs.items():
             config = json.dumps({"os": "linux", "architecture": images.runner_platform().split("/")[1],
@@ -201,9 +201,8 @@ class ForkImages(unittest.TestCase):
         env = {**os.environ, "PATH": str(fake_bin) + os.pathsep + os.environ["PATH"],
                "DOCKER_LOG": str(self.root / "docker.log"), "CANDIDATE_TRANSPORT": "artifact",
                "MANAGER_IMAGE": "local-manager:run", "CONFIG_INIT_IMAGE": "local-init:run",
-               "BACKUP_EXECUTOR_IMAGE": "local-backup:run", "UPGRADE_EXECUTOR_IMAGE": "local-upgrade:run",
-               "HARDENED_UPGRADE_EXECUTOR_IMAGE": "", "LOAD_BACKUP_EXECUTOR_IMAGE": "true",
-               "LOAD_UPGRADE_EXECUTOR_IMAGE": "true", "INSPECT_STATUS": "0"}
+               "BACKUP_EXECUTOR_IMAGE": "local-backup:run", "LOAD_BACKUP_EXECUTOR_IMAGE": "true",
+               "INSPECT_STATUS": "0"}
         passed = subprocess.run(["bash", "-ec", script], env=env, capture_output=True, text=True)
         self.assertEqual(passed.returncode, 0, passed.stdout + passed.stderr)
         failed = subprocess.run(["bash", "-ec", script], env={**env, "INSPECT_STATUS": "1"}, capture_output=True)

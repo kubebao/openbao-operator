@@ -110,8 +110,7 @@ class LaneConfiguration(unittest.TestCase):
                 "LANE_JSON": json.dumps(row), "GITHUB_ENV": str(root / "environment"),
                 "GITHUB_SHA": "source", "RUNNER_TEMP": str(root), "REPORT_DIR": str(root / "reports"),
                 "ARTIFACT_NAME": "e2e-lane-2", "MANAGER_IMAGE": "manager:run", "CONFIG_INIT_IMAGE": "init:run",
-                "BACKUP_EXECUTOR_IMAGE": "backup:run", "UPGRADE_EXECUTOR_IMAGE": "upgrade:run",
-                "HARDENED_INIT_IMAGE": "", "HARDENED_UPGRADE_IMAGE": "", "OPENBAO_IMAGE": "",
+                "BACKUP_EXECUTOR_IMAGE": "backup:run", "HARDENED_INIT_IMAGE": "", "OPENBAO_IMAGE": "",
                 "KMIP_SERVER_IMAGE": "", "RELEASE_OPERATOR_VERSION": "", **overrides,
             }
             result = command(["python3", "hack/ci/configure-e2e-lane.py"], env=env)
@@ -169,13 +168,11 @@ class LaneConfiguration(unittest.TestCase):
                 self.assertEqual(values["E2E_TIMEOUT"], row["e2e_timeout"])
                 self.assertEqual(values["E2E_NETWORK_PROFILE"], row["network_profile"])
                 self.assertEqual(values["E2E_ENABLE_HARDENED_SIGNED_SUITE"], row["hardened_signed"])
-                for field in ("load_backup_executor_image", "load_upgrade_executor_image", "preload_upgrade_images",
+                for field in ("load_backup_executor_image", "preload_upgrade_images",
                               "preload_hardened_assets", "preload_storage_emulators", "preload_rustfs_image",
                               "preload_fake_gcs_image", "preload_azurite_image", "install_csi_hostpath"):
                     self.assertEqual(values["E2E_" + field.upper()], row[field])
                 self.assertEqual(values["E2E_HARDENED_CONFIG_INIT_IMAGE"], row["hardened_init_image"])
-                self.assertEqual(values["E2E_HARDENED_UPGRADE_EXECUTOR_IMAGE"], row["hardened_upgrade_executor_image"])
-                self.assertEqual(values["E2E_UPGRADE_EXECUTOR_IMAGE"], row["hardened_upgrade_executor_image"] or "upgrade:run")
                 self.assertEqual(values["E2E_ENABLE_SOFTHSM_SUITE"], str(row["id"] == "hsm").lower())
                 self.assertEqual(values["E2E_ENABLE_KMIP_SUITE"], str(row["id"] == "hsm").lower())
                 self.assertEqual(values["E2E_FAIL_ON_EMPTY"], "true")
@@ -187,11 +184,10 @@ class LaneConfiguration(unittest.TestCase):
         result, _ = self.configure(row)
         self.assertNotEqual(result.returncode, 0)
         row = next(row for row in self.rows if row["id"] == "hardened")
-        result, values = self.configure(row, HARDENED_INIT_IMAGE="init:release", HARDENED_UPGRADE_IMAGE="upgrade:release",
+        result, values = self.configure(row, HARDENED_INIT_IMAGE="init:release",
                                         RELEASE_OPERATOR_VERSION="release-tag")
         self.assertEqual(result.returncode, 0, result.stdout)
         self.assertEqual(values["E2E_HARDENED_CONFIG_INIT_IMAGE"], "init:release")
-        self.assertEqual(values["E2E_UPGRADE_EXECUTOR_IMAGE"], "upgrade:release")
         self.assertEqual(values["OPERATOR_VERSION"], "release-tag")
         result, _ = self.configure({**row, "expected_case_ids": []})
         self.assertNotEqual(result.returncode, 0)

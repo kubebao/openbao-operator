@@ -533,7 +533,6 @@ var builtImages = []struct{ key, registry, fork string }{
 	{"E2E_CONFIG_INIT_IMAGE", "openbao-init", "config-init"},
 	{"E2E_HARDENED_CONFIG_INIT_IMAGE", "", ""},
 	{"E2E_BACKUP_EXECUTOR_IMAGE", "openbao-backup", "backup-executor"},
-	{"E2E_UPGRADE_EXECUTOR_IMAGE", "openbao-upgrade", "upgrade-executor"},
 	{"E2E_OPENBAO_IMAGE", "openbao-softhsm", "openbao-softhsm"},
 	{"E2E_KMIP_SERVER_IMAGE", "pykmip-server", "pykmip-server"},
 }
@@ -544,9 +543,6 @@ func (c *comparison) checkImages(name string, row previewLane, images map[string
 	if row.text("id") != sealLane {
 		// The seal lane replaces the planned OpenBao image and adds a KMIP server.
 		planned["E2E_OPENBAO_IMAGE"], planned["E2E_KMIP_SERVER_IMAGE"] = row.text("openbao_image"), ""
-	}
-	if image := row.text("hardened_upgrade_executor_image"); image != "" {
-		planned["E2E_UPGRADE_EXECUTOR_IMAGE"] = image
 	}
 	producer := "build-e2e-images"
 	if c.Plan.usesImageArtifacts() {

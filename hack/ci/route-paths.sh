@@ -135,8 +135,8 @@ else
   echo "e2e_backup=false"
 fi
 
-if changed_matches '^(internal/service/upgrade/|cmd/bao-upgrade/|cmd/controller/check_upgrade\.go$|internal/app/openbaocluster/check_upgrade\.go$|Makefile|mk/)' ||
-  changed_matches '^(Dockerfile\.upgrade$|hack/ci/Dockerfile\.fast\.upgrade$|internal/platform/constants/upgrade[^/]*$)' ||
+if changed_matches '^(internal/service/upgrade/|cmd/controller/check_upgrade\.go$|internal/app/openbaocluster/check_upgrade\.go$|Makefile|mk/)' ||
+  changed_matches '^internal/platform/constants/upgrade[^/]*$' ||
   changed_matches '^(internal/service/identity/|internal/service/workload/(handoff|statefulset_builder[^/]*|voter_publication[^/]*)\.go$|api/v1alpha1/openbaocluster_workload_types\.go$)' ||
   changed_matches '^(config/policy/openbao-restrict-workload-pod-registration(-binding)?\.yaml$|charts/openbao-operator/templates/admission/workload-pod-registration\.yaml$)' ||
   changed_matches '^internal/port/workload/(upgrade_compatibility|revision|strategy|topology|voter_rollout)\.go$' ||

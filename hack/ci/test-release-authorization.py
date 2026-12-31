@@ -423,7 +423,7 @@ else:
                                    GH_TOKEN="unused-test-token", GITHUB_ACTOR="dc-tec", VERSION="0.7.0",
                                    CHART_VERSION="0.7.0", OWNER="example", CALLS=str(calls),
                                    STATUS=status, BODY=matching if body is None else body, CASE=name)
-                        for key in ["MANAGER", "CONFIG_INIT", "BACKUP_EXECUTOR", "UPGRADE_EXECUTOR"]:
+                        for key in ["MANAGER", "CONFIG_INIT", "BACKUP_EXECUTOR"]:
                             env[key + "_IMAGE"] = "ghcr.io/example/" + key.lower()
                             env[key + "_DIGEST"] = digest
                         result = subprocess.run(["bash", "-c", step("release.yml", title)],

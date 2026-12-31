@@ -36,9 +36,6 @@ on:
       backup_executor_digest:
         description: "Digest of the backup-executor image"
         value: ${{ jobs.collect-digests.outputs.backup_executor_digest }}
-      upgrade_executor_digest:
-        description: "Digest of the upgrade-executor image"
-        value: ${{ jobs.collect-digests.outputs.upgrade_executor_digest }}
 
 permissions:
   contents: read
@@ -65,14 +62,10 @@ jobs:
           - image: openbao-backup
             dockerfile: Dockerfile.backup
             output_key: backup_executor
-          - image: openbao-upgrade
-            dockerfile: Dockerfile.upgrade
-            output_key: upgrade_executor
     outputs:
       manager_digest: ${{ steps.set-output.outputs.manager_digest }}
       config_init_digest: ${{ steps.set-output.outputs.config_init_digest }}
       backup_executor_digest: ${{ steps.set-output.outputs.backup_executor_digest }}
-      upgrade_executor_digest: ${{ steps.set-output.outputs.upgrade_executor_digest }}
     steps:
       - name: Validate checkout ref (immutable only)
         env:
@@ -164,7 +157,6 @@ jobs:
       manager_digest: ${{ steps.collect.outputs.manager_digest }}
       config_init_digest: ${{ steps.collect.outputs.config_init_digest }}
       backup_executor_digest: ${{ steps.collect.outputs.backup_executor_digest }}
-      upgrade_executor_digest: ${{ steps.collect.outputs.upgrade_executor_digest }}
     steps:
       - name: Login to GHCR
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
@@ -188,11 +180,9 @@ jobs:
           manager_digest=$(docker buildx imagetools inspect "ghcr.io/${OWNER}/openbao-operator:${BUILD_TAG}" --format '{{json .Manifest.Digest}}' | tr -d '"')
           config_init_digest=$(docker buildx imagetools inspect "ghcr.io/${OWNER}/openbao-init:${BUILD_TAG}" --format '{{json .Manifest.Digest}}' | tr -d '"')
           backup_executor_digest=$(docker buildx imagetools inspect "ghcr.io/${OWNER}/openbao-backup:${BUILD_TAG}" --format '{{json .Manifest.Digest}}' | tr -d '"')
-          upgrade_executor_digest=$(docker buildx imagetools inspect "ghcr.io/${OWNER}/openbao-upgrade:${BUILD_TAG}" --format '{{json .Manifest.Digest}}' | tr -d '"')
 
           {
             echo "manager_digest=${manager_digest}"
             echo "config_init_digest=${config_init_digest}"
             echo "backup_executor_digest=${backup_executor_digest}"
-            echo "upgrade_executor_digest=${upgrade_executor_digest}"
           } >> "${GITHUB_OUTPUT}"

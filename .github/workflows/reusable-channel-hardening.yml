@@ -39,10 +39,6 @@ on:
         description: "Backup image repository"
         required: true
         type: string
-      upgrade_executor_image:
-        description: "Upgrade image repository"
-        required: true
-        type: string
       byte_artifact_name:
         description: "Artifact name for byte-verified primary outputs"
         required: true
@@ -57,9 +53,6 @@ on:
       backup_executor_digest:
         description: "Digest of backup image"
         value: ${{ jobs.build.outputs.backup_executor_digest }}
-      upgrade_executor_digest:
-        description: "Digest of upgrade image"
-        value: ${{ jobs.build.outputs.upgrade_executor_digest }}
       manager_rebuild_digest:
         description: "Digest of manager rebuild image"
         value: ${{ jobs.rebuild.outputs.manager_digest }}
@@ -69,9 +62,6 @@ on:
       backup_executor_rebuild_digest:
         description: "Digest of backup rebuild image"
         value: ${{ jobs.rebuild.outputs.backup_executor_digest }}
-      upgrade_executor_rebuild_digest:
-        description: "Digest of upgrade rebuild image"
-        value: ${{ jobs.rebuild.outputs.upgrade_executor_digest }}
 
 permissions:
   contents: read
@@ -133,7 +123,6 @@ jobs:
             ${{ inputs.manager_image }}@${{ needs.build.outputs.manager_digest }}
             ${{ inputs.config_init_image }}@${{ needs.build.outputs.config_init_digest }}
             ${{ inputs.backup_executor_image }}@${{ needs.build.outputs.backup_executor_digest }}
-            ${{ inputs.upgrade_executor_image }}@${{ needs.build.outputs.upgrade_executor_digest }}
 
   verify-byte-reproducibility:
     name: Verify Byte Reproducibility
@@ -222,8 +211,6 @@ jobs:
           CONFIG_INIT_DIGEST: ${{ needs.build.outputs.config_init_digest }}
           BACKUP_EXECUTOR_IMAGE: ${{ inputs.backup_executor_image }}
           BACKUP_EXECUTOR_DIGEST: ${{ needs.build.outputs.backup_executor_digest }}
-          UPGRADE_EXECUTOR_IMAGE: ${{ inputs.upgrade_executor_image }}
-          UPGRADE_EXECUTOR_DIGEST: ${{ needs.build.outputs.upgrade_executor_digest }}
         run: |
           set -euo pipefail
           work_dir="$(mktemp -d)"
@@ -258,8 +245,6 @@ jobs:
           CONFIG_INIT_DIGEST: ${{ needs.rebuild.outputs.config_init_digest }}
           BACKUP_EXECUTOR_IMAGE: ${{ inputs.backup_executor_image }}
           BACKUP_EXECUTOR_DIGEST: ${{ needs.rebuild.outputs.backup_executor_digest }}
-          UPGRADE_EXECUTOR_IMAGE: ${{ inputs.upgrade_executor_image }}
-          UPGRADE_EXECUTOR_DIGEST: ${{ needs.rebuild.outputs.upgrade_executor_digest }}
         run: |
           set -euo pipefail
           work_dir="$(mktemp -d)"
@@ -314,17 +299,6 @@ jobs:
           registry-username: ${{ github.actor }}
           registry-password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Generate SBOM (primary) - upgrade
-        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
-        with:
-          image: ${{ inputs.upgrade_executor_image }}@${{ needs.build.outputs.upgrade_executor_digest }}
-          format: spdx-json
-          output-file: dist/primary/sbom-openbao-upgrade.spdx.json
-          upload-artifact: "false"
-          upload-release-assets: "false"
-          registry-username: ${{ github.actor }}
-          registry-password: ${{ secrets.GITHUB_TOKEN }}
-
       - name: Generate SBOM (rebuild) - manager
         uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
         with:
@@ -358,17 +332,6 @@ jobs:
           registry-username: ${{ github.actor }}
           registry-password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Generate SBOM (rebuild) - upgrade
-        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
-        with:
-          image: ${{ inputs.upgrade_executor_image }}@${{ needs.rebuild.outputs.upgrade_executor_digest }}
-          format: spdx-json
-          output-file: dist/rebuild/sbom-openbao-upgrade.spdx.json
-          upload-artifact: "false"
-          upload-release-assets: "false"
-          registry-username: ${{ github.actor }}
-          registry-password: ${{ secrets.GITHUB_TOKEN }}
-
       - name: Normalize SBOM JSON (deterministic)
         env:
           SOURCE_DATE_EPOCH: ${{ inputs.source_date_epoch }}
@@ -378,11 +341,9 @@ jobs:
             dist/primary/sbom-openbao-operator.spdx.json \
             dist/primary/sbom-openbao-init.spdx.json \
             dist/primary/sbom-openbao-backup.spdx.json \
-            dist/primary/sbom-openbao-upgrade.spdx.json \
             dist/rebuild/sbom-openbao-operator.spdx.json \
             dist/rebuild/sbom-openbao-init.spdx.json \
-            dist/rebuild/sbom-openbao-backup.spdx.json \
-            dist/rebuild/sbom-openbao-upgrade.spdx.json
+            dist/rebuild/sbom-openbao-backup.spdx.json
 
       - name: Generate deterministic checksums
         env:
@@ -416,8 +377,6 @@ jobs:
           CONFIG_INIT_REBUILD_DIGEST: ${{ needs.rebuild.outputs.config_init_digest }}
           BACKUP_EXECUTOR_DIGEST: ${{ needs.build.outputs.backup_executor_digest }}
           BACKUP_EXECUTOR_REBUILD_DIGEST: ${{ needs.rebuild.outputs.backup_executor_digest }}
-          UPGRADE_EXECUTOR_DIGEST: ${{ needs.build.outputs.upgrade_executor_digest }}
-          UPGRADE_EXECUTOR_REBUILD_DIGEST: ${{ needs.rebuild.outputs.upgrade_executor_digest }}
           REPRO_REQUIRED_FILES: >-
             install.yaml
             crds.yaml
@@ -426,7 +385,6 @@ jobs:
             sbom-openbao-operator.spdx.json
             sbom-openbao-init.spdx.json
             sbom-openbao-backup.spdx.json
-            sbom-openbao-upgrade.spdx.json
         run: bash .github-workflow-src/hack/ci/verify-byte-reproducibility.sh
 
       - name: Upload byte-verified channel assets
@@ -442,7 +400,6 @@ jobs:
             dist/primary/sbom-openbao-operator.spdx.json
             dist/primary/sbom-openbao-init.spdx.json
             dist/primary/sbom-openbao-backup.spdx.json
-            dist/primary/sbom-openbao-upgrade.spdx.json
           retention-days: 7
 
   helm-edge-smoke:

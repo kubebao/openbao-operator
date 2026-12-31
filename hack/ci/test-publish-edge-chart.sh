@@ -69,7 +69,7 @@ printf 'crds\n' > dist/crds.yaml
 (cd dist && sha256sum install.yaml crds.yaml "openbao-operator-${CHART_VERSION}.tgz" > checksums.txt)
 
 bash "${ROOT_DIR}/hack/ci/publish-edge-chart.sh"
-[[ "$(grep -c 'edge-chart-' "${TEST_LOG}")" == 4 ]]
+[[ "$(grep -c 'edge-chart-' "${TEST_LOG}")" == 3 ]]
 grep -q '^chart_digest=sha256:' "${GITHUB_OUTPUT}"
 : > "${TEST_LOG}"
 bash "${ROOT_DIR}/hack/ci/publish-edge-chart.sh"

@@ -12,11 +12,9 @@ export SOURCE_DATE_EPOCH=1788912000
 export MANAGER_IMAGE=ghcr.io/kubebao/openbao-operator
 export CONFIG_INIT_IMAGE=ghcr.io/kubebao/openbao-init
 export BACKUP_EXECUTOR_IMAGE=ghcr.io/kubebao/openbao-backup
-export UPGRADE_EXECUTOR_IMAGE=ghcr.io/kubebao/openbao-upgrade
 export MANAGER_DIGEST="sha256:$(printf '%064d' 1)"
 export CONFIG_INIT_DIGEST="sha256:$(printf '%064d' 2)"
 export BACKUP_EXECUTOR_DIGEST="sha256:$(printf '%064d' 3)"
-export UPGRADE_EXECUTOR_DIGEST="sha256:$(printf '%064d' 4)"
 
 GOFLAGS=-mod=vendor go test ./hack/tools/edge_chart
 GOFLAGS=-mod=vendor go build -o "${work_dir}/prepare" ./hack/tools/edge_chart
@@ -40,7 +38,7 @@ for mode in multi single; do
   helm template openbao-operator "${package}" --namespace openbao-operator-system \
     --include-crds --set "tenancy.mode=${mode}" \
     --set 'controller.extraEnv[0].name=EXTRA_SETTING' --set-string 'controller.extraEnv[0].value=retained' > "${work_dir}/render.yaml"
-  for prefix in MANAGER CONFIG_INIT BACKUP_EXECUTOR UPGRADE_EXECUTOR; do
+  for prefix in MANAGER CONFIG_INIT BACKUP_EXECUTOR; do
     image_var="${prefix}_IMAGE"
     digest_var="${prefix}_DIGEST"
     grep -Fq "${!image_var}@${!digest_var}" "${work_dir}/render.yaml"

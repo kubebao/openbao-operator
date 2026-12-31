@@ -223,7 +223,7 @@ Normal pushes on branches with the new workflow do not open or refresh proposals
 7. **Merge.** The manifest change triggers `Release Tag`. It creates a GPG-signed annotated tag and a draft GitHub
    Release.
 8. **Approve publication.** Approve **Approve Release Publication** in the `release-publish` environment. The
-   `Release` workflow then rebuilds the four images at the tag, requires the qualified digests and payload bytes,
+   `Release` workflow then rebuilds the three images at the tag, requires the qualified digests and payload bytes,
    promotes the images by digest, signs the images and the OCI chart, uploads the assets, and publishes the release.
 9. **Verify.** `Post-Release Verification` runs automatically. Check its result on the release PR.
 10. **Publish the documentation.** Release workflows do not deploy the site. After verification passes,

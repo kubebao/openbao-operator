@@ -216,7 +216,7 @@ func TestMatchersProduceTheSamePlan(t *testing.T) {
 			}
 			for _, lane := range got.Lanes {
 				for _, key := range []string{"k8s", "kind_node_image", "openbao_image", "load_backup_executor_image",
-					"load_upgrade_executor_image", "network_profile"} {
+					"network_profile"} {
 					if _, exists := lane[key]; !exists {
 						t.Errorf("lane %v lacks %s", lane["id"], key)
 					}

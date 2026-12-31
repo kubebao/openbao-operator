@@ -92,8 +92,6 @@ annotations:
       image: ghcr.io/kubebao/openbao-init:0.7.0
     - name: openbao-backup
       image: ghcr.io/kubebao/openbao-backup:0.7.0
-    - name: openbao-upgrade
-      image: ghcr.io/kubebao/openbao-upgrade:0.7.0
   artifacthub.io/crds: |
     - kind: OpenBaoCluster
       version: v1alpha1

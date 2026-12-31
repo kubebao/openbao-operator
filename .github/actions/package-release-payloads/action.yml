@@ -26,9 +26,6 @@ inputs:
   backup-executor-image:
     description: Backup executor image reference pinned by digest.
     required: true
-  upgrade-executor-image:
-    description: Upgrade executor image reference pinned by digest.
-    required: true
   registry-username:
     description: Registry user for SBOM and CBOM image pulls.
     required: true
@@ -102,17 +99,6 @@ runs:
         registry-username: ${{ inputs.registry-username }}
         registry-password: ${{ inputs.registry-password }}
 
-    - name: Generate SBOM - upgrade
-      uses: anchore/sbom-action@66cbf4bc1f1c0d2edc94016e65bc221b6bb0ad6c # v0.24.3
-      with:
-        image: ${{ inputs.upgrade-executor-image }}
-        format: spdx-json
-        output-file: ${{ inputs.output-dir }}/sbom-openbao-upgrade.spdx.json
-        upload-artifact: "false"
-        upload-release-assets: "false"
-        registry-username: ${{ inputs.registry-username }}
-        registry-password: ${{ inputs.registry-password }}
-
     - name: Normalize SBOM JSON (deterministic)
       shell: bash
       env:
@@ -123,8 +109,7 @@ runs:
         bash hack/ci/normalize-spdx-json.sh \
           "${OUTPUT_DIR}/sbom-openbao-operator.spdx.json" \
           "${OUTPUT_DIR}/sbom-openbao-init.spdx.json" \
-          "${OUTPUT_DIR}/sbom-openbao-backup.spdx.json" \
-          "${OUTPUT_DIR}/sbom-openbao-upgrade.spdx.json"
+          "${OUTPUT_DIR}/sbom-openbao-backup.spdx.json"
 
     - name: Generate and validate manager image CBOMs
       shell: bash

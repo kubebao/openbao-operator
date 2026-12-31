@@ -39,27 +39,30 @@ READY = "release:ready label"
 PULL_STATE = ("state", "merged", "draft", "head", "head_repository", "base", "base_ref", "base_tip")
 HEAD_CHECKS = ("CI Required", "CodeQL Required", "DCO")
 IMAGES = {"MANAGER_DIGEST": "openbao-operator", "CONFIG_INIT_DIGEST": "openbao-init",
-          "BACKUP_EXECUTOR_DIGEST": "openbao-backup", "UPGRADE_EXECUTOR_DIGEST": "openbao-upgrade"}
+          "BACKUP_EXECUTOR_DIGEST": "openbao-backup"}
+UPGRADE_IMAGE = {"UPGRADE_EXECUTOR_DIGEST": "openbao-upgrade"}
 SCANS = ("Security Gate (vulncheck + Semgrep)", *(
-    f"Security Gate (Trivy image {name})" for name in ("manager", "config-init", "backup-executor", "upgrade-executor")))
+    f"Security Gate (Trivy image {name})" for name in ("manager", "config-init", "backup-executor")))
+UPGRADE_SCAN = "Security Gate (Trivy image upgrade-executor)"
 UPGRADES = ("Operator Upgrade E2E (primary)", "Operator Upgrade E2E (Kubernetes 1.34)")
 MIGRATIONS = ("commit", "rollback", "recovery", "ha", "chart", "kustomize", "hardened", "argocd-3.6", "flux-2.10",
               "flux-2.10-helmrelease")
-MIGRATION_LINE = "0.7."  # Only this line has the migrator. It needs the full matrix during its support window.
+# Only this line has the upgrade image and the migrator. It needs the full matrix during its support window.
+MIGRATION_LINE = "0.7."
 # A job can succeed although one of its steps was skipped.
 STEPS = {
     "Approve Candidate Publication": ("Require release manager approval",),
     "Verify Byte Reproducibility": ("Verify byte reproducibility",),
     "Verify Image Provenance": ("Verify image attestations",),
     SCANS[0]: ("Run vulncheck", "Run Semgrep"),
-    **{name: ("Scan image",) for name in SCANS[1:]},
+    **{name: ("Scan image",) for name in (*SCANS[1:], UPGRADE_SCAN)},
     UPGRADES[0]: ("Upgrade previous stable operator to release candidate",),
     UPGRADES[1]: ("Upgrade previous stable operator to release candidate",),
 }
-SBOMS = {f"sbom-{name}.spdx.json": name for name in IMAGES.values()}
+SBOMS = {f"sbom-{name}.spdx.json": name for name in (IMAGES | UPGRADE_IMAGE).values()}
 CBOMS = {f"cbom-openbao-operator-linux-{arch}.cdx.json": arch for arch in ("amd64", "arm64")}
 PAYLOADS = {"install.yaml", "crds.yaml", "operator-policy-approval.hcl", "operator-policy-approval-with-backup.hcl",
-            *SBOMS, *CBOMS}
+            *CBOMS}
 MIGRATORS = {"api-migration-darwin-arm64", "api-migration-linux-amd64", "api-migration-linux-arm64"}
 LANE = re.compile(r"e2e-artifacts-release-gate-kind-(?P<lane>.+)-(?P<attempt>[1-9]\d*)")
 LATER = (
@@ -392,6 +395,8 @@ class Report:
     def __init__(self, evidence, expected, now, matrix=None, preview=None, docs_base=None):
         self.data, self.expected, self.now = evidence, expected, now
         self.migrator = expected["version"].startswith(MIGRATION_LINE)
+        self.images = IMAGES | (UPGRADE_IMAGE if self.migrator else {})
+        self.sboms = {file: name for file, name in SBOMS.items() if name in self.images.values()}
         self.matrix, self.preview, self.docs_base = matrix, preview, docs_base
         self.run, self.pull = evidence["run"], evidence["pull_request"]
         # The source, the checks and the gate were read for the head of the first observation. Labels and reviews come
@@ -540,31 +545,31 @@ class Report:
             return
         chart = f"openbao-operator-{self.expected['version']}.tgz"
         files, checksums = bundle["files"], bundle["checksums"]
-        payloads = PAYLOADS | (MIGRATORS if self.migrator else set())
+        payloads = PAYLOADS | self.sboms.keys() | (MIGRATORS if self.migrator else set())
         check.need(not (missing := (payloads | {chart}) - files.keys()), f"the bundle lacks {', '.join(sorted(missing))}")
         invalid = sorted(name for name, digest in files.items() if not HEX.fullmatch(digest or ""))
         check.need(not invalid, f"the bundle has no valid digest for {', '.join(invalid)}")
         check.expect(checksums.keys() == payloads, "checksums.txt does not list the expected payloads")
         wrong = sorted(name for name in checksums if files.get(name) != checksums[name])
         check.expect(not wrong, f"checksums.txt does not match {', '.join(wrong)}")
-        check.expect(bundle["images"].keys() == IMAGES.keys() and all(map(DIGEST.fullmatch, bundle["images"].values())),
+        check.expect(bundle["images"].keys() == self.images.keys() and all(map(DIGEST.fullmatch, bundle["images"].values())),
                      "the bundle does not record one digest for each image")
         check.notes.append(f"checksums.txt does not cover {chart}. Its digest is sha256:{files.get(chart)}.")
 
     def reproducibility(self, check):
         check.summary = "two independent builds produced the same images and payloads"
         for build in ("Build Images", "Independent Rebuild Images"):
-            for name in (*(f"Build {image}" for image in IMAGES.values()), "Collect Image Digests"):
+            for name in (*(f"Build {image}" for image in self.images.values()), "Collect Image Digests"):
                 self.job(check, f"{build} / {name}")
         self.job(check, "Verify Byte Reproducibility")
 
     def provenance(self, check):
-        check.summary = "attestations of the four candidate images verified"
+        check.summary = f"attestations of the {len(self.images)} candidate images verified"
         self.job(check, "Verify Image Provenance")
 
     def scans(self, check):
-        check.summary = "govulncheck, Semgrep and four image scans"
-        for name in SCANS:
+        check.summary = f"govulncheck, Semgrep and {len(self.images)} image scans"
+        for name in (*SCANS, UPGRADE_SCAN) if self.migrator else SCANS:
             self.job(check, name)
         check.notes.append("The image scans fail only for HIGH and CRITICAL findings that have a fix.")
 
@@ -578,8 +583,8 @@ class Report:
                 check.expect(agrees(found[name], subject, bundles[0]["images"]), f"{name} describes another image")
 
     def sbom(self, check):
-        digests = {name: key for key, name in IMAGES.items()}
-        self.materials(check, "sboms", SBOMS, lambda found, name, images: found == [
+        digests = {name: key for key, name in self.images.items()}
+        self.materials(check, "sboms", self.sboms, lambda found, name, images: found == [
             [f"ghcr.io/{REPOSITORY.split('/')[0]}/{name}", images[digests[name]]]])
 
     def cbom(self, check):

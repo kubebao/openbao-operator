@@ -53,17 +53,16 @@ func TestBuildGithubMatrixPreservesLaneConfiguration(t *testing.T) {
 		Parallelism: testParallelismPolicy(),
 		CILanes: []ciLaneConfig{
 			{
-				ID:                       "backup-restore",
-				Name:                     "Backup & Restore",
-				LabelFilter:              "((dr || restore) && !openshift)",
-				PRLabelFilter:            "((dr && e2e-anchor) && !openshift)",
-				PRScope:                  "backup",
-				TimeoutMinutes:           45,
-				E2ETimeout:               "40m",
-				InstallCSIHostPath:       true,
-				LoadBackupExecutorImage:  true,
-				LoadUpgradeExecutorImage: false,
-				PreloadStorageEmulators:  []string{"rustfs", "fake-gcs", "azurite"},
+				ID:                      "backup-restore",
+				Name:                    "Backup & Restore",
+				LabelFilter:             "((dr || restore) && !openshift)",
+				PRLabelFilter:           "((dr && e2e-anchor) && !openshift)",
+				PRScope:                 "backup",
+				TimeoutMinutes:          45,
+				E2ETimeout:              "40m",
+				InstallCSIHostPath:      true,
+				LoadBackupExecutorImage: true,
+				PreloadStorageEmulators: []string{"rustfs", "fake-gcs", "azurite"},
 			},
 		},
 	})
@@ -89,9 +88,6 @@ func TestBuildGithubMatrixPreservesLaneConfiguration(t *testing.T) {
 	}
 	if row.LoadBackupExecutorImage != matrixBoolTrue {
 		t.Fatalf("load backup image = %q, want true", row.LoadBackupExecutorImage)
-	}
-	if row.LoadUpgradeExecutorImage != matrixBoolFalse {
-		t.Fatalf("load upgrade image = %q, want false", row.LoadUpgradeExecutorImage)
 	}
 	if row.InstallCSIHostPath != matrixBoolTrue {
 		t.Fatalf("install csi hostpath = %q, want true", row.InstallCSIHostPath)

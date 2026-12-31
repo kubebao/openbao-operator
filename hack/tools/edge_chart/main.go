@@ -35,7 +35,6 @@ func main() {
 			{name: "openbao-operator", prefix: "MANAGER"},
 			{name: "openbao-init", prefix: "CONFIG_INIT", key: "init"},
 			{name: "openbao-backup", prefix: "BACKUP_EXECUTOR", key: "backup"},
-			{name: "openbao-upgrade", prefix: "UPGRADE_EXECUTOR", key: "upgrade"},
 		},
 	}
 	for i := range cfg.images {
@@ -119,8 +118,8 @@ func (cfg config) validate() error {
 	if !regexp.MustCompile(pattern).MatchString(cfg.chartVersion) {
 		return fmt.Errorf("CHART_VERSION must contain the edge run ID, attempt, and commit")
 	}
-	if len(cfg.images) != 4 {
-		return fmt.Errorf("all four candidate images are required")
+	if len(cfg.images) != 3 {
+		return fmt.Errorf("all three candidate images are required")
 	}
 	for _, image := range cfg.images {
 		if !regexp.MustCompile(`^ghcr\.io/[a-z0-9-]+/` + image.name + `$`).MatchString(image.ref) {

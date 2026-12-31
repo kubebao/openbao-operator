@@ -38,7 +38,7 @@ var (
 		"operator-upgrade-e2e": {"Operator Upgrade E2E"},
 		"security":             {"Security (vulncheck + Semgrep + Trivy FS)"},
 		"security-image": {"Security (Trivy built image backup-executor)", "Security (Trivy built image config-init)",
-			"Security (Trivy built image manager)", "Security (Trivy built image upgrade-executor)"},
+			"Security (Trivy built image manager)"},
 		"test-integration":  {"Envtest Integration"},
 		"test-unit":         {"Unit Tests"},
 		"openbao-policy-26": {"OpenBao Policy 2.6.5"},
@@ -294,7 +294,7 @@ func TestAdvancedTargetExpectsEveryRecordedInstance(t *testing.T) {
 	}
 	slices.Sort(got)
 	slices.Sort(want)
-	if len(advancedInstances) != 22 || len(want) != 27 || !slices.Equal(got, want) || len(record.Problems) != 0 {
+	if len(advancedInstances) != 22 || len(want) != 26 || !slices.Equal(got, want) || len(record.Problems) != 0 {
 		t.Errorf("planned instances %q, want %q, problems %q", got, want, record.Problems)
 	}
 	// On a partial rerun, only the affected version has a new start time.

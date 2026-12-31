@@ -242,8 +242,6 @@ awk -v owner="${OWNER}" -v version="${CHART_VERSION}" '
     print "      image: ghcr.io/" owner "/openbao-init:" version
     print "    - name: openbao-backup"
     print "      image: ghcr.io/" owner "/openbao-backup:" version
-    print "    - name: openbao-upgrade"
-    print "      image: ghcr.io/" owner "/openbao-upgrade:" version
     in_images=1
     replaced=1
     next
@@ -296,7 +294,6 @@ images=(
   openbao-operator
   openbao-init
   openbao-backup
-  openbao-upgrade
 )
 for image in "${images[@]}"; do
   if ! grep -Eq "^[[:space:]]*image:[[:space:]]*ghcr\\.io/${OWNER}/${image}:${CHART_VERSION}[[:space:]]*$" "${CHART_FILE}"; then

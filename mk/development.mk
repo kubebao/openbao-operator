@@ -531,7 +531,6 @@ PERF_MIN_SUCCESSFUL_SAMPLES ?= 0
 PERF_OPERATOR_IMAGE ?= example.com/openbao-operator:0.0.1
 PERF_CONFIG_INIT_IMAGE ?= openbao-init:dev
 PERF_BACKUP_EXECUTOR_IMAGE ?= openbao-backup:dev
-PERF_UPGRADE_EXECUTOR_IMAGE ?= openbao-upgrade:dev
 PERF_OPENBAO_VERSION ?= 2.6.5
 PERF_OPENBAO_IMAGE ?= openbao/openbao:2.6.5
 PERF_UPGRADE_FROM_VERSION ?= 2.6.1
@@ -717,7 +716,6 @@ perf-v2-capture: ## Capture v2 performance samples and update per-scenario distr
 		--operator-image="$(PERF_OPERATOR_IMAGE)" \
 		--config-init-image="$(PERF_CONFIG_INIT_IMAGE)" \
 		--backup-executor-image="$(PERF_BACKUP_EXECUTOR_IMAGE)" \
-		--upgrade-executor-image="$(PERF_UPGRADE_EXECUTOR_IMAGE)" \
 		--openbao-version="$(PERF_OPENBAO_VERSION)" \
 		--openbao-image="$(PERF_OPENBAO_IMAGE)" \
 		--upgrade-from-version="$(PERF_UPGRADE_FROM_VERSION)" \
@@ -749,7 +747,6 @@ perf-v2-verify: ## Run v2 performance verification against committed distributio
 		--operator-image="$(PERF_OPERATOR_IMAGE)" \
 		--config-init-image="$(PERF_CONFIG_INIT_IMAGE)" \
 		--backup-executor-image="$(PERF_BACKUP_EXECUTOR_IMAGE)" \
-		--upgrade-executor-image="$(PERF_UPGRADE_EXECUTOR_IMAGE)" \
 		--openbao-version="$(PERF_OPENBAO_VERSION)" \
 		--openbao-image="$(PERF_OPENBAO_IMAGE)" \
 		--upgrade-from-version="$(PERF_UPGRADE_FROM_VERSION)" \
@@ -781,7 +778,6 @@ perf-v2-smoke: ## Run a lightweight v2 performance smoke gate (PR-focused).
 		--operator-image="$(PERF_OPERATOR_IMAGE)" \
 		--config-init-image="$(PERF_CONFIG_INIT_IMAGE)" \
 		--backup-executor-image="$(PERF_BACKUP_EXECUTOR_IMAGE)" \
-		--upgrade-executor-image="$(PERF_UPGRADE_EXECUTOR_IMAGE)" \
 		--openbao-version="$(PERF_OPENBAO_VERSION)" \
 		--openbao-image="$(PERF_OPENBAO_IMAGE)" \
 		--upgrade-from-version="$(PERF_UPGRADE_FROM_VERSION)" \
@@ -856,7 +852,7 @@ BENCH_COUNT ?= 10
 GO_LICENSES_ALLOWED ?= Apache-2.0 BSD-2-Clause BSD-3-Clause ISC MIT MPL-2.0 Unicode-DFS-2016
 GO_LICENSES_IGNORE ?= github.com/kubebao/openbao-operator
 # The programs in the release images.
-GO_LICENSES_PACKAGES ?= ./cmd ./cmd/bao-config-init ./cmd/bao-wrapper ./cmd/bao-probe ./cmd/bao-backup ./cmd/bao-upgrade
+GO_LICENSES_PACKAGES ?= ./cmd ./cmd/bao-config-init ./cmd/bao-wrapper ./cmd/bao-probe ./cmd/bao-backup
 LICENSE_REPORT_DIR ?= dist/licenses
 go_licenses_empty :=
 go_licenses_space := $(go_licenses_empty) $(go_licenses_empty)

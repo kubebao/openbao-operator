@@ -21,11 +21,10 @@ ROLES = {
     "manager": ("hack/ci/Dockerfile.fast.manager", ".", ["BINARY=bin/linux_amd64/manager", "TARGET=/manager"]),
     "config_init": ("hack/ci/Dockerfile.fast.init", ".", []),
     "backup_executor": ("hack/ci/Dockerfile.fast.backup", ".", []),
-    "upgrade_executor": ("hack/ci/Dockerfile.fast.upgrade", ".", []),
     "openbao_softhsm": ("test/e2e/images/openbao-softhsm/Dockerfile", "test/e2e/images/openbao-softhsm", []),
     "pykmip_server": ("test/e2e/images/pykmip-server/Dockerfile", "test/e2e/images/pykmip-server", []),
 }
-BASE_ROLES = set(list(ROLES)[:4])
+BASE_ROLES = set(list(ROLES)[:3])
 
 
 def command(*args):
@@ -50,7 +49,7 @@ def build(bundle, sha):
         raise ValueError("fork image builds require workflow identity")
     if command("git", "rev-parse", "HEAD") != sha or command("git", "status", "--porcelain=v1"):
         raise ValueError("build fork images from the clean workflow checkout")
-    roles = list(ROLES) if os.environ.get("BUILD_SEAL_FIXTURES") == "true" else list(ROLES)[:4]
+    roles = list(ROLES) if os.environ.get("BUILD_SEAL_FIXTURES") == "true" else list(ROLES)[:3]
     refs = image_refs(identity, roles)
     bundle.mkdir(parents=True, exist_ok=True)
     for role, ref in refs.items():

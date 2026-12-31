@@ -372,8 +372,8 @@ func TestResultsRejectMismatchedEvidence(t *testing.T) {
 				report.Lane.Images["E2E_CONFIG_INIT_IMAGE"] = report.Lane.Images["E2E_OPERATOR_IMAGE"]
 			}
 		}},
-		{"unrelated image repository", "E2E_UPGRADE_EXECUTOR_IMAGE is", func(e *resultEvidence) {
-			e.setImages("E2E_UPGRADE_EXECUTOR_IMAGE", "ghcr.io/other/tool:e2e-1001-1")
+		{"unrelated image repository", "E2E_BACKUP_EXECUTOR_IMAGE is", func(e *resultEvidence) {
+			e.setImages("E2E_BACKUP_EXECUTOR_IMAGE", "ghcr.io/other/tool:e2e-1001-1")
 		}},
 		{"main image in a pull request", "E2E_OPERATOR_IMAGE is", func(e *resultEvidence) {
 			e.setImages("E2E_OPERATOR_IMAGE", "ghcr.io/example/ci-e2e-openbao-operator:e2e-1001-1")
@@ -673,13 +673,11 @@ func TestResultsAcceptPlannedOverrides(t *testing.T) {
 	requireResult(t, compareResults(evidence), statusFailed, "E2E_OPENBAO_IMAGE")
 
 	evidence = exampleEvidence(t)
-	const hardened, hardenedInit = "ghcr.io/example/openbao-upgrade@sha256:0", "ghcr.io/example/openbao-init@sha256:1"
+	const hardenedInit = "ghcr.io/example/openbao-init@sha256:1"
 	for _, lane := range []previewLane{evidence.Plan.Lanes[1], evidence.Matrix[1], evidence.Reports[1].Lane.Lane} {
-		lane["hardened_upgrade_executor_image"], lane["hardened_init_image"] = hardened, hardenedInit
+		lane["hardened_init_image"] = hardenedInit
 	}
-	requireResult(t, compareResults(evidence), statusFailed,
-		"E2E_UPGRADE_EXECUTOR_IMAGE", "E2E_HARDENED_CONFIG_INIT_IMAGE")
-	evidence.Reports[1].Lane.Images["E2E_UPGRADE_EXECUTOR_IMAGE"] = hardened
+	requireResult(t, compareResults(evidence), statusFailed, "E2E_HARDENED_CONFIG_INIT_IMAGE")
 	evidence.Reports[1].Lane.Images["E2E_HARDENED_CONFIG_INIT_IMAGE"] = hardenedInit
 	requireResult(t, compareResults(evidence), statusPassed)
 }
@@ -703,7 +701,7 @@ func TestResultsMatchImageProducer(t *testing.T) {
 
 func (e *resultEvidence) useImageArtifacts() {
 	for key, role := range map[string]string{"E2E_OPERATOR_IMAGE": "manager", "E2E_CONFIG_INIT_IMAGE": "config-init",
-		"E2E_BACKUP_EXECUTOR_IMAGE": "backup-executor", "E2E_UPGRADE_EXECUTOR_IMAGE": "upgrade-executor"} {
+		"E2E_BACKUP_EXECUTOR_IMAGE": "backup-executor"} {
 		e.setImages(key, "openbao-fork-e2e-"+role+":1001-1")
 	}
 }
@@ -943,7 +941,7 @@ func TestResultsNameEveryGateJob(t *testing.T) {
 			if err != nil {
 				t.Errorf("%s: %v", job, err)
 			}
-			want := max(1, map[string]int{"e2e": 2, "fork-e2e": 2, "security-image": 4}[job])
+			want := max(1, map[string]int{"e2e": 2, "fork-e2e": 2, "security-image": 3}[job])
 			if required && len(names) != want {
 				t.Errorf("%s has names %q", job, names)
 			}

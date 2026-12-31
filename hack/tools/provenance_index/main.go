@@ -23,14 +23,12 @@ type args struct {
 	version         string
 	sourceDateEpoch int64
 
-	managerImage          string
-	managerDigest         string
-	configInitImage       string
-	configInitDigest      string
-	backupExecutorImage   string
-	backupExecutorDigest  string
-	upgradeExecutorImage  string
-	upgradeExecutorDigest string
+	managerImage         string
+	managerDigest        string
+	configInitImage      string
+	configInitDigest     string
+	backupExecutorImage  string
+	backupExecutorDigest string
 
 	// release mode
 	chartDigest                 string
@@ -114,8 +112,6 @@ func parseArgs() (args, error) {
 	flag.StringVar(&cfg.configInitDigest, "config-init-digest", "", "config-init image digest")
 	flag.StringVar(&cfg.backupExecutorImage, "backup-executor-image", "", "backup image repository")
 	flag.StringVar(&cfg.backupExecutorDigest, "backup-executor-digest", "", "backup image digest")
-	flag.StringVar(&cfg.upgradeExecutorImage, "upgrade-executor-image", "", "upgrade image repository")
-	flag.StringVar(&cfg.upgradeExecutorDigest, "upgrade-executor-digest", "", "upgrade image digest")
 
 	// release mode
 	flag.StringVar(&cfg.chartDigest, "chart-digest", "", "chart digest")
@@ -176,14 +172,12 @@ func parseArgs() (args, error) {
 	}
 
 	requiredImages := map[string]string{
-		"-manager-image":           cfg.managerImage,
-		"-manager-digest":          cfg.managerDigest,
-		"-config-init-image":       cfg.configInitImage,
-		"-config-init-digest":      cfg.configInitDigest,
-		"-backup-executor-image":   cfg.backupExecutorImage,
-		"-backup-executor-digest":  cfg.backupExecutorDigest,
-		"-upgrade-executor-image":  cfg.upgradeExecutorImage,
-		"-upgrade-executor-digest": cfg.upgradeExecutorDigest,
+		"-manager-image":          cfg.managerImage,
+		"-manager-digest":         cfg.managerDigest,
+		"-config-init-image":      cfg.configInitImage,
+		"-config-init-digest":     cfg.configInitDigest,
+		"-backup-executor-image":  cfg.backupExecutorImage,
+		"-backup-executor-digest": cfg.backupExecutorDigest,
 	}
 	for key, value := range requiredImages {
 		if value == "" {
@@ -430,11 +424,6 @@ func imageBaseEntries(cfg args) []map[string]any {
 			"name":   "openbao-backup",
 			"ref":    cfg.backupExecutorImage,
 			"digest": cfg.backupExecutorDigest,
-		},
-		{
-			"name":   "openbao-upgrade",
-			"ref":    cfg.upgradeExecutorImage,
-			"digest": cfg.upgradeExecutorDigest,
 		},
 	}
 
