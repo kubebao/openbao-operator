@@ -249,7 +249,8 @@ func replayPlans(t *testing.T, tests []replayCase, matcher string) []changePlan 
 			if event == "" {
 				event = eventPullRequest
 			}
-			plans[i] = changePlan{Version: 1, Mode: committed, Matcher: matcher, Paths: test.paths, Fork: test.fork}
+			plans[i] = changePlan{Version: 1, Mode: committed, Matcher: matcher, Paths: test.paths, Fork: test.fork,
+				BaseRef: releaseRef}
 			if err := plans[i].plan(event, "tested-sha", test.labels, test.manual); err != nil {
 				errs[i] = fmt.Errorf("%s with %s: %w", test.name, matcher, err)
 			}
@@ -319,7 +320,7 @@ func mergeFixture(t *testing.T, dir, base, head string) string {
 
 func mergeEvent(base, head string) any {
 	return map[string]any{"pull_request": map[string]any{
-		"base": map[string]string{"sha": base}, "labels": []string{},
+		"base": map[string]string{"ref": releaseRef, "sha": base}, "labels": []string{},
 		"head": map[string]any{"sha": head, "repo": map[string]string{"full_name": "owner/repo"}},
 	}}
 }

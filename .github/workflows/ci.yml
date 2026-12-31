@@ -6,7 +6,7 @@ on:
     types: [checks_requested]
     branches: [main]
   pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
+    types: [opened, synchronize, reopened]
   workflow_dispatch:
     inputs:
       pr_number:
@@ -449,6 +449,11 @@ jobs:
       - name: Verify generated files
         if: ${{ !cancelled() }}
         run: make verify-generated
+
+      # The E2E matrix job repeats this, but does not run on most pull requests.
+      - name: Verify E2E scenario catalog
+        if: ${{ !cancelled() }}
+        run: make verify-e2e-manifest
 
       - name: Test API contract enforcement
         if: ${{ !cancelled() }}
@@ -1170,8 +1175,7 @@ jobs:
       - *diagnose-failure
 
   ci-required:
-    # A draft runs without E2E, so its result must not satisfy the merge gate.
-    name: ${{ github.event_name == 'workflow_dispatch' && 'CI Supplementary' || github.event.pull_request.draft && 'CI Draft' || 'CI Required' }}
+    name: ${{ github.event_name == 'workflow_dispatch' && 'CI Supplementary' || 'CI Required' }}
     runs-on: *runner
     if: always()
     needs:

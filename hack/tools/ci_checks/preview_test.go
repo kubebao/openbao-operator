@@ -61,7 +61,7 @@ func tryPlan(dir, base string, options ...string) (changePlan, error) {
 	var plan changePlan
 	cmd := exec.Command("make", append([]string{"--no-print-directory", "ci-plan", "CI_PLAN_BASE=" + base}, options...)...)
 	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), "GOFLAGS_VENDOR="+trimmedBuild)
+	cmd.Env = append(os.Environ(), "GOFLAGS_VENDOR="+trimmedBuild, "CI_PLAN_BASE_REF="+releaseRef)
 	var log strings.Builder
 	cmd.Stderr = &log
 	data, err := cmd.Output()
@@ -194,11 +194,10 @@ func TestPreviewRejectsInvalidInputs(t *testing.T) {
 	t.Chdir(dir)
 	for _, args := range [][]string{
 		{"--mode=unknown"}, {"--event-name=other"}, {"--base="}, {"--base=missing"},
-		{"--fork=yes"}, {"--draft=yes"}, {"--labels=ci:unknown"}, {"--manual=seal"}, {"--head=" + base},
+		{"--fork=yes"}, {"--labels=ci:unknown"}, {"--manual=seal"}, {"--head=" + base},
 		{"--mode=committed", "--event-name=workflow_dispatch", "--base=" + base},
 		{"--mode=committed", "--event-name=workflow_dispatch", "--base=", "--manual=backup,unknown"},
 		{"--mode=committed", "--event-name=push", "--base=", "--fork=true"},
-		{"--mode=committed", "--event-name=push", "--base=", "--draft=true"},
 		{"--mode=committed", "--event-name=push", "--base=", "--labels=ci:backup"},
 		{"--mode=committed", "--event-name=push"}, {"--mode=committed", "--event-name=merge_group"},
 		{"--mode=committed", "--event-name=schedule"}, {"--matcher=other"}, {"--tested-by=run"},
@@ -274,13 +273,13 @@ func TestAdvisoryComparison(t *testing.T) {
 		write(matrix, map[string]any{"include": plan.Lanes})
 	}
 	plan := makePlan(t, dir, base, "CI_PLAN_MODE=committed", "CI_PLAN_HEAD="+head,
-		"CI_PLAN_FORK=true", "CI_PLAN_DRAFT=true", "CI_PLAN_LABELS=ci:seal")
+		"CI_PLAN_FORK=true", "CI_PLAN_BASE_REF=main", "CI_PLAN_LABELS=ci:seal")
 	if plan.Expected.SHA != sha || plan.Head != head || plan.Base != base || !plan.Expected.Checks["fork-e2e"] ||
 		!slices.Equal(plan.Paths, []string{"website/new.md"}) {
 		t.Fatalf("incorrect merge preview: %+v", plan)
 	}
-	writeFile(t, filepath.Join(artifacts, "event.json"), `{"pull_request":{"draft":true,"head":{"sha":"`+head+
-		`","repo":{"full_name":"external/repo"}},"base":{"sha":"`+base+`"},"labels":[{"name":"CI:seal"}]}}`)
+	writeFile(t, filepath.Join(artifacts, "event.json"), `{"pull_request":{"head":{"sha":"`+head+
+		`","repo":{"full_name":"external/repo"}},"base":{"ref":"main","sha":"`+base+`"},"labels":[{"name":"CI:seal"}]}}`)
 	record(plan)
 	summary(plan, false)
 	compare(eventPullRequest, true)
@@ -388,7 +387,7 @@ func TestTextPreviewUsesSamePlan(t *testing.T) {
 	plan := makePlan(t, dir, base)
 	cmd := exec.Command("make", "--no-print-directory", "ci-plan", "CI_PLAN_BASE="+base, "CI_PLAN_FORMAT=text")
 	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), "GOFLAGS_VENDOR="+trimmedBuild)
+	cmd.Env = append(os.Environ(), "GOFLAGS_VENDOR="+trimmedBuild, "CI_PLAN_BASE_REF="+releaseRef)
 	output, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("%v: %s", err, output)
@@ -460,6 +459,7 @@ func TestTextPreviewIncludesHostedChecks(t *testing.T) {
 		}
 	}
 	// Keep the checks in workflow order. Never run these commands from the preview.
+	view = view[strings.Index(view, "  repository-checks ["):]
 	previous := -1
 	checks := 0
 	for _, step := range jobs["repository-checks"].Steps {
@@ -473,7 +473,7 @@ func TestTextPreviewIncludesHostedChecks(t *testing.T) {
 		previous = index
 		checks++
 	}
-	if checks != 7 {
-		t.Fatalf("expected seven repository checks, got %d", checks)
+	if checks != 8 {
+		t.Fatalf("expected eight repository checks, got %d", checks)
 	}
 }

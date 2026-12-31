@@ -170,7 +170,7 @@ func jobClass(workflow, name string) string {
 	switch {
 	case strings.HasSuffix(name, "(advisory)"):
 		return advisory
-	case name == "CI Required" || name == "CodeQL Required" || name == "CI Supplementary" || name == "CI Draft":
+	case name == "CI Required" || name == "CodeQL Required" || name == "CI Supplementary":
 		return "gate"
 	case workflow != "CI":
 		return "workflow"

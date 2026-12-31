@@ -756,16 +756,6 @@ func TestSupplementaryResultsStaySeparate(t *testing.T) {
 	if record.Scope != "supplementary" {
 		t.Errorf("manual run claims scope %q", record.Scope)
 	}
-
-	draft := exampleEvidence(t)
-	draft.Event.PullRequest.Draft = true
-	requireResult(t, compareResults(draft), statusFailed, `"CI Draft": missing`)
-	draft.job("CI Required").Name = "CI Draft"
-	record = compareResults(draft)
-	requireResult(t, record, statusPassed)
-	if record.Scope != "draft" {
-		t.Errorf("draft run claims scope %q", record.Scope)
-	}
 }
 
 // download-artifact creates one directory per artifact, but extracts a single match into the root.

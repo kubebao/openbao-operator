@@ -164,7 +164,8 @@ func TestCISelectionUsesRecordedRouting(t *testing.T) {
 			}
 			writeFixtureJSON(t, filepath.Join(dir, "event.json"), map[string]any{
 				"pull_request": map[string]any{
-					"head": map[string]any{"repo": map[string]string{"full_name": head}}, "labels": labels,
+					"base": map[string]string{"ref": "release-0.8"}, "labels": labels,
+					"head": map[string]any{"repo": map[string]string{"full_name": head}},
 				},
 			})
 			writeFixtureJSON(t, filepath.Join(dir, "routing.json"), routing)

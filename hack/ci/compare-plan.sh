@@ -7,7 +7,7 @@ mkdir -p "$out"
 trap 'echo "Advisory CI comparison failed. See the comparison step and change plan artifact." >> "$GITHUB_STEP_SUMMARY"' ERR
 
 export CI_PLAN_MODE=committed CI_PLAN_EVENT="$GITHUB_EVENT_NAME"
-export CI_PLAN_HEAD="" CI_PLAN_BASE="" CI_PLAN_LABELS="" CI_PLAN_MANUAL="" CI_PLAN_FORK=false CI_PLAN_DRAFT=false
+export CI_PLAN_HEAD="" CI_PLAN_BASE="" CI_PLAN_LABELS="" CI_PLAN_MANUAL="" CI_PLAN_FORK=false CI_PLAN_BASE_REF=main
 export CI_PLAN_TESTED_BY=""
 case "$CI_PLAN_EVENT" in
   pull_request)
@@ -15,7 +15,7 @@ case "$CI_PLAN_EVENT" in
     CI_PLAN_BASE=$(jq -er '.pull_request.base.sha | select(test("^[a-f0-9]{40}$"))' "$GITHUB_EVENT_PATH")
     head_repo=$(jq -er '.pull_request.head.repo.full_name | select(length > 0)' "$GITHUB_EVENT_PATH")
     if [[ "$head_repo" != "$GITHUB_REPOSITORY" ]]; then CI_PLAN_FORK=true; fi
-    CI_PLAN_DRAFT=$(jq -r '.pull_request.draft == true' "$GITHUB_EVENT_PATH")
+    CI_PLAN_BASE_REF=$(jq -er '.pull_request.base.ref | select(length > 0)' "$GITHUB_EVENT_PATH")
     CI_PLAN_LABELS=$(jq -er '[.pull_request.labels[].name | ascii_downcase |
       select(test("^ci:(full-e2e|backup|upgrade|hardened|seal)$"))] | join(",")' "$GITHUB_EVENT_PATH")
     ;;
@@ -53,7 +53,7 @@ if ((status != 0)); then
       echo "\`make ci-plan\` stopped with exit status $status and no error output. Check out \`$GITHUB_SHA\`" \
         "and repeat the preview with all inputs of the original event. Use \`CI_PLAN_MODE=committed\` and the" \
         "original \`CI_PLAN_EVENT\`. For a pull request, also reuse \`CI_PLAN_BASE\`, \`CI_PLAN_HEAD\`," \
-        "\`CI_PLAN_FORK\`, \`CI_PLAN_DRAFT\` and \`CI_PLAN_LABELS\`."
+        "\`CI_PLAN_FORK\`, \`CI_PLAN_BASE_REF\` and \`CI_PLAN_LABELS\`."
     fi
   } | tee -a "$GITHUB_STEP_SUMMARY" >&2
   exit 1
