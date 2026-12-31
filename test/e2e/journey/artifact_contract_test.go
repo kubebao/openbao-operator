@@ -652,20 +652,56 @@ func TestBackupAzureDestination(t *testing.T) {
 }
 
 func TestGuardedRetention(t *testing.T) {
-	f := successfulUpload(t)
+	f := successfulAzureUpload(t)
+	const mirror = "mirror.example/worker:v2"
+	f.job.Spec.Template.Spec.Containers[0].Image = mirror
+	f.pods[0].Spec.Containers[0].Image = mirror
 	f.recorded.Spec.Backup.Retention = &api.BackupRetention{MaxCount: 1}
 	worker := f.job.DeepCopy()
 	worker.Name, worker.UID = "retention", "worker"
 	worker.Labels = map[string]string{"openbao.org/retention-run": "selected-job"}
 	worker.Spec.Template.Labels = map[string]string{"openbao.org/retention-run": "selected-job"}
-	worker.Spec.Template.Spec.Containers = []core.Container{{Name: "retention", Env: []core.EnvVar{
+	worker.Spec.Template.Spec.Containers = []core.Container{{Name: "retention", Image: mirror, Env: []core.EnvVar{
 		{Name: "EXECUTOR_MODE", Value: "retention-guarded-storage"},
 		{Name: "RETENTION_SOURCE_JOB_UID", Value: "selected-job"},
 		{Name: "RETENTION_KEY", Value: "selected"},
 		{Name: "RETENTION_MAX_COUNT", Value: "1"},
 	}}}
 	require.NoError(t, CheckGuardedRetention(f.recorded, f.job, worker))
+	t.Run("GCS source", func(t *testing.T) {
+		g := successfulUpload(t)
+		for _, o := range []*api.OpenBaoCluster{g.prior, g.recorded} {
+			o.Spec.Backup.Target.Provider = "gcs"
+			o.Spec.Backup.Retention = &api.BackupRetention{MaxCount: 1}
+		}
+		g.job.Spec.Template.Spec.Containers[0].Env[1].Value = "gcs"
+		g.job.Spec.Template.Spec.Containers[0].Image = mirror
+		g.pods[0].Spec = *g.job.Spec.Template.Spec.DeepCopy()
+		_, err := CaptureBackup(g.prior, g.recorded, g.job, g.pods, "requested")
+		require.NoError(t, err)
+		require.NoError(t, CheckGuardedRetention(g.recorded, g.job, worker))
+	})
+	t.Run("empty refs", func(t *testing.T) {
+		source, empty := f.job.DeepCopy(), worker.DeepCopy()
+		source.Spec.Template.Spec.Containers[0].Image = ""
+		empty.Spec.Template.Spec.Containers[0].Image = ""
+		require.Error(t, CheckGuardedRetention(f.recorded, source, empty))
+	})
+	t.Run("source decoy", func(t *testing.T) {
+		source := f.job.DeepCopy()
+		spec := &source.Spec.Template.Spec
+		spec.Containers[0].Name = "helper"
+		require.Error(t, CheckGuardedRetention(f.recorded, source, worker))
+		spec.Containers = append(spec.Containers, core.Container{Name: "backup", Image: mirror})
+		require.Error(t, CheckGuardedRetention(f.recorded, source, worker))
+	})
 	for name, change := range map[string]func(*batch.Job){
+		"different image": func(w *batch.Job) { w.Spec.Template.Spec.Containers[0].Image = "another.example/worker:v2" },
+		"retention decoy": func(w *batch.Job) { w.Spec.Template.Spec.Containers[0].Name = "other-process" },
+		"additional container": func(w *batch.Job) {
+			s := &w.Spec.Template.Spec
+			s.Containers = append(s.Containers, core.Container{Name: "another-worker", Image: mirror})
+		},
 		"previous worker of same cluster": func(w *batch.Job) { w.Labels["openbao.org/retention-run"] = "prior-source" },
 		"other template":                  func(w *batch.Job) { w.Spec.Template.Labels = nil },
 		"foreign owner":                   func(w *batch.Job) { w.OwnerReferences[0].UID = "unrelated-cluster-uid" },

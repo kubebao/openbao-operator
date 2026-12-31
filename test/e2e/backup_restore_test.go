@@ -238,7 +238,6 @@ func expectGuardedRetention(ctx context.Context, c client.Reader, cluster *openb
 	worker := &batchv1.Job{}
 	Expect(c.Get(ctx, client.ObjectKey{Namespace: cluster.Namespace, Name: retention.Last.Name}, worker)).To(Succeed())
 	Expect(journey.CheckGuardedRetention(cluster, source, worker)).To(Succeed())
-	Expect(worker.Spec.Template.Spec.Containers[0].Image).To(Equal(source.Spec.Template.Spec.Containers[0].Image))
 	return worker
 }
 

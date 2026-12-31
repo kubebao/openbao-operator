@@ -381,8 +381,13 @@ func CheckGuardedRetention(c *api.OpenBaoCluster, source, worker *batch.Job) err
 	}
 	state, err := SnapshotJobState(worker.Status)
 	if err != nil || state != SnapshotSucceeded || worker.Status.Succeeded != 1 || worker.UID == "" || worker.DeletionTimestamp != nil ||
-		len(worker.Spec.Template.Spec.Containers) != 1 || source.UID == "" || worker.UID == source.UID || c.Spec.Backup == nil || c.Spec.Backup.Retention == nil {
+		source.UID == "" || worker.UID == source.UID || c.Spec.Backup == nil || c.Spec.Backup.Retention == nil {
 		return fmt.Errorf("expected a separate completed retention worker for %s", source.Name)
+	}
+	backup, retention := source.Spec.Template.Spec.Containers, worker.Spec.Template.Spec.Containers
+	if len(backup) != 1 || backup[0].Name != backupContainer || backup[0].Image == "" ||
+		len(retention) != 1 || retention[0].Image != backup[0].Image {
+		return fmt.Errorf("retention worker %s must use the backup executor image from %s", worker.Name, source.Name)
 	}
 	run := string(source.UID)
 	if worker.Labels["openbao.org/retention-run"] != run || worker.Spec.Template.Labels["openbao.org/retention-run"] != run {
