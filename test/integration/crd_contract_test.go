@@ -29,6 +29,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 	provisionerpkg "github.com/kubebao/openbao-operator/internal/service/provisioner"
 	hardenedfixtures "github.com/kubebao/openbao-operator/test/fixtures/hardenedcontract"
 )
@@ -1816,6 +1817,21 @@ func newTestPluginWithImage(image string) openbaov1alpha1.Plugin {
 		BinaryName: "test-plugin",
 		SHA256Sum:  "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
 	}
+}
+
+func TestCRD_OpenBaoCluster_RejectsExcessiveReplicas(t *testing.T) {
+	namespace := newTestNamespace(t)
+	voters := newMinimalClusterObj(namespace, "crd-voters")
+	voters.Spec.Replicas = portworkload.MaxVoters
+	require.NoError(t, k8sClient.Create(ctx, voters.DeepCopy(), client.DryRunAll))
+	voters.Spec.Replicas++
+	requireInvalidRequest(t, k8sClient.Create(ctx, voters, client.DryRunAll))
+
+	readers := newMinimalClusterObj(namespace, "crd-readers")
+	readers.Spec.ReadReplicas = &openbaov1alpha1.ReadReplicaConfig{Replicas: portworkload.MaxReaders}
+	require.NoError(t, k8sClient.Create(ctx, readers.DeepCopy(), client.DryRunAll))
+	readers.Spec.ReadReplicas.Replicas++
+	requireInvalidRequest(t, k8sClient.Create(ctx, readers, client.DryRunAll))
 }
 
 func TestCRD_OpenBaoCluster_RejectsHAACMEWithoutSharedCache(t *testing.T) {

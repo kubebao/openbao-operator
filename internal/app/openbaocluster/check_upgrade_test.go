@@ -108,6 +108,8 @@ func TestUpgradeCheckReportsRefusedSettings(t *testing.T) {
 	require.NoError(t, api.AddToScheme(scheme))
 	require.NoError(t, appsv1.AddToScheme(scheme))
 	for want, set := range map[string]func(*api.OpenBaoClusterSpec){
+		"spec.replicas":              func(s *api.OpenBaoClusterSpec) { s.Replicas = 16 },
+		"spec.readReplicas.replicas": func(s *api.OpenBaoClusterSpec) { s.ReadReplicas = &api.ReadReplicaConfig{Replicas: 101} },
 		"options.log_raw": func(s *api.OpenBaoClusterSpec) {
 			s.Audit = []api.AuditDevice{{Type: "file", Path: "audit", Options: &apiextensionsv1.JSON{Raw: []byte(`{"file_path":"stdout","log_raw":true}`)}}}
 		},

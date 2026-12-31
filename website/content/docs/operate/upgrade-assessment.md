@@ -18,6 +18,7 @@ verifiedBy:
   - internal/service/backup/manager_preconditions.go
   - internal/service/workload/audit_file_storage.go
   - internal/app/openbaocluster/check_upgrade.go
+  - internal/port/workload/topology.go
   - internal/adapter/config/audit_options.go
 ---
 
@@ -300,6 +301,7 @@ stops applying changes to the cluster.
 
 | Rejected setting | Change |
 | --- | --- |
+| More than 15 voters in `spec.replicas`, or more than 100 in `spec.readReplicas.replicas` | [Scale down](../maintenance/#scale-with-the-parent-resource) to the limit |
 | `log_raw` in `spec.audit[].options` | [Declare the audit device](../../configure/server/#configure-audit-devices) without it under a new `path`, and remove the old entry |
 | An `env:` or `file:` reference in the `uri` or `headers` of an HTTP audit device | Use literal values under a new `path`, and remove the old entry |
 

@@ -55,6 +55,7 @@ func DefaultWorkloadResultPolicy() WorkloadResultPolicy {
 			constants.ReasonOIDCBootstrapConfigurationInvalid:           {},
 			constants.ReasonAPIServerNetworkConfigurationInvalid:        {},
 			constants.ReasonServiceIPFamilyChangeNotSupported:           {},
+			constants.ReasonReplicaLimitExceeded:                        {},
 			constants.ReasonStorageInvalidSize:                          {},
 			constants.ReasonStorageShrinkNotSupported:                   {},
 			constants.ReasonStorageResizeNotSupported:                   {},
@@ -110,6 +111,16 @@ func (r *policyConfigReconciler) Reconcile(ctx context.Context, logger logr.Logg
 			"ReconcilePolicies", "%s", err.Error())
 	}
 	return result, err
+}
+
+// replicaLimitReconciler runs before any step that names the requested Pods.
+type replicaLimitReconciler struct{}
+
+func (replicaLimitReconciler) Reconcile(_ context.Context, _ logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) (recon.Result, error) {
+	if err := portworkload.CheckReplicaLimits(cluster); err != nil {
+		return recon.Result{}, operatorerrors.WithReason(constants.ReasonReplicaLimitExceeded, operatorerrors.WrapPermanentConfig(err))
+	}
+	return recon.Result{}, nil
 }
 
 // RunWorkloadReconcilers executes workload orchestration with consistent status patching.

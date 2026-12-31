@@ -112,6 +112,7 @@ func NewRuntimeApplications(config RuntimeApplicationsConfig) *Applications {
 	})
 	voterManager := infra.newWorkloadManager().WithRecorder(config.Kubernetes.Recorder)
 	workloadReconcilers := []SubReconciler{
+		replicaLimitReconciler{},
 		NewTerminalPodCleanupReconciler(config.Kubernetes.Client, config.Kubernetes.APIReader),
 		NewCertificatesReconciler(CertificatesDependencies{
 			Client:   config.Kubernetes.Client,

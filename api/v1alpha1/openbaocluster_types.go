@@ -229,6 +229,7 @@ type OpenBaoClusterSpec struct {
 	Observability *ObservabilityConfig `json:"observability,omitempty"`
 	// Replicas is the desired number of quorum-carrying voter Pods.
 	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=15
 	// +kubebuilder:default=3
 	Replicas int32 `json:"replicas"`
 	// Resources defines resource requests and limits for voter OpenBao containers.

@@ -1407,7 +1407,7 @@ _Appears in:_
 | `podMetadata` _[PodMetadataConfig](#podmetadataconfig)_ | PodMetadata configures additional labels and annotations for the OpenBao Pod template.<br />This is useful for platform integrations that select Pods via metadata, such as<br />Azure Workload Identity. Operator-managed Pod metadata takes precedence. |  | Optional: \{\} <br /> |
 | `imagePullSecrets` _[LocalObjectReference](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.35/#localobjectreference-v1-core) array_ | ImagePullSecrets is a list of references to secrets in the same namespace<br />to use for pulling any images used by this Cluster (server, init, sidecars). |  | Optional: \{\} <br /> |
 | `observability` _[ObservabilityConfig](#observabilityconfig)_ | Observability configures telemetry and metrics integration. |  | Optional: \{\} <br /> |
-| `replicas` _integer_ | Replicas is the desired number of quorum-carrying voter Pods. | 3 | Minimum: 1 <br /> |
+| `replicas` _integer_ | Replicas is the desired number of quorum-carrying voter Pods. | 3 | Maximum: 15 <br />Minimum: 1 <br /> |
 | `resources` _[ResourceRequirements](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.35/#resourcerequirements-v1-core)_ | Resources defines resource requests and limits for voter OpenBao containers.<br />Read replicas use spec.readReplicas.template.resources instead. |  | Optional: \{\} <br /> |
 | `readReplicas` _[ReadReplicaConfig](#readreplicaconfig)_ | ReadReplicas configures the steady-state non-voter read-replica pool. |  | Optional: \{\} <br /> |
 | `paused` _boolean_ | Paused, when true, pauses reconciliation for this OpenBaoCluster (except delete and finalizers). |  | Optional: \{\} <br /> |
@@ -1807,7 +1807,7 @@ _Appears in:_
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
-| `replicas` _integer_ | Replicas is the desired number of permanent non-voters. |  | Minimum: 0 <br />Optional: \{\} <br /> |
+| `replicas` _integer_ | Replicas is the desired number of permanent non-voters. |  | Maximum: 100 <br />Minimum: 0 <br />Optional: \{\} <br /> |
 | `service` _[ReadReplicaServiceConfig](#readreplicaserviceconfig)_ | Service configures an optional dedicated Service for read traffic. |  | Optional: \{\} <br /> |
 | `template` _[ReadReplicaTemplateConfig](#readreplicatemplateconfig)_ | Template configures read-replica-specific Pod template overrides. |  | Optional: \{\} <br /> |
 | `storage` _[ReadReplicaStorageConfig](#readreplicastorageconfig)_ | Storage configures read-replica-specific storage overrides. |  | Optional: \{\} <br /> |

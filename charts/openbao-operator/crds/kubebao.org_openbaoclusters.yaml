@@ -3370,6 +3370,7 @@ spec:
                   replicas:
                     description: Replicas is the desired number of permanent non-voters.
                     format: int32
+                    maximum: 100
                     minimum: 0
                     type: integer
                   service:
@@ -4781,6 +4782,7 @@ spec:
                 description: Replicas is the desired number of quorum-carrying voter
                   Pods.
                 format: int32
+                maximum: 15
                 minimum: 1
                 type: integer
               resources:

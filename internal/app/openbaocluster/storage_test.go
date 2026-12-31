@@ -749,7 +749,7 @@ func TestStorageResizeRestartReconciler_PrefersReadReplicaPods(t *testing.T) {
 	// The fixtures already contain the StatefulSets and expanded claims.
 	// Run the production steps after storage provisioning.
 	cluster.Status.Workload = &openbaov1alpha1.WorkloadControllerStatus{}
-	steps := app.config.WorkloadReconcilers[4:]
+	steps := app.config.WorkloadReconcilers[5:]
 	disabled := cluster.DeepCopy()
 	disabled.Spec.Maintenance.Enabled = false
 	res, err := runWorkloadSteps(t.Context(), logr.Discard(), disabled, steps, nil, app.config.WorkloadPolicy)

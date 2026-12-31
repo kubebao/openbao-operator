@@ -139,17 +139,18 @@ func TestNewRuntimeApplicationsWiresExplicitRaftRuntime(t *testing.T) {
 		},
 	})
 
-	require.Len(t, applications.config.WorkloadReconcilers, 7)
-	_, cleanupFirst := applications.config.WorkloadReconcilers[0].(*terminalPodCleanupReconciler)
+	require.Len(t, applications.config.WorkloadReconcilers, 8)
+	require.IsType(t, replicaLimitReconciler{}, applications.config.WorkloadReconcilers[0])
+	_, cleanupFirst := applications.config.WorkloadReconcilers[1].(*terminalPodCleanupReconciler)
 	require.True(t, cleanupFirst)
-	infra, ok := applications.config.WorkloadReconcilers[2].(*infraReconciler)
+	infra, ok := applications.config.WorkloadReconcilers[3].(*infraReconciler)
 	require.True(t, ok)
 	assert.Same(t, raftRuntime, infra.deps.ScaleDown.Runtime)
 	assert.Same(t, raftRuntime, infra.deps.ScaleDown.ReadReplicaRuntime)
-	maintenance, ok := applications.config.WorkloadReconcilers[5].(*autopilotAndResizeReconciler)
+	maintenance, ok := applications.config.WorkloadReconcilers[6].(*autopilotAndResizeReconciler)
 	require.True(t, ok)
 	assert.Same(t, raftRuntime, maintenance.autopilot.autopilotRuntime)
-	rollout, ok := applications.config.WorkloadReconcilers[6].(*voterRolloutReconciler)
+	rollout, ok := applications.config.WorkloadReconcilers[7].(*voterRolloutReconciler)
 	require.True(t, ok, "voter advancement must run after initialization and Autopilot repair")
 	assert.NotNil(t, rollout.manager)
 	resize, ok := maintenance.resize.(*storageResizeRestartReconciler)
@@ -251,6 +252,30 @@ func TestTerminalPodCleanupReadErrorsDoNotBlockWorkload(t *testing.T) {
 	}
 }
 
+func TestExcessiveReplicasStopBeforeAllocation(t *testing.T) {
+	for want, spec := range map[string]openbaov1alpha1.OpenBaoClusterSpec{
+		"spec.replicas is 1000":              {Replicas: 1000},
+		"spec.readReplicas.replicas is 1000": {Replicas: 3, ReadReplicas: &openbaov1alpha1.ReadReplicaConfig{Replicas: 1000}},
+	} {
+		scheme := runtime.NewScheme()
+		require.NoError(t, clientgoscheme.AddToScheme(scheme))
+		require.NoError(t, openbaov1alpha1.AddToScheme(scheme))
+		cluster := &openbaov1alpha1.OpenBaoCluster{ObjectMeta: metav1.ObjectMeta{Name: "bao", Namespace: "ns", UID: "cluster"}, Spec: spec}
+		c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(cluster).WithStatusSubresource(cluster).Build()
+		apps := NewRuntimeApplications(RuntimeApplicationsConfig{Kubernetes: RuntimeKubernetesConfig{Client: c, APIReader: c, Scheme: scheme}})
+		require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(cluster), cluster))
+
+		result, err := apps.StartPass().ReconcileWorkload(t.Context(), logr.Discard(), cluster.DeepCopy(), cluster, nil)
+		require.NoError(t, err)
+		require.Zero(t, result, "only a spec change can clear the error")
+		require.Equal(t, constants.ReasonReplicaLimitExceeded, cluster.Status.Workload.LastError.Reason)
+		require.Contains(t, cluster.Status.Workload.LastError.Message, want)
+		secrets := &corev1.SecretList{}
+		require.NoError(t, c.List(t.Context(), secrets))
+		require.Empty(t, secrets.Items, "no certificate may name the requested Pods")
+	}
+}
+
 func TestRuntimeVoterReleaseRechecksPause(t *testing.T) {
 	scheme := runtime.NewScheme()
 	require.NoError(t, clientgoscheme.AddToScheme(scheme))
@@ -279,7 +304,7 @@ func TestRuntimeVoterReleaseRechecksPause(t *testing.T) {
 		Kubernetes: RuntimeKubernetesConfig{Client: c, APIReader: c, Scheme: scheme},
 		OpenBao:    RuntimeOpenBaoConfig{InitManager: runtimeInitManagerStub{}, Raft: &runtimeRaftStub{}},
 	})
-	rollout := apps.config.WorkloadReconcilers[6]
+	rollout := apps.config.WorkloadReconcilers[len(apps.config.WorkloadReconcilers)-1]
 	for _, want := range []int32{1, 0} {
 		_, err := rollout.Reconcile(t.Context(), logr.Discard(), observed)
 		require.NoError(t, err)

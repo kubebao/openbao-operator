@@ -1,6 +1,7 @@
 package workload
 
 import (
+	"fmt"
 	"strings"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -22,6 +23,24 @@ func DesiredReaders(readers *openbaov1alpha1.ReadReplicaConfig) int32 {
 		return 0
 	}
 	return readers.Replicas
+}
+
+// The CRD sets the same limits. The controller repeats them for clusters that an
+// earlier CRD accepted, because it names every requested Pod in memory.
+const (
+	MaxVoters  = 15
+	MaxReaders = 100
+)
+
+// CheckReplicaLimits rejects a request before its counts size anything.
+func CheckReplicaLimits(cluster *openbaov1alpha1.OpenBaoCluster) error {
+	if n := cluster.Spec.Replicas; n > MaxVoters {
+		return fmt.Errorf("spec.replicas is %d, but the maximum is %d", n, MaxVoters)
+	}
+	if n := DesiredReaders(cluster.Spec.ReadReplicas); n > MaxReaders {
+		return fmt.Errorf("spec.readReplicas.replicas is %d, but the maximum is %d", n, MaxReaders)
+	}
+	return nil
 }
 
 // ObservedReaders includes both published and still-running readers. A

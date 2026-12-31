@@ -82,6 +82,8 @@ Change `spec.replicas` for voters or `spec.readReplicas.replicas` for read repli
 the operator's admission policies are enabled, they reject updates to the `scale` subresource on operator-managed
 StatefulSets, even in maintenance mode.
 
+A cluster can have up to 15 voters and 100 read replicas.
+
 If you reduce the voter count during a configuration rollout, the operator first finishes the published
 rollout. Wait for the rollout and the reduction to finish before changing the unseal Secret reference.
 Keep the old Secret and its files until all voters use the new reference.

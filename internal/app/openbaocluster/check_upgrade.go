@@ -38,7 +38,7 @@ func CheckUpgrade(ctx context.Context, reader client.Reader, namespace string) (
 // checkRefusedSettings reports settings that the previous operator accepted.
 // The new controller would hold the cluster until they change.
 func checkRefusedSettings(c *api.OpenBaoCluster) error {
-	return configuration.ValidateAuditDevices(c)
+	return errors.Join(portworkload.CheckReplicaLimits(c), configuration.ValidateAuditDevices(c))
 }
 
 func checkUpgradeCluster(ctx context.Context, reader client.Reader, c *api.OpenBaoCluster) error {
