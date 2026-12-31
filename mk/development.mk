@@ -22,7 +22,7 @@ verify-devenv: ## Verify the pinned devenv toolchain contract without external s
 clean-artifacts: ## Remove known local build, test, documentation, and report artifacts.
 	@$(RM) cover.out coverage.out report.xml
 	@$(RM) -r website/public site artifacts
-	@$(RM) -r dist/architecture dist/bench dist/fuzz dist/perf dist/test dist/mutation dist/licenses dist/semgrep
+	@$(RM) -r dist/architecture dist/bench dist/fuzz dist/perf dist/test dist/licenses dist/semgrep
 	@$(RM) dist/install.yaml dist/crds.yaml dist/checksums.txt dist/sbom-*.spdx.json
 	@echo "Removed known local artifacts."
 
@@ -541,15 +541,6 @@ PERF_API_SERVER_CIDR ?= 10.96.0.0/12
 PERF_STORAGE_CLASS ?=
 PERF_TENANT_CHURN_COUNT ?= 10
 
-MUTATION_TARGET_PATH ?= ./internal/service/opslifecycle
-MUTATION_PATHS ?= $(shell find ./internal -mindepth 1 -maxdepth 1 -type d | LC_ALL=C sort | paste -sd, -)
-MUTATION_WORKERS ?= 1
-MUTATION_TIMEOUT ?= 30
-MUTATION_INCREMENTAL ?= false
-MUTATION_TOP_SURVIVORS ?= 20
-MUTATION_GOFLAGS ?= -p=1
-MUTATION_GOMEMLIMIT ?= 8GiB
-
 .PHONY: test-e2e-support
 test-e2e-support: ## Run cluster-independent tests for E2E framework and helper packages.
 	GOFLAGS="$(GOFLAGS_VENDOR)" go test -tags=e2e -count=1 ./test/e2e/framework ./test/e2e/helpers
@@ -799,51 +790,6 @@ perf-v2-report: ## Render a v2 performance report from existing sample artifacts
 		--environment="$(PERF_ENVIRONMENT)" \
 		--previous-summary="$(PERF_PREVIOUS_SUMMARY)" \
 		--fail-on-failures="$(PERF_REPORT_FAIL_ON_FAILURES)"
-
-.PHONY: mutation-smoke
-mutation-smoke: gomu ## Run a fast mutation smoke check (operation lifecycle package).
-	@out="dist/mutation/smoke-$$(date -u +%Y%m%dT%H%M%SZ)"; \
-	GOMU_BIN="$(GOMU)" bash hack/ci/run-gomu.sh \
-		--path "./internal/service/opslifecycle" \
-		--workers "1" \
-		--timeout "20" \
-		--incremental "false" \
-		--ci-mode "false" \
-		--fail-on-gate "false" \
-		--output-dir "$$out"; \
-	echo "Mutation smoke artifacts: $$out"
-
-.PHONY: mutation-target
-mutation-target: gomu ## Run mutation testing for one target path (set MUTATION_TARGET_PATH=./internal/<pkg>).
-	@out="dist/mutation/target-$$(date -u +%Y%m%dT%H%M%SZ)"; \
-	GOMU_BIN="$(GOMU)" bash hack/ci/run-gomu.sh \
-		--path "$(MUTATION_TARGET_PATH)" \
-		--workers "$(MUTATION_WORKERS)" \
-		--timeout "$(MUTATION_TIMEOUT)" \
-		--incremental "$(MUTATION_INCREMENTAL)" \
-		--go-flags "$(MUTATION_GOFLAGS)" \
-		--go-mem-limit "$(MUTATION_GOMEMLIMIT)" \
-		--ci-mode "false" \
-		--fail-on-gate "false" \
-		--top-survivors "$(MUTATION_TOP_SURVIVORS)" \
-		--output-dir "$$out"; \
-	echo "Mutation target artifacts: $$out"
-
-.PHONY: mutation-local
-mutation-local: gomu ## Run broad local mutation testing (report-only mode).
-	@out="dist/mutation/local-$$(date -u +%Y%m%dT%H%M%SZ)"; \
-	GOMU_BIN="$(GOMU)" bash hack/ci/run-gomu.sh \
-		--path "$(MUTATION_PATHS)" \
-		--workers "$(MUTATION_WORKERS)" \
-		--timeout "$(MUTATION_TIMEOUT)" \
-		--incremental "$(MUTATION_INCREMENTAL)" \
-		--go-flags "$(MUTATION_GOFLAGS)" \
-		--go-mem-limit "$(MUTATION_GOMEMLIMIT)" \
-		--ci-mode "false" \
-		--fail-on-gate "false" \
-		--top-survivors "$(MUTATION_TOP_SURVIVORS)" \
-		--output-dir "$$out"; \
-	echo "Mutation local artifacts: $$out"
 
 BENCH_ARTIFACT_DIR ?= dist/bench
 BENCH_PKG ?= ./...

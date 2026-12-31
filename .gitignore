@@ -61,7 +61,6 @@ dist/licenses/
 dist/perf/
 dist/semgrep/
 dist/test/
-dist/mutation/
 tmp/air/
 __debug*
 artifacts/

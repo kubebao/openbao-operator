@@ -19,7 +19,6 @@ GINKGO ?= $(LOCALBIN)/ginkgo
 GOVULNCHECK ?= $(LOCALBIN)/govulncheck
 GOVULNCHECK_IGNORE ?= $(LOCALBIN)/govulncheck-ignore
 GO_LICENSES ?= $(LOCALBIN)/go-licenses
-GOMU ?= $(LOCALBIN)/gomu
 GOTESTSUM ?= $(LOCALBIN)/gotestsum
 DLV ?= $(LOCALBIN)/dlv
 AIR ?= $(LOCALBIN)/air
@@ -65,7 +64,6 @@ ACTIONLINT_VERSION ?= v1.7.11
 GOVULNCHECK_VERSION ?= v1.8.0
 GOVULNCHECK_IGNORE_VERSION ?= v1.0.0
 GO_LICENSES_VERSION ?= v2.0.1
-GOMU_VERSION ?= v0.1.0
 GOTESTSUM_VERSION ?= v1.13.0
 DLV_VERSION ?= v1.26.1
 AIR_VERSION ?= v1.64.5
@@ -130,11 +128,6 @@ $(GOVULNCHECK_IGNORE): $(LOCALBIN)
 go-licenses: $(GO_LICENSES) ## Download go-licenses locally if necessary.
 $(GO_LICENSES): $(LOCALBIN)
 	$(call go-install-tool,$(GO_LICENSES),github.com/google/go-licenses/v2,$(GO_LICENSES_VERSION))
-
-.PHONY: gomu
-gomu: $(GOMU) ## Download gomu locally if necessary.
-$(GOMU): $(LOCALBIN)
-	$(call go-install-tool,$(GOMU),github.com/sivchari/gomu/cmd/gomu,$(GOMU_VERSION))
 
 .PHONY: gotestsum
 gotestsum: $(GOTESTSUM) ## Download gotestsum locally if necessary.
