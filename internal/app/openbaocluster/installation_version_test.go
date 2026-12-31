@@ -104,6 +104,14 @@ func TestLifecycleRegisterVersion(t *testing.T) {
 			c.Status.Upgrade = &openbaov1alpha1.UpgradeProgress{TargetVersion: c.Spec.Version}
 		}, "", false, ""},
 		{"stale observation", nil, "", true, "installation changed"},
+		{"resumed restore target", func(_ *openbaov1alpha1.OpenBaoCluster, s *appsv1.StatefulSet, _ *corev1.Pod) {
+			s.Spec.UpdateStrategy.Type = appsv1.OnDeleteStatefulSetStrategyType
+		}, version, false, ""},
+		{"unregistered BlueGreen pool", func(c *openbaov1alpha1.OpenBaoCluster, s *appsv1.StatefulSet, p *corev1.Pod) {
+			set, pod := registrationPool(c, "blue", version)
+			set.DeepCopyInto(s)
+			pod.DeepCopyInto(p)
+		}, "", false, "without a completed RollingUpdate handoff"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := &openbaov1alpha1.OpenBaoCluster{ObjectMeta: metav1.ObjectMeta{Name: "bao", Namespace: "test", UID: "cluster", Generation: 1}}

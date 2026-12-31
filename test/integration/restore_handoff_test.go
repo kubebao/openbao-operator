@@ -20,6 +20,7 @@ import (
 	"sigs.k8s.io/yaml"
 
 	api "github.com/kubebao/openbao-operator/api/v1alpha1"
+	app "github.com/kubebao/openbao-operator/internal/app/openbaocluster"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
 	"github.com/kubebao/openbao-operator/internal/service/configuration"
@@ -135,6 +136,18 @@ func TestRetainedRestoreHandoffAdmissionAndReconcile(t *testing.T) {
 	repeated := &appsv1.StatefulSet{}
 	require.NoError(t, controller.Get(ctx, client.ObjectKeyFromObject(cluster), repeated))
 	require.Equal(t, generation, repeated.Generation, "handoff must be idempotent")
+
+	// The first reconciliation after Resume records the installed version. It
+	// must accept the OnDelete strategy that the managed restart leaves behind.
+	createVoterPodsFrom(t, repeated, repeated, 0, cluster.Spec.Version)
+	live := &api.OpenBaoCluster{}
+	require.NoError(t, k8sClient.Get(ctx, client.ObjectKeyFromObject(cluster), live))
+	updateClusterStatus(t, live, func(s *api.OpenBaoClusterStatus) { *s, s.CurrentVersion = managed.Status, "" })
+	registered, err := app.NewApplications(app.ApplicationsConfig{Client: controller, APIReader: controller}).RegisterVersion(ctx, live)
+	require.NoError(t, err)
+	require.True(t, registered)
+	require.Equal(t, cluster.Spec.Version, live.Status.CurrentVersion)
+	managed.Status = live.Status
 
 	// Ordinary reconciliation must not trigger a second Pod rollout after Resume.
 	require.NoError(t, manager.EnsureStatefulSet(ctx, logr.Discard(), managed, normal, spec))

@@ -72,7 +72,9 @@ func registrationPublication(ctx context.Context, reader client.Reader, c *api.O
 	if err != nil || set == nil {
 		return nil, err
 	}
-	if set.Name != c.Name || set.Spec.UpdateStrategy.Type != appsv1.RollingUpdateStatefulSetStrategyType {
+	// The name alone rules out a BlueGreen pool. A resumed restore target still
+	// has the OnDelete strategy of its managed restart.
+	if set.Name != c.Name {
 		return nil, fmt.Errorf("cannot adopt voter StatefulSet %s without a completed RollingUpdate handoff", set.Name)
 	}
 	return set, nil
