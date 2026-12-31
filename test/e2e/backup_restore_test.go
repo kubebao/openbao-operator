@@ -32,6 +32,7 @@ import (
 	restoresvc "github.com/kubebao/openbao-operator/internal/service/restore"
 	"github.com/kubebao/openbao-operator/test/e2e/framework"
 	e2ehelpers "github.com/kubebao/openbao-operator/test/e2e/helpers"
+	"github.com/kubebao/openbao-operator/test/e2e/journey"
 )
 
 const (
@@ -175,16 +176,25 @@ func waitForBackupJobCreated(ctx context.Context, c client.Client, observation b
 }
 
 func waitForSuccessfulBackupJob(ctx context.Context, c client.Client,
-	observation backupObservation, expected *batchv1.Job) *openbaov1alpha1.OpenBaoCluster {
+	observation backupObservation, expected *batchv1.Job) (*openbaov1alpha1.OpenBaoCluster, journey.Artifact) {
+	GinkgoHelper()
 	var cluster *openbaov1alpha1.OpenBaoCluster
+	var job *batchv1.Job
 	Eventually(func(g Gomega) {
-		job := &batchv1.Job{}
+		job = &batchv1.Job{}
 		g.Expect(c.Get(ctx, client.ObjectKeyFromObject(expected), job)).To(Succeed())
 		cluster = &openbaov1alpha1.OpenBaoCluster{}
 		g.Expect(c.Get(ctx, client.ObjectKeyFromObject(observation.cluster), cluster)).To(Succeed())
 		g.Expect(observation.successfulJob(expected, job, cluster)).To(Succeed())
+		state, err := journey.SnapshotJobState(job.Status)
+		Expect(err).NotTo(HaveOccurred())
+		g.Expect(state).To(Equal(journey.SnapshotSucceeded))
 	}, 15*time.Minute, framework.DefaultPollInterval).Should(Succeed())
-	return cluster
+	var pods corev1.PodList
+	Expect(c.List(ctx, &pods, client.InNamespace(job.Namespace), client.MatchingLabels{batchv1.JobNameLabel: job.Name})).To(Succeed())
+	artifact, err := journey.CaptureBackup(observation.cluster, cluster, job, pods.Items, observation.manualTrigger)
+	Expect(err).NotTo(HaveOccurred())
+	return cluster, artifact
 }
 
 func expectGuardedRetention(ctx context.Context, c client.Reader, cluster *openbaov1alpha1.OpenBaoCluster, source *batchv1.Job) {
@@ -659,9 +669,8 @@ var _ = Describe("DR: Storage Providers Backup & Restore", Label("dr", "backup",
 		It("starts the first scheduled S3 backup", Label("e2e-anchor", "case:dr-s3-initial-schedule"), func() {
 			By("waiting for the original cron deadline without sending a manual trigger")
 			job := waitForBackupJobCreated(ctx, admin, scheduledBackup)
-			waitForSuccessfulBackupJob(ctx, admin, scheduledBackup, job)
-			reportedSize, err := backupExecutorReportedSize(ctx, admin, job)
-			Expect(err).NotTo(HaveOccurred())
+			_, first := waitForSuccessfulBackupJob(ctx, admin, scheduledBackup, job)
+			reportedSize := first.Summary.Size
 			Eventually(func(g Gomega) {
 				updated := &openbaov1alpha1.OpenBaoCluster{}
 				g.Expect(admin.Get(ctx, client.ObjectKeyFromObject(scheduledCluster), updated)).To(Succeed())
@@ -1026,7 +1035,7 @@ var _ = Describe("DR: Storage Providers Backup & Restore", Label("dr", "backup",
 			job := waitForBackupJobCreated(ctx, admin, observation)
 
 			By("waiting for the GCS backup job to complete successfully")
-			cluster := waitForSuccessfulBackupJob(ctx, admin, observation, job)
+			cluster, _ := waitForSuccessfulBackupJob(ctx, admin, observation, job)
 			expectGuardedRetention(ctx, admin, cluster, job)
 		})
 	})
@@ -1171,7 +1180,7 @@ var _ = Describe("DR: Storage Providers Backup & Restore", Label("dr", "backup",
 			Expect(env).To(ContainElement(corev1.EnvVar{Name: constants.EnvBackupEndpoint, Value: azuriteEndpoint}))
 
 			By("waiting for the Azure backup job to complete successfully")
-			cluster := waitForSuccessfulBackupJob(ctx, admin, observation, job)
+			cluster, _ := waitForSuccessfulBackupJob(ctx, admin, observation, job)
 			expectGuardedRetention(ctx, admin, cluster, job)
 
 			By("retaining the observed Azure Job's backup key for restore")

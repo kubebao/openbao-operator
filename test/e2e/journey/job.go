@@ -86,6 +86,12 @@ func SnapshotJobState(status batch.JobStatus) (SnapshotState, error) {
 	}
 }
 
+func executorOwnedBy(pod *core.Pod, job *batch.Job) bool {
+	ref := metav1.GetControllerOfNoCopy(pod)
+	return pod.UID != "" && pod.Namespace == job.Namespace && job.UID != "" && ref != nil &&
+		ref.APIVersion == "batch/v1" && ref.Kind == "Job" && ref.Name == job.Name && ref.UID == job.UID
+}
+
 // RetriedSnapshot requires a second executor, not a scheduled backup or
 // the JWT client that repairs the policy using the same Pod labels.
 func RetriedSnapshot(job *batch.Job, pods []core.Pod) bool {
@@ -93,8 +99,7 @@ func RetriedSnapshot(job *batch.Job, pods []core.Pod) bool {
 	failure := false
 	for i := range pods {
 		p := &pods[i]
-		owner := metav1.GetControllerOfNoCopy(p)
-		if p.UID == "" || p.Namespace != job.Namespace || owner == nil || owner.APIVersion != "batch/v1" || owner.Kind != "Job" || owner.Name != job.Name || owner.UID != job.UID || job.UID == "" {
+		if !executorOwnedBy(p, job) {
 			continue
 		}
 		for _, c := range p.Status.ContainerStatuses {
