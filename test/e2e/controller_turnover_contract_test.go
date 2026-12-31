@@ -27,6 +27,7 @@ type controllerFixture struct {
 	deploy *appsv1.Deployment
 	set    *appsv1.ReplicaSet
 	pod    *corev1.Pod
+	second *corev1.Pod
 	lease  *coordinationv1.Lease
 }
 
@@ -69,6 +70,9 @@ func controllerFixtureFor(id string, generation int64, marker string) controller
 
 func (f controllerFixture) client(extra ...client.Object) client.WithWatch {
 	builder := fake.NewClientBuilder().WithObjects(f.deploy, f.set, f.pod).WithObjects(extra...)
+	if f.second != nil {
+		builder.WithObjects(f.second)
+	}
 	if f.lease != nil {
 		builder.WithObjects(f.lease)
 	}
@@ -79,10 +83,12 @@ func (f controllerFixture) client(extra ...client.Object) client.WithWatch {
 // controller and does not model API server generation increments.
 type controllerPatchClient struct {
 	client.Client
-	patch func(*appsv1.Deployment, client.Patch) error
+	patches int
+	patch   func(*appsv1.Deployment, client.Patch) error
 }
 
 func (c *controllerPatchClient) Patch(_ context.Context, obj client.Object, patch client.Patch, _ ...client.PatchOption) error {
+	c.patches++
 	return c.patch(obj.(*appsv1.Deployment), patch)
 }
 
@@ -308,10 +314,9 @@ func TestE2EFixtureControllerRestartPatchIsNeverRetried(t *testing.T) {
 		{"unconfirmed generation", nil},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			calls := 0
 			c := &controllerPatchClient{
 				Client: controllerFixtureFor("old", 4, "").client(),
-				patch:  func(*appsv1.Deployment, client.Patch) error { calls++; return tt.err },
+				patch:  func(*appsv1.Deployment, client.Patch) error { return tt.err },
 			}
 			proof, err := restartControllerDeploymentWithGuards(t.Context(), c, "operator", controllerRestartGuards{})
 			if tt.err != nil {
@@ -319,7 +324,7 @@ func TestE2EFixtureControllerRestartPatchIsNeverRetried(t *testing.T) {
 			} else {
 				require.ErrorContains(t, err, "did not confirm")
 			}
-			require.Equal(t, 1, calls)
+			require.Equal(t, 1, c.patches)
 			require.NotEmpty(t, proof.RestartMarker)
 			require.Zero(t, proof.PatchedGeneration)
 			require.Empty(t, proof.After)
@@ -327,25 +332,25 @@ func TestE2EFixtureControllerRestartPatchIsNeverRetried(t *testing.T) {
 	}
 }
 
-func controllerPairFor(id string, generation int64, marker string) (controllerFixture, *corev1.Pod) {
+func controllerPairFor(id string, generation int64, marker string) controllerFixture {
 	f := controllerFixtureFor(id, generation, marker)
 	f.deploy.Spec.Replicas = ptr.To(int32(2))
 	status := &f.deploy.Status
 	status.Replicas, status.UpdatedReplicas, status.ReadyReplicas, status.AvailableReplicas = 2, 2, 2, 2
-	second := f.pod.DeepCopy()
-	second.Name, second.UID = id+"-2", types.UID(id+"-2-uid")
-	return f, second
+	f.second = f.pod.DeepCopy()
+	f.second.Name, f.second.UID = id+"-2", types.UID(id+"-2-uid")
+	return f
 }
 
 func TestE2EFixtureControllerRestartWithoutElectionReplacesBothReplicas(t *testing.T) {
-	pair := func(id string, generation int64, marker string) (controllerFixture, *corev1.Pod) {
-		f, second := controllerPairFor(id, generation, marker)
+	pair := func(id string, generation int64, marker string) controllerFixture {
+		f := controllerPairFor(id, generation, marker)
 		f.deploy.Spec.Template.Spec.Containers[0].Args = nil
 		f.pod.Spec.Containers[0].Args = nil
-		second.Spec.Containers[0].Args = nil
+		f.second.Spec.Containers[0].Args = nil
 		f.set.Spec.Template.Spec.Containers[0].Args = nil
 		f.lease = nil
-		return f, second
+		return f
 	}
 	for _, tt := range []struct {
 		name    string
@@ -355,25 +360,23 @@ func TestE2EFixtureControllerRestartWithoutElectionReplacesBothReplicas(t *testi
 		{"wrapper reports foreign second replica", true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			old, second := pair("old", 4, "previous")
-			c := &controllerPatchClient{Client: old.client(second)}
-			calls := 0
+			old := pair("old", 4, "previous")
+			c := &controllerPatchClient{Client: old.client()}
 			c.patch = func(deploy *appsv1.Deployment, _ client.Patch) error {
-				calls++
 				marker := deploy.Spec.Template.Annotations[controllerRestartAnnotation]
 				require.NotEqual(t, "previous", marker)
-				next, other := pair("new", 5, marker)
+				next := pair("new", 5, marker)
 				if tt.foreign {
-					other.OwnerReferences[0].UID = "stray-set"
+					next.second.OwnerReferences[0].UID = "stray-set"
 				}
 				*deploy = *next.deploy.DeepCopy()
-				c.Client = next.client(other)
+				c.Client = next.client()
 				return nil
 			}
 			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 			defer cancel()
 			err := restartControllerDeployment(ctx, c, "operator")
-			require.Equal(t, 1, calls)
+			require.Equal(t, 1, c.patches)
 			if tt.foreign {
 				require.ErrorContains(t, err, "cannot link controller Pod new-2")
 				return
@@ -575,12 +578,13 @@ func TestE2EFixtureControllerRestartRetainsOperatorAvailability(t *testing.T) {
 
 const replacementControllerUID = "other-uid"
 
-func failoverFixture() (controllerFixture, *corev1.Pod) {
-	f, leader := controllerPairFor("ctrl", 4, "")
+func failoverFixture() controllerFixture {
+	// The second Pod holds the Lease until failover.
+	f := controllerPairFor("ctrl", 4, "")
 	f.lease.Spec.HolderIdentity = ptr.To("ctrl-2_process")
 	f.lease.Spec.LeaseDurationSeconds = ptr.To(int32(15))
 	f.lease.Spec.RenewTime = ptr.To(metav1.NewMicroTime(time.Now().Add(-time.Second)))
-	return f, leader
+	return f
 }
 
 func TestE2EFixtureControllerFailoverDeletesExactLeaderOnce(t *testing.T) {
@@ -594,12 +598,12 @@ func TestE2EFixtureControllerFailoverDeletesExactLeaderOnce(t *testing.T) {
 		{"unknown delivery", context.DeadlineExceeded},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			f, leader := failoverFixture()
-			before, err := observeControllerPair(t.Context(), f.client(leader), "operator")
+			f := failoverFixture()
+			before, err := observeControllerPair(t.Context(), f.client(), "operator")
 			require.NoError(t, err)
 			f.lease.Spec.RenewTime = ptr.To(metav1.NewMicroTime(time.Now()))
 			calls := 0
-			c := interceptor.NewClient(f.client(leader), interceptor.Funcs{
+			c := interceptor.NewClient(f.client(), interceptor.Funcs{
 				Delete: func(_ context.Context, _ client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
 					calls++
 					require.IsType(t, &corev1.Pod{}, obj)
@@ -621,43 +625,43 @@ func TestE2EFixtureControllerFailoverDeletesExactLeaderOnce(t *testing.T) {
 func TestE2EFixtureControllerFailoverRechecksBeforeDeletion(t *testing.T) {
 	for _, tt := range []struct {
 		name   string
-		change func(controllerFixture, *corev1.Pod)
+		change func(controllerFixture)
 		want   string
 	}{
-		{"changed leader", func(f controllerFixture, _ *corev1.Pod) { f.lease.Spec.HolderIdentity = ptr.To("ctrl_process") }, "changed"},
-		{"new process", func(f controllerFixture, _ *corev1.Pod) { f.lease.Spec.HolderIdentity = ptr.To("ctrl-2_next") }, "changed"},
-		{"substring only", func(f controllerFixture, _ *corev1.Pod) { f.lease.Spec.HolderIdentity = ptr.To("xctrl-2_id") }, "Lease holder"},
-		{"new Lease", func(f controllerFixture, _ *corev1.Pod) { f.lease.UID = replacementControllerUID }, "changed"},
-		{"renewal regressed", func(f controllerFixture, _ *corev1.Pod) {
+		{"changed leader", func(f controllerFixture) { f.lease.Spec.HolderIdentity = ptr.To("ctrl_process") }, "changed"},
+		{"new process", func(f controllerFixture) { f.lease.Spec.HolderIdentity = ptr.To("ctrl-2_next") }, "changed"},
+		{"substring only", func(f controllerFixture) { f.lease.Spec.HolderIdentity = ptr.To("xctrl-2_id") }, "Lease holder"},
+		{"new Lease", func(f controllerFixture) { f.lease.UID = replacementControllerUID }, "changed"},
+		{"renewal regressed", func(f controllerFixture) {
 			f.lease.Spec.RenewTime.Time = time.Now().Add(-3 * time.Second)
 		}, "changed"},
-		{"same UID twice", func(f controllerFixture, p *corev1.Pod) { p.UID = f.pod.UID }, "share UID"},
-		{"expired", func(f controllerFixture, _ *corev1.Pod) {
+		{"same UID twice", func(f controllerFixture) { f.second.UID = f.pod.UID }, "share UID"},
+		{"expired", func(f controllerFixture) {
 			// Keep the renewal unchanged so a timestamp regression cannot mask expiration.
 			f.lease.Spec.LeaseDurationSeconds = ptr.To(int32(1))
 		}, "no current renewal"},
-		{"never renewed", func(f controllerFixture, _ *corev1.Pod) { f.lease.Spec.RenewTime = nil }, "no current renewal"},
-		{"missing duration", func(f controllerFixture, _ *corev1.Pod) { f.lease.Spec.LeaseDurationSeconds = nil }, "no current renewal"},
-		{"leader replaced", func(_ controllerFixture, p *corev1.Pod) { p.UID = replacementControllerUID }, "changed"},
-		{"follower replaced", func(f controllerFixture, _ *corev1.Pod) { f.pod.UID = replacementControllerUID }, "changed"},
-		{"follower unready", func(f controllerFixture, _ *corev1.Pod) { f.pod.Status.Conditions = nil }, "not Ready"},
-		{"foreign leader", func(_ controllerFixture, p *corev1.Pod) { p.OwnerReferences[0].UID = replacementControllerUID }, "cannot link"},
-		{"foreign Deployment", func(f controllerFixture, _ *corev1.Pod) { f.set.OwnerReferences[0].UID = replacementControllerUID }, "cannot link"},
-		{"rollout started", func(f controllerFixture, _ *corev1.Pod) { f.deploy.Status.UpdatedReplicas-- }, "rolling out"},
-		{"one desired", func(f controllerFixture, _ *corev1.Pod) { f.deploy.Spec.Replicas = ptr.To(int32(1)) }, "two replicas"},
-		{"manager opts out", func(_ controllerFixture, p *corev1.Pod) { p.Spec.Containers[0].Args = nil }, "disagrees"},
-		{"disabled with residual Lease", func(f controllerFixture, p *corev1.Pod) {
+		{"never renewed", func(f controllerFixture) { f.lease.Spec.RenewTime = nil }, "no current renewal"},
+		{"missing duration", func(f controllerFixture) { f.lease.Spec.LeaseDurationSeconds = nil }, "no current renewal"},
+		{"leader replaced", func(f controllerFixture) { f.second.UID = replacementControllerUID }, "changed"},
+		{"follower replaced", func(f controllerFixture) { f.pod.UID = replacementControllerUID }, "changed"},
+		{"follower unready", func(f controllerFixture) { f.pod.Status.Conditions = nil }, "not Ready"},
+		{"foreign leader", func(f controllerFixture) { f.second.OwnerReferences[0].UID = replacementControllerUID }, "cannot link"},
+		{"foreign Deployment", func(f controllerFixture) { f.set.OwnerReferences[0].UID = replacementControllerUID }, "cannot link"},
+		{"rollout started", func(f controllerFixture) { f.deploy.Status.UpdatedReplicas-- }, "rolling out"},
+		{"one desired", func(f controllerFixture) { f.deploy.Spec.Replicas = ptr.To(int32(1)) }, "two replicas"},
+		{"manager opts out", func(f controllerFixture) { f.second.Spec.Containers[0].Args = nil }, "disagrees"},
+		{"disabled with residual Lease", func(f controllerFixture) {
 			f.deploy.Spec.Template.Spec.Containers[0].Args = nil
 			f.pod.Spec.Containers[0].Args = nil
-			p.Spec.Containers[0].Args = nil
+			f.second.Spec.Containers[0].Args = nil
 		}, "requires leader election"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			f, leader := failoverFixture()
-			before, err := observeControllerPair(t.Context(), f.client(leader), "operator")
+			f := failoverFixture()
+			before, err := observeControllerPair(t.Context(), f.client(), "operator")
 			require.NoError(t, err)
-			tt.change(f, leader)
-			c := interceptor.NewClient(f.client(leader), interceptor.Funcs{
+			tt.change(f)
+			c := interceptor.NewClient(f.client(), interceptor.Funcs{
 				Delete: func(context.Context, client.WithWatch, client.Object, ...client.DeleteOption) error {
 					t.Fatal("leader deletion reached the client")
 					return nil
@@ -670,10 +674,10 @@ func TestE2EFixtureControllerFailoverRechecksBeforeDeletion(t *testing.T) {
 
 func TestE2EFixtureControllerFailoverRequiresRenewal(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		f, leader := failoverFixture()
+		f := failoverFixture()
 		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 		defer cancel()
-		_, err := waitForControllerPair(ctx, f.client(leader), "operator")
+		_, err := waitForControllerPair(ctx, f.client(), "operator")
 		require.ErrorIs(t, err, context.DeadlineExceeded)
 		require.ErrorContains(t, err, "to renew Lease")
 	})
@@ -681,9 +685,9 @@ func TestE2EFixtureControllerFailoverRequiresRenewal(t *testing.T) {
 
 func TestE2EFixtureControllerFailoverRequiresSameProcessRenewal(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		f, leader := failoverFixture()
+		f := failoverFixture()
 		reads := 0
-		c := interceptor.NewClient(f.client(leader), interceptor.Funcs{
+		c := interceptor.NewClient(f.client(), interceptor.Funcs{
 			Get: func(ctx context.Context, base client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
 				if err := base.Get(ctx, key, obj, opts...); err != nil {
 					return err
@@ -710,45 +714,44 @@ func TestE2EFixtureControllerFailoverRequiresSameProcessRenewal(t *testing.T) {
 func TestE2EFixtureControllerFailoverRequiresLiveSuccessor(t *testing.T) {
 	for _, tt := range []struct {
 		name   string
-		change func(controllerFixture, *corev1.Pod)
+		change func(controllerFixture)
 		want   string
 	}{
-		{"follower leads", nil, ""},
-		{"replacement with overlapping name leads", func(f controllerFixture, _ *corev1.Pod) {
+		{"follower leads", func(controllerFixture) {}, ""},
+		{"replacement with overlapping name leads", func(f controllerFixture) {
 			f.lease.Spec.HolderIdentity = ptr.To("ctrl-20_process")
 		}, ""},
-		{"old UID in new list", func(_ controllerFixture, p *corev1.Pod) { p.UID = "ctrl-2-uid" }, "still has leader UID"},
-		{"old holder", func(f controllerFixture, _ *corev1.Pod) { f.lease.Spec.HolderIdentity = ptr.To("ctrl-2_process") }, "Lease holder"},
-		{"same name different process", func(f controllerFixture, p *corev1.Pod) {
-			p.Name = "ctrl-2"
+		{"old UID in new list", func(f controllerFixture) { f.second.UID = "ctrl-2-uid" }, "still has leader UID"},
+		{"old holder", func(f controllerFixture) { f.lease.Spec.HolderIdentity = ptr.To("ctrl-2_process") }, "Lease holder"},
+		{"same name different process", func(f controllerFixture) {
+			f.second.Name = "ctrl-2"
 			f.lease.Spec.HolderIdentity = ptr.To("ctrl-2_new")
 		}, "different leader"},
-		{"lease replaced", func(f controllerFixture, _ *corev1.Pod) { f.lease.UID = replacementControllerUID }, "original Deployment and Lease"},
-		{"Deployment replaced", func(f controllerFixture, _ *corev1.Pod) {
+		{"lease replaced", func(f controllerFixture) { f.lease.UID = replacementControllerUID }, "original Deployment and Lease"},
+		{"Deployment replaced", func(f controllerFixture) {
 			f.deploy.UID, f.set.OwnerReferences[0].UID = replacementControllerUID, replacementControllerUID
 		}, "original Deployment and Lease"},
-		{"Deployment rolled", func(f controllerFixture, _ *corev1.Pod) {
+		{"Deployment rolled", func(f controllerFixture) {
 			f.deploy.Generation++
 			f.deploy.Status.ObservedGeneration++
 		}, "original Deployment and Lease"},
-		{"both replicas replaced", func(f controllerFixture, _ *corev1.Pod) { f.pod.UID = replacementControllerUID }, "follower"},
-		{"foreign successor", func(_ controllerFixture, p *corev1.Pod) { p.OwnerReferences[0].UID = replacementControllerUID }, "cannot link"},
+		{"both replicas replaced", func(f controllerFixture) { f.pod.UID = replacementControllerUID }, "follower"},
+		{"foreign successor", func(f controllerFixture) { f.second.OwnerReferences[0].UID = replacementControllerUID }, "cannot link"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				f, leader := failoverFixture()
-				before, err := observeControllerPair(t.Context(), f.client(leader), "operator")
+				f := failoverFixture()
+				before, err := observeControllerPair(t.Context(), f.client(), "operator")
 				require.NoError(t, err)
-				next := leader.DeepCopy()
-				next.Name, next.UID = "ctrl-20", "ctrl-20-uid"
+				leader := f.second
+				f.second = leader.DeepCopy()
+				f.second.Name, f.second.UID = "ctrl-20", "ctrl-20-uid"
 				f.lease.Spec.HolderIdentity = ptr.To("ctrl_next")
-				if tt.change != nil {
-					tt.change(f, next)
-				}
+				tt.change(f)
 				// The list already has two Ready Pods. A direct GET still finds
 				// the original terminating leader until the second read.
 				originalReads := 0
-				c := interceptor.NewClient(f.client(next), interceptor.Funcs{
+				c := interceptor.NewClient(f.client(), interceptor.Funcs{
 					Get: func(ctx context.Context, base client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
 						if key == client.ObjectKeyFromObject(leader) {
 							originalReads++
@@ -816,18 +819,37 @@ func TestE2EFixtureControllerScaleChecksCurrentDeployment(t *testing.T) {
 }
 
 func TestE2EFixtureControllerStop(t *testing.T) {
+	lostReply := fmt.Errorf("scale response lost: %w", context.DeadlineExceeded)
+	type stopPatch struct {
+		reply, live *appsv1.Deployment
+		pod         *corev1.Pod
+		err         error
+	}
+	terminate := func(pod *corev1.Pod) {
+		pod.Labels = nil
+		pod.DeletionTimestamp, pod.Finalizers = ptr.To(metav1.Now()), []string{"test/hold"}
+	}
 	for _, tt := range []struct {
-		name, want string
+		name   string
+		change func(*stopPatch)
+		want   string
 	}{
-		{"stopped", ""},
-		{"unknown delivery", "deadline exceeded"},
-		{"wrong response UID", "unexpected response"},
-		{"wrong response count", "unexpected response"},
-		{"stale generation", "unexpected response"},
-		{"recreated", "replaced"},
-		{"rescaled", "changed while scaling"},
-		{"terminating", "found 1 controller Pods"},
-		{"lost labels and owner", "has not disappeared"},
+		{"stopped", func(*stopPatch) {}, ""},
+		{"unknown delivery", func(s *stopPatch) { s.err = lostReply }, lostReply.Error()},
+		{"wrong response UID", func(s *stopPatch) { s.reply.UID = replacementControllerUID }, "unexpected response"},
+		{"wrong response count", func(s *stopPatch) { *s.reply.Spec.Replicas = 1 }, "unexpected response"},
+		{"stale generation", func(s *stopPatch) { s.reply.Generation = 4 }, "unexpected response"},
+		{"recreated", func(s *stopPatch) { s.live.UID = replacementControllerUID }, "replaced"},
+		{"rescaled", func(s *stopPatch) { s.live.Generation++ }, "changed while scaling"},
+		{"terminating", func(s *stopPatch) {
+			// A new terminating Pod was never in the captured name set.
+			terminate(s.pod)
+			s.pod.Name, s.pod.UID = "other-controller", replacementControllerUID
+		}, "found 1 controller Pods"},
+		{"lost labels and owner", func(s *stopPatch) {
+			terminate(s.pod)
+			s.pod.OwnerReferences = nil
+		}, "has not disappeared"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -835,41 +857,24 @@ func TestE2EFixtureControllerStop(t *testing.T) {
 				original := f.deploy.DeepCopy()
 				original.ResourceVersion = "10"
 				c := &controllerPatchClient{Client: f.client()}
-				calls := 0
+				var patchErr error
 				c.patch = func(deploy *appsv1.Deployment, p client.Patch) error {
-					calls++
 					body, err := p.Data(deploy)
 					require.NoError(t, err)
 					require.Equal(t, types.MergePatchType, p.Type())
 					require.JSONEq(t, `{"metadata":{"resourceVersion":"42"},"spec":{"replicas":0}}`, string(body))
 					deploy.Generation = 5
 					deploy.ResourceVersion = "43"
-					current := deploy.DeepCopy()
-					current.Status = appsv1.DeploymentStatus{ObservedGeneration: 5}
-					after := fake.NewClientBuilder().WithObjects(current, f.set)
-					switch tt.name {
-					case "unknown delivery":
-						return context.DeadlineExceeded
-					case "wrong response UID":
-						deploy.UID = replacementControllerUID
-					case "wrong response count":
-						*deploy.Spec.Replicas = 1
-					case "stale generation":
-						deploy.Generation = 4
-					case "recreated":
-						current.UID = replacementControllerUID
-					case "rescaled":
-						current.Generation++
-					case "terminating", "lost labels and owner":
-						f.pod.Labels = nil
-						f.pod.DeletionTimestamp, f.pod.Finalizers = ptr.To(metav1.Now()), []string{"test/hold"}
-						if tt.name == "lost labels and owner" {
-							f.pod.OwnerReferences = nil
-						} else {
-							// A new terminating Pod was never in the captured name set.
-							f.pod.Name, f.pod.UID = "other-controller", replacementControllerUID
-						}
-						after.WithObjects(f.pod)
+					stop := stopPatch{reply: deploy, live: deploy.DeepCopy(), pod: f.pod}
+					stop.live.Status = appsv1.DeploymentStatus{ObservedGeneration: 5}
+					tt.change(&stop)
+					if stop.err != nil {
+						patchErr = stop.err
+						return stop.err
+					}
+					after := fake.NewClientBuilder().WithObjects(stop.live, f.set)
+					if stop.pod.DeletionTimestamp != nil {
+						after.WithObjects(stop.pod)
 					}
 					c.Client = after.Build()
 					return nil
@@ -877,7 +882,11 @@ func TestE2EFixtureControllerStop(t *testing.T) {
 				ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 				defer cancel()
 				stopped, err := scaleControllerDeployment(ctx, c, original, 0)
-				require.Equal(t, 1, calls)
+				require.Equal(t, 1, c.patches)
+				if patchErr != nil {
+					require.ErrorIs(t, err, patchErr)
+					require.NoError(t, ctx.Err())
+				}
 				if tt.want == "" {
 					require.NoError(t, err)
 					require.Equal(t, original.UID, stopped.UID)
@@ -920,9 +929,7 @@ func TestE2EFixtureControllerRestartAfterStop(t *testing.T) {
 			} else {
 				c.Client = f.client()
 			}
-			calls := 0
 			c.patch = func(deploy *appsv1.Deployment, p client.Patch) error {
-				calls++
 				require.Empty(t, tt.failure, "unexpected restart")
 				body, err := p.Data(deploy)
 				require.NoError(t, err)
@@ -937,11 +944,11 @@ func TestE2EFixtureControllerRestartAfterStop(t *testing.T) {
 			_, err := scaleControllerDeployment(ctx, c, original, tt.want)
 			if tt.failure != "" {
 				require.ErrorContains(t, err, tt.failure)
-				require.Zero(t, calls)
+				require.Zero(t, c.patches)
 				return
 			}
 			require.NoError(t, err)
-			require.Equal(t, 1, calls)
+			require.Equal(t, 1, c.patches)
 		})
 	}
 }
