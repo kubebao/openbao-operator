@@ -187,7 +187,7 @@ func TestAPIGroupMoveRequiresDeclaredTransition(t *testing.T) {
 			}
 			if tt.replacement == "" {
 				start := strings.Index(contract, "groupTransitions:")
-				end := strings.Index(contract, "resources:")
+				end := strings.Index(contract, "acceptedChanges:")
 				contract = contract[:start] + contract[end:]
 			} else {
 				contract = strings.Replace(contract, declaration, tt.replacement, 1)
