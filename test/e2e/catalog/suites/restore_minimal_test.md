@@ -66,11 +66,11 @@ Recorded checkpoints:
 
 ## `restore-minimal-scheduled`
 
-Path: `Minimal fresh restore and scheduled restore tests > Fresh target journeys > reuses a reader account across scheduled restores and removes disposable targets`
+Path: `Minimal fresh restore and scheduled restore tests > Scheduled restore tests > reuses a reader account across scheduled restores and removes disposable targets`
 
 State: `active`
 
-Generated fallback ID: `restore-minimal-reuses-a-reader-account-across-scheduled-66efdf01`
+Generated fallback ID: `restore-minimal-reuses-a-reader-account-across-scheduled-073bf0eb`
 
 Covers: _none_
 

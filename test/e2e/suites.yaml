@@ -145,6 +145,7 @@ ciLanes:
     prScope: hardened
     timeoutMinutes: 45
     e2eTimeout: 40m
+    parallelNodes: 2
     excludePentestOnDefaultPR: false
     hardenedSigned: true
     # Signed helpers from the verified KubeBao edge publication at 93cb468ad1ad.
@@ -532,7 +533,7 @@ suites:
     title: "Hardened profile (External TLS + Transit auto-unseal + SelfInit)"
     owner: hardening
     riskTier: critical
-    isolation: global-mutator
+    isolation: parallel-safe
     files:
       - test/e2e/cluster_profile_hardened_test.go
     labels:
@@ -625,7 +626,7 @@ suites:
     title: "ACME TLS (OpenBao native ACME client)"
     owner: security
     riskTier: medium
-    isolation: shared-cluster
+    isolation: parallel-safe
     files:
       - test/e2e/cluster_tls_acme_test.go
     labels:

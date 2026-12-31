@@ -63,33 +63,9 @@ var _ = Describe("Hardened profile (External TLS + Transit auto-unseal + SelfIni
 		f      *framework.Framework
 	)
 
-	const (
-		clusterName = "hardened-cluster"
+	const clusterName = "hardened-cluster"
 
-		infraBaoName            = "infra-bao"
-		infraBaoKeyName         = "openbao-unseal"
-		infraBaoTokenSecretName = "infra-bao-token"
-	)
-
-	var infraBaoRootToken string
-
-	waitForTenantProvisioned := func() {
-		Eventually(func(g Gomega) {
-			updated := &openbaov1alpha1.OpenBaoTenant{}
-			g.Expect(c.Get(ctx, types.NamespacedName{
-				Name:      f.TenantName,
-				Namespace: operatorNamespace,
-			}, updated)).To(Succeed())
-			_, _ = fmt.Fprintf(
-				GinkgoWriter,
-				"OpenBaoTenant status: Provisioned=%v, LastError=%q\n",
-				updated.Status.Provisioned,
-				updated.Status.LastError,
-			)
-			g.Expect(updated.Status.Provisioned).To(BeTrue())
-			g.Expect(updated.Status.LastError).To(BeEmpty())
-		}, framework.DefaultWaitTimeout, framework.DefaultPollInterval).Should(Succeed())
-	}
+	var fixture *hardenedFixture
 
 	waitForNetworkPolicy := func(name types.NamespacedName, timeout, pollInterval time.Duration) error {
 		deadline := time.Now().Add(timeout)
@@ -127,130 +103,17 @@ var _ = Describe("Hardened profile (External TLS + Transit auto-unseal + SelfIni
 		dumpKubectlOutput("logs", "deployment/openbao-operator-controller", "-n", operatorNamespace, "--tail=400")
 	}
 
-	ensureTransitTokenSecret := func() {
-		By("creating transit token secret with CA certificate for TLS verification")
-		infraBaoCACert, err := e2ehelpers.ReadInfraBaoTLSCACert(ctx, c, f.Namespace, infraBaoName)
-		Expect(err).NotTo(HaveOccurred())
-
-		Expect(e2ehelpers.EnsureInfraBaoSealCredentialsSecret(
-			ctx,
-			c,
-			f.Namespace,
-			infraBaoTokenSecretName,
-			infraBaoRootToken,
-			infraBaoCACert,
-			nil,
-		)).To(Succeed())
-
-		Eventually(func(g Gomega) {
-			created := &corev1.Secret{}
-			g.Expect(c.Get(ctx, types.NamespacedName{
-				Name:      infraBaoTokenSecretName,
-				Namespace: f.Namespace,
-			}, created)).To(Succeed())
-			g.Expect(strings.TrimSpace(string(created.Data["token"]))).To(Equal(strings.TrimSpace(infraBaoRootToken)))
-			g.Expect(created.Data["ca.crt"]).To(Equal(infraBaoCACert))
-		}, 10*time.Second, 1*time.Second).Should(Succeed())
-		_, _ = fmt.Fprintf(GinkgoWriter, "Verified transit token secret %q\n", infraBaoTokenSecretName)
-	}
-
 	BeforeAll(func() {
-		var err error
-
 		requireHardenedSignedSuite()
-
-		By("setting up test client and scheme")
-		cfg, err = ctrlconfig.GetConfig()
-		Expect(err).NotTo(HaveOccurred())
-
-		scheme = runtime.NewScheme()
-		Expect(clientgoscheme.AddToScheme(scheme)).To(Succeed())
-		Expect(openbaov1alpha1.AddToScheme(scheme)).To(Succeed())
-
-		c, err = client.New(cfg, client.Options{Scheme: scheme})
-		Expect(err).NotTo(HaveOccurred())
-
-		f, err = framework.New(ctx, c, "hardened", operatorNamespace)
-		Expect(err).NotTo(HaveOccurred())
-		_, _ = fmt.Fprintf(GinkgoWriter, "Created namespace %q\n", f.Namespace)
-
-		By(fmt.Sprintf("setting up infra-bao instance %q in namespace %q", infraBaoName, f.Namespace))
-		infraCfg := e2ehelpers.InfraBaoConfig{
-			Namespace: f.Namespace,
-			Name:      infraBaoName,
-			Image:     openBaoImage,
-		}
-		Expect(e2ehelpers.EnsureInfraBao(ctx, cfg, c, infraCfg)).To(Succeed())
-		_, _ = fmt.Fprintf(GinkgoWriter, "Infra-bao instance %q is running\n", infraBaoName)
-
-		var errRead error
-		infraBaoRootToken, errRead = e2ehelpers.ReadInfraBaoRootToken(ctx, c, f.Namespace, infraBaoName)
-		Expect(errRead).NotTo(HaveOccurred())
-
-		By("configuring transit secrets engine on infra-bao")
-		// Infra-bao always runs with TLS in production mode
-		infraAddr := fmt.Sprintf("https://%s.%s.svc:8200", infraBaoName, f.Namespace)
-		result, err := e2ehelpers.ConfigureInfraBaoTransit(
-			ctx,
-			cfg,
-			c,
-			f.Namespace,
-			infraBaoName,
-			openBaoImage,
-			infraAddr,
-			infraBaoKeyName,
-		)
-		Expect(err).NotTo(HaveOccurred())
-		Expect(result.Phase).To(Equal(corev1.PodSucceeded), "infra-bao transit setup failed, logs:\n%s", result.Logs)
-		_, _ = fmt.Fprintf(GinkgoWriter, "Transit secrets engine configured with key %q\n", infraBaoKeyName)
-
-		By("verifying root token can access transit key (test encryption)")
-		// Pull the actual root token from infra-bao init secret
-		verifyToken := strings.TrimSpace(infraBaoRootToken)
-		verifySecret := &corev1.Secret{}
-		if err := c.Get(ctx, types.NamespacedName{
-			Name:      "infra-bao-root-token",
-			Namespace: f.Namespace,
-		}, verifySecret); err == nil {
-			if data, ok := verifySecret.Data["token"]; ok && len(data) > 0 {
-				verifyToken = string(data)
-			}
-		}
-
-		verifyPod := newTransitEncryptVerifyPod(
-			"verify-transit-token",
-			f.Namespace,
-			openBaoImage,
-			infraAddr,
-			verifyToken,
-			infraBaoKeyName,
-		)
-		verifyResult, err := e2ehelpers.RunPodUntilCompletion(ctx, cfg, c, verifyPod, 30*time.Second)
-		Expect(err).NotTo(HaveOccurred())
-		Expect(verifyResult.Phase).To(
-			Equal(corev1.PodSucceeded),
-			"Root token verification failed, logs:\n%s",
-			verifyResult.Logs,
-		)
-		_, _ = fmt.Fprintf(GinkgoWriter, "Verified root token can encrypt with transit key %q\n", infraBaoKeyName)
-		_ = e2ehelpers.DeletePodBestEffort(ctx, c, verifyPod)
-	})
-
-	AfterAll(func() {
-		if f == nil {
-			return
-		}
-		cleanupCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
-		defer cancel()
-
-		_ = f.Cleanup(cleanupCtx)
+		fixture = newHardenedFixture(ctx, "hardened")
+		cfg, scheme, c, f = fixture.config, fixture.scheme, fixture.client, fixture.framework
 	})
 
 	It("provisions tenant RBAC via OpenBaoTenant", Label(
 		"case:cluster-profile-hardened-provisions-tenant-rbac-via-openbaotenant-90cecec2",
 	), func() {
 		By("verifying OpenBaoTenant is provisioned")
-		waitForTenantProvisioned()
+		fixture.waitForTenant(ctx)
 		_, _ = fmt.Fprintf(GinkgoWriter, "Tenant %q successfully provisioned\n", f.TenantName)
 	})
 
@@ -261,11 +124,11 @@ var _ = Describe("Hardened profile (External TLS + Transit auto-unseal + SelfIni
 		Expect(e2ehelpers.EnsureExternalTLSSecrets(ctx, c, f.Namespace, clusterName, 1)).To(Succeed())
 		_, _ = fmt.Fprintf(GinkgoWriter, "Created external TLS secrets for cluster %q\n", clusterName)
 
-		ensureTransitTokenSecret()
+		fixture.ensureTransitCredentials(ctx)
 
 		By("verifying transit token secret can be read from file and access infra-bao transit key")
 		// Infra-bao always runs with TLS in production mode
-		infraAddr := fmt.Sprintf("https://%s.%s.svc:8200", infraBaoName, f.Namespace)
+		infraAddr := fmt.Sprintf("https://%s.%s.svc:8200", hardenedTransitName, f.Namespace)
 		verifyTokenPod := &corev1.Pod{
 			ObjectMeta: metav1.ObjectMeta{
 				Name:      "verify-transit-token-hardened",
@@ -309,7 +172,7 @@ var _ = Describe("Hardened profile (External TLS + Transit auto-unseal + SelfIni
 							` + fmt.Sprintf(
 								"bao write -format=json transit/encrypt/%s "+
 									"plaintext=$(echo -n 'test' | base64) >/dev/null && echo 'ok'",
-								infraBaoKeyName,
+								hardenedTransitKey,
 							),
 						},
 						VolumeMounts: []corev1.VolumeMount{
@@ -333,7 +196,7 @@ var _ = Describe("Hardened profile (External TLS + Transit auto-unseal + SelfIni
 						Name: "seal-creds",
 						VolumeSource: corev1.VolumeSource{
 							Secret: &corev1.SecretVolumeSource{
-								SecretName: infraBaoTokenSecretName,
+								SecretName: hardenedTransitCredentials,
 							},
 						},
 					},
@@ -350,13 +213,13 @@ var _ = Describe("Hardened profile (External TLS + Transit auto-unseal + SelfIni
 		_, _ = fmt.Fprintf(
 			GinkgoWriter,
 			"Verified transit token file can be read and used to encrypt with transit key %q\n",
-			infraBaoKeyName,
+			hardenedTransitKey,
 		)
 		_ = e2ehelpers.DeletePodBestEffort(ctx, c, verifyTokenPod)
 
 		By(fmt.Sprintf("creating Hardened OpenBaoCluster %q with External TLS and Transit auto-unseal", clusterName))
 		// Infra-bao always runs with TLS in production mode
-		infraAddr = fmt.Sprintf("https://%s.%s.svc:8200", infraBaoName, f.Namespace)
+		infraAddr = fmt.Sprintf("https://%s.%s.svc:8200", hardenedTransitName, f.Namespace)
 		recoveryKeyRecipients := e2eRecoveryKeyRecipients()
 
 		cluster := &openbaov1alpha1.OpenBaoCluster{
@@ -410,7 +273,7 @@ var _ = Describe("Hardened profile (External TLS + Transit auto-unseal + SelfIni
 					Transit: &openbaov1alpha1.TransitSealConfig{
 						Address:   infraAddr,
 						MountPath: "transit",
-						KeyName:   infraBaoKeyName,
+						KeyName:   hardenedTransitKey,
 						Token:     "", // Token is provided via VAULT_TOKEN environment variable
 						TLSCACert: "/etc/bao/seal-creds/ca.crt",
 						// Note: token is provided via VAULT_TOKEN environment variable
@@ -418,7 +281,7 @@ var _ = Describe("Hardened profile (External TLS + Transit auto-unseal + SelfIni
 						// with trailing newlines in mounted Secret files.
 					},
 					CredentialsSecretRef: &corev1.LocalObjectReference{
-						Name: infraBaoTokenSecretName,
+						Name: hardenedTransitCredentials,
 					},
 				},
 				Storage: openbaov1alpha1.StorageConfig{
@@ -435,7 +298,7 @@ var _ = Describe("Hardened profile (External TLS + Transit auto-unseal + SelfIni
 								{
 									PodSelector: &metav1.LabelSelector{
 										MatchLabels: map[string]string{
-											"app": infraBaoName,
+											"app": hardenedTransitName,
 										},
 									},
 								},
@@ -756,16 +619,16 @@ var _ = Describe("Hardened profile (External TLS + Transit auto-unseal + SelfIni
 			}
 
 			By("verifying the tenant is provisioned for the hardened upgrade cluster")
-			waitForTenantProvisioned()
+			fixture.waitForTenant(ctx)
 
 			By("ensuring the transit credentials secret exists for hardened cluster unseal")
-			ensureTransitTokenSecret()
+			fixture.ensureTransitCredentials(ctx)
 
 			By("creating external TLS secrets for the hardened upgrade cluster")
 			Expect(e2ehelpers.EnsureExternalTLSSecrets(ctx, c, f.Namespace, hardenedUpgradeClusterName, 3)).To(Succeed())
 
 			By("creating a hardened cluster configured for rolling upgrades")
-			infraAddr := fmt.Sprintf("https://%s.%s.svc:8200", infraBaoName, f.Namespace)
+			infraAddr := fmt.Sprintf("https://%s.%s.svc:8200", hardenedTransitName, f.Namespace)
 			tcpProto := corev1.ProtocolTCP
 			port8200 := intstr.FromInt(8200)
 			upgradeCluster = &openbaov1alpha1.OpenBaoCluster{
@@ -805,12 +668,12 @@ var _ = Describe("Hardened profile (External TLS + Transit auto-unseal + SelfIni
 						Transit: &openbaov1alpha1.TransitSealConfig{
 							Address:   infraAddr,
 							MountPath: "transit",
-							KeyName:   infraBaoKeyName,
+							KeyName:   hardenedTransitKey,
 							Token:     "",
 							TLSCACert: "/etc/bao/seal-creds/ca.crt",
 						},
 						CredentialsSecretRef: &corev1.LocalObjectReference{
-							Name: infraBaoTokenSecretName,
+							Name: hardenedTransitCredentials,
 						},
 					},
 					Storage: openbaov1alpha1.StorageConfig{
@@ -826,7 +689,7 @@ var _ = Describe("Hardened profile (External TLS + Transit auto-unseal + SelfIni
 									{
 										PodSelector: &metav1.LabelSelector{
 											MatchLabels: map[string]string{
-												"app": infraBaoName,
+												"app": hardenedTransitName,
 											},
 										},
 									},
@@ -966,23 +829,6 @@ var _ = Describe("Hardened profile (External TLS + Transit auto-unseal + SelfIni
 		})
 	})
 
-	It("rolls a Hardened External TLS cluster to ML-DSA-87 and replaces a Raft voter", Label(
-		"case:hardened-external-ml-dsa-rollover",
-		"covers:ml-dsa-ca-rollover",
-		"covers:raft-rejoin",
-	), func(ctx SpecContext) {
-		version, image := openBaoVersion, openBaoImage
-		supported, err := platformsemver.AtLeast(version, 2, 7, 0)
-		Expect(err).NotTo(HaveOccurred())
-		if !supported {
-			// Keep the lane's baseline for the other Hardened cases.
-			version = defaultOpenBaoVersion
-			image = "ghcr.io/openbao/openbao:" + version
-		}
-		ensureTransitTokenSecret()
-		qualifyHardenedMLDSARollover(ctx, f, infraBaoName, infraBaoKeyName, infraBaoTokenSecretName, version, image)
-	})
-
 	It("verifies Raft Autopilot is configured with cleanup_dead_servers enabled", Label(
 		"case:cluster-profile-hardened-verifies-raft-autopilot-is-configured-with-f66c15e2",
 	), func() {
@@ -1107,6 +953,176 @@ var _ = Describe("Hardened profile (External TLS + Transit auto-unseal + SelfIni
 		// Cleanup handled by helper (best effort)
 	})
 })
+
+// The rollover has its own namespace, so another test process can run it next to the other Hardened cases.
+var _ = Describe("Hardened profile (External TLS + Transit auto-unseal + SelfInit)", Label(
+	"profile-hardened",
+	"security",
+	"cluster",
+), func() {
+	It("rolls a Hardened External TLS cluster to ML-DSA-87 and replaces a Raft voter", Label(
+		"case:hardened-external-ml-dsa-rollover",
+		"covers:ml-dsa-ca-rollover",
+		"covers:raft-rejoin",
+	), func(ctx SpecContext) {
+		requireHardenedSignedSuite()
+		fixture := newHardenedFixture(ctx, "hardened-pq")
+		fixture.waitForTenant(ctx)
+		version, image := openBaoVersion, openBaoImage
+		supported, err := platformsemver.AtLeast(version, 2, 7, 0)
+		Expect(err).NotTo(HaveOccurred())
+		if !supported {
+			// Keep the lane's baseline for the other Hardened cases.
+			version = defaultOpenBaoVersion
+			image = "ghcr.io/openbao/openbao:" + version
+		}
+		fixture.ensureTransitCredentials(ctx)
+		qualifyHardenedMLDSARollover(ctx, fixture.framework, hardenedTransitName, hardenedTransitKey, hardenedTransitCredentials, version, image)
+	})
+})
+
+const (
+	hardenedTransitName        = "infra-bao"
+	hardenedTransitKey         = "openbao-unseal"
+	hardenedTransitCredentials = "infra-bao-token"
+)
+
+// hardenedFixture is one tenant namespace with its own Transit seal.
+type hardenedFixture struct {
+	config    *rest.Config
+	scheme    *runtime.Scheme
+	client    client.Client
+	framework *framework.Framework
+	rootToken string
+}
+
+func newHardenedFixture(ctx context.Context, name string) *hardenedFixture {
+	By("setting up test client and scheme")
+	cfg, err := ctrlconfig.GetConfig()
+	Expect(err).NotTo(HaveOccurred())
+
+	scheme := runtime.NewScheme()
+	Expect(clientgoscheme.AddToScheme(scheme)).To(Succeed())
+	Expect(openbaov1alpha1.AddToScheme(scheme)).To(Succeed())
+
+	c, err := client.New(cfg, client.Options{Scheme: scheme})
+	Expect(err).NotTo(HaveOccurred())
+
+	f, err := framework.New(ctx, c, name, operatorNamespace)
+	Expect(err).NotTo(HaveOccurred())
+	DeferCleanup(func() {
+		cleanupCtx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		defer cancel()
+		_ = f.Cleanup(cleanupCtx)
+	})
+	_, _ = fmt.Fprintf(GinkgoWriter, "Created namespace %q\n", f.Namespace)
+
+	By(fmt.Sprintf("setting up infra-bao instance %q in namespace %q", hardenedTransitName, f.Namespace))
+	infraCfg := e2ehelpers.InfraBaoConfig{
+		Namespace: f.Namespace,
+		Name:      hardenedTransitName,
+		Image:     openBaoImage,
+	}
+	Expect(e2ehelpers.EnsureInfraBao(ctx, cfg, c, infraCfg)).To(Succeed())
+	_, _ = fmt.Fprintf(GinkgoWriter, "Infra-bao instance %q is running\n", hardenedTransitName)
+
+	infraBaoRootToken, err := e2ehelpers.ReadInfraBaoRootToken(ctx, c, f.Namespace, hardenedTransitName)
+	Expect(err).NotTo(HaveOccurred())
+
+	By("configuring transit secrets engine on infra-bao")
+	// Infra-bao always runs with TLS in production mode
+	infraAddr := fmt.Sprintf("https://%s.%s.svc:8200", hardenedTransitName, f.Namespace)
+	result, err := e2ehelpers.ConfigureInfraBaoTransit(
+		ctx,
+		cfg,
+		c,
+		f.Namespace,
+		hardenedTransitName,
+		openBaoImage,
+		infraAddr,
+		hardenedTransitKey,
+	)
+	Expect(err).NotTo(HaveOccurred())
+	Expect(result.Phase).To(Equal(corev1.PodSucceeded), "infra-bao transit setup failed, logs:\n%s", result.Logs)
+	_, _ = fmt.Fprintf(GinkgoWriter, "Transit secrets engine configured with key %q\n", hardenedTransitKey)
+
+	By("verifying root token can access transit key (test encryption)")
+	// Pull the actual root token from infra-bao init secret
+	verifyToken := strings.TrimSpace(infraBaoRootToken)
+	verifySecret := &corev1.Secret{}
+	if err := c.Get(ctx, types.NamespacedName{
+		Name:      "infra-bao-root-token",
+		Namespace: f.Namespace,
+	}, verifySecret); err == nil {
+		if data, ok := verifySecret.Data["token"]; ok && len(data) > 0 {
+			verifyToken = string(data)
+		}
+	}
+
+	verifyPod := newTransitEncryptVerifyPod(
+		"verify-transit-token",
+		f.Namespace,
+		openBaoImage,
+		infraAddr,
+		verifyToken,
+		hardenedTransitKey,
+	)
+	verifyResult, err := e2ehelpers.RunPodUntilCompletion(ctx, cfg, c, verifyPod, 30*time.Second)
+	Expect(err).NotTo(HaveOccurred())
+	Expect(verifyResult.Phase).To(
+		Equal(corev1.PodSucceeded),
+		"Root token verification failed, logs:\n%s",
+		verifyResult.Logs,
+	)
+	_, _ = fmt.Fprintf(GinkgoWriter, "Verified root token can encrypt with transit key %q\n", hardenedTransitKey)
+	_ = e2ehelpers.DeletePodBestEffort(ctx, c, verifyPod)
+	return &hardenedFixture{config: cfg, scheme: scheme, client: c, framework: f, rootToken: infraBaoRootToken}
+}
+
+func (h *hardenedFixture) waitForTenant(ctx context.Context) {
+	Eventually(func(g Gomega) {
+		updated := &openbaov1alpha1.OpenBaoTenant{}
+		g.Expect(h.client.Get(ctx, types.NamespacedName{
+			Name:      h.framework.TenantName,
+			Namespace: operatorNamespace,
+		}, updated)).To(Succeed())
+		_, _ = fmt.Fprintf(
+			GinkgoWriter,
+			"OpenBaoTenant status: Provisioned=%v, LastError=%q\n",
+			updated.Status.Provisioned,
+			updated.Status.LastError,
+		)
+		g.Expect(updated.Status.Provisioned).To(BeTrue())
+		g.Expect(updated.Status.LastError).To(BeEmpty())
+	}, framework.DefaultWaitTimeout, framework.DefaultPollInterval).Should(Succeed())
+}
+
+func (h *hardenedFixture) ensureTransitCredentials(ctx context.Context) {
+	By("creating transit token secret with CA certificate for TLS verification")
+	infraBaoCACert, err := e2ehelpers.ReadInfraBaoTLSCACert(ctx, h.client, h.framework.Namespace, hardenedTransitName)
+	Expect(err).NotTo(HaveOccurred())
+
+	Expect(e2ehelpers.EnsureInfraBaoSealCredentialsSecret(
+		ctx,
+		h.client,
+		h.framework.Namespace,
+		hardenedTransitCredentials,
+		h.rootToken,
+		infraBaoCACert,
+		nil,
+	)).To(Succeed())
+
+	Eventually(func(g Gomega) {
+		created := &corev1.Secret{}
+		g.Expect(h.client.Get(ctx, types.NamespacedName{
+			Name:      hardenedTransitCredentials,
+			Namespace: h.framework.Namespace,
+		}, created)).To(Succeed())
+		g.Expect(strings.TrimSpace(string(created.Data["token"]))).To(Equal(strings.TrimSpace(h.rootToken)))
+		g.Expect(created.Data["ca.crt"]).To(Equal(infraBaoCACert))
+	}, 10*time.Second, 1*time.Second).Should(Succeed())
+	_, _ = fmt.Fprintf(GinkgoWriter, "Verified transit token secret %q\n", hardenedTransitCredentials)
+}
 
 func e2eRecoveryKeyRecipients() []openbaov1alpha1.RecoveryKeyRecipient {
 	return []openbaov1alpha1.RecoveryKeyRecipient{

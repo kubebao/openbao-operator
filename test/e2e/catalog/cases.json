@@ -1828,14 +1828,14 @@
   },
   {
     "id": "restore-minimal-scheduled",
-    "generatedId": "restore-minimal-reuses-a-reader-account-across-scheduled-66efdf01",
+    "generatedId": "restore-minimal-reuses-a-reader-account-across-scheduled-073bf0eb",
     "caseLabel": "restore-minimal-scheduled",
     "file": "test/e2e/restore_minimal_test.go",
     "type": "It",
     "name": "reuses a reader account across scheduled restores and removes disposable targets",
     "path": [
       "Minimal fresh restore and scheduled restore tests",
-      "Fresh target journeys",
+      "Scheduled restore tests",
       "reuses a reader account across scheduled restores and removes disposable targets"
     ],
     "labels": [

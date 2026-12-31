@@ -27,22 +27,25 @@ import (
 
 var _ = Describe("Minimal fresh restore and scheduled restore tests", Label("restore-minimal", "dr", "backup", "restore", "e2e-anchor"), func() {
 	ctx := context.Background()
+	var c client.Client
+	var sourceFW, destinationFW *framework.Framework
+	var source *api.OpenBaoCluster
+	var template *api.RestoreClusterTemplate
+	var snapshot api.RestoreSource
+	var fixture *minimalRestoreFixture
+	setup := func() {
+		fixture = newMinimalRestoreFixture(ctx)
+		c = fixture.client
+		sourceFW, destinationFW = fixture.sourceFW, fixture.destinationFW
+		source, template, snapshot = fixture.source, fixture.template, fixture.snapshot
+	}
+	newRequest := func(name string, lifecycle api.RestoreTargetLifecycle) *api.OpenBaoRestore {
+		return fixture.newRequest(name, lifecycle)
+	}
+
+	// Each group has its own source and destination, so two test processes can run them side by side.
 	Context("Fresh target journeys", Ordered, func() {
-		var c client.Client
-		var sourceFW, destinationFW *framework.Framework
-		var source *api.OpenBaoCluster
-		var template *api.RestoreClusterTemplate
-		var snapshot api.RestoreSource
-		var fixture *minimalRestoreFixture
-		BeforeAll(func() {
-			fixture = newMinimalRestoreFixture(ctx)
-			c = fixture.client
-			sourceFW, destinationFW = fixture.sourceFW, fixture.destinationFW
-			source, template, snapshot = fixture.source, fixture.template, fixture.snapshot
-		})
-		newRequest := func(name string, lifecycle api.RestoreTargetLifecycle) *api.OpenBaoRestore {
-			return fixture.newRequest(name, lifecycle)
-		}
+		BeforeAll(setup)
 
 		It("restores a static-sealed snapshot with the original key and removes the disposable target", Label("case:restore-minimal-static"), func() {
 			By("backing up a source with an operator-generated static key")
@@ -94,6 +97,126 @@ var _ = Describe("Minimal fresh restore and scheduled restore tests", Label("res
 				return apierrors.IsNotFound(c.Get(ctx, client.ObjectKeyFromObject(request), &api.OpenBaoRestore{}))
 			}, time.Minute, time.Second).Should(BeTrue())
 		})
+
+		It("retains an applied target until the administrator accepts a paused handoff", Label("case:restore-minimal-retain"), func() {
+			request := newRequest("retained", "Retain")
+			Expect(c.Create(ctx, request)).To(Succeed())
+			Eventually(func(g Gomega) {
+				g.Expect(c.Get(ctx, client.ObjectKeyFromObject(request), request)).To(Succeed())
+				g.Expect(request.Status.Target).NotTo(BeNil(), request.Status.Message)
+				g.Expect(request.Status.Target.AppliedAt).NotTo(BeNil(), request.Status.Message)
+			}, 8*time.Minute, 2*time.Second).Should(Succeed())
+			Expect(request.Status.Target.BootstrapClusterID).NotTo(Equal(snapshot.ExpectedClusterID))
+			Expect(request.Status.SubmissionClaim.Digest).To(Equal(snapshot.ExpectedDigest))
+			cluster := &api.OpenBaoCluster{}
+			Expect(c.Get(ctx, client.ObjectKey{
+				Namespace: request.Namespace,
+				Name:      request.Spec.Cluster,
+			}, cluster)).To(Succeed())
+			service := &corev1.Service{}
+			Expect(c.Get(ctx, client.ObjectKey{Namespace: request.Namespace, Name: request.Spec.Cluster + "-public"}, service)).To(Succeed())
+			Expect(service.Spec.IPFamilies).To(Equal(template.Service.IPFamilies))
+			Expect(service.Spec.IPFamilyPolicy).To(Equal(template.Service.IPFamilyPolicy))
+			By("checking ready client Service backends for each destination family")
+			Eventually(func(g Gomega) {
+				slices := &discoveryv1.EndpointSliceList{}
+				g.Expect(c.List(ctx, slices, client.InNamespace(request.Namespace),
+					client.MatchingLabels{discoveryv1.LabelServiceName: service.Name})).To(Succeed())
+				for _, family := range template.Service.IPFamilies {
+					found := false
+					for _, slice := range slices.Items {
+						if slice.AddressType != discoveryv1.AddressType(family) {
+							continue
+						}
+						for _, endpoint := range slice.Endpoints {
+							if endpoint.Conditions.Ready != nil && *endpoint.Conditions.Ready &&
+								endpoint.TargetRef != nil && endpoint.TargetRef.Name == request.Spec.Cluster+"-0" {
+								found = true
+							}
+						}
+					}
+					g.Expect(found).To(BeTrue(), "no ready target backend for %s", family)
+				}
+			}, time.Minute, time.Second).Should(Succeed())
+			AddReportEntry("fresh-restore-service-families", map[string]any{
+				"sourceFamilies": source.Spec.Service.IPFamilies,
+				"targetFamilies": service.Spec.IPFamilies, "targetClusterIPs": service.Spec.ClusterIPs,
+			})
+			Expect(cluster.Annotations[constants.AnnotationRestoreHold]).To(Equal(string(request.UID)))
+			By("authenticating independently and reading the restored fixture data")
+			admin := crossClusterAdministrator(ctx, c, cluster, fixture.password)
+			Eventually(admin.login, time.Minute, time.Second).Should(Succeed())
+			data, err := admin.read("secret/recovery-proof")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(data["value"]).To(Equal("from-source-snapshot"))
+
+			By("restarting the target and verifying that authentication and data survive")
+			pod := &corev1.Pod{}
+			Expect(c.Get(ctx, client.ObjectKey{Namespace: cluster.Namespace, Name: cluster.Name + "-0"}, pod)).To(Succeed())
+			originalUID := pod.UID
+			controllerUser := "system:serviceaccount:" + operatorNamespace + ":openbao-operator-controller"
+			controllerGroups := []string{"system:serviceaccounts", "system:serviceaccounts:" + operatorNamespace, "system:authenticated"}
+			Expect(helpers.RunWithImpersonation(ctx, fixture.config, c.Scheme(), controllerUser, controllerGroups,
+				func(controller client.Client) error {
+					return controller.Delete(ctx, pod, client.Preconditions{UID: &originalUID})
+				})).To(Succeed())
+			Eventually(func(g Gomega) {
+				g.Expect(c.Get(ctx, client.ObjectKey{Namespace: cluster.Namespace, Name: cluster.Name + "-0"}, pod)).To(Succeed())
+				g.Expect(pod.UID).NotTo(Equal(originalUID))
+				g.Expect(pod.Status.ContainerStatuses).NotTo(BeEmpty())
+				for _, status := range pod.Status.ContainerStatuses {
+					g.Expect(status.Ready).To(BeTrue())
+				}
+			}, 3*time.Minute, time.Second).Should(Succeed())
+			restarted := crossClusterAdministrator(ctx, c, cluster, fixture.password)
+			Eventually(restarted.login, time.Minute, time.Second).Should(Succeed())
+			data, err = restarted.read("secret/recovery-proof")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(data["value"]).To(Equal("from-source-snapshot"))
+			before := request.DeepCopy()
+			request.Annotations = map[string]string{constants.AnnotationRestoreAcknowledge: string(request.UID) + "/Abandon"}
+			Expect(c.Patch(ctx, request, client.MergeFrom(before))).To(Succeed())
+			Eventually(func(g Gomega) {
+				g.Expect(c.Get(ctx, client.ObjectKeyFromObject(request), request)).To(Succeed())
+				g.Expect(request.Status.Phase).To(Equal(api.RestorePhaseUnknown))
+				g.Expect(request.Status.AdministratorDisposition).To(Equal(api.RestoreAdministratorAbandon))
+				g.Expect(request.Status.Target.AppliedAt).NotTo(BeNil())
+				g.Expect(c.Get(ctx, client.ObjectKeyFromObject(cluster), cluster)).To(Succeed())
+				g.Expect(cluster.Spec.Paused).To(BeTrue())
+				g.Expect(cluster.Annotations[constants.AnnotationRestoreHold]).To(BeEmpty())
+			}, time.Minute, 2*time.Second).Should(Succeed())
+		})
+
+		It("cleans a cancelled disposable target and its data volume", Label("case:restore-minimal-cancel"), func() {
+			request := newRequest("cancelled", "Disposable")
+			request.Spec.CleanupAfterSeconds = 300
+			Expect(c.Create(ctx, request)).To(Succeed())
+			Eventually(func(g Gomega) {
+				g.Expect(c.Get(ctx, client.ObjectKeyFromObject(request), request)).To(Succeed())
+				g.Expect(request.Status.Target).NotTo(BeNil())
+				g.Expect(request.Status.Target.AppliedAt).NotTo(BeNil(), request.Status.Message)
+			}, 5*time.Minute, 2*time.Second).Should(Succeed())
+			By("withdrawing approval without blocking cleanup of the admitted target")
+			setMinimalDestinationApproval(ctx, c, destinationFW.Namespace, false)
+			Eventually(func() error {
+				return c.Create(ctx, newRequest("approval-withdrawn", "Disposable"), client.DryRunAll)
+			}, time.Minute, time.Second).Should(MatchError(ContainSubstring("openbao.org/restore-target-approved")))
+			Expect(c.Delete(ctx, request)).To(Succeed())
+			Eventually(func(g Gomega) {
+				g.Expect(apierrors.IsNotFound(c.Get(ctx, client.ObjectKeyFromObject(request), &api.OpenBaoRestore{}))).To(BeTrue())
+				key := client.ObjectKey{
+					Namespace: request.Namespace,
+					Name:      request.Spec.Cluster,
+				}
+				g.Expect(apierrors.IsNotFound(c.Get(ctx, key, &api.OpenBaoCluster{}))).To(BeTrue())
+				key.Name = "data-" + request.Spec.Cluster + "-0"
+				g.Expect(apierrors.IsNotFound(c.Get(ctx, key, &corev1.PersistentVolumeClaim{}))).To(BeTrue())
+			}, 3*time.Minute, 2*time.Second).Should(Succeed())
+		})
+	})
+
+	Context("Scheduled restore tests", Ordered, func() {
+		BeforeAll(setup)
 
 		It("reuses a reader account across scheduled restores and removes disposable targets", Label("case:restore-minimal-scheduled"), func() {
 			By("preparing an administrator-owned reader account and separate destination credential reference")
@@ -240,123 +363,6 @@ var _ = Describe("Minimal fresh restore and scheduled restore tests", Label("res
 			Expect(readerAccount.UID).To(Equal(readerUID))
 			Expect(readerAccount.OwnerReferences).To(BeEmpty())
 		})
-
-		It("retains an applied target until the administrator accepts a paused handoff", Label("case:restore-minimal-retain"), func() {
-			request := newRequest("retained", "Retain")
-			Expect(c.Create(ctx, request)).To(Succeed())
-			Eventually(func(g Gomega) {
-				g.Expect(c.Get(ctx, client.ObjectKeyFromObject(request), request)).To(Succeed())
-				g.Expect(request.Status.Target).NotTo(BeNil(), request.Status.Message)
-				g.Expect(request.Status.Target.AppliedAt).NotTo(BeNil(), request.Status.Message)
-			}, 8*time.Minute, 2*time.Second).Should(Succeed())
-			Expect(request.Status.Target.BootstrapClusterID).NotTo(Equal(snapshot.ExpectedClusterID))
-			Expect(request.Status.SubmissionClaim.Digest).To(Equal(snapshot.ExpectedDigest))
-			cluster := &api.OpenBaoCluster{}
-			Expect(c.Get(ctx, client.ObjectKey{
-				Namespace: request.Namespace,
-				Name:      request.Spec.Cluster,
-			}, cluster)).To(Succeed())
-			service := &corev1.Service{}
-			Expect(c.Get(ctx, client.ObjectKey{Namespace: request.Namespace, Name: request.Spec.Cluster + "-public"}, service)).To(Succeed())
-			Expect(service.Spec.IPFamilies).To(Equal(template.Service.IPFamilies))
-			Expect(service.Spec.IPFamilyPolicy).To(Equal(template.Service.IPFamilyPolicy))
-			By("checking ready client Service backends for each destination family")
-			Eventually(func(g Gomega) {
-				slices := &discoveryv1.EndpointSliceList{}
-				g.Expect(c.List(ctx, slices, client.InNamespace(request.Namespace),
-					client.MatchingLabels{discoveryv1.LabelServiceName: service.Name})).To(Succeed())
-				for _, family := range template.Service.IPFamilies {
-					found := false
-					for _, slice := range slices.Items {
-						if slice.AddressType != discoveryv1.AddressType(family) {
-							continue
-						}
-						for _, endpoint := range slice.Endpoints {
-							if endpoint.Conditions.Ready != nil && *endpoint.Conditions.Ready &&
-								endpoint.TargetRef != nil && endpoint.TargetRef.Name == request.Spec.Cluster+"-0" {
-								found = true
-							}
-						}
-					}
-					g.Expect(found).To(BeTrue(), "no ready target backend for %s", family)
-				}
-			}, time.Minute, time.Second).Should(Succeed())
-			AddReportEntry("fresh-restore-service-families", map[string]any{
-				"sourceFamilies": source.Spec.Service.IPFamilies,
-				"targetFamilies": service.Spec.IPFamilies, "targetClusterIPs": service.Spec.ClusterIPs,
-			})
-			Expect(cluster.Annotations[constants.AnnotationRestoreHold]).To(Equal(string(request.UID)))
-			By("authenticating independently and reading the restored fixture data")
-			admin := crossClusterAdministrator(ctx, c, cluster, fixture.password)
-			Eventually(admin.login, time.Minute, time.Second).Should(Succeed())
-			data, err := admin.read("secret/recovery-proof")
-			Expect(err).NotTo(HaveOccurred())
-			Expect(data["value"]).To(Equal("from-source-snapshot"))
-
-			By("restarting the target and verifying that authentication and data survive")
-			pod := &corev1.Pod{}
-			Expect(c.Get(ctx, client.ObjectKey{Namespace: cluster.Namespace, Name: cluster.Name + "-0"}, pod)).To(Succeed())
-			originalUID := pod.UID
-			controllerUser := "system:serviceaccount:" + operatorNamespace + ":openbao-operator-controller"
-			controllerGroups := []string{"system:serviceaccounts", "system:serviceaccounts:" + operatorNamespace, "system:authenticated"}
-			Expect(helpers.RunWithImpersonation(ctx, fixture.config, c.Scheme(), controllerUser, controllerGroups,
-				func(controller client.Client) error {
-					return controller.Delete(ctx, pod, client.Preconditions{UID: &originalUID})
-				})).To(Succeed())
-			Eventually(func(g Gomega) {
-				g.Expect(c.Get(ctx, client.ObjectKey{Namespace: cluster.Namespace, Name: cluster.Name + "-0"}, pod)).To(Succeed())
-				g.Expect(pod.UID).NotTo(Equal(originalUID))
-				g.Expect(pod.Status.ContainerStatuses).NotTo(BeEmpty())
-				for _, status := range pod.Status.ContainerStatuses {
-					g.Expect(status.Ready).To(BeTrue())
-				}
-			}, 3*time.Minute, time.Second).Should(Succeed())
-			restarted := crossClusterAdministrator(ctx, c, cluster, fixture.password)
-			Eventually(restarted.login, time.Minute, time.Second).Should(Succeed())
-			data, err = restarted.read("secret/recovery-proof")
-			Expect(err).NotTo(HaveOccurred())
-			Expect(data["value"]).To(Equal("from-source-snapshot"))
-			before := request.DeepCopy()
-			request.Annotations = map[string]string{constants.AnnotationRestoreAcknowledge: string(request.UID) + "/Abandon"}
-			Expect(c.Patch(ctx, request, client.MergeFrom(before))).To(Succeed())
-			Eventually(func(g Gomega) {
-				g.Expect(c.Get(ctx, client.ObjectKeyFromObject(request), request)).To(Succeed())
-				g.Expect(request.Status.Phase).To(Equal(api.RestorePhaseUnknown))
-				g.Expect(request.Status.AdministratorDisposition).To(Equal(api.RestoreAdministratorAbandon))
-				g.Expect(request.Status.Target.AppliedAt).NotTo(BeNil())
-				g.Expect(c.Get(ctx, client.ObjectKeyFromObject(cluster), cluster)).To(Succeed())
-				g.Expect(cluster.Spec.Paused).To(BeTrue())
-				g.Expect(cluster.Annotations[constants.AnnotationRestoreHold]).To(BeEmpty())
-			}, time.Minute, 2*time.Second).Should(Succeed())
-		})
-
-		It("cleans a cancelled disposable target and its data volume", Label("case:restore-minimal-cancel"), func() {
-			request := newRequest("cancelled", "Disposable")
-			request.Spec.CleanupAfterSeconds = 300
-			Expect(c.Create(ctx, request)).To(Succeed())
-			Eventually(func(g Gomega) {
-				g.Expect(c.Get(ctx, client.ObjectKeyFromObject(request), request)).To(Succeed())
-				g.Expect(request.Status.Target).NotTo(BeNil())
-				g.Expect(request.Status.Target.AppliedAt).NotTo(BeNil(), request.Status.Message)
-			}, 5*time.Minute, 2*time.Second).Should(Succeed())
-			By("withdrawing approval without blocking cleanup of the admitted target")
-			setMinimalDestinationApproval(ctx, c, destinationFW.Namespace, false)
-			Eventually(func() error {
-				return c.Create(ctx, newRequest("approval-withdrawn", "Disposable"), client.DryRunAll)
-			}, time.Minute, time.Second).Should(MatchError(ContainSubstring("openbao.org/restore-target-approved")))
-			Expect(c.Delete(ctx, request)).To(Succeed())
-			Eventually(func(g Gomega) {
-				g.Expect(apierrors.IsNotFound(c.Get(ctx, client.ObjectKeyFromObject(request), &api.OpenBaoRestore{}))).To(BeTrue())
-				key := client.ObjectKey{
-					Namespace: request.Namespace,
-					Name:      request.Spec.Cluster,
-				}
-				g.Expect(apierrors.IsNotFound(c.Get(ctx, key, &api.OpenBaoCluster{}))).To(BeTrue())
-				key.Name = "data-" + request.Spec.Cluster + "-0"
-				g.Expect(apierrors.IsNotFound(c.Get(ctx, key, &corev1.PersistentVolumeClaim{}))).To(BeTrue())
-			}, 3*time.Minute, 2*time.Second).Should(Succeed())
-		})
-
 	})
 })
 
