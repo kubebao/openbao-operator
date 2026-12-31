@@ -64,6 +64,7 @@ func runBackupFirstUpgradeCase(
 		}, 5*time.Minute, 5*time.Second).Should(BeTrue())
 	})
 
+	Expect(admin.Create(ctx, newBackupNetworkPolicy(tenantNamespace, cluster.Name, rustfsName, 9000, "backup"))).To(Succeed())
 	waitForBackupFirstClusterReady(ctx, admin, clusterKey, initialVersion)
 
 	By("configuring a backup Job that remains pending")
@@ -486,6 +487,7 @@ var _ = Describe("Upgrade Strategies: Operation Lock Contention", Label("upgrade
 			},
 		}
 		Expect(admin.Create(ctx, lockCluster)).To(Succeed())
+		Expect(admin.Create(ctx, newBackupNetworkPolicy(tenantNamespace, lockCluster.Name, rustfsName, 9000, "backup"))).To(Succeed())
 
 		Eventually(func(g Gomega) {
 			updated := &openbaov1alpha1.OpenBaoCluster{}
