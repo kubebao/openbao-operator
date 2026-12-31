@@ -251,6 +251,7 @@ jobs:
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # 0.36.0
         with:
           skip-setup-trivy: true
+          cache: ${{ github.event_name != 'merge_group' }}
           scan-type: fs
           scan-ref: .
           scanners: vuln,misconfig
@@ -291,6 +292,7 @@ jobs:
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # 0.36.0
         with:
           skip-setup-trivy: true
+          cache: ${{ github.event_name != 'merge_group' }}
           scan-type: image
           image-ref: local/openbao-operator:scan
           severity: HIGH,CRITICAL
@@ -303,6 +305,7 @@ jobs:
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # 0.36.0
         with:
           skip-setup-trivy: true
+          cache: ${{ github.event_name != 'merge_group' }}
           scan-type: image
           image-ref: local/openbao-init:scan
           severity: HIGH,CRITICAL
@@ -315,6 +318,7 @@ jobs:
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # 0.36.0
         with:
           skip-setup-trivy: true
+          cache: ${{ github.event_name != 'merge_group' }}
           scan-type: image
           image-ref: local/openbao-backup:scan
           severity: HIGH,CRITICAL
