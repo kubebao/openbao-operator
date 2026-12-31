@@ -4,13 +4,10 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 KUSTOMIZE_BIN="${KUSTOMIZE_BIN:-${ROOT_DIR}/bin/kustomize}"
 
+# Other kustomize versions can fail on config/default.
 if [ ! -x "${KUSTOMIZE_BIN}" ]; then
-  if command -v kustomize >/dev/null 2>&1; then
-    KUSTOMIZE_BIN="$(command -v kustomize)"
-  else
-    echo "error: kustomize is required. Run 'make bootstrap' first." >&2
-    exit 1
-  fi
+  echo "error: ${KUSTOMIZE_BIN} is missing. Run 'make kustomize' first." >&2
+  exit 1
 fi
 
 OPERATOR_VERSION="${OPERATOR_VERSION:-edge}"
