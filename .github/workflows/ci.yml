@@ -348,8 +348,9 @@ jobs:
           node-version: "24"
           package-manager-cache: false
 
-      - name: Run actionlint
-        run: make verify-workflows
+      # The three parts of this target are independent: actionlint, the release scripts, and the CI tools.
+      - name: Verify workflows, release automation, and CI tools
+        run: make --jobs=3 --output-sync=target verify-workflows
 
   devenv-contract:
     name: Devenv Contract (advisory)
