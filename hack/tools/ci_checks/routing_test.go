@@ -317,7 +317,7 @@ func TestSharedExecutionChangesSelectEveryLaneFamily(t *testing.T) {
 func TestLintInputRouting(t *testing.T) {
 	t.Parallel()
 	ast := []string{"lint"}
-	quality := []string{"lint", "verify-fmt", "tidy-check", "verify-vendor", "verify-generated"}
+	quality := []string{"lint", "repository-checks"}
 	for _, test := range []struct {
 		path string
 		jobs []string
@@ -461,7 +461,7 @@ func TestScannerInputRouting(t *testing.T) {
 	t.Parallel()
 	const (
 		security = "security"
-		licenses = "dependency-licenses"
+		licenses = "repository-checks"
 		images   = "security-image"
 		fixture  = ".semgrep/tests/go/example.go"
 		docs     = "website/content/example.md"
@@ -745,7 +745,7 @@ func TestOSVPolicyChangesRequireVendorVerification(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if !plan.Checks["verify-vendor"] {
+				if !plan.Checks["repository-checks"] {
 					t.Fatalf("OSV policy change %s from %s does not require vendor verification", path, head)
 				}
 			}
@@ -839,7 +839,7 @@ func TestSharedSelectionChangesSelectEveryLaneFamily(t *testing.T) {
 			if plan.E2E.Full || plan.E2E.IncludePentest != (path == "test/e2e/suites.yaml") {
 				t.Fatal("shared selection paths must retain their automatic PR coverage")
 			}
-			if path == "hack/ci/route-paths.sh" && !plan.Checks["api-contract"] {
+			if path == "hack/ci/route-paths.sh" && !plan.Checks["repository-checks"] {
 				t.Fatal("matcher changes must run the API contract routing tests")
 			}
 			lanes := plannedLanes(plan)

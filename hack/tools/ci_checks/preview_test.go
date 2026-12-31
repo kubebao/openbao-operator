@@ -315,7 +315,7 @@ func TestAdvisoryComparison(t *testing.T) {
 	compare(eventPullRequest, false)
 
 	manual := makePlan(t, dir, "", "CI_PLAN_MODE=committed", "CI_PLAN_EVENT=workflow_dispatch", "CI_PLAN_MANUAL=backup")
-	if !manual.Expected.Checks["api-contract"] || !manual.Expected.E2E.Scopes["backup"] ||
+	if !manual.Expected.Checks["repository-checks"] || !manual.Expected.E2E.Scopes["backup"] ||
 		manual.Expected.Checks["docs"] || len(manual.Paths) != 0 {
 		t.Fatalf("manual run used diff routing: %+v", manual)
 	}
@@ -446,32 +446,32 @@ func TestOnlySafeLaneFiltersBecomeCommands(t *testing.T) {
 func TestTextPreviewIncludesHostedChecks(t *testing.T) {
 	jobs := readChannelWorkflow(t, "../../../"+ciWorkflow).Jobs
 	plan := changePlan{Expected: checkPlan{Checks: map[string]bool{
-		"security": true, "api-contract": true, "helm": true, "docs": true, "e2e-matrix": true,
+		"security": true, "repository-checks": true, "helm": true, "docs": true, "e2e-matrix": true,
 	}}}
 	view := plan.text()
 	for _, want := range []string{"make vulncheck semgrep-ci security-scan-fs",
-		"bash hack/ci/verify-openshift-helm.sh", "make verify-helm helm-test",
+		"bash hack/ci/verify-openshift-helm.sh", "make verify-helm helm-test helm-e2e-smoke",
 		"make verify-e2e-manifest", "make build-e2e-binaries", "clean checkout",
 		"hack/docs/test-publish-gh-pages.sh", "hack/docs/test-check-published-stable.sh", "hack/docs/test-release-docs.py"} {
 		if !strings.Contains(view, want) {
 			t.Errorf("missing %q", want)
 		}
 	}
-	// Keep both API checks in workflow order. Never run these commands from the preview.
+	// Keep the checks in workflow order. Never run these commands from the preview.
 	previous := -1
 	checks := 0
-	for _, step := range jobs["api-contract"].Steps {
+	for _, step := range jobs["repository-checks"].Steps {
 		if step.Run == "" {
 			continue
 		}
 		index := strings.Index(view, step.Run)
 		if index <= previous {
-			t.Errorf("missing or misplaced API check %q", step.Run)
+			t.Errorf("missing or misplaced check %q", step.Run)
 		}
 		previous = index
 		checks++
 	}
-	if checks != 2 {
-		t.Fatalf("expected two API checks, got %d", checks)
+	if checks != 7 {
+		t.Fatalf("expected seven repository checks, got %d", checks)
 	}
 }

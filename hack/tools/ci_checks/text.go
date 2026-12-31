@@ -13,25 +13,38 @@ import (
 var safeFilter = regexp.MustCompile(`^[a-zA-Z0-9_:. !&|()-]+$`)
 
 var localChecks = map[string]string{
-	"changes": "ci-plan", "lint": "lint-ci", "api-contract": "verify-api-contract",
-	"helm-e2e-smoke": "helm-e2e-smoke", "build-artifacts": "build-linux",
+	"changes": "ci-plan", "lint": "lint-ci", "build-artifacts": "build-linux",
 	"operator-upgrade-e2e": "test-e2e-operator-upgrade", "fork-operator-upgrade-e2e": "test-e2e-operator-upgrade",
 	"e2e-matrix": "verify-e2e-manifest", "security": "vulncheck semgrep-ci security-scan-fs",
-	"dependency-licenses": "license-check", "security-image": "security-scan-built-images",
-	"workflow-lint": "verify-workflows", "verify-fmt": "verify-fmt", "tidy-check": "verify-tidy",
-	"go-toolchain-sync": "verify-go-toolchain-sync", "verify-vendor": "verify-vendor",
-	"verify-generated": "verify-generated", "test-unit": "test", "test-integration": "test-ci", "fuzz": "fuzz",
-	"openbao-config-compat": "verify-openbao-config-compat", "docs": "docs-build", "helm": "verify-helm helm-test",
-	"openbao-policy-26": "test-policy-reconciliation-openbao POLICY_TEST_OPENBAO_IMAGE=openbao/openbao:2.6.5",
-	"openbao-policy-27": "test-policy-reconciliation-openbao POLICY_TEST_OPENBAO_IMAGE=openbao/openbao:2.7.4",
-	"openbao-tls-27":    "test-tls-key-exchange-openbao PQ_TLS_TEST_OPENBAO_IMAGE=openbao/openbao:2.7.4",
-	"openbao-jwt-26":    "test-controller-jwt-openbao OPENBAO_JWT_TEST_IMAGE=openbao/openbao:2.6.5",
-	"openbao-jwt-27":    "test-controller-jwt-openbao OPENBAO_JWT_TEST_IMAGE=openbao/openbao:2.7.4",
+	"security-image": "security-scan-built-images",
+	"workflow-lint":  "verify-workflows",
+	"test-unit":      "test", "test-integration": "test-ci", "fuzz": "fuzz",
+	"openbao-config-compat": "verify-openbao-config-compat", "docs": "docs-build",
+	"helm": "verify-helm helm-test helm-e2e-smoke",
+}
+
+// Jobs that run several separate commands, in workflow order.
+var localCommands = map[string][]string{
+	"repository-checks": {
+		"make verify-go-toolchain-sync", "make verify-fmt", "make verify-generated",
+		"go test -count=1 ./hack/tools/api_inventory ./hack/tools/crd_compatibility ./test/manifests/apicontract",
+		"make verify-api-contract", "make license-check", "make verify-tidy",
+	},
+	"openbao-components": {
+		"make test-policy-reconciliation-openbao POLICY_TEST_OPENBAO_IMAGE=openbao/openbao:2.6.5",
+		"make test-policy-reconciliation-openbao POLICY_TEST_OPENBAO_IMAGE=openbao/openbao:2.7.4",
+		"make test-tls-key-exchange-openbao PQ_TLS_TEST_OPENBAO_IMAGE=openbao/openbao:2.7.4",
+		"make test-controller-jwt-openbao OPENBAO_JWT_TEST_IMAGE=openbao/openbao:2.6.5",
+		"make test-controller-jwt-openbao OPENBAO_JWT_TEST_IMAGE=openbao/openbao:2.7.4",
+	},
 }
 
 // Keep these instructions static. Workflow steps and repository inputs are
 // data, never shell commands to copy into the reproduction instructions.
 func localCommand(job string) string {
+	if commands := localCommands[job]; commands != nil {
+		return strings.Join(commands, "\n    ")
+	}
 	target := localChecks[job]
 	if target == "" {
 		if strings.HasPrefix(job, "build-e2e-image") {
@@ -41,9 +54,6 @@ func localCommand(job string) string {
 	}
 	command := "make " + target
 	switch job {
-	case "api-contract":
-		return "go test -count=1 ./hack/tools/api_inventory ./hack/tools/crd_compatibility ./test/manifests/apicontract" +
-			"\n    " + command
 	case "helm":
 		return command + "\n    bash hack/ci/verify-openshift-helm.sh"
 	case "docs":

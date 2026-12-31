@@ -20,16 +20,15 @@ type targetFixture struct {
 }
 
 // Adapt the paths and jobs from run 51777514536 on #1164 at 7052442ec. GitHub tested it on a
-// target two commits after the event base. Include the five component jobs now run separately.
+// target two commits after the event base. The small checks now share jobs.
 var (
 	advancedPaths = []string{
 		"internal/port/workload/rolling_prefix.go", "test/unit/versionprefix/version_prefix_test.go",
 	}
 	advancedInstances = map[string][]string{
-		"build-artifacts":     {"Build Artifacts"},
-		"build-e2e-images":    {"Build E2E Images Once"},
-		"changes":             {"Detect Changes"},
-		"dependency-licenses": {"Dependency Licenses"},
+		"build-artifacts":  {"Build Artifacts"},
+		"build-e2e-images": {"Build E2E Images Once"},
+		"changes":          {"Detect Changes"},
 		"e2e": {"E2E (Core Lifecycle & Manager)", "E2E (Networking)",
 			"E2E (Security & Tenants)"},
 		"e2e-matrix":           {"Plan E2E Matrix"},
@@ -37,19 +36,11 @@ var (
 		"lint":                 {"Lint"},
 		"operator-upgrade-e2e": {"Operator Upgrade E2E"},
 		"security":             {"Security (vulncheck + Semgrep + Trivy FS)"},
-		"security-image": {"Security (Trivy built image backup-executor)", "Security (Trivy built image config-init)",
-			"Security (Trivy built image manager)"},
-		"test-integration":  {"Envtest Integration"},
-		"test-unit":         {"Unit Tests"},
-		"openbao-policy-26": {"OpenBao Policy 2.6.5"},
-		"openbao-policy-27": {"OpenBao Policy 2.7.4"},
-		"openbao-tls-27":    {"OpenBao TLS 2.7.4"},
-		"openbao-jwt-26":    {"OpenBao Controller JWT 2.6.5"},
-		"openbao-jwt-27":    {"OpenBao Controller JWT 2.7.4"},
-		"tidy-check":        {"Verify go.mod/go.sum"},
-		"verify-fmt":        {"Verify Formatting"},
-		"verify-generated":  {"Verify Generated Artifacts"},
-		"verify-vendor":     {"Verify vendor/"},
+		"security-image":       {"Security (Trivy built images)"},
+		"test-integration":     {"Envtest Integration"},
+		"openbao-components":   {"OpenBao Components"},
+		"repository-checks":    {"Repository Checks"},
+		"test-unit":            {"Unit Tests"},
 	}
 )
 
@@ -294,10 +285,10 @@ func TestAdvancedTargetExpectsEveryRecordedInstance(t *testing.T) {
 	}
 	slices.Sort(got)
 	slices.Sort(want)
-	if len(advancedInstances) != 22 || len(want) != 26 || !slices.Equal(got, want) || len(record.Problems) != 0 {
+	if len(advancedInstances) != 14 || len(want) != 16 || !slices.Equal(got, want) || len(record.Problems) != 0 {
 		t.Errorf("planned instances %q, want %q, problems %q", got, want, record.Problems)
 	}
-	// On a partial rerun, only the affected version has a new start time.
+	// On a partial rerun, only the affected job has a new start time.
 	evidence.Attempt = 2
 	old := evidence.Run.StartedAt
 	fresh := old.Add(time.Hour)
@@ -305,10 +296,10 @@ func TestAdvancedTargetExpectsEveryRecordedInstance(t *testing.T) {
 	for i := range evidence.Jobs {
 		evidence.Jobs[i].StartedAt = &old
 	}
-	evidence.job("OpenBao Controller JWT 2.6.5").StartedAt = &fresh
+	evidence.job("OpenBao Components").StartedAt = &fresh
 	rerun := compare()
-	if len(rerun.Inherited) != len(want) || slices.Contains(rerun.Inherited, `job "OpenBao Controller JWT 2.6.5"`) ||
-		!slices.Contains(rerun.Inherited, `job "OpenBao Controller JWT 2.7.4"`) {
+	if len(rerun.Inherited) != len(want) || slices.Contains(rerun.Inherited, `job "OpenBao Components"`) ||
+		!slices.Contains(rerun.Inherited, `job "Repository Checks"`) {
 		t.Errorf("wrong inherited jobs: %v", rerun.Inherited)
 	}
 	evidence.dropJob("E2E (Networking)")

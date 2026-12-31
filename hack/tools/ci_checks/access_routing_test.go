@@ -102,8 +102,8 @@ func checkAccessJobs(t *testing.T, plan checkPlan, fork bool, path string) {
 	}
 	if strings.HasPrefix(path, "config/rbac/") || strings.HasPrefix(path, "config/policy/") ||
 		strings.HasPrefix(path, "charts/openbao-operator/") {
-		if !plan.Checks["helm"] || !plan.Checks["helm-e2e-smoke"] {
-			t.Error("installer change lost Helm verification or smoke tests")
+		if !plan.Checks["helm"] {
+			t.Error("installer change lost Helm verification and smoke tests")
 		}
 	}
 	for job, want := range map[string]bool{

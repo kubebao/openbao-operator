@@ -266,41 +266,11 @@ jobs:
           skip-dirs: test/manifests,vendor,bin
           trivy-config: .trivy.yaml
 
-  dependency-licenses:
-    name: Dependency Licenses
-    needs: changes
-    if: fromJSON(needs.changes.outputs.expected_checks)['dependency-licenses']
-    runs-on: *runner
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Setup repo tools
-        uses: ./.github/actions/setup-repo-tools
-
-      - name: Verify shipped dependency licenses
-        run: make license-check
-
   security-image:
-    name: Security (Trivy built image ${{ matrix.image_name }})
+    name: Security (Trivy built images)
     needs: changes
     if: fromJSON(needs.changes.outputs.expected_checks)['security-image']
     runs-on: *runner
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - image_name: manager
-            build_target: docker-build
-            image_ref: local/openbao-operator-pr-scan:${{ github.sha }}
-          - image_name: config-init
-            build_target: docker-build-init
-            image_ref: local/openbao-init-pr-scan:${{ github.sha }}
-          - image_name: backup-executor
-            build_target: docker-build-backup
-            image_ref: local/openbao-backup-pr-scan:${{ github.sha }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -310,18 +280,47 @@ jobs:
       - name: Configure Docker Hub cache
         uses: ./.github/actions/setup-docker-mirror
 
-      - name: Build image
-        run: make ${{ matrix.build_target }} IMG="${{ matrix.image_ref }}"
+      - name: Build images
+        run: |
+          set -euo pipefail
+          make docker-build IMG=local/openbao-operator:scan
+          make docker-build-init IMG=local/openbao-init:scan
+          make docker-build-backup IMG=local/openbao-backup:scan
 
       - name: Install Trivy (safe pinned release)
         uses: ./.github/actions/setup-trivy
 
-      - name: Run Trivy image scan
+      - name: Scan the manager image
+        if: ${{ !cancelled() }}
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # 0.36.0
         with:
           skip-setup-trivy: true
           scan-type: image
-          image-ref: ${{ matrix.image_ref }}
+          image-ref: local/openbao-operator:scan
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
+          trivyignores: .trivyignore
+
+      - name: Scan the config-init image
+        if: ${{ !cancelled() }}
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # 0.36.0
+        with:
+          skip-setup-trivy: true
+          scan-type: image
+          image-ref: local/openbao-init:scan
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
+          trivyignores: .trivyignore
+
+      - name: Scan the backup-executor image
+        if: ${{ !cancelled() }}
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # 0.36.0
+        with:
+          skip-setup-trivy: true
+          scan-type: image
+          image-ref: local/openbao-backup:scan
           severity: HIGH,CRITICAL
           ignore-unfixed: true
           exit-code: "1"
@@ -428,10 +427,10 @@ jobs:
       - name: Run linter
         run: make lint-ci
 
-  verify-fmt:
-    name: Verify Formatting
+  repository-checks:
+    name: Repository Checks
     needs: changes
-    if: fromJSON(needs.changes.outputs.expected_checks)['verify-fmt']
+    if: fromJSON(needs.changes.outputs.expected_checks)['repository-checks']
     runs-on: *runner
     steps:
       - name: Checkout
@@ -442,97 +441,33 @@ jobs:
       - name: Setup repo tools
         uses: ./.github/actions/setup-repo-tools
 
-      - name: Verify gofmt
-        run: make verify-fmt
-
-  tidy-check:
-    name: Verify go.mod/go.sum
-    needs: changes
-    if: fromJSON(needs.changes.outputs.expected_checks)['tidy-check']
-    runs-on: *runner
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Setup repo tools
-        uses: ./.github/actions/setup-repo-tools
-
-      - name: Verify tidy
-        run: make verify-tidy
-
-  go-toolchain-sync:
-    name: Verify Go Toolchain Sync
-    needs: changes
-    if: fromJSON(needs.changes.outputs.expected_checks)['go-toolchain-sync']
-    runs-on: *runner
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
+      # Every check runs, so one attempt shows all problems.
       - name: Verify Go toolchain sync
         run: make verify-go-toolchain-sync
 
-  verify-vendor:
-    name: Verify vendor/
-    needs: changes
-    if: fromJSON(needs.changes.outputs.expected_checks)['verify-vendor']
-    runs-on: *runner
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Setup repo tools
-        uses: ./.github/actions/setup-repo-tools
-        with:
-          cache-tools: false
-
-      - name: Verify vendor tree
-        run: make verify-vendor
-
-  verify-generated:
-    name: Verify Generated Artifacts
-    needs: changes
-    if: fromJSON(needs.changes.outputs.expected_checks)['verify-generated']
-    runs-on: *runner
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Setup repo tools
-        uses: ./.github/actions/setup-repo-tools
+      - name: Verify gofmt
+        if: ${{ !cancelled() }}
+        run: make verify-fmt
 
       - name: Verify generated files
+        if: ${{ !cancelled() }}
         run: make verify-generated
 
-  api-contract:
-    name: API Contract
-    needs: changes
-    if: fromJSON(needs.changes.outputs.expected_checks)['api-contract']
-    runs-on: *runner
-    env:
-      GOFLAGS: -mod=vendor
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Setup repo tools
-        uses: ./.github/actions/setup-repo-tools
-
       - name: Test API contract enforcement
+        if: ${{ !cancelled() }}
         run: go test -count=1 ./hack/tools/api_inventory ./hack/tools/crd_compatibility ./test/manifests/apicontract
 
       - name: Verify API contract
+        if: ${{ !cancelled() }}
         run: make verify-api-contract
+
+      - name: Verify vendor tree and shipped dependency licenses
+        if: ${{ !cancelled() }}
+        run: make license-check
+
+      - name: Verify tidy
+        if: ${{ !cancelled() }}
+        run: make verify-tidy
 
   test-unit:
     name: Unit Tests
@@ -596,14 +531,14 @@ jobs:
 
       - *diagnose-failure
 
-  openbao-policy-26:
-    name: OpenBao Policy 2.6.5
+  openbao-components:
+    name: OpenBao Components
     needs: changes
-    if: fromJSON(needs.changes.outputs.expected_checks)['openbao-policy-26']
+    if: fromJSON(needs.changes.outputs.expected_checks)['openbao-components']
     runs-on: *runner
     env:
       GOFLAGS: -mod=vendor
-    steps: &openbao-steps
+    steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -627,46 +562,10 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: component-${{ github.job }}-${{ github.run_id }}-${{ github.run_attempt }}
+          name: openbao-components-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/component.txt
           if-no-files-found: error
           retention-days: 7
-
-  openbao-policy-27:
-    name: OpenBao Policy 2.7.4
-    needs: changes
-    if: fromJSON(needs.changes.outputs.expected_checks)['openbao-policy-27']
-    runs-on: *runner
-    env:
-      GOFLAGS: -mod=vendor
-    steps: *openbao-steps
-
-  openbao-tls-27:
-    name: OpenBao TLS 2.7.4
-    needs: changes
-    if: fromJSON(needs.changes.outputs.expected_checks)['openbao-tls-27']
-    runs-on: *runner
-    env:
-      GOFLAGS: -mod=vendor
-    steps: *openbao-steps
-
-  openbao-jwt-26:
-    name: OpenBao Controller JWT 2.6.5
-    needs: changes
-    if: fromJSON(needs.changes.outputs.expected_checks)['openbao-jwt-26']
-    runs-on: *runner
-    env:
-      GOFLAGS: -mod=vendor
-    steps: *openbao-steps
-
-  openbao-jwt-27:
-    name: OpenBao Controller JWT 2.7.4
-    needs: changes
-    if: fromJSON(needs.changes.outputs.expected_checks)['openbao-jwt-27']
-    runs-on: *runner
-    env:
-      GOFLAGS: -mod=vendor
-    steps: *openbao-steps
 
   fuzz:
     name: Fuzz Smoke
@@ -744,6 +643,7 @@ jobs:
     needs: changes
     if: fromJSON(needs.changes.outputs.expected_checks)['helm']
     runs-on: *runner
+    timeout-minutes: 20
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -773,33 +673,18 @@ jobs:
       - name: Verify OpenShift templating (SCC-compatible)
         run: bash hack/ci/verify-openshift-helm.sh
 
-  helm-e2e-smoke:
-    name: Helm E2E Smoke (kind)
-    runs-on: *runner
-    timeout-minutes: 20
-    needs: changes
-    if: fromJSON(needs.changes.outputs.expected_checks)['helm-e2e-smoke']
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
       - name: Configure Docker Hub cache
+        if: ${{ !cancelled() && needs.changes.outputs.chart == 'true' }}
         uses: ./.github/actions/setup-docker-mirror
 
-      - name: Setup repo tools
-        uses: ./.github/actions/setup-repo-tools
-
-      - name: Setup Helm
-        uses: ./.github/actions/setup-helm
-
       - name: Setup Kubernetes CLI tools
+        if: ${{ !cancelled() && needs.changes.outputs.chart == 'true' }}
         uses: ./.github/actions/setup-kubernetes-tools
         with:
           install-dir: bin/
 
       - name: Run Helm E2E smoke
+        if: ${{ !cancelled() && needs.changes.outputs.chart == 'true' }}
         env:
           GOFLAGS: -mod=vendor
         run: make helm-e2e-smoke
@@ -1295,27 +1180,16 @@ jobs:
       - changes
       - security
       - security-image
-      - dependency-licenses
       - workflow-lint
       - lint
-      - verify-fmt
-      - tidy-check
-      - go-toolchain-sync
-      - verify-vendor
-      - verify-generated
-      - api-contract
+      - repository-checks
       - test-unit
       - test-integration
-      - openbao-policy-26
-      - openbao-policy-27
-      - openbao-tls-27
-      - openbao-jwt-26
-      - openbao-jwt-27
+      - openbao-components
       - fuzz
       - openbao-config-compat
       - docs
       - helm
-      - helm-e2e-smoke
       - build-artifacts
       - build-e2e-images
       - build-e2e-image-artifacts
@@ -1414,19 +1288,10 @@ jobs:
       - security
       - workflow-lint
       - lint
-      - verify-fmt
-      - tidy-check
-      - go-toolchain-sync
-      - verify-vendor
-      - verify-generated
-      - api-contract
+      - repository-checks
       - test-unit
       - test-integration
-      - openbao-policy-26
-      - openbao-policy-27
-      - openbao-tls-27
-      - openbao-jwt-26
-      - openbao-jwt-27
+      - openbao-components
       - openbao-config-compat
       - docs
       - helm

@@ -307,21 +307,17 @@ which use artifacts. `fork` in the plan shows whether a member comes from a fork
 | Job | Local command |
 | --- | --- |
 | Lint | `make lint-ci` |
-| Verify Formatting, go.mod/go.sum, Go Toolchain Sync, vendor/ | `make verify-fmt verify-tidy verify-go-toolchain-sync verify-vendor` |
-| Verify Generated Artifacts | `make verify-generated` |
-| API Contract | Run the enforcement tests below, then `make verify-api-contract` |
+| Repository Checks | `make verify-go-toolchain-sync verify-fmt verify-generated`, the API contract commands below, then `make license-check verify-tidy` |
 | Unit Tests | `make test` |
 | Envtest Integration | `make test-ci` |
-| OpenBao Policy 2.6.5 and 2.7.4 | `make test-policy-reconciliation-openbao POLICY_TEST_OPENBAO_IMAGE=openbao/openbao:<version>` |
-| OpenBao TLS 2.7.4 | `make test-tls-key-exchange-openbao` |
-| OpenBao Controller JWT 2.6.5 and 2.7.4 | `make test-controller-jwt-openbao OPENBAO_JWT_TEST_IMAGE=openbao/openbao:<version>` |
+| OpenBao Components | Run the component commands below |
 | Fuzz Smoke | `make fuzz` |
 | OpenBao Config Compatibility | `make verify-openbao-config-compat` |
-| Security, Dependency Licenses | `make vulncheck semgrep-ci security-scan-fs license-check` |
+| Security (vulncheck, Semgrep, Trivy FS) | `make vulncheck semgrep-ci security-scan-fs` |
+| Security (Trivy built images) | `make security-scan-built-images` |
 | Workflow Lint | `make verify-workflows` |
 | Docs Build | `make docs-build` |
-| Helm Chart | `make verify-helm helm-test`, then `bash hack/ci/verify-openshift-helm.sh` |
-| Helm E2E Smoke | `make helm-e2e-smoke` |
+| Helm Chart | `make verify-helm helm-test helm-e2e-smoke`, then `bash hack/ci/verify-openshift-helm.sh` |
 | Operator Upgrade E2E | `make test-e2e-operator-upgrade` |
 | E2E lanes | `make test-e2e E2E_LABEL_FILTER=...` (see [Run E2E tests](../testing/#run-e2e-tests)) |
 
@@ -332,20 +328,30 @@ go test -count=1 ./hack/tools/api_inventory ./hack/tools/crd_compatibility ./tes
 make verify-api-contract
 ```
 
-`API Contract` rejects unclassified API fields, stale inventory snapshots, and breaking or review-required schema
+This check rejects unclassified API fields, stale inventory snapshots, and breaking or review-required schema
 changes against the latest released CRDs. `make report-crd-compatibility` prints a diagnostic report.
+
+`OpenBao Components` runs these commands against real OpenBao containers.
+
+```sh
+make test-policy-reconciliation-openbao POLICY_TEST_OPENBAO_IMAGE=openbao/openbao:<version> # 2.6.5 and 2.7.4
+make test-controller-jwt-openbao OPENBAO_JWT_TEST_IMAGE=openbao/openbao:<version>           # 2.6.5 and 2.7.4
+make test-tls-key-exchange-openbao                                                       # 2.7.4
+```
+
+`Repository Checks` and `OpenBao Components` run every check, even after one fails.
 
 E2E lanes come from `test/e2e/suites.yaml`. Do not duplicate routing or version values in workflow logic. Run
 `make e2e-ci-matrix` to see the full matrix, and `make test-ci-tools` after changing routing or reporting code.
 
 ### Investigate an OpenBao component failure
 
-When CI selects the Go tests, it runs the five OpenBao checks in separate Docker jobs. Each job must pass
+When CI selects the Go tests, `OpenBao Components` runs the five OpenBao checks one after another. All must pass
 for `CI Required` and, on pushes to `main`, for the Edge candidate build. Unit Tests and Envtest Integration
-can finish independently. To reproduce a component check, replace `<version>` with the version in the job name.
+can finish independently. The log prints the command that reproduces each check.
 
-1. Open the first failing attempt. Match the job, revision, run and attempt to
-   `component-<job>-<run>-<attempt>`. CI retains each artifact for seven days. A cancelled runner might stop
+1. Open the first failing attempt. Match the revision, run and attempt to
+   `openbao-components-<run>-<attempt>`. CI retains each artifact for seven days. A cancelled runner might stop
    before upload. A missing artifact or a skipped case leaves the check unverified.
 2. Read the first failure before the cleanup steps. Check the phase, last completed operation, elapsed time,
    assertion location and Docker exit status when available. Docker exit 125 alone does not establish a cause.

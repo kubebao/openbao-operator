@@ -12,6 +12,9 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
+// The CI job that runs the API contract gate with the other repository checks.
+const ciContractJob = "repository-checks"
+
 type workflow struct {
 	Jobs map[string]workflowJob `yaml:"jobs"`
 }
@@ -51,14 +54,13 @@ func TestAPIContractPreservesOperatorUpgradeHarness(t *testing.T) {
 func TestAPIContractWorkflowDependencies(t *testing.T) {
 	ci := readWorkflow(t, "ci.yml")
 	candidate := readWorkflow(t, "release-candidate.yml")
-	for _, w := range []workflow{ci, candidate} {
-		gate, ok := w.Jobs["api-contract"]
-		if !ok || gate.ContinueOnError || findStep(t, gate, "Verify API contract").ContinueOnError {
+	for _, gate := range []workflowJob{ci.Jobs[ciContractJob], candidate.Jobs["api-contract"]} {
+		if gate.ContinueOnError || findStep(t, gate, "Verify API contract").ContinueOnError {
 			t.Fatal("API contract must be a blocking job and step")
 		}
 	}
 	for _, job := range []string{"ci-required", "build-edge-candidate"} {
-		assertNeeds(t, ci.Jobs[job], "api-contract")
+		assertNeeds(t, ci.Jobs[job], ciContractJob)
 	}
 	for _, job := range []string{"authorize", "build", "rebuild", "qualified"} {
 		assertNeeds(t, candidate.Jobs[job], "api-contract")
@@ -71,8 +73,8 @@ func TestAPIContractWorkflowDependencies(t *testing.T) {
 		baseline.Env["OPERATOR_UPGRADE_E2E_TARGET_RELEASE"] != "${{ needs.prepare.outputs.version }}" {
 		t.Fatal("candidate qualification must reject stale runtime baseline pins before publication approval")
 	}
-	want := "fromJSON(needs.changes.outputs.expected_checks)['api-contract']"
-	if ci.Jobs["api-contract"].If != want {
+	want := "fromJSON(needs.changes.outputs.expected_checks)['" + ciContractJob + "']"
+	if ci.Jobs[ciContractJob].If != want {
 		t.Fatal("CI must gate contract changes, main pushes, and manual runs")
 	}
 	if ci.Jobs["changes"].Outputs["api_contract"] != "${{ steps.diff.outputs.api_contract }}" {
@@ -126,14 +128,14 @@ func TestAPIContractResultBlocksRequiredCI(t *testing.T) {
 	if err != nil {
 		t.Fatalf("build required gate: %v\n%s", err, output)
 	}
-	plan := `{"version":1,"sha":"head","event":"pull_request","checks":{"changes":true,"api-contract":true}}`
+	plan := `{"version":1,"sha":"head","event":"pull_request","checks":{"changes":true,"` + ciContractJob + `":true}}`
 	if err := os.WriteFile(filepath.Join(routingDir, "expected-checks.json"), []byte(plan), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	for _, result := range []string{"success", "failure", "cancelled", "skipped"} {
 		t.Run(result, func(t *testing.T) {
 			needs, err := json.Marshal(map[string]map[string]string{
-				"changes": {"result": "success"}, "api-contract": {"result": result},
+				"changes": {"result": "success"}, ciContractJob: {"result": result},
 			})
 			if err != nil {
 				t.Fatal(err)
@@ -146,7 +148,7 @@ func TestAPIContractResultBlocksRequiredCI(t *testing.T) {
 				}
 				return
 			}
-			if err == nil || !strings.Contains(output, "api-contract: "+result) {
+			if err == nil || !strings.Contains(output, ciContractJob+": "+result) {
 				t.Fatalf("API contract %s must block CI Required: error=%v\n%s", result, err, output)
 			}
 		})

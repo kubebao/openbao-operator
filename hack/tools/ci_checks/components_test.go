@@ -9,9 +9,7 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-var componentJobs = []string{
-	"openbao-policy-26", "openbao-policy-27", "openbao-tls-27", "openbao-jwt-26", "openbao-jwt-27",
-}
+var componentJobs = []string{"openbao-components"}
 
 func checkComponentJobs(t *testing.T, plan checkPlan) {
 	t.Helper()
@@ -40,7 +38,7 @@ func checkComponentJobs(t *testing.T, plan checkPlan) {
 	}
 }
 
-func TestIndependentComponentJobs(t *testing.T) {
+func TestComponentJobEvidence(t *testing.T) {
 	data, err := os.ReadFile("../../../" + ciWorkflow)
 	if err != nil {
 		t.Fatal(err)
@@ -75,14 +73,14 @@ func TestIndependentComponentJobs(t *testing.T) {
 	for _, name := range componentJobs {
 		job := workflow.Jobs[name]
 		if job.Needs.Value != "changes" || job.Ignore || job.Permissions.Kind != 0 || len(job.Steps) != 5 {
-			t.Fatalf("%s must run independently with inherited read permissions", name)
+			t.Fatalf("%s must run with inherited read permissions", name)
 		}
 		run, upload := job.Steps[3], job.Steps[4]
 		if run.If != "" || run.Ignore || !strings.Contains(run.Run, "set -euo pipefail") ||
 			!strings.Contains(run.Run, `go run ./hack/tools/openbao_component | tee "$RUNNER_TEMP/component.txt"`) ||
 			upload.If != "always()" || !strings.HasPrefix(upload.Uses, "actions/upload-artifact@") ||
 			upload.With["path"] != "${{ runner.temp }}/component.txt" || upload.With["overwrite"] != "" ||
-			upload.With["name"] != "component-${{ github.job }}-${{ github.run_id }}-${{ github.run_attempt }}" {
+			upload.With["name"] != "openbao-components-${{ github.run_id }}-${{ github.run_attempt }}" {
 			t.Errorf("%s must preserve test status and isolate attempt evidence", name)
 		}
 	}

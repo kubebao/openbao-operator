@@ -79,8 +79,8 @@ func TestWorkflowAPIContractCommands(t *testing.T) {
 					t.Fatalf("refresh fixture inventory: %v\n%s", err, output)
 				}
 			}
-			for _, workflow := range []string{"ci.yml", "release-candidate.yml"} {
-				gate := readWorkflow(t, workflow).Jobs["api-contract"]
+			for workflow, job := range map[string]string{"ci.yml": ciContractJob, "release-candidate.yml": "api-contract"} {
+				gate := readWorkflow(t, workflow).Jobs[job]
 				step := findStep(t, gate, "Verify API contract")
 				output, err := runCommand(t, dir, []string{"CRD_COMPAT_MODE=report"}, "bash", "-ec", step.Run)
 				if tt.want == "" {

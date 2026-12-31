@@ -37,15 +37,15 @@ func TestBuildPlanEventAndTrustPolicy(t *testing.T) {
 		required, excluded []string
 	}{
 		{"docs PR", eventPullRequest, "owner/repo", nil, []string{"docs"},
-			[]string{changesJob, "docs"}, []string{"e2e", "test-unit", "api-contract"}},
+			[]string{changesJob, "docs"}, []string{"e2e", "test-unit", "repository-checks"}},
 		{"contract PR", eventPullRequest, "owner/repo", nil, []string{"api_contract"},
-			[]string{changesJob, "api-contract"}, []string{"e2e", "test-unit"}},
+			[]string{changesJob, "repository-checks"}, []string{"e2e", "test-unit"}},
 		{"main push", eventPush, "", nil, nil,
-			[]string{"e2e", "test-unit", "security", "api-contract", "operator-upgrade-e2e"}, []string{"helm-e2e-smoke"}},
+			[]string{"e2e", "test-unit", "security", "repository-checks", "helm", "operator-upgrade-e2e"}, nil},
 		{"ordinary manual run", eventWorkflowDispatch, "", nil, nil,
-			[]string{changesJob, "api-contract"}, []string{"e2e", "test-unit"}},
+			[]string{changesJob, "repository-checks"}, []string{"e2e", "test-unit"}},
 		{"manual backup", eventWorkflowDispatch, "", nil, []string{"manual_e2e_requested", "manual_backup_e2e"},
-			[]string{"e2e", "build-e2e-images", "operator-upgrade-e2e", "api-contract"}, []string{"test-unit"}},
+			[]string{"e2e", "build-e2e-images", "operator-upgrade-e2e", "repository-checks"}, []string{"test-unit"}},
 		{"same repo source", eventPullRequest, "owner/repo", nil, []string{"e2e", "go_tests"},
 			[]string{"e2e", "test-unit", "test-integration"}, []string{"docs"}},
 		{"fork source", eventPullRequest, "fork/repo", []string{"ci:full-e2e"}, []string{"e2e", "go_tests"},
@@ -57,7 +57,7 @@ func TestBuildPlanEventAndTrustPolicy(t *testing.T) {
 		{"operator upgrade only", eventPullRequest, "owner/repo", nil, []string{"operator_upgrade_e2e"},
 			[]string{"build-artifacts", "build-e2e-images", "operator-upgrade-e2e"}, []string{"e2e", "e2e-matrix"}},
 		{"chart", eventPullRequest, "owner/repo", nil, []string{"chart"},
-			[]string{"helm", "helm-e2e-smoke"}, []string{"e2e"}},
+			[]string{"helm"}, []string{"e2e"}},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -299,7 +299,7 @@ func TestCLIPlanAndCheck(t *testing.T) {
 	if err := json.Unmarshal([]byte(value), &checks); err != nil {
 		t.Fatal(err)
 	}
-	if !checks["api-contract"] || checks["e2e"] {
+	if !checks["repository-checks"] || checks["e2e"] {
 		t.Fatal("incorrect workflow output expectations")
 	}
 	results := successfulResults(recorded)
@@ -312,7 +312,7 @@ func TestCLIPlanAndCheck(t *testing.T) {
 	if err := run(check); err != nil {
 		t.Fatal(err)
 	}
-	results["api-contract"] = jobResult{"skipped"}
+	results["repository-checks"] = jobResult{"skipped"}
 	if err := writeJSON(needsPath, results); err != nil {
 		t.Fatal(err)
 	}

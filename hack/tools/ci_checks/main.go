@@ -227,25 +227,20 @@ func buildPlan(
 	}
 	build := e2e || routes["operator_upgrade_e2e"]
 	checks := map[string]bool{
-		changesJob:        true,
-		"lint":            mainPush || routes["go_quality"] || routes["ast_grep"],
-		"api-contract":    mainPush || eventName == eventWorkflowDispatch || routes["api_contract"],
-		"helm-e2e-smoke":  routes["chart"],
+		changesJob: true,
+		"lint":     mainPush || routes["go_quality"] || routes["ast_grep"],
+		"repository-checks": mainPush || eventName == eventWorkflowDispatch || routes["go_quality"] ||
+			routes["go_toolchain"] || routes["dependency_licenses"] || routes["api_contract"],
 		"build-artifacts": build, "build-e2e-images": build && !fork,
 		"build-e2e-image-artifacts": build && fork,
 		"operator-upgrade-e2e":      build && !fork, "fork-operator-upgrade-e2e": build && fork,
 		"e2e-matrix": e2e, "e2e": e2e && !fork, "fork-e2e": e2e && fork,
 	}
 	for job, route := range map[string]string{
-		"security": "security_scan", "dependency-licenses": "dependency_licenses", "security-image": "security_image",
-		"workflow-lint": "workflow", "verify-fmt": "go_quality", "tidy-check": "go_quality",
-		"go-toolchain-sync": "go_toolchain", "verify-vendor": "go_quality", "verify-generated": "go_quality",
-		"test-unit": "go_tests", "test-integration": "go_tests", "fuzz": "fuzz",
-		"openbao-policy-26":     "go_tests",
-		"openbao-policy-27":     "go_tests",
-		"openbao-tls-27":        "go_tests",
-		"openbao-jwt-26":        "go_tests",
-		"openbao-jwt-27":        "go_tests",
+		"security": "security_scan", "security-image": "security_image",
+		"workflow-lint": "workflow",
+		"test-unit":     "go_tests", "test-integration": "go_tests", "fuzz": "fuzz",
+		"openbao-components":    "go_tests",
 		"openbao-config-compat": "config_compat", "docs": "docs", "helm": "chart",
 	} {
 		checks[job] = mainPush || routes[route]
