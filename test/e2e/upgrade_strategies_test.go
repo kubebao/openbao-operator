@@ -16,6 +16,7 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -229,12 +230,65 @@ var _ = Describe("Upgrade Strategies", Label("upgrade", "upgrades", "cluster", "
 			tenantNamespace string
 			tenantFW        *framework.Framework
 			upgradeCluster  *openbaov1alpha1.OpenBaoCluster
+			originalVoters  *appsv1.StatefulSet
 			initialVersion  string
 			initialImage    string
 			targetVersion   string
 			targetImage     string
 			admin           client.Client
 		)
+
+		readCluster := func(g Gomega, request *openbaov1alpha1.OpenBaoCluster) *openbaov1alpha1.OpenBaoCluster {
+			GinkgoHelper()
+			got := &openbaov1alpha1.OpenBaoCluster{}
+			g.Expect(admin.Get(ctx, client.ObjectKeyFromObject(request), got)).To(Succeed())
+			Expect(checkProbeRequest(request, got)).To(Succeed())
+			return got
+		}
+
+		expectReaderServing := func(g Gomega, updated *openbaov1alpha1.OpenBaoCluster) {
+			GinkgoHelper()
+			g.Expect(updated.Status.ReadReplicas).NotTo(BeNil())
+			g.Expect(updated.Status.ReadReplicas.ReadyReplicas).To(HaveValue(Equal(int32(1))))
+			g.Expect(updated.Status.ReadReplicas.RegisteredReplicas).To(HaveValue(Equal(int32(1))))
+			for _, condType := range []openbaov1alpha1.ConditionType{
+				openbaov1alpha1.ConditionReadReplicasReady,
+				openbaov1alpha1.ConditionReadServingAvailable,
+				openbaov1alpha1.ConditionRaftMembershipReady,
+			} {
+				cond := meta.FindStatusCondition(updated.Status.Conditions, string(condType))
+				g.Expect(cond).NotTo(BeNil(), "expected read-replica condition %s", condType)
+				g.Expect(cond.Status).To(Equal(metav1.ConditionTrue), "expected read-replica condition %s to be true", condType)
+			}
+		}
+		expectReaderConfigured := func(g Gomega, updated *openbaov1alpha1.OpenBaoCluster) {
+			GinkgoHelper()
+			expectReaderServing(g, updated)
+			g.Expect(updated.Status.ReadReplicas.DesiredReplicas).To(Equal(int32(1)))
+			storage := meta.FindStatusCondition(updated.Status.Conditions, string(openbaov1alpha1.ConditionReadReplicaStorageConfigured))
+			g.Expect(storage).NotTo(BeNil(), "expected read-replica storage condition")
+			g.Expect(storage.Status).To(Equal(metav1.ConditionTrue), "expected configured read-replica storage")
+		}
+		expectReaderPoolReady := func(g Gomega) {
+			GinkgoHelper()
+			readSts := &appsv1.StatefulSet{}
+			g.Expect(admin.Get(ctx, types.NamespacedName{
+				Name:      resourceidentity.ReadReplicaStatefulSetName(upgradeCluster),
+				Namespace: tenantNamespace,
+			}, readSts)).To(Succeed())
+			g.Expect(readSts.Status.ReadyReplicas).To(Equal(int32(1)))
+		}
+
+		// Reobserve the held Pod and cluster only on a definite conflict.
+		submit := func(g Gomega, before, request *openbaov1alpha1.OpenBaoCluster) *openbaov1alpha1.OpenBaoCluster {
+			GinkgoHelper()
+			got, err := patchProbeRequest(ctx, admin, before, request)
+			if apierrors.IsConflict(err) {
+				g.Expect(err).NotTo(HaveOccurred())
+			}
+			Expect(err).NotTo(HaveOccurred())
+			return got
+		}
 
 		BeforeAll(func() {
 			var err error
@@ -260,10 +314,10 @@ var _ = Describe("Upgrade Strategies", Label("upgrade", "upgrades", "cluster", "
 				Service:  &openbaov1alpha1.ReadReplicaServiceConfig{Enabled: true},
 			}
 			Expect(admin.Create(ctx, upgradeCluster)).To(Succeed())
+			Expect(upgradeCluster.UID).NotTo(BeEmpty())
 
 			Eventually(func(g Gomega) {
-				updated := &openbaov1alpha1.OpenBaoCluster{}
-				g.Expect(admin.Get(ctx, types.NamespacedName{Name: upgradeCluster.Name, Namespace: tenantNamespace}, updated)).To(Succeed())
+				updated := readCluster(g, upgradeCluster)
 				g.Expect(updated.Status.Initialized).To(BeTrue())
 				g.Expect(updated.Status.CurrentVersion).To(Equal(initialVersion))
 
@@ -271,7 +325,7 @@ var _ = Describe("Upgrade Strategies", Label("upgrade", "upgrades", "cluster", "
 				g.Expect(available).NotTo(BeNil())
 				g.Expect(available.Status).To(Equal(metav1.ConditionTrue))
 			}, framework.DefaultLongWaitTimeout, framework.DefaultPollInterval).Should(Succeed())
-			_, err = tenantFW.WaitForStatefulSetReady(
+			originalVoters, err = tenantFW.WaitForStatefulSetReady(
 				ctx,
 				upgradeCluster.Name,
 				3,
@@ -279,31 +333,13 @@ var _ = Describe("Upgrade Strategies", Label("upgrade", "upgrades", "cluster", "
 				framework.DefaultPollInterval,
 			)
 			Expect(err).NotTo(HaveOccurred())
+			Expect(originalVoters.UID).NotTo(BeEmpty())
+			Expect(originalVoters.DeletionTimestamp).To(BeNil())
+			Expect(metav1.IsControlledBy(originalVoters, upgradeCluster)).To(BeTrue())
 			Eventually(func(g Gomega) {
-				updated := &openbaov1alpha1.OpenBaoCluster{}
-				g.Expect(admin.Get(ctx, types.NamespacedName{Name: upgradeCluster.Name, Namespace: tenantNamespace}, updated)).To(Succeed())
-				g.Expect(updated.Status.ReadReplicas).NotTo(BeNil())
-				g.Expect(updated.Status.ReadReplicas.DesiredReplicas).To(Equal(int32(1)))
-				g.Expect(updated.Status.ReadReplicas.ReadyReplicas).To(HaveValue(Equal(int32(1))))
-				g.Expect(updated.Status.ReadReplicas.RegisteredReplicas).To(HaveValue(Equal(int32(1))))
-
-				for _, condType := range []openbaov1alpha1.ConditionType{
-					openbaov1alpha1.ConditionReadReplicasReady,
-					openbaov1alpha1.ConditionReadServingAvailable,
-					openbaov1alpha1.ConditionRaftMembershipReady,
-					openbaov1alpha1.ConditionReadReplicaStorageConfigured,
-				} {
-					cond := meta.FindStatusCondition(updated.Status.Conditions, string(condType))
-					g.Expect(cond).NotTo(BeNil(), "expected read-replica condition %s", condType)
-					g.Expect(cond.Status).To(Equal(metav1.ConditionTrue), "expected read-replica condition %s to be true", condType)
-				}
-
-				readSts := &appsv1.StatefulSet{}
-				g.Expect(admin.Get(ctx, types.NamespacedName{
-					Name:      resourceidentity.ReadReplicaStatefulSetName(upgradeCluster),
-					Namespace: tenantNamespace,
-				}, readSts)).To(Succeed())
-				g.Expect(readSts.Status.ReadyReplicas).To(Equal(int32(1)))
+				updated := readCluster(g, upgradeCluster)
+				expectReaderConfigured(g, updated)
+				expectReaderPoolReady(g)
 
 				readSvc := &corev1.Service{}
 				g.Expect(admin.Get(ctx, types.NamespacedName{
@@ -362,31 +398,42 @@ var _ = Describe("Upgrade Strategies", Label("upgrade", "upgrades", "cluster", "
 			}
 			first := &corev1.Pod{}
 			Expect(admin.Get(ctx, firstKey, first)).To(Succeed())
+			Expect(first.DeletionTimestamp).To(BeNil())
+			Expect(metav1.IsControlledBy(first, originalVoters)).To(BeTrue())
 			const probeHold = "test.openbao.org/probe-edit-hold"
 			releasePod := holdFixturePod(ctx, cfg, admin, first, probeHold)
 
 			By("Triggering upgrade")
+			trigger := time.Now().UTC().Format(time.RFC3339Nano)
+			var requested *openbaov1alpha1.OpenBaoCluster
 			Eventually(func(g Gomega) {
-				updated := &openbaov1alpha1.OpenBaoCluster{}
-				g.Expect(admin.Get(ctx, types.NamespacedName{Name: upgradeCluster.Name, Namespace: tenantNamespace}, updated)).To(Succeed())
-				original := updated.DeepCopy()
-				updated.Spec.Version = targetVersion
-				updated.Spec.Image = targetImage
-				updated.Spec.Probes = &openbaov1alpha1.ProbeConfig{
+				before := readCluster(g, upgradeCluster)
+				Expect(before.Status.Upgrade).To(BeNil())
+				held := &corev1.Pod{}
+				g.Expect(admin.Get(ctx, firstKey, held)).To(Succeed())
+				Expect(held.UID).To(Equal(first.UID))
+				Expect(metav1.IsControlledBy(held, originalVoters)).To(BeTrue())
+				Expect(held.DeletionTimestamp).To(BeNil())
+				Expect(held.Finalizers).To(ContainElement(probeHold))
+
+				request := before.DeepCopy()
+				request.Spec.Version, request.Spec.Image = targetVersion, targetImage
+				request.Spec.Probes = &openbaov1alpha1.ProbeConfig{
 					Startup: &openbaov1alpha1.StartupProbeConfig{FailureThreshold: 180},
 				}
-				g.Expect(admin.Patch(ctx, updated, client.MergeFrom(original))).To(Succeed())
+				if request.Annotations == nil {
+					request.Annotations = make(map[string]string)
+				}
+				request.Annotations[framework.ReconcileTriggerAnnotationKey] = trigger
+				requested = submit(g, before, request)
 			}, framework.DefaultWaitTimeout, framework.DefaultPollInterval).Should(Succeed())
 
-			// Trigger reconcile to ensure upgrade manager processes the version change
-			Expect(tenantFW.TriggerReconcile(ctx, upgradeCluster.Name)).To(Succeed())
-
-			// Wait for upgrade to be initialized - Status.Upgrade must be set
-			// This is the authoritative indicator that the upgrade manager has started the upgrade
+			// A readback of the first PATCH may already identify this execution.
 			Eventually(func(g Gomega) {
-				updated := &openbaov1alpha1.OpenBaoCluster{}
-				g.Expect(admin.Get(ctx, types.NamespacedName{Name: upgradeCluster.Name, Namespace: tenantNamespace}, updated)).To(Succeed())
-				g.Expect(updated.Status.Upgrade).NotTo(BeNil(), "Status.Upgrade should be set when upgrade is initialized")
+				updated := readCluster(g, requested)
+				g.Expect(updated.Status.Upgrade).NotTo(BeNil(), "expected the upgrade to start")
+				g.Expect(updated.Status.Upgrade.ExecutionID).NotTo(BeEmpty())
+				requested = updated
 				g.Expect(updated.Status.Upgrade.TargetVersion).To(Equal(targetVersion))
 				g.Expect(updated.Status.Upgrade.FromVersion).To(Equal(initialVersion))
 			}, framework.DefaultWaitTimeout, framework.DefaultPollInterval).Should(Succeed())
@@ -398,27 +445,10 @@ var _ = Describe("Upgrade Strategies", Label("upgrade", "upgrades", "cluster", "
 			var accepted *appsv1.StatefulSet
 			var edited *openbaov1alpha1.OpenBaoCluster
 			Eventually(func(g Gomega) {
-				updated := &openbaov1alpha1.OpenBaoCluster{}
-				g.Expect(observer.Get(ctx, key, updated)).To(Succeed())
-				g.Expect(updated.Status.ReadReplicas).NotTo(BeNil())
-				g.Expect(updated.Status.ReadReplicas.ReadyReplicas).To(HaveValue(Equal(int32(1))))
-				g.Expect(updated.Status.ReadReplicas.RegisteredReplicas).To(HaveValue(Equal(int32(1))))
-				for _, condType := range []openbaov1alpha1.ConditionType{
-					openbaov1alpha1.ConditionReadReplicasReady,
-					openbaov1alpha1.ConditionReadServingAvailable,
-					openbaov1alpha1.ConditionRaftMembershipReady,
-				} {
-					cond := meta.FindStatusCondition(updated.Status.Conditions, string(condType))
-					g.Expect(cond).NotTo(BeNil(), "expected read-replica condition %s", condType)
-					g.Expect(cond.Status).To(Equal(metav1.ConditionTrue), "expected read-replica condition %s to be true", condType)
-				}
-
-				readSts := &appsv1.StatefulSet{}
-				g.Expect(admin.Get(ctx, types.NamespacedName{
-					Name:      resourceidentity.ReadReplicaStatefulSetName(upgradeCluster),
-					Namespace: tenantNamespace,
-				}, readSts)).To(Succeed())
-				g.Expect(readSts.Status.ReadyReplicas).To(Equal(int32(1)))
+				updated := readCluster(g, requested)
+				Expect(updated.Status.Upgrade).NotTo(BeNil())
+				expectReaderServing(g, updated)
+				expectReaderPoolReady(g)
 
 				readPods := &corev1.PodList{}
 				g.Expect(admin.List(ctx, readPods,
@@ -434,8 +464,6 @@ var _ = Describe("Upgrade Strategies", Label("upgrade", "upgrades", "cluster", "
 					g.Expect(pod.Spec.Containers[0].StartupProbe.FailureThreshold).To(Equal(int32(180)))
 				}
 
-				g.Expect(updated.Status.Upgrade).NotTo(BeNil())
-				g.Expect(updated.Status.Upgrade.ExecutionID).NotTo(BeEmpty())
 				pending := &corev1.Pod{}
 				g.Expect(observer.Get(ctx, firstKey, pending)).To(Succeed())
 				g.Expect(pending.UID).To(Equal(first.UID))
@@ -443,6 +471,9 @@ var _ = Describe("Upgrade Strategies", Label("upgrade", "upgrades", "cluster", "
 				g.Expect(pending.Finalizers).To(ContainElement(probeHold))
 				accepted = &appsv1.StatefulSet{}
 				g.Expect(observer.Get(ctx, key, accepted)).To(Succeed())
+				Expect(accepted.UID).To(Equal(originalVoters.UID))
+				Expect(metav1.IsControlledBy(accepted, upgradeCluster)).To(BeTrue())
+				Expect(accepted.DeletionTimestamp).To(BeNil())
 				g.Expect(metav1.IsControlledBy(pending, accepted)).To(BeTrue())
 				g.Expect(accepted.Status.UpdateRevision).NotTo(BeEmpty())
 				g.Expect(accepted.Spec.Template.Spec.Containers[0].StartupProbe).NotTo(BeNil())
@@ -450,10 +481,9 @@ var _ = Describe("Upgrade Strategies", Label("upgrade", "upgrades", "cluster", "
 				g.Expect(accepted.Spec.UpdateStrategy.RollingUpdate).NotTo(BeNil())
 				g.Expect(accepted.Spec.UpdateStrategy.RollingUpdate.Partition).NotTo(BeNil())
 				g.Expect(*accepted.Spec.UpdateStrategy.RollingUpdate.Partition).To(BeNumerically(">", 0))
-				before := updated.DeepCopy()
-				updated.Spec.Probes.Startup.FailureThreshold = 181
-				g.Expect(observer.Patch(ctx, updated, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}))).To(Succeed())
-				edited = updated
+				request := updated.DeepCopy()
+				request.Spec.Probes.Startup.FailureThreshold = 181
+				edited = submit(g, updated, request)
 			}, 20*time.Minute, framework.DefaultPollInterval).Should(Succeed())
 
 			// The secret reads can span both the voter release and status cleanup.
@@ -463,7 +493,6 @@ var _ = Describe("Upgrade Strategies", Label("upgrade", "upgrades", "cluster", "
 			release, err := watchProbeEditRelease(releaseCtx, observer, accepted, edited)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(releasePod(ctx)).To(Succeed())
-			executionID := edited.Status.Upgrade.ExecutionID
 
 			By("Verifying the voter rollout starts on the target version")
 			Eventually(func(g Gomega) {
@@ -492,7 +521,7 @@ var _ = Describe("Upgrade Strategies", Label("upgrade", "upgrades", "cluster", "
 				lastPartition          = upgradeCluster.Spec.Replicas
 				lastCompletedPodCount  = 0
 				lastUpgradeStartedAt   int64
-				lastResourceVersionInt int64
+				lastResourceVersion    string
 				consecutiveReadFailure = 0
 			)
 
@@ -501,26 +530,28 @@ var _ = Describe("Upgrade Strategies", Label("upgrade", "upgrades", "cluster", "
 				// reconciliation can immediately publish the deferred probe.
 				sts := &appsv1.StatefulSet{}
 				Expect(admin.Get(ctx, key, sts)).To(Succeed())
-				updated := &openbaov1alpha1.OpenBaoCluster{}
-				Expect(admin.Get(ctx, key, updated)).To(Succeed())
-
-				// Cache-backed e2e reads can occasionally surface older snapshots while watches catch up.
-				// Ignore non-forward resourceVersions so monotonic checks evaluate ordered observations.
-				if currentRV, err := strconv.ParseInt(updated.ResourceVersion, 10, 64); err == nil {
-					if currentRV <= lastResourceVersionInt {
-						time.Sleep(5 * time.Second)
-						continue
-					}
-					lastResourceVersionInt = currentRV
-				}
-
+				Expect(sts.UID).To(Equal(accepted.UID))
+				Expect(sts.DeletionTimestamp).To(BeNil())
+				updated := readCluster(Default, edited)
 				if updated.Status.Upgrade == nil {
 					Expect(<-release).To(Succeed(), "expected a voter release on the accepted template after the probe edit")
 					break
 				}
 
 				progress := updated.Status.Upgrade
-				Expect(progress.ExecutionID).To(Equal(executionID))
+				if progress.CompletedAt == nil {
+					Expect(sts.Status.UpdateRevision).To(Equal(accepted.Status.UpdateRevision))
+					Expect(sts.Spec.Template).To(Equal(accepted.Spec.Template))
+				}
+				Expect(sts.Status.ReadyReplicas).To(BeNumerically(">=", updated.Spec.Replicas-1), "rolling upgrade should keep at least quorum available")
+
+				// A repeated cluster version can accompany a new StatefulSet observation.
+				if updated.ResourceVersion == lastResourceVersion {
+					time.Sleep(5 * time.Second)
+					continue
+				}
+				lastResourceVersion = updated.ResourceVersion
+
 				if progress.StartedAt != nil {
 					startedAtUnix := progress.StartedAt.UnixNano()
 					if lastUpgradeStartedAt == 0 || startedAtUnix != lastUpgradeStartedAt {
@@ -552,13 +583,6 @@ var _ = Describe("Upgrade Strategies", Label("upgrade", "upgrades", "cluster", "
 					seenOrdinals[ordinal] = struct{}{}
 				}
 
-				if progress.CompletedAt == nil {
-					Expect(sts.UID).To(Equal(accepted.UID))
-					Expect(sts.Status.UpdateRevision).To(Equal(accepted.Status.UpdateRevision))
-					Expect(sts.Spec.Template).To(Equal(accepted.Spec.Template))
-				}
-				Expect(sts.Status.ReadyReplicas).To(BeNumerically(">=", updated.Spec.Replicas-1), "rolling upgrade should keep at least quorum available")
-
 				baoAddr, err := e2ehelpers.ResolveActiveOpenBaoAddress(ctx, admin, tenantNamespace, upgradeCluster.Name)
 				if err == nil {
 					_, err = e2ehelpers.ReadSecretViaJWT(ctx, cfg, admin, tenantNamespace, initialImage, baoAddr, "default", "e2e-test", secretPath, bypassLabels, "foo")
@@ -576,25 +600,11 @@ var _ = Describe("Upgrade Strategies", Label("upgrade", "upgrades", "cluster", "
 			Expect(time.Now()).To(BeTemporally("<", monitorDeadline), "timed out waiting for rolling upgrade to complete")
 
 			Eventually(func(g Gomega) {
-				updated := &openbaov1alpha1.OpenBaoCluster{}
-				g.Expect(admin.Get(ctx, types.NamespacedName{Name: upgradeCluster.Name, Namespace: tenantNamespace}, updated)).To(Succeed())
+				updated := readCluster(g, edited)
 				g.Expect(updated.Status.Upgrade).To(BeNil(), "Status.Upgrade should be cleared when upgrade completes")
 				g.Expect(updated.Status.CurrentVersion).To(Equal(targetVersion))
 				g.Expect(updated.Status.Phase).To(Equal(openbaov1alpha1.ClusterPhaseRunning))
-				g.Expect(updated.Status.ReadReplicas).NotTo(BeNil())
-				g.Expect(updated.Status.ReadReplicas.DesiredReplicas).To(Equal(int32(1)))
-				g.Expect(updated.Status.ReadReplicas.ReadyReplicas).To(HaveValue(Equal(int32(1))))
-				g.Expect(updated.Status.ReadReplicas.RegisteredReplicas).To(HaveValue(Equal(int32(1))))
-				for _, condType := range []openbaov1alpha1.ConditionType{
-					openbaov1alpha1.ConditionReadReplicasReady,
-					openbaov1alpha1.ConditionReadServingAvailable,
-					openbaov1alpha1.ConditionRaftMembershipReady,
-					openbaov1alpha1.ConditionReadReplicaStorageConfigured,
-				} {
-					cond := meta.FindStatusCondition(updated.Status.Conditions, string(condType))
-					g.Expect(cond).NotTo(BeNil(), "expected read-replica condition %s", condType)
-					g.Expect(cond.Status).To(Equal(metav1.ConditionTrue), "expected read-replica condition %s to be true", condType)
-				}
+				expectReaderConfigured(g, updated)
 
 				// Strict verification: Check that all pods are running the target image
 				podList := &corev1.PodList{}
@@ -611,12 +621,7 @@ var _ = Describe("Upgrade Strategies", Label("upgrade", "upgrades", "cluster", "
 					g.Expect(isPodReady(&pod)).To(BeTrue())
 				}
 
-				readSts := &appsv1.StatefulSet{}
-				g.Expect(admin.Get(ctx, types.NamespacedName{
-					Name:      resourceidentity.ReadReplicaStatefulSetName(upgradeCluster),
-					Namespace: tenantNamespace,
-				}, readSts)).To(Succeed())
-				g.Expect(readSts.Status.ReadyReplicas).To(Equal(int32(1)))
+				expectReaderPoolReady(g)
 			}, 20*time.Minute, 10*time.Second).Should(Succeed())
 
 			By("Verifying rolling step-down jobs are deterministic and successful")
