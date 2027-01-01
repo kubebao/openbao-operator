@@ -38,6 +38,32 @@ func TestRollingRetryWaitRestoresFailedGauge(t *testing.T) {
 	require.Equal(t, before, lifecycleMetric(t, "openbao_upgrade_failure_total", cluster.Namespace))
 }
 
+func TestVoterDurationCountsOnlyNewReplacements(t *testing.T) {
+	c, _ := rollingLifecycleObjects(true)
+	c.Namespace = "upgrade-duration"
+	before := c.Status.Upgrade.DeepCopy()
+	before.CompletedPods = []int32{2}
+	result := portworkload.VoterRollout{Pods: make([]corev1.Pod, 3), Completed: []int32{2, 0}}
+	for i := range int32(3) {
+		pod := &result.Pods[i]
+		pod.Name = portworkload.StableVoterPodName(c, i)
+		pod.CreationTimestamp = *before.StartedAt
+		pod.Status.Conditions = []corev1.PodCondition{{
+			Type: corev1.PodReady, Status: corev1.ConditionTrue, LastTransitionTime: metav1.NewTime(before.StartedAt.Add(9 * time.Second)),
+		}}
+	}
+	duration := func() float64 { return lifecycleMetric(t, "openbao_upgrade_pod_duration_seconds", c.Namespace) }
+	previous := duration()
+	recordVoterDurations(c, before, result)
+	before.CompletedPods = result.Completed
+	recordVoterDurations(c, before, result)
+	// A retry can rediscover healthy voters from the previous attempt.
+	before.CompletedPods = nil
+	before.StartedAt = &metav1.Time{Time: before.StartedAt.Add(30 * time.Second)}
+	recordVoterDurations(c, before, result)
+	require.Equal(t, previous+9, duration())
+}
+
 func rollingLifecycleObjects(completing bool) (*openbaov1alpha1.OpenBaoCluster, []client.Object) {
 	cluster := &openbaov1alpha1.OpenBaoCluster{
 		ObjectMeta: metav1.ObjectMeta{UID: "cluster", Name: "lifecycle-cluster"},
@@ -72,6 +98,7 @@ func lifecycleMetric(t *testing.T, metricName, namespace string) float64 {
 	t.Helper()
 	families, err := controllermetrics.Registry.Gather()
 	require.NoError(t, err)
+	var sum float64
 	for _, family := range families {
 		if family.GetName() != metricName {
 			continue
@@ -92,11 +119,15 @@ func lifecycleMetric(t *testing.T, metricName, namespace string) float64 {
 			if metric.Gauge != nil {
 				return metric.GetGauge().GetValue()
 			}
+			if metric.Histogram != nil {
+				sum += metric.GetHistogram().GetSampleSum()
+				continue
+			}
 			require.Equal(t, string(openbaov1alpha1.UpdateStrategyRollingUpdate), strategy)
 			return metric.GetCounter().GetValue()
 		}
 	}
-	return 0
+	return sum
 }
 
 func TestStepDownFailureReportingAfterLostStatusReply(t *testing.T) {

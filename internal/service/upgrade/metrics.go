@@ -83,7 +83,7 @@ var (
 			Namespace: "openbao",
 			Subsystem: "upgrade",
 			Name:      "pod_duration_seconds",
-			Help:      "Duration to upgrade each pod in seconds",
+			Help:      "Seconds from replacement voter Pod creation to readiness during an upgrade",
 			Buckets:   []float64{10, 30, 60, 120, 180, 300, 600},
 		},
 		[]string{"namespace", "name", "pod"},

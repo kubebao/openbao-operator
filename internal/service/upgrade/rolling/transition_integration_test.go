@@ -126,7 +126,9 @@ func TestAuthorizationAcrossPublicationRestart(t *testing.T) {
 		pod.OwnerReferences = []metav1.OwnerReference{*metav1.NewControllerRef(sts, appsv1.SchemeGroupVersion.WithKind("StatefulSet"))}
 		pod.Labels[appsv1.StatefulSetRevisionLabel] = "next"
 		require.NoError(t, live.Create(ctx, pod))
-		pod.Status = corev1.PodStatus{Phase: corev1.PodRunning, Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}}
+		pod.Status = corev1.PodStatus{Phase: corev1.PodRunning, Conditions: []corev1.PodCondition{{
+			Type: corev1.PodReady, Status: corev1.ConditionTrue, LastTransitionTime: metav1.NewTime(pod.CreationTimestamp.Add(17 * time.Second)),
+		}}}
 		require.NoError(t, live.Status().Update(ctx, pod))
 	}
 	settle := func(sts *appsv1.StatefulSet) {
@@ -176,6 +178,8 @@ func TestAuthorizationAcrossPublicationRestart(t *testing.T) {
 	} else {
 		require.NoError(t, client.IgnoreNotFound(err))
 	}
+	duration := func() float64 { return lifecycleMetric(t, "openbao_upgrade_pod_duration_seconds", c.Namespace) }
+	previous := duration()
 	settle(voters)
 	// Replace the fully Ready voter between the workload's Raft check and
 	// the final UID confirmation. The revision and StatefulSet stay fixed.
@@ -201,8 +205,10 @@ func TestAuthorizationAcrossPublicationRestart(t *testing.T) {
 		}
 	}
 	require.True(t, replaced)
+	require.Equal(t, previous, duration(), "a stale Pod UID cannot confirm a completed voter")
 	require.NoError(t, reconcile(false))
 	require.Equal(t, accepted.TargetVersion, c.Status.CurrentVersion)
+	require.Equal(t, previous+17, duration())
 	require.Equal(t, acceptedVoters, &voters.Spec.Template)
 	require.Equal(t, originalReader, &readers.Spec.Template)
 
@@ -210,6 +216,7 @@ func TestAuthorizationAcrossPublicationRestart(t *testing.T) {
 	verify = nil
 	require.NoError(t, reconcile(false))
 	require.Nil(t, c.Status.Upgrade)
+	require.Equal(t, previous+17, duration(), "retirement must not report the same voter twice")
 	require.NoError(t, reconcile(true))
 	require.Nil(t, c.Status.Upgrade)
 	queued := c.Status.RollingPreparation()

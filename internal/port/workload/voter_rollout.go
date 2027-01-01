@@ -190,7 +190,7 @@ func PublishedVoterTarget(c *openbaov1alpha1.OpenBaoCluster, sts *appsv1.Statefu
 		actual == in.VoterTarget && (in.VoterCorrection && actual == in.VoterSource || sts.Annotations[constants.AnnotationPoolAttempt] == c.Status.Upgrade.ExecutionID)
 }
 
-// VoterRollout reports a single inventory. Completed ordinals can be
+// VoterRollout reports one inventory indexed by ordinal. Completed ordinals can be
 // non-contiguous because a leader stays until all standbys have moved.
 type VoterRollout struct {
 	Pods          []corev1.Pod

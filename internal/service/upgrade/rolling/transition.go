@@ -104,7 +104,7 @@ func (m *Manager) reconcileTransition(ctx context.Context, logger logr.Logger, c
 		m.recordUpgradeFailure(ctx, logger, c, before, upgrade.ReasonPodNotReady, err.Error(), "Failed to persist rollout timeout")
 		return wait, err
 	}
-	done, err := m.advanceTransition(ctx, logger, c)
+	result, err := m.advanceTransition(ctx, logger, c)
 	if p.Failure != nil {
 		m.recordUpgradeFailure(ctx, logger, c, before, p.Failure.Reason, p.Failure.Message, "Failed to persist step-down failure")
 		return wait, err
@@ -112,54 +112,57 @@ func (m *Manager) reconcileTransition(ctx context.Context, logger logr.Logger, c
 	if err != nil && !errors.Is(err, portworkload.ErrVoterRolloutWaiting) && !retryUpgradeStep(err) {
 		return wait, err
 	}
-	if done {
-		return wait, m.recordUpgradeCompletion(ctx, c, before)
+	if result.Converged {
+		err = m.recordUpgradeCompletion(ctx, c, before)
+	} else {
+		if err != nil {
+			logger.Info("Waiting for the authorized workload", "reason", err.Error())
+		}
+		upgrade.SetRunningProgressMetrics(metricsFor(c), p.Inputs.Replicas, len(p.CompletedPods), p.CurrentPartition)
+		err = m.patchUpgradeStatus(ctx, c, before)
 	}
-	if err != nil {
-		logger.Info("Waiting for the authorized workload", "reason", err.Error())
+	if err == nil {
+		recordVoterDurations(c, before, result)
 	}
-	upgrade.SetRunningProgressMetrics(metricsFor(c), p.Inputs.Replicas, len(p.CompletedPods), p.CurrentPartition)
-	return wait, m.patchUpgradeStatus(ctx, c, before)
+	return wait, err
 }
 
-func (m *Manager) advanceTransition(ctx context.Context, logger logr.Logger, c *api.OpenBaoCluster) (bool, error) {
+func (m *Manager) advanceTransition(ctx context.Context, logger logr.Logger, c *api.OpenBaoCluster) (portworkload.VoterRollout, error) {
+	var result portworkload.VoterRollout
 	in := portworkload.Transition(c)
 	roller := m.voterRolloutGuard
 	if roller == nil {
-		return false, fmt.Errorf("voter rollout manager unavailable")
+		return result, fmt.Errorf("voter rollout manager unavailable")
 	}
 	sts, _, err := m.getVoterRolloutStatefulSet(ctx, c)
 	if err != nil {
-		return false, err
+		return result, err
 	}
 	if string(sts.UID) != in.VoterUID || sts.Spec.UpdateStrategy.Type != appsv1.OnDeleteStatefulSetStrategyType ||
 		!portworkload.InstalledPool(c, sts, constants.LabelValueOpenBaoWorkloadPoolVoter) {
-		return false, portworkload.ErrVoterRolloutWaiting
+		return result, portworkload.ErrVoterRolloutWaiting
 	}
 	actual, err := portworkload.RollingTarget(sts)
 	if err != nil {
-		return false, err
+		return result, err
 	}
 	published := portworkload.PublishedVoterTarget(c, sts, actual)
 	// Operations also runs after a workload error. A stored template
 	// proves publication, but cannot authorize a disruption under a
 	// verification policy that this pass has not satisfied.
 	if published && (portsecurity.IsMainImageVerificationEnabled(c) || portsecurity.IsOperatorImageVerificationEnabled(c)) && !m.candidate.VerifiedPublication(c) {
-		return false, portworkload.ErrVoterRolloutWaiting
+		return result, portworkload.ErrVoterRolloutWaiting
 	}
 	if !published {
 		if actual != in.VoterSource || !m.sameTransition(c) {
-			return false, portworkload.ErrVoterRolloutWaiting
+			return result, portworkload.ErrVoterRolloutWaiting
 		}
 		if in.VoterTarget != m.candidate.TargetHash || in.VoterFence != sts.Annotations[constants.AnnotationPublicationFence] {
-			if err := m.refreshProposal(ctx, c, in, m.candidate.TargetHash); err != nil {
-				return false, err
-			}
-			return false, nil
+			return result, m.refreshProposal(ctx, c, in, m.candidate.TargetHash)
 		}
 	}
 	if err := m.transitionReaders(ctx, logger, c, roller, !published); err != nil {
-		return false, err
+		return result, err
 	}
 	authorize := func() error {
 		if err := m.transitionReaders(ctx, logger, c, roller, false); err != nil {
@@ -170,41 +173,52 @@ func (m *Manager) advanceTransition(ctx context.Context, logger logr.Logger, c *
 	}
 	if !published {
 		if err := m.voterRolloutGuard.CheckVoterRollout(ctx, logger, c, sts, nil, false); err != nil {
-			return false, err
+			return result, err
 		}
 		live, err := m.liveAuthorization(ctx, c)
 		if err != nil {
-			return false, err
+			return result, err
 		}
 		m.candidate.BeforeVoters = authorize
 		_, err = m.candidate.Publish(ctx, logger, live)
-		return false, err
+		return result, err
 	}
+	return m.rollPublishedVoters(ctx, logger, c, sts, authorize)
+}
+
+func (m *Manager) rollPublishedVoters(ctx context.Context, logger logr.Logger, c *api.OpenBaoCluster, sts *appsv1.StatefulSet, authorize func() error) (portworkload.VoterRollout, error) {
+	in := portworkload.Transition(c)
 	if sts.Annotations[constants.AnnotationVoterTemplateVersion] != c.Status.Upgrade.TargetVersion ||
 		portworkload.OpenBaoContainerImage(&sts.Spec.Template.Spec) != in.ResolvedImage ||
 		portworkload.ConfigInitContainerImage(&sts.Spec.Template.Spec) != in.ResolvedInitImage {
-		return false, portworkload.ErrVoterRolloutWaiting
+		return portworkload.VoterRollout{}, portworkload.ErrVoterRolloutWaiting
 	}
-	result, err := roller.RollVoters(ctx, logger, c, sts, func(leader string) error {
+	result, err := m.voterRolloutGuard.RollVoters(ctx, logger, c, sts, func(leader string) error {
 		if err := authorize(); err != nil || leader == "" {
 			return err
 		}
 		return permitStepDown(logger, c, leader)
 	})
 	if err != nil {
-		return false, err
+		return portworkload.VoterRollout{}, err
 	}
-	return m.verifyVoterProgress(ctx, logger, c, sts, result)
-}
-
-func (m *Manager) verifyVoterProgress(ctx context.Context, logger logr.Logger, c *api.OpenBaoCluster, sts *appsv1.StatefulSet, result portworkload.VoterRollout) (bool, error) {
+	done, err := m.verifyVoterProgress(ctx, logger, c, sts, result)
+	if result.Converged && !done {
+		// Final probes can invalidate the inventory. Keep the last confirmed
+		// ordinals until we can confirm the same voters through the probes.
+		return portworkload.VoterRollout{}, err
+	}
 	p := c.Status.Upgrade
-	in := p.Inputs
 	p.CompletedPods = result.Completed
 	p.CurrentPartition = in.Replicas
 	for range result.Completed {
 		p.CurrentPartition--
 	}
+	return result, err
+}
+
+func (m *Manager) verifyVoterProgress(ctx context.Context, logger logr.Logger, c *api.OpenBaoCluster, sts *appsv1.StatefulSet, result portworkload.VoterRollout) (bool, error) {
+	p := c.Status.Upgrade
 	if result.SteppingDown != "" {
 		err := result.StepDownError
 		if portopenbao.IsStatus(err, http.StatusUnauthorized) || portopenbao.IsStatus(err, http.StatusForbidden) {
