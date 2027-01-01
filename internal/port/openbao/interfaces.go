@@ -37,12 +37,3 @@ type ClusterActions interface {
 	// acceptance; an error does not prove that the server did not apply the data.
 	Restore(ctx context.Context, reader io.Reader, options RestoreOptions) error
 }
-
-// RaftActions extends ClusterActions with Raft-specific operations.
-type RaftActions interface {
-	ClusterActions
-	JoinRaftCluster(ctx context.Context, leaderAPIAddr string, retry bool, nonVoter bool) error
-	ReadRaftConfiguration(ctx context.Context) (*RaftConfigurationResponse, error)
-	RemoveRaftPeer(ctx context.Context, serverID string) error
-	UpdateRaftConfiguration(ctx context.Context, servers []RaftServer) error
-}

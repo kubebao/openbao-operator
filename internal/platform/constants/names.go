@@ -10,23 +10,19 @@ const (
 	SuffixUnsealKey      = "-unseal-key"
 	SuffixServiceAccount = "-serviceaccount"
 
-	SuffixBackupServiceAccount    = "-backup-serviceaccount"
-	SuffixRestoreServiceAccount   = "-restore-serviceaccount"
-	SuffixAutopilotServiceAccount = "-autopilot-serviceaccount"
+	SuffixBackupServiceAccount  = "-backup-serviceaccount"
+	SuffixRestoreServiceAccount = "-restore-serviceaccount"
 
-	PrefixRestoreJob   = "restore-"
-	PrefixAutopilotJob = "autopilot-config-"
+	PrefixRestoreJob = "restore-"
 )
 
 // Component names used for labeling and observability.
 const (
-	ComponentOpenBaoCluster  = "openbaocluster"
-	ComponentBackup          = "backup"
-	ComponentRestore         = "restore"
-	ComponentUpgradeSnapshot = "upgrade-snapshot"
-	ComponentAutopilot       = "autopilot"
-	ComponentProvisioner     = "provisioner"
-	ComponentController      = "controller"
+	ComponentOpenBaoCluster = "openbaocluster"
+	ComponentBackup         = "backup"
+	ComponentRestore        = "restore"
+	ComponentProvisioner    = "provisioner"
+	ComponentController     = "controller"
 )
 
 // Well-known container and binary names used across the operator and helper binaries.

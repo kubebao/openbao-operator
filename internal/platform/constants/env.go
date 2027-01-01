@@ -18,15 +18,6 @@ const (
 	EnvClusterReplicas  = "CLUSTER_REPLICAS"
 	EnvStatefulSetName  = "STATEFULSET_NAME" // StatefulSet name for pod discovery (may include revision for Blue/Green)
 
-	// Autopilot executor
-	EnvAutopilotJWTAuthRole             = "AUTOPILOT_JWT_AUTH_ROLE"
-	EnvAutopilotMinQuorum               = "AUTOPILOT_MIN_QUORUM"
-	EnvAutopilotCleanupDeadServers      = "AUTOPILOT_CLEANUP_DEAD_SERVERS"
-	EnvAutopilotDeadServerThreshold     = "AUTOPILOT_DEAD_SERVER_THRESHOLD"
-	EnvAutopilotServerStabilizationTime = "AUTOPILOT_SERVER_STABILIZATION_TIME"
-	EnvAutopilotLastContactThreshold    = "AUTOPILOT_LAST_CONTACT_THRESHOLD"
-	EnvAutopilotMaxTrailingLogs         = "AUTOPILOT_MAX_TRAILING_LOGS"
-
 	// Smart Client Limits
 	EnvClientQPS                            = "OPENBAO_CLIENT_QPS"
 	EnvClientBurst                          = "OPENBAO_CLIENT_BURST"
@@ -68,10 +59,8 @@ const (
 	EnvTLSCAPath             = "TLS_CA_PATH"
 	EnvTLSServerName         = "TLS_SERVER_NAME"
 
-	EnvBackupCredentialsSecretName      = "BACKUP_CREDENTIALS_SECRET_NAME"      // #nosec G101 -- This is an environment variable name constant, not a credential
-	EnvBackupCredentialsSecretNamespace = "BACKUP_CREDENTIALS_SECRET_NAMESPACE" // #nosec G101 -- This is an environment variable name constant, not a credential
-	EnvBackupTokenSecretName            = "BACKUP_TOKEN_SECRET_NAME"
-	EnvBackupTokenSecretNamespace       = "BACKUP_TOKEN_SECRET_NAMESPACE"
+	EnvBackupCredentialsSecretName = "BACKUP_CREDENTIALS_SECRET_NAME" // #nosec G101 -- This is an environment variable name constant, not a credential
+	EnvBackupTokenSecretName       = "BACKUP_TOKEN_SECRET_NAME"
 
 	EnvAWSRoleARN              = "AWS_ROLE_ARN"
 	EnvAWSWebIdentityTokenFile = "AWS_WEB_IDENTITY_TOKEN_FILE" // #nosec G101 -- This is an environment variable name constant, not a credential
@@ -87,7 +76,6 @@ const (
 
 	// Operator
 	EnvOperatorVersion                      = "OPERATOR_VERSION"
-	EnvOpenBaoJWTAudience                   = "OPENBAO_JWT_AUDIENCE"
 	EnvOpenBaoJWTAuthStrategy               = "OPENBAO_JWT_AUTH_STRATEGY"
 	EnvTenantNamespacePodSecurityLabelsMode = "OPENBAO_TENANT_NAMESPACE_POD_SECURITY_LABELS_MODE"
 

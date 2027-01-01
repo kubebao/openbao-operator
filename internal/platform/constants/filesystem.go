@@ -36,12 +36,8 @@ const VolumeAuditFileStorage = "audit-file-storage"
 // seal's workload identity.
 const VolumeAzureIdentityToken = "azure-identity-token"
 
-// TLS file paths mounted into OpenBao pods and helper executables.
-const (
-	PathTLSCACert     = PathTLS + "/ca.crt"
-	PathTLSServerCert = PathTLS + "/tls.crt"
-	PathTLSServerKey  = PathTLS + "/tls.key"
-)
+// PathTLSCACert is the CA certificate path in OpenBao Pods and helper containers.
+const PathTLSCACert = PathTLS + "/ca.crt"
 
 // Backup executor mounted file paths.
 const (

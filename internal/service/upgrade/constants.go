@@ -6,13 +6,10 @@ import (
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 )
 
-// Default timeouts and intervals for upgrade operations.
+// Default timeouts and retry limits for upgrade operations.
 const (
 	// DefaultPodReadyTimeout is the maximum time to wait for a pod to become ready.
 	DefaultPodReadyTimeout = 10 * time.Minute
-
-	// DefaultPodReadyCheckInterval is how often to check pod readiness.
-	DefaultPodReadyCheckInterval = 5 * time.Second
 
 	// DefaultStepDownTimeout limits how long a voter can lead after the
 	// first request to step down.
@@ -20,12 +17,6 @@ const (
 
 	// DefaultHealthCheckTimeout is the timeout for individual health check requests.
 	DefaultHealthCheckTimeout = 5 * time.Second
-
-	// DefaultHealthCheckInterval is how often to perform health checks.
-	DefaultHealthCheckInterval = 2 * time.Second
-
-	// DefaultLeaderCheckInterval is how often to check for a leader.
-	DefaultLeaderCheckInterval = 5 * time.Second
 
 	// DefaultMaxPreUpgradeBackupRetries bounds Pod retries within one
 	// rolling version snapshot Job.
@@ -38,21 +29,11 @@ const (
 	// ReasonUpgradeStarted indicates the upgrade process has begun.
 	ReasonUpgradeStarted = constants.ReasonUpgradeStarted
 
-	// ReasonUpgradeInProgress indicates the rolling update is in progress.
-	ReasonUpgradeInProgress = "UpgradeInProgress"
-
 	// ReasonUpgradeComplete indicates the upgrade finished successfully.
 	ReasonUpgradeComplete = constants.ReasonUpgradeComplete
 
 	// ReasonUpgradeFailed indicates the upgrade process failed.
 	ReasonUpgradeFailed = constants.ReasonUpgradeFailed
-
-	// ReasonUpgradePaused indicates the upgrade was paused.
-	ReasonUpgradePaused = "UpgradePaused"
-
-	// ReasonQuorumLost indicates the cluster has lost quorum and upgrades
-	// cannot proceed safely.
-	ReasonQuorumLost = "QuorumLost"
 
 	// ReasonLeaderUnknown indicates the operator could not determine the
 	// cluster leader, possibly due to split-brain or network issues.
@@ -82,12 +63,6 @@ const (
 	// ReasonPreUpgradeSnapshotFailed indicates the pre-upgrade snapshot failed.
 	ReasonPreUpgradeSnapshotFailed = "PreUpgradeSnapshotFailed"
 
-	// ReasonNoUpgradeNeeded indicates spec.version matches status.currentVersion.
-	ReasonNoUpgradeNeeded = "NoUpgradeNeeded"
-
-	// ReasonVersionMismatch indicates spec.version changed during an upgrade.
-	ReasonVersionMismatch = "VersionMismatch"
-
 	// ReasonInvalidVersion indicates the target version is invalid.
 	ReasonInvalidVersion = constants.ReasonInvalidVersion
 
@@ -106,12 +81,6 @@ const (
 
 	// ReasonOperationLockBlocked indicates an upgrade could not acquire the cluster operation lock.
 	ReasonOperationLockBlocked = constants.ReasonOperationLockBlocked
-
-	// ReasonRollingRetryRequested indicates a failed rolling upgrade retry was requested.
-	ReasonRollingRetryRequested = "RollingRetryRequested"
-
-	// ReasonRollingRetryAccepted indicates a failed rolling upgrade retry was accepted.
-	ReasonRollingRetryAccepted = "RollingRetryAccepted"
 )
 
 // Message constants for condition updates.
@@ -122,12 +91,9 @@ const (
 	MessageStepDownTimeout            = "Leader step-down timed out for pod %s"
 	MessagePodNotReady                = "Pod %s failed to become ready within %v"
 	MessageHealthCheckFailed          = "OpenBao health check failed for pod %s: %s"
-	MessagePreUpgradeBackupStarted    = "Pre-upgrade backup started"
-	MessagePreUpgradeBackupComplete   = "Pre-upgrade backup finished successfully"
 	MessageDowngradeBlocked           = "downgrade from %s to %s is not supported"
 	MessageInvalidVersion             = "invalid target version %q"
 	MessageInvalidImageReference      = "invalid spec.image %q"
 	MessageImageVersionMismatch       = "spec.image tag %q does not match spec.version %q"
 	MessageUpgradeVersionIncompatible = "upgrade from OpenBao %s to %s is blocked for RollingUpdate because pre-2.6 peers cannot forward requests to a 2.6 or newer leader; keep the current server version until a compatible upgrade path is qualified"
-	MessageClusterNotReady            = "Cluster is not ready for upgrade: %s"
 )
