@@ -21,12 +21,20 @@
 {{- /* A custom heading ID is a Goldmark attribute, not part of the heading text. */ -}}
 {{- $body = replaceRE `(?m)^(#{1,6} .+) \{#[\w-]+\}$` "$1" $body -}}
 {{- $base := urls.Parse (.OutputFormats.Get "html").Permalink -}}
-{{- range findRESubmatch `\]\(([^)#:\s]+(?:#[^)\s]*)?)\)` $body | uniq -}}
-  {{- $url := $base.ResolveReference (urls.Parse (index . 1)) -}}
-  {{- $body = replace $body (index . 0) (printf "](%s)" $url.String) -}}
-{{- end }}
+{{- /* Resolve links only in prose. API patterns can contain ]( inside inline code.
+       Match fenced blocks before code spans so a backtick in a command stays literal. */ -}}
+{{- $parts := findRE "(?s)```.*?```|~~~.*?~~~|``.*?``|`[^`]*`|[^`~]+|." $body }}
 
-{{ $body }}
+{{ range $parts -}}
+  {{- $part := . -}}
+  {{- if not (or (hasPrefix . "`") (hasPrefix . "~~~")) -}}
+    {{- range findRESubmatch `\]\(([^)#:\s]+(?:#[^)\s]*)?)\)` $part | uniq -}}
+      {{- $url := $base.ResolveReference (urls.Parse (index . 1)) -}}
+      {{- $part = replace $part (index . 0) (printf "](%s)" $url.String) -}}
+    {{- end -}}
+  {{- end -}}
+  {{- $part -}}
+{{- end }}
 {{- if and .Pages (not .Params.hideChildren) }}
 
 ## Pages in this section

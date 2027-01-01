@@ -50,7 +50,10 @@ After `make docs-build`, check the output in `website/public/`.
    URL. For Next, check the unreleased warning. Follow a link in the procedure and verify the version.
 2. Compare the HTML article and Markdown side by side. Check step order, warnings, code indentation and
    the boundaries between observations and writes. Preserve the exact text of every command.
-3. Test the task from the HTML page with the keyboard. Check both the Markdown link and copy action.
+3. Compare inline code in the generated API reference with the HTML. Check the `serviceAccountName`
+   pattern in `OpenBaoRestore` on each line. Link resolution must preserve literal text such as `](`
+   in validation patterns and code blocks.
+4. Test the task from the HTML page with the keyboard. Check both the Markdown link and copy action.
    Without clipboard access or JavaScript, the link must still work.
 
 When adding a shortcode, provide a plain-text rendering in `layouts/shortcodes/` for the `Handbook` output.
