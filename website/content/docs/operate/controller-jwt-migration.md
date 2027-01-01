@@ -32,21 +32,21 @@ New clusters always use Target with self-init OIDC; see
 
 ## Prepare the target role
 
-Set the namespace and cluster name, then derive the target audience from the Cluster's identity. A Cluster created
-by the [API group migration](../api-group-migration/) continues the Cluster named by its
-`migration.kubebao.org/source-uid` annotation; any other Cluster uses its own UID:
+Use `kubectl` and `jq` to derive the target audience from a single read. Replace `<namespace>` and
+`<cluster>` with the workload namespace and cluster name. A cluster created by the
+[API group migration](../api-group-migration/) retains its original identity in
+`migration.kubebao.org/source-uid`. Other clusters use their own UID.
 
-```sh
-namespace=<namespace>
-cluster=<cluster>
-cluster_uid=$(kubectl -n "$namespace" get openbaoclusters.kubebao.org "$cluster" \
-  -o jsonpath='{.metadata.annotations.migration\.kubebao\.org/source-uid}')
-if [ -z "$cluster_uid" ]; then
-  cluster_uid=$(kubectl -n "$namespace" get openbaoclusters.kubebao.org "$cluster" -o jsonpath='{.metadata.uid}')
-fi
-test -n "$cluster_uid"
-target_audience="urn:openbao:controller:$cluster_uid"
-```
+{{< command label="inspect" title="Identify the cluster and target audience" >}}
+namespace='<namespace>'
+cluster='<cluster>'
+kubectl -n "$namespace" get openbaoclusters.kubebao.org "$cluster" -o json | jq -e '{
+  uid: .metadata.uid, mode: .spec.controllerJWTMode,
+  target_audience: ("urn:openbao:controller:" + (.metadata.annotations["migration.kubebao.org/source-uid"] // .metadata.uid))
+}'
+{{< /command >}}
+
+Stop on a read error or unexpected identity. Record the current UID and the displayed audience.
 
 Using your OpenBao administrator session, add `target_audience` to the existing controller role's `bound_audiences`.
 Retain the existing audience temporarily. Preserve all other role fields, including the subject allowlist, policy
@@ -61,16 +61,8 @@ The role still accepts the shared credential during this stage. This is migratio
 
 ## Switch the controller
 
-Set the mode in the GitOps source of truth, or apply this patch if the resource is managed directly:
-
-```sh
-kubectl -n "$namespace" patch openbaocluster "$cluster" --type=merge \
-  -p '{"spec":{"controllerJWTMode":"Target"}}'
-```
-
-The CR must have both `spec.selfInit.enabled` and `spec.selfInit.oidc.enabled` set to `true`. This does not rerun self-init
-on an initialized cluster. The operator requests a ten-minute Pod-bound JWT for the target audience and uses it for
-Raft maintenance and approved policy reconciliation. Verify that these operations succeed without authentication errors.
+Confirm that both `spec.selfInit.enabled` and `spec.selfInit.oidc.enabled` are `true`.
+Changing the mode does not rerun self-init on an initialized cluster.
 
 {{< callout type="warning" title="Target mode cannot be downgraded" >}}
 With admission enforcement enabled, selecting Target prevents changing the mode to Shared or removing the field. This prevents an old
@@ -78,6 +70,21 @@ manifest from restoring shared credentials. If authentication fails, repair issu
 through your administrator session. The controller never falls back to the shared JWT. Do not downgrade to an operator
 version that predates this field: an older binary can ignore the field and resume sending its shared credential.
 {{< /callout >}}
+
+Set the mode in your deployment source. For a directly managed cluster, replace `<uid>` with the current
+resource UID you recorded, even if the audience uses a migration UID. The patch stops if the resource
+was replaced.
+
+{{< command label="apply" title="Switch the verified cluster to Target" >}}
+kubectl -n "$namespace" patch openbaocluster "$cluster" --type=json -p '[
+  {"op":"test","path":"/metadata/uid","value":"<uid>"},
+  {"op":"add","path":"/spec/controllerJWTMode","value":"Target"}
+]'
+{{< /command >}}
+
+Read the cluster again. Require the same UID and mode `Target`. The operator requests a ten-minute Pod-bound
+JWT for the target audience and uses it for Raft maintenance and approved policy reconciliation. Verify that
+these operations succeed without authentication errors before removing shared trust.
 
 ## Remove shared trust and verify isolation
 
