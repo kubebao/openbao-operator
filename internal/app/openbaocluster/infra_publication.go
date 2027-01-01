@@ -59,8 +59,8 @@ func (p *poolPublication) reconcile(
 	}
 	switch p.change {
 	case reduceVoters:
-		// Completion records the installed version before the last step-down
-		// executor retires. Only a previous removal can finish in that window.
+		// Completion records the installed version before releasing the
+		// upgrade lock. Keep the accepted voter count until both steps finish.
 		lock := cluster.Status.OperationLock
 		if cluster.Status.Upgrade != nil || lock != nil && lock.Operation == openbaov1alpha1.ClusterOperationUpgrade {
 			return recon.Result{RequeueAfter: infraRequeueShort}, nil

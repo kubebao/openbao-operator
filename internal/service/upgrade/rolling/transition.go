@@ -172,7 +172,7 @@ func (m *Manager) advanceTransition(ctx context.Context, logger logr.Logger, c *
 		return err
 	}
 	if !published {
-		if err := m.voterRolloutGuard.CheckVoterRollout(ctx, logger, c, sts, nil, false); err != nil {
+		if err := m.voterRolloutGuard.CheckVoterPublication(ctx, logger, c, sts); err != nil {
 			return result, err
 		}
 		live, err := m.liveAuthorization(ctx, c)

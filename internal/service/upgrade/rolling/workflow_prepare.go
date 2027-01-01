@@ -56,7 +56,7 @@ func (m *Manager) checkCandidate(ctx context.Context, logger logr.Logger, cluste
 	if m.voterRolloutGuard == nil {
 		return false, fmt.Errorf("voter guard is required before publication")
 	}
-	err := m.voterRolloutGuard.CheckVoterRollout(ctx, logger, cluster, voters, nil, false)
+	err := m.voterRolloutGuard.CheckVoterPublication(ctx, logger, cluster, voters)
 	if errors.Is(err, portworkload.ErrVoterRolloutWaiting) {
 		logger.Info("Waiting for serving voters before upgrade", "reason", err.Error())
 		return false, nil

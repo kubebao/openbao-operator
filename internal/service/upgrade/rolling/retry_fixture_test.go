@@ -15,10 +15,10 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
-// Rendering and event tests isolate Raft IO. retry_raft_test uses the real guard.
+// Rendering and event tests isolate Raft checks.
 type renderingRetryGuard struct{}
 
-func (renderingRetryGuard) CheckVoterRollout(context.Context, logr.Logger, *openbaov1alpha1.OpenBaoCluster, *appsv1.StatefulSet, *corev1.Pod, bool) error {
+func (renderingRetryGuard) CheckVoterPublication(context.Context, logr.Logger, *openbaov1alpha1.OpenBaoCluster, *appsv1.StatefulSet) error {
 	return nil
 }
 

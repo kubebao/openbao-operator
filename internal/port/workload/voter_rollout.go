@@ -161,9 +161,7 @@ func VoterTemplateSource(cluster *openbaov1alpha1.OpenBaoCluster, sts *appsv1.St
 // identities and authenticated Raft catch-up before and after each replacement.
 type VoterRolloutGuard interface {
 	VoterRoller
-	// A nil target confirms all voters. Before releasing an upgrade target,
-	// verify its identity and that it has relinquished leadership.
-	CheckVoterRollout(context.Context, logr.Logger, *openbaov1alpha1.OpenBaoCluster, *appsv1.StatefulSet, *corev1.Pod, bool) error
+	CheckVoterPublication(context.Context, logr.Logger, *openbaov1alpha1.OpenBaoCluster, *appsv1.StatefulSet) error
 }
 
 // VoterRestartGuard requires Raft to confirm the probed leadership of the

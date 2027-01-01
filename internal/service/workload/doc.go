@@ -27,11 +27,11 @@
 //   - Read the live object before a write, and apply with its UID and resource
 //     version. Never write to an object without proof that the cluster owns it.
 //   - Keep each published template fixed until convergence or an authorized correction.
-//   - Never release a voter because its Pod is Ready. Only the Raft check counts.
+//   - In a multi-voter pool, verify readiness and Raft progress before disruption.
 //   - Never recreate a StatefulSet over retained data without matching recovery
 //     proof, and never initialize again because volume claims are missing.
 //   - Never scale to zero to delete a cluster: the retention policy can then
 //     delete its volumes. Delete the StatefulSet instead.
-//   - Never step down a leader here. The callers that may do so, such as an
-//     upgrade, ask for [Manager.CheckVoterRestart] first.
+//   - After requesting a leader handoff, return and observe the election.
+//     Delete the selected Pod only after confirming it is a standby.
 package workload

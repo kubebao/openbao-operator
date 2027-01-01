@@ -51,24 +51,13 @@ type voterDisruption struct {
 	mixed          bool
 }
 
-// CheckVoterRollout confirms the observed upgrade target after leadership
-// transfer. Workload-only replacements have no authority to step it down.
-func (m *Manager) CheckVoterRollout(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, sts *appsv1.StatefulSet, pod *corev1.Pod, replacing bool) error {
-	if in := portworkload.Transition(cluster); in != nil && in.VoterCorrection && pod == nil && !replacing {
+// CheckVoterPublication checks the serving voters before a version change.
+// A retry can repair one unavailable voter after a failed publication.
+func (m *Manager) CheckVoterPublication(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, sts *appsv1.StatefulSet) error {
+	if in := portworkload.Transition(cluster); in != nil && in.VoterCorrection {
 		return m.checkVoterCorrection(ctx, logger, cluster, sts)
 	}
-	action := voterDisruption{replacing: replacing}
-	if pod != nil {
-		action.target, action.targetUID = pod.Name, string(pod.UID)
-	}
-	if replacing {
-		if pod == nil || pod.UID == "" {
-			return fmt.Errorf("%w: replacement requires a voter identity", portworkload.ErrVoterRolloutWaiting)
-		}
-		leader := false
-		action.expectedLeader = &leader
-	}
-	return m.checkVoterDisruption(ctx, logger, cluster, sts, action)
+	return m.checkVoterDisruption(ctx, logger, cluster, sts, voterDisruption{})
 }
 
 // An accepted retry can correct a failed publication while one replacement

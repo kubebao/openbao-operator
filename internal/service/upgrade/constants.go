@@ -112,19 +112,13 @@ const (
 
 	// ReasonRollingRetryAccepted indicates a failed rolling upgrade retry was accepted.
 	ReasonRollingRetryAccepted = "RollingRetryAccepted"
-
-	// ReasonRollingPartitionRetry indicates that a partition update will be retried.
-	ReasonRollingPartitionRetry = "RollingPartitionRetry"
 )
 
 // Message constants for condition updates.
 const (
 	MessageUpgradeStarted             = "Upgrade from %s to %s has started"
-	MessageUpgradeInProgress          = "Rolling update in progress: %d/%d replicas updated (partition: %d)"
 	MessageUpgradeComplete            = "Upgrade from %s to %s finished successfully"
 	MessageUpgradeFailed              = "Upgrade failed: %s"
-	MessageUpgradePaused              = "Upgrade paused at partition %d"
-	MessageUpgradeResumed             = "Upgrade resumed at partition %d"
 	MessageStepDownTimeout            = "Leader step-down timed out for pod %s"
 	MessagePodNotReady                = "Pod %s failed to become ready within %v"
 	MessageHealthCheckFailed          = "OpenBao health check failed for pod %s: %s"
