@@ -152,10 +152,8 @@ var _ = Describe("Self-init Secret inputs", Label("lifecycle", "cluster", "self-
 			encoded, encodeErr := json.Marshal(sts.Spec.Template)
 			g.Expect(encodeErr).NotTo(HaveOccurred())
 			g.Expect(string(encoded)).NotTo(ContainSubstring(constants.PathSelfInitInputs))
-			g.Expect(sts.Status.ObservedGeneration).To(BeNumerically(">=", sts.Generation))
-			g.Expect(sts.Status.ReadyReplicas).To(Equal(int32(1)))
-			g.Expect(sts.Status.UpdateRevision).NotTo(BeEmpty())
-			g.Expect(sts.Status.CurrentRevision).To(Equal(sts.Status.UpdateRevision))
+			g.Expect(sts.Spec.Replicas).To(HaveValue(Equal(int32(1))))
+			expectSettledVoters(ctx, g, f.Client, sts)
 		}, 3*time.Minute, time.Second).Should(Succeed())
 
 		By("deleting the bootstrap Secret and replacing the initialized Pod")

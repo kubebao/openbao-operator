@@ -40,8 +40,7 @@ type snapshotRecovery struct {
 	failed     *batchv1.Job // The snapshot Job of the first request.
 }
 
-// servingState holds what an upgrade replaces. Withdrawing a request can also
-// change the rollout partition, which does not affect the running voters.
+// servingState identifies the workload that must survive a failed snapshot.
 type servingState struct {
 	template corev1.PodTemplateSpec
 	config   map[string]string

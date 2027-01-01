@@ -678,11 +678,8 @@ var _ = Describe("DR: Storage Providers Backup & Restore", Label("dr", "backup",
 				g.Expect(admin.Get(ctx, client.ObjectKeyFromObject(live), sts)).To(Succeed())
 				Expect(metav1.IsControlledBy(sts, live)).To(BeTrue())
 				Expect(sts.DeletionTimestamp).To(BeNil())
-				g.Expect(sts.Spec.UpdateStrategy.Type).To(Equal(appsv1.RollingUpdateStatefulSetStrategyType))
-				g.Expect(sts.Status.ObservedGeneration).To(Equal(sts.Generation))
-				g.Expect(sts.Status.CurrentRevision).NotTo(BeEmpty())
-				g.Expect(sts.Status.CurrentRevision).To(Equal(sts.Status.UpdateRevision))
-				g.Expect(sts.Status.ReadyReplicas).To(Equal(live.Spec.Replicas))
+				g.Expect(sts.Spec.Replicas).To(HaveValue(Equal(live.Spec.Replicas)))
+				expectSettledVoters(ctx, g, admin, sts)
 			}, framework.DefaultLongWaitTimeout, framework.DefaultPollInterval).Should(Succeed())
 
 			expectValue("after-retry")

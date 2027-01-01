@@ -326,9 +326,9 @@ var _ = Describe("Restore across independent Kubernetes clusters", Ordered, Seri
 			Eventually(func(g Gomega) {
 				sts := &appsv1.StatefulSet{}
 				g.Expect(destinationClient.Get(ctx, client.ObjectKeyFromObject(target), sts)).To(Succeed())
-				g.Expect(sts.Spec.UpdateStrategy.Type).To(Equal(appsv1.RollingUpdateStatefulSetStrategyType))
-				g.Expect(sts.Status.ObservedGeneration).To(Equal(sts.Generation))
-				g.Expect(sts.Status.CurrentRevision).To(Equal(sts.Status.UpdateRevision))
+				g.Expect(metav1.IsControlledBy(sts, target)).To(BeTrue())
+				g.Expect(sts.Spec.Replicas).To(HaveValue(Equal(int32(1))))
+				expectSettledVoters(ctx, g, destinationClient, sts)
 				g.Expect(destinationClient.Get(ctx, client.ObjectKeyFromObject(originalPod), resumedPod)).To(Succeed())
 				g.Expect(resumedPod.Labels["openbao-active"]).To(Equal("true"))
 			}, time.Minute, time.Second).Should(Succeed())

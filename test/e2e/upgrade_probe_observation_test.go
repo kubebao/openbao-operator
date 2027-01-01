@@ -71,24 +71,23 @@ func watchProbeEditRelease(ctx context.Context, c client.WithWatch, accepted *ap
 	}
 	held := &appsv1.StatefulSet{}
 	if err := c.Get(ctx, key, held); err != nil {
-		return nil, fmt.Errorf("read voter partition after editing the probe: %w", err)
+		return nil, fmt.Errorf("read voter StatefulSet after editing the probe: %w", err)
 	}
 	if client.ObjectKeyFromObject(held) != key || client.ObjectKeyFromObject(edited) != key {
 		return nil, fmt.Errorf("expected %s for the held voter StatefulSet and edited cluster", key)
 	}
-	partition, err := probeEditPartition(accepted, held)
-	if err != nil {
+	if err := checkProbePublication(accepted, held); err != nil {
 		return nil, err
 	}
-	if partition == 0 || partition > *accepted.Spec.UpdateStrategy.RollingUpdate.Partition {
-		return nil, fmt.Errorf("expected a held voter partition after editing the probe, got %d", partition)
+	if held.Status.UpdatedReplicas >= *held.Spec.Replicas {
+		return nil, fmt.Errorf("expected at least one voter awaiting replacement after editing the probe")
 	}
 
 	// Each watch starts at its own post-edit resource version. A late GET
 	// cannot recover CompletedAt once AdminOps clears the upgrade status.
 	voters, err := watchObject(ctx, c, held, &appsv1.StatefulSetList{})
 	if err != nil {
-		return nil, fmt.Errorf("watch voter partition after editing the probe: %w", err)
+		return nil, fmt.Errorf("watch voter replacements after editing the probe: %w", err)
 	}
 	upgrades, err := watchObject(ctx, c, edited, &api.OpenBaoClusterList{})
 	if err != nil {
@@ -115,17 +114,16 @@ func observeProbeEditRelease(
 	// Either stream can reach its checkpoint first. Keep reading the other
 	// stream even if AdminOps has already cleared the completed upgrade.
 	voters, upgrades := voterWatch.stream.ResultChan(), upgradeWatch.stream.ResultChan()
-	before := *held.Spec.UpdateStrategy.RollingUpdate.Partition
 	for voters != nil || upgrades != nil {
 		select {
 		case <-ctx.Done():
 			return fmt.Errorf("waiting for voter release and upgrade completion after the probe edit: %w", ctx.Err())
 		case event, open := <-voters:
 			if !open {
-				return fmt.Errorf("watch closed before a release below partition %d", before)
+				return fmt.Errorf("watch closed before all voters reached revision %s", held.Status.UpdateRevision)
 			}
 			if event.Type == watch.Error {
-				return fmt.Errorf("watch voter partition: %w", apierrors.FromObject(event.Object))
+				return fmt.Errorf("watch voter replacements: %w", apierrors.FromObject(event.Object))
 			}
 			sts, ok := event.Object.(*appsv1.StatefulSet)
 			if !ok || event.Type != watch.Modified {
@@ -134,14 +132,10 @@ func observeProbeEditRelease(
 			if !voterWatch.live(sts) {
 				return fmt.Errorf("voter identity changed before release of %s", voterWatch.key)
 			}
-			partition, err := probeEditPartition(held, sts)
-			if err != nil {
+			if err := checkProbePublication(held, sts); err != nil {
 				return err
 			}
-			if partition > before {
-				return fmt.Errorf("voter partition rose from %d to %d after the probe edit", before, partition)
-			}
-			if partition < before {
+			if sts.Status.UpdatedReplicas == *held.Spec.Replicas && sts.Status.ReadyReplicas == *held.Spec.Replicas {
 				voters = nil
 			}
 		case event, open := <-upgrades:
@@ -166,8 +160,8 @@ func observeProbeEditRelease(
 				return fmt.Errorf("expected the requested startup probe threshold to remain 181")
 			}
 			if progress.CompletedAt != nil {
-				if progress.CurrentPartition != 0 {
-					return fmt.Errorf("upgrade completed at partition %d", progress.CurrentPartition)
+				if cluster.Status.CurrentVersion != progress.TargetVersion || progress.TargetVersion == "" {
+					return fmt.Errorf("upgrade completed without recording the accepted version")
 				}
 				upgrades = nil
 			}
@@ -176,16 +170,14 @@ func observeProbeEditRelease(
 	return nil
 }
 
-func probeEditPartition(accepted, current *appsv1.StatefulSet) (int32, error) {
-	if current.UID != accepted.UID || current.Status.UpdateRevision != accepted.Status.UpdateRevision ||
+func checkProbePublication(accepted, current *appsv1.StatefulSet) error {
+	if current.UID != accepted.UID || current.Status.UpdateRevision == "" || current.Status.UpdateRevision != accepted.Status.UpdateRevision ||
+		current.Status.ObservedGeneration < current.Generation || current.Spec.Replicas == nil || !ptr.Equal(current.Spec.Replicas, accepted.Spec.Replicas) ||
+		current.Spec.UpdateStrategy.Type != appsv1.OnDeleteStatefulSetStrategyType ||
 		!equality.Semantic.DeepEqual(current.Spec.Template, accepted.Spec.Template) {
-		return 0, fmt.Errorf("voter identity, revision or template changed before release")
+		return fmt.Errorf("voter identity, revision or template changed before release")
 	}
-	rolling := current.Spec.UpdateStrategy.RollingUpdate
-	if rolling == nil || rolling.Partition == nil || *rolling.Partition < 0 {
-		return 0, fmt.Errorf("missing or invalid voter partition after the probe edit")
-	}
-	return *rolling.Partition, nil
+	return nil
 }
 
 func probeEditFixture() (*appsv1.StatefulSet, *appsv1.StatefulSet, *api.OpenBaoCluster) {
@@ -193,16 +185,18 @@ func probeEditFixture() (*appsv1.StatefulSet, *appsv1.StatefulSet, *api.OpenBaoC
 		Namespace: "tenant", Name: "voters", UID: "voter-uid", ResourceVersion: "10",
 	}}
 	accepted.Status.UpdateRevision = "accepted"
-	accepted.Spec.UpdateStrategy.RollingUpdate = &appsv1.RollingUpdateStatefulSetStrategy{Partition: ptr.To(int32(2))}
+	accepted.Spec.Replicas = ptr.To(int32(3))
+	accepted.Spec.UpdateStrategy.Type = appsv1.OnDeleteStatefulSetStrategyType
+	accepted.Status.CurrentRevision = "previous-voter-revision"
 	// A release between the pre-edit read and the post-edit read cannot count.
 	held := accepted.DeepCopy()
 	held.ResourceVersion = "20"
-	*held.Spec.UpdateStrategy.RollingUpdate.Partition = 1
+	held.Status.UpdatedReplicas = 1
 	cluster := &api.OpenBaoCluster{ObjectMeta: metav1.ObjectMeta{
 		Namespace: "tenant", Name: "voters", UID: "cluster-uid", ResourceVersion: "15",
 	}}
 	cluster.Spec.Probes = &api.ProbeConfig{Startup: &api.StartupProbeConfig{FailureThreshold: 181}}
-	cluster.Status.Upgrade = &api.UpgradeProgress{ExecutionID: "execution-id", CurrentPartition: 2}
+	cluster.Status.Upgrade = &api.UpgradeProgress{ExecutionID: "execution-id", TargetVersion: "v2"}
 	return accepted, held, cluster
 }
 
@@ -289,8 +283,14 @@ func TestE2EFixtureProbeEditRelease(t *testing.T) {
 	}{
 		{name: "release and completion observed after cleanup"},
 		{name: "only pre-edit progress", change: func(sts *appsv1.StatefulSet, _ *api.OpenBaoCluster) {
-			*sts.Spec.UpdateStrategy.RollingUpdate.Partition = 1
+			sts.Status.UpdatedReplicas = 1
 		}, want: "watch closed"},
+		{name: "one voter still starting", change: func(sts *appsv1.StatefulSet, _ *api.OpenBaoCluster) {
+			sts.Status.ReadyReplicas = 2
+		}, want: "watch closed"},
+		{name: "strategy changed", change: func(sts *appsv1.StatefulSet, _ *api.OpenBaoCluster) {
+			sts.Spec.UpdateStrategy.Type = appsv1.RollingUpdateStatefulSetStrategyType
+		}, want: "changed before release"},
 		{name: "replaced StatefulSet", change: func(sts *appsv1.StatefulSet, _ *api.OpenBaoCluster) {
 			sts.UID = "different-pool"
 		}, want: "changed before release"},
@@ -330,9 +330,9 @@ func TestE2EFixtureProbeEditRelease(t *testing.T) {
 		{name: "cleared without completion", change: func(_ *appsv1.StatefulSet, cluster *api.OpenBaoCluster) {
 			cluster.Status.Upgrade = nil
 		}, want: "without a successful checkpoint"},
-		{name: "completed with held voter", change: func(_ *appsv1.StatefulSet, cluster *api.OpenBaoCluster) {
-			cluster.Status.Upgrade.CurrentPartition = 1
-		}, want: "completed at partition 1"},
+		{name: "completed without installing target", change: func(_ *appsv1.StatefulSet, cluster *api.OpenBaoCluster) {
+			cluster.Status.CurrentVersion = "v1"
+		}, want: "without recording the accepted version"},
 		{name: "withdrawn edit", change: func(_ *appsv1.StatefulSet, cluster *api.OpenBaoCluster) {
 			cluster.Spec.Probes.Startup.FailureThreshold = 180
 		}, want: "remain 181"},
@@ -341,10 +341,10 @@ func TestE2EFixtureProbeEditRelease(t *testing.T) {
 			accepted, held, cluster := probeEditFixture()
 			next := held.DeepCopy()
 			next.ResourceVersion = "22"
-			*next.Spec.UpdateStrategy.RollingUpdate.Partition = 0
+			next.Status.UpdatedReplicas, next.Status.ReadyReplicas = 3, 3
 			completed := cluster.DeepCopy()
 			completed.ResourceVersion = "17"
-			completed.Status.Upgrade.CurrentPartition = 0
+			completed.Status.CurrentVersion = completed.Status.Upgrade.TargetVersion
 			completed.Status.Upgrade.CompletedAt = ptr.To(metav1.Now())
 			cleared := completed.DeepCopy()
 			cleared.ResourceVersion = "18"

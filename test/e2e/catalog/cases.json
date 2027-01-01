@@ -2782,8 +2782,10 @@
     ],
     "steps": [
       "Writing a secret before upgrade",
-      "Holding the highest ordinal voter until the probe edit is observed",
+      "Holding the reader so voter publication can be checked during the reader rollout",
+      "Holding the first voter replacement until the probe edit is observed",
       "Triggering upgrade",
+      "Checking the original voter template while the reader is terminating",
       "Verifying the steady read pool and editing the probe while the first voter replacement is pending",
       "Verifying the voter rollout starts on the target version",
       "Monitoring rolling invariants during upgrade",

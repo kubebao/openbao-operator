@@ -45,6 +45,32 @@ func ptrTo[T any](v T) *T {
 	return &v
 }
 
+func voterPoolPods(ctx context.Context, g Gomega, reader client.Reader, sts *appsv1.StatefulSet) []corev1.Pod {
+	GinkgoHelper()
+	pods := &corev1.PodList{}
+	g.Expect(reader.List(ctx, pods, client.InNamespace(sts.Namespace), client.MatchingLabels(sts.Spec.Selector.MatchLabels))).To(Succeed())
+	g.Expect(pods.Items).To(HaveLen(int(*sts.Spec.Replicas)))
+	for i := range pods.Items {
+		g.Expect(pods.Items[i].UID).NotTo(BeEmpty())
+		g.Expect(metav1.IsControlledBy(&pods.Items[i], sts)).To(BeTrue())
+	}
+	return pods.Items
+}
+
+func expectSettledVoters(ctx context.Context, g Gomega, reader client.Reader, sts *appsv1.StatefulSet) {
+	GinkgoHelper()
+	g.Expect(sts.Spec.UpdateStrategy.Type).To(Equal(appsv1.OnDeleteStatefulSetStrategyType))
+	g.Expect(sts.Status.ObservedGeneration).To(Equal(sts.Generation))
+	g.Expect(sts.Status.UpdateRevision).NotTo(BeEmpty())
+	g.Expect(sts.Status.UpdatedReplicas).To(Equal(*sts.Spec.Replicas))
+	g.Expect(sts.Status.ReadyReplicas).To(Equal(*sts.Spec.Replicas))
+	for _, pod := range voterPoolPods(ctx, g, reader, sts) {
+		g.Expect(pod.DeletionTimestamp).To(BeNil())
+		g.Expect(pod.Labels[appsv1.StatefulSetRevisionLabel]).To(Equal(sts.Status.UpdateRevision))
+		g.Expect(isPodReady(&pod)).To(BeTrue())
+	}
+}
+
 func dumpKubectlOutput(args ...string) {
 	cmd := exec.Command("kubectl", args...) // #nosec G204 -- E2E diagnostics command with fixed binary and controlled args.
 	output, err := utils.Run(cmd)
@@ -163,6 +189,7 @@ var _ = Describe("Upgrade Strategies", Label("upgrade", "upgrades", "cluster", "
 				Name:      resourceidentity.ReadReplicaStatefulSetName(upgradeCluster),
 				Namespace: tenantNamespace,
 			}, readSts)).To(Succeed())
+			g.Expect(readSts.Spec.UpdateStrategy.Type).To(Equal(appsv1.RollingUpdateStatefulSetStrategyType))
 			g.Expect(readSts.Status.ReadyReplicas).To(Equal(int32(1)))
 		}
 
@@ -276,19 +303,39 @@ var _ = Describe("Upgrade Strategies", Label("upgrade", "upgrades", "cluster", "
 				g.Expect(err).NotTo(HaveOccurred())
 			}, framework.DefaultLongWaitTimeout, 10*time.Second).Should(Succeed(), "Failed to write pre-upgrade secret")
 
-			// Keep the first replacement pending even if the probe patch needs
-			// to retry. The next voter cannot be released until this one is Ready.
-			By("Holding the highest ordinal voter until the probe edit is observed")
-			firstKey := client.ObjectKey{
-				Namespace: tenantNamespace,
-				Name:      fmt.Sprintf("%s-%d", upgradeCluster.Name, upgradeCluster.Spec.Replicas-1),
-			}
-			first := &corev1.Pod{}
-			Expect(admin.Get(ctx, firstKey, first)).To(Succeed())
-			Expect(first.DeletionTimestamp).To(BeNil())
-			Expect(metav1.IsControlledBy(first, originalVoters)).To(BeTrue())
+			By("Holding the reader so voter publication can be checked during the reader rollout")
 			const probeHold = "test.openbao.org/probe-edit-hold"
-			releasePod := holdFixturePod(ctx, cfg, admin, first, probeHold)
+			readerKey := client.ObjectKey{Namespace: tenantNamespace, Name: resourceidentity.ReadReplicaStatefulSetName(upgradeCluster) + "-0"}
+			reader := &corev1.Pod{}
+			Expect(admin.Get(ctx, readerKey, reader)).To(Succeed())
+			Expect(reader.DeletionTimestamp).To(BeNil())
+			releaseReader := holdFixturePod(ctx, cfg, admin, reader, probeHold)
+
+			// The leader can have any ordinal. Hold all originals so the operator
+			// can select a standby and we can observe the first deletion.
+			By("Holding the first voter replacement until the probe edit is observed")
+			key := client.ObjectKeyFromObject(upgradeCluster)
+			Expect(admin.Get(ctx, key, originalVoters)).To(Succeed())
+			expectSettledVoters(ctx, Default, admin, originalVoters)
+			originals := voterPoolPods(ctx, Default, admin, originalVoters)
+			releases := make(map[types.UID]func(context.Context) error, len(originals))
+			for i := range originals {
+				pod := &originals[i]
+				Expect(pod.DeletionTimestamp).To(BeNil())
+				releases[pod.UID] = holdFixturePod(ctx, cfg, admin, pod, probeHold)
+			}
+			pendingVoters := func(g Gomega) int {
+				deleting := 0
+				for _, pod := range voterPoolPods(ctx, g, admin, originalVoters) {
+					Expect(releases).To(HaveKey(pod.UID))
+					Expect(pod.Finalizers).To(ContainElement(probeHold))
+					if pod.DeletionTimestamp != nil {
+						deleting++
+					}
+				}
+				Expect(deleting).To(BeNumerically("<=", 1), "only one voter may be replaced at a time")
+				return deleting
+			}
 
 			By("Triggering upgrade")
 			trigger := time.Now().UTC().Format(time.RFC3339Nano)
@@ -296,12 +343,7 @@ var _ = Describe("Upgrade Strategies", Label("upgrade", "upgrades", "cluster", "
 			Eventually(func(g Gomega) {
 				before := readCluster(g, upgradeCluster)
 				Expect(before.Status.Upgrade).To(BeNil())
-				held := &corev1.Pod{}
-				g.Expect(admin.Get(ctx, firstKey, held)).To(Succeed())
-				Expect(held.UID).To(Equal(first.UID))
-				Expect(metav1.IsControlledBy(held, originalVoters)).To(BeTrue())
-				Expect(held.DeletionTimestamp).To(BeNil())
-				Expect(held.Finalizers).To(ContainElement(probeHold))
+				Expect(pendingVoters(g)).To(BeZero())
 
 				request := before.DeepCopy()
 				request.Spec.Version, request.Spec.Image = targetVersion, targetImage
@@ -325,8 +367,21 @@ var _ = Describe("Upgrade Strategies", Label("upgrade", "upgrades", "cluster", "
 				g.Expect(updated.Status.Upgrade.FromVersion).To(Equal(initialVersion))
 			}, framework.DefaultWaitTimeout, framework.DefaultPollInterval).Should(Succeed())
 
+			By("Checking the original voter template while the reader is terminating")
+			Eventually(func(g Gomega) {
+				held := &corev1.Pod{}
+				g.Expect(admin.Get(ctx, readerKey, held)).To(Succeed())
+				Expect(held.UID).To(Equal(reader.UID))
+				g.Expect(held.DeletionTimestamp).NotTo(BeNil())
+				voters := &appsv1.StatefulSet{}
+				g.Expect(admin.Get(ctx, key, voters)).To(Succeed())
+				Expect(voters.UID).To(Equal(originalVoters.UID))
+				Expect(voters.Spec.Template).To(Equal(originalVoters.Spec.Template))
+				Expect(pendingVoters(g)).To(BeZero())
+			}, framework.DefaultLongWaitTimeout, framework.DefaultPollInterval).Should(Succeed())
+			Expect(releaseReader(ctx)).To(Succeed())
+
 			By("Verifying the steady read pool and editing the probe while the first voter replacement is pending")
-			key := types.NamespacedName{Name: upgradeCluster.Name, Namespace: tenantNamespace}
 			observer, err := client.NewWithWatch(cfg, client.Options{Scheme: admin.Scheme()})
 			Expect(err).NotTo(HaveOccurred())
 			var accepted *appsv1.StatefulSet
@@ -337,37 +392,23 @@ var _ = Describe("Upgrade Strategies", Label("upgrade", "upgrades", "cluster", "
 				expectReaderServing(g, updated)
 				expectReaderPoolReady(g)
 
-				readPods := &corev1.PodList{}
-				g.Expect(admin.List(ctx, readPods,
-					client.InNamespace(tenantNamespace),
-					client.MatchingLabels{
-						constants.LabelOpenBaoCluster:      upgradeCluster.Name,
-						constants.LabelOpenBaoWorkloadPool: constants.LabelValueOpenBaoWorkloadPoolReadReplica,
-					},
-				)).To(Succeed())
-				g.Expect(readPods.Items).To(HaveLen(1))
-				for _, pod := range readPods.Items {
-					e2ehelpers.ExpectOpenBaoPodVersion(g, pod, targetVersion)
-					g.Expect(pod.Spec.Containers[0].StartupProbe.FailureThreshold).To(Equal(int32(180)))
-				}
+				replacement := &corev1.Pod{}
+				g.Expect(admin.Get(ctx, readerKey, replacement)).To(Succeed())
+				g.Expect(replacement.UID).NotTo(Equal(reader.UID))
+				e2ehelpers.ExpectOpenBaoPodVersion(g, *replacement, targetVersion)
+				g.Expect(replacement.Spec.Containers[0].StartupProbe.FailureThreshold).To(Equal(int32(180)))
 
-				pending := &corev1.Pod{}
-				g.Expect(observer.Get(ctx, firstKey, pending)).To(Succeed())
-				g.Expect(pending.UID).To(Equal(first.UID))
-				g.Expect(pending.DeletionTimestamp).NotTo(BeNil())
-				g.Expect(pending.Finalizers).To(ContainElement(probeHold))
+				g.Expect(pendingVoters(g)).To(Equal(1))
 				accepted = &appsv1.StatefulSet{}
 				g.Expect(observer.Get(ctx, key, accepted)).To(Succeed())
 				Expect(accepted.UID).To(Equal(originalVoters.UID))
 				Expect(metav1.IsControlledBy(accepted, upgradeCluster)).To(BeTrue())
 				Expect(accepted.DeletionTimestamp).To(BeNil())
-				g.Expect(metav1.IsControlledBy(pending, accepted)).To(BeTrue())
 				g.Expect(accepted.Status.UpdateRevision).NotTo(BeEmpty())
 				g.Expect(accepted.Spec.Template.Spec.Containers[0].StartupProbe).NotTo(BeNil())
 				g.Expect(accepted.Spec.Template.Spec.Containers[0].StartupProbe.FailureThreshold).To(Equal(int32(180)))
-				g.Expect(accepted.Spec.UpdateStrategy.RollingUpdate).NotTo(BeNil())
-				g.Expect(accepted.Spec.UpdateStrategy.RollingUpdate.Partition).NotTo(BeNil())
-				g.Expect(*accepted.Spec.UpdateStrategy.RollingUpdate.Partition).To(BeNumerically(">", 0))
+				g.Expect(accepted.Spec.UpdateStrategy.Type).To(Equal(appsv1.OnDeleteStatefulSetStrategyType))
+				g.Expect(accepted.Status.UpdatedReplicas).To(BeZero())
 				request := updated.DeepCopy()
 				request.Spec.Probes.Startup.FailureThreshold = 181
 				edited = submit(g, updated, request)
@@ -379,35 +420,28 @@ var _ = Describe("Upgrade Strategies", Label("upgrade", "upgrades", "cluster", "
 			defer stopRelease()
 			release, err := watchProbeEditRelease(releaseCtx, observer, accepted, edited)
 			Expect(err).NotTo(HaveOccurred())
-			Expect(releasePod(ctx)).To(Succeed())
+			Expect(pendingVoters(Default)).To(Equal(1))
+			for _, releasePod := range releases {
+				Expect(releasePod(ctx)).To(Succeed())
+			}
 
 			By("Verifying the voter rollout starts on the target version")
 			Eventually(func(g Gomega) {
-				voterPods := &corev1.PodList{}
-				g.Expect(admin.List(ctx, voterPods,
-					client.InNamespace(tenantNamespace),
-					client.MatchingLabels{
-						constants.LabelOpenBaoCluster:      upgradeCluster.Name,
-						constants.LabelOpenBaoWorkloadPool: constants.LabelValueOpenBaoWorkloadPoolVoter,
-					},
-				)).To(Succeed())
-				g.Expect(voterPods.Items).To(HaveLen(int(upgradeCluster.Spec.Replicas)))
-
-				voterRolloutStarted := false
-				for _, pod := range voterPods.Items {
-					if pod.Labels[portopenbao.LabelVersion] == targetVersion {
-						voterRolloutStarted = true
-						break
+				replacements := 0
+				for _, pod := range voterPoolPods(ctx, g, admin, accepted) {
+					if pod.Labels[portopenbao.LabelVersion] == targetVersion && pod.Labels[appsv1.StatefulSetRevisionLabel] == accepted.Status.UpdateRevision {
+						g.Expect(releases).NotTo(HaveKey(pod.UID))
+						g.Expect(pod.Spec.Containers[0].StartupProbe).NotTo(BeNil())
+						g.Expect(pod.Spec.Containers[0].StartupProbe.FailureThreshold).To(Equal(int32(180)))
+						replacements++
 					}
 				}
-				g.Expect(voterRolloutStarted).To(BeTrue(), "expected voter rollout to start after the steady read pool converged")
+				g.Expect(replacements).To(BeNumerically(">", 0), "waiting for a replacement voter on the accepted revision")
 			}, framework.DefaultLongWaitTimeout, framework.DefaultPollInterval).Should(Succeed())
 
 			By("Monitoring rolling invariants during upgrade")
 			var (
-				lastPartition          = upgradeCluster.Spec.Replicas
 				lastCompletedPodCount  = 0
-				lastUpgradeStartedAt   int64
 				lastResourceVersion    string
 				consecutiveReadFailure = 0
 			)
@@ -439,24 +473,11 @@ var _ = Describe("Upgrade Strategies", Label("upgrade", "upgrades", "cluster", "
 				}
 				lastResourceVersion = updated.ResourceVersion
 
-				if progress.StartedAt != nil {
-					startedAtUnix := progress.StartedAt.UnixNano()
-					if lastUpgradeStartedAt == 0 || startedAtUnix != lastUpgradeStartedAt {
-						lastUpgradeStartedAt = startedAtUnix
-						lastPartition = updated.Spec.Replicas
-						lastCompletedPodCount = 0
-					}
-				}
-
 				Expect(progress.TargetVersion).To(Equal(targetVersion))
 				Expect(progress.FromVersion).To(Equal(initialVersion))
 				if progress.Failure != nil {
 					Expect(progress.Failure.Reason).To(BeEmpty(), "rolling upgrade entered failed state: %s", progress.Failure.Message)
 				}
-
-				Expect(progress.CurrentPartition).To(BeNumerically(">=", 0))
-				Expect(progress.CurrentPartition).To(BeNumerically("<=", lastPartition), "partition should move monotonically downward")
-				lastPartition = progress.CurrentPartition
 
 				Expect(len(progress.CompletedPods)).To(BeNumerically(">=", lastCompletedPodCount), "completed pod list should not shrink")
 				lastCompletedPodCount = len(progress.CompletedPods)
@@ -783,16 +804,22 @@ var _ = Describe("Upgrade Strategies", Label("upgrade", "upgrades", "cluster", "
 				g.Expect(updated.Status.Upgrade).NotTo(BeNil())
 				g.Expect(updated.Status.Upgrade.Failure).To(BeNil())
 				g.Expect(updated.Status.Upgrade.CompletedPods).To(BeEmpty())
-				g.Expect(updated.Status.Upgrade.CurrentPartition).To(Equal(updated.Spec.Replicas))
-				pod := &corev1.Pod{}
-				g.Expect(admin.Get(ctx, types.NamespacedName{
-					Namespace: tenantNamespace, Name: fmt.Sprintf("%s-%d", recoveryCluster.Name, updated.Spec.Replicas-1),
-				}, pod)).To(Succeed())
-				g.Expect(pod.DeletionTimestamp).To(BeNil())
-				g.Expect(pod.Spec.Containers).NotTo(BeEmpty())
-				g.Expect(pod.Spec.Containers[0].Image).To(Equal(brokenTarget))
-				g.Expect(pod.Status.ContainerStatuses).NotTo(BeEmpty())
-				g.Expect(pod.Status.ContainerStatuses[0].Ready).To(BeFalse())
+				sts := &appsv1.StatefulSet{}
+				g.Expect(admin.Get(ctx, client.ObjectKeyFromObject(updated), sts)).To(Succeed())
+				g.Expect(metav1.IsControlledBy(sts, updated)).To(BeTrue())
+				g.Expect(sts.Spec.UpdateStrategy.Type).To(Equal(appsv1.OnDeleteStatefulSetStrategyType))
+				broken := 0
+				for _, pod := range voterPoolPods(ctx, g, admin, sts) {
+					g.Expect(pod.DeletionTimestamp).To(BeNil())
+					if portworkload.OpenBaoContainerImage(&pod.Spec) == brokenTarget {
+						broken++
+						g.Expect(pod.Status.ContainerStatuses).NotTo(BeEmpty())
+						g.Expect(isPodReady(&pod)).To(BeFalse())
+					} else {
+						g.Expect(isPodReady(&pod)).To(BeTrue())
+					}
+				}
+				g.Expect(broken).To(Equal(1))
 			}, framework.DefaultLongWaitTimeout, framework.DefaultPollInterval).Should(Succeed())
 
 			By("Forcing the real timeout/retry path without waiting ten minutes")
@@ -808,7 +835,7 @@ var _ = Describe("Upgrade Strategies", Label("upgrade", "upgrades", "cluster", "
 				}
 				g.Expect(updated.Status.Upgrade.Failure).NotTo(BeNil())
 				g.Expect(updated.Status.Upgrade.Failure.Reason).To(Equal(upgrade.ReasonPodNotReady))
-				g.Expect(updated.Status.Upgrade.CurrentPartition).To(BeNumerically(">", 0))
+				g.Expect(updated.Status.Upgrade.CompletedPods).To(BeEmpty())
 			}, framework.DefaultLongWaitTimeout, framework.DefaultPollInterval).Should(Succeed())
 
 			Expect(admin.Get(ctx, client.ObjectKeyFromObject(recoveryCluster), recoveryCluster)).To(Succeed())
