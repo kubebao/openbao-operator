@@ -9,15 +9,17 @@
     {{- range hugo.Sites }}
       {{- $targetSite := . -}}
       {{- $targetURL := printf "%sdocs/" .Home.RelPermalink -}}
+      {{- $fallback := true -}}
       {{- range $current.Rotate "version" -}}
         {{- if eq .Site.Version.Name $targetSite.Version.Name -}}
           {{- $targetURL = .RelPermalink -}}
+          {{- $fallback = false -}}
         {{- end -}}
       {{- end -}}
       {{- $targetLine := index hugo.Data.version_lines .Version.Name -}}
       <a href="{{ $targetURL }}"{{ if eq .Version.Name $current.Site.Version.Name }} aria-current="page"{{ end }}>
         <span>{{ $targetLine.label }}</span>
-        <small>{{ $targetLine.state }}</small>
+        <small>{{ $targetLine.state }}{{ if $fallback }}<br>Manual index{{ end }}</small>
       </a>
     {{- end }}
   </div>

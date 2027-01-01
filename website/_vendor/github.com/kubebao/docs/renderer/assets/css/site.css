@@ -316,6 +316,10 @@ kbd {
   display: none;
 }
 
+body:not(.js-ready) :is(.nav-toggle, .search-trigger, .sidebar-collapse, [data-copy-button]) {
+  display: none;
+}
+
 .not-found {
   min-height: calc(100vh - var(--header-height));
   padding: clamp(5rem, 14vh, 9rem) max(1.5rem, calc((100vw - 70rem) / 2));
@@ -1005,6 +1009,7 @@ kbd {
 .version-menu small {
   color: rgba(237, 246, 241, 0.64);
   font-size: 0.65rem;
+  text-align: right;
   white-space: nowrap;
 }
 
@@ -1263,6 +1268,10 @@ kbd {
   padding: 1rem;
   color: var(--paper);
   background: var(--ink);
+}
+
+.fallback-nav .version-switcher {
+  margin-left: auto;
 }
 
 .article-formats {
@@ -2344,11 +2353,13 @@ kbd {
     left: 0;
     width: min(19rem, calc(100vw - 3rem));
     height: auto;
+    visibility: hidden;
     transform: translateX(-105%);
-    transition: transform 220ms ease;
+    transition: transform 220ms ease, visibility 220ms ease;
   }
 
   .nav-open .sidebar {
+    visibility: visible;
     transform: translateX(0);
   }
 
@@ -2393,10 +2404,6 @@ kbd {
 
   .article-header h1 {
     font-size: clamp(2.1rem, 10vw, 3rem);
-  }
-
-  .article-content table {
-    width: calc(100vw - 2rem);
   }
 
   .page-list a {

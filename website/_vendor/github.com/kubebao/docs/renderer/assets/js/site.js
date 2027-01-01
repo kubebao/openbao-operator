@@ -330,4 +330,6 @@
       }
     }
   });
+
+  body.classList.add('js-ready');
 })();
