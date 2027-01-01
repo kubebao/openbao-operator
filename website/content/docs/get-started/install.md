@@ -32,6 +32,10 @@ Use the current stable manual and a pinned release for production.
 
 ## Install the edge chart
 
+For a dedicated namespace, [set the single-tenant values](../../configure/installation/#run-in-single-tenant-mode)
+in `operator-values.yaml` before installation. Verify the watched namespace and its RoleBinding instead of
+waiting for a Provisioner. Then [create the first cluster](../create-cluster/) in that namespace.
+
 Edge charts use `oci://ghcr.io/kubebao/charts-edge/openbao-operator`. This repository is not registered in Artifact Hub.
 Each package contains the CRDs, RBAC, and admission policies from the candidate commit and pins the controller,
 Provisioner, and default helper images to the verified image digests. OpenBao server images remain cluster configuration.
@@ -96,7 +100,7 @@ if you do not need overrides. [Customize the installation](../../configure/insta
    Overriding `image` or `helperImages`, or setting helper image environment variables through `controller.extraEnv`,
    can replace the package's candidate image selection.
 
-5. Verify both deployments in multi-tenant mode.
+5. For a multi-tenant installation, verify both deployments.
 
    {{< command label="verify" title="Verify the edge Helm installation" >}}
    kubectl -n openbao-operator-system rollout status deployment/openbao-operator-controller --timeout=2m
@@ -106,11 +110,6 @@ if you do not need overrides. [Customize the installation](../../configure/insta
    {{< /command >}}
 
    Both deployments must use the manager digest in `edge-metadata.json`.
-
-To run one controller for one existing namespace instead, without `OpenBaoTenant` or the Provisioner, add
-`--set tenancy.mode=single --set tenancy.targetNamespace=<namespace>` to the install command. Only the controller
-runs, and you skip namespace onboarding. [Single-tenant mode](../../configure/installation/#run-in-single-tenant-mode)
-describes when to choose it and how to verify the scope.
 
 ## Install without Helm
 
@@ -196,7 +195,7 @@ the separate CRD apply step or configure a GitOps controller's HelmRelease.
 | Symptom | Check |
 | --- | --- |
 | `no matches for kind "OpenBaoCluster"` | The CRDs are installed and `Established` |
-| Controller runs but the Provisioner is absent | The install did not set `tenancy.mode=single` |
+| Controller runs but the Provisioner is absent | In single-tenant mode this is expected. In multi-tenant mode check the Helm values and Provisioner Deployment. |
 | Tenant provisioning fails on a namespace label update | The platform restricts Pod Security labels; [set external label ownership](../../configure/installation/#set-pod-security-label-ownership) |
 | Pods run but admission rejects ordinary resources | Policy bindings, rendered identity variables, and API server ValidatingAdmissionPolicy support |
 | Custom names break reconciliation | Every ServiceAccount, RoleBinding subject, admission variable, and JWT bound subject |

@@ -30,7 +30,7 @@ runtime images and configure registry credentials before installing the operator
 
 | Outcome | Use this route | Exit condition |
 | --- | --- | --- |
-| Evaluate the operator | [Install the validated edge build](install/) in multi-tenant mode and create a disposable `Development` cluster | The tenant handoff exists and the cluster reports `Available=True` |
+| Evaluate the operator | [Install the validated edge build](install/) in multi-tenant mode and create a disposable `Development` cluster | The cluster is available and a client can read its own OpenBao token policies |
 | Prepare production | [Choose the deployment model](deployment-model/), then use stable documentation and a pinned release | Human access, external trust, storage, backup, restore, monitoring, and upgrade ownership are tested |
 | Operate one dedicated namespace | [Install the operator](install/) with `tenancy.mode=single` | Watched namespace, target RoleBinding, controller identity, and namespace all match |
 
@@ -54,7 +54,7 @@ For multi-tenant evaluation:
 For one dedicated namespace:
 
 1. [Install the operator](install/) with `tenancy.mode=single` and verify the watched namespace.
-2. Skip `OpenBaoTenant`; the Provisioner is not part of this model.
+2. Check the controller RoleBinding in the target namespace. Skip `OpenBaoTenant`.
 3. [Create the first cluster](create-cluster/) in the watched namespace.
 4. [Prepare for production operations](prepare-day-2/).
 
@@ -64,8 +64,8 @@ For one dedicated namespace:
   Pod Security label ownership, and the platform.
 - [Operator authentication](../configure/operator-authentication/) maps ServiceAccounts, projected JWTs, OpenBao roles, and human
   bootstrap access.
-- [Operator authorization](../configure/operator-authorization/) records the distinct controller, backup, restore, and upgrade
-  policies.
+- [Operator authorization](../configure/operator-authorization/) explains the controller, backup and restore policies.
+  The controller transfers leadership during a rolling upgrade. The backup identity takes the snapshot.
 - [Compatibility](../reference/compatibility/) separates chart constraints from the versions exercised by current CI.
 
 ## Finish Get Started with
