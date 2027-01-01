@@ -360,13 +360,6 @@ func (m *RestoreMetrics) RecordSuccess(durationSeconds float64) {
 		Observe(durationSeconds)
 }
 
-// RecordFailure increments the restore failure counter.
-func (m *RestoreMetrics) RecordFailure() {
-	restoreFailureTotal.
-		WithLabelValues(m.namespace, m.name).
-		Inc()
-}
-
 // RecordFailureWithDuration increments the restore failure counter and records duration.
 func (m *RestoreMetrics) RecordFailureWithDuration(durationSeconds float64) {
 	restoreFailureTotal.

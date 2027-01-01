@@ -244,17 +244,3 @@ func (m *Metrics) RecordFailure(consecutiveFailures int32) {
 	m.SetConsecutiveFailures(consecutiveFailures)
 	m.SetInProgress(false)
 }
-
-// Clear removes all metrics for this cluster (used on deletion).
-func (m *Metrics) Clear() {
-	backupState.DeleteLabelValues(m.namespace, m.name)
-	backupLastAttemptTimestamp.DeleteLabelValues(m.namespace, m.name)
-	backupLastSuccessTimestamp.DeleteLabelValues(m.namespace, m.name)
-	backupLastDurationSeconds.DeleteLabelValues(m.namespace, m.name)
-	m.clearLastSize()
-	backupSuccessTotal.DeleteLabelValues(m.namespace, m.name)
-	backupFailureTotal.DeleteLabelValues(m.namespace, m.name)
-	backupConsecutiveFailures.DeleteLabelValues(m.namespace, m.name)
-	backupInProgress.DeleteLabelValues(m.namespace, m.name)
-	backupRetentionDeletedTotal.DeleteLabelValues(m.namespace, m.name)
-}

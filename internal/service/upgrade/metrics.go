@@ -9,8 +9,6 @@ import (
 type UpgradeStatus int
 
 const (
-	// UpgradeStatusNone indicates no upgrade is in progress.
-	UpgradeStatusNone UpgradeStatus = 0
 	// UpgradeStatusRunning indicates an upgrade is in progress.
 	UpgradeStatusRunning UpgradeStatus = 1
 	// UpgradeStatusSuccess indicates the last upgrade succeeded.
@@ -296,19 +294,4 @@ func (m *Metrics) SetTotalPods(count int) {
 // SetPartition reports the remaining voter count under the original metric name.
 func (m *Metrics) SetPartition(partition int32) {
 	upgradePartitionGauge.WithLabelValues(m.namespace, m.name).Set(float64(partition))
-}
-
-// Clear resets all metrics for this cluster (used on deletion).
-func (m *Metrics) Clear() {
-	upgradeStatusGauge.DeleteLabelValues(m.namespace, m.name)
-	upgradeTotalCounter.DeleteLabelValues(m.namespace, m.name, rollingStrategy)
-	upgradeSuccessTotalCounter.DeleteLabelValues(m.namespace, m.name, rollingStrategy)
-	upgradeFailureTotalCounter.DeleteLabelValues(m.namespace, m.name, rollingStrategy)
-
-	upgradeInProgressGauge.DeleteLabelValues(m.namespace, m.name)
-	upgradePodsCompletedGauge.DeleteLabelValues(m.namespace, m.name)
-	upgradeTotalPodsGauge.DeleteLabelValues(m.namespace, m.name)
-	upgradePartitionGauge.DeleteLabelValues(m.namespace, m.name)
-	upgradeStepDownCounter.DeleteLabelValues(m.namespace, m.name)
-	upgradeStepDownFailuresCounter.DeleteLabelValues(m.namespace, m.name)
 }
