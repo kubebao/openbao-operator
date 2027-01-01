@@ -14,6 +14,7 @@ import (
 	"sigs.k8s.io/yaml"
 
 	api "github.com/kubebao/openbao-operator/api/v1alpha1"
+	"github.com/kubebao/openbao-operator/internal/platform/hardenedcontract"
 )
 
 func TestNewClusterSamplesUseTargetBootstrap(t *testing.T) {
@@ -41,6 +42,11 @@ func TestNewClusterSamplesUseTargetBootstrap(t *testing.T) {
 			t.Run(filepath.Base(path), func(t *testing.T) {
 				var cluster api.OpenBaoCluster
 				require.NoError(t, yaml.UnmarshalStrict(document, &cluster), "sample must have no duplicate or unknown fields")
+				if filepath.Base(filepath.Dir(path)) == "production" {
+					require.Equal(t, api.ProfileHardened, cluster.Spec.Profile)
+					require.Equal(t, api.DeletionPolicyRetain, cluster.Spec.DeletionPolicy)
+					require.Nil(t, hardenedcontract.EvaluateSpec(&cluster.Spec))
+				}
 				require.Equal(t, api.ControllerJWTModeTarget, cluster.Spec.ControllerJWTMode)
 				require.NotNil(t, cluster.Spec.SelfInit)
 				require.True(t, cluster.Spec.SelfInit.Enabled)

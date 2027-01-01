@@ -52,13 +52,14 @@ Plan how administrators will sign in before self-initialization revokes the init
 
 ## Use the examples
 
-Choose [one example](config/samples/README.md) and review its version, credentials and deletion policy.
 For a first deployment from this checkout, start with the [installation and evaluation guide](website/content/docs/get-started/_index.md).
+For a new Hardened cluster, review the [full example](config/samples/production/openbao_v1alpha1_openbaocluster_full.yaml)
+and [prepare its dependencies](config/samples/README.md#prepare-a-hardened-cluster) before creation.
 
 > [!WARNING]
-> Do not apply the entire samples directory. The Kustomize collection includes a restore request.
-> The [full example](config/samples/production/openbao_v1alpha1_openbaocluster_full.yaml) under `production/`
-> uses `Development` and `DeleteAll`. Deleting the cluster can remove its persistent volume claims and unseal key.
+> Select [one example](config/samples/README.md). The root and `basics/` collections include a restore request.
+> If GitOps tracks the samples, [protect existing resources](config/samples/README.md#protect-existing-resources)
+> before updating the source. Pruning the previous full example can delete its data and unseal key.
 
 ## Security and contributions
 

@@ -22,6 +22,9 @@ verifiedBy:
   - internal/adapter/config/audit_options.go
   - internal/service/bootstrap/unseal_validation_hsm.go
   - internal/service/restore/manager_validation.go
+  - config/samples/README.md
+  - config/samples/production/kustomization.yaml
+  - config/samples/configuration/kustomization.yaml
 ---
 
 Use this page before you [upgrade the operator](../upgrade-operator/) from 0.7 to 0.8. Run the assessment script, or do
@@ -316,6 +319,16 @@ operator marks a request without a digest that has not started as `Failed`. `che
 [Remove these settings](../upgrade-operator/#remove-the-upgrade-executor) and finish any OpenBao upgrade first.
 
 ## Compare a manifest installation
+
+{{< callout type="warning" title="Check GitOps sources that include samples" >}}
+If you track files under `config/samples`, pin the current revision and pause automatic sync and pruning
+before changing it. The full and backup examples use new cluster names in 0.8. The structured configuration
+example moved from `production/` to `configuration/`. Pruning the 0.7 full example with `DeleteAll` can
+delete its persistent volume claims and unseal key.
+
+Compare both rendered inventories, including supporting resources. Keep existing resources in your own
+deployment source. Review the migration steps in `config/samples/README.md` before resuming sync.
+{{< /callout >}}
 
 0.8 does not include the Kustomize overlays of 0.7. Plan the move to a
 [rendered chart](../../configure/installation/#render-the-chart-without-helm), and rehearse it in staging first.

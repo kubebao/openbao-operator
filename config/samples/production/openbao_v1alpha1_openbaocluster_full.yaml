@@ -1,271 +1,175 @@
-# Development lab only. Review individual settings before use.
-# DeleteAll can remove the cluster's data claims and unseal key.
-# This example includes a broad admin policy, sample credentials, local helper images
-# and an unencrypted object storage endpoint. Replace these inputs and check version
-# compatibility before testing in a disposable environment.
-#
-#apiVersion: cert-manager.io/v1
-#kind: Issuer
-#metadata:
-#  name: bao-gateway-selfsigned-issuer
-#  namespace: openbaocluster-full
-#spec:
-#  selfSigned: {}
-#---
-## CA Certificate for OpenBao cluster TLS
-#apiVersion: cert-manager.io/v1
-#kind: Certificate
-#metadata:
-#  name: openbaocluster-full-tls-ca
-#  namespace: openbaocluster-full
-#spec:
-#  secretName: openbaocluster-full-tls-ca
-#  issuerRef:
-#    kind: Issuer
-#    name: bao-gateway-selfsigned-issuer
-#  commonName: openbaocluster-full-ca
-#  isCA: true
-#---
-## Server Certificate for OpenBao cluster TLS
-#apiVersion: cert-manager.io/v1
-#kind: Certificate
-#metadata:
-#  name: openbaocluster-full-tls-server
-#  namespace: openbaocluster-full
-#spec:
-#  secretName: openbaocluster-full-tls-server
-#  dnsNames:
-#    - openbaocluster-full.openbaocluster-full.svc
-#    - "*.openbaocluster-full.openbaocluster-full.svc"
-#    - openbaocluster-full-public.openbaocluster-full.svc
-#    - bao-full.adfinis.localhost
-#  issuerRef:
-#    kind: Issuer
-#    name: bao-gateway-selfsigned-issuer
-#---
-# Gateway Certificate (for Gateway HTTPS listener)
-apiVersion: cert-manager.io/v1
-kind: Certificate
-metadata:
-  name: bao-gateway-cert
-  namespace: openbaocluster-full
-spec:
-  # This secret is referenced by the Gateway HTTPS listener (certificateRefs.name: bao-tls).
-  secretName: bao-tls
-  dnsNames:
-    - bao-full.adfinis.localhost
-  issuerRef:
-    kind: Issuer
-    name: bao-gateway-selfsigned-issuer
----
-apiVersion: v1
-kind: Secret
-metadata:
-  name: rustfs-secret
-  namespace: openbaocluster-full
-type: Opaque
-data:
-  accessKeyId: cnVzdGZzYWRtaW4= # rustfsadmin
-  secretAccessKey: cnVzdGZzYWRtaW4= # rustfsadmin
----
-# This lab uses operator-managed server TLS and the default static seal.
-# The Gateway certificate is separate. Supply the cert-manager Issuer and the
-# referenced Gateway, storage bucket, credentials, registry and network settings.
-# The commented AWS KMS and server certificate examples have no effect.
+# New cluster only. The previous full example used DeleteAll. Before changing
+# GitOps revisions, read "Protect existing resources" in config/samples/README.md.
+# Prepare TLS, Transit, OIDC, S3 and the network rules before first startup.
 apiVersion: kubebao.org/v1alpha1
 kind: OpenBaoCluster
 metadata:
+  name: payments-bao
   namespace: openbaocluster-full
-  labels:
-    app.kubernetes.io/name: openbao-operator
-    app.kubernetes.io/managed-by: kustomize
-  name: openbaocluster-full
 spec:
-  profile: Development
+  profile: Hardened
   controllerJWTMode: Target
-  workloadHardening:
-    appArmorEnabled: false
-  configuration:
-    logLevel: "debug"
-    # UI enabled for management interface
-    ui: true
-    # Structured logging configuration
-    logging:
-      format: "json"
-      pidFile: "/var/run/openbao/openbao.pid"
-    # Plugin configuration
-    plugin:
-      autoDownload: true
-      autoRegister: false
-      downloadBehavior: "continue"
-      fileUID: 1000
-      filePermissions: "0755"
-    # Lease/TTL configuration
-    defaultLeaseTTL: "720h" # 30 days
-    maxLeaseTTL: "8760h" # 1 year
-    # Cache configuration
-    cacheSize: 134217728 # 128MB
-    disableCache: false
-    # Raft performance tuning
-    raft:
-      performanceMultiplier: 2
-  version: "2.4.4"
-  # image: "openbao/openbao:2.4.4" # Optional: inferred from version
-  # Image Verification (Supply Chain Security)
-  # The operator verifies container image signatures using Cosign before deployment.
-  # By default, signatures are verified against the Rekor transparency log for non-repudiation.
-  # The operator resolves image tags to digests during verification and uses the verified
-  # digest in operator-managed workloads (StatefulSets/Deployments/Jobs) to prevent TOCTOU
-  # (Time-of-Check to Time-of-Use) attacks.
-  #
-  # imageVerification: Verifies the main OpenBao server image (openbao/openbao).
-  # operatorImageVerification: Verifies operator-provided helper images (init container,
-  #   backup executor). This is independent from imageVerification.
+  replicas: 3
+  version: "2.7.4"
+  image: ghcr.io/openbao/openbao:2.7.4@sha256:6e7c059d654591ae0bc342e9d86d7f8e8c63ecc3353d1b7ea9087da302969908
   imageVerification:
     enabled: true
-    issuer: "https://token.actions.githubusercontent.com"
-    # For official OpenBao images, use the OpenBao project's workflow identity.
-    subject: "https://github.com/openbao/openbao/.github/workflows/release.yml@refs/tags/v2.4.4"
-    # PEM-encoded Cosign public key for signature verification.
-    # Download the official OpenBao public key from: https://openbao.org/docs/install/#cosign-and-rekor
-    # publicKey: |
-    #   -----BEGIN PUBLIC KEY-----
-    #   MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE...
-    #   -----END PUBLIC KEY-----
-    failurePolicy: Block # "Block" prevents deployment on failure; "Warn" logs but proceeds
-    # ignoreTlog: false  # Set to true to disable Rekor transparency log verification (not recommended)
-    # imagePullSecrets:  # Optional: List of ImagePullSecrets for private registry authentication
-    #   - name: registry-credentials  # Secret type: kubernetes.io/dockerconfigjson
-  # Separate verification for operator images (independent - no fallback to imageVerification)
-  # In Development, omitted means helper images are not verified.
-  # In Hardened, omitted still enables verification defaults for official signed images.
-  # operatorImageVerification:
-  #   enabled: true
-  #   issuer: "https://token.actions.githubusercontent.com"
-  #   subject: "https://github.com/kubebao/openbao-operator/.github/workflows/release.yml@refs/tags/1.2.4"
-  #   failurePolicy: Block
-  initContainer:
+    failurePolicy: Block
+    issuer: https://token.actions.githubusercontent.com
+    subject: https://github.com/openbao/openbao/.github/workflows/release-images.yml@refs/tags/v2.7.4
+  operatorImageVerification:
     enabled: true
-    # For k3d clusters, use the k3d registry path: k3d-registry.localhost:5000/openbao-init:dev
-    # For other environments, use a fully qualified image reference
-    # Custom helper images require `usecustomexecutables` on this OpenBaoCluster.
-    image: "k3d-registry.localhost:5000/openbao-init:1.2.4"
-  network:
-    apiServerCIDR: "10.43.0.0/16"
-    apiServerEndpointIPs:
-      - "192.168.166.2"
-  replicas: 3
-  # The operator issues the OpenBao server certificates.
+    failurePolicy: Block
+  storage:
+    size: 10Gi
+  deletionPolicy: Retain
+  service:
+    type: ClusterIP
+  # Supply payments-bao-tls-ca and payments-bao-tls-server before creation.
   tls:
     enabled: true
-    mode: OperatorManaged
-    rotationPeriod: "720h"
-  storage:
-    size: "10Gi"
-  deletionPolicy: DeleteAll
-  # Optional AWS KMS fragment. The active configuration uses the static seal.
-  # unseal:
-  #   type: awskms
-  #   awskms:
-  #     region: us-east-1
-  #     kmsKeyID: alias/openbao-unseal
-  #     # Optional: Custom KMS endpoint (for VPC endpoints)
-  #     # endpoint: "https://kms.us-east-1.amazonaws.com"
-  #   # Optional: If not using IRSA (IAM Roles for Service Accounts)
-  #   # credentialsSecretRef:
-  #   #   name: aws-kms-credentials
-  #   #   namespace: openbaocluster-full
-
-  # Self-init configures the controller's JWT authentication and, because this
-  # cluster declares backups at bootstrap, the default backup policy and role.
+    mode: External
+    extraSANs:
+      - payments-bao-public.openbaocluster-full.svc
+  # The independent Transit service must be available even when this cluster is sealed.
+  unseal:
+    type: transit
+    credentialsSecretRef:
+      name: payments-transit
+    transit:
+      address: https://transit.openbao-transit.svc:8200
+      mountPath: transit
+      keyName: payments-bao
+      tlsCACert: /etc/bao/seal-creds/ca.crt
+  network:
+    trustedIngressPeers:
+      - namespaceSelector:
+          matchLabels:
+            kubernetes.io/metadata.name: platform-ops
+        podSelector:
+          matchLabels:
+            app.kubernetes.io/name: bao-client
+      - namespaceSelector:
+          matchLabels:
+            kubernetes.io/metadata.name: payments-app
+        podSelector:
+          matchLabels:
+            app.kubernetes.io/name: payments-api
+    egressRules:
+      - to:
+          - namespaceSelector:
+              matchLabels:
+                kubernetes.io/metadata.name: openbao-transit
+            podSelector:
+              matchLabels:
+                app.kubernetes.io/name: transit
+        ports:
+          - protocol: TCP
+            port: 8200
+      # Replace both documentation addresses with the actual endpoint ranges.
+      - to:
+          - ipBlock:
+              cidr: 192.0.2.10/32 # Identity provider
+          - ipBlock:
+              cidr: 192.0.2.11/32 # S3-compatible storage
+        ports:
+          - protocol: TCP
+            port: 443
+  # Choose an encrypted ReadWriteMany class and collect records off the volume.
+  auditFileStorage:
+    mode: ManagedPVC
+    size: 20Gi
+    storageClassName: rwx-encrypted
+  audit:
+    - type: file
+      path: secure-audit
+      fileOptions:
+        filePath: /openbao/audit/audit.jsonl
+        mode: "0600"
   selfInit:
     enabled: true
     oidc:
       enabled: true
     requests:
-      # Enable stdout audit logging (useful for debugging)
-      # - name: enable-stdout-audit
-      #   operation: update
-      #   path: sys/audit/stdout
-      #   auditDevice:
-      #     type: file
-      #     fileOptions:
-      #       filePath: stdout
-      # Create an "admin" policy with broad permissions (similar to root).
-      # This policy can be attached to tokens or identities created out-of-band.
-      - name: create-admin-policy
+      # Bind a human operator to one OIDC subject. Plan administrator access
+      # separately before self-init revokes the initial root token.
+      - name: define-payments-operator
         operation: update
-        path: sys/policies/acl/admin
+        path: sys/policies/acl/payments-operator
         policy:
           policy: |
-            path "*" {
-              capabilities = ["create", "read", "update", "delete", "list", "sudo"]
-            }
-
-  # Gateway API configuration (based on openbao_v1alpha1_openbaocluster_gateway.yaml).
-  gateway:
-    enabled: true
-    gatewayRef:
-      # Reference to an existing Gateway resource managed by Traefik (or other controller).
-      name: traefik-gateway
-      namespace: default
-    # Hostname for routing traffic to this OpenBao cluster.
-    # This will be automatically added to the server certificate SANs.
-    hostname: bao-full.adfinis.localhost
-    backendTLS:
-      enabled: true
-    # TLS passthrough mode using TLSRoute instead of HTTPRoute.
-    tlsPassthrough: false
-    # Optional path prefix (defaults to "/").
-    path: /
-    # Optional annotations for the HTTPRoute.
-    annotations:
-      bao-full.adfinis.localhost/backend-protocol: HTTPS
-
-  upgrade:
-    # Take a snapshot before any version upgrade.
-    preUpgradeSnapshot: true
-
-  # Scheduled backups to RustFS (S3-compatible storage).
+            path "auth/token/lookup-self" { capabilities = ["read"] }
+            path "sys/storage/raft/configuration" { capabilities = ["read"] }
+            path "payments/data/checkout" { capabilities = ["create", "update", "read"] }
+      - name: enable-human-oidc
+        operation: update
+        path: sys/auth/human
+        authMethod:
+          type: oidc
+      - name: configure-human-oidc
+        operation: update
+        path: auth/human/config
+        data:
+          oidc_discovery_url: https://idp.example.com/realms/payments
+          oidc_client_id: payments-bao
+          default_role: payments-operator
+        dataFrom:
+          oidc_client_secret:
+            secretKeyRef:
+              name: payments-oidc
+              key: client-secret
+      - name: bind-payments-operator
+        operation: update
+        path: auth/human/role/payments-operator
+        data:
+          role_type: oidc
+          user_claim: sub
+          bound_subject: replace-with-operator-subject
+          allowed_redirect_uris: ["http://localhost:8250/oidc/callback"]
+          token_policies: [payments-operator]
+          token_no_default_policy: true
+          token_ttl: 30m
+          token_max_ttl: 1h
+      - name: enable-payments-kv
+        operation: update
+        path: sys/mounts/payments
+        secretEngine:
+          type: kv
+          options:
+            version: "2"
+      - name: allow-checkout-read
+        operation: update
+        path: sys/policies/acl/checkout-read
+        policy:
+          policy: 'path "payments/data/checkout" { capabilities = ["read"] }'
+      - name: bind-payments-client
+        operation: update
+        path: auth/jwt-operator/role/payments-api
+        data:
+          role_type: jwt
+          bound_subject: system:serviceaccount:payments-app:payments-api
+          bound_audiences: [payments-api]
+          user_claim: sub
+          token_policies: [checkout-read]
+          token_no_default_policy: true
+          token_ttl: 10m
+          token_max_ttl: 10m
+  # Configure backups before first initialization. The Job uses the generated
+  # openbao-operator-backup JWT role. Only the storage client uses the S3 Secret.
   backup:
-    # Run a backup every 15 minutes
-    schedule: "*/15 * * * *"
-    # Backup image built from Dockerfile.backup in this repository.
-    # For k3d clusters, push to the local registry; for other environments,
-    # use a fully qualified image reference.
-    # Custom backup images require `usecustomexecutables` on this OpenBaoCluster.
-    image: "k3d-registry.localhost:5000/openbao-backup:1.1.0"
+    schedule: "0 3 * * *"
     target:
-      # RustFS S3 API endpoint inside the cluster.
-      # The lab uses cleartext HTTP. Configure TLS and trust for real data.
-      endpoint: "http://rustfs-svc.rustfs.svc.cluster.local:9000"
-      # Bucket name to store backups in RustFS.
-      bucket: "openbao-backups"
-      # Optional prefix within the bucket for this cluster's backups.
-      # The full path will be: <pathPrefix>/<namespace>/<cluster>/<timestamp>-<uuid>.snap
-      # Example: clusters/openbaocluster-full/openbaocluster-full/2025-12-07T10-45-32Z-21d31dd7.snap
-      pathPrefix: "clusters"
-      # Use path-style addressing (required for S3-compatible stores like RustFS).
-      # When false, the SDK uses virtual-hosted-style (bucket.endpoint), which causes DNS issues.
-      usePathStyle: true
-      # Reference to the Secret containing S3 credentials.
-      # Secret must be in the same namespace as the OpenBaoCluster.
-      # For self-signed certificates, add the CA certificate to the Secret with key "caCert":
-      #   kubectl create secret generic rustfs-secret \
-      #     --from-literal=accessKeyId=<key> \
-      #     --from-literal=secretAccessKey=<secret> \
-      #     --from-file=caCert=/path/to/ca.crt \
-      #     -n <namespace>
+      provider: s3
+      endpoint: https://s3.example.com
+      bucket: payments-bao-snapshots
+      pathPrefix: clusters
+      s3:
+        region: us-east-1
+        usePathStyle: true
       credentialsSecretRef:
-        name: rustfs-secret
-    # This example relies on the default backup role configured at bootstrap.
-    # Retention policy: keep up to 7 backups and at most 7 days of history.
+        name: payments-s3
     retention:
-      maxCount: 7
-      maxAge: "168h"
-
----
-apiVersion: v1
-kind: ServiceAccount
-metadata:
-  name: bao-gateway-cert-client
+      maxCount: 14
+      maxAge: 336h
+  upgrade:
+    preUpgradeSnapshot: true

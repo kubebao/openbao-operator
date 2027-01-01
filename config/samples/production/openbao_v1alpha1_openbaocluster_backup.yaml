@@ -1,221 +1,138 @@
-# Development example for scheduled backups. Review the authentication settings,
-# object storage endpoint and credentials before adapting this manifest.
-#
-# This example demonstrates scheduled backups of OpenBao Raft snapshots to
-# object storage. Backups are executed using Kubernetes Jobs with a dedicated
-# backup executor container.
-#
-# Supported Storage Providers:
-# - S3: AWS S3 or S3-compatible storage (MinIO, Ceph, etc.)
-# - GCS: Google Cloud Storage
-# - Azure: Azure Blob Storage
-#
-# Prerequisites:
-# - Object storage bucket/container configured
-# - Credentials Secret (provider-specific keys)
-# - JWT authentication enabled in OpenBao (for JWT Auth method)
-#   OR a backup token Secret (for static token method)
-#
-# See: website/content/docs/operate/backups.md
+# New cluster with scheduled and pre-upgrade snapshots. Read config/samples/README.md
+# before changing GitOps revisions or creating the cluster. Prepare TLS, Transit,
+# a trusted JWT issuer and the bucket first. Never put credentials in this file.
 apiVersion: kubebao.org/v1alpha1
 kind: OpenBaoCluster
 metadata:
-  labels:
-    app.kubernetes.io/name: openbao-operator
-    app.kubernetes.io/managed-by: kustomize
-  name: openbaocluster-backup
+  name: snapshots-bao
+  namespace: snapshots
 spec:
-  version: "2.4.4"
-  replicas: 3
-  profile: Development
+  profile: Hardened
   controllerJWTMode: Target
+  replicas: 3
+  version: "2.7.4"
+  image: ghcr.io/openbao/openbao:2.7.4@sha256:6e7c059d654591ae0bc342e9d86d7f8e8c63ecc3353d1b7ea9087da302969908
+  imageVerification:
+    enabled: true
+    failurePolicy: Block
+    issuer: https://token.actions.githubusercontent.com
+    subject: https://github.com/openbao/openbao/.github/workflows/release-images.yml@refs/tags/v2.7.4
+  operatorImageVerification:
+    enabled: true
+    failurePolicy: Block
+  storage:
+    size: 10Gi
+  deletionPolicy: Retain
+  service:
+    type: ClusterIP
+  # Supply snapshots-bao-tls-ca and snapshots-bao-tls-server before creation.
   tls:
     enabled: true
-    rotationPeriod: "720h"
-  storage:
-    size: "10Gi"
-  deletionPolicy: Retain
-  # Structured configuration
-  configuration:
-    logLevel: "info"
-    ui: true
-    logging:
-      format: "json"
-  # Self-initialization with backup policy (for JWT Auth)
-  # Note: With spec.selfInit.oidc.enabled, the backup policy and role are created
-  # automatically when spec.backup is configured. This example shows manual configuration.
+    mode: External
+    extraSANs:
+      - snapshots-bao-public.snapshots.svc
+  # The independent Transit service must be available even when this cluster is sealed.
+  unseal:
+    type: transit
+    credentialsSecretRef:
+      name: snapshots-transit
+    transit:
+      address: https://transit.openbao-transit.svc:8200
+      mountPath: transit
+      keyName: snapshots-bao
+      tlsCACert: /etc/bao/seal-creds/ca.crt
+  network:
+    trustedIngressPeers:
+      - namespaceSelector:
+          matchLabels:
+            kubernetes.io/metadata.name: platform-ops
+        podSelector:
+          matchLabels:
+            app.kubernetes.io/name: bao-client
+    egressRules:
+      - to:
+          - namespaceSelector:
+              matchLabels:
+                kubernetes.io/metadata.name: openbao-transit
+            podSelector:
+              matchLabels:
+                app.kubernetes.io/name: transit
+        ports:
+          - protocol: TCP
+            port: 8200
+      # Replace both documentation addresses with the actual endpoint ranges.
+      - to:
+          - ipBlock:
+              cidr: 192.0.2.10/32 # Identity provider
+          - ipBlock:
+              cidr: 192.0.2.11/32 # S3-compatible storage
+        ports:
+          - protocol: TCP
+            port: 443
+  # Choose an encrypted ReadWriteMany class and collect records off the volume.
+  auditFileStorage:
+    mode: ManagedPVC
+    size: 20Gi
+    storageClassName: rwx-encrypted
+  audit:
+    - type: file
+      path: secure-audit
+      fileOptions:
+        filePath: /openbao/audit/audit.jsonl
+        mode: "0600"
   selfInit:
     enabled: true
     oidc:
       enabled: true
     requests:
-      # These requests configure a separate JWT mount at auth/jwt.
-      - name: enable-jwt-auth
+      # Independent human login for checking Raft membership. This role cannot
+      # export snapshots. Plan administrator access before first initialization.
+      - name: define-raft-reader
         operation: update
-        path: sys/auth/jwt
-        authMethod:
-          type: jwt
-      # Configure JWT auth with OIDC
-      - name: configure-jwt-auth
-        operation: update
-        path: auth/jwt/config
-        data:
-          oidc_discovery_url: "https://kubernetes.default.svc"
-          oidc_discovery_ca_pem: "<K8S_CA_PEM>"
-          bound_issuer: "https://kubernetes.default.svc"
-      # Create backup policy with read access to sys/storage/raft/snapshot
-      - name: create-backup-policy
-        operation: update
-        path: sys/policies/acl/backup
+        path: sys/policies/acl/raft-reader
         policy:
           policy: |
-            path "sys/storage/raft/snapshot" {
-              capabilities = ["read"]
-            }
-      # Create JWT Auth role for backup operations
-      # The ServiceAccount name is automatically <cluster-name>-backup-serviceaccount
-      - name: create-backup-jwt-role
+            path "auth/token/lookup-self" { capabilities = ["read"] }
+            path "sys/storage/raft/configuration" { capabilities = ["read"] }
+      - name: enable-human-jwt
         operation: update
-        path: auth/jwt/role/backup
+        path: sys/auth/human
+        authMethod:
+          type: jwt
+      - name: configure-human-jwt
+        operation: update
+        path: auth/human/config
+        data:
+          oidc_discovery_url: https://idp.example.com/realms/operations
+          bound_issuer: https://idp.example.com/realms/operations
+      - name: bind-raft-reader
+        operation: update
+        path: auth/human/role/raft-reader
         data:
           role_type: jwt
-          bound_audiences: ["openbao-internal"]
-          bound_claims:
-            kubernetes.io/namespace: openbaocluster-backup
-            kubernetes.io/serviceaccount/name: openbaocluster-backup-backup-serviceaccount
-          token_policies: backup
-          ttl: 1h
-  # Scheduled backups configuration
+          user_claim: sub
+          bound_subject: replace-with-operator-subject
+          bound_audiences: [snapshots-bao]
+          token_policies: [raft-reader]
+          token_no_default_policy: true
+          token_ttl: 15m
+          token_max_ttl: 15m
+  # Configure backups before first initialization. The Job uses the generated
+  # openbao-operator-backup JWT role. Only the storage client uses the S3 Secret.
   backup:
-    schedule: "0 3 * * *" # Daily at 3 AM
-    # Custom backup images require `usecustomexecutables` on this OpenBaoCluster.
-    image: "openbao-backup:0.1.0" # Default, can be omitted
+    schedule: "0 3 * * *"
     target:
-      # Storage provider: s3 (default), gcs, or azure
       provider: s3
-      endpoint: "https://s3.amazonaws.com"
-      bucket: "openbao-backups"
-      pathPrefix: "clusters/openbaocluster-backup"
-      # S3-specific options
-      region: "us-east-1"
-      usePathStyle: false  # Set true for MinIO/S3-compatible stores
-      # Optional: IAM Role ARN for the explicit Web Identity flow - no Secret needed
-      # roleArn: "arn:aws:iam::123456789012:role/openbao-backup"
-      # Optional: workload identity metadata for provider-managed identity integrations
-      # workloadIdentity:
-      #   serviceAccountAnnotations:
-      #     eks.amazonaws.com/role-arn: "arn:aws:iam::123456789012:role/openbao-backup"
+      endpoint: https://s3.example.com
+      bucket: snapshots-bao-snapshots
+      pathPrefix: clusters
+      s3:
+        region: us-east-1
+        usePathStyle: true
       credentialsSecretRef:
-        name: s3-backup-credentials
-      # Optional: Tune multipart upload performance
-      # partSize: 10485760  # 10MB (default) - larger values may improve performance on fast networks
-      # concurrency: 3  # Default - higher values may improve throughput but increase memory usage
-    # JWT Auth (preferred - automatically rotated tokens)
-    jwtAuthRole: backup
-    # Alternative: Static token (for self-init clusters without JWT Auth)
-    # tokenSecretRef:
-    #   name: backup-token-secret
-    # Retention policy: keep up to 7 backups and at most 7 days of history
+        name: snapshots-s3
     retention:
-      maxCount: 7
-      maxAge: "168h" # 7 days
----
-# Example: S3 credentials Secret
-# apiVersion: v1
-# kind: Secret
-# metadata:
-#   name: s3-backup-credentials
-# type: Opaque
-# stringData:
-#   accessKeyId: "YOUR_ACCESS_KEY_ID"
-#   secretAccessKey: "YOUR_SECRET_ACCESS_KEY"
-#   # Optional:
-#   # region: "us-east-1"
-#   # sessionToken: "YOUR_SESSION_TOKEN"  # For temporary credentials
-#   # caCert: |  # For self-signed certificates
-#   #   -----BEGIN CERTIFICATE-----
-#   #   ...
-#   #   -----END CERTIFICATE-----
----
-# Example: GCS configuration
-# apiVersion: kubebao.org/v1alpha1
-# kind: OpenBaoCluster
-# metadata:
-#   name: openbaocluster-backup-gcs
-# spec:
-#   # ... (same as above)
-#   backup:
-#     schedule: "0 3 * * *"
-#     jwtAuthRole: backup
-#     target:
-#       provider: gcs
-#       bucket: "openbao-backups"
-#       pathPrefix: "clusters/openbaocluster-backup-gcs"
-#       gcs:
-#         project: "my-gcp-project"  # Optional if using ADC
-#       # Optional: annotate the generated ServiceAccount for Workload Identity
-#       # workloadIdentity:
-#       #   serviceAccountAnnotations:
-#       #     iam.gke.io/gcp-service-account: "backup@my-project.iam.gserviceaccount.com"
-#       credentialsSecretRef:
-#         name: gcs-backup-credentials
-#     retention:
-#       maxCount: 7
-#       maxAge: "168h"
-# ---
-# Example: GCS credentials Secret (service account JSON)
-# apiVersion: v1
-# kind: Secret
-# metadata:
-#   name: gcs-backup-credentials
-# type: Opaque
-# stringData:
-#   credentials.json: |
-#     {
-#       "type": "service_account",
-#       "project_id": "my-gcp-project",
-#       ...
-#     }
-# Note: For Workload Identity or GKE, omit credentialsSecretRef to use ADC
----
-# Example: Azure configuration
-# apiVersion: kubebao.org/v1alpha1
-# kind: OpenBaoCluster
-# metadata:
-#   name: openbaocluster-backup-azure
-# spec:
-#   # ... (same as above)
-#   backup:
-#     schedule: "0 3 * * *"
-#     jwtAuthRole: backup
-#     target:
-#       provider: azure
-#       bucket: "openbao-backups"  # Container name
-#       pathPrefix: "clusters/openbaocluster-backup-azure"
-#       azure:
-#         storageAccount: "mystorageaccount"
-#         container: "openbao-backups"  # Optional, uses bucket if omitted
-#       # Optional: workload identity metadata for Azure Workload Identity
-#       # workloadIdentity:
-#       #   serviceAccountAnnotations:
-#       #     azure.workload.identity/client-id: "00000000-0000-0000-0000-000000000000"
-#       #   podLabels:
-#       #     azure.workload.identity/use: "true"
-#       credentialsSecretRef:
-#         name: azure-backup-credentials
-#     retention:
-#       maxCount: 7
-#       maxAge: "168h"
-# ---
-# Example: Azure credentials Secret (use accountKey OR connectionString)
-# apiVersion: v1
-# kind: Secret
-# metadata:
-#   name: azure-backup-credentials
-# type: Opaque
-# stringData:
-#   # Option 1: Account Key
-#   accountKey: "YOUR_STORAGE_ACCOUNT_KEY"
-#   # Option 2: Connection String (alternative to accountKey)
-#   # connectionString: "DefaultEndpointsProtocol=https;AccountName=..."
-# Note: For AKS managed identity / Azure Workload Identity, omit credentialsSecretRef
+      maxCount: 14
+      maxAge: 336h
+  upgrade:
+    preUpgradeSnapshot: true

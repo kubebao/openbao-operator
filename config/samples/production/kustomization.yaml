@@ -1,6 +1,5 @@
-# Review examples individually. Do not apply this directory as a production deployment.
-# The backup, structured configuration and full examples use Development.
-# The full example also selects DeleteAll and includes lab credentials.
+# Select one Hardened example. Each needs its own trust, identity and network settings.
+# Before changing GitOps revisions, check the pruning risk in config/samples/README.md.
 resources:
   - openbao_v1alpha1_openbaocluster_hardened.yaml
   - openbao_v1alpha1_openbaocluster_full.yaml
@@ -14,4 +13,3 @@ resources:
   - openbao_v1alpha1_openbaocluster_kmip.yaml
   - openbao_v1alpha1_openbaocluster_oci.yaml
   - openbao_v1alpha1_openbaocluster_pkcs11.yaml
-  - openbao_v1alpha1_openbaocluster_structured_config.yaml
