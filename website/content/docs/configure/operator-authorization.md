@@ -1,6 +1,6 @@
 ---
 title: Configure operator authorization
-description: Keep controller, backup, restore, and upgrade capabilities on separate OpenBao policies and identities.
+description: Assign controller, backup and restore capabilities to the identities that perform each operation.
 weight: 5
 aliases:
   - /docs/get-started/operator-authorization/
@@ -14,8 +14,8 @@ verifiedBy:
   - internal/service/upgrade
 ---
 
-Give each controller or lifecycle Job only the OpenBao capabilities needed for its operation. Authentication proves
-the actor's identity; these policies decide what that actor can do.
+Give each controller or lifecycle Job only the OpenBao capabilities needed for its operation. For a Kubernetes
+admission denial, check the [delegated permissions](../../security/admission/#understand-protected-intent).
 
 ## Separate the policy surfaces
 
@@ -97,7 +97,7 @@ the controller. Self-init does not update an existing policy.
 | JWT login succeeds but the request is denied | Policy lacks the required path or capability | Identify the actor and compare its exact policy |
 | Backup works but a normal restore returns 403 | Restore policy lacks update on `sys/storage/raft/snapshot` | Restore ServiceAccount, role, and policy binding |
 | Normal restore works but `force: true` returns 403 | Restore policy lacks update on `sys/storage/raft/snapshot-force` | Forced-restore policy and recovery procedure |
-| Controller has restore or broad upgrade powers | Job policies were merged into the controller | Remove the shortcut and restore separate roles |
+| Controller can take or restore snapshots | Job policies were merged into the controller | Remove the shortcut and restore separate roles |
 | Leader step-down returns 403 | The controller lacks step-down authority | Controller JWT role and `sudo` and `update` on `sys/step-down` |
 
 Return to [operator authentication](../operator-authentication/) when the failure occurs before a policy decision.

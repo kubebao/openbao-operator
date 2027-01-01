@@ -122,8 +122,10 @@ Admission also requires owner references or operator-written owner-UID provenanc
 or delete deterministic child resources. This blocks a pre-created object with the expected name from being adopted
 silently.
 
-Use [operator authorization](../../configure/operator-authorization/) for grant examples and
-[tenant boundaries](../tenant-boundaries/) for the controller/provisioner authority split.
+Check the [tenant role binding](../tenant-boundaries/#bind-tenant-users-deliberately) first. Then check the
+Kubernetes permissions for the requested change. For example, [publishing a route](../../configure/expose/#preserve-delegated-authority)
+and [delegating backup settings](../../operate/backups/#delegate-configuration-safely) require different grants.
+Changing an OpenBao policy cannot resolve a Kubernetes admission denial.
 
 ## Trust CSI provisioner ServiceAccounts
 

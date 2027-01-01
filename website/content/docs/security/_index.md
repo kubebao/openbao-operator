@@ -33,8 +33,9 @@ for the enforced contract.
 ## Identity and admission
 
 Creating a cluster does not automatically authorize every high-impact field. Delegated Kubernetes permissions protect
-publication, custom images, trust roots, cloud identity references, restore controls, and other dangerous choices. See
-[operator authorization](../configure/operator-authorization/) for the grant procedure.
+publication, custom images, trust roots, cloud identity references, restore controls, and other dangerous choices. Check the
+[tenant role bindings](tenant-boundaries/#bind-tenant-users-deliberately) and the
+[permissions for the requested operation](admission/#understand-protected-intent).
 
 ## Workload and tenant boundaries
 

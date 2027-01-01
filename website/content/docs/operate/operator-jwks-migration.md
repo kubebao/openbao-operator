@@ -102,7 +102,8 @@ bao read auth/jwt-operator/config
 ~~~
 
 Confirm the live mount reports the approved `jwks_url`. Verify fresh login and expected access for the controller
-and each configured backup, restore, and upgrade JWT role that uses this mount. Test the authentication transports
+and each configured backup and restore JWT role that uses this mount. A rolling upgrade uses the controller
+for leadership transfer and the backup identity for the pre-upgrade snapshot. Test the authentication transports
 your installation uses. An existing OpenBao session can still work when new logins fail. Do not count it as a
 successful check. If a check fails, roll back before the next backup can start.
 
