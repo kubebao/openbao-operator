@@ -1,11 +1,14 @@
 # Choose an OpenBao example
 
 For a first deployment, follow [Create the first cluster](../../website/content/docs/get-started/create-cluster.md).
-It includes the ServiceAccount, namespace, client login, expected result and cleanup. The Helm chart's
-Artifact Hub cluster example uses the same `dev-cluster-client` identity in `openbao-demo`.
+The [standalone evaluation manifest](evaluation.yaml) includes the ServiceAccount and cluster from that guide.
+Use it in place of the two creation steps after preparing `openbao-demo` and checking API egress. For a different
+namespace, update both `metadata.namespace` fields and `bound_subject`. Continue with the availability check,
+client login and cleanup. The Helm chart's Artifact Hub cluster example uses the same `dev-cluster-client` identity.
 
 Use the files here to review individual settings. **Do not apply a directory as a deployment.**
-The Kustomize collections combine unrelated clusters, identities and external dependencies. The directory
+The root and `basics` Kustomize collections include a **restore request**. Their existing resource lists remain
+intact for consumers that prune missing objects. The evaluation manifest is outside those lists. The directory
 name `production` does not select the Hardened profile. Some examples still use OpenBao 2.4.4.
 Check [version compatibility](../../website/content/docs/reference/compatibility.md) and
 [plugin requirements](../../website/content/docs/operate/openbao-270.md) before adapting an example.
@@ -29,8 +32,8 @@ The names below omit the `openbao_v1alpha1_openbaocluster` filename prefix.
 
 | File | Prerequisite and check |
 | --- | --- |
-| [Basic](basics/openbao_v1alpha1_openbaocluster.yaml) | Use `openbaocluster-sample-client` with audience `openbao-sample-client`. Verify an authenticated self-lookup. |
-| [Self-init](basics/openbao_v1alpha1_openbaocluster_selfinit.yaml) | Use `openbao-sample-client` with audience `openbao-internal`. Verify the policy after initial bootstrap. |
+| [Basic](basics/openbao_v1alpha1_openbaocluster.yaml) | Legacy health policy. A public health response cannot prove login. Use the evaluation manifest for authenticated self-lookup. |
+| [Self-init](basics/openbao_v1alpha1_openbaocluster_selfinit.yaml) | Legacy one-time requests. Verify the subject and policy before initialization. Use the evaluation manifest for a new cluster. |
 | [Post-quantum TLS](basics/openbao_v1alpha1_openbaocluster_pq_tls.yaml) | Use a client that supports the required group. Check negotiation and rejection of an incompatible client. Select this file separately. |
 | [Gateway](integrations/openbao_v1alpha1_openbaocluster_gateway.yaml) and [Ingress](integrations/openbao_v1alpha1_openbaocluster_ingress.yaml) | Confirm publication authority, data-plane access, DNS and TLS. Test a new connection through the selected endpoint. |
 | [Hardened](production/openbao_v1alpha1_openbaocluster_hardened.yaml) | Replace example egress and JWT settings. Verify external TLS and KMS access. Complete the [readiness checks](../../website/content/docs/operate/production-readiness.md). |
@@ -44,7 +47,7 @@ The names below omit the `openbao_v1alpha1_openbaocluster` filename prefix.
 
 ## Keep restore separate
 
-The [restore example](basics/openbao_v1alpha1_openbaorestore.yaml) is excluded from the aggregate.
+Review the [restore example](basics/openbao_v1alpha1_openbaorestore.yaml) separately from installation.
 Its all-zero digest is a placeholder. A submitted restore can overwrite the target's data and authentication
 configuration. Follow [Restore a snapshot](../../website/content/docs/operate/restore/_index.md) to choose
 the target, verify the original key and digest, isolate traffic and resolve any earlier request.

@@ -1,4 +1,4 @@
-# Render for inspection only. These examples have different prerequisites.
+# Render for inspection only. The basics collection includes a destructive restore request.
 # Select one manifest and review config/samples/README.md before using it.
 resources:
   - openbao_v1alpha1_openbaotenant.yaml

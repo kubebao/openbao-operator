@@ -1,0 +1,49 @@
+# Disposable evaluation only. Prepare openbao-demo and verify controller access first.
+# For another namespace, change both metadata.namespace fields and the JWT bound_subject.
+# The static seal key and data volume remain after deletion. For login and cleanup, see
+# website/content/docs/get-started/create-cluster.md.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: dev-cluster-client
+  namespace: openbao-demo
+---
+apiVersion: kubebao.org/v1alpha1
+kind: OpenBaoCluster
+metadata:
+  name: dev-cluster
+  namespace: openbao-demo
+spec:
+  version: "2.7.4"
+  replicas: 1
+  profile: Development
+  controllerJWTMode: Target
+  selfInit:
+    enabled: true
+    oidc:
+      enabled: true
+    requests:
+      - name: create-evaluation-policy
+        operation: update
+        path: sys/policies/acl/dev-evaluation
+        policy:
+          policy: 'path "auth/token/lookup-self" { capabilities = ["read"] }'
+      - name: create-evaluation-role
+        operation: update
+        path: auth/jwt-operator/role/dev-evaluation
+        data:
+          role_type: jwt
+          user_claim: sub
+          bound_audiences: [openbao-evaluation]
+          bound_subject: system:serviceaccount:openbao-demo:dev-cluster-client
+          token_policies: [dev-evaluation]
+          token_no_default_policy: true
+          token_ttl: 10m
+          token_max_ttl: 10m
+  tls:
+    enabled: true
+    mode: OperatorManaged
+    rotationPeriod: "720h"
+  storage:
+    size: "10Gi"
+  deletionPolicy: Retain

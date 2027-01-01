@@ -1,6 +1,6 @@
-# Disposable evaluation. Set bound_subject to the actual workload namespace.
-# Use the matching client ServiceAccount and audience for a scoped login.
-# See website/content/docs/get-started/create-cluster.md for the complete walkthrough.
+# Legacy example. Keep the existing server version for consumers of this collection.
+# For a new evaluation, see ../evaluation.yaml and the client login in the handbook.
+# Do not upgrade an existing cluster by substituting the evaluation manifest.
 apiVersion: kubebao.org/v1alpha1
 kind: OpenBaoCluster
 metadata:
@@ -9,8 +9,8 @@ metadata:
     app.kubernetes.io/managed-by: kustomize
   name: openbaocluster-sample
 spec:
-  version: "2.7.4"
-  # image: "openbao/openbao:2.7.4" # Optional: inferred from version
+  version: "2.4.4"
+  # image: "openbao/openbao:2.4.4" # Optional: inferred from version
   # Optional: Supply chain security (Cosign image verification + digest pinning).
   # When enabled, verification applies to all operator-managed images for this cluster
   # (StatefulSets, Deployments, and Jobs), including helper images like the backup executor.
@@ -36,13 +36,13 @@ spec:
           type: file
           fileOptions:
             filePath: stdout
-      # The client can inspect its own token. Use a separate cluster for production.
+      # This evaluation role can read health. Add administrator access before production.
       # Update bound_subject when applying the sample outside the default namespace.
       - name: create-sample-client-policy
         operation: update
         path: sys/policies/acl/sample-read
         policy:
-          policy: 'path "auth/token/lookup-self" { capabilities = ["read"] }'
+          policy: 'path "sys/health" { capabilities = ["read"] }'
       - name: bind-sample-client-role
         operation: update
         path: auth/jwt-operator/role/sample-client
@@ -52,9 +52,7 @@ spec:
           bound_audiences: [openbao-sample-client]
           bound_subject: system:serviceaccount:default:openbaocluster-sample-client
           token_policies: [sample-read]
-          token_no_default_policy: true
           token_ttl: 10m
-          token_max_ttl: 10m
   tls:
     enabled: true
     rotationPeriod: "720h"

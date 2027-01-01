@@ -1,4 +1,6 @@
+# Legacy collection. It includes a restore that can overwrite cluster data.
+# Do not apply it for evaluation. Use ../evaluation.yaml and the handbook.
 resources:
 - openbao_v1alpha1_openbaocluster.yaml
 - openbao_v1alpha1_openbaocluster_selfinit.yaml
-# Submit a restore separately after verifying the target, snapshot and recovery plan.
+- openbao_v1alpha1_openbaorestore.yaml
