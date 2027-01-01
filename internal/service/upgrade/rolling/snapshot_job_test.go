@@ -32,6 +32,7 @@ import (
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
 	"github.com/kubebao/openbao-operator/internal/service/backup"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade"
+	"github.com/kubebao/openbao-operator/internal/service/workloadidentity"
 )
 
 type captureOperatorImageVerifier struct {
@@ -415,72 +416,79 @@ func TestHandlePreUpgradeSnapshot_RejectsForeignSucceededJob(t *testing.T) {
 	require.ErrorContains(t, err, "requires managed controller owner OpenBaoCluster")
 }
 
-func TestHandlePreUpgradeSnapshot_CreatesJobWithOIDCDefaultRole(t *testing.T) {
-	cluster := &openbaov1alpha1.OpenBaoCluster{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "test-cluster",
-			Namespace: "test-ns",
-			UID:       types.UID("test-cluster-uid"),
-		},
-		Spec: openbaov1alpha1.OpenBaoClusterSpec{
-			Profile:  openbaov1alpha1.ProfileDevelopment,
-			Version:  "2.4.4",
-			Replicas: 3,
-			SelfInit: &openbaov1alpha1.SelfInitConfig{
-				Enabled: true,
-				OIDC: &openbaov1alpha1.SelfInitOIDCConfig{
-					Enabled: true,
-				},
-			},
-			Upgrade: &openbaov1alpha1.UpgradeConfig{
-				PreUpgradeSnapshot: true,
-			},
-			Backup: &openbaov1alpha1.BackupSchedule{
-				Image: "test-image:latest",
-				// JWTAuthRole intentionally omitted; should default when OIDC is enabled
-				Target: openbaov1alpha1.BackupTarget{
-					Endpoint: "http://test-endpoint",
-					Bucket:   "test-bucket",
-				},
-			},
-		},
-		Status: openbaov1alpha1.OpenBaoClusterStatus{
-			CurrentVersion: "2.4.3",
-			Initialized:    true,
-		},
+func TestRollingSnapshotRequiresEnabledSelfInitForDefaultJWT(t *testing.T) {
+	cluster := newPreUpgradeSnapshotCluster()
+	cluster.Spec.Backup.JWTAuthRole = ""
+	cluster.Spec.SelfInit = &openbaov1alpha1.SelfInitConfig{OIDC: &openbaov1alpha1.SelfInitOIDCConfig{Enabled: true}}
+	m := newPreUpgradeSnapshotManager(cluster)
+	reserveTestSnapshot(t, m, cluster)
+	_, _, err := m.prepareRollingSnapshot(t.Context(), testLogger(), cluster)
+	require.ErrorContains(t, err, "backup authentication is required")
+}
+
+func TestRollingSnapshotBackupAuth(t *testing.T) {
+	for _, tc := range []struct {
+		name, role, wantRole   string
+		bootstrap, removeToken bool
+	}{
+		{name: "configured JWT", role: "backup", wantRole: "backup"},
+		{name: "default JWT", bootstrap: true, wantRole: "openbao-operator-backup"},
+		{name: "fallback removed after creation", role: "backup", wantRole: "backup", removeToken: true},
+		{name: "missing static token"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			cluster := newPreUpgradeSnapshotCluster()
+			cluster.Spec.Profile = openbaov1alpha1.ProfileDevelopment
+			cluster.Spec.SelfInit = &openbaov1alpha1.SelfInitConfig{
+				Enabled: tc.bootstrap, OIDC: &openbaov1alpha1.SelfInitOIDCConfig{Enabled: true},
+			}
+			token := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "fallback", Namespace: cluster.Namespace}}
+			cluster.Spec.Backup.JWTAuthRole = tc.role
+			cluster.Spec.Backup.TokenSecretRef = &corev1.LocalObjectReference{Name: token.Name}
+			m := newPreUpgradeSnapshotManager(cluster, testClusterCASecret(cluster))
+			if tc.removeToken {
+				require.NoError(t, m.client.Create(ctx, token))
+			}
+			reserveTestSnapshot(t, m, cluster)
+			readiness, err := workloadidentity.EvaluateBackupReadiness(ctx, m.client, cluster)
+			require.NoError(t, err)
+			_, ready, err := m.prepareRollingSnapshot(ctx, testLogger(), cluster)
+			require.False(t, ready)
+			if tc.wantRole == "" {
+				require.Equal(t, constants.ReasonTokenSecretMissing, readiness.Reason)
+				require.ErrorContains(t, err, "backup token Secret test-ns/fallback not found")
+				return
+			}
+			require.Equal(t, metav1.ConditionTrue, readiness.Status)
+			require.NoError(t, err)
+			job, err := m.preparedSnapshot(ctx, cluster, cluster.Status.RollingPreparation())
+			require.NoError(t, err)
+			require.NotNil(t, job)
+			require.NotEmpty(t, job.UID)
+			pod := job.Spec.Template.Spec
+			require.Contains(t, pod.Containers[0].Env, corev1.EnvVar{Name: "BACKUP_JWT_AUTH_ROLE", Value: tc.wantRole})
+			for _, volume := range pod.Volumes {
+				if volume.Secret != nil {
+					require.NotEqual(t, token.Name, volume.Secret.SecretName)
+				}
+			}
+
+			job.Status.Conditions = []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}}
+			require.NoError(t, m.client.Status().Update(ctx, job))
+			if tc.removeToken {
+				require.NoError(t, m.client.Delete(ctx, token))
+			}
+			name, ready, err := m.prepareRollingSnapshot(ctx, testLogger(), cluster)
+			require.NoError(t, err)
+			require.True(t, ready)
+			require.Equal(t, job.Name, name)
+			require.NoError(t, m.reader.Get(ctx, client.ObjectKeyFromObject(cluster), cluster))
+			p := cluster.Status.RollingPreparation()
+			require.True(t, p.SnapshotComplete)
+			require.Equal(t, string(job.UID), p.SnapshotUID)
+		})
 	}
-
-	scheme := newSnapshotJobScheme()
-
-	secret := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "test-cluster-tls-ca",
-			Namespace: "test-ns",
-		},
-		Data: map[string][]byte{
-			"ca.crt": []byte("test-ca-cert"),
-		},
-	}
-
-	k8sClient := fake.NewClientBuilder().
-		WithScheme(scheme).
-		WithStatusSubresource(&openbaov1alpha1.OpenBaoCluster{}).
-		WithObjects(cluster, secret).
-		WithInterceptorFuncs(interceptor.Funcs{Create: assignSnapshotUID}).
-		WithReturnManagedFields().
-		Build()
-	manager := NewManager(k8sClient, scheme, snapshotBackups(k8sClient), security.NewImageVerifier(testLogger(), k8sClient, nil))
-
-	reserveTestSnapshot(t, manager, cluster)
-	_, complete, err := manager.prepareRollingSnapshot(context.Background(), testLogger(), cluster)
-	assert.NoError(t, err, "should create backup job successfully when OIDC is enabled")
-	assert.False(t, complete, "should return complete=false when job is created")
-
-	jobList := &batchv1.JobList{}
-	err = k8sClient.List(context.Background(), jobList, client.InNamespace("test-ns"))
-	require.NoError(t, err)
-	assert.Len(t, jobList.Items, 1, "should have created one backup job")
-	assert.Contains(t, jobList.Items[0].Name, "pre-upgrade-backup", "job name should contain pre-upgrade-backup")
 }
 
 func TestHandlePreUpgradeSnapshot_HardenedRequiresEgressRules(t *testing.T) {

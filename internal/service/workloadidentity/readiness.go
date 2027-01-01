@@ -58,16 +58,16 @@ type Input struct {
 }
 
 func EvaluateBackupReadiness(ctx context.Context, reader client.Reader, cluster *openbaov1alpha1.OpenBaoCluster) (Readiness, error) {
-	backupCfg := cluster.Spec.Backup
+	role, token := portauth.EffectiveBackupAuth(cluster)
 
 	return EvaluateExecutionReadiness(ctx, reader, Input{
 		Operation:          OperationBackup,
 		Cluster:            cluster,
 		Namespace:          cluster.Namespace,
 		ServiceAccountName: cluster.Name + constants.SuffixBackupServiceAccount,
-		JWTAuthRole:        storageenv.EffectiveJWTRole(backupCfg.JWTAuthRole, portauth.OperatorJWTBootstrapEnabled(cluster), portauth.RoleNameBackup),
-		TokenSecretRef:     backupCfg.TokenSecretRef,
-		Target:             backupCfg.Target,
+		JWTAuthRole:        role,
+		TokenSecretRef:     token,
+		Target:             cluster.Spec.Backup.Target,
 		RequireEgressRules: cluster.Spec.Profile == openbaov1alpha1.ProfileHardened,
 		EgressRules:        clusterEgressRules(cluster),
 	})

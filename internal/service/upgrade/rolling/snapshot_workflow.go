@@ -50,7 +50,7 @@ func (m *Manager) reconcileRollingSnapshotJob(
 	ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster,
 	p *openbaov1alpha1.RollingPreparation,
 ) (string, bool, error) {
-	if err := m.validatePreUpgradeSnapshotPrerequisites(ctx, cluster); err != nil {
+	if err := snapshot.ValidatePreUpgradeSnapshotPrerequisites(ctx, m.client, cluster); err != nil {
 		return "", false, err
 	}
 	job, err := m.preparedSnapshot(ctx, cluster, p)
@@ -90,14 +90,4 @@ func confirmSnapshotCheckpoint(status *openbaov1alpha1.OpenBaoClusterStatus, nam
 		return fmt.Errorf("rolling snapshot checkpoint was not persisted; install the matching OpenBaoCluster CRD")
 	}
 	return nil
-}
-
-func (m *Manager) validatePreUpgradeSnapshotPrerequisites(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster) error {
-	return snapshot.ValidatePreUpgradeSnapshotPrerequisites(ctx, m.client, cluster, snapshot.ValidationOptions{
-		MissingBackupMessage:  "backup configuration is required when preUpgradeSnapshot is enabled",
-		RequireEndpoint:       false,
-		RequireTokenSecret:    true,
-		NetworkErrorMessage:   "hardened profile with pre-upgrade snapshots enabled requires explicit spec.network.egressRules so backup Jobs can reach the object storage endpoint",
-		AuthenticationMessage: "backup authentication is required: either jwtAuthRole or tokenSecretRef must be set",
-	})
 }

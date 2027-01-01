@@ -94,27 +94,24 @@ func BuildEnvVars(cluster *openbaov1alpha1.OpenBaoCluster, opts Options, tokenFi
 		})
 	}
 
-	// JWT Auth configuration (preferred method)
-	jwtRole := EffectiveBackupJWTRole(cluster)
-	env = storageenv.AppendAuthEnvVars(env, jwtRole, false)
+	jwtRole, token := portauth.EffectiveBackupAuth(cluster)
 	if jwtRole != "" {
+		env = storageenv.AppendAuthEnvVars(env, jwtRole, false)
 		env = append(env, corev1.EnvVar{
 			Name:  constants.EnvOpenBaoJWTAuthStrategy,
 			Value: portopenbao.NormalizeJWTAuthStrategyOrDefault(opts.ClientConfig.JWTAuthStrategy),
 		})
 	}
 
-	// Token secret reference (fallback for token-based auth)
-	// SECURITY: Do NOT pass cross-namespace references. Secrets must be in cluster.Namespace.
+	// Preserve the configured Secret name in the environment even when JWT takes precedence.
 	if backupCfg.TokenSecretRef != nil {
 		env = append(env, corev1.EnvVar{
 			Name:  constants.EnvBackupTokenSecretName,
 			Value: backupCfg.TokenSecretRef.Name,
 		})
-		// Only set auth method to token if JWT Auth is not configured.
-		if jwtRole == "" {
-			env = storageenv.AppendAuthEnvVars(env, "", true)
-		}
+	}
+	if token != nil {
+		env = storageenv.AppendAuthEnvVars(env, "", true)
 	}
 
 	// Smart Client Limits
@@ -149,14 +146,4 @@ func BuildEnvVars(cluster *openbaov1alpha1.OpenBaoCluster, opts Options, tokenFi
 // OpenBaoJWTAudience returns the audience value used for projected OpenBao JWT tokens.
 func OpenBaoJWTAudience() string {
 	return adapterauth.OpenBaoJWTAudience()
-}
-
-// EffectiveBackupJWTRole returns the configured JWT role or defaults it
-// when OIDC is enabled and the role is empty.
-func EffectiveBackupJWTRole(cluster *openbaov1alpha1.OpenBaoCluster) string {
-	return storageenv.EffectiveJWTRole(
-		cluster.Spec.Backup.JWTAuthRole,
-		portauth.OperatorJWTBootstrapEnabled(cluster),
-		portauth.RoleNameBackup,
-	)
 }

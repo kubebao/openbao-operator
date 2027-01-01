@@ -21,55 +21,6 @@ func envMap(env []corev1.EnvVar) map[string]string {
 	return out
 }
 
-func TestEffectiveBackupJWTRole(t *testing.T) {
-	t.Parallel()
-
-	tests := []struct {
-		name    string
-		cluster *openbaov1alpha1.OpenBaoCluster
-		want    string
-	}{
-		{
-			name: "configured role takes precedence",
-			cluster: &openbaov1alpha1.OpenBaoCluster{
-				Spec: openbaov1alpha1.OpenBaoClusterSpec{
-					Backup:   &openbaov1alpha1.BackupSchedule{JWTAuthRole: "custom-role"},
-					SelfInit: &openbaov1alpha1.SelfInitConfig{Enabled: true, OIDC: &openbaov1alpha1.SelfInitOIDCConfig{Enabled: true}},
-				},
-			},
-			want: "custom-role",
-		},
-		{
-			name: "self init oidc enabled defaults role",
-			cluster: &openbaov1alpha1.OpenBaoCluster{
-				Spec: openbaov1alpha1.OpenBaoClusterSpec{
-					Backup:   &openbaov1alpha1.BackupSchedule{},
-					SelfInit: &openbaov1alpha1.SelfInitConfig{Enabled: true, OIDC: &openbaov1alpha1.SelfInitOIDCConfig{Enabled: true}},
-				},
-			},
-			want: portauth.RoleNameBackup,
-		},
-		{
-			name: "oidc without self init leaves empty role",
-			cluster: &openbaov1alpha1.OpenBaoCluster{
-				Spec: openbaov1alpha1.OpenBaoClusterSpec{
-					Backup:   &openbaov1alpha1.BackupSchedule{},
-					SelfInit: &openbaov1alpha1.SelfInitConfig{Enabled: false, OIDC: &openbaov1alpha1.SelfInitOIDCConfig{Enabled: true}},
-				},
-			},
-			want: "",
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := EffectiveBackupJWTRole(tt.cluster); got != tt.want {
-				t.Fatalf("EffectiveBackupJWTRole()=%q, want %q", got, tt.want)
-			}
-		})
-	}
-}
-
 func TestBuildEnvVars_S3TokenFallbackAndClientSettings(t *testing.T) {
 	t.Parallel()
 

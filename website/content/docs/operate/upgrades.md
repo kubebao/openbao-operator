@@ -98,8 +98,9 @@ spec:
     preUpgradeSnapshot: true
 {{< /command >}}
 
-This requires a valid `spec.backup`. The operator acquires an operation lock so an upgrade, backup, and restore do not
-perform conflicting long-running work.
+Configure `spec.backup` with the same [credentials as a scheduled backup](../backups/#before-you-begin).
+When the Job uses JWT, the operator can start the snapshot and record its completion without the Secret
+in `tokenSecretRef`. The operator acquires an operation lock to prevent conflicting operations.
 
 ### Change a request during a rolling snapshot
 

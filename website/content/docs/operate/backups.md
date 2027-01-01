@@ -66,8 +66,10 @@ Prepare two independent identities:
    `<cluster>-backup-serviceaccount`; use `tokenSecretRef` only as a compatibility path.
 2. An object-storage identity. Use `credentialsSecretRef`, workload-identity metadata, or S3 `s3.roleArn`.
 
-When self-init OIDC bootstrap is enabled, an empty `jwtAuthRole` resolves to `openbao-operator-backup` and the operator
-creates the policy and role during initial bootstrap. Otherwise, configure `jwtAuthRole` or `tokenSecretRef` explicitly.
+When both `spec.selfInit.enabled` and `spec.selfInit.oidc.enabled` are true, the operator creates the default
+`openbao-operator-backup` role and policy during bootstrap if you omit `jwtAuthRole`. Scheduled backups and
+pre-upgrade snapshots use the configured or default JWT role even if the Secret in `tokenSecretRef` is missing.
+If neither role applies, you must supply an existing token Secret.
 
 Hardened clusters also require explicit, port-scoped `spec.network.egressRules` and an explicit storage identity. See
 [Configure network policy](../../configure/network/).

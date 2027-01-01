@@ -15,6 +15,7 @@ import (
 	"github.com/kubebao/openbao-operator/internal/adapter/security"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	operatorerrors "github.com/kubebao/openbao-operator/internal/platform/errors"
+	portauth "github.com/kubebao/openbao-operator/internal/port/auth"
 	portbackup "github.com/kubebao/openbao-operator/internal/port/backup"
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
 	"github.com/kubebao/openbao-operator/internal/service/backup/jobenv"
@@ -285,17 +286,14 @@ func BuildBackupJobVolumeMounts(cluster *openbaov1alpha1.OpenBaoCluster, tlsTrus
 		})
 	}
 
-	// Mount JWT token from projected volume (preferred method)
-	if jobenv.EffectiveBackupJWTRole(cluster) != "" {
+	role, token := portauth.EffectiveBackupAuth(cluster)
+	if role != "" {
 		mounts = append(mounts, corev1.VolumeMount{
 			Name:      openBaoTokenVolumeName,
 			MountPath: openBaoTokenMountPath,
 			ReadOnly:  true,
 		})
-	}
-
-	// Mount token secret only when static-token auth is effective.
-	if backupUsesStaticTokenAuth(cluster) {
+	} else if token != nil {
 		mounts = append(mounts, corev1.VolumeMount{
 			Name:      backupTokenVolumeName,
 			MountPath: backupTokenMountPath,
@@ -362,8 +360,8 @@ func BuildBackupJobVolumes(cluster *openbaov1alpha1.OpenBaoCluster, tlsTrust por
 		})
 	}
 
-	// JWT token from projected volume (preferred method)
-	if jobenv.EffectiveBackupJWTRole(cluster) != "" {
+	role, token := portauth.EffectiveBackupAuth(cluster)
+	if role != "" {
 		audience := jobenv.OpenBaoJWTAudience()
 		volumes = append(volumes, corev1.Volume{
 			Name: openBaoTokenVolumeName,
@@ -381,17 +379,13 @@ func BuildBackupJobVolumes(cluster *openbaov1alpha1.OpenBaoCluster, tlsTrust por
 				},
 			},
 		})
-	}
-
-	// Token secret (fallback method when JWT Auth is not used)
-	if backupUsesStaticTokenAuth(cluster) {
-		secretName := cluster.Spec.Backup.TokenSecretRef.Name
+	} else if token != nil {
 		tokenFileMode := int32(0400)
 		volumes = append(volumes, corev1.Volume{
 			Name: backupTokenVolumeName,
 			VolumeSource: corev1.VolumeSource{
 				Secret: &corev1.SecretVolumeSource{
-					SecretName:  secretName,
+					SecretName:  token.Name,
 					DefaultMode: &tokenFileMode,
 				},
 			},
@@ -399,10 +393,6 @@ func BuildBackupJobVolumes(cluster *openbaov1alpha1.OpenBaoCluster, tlsTrust por
 	}
 
 	return volumes
-}
-
-func backupUsesStaticTokenAuth(cluster *openbaov1alpha1.OpenBaoCluster) bool {
-	return cluster.Spec.Backup.TokenSecretRef != nil && jobenv.EffectiveBackupJWTRole(cluster) == ""
 }
 
 // GetBackupExecutorImage returns the backup executor image to use.

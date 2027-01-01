@@ -48,7 +48,7 @@ func FuzzBackupJWTEnvBuilders(f *testing.F) {
 			cluster.Spec.Backup.TokenSecretRef = &corev1.LocalObjectReference{Name: "backup-token"}
 		}
 
-		role := EffectiveBackupJWTRole(cluster)
+		role, _ := portauth.EffectiveBackupAuth(cluster)
 		env := BuildEnvVars(cluster, Options{
 			ClientConfig: portopenbao.ClientConfig{
 				RateLimitQPS:                   1.5,

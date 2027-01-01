@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/types"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
@@ -87,6 +88,21 @@ func EffectiveJWTRole(configuredRole string, bootstrapEnabled bool, defaultRole 
 		return defaultRole
 	}
 	return ""
+}
+
+// EffectiveBackupAuth selects the JWT role or, when no role applies, the static token Secret.
+func EffectiveBackupAuth(cluster *openbaov1alpha1.OpenBaoCluster) (jwtRole string, tokenSecretRef *corev1.LocalObjectReference) {
+	if cluster == nil || cluster.Spec.Backup == nil {
+		return "", nil
+	}
+	backup := cluster.Spec.Backup
+	if role := EffectiveJWTRole(backup.JWTAuthRole, OperatorJWTBootstrapEnabled(cluster), RoleNameBackup); role != "" {
+		return role, nil
+	}
+	if ref := backup.TokenSecretRef; ref != nil && strings.TrimSpace(ref.Name) != "" {
+		return "", ref
+	}
+	return "", nil
 }
 
 // OperatorJWTAudience returns the install-scoped audience used for projected
