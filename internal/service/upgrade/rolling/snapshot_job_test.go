@@ -2,6 +2,8 @@ package rolling
 
 import (
 	"context"
+	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -27,6 +29,7 @@ import (
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/adapter/security"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
+	operatorerrors "github.com/kubebao/openbao-operator/internal/platform/errors"
 	recon "github.com/kubebao/openbao-operator/internal/platform/reconcile"
 	"github.com/kubebao/openbao-operator/internal/port/imageverify"
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
@@ -38,13 +41,14 @@ import (
 type captureOperatorImageVerifier struct {
 	imageRef string
 	digest   string
+	err      error
 	called   bool
 }
 
 func (v *captureOperatorImageVerifier) Verify(_ context.Context, imageRef string, _ imageverify.VerifyConfig) (string, error) {
 	v.called = true
 	v.imageRef = imageRef
-	return v.digest, nil
+	return v.digest, v.err
 }
 
 func newPreUpgradeSnapshotCluster() *openbaov1alpha1.OpenBaoCluster {
@@ -340,6 +344,39 @@ func TestHandlePreUpgradeSnapshot_VerifiesDefaultBackupExecutorImageForHardenedC
 	assert.Contains(t, jobList.Items[0].Spec.Template.Spec.Containers[0].Env, corev1.EnvVar{
 		Name: constants.EnvAWSRoleARN, Value: "nested-snapshot-role",
 	})
+}
+
+func TestSnapshotVerificationFailurePolicy(t *testing.T) {
+	t.Parallel()
+	for _, policy := range []string{"Block", "Warn"} {
+		t.Run(policy, func(t *testing.T) {
+			cluster := newPreUpgradeSnapshotCluster()
+			cluster.Spec.OperatorImageVerification = &openbaov1alpha1.ImageVerificationConfig{
+				Enabled: true, FailurePolicy: policy, PublicKey: "test-key",
+			}
+			m := newPreUpgradeSnapshotManager(cluster)
+			verifier := &captureOperatorImageVerifier{err: errors.New("unverified executor")}
+			m.operatorImageVerifier = verifier
+			reserveTestSnapshot(t, m, cluster)
+
+			_, complete, err := m.prepareRollingSnapshot(t.Context(), testLogger(), cluster)
+			require.False(t, complete)
+			require.Equal(t, cluster.Spec.Backup.Image, verifier.imageRef)
+			jobs := &batchv1.JobList{}
+			require.NoError(t, m.client.List(t.Context(), jobs))
+			if policy == "Block" {
+				require.ErrorIs(t, err, verifier.err)
+				reason, _ := operatorerrors.Reason(err)
+				require.Equal(t, upgrade.ReasonPreUpgradeBackupFailed, reason)
+				require.ErrorContains(t, err, constants.ReasonPreUpgradeBackupImageVerificationFailed)
+				require.Empty(t, jobs.Items)
+				return
+			}
+			require.NoError(t, err)
+			require.Len(t, jobs.Items, 1)
+			require.Equal(t, cluster.Spec.Backup.Image, jobs.Items[0].Spec.Template.Spec.Containers[0].Image)
+		})
+	}
 }
 
 func TestHandlePreUpgradeSnapshot_CreateAlreadyExists(t *testing.T) {
@@ -957,6 +994,28 @@ func snapshotVoters(cluster *openbaov1alpha1.OpenBaoCluster, partition int32) *a
 	}, Spec: appsv1.StatefulSetSpec{Replicas: ptr.To(int32(3)), UpdateStrategy: appsv1.StatefulSetUpdateStrategy{
 		Type: appsv1.RollingUpdateStatefulSetStrategyType, RollingUpdate: &appsv1.RollingUpdateStatefulSetStrategy{Partition: &partition},
 	}}}
+}
+
+func TestSnapshotJobNameRequiresMatchingLegacyGeneration(t *testing.T) {
+	t.Parallel()
+	cluster := newPreUpgradeSnapshotCluster()
+	cluster.Generation = 2
+	cluster.Status.Upgrade = &openbaov1alpha1.UpgradeProgress{
+		FromVersion: cluster.Status.CurrentVersion, TargetVersion: cluster.Spec.Version,
+	}
+	m := newPreUpgradeSnapshotManager(cluster)
+	scoped := resumedSnapshotPrefix(cluster, cluster.Status.Upgrade) + "2"
+	for _, tc := range []struct{ id, want string }{
+		{"vp1.2.120", "pre-upgrade-backup-test-cluster-gen2"},
+		{"vp1.1.120", scoped},
+		{"vp1.2.0", scoped},
+		{"vp1.2.9223372036854775807", scoped},
+	} {
+		cluster.Status.Upgrade.ExecutionID = tc.id + ".attempt." + strings.Repeat("a", 64)
+		_, name, err := m.selectSnapshotJob(t.Context(), cluster)
+		require.NoError(t, err)
+		require.Equal(t, tc.want, name, tc.id)
+	}
 }
 
 func TestCompletedLegacySnapshotCannotAuthorizeQueuedVersion(t *testing.T) {

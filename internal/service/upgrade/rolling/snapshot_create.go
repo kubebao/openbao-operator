@@ -15,11 +15,11 @@ import (
 	operatorerrors "github.com/kubebao/openbao-operator/internal/platform/errors"
 	"github.com/kubebao/openbao-operator/internal/platform/logging"
 	portbackup "github.com/kubebao/openbao-operator/internal/port/backup"
+	"github.com/kubebao/openbao-operator/internal/port/security"
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 	"github.com/kubebao/openbao-operator/internal/service/opslifecycle"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade/core"
-	snapshothelpers "github.com/kubebao/openbao-operator/internal/service/upgrade/snapshot"
 )
 
 func (m *Manager) createPreUpgradeBackupJob(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) error {
@@ -36,9 +36,7 @@ func (m *Manager) createPreUpgradeBackupJob(ctx context.Context, logger logr.Log
 	if err := m.backupRuntime.EnsureJobAccess(ctx, cluster); err != nil {
 		return operatorerrors.WithReason(upgrade.ReasonPreUpgradeBackupFailed, err)
 	}
-	verifiedExecutorDigest, err := snapshothelpers.ResolvePreUpgradeSnapshotExecutorDigest(
-		ctx, logger, m.operatorImageVerifier, cluster, constants.ReasonPreUpgradeBackupImageVerificationFailed,
-		"pre-upgrade backup executor image verification failed")
+	verifiedExecutorDigest, err := m.verifySnapshotExecutor(ctx, logger, cluster)
 	if err != nil {
 		return operatorerrors.WithReason(upgrade.ReasonPreUpgradeBackupFailed, err)
 	}
@@ -75,6 +73,34 @@ func (m *Manager) createPreUpgradeBackupJob(ctx context.Context, logger logr.Log
 	})
 	m.emitNormalEvent(cluster, upgrade.ReasonPreUpgradeSnapshotJobCreated, "Created pre-upgrade snapshot Job %s", jobName)
 	return nil
+}
+
+func (m *Manager) verifySnapshotExecutor(
+	ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster,
+) (string, error) {
+	image, err := portbackup.ExecutorImage(cluster)
+	if err != nil {
+		return "", fmt.Errorf("failed to determine pre-upgrade snapshot executor image: %w", err)
+	}
+	if image == "" || !security.IsOperatorImageVerificationEnabled(cluster) {
+		return "", nil
+	}
+
+	verifyCtx, cancel := context.WithTimeout(ctx, constants.ImageVerificationTimeout)
+	defer cancel()
+	digest, err := security.VerifyOperatorImageForCluster(verifyCtx, m.operatorImageVerifier, cluster, image)
+	if err == nil {
+		logger.V(1).Info("Operator image verified successfully", "digest", digest)
+		return digest, nil
+	}
+
+	const failure = "pre-upgrade backup executor image verification failed"
+	if security.FailurePolicy(cluster.Spec.OperatorImageVerification) == constants.ImageVerificationFailurePolicyBlock {
+		return "", operatorerrors.WithReason(constants.ReasonPreUpgradeBackupImageVerificationFailed,
+			fmt.Errorf(failure+" (policy=Block): %w", err))
+	}
+	logger.Error(err, failure+" but proceeding due to Warn policy", "image", image)
+	return "", nil
 }
 
 func (m *Manager) buildPreUpgradeBackupJob(

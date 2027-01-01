@@ -1,3 +1,2 @@
-// Package snapshot provides shared pre-upgrade snapshot validation and runtime
-// bootstrap helpers used by multiple upgrade strategies.
+// Package snapshot validates pre-upgrade snapshot prerequisites and reads managed Jobs.
 package snapshot
