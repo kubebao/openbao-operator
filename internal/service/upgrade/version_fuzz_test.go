@@ -1,6 +1,13 @@
 package upgrade
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/go-logr/logr"
+
+	operatorerrors "github.com/kubebao/openbao-operator/internal/platform/errors"
+	"github.com/kubebao/openbao-operator/internal/platform/semver"
+)
 
 func FuzzParseVersionAndCompareVersions(f *testing.F) {
 	f.Add("2.4.0", "2.4.1")
@@ -8,12 +15,12 @@ func FuzzParseVersionAndCompareVersions(f *testing.F) {
 	f.Add("", "2.4")
 
 	f.Fuzz(func(t *testing.T, from, to string) {
-		fromVer, fromErr := ParseVersion(from)
+		fromVer, fromErr := semver.Parse(from)
 		if fromErr == nil {
-			if err := ValidateVersion(from); err != nil {
+			if err := ValidateUpgradeTargetVersion(logr.Discard(), "", from); err != nil {
 				t.Fatalf("ValidateVersion(%q) error = %v after ParseVersion succeeded", from, err)
 			}
-			roundTrip, err := ParseVersion(fromVer.String())
+			roundTrip, err := semver.Parse(fromVer.String())
 			if err != nil {
 				t.Fatalf("round-trip ParseVersion(%q) error = %v", fromVer.String(), err)
 			}
@@ -22,12 +29,12 @@ func FuzzParseVersionAndCompareVersions(f *testing.F) {
 			}
 		}
 
-		toVer, toErr := ParseVersion(to)
+		toVer, toErr := semver.Parse(to)
 		if toErr == nil {
-			if err := ValidateVersion(to); err != nil {
+			if err := ValidateUpgradeTargetVersion(logr.Discard(), "", to); err != nil {
 				t.Fatalf("ValidateVersion(%q) error = %v after ParseVersion succeeded", to, err)
 			}
-			roundTrip, err := ParseVersion(toVer.String())
+			roundTrip, err := semver.Parse(toVer.String())
 			if err != nil {
 				t.Fatalf("round-trip ParseVersion(%q) error = %v", toVer.String(), err)
 			}
@@ -36,18 +43,22 @@ func FuzzParseVersionAndCompareVersions(f *testing.F) {
 			}
 		}
 
-		change, err := CompareVersions(from, to)
-		if fromErr != nil || toErr != nil {
-			if err == nil {
-				t.Fatalf("expected CompareVersions(%q, %q) to fail when parsing fails", from, to)
+		err := ValidateUpgradeTargetVersion(logr.Discard(), from, to)
+		reason, _ := operatorerrors.Reason(err)
+		if toErr != nil {
+			if reason != ReasonInvalidVersion {
+				t.Fatalf("expected invalid target %q, got %v", to, err)
 			}
 			return
 		}
-		if err != nil {
-			t.Fatalf("CompareVersions(%q, %q) error = %v", from, to, err)
+		if fromErr != nil {
+			if err != nil {
+				t.Fatalf("expected to allow invalid current %q, got %v", from, err)
+			}
+			return
 		}
-
-		isDowngrade := IsDowngrade(from, to)
+		change := compareVersions(fromVer, toVer)
+		isDowngrade := reason == ReasonDowngradeBlocked
 		switch change {
 		case VersionChangeNone:
 			if isDowngrade {
@@ -64,7 +75,5 @@ func FuzzParseVersionAndCompareVersions(f *testing.F) {
 		default:
 			t.Fatalf("unexpected version change %q", change)
 		}
-
-		_ = IsSkipMinorUpgrade(from, to)
 	})
 }

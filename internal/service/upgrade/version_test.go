@@ -7,6 +7,7 @@ import (
 	"github.com/go-logr/logr"
 
 	operatorerrors "github.com/kubebao/openbao-operator/internal/platform/errors"
+	"github.com/kubebao/openbao-operator/internal/platform/semver"
 )
 
 func TestParseVersion(t *testing.T) {
@@ -119,7 +120,7 @@ func TestParseVersion(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := ParseVersion(tt.version)
+			got, err := semver.Parse(tt.version)
 			if (err != nil) != tt.wantErr {
 				t.Errorf("ParseVersion(%q) error = %v, wantErr %v", tt.version, err, tt.wantErr)
 				return
@@ -128,20 +129,20 @@ func TestParseVersion(t *testing.T) {
 				return
 			}
 
-			if got.Major != tt.wantMajor {
-				t.Errorf("Major = %d, want %d", got.Major, tt.wantMajor)
+			if got.Major() != tt.wantMajor {
+				t.Errorf("Major = %d, want %d", got.Major(), tt.wantMajor)
 			}
-			if got.Minor != tt.wantMinor {
-				t.Errorf("Minor = %d, want %d", got.Minor, tt.wantMinor)
+			if got.Minor() != tt.wantMinor {
+				t.Errorf("Minor = %d, want %d", got.Minor(), tt.wantMinor)
 			}
-			if got.Patch != tt.wantPatch {
-				t.Errorf("Patch = %d, want %d", got.Patch, tt.wantPatch)
+			if got.Patch() != tt.wantPatch {
+				t.Errorf("Patch = %d, want %d", got.Patch(), tt.wantPatch)
 			}
-			if got.Prerelease != tt.wantPrerel {
-				t.Errorf("Prerelease = %q, want %q", got.Prerelease, tt.wantPrerel)
+			if got.Prerelease() != tt.wantPrerel {
+				t.Errorf("Prerelease = %q, want %q", got.Prerelease(), tt.wantPrerel)
 			}
-			if got.Build != tt.wantBuild {
-				t.Errorf("Build = %q, want %q", got.Build, tt.wantBuild)
+			if got.Build() != tt.wantBuild {
+				t.Errorf("Build = %q, want %q", got.Build(), tt.wantBuild)
 			}
 		})
 	}
@@ -163,7 +164,7 @@ func TestValidateVersion(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			err := ValidateVersion(tt.version)
+			err := ValidateUpgradeTargetVersion(logr.Discard(), "", tt.version)
 			if (err != nil) != tt.wantErr {
 				t.Errorf("ValidateVersion(%q) error = %v, wantErr %v", tt.version, err, tt.wantErr)
 			}
@@ -198,6 +199,11 @@ func TestValidateUpgradeTargetVersion(t *testing.T) {
 			targetVersion:  "latest",
 			wantErr:        true,
 			wantReason:     ReasonInvalidVersion,
+		},
+		{
+			name:           "allows a valid target with an unparsable current version",
+			currentVersion: "custom",
+			targetVersion:  "2.7.0",
 		},
 		{
 			name:           "allows initial target with empty current version",
@@ -369,12 +375,17 @@ func TestCompareVersions(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := CompareVersions(tt.from, tt.to)
+			from, fromErr := semver.Parse(tt.from)
+			to, toErr := semver.Parse(tt.to)
+			err := errors.Join(fromErr, toErr)
 			if (err != nil) != tt.wantErr {
 				t.Errorf("CompareVersions(%q, %q) error = %v, wantErr %v", tt.from, tt.to, err, tt.wantErr)
 				return
 			}
-			if !tt.wantErr && got != tt.wantChange {
+			if tt.wantErr {
+				return
+			}
+			if got := compareVersions(from, to); got != tt.wantChange {
 				t.Errorf("CompareVersions(%q, %q) = %v, want %v", tt.from, tt.to, got, tt.wantChange)
 			}
 		})
@@ -399,7 +410,8 @@ func TestIsDowngrade(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := IsDowngrade(tt.from, tt.to); got != tt.want {
+			reason, _ := operatorerrors.Reason(ValidateUpgradeTargetVersion(logr.Discard(), tt.from, tt.to))
+			if got := reason == ReasonDowngradeBlocked; got != tt.want {
 				t.Errorf("IsDowngrade(%q, %q) = %v, want %v", tt.from, tt.to, got, tt.want)
 			}
 		})
@@ -425,7 +437,9 @@ func TestIsSkipMinorUpgrade(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := IsSkipMinorUpgrade(tt.from, tt.to); got != tt.want {
+			from, fromErr := semver.Parse(tt.from)
+			to, toErr := semver.Parse(tt.to)
+			if got := fromErr == nil && toErr == nil && skipsMinor(from, to); got != tt.want {
 				t.Errorf("IsSkipMinorUpgrade(%q, %q) = %v, want %v", tt.from, tt.to, got, tt.want)
 			}
 		})
@@ -435,34 +449,38 @@ func TestIsSkipMinorUpgrade(t *testing.T) {
 func TestSemVer_String(t *testing.T) {
 	tests := []struct {
 		name string
-		ver  SemVer
+		ver  string
 		want string
 	}{
 		{
 			name: "simple",
-			ver:  SemVer{Major: 2, Minor: 4, Patch: 0},
+			ver:  "v2.4.0",
 			want: "2.4.0",
 		},
 		{
 			name: "with prerelease",
-			ver:  SemVer{Major: 2, Minor: 4, Patch: 0, Prerelease: "rc1"},
+			ver:  "v2.4.0-rc1",
 			want: "2.4.0-rc1",
 		},
 		{
 			name: "with build",
-			ver:  SemVer{Major: 2, Minor: 4, Patch: 0, Build: "build123"},
+			ver:  "v2.4.0+build123",
 			want: "2.4.0+build123",
 		},
 		{
 			name: "with both",
-			ver:  SemVer{Major: 2, Minor: 4, Patch: 0, Prerelease: "beta", Build: "123"},
+			ver:  "v2.4.0-beta+123",
 			want: "2.4.0-beta+123",
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := tt.ver.String(); got != tt.want {
+			v, err := semver.Parse(tt.ver)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := v.String(); got != tt.want {
 				t.Errorf("SemVer.String() = %v, want %v", got, tt.want)
 			}
 		})

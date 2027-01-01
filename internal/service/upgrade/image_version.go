@@ -7,6 +7,7 @@ import (
 	"github.com/google/go-containerregistry/pkg/name"
 
 	operatorerrors "github.com/kubebao/openbao-operator/internal/platform/errors"
+	"github.com/kubebao/openbao-operator/internal/platform/semver"
 )
 
 // ValidateImageRefMatchesVersion rejects image selections that can be proven
@@ -35,13 +36,13 @@ func ValidateImageRefMatchesVersion(version, imageRef string) error {
 		return nil
 	}
 
-	imageVersion, err := ParseVersion(tagRef.TagStr())
+	imageVersion, err := semver.Parse(tagRef.TagStr())
 	if err != nil {
 		// Custom non-semver tags remain allowed in this release-hardening pass.
 		return nil
 	}
 
-	targetVersion, err := ParseVersion(version)
+	targetVersion, err := semver.Parse(version)
 	if err != nil {
 		return operatorerrors.WithReason(
 			ReasonInvalidVersion,

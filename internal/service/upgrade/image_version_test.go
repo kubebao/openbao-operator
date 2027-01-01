@@ -50,6 +50,13 @@ func TestValidateImageRefMatchesVersion(t *testing.T) {
 			wantReason: ReasonImageVersionMismatch,
 		},
 		{
+			name:       "matching precedence without the required build is rejected",
+			version:    "2.5.0+build.1",
+			imageRef:   "registry.example.com/openbao/openbao:2.5.0",
+			wantErr:    true,
+			wantReason: ReasonImageVersionMismatch,
+		},
+		{
 			name:       "invalid image ref is rejected",
 			version:    "2.5.0",
 			imageRef:   "registry.example.com/openbao/openbao:",

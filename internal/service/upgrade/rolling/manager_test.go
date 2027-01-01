@@ -86,7 +86,12 @@ func TestValidateUpgrade_BlocksInvalidVersionSelection(t *testing.T) {
 			t.Parallel()
 
 			mgr := &Manager{}
-			err := mgr.validateUpgrade(context.Background(), testLogger(), tt.cluster)
+			var err error
+			if tt.wantReason == upgrade.ReasonDowngradeBlocked {
+				_, err = mgr.reconcile(t.Context(), testLogger(), tt.cluster)
+			} else {
+				err = mgr.validateUpgrade(t.Context(), testLogger(), tt.cluster)
+			}
 			if err == nil {
 				t.Fatal("expected validation error")
 			}
