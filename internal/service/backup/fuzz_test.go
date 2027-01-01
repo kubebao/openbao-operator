@@ -142,6 +142,24 @@ func FuzzApplyRetention(f *testing.F) {
 	})
 }
 
+func FuzzBackupJobJWTAudience(f *testing.F) {
+	f.Add("")
+	f.Add("  ")
+	f.Add("  backup-audience  ")
+
+	f.Fuzz(func(t *testing.T, audience string) {
+		audience = strings.ReplaceAll(audience, "\x00", "")
+		t.Setenv("OPENBAO_JWT_AUDIENCE", audience)
+		want := strings.TrimSpace(audience)
+		if want == "" {
+			want = "openbao-internal"
+		}
+		cluster := newTestClusterWithBackup("test-cluster", "default")
+		cluster.Spec.Backup.JWTAuthRole = testBackupJWTAuthRole
+		requireBackupJobJWT(t, cluster, want)
+	})
+}
+
 func FuzzBuildJob(f *testing.F) {
 	f.Add("test-cluster", "default", "backup-job", "scheduled", "verified:image@sha256:abc", "kubernetes", true, false, false)
 	f.Add("cluster-b", "tenant", "pre-upgrade-job", "pre-upgrade", "", "openshift", false, true, true)

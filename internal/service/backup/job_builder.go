@@ -11,6 +11,7 @@ import (
 	"k8s.io/utils/ptr"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
+	"github.com/kubebao/openbao-operator/internal/adapter/auth"
 	"github.com/kubebao/openbao-operator/internal/adapter/security"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	portauth "github.com/kubebao/openbao-operator/internal/port/auth"
@@ -360,7 +361,6 @@ func BuildBackupJobVolumes(cluster *openbaov1alpha1.OpenBaoCluster, tlsTrust por
 
 	role, token := portauth.EffectiveBackupAuth(cluster)
 	if role != "" {
-		audience := jobenv.OpenBaoJWTAudience()
 		volumes = append(volumes, corev1.Volume{
 			Name: openBaoTokenVolumeName,
 			VolumeSource: corev1.VolumeSource{
@@ -370,7 +370,7 @@ func BuildBackupJobVolumes(cluster *openbaov1alpha1.OpenBaoCluster, tlsTrust por
 							ServiceAccountToken: &corev1.ServiceAccountTokenProjection{
 								Path:              openBaoTokenFileRelativePath,
 								ExpirationSeconds: ptr.To(int64(3600)),
-								Audience:          audience,
+								Audience:          auth.OpenBaoJWTAudience(),
 							},
 						},
 					},

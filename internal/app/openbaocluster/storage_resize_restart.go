@@ -106,7 +106,7 @@ func resizeCandidate(
 	if owner == nil || (owner.Name != portworkload.StableVoterStatefulSetName(cluster) && owner.Name != resourceidentity.ReadReplicaStatefulSetName(cluster)) {
 		return nil, nil
 	}
-	if owner.Name == portworkload.StableVoterStatefulSetName(cluster) && pod.Labels[labelOpenBaoRevision] != portworkload.StableVoterRevision(cluster) {
+	if owner.Name == portworkload.StableVoterStatefulSetName(cluster) && pod.Labels[constants.LabelOpenBaoRevision] != portworkload.StableVoterRevision(cluster) {
 		return nil, nil
 	}
 	return &resizeRestartTarget{pod: pod, owner: owner, claim: candidate.PVC}, nil

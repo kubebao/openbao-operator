@@ -16,6 +16,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	api "github.com/kubebao/openbao-operator/api/v1alpha1"
+	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	"github.com/kubebao/openbao-operator/test/simulation"
 )
 
@@ -40,7 +41,7 @@ func TestStorageExpansionSupersessionSimulation(t *testing.T) {
 			claim := func(name string) *corev1.PersistentVolumeClaim {
 				pvc := &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{
 					Name: name, Namespace: cluster.Namespace, UID: types.UID(name + "-uid"),
-					Labels: map[string]string{labelOpenBaoCluster: cluster.Name},
+					Labels: map[string]string{constants.LabelOpenBaoCluster: cluster.Name},
 				}}
 				markStorageTestPVC(cluster, pvc)
 				pvc.Spec.Resources.Requests = corev1.ResourceList{corev1.ResourceStorage: resource.MustParse("10Gi")}

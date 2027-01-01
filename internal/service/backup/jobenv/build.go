@@ -6,7 +6,6 @@ import (
 	corev1 "k8s.io/api/core/v1"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
-	adapterauth "github.com/kubebao/openbao-operator/internal/adapter/auth"
 	"github.com/kubebao/openbao-operator/internal/adapter/storageenv"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	portauth "github.com/kubebao/openbao-operator/internal/port/auth"
@@ -141,9 +140,4 @@ func BuildEnvVars(cluster *openbaov1alpha1.OpenBaoCluster, opts Options, tokenFi
 	}
 
 	return env
-}
-
-// OpenBaoJWTAudience returns the audience value used for projected OpenBao JWT tokens.
-func OpenBaoJWTAudience() string {
-	return adapterauth.OpenBaoJWTAudience()
 }

@@ -350,104 +350,49 @@ func TestBuildBackupJob_WithCredentialsSecret(t *testing.T) {
 }
 
 func TestBuildBackupJob_WithJWTAuth(t *testing.T) {
-	cluster := newTestClusterWithBackup("test-cluster", "default")
-	cluster.Spec.Backup.JWTAuthRole = testBackupJWTAuthRole
-
-	jobName := testBackupJobName
-	job, err := BuildJob(cluster, JobOptions{
-		JobName:   jobName,
-		JobType:   JobTypeScheduled,
-		BackupKey: "test",
-		Platform:  "",
+	t.Run("default audience", func(t *testing.T) {
+		t.Setenv("OPENBAO_JWT_AUDIENCE", "")
+		cluster := newTestClusterWithBackup("test-cluster", "default")
+		cluster.Spec.Backup.JWTAuthRole = testBackupJWTAuthRole
+		requireBackupJobJWT(t, cluster, "openbao-internal")
 	})
-	if err != nil {
-		t.Fatalf("buildBackupJob() error = %v", err)
-	}
 
-	container := job.Spec.Template.Spec.Containers[0]
-	envMap := make(map[string]string)
-	for _, env := range container.Env {
-		envMap[env.Name] = env.Value
-	}
-
-	if envMap[constants.EnvBackupJWTAuthRole] != testBackupJWTAuthRole {
-		t.Errorf(
-			"buildBackupJob() BACKUP_JWT_AUTH_ROLE = %v, want %s",
-			envMap[constants.EnvBackupJWTAuthRole],
-			testBackupJWTAuthRole,
-		)
-	}
-
-	if envMap[constants.EnvBackupAuthMethod] != constants.BackupAuthMethodJWT {
-		t.Errorf("buildBackupJob() BACKUP_AUTH_METHOD = %v, want %s", envMap[constants.EnvBackupAuthMethod], constants.BackupAuthMethodJWT)
-	}
-
-	// Verify projected volume is mounted for JWT token
-	volumeMounts := make(map[string]bool)
-	for _, mount := range container.VolumeMounts {
-		volumeMounts[mount.Name] = true
-	}
-	if !volumeMounts["openbao-token"] {
-		t.Error("buildBackupJob() expected openbao-token volume mount for JWT auth")
-	}
-
-	// Verify projected volume exists
-	volumes := make(map[string]bool)
-	for _, vol := range job.Spec.Template.Spec.Volumes {
-		volumes[vol.Name] = true
-		if vol.Name == "openbao-token" {
-			if vol.Projected == nil {
-				t.Error("buildBackupJob() expected openbao-token volume to be projected")
-			} else if len(vol.Projected.Sources) == 0 {
-				t.Error("buildBackupJob() expected openbao-token projected volume to have sources")
-			} else {
-				sat := vol.Projected.Sources[0].ServiceAccountToken
-				if sat == nil {
-					t.Error("buildBackupJob() expected openbao-token projected volume to have ServiceAccountToken source")
-				} else {
-					if sat.Path != "openbao-token" {
-						t.Errorf("buildBackupJob() expected ServiceAccountToken path to be 'openbao-token', got %q", sat.Path)
-					}
-					if sat.Audience != "openbao-internal" {
-						t.Errorf("buildBackupJob() expected ServiceAccountToken audience to be 'openbao-internal', got %q", sat.Audience)
-					}
-				}
-			}
-		}
-	}
-	if !volumes["openbao-token"] {
-		t.Error("buildBackupJob() expected openbao-token projected volume for JWT auth")
-	}
+	t.Run("custom audience and JWT takes precedence over a token Secret", func(t *testing.T) {
+		t.Setenv("OPENBAO_JWT_AUDIENCE", "  backup-audience  ")
+		cluster := newTestClusterWithBackup("test-cluster", "default")
+		cluster.Spec.Backup.JWTAuthRole = testBackupJWTAuthRole
+		cluster.Spec.Backup.TokenSecretRef = &corev1.LocalObjectReference{Name: "backup-token"}
+		requireBackupJobJWT(t, cluster, "backup-audience")
+	})
 }
 
-func TestBuildBackupJob_DoesNotMountTokenSecretWhenJWTAuthIsEffective(t *testing.T) {
-	cluster := newTestClusterWithBackup("test-cluster", "default")
-	cluster.Spec.Backup.JWTAuthRole = testBackupJWTAuthRole
-	cluster.Spec.Backup.TokenSecretRef = &corev1.LocalObjectReference{
-		Name: "backup-token",
-	}
-
-	job, err := BuildJob(cluster, JobOptions{
-		JobName:   testBackupJobName,
-		JobType:   JobTypeScheduled,
-		BackupKey: "test",
-		Platform:  "",
+func requireBackupJobJWT(t *testing.T, cluster *openbaov1alpha1.OpenBaoCluster, wantAudience string) {
+	t.Helper()
+	job, err := BuildJob(cluster, JobOptions{JobName: testBackupJobName, JobType: JobTypeScheduled, BackupKey: "test"})
+	require.NoError(t, err)
+	pod := job.Spec.Template.Spec
+	container := pod.Containers[0]
+	require.Contains(t, container.Env, corev1.EnvVar{Name: constants.EnvBackupJWTAuthRole, Value: testBackupJWTAuthRole})
+	require.Contains(t, container.Env, corev1.EnvVar{Name: constants.EnvBackupAuthMethod, Value: constants.BackupAuthMethodJWT})
+	require.Contains(t, container.VolumeMounts, corev1.VolumeMount{
+		Name: "openbao-token", MountPath: openBaoTokenMountPath, ReadOnly: true,
 	})
-	if err != nil {
-		t.Fatalf("buildBackupJob() error = %v", err)
+	for _, mount := range container.VolumeMounts {
+		require.NotEqual(t, backupTokenVolumeName, mount.Name)
 	}
 
-	container := job.Spec.Template.Spec.Containers[0]
-	for _, mount := range container.VolumeMounts {
-		if mount.Name == backupTokenVolumeName {
-			t.Fatalf("buildBackupJob() mounted %q even though JWT auth is effective", backupTokenVolumeName)
+	var projection *corev1.ProjectedVolumeSource
+	for _, volume := range pod.Volumes {
+		require.NotEqual(t, backupTokenVolumeName, volume.Name)
+		if volume.Name == "openbao-token" {
+			projection = volume.Projected
 		}
 	}
-	for _, volume := range job.Spec.Template.Spec.Volumes {
-		if volume.Name == backupTokenVolumeName {
-			t.Fatalf("buildBackupJob() added %q volume even though JWT auth is effective", backupTokenVolumeName)
-		}
-	}
+	require.NotNil(t, projection)
+	require.Len(t, projection.Sources, 1)
+	require.Equal(t, &corev1.ServiceAccountTokenProjection{
+		Path: "openbao-token", Audience: wantAudience, ExpirationSeconds: ptr.To(int64(3600)),
+	}, projection.Sources[0].ServiceAccountToken)
 }
 
 func TestBuildBackupJob_WithRoleARN(t *testing.T) {
@@ -561,46 +506,32 @@ func TestBuildBackupJob_WithWorkloadIdentityPodLabels(t *testing.T) {
 }
 
 func TestBuildBackupJob_WithTokenSecret(t *testing.T) {
+	t.Setenv("OPENBAO_JWT_AUDIENCE", "backup-audience")
 	cluster := newTestClusterWithBackup("test-cluster", "default")
-	cluster.Spec.Backup.TokenSecretRef = &corev1.LocalObjectReference{
-		Name: "backup-token",
-	}
+	cluster.Spec.Backup.TokenSecretRef = &corev1.LocalObjectReference{Name: "static-token"}
 
-	jobName := testBackupJobName
-	job, err := BuildJob(cluster, JobOptions{
-		JobName:   jobName,
-		JobType:   JobTypeScheduled,
-		BackupKey: "test",
-		Platform:  "",
+	job, err := BuildJob(cluster, JobOptions{JobName: testBackupJobName, JobType: JobTypeScheduled, BackupKey: "test"})
+	require.NoError(t, err)
+	pod := job.Spec.Template.Spec
+	container := pod.Containers[0]
+	require.Contains(t, container.Env, corev1.EnvVar{Name: constants.EnvBackupTokenSecretName, Value: "static-token"})
+	require.Contains(t, container.Env, corev1.EnvVar{Name: constants.EnvBackupAuthMethod, Value: constants.BackupAuthMethodToken})
+	require.Contains(t, container.VolumeMounts, corev1.VolumeMount{
+		Name: "backup-token", MountPath: backupTokenMountPath, ReadOnly: true,
 	})
-	if err != nil {
-		t.Fatalf("buildBackupJob() error = %v", err)
-	}
-
-	container := job.Spec.Template.Spec.Containers[0]
-	envMap := make(map[string]string)
-	for _, env := range container.Env {
-		envMap[env.Name] = env.Value
-	}
-
-	if envMap[constants.EnvBackupTokenSecretName] != "backup-token" {
-		t.Errorf("buildBackupJob() BACKUP_TOKEN_SECRET_NAME = %v, want backup-token", envMap[constants.EnvBackupTokenSecretName])
-	}
-
-	if envMap[constants.EnvBackupAuthMethod] != constants.BackupAuthMethodToken {
-		t.Errorf("buildBackupJob() BACKUP_AUTH_METHOD = %v, want %s", envMap[constants.EnvBackupAuthMethod], constants.BackupAuthMethodToken)
-	}
-
-	// Verify volume mount
-	hasTokenMount := false
 	for _, mount := range container.VolumeMounts {
-		if mount.Name == "backup-token" {
-			hasTokenMount = true
+		require.NotEqual(t, openBaoTokenVolumeName, mount.Name)
+	}
+
+	var secret *corev1.SecretVolumeSource
+	for _, volume := range pod.Volumes {
+		require.NotEqual(t, openBaoTokenVolumeName, volume.Name)
+		if volume.Name == "backup-token" {
+			secret = volume.Secret
 		}
 	}
-	if !hasTokenMount {
-		t.Error("buildBackupJob() should have backup-token volume mount")
-	}
+	require.NotNil(t, secret)
+	require.Equal(t, "static-token", secret.SecretName)
 }
 
 func TestBuildBackupJob_UsesDefaultExecutorImage(t *testing.T) {

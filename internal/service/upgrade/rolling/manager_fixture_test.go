@@ -22,7 +22,6 @@ import (
 	"github.com/kubebao/openbao-operator/internal/port/imageverify"
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
 	"github.com/kubebao/openbao-operator/internal/service/backup"
-	"github.com/kubebao/openbao-operator/internal/service/upgrade/raftops"
 )
 
 func newScheme() *runtime.Scheme {
@@ -48,17 +47,15 @@ func newManagerWithClientFactory(
 	c client.Client,
 	scheme *runtime.Scheme,
 	backupRuntime portbackup.PreUpgradeSnapshotRuntime,
-	factory raftops.OpenBaoClientFactory,
+	factory portopenbao.ClientFactory,
 	operatorImageVerifier imageverify.Verifier,
 ) *Manager {
 	manager := NewManager(c, scheme, backupRuntime, operatorImageVerifier)
-	if factory != nil {
-		manager.clientFactory = factory
-	}
+	manager.clientFactory = factory
 	return manager
 }
 
-func rollingTestClientFactory() raftops.OpenBaoClientFactory {
+func rollingTestClientFactory() portopenbao.ClientFactory {
 	return func(config portopenbao.ClientConfig) (portopenbao.ClusterActions, error) {
 		return &openbaoapi.MockClusterActions{
 			IsHealthyFunc: func(context.Context) (bool, error) { return true, nil },

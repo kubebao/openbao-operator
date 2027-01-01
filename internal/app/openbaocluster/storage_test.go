@@ -51,7 +51,7 @@ func TestStorageReconciler_ExpandsPVCs(t *testing.T) {
 			Name:      "data-test-0",
 			Namespace: "default",
 			Labels: map[string]string{
-				labelOpenBaoCluster: "test",
+				constants.LabelOpenBaoCluster: "test",
 			},
 		},
 		Spec: corev1.PersistentVolumeClaimSpec{
@@ -103,7 +103,7 @@ func TestStorageReconciler_RejectsShrink(t *testing.T) {
 			Name:      "data-test-0",
 			Namespace: "default",
 			Labels: map[string]string{
-				labelOpenBaoCluster: "test",
+				constants.LabelOpenBaoCluster: "test",
 			},
 		},
 		Spec: corev1.PersistentVolumeClaimSpec{
@@ -154,7 +154,7 @@ func TestStorageReconciler_RejectsStorageClassChangeWhenPVCClassIsUnset(t *testi
 			Name:      "data-test-0",
 			Namespace: "default",
 			Labels: map[string]string{
-				labelOpenBaoCluster: "test",
+				constants.LabelOpenBaoCluster: "test",
 			},
 		},
 		Spec: corev1.PersistentVolumeClaimSpec{
@@ -205,7 +205,7 @@ func TestStorageReconciler_IgnoresACMECachePVCForStorageClassValidation(t *testi
 			Name:      "data-test-0",
 			Namespace: "default",
 			Labels: map[string]string{
-				labelOpenBaoCluster: "test",
+				constants.LabelOpenBaoCluster: "test",
 			},
 		},
 		Spec: corev1.PersistentVolumeClaimSpec{
@@ -225,7 +225,7 @@ func TestStorageReconciler_IgnoresACMECachePVCForStorageClassValidation(t *testi
 			Name:      "test-acme-cache",
 			Namespace: "default",
 			Labels: map[string]string{
-				labelOpenBaoCluster: "test",
+				constants.LabelOpenBaoCluster: "test",
 			},
 		},
 		Spec: corev1.PersistentVolumeClaimSpec{
@@ -280,7 +280,7 @@ func TestStorageReconciler_ExpandsReadReplicaPVCsUsingReadReplicaStorageSpec(t *
 			Name:      "data-test-0",
 			Namespace: "default",
 			Labels: map[string]string{
-				labelOpenBaoCluster: "test",
+				constants.LabelOpenBaoCluster: "test",
 			},
 		},
 		Spec: corev1.PersistentVolumeClaimSpec{
@@ -297,7 +297,7 @@ func TestStorageReconciler_ExpandsReadReplicaPVCsUsingReadReplicaStorageSpec(t *
 			Name:      "data-" + resourceidentity.ReadReplicaStatefulSetName(cluster) + "-0",
 			Namespace: "default",
 			Labels: map[string]string{
-				labelOpenBaoCluster: "test",
+				constants.LabelOpenBaoCluster: "test",
 			},
 		},
 		Spec: corev1.PersistentVolumeClaimSpec{
@@ -387,7 +387,7 @@ func TestStorageResizeRestartReconciler_RestartsFollowerPod(t *testing.T) {
 			Name:      "data-test-0",
 			Namespace: "default",
 			Labels: map[string]string{
-				labelOpenBaoCluster: "test",
+				constants.LabelOpenBaoCluster: "test",
 			},
 		},
 		Status: corev1.PersistentVolumeClaimStatus{
@@ -463,7 +463,7 @@ func TestStorageResizeRestartReconciler_PreparedUpgrade(t *testing.T) {
 			cluster.Status.SetRollingPreparation(&openbaov1alpha1.RollingPreparation{Attempt: "prepared"})
 			pvc := &corev1.PersistentVolumeClaim{
 				ObjectMeta: metav1.ObjectMeta{
-					Name: "data-test-0", Namespace: "default", Labels: map[string]string{labelOpenBaoCluster: "test"},
+					Name: "data-test-0", Namespace: "default", Labels: map[string]string{constants.LabelOpenBaoCluster: "test"},
 				},
 				Status: corev1.PersistentVolumeClaimStatus{
 					Conditions: []corev1.PersistentVolumeClaimCondition{
@@ -520,7 +520,7 @@ func TestStorageResizeRestartReconciler_StepsDownLeaderFirst(t *testing.T) {
 			Name:      "data-test-0",
 			Namespace: "default",
 			Labels: map[string]string{
-				labelOpenBaoCluster: "test",
+				constants.LabelOpenBaoCluster: "test",
 			},
 		},
 		Status: corev1.PersistentVolumeClaimStatus{
@@ -577,7 +577,7 @@ func TestStorageResizeRestartReconciler_StepsDownLeaderFirst(t *testing.T) {
 				cluster.Status.SetServingVoters(&openbaov1alpha1.VoterPoolIdentity{Revision: "blue"})
 				setName += "-blue"
 				pod.Name, pvc.Name = setName+"-0", "data-"+setName+"-0"
-				pod.Labels[labelOpenBaoRevision] = "blue"
+				pod.Labels[constants.LabelOpenBaoRevision] = "blue"
 			}
 			sts := bindStorageRestartTestPod(cluster, pod, pvc, setName)
 			previous := &openbaov1alpha1.ControllerErrorStatus{Reason: constants.ReasonStorageRestartRequired}
@@ -695,7 +695,7 @@ func TestStorageResizeRestartReconciler_RequiresMaintenance(t *testing.T) {
 			Name:      "data-test-0",
 			Namespace: "default",
 			Labels: map[string]string{
-				labelOpenBaoCluster: "test",
+				constants.LabelOpenBaoCluster: "test",
 			},
 		},
 		Status: corev1.PersistentVolumeClaimStatus{
@@ -749,7 +749,7 @@ func TestStorageResizeRestartReconciler_PrefersReadReplicaPods(t *testing.T) {
 			Name:      "data-test-0",
 			Namespace: "default",
 			Labels: map[string]string{
-				labelOpenBaoCluster: "test",
+				constants.LabelOpenBaoCluster: "test",
 			},
 		},
 		Status: corev1.PersistentVolumeClaimStatus{
@@ -764,7 +764,7 @@ func TestStorageResizeRestartReconciler_PrefersReadReplicaPods(t *testing.T) {
 			Name:      "data-" + resourceidentity.ReadReplicaStatefulSetName(cluster) + "-0",
 			Namespace: "default",
 			Labels: map[string]string{
-				labelOpenBaoCluster: "test",
+				constants.LabelOpenBaoCluster: "test",
 			},
 		},
 		Status: corev1.PersistentVolumeClaimStatus{
@@ -894,7 +894,7 @@ func TestStorageResizeRestartReconciler_SkipsUnverifiedPod(t *testing.T) {
 			pvc := &corev1.PersistentVolumeClaim{
 				ObjectMeta: metav1.ObjectMeta{
 					Name: "data-test-0", Namespace: cluster.Namespace,
-					Labels: map[string]string{labelOpenBaoCluster: cluster.Name},
+					Labels: map[string]string{constants.LabelOpenBaoCluster: cluster.Name},
 				},
 				Status: corev1.PersistentVolumeClaimStatus{
 					Conditions: []corev1.PersistentVolumeClaimCondition{
@@ -966,7 +966,7 @@ func TestStorageResizeRestartReconciler_WaitsForTerminatingVoter(t *testing.T) {
 				pvc := &corev1.PersistentVolumeClaim{
 					ObjectMeta: metav1.ObjectMeta{
 						Name: "data-" + name, Namespace: cluster.Namespace,
-						Labels: map[string]string{labelOpenBaoCluster: cluster.Name},
+						Labels: map[string]string{constants.LabelOpenBaoCluster: cluster.Name},
 					},
 					Status: corev1.PersistentVolumeClaimStatus{
 						Conditions: []corev1.PersistentVolumeClaimCondition{

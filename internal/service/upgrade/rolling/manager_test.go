@@ -25,7 +25,6 @@ import (
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade"
 	upgradecore "github.com/kubebao/openbao-operator/internal/service/upgrade/core"
-	"github.com/kubebao/openbao-operator/internal/service/upgrade/raftops"
 )
 
 // publishedCandidate models a rendered template and its serving pool.
@@ -246,58 +245,6 @@ func TestStablePoolOrdinalSelection(t *testing.T) {
 		names[i] = pods[i].Name
 	}
 	require.ElementsMatch(t, []string{cluster.Name + "-0", cluster.Name + "-1", cluster.Name + "-2", cluster.Name + "-10"}, names)
-}
-
-func TestGetPodURL(t *testing.T) {
-	tests := []struct {
-		name    string
-		cluster *openbaov1alpha1.OpenBaoCluster
-		podName string
-		wantURL string
-	}{
-		{
-			name: "basic pod URL",
-			cluster: &openbaov1alpha1.OpenBaoCluster{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      "mycluster",
-					Namespace: "default",
-				},
-			},
-			podName: "mycluster-0",
-			wantURL: "https://mycluster-0.mycluster.default.svc:8200",
-		},
-		{
-			name: "different namespace",
-			cluster: &openbaov1alpha1.OpenBaoCluster{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      "prod-bao",
-					Namespace: "security",
-				},
-			},
-			podName: "prod-bao-2",
-			wantURL: "https://prod-bao-2.prod-bao.security.svc:8200",
-		},
-		{
-			name: "complex cluster name",
-			cluster: &openbaov1alpha1.OpenBaoCluster{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      "my-openbao-cluster",
-					Namespace: "vault-system",
-				},
-			},
-			podName: "my-openbao-cluster-1",
-			wantURL: "https://my-openbao-cluster-1.my-openbao-cluster.vault-system.svc:8200",
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got := raftops.ClusterPodURL(tt.cluster, tt.podName)
-			if got != tt.wantURL {
-				t.Errorf("ClusterPodURL() = %q, want %q", got, tt.wantURL)
-			}
-		})
-	}
 }
 
 func TestReconcile_NotInitialized(t *testing.T) {

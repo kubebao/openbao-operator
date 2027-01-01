@@ -20,7 +20,6 @@ import (
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade"
-	"github.com/kubebao/openbao-operator/internal/service/upgrade/raftops"
 )
 
 // WithCandidate binds a copy of the rolling manager to one Lifecycle pass.
@@ -37,7 +36,7 @@ type Manager struct {
 	scheme                *runtime.Scheme
 	backupRuntime         portbackup.PreUpgradeSnapshotRuntime
 	recorder              events.EventRecorder
-	clientFactory         raftops.OpenBaoClientFactory
+	clientFactory         portopenbao.ClientFactory
 	operatorImageVerifier imageverify.Verifier
 	adminOpsMutator       adminops.StatusMutator
 	voterRolloutGuard     portworkload.VoterRolloutGuard
@@ -61,7 +60,6 @@ func NewManager(
 		scheme:                scheme,
 		backupRuntime:         backupRuntime,
 		recorder:              eventRecorder,
-		clientFactory:         raftops.DefaultOpenBaoClientFactory,
 		operatorImageVerifier: operatorImageVerifier,
 	}
 }

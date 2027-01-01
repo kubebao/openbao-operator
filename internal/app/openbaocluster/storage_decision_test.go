@@ -15,6 +15,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	api "github.com/kubebao/openbao-operator/api/v1alpha1"
+	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	workloadsvc "github.com/kubebao/openbao-operator/internal/service/workload"
 )
 
@@ -29,7 +30,7 @@ func TestExpandOnlyObservedClaims(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			pvc := &corev1.PersistentVolumeClaim{
-				ObjectMeta: metav1.ObjectMeta{Name: tt.name, Namespace: cluster.Namespace, Labels: map[string]string{labelOpenBaoCluster: cluster.Name}},
+				ObjectMeta: metav1.ObjectMeta{Name: tt.name, Namespace: cluster.Namespace, Labels: map[string]string{constants.LabelOpenBaoCluster: cluster.Name}},
 				Spec: corev1.PersistentVolumeClaimSpec{Resources: corev1.VolumeResourceRequirements{
 					Requests: corev1.ResourceList{corev1.ResourceStorage: resource.MustParse("10Gi")},
 				}},
