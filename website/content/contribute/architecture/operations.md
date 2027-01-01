@@ -31,12 +31,16 @@ verifiedBy:
   - internal/service/backup/job_reservation.go
   - internal/service/backup/job_reservation_test.go
   - internal/service/backup/attempt_receipt.go
+  - internal/service/backup/receipt_failure_recovery_test.go
   - test/integration/backup_submission_test.go
   - internal/service/backup/retention_reservation.go
   - internal/service/backup/retention_lifecycle.go
   - internal/service/backup/retention_job.go
   - internal/service/backup/snapshot_summary.go
   - internal/service/restore/manager_reconcile.go
+  - internal/service/restore/manager_effects.go
+  - internal/service/restore/submission_claim.go
+  - internal/service/restore/terminal_receipt_test.go
   - internal/service/restore/manager_helpers.go
   - internal/service/restore/manager_status.go
   - internal/service/restore/acknowledgement.go
@@ -125,7 +129,7 @@ target has no new hold. Recording the disposition still requires the original re
 The target can accept an `Abandon` patch even if the controller loses the response. If the administrator
 then withdraws the acknowledgement and no managed restart was recorded, the target can remain paused
 with the lock held. If the disposition is missing, verify the request UID and
-[reapply `Abandon`](../../../docs/operate/restore/recover-uncertain/#cancel-managed-recovery-or-take-over).
+[reapply `Abandon`](/next/docs/operate/restore/recover-uncertain/#cancel-managed-recovery-or-take-over).
 
 ## Check policy readiness per operation
 
@@ -144,7 +148,7 @@ Policy observations coordinate operations; OpenBao ACLs remain the authorization
 
 Lifecycle calls the backup service to perform these steps.
 
-1. Evaluate a cron window or manual trigger and prevent duplicate launches for the same window.
+1. Evaluate the cron window or manual trigger and check for an existing attempt.
 2. Validate cluster, authentication, target, and conflicting-operation prerequisites.
 3. Acquire the backup operation lock.
 4. Create an executor Job. The Job authenticates to OpenBao, streams the Raft snapshot, and uploads it to object storage.
@@ -156,10 +160,13 @@ with the lock. Before sending the create request it sets `submitting`. The lock 
 the reservation for operators. Lifecycle reads the message to recover an older lock only when the typed
 reservation is absent.
 
-If the create outcome is uncertain and the controller cannot find the Job, it keeps the submission lock.
-To recover, the controller verifies the Job's managed ownership and matches its name to the held lock.
-It changes a matching submission back to a reservation. Recording the attempt receipt and starting
-retention both require a matching reservation.
+If the create response is lost, the controller checks for a Job with the reserved name and managed ownership.
+It changes a matching submission back to a reservation. Recording the attempt receipt and starting retention
+both require a matching reservation.
+
+If the Job is still absent two minutes after submission, the controller releases the lock and evaluates the
+pending trigger or overdue schedule again. This can produce an extra backup if Kubernetes already removed
+the Job. A restore follows a [different submission rule](#restore-through-an-explicit-request).
 
 The controller never handles snapshot bytes. Provider credentials and transport details are Job inputs; schedule,
 status, lock, and retention decisions remain in the control plane. After a restart, the controller can recover
@@ -184,7 +191,8 @@ and service instead of hiding destructive recovery in `OpenBaoCluster` reconcili
 
 The restore service validates the target, snapshot source, credentials, initialization state, and lock state before it
 creates a restore Job. A force option may override specific safety checks, and operation-lock override requires explicit
-intent. A submission claim reserves one attempt. The executor never retries the submission.
+intent. The executor sends the snapshot only after the API server acknowledges its submission claim.
+If the response is lost, the executor stops. It never reuses a stored claim or retries the submission.
 
 A failed Job closes the claim window when the operator saves its terminal result. A concurrent claim conflicts
 with that status write. The operator reads the request again after a conflict.

@@ -13,13 +13,16 @@
 //  1. Pending and Validating: check the request, create a new target if asked,
 //     and take the operation lock. The request can still fail safely.
 //  2. Running, Prepared: check everything again and put the restore hold on the
-//     target. All other work on that cluster stops.
-//  3. Running, Committed: recorded before the Job is created. From here the
-//     operator only observes and never creates a second Job.
-//  4. The Job claims the submission once, then sends the snapshot.
-//  5. The Job ends. A failed Job without a claim sent nothing, so the request is
-//     Failed. Any other end is Unknown, also when the Job succeeded: it does not
-//     prove that OpenBao applied the snapshot.
+//     target. The hold pauses normal reconciliation. It cannot stop a running Job.
+//  3. Running, Committed: record the intent before creating the Job. A later
+//     pass can observe the Job but must never create a second one.
+//  4. The Job sends the snapshot only after the API server acknowledges its
+//     submission claim. A lost reply stops the executor.
+//  5. Record the terminal Job result. For a failed Job, record Failed only
+//     if the target matches the recorded UID and there is no submission claim.
+//     Otherwise record Unknown, including for legacy executions without a
+//     target UID. A successful Job also leaves the outcome Unknown because
+//     it cannot prove that OpenBao applied the snapshot.
 //
 // From Unknown, an administrator acknowledges Resume or Abandon. Resume restarts
 // the Pods one at a time and then removes the hold. Abandon removes the hold and
