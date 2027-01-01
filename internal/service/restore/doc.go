@@ -11,7 +11,8 @@
 // # One restore
 //
 //  1. Pending and Validating: check the request, create a new target if asked,
-//     and take the operation lock. The request can still fail safely.
+//     and take the operation lock. A prerequisite can record a wait or fail
+//     the request and release the lock. A non-nil stop result ends the pass.
 //  2. Running, Prepared: check everything again and put the restore hold on the
 //     target. The hold pauses normal reconciliation. It cannot stop a running Job.
 //  3. Running, Committed: record the intent before creating the Job. A later
@@ -25,10 +26,13 @@
 //     it cannot prove that OpenBao applied the snapshot.
 //
 // From Unknown, an administrator acknowledges Resume or Abandon. Resume restarts
-// the Pods one at a time and then removes the hold. Abandon removes the hold and
-// leaves the cluster paused. For a new target, the operator can confirm the
-// snapshot itself, because the cluster identity changes. It deletes a disposable
-// target without an acknowledgement.
+// the Pods one at a time and then removes the hold. On a fresh retained target,
+// Resume records the original Pod and StatefulSet UIDs before calling
+// [ApplyRetainedTargetHandoff] to write the managed configuration and template.
+// Abandon removes the hold and leaves the cluster paused.
+//
+// For a new target, a change in cluster identity lets the operator confirm
+// snapshot application. It deletes a disposable target without an acknowledgement.
 //
 // # State
 //

@@ -29,8 +29,10 @@ type RecoveryClient interface {
 // RecoveryClientFactory connects directly to a named Pod using operator credentials.
 type RecoveryClientFactory func(context.Context, *api.OpenBaoCluster, string) (RecoveryClient, error)
 
-// RetainedTargetPreparer prepares a fresh target template and returns its config hash.
-type RetainedTargetPreparer func(context.Context, *api.OpenBaoCluster, types.UID) (string, error)
+// ApplyRetainedTargetHandoff switches the recorded StatefulSet to OnDelete,
+// writes the managed ConfigMap and updates the Pod template. Resume uses
+// the returned config hash to decide whether to restart the Pod.
+type ApplyRetainedTargetHandoff func(ctx context.Context, cluster *api.OpenBaoCluster, statefulSetUID types.UID) (configHash string, err error)
 
 // Check the target and executor even when a previous pass removed the hold.
 func (m *Manager) checkResumePrerequisites(ctx context.Context, request *api.OpenBaoRestore, cluster *api.OpenBaoCluster) error {
@@ -76,7 +78,7 @@ func (m *Manager) restartAcknowledgedTarget(ctx context.Context, request *api.Op
 		!restoreOperationLock(request).IsHeldBy(cluster.Status.OperationLock) {
 		return false, recoveryBlocked("managed Resume requires the original held, locked, unpaused target; use Abandon for administrator recovery")
 	}
-	configHash, err := m.prepareRecoveryWorkload(ctx, request, cluster, handoff)
+	configHash, err := m.applyRecoveryWorkload(ctx, request, cluster, handoff)
 	if err != nil {
 		return false, err
 	}
@@ -410,19 +412,19 @@ func (s *recoverySession) checkMembership(ctx context.Context, cluster *api.Open
 	return nil
 }
 
-func (m *Manager) prepareRecoveryWorkload(ctx context.Context, request *api.OpenBaoRestore, cluster *api.OpenBaoCluster, handoff bool) (string, error) {
+func (m *Manager) applyRecoveryWorkload(ctx context.Context, request *api.OpenBaoRestore, cluster *api.OpenBaoCluster, handoff bool) (string, error) {
 	if !handoff || request.Status.Restart == nil {
 		return "", nil
 	}
 	restart := request.Status.Restart
-	if m.prepareRetainedTarget == nil || len(restart.Pods) != 1 {
+	if m.applyRetainedHandoff == nil || len(restart.Pods) != 1 {
 		return "", recoveryBlocked("retained target workload preparation is unavailable; use Abandon for administrator recovery")
 	}
-	return m.prepareRetainedTarget(ctx, cluster, restart.Pods[0].StatefulSetUID)
+	return m.applyRetainedHandoff(ctx, cluster, restart.Pods[0].StatefulSetUID)
 }
 
-// RetainedTargetBlocked reports an operator-defined handoff precondition from a
-// RetainedTargetPreparer. The message is shown in restore status.
+// RetainedTargetBlocked reports a failed handoff precondition from
+// [ApplyRetainedTargetHandoff]. The message is shown in restore status.
 func RetainedTargetBlocked(message string) error {
 	return recoveryBlocked("%s; use Abandon for administrator recovery", message)
 }

@@ -90,7 +90,7 @@ func (m *Manager) acquireRestoreLock(
 	// An older controller may have finalized a cancellation without changing
 	// the target version. Compensate for an observed late write in that case.
 	checkErr := retryRestoreLockCleanup(ctx, func() error {
-		return m.confirmRestoreLock(ctx, request, cluster)
+		return m.recheckRequestAndReleaseStaleLock(ctx, request, cluster)
 	})
 	if checkErr != nil {
 		return result, checkErr
@@ -105,7 +105,10 @@ func retryRestoreLockCleanup(ctx context.Context, cleanup func() error) error {
 	return retry.OnError(retry.DefaultRetry, retryable, cleanup)
 }
 
-func (m *Manager) confirmRestoreLock(ctx context.Context, request *api.OpenBaoRestore, cluster *api.OpenBaoCluster) error {
+// A late lock write can outlive cancellation. Release this request's lock
+// if the request disappeared, was replaced or is deleting with submission
+// ruled out. An unrelated edit only invalidates the current pass.
+func (m *Manager) recheckRequestAndReleaseStaleLock(ctx context.Context, request *api.OpenBaoRestore, cluster *api.OpenBaoCluster) error {
 	current, err := m.readRequest(ctx, request)
 	if err != nil {
 		return err

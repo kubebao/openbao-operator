@@ -21,16 +21,16 @@ type RestoreHandoffBlockedError struct{ Message string }
 
 func (e *RestoreHandoffBlockedError) Error() string { return e.Message }
 
-// PrepareRestoreHandoff prepares a retained single-voter target for its managed
-// Resume restart. The caller keeps the restore hold and controls Pod deletion.
-// configContent must be rendered without the restore-origin restriction.
-func (m *Manager) PrepareRestoreHandoff(ctx context.Context, cluster *api.OpenBaoCluster, uid types.UID, configContent string) (string, error) {
+// ApplyRestoreHandoff switches the retained target to OnDelete before writing
+// the ConfigMap and Pod template. The caller renders configContent without
+// the restore-origin restriction, keeps the hold and controls Pod deletion.
+func (m *Manager) ApplyRestoreHandoff(ctx context.Context, cluster *api.OpenBaoCluster, statefulSetUID types.UID, configContent string) (configHash string, err error) {
 	if cluster.Annotations[constants.AnnotationRestoreOrigin] == "" || cluster.Annotations[constants.AnnotationRestoreHold] == "" ||
 		cluster.Spec.Replicas != 1 || portworkload.DesiredReaders(cluster.Spec.ReadReplicas) != 0 {
 		return "", &RestoreHandoffBlockedError{Message: "restore handoff requires a held, fresh single-voter target"}
 	}
 
-	sts, err := m.freezeRestoreTarget(ctx, cluster, uid)
+	sts, err := m.freezeRestoreTarget(ctx, cluster, statefulSetUID)
 	if err != nil {
 		return "", err
 	}
@@ -54,24 +54,24 @@ func (m *Manager) PrepareRestoreHandoff(ctx context.Context, cluster *api.OpenBa
 		bao.VolumeMounts = append(bao.VolumeMounts, access.mount)
 	}
 	pod.EnableServiceLinks = ptr.To(true)
-	hash := computeConfigHash(configContent)
-	metav1.SetMetaDataAnnotation(&template.ObjectMeta, configHashAnnotation, hash)
+	configHash = computeConfigHash(configContent)
+	metav1.SetMetaDataAnnotation(&template.ObjectMeta, configHashAnnotation, configHash)
 	if !apiequality.Semantic.DeepEqual(before.Spec, sts.Spec) {
 		if err := m.client.Patch(ctx, sts, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{})); err != nil {
 			return "", err
 		}
 	}
-	return hash, nil
+	return configHash, nil
 }
 
 // Freeze automatic rollouts before publishing config. Use the returned
 // StatefulSet resource version for the subsequent projection patch.
-func (m *Manager) freezeRestoreTarget(ctx context.Context, cluster *api.OpenBaoCluster, uid types.UID) (*appsv1.StatefulSet, error) {
+func (m *Manager) freezeRestoreTarget(ctx context.Context, cluster *api.OpenBaoCluster, statefulSetUID types.UID) (*appsv1.StatefulSet, error) {
 	sts := &appsv1.StatefulSet{}
 	if err := m.reader.Get(ctx, client.ObjectKeyFromObject(cluster), sts); err != nil {
 		return nil, err
 	}
-	if uid == "" || sts.UID != uid || !metav1.IsControlledBy(sts, cluster) ||
+	if statefulSetUID == "" || sts.UID != statefulSetUID || !metav1.IsControlledBy(sts, cluster) ||
 		sts.DeletionTimestamp != nil || ptr.Deref(sts.Spec.Replicas, 0) != 1 {
 		return nil, &RestoreHandoffBlockedError{Message: "restore handoff requires the recorded target StatefulSet"}
 	}

@@ -112,10 +112,10 @@ func TestFreshTargetSingleCreationAttempt(t *testing.T) {
 				require.NoError(t, c.Create(t.Context(), &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Namespace: request.Namespace, Name: targetPVCName(request)}}))
 			}
 			m := NewManager(wrapped, c.Scheme(), nil, nil, "")
-			_, _, _ = m.prepareTarget(t.Context(), logr.Discard(), request)
+			_, _, _ = m.reconcileFreshTarget(t.Context(), logr.Discard(), request)
 			require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(request), request))
 			if request.Status.Phase != api.RestorePhaseFailed {
-				_, _, err := m.prepareTarget(t.Context(), logr.Discard(), request)
+				_, _, err := m.reconcileFreshTarget(t.Context(), logr.Discard(), request)
 				require.NoError(t, err)
 			}
 			if outcome == existingTarget || outcome == existingDataPVC {
@@ -253,7 +253,7 @@ func TestFreshTargetValidationFailureIsTerminal(t *testing.T) {
 			wrapped := interceptor.NewClient(c, interceptor.Funcs{Create: func(context.Context, client.WithWatch, client.Object, ...client.CreateOption) error {
 				return apierrors.NewForbidden(schema.GroupResource{Group: "kubebao.org", Resource: "openbaoclusters"}, "fresh", errors.New("fixture rejection"))
 			}})
-			_, _, err := NewManager(wrapped, c.Scheme(), nil, nil, "").prepareTarget(t.Context(), logr.Discard(), request)
+			_, _, err := NewManager(wrapped, c.Scheme(), nil, nil, "").reconcileFreshTarget(t.Context(), logr.Discard(), request)
 			require.NoError(t, err)
 			require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(request), request))
 			require.Equal(t, api.RestorePhaseFailed, request.Status.Phase)
@@ -274,7 +274,7 @@ func TestFreshTargetRequiresProtectedPVCOwnership(t *testing.T) {
 				pvc.Annotations = nil
 			}
 			require.NoError(t, c.Create(t.Context(), pvc))
-			_, _, err := NewManager(c, c.Scheme(), nil, nil, "").prepareTarget(t.Context(), logr.Discard(), request)
+			_, _, err := NewManager(c, c.Scheme(), nil, nil, "").reconcileFreshTarget(t.Context(), logr.Discard(), request)
 			require.NoError(t, err)
 			if owned {
 				require.Equal(t, pvc.UID, request.Status.Target.DataPVCUID)

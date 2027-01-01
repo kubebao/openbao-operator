@@ -36,9 +36,9 @@ func verifyRestoreHandoff(cluster *openbaov1alpha1.OpenBaoCluster) error {
 	return nil
 }
 
-// validateCluster validates that the target cluster exists and checks hardened profile requirements.
-// Returns (cluster, result, error) where result is non-nil if validation failed and should return early.
-func (m *Manager) validateCluster(ctx context.Context, logger logr.Logger, restore *openbaov1alpha1.OpenBaoRestore) (*openbaov1alpha1.OpenBaoCluster, *ctrl.Result, error) {
+// reconcileTargetPrerequisites reads the target before lock acquisition.
+// It can fail the request or record a wait for the storage reader.
+func (m *Manager) reconcileTargetPrerequisites(ctx context.Context, logger logr.Logger, restore *openbaov1alpha1.OpenBaoRestore) (*openbaov1alpha1.OpenBaoCluster, *ctrl.Result, error) {
 	// The CRD has the same rule. An earlier CRD could store a request without it.
 	if source := restore.Spec.Source; source.ExpectedDigest == "" && !source.AllowUnverifiedSnapshot {
 		result, err := m.failRestore(ctx, logger, restore,
@@ -79,16 +79,16 @@ func (m *Manager) validateCluster(ctx context.Context, logger logr.Logger, resto
 		}
 	}
 	if restoreExecutorMode(restore, cluster) == constants.ExecutorModeRestoreAzureIdentity {
-		if result, err := m.checkAzureReader(ctx, logger, restore, cluster); result != nil || err != nil {
-			return nil, result, err
+		if stop, err := m.reconcileAzureReaderAccess(ctx, logger, restore, cluster); stop != nil || err != nil {
+			return nil, stop, err
 		}
 	}
 
 	return cluster, nil, nil
 }
 
-// acquireOperationLock acquires the cluster operation lock for the restore operation.
-// Returns (lockBefore, forceAcquired, result, error) where result is non-nil if lock acquisition failed and should return early.
+// acquireOperationLock records contention on the request. A successful
+// takeover returns the displaced lock so the caller can record the override.
 func (m *Manager) acquireOperationLock(ctx context.Context, logger logr.Logger, restore *openbaov1alpha1.OpenBaoRestore, cluster *openbaov1alpha1.OpenBaoCluster) (*openbaov1alpha1.OperationLockStatus, bool, *ctrl.Result, error) {
 	lock := restoreOperationLock(restore)
 
@@ -164,9 +164,9 @@ func setLockOverrideCondition(restore *openbaov1alpha1.OpenBaoRestore, lockBefor
 	})
 }
 
-// validateClusterState validates that the cluster is in a valid state for restore.
-// Returns (result, error) where result is non-nil if validation failed and should return early.
-func (m *Manager) validateClusterState(ctx context.Context, logger logr.Logger, restore *openbaov1alpha1.OpenBaoRestore, cluster *openbaov1alpha1.OpenBaoCluster) (*ctrl.Result, error) {
+// Without force, an uninitialized or upgrading target ends the restore
+// and triggers an attempt to release the operation lock.
+func (m *Manager) failIfTargetUnready(ctx context.Context, logger logr.Logger, restore *openbaov1alpha1.OpenBaoRestore, cluster *openbaov1alpha1.OpenBaoCluster) (*ctrl.Result, error) {
 	if !restore.Spec.Force {
 		if !cluster.Status.Initialized {
 			result, err := m.failRestore(ctx, logger, restore, "target cluster is not initialized (use force: true to override)")
@@ -183,11 +183,12 @@ func (m *Manager) validateClusterState(ctx context.Context, logger logr.Logger, 
 	return nil, nil
 }
 
-// validateExecutionReadiness validates restore auth, storage, and hardened-profile
-// egress prerequisites the operator can verify before creating a restore Job.
-func (m *Manager) validateExecutionReadiness(ctx context.Context, logger logr.Logger,
+// reconcileExecutionReadiness persists the configuration condition. It can
+// requeue or fail the restore and release its lock. A non-nil stop ends this
+// pass even when err is nil. Only a continuing pass may use the identity.
+func (m *Manager) reconcileExecutionReadiness(ctx context.Context, logger logr.Logger,
 	restore *openbaov1alpha1.OpenBaoRestore, cluster *openbaov1alpha1.OpenBaoCluster,
-) (string, *ctrl.Result, error) {
+) (identity string, stop *ctrl.Result, err error) {
 	readiness, err := workloadidentity.EvaluateRestoreReadiness(ctx, m.reader, restore, cluster)
 	if err != nil {
 		return "", nil, fmt.Errorf("failed to evaluate restore prerequisites: %w", err)
@@ -221,15 +222,17 @@ func (m *Manager) validateExecutionReadiness(ctx context.Context, logger logr.Lo
 	return readiness.AzureIdentity, nil, nil
 }
 
-// validatePreparedRestore checks the prerequisites again immediately before the target hold.
-func (m *Manager) validatePreparedRestore(ctx context.Context, logger logr.Logger,
+// reconcilePreparedRestore can still fail the request before the target hold.
+// Use the reader identity from this pass to build the Job only if stop is nil
+// and the checks succeeded.
+func (m *Manager) reconcilePreparedRestore(ctx context.Context, logger logr.Logger,
 	restore *openbaov1alpha1.OpenBaoRestore, cluster *openbaov1alpha1.OpenBaoCluster,
-) (string, *ctrl.Result, error) {
+) (identity string, stop *ctrl.Result, err error) {
 	// Use the same Secret read for the readiness condition and the Job we
 	// are about to commit. A retry can select a different method.
-	identity, result, err := m.validateExecutionReadiness(ctx, logger, restore, cluster)
-	if result != nil || err != nil {
-		return "", result, err
+	identity, stop, err = m.reconcileExecutionReadiness(ctx, logger, restore, cluster)
+	if stop != nil || err != nil {
+		return "", stop, err
 	}
 	if restore.Spec.ClusterTemplate == nil {
 		pool, err := m.mismatchedRestorePool(ctx, cluster)
@@ -244,15 +247,17 @@ func (m *Manager) validatePreparedRestore(ctx context.Context, logger logr.Logge
 			return "", &result, err
 		}
 	}
-	result, err = m.validateRestoreSourceAndDeadline(ctx, logger, restore)
-	return identity, result, err
+	stop, err = m.reconcileSourceAndDeadline(ctx, logger, restore)
+	return identity, stop, err
 }
 
-func (m *Manager) validateRestoreSourceAndDeadline(ctx context.Context, logger logr.Logger,
+// Reconcile the independent source before and after the target hold.
+// An expired deadline fails the request even if the hold was just written.
+func (m *Manager) reconcileSourceAndDeadline(ctx context.Context, logger logr.Logger,
 	restore *openbaov1alpha1.OpenBaoRestore,
 ) (*ctrl.Result, error) {
-	if result, err := m.validateAzureTestSource(ctx, logger, restore); result != nil || err != nil {
-		return result, err
+	if stop, err := m.reconcileAzureTestSource(ctx, logger, restore); stop != nil || err != nil {
+		return stop, err
 	}
 	// Verification and the target hold can consume the remaining preparation time.
 	if !time.Now().Before(restorePreparationDeadline(restore.Status.Execution)) {

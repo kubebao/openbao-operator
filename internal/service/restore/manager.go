@@ -36,7 +36,7 @@ type Manager struct {
 	readHealth            func(context.Context, portopenbao.ClientConfig) (*portopenbao.HealthStatus, error)
 	clientConfig          portopenbao.ClientConfig
 	recoveryClientFor     RecoveryClientFactory
-	prepareRetainedTarget RetainedTargetPreparer
+	applyRetainedHandoff  ApplyRetainedTargetHandoff
 	Platform              string
 }
 
@@ -80,8 +80,8 @@ func (m *Manager) WithRecoveryClientFactory(factory RecoveryClientFactory) *Mana
 	return m
 }
 
-// WithRetainedTargetPreparer configures the transition to the normal workload.
-func (m *Manager) WithRetainedTargetPreparer(prepare RetainedTargetPreparer) *Manager {
-	m.prepareRetainedTarget = prepare
+// WithRetainedTargetHandoff configures the workload writes for Resume.
+func (m *Manager) WithRetainedTargetHandoff(apply ApplyRetainedTargetHandoff) *Manager {
+	m.applyRetainedHandoff = apply
 	return m
 }

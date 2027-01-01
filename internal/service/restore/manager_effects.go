@@ -197,13 +197,14 @@ func (m *Manager) rejectRestoreExecutorImage(
 	return m.failRestore(ctx, logger, restore, fmt.Sprintf("failed to determine restore executor image: %v", cause))
 }
 
-// Build the Job from the final readiness check before placing a new hold.
-func (m *Manager) prepareRestoreCommit(ctx context.Context, logger logr.Logger,
+// buildJobAndHoldTarget writes the hold before the execution commitment.
+// A non-nil stop after that write still forbids commitment and Job creation.
+func (m *Manager) buildJobAndHoldTarget(ctx context.Context, logger logr.Logger,
 	restore *openbaov1alpha1.OpenBaoRestore, cluster *openbaov1alpha1.OpenBaoCluster, digest string,
 ) (*batchv1.Job, *ctrl.Result, error) {
-	identity, result, err := m.validatePreparedRestore(ctx, logger, restore, cluster)
-	if err != nil || result != nil {
-		return nil, result, err
+	identity, stop, err := m.reconcilePreparedRestore(ctx, logger, restore, cluster)
+	if err != nil || stop != nil {
+		return nil, stop, err
 	}
 	job, err := m.buildRestoreJob(restore, cluster, digest, identity)
 	if err != nil {
@@ -218,8 +219,8 @@ func (m *Manager) prepareRestoreCommit(ctx context.Context, logger logr.Logger,
 	}
 	// The hold protects only the target. Recheck the independent source
 	// after the hold round trip, just before committing the restore.
-	result, err = m.validateRestoreSourceAndDeadline(ctx, logger, restore)
-	return job, result, err
+	stop, err = m.reconcileSourceAndDeadline(ctx, logger, restore)
+	return job, stop, err
 }
 
 func (m *Manager) createRestoreJob(
@@ -272,12 +273,12 @@ func (m *Manager) createRestoreJob(
 		}
 	}
 
-	job, result, err := m.prepareRestoreCommit(ctx, logger, restore, cluster, verifiedExecutorDigest)
+	job, stop, err := m.buildJobAndHoldTarget(ctx, logger, restore, cluster, verifiedExecutorDigest)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-	if result != nil {
-		return *result, nil
+	if stop != nil {
+		return *stop, nil
 	}
 	if err := m.markRestoreExecutionCommitted(ctx, restore); err != nil {
 		return ctrl.Result{}, fmt.Errorf("failed to persist restore Job creation commitment: %w", err)

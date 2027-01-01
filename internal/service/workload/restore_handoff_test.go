@@ -56,7 +56,7 @@ func TestRestoreHandoffFreezesBeforeConfigAndRetriesOnlyTheProjection(t *testing
 		},
 	}).Build()
 	m := NewManager(c, testScheme, constants.PlatformKubernetes)
-	hash, err := m.PrepareRestoreHandoff(ctx, cluster, sts.UID, config)
+	hash, err := m.ApplyRestoreHandoff(ctx, cluster, sts.UID, config)
 	require.True(t, apierrors.IsConflict(err), "projection patch returned %v", err)
 	require.Empty(t, hash)
 
@@ -69,13 +69,13 @@ func TestRestoreHandoffFreezesBeforeConfigAndRetriesOnlyTheProjection(t *testing
 	bao.VolumeMounts = append(bao.VolumeMounts, access.mount)
 	want.Template.Spec.EnableServiceLinks = ptr.To(true)
 	want.Template.Annotations[configHashAnnotation] = computeConfigHash(config)
-	hash, err = m.PrepareRestoreHandoff(ctx, cluster, sts.UID, config)
+	hash, err = m.ApplyRestoreHandoff(ctx, cluster, sts.UID, config)
 	require.NoError(t, err)
 	require.Equal(t, computeConfigHash(config), hash)
 	require.NoError(t, c.Get(ctx, key, live))
 	require.Equal(t, want, &live.Spec)
 	version := live.ResourceVersion
-	_, err = m.PrepareRestoreHandoff(ctx, cluster, sts.UID, config)
+	_, err = m.ApplyRestoreHandoff(ctx, cluster, sts.UID, config)
 	require.NoError(t, err)
 	require.NoError(t, c.Get(ctx, key, live))
 	require.Equal(t, version, live.ResourceVersion)
@@ -92,7 +92,7 @@ func TestRestoreHandoffUsesFrozenVersionAndPreservesExistingProjection(t *testin
 	pod.Volumes = append(pod.Volumes, access.volume)
 	c := fake.NewClientBuilder().WithScheme(testScheme).WithObjects(sts).Build()
 	m := NewManager(c, testScheme, constants.PlatformKubernetes)
-	hash, err := m.PrepareRestoreHandoff(t.Context(), cluster, sts.UID, "ready")
+	hash, err := m.ApplyRestoreHandoff(t.Context(), cluster, sts.UID, "ready")
 	require.NoError(t, err)
 	live := &appsv1.StatefulSet{}
 	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(sts), live))
@@ -131,7 +131,7 @@ func TestRestoreHandoffRejectsUnboundTargetsBeforeWriting(t *testing.T) {
 			tc.change(cluster, sts)
 			c := fake.NewClientBuilder().WithScheme(testScheme).WithObjects(sts).Build()
 			m := NewManager(c, testScheme, constants.PlatformKubernetes)
-			hash, err := m.PrepareRestoreHandoff(t.Context(), cluster, uid, "resumed")
+			hash, err := m.ApplyRestoreHandoff(t.Context(), cluster, uid, "resumed")
 			var blocked *RestoreHandoffBlockedError
 			require.ErrorAs(t, err, &blocked)
 			require.Contains(t, blocked.Message, tc.reason)

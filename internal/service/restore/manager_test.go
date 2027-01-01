@@ -413,7 +413,7 @@ func TestValidateClusterRequiresVerifiedHandoff(t *testing.T) {
 				cluster.Status.SetServingVoters(&openbaov1alpha1.VoterPoolIdentity{Revision: tc.revision})
 			}
 			m := &Manager{reader: fake.NewClientBuilder().WithScheme(scheme).WithObjects(cluster).Build()}
-			target, result, err := m.validateCluster(t.Context(), testLogger(), restore)
+			target, result, err := m.reconcileTargetPrerequisites(t.Context(), testLogger(), restore)
 			require.Nil(t, result)
 			if tc.wantErr != "" {
 				require.ErrorContains(t, err, tc.wantErr)
@@ -487,7 +487,7 @@ func TestValidateClusterState_AllowsAdministratorManagedReadReplicas(t *testing.
 		Build()
 
 	mgr := NewManager(k8sClient, scheme, nil, security.NewImageVerifier(testLogger(), k8sClient, nil), "")
-	result, err := mgr.validateClusterState(context.Background(), testLogger(), restore, cluster)
+	result, err := mgr.failIfTargetUnready(context.Background(), testLogger(), restore, cluster)
 	require.NoError(t, err)
 	require.Nil(t, result)
 

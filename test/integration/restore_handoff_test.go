@@ -65,9 +65,9 @@ func TestRetainedRestoreHandoffAdmissionAndReconcile(t *testing.T) {
 	require.NoError(t, err)
 	require.Contains(t, normal, `service_registration "kubernetes"`)
 	require.NotContains(t, restricted, `service_registration "kubernetes"`)
-	_, err = manager.PrepareRestoreHandoff(ctx, cluster, "replacement-sts", normal)
+	_, err = manager.ApplyRestoreHandoff(ctx, cluster, "replacement-sts", normal)
 	require.ErrorContains(t, err, "recorded target StatefulSet")
-	hash, err := manager.PrepareRestoreHandoff(ctx, cluster, original.UID, normal)
+	hash, err := manager.ApplyRestoreHandoff(ctx, cluster, original.UID, normal)
 	require.NoError(t, err)
 	prepared := &appsv1.StatefulSet{}
 	require.NoError(t, controller.Get(ctx, client.ObjectKeyFromObject(cluster), prepared))
@@ -127,11 +127,11 @@ func TestRetainedRestoreHandoffAdmissionAndReconcile(t *testing.T) {
 			prepared.ResourceVersion = reset.ResourceVersion
 		})
 	}
-	_, err = manager.PrepareRestoreHandoff(ctx, cluster, original.UID, normal)
+	_, err = manager.ApplyRestoreHandoff(ctx, cluster, original.UID, normal)
 	require.NoError(t, err)
 	require.NoError(t, controller.Get(ctx, client.ObjectKeyFromObject(cluster), prepared))
 	generation := prepared.Generation
-	_, err = manager.PrepareRestoreHandoff(ctx, cluster, original.UID, normal)
+	_, err = manager.ApplyRestoreHandoff(ctx, cluster, original.UID, normal)
 	require.NoError(t, err)
 	repeated := &appsv1.StatefulSet{}
 	require.NoError(t, controller.Get(ctx, client.ObjectKeyFromObject(cluster), repeated))

@@ -955,7 +955,7 @@ func TestRetainedResumeWaitsForManagedTemplate(t *testing.T) {
 	m := restartManager(f, bao)
 	calls := 0
 	preparationError := errors.New("template patch failed")
-	m.WithRetainedTargetPreparer(func(_ context.Context, target *api.OpenBaoCluster, uid types.UID) (string, error) {
+	m.WithRetainedTargetHandoff(func(_ context.Context, target *api.OpenBaoCluster, uid types.UID) (string, error) {
 		calls++
 		require.Equal(t, sts.UID, uid)
 		require.Equal(t, string(request.UID), target.Annotations[constants.AnnotationRestoreHold])

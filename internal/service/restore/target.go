@@ -104,9 +104,9 @@ func projectRestoreTarget(request *api.OpenBaoRestore) *api.OpenBaoCluster {
 	}
 }
 
-// prepareTarget makes one creation attempt. A lost response can bind the object
+// reconcileFreshTarget makes one creation attempt. A lost response can bind the object
 // with this request's protected origin; absence never authorizes another create.
-func (m *Manager) prepareTarget(ctx context.Context, logger logr.Logger, request *api.OpenBaoRestore) (bool, ctrl.Result, error) {
+func (m *Manager) reconcileFreshTarget(ctx context.Context, logger logr.Logger, request *api.OpenBaoRestore) (bool, ctrl.Result, error) {
 	if request.Spec.ClusterTemplate == nil {
 		return true, ctrl.Result{}, nil
 	}

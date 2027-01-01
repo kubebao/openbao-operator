@@ -115,19 +115,19 @@ func (a restoreManagerAdapter) Reconcile(ctx context.Context, logger logr.Logger
 // NewRestoreReconciler constructs the restore reconciler used by the controller.
 func NewRestoreReconciler(deps RestoreDependencies) RestoreReconciler {
 	workloads := workload.NewManager(deps.Client, deps.Scheme, deps.Platform).WithReader(deps.APIReader)
-	prepare := func(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, uid types.UID) (string, error) {
+	applyHandoff := func(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, statefulSetUID types.UID) (string, error) {
 		managed := cluster.DeepCopy()
 		delete(managed.Annotations, constants.AnnotationRestoreOrigin)
 		config, err := configuration.Render(managed, configuration.RenderOptions{})
 		if err != nil {
 			return "", err
 		}
-		hash, err := workloads.PrepareRestoreHandoff(ctx, cluster, uid, config)
+		configHash, err := workloads.ApplyRestoreHandoff(ctx, cluster, statefulSetUID, config)
 		var blocked *workload.RestoreHandoffBlockedError
 		if errors.As(err, &blocked) {
 			return "", restore.RetainedTargetBlocked(blocked.Message)
 		}
-		return hash, err
+		return configHash, err
 	}
 
 	return restoreManagerAdapter{
@@ -138,6 +138,6 @@ func NewRestoreReconciler(deps RestoreDependencies) RestoreReconciler {
 			deps.OperatorImageVerifier,
 			deps.Platform,
 			deps.ClientConfig,
-		).WithReader(deps.APIReader).WithRecoveryClientFactory(deps.RecoveryClientFor).WithRetainedTargetPreparer(prepare),
+		).WithReader(deps.APIReader).WithRecoveryClientFactory(deps.RecoveryClientFor).WithRetainedTargetHandoff(applyHandoff),
 	}
 }
