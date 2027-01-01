@@ -2,7 +2,12 @@
 
 {{ partial "manual-line.html" .Site }}
 {{- $line := index hugo.Data.version_lines .Site.Version.Name }}
-{{- with $line.sourceRef }} · Source {{ . }}{{ else }}{{ with .GitInfo }} · Page revision {{ .Hash }}{{ end }}{{ end }}
+{{- with $line.sourceRef }} · Source {{ . }}
+{{- else }}
+  {{- with index hugo.Data (printf "revisions_%s" (replace site.Version.Name "." "_")) }}
+    {{- with index . $.File.Path }} · Page revision {{ . }}{{ end }}
+  {{- end }}
+{{- end }}
 {{- if $line.showNotice }}
 
 {{ $line.notice }}

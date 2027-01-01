@@ -101,7 +101,9 @@ reproducible evidence.
 - Add every page to the line's navigation file: `data/navigation.yaml` for `next`, or `data/navigation_<line>.yaml`
   for a stable line. `make docs-build` rejects pages missing from navigation and sidebar links that cross versions.
 - Keep prerequisites, warnings, command boundaries and release information in both HTML and Markdown.
-  Check the [rendered formats](README.md#check-the-manual-formats) when editing a shortcode or layout.
+  Change shortcodes and layouts in [kubebao/docs](https://github.com/kubebao/docs).
+  [Update the renderer](README.md#update-the-renderer), then
+  [check the rendered formats](README.md#check-the-manual-formats).
 - Layouts must work without JavaScript for content and navigation, with keyboard access, visible focus, and unique
   element IDs.
 

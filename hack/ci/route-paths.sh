@@ -78,7 +78,7 @@ fi
 
 security_scan=false
 dependency_licenses=false
-if changed_matches '^(internal/|cmd/|api/|config/|charts/|Dockerfile(\..*)?$|test/e2e/images/|hack/(ci/|tools/|security/osv/)|hack/dev/tool-versions\.env$|go\.(mod|sum)$|vendor/|website/assets/js/|\.github/((workflows|actions|scripts)/|(dependabot|dependency-review-config)\.yml$)|\.(semgrepignore|govulnignore)$|\.trivyignore|\.trivy\.yaml|osv-scanner\.toml$|Makefile|mk/)'; then
+if changed_matches '^(internal/|cmd/|api/|config/|charts/|Dockerfile(\..*)?$|test/e2e/images/|hack/(ci/|tools/|security/osv/)|hack/dev/tool-versions\.env$|go\.(mod|sum)$|vendor/|website/(_vendor/|go\.(mod|sum)$)|\.github/((workflows|actions|scripts)/|(dependabot|dependency-review-config)\.yml$)|\.(semgrepignore|govulnignore)$|\.trivyignore|\.trivy\.yaml|osv-scanner\.toml$|Makefile|mk/)'; then
   security_scan=true
   dependency_licenses=true
 fi

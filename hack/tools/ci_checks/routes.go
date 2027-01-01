@@ -31,7 +31,7 @@ const semgrepFixtures = ".semgrep/tests/"
 
 // securityPatterns select the security scan and, except for semgrepFixtures, the license check.
 var securityPatterns = []string{
-	`^(internal/|cmd/|api/|config/|charts/|Dockerfile(\..*)?$|test/e2e/images/|website/assets/js/)`,
+	`^(internal/|cmd/|api/|config/|charts/|Dockerfile(\..*)?$|test/e2e/images/|website/(_vendor/|go\.(mod|sum)$))`,
 	`^hack/(ci/|tools/|security/osv/|dev/tool-versions\.env$)`,
 	`^(go\.(mod|sum)$|vendor/|osv-scanner\.toml$|Makefile|mk/)`,
 	`^\.github/((workflows|actions|scripts)/|(dependabot|dependency-review-config)\.yml$)`,

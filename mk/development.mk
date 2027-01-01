@@ -380,7 +380,7 @@ docs-build: ## Build and validate the canonical Hugo documentation site. Writes 
 .PHONY: docs-serve
 docs-serve: ## Serve the Hugo documentation locally. http://localhost:1313/
 	@"$(DOCS_DIR)/scripts/sync-api-reference.sh" --check
-	@"$(DOCS_DIR)/scripts/fetch-release-lines.sh"
+	@"$(DOCS_DIR)/scripts/fetch-release-lines.sh" --serve
 	@$(HUGO) server --source "$(DOCS_DIR)" --baseURL http://127.0.0.1:1313/
 
 E2E_PARALLEL_NODES ?= 1
@@ -698,7 +698,7 @@ go_licenses_comma := ,
 GO_LICENSES_ALLOWED_CSV := $(subst $(go_licenses_space),$(go_licenses_comma),$(strip $(GO_LICENSES_ALLOWED)))
 SEMGREP_ARTIFACT_DIR ?= dist/semgrep
 SEMGREP_CONFIG_FLAGS ?= --config p/default --config .semgrep/rules
-SEMGREP_TARGETS ?= ./cmd ./internal ./api ./hack ./config ./.github ./website/assets/js
+SEMGREP_TARGETS ?= ./cmd ./internal ./api ./hack ./config ./.github ./website/_vendor/github.com/kubebao/docs/renderer/assets/js
 SEMGREP_OUTPUT_JSON ?= $(SEMGREP_ARTIFACT_DIR)/semgrep.json
 
 .PHONY: lint

@@ -21,6 +21,7 @@ rm -rf "${OUT_DIR}"
 mkdir -p "${OUT_DIR}/data"
 
 status=0
+history_args=("${REPO_DIR}" "${1:-}")
 while read -r line ref; do
   [[ -n "${line}" ]] || continue
   if ! commit="$(git -C "${REPO_DIR}" rev-parse --verify --quiet "${ref}^{commit}")"; then
@@ -36,30 +37,66 @@ while read -r line ref; do
   mv "${line_dir}/website/content" "${line_dir}/content"
   mv "${line_dir}/website/data/navigation.yaml" "${OUT_DIR}/data/navigation_${line//./_}.yaml"
   rm -rf "${line_dir}/website"
+  history_args+=("${line}=${commit}")
   echo "Documentation line ${line}: ${ref} (${commit:0:12})"
+done <<<"${lines}"
+[[ "${status}" == 0 ]] || exit "${status}"
 
-  # Hugo cannot read Git history for extracted files. Look up each page at
-  # the pinned commit without changing its Markdown or using the build date.
-  if [[ "$(git -C "${REPO_DIR}" rev-parse --is-shallow-repository)" == true ]]; then
-    echo "Skipping page dates for ${line} because the checkout has incomplete history."
-    continue
-  fi
-  python3 - "${REPO_DIR}" "${line_dir}/content" "${commit}" > "${OUT_DIR}/data/lastmod_${line//./_}.json" <<'PY'
+if [[ "$(git -C "${REPO_DIR}" rev-parse --is-shallow-repository)" == true ]]; then
+  echo "Skipping extracted page dates and Markdown revisions because the checkout has incomplete history."
+  exit 0
+fi
+
+python3 - "${history_args[@]}" <<'PY'
 import json
 from pathlib import Path
 import subprocess
 import sys
 
-repo, content, commit = sys.argv[1:]
-dates = {}
-for page in Path(content).rglob("*.md"):
-    path = page.relative_to(content).as_posix()
-    dates[path] = subprocess.check_output(
-        ["git", "--literal-pathspecs", "log", "-1", "--format=%cI", commit, "--", "website/content/" + path],
-        cwd=repo, text=True,
-    ).strip()
-json.dump(dates, sys.stdout, sort_keys=True)
-PY
-done <<<"${lines}"
+repo, mode, *pins = sys.argv[1:]
+site = Path(repo) / "website"
+output = site / "release-lines"
 
-exit "${status}"
+
+def git(*args):
+    return subprocess.check_output(["git", "--literal-pathspecs", *args], cwd=repo, text=True)
+
+
+def write_data(kind, line, entries):
+    path = output / "data" / f"{kind}_{line.replace('.', '_')}.json"
+    path.write_text(json.dumps(entries, sort_keys=True) + "\n")
+
+
+# Hugo has no Git history for extracted files. Look up dates at the resolved pin.
+for pin in pins:
+    line, commit = pin.split("=", 1)
+    content = output / line / "content"
+    dates = {}
+    for page in content.rglob("*.md"):
+        path = page.relative_to(content).as_posix()
+        dates[path] = git("log", "-1", "--format=%cI", commit, "--", "website/content/" + path).strip()
+    write_data("lastmod", line, dates)
+
+# The shared Markdown layout reads page revisions from Hugo data. A live
+# preview can change after startup, so it cannot claim a committed revision.
+if mode == "--serve":
+    sys.exit(0)
+
+# Report the last commit only for pages that still match its contents.
+roots = {"next": "website/content"}
+for snapshot in (site / "snapshots").glob("*"):
+    if (snapshot / "docs").is_dir():
+        roots[snapshot.name] = snapshot.relative_to(repo).as_posix()
+
+for line, root in roots.items():
+    docs = root + "/docs"
+    tracked = git("ls-tree", "-r", "--name-only", "-z", "HEAD", "--", docs).split("\0")
+    changed = set(git("diff", "--name-only", "-z", "HEAD", "--", docs).split("\0"))
+    revisions = {}
+    for name in tracked:
+        if not name.endswith(".md") or name in changed:
+            continue
+        path = name.removeprefix(root + "/")
+        revisions[path] = git("log", "-1", "--format=%H", "HEAD", "--", name).strip()
+    write_data("revisions", line, revisions)
+PY
