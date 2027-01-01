@@ -99,11 +99,6 @@ func NewRuntimeApplications(config RuntimeApplicationsConfig) *Applications {
 		OIDC:              config.OIDC,
 		ImageVerification: config.ImageVerification,
 		Events:            InfraEventRuntime{Recorder: config.Kubernetes.Recorder},
-		Pods: InfraPodRuntime{
-			ClientForPodFunc: func(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, podName string) (ScaleDownPodClient, error) {
-				return clientForPod(ctx, cluster, podName)
-			},
-		},
 		ScaleDown: InfraScaleDownRuntime{
 			Runtime:            config.OpenBao.Raft,
 			ReadReplicaRuntime: config.OpenBao.Raft,

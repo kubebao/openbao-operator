@@ -33,12 +33,6 @@ const (
 	infraRequeueShort             = 5 * time.Second
 )
 
-type ScaleDownPodClient interface {
-	IsLeader(ctx context.Context) (bool, error)
-	StepDownLeader(ctx context.Context) error
-}
-type ScaleDownPodClientFactory func(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, podName string) (ScaleDownPodClient, error)
-
 // InfraKubernetesRuntime groups Kubernetes-facing collaborators used by infra reconciliation.
 type InfraKubernetesRuntime struct {
 	Client            client.Client
@@ -51,11 +45,6 @@ type InfraKubernetesRuntime struct {
 // InfraEventRuntime groups event emission dependencies.
 type InfraEventRuntime struct {
 	Recorder events.EventRecorder
-}
-
-// InfraPodRuntime groups pod-targeted OpenBao client construction.
-type InfraPodRuntime struct {
-	ClientForPodFunc ScaleDownPodClientFactory
 }
 
 // InfraScaleDownRuntime groups authenticated Raft membership operations used
@@ -73,7 +62,6 @@ type InfraDependencies struct {
 	InitManager       initmanagerport.Manager
 	ImageVerification RuntimeImageVerificationConfig
 	Events            InfraEventRuntime
-	Pods              InfraPodRuntime
 	ScaleDown         InfraScaleDownRuntime
 }
 
