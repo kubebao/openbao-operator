@@ -16,10 +16,9 @@ import (
 )
 
 // voterTemplate describes one StatefulSet snapshot. Its markers can be
-// incomplete. Use publication to validate them and read again after a write.
+// incomplete. Read the set again after a write.
 type voterTemplate struct {
 	sts                        *appsv1.StatefulSet
-	partition                  *int32
 	marker                     string
 	repair                     string
 	generation, version, image string
@@ -29,29 +28,21 @@ func readVoterTemplate(sts *appsv1.StatefulSet) voterTemplate {
 	a := sts.Annotations
 	template := voterTemplate{
 		sts: sts,
-		// The 0.7 controller marks a template that it holds until a snapshot or
-		// a later request. This controller finishes it as an ordinary rollout.
+		// Older controllers used a prefix for deferred templates.
 		marker:     strings.TrimPrefix(a[constants.AnnotationVoterRolloutTemplate], "deferred:"),
 		repair:     a[constants.AnnotationVoterTemplateRepair],
 		generation: a[constants.AnnotationClusterGeneration],
 		version:    a[constants.AnnotationVoterTemplateVersion],
 		image:      a[constants.AnnotationResolvedMainImage],
 	}
-	if rolling := sts.Spec.UpdateStrategy.RollingUpdate; rolling != nil {
-		template.partition = rolling.Partition
-	}
 	return template
-}
-
-func (v voterTemplate) publishedUpgrade(cluster *api.OpenBaoCluster) bool {
-	return pendingVersionUpgrade(cluster) && v.currentGeneration(cluster)
 }
 
 func (v voterTemplate) currentGeneration(cluster *api.OpenBaoCluster) bool {
 	return v.generation == strconv.FormatInt(cluster.Generation, 10)
 }
 
-// Blue can recover a pin from the active StatefulSet. Carry its tag only
+// Carry a pinned image tag from the serving StatefulSet only
 // across a continuous request. An intervening generation could have
 // replaced the tag, even when the pinned digest has not changed.
 func (v voterTemplate) retainsSource(cluster *api.OpenBaoCluster, image string) bool {
@@ -73,68 +64,6 @@ func (v voterTemplate) hasDistinctRevisions() bool {
 	return portworkload.HasDistinctVoterRevisions(v.sts)
 }
 
-func (v voterTemplate) awaitingRepairTemplate() bool {
-	return v.repair != "" &&
-		(v.repair != v.marker || v.sts.Spec.UpdateStrategy.Type != appsv1.OnDeleteStatefulSetStrategyType)
-}
-
-func (v voterTemplate) ordinalReleased(ordinal int32) bool {
-	return v.partition != nil && ordinal >= *v.partition
-}
-
-// A partition can hold the entire requested range before OrderedReady
-// creates every Pod. A verified retained Pod identifies its mount then.
-func (v voterTemplate) holdsAllOrdinals() bool {
-	sts := v.sts
-	return sts.Spec.Replicas != nil &&
-		sts.Spec.UpdateStrategy.Type == appsv1.RollingUpdateStatefulSetStrategyType &&
-		v.partition != nil && *v.partition >= *sts.Spec.Replicas &&
-		sts.Status.UpdatedReplicas == 0
-}
-
-func (v voterTemplate) partitionFrozen() bool {
-	return v.holdsAllOrdinals() && v.sts.Status.ObservedGeneration >= v.sts.Generation &&
-		v.sts.Status.Replicas == *v.sts.Spec.Replicas
-}
-
-func (v voterTemplate) frozenAtCurrentRevision() bool {
-	return v.holdsAllOrdinals() && portworkload.CurrentReplicasReady(v.sts)
-}
-
-// A filesystem restart can retain currentRevision under a full partition.
-// A rolling upgrade must still be waiting for its prerequisites.
-func (v voterTemplate) retainsCurrentRevision(cluster *api.OpenBaoCluster) bool {
-	if v.repair != "" || !v.hasDistinctRevisions() || !v.frozenAtCurrentRevision() {
-		return false
-	}
-	_, observed := v.upgradePublication(cluster)
-	return observed && pendingVersionUpgrade(cluster)
-}
-
-// ObserveVoterUpgrade requires a published target version and fingerprint.
-// An ordinary OnDelete repair cannot supply evidence for a rolling upgrade.
-func (*Manager) ObserveVoterUpgrade(cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet) (portworkload.VoterPublication, bool) {
-	if cluster == nil || sts == nil {
-		return portworkload.VoterPublication{}, false
-	}
-	return readVoterTemplate(sts).upgradePublication(cluster)
-}
-
-func (v voterTemplate) upgradePublication(cluster *api.OpenBaoCluster) (portworkload.VoterPublication, bool) {
-	if v.version != portworkload.RollingInputsFor(cluster).Version {
-		return portworkload.VoterPublication{}, false
-	}
-	return v.versionPublication(cluster)
-}
-
-// Bind the upgrade to the published fingerprint and reject a repair.
-func (v voterTemplate) versionPublication(cluster *api.OpenBaoCluster) (portworkload.VoterPublication, bool) {
-	if v.repair != "" || !portworkload.ValidVoterFingerprint(v.marker) {
-		return portworkload.VoterPublication{}, false
-	}
-	return v.publication(cluster)
-}
-
 // CheckVoterConfig only observes the mounted configuration. Workload
 // reconciliation owns recovery when the published bytes can be reproduced.
 func (m *Manager) CheckVoterConfig(ctx context.Context, cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet) error {
@@ -147,27 +76,4 @@ func (m *Manager) CheckVoterConfig(ctx context.Context, cluster *api.OpenBaoClus
 		return fmt.Errorf("waiting for ConfigMap %s to match the published voter template", name)
 	}
 	return nil
-}
-
-func (v voterTemplate) publication(cluster *api.OpenBaoCluster) (portworkload.VoterPublication, bool) {
-	if v.marker == "" || v.awaitingRepairTemplate() ||
-		(v.repair == "" && v.sts.Spec.UpdateStrategy.Type != appsv1.RollingUpdateStatefulSetStrategyType && v.sts.Spec.UpdateStrategy.Type != appsv1.OnDeleteStatefulSetStrategyType) {
-		return portworkload.VoterPublication{}, false
-	}
-	source, ok := v.observedSourceGeneration(cluster)
-	if !ok {
-		return portworkload.VoterPublication{}, false
-	}
-	return portworkload.VoterPublication{
-		ClusterUID: cluster.UID, StatefulSetUID: v.sts.UID, Generation: source, Replicas: *v.sts.Spec.Replicas,
-		Revision: v.sts.Status.UpdateRevision, Fingerprint: v.marker, Image: v.image, Version: v.version,
-	}, true
-}
-
-func (v voterTemplate) observedSourceGeneration(cluster *api.OpenBaoCluster) (int64, bool) {
-	sts := v.sts
-	if sts.Status.ObservedGeneration < sts.Generation || portworkload.ServingRevision(sts) == "" || sts.Status.UpdateRevision == "" {
-		return 0, false
-	}
-	return portworkload.VoterTemplateSource(cluster, sts)
 }

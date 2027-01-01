@@ -3,14 +3,11 @@ package workload
 import (
 	"context"
 	"fmt"
-	"strings"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/kubebao/openbao-operator/internal/platform/resourceownership"
-	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 )
 
@@ -41,34 +38,4 @@ func (m *Manager) checkPoolPods(
 		}
 	}
 	return nil
-}
-
-// A missing registration cannot confirm an image change. A conflicting
-// registration invalidates the observation even when the image is unchanged.
-func observedPodImage(sts *appsv1.StatefulSet, pod *corev1.Pod, currentVersion string) (image string, registered bool) {
-	if pod == nil {
-		return "", false
-	}
-	version := strings.TrimSpace(pod.Labels[portopenbao.LabelVersion])
-	if pod.UID == "" || pod.DeletionTimestamp != nil ||
-		!resourceownership.IsStatefulSetPod(pod, sts) ||
-		(version != "" && !portopenbao.MatchesVersionLabel(version, currentVersion)) {
-		return "", false
-	}
-	return portworkload.OpenBaoContainerImage(&pod.Spec), version != "" && portworkload.PodReady(pod)
-}
-
-func (m *Manager) currentPodsOnImage(
-	ctx context.Context, pool *appsv1.StatefulSet, image, version string,
-) error {
-	if !portworkload.CurrentReplicasReady(pool) || *pool.Spec.Replicas <= 0 || portworkload.ServingRevision(pool) == "" {
-		return portworkload.ErrVoterTemplateRolloutPending
-	}
-	return m.checkPoolPods(ctx, pool, func(_ int32, pod *corev1.Pod) bool {
-		if !portworkload.PodReady(pod) || pod.Labels[appsv1.StatefulSetRevisionLabel] != portworkload.ServingRevision(pool) {
-			return false
-		}
-		actual, _ := observedPodImage(pool, pod, version)
-		return actual != "" && actual == image
-	})
 }

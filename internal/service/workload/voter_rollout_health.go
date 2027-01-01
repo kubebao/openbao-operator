@@ -48,7 +48,6 @@ type voterDisruption struct {
 	targetUID      string
 	replacing      bool
 	expectedLeader *bool
-	retryPod       *corev1.Pod
 	mixed          bool
 }
 
@@ -97,17 +96,6 @@ func (m *Manager) checkVoterCorrection(ctx context.Context, logger logr.Logger, 
 	return m.checkVoterDisruption(ctx, logger, cluster, sts, action)
 }
 
-// CheckVoterRetry verifies the selected Pod on both sides of the Raft reads.
-// The rolling upgrade manager owns the checkpoint and the final deletion.
-func (m *Manager) CheckVoterRetry(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster,
-	sts *appsv1.StatefulSet, pod *corev1.Pod,
-) error {
-	if pod == nil || pod.Name == "" || pod.UID == "" {
-		return fmt.Errorf("%w: retry requires the original voter identity", portworkload.ErrVoterRolloutWaiting)
-	}
-	return m.checkVoterDisruption(ctx, logger, cluster, sts, voterDisruption{target: pod.Name, replacing: true, retryPod: pod})
-}
-
 // CheckVoterRestart also verifies the choice between step-down and deletion
 // against the same Raft configuration used to check the remaining voters.
 func (m *Manager) CheckVoterRestart(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, sts *appsv1.StatefulSet, target string, isLeader bool) error {
@@ -134,7 +122,7 @@ func (m *Manager) checkVoterDisruption(ctx context.Context, logger logr.Logger, 
 	if err := resourceownership.RequireOwnerProof("observe voter rollout", sts, cluster); err != nil {
 		return err
 	}
-	pods, err := observeVoterPods(ctx, reader, cluster, sts, action)
+	pods, err := observeVoterPods(ctx, reader, sts, action)
 	if err != nil {
 		return resetVoterObservation(ctx, c, sts, err)
 	}
@@ -150,9 +138,6 @@ func (m *Manager) checkVoterDisruption(ctx context.Context, logger logr.Logger, 
 		Pods                                            []voterPodObservation
 	}{string(sts.UID), sts.Status.UpdateRevision, sts.Annotations[constants.AnnotationVoterRolloutTemplate], action.target, health.LeaderID,
 		action.replacing, health.LeaderTerm, configIndex, pods})
-	if action.retryPod != nil {
-		contextKey = rolloutDigest([2]string{contextKey, sts.Annotations[constants.AnnotationVoterRetryReset]})
-	}
 	// Membership calls can take time. Re-read identities before recording or
 	// accepting the observation, and bind every write to the live StatefulSet RV.
 	live := &appsv1.StatefulSet{}
@@ -162,7 +147,7 @@ func (m *Manager) checkVoterDisruption(ctx context.Context, logger logr.Logger, 
 	if live.UID != sts.UID || live.Generation != sts.Generation || live.Status.UpdateRevision != sts.Status.UpdateRevision {
 		return fmt.Errorf("%w: StatefulSet changed during Raft observation", portworkload.ErrVoterRolloutWaiting)
 	}
-	confirmedPods, err := observeVoterPods(ctx, reader, cluster, live, action)
+	confirmedPods, err := observeVoterPods(ctx, reader, live, action)
 	if err != nil || rolloutDigest(confirmedPods) != rolloutDigest(pods) {
 		return resetVoterObservation(ctx, c, live, fmt.Errorf("voter Pod identities or readiness changed during Raft observation"))
 	}
@@ -238,74 +223,21 @@ func checkVoterProgress(ctx context.Context, c client.Client, live *appsv1.State
 	return nil
 }
 
-// A replacement under a frozen upgrade requires currentRevision on every
-// voter. Other actions require updateRevision from firstUpdated onward.
-// Setting firstUpdated to the replica count permits mixed revisions.
-type voterRevisionRule struct {
-	retainCurrent bool
-	firstUpdated  int64
-}
-
 func observedVoterRevision(sts *appsv1.StatefulSet) bool {
 	return sts.Spec.Replicas != nil && *sts.Spec.Replicas > 0 && sts.Status.ObservedGeneration >= sts.Generation && sts.Status.UpdateRevision != ""
 }
 
-// Choose the rule from each StatefulSet snapshot, including the one read
-// after the Raft checks. A retry checkpoint can change between the two reads.
-func (action voterDisruption) revisionRule(cluster *openbaov1alpha1.OpenBaoCluster, sts *appsv1.StatefulSet) (voterRevisionRule, error) {
+// Shared replacement and correction can encounter mixed revisions in any
+// ordinal order. Startup, storage restart and completion require the target.
+func observeVoterPods(ctx context.Context, reader client.Reader, sts *appsv1.StatefulSet, action voterDisruption) ([]voterPodObservation, error) {
 	if !observedVoterRevision(sts) {
-		return voterRevisionRule{}, fmt.Errorf("voter StatefulSet has not observed the desired voter template")
+		return nil, fmt.Errorf("voter StatefulSet has not observed the desired voter template")
 	}
-	template := readVoterTemplate(sts)
-	ordered := template.repair == ""
-	if action.retryPod != nil {
-		if !template.heldForRetry(cluster) || sts.Annotations[constants.AnnotationVoterRetryReset] == "" {
-			return voterRevisionRule{}, fmt.Errorf("waiting for the voter retry hold and checkpoint")
+	if action.target != "" {
+		ordinal, ok := resourceidentity.StatefulSetPodOrdinal(sts.Name, action.target)
+		if !ok || ordinal >= int64(*sts.Spec.Replicas) {
+			return nil, fmt.Errorf("target %s is outside the voter StatefulSet", action.target)
 		}
-		// An unavailable original voter can be repaired before higher ordinals.
-		ordered = portworkload.PodReady(action.retryPod)
-	}
-	if action.target == "" && action.mixed {
-		return voterRevisionRule{firstUpdated: int64(*sts.Spec.Replicas)}, nil
-	}
-	if action.target == "" {
-		return voterRevisionRule{firstUpdated: 0}, nil
-	}
-	ordinal, ok := resourceidentity.StatefulSetPodOrdinal(sts.Name, action.target)
-	if !ok || ordinal >= int64(*sts.Spec.Replicas) {
-		return voterRevisionRule{}, fmt.Errorf("target %s is outside the voter StatefulSet", action.target)
-	}
-	if action.replacing && template.retainsCurrentRevision(cluster) {
-		return voterRevisionRule{retainCurrent: true}, nil
-	}
-	if action.mixed || !ordered {
-		return voterRevisionRule{firstUpdated: int64(*sts.Spec.Replicas)}, nil
-	}
-	if !action.replacing && action.targetUID != "" {
-		return voterRevisionRule{firstUpdated: ordinal}, nil
-	}
-	return voterRevisionRule{firstUpdated: ordinal + 1}, nil
-}
-
-func (rule voterRevisionRule) check(sts *appsv1.StatefulSet, ordinal int32, pod *corev1.Pod) error {
-	if rule.retainCurrent {
-		if pod.Labels[appsv1.StatefulSetRevisionLabel] != sts.Status.CurrentRevision {
-			return fmt.Errorf("waiting for the retained revision on voter Pod %s", pod.Name)
-		}
-		return nil
-	}
-	if int64(ordinal) >= rule.firstUpdated && !portworkload.AtPublishedRevision(sts, pod) {
-		return fmt.Errorf("waiting for the updated revision on voter Pod %s with the published image", pod.Name)
-	}
-	return nil
-}
-
-func observeVoterPods(ctx context.Context, reader client.Reader, cluster *openbaov1alpha1.OpenBaoCluster,
-	sts *appsv1.StatefulSet, action voterDisruption,
-) ([]voterPodObservation, error) {
-	rule, err := action.revisionRule(cluster, sts)
-	if err != nil {
-		return nil, err
 	}
 	pods := make([]voterPodObservation, 0, *sts.Spec.Replicas)
 	for ordinal := int32(0); ordinal < *sts.Spec.Replicas; ordinal++ {
@@ -321,8 +253,8 @@ func observeVoterPods(ctx context.Context, reader client.Reader, cluster *openba
 		if err != nil {
 			return nil, err
 		}
-		if err := rule.check(sts, ordinal, pod); err != nil {
-			return nil, err
+		if !action.mixed && !portworkload.AtPublishedRevision(sts, pod) {
+			return nil, fmt.Errorf("waiting for the updated revision on voter Pod %s with the published image", pod.Name)
 		}
 		pods = append(pods, observation)
 	}
@@ -334,10 +266,6 @@ func (action voterDisruption) observePod(pod *corev1.Pod) (voterPodObservation, 
 		return voterPodObservation{}, fmt.Errorf("voter Pod %s changed before activation", pod.Name)
 	}
 	observation, ready := observeVoterReadiness(pod)
-	if selected := action.retryPod; selected != nil && pod.Name == action.target &&
-		(pod.UID != selected.UID || pod.ResourceVersion != selected.ResourceVersion || pod.DeletionTimestamp != nil) {
-		return voterPodObservation{}, fmt.Errorf("retry voter Pod %s changed before replacement", pod.Name)
-	}
 	if (pod.Name != action.target || !action.replacing) && (!ready || pod.DeletionTimestamp != nil) {
 		return voterPodObservation{}, fmt.Errorf("waiting for voter Pod %s readiness", pod.Name)
 	}

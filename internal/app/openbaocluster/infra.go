@@ -245,7 +245,7 @@ func (r *infraReconciler) reconcile(ctx context.Context, logger logr.Logger, clu
 	}
 	publication := poolPublication{
 		infra: r, workload: workload, voters: voters, reads: reads, plan: plan,
-		change: assessPools(voters, reads, plan.RefreshOnly()),
+		change: assessPools(voters, reads),
 	}
 	return publication.reconcile(ctx, logger, cluster)
 }

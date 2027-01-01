@@ -29,11 +29,14 @@ func registerBootstrapVoter(ctx context.Context, parent *OpenBaoClusterReconcile
 	Expect(sts.Spec.Replicas).To(HaveValue(Equal(int32(1))))
 	sts.Status = appsv1.StatefulSetStatus{
 		ObservedGeneration: sts.Generation, CurrentRevision: "bootstrap", UpdateRevision: "bootstrap",
-		Replicas: 1, ReadyReplicas: 1,
+		Replicas: 1, ReadyReplicas: 1, UpdatedReplicas: 1, CurrentReplicas: 1,
 	}
 	Expect(k8sClient.Status().Update(ctx, &sts)).To(Succeed())
 	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: sts.Name + "-0", Namespace: sts.Namespace, Labels: sts.Spec.Template.Labels, OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(&sts, appsv1.SchemeGroupVersion.WithKind("StatefulSet"))}}, Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: constants.ContainerBao, Image: sts.Spec.Template.Spec.Containers[0].Image}}}}
+	pod.Labels[appsv1.StatefulSetRevisionLabel] = sts.Status.UpdateRevision
 	Expect(k8sClient.Create(ctx, pod)).To(Succeed())
+	pod.Status = corev1.PodStatus{Phase: corev1.PodRunning, Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}}
+	Expect(k8sClient.Status().Update(ctx, pod)).To(Succeed())
 
 	var cluster openbaov1alpha1.OpenBaoCluster
 	Expect(k8sClient.Get(ctx, req.NamespacedName, &cluster)).To(Succeed())

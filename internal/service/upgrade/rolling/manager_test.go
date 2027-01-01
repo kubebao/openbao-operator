@@ -29,7 +29,7 @@ import (
 	"github.com/kubebao/openbao-operator/internal/service/upgrade/raftops"
 )
 
-// publishedCandidate models a verified template already held at its partition.
+// publishedCandidate models a rendered template and its serving pool.
 func publishedCandidate(t *testing.T, sts *appsv1.StatefulSet) *portworkload.UpgradeCandidate {
 	t.Helper()
 	target, err := portworkload.RollingTarget(sts)

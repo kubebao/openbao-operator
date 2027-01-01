@@ -123,8 +123,8 @@ func (m *Manager) reconcileTransition(ctx context.Context, logger logr.Logger, c
 
 func (m *Manager) advanceTransition(ctx context.Context, logger logr.Logger, c *api.OpenBaoCluster) (bool, error) {
 	in := portworkload.Transition(c)
-	roller, ok := m.voterRolloutGuard.(portworkload.VoterRoller)
-	if !ok {
+	roller := m.voterRolloutGuard
+	if roller == nil {
 		return false, fmt.Errorf("voter rollout manager unavailable")
 	}
 	sts, _, err := m.getVoterRolloutStatefulSet(ctx, c)

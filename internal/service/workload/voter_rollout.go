@@ -101,37 +101,16 @@ func (spec StatefulSetSpec) checkRollingTarget(cluster *openbaov1alpha1.OpenBaoC
 // Even an incomplete publication can block a restart while revisions differ.
 func VoterRolloutOwnsReplacements(cluster *openbaov1alpha1.OpenBaoCluster, sts *appsv1.StatefulSet) bool {
 	template := readVoterTemplate(sts)
-	if template.hasReplacementHold(cluster) {
-		return true
-	}
-	return portworkload.HasDistinctVoterRevisions(sts) &&
-		!template.retainsCurrentRevision(cluster)
+	return template.hasReplacementHold(cluster) || portworkload.VoterPartition(sts) != 0 || portworkload.HasDistinctVoterRevisions(sts)
 }
 
-// A repair or retry can still own the voters after the revisions converge.
 func (v voterTemplate) hasReplacementHold(cluster *openbaov1alpha1.OpenBaoCluster) bool {
-	return v.repair != "" || v.heldForRetry(cluster) || v.sts.Annotations[constants.AnnotationVoterReplacement] != "" || v.sts.Annotations[constants.AnnotationVoterRolloutPending] != ""
+	return cluster.Status.Upgrade != nil || v.repair != "" || v.sts.Annotations[constants.AnnotationVoterRetryReset] != "" || v.sts.Annotations[constants.AnnotationVoterReplacement] != "" || v.sts.Annotations[constants.AnnotationVoterRolloutPending] != ""
 }
 
-// OnDelete without a repair belongs to the failed upgrade. Without an upgrade
-// it is left over from a restore, and Workload returns it to RollingUpdate.
-func (v voterTemplate) heldForRetry(cluster *openbaov1alpha1.OpenBaoCluster) bool {
-	return v.repair == "" && cluster.Status.Upgrade != nil && portworkload.Transition(cluster) == nil &&
-		v.sts.Spec.UpdateStrategy.Type == appsv1.OnDeleteStatefulSetStrategyType
-}
-
-// workloadOwnsRollout selects ordinary rollouts and repairs. AdminOps keeps
-// a published version change even after a later edit changes the generation.
 func (v voterTemplate) workloadOwnsRollout(cluster *openbaov1alpha1.OpenBaoCluster) bool {
-	if v.marker == "" {
-		return false
-	}
-	// A full partition can be the only write that committed before a
-	// publication conflict. There is no older rollout left to finish.
-	if !v.hasDistinctRevisions() && !v.hasReplacementHold(cluster) && !v.currentGeneration(cluster) {
-		return false
-	}
-	return !v.publishedUpgrade(cluster) && !v.changesVersion(cluster)
+	return v.sts.Spec.UpdateStrategy.Type == appsv1.OnDeleteStatefulSetStrategyType && v.repair == "" &&
+		v.marker != "" && v.marker == v.sts.Annotations[constants.AnnotationVoterRolloutPending] && !v.changesVersion(cluster)
 }
 
 // ReconcileVoterRollout advances ordinary template replacements after init and

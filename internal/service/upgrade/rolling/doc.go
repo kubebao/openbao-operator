@@ -8,26 +8,20 @@
 //
 // # Steps
 //
-//  1. Take the operation lock and record the accepted preparation: attempt, pool
-//     UID, target hash, and snapshot Job.
-//  2. Take the pre-upgrade snapshot, if the spec asks for one.
-//  3. Publish the new template with the partition closed, so no Pod changes.
-//  4. Move the preparation to status.upgrade in one write. The upgrade has now
-//     started.
-//  5. Replace the voters from the highest ordinal down. A leader first steps
-//     down. Each voter needs the Raft check of internal/service/workload.
-//  6. Record the new currentVersion and the completion in one write.
-//
-// Each pass reads the recorded state and continues from there, so a restart of
-// the operator does not repeat a step.
+//  1. Reserve the version transition and recovery policy under the operation lock.
+//  2. If required, confirm the snapshot Job by name and UID.
+//  3. Move the authorization to status.upgrade before publishing either pool.
+//  4. Publish any readers and observe convergence. Revalidate the voter proposal.
+//  5. Authorize voter publication and each replacement. Workload selects
+//     standbys before the leader and verifies fresh Raft observations.
+//  6. Confirm the same voter UIDs and record currentVersion and completion.
 //
 // # State
 //
-// This package owns status.upgrade, status.lastUpgrade, the recorded
-// preparation, the upgrade request receipts, and the StatefulSet partition
-// during an upgrade. After the installed version is registered, only a completed
-// upgrade changes currentVersion. The workload service owns the template and the
-// OpenBao configuration.
+// This package owns status.upgrade, status.lastUpgrade, preparation and
+// request receipts. The owned StatefulSet is the accepted template for
+// each pool. The recorded UID and target hash allow recovery from a lost
+// publication response without rendering a later request.
 //
 // # Rules
 //

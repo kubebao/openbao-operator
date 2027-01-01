@@ -402,66 +402,11 @@ func TestVoterRestartUsesPublishedMembershipAndRequestedThresholds(t *testing.T)
 	require.EqualValues(t, 3, *sts.Spec.Replicas)
 }
 
-func TestResizeBeforeUpgradeAcceptance(t *testing.T) {
-	ctx := t.Context()
-	c, cluster, sts, observer := rolloutGateFixture(t)
-	sts.Spec.UpdateStrategy = appsv1.StatefulSetUpdateStrategy{
-		Type:          appsv1.RollingUpdateStatefulSetStrategyType,
-		RollingUpdate: &appsv1.RollingUpdateStatefulSetStrategy{Partition: ptr.To(int32(3))},
-	}
-	cluster.Status.Initialized = true
-	cluster.Status.CurrentVersion = previousVoterVersion
-	cluster.Spec.Version, cluster.Generation = requestedVoterVersion, 3
-	// Generation 2 published the target. Generation 3 requested more disk.
-	sts.Annotations = map[string]string{
-		constants.AnnotationVoterRolloutTemplate: fmt.Sprintf("%064x", 1),
-		constants.AnnotationVoterTemplateVersion: cluster.Spec.Version,
-		constants.AnnotationOpenBaoOwnerUID:      string(cluster.UID),
-		constants.AnnotationResolvedMainImage:    "target",
-		constants.AnnotationClusterGeneration:    "2",
-	}
-	sts.Spec.Template.Spec.Containers = []corev1.Container{{Name: constants.ContainerBao, Image: "target"}}
-	require.NoError(t, c.Update(ctx, sts))
-	sts.Status.Replicas, sts.Status.ReadyReplicas, sts.Status.CurrentReplicas = 3, 3, 3
-	sts.Status.CurrentRevision, sts.Status.UpdateRevision = rolloutNewRevision, "target"
-	require.NoError(t, c.Status().Update(ctx, sts))
-	require.False(t, VoterRolloutOwnsReplacements(cluster, sts))
-	repair := sts.DeepCopy()
-	repair.Annotations[constants.AnnotationVoterTemplateRepair] = repair.Annotations[constants.AnnotationVoterRolloutTemplate]
-	require.True(t, VoterRolloutOwnsReplacements(cluster, repair))
-	released := sts.DeepCopy()
-	*released.Spec.UpdateStrategy.RollingUpdate.Partition = 2
-	require.True(t, VoterRolloutOwnsReplacements(cluster, released))
-	active := cluster.DeepCopy()
-	active.Status.Upgrade = &openbaov1alpha1.UpgradeProgress{}
-	require.True(t, VoterRolloutOwnsReplacements(active, sts))
-	for _, change := range []func(*appsv1.StatefulSet){
-		func(s *appsv1.StatefulSet) { s.Status.UpdatedReplicas++ },
-		func(s *appsv1.StatefulSet) { s.Status.ReadyReplicas-- },
-		func(s *appsv1.StatefulSet) { s.Generation++ },
-		func(s *appsv1.StatefulSet) { s.Annotations[constants.AnnotationVoterRolloutTemplate] = "" },
-	} {
-		stale := sts.DeepCopy()
-		change(stale)
-		require.True(t, VoterRolloutOwnsReplacements(cluster, stale))
-	}
-
-	check := func() error {
-		require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(sts), sts))
-		return observer.guard(c).CheckVoterRestart(ctx, logr.Discard(), cluster, sts, "bao-1", false)
-	}
-	require.ErrorContains(t, check(), "awaiting a fresh Autopilot observation")
-	require.ErrorContains(t, check(), "has not refreshed")
-	peer := observer.state.Servers["bao-2"]
-	peer.LastIndex++
-	observer.state.Servers["bao-2"] = peer
-	require.NoError(t, check())
-	// Even a lower ordinal must still run the retained revision.
-	pod := &corev1.Pod{}
-	require.NoError(t, c.Get(ctx, client.ObjectKey{Namespace: cluster.Namespace, Name: "bao-0"}, pod))
-	pod.Labels[appsv1.StatefulSetRevisionLabel] = sts.Status.UpdateRevision
-	require.NoError(t, c.Update(ctx, pod))
-	require.ErrorContains(t, check(), "retained revision on voter Pod bao-0")
+func TestLegacyPartitionBlocksStorageRestart(t *testing.T) {
+	_, cluster, sts, _ := voterTemplateFixture(t)
+	*sts.Spec.UpdateStrategy.RollingUpdate.Partition = *sts.Spec.Replicas
+	sts.Status.CurrentRevision = sts.Status.UpdateRevision
+	require.True(t, VoterRolloutOwnsReplacements(cluster, sts))
 }
 
 func TestVoterRaftGuardUsesPublishedReplicaCount(t *testing.T) {
@@ -487,97 +432,25 @@ func TestVoterRaftGuardUsesPublishedReplicaCount(t *testing.T) {
 	}
 }
 
-func TestVoterRevisionRule(t *testing.T) {
-	_, cluster, rolling, _ := voterTemplateFixture(t)
-	rolling.Name = "bao-17"
-	marker := rolling.Annotations[constants.AnnotationVoterRolloutTemplate]
-	upgrading := cluster.DeepCopy()
-	upgrading.Name, upgrading.Status.CurrentVersion = "bao-17", previousVoterVersion
-	frozen := rolling.DeepCopy()
-	*frozen.Spec.UpdateStrategy.RollingUpdate.Partition = 3
-	frozen.Status.Replicas, frozen.Status.CurrentReplicas, frozen.Status.ReadyReplicas = 3, 3, 3
-	frozen.OwnerReferences[0].Name = upgrading.Name
-	frozen.Spec.Template.Spec.Containers[0].Image = cluster.Spec.Image
-	frozen.Annotations[constants.AnnotationVoterRolloutTemplate] = fmt.Sprintf("%064x", 1)
-	frozen.Annotations[constants.AnnotationVoterTemplateVersion] = cluster.Spec.Version
-	frozen.Annotations[constants.AnnotationResolvedMainImage] = cluster.Spec.Image
-	frozen.Annotations[constants.AnnotationOpenBaoOwnerUID] = string(cluster.UID)
-	frozen.Annotations[constants.AnnotationClusterGeneration] = "1"
-	onDelete := rolling.DeepCopy()
-	onDelete.Spec.UpdateStrategy = appsv1.StatefulSetUpdateStrategy{Type: appsv1.OnDeleteStatefulSetStrategyType}
-
-	repair := onDelete.DeepCopy()
-	repair.Annotations[constants.AnnotationVoterTemplateRepair] = marker
-	retry := onDelete.DeepCopy()
-	retry.Annotations[constants.AnnotationVoterRetryReset] = "checkpoint"
-	failed := cluster.DeepCopy()
-	failed.Status.Upgrade = &openbaov1alpha1.UpgradeProgress{Failure: &openbaov1alpha1.ControllerErrorStatus{Reason: "PodNotReady"}}
-
-	replace := voterDisruption{target: "bao-17-1", replacing: true}
-	unavailable := replace
-	unavailable.retryPod = &corev1.Pod{}
-	ready := replace
-	ready.retryPod = &corev1.Pod{Status: corev1.PodStatus{Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}}}
-
-	// Each entry gives the required revision for ordinals 0, 1 and 2.
-	// An empty entry leaves the revision unrestricted.
-	allUpdated := [3]string{"new", "new", "new"}
-	higherUpdated := [3]string{"", "", "new"}
-	for _, tt := range []struct {
-		name    string
-		cluster *openbaov1alpha1.OpenBaoCluster
-		set     *appsv1.StatefulSet
-		action  voterDisruption
-		want    [3]string
-	}{
-		{"normal replacement", cluster, rolling, replace, higherUpdated},
-		{"first ordinal", cluster, rolling, voterDisruption{target: "bao-17-0"}, [3]string{"", "new", "new"}},
-		{"last ordinal", cluster, rolling, voterDisruption{target: "bao-17-2"}, [3]string{}},
-		{"completion", cluster, rolling, voterDisruption{}, allUpdated},
-		{"repair", cluster, repair, replace, [3]string{}},
-		{"repair completion", cluster, repair, voterDisruption{}, allUpdated},
-		{"unmarked OnDelete", cluster, onDelete, replace, higherUpdated},
-		{"frozen upgrade", upgrading, frozen, replace, [3]string{"old", "old", "old"}},
-		{"frozen upgrade without replacement", upgrading, frozen, voterDisruption{target: replace.target}, higherUpdated},
-		{"frozen upgrade completion", upgrading, frozen, voterDisruption{}, allUpdated},
-		{"unavailable retry", failed, retry, unavailable, [3]string{}},
-		{"ready retry", failed, retry, ready, higherUpdated},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			rule, err := tt.action.revisionRule(tt.cluster, tt.set)
-			require.NoError(t, err)
-			for ordinal, want := range tt.want {
-				name := fmt.Sprintf("%s-%d", tt.set.Name, ordinal)
-				for _, revision := range []string{"old", "new", ""} {
-					live := &corev1.Pod{Spec: *tt.set.Spec.Template.Spec.DeepCopy()}
-					live.Name = name
-					live.Labels = map[string]string{appsv1.StatefulSetRevisionLabel: revision}
-					err := rule.check(tt.set, int32(ordinal), live)
-					require.Equal(t, want == "" || want == revision, err == nil, "%s revision %q: %v", name, revision, err)
-					if want == "new" && revision == want {
-						live.Spec.Containers[0].Image += "-different"
-						require.ErrorContains(t, rule.check(tt.set, int32(ordinal), live), "published image")
-					}
-				}
-			}
-		})
-	}
+func TestVoterRevisionChecksAllowMixedStandbysOnlyDuringRollout(t *testing.T) {
+	m, _, sts, _ := voterTemplateFixture(t)
+	_, err := observeVoterPods(t.Context(), m.reader, sts, voterDisruption{target: "bao-1", replacing: true, mixed: true})
+	require.NoError(t, err)
+	_, err = observeVoterPods(t.Context(), m.reader, sts, voterDisruption{})
+	require.ErrorContains(t, err, "updated revision on voter Pod bao-0")
 }
 
 func TestVoterRevisionRuleRejectsInvalidTargetBeforePodReads(t *testing.T) {
-	_, cluster, sts, _ := voterTemplateFixture(t)
+	_, _, sts, _ := voterTemplateFixture(t)
 	// A premature Pod read returns NotFound instead of the validation error.
 	reader := fake.NewClientBuilder().Build()
 	for _, target := range []string{"bao", "other-1", "bao--1", "bao-+1", "bao-01", "bao-3", "bao-4294967297"} {
-		_, err := observeVoterPods(t.Context(), reader, cluster, sts, voterDisruption{target: target})
+		_, err := observeVoterPods(t.Context(), reader, sts, voterDisruption{target: target})
 		require.ErrorContains(t, err, "outside the voter StatefulSet", target)
 	}
 
-	action := voterDisruption{target: "other-1", retryPod: &corev1.Pod{}}
-	_, err := observeVoterPods(t.Context(), reader, cluster, sts, action)
-	require.ErrorContains(t, err, "retry hold and checkpoint")
 	sts.Generation++
-	_, err = observeVoterPods(t.Context(), reader, cluster, sts, action)
+	_, err := observeVoterPods(t.Context(), reader, sts, voterDisruption{})
 	require.ErrorContains(t, err, "has not observed")
 }
 

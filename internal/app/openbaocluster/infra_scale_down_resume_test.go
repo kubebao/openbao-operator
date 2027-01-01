@@ -114,7 +114,7 @@ func (f *scaleDownResumeFixture) addWorkload(t *testing.T, name string, replicas
 	}
 	for ordinal := int32(0); ordinal < replicas; ordinal++ {
 		podName := fmt.Sprintf("%s-%d", name, ordinal)
-		pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: podName, Namespace: f.cluster.Namespace,
+		pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: podName, Namespace: f.cluster.Namespace, UID: types.UID(podName),
 			Labels:          map[string]string{appsv1.StatefulSetRevisionLabel: sts.Status.CurrentRevision},
 			OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(sts, appsv1.SchemeGroupVersion.WithKind("StatefulSet"))}},
 			Status: corev1.PodStatus{Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}},
@@ -262,6 +262,10 @@ func TestScaleDownResumeRejectsUncertainState(t *testing.T) {
 		{"foreign workload", func(f *scaleDownResumeFixture) { f.sts.OwnerReferences[0].UID = "foreign" }},
 		{"missing provenance", func(f *scaleDownResumeFixture) { f.sts.Annotations = nil }},
 		{"unobserved workload", func(f *scaleDownResumeFixture) { f.sts.Status.ObservedGeneration-- }},
+		{"legacy partition", func(f *scaleDownResumeFixture) {
+			f.sts.Spec.UpdateStrategy = appsv1.StatefulSetUpdateStrategy{Type: appsv1.RollingUpdateStatefulSetStrategyType, RollingUpdate: &appsv1.RollingUpdateStatefulSetStrategy{Partition: ptr.To(int32(3))}}
+		}},
+		{"missing retained UID", func(f *scaleDownResumeFixture) { f.objects[2].(*corev1.Pod).UID = "" }},
 		{"mixed workload revisions", func(f *scaleDownResumeFixture) { f.sts.Status.UpdateRevision = "new" }},
 		{"retained Pod unready", func(f *scaleDownResumeFixture) {
 			f.objects[2].(*corev1.Pod).Status.Conditions[0].Status = corev1.ConditionFalse

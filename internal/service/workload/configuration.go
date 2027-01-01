@@ -94,7 +94,7 @@ func (v voterTemplate) configCleanupCandidate() bool {
 		s.UpdatedReplicas != s.Replicas || s.ReadyReplicas != s.Replicas {
 		return false
 	}
-	// A rolling partition can recreate an old voter until the revisions converge.
+	// Old Pods can still mount this key until their replacements converge.
 	return portworkload.RevisionsSettled(sts) && portworkload.ServingReplicas(sts) == s.Replicas
 }
 

@@ -32,7 +32,7 @@ func (p *poolPublication) reconcile(
 	ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster,
 ) (recon.Result, error) {
 	r, voters, reads := p.infra, p.voters, p.reads
-	if p.change != refreshVoters && reads.shrinking() &&
+	if reads.shrinking() &&
 		r.handleInterruptedScaleDown(ctx, logger, cluster, reads.sts, reads.spec.Replicas, true) {
 		return recon.Result{RequeueAfter: infraRequeueShort}, nil
 	}
@@ -68,7 +68,7 @@ func (p *poolPublication) reconcile(
 		return r.reducePool(ctx, logger, cluster, voters)
 	case reduceReaders:
 		return r.reducePool(ctx, logger, cluster, reads)
-	case publishPools, refreshVoters, observeVoterDecrement:
+	case publishPools, observeVoterDecrement:
 		// Reconcile the voter template before any reader publication.
 	}
 	return p.prepare(ctx, logger, cluster)
@@ -124,7 +124,7 @@ func (p *poolPublication) publishOrDefer(
 	ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster,
 ) (recon.Result, error) {
 	if !p.plan.PreparingUpgrade() {
-		if p.infra.next != nil && (p.plan.Action == workloadsvc.WithdrawVoterUpgrade || p.plan.Action == workloadsvc.ReconcileVoters) {
+		if p.infra.next != nil && p.plan.Action == workloadsvc.ReconcileVoters {
 			p.infra.next.Serving = true
 		}
 		return p.publish(ctx, logger, cluster)

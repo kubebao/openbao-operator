@@ -10,7 +10,6 @@ import (
 	"github.com/go-logr/logr"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/types"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
@@ -133,30 +132,13 @@ func VoterTemplateSource(cluster *openbaov1alpha1.OpenBaoCluster, sts *appsv1.St
 	return RecordedGeneration(cluster, sts)
 }
 
-// VoterPublication identifies the template observed by the StatefulSet controller.
-// The partition, current revision and ready count can change during its rollout.
-type VoterPublication struct {
-	ClusterUID, StatefulSetUID            types.UID
-	Generation                            int64
-	Replicas                              int32
-	Revision, Fingerprint, Image, Version string
-}
-
 // VoterRolloutGuard validates the workload publication and checks current Pod
 // identities and authenticated Raft catch-up before and after each replacement.
 type VoterRolloutGuard interface {
-	// The restart check authorizes a step-down before the target is replaced.
-	VoterRestartGuard
-	// ObserveVoterUpgrade validates the snapshot without reading or changing the workload.
-	ObserveVoterUpgrade(*openbaov1alpha1.OpenBaoCluster, *appsv1.StatefulSet) (VoterPublication, bool)
-	// CheckVoterConfig verifies the live ConfigMap against the accepted template.
-	CheckVoterConfig(context.Context, *openbaov1alpha1.OpenBaoCluster, *appsv1.StatefulSet) error
+	VoterRoller
 	// A nil target confirms all voters. Before releasing an upgrade target,
 	// verify its identity and that it has relinquished leadership.
 	CheckVoterRollout(context.Context, logr.Logger, *openbaov1alpha1.OpenBaoCluster, *appsv1.StatefulSet, *corev1.Pod, bool) error
-	// CheckVoterRetry checks the original Pod selected from a validated retry
-	// checkpoint. Only an unavailable target can precede a stale higher ordinal.
-	CheckVoterRetry(context.Context, logr.Logger, *openbaov1alpha1.OpenBaoCluster, *appsv1.StatefulSet, *corev1.Pod) error
 }
 
 // VoterRestartGuard requires Raft to confirm the probed leadership of the

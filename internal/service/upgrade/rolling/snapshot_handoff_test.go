@@ -84,8 +84,8 @@ func TestSnapshotHandoff(t *testing.T) {
 				WithAdminOpsStatusMutator(testAdminOpsMutator(c)).WithVoterRolloutGuard(renderingRetryGuard{})
 			spec := workloadsvc.StatefulSetSpec{Replicas: tc.voters, Image: desired}
 			plan := workloadsvc.AssessVoters(cluster, sts, spec)
-			require.Equal(t, tc.wantSnapshots > 0, plan.Upgrade())
-			if plan.Upgrade() {
+			require.Equal(t, tc.wantSnapshots > 0, plan.PreparingUpgrade())
+			if plan.PreparingUpgrade() {
 				manager = manager.WithCandidate(publishedCandidate(t, sts))
 			}
 			_, err := manager.Reconcile(t.Context(), logr.Discard(), cluster)

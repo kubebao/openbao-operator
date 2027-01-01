@@ -11,23 +11,22 @@
 //
 // # State
 //
-// This package owns the pool objects and the voter annotations on the
-// StatefulSet. The StatefulSet partition has one writer at a time: this package
-// during an ordinary rollout, and internal/service/upgrade/rolling once a new
-// OpenBao version is published, even if the spec changes again later.
+// This package owns the StatefulSets, their accepted templates and the
+// configuration each Pod mounts. Readers use native RollingUpdate. Voters
+// use OnDelete, so a replacement can use the template as soon as the
+// StatefulSet write commits. The upgrade service verifies reader convergence
+// and permission before voter publication.
 //
-// Publication and activation are separate steps. Publishing a template holds
-// the partition, so no Pod changes. Activation then releases one voter at a
-// time, each after a Raft check that needs two Autopilot observations and all
-// remaining voters caught up with the leader. A single voter skips that check,
-// because its restart is an outage anyway. A repair of a broken voter uses
-// OnDelete instead, until every voter passes the last Raft check.
+// [Manager.RollVoters] selects one stale standby or requests a handoff for
+// the last stale leader. It checks Pod identities, membership and fresh
+// Autopilot progress before each disruption. A single voter has no successor
+// and its restart requires an outage.
 //
 // # Rules
 //
 //   - Read the live object before a write, and apply with its UID and resource
 //     version. Never write to an object without proof that the cluster owns it.
-//   - Never publish another template while an upgrade or rollout is unfinished.
+//   - Keep each published template fixed until convergence or an authorized correction.
 //   - Never release a voter because its Pod is Ready. Only the Raft check counts.
 //   - Never recreate a StatefulSet over retained data without matching recovery
 //     proof, and never initialize again because volume claims are missing.

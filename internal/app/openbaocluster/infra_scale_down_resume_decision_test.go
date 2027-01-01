@@ -292,7 +292,7 @@ func TestScaleDownPreparedReadRetries(t *testing.T) {
 	}
 }
 
-func TestScaleDownStartupErrorDuringFrozenPublication(t *testing.T) {
+func TestScaleDownStartupErrorDuringHeldPublication(t *testing.T) {
 	for _, tc := range []struct {
 		name, reason string
 		requested    int32
@@ -309,12 +309,12 @@ func TestScaleDownStartupErrorDuringFrozenPublication(t *testing.T) {
 			previous := &openbaov1alpha1.ControllerErrorStatus{Reason: tc.reason}
 			c.Status.Workload = &openbaov1alpha1.WorkloadControllerStatus{LastError: previous}
 			voters := guardedStatefulSet{sts: &appsv1.StatefulSet{}}
-			// A frozen publication can temporarily keep the live count even
+			// An active rollout can temporarily keep the live count even
 			// when the user has requested fewer voters.
 			voters.spec.Replicas = 3
 			voters.sts.Spec.Replicas = &voters.spec.Replicas
 			wait, err := (&infraReconciler{}).prepareVoters(t.Context(), logr.Discard(), &c, voters,
-				workloadsvc.VoterChange{Replicas: 3, Action: workloadsvc.WithdrawVoterUpgrade})
+				workloadsvc.VoterChange{Replicas: 3, Action: workloadsvc.ReconcileVoters})
 			require.NoError(t, err)
 			require.False(t, wait)
 			if tc.cleared {

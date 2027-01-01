@@ -16,7 +16,6 @@ import (
 	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceownership"
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
-	"github.com/kubebao/openbao-operator/internal/service/upgrade"
 	workloadsvc "github.com/kubebao/openbao-operator/internal/service/workload"
 )
 
@@ -92,7 +91,7 @@ func (r *infraReconciler) finishRemovedPeerScaleDown(
 	if !samePoolSnapshot(observed, sts) {
 		return false, fmt.Errorf("workload changed before scale-down resume")
 	}
-	retained, err := scaleDownResumeRetainedPods(ctx, reader, cluster, sts, desired, readReplica)
+	retained, err := scaleDownResumeRetainedPods(ctx, reader, cluster, sts, readReplica)
 	if err != nil {
 		return false, err
 	}
@@ -106,14 +105,14 @@ func (r *infraReconciler) finishRemovedPeerScaleDown(
 		return false, err
 	}
 	// The replica patch protects only the target StatefulSet. Recheck
-	// a frozen companion and any pinned Pods after the Raft observations.
+	// the companion and retained Pod identities after the Raft observations.
 	if len(retained.pinned) > 0 {
-		current, err := scaleDownResumeRetainedPods(ctx, reader, confirmedCluster, sts, desired, readReplica)
+		current, err := scaleDownResumeRetainedPods(ctx, reader, confirmedCluster, sts, readReplica)
 		if err != nil {
 			return false, err
 		}
-		if !samePoolSnapshot(retained.frozen, current.frozen) || !maps.Equal(retained.pinned, current.pinned) {
-			return false, fmt.Errorf("frozen publication or Pod identity changed during scale-down observation")
+		if !samePoolSnapshot(retained.companion, current.companion) || !maps.Equal(retained.pinned, current.pinned) {
+			return false, fmt.Errorf("companion or Pod identity changed during scale-down observation")
 		}
 	}
 	if err := workloadsvc.PatchReplicas(ctx, r.deps.Kubernetes.Client, sts, next); err != nil {
@@ -147,14 +146,14 @@ func (r *infraReconciler) scaleDownResumeCluster(
 // which Pods must still be healthy and present in Raft. Only the highest
 // ordinal of the target pool may be missing from the membership.
 type scaleDownResumeTopology struct {
-	roles  map[string]bool
-	frozen *appsv1.StatefulSet
-	pinned map[string]types.UID
+	roles     map[string]bool
+	companion *appsv1.StatefulSet
+	pinned    map[string]types.UID
 }
 
 func scaleDownResumeRetainedPods(
 	ctx context.Context, reader client.Reader, cluster *openbaov1alpha1.OpenBaoCluster,
-	target *appsv1.StatefulSet, desired int32, readReplica bool,
+	target *appsv1.StatefulSet, readReplica bool,
 ) (*scaleDownResumeTopology, error) {
 	if err := validateScaleDownWorkloadIdentity(cluster, target); err != nil {
 		return nil, err
@@ -166,18 +165,18 @@ func scaleDownResumeRetainedPods(
 		return nil, fmt.Errorf("interrupted scale down requires a retained pre-decrement majority; manual recovery is required")
 	}
 	t := &scaleDownResumeTopology{roles: make(map[string]bool), pinned: make(map[string]types.UID)}
-	if err := t.observeCompanion(ctx, reader, cluster, desired, readReplica); err != nil {
+	if err := t.observeCompanion(ctx, reader, cluster, readReplica); err != nil {
 		return nil, err
 	}
 	if err := t.addReadyPods(ctx, reader, target, next, !readReplica); err != nil {
 		return nil, err
 	}
 
-	return t, t.checkVictim(ctx, reader, cluster, target, readReplica)
+	return t, t.checkVictim(ctx, reader, target)
 }
 
 func (t *scaleDownResumeTopology) observeCompanion(
-	ctx context.Context, reader client.Reader, cluster *openbaov1alpha1.OpenBaoCluster, desired int32, readReplica bool,
+	ctx context.Context, reader client.Reader, cluster *openbaov1alpha1.OpenBaoCluster, readReplica bool,
 ) error {
 	name := resourceidentity.ReadReplicaStatefulSetName(cluster)
 	if readReplica {
@@ -199,39 +198,32 @@ func (t *scaleDownResumeTopology) observeCompanion(
 		return fmt.Errorf("companion workload is not settled for scale-down resume")
 	}
 	if portworkload.ServingRevision(other) != other.Status.UpdateRevision {
-		// Only a published, fully held voter upgrade can wait on a
-		// reader decrement. A drain to zero has no reader readiness gate.
-		publication, frozen := workloadsvc.FrozenVoterPublicationForReadRecovery(cluster, other)
-		if !readReplica || desired < 1 || !frozen || !upgrade.MatchesRollingPublication(cluster, other, publication) {
-			return fmt.Errorf("companion revision transition prevents scale-down resume")
-		}
-		t.frozen = other
+		return fmt.Errorf("companion revision transition prevents scale-down resume")
 	}
+	t.companion = other
 	return t.addReadyPods(ctx, reader, other, count, readReplica)
 }
 
 // A terminating victim can account for one missing current Pod.
-// Pin it also when a frozen upgrade is waiting on this count patch.
 func (t *scaleDownResumeTopology) checkVictim(
-	ctx context.Context, reader client.Reader, cluster *openbaov1alpha1.OpenBaoCluster, sts *appsv1.StatefulSet, readReplica bool,
+	ctx context.Context, reader client.Reader, sts *appsv1.StatefulSet,
 ) error {
 	ordinal := *sts.Spec.Replicas - 1
-	mixed := portworkload.ServingRevision(sts) != sts.Status.UpdateRevision
-	if mixed && (readReplica || sts.Status.ReadyReplicas != ordinal || !workloadsvc.FrozenVoterUpgrade(cluster, sts)) {
+	if portworkload.ServingRevision(sts) != sts.Status.UpdateRevision {
 		return fmt.Errorf("scale-down target has an unconfirmed version transition")
 	}
 	deficit := *sts.Spec.Replicas - portworkload.ServingReplicas(sts)
 	if deficit < 0 || deficit > 1 {
 		return fmt.Errorf("workload current replica deficit is not one terminating scale-down victim")
 	}
-	if !mixed && deficit == 0 && t.frozen == nil {
+	if deficit == 0 {
 		return nil
 	}
 	pod, err := scaleDownPod(ctx, reader, sts, ordinal)
 	if err != nil {
 		return err
 	}
-	if pod.UID == "" || pod.DeletionTimestamp.IsZero() && (deficit > 0 || portworkload.PodReady(pod)) {
+	if pod.UID == "" || pod.DeletionTimestamp.IsZero() {
 		return fmt.Errorf("scale-down victim does not account for the observed replica deficit")
 	}
 	t.pinned[pod.Name] = pod.UID
@@ -257,7 +249,7 @@ func validateScaleDownWorkloadIdentity(cluster *openbaov1alpha1.OpenBaoCluster, 
 		return err
 	}
 	if sts.UID == "" || sts.ResourceVersion == "" || !sts.DeletionTimestamp.IsZero() ||
-		sts.Spec.Replicas == nil || *sts.Spec.Replicas < 0 ||
+		sts.Spec.Replicas == nil || *sts.Spec.Replicas < 0 || portworkload.VoterPartition(sts) != 0 ||
 		sts.Spec.ServiceName != resourceidentity.HeadlessServiceName(cluster) ||
 		sts.Status.ObservedGeneration < sts.Generation || (*sts.Spec.Replicas > 0 && portworkload.ServingRevision(sts) == "") ||
 		sts.Status.Replicas != *sts.Spec.Replicas {
@@ -278,12 +270,10 @@ func (t *scaleDownResumeTopology) addReadyPods(
 		if !pod.DeletionTimestamp.IsZero() || !portworkload.PodReady(pod) {
 			return fmt.Errorf("retained Pod %s is not ready", pod.Name)
 		}
-		if t.frozen != nil {
-			if pod.UID == "" {
-				return fmt.Errorf("retained Pod %s lacks a UID", pod.Name)
-			}
-			t.pinned[pod.Name] = pod.UID
+		if pod.UID == "" {
+			return fmt.Errorf("retained Pod %s lacks a UID", pod.Name)
 		}
+		t.pinned[pod.Name] = pod.UID
 		t.roles[pod.Name] = voter
 	}
 	return nil

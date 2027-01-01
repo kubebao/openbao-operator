@@ -38,7 +38,6 @@ type poolChange uint8
 
 const (
 	publishPools poolChange = iota
-	refreshVoters
 	observeVoterDecrement
 	reduceVoters
 	reduceReaders
@@ -47,10 +46,8 @@ const (
 // assessPools orders changes to both pools without authorizing a Raft action.
 // A frozen template must be revalidated at its published count. Otherwise
 // recover interrupted removals before starting a new one, voters first.
-func assessPools(voters, reads guardedStatefulSet, refreshOnly bool) poolChange {
+func assessPools(voters, reads guardedStatefulSet) poolChange {
 	switch {
-	case refreshOnly:
-		return refreshVoters
 	case voters.shrinking():
 		return reduceVoters
 	case !reads.shrinking():

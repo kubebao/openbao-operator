@@ -21,18 +21,22 @@ import (
 // AdoptVoters changes only a settled legacy pool. OnDelete exposes the
 // template even if an administrator or the node controller deletes a Pod.
 func (m *Manager) AdoptVoters(ctx context.Context, c *api.OpenBaoCluster, sts *appsv1.StatefulSet) (bool, error) {
-	if sts == nil || sts.Spec.UpdateStrategy.Type != appsv1.RollingUpdateStatefulSetStrategyType {
+	if sts == nil {
 		return false, nil
 	}
-	if portworkload.VoterPartition(sts) != 0 || c.Status.Upgrade != nil || c.Status.RollingPreparation() != nil {
+	legacy := sts.Spec.UpdateStrategy.Type == appsv1.RollingUpdateStatefulSetStrategyType
+	if sts.Annotations[constants.AnnotationVoterTemplateRepair] != "" || sts.Annotations[constants.AnnotationVoterRetryReset] != "" ||
+		legacy && (portworkload.VoterPartition(sts) != 0 || c.Status.Upgrade != nil || c.Status.RollingPreparation() != nil) {
 		return true, fmt.Errorf("voter StatefulSet %s has an unfinished legacy rollout: finish or recover it with the previous controller before migrating", sts.Name)
+	}
+	if !legacy {
+		return false, nil
 	}
 	if _, stamped := sts.Annotations[constants.AnnotationOpenBaoOwnerUID]; !stamped {
 		return true, m.RecordLegacyOwner(ctx, c, sts)
 	}
 	if !portworkload.RepairAllowed(c) || c.Status.OperationLock != nil ||
 		!portworkload.InstalledPool(c, sts, constants.LabelValueOpenBaoWorkloadPoolVoter) ||
-
 		!portworkload.RevisionsSettled(sts) || !portworkload.CurrentReplicasReady(sts) || sts.Status.UpdatedReplicas != *sts.Spec.Replicas ||
 		readVoterTemplate(sts).changesVersion(c) {
 		return true, nil

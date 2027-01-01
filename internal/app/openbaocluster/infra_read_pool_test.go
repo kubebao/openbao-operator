@@ -27,26 +27,22 @@ func TestAssessPools(t *testing.T) {
 	for _, tt := range []struct {
 		name          string
 		voters, reads guardedStatefulSet
-		refreshOnly   bool
 		want          poolChange
 	}{
-		{"stable pools", stable, pool(2, 2, 2), false, publishPools},
-		{"initial installation", guardedStatefulSet{}, guardedStatefulSet{}, false, publishPools},
-		{"refresh before reader recovery", stable, shrinkReads, true, refreshVoters},
-		{"refresh before reader creation", stable, guardedStatefulSet{}, true, refreshVoters},
-		{"refresh before draining readers", stable, drainReads, true, refreshVoters},
-		{"both pools shrinking", reducing, shrinkReads, false, reduceVoters},
-		{"unobserved voter decrement", pending, shrinkReads, false, observeVoterDecrement},
-		{"drain after voter decrement", pending, drainReads, false, observeVoterDecrement},
-		{"voter decrement observed", stable, shrinkReads, false, reduceReaders},
-		{"read pool unchanged", reducing, pool(2, 2, 2), false, reduceVoters},
-		{"read pool growing", reducing, pool(1, 1, 2), false, reduceVoters},
-		{"read pool absent", reducing, guardedStatefulSet{}, false, reduceVoters},
-		{"voter pool absent", guardedStatefulSet{}, shrinkReads, false, reduceReaders},
-		{"voters still scaling up", pool(5, 3, 5), shrinkReads, false, reduceReaders},
+		{"stable pools", stable, pool(2, 2, 2), publishPools},
+		{"initial installation", guardedStatefulSet{}, guardedStatefulSet{}, publishPools},
+		{"both pools shrinking", reducing, shrinkReads, reduceVoters},
+		{"unobserved voter decrement", pending, shrinkReads, observeVoterDecrement},
+		{"drain after voter decrement", pending, drainReads, observeVoterDecrement},
+		{"voter decrement observed", stable, shrinkReads, reduceReaders},
+		{"read pool unchanged", reducing, pool(2, 2, 2), reduceVoters},
+		{"read pool growing", reducing, pool(1, 1, 2), reduceVoters},
+		{"read pool absent", reducing, guardedStatefulSet{}, reduceVoters},
+		{"voter pool absent", guardedStatefulSet{}, shrinkReads, reduceReaders},
+		{"voters still scaling up", pool(5, 3, 5), shrinkReads, reduceReaders},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := assessPools(tt.voters, tt.reads, tt.refreshOnly); got != tt.want {
+			if got := assessPools(tt.voters, tt.reads); got != tt.want {
 				t.Fatalf("assessPools() = %v, want %v", got, tt.want)
 			}
 		})

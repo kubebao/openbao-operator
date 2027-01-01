@@ -1,7 +1,6 @@
 package workload
 
 import (
-	"cmp"
 	"context"
 	"errors"
 
@@ -12,7 +11,6 @@ import (
 	api "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceownership"
-	"github.com/kubebao/openbao-operator/internal/platform/semver"
 
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 )
@@ -24,7 +22,6 @@ const (
 	backfillVoterOwnerUID
 	waitForVoterPublication
 	continueVoterRollout
-	verifyCurrentVoterImage
 )
 
 // VoterChange selects one intermediate without changing the request.
@@ -39,25 +36,13 @@ const (
 	ReconcileVoters VoterAction = iota
 	FinishVoterRollout
 	GrowServingVoters
-	WithdrawVoterUpgrade
 	PrepareVoterUpgrade
-	RefreshVoterUpgrade
 )
-
-// RefreshOnly requires an observation at the published count before either
-// pool changes size. A withdrawal restores the serving version.
-func (v VoterChange) RefreshOnly() bool {
-	return v.Action == WithdrawVoterUpgrade || v.Action == RefreshVoterUpgrade
-}
-
-func (v VoterChange) Upgrade() bool {
-	return v.Action == PrepareVoterUpgrade || v.Action == RefreshVoterUpgrade
-}
 
 // PreparingUpgrade holds publication while growing the serving population
 // or preparing the upgrade itself.
 func (v VoterChange) PreparingUpgrade() bool {
-	return v.Upgrade() || v.Action == GrowServingVoters
+	return v.Action == PrepareVoterUpgrade || v.Action == GrowServingVoters
 }
 
 // AssessVoters selects the next voter change. A new image at the installed
@@ -67,89 +52,27 @@ func AssessVoters(cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet, spec Sta
 	if sts == nil || sts.Spec.Replicas == nil || spec.SkipReconciliation {
 		return request
 	}
-	v := readVoterTemplate(sts)
-	// A failed attempt can still need all of its voters for repair.
-	// An edit cannot add ordinals to the retry checkpoint.
-	if v.retainFailedPopulation(cluster, spec.Replicas) {
+	// A retry and an active transition both own the serving count.
+	if cluster.Status.Upgrade != nil {
 		return VoterChange{Replicas: *sts.Spec.Replicas}
 	}
-	if skipVoterRollout(cluster) {
+	if skipVoterRollout(cluster) || !pendingVersionUpgrade(cluster) {
 		return request
 	}
-	switch v.versionAction(cluster) {
-	case WithdrawVoterUpgrade:
-		return VoterChange{Replicas: *sts.Spec.Replicas, Action: WithdrawVoterUpgrade}
-	case PrepareVoterUpgrade:
-		return v.assessUpgrade(cluster, spec)
-	default:
-		return request
-	}
+	return readVoterTemplate(sts).assessUpgrade(cluster, spec)
 }
 
 func (v voterTemplate) assessUpgrade(cluster *api.OpenBaoCluster, spec StatefulSetSpec) VoterChange {
 	current := *v.sts.Spec.Replicas
 	switch {
-	case v.workloadOwnsRollout(cluster) && (v.hasDistinctRevisions() || v.hasReplacementHold(cluster)):
+	case v.workloadOwnsRollout(cluster):
 		return VoterChange{Replicas: current, Action: FinishVoterRollout}
 	case spec.Replicas > current:
 		// New ordinals join on the serving version before the upgrade.
 		return VoterChange{Replicas: spec.Replicas, Action: GrowServingVoters}
-	case v.staleUpgrade(cluster):
-		return VoterChange{Replicas: current, Action: RefreshVoterUpgrade}
 	default:
 		return VoterChange{Replicas: current, Action: PrepareVoterUpgrade}
 	}
-}
-
-func (v voterTemplate) staleUpgrade(cluster *api.OpenBaoCluster) bool {
-	// A replica edit or a return to the target after a blocked withdrawal
-	// invalidates the source generation. Revalidate at the live count.
-	sameTarget := pendingVersionUpgrade(cluster) && v.version != "" && semver.SameVersion(v.version, cluster.Spec.Version)
-	return !v.currentGeneration(cluster) && sameTarget &&
-		v.observedFrozen(cluster) && portworkload.CurrentReplicasReady(v.sts)
-}
-
-func (v voterTemplate) withdrawalRequested(cluster *api.OpenBaoCluster) bool {
-	return !skipVoterRollout(cluster) && v.versionAction(cluster) == WithdrawVoterUpgrade
-}
-
-// Both callers exclude paused and active upgrades. A return to the serving
-// version can withdraw an earlier target, even after another replica edit.
-func (v voterTemplate) versionAction(cluster *api.OpenBaoCluster) VoterAction {
-	switch {
-	case pendingVersionUpgrade(cluster):
-		return PrepareVoterUpgrade
-	case v.changesVersion(cluster):
-		return WithdrawVoterUpgrade
-	default:
-		return ReconcileVoters
-	}
-}
-
-// A withdrawal needs either the original fingerprint or the protected
-// single-voter publication. Neither proof permits activation.
-func (v voterTemplate) canWithdrawVoters(cluster *api.OpenBaoCluster) bool {
-	if v.marker != "" {
-		return v.observedFrozen(cluster) && portworkload.CurrentReplicasReady(v.sts)
-	}
-	source, ok := v.observedSourceGeneration(cluster)
-	return ok && source < cluster.Generation && v.repair == "" && v.hasDistinctRevisions() && v.frozenAtCurrentRevision()
-}
-
-// A failed attempt retains its selected population. Older failures
-// without recorded inputs can still have an OnDelete retry in progress.
-func (v voterTemplate) retainFailedPopulation(cluster *api.OpenBaoCluster, requested int32) bool {
-	progress := cluster.Status.Upgrade
-	if progress == nil || progress.Failure == nil {
-		return false
-	}
-	sts := v.sts
-	if progress.Inputs != nil || requested > *sts.Spec.Replicas {
-		return true
-	}
-	return cluster.Status.Initialized && portworkload.ServingPoolKnown(cluster) &&
-		progress.TargetVersion == cluster.Spec.Version && v.heldForRetry(cluster) && sts.DeletionTimestamp == nil &&
-		resourceownership.HasManagedControllerOwnerProof(sts, cluster, api.GroupVersion.WithKind("OpenBaoCluster"))
 }
 
 // VoterScaleDownResult distinguishes an ownership check from a rollout hold,
@@ -176,14 +99,6 @@ func (m *Manager) ReconcileVoterRolloutBeforeScaleDown(
 		return VoterScaleDownCheckSafety, nil
 	case backfillVoterOwnerUID:
 		return VoterScaleDownWaitForOwner, m.RecordLegacyOwner(ctx, cluster, sts)
-	case verifyCurrentVoterImage:
-		if err := m.checkVoterImages(ctx, template, cluster.Status.CurrentVersion); err != nil {
-			logger.Info("Waiting for voters to confirm the published OpenBao version", "statefulset", sts.Name)
-			if errors.Is(err, portworkload.ErrVoterTemplateRolloutPending) {
-				err = nil
-			}
-			return VoterScaleDownWaitForRollout, err
-		}
 	case continueVoterRollout:
 		// Check the configuration published at the current replica count.
 	default:
@@ -225,11 +140,8 @@ func (v voterTemplate) planVoterScaleDown(cluster *api.OpenBaoCluster, spec Stat
 	if spec.SkipReconciliation || skipVoterRollout(cluster) || cluster.Status.CurrentVersion == "" {
 		return waitForVoterPublication
 	}
-	if _, observed := v.publication(cluster); !observed || !v.workloadOwnsRollout(cluster) {
+	if _, ok := portworkload.VoterTemplateSource(cluster, v.sts); !ok || !observedVoterRevision(v.sts) || !v.workloadOwnsRollout(cluster) {
 		return waitForVoterPublication
-	}
-	if v.repair == "" && v.sts.Spec.UpdateStrategy.Type != appsv1.OnDeleteStatefulSetStrategyType && (pendingVersionUpgrade(cluster) || v.image != getContainerImage(cluster, spec.Image)) {
-		return verifyCurrentVoterImage
 	}
 	return continueVoterRollout
 }
@@ -258,80 +170,4 @@ func (v voterTemplate) beforeVoterRemoval(spec StatefulSetSpec) voterScaleDownAc
 		return backfillVoterOwnerUID
 	}
 	return checkScaleDownSafety
-}
-
-// FrozenVoterUpgrade identifies an observed upgrade for this generation with
-// no replacements released. The caller must still verify the retained voters.
-func FrozenVoterUpgrade(cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet) bool {
-	if sts == nil {
-		return false
-	}
-	v := readVoterTemplate(sts)
-	return v.publishedUpgrade(cluster) && (v.version == "" || semver.SameVersion(v.version, cluster.Spec.Version)) &&
-		v.observedFrozen(cluster)
-}
-
-// FrozenVoterPublicationForReadRecovery observes a version change before the
-// first voter release. The caller must match the publication to the execution.
-func FrozenVoterPublicationForReadRecovery(
-	cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet,
-) (portworkload.VoterPublication, bool) {
-	if cluster == nil || sts == nil || !cluster.Status.Initialized ||
-		!portworkload.ServingPoolKnown(cluster) {
-		return portworkload.VoterPublication{}, false
-	}
-	v := readVoterTemplate(sts)
-	published, ok := v.upgradePublication(cluster)
-	if !ok || !v.changesVersion(cluster) || !v.hasDistinctRevisions() || !v.frozenAtCurrentRevision() ||
-		published.Replicas != portworkload.RollingVoters(cluster, sts) || !beforeFirstVoterRelease(cluster.Status.Upgrade, published.Replicas) {
-		return portworkload.VoterPublication{}, false
-	}
-	return published, true
-}
-
-// A partition alone cannot prove that a running upgrade has never released a voter.
-func beforeFirstVoterRelease(p *api.UpgradeProgress, replicas int32) bool {
-	return p == nil || (!p.StartedAt.IsZero() && p.ExecutionID != "" && p.CurrentPartition == replicas &&
-		len(p.CompletedPods) == 0 && p.LastStepDownTime == nil)
-}
-
-func (v voterTemplate) observedFrozen(cluster *api.OpenBaoCluster) bool {
-	if skipVoterRollout(cluster) || !v.hasDistinctRevisions() || !v.partitionFrozen() {
-		return false
-	}
-	_, observed := v.publication(cluster)
-	return observed
-}
-
-// Before the first release, only the published version can distinguish a
-// mirror change from a frozen upgrade. After a release, check the version
-// that OpenBao actually registered on the new image.
-func (m *Manager) checkVoterImages(ctx context.Context, template voterTemplate, currentVersion string) error {
-	sts := template.sts
-	firstRelease := semver.SameVersion(template.version, currentVersion) && template.frozenAtCurrentRevision()
-	currentImage := ""
-	sameVersion := firstRelease
-	err := m.checkPoolPods(ctx, sts, func(ordinal int32, pod *corev1.Pod) bool {
-		image, registered := observedPodImage(sts, pod, currentVersion)
-		if image == "" {
-			return false
-		}
-		switch pod.Labels[appsv1.StatefulSetRevisionLabel] {
-		case sts.Status.CurrentRevision:
-			currentImage = cmp.Or(currentImage, image)
-			return image == currentImage
-		case sts.Status.UpdateRevision:
-			if firstRelease || image != template.image {
-				return false
-			}
-			sameVersion = sameVersion || registered && template.ordinalReleased(ordinal)
-			return true
-		default:
-			return false
-		}
-	})
-	if err == nil && (currentImage == "" || (currentImage != template.image && !sameVersion)) {
-		return portworkload.ErrVoterTemplateRolloutPending
-	}
-	return err
 }
