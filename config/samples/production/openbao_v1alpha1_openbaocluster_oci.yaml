@@ -1,113 +1,115 @@
-# OpenBaoCluster with OCI KMS Auto-Unseal
-#
-# This example demonstrates using Oracle Cloud Infrastructure (OCI) Key Management Service
-# for auto-unseal instead of storing the unseal key in Kubernetes Secrets.
-#
-# Prerequisites:
-# - OCI KMS vault and master encryption key created
-# - OCI KMS permissions for the runtime principal
-# - Default OCI principal configured (for example instance principal), or OCI API-key credentials
-#
-# See: https://openbao.org/docs/configuration/seal/ocikms/
+# OCI Vault with API key authentication. Mount the SDK config and its private key from oci-kms.
+# New cluster only. Review config/samples/README.md before changing GitOps sources.
 apiVersion: kubebao.org/v1alpha1
 kind: OpenBaoCluster
 metadata:
-  labels:
-    app.kubernetes.io/name: openbao-operator
-    app.kubernetes.io/managed-by: kustomize
-  name: openbaocluster-oci
+  name: bao-oci
 spec:
   profile: Hardened
   controllerJWTMode: Target
-  version: "2.4.4"
   replicas: 3
+  version: "2.7.4"
+  image: ghcr.io/openbao/openbao:2.7.4@sha256:6e7c059d654591ae0bc342e9d86d7f8e8c63ecc3353d1b7ea9087da302969908
+  imageVerification:
+    enabled: true
+    failurePolicy: Block
+    issuer: https://token.actions.githubusercontent.com
+    subject: https://github.com/openbao/openbao/.github/workflows/release-images.yml@refs/tags/v2.7.4
+  operatorImageVerification:
+    enabled: true
+    failurePolicy: Block
+  storage:
+    size: 10Gi
+  deletionPolicy: Retain
+  service:
+    type: ClusterIP
+  # Supply bao-oci-tls-ca and bao-oci-tls-server in the tenant namespace.
   tls:
     enabled: true
     mode: External
-  storage:
-    size: "10Gi"
-  deletionPolicy: Retain
-  # Structured configuration
   configuration:
-    logLevel: "info"
-    ui: true
-    logging:
-      format: "json"
-  # OCI KMS seal configuration
+    plugin:
+      autoDownload: true
+      autoRegister: true
+      downloadBehavior: fail
+  plugins:
+    - type: kms
+      name: ocikms
+      image: ghcr.io/openbao/openbao-plugin-kms-oci:v0.1.1@sha256:dd666ab68d9ce404e0405a7c4456adb96599c7e53aeb653a089eff6fc535ce67
   unseal:
     type: ocikms
+    credentialsSecretRef:
+      name: oci-kms
     ocikms:
-      # OCID of the master encryption key
-      keyID: "ocid1.key.oc1.us-ashburn-1.example.uniqueid"
-      # OCI KMS crypto endpoint
-      cryptoEndpoint: "https://kms.us-ashburn-1.oraclecloud.com"
-      # OCI KMS management endpoint
-      managementEndpoint: "https://kms.us-ashburn-1.oraclecloud.com"
-      # Optional: enable OCI API-key authentication through an OCI SDK config file.
-      # When omitted or false, OpenBao uses the default OCI principal flow.
-      # authTypeAPIKey: true
-    # Optional: If using OCI API-key authentication
-    # credentialsSecretRef:
-    #   name: oci-kms-credentials
-    #
-    # The referenced Secret must contain:
-    # - config: OCI SDK config file with a [DEFAULT] profile
-    # - the private key file referenced by key_file in that config, mounted under /etc/bao/seal-creds
-  # Self-initialization (required for Hardened profile)
+      authTypeAPIKey: true
+      keyID: ocid1.key.oc1.us-ashburn-1.example.uniqueid
+      cryptoEndpoint: https://example-crypto.kms.us-ashburn-1.oraclecloud.com
+      managementEndpoint: https://example-management.kms.us-ashburn-1.oraclecloud.com
+  network:
+    trustedIngressPeers:
+      - namespaceSelector:
+          matchLabels:
+            kubernetes.io/metadata.name: platform-ops
+        podSelector:
+          matchLabels:
+            app.kubernetes.io/name: bao-client
+    egressRules:
+      # Replace the documentation addresses with all required endpoint ranges.
+      - to:
+          - ipBlock:
+              cidr: 192.0.2.10/32 # Human identity provider
+          - ipBlock:
+              cidr: 192.0.2.12/32 # Plugin registry and download endpoints
+          - ipBlock:
+              cidr: 192.0.2.13/32 # Key service and provider authentication
+        ports:
+          - protocol: TCP
+            port: 443
+  # Choose an encrypted ReadWriteMany class and collect records off the volume.
+  auditFileStorage:
+    mode: ManagedPVC
+    size: 20Gi
+    storageClassName: rwx-encrypted
+  audit:
+    - type: file
+      path: secure-audit
+      fileOptions:
+        filePath: /openbao/audit/audit.jsonl
+        mode: "0600"
   selfInit:
     enabled: true
     oidc:
       enabled: true
     requests:
-      # Replace the example issuer and audience with values tested against your identity provider.
-      - name: enable-human-jwt-auth
+      # Independent human login for checking Raft membership. This role cannot
+      # export snapshots. Plan administrator access before first initialization.
+      - name: define-raft-reader
         operation: update
-        path: sys/auth/jwt
-        authMethod:
-          type: jwt
-      - name: configure-human-jwt-auth
-        operation: update
-        path: auth/jwt/config
-        data:
-          jwks_url: "https://idp.example.com/.well-known/jwks.json"
-          bound_issuer: "https://idp.example.com/"
-      - name: create-platform-operator-policy
-        operation: update
-        path: sys/policies/acl/platform-operator
+        path: sys/policies/acl/raft-reader
         policy:
           policy: |
-            path "*" {
-              capabilities = ["create", "read", "update", "delete", "list", "sudo"]
-            }
-      - name: bind-platform-operator-role
+            path "auth/token/lookup-self" { capabilities = ["read"] }
+            path "sys/storage/raft/configuration" { capabilities = ["read"] }
+      - name: enable-human-jwt
         operation: update
-        path: auth/jwt/role/platform-operator
+        path: sys/auth/human
+        authMethod:
+          type: jwt
+      - name: configure-human-jwt
+        operation: update
+        path: auth/human/config
+        data:
+          oidc_discovery_url: https://idp.example.com/realms/operations
+          bound_issuer: https://idp.example.com/realms/operations
+      - name: bind-raft-reader
+        operation: update
+        path: auth/human/role/raft-reader
         data:
           role_type: jwt
-          bound_audiences:
-            - openbao
-          bound_claims:
-            groups: platform-operators
           user_claim: sub
-          token_policies:
-            - platform-operator
----
-# Example: Create OCI KMS credentials Secret (only if using authTypeAPIKey: true)
-# apiVersion: v1
-# kind: Secret
-# metadata:
-#   name: oci-kms-credentials
-#   namespace: openbaocluster-oci
-# type: Opaque
-# stringData:
-#   config: |
-#     [DEFAULT]
-#     user=ocid1.user.oc1..example
-#     fingerprint=aa:bb:cc:dd:ee:ff:00:11:22:33:44:55:66:77:88:99
-#     tenancy=ocid1.tenancy.oc1..example
-#     region=us-ashburn-1
-#     key_file=/etc/bao/seal-creds/private.pem
-#   private.pem: |
-#     -----BEGIN RSA PRIVATE KEY-----
-#     ...
-#     -----END RSA PRIVATE KEY-----
+          bound_subject: replace-with-operator-subject
+          bound_audiences: [bao-oci]
+          token_policies: [raft-reader]
+          token_no_default_policy: true
+          token_ttl: 15m
+          token_max_ttl: 15m

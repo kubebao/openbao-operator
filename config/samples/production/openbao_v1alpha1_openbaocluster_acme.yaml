@@ -1,181 +1,158 @@
-# OpenBaoCluster with ACME TLS (Native OpenBao ACME Client)
-#
-# This example demonstrates using OpenBao's native ACME client for automatic
-# certificate management via the ACME protocol (e.g., Let's Encrypt).
-#
-# Key Characteristics of ACME Mode:
-# - No TLS Secrets created or mounted (certificates managed entirely by OpenBao)
-# - No TLS reload wrapper needed (ShareProcessNamespace disabled)
-# - Automatic certificate acquisition and rotation via ACME protocol
-# - HA replicas share ACME state through a ReadWriteMany cache PVC
-# - Zero trust: operator never possesses private keys
-# - Compatible with Hardened security profile
-#
-# Prerequisites:
-# - OpenBao v2.4.0 or later (ACME support)
-# - Valid domain name with DNS pointing to the cluster
-# - Network access to ACME directory URL (e.g., Let's Encrypt)
-# - For internal networks, DNS challenges may be required instead of HTTP challenges
-#
-# See: https://openbao.org/docs/configuration/listener/tcp/#acme-parameters
+# ACME with Gateway TLS passthrough. Prepare DNS, a TLSRoute listener and shared storage.
+# New cluster only. Review config/samples/README.md before changing GitOps sources.
 apiVersion: kubebao.org/v1alpha1
 kind: OpenBaoCluster
 metadata:
-  labels:
-    app.kubernetes.io/name: openbao-operator
-    app.kubernetes.io/managed-by: kustomize
-  name: openbaocluster-acme
+  name: bao-acme
 spec:
-  # Hardened profile is compatible with ACME mode
   profile: Hardened
   controllerJWTMode: Target
-  version: "2.4.4"
   replicas: 3
-  # ACME TLS mode - OpenBao manages certificates automatically
+  version: "2.7.4"
+  image: ghcr.io/openbao/openbao:2.7.4@sha256:6e7c059d654591ae0bc342e9d86d7f8e8c63ecc3353d1b7ea9087da302969908
+  imageVerification:
+    enabled: true
+    failurePolicy: Block
+    issuer: https://token.actions.githubusercontent.com
+    subject: https://github.com/openbao/openbao/.github/workflows/release-images.yml@refs/tags/v2.7.4
+  operatorImageVerification:
+    enabled: true
+    failurePolicy: Block
+  storage:
+    size: 10Gi
+  deletionPolicy: Retain
+  service:
+    type: ClusterIP
   tls:
     enabled: true
     mode: ACME
     acme:
-      # ACME directory URL (Let's Encrypt production)
-      directoryURL: "https://acme-v02.api.letsencrypt.org/directory"
-      # Domain names for which to obtain the certificate (multi-SAN).
-      domains:
-        - "openbao.example.com"
-      # Select a StorageClass that supports ReadWriteMany when the default does not.
+      # Use an issuer trusted by OpenBao, the controller and lifecycle Jobs.
+      directoryURL: https://acme.example.com/directory
+      domains: [openbao.example.com]
+      email: admin@example.com
       sharedCache:
         mode: ManagedPVC
-        size: "1Gi"
-      # Optional: Email address for CA notifications about certificate expiration
-      email: "admin@example.com"
-      # Note: For internal networks, you may need to use DNS challenges.
-      # See OpenBao's ACME documentation for advanced configuration options.
-  storage:
-    size: "10Gi"
-  deletionPolicy: Retain
-  # Hardened profile note: external dependencies (ACME directory, KMS, object storage, etc.)
-  # require explicit egress rules. Replace this documentation-only CIDR with the ranges
-  # for your endpoints, or use in-cluster selectors.
-  network:
-    egressRules:
-      - to:
-          - ipBlock:
-              cidr: 203.0.113.0/24
-        ports:
-          - protocol: TCP
-            port: 443
-  # Structured configuration
-  configuration:
-    # Log level
-    logLevel: "info"
-    # ACME CA root for verifying ACME directory server (e.g., when using internal ACME server)
-    # acmeCARoot: "/etc/bao/seal-creds/ca.crt"
-    # Structured logging
-    logging:
-      format: "json"
-    # UI enabled
-    ui: true
-  # External access for ACME mode must be TLS passthrough.
-  # TLS termination at an Ingress/Gateway prevents OpenBao from completing ACME challenges.
+        storageClassName: rwx-encrypted
+        size: 1Gi
   gateway:
     enabled: true
-    tlsPassthrough: true
     gatewayRef:
       name: traefik-gateway
-      namespace: default
-    hostname: "openbao.example.com"
-  # External KMS auto-unseal (required for Hardened profile)
+      namespace: gateway-system
+    hostname: openbao.example.com
+    tlsPassthrough: true
+  configuration:
+    plugin:
+      autoDownload: true
+      autoRegister: true
+      downloadBehavior: fail
+  plugins:
+    - type: kms
+      name: awskms
+      image: ghcr.io/openbao/openbao-plugin-kms-aws:v0.1.1@sha256:24a0a1294385a34224848d0d6ff2c9287f9c9b0ded1de953cc539dc76ced160c
+  serviceAccount:
+    annotations:
+      eks.amazonaws.com/role-arn: arn:aws:iam::123456789012:role/bao-acme-unseal
   unseal:
     type: awskms
     awskms:
       region: us-east-1
       kmsKeyID: alias/openbao-unseal
-      # Optional: Custom KMS endpoint (for VPC endpoints)
-      # endpoint: "https://kms.us-east-1.amazonaws.com"
-    # Optional: If not using IRSA (IAM Roles for Service Accounts)
-    # credentialsSecretRef:
-    #   name: aws-kms-credentials
-  # Both profiles require self-initialization with OIDC for new clusters.
+  network:
+    trustedIngressPeers:
+      - namespaceSelector:
+          matchLabels:
+            kubernetes.io/metadata.name: platform-ops
+        podSelector:
+          matchLabels:
+            app.kubernetes.io/name: bao-client
+      - namespaceSelector:
+          matchLabels:
+            kubernetes.io/metadata.name: gateway-system
+        podSelector:
+          matchLabels:
+            app.kubernetes.io/name: traefik
+    egressRules:
+      # Replace the documentation addresses with all required endpoint ranges.
+      - to:
+          - ipBlock:
+              cidr: 192.0.2.10/32 # Human identity provider
+          - ipBlock:
+              cidr: 192.0.2.11/32 # S3-compatible storage
+          - ipBlock:
+              cidr: 192.0.2.12/32 # Plugin registry and download endpoints
+          - ipBlock:
+              cidr: 192.0.2.13/32 # Key service and provider authentication
+          - ipBlock:
+              cidr: 192.0.2.14/32 # ACME service
+        ports:
+          - protocol: TCP
+            port: 443
+  # Choose an encrypted ReadWriteMany class and collect records off the volume.
+  auditFileStorage:
+    mode: ManagedPVC
+    size: 20Gi
+    storageClassName: rwx-encrypted
+  audit:
+    - type: file
+      path: secure-audit
+      fileOptions:
+        filePath: /openbao/audit/audit.jsonl
+        mode: "0600"
   selfInit:
     enabled: true
     oidc:
       enabled: true
     requests:
-      # Enable file audit logging
-      - name: enable-file-audit
+      # Independent human login for checking Raft membership. This role cannot
+      # export snapshots. Plan administrator access before first initialization.
+      - name: define-raft-reader
         operation: update
-        path: sys/audit/file
-        auditDevice:
-          type: file
-          fileOptions:
-            filePath: /var/log/openbao/audit.log
-      # Review the permissions before binding this policy to an identity.
-      - name: create-admin-policy
-        operation: update
-        path: sys/policies/acl/admin
+        path: sys/policies/acl/raft-reader
         policy:
           policy: |
-            path "*" {
-              capabilities = ["create", "read", "update", "delete", "list", "sudo"]
-            }
-      # Replace the example issuer and audience with values tested against your identity provider.
-      - name: enable-human-jwt-auth
+            path "auth/token/lookup-self" { capabilities = ["read"] }
+            path "sys/storage/raft/configuration" { capabilities = ["read"] }
+      - name: enable-human-jwt
         operation: update
-        path: sys/auth/jwt
+        path: sys/auth/human
         authMethod:
           type: jwt
-      - name: configure-human-jwt-auth
+      - name: configure-human-jwt
         operation: update
-        path: auth/jwt/config
+        path: auth/human/config
         data:
-          jwks_url: "https://idp.example.com/.well-known/jwks.json"
-          bound_issuer: "https://idp.example.com/"
-      - name: bind-human-jwt-role
+          oidc_discovery_url: https://idp.example.com/realms/operations
+          bound_issuer: https://idp.example.com/realms/operations
+      - name: bind-raft-reader
         operation: update
-        path: auth/jwt/role/platform-operator
+        path: auth/human/role/raft-reader
         data:
           role_type: jwt
-          bound_audiences:
-            - openbao
-          bound_claims:
-            groups: platform-operators
           user_claim: sub
-          token_policies:
-            - admin
-  # Image verification for supply chain security
-  # Custom Hardened trust roots require `useimagetrustroots` on this OpenBaoCluster.
-  imageVerification:
-    enabled: true
-    issuer: "https://token.actions.githubusercontent.com"
-    subject: "https://github.com/openbao/openbao/.github/workflows/release.yml@refs/tags/v2.4.4"
-    # PEM-encoded Cosign public key for signature verification.
-    # Download the official OpenBao public key from: https://openbao.org/docs/install/#cosign-and-rekor
-    # publicKey: |
-    #   -----BEGIN PUBLIC KEY-----
-    #   MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE...
-    #   -----END PUBLIC KEY-----
-    failurePolicy: Block
-  # Scheduled backups with JWT Auth
+          bound_subject: replace-with-operator-subject
+          bound_audiences: [bao-acme]
+          token_policies: [raft-reader]
+          token_no_default_policy: true
+          token_ttl: 15m
+          token_max_ttl: 15m
+  # Configure backups before first initialization. The Job uses the generated
+  # openbao-operator-backup JWT role. Only the storage client uses the S3 Secret.
   backup:
-    schedule: "0 3 * * *" # Daily at 3 AM
-    # Custom backup images require `usecustomexecutables` on this OpenBaoCluster.
-    image: "openbao-backup:latest"
+    schedule: "0 3 * * *"
     target:
-      endpoint: "https://s3.amazonaws.com"
-      bucket: "openbao-backups"
-      pathPrefix: "clusters/openbaocluster-acme"
+      provider: s3
+      endpoint: https://s3.example.com
+      bucket: bao-acme-snapshots
+      pathPrefix: clusters
+      s3:
+        region: us-east-1
+        usePathStyle: true
       credentialsSecretRef:
-        name: s3-backup-credentials
-    jwtAuthRole: backup
+        name: bao-acme-s3
     retention:
-      maxCount: 7
-      maxAge: "168h" # 7 days
-  # Upgrade configuration
+      maxCount: 14
+      maxAge: 336h
   upgrade:
     preUpgradeSnapshot: true
----
-# Note: When using ACME mode:
-# - No TLS Secrets need to be created manually
-# - OpenBao handles certificate acquisition and rotation automatically
-# - The operator does not create or mount `<cluster>-tls-ca` / `<cluster>-tls-server` Secrets in ACME mode
-# - For external access, use TLS passthrough (Gateway `TLSRoute` or an L4 load balancer)
-# - Ensure DNS is properly configured to point to your ingress/gateway

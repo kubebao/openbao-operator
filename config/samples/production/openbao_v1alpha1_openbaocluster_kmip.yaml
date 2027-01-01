@@ -1,114 +1,111 @@
-# OpenBaoCluster with KMIP Auto-Unseal
-#
-# This example demonstrates using a KMIP (Key Management Interoperability Protocol)
-# server for auto-unseal. KMIP is a standard protocol for key management operations.
-#
-# Prerequisites:
-# - KMIP server accessible from the cluster
-# - Client certificate and key for authenticating to the KMIP server
-# - CA certificate for verifying the KMIP server's TLS certificate
-#
-# See: https://openbao.org/docs/configuration/seal/kmip/
+# KMIP with mutual TLS. Supply client.crt, client.key and ca.crt in the kmip-client Secret.
+# New cluster only. Review config/samples/README.md before changing GitOps sources.
 apiVersion: kubebao.org/v1alpha1
 kind: OpenBaoCluster
 metadata:
-  labels:
-    app.kubernetes.io/name: openbao-operator
-    app.kubernetes.io/managed-by: kustomize
-  name: openbaocluster-kmip
+  name: bao-kmip
 spec:
   profile: Hardened
   controllerJWTMode: Target
-  version: "2.4.4"
   replicas: 3
+  version: "2.7.4"
+  image: ghcr.io/openbao/openbao:2.7.4@sha256:6e7c059d654591ae0bc342e9d86d7f8e8c63ecc3353d1b7ea9087da302969908
+  imageVerification:
+    enabled: true
+    failurePolicy: Block
+    issuer: https://token.actions.githubusercontent.com
+    subject: https://github.com/openbao/openbao/.github/workflows/release-images.yml@refs/tags/v2.7.4
+  operatorImageVerification:
+    enabled: true
+    failurePolicy: Block
+  storage:
+    size: 10Gi
+  deletionPolicy: Retain
+  service:
+    type: ClusterIP
+  # Supply bao-kmip-tls-ca and bao-kmip-tls-server in the tenant namespace.
   tls:
     enabled: true
     mode: External
-  storage:
-    size: "10Gi"
-  deletionPolicy: Retain
-  # Structured configuration
-  configuration:
-    logLevel: "info"
-    ui: true
-    logging:
-      format: "json"
-  # KMIP seal configuration
   unseal:
     type: kmip
+    credentialsSecretRef:
+      name: kmip-client
     kmip:
-      # Endpoint and wrapping-key identifier in the KMIP server
-      endpoint: "kmip.example.com:5696"
+      endpoint: kmip.example.com:5696
+      serverName: kmip.example.com
       kmsKeyID: "1"
-      # Path to client certificate for KMIP communication
-      clientCert: "/etc/bao/seal-creds/client.crt"
-      # Path to private key for KMIP communication
-      clientKey: "/etc/bao/seal-creds/client.key"
-      # Path to CA certificate for KMIP communication
-      caCert: "/etc/bao/seal-creds/ca.crt"
-      # Optional: SNI server name for TLS
-      serverName: "kmip.example.com"
-    # Optional: Reference to Secret containing KMIP certificates
-    # credentialsSecretRef:
-    #   name: kmip-certificates
-  # Self-initialization (required for Hardened profile)
+      clientCert: /etc/bao/seal-creds/client.crt
+      clientKey: /etc/bao/seal-creds/client.key
+      caCert: /etc/bao/seal-creds/ca.crt
+      encryptAlg: AES_GCM
+  network:
+    trustedIngressPeers:
+      - namespaceSelector:
+          matchLabels:
+            kubernetes.io/metadata.name: platform-ops
+        podSelector:
+          matchLabels:
+            app.kubernetes.io/name: bao-client
+    egressRules:
+      - to:
+          - ipBlock:
+              cidr: 192.0.2.20/32 # KMIP server
+        ports:
+          - protocol: TCP
+            port: 5696
+      # Replace the documentation addresses with all required endpoint ranges.
+      - to:
+          - ipBlock:
+              cidr: 192.0.2.10/32 # Human identity provider
+        ports:
+          - protocol: TCP
+            port: 443
+  # Choose an encrypted ReadWriteMany class and collect records off the volume.
+  auditFileStorage:
+    mode: ManagedPVC
+    size: 20Gi
+    storageClassName: rwx-encrypted
+  audit:
+    - type: file
+      path: secure-audit
+      fileOptions:
+        filePath: /openbao/audit/audit.jsonl
+        mode: "0600"
   selfInit:
     enabled: true
     oidc:
       enabled: true
     requests:
-      # Replace the example issuer and audience with values tested against your identity provider.
-      - name: enable-human-jwt-auth
+      # Independent human login for checking Raft membership. This role cannot
+      # export snapshots. Plan administrator access before first initialization.
+      - name: define-raft-reader
         operation: update
-        path: sys/auth/jwt
-        authMethod:
-          type: jwt
-      - name: configure-human-jwt-auth
-        operation: update
-        path: auth/jwt/config
-        data:
-          jwks_url: "https://idp.example.com/.well-known/jwks.json"
-          bound_issuer: "https://idp.example.com/"
-      - name: create-platform-operator-policy
-        operation: update
-        path: sys/policies/acl/platform-operator
+        path: sys/policies/acl/raft-reader
         policy:
           policy: |
-            path "*" {
-              capabilities = ["create", "read", "update", "delete", "list", "sudo"]
-            }
-      - name: bind-platform-operator-role
+            path "auth/token/lookup-self" { capabilities = ["read"] }
+            path "sys/storage/raft/configuration" { capabilities = ["read"] }
+      - name: enable-human-jwt
         operation: update
-        path: auth/jwt/role/platform-operator
+        path: sys/auth/human
+        authMethod:
+          type: jwt
+      - name: configure-human-jwt
+        operation: update
+        path: auth/human/config
+        data:
+          oidc_discovery_url: https://idp.example.com/realms/operations
+          bound_issuer: https://idp.example.com/realms/operations
+      - name: bind-raft-reader
+        operation: update
+        path: auth/human/role/raft-reader
         data:
           role_type: jwt
-          bound_audiences:
-            - openbao
-          bound_claims:
-            groups: platform-operators
           user_claim: sub
-          token_policies:
-            - platform-operator
----
-# Example: Create KMIP certificates Secret
-# The Secret should contain the client certificate, key, and CA certificate
-#
-# apiVersion: v1
-# kind: Secret
-# metadata:
-#   name: kmip-certificates
-#   namespace: openbaocluster-kmip
-# type: Opaque
-# stringData:
-#   client.crt: |
-#     -----BEGIN CERTIFICATE-----
-#     ...
-#     -----END CERTIFICATE-----
-#   client.key: |
-#     -----BEGIN PRIVATE KEY-----
-#     ...
-#     -----END PRIVATE KEY-----
-#   ca.pem: |
-#     -----BEGIN CERTIFICATE-----
-#     ...
-#     -----END CERTIFICATE-----
+          bound_subject: replace-with-operator-subject
+          bound_audiences: [bao-kmip]
+          token_policies: [raft-reader]
+          token_no_default_policy: true
+          token_ttl: 15m
+          token_max_ttl: 15m

@@ -65,7 +65,7 @@ spec:
   plugins:
     - type: kms
       name: awskms
-      image: ghcr.io/openbao/openbao-plugin-kms-awskms:<plugin-version>@sha256:<manifest-digest>
+      image: ghcr.io/openbao/openbao-plugin-kms-aws:<plugin-version>@sha256:<manifest-digest>
   unseal:
     type: awskms
     awskms:
@@ -73,9 +73,10 @@ spec:
       kmsKeyID: <existing-key-arn>
 ```
 
-Replace the placeholders with the selected plugin release, verified manifest
-digest, and existing KMS key. Supply credentials through the existing workload
-identity or `spec.unseal.credentialsSecretRef` configuration.
+Set the plugin `name` to the seal type. The [published image](https://github.com/openbao/openbao-plugins)
+can use a different name. For example, the `awskms` seal uses the `openbao-plugin-kms-aws` image.
+Replace the placeholders with the selected plugin release, verified manifest digest and existing KMS key.
+Supply credentials through the existing workload identity or `spec.unseal.credentialsSecretRef` configuration.
 
 When an OCI reference has no tag, set `version`. When it has no digest, set
 `sha256sum` to the checksum of the extracted binary, not the image digest.

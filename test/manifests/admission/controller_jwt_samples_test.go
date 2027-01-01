@@ -15,6 +15,7 @@ import (
 
 	api "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/hardenedcontract"
+	"github.com/kubebao/openbao-operator/internal/port/openbao"
 )
 
 func TestNewClusterSamplesUseTargetBootstrap(t *testing.T) {
@@ -46,6 +47,7 @@ func TestNewClusterSamplesUseTargetBootstrap(t *testing.T) {
 					require.Equal(t, api.ProfileHardened, cluster.Spec.Profile)
 					require.Equal(t, api.DeletionPolicyRetain, cluster.Spec.DeletionPolicy)
 					require.Nil(t, hardenedcontract.EvaluateSpec(&cluster.Spec))
+					require.NoError(t, openbao.ValidateSealPlugins(&cluster))
 				}
 				require.Equal(t, api.ControllerJWTModeTarget, cluster.Spec.ControllerJWTMode)
 				require.NotNil(t, cluster.Spec.SelfInit)

@@ -1,200 +1,135 @@
-# Hardened example with External TLS, AWS KMS and a separate human JWT login.
-# Supply the TLS Secrets and KMS identity before creating the cluster. Replace the
-# sample CIDR, issuer and audience. Check the audit path is writable and durable.
-# Review the broad admin policy before binding it to an identity.
-#
-# Self-init configures the controller's JWT authentication and revokes the initial
-# root token. Test a new human login before relying on this service.
-# See website/content/docs/operate/production-readiness.md.
+# AWS KMS, external TLS and scheduled snapshots. Use separate identities for KMS and S3.
+# New cluster only. Review config/samples/README.md before changing GitOps sources.
 apiVersion: kubebao.org/v1alpha1
 kind: OpenBaoCluster
 metadata:
-  labels:
-    app.kubernetes.io/name: openbao-operator
-    app.kubernetes.io/managed-by: kustomize
-  name: openbaocluster-hardened
+  name: bao-hardened
 spec:
-  # Hardened security profile - REQUIRED for production
   profile: Hardened
   controllerJWTMode: Target
-  version: "2.4.4"
-  image: "openbao/openbao:2.4.4"
   replicas: 3
-  # External TLS uses the following Secrets in the cluster namespace.
-  # - <cluster-name>-tls-ca: CA certificate (ca.crt, optionally ca.key)
-  # - <cluster-name>-tls-server: Server certificate (tls.crt, tls.key, ca.crt)
+  version: "2.7.4"
+  image: ghcr.io/openbao/openbao:2.7.4@sha256:6e7c059d654591ae0bc342e9d86d7f8e8c63ecc3353d1b7ea9087da302969908
+  imageVerification:
+    enabled: true
+    failurePolicy: Block
+    issuer: https://token.actions.githubusercontent.com
+    subject: https://github.com/openbao/openbao/.github/workflows/release-images.yml@refs/tags/v2.7.4
+  operatorImageVerification:
+    enabled: true
+    failurePolicy: Block
+  storage:
+    size: 10Gi
+  deletionPolicy: Retain
+  service:
+    type: ClusterIP
+  # Supply bao-hardened-tls-ca and bao-hardened-tls-server in the tenant namespace.
   tls:
     enabled: true
     mode: External
-  storage:
-    size: "10Gi"
-  deletionPolicy: Retain
-  # Hardened profile note: external dependencies (KMS, object storage, etc.) require explicit
-  # egress rules. Replace this documentation-only CIDR with the ranges for your endpoints,
-  # or use in-cluster selectors.
-  network:
-    egressRules:
-      - to:
-          - ipBlock:
-              cidr: 203.0.113.0/24
-        ports:
-          - protocol: TCP
-            port: 443
-  # Structured configuration for production use
   configuration:
-    # Log level for production (warn is less verbose than debug)
-    logLevel: "warn"
-    # Structured logging for better log aggregation
-    logging:
-      format: "json"
-    # Lease/TTL configuration for production
-    defaultLeaseTTL: "720h" # 30 days
-    maxLeaseTTL: "8760h" # 1 year
-    # UI enabled for management
-    ui: true
-  # External KMS auto-unseal (required for Hardened profile)
-  # No static unseal key Secret is created - the root of trust is the KMS service
+    plugin:
+      autoDownload: true
+      autoRegister: true
+      downloadBehavior: fail
+  plugins:
+    - type: kms
+      name: awskms
+      image: ghcr.io/openbao/openbao-plugin-kms-aws:v0.1.1@sha256:24a0a1294385a34224848d0d6ff2c9287f9c9b0ded1de953cc539dc76ced160c
+  serviceAccount:
+    annotations:
+      eks.amazonaws.com/role-arn: arn:aws:iam::123456789012:role/bao-hardened-unseal
   unseal:
-    type: awskms # Required: external KMS only (awskms, gcpckms, azurekeyvault, transit, kmip, ocikms, or pkcs11)
+    type: awskms
     awskms:
       region: us-east-1
       kmsKeyID: alias/openbao-unseal
-      # Optional: Custom KMS endpoint (for VPC endpoints)
-      # endpoint: "https://kms.us-east-1.amazonaws.com"
-    # Optional: If not using IRSA (IAM Roles for Service Accounts)
-    # credentialsSecretRef:
-    #   name: aws-kms-credentials
-  # Self-initialization (required for Hardened profile)
-  # Root token is automatically revoked after initialization - no root token Secret is created
+  network:
+    trustedIngressPeers:
+      - namespaceSelector:
+          matchLabels:
+            kubernetes.io/metadata.name: platform-ops
+        podSelector:
+          matchLabels:
+            app.kubernetes.io/name: bao-client
+    egressRules:
+      # Replace the documentation addresses with all required endpoint ranges.
+      - to:
+          - ipBlock:
+              cidr: 192.0.2.10/32 # Human identity provider
+          - ipBlock:
+              cidr: 192.0.2.11/32 # S3-compatible storage
+          - ipBlock:
+              cidr: 192.0.2.12/32 # Plugin registry and download endpoints
+          - ipBlock:
+              cidr: 192.0.2.13/32 # Key service and provider authentication
+        ports:
+          - protocol: TCP
+            port: 443
+  # Choose an encrypted ReadWriteMany class and collect records off the volume.
+  auditFileStorage:
+    mode: ManagedPVC
+    size: 20Gi
+    storageClassName: rwx-encrypted
+  audit:
+    - type: file
+      path: secure-audit
+      fileOptions:
+        filePath: /openbao/audit/audit.jsonl
+        mode: "0600"
   selfInit:
-    enabled: true # Required for Hardened profile
+    enabled: true
     oidc:
       enabled: true
     requests:
-      # Enable file audit logging
-      - name: enable-file-audit
+      # Independent human login for checking Raft membership. This role cannot
+      # export snapshots. Plan administrator access before first initialization.
+      - name: define-raft-reader
         operation: update
-        path: sys/audit/file
-        auditDevice:
-          type: file
-          fileOptions:
-            filePath: /var/log/openbao/audit.log
-      # This policy grants broad permissions on every path.
-      - name: create-admin-policy
-        operation: update
-        path: sys/policies/acl/admin
+        path: sys/policies/acl/raft-reader
         policy:
           policy: |
-            path "*" {
-              capabilities = ["create", "read", "update", "delete", "list", "sudo"]
-            }
-      # Replace the example issuer and audience with values tested against your identity provider.
-      - name: enable-human-jwt-auth
+            path "auth/token/lookup-self" { capabilities = ["read"] }
+            path "sys/storage/raft/configuration" { capabilities = ["read"] }
+      - name: enable-human-jwt
         operation: update
-        path: sys/auth/jwt
+        path: sys/auth/human
         authMethod:
           type: jwt
-      - name: configure-human-jwt-auth
+      - name: configure-human-jwt
         operation: update
-        path: auth/jwt/config
+        path: auth/human/config
         data:
-          jwks_url: "https://idp.example.com/.well-known/jwks.json"
-          bound_issuer: "https://idp.example.com/"
-      - name: bind-human-jwt-role
+          oidc_discovery_url: https://idp.example.com/realms/operations
+          bound_issuer: https://idp.example.com/realms/operations
+      - name: bind-raft-reader
         operation: update
-        path: auth/jwt/role/platform-operator
+        path: auth/human/role/raft-reader
         data:
           role_type: jwt
-          bound_audiences:
-            - openbao
-          bound_claims:
-            groups: platform-operators
           user_claim: sub
-          token_policies:
-            - admin
-  # Image verification for supply chain security
-  # Custom Hardened trust roots require `useimagetrustroots` on this OpenBaoCluster.
-  imageVerification:
-    enabled: true
-    issuer: "https://token.actions.githubusercontent.com"
-    subject: "https://github.com/openbao/openbao/.github/workflows/release.yml@refs/tags/v2.4.4"
-    # PEM-encoded Cosign public key for signature verification.
-    # Download the official OpenBao public key from: https://openbao.org/docs/install/#cosign-and-rekor
-    # publicKey: |
-    #   -----BEGIN PUBLIC KEY-----
-    #   MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE...
-    #   -----END PUBLIC KEY-----
-    failurePolicy: Block # "Block" prevents deployment on failure; "Warn" logs but proceeds
-    # ignoreTlog: false  # Set to true to disable Rekor transparency log verification (not recommended)
-  # Scheduled backups with JWT Auth (preferred over static tokens)
+          bound_subject: replace-with-operator-subject
+          bound_audiences: [bao-hardened]
+          token_policies: [raft-reader]
+          token_no_default_policy: true
+          token_ttl: 15m
+          token_max_ttl: 15m
+  # Configure backups before first initialization. The Job uses the generated
+  # openbao-operator-backup JWT role. Only the storage client uses the S3 Secret.
   backup:
-    schedule: "0 3 * * *" # Daily at 3 AM
-    # Custom backup images require `usecustomexecutables` on this OpenBaoCluster.
-    image: "openbao-backup:latest"
+    schedule: "0 3 * * *"
     target:
-      endpoint: "https://s3.amazonaws.com"
-      bucket: "openbao-backups"
-      pathPrefix: "clusters/openbaocluster-hardened"
+      provider: s3
+      endpoint: https://s3.example.com
+      bucket: bao-hardened-snapshots
+      pathPrefix: clusters
+      s3:
+        region: us-east-1
+        usePathStyle: true
       credentialsSecretRef:
-        name: s3-backup-credentials
-    # JWT Auth (automatically rotated tokens, better security)
-    jwtAuthRole: backup
+        name: bao-hardened-s3
     retention:
-      maxCount: 7
-      maxAge: "168h" # 7 days
-  # Upgrade configuration
+      maxCount: 14
+      maxAge: 336h
   upgrade:
-    # Take a snapshot before any version upgrade
     preUpgradeSnapshot: true
----
-# Example: Create TLS Secrets using cert-manager
-# The operator expects these Secrets to exist before deployment
-#
-# apiVersion: cert-manager.io/v1
-# kind: ClusterIssuer
-# metadata:
-#   name: letsencrypt-prod
-# spec:
-#   acme:
-#     server: https://acme-v02.api.letsencrypt.org/directory
-#     email: admin@example.com
-#     privateKeySecretRef:
-#       name: letsencrypt-prod
-#     solvers:
-#       - http01:
-#           ingress:
-#             class: nginx
-# ---
-# apiVersion: cert-manager.io/v1
-# kind: Certificate
-# metadata:
-#   name: openbaocluster-hardened-ca
-#   namespace: openbaocluster-hardened
-# spec:
-#   secretName: openbaocluster-hardened-tls-ca
-#   issuerRef:
-#     kind: ClusterIssuer
-#     name: corporate-ca-issuer
-#   commonName: openbaocluster-hardened-ca
-# ---
-# apiVersion: cert-manager.io/v1
-# kind: Certificate
-# metadata:
-#   name: openbaocluster-hardened-server
-#   namespace: openbaocluster-hardened
-# spec:
-#   secretName: openbaocluster-hardened-tls-server
-#   dnsNames:
-#     # Raft join verification (required; used as retry_join leader_tls_servername)
-#     - openbao-cluster-openbaocluster-hardened.local
-#     - openbaocluster-hardened.openbaocluster-hardened.svc
-#     - *.openbaocluster-hardened.openbaocluster-hardened.svc
-#   issuerRef:
-#     kind: ClusterIssuer
-#     name: corporate-ca-issuer
-#   # Include CA certificate in the server secret
-#   additionalOutputFormats:
-#     - type: DER
-#       additionalCertificateOutputFormat:
-#         type: Certificate
-#         path: ca.crt

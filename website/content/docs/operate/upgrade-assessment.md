@@ -322,7 +322,7 @@ operator marks a request without a digest that has not started as `Failed`. `che
 
 {{< callout type="warning" title="Check GitOps sources that include samples" >}}
 If you track files under `config/samples`, pin the current revision and pause automatic sync and pruning
-before changing it. The full and backup examples use new cluster names in 0.8. The structured configuration
+before changing it. All `production/` examples use new cluster names in 0.8. The structured configuration
 example moved from `production/` to `configuration/`. Pruning the 0.7 full example with `DeleteAll` can
 delete its persistent volume claims and unseal key.
 

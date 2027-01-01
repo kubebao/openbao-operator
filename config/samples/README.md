@@ -13,12 +13,12 @@ client login and cleanup. The Helm chart's Artifact Hub cluster example uses the
 
 For a new Hardened cluster, start with [full](production/openbao_v1alpha1_openbaocluster_full.yaml) for
 human and application access or [backup](production/openbao_v1alpha1_openbaocluster_backup.yaml) for
-scheduled snapshots. Both use OpenBao 2.7.4. All clusters in `production/` select `Hardened` and `Retain`.
-Use [individual settings](#review-individual-settings) to compare other providers and configuration options.
+scheduled snapshots. Every cluster in `production/` uses OpenBao 2.7.4, `Hardened` and `Retain`.
+Use the [provider examples](#choose-a-tls-or-seal-provider) to adapt a different seal or TLS configuration.
 
 ## Protect existing resources
 
-The full and backup files now define **new clusters**. Changing the source revision can cause GitOps to
+Every production file now defines a **new cluster**. Changing the source revision can cause GitOps to
 prune the old objects. The old full cluster uses `DeleteAll`. Deleting it can remove its persistent volume
 claims and static unseal key. The new cluster's `Retain` policy cannot protect the old one.
 
@@ -35,6 +35,7 @@ claims and static unseal key. The new cluster's `Retain` policy cannot protect t
 | --- | --- |
 | Full | In `openbaocluster-full`, the `openbaocluster-full` cluster, `bao-gateway-cert` Certificate and `rustfs-secret` Secret. Also check the `bao-gateway-cert-client` ServiceAccount in its deployed namespace. The replacement cluster is `payments-bao`. |
 | Backup | The `openbaocluster-backup` cluster in its deployed namespace. The replacement is `snapshots-bao` in `snapshots`. |
+| Other production files | Keep each `openbaocluster-*` resource. The new `bao-*` names prevent an in-place jump from 2.4.4 to 2.7.4. Check for overlays that restore the old name. Follow the [upgrade procedure](../../website/content/docs/operate/upgrades.md) for existing data. |
 | Structured configuration | The `openbaocluster-structured-config` cluster and `openbaocluster-structured-config-client` ServiceAccount moved to [configuration](configuration/openbao_v1alpha1_openbaocluster_structured_config.yaml). The root collection still includes both. The production collection omits them. |
 
 ## Prepare the namespace and access
@@ -61,7 +62,8 @@ Use an empty tenant namespace. The full example uses `openbaocluster-full`. The 
 2. Prepare an [independent Transit service](../../website/content/docs/configure/unseal.md#configure-transit).
    Create the wrapping key named by `unseal.transit.keyName`. Put its scoped token and CA bundle in
    `payments-transit` or `snapshots-transit` under `token` and `ca.crt`. Verify that Transit can restart
-   while the protected cluster is offline.
+   while the protected cluster is offline. Before retiring the Transit bootstrap credential, verify that
+   the recovery operator can issue a separate token for the same wrapping key.
 3. Replace the issuer URL and human subject. For **full**, register the OIDC client and loopback callback
    with the issuer. Supply `payments-oidc` with key `client-secret`. For **backup**, configure the issuer
    to mint a JWT for the `snapshots-bao` audience. Test the human role in staging. Configure separate
@@ -72,7 +74,8 @@ Use an empty tenant namespace. The full example uses `openbaocluster-full`. The 
    Keep `spec.backup` in the initial manifest so the operator creates the `openbao-operator-backup` JWT role.
 5. Choose storage for Raft and replace `rwx-encrypted` with an encrypted `ReadWriteMany` class for
    [audit storage](../../website/content/docs/configure/storage.md#configure-audit-file-storage).
-   Arrange collection, rotation and retention outside the audit volume.
+   [Test writes in the Pod subdirectory](../../website/content/docs/configure/storage.md#check-audit-writes-before-first-startup)
+   before initialization. Arrange log rotation and send records to protected storage.
 6. Replace the example addresses and selectors in [network policy](../../website/content/docs/configure/network.md).
    Check DNS, Kubernetes API access, Transit, issuer discovery and object storage. Verify the TLS trust
    chain for each endpoint.
@@ -81,16 +84,49 @@ After creation, [verify bootstrap and access](../../website/content/docs/configu
 For **full**, use the human role to write a test value to the KV v2 record at API path `payments/data/checkout`.
 Verify that the `payments-api` ServiceAccount can read that record and cannot write it or read a sibling.
 For **backup**, verify that the `raft-reader` role can read Raft membership and cannot export a snapshot.
-For either cluster, [verify a stored snapshot](../../website/content/docs/operate/backups.md#trigger-and-verify-a-backup)
-and rehearse an isolated restore before completing the [production checks](../../website/content/docs/operate/production-readiness.md).
+For either cluster, [verify a stored snapshot](../../website/content/docs/operate/backups.md#trigger-and-verify-a-backup).
+Rehearse a restore into an isolated cluster with its own writable `/openbao/audit` volume.
+The [fresh-target template](../../website/content/docs/operate/restore/_index.md#check-the-audit-paths-in-the-snapshot)
+cannot provide that mount. For **full**, write a new version of the test record on the source after
+the backup. Verify that the target returns the earlier version. For **backup**, arrange a separate
+identity to write and read test data. The `raft-reader` role only inspects membership.
+Complete the [production checks](../../website/content/docs/operate/production-readiness.md) before routing traffic.
 
-## Review individual settings
+## Choose a TLS or seal provider
+
+The following files omit `metadata.namespace`. Choose an empty tenant namespace and set it before
+creation. Each uses a human JWT role named `raft-reader`. Replace the issuer and subject and issue
+tokens for the audience in `bound_audiences`. Arrange administrator access, recovery, audit storage
+and network access as described [above](#prepare-a-hardened-cluster). Only the Hardened and ACME
+files in this table include backups. Configure backups before creating the other clusters if you
+want the operator to create the backup role.
+
+OpenBao 2.7.4 includes Transit and KMIP. The cloud and PKCS#11 examples pin
+[external plugins](../../website/content/docs/operate/openbao-270.md) by OCI manifest digest.
+Verify the release and architecture, grant the author permission to configure custom executables
+and allow access to the registry and its download endpoints. Check a fresh Pod can download the
+plugin and unseal with the original key. A cached binary can hide missing egress.
+
+| File | Prepare and verify |
+| --- | --- |
+| [Hardened](production/openbao_v1alpha1_openbaocluster_hardened.yaml) | Set up the AWS role below, external TLS and a separate S3 identity. Verify a stored snapshot. |
+| [ACME](production/openbao_v1alpha1_openbaocluster_acme.yaml) | Supply the AWS role, S3 identity, trusted directory URL, domain and contact. Check [Gateway passthrough](../../website/content/docs/configure/gateway.md), challenge routing, shared cache and certificate renewal. |
+| [Transit](production/openbao_v1alpha1_openbaocluster_transit.yaml) | Verify [independent unseal](../../website/content/docs/configure/unseal.md#configure-transit) and the separate server certificate. |
+| [External TLS](production/openbao_v1alpha1_openbaocluster_external_tls.yaml) | Prepare Transit and a terminating Gateway. Check the client-facing certificate and backend TLS verification separately. |
+| [AWS](production/openbao_v1alpha1_openbaocluster_awskms.yaml) | Bind the OpenBao ServiceAccount to an IAM role for the selected KMS key. Allow access to the token service and KMS. |
+| [Azure](production/openbao_v1alpha1_openbaocluster_azure.yaml) | Register the [federated credential](../../website/content/docs/configure/unseal.md#azure-workload-identity-without-the-webhook) for the actual ServiceAccount. Replace both IDs and the vault and key names. |
+| [Google Cloud](production/openbao_v1alpha1_openbaocluster_gcp.yaml) | Supply `gcp-kms` with `credentials.json` for the selected key, or configure workload identity and remove the Secret reference. |
+| [OCI](production/openbao_v1alpha1_openbaocluster_oci.yaml) | Set the key OCID and both vault endpoints. Supply the SDK profile and key file in [`oci-kms`](../../website/content/docs/configure/unseal.md#meet-the-provider-credential-contract). |
+| [KMIP](production/openbao_v1alpha1_openbaocluster_kmip.yaml) | Verify the [client certificate](../../website/content/docs/configure/unseal.md#configure-kmip), endpoint, server name and active wrapping key. |
+| [PKCS#11](production/openbao_v1alpha1_openbaocluster_pkcs11.yaml) | Replace the example server image with a signed, digest-pinned [vendor build](../../website/content/docs/configure/unseal.md#configure-pkcs11) and its signing identity. Supply `BAO_HSM_PIN` in `pkcs11-runtime`. Check the library, token, mechanism, key and HSM network access. |
+
+## Review Development settings
 
 Use `basics/` for disposable clusters, `configuration/` for server settings and `integrations/` for access paths.
-The remaining `production/` examples illustrate specific TLS and seal choices. Some examples pin OpenBao 2.4.4.
+Some of these examples pin OpenBao 2.4.4.
 Check [version compatibility](../../website/content/docs/reference/compatibility.md) and
 [plugin requirements](../../website/content/docs/operate/openbao-270.md) before adapting them.
-Replace broad administrator policies and remove local helper image overrides such as `openbao-backup:latest`.
+Replace broad administrator policies before use.
 
 For a new OpenBao 2.7.4 cluster, move any `sys/audit/*` requests from `spec.selfInit.requests` to
 [`spec.audit`](../../website/content/docs/configure/server.md#configure-audit-devices) before first startup.
@@ -106,11 +142,6 @@ The names below omit the `openbao_v1alpha1_openbaocluster` filename prefix.
 | [Post-quantum TLS](basics/openbao_v1alpha1_openbaocluster_pq_tls.yaml) | Use a client that supports the required group. Check negotiation and rejection of an incompatible client. Select this file separately. |
 | [Structured configuration](configuration/openbao_v1alpha1_openbaocluster_structured_config.yaml) | Development example. Check each option against the chosen server version. |
 | [Gateway](integrations/openbao_v1alpha1_openbaocluster_gateway.yaml) and [Ingress](integrations/openbao_v1alpha1_openbaocluster_ingress.yaml) | Confirm publication authority, data-plane access, DNS and TLS. Test a new connection through the selected endpoint. |
-| [Hardened](production/openbao_v1alpha1_openbaocluster_hardened.yaml) | Replace example egress and JWT settings. Verify external TLS and KMS access. Complete the [readiness checks](../../website/content/docs/operate/production-readiness.md). |
-| [Transit](production/openbao_v1alpha1_openbaocluster_transit.yaml) and [external TLS](production/openbao_v1alpha1_openbaocluster_external_tls.yaml) | Prepare [independent unseal](../../website/content/docs/configure/unseal.md#configure-transit). Verify both Transit trust and server trust. |
-| [ACME](production/openbao_v1alpha1_openbaocluster_acme.yaml) | Check challenge routing, issuer access, renewal and KMS access. |
-| [AWS](production/openbao_v1alpha1_openbaocluster_awskms.yaml), [Azure](production/openbao_v1alpha1_openbaocluster_azure.yaml), [Google Cloud](production/openbao_v1alpha1_openbaocluster_gcp.yaml) and [OCI](production/openbao_v1alpha1_openbaocluster_oci.yaml) | Check the exact provider, key, identity and plugin. Rehearse a restart using the original key. |
-| [KMIP](production/openbao_v1alpha1_openbaocluster_kmip.yaml) and [PKCS#11](production/openbao_v1alpha1_openbaocluster_pkcs11.yaml) | Verify device or endpoint access, credential mounts, runtime libraries and key custody. |
 
 ## Keep restore separate
 
