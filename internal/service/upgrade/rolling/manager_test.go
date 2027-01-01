@@ -3,7 +3,6 @@ package rolling
 import (
 	"context"
 	"errors"
-	"reflect"
 	"strconv"
 	"strings"
 	"testing"
@@ -13,7 +12,6 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -42,70 +40,6 @@ func publishedCandidate(t *testing.T, sts *appsv1.StatefulSet) *portworkload.Upg
 // testLogger returns a no-op logger for testing.
 func testLogger() logr.Logger {
 	return logr.Discard()
-}
-
-func TestValidateUpgrade_BlocksInvalidVersionSelection(t *testing.T) {
-	t.Parallel()
-
-	tests := []struct {
-		name       string
-		cluster    *openbaov1alpha1.OpenBaoCluster
-		wantReason string
-	}{
-		{
-			name: "downgrade is rejected before health checks",
-			cluster: &openbaov1alpha1.OpenBaoCluster{
-				Spec: openbaov1alpha1.OpenBaoClusterSpec{
-					Version: "2.4.4",
-					Image:   "openbao/openbao:2.4.4",
-				},
-				Status: openbaov1alpha1.OpenBaoClusterStatus{
-					CurrentVersion: "2.5.0",
-				},
-			},
-			wantReason: upgrade.ReasonDowngradeBlocked,
-		},
-		{
-			name: "semver tag mismatch is rejected before health checks",
-			cluster: &openbaov1alpha1.OpenBaoCluster{
-				Spec: openbaov1alpha1.OpenBaoClusterSpec{
-					Version: "2.5.0",
-					Image:   "openbao/openbao:2.4.4",
-				},
-				Status: openbaov1alpha1.OpenBaoClusterStatus{
-					CurrentVersion: "2.4.4",
-				},
-			},
-			wantReason: upgrade.ReasonImageVersionMismatch,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-
-			mgr := &Manager{}
-			var err error
-			if tt.wantReason == upgrade.ReasonDowngradeBlocked {
-				_, err = mgr.reconcile(t.Context(), testLogger(), tt.cluster)
-			} else {
-				err = mgr.ensureUpgradePrerequisites(t.Context(), testLogger(), tt.cluster)
-			}
-			if err == nil {
-				t.Fatal("expected validation error")
-			}
-			if !errors.Is(err, operatorerrors.ErrPermanentConfig) {
-				t.Fatalf("expected permanent config error, got %v", err)
-			}
-			reason, ok := operatorerrors.Reason(err)
-			if !ok {
-				t.Fatalf("expected reasoned error, got %v", err)
-			}
-			if reason != tt.wantReason {
-				t.Fatalf("reason = %q, want %q", reason, tt.wantReason)
-			}
-		})
-	}
 }
 
 func rollingTestPool(cluster *openbaov1alpha1.OpenBaoCluster) metav1.ObjectMeta {
@@ -666,96 +600,102 @@ func TestReconcile_PersistsFailureWhenUpgradeLockIsBlockedMidUpgrade(t *testing.
 	require.NotNil(t, failure.At)
 }
 
-func TestReconcile_ReleasesUpgradeLockOnValidationFailureBeforeStart(t *testing.T) {
+func TestReconcileRejectsVersionBeforeLockAcquisition(t *testing.T) {
 	t.Parallel()
-
-	tests := []struct {
-		name          string
-		version       string
-		image         string
-		wantErrSubstr string
+	for _, tc := range []struct {
+		name, version, reason, detail string
+		legacy                        bool
 	}{
-		{
-			name:          "invalid target version",
-			version:       "latest",
-			wantErrSubstr: "invalid target version",
-		},
-		{
-			name:          "semver image tag mismatch",
-			version:       "2.5.0",
-			image:         "openbao/openbao:2.4.4",
-			wantErrSubstr: "does not match spec.version",
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			scheme := newScheme()
+		{name: "invalid target", version: "latest", reason: upgrade.ReasonInvalidVersion, detail: "invalid target version"},
+		{name: "downgrade", version: "2.4.4", reason: upgrade.ReasonDowngradeBlocked},
+		{name: "protocol boundary", version: "2.6.5", reason: upgrade.ReasonUpgradeVersionIncompatible},
+		{name: "unstarted legacy progress at protocol boundary", version: "2.6.5", reason: upgrade.ReasonUpgradeVersionIncompatible, legacy: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			cluster := &openbaov1alpha1.OpenBaoCluster{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      "test-cluster",
-					Namespace: "default",
-					UID:       types.UID("test-cluster-uid"),
-				},
-				Spec: openbaov1alpha1.OpenBaoClusterSpec{
-					Version:  tt.version,
-					Image:    tt.image,
-					Replicas: 3,
-				},
-				Status: openbaov1alpha1.OpenBaoClusterStatus{
-					Initialized:    true,
-					CurrentVersion: "2.4.4",
-				},
+				ObjectMeta: metav1.ObjectMeta{Name: "boundary", Namespace: "default"},
+				Spec:       openbaov1alpha1.OpenBaoClusterSpec{Version: tc.version, Image: "openbao/openbao:2.5.5", Replicas: 3},
+				Status:     openbaov1alpha1.OpenBaoClusterStatus{Initialized: true, CurrentVersion: "2.5.5"},
 			}
-
-			k8sClient := fake.NewClientBuilder().
-				WithScheme(scheme).
-				WithStatusSubresource(&openbaov1alpha1.OpenBaoCluster{}).
-				WithObjects(cluster).
-				Build()
-			sts := servingSnapshotVoters(cluster)
-			mgr := NewManager(k8sClient, scheme, nil, nil).WithVoterRolloutGuard(renderingRetryGuard{}).WithCandidate(publishedCandidate(t, sts))
-
-			_, err := mgr.Reconcile(context.Background(), testLogger(), cluster)
-			if err == nil || !strings.Contains(err.Error(), tt.wantErrSubstr) {
-				t.Fatalf("Reconcile() error = %v, want contains %q", err, tt.wantErrSubstr)
+			if tc.legacy {
+				cluster.Status.Upgrade = &openbaov1alpha1.UpgradeProgress{FromVersion: "2.5.5", TargetVersion: tc.version, CurrentPartition: 3}
 			}
-			if !errors.Is(err, operatorerrors.ErrPermanentConfig) {
-				t.Fatalf("expected permanent config error, got %v", err)
+			before := cluster.DeepCopy()
+			// Version policy precedes the mismatched image, lock and health checks.
+			_, err := (&Manager{}).Reconcile(t.Context(), logr.Discard(), cluster)
+			require.ErrorIs(t, err, operatorerrors.ErrPermanentConfig)
+			reason, ok := operatorerrors.Reason(err)
+			require.True(t, ok)
+			require.Equal(t, tc.reason, reason)
+			if tc.detail != "" {
+				require.ErrorContains(t, err, tc.detail)
 			}
-
-			if cluster.Status.OperationLock != nil {
-				t.Fatalf("expected in-memory operation lock to be released, got %+v", cluster.Status.OperationLock)
-			}
+			require.Equal(t, before, cluster)
 		})
 	}
 }
 
-func TestReconcileRejectsProtocolBoundaryBeforeLockAcquisition(t *testing.T) {
+func TestReconcileRejectsIncompatibleAcceptedTargetDespiteQueuedVersion(t *testing.T) {
 	t.Parallel()
-	for _, active := range []bool{false, true} {
-		t.Run(strconv.FormatBool(active), func(t *testing.T) {
-			cluster := &openbaov1alpha1.OpenBaoCluster{
-				ObjectMeta: metav1.ObjectMeta{Name: "boundary", Namespace: "default"},
-				Spec:       openbaov1alpha1.OpenBaoClusterSpec{Version: "2.6.5", Replicas: 3},
-				Status:     openbaov1alpha1.OpenBaoClusterStatus{Initialized: true, CurrentVersion: "2.5.5"},
-			}
-			if active {
-				cluster.Status.Upgrade = &openbaov1alpha1.UpgradeProgress{FromVersion: "2.5.5", TargetVersion: "2.6.5", CurrentPartition: 3}
-			}
-			before := cluster.DeepCopy()
-			// No client or executor: validation must precede any lock or workload IO.
-			_, err := (&Manager{}).Reconcile(t.Context(), logr.Discard(), cluster)
-			if !errors.Is(err, operatorerrors.ErrPermanentConfig) {
-				t.Fatalf("expected permanent rejection, got %v", err)
-			}
-			reason, _ := operatorerrors.Reason(err)
-			if reason != upgrade.ReasonUpgradeVersionIncompatible {
-				t.Fatalf("reason = %q", reason)
-			}
-			if !reflect.DeepEqual(before, cluster) {
-				t.Fatal("rejected upgrade mutated Cluster state")
-			}
-		})
-	}
+	c := newPreUpgradeSnapshotCluster()
+	c.Spec.Upgrade.PreUpgradeSnapshot = false
+	c.Spec.Version = "2.6.5"
+	m := &Manager{candidate: publishedCandidate(t, servingSnapshotVoters(c))}
+	in, err := m.transitionInputs(c)
+	require.NoError(t, err)
+	p := upgradecore.NewUpgradeProgress(c.Status.CurrentVersion, c.Spec.Version, c.Spec.Replicas)
+	p.ExecutionID, p.Inputs = "ondelete.accepted", in
+	c.Status.Upgrade = p
+	c.Spec.Version = queuedVersion
+	before := c.DeepCopy()
+
+	_, err = m.Reconcile(t.Context(), testLogger(), c)
+	require.ErrorIs(t, err, operatorerrors.ErrPermanentConfig)
+	reason, ok := operatorerrors.Reason(err)
+	require.True(t, ok)
+	require.Equal(t, upgrade.ReasonUpgradeVersionIncompatible, reason)
+	require.ErrorContains(t, err, "2.6.5")
+	require.Equal(t, before, c)
+}
+
+func TestReconcileReleasesUpgradeLockOnImageMismatch(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	cluster := newPreUpgradeSnapshotCluster()
+	cluster.Spec.Image = "openbao/openbao:2.4.3"
+	scheme := newScheme()
+	var locks []*openbaov1alpha1.OperationLockStatus
+	c := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(cluster).WithObjects(cluster).
+		WithInterceptorFuncs(interceptor.Funcs{
+			SubResourcePatch: func(ctx context.Context, c client.Client, name string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
+				require.Equal(t, "status", name)
+				if err := c.Status().Patch(ctx, obj, patch, opts...); err != nil {
+					return err
+				}
+				live := &openbaov1alpha1.OpenBaoCluster{}
+				require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(cluster), live))
+				require.Equal(t, cluster.UID, live.UID)
+				locks = append(locks, live.Status.OperationLock)
+				return nil
+			},
+		}).Build()
+	sts := servingSnapshotVoters(cluster)
+	m := NewManager(c, scheme, nil, nil).WithVoterRolloutGuard(renderingRetryGuard{}).WithCandidate(publishedCandidate(t, sts))
+
+	// No serving StatefulSet exists. The image mismatch must precede the health check.
+	_, err := m.Reconcile(ctx, testLogger(), cluster)
+	require.ErrorIs(t, err, operatorerrors.ErrPermanentConfig)
+	require.ErrorContains(t, err, "does not match spec.version")
+	reason, ok := operatorerrors.Reason(err)
+	require.True(t, ok)
+	require.Equal(t, upgrade.ReasonImageVersionMismatch, reason)
+	require.Len(t, locks, 2)
+	require.NotNil(t, locks[0])
+	require.Equal(t, openbaov1alpha1.ClusterOperationUpgrade, locks[0].Operation)
+	require.Equal(t, upgradecore.UpgradeOperationLockHolder, locks[0].Holder)
+	require.Nil(t, locks[1])
+	require.Nil(t, cluster.Status.OperationLock)
+	require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(cluster), cluster))
+	require.Nil(t, cluster.Status.OperationLock)
+	require.Nil(t, cluster.Status.RollingPreparation())
 }

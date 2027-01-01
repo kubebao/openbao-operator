@@ -1,18 +1,35 @@
 package semver
 
-import "testing"
+import (
+	"math"
+	"strconv"
+	"testing"
+)
 
 func TestParse(t *testing.T) {
+	oversized := strconv.FormatUint(math.MaxInt+1, 10)
 	tests := []struct {
-		name    string
-		version string
-		want    string
-		wantErr bool
+		name, version, want string
+		major, minor        int
+		prerelease, build   string
+		wantErr             bool
 	}{
-		{name: "release", version: "2.5.0", want: "2.5.0"},
-		{name: "v prefix", version: "v2.5.0", want: "2.5.0"},
-		{name: "prerelease and build", version: "2.5.0-rc.1+build.7", want: "2.5.0-rc.1+build.7"},
+		{name: "release", version: "2.5.0", want: "2.5.0", major: 2, minor: 5},
+		{name: "v prefix", version: "v2.5.0", want: "2.5.0", major: 2, minor: 5},
+		{name: "prerelease", version: "v2.4.0-rc1", want: "2.4.0-rc1", major: 2, minor: 4, prerelease: "rc1"},
+		{name: "build", version: "v2.4.0+build123", want: "2.4.0+build123", major: 2, minor: 4, build: "build123"},
+		{name: "prerelease and build", version: "v2.5.1-rc.1+build.7", want: "2.5.1-rc.1+build.7", major: 2, minor: 5, prerelease: "rc.1", build: "build.7"},
+		{name: "zero", version: "0.0.0", want: "0.0.0"},
+		{name: "large numbers", version: "999.999.999", want: "999.999.999", major: 999, minor: 999},
 		{name: "missing patch", version: "2.5", wantErr: true},
+		{name: "extra segment", version: "2.4.0.1", wantErr: true},
+		{name: "non-numeric major", version: "a.4.0", wantErr: true},
+		{name: "non-numeric minor", version: "2.b.0", wantErr: true},
+		{name: "non-numeric patch", version: "2.4.c", wantErr: true},
+		{name: "negative major", version: "-1.4.0", wantErr: true},
+		{name: "oversized major", version: oversized + ".4.0", wantErr: true},
+		{name: "oversized minor", version: "2." + oversized + ".0", wantErr: true},
+		{name: "oversized patch", version: "2.4." + oversized, wantErr: true},
 		{name: "leading zero segment", version: "2.05.0", wantErr: true},
 		{name: "empty", version: "", wantErr: true},
 	}
@@ -29,6 +46,9 @@ func TestParse(t *testing.T) {
 			if got.String() != tt.want {
 				t.Fatalf("Parse(%q).String() = %q, want %q", tt.version, got.String(), tt.want)
 			}
+			if got.Major() != tt.major || got.Minor() != tt.minor || got.Prerelease() != tt.prerelease || got.Build() != tt.build {
+				t.Fatalf("Parse(%q) gave major %d, minor %d, prerelease %q, build %q", tt.version, got.Major(), got.Minor(), got.Prerelease(), got.Build())
+			}
 		})
 	}
 }
@@ -40,6 +60,8 @@ func TestCompareUsesSemVerPrecedence(t *testing.T) {
 		b    string
 		want int
 	}{
+		{name: "numeric patch", a: "2.5.10", b: "2.5.2", want: 1},
+		{name: "alphabetic prerelease identifiers", a: "2.5.0-alpha", b: "2.5.0-beta", want: -1},
 		{name: "numeric prerelease identifiers", a: "2.5.0-rc.10", b: "2.5.0-rc.2", want: 1},
 		{name: "release after prerelease", a: "2.5.0", b: "2.5.0-rc.1", want: 1},
 		{name: "build metadata ignored", a: "2.5.0+build.1", b: "2.5.0+build.2", want: 0},
