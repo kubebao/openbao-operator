@@ -267,7 +267,7 @@ var _ = Describe("OpenBaoCluster GitOps contract", func() {
 		raw := &openbaov1alpha1.UpgradeProgress{FromVersion: "2.4.4", TargetVersion: "2.4.6", CurrentPartition: 3}
 		publish(raw)
 		check(openbaov1alpha1.ClusterPhaseUpgrading, metav1.ConditionTrue, "InProgress",
-			"Rolling upgrade from 2.4.4 to 2.4.6 is in progress (partition=3).")
+			"Rolling upgrade from 2.4.4 to 2.4.6 is in progress (3 voters remaining).")
 		raw.Failure = &openbaov1alpha1.ControllerErrorStatus{Reason: "PodNotReady", Message: "Voter is not ready"}
 		publish(raw)
 		check(openbaov1alpha1.ClusterPhaseFailed, metav1.ConditionFalse, "PodNotReady",

@@ -10,10 +10,13 @@ import (
 	"github.com/go-logr/logr"
 	"github.com/stretchr/testify/require"
 	appsv1 "k8s.io/api/apps/v1"
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	api "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
@@ -44,13 +47,16 @@ func TestAuthorizationAcrossPublicationRestart(t *testing.T) {
 	}
 	read()
 	require.Equal(t, appsv1.RollingUpdateStatefulSetStrategyType, readers.Spec.UpdateStrategy.Type)
+	c.Spec.Backup = newPreUpgradeSnapshotCluster().Spec.Backup
+	c.Spec.Backup.Schedule = "0 0 * * *"
+	c.Spec.Upgrade.PreUpgradeSnapshot = true
 	c.Spec.Version, c.Spec.Image = "2.7.2", "openbao/openbao:2.7.2"
 	require.NoError(t, live.Update(ctx, c))
 	lost := errors.New("publication reply lost")
 	reconcile := func(propose bool) error {
 		t.Helper()
 		read()
-		m := newManagerWithClientFactory(live, live.Scheme(), nil, rollingTestClientFactory(), nil).WithVoterRolloutGuard(w).WithAdminOpsStatusMutator(testAdminOpsMutator(live))
+		m := newManagerWithClientFactory(live, live.Scheme(), snapshotBackups(live), rollingTestClientFactory(), nil).WithVoterRolloutGuard(w).WithAdminOpsStatusMutator(testAdminOpsMutator(live))
 		n := &portworkload.UpgradeCandidate{}
 		if propose {
 			readerSpec.Image = c.Spec.Image
@@ -78,7 +84,19 @@ func TestAuthorizationAcrossPublicationRestart(t *testing.T) {
 		return err
 	}
 	require.NoError(t, reconcile(true))
+	reservation := c.Status.RollingPreparation().DeepCopy()
+	require.NotNil(t, reservation)
+	job := &batchv1.Job{}
+	require.NoError(t, live.Get(ctx, client.ObjectKey{Namespace: c.Namespace, Name: reservation.SnapshotJob}, job))
+	c.Spec.Resources = &corev1.ResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("50m")}}
+	require.NoError(t, live.Update(ctx, c))
+	require.NoError(t, reconcile(true))
+	require.Equal(t, reservation.Attempt, c.Status.RollingPreparation().Attempt)
+	require.Equal(t, string(job.UID), c.Status.RollingPreparation().SnapshotUID)
+	completeRollingSnapshot(t, live, job)
+	require.NoError(t, reconcile(true))
 	require.NotNil(t, portworkload.Transition(c))
+	require.Equal(t, string(job.UID), portworkload.Transition(c).SnapshotUID)
 	accepted := c.Status.Upgrade.DeepCopy()
 	require.NoError(t, reconcile(true))
 	require.Equal(t, c.Spec.Image, portworkload.OpenBaoContainerImage(&readers.Spec.Template.Spec))
@@ -89,6 +107,7 @@ func TestAuthorizationAcrossPublicationRestart(t *testing.T) {
 	require.Equal(t, accepted.ExecutionID, c.Status.Upgrade.ExecutionID)
 	require.NotEqual(t, accepted.Inputs.VoterTarget, c.Status.Upgrade.Inputs.VoterTarget)
 	require.Equal(t, accepted.StartedAt, c.Status.Upgrade.StartedAt)
+	require.Equal(t, string(job.UID), portworkload.Transition(c).SnapshotUID)
 	require.NoError(t, reconcile(true))
 	require.Equal(t, accepted.FromVersion, voters.Annotations[constants.AnnotationVoterTemplateVersion])
 	settle := func(sts *appsv1.StatefulSet) {
@@ -133,4 +152,119 @@ func TestAuthorizationAcrossPublicationRestart(t *testing.T) {
 	require.Equal(t, accepted.TargetVersion, c.Status.CurrentVersion)
 	require.Equal(t, acceptedVoters, &voters.Spec.Template)
 	require.Equal(t, originalReader, &readers.Spec.Template)
+
+	// Retirement of A cannot make its receipt available to B.
+	require.NoError(t, reconcile(false))
+	require.Nil(t, c.Status.Upgrade)
+	require.NoError(t, reconcile(true))
+	require.Nil(t, c.Status.Upgrade)
+	queued := c.Status.RollingPreparation()
+	require.NotNil(t, queued)
+	require.Equal(t, accepted.TargetVersion, queued.FromVersion)
+	require.Equal(t, c.Spec.Version, queued.TargetVersion)
+	require.NotEqual(t, job.Name, queued.SnapshotJob)
+	require.NotEqual(t, string(job.UID), queued.SnapshotUID)
+	require.False(t, queued.SnapshotComplete)
+	require.Equal(t, acceptedVoters, &voters.Spec.Template)
+}
+
+// Race the durable snapshot receipt against an unrelated status update and
+// against replacement of its authorization. A retry of the status write
+// must recheck the original attempt.
+func TestRollingSnapshotReceiptConflict(t *testing.T) {
+	live := newRollingTestAPI(t)
+	ctx, logger := t.Context(), logr.Discard()
+	for _, change := range []string{"superseded", "unchanged", "failed", "policy"} {
+		t.Run(change, func(t *testing.T) {
+			w := workload.NewManager(live, live.Scheme(), "")
+			c, sts := publishInitialVoters(t, live, w, "snapshot-"+change, 1)
+			createRollingVoter(t, live, c, sts, 0, oldRaftRevision)
+			c.Spec.Version, c.Spec.Image = "2.7.2", "openbao/openbao:2.7.2"
+			c.Spec.Backup = newPreUpgradeSnapshotCluster().Spec.Backup
+			c.Spec.Backup.Schedule = "0 0 * * *"
+			c.Spec.Upgrade.PreUpgradeSnapshot = true
+			require.NoError(t, live.Update(ctx, c))
+			n := publishedCandidate(t, sts)
+			n.TargetHash = "proposed"
+			n.Publish = func(context.Context, logr.Logger, *api.OpenBaoCluster) (recon.Result, error) {
+				t.Fatal("cannot publish while recording a receipt")
+				return recon.Result{}, nil
+			}
+			read := func() { require.NoError(t, live.Get(ctx, client.ObjectKeyFromObject(c), c)) }
+			reconcile := func(writer client.Client) error {
+				read()
+				m := newManagerWithClientFactory(writer, live.Scheme(), snapshotBackups(live), rollingTestClientFactory(), nil).WithVoterRolloutGuard(w).WithAdminOpsStatusMutator(testAdminOpsMutator(writer))
+				_, err := m.WithCandidate(n).Reconcile(ctx, logger, c)
+				read()
+				return err
+			}
+			require.NoError(t, reconcile(live))
+			p := c.Status.RollingPreparation().DeepCopy()
+			require.NotNil(t, p)
+			job := &batchv1.Job{}
+			require.NoError(t, live.Get(ctx, client.ObjectKey{Namespace: c.Namespace, Name: p.SnapshotJob}, job))
+			if change == "failed" {
+				now := metav1.Now()
+				job.Status = batchv1.JobStatus{Failed: 1, StartTime: &now, Conditions: []batchv1.JobCondition{
+					{Type: batchv1.JobFailureTarget, Status: corev1.ConditionTrue, LastTransitionTime: now},
+					{Type: batchv1.JobFailed, Status: corev1.ConditionTrue, LastTransitionTime: now},
+				}}
+				require.NoError(t, live.Status().Update(ctx, job))
+				require.Error(t, reconcile(live))
+				require.False(t, c.Status.RollingPreparation().SnapshotComplete)
+				c.Spec.Upgrade.Requests = &api.UpgradeRequestConfig{Retry: "new-worker"}
+				require.NoError(t, live.Update(ctx, c))
+			} else {
+				completeRollingSnapshot(t, live, job)
+			}
+			if change == "policy" {
+				c.Spec.Backup.Target.Bucket = "new-bucket"
+				require.NoError(t, live.Update(ctx, c))
+			}
+			if change == "policy" || change == "failed" {
+				require.NoError(t, reconcile(live))
+				require.NoError(t, reconcile(live))
+				next := c.Status.RollingPreparation()
+				require.NotNil(t, next)
+				require.NotEqual(t, job.Name, next.SnapshotJob)
+				require.NotEmpty(t, next.SnapshotUID)
+				require.NotEqual(t, string(job.UID), next.SnapshotUID)
+				require.False(t, next.SnapshotComplete)
+				require.Nil(t, c.Status.Upgrade)
+				return
+			}
+			conflicted := false
+			racing := interceptor.NewClient(live, interceptor.Funcs{SubResourcePatch: func(ctx context.Context, base client.Client, sub string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
+				next, ok := obj.(*api.OpenBaoCluster)
+				if conflicted || sub != "status" || !ok || next.Status.RollingPreparation() == nil || !next.Status.RollingPreparation().SnapshotComplete {
+					return base.SubResource(sub).Patch(ctx, obj, patch, opts...)
+				}
+				concurrent := &api.OpenBaoCluster{}
+				require.NoError(t, live.Get(ctx, client.ObjectKeyFromObject(c), concurrent))
+				concurrent.Status.Phase = api.ClusterPhaseRunning
+				if change == "superseded" {
+					concurrent.Status.RollingPreparation().Attempt = "new-attempt"
+				}
+				require.NoError(t, live.Status().Update(ctx, concurrent))
+				err := base.SubResource(sub).Patch(ctx, obj, patch, opts...)
+				require.True(t, apierrors.IsConflict(err))
+				conflicted = true
+				return err
+			}})
+			err := reconcile(racing)
+			require.True(t, conflicted)
+			require.Equal(t, api.ClusterPhaseRunning, c.Status.Phase)
+			if change == "superseded" {
+				require.Error(t, err)
+				require.Nil(t, c.Status.Upgrade)
+				require.False(t, c.Status.RollingPreparation().SnapshotComplete)
+				require.Equal(t, "new-attempt", c.Status.RollingPreparation().Attempt)
+			} else {
+				require.NoError(t, err)
+				require.Nil(t, c.Status.RollingPreparation())
+				require.Equal(t, string(job.UID), c.Status.Upgrade.Inputs.SnapshotUID)
+				require.Equal(t, job.Name, c.Status.Upgrade.PreUpgradeSnapshotJobName)
+			}
+		})
+	}
 }
