@@ -47,6 +47,9 @@ verifiedBy:
   - internal/service/upgrade/rolling/read_replicas.go
   - internal/service/upgrade/rolling/rollout.go
   - internal/service/upgrade/rolling/step_down.go
+  - internal/service/upgrade/raftops/pod_client.go
+  - internal/service/upgrade/snapshot/validation.go
+  - internal/service/upgrade/snapshot/job_state.go
   - internal/service/upgrade/snapshot/job_state_test.go
 ---
 
@@ -215,8 +218,8 @@ at different versions. Recovery resumes from the observed pools and the recorded
 | `internal/service/upgrade/rolling` | Transition authorization, snapshot orchestration, reader checks, retries and completion |
 | `internal/service/workload` | Pool publication, voter selection, Raft checks, leadership transfer and conditional Pod deletion |
 | `internal/service/upgrade/core` | Operation lock and status helpers |
-| `internal/service/upgrade/snapshot` | Snapshot validation, Job preparation, and existing Job results |
-| `internal/service/upgrade/raftops` | OpenBao clients for single voters and leader discovery from Pod labels |
+| `internal/service/upgrade/snapshot` | Validates pre-upgrade snapshot prerequisites and reads managed Jobs |
+| `internal/service/upgrade/raftops` | Builds OpenBao API clients for individual voter Pods |
 
 ## Persist enough state to resume
 

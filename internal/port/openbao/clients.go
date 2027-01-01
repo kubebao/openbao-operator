@@ -25,6 +25,9 @@ type LeaderRuntime interface {
 	PrepareVoterStepDown(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, pod string) (LeaderStepDown, error)
 }
 
+// ClientFactory creates OpenBao API clients for a given configuration.
+type ClientFactory func(config ClientConfig) (ClusterActions, error)
+
 // ClusterActions defines the contract for performing cluster-level OpenBao operations.
 type ClusterActions interface {
 	LeaderStepDown
@@ -36,4 +39,11 @@ type ClusterActions interface {
 	// Restore submits once without following redirects. Success means request
 	// acceptance; an error does not prove that the server did not apply the data.
 	Restore(ctx context.Context, reader io.Reader, options RestoreOptions) error
+}
+
+// PolicyClient reads and updates ACL policies using independently granted credentials.
+type PolicyClient interface {
+	// ReadACLPolicy returns nil when the policy does not exist.
+	ReadACLPolicy(context.Context, string) (*string, error)
+	WriteACLPolicy(context.Context, string, string) error
 }

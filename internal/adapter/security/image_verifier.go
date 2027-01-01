@@ -8,11 +8,15 @@ import (
 	"github.com/go-logr/logr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	"github.com/kubebao/openbao-operator/internal/platform/cryptopolicy"
 	"github.com/kubebao/openbao-operator/internal/port/imageverify"
 )
 
 //go:embed trusted_root.json
 var embeddedTrustedRootJSON []byte
+
+// Share the registry connection pool across image-verifier instances.
+var imageRegistryTransport = cryptopolicy.NewHTTPTransport()
 
 const (
 	noSignaturesFoundErrorFragment = "no signatures found"

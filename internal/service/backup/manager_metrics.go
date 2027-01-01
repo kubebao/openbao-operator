@@ -3,10 +3,12 @@ package backup
 import (
 	"context"
 	"fmt"
+	"sync"
 	"time"
 
 	"github.com/go-logr/logr"
 	batchv1 "k8s.io/api/batch/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
@@ -97,6 +99,15 @@ func (m *Manager) collectBackupJobMetricsSnapshot(ctx context.Context, cluster *
 	}
 
 	return snapshot, nil
+}
+
+// Count each Job UID and outcome once per cluster in this process.
+var backupJobMetricsSeen sync.Map // key: string -> struct{}
+
+func markBackupJobMetricsSeen(namespace, name string, jobUID types.UID, outcome string) bool {
+	key := namespace + "/" + name + "/" + string(jobUID) + "/" + outcome
+	_, loaded := backupJobMetricsSeen.LoadOrStore(key, struct{}{})
+	return !loaded
 }
 
 func newestBackupJob(a, b *batchv1.Job) *batchv1.Job {

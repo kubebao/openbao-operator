@@ -57,3 +57,47 @@ func TestNewClusterPodClient(t *testing.T) {
 	require.Zero(t, got.RequestTimeout)
 	require.False(t, got.SmartClientDisabled)
 }
+
+func TestNewClusterPodClientDefaultFactory(t *testing.T) {
+	t.Parallel()
+
+	cluster := &openbaov1alpha1.OpenBaoCluster{
+		ObjectMeta: metav1.ObjectMeta{Name: "cluster-a", Namespace: "ns-a"},
+	}
+
+	client, err := NewClusterPodClient(cluster, "cluster-a-0", nil, nil)
+	require.NoError(t, err)
+	require.NotNil(t, client)
+
+	client, err = NewClusterPodClient(cluster, "cluster-a-0", []byte("invalid CA"), nil)
+	require.EqualError(t, err, "failed to create OpenBao client for pod cluster-a-0: failed to parse CA certificate")
+	require.Nil(t, client)
+}
+
+func FuzzClusterPodClientURL(f *testing.F) {
+	f.Add("ns1", "svc1", "p1")
+	f.Add("ns1", "c1", "p1")
+	f.Add("default", "mycluster", "mycluster-0")
+	f.Add("security", "prod-bao", "prod-bao-2")
+	f.Add("vault-system", "my-openbao-cluster", "my-openbao-cluster-1")
+	f.Add("default", "cluster-internal", "cluster-0")
+	f.Add("default", "cluster-internal", "")
+
+	f.Fuzz(func(t *testing.T, namespace, name, podName string) {
+		cluster := &openbaov1alpha1.OpenBaoCluster{
+			ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name},
+		}
+		var got string
+		_, err := NewClusterPodClient(cluster, podName, nil, func(config portopenbao.ClientConfig) (portopenbao.ClusterActions, error) {
+			got = config.BaseURL
+			return stubClusterActions{}, nil
+		})
+		if podName == "" {
+			require.EqualError(t, err, "pod name is required")
+			require.Empty(t, got)
+			return
+		}
+		require.NoError(t, err)
+		require.Equal(t, "https://"+podName+"."+name+"."+namespace+".svc:8200", got)
+	})
+}
