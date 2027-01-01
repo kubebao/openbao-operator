@@ -2,6 +2,7 @@ package openbao
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -107,26 +108,42 @@ func TestClientFactory_LoginJWT(t *testing.T) {
 func TestClientFactory_NewWithJWT(t *testing.T) {
 	t.Parallel()
 
+	handlerErrors := newHTTPHandlerErrors(t)
+	var requests atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != apiPathAuthJWTLogin {
-			http.NotFound(w, r)
-			return
+		requests.Add(1)
+		if r.Method != http.MethodGet || r.URL.Path != apiPathRaftConfiguration {
+			handlerErrors.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+		}
+		if r.Header.Get("X-Vault-Token") != "" || r.Header.Get("X-Vault-Inline-Auth-Path") != "auth/jwt-operator/login" ||
+			r.Header.Get("X-Vault-Inline-Auth-Operation") != "update" {
+			handlerErrors.Errorf("expected inline JWT login without a client token")
+		}
+		for key, want := range map[string]string{"role": "operator-role", "jwt": "jwt-token"} {
+			raw, err := base64.RawURLEncoding.DecodeString(r.Header.Get("X-Vault-Inline-Auth-Parameter-" + key))
+			var param map[string]string
+			if err != nil || json.Unmarshal(raw, &param) != nil || len(param) != 2 || param["key"] != key || param["value"] != want {
+				handlerErrors.Errorf("invalid inline auth parameter %s", key)
+			}
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = fmt.Fprintf(w, `{"auth":{"client_token":%q}}`, testJWTLoginToken)
+		_, _ = fmt.Fprint(w, `{"data":{}}`)
 	}))
 	defer server.Close()
 
 	factory := newTestClientFactory(ClientConfig{})
-	client, err := factory.NewWithJWT(context.Background(), server.URL, "role", "jwt")
+	client, err := factory.NewWithJWT(t.Context(), server.URL, "operator-role", "jwt-token")
 	if err != nil {
 		t.Fatalf("NewWithJWT() error: %v", err)
 	}
 	if got := client.Token(); got != "" {
 		t.Fatalf("Token()=%q, expected empty token for inline auth", got)
 	}
-	if got := client.auth.kind(); got != "inline-jwt" {
-		t.Fatalf("auth.kind()=%q, expected inline-jwt", got)
+	if _, err := client.ReadRaftConfiguration(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if got := requests.Load(); got != 1 {
+		t.Fatalf("got %d requests, want one Raft read without a login request", got)
 	}
 }
 
