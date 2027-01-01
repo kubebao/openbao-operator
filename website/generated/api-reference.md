@@ -2941,7 +2941,7 @@ _Appears in:_
 | `currentPartition` _integer_ | CurrentPartition counts voters not yet observed Ready on the accepted revision.<br />Older controllers reported the StatefulSet partition here. |  |  |
 | `completedPods` _integer array_ | CompletedPods lists ordinals of pods that have been successfully upgraded. |  | Optional: \{\} <br /> |
 | `lastStepDownTime` _[Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.35/#time-v1-meta)_ | LastStepDownTime records when the controller first asked the voter being<br />replaced to step down as leader. The operator clears it when that voter<br />is upgraded. |  | Optional: \{\} <br /> |
-| `failure` _[ControllerErrorStatus](#controllererrorstatus)_ | Failure is the structured rolling-upgrade failure status.<br />When Failure.Reason is non-empty, the upgrade is considered failed. |  | Optional: \{\} <br /> |
+| `failure` _[ControllerErrorStatus](#controllererrorstatus)_ | Failure is the structured rolling-upgrade failure status.<br />The upgrade has failed if Failure.Reason contains a non-whitespace character. |  | Optional: \{\} <br /> |
 
 
 #### UpgradeRequestConfig

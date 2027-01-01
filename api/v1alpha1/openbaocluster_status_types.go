@@ -117,7 +117,7 @@ type UpgradeProgress struct {
 	// +optional
 	LastStepDownTime *metav1.Time `json:"lastStepDownTime,omitempty"`
 	// Failure is the structured rolling-upgrade failure status.
-	// When Failure.Reason is non-empty, the upgrade is considered failed.
+	// The upgrade has failed if Failure.Reason contains a non-whitespace character.
 	// +optional
 	// +nullable
 	// +kubebuilder:validation:Nullable
