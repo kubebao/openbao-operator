@@ -19,7 +19,6 @@ import (
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	"github.com/kubebao/openbao-operator/internal/platform/hardenedcontract"
 	"github.com/kubebao/openbao-operator/internal/platform/logging"
-	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 	"github.com/kubebao/openbao-operator/internal/service/opslifecycle"
 	"github.com/kubebao/openbao-operator/internal/service/workloadidentity"
@@ -290,7 +289,7 @@ func (m *Manager) ensureRestoreResources(ctx context.Context, logger logr.Logger
 		return fmt.Errorf("failed to ensure restore service account: %w", err)
 	}
 
-	if err := m.ensureRestoreRBAC(ctx, logger, restore, cluster); err != nil {
+	if err := m.ensureRestoreRBAC(ctx, restore, cluster); err != nil {
 		return fmt.Errorf("failed to ensure restore RBAC: %w", err)
 	}
 
@@ -321,11 +320,4 @@ func (m *Manager) ensureRestoreServiceAccount(
 		return nil
 	}
 	return EnsureRestoreServiceAccount(ctx, m.client, m.scheme, cluster, restore.Spec.Source.Target)
-}
-
-// ensureRestoreRBAC creates RBAC for the restore service account using Server-Side Apply.
-// The restore job needs permission to list pods for leader discovery.
-func (m *Manager) ensureRestoreRBAC(ctx context.Context, _ logr.Logger, request *openbaov1alpha1.OpenBaoRestore, cluster *openbaov1alpha1.OpenBaoCluster) error {
-	return ensureRestoreRBACForServiceAccount(ctx, m.client, m.scheme, cluster,
-		resourceidentity.RestoreServiceAccountName(cluster, request), request.Name)
 }

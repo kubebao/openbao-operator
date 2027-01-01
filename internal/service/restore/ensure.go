@@ -13,6 +13,7 @@ import (
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceapply"
+	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
 	"github.com/kubebao/openbao-operator/internal/service/workloadidentity"
 )
 
@@ -45,14 +46,7 @@ func EnsureRestoreServiceAccount(
 	return nil
 }
 
-// EnsureRestoreRBAC creates or updates Role/RoleBinding required by restore Jobs for pod discovery.
-func EnsureRestoreRBAC(ctx context.Context, c client.Client, scheme *runtime.Scheme, cluster *openbaov1alpha1.OpenBaoCluster, requests ...string) error {
-	return ensureRestoreRBACForServiceAccount(ctx, c, scheme, cluster, restoreServiceAccountName(cluster), requests...)
-}
-
-func ensureRestoreRBACForServiceAccount(ctx context.Context, c client.Client, scheme *runtime.Scheme,
-	cluster *openbaov1alpha1.OpenBaoCluster, saName string, requests ...string,
-) error {
+func (m *Manager) ensureRestoreRBAC(ctx context.Context, request *openbaov1alpha1.OpenBaoRestore, cluster *openbaov1alpha1.OpenBaoCluster) error {
 	// Keep grants owned by each target; a shared reader account must not make
 	// one target overwrite another target's request-specific Role or binding.
 	roleName := restoreServiceAccountName(cluster) + "-role"
@@ -75,16 +69,12 @@ func ensureRestoreRBACForServiceAccount(ctx context.Context, c client.Client, sc
 				Resources: []string{"pods"},
 				Verbs:     []string{"get", "list", "watch"},
 			},
+			{APIGroups: []string{"kubebao.org"}, Resources: []string{"openbaorestores"}, ResourceNames: []string{request.Name}, Verbs: []string{"get"}},
+			{APIGroups: []string{"kubebao.org"}, Resources: []string{"openbaorestores/status"}, ResourceNames: []string{request.Name}, Verbs: []string{"patch"}},
 		},
 	}
 
-	if len(requests) != 0 {
-		role.Rules = append(role.Rules,
-			rbacv1.PolicyRule{APIGroups: []string{"kubebao.org"}, Resources: []string{"openbaorestores"}, ResourceNames: requests, Verbs: []string{"get"}},
-			rbacv1.PolicyRule{APIGroups: []string{"kubebao.org"}, Resources: []string{"openbaorestores/status"}, ResourceNames: requests, Verbs: []string{"patch"}},
-		)
-	}
-	if err := resourceapply.ApplyOwned(ctx, c, scheme, cluster, role); err != nil {
+	if err := resourceapply.ApplyOwned(ctx, m.client, m.scheme, cluster, role); err != nil {
 		return fmt.Errorf("failed to ensure Role %s/%s: %w", cluster.Namespace, roleName, err)
 	}
 
@@ -106,13 +96,13 @@ func ensureRestoreRBACForServiceAccount(ctx context.Context, c client.Client, sc
 		Subjects: []rbacv1.Subject{
 			{
 				Kind:      "ServiceAccount",
-				Name:      saName,
+				Name:      resourceidentity.RestoreServiceAccountName(cluster, request),
 				Namespace: cluster.Namespace,
 			},
 		},
 	}
 
-	if err := resourceapply.ApplyOwned(ctx, c, scheme, cluster, roleBinding); err != nil {
+	if err := resourceapply.ApplyOwned(ctx, m.client, m.scheme, cluster, roleBinding); err != nil {
 		return fmt.Errorf("failed to ensure RoleBinding %s/%s: %w", cluster.Namespace, roleBindingName, err)
 	}
 
