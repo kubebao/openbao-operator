@@ -309,7 +309,7 @@ func TestStorageResizeRestartRealAPI(t *testing.T) {
 					},
 				})
 			}
-			result, err := clusterapp.ReconcileStorageResizeRestart(ctx, logr.Discard(), cluster, deps)
+			result, err := clusterapp.NewStorageResizeRestartReconciler(deps).Reconcile(ctx, logr.Discard(), cluster)
 			current := &corev1.Pod{}
 			getErr := k8sClient.Get(ctx, client.ObjectKeyFromObject(pod), current)
 			switch {

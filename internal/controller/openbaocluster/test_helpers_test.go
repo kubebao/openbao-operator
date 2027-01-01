@@ -44,8 +44,7 @@ func newStatusTestApplications(c client.Client, scheme *runtime.Scheme) *appopen
 		StatusDependencies: appopenbaocluster.StatusDependencies{
 			Reader: c,
 		},
-		DeletionDependencies: appopenbaocluster.DeletionDependencies{Client: c},
-		StatusIntegration:    integrationDeps,
+		StatusIntegration: integrationDeps,
 	})
 }
 

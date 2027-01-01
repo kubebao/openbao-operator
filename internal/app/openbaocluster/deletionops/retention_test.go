@@ -131,10 +131,7 @@ func TestOrphanRetentionSecrets(t *testing.T) {
 			ctx := context.Background()
 			logger := log.FromContext(ctx)
 
-			err := OrphanRetentionSecrets(ctx, logger, fakeClient, cluster, []string{
-				"test-cluster" + constants.SuffixUnsealKey,
-				"test-cluster" + constants.SuffixRootToken,
-			})
+			err := orphanRetentionSecrets(ctx, logger, fakeClient, cluster)
 			require.NoError(t, err)
 
 			for _, secretName := range tt.expectOrphanedSecrets {
@@ -174,11 +171,11 @@ func TestOrphanRetentionSecrets_PreservesUnrelatedOwners(t *testing.T) {
 		APIVersion: "example.org/v1", Kind: "RetentionPolicy", Name: "policy-a", UID: types.UID("policy-uid"),
 	}
 	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{
-		Name: "retained-secret", Namespace: cluster.Namespace, OwnerReferences: []metav1.OwnerReference{unrelatedOwner, clusterOwner},
+		Name: cluster.Name + constants.SuffixRootToken, Namespace: cluster.Namespace, OwnerReferences: []metav1.OwnerReference{unrelatedOwner, clusterOwner},
 	}}
 	kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(cluster, secret).Build()
 
-	require.NoError(t, OrphanRetentionSecrets(context.Background(), logr.Discard(), kubeClient, cluster, []string{secret.Name}))
+	require.NoError(t, orphanRetentionSecrets(context.Background(), logr.Discard(), kubeClient, cluster))
 	updated := &corev1.Secret{}
 	require.NoError(t, kubeClient.Get(context.Background(), client.ObjectKeyFromObject(secret), updated))
 	require.Equal(t, []metav1.OwnerReference{unrelatedOwner}, updated.OwnerReferences)

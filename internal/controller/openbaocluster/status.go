@@ -65,12 +65,9 @@ func (r *OpenBaoClusterReconciler) updateStatus(ctx context.Context, logger logr
 	// Evaluate ACME storage against the same voter pool as readiness.
 	r.Applications.ReconcilePrerequisiteConditions(ctx, cluster, state)
 	now := metav1.Now()
-	admissionStatus, refreshErr := r.ensureAdmissionStatusFresh(ctx)
+	admissionStatus, refreshErr := r.AdmissionTracker.EnsureFresh(ctx)
 	if refreshErr != nil {
 		logger.Info("Failed to refresh admission dependency status during status reconciliation", "error", refreshErr)
-	}
-	if admissionStatus == nil {
-		admissionStatus = r.currentAdmissionStatus()
 	}
 	policyResult := appopenbaocluster.ApplyStatusPolicy(logger, appopenbaocluster.StatusPolicyInput{
 		Original:       original,

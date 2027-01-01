@@ -46,7 +46,8 @@ func TestExpandOnlyObservedClaims(t *testing.T) {
 					return c.Patch(ctx, obj, patch, opts...)
 				},
 			}).Build()
-			_, err := ReconcileStorage(t.Context(), logr.Discard(), cluster, StorageDependencies{Resources: StorageResourceRuntime{Client: c}})
+			r := NewStorageReconciler(StorageDependencies{Resources: StorageResourceRuntime{Client: c}})
+			_, err := r.Reconcile(t.Context(), logr.Discard(), cluster)
 			desired := "10Gi"
 			if tt.conflict {
 				require.Error(t, err)

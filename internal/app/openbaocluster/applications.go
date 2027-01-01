@@ -8,6 +8,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
+	"github.com/kubebao/openbao-operator/internal/app/openbaocluster/deletionops"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	recon "github.com/kubebao/openbao-operator/internal/platform/reconcile"
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
@@ -23,7 +24,6 @@ type ApplicationsConfig struct {
 	WorkloadPolicy           WorkloadResultPolicy
 	Operations               *Operations
 	StatusDependencies       StatusDependencies
-	DeletionDependencies     DeletionDependencies
 	StatusIntegration        StatusIntegrationDependencies
 	InitializationConfigured bool
 }
@@ -135,7 +135,9 @@ func (a *Applications) HandleDeletion(
 	if cluster != nil && cluster.Annotations[constants.AnnotationRestoreHold] != "" {
 		return recon.Result{}, fmt.Errorf("cluster remains held for administrator restore recovery")
 	}
-	return HandleDeletion(ctx, logger, a.config.DeletionDependencies, cluster)
+	return deletionops.Handle(ctx, logger, deletionops.Dependencies{
+		Client: a.config.Client, APIReader: a.config.APIReader,
+	}, cluster)
 }
 
 // InitializationConfigured reports whether initialization orchestration is available.

@@ -17,7 +17,7 @@ import (
 // deleteRecoverySecrets replaces GC for generated recovery material protected
 // by admission. Read metadata only; cleanup does not need key or token data.
 func deleteRecoverySecrets(ctx context.Context, writer client.Client, reader client.Reader, cluster *openbaov1alpha1.OpenBaoCluster) error {
-	for _, name := range DefaultRetentionSecrets(cluster) {
+	for _, name := range recoverySecretNames(cluster) {
 		secret := &metav1.PartialObjectMetadata{}
 		secret.SetGroupVersionKind(corev1.SchemeGroupVersion.WithKind("Secret"))
 		if err := reader.Get(ctx, client.ObjectKey{Namespace: cluster.Namespace, Name: name}, secret); err != nil {

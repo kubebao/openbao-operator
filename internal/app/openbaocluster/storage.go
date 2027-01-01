@@ -56,16 +56,7 @@ func NewStorageReconciler(deps StorageDependencies) SubReconciler {
 }
 
 func (r *storageReconciler) Reconcile(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) (recon.Result, error) {
-	return ReconcileStorage(ctx, logger, cluster, r.deps)
-}
-
-// ReconcileStorage validates and applies supported PVC storage expansion changes.
-func ReconcileStorage(
-	ctx context.Context,
-	logger logr.Logger,
-	cluster *openbaov1alpha1.OpenBaoCluster,
-	deps StorageDependencies,
-) (recon.Result, error) {
+	deps := r.deps
 	if cluster == nil {
 		return recon.Result{}, nil
 	}
@@ -120,16 +111,7 @@ func NewStorageResizeRestartReconciler(deps StorageResizeRestartDependencies) Su
 }
 
 func (r *storageResizeRestartReconciler) Reconcile(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) (recon.Result, error) {
-	return ReconcileStorageResizeRestart(ctx, logger, cluster, r.deps)
-}
-
-// ReconcileStorageResizeRestart performs controlled pod restarts when PVC filesystem expansion is pending.
-func ReconcileStorageResizeRestart(
-	ctx context.Context,
-	logger logr.Logger,
-	cluster *openbaov1alpha1.OpenBaoCluster,
-	deps StorageResizeRestartDependencies,
-) (recon.Result, error) {
+	deps := r.deps
 	if cluster == nil || !cluster.Status.Initialized {
 		return recon.Result{}, nil
 	}

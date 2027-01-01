@@ -481,7 +481,7 @@ func TestStorageResizeRestartReconciler_PreparedUpgrade(t *testing.T) {
 			sts := bindStorageRestartTestPod(cluster, pod, pvc, cluster.Name)
 			c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(cluster, pvc, pod, sts).Build()
 
-			_, err := ReconcileStorageResizeRestart(t.Context(), logr.Discard(), cluster, StorageResizeRestartDependencies{
+			r := NewStorageResizeRestartReconciler(StorageResizeRestartDependencies{
 				Resources: StorageResourceRuntime{Client: c, APIReader: c},
 				Pods: StoragePodRuntime{
 					ClientForPodFunc: func(context.Context, *openbaov1alpha1.OpenBaoCluster, string) (StoragePodClient, error) {
@@ -491,6 +491,7 @@ func TestStorageResizeRestartReconciler_PreparedUpgrade(t *testing.T) {
 					},
 				},
 			})
+			_, err := r.Reconcile(t.Context(), logr.Discard(), cluster)
 			require.NoError(t, err)
 			err = c.Get(t.Context(), client.ObjectKeyFromObject(pod), &corev1.Pod{})
 			require.Equal(t, tt.lock == nil, apierrors.IsNotFound(err), "Pod deletion: %v", err)
@@ -915,7 +916,7 @@ func TestStorageResizeRestartReconciler_SkipsUnverifiedPod(t *testing.T) {
 			tt.change(pod, sts)
 			reader := fake.NewClientBuilder().WithScheme(scheme).WithObjects(cluster, pvc, sts, pod).Build()
 			attemptedProbe := false
-			_, err := ReconcileStorageResizeRestart(ctx, logr.Discard(), cluster, StorageResizeRestartDependencies{
+			r := NewStorageResizeRestartReconciler(StorageResizeRestartDependencies{
 				Resources: StorageResourceRuntime{Client: cached, APIReader: reader},
 				Pods: StoragePodRuntime{
 					ClientForPodFunc: func(context.Context, *openbaov1alpha1.OpenBaoCluster, string) (StoragePodClient, error) {
@@ -924,6 +925,7 @@ func TestStorageResizeRestartReconciler_SkipsUnverifiedPod(t *testing.T) {
 					},
 				},
 			})
+			_, err := r.Reconcile(ctx, logr.Discard(), cluster)
 			require.NoError(t, err)
 			require.False(t, attemptedProbe, "unverified Pod must not receive a leadership probe")
 			require.NoError(t, cached.Get(ctx, client.ObjectKeyFromObject(pod), &corev1.Pod{}))
@@ -992,7 +994,7 @@ func TestStorageResizeRestartReconciler_WaitsForTerminatingVoter(t *testing.T) {
 			}
 			c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(append(objects, sts)...).Build()
 			var probed []string
-			result, err := ReconcileStorageResizeRestart(ctx, logr.Discard(), cluster, StorageResizeRestartDependencies{
+			r := NewStorageResizeRestartReconciler(StorageResizeRestartDependencies{
 				VoterGuard: resizeVoterGuard{t: t, request: cluster, owner: sts},
 				Resources:  StorageResourceRuntime{Client: c, APIReader: c},
 				Pods: StoragePodRuntime{
@@ -1004,6 +1006,7 @@ func TestStorageResizeRestartReconciler_WaitsForTerminatingVoter(t *testing.T) {
 					},
 				},
 			})
+			result, err := r.Reconcile(ctx, logr.Discard(), cluster)
 			require.NoError(t, err)
 			require.Equal(t, storageRequeueShort, result.RequeueAfter)
 			if tt.verified {
