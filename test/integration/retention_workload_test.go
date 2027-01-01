@@ -51,7 +51,7 @@ func testAzureRetention(t *testing.T, mode string) {
 	require.NoError(t, k8sClient.Create(ctx, cluster))
 	require.NoError(t, k8sClient.Get(ctx, client.ObjectKeyFromObject(cluster), cluster))
 	manager := newIntegrationBackupManagerWithClient(t, controllerClient)
-	require.NoError(t, manager.EnsureServiceAccount(ctx, cluster))
+	require.NoError(t, manager.EnsureJobAccess(ctx, cluster))
 	key := backup.GetBackupListPrefix("backups", namespace, cluster.Name) + "2026-10-14T10-00-00Z-aaaaaaaa.snap"
 	source, err := backup.BuildJob(cluster, backup.JobOptions{JobName: "source-backup", JobType: backup.JobTypeScheduled, BackupKey: key})
 	require.NoError(t, err)

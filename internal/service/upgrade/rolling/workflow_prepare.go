@@ -81,12 +81,7 @@ func (m *Manager) ensureUpgradePrerequisites(ctx context.Context, logger logr.Lo
 	if err := m.verifyClusterHealth(ctx, logger, cluster); err != nil {
 		return err
 	}
-	if cluster.Status.Upgrade == nil {
-		if err := m.acceptPreparation(ctx, cluster); err != nil {
-			return err
-		}
-	}
-	return nil
+	return m.acceptPreparation(ctx, cluster)
 }
 
 func (m *Manager) handlePreStartUpgradeFailure(

@@ -16,7 +16,7 @@ import (
 
 // EnsureJobAccess provisions the backup identity before granting Pod discovery.
 func (m *Manager) EnsureJobAccess(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster) error {
-	if err := m.EnsureServiceAccount(ctx, cluster); err != nil {
+	if err := m.ensureServiceAccount(ctx, cluster); err != nil {
 		return fmt.Errorf("failed to ensure backup ServiceAccount: %w", err)
 	}
 	if err := m.ensureRBAC(ctx, cluster); err != nil {
@@ -25,8 +25,8 @@ func (m *Manager) EnsureJobAccess(ctx context.Context, cluster *openbaov1alpha1.
 	return nil
 }
 
-// EnsureServiceAccount creates or updates the ServiceAccount for backup/snapshot Jobs.
-func (m *Manager) EnsureServiceAccount(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster) error {
+// ensureServiceAccount creates or updates the ServiceAccount for backup/snapshot Jobs.
+func (m *Manager) ensureServiceAccount(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster) error {
 	saName := backupServiceAccountName(cluster)
 	sa := &corev1.ServiceAccount{
 		TypeMeta: metav1.TypeMeta{
