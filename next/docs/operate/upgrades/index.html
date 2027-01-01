@@ -1,16 +1,26 @@
-<!doctype html><html lang=en-US><head><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><meta name=color-scheme content="dark light"><meta name=theme-color content="#08141d"><meta name=description content="Select an upgrade strategy, create a recovery point, request a version change, and verify the rollout."><meta name=robots content="noindex,follow"><title>Upgrade a cluster · Next · OpenBao Operator</title><link rel=canonical href=https://docs.kubebao.org/next/docs/operate/upgrades/><link rel=icon type=image/png sizes=512x512 href=/img/brand/kubebao-github-avatar.png><link rel=stylesheet href=/css/site.min.f7a04349101d2c1df856c3f118daaaf56dfe552d2e86a56b32f8e3bd423a8fa5.css integrity="sha256-96BDSRAdLB34VsPxGNqq9W3+VS0uhqVrMvjjvUI6j6U="><script defer src=/js/site.min.efea255d53561b4cd10a556df8886d530a89621d5a853b7b6c7fb41114198335.js integrity="sha256-7+olXVNWG0zRClVt+IhtUwqJYh1ahTt7bH+0ERQZgzU="></script></head><body class="is-doc has-doc-sidebar"><a class=skip-link href=#main-content>Skip to content</a><header class=site-header><div class=header-inner><button class="icon-button nav-toggle" type=button aria-label="Open documentation navigation" aria-controls=site-sidebar aria-expanded=false data-nav-toggle>
+<!doctype html><html lang=en-US><head><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><meta name=color-scheme content="dark light"><meta name=theme-color content="#08141d"><meta name=description content="Upgrade the OpenBao server, verify a rolling replacement or diagnose a stuck upgrade before retrying."><meta name=robots content="noindex,follow"><title>Upgrade the OpenBao server · Next · OpenBao Operator</title><link rel=canonical href=https://docs.kubebao.org/next/docs/operate/upgrades/><link rel=alternate type=text/markdown href=https://docs.kubebao.org/next/docs/operate/upgrades/index.md><link rel=describedby type=text/plain href=https://docs.kubebao.org/next/docs/llms.txt><link rel=icon type=image/png sizes=512x512 href=/img/brand/kubebao-github-avatar.png><link rel=stylesheet href=/css/site.min.1907bac59a2802d65695a28d2485ff9b6e22038f1cb99aa03ca64c0b2f8a4357.css integrity="sha256-GQe6xZooAtZWlaKNJIX/m24iA48cuZqgPKZMCy+KQ1c="><script defer src=/js/site.min.d178b9a15e6ca711b1142eef305597cb7c8d861d437c4ad01d0e863c5653f504.js integrity="sha256-0Xi5oV5spxGxFC7vMFWXy3yNhh1DfErQHQ6GPFZT9QQ="></script></head><body class="is-doc has-doc-sidebar"><a class=skip-link href=#main-content>Skip to content</a><header class=site-header><div class=header-inner><button class="icon-button nav-toggle" type=button aria-label="Open documentation navigation" aria-controls=site-sidebar aria-expanded=false data-nav-toggle>
 <span></span><span></span><span></span>
 </button>
 <a class=brand href=/next/ aria-label="OpenBao Operator documentation home"><span class=brand-logo aria-hidden=true><img src=/img/brand/kubebao-logo-dark.png alt width=1254 height=1254>
 </span><span class=brand-name>OpenBao <b>Operator</b></span></a><nav class=top-nav id=primary-navigation aria-label=Primary><a href=/next/docs/ aria-current=location>Docs</a>
 <a href=/releases/>Releases</a>
 <a href=/project/>Project</a>
-<a href=/contribute/>Contribute</a></nav><div class=header-actions><button class=search-trigger type=button aria-haspopup=dialog data-search-open>
+<a href=/contribute/>Contribute</a></nav><div class=header-actions><button class=search-trigger type=button aria-label="Search documentation" aria-haspopup=dialog data-search-open>
 <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m21 21-4.35-4.35M19 11A8 8 0 113 11a8 8 0 0116 0z"/></svg>
 <span>Search</span>
 <kbd>⌘ K</kbd></button><div class=github-actions><a class=github-link href=https://github.com/kubebao/openbao-operator aria-label="OpenBao Operator on GitHub"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2A10 10 0 008.84 21.49c.5.09.68-.22.68-.48v-1.87c-2.78.6-3.37-1.18-3.37-1.18-.45-1.16-1.11-1.47-1.11-1.47-.91-.62.07-.61.07-.61 1 .07 1.53 1.03 1.53 1.03.9 1.53 2.35 1.09 2.92.83.09-.65.35-1.09.64-1.34-2.22-.25-4.55-1.11-4.55-4.94.0-1.09.39-1.98 1.03-2.68-.1-.25-.45-1.27.1-2.64.0.0.84-.27 2.75 1.02A9.58 9.58.0 0112 6.82c.85.0 1.7.12 2.5.34 1.91-1.29 2.75-1.02 2.75-1.02.55 1.37.2 2.39.1 2.64.64.7 1.03 1.59 1.03 2.68.0 3.84-2.34 4.68-4.57 4.93.36.31.68.92.68 1.86v2.76c0 .27.18.58.69.48A10 10 0 0012 2z"/></svg>
 </a><a class=stargazers-link href=https://github.com/kubebao/openbao-operator aria-label="View OpenBao Operator stars on GitHub" data-stargazers data-endpoint=https://api.github.com/repos/kubebao/openbao-operator><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 2.78 5.63 6.22.9-4.5 4.39 1.06 6.2L12 17.2l-5.56 2.92 1.06-6.2L3 9.53l6.22-.9L12 3z"/></svg>
-<span class=stargazer-count data-stargazer-count hidden></span></a></div></div></div></header><button class=nav-scrim type=button aria-label="Close navigation" data-nav-close></button><div class=docs-shell><aside class=sidebar id=site-sidebar data-sidebar><div class=sidebar-head><p>Documentation</p><div class=sidebar-head-actions><details class=version-switcher><summary aria-label="Documentation version, currently Next"><span>Next</span>
+<span class=stargazer-count data-stargazer-count hidden></span></a></div></div></div></header><noscript><nav class=fallback-nav aria-label="Browse this manual"><a href=/next/docs/get-started/>Get started</a>
+<a href=/next/docs/configure/>Configure a cluster</a>
+<a href=/next/docs/operate/>Operate OpenBao</a>
+<a href=/next/docs/security/>Security</a>
+<a href=/next/docs/reference/>Reference</a><details class=version-switcher><summary aria-label="Documentation version, currently Next"><span>Next</span>
+<svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg></summary><div class=version-menu><a href=/docs/operate/upgrades/><span>0.7.x</span>
+<small>Stable</small>
+</a><a href=/0.6.x/docs/operate/upgrades/><span>0.6.x</span>
+<small>Previous stable</small>
+</a><a href=/next/docs/operate/upgrades/ aria-current=page><span>Next</span>
+<small>Unreleased</small></a></div></details></nav></noscript><button class=nav-scrim type=button aria-label="Close navigation" data-nav-close></button><div class=docs-shell><aside class=sidebar id=site-sidebar data-sidebar><div class=sidebar-head><p>Documentation</p><div class=sidebar-head-actions><details class=version-switcher><summary aria-label="Documentation version, currently Next"><span>Next</span>
 <svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg></summary><div class=version-menu><a href=/docs/operate/upgrades/><span>0.7.x</span>
 <small>Stable</small>
 </a><a href=/0.6.x/docs/operate/upgrades/><span>0.6.x</span>
@@ -18,17 +28,28 @@
 </a><a href=/next/docs/operate/upgrades/ aria-current=page><span>Next</span>
 <small>Unreleased</small></a></div></details><button class=sidebar-collapse type=button aria-controls=site-sidebar aria-expanded=true title="Collapse sidebar" data-sidebar-collapse>
 <svg viewBox="0 0 16 16" aria-hidden="true"><path d="m10 3-5 5 5 5"/></svg>
-<span class=sr-only data-sidebar-collapse-label>Collapse sidebar</span></button></div></div><nav aria-label=Documentation><div class=nav-group><a class=nav-group-link href=/next/docs/get-started/><span>Get started</span></a></div><div class=nav-group><a class=nav-group-link href=/next/docs/configure/><span>Configure</span></a></div><div class="nav-group is-active"><a class=nav-group-link href=/next/docs/operate/><span>Operate</span></a><div class=nav-children><a href=/next/docs/operate/>Operations overview</a><a href=/next/docs/operate/production-readiness/>Review production readiness</a><p class=nav-label>Routine operations</p><a href=/next/docs/operate/backups/>Back up a cluster</a><a href=/next/docs/operate/restore/>Restore a snapshot</a><div class=nav-children><a href=/next/docs/operate/restore/new-cluster/>Restore into a new cluster</a><a href=/next/docs/operate/restore/manual/>Restore a snapshot manually</a><a href=/next/docs/operate/restore/prepare-namespace/>Prepare a recovery namespace</a><a href=/next/docs/operate/restore/tests/>Schedule restore tests</a><a href=/next/docs/operate/restore/authentication/>Restore authentication</a></div><a class=is-current href=/next/docs/operate/upgrades/ aria-current=page>Upgrade a cluster</a><a href=/next/docs/operate/upgrade-operator/>Upgrade the operator</a><a href=/next/docs/operate/upgrade-assessment/>Assess an upgrade to 0.8</a><a href=/next/docs/operate/maintenance/>Run planned maintenance</a><a href=/next/docs/operate/operator-policies/>Reconcile approved operator policies</a><a href=/next/docs/operate/decommission/>Decommission a cluster</a><p class=nav-label>Migrations</p><a href=/next/docs/operate/api-group-migration/>Migrate to the kubebao.org API group</a><div class=nav-children><a href=/next/docs/operate/api-group-migration/helm/>Helm CLI</a><a href=/next/docs/operate/api-group-migration/kubectl/>kubectl or Kustomize</a><a href=/next/docs/operate/api-group-migration/flux-helmrelease/>Flux HelmRelease</a><a href=/next/docs/operate/api-group-migration/flux-kustomization/>Flux Kustomization</a><a href=/next/docs/operate/api-group-migration/argocd/>Argo CD</a></div><a href=/next/docs/operate/controller-jwt-migration/>Migrate controller JWT authentication</a><a href=/next/docs/operate/operator-jwks-migration/>Migrate operator JWT verification to dynamic JWKS</a><a href=/next/docs/operate/openbao-270/>Upgrade OpenBao to 2.7</a><p class=nav-label>Incidents and recovery</p><a href=/next/docs/operate/troubleshoot/>Troubleshoot a cluster</a><a href=/next/docs/operate/recover-no-leader/>Recover from no leader</a><a href=/next/docs/operate/recover-sealed/>Recover a sealed cluster</a><a href=/next/docs/operate/recover-failed-rollback/>Recover a failed rollback</a><a href=/next/docs/operate/restore/recover-uncertain/>Recover an uncertain restore</a></div></div><div class=nav-group><a class=nav-group-link href=/next/docs/security/><span>Security</span></a></div><div class=nav-group><a class=nav-group-link href=/next/docs/reference/><span>Reference</span></a></div><div class=nav-divider></div><a class=nav-secondary href=/releases/>Releases</a><details class=nav-secondary-group><summary class=nav-secondary>Project</summary><div class=nav-children><a href=/project/>Project overview</a><a href=/project/roadmap/>Roadmap</a><a href=/project/claims-and-service-offerings/>Claims and Service Offerings</a></div></details><details class=nav-secondary-group><summary class=nav-secondary>Contribute</summary><div class=nav-children><a href=/contribute/>Contributor overview</a><a href=/contribute/setup/>Set up a workstation</a><a href=/contribute/standards/>Project standards</a><a href=/contribute/architecture/>Architecture</a><div class=nav-children><a href=/contribute/architecture/invariants-and-boundaries/>Invariants and boundaries</a><a href=/contribute/architecture/workload-lifecycle/>Workload lifecycle</a><a href=/contribute/architecture/operations/>Operations</a><a href=/contribute/architecture/provisioning/>Tenant provisioning</a></div><a href=/contribute/testing/>Testing</a><a href=/contribute/ci/>CI</a><a href=/contribute/supply-chain/>Supply chain</a><a href=/contribute/release/>Release management</a><a href=/contribute/incident-response/>Incident response</a></div></details></nav></aside><main class=doc-main id=main-content><nav class=breadcrumbs aria-label=Breadcrumb><a href=/next/>Home</a>
+<span class=sr-only data-sidebar-collapse-label>Collapse sidebar</span></button></div></div><nav aria-label=Documentation><div class=nav-group><a class=nav-group-link href=/next/docs/get-started/><span>Get started</span></a></div><div class=nav-group><a class=nav-group-link href=/next/docs/configure/><span>Configure</span></a></div><div class="nav-group is-active"><a class=nav-group-link href=/next/docs/operate/><span>Operate</span></a><div class=nav-children><a href=/next/docs/operate/>Operations overview</a><p class=nav-label>Incidents and recovery</p><a href=/next/docs/operate/troubleshoot/>Troubleshoot a cluster</a><a href=/next/docs/operate/recover-no-leader/>Recover from no leader</a><a href=/next/docs/operate/recover-sealed/>Recover a sealed cluster</a><a href=/next/docs/operate/recover-failed-rollback/>Resolve a legacy BlueGreen rollback</a><a href=/next/docs/operate/restore/recover-uncertain/>Recover a restore in the Unknown phase</a><a href=/next/docs/operate/production-readiness/>Review production readiness</a><p class=nav-label>Routine operations</p><a href=/next/docs/operate/backups/>Back up a cluster</a><a href=/next/docs/operate/restore/>Restore a snapshot</a><div class=nav-children><a href=/next/docs/operate/restore/new-cluster/>Restore into a new cluster</a><a href=/next/docs/operate/restore/manual/>Restore a snapshot manually</a><a href=/next/docs/operate/restore/prepare-namespace/>Prepare a recovery namespace</a><a href=/next/docs/operate/restore/tests/>Schedule restore tests</a><a href=/next/docs/operate/restore/authentication/>Restore authentication</a></div><a class=is-current href=/next/docs/operate/upgrades/ aria-current=page>Upgrade the OpenBao server</a><a href=/next/docs/operate/upgrade-operator/>Upgrade the operator</a><a href=/next/docs/operate/upgrade-assessment/>Assess an upgrade to 0.8</a><a href=/next/docs/operate/maintenance/>Run planned maintenance</a><a href=/next/docs/operate/operator-policies/>Reconcile approved operator policies</a><a href=/next/docs/operate/decommission/>Decommission a cluster</a><p class=nav-label>Migrations</p><a href=/next/docs/operate/api-group-migration/>Migrate to the kubebao.org API group</a><a href=/next/docs/operate/controller-jwt-migration/>Migrate controller JWT authentication</a><a href=/next/docs/operate/operator-jwks-migration/>Migrate operator JWT verification to dynamic JWKS</a><a href=/next/docs/operate/openbao-270/>Upgrade OpenBao to 2.7</a></div></div><div class=nav-group><a class=nav-group-link href=/next/docs/security/><span>Security</span></a></div><div class=nav-group><a class=nav-group-link href=/next/docs/reference/><span>Reference</span></a></div><div class=nav-divider></div><a class=nav-secondary href=/releases/>Releases</a><details class=nav-secondary-group><summary class=nav-secondary>Project</summary><div class=nav-children><a href=/project/>Project overview</a><a href=/project/roadmap/>Roadmap</a><a href=/project/claims-and-service-offerings/>Claims and Service Offerings</a></div></details><details class=nav-secondary-group><summary class=nav-secondary>Contribute</summary><div class=nav-children><a href=/contribute/>Contributor overview</a><a href=/contribute/setup/>Set up a workstation</a><a href=/contribute/standards/>Project standards</a><a href=/contribute/architecture/>Architecture</a><div class=nav-children><a href=/contribute/architecture/invariants-and-boundaries/>Invariants and boundaries</a><a href=/contribute/architecture/workload-lifecycle/>Workload lifecycle</a><a href=/contribute/architecture/operations/>Operations</a><a href=/contribute/architecture/provisioning/>Tenant provisioning</a></div><a href=/contribute/testing/>Testing</a><a href=/contribute/ci/>CI</a><a href=/contribute/supply-chain/>Supply chain</a><a href=/contribute/release/>Release management</a><a href=/contribute/incident-response/>Incident response</a></div></details></nav></aside><main class=doc-main id=main-content><nav class=breadcrumbs aria-label=Breadcrumb><a href=/next/>Home</a>
 <svg viewBox="0 0 16 16" aria-hidden="true"><path d="m6 3 5 5-5 5"/></svg>
 <a href=/next/docs/>Documentation</a>
 <svg viewBox="0 0 16 16" aria-hidden="true"><path d="m6 3 5 5-5 5"/></svg>
 <a href=/next/docs/operate/>Operate OpenBao</a>
 <svg viewBox="0 0 16 16" aria-hidden="true"><path d="m6 3 5 5-5 5"/></svg>
-<span aria-current=page>Upgrade a cluster</span></nav><aside class="version-notice version-notice-next" aria-label="Documentation version notice"><strong>Next · Unreleased</strong>
-<span>Tracks unreleased behavior on main. Do not use it as a stable production contract.</span></aside><article class=doc-article><header class=article-header><h1>Upgrade a cluster</h1><p class=article-lede>Select an upgrade strategy, create a recovery point, request a version change, and verify the rollout.</p><p class=page-meta>Updated 20 December 2026 · 24 min read</p></header><details class=mobile-toc><summary>On this page</summary><nav id=MobileTableOfContents><ul><li><a href=#choose-the-strategy>Choose the strategy</a></li><li><a href=#prepare-the-rollout>Prepare the rollout</a><ul><li><a href=#avoid-spec-edits-during-a-rolling-snapshot>Avoid spec edits during a rolling snapshot</a></li></ul></li><li><a href=#change-strategies-on-an-existing-cluster>Change strategies on an existing cluster</a></li><li><a href=#request-the-version-change>Request the version change</a><ul><li><a href=#change-a-version-prefix-during-a-rolling-update>Change a version prefix during a rolling update</a></li><li><a href=#withdraw-an-interrupted-prefix-edit>Withdraw an interrupted prefix edit</a></li><li><a href=#add-voters-after-a-bluegreen-handoff>Add voters after a BlueGreen handoff</a></li></ul></li><li><a href=#wait-for-raft-catch-up-between-voter-replacements>Wait for Raft catch-up between voter replacements</a></li><li><a href=#control-a-blue-green-promotion>Control a blue-green promotion</a></li><li><a href=#recover-a-held-rolling-failure>Recover a held rolling failure</a></li><li><a href=#verify-the-result>Verify the result</a></li></ul></nav></details><div class=article-content><p>Use <code>RollingUpdate</code> unless you need parallel validation or a manual traffic cutover. Both strategies require a healthy
-cluster, a supported target version, and a working upgrade identity.</p><h2 id=choose-the-strategy>Choose the strategy</h2><table><thead><tr><th>Strategy</th><th>Use it when</th><th>Failure boundary</th></tr></thead><tbody><tr><td><code>RollingUpdate</code></td><td>You want the default, lower-capacity rollout</td><td>The operator updates one Pod at a time, coordinates leader step-down, and holds a failed rollout for an explicit retry</td></tr><tr><td><code>BlueGreen</code></td><td>You need a parallel Green revision, validation hook, or manual promotion</td><td>The operator joins Green as non-voters, promotes it, cuts over, and can abort or roll back according to phase</td></tr></tbody></table><aside class="callout callout-warning" role=note><div class=callout-icon aria-hidden=true>!</div><div><p class=callout-title>Do not cross the OpenBao 2.6 protocol boundary</p><div class=callout-body>Do not upgrade an OpenBao server from a version before 2.6 to 2.6 or newer with either <code>RollingUpdate</code> or <code>BlueGreen</code>.
+<span aria-current=page>Upgrade the OpenBao server</span></nav><aside class="version-notice version-notice-next" aria-label="Documentation version notice"><strong>Next · Unreleased</strong>
+<span>Tracks unreleased behavior on main. Do not use it as a stable production contract.</span></aside><article class=doc-article><header class=article-header><h1>Upgrade the OpenBao server</h1><p class=article-lede>Upgrade the OpenBao server, verify a rolling replacement or diagnose a stuck upgrade before retrying.</p><p class=page-meta>Updated 1 January 2027 · 12 min read</p><div class=article-formats><a href=/next/docs/operate/upgrades/index.md type=text/markdown data-markdown-link>View as Markdown</a>
+<button type=button data-markdown-copy hidden>Copy as Markdown</button>
+<span role=status></span></div></header><details class=mobile-toc><summary>On this page</summary><nav id=MobileTableOfContents><ul><li><a href=#check-version-compatibility>Check version compatibility</a></li><li><a href=#prepare-the-rollout>Prepare the rollout</a></li><li><a href=#request-the-version-change>Request the version change</a><ul><li><a href=#change-the-image-without-changing-the-version>Change the image without changing the version</a></li></ul></li><li><a href=#verify-the-result>Verify the result</a></li><li><a href=#resolve-changes-to-an-upgrade-request>Resolve changes to an upgrade request</a><ul><li><a href=#change-a-request-during-a-rolling-snapshot>Change a request during a rolling snapshot</a></li><li><a href=#recover-a-failed-rolling-snapshot>Recover a failed rolling snapshot</a></li><li><a href=#enable-the-snapshot-during-a-retry>Enable the snapshot during a retry</a></li><li><a href=#withdraw-a-version-change-before-the-upgrade-starts>Withdraw a version change before the upgrade starts</a></li></ul></li><li><a href=#wait-for-raft-catch-up-between-voter-replacements>Wait for Raft catch-up between voter replacements</a></li><li><a href=#recover-a-held-rolling-failure>Recover a held rolling failure</a></li><li><a href=#transfer-leadership-before-replacing-the-leader>Transfer leadership before replacing the leader</a></li><li><a href=#recover-a-single-voter-after-a-correction>Recover a single voter after a correction</a></li></ul></nav></details><div class=article-content><p>If you are changing the operator version, follow <a href=../upgrade-operator/>Upgrade the operator</a>.
+Keep the OpenBao server version unchanged during that upgrade.</p><p>Use <code>RollingUpdate</code> to upgrade OpenBao in place. The read-replica StatefulSet uses Kubernetes
+<code>RollingUpdate</code>. The voter StatefulSet uses <code>OnDelete</code> throughout its lifetime. The operator waits
+for the readers to converge before it publishes the voter template. It then replaces stale standbys
+one at a time and transfers leadership before replacing a stale leader.</p><p>Plan for client retries during leader changes. A cluster with one or two voters loses write quorum during
+replacement. Even with more voters, a healthy rollout cannot guarantee uninterrupted requests. A hold can
+leave different versions running in the same cluster. It does not create an isolated pool for validation or
+give you an automatic way to reverse changes to Raft data.</p><p>If the cluster uses <code>BlueGreen</code>, complete and
+<a href=../upgrade-operator/#switch-to-rollingupdate-before-upgrading>verify the switch to RollingUpdate</a>
+on a compatible operator such as 0.7.1 before installing this release. Keep the OpenBao version unchanged
+during that switch.</p><h2 id=check-version-compatibility>Check version compatibility</h2><aside class="callout callout-warning" role=note><div class=callout-icon aria-hidden=true>!</div><div><p class=callout-title>Do not cross the OpenBao 2.6 protocol boundary</p><div class=callout-body>Do not upgrade an OpenBao server from a version before 2.6 to 2.6 or newer.
 Older voters cannot forward requests to an upgraded leader. Health checks can still pass while forwarding and
-Autopilot health fail. Changing the strategy does not avoid this limitation.
+Autopilot health fail.
 The operator rejects this version request with <code>UpgradeVersionIncompatible</code> before changing workloads.
 Keep the current server version until a compatible upgrade path is qualified. API-group migration that retains
 the server version is a separate operation.
@@ -36,203 +57,93 @@ If a crossing has already started, do not force more voter replacements or downg
 PVCs and plan recovery from the actual voter versions and quorum state.</div></div></aside><p>Check the <a href=../../reference/compatibility/>compatibility matrix</a> and the upstream release notes before choosing the
 target.</p><h2 id=prepare-the-rollout>Prepare the rollout</h2><p>If database startup approaches the default probe budget, configure a longer
 <a href=../../configure/storage/#allow-more-time-for-database-startup>startup budget</a> before the rollout. The setting
-also extends the rolling-upgrade readiness deadline for the sequential voter rollout.</p><div class=checklist><p class=checklist-title>Preflight</p><div><ul><li><code>Available=True</code>, <code>Degraded</code> is not true, and all declared voter replicas are Ready.</li><li><code>status.currentVersion</code> matches the current <code>spec.version</code>.</li><li>No backup, restore, resize, restart, upgrade, Green revision, or break-glass recovery is active.</li><li>A recent snapshot exists and its restore path has been rehearsed.</li><li>The upgrade JWT role has the health, step-down, and Raft capabilities required by the selected strategy.</li><li>The target version and any explicit image are allowed by the compatibility and image-verification policies.</li></ul></div></div><p>Enable a mandatory recovery point for the next change:</p><div class=command-block><div class=command-head><div><span>configure</span><p>Require a pre-upgrade snapshot</p></div><button type=button data-copy-button>Copy</button></div><pre><code>spec:
+also extends the rolling-upgrade readiness deadline for the sequential voter rollout.</p><div class=checklist><p class=checklist-title>Preflight</p><div><ul><li><code>Available=True</code>, <code>Degraded</code> is not true, and the number of Ready voters matches the requested count.</li><li>The operator has observed the current generation. Check the
+<a href=../../reference/status-and-events/#openbaocluster-status>voter template</a>
+for a pending rollout.</li><li><code>status.currentVersion</code> matches the current <code>spec.version</code>.</li><li>No backup, restore, resize, restart, upgrade, or recovery is active.</li><li>A recent snapshot exists and its restore path has been rehearsed.</li><li>Record the current Pod UIDs and running images. Start a client check that reads a known record through
+the normal endpoint. Capture errors, retries and response times before and during the rollout.</li><li>The controller can log in to OpenBao, and its policy allows it to
+<a href=../../configure/operator-authorization/#authorize-rolling-upgrades>transfer leadership</a>.
+For clusters with <a href=../operator-policies/>policy reconciliation</a>, check <code>PolicyReconciliationReady=True</code>.</li><li>The target version and any explicit image are allowed by the compatibility and image-verification policies.</li></ul></div></div><p>To require a snapshot for the next version change, add this fragment to your cluster definition before
+requesting the upgrade.</p><div class=command-block><div class=command-head><div><span>configure</span><p>Require a pre-upgrade snapshot</p></div><button type=button data-copy-button>Copy</button></div><pre><code>spec:
   upgrade:
-    preUpgradeSnapshot: true</code></pre></div><p>This requires a valid <code>spec.backup</code>. The operator acquires an operation lock so an upgrade, backup, and restore do not
-perform conflicting long-running work.</p><h3 id=avoid-spec-edits-during-a-rolling-snapshot>Avoid spec edits during a rolling snapshot</h3><p>For <code>RollingUpdate</code>, defer unrelated spec edits until the rollout finishes.
-The operator selects the snapshot Job by cluster generation. Changing only the backup schedule starts
-a new generation and can interrupt the snapshot even if the target version stays the same.
-Changing only a cluster label leaves the generation unchanged.</p><p>After a spec change, the operator sets a one-second active deadline on unfinished pre-upgrade snapshot
-Jobs it owns from earlier generations.
-Kubernetes can take longer to stop its Pods. The operator preserves any existing cleanup delay,
-which starts when the Job finishes. Regular backups wait for the Job to finish and its Pods to stop.</p><p>If the upgrade still requires a snapshot, check the <code>pre-upgrade-backup-&lt;cluster>-gen&lt;generation></code> Job
-for the new <code>metadata.generation</code>. The operator waits for that Job to succeed before it starts replacing
-voters. A late success from the old Job cannot start the rollout. If the replacement fails, you might
-have no new recovery point.</p><h2 id=change-strategies-on-an-existing-cluster>Change strategies on an existing cluster</h2><p>Change only the strategy, then wait for the operator to accept it. Do not combine the strategy transition with a
-version, image, replica, storage, or restart change.</p><div class=command-block><div class=command-head><div><span>apply</span><p>Switch to rolling update</p></div><button type=button data-copy-button>Copy</button></div><pre><code>kubectl -n &lt;namespace&gt; patch openbaocluster &lt;name&gt; --type merge -p &#39;{
-  &#34;spec&#34;: {
-    &#34;upgrade&#34;: {
-      &#34;strategy&#34;: &#34;RollingUpdate&#34;
-    }
-  }
-}&#39;</code></pre></div><div class=command-block><div class=command-head><div><span>verify</span><p>Wait for strategy acceptance</p></div><button type=button data-copy-button>Copy</button></div><pre><code>kubectl -n &lt;namespace&gt; get openbaocluster &lt;name&gt; \
-  -o jsonpath=&#39;{.status.acceptedUpgradeStrategy}{&#34;\n&#34;}&#39;</code></pre></div><p>When you switch a settled BlueGreen cluster to <code>RollingUpdate</code>, the operator keeps the promoted voters
-running. The rolling configuration can create a new StatefulSet revision. In that case, the operator
-can hold the partition at the voter count even when the cluster has only one voter. A strategy change alone
-does not request a Pod replacement.</p><p>Leave the partition under operator control. To restart the voters after the switch, submit a separate
-<a href=../maintenance/>restart request</a> with <code>spec.runtime.restartAt</code>. If a single voter later becomes
-unready, you can still submit a corrected template. The operator waits for the Pod and StatefulSet to
-agree on readiness before it lowers the partition to zero.</p><p>With the default <a href=https://kubernetes.io/docs/concepts/workloads/controllers/statefulset/#forced-rollback><code>OrderedReady</code> policy</a>,
-Kubernetes can wait for an unready Pod even after the operator releases the partition.
-If the original Pod stays unready, use the following procedure only for a single voter.</p><ol><li>Confirm that no upgrade or restore is in progress. Check that the StatefulSet has the corrected
-template, <code>status.observedGeneration</code> matches
-<code>metadata.generation</code>, and <code>spec.updateStrategy.rollingUpdate.partition</code> is <code>0</code>.</li><li>Check that the Pod still runs the old revision. Compare its <code>controller-revision-hash</code> label with
-<code>status.currentRevision</code> and <code>status.updateRevision</code>. Continue only if it matches the current
-revision and differs from the update revision.</li><li><a href=../maintenance/#authorize-direct-maintenance-only-when-required>Authorize maintenance</a>.
-Wait for the maintenance annotation. Confirm that the same Pod UID is still unready.</li><li>Delete only that Pod with a UID precondition. Keep its persistent volume claim. The cluster
-remains unavailable until the replacement becomes ready.</li><li>Disable maintenance after the deletion request. Check that the operator removes the maintenance
-annotation. Verify that the replacement has a new UID, runs <code>status.updateRevision</code> and is ready.</li></ol><p>On a single-voter cluster, let any subsequent restart or template change finish before you downgrade
-the operator. Wait for the replacement Pod to become ready on the StatefulSet&rsquo;s <code>status.updateRevision</code>.
-If you downgrade while the partition is still <code>1</code>, an older controller can keep the original Pod
-running and leave the change pending. Reinstall the controller version that started the change so it
-can finish the rollout.</p><p>After a return to <code>BlueGreen</code>, a version-prefix change can select a different image.
-If the operator reports that the target matches the active Blue revision, check the image running on
-each voter. To deploy a different image, set <code>spec.image</code> to a distinct reference, such as the
-intended image digest. The operator keeps the active voter pool while you correct the request.</p><p>Before switching to <code>BlueGreen</code>, configure <code>spec.upgrade.jwtAuthRole</code> or use the default
-<code>openbao-operator-upgrade</code> role created by self-init OIDC bootstrap. Without policy reconciliation, a role created for
-a rolling-only cluster might need its policy expanded before the switch; self-init requests are not replayed later.</p><p>With <a href=../operator-policies/>approved policy reconciliation</a>, enrollment approves both supported strategies. The operator
-updates the built-in upgrade policy after a strategy change, without another approval. Wait for
-<code>PolicyReconciliationReady=True</code> as well as strategy acceptance before requesting the version change. Custom policies
-attached to a custom upgrade role remain administrator-managed.</p><h2 id=request-the-version-change>Request the version change</h2><p>After the strategy is accepted, change <code>spec.version</code> in a separate request:</p><div class=command-block><div class=command-head><div><span>apply</span><p>Request the target version</p></div><button type=button data-copy-button>Copy</button></div><pre><code>kubectl -n &lt;namespace&gt; patch openbaocluster &lt;name&gt; --type merge -p &#39;{
+    preUpgradeSnapshot: true</code></pre></div><p>Configure <code>spec.backup</code> with the same <a href=../backups/#before-you-begin>credentials as a scheduled backup</a>.
+When the Job uses JWT, the operator can start the snapshot and record its completion without the Secret
+in <code>tokenSecretRef</code>. The operator acquires an operation lock to prevent conflicting operations.</p><h2 id=request-the-version-change>Request the version change</h2><p>Replace <code>&lt;namespace></code> and <code>&lt;name></code> with the cluster namespace and name. Replace <code>&lt;target-version></code> with the
+supported OpenBao version. If you specify <code>spec.image</code>, update it to match the target in the same change.
+For a cluster that uses the default server image, request the new version with this command.</p><div class=command-block><div class=command-head><div><span>apply</span><p>Request the target version</p></div><button type=button data-copy-button>Copy</button></div><pre><code>kubectl -n &lt;namespace&gt; patch openbaocluster &lt;name&gt; --type merge -p &#39;{
   &#34;spec&#34;: {
     &#34;version&#34;: &#34;&lt;target-version&gt;&#34;
   }
-}&#39;</code></pre></div><p>Use semantic version syntax. The operator blocks downgrades below <code>status.currentVersion</code>. If you set <code>spec.image</code>,
-keep its tag aligned with <code>spec.version</code>. For digest-pinned images, <code>spec.version</code> still declares the upgrade target.</p><h3 id=change-a-version-prefix-during-a-rolling-update>Change a version prefix during a rolling update</h3><p>Compare <code>spec.version</code> with <code>status.currentVersion</code>. An earlier edit can leave a leading <code>v</code> on only one
-of these values. If you omit <code>spec.image</code>, the operator uses the literal version as the image tag.
-Changing <code>2.7.2</code> to <code>v2.7.2</code> or removing the prefix can therefore request a different image. Verify that the tag
-exists. OpenBao can report <code>2.7.2</code> for both tags. When the voter StatefulSet has converged, the operator uses the
-version spelling recorded on that StatefulSet to distinguish the two tags.</p><p>On clusters created by an older operator, the voter StatefulSet might lack the original version string.
-The operator can recover the leading <code>v</code> from the default image tag when the recorded image matches the
-OpenBao container image. A verified digest does not identify the original tag. If you omit <code>spec.image</code>, the
-operator treats a change from that digest as a rolling upgrade, even if <code>status.currentVersion</code> already
-matches <code>spec.version</code>. This can also trigger a snapshot when the same tag resolves to a new digest.
-If you set <code>spec.image</code>, check the running images before changing the version.</p><p>Before you pin the pending digest in <code>spec.image</code> for this legacy upgrade, check the voter StatefulSet.
-Verify that <code>spec.updateStrategy.rollingUpdate.partition</code> is at least <code>spec.replicas</code> on that StatefulSet.
-To preserve the configured snapshot requirement, also verify one of these conditions.</p><ul><li><code>openbao.org/voter-digest-source</code> records the original image by digest.</li><li><code>openbao.org/voter-prefix-hold</code> matches the StatefulSet&rsquo;s <code>metadata.uid</code>,
-<code>openbao.org/voter-template-version</code> is absent, and the cluster&rsquo;s <code>spec.version</code> matches
-<code>status.currentVersion</code> exactly.
-The image reference in <code>openbao.org/resolved-main-image</code> must also include a digest and match the
-OpenBao container image in the Pod template.</li></ul><p>A partition retained from BlueGreen alone is insufficient. If any required check fails, leave <code>spec.image</code>
-unset. Pinning too early can skip the configured snapshot. To withdraw the change before the upgrade
-starts, restore the original image.</p><p>If a configuration repair has already switched the voters to <code>OnDelete</code>, the operator finishes that repair on
-the original image before it starts the image change. If a voter stays unready, you can correct the configuration
-again. Finish the repair with the original profile before switching from Development to Hardened.
-If image verification blocks unverified images, request the original version and image for the repair.
-The original image must pass the current signing policy. Wait for the voters to become ready before
-requesting the new image again.</p><p>When the versions differ only by a leading <code>v</code>, the operator checks the published template and the voter Pods.</p><ul><li>If all voters use the published image, an ordinary configuration rollout can continue.</li><li>If the image changes, the operator follows the rolling upgrade procedure. It takes the configured pre-upgrade
-snapshot before it replaces a voter. Regular backups wait while the upgrade is pending or in progress.</li><li>If a previous operator locked the only voter before it recorded the upgrade, the rolling manager resumes
-the upgrade even if the images match. A voter retained by a BlueGreen handoff stays on its current revision
-when only the configuration differs.</li></ul><p>For a prefix change, the operator records the successful snapshot Job name in
-<code>status.upgrade.preUpgradeSnapshotJobName</code> before it replaces a voter or schedules the Job for cleanup.</p><p>If you enable snapshots during a retry, the operator checks whether the rollout has released a voter.
-When retry preparation switches the StatefulSet to <code>OnDelete</code>, the operator records whether the partition
-still held all voters. If it did, the operator checks the live voter revisions before starting a snapshot
-and before recording success. A template correction can make the current and update revisions identical.
-In that case, the operator still requires the snapshot unless it can confirm a replacement from the retry
-plan. For each voter selected for a reset, the operator keeps the original Pod UID until it can check
-the replacement. A new UID confirms replacement even when Kubernetes recreates the Pod from the original
-template. A later template edit does not change that result.
-If the operator cannot verify the Pod identity or revision, it waits.</p><p>Once the partition releases a voter or a retry replaces one, a new snapshot cannot capture the original
-cluster. The operator skips the snapshot in that case. It also skips the snapshot if an older controller
-started the <code>OnDelete</code> retry without recording the partition. Enable snapshots before starting the upgrade
-to ensure that the operator takes one before releasing a voter.</p><p>When the operator records a missing snapshot result, it restarts the first voter&rsquo;s readiness timeout.
-If an older attempt has no execution ID and a step-down Job exists for the first voter, the operator
-keeps the original start time to identify that Job. The original timeout still applies in this case.</p><p>If the Job expires, the same rollout can resume or retry without taking another snapshot of a partially
-updated cluster. Changing the target version starts a separate upgrade.</p><p>If the pre-upgrade snapshot for a prefix change fails, inspect the failed Job. The operator stops retrying
-while that Job exists for the current generation. If the cause is in the cluster spec, correct it to
-<a href=#avoid-spec-edits-during-a-rolling-snapshot>start a new generation</a>. The operator schedules the failed
-Job for cleanup and retries cleanup separately if necessary.</p><p>If you corrected an external dependency, the default managed-resource admission policy blocks direct Job
-deletion by cluster users. Withdraw the upgrade and wait for the original workload to settle before you
-submit the corrected request. Only if both admission policy and Kubernetes RBAC permit deletion can you
-retry the same generation by deleting the failed Job.</p><p>If you also reduce the voter count before the upgrade starts, the partition protects all voters still in the
-StatefulSet. For example, when you scale from five voters to three, the operator keeps partition 5 until the
-StatefulSet accepts four replicas. A failed write leaves the partition in place.</p><h3 id=withdraw-an-interrupted-prefix-edit>Withdraw an interrupted prefix edit</h3><p>Keep the operator that accepted the edit in place until withdrawal finishes. If you also need to change the
-operator version, follow the <a href=../upgrade-operator/#recover-from-a-failed-operator-upgrade>operator recovery checks</a>.</p><p>Before the upgrade starts, restore the original <code>spec.version</code>, including any leading <code>v</code>, and the original
-image. Changing only the version can leave a different image in the request. A voter retained by a
-BlueGreen handoff stays on its original revision.</p><p>Before you change the read pool, check the voter StatefulSet annotations. For the same server version,
-the operator has deferred the change if <code>openbao.org/voter-rollout-template</code> starts with <code>deferred:</code>
-and either of these conditions applies.</p><ul><li><code>openbao.org/voter-template-version</code> differs from <code>status.currentVersion</code> only by a leading <code>v</code>.</li><li><code>openbao.org/voter-digest-source</code> records the original image. Restoring that image withdraws the
-change even when <code>spec.version</code> and <code>status.currentVersion</code> are identical.</li></ul><p>A single voter can hold partition 1 without a deferred template. If <code>openbao.org/voter-prefix-hold</code>
-matches the voter StatefulSet UID, the operator also checks the existing read pool before reducing it.
-If you also request a new pool and the read StatefulSet is absent, the operator checks for reader Pods,
-data claims and earlier reader activity in status. It waits until those checks are clear and Raft
-confirms that the held voter is the only member.</p><p>For both types of hold, the operator checks the retained voters and the read pool before restoring
-the voter template. If all voters still run the original image, the operator can restore the reader image
-first. If you changed the target again, the readers might still use the first target image. The operator
-waits for every reader to be ready on that image and report the original server version before restoring it.</p><p>When you return to Hardened, the operator restores the digest-pinned configuration init image with the
-server image. It holds both replica counts until the reader Pods are ready on the original image.
-If you change the target again before a reader rollout finishes, some Pods can still use an
-intermediate image. The operator checks that each reader on an earlier image is Ready, belongs
-to the read StatefulSet and reports the original server version. The StatefulSet status must
-also account for the earlier revision.</p><p>A running reader on the withdrawn image must report the original server version. If the
-<code>openbao-version</code> label contains a hyphen, it can identify a prerelease or a build. The operator
-reads the full version from that reader before restoring the image. If the reader is unready
-and its image reference matches the original voter image pinned by digest, the operator skips
-this read. Restoring the template leaves that reader&rsquo;s image unchanged. A new scale-down still
-waits for the readers to recover.</p><p>If the operator cannot read a required version, it retries the check and keeps the reader
-template and replica counts unchanged. Check connectivity to the reader and its TLS configuration.
-You can still <a href=../maintenance/#authorize-direct-maintenance-only-when-required>authorize maintenance</a>
-to inspect the Pod. Wait for the maintenance annotation before you access it. If the reader reports
-a different version, use the recovery procedure for that upgrade.</p><p>A failed image pull or a container in <code>CrashLoopBackOff</code> after a nonzero exit can leave a reader
-without a version report. In these cases, the operator can restore the template without the
-report. It rechecks the reader Pods before updating the StatefulSet and retries if it observes a
-change. A reader can start and register a different version after its last check. Kubernetes
-can then replace that Pod before the operator observes its version. Verify the running
-images and versions after recovery.</p><p>After the operator observes a drained read StatefulSet at zero replicas, it can restore the original
-image in that template before scaling up.</p><p>Kubernetes can leave a failed reader Pod on the withdrawn revision after the template reverts.
-If the Pod still cannot pull the image or start OpenBao, check the Pod and the StatefulSet separately.</p><ol><li>Confirm that no upgrade is active, all voters are Ready on the original image, and the read
-StatefulSet template specifies that image. Check that the failed Pod belongs to that read StatefulSet.</li><li>Follow the <a href=../maintenance/#authorize-direct-maintenance-only-when-required>maintenance procedure</a>.
-Wait for <code>openbao.org/maintenance=true</code> on the failed reader Pod.</li><li>Delete only that failed reader Pod. Leave the voter Pods and persistent volume claims in place.
-Disable maintenance after the deletion request.</li><li>Verify that the replacement reader becomes Ready on the original image before the pool shrinks.
-If the replacement fails, inspect its events and check registry access before you retry.</li></ol><p>If the read StatefulSet is absent and the operator has deferred either change, requesting
-readers during withdrawal blocks both withdrawal and creation of the new pool. Use separate updates
-when you add readers for the first time or re-enable a pool after cleanup.</p><ol><li>Leave <code>spec.readReplicas</code> unset when you restore the original version and image. If you already
-combined the changes and withdrawal is waiting, confirm that the read StatefulSet and reader Pods
-are absent before removing the newly added <code>spec.readReplicas</code> field. The operator waits while
-<code>status.readReplicas</code> still reports registered or ready readers or bound volumes.</li><li>Verify that the voter StatefulSet template uses the original image and that every voter Pod is
-Ready on that image.</li><li>Add <code>spec.readReplicas</code> to <a href=../../configure/read-replicas/>configure the read pool</a>.</li></ol><h3 id=add-voters-after-a-bluegreen-handoff>Add voters after a BlueGreen handoff</h3><p>After a switch from <code>BlueGreen</code> to <code>RollingUpdate</code>, a single voter can still use an older revision of the
-StatefulSet template. If the requested and reported versions differ only by a leading <code>v</code>, the operator
-compares the requested image with the original Pod before it increases the replica count. This check also
-applies while the StatefulSet still uses <code>OnDelete</code>.</p><ul><li>If the images match, partition 1 keeps the original voter in place while the new voters join.</li><li>If the images differ, the operator sets the partition to the requested voter count. It waits for the voters
-to become healthy and takes the configured pre-upgrade snapshot before replacing any voter.</li></ul><p>If <code>spec.version</code> exactly matches <code>status.currentVersion</code>, including any leading <code>v</code>, an image digest change
-during this expansion normally keeps partition 1. The original voter keeps its image and new voters use the requested
-image.</p><p>If the original version string is missing and a default image changes from a verified digest, the operator
-holds all voters for the rolling upgrade. It records the previous image in <code>openbao.org/voter-digest-source</code>
-when it raises the partition. If the controller stops before it updates the template, verify the full partition
-and the <a href=#change-a-version-prefix-during-a-rolling-update>image annotations</a> before you pin the pending
-digest. A partition retained from BlueGreen alone does not preserve the snapshot requirement.
-Withdrawing this edit leaves a partition retained by the BlueGreen switch in place.</p><p>If you withdraw a prefix edit after the operator locks the expansion, restore the original image or
-request an upgrade before continuing.</p><h2 id=wait-for-raft-catch-up-between-voter-replacements>Wait for Raft catch-up between voter replacements</h2><p>For <code>RollingUpdate</code>, the operator checks Raft health before releasing each voter replacement. This check covers
-ordinary Pod-template changes, such as startup budgets and resources, and managed version upgrades. A Ready Pod can
-still be catching up with the leader.</p><p>The operator holds the StatefulSet partition until the remaining voters are Ready, have the expected voting
+}&#39;</code></pre></div><p>The operator evaluates the request and reports progress in the <code>Upgrading</code> condition, including the accepted
+target version. API acceptance alone does not confirm the rollout.</p><p>Use semantic version syntax. The operator blocks downgrades below <code>status.currentVersion</code>.
+For digest-pinned images, <code>spec.version</code> still declares the upgrade target.</p><h3 id=change-the-image-without-changing-the-version>Change the image without changing the version</h3><p>If you omit <code>spec.image</code>, the operator uses <code>spec.version</code> as the image tag. It rejects an edit that only adds
+or removes a leading <code>v</code>, because both spellings identify the same OpenBao version. To use another tag, a
+rebuilt image, or a digest for the same version, set <code>spec.image</code>.</p><p>The operator handles this like a configuration change. It replaces one voter at a time and
+<a href=#wait-for-raft-catch-up-between-voter-replacements>waits for Raft to catch up</a> between replacements. It does not record an upgrade or take the pre-upgrade snapshot,
+even if you enable <code>spec.upgrade.preUpgradeSnapshot</code>. If you want a recovery point,
+<a href=../backups/>take a backup</a> before you change the image.</p><h2 id=verify-the-result>Verify the result</h2><p>Use <code>&lt;namespace></code> and <code>&lt;name></code> for the namespace and name of the cluster you upgraded.
+If you want to follow progress, run this optional watch. Press Ctrl+C to stop watching before continuing.
+Stopping the watch does not cancel the upgrade.</p><div class=command-block><div class=command-head><div><span>inspect</span><p>Watch the upgrade until you are ready to check the result</p></div><button type=button data-copy-button>Copy</button></div><pre><code>kubectl -n &lt;namespace&gt; get openbaocluster &lt;name&gt; --watch</code></pre></div><ol><li><p>Compare the request with the latest status. Use <code>jq</code> to show the cluster identity and the relevant fields.</p><div class=command-block><div class=command-head><div><span>inspect</span><p>Compare the requested version and the observed result</p></div><button type=button data-copy-button>Copy</button></div><pre><code>kubectl -n &lt;namespace&gt; get openbaocluster &lt;name&gt; -o json | jq &#39;{
+  uid: .metadata.uid, requested: .metadata.generation, observed: .status.observedGeneration,
+  target: .spec.version, installed: .status.currentVersion, phase: .status.phase,
+  active: .status.upgrade.executionID, result: .status.lastUpgrade, voters: .status.voters,
+  conditions: [.status.conditions[]? | select(.type | IN(&#34;Available&#34;, &#34;Upgrading&#34;, &#34;VoterTemplateCurrent&#34;, &#34;VoterStorageReady&#34;, &#34;Degraded&#34;))]
+}&#39;</code></pre></div><p>If the observed generation is missing or differs from the requested generation, wait and check again.
+For a version upgrade, compare the cluster UID, target and execution ID with the attempt you followed.
+Require <code>status.lastUpgrade.outcome=Succeeded</code> for that attempt. During a retry, <code>status.lastUpgrade</code>
+can still describe the previous attempt. A retry receipt alone does not confirm that a new attempt started.
+If a failure holds the rollout, <a href=#recover-a-held-rolling-failure>resolve it before retrying</a>.
+A same-version image change does not produce a new version upgrade result.</p></li><li><p>Check the running Pods and recent events.</p><div class=command-block><div class=command-head><div><span>verify</span><p>Verify Pod identities, images and readiness</p></div><button type=button data-copy-button>Copy</button></div><pre><code>kubectl -n &lt;namespace&gt; get pods -l openbao.org/cluster=&lt;name&gt; -o wide
+kubectl -n &lt;namespace&gt; get pods -l openbao.org/cluster=&lt;name&gt; \
+  -o custom-columns=&#39;NAME:.metadata.name,UID:.metadata.uid,IMAGE:.spec.containers[?(@.name==&#34;openbao&#34;)].image&#39;
+kubectl -n &lt;namespace&gt; get events --sort-by=.lastTimestamp</code></pre></div><p>Check <a href=../../reference/status-and-events/#openbaocluster-status>current observations</a>.
+Require <code>status.phase=Running</code>, <code>Available=True</code>, <code>VoterTemplateCurrent=True</code> and <code>VoterStorageReady=True</code> for the current
+generation. Verify that <code>status.currentVersion</code> matches <code>spec.version</code> as described above, all declared
+replicas are Ready and every voter runs the requested image.</p></li><li><p>Use an authenticated OpenBao session for this cluster with permission to read Raft membership.</p><div class=command-block><div class=command-head><div><span>verify</span><p>Check the live Raft members</p></div><button type=button data-copy-button>Copy</button></div><pre><code>bao operator raft list-peers</code></pre></div><p>Confirm one leader, the expected voter IDs and the intended nonvoting members. Check read replicas
+separately if configured. Stop if membership differs from the planned topology.</p></li><li><p>Compare client errors, retries and response times with the pre-upgrade baseline. Record any observation gaps.
+Read a known record through the application&rsquo;s normal endpoint and identity. Confirm the expected result
+before closing the maintenance window. A successful health probe alone cannot verify client access.</p></li></ol><h2 id=resolve-changes-to-an-upgrade-request>Resolve changes to an upgrade request</h2><h3 id=change-a-request-during-a-rolling-snapshot>Change a request during a rolling snapshot</h3><p>The operator records the version transition and the required backup before it publishes either
+pool. Turning off <code>preUpgradeSnapshot</code> while the backup runs does not cancel that requirement.</p><p>You can adjust voter resources or scheduling while the backup runs or readers update. The operator
+rechecks the proposed template. If the edit leaves the version, images, configuration, serving pools
+and recovery policy unchanged, the operator can keep the snapshot and use the new voter settings.
+A change that affects these checks can require a new preparation or hold the upgrade.</p><p>You can change the backup schedule, retention or restore test settings without interrupting the Job.
+If you change the backup destination while the Job runs, the operator asks Kubernetes to stop the Job.
+It waits for a terminal Job condition before it starts a replacement. A cancelled Job cannot authorize
+the rollout, even if it reports success or you restore the original destination.</p><p>Check cluster events for the Job name. The operator tracks the Job by name and UID across restarts.
+A replacement Job gets a separate reservation.</p><h3 id=recover-a-failed-rolling-snapshot>Recover a failed rolling snapshot</h3><p>Check the Job conditions. A nonzero failed Pod count alone does not mean the Job failed. Kubernetes
+retries failed Pods in the same Job up to its backoff limit of three.</p><p>If <code>Failed=True</code>, inspect the Job and correct the cause. Restarting the controller does not reset
+the retry count. Keep the Job until the operator records its outcome. Deleting the Job or substituting
+another Job with the same name can block the upgrade.</p><ul><li>If you correct the backup destination before publication, wait for a new snapshot Job.</li><li>If you repaired an external dependency, set <code>spec.upgrade.requests.retry</code> to a new value.
+Wait for the replacement Job to succeed. A schedule change or the previous retry value cannot
+restart a failed snapshot.</li><li>If you want to withdraw the upgrade before publication, restore the original version and image.
+Wait for the original workload to settle and the operation lock to clear.</li><li>If <code>status.upgrade</code> already identifies a rolling attempt, keep the accepted target. Follow the
+<a href=#recover-a-held-rolling-failure>rolling recovery procedure</a> if the upgrade itself also failed.</li></ul><h3 id=enable-the-snapshot-during-a-retry>Enable the snapshot during a retry</h3><p>Enable snapshots before requesting the upgrade. After the operator authorizes a transition, a new
+snapshot cannot establish the original recovery point. A retry retains the accepted snapshot receipt
+even after Kubernetes removes the completed Job. If a change to the backup requirement blocks publication,
+restore the settings that the operator accepted.</p><h3 id=withdraw-a-version-change-before-the-upgrade-starts>Withdraw a version change before the upgrade starts</h3><p>While <code>status.upgrade</code> is absent, restore the original <code>spec.version</code> and <code>spec.image</code> together.
+Wait for any pending snapshot Job to stop and for the operation lock to clear. Check both StatefulSets
+and their Pods to confirm which images are running.</p><p>Once <code>status.upgrade</code> exists, keep the accepted version and image until that attempt finishes.
+Changing the request cannot undo a publication. If the operator holds a pending voter template
+because the request changed, restore the accepted inputs. After voter publication, the operator
+finishes the accepted rollout before it handles later edits. For example, a startup probe change
+then runs as a separate rollout with its own template.</p><h2 id=wait-for-raft-catch-up-between-voter-replacements>Wait for Raft catch-up between voter replacements</h2><p>The operator checks Raft health before releasing each replacement in a multi-voter rollout. This check covers
+ordinary Pod-template changes, such as startup budgets and resources, and managed version upgrades. A Ready Pod
+can still be catching up with the leader.</p><p>The operator waits until the remaining voters are Ready, have the expected voting
 membership, and meet the configured Autopilot health, contact, term, and log-lag thresholds. It then requires a fresh
-observation from each remaining follower: its replication index must advance or its contact age must decrease.
+observation from each remaining follower. Its replication index must advance or its contact age must decrease.
 An increasing contact age does not prove a new heartbeat. The voters must also reach the previously observed leader
 index. The check excludes read replicas from voting quorum. A controller restart preserves the hold and its
 observation. Single-voter and two-voter clusters still require a write outage during replacement.</p><p>The controller needs authenticated read access to <code>sys/storage/raft/configuration</code> and
 <code>sys/storage/raft/autopilot/state</code>. The default self-init OIDC controller policy provides this access. If you manage
-a custom controller identity or policy, grant these reads before requesting a rollout. The upgrade helper&rsquo;s JWT
-role does not replace the controller identity.</p><p>A <code>VoterRolloutWaiting</code> event records why an ordinary rollout is held. Managed upgrades record the reason in
-<code>RollingPartitionRetry</code> events. Check these events, operator logs, Raft health, and the StatefulSet partition when
-progress stops. Restore authentication or peer health before continuing. Do not lower the partition manually to
-bypass the check. A managed upgrade retains its overall readiness deadline and requires a retry if that deadline
-expires.</p><p>A healthy active rollout finishes before the operator applies another template, replica count, or version. The
-active rollout uses its published voter count while a scale request waits. If an ordinary template leaves a voter
-unready, a correction with the same version and replica count is staged under <code>OnDelete</code>. The operator repairs an
-unavailable voter first, then replaces other outdated voters under the Raft gate. This also permits a later
-template to replace a deferred BlueGreen-to-RollingUpdate template without recreating Pods from the old current
-revision. It restores <code>RollingUpdate</code> only after all voters have the correction and fresh Raft health.</p><p>When a rolling upgrade starts with multiple voters, the operator records the accepted voter template and its
-readiness deadline. If you edit a startup probe during the upgrade, the voters finish the version change with
-the original template and deadline. The operator then rolls out the probe change separately. Before releasing
-a voter, the operator checks that the mounted ConfigMap still matches the template and verifies Raft health.</p><p>Keep the requested version, image, and voter count unchanged until the upgrade finishes. If the operator holds
-the upgrade, check the <code>RollingPartitionRetry</code> events. On the original StatefulSet, correct any drift in the
-template or its configuration. A replacement StatefulSet has a different UID. Reapplying the original manifest
-cannot resume that attempt. If the attempt fails, follow <a href=#recover-a-held-rolling-failure>Recover a held rolling failure</a>.</p><p>Install the operator update on a settled cluster. Single-voter upgrades, retries, and attempts started by an
-older operator still require the template to reflect the current cluster generation.</p><h2 id=control-a-blue-green-promotion>Control a blue-green promotion</h2><p>Set <code>spec.upgrade.blueGreen.autoPromote: false</code> before the upgrade begins to hold a healthy Green revision in
-<code>Syncing</code>. Approve it by changing the one-shot request value:</p><div class=command-block><div class=command-head><div><span>apply</span><p>Approve a held promotion</p></div><button type=button data-copy-button>Copy</button></div><pre><code>kubectl -n &lt;namespace&gt; patch openbaocluster &lt;name&gt; --type merge -p &#34;{
-  \&#34;spec\&#34;: {
-    \&#34;upgrade\&#34;: {
-      \&#34;requests\&#34;: {
-        \&#34;promote\&#34;: \&#34;$(date -u +%Y-%m-%dT%H:%M:%SZ)\&#34;
-      }
-    }
-  }
-}&#34;</code></pre></div><p><code>autoPromote</code> is snapshotted when an upgrade starts. Changing it during an in-flight upgrade affects only the next
-upgrade.</p><p>When a BlueGreen validation hook is configured, the operator verifies its image through
-<code>spec.operatorImageVerification</code> before creating the Job and pins a successful result by digest. <code>Block</code> stops the
-upgrade when verification fails; <code>Warn</code> keeps the original reference and is not permitted by the Hardened profile.
-The Job disables ServiceAccount token automounting, runs non-root with a read-only root filesystem, drops all
-capabilities, uses RuntimeDefault seccomp, inherits <code>spec.imagePullSecrets</code>, and receives bounded resources.</p><h2 id=recover-a-held-rolling-failure>Recover a held rolling failure</h2><p>Fix the cause recorded in <code>status.upgrade.failure</code>, then change <code>spec.upgrade.requests.retry</code>:</p><div class=command-block><div class=command-head><div><span>apply</span><p>Retry a rolling upgrade</p></div><button type=button data-copy-button>Copy</button></div><pre><code>kubectl -n &lt;namespace&gt; patch openbaocluster &lt;name&gt; --type merge -p &#34;{
+a custom controller identity or policy, grant these reads before requesting a rollout.</p><p>If progress stops, check the cluster events, operator logs, Raft membership and Pod readiness.
+Restore authentication or peer health before continuing. A managed upgrade retains its original
+readiness deadline. If the deadline expires, <a href=#recover-a-held-rolling-failure>retry the upgrade</a>.</p><p>The published voter template applies immediately to any new Pod, including a Pod that Kubernetes
+recreates after a node failure. Do not delete Pods to advance the rollout. The operator checks
+the StatefulSet UID and the mounted configuration before a replacement. A recreated StatefulSet
+has a new UID, even if its name and template match. The operator holds the attempt in that case.</p><p>During a healthy ordinary rollout, the operator defers later changes until the published template
+converges. If a template leaves one voter unready, correct the cause and keep the same version
+and voter count. The operator can apply the correction and replace the unavailable voter first.</p><h2 id=recover-a-held-rolling-failure>Recover a held rolling failure</h2><p>The operator marks a rolling upgrade as failed when <code>status.upgrade.failure.reason</code> contains a
+non-whitespace character. Fix the reported cause, then set <code>spec.upgrade.requests.retry</code> to a new value.
+The following command uses the current UTC time for the request.</p><div class=command-block><div class=command-head><div><span>apply</span><p>Retry a rolling upgrade</p></div><button type=button data-copy-button>Copy</button></div><pre><code>kubectl -n &lt;namespace&gt; patch openbaocluster &lt;name&gt; --type merge -p &#34;{
   \&#34;spec\&#34;: {
     \&#34;upgrade\&#34;: {
       \&#34;requests\&#34;: {
@@ -240,62 +151,26 @@ capabilities, uses RuntimeDefault seccomp, inherits <code>spec.imagePullSecrets<
       }
     }
   }
-}&#34;</code></pre></div><p>For a multi-voter retry, the operator sets the voter StatefulSet to <code>OnDelete</code> and stages the corrected Pod template.
-It records the original Pod UIDs and checks readiness before each replacement. If one of those voters is unavailable,
-the operator repairs it first. Otherwise, it starts with the highest ordinal that needs repair.</p><p>Raft and Autopilot must agree on a healthy leader and the voting members, including the unavailable voter.
-If Raft has removed that voter, the retry waits for membership to match the voter StatefulSet again.
-All other voters must be Ready and pass the Raft health and catch-up checks. If two voters are unavailable,
-restore one before the retry can proceed. Before deleting a Pod, the operator also verifies that the mounted
-ConfigMap matches the published template.</p><p>The operator replaces one voter at a time. A controller restart preserves progress. The retry keeps a Pod that
-recovers on the requested template. After all voters have that template and fresh Raft health observations,
-the operator restores <code>RollingUpdate</code> and acknowledges the retry request. A repair can replace the leader.
-Clients must retry through a brief leadership change. Check <code>status.adminOps.lastError</code> when retry preparation waits.</p><p>Before resetting failed Pods, the operator waits for the StatefulSet to reflect the current cluster generation
-and for the StatefulSet controller to observe that template. The Bao container image must match the resolved
-image recorded by workload reconciliation, including a verified digest when image verification succeeds.
-If the image differs or the resolved-image annotation is missing, the retry waits for workload reconciliation.</p><p>The operator records each rolling attempt in <code>status.upgrade.executionID</code>. Treat this value as an opaque identifier.
-Controller restarts preserve it. Starting a new upgrade or retrying a failed rollout creates a new execution ID,
-so a retained leader step-down Job cannot satisfy a later attempt.
-If the target voter has a step-down Job, the operator waits for it to finish even if leadership has moved.
-If the voter is already a follower and has no step-down Job, the operator skips this step.</p><p>After a failure, the operator checks the step-down Jobs for the current voter and the voters listed in
-<code>status.upgrade.completedPods</code>. It keeps the upgrade lock while it deletes unfinished Jobs and waits for their
-Pods to terminate. An ordinary restore waits for this lock. The same check runs before the operator accepts
-a retry, changes the upgrade target, or clears a completed attempt. If a forced restore takes the lock during
-completion, the operator waits to reacquire it before deleting an unfinished Job.</p><p>For an older attempt without an execution ID, the operator compares the Job&rsquo;s creation time with
-<code>status.upgrade.startedAt</code>. If either timestamp is missing or the Job predates the attempt, inspect the Job
-and <code>status.adminOps.lastError</code> before requesting a retry. A new retry request permits cleanup without
-the timestamp check. The cluster owner, step-down action, and run ID must still match.</p><p>During a target change or completion, the retry authorizes cleanup only. The operator acknowledges the
-request when it clears the old checkpoint.</p><p>Each request is edge-triggered: use a new non-empty value. For blue-green rollback repair failures, use
-<a href=../recover-failed-rollback/>Recover a failed rollback</a> instead of retrying blindly.</p><p>A blue-green upgrade can only roll back before the <code>Cleanup</code> phase, because <code>Cleanup</code> removes Blue peers from Raft.
-From <code>Cleanup</code> onward, the operator refuses <code>spec.upgrade.requests.rollback</code> and automatic rollback with a
-<code>RollbackRefused</code> warning event. It retries the current phase, and applies any spec change made during that time
-after the current upgrade completes. The operator records Green&rsquo;s target image, version, and replica count and Blue&rsquo;s
-original replica count in <code>status.blueGreen</code>. Changes to <code>spec.replicas</code> do not change the active upgrade&rsquo;s cleanup
-checks or rollback quorum. When resuming an older operation without these fields, the operator recovers its image and
-replica counts from the existing StatefulSets. It stops if it cannot recover those inputs.</p><p>An older operator might have saved a Pod label as the target version. The operator checks whether the saved
-version, image, and replica count identify the promoted revision. It also checks for an omitted <code>spec.image</code>
-because the StatefulSet records the resolved image. If the saved target does not match, the operator checks
-the current request. If neither matches, it keeps the upgrade lock in <code>Cleanup</code>
-or <code>RestoringReadReplicas</code> until it can recover the version from the promoted StatefulSet&rsquo;s voters.
-If a version label contains a hyphen, it can identify either a prerelease or a build. The operator reads
-<code>/v1/sys/health</code> on those voters to distinguish them. If a read fails or the versions disagree, check
-the operator&rsquo;s connectivity to the promoted Pods and verify that the voters run the same build.</p><p>After promotion and read replica recovery, <code>status.blueGreen.phase</code> can return to <code>Idle</code> before
-<code>status.currentVersion</code> changes. The operator keeps the promoted version in <code>status.blueGreen.greenVersion</code>
-until <code>status.currentVersion</code> records it. A later edit to <code>spec.version</code> does not replace that target.
-If the observed Pod version conflicts with the promoted version, the operator waits. Check the version
-labels on the active Pods before requesting another upgrade or switching strategies. OpenBao replaces
-the <code>+</code> in build metadata with <code>-</code> in the Kubernetes label. For example, <code>2.7.3-build.5</code> matches a recorded
-target of <code>v2.7.3+build.5</code>. Adding or removing only the leading <code>v</code> does not start another promotion.</p><p>When inferring the active BlueGreen revision, the operator counts matching, non-terminating Pods from StatefulSets
-with verified ownership by the current cluster. Pending Pods count toward the total. Only Pods that are both
-Running and Ready count toward readiness. The revision and OpenBao image come from the verified StatefulSet&rsquo;s
-Pod template. Inferring a revision does not confirm that an OpenBao server is running.</p><p>Before deleting a retired Blue or aborted Green StatefulSet, the operator verifies its current-cluster controller
-owner reference, <code>openbao.org/owner-uid</code> annotation, and Pod-template revision. An ownership or revision mismatch
-stops cleanup and preserves the StatefulSet. For an unrevisioned Blue workload, the operator also checks
-<code>status.blueGreen.blueControllerRevision</code> when that field is recorded.</p><h2 id=verify-the-result>Verify the result</h2><div class=command-block><div class=command-head><div><span>verify</span><p>Watch upgrade state</p></div><button type=button data-copy-button>Copy</button></div><pre><code>kubectl -n &lt;namespace&gt; get openbaocluster &lt;name&gt; -w
-kubectl -n &lt;namespace&gt; get pods -l openbao.org/cluster=&lt;name&gt; -o wide
-kubectl -n &lt;namespace&gt; get events --sort-by=.lastTimestamp</code></pre></div><p>Finish only when <code>status.currentVersion</code> matches <code>spec.version</code> as described above, <code>status.phase=Running</code>,
-<code>Available=True</code>, all declared replicas are Ready, and Raft membership matches the intended topology.</p></div></article><footer class=site-footer><p>OpenBao Operator is an independent open source project.</p><div><a href=https://github.com/kubebao/openbao-operator>GitHub</a>
+}&#34;</code></pre></div><p>Check <code>status.upgradeRequests.lastHandledRetry</code> for the request value. The receipt confirms that the
+operator handled the request. Check the attempt and <a href=#verify-the-result>verify the result</a> separately.</p><p>Retry the accepted version. If an image cannot start, correct <code>spec.image</code> and request the retry
+in the same edit. Keep the serving counts unchanged. The operator verifies the identity of each
+pool and assigns the retry a new execution ID. It waits for the readers before publishing a voter
+correction. With one voter unavailable, it checks the remaining voters and repairs the unavailable
+one first. If two voters are unavailable, restore one before the operator can continue.</p><p>A retry cannot restore a voter that Raft has removed. Check the membership and the mounted configuration
+if the retry waits. After a step-down failure, restore the controller&rsquo;s access to OpenBao.</p><p>Follow the <code>Upgrading</code> condition from preparation through voter replacement. After the attempt ends, check its
+<a href=../../reference/status-and-events/#upgrade-attempts>outcome</a> in <code>status.lastUpgrade</code>.
+Controller restarts preserve the execution ID. A new attempt gets a new ID.</p><h2 id=transfer-leadership-before-replacing-the-leader>Transfer leadership before replacing the leader</h2><p>Before the operator replaces the voter that leads Raft, it asks that voter to step down. It sends the request only to
+that voter, and only after the <a href=#wait-for-raft-catch-up-between-voter-replacements>Raft checks</a> pass for the others.
+If another voter wins an election first, it keeps its leadership. The operator does not replace the old leader until
+Raft shows a different one. A single voter has no successor, so the operator replaces it without a step-down.</p><p>If the reply gets lost or the controller restarts, the operator checks the leader again and repeats the request if
+necessary. <code>status.upgrade.lastStepDownTime</code> shows when it first asked the current voter.</p><table><thead><tr><th>Failure reason</th><th>Cause</th><th>Action</th></tr></thead><tbody><tr><td><code>StepDownFailed</code></td><td>OpenBao refused the request with 401 or 403</td><td>Fix the <a href=../../configure/operator-authorization/#troubleshoot-authorization>controller role or policy</a>, then <a href=#recover-a-held-rolling-failure>retry</a></td></tr><tr><td><code>StepDownTimeout</code></td><td>The voter still leads 60 seconds after the first request</td><td>Check Raft health and the controller logs, then <a href=#recover-a-held-rolling-failure>retry</a></td></tr></tbody></table><p>In both cases the voter keeps running, and the operator does not release it.</p><h2 id=recover-a-single-voter-after-a-correction>Recover a single voter after a correction</h2><p>Plan for an outage until the replacement becomes Ready. Correct the image or configuration on the
+<code>OpenBaoCluster</code>. For a failed version upgrade, also <a href=#recover-a-held-rolling-failure>request a retry</a>.
+Keep the persistent volume claim.</p><p>Wait for the operator to publish the correction. Check that the StatefulSet has observed its latest
+generation. Compare the Pod&rsquo;s <code>controller-revision-hash</code> label with <code>status.updateRevision</code> on the
+StatefulSet. The operator replaces an outdated Pod. Verify that the new UID is Ready on that revision
+and that OpenBao is unsealed. With <code>OnDelete</code>, <code>status.currentRevision</code> can still name an older revision.</p></div></article><footer class=site-footer><p>OpenBao Operator is an independent open source project.</p><div><a href=https://github.com/kubebao/openbao-operator>GitHub</a>
 <a href=/releases/>Releases</a>
-<a href=/contribute/>Contribute</a></div></footer></main><aside class=page-toc><p>On this page</p><nav id=TableOfContents><ul><li><a href=#choose-the-strategy>Choose the strategy</a></li><li><a href=#prepare-the-rollout>Prepare the rollout</a><ul><li><a href=#avoid-spec-edits-during-a-rolling-snapshot>Avoid spec edits during a rolling snapshot</a></li></ul></li><li><a href=#change-strategies-on-an-existing-cluster>Change strategies on an existing cluster</a></li><li><a href=#request-the-version-change>Request the version change</a><ul><li><a href=#change-a-version-prefix-during-a-rolling-update>Change a version prefix during a rolling update</a></li><li><a href=#withdraw-an-interrupted-prefix-edit>Withdraw an interrupted prefix edit</a></li><li><a href=#add-voters-after-a-bluegreen-handoff>Add voters after a BlueGreen handoff</a></li></ul></li><li><a href=#wait-for-raft-catch-up-between-voter-replacements>Wait for Raft catch-up between voter replacements</a></li><li><a href=#control-a-blue-green-promotion>Control a blue-green promotion</a></li><li><a href=#recover-a-held-rolling-failure>Recover a held rolling failure</a></li><li><a href=#verify-the-result>Verify the result</a></li></ul></nav><a class=edit-link href=https://github.com/kubebao/openbao-operator/edit/main/website/content/docs/operate/upgrades.md>Edit this page <span>↗</span></a></aside></div><dialog class=search-dialog aria-label="Search documentation" data-search-dialog data-search-index=/next/index.json><section class=search-panel><div class=search-box><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m21 21-4.35-4.35M19 11A8 8 0 113 11a8 8 0 0116 0z"/></svg>
+<a href=/contribute/>Contribute</a></div></footer></main><aside class=page-toc><p>On this page</p><nav id=TableOfContents><ul><li><a href=#check-version-compatibility>Check version compatibility</a></li><li><a href=#prepare-the-rollout>Prepare the rollout</a></li><li><a href=#request-the-version-change>Request the version change</a><ul><li><a href=#change-the-image-without-changing-the-version>Change the image without changing the version</a></li></ul></li><li><a href=#verify-the-result>Verify the result</a></li><li><a href=#resolve-changes-to-an-upgrade-request>Resolve changes to an upgrade request</a><ul><li><a href=#change-a-request-during-a-rolling-snapshot>Change a request during a rolling snapshot</a></li><li><a href=#recover-a-failed-rolling-snapshot>Recover a failed rolling snapshot</a></li><li><a href=#enable-the-snapshot-during-a-retry>Enable the snapshot during a retry</a></li><li><a href=#withdraw-a-version-change-before-the-upgrade-starts>Withdraw a version change before the upgrade starts</a></li></ul></li><li><a href=#wait-for-raft-catch-up-between-voter-replacements>Wait for Raft catch-up between voter replacements</a></li><li><a href=#recover-a-held-rolling-failure>Recover a held rolling failure</a></li><li><a href=#transfer-leadership-before-replacing-the-leader>Transfer leadership before replacing the leader</a></li><li><a href=#recover-a-single-voter-after-a-correction>Recover a single voter after a correction</a></li></ul></nav><a class=edit-link href=https://github.com/kubebao/openbao-operator/edit/main/website/content/docs/operate/upgrades.md>Edit this page <span>↗</span></a></aside></div><dialog class=search-dialog aria-label="Search documentation" data-search-dialog data-search-index=/next/index.json><section class=search-panel><div class=search-box><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m21 21-4.35-4.35M19 11A8 8 0 113 11a8 8 0 0116 0z"/></svg>
 <label class=sr-only for=site-search>Search documentation</label>
 <input id=site-search type=search autocomplete=off placeholder="Search the operator docs…" data-search-input>
 <button class=search-close type=button aria-label="Close search" data-search-close>Close <kbd>Esc</kbd></button></div><div class=search-state role=status aria-live=polite data-search-state><div><p id=search-title>Search the handbook</p><span>Try “install”, “threat model”, or “compatibility”.</span></div></div><ol class=search-results aria-label="Search results" data-search-results></ol><footer><span><kbd>↑</kbd> <kbd>↓</kbd> navigate</span><span><kbd>↵</kbd> open</span></footer></section></dialog></body></html>

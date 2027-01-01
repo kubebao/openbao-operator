@@ -1,0 +1,310 @@
+# Back up a cluster
+
+OpenBao Operator 0.7.x · Stable · 0.7.1 · Source 53872f1cc402ca9e7753554ee75dcf81cd28b520
+
+[Canonical page](https://docs.kubebao.org/docs/operate/backups/) · [Manual index](https://docs.kubebao.org/docs/llms.txt)
+
+Schedule Raft snapshots, choose storage and OpenBao identities, trigger a backup, and verify the result.
+
+The operator creates a transient Job for each due or manually requested backup. The Job authenticates to OpenBao,
+streams a Raft snapshot to object storage, and records the result on `status.backup`. Snapshot bytes do not pass
+through the controller.
+
+The stored object is a standard OpenBao Raft snapshot. Recovery can use an [operator-managed restore](https://docs.kubebao.org/docs/operate/restore/)
+or a [manual restore](https://docs.kubebao.org/docs/operate/restore/manual/) into a separately provisioned cluster. An operator installation is not
+required for the manual path.
+
+## Before you begin
+
+Prepare two independent identities:
+
+1. An OpenBao identity that can read `sys/storage/raft/snapshot`. Prefer a JWT role bound to the generated
+   `<cluster>-backup-serviceaccount`; use `tokenSecretRef` only as a compatibility path.
+2. An object-storage identity. Use `credentialsSecretRef`, workload-identity metadata, or S3 `s3.roleArn`.
+
+When self-init OIDC bootstrap is enabled, an empty `jwtAuthRole` resolves to `openbao-operator-backup` and the operator
+creates the policy and role during initial bootstrap. Otherwise, configure `jwtAuthRole` or `tokenSecretRef` explicitly.
+
+Hardened clusters also require explicit, port-scoped `spec.network.egressRules` and an explicit storage identity. See
+[Configure network policy](https://docs.kubebao.org/docs/configure/network/).
+
+## Configure an S3 backup
+
+This is the preferred minimal shape when self-init OIDC bootstrap is enabled:
+
+**configure** · Schedule an S3 snapshot
+
+```yaml
+spec:
+  backup:
+    schedule: "0 3 * * *"
+    target:
+      provider: s3
+      endpoint: https://s3.amazonaws.com
+      bucket: openbao-backups
+      s3:
+        region: us-east-1
+      pathPrefix: clusters
+      credentialsSecretRef:
+        name: s3-backup-credentials
+    retention:
+      maxCount: 14
+      maxAge: 336h
+```
+
+
+The operator evaluates the five-field cron expression in `schedule` in UTC, including after a restart.
+Set the provider explicitly. The default is `s3`.
+
+The operator persists the first scheduled run in `status.backup.nextScheduledBackup` before it waits for that run.
+The deadline survives reconciliation and controller restarts. Check `status.backup.lastBackupTime` and
+`status.backup.lastBackupName` to verify that a scheduled backup succeeds.
+
+When you change `spec.backup.schedule`, the operator selects the next occurrence of the current cron expression.
+It preserves a persisted overdue deadline if that deadline also matches the current expression, so one missed
+occurrence can still run after a restart or schedule edit. Changing the schedule does not replace an active backup Job.
+You do not need a manual backup to activate a changed schedule.
+
+| Provider | Required target fields | Secret keys |
+| --- | --- | --- |
+| S3 | `endpoint`, `bucket`; `s3.region` defaults through the compatibility field to `us-east-1` | `accessKeyId`, `secretAccessKey`; optional `sessionToken`, `region`, `caCert` |
+| GCS | `bucket`; optional `gcs.project` and endpoint | `credentials.json` |
+| Azure | `bucket`, `azure.storageAccount`; optional endpoint | `accountKey` or `connectionString` |
+
+`bucket` is required for every provider. Azure uses it as the container name. The existing `azure.container` field
+remains a compatibility alias; a nonempty value takes precedence over `bucket`. Use `bucket` alone in new manifests.
+
+For S3, group `region`, `usePathStyle`, and `roleArn` under `target.s3`. Each configured nested field overrides its
+top-level compatibility field. Omitted nested fields use the top-level value, including its existing CRD default.
+The nested block has no defaults: `s3: {}` preserves the compatibility values, `s3.usePathStyle: false` overrides
+top-level `true`, and `s3.roleArn: ""` disables the top-level role path. An empty `s3.region` uses `us-east-1`.
+Existing top-level S3 manifests remain supported. The `s3` block is accepted only for `provider: s3`.
+
+For S3 backups, including pre-upgrade snapshots, the executor tries to create the destination bucket
+if the bucket check fails. The 0.7.1 retention executor lists the existing bucket. If the bucket is
+missing or the storage identity cannot list it, retention fails without changing the backup result.
+
+For Azure, `target.endpoint` is the complete Blob service URL. The operator uses it without adding the storage
+account name. Omit it to use `https://<storageAccount>.blob.core.windows.net`, including when private DNS resolves
+that hostname to a private endpoint. For Azurite, include the account path, for example
+`http://azurite.azure.svc.cluster.local:10000/devstoreaccount1`. A credential Secret's `connectionString` supplies
+its own endpoint and takes precedence over `target.endpoint`.
+
+For a storage endpoint signed by a private certificate authority, add its PEM certificate bundle under `caCert` in
+the referenced storage Secret. S3, GCS, and Azure backup and restore executors add this bundle to the system trust
+roots. The bundle is separate from the OpenBao API CA. Keep `insecureSkipVerify` disabled.
+
+The Secret can contain only `caCert` when authentication uses workload identity or the provider credential chain.
+Adding storage trust does not select static credentials; retain the required role or workload-identity configuration.
+For AWS and Azure, the storage target's `caCert` and `insecureSkipVerify` settings apply only to storage requests.
+HTTPS requests to credential providers verify certificates against the system trust store.
+
+Before upgrading to a release that separates storage and credential trust, check that each HTTPS credential endpoint
+serves a valid certificate for its hostname. If the endpoint uses a private CA, add that CA to the system trust store
+of each backup, restore, or retention Job container that contacts it. Changing the controller's trust store does not
+update the Job containers.
+
+For S3, a nonempty `region` entry in the storage Secret takes precedence over the target region for backup, restore,
+and retention Jobs. An absent or blank entry uses the configured target region, then `us-east-1` when no region is
+configured. A region-only Secret keeps the provider credential chain in use.
+
+For platform workload identity, set `target.workloadIdentity.serviceAccountAnnotations` and, when required,
+`target.workloadIdentity.podLabels`. For S3 web identity, the effective `target.s3.roleArn` or compatibility
+`target.roleArn` projects an STS token and configures the
+Job explicitly.
+
+> **WARNING · Storage identity is separate from unseal identity**
+>
+> Backup Jobs use their own ServiceAccount. A cloud identity attached to the OpenBao workload is not inherited by the
+> backup Job. Bind the generated backup ServiceAccount or supply storage credentials deliberately.
+
+
+## Verify HTTPS for Hardened Azure Blob jobs
+
+Starting with 0.7.1, Hardened clusters require verified HTTPS for Azure Blob Storage. This applies to scheduled
+and manual backups, RollingUpdate and BlueGreen pre-upgrade snapshots, retention, and restores
+into Hardened clusters. A [scheduled restore test](https://docs.kubebao.org/docs/operate/restore/tests/) from a Hardened source keeps this requirement
+even though the disposable target uses Development. Other Development operations still support HTTP emulators.
+
+Retention inherits the backup Job's executor and connection settings. If a Hardened Azure backup lacks evidence of
+HTTPS enforcement, the operator records `SourceAzureHTTPSRequired`, releases the reservation and keeps the successful
+snapshot. Check storage capacity until the next compliant backup runs retention.
+
+Before upgrading a Hardened installation or creating an Azure restore request, complete these checks.
+
+1. Check the URL the SDK uses. If the storage Secret has a `connectionString`, use its `BlobEndpoint` or the endpoint
+   derived from the connection string. Otherwise, use `target.endpoint` or the default Azure Blob URL. Update the
+   connection string or target if it selects HTTP. Check the scheduled test reader's Secret separately. Disable
+   `insecureSkipVerify`.
+2. From a workload subject to the Job's network policy, verify that the effective endpoint and every redirect use
+   HTTPS with a certificate trusted by the executor. Include the storage Secret's `caCert` if you use a private CA.
+   Update the target cluster's port-scoped `spec.network.egressRules` for the HTTPS destinations and ports as needed.
+3. Finish active operations before upgrading. Existing Job templates do not change. Check the operator's backup
+   image, any registry mirror, `OpenBaoCluster.spec.backup.image` and `OpenBaoRestore.spec.image`. Upgrade all selected
+   images to the matching executor. A scheduled test copies the source backup image override.
+4. If you build your own executor, verify that it enforces certificate verification and HTTPS on every Blob
+   request and redirect in `backup-azure-https`, `restore-azure-https` and `retention-azure-https` modes. The bundled
+   0.7.0 executor rejects these modes before accessing storage. The operator cannot verify the behavior of a custom
+   binary from its image name.
+
+## Use a static OpenBao token only when needed
+
+If JWT auth is unavailable, create a same-namespace Secret whose `token` value can read the Raft snapshot endpoint,
+then reference it:
+
+**configure** · Reference a backup token
+
+```yaml
+spec:
+  backup:
+    tokenSecretRef:
+      name: openbao-backup-token
+```
+
+
+`jwtAuthRole` takes precedence when both fields are present. Rotate and revoke a static token as a high-sensitivity
+credential.
+
+## Delegate configuration safely
+
+The identity that changes the `OpenBaoCluster` needs:
+
+- `get` on each referenced Secret
+- `usecloudidentities` on the cluster when it sets an effective S3 role or workload-identity metadata
+- `usecustomexecutables` on the cluster when it overrides `spec.backup.image` (`usehelperimages` remains a compatibility alias)
+
+Admission rejects loopback and link-local storage endpoints. Hardened clusters also reject insecure TLS and ambient
+storage identity.
+
+Storage clients reject AWS metadata (`fd00:ec2::254`), EKS Pod Identity (`fd00:ec2::23`), and Google Cloud metadata
+(`fd20:ce::254`) as storage destinations, including DNS answers and redirects. Other private IPv6 storage addresses
+remain supported. Credential discovery
+uses a separate HTTP client, so these destination checks do not block workload-identity providers.
+
+## Trigger and verify a backup
+
+The operator does not create a CronJob. Trigger an immediate backup by changing the one-shot annotation value.
+Choose a unique value for each new request. A retained Job receipt with the same value identifies an existing attempt.
+Use at most 1,024 UTF-8 bytes. Admission rejects larger new values, but permits unchanged legacy values and
+authorized API migration imports. The controller ignores oversized values when deciding whether to start a manual
+backup and attempts to clear them without acknowledgement. Scheduled backups and owned Job completion continue
+if that cleanup fails. Request a backup with a valid value:
+
+**apply** · Request a manual backup
+
+```bash
+kubectl -n <namespace> annotate openbaocluster <name> \
+  openbao.org/trigger-backup="$(date -u +%Y-%m-%dT%H:%M:%SZ)" --overwrite
+```
+
+
+The controller reserves the backup operation before it prepares a new Job. When it records submission intent,
+it checks that the reservation still belongs to that Job. If the cluster is being deleted, is paused, or has a restore
+hold, the controller releases its reservation and leaves the manual request pending. If another operation
+took the lock, the controller leaves that lock in place. In both cases, the controller ends the pass before
+scheduling a restore test. A later change to the cluster cannot cancel a submission already in progress.
+
+For a new backup Job, the controller records the request value in `status.backup.lastHandledManualTrigger`
+before clearing the annotation. After a restart, recovery verifies that the Job belongs to the current Cluster UID
+and holds the backup operation lock for that Job. A different held operation blocks recovery.
+Backup Jobs become eligible for collection one hour after completion. If the Job is gone and the request has no
+acknowledgement, check backup status and object storage before requesting another backup. The controller acknowledges
+only the request recorded in that Job's receipt. A different request value remains queued until the active Job finishes.
+
+After the controller confirms a status update, it emits `BackupManualTriggerAccepted` for a new manual
+acknowledgement and `BackupStarted` for a new attempt. If an older Job receipt matches a pending request,
+the controller can acknowledge the request without changing the latest attempt or emitting another start event.
+Reprocessing a completed Job for retention does not repeat either event when no matching request is pending.
+
+The controller can emit these events during recovery after a lost Job creation response. If Kubernetes saves
+the status update but the controller loses the response, cannot read back status, or stops before emitting
+the events, recovery does not replay them. Event delivery is best effort. Use backup status and the Job to
+verify the attempt.
+
+If the controller loses the Job creation response, it retains the backup operation lock and recovers the receipt
+when it observes the owned Job. If the Job remains absent, it holds the operation instead of submitting another Job.
+This hold also covers a controller interruption after it records submission intent but before it sends Create.
+Check `status.operationLock.message`. The value `submitting backup job <name>` identifies an uncertain submission.
+The value `backup job <name>` identifies a reservation or an observed Job. Check the named Job, backup status,
+and object storage. A timed-out Create call or an absent Job alone does not prove that no Job ran. This version has no self-service command to
+release an uncertain backup submission. Contact the [maintainers](https://github.com/kubebao/openbao-operator/issues)
+with the Cluster UID, operation lock, Job state, and backup observations before changing status or retrying.
+
+**verify** · Inspect backup readiness and outcome
+
+```bash
+kubectl -n <namespace> get openbaocluster <name> \
+  -o jsonpath='{range .status.conditions[?(@.type=="BackupConfigurationReady")]}{.status}{" "}{.reason}{"\n"}{.message}{"\n"}{end}'
+kubectl -n <namespace> get openbaocluster <name> -o jsonpath='{.status.backup}' | jq
+kubectl -n <namespace> get openbaocluster <name> -o jsonpath='{.status.operationLock}' | jq
+kubectl -n <namespace> get job <job-name-from-operation-lock>
+kubectl -n <namespace> get jobs -l openbao.org/cluster=<name>
+```
+
+
+A successful run advances `lastBackupTime` and `lastBackupName`. Starting with 0.7.1, the controller records
+`lastBackupSize` in bytes from the same validated Job report as `latestSnapshot.size`. The reporting Pod must
+name the backup Job as its controller. The Pod and Job template must carry the operator's backup labels
+for the same cluster. If the report is missing, invalid, or conflicts with another successful executor
+report for that Job, the backup can still succeed. The controller clears the previous size and omits the
+size metric. It does not query object storage for the size.
+
+If an earlier controller recorded a different size, the operator uses the saved snapshot report to
+repair `lastBackupSize` and refresh the size metric. If the repair fails while the operator holds
+the backup lock or retention is active, the operator continues to process retention. If the operator
+must first recover the backup lock, a failed repair can delay retention until the write succeeds.
+
+Check `lastFailureReason`, `lastFailureMessage`, and `lastFailureTime` for failure details. Confirm the object
+independently in storage before relying on it.
+
+If the snapshot stream fails during upload, the executor aborts the write, so the failed snapshot creates no object.
+After upload, it checks that the stored object size matches the number of bytes streamed and deletes the object if they
+differ. That deletion can fail on object-lock or write-only buckets, so check for leftover objects after a failed run.
+
+## Set retention and pre-upgrade snapshots
+
+`maxCount: 0` and an empty `maxAge` mean unlimited retention. The operator applies retention after a successful
+upload and never turns a retention error into a failed snapshot. Retention always keeps the newest snapshot and the
+snapshot recorded in `status.backup.lastBackupName`, even when they are older than `maxAge`. Snapshot object keys use
+the time the backup Job was created, so a backup delayed past its schedule is not treated as old.
+
+Retention only manages scheduled and manual snapshots stored directly under the cluster prefix. It leaves pre-upgrade
+and blue-green phase snapshots, nested objects, and any other files in that prefix untouched. Remove those by hand or
+with storage lifecycle rules.
+
+Retention runs in a separate Job with the successful backup's writer ServiceAccount and storage credentials.
+This supports credential Secrets, S3 web identity, and GCS or Azure workload identity. The storage identity needs
+permission to list and delete snapshots in addition to the permissions needed to upload and verify them.
+
+The operator records snapshot success before it reserves retention. It holds the backup operation lock during
+retention, which can delay the next backup or upgrade. New restore-test reservations wait for retention; an existing
+restore test's snapshot remains protected. The worker has an absolute four-minute deadline, and the Job has a
+five-minute active deadline. A delayed start does not extend the worker deadline. There is one Create attempt per
+successful source Job; retention failure does not change the snapshot result. The next successful backup can retry.
+
+Check `status.backup.retention.active`, `status.backup.retention.last`, and the `RetentionSucceeded` condition under
+`status.backup.retention.conditions`. `Succeeded`, `Failed`, and `Skipped` refer to cleanup, independently of
+`status.backup.lastBackupName`. A failed batch can have partial effects; unknown partial deletions are not counted
+as successful deletions. The worker uses the successful backup's frozen target and configuration generation.
+Before each attempt to record submission, the controller checks the four-minute deadline and verifies
+that the backup lock still reserves the successful source Job. If it finds an expired deadline or a
+change to the reservation, cluster generation, or snapshot key, it skips cleanup and records
+`SubmissionCanceled`. A submitted worker uses its frozen plan.
+
+> **WARNING · Uncertain retention execution requires inspection**
+>
+> A missing or replaced submitted Job, missing Pod evidence, or a container whose termination cannot be observed
+> keeps the retention reservation active. A deadline or Kubernetes deletion does not prove that execution stopped.
+> This blocks new backups and restore-test reservations and keeps the source cluster's deletion finalizer.
+> Inspect executor termination and object-storage activity before an administrator records a failed or skipped last
+> outcome for the active `sourceJobUID` and clears `active` through the status subresource. Preserve the source Job UID
+> in the last outcome to prevent replay of that attempt. This disposition accepts any remaining process or provider uncertainty. Update custom backup images to an executor that
+> supports `EXECUTOR_MODE=retention`; unsupported executors report a separate retention failure.
+
+
+Enable `spec.upgrade.preUpgradeSnapshot: true` to require a snapshot before either upgrade strategy. Blue-green also
+accepts `spec.upgrade.blueGreen.preUpgradeSnapshot`, but the top-level field keeps one policy across strategies. The
+upgrade does not continue if its required snapshot fails.
+
+A backup is complete only after you [restore it into an isolated target](https://docs.kubebao.org/docs/operate/restore/) and validate the recovered data.
+[Schedule restore tests](https://docs.kubebao.org/docs/operate/restore/tests/) to do this automatically for the latest backup.

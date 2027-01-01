@@ -1,0 +1,108 @@
+# Configure operator authorization
+
+OpenBao Operator Next · Unreleased · Page revision c53c24c9138a88e708d573ad0495200f94fc8871
+
+Tracks unreleased behavior on main. Do not use it as a stable production contract.
+
+[Canonical page](https://docs.kubebao.org/next/docs/configure/operator-authorization/) · [Manual index](https://docs.kubebao.org/next/docs/llms.txt)
+
+Assign controller, backup and restore capabilities to the identities that perform each operation.
+
+Give each controller or lifecycle Job only the OpenBao capabilities needed for its operation. For a Kubernetes
+admission denial, check the [delegated permissions](https://docs.kubebao.org/next/docs/security/admission/#understand-protected-intent).
+
+## Separate the policy surfaces
+
+| Policy | Actor | Required capabilities | Reason for separation |
+| --- | --- | --- | --- |
+| Controller | Controller Deployment | Health, step-down, Raft configuration, peer removal, and Autopilot | Routine reconciliation and rolling upgrades must not receive snapshot or restore authority |
+| Backup | Backup Job | Read `sys/storage/raft/snapshot` | Snapshot streaming is independent of storage credentials |
+| Restore | Restore Job | Update `sys/storage/raft/snapshot`; add `sys/storage/raft/snapshot-force` only for forced restores | Restore can replace the complete cluster state |
+
+> **WARNING · Restore is destructive**
+>
+> Both restore endpoints can replace data, policies, and keys across the cluster. The
+> `sys/storage/raft/snapshot-force` endpoint also bypasses seal-consistency verification. Bind restore capabilities only
+> to the restore identity. The restore Job is short-lived, but the OpenBao role and policy can remain configured when no
+> Job exists.
+
+
+## Define the backup and restore policies
+
+**configure** · Backup policy
+
+```hcl
+path "sys/storage/raft/snapshot" {
+  capabilities = ["read"]
+}
+```
+
+
+**configure** · Restore policy
+
+```hcl
+path "sys/storage/raft/snapshot" {
+  capabilities = ["update"]
+}
+```
+
+
+Add the force endpoint only when this identity must support `OpenBaoRestore.spec.force: true`:
+
+**configure** · Optional forced-restore capability
+
+```hcl
+path "sys/storage/raft/snapshot-force" {
+  capabilities = ["update"]
+}
+```
+
+
+Backup and restore can use explicit token Secrets as a fallback. That does not make the controller or main OpenBao
+ServiceAccount the correct identity for either operation. Self-init in 0.5.0 gives its generated restore policy both
+restore capabilities. A custom policy can omit the force capability when forced restore is not part of its recovery
+procedure.
+
+## Authorize rolling upgrades
+
+A rolling upgrade has no identity of its own. The controller checks Raft and transfers leadership with the
+[controller policy](https://docs.kubebao.org/next/docs/configure/operator-authentication/#configure-a-manual-controller-role). The pre-upgrade snapshot uses the
+backup identity.
+
+Releases before 0.8 transferred leadership in a Job with its own role and policy.
+[Remove that role and policy](https://docs.kubebao.org/next/docs/operate/upgrade-operator/#remove-the-upgrade-executor) after you upgrade the operator.
+
+## Maintain policies after bootstrap
+
+Self-init sets up policies and roles once. It does not update an initialized cluster.
+
+You can opt into [approved policy reconciliation](https://docs.kubebao.org/next/docs/operate/operator-policies/) to restore built-in policies within
+an administrator-approved grant. Otherwise, maintain policies through the following procedure:
+
+1. Review operator release notes for new OpenBao capabilities.
+2. Compare the implemented policy with the cluster's current policy.
+3. Apply the narrow policy change through an authenticated human administration path.
+4. Verify the affected condition or operation before proceeding with other changes.
+
+Missing controller capabilities can produce `Unknown` conditions or permission errors. The operator does not widen the
+policy automatically.
+
+> **WARNING · Update restore policies before upgrading from 0.4.2**
+>
+> OpenBao Operator 0.4.2 generated restore policies with only `update` on
+> `sys/storage/raft/snapshot-force`. In 0.5.0, a restore with `force` omitted or set to `false` uses
+> `sys/storage/raft/snapshot`. Add the normal endpoint through an authenticated administration path before you upgrade
+> the controller. Self-init does not update an existing policy.
+
+
+## Troubleshoot authorization
+
+| Symptom | Likely boundary | Check first |
+| --- | --- | --- |
+| JWT login succeeds but the request is denied | Policy lacks the required path or capability | Identify the actor and compare its exact policy |
+| Backup works but a normal restore returns 403 | Restore policy lacks update on `sys/storage/raft/snapshot` | Restore ServiceAccount, role, and policy binding |
+| Normal restore works but `force: true` returns 403 | Restore policy lacks update on `sys/storage/raft/snapshot-force` | Forced-restore policy and recovery procedure |
+| Controller can take or restore snapshots | Job policies were merged into the controller | Remove the shortcut and restore separate roles |
+| Leader step-down returns 403 | The controller lacks step-down authority | Controller JWT role and `sudo` and `update` on `sys/step-down` |
+
+Return to [operator authentication](https://docs.kubebao.org/next/docs/configure/operator-authentication/) when the failure occurs before a policy decision.

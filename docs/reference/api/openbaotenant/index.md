@@ -1,0 +1,83 @@
+# OpenBaoTenant API
+
+OpenBao Operator 0.7.x · Stable · 0.7.1 · Source 53872f1cc402ca9e7753554ee75dcf81cd28b520
+
+[Canonical page](https://docs.kubebao.org/docs/reference/api/openbaotenant/) · [Manual index](https://docs.kubebao.org/docs/llms.txt)
+
+Fields, defaults, and validation for the OpenBaoTenant API.
+
+> **NOTE · Generated reference**
+>
+> This page is synchronized from the generated API reference at `0.7.1` for the `0.7.x` documentation line.
+
+
+
+## Packages
+- [kubebao.org/v1alpha1](#kubebaoorgv1alpha1)
+
+
+## kubebao.org/v1alpha1
+
+Package v1alpha1 contains API Schema definitions for the openbao v1alpha1 API group.
+
+### Resource Types
+- [OpenBaoTenant](#openbaotenant)
+
+
+
+#### OpenBaoTenant
+
+
+
+OpenBaoTenant is the Schema for the openbaotenants API.
+OpenBaoTenant is a governance CRD that explicitly declares which namespace
+should be provisioned with tenant RBAC. This replaces the previous label-based
+approach (openbao.org/tenant=true) to improve security by eliminating the need
+for the Provisioner to have list/watch permissions on namespaces.
+
+
+
+
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `apiVersion` _string_ | `kubebao.org/v1alpha1` | | |
+| `kind` _string_ | `OpenBaoTenant` | | |
+| `spec` _[OpenBaoTenantSpec](#openbaotenantspec)_ |  |  |  |
+| `status` _[OpenBaoTenantStatus](#openbaotenantstatus)_ |  |  |  |
+
+
+#### OpenBaoTenantSpec
+
+
+
+OpenBaoTenantSpec defines the desired state of OpenBaoTenant.
+
+
+
+_Appears in:_
+- [OpenBaoTenant](#openbaotenant)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `targetNamespace` _string_ | TargetNamespace is the name of the namespace to provision with tenant RBAC.<br />The Provisioner will create Role and RoleBinding resources in this namespace<br />to grant the OpenBaoCluster controller permission to manage OpenBaoCluster<br />resources in that namespace. |  | MinLength: 1 <br /> |
+| `quota` _[ResourceQuotaSpec](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.35/#resourcequotaspec-v1-core)_ | Quota defines the resource quota to apply to the tenant namespace. |  | Optional: \{\} <br /> |
+| `limitRange` _[LimitRangeSpec](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.35/#limitrangespec-v1-core)_ | LimitRange defines the limit range to apply to the tenant namespace. |  | Optional: \{\} <br /> |
+
+
+#### OpenBaoTenantStatus
+
+
+
+OpenBaoTenantStatus defines the observed state of OpenBaoTenant.
+
+
+
+_Appears in:_
+- [OpenBaoTenant](#openbaotenant)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `provisioned` _boolean_ | Provisioned indicates if the RBAC has been successfully applied to the target namespace. |  | Optional: \{\} <br /> |
+| `lastError` _string_ | LastError reports any issues finding the namespace or applying RBAC. |  | Optional: \{\} <br /> |
+| `conditions` _[Condition](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.35/#condition-v1-meta) array_ | Conditions represent the latest available observations of the tenant's state. |  | Optional: \{\} <br /> |

@@ -1,0 +1,94 @@
+# OpenBao Operator 0.7.x · Stable · 0.7.1
+
+> Documentation for the 0.7 minor line through OpenBao Operator 0.7.1.
+
+[All versions](https://docs.kubebao.org/llms.txt) · [Documentation](https://docs.kubebao.org/docs/index.md)
+
+
+## Get started
+
+- [Get started overview](https://docs.kubebao.org/docs/get-started/index.md) · Choose a deployment model, install OpenBao Operator, onboard a namespace, and create the first cluster.
+- [Choose a deployment model](https://docs.kubebao.org/docs/get-started/deployment-model/index.md) · Choose tenancy, security, bootstrap, TLS, installation, and upgrade contracts for the environment.
+- [Create the first cluster](https://docs.kubebao.org/docs/get-started/create-cluster/index.md) · Create and verify a Development cluster, or complete the full Hardened contract before production.
+- [Install in single-tenant mode](https://docs.kubebao.org/docs/get-started/single-tenant/index.md) · Run one controller for one existing namespace with Helm or the Kustomize overlay.
+- [Install the operator](https://docs.kubebao.org/docs/get-started/install/index.md) · Install OpenBao Operator 0.7.1 with Helm and verify the controllers, CRDs, and admission policies.
+- [Onboard a namespace](https://docs.kubebao.org/docs/get-started/onboard-namespace/index.md) · Authorize the controller to manage an existing namespace and verify the tenant guardrails and RBAC handoff.
+- [Prepare for production operations](https://docs.kubebao.org/docs/get-started/prepare-day-2/index.md) · Establish access, backup, restore, monitoring, and safe upgrade procedures after creating the first cluster.
+
+
+## Configure a cluster
+
+- [Configure a cluster overview](https://docs.kubebao.org/docs/configure/index.md) · Set the cluster baseline, then define its network, trust, exposure, and monitoring boundary.
+- [Add Argo CD health checks](https://docs.kubebao.org/docs/configure/argocd-health/index.md) · Let Argo CD wait for an OpenBaoCluster to become available and report failed or uncertain restores.
+- [Choose a security profile](https://docs.kubebao.org/docs/configure/security-profile/index.md) · Select Development for disposable evaluation or meet the enforced Hardened contract for production.
+- [Configure network policy](https://docs.kubebao.org/docs/configure/network/index.md) · Allow only the DNS, Kubernetes API, edge, and external dependency paths that an OpenBao cluster needs.
+- [Configure operator authentication](https://docs.kubebao.org/docs/configure/operator-authentication/index.md) · Align Kubernetes identities, projected JWTs, OpenBao roles, and human access during bootstrap.
+- [Configure operator authorization](https://docs.kubebao.org/docs/configure/operator-authorization/index.md) · Keep controller, backup, restore, and upgrade capabilities on separate OpenBao policies and identities.
+- [Configure read replicas](https://docs.kubebao.org/docs/configure/read-replicas/index.md) · Add a steady non-voter pool, choose its client endpoint, and operate its storage and lifecycle safely.
+- [Configure storage](https://docs.kubebao.org/docs/configure/storage/index.md) · Choose data and audit storage, expand PVCs safely, and understand the current workload-resource controls.
+- [Configure the server runtime](https://docs.kubebao.org/docs/configure/server/index.md) · Tune OpenBao server settings, audit devices, plugins, and Raft Autopilot after the baseline works.
+- [Configure unseal](https://docs.kubebao.org/docs/configure/unseal/index.md) · Choose the unseal trust root and meet the exact workload-identity, Secret, file, or HSM contract.
+- [Customize the installation](https://docs.kubebao.org/docs/configure/installation/index.md) · Set tenancy, names, namespaces, Pod Security label ownership, and the platform through Helm values.
+- [Expose OpenBao](https://docs.kubebao.org/docs/configure/expose/index.md) · Choose Gateway API, Ingress, or a direct Service and keep certificate, DNS, and publication ownership explicit.
+- [Initialize the cluster](https://docs.kubebao.org/docs/configure/initialize/index.md) · Define self-init requests, usable human access, operator JWT authentication, and recovery-key custody.
+- [Monitor OpenBao](https://docs.kubebao.org/docs/configure/monitor/index.md) · Scrape operator and workload metrics with explicit authentication, TLS verification, and network reachability.
+- [Use Gateway API](https://docs.kubebao.org/docs/configure/gateway/index.md) · Attach OpenBao to a compatible Gateway with TLS passthrough or verified backend TLS.
+- [Use private registries](https://docs.kubebao.org/docs/configure/air-gapped/index.md) · Mirror operator, OpenBao, and helper images and configure pull and verification credentials for disconnected environments.
+
+
+## Operate OpenBao
+
+- [Operate OpenBao overview](https://docs.kubebao.org/docs/operate/index.md) · Back up, upgrade, maintain, troubleshoot, recover, and restore an OpenBao cluster.
+- [Back up a cluster](https://docs.kubebao.org/docs/operate/backups/index.md) · Schedule Raft snapshots, choose storage and OpenBao identities, trigger a backup, and verify the result.
+- [Decommission a cluster](https://docs.kubebao.org/docs/operate/decommission/index.md) · Select the deletion policy, delete the cluster, verify retained or removed data, and uninstall the operator.
+- [Migrate a Flux HelmRelease installation](https://docs.kubebao.org/docs/operate/api-group-migration/flux-helmrelease/index.md) · Suspend Flux, migrate its existing Helm release, and return reconciliation to reviewed Git.
+- [Migrate a Flux Kustomization installation](https://docs.kubebao.org/docs/operate/api-group-migration/flux-kustomization/index.md) · Apply operator-only checkpoints while Flux is suspended, then resume reviewed destination sources.
+- [Migrate a Helm CLI installation](https://docs.kubebao.org/docs/operate/api-group-migration/helm/index.md) · Move an existing Helm-managed 0.6.3 operator to kubebao.org with the migration command.
+- [Migrate a kubectl or Kustomize installation](https://docs.kubebao.org/docs/operate/api-group-migration/kubectl/index.md) · Move a directly applied 0.6.3 operator through manual manifest checkpoints.
+- [Migrate an Argo CD installation](https://docs.kubebao.org/docs/operate/api-group-migration/argocd/index.md) · Apply chart checkpoints with Argo CD suspended and return Applications to reviewed Git.
+- [Migrate controller JWT authentication](https://docs.kubebao.org/docs/operate/controller-jwt-migration/index.md) · Replace the shared controller credential with a target-specific audience on an existing cluster.
+- [Migrate operator JWT verification to dynamic JWKS](https://docs.kubebao.org/docs/operate/operator-jwks-migration/index.md) · Test and switch the operator JWT mount from static keys to an HTTPS key endpoint after self-init.
+- [Migrate to the kubebao.org API group](https://docs.kubebao.org/docs/operate/api-group-migration/index.md) · Prepare a 0.6.3 API group migration and choose the guide for your installation method.
+- [Prepare a recovery namespace](https://docs.kubebao.org/docs/operate/restore/prepare-namespace/index.md) · Prepare and approve a namespace where the operator may create restore targets.
+- [Reconcile approved operator policies](https://docs.kubebao.org/docs/operate/operator-policies/index.md) · Enroll policy reconciliation, approve changed capabilities, and recover missing built-in policies.
+- [Recover a failed rollback](https://docs.kubebao.org/docs/operate/recover-failed-rollback/index.md) · Repair a blue-green rollback failure, acknowledge the current nonce, and retry or restore safely.
+- [Recover a sealed cluster](https://docs.kubebao.org/docs/operate/recover-sealed/index.md) · Isolate seal, credential, trust, and network failures without replacing recovery material.
+- [Recover an uncertain restore](https://docs.kubebao.org/docs/operate/restore/recover-uncertain/index.md) · Inspect a restore that ended Unknown, complete recovery, and release management with Resume or Abandon.
+- [Recover from no leader](https://docs.kubebao.org/docs/operate/recover-no-leader/index.md) · Restore quorum with the original voters or recover a single survivor offline when the majority is lost.
+- [Restore a snapshot](https://docs.kubebao.org/docs/operate/restore/index.md) · Choose a restore method or submit an OpenBaoRestore request for an existing cluster.
+- [Restore a snapshot manually](https://docs.kubebao.org/docs/operate/restore/manual/index.md) · Apply a standard Raft snapshot to a separately provisioned cluster without an OpenBaoRestore request.
+- [Restore authentication](https://docs.kubebao.org/docs/operate/restore/authentication/index.md) · Keep operator and lifecycle JWT trust working after a snapshot replaces the target's auth configuration.
+- [Restore into a new cluster](https://docs.kubebao.org/docs/operate/restore/new-cluster/index.md) · Let the operator create a single-voter target, restore a snapshot into it, and retain or delete the target.
+- [Review production readiness](https://docs.kubebao.org/docs/operate/production-readiness/index.md) · Establish the security, durability, observability, and recovery controls required before serving production traffic.
+- [Run planned maintenance](https://docs.kubebao.org/docs/operate/maintenance/index.md) · Drain, scale, restart, or pause a cluster without bypassing quorum and admission safeguards.
+- [Schedule restore tests](https://docs.kubebao.org/docs/operate/restore/tests/index.md) · Restore the latest backup into a disposable target on a schedule and report whether it applied.
+- [Troubleshoot a cluster](https://docs.kubebao.org/docs/operate/troubleshoot/index.md) · Use conditions, events, workloads, and dependency checks to isolate an OpenBao failure before recovery.
+- [Upgrade a cluster](https://docs.kubebao.org/docs/operate/upgrades/index.md) · Select an upgrade strategy, create a recovery point, request a version change, and verify the rollout.
+- [Upgrade OpenBao to 2.7](https://docs.kubebao.org/docs/operate/openbao-270/index.md) · Prepare external seal and application plugins before upgrading OpenBao to 2.7.
+- [Upgrade the operator](https://docs.kubebao.org/docs/operate/upgrade-operator/index.md) · Supported operator upgrade paths, CRD sequencing, verification, and downgrade stance.
+
+
+## Security
+
+- [Security overview](https://docs.kubebao.org/docs/security/index.md) · Review OpenBao Operator trust boundaries, security profiles, admission controls, workload posture, and tenant isolation.
+- [Admission guardrails](https://docs.kubebao.org/docs/security/admission/index.md) · Keep the operator's required admission policies enforced and understand which actions they protect.
+- [Cryptography policy](https://docs.kubebao.org/docs/security/cryptography/index.md) · Review minimum key sizes, TLS cipher policy, certificate validation, and external-provider boundaries.
+- [Secrets and credentials](https://docs.kubebao.org/docs/security/secrets/index.md) · Understand which Kubernetes Secrets the operator creates or reads, who can access them, and what survives deletion.
+- [Supply-chain verification](https://docs.kubebao.org/docs/security/supply-chain/index.md) · Verify managed container images, pin successful results by digest, and understand the limits of in-cluster verification.
+- [Tenant boundaries](https://docs.kubebao.org/docs/security/tenant-boundaries/index.md) · Verify how multi-tenant mode separates namespace introduction, cluster discovery, namespaced mutation, and tenant-user access.
+- [Threat model](https://docs.kubebao.org/docs/security/threat-model/index.md) · Assets, actors, trust boundaries, threats, and operator controls for an OpenBao service on Kubernetes.
+- [Workload security](https://docs.kubebao.org/docs/security/workload/index.md) · Review the generated pod security contexts, token mounts, writable storage, namespace enforcement, and lifecycle Jobs.
+
+
+## Reference
+
+- [Reference overview](https://docs.kubebao.org/docs/reference/index.md) · Exact compatibility, support, API, status, event, release, and limitation contracts for OpenBao Operator.
+- [API reference](https://docs.kubebao.org/docs/reference/api/index.md) · Generated fields, defaults, and validation for the OpenBao Operator custom resources.
+- [Compatibility](https://docs.kubebao.org/docs/reference/compatibility/index.md) · Configured validation targets, focused qualification, and the production upgrade stance.
+- [Known limitations](https://docs.kubebao.org/docs/reference/known-limitations/index.md) · Current unsupported paths, incomplete contracts, and operational boundaries in the pre-GA release line.
+- [OpenBaoCluster API](https://docs.kubebao.org/docs/reference/api/openbaocluster/index.md) · Fields, defaults, and validation for the OpenBaoCluster API.
+- [OpenBaoRestore API](https://docs.kubebao.org/docs/reference/api/openbaorestore/index.md) · Fields, defaults, and validation for the OpenBaoRestore API.
+- [OpenBaoTenant API](https://docs.kubebao.org/docs/reference/api/openbaotenant/index.md) · Fields, defaults, and validation for the OpenBaoTenant API.
+- [Release and support lifecycle](https://docs.kubebao.org/docs/reference/release-lifecycle/index.md) · Release channels, support window, stable gates, and the pre-GA API lifecycle.
+- [Status and events](https://docs.kubebao.org/docs/reference/status-and-events/index.md) · Condition types, phases, Kubernetes Events, and audit-log signals exposed by the operator.
+
