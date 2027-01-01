@@ -1,4 +1,5 @@
-# OpenBaoCluster with Backup Configuration
+# Development example for scheduled backups. Review the authentication settings,
+# object storage endpoint and credentials before adapting this manifest.
 #
 # This example demonstrates scheduled backups of OpenBao Raft snapshots to
 # object storage. Backups are executed using Kubernetes Jobs with a dedicated

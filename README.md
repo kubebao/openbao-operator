@@ -29,12 +29,13 @@ OpenBao Operator is maintained by [KubeBao](https://kubebao.org), an independent
 
 ## Get started
 
-Follow the **[Getting started guide](https://docs.kubebao.org/docs/get-started/)** to choose a deployment
-model, install the operator, onboard a namespace, and create your first OpenBao cluster.
+Use the [getting started guide](https://docs.kubebao.org/docs/get-started/) to choose a tenancy mode.
+For an evaluation, [create a disposable cluster](https://docs.kubebao.org/docs/get-started/create-cluster/)
+and verify a client login. For production, review the
+[readiness checklist](https://docs.kubebao.org/docs/operate/production-readiness/) before choosing the
+seal, TLS issuer and recovery path.
 
-The documentation covers evaluation and production prerequisites, including platform-managed namespace security and
-private registries.
-For upgrades and removal, see [Upgrade the operator](https://docs.kubebao.org/docs/get-started/install/#upgrade-the-operator)
+For the stable release, see [Upgrade the operator](https://docs.kubebao.org/docs/operate/upgrade-operator/)
 and [Uninstall the operator](https://docs.kubebao.org/docs/get-started/install/#uninstall-the-operator).
 
 ## Documentation
@@ -48,7 +49,12 @@ Full documentation is available at **[docs.kubebao.org](https://docs.kubebao.org
 | [![Security](https://img.shields.io/badge/Security-000000?style=for-the-badge&logo=imou&logoColor=white)](https://docs.kubebao.org/docs/security) | [![Contributing](https://img.shields.io/badge/Contributing-181717?style=for-the-badge&logo=github&logoColor=white)](https://docs.kubebao.org/contribute) |
 | **Threat Model, Hardening, RBAC** | **Dev Setup, Coding Standards, Release** |
 | [![Compatibility](https://img.shields.io/badge/Compatibility-10b981?style=for-the-badge&logo=kubernetes&logoColor=white)](https://docs.kubebao.org/next/docs/reference/compatibility) | [![Samples](https://img.shields.io/badge/Samples-9333ea?style=for-the-badge&logo=yaml&logoColor=white)](config/samples/) |
-| **Validated K8s/OpenBao Versions** | **Ready-to-apply Example Manifests** |
+| **Validated K8s/OpenBao Versions** | **Configuration examples to adapt** |
+
+Choose one [sample](config/samples/) and review its version, images, access requirements and deletion policy.
+Do not apply the entire directory. Even under `production/`, the backup, structured configuration and
+[full example](config/samples/production/openbao_v1alpha1_openbaocluster_full.yaml) use `Development`.
+The full example selects `DeleteAll`. Deleting that cluster can destroy its local data and unseal key.
 
 Recommended entry points:
 

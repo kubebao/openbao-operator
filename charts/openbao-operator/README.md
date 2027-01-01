@@ -14,12 +14,14 @@ This chart installs the OpenBao Operator and its cluster-scoped dependencies.
 
 ## Install
 
-Follow the [Getting started guide](https://docs.kubebao.org/docs/get-started/) to choose a deployment
-model, install the operator, onboard a namespace, and create your first OpenBao cluster.
+Choose a [tenancy mode](https://docs.kubebao.org/docs/get-started/) before installation.
+In multi-tenant mode, onboard the namespace. In single-tenant mode, verify the watched namespace and its RoleBinding.
 The [installation procedure](https://docs.kubebao.org/docs/get-started/install/) covers Helm values,
 namespace label ownership, CRDs, and verification.
 
-The source chart uses KubeBao image repositories. Its version fields remain at the last release until release preparation updates them. To evaluate unreleased changes, use a verified edge chart or set the manager and helper image references to matching candidate builds. For 0.5.1 and earlier, follow the stable installation guide, which uses the published `dc-tec` artifacts.
+The source chart keeps the previous release version until release preparation. For unreleased changes,
+use a verified edge chart or set the manager and helper images to matching candidate builds.
+For 0.5.1 and earlier, use the artifacts published under `dc-tec` for the installed release.
 
 ## Common Configuration
 
@@ -75,9 +77,12 @@ Edge packages populate these values and the manager digest from the verified can
 
 ## Upgrade
 
-[Check the live installation](https://docs.kubebao.org/docs/operate/upgrade-operator/#check-the-live-installation)
-before applying CRDs. Finish any BlueGreen operation and switch to RollingUpdate on a compatible release first.
-The Helm pre-upgrade Job repeats the check with the controller ServiceAccount. Keep hooks enabled.
+For a stable release, follow [Upgrade the operator](https://docs.kubebao.org/docs/operate/upgrade-operator/).
+
+Before installing this source revision, finish any BlueGreen operation and switch to RollingUpdate
+on a compatible release. [Check the live installation](../../website/content/docs/operate/upgrade-operator.md#check-the-live-installation)
+before applying CRDs. The Helm pre-upgrade Job repeats the check with the controller ServiceAccount.
+Keep hooks enabled.
 
 ## Uninstall
 

@@ -1,14 +1,5 @@
-# OpenBaoCluster with Structured Configuration Options
-#
-# This example demonstrates using the structured configuration API to configure
-# various OpenBao settings. All configuration options are type-safe and validated
-# by the Kubernetes API server.
-#
-# Benefits of structured configuration:
-# - Type safety and validation
-# - kubectl explain support
-# - Better IDE autocomplete
-# - Clear documentation of available options
+# Development example for structured server configuration.
+# Verify that the selected OpenBao version supports the settings you use.
 apiVersion: kubebao.org/v1alpha1
 kind: OpenBaoCluster
 metadata:
