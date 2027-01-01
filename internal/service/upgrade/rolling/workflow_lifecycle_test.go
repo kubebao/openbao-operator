@@ -1,6 +1,8 @@
 package rolling
 
 import (
+	"context"
+	"net/http"
 	"testing"
 	"time"
 
@@ -9,12 +11,17 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/tools/events"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	controllermetrics "sigs.k8s.io/controller-runtime/pkg/metrics"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
+	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade"
 )
 
@@ -90,4 +97,52 @@ func lifecycleMetric(t *testing.T, metricName, namespace string) float64 {
 		}
 	}
 	return 0
+}
+
+func TestStepDownFailureReportingAfterLostStatusReply(t *testing.T) {
+	for _, test := range []struct {
+		name      string
+		code      int
+		committed bool
+	}{
+		{"committed", http.StatusForbidden, true},
+		{"unconfirmed", http.StatusUnauthorized, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			ctx := t.Context()
+			cluster := retryExecutionCluster()
+			cluster.Namespace = "failure-" + test.name
+			cluster.Status.Upgrade.Failure = nil
+			cluster.Status.Upgrade.Inputs = &openbaov1alpha1.RollingUpgradeInputs{Replicas: 3}
+			base := fake.NewClientBuilder().WithScheme(newSchemeWithRBAC()).WithStatusSubresource(cluster).WithObjects(withoutUpgradeStatus(cluster)).Build()
+			seedUpgradeStatus(t, base, cluster)
+			observed := cluster.Status.Upgrade.DeepCopy()
+			recorder := events.NewFakeRecorder(2)
+			writes := 0
+			writer := interceptor.NewClient(base, interceptor.Funcs{
+				SubResourcePatch: func(ctx context.Context, c client.Client, sub string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
+					writes++
+					if test.committed {
+						require.NoError(t, c.SubResource(sub).Patch(ctx, obj, patch, opts...))
+					}
+					return context.DeadlineExceeded
+				},
+			})
+			m := &Manager{reader: base, recorder: recorder, adminOpsMutator: testAdminOpsMutator(writer)}
+			before := lifecycleMetric(t, "openbao_upgrade_failure_total", cluster.Namespace)
+			result := portworkload.VoterRollout{SteppingDown: "execution-2", StepDownError: portopenbao.NewAPIError("step-down", test.code, nil)}
+			done, err := m.verifyVoterProgress(ctx, testLogger(), cluster, nil, result)
+			require.False(t, done)
+			require.ErrorIs(t, err, result.StepDownError)
+			require.Equal(t, upgrade.ReasonStepDownFailed, cluster.Status.Upgrade.Failure.Reason)
+			m.recordUpgradeFailure(ctx, testLogger(), cluster, observed, upgrade.ReasonStepDownFailed, err.Error(), "lost status reply")
+			require.Equal(t, 1, writes)
+			if test.committed {
+				expectEventContains(t, recorder, corev1.EventTypeWarning, upgrade.ReasonStepDownFailed)
+				before++
+			}
+			require.Empty(t, recorder.Events)
+			require.Equal(t, before, lifecycleMetric(t, "openbao_upgrade_failure_total", cluster.Namespace))
+		})
+	}
 }

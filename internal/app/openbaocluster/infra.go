@@ -183,19 +183,35 @@ func (r *infraReconciler) grantStaticUnsealHoldMaintenance(ctx context.Context, 
 }
 
 func (r *infraReconciler) reconcile(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) (recon.Result, error) {
+	voters, err := r.observeStatefulSet(ctx, cluster.Namespace, r.computeStatefulSetSpec(cluster, "", ""))
+	if err != nil {
+		return recon.Result{}, err
+	}
+	accepted := portworkload.Transition(cluster)
+	if accepted != nil {
+		if voters.sts == nil || string(voters.sts.UID) != accepted.VoterUID {
+			return recon.Result{}, fmt.Errorf("cannot verify the authorized voter pool")
+		}
+		if cluster.Status.Upgrade.CompletedAt != nil || cluster.Status.Upgrade.Failure != nil && upgrade.PendingRetry(cluster) == "" {
+			return recon.Result{}, nil
+		}
+		actual, err := portworkload.RollingTarget(voters.sts)
+		if err != nil {
+			return recon.Result{}, err
+		}
+		if cluster.Status.Upgrade.Failure == nil && portworkload.PublishedVoterTarget(cluster, voters.sts, actual) {
+			return recon.Result{}, errors.Join(r.verifyPublishedImages(ctx, logger, cluster, accepted), r.repairPoolConfigs(ctx, cluster))
+		}
+	}
 	resolvedImages, err := r.resolveVerifiedImages(ctx, logger, cluster)
 	if err != nil {
 		return recon.Result{}, errors.Join(err, r.repairPoolConfigs(ctx, cluster))
 	}
-
-	voterSpec := r.computeStatefulSetSpec(cluster, resolvedImages.mainImage, resolvedImages.initImage)
-	voterSpec.VoterImageSource = resolvedImages.mainSource
+	voterSpec := voters.spec
+	voterSpec.Image, voterSpec.InitContainerImage, voterSpec.VoterImageSource = resolvedImages.mainImage, resolvedImages.initImage, resolvedImages.mainSource
+	voters.spec = voterSpec
 	readSpec := r.computeReadReplicaStatefulSetSpec(cluster, resolvedImages.mainImage, resolvedImages.initImage)
 
-	voters, err := r.observeStatefulSet(ctx, cluster.Namespace, voterSpec)
-	if err != nil {
-		return recon.Result{}, err
-	}
 	workload := r.newWorkloadManager()
 	if sts := voters.sts; sts != nil && sts.Spec.UpdateStrategy.Type == appsv1.RollingUpdateStatefulSetStrategyType && portworkload.VoterPartition(sts) == 0 && cluster.Status.Upgrade == nil && cluster.Status.RollingPreparation() == nil {
 		// A previous removal can leave one unavailable member. Finish the
@@ -215,22 +231,7 @@ func (r *infraReconciler) reconcile(ctx context.Context, logger logr.Logger, clu
 		return recon.Result{RequeueAfter: infraRequeueShort}, err
 	}
 	plan := workloadsvc.AssessVoters(cluster, voters.sts, voterSpec)
-	if accepted := portworkload.Transition(cluster); accepted != nil {
-		if voters.sts == nil || string(voters.sts.UID) != accepted.VoterUID {
-			return recon.Result{}, fmt.Errorf("cannot verify the authorized voter pool")
-		}
-		if cluster.Status.Upgrade.CompletedAt != nil || cluster.Status.Upgrade.Failure != nil && upgrade.PendingRetry(cluster) == "" {
-			return recon.Result{}, nil
-		}
-		actual, err := portworkload.RollingTarget(voters.sts)
-		if err != nil {
-			return recon.Result{}, err
-		}
-		if actual == accepted.VoterTarget && cluster.Status.Upgrade.Failure == nil &&
-			(accepted.VoterCorrection && actual == accepted.VoterSource || voters.sts.Annotations[constants.AnnotationPoolAttempt] == cluster.Status.Upgrade.ExecutionID) {
-			// Resume from the stored publication even when spec now renders a different template.
-			return recon.Result{}, r.repairPoolConfigs(ctx, cluster)
-		}
+	if accepted != nil {
 		plan = workloadsvc.VoterChange{Action: workloadsvc.PrepareVoterUpgrade, Replicas: accepted.Replicas}
 		readSpec.Replicas, readSpec.SkipReconciliation = accepted.ReadReplicas, accepted.ReadReplicas == 0
 	}

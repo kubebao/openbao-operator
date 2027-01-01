@@ -2,6 +2,7 @@ package openbaocluster
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -131,4 +132,18 @@ func (r *infraReconciler) resolveVerifiedImages(
 		mainImage:  verifiedMainImage,
 		initImage:  verifiedInitImage,
 	}, nil
+}
+
+// A later request can select different images. Apply the live policy to
+// the accepted images and share only this pass's result with Operations.
+func (r *infraReconciler) verifyPublishedImages(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, accepted *openbaov1alpha1.RollingUpgradeInputs) error {
+	_, mainErr := r.verifyMainImageDigest(ctx, logger, cluster, accepted.ResolvedImage)
+	_, initErr := r.verifyInitContainerImageDigest(ctx, logger, cluster, accepted.ResolvedInitImage)
+	if err := errors.Join(mainErr, initErr); err != nil {
+		return err
+	}
+	if r.next != nil {
+		r.next.RecordVerifiedPublication(cluster)
+	}
+	return nil
 }

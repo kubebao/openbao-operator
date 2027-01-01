@@ -56,10 +56,12 @@ func TestAuthorizationAcrossPublicationRestart(t *testing.T) {
 	c.Spec.Version, c.Spec.Image = "2.7.2", "openbao/openbao:2.7.2"
 	require.NoError(t, live.Update(ctx, c))
 	lost := errors.New("publication reply lost")
+	var finalReader client.Reader
+	var verify func(*portworkload.UpgradeCandidate)
 	reconcile := func(propose bool) error {
 		t.Helper()
 		read()
-		m := newManagerWithClientFactory(live, live.Scheme(), snapshotBackups(live), rollingTestClientFactory(), nil).WithVoterRolloutGuard(w).WithAdminOpsStatusMutator(testAdminOpsMutator(live))
+		m := newManagerWithClientFactory(live, live.Scheme(), snapshotBackups(live), rollingTestClientFactory(), nil).WithReader(finalReader).WithVoterRolloutGuard(w).WithAdminOpsStatusMutator(testAdminOpsMutator(live))
 		n := &portworkload.UpgradeCandidate{}
 		if propose {
 			readerSpec.Image = c.Spec.Image
@@ -81,6 +83,9 @@ func TestAuthorizationAcrossPublicationRestart(t *testing.T) {
 				}
 				return recon.Result{}, lost
 			}
+		}
+		if verify != nil {
+			verify(n)
 		}
 		_, err := m.WithCandidate(n).Reconcile(ctx, logger, c)
 		read()
@@ -113,13 +118,8 @@ func TestAuthorizationAcrossPublicationRestart(t *testing.T) {
 	require.Equal(t, string(job.UID), portworkload.Transition(c).SnapshotUID)
 	require.NoError(t, reconcile(true))
 	require.Equal(t, accepted.FromVersion, voters.Annotations[constants.AnnotationVoterTemplateVersion])
-	settle := func(sts *appsv1.StatefulSet) {
+	createReadyPod := func(sts *appsv1.StatefulSet) {
 		t.Helper()
-		sts.Status = appsv1.StatefulSetStatus{ObservedGeneration: sts.Generation, CurrentRevision: "next", UpdateRevision: "next", Replicas: 1, ReadyReplicas: 1, UpdatedReplicas: 1, CurrentReplicas: 1}
-		if sts == voters {
-			sts.Status.CurrentRevision, sts.Status.CurrentReplicas = oldRaftRevision, 0
-		}
-		require.NoError(t, live.Status().Update(ctx, sts))
 		pod := &corev1.Pod{ObjectMeta: *sts.Spec.Template.ObjectMeta.DeepCopy(), Spec: *sts.Spec.Template.Spec.DeepCopy()}
 		pod.Name, pod.Namespace = sts.Name+"-0", sts.Namespace
 		pod.Spec.Volumes = append(pod.Spec.Volumes, corev1.Volume{Name: "data", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}})
@@ -129,17 +129,44 @@ func TestAuthorizationAcrossPublicationRestart(t *testing.T) {
 		pod.Status = corev1.PodStatus{Phase: corev1.PodRunning, Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}}
 		require.NoError(t, live.Status().Update(ctx, pod))
 	}
+	settle := func(sts *appsv1.StatefulSet) {
+		t.Helper()
+		sts.Status = appsv1.StatefulSetStatus{ObservedGeneration: sts.Generation, CurrentRevision: "next", UpdateRevision: "next", Replicas: 1, ReadyReplicas: 1, UpdatedReplicas: 1, CurrentReplicas: 1}
+		if sts == voters {
+			sts.Status.CurrentRevision, sts.Status.CurrentReplicas = oldRaftRevision, 0
+		}
+		require.NoError(t, live.Status().Update(ctx, sts))
+		createReadyPod(sts)
+	}
 	settle(readers)
 	require.ErrorIs(t, reconcile(true), lost)
 	require.Equal(t, originalReader, &readers.Spec.Template)
 	require.Equal(t, "100m", voters.Spec.Template.Spec.Containers[0].Resources.Requests.Cpu().String())
 	acceptedVoters := voters.Spec.Template.DeepCopy()
 	c.Spec.Version, c.Spec.Image, c.Spec.Resources = "2.7.3", "openbao/openbao:2.7.3", nil
+	c.Spec.ImageVerification = &api.ImageVerificationConfig{Enabled: true, FailurePolicy: "Block", PublicKey: "test-key"}
 	require.NoError(t, live.Update(ctx, c))
 	voters.Status.ObservedGeneration, voters.Status.UpdateRevision, voters.Status.UpdatedReplicas = voters.Generation, "next", 0
 	require.NoError(t, live.Status().Update(ctx, voters))
+	// Operations still runs after a failed workload pass. Without this
+	// pass's verification neither selection nor deletion can proceed.
+	require.NoError(t, reconcile(false))
+	require.Empty(t, voters.Annotations[constants.AnnotationVoterReplacement])
+	verified := func(n *portworkload.UpgradeCandidate) { n.RecordVerifiedPublication(c) }
+	verify = verified
 	require.NoError(t, reconcile(false))
 	require.NotEmpty(t, voters.Annotations[constants.AnnotationVoterReplacement])
+	verify = func(n *portworkload.UpgradeCandidate) {
+		stale := c.DeepCopy()
+		stale.Status.Upgrade.Inputs.ResolvedInitImage = "different"
+		n.RecordVerifiedPublication(stale)
+	}
+	require.NoError(t, reconcile(false))
+	originalPod := &corev1.Pod{}
+	require.NoError(t, live.Get(ctx, client.ObjectKey{Namespace: c.Namespace, Name: c.Name + "-0"}, originalPod))
+	require.Nil(t, originalPod.DeletionTimestamp)
+	require.Equal(t, string(originalPod.UID), voters.Annotations[constants.AnnotationVoterReplacement])
+	verify = verified
 	require.NoError(t, reconcile(false))
 	old := &corev1.Pod{}
 	key := client.ObjectKey{Namespace: c.Namespace, Name: c.Name + "-0"}
@@ -150,13 +177,37 @@ func TestAuthorizationAcrossPublicationRestart(t *testing.T) {
 		require.NoError(t, client.IgnoreNotFound(err))
 	}
 	settle(voters)
-	require.NoError(t, reconcile(false))
+	// Replace the fully Ready voter between the workload's Raft check and
+	// the final UID confirmation. The revision and StatefulSet stay fixed.
+	var replaced bool
+	finalReader = interceptor.NewClient(live, interceptor.Funcs{
+		Get: func(ctx context.Context, base client.WithWatch, k client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			if _, ok := obj.(*corev1.Pod); ok && k == key && !replaced {
+				previous := &corev1.Pod{}
+				require.NoError(t, base.Get(ctx, k, previous))
+				require.NoError(t, base.Delete(ctx, previous, client.GracePeriodSeconds(0)))
+				createReadyPod(voters)
+				replaced = true
+			}
+			return base.Get(ctx, k, obj, opts...)
+		},
+	})
+	for range 3 {
+		require.NoError(t, reconcile(false))
+		require.Equal(t, accepted.FromVersion, c.Status.CurrentVersion)
+		require.Nil(t, c.Status.Upgrade.CompletedAt)
+		if replaced {
+			break
+		}
+	}
+	require.True(t, replaced)
 	require.NoError(t, reconcile(false))
 	require.Equal(t, accepted.TargetVersion, c.Status.CurrentVersion)
 	require.Equal(t, acceptedVoters, &voters.Spec.Template)
 	require.Equal(t, originalReader, &readers.Spec.Template)
 
 	// Retirement of A cannot make its receipt available to B.
+	verify = nil
 	require.NoError(t, reconcile(false))
 	require.Nil(t, c.Status.Upgrade)
 	require.NoError(t, reconcile(true))

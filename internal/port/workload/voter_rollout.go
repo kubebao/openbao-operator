@@ -21,6 +21,7 @@ import (
 // even while storage or growth blocks it. Only a prepared change has a
 // Publish function. An accepted attempt resumes from its own checkpoint.
 type UpgradeCandidate struct {
+	verifiedPublication                          func(*openbaov1alpha1.OpenBaoCluster) bool
 	BeforeVoters                                 func() error
 	Voters                                       *appsv1.StatefulSet
 	Readers                                      *appsv1.StatefulSet
@@ -31,6 +32,30 @@ type UpgradeCandidate struct {
 	TargetHash     string
 	TransitionHash string
 	Publish        func(context.Context, logr.Logger, *openbaov1alpha1.OpenBaoCluster) (recon.Result, error)
+}
+
+// RecordVerifiedPublication binds the image policy result to this pass.
+// Status can change the accepted inputs without advancing generation.
+func (n *UpgradeCandidate) RecordVerifiedPublication(c *openbaov1alpha1.OpenBaoCluster) {
+	in := Transition(c)
+	if in == nil {
+		n.verifiedPublication = nil
+		return
+	}
+	uid, generation, accepted := c.UID, c.Generation, *in
+	p := c.Status.Upgrade
+	id, from, to := p.ExecutionID, p.FromVersion, p.TargetVersion
+	n.verifiedPublication = func(live *openbaov1alpha1.OpenBaoCluster) bool {
+		in := Transition(live)
+		progress := live.Status.Upgrade
+		return live.UID == uid && live.Generation == generation && in != nil && *in == accepted &&
+			progress.ExecutionID == id && progress.FromVersion == from && progress.TargetVersion == to
+	}
+}
+
+// VerifiedPublication checks the accepted inputs against this pass's verification.
+func (n *UpgradeCandidate) VerifiedPublication(c *openbaov1alpha1.OpenBaoCluster) bool {
+	return n != nil && n.verifiedPublication != nil && n.verifiedPublication(c)
 }
 
 // CurrentRollingRequest checks that an accepted rollout still belongs to
@@ -45,7 +70,7 @@ func CurrentRollingRequest(cluster, live *openbaov1alpha1.OpenBaoCluster) bool {
 		SameOperation(cluster.Status.OperationLock, live.Status.OperationLock)
 }
 
-// ErrVoterRolloutWaiting means the current partition must remain in place.
+// ErrVoterRolloutWaiting defers the next disruption until the safety checks pass.
 var ErrVoterRolloutWaiting = errors.New("waiting for Raft voter rollout safety")
 
 // ErrVoterTemplateRolloutPending defers a new template until the current rollout finishes.
@@ -154,6 +179,15 @@ func Transition(c *openbaov1alpha1.OpenBaoCluster) *openbaov1alpha1.RollingUpgra
 		return p.Inputs
 	}
 	return nil
+}
+
+// PublishedVoterTarget recognizes the conditional publication on its original
+// StatefulSet. An unchanged retry can keep the earlier attempt's template.
+func PublishedVoterTarget(c *openbaov1alpha1.OpenBaoCluster, sts *appsv1.StatefulSet, actual string) bool {
+	in := Transition(c)
+	return in != nil && sts != nil && sts.UID != "" && string(sts.UID) == in.VoterUID &&
+		sts.Spec.UpdateStrategy.Type == appsv1.OnDeleteStatefulSetStrategyType && c.Status.Upgrade.ExecutionID != "" &&
+		actual == in.VoterTarget && (in.VoterCorrection && actual == in.VoterSource || sts.Annotations[constants.AnnotationPoolAttempt] == c.Status.Upgrade.ExecutionID)
 }
 
 // VoterRollout reports a single inventory. Completed ordinals can be

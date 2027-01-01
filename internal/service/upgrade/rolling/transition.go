@@ -21,6 +21,7 @@ import (
 	"github.com/kubebao/openbao-operator/internal/platform/resourceapply"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
+	portsecurity "github.com/kubebao/openbao-operator/internal/port/security"
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade/core"
@@ -139,7 +140,13 @@ func (m *Manager) advanceTransition(ctx context.Context, logger logr.Logger, c *
 	if err != nil {
 		return false, err
 	}
-	published := actual == in.VoterTarget && (in.VoterCorrection && in.VoterTarget == in.VoterSource || sts.Annotations[constants.AnnotationPoolAttempt] == c.Status.Upgrade.ExecutionID)
+	published := portworkload.PublishedVoterTarget(c, sts, actual)
+	// Operations also runs after a workload error. A stored template
+	// proves publication, but cannot authorize a disruption under a
+	// verification policy that this pass has not satisfied.
+	if published && (portsecurity.IsMainImageVerificationEnabled(c) || portsecurity.IsOperatorImageVerificationEnabled(c)) && !m.candidate.VerifiedPublication(c) {
+		return false, portworkload.ErrVoterRolloutWaiting
+	}
 	if !published {
 		if actual != in.VoterSource || !m.sameTransition(c) {
 			return false, portworkload.ErrVoterRolloutWaiting

@@ -13,8 +13,10 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	api "github.com/kubebao/openbao-operator/api/v1alpha1"
+	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
 	"github.com/kubebao/openbao-operator/internal/port/imageverify"
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 )
 
 type installedVerifier string
@@ -113,4 +115,32 @@ func TestRepairAfterRejectedImage(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestPublishedUpgradeVerifiesAcceptedImagesUnderLivePolicy(t *testing.T) {
+	f := newHeldFixture(t, func(o *heldObjects) { o.cluster.Spec.Maintenance = nil })
+	sts, c := f.set(heldVoters), f.cluster()
+	digest, err := portworkload.RollingTarget(sts)
+	require.NoError(t, err)
+	sts.Annotations[constants.AnnotationPoolAttempt] = "active"
+	require.NoError(t, f.c.Update(t.Context(), sts))
+	image := portworkload.OpenBaoContainerImage(&sts.Spec.Template.Spec)
+	helper := portworkload.ConfigInitContainerImage(&sts.Spec.Template.Spec)
+	c.Status.Upgrade = &api.UpgradeProgress{ExecutionID: "active", TargetVersion: c.Spec.Version, Inputs: &api.RollingUpgradeInputs{
+		TransitionHash: "transition", VoterUID: string(sts.UID), VoterTarget: digest, ResolvedImage: image, ResolvedInitImage: helper, Image: image, Replicas: *sts.Spec.Replicas,
+	}}
+	c.Spec.Version, c.Spec.Image, c.Spec.InitContainer.Image = "2.6.5", "unavailable:2.6.5", "unavailable:init"
+	c.Spec.ImageVerification = &api.ImageVerificationConfig{Enabled: true, FailurePolicy: "Block", PublicKey: "test-key"}
+	c.Spec.OperatorImageVerification = c.Spec.ImageVerification.DeepCopy()
+	f.r.deps.ImageVerification = RuntimeImageVerificationConfig{ImageVerifier: installedVerifier(image), OperatorImageVerifier: installedVerifier(helper)}
+	next := &portworkload.UpgradeCandidate{}
+	_, err = f.r.WithCandidate(next).reconcile(t.Context(), logr.Discard(), c)
+	require.NoError(t, err)
+	require.True(t, next.VerifiedPublication(c))
+	require.Equal(t, sts.Spec.Template, f.set(heldVoters).Spec.Template)
+	f.r.deps.ImageVerification.OperatorImageVerifier = installedVerifier("no-longer-trusted")
+	next = &portworkload.UpgradeCandidate{}
+	_, err = f.r.WithCandidate(next).reconcile(t.Context(), logr.Discard(), c)
+	require.ErrorContains(t, err, "policy=Block")
+	require.False(t, next.VerifiedPublication(c))
 }
