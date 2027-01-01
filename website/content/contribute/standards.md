@@ -61,8 +61,8 @@ Never edit generated output by hand.
 | Chart CRD, admission, policy, or RBAC inputs | `make helm-sync` |
 | Configuration renderer behavior | `make test-update-golden` |
 
-Review every regenerated diff and commit source and output together. `make verify-generated` fails when generated
-output is out of date.
+Review every regenerated diff and commit source and output together. `make verify-generated` regenerates the API, CRD,
+and chart files in one step, and fails when the result is not committed.
 
 ## Update the documentation
 

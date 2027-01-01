@@ -109,7 +109,7 @@ else:
                         env=dict(PATH=str(root) + os.pathsep + os.environ["PATH"], CASE=case,
                                  GITHUB_RUN_ATTEMPT=attempt, GITHUB_RUN_ID="101",
                                  GITHUB_REPOSITORY="kubebao/openbao-operator", GITHUB_OUTPUT=str(output)),
-                        capture_output=True, text=True, check=False)
+                        stdin=subprocess.DEVNULL, capture_output=True, text=True, check=False)
                     self.assertEqual(result.returncode == 0, expected is not None, result.stderr)
                     self.assertEqual(output.read_text().strip(), expected or "")
 
@@ -156,7 +156,7 @@ else:
                                RUNNER_TEMP=str(root), REQUIRED_LABEL="release:ready",
                                REQUIRED_APPROVER="dc-tec", CASE=case)
                     result = subprocess.run(["bash", "-c", step("release-pr-gate.yml", "Evaluate release PR gate")],
-                                            cwd=ROOT, env=env, text=True, capture_output=True)
+                                            cwd=ROOT, env=env, stdin=subprocess.DEVNULL, text=True, capture_output=True)
                     self.assertEqual(result.returncode == 0, success, result.stdout + result.stderr)
                     if success:
                         self.assertIn("Qualified by Release Candidate run 101", result.stdout)
@@ -188,7 +188,7 @@ else:
                                    REPO="kubebao/openbao-operator", RUN_ID="101",
                                    ENVIRONMENT_NAME=environment, REVIEWS=json.dumps(reviews))
                         result = subprocess.run(["bash", "hack/ci/check-release-approval.sh"],
-                                                cwd=ROOT, env=env, capture_output=True)
+                                                cwd=ROOT, env=env, stdin=subprocess.DEVNULL, capture_output=True)
                         self.assertEqual(result.returncode == 0, expected, result.stderr)
 
     def test_partial_retry_retains_only_verified_same_run_approval(self):
@@ -227,7 +227,7 @@ else:
                                REQUIRED_APPROVER='other' if case == 'other_approver' else 'dc-tec',
                                ALLOW_PRIOR_ATTEMPT_APPROVAL='false' if case == 'disabled' else 'true')
                     result = subprocess.run(['bash', 'hack/ci/check-release-approval.sh'], cwd=ROOT,
-                                            env=env, text=True, capture_output=True)
+                                            env=env, stdin=subprocess.DEVNULL, text=True, capture_output=True)
                     self.assertEqual(result.returncode == 0, case == 'retained', result.stdout + result.stderr)
                     if case == 'retained':
                         self.assertIn('verified approval in attempt 1', result.stdout)
@@ -290,7 +290,7 @@ else:
                             env[key + "_IMAGE"] = "ghcr.io/example/" + key.lower()
                             env[key + "_DIGEST"] = digest
                         result = subprocess.run(["bash", "-c", step("release.yml", title)],
-                                                cwd=root, env=env, text=True, capture_output=True)
+                                                cwd=root, env=env, stdin=subprocess.DEVNULL, text=True, capture_output=True)
                         self.assertEqual(result.returncode == 0, success, result.stdout + result.stderr)
                         mutations = [x for x in calls.read_text().splitlines()
                                      if x.startswith("push ") or x.startswith("buildx imagetools create ")]
@@ -303,7 +303,7 @@ else:
         baseline = next(x.split('"')[1] for x in fixture.read_text().splitlines() if 'image: "ghcr.io/kubebao/openbao-init@' in x)
         env = dict(os.environ, DEFAULT_HARDENED_INIT_IMAGE=baseline, HARDENED_INIT_IMAGE="ghcr.io/kubebao/openbao-init@sha256:" + "a" * 64,
                    FIXTURE_DIR=str(fixture.parent), E2E_CANDIDATE_PR="7")
-        result = subprocess.run(["bash", "-c", render], env=env, text=True, capture_output=True)
+        result = subprocess.run(["bash", "-c", render], env=env, stdin=subprocess.DEVNULL, text=True, capture_output=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("failurePolicy: Block", result.stdout)
         self.assertIn("subject: https://github.com/kubebao/openbao-operator/.github/workflows/reusable-build.yml@refs/pull/7/merge", result.stdout)
@@ -353,7 +353,7 @@ elif args[:2] not in (['release', 'upload'], ['release', 'edit']):
             script = step("release.yml", "Publish GitHub Release").replace(
                 "${{ needs.prepare.outputs.version }}", version)
             result = subprocess.run(["bash", "-c", script], cwd=root, env=env,
-                                    text=True, capture_output=True)
+                                    stdin=subprocess.DEVNULL, text=True, capture_output=True)
             return result, [json.loads(line) for line in calls.read_text().splitlines()]
 
     def test_stable_latest_uses_numeric_versions_and_all_pages(self):

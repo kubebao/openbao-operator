@@ -34,9 +34,11 @@ make ci-core             # everything that CI runs without a cluster
 make test-e2e E2E_FOCUS="Backup" E2E_FAIL_ON_EMPTY=true
 ```
 
-`make bootstrap` installs pinned tools in `bin/`. Put `bin/` first on `PATH`: newer versions of `kustomize` fail on
-`config/default`. Go builds use the committed `vendor/` tree. Code in `test/e2e` needs
-`-tags e2e`, and integration tests need `-tags integration`. Without the tag, Go skips those files.
+To run less, add `PKG=./path` and `TEST=Regex` to `make test` or `make test-integration`.
+
+`make bootstrap` installs pinned tools in `bin/`, and the make targets and tests use those. If you run `kustomize`
+yourself, use `bin/kustomize`: newer versions fail on `config/default`. Go builds use the committed `vendor/` tree. Code
+in `test/e2e` needs `-tags e2e`, and integration tests need `-tags integration`. Without the tag, Go skips those files.
 
 ## Rules and skills
 

@@ -57,9 +57,8 @@ Change the source, regenerate, and commit both. Never edit the output.
 
 | Changed | Run |
 | --- | --- |
-| `api/v1alpha1` | `make manifests generate api-reference helm-sync` |
+| `api/v1alpha1`, `config/policy`, `config/rbac` | `make verify-generated`: it regenerates, and fails until the result is committed |
 | A served API field or its stability | also `make update-api-stability-inventory`, and review the result: it records a decision |
-| `config/policy`, `config/rbac` | `make helm-sync` |
 | `internal/adapter/config` | `make test-update-golden` |
 | `go.mod`, `go.sum`, `hack/security/osv` | `make vendor` |
 | An E2E case or `test/e2e/suites.yaml` | `make e2e-catalog verify-e2e-manifest` |

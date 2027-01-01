@@ -21,12 +21,11 @@ import (
 
 func installerTool(t *testing.T, name string) string {
 	t.Helper()
-	if tool, err := exec.LookPath(name); err == nil {
-		return tool
-	}
-	tool := filepath.Join("..", "..", "..", "bin", name)
-	if _, err := os.Stat(tool); err == nil {
-		return tool
+	// Prefer the pinned tool. Newer versions of kustomize fail on config/default.
+	for _, candidate := range []string{filepath.Join("..", "..", "..", "bin", name), name} {
+		if tool, err := exec.LookPath(candidate); err == nil {
+			return tool
+		}
 	}
 	t.Skipf("%s binary not available", name)
 	return ""

@@ -76,8 +76,8 @@ vet-tagged: ## Run go vet against integration and E2E tagged code without a clus
 	GOFLAGS="$(GOFLAGS_VENDOR)" go vet -tags=e2e ./test/e2e/...
 
 .PHONY: test
-test: manifests generate fmt vet kustomize ## Run unit tests (fast, no envtest).
-	GOFLAGS="$(GOFLAGS_VENDOR)" go test $$(GOFLAGS="$(GOFLAGS_VENDOR)" go list $(GO_PACKAGE_PATTERNS) | grep -vx '$(E2E_SUITE_PACKAGE)') -coverprofile cover.out
+test: manifests generate fmt vet kustomize ## Run unit tests (fast, no envtest). Optionally set PKG=./path and TEST=Regex.
+	GOFLAGS="$(GOFLAGS_VENDOR)" go test $(or $(PKG),$$(GOFLAGS="$(GOFLAGS_VENDOR)" go list $(GO_PACKAGE_PATTERNS) | grep -vx '$(E2E_SUITE_PACKAGE)')) -coverprofile cover.out$(if $(TEST), -run '$(TEST)')
 
 .PHONY: test-sum
 test-sum: manifests generate fmt vet kustomize gotestsum ## Run unit tests with gotestsum output and JUnit XML.
@@ -106,8 +106,8 @@ test-ci: manifests generate vet kustomize setup-envtest gotestsum test-e2e-suppo
 	$(MAKE) verify-coverage COVERAGE_PROFILE="$(COVERAGE_PROFILE)" COVERAGE_MIN_INTERNAL="$(COVERAGE_MIN_INTERNAL)"
 
 .PHONY: test-integration
-test-integration: manifests generate vet kustomize setup-envtest ## Run envtest-based integration tests (envtest; requires -tags=integration).
-	KUBEBUILDER_ASSETS="$(shell "$(ENVTEST)" use $(ENVTEST_K8S_VERSION) --bin-dir "$(LOCALBIN)" -p path)" GOFLAGS="$(GOFLAGS_VENDOR)" go test $$(GOFLAGS="$(GOFLAGS_VENDOR)" go list -tags=integration $(GO_PACKAGE_PATTERNS) | grep -vx '$(E2E_SUITE_PACKAGE)') -tags=integration -count=1 -v
+test-integration: manifests generate vet kustomize setup-envtest ## Run envtest-based integration tests. Optionally set PKG=./path and TEST=Regex.
+	KUBEBUILDER_ASSETS="$(shell "$(ENVTEST)" use $(ENVTEST_K8S_VERSION) --bin-dir "$(LOCALBIN)" -p path)" GOFLAGS="$(GOFLAGS_VENDOR)" go test $(or $(PKG),$$(GOFLAGS="$(GOFLAGS_VENDOR)" go list -tags=integration $(GO_PACKAGE_PATTERNS) | grep -vx '$(E2E_SUITE_PACKAGE)')) -tags=integration -count=1 -v$(if $(TEST), -run '$(TEST)')
 
 .PHONY: test-integration-sum
 test-integration-sum: manifests generate vet kustomize setup-envtest gotestsum ## Run envtest-based integration tests with gotestsum output and JUnit XML.
@@ -157,7 +157,7 @@ test-ci-tools: ## Test CI job expectations, diff routing, timing reports, and E2
 	@GOFLAGS="$(GOFLAGS_VENDOR)" go test -count=1 \
 		./hack/tools/ci_checks ./hack/tools/ci_report ./hack/tools/openbao_component/... \
 		./hack/tools/e2e_plan ./hack/tools/e2e_report ./hack/tools/e2e_catalog ./hack/tools/e2e_manifest
-	@PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s hack/ci -p 'test_e2e_*.py'
+	@PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s hack/ci -p 'test_e2e_*.py' < /dev/null
 
 .PHONY: vendor
 vendor: ## Regenerate vendor/ and its project-owned OSV policies.
@@ -176,12 +176,12 @@ verify-vendor: vendor ## Verify vendor/ is synchronized with modules and project
 	}
 
 .PHONY: verify-generated
-verify-generated: manifests generate api-reference admission-contracts ## Verify generated artifacts are up-to-date (does not modify tracked files).
-	@{ \
-		git diff --exit-code -- api/v1alpha1 config/crd/bases website/generated/api-reference.md website/content/docs/reference/api internal/platform/admission/zz_generated.contracts.json; \
-	} || { \
-		echo "Generated artifacts are out of date. Run 'make manifests generate api-reference admission-contracts' and commit the result."; \
-		git --no-pager diff -- api/v1alpha1 config/crd/bases website/generated/api-reference.md website/content/docs/reference/api internal/platform/admission/zz_generated.contracts.json; \
+verify-generated: manifests generate api-reference helm-sync ## Regenerate what derives from api/ and config/, and fail if the result is not committed.
+	@git --no-pager diff --exit-code -- \
+		api/v1alpha1 config/crd/bases website/generated/api-reference.md website/content/docs/reference/api \
+		internal/platform/admission/zz_generated.contracts.json \
+		charts/openbao-operator/crds charts/openbao-operator/templates/admission charts/openbao-operator/templates/rbac || { \
+		echo "Generated files were out of date. They are regenerated now: review and commit them."; \
 		exit 1; \
 	}
 
@@ -312,7 +312,7 @@ verify-operator-upgrade-e2e: ## Verify the previous-stable Development and Harde
 	@bash -n hack/ci/operator-upgrade-e2e.sh
 	@OPERATOR_UPGRADE_E2E_VERIFY_ONLY=true bash hack/ci/operator-upgrade-e2e.sh
 	@bash hack/ci/test-operator-upgrade-e2e.sh
-	@PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s hack/ci -p 'test_e2e_operator_upgrade_baseline.py'
+	@PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s hack/ci -p 'test_e2e_operator_upgrade_baseline.py' < /dev/null
 
 .PHONY: verify-operator-upgrade-baseline
 verify-operator-upgrade-baseline: ## Require the reviewed pins for the stable release preceding this candidate.
@@ -353,6 +353,10 @@ FUZZ_TARGET_FILTER ?=
 
 .PHONY: docs-build
 docs-build: ## Build and validate the canonical Hugo documentation site. Writes ./website/public/.
+	@$(HUGO) version 2>/dev/null | grep -qF "v$$(cat .hugo-version)" || { \
+		echo "docs-build needs Hugo $$(cat .hugo-version), the version that CI uses. Run it in 'devenv shell', or set HUGO to that binary." >&2; \
+		exit 1; \
+	}
 	@"$(DOCS_DIR)/scripts/sync-api-reference.sh" --check
 	@"$(DOCS_DIR)/scripts/fetch-release-lines.sh"
 	@$(HUGO) --source "$(DOCS_DIR)" --gc --minify --panicOnWarning --cleanDestinationDir
