@@ -227,7 +227,33 @@ Azure Jobs with static tokens request `EXECUTOR_MODE=restore-guarded-storage`. H
 `EXECUTOR_MODE=restore-azure-identity` with either authentication method. An older bundled executor that does
 not support the requested mode exits at startup before contacting storage.
 
+## Find the snapshot digest
+
+Use `source.expectedDigest` to pin the bytes the executor may submit. The format is `sha256:` followed by
+64 lowercase hexadecimal characters. Obtain the expected digest independently of the object you download.
+
+- For the latest backup, match `status.backup.lastBackupName` to the selected key and copy `digest` from
+  `status.backup.latestSnapshot`.
+- For an older backup, use the protected record saved with that backup. The operator keeps only the
+  latest summary.
+- If the record is missing, verify a trusted copy through an isolated recovery and calculate its SHA-256
+  digest. This identifies the copy you inspected. Hashing an unknown download alone cannot establish
+  its origin.
+
+{{< callout type="danger" title="Stop if the snapshot identity is uncertain" >}}
+If you cannot establish a trusted digest, seek a recovery decision from the data owner.
+Using `source.allowUnverifiedSnapshot: true` in place of `source.expectedDigest` accepts whichever object
+storage returns. Anyone who can replace it can choose the restored data and access policies.
+{{< /callout >}}
+
 ## Create the restore request
+
+Before submission, check that the caller has `restore` on the named target `OpenBaoCluster` and `get` on
+referenced Secrets. Cloud identity metadata requires `usecloudidentities`. A custom restore image requires
+`usecustomexecutables` or `usehelperimages`.
+
+Save the manifest as `restore.yaml`. Use a unique request name. Replace the target, storage settings, key and
+digest with the values you verified. After creation the spec is immutable.
 
 {{< command label="configure" title="Restore an S3 snapshot" >}}
 apiVersion: kubebao.org/v1alpha1
@@ -266,73 +292,24 @@ S3 uses `source.target.s3` for `region`, `usePathStyle`, and `roleArn`. Configur
 top-level compatibility fields independently, including `false` addressing and an empty role override.
 Omitted nested fields retain the top-level values and defaults. See [storage target configuration](../backups/).
 
-Apply the request once:
+{{< callout type="danger" title="Confirm the destination before submission" >}}
+Isolate the target from client writes. Confirm its Kubernetes context, namespace, name and UID, the recovery
+point and the original unseal key. If an earlier request might have run, [resolve its outcome](recover-uncertain/)
+first. Revoking your permission after acceptance cannot cancel the restore.
+{{< /callout >}}
+
+Create the request once. If the response is lost, look it up by name. Do not create a second request.
 
 {{< command label="apply" title="Start the restore" >}}
-kubectl apply -f restore.yaml
+kubectl create -f restore.yaml
 {{< /command >}}
-
-Admission requires the caller to have `restore` on the named target `OpenBaoCluster`. Referenced Secrets require
-`get`; cloud identity metadata requires `usecloudidentities`; a custom restore image requires
-`usecustomexecutables` or `usehelperimages`. The spec cannot be edited after creation; create a new request to change
-restore intent.
-
-### Find the snapshot digest
-
-A request needs `source.expectedDigest`. The operator rejects it otherwise, so that nobody with write access to the
-storage can choose which snapshot you restore.
-
-- **Latest backup:** Copy `digest` from `status.backup.latestSnapshot` of the source cluster, and check that
-  `status.backup.lastBackupName` is the key you want to restore.
-- **Older backup:** The operator records only the latest digest. Save `latestSnapshot` with your backup records after
-  each backup.
-- **No record:** Download the object, check its contents in an isolated restore, and compute the digest from that copy
-  with `sha256sum`. This proves only that you restore the file you checked.
-
-If you have no digest and cannot check the object first, for example in an emergency, set
-`source.allowUnverifiedSnapshot: true` instead. The operator then restores the object that the storage returns.
-
-## Understand authorization and cancellation
-
-API acceptance authorizes one execution of the immutable request. The controller uses its own identity to prepare
-and execute that work. Removing the submitter's `restore` permission or other delegated permissions does not cancel
-an accepted request. The controller does not reauthorize the original submitter before creating the Job.
-
-The request names a target in its namespace. During preparation, the controller records that target's UID in
-`status.execution.targetUID`. It also binds the execution to the request UID, then records the Job and executor Pod
-identities. A replacement target does not inherit a prepared execution. Before preparation, the named target can be
-replaced. Referenced Secrets and ServiceAccounts are selected by name; API acceptance does not freeze their contents
-or pin their UIDs. `expectedDigest` binds the request to the expected snapshot bytes.
-
-To cancel accepted work, delete the request before `status.execution.stage` changes from `Prepared` to `Committed`.
-You must have permission to delete the request. If deletion reaches the API server first, the stale commitment write
-conflicts and the controller does not create the Job. If commitment wins, an existing-target or `Retain` restore can
-proceed and admission rejects deletion until recovery permits it. A `Disposable` request permits deletion after
-commitment, but its finalizer starts Job and target cleanup; that does not prove that snapshot submission was canceled.
-Inspect the current request after either response. A client-side timeout does not prove cancellation.
-
-If a lock acquisition can still succeed, the controller can record the request UID in
-`status.restoreCancellationUID` on the target cluster to invalidate the pending write.
-The UID can remain there after the request is gone. It does not indicate lock ownership
-or confirm that cancellation finished.
-
-Install the matching `OpenBaoCluster` custom resource definition (CRD) before upgrading the
-controller. If the API server discards `status.restoreCancellationUID`, the controller keeps
-the restore finalizer. Update the CRD so the controller can retry cancellation.
-
-If you reuse a request name, compare the request's `metadata.uid` with `status.operationLock.requestUID`
-on the target cluster. Older controllers can record the UID in `status.operationLock.message` instead.
-The name alone cannot identify the original request. If neither field contains the UID, finish recovery
-with the previous controller [before upgrading](../upgrade-operator/#check-the-live-installation).
-Do not edit the lock or the hold to force a release.
-
-After commitment, use the [uncertain-restore recovery procedure](recover-uncertain/) when execution cannot be proved.
-Revoking permission, deleting the Job, or restarting the controller does not authorize another submission.
 
 ## Monitor the lifecycle
 
-{{< command label="verify" title="Watch restore and cluster state together" >}}
-kubectl -n <namespace> get openbaorestore <restore-name> -w
+Replace `<restore-name>` with the request name and `<cluster>` with the target cluster name. Record the
+request UID, the target UID and any Job identity. Repeat this check to follow the same execution.
+
+{{< command label="inspect" title="Read restore, Job and cluster state" >}}
 kubectl -n <namespace> get openbaorestore <restore-name> -o yaml
 kubectl -n <namespace> get jobs -l openbao.org/cluster=<cluster>
 kubectl -n <namespace> get openbaocluster <cluster> -o yaml
@@ -370,6 +347,43 @@ both fields. The operator can use the saved result even if Kubernetes has remove
 An existing-target or `Retain` request permits deletion after commitment only when it has failed before submission,
 completed, or been acknowledged. Disposable cleanup retains its finalizer until cleanup completes or an administrator
 accepts responsibility. Do not remove finalizers or the `openbao.org/restore-hold` annotation to bypass recovery.
+
+## Understand authorization and cancellation
+
+API acceptance authorizes one execution of the immutable request. The controller uses its own identity to prepare
+and execute that work. Removing the submitter's `restore` permission or other delegated permissions does not cancel
+an accepted request. The controller does not reauthorize the original submitter before creating the Job.
+
+The request names a target in its namespace. During preparation, the controller records that target's UID in
+`status.execution.targetUID`. It also binds the execution to the request UID, then records the Job and executor Pod
+identities. A replacement target does not inherit a prepared execution. Before preparation, the named target can be
+replaced. Referenced Secrets and ServiceAccounts are selected by name; API acceptance does not freeze their contents
+or pin their UIDs. `expectedDigest` binds the request to the expected snapshot bytes.
+
+To cancel accepted work, delete the request before `status.execution.stage` changes from `Prepared` to `Committed`.
+You must have permission to delete the request. If deletion reaches the API server first, the stale commitment write
+conflicts and the controller does not create the Job. If commitment wins, an existing-target or `Retain` restore can
+proceed and admission rejects deletion until recovery permits it. A `Disposable` request permits deletion after
+commitment, but its finalizer starts Job and target cleanup; that does not prove that snapshot submission was canceled.
+Inspect the current request after either response. A client-side timeout does not prove cancellation.
+
+If a lock acquisition can still succeed, the controller can record the request UID in
+`status.restoreCancellationUID` on the target cluster to invalidate the pending write.
+The UID can remain there after the request is gone. It does not indicate lock ownership
+or confirm that cancellation finished.
+
+Install the matching `OpenBaoCluster` custom resource definition (CRD) before upgrading the
+controller. If the API server discards `status.restoreCancellationUID`, the controller keeps
+the restore finalizer. Update the CRD so the controller can retry cancellation.
+
+If you reuse a request name, compare the request's `metadata.uid` with `status.operationLock.requestUID`
+on the target cluster. Older controllers can record the UID in `status.operationLock.message` instead.
+The name alone cannot identify the original request. If neither field contains the UID, finish recovery
+with the previous controller [before upgrading](../upgrade-operator/#check-the-live-installation).
+Do not edit the lock or the hold to force a release.
+
+After commitment, use the [uncertain-restore recovery procedure](recover-uncertain/) when execution cannot be proved.
+Revoking permission, deleting the Job, or restarting the controller does not authorize another submission.
 
 ## Use a force restore
 

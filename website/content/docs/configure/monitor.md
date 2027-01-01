@@ -133,6 +133,22 @@ The identity applying the `OpenBaoCluster` needs `get` on the authorization Secr
 ConfigMap. The monitoring peer is also required for the generated workload NetworkPolicy. Hardened clusters reject
 `insecureSkipVerify: true` for workload ServiceMonitors.
 
+### Verify an authenticated scrape
+
+1. In Prometheus, find the target for the active node in the cluster namespace. Check the discovered address,
+   scheme, server name and last scrape time. Verify that TLS validation is enabled.
+2. Run the following query with the job and instance labels from that target.
+
+   ```promql
+   up{job="<job>", instance="<instance>"}
+   ```
+
+   Expect one series with value `1` on successive scrapes. If the series is absent, check ServiceMonitor
+   selection and endpoints. For `0`, inspect the target error. Check the CA and server name for TLS errors,
+   the token and `sys/metrics` policy for permission errors, and ingress rules for timeouts.
+3. Confirm that a workload metric from that target has fresh samples. Repeat after token or certificate
+   rotation. A healthy operator metrics target does not verify the OpenBao listener.
+
 ## Scrape every OpenBao node
 
 Use `AllNodes` only when standby and per-node Raft visibility justifies an additional listener. It requires OpenBao
@@ -215,8 +231,13 @@ restore dashboard shows both, with age thresholds you should adjust to your test
 Keep audit records out of the metrics pipeline. The audit PVC is a collector handoff buffer, not the final retention
 or tamper-resistance boundary.
 
-Finally, verify the Service, ServiceMonitor or VMServiceScrape, Prometheus target state, certificate validation, token
-scope, NetworkPolicy path, and a representative query from each surface.
+### Test notification delivery
+
+Have the on-call owner send a test alert through the same routing labels and receiver as the production rule.
+Use the monitoring platform's test facility or a temporary rule in a rehearsal environment. Keep real cluster
+dependencies available. Confirm that the responder receives the cluster name, namespace and a link to
+[the incident procedure](../../operate/troubleshoot/). Clear the test and verify resolution with the responder.
+Record both times and remove any temporary rule.
 
 ## Attribute Kubernetes API requests
 

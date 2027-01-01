@@ -18,8 +18,17 @@ verifiedBy:
   - test/integration/voter_startup_config_test.go
 ---
 
-Diagnose the failing boundary before changing the resource. `status.phase` is a summary; condition `reason` and
-`message`, Kubernetes Events, and the affected Pod or Job logs contain the actionable detail.
+Start with a read-only check. Preserve the cluster UID, request generation and relevant workload identities
+before you change a resource.
+
+| Symptom | First decision |
+| --- | --- |
+| A Pod stays sealed | [Check the original unseal key, credentials and network path](../recover-sealed/). |
+| Clients report no active server | [Check for a leader and a surviving quorum](../recover-no-leader/). |
+| A voter count stays above the request | [Identify the pending removal](../maintenance/#investigate-a-pending-reduction). |
+| A version change stops | [Check the active attempt and failure reason](../upgrades/#recover-a-held-rolling-failure). |
+| A backup appears overdue | [Locate the waiting stage](../backups/#find-where-a-running-backup-is-waiting). |
+| A restore ends in `Unknown` | [Preserve the hold and determine what ran](../restore/recover-uncertain/). |
 
 ## Collect evidence
 

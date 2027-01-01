@@ -1,83 +1,56 @@
 ---
 title: Prepare for production operations
-description: Establish access, backup, restore, monitoring, and safe upgrade procedures after creating the first cluster.
+description: Plan a three-voter Hardened deployment with independent unseal, human access and a scoped application identity.
 weight: 5
 verifiedBy:
-  - api/v1alpha1/openbaocluster_operations_types.go
-  - api/v1alpha1/openbaorestore_types.go
-  - api/v1alpha1/openbaocluster_status_types.go
-  - internal/service/upgrade/rolling/voters.go
-  - internal/service/workload/replacement.go
-  - internal/service/workload/handoff.go
+  - api/v1alpha1/openbaocluster_types.go
+  - api/v1alpha1/openbaocluster_selfinit_types.go
+  - api/v1alpha1/openbaocluster_unseal_types.go
+  - api/v1alpha1/openbaocluster_workload_types.go
+  - internal/service/bootstrap/unseal_validation_transit.go
   - config/policy/openbao-validate-openbaocluster.yaml
   - internal/service/upgrade/version.go
 ---
 
-A running cluster proves the installation path. Complete these controls before teams depend on it as a production
-service.
+Plan a new cluster before you accept application data. The example uses `payments-bao` in `payments` and
+a client called `payments-api` in `payments-app`. These names illustrate the ownership boundaries.
+Use a pinned release and its matching manual for a production deployment.
 
-## Complete the production baseline
+## Establish the dependencies first
 
-| Area | Required outcome |
-| --- | --- |
-| Security | A complete `Hardened` profile, external trust, non-static unseal, and reviewed delegated authority |
-| Access | Tested operator lifecycle authentication and at least one tested human login |
-| Durability | Explicit storage, retention, deletion, and failure-domain decisions |
-| Recovery | Scheduled snapshots and a successful restore rehearsal |
-| Exposure | Reviewed TLS, service, DNS, ingress or Gateway API, and NetworkPolicy boundary |
-| Observability | Alerts for status conditions, sealing, leadership, storage, Jobs, and reconciliation failures |
-| Change | A rehearsed rolling upgrade with backup, recovery, and post-change checks |
-| Ownership | Named responders for Kubernetes, OpenBao administration, unseal, backup storage, and external dependencies |
+1. Have the platform team prepare three failure domains, persistent volumes, DNS and an issuer for
+   [External TLS](../../configure/expose/#supply-external-certificates). Check the server names and trust
+   bundles from the client network and the cluster network.
+2. Have the key custodian [bootstrap a separate Transit service](../../configure/unseal/#configure-transit).
+   It must be possible to start that service while `payments-bao` is sealed. Rehearse recovery of the original
+   wrapping key before storing application data.
+3. [Authorize the namespace](../onboard-namespace/) for a shared operator. For a dedicated operator, verify that
+   `payments` is its watched namespace. Allow the [required network paths](../../configure/network/), including
+   DNS, Kubernetes discovery, Transit and backup storage.
+4. Assign an OpenBao administrator, a storage owner and an incident responder. Agree on the maximum acceptable
+   data loss and outage. Set the backup schedule and retention to meet those objectives.
 
-Use the [configuration guide](../../configure/) to replace evaluation defaults. Use the
-[security guide](../../security/) to review authority and trust boundaries.
+## Define the cluster and its users
 
-## Test access before removing bootstrap options
-
-- Confirm the controller can authenticate through its projected JWT and perform its maintenance calls.
-- Test the human authentication method, role, policy, and network path with a real non-root identity.
-- Confirm backup and restore Jobs use their own ServiceAccounts and policies.
-- Store no root token or unseal material in tickets, shell history, logs, or unencrypted support bundles.
-
-`ProductionReady=True` is not proof of a usable human login. The user-access condition is a heuristic, not an
-end-to-end authentication test.
-
-## Prove backup and restore
-
-Configure the backup target, credentials or workload identity, schedule, retention, and required egress. Then verify:
-
-1. The backup Job authenticates to OpenBao and reads a Raft snapshot.
-2. The Job writes the expected object with the intended encryption and retention.
-3. Monitoring records both success and failure.
-4. A separate restore rehearsal reconstructs a cluster and verifies data, leadership, sealing, and client access.
-
-A successful snapshot is not a completed recovery control until restore has been exercised.
-
-## Establish the service boundary
-
-Choose the external access mechanism together with its TLS mode, DNS owner, source restrictions, and failure behavior.
-Review which controller owns each generated Service, Ingress, TLSRoute, certificate, and NetworkPolicy. Temporary
-evaluation exposure must not become the production boundary by accident.
+1. Select [Hardened](../../configure/security-profile/) with three voting replicas, `controllerJWTMode: Target`,
+   External TLS and Transit unseal. Set voter resources, [persistent storage](../../configure/storage/),
+   placement and the deletion policy. Size any read replicas separately.
+2. [Configure self-init](../../configure/initialize/) with OpenID Connect (OIDC) and a non-empty request list.
+   Establish human access before OpenBao revokes the bootstrap root token. Include the required
+   [operator roles and policies](../../configure/operator-authorization/) for the operations you intend to run.
+3. [Give the application access to one record](../../configure/initialize/#give-an-application-access-to-one-record).
+   Bind its role to the `payments-api` ServiceAccount in `payments-app` and its intended token audience.
+4. Test a new administrator login and a new application login through their intended endpoints. Read the
+   synthetic record as the application. Confirm the unrelated read returns a permission error. Check that the
+   audit destination records the correct identity for both requests. Investigate any unexpected access before
+   you add real data.
 
 ## Plan upgrades
 
-Rehearse the [rolling upgrade](../../operate/upgrades/) with the production topology and integrations.
-Test client behavior during a leader change and recovery from an interrupted rollout.
-
-- Check the operator, Kubernetes, and OpenBao versions in the [compatibility matrix](../../reference/compatibility/).
-  The operator blocks upgrades from OpenBao versions before 2.6 to 2.6 or newer.
-- Check that the controller's OpenBao policy allows it to
-  [transfer leadership](../../configure/operator-authorization/#authorize-rolling-upgrades).
-- Take a snapshot and test the restore procedure. A failed rollout can require a retry or recovery from a snapshot.
-- Verify the target version, voter readiness, Raft membership, and client access after the upgrade.
-
-If an existing installation uses `BlueGreen`, keep the compatible operator in place until you
+Review [compatibility](../../reference/compatibility/) and [assess the existing installation](../../operate/upgrade-assessment/).
+The operator blocks a direct OpenBao upgrade from a version before 2.6 to 2.6 or later. For a legacy `BlueGreen`
+installation, keep the compatible operator until you
 [verify the switch to RollingUpdate](../../operate/upgrade-operator/#switch-to-rollingupdate-before-upgrading).
 
-## Monitor the operating contract
-
-Alert on `Available`, `Degraded`, `ProductionReady`, TLS, storage, sealing, leadership, backup, restore, upgrade, and
-operation-lock signals that apply to the cluster. Pair every alert with an owner, diagnostic entry point, and safe exit
-condition.
-
-Continue in the [operations guide](../../operate/) for routine changes, incidents, and recovery.
+Use the [production readiness checklist](../../operate/production-readiness/) to decide whether to open the
+service to clients. Record the observed results and unresolved risks with the service owner.

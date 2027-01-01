@@ -118,7 +118,13 @@ family. See [IPv6 and dual-stack networks](../../../configure/network/#use-ipv6-
 
 ### Transit example
 
-For a Transit target, apply this request after replacing the source identity and storage settings:
+First [choose how long to keep the target](#choose-a-lifecycle). This example retains the target for inspection.
+Use a separate recovery namespace. Supply a new, scoped Transit token and the trusted CA in `recovery-transit`.
+Verify that this token can use the **original** wrapping key and that the isolated target can reach Transit.
+Do not create a replacement key with the same name.
+
+Replace the source ID, snapshot key, digest and storage settings. Set both version fields to the source version.
+Save the request as `restore.yaml` and review the destination context and namespace before submission.
 
 ```yaml
 apiVersion: kubebao.org/v1alpha1
@@ -161,6 +167,13 @@ spec:
         tlsCACert: /etc/bao/seal-creds/ca.crt
 ```
 
+Submit the reviewed request once. If the response is lost, look up the request by name before taking another
+action. Use the [restore checks](../#monitor-the-lifecycle) to follow its UID and target.
+
+{{< command label="apply" title="Create the isolated restore request" >}}
+kubectl create -f restore.yaml
+{{< /command >}}
+
 By default, the operator allows 30 minutes for the new cluster to bootstrap. The restore executor then
 reserves submission. The application deadline is 10 minutes after `status.submissionClaim.claimedAt`.
 Increasing the startup probe budget extends both deadlines.
@@ -185,6 +198,11 @@ During `Resume`, the operator prepares the normal configuration and Kubernetes A
 It keeps automatic rollouts stopped and replaces the target Pod through the managed restart. It releases the hold only
 after the replacement uses the prepared template and passes readiness, health, and controller authentication checks.
 Normal reconciliation then resumes without a second Pod rollout.
+
+After a retained target is available, use an identity valid in the snapshot. Check a record written before
+the backup and confirm a later change is absent. Verify that the source still contains the later change.
+Keep client routing isolated until you decide which cluster will serve traffic. Record the target UID and
+[remove retained resources deliberately](../../decommission/) when the rehearsal ends.
 
 ## Choose a lifecycle
 

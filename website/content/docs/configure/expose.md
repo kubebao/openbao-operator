@@ -1,6 +1,6 @@
 ---
 title: Expose OpenBao
-description: Choose Gateway API, Ingress, or a direct Service and keep certificate, DNS, and publication ownership explicit.
+description: Choose a client endpoint, verify TLS and rotate certificates without losing trust between replicas.
 weight: 9
 verifiedBy:
   - internal/app/openbaocluster/statusops/tls_readiness.go
@@ -159,12 +159,17 @@ openssl pkey -in server-export.key -provparam ml-dsa.output_formats=seed-only -o
 If Kubernetes accepts the Secret with a key parsing warning, check the `TLSReady` condition and verify the
 certificate on a fresh handshake.
 
-To replace the CA, update trust before replacing the certificate.
+### Rotate certificates
+
+For `External` TLS, have the issuer or Secret owner stage the replacement. Check the names, expiry date
+and matching private key before you change the server Secret. For a leaf renewal under an unchanged CA,
+use step 2. For a CA replacement, complete all three steps.
 
 1. Put a trust bundle that includes both the current and replacement CAs in the `ca.crt` key of both Secrets.
    Update any separately configured client or proxy trust stores.
 2. Replace the serving certificate and its private key together. Verify the replacement chain on a fresh handshake
-   against each replica and check that probes and day-2 clients can connect.
+   against each replica and check that probes, the operator and application clients can connect.
+   Stop if any listener still presents the old certificate or a connection fails.
 3. After verifying the replacement chain, remove the old CA from both Secrets and the client trust stores.
    Check new connections with the replacement CA.
 

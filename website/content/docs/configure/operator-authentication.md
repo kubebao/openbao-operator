@@ -37,6 +37,8 @@ with its projected token, OpenBao JWT role, and policy.
 
 | Actor | Kubernetes identity | OpenBao authentication | Boundary |
 | --- | --- | --- | --- |
+| Human administrator | Identity chosen by the platform | [Human login](../initialize/#define-access-before-self-init) | Administration and recovery |
+| Application | Dedicated workload ServiceAccount | [Application role](../initialize/#give-an-application-access-to-one-record) | Only the permitted data paths |
 | Provisioner | Provisioner ServiceAccount in the operator namespace | None | Kubernetes RBAC only |
 | Controller | Controller ServiceAccount in the operator namespace | Shared or target-specific JWT bound to `openbao-operator` | Routine lifecycle, maintenance and leader step-down |
 | OpenBao Pods | Per-cluster ServiceAccount | Runtime and unseal integrations | Server workload identity |
@@ -106,8 +108,14 @@ as `X-Vault-Token`.
 kubectl -n openbao-operator-system set env \
   deployment/openbao-operator-controller \
   OPENBAO_JWT_AUTH_STRATEGY=standard
+{{< /command >}}
+
+If you manage the controller through Helm or GitOps, persist the same setting there. Check the rollout
+before testing a fresh login.
+
+{{< command label="verify" title="Confirm that the controller rollout finished" >}}
 kubectl -n openbao-operator-system rollout status \
-  deployment/openbao-operator-controller
+  deployment/openbao-operator-controller --timeout=2m
 {{< /command >}}
 
 Leave the variable unset, or set it to `inline`, for the default path. The controller propagates the selected strategy

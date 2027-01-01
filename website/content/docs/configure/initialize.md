@@ -201,6 +201,106 @@ The `OpenBaoCluster` and its self-init request payloads are stored in Kubernetes
 private keys, or unseal material in `data` or other request fields.
 {{< /callout >}}
 
+## Give an application access to one record
+
+For the [payments deployment](../../get-started/prepare-day-2/), use a dedicated Kubernetes ServiceAccount
+named `payments-api` in `payments-app`. The application needs a token for the `payments-api` audience,
+network access to the workload endpoint and the CA that verifies it. It needs no Kubernetes permissions
+on the OpenBao cluster or its Secrets.
+
+### Set up the application role
+
+For a new cluster with self-init OIDC enabled, append these entries to `spec.selfInit.requests`.
+Keep the human login and operator access configured above. This example uses a separate version 2
+key-value (KV) mount for test records. On an initialized cluster, ask the OpenBao administrator to
+configure the mount, policy and role through the live API. Editing self-init does not replay the requests.
+
+{{< command label="configure" title="Append the payments access requests before initial startup" >}}
+- name: enable-payments-check
+  operation: update
+  path: sys/mounts/payments-check
+  secretEngine:
+    type: kv
+    options:
+      version: "2"
+- name: allow-one-payments-read
+  operation: update
+  path: sys/policies/acl/payments-check-read
+  policy:
+    policy: 'path "payments-check/data/allowed" { capabilities = ["read"] }'
+- name: bind-payments-client
+  operation: update
+  path: auth/jwt-operator/role/payments-api
+  data:
+    role_type: jwt
+    bound_subject: system:serviceaccount:payments-app:payments-api
+    bound_audiences: [payments-api]
+    user_claim: sub
+    token_policies: [payments-check-read]
+    token_no_default_policy: true
+    token_ttl: 10m
+    token_max_ttl: 10m
+{{< /command >}}
+
+Have the application owner project a token into the client Pod. Merge this fragment into its Pod spec.
+Mount `login` only in the client container, read-only at `/var/run/payments`. If the Pod has other volumes,
+preserve their entries.
+
+```yaml
+serviceAccountName: payments-api
+volumes:
+  - name: login
+    projected:
+      sources:
+        - serviceAccountToken:
+            audience: payments-api
+            expirationSeconds: 600
+            path: jwt
+```
+
+### Verify the access boundary
+
+1. After initialization, use a separate authenticated administrator session with verified TLS to create two synthetic
+   records. The check-and-set value `0` prevents overwriting an existing record. Stop if either write fails.
+
+   {{< command label="apply" title="Create two test records in the dedicated mount" >}}
+   bao kv put -cas=0 payments-check/allowed marker=before-backup &&
+     bao kv put -cas=0 payments-check/unrelated marker=outside-policy
+   {{< /command >}}
+
+2. From a disposable client with `bao` and `jq` using the application identity, set `BAO_ADDR` to the intended HTTPS endpoint and
+   `BAO_CACERT` to the trusted CA file. Use a fresh shell with no cached administrator login. Keep shell tracing
+   disabled. Exchange the projected token without printing it.
+
+   {{< command label="login" title="Sign in as the payments client" >}}
+   BAO_TOKEN=$(bao write -field=token auth/jwt-operator/login role=payments-api jwt=- < /var/run/payments/jwt) &&
+     test -n "$BAO_TOKEN" && export BAO_TOKEN
+   {{< /command >}}
+
+   Stop on a login error or an empty result. Check the ServiceAccount subject, issuer and audience.
+
+3. Read the allowed record with the same client. Expect `before-backup`.
+
+   {{< command label="verify" title="Read the synthetic marker" >}}
+   bao read -format=json payments-check/data/allowed | jq -er '.data.data.marker'
+   {{< /command >}}
+
+4. Check the unrelated record without displaying its contents.
+
+   {{< command label="verify" title="Check that the unrelated path is denied" >}}
+   bao read payments-check/data/unrelated >/dev/null
+   {{< /command >}}
+
+   Expect HTTP 403. A missing record, connection failure or expired login does not demonstrate policy
+   enforcement. If the read succeeds, stop and investigate the effective policies. Confirm that the audit
+   destination records both requests under the application identity. Run `unset BAO_TOKEN` and close the shell.
+   The issued token can remain valid until expiry.
+
+For a [restore rehearsal](../../operate/restore/new-cluster/), take a verified backup before the administrator
+updates the allowed marker. Check the original value on the isolated target and the later value on the source.
+Use fresh logins for both checks. Remove the test access and data through your normal change process after the
+rehearsal.
+
 ## Use the structured request fields
 
 Each request has a unique `name`, an `operation`, and an OpenBao API `path`. Use at most 64 requests and keep each path

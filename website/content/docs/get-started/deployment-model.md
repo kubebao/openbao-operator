@@ -21,8 +21,8 @@ verifiedBy:
 | Multi-tenant | A platform team operates OpenBao for one or more namespaces | Runs the controller and Provisioner | Every target namespace is introduced through `OpenBaoTenant` |
 | Single-tenant | One team owns one operator and one namespace | Runs only the controller with `WATCH_NAMESPACE` | A direct target RoleBinding replaces `OpenBaoTenant` |
 
-The Helm chart defaults to multi-tenant mode. This is an implementation default, not a claim that every production
-deployment must be shared. Use [single-tenant mode](../../configure/installation/#run-in-single-tenant-mode) when its dedicated ownership boundary fits.
+The chart defaults to multi-tenant mode. For a dedicated operator,
+[set the watched namespace](../../configure/installation/#run-in-single-tenant-mode) before installation.
 
 ## Choose the cluster contract
 

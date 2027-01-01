@@ -28,8 +28,8 @@ every required trust, identity, storage, and network dependency is ready.
 | Image verification | Optional; `Warn` or `Block` when enabled | Enabled for OpenBao and helper images; `Warn` and explicit disablement are rejected |
 | Network and runtime escape hatches | Permitted where the API supports them | Broad or insecure forms are rejected |
 
-`Development` is not a less complete spelling of `Hardened`. The profile changes admission, runtime readiness, image
-verification, bootstrap credential handling, and Raft Autopilot defaults.
+The profile changes admission, runtime readiness, image verification, bootstrap credential handling and
+Raft Autopilot defaults.
 
 ## Create a disposable evaluation cluster
 

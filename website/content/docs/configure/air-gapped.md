@@ -103,4 +103,10 @@ registry access and signature trust.
 - keep image digests and promotion records with the release evidence moved into the disconnected environment
 {{< /checklist >}}
 
+Test a cold start in an isolated rehearsal environment. Use a node without the images in its cache and
+a fresh plugin directory. Block the public registry path. Check events for pull failures, confirm the
+configured plugins load and verify that the server unseals. Run a backup and an isolated restore using the
+mirrored executors. A warm image cache can hide an unavailable registry or an omitted seal plugin.
+Review [plugin download settings](../server/#register-plugins) for the selected OpenBao version.
+
 Continue with [supply-chain verification](../../security/supply-chain/) for trust and digest behavior.

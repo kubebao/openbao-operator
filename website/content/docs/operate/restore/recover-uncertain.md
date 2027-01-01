@@ -30,22 +30,30 @@ or when it cannot determine whether submission happened. The operator never retr
 
 ## Recover the target
 
-1. Inspect the restore status, executor logs, and restored data. Stop remaining restore executors and stop or fence
+Keep application traffic stopped. Do not submit a second restore. Use the original namespace, restore
+name and target cluster name for `<namespace>`, `<restore-name>` and `<cluster>`.
+
+{{< command label="inspect" title="Identify the original execution, target and hold" >}}
+kubectl -n <namespace> get openbaorestore <restore-name> -o yaml
+kubectl -n <namespace> get openbaocluster <cluster> -o json | jq '{
+  uid: .metadata.uid, hold: .metadata.annotations["openbao.org/restore-hold"], lock: .status.operationLock
+}'
+kubectl -n <namespace> get jobs,pods -l openbao.org/cluster=<cluster> \
+  -o custom-columns='KIND:.kind,NAME:.metadata.name,UID:.metadata.uid,OWNER:.metadata.ownerReferences[*].uid'
+{{< /command >}}
+
+1. Compare the request UID and `status.execution.targetUID` with your recovery record and the live target.
+   Verify the Job and Pod UIDs against the execution. Stop if ownership is uncertain. Check the executor
+   logs and restored data. Stop remaining restore executors and stop or fence
    old server processes outside the recovered workload. Deleting a Pod object does not stop a process on an
    unreachable node. An executor Pod that failed before any container started never reports termination; fence its
    node if needed, then delete that Pod.
 2. Repair voter health, unseal access, and restored operator JWT/TLS trust when needed. See
    [Restore authentication](../authentication/). Keep application traffic stopped
    throughout recovery.
-3. Acknowledge `Resume` and wait for the managed restart to finish. Use `Abandon` if recovery must continue by hand.
+3. Decide who takes responsibility for the target before you acknowledge the result.
 
 ## Acknowledge the outcome
-
-{{< command label="recover" title="Release management after recovery" >}}
-operation_id=$(kubectl -n <namespace> get openbaorestore <restore-name> -o jsonpath='{.metadata.uid}')
-kubectl -n <namespace> annotate openbaorestore <restore-name> \
-  "openbao.org/restore-acknowledge=${operation_id}/Resume" --overwrite
-{{< /command >}}
 
 | Action | Effect |
 | --- | --- |
@@ -56,6 +64,15 @@ kubectl -n <namespace> annotate openbaorestore <restore-name> \
 being deleted, and not locked by another operation. Disposable targets do not support `Resume`. If the target is
 missing or replaced, `status.message` directs you to use `Abandon`. Acknowledgements are accepted after the restore is `Unknown`, or
 after target cleanup fails (`Abandon` only). You cannot pre-approve a future outcome.
+
+For `Resume`, repeat the read-only checks immediately before acknowledging. Substitute the verified request's
+`metadata.uid` and `metadata.resourceVersion` below. If an acknowledgement already exists or the resource changes,
+stop and inspect the latest disposition. Do not overwrite another administrator's decision.
+
+{{< command label="recover" title="Request managed recovery for the verified restore" >}}
+kubectl -n <namespace> annotate openbaorestore <restore-name> \
+  --resource-version='<resource-version>' 'openbao.org/restore-acknowledge=<request-uid>/Resume'
+{{< /command >}}
 
 ## Monitor recovery
 

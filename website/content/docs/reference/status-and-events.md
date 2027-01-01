@@ -1,6 +1,6 @@
 ---
 title: Status and events
-description: Condition types, phases, Kubernetes Events, and audit-log signals exposed by the operator.
+description: Interpret VoterTemplateCurrent, VoterStorageReady, other conditions, operation checkpoints and Kubernetes events.
 weight: 2
 verifiedBy:
   - api/v1alpha1/openbaocluster_controller_state.go

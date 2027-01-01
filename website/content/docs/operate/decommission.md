@@ -160,6 +160,11 @@ that the material is no longer required or that a tested recovery copy exists be
 
     ```sh
     kubectl -n <namespace> annotate secret <retained-secret-name> openbao.org/maintenance=true
+    ```
+
+    Read the annotated Secret's metadata. Stop if its UID differs from the one you verified.
+
+    ```sh
     kubectl -n <namespace> get secret <retained-secret-name> \
       -o jsonpath='{.metadata.uid}{"\n"}{.metadata.resourceVersion}{"\n"}'
     ```

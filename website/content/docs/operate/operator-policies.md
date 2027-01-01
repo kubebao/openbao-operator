@@ -124,6 +124,12 @@ and replace `REPLACE_WITH_VERSION` below with that value. For a missing policy, 
 
 ```sh
 bao read -field=version sys/policies/acl/openbao-operator-policy-approval
+```
+
+Review the policy file against the version you just read. Stop on a read error or unexpected version.
+Use the approved file and the verified version for the write.
+
+```sh
 bao write sys/policies/acl/openbao-operator-policy-approval \
   policy=@policy-approval.hcl cas=REPLACE_WITH_VERSION cas_required=true
 ```

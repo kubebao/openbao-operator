@@ -57,10 +57,8 @@ systems and policies those resources depend on, including:
 - human identity, policy, and recovery-key custody;
 - audit collection, backup storage, restore testing, and monitoring.
 
-Do not edit generated workload resources directly. Change the `OpenBaoCluster` or use a documented maintenance or
-recovery workflow.
+Change the `OpenBaoCluster` to update generated workloads. For an exception, follow the
+[maintenance procedure](../operate/maintenance/) and verify the resulting state before you resume normal operation.
 
-{{< callout type="warning" title="A valid manifest is not a production-ready service" >}}
-Admission checks required fields and known unsafe combinations. It cannot prove that a human can sign in, a KMS key is
-recoverable, a StorageClass meets its durability claim, or a backup can restore. Test those outcomes before go-live.
-{{< /callout >}}
+Before routing traffic, [check production readiness](../operate/production-readiness/). Admission cannot
+verify a human login, the availability of an external key or the contents of a restored snapshot.

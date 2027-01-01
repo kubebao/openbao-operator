@@ -171,10 +171,15 @@ kubectl -n <namespace> get openbaocluster <name> \
   -o jsonpath='requested={.spec.readReplicas.replicas}{"\n"}lastError={.status.workload.lastError}{"\n"}'
 kubectl -n <namespace> get statefulset <name>-read \
   -o jsonpath='spec={.spec.replicas} status={.status.replicas} generation={.metadata.generation} observed={.status.observedGeneration}{"\n"}'
-kubectl -n <namespace> exec <voter-pod> -- bao operator raft list-peers
 {{< /command >}}
 
-`raft list-peers` needs an authenticated session with access to the Raft configuration. The operator removes the read
+Use an authenticated `bao` session for this cluster with access to the Raft configuration.
+
+{{< command label="inspect" title="Match the read replicas to Raft members" >}}
+bao operator raft list-peers
+{{< /command >}}
+
+The operator removes the read
 replica with the highest ordinal first. If the StatefulSet has three replicas, that is `<name>-read-2`.
 
 | What you see | State |
@@ -362,11 +367,16 @@ material. Then verify every voter:
 {{< command label="verify" title="Confirm unseal and service state" >}}
 kubectl -n <namespace> get pods -l openbao.org/cluster=<name>
 kubectl -n <namespace> exec <pod-name> -- bao status
-kubectl -n <namespace> exec <pod-name> -- bao operator raft list-peers
 {{< /command >}}
 
-`raft list-peers` requires an authenticated OpenBao session with Raft configuration read access. Use your approved
-interactive login path; do not put a privileged token in the command line or shell history.
+Use an authenticated `bao` session with permission to read the Raft configuration.
+
+{{< command label="verify" title="Confirm a leader and the expected Raft membership" >}}
+bao operator raft list-peers
+{{< /command >}}
+
+Read a known record as the application through its normal endpoint. Confirm that the on-call responder
+received the original alert and its resolution.
 
 Finish when all intended voters are unsealed and Ready, a leader exists, and `Available=True`. A manual
 `bao operator unseal` prompt is not a generic escape hatch for the operator's auto-seal modes; repair the configured

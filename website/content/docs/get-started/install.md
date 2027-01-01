@@ -10,6 +10,8 @@ verifiedBy:
   - internal/platform/constants/images.go
   - charts/openbao-operator/values.yaml
   - charts/openbao-operator/templates/provisioner/deployment.yaml
+  - charts/openbao-operator/templates/controller/deployment.yaml
+  - charts/openbao-operator/templates/rbac/single-tenant-clusterrole.yaml
   - config/default/kustomization.yaml
 ---
 
@@ -32,13 +34,16 @@ Use the current stable manual and a pinned release for production.
 
 ## Install the edge chart
 
-For a dedicated namespace, [set the single-tenant values](../../configure/installation/#run-in-single-tenant-mode)
-in `operator-values.yaml` before installation. Verify the watched namespace and its RoleBinding instead of
-waiting for a Provisioner. Then [create the first cluster](../create-cluster/) in that namespace.
+For a dedicated installation, [create the target namespace and set the single-tenant values](../../configure/installation/#run-in-single-tenant-mode)
+in `operator-values.yaml` before installation. The chart creates a RoleBinding in the target namespace.
+Helm's `--create-namespace` flag creates only the release namespace.
 
 Edge charts use `oci://ghcr.io/kubebao/charts-edge/openbao-operator`. This repository is not registered in Artifact Hub.
 Each package contains the CRDs, RBAC, and admission policies from the candidate commit and pins the controller,
 Provisioner, and default helper images to the verified image digests. OpenBao server images remain cluster configuration.
+
+For an existing installation, [check the upgrade prerequisites](../../operate/upgrade-operator/) before applying CRDs.
+Stop if a legacy upgrade, rollback or restore is unresolved.
 
 Use this procedure for a new Helm installation or an existing edge Helm release. It does not adopt an installation
 created with the generated manifest. Store your Helm overrides in `operator-values.yaml`; use an empty mapping (`{}`)
@@ -52,13 +57,13 @@ if you do not need overrides. [Customize the installation](../../configure/insta
      --output edge-metadata.json
    jq '{sha, chart, images}' edge-metadata.json
    export EDGE_CHART=oci://ghcr.io/kubebao/charts-edge/openbao-operator
-   export EDGE_CHART_DIGEST="$(jq -er '.chart.digest' edge-metadata.json)"
+   EDGE_CHART_DIGEST=$(jq -er '.chart.digest' edge-metadata.json)
    {{< /command >}}
 
+   Stop if the download or digest lookup fails. Check the commit against the candidate you intend to run.
    The chart version has the form `0.0.0-edge.<CI-run-id>.<attempt>.g<commit>`. The `0.0.0` base is independent of stable
    and planned release versions. Retain the metadata with your evaluation configuration. Pin the chart digest in GitOps
    so a new merge does not change the selected candidate.
-
 
 2. Verify the chart publisher identity.
 
@@ -75,8 +80,13 @@ if you do not need overrides. [Customize the installation](../../configure/insta
 
 3. Apply the CRDs from the selected chart before installing or upgrading the controller.
 
-   {{< command label="apply" title="Apply the matching edge CRDs" >}}
+   {{< command label="inspect" title="Extract the verified chart CRDs" >}}
    helm show crds "${EDGE_CHART}@${EDGE_CHART_DIGEST}" > edge-crds.yaml
+   {{< /command >}}
+
+   Stop if extraction fails. Check the CRD names and schema changes in `edge-crds.yaml`.
+
+   {{< command label="apply" title="Apply the matching edge CRDs" >}}
    kubectl apply --server-side --field-manager=openbao-operator-crds -f edge-crds.yaml
    {{< /command >}}
 
@@ -100,7 +110,12 @@ if you do not need overrides. [Customize the installation](../../configure/insta
    Overriding `image` or `helperImages`, or setting helper image environment variables through `controller.extraEnv`,
    can replace the package's candidate image selection.
 
-5. For a multi-tenant installation, verify both deployments.
+5. Verify the installation for your tenancy mode.
+
+   **Single-tenant** — [Check the watched namespace and RoleBinding](../../configure/installation/#run-in-single-tenant-mode).
+   Compare the controller image with the manager digest in `edge-metadata.json`. Skip the Provisioner checks.
+
+   **Multi-tenant** — Verify both Deployments.
 
    {{< command label="verify" title="Verify the edge Helm installation" >}}
    kubectl -n openbao-operator-system rollout status deployment/openbao-operator-controller --timeout=2m
@@ -109,7 +124,9 @@ if you do not need overrides. [Customize the installation](../../configure/insta
      -o 'custom-columns=NAME:.metadata.name,IMAGE:.spec.template.spec.containers[0].image'
    {{< /command >}}
 
-   Both deployments must use the manager digest in `edge-metadata.json`.
+   Both Deployments must use the manager digest in `edge-metadata.json`.
+
+6. [Check the CRDs and admission policies](#check-the-installed-apis).
 
 ## Install without Helm
 
@@ -130,31 +147,48 @@ commit as the chart.
    kubectl apply --server-side -f "${EDGE_ROOT}/install.yaml"
    {{< /command >}}
 
-3. Run the Deployment checks from step 5 of the chart procedure, then check the APIs and admission policies.
-
-   {{< command label="verify" title="Verify cluster-scoped resources" >}}
-   kubectl get crd \
-     openbaoclusters.kubebao.org \
-     openbaotenants.kubebao.org \
-     openbaorestores.kubebao.org
-   kubectl get validatingadmissionpolicies
-   {{< /command >}}
+3. Check both Deployments as in step 5 of the chart procedure. Compare their images with the recorded digests.
+   If the channel advanced between requests, stop and identify the installed candidate.
 
 The manifest always uses the default namespace, names, and settings. For anything else,
 [render the chart](../../configure/installation/#render-the-chart-without-helm) and apply the result.
+
+## Check the installed APIs
+
+Confirm that all three CRDs are established and that the policies and bindings match the selected package.
+
+{{< command label="verify" title="Check cluster-scoped resources" >}}
+kubectl wait --for=condition=Established --timeout=2m \
+  crd/openbaoclusters.kubebao.org crd/openbaotenants.kubebao.org crd/openbaorestores.kubebao.org
+kubectl get validatingadmissionpolicies,validatingadmissionpolicybindings
+{{< /command >}}
+
+Stop if an API is missing or a required policy has no binding. For a shared operator,
+[onboard the namespace](../onboard-namespace/). For a dedicated operator,
+[create the cluster in the watched namespace](../create-cluster/).
 
 ## Refresh an edge installation
 
 The edge channel is mutable. To move a Helm installation to a newer candidate, repeat the chart procedure from step 1
 with the new metadata. To refresh a manifest installation, re-read `metadata.json` and apply the CRDs before the
-complete manifest:
+complete manifest.
 
-{{< command label="upgrade" title="Refresh to the current edge build" >}}
+Review OpenBao policy changes first. Self-init does not update existing policies.
+Check the [upgrade prerequisites](../../operate/upgrade-operator/) before changing the schema.
+Use the edge channel URL from [the manifest procedure](#install-without-helm) for `EDGE_ROOT`.
+
+{{< command label="upgrade" title="Apply the candidate CRDs" >}}
 kubectl apply --server-side -f "${EDGE_ROOT}/crds.yaml"
+{{< /command >}}
+
+Confirm that all three CRDs applied and the channel still points to the selected commit. Stop on a field
+ownership conflict or a change of candidate.
+
+{{< command label="upgrade" title="Apply the matching edge installation" >}}
 kubectl apply --server-side -f "${EDGE_ROOT}/install.yaml"
 {{< /command >}}
 
-Self-init does not update existing OpenBao policies; review OpenBao-side policy changes before refreshing.
+Repeat the Deployment and [API checks](#check-the-installed-apis). Check that clients can still authenticate.
 
 Published edge charts and their referenced images have no automatic expiry under the current retention policy.
 They remain evaluation artifacts with no production support commitment. Nightly Helm charts are not published yet.
@@ -200,5 +234,3 @@ the separate CRD apply step or configure a GitOps controller's HelmRelease.
 | Pods run but admission rejects ordinary resources | Policy bindings, rendered identity variables, and API server ValidatingAdmissionPolicy support |
 | Custom names break reconciliation | Every ServiceAccount, RoleBinding subject, admission variable, and JWT bound subject |
 | OpenShift rejects Pod security fields | [Platform selection](../../configure/installation/#select-the-platform) and SCC ownership |
-
-In multi-tenant mode, continue with [namespace onboarding](../onboard-namespace/).

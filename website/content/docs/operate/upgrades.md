@@ -1,6 +1,6 @@
 ---
-title: Upgrade a cluster
-description: Prepare a recovery point, request a rolling OpenBao upgrade, and verify voters and client traffic.
+title: Upgrade the OpenBao server
+description: Upgrade the OpenBao server, verify a rolling replacement or diagnose a stuck upgrade before retrying.
 weight: 12
 verifiedBy:
   - api/v1alpha1/openbaocluster_upgrade_result.go
@@ -87,6 +87,8 @@ also extends the rolling-upgrade readiness deadline for the sequential voter rol
 - `status.currentVersion` matches the current `spec.version`.
 - No backup, restore, resize, restart, upgrade, or recovery is active.
 - A recent snapshot exists and its restore path has been rehearsed.
+- Record the current Pod UIDs and running images. Start a client check that reads a known record through
+  the normal endpoint. Capture errors, retries and response times before and during the rollout.
 - The controller can log in to OpenBao, and its policy allows it to
   [transfer leadership](../../configure/operator-authorization/#authorize-rolling-upgrades).
   For clusters with [policy reconciliation](../operator-policies/), check `PolicyReconciliationReady=True`.
@@ -105,6 +107,94 @@ spec:
 Configure `spec.backup` with the same [credentials as a scheduled backup](../backups/#before-you-begin).
 When the Job uses JWT, the operator can start the snapshot and record its completion without the Secret
 in `tokenSecretRef`. The operator acquires an operation lock to prevent conflicting operations.
+
+## Request the version change
+
+Replace `<namespace>` and `<name>` with the cluster namespace and name. Replace `<target-version>` with the
+supported OpenBao version. If you specify `spec.image`, update it to match the target in the same change.
+For a cluster that uses the default server image, request the new version with this command.
+
+{{< command label="apply" title="Request the target version" >}}
+kubectl -n <namespace> patch openbaocluster <name> --type merge -p '{
+  "spec": {
+    "version": "<target-version>"
+  }
+}'
+{{< /command >}}
+
+The operator evaluates the request and reports progress in the `Upgrading` condition, including the accepted
+target version. API acceptance alone does not confirm the rollout.
+
+Use semantic version syntax. The operator blocks downgrades below `status.currentVersion`.
+For digest-pinned images, `spec.version` still declares the upgrade target.
+
+### Change the image without changing the version
+
+If you omit `spec.image`, the operator uses `spec.version` as the image tag. It rejects an edit that only adds
+or removes a leading `v`, because both spellings identify the same OpenBao version. To use another tag, a
+rebuilt image, or a digest for the same version, set `spec.image`.
+
+The operator handles this like a configuration change. It replaces one voter at a time and
+[waits for Raft to catch up](#wait-for-raft-catch-up-between-voter-replacements) between replacements. It does not record an upgrade or take the pre-upgrade snapshot,
+even if you enable `spec.upgrade.preUpgradeSnapshot`. If you want a recovery point,
+[take a backup](../backups/) before you change the image.
+
+## Verify the result
+
+Use `<namespace>` and `<name>` for the namespace and name of the cluster you upgraded.
+If you want to follow progress, run this optional watch. Press Ctrl+C to stop watching before continuing.
+Stopping the watch does not cancel the upgrade.
+
+{{< command label="inspect" title="Watch the upgrade until you are ready to check the result" >}}
+kubectl -n <namespace> get openbaocluster <name> --watch
+{{< /command >}}
+
+1. Compare the request with the latest status. Use `jq` to show the cluster identity and the relevant fields.
+
+   {{< command label="inspect" title="Compare the requested version and the observed result" >}}
+   kubectl -n <namespace> get openbaocluster <name> -o json | jq '{
+     uid: .metadata.uid, requested: .metadata.generation, observed: .status.observedGeneration,
+     target: .spec.version, installed: .status.currentVersion, phase: .status.phase,
+     active: .status.upgrade.executionID, result: .status.lastUpgrade, voters: .status.voters,
+     conditions: [.status.conditions[]? | select(.type | IN("Available", "Upgrading", "VoterTemplateCurrent", "VoterStorageReady", "Degraded"))]
+   }'
+   {{< /command >}}
+
+   If the observed generation is missing or differs from the requested generation, wait and check again.
+   For a version upgrade, compare the cluster UID, target and execution ID with the attempt you followed.
+   Require `status.lastUpgrade.outcome=Succeeded` for that attempt. During a retry, `status.lastUpgrade`
+   can still describe the previous attempt. A retry receipt alone does not confirm that a new attempt started.
+   If a failure holds the rollout, [resolve it before retrying](#recover-a-held-rolling-failure).
+   A same-version image change does not produce a new version upgrade result.
+
+2. Check the running Pods and recent events.
+
+   {{< command label="verify" title="Verify Pod identities, images and readiness" >}}
+   kubectl -n <namespace> get pods -l openbao.org/cluster=<name> -o wide
+   kubectl -n <namespace> get pods -l openbao.org/cluster=<name> \
+     -o custom-columns='NAME:.metadata.name,UID:.metadata.uid,IMAGE:.spec.containers[?(@.name=="openbao")].image'
+   kubectl -n <namespace> get events --sort-by=.lastTimestamp
+   {{< /command >}}
+
+   Check [current observations](../../reference/status-and-events/#openbaocluster-status).
+   Require `status.phase=Running`, `Available=True`, `VoterTemplateCurrent=True` and `VoterStorageReady=True` for the current
+   generation. Verify that `status.currentVersion` matches `spec.version` as described above, all declared
+   replicas are Ready and every voter runs the requested image.
+
+3. Use an authenticated OpenBao session for this cluster with permission to read Raft membership.
+
+   {{< command label="verify" title="Check the live Raft members" >}}
+   bao operator raft list-peers
+   {{< /command >}}
+
+   Confirm one leader, the expected voter IDs and the intended nonvoting members. Check read replicas
+   separately if configured. Stop if membership differs from the planned topology.
+
+4. Compare client errors, retries and response times with the pre-upgrade baseline. Record any observation gaps.
+   Read a known record through the application's normal endpoint and identity. Confirm the expected result
+   before closing the maintenance window. A successful health probe alone cannot verify client access.
+
+## Resolve changes to an upgrade request
 
 ### Change a request during a rolling snapshot
 
@@ -141,37 +231,6 @@ another Job with the same name can block the upgrade.
   Wait for the original workload to settle and the operation lock to clear.
 - If `status.upgrade` already identifies a rolling attempt, keep the accepted target. Follow the
   [rolling recovery procedure](#recover-a-held-rolling-failure) if the upgrade itself also failed.
-
-## Request the version change
-
-Replace `<namespace>` and `<name>` with the cluster namespace and name. Replace `<target-version>` with the
-supported OpenBao version. If you specify `spec.image`, update it to match the target in the same change.
-For a cluster that uses the default server image, request the new version with this command.
-
-{{< command label="apply" title="Request the target version" >}}
-kubectl -n <namespace> patch openbaocluster <name> --type merge -p '{
-  "spec": {
-    "version": "<target-version>"
-  }
-}'
-{{< /command >}}
-
-The operator evaluates the request and reports progress in the `Upgrading` condition, including the accepted
-target version. API acceptance alone does not confirm the rollout.
-
-Use semantic version syntax. The operator blocks downgrades below `status.currentVersion`.
-For digest-pinned images, `spec.version` still declares the upgrade target.
-
-### Change the image without changing the version
-
-If you omit `spec.image`, the operator uses `spec.version` as the image tag. It rejects an edit that only adds
-or removes a leading `v`, because both spellings identify the same OpenBao version. To use another tag, a
-rebuilt image, or a digest for the same version, set `spec.image`.
-
-The operator handles this like a configuration change. It replaces one voter at a time and
-[waits for Raft to catch up](#wait-for-raft-catch-up-between-voter-replacements) between replacements. It does not record an upgrade or take the pre-upgrade snapshot,
-even if you enable `spec.upgrade.preUpgradeSnapshot`. If you want a recovery point,
-[take a backup](../backups/) before you change the image.
 
 ### Enable the snapshot during a retry
 
@@ -283,57 +342,3 @@ Wait for the operator to publish the correction. Check that the StatefulSet has 
 generation. Compare the Pod's `controller-revision-hash` label with `status.updateRevision` on the
 StatefulSet. The operator replaces an outdated Pod. Verify that the new UID is Ready on that revision
 and that OpenBao is unsealed. With `OnDelete`, `status.currentRevision` can still name an older revision.
-
-## Verify the result
-
-Use `<namespace>` and `<name>` for the namespace and name of the cluster you upgraded.
-If you want to follow progress, run this optional watch. Press Ctrl+C to stop watching before continuing.
-Stopping the watch does not cancel the upgrade.
-
-{{< command label="inspect" title="Watch the upgrade until you are ready to check the result" >}}
-kubectl -n <namespace> get openbaocluster <name> --watch
-{{< /command >}}
-
-1. Compare the request with the latest status. Use `jq` to show the cluster identity and the relevant fields.
-
-   {{< command label="inspect" title="Compare the requested version and the observed result" >}}
-   kubectl -n <namespace> get openbaocluster <name> -o json | jq '{
-     uid: .metadata.uid, requested: .metadata.generation, observed: .status.observedGeneration,
-     target: .spec.version, installed: .status.currentVersion, phase: .status.phase,
-     active: .status.upgrade.executionID, result: .status.lastUpgrade,
-     conditions: [.status.conditions[]? | select(.type | IN("Available", "Upgrading", "VoterTemplateCurrent", "Degraded"))]
-   }'
-   {{< /command >}}
-
-   If the observed generation is missing or differs from the requested generation, wait and check again.
-   For a version upgrade, compare the cluster UID, target and execution ID with the attempt you followed.
-   Require `status.lastUpgrade.outcome=Succeeded` for that attempt. During a retry, `status.lastUpgrade`
-   can still describe the previous attempt. A retry receipt alone does not confirm that a new attempt started.
-   If a failure holds the rollout, [resolve it before retrying](#recover-a-held-rolling-failure).
-   A same-version image change does not produce a new version upgrade result.
-
-2. Check the running Pods and recent events.
-
-   {{< command label="verify" title="Verify Pod identities, images and readiness" >}}
-   kubectl -n <namespace> get pods -l openbao.org/cluster=<name> -o wide
-   kubectl -n <namespace> get pods -l openbao.org/cluster=<name> \
-     -o custom-columns='NAME:.metadata.name,UID:.metadata.uid,IMAGE:.spec.containers[?(@.name=="openbao")].image'
-   kubectl -n <namespace> get events --sort-by=.lastTimestamp
-   {{< /command >}}
-
-   Check [current observations](../../reference/status-and-events/#openbaocluster-status).
-   Require `status.phase=Running`, `Available=True` and `VoterTemplateCurrent=True` for the current
-   generation. Verify that `status.currentVersion` matches `spec.version` as described above, all declared
-   replicas are Ready and every voter runs the requested image.
-
-3. Use an authenticated OpenBao session for this cluster with permission to read Raft membership.
-
-   {{< command label="verify" title="Check the live Raft members" >}}
-   bao operator raft list-peers
-   {{< /command >}}
-
-   Confirm one leader, the expected voter IDs and the intended nonvoting members. Check read replicas
-   separately if configured. Stop if membership differs from the planned topology.
-
-4. Read a known record through the application's normal endpoint and identity. Confirm the expected result
-   before closing the maintenance window. A successful health probe alone cannot verify client access.

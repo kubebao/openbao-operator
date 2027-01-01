@@ -296,5 +296,11 @@ kubectl explain openbaocluster.spec.audit
 kubectl explain openbaocluster.spec.plugins
 {{< /command >}}
 
-After an update, inspect the `OpenBaoCluster` conditions, generated ConfigMap, StatefulSet revision, Pod events, and
-OpenBao logs. A schema-valid option can still be incompatible with the selected OpenBao version or external runtime.
+After an update, check the [current conditions](../../reference/status-and-events/#openbaocluster-status)
+and the generated configuration. If the Pod template changes, follow the StatefulSet update revision and
+each replacement Pod. Check events and OpenBao logs for rejected settings. Keep sensitive log entries
+out of support requests.
+
+Test the affected behavior directly. For a listener change, open a fresh connection with the expected TLS
+settings. For an audit change, make a request and find its event at the destination. For a plugin change,
+exercise the configured backend. Stop if the effect is missing or any voter has failed to restart.

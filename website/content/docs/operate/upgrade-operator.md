@@ -36,6 +36,10 @@ Check every managed cluster before you change the operator or its custom resourc
 If the release changes the CRDs, install them before the controller. To change the OpenBao version instead,
 see [Upgrade OpenBao](../upgrades/).
 
+If an installation still uses `BlueGreen`, [switch and verify it on the compatible operator](#switch-to-rollingupdate-before-upgrading)
+before changing CRDs. If a rollback, restore or rolling upgrade is unresolved,
+[recover with the controller that owns the operation](#recover-from-a-failed-operator-upgrade) first.
+
 ## Supported paths
 
 | Operator path | Project stance | Action |
@@ -124,8 +128,8 @@ If the cluster has never used BlueGreen, go to [Check the live installation](#ch
    It can keep its revision suffix. Do not rename the StatefulSet or edit status.
 4. Restart the voters. After the switch, 0.7.1 holds the new Pod template at a partition equal to the
    voter count, so the Pods still run with the BlueGreen settings. In a separate change, set
-   `spec.runtime.restartAt` to the current time as described in
-   [Request a rolling restart](../maintenance/#request-a-rolling-restart). The operator replaces one voter
+   `spec.runtime.restartAt` to a new UTC timestamp on the compatible operator. Wait for the observed
+   generation to match that change. The operator replaces one voter
    at a time. For a single voter, schedule an outage. Do not lower the partition yourself.
 5. Wait until every voter runs the new template.
 
@@ -167,26 +171,7 @@ Before you upgrade the operator:
 4. Remove the Helm value `helperImages.upgrade`. Also remove `OPERATOR_UPGRADE_IMAGE` and
    `OPERATOR_UPGRADE_IMAGE_REPOSITORY` from `controller.extraEnv`.
 
-After the upgrade, delete the old role and policy from each OpenBao cluster as an administrator. The policy allows
-its holder to step down the leader and to read Raft snapshots. If you used a custom role in `spec.upgrade.jwtAuthRole`,
-delete that role and its policy instead.
-
-```bash
-bao delete auth/jwt-operator/role/openbao-operator-upgrade
-bao policy delete openbao-operator-upgrade
-```
-
-If the cluster uses policy reconciliation,
-[replace the approval](../operator-policies/#approve-changed-capabilities) as well.
-
-Also delete the ServiceAccount of the old step-down Jobs. It has no Kubernetes permissions, but it stays in the
-namespace even after you delete the cluster:
-
-```bash
-kubectl -n <namespace> delete serviceaccount <cluster>-upgrade-serviceaccount
-```
-
-Kubernetes removes finished step-down Jobs after an hour.
+After verifying the new operator, [remove the obsolete role and ServiceAccount](#remove-obsolete-upgrade-credentials).
 
 ## Check the live installation
 
@@ -228,16 +213,17 @@ If the target release restricts audit file storage mounts, check any custom moun
 2. Apply the release CRDs with server-side apply. The `OpenBaoCluster` CRD is too large for the client-side
    `last-applied-configuration` annotation.
 
-   Review the release CRD schema and any local changes before transferring field ownership. Helm can retain
-   ownership of `spec.versions`. The `--force-conflicts` flag replaces conflicting fields with the reviewed release
-   schema.
+   Review the release CRD schema and any local changes before transferring field ownership.
+   Helm can retain ownership of `spec.versions`.
 
    ```bash
-   kubectl apply --server-side --force-conflicts -f \
+   kubectl apply --server-side -f \
      https://github.com/kubebao/openbao-operator/releases/download/X.Y.Z/crds.yaml
    ```
 
-   Confirm that all three CRDs apply successfully before upgrading the chart.
+   On a conflict, stop and [inspect the field owners](../../get-started/install/#resolve-field-ownership-conflicts).
+   Use `--force-conflicts` only for an approved transfer of ownership. Confirm that all three CRDs apply
+   successfully before upgrading the chart.
 
    For an upgrade with a snapshot, the controller records the successful pre-upgrade snapshot
    Job in `status.upgrade.preUpgradeSnapshotJobName`. If an older `OpenBaoCluster` CRD rejects or drops this
@@ -271,8 +257,8 @@ controller from starting against an older schema.
 2. Verify that the stored CRD version is `v1alpha1` and that the CRDs report `Established=True`.
 
    ```bash
-   kubectl get crd openbaoclusters.kubebao.org \
-     -o jsonpath='{.status.storedVersions}{"\n"}{.status.conditions}{"\n"}'
+   kubectl get crd openbaoclusters.kubebao.org openbaotenants.kubebao.org openbaorestores.kubebao.org \
+     -o jsonpath='{range .items[*]}{.metadata.name}{" "}{.status.storedVersions}{" "}{.status.conditions[?(@.type=="Established")].status}{"\n"}{end}'
    ```
 
 3. Inspect each managed cluster's phase, conditions, and recent events.
@@ -289,6 +275,34 @@ controller from starting against an older schema.
 The resource API remains `kubebao.org/v1alpha1`. Existing manifests in that API group need no conversion
 for the new status fields. Apply the matching CRDs first. Older controllers can omit the new fields.
 Do not copy status between resources or edit a checkpoint to make a pending operation appear complete.
+
+## Remove obsolete upgrade credentials
+
+As an OpenBao administrator, verify that the migration succeeded and no other identity uses the old role
+or policy. The policy permits leader step-down and Raft snapshot reads. For a custom `spec.upgrade.jwtAuthRole`,
+substitute the actual role and policy names in the commands below.
+
+```bash
+bao delete auth/jwt-operator/role/openbao-operator-upgrade
+```
+
+Confirm the role was removed and the policy has no remaining users. Then remove the policy.
+
+```bash
+bao policy delete openbao-operator-upgrade
+```
+
+If the cluster uses policy reconciliation,
+[replace the approval](../operator-policies/#approve-changed-capabilities) as well.
+
+Also delete the ServiceAccount of the old step-down Jobs. It has no Kubernetes permissions, but it stays in the
+namespace even after you delete the cluster:
+
+```bash
+kubectl -n <namespace> delete serviceaccount <cluster>-upgrade-serviceaccount
+```
+
+Kubernetes removes finished step-down Jobs after an hour.
 
 ## Recover from a failed operator upgrade
 

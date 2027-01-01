@@ -206,6 +206,31 @@ identity automatically.
 
 ## Configure transit
 
+The wrapping key must be available before the protected cluster can unseal. Keep the Transit service, its
+storage, its own seal, its TLS credentials and its administrators independent of that cluster.
+
+1. Choose a Transit service that can start during a workload outage. In an isolated lab, you can run a separate
+   OpenBao instance with a static seal. Generate its key outside the repository and protect it separately from
+   its persistent volume. A single lab instance can prevent all dependent clusters from starting if it fails.
+2. Initialize the service once. Verify independent administrator access before you retire the initial privileged
+   credential. Create a dedicated wrapping key. In this example the mount is `transit` and the key is `openbao-unseal`.
+3. Grant the workload token only the operations it needs on `transit/encrypt/openbao-unseal` and
+   `transit/decrypt/openbao-unseal`. Assign an owner to renew or replace the token before it expires.
+   Deliver it and the CA certificate to `transit-unseal` in the workload namespace through your Secret manager.
+4. From the workload network, verify the TLS chain and encrypt and decrypt a test value. Confirm that the token
+   cannot change the wrapping key. Save the test ciphertext outside the workload cluster.
+5. In an isolated rehearsal, restart Transit on its original storage while the workload is unavailable.
+   Decrypt the saved ciphertext. Repeat after restoring a copy of Transit from backup with its original seal.
+   Retain all key versions needed by the workload and its snapshots.
+
+{{< callout type="warning" title="Recover the original wrapping key first" >}}
+A workload snapshot cannot recover Transit. A new key with the same name cannot decrypt existing data.
+If the test ciphertext no longer decrypts, stop and [check the provider](../../operate/recover-sealed/)
+before restarting another voter.
+{{< /callout >}}
+
+Use this `OpenBaoCluster` fragment after you verify the provider.
+
 Transit addresses must be absolute HTTPS URLs. The operator rejects userinfo, query strings, fragments, localhost,
 loopback, link-local, unspecified, scoped-IP, and ambiguous numeric-host forms.
 

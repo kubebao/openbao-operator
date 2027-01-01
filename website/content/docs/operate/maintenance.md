@@ -34,6 +34,8 @@ verifiedBy:
   - internal/service/workload/manager.go
   - internal/service/workload/voter_scale_down.go
   - internal/service/workload/voter_restart_inputs.go
+  - internal/platform/constants/annotations.go
+  - internal/service/workload/statefulset_builder_spec.go
   - test/integration/scale_down_restore_test.go
   - test/integration/voter_removal_confirmation_test.go
   - test/integration/voter_rollout_inputs_test.go
@@ -46,7 +48,15 @@ verifiedBy:
 Use the parent `OpenBaoCluster` controls for planned work. Directly changing operator-managed StatefulSets, Pods, or
 PVCs bypasses lifecycle coordination and is normally blocked by admission.
 
+Start with the checks below. Then choose one operation. [Drain a node](#drain-a-node),
+[request a restart](#request-a-rolling-restart) or [change capacity](#scale-with-the-parent-resource).
+If a previous [reduction is pending](#investigate-a-pending-reduction), resolve it first.
+
 ## Check quorum and disruption protection
+
+Use `<namespace>` for the workload namespace and `<name>` for the cluster. Verify the
+[current conditions and voter counts](../../reference/status-and-events/#openbaocluster-status).
+Stop if there is an active operation, uncertain membership or no usable recovery point.
 
 For three or more voter replicas, the operator creates `<cluster>-pdb` with `maxUnavailable: 1`. It does not create a
 voter PodDisruptionBudget for one or two replicas because one voluntary eviction would already break quorum.
@@ -54,28 +64,71 @@ voter PodDisruptionBudget for one or two replicas because one voluntary eviction
 {{< command label="verify" title="Check placement and the disruption budget" >}}
 kubectl -n <namespace> get pods -l openbao.org/cluster=<name> -o wide
 kubectl -n <namespace> get pdb <name>-pdb -o yaml
-kubectl -n <namespace> exec <pod-name> -- bao operator raft list-peers
 {{< /command >}}
 
-The Raft command requires an authenticated OpenBao session with configuration read access. Use your approved
-interactive login path; do not pass a privileged token on the command line.
+Use an authenticated `bao` session for this cluster with permission to read Raft configuration.
+
+{{< command label="verify" title="Identify the voting members and leader" >}}
+bao operator raft list-peers
+{{< /command >}}
+
+Confirm one leader and a healthy voting majority throughout the planned disruption. A single voter cannot
+serve while it restarts. Two voters lose quorum when one stops. Schedule an outage in either case.
 
 {{< callout type="note" title="A PodDisruptionBudget covers voluntary disruption only" >}}
 Node drains, autoscaler evictions, and the eviction API respect a PDB. Node loss, OOM termination, and kernel failure
 do not. Keep enough voters across independent failure domains.
 {{< /callout >}}
 
-Drain one failure domain at a time and wait for replacement readiness before continuing:
+## Drain a node
+
+Check the other workloads on `<node-name>`. Drain one node at a time. Wait for replacement readiness
+and verify Raft membership before continuing. If eviction is blocked, investigate the budget or local
+data before retrying.
 
 {{< command label="apply" title="Drain a node" >}}
-kubectl drain <node-name> --ignore-daemonsets --delete-emptydir-data
+kubectl drain <node-name> --ignore-daemonsets
 {{< /command >}}
 
+The drain stops if a Pod uses `emptyDir`. The `--delete-emptydir-data` flag discards that local data.
+Use it only after the affected workload owners confirm that the data can be lost.
 Do not use `--disable-eviction` to bypass the PDB during routine maintenance.
 
 During normal Pod termination, the wrapper forwards `SIGTERM` to OpenBao and waits for it to exit. It sends
 `SIGKILL` if the child remains alive after 25 seconds. Managed OpenBao Pods use the default 30-second termination grace
 period. Forced deletion or a shorter grace period can prevent OpenBao from completing shutdown.
+
+## Request a rolling restart
+
+1. Record the current restart value and the UID of every voter and read replica. Run these checks with `jq`.
+
+   {{< command label="inspect" title="Compare restart requests and Pod identities" >}}
+   kubectl -n <namespace> get openbaocluster <name> -o json | jq '{
+     uid: .metadata.uid, requested: .spec.runtime.restartAt, generation: .metadata.generation,
+     observed: .status.observedGeneration, voters: .status.voters, readers: .status.readReplicas
+   }'
+   kubectl -n <namespace> get pods -l openbao.org/cluster=<name> -o json |
+     jq '.items[] | {pod: .metadata.name, uid: .metadata.uid,
+       restart: .metadata.annotations["openbao.org/restart-at"],
+       ready: [.status.conditions[]? | select(.type=="Ready").status]}'
+   {{< /command >}}
+
+2. Change `spec.runtime.restartAt` once. The new value must be non-empty and different from the last one.
+   If a GitOps controller owns the field, change it in the source manifest. Otherwise use this patch.
+
+   {{< command label="apply" title="Request a new restart timestamp" >}}
+   restart_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+   kubectl -n <namespace> patch openbaocluster <name> --type merge \
+     -p "{\"spec\":{\"runtime\":{\"restartAt\":\"$restart_at\"}}}"
+   {{< /command >}}
+
+3. Repeat step 1. If submission timed out, check the stored value before you consider a retry.
+   A new timestamp requests another rollout. The operator updates the Pod template. With a steady read pool,
+   [read replicas](../../configure/read-replicas/) converge before voter replacement starts.
+4. For each server, match the annotation to the requested value. Require a new UID and `Ready=True`.
+   Check `VoterTemplateCurrent=True` at the current generation. If a replacement stays sealed,
+   [repair its dependency](../recover-sealed/) before you proceed.
+5. Check Raft membership again and read known data through the application endpoint.
 
 ## Scale with the parent resource
 
@@ -239,23 +292,6 @@ kubectl -n <namespace> get statefulsets,pods -l openbao.org/cluster=<name> -o js
   jq -r '.items[] | .kind + "/" + .metadata.name + "\t" +
     (.metadata.annotations["openbao.org/maintenance"] // "not granted")'
 {{< /command >}}
-
-## Request a rolling restart
-
-Change `spec.runtime.restartAt` to a new non-empty value. An RFC 3339 timestamp is recommended.
-
-{{< command label="apply" title="Restart managed workloads" >}}
-kubectl -n <namespace> patch openbaocluster <name> --type merge -p "{
-  \"spec\": {
-    \"runtime\": {
-      \"restartAt\": \"$(date -u +%Y-%m-%dT%H:%M:%SZ)\"
-    }
-  }
-}"
-{{< /command >}}
-
-The value becomes a Pod-template annotation and creates a new StatefulSet revision. When steady read replicas exist,
-the operator converges that pool before it restarts voters.
 
 ## Authorize direct maintenance only when required
 

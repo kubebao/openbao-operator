@@ -4,7 +4,7 @@
 {{- $versionHome := .Site.Home.RelPermalink -}}
 {{- $getStartedURL := printf "%sdocs/get-started/" $versionHome -}}
 {{- $compatibilityURL := printf "%sdocs/reference/compatibility/" $versionHome -}}
-<main id="main-content" class="home-main home-quiet{{ if site.Version.IsDefault }} home-with-sections{{ end }}">
+<main id="main-content" class="home-main home-quiet home-with-sections">
   <section class="home-intro">
     <div class="home-intro-copy">
       <h1>OpenBao Operator</h1>
@@ -35,6 +35,20 @@
         <a href="{{ ($default.GetPage "/docs").RelPermalink }}">Open current stable docs</a>
       {{ end }}
     </aside>
+  </section>
+
+  <section class="home-project">
+    <div>
+      <h2>Respond to an incident</h2>
+      <p>Check the live cluster before you replace a voter or restore data.</p>
+    </div>
+    <div class="home-project-links">
+      {{ range slice "troubleshoot" "recover-sealed" "recover-no-leader" "restore" }}
+        {{ with $.Site.GetPage (printf "/docs/operate/%s" .) }}
+          <a href="{{ .RelPermalink }}">{{ .Title }}</a>
+        {{ end }}
+      {{ end }}
+    </div>
   </section>
 
   {{ if site.Version.IsDefault }}

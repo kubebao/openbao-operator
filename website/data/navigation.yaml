@@ -58,6 +58,18 @@ primary:
     items:
       - title: Operations overview
         url: docs/operate/
+      - title: Incidents and recovery
+        items:
+          - title: Troubleshoot a cluster
+            url: docs/operate/troubleshoot/
+          - title: Recover from no leader
+            url: docs/operate/recover-no-leader/
+          - title: Recover a sealed cluster
+            url: docs/operate/recover-sealed/
+          - title: Resolve a legacy BlueGreen rollback
+            url: docs/operate/recover-failed-rollback/
+          - title: Recover an uncertain restore
+            url: docs/operate/restore/recover-uncertain/
       - title: Review production readiness
         url: docs/operate/production-readiness/
       - title: Routine operations
@@ -77,7 +89,7 @@ primary:
                 url: docs/operate/restore/tests/
               - title: Restore authentication
                 url: docs/operate/restore/authentication/
-          - title: Upgrade a cluster
+          - title: Upgrade the OpenBao server
             url: docs/operate/upgrades/
           - title: Upgrade the operator
             url: docs/operate/upgrade-operator/
@@ -99,18 +111,6 @@ primary:
             url: docs/operate/operator-jwks-migration/
           - title: Upgrade OpenBao to 2.7
             url: docs/operate/openbao-270/
-      - title: Incidents and recovery
-        items:
-          - title: Troubleshoot a cluster
-            url: docs/operate/troubleshoot/
-          - title: Recover from no leader
-            url: docs/operate/recover-no-leader/
-          - title: Recover a sealed cluster
-            url: docs/operate/recover-sealed/
-          - title: Resolve a legacy BlueGreen rollback
-            url: docs/operate/recover-failed-rollback/
-          - title: Recover an uncertain restore
-            url: docs/operate/restore/recover-uncertain/
   - title: Security
     description: Review trust boundaries and production controls.
     url: docs/security/

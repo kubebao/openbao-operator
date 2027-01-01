@@ -61,6 +61,22 @@ also leaves namespace policy to the platform.
 `spec.workloadHardening.appArmorEnabled: true` adds `RuntimeDefault` AppArmor to StatefulSets and the built-in backup
 executor when the platform supports it.
 
+## Inspect the admitted workload
+
+Compare a running voter with the generated template. Replace `<namespace>` and `<pod>` with the workload
+namespace and Pod name. Repeat for a reader and for each enabled Job while its Pod still exists.
+
+{{< command label="inspect" title="Check Pod and container restrictions without reading credentials" >}}
+kubectl -n <namespace> get pod <pod> -o json | jq '.spec | {
+  serviceAccountName, automountServiceAccountToken, securityContext,
+  containers: [(.initContainers[]?, .containers[]) |
+    {name, securityContext, mounts: [.volumeMounts[]? | {name, mountPath, readOnly}]}]
+}'
+{{< /command >}}
+
+Compare the admitted security contexts with the platform rules above. If an admission webhook added a
+container or a mount, confirm its owner and access before granting it trust.
+
 {{< checklist title="Runtime review" >}}
 - render a voter StatefulSet, read-replica StatefulSet, and each enabled lifecycle Job
 - verify the init container has no Kubernetes token mount

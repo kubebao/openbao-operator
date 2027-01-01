@@ -208,24 +208,9 @@ Expect a deletion confirmation. The short-lived OpenBao token can remain valid u
 
 ## Prepare a Hardened cluster
 
-Before creating a separate production cluster, complete these steps.
-
-1. Set `profile: Hardened`, `controllerJWTMode: Target`, and at least three replicas.
-2. Configure `tls.mode: External` or `ACME` and verify the issuer, Secret, domain, and termination boundary.
-3. Configure a non-static unseal provider and its workload identity or Secret references.
-4. Enable self-init and provide a non-empty request list.
-5. Enable self-init OIDC for controller authentication.
-6. Create at least one usable human authentication path in `selfInit.requests` before root-token revocation.
-7. Set persistent storage, voter resources, and deletion policy explicitly. Size read replicas separately when used.
-8. Configure and test backup identity, object storage, and restore before the first risky change.
-9. Define network egress for external unseal, backup, issuer, or discovery dependencies.
-
-Check the [production readiness criteria](../../operate/production-readiness/) before you accept traffic.
-
-{{< callout type="warning" title="ProductionReady does not prove human access" >}}
-`UserAccessBootstrap` is a best-effort recognition signal. `ProductionReady=True` does not prove that a human auth
-method, role, identity, or network path works. Test a real human login before declaring the service ready.
-{{< /callout >}}
+Keep the evaluation cluster disposable. For production, [plan a new Hardened deployment](../prepare-day-2/)
+with an independent trust root and a working human login. Use the
+[production readiness checklist](../../operate/production-readiness/) before you route traffic.
 
 ## Troubleshoot the first reconcile
 
