@@ -6,6 +6,7 @@ import (
 	"fmt"
 
 	batchv1 "k8s.io/api/batch/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -130,8 +131,12 @@ func (jobs backupJobObservation) checkExistingReceipt(cluster *openbaov1alpha1.O
 // Jobs can have the same second-resolution creation time. Break ties by
 // name so list ordering cannot change which result a restart processes.
 func newerTerminalJob(job, previous *batchv1.Job) bool {
-	return previous == nil || job.CreationTimestamp.After(previous.CreationTimestamp.Time) ||
-		(job.CreationTimestamp.Equal(&previous.CreationTimestamp) && job.Name < previous.Name)
+	return previous == nil || newerThanJob(&job.CreationTimestamp, job.Name, previous)
+}
+
+func newerThanJob(created *metav1.Time, name string, previous *batchv1.Job) bool {
+	return created.After(previous.CreationTimestamp.Time) ||
+		(created.Equal(&previous.CreationTimestamp) && name < previous.Name)
 }
 
 // A pending request must recover its retained terminal receipt even when a

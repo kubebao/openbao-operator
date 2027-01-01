@@ -6759,6 +6759,15 @@ spec:
                       backup.
                     format: date-time
                     type: string
+                  lastFailedJobCreationTime:
+                    description: LastFailedJobCreationTime orders failed Jobs after
+                      Kubernetes deletes the last counted Job.
+                    format: date-time
+                    type: string
+                  lastFailedJobName:
+                    description: LastFailedJobName breaks ties between failed Jobs
+                      created in the same second.
+                    type: string
                   lastFailedJobUID:
                     description: |-
                       LastFailedJobUID identifies the latest failed backup Job counted in

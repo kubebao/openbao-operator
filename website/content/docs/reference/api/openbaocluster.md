@@ -500,6 +500,8 @@ _Appears in:_
 | `lastFailureMessage` _string_ | LastFailureMessage is the detailed message for the last backup failure (if applicable). |  | Optional: \{\} <br /> |
 | `lastFailureTime` _[Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.35/#time-v1-meta)_ | LastFailureTime is when the last backup failure was recorded. |  | Optional: \{\} <br /> |
 | `lastFailedJobUID` _[UID](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.35/#uid-types-pkg)_ | LastFailedJobUID identifies the latest failed backup Job counted in<br />consecutiveFailures. A successful backup clears it. |  | Optional: \{\} <br /> |
+| `lastFailedJobCreationTime` _[Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.35/#time-v1-meta)_ | LastFailedJobCreationTime orders failed Jobs after Kubernetes deletes the last counted Job. |  | Optional: \{\} <br /> |
+| `lastFailedJobName` _string_ | LastFailedJobName breaks ties between failed Jobs created in the same second. |  | Optional: \{\} <br /> |
 
 
 #### BackupTarget

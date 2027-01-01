@@ -471,6 +471,10 @@ must first recover the backup lock, a failed repair can delay retention until th
 Failure details are in `lastFailureReason`, `lastFailureMessage`, and `lastFailureTime`. Confirm the object
 independently in storage before relying on it.
 
+The operator records the UID, name, and creation time of the last failed Job it counted. If Kubernetes
+deletes that Job, an older failure does not increment `consecutiveFailures` again. A successful backup
+clears the failure count and the recorded Job identity.
+
 If the snapshot stream fails during upload, the executor aborts the write, so the failed snapshot creates no object.
 After upload, it checks that the stored object size matches the number of bytes streamed and deletes the object if they
 differ. That deletion can fail on object-lock or write-only buckets, so check for leftover objects after a failed run.

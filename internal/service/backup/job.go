@@ -126,15 +126,19 @@ func (jobs backupJobObservation) failureRecorded(cluster *openbaov1alpha1.OpenBa
 	if isRecordedFailure(cluster, job) {
 		return true
 	}
+	status := cluster.Status.Backup
+	if status.LastFailedJobCreationTime != nil && status.LastFailedJobName != "" {
+		return newerThanJob(status.LastFailedJobCreationTime, status.LastFailedJobName, job)
+	}
+
+	// Older status lacks the ordering fields. Use the counted Job while
+	// it is still listed, then fall back to the recorded attempt receipt.
 	for i := range jobs.listed {
 		if isRecordedFailure(cluster, &jobs.listed[i]) {
 			return newerTerminalJob(&jobs.listed[i], job)
 		}
 	}
 
-	// The recorded Job is gone. The latest attempt must have failed after its
-	// submission. Compare receipts, since Job creation uses the API clock.
-	status := cluster.Status.Backup
 	if status.LastFailedJobUID == "" || status.LastAttemptTime == nil ||
 		status.LastFailureTime == nil || status.LastFailureTime.Before(status.LastAttemptTime) {
 		return false
@@ -161,6 +165,8 @@ func clearBackupFailure(status *openbaov1alpha1.BackupStatus) {
 	status.LastFailureMessage = ""
 	status.LastFailureTime = nil
 	status.LastFailedJobUID = ""
+	status.LastFailedJobCreationTime = nil
+	status.LastFailedJobName = ""
 }
 
 // ensureBackupJob submits the Job unless one with this name already exists.
@@ -365,6 +371,11 @@ func (m *Manager) processBackupJob(
 		next.ConsecutiveFailures++
 		setBackupFailure(next, ReasonBackupFailed, failureMessage)
 		next.LastFailedJobUID = job.UID
+		next.LastFailedJobName = job.Name
+		next.LastFailedJobCreationTime = nil
+		if !job.CreationTimestamp.IsZero() {
+			next.LastFailedJobCreationTime = job.CreationTimestamp.DeepCopy()
+		}
 	}
 	return m.commitBackupJobResult(ctx, logger, cluster, job.Name, next, succeeded)
 }

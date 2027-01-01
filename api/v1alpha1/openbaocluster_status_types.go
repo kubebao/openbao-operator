@@ -454,6 +454,12 @@ type BackupStatus struct {
 	// consecutiveFailures. A successful backup clears it.
 	// +optional
 	LastFailedJobUID types.UID `json:"lastFailedJobUID,omitempty"`
+	// LastFailedJobCreationTime orders failed Jobs after Kubernetes deletes the last counted Job.
+	// +optional
+	LastFailedJobCreationTime *metav1.Time `json:"lastFailedJobCreationTime,omitempty"`
+	// LastFailedJobName breaks ties between failed Jobs created in the same second.
+	// +optional
+	LastFailedJobName string `json:"lastFailedJobName,omitempty"`
 }
 
 // ReadReplicaStorageStatus captures observed storage state for the read-replica

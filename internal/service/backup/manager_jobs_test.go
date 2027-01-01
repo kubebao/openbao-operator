@@ -213,6 +213,12 @@ func TestBackupTerminalSelectionSurvivesListReordering(t *testing.T) {
 			require.Len(t, recorder.Events, 1)
 			require.Equal(t, 1, audits[logging.EventBackupJobFailed])
 		}
+		// Losing the first Job must not reverse the same-second tie break.
+		require.NoError(t, base.Delete(ctx, a))
+		check()
+		require.Equal(t, first, cluster.Status.Backup)
+		require.Len(t, recorder.Events, 1)
+		require.Equal(t, 1, audits[logging.EventBackupJobFailed])
 		// Time takes priority over the name for genuinely later attempts.
 		require.NoError(t, base.Create(ctx, failed("backup-c", now.Add(-time.Minute))))
 		check()
@@ -227,6 +233,9 @@ func TestBackupTerminalSelectionSurvivesListReordering(t *testing.T) {
 		check()
 		require.Equal(t, "d.snap", cluster.Status.Backup.LastBackupName)
 		require.Zero(t, cluster.Status.Backup.ConsecutiveFailures)
+		require.Empty(t, cluster.Status.Backup.LastFailedJobUID)
+		require.Nil(t, cluster.Status.Backup.LastFailedJobCreationTime)
+		require.Empty(t, cluster.Status.Backup.LastFailedJobName)
 		require.Equal(t, 2, audits[logging.EventBackupJobFailed])
 	})
 }
@@ -381,6 +390,17 @@ func checkOlderManualFailure(t *testing.T, reverse, recorded bool) {
 	assert.EqualValues(t, 2, cluster.Status.Backup.ConsecutiveFailures)
 	assert.Equal(t, 2, failures)
 	assert.Equal(t, 2, audit[logging.EventBackupJobFailed])
+	if !recorded {
+		// B's failure was counted without recovering its attempt. Deleting B
+		// leaves A as both the last recorded attempt and the only listed Job.
+		require.NoError(t, base.Delete(ctx, newBackupJobForCluster(cluster, second, time.Now())))
+		latest := cluster.Status.Backup.DeepCopy()
+		check("")
+		require.Equal(t, latest, cluster.Status.Backup)
+		require.Equal(t, 2, failures)
+		require.Equal(t, 2, audit[logging.EventBackupJobFailed])
+		return
+	}
 	third := add("C")
 	// B remains the recorded failure even when C has arrived.
 	order.listed = nil
