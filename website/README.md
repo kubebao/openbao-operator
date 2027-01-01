@@ -18,7 +18,10 @@ devenv shell make docs-serve
 ```
 
 Open <http://127.0.0.1:1313/>. Edit a page under `content/docs/` and check its live preview under `/next/docs/`.
-Fetch the release tags with `git fetch origin --tags` if a stable line reports a missing ref.
+If a stable line reports a missing ref, check its `sourceRef` and `branch` in
+[`data/version_lines.yaml`](data/version_lines.yaml). Fetch release tags with `git fetch origin --tags`.
+For a documentation fix pinned to a commit, fetch the branch that contains it, for example
+`git fetch origin release-0.7`.
 
 ## Build strictly
 
