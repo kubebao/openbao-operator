@@ -12,6 +12,7 @@ import (
 	"github.com/go-logr/logr"
 	"github.com/sigstore/cosign/v3/pkg/oci"
 	"github.com/sigstore/cosign/v3/pkg/oci/static"
+	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -59,19 +60,24 @@ type readerOnly struct {
 	crclient.Reader
 }
 
-func TestImageVerifier_LoadTrustedRoot_UsesEmbeddedWhenConfigAbsent(t *testing.T) {
+func TestImageVerifier_LoadTrustedRootSnapshot_UsesEmbeddedWhenConfigAbsent(t *testing.T) {
 	verifier := NewImageVerifier(logr.Discard(), fake.NewClientBuilder().Build(), nil)
 
-	trustedRoot, err := verifier.loadTrustedRoot(context.Background())
-	if err != nil {
-		t.Fatalf("loadTrustedRoot() error = %v", err)
-	}
-	if trustedRoot == nil {
-		t.Fatal("loadTrustedRoot() returned nil trusted root")
-	}
+	snapshot, err := verifier.loadTrustedRootSnapshot(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, fmt.Sprintf("sha256:%x", sha256.Sum256(embeddedTrustedRootJSON)), snapshot.identity)
+	require.NotNil(t, snapshot.material)
+	require.NotEmpty(t, snapshot.material.CTLogs())
 }
 
-func TestImageVerifier_LoadTrustedRoot_ConfigMap(t *testing.T) {
+func TestImageVerifier_LoadTrustedRootSnapshot_ConfigMap(t *testing.T) {
+	// Use different trust material so an embedded fallback fails the test.
+	var document map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal(embeddedTrustedRootJSON, &document))
+	delete(document, "ctlogs")
+	configuredRoot, err := json.Marshal(document)
+	require.NoError(t, err)
+
 	tests := []struct {
 		name        string
 		client      crclient.Client
@@ -86,7 +92,7 @@ func TestImageVerifier_LoadTrustedRoot_ConfigMap(t *testing.T) {
 					Namespace: "openbao-system",
 				},
 				Data: map[string]string{
-					trustedRootConfigMapKey: string(embeddedTrustedRootJSON),
+					trustedRootConfigMapKey: string(configuredRoot),
 				},
 			}),
 			config: &TrustedRootConfig{
@@ -151,22 +157,17 @@ func TestImageVerifier_LoadTrustedRoot_ConfigMap(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			verifier := NewImageVerifier(logr.Discard(), tt.client, tt.config)
 
-			trustedRoot, err := verifier.loadTrustedRoot(context.Background())
+			snapshot, err := verifier.loadTrustedRootSnapshot(t.Context())
 			if tt.wantErrPart != "" {
-				if err == nil {
-					t.Fatal("loadTrustedRoot() error = nil, want error")
-				}
-				if !strings.Contains(err.Error(), tt.wantErrPart) {
-					t.Fatalf("loadTrustedRoot() error = %q, want substring %q", err.Error(), tt.wantErrPart)
-				}
+				require.ErrorContains(t, err, tt.wantErrPart)
+				require.Zero(t, snapshot)
 				return
 			}
-			if err != nil {
-				t.Fatalf("loadTrustedRoot() error = %v", err)
-			}
-			if trustedRoot == nil {
-				t.Fatal("loadTrustedRoot() returned nil trusted root")
-			}
+			require.NoError(t, err)
+			require.Equal(t, fmt.Sprintf("sha256:%x", sha256.Sum256(configuredRoot)), snapshot.identity)
+			require.NotNil(t, snapshot.material)
+			require.NotEmpty(t, snapshot.material.RekorLogs())
+			require.Empty(t, snapshot.material.CTLogs())
 		})
 	}
 }
