@@ -20,6 +20,7 @@ import (
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
+	"github.com/kubebao/openbao-operator/internal/platform/resourceapply"
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 )
 
@@ -36,6 +37,7 @@ func TestVoterTemplateRolloutRealAPI(t *testing.T) {
 	t.Run("adopt-installed-pool", func(t *testing.T) { testAdoptInstalledPool(t, live, "existing") })
 	t.Run("adopt-joined-pool", func(t *testing.T) { testAdoptInstalledPool(t, live, "joined") })
 	t.Run("adopt-reader", func(t *testing.T) { testAdoptInstalledPool(t, live, "reader") })
+	t.Run("migrated-template", func(t *testing.T) { testMigratedTemplate(t, live) })
 	t.Run("growth", func(t *testing.T) { testSeparateGrowth(t, live, 3) })
 	t.Run("single voter growth", func(t *testing.T) { testSeparateGrowth(t, live, 1) })
 	cluster := newMinimalCluster("bao", "voter-rollout")
@@ -72,6 +74,41 @@ func TestVoterTemplateRolloutRealAPI(t *testing.T) {
 	require.ErrorContains(t, err, "previous controller")
 	require.NoError(t, live.Get(ctx, key, sts))
 	require.EqualValues(t, 3, portworkload.VoterPartition(sts))
+}
+
+// The 0.7 API migration recreated the StatefulSets under its own field manager.
+// A field that this release no longer renders must leave the template, or the
+// operator never replaces a voter. Other annotations of that manager stay.
+func testMigratedTemplate(t *testing.T, live client.WithWatch) {
+	t.Helper()
+	ctx := t.Context()
+	c := newMinimalCluster("migrated", "voter-rollout")
+	c.Spec.TLS.Enabled = false
+	c.Generation = 2
+	c.Status = openbaov1alpha1.OpenBaoClusterStatus{Initialized: true, CurrentVersion: c.Spec.Version}
+	spec := StatefulSetSpec{Name: c.Name, Pool: constants.LabelValueOpenBaoWorkloadPoolVoter, Replicas: c.Spec.Replicas}
+	seedVoterClaims(t, live, c, spec.Name, spec.Replicas)
+	c.Status.ControllerState = nil
+	m := NewManager(live, testScheme, "")
+	sts, err := buildStatefulSetForSpec(c, "fixture", true, spec, m.platform)
+	require.NoError(t, err)
+	require.NoError(t, preparePool(c, spec, nil, sts))
+	require.NoError(t, resourceapply.PrepareOwned(sts, c, testScheme))
+	retired := corev1.EnvVar{Name: "RETIRED", Value: "0.7"}
+	bao := &sts.Spec.Template.Spec.Containers[0]
+	bao.Env = append(bao.Env, retired)
+	sts.Annotations["example.com/external"] = "kept"
+	require.NoError(t, live.Create(ctx, sts, client.FieldOwner(constants.FieldOwnerAPIMigration)))
+	sts.Status = appsv1.StatefulSetStatus{Replicas: 3, ObservedGeneration: sts.Generation, CurrentRevision: "old", UpdateRevision: "old", ReadyReplicas: 3, UpdatedReplicas: 3}
+	require.NoError(t, live.Status().Update(ctx, sts))
+
+	require.NoError(t, m.EnsureStatefulSet(ctx, logr.Discard(), c, "fixture", spec))
+	require.NoError(t, live.Get(ctx, client.ObjectKeyFromObject(sts), sts))
+	require.NotContains(t, sts.Spec.Template.Spec.Containers[0].Env, retired)
+	require.Equal(t, "kept", sts.Annotations["example.com/external"])
+	require.NotEmpty(t, sts.Annotations[constants.AnnotationVoterRolloutPending])
+	_, err = m.rollOrdinary(ctx, logr.Discard(), c, sts)
+	require.NoError(t, err)
 }
 
 func testSeparateGrowth(t *testing.T, live client.WithWatch, initial int32) {

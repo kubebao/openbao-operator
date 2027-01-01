@@ -54,38 +54,76 @@ func ApplyObserved(ctx context.Context, c client.Client, obj client.Object, fiel
 	return response, nil
 }
 
+var podTemplate = fieldpath.MakePrefixMatcherOrDie("spec", "template")
+
 // PromoteCreateOwnership recovers an interrupted Create before an apply
 // or a dry run. Move only this manager's Update fields to Apply so omissions
-// remove them. Keep the returned resource version and clear managedFields.
+// remove them. Also take over the Pod template of a StatefulSet that the 0.7 API
+// migration recreated. Keep the returned resource version and clear managedFields.
 func PromoteCreateOwnership(ctx context.Context, c client.Client, obj client.Object, fieldOwner string) error {
 	defer obj.SetManagedFields(nil)
-	entries := obj.GetManagedFields()
-	for _, entry := range entries {
-		if entry.Manager == fieldOwner && entry.Subresource == "" && entry.Operation == metav1.ManagedFieldsOperationUpdate {
-			return promoteFields(ctx, c, obj, entry)
+	for _, entry := range obj.GetManagedFields() {
+		if entry.Operation != metav1.ManagedFieldsOperationUpdate {
+			continue
+		}
+		take, _, err := splitOwnership(obj, entry, fieldOwner)
+		if err != nil {
+			return err
+		}
+		if !take.Empty() {
+			return promoteFields(ctx, c, obj, entry.APIVersion, fieldOwner)
 		}
 	}
 	return nil
 }
 
-func promoteFields(ctx context.Context, c client.Client, obj client.Object, source metav1.ManagedFieldsEntry) error {
+// splitOwnership returns the fields that fieldOwner takes and those that stay
+// with their manager. The migration keeps its annotations, because they can
+// record an unfinished rollout.
+func splitOwnership(obj client.Object, entry metav1.ManagedFieldsEntry, fieldOwner string) (take, keep *fieldpath.Set, err error) {
+	take, keep = fieldpath.NewSet(), fieldpath.NewSet()
+	if entry.Subresource != "" || entry.Manager != fieldOwner && entry.Manager != constants.FieldOwnerAPIMigration {
+		return take, keep, nil
+	}
+	if entry.FieldsV1 == nil {
+		return nil, nil, fmt.Errorf("resource %s/%s has incomplete field ownership", obj.GetNamespace(), obj.GetName())
+	}
+	if err := take.FromJSON(entry.FieldsV1.GetRawReader()); err != nil {
+		return nil, nil, fmt.Errorf("failed to decode field ownership for %s/%s: %w", obj.GetNamespace(), obj.GetName(), err)
+	}
+	if entry.Manager == constants.FieldOwnerAPIMigration {
+		template := take.FilterIncludeMatches(podTemplate)
+		take, keep = template, take.RecursiveDifference(template)
+	}
+	return take, keep, nil
+}
+
+func promoteFields(ctx context.Context, c client.Client, obj client.Object, apiVersion, fieldOwner string) error {
 	fields := fieldpath.NewSet()
-	var promoted metav1.ManagedFieldsEntry
+	promoted := metav1.ManagedFieldsEntry{Manager: fieldOwner, APIVersion: apiVersion, FieldsType: "FieldsV1"}
 	var retained []metav1.ManagedFieldsEntry
 	for _, entry := range obj.GetManagedFields() {
-		if entry.Manager != source.Manager || entry.Subresource != "" || entry.APIVersion != source.APIVersion {
+		if entry.APIVersion != apiVersion {
 			retained = append(retained, entry)
 			continue
 		}
-		set := fieldpath.NewSet()
-		if entry.FieldsV1 == nil {
-			return fmt.Errorf("resource %s/%s has incomplete field ownership", obj.GetNamespace(), obj.GetName())
+		take, keep, err := splitOwnership(obj, entry, fieldOwner)
+		if err != nil {
+			return err
 		}
-		if err := set.FromJSON(entry.FieldsV1.GetRawReader()); err != nil {
-			return fmt.Errorf("failed to decode field ownership for %s/%s: %w", obj.GetNamespace(), obj.GetName(), err)
+		if take.Empty() {
+			retained = append(retained, entry)
+			continue
 		}
-		fields = fields.Union(set)
-		promoted = entry
+		fields, promoted.Time = fields.Union(take), entry.Time
+		if !keep.Empty() {
+			raw, err := keep.ToJSON()
+			if err != nil {
+				return fmt.Errorf("failed to encode field ownership: %w", err)
+			}
+			entry.FieldsV1 = metav1.NewFieldsV1(string(raw))
+			retained = append(retained, entry)
+		}
 	}
 	raw, err := fields.ToJSON()
 	if err != nil {
