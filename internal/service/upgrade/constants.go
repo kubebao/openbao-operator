@@ -48,9 +48,6 @@ const (
 	// ReasonPodNotReady indicates a pod failed to become ready within timeout.
 	ReasonPodNotReady = "PodNotReady"
 
-	// ReasonHealthCheckFailed indicates OpenBao health checks failed.
-	ReasonHealthCheckFailed = "HealthCheckFailed"
-
 	// ReasonPreUpgradeBackupFailed indicates the pre-upgrade backup failed.
 	ReasonPreUpgradeBackupFailed = "PreUpgradeBackupFailed"
 
@@ -90,7 +87,6 @@ const (
 	MessageUpgradeFailed              = "Upgrade failed: %s"
 	MessageStepDownTimeout            = "Leader step-down timed out for pod %s"
 	MessagePodNotReady                = "Pod %s failed to become ready within %v"
-	MessageHealthCheckFailed          = "OpenBao health check failed for pod %s: %s"
 	MessageDowngradeBlocked           = "downgrade from %s to %s is not supported"
 	MessageInvalidVersion             = "invalid target version %q"
 	MessageInvalidImageReference      = "invalid spec.image %q"

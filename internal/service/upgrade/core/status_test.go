@@ -104,7 +104,7 @@ func TestSetUpgradeFailed(t *testing.T) {
 		},
 		{
 			name:    "health check failed",
-			reason:  upgrade.ReasonHealthCheckFailed,
+			reason:  "HealthCheckFailed",
 			message: "Health check failed for pod cluster-0",
 		},
 	}

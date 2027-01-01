@@ -69,16 +69,6 @@ func readinessDeadline(spec *openbaov1alpha1.OpenBaoClusterSpec, probes *openbao
 	return time.Duration(min(seconds, upgrade.MaxRollingReadinessSeconds)) * time.Second
 }
 
-func podRevisionTimeout(podName string, cluster *openbaov1alpha1.OpenBaoCluster) upgradeTimeoutSpec {
-	deadline := rollingReadinessDeadline(cluster)
-	return upgradeTimeoutSpec{
-		Deadline: deadline,
-		Reason:   upgrade.ReasonPodNotReady,
-		Message:  fmt.Sprintf(upgrade.MessagePodNotReady, podName, deadline),
-		Error:    fmt.Sprintf("pod %s did not roll to update revision within %v", podName, deadline),
-	}
-}
-
 func podReadyTimeout(podName string, cluster *openbaov1alpha1.OpenBaoCluster) upgradeTimeoutSpec {
 	deadline := rollingReadinessDeadline(cluster)
 	return upgradeTimeoutSpec{
@@ -86,16 +76,6 @@ func podReadyTimeout(podName string, cluster *openbaov1alpha1.OpenBaoCluster) up
 		Reason:   upgrade.ReasonPodNotReady,
 		Message:  fmt.Sprintf(upgrade.MessagePodNotReady, podName, deadline),
 		Error:    fmt.Sprintf("pod %s did not become ready within %v", podName, deadline),
-	}
-}
-
-func podHealthTimeout(podName string, cluster *openbaov1alpha1.OpenBaoCluster) upgradeTimeoutSpec {
-	deadline := rollingReadinessDeadline(cluster) + upgrade.DefaultHealthCheckTimeout
-	return upgradeTimeoutSpec{
-		Deadline: deadline,
-		Reason:   upgrade.ReasonHealthCheckFailed,
-		Message:  fmt.Sprintf(upgrade.MessageHealthCheckFailed, podName, "timeout"),
-		Error:    fmt.Sprintf("OpenBao health check timeout for pod %s after %v", podName, deadline),
 	}
 }
 

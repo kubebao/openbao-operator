@@ -13,38 +13,26 @@ import (
 )
 
 func TestStartupBudgetExtendsRollingDeadline(t *testing.T) {
-	configured := &api.OpenBaoCluster{Spec: api.OpenBaoClusterSpec{
-		Probes: &api.ProbeConfig{Startup: &api.StartupProbeConfig{FailureThreshold: 180}},
-	}}
-	for _, stage := range []struct {
-		name string
-		spec upgradeTimeoutSpec
-	}{
-		{name: "revision", spec: podRevisionTimeout("bao-0", configured)},
-		{name: "ready", spec: podReadyTimeout("bao-0", configured)},
-		{name: "health", spec: podHealthTimeout("bao-0", configured)},
-	} {
-		for _, age := range []time.Duration{11 * time.Minute, 21 * time.Minute} {
-			t.Run(stage.name+"/"+age.String(), func(t *testing.T) {
-				started := metav1.NewTime(time.Now().Add(-age))
-				cluster := &api.OpenBaoCluster{
-					Spec: api.OpenBaoClusterSpec{Probes: &api.ProbeConfig{
-						Startup: &api.StartupProbeConfig{FailureThreshold: 180},
-					}},
-					Status: api.OpenBaoClusterStatus{Upgrade: &api.UpgradeProgress{StartedAt: &started}},
-				}
-				err := failUpgradeIfStartedTimeout(cluster, stage.spec)
-				if age < 20*time.Minute {
-					require.NoError(t, err, "a permitted slow start must not hit the old ten-minute deadline")
-					require.Nil(t, cluster.Status.Upgrade.Failure)
-				} else {
-					require.Error(t, err, "the extended startup budget must remain bounded")
-					require.NotNil(t, cluster.Status.Upgrade.Failure)
-					require.Contains(t, err.Error(), "20m", "the error must describe the effective deadline")
-				}
-			})
-		}
-	}
+	cluster := newPreUpgradeSnapshotCluster()
+	cluster.Spec.Replicas = 1
+	cluster.Spec.Probes = &api.ProbeConfig{Startup: &api.StartupProbeConfig{FailureThreshold: 180}}
+	m := &Manager{candidate: publishedCandidate(t, servingSnapshotVoters(cluster))}
+	inputs, err := m.transitionInputs(cluster)
+	require.NoError(t, err)
+
+	started := metav1.NewTime(time.Now().Add(-11 * time.Minute))
+	cluster.Status.Upgrade = &api.UpgradeProgress{Inputs: inputs, StartedAt: &started}
+	cluster.Spec.Probes = nil // A queued edit cannot shorten the accepted deadline.
+	timeout := podReadyTimeout(cluster.Name, cluster)
+	require.Equal(t, 20*time.Minute, timeout.Deadline)
+	require.NoError(t, failUpgradeIfStartedTimeout(cluster, timeout))
+	require.Nil(t, cluster.Status.Upgrade.Failure)
+
+	cluster.Status.Upgrade.StartedAt = &metav1.Time{Time: time.Now().Add(-21 * time.Minute)}
+	require.ErrorContains(t, failUpgradeIfStartedTimeout(cluster, timeout), "20m")
+	require.NotNil(t, cluster.Status.Upgrade.Failure)
+	require.Equal(t, upgrade.ReasonPodNotReady, cluster.Status.Upgrade.Failure.Reason)
+	require.Contains(t, cluster.Status.Upgrade.Failure.Message, "20m")
 }
 
 func TestDefaultRollingDeadlineUnchanged(t *testing.T) {
@@ -72,5 +60,5 @@ func TestRollingStartupBudgetCoversSequentialVoters(t *testing.T) {
 		Replicas: math.MaxInt32,
 		Probes:   &api.ProbeConfig{Startup: &api.StartupProbeConfig{FailureThreshold: 720}},
 	}}
-	require.Positive(t, podHealthTimeout("bao-0", cluster).Deadline, "oversized specs must not overflow the deadline")
+	require.Equal(t, time.Duration(upgrade.MaxRollingReadinessSeconds)*time.Second, rollingReadinessDeadline(cluster))
 }
