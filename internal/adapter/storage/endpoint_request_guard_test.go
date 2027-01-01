@@ -88,16 +88,22 @@ func TestStorageEndpointRequestGuardRejectsForbiddenDNSAtDialTime(t *testing.T) 
 	t.Parallel()
 
 	dialed := false
+	resolver := &recordingStorageEndpointRequestResolver{addrs: []netip.Addr{netip.MustParseAddr("203.0.113.10")}}
 	guard := storageEndpointRequestGuard{
-		resolver: fakeStorageEndpointRequestResolver{
-			"storage.example.test": []netip.Addr{netip.MustParseAddr("169.254.169.254")},
-		},
+		resolver: resolver,
 		dialContext: func(context.Context, string, string) (net.Conn, error) {
 			dialed = true
 			return nil, nil
 		},
 	}
 
+	req, err := http.NewRequest(http.MethodGet, "https://storage.example.test/", nil)
+	require.NoError(t, err)
+	require.NoError(t, guard.checkRedirect(req, nil))
+	require.Equal(t, "ip", resolver.network)
+
+	// A permitted redirect cannot authorize a different answer at dial time.
+	resolver.addrs = append(resolver.addrs, netip.MustParseAddr("169.254.169.254"))
 	conn, err := guard.guardedDialContext(context.Background(), "tcp", "storage.example.test:443")
 	require.Error(t, err)
 	assert.Nil(t, conn)

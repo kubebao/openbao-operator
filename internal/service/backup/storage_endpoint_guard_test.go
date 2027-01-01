@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/kubebao/openbao-operator/internal/adapter/storage"
+	"github.com/kubebao/openbao-operator/internal/port/blobstore"
 )
 
 func TestMain(m *testing.M) {
@@ -321,5 +322,5 @@ func urlHost(endpoint string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return normalizeEndpointHost(parsed.Hostname()), nil
+	return blobstore.NormalizeEndpointHost(parsed.Hostname()), nil
 }
