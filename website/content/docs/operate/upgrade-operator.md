@@ -25,7 +25,7 @@ verifiedBy:
   - internal/service/workload/static_unseal_source.go
   - internal/service/workload/configuration.go
   - internal/service/workload/voter_publication.go
-  - internal/service/workload/voter_withdrawal_test.go
+  - internal/service/workload/on_delete.go
   - internal/adapter/storage/gcs_service_account.go
   - config/policy/openbao-lock-controller-statefulset-mutations.yaml
   - .github/workflows/release.yml
@@ -138,6 +138,14 @@ If the cluster has never used BlueGreen, go to [Check the live installation](#ch
 6. Remove `spec.upgrade.blueGreen`, `spec.upgrade.requests.promote` and `spec.upgrade.requests.rollback`
    from the deployment source, if present. Apply the change and wait for the observed generation to catch up.
    Check the StatefulSet and storage UIDs, routing and application read again. Only the Pod UIDs may change. Stop if anything changed unexpectedly.
+
+### Adopt the settled voter StatefulSet
+
+Finish any pending upgrade, snapshot, template change or repair with the previous controller.
+Check that the partition is zero and every voter is Ready on the update revision. The new controller
+verifies the serving pool, then changes its strategy to `OnDelete` without changing the Pod template.
+Readers retain `RollingUpdate`. If a legacy partition or repair blocks adoption, resume the previous
+controller to finish or recover the operation. Do not clear the partition or edit status to force adoption.
 
 ## Remove the upgrade executor
 

@@ -202,7 +202,7 @@ Do not remove `spec.readReplicas` to release the voter template change. That rem
 
 A published template does not show that the voters use it. The read replicas keep their template, and their mismatch
 stops each reconciliation before the voter rollout. With more than one voter, all voters can stay on the old template
-until you repair the read replicas. Do not wait for new voter Pods first. Do not lower the StatefulSet partition or
+until you repair the read replicas. Do not wait for new voter Pods first. Do not change the StatefulSet strategy or
 delete voter Pods to force the rollout.
 
 After you withdraw the reduction:
@@ -226,7 +226,7 @@ After you withdraw the reduction:
    kubectl -n <namespace> get statefulset <voter-statefulset> -o json | \
      jq '{uid: .metadata.uid, generation: .metadata.generation, observed: .status.observedGeneration,
        change: (.spec.template.spec.containers[] | select(.name == "openbao") | .resources),
-       partition: .spec.updateStrategy.rollingUpdate.partition, updateRevision: .status.updateRevision}'
+       strategy: .spec.updateStrategy.type, updateRevision: .status.updateRevision}'
    {{< /command >}}
 
    Continue only if `change` shows the requested value, `generation` equals `observed`, and Raft still lists every

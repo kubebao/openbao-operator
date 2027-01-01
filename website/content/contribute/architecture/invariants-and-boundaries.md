@@ -151,7 +151,7 @@ field can clear it. The writer checks the UID again before copying the result ba
 If the cluster was replaced after a successful write, the caller gets an error and keeps its original observation.
 
 Before recording rolling upgrade progress, failure or completion, Lifecycle compares the live `status.upgrade`
-checkpoint with the one it observed. An older pass cannot restore a retired checkpoint or undo a partition change
+checkpoint with the one it observed. An older pass cannot restore a retired checkpoint or overwrite newer observations
 within the same execution. An ordinary progress write can accept an identical result that another pass saved.
 
 During rolling execution or lock contention on an active upgrade, the failure reporter updates metrics

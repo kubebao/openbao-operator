@@ -99,7 +99,7 @@ During a rolling upgrade or template rollout, it requests another check in five 
 are Ready. If the serving StatefulSet still refers to an earlier request under the rolling strategy,
 the operator also checks more often for up to one normal interval after `VoterTemplateCurrent` becomes `Unknown`.
 If the request has to wait for an upgrade, that interval starts when the upgrade finishes.
-Reconciliation can take longer. A partition retained from the previous operator does not trigger faster checks.
+Reconciliation can take longer.
 
 For example, an upgrade can commit to five voters before you request a reduction to three.
 The operator reports five in `status.voters.publishedReplicas`. The new request sets `spec.replicas` to three. At this point,
@@ -145,8 +145,13 @@ newer edit to `spec.version`.
 | `Upgrading` message | What to check |
 | --- | --- |
 | Preparing to upgrade | Compare the accepted version with the request. The operator can still be checking a replacement request or stopping an earlier snapshot. |
-| Taking a snapshot | Check the pre-upgrade snapshot Job. The operator waits for the required snapshot before it replaces a voter. |
+| Taking a snapshot | Check the pre-upgrade snapshot Job. The operator waits for the required snapshot before it publishes either pool. |
 | Rolling upgrade in progress | Compare the published voter count, Pod revisions and observed OpenBao version with the accepted target. |
+
+The `status.upgrade.currentPartition` field and the `openbao_upgrade_partition` metric report how many
+voters remain to be observed Ready on the accepted revision. A leader can remain on the old revision
+while lower ordinals update. Check `status.upgrade.completedPods` for the observed ordinals. With
+`OnDelete`, the StatefulSet's `currentRevision` can still refer to the old revision after convergence.
 
 `status.lastUpgrade` keeps the last attempt that ended. Its `outcome` is `Succeeded`, `Failed` or `Cancelled`.
 Match the cluster UID, the `targetVersion` and `finishedAt` before attributing an outcome to a request. A retry gets

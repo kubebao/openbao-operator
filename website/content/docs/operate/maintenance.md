@@ -113,7 +113,7 @@ members are nonvoting read replicas. Otherwise, it keeps the voter count and tri
 
 During a rollout, the operator checks the published inputs again before it replaces another voter. If every
 voter in an `OnDelete` repair is already Ready on the corrected template, the operator can finish the repair
-without reading the old unseal Secret. It still checks Raft health before restoring `RollingUpdate`. If you
+without reading the old unseal Secret. It still checks Raft health before finishing the rollout. If you
 restored the previous reference, reapply the change after the rollout and reduction finish.
 
 If the published template needs a missing self-initialization ConfigMap, the operator can restore an inert
@@ -144,39 +144,18 @@ highest-ordinal Pod UID, StatefulSet owner, and current revision. Only the targe
 current replica. During voter recovery, the read StatefulSet must have matching current and update revisions.
 If you remove `spec.readReplicas`, voter recovery still checks every reader in the live read StatefulSet until it drains.
 
-If you reduce `spec.replicas` after the operator publishes an upgrade but before it replaces any voter, the
-StatefulSet can have two revisions. The operator verifies the target version and rendered template at the live
-replica count before removing a peer from either pool. If you reduce both pools, the operator waits for
-Kubernetes to report the final voter count before removing a read peer. If the template also changes, scale-down waits.
-You can still enable or disable maintenance during this hold. To resume, revert the additional template change
-on the `OpenBaoCluster` and reapply it after the upgrade. A pending voter restart can wait until the upgrade
-finishes, even if the read replicas have already restarted.
+An accepted upgrade keeps its voter and reader counts. If you request fewer voters during the
+upgrade, the operator defers the reduction until the rollout finishes. When both pools shrink,
+the operator waits for Kubernetes to observe the voter decrement before removing a read peer.
 
-Before you withdraw an upgrade, check both pools. The partition must protect every voter, and all voters must
-be ready on the original revision. The read StatefulSet and its Pods must still use the original OpenBao image.
-If the read pool has received the target image, keep the target version and image and let the upgrade finish.
+To [withdraw an upgrade](../upgrades/#withdraw-a-version-change-before-the-upgrade-starts),
+restore the original version and image before `status.upgrade` appears. Once an attempt starts,
+let it finish before changing the version or reducing the voter count.
 
-If these conditions hold and the upgrade has not started, restore `spec.version` and `spec.image` to the
-running version and image. If you also reduce `spec.replicas`, the operator restores the template at the live
-voter count before it prepares the first decrement.
-
-If the replica write fails after peer removal and the departing voter becomes unready or starts terminating,
-the operator can finish the interrupted decrement while the upgrade is frozen. The StatefulSet must reflect the
-current cluster generation. The partition must still protect every voter, and no Pod can have moved to the new
-revision. Recovery preserves the template and partition. The upgrade starts separately.
-
-If the interrupted write affects a read replica, the voter revisions normally must match. A frozen rolling
-upgrade permits recovery with two voter revisions when you still request at least one reader. The voter count
-must match the request. Every voter must remain Ready on the original revision under a full partition.
-
-Before the upgrade starts, the published voter template must match the current cluster generation. At the
-initial checkpoint, the operator verifies the voter publication recorded by the upgrade. A later change to
-the requested reader count can advance the generation without invalidating that publication. Older upgrades
-without a recorded publication still require the current generation.
-
-After the Raft observations, the operator rechecks the voter StatefulSet, the retained Pods, and the identity
-of the departing reader. It finishes only the interrupted decrement, even if you requested a further reduction.
-The upgrade still waits for the read pool to converge before releasing a voter.
+If Raft removed a peer before the replica write failed, the operator can finish that decrement
+after it verifies the retained Pods and the companion StatefulSet. A held legacy partition or
+mixed revisions block recovery. Complete a legacy rollout with the controller that started it.
+After a recovered decrement, the operator checks both pools again before removing another peer.
 
 Recovery compares two authenticated configurations that bracket fresh retained-member health checks. The member
 IDs, normalized addresses, roles, and leader must match. OpenBao 2.6.4 returns a zero configuration index, so

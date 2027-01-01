@@ -35,7 +35,6 @@ verifiedBy:
   - internal/app/openbaocluster/infra_scale_down_decision.go
   - internal/app/openbaocluster/infra_scale_down_resume_decision_test.go
   - internal/app/openbaocluster/infra_scale_down_resume.go
-  - internal/app/openbaocluster/infra_scale_down_resume_frozen_test.go
   - internal/app/openbaocluster/infra_restart_ordering.go
   - internal/app/openbaocluster/infra_read_pool_test.go
   - internal/app/openbaocluster/infra_operational_ordering_test.go
@@ -96,7 +95,9 @@ verifiedBy:
   - internal/service/upgrade/rolling/snapshot_job.go
   - internal/service/upgrade/rolling/snapshot_results.go
   - internal/service/upgrade/rolling/retry.go
-  - internal/service/upgrade/rolling/retry_reset.go
+  - internal/service/upgrade/rolling/transition.go
+  - internal/service/upgrade/rolling/preparation.go
+  - internal/service/upgrade/rolling/transition_integration_test.go
   - internal/service/upgrade/rolling/snapshot_job_test.go
   - internal/service/upgrade/rolling/snapshot_workflow.go
   - internal/service/upgrade/rolling/workflow_prepare.go
@@ -104,13 +105,12 @@ verifiedBy:
   - internal/service/upgrade/rolling/manager.go
   - internal/service/upgrade/rolling/raft_rollout.go
   - internal/service/upgrade/rolling/publication_integration_test.go
-  - internal/service/workload/reader_withdrawal.go
+  - internal/service/workload/on_delete.go
+  - internal/service/workload/replacement.go
   - internal/service/workload/voter_publication.go
   - internal/service/workload/voter_rollout.go
   - internal/service/workload/voter_rollout_integration_test.go
   - internal/service/workload/voter_scale_down.go
-  - internal/service/workload/voter_template_repair.go
-  - internal/service/workload/voter_withdrawal_test.go
   - internal/service/workload/voter_rollout_health.go
   - internal/service/workload/finalization_provenance.go
   - test/integration/scale_down_restore_test.go
@@ -168,8 +168,8 @@ multi-voter rollout.
 | Initialization | Detect or perform initialization, persist the appropriate status, and make the first Autopilot attempt |
 
 The workload service checks the required TLS Secret and shared volume claims before it stages the
-configuration in the pool's ConfigMap. It then publishes the StatefulSet template. A full partition can
-still recreate a Pod from `currentRevision`, so the previous template needs its own input after either write.
+configuration in the pool's ConfigMap. It then publishes the StatefulSet template. Pods from the previous revision
+can continue to mount the earlier source until their replacements converge.
 
 For a new pool, the operator creates the StatefulSet with its initial replica count. For an existing
 pool, server-side apply preserves the observed count. Omitting a previously owned field can reset it to
@@ -184,8 +184,8 @@ Older init images read the same path. An installed template that reads the origi
 keeps it until the HCL changes. Reverting the edit selects the original content by digest.
 
 Before the service removes earlier sources, Kubernetes must observe the StatefulSet generation and report
-all requested replicas as updated and Ready. A rolling update also requires matching revisions and all
-replicas at `currentRevision`. During an `OnDelete` repair, `currentRevision` can remain unchanged
+all requested replicas as updated and Ready. Readers also require matching revisions and all replicas
+at `currentRevision`. On an `OnDelete` voter StatefulSet, `currentRevision` can remain unchanged
 after every Pod has been replaced. The service checks the live Pods in either case. Each must
 belong to the StatefulSet, run `updateRevision`, be Ready and mount the accepted source. A terminating
 Pod delays cleanup. The service rechecks the StatefulSet generation and revision before cleanup.
@@ -205,8 +205,8 @@ self-init marker and verify it on the next pass.
 Workload clears `VoterStartupInputsMissing` when the check succeeds, all repaired voters use the corrected
 template and are Ready, or the requested voter count reaches or exceeds the published count. A temporary
 hold on the replica change does not cancel the reduction. If the rollout finishes before Workload saves
-the status update, Workload clears the error when the StatefulSet reports matching revisions for its
-current generation with no repair or retry hold. Scale-down still waits for voter readiness and Raft health.
+the status update, Workload clears the error when the StatefulSet reports all replicas updated for
+its current generation with no pending replacement. Scale-down still waits for voter readiness and Raft health.
 
 Tenant permissions follow the current unseal reference. If Kubernetes denies access to a Secret in the
 published template, Workload holds replacements and retries. Restoring the previous unseal reference lets
@@ -376,43 +376,53 @@ as non-voters. The controller refuses that state, so the administrator restarts 
 previous operator first. Registration preserves the revision suffix of the StatefulSet. After that, the pool rolls,
 grows and upgrades like any other.
 
-The 0.7 operator also holds an ordinary template in some cases, for example until a snapshot succeeds for a
-new image at the same version. It marks the fingerprint with `deferred:`. Workload ignores that prefix and
-finishes the template as an ordinary rollout.
+Workload adopts a settled voter StatefulSet with a conditional strategy patch that leaves the Pod
+template intact. A held partition, unfinished upgrade or legacy repair requires recovery on the
+previous controller. Changing the strategy while a partition still protects the serving voters
+would let Kubernetes start an unapproved template after a node failure.
 
 ### Distinguish an image change from an upgrade
 
 Only a different semantic version starts an upgrade. A leading `v` or another image for the installed version
-is an ordinary rollout: Workload publishes the template under a full partition and releases one voter at a time
-after the Raft checks. Admission rejects an edit that only adds or removes the leading `v`. If an earlier edit
+is an ordinary rollout. Workload publishes the template and replaces one voter at a time after the
+Raft checks. Admission rejects an edit that only adds or removes the leading `v`. If an earlier edit
 left the two spellings in spec and status, `ServesRequestedVersion` treats them as equal.
 
 Registration can omit the leading `v`. When the voter StatefulSet has converged, Lifecycle keeps the spelling
 that Workload recorded with the template.
 
-### Keep the snapshot across retries
+### Authorize the transition before publishing a pool
 
-A partition over all voters proves that no voter has been replaced. Workload publishes a correction under that
-partition, and a retry with Ready voters continues from it. Lifecycle can still take a missing snapshot. It
-checks the partition before it starts the Job and again before it records success.
+Lifecycle takes the operation lock and records the source and target versions, serving pool identity,
+transition hash and recovery policy. Preparation tracks the snapshot Job by name and UID. A different
+backup destination or executor requires a new Job. A schedule or retention edit does not affect the
+recovery point. The operator waits for a superseded worker to stop before starting its replacement.
 
-After the first release, or if a voter is unavailable, the retry switches the StatefulSet to `OnDelete`.
-Lifecycle then skips a newly requested snapshot. The strategy itself marks the retry. An ordinary repair also
-uses `OnDelete` and records its template in `openbao.org/voter-template-repair`. The reset plan in
-`openbao.org/voter-retry-reset` lists the Pod UIDs that one retry can replace, so a restart cannot reset a
-voter twice. A new correction starts a new plan after Kubernetes has recreated every voter. Each remaining
-reset still requires a fresh Raft check.
+After preparation, one status write moves the authorization to `status.upgrade`. The inputs bind
+the serving counts, resolved images, pool UIDs, template fingerprints, snapshot receipt and readiness
+budget. The operator can revalidate voter resources and placement before publishing the voters.
+It invalidates earlier conditional writes before it updates the proposed fingerprint. A change that
+invalidates the transition requires fresh preparation or holds the attempt.
 
-The manager selects the snapshot Job by cluster generation before scheduling cleanup. A spec edit supersedes an
-unfinished Job even when the target version stays the same. The manager checks ownership and uses a resource
-version precondition to set the older Job's active deadline to one second. It preserves any existing cleanup
-delay after completion. A late success from the older Job cannot satisfy the new generation's snapshot
-requirement. If cleanup fails, Lifecycle can still release an idle lock or process a regular backup. It schedules
-a retry after one minute or at the next earlier reconciliation.
+The owned StatefulSet stores the accepted template for each pool. Workload stages its configuration
+before the conditional write. The target fingerprint, owner and StatefulSet UID let Lifecycle
+distinguish a committed write with a lost reply from drift or a recreated pool. It keeps each
+publication fixed through convergence or an authorized correction.
 
-Workload sets the partition before it publishes the new template. Lifecycle binds the upgrade to the published
-fingerprint and checks Raft health before each replacement. A pending scale-down refreshes the publication at
-the live replica count before preparing a peer removal.
+Readers use native `RollingUpdate`. Lifecycle confirms the reader revision, configuration, Pod UIDs
+and OpenBao health before voter publication and before each voter disruption. Voters use `OnDelete`.
+Kubernetes can use a published template immediately if a voter disappears for any reason.
+
+Workload records the selected Pod UID on the voter StatefulSet. It replaces stale standbys first
+and requests a leadership transfer before replacing a stale leader. It checks the remaining voters'
+readiness, voting membership and fresh Autopilot progress. Deletion requires the observed Pod UID
+and resource version. A restart or uncertain response leads to a fresh inventory. The controller
+must resolve the previous selection before it can disrupt another voter.
+
+Completion requires every voter to be Ready on the accepted revision. Lifecycle rechecks Pod UIDs
+after its OpenBao probes. A failed upgrade requires a new retry token. Only a retry of an already
+published voter target can authorize a correction with mixed revisions. A single unavailable voter
+can be repaired after the remaining voters pass the Raft checks.
 
 ### Scale down during a voter rollout
 
@@ -424,69 +434,23 @@ missing, the service can recreate it only from a matching render. The controller
 removal. When the check recovers, the controller clears its `VoterScaleDownCheckFailed` error, even if the rollout
 still needs another Raft observation. This check preserves errors from other workload steps.
 
-If a later request changes the version or image, the service checks the live voter Pods. Before the first
-replacement, a full partition and the `openbao.org/voter-template-version` annotation on the StatefulSet distinguish
-a same-version image change from a frozen upgrade. This works with digest references and custom tags. Without a
-recorded version, an unreleased image change waits. After the first release, updated voters must use the published
-image. If the previous image differs, a ready voter on the update revision must report the current OpenBao version
-through service registration. While scale-down waits for the rollout, the controller keeps maintenance
-annotations on owned StatefulSets and Pods in sync with `spec.maintenance.enabled`.
-
-During an `OnDelete` repair, the service replaces voters only when the repair marker matches the published
-template. When the StatefulSet reports all voters updated, Workload verifies that each Pod belongs to the
-StatefulSet, is Ready, runs the corrected revision and mounts its configuration. It can then finish the repair
-without reading the old unseal Secret. It rechecks the scale-down decision, Raft health at the published
-replica count and StatefulSet identity before it restores `RollingUpdate`. This step cannot delete a Pod.
-
-During a failed upgrade retry, infrastructure publishes the requested generation at the live replica count.
-Before Lifecycle resets a voter, it checks Raft health, the mounted configuration and the retry request.
-If the cluster has read replicas, Lifecycle first checks that each reader is healthy on its published
-revision and that both pools use the retry image and startup budget.
-
-If the deferred marker arrives before the new template, a ready pool can still have matching revisions.
-Matching revisions need no repair. The removal check verifies the startup inputs after the adapter reads the
-Raft membership, so an interrupted decrement can finish when the departing peer is already absent. With two
-voters, Workload verifies the inputs first because an absent peer does not confirm the removal.
-
-Once the StatefulSet reports matching revisions and the repair has finished, the usual scale-down checks run
-before each decrement. A version upgrade with a frozen partition follows the staged scale-down path. Lifecycle
-controls when the version rollout starts.
+An accepted upgrade keeps the serving counts through completion. A pending reduction cannot change
+the voters required for the Raft check. A voter that needs a filesystem restart waits for a pending
+template rollout to finish. Both checks use the observed serving pool.
 
 ### Coordinate voter and read-replica changes
 
-Before removing a Raft peer, `assessPools` compares both StatefulSets with the requested replica counts.
-The operator reduces one pool at a time. A reduction writes only the replica count. Template publication
-and growth run in separate steps after the reduction. If a pause interrupts growth after an upgrade
-template reaches the StatefulSet, the operator revalidates the frozen template at the live count.
-A later reconciliation can increase the replica count while the partition still protects every voter.
-
-If the controller stops between voter and reader publication, Lifecycle can already have accepted the
-voter revision. Infrastructure checks the live cluster and the accepted voter StatefulSet before it
-resumes reader publication. The readers must use the verified voter image and the published startup
-budget. A later probe edit waits. If the pools cannot converge by the original deadline, Lifecycle
-records a failed upgrade and keeps the remaining voters in place.
-
-`AssessVoters` compares the version recorded on the voter template with `status.currentVersion`. If the request
-returns to the installed version while the template holds another one, Workload withdraws the upgrade. It never
-rolls a reader back. If the read StatefulSet is absent, the operator checks status and queries the API server
-for reader Pods and data claims by name. It also checks that the held voters are the only Raft members. Only
-then can Infrastructure publish the original voter template and create a requested pool.
-
-- **Hold both replica counts.** A frozen voter upgrade needs a refresh or withdrawal. Even an interrupted
-  read-replica decrement waits. Before a withdrawal, Workload confirms that every frozen voter and every reader
-  still runs the original image. A drained read pool also satisfies this check if the request has no readers.
-- **Allow recovery only.** Both pools must shrink, or the voter StatefulSet's `status.replicas` still exceeds
-  `spec.replicas` while the read pool must shrink. Voter recovery needs the remaining read peers. The operator
-  can finish an interrupted read-replica decrement, but it defers new read peer removals.
-- **Reconcile the read pool.** In all other cases, the operator can prepare a new read peer removal after
-  the scale-down checks pass. The decrement leaves the voter workload unchanged.
+If a version request also adds voters, the new ordinals join the serving version first.
+If both pools shrink, the operator waits for Kubernetes to observe the voter decrement before
+preparing a new reader removal. An interrupted replica write can resume only after the controller
+confirms the retained members and the absence of the departing peer.
 
 Infrastructure reads the current `OpenBaoCluster` before it asks the Raft adapter to prepare a reduction.
 The adapter repeats the check after remote reads, before changing Autopilot, requesting a leader step-down,
 or removing a peer. For both pools, this check also reads the live StatefulSet again. The spec, ownership,
 readiness, and revisions must still match the observation that started the removal. For voters, it also
-verifies the inputs that a remaining voter needs to restart. If a full partition holds the pool on its
-current revision, those inputs come from the first voter Pod, not from the published template.
+verifies the inputs that a remaining voter needs to restart. A retained Pod can identify the configuration key
+needed to repair a legacy mount. That repair cannot authorize a voter restart.
 
 If this check refuses a voter Autopilot change, the adapter makes no change and reads the Raft membership. If the
 departing peer is already absent and the retained voters are confirmed, the replica decrement can finish and a
@@ -530,15 +494,10 @@ Before holding an existing cluster, Restore checks its StatefulSets against the 
 by managed `Resume`. A count mismatch fails the prepared request. Restore retries lock release during
 terminal cleanup if necessary. The workload controller can resume scaling after the lock clears.
 
-The operator checks for an interrupted decrement before preparing a new removal. During a frozen rolling
-upgrade, the voter StatefulSet can report different `status.currentRevision` and `status.updateRevision` values.
-When they differ, the [recovery prerequisites](../../../docs/operate/maintenance/#scale-with-the-parent-resource)
-depend on which pool had the interrupted write.
-
-- **Read-replica recovery** requires the published voter count to match `spec.replicas` on the `OpenBaoCluster`.
-  The cluster must still request at least one read replica.
-- **Voter recovery** can finish a decrement while the StatefulSet still specifies more voters than requested.
-  For example, if Raft has removed the fourth voter, the operator can finish the write from four to three.
+The operator checks for an interrupted decrement before preparing a new removal. Both pools
+must have settled revisions and no held partition. On an `OnDelete` StatefulSet the serving
+revision is `status.updateRevision`. Recovery checks each retained Pod against that revision
+and pins its UID across the Raft reads. See the [recovery prerequisites](../../../docs/operate/maintenance/#scale-with-the-parent-resource).
 
 Recovery verifies membership twice, rechecks identities and patches only the replica count. A conflict requires
 a fresh observation. The operator requeues after each recovered decrement.

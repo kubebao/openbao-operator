@@ -204,15 +204,16 @@ Lifecycle runs only rolling upgrades. If a prior operator managed a BlueGreen cl
 a [verified switch to RollingUpdate](/next/docs/operate/upgrade-operator/#switch-to-rollingupdate-before-upgrading)
 before it adopts the serving StatefulSet. It cannot finish an earlier promotion or rollback.
 
-The rolling manager checks version and image policy, operation ownership, health, and any required snapshot
-before proceeding. It waits for the read pool to converge on the target before replacing voters. It then
-releases one voter at a time in reverse ordinal order. On a multi-voter cluster, it coordinates leader
-step-down and checks Raft health and catch-up before it releases the next voter. A partial rollout can
-leave voters at different versions. Recovery resumes from the recorded attempt.
+The rolling manager checks the version, image policy, operation ownership, health and snapshot
+before it authorizes publication. Readers must converge before the voter StatefulSet can change.
+Workload replaces stale standbys before it transfers leadership and replaces the old leader.
+Each replacement requires fresh Raft health and catch-up checks. A partial rollout can leave voters
+at different versions. Recovery resumes from the observed pools and the recorded attempt.
 
 | Package | Responsibility |
 | --- | --- |
-| `internal/service/upgrade/rolling` | Snapshot orchestration, StatefulSet partition, reader and voter checks, leader step-down, retries, and completion |
+| `internal/service/upgrade/rolling` | Transition authorization, snapshot orchestration, reader checks, retries and completion |
+| `internal/service/workload` | Pool publication, voter selection, Raft checks, leadership transfer and conditional Pod deletion |
 | `internal/service/upgrade/core` | Operation lock and status helpers |
 | `internal/service/upgrade/snapshot` | Snapshot validation, Job preparation, and existing Job results |
 | `internal/service/upgrade/raftops` | OpenBao clients for single voters and leader discovery from Pod labels |
