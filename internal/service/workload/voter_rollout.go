@@ -44,7 +44,7 @@ func (m *Manager) AssessTransition(ctx context.Context, logger logr.Logger, c *o
 	}
 	next.ResolvedImage = portworkload.OpenBaoContainerImage(&desired.Spec.Template.Spec)
 	next.ResolvedInitImage = portworkload.ConfigInitContainerImage(&desired.Spec.Template.Spec)
-	next.TargetHash, err = renderedTarget(next.Voters, desired)
+	next.VoterTarget, err = renderedTarget(next.Voters, desired)
 	if err != nil {
 		return err
 	}

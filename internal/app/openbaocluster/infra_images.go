@@ -143,7 +143,7 @@ func (r *infraReconciler) verifyPublishedImages(ctx context.Context, logger logr
 		return err
 	}
 	if r.next != nil {
-		r.next.RecordVerifiedPublication(cluster)
+		r.next.RecordImagePolicyApproval(cluster)
 	}
 	return nil
 }

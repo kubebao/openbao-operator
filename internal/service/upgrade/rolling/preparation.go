@@ -24,7 +24,7 @@ import (
 func (m *Manager) acceptPreparation(ctx context.Context, c *api.OpenBaoCluster) error {
 	p := c.Status.RollingPreparation()
 	candidate := m.candidate
-	if candidate == nil || candidate.Voters == nil || candidate.Voters.UID == "" || candidate.TargetHash == "" || candidate.TransitionHash == "" {
+	if candidate == nil || candidate.Voters == nil || candidate.Voters.UID == "" || candidate.VoterTarget == "" || candidate.TransitionHash == "" {
 		return fmt.Errorf("a verified rolling target and voter pool are required")
 	}
 	if p == nil {

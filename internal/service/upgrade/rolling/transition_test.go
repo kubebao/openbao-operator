@@ -27,7 +27,7 @@ func acceptedTransition(t *testing.T) (*Manager, *api.OpenBaoCluster) {
 	m := readySnapshotManager(c, sts)
 	require.NoError(t, m.reader.Get(t.Context(), client.ObjectKeyFromObject(sts), sts))
 	next := publishedCandidate(t, sts)
-	next.TargetHash = "proposed"
+	next.VoterTarget = "proposed"
 	m = m.WithCandidate(next)
 	in, err := m.transitionInputs(c)
 	require.NoError(t, err)
@@ -115,13 +115,13 @@ func TestRollingPublicationRechecksExactFailureCheckpoint(t *testing.T) {
 	c.Status.Upgrade.Failure = &api.ControllerErrorStatus{Reason: " "}
 	require.NoError(t, m.client.Status().Update(ctx, c))
 	published := false
-	m.candidate.Publish = func(ctx context.Context, _ logr.Logger, live *api.OpenBaoCluster) (recon.Result, error) {
-		require.NoError(t, m.candidate.BeforeVoters())
+	m.candidate.PublishVoters = func(ctx context.Context, _ logr.Logger, live *api.OpenBaoCluster, recheck func() error) (recon.Result, error) {
+		require.NoError(t, recheck())
 		published = true
 		changed := live.DeepCopy()
 		changed.Status.Upgrade.Failure = nil
 		require.NoError(t, m.client.Status().Update(ctx, changed))
-		require.ErrorIs(t, m.candidate.BeforeVoters(), errRolloutRetry)
+		require.ErrorIs(t, recheck(), errRolloutRetry)
 		return recon.Result{}, portworkload.ErrVoterRolloutWaiting
 	}
 	_, err := m.Reconcile(ctx, testLogger(), c)

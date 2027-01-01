@@ -19,6 +19,8 @@ import (
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 )
 
+const warnImageFailurePolicy = "Warn"
+
 type installedVerifier string
 
 func (v installedVerifier) Verify(_ context.Context, ref string, _ imageverify.VerifyConfig) (string, error) {
@@ -137,11 +139,19 @@ func TestPublishedUpgradeVerifiesAcceptedImagesUnderLivePolicy(t *testing.T) {
 	next := &portworkload.UpgradeCandidate{}
 	_, err = f.r.WithCandidate(next).reconcile(t.Context(), logr.Discard(), c)
 	require.NoError(t, err)
-	require.True(t, next.VerifiedPublication(c))
+	require.True(t, next.ImagePolicyAllowsPublication(c))
 	require.Equal(t, sts.Spec.Template, f.set(heldVoters).Spec.Template)
 	f.r.deps.ImageVerification.OperatorImageVerifier = installedVerifier("no-longer-trusted")
 	next = &portworkload.UpgradeCandidate{}
 	_, err = f.r.WithCandidate(next).reconcile(t.Context(), logr.Discard(), c)
 	require.ErrorContains(t, err, "policy=Block")
-	require.False(t, next.VerifiedPublication(c))
+	require.False(t, next.ImagePolicyAllowsPublication(c))
+
+	c.Spec.OperatorImageVerification.FailurePolicy = warnImageFailurePolicy
+	next = &portworkload.UpgradeCandidate{}
+	_, err = f.r.WithCandidate(next).reconcile(t.Context(), logr.Discard(), c)
+	require.NoError(t, err)
+	require.True(t, next.ImagePolicyAllowsPublication(c), "Warn allows the accepted images despite the failed check")
+	c.Status.Upgrade.ExecutionID = "another-attempt"
+	require.False(t, next.ImagePolicyAllowsPublication(c))
 }

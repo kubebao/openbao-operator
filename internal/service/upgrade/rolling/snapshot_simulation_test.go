@@ -440,9 +440,9 @@ func (w *snapshotWorld) controllers(s *simulation.Schedule) simulation.Controlle
 		if !w.preparationBlocked && cluster.Spec.Version == snapshotDesiredVersion {
 			dispatch := s.Current().ID
 			candidate.Voters = w.set()
-			candidate.TargetHash, candidate.TransitionHash = w.request.TargetHash, w.request.TargetHash
+			candidate.VoterTarget, candidate.TransitionHash = w.request.TargetHash, w.request.TargetHash
 			candidate.ResolvedImage, candidate.ResolvedInitImage = w.image, "init"
-			candidate.Publish = func(ctx context.Context, _ logr.Logger, c *api.OpenBaoCluster) (recon.Result, error) {
+			candidate.PublishVoters = func(ctx context.Context, _ logr.Logger, c *api.OpenBaoCluster, _ func() error) (recon.Result, error) {
 				require.Equal(w.t, dispatch, s.Current().ID, "reused a previous assessment")
 				return w.publish(ctx, c)
 			}

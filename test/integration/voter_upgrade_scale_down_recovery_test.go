@@ -68,7 +68,7 @@ func TestVoterUpgradeHoldsPublicationForSnapshot(t *testing.T) {
 		require.NoError(t, k8sClient.Get(ctx, key, f.cluster))
 		_, err := app.NewInfraReconciler(f.deps).WithCandidate(&next).Reconcile(ctx, logr.Discard(), f.cluster)
 		require.NoError(t, err)
-		require.NotNil(t, next.Publish)
+		require.NotNil(t, next.PublishVoters)
 		requireUnchanged()
 		return next
 	}
@@ -76,7 +76,7 @@ func TestVoterUpgradeHoldsPublicationForSnapshot(t *testing.T) {
 	for _, p := range []*api.RollingPreparation{
 		nil,
 		{PoolUID: string(stale.Voters.UID), TargetHash: "different-workload"},
-		{PoolUID: "different-pool", TargetHash: stale.TargetHash},
+		{PoolUID: "different-pool", TargetHash: stale.TransitionHash},
 	} {
 		current := f.cluster.DeepCopy()
 		current.Status.OperationLock = &api.OperationLockStatus{Operation: api.ClusterOperationUpgrade, Holder: constants.UpgradeLockHolder}
@@ -84,27 +84,27 @@ func TestVoterUpgradeHoldsPublicationForSnapshot(t *testing.T) {
 			p.Attempt, p.FromVersion, p.TargetVersion = "fixture", current.Status.CurrentVersion, current.Spec.Version
 		}
 		current.Status.SetRollingPreparation(p)
-		_, err := stale.Publish(ctx, logr.Discard(), current)
+		_, err := stale.PublishVoters(ctx, logr.Discard(), current, nil)
 		require.ErrorIs(t, err, portworkload.ErrVoterRolloutWaiting)
 		requireUnchanged()
 	}
 	f.cluster.Spec.Replicas = 5
 	require.NoError(t, k8sClient.Update(ctx, f.cluster))
-	result, err := stale.Publish(ctx, logr.Discard(), f.cluster)
+	result, err := stale.PublishVoters(ctx, logr.Discard(), f.cluster, nil)
 	require.NoError(t, err)
 	require.Positive(t, result.RequeueAfter, "edited request invalidates earlier preparation")
 	stale = prepare()
 	current := stale.Voters.DeepCopy()
 	current.Status.ReadyReplicas--
 	require.NoError(t, k8sClient.Status().Update(ctx, current))
-	result, err = stale.Publish(ctx, logr.Discard(), f.cluster)
+	result, err = stale.PublishVoters(ctx, logr.Discard(), f.cluster, nil)
 	require.NoError(t, err)
 	require.Positive(t, result.RequeueAfter, "changed workload requires reassessment")
 	requireUnchanged()
 }
 
 // A rolling attempt requires all selected voters before it can call
-// Publish. Exercise growth without granting that callback.
+// PublishVoters. Exercise growth without granting that callback.
 func (f *voterScaleDownFixture) beforeUpgrade(t *testing.T) *appsv1.StatefulSet {
 	t.Helper()
 	var next portworkload.UpgradeCandidate
@@ -112,7 +112,7 @@ func (f *voterScaleDownFixture) beforeUpgrade(t *testing.T) *appsv1.StatefulSet 
 	require.NoError(t, k8sClient.Get(ctx, key, f.cluster))
 	_, err := app.NewInfraReconciler(f.deps).WithCandidate(&next).Reconcile(ctx, logr.Discard(), f.cluster)
 	require.NoError(t, err)
-	require.Nil(t, next.Publish, "the operation cannot authorize its own growth prerequisite")
+	require.Nil(t, next.PublishVoters, "the operation cannot authorize its own growth prerequisite")
 	sts := &appsv1.StatefulSet{}
 	require.NoError(t, k8sClient.Get(ctx, key, sts))
 	return sts

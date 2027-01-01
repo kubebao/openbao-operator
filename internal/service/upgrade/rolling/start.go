@@ -21,7 +21,7 @@ func (m *Manager) prepareStart(ctx context.Context, logger logr.Logger, cluster 
 	if cluster.Status.Upgrade != nil {
 		return true, nil
 	}
-	if next := m.candidate; next != nil && next.Publish != nil && next.Voters != nil {
+	if next := m.candidate; next != nil && next.PublishVoters != nil && next.Voters != nil {
 		decision.action = upgradeStart
 		return m.checkCandidate(ctx, logger, cluster)
 	}

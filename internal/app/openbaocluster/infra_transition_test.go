@@ -71,15 +71,15 @@ func TestUpgradeWaitsForStorageExpansion(t *testing.T) {
 				return next
 			}
 			setPending(corev1.ConditionTrue)
-			require.Nil(t, candidate().Publish, "the upgrade must not start before the restart")
+			require.Nil(t, candidate().PublishVoters, "the upgrade must not start before the restart")
 			setPending(corev1.ConditionFalse)
 			accepted := candidate()
-			require.NotNil(t, accepted.Publish)
+			require.NotNil(t, accepted.PublishVoters)
 
 			// The expansion can also start after the upgrade has been accepted.
 			setPending(corev1.ConditionTrue)
 			before := f.set(heldVoters)
-			result, err := accepted.Publish(t.Context(), logr.Discard(), f.cluster())
+			result, err := accepted.PublishVoters(t.Context(), logr.Discard(), f.cluster(), nil)
 			require.NoError(t, err)
 			require.Positive(t, result.RequeueAfter)
 			require.Equal(t, before.Spec, f.set(heldVoters).Spec)

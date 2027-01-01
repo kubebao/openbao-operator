@@ -776,9 +776,9 @@ func TestPreUpgradeSnapshotBlocksUpgradeInitialization(t *testing.T) {
 			m := readySnapshotManager(cluster, sts, job)
 			var publishes int
 			next := *publishedCandidate(t, sts)
-			next.Publish = nil
+			next.PublishVoters = nil
 			if !tc.unprepared {
-				next.Publish = func(_ context.Context, _ logr.Logger, current *openbaov1alpha1.OpenBaoCluster) (recon.Result, error) {
+				next.PublishVoters = func(_ context.Context, _ logr.Logger, current *openbaov1alpha1.OpenBaoCluster, _ func() error) (recon.Result, error) {
 					require.NotNil(t, current.Status.OperationLock)
 					require.NotNil(t, current.Status.Upgrade)
 					publishes++

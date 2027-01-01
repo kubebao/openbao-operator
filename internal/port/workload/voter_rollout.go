@@ -17,35 +17,37 @@ import (
 	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
 )
 
-// UpgradeCandidate belongs to one pass. Voters identifies a pending change
-// even while storage or growth blocks it. Only a prepared change has a
-// Publish function. An accepted attempt resumes from its own checkpoint.
+// UpgradeCandidate belongs to one Lifecycle pass. Voters identifies a pending
+// change even when storage or growth blocks it. Only a prepared change has
+// a PublishVoters callback. Accepted attempts resume from their checkpoint.
 type UpgradeCandidate struct {
-	verifiedPublication                          func(*openbaov1alpha1.OpenBaoCluster) bool
-	BeforeVoters                                 func() error
-	Voters                                       *appsv1.StatefulSet
-	Readers                                      *appsv1.StatefulSet
-	ResolvedImage, ResolvedInitImage, ReaderHash string
-	PublishReaders                               func(context.Context, logr.Logger, *openbaov1alpha1.OpenBaoCluster) (recon.Result, error)
+	Voters, Readers                  *appsv1.StatefulSet
+	ResolvedImage, ResolvedInitImage string
+	// VoterTarget and ReaderTarget identify the exact templates to publish.
+	// TransitionHash binds the snapshot reservation to the upgrade while
+	// allowing changes to voter resources and placement.
+	VoterTarget, ReaderTarget, TransitionHash string
 	// Serving confirms the workload assessment found no pending upgrade.
-	Serving        bool
-	TargetHash     string
-	TransitionHash string
-	Publish        func(context.Context, logr.Logger, *openbaov1alpha1.OpenBaoCluster) (recon.Result, error)
+	Serving bool
+	// Publication can defer a write. Observe the pool again before advancing.
+	// PublishVoters runs recheck after staging the config and before applying the template.
+	PublishVoters     func(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, recheck func() error) (recon.Result, error)
+	PublishReaders    func(context.Context, logr.Logger, *openbaov1alpha1.OpenBaoCluster) (recon.Result, error)
+	imagePolicyAllows func(*openbaov1alpha1.OpenBaoCluster) bool
 }
 
-// RecordVerifiedPublication binds the image policy result to this pass.
-// Status can change the accepted inputs without advancing generation.
-func (n *UpgradeCandidate) RecordVerifiedPublication(c *openbaov1alpha1.OpenBaoCluster) {
+// RecordImagePolicyApproval binds permission to continue to the accepted
+// images and inputs of this pass. Warn permits a failed verification.
+func (n *UpgradeCandidate) RecordImagePolicyApproval(c *openbaov1alpha1.OpenBaoCluster) {
 	in := Transition(c)
 	if in == nil {
-		n.verifiedPublication = nil
+		n.imagePolicyAllows = nil
 		return
 	}
 	uid, generation, accepted := c.UID, c.Generation, *in
 	p := c.Status.Upgrade
 	id, from, to := p.ExecutionID, p.FromVersion, p.TargetVersion
-	n.verifiedPublication = func(live *openbaov1alpha1.OpenBaoCluster) bool {
+	n.imagePolicyAllows = func(live *openbaov1alpha1.OpenBaoCluster) bool {
 		in := Transition(live)
 		progress := live.Status.Upgrade
 		return live.UID == uid && live.Generation == generation && in != nil && *in == accepted &&
@@ -53,9 +55,9 @@ func (n *UpgradeCandidate) RecordVerifiedPublication(c *openbaov1alpha1.OpenBaoC
 	}
 }
 
-// VerifiedPublication checks the accepted inputs against this pass's verification.
-func (n *UpgradeCandidate) VerifiedPublication(c *openbaov1alpha1.OpenBaoCluster) bool {
-	return n != nil && n.verifiedPublication != nil && n.verifiedPublication(c)
+// ImagePolicyAllowsPublication reports whether the live request still matches this pass's policy decision.
+func (n *UpgradeCandidate) ImagePolicyAllowsPublication(c *openbaov1alpha1.OpenBaoCluster) bool {
+	return n != nil && n.imagePolicyAllows != nil && n.imagePolicyAllows(c)
 }
 
 // CurrentRollingRequest checks that an accepted rollout still belongs to

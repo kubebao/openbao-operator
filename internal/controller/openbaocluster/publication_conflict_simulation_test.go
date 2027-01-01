@@ -2,6 +2,7 @@ package openbaocluster
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -46,7 +47,8 @@ func TestPublicationConflictSimulation(t *testing.T) {
 
 		probe := &publicationClient{Client: w.store, w: w}
 		w.store = probe
-		require.Error(t, probe.publish())
+		allow := func() error { return nil }
+		require.Error(t, probe.publish(allow))
 		require.True(t, probe.conflicted, "the original apply must lose the status race")
 		checkOriginal := func() {
 			t.Helper()
@@ -73,7 +75,13 @@ func TestPublicationConflictSimulation(t *testing.T) {
 			checkOriginal()
 		}
 
-		require.NoError(t, probe.publish())
+		// The stored approval cannot replace a live recheck on a later pass.
+		require.ErrorIs(t, probe.publish(nil), portworkload.ErrVoterRolloutWaiting)
+		checkOriginal()
+		denied := errors.New("reader lost readiness")
+		require.ErrorIs(t, probe.publish(func() error { return denied }), denied)
+		checkOriginal()
+		require.NoError(t, probe.publish(allow))
 		published := w.set()
 		require.Equal(t, initial.UID, published.UID)
 		require.EqualValues(t, 5, *published.Spec.Replicas)
@@ -93,7 +101,7 @@ type publicationClient struct {
 	releases   []string
 }
 
-func (c *publicationClient) publish() error {
+func (c *publicationClient) publish(recheck func() error) error {
 	t := c.w.t
 	t.Helper()
 	raft := &rolloutRaft{world: c.w}
@@ -106,28 +114,27 @@ func (c *publicationClient) publish() error {
 	var next portworkload.UpgradeCandidate
 	_, err := app.NewInfraReconciler(deps).WithCandidate(&next).Reconcile(t.Context(), logr.Discard(), c.w.cluster())
 	require.NoError(t, err)
-	require.NotNil(t, next.Publish)
+	require.NotNil(t, next.PublishVoters)
 	require.NotNil(t, next.Voters)
 	require.EqualValues(t, 5, *next.Voters.Spec.Replicas)
 	// The operation actor approves only the pool and template that the
 	// workload actor assessed. A retry must reuse that approval.
 	cluster := c.w.cluster()
 	if !c.conflicted {
-		require.NotEmpty(t, next.TargetHash)
+		require.NotEmpty(t, next.VoterTarget)
 		cluster.Status.OperationLock = &api.OperationLockStatus{Operation: api.ClusterOperationUpgrade, Holder: constants.UpgradeLockHolder}
 		source, err := portworkload.RollingTarget(next.Voters)
 		require.NoError(t, err)
 		cluster.Status.Upgrade = &api.UpgradeProgress{ExecutionID: "accepted", FromVersion: cluster.Status.CurrentVersion, TargetVersion: cluster.Spec.Version, Inputs: &api.RollingUpgradeInputs{
-			VoterSource: source, VoterTarget: next.TargetHash, TransitionHash: next.TransitionHash, VoterUID: string(next.Voters.UID), Replicas: 5, Image: cluster.Spec.Image, ResolvedImage: next.ResolvedImage, ResolvedInitImage: next.ResolvedInitImage,
+			VoterSource: source, VoterTarget: next.VoterTarget, TransitionHash: next.TransitionHash, VoterUID: string(next.Voters.UID), Replicas: 5, Image: cluster.Spec.Image, ResolvedImage: next.ResolvedImage, ResolvedInitImage: next.ResolvedInitImage,
 		}}
 		require.NoError(t, c.Client.Status().Update(t.Context(), cluster))
 		next = portworkload.UpgradeCandidate{}
 		_, err = app.NewInfraReconciler(deps).WithCandidate(&next).Reconcile(t.Context(), logr.Discard(), cluster)
 		require.NoError(t, err)
-		require.NotNil(t, next.Publish)
+		require.NotNil(t, next.PublishVoters)
 	}
-	next.BeforeVoters = func() error { return nil }
-	_, err = next.Publish(t.Context(), logr.Discard(), cluster)
+	_, err = next.PublishVoters(t.Context(), logr.Discard(), cluster, recheck)
 	return err
 }
 

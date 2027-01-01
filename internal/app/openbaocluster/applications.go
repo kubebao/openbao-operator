@@ -87,7 +87,7 @@ func (a *LifecyclePass) ReconcileWorkload(
 		a.config.WorkloadPolicy,
 	)
 	if err != nil || cluster.Status.Workload == nil || cluster.Status.Workload.LastError != nil {
-		a.next.Publish = nil
+		a.next.PublishVoters = nil
 	}
 	return result, err
 }

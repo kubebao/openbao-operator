@@ -47,7 +47,7 @@ func TestRetryBindsTheObservedPublication(t *testing.T) {
 			_, err := app.NewInfraReconciler(f.deps).WithCandidate(&next).Reconcile(ctx, logr.Discard(), c)
 			if tc == "recreated" {
 				require.ErrorContains(t, err, "authorized voter pool")
-				require.Nil(t, next.Publish)
+				require.Nil(t, next.PublishVoters)
 				return
 			}
 			require.NoError(t, err)

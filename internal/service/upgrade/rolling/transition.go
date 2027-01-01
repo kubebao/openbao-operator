@@ -78,15 +78,15 @@ func (m *Manager) advanceTransition(ctx context.Context, logger logr.Logger, c *
 	// Operations also runs after a workload error. A stored template
 	// proves publication, but cannot authorize a disruption under a
 	// verification policy that this pass has not satisfied.
-	if published && (portsecurity.IsMainImageVerificationEnabled(c) || portsecurity.IsOperatorImageVerificationEnabled(c)) && !m.candidate.VerifiedPublication(c) {
+	if published && (portsecurity.IsMainImageVerificationEnabled(c) || portsecurity.IsOperatorImageVerificationEnabled(c)) && !m.candidate.ImagePolicyAllowsPublication(c) {
 		return result, portworkload.ErrVoterRolloutWaiting
 	}
 	if !published {
 		if actual != in.VoterSource || !m.sameTransition(c) {
 			return result, portworkload.ErrVoterRolloutWaiting
 		}
-		if in.VoterTarget != m.candidate.TargetHash || in.VoterFence != sts.Annotations[constants.AnnotationPublicationFence] {
-			return result, m.refreshProposal(ctx, c, in, m.candidate.TargetHash)
+		if in.VoterTarget != m.candidate.VoterTarget || in.VoterFence != sts.Annotations[constants.AnnotationPublicationFence] {
+			return result, m.refreshProposal(ctx, c, in, m.candidate.VoterTarget)
 		}
 	}
 	if err := m.transitionReaders(ctx, logger, c, roller, !published); err != nil {
@@ -107,8 +107,7 @@ func (m *Manager) advanceTransition(ctx context.Context, logger logr.Logger, c *
 		if err != nil {
 			return result, err
 		}
-		m.candidate.BeforeVoters = authorize
-		_, err = m.candidate.Publish(ctx, logger, live)
+		_, err = m.candidate.PublishVoters(ctx, logger, live, authorize)
 		return result, err
 	}
 	return m.rollPublishedVoters(ctx, logger, c, sts, authorize)

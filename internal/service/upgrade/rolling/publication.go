@@ -49,7 +49,7 @@ func (m *Manager) authorizeTransition(ctx context.Context, logger logr.Logger, c
 
 func (m *Manager) transitionInputs(c *api.OpenBaoCluster) (*api.RollingUpgradeInputs, error) {
 	n := m.candidate
-	if n == nil || n.Publish == nil || n.Voters == nil || n.Voters.UID == "" || n.TargetHash == "" || n.TransitionHash == "" ||
+	if n == nil || n.PublishVoters == nil || n.Voters == nil || n.Voters.UID == "" || n.VoterTarget == "" || n.TransitionHash == "" ||
 		n.ResolvedImage == "" || n.ResolvedInitImage == "" || n.Voters.Spec.UpdateStrategy.Type != appsv1.OnDeleteStatefulSetStrategyType {
 		return nil, portworkload.ErrVoterRolloutWaiting
 	}
@@ -59,17 +59,17 @@ func (m *Manager) transitionInputs(c *api.OpenBaoCluster) (*api.RollingUpgradeIn
 	}
 	in := attemptInputs(c, replicas)
 	in.TransitionHash, in.ResolvedImage, in.ResolvedInitImage = n.TransitionHash, n.ResolvedImage, n.ResolvedInitImage
-	in.VoterUID, in.VoterTarget, in.VoterFence = string(n.Voters.UID), n.TargetHash, n.Voters.Annotations[constants.AnnotationPublicationFence]
+	in.VoterUID, in.VoterTarget, in.VoterFence = string(n.Voters.UID), n.VoterTarget, n.Voters.Annotations[constants.AnnotationPublicationFence]
 	in.VoterSource, err = portworkload.RollingTarget(n.Voters)
 	if err != nil {
 		return nil, err
 	}
 	in.ReadinessSeconds = readinessSeconds(in.Replicas, in.ReadReplicas, c.Spec.Probes)
 	if in.ReadReplicas > 0 {
-		if n.ReaderHash == "" || n.PublishReaders == nil {
+		if n.ReaderTarget == "" || n.PublishReaders == nil {
 			return nil, portworkload.ErrVoterRolloutWaiting
 		}
-		in.ReaderTarget = n.ReaderHash
+		in.ReaderTarget = n.ReaderTarget
 		if n.Readers != nil {
 			if !portworkload.IsReaderSet(c, n.Readers) || n.Readers.Spec.UpdateStrategy.Type != appsv1.RollingUpdateStatefulSetStrategyType {
 				return nil, portworkload.ErrVoterRolloutWaiting
@@ -125,8 +125,8 @@ func (m *Manager) sameTransition(c *api.OpenBaoCluster) bool {
 	if err != nil || in.SnapshotUID != "" && policy != "" && policy != in.SnapshotPolicy || in.SnapshotUID == "" && c.Spec.Upgrade != nil && c.Spec.Upgrade.PreUpgradeSnapshot {
 		return false
 	}
-	return n != nil && n.Publish != nil && n.TransitionHash == in.TransitionHash && n.ReaderHash == in.ReaderTarget &&
-		n.ResolvedImage == in.ResolvedImage && n.ResolvedInitImage == in.ResolvedInitImage && n.TargetHash != ""
+	return n != nil && n.PublishVoters != nil && n.TransitionHash == in.TransitionHash && n.ReaderTarget == in.ReaderTarget &&
+		n.ResolvedImage == in.ResolvedImage && n.ResolvedInitImage == in.ResolvedInitImage && n.VoterTarget != ""
 }
 
 // A timed-out apply may still commit after a read of the serving template.

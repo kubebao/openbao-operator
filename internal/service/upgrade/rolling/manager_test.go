@@ -32,7 +32,7 @@ func publishedCandidate(t *testing.T, sts *appsv1.StatefulSet) *portworkload.Upg
 	t.Helper()
 	target, err := portworkload.RollingTarget(sts)
 	require.NoError(t, err)
-	return &portworkload.UpgradeCandidate{Voters: sts, TargetHash: target, TransitionHash: target, ResolvedImage: "target", ResolvedInitImage: "helper", Publish: func(context.Context, logr.Logger, *openbaov1alpha1.OpenBaoCluster) (recon.Result, error) {
+	return &portworkload.UpgradeCandidate{Voters: sts, VoterTarget: target, TransitionHash: target, ResolvedImage: "target", ResolvedInitImage: "helper", PublishVoters: func(context.Context, logr.Logger, *openbaov1alpha1.OpenBaoCluster, func() error) (recon.Result, error) {
 		return recon.Result{}, nil
 	}}
 }

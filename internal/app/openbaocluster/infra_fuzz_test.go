@@ -71,7 +71,7 @@ func FuzzInfraPolicyHelpers(f *testing.F) {
 
 func FuzzVerifyImageDigestWithPolicy(f *testing.F) {
 	f.Add(true, "ghcr.io/kubebao/openbao@sha256:abc", "Block", true, "sha256:def", "verify failed")
-	f.Add(true, "ghcr.io/kubebao/openbao:2.4.4", "Warn", false, "", "network error")
+	f.Add(true, "ghcr.io/kubebao/openbao:2.4.4", warnImageFailurePolicy, false, "", "network error")
 	f.Add(false, "", "Block", false, "", "")
 
 	f.Fuzz(func(t *testing.T, enabled bool, imageRef, failurePolicy string, verifySucceeds bool, digest, verifyErr string) {
@@ -242,12 +242,12 @@ func fuzzFailurePolicy(seed uint8) string {
 	if seed%2 == 0 {
 		return constants.ImageVerificationFailurePolicyBlock
 	}
-	return "Warn"
+	return warnImageFailurePolicy
 }
 
 func fuzzWarnOrBlock(input string) string {
 	if strings.EqualFold(strings.TrimSpace(input), "warn") {
-		return "Warn"
+		return warnImageFailurePolicy
 	}
 	return constants.ImageVerificationFailurePolicyBlock
 }

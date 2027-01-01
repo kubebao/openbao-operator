@@ -69,15 +69,15 @@ func TestAuthorizationAcrossPublicationRestart(t *testing.T) {
 			n.Voters, n.Readers, n.ResolvedImage, n.ResolvedInitImage = voters, readers, c.Spec.Image, c.Spec.InitContainer.Image
 			require.NoError(t, w.AssessTransition(ctx, logger, c, n, v, "fixture"))
 			var err error
-			n.ReaderHash, err = w.RollingTarget(ctx, logger, c, readers, readerSpec, "reader")
+			n.ReaderTarget, err = w.RollingTarget(ctx, logger, c, readers, readerSpec, "reader")
 			require.NoError(t, err)
 			n.PublishReaders = func(ctx context.Context, l logr.Logger, current *api.OpenBaoCluster) (recon.Result, error) {
 				r := readerSpec
-				r.RollingTarget = n.ReaderHash
+				r.RollingTarget = n.ReaderTarget
 				return recon.Result{}, w.EnsureStatefulSet(ctx, l, current, "reader", r)
 			}
-			n.Publish = func(ctx context.Context, l logr.Logger, current *api.OpenBaoCluster) (recon.Result, error) {
-				v.RollingTarget, v.BeforePublish = n.TargetHash, n.BeforeVoters
+			n.PublishVoters = func(ctx context.Context, l logr.Logger, current *api.OpenBaoCluster, recheck func() error) (recon.Result, error) {
+				v.RollingTarget, v.BeforePublish = n.VoterTarget, recheck
 				if err := w.EnsureStatefulSet(ctx, l, current, "fixture", v); err != nil {
 					return recon.Result{}, err
 				}
@@ -154,14 +154,14 @@ func TestAuthorizationAcrossPublicationRestart(t *testing.T) {
 	// pass's verification neither selection nor deletion can proceed.
 	require.NoError(t, reconcile(false))
 	require.Empty(t, voters.Annotations[constants.AnnotationVoterReplacement])
-	verified := func(n *portworkload.UpgradeCandidate) { n.RecordVerifiedPublication(c) }
+	verified := func(n *portworkload.UpgradeCandidate) { n.RecordImagePolicyApproval(c) }
 	verify = verified
 	require.NoError(t, reconcile(false))
 	require.NotEmpty(t, voters.Annotations[constants.AnnotationVoterReplacement])
 	verify = func(n *portworkload.UpgradeCandidate) {
 		stale := c.DeepCopy()
 		stale.Status.Upgrade.Inputs.ResolvedInitImage = "different"
-		n.RecordVerifiedPublication(stale)
+		n.RecordImagePolicyApproval(stale)
 	}
 	require.NoError(t, reconcile(false))
 	originalPod := &corev1.Pod{}
@@ -246,8 +246,8 @@ func TestRollingSnapshotReceiptConflict(t *testing.T) {
 			c.Spec.Upgrade.PreUpgradeSnapshot = true
 			require.NoError(t, live.Update(ctx, c))
 			n := publishedCandidate(t, sts)
-			n.TargetHash = "proposed"
-			n.Publish = func(context.Context, logr.Logger, *api.OpenBaoCluster) (recon.Result, error) {
+			n.VoterTarget = "proposed"
+			n.PublishVoters = func(context.Context, logr.Logger, *api.OpenBaoCluster, func() error) (recon.Result, error) {
 				t.Fatal("cannot publish while recording a receipt")
 				return recon.Result{}, nil
 			}
@@ -355,8 +355,8 @@ func TestRollingTimeoutAndRetry(t *testing.T) {
 		n := &portworkload.UpgradeCandidate{Voters: sts}
 		spec := workload.StatefulSetSpec{Name: c.Name, Pool: constants.LabelValueOpenBaoWorkloadPoolVoter, Replicas: 1, Image: c.Spec.Image, InitContainerImage: c.Spec.InitContainer.Image}
 		require.NoError(t, w.AssessTransition(ctx, logger, c, n, spec, "fixture"))
-		n.Publish = func(ctx context.Context, l logr.Logger, current *api.OpenBaoCluster) (recon.Result, error) {
-			spec.RollingTarget, spec.BeforePublish = n.TargetHash, n.BeforeVoters
+		n.PublishVoters = func(ctx context.Context, l logr.Logger, current *api.OpenBaoCluster, recheck func() error) (recon.Result, error) {
+			spec.RollingTarget, spec.BeforePublish = n.VoterTarget, recheck
 			return recon.Result{}, w.EnsureStatefulSet(ctx, l, current, "fixture", spec)
 		}
 		_, err := m.WithCandidate(n).Reconcile(ctx, logger, c)

@@ -41,7 +41,7 @@ func TestRollingPreparationProtectsPublication(t *testing.T) {
 			mgr := readySnapshotManager(c, sts, job)
 			next := publishedCandidate(t, sts)
 			publishes := 0
-			next.Publish = func(context.Context, logr.Logger, *api.OpenBaoCluster) (recon.Result, error) {
+			next.PublishVoters = func(context.Context, logr.Logger, *api.OpenBaoCluster, func() error) (recon.Result, error) {
 				publishes++
 				return recon.Result{RequeueAfter: time.Second}, nil
 			}
@@ -172,7 +172,7 @@ func TestRollingPreparationNewTargetAtSameGeneration(t *testing.T) {
 			job.Name = snapshotJobPrefix(c) + "7"
 			m := readySnapshotManager(c, sts, job)
 			next := publishedCandidate(t, sts)
-			next.Publish = func(context.Context, logr.Logger, *api.OpenBaoCluster) (recon.Result, error) {
+			next.PublishVoters = func(context.Context, logr.Logger, *api.OpenBaoCluster, func() error) (recon.Result, error) {
 				t.Fatal("cancelled snapshot authorized publication")
 				return recon.Result{}, nil
 			}
@@ -186,7 +186,7 @@ func TestRollingPreparationNewTargetAtSameGeneration(t *testing.T) {
 				read()
 			}
 			reconcile()
-			next.TargetHash, next.TransitionHash = "updated-default", "updated-default"
+			next.VoterTarget, next.TransitionHash = "updated-default", "updated-default"
 			reconcile()
 			require.NoError(t, m.reader.Get(ctx, client.ObjectKeyFromObject(job), job))
 			require.NotNil(t, job.Spec.ActiveDeadlineSeconds)
@@ -260,7 +260,7 @@ func TestLegacySnapshotBeforePreparation(t *testing.T) {
 			published := false
 			if mode != withdraw {
 				next := publishedCandidate(t, sts)
-				next.Publish = func(context.Context, logr.Logger, *api.OpenBaoCluster) (recon.Result, error) {
+				next.PublishVoters = func(context.Context, logr.Logger, *api.OpenBaoCluster, func() error) (recon.Result, error) {
 					published = true
 					return recon.Result{RequeueAfter: time.Second}, nil
 				}
@@ -341,8 +341,8 @@ func TestRefreshBeforePublicationFencesOutstandingWrite(t *testing.T) {
 	m := readySnapshotManager(c, sts, job)
 	next := publishedCandidate(t, sts)
 	next.TransitionHash = "transition"
-	next.TargetHash = "first"
-	next.Publish = func(context.Context, logr.Logger, *api.OpenBaoCluster) (recon.Result, error) {
+	next.VoterTarget = "first"
+	next.PublishVoters = func(context.Context, logr.Logger, *api.OpenBaoCluster, func() error) (recon.Result, error) {
 		return recon.Result{RequeueAfter: time.Second}, nil
 	}
 	read := func() {
@@ -357,7 +357,7 @@ func TestRefreshBeforePublicationFencesOutstandingWrite(t *testing.T) {
 	require.Equal(t, string(job.UID), original.SnapshotUID)
 	require.NoError(t, m.client.Delete(ctx, job))
 	outstanding := sts.DeepCopy()
-	next.TargetHash = "resources-edited"
+	next.VoterTarget = "resources-edited"
 	c.Generation++
 	require.NoError(t, m.client.Update(ctx, c))
 	_, err = m.WithCandidate(next).Reconcile(ctx, testLogger(), c)
@@ -366,7 +366,7 @@ func TestRefreshBeforePublicationFencesOutstandingWrite(t *testing.T) {
 	updated := c.Status.Upgrade.Inputs
 	require.NotEmpty(t, updated.VoterFence)
 	require.Equal(t, updated.VoterFence, sts.Annotations[constants.AnnotationPublicationFence])
-	original.VoterFence, original.VoterTarget = updated.VoterFence, next.TargetHash
+	original.VoterFence, original.VoterTarget = updated.VoterFence, next.VoterTarget
 	require.Equal(t, original, updated)
 	outstanding.Spec.Template.Spec.NodeSelector = map[string]string{"outdated": "true"}
 	require.True(t, apierrors.IsConflict(m.client.Update(ctx, outstanding)))

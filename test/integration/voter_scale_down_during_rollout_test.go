@@ -219,7 +219,7 @@ func reconcilePreparedPools(deps app.InfraDependencies, cluster *api.OpenBaoClus
 	}
 	// The production workload pass saves the recovered pool identity before
 	// the next request can use the new StatefulSet.
-	if next.Publish == nil {
+	if next.PublishVoters == nil {
 		if reflect.DeepEqual(before.Status.Installation(), cluster.Status.Installation()) {
 			return nil
 		}
@@ -234,14 +234,14 @@ func reconcilePreparedPools(deps app.InfraDependencies, cluster *api.OpenBaoClus
 	if cluster.Status.Upgrade == nil {
 		in := portworkload.RollingInputsFor(cluster).RollingUpgradeInputs
 		in.Replicas = *next.Voters.Spec.Replicas
-		in.TransitionHash, in.VoterUID, in.VoterTarget = next.TransitionHash, string(next.Voters.UID), next.TargetHash
+		in.TransitionHash, in.VoterUID, in.VoterTarget = next.TransitionHash, string(next.Voters.UID), next.VoterTarget
 		in.ResolvedImage, in.ResolvedInitImage = next.ResolvedImage, next.ResolvedInitImage
 		in.VoterSource, err = portworkload.RollingTarget(next.Voters)
 		if err != nil {
 			return err
 		}
-		in.ReaderTarget = next.ReaderHash
-		if next.Readers != nil && next.ReaderHash != "" {
+		in.ReaderTarget = next.ReaderTarget
+		if next.Readers != nil && next.ReaderTarget != "" {
 			in.ReaderUID = string(next.Readers.UID)
 			in.ReaderSource, err = portworkload.RollingTarget(next.Readers)
 			if err != nil {
@@ -255,7 +255,7 @@ func reconcilePreparedPools(deps app.InfraDependencies, cluster *api.OpenBaoClus
 			return err
 		}
 		next = portworkload.UpgradeCandidate{}
-		if _, err := app.NewInfraReconciler(deps).WithCandidate(&next).Reconcile(ctx, logr.Discard(), cluster); err != nil || next.Publish == nil {
+		if _, err := app.NewInfraReconciler(deps).WithCandidate(&next).Reconcile(ctx, logr.Discard(), cluster); err != nil || next.PublishVoters == nil {
 			return err
 		}
 	}
@@ -268,8 +268,7 @@ func reconcilePreparedPools(deps app.InfraDependencies, cluster *api.OpenBaoClus
 			return nil
 		}
 	}
-	next.BeforeVoters = func() error { return nil }
-	_, err = next.Publish(ctx, logr.Discard(), cluster)
+	_, err = next.PublishVoters(ctx, logr.Discard(), cluster, func() error { return nil })
 	return err
 }
 

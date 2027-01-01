@@ -161,25 +161,25 @@ func (p *poolPublication) publishOrDefer(
 		if err != nil {
 			return recon.Result{}, err
 		}
-		next.ReaderHash, err = p.workload.RollingTarget(ctx, logger, cluster, p.reads.sts, p.reads.spec, content)
+		next.ReaderTarget, err = p.workload.RollingTarget(ctx, logger, cluster, p.reads.sts, p.reads.spec, content)
 		if err != nil {
 			return recon.Result{}, err
 		}
 		next.PublishReaders = func(ctx context.Context, logger logr.Logger, current *openbaov1alpha1.OpenBaoCluster) (recon.Result, error) {
 			proposal := *p
-			proposal.reads.spec.RollingTarget = next.ReaderHash
+			proposal.reads.spec.RollingTarget = next.ReaderTarget
 			return proposal.publishUpgrade(ctx, logger, current)
 		}
 	}
-	target := next.TargetHash
+	target := next.VoterTarget
 	uid, generation, decision := cluster.UID, cluster.Generation, p.infra.scaleDownDecision(cluster)
-	p.infra.next.Publish = func(ctx context.Context, logger logr.Logger, current *openbaov1alpha1.OpenBaoCluster) (recon.Result, error) {
+	next.PublishVoters = func(ctx context.Context, logger logr.Logger, current *openbaov1alpha1.OpenBaoCluster, recheck func() error) (recon.Result, error) {
 		if current.UID != uid || current.Generation != generation || p.infra.scaleDownDecision(current) != decision {
 			return recon.Result{RequeueAfter: infraRequeueShort}, nil
 		}
 		proposal := *p
 		proposal.voters.spec.RollingTarget = target
-		proposal.voters.spec.BeforePublish = next.BeforeVoters
+		proposal.voters.spec.BeforePublish = recheck
 		return proposal.publishUpgrade(ctx, logger, current)
 	}
 	return recon.Result{}, nil

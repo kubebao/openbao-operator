@@ -224,11 +224,11 @@ func (f *heldFixture) reconcile() error {
 	c := f.cluster()
 	var next portworkload.UpgradeCandidate
 	_, err := f.r.WithCandidate(&next).Reconcile(f.t.Context(), logr.Discard(), c)
-	if err == nil && next.Publish != nil {
+	if err == nil && next.PublishVoters != nil {
 		c.Status.OperationLock = &openbaov1alpha1.OperationLockStatus{Operation: openbaov1alpha1.ClusterOperationUpgrade, Holder: constants.UpgradeLockHolder}
-		c.Status.SetRollingPreparation(&openbaov1alpha1.RollingPreparation{Attempt: "fixture", FromVersion: c.Status.CurrentVersion, TargetVersion: c.Spec.Version, PoolUID: string(next.Voters.UID), TargetHash: next.TargetHash})
+		c.Status.SetRollingPreparation(&openbaov1alpha1.RollingPreparation{Attempt: "fixture", FromVersion: c.Status.CurrentVersion, TargetVersion: c.Spec.Version, PoolUID: string(next.Voters.UID), TargetHash: next.TransitionHash})
 		require.NoError(f.t, f.c.Status().Update(f.t.Context(), c))
-		_, err = next.Publish(f.t.Context(), logr.Discard(), c)
+		_, err = next.PublishVoters(f.t.Context(), logr.Discard(), c, nil)
 	}
 	return err
 }
