@@ -149,7 +149,7 @@ func TestComparisonAfterTheTargetAdvances(t *testing.T) {
 	f := newTargetFixture(t)
 	sha := f.merge(t, f.advanced)
 	payload := map[string]any{"pull_request": map[string]any{
-		"base": map[string]string{"sha": f.event}, "labels": []string{},
+		"base": map[string]string{"ref": releaseRef, "sha": f.event}, "labels": []string{},
 		"head": map[string]any{"sha": f.head, "repo": map[string]string{"full_name": "owner/repo"}},
 	}}
 	matrix := advisoryMatrixPath(t)
@@ -211,7 +211,7 @@ func TestComparisonExplainsMakeFailures(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(stubs, "make"), []byte("#!/bin/sh\nexit 3\n"), 0755); err != nil {
 		t.Fatal(err)
 	}
-	pullRequest := `{"pull_request":{"base":{"sha":"` + base + `"},"labels":[{"name":"ci:seal"}],` +
+	pullRequest := `{"pull_request":{"base":{"ref":"main","sha":"` + base + `"},"labels":[{"name":"ci:seal"}],` +
 		`"head":{"sha":"` + base + `","repo":{"full_name":"fork/injected"}}}}`
 	for _, test := range []struct{ name, path, event, payload, log, want string }{
 		{"syntax error", realPath, eventPullRequest, pullRequest, "Makefile:2:",
@@ -220,7 +220,7 @@ func TestComparisonExplainsMakeFailures(t *testing.T) {
 		{"empty log", stubs + ":" + realPath, eventPullRequest, pullRequest, "",
 			"exit status 3 and no error output. Check out `" + sha + "` and repeat the preview with all inputs of the " +
 				"original event. Use `CI_PLAN_MODE=committed` and the original `CI_PLAN_EVENT`. For a pull request, also " +
-				"reuse `CI_PLAN_BASE`, `CI_PLAN_HEAD`, `CI_PLAN_FORK`, `CI_PLAN_DRAFT` and `CI_PLAN_LABELS`.\n"},
+				"reuse `CI_PLAN_BASE`, `CI_PLAN_HEAD`, `CI_PLAN_FORK`, `CI_PLAN_BASE_REF` and `CI_PLAN_LABELS`.\n"},
 	} {
 		t.Setenv("PATH", test.path)
 		artifacts := t.TempDir()

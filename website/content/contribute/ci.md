@@ -29,12 +29,24 @@ verifiedBy:
 
 Pull-request CI selects checks from changed paths, including both sides of a rename. `CI Required` validates
 the recorded plan for that run. It fails if a selected job fails, is cancelled, is missing, or is skipped.
-Changes confined to the documentation site normally skip cluster E2E tests.
 
-A draft pull request skips the E2E lanes, the operator upgrade test, and the image and test binary builds that only
-they need. All other selected checks run. Mark the pull request ready for review to start the complete plan. A draft
-run reports `CI Draft` instead of `CI Required`, so it cannot satisfy the merge gate. To test a draft in a cluster,
-[add a request label](#request-more-e2e-coverage).
+For pull requests to `main`, the merge queue runs the automatic E2E lanes, the operator upgrade test and fuzz tests
+on the proposed merge commit. The queue skips two slow E2E scenarios. They run [nightly](#nightly) or on request
+with `ci:full-e2e`.
+
+| Event | What runs |
+| --- | --- |
+| Pull request to `main` | The fast checks that the changed paths select, plus the E2E suites that a [label](#request-more-e2e-coverage) requests |
+| [Merge group](#merge-groups) | Full validation except for the two nightly E2E scenarios |
+| [Push to `main`](#pushes-to-main) | The Edge build, without tests if a merge group tested the commit |
+| [Nightly](#nightly) | What the merge queue does not test |
+
+Only `main` has a merge queue. For other targets, including `release-X.Y` and integration branches, the pull request
+runs the fuzz and E2E tests that the changed paths select. Documentation-only changes normally skip them.
+
+Changing the target branch starts a new CI run, even if the head commit stays the same. Check the new run before
+merging. A rerun of an earlier attempt uses the original target. Editing only the title or description leaves the
+current run in place. The skipped `CI Metadata` check cannot satisfy `CI Required`.
 
 To reproduce the cluster-independent checks locally, run the [local baseline](../setup/#establish-the-local-baseline).
 `operator:ci-core` runs `make ci-core`, which needs Docker because it builds and scans the images.
@@ -42,8 +54,9 @@ To reproduce the cluster-independent checks locally, run the [local baseline](..
 ## Preview a change
 
 Run `make ci-plan` from the repository root with Go, Bash, Git, and a version of grep that supports `-zE`.
-The command prints JSON. It uses the local `origin/main` ref without fetching it. The preview combines the
-paths changed between the base and HEAD with staged, unstaged, deleted, and nonignored untracked paths.
+By default, the command prints a JSON plan for a pull request to `main` without labels. It uses your local
+`origin/main` ref without fetching it. The preview combines paths changed between the base and HEAD with
+staged, unstaged, deleted, and nonignored untracked paths.
 It includes both sides of renames and keeps a staged path even if a later edit cancels the change.
 
 Run `make ci-plan CI_PLAN_FORMAT=text` for a list of selected checks, reasons, local commands and omissions.
@@ -60,9 +73,18 @@ Read `expected.checks` for the jobs that feed the CI gate. A value of `false` me
 matrix rows, including the effective filters, versions, images, and scenario IDs from the checked-in E2E catalog. An empty matrix has an `expected.e2eExclusionReason`.
 The preview does not run tests or regenerate the catalog.
 
-To compare committed changes, start with a clean checkout and set `CI_PLAN_BASE` to the base SHA from
-the event. CI compares the base directly to the PR head. When you check out GitHub's tested merge commit,
-also set `CI_PLAN_HEAD` to its second parent. The plan records the tested commit in `expected.sha`.
+For another target, set both `CI_PLAN_BASE_REF` and `CI_PLAN_BASE`. The branch name selects the CI policy.
+The commit or ref sets the base for the diff. To preview a change against `release-0.7`, run these commands.
+
+```sh
+git fetch origin release-0.7
+make ci-plan CI_PLAN_BASE_REF=release-0.7 CI_PLAN_BASE=origin/release-0.7
+```
+
+To reproduce a pull request event, start with a clean checkout. Set `base_ref` to the event's target branch name
+and `base_sha` to its base commit ID. CI compares that commit directly to the PR head.
+If you check out GitHub's tested merge commit, also set `CI_PLAN_HEAD` to its second parent.
+The plan records the tested commit in `expected.sha`.
 
 The target branch can advance between the event and the merge. The first parent of the merge is then newer than
 the base SHA from the event. The plan records it as `testedBase` and still compares from `base`, so changes from
@@ -70,13 +92,12 @@ the target do not select jobs. The preview fails if the merge has another PR hea
 parents, or has a first parent that is neither the event base nor a descendant of it.
 
 ```sh
-make ci-plan CI_PLAN_MODE=committed CI_PLAN_BASE="$base_sha"
+make ci-plan CI_PLAN_MODE=committed CI_PLAN_BASE_REF="$base_ref" CI_PLAN_BASE="$base_sha"
 make ci-plan CI_PLAN_FORK=true CI_PLAN_LABELS=ci:backup,ci:seal
 make ci-plan CI_PLAN_MODE=committed CI_PLAN_EVENT=workflow_dispatch CI_PLAN_BASE= CI_PLAN_MANUAL=backup,seal
 ```
 
-The default event is a same-repository pull request that is ready for review and has no labels. Set
-`CI_PLAN_DRAFT=true` to preview a draft. For `CI_PLAN_EVENT=push`, use committed mode and an empty `CI_PLAN_BASE`.
+For `CI_PLAN_EVENT=push`, use committed mode and an empty `CI_PLAN_BASE`.
 Manual runs and merge groups also have no base. Manual runs accept `full`, `backup`, `upgrade`, `hardened`, and `seal`
 as comma-separated requests.
 
@@ -132,8 +153,7 @@ images, run, and attempt that the lane used.
 `unmeasured` lists successful work without a recorded duration. It does not change the status. On a rerun, a job
 without a start time is also `unverified`, because the start time shows which attempt ran it. The record has no times
 for inherited jobs. If a required record is missing, the comparison stops without a `results.json`. Do not treat this
-as a pass. Manual and label-triggered runs have the scope `supplementary`, and draft runs have the scope `draft`. They
-do not replace a required result.
+as a pass. Manual and label-triggered runs have the scope `supplementary`. They do not replace a required result.
 
 Replay the examples from the repository root. The first command passes. The second fails because one case was skipped
 on Kubernetes 1.36, although the recorded gate succeeded:
@@ -247,9 +267,10 @@ and the plan comparison to verify the selected jobs and cases.
 CI, CodeQL and the Release Group Gate have `merge_group` triggers for `main`. GitHub starts them only while a merge
 queue is on for `main`.
 
-CI runs every job and the full E2E set for each group, except for two slow scenarios that run [nightly](#nightly). The
-paths and `ci:` labels of the pull requests in the group do not change this. The jobs pass the E2E images as artifacts
-and do not publish them. CodeQL analyzes all four language groups on the group commit. The
+Every group runs the same validation plan. The E2E matrix excludes `controller-jwt-renewal-recovery`
+and `rolling-consecutive-execution-identity`. These scenarios run [nightly](#nightly) or on a PR with `ci:full-e2e`.
+Changed paths and `ci:` labels do not change the group plan. The jobs pass the E2E images as artifacts and do
+not publish them. CodeQL analyzes all four language groups on the group commit. The
 [Release Group Gate]({{< relref "/contribute/release.md#release-prs-in-a-merge-group" >}}) decides whether a release PR
 can merge.
 
@@ -284,7 +305,7 @@ make ci-plan CI_PLAN_MODE=committed CI_PLAN_EVENT=push CI_PLAN_BASE= CI_PLAN_TES
 | Job | Local command |
 | --- | --- |
 | Lint | `make lint-ci` |
-| Repository Checks | `make verify-go-toolchain-sync verify-fmt verify-generated`, the API contract commands below, then `make license-check verify-tidy` |
+| Repository Checks | `make verify-go-toolchain-sync verify-fmt verify-generated verify-e2e-manifest`, the API contract commands below, then `make license-check verify-tidy` |
 | Unit Tests | `make test GO_PACKAGE_PATTERNS=./hack/...` |
 | Envtest Integration, in three parts | `make test-ci` |
 | OpenBao Components | Run the component commands below |
@@ -297,6 +318,10 @@ make ci-plan CI_PLAN_MODE=committed CI_PLAN_EVENT=push CI_PLAN_BASE= CI_PLAN_TES
 | Helm Chart | `make verify-helm helm-test helm-e2e-smoke`, then `bash hack/ci/verify-openshift-helm.sh` |
 | Operator Upgrade E2E | `make test-e2e-operator-upgrade` |
 | E2E lanes | `make test-e2e E2E_LABEL_FILTER=...` (see [Run E2E tests](../testing/#run-e2e-tests)) |
+
+A pull request to `main` skips Fuzz Smoke. It runs Operator Upgrade E2E and E2E lanes only with a request label.
+If the PR changes a root Dockerfile or the root `.dockerignore`, CI builds and scans the shipped images.
+Otherwise, the image scan uses the E2E Dockerfiles. The merge queue always builds and scans the shipped images.
 
 `Unit Tests` covers the tooling in `hack/`. `Envtest Integration` runs all other unit tests with the integration tests, so
 no test runs twice.
@@ -331,7 +356,8 @@ E2E lanes come from `test/e2e/suites.yaml`. Do not duplicate routing or version 
 ### Investigate an OpenBao component failure
 
 When CI selects the Go tests, `OpenBao Components` runs the five OpenBao checks one after another. All must pass
-for `CI Required`. Unit Tests and Envtest Integration can finish independently. The log prints the command that reproduces each check.
+for `CI Required`. Unit Tests and Envtest Integration can finish independently. The log prints the command that
+reproduces each check.
 
 1. Open the first failing attempt. Match the revision, run and attempt to
    `openbao-components-<run>-<attempt>`. CI retains each artifact for seven days. A cancelled runner might stop
@@ -345,6 +371,9 @@ for `CI Required`. Unit Tests and Envtest Integration can finish independently. 
    If the evidence or authorization is unclear, stop and ask a maintainer.
 
 ### Changed E2E files
+
+These path rules apply to PRs targeting branches other than `main`. For `main`, the [merge group](#merge-groups)
+runs the automatic E2E lanes except for the two nightly scenarios.
 
 When you change a file under `test/e2e/`, CI adds the scenarios that run it to the lanes selected by the path
 rules. A scenario file adds its own scenarios. A shared helper adds the scenarios in every file that uses it,
@@ -371,12 +400,15 @@ manual environment stay opt-in.
 
 ## Request more E2E coverage
 
-CI selects backup, upgrade, security, provisioner, admission, controller, and seal coverage directly from paths.
+Use `ci:full-e2e` to run the [two nightly scenarios](#nightly) before merging. The merge queue excludes them.
+Request a smaller suite when you need an earlier result for a specific operation. On branches other than `main`,
+CI also selects backup, upgrade, security, provisioner, admission, controller and seal coverage from changed paths.
+
 Automatic labels such as `backup`, `upgrades`, and `controller` are for triage. Adding or removing them does not
 change the plan.
 
-Use the following labels to request additional E2E tests. When you open, reopen, or push to a pull request,
-CI combines the active requests with the checks selected by the diff. Removing a request affects future plans.
+When you open, reopen, retarget or push to a pull request, CI combines the active requests with the checks
+selected by the diff. Removing a request affects future plans.
 It does not cancel a run or change its recorded checks.
 
 | Label | Effect |
@@ -435,7 +467,8 @@ Full CI runs test the primary Kubernetes version, so Nightly runs only these che
 
 - Every day: vulnerability and security scans with current data, longer fuzzing, the configuration check with the
   upstream schema changes, E2E smoke tests on the older Kubernetes versions, and two scenarios that are too slow for CI:
-  controller JWT renewal and consecutive upgrades.
+  controller JWT renewal (`controller-jwt-renewal-recovery`) and consecutive upgrades
+  (`rolling-consecutive-execution-identity`).
 - On Sunday, instead of these E2E tests: every nightly lane on one older Kubernetes version, which alternates each week,
   and selected scenarios on IPv4, IPv6, and dual-stack clusters.
 

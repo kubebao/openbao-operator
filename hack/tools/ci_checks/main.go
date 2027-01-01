@@ -23,11 +23,12 @@ const (
 )
 
 type checkPlan struct {
-	Version int             `json:"version"`
-	SHA     string          `json:"sha"`
-	Event   string          `json:"event"`
-	Draft   bool            `json:"draft,omitempty"`
-	Checks  map[string]bool `json:"checks"`
+	Version int    `json:"version"`
+	SHA     string `json:"sha"`
+	Event   string `json:"event"`
+	// Fast leaves E2E and fuzzing to the merge queue, except for the suites that a label requests.
+	Fast   bool            `json:"fast,omitempty"`
+	Checks map[string]bool `json:"checks"`
 	// TestedBy is the merge group run that tested the pushed commit. A push then only builds and publishes it.
 	TestedBy string       `json:"testedBy,omitempty"`
 	Reason   string       `json:"e2eExclusionReason,omitempty"`
@@ -49,8 +50,10 @@ type requestLabel struct {
 
 type eventPayload struct {
 	PullRequest struct {
-		Draft bool `json:"draft"`
-		Head  struct {
+		Base struct {
+			Ref string `json:"ref"`
+		} `json:"base"`
+		Head struct {
 			Repo struct {
 				FullName string `json:"full_name"`
 			} `json:"repo"`
@@ -212,10 +215,13 @@ func buildPlan(
 	if repository == "" || sha == "" {
 		return checkPlan{}, errors.New("repository and source SHA are required")
 	}
-	if eventName == eventPullRequest && event.PullRequest.Head.Repo.FullName == "" {
-		return checkPlan{}, errors.New("pull request head repository is missing")
+	source, target := event.PullRequest.Head.Repo.FullName, event.PullRequest.Base.Ref
+	if eventName == eventPullRequest && slices.Contains([]string{source, target}, "") {
+		return checkPlan{}, errors.New("pull request head repository or target branch is missing")
 	}
-	routes, err := parseRouting(eventName, event.PullRequest.Draft, routing)
+	// Only main has a merge queue to run the deferred checks.
+	fast := eventName == eventPullRequest && target == "main"
+	routes, err := parseRouting(eventName, fast, routing)
 	if err != nil {
 		return checkPlan{}, err
 	}
@@ -223,7 +229,7 @@ func buildPlan(
 	selection := buildE2ESelection(eventName, everything, event, routes)
 	// Forks and merge groups must not publish images, so their images travel as artifacts.
 	artifacts := eventName == eventMergeGroup ||
-		(eventName == eventPullRequest && event.PullRequest.Head.Repo.FullName != repository)
+		(eventName == eventPullRequest && source != repository)
 	e2e := false
 	for _, selected := range selection.Scopes {
 		e2e = e2e || selected
@@ -248,10 +254,13 @@ func buildPlan(
 	} {
 		checks[job] = everything || routes[route]
 	}
-	plan := checkPlan{Version: planVersion, SHA: sha, Event: eventName, Draft: event.PullRequest.Draft, Checks: checks}
+	plan := checkPlan{Version: planVersion, SHA: sha, Event: eventName, Fast: fast, Checks: checks}
 	plan.E2E = selection
 	if !e2e {
-		plan.Reason = "Current draft, path, label, and manual-input policy does not select the Ginkgo E2E matrix."
+		plan.Reason = map[bool]string{
+			true:  "The merge queue runs the E2E tests. A `ci:` label adds a suite to this pull request.",
+			false: "Current path, label, and manual-input policy does not select the Ginkgo E2E matrix.",
+		}[fast]
 	}
 	return plan, nil
 }
@@ -283,7 +292,7 @@ func buildE2ESelection(eventName string, everything bool, event eventPayload, ro
 	}
 }
 
-func parseRouting(eventName string, draft bool, routing map[string]string) (map[string]bool, error) {
+func parseRouting(eventName string, fast bool, routing map[string]string) (map[string]bool, error) {
 	routes := make(map[string]bool, len(routingKeys))
 	for _, key := range routingKeys {
 		value := routing[key]
@@ -297,10 +306,10 @@ func parseRouting(eventName string, draft bool, routing map[string]string) (map[
 	if routes["manual_e2e_requested"] != manual || (manual && eventName != eventWorkflowDispatch) {
 		return nil, errors.New("manual E2E outputs are inconsistent with the event or requested suites")
 	}
-	if draft {
-		// E2E waits until the pull request is ready. Request labels still select their suites.
+	if fast {
+		// Request labels still select their suites.
 		for key := range routes {
-			routes[key] = routes[key] && !strings.Contains(key, "e2e")
+			routes[key] = routes[key] && key != "fuzz" && !strings.Contains(key, "e2e")
 		}
 	}
 	return routes, nil

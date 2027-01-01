@@ -49,9 +49,9 @@ type automaticCase struct {
 // their lanes. It never removes a selection. Every automatic scenario is added when the consumers are uncertain.
 // It fails if a fixture with automatic scenarios would not select E2E on its own, whatever else changed. The
 // path rules are read only with the given matcher, so a rule that Go rejects cannot block CI.
-// A draft leaves all of this to the run that starts when it is ready.
+// A fast pull request leaves the scenarios to the merge queue.
 func (p *checkPlan) selectChangedCases(root string, paths []string, matcher string) error {
-	if p.Draft {
+	if p.Fast {
 		return nil
 	}
 	var changed []string

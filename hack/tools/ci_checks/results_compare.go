@@ -34,8 +34,6 @@ func compareResults(e resultEvidence) resultRecord {
 	}}
 	if e.Run.Event == eventWorkflowDispatch {
 		c.record.Scope = "supplementary"
-	} else if e.Event.PullRequest.Draft {
-		c.record.Scope = "draft"
 	}
 	c.checkRun()
 	c.checkSource()
@@ -259,9 +257,10 @@ func renderJobName(name string, row previewLane) (string, error) {
 }
 
 func (c *comparison) checkJobs() {
-	gate := map[string]string{
-		"required": "CI Required", "supplementary": "CI Supplementary", "draft": "CI Draft",
-	}[c.record.Scope]
+	gate := "CI Required"
+	if c.record.Scope != "required" {
+		gate = "CI Supplementary"
+	}
 	record := c.checkJob("ci-required", gate, gate)
 	c.record.Gate = record.Result
 	for _, job := range sortedKeys(c.Recorded.Checks) {

@@ -26,7 +26,7 @@ var localChecks = map[string]string{
 // Jobs that run several separate commands, in workflow order.
 var localCommands = map[string][]string{
 	"repository-checks": {
-		"make verify-go-toolchain-sync", "make verify-fmt", "make verify-generated",
+		"make verify-go-toolchain-sync", "make verify-fmt", "make verify-generated", "make verify-e2e-manifest",
 		"go test -count=1 ./hack/tools/api_inventory ./hack/tools/crd_compatibility ./test/manifests/apicontract",
 		"make verify-api-contract", "make license-check", "make verify-tidy",
 	},

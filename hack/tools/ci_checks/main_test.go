@@ -20,8 +20,12 @@ func emptyRouting() map[string]string {
 	return routing
 }
 
+// releaseRef is a target without a merge queue, so the path rules select E2E for its pull requests.
+const releaseRef = "release-0.8"
+
 func prEvent(repository string, labels ...string) eventPayload {
 	var event eventPayload
+	event.PullRequest.Base.Ref = releaseRef
 	event.PullRequest.Head.Repo.FullName = repository
 	for _, label := range labels {
 		event.PullRequest.Labels = append(event.PullRequest.Labels, struct {
@@ -94,14 +98,14 @@ func TestBuildPlanEventAndTrustPolicy(t *testing.T) {
 	}
 }
 
-func TestDraftRunsE2EOnlyOnRequest(t *testing.T) {
+func TestPullRequestToMainRunsE2EOnlyOnRequest(t *testing.T) {
 	routing := emptyRouting()
-	for _, key := range []string{"go_tests", "e2e", "operator_upgrade_e2e", "e2e_backup", "e2e_hardened_extended"} {
+	for key := range routeRules {
 		routing[key] = routingTrue
 	}
 	for label, scopes := range map[string][]string{"": nil, "ci:upgrade": {"upgrade"}} {
 		event := prEvent("owner/repo", label)
-		event.PullRequest.Draft = true
+		event.PullRequest.Base.Ref = "main"
 		plan, err := buildPlan(eventPullRequest, "ref", "owner/repo", "sha", event, routing)
 		if err != nil {
 			t.Fatal(err)
@@ -116,14 +120,14 @@ func TestDraftRunsE2EOnlyOnRequest(t *testing.T) {
 			}
 		}
 		if !slices.Equal(selected, scopes) || plan.E2E.IncludePentest || len(plan.E2E.Cases) != 0 {
-			t.Errorf("draft with label %q selects %+v", label, plan.E2E)
+			t.Errorf("label %q selects %+v", label, plan.E2E)
 		}
-		if !plan.Checks["test-unit"] || !plan.Checks["test-integration"] {
-			t.Errorf("draft with label %q lost a fast check", label)
-		}
-		for _, job := range []string{"build-artifacts", "build-e2e-images", "operator-upgrade-e2e", "e2e-matrix", "e2e"} {
-			if plan.Checks[job] != (scopes != nil) {
-				t.Errorf("draft with label %q: %s = %t", label, job, plan.Checks[job])
+		requested := []string{"build-artifacts", "build-e2e-images", "operator-upgrade-e2e", "e2e-matrix", "e2e"}
+		never := []string{"fuzz", "build-e2e-image-artifacts", "fork-operator-upgrade-e2e", "fork-e2e"}
+		for job, selected := range plan.Checks {
+			want := !slices.Contains(never, job) && (scopes != nil || !slices.Contains(requested, job))
+			if selected != want {
+				t.Errorf("label %q: %s = %t", label, job, selected)
 			}
 		}
 	}

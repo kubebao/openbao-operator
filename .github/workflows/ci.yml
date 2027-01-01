@@ -6,7 +6,7 @@ on:
     types: [checks_requested]
     branches: [main]
   pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
+    types: [opened, synchronize, reopened, edited]
   workflow_dispatch:
     inputs:
       pr_number:
@@ -50,13 +50,17 @@ permissions:
   contents: read
 
 concurrency:
-  # A newer PR revision supersedes its predecessor. Each extra request runs independently.
-  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.event.pull_request.number || github.ref }}
+  # A new head or base supersedes the PR run. A title or body edit must not cancel it.
+  group: >-
+    ${{ github.workflow }}-${{ github.event_name }}-${{
+    (github.event_name == 'workflow_dispatch' || (github.event.action == 'edited' && !github.event.changes.base))
+    && github.run_id || github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
 
 jobs:
   changes:
     name: Detect Changes
+    if: github.event.action != 'edited' || github.event.changes.base
     runs-on: &runner ubuntu-24.04
     permissions:
       contents: read
@@ -64,6 +68,7 @@ jobs:
     outputs:
       expected_checks: ${{ steps.plan.outputs.expected_checks }}
       build_seal_fixtures: ${{ steps.plan.outputs.build_seal_fixtures }}
+      build_shipped_images: ${{ steps.plan.outputs.build_shipped_images }}
       manual_e2e_requested: ${{ steps.diff.outputs.manual_e2e_requested }}
       manual_full_e2e: ${{ steps.diff.outputs.manual_full_e2e }}
       manual_backup_e2e: ${{ steps.diff.outputs.manual_backup_e2e }}
@@ -207,6 +212,13 @@ jobs:
             --tested-by "${TESTED_BY}" \
             --plan artifacts/ci-routing/expected-checks.json --github-output "${GITHUB_OUTPUT}"
           jq -r '"build_seal_fixtures=\(.e2eSelection.scopes.seal)"' artifacts/ci-routing/expected-checks.json >> "${GITHUB_OUTPUT}"
+          # Use the shipped images for a fast PR if it changes a root Dockerfile or .dockerignore.
+          shipped=true
+          if jq -e '.fast' artifacts/ci-routing/expected-checks.json >/dev/null &&
+            ! grep -qzE '^(Dockerfile(\..*)?|\.dockerignore)$' artifacts/ci-routing/changed-paths; then
+            shipped=false
+          fi
+          echo "build_shipped_images=${shipped}" >> "${GITHUB_OUTPUT}"
           {
             echo '## Planned jobs'
             echo '```json'
@@ -277,7 +289,27 @@ jobs:
       - name: Configure Docker Hub cache
         uses: ./.github/actions/setup-docker-mirror
 
-      - name: Build images
+      - name: Setup repo tools
+        if: needs.changes.outputs.build_shipped_images != 'true'
+        uses: ./.github/actions/setup-repo-tools
+        with:
+          build-cache: "true"
+
+      # The same programs on the same base image. The shipped Dockerfiles compile everything again without a cache.
+      - name: Build images like the E2E tests
+        if: needs.changes.outputs.build_shipped_images != 'true'
+        env:
+          GOFLAGS: -mod=vendor
+        run: |
+          set -euo pipefail
+          make build-linux
+          docker build -t local/openbao-operator:scan -f hack/ci/Dockerfile.fast.manager \
+            --build-arg BINARY=bin/linux_amd64/manager --build-arg TARGET=/manager .
+          docker build -t local/openbao-init:scan -f hack/ci/Dockerfile.fast.init .
+          docker build -t local/openbao-backup:scan -f hack/ci/Dockerfile.fast.backup .
+
+      - name: Build the shipped images
+        if: needs.changes.outputs.build_shipped_images == 'true'
         run: |
           set -euo pipefail
           make docker-build IMG=local/openbao-operator:scan
@@ -455,6 +487,11 @@ jobs:
       - name: Verify generated files
         if: ${{ !cancelled() }}
         run: make verify-generated
+
+      # The E2E matrix job repeats this, but does not run on most pull requests.
+      - name: Verify E2E scenario catalog
+        if: ${{ !cancelled() }}
+        run: make verify-e2e-manifest
 
       - name: Test API contract enforcement
         if: ${{ !cancelled() }}
@@ -1224,10 +1261,12 @@ jobs:
       - *diagnose-failure
 
   ci-required:
-    # A draft runs without E2E, so its result must not satisfy the merge gate.
-    name: ${{ github.event_name == 'workflow_dispatch' && 'CI Supplementary' || github.event.pull_request.draft && 'CI Draft' || 'CI Required' }}
+    # A skipped check named CI Required could satisfy branch protection.
+    name: >-
+      ${{ github.event_name == 'workflow_dispatch' && 'CI Supplementary' ||
+      github.event.action == 'edited' && !github.event.changes.base && 'CI Metadata' || 'CI Required' }}
     runs-on: *runner
-    if: always()
+    if: &report-ci always() && (github.event.action != 'edited' || github.event.changes.base)
     needs:
       - changes
       - security
@@ -1439,7 +1478,7 @@ jobs:
   ci-measurement:
     name: CI Measurement (advisory)
     runs-on: *runner
-    if: always()
+    if: *report-ci
     needs: [ci-required, assemble-edge-candidate-bundle, devenv-contract]
     continue-on-error: true
     permissions:
