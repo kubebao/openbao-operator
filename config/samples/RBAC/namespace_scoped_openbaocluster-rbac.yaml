@@ -1,18 +1,11 @@
-# Example: Namespace-Scoped RBAC for Multi-Tenant OpenBao Operator
+# Select individual grants for the intended Kubernetes identity.
+# This file includes a ClusterRoleBinding that grants access across all namespaces.
+# Do not apply the whole file to grant access to one namespace.
 #
-# This file provides example RoleBindings that demonstrate how to grant
-# namespace-scoped permissions to teams managing OpenBaoCluster resources.
-#
-# IMPORTANT: This file is NOT applied by default. Platform administrators
-# should customize and apply these bindings according to their multi-tenancy
-# requirements.
-#
-# Use Case: Team A should only manage OpenBaoClusters in the "team-a-prod" namespace.
-#
-# The ClusterRoles (openbaocluster-admin-role, openbaocluster-editor-role,
-# openbaocluster-viewer-role) are defined cluster-wide, but binding them
-# via a RoleBinding (instead of ClusterRoleBinding) restricts the permissions
-# to the specified namespace only.
+# Check the installed ClusterRole names. For namespace access, bind the required
+# role with a RoleBinding in the target namespace. Replace the example groups,
+# namespaces and cluster names. Review each delegated permission separately.
+# See website/content/docs/security/tenant-boundaries.md.
 ---
 # Example: Grant editor permissions to a team in their namespace
 #

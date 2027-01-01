@@ -49,7 +49,7 @@ spec:
     oidc:
       enabled: true
     requests:
-      # Enable JWT authentication (or opt-in to bootstrap via spec.selfInit.oidc.enabled: true)
+      # These requests configure a separate JWT mount at auth/jwt.
       - name: enable-jwt-auth
         operation: update
         path: sys/auth/jwt
