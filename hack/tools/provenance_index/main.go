@@ -1,3 +1,5 @@
+// Command provenance_index writes a JSON index of provenance information
+// for a release or a distribution channel.
 package main
 
 import (

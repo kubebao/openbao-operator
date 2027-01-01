@@ -1,3 +1,5 @@
+// Command api_inventory resolves the API stability inventory and reports
+// or updates the snapshot of fields covered by each stability decision.
 package main
 
 import (

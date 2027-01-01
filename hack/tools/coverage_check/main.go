@@ -1,3 +1,5 @@
+// Command coverage_check reads a Go coverage profile and checks statement
+// coverage across the operator's internal packages against a minimum.
 package main
 
 import (

@@ -1,3 +1,5 @@
+// Command e2e_plan selects end-to-end suites and builds execution
+// matrices from the suite manifest, scenario catalog and CI policy.
 package main
 
 import (

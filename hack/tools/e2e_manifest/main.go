@@ -1,3 +1,5 @@
+// Command e2e_manifest checks the suite manifest against the end-to-end
+// scenario catalog and validates which cases each suite selects.
 package main
 
 import (

@@ -1,17 +1,3 @@
-// Package storage provides cloud-agnostic object storage interfaces and implementations
-// for backup operations in the OpenBao Operator.
-//
-// # Supported Providers
-//
-// Currently implemented:
-//   - S3 / S3-compatible (AWS, MinIO, etc.) - see s3.go
-//   - Google Cloud Storage (GCS) - see gcs.go
-//   - Azure Blob Storage - see azure.go
-//
-// # Usage
-//
-// Use OpenBlobStore() for provider-agnostic storage access, or provider-specific
-// functions like OpenS3Bucket() for fine-grained control.
 package storage
 
 import (

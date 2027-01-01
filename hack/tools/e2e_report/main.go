@@ -1,3 +1,5 @@
+// Command e2e_report summarizes Ginkgo JSON reports for an end-to-end
+// run and identifies the slowest specs.
 package main
 
 import (

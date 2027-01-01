@@ -1,3 +1,5 @@
+// Command perfcheck captures performance measurements, verifies them
+// against a baseline and produces reports for native and Ginkgo scenarios.
 package main
 
 import (

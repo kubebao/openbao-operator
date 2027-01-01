@@ -1,3 +1,5 @@
+// Command config_compat prepares configuration fixtures and expected
+// parser results for a selected OpenBao version.
 package main
 
 import (

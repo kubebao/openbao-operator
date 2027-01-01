@@ -1,3 +1,5 @@
+// Command e2e_catalog builds the scenario catalog from the Ginkgo specs
+// registered by the operator's end-to-end suite.
 package main
 
 import (

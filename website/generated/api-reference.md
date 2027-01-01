@@ -13,7 +13,8 @@ Do not edit it manually. Hugo splits the resource sections into the versioned AP
 
 ## kubebao.org/v1alpha1
 
-Package v1alpha1 contains API Schema definitions for the openbao v1alpha1 API group.
+Package v1alpha1 defines the OpenBaoCluster, OpenBaoRestore and
+OpenBaoTenant resources in the kubebao.org/v1alpha1 API.
 
 ### Resource Types
 - [OpenBaoCluster](#openbaocluster)
@@ -3135,7 +3136,8 @@ _Appears in:_
 
 ## kubebao.org/v1alpha1
 
-Package v1alpha1 contains API Schema definitions for the openbao v1alpha1 API group.
+Package v1alpha1 defines the OpenBaoCluster, OpenBaoRestore and
+OpenBaoTenant resources in the kubebao.org/v1alpha1 API.
 
 ### Resource Types
 - [OpenBaoRestore](#openbaorestore)
@@ -4192,7 +4194,8 @@ _Appears in:_
 
 ## kubebao.org/v1alpha1
 
-Package v1alpha1 contains API Schema definitions for the openbao v1alpha1 API group.
+Package v1alpha1 defines the OpenBaoCluster, OpenBaoRestore and
+OpenBaoTenant resources in the kubebao.org/v1alpha1 API.
 
 ### Resource Types
 - [OpenBaoTenant](#openbaotenant)

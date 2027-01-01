@@ -1,3 +1,5 @@
+// Command operator_schema_drift compares the configuration paths used by
+// the operator with those available in a selected OpenBao revision.
 package main
 
 import (

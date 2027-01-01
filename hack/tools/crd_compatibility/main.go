@@ -1,3 +1,6 @@
+// Command crd_compatibility compares generated custom resource definitions
+// with a normalized release baseline. It can report changes or enforce
+// the compatibility contract.
 package main
 
 import (

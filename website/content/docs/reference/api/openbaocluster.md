@@ -19,7 +19,8 @@ This page is generated from the `api/v1alpha1` Go types.
 
 ## kubebao.org/v1alpha1
 
-Package v1alpha1 contains API Schema definitions for the openbao v1alpha1 API group.
+Package v1alpha1 defines the OpenBaoCluster, OpenBaoRestore and
+OpenBaoTenant resources in the kubebao.org/v1alpha1 API.
 
 ### Resource Types
 - [OpenBaoCluster](#openbaocluster)
