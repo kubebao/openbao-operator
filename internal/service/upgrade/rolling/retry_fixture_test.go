@@ -16,9 +16,9 @@ import (
 )
 
 // Rendering and event tests isolate Raft checks.
-type renderingRetryGuard struct{}
+type renderingRollout struct{}
 
-func (renderingRetryGuard) CheckVoterPublication(context.Context, logr.Logger, *openbaov1alpha1.OpenBaoCluster, *appsv1.StatefulSet) error {
+func (renderingRollout) ReconcileVoterPublicationReadiness(context.Context, logr.Logger, *openbaov1alpha1.OpenBaoCluster, *appsv1.StatefulSet) error {
 	return nil
 }
 
@@ -60,10 +60,10 @@ func adoptRetryResetObjects(cluster *openbaov1alpha1.OpenBaoCluster, sts *appsv1
 	}
 }
 
-func (renderingRetryGuard) RollVoters(context.Context, logr.Logger, *openbaov1alpha1.OpenBaoCluster, *appsv1.StatefulSet, func(string) error) (portworkload.VoterRollout, error) {
+func (renderingRollout) RollVoters(context.Context, logr.Logger, *openbaov1alpha1.OpenBaoCluster, *appsv1.StatefulSet, portworkload.AuthorizeVoterRollout) (portworkload.VoterRollout, error) {
 	return portworkload.VoterRollout{}, portworkload.ErrVoterRolloutWaiting
 }
-func (renderingRetryGuard) CheckReaderConfig(context.Context, *openbaov1alpha1.OpenBaoCluster, *appsv1.StatefulSet) error {
+func (renderingRollout) CheckReaderConfig(context.Context, *openbaov1alpha1.OpenBaoCluster, *appsv1.StatefulSet) error {
 	return nil
 }
 

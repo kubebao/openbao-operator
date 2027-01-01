@@ -18,9 +18,10 @@ import (
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 )
 
-// RollVoters advances the template Kubernetes will use for any replacement.
+// RollVoters advances a published template by one step. It can pin a replacement,
+// request leader step-down or delete a Pod under UID and resource version checks.
 // The caller supplies the live operation check, including the reader gate.
-func (m *Manager) RollVoters(ctx context.Context, logger logr.Logger, c *api.OpenBaoCluster, sts *appsv1.StatefulSet, authorize func(string) error) (portworkload.VoterRollout, error) {
+func (m *Manager) RollVoters(ctx context.Context, logger logr.Logger, c *api.OpenBaoCluster, sts *appsv1.StatefulSet, authorize portworkload.AuthorizeVoterRollout) (portworkload.VoterRollout, error) {
 	var result portworkload.VoterRollout
 	if !portworkload.RepairAllowed(c) || !observedVoterRevision(sts) || sts.DeletionTimestamp != nil ||
 		sts.Spec.UpdateStrategy.Type != appsv1.OnDeleteStatefulSetStrategyType || sts.UID == "" || sts.ResourceVersion == "" ||
@@ -49,7 +50,7 @@ func (m *Manager) RollVoters(ctx context.Context, logger logr.Logger, c *api.Ope
 		}
 	}
 	action.pods = result.Pods
-	if err := m.checkVoterDisruption(ctx, logger, c, sts, action); err != nil {
+	if err := m.reconcileDisruptionReadiness(ctx, logger, c, sts, action); err != nil {
 		return result, err
 	}
 	if leader {
@@ -62,7 +63,7 @@ func (m *Manager) RollVoters(ctx context.Context, logger logr.Logger, c *api.Ope
 		result.Converged = portworkload.CurrentReplicasReady(sts) && len(result.Completed) == int(*sts.Spec.Replicas)
 		return result, nil
 	}
-	live, err := resourceapply.ReadVoter(ctx, m.reader, sts, target.Name)
+	live, err := resourceapply.ReadStatefulSetPod(ctx, m.reader, sts, target.Name)
 	if err != nil || live.UID != target.UID || live.ResourceVersion != target.ResourceVersion || live.DeletionTimestamp != nil {
 		return result, portworkload.ErrVoterRolloutWaiting
 	}
@@ -89,7 +90,7 @@ func (m *Manager) RollVoters(ctx context.Context, logger logr.Logger, c *api.Ope
 	return result, resourceapply.DeleteVoter(ctx, m.reader, m.client, sts, target)
 }
 
-func (m *Manager) confirmRollout(ctx context.Context, c *api.OpenBaoCluster, sts *appsv1.StatefulSet, result portworkload.VoterRollout, authorize func(string) error) error {
+func (m *Manager) confirmRollout(ctx context.Context, c *api.OpenBaoCluster, sts *appsv1.StatefulSet, result portworkload.VoterRollout, authorize portworkload.AuthorizeVoterRollout) error {
 	if sts.Spec.Template.Annotations[configHashAnnotation] != "" {
 		if err := m.CheckVoterConfig(ctx, c, sts); err != nil {
 			return err
@@ -100,7 +101,7 @@ func (m *Manager) confirmRollout(ctx context.Context, c *api.OpenBaoCluster, sts
 	}
 	for i := range result.Pods {
 		pod := &result.Pods[i]
-		current, err := resourceapply.ReadVoter(ctx, m.reader, sts, pod.Name)
+		current, err := resourceapply.ReadStatefulSetPod(ctx, m.reader, sts, pod.Name)
 		if err != nil || current.UID != pod.UID || current.ResourceVersion != pod.ResourceVersion || current.DeletionTimestamp != nil {
 			return portworkload.ErrVoterRolloutWaiting
 		}
@@ -110,11 +111,11 @@ func (m *Manager) confirmRollout(ctx context.Context, c *api.OpenBaoCluster, sts
 
 // Observe every ordinal before retiring a delete. A new Pod can need a
 // corrected template to become Ready, even though its predecessor is gone.
-func (m *Manager) observeReplacements(ctx context.Context, sts *appsv1.StatefulSet, result *portworkload.VoterRollout) error {
+func (m *Manager) reconcileReplacementPin(ctx context.Context, sts *appsv1.StatefulSet, result *portworkload.VoterRollout) error {
 	pin := sts.Annotations[constants.AnnotationVoterReplacement]
 	found := false
 	for ordinal := range *sts.Spec.Replicas {
-		pod, err := resourceapply.ReadVoter(ctx, m.reader, sts, fmt.Sprintf("%s-%d", sts.Name, ordinal))
+		pod, err := resourceapply.ReadStatefulSetPod(ctx, m.reader, sts, fmt.Sprintf("%s-%d", sts.Name, ordinal))
 		if err != nil {
 			return fmt.Errorf("%w: %w", portworkload.ErrVoterRolloutWaiting, err)
 		}
@@ -134,7 +135,7 @@ func (m *Manager) observeReplacements(ctx context.Context, sts *appsv1.StatefulS
 }
 
 func (m *Manager) selectReplacement(ctx context.Context, logger logr.Logger, c *api.OpenBaoCluster, sts *appsv1.StatefulSet, result *portworkload.VoterRollout) (*corev1.Pod, bool, error) {
-	if err := m.observeReplacements(ctx, sts, result); err != nil {
+	if err := m.reconcileReplacementPin(ctx, sts, result); err != nil {
 		return nil, false, err
 	}
 	pin := sts.Annotations[constants.AnnotationVoterReplacement]
@@ -200,11 +201,11 @@ func (m *Manager) pinReplacement(ctx context.Context, sts *appsv1.StatefulSet, u
 // CheckReaderConfig verifies the source selected by the accepted reader pool.
 func (m *Manager) CheckReaderConfig(ctx context.Context, c *api.OpenBaoCluster, sts *appsv1.StatefulSet) error {
 	name := resourceidentity.ConfigMapNameForPoolWithRevision(c, constants.LabelValueOpenBaoWorkloadPoolReadReplica, "")
-	_, available, err := m.readMountedConfig(ctx, c, sts, name, nil)
+	_, state, err := readMountedConfig(ctx, m.reader, c, sts, name)
 	if err != nil {
 		return err
 	}
-	if !available {
+	if state != mountVerified {
 		return portworkload.ErrVoterRolloutWaiting
 	}
 	return nil

@@ -726,7 +726,7 @@ func readySnapshotManager(cluster *openbaov1alpha1.OpenBaoCluster, objects ...cl
 	}
 	m := newPreUpgradeSnapshotManager(cluster, objects...)
 	m.clientFactory = rollingTestClientFactory()
-	m.WithVoterRolloutGuard(renderingRetryGuard{}).WithAdminOpsStatusMutator(testAdminOpsMutator(m.client))
+	m.WithRolloutManager(renderingRollout{}).WithAdminOpsStatusMutator(testAdminOpsMutator(m.client))
 
 	return m
 }

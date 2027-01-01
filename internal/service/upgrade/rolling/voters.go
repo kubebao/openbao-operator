@@ -48,7 +48,7 @@ func (m *Manager) rollPublishedVoters(ctx context.Context, logger logr.Logger, c
 		portworkload.ConfigInitContainerImage(&sts.Spec.Template.Spec) != in.ResolvedInitImage {
 		return portworkload.VoterRollout{}, portworkload.ErrVoterRolloutWaiting
 	}
-	result, err := m.voterRolloutGuard.RollVoters(ctx, logger, c, sts, func(leader string) error {
+	result, err := m.rollout.RollVoters(ctx, logger, c, sts, func(leader string) error {
 		if err := authorize(); err != nil || leader == "" {
 			return err
 		}
@@ -96,7 +96,7 @@ func (m *Manager) verifyVoterProgress(ctx context.Context, logger logr.Logger, c
 	}
 	// The API probes can span another replacement. Confirm the same UIDs.
 	for i := range pods {
-		pod, err := resourceapply.ReadVoter(ctx, m.reader, sts, pods[i].Name)
+		pod, err := resourceapply.ReadStatefulSetPod(ctx, m.reader, sts, pods[i].Name)
 		if err != nil || pod.UID != pods[i].UID || !portworkload.ReadyWithPublishedConfig(sts, pod) {
 			return false, portworkload.ErrVoterRolloutWaiting
 		}

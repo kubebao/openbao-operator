@@ -553,11 +553,11 @@ func TestStorageResizeRestartReconciler_StepsDownLeaderFirst(t *testing.T) {
 		unrelatedError bool
 		wantStepDown   bool
 	}{
-		{name: "guard uses three published voters during a scale request", wantStepDown: true},
+		{name: "readiness check uses three published voters during a scale request", wantStepDown: true},
 		{name: "retained serving revision", retained: true, wantStepDown: true},
-		{name: "guard unavailable", change: "no guard"},
-		{name: "guard waiting", change: "wait"},
-		{name: "guard waiting with unrelated error", change: "wait", unrelatedError: true},
+		{name: "readiness check unavailable", change: "no readiness check"},
+		{name: "waiting for readiness", change: "wait"},
+		{name: "waiting for readiness with unrelated error", change: "wait", unrelatedError: true},
 		{name: "Raft reports a different leader", change: "moved"},
 		{name: "target redirects during authentication", change: "login redirect"},
 		{name: "target became a standby before step-down", change: "redirect"},
@@ -619,8 +619,8 @@ func TestStorageResizeRestartReconciler_StepsDownLeaderFirst(t *testing.T) {
 					}}, nil
 				}),
 			}
-			if scenario.change != "no guard" {
-				deps.VoterGuard = resizeVoterGuard{t: t, request: cluster, owner: sts, check: func(target string) error {
+			if scenario.change != "no readiness check" {
+				deps.RestartReadiness = resizeRestartReadiness{t: t, request: cluster, owner: sts, check: func(target string) error {
 					require.EqualValues(t, 1, cluster.Spec.Replicas)
 					require.EqualValues(t, 3, *sts.Spec.Replicas)
 					require.Equal(t, pod.Name, target)
@@ -659,8 +659,8 @@ func TestStorageResizeRestartReconciler_StepsDownLeaderFirst(t *testing.T) {
 				}}
 			}
 			res, err := NewStorageResizeRestartReconciler(deps).Reconcile(ctx, logr.Discard(), cluster)
-			if scenario.change == "no guard" {
-				require.ErrorContains(t, err, "guard is required")
+			if scenario.change == "no readiness check" {
+				require.ErrorContains(t, err, "restart readiness is required")
 			} else {
 				require.NoError(t, err)
 				require.Equal(t, scenario.change != "moved" && scenario.change != "login redirect", guarded)
@@ -995,8 +995,8 @@ func TestStorageResizeRestartReconciler_WaitsForTerminatingVoter(t *testing.T) {
 			c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(append(objects, sts)...).Build()
 			var probed []string
 			r := NewStorageResizeRestartReconciler(StorageResizeRestartDependencies{
-				VoterGuard: resizeVoterGuard{t: t, request: cluster, owner: sts},
-				Resources:  StorageResourceRuntime{Client: c, APIReader: c},
+				RestartReadiness: resizeRestartReadiness{t: t, request: cluster, owner: sts},
+				Resources:        StorageResourceRuntime{Client: c, APIReader: c},
 				Pods: StoragePodRuntime{
 					ClientForPodFunc: func(_ context.Context, _ *openbaov1alpha1.OpenBaoCluster, name string) (StoragePodClient, error) {
 						probed = append(probed, name)
@@ -1031,14 +1031,14 @@ func (r resizeLeaderRuntime) PrepareVoterStepDown(_ context.Context, cluster *op
 	return r(cluster, name)
 }
 
-type resizeVoterGuard struct {
+type resizeRestartReadiness struct {
 	t       *testing.T
 	request *openbaov1alpha1.OpenBaoCluster
 	owner   *appsv1.StatefulSet
 	check   func(string) error
 }
 
-func (g resizeVoterGuard) CheckVoterRestart(_ context.Context, _ logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, sts *appsv1.StatefulSet, target string, isLeader bool) error {
+func (g resizeRestartReadiness) ReconcileVoterRestartReadiness(_ context.Context, _ logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, sts *appsv1.StatefulSet, target string, isLeader bool) error {
 	g.t.Helper()
 	require.Same(g.t, g.request, cluster)
 	require.Equal(g.t, g.owner.UID, sts.UID)

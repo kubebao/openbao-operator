@@ -44,7 +44,7 @@ type heldRaft struct {
 	before, after func()
 }
 
-func (r *heldRaft) PrepareScaleDown(
+func (r *heldRaft) RemoveVoterForScaleDown(
 	ctx context.Context, _ logr.Logger, _ *openbaov1alpha1.OpenBaoCluster, name string, current, _ int32, check func(context.Context) error,
 ) (bool, error) {
 	victim := fmt.Sprintf("%s-%d", name, current-1)
@@ -64,10 +64,10 @@ func (r *heldRaft) PrepareScaleDown(
 	return true, nil
 }
 
-func (r *heldRaft) PrepareReadReplicaScaleDown(
+func (r *heldRaft) RemoveReadReplicaForScaleDown(
 	ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, name string, current, desired int32, check func(context.Context) error,
 ) error {
-	_, err := r.PrepareScaleDown(ctx, logger, cluster, name, current, desired, check)
+	_, err := r.RemoveVoterForScaleDown(ctx, logger, cluster, name, current, desired, check)
 	return err
 }
 

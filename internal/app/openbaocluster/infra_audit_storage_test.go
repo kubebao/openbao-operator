@@ -129,7 +129,7 @@ func TestInfraReconcileKeepsMaintenanceCurrentWhenAuditStorageIsBlocked(t *testi
 				scaleDownCalls++
 				return nil
 			}
-			scaleDownRuntime := scaleDownRuntimeStub{prepareFunc: recordScaleDown, readPrepareFunc: recordScaleDown}
+			scaleDownRuntime := scaleDownRuntimeStub{removeVoterFunc: recordScaleDown, removeReaderFunc: recordScaleDown}
 			r := NewInfraReconciler(InfraDependencies{
 				Kubernetes: InfraKubernetesRuntime{Client: k8sClient, Scheme: scheme, OperatorNamespace: "openbao-operator-system"},
 				ScaleDown:  InfraScaleDownRuntime{Runtime: scaleDownRuntime, ReadReplicaRuntime: scaleDownRuntime},

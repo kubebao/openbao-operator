@@ -60,8 +60,8 @@ func TestRetryBindsTheObservedPublication(t *testing.T) {
 				paused.Spec.Paused = true
 				require.NoError(t, k8sClient.Update(ctx, paused))
 			}
-			guard := workload.NewManager(f.operator, k8sScheme, "").WithRaftMembershipReader(f.raft)
-			manager := rolling.NewManager(f.operator, k8sScheme, nil, nil).WithAdminOpsStatusMutator(adminopsstatus.NewMutator(f.operator, f.operator)).WithVoterRolloutGuard(guard).WithCandidate(&next)
+			rollout := workload.NewManager(f.operator, k8sScheme, "").WithRaftMembershipReader(f.raft)
+			manager := rolling.NewManager(f.operator, k8sScheme, nil, nil).WithAdminOpsStatusMutator(adminopsstatus.NewMutator(f.operator, f.operator)).WithRolloutManager(rollout).WithCandidate(&next)
 			_, err = manager.Reconcile(ctx, logr.Discard(), c)
 			require.NoError(t, k8sClient.Get(ctx, key, c))
 			require.NoError(t, k8sClient.Get(ctx, key, set))

@@ -260,7 +260,7 @@ type readScaleDownRecorder struct {
 	steps [][2]int32
 }
 
-func (r *readScaleDownRecorder) PrepareReadReplicaScaleDown(
+func (r *readScaleDownRecorder) RemoveReadReplicaForScaleDown(
 	_ context.Context, _ logr.Logger, _ *api.OpenBaoCluster, _ string, from, to int32, _ func(context.Context) error,
 ) error {
 	r.steps = append(r.steps, [2]int32{from, to})

@@ -76,13 +76,19 @@ func (r *infraReconciler) reducePool(
 			return recon.Result{}, err
 		}
 	}
-	next, voterRemoved, err := r.prepareReduction(ctx, cluster, target)
+	next, voterRemovalAcknowledged, err := r.removePeerBeforeDecrement(ctx, cluster, target)
 	if err != nil {
-		return r.waitForScaleDown(ctx, logger, cluster, err, target.isReader())
+		// An unconfirmed removal can require manual recovery.
+		if errors.Is(err, errRemovalUnconfirmed) {
+			if grantErr := r.grantScaleDownMaintenance(ctx, cluster); grantErr != nil {
+				return recon.Result{}, grantErr
+			}
+		}
+		return r.scaleDownWait(logger, err, target.isReader())
 	}
 	target.spec.Replicas = next
 	action := requireSameOperation
-	if voterRemoved && target.spec.Replicas == 1 {
+	if voterRemovalAcknowledged && target.spec.Replicas == 1 {
 		action = finishTwoToOne
 	}
 	if err := r.patchPreparedDecrement(ctx, cluster, target, action); err != nil {
@@ -107,24 +113,6 @@ func (r *infraReconciler) grantScaleDownMaintenance(ctx context.Context, cluster
 		return fmt.Errorf("reconcile maintenance during scale down: %w", err)
 	}
 	return nil
-}
-
-// An unconfirmed removal can wait for an administrator, who may need a
-// maintenance grant. Other waits clear without direct changes.
-func (r *infraReconciler) waitForScaleDown(
-	ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, reason error, readReplica bool,
-) (recon.Result, error) {
-	if errors.Is(reason, errRemovalUnconfirmed) {
-		if err := r.grantScaleDownMaintenance(ctx, cluster); err != nil {
-			return recon.Result{}, err
-		}
-	}
-	// Report an unverified key as the publication check does. The caller keeps
-	// maintenance current for this error.
-	if errors.Is(reason, portopenbao.ErrStaticUnsealSourceUnverified) {
-		return recon.Result{}, r.mapManagerReconcileError(reason)
-	}
-	return scaleDownWait(logger, reason, readReplica)
 }
 
 func (r *infraReconciler) patchPreparedDecrement(
@@ -217,21 +205,21 @@ func (r *infraReconciler) finishPublishedVoters(
 	render := func() (string, error) {
 		return configuration.Render(cluster, configuration.RenderOptions{})
 	}
-	checkRollout := func(content string, finishingRepair bool) (bool, error) {
+	ensureRolloutInputs := func(content string, finishingRepair bool) (bool, error) {
 		current, err := r.currentScaleDownCluster(ctx, cluster, requireSameOperation)
 		if err != nil {
 			return false, err
 		}
 		ready := finishingRepair
 		if !ready {
-			ready, err = r.publishedVoterInputsReady(ctx, current, &voters.sts.Spec.Template.Spec, content)
+			ready, err = r.ensurePublishedVoterInputs(ctx, current, &voters.sts.Spec.Template.Spec, content)
 		}
 		if ready && err == nil {
 			clearScaleDownError(cluster, constants.ReasonVoterStartupInputsMissing)
 		}
 		return ready, err
 	}
-	result, err := manager.ReconcileVoterRolloutBeforeScaleDown(ctx, logger, cluster, voters.spec, voters.sts, render, checkRollout)
+	result, err := manager.ReconcileVoterRolloutBeforeScaleDown(ctx, logger, cluster, voters.spec, voters.sts, render, ensureRolloutInputs)
 	if errors.Is(err, errScaleDownChanged) {
 		return true, err
 	}
@@ -287,9 +275,10 @@ func (s guardedStatefulSet) isReader() bool {
 	return s.spec.Pool == constants.LabelValueOpenBaoWorkloadPoolReadReplica
 }
 
-// prepareReduction returns the count we can commit and whether this pass
-// confirmed removal of a voting peer. Only the second voter needs that proof.
-func (r *infraReconciler) prepareReduction(
+// removePeerBeforeDecrement returns the count we can commit and whether
+// Raft acknowledged a voter removal in this pass. Reducing two voters to
+// one requires that acknowledgement even when the peer is already absent.
+func (r *infraReconciler) removePeerBeforeDecrement(
 	ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, target guardedStatefulSet,
 ) (int32, bool, error) {
 	if !target.shrinking() || (target.isReader() && !cluster.Status.Initialized) {
@@ -307,18 +296,18 @@ func (r *infraReconciler) prepareReduction(
 	logger := log.FromContext(ctx).WithValues(
 		"victim", victim, "currentReplicas", current, "desiredReplicas", target.spec.Replicas, "appliedReplicas", next)
 	logger.Info("Preparing to remove one Raft peer")
-	removed, err := r.removePeer(ctx, logger, cluster, target, current, next)
+	voterRemovalAcknowledged, err := r.removePeer(ctx, logger, cluster, target, current, next)
 	if err != nil {
 		return current, false, err
 	}
 	// One retained voter is not a majority of two. An absent peer cannot
 	// show that an earlier pass committed the removal.
-	if !target.isReader() && !removed && current == 2 {
+	if !target.isReader() && !voterRemovalAcknowledged && current == 2 {
 		return current, false, fmt.Errorf(
 			"%w: voter %s is absent, but the original two-voter majority is not confirmed; manual recovery is required",
 			errRemovalUnconfirmed, victim)
 	}
-	return next, removed, nil
+	return next, voterRemovalAcknowledged, nil
 }
 
 func (r *infraReconciler) removePeer(
@@ -330,19 +319,20 @@ func (r *infraReconciler) removePeer(
 		if runtime.ReadReplicaRuntime == nil {
 			return false, fmt.Errorf("read-replica scale-down runtime is not configured")
 		}
-		return false, runtime.ReadReplicaRuntime.PrepareReadReplicaScaleDown(ctx, logger, cluster, target.sts.Name, current, next,
+		return false, runtime.ReadReplicaRuntime.RemoveReadReplicaForScaleDown(ctx, logger, cluster, target.sts.Name, current, next,
 			func(ctx context.Context) error { return r.checkRemovalTarget(ctx, cluster, target.sts) })
 	}
 	if runtime.Runtime == nil {
 		return false, fmt.Errorf("scale-down runtime is not configured")
 	}
-	return runtime.Runtime.PrepareScaleDown(ctx, logger, cluster, target.sts.Name, current, next,
-		func(ctx context.Context) error { return r.checkVoterRemoval(ctx, cluster, target.sts) })
+	return runtime.Runtime.RemoveVoterForScaleDown(ctx, logger, cluster, target.sts.Name, current, next,
+		func(ctx context.Context) error { return r.authorizeVoterRemoval(ctx, cluster, target.sts) })
 }
 
-// checkVoterRemoval runs immediately before each Raft change.
-func (r *infraReconciler) checkVoterRemoval(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, target *appsv1.StatefulSet) error {
-	if err := r.checkVoterStartupInputs(ctx, cluster, target); err != nil {
+// authorizeVoterRemoval can repair startup inputs. Recheck the live pool
+// and restore authority after that work, before each Autopilot or Raft write.
+func (r *infraReconciler) authorizeVoterRemoval(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, target *appsv1.StatefulSet) error {
+	if err := r.ensureVoterStartupInputs(ctx, cluster, target); err != nil {
 		return err
 	}
 	return r.checkRemovalTarget(ctx, cluster, target)
@@ -357,7 +347,7 @@ func (r *infraReconciler) repairVoterMount(
 	if sts.Status.ReadyReplicas >= *sts.Spec.Replicas {
 		return nil
 	}
-	_, _, _, err := r.newWorkloadManager().ReadVoterRestartConfig(ctx, cluster, sts, func() (string, error) {
+	_, _, _, err := r.newWorkloadManager().EnsureVoterRestartConfig(ctx, cluster, sts, func() (string, error) {
 		if err := r.checkTopology(ctx, cluster); err != nil {
 			return "", err
 		}
@@ -366,17 +356,17 @@ func (r *infraReconciler) repairVoterMount(
 	return err
 }
 
-// A retained voter must be able to restart with its own inputs. This check can
-// restore a missing configuration or completed marker, so it needs authority first.
-func (r *infraReconciler) checkVoterStartupInputs(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, target *appsv1.StatefulSet) error {
+// Check authority before restoring a missing configuration or completed
+// self-init marker. Both repairs require a later pass to observe the write.
+func (r *infraReconciler) ensureVoterStartupInputs(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, target *appsv1.StatefulSet) error {
 	if err := r.checkTopology(ctx, cluster); err != nil {
 		return err
 	}
-	pod, content, ready, err := r.newWorkloadManager().ReadVoterRestartConfig(ctx, cluster, target, func() (string, error) {
+	pod, content, ready, err := r.newWorkloadManager().EnsureVoterRestartConfig(ctx, cluster, target, func() (string, error) {
 		return configuration.Render(cluster, configuration.RenderOptions{})
 	})
 	if err == nil && ready {
-		ready, err = r.publishedVoterInputsReady(ctx, cluster, pod, content)
+		ready, err = r.ensurePublishedVoterInputs(ctx, cluster, pod, content)
 	}
 	if err != nil {
 		return err
@@ -387,17 +377,17 @@ func (r *infraReconciler) checkVoterStartupInputs(ctx context.Context, cluster *
 	return nil
 }
 
-// checkRemovalTarget verifies the static key and the live pool, then checks restore authority last.
-func (r *infraReconciler) publishedVoterInputsReady(
+func (r *infraReconciler) ensurePublishedVoterInputs(
 	ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, pod *corev1.PodSpec, content string,
 ) (bool, error) {
-	ready, err := r.newBootstrapManager(nil).PublishedVoterInputsReady(ctx, cluster, pod, content)
+	ready, err := r.newBootstrapManager(nil).EnsurePublishedVoterInputs(ctx, cluster, pod, content)
 	if errors.Is(err, operatorerrors.ErrPermanentPrerequisitesMissing) {
 		return false, operatorerrors.WithReason(constants.ReasonVoterStartupInputsMissing, err)
 	}
 	return ready, err
 }
 
+// checkRemovalTarget verifies the static key and the live pool, then checks restore authority last.
 func (r *infraReconciler) checkRemovalTarget(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, target *appsv1.StatefulSet) error {
 	if err := r.checkStaticUnsealSource(ctx, cluster, target); err != nil {
 		return err
@@ -447,19 +437,20 @@ func (r *infraReconciler) recordLegacyReadOwner(
 	return errScaleDownChanged
 }
 
-// Missing startup inputs need an administrator, so report them in status.
-func scaleDownWait(logger logr.Logger, err error, readReplica bool) (recon.Result, error) {
+func (r *infraReconciler) scaleDownWait(logger logr.Logger, err error, readReplica bool) (recon.Result, error) {
+	// Report an unverified key as the publication check does. The caller keeps
+	// maintenance current for this error.
+	if errors.Is(err, portopenbao.ErrStaticUnsealSourceUnverified) {
+		return recon.Result{}, r.mapManagerReconcileError(err)
+	}
+	// Missing startup inputs need an administrator, so report them in status.
 	if reason, _ := operatorerrors.Reason(err); reason == constants.ReasonVoterStartupInputsMissing {
 		return recon.Result{}, err
 	}
-	return scaleDownWaitResult(logger, err, readReplica), nil
-}
-
-func scaleDownWaitResult(logger logr.Logger, err error, readReplica bool) recon.Result {
 	if operatorerrors.IsPermanent(err) && errors.Is(err, operatorerrors.ErrPermanentPrerequisitesMissing) {
 		logger.Info("Scale down requires user intervention", "readReplica", readReplica, "reason", err.Error())
-		return recon.Result{}
+		return recon.Result{}, nil
 	}
 	logger.Info("Scale down safety check blocked reconciliation", "readReplica", readReplica, "reason", err.Error())
-	return recon.Result{RequeueAfter: infraRequeueShort}
+	return recon.Result{RequeueAfter: infraRequeueShort}, nil
 }

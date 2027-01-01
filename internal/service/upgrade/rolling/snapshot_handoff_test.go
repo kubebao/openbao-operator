@@ -81,7 +81,7 @@ func TestSnapshotHandoff(t *testing.T) {
 				WithObjects(objects...).WithStatusSubresource(&api.OpenBaoCluster{}).
 				WithReturnManagedFields().WithInterceptorFuncs(interceptor.Funcs{Create: assignSnapshotUID}).Build()
 			manager := newManagerWithClientFactory(c, scheme, snapshotBackups(c), rollingTestClientFactory(), nil).
-				WithAdminOpsStatusMutator(testAdminOpsMutator(c)).WithVoterRolloutGuard(renderingRetryGuard{})
+				WithAdminOpsStatusMutator(testAdminOpsMutator(c)).WithRolloutManager(renderingRollout{})
 			spec := workloadsvc.StatefulSetSpec{Replicas: tc.voters, Image: desired}
 			plan := workloadsvc.AssessVoters(cluster, sts, spec)
 			require.Equal(t, tc.wantSnapshots > 0, plan.PreparingUpgrade())
@@ -124,7 +124,7 @@ func resumeAfterSnapshotExpiry(t *testing.T, c client.WithWatch, cluster *api.Op
 		t.Helper()
 		require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(cluster), cluster))
 		manager := newManagerWithClientFactory(c, c.Scheme(), snapshotBackups(c), rollingTestClientFactory(), nil).
-			WithAdminOpsStatusMutator(testAdminOpsMutator(c)).WithVoterRolloutGuard(renderingRetryGuard{})
+			WithAdminOpsStatusMutator(testAdminOpsMutator(c)).WithRolloutManager(renderingRollout{})
 		if cluster.Status.Upgrade == nil {
 			sts := &appsv1.StatefulSet{}
 			require.NoError(t, c.Get(ctx, client.ObjectKey{Namespace: cluster.Namespace, Name: portworkload.StableVoterStatefulSetName(cluster)}, sts))

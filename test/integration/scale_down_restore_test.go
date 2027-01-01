@@ -30,11 +30,11 @@ type restoreScaleDownFixture struct {
 	request *api.OpenBaoRestore
 }
 
-func (r *voterScaleDownRecorder) PrepareReadReplicaScaleDown(
+func (r *voterScaleDownRecorder) RemoveReadReplicaForScaleDown(
 	ctx context.Context, logger logr.Logger, c *api.OpenBaoCluster,
 	name string, from, to int32, check func(context.Context) error,
 ) error {
-	_, err := r.PrepareScaleDown(ctx, logger, c, name, from, to, check)
+	_, err := r.RemoveVoterForScaleDown(ctx, logger, c, name, from, to, check)
 	return err
 }
 

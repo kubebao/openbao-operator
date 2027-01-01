@@ -68,11 +68,11 @@ func (v voterTemplate) hasDistinctRevisions() bool {
 // reconciliation owns recovery when the published bytes can be reproduced.
 func (m *Manager) CheckVoterConfig(ctx context.Context, cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet) error {
 	name := resourceidentity.ConfigMapNameWithRevision(cluster, portworkload.StableVoterRevision(cluster))
-	_, available, err := m.readMountedConfig(ctx, cluster, sts, name, nil)
+	_, state, err := readMountedConfig(ctx, m.reader, cluster, sts, name)
 	if err != nil {
 		return err
 	}
-	if !available {
+	if state != mountVerified {
 		return fmt.Errorf("waiting for ConfigMap %s to match the published voter template", name)
 	}
 	return nil

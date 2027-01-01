@@ -23,7 +23,7 @@ func (m *Manager) prepareStart(ctx context.Context, logger logr.Logger, cluster 
 	}
 	if next := m.candidate; next != nil && next.PublishVoters != nil && next.Voters != nil {
 		decision.action = upgradeStart
-		return m.checkCandidate(ctx, logger, cluster)
+		return m.reconcileCandidateReadiness(ctx, logger, cluster)
 	}
 	// An absent assessment cannot start an upgrade. Release rechecks
 	// outstanding workers against live state.
@@ -39,7 +39,7 @@ func (m *Manager) prepareStart(ctx context.Context, logger logr.Logger, cluster 
 
 // A Ready Pod can still be a non-voter or a lagging Raft peer. Verify
 // membership and catch-up on the serving revision before the reservation.
-func (m *Manager) checkCandidate(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) (bool, error) {
+func (m *Manager) reconcileCandidateReadiness(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) (bool, error) {
 	voters := m.candidate.Voters
 	if voters.Status.ObservedGeneration < voters.Generation || portworkload.ServingRevision(voters) == "" || voters.Status.UpdateRevision == "" {
 		return false, nil
@@ -47,10 +47,10 @@ func (m *Manager) checkCandidate(ctx context.Context, logger logr.Logger, cluste
 	if voters.Spec.UpdateStrategy.Type != appsv1.OnDeleteStatefulSetStrategyType {
 		return false, portworkload.ErrVoterRolloutWaiting
 	}
-	if m.voterRolloutGuard == nil {
-		return false, fmt.Errorf("voter guard is required before publication")
+	if m.rollout == nil {
+		return false, fmt.Errorf("rollout manager is required before publication")
 	}
-	err := m.voterRolloutGuard.CheckVoterPublication(ctx, logger, cluster, voters)
+	err := m.rollout.ReconcileVoterPublicationReadiness(ctx, logger, cluster, voters)
 	if errors.Is(err, portworkload.ErrVoterRolloutWaiting) {
 		logger.Info("Waiting for serving voters before upgrade", "reason", err.Error())
 		return false, nil

@@ -44,7 +44,7 @@ func (m *Manager) GrowServingVoters(ctx context.Context, logger logr.Logger, clu
 		return fmt.Errorf("%w: waiting for the serving revision before growth", portworkload.ErrVoterRolloutWaiting)
 	}
 	// Growth starts Pods with the serving configuration.
-	_, _, available, err := m.ReadVoterRestartConfig(ctx, cluster, sts, func() (string, error) {
+	_, _, available, err := m.EnsureVoterRestartConfig(ctx, cluster, sts, func() (string, error) {
 		return config, nil
 	})
 	if err != nil {

@@ -14,15 +14,15 @@ import (
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 )
 
-// ReadVoter observes one instance of a published voter. A reused Pod name
-// does not prove that the Pod belongs to this StatefulSet.
-func ReadVoter(ctx context.Context, reader client.Reader, sts *appsv1.StatefulSet, name string) (*corev1.Pod, error) {
+// ReadStatefulSetPod checks that the named Pod belongs to the observed
+// StatefulSet. The caller determines its Raft role.
+func ReadStatefulSetPod(ctx context.Context, reader client.Reader, sts *appsv1.StatefulSet, name string) (*corev1.Pod, error) {
 	pod := &corev1.Pod{}
 	if err := reader.Get(ctx, client.ObjectKey{Namespace: sts.Namespace, Name: name}, pod); err != nil {
 		return nil, err
 	}
 	if pod.UID == "" || !resourceownership.IsStatefulSetPod(pod, sts) {
-		return nil, fmt.Errorf("%w: voter Pod %s does not match the StatefulSet identity", portworkload.ErrVoterRolloutWaiting, name)
+		return nil, fmt.Errorf("%w: Pod %s does not match the StatefulSet identity", portworkload.ErrVoterRolloutWaiting, name)
 	}
 	return pod, nil
 }

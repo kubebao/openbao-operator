@@ -7,11 +7,14 @@ import (
 
 	"github.com/go-logr/logr"
 	"github.com/stretchr/testify/require"
+	appsv1 "k8s.io/api/apps/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	api "github.com/kubebao/openbao-operator/api/v1alpha1"
+	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	recon "github.com/kubebao/openbao-operator/internal/platform/reconcile"
+	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade/core"
@@ -36,6 +39,28 @@ func acceptedTransition(t *testing.T) (*Manager, *api.OpenBaoCluster) {
 	c.Status.Upgrade = p
 	seedUpgradeStatus(t, m.client, c)
 	return m, c
+}
+
+func TestVoterRecheckDoesNotAdoptReaderPool(t *testing.T) {
+	m, c := acceptedTransition(t)
+	ctx, logger := t.Context(), logr.Discard()
+	readers := servingSnapshotVoters(c)
+	readers.Name = resourceidentity.ReadReplicaStatefulSetName(c)
+	readers.UID = "created-reader-pool"
+	readers.Annotations[constants.AnnotationPoolAttempt] = c.Status.Upgrade.ExecutionID
+	readers.Spec.Template.Labels = map[string]string{constants.LabelOpenBaoWorkloadPool: constants.LabelValueOpenBaoWorkloadPoolReadReplica}
+	readers.Spec.UpdateStrategy.Type = appsv1.RollingUpdateStatefulSetStrategyType
+	require.NoError(t, m.client.Create(ctx, readers))
+	in := portworkload.Transition(c)
+	in.ReadReplicas = *readers.Spec.Replicas
+	target, err := portworkload.RollingTarget(readers)
+	require.NoError(t, err)
+	in.ReaderTarget = target
+
+	require.ErrorIs(t, m.checkPublishedReaders(ctx, logger, c), portworkload.ErrVoterRolloutWaiting)
+	require.Empty(t, in.ReaderUID)
+	require.ErrorIs(t, m.reconcileReaders(ctx, logger, c), portworkload.ErrVoterRolloutWaiting)
+	require.Equal(t, string(readers.UID), in.ReaderUID)
 }
 
 func TestReconcileRollingFailureReason(t *testing.T) {

@@ -651,7 +651,7 @@ func TestReconcileReleasesUpgradeLockOnImageMismatch(t *testing.T) {
 			},
 		}).Build()
 	sts := servingSnapshotVoters(cluster)
-	m := NewManager(c, scheme, nil, nil).WithVoterRolloutGuard(renderingRetryGuard{}).WithCandidate(publishedCandidate(t, sts))
+	m := NewManager(c, scheme, nil, nil).WithRolloutManager(renderingRollout{}).WithCandidate(publishedCandidate(t, sts))
 
 	// No serving StatefulSet exists. The image mismatch must precede the health check.
 	_, err := m.Reconcile(ctx, testLogger(), cluster)

@@ -61,7 +61,7 @@ func TestAuthorizationAcrossPublicationRestart(t *testing.T) {
 	reconcile := func(propose bool) error {
 		t.Helper()
 		read()
-		m := newManagerWithClientFactory(live, live.Scheme(), snapshotBackups(live), rollingTestClientFactory(), nil).WithReader(finalReader).WithVoterRolloutGuard(w).WithAdminOpsStatusMutator(testAdminOpsMutator(live))
+		m := newManagerWithClientFactory(live, live.Scheme(), snapshotBackups(live), rollingTestClientFactory(), nil).WithReader(finalReader).WithRolloutManager(w).WithAdminOpsStatusMutator(testAdminOpsMutator(live))
 		n := &portworkload.UpgradeCandidate{}
 		if propose {
 			readerSpec.Image = c.Spec.Image
@@ -254,7 +254,7 @@ func TestRollingSnapshotReceiptConflict(t *testing.T) {
 			read := func() { require.NoError(t, live.Get(ctx, client.ObjectKeyFromObject(c), c)) }
 			reconcile := func(writer client.Client) error {
 				read()
-				m := newManagerWithClientFactory(writer, live.Scheme(), snapshotBackups(live), rollingTestClientFactory(), nil).WithVoterRolloutGuard(w).WithAdminOpsStatusMutator(testAdminOpsMutator(writer))
+				m := newManagerWithClientFactory(writer, live.Scheme(), snapshotBackups(live), rollingTestClientFactory(), nil).WithRolloutManager(w).WithAdminOpsStatusMutator(testAdminOpsMutator(writer))
 				_, err := m.WithCandidate(n).Reconcile(ctx, logger, c)
 				read()
 				return err
@@ -348,7 +348,7 @@ func TestRollingTimeoutAndRetry(t *testing.T) {
 	reconcile := func() error {
 		t.Helper()
 		read()
-		m := newManagerWithClientFactory(live, live.Scheme(), snapshotBackups(live), rollingTestClientFactory(), nil).WithVoterRolloutGuard(w).WithAdminOpsStatusMutator(testAdminOpsMutator(live))
+		m := newManagerWithClientFactory(live, live.Scheme(), snapshotBackups(live), rollingTestClientFactory(), nil).WithRolloutManager(w).WithAdminOpsStatusMutator(testAdminOpsMutator(live))
 		if recorder != nil {
 			m.recorder = recorder
 		}

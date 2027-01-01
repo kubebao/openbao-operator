@@ -39,27 +39,27 @@ import (
 )
 
 type scaleDownRuntimeStub struct {
-	prepareFunc     func(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, statefulSetName string, currentReplicas, desiredReplicas int32) error
-	readPrepareFunc func(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, statefulSetName string, currentReplicas, desiredReplicas int32) error
+	removeVoterFunc  func(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, statefulSetName string, currentReplicas, desiredReplicas int32) error
+	removeReaderFunc func(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, statefulSetName string, currentReplicas, desiredReplicas int32) error
 }
 
-func (s scaleDownRuntimeStub) PrepareScaleDown(
+func (s scaleDownRuntimeStub) RemoveVoterForScaleDown(
 	ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster,
 	statefulSetName string, currentReplicas, desiredReplicas int32, _ func(context.Context) error,
 ) (bool, error) {
-	if s.prepareFunc != nil {
-		err := s.prepareFunc(ctx, logger, cluster, statefulSetName, currentReplicas, desiredReplicas)
+	if s.removeVoterFunc != nil {
+		err := s.removeVoterFunc(ctx, logger, cluster, statefulSetName, currentReplicas, desiredReplicas)
 		return err == nil, err
 	}
 	return false, nil
 }
 
-func (s scaleDownRuntimeStub) PrepareReadReplicaScaleDown(
+func (s scaleDownRuntimeStub) RemoveReadReplicaForScaleDown(
 	ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster,
 	statefulSetName string, currentReplicas, desiredReplicas int32, _ func(context.Context) error,
 ) error {
-	if s.readPrepareFunc != nil {
-		return s.readPrepareFunc(ctx, logger, cluster, statefulSetName, currentReplicas, desiredReplicas)
+	if s.removeReaderFunc != nil {
+		return s.removeReaderFunc(ctx, logger, cluster, statefulSetName, currentReplicas, desiredReplicas)
 	}
 	return nil
 }
@@ -189,7 +189,7 @@ func TestHandleScaleDownSafety(t *testing.T) {
 			if tt.name != "scale down blocks without runtime" {
 				r.deps.ScaleDown = InfraScaleDownRuntime{
 					Runtime: scaleDownRuntimeStub{
-						prepareFunc: func(_ context.Context, _ logr.Logger, gotCluster *openbaov1alpha1.OpenBaoCluster, statefulSetName string, currentReplicas, desiredReplicas int32) error {
+						removeVoterFunc: func(_ context.Context, _ logr.Logger, gotCluster *openbaov1alpha1.OpenBaoCluster, statefulSetName string, currentReplicas, desiredReplicas int32) error {
 							assert.Same(t, cluster, gotCluster)
 							assert.Equal(t, clusterName, statefulSetName)
 							assert.Equal(t, tt.currentReplicas, currentReplicas)
@@ -209,7 +209,7 @@ func TestHandleScaleDownSafety(t *testing.T) {
 				}
 			}
 
-			appliedReplicas, _, err := r.prepareReduction(t.Context(), cluster, guardedStatefulSet{
+			appliedReplicas, _, err := r.removePeerBeforeDecrement(t.Context(), cluster, guardedStatefulSet{
 				sts: sts, spec: workloadsvc.StatefulSetSpec{Pool: constants.LabelValueOpenBaoWorkloadPoolVoter, Replicas: tt.desiredReplicas},
 			})
 			assert.Equal(t, tt.expectedApplied, appliedReplicas)
@@ -242,11 +242,11 @@ func TestHandleScaleDownSafetyWithAbsentVoter(t *testing.T) {
 			r := &infraReconciler{}
 			// The stub reports success without a removal in this call.
 			r.deps.ScaleDown.Runtime = scaleDownRuntimeStub{}
-			next, removed, err := r.prepareReduction(t.Context(), &openbaov1alpha1.OpenBaoCluster{}, guardedStatefulSet{
+			next, voterRemovalAcknowledged, err := r.removePeerBeforeDecrement(t.Context(), &openbaov1alpha1.OpenBaoCluster{}, guardedStatefulSet{
 				sts: sts, spec: workloadsvc.StatefulSetSpec{Pool: constants.LabelValueOpenBaoWorkloadPoolVoter, Replicas: 1},
 			})
 			assert.Equal(t, tc.want, next)
-			assert.False(t, removed)
+			assert.False(t, voterRemovalAcknowledged)
 			if tc.err == "" {
 				assert.NoError(t, err)
 			} else {
@@ -375,7 +375,7 @@ func TestHandleReadReplicaScaleDownSafety(t *testing.T) {
 			if tt.name != "scale down blocks without runtime" {
 				r.deps.ScaleDown = InfraScaleDownRuntime{
 					ReadReplicaRuntime: scaleDownRuntimeStub{
-						readPrepareFunc: func(_ context.Context, _ logr.Logger, gotCluster *openbaov1alpha1.OpenBaoCluster, statefulSetName string, currentReplicas, desiredReplicas int32) error {
+						removeReaderFunc: func(_ context.Context, _ logr.Logger, gotCluster *openbaov1alpha1.OpenBaoCluster, statefulSetName string, currentReplicas, desiredReplicas int32) error {
 							assert.Same(t, cluster, gotCluster)
 							assert.Equal(t, clusterName, statefulSetName)
 							assert.Equal(t, tt.currentReplicas, currentReplicas)
@@ -395,9 +395,10 @@ func TestHandleReadReplicaScaleDownSafety(t *testing.T) {
 				}
 			}
 
-			appliedReplicas, _, err := r.prepareReduction(t.Context(), cluster, guardedStatefulSet{
+			appliedReplicas, voterRemovalAcknowledged, err := r.removePeerBeforeDecrement(t.Context(), cluster, guardedStatefulSet{
 				sts: sts, spec: workloadsvc.StatefulSetSpec{Pool: constants.LabelValueOpenBaoWorkloadPoolReadReplica, Replicas: tt.desiredReplicas},
 			})
+			assert.False(t, voterRemovalAcknowledged)
 			assert.Equal(t, tt.expectedApplied, appliedReplicas)
 			if tt.expectedError == "" {
 				assert.NoError(t, err)
@@ -1086,7 +1087,7 @@ func TestInfraReconciler_Reconcile_DoesNotRequeuePermanentScaleDownPrerequisites
 			},
 			ScaleDown: InfraScaleDownRuntime{
 				Runtime: scaleDownRuntimeStub{
-					prepareFunc: func(context.Context, logr.Logger, *openbaov1alpha1.OpenBaoCluster, string, int32, int32) error {
+					removeVoterFunc: func(context.Context, logr.Logger, *openbaov1alpha1.OpenBaoCluster, string, int32, int32) error {
 						return operatorerrors.WrapPermanentPrerequisitesMissing(errors.New("missing raft permissions"))
 					},
 				},

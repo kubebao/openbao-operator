@@ -90,7 +90,7 @@ const (
 // all published voters in Raft.
 func (m *Manager) ReconcileVoterRolloutBeforeScaleDown(
 	ctx context.Context, logger logr.Logger, cluster *api.OpenBaoCluster, spec StatefulSetSpec, sts *appsv1.StatefulSet,
-	render func() (string, error), checkRollout func(content string, finishingRepair bool) (bool, error),
+	render func() (string, error), ensureRolloutInputs func(content string, finishingRepair bool) (bool, error),
 ) (VoterScaleDownResult, error) {
 	template := readVoterTemplate(sts)
 	action := template.planVoterScaleDown(cluster, spec)
@@ -105,7 +105,7 @@ func (m *Manager) ReconcileVoterRolloutBeforeScaleDown(
 		logger.Info("Waiting for the published voter template before scale down", "statefulset", sts.Name)
 		return VoterScaleDownWaitForRollout, nil
 	}
-	content, available, err := m.readMountedConfig(ctx, cluster, sts, configMapNameForSpec(cluster, spec), render)
+	content, available, err := m.ensureMountedConfig(ctx, cluster, sts, configMapNameForSpec(cluster, spec), render)
 	if err != nil || !available {
 		logger.Info("Waiting for the mounted voter configuration before replacement", "statefulset", sts.Name)
 		return VoterScaleDownWaitForRollout, err
@@ -120,7 +120,7 @@ func (m *Manager) ReconcileVoterRolloutBeforeScaleDown(
 		}
 		settled = err == nil
 	}
-	if ready, err := checkRollout(content, settled); err != nil || !ready {
+	if ready, err := ensureRolloutInputs(content, settled); err != nil || !ready {
 		return VoterScaleDownWaitForRollout, err
 	}
 	_, err = m.rollOrdinary(ctx, logger, cluster, sts)

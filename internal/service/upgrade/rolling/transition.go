@@ -58,8 +58,7 @@ func (m *Manager) reconcileTransition(ctx context.Context, logger logr.Logger, c
 func (m *Manager) advanceTransition(ctx context.Context, logger logr.Logger, c *api.OpenBaoCluster) (portworkload.VoterRollout, error) {
 	var result portworkload.VoterRollout
 	in := portworkload.Transition(c)
-	roller := m.voterRolloutGuard
-	if roller == nil {
+	if m.rollout == nil {
 		return result, fmt.Errorf("voter rollout manager unavailable")
 	}
 	sts, _, err := m.getVoterRolloutStatefulSet(ctx, c)
@@ -89,18 +88,18 @@ func (m *Manager) advanceTransition(ctx context.Context, logger logr.Logger, c *
 			return result, m.refreshProposal(ctx, c, in, m.candidate.VoterTarget)
 		}
 	}
-	if err := m.transitionReaders(ctx, logger, c, roller, !published); err != nil {
-		return result, err
-	}
 	authorize := func() error {
-		if err := m.transitionReaders(ctx, logger, c, roller, false); err != nil {
+		if err := m.checkPublishedReaders(ctx, logger, c); err != nil {
 			return err
 		}
 		_, err := m.liveAuthorization(ctx, c)
 		return err
 	}
 	if !published {
-		if err := m.voterRolloutGuard.CheckVoterPublication(ctx, logger, c, sts); err != nil {
+		if err := m.reconcileReaders(ctx, logger, c); err != nil {
+			return result, err
+		}
+		if err := m.rollout.ReconcileVoterPublicationReadiness(ctx, logger, c, sts); err != nil {
 			return result, err
 		}
 		live, err := m.liveAuthorization(ctx, c)
@@ -108,6 +107,9 @@ func (m *Manager) advanceTransition(ctx context.Context, logger logr.Logger, c *
 			return result, err
 		}
 		_, err = m.candidate.PublishVoters(ctx, logger, live, authorize)
+		return result, err
+	}
+	if err := m.checkPublishedReaders(ctx, logger, c); err != nil {
 		return result, err
 	}
 	return m.rollPublishedVoters(ctx, logger, c, sts, authorize)

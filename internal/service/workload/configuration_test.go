@@ -107,43 +107,53 @@ func TestProjectedVoterConfigHasNoFallback(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		data map[string]string
-		ok   bool
+		want mountedConfigState
 	}{
-		{"correct projection", map[string]string{configFileName: "previous", key: accepted}, true},
-		{"missing key", map[string]string{configFileName: accepted}, false},
-		{"damaged key", map[string]string{configFileName: accepted, key: "different"}, false},
+		{"correct projection", map[string]string{configFileName: "previous", key: accepted}, mountVerified},
+		{"missing key", map[string]string{configFileName: accepted}, mountMissing},
+		{"damaged key", map[string]string{configFileName: accepted, key: "different"}, mountUnusable},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cm := workloadConfigMap(cluster, name, tc.data)
 			require.NoError(t, resourceapply.PrepareOwned(cm, cluster, testScheme))
 			c := fake.NewClientBuilder().WithScheme(testScheme).WithObjects(cm).Build()
 			m := NewManager(c, testScheme, "")
-			content, ok, err := m.readMountedConfig(ctx, cluster, sts, name, nil)
+			content, state, err := readMountedConfig(ctx, m.reader, cluster, sts, name)
 			require.NoError(t, err)
-			require.Equal(t, tc.ok, ok)
-			if tc.ok {
+			require.Equal(t, tc.want, state)
+			if tc.want == mountVerified {
 				require.Equal(t, accepted, content)
 			} else {
 				require.Empty(t, content)
-			}
-			if !tc.ok {
 				_, publishErr := m.stageConfig(ctx, cluster, sts, name, "next")
 				require.ErrorContains(t, publishErr, "restore ConfigMap")
 				require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(cm), cm))
 				require.Equal(t, tc.data, cm.Data)
 			}
-			_, ok, err = m.readMountedConfig(ctx, cluster, sts, name, func() (string, error) { return accepted, nil })
+			rendered := false
+			render := func() (string, error) {
+				rendered = true
+				return accepted, nil
+			}
+			_, ok, err := m.ensureMountedConfig(ctx, cluster, sts, name, render)
 			require.NoError(t, err)
-			require.Equal(t, tc.ok, ok, "recheck a restored key on the next pass")
+			require.Equal(t, tc.want == mountMissing, rendered, "render only a missing projection")
+			require.Equal(t, tc.want == mountVerified, ok, "recheck a restored key on the next pass")
 			require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(cm), cm))
 			require.Equal(t, tc.data[configFileName], cm.Data[configFileName])
-			if _, found := tc.data[key]; !found {
+			if tc.want == mountMissing {
 				require.Equal(t, accepted, cm.Data[key])
+				content, state, err = readMountedConfig(ctx, m.reader, cluster, sts, name)
+				require.NoError(t, err)
+				require.Equal(t, mountVerified, state)
+				require.Equal(t, accepted, content)
 			} else {
 				require.Equal(t, tc.data, cm.Data)
 			}
 			require.NoError(t, c.Delete(ctx, cm))
-			require.NoError(t, m.restoreMountedConfig(ctx, cluster, sts, name, accepted))
+			_, ok, err = m.ensureMountedConfig(ctx, cluster, sts, name, render)
+			require.NoError(t, err)
+			require.False(t, ok, "recheck a recreated ConfigMap on the next pass")
 			recovered := &corev1.ConfigMap{}
 			require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(cm), recovered))
 			require.Equal(t, map[string]string{key: accepted}, recovered.Data)

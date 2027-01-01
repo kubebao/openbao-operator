@@ -140,17 +140,17 @@ func (m *Manager) PrepareVoterStepDown(
 	return c.PrepareLocalStepDown(ctx)
 }
 
-// PrepareScaleDown stages a single safe scale-down step by reconciling the
-// target autopilot configuration, stepping the victim leader down when needed,
-// and removing the departing Raft peer before the StatefulSet shrinks.
-func (m *Manager) PrepareScaleDown(
+// RemoveVoterForScaleDown reconciles Autopilot and removes the last voter
+// ordinal. If it leads, request a step-down and wait for a later pass.
+// Only a successful removal response acknowledges the change.
+func (m *Manager) RemoveVoterForScaleDown(
 	ctx context.Context,
 	logger logr.Logger,
 	cluster *openbaov1alpha1.OpenBaoCluster,
 	statefulSetName string,
 	currentReplicas int32,
 	desiredReplicas int32,
-	check func(context.Context) error,
+	authorize func(context.Context) error,
 ) (bool, error) {
 	if currentReplicas <= desiredReplicas {
 		return false, nil
@@ -161,7 +161,7 @@ func (m *Manager) PrepareScaleDown(
 	if strings.TrimSpace(statefulSetName) == "" {
 		return false, fmt.Errorf("statefulset name is required")
 	}
-	if check == nil {
+	if authorize == nil {
 		return false, fmt.Errorf("scale-down check is required")
 	}
 
@@ -173,7 +173,7 @@ func (m *Manager) PrepareScaleDown(
 	step := portopenbao.ManagedAutopilot(&cluster.Spec, desiredReplicas)
 	var refused error
 	err = m.configureAutopilotWithClient(ctx, logger, client, step, func(checkCtx context.Context) error {
-		refused = check(checkCtx)
+		refused = authorize(checkCtx)
 		return refused
 	})
 	// An earlier pass may have removed the peer. Read the membership before
@@ -216,7 +216,7 @@ func (m *Manager) PrepareScaleDown(
 		return false, fmt.Errorf("cannot prepare removal of voter %s: %w", victimPodName, refused)
 	}
 
-	if err := check(configCtx); err != nil {
+	if err := authorize(configCtx); err != nil {
 		return false, err
 	}
 	if decision.Action == portopenbao.RaftPeerStepDown {
@@ -238,18 +238,16 @@ func (m *Manager) PrepareScaleDown(
 	return true, nil
 }
 
-// PrepareReadReplicaScaleDown stages a single safe steady-state read-replica
-// scale-down step by removing the departing non-voter before the StatefulSet
-// shrinks. Unlike voter scale-down, there is no leader step-down or autopilot
-// min_quorum adjustment.
-func (m *Manager) PrepareReadReplicaScaleDown(
+// RemoveReadReplicaForScaleDown removes the departing non-voter before the
+// StatefulSet shrinks. It leaves leadership and Autopilot unchanged.
+func (m *Manager) RemoveReadReplicaForScaleDown(
 	ctx context.Context,
 	logger logr.Logger,
 	cluster *openbaov1alpha1.OpenBaoCluster,
 	statefulSetName string,
 	currentReplicas int32,
 	desiredReplicas int32,
-	check func(context.Context) error,
+	authorize func(context.Context) error,
 ) error {
 	if currentReplicas <= desiredReplicas {
 		return nil
@@ -260,7 +258,7 @@ func (m *Manager) PrepareReadReplicaScaleDown(
 	if strings.TrimSpace(statefulSetName) == "" {
 		return fmt.Errorf("statefulset name is required")
 	}
-	if check == nil {
+	if authorize == nil {
 		return fmt.Errorf("scale-down check is required")
 	}
 
@@ -292,7 +290,7 @@ func (m *Manager) PrepareReadReplicaScaleDown(
 		)
 	}
 
-	if err := check(configCtx); err != nil {
+	if err := authorize(configCtx); err != nil {
 		return err
 	}
 	logger.Info("Removing read-replica Raft peer before scale down", "victim", victimPodName, "node_id", decision.ServerID)

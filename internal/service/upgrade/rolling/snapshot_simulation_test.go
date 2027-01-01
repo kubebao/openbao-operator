@@ -94,7 +94,7 @@ func newSnapshotManager(c, live client.Client) *Manager {
 	}
 	snapshots := snapshotBackups(c).WithReader(live)
 	return newManagerWithClientFactory(c, c.Scheme(), snapshots, factory, nil).
-		WithReader(live).WithAdminOpsStatusMutator(testAdminOpsMutator(live)).WithVoterRolloutGuard(renderingRetryGuard{})
+		WithReader(live).WithAdminOpsStatusMutator(testAdminOpsMutator(live)).WithRolloutManager(renderingRollout{})
 }
 
 // The production manager owns the Job and rollout decision. The actor owns

@@ -6,7 +6,7 @@
 // PodDisruptionBudget. [AssessVoters] decides which voter change may come next,
 // and [Manager.ReconcileVoterRollout] replaces voter Pods after an ordinary
 // change. [ObserveServingVoters] is the read-only view that status uses. The
-// upgrade service uses this package only through VoterRolloutGuard in
+// upgrade service requests voter replacement through RolloutManager in
 // internal/port/workload.
 //
 // # State

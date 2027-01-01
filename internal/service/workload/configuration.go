@@ -289,38 +289,56 @@ func (m *Manager) discardRejectedConfig(
 	return nil
 }
 
-// This path runs before normal configuration publication. Observe the mounted
-// bytes before releasing a voter. Recheck a recreated map on the next pass.
-func (m *Manager) readMountedConfig(
-	ctx context.Context, cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet, name string, render func() (string, error),
-) (string, bool, error) {
+type mountedConfigState uint8
+
+const (
+	mountUnusable mountedConfigState = iota
+	mountMissing
+	mountVerified
+)
+
+// Only a missing ConfigMap or key permits repair. A hash mismatch, a
+// terminating map or an unknown projection must block replacement.
+func readMountedConfig(
+	ctx context.Context, reader client.Reader, cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet, name string,
+) (string, mountedConfigState, error) {
 	key, ok := mountedConfigKey(sts, name)
 	if !ok {
-		return "", false, nil
+		return "", mountUnusable, nil
 	}
 	config := &corev1.ConfigMap{}
-	err := m.reader.Get(ctx, client.ObjectKey{Namespace: cluster.Namespace, Name: name}, config)
-	if err != nil && !apierrors.IsNotFound(err) {
-		return "", false, err
-	}
-	if err == nil {
-		if err := resourceownership.RequirePublishedInputOwnerProof("observe mounted configuration", config, cluster); err != nil {
-			return "", false, err
+	if err := reader.Get(ctx, client.ObjectKey{Namespace: cluster.Namespace, Name: name}, config); err != nil {
+		if apierrors.IsNotFound(err) {
+			return "", mountMissing, nil
 		}
-		if config.DeletionTimestamp != nil {
-			return "", false, nil
-		}
-		if content, found := config.Data[key]; found {
-			if computeConfigHash(content) != sts.Spec.Template.Annotations[configHashAnnotation] {
-				return "", false, nil
-			}
-			return content, true, nil
-		}
+		return "", mountUnusable, err
 	}
-	if render == nil {
-		return "", false, nil
+	if err := resourceownership.RequirePublishedInputOwnerProof("observe mounted configuration", config, cluster); err != nil {
+		return "", mountUnusable, err
 	}
-	content, err := render()
+	if config.DeletionTimestamp != nil {
+		return "", mountUnusable, nil
+	}
+	content, found := config.Data[key]
+	if !found {
+		return "", mountMissing, nil
+	}
+	if configChanged(sts, content) {
+		return "", mountUnusable, nil
+	}
+	return content, mountVerified, nil
+}
+
+// ensureMountedConfig repairs only the published bytes. After a write,
+// wait for a later pass to verify what the replacement Pod will mount.
+func (m *Manager) ensureMountedConfig(
+	ctx context.Context, cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet, name string, render func() (string, error),
+) (string, bool, error) {
+	content, state, err := readMountedConfig(ctx, m.reader, cluster, sts, name)
+	if err != nil || state != mountMissing || render == nil {
+		return content, state == mountVerified, err
+	}
+	content, err = render()
 	if err != nil {
 		return "", false, err
 	}

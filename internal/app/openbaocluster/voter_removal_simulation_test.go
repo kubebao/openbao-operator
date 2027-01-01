@@ -274,7 +274,7 @@ func (w *removalWorld) peers() []string {
 	return slices.Sorted(maps.Keys(w.raft.peers))
 }
 
-func (w *removalWorld) PrepareScaleDown(ctx context.Context, logger logr.Logger, cluster *api.OpenBaoCluster,
+func (w *removalWorld) RemoveVoterForScaleDown(ctx context.Context, logger logr.Logger, cluster *api.OpenBaoCluster,
 	name string, from, to int32, check func(context.Context) error,
 ) (ack bool, reply error) {
 	live := w.set(heldVoters)
@@ -298,7 +298,7 @@ func (w *removalWorld) PrepareScaleDown(ctx context.Context, logger logr.Logger,
 			w.view.Acknowledged = peer
 		}
 	}()
-	removed, err := w.raft.PrepareScaleDown(ctx, logger, cluster, name, from, to, func(ctx context.Context) error {
+	voterRemovalAcknowledged, err := w.raft.RemoveVoterForScaleDown(ctx, logger, cluster, name, from, to, func(ctx context.Context) error {
 		if err := check(ctx); err != nil {
 			return err
 		}
@@ -306,7 +306,7 @@ func (w *removalWorld) PrepareScaleDown(ctx context.Context, logger logr.Logger,
 		return nil
 	})
 	w.pass.checked = true
-	if !removed || err != nil {
+	if !voterRemovalAcknowledged || err != nil {
 		return false, err
 	}
 	if w.loseReply {

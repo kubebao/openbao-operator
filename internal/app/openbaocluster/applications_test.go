@@ -52,7 +52,7 @@ func (*runtimeRaftStub) PrepareVoterStepDown(
 	return nil, nil
 }
 
-func (*runtimeRaftStub) PrepareScaleDown(
+func (*runtimeRaftStub) RemoveVoterForScaleDown(
 	context.Context,
 	logr.Logger,
 	*openbaov1alpha1.OpenBaoCluster,
@@ -64,7 +64,7 @@ func (*runtimeRaftStub) PrepareScaleDown(
 	return false, nil
 }
 
-func (*runtimeRaftStub) PrepareReadReplicaScaleDown(
+func (*runtimeRaftStub) RemoveReadReplicaForScaleDown(
 	context.Context,
 	logr.Logger,
 	*openbaov1alpha1.OpenBaoCluster,
@@ -157,7 +157,7 @@ func TestNewRuntimeApplicationsWiresExplicitRaftRuntime(t *testing.T) {
 	assert.NotNil(t, rollout.manager)
 	resize, ok := maintenance.resize.(*storageResizeRestartReconciler)
 	require.True(t, ok, "resize waits must allow Autopilot repair before the next health check")
-	assert.Same(t, rollout.manager, resize.deps.VoterGuard)
+	assert.Same(t, rollout.manager, resize.deps.RestartReadiness)
 	assert.Same(t, raftRuntime, resize.deps.Leaders)
 	assert.Same(t, raftRuntime, applications.config.StatusDependencies.MembershipRuntime)
 	assert.True(t, applications.InitializationConfigured())

@@ -159,17 +159,23 @@ func VoterTemplateSource(cluster *openbaov1alpha1.OpenBaoCluster, sts *appsv1.St
 	return RecordedGeneration(cluster, sts)
 }
 
-// VoterRolloutGuard validates the workload publication and checks current Pod
-// identities and authenticated Raft catch-up before and after each replacement.
-type VoterRolloutGuard interface {
-	VoterRoller
-	CheckVoterPublication(context.Context, logr.Logger, *openbaov1alpha1.OpenBaoCluster, *appsv1.StatefulSet) error
+// RolloutManager reconciles the serving voters and advances one published template.
+// Readiness can save or clear a Raft observation on the StatefulSet. RollVoters
+// can also pin a Pod UID, request leader step-down or delete the selected Pod.
+type RolloutManager interface {
+	ReconcileVoterPublicationReadiness(context.Context, logr.Logger, *openbaov1alpha1.OpenBaoCluster, *appsv1.StatefulSet) error
+	RollVoters(context.Context, logr.Logger, *openbaov1alpha1.OpenBaoCluster, *appsv1.StatefulSet, AuthorizeVoterRollout) (VoterRollout, error)
+	CheckReaderConfig(context.Context, *openbaov1alpha1.OpenBaoCluster, *appsv1.StatefulSet) error
 }
 
-// VoterRestartGuard requires Raft to confirm the probed leadership of the
-// restart target as well as the health of the remaining voters.
-type VoterRestartGuard interface {
-	CheckVoterRestart(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, sts *appsv1.StatefulSet, target string, isLeader bool) error
+// AuthorizeVoterRollout rechecks the live operation even when all voters have
+// converged. A nonempty stepDownLeader also requires permission to transfer leadership.
+type AuthorizeVoterRollout func(stepDownLeader string) error
+
+// VoterRestartReadiness records Raft progress and checks the probed leadership
+// of the restart target. The caller owns step-down and deletion.
+type VoterRestartReadiness interface {
+	ReconcileVoterRestartReadiness(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, sts *appsv1.StatefulSet, target string, isLeader bool) error
 }
 
 // Transition returns the authorization recorded before publishing either pool.
@@ -198,10 +204,4 @@ type VoterRollout struct {
 	StepDownError error
 	Converged     bool
 	SteppingDown  string
-}
-
-// VoterRoller advances one observed publication under a live authorization.
-type VoterRoller interface {
-	RollVoters(context.Context, logr.Logger, *openbaov1alpha1.OpenBaoCluster, *appsv1.StatefulSet, func(string) error) (VoterRollout, error)
-	CheckReaderConfig(context.Context, *openbaov1alpha1.OpenBaoCluster, *appsv1.StatefulSet) error
 }

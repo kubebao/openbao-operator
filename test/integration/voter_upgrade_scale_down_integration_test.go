@@ -27,7 +27,7 @@ type voterScaleDownRecorder struct {
 	alreadyAbsent bool
 }
 
-func (r *voterScaleDownRecorder) PrepareScaleDown(
+func (r *voterScaleDownRecorder) RemoveVoterForScaleDown(
 	_ context.Context, _ logr.Logger, _ *api.OpenBaoCluster, _ string, from, to int32, _ func(context.Context) error,
 ) (bool, error) {
 	r.steps = append(r.steps, [2]int32{from, to})

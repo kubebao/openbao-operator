@@ -94,7 +94,7 @@ func TestVoterRolloutRequiresFreshProgressAfterReady(t *testing.T) {
 	c, cluster, sts, observer := rolloutGateFixture(t)
 	check := func() error {
 		require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(sts), sts))
-		return observer.guard(c).checkVoterDisruption(t.Context(), logr.Discard(), cluster, sts, rolloutFollower())
+		return observer.guard(c).reconcileDisruptionReadiness(t.Context(), logr.Discard(), cluster, sts, rolloutFollower())
 	}
 	peer := observer.state.Servers["bao-2"]
 	peer.Healthy = false
@@ -124,7 +124,7 @@ func TestVoterFreshnessAcceptsHeartbeatAfterContactAgeGrows(t *testing.T) {
 	c, cluster, sts, observer := rolloutGateFixture(t)
 	check := func() error {
 		require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(sts), sts))
-		return observer.guard(c).checkVoterDisruption(t.Context(), logr.Discard(), cluster, sts, rolloutFollower())
+		return observer.guard(c).reconcileDisruptionReadiness(t.Context(), logr.Discard(), cluster, sts, rolloutFollower())
 	}
 	require.ErrorIs(t, check(), portworkload.ErrVoterRolloutWaiting)
 	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(sts), sts))
@@ -159,7 +159,7 @@ func TestVoterRolloutNeedsFreshContactFromEveryFollower(t *testing.T) {
 		}
 		require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(sts), sts))
 		// No Pod is about to be replaced. Both followers must be current.
-		return observer.guard(c).CheckVoterPublication(t.Context(), logr.Discard(), cluster, sts)
+		return observer.guard(c).ReconcileVoterPublicationReadiness(t.Context(), logr.Discard(), cluster, sts)
 	}
 	recorded := func() voterRolloutObservation {
 		t.Helper()
@@ -208,7 +208,7 @@ func TestVoterContactBoundsRejectUnusableAges(t *testing.T) {
 
 func TestVoterRolloutRejectsChangedPodIdentity(t *testing.T) {
 	c, cluster, sts, observer := rolloutGateFixture(t)
-	require.ErrorIs(t, observer.guard(c).checkVoterDisruption(t.Context(), logr.Discard(), cluster, sts, rolloutFollower()), portworkload.ErrVoterRolloutWaiting)
+	require.ErrorIs(t, observer.guard(c).reconcileDisruptionReadiness(t.Context(), logr.Discard(), cluster, sts, rolloutFollower()), portworkload.ErrVoterRolloutWaiting)
 	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(sts), sts))
 	observer.onRead = func(operation string, _ *openbaov1alpha1.OpenBaoCluster) {
 		if operation != sampleAutopilot {
@@ -222,7 +222,7 @@ func TestVoterRolloutRejectsChangedPodIdentity(t *testing.T) {
 		pod.ResourceVersion = ""
 		require.NoError(t, c.Create(t.Context(), pod))
 	}
-	require.ErrorContains(t, observer.guard(c).checkVoterDisruption(t.Context(), logr.Discard(), cluster, sts, rolloutFollower()), "identities or readiness changed")
+	require.ErrorContains(t, observer.guard(c).reconcileDisruptionReadiness(t.Context(), logr.Discard(), cluster, sts, rolloutFollower()), "identities or readiness changed")
 	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(sts), sts))
 	require.Empty(t, sts.Annotations[constants.AnnotationVoterRolloutObservation])
 }
@@ -232,7 +232,7 @@ func TestVoterRolloutRejectsChangedStatefulSet(t *testing.T) {
 	key := client.ObjectKeyFromObject(sts)
 	check := func() error {
 		require.NoError(t, c.Get(t.Context(), key, sts))
-		return observer.guard(c).checkVoterDisruption(t.Context(), logr.Discard(), cluster, sts, rolloutFollower())
+		return observer.guard(c).reconcileDisruptionReadiness(t.Context(), logr.Discard(), cluster, sts, rolloutFollower())
 	}
 	require.ErrorIs(t, check(), portworkload.ErrVoterRolloutWaiting)
 	peer := observer.state.Servers["bao-2"]
@@ -260,7 +260,7 @@ func TestVoterRolloutRequiresRecentObservation(t *testing.T) {
 			c, cluster, sts, observer := rolloutGateFixture(t)
 			check := func() error {
 				require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(sts), sts))
-				return observer.guard(c).checkVoterDisruption(t.Context(), logr.Discard(), cluster, sts, rolloutFollower())
+				return observer.guard(c).reconcileDisruptionReadiness(t.Context(), logr.Discard(), cluster, sts, rolloutFollower())
 			}
 			advance := func() {
 				peer := observer.state.Servers["bao-2"]
@@ -291,7 +291,7 @@ func TestVoterRolloutClearsObservationOnLostRaftAccess(t *testing.T) {
 		t.Run(denied, func(t *testing.T) {
 			c, cluster, sts, observer := rolloutGateFixture(t)
 			key := client.ObjectKeyFromObject(sts)
-			require.ErrorIs(t, observer.guard(c).checkVoterDisruption(t.Context(), logr.Discard(), cluster, sts, rolloutFollower()), portworkload.ErrVoterRolloutWaiting)
+			require.ErrorIs(t, observer.guard(c).reconcileDisruptionReadiness(t.Context(), logr.Discard(), cluster, sts, rolloutFollower()), portworkload.ErrVoterRolloutWaiting)
 			require.NoError(t, c.Get(t.Context(), key, sts))
 			require.NotEmpty(t, sts.Annotations[constants.AnnotationVoterRolloutObservation])
 			failure := fmt.Errorf("permission denied for %s", denied)
@@ -302,7 +302,7 @@ func TestVoterRolloutClearsObservationOnLostRaftAccess(t *testing.T) {
 					observer.err = failure
 				}
 			}
-			err := observer.guard(c).checkVoterDisruption(t.Context(), logr.Discard(), cluster, sts, rolloutFollower())
+			err := observer.guard(c).reconcileDisruptionReadiness(t.Context(), logr.Discard(), cluster, sts, rolloutFollower())
 			require.Equal(t, reads, seen)
 			require.ErrorContains(t, err, "permission denied")
 			require.ErrorIs(t, err, failure)
@@ -316,7 +316,7 @@ func TestVoterRolloutRejectsAgingContactWithoutNewHeartbeat(t *testing.T) {
 	c, cluster, sts, observer := rolloutGateFixture(t)
 	check := func() error {
 		require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(sts), sts))
-		return observer.guard(c).checkVoterDisruption(t.Context(), logr.Discard(), cluster, sts, rolloutFollower())
+		return observer.guard(c).reconcileDisruptionReadiness(t.Context(), logr.Discard(), cluster, sts, rolloutFollower())
 	}
 	require.ErrorIs(t, check(), portworkload.ErrVoterRolloutWaiting)
 	peer := observer.state.Servers["bao-2"]
@@ -330,12 +330,12 @@ func TestVoterRolloutRejectsAgingContactWithoutNewHeartbeat(t *testing.T) {
 
 func TestVoterRolloutAcceptsAdvancedFollowerIndex(t *testing.T) {
 	c, cluster, sts, observer := rolloutGateFixture(t)
-	require.ErrorIs(t, observer.guard(c).checkVoterDisruption(t.Context(), logr.Discard(), cluster, sts, rolloutFollower()), portworkload.ErrVoterRolloutWaiting)
+	require.ErrorIs(t, observer.guard(c).reconcileDisruptionReadiness(t.Context(), logr.Discard(), cluster, sts, rolloutFollower()), portworkload.ErrVoterRolloutWaiting)
 	peer := observer.state.Servers["bao-2"]
 	peer.LastIndex++
 	observer.state.Servers["bao-2"] = peer
 	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(sts), sts))
-	require.NoError(t, observer.guard(c).checkVoterDisruption(t.Context(), logr.Discard(), cluster, sts, rolloutFollower()))
+	require.NoError(t, observer.guard(c).reconcileDisruptionReadiness(t.Context(), logr.Discard(), cluster, sts, rolloutFollower()))
 }
 
 func TestResizeRequiresBothUpdatedVotersAndFreshHealth(t *testing.T) {
@@ -352,7 +352,7 @@ func TestResizeRequiresBothUpdatedVotersAndFreshHealth(t *testing.T) {
 
 	check := func() error {
 		require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(sts), sts))
-		return observer.guard(c).CheckVoterRestart(ctx, logr.Discard(), cluster, sts, "bao-1", false)
+		return observer.guard(c).ReconcileVoterRestartReadiness(ctx, logr.Discard(), cluster, sts, "bao-1", false)
 	}
 	require.True(t, VoterRolloutOwnsReplacements(cluster, sts))
 	require.ErrorContains(t, check(), "updated revision on voter Pod bao-2")
@@ -379,7 +379,7 @@ func TestVoterRestartUsesPublishedMembershipAndRequestedThresholds(t *testing.T)
 	check := func(isLeader bool) error {
 		t.Helper()
 		require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(sts), sts))
-		return observer.guard(c).CheckVoterRestart(t.Context(), logr.Discard(), cluster, sts, "bao-0", isLeader)
+		return observer.guard(c).ReconcileVoterRestartReadiness(t.Context(), logr.Discard(), cluster, sts, "bao-0", isLeader)
 	}
 	require.ErrorContains(t, check(false), "leadership of bao-0 differs")
 	peer := observer.state.Servers["bao-2"]
@@ -422,7 +422,7 @@ func TestVoterRaftGuardUsesPublishedReplicaCount(t *testing.T) {
 			peer := observer.state.Servers["bao-2"]
 			peer.Healthy = false
 			observer.state.Servers["bao-2"] = peer
-			err := observer.guard(c).checkVoterDisruption(t.Context(), logr.Discard(), cluster, sts, rolloutFollower())
+			err := observer.guard(c).reconcileDisruptionReadiness(t.Context(), logr.Discard(), cluster, sts, rolloutFollower())
 			if actual != nil && *actual == 1 {
 				require.NoError(t, err)
 			} else {
@@ -476,7 +476,7 @@ func TestVoterCorrectionVerifiesRemainingVoters(t *testing.T) {
 	change("bao-1", true)
 	check := func() error {
 		require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(sts), sts))
-		return observer.guard(c).CheckVoterPublication(ctx, logr.Discard(), cluster, sts)
+		return observer.guard(c).ReconcileVoterPublicationReadiness(ctx, logr.Discard(), cluster, sts)
 	}
 	require.ErrorContains(t, check(), "awaiting a fresh Autopilot observation")
 	require.ErrorContains(t, check(), "has not refreshed")

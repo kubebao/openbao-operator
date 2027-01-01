@@ -490,11 +490,11 @@ func TestScaleDownRechecksBeforeRaftChanges(t *testing.T) {
 			}
 			var err error
 			if tc.reader {
-				err = mgr.PrepareReadReplicaScaleDown(t.Context(), logr.Discard(), cluster, "cluster", 3, 2, check)
+				err = mgr.RemoveReadReplicaForScaleDown(t.Context(), logr.Discard(), cluster, "cluster", 3, 2, check)
 			} else {
-				var removed bool
-				removed, err = mgr.PrepareScaleDown(t.Context(), logr.Discard(), cluster, "cluster", 3, 2, check)
-				require.False(t, removed)
+				var voterRemovalAcknowledged bool
+				voterRemovalAcknowledged, err = mgr.RemoveVoterForScaleDown(t.Context(), logr.Discard(), cluster, "cluster", 3, 2, check)
+				require.False(t, voterRemovalAcknowledged)
 			}
 			require.ErrorIs(t, err, changed)
 			require.Equal(t, tc.want, c.calls)
@@ -526,9 +526,9 @@ func TestScaleDownReadsMembershipAfterRefusedAutopilotChange(t *testing.T) {
 				Config: portopenbao.RaftConfiguration{Servers: servers},
 			}}
 			mgr, cluster := newMaintenanceTestManager(c)
-			removed, err := mgr.PrepareScaleDown(t.Context(), logr.Discard(), cluster, "cluster", tc.voters, tc.voters-1,
+			voterRemovalAcknowledged, err := mgr.RemoveVoterForScaleDown(t.Context(), logr.Discard(), cluster, "cluster", tc.voters, tc.voters-1,
 				func(context.Context) error { return refused })
-			require.False(t, removed)
+			require.False(t, voterRemovalAcknowledged)
 			require.ErrorIs(t, err, tc.want)
 			require.Equal(t, tc.calls, c.calls)
 		})
@@ -608,9 +608,9 @@ func TestScaleDownRequiresRetainedVoters(t *testing.T) {
 					step.Spec.Replicas = 2
 					c.autopilotConfig = portopenbao.BuildAutopilotConfig(step)
 				}
-				removed, err := mgr.PrepareScaleDown(t.Context(), logr.Discard(), cluster, "cluster", 3, 2,
+				voterRemovalAcknowledged, err := mgr.RemoveVoterForScaleDown(t.Context(), logr.Discard(), cluster, "cluster", 3, 2,
 					func(context.Context) error { return refused })
-				require.False(t, removed)
+				require.False(t, voterRemovalAcknowledged)
 				require.Equal(t, []string{"read-autopilot", "read"}, c.calls)
 				if tc.ok {
 					require.NoError(t, err)
@@ -623,7 +623,7 @@ func TestScaleDownRequiresRetainedVoters(t *testing.T) {
 	}
 }
 
-func TestPrepareScaleDown_RemovesFollowerAndUpdatesAutopilot(t *testing.T) {
+func TestRemoveVoterForScaleDown_RemovesFollowerAndUpdatesAutopilot(t *testing.T) {
 	t.Parallel()
 
 	cluster := &openbaov1alpha1.OpenBaoCluster{
@@ -659,10 +659,10 @@ func TestPrepareScaleDown_RemovesFollowerAndUpdatesAutopilot(t *testing.T) {
 	)
 
 	mgr := NewManager(clientset, provider, nil)
-	removed, err := mgr.PrepareScaleDown(t.Context(), logr.Discard(), cluster, "cluster", 3, 2, allowScaleDown)
-	require.True(t, removed)
+	voterRemovalAcknowledged, err := mgr.RemoveVoterForScaleDown(t.Context(), logr.Discard(), cluster, "cluster", 3, 2, allowScaleDown)
+	require.True(t, voterRemovalAcknowledged)
 	if err != nil {
-		t.Fatalf("PrepareScaleDown() error = %v", err)
+		t.Fatalf("RemoveVoterForScaleDown() error = %v", err)
 	}
 
 	if len(client.configureCalls) != 1 {
@@ -697,7 +697,7 @@ func TestPrepareScaleDown_RemovesFollowerAndUpdatesAutopilot(t *testing.T) {
 	}
 }
 
-func TestPrepareScaleDown_StepsDownLeaderVictim(t *testing.T) {
+func TestRemoveVoterForScaleDown_StepsDownLeaderVictim(t *testing.T) {
 	t.Parallel()
 
 	cluster := &openbaov1alpha1.OpenBaoCluster{
@@ -730,8 +730,8 @@ func TestPrepareScaleDown_StepsDownLeaderVictim(t *testing.T) {
 	)
 
 	mgr := NewManager(clientset, &fakeScaleDownFactoryProvider{factory: &fakeScaleDownFactory{client: client}}, nil)
-	removed, err := mgr.PrepareScaleDown(t.Context(), logr.Discard(), cluster, "cluster", 3, 2, allowScaleDown)
-	require.False(t, removed)
+	voterRemovalAcknowledged, err := mgr.RemoveVoterForScaleDown(t.Context(), logr.Discard(), cluster, "cluster", 3, 2, allowScaleDown)
+	require.False(t, voterRemovalAcknowledged)
 	if err == nil || !strings.Contains(err.Error(), "waiting for leader step-down on cluster-2 to complete") {
 		t.Fatalf("expected step-down wait error, got %v", err)
 	}
@@ -749,7 +749,7 @@ func TestPrepareScaleDown_StepsDownLeaderVictim(t *testing.T) {
 	}
 }
 
-func TestPrepareReadReplicaScaleDown_RemovesNonVoter(t *testing.T) {
+func TestRemoveReadReplicaForScaleDown_RemovesNonVoter(t *testing.T) {
 	t.Parallel()
 
 	cluster := &openbaov1alpha1.OpenBaoCluster{
@@ -782,9 +782,9 @@ func TestPrepareReadReplicaScaleDown_RemovesNonVoter(t *testing.T) {
 	)
 
 	mgr := NewManager(clientset, &fakeScaleDownFactoryProvider{factory: &fakeScaleDownFactory{client: client}}, nil)
-	err := mgr.PrepareReadReplicaScaleDown(context.Background(), logr.Discard(), cluster, "cluster-read", 2, 1, allowScaleDown)
+	err := mgr.RemoveReadReplicaForScaleDown(context.Background(), logr.Discard(), cluster, "cluster-read", 2, 1, allowScaleDown)
 	if err != nil {
-		t.Fatalf("PrepareReadReplicaScaleDown() error = %v", err)
+		t.Fatalf("RemoveReadReplicaForScaleDown() error = %v", err)
 	}
 	if len(client.removeCalls) != 1 || client.removeCalls[0] != "cluster-read-1" {
 		t.Fatalf("removeCalls = %v, want [cluster-read-1]", client.removeCalls)
@@ -800,7 +800,7 @@ func TestPrepareReadReplicaScaleDown_RemovesNonVoter(t *testing.T) {
 	}
 }
 
-func TestPrepareScaleDown_OperationResults(t *testing.T) {
+func TestRemoveVoterForScaleDown_OperationResults(t *testing.T) {
 	t.Parallel()
 
 	failure := errors.New("injected failure")
@@ -886,11 +886,11 @@ func TestPrepareScaleDown_OperationResults(t *testing.T) {
 			before := cluster.DeepCopy()
 			var err error
 			if tt.readReplica {
-				err = mgr.PrepareReadReplicaScaleDown(t.Context(), logr.Discard(), cluster, "cluster", 3, 2, allowScaleDown)
+				err = mgr.RemoveReadReplicaForScaleDown(t.Context(), logr.Discard(), cluster, "cluster", 3, 2, allowScaleDown)
 			} else {
-				var removed bool
-				removed, err = mgr.PrepareScaleDown(t.Context(), logr.Discard(), cluster, "cluster", 3, 2, allowScaleDown)
-				require.False(t, removed)
+				var voterRemovalAcknowledged bool
+				voterRemovalAcknowledged, err = mgr.RemoveVoterForScaleDown(t.Context(), logr.Discard(), cluster, "cluster", 3, 2, allowScaleDown)
+				require.False(t, voterRemovalAcknowledged)
 			}
 			if tt.wantError == "" {
 				if err != nil {
@@ -922,18 +922,18 @@ func TestPrepareScaleDown_OperationResults(t *testing.T) {
 	}
 }
 
-func TestPrepareScaleDown_NoDownscaleSkipsValidation(t *testing.T) {
+func TestRemoveVoterForScaleDown_NoDownscaleSkipsValidation(t *testing.T) {
 	t.Parallel()
 
 	mgr := &Manager{}
 	for _, replicas := range []int32{2, 3} {
-		removed, err := mgr.PrepareScaleDown(t.Context(), logr.Discard(), nil, "", 2, replicas, allowScaleDown)
-		require.False(t, removed)
+		voterRemovalAcknowledged, err := mgr.RemoveVoterForScaleDown(t.Context(), logr.Discard(), nil, "", 2, replicas, allowScaleDown)
+		require.False(t, voterRemovalAcknowledged)
 		if err != nil {
-			t.Errorf("PrepareScaleDown(2, %d) = %v, want nil", replicas, err)
+			t.Errorf("RemoveVoterForScaleDown(2, %d) = %v, want nil", replicas, err)
 		}
-		if err := mgr.PrepareReadReplicaScaleDown(context.Background(), logr.Discard(), nil, "", 2, replicas, allowScaleDown); err != nil {
-			t.Errorf("PrepareReadReplicaScaleDown(2, %d) = %v, want nil", replicas, err)
+		if err := mgr.RemoveReadReplicaForScaleDown(context.Background(), logr.Discard(), nil, "", 2, replicas, allowScaleDown); err != nil {
+			t.Errorf("RemoveReadReplicaForScaleDown(2, %d) = %v, want nil", replicas, err)
 		}
 	}
 }
@@ -1091,7 +1091,7 @@ func TestAutopilotReconcileReadsBeforeWriting(t *testing.T) {
 			}
 			var err error
 			if tt.scaleDown {
-				_, err = mgr.PrepareScaleDown(t.Context(), logr.Discard(), cluster, "cluster", 3, 2, allowScaleDown)
+				_, err = mgr.RemoveVoterForScaleDown(t.Context(), logr.Discard(), cluster, "cluster", 3, 2, allowScaleDown)
 			} else {
 				err = mgr.ReconcileAutopilotConfig(t.Context(), logr.Discard(), cluster, portopenbao.BuildAutopilotConfig(cluster))
 			}
@@ -1117,7 +1117,7 @@ func TestAutopilotReconcileReadsBeforeWriting(t *testing.T) {
 			if !tt.readFailure {
 				c.calls = nil
 				if tt.scaleDown {
-					_, err = mgr.PrepareScaleDown(t.Context(), logr.Discard(), cluster, "cluster", 3, 2, allowScaleDown)
+					_, err = mgr.RemoveVoterForScaleDown(t.Context(), logr.Discard(), cluster, "cluster", 3, 2, allowScaleDown)
 				} else {
 					err = mgr.ReconcileAutopilotConfig(t.Context(), logr.Discard(), cluster, portopenbao.BuildAutopilotConfig(cluster))
 				}

@@ -33,7 +33,7 @@ type Manager struct {
 	clientFactory         portopenbao.ClientFactory
 	operatorImageVerifier imageverify.Verifier
 	adminOpsMutator       adminops.StatusMutator
-	voterRolloutGuard     portworkload.VoterRolloutGuard
+	rollout               portworkload.RolloutManager
 }
 
 // NewManager constructs a Manager that uses the provided Kubernetes client and scheme.
@@ -72,9 +72,9 @@ func (m *Manager) WithReader(reader client.Reader) *Manager {
 	return m
 }
 
-// WithVoterRolloutGuard configures publication validation and Raft catch-up checks.
-func (m *Manager) WithVoterRolloutGuard(guard portworkload.VoterRolloutGuard) *Manager {
-	m.voterRolloutGuard = guard
+// WithRolloutManager configures Raft readiness and voter replacement.
+func (m *Manager) WithRolloutManager(rollout portworkload.RolloutManager) *Manager {
+	m.rollout = rollout
 	return m
 }
 

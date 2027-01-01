@@ -94,11 +94,11 @@ type StoragePodRuntime struct {
 
 // StorageResizeRestartDependencies provides dependencies for filesystem resize restarts.
 type StorageResizeRestartDependencies struct {
-	VoterGuard portworkload.VoterRestartGuard
-	Leaders    portopenbao.LeaderRuntime
-	Resources  StorageResourceRuntime
-	Events     StorageEventRuntime
-	Pods       StoragePodRuntime
+	RestartReadiness portworkload.VoterRestartReadiness
+	Leaders          portopenbao.LeaderRuntime
+	Resources        StorageResourceRuntime
+	Events           StorageEventRuntime
+	Pods             StoragePodRuntime
 }
 
 type storageResizeRestartReconciler struct {
@@ -270,8 +270,8 @@ func (target *resizeRestartTarget) prepareVoterRestart(
 	if replicas <= 1 {
 		return nil, nil // Read replicas and single voters require no Raft check.
 	}
-	if deps.VoterGuard == nil {
-		return nil, fmt.Errorf("voter rollout guard is required for a filesystem resize restart")
+	if deps.RestartReadiness == nil {
+		return nil, fmt.Errorf("voter restart readiness is required for a filesystem resize restart")
 	}
 	var leader portopenbao.LeaderStepDown
 	if isLeader {
@@ -290,7 +290,7 @@ func (target *resizeRestartTarget) prepareVoterRestart(
 			return nil, fmt.Errorf("%w: %s is no longer the Raft leader", portworkload.ErrVoterRolloutWaiting, target.pod.Name)
 		}
 	}
-	if err := deps.VoterGuard.CheckVoterRestart(ctx, logger, cluster, target.owner, target.pod.Name, isLeader); err != nil {
+	if err := deps.RestartReadiness.ReconcileVoterRestartReadiness(ctx, logger, cluster, target.owner, target.pod.Name, isLeader); err != nil {
 		return nil, err
 	}
 	return leader, nil

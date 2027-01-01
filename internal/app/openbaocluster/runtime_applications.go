@@ -123,8 +123,8 @@ func NewRuntimeApplications(config RuntimeApplicationsConfig) *Applications {
 		}),
 	)
 	resize := NewStorageResizeRestartReconciler(StorageResizeRestartDependencies{
-		VoterGuard: voterManager,
-		Leaders:    config.OpenBao.Raft,
+		RestartReadiness: voterManager,
+		Leaders:          config.OpenBao.Raft,
 		Resources: StorageResourceRuntime{
 			Client:    config.Kubernetes.Client,
 			APIReader: config.Kubernetes.APIReader,

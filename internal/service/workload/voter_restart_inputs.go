@@ -15,10 +15,10 @@ import (
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 )
 
-// ReadVoterRestartConfig returns the Pod spec and configuration that a retained
+// EnsureVoterRestartConfig returns the Pod spec and configuration that a retained
 // voter would use after a restart. It can restore a missing ConfigMap key from
 // render, but reports it as unavailable until a later pass observes it.
-func (m *Manager) ReadVoterRestartConfig(
+func (m *Manager) EnsureVoterRestartConfig(
 	ctx context.Context, cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet, render func() (string, error),
 ) (*corev1.PodSpec, string, bool, error) {
 	source, ready, err := m.voterRestartSource(ctx, sts)
@@ -27,7 +27,7 @@ func (m *Manager) ReadVoterRestartConfig(
 	}
 	name := resourceidentity.ConfigMapNameForPoolWithRevision(cluster, constants.LabelValueOpenBaoWorkloadPoolVoter,
 		portworkload.StableVoterRevision(cluster))
-	content, available, err := m.readMountedConfig(ctx, cluster, source, name, render)
+	content, available, err := m.ensureMountedConfig(ctx, cluster, source, name, render)
 	return &source.Spec.Template.Spec, content, available && ready, err
 }
 
@@ -91,7 +91,7 @@ func (m *Manager) RepairPoolConfig(ctx context.Context, cluster *api.OpenBaoClus
 	if err != nil {
 		return err
 	}
-	_, _, err = m.readMountedConfig(ctx, cluster, source, configMapNameForSpec(cluster, spec), func() (string, error) {
+	_, _, err = m.ensureMountedConfig(ctx, cluster, source, configMapNameForSpec(cluster, spec), func() (string, error) {
 		content, err := render()
 		if err != nil {
 			return "", err
