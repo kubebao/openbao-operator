@@ -171,9 +171,15 @@ func (m *Manager) execute(ctx context.Context, logger logr.Logger, cluster *open
 		return m.reconcileTransition(ctx, logger, cluster, decision)
 	}
 	if cluster.Status.Upgrade != nil {
-		return recon.Result{}, operatorerrors.WrapPermanentConfig(errors.New("unfinished legacy rolling upgrade: finish or recover the upgrade with the previous controller before migrating"))
+		// An older attempt can still have active workers. Keep its reservation
+		// until the previous controller finishes or recovers the upgrade.
+		return recon.Result{}, legacyUpgradeError()
 	}
 	return m.prepareUpgradeExecution(ctx, logger, cluster)
+}
+
+func legacyUpgradeError() error {
+	return operatorerrors.WrapPermanentConfig(errors.New("unfinished legacy rolling upgrade: finish or recover the upgrade with the previous controller before migrating"))
 }
 
 // A resolved image change can need a snapshot even when the version

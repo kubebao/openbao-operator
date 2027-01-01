@@ -57,7 +57,7 @@ func TestUpgradeDecisionProperties(t *testing.T) {
 		}
 		wantRetry, wantIgnored := "", ""
 		if pending {
-			if decision.action == upgradeRetry {
+			if upgradeProgress != nil && upgradeProgress.Failed() && upgradeProgress.TargetVersion == specVersion {
 				wantRetry = strings.TrimSpace(retryRequest)
 			} else {
 				wantIgnored = strings.TrimSpace(retryRequest)
@@ -81,12 +81,15 @@ func permittedAction(cluster *openbaov1alpha1.OpenBaoCluster, action upgradeActi
 	failed := progress.Failed()
 	if progress.TargetVersion != cluster.Spec.Version {
 		if progress.ExecutionID == "" {
-			return action == upgradeRetarget
+			return action == upgradeReject
 		}
 		if failed {
 			return action == upgradeWaitForRetry
 		}
 		return action == upgradeHoldTarget
+	}
+	if progress.ExecutionID == "" && (!failed || pending) {
+		return action == upgradeReject
 	}
 	if !failed {
 		return action == upgradeResume

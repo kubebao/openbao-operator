@@ -631,65 +631,27 @@ func TestReconcile_RetriesStaleUpgradeLockReleaseAfterFailure(t *testing.T) {
 
 func TestReconcile_PersistsFailureWhenUpgradeLockIsBlockedMidUpgrade(t *testing.T) {
 	t.Parallel()
-
-	scheme := newScheme()
+	ctx := t.Context()
+	m, c := acceptedTransition(t)
 	now := metav1.Now()
-	cluster := &openbaov1alpha1.OpenBaoCluster{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "test-cluster",
-			Namespace: "default",
-		},
-		Spec: openbaov1alpha1.OpenBaoClusterSpec{
-			Version:  "2.5.0",
-			Replicas: 3,
-		},
-		Status: openbaov1alpha1.OpenBaoClusterStatus{
-			Initialized:    true,
-			CurrentVersion: "2.4.4",
-			Upgrade: &openbaov1alpha1.UpgradeProgress{
-				FromVersion:      "2.4.4",
-				TargetVersion:    "2.5.0",
-				CurrentPartition: 2,
-			},
-			OperationLock: &openbaov1alpha1.OperationLockStatus{
-				Operation:  openbaov1alpha1.ClusterOperationBackup,
-				Holder:     "openbao-backup-controller",
-				Message:    "scheduled backup in progress",
-				AcquiredAt: &now,
-				RenewedAt:  &now,
-			},
-		},
+	c.Status.OperationLock = &openbaov1alpha1.OperationLockStatus{
+		Operation: openbaov1alpha1.ClusterOperationBackup, Holder: constants.BackupLockHolder,
+		Message: "scheduled backup in progress", AcquiredAt: &now, RenewedAt: &now,
 	}
-
-	k8sClient := fake.NewClientBuilder().
-		WithScheme(scheme).
-		WithStatusSubresource(&openbaov1alpha1.OpenBaoCluster{}).
-		WithObjects(cluster).
-		Build()
-	mgr := NewManager(k8sClient, scheme, nil, nil)
-	mgr.WithReader(k8sClient).WithAdminOpsStatusMutator(testAdminOpsMutator(k8sClient))
-
-	_, err := mgr.Reconcile(context.Background(), testLogger(), cluster)
-	if err == nil || !strings.Contains(err.Error(), "operation lock is held by another operation") {
-		t.Fatalf("Reconcile() error = %v, want blocked-operation-lock error", err)
-	}
-
-	latest := &openbaov1alpha1.OpenBaoCluster{}
-	if getErr := k8sClient.Get(context.Background(), client.ObjectKeyFromObject(cluster), latest); getErr != nil {
-		t.Fatalf("failed to get cluster: %v", getErr)
-	}
-	if latest.Status.Upgrade == nil {
-		t.Fatal("expected persisted rolling upgrade status")
-	}
-	if latest.Status.Upgrade.Failure == nil || latest.Status.Upgrade.Failure.Reason != upgrade.ReasonUpgradeFailed {
-		t.Fatalf("persisted Failure=%#v, want reason %q", latest.Status.Upgrade.Failure, upgrade.ReasonUpgradeFailed)
-	}
-	if !strings.Contains(latest.Status.Upgrade.Failure.Message, "concurrent operation lock") {
-		t.Fatalf("persisted Failure.Message=%q, want lock-contention message", latest.Status.Upgrade.Failure.Message)
-	}
-	if latest.Status.Upgrade.Failure.At == nil {
-		t.Fatal("expected persisted Failure.At timestamp")
-	}
+	require.NoError(t, m.client.Status().Update(ctx, c))
+	require.NoError(t, m.reader.Get(ctx, client.ObjectKeyFromObject(c), c))
+	before := c.DeepCopy()
+	_, err := m.Reconcile(ctx, testLogger(), c)
+	require.ErrorContains(t, err, "operation lock is held by another operation")
+	require.NoError(t, m.reader.Get(ctx, client.ObjectKeyFromObject(c), c))
+	require.Equal(t, before.Status.OperationLock, c.Status.OperationLock)
+	require.Equal(t, before.Status.Upgrade.ExecutionID, c.Status.Upgrade.ExecutionID)
+	require.Equal(t, before.Status.Upgrade.Inputs, c.Status.Upgrade.Inputs)
+	failure := c.Status.Upgrade.Failure
+	require.NotNil(t, failure)
+	require.Equal(t, upgrade.ReasonUpgradeFailed, failure.Reason)
+	require.Contains(t, failure.Message, "concurrent operation lock")
+	require.NotNil(t, failure.At)
 }
 
 func TestReconcile_ReleasesUpgradeLockOnValidationFailureBeforeStart(t *testing.T) {

@@ -14,8 +14,7 @@ import (
 )
 
 // A snapshot protects the start of the rollout. After the first replacement a
-// second Job would capture a different cluster. Retargeting clears the entire
-// upgrade checkpoint before this check, while a retry keeps the original backup.
+// second Job would capture a different cluster. A retry keeps the original backup.
 func (m *Manager) prepareRollingSnapshot(
 	ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster,
 ) (string, bool, error) {

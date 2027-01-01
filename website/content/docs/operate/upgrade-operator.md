@@ -291,11 +291,12 @@ Do not copy status between resources or edit a checkpoint to make a pending oper
 
 ## Recover from a failed operator upgrade
 
-Wait for `status.upgrade` to clear before you switch controllers. If an older controller stalls during a
-rollout, restore the operator version that started it. Leave the voter partition and upgrade checkpoint intact
-so that the controller can verify the pending template and resume the rollout.
+Wait for `status.upgrade` to clear before you switch controllers. If the operator reports an unfinished
+legacy rolling upgrade, changing `spec.version` cannot replace the recorded target. Restore the controller
+version that started the upgrade to finish or recover it. Leave the voter partition, upgrade checkpoint,
+operation lock and snapshot Job intact.
 
-If the upgrade has not started, you can
+If `status.upgrade` is absent, you can
 [withdraw the version change](../upgrades/#withdraw-a-version-change-before-the-upgrade-starts)
 with the current operator. Before switching controllers, verify that the voter and reader StatefulSet templates
 and their Pods use the intended image and that all requested replicas are ready.

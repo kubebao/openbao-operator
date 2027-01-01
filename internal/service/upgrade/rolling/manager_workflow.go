@@ -6,6 +6,7 @@ import (
 	"fmt"
 
 	"github.com/go-logr/logr"
+	"k8s.io/apimachinery/pkg/api/equality"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
@@ -23,6 +24,11 @@ func (m *Manager) ensureUpgradeLock(
 	action upgradeAction,
 ) (recon.Result, bool, error) {
 	switch action {
+	case upgradeReject:
+		if portworkload.Transition(cluster) != nil {
+			return recon.Result{}, true, rollingAttemptChanged()
+		}
+		return recon.Result{}, true, legacyUpgradeError()
 	case upgradeHoldTarget:
 		logger.Info("Restore the accepted version to resume the rolling upgrade", "targetVersion", cluster.Status.Upgrade.TargetVersion)
 		return recon.Result{RequeueAfter: constants.RequeueStandard}, true, nil
@@ -30,7 +36,7 @@ func (m *Manager) ensureUpgradeLock(
 		upgrade.SetInactiveProgressMetrics(metricsFor(cluster))
 	case upgradeWaitForRetry:
 		upgrade.SetTerminalProgressMetrics(metricsFor(cluster), upgrade.UpgradeStatusFailed)
-	case upgradeStart, upgradeRetry, upgradeRetarget, upgradeResume:
+	case upgradeStart, upgradeRetry, upgradeResume:
 		result, err := m.acquireUpgradeLock(ctx, logger, cluster)
 		return result, err != nil || result.RequeueAfter > 0, err
 	default:
@@ -66,7 +72,12 @@ func (m *Manager) acquireUpgradeLock(
 		lockMessage = fmt.Sprintf("upgrade to %s (in progress)", cluster.Status.Upgrade.TargetVersion)
 	}
 
-	lockResult, err := core.AcquireUpgradeLockWithReader(ctx, m.reader, m.client, logger, cluster, lockMessage)
+	lockResult, err := core.AcquireUpgradeLockWithReaderIf(ctx, m.reader, m.client, logger, cluster, lockMessage, func(live *openbaov1alpha1.OpenBaoCluster) error {
+		if !equality.Semantic.DeepEqual(live.Status.Upgrade, cluster.Status.Upgrade) {
+			return rollingAttemptChanged()
+		}
+		return nil
+	})
 	if err != nil {
 		return recon.Result{}, fmt.Errorf("failed to acquire upgrade operation lock: %w", err)
 	}

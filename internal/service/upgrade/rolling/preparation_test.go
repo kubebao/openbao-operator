@@ -220,10 +220,11 @@ func TestRollingPreparationNewTargetAtSameGeneration(t *testing.T) {
 func TestLegacySnapshotBeforePreparation(t *testing.T) {
 	const (
 		withdraw         = "withdraw"
+		waitForRetry     = "waiting for retry"
 		schedule         = "schedule"
 		unrelatedReceipt = "unrelated receipt"
 	)
-	for _, mode := range []string{withdraw, schedule, "opt out", unrelatedReceipt} {
+	for _, mode := range []string{withdraw, waitForRetry, schedule, "opt out", unrelatedReceipt} {
 		t.Run(mode, func(t *testing.T) {
 			ctx := t.Context()
 			c := newPreUpgradeSnapshotCluster()
@@ -236,6 +237,11 @@ func TestLegacySnapshotBeforePreparation(t *testing.T) {
 			case withdraw:
 				c.Spec.Version = c.Status.CurrentVersion
 				c.Spec.Upgrade = nil
+			case waitForRetry:
+				c.Status.Upgrade = &api.UpgradeProgress{
+					FromVersion: c.Status.CurrentVersion, TargetVersion: c.Spec.Version,
+					Failure: &api.ControllerErrorStatus{Reason: "PodNotReady"},
+				}
 			case schedule:
 				c.Spec.Backup.Schedule = "0 12 * * *"
 			case "opt out":
@@ -281,7 +287,7 @@ func TestLegacySnapshotBeforePreparation(t *testing.T) {
 			require.NoError(t, m.client.Status().Update(ctx, job))
 			reconcile()
 			switch mode {
-			case withdraw:
+			case withdraw, waitForRetry:
 				require.Nil(t, c.Status.OperationLock)
 			case schedule:
 				require.NotNil(t, c.Status.RollingPreparation())

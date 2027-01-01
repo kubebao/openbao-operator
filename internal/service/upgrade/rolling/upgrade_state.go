@@ -14,7 +14,7 @@ const (
 	upgradeStart        upgradeAction = "start"
 	upgradeResume       upgradeAction = "resume"
 	upgradeRetry        upgradeAction = "retry"
-	upgradeRetarget     upgradeAction = "retarget"
+	upgradeReject       upgradeAction = "reject"
 	upgradeHoldTarget   upgradeAction = "hold-target"
 	upgradeWaitForRetry upgradeAction = "wait-for-retry"
 )
@@ -33,28 +33,34 @@ func decideUpgrade(cluster *openbaov1alpha1.OpenBaoCluster) upgradeDecision {
 	retry := upgrade.PendingRetry(cluster)
 	target := portworkload.RollingInputsFor(cluster).Version
 	decision := upgradeDecision{}
+	sameTarget := progress != nil && target == progress.TargetVersion
+	if sameTarget && progress.Failed() {
+		// Leave a recovery request pending until an executor accepts it.
+		decision.retryRequest = retry
+	}
+	transition := portworkload.Transition(cluster)
+	started := progress != nil && startedAttempt(progress)
 	switch {
 	case progress == nil:
 		decision.action = upgradeIdle
 		if cluster.Status.CurrentVersion != "" && !semver.SameVersion(target, cluster.Status.CurrentVersion) {
 			decision.action = upgradeStart
 		}
-	case target != progress.TargetVersion && startedAttempt(progress):
-		// An older checkpoint without the inputs cannot authorize a different
-		// publication. A failed operation must be repaired at its own version.
-		decision.action = upgradeHoldTarget
-		if progress.Failed() {
-			decision.action = upgradeWaitForRetry
-		}
-	case target != progress.TargetVersion:
-		decision.action = upgradeRetarget
-	case !progress.Failed():
-		decision.action = upgradeResume
-	case retry != "":
-		decision.action = upgradeRetry
-		decision.retryRequest = retry
-	default:
+	case progress.Failed() && decision.retryRequest == "" && (sameTarget || started):
+		// A terminal failure can release its lock after all snapshot workers settle.
 		decision.action = upgradeWaitForRetry
+	case !sameTarget && started:
+		// An older attempt without accepted inputs needs its original request.
+		decision.action = upgradeHoldTarget
+	case transition == nil && !started:
+		decision.action = upgradeReject
+	case decision.retryRequest != "":
+		// A failed transition can acquire a new execution ID on retry.
+		decision.action = upgradeRetry
+	case transition != nil && (progress.ExecutionID == "" || progress.StartedAt == nil):
+		decision.action = upgradeReject
+	default:
+		decision.action = upgradeResume
 	}
 	// A snapshot can fail independently of an otherwise active rollout.
 	// Do not discard a retry before its replacement reservation commits.
