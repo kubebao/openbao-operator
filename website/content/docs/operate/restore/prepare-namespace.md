@@ -6,6 +6,7 @@ verifiedBy:
   - config/policy/openbao-protect-restore-execution.yaml
   - internal/service/networking/manager.go
   - internal/service/restore/target.go
+  - internal/service/restore/acknowledgement.go
 ---
 
 Restore targets run restored production data, which can include active integrations and stored credentials. A
@@ -35,11 +36,17 @@ Allow only the connections each workload needs:
 After restore, JWT discovery uses the configuration from the snapshot, which can differ from the bootstrap
 configuration. Prepare access for it in advance.
 
-The operator installs no NetworkPolicies on restore targets. Kubernetes NetworkPolicies are additive: any policy that
-allows traffic to the same Pods widens the boundary. Review every policy that selects the namespace, and test the
-result on your CNI, including node traffic, host networking, and IPv4/IPv6. A rule allowing a shared IP and port
-allows every service at that endpoint. For Cilium, see
+While the new target has the `openbao.org/restore-origin` annotation, the operator skips its normal network
+policies. The platform administrator must provide isolation before the first Pod starts. Kubernetes
+NetworkPolicies are additive. Review every policy that selects the Pods and test the result on your network
+plugin, including node traffic, host networking and IPv4/IPv6. A rule allowing a shared IP and port allows
+every service at that endpoint. For Cilium, see
 [Kubernetes API access with Cilium](../../../configure/network/#restore-kubernetes-api-access-with-cilium).
+
+After `Resume` releases a retained target, the operator can create its usual policies for servers and Jobs.
+Those policies can allow traffic that the recovery namespace policy did not grant. Keep the application
+route closed. Inspect the combined rules and repeat the allowed and denied connection checks before
+you decide whether to admit clients.
 
 ## Approve the namespace
 

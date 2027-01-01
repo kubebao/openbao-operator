@@ -8,6 +8,8 @@ verifiedBy:
   - internal/service/restore/target.go
   - internal/service/restore/target_cleanup.go
   - internal/service/restore/target_health.go
+  - internal/service/restore/acknowledgement.go
+  - internal/service/networking/manager.go
   - internal/service/workload/restore_handoff.go
   - config/policy/openbao-protect-restore-execution.yaml
   - test/e2e/restore_cross_cluster_test.go
@@ -191,13 +193,15 @@ on the [target lifecycle](#choose-a-lifecycle).
 - For `Retain`, the operator waits for administrator recovery. It can still confirm application on the
   original target while the hold remains in place and the managed restart has not started.
 
-Before `Resume`, the target has no Kubernetes API token, service registration, or peer discovery. The operator installs
-no NetworkPolicies or published endpoints for it.
+Before `Resume`, the target server has no Kubernetes API token, service registration or peer discovery.
+The operator creates a headless Service and skips normal network policies. Check for any requested client
+Service. Keep application traffic blocked even if the target has a DNS address.
 
 During `Resume`, the operator prepares the normal configuration and Kubernetes API token mount under the restore hold.
 It keeps automatic rollouts stopped and replaces the target Pod through the managed restart. It releases the hold only
 after the replacement uses the prepared template and passes readiness, health, and controller authentication checks.
-Normal reconciliation then resumes without a second Pod rollout.
+Normal reconciliation then resumes without a second Pod rollout. Check the
+[effective network policies](../prepare-namespace/#prepare-the-network-boundary) again after handoff.
 
 After a retained target is available, use an identity valid in the snapshot. Check a record written before
 the backup and confirm a later change is absent. Verify that the source still contains the later change.
