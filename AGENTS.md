@@ -34,7 +34,9 @@ make ci-core             # everything that CI runs without a cluster
 make test-e2e E2E_FOCUS="Backup" E2E_FAIL_ON_EMPTY=true
 ```
 
-To run less, add `PKG=./path` and `TEST=Regex` to `make test` or `make test-integration`.
+Use `PKG=./path` and `TEST=Regex` with `make test` or `make test-integration`. Check that the intended test ran.
+Go can exit successfully with no matches. See [focused tests](website/content/contribute/testing.md#run-focused-tests)
+and [simulation traces](website/content/contribute/testing.md#simulate-a-reconciliation).
 
 `make bootstrap` installs pinned tools in `bin/`, and the make targets and tests use those. If you run `kustomize`
 yourself, use `bin/kustomize`: newer versions fail on `config/default`. Go builds use the committed `vendor/` tree. Code
@@ -44,6 +46,8 @@ in `test/e2e` needs `-tags e2e`, and integration tests need `-tags integration`.
 
 - `.agents/rules/repository.md`: layers, ownership, RBAC, generated files, and which test to write. Read it before you
   edit.
+- [Trace a lifecycle change](website/content/contribute/architecture/_index.md#trace-a-lifecycle-change)
+  from the decision to the write and its tests. Read the owning package's `doc.go` for its invariants.
 - `.agents/skills/`: steps for status conditions, E2E tests, design models, the local dev loop, and code review.
   `.claude/skills` links to it.
 - `website/content/contribute/`: the contributor guide. It wins when the rules differ from it.

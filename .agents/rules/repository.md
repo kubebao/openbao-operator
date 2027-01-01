@@ -30,8 +30,9 @@ The [architecture pages](../../website/content/contribute/architecture/_index.md
 
 ## Ownership
 
-- **Operation lock:** only `internal/service/opslifecycle` writes `status.operationLock`. Backup, restore, and upgrade
-  take it before they start, so they never overlap.
+- **Operation lock:** only `internal/service/opslifecycle` writes `status.operationLock`. It admits one holder per
+  cluster. A [forced restore takeover](../../website/content/contribute/architecture/operations.md#use-one-persisted-operation-lock)
+  cannot stop a running Job or revoke an accepted Raft operation.
 - **Status:** each field has one writer. Health writes observations and conditions, Lifecycle writes workload and
   operation progress. Cluster status goes through `patch.go` and `adminopsstatus` in `internal/app/openbaocluster`. The
   [status planes](../../website/content/contribute/architecture/invariants-and-boundaries.md#treat-status-as-owned-planes)
@@ -65,13 +66,14 @@ Change the source, regenerate, and commit both. Never edit the output.
 
 ## Tests
 
-Use the fastest test that can catch the bug.
+Use the fastest test that can catch the bug. The [testing guide](../../website/content/contribute/testing.md#simulate-a-reconciliation)
+shows how to run a simulation and inspect the evidence.
 
 | What can go wrong | Test |
 | --- | --- |
 | A decision, a parser, a generated object | Unit test next to the code. OpenBao configuration uses golden files. |
-| The order of writes, retries, restarts, or two controllers | Unit test with the fake client, `testing/synctest`, and `test/simulation` |
-| Validation, defaulting, admission, server-side apply, ownership, status updates, watches | Integration test with the `integration` build tag, usually in `test/integration` |
+| The order of writes, retries, restarts or competing reconciles | Simulate the sequence in the unit suite. Check attempts as well as committed writes. |
+| API server validation, defaulting, admission, server-side apply, ownership, status conflicts or watches | Envtest with the `integration` build tag, usually in `test/integration` |
 | Something only a real cluster shows: Raft, Pod replacement, storage, networking, images | E2E case in `test/e2e`, with the `e2e` build tag |
 
 - An upgrade, backup, or restore change does not need an E2E case by itself. Add one only if no faster test can catch
