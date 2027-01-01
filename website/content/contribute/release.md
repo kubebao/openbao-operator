@@ -214,9 +214,10 @@ Normal pushes on branches with the new workflow do not open or refresh proposals
    with the qualified merge commit as the source and `main` as the documentation base. Fetch that commit and compare
    it with the qualification run, as described there. If they differ, stop and qualify the PR again. Do this before
    you merge the PR. Review the rendered notes and manual. Keep `result.json` for step 10.
-6. **Approve and mark ready.** Review the current head as `dc-tec`, then add `release:ready`. The `Release PR Gate`
-   requires the label, the path rule, and a passed `Qualified Release Candidate` run for the current head with a
-   `dc-tec` environment approval. If qualification finishes after the gate runs, remove and re-add `release:ready`.
+6. **Approve and mark ready.** Approve the current PR head as `dc-tec`, then add `release:ready`.
+   The `Release PR Gate` requires the latest review by `dc-tec` to approve that exact commit. It also checks
+   the label, the path rule and a successful `Qualified Release Candidate` run for that commit with a `dc-tec`
+   environment approval. If qualification finishes after the gate runs, remove and re-add `release:ready`.
 7. **Merge.** If the target branch has a merge queue, follow
    [Release PRs in a merge group](#release-prs-in-a-merge-group). The manifest change triggers `Release Tag`. It
    creates a GPG-signed annotated tag and a draft GitHub Release.
@@ -252,10 +253,9 @@ The gate runs its scripts from the default branch, not from the release PR or it
 
 ### Release PRs in a merge group
 
-`main` has no merge queue, so this section applies only after a maintainer enables one. Releases from `release-X.Y`
-branches do not use a queue.
+These steps apply when the merge queue is active on `main`. Releases from `release-X.Y` branches do not use a queue.
 
-`Release Group Gate` reports `Gate Release PR Merge` for each pull request in the queue. A pull request that does not
+`Release Group Gate` reports `Gate Release PR Merge` for each queued PR. A PR that does not
 change `.release-please-manifest.json` passes. A release PR passes only if:
 
 - It is directly on the current tip of `main`, with no pull request in front of it.
@@ -263,8 +263,8 @@ change `.release-please-manifest.json` passes. A release PR passes only if:
 - The queue tests the same tree as that head. The tree differs if the head does not contain the newest `main`. Then
   update the PR, qualify the new head and approve it. GitHub does not enforce this in the queue.
 
-Queue a release PR only when the queue is empty, and add no other pull request until it has merged. If the gate fails,
-GitHub removes the PR from the queue. Resolve the reason in the job log, then queue the PR again.
+Wait for the queue to empty before adding the release PR. Keep other PRs out of the queue until it merges. If the gate
+fails, GitHub removes the PR from the queue. Resolve the reason in the job log, then queue the PR again.
 
 The gate runs its script from `main`, but GitHub takes the workflow file from the tested commit. A pull request that
 changes `.github/workflows/` can therefore change its own check, so review such changes with care.
