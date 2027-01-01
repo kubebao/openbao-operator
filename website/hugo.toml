@@ -63,7 +63,7 @@ target = "data"
 [outputs]
 home = ["HTML", "JSON", "LLMS"]
 
-[outputFormats.Handbook]
+[outputFormats.Markdown]
 mediaType = "text/markdown"
 baseName = "index"
 isPlainText = true
@@ -76,12 +76,12 @@ isPlainText = true
 permalinkable = false
 
 [[cascade]]
-outputs = ["HTML", "Handbook", "LLMS"]
+outputs = ["HTML", "Markdown", "LLMS"]
 [cascade.target]
 path = "/docs"
 
 [[cascade]]
-outputs = ["HTML", "Handbook"]
+outputs = ["HTML", "Markdown"]
 [cascade.target]
 path = "/docs/**"
 

@@ -9,7 +9,7 @@
     {{ if eq site.Version.Name "next" }}<meta name="robots" content="noindex,follow">{{ end }}
     <title>{{ if not .IsHome }}{{ .Title }} · {{ end }}{{ if not site.Version.IsDefault }}{{ (index hugo.Data.version_lines site.Version.Name).label }} · {{ end }}{{ site.Title }}</title>
     <link rel="canonical" href="{{ .Permalink }}">
-    {{ with .OutputFormats.Get "Handbook" }}
+    {{ with .OutputFormats.Get "Markdown" }}
     <link rel="alternate" type="text/markdown" href="{{ .Permalink }}">
     <link rel="describedby" type="text/plain" href="{{ ((site.GetPage "/docs").OutputFormats.Get "LLMS").Permalink }}">
     {{ else with .OutputFormats.Get "LLMS" }}

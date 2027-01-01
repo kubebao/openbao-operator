@@ -2,17 +2,17 @@
 
 > {{ (index hugo.Data.version_lines .Site.Version.Name).notice }}
 
-[All versions]({{ (hugo.Sites.Default.Home.OutputFormats.Get "LLMS").Permalink }}) · [{{ .Title }}]({{ (.OutputFormats.Get "Handbook").Permalink }})
+[All versions]({{ (hugo.Sites.Default.Home.OutputFormats.Get "LLMS").Permalink }}) · [{{ .Title }}]({{ (.OutputFormats.Get "Markdown").Permalink }})
 {{- $pages := where .Site.Pages "Section" "docs" }}
 {{ range .Sections.ByWeight }}
   {{- $section := . }}
 
 ## {{ .Title }}
 
-- [{{ .Title }} overview]({{ (.OutputFormats.Get "Handbook").Permalink }}) · {{ .Description }}
+- [{{ .Title }} overview]({{ (.OutputFormats.Get "Markdown").Permalink }}) · {{ .Description }}
   {{- range $pages.ByTitle }}
     {{- if $section.IsAncestor . }}
-- [{{ .Title }}]({{ (.OutputFormats.Get "Handbook").Permalink }}) · {{ .Description }}
+- [{{ .Title }}]({{ (.OutputFormats.Get "Markdown").Permalink }}) · {{ .Description }}
     {{- end }}
   {{- end }}
 {{ end }}

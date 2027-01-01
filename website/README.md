@@ -56,7 +56,9 @@ After `make docs-build`, check the output in `website/public/`.
 4. Test the task from the HTML page with the keyboard. Check both the Markdown link and copy action.
    Without clipboard access or JavaScript, the link must still work.
 
-When adding a shortcode, provide a plain-text rendering in `layouts/shortcodes/` for the `Handbook` output.
+When adding a shortcode, provide a plain-text rendering in `layouts/shortcodes/` for the `Markdown` output.
+Check the matching entry in the release line's `index.json`. Search results must use the HTML text.
+With Hugo 0.164.0, naming this format `Handbook` made search include Markdown fences and callout markup.
 Keep generated files out of the source tree.
 
 ## Version policy

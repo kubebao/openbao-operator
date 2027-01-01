@@ -39,6 +39,6 @@
 
 ## Pages in this section
 {{ range .Pages.ByWeight }}
-- [{{ .Title }}]({{ (.OutputFormats.Get "Handbook").Permalink }}) · {{ .Description }}
+- [{{ .Title }}]({{ (.OutputFormats.Get "Markdown").Permalink }}) · {{ .Description }}
 {{- end }}
 {{- end }}
