@@ -7492,6 +7492,10 @@ spec:
                         description: Attempt identifies this acceptance across retries
                           of the status write.
                         type: string
+                      fence:
+                        description: Fence identifies the last invalidation of pending
+                          voter writes.
+                        type: string
                       fromVersion:
                         description: FromVersion identifies the serving version at
                           acceptance.
@@ -7527,13 +7531,22 @@ spec:
                         description: SnapshotUID binds observations to one instance
                           of the reserved Job.
                         type: string
+                      sourceHash:
+                        description: SourceHash identifies the serving voter template
+                          and population before publication.
+                        type: string
                       targetHash:
-                        description: TargetHash identifies the effective workload
-                          including configuration.
+                        description: TargetHash identifies the exact proposed voter
+                          template and population.
                         type: string
                       targetVersion:
                         description: TargetVersion identifies the proposed OpenBao
                           version.
+                        type: string
+                      transitionHash:
+                        description: |-
+                          TransitionHash binds the recovery point to the version transition.
+                          It excludes voter resource requests, limits and placement.
                         type: string
                     required:
                     - attempt

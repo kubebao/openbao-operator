@@ -6,6 +6,7 @@ import (
 
 	api "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 )
 
 type voterPublicationAction uint8
@@ -95,6 +96,12 @@ func approvedRollingTarget(c *api.OpenBaoCluster, existing *appsv1.StatefulSet, 
 	p := c.Status.RollingPreparation()
 	if p == nil || p.Attempt == "" || p.PoolUID != string(existing.UID) || p.FromVersion != c.Status.CurrentVersion || p.TargetVersion != c.Spec.Version || p.TargetHash != target {
 		return false
+	}
+	if p.TransitionHash != "" {
+		actual, err := portworkload.RollingTarget(existing)
+		if err != nil || actual != p.SourceHash && actual != p.TargetHash || p.Fence != existing.Annotations[constants.AnnotationPublicationFence] {
+			return false
+		}
 	}
 	return !p.SnapshotStopping && (p.SnapshotJob == "" || p.SnapshotComplete && p.SnapshotUID != "")
 }

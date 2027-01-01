@@ -24,9 +24,10 @@ import (
 type UpgradeCandidate struct {
 	Voters *appsv1.StatefulSet
 	// Serving confirms the workload assessment found no pending upgrade.
-	Serving    bool
-	TargetHash string
-	Publish    func(context.Context, logr.Logger, *openbaov1alpha1.OpenBaoCluster) (recon.Result, error)
+	Serving        bool
+	TargetHash     string
+	TransitionHash string
+	Publish        func(context.Context, logr.Logger, *openbaov1alpha1.OpenBaoCluster) (recon.Result, error)
 }
 
 // CurrentRollingRequest checks that an accepted rollout still belongs to

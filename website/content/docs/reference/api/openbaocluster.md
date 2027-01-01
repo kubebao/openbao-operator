@@ -2181,7 +2181,10 @@ _Appears in:_
 | `fromVersion` _string_ | FromVersion identifies the serving version at acceptance. |  |  |
 | `targetVersion` _string_ | TargetVersion identifies the proposed OpenBao version. |  |  |
 | `poolUID` _string_ | PoolUID identifies the StatefulSet that must still serve the voters. |  |  |
-| `targetHash` _string_ | TargetHash identifies the effective workload including configuration. |  |  |
+| `sourceHash` _string_ | SourceHash identifies the serving voter template and population before publication. |  | Optional: \{\} <br /> |
+| `fence` _string_ | Fence identifies the last invalidation of pending voter writes. |  | Optional: \{\} <br /> |
+| `transitionHash` _string_ | TransitionHash binds the recovery point to the version transition.<br />It excludes voter resource requests, limits and placement. |  | Optional: \{\} <br /> |
+| `targetHash` _string_ | TargetHash identifies the exact proposed voter template and population. |  |  |
 | `snapshotJob` _string_ | SnapshotJob reserves the required recovery point before submission. |  | Optional: \{\} <br /> |
 | `snapshotPolicy` _string_ | SnapshotPolicy identifies the requested backup inputs without the<br />schedule or retention of periodic backups. |  | Optional: \{\} <br /> |
 | `snapshotUID` _string_ | SnapshotUID binds observations to one instance of the reserved Job. |  | Optional: \{\} <br /> |

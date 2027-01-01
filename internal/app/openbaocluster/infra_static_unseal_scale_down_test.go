@@ -227,6 +227,7 @@ func (f *heldFixture) reconcile() error {
 	if err == nil && next.Publish != nil {
 		c.Status.OperationLock = &openbaov1alpha1.OperationLockStatus{Operation: openbaov1alpha1.ClusterOperationUpgrade, Holder: constants.UpgradeLockHolder}
 		c.Status.SetRollingPreparation(&openbaov1alpha1.RollingPreparation{Attempt: "fixture", FromVersion: c.Status.CurrentVersion, TargetVersion: c.Spec.Version, PoolUID: string(next.Voters.UID), TargetHash: next.TargetHash})
+		require.NoError(f.t, f.c.Status().Update(f.t.Context(), c))
 		_, err = next.Publish(f.t.Context(), logr.Discard(), c)
 	}
 	return err

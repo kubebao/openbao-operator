@@ -12,6 +12,7 @@ import (
 	metav1unstructured "k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/tools/events"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
@@ -150,6 +151,17 @@ func (m *Manager) publishPool(
 	if existing == nil {
 		if err := m.checkPoolRecreation(ctx, cluster, desired.Name, spec, content); err != nil {
 			return nil, err
+		}
+	}
+	if spec.RollingTarget != "" {
+		var live openbaov1alpha1.OpenBaoCluster
+		if err := m.reader.Get(ctx, client.ObjectKeyFromObject(cluster), &live); err != nil {
+			return nil, fmt.Errorf("confirm authorization before voter publication: %w", err)
+		}
+		if !portworkload.CurrentRollingRequest(cluster, &live) || live.Status.Upgrade != nil ||
+			!ptr.Equal(cluster.Status.RollingPreparation(), live.Status.RollingPreparation()) ||
+			!approvedRollingTarget(&live, existing, spec.RollingTarget) {
+			return nil, portworkload.ErrVoterRolloutWaiting
 		}
 	}
 	applied, err := m.applyStatefulSet(ctx, m.client, cluster, existing, desired)

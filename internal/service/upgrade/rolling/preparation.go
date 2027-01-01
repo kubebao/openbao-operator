@@ -9,11 +9,14 @@ import (
 
 	"github.com/go-logr/logr"
 	batchv1 "k8s.io/api/batch/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/uuid"
 	"k8s.io/utils/ptr"
 
 	api "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/adapter/kube"
+	"github.com/kubebao/openbao-operator/internal/platform/constants"
+	"github.com/kubebao/openbao-operator/internal/platform/resourceapply"
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade/core"
@@ -33,17 +36,66 @@ func (m *Manager) acceptPreparation(ctx context.Context, c *api.OpenBaoCluster) 
 			Attempt: string(uuid.NewUUID()), FromVersion: c.Status.CurrentVersion, TargetVersion: c.Spec.Version,
 			PoolUID: string(candidate.Voters.UID), TargetHash: candidate.TargetHash,
 		}
+		if candidate.TransitionHash != "" {
+			source, err := portworkload.RollingTarget(candidate.Voters)
+			if err != nil {
+				return err
+			}
+			p.SourceHash, p.TransitionHash = source, candidate.TransitionHash
+			p.Fence = candidate.Voters.Annotations[constants.AnnotationPublicationFence]
+		}
 	} else {
 		if p.Attempt == "" || !matchesPreparation(p, c, candidate) {
 			return rollingAttemptChanged()
 		}
 		p = p.DeepCopy()
-		if p.TargetHash != candidate.TargetHash && p.SnapshotJob == "" {
+		if p.TransitionHash != "" {
+			if candidate.TransitionHash != p.TransitionHash {
+				return fmt.Errorf("%w: restore the authorized transition before publication", errPartitionRetry)
+			}
+			if err := m.refreshProposal(ctx, c, p, candidate.TargetHash); err != nil {
+				return err
+			}
+		} else if p.TargetHash != candidate.TargetHash && p.SnapshotJob == "" {
 			p.Attempt = string(uuid.NewUUID())
 			p.TargetHash = candidate.TargetHash
 		}
 	}
 	return m.reservePreparation(ctx, c, p)
+}
+
+// A timed-out apply may still commit after a read of the serving template.
+// Advance the resource version on that same object before replacing the
+// proposal. A crash between this patch and the status write leaves the old
+// proposal fenced. Another pass can finish the status write.
+func (m *Manager) refreshProposal(ctx context.Context, c *api.OpenBaoCluster, p *api.RollingPreparation, target string) error {
+	sts, _, err := m.getVoterRolloutStatefulSet(ctx, c)
+	if err != nil {
+		return err
+	}
+	actual, err := portworkload.RollingTarget(sts)
+	if err != nil {
+		return err
+	}
+	if string(sts.UID) != p.PoolUID || actual != p.SourceHash && actual != p.TargetHash {
+		return rollingAttemptChanged()
+	}
+	if target == p.TargetHash && p.Fence == sts.Annotations[constants.AnnotationPublicationFence] {
+		return nil
+	}
+	if actual != p.SourceHash || actual == p.TargetHash {
+		return fmt.Errorf("%w: the accepted voter template is already published", errPartitionRetry)
+	}
+	if p.Fence == sts.Annotations[constants.AnnotationPublicationFence] {
+		updated := sts.DeepCopy()
+		metav1.SetMetaDataAnnotation(&updated.ObjectMeta, constants.AnnotationPublicationFence, string(uuid.NewUUID()))
+		if err := resourceapply.PatchVoterRollout(ctx, m.client, sts, updated); err != nil {
+			return fmt.Errorf("invalidate outstanding voter publication: %w", err)
+		}
+		sts = updated
+	}
+	p.TargetHash, p.Fence = target, sts.Annotations[constants.AnnotationPublicationFence]
+	return nil
 }
 
 // Before execution IDs, some checkpoints contained only a start time or
@@ -233,6 +285,11 @@ func (m *Manager) keepPreparedSnapshot(ctx context.Context, c *api.OpenBaoCluste
 
 func (m *Manager) replaceSnapshot(ctx context.Context, c *api.OpenBaoCluster, p *api.RollingPreparation, target, policy string) error {
 	next := *p
+	if c.Status.Upgrade == nil && p.TransitionHash != "" {
+		if err := m.refreshProposal(ctx, c, &next, ""); err != nil {
+			return err
+		}
+	}
 	if target != p.TargetHash && c.Status.Upgrade == nil {
 		next.Attempt = string(uuid.NewUUID())
 	}
@@ -319,6 +376,11 @@ func (m *Manager) withdrawPreparation(ctx context.Context, logger logr.Logger, c
 	}
 	if s.CurrentRevision != s.UpdateRevision && (portworkload.VoterPartition(sts) != n || s.UpdatedReplicas != 0) {
 		return nil
+	}
+	if p.TransitionHash != "" {
+		if err := m.refreshProposal(ctx, c, p.DeepCopy(), ""); err != nil {
+			return err
+		}
 	}
 	if err := m.savePreparation(ctx, c, nil); err != nil {
 		return err

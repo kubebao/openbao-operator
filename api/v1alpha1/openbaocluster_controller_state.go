@@ -58,7 +58,17 @@ type RollingPreparation struct {
 	TargetVersion string `json:"targetVersion"`
 	// PoolUID identifies the StatefulSet that must still serve the voters.
 	PoolUID string `json:"poolUID"`
-	// TargetHash identifies the effective workload including configuration.
+	// SourceHash identifies the serving voter template and population before publication.
+	// +optional
+	SourceHash string `json:"sourceHash,omitempty"`
+	// Fence identifies the last invalidation of pending voter writes.
+	// +optional
+	Fence string `json:"fence,omitempty"`
+	// TransitionHash binds the recovery point to the version transition.
+	// It excludes voter resource requests, limits and placement.
+	// +optional
+	TransitionHash string `json:"transitionHash,omitempty"`
+	// TargetHash identifies the exact proposed voter template and population.
 	TargetHash string `json:"targetHash"`
 	// SnapshotJob reserves the required recovery point before submission.
 	// +optional

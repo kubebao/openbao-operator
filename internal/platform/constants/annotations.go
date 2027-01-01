@@ -14,6 +14,8 @@ const (
 	AnnotationVoterTemplateVersion = "openbao.org/voter-template-version"
 	// AnnotationVoterTemplateSource identifies the image reference resolved for the steady voter template.
 	AnnotationVoterTemplateSource = "openbao.org/voter-template-source"
+	// AnnotationPublicationFence invalidates conditional writes for a superseded proposal.
+	AnnotationPublicationFence = "openbao.org/publication-fence"
 	// AnnotationVoterRolloutTemplate identifies the rendered template protected by a partition.
 	AnnotationVoterRolloutTemplate = "openbao.org/voter-rollout-template"
 	// AnnotationVoterRolloutObservation binds a Raft catch-up observation to the current Pods.

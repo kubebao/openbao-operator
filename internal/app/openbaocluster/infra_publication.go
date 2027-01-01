@@ -151,11 +151,10 @@ func (p *poolPublication) publishOrDefer(
 	if p.infra.next == nil {
 		return recon.Result{RequeueAfter: infraRequeueShort}, nil
 	}
-	target, err := p.workload.RollingTarget(ctx, logger, cluster, p.voters.sts, p.voters.spec, p.configContent)
-	if err != nil {
+	if err := p.workload.AssessTransition(ctx, logger, cluster, p.infra.next, p.voters.spec, p.configContent); err != nil {
 		return recon.Result{}, err
 	}
-	p.infra.next.TargetHash = target
+	target := p.infra.next.TargetHash
 	uid, generation, decision := cluster.UID, cluster.Generation, p.infra.scaleDownDecision(cluster)
 	p.infra.next.Publish = func(ctx context.Context, logger logr.Logger, current *openbaov1alpha1.OpenBaoCluster) (recon.Result, error) {
 		if current.UID != uid || current.Generation != generation || p.infra.scaleDownDecision(current) != decision {

@@ -11,6 +11,7 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/events"
@@ -470,4 +471,38 @@ func TestActivationRechecksWorkloadAfterRaft(t *testing.T) {
 	require.Equal(t, []string{"configuration", "autopilot", "configuration", "autopilot", "topology"}, calls)
 	require.Equal(t, before.Spec, cluster.Spec)
 	require.EqualValues(t, 3, *sts.Spec.Replicas)
+}
+
+func TestTransitionKeepsExactPublicationSeparate(t *testing.T) {
+	_, _, serving, _ := voterTemplateFixture(t)
+	desired := serving.DeepCopy()
+	desired.Spec.Template.Spec.Containers[0].Image = "openbao:proposed"
+	transition, err := transitionTarget(serving, desired)
+	require.NoError(t, err)
+	exact, err := renderedTarget(serving, desired)
+	require.NoError(t, err)
+	for _, tc := range []struct {
+		name string
+		safe bool
+		edit func(*corev1.PodTemplateSpec)
+	}{
+		{"voter resources", true, func(t *corev1.PodTemplateSpec) {
+			t.Spec.Containers[0].Resources.Requests = corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1")}
+		}},
+		{"placement", true, func(t *corev1.PodTemplateSpec) { t.Spec.NodeSelector = map[string]string{"zone": "east"} }},
+		{"image", false, func(t *corev1.PodTemplateSpec) { t.Spec.Containers[0].Image = "openbao:changed" }},
+		{"config", false, func(t *corev1.PodTemplateSpec) { t.Annotations = map[string]string{configHashAnnotation: "new-hash"} }},
+		{"helper", false, func(t *corev1.PodTemplateSpec) { t.Spec.InitContainers = []corev1.Container{{Image: "new-helper"}} }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			edited := desired.DeepCopy()
+			tc.edit(&edited.Spec.Template)
+			key, err := transitionTarget(serving, edited)
+			require.NoError(t, err)
+			require.Equal(t, tc.safe, key == transition)
+			target, err := renderedTarget(serving, edited)
+			require.NoError(t, err)
+			require.NotEqual(t, exact, target)
+		})
+	}
 }

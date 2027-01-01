@@ -80,19 +80,59 @@ func prepareSingleVoter(
 	return true, nil
 }
 
-// RollingTarget identifies the voter workload before a snapshot or
-// publication. Resolve the same startup inputs again when publishing.
+// RollingTarget returns the exact template identity used by the publication guard.
 func (m *Manager) RollingTarget(ctx context.Context, logger logr.Logger, c *openbaov1alpha1.OpenBaoCluster, existing *appsv1.StatefulSet, spec StatefulSetSpec, content string) (string, error) {
-	key, err := m.resolveStaticUnsealSource(ctx, logger, c, existing, spec)
-	if err != nil {
-		return "", err
-	}
-	spec.staticUnsealSecret = key
-	desired, err := m.renderPool(c, content, spec, existing)
+	desired, err := m.rollingPool(ctx, logger, c, existing, spec, content)
 	if err != nil {
 		return "", err
 	}
 	return renderedTarget(existing, desired)
+}
+
+func (m *Manager) rollingPool(ctx context.Context, logger logr.Logger, c *openbaov1alpha1.OpenBaoCluster, existing *appsv1.StatefulSet, spec StatefulSetSpec, content string) (*appsv1.StatefulSet, error) {
+	key, err := m.resolveStaticUnsealSource(ctx, logger, c, existing, spec)
+	if err != nil {
+		return nil, err
+	}
+	spec.staticUnsealSecret = key
+	return m.renderPool(c, content, spec, existing)
+}
+
+// AssessTransition renders once. Only the snapshot comparison can ignore
+// voter placement and resources. The publication check covers every field.
+func (m *Manager) AssessTransition(ctx context.Context, logger logr.Logger, c *openbaov1alpha1.OpenBaoCluster, next *portworkload.UpgradeCandidate, spec StatefulSetSpec, content string) error {
+	desired, err := m.rollingPool(ctx, logger, c, next.Voters, spec, content)
+	if err != nil {
+		return err
+	}
+	next.TargetHash, err = renderedTarget(next.Voters, desired)
+	if err != nil {
+		return err
+	}
+	transition, err := transitionTarget(next.Voters, desired)
+	if err != nil {
+		return err
+	}
+	next.TransitionHash = rolloutDigest(struct {
+		Cluster, Serving, From, Version, Image, Template string
+		Readers                                          *openbaov1alpha1.ReadReplicaConfig
+		ServerPolicy, HelperPolicy                       *openbaov1alpha1.ImageVerificationConfig
+	}{string(c.UID), string(next.Voters.UID), c.Status.CurrentVersion, c.Spec.Version, c.Spec.Image, transition,
+		c.Spec.ReadReplicas, c.Spec.ImageVerification, c.Spec.OperatorImageVerification})
+	return nil
+}
+
+func transitionTarget(existing, desired *appsv1.StatefulSet) (string, error) {
+	normalized := desired.DeepCopy()
+	pod := &normalized.Spec.Template.Spec
+	pod.NodeSelector, pod.Tolerations, pod.Affinity, pod.TopologySpreadConstraints = nil, nil, nil, nil
+	for i := range pod.Containers {
+		if pod.Containers[i].Name == constants.ContainerBao {
+			pod.Containers[i].Resources.Requests = nil
+			pod.Containers[i].Resources.Limits = nil
+		}
+	}
+	return renderedTarget(existing, normalized)
 }
 
 // Resolve defaults for the approval without changing the rollout marker.

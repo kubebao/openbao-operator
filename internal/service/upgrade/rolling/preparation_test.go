@@ -10,6 +10,7 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -630,4 +631,53 @@ func TestLostSnapshotMatchesOnlyItsOwnTransition(t *testing.T) {
 	require.NotNil(t, old.Spec.ActiveDeadlineSeconds)
 	require.EqualValues(t, 1, *old.Spec.ActiveDeadlineSeconds)
 	require.NotNil(t, old.Spec.TTLSecondsAfterFinished)
+}
+
+func TestRefreshBeforePublicationFencesOutstandingWrite(t *testing.T) {
+	ctx := t.Context()
+	c := newPreUpgradeSnapshotCluster()
+	c.Generation = 7
+	sts := servingSnapshotVoters(c)
+	sts.OwnerReferences = []metav1.OwnerReference{*metav1.NewControllerRef(c, api.GroupVersion.WithKind("OpenBaoCluster"))}
+	job := newPreUpgradeSnapshotJob(c, batchv1.JobStatus{Conditions: []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}}})
+	job.Name = snapshotJobPrefix(c) + "7"
+	m := readySnapshotManager(c, sts, job)
+	next := publishedCandidate(t, sts)
+	next.TransitionHash = "transition"
+	next.TargetHash = "first"
+	next.Publish = func(context.Context, logr.Logger, *api.OpenBaoCluster) (recon.Result, error) {
+		return recon.Result{RequeueAfter: time.Second}, nil
+	}
+	read := func() {
+		require.NoError(t, m.reader.Get(ctx, client.ObjectKeyFromObject(c), c))
+		require.NoError(t, m.reader.Get(ctx, client.ObjectKeyFromObject(sts), sts))
+	}
+	read()
+	_, err := m.WithCandidate(next).Reconcile(ctx, testLogger(), c)
+	require.NoError(t, err)
+	read()
+	original := c.Status.RollingPreparation().DeepCopy()
+	require.True(t, original.SnapshotComplete)
+	require.NoError(t, m.client.Delete(ctx, job))
+	outstanding := sts.DeepCopy()
+	next.TargetHash = "resources-edited"
+	c.Generation++
+	require.NoError(t, m.client.Update(ctx, c))
+	_, err = m.WithCandidate(next).Reconcile(ctx, testLogger(), c)
+	require.NoError(t, err)
+	read()
+	updated := c.Status.RollingPreparation()
+	require.NotEmpty(t, updated.Fence)
+	require.Equal(t, updated.Fence, sts.Annotations[constants.AnnotationPublicationFence])
+	original.Fence, original.TargetHash = updated.Fence, next.TargetHash
+	require.Equal(t, original, updated)
+	outstanding.Spec.Template.Spec.NodeSelector = map[string]string{"outdated": "true"}
+	require.True(t, apierrors.IsConflict(m.client.Update(ctx, outstanding)))
+	next.TransitionHash = "different-image"
+	require.ErrorIs(t, m.WithCandidate(next).acceptPreparation(ctx, c), errPartitionRetry)
+	sts.Spec.Template.Spec.NodeSelector = map[string]string{"published": "true"}
+	require.NoError(t, m.client.Update(ctx, sts))
+	original.TargetHash, err = portworkload.RollingTarget(sts)
+	require.NoError(t, err)
+	require.ErrorIs(t, m.refreshProposal(ctx, c, original, "later"), errPartitionRetry)
 }
