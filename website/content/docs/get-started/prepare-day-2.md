@@ -16,6 +16,12 @@ Plan a new cluster before you accept application data. The example uses `payment
 a client called `payments-api` in `payments-app`. These names illustrate the ownership boundaries.
 Use a pinned release and its matching manual for a production deployment.
 
+To practice with synthetic data, use the [payments lab][payments] on a disposable Linux AMD64 guest.
+Build the pinned 0.8 development revision, restore a backup and test application access during an upgrade.
+The lab requires APIs that the 0.7 release lacks.
+
+[payments]: https://github.com/kubebao/openbao-reference/tree/594ef86fe2d3dbbdd63819259781b6a2e60f2e9d
+
 ## Establish the dependencies first
 
 1. Have the platform team prepare three failure domains, persistent volumes, DNS and an issuer for
