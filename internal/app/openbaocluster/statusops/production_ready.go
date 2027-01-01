@@ -128,6 +128,16 @@ func (s *StatusState) productionPrerequisites(cluster *openbaov1alpha1.OpenBaoCl
 	if spec.SelfInit == nil || !spec.SelfInit.Enabled {
 		return notProductionReady(ReasonRootTokenStored, "Hardened profile requires self-init; manual bootstrap stores a root token Secret and is not considered production-ready")
 	}
+	if portopenbao.HasAuditFileStorage(cluster) {
+		// A bound PVC says nothing about write access in each Pod's subdirectory.
+		// The wrapper checks it before starting OpenBao on each voter.
+		if !s.Available() || s.PublishedReplicas != spec.Replicas {
+			return notProductionReady(ReasonProductionNotReady, "Waiting for all requested voters to start with audit storage. Check the OpenBao container logs for audit storage errors.")
+		}
+		if !meta.IsStatusConditionFalse(conditions, string(openbaov1alpha1.ConditionDegraded)) {
+			return notProductionReady(ReasonProductionNotReady, "Check the Degraded condition and verify audit writes before using the cluster.")
+		}
+	}
 	return metav1.Condition{
 		Type:    string(openbaov1alpha1.ConditionProductionReady),
 		Status:  metav1.ConditionTrue,

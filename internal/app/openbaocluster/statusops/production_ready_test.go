@@ -487,6 +487,34 @@ func TestEvaluateProductionReady(t *testing.T) {
 	}
 }
 
+func TestProductionReadyRequiresHealthyVotersWithAuditStorage(t *testing.T) {
+	cluster := newProductionReadyHardenedCluster()
+	cluster.Spec.Replicas = 3
+	cluster.Spec.AuditFileStorage = &openbaov1alpha1.AuditFileStorageConfig{
+		Mode: openbaov1alpha1.AuditFileStorageModeManagedPVC, Size: "5Gi",
+	}
+	cluster.Status.Conditions = []metav1.Condition{
+		{Type: string(AuditFileStorageReady), Status: metav1.ConditionTrue},
+		{Type: string(openbaov1alpha1.ConditionDegraded), Status: metav1.ConditionTrue},
+	}
+	s := &StatusState{}
+	s.PublishedReplicas = 3
+	s.ReadyReplicas = ptr.To(int32(3))
+	check := func(want metav1.ConditionStatus) {
+		t.Helper()
+		got := s.evaluateProductionReady(cluster, nil, nil)
+		assert.Equal(t, want, got.Status, got.Message)
+	}
+	check(metav1.ConditionFalse) // Storage and Pod readiness can outlive a bootstrap error.
+	cluster.Status.Conditions[1].Status = metav1.ConditionFalse
+	check(metav1.ConditionTrue)
+	s.ReadyReplicas = nil
+	check(metav1.ConditionFalse)
+	s.ReadyReplicas = ptr.To(int32(1))
+	s.PublishedReplicas = 1
+	check(metav1.ConditionFalse)
+}
+
 func newProductionReadyHardenedCluster() *openbaov1alpha1.OpenBaoCluster {
 	return &openbaov1alpha1.OpenBaoCluster{
 		Spec: openbaov1alpha1.OpenBaoClusterSpec{

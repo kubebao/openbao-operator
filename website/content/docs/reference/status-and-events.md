@@ -59,7 +59,7 @@ Use `kubectl describe` on the parent custom resource to see status and recent Ev
 | Gateway exposure | `GatewayIntegrationReady`; inspect Route parent status for controller detail |
 | Strict NetworkPolicy | `APIServerNetworkReady` |
 | Scheduled backups | `BackupConfigurationReady`, `BackingUp` |
-| File audit storage | `AuditFileStorageReady`; inspect `Degraded` when recreation is required |
+| File audit storage | Check `AuditFileStorageReady`, `Degraded` and voter readiness. [Verify audit writes](../../configure/storage/#check-audit-writes-before-first-startup) on the active voter. |
 | Restore | `RestoreConfigurationReady`, then `RestoreComplete`; `RecoveryReleased` after an uncertain outcome |
 | Restore tests | `Passed` in `status.backup.restoreTest.conditions` on the source cluster |
 | Approved policy repair | `PolicyReconciliationReady`; inspect warning events when false |
@@ -180,7 +180,7 @@ the restore test recorded under `status.backup.restoreTest`. A successful backup
 | `GatewayIntegrationReady` | Referenced Gateway, GatewayClass, listener, and managed Route attachment |
 | `IngressIntegrationReady` | Managed Ingress prerequisites and load-balancer progress |
 | `APIServerNetworkReady` | Kubernetes API egress configuration in standard NetworkPolicies and the optional Cilium policy; does not probe live connectivity |
-| `AuditFileStorageReady` | Shared audit PVC readiness and workload mount adoption |
+| `AuditFileStorageReady` | The shared audit PVC and workload mount are ready. Verify write access and log delivery separately. |
 
 ### Security and production conditions
 

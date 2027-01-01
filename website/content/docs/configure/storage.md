@@ -3,6 +3,7 @@ title: Configure storage
 description: Choose data and audit storage, expand PVCs safely, and understand the current workload-resource controls.
 weight: 7
 verifiedBy:
+  - cmd/bao-wrapper/preflight.go
   - api/v1alpha1/openbaocluster_workload_types.go
   - api/v1alpha1/openbaocluster_configuration_types.go
   - config/policy/openbao-validate-openbaocluster.yaml
@@ -228,7 +229,10 @@ The claim must exist in the same namespace, be `Bound`, and include `ReadWriteMa
 
 For both PVC modes, each Pod mounts its own directory on the claim. With the example above, a write to
 `/openbao/audit/audit.jsonl` in the container creates `<pod-name>/audit.jsonl` on the volume.
-If OpenBao cannot open the file, self-initialization can fail even when `AuditFileStorageReady=True`.
+Before starting OpenBao, `bao-wrapper` creates, writes and removes a temporary file in the mounted
+directory as the server user. A failed check stops startup before self-initialization. Check the
+`openbao` container logs for `audit file storage preflight failed`. The check leaves existing audit
+files untouched. A specific log file can still have incorrect permissions.
 
 1. Check the Pod security context. Standard Kubernetes defaults for these Pods are UID `100`, GID `1000`
    and `fsGroup: 1000`. OpenShift assigns IDs through Security Context Constraints. Check for overrides
@@ -240,6 +244,9 @@ If OpenBao cannot open the file, self-initialization can fail even when `AuditFi
    group ownership. Repeat the check before creating the cluster.
 4. After startup, send an authenticated request and verify its path and result in the active voter's audit
    records. If initialization failed, preserve the claims and inspect the server logs before taking further action.
+
+The check runs at each container start with the updated wrapper. For an existing installation, verify
+that replacement Pods use the updated helper image. Continue to monitor writes and available capacity.
 
 {{< callout type="warning" title="Adding audit storage can require StatefulSet recreation" >}}
 Volume and mount fields are locked on an existing StatefulSet. If `AuditFileStorageReady=False` reports

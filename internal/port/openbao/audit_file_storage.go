@@ -13,6 +13,9 @@ import (
 var ErrAuditFileStorageMountBoundary = errors.New("audit file storage boundary violation")
 
 const (
+	// EnvAuditDirectory tells bao-wrapper which per-Pod audit mount to check before startup.
+	EnvAuditDirectory = "OPENBAO_OPERATOR_AUDIT_DIR"
+
 	// AuditFileStorageDefaultMountPath is the default shared filesystem mount for file audit logs.
 	AuditFileStorageDefaultMountPath = "/openbao/audit"
 

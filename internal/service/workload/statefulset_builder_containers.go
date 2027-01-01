@@ -9,6 +9,7 @@ import (
 	"k8s.io/utils/ptr"
 
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
+	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 )
 
@@ -122,6 +123,9 @@ func renderOpenBao(in podInputs, mounts []corev1.VolumeMount) corev1.Container {
 		// Keep new Raft database files readable only by the owner.
 		corev1.EnvVar{Name: "UMASK", Value: "0077"},
 	)
+	if in.config.auditClaim != "" {
+		env = append(env, corev1.EnvVar{Name: portopenbao.EnvAuditDirectory, Value: in.config.auditPath})
+	}
 	for _, variable := range in.seal.env {
 		env = append(env, *variable.DeepCopy())
 	}

@@ -44,8 +44,10 @@ kubectl -n <namespace> get openbaocluster <name> -o json | jq '{
    against `spec.replicas`. Resolve any active operation before you take a baseline.
 
 For file auditing, [verify a write on the active voter](../../configure/storage/#check-audit-writes-before-first-startup).
-`AuditFileStorageReady=True` and `ProductionReady=True` can both appear when OpenBao cannot open the
-audit file. If `Degraded=True` or the expected record is missing, stop and check the server logs.
+With `auditFileStorage` configured, `ProductionReady=True` requires all requested voters to be Ready
+and `Degraded=False`. A bound claim alone cannot confirm write access. If a voter fails to start,
+check the OpenBao container logs for the audit directory check. If a record is missing, check the
+file permissions and log delivery before routing traffic.
 
 ## Capture a baseline
 
