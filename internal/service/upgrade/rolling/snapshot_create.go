@@ -30,7 +30,10 @@ func (m *Manager) createPreUpgradeBackupJob(ctx context.Context, logger logr.Log
 	jobName := p.SnapshotJob
 	logger.Info("Creating pre-upgrade backup job", "job", jobName)
 
-	if err := snapshothelpers.EnsureRuntime(ctx, m.backupRuntime, cluster); err != nil {
+	if m.backupRuntime == nil {
+		return operatorerrors.WithReason(upgrade.ReasonPreUpgradeBackupFailed, fmt.Errorf("backup runtime is not configured"))
+	}
+	if err := m.backupRuntime.EnsureJobAccess(ctx, cluster); err != nil {
 		return operatorerrors.WithReason(upgrade.ReasonPreUpgradeBackupFailed, err)
 	}
 	verifiedExecutorDigest, err := snapshothelpers.ResolvePreUpgradeSnapshotExecutorDigest(

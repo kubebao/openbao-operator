@@ -223,24 +223,3 @@ func (m *Metrics) SetInProgress(inProgress bool) {
 func (m *Metrics) IncrementRetentionDeleted(count int) {
 	backupRetentionDeletedTotal.WithLabelValues(m.namespace, m.name).Add(float64(count))
 }
-
-// RecordSuccess records metrics for a successful backup.
-func (m *Metrics) RecordSuccess(durationSeconds float64, sizeBytes int64, timestamp float64) {
-	m.SetState(1)
-	m.SetLastAttemptTimestamp(timestamp)
-	m.SetLastSuccessTimestamp(timestamp)
-	m.SetLastDuration(durationSeconds)
-	m.SetLastSize(sizeBytes)
-	m.IncrementSuccessTotal()
-	m.SetConsecutiveFailures(0)
-	m.SetInProgress(false)
-}
-
-// RecordFailure records metrics for a failed backup.
-func (m *Metrics) RecordFailure(consecutiveFailures int32) {
-	// Note: caller should set last attempt timestamp when available.
-	m.SetState(2)
-	m.IncrementFailureTotal()
-	m.SetConsecutiveFailures(consecutiveFailures)
-	m.SetInProgress(false)
-}

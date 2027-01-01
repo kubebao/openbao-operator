@@ -1,12 +1,9 @@
 package snapshot
 
 import (
-	"context"
-	"errors"
 	"testing"
 
 	"github.com/stretchr/testify/require"
-	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -14,7 +11,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
-	portbackup "github.com/kubebao/openbao-operator/internal/port/backup"
 )
 
 func TestValidatePreUpgradeSnapshotPrerequisites(t *testing.T) {
@@ -92,46 +88,4 @@ func testExplicitSnapshotEgressRule() networkingv1.NetworkPolicyEgressRule {
 			},
 		},
 	}
-}
-
-type accessRecorder struct {
-	calls               []string
-	accountErr, rbacErr error
-}
-
-func (r *accessRecorder) EnsureServiceAccount(context.Context, *openbaov1alpha1.OpenBaoCluster) error {
-	r.calls = append(r.calls, "account")
-	return r.accountErr
-}
-
-func (r *accessRecorder) EnsureRBAC(context.Context, *openbaov1alpha1.OpenBaoCluster) error {
-	r.calls = append(r.calls, "rbac")
-	return r.rbacErr
-}
-
-func (r *accessRecorder) BuildPreUpgradeJob(context.Context, *openbaov1alpha1.OpenBaoCluster, portbackup.JobBuildOptions) (*batchv1.Job, error) {
-	r.calls = append(r.calls, "job")
-	return nil, errors.New("unexpected Job build during access setup")
-}
-
-func TestEnsureRuntime(t *testing.T) {
-	t.Parallel()
-	ctx, cluster := t.Context(), &openbaov1alpha1.OpenBaoCluster{}
-	require.ErrorContains(t, EnsureRuntime(ctx, nil, cluster), "backup runtime is not configured")
-
-	failedAccount := &accessRecorder{accountErr: errors.New("sa failed")}
-	err := EnsureRuntime(ctx, failedAccount, cluster)
-	require.ErrorContains(t, err, "failed to ensure backup ServiceAccount")
-	require.ErrorIs(t, err, failedAccount.accountErr)
-	require.Equal(t, []string{"account"}, failedAccount.calls)
-
-	failedRBAC := &accessRecorder{rbacErr: errors.New("rbac failed")}
-	err = EnsureRuntime(ctx, failedRBAC, cluster)
-	require.ErrorContains(t, err, "failed to ensure backup RBAC")
-	require.ErrorIs(t, err, failedRBAC.rbacErr)
-	require.Equal(t, []string{"account", "rbac"}, failedRBAC.calls)
-
-	ready := &accessRecorder{}
-	require.NoError(t, EnsureRuntime(ctx, ready, cluster))
-	require.Equal(t, []string{"account", "rbac"}, ready.calls)
 }

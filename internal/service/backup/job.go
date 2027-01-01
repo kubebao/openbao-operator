@@ -251,7 +251,7 @@ func (m *Manager) submitBackupJob(
 func (m *Manager) verifyBackupExecutor(
 	ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster,
 ) (string, error) {
-	image, err := GetBackupExecutorImage(cluster)
+	image, err := portbackup.ExecutorImage(cluster)
 	if err != nil {
 		return "", fmt.Errorf("failed to get backup executor image: %w", err)
 	}

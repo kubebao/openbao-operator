@@ -24,6 +24,7 @@ import (
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	operatorerrors "github.com/kubebao/openbao-operator/internal/platform/errors"
+	portbackup "github.com/kubebao/openbao-operator/internal/port/backup"
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 )
 
@@ -115,7 +116,7 @@ func TestGetBackupExecutorImage(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := GetBackupExecutorImage(tt.cluster)
+			got, err := portbackup.ExecutorImage(tt.cluster)
 			if err != nil {
 				t.Fatalf("GetBackupExecutorImage() unexpected error: %v", err)
 			}
@@ -135,7 +136,7 @@ func TestGetBackupExecutorImage_DefaultImageConfigurationError(t *testing.T) {
 		},
 	}
 
-	_, err := GetBackupExecutorImage(cluster)
+	_, err := portbackup.ExecutorImage(cluster)
 	if err == nil {
 		t.Fatal("GetBackupExecutorImage() error = nil, want error")
 	}

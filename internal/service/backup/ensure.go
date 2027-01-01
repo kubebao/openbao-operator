@@ -14,6 +14,17 @@ import (
 	"github.com/kubebao/openbao-operator/internal/service/workloadidentity"
 )
 
+// EnsureJobAccess provisions the backup identity before granting Pod discovery.
+func (m *Manager) EnsureJobAccess(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster) error {
+	if err := m.EnsureServiceAccount(ctx, cluster); err != nil {
+		return fmt.Errorf("failed to ensure backup ServiceAccount: %w", err)
+	}
+	if err := m.ensureRBAC(ctx, cluster); err != nil {
+		return fmt.Errorf("failed to ensure backup RBAC: %w", err)
+	}
+	return nil
+}
+
 // EnsureServiceAccount creates or updates the ServiceAccount for backup/snapshot Jobs.
 func (m *Manager) EnsureServiceAccount(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster) error {
 	saName := backupServiceAccountName(cluster)
@@ -37,8 +48,8 @@ func (m *Manager) EnsureServiceAccount(ctx context.Context, cluster *openbaov1al
 	return nil
 }
 
-// EnsureRBAC creates or updates the Role/RoleBinding required by backup Jobs for pod discovery.
-func (m *Manager) EnsureRBAC(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster) error {
+// ensureRBAC creates or updates the Role/RoleBinding required by backup Jobs for pod discovery.
+func (m *Manager) ensureRBAC(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster) error {
 	saName := backupServiceAccountName(cluster)
 	roleName := saName + "-role"
 	roleBindingName := saName + "-rolebinding"

@@ -60,6 +60,44 @@ func TestSyncBackupStatusMetricsReflectsClusterStatus(t *testing.T) {
 	}
 }
 
+func TestSyncBackupMetricsAfterCompletion(t *testing.T) {
+	cluster := newTestClusterWithBackup("completed-metrics", "backup-ns")
+	at := time.Unix(1700000000, 0)
+	cluster.Status.Backup = &openbaov1alpha1.BackupStatus{
+		LastBackupTime: ptrToTime(at), LastBackupDuration: "12.5s", LastBackupSize: 2048,
+	}
+	job := newBackupJobForCluster(cluster, "succeeded", at)
+	job.Status.Succeeded, job.Status.CompletionTime = 1, ptrToTime(at)
+	c := newTestClient(t, job)
+	manager := newBackupManager(c)
+	metrics := NewMetrics(cluster.Namespace, cluster.Name)
+	resetBackupTestState(cluster.Namespace, cluster.Name)
+	defer metrics.Clear()
+
+	metrics.SetInProgress(true)
+	metrics.SetConsecutiveFailures(1)
+	require.NoError(t, manager.syncBackupMetrics(t.Context(), cluster, metrics))
+	assertBackupGaugeValue(t, backupState, cluster, 1)
+	assertBackupGaugeValue(t, backupInProgress, cluster, 0)
+	assertBackupGaugeValue(t, backupConsecutiveFailures, cluster, 0)
+	assertBackupGaugeValue(t, backupLastAttemptTimestamp, cluster, float64(at.Unix()))
+
+	failed := newBackupJobForCluster(cluster, "failed", at.Add(time.Minute))
+	failed.Status.Failed = 1
+	require.NoError(t, c.Create(t.Context(), failed))
+	cluster.Status.Backup.ConsecutiveFailures = 4
+	require.NoError(t, manager.syncBackupMetrics(t.Context(), cluster, metrics))
+	assertBackupGaugeValue(t, backupState, cluster, 2)
+	assertBackupGaugeValue(t, backupInProgress, cluster, 0)
+	assertBackupGaugeValue(t, backupConsecutiveFailures, cluster, 4)
+	assertBackupGaugeValue(t, backupLastAttemptTimestamp, cluster, float64(failed.CreationTimestamp.Unix()))
+	assertBackupGaugeValue(t, backupLastSuccessTimestamp, cluster, float64(at.Unix()))
+	assertBackupGaugeValue(t, backupLastDurationSeconds, cluster, 12.5)
+	assertBackupGaugeValue(t, backupLastSizeBytes, cluster, 2048)
+	require.Equal(t, 1.0, testutil.ToFloat64(backupSuccessTotal.WithLabelValues(cluster.Namespace, cluster.Name)))
+	require.Equal(t, 1.0, testutil.ToFloat64(backupFailureTotal.WithLabelValues(cluster.Namespace, cluster.Name)))
+}
+
 func TestReconcileOwnedActiveBackupRestoresMetrics(t *testing.T) {
 	cluster := newTestClusterWithBackup("owner-recovery-metrics", "backup-ns")
 	attemptTime := metav1.NewTime(time.Unix(1700000100, 0))

@@ -21,7 +21,6 @@ type JobBuildOptions struct {
 
 // PreUpgradeSnapshotRuntime supplies backup resources to the rolling upgrade manager.
 type PreUpgradeSnapshotRuntime interface {
-	EnsureServiceAccount(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster) error
-	EnsureRBAC(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster) error
+	EnsureJobAccess(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster) error
 	BuildPreUpgradeJob(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, opts JobBuildOptions) (*batchv1.Job, error)
 }
