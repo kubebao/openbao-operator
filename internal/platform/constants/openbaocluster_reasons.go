@@ -11,6 +11,8 @@ const (
 	ReasonVoterScaleDownCheckFailed = "VoterScaleDownCheckFailed"
 	// ReasonVoterStartupInputsMissing identifies a missing input of a published voter template.
 	ReasonVoterStartupInputsMissing = "VoterStartupInputsMissing"
+	// ReasonReplicaLimitExceeded reports a requested count above the supported maximum.
+	ReasonReplicaLimitExceeded = "ReplicaLimitExceeded"
 )
 
 // Shared condition reasons used across app, service, and controller layers for

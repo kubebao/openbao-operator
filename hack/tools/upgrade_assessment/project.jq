@@ -102,8 +102,8 @@ def admission_disabled($env; $sources):
   | if has_reference or ($name | supplied($env; $sources)) then null else ascii_downcase | trimmed == "true" end;
 
 def helper_images: [
-    "OPERATOR_INIT_IMAGE", "OPERATOR_BACKUP_IMAGE", "OPERATOR_UPGRADE_IMAGE", "OPERATOR_INIT_IMAGE_REPOSITORY",
-    "OPERATOR_BACKUP_IMAGE_REPOSITORY", "OPERATOR_UPGRADE_IMAGE_REPOSITORY"
+    "OPERATOR_INIT_IMAGE", "OPERATOR_BACKUP_IMAGE", "OPERATOR_INIT_IMAGE_REPOSITORY",
+    "OPERATOR_BACKUP_IMAGE_REPOSITORY"
   ];
 
 # Helm name overrides change the name and labels, so identify the operator by its container.
@@ -133,7 +133,7 @@ def deployment:
       hiddenOverrides: [helper_images[] | select(supplied($env; $manager.envFrom))]
     };
 
-# Return the names of the fields that set an image, and never the image.
+# Return the names of the fields that have a value, and never the value.
 def overrides($fields): . as $o | [$fields[] | select(. as $field | $o | getpath($field | split(".")) | isset)];
 
 def audit_path($mount):
@@ -171,6 +171,20 @@ def maps_path:
   .spec.unseal | .type == "pkcs11" and .credentialsSecretRef != null
     and any(.pkcs11.runtime | (.env, .fileEnv)[]?; .name == "PATH");
 
+# Record the decision, never request tokens or the candidate configuration.
+# Only the live check can confirm the voters, revision and Service selectors.
+def rolling:
+  .spec.upgrade as $u | .status.blueGreen as $b
+  | if any($u.strategy, .status.acceptedUpgradeStrategy; isset and . != "RollingUpdate")
+      or ($b != null and .status.acceptedUpgradeStrategy != "RollingUpdate") then "switch"
+    elif $u.blueGreen != null or any($u.requests.promote, $u.requests.rollback; isset) then "remove"
+    elif $b == null then "original"
+    elif $b.phase != "Idle" or any($b.operationID, $b.greenImage, $b.greenRevision, $b.greenVersion,
+      $b.lastJobFailure, $b.startTime, $b.rollbackStartTime; isset) or $b.validationHook != null
+      or any($b.greenReplicas, $b.jobFailureCount; . != null and . != 0) or $b.manualPromotionRequired == true
+      then "finish"
+    else "retained" end;
+
 def cluster:
   audit + {
     mapsPath: maps_path,
@@ -186,6 +200,7 @@ def cluster:
     phase: (.status.phase | known(["Initializing", "Running", "Upgrading", "BackingUp", "Failed"])),
     lock: (.status.operationLock.operation | known(["Upgrade", "Backup", "Restore"])),
     upgrade: (.status.upgrade | isset),
+    rolling: rolling,
     blueGreen: (.status.blueGreen.phase | known(["Idle", "DeployingGreen", "JoiningMesh", "Syncing", "Promoting",
       "DemotingBlue", "Cleanup", "RestoringReadReplicas", "RollingBack", "RollbackCleanup"])),
     breakGlass: (.status.breakGlass.active == true),
@@ -196,7 +211,9 @@ def cluster:
     readReplicas: (.spec.readReplicas.replicas // 0 | count),
     tls: (if .spec.tls.enabled == false then "disabled"
       else (.spec.tls.mode // "OperatorManaged" | known(["OperatorManaged", "External", "ACME"])) end),
-    overrides: overrides(["spec.image", "spec.initContainer.image", "spec.backup.image", "spec.upgrade.image",
+    removed: overrides(["spec.upgrade.image", "spec.upgrade.jwtAuthRole",
+      "spec.selfInit.oidc.additionalSubjects.upgrade"]),
+    overrides: overrides(["spec.image", "spec.initContainer.image", "spec.backup.image",
       "spec.backup.restoreTest.clusterTemplate.image", "spec.backup.restoreTest.clusterTemplate.initContainer.image"])
   };
 
@@ -242,7 +259,6 @@ def statefulset($clusters):
     partition: (.spec.updateStrategy.rollingUpdate.partition // 0 | count),
     auditMountOutside: any(audit_containers | .volumeMounts[] | select(.name == "audit-file-storage") | .mountPath;
       (audit_mount and . == clean) | not),
-    auditMounted: any(audit_containers; .name == "openbao"),
     auditPathOverride: any(audit_containers | .env[]?; .name == "PATH")
   };
 

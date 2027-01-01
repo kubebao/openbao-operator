@@ -28,6 +28,17 @@ import (
 	provisionerpkg "github.com/kubebao/openbao-operator/internal/service/provisioner"
 )
 
+const (
+	managedMutationPolicyName = "openbao-operator-openbao-lock-managed-resource-mutations"
+	managedMutationPolicyID   = "ValidatingAdmissionPolicy '" + managedMutationPolicyName + "'"
+)
+
+func requireManagedMutationDenied(t *testing.T, err error) {
+	t.Helper()
+	require.ErrorContains(t, err, managedMutationPolicyID)
+	require.ErrorContains(t, err, "denied request:")
+}
+
 func newPrivilegedImpersonatedClient(t *testing.T, username string) client.Client {
 	t.Helper()
 
@@ -571,15 +582,15 @@ func TestVAP_LockManagedRBAC_DeniesForgedServiceAccountOwnerUID(t *testing.T) {
 			Kind:       "ServiceAccount",
 		},
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      cluster.Name + constants.SuffixUpgradeServiceAccount,
+			Name:      cluster.Name + constants.SuffixBackupServiceAccount,
 			Namespace: namespace,
 			Labels: map[string]string{
 				constants.LabelAppName:                   constants.LabelValueAppNameOpenBao,
 				constants.LabelAppInstance:               cluster.Name,
 				constants.LabelAppManagedBy:              constants.LabelValueAppManagedByOpenBaoOperator,
 				constants.LabelOpenBaoCluster:            cluster.Name,
-				constants.LabelOpenBaoComponent:          constants.ServiceAccountRoleUpgrade,
-				constants.LabelOpenBaoServiceAccountRole: constants.ServiceAccountRoleUpgrade,
+				constants.LabelOpenBaoComponent:          constants.ServiceAccountRoleBackup,
+				constants.LabelOpenBaoServiceAccountRole: constants.ServiceAccountRoleBackup,
 			},
 			Annotations: map[string]string{
 				constants.AnnotationOpenBaoOwnerUID: string(cluster.UID),
@@ -833,7 +844,7 @@ func configureStorageProvisionerServiceAccounts(t *testing.T, usernames ...strin
 	value, err := json.Marshal(usernames)
 	require.NoError(t, err)
 	policy := &admissionv1.ValidatingAdmissionPolicy{}
-	key := client.ObjectKey{Name: pvcSyncPolicyName}
+	key := client.ObjectKey{Name: managedMutationPolicyName}
 	require.NoError(t, k8sClient.Get(ctx, key, policy))
 	original := policy.DeepCopy()
 	for i := range policy.Spec.Variables {

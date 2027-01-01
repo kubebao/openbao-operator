@@ -1,3302 +1,5 @@
 [
   {
-    "id": "deletion-policy-delete-all",
-    "generatedId": "cluster-deletionpolicy-deletes-pvcs-and-secrets-when-policy-4358a35f",
-    "caseLabel": "deletion-policy-delete-all",
-    "coverage": [
-      "deletion-policy",
-      "pvc-cleanup",
-      "recoverability-secret-cleanup",
-      "tls-secret-cleanup"
-    ],
-    "file": "test/e2e/Cluster_DeletionPolicy_test.go",
-    "type": "It",
-    "name": "deletes PVCs and Secrets when policy is DeleteAll",
-    "path": [
-      "Cluster Lifecycle: Deletion Policy",
-      "deletes PVCs and Secrets when policy is DeleteAll"
-    ],
-    "labels": [
-      "lifecycle",
-      "cluster",
-      "deletion",
-      "case:deletion-policy-delete-all",
-      "covers:deletion-policy",
-      "covers:pvc-cleanup",
-      "covers:recoverability-secret-cleanup",
-      "covers:tls-secret-cleanup"
-    ],
-    "domainLabels": [
-      "lifecycle",
-      "cluster",
-      "deletion"
-    ],
-    "steps": null,
-    "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
-  },
-  {
-    "id": "deletion-policy-delete-pvcs",
-    "generatedId": "cluster-deletionpolicy-deletes-pvcs-and-secrets-when-policy-8c40239c",
-    "caseLabel": "deletion-policy-delete-pvcs",
-    "coverage": [
-      "deletion-policy",
-      "pvc-cleanup",
-      "recoverability-secret-cleanup"
-    ],
-    "file": "test/e2e/Cluster_DeletionPolicy_test.go",
-    "type": "It",
-    "name": "deletes PVCs and Secrets when policy is DeletePVCs",
-    "path": [
-      "Cluster Lifecycle: Deletion Policy",
-      "deletes PVCs and Secrets when policy is DeletePVCs"
-    ],
-    "labels": [
-      "lifecycle",
-      "cluster",
-      "deletion",
-      "case:deletion-policy-delete-pvcs",
-      "covers:deletion-policy",
-      "covers:pvc-cleanup",
-      "covers:recoverability-secret-cleanup"
-    ],
-    "domainLabels": [
-      "lifecycle",
-      "cluster",
-      "deletion"
-    ],
-    "steps": null,
-    "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
-  },
-  {
-    "id": "deletion-policy-retain",
-    "generatedId": "cluster-deletionpolicy-retains-pvcs-and-recoverability-secrets-when-cbc6acaa",
-    "caseLabel": "deletion-policy-retain",
-    "coverage": [
-      "deletion-policy",
-      "pvc-retention",
-      "recoverability-secret-retention"
-    ],
-    "file": "test/e2e/Cluster_DeletionPolicy_test.go",
-    "type": "It",
-    "name": "retains PVCs and recoverability secrets when policy is Retain",
-    "path": [
-      "Cluster Lifecycle: Deletion Policy",
-      "retains PVCs and recoverability secrets when policy is Retain"
-    ],
-    "labels": [
-      "lifecycle",
-      "cluster",
-      "deletion",
-      "case:deletion-policy-retain",
-      "covers:deletion-policy",
-      "covers:pvc-retention",
-      "covers:recoverability-secret-retention"
-    ],
-    "domainLabels": [
-      "lifecycle",
-      "cluster",
-      "deletion"
-    ],
-    "steps": null,
-    "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
-  },
-  {
-    "id": "cluster-lifecycle-creates-a-cluster-with-1-replica-9792a98c",
-    "generatedId": "cluster-lifecycle-creates-a-cluster-with-1-replica-9792a98c",
-    "caseLabel": "cluster-lifecycle-creates-a-cluster-with-1-replica-9792a98c",
-    "file": "test/e2e/Cluster_Lifecycle_test.go",
-    "type": "It",
-    "name": "creates a cluster with 1 replica and verifies autopilot min_quorum=1",
-    "path": [
-      "Cluster Lifecycle",
-      "Development Profile: Scaling with Autopilot Reconciliation",
-      "creates a cluster with 1 replica and verifies autopilot min_quorum=1"
-    ],
-    "labels": [
-      "lifecycle",
-      "cluster",
-      "profile-development",
-      "scaling",
-      "autopilot",
-      "smoke",
-      "case:cluster-lifecycle-creates-a-cluster-with-1-replica-9792a98c"
-    ],
-    "domainLabels": [
-      "lifecycle",
-      "cluster",
-      "profile-development",
-      "scaling",
-      "autopilot",
-      "smoke"
-    ],
-    "steps": [
-      "waiting for StatefulSet to be ready with 1 replica",
-      "waiting for Available condition",
-      "waiting for SelfInit to complete (SelfInitialized status)",
-      "ensuring public service exists for autopilot verification",
-      "waiting a bit for autopilot config to be reconciled after initialization",
-      "verifying Raft Autopilot min_quorum=1 (Development profile with 1 replica)"
-    ],
-    "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
-  },
-  {
-    "id": "cluster-lifecycle-scales-down-to-1-replica-remains-f03c312f",
-    "generatedId": "cluster-lifecycle-scales-down-to-1-replica-remains-f03c312f",
-    "caseLabel": "cluster-lifecycle-scales-down-to-1-replica-remains-f03c312f",
-    "file": "test/e2e/Cluster_Lifecycle_test.go",
-    "type": "It",
-    "name": "scales down to 1 replica, remains responsive, and verifies autopilot min_quorum=1",
-    "path": [
-      "Cluster Lifecycle",
-      "Development Profile: Scaling with Autopilot Reconciliation",
-      "scales down to 1 replica, remains responsive, and verifies autopilot min_quorum=1"
-    ],
-    "labels": [
-      "lifecycle",
-      "cluster",
-      "profile-development",
-      "scaling",
-      "autopilot",
-      "smoke",
-      "case:cluster-lifecycle-scales-down-to-1-replica-remains-f03c312f"
-    ],
-    "domainLabels": [
-      "lifecycle",
-      "cluster",
-      "profile-development",
-      "scaling",
-      "autopilot",
-      "smoke"
-    ],
-    "steps": [
-      "updating cluster to 1 replica",
-      "waiting for StatefulSet to scale down to 1 replica",
-      "waiting for the remaining pod to be ready",
-      "waiting for Available condition after scale down",
-      "getting public service for autopilot verification",
-      "triggering reconcile after scale down so autopilot settings are refreshed promptly",
-      "verifying Raft Autopilot min_quorum=1 (Development profile with 1 replica)",
-      "verifying the remaining cluster still serves JWT-authenticated KV traffic"
-    ],
-    "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
-  },
-  {
-    "id": "cluster-lifecycle-scales-up-to-3-replicas-and-9bd63a38",
-    "generatedId": "cluster-lifecycle-scales-up-to-3-replicas-and-9bd63a38",
-    "caseLabel": "cluster-lifecycle-scales-up-to-3-replicas-and-9bd63a38",
-    "file": "test/e2e/Cluster_Lifecycle_test.go",
-    "type": "It",
-    "name": "scales up to 3 replicas and verifies autopilot min_quorum=3",
-    "path": [
-      "Cluster Lifecycle",
-      "Development Profile: Scaling with Autopilot Reconciliation",
-      "scales up to 3 replicas and verifies autopilot min_quorum=3"
-    ],
-    "labels": [
-      "lifecycle",
-      "cluster",
-      "profile-development",
-      "scaling",
-      "autopilot",
-      "smoke",
-      "case:cluster-lifecycle-scales-up-to-3-replicas-and-9bd63a38"
-    ],
-    "domainLabels": [
-      "lifecycle",
-      "cluster",
-      "profile-development",
-      "scaling",
-      "autopilot",
-      "smoke"
-    ],
-    "steps": [
-      "updating cluster to 3 replicas",
-      "waiting for StatefulSet to scale to 3 replicas",
-      "waiting for all pods to be ready",
-      "getting public service for autopilot verification",
-      "triggering reconcile after scale up so autopilot settings are refreshed promptly",
-      "verifying Raft Autopilot min_quorum=3 (Development profile with 3 replicas)"
-    ],
-    "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
-  },
-  {
-    "id": "cluster-lifecycle-requires-target-self-init-for-new-clusters",
-    "generatedId": "cluster-lifecycle-requires-target-self-init-for-new-9603cf9f",
-    "caseLabel": "cluster-lifecycle-requires-target-self-init-for-new-clusters",
-    "file": "test/e2e/Cluster_Lifecycle_test.go",
-    "type": "It",
-    "name": "requires Target self-init for new clusters and revokes the bootstrap root token",
-    "path": [
-      "Cluster Lifecycle",
-      "Development Profile: Target Self-Initialization",
-      "requires Target self-init for new clusters and revokes the bootstrap root token"
-    ],
-    "labels": [
-      "lifecycle",
-      "cluster",
-      "profile-development",
-      "case:cluster-lifecycle-requires-target-self-init-for-new-clusters"
-    ],
-    "domainLabels": [
-      "lifecycle",
-      "cluster",
-      "profile-development"
-    ],
-    "steps": [
-      "waiting for Secrets to be created",
-      "rejecting a new standard-init Shared cluster",
-      "waiting for native self-initialization without a stored root token"
-    ],
-    "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
-  },
-  {
-    "id": "cluster-lifecycle-creates-an-openbaocluster-and-converges-to-00cd448b",
-    "generatedId": "cluster-lifecycle-creates-an-openbaocluster-and-converges-to-00cd448b",
-    "caseLabel": "cluster-lifecycle-creates-an-openbaocluster-and-converges-to-00cd448b",
-    "file": "test/e2e/Cluster_Lifecycle_test.go",
-    "type": "It",
-    "name": "creates an OpenBaoCluster and converges to Available",
-    "path": [
-      "Cluster Lifecycle",
-      "Tenant + Cluster lifecycle (Self-Init)",
-      "creates an OpenBaoCluster and converges to Available"
-    ],
-    "labels": [
-      "lifecycle",
-      "cluster",
-      "critical",
-      "tenant",
-      "case:cluster-lifecycle-creates-an-openbaocluster-and-converges-to-00cd448b"
-    ],
-    "domainLabels": [
-      "lifecycle",
-      "cluster",
-      "critical",
-      "tenant"
-    ],
-    "steps": [
-      "waiting for OpenBaoCluster to be observed by the API server",
-      "waiting for StatefulSet to be created",
-      "triggering a reconcile and waiting for Available condition",
-      "verifying the approved policy bundle was reconciled",
-      "verifying reconcile metrics are emitted for the cluster",
-      "verifying Raft Autopilot is configured"
-    ],
-    "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
-  },
-  {
-    "id": "cluster-lifecycle-expands-storage-by-increasing-spec-storage-212f934d",
-    "generatedId": "cluster-lifecycle-expands-storage-by-increasing-spec-storage-212f934d",
-    "caseLabel": "cluster-lifecycle-expands-storage-by-increasing-spec-storage-212f934d",
-    "file": "test/e2e/Cluster_Lifecycle_test.go",
-    "type": "It",
-    "name": "expands storage by increasing spec.storage.size (if supported)",
-    "path": [
-      "Cluster Lifecycle",
-      "Tenant + Cluster lifecycle (Self-Init)",
-      "expands storage by increasing spec.storage.size (if supported)"
-    ],
-    "labels": [
-      "lifecycle",
-      "cluster",
-      "critical",
-      "tenant",
-      "case:cluster-lifecycle-expands-storage-by-increasing-spec-storage-212f934d"
-    ],
-    "domainLabels": [
-      "lifecycle",
-      "cluster",
-      "critical",
-      "tenant"
-    ],
-    "steps": [
-      "waiting for the data PVC to exist",
-      "capturing the current pod UID (to detect potential restarts)",
-      "updating OpenBaoCluster spec.storage.size from 1Gi to 2Gi",
-      "waiting for the PVC storage request to be updated by the operator",
-      "ensuring the cluster remains Available",
-      "waiting for the pod to restart OR the filesystem resize to complete"
-    ],
-    "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
-  },
-  {
-    "id": "cluster-lifecycle-provisions-tenant-rbac-via-openbaotenant-1798196a",
-    "generatedId": "cluster-lifecycle-provisions-tenant-rbac-via-openbaotenant-1798196a",
-    "caseLabel": "cluster-lifecycle-provisions-tenant-rbac-via-openbaotenant-1798196a",
-    "file": "test/e2e/Cluster_Lifecycle_test.go",
-    "type": "It",
-    "name": "provisions tenant RBAC via OpenBaoTenant",
-    "path": [
-      "Cluster Lifecycle",
-      "Tenant + Cluster lifecycle (Self-Init)",
-      "provisions tenant RBAC via OpenBaoTenant"
-    ],
-    "labels": [
-      "lifecycle",
-      "cluster",
-      "critical",
-      "tenant",
-      "case:cluster-lifecycle-provisions-tenant-rbac-via-openbaotenant-1798196a"
-    ],
-    "domainLabels": [
-      "lifecycle",
-      "cluster",
-      "critical",
-      "tenant"
-    ],
-    "steps": [
-      "verifying OpenBaoTenant is provisioned"
-    ],
-    "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
-  },
-  {
-    "id": "wrapper-graceful-pod-termination",
-    "generatedId": "cluster-lifecycle-terminates-openbao-gracefully-when-deleting-a-0a25963e",
-    "caseLabel": "wrapper-graceful-pod-termination",
-    "file": "test/e2e/Cluster_Lifecycle_test.go",
-    "type": "It",
-    "name": "terminates OpenBao gracefully when deleting a Pod",
-    "path": [
-      "Cluster Lifecycle",
-      "Tenant + Cluster lifecycle (Self-Init)",
-      "terminates OpenBao gracefully when deleting a Pod"
-    ],
-    "labels": [
-      "lifecycle",
-      "cluster",
-      "critical",
-      "tenant",
-      "case:wrapper-graceful-pod-termination"
-    ],
-    "domainLabels": [
-      "lifecycle",
-      "cluster",
-      "critical",
-      "tenant"
-    ],
-    "steps": [
-      "retaining the terminating Pod until its child exit status can be inspected",
-      "deleting the Pod with its normal termination grace period",
-      "releasing the Pod and waiting for its replacement to become ready"
-    ],
-    "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
-  },
-  {
-    "id": "cluster-lifecycle-writes-file-audit-records-to-managed-fd0d4c2f",
-    "generatedId": "cluster-lifecycle-writes-file-audit-records-to-managed-fd0d4c2f",
-    "caseLabel": "cluster-lifecycle-writes-file-audit-records-to-managed-fd0d4c2f",
-    "file": "test/e2e/Cluster_Lifecycle_test.go",
-    "type": "It",
-    "name": "writes file audit records to managed audit storage",
-    "path": [
-      "Cluster Lifecycle",
-      "Tenant + Cluster lifecycle (Self-Init)",
-      "writes file audit records to managed audit storage"
-    ],
-    "labels": [
-      "lifecycle",
-      "cluster",
-      "critical",
-      "tenant",
-      "case:cluster-lifecycle-writes-file-audit-records-to-managed-fd0d4c2f",
-      "audit"
-    ],
-    "domainLabels": [
-      "lifecycle",
-      "cluster",
-      "critical",
-      "tenant",
-      "audit"
-    ],
-    "steps": [
-      "waiting for audit file storage readiness",
-      "verifying the managed audit PVC is Bound and RWX",
-      "waiting for SelfInit to create the JWT role used by the audit request",
-      "triggering an audited OpenBao API request",
-      "reading audit records through a collector-style read-only PVC mount"
-    ],
-    "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
-  },
-  {
-    "id": "network-addresses-and-policy",
-    "generatedId": "cluster-networking-advertises-valid-pod-ip-urls-and-4de2c193",
-    "caseLabel": "network-addresses-and-policy",
-    "coverage": [
-      "pod-ip-advertisement",
-      "network-policy-enforcement"
-    ],
-    "file": "test/e2e/Cluster_Networking_test.go",
-    "type": "It",
-    "name": "advertises valid Pod IP URLs and enforces workload egress policy",
-    "path": [
-      "Cluster Networking",
-      "advertises valid Pod IP URLs and enforces workload egress policy"
-    ],
-    "labels": [
-      "networking",
-      "critical",
-      "case:network-addresses-and-policy",
-      "e2e-anchor",
-      "covers:pod-ip-advertisement",
-      "covers:network-policy-enforcement"
-    ],
-    "domainLabels": [
-      "networking",
-      "critical",
-      "e2e-anchor"
-    ],
-    "steps": null,
-    "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
-  },
-  {
-    "id": "network-external-tls-and-policy",
-    "generatedId": "cluster-networking-uses-external-tls-with-only-the-2e2c13a7",
-    "caseLabel": "network-external-tls-and-policy",
-    "coverage": [
-      "pod-ip-advertisement",
-      "network-policy-enforcement"
-    ],
-    "file": "test/e2e/Cluster_Networking_test.go",
-    "type": "It",
-    "name": "uses External TLS with only the stable server name",
-    "path": [
-      "Cluster Networking",
-      "uses External TLS with only the stable server name"
-    ],
-    "labels": [
-      "networking",
-      "critical",
-      "case:network-external-tls-and-policy",
-      "e2e-anchor",
-      "covers:pod-ip-advertisement",
-      "covers:network-policy-enforcement"
-    ],
-    "domainLabels": [
-      "networking",
-      "critical",
-      "e2e-anchor"
-    ],
-    "steps": null,
-    "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
-  },
-  {
-    "id": "hardened-bluegreen-upgrade",
-    "generatedId": "cluster-profile-hardened-performs-a-hardened-blue-green-upgrade-6ad6aecb",
-    "caseLabel": "hardened-bluegreen-upgrade",
-    "file": "test/e2e/Cluster_Profile_Hardened_test.go",
-    "type": "It",
-    "name": "performs a hardened blue/green upgrade",
-    "path": [
-      "Hardened profile (External TLS + Transit auto-unseal + SelfInit)",
-      "Hardened Blue/Green Upgrade",
-      "performs a hardened blue/green upgrade"
-    ],
-    "labels": [
-      "profile-hardened",
-      "security",
-      "cluster",
-      "upgrade",
-      "bluegreen",
-      "hardened",
-      "case:hardened-bluegreen-upgrade"
-    ],
-    "domainLabels": [
-      "profile-hardened",
-      "security",
-      "cluster",
-      "upgrade",
-      "bluegreen",
-      "hardened"
-    ],
-    "steps": [
-      "verifying the tenant is provisioned for the hardened blue/green cluster",
-      "ensuring the transit credentials secret exists for hardened blue/green unseal",
-      "creating external TLS secrets for the hardened blue/green cluster",
-      "creating a hardened cluster configured for blue/green upgrades",
-      "writing a secret before the hardened blue/green upgrade",
-      "triggering the hardened blue/green upgrade",
-      "verifying the hardened blue/green upgrade starts",
-      "waiting for the hardened blue/green upgrade to complete",
-      "verifying the test secret persists after the hardened blue/green upgrade"
-    ],
-    "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
-  },
-  {
-    "id": "hardened-rolling-upgrade",
-    "generatedId": "cluster-profile-hardened-performs-a-hardened-rolling-upgrade-514bbfcf",
-    "caseLabel": "hardened-rolling-upgrade",
-    "file": "test/e2e/Cluster_Profile_Hardened_test.go",
-    "type": "It",
-    "name": "performs a hardened rolling upgrade",
-    "path": [
-      "Hardened profile (External TLS + Transit auto-unseal + SelfInit)",
-      "Hardened Rolling Upgrade",
-      "performs a hardened rolling upgrade"
-    ],
-    "labels": [
-      "profile-hardened",
-      "security",
-      "cluster",
-      "upgrade",
-      "rolling",
-      "hardened",
-      "case:hardened-rolling-upgrade"
-    ],
-    "domainLabels": [
-      "profile-hardened",
-      "security",
-      "cluster",
-      "upgrade",
-      "rolling",
-      "hardened"
-    ],
-    "steps": [
-      "verifying the tenant is provisioned for the hardened upgrade cluster",
-      "ensuring the transit credentials secret exists for hardened cluster unseal",
-      "creating external TLS secrets for the hardened upgrade cluster",
-      "creating a hardened cluster configured for rolling upgrades",
-      "writing a secret before the hardened upgrade",
-      "triggering the hardened rolling upgrade",
-      "verifying the hardened rolling upgrade starts",
-      "waiting for the hardened rolling upgrade to complete",
-      "verifying the test secret persists after the hardened upgrade"
-    ],
-    "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
-  },
-  {
-    "id": "hardened-self-init-auto-unseal",
-    "generatedId": "cluster-profile-hardened-creates-a-hardened-cluster-that-self-a3cf527d",
-    "caseLabel": "hardened-self-init-auto-unseal",
-    "file": "test/e2e/Cluster_Profile_Hardened_test.go",
-    "type": "It",
-    "name": "creates a Hardened cluster that self-initializes and stays unsealed across restarts",
-    "path": [
-      "Hardened profile (External TLS + Transit auto-unseal + SelfInit)",
-      "creates a Hardened cluster that self-initializes and stays unsealed across restarts"
-    ],
-    "labels": [
-      "profile-hardened",
-      "security",
-      "cluster",
-      "case:hardened-self-init-auto-unseal"
-    ],
-    "domainLabels": [
-      "profile-hardened",
-      "security",
-      "cluster"
-    ],
-    "steps": [
-      "creating external TLS secrets required for TLS mode External",
-      "verifying transit token secret can be read from file and access infra-bao transit key",
-      "waiting for OpenBaoCluster to be observed by the API server",
-      "verifying NetworkPolicy was created",
-      "checking for prerequisite resources (ConfigMap and TLS Secrets)",
-      "waiting for StatefulSet to be created",
-      "waiting for the StatefulSet pod to become Ready (proves auto-unseal worked)",
-      "waiting for status.initialized=true (self-init, no operator init)",
-      "triggering reconcile to ensure status is updated",
-      "verifying the encrypted recovery-key backup exists for the declared recipients",
-      "verifying the documented hardened production readiness condition",
-      "asserting root token and static unseal secrets do NOT exist",
-      "deleting pods to verify auto-unseal works after restart (maintenance mode)"
-    ],
-    "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
-  },
-  {
-    "id": "cluster-profile-hardened-provisions-tenant-rbac-via-openbaotenant-90cecec2",
-    "generatedId": "cluster-profile-hardened-provisions-tenant-rbac-via-openbaotenant-90cecec2",
-    "caseLabel": "cluster-profile-hardened-provisions-tenant-rbac-via-openbaotenant-90cecec2",
-    "file": "test/e2e/Cluster_Profile_Hardened_test.go",
-    "type": "It",
-    "name": "provisions tenant RBAC via OpenBaoTenant",
-    "path": [
-      "Hardened profile (External TLS + Transit auto-unseal + SelfInit)",
-      "provisions tenant RBAC via OpenBaoTenant"
-    ],
-    "labels": [
-      "profile-hardened",
-      "security",
-      "cluster",
-      "case:cluster-profile-hardened-provisions-tenant-rbac-via-openbaotenant-90cecec2"
-    ],
-    "domainLabels": [
-      "profile-hardened",
-      "security",
-      "cluster"
-    ],
-    "steps": [
-      "verifying OpenBaoTenant is provisioned"
-    ],
-    "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
-  },
-  {
-    "id": "hardened-external-ml-dsa-rollover",
-    "generatedId": "cluster-profile-hardened-rolls-a-hardened-external-tls-cluster-e591ea93",
-    "caseLabel": "hardened-external-ml-dsa-rollover",
-    "coverage": [
-      "ml-dsa-ca-rollover",
-      "raft-rejoin"
-    ],
-    "file": "test/e2e/Cluster_Profile_Hardened_test.go",
-    "type": "It",
-    "name": "rolls a Hardened External TLS cluster to ML-DSA-87 and replaces a Raft voter",
-    "path": [
-      "Hardened profile (External TLS + Transit auto-unseal + SelfInit)",
-      "rolls a Hardened External TLS cluster to ML-DSA-87 and replaces a Raft voter"
-    ],
-    "labels": [
-      "profile-hardened",
-      "security",
-      "cluster",
-      "case:hardened-external-ml-dsa-rollover",
-      "covers:ml-dsa-ca-rollover",
-      "covers:raft-rejoin"
-    ],
-    "domainLabels": [
-      "profile-hardened",
-      "security",
-      "cluster"
-    ],
-    "steps": null,
-    "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
-  },
-  {
-    "id": "cluster-profile-hardened-verifies-raft-autopilot-is-configured-with-f66c15e2",
-    "generatedId": "cluster-profile-hardened-verifies-raft-autopilot-is-configured-with-f66c15e2",
-    "caseLabel": "cluster-profile-hardened-verifies-raft-autopilot-is-configured-with-f66c15e2",
-    "file": "test/e2e/Cluster_Profile_Hardened_test.go",
-    "type": "It",
-    "name": "verifies Raft Autopilot is configured with cleanup_dead_servers enabled",
-    "path": [
-      "Hardened profile (External TLS + Transit auto-unseal + SelfInit)",
-      "verifies Raft Autopilot is configured with cleanup_dead_servers enabled"
-    ],
-    "labels": [
-      "profile-hardened",
-      "security",
-      "cluster",
-      "case:cluster-profile-hardened-verifies-raft-autopilot-is-configured-with-f66c15e2"
-    ],
-    "domainLabels": [
-      "profile-hardened",
-      "security",
-      "cluster"
-    ],
-    "steps": [
-      "ensuring public service exists before creating verification pod",
-      "ensuring public service has ready endpoints",
-      "allowing verification pod egress to OpenBao cluster (NetworkPolicy)",
-      "reading autopilot configuration via JWT authenticated request"
-    ],
-    "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
-  },
-  {
-    "id": "cluster-ingress-host-san",
-    "generatedId": "cluster-runtime-controls-creates-ingress-resources-and-includes-the-11208c05",
-    "caseLabel": "cluster-ingress-host-san",
-    "coverage": [
-      "ingress",
-      "external-service",
-      "tls-san"
-    ],
-    "file": "test/e2e/Cluster_Runtime_Controls_test.go",
-    "type": "It",
-    "name": "creates ingress resources and includes the ingress host in the server certificate",
-    "path": [
-      "Cluster Runtime Controls",
-      "creates ingress resources and includes the ingress host in the server certificate"
-    ],
-    "labels": [
-      "lifecycle",
-      "cluster",
-      "runtime",
-      "case:cluster-ingress-host-san",
-      "covers:ingress",
-      "covers:external-service",
-      "covers:tls-san"
-    ],
-    "domainLabels": [
-      "lifecycle",
-      "cluster",
-      "runtime"
-    ],
-    "steps": [
-      "verifying the ingress and public service are created for external access",
-      "verifying the operator-managed server certificate includes the ingress host"
-    ],
-    "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
-  },
-  {
-    "id": "startup-probe-budget",
-    "generatedId": "cluster-runtime-controls-extends-the-startup-window-for-a-ecb67ee8",
-    "caseLabel": "startup-probe-budget",
-    "coverage": [
-      "startup-probe",
-      "pod-rollout"
-    ],
-    "file": "test/e2e/Cluster_Runtime_Controls_test.go",
-    "type": "It",
-    "name": "extends the startup window for a slow-starting container",
-    "path": [
-      "Cluster Runtime Controls",
-      "extends the startup window for a slow-starting container"
-    ],
-    "labels": [
-      "lifecycle",
-      "cluster",
-      "runtime",
-      "case:startup-probe-budget",
-      "covers:startup-probe",
-      "covers:pod-rollout",
-      "slow"
-    ],
-    "domainLabels": [
-      "lifecycle",
-      "cluster",
-      "runtime",
-      "slow"
-    ],
-    "steps": [
-      "rendering the extended startup probe through the operator",
-      "waiting for the startup-budget change to replace the Pod",
-      "isolating the kubelet startup timing with a controlled 330-second delay"
-    ],
-    "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
-  },
-  {
-    "id": "cluster-oci-plugin-install",
-    "generatedId": "cluster-runtime-controls-registers-an-oci-plugin-with-a-b5786be4",
-    "caseLabel": "cluster-oci-plugin-install",
-    "coverage": [
-      "plugin-auto-download",
-      "plugin-directory"
-    ],
-    "file": "test/e2e/Cluster_Runtime_Controls_test.go",
-    "type": "It",
-    "name": "registers an OCI plugin with a writable plugin directory",
-    "path": [
-      "Cluster Runtime Controls",
-      "registers an OCI plugin with a writable plugin directory"
-    ],
-    "labels": [
-      "lifecycle",
-      "cluster",
-      "runtime",
-      "case:cluster-oci-plugin-install",
-      "covers:plugin-auto-download",
-      "covers:plugin-directory"
-    ],
-    "domainLabels": [
-      "lifecycle",
-      "cluster",
-      "runtime"
-    ],
-    "steps": [
-      "waiting for the OpenBao pod to become ready",
-      "verifying the StatefulSet mounts a writable plugin directory",
-      "verifying OpenBao registered the declarative OCI plugin"
-    ],
-    "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
-  },
-  {
-    "id": "cluster-restart-at-rolls-pod",
-    "generatedId": "cluster-runtime-controls-rolls-the-openbao-pod-when-runtime-c0619ab5",
-    "caseLabel": "cluster-restart-at-rolls-pod",
-    "coverage": [
-      "restart-at",
-      "pod-rollout"
-    ],
-    "file": "test/e2e/Cluster_Runtime_Controls_test.go",
-    "type": "It",
-    "name": "rolls the OpenBao pod when runtime.restartAt changes",
-    "path": [
-      "Cluster Runtime Controls",
-      "rolls the OpenBao pod when runtime.restartAt changes"
-    ],
-    "labels": [
-      "lifecycle",
-      "cluster",
-      "runtime",
-      "case:cluster-restart-at-rolls-pod",
-      "covers:restart-at",
-      "covers:pod-rollout"
-    ],
-    "domainLabels": [
-      "lifecycle",
-      "cluster",
-      "runtime"
-    ],
-    "steps": [
-      "setting spec.runtime.restartAt to trigger a rolling restart",
-      "waiting for the StatefulSet pod template to carry the restart annotation",
-      "waiting for the original pod to be replaced"
-    ],
-    "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
-  },
-  {
-    "id": "self-init-secret-input-lifecycle",
-    "generatedId": "cluster-selfinit-secret-inputs-requires-inputs-before-initialization-and-restarts-c76fd642",
-    "caseLabel": "self-init-secret-input-lifecycle",
-    "coverage": [
-      "self-init-secret-inputs",
-      "bootstrap-secret-removal"
-    ],
-    "file": "test/e2e/Cluster_SelfInit_Secret_Inputs_test.go",
-    "type": "It",
-    "name": "requires inputs before initialization and restarts without the bootstrap Secret",
-    "path": [
-      "Self-init Secret inputs",
-      "requires inputs before initialization and restarts without the bootstrap Secret"
-    ],
-    "labels": [
-      "lifecycle",
-      "cluster",
-      "self-init-inputs",
-      "case:self-init-secret-input-lifecycle",
-      "covers:self-init-secret-inputs",
-      "covers:bootstrap-secret-removal"
-    ],
-    "domainLabels": [
-      "lifecycle",
-      "cluster",
-      "self-init-inputs"
-    ],
-    "steps": [
-      "blocking startup before OpenBao initializes when the Secret is absent",
-      "keeping startup blocked when the Secret lacks the selected key",
-      "consuming the selected key without giving the controller Secret read access",
-      "checking generated resources, events, configuration, and normal logs for the canary",
-      "completing bootstrap and removing the Secret input projections",
-      "deleting the bootstrap Secret and replacing the initialized Pod"
-    ],
-    "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
-  },
-  {
-    "id": "tls-acme-self-init-ready",
-    "generatedId": "cluster-tls-acme-creates-an-acme-tls-cluster-and-4caefad8",
-    "caseLabel": "tls-acme-self-init-ready",
-    "file": "test/e2e/Cluster_TLS_ACME_test.go",
-    "type": "It",
-    "name": "creates an ACME TLS cluster and becomes Ready (no TLS secrets mounted)",
-    "path": [
-      "ACME TLS (OpenBao native ACME client)",
-      "creates an ACME TLS cluster and becomes Ready (no TLS secrets mounted)"
-    ],
-    "labels": [
-      "tls",
-      "security",
-      "slow",
-      "case:tls-acme-self-init-ready"
-    ],
-    "domainLabels": [
-      "tls",
-      "security",
-      "slow"
-    ],
-    "steps": [
-      "setting up ACME service and domain",
-      "creating transit token secret for auto-unseal (include TLS CA for transit and PKI CA for ACME)",
-      "verifying transit token secret can access infra-bao transit key",
-      "preparing ACME shared cache storage",
-      "waiting for OpenBaoCluster to be observed by the API server",
-      "verifying TLS secrets are NOT created (ACME mode)",
-      "checking for prerequisite resources (ConfigMap)",
-      "waiting for StatefulSet to be created",
-      "waiting for the first ACME pod to become Ready after self-init",
-      "waiting for StatefulSet pods to reach the desired replica count",
-      "waiting for the ACME shared cache PVC to become Bound",
-      "verifying documented ACME readiness conditions",
-      "validating that the config contains ACME parameters",
-      "verifying the ACME-issued certificate is trusted by the PKI CA"
-    ],
-    "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
-  },
-  {
-    "id": "cluster-tls-acme-provisions-tenant-rbac-via-openbaotenant-cbd56667",
-    "generatedId": "cluster-tls-acme-provisions-tenant-rbac-via-openbaotenant-cbd56667",
-    "caseLabel": "cluster-tls-acme-provisions-tenant-rbac-via-openbaotenant-cbd56667",
-    "file": "test/e2e/Cluster_TLS_ACME_test.go",
-    "type": "It",
-    "name": "provisions tenant RBAC via OpenBaoTenant",
-    "path": [
-      "ACME TLS (OpenBao native ACME client)",
-      "provisions tenant RBAC via OpenBaoTenant"
-    ],
-    "labels": [
-      "tls",
-      "security",
-      "slow",
-      "case:cluster-tls-acme-provisions-tenant-rbac-via-openbaotenant-cbd56667"
-    ],
-    "domainLabels": [
-      "tls",
-      "security",
-      "slow"
-    ],
-    "steps": [
-      "verifying OpenBaoTenant is provisioned"
-    ],
-    "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
-  },
-  {
-    "id": "tls-lifecycle-server-secret-regeneration",
-    "generatedId": "cluster-tls-lifecycle-verifies-operator-managed-tls-with-the-6dd4a6e5",
-    "caseLabel": "tls-lifecycle-server-secret-regeneration",
-    "coverage": [
-      "tls-lifecycle",
-      "tls-verification",
-      "secret-regeneration",
-      "cert-replacement",
-      "tls-hot-reload",
-      "pod-stability"
-    ],
-    "file": "test/e2e/Cluster_TLS_Lifecycle_test.go",
-    "type": "It",
-    "name": "verifies operator-managed TLS with the cluster CA and regenerates the server Secret",
-    "path": [
-      "Cluster TLS Lifecycle",
-      "verifies operator-managed TLS with the cluster CA and regenerates the server Secret"
-    ],
-    "labels": [
-      "tls",
-      "cluster",
-      "lifecycle",
-      "case:tls-lifecycle-server-secret-regeneration",
-      "covers:tls-lifecycle",
-      "covers:tls-verification",
-      "covers:secret-regeneration",
-      "covers:cert-replacement",
-      "covers:tls-hot-reload",
-      "covers:pod-stability"
-    ],
-    "domainLabels": [
-      "tls",
-      "cluster",
-      "lifecycle"
-    ],
-    "steps": [
-      "waiting for the cluster to become Available with TLS ready",
-      "waiting for the TLS Secrets to exist",
-      "writing a secret through the JWT-authenticated test role",
-      "reading the secret over TLS with explicit CA validation",
-      "recording the initial certificate and pod reload state",
-      "verifying the pod serves the initial certificate",
-      "verifying the pod rejects a classical-only TLS 1.3 client",
-      "deleting the managed tls-server Secret as the operator controller",
-      "verifying the OpenBao pod stays ready without being recreated while the secret is reissued",
-      "triggering reconcile and waiting for the tls-server Secret to be reissued",
-      "verifying the pod stays ready without restarting",
-      "verifying the pod serves the rotated certificate",
-      "reconfirming cluster readiness and stability after server Secret regeneration",
-      "re-reading the secret over TLS with CA validation after regeneration"
-    ],
-    "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
-  },
-  {
-    "id": "cluster-unseal-kmip-initializes-restarts-and-scales-using-a-d2fcee95",
-    "generatedId": "cluster-unseal-kmip-initializes-restarts-and-scales-using-a-d2fcee95",
-    "caseLabel": "cluster-unseal-kmip-initializes-restarts-and-scales-using-a-d2fcee95",
-    "file": "test/e2e/Cluster_Unseal_KMIP_test.go",
-    "type": "It",
-    "name": "initializes, restarts, and scales using a PyKMIP-backed KMIP seal",
-    "path": [
-      "Cluster KMIP Unseal",
-      "initializes, restarts, and scales using a PyKMIP-backed KMIP seal"
-    ],
-    "labels": [
-      "cluster",
-      "lifecycle",
-      "unseal",
-      "kmip",
-      "hsm",
-      "case:cluster-unseal-kmip-initializes-restarts-and-scales-using-a-d2fcee95"
-    ],
-    "domainLabels": [
-      "cluster",
-      "lifecycle",
-      "unseal",
-      "kmip",
-      "hsm"
-    ],
-    "steps": [
-      "creating KMIP mTLS material",
-      "starting the PyKMIP fixture server",
-      "creating an OpenBaoCluster configured for KMIP unseal",
-      "waiting for the initial KMIP-sealed pod to become ready",
-      "verifying the rendered OpenBao config contains the KMIP seal stanza",
-      "verifying the StatefulSet projects KMIP credential files",
-      "deleting the pod and validating it auto-unseals after restart",
-      "scaling up to verify new pods can use the seeded KMIP key material",
-      "scaling back down cleanly"
-    ],
-    "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
-  },
-  {
-    "id": "cluster-unseal-pkcs11-initializes-restarts-and-scales-using-a-50e1c83b",
-    "generatedId": "cluster-unseal-pkcs11-initializes-restarts-and-scales-using-a-50e1c83b",
-    "caseLabel": "cluster-unseal-pkcs11-initializes-restarts-and-scales-using-a-50e1c83b",
-    "file": "test/e2e/Cluster_Unseal_PKCS11_test.go",
-    "type": "It",
-    "name": "initializes, restarts, and scales using a SoftHSM-backed PKCS#11 seal",
-    "path": [
-      "Cluster PKCS#11 Unseal",
-      "initializes, restarts, and scales using a SoftHSM-backed PKCS#11 seal"
-    ],
-    "labels": [
-      "cluster",
-      "lifecycle",
-      "unseal",
-      "pkcs11",
-      "hsm",
-      "case:cluster-unseal-pkcs11-initializes-restarts-and-scales-using-a-50e1c83b"
-    ],
-    "domainLabels": [
-      "cluster",
-      "lifecycle",
-      "unseal",
-      "pkcs11",
-      "hsm"
-    ],
-    "steps": [
-      "creating the PKCS#11 credentials Secret",
-      "configuring the pinned PKCS#11 plugin for the target OpenBao version",
-      "creating an OpenBaoCluster configured for PKCS#11 unseal",
-      "waiting for the initial PKCS#11-sealed pod to become ready",
-      "verifying the rendered OpenBao config contains the PKCS#11 seal stanza",
-      "verifying the StatefulSet uses the PKCS#11 runtime env wiring",
-      "deleting the pod and validating it auto-unseals after restart",
-      "scaling up to verify new pods can use the seeded PKCS#11 key material",
-      "scaling back down cleanly"
-    ],
-    "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
-  },
-  {
-    "id": "controller-jwt-renewal-recovery",
-    "generatedId": "controller-jwt-renews-target-credentials-and-recovers-older-b9ed93f0",
-    "caseLabel": "controller-jwt-renewal-recovery",
-    "coverage": [
-      "controller-jwt-renewal",
-      "controller-jwt-recovery"
-    ],
-    "file": "test/e2e/Controller_JWT_test.go",
-    "type": "It",
-    "name": "renews Target credentials and recovers older snapshot authentication",
-    "path": [
-      "Controller JWT lifecycle",
-      "renews Target credentials and recovers older snapshot authentication"
-    ],
-    "labels": [
-      "lifecycle",
-      "controller-jwt",
-      "slow",
-      "case:controller-jwt-renewal-recovery",
-      "covers:controller-jwt-renewal",
-      "covers:controller-jwt-recovery"
-    ],
-    "domainLabels": [
-      "lifecycle",
-      "controller-jwt",
-      "slow"
-    ],
-    "steps": [
-      "bootstrapping Target mode with the operator-generated roles and policy approval",
-      "deleting an operational policy while the original Target credential ages",
-      "capturing a snapshot with older shared role trust on a Target cluster",
-      "repairing role trust before restoring the older snapshot",
-      "restoring the older snapshot while the CR remains in Target mode",
-      "repairing restored audience trust through the independent administrator login",
-      "observing periodic policy repair during the original Target credential's lifetime",
-      "keeping the same controller process alive beyond the initial JWT's ten-minute lifetime",
-      "repairing a deleted operational policy using the renewed Target credential"
-    ],
-    "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
-  },
-  {
-    "id": "manager-leader-failover",
-    "generatedId": "manager-resilience-fails-over-leader-election-and-continues-2baefc75",
-    "caseLabel": "manager-leader-failover",
-    "coverage": [
-      "leader-election",
-      "controller-failover",
-      "post-failover-reconcile"
-    ],
-    "file": "test/e2e/Manager_Resilience_test.go",
-    "type": "It",
-    "name": "fails over leader election and continues reconciling with a second controller replica",
-    "path": [
-      "Manager Resilience",
-      "fails over leader election and continues reconciling with a second controller replica"
-    ],
-    "labels": [
-      "manager",
-      "cluster",
-      "e2e-anchor",
-      "case:manager-leader-failover",
-      "covers:leader-election",
-      "covers:controller-failover",
-      "covers:post-failover-reconcile"
-    ],
-    "domainLabels": [
-      "manager",
-      "cluster",
-      "e2e-anchor"
-    ],
-    "steps": [
-      "scaling the controller deployment to two replicas",
-      "capturing the current controller lease holder",
-      "deleting the current leader pod to force failover",
-      "waiting for a different controller pod to acquire leadership",
-      "updating the cluster after failover and verifying reconciliation still works"
-    ],
-    "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
-  },
-  {
-    "id": "manager-outage-adopts-existing-cluster",
-    "generatedId": "manager-resilience-reconciles-an-existing-cluster-after-the-232e887a",
-    "caseLabel": "manager-outage-adopts-existing-cluster",
-    "coverage": [
-      "controller-outage",
-      "existing-cluster-adoption",
-      "post-outage-reconcile"
-    ],
-    "file": "test/e2e/Manager_Resilience_test.go",
-    "type": "It",
-    "name": "reconciles an existing cluster after the controller is scaled down and back up",
-    "path": [
-      "Manager Resilience",
-      "reconciles an existing cluster after the controller is scaled down and back up"
-    ],
-    "labels": [
-      "manager",
-      "cluster",
-      "case:manager-outage-adopts-existing-cluster",
-      "covers:controller-outage",
-      "covers:existing-cluster-adoption",
-      "covers:post-outage-reconcile"
-    ],
-    "domainLabels": [
-      "manager",
-      "cluster"
-    ],
-    "steps": [
-      "scaling the controller deployment to zero replicas",
-      "changing cluster desired state while the controller is offline",
-      "scaling the controller deployment back to one replica",
-      "verifying the existing cluster is adopted and reconciled to the new desired state"
-    ],
-    "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
-  },
-  {
-    "id": "manager-restart-idempotent-reconcile",
-    "generatedId": "manager-resilience-recovers-idempotently-when-the-controller-restarts-635ba796",
-    "caseLabel": "manager-restart-idempotent-reconcile",
-    "coverage": [
-      "controller-restart",
-      "idempotent-reconcile",
-      "scale-reconcile"
-    ],
-    "file": "test/e2e/Manager_Resilience_test.go",
-    "type": "It",
-    "name": "recovers idempotently when the controller restarts during initial and scale reconciliation",
-    "path": [
-      "Manager Resilience",
-      "recovers idempotently when the controller restarts during initial and scale reconciliation"
-    ],
-    "labels": [
-      "manager",
-      "cluster",
-      "e2e-anchor",
-      "case:manager-restart-idempotent-reconcile",
-      "covers:controller-restart",
-      "covers:idempotent-reconcile",
-      "covers:scale-reconcile"
-    ],
-    "domainLabels": [
-      "manager",
-      "cluster",
-      "e2e-anchor"
-    ],
-    "steps": [
-      "restarting the controller while the initial reconcile is still in progress",
-      "verifying the cluster still converges to a single ready StatefulSet",
-      "scaling the cluster and restarting the controller during the reconcile",
-      "verifying the scale reconcile finishes without duplicating managed resources",
-      "reconfirming the cluster returns to an available steady state"
-    ],
-    "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
-  },
-  {
-    "id": "operator-manager-metrics-endpoint",
-    "generatedId": "operator-manager-should-ensure-the-metrics-endpoint-is-71a02c09",
-    "caseLabel": "operator-manager-metrics-endpoint",
-    "coverage": [
-      "manager-metrics-endpoint"
-    ],
-    "file": "test/e2e/Operator_Manager_test.go",
-    "type": "It",
-    "name": "should ensure the metrics endpoint is serving metrics",
-    "path": [
-      "Manager",
-      "Manager",
-      "should ensure the metrics endpoint is serving metrics"
-    ],
-    "labels": [
-      "manager",
-      "critical",
-      "smoke",
-      "case:operator-manager-metrics-endpoint",
-      "covers:manager-metrics-endpoint"
-    ],
-    "domainLabels": [
-      "manager",
-      "critical",
-      "smoke"
-    ],
-    "steps": [
-      "locating the controller pod",
-      "validating that the metrics service is available",
-      "ensuring the controller pod is ready",
-      "verifying that the controller manager is serving the metrics server",
-      "verifying that the controller metrics endpoint returns data"
-    ],
-    "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
-  },
-  {
-    "id": "platform-openshift-creates-statefulset-pod-template-without-pinned-30198dd7",
-    "generatedId": "platform-openshift-creates-statefulset-pod-template-without-pinned-30198dd7",
-    "caseLabel": "platform-openshift-creates-statefulset-pod-template-without-pinned-30198dd7",
-    "file": "test/e2e/Platform_OpenShift_test.go",
-    "type": "It",
-    "name": "creates StatefulSet pod template without pinned UID/GID/FSGroup",
-    "path": [
-      "OpenShift Platform",
-      "creates StatefulSet pod template without pinned UID/GID/FSGroup"
-    ],
-    "labels": [
-      "openshift",
-      "platform",
-      "case:platform-openshift-creates-statefulset-pod-template-without-pinned-30198dd7"
-    ],
-    "domainLabels": [
-      "openshift",
-      "platform"
-    ],
-    "steps": [
-      "creating a development cluster on OpenShift",
-      "verifying the StatefulSet pod template leaves UID, GID, and FSGroup unpinned"
-    ],
-    "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
-  },
-  {
-    "id": "platform-openshift-does-not-pin-runasuser-runasgroup-in-ee682f26",
-    "generatedId": "platform-openshift-does-not-pin-runasuser-runasgroup-in-ee682f26",
-    "caseLabel": "platform-openshift-does-not-pin-runasuser-runasgroup-in-ee682f26",
-    "file": "test/e2e/Platform_OpenShift_test.go",
-    "type": "It",
-    "name": "does not pin runAsUser/runAsGroup in operator Deployments",
-    "path": [
-      "OpenShift Platform",
-      "does not pin runAsUser/runAsGroup in operator Deployments"
-    ],
-    "labels": [
-      "openshift",
-      "platform",
-      "case:platform-openshift-does-not-pin-runasuser-runasgroup-in-ee682f26"
-    ],
-    "domainLabels": [
-      "openshift",
-      "platform"
-    ],
-    "steps": null,
-    "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
-  },
-  {
-    "id": "scale-down-read-replica-interruption",
-    "generatedId": "scale-down-recovery-finishes-a-read-replica-decrement-with-d7710c95",
-    "caseLabel": "scale-down-read-replica-interruption",
-    "coverage": [
-      "interrupted-scale-down"
-    ],
-    "file": "test/e2e/Scale_Down_Recovery_test.go",
-    "type": "It",
-    "name": "finishes a read-replica decrement with the removed victim held terminating",
-    "path": [
-      "Scale-down recovery",
-      "finishes a read-replica decrement with the removed victim held terminating"
-    ],
-    "labels": [
-      "lifecycle",
-      "cluster",
-      "scaling",
-      "recovery",
-      "case:scale-down-read-replica-interruption",
-      "covers:interrupted-scale-down"
-    ],
-    "domainLabels": [
-      "lifecycle",
-      "cluster",
-      "scaling",
-      "recovery"
-    ],
-    "steps": null,
-    "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
-  },
-  {
-    "id": "scale-down-voter-interruption",
-    "generatedId": "scale-down-recovery-finishes-a-voter-decrement-with-the-6b7f4696",
-    "caseLabel": "scale-down-voter-interruption",
-    "coverage": [
-      "interrupted-scale-down"
-    ],
-    "file": "test/e2e/Scale_Down_Recovery_test.go",
-    "type": "It",
-    "name": "finishes a voter decrement with the removed victim held terminating",
-    "path": [
-      "Scale-down recovery",
-      "finishes a voter decrement with the removed victim held terminating"
-    ],
-    "labels": [
-      "lifecycle",
-      "cluster",
-      "scaling",
-      "recovery",
-      "case:scale-down-voter-interruption",
-      "covers:interrupted-scale-down"
-    ],
-    "domainLabels": [
-      "lifecycle",
-      "cluster",
-      "scaling",
-      "recovery"
-    ],
-    "steps": null,
-    "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
-  },
-  {
-    "id": "admission-runtime-binding-loss",
-    "generatedId": "security-guardrails-pauses-managed-resource-reconciliation-when-a-ee48afbc",
-    "caseLabel": "admission-runtime-binding-loss",
-    "coverage": [
-      "admission-runtime-recheck",
-      "managed-resource-pause-on-policy-loss"
-    ],
-    "file": "test/e2e/Security_Guardrails_test.go",
-    "type": "It",
-    "name": "pauses managed-resource reconciliation when a required admission binding disappears, then recovers when restored",
-    "path": [
-      "Security Guardrails",
-      "Admission Dependency Runtime Recheck",
-      "pauses managed-resource reconciliation when a required admission binding disappears, then recovers when restored"
-    ],
-    "labels": [
-      "security",
-      "critical",
-      "admission",
-      "pentest",
-      "case:admission-runtime-binding-loss",
-      "covers:admission-runtime-recheck",
-      "covers:managed-resource-pause-on-policy-loss"
-    ],
-    "domainLabels": [
-      "security",
-      "critical",
-      "admission",
-      "pentest"
-    ],
-    "steps": [
-      "removing a required admission binding after the cluster is healthy",
-      "waiting for live dependency checks to report the missing binding",
-      "requesting a scale-up that would normally mutate the managed StatefulSet",
-      "proving the controller fails closed and does not mutate the StatefulSet",
-      "restoring the admission binding and verifying recovery"
-    ],
-    "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
-  },
-  {
-    "id": "security-guardrails-accepts-structured-configuration-protected-stanzas-cannot-2a18b9bd",
-    "generatedId": "security-guardrails-accepts-structured-configuration-protected-stanzas-cannot-2a18b9bd",
-    "caseLabel": "security-guardrails-accepts-structured-configuration-protected-stanzas-cannot-2a18b9bd",
-    "file": "test/e2e/Security_Guardrails_test.go",
-    "type": "It",
-    "name": "accepts structured configuration (protected stanzas cannot be overridden)",
-    "path": [
-      "Security Guardrails",
-      "Admission Policy Enforcement",
-      "accepts structured configuration (protected stanzas cannot be overridden)"
-    ],
-    "labels": [
-      "security",
-      "critical",
-      "admission",
-      "case:security-guardrails-accepts-structured-configuration-protected-stanzas-cannot-2a18b9bd"
-    ],
-    "domainLabels": [
-      "security",
-      "critical",
-      "admission"
-    ],
-    "steps": null,
-    "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
-  },
-  {
-    "id": "security-guardrails-blocks-cross-namespace-tenant-targeting-self-6a21b1fd",
-    "generatedId": "security-guardrails-blocks-cross-namespace-tenant-targeting-self-6a21b1fd",
-    "caseLabel": "security-guardrails-blocks-cross-namespace-tenant-targeting-self-6a21b1fd",
-    "file": "test/e2e/Security_Guardrails_test.go",
-    "type": "It",
-    "name": "blocks cross-namespace tenant targeting (self-service mode)",
-    "path": [
-      "Security Guardrails",
-      "Admission Policy Enforcement",
-      "blocks cross-namespace tenant targeting (self-service mode)"
-    ],
-    "labels": [
-      "security",
-      "critical",
-      "admission",
-      "case:security-guardrails-blocks-cross-namespace-tenant-targeting-self-6a21b1fd"
-    ],
-    "domainLabels": [
-      "security",
-      "critical",
-      "admission"
-    ],
-    "steps": null,
-    "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
-  },
-  {
-    "id": "security-guardrails-enforces-hardened-profile-invariants-446324b0",
-    "generatedId": "security-guardrails-enforces-hardened-profile-invariants-446324b0",
-    "caseLabel": "security-guardrails-enforces-hardened-profile-invariants-446324b0",
-    "file": "test/e2e/Security_Guardrails_test.go",
-    "type": "It",
-    "name": "enforces Hardened profile invariants",
-    "path": [
-      "Security Guardrails",
-      "Admission Policy Enforcement",
-      "enforces Hardened profile invariants"
-    ],
-    "labels": [
-      "security",
-      "critical",
-      "admission",
-      "case:security-guardrails-enforces-hardened-profile-invariants-446324b0"
-    ],
-    "domainLabels": [
-      "security",
-      "critical",
-      "admission"
-    ],
-    "steps": null,
-    "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
-  },
-  {
-    "id": "security-guardrails-enforces-digest-pinned-images-for-managed-a108b1a3",
-    "generatedId": "security-guardrails-enforces-digest-pinned-images-for-managed-a108b1a3",
-    "caseLabel": "security-guardrails-enforces-digest-pinned-images-for-managed-a108b1a3",
-    "file": "test/e2e/Security_Guardrails_test.go",
-    "type": "It",
-    "name": "enforces digest-pinned images for managed workloads when digest enforcement is required",
-    "path": [
-      "Security Guardrails",
-      "Admission Policy Enforcement",
-      "enforces digest-pinned images for managed workloads when digest enforcement is required"
-    ],
-    "labels": [
-      "security",
-      "critical",
-      "admission",
-      "case:security-guardrails-enforces-digest-pinned-images-for-managed-a108b1a3"
-    ],
-    "domainLabels": [
-      "security",
-      "critical",
-      "admission"
-    ],
-    "steps": null,
-    "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
-  },
-  {
-    "id": "security-guardrails-requires-backup-and-restore-credential-secret-aa243663",
-    "generatedId": "security-guardrails-requires-backup-and-restore-credential-secret-aa243663",
-    "caseLabel": "security-guardrails-requires-backup-and-restore-credential-secret-aa243663",
-    "file": "test/e2e/Security_Guardrails_test.go",
-    "type": "It",
-    "name": "requires backup and restore credential Secret read authorization",
-    "path": [
-      "Security Guardrails",
-      "Admission Policy Enforcement",
-      "requires backup and restore credential Secret read authorization"
-    ],
-    "labels": [
-      "security",
-      "critical",
-      "admission",
-      "case:security-guardrails-requires-backup-and-restore-credential-secret-aa243663"
-    ],
-    "domainLabels": [
-      "security",
-      "critical",
-      "admission"
-    ],
-    "steps": null,
-    "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
-  },
-  {
-    "id": "security-guardrails-requires-transit-credential-secret-read-authorization-abe9d539",
-    "generatedId": "security-guardrails-requires-transit-credential-secret-read-authorization-abe9d539",
-    "caseLabel": "security-guardrails-requires-transit-credential-secret-read-authorization-abe9d539",
-    "file": "test/e2e/Security_Guardrails_test.go",
-    "type": "It",
-    "name": "requires transit credential Secret read authorization",
-    "path": [
-      "Security Guardrails",
-      "Admission Policy Enforcement",
-      "requires transit credential Secret read authorization"
-    ],
-    "labels": [
-      "security",
-      "critical",
-      "admission",
-      "case:security-guardrails-requires-transit-credential-secret-read-authorization-abe9d539"
-    ],
-    "domainLabels": [
-      "security",
-      "critical",
-      "admission"
-    ],
-    "steps": null,
-    "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
-  },
-  {
-    "id": "security-guardrails-reports-degraded-when-gateway-api-crds-d5cb95ff",
-    "generatedId": "security-guardrails-reports-degraded-when-gateway-api-crds-d5cb95ff",
-    "caseLabel": "security-guardrails-reports-degraded-when-gateway-api-crds-d5cb95ff",
-    "file": "test/e2e/Security_Guardrails_test.go",
-    "type": "It",
-    "name": "reports Degraded when Gateway API CRDs are missing",
-    "path": [
-      "Security Guardrails",
-      "Configuration Handling",
-      "reports Degraded when Gateway API CRDs are missing"
-    ],
-    "labels": [
-      "security",
-      "critical",
-      "config",
-      "case:security-guardrails-reports-degraded-when-gateway-api-crds-d5cb95ff"
-    ],
-    "domainLabels": [
-      "security",
-      "critical",
-      "config"
-    ],
-    "steps": null,
-    "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
-  },
-  {
-    "id": "security-guardrails-applies-admission-guardrails-to-controller-rbac-7093e068",
-    "generatedId": "security-guardrails-applies-admission-guardrails-to-controller-rbac-7093e068",
-    "caseLabel": "security-guardrails-applies-admission-guardrails-to-controller-rbac-7093e068",
-    "file": "test/e2e/Security_Guardrails_test.go",
-    "type": "It",
-    "name": "applies admission guardrails to controller RBAC writes",
-    "path": [
-      "Security Guardrails",
-      "Operator Pod Hardening",
-      "applies admission guardrails to controller RBAC writes"
-    ],
-    "labels": [
-      "security",
-      "critical",
-      "pentest",
-      "tokens",
-      "case:security-guardrails-applies-admission-guardrails-to-controller-rbac-7093e068",
-      "rbac"
-    ],
-    "domainLabels": [
-      "security",
-      "critical",
-      "pentest",
-      "tokens",
-      "rbac"
-    ],
-    "steps": [
-      "denying controller creation of arbitrary Roles",
-      "denying controller creation of RoleBindings that do not match the allowlisted pattern"
-    ],
-    "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
-  },
-  {
-    "id": "security-guardrails-applies-admission-guardrails-to-provisioner-namespace-451d674f",
-    "generatedId": "security-guardrails-applies-admission-guardrails-to-provisioner-namespace-451d674f",
-    "caseLabel": "security-guardrails-applies-admission-guardrails-to-provisioner-namespace-451d674f",
-    "file": "test/e2e/Security_Guardrails_test.go",
-    "type": "It",
-    "name": "applies admission guardrails to provisioner Namespace mutations",
-    "path": [
-      "Security Guardrails",
-      "Operator Pod Hardening",
-      "applies admission guardrails to provisioner Namespace mutations"
-    ],
-    "labels": [
-      "security",
-      "critical",
-      "pentest",
-      "tokens",
-      "case:security-guardrails-applies-admission-guardrails-to-provisioner-namespace-451d674f",
-      "rbac"
-    ],
-    "domainLabels": [
-      "security",
-      "critical",
-      "pentest",
-      "tokens",
-      "rbac"
-    ],
-    "steps": [
-      "denying Namespace label mutations outside the PSS enforcement keys",
-      "allowing Pod Security Standards enforce=restricted label enforcement"
-    ],
-    "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
-  },
-  {
-    "id": "security-guardrails-applies-admission-guardrails-to-provisioner-identity-911cb8f6",
-    "generatedId": "security-guardrails-applies-admission-guardrails-to-provisioner-identity-911cb8f6",
-    "caseLabel": "security-guardrails-applies-admission-guardrails-to-provisioner-identity-911cb8f6",
-    "file": "test/e2e/Security_Guardrails_test.go",
-    "type": "It",
-    "name": "applies admission guardrails to provisioner identity",
-    "path": [
-      "Security Guardrails",
-      "Operator Pod Hardening",
-      "applies admission guardrails to provisioner identity"
-    ],
-    "labels": [
-      "security",
-      "critical",
-      "pentest",
-      "tokens",
-      "case:security-guardrails-applies-admission-guardrails-to-provisioner-identity-911cb8f6",
-      "rbac"
-    ],
-    "domainLabels": [
-      "security",
-      "critical",
-      "pentest",
-      "tokens",
-      "rbac"
-    ],
-    "steps": [
-      "denying creation of non-allowlisted Roles",
-      "denying updates that attempt to broaden the tenant Role",
-      "denying updates that attempt to grant pods/exec on the tenant Role",
-      "denying RBAC writes in system namespaces"
-    ],
-    "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
-  },
-  {
-    "id": "security-guardrails-disables-default-serviceaccount-token-automount-67dd5069",
-    "generatedId": "security-guardrails-disables-default-serviceaccount-token-automount-67dd5069",
-    "caseLabel": "security-guardrails-disables-default-serviceaccount-token-automount-67dd5069",
-    "file": "test/e2e/Security_Guardrails_test.go",
-    "type": "It",
-    "name": "disables default ServiceAccount token automount",
-    "path": [
-      "Security Guardrails",
-      "Operator Pod Hardening",
-      "disables default ServiceAccount token automount"
-    ],
-    "labels": [
-      "security",
-      "critical",
-      "pentest",
-      "tokens",
-      "case:security-guardrails-disables-default-serviceaccount-token-automount-67dd5069"
-    ],
-    "domainLabels": [
-      "security",
-      "critical",
-      "pentest",
-      "tokens"
-    ],
-    "steps": null,
-    "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
-  },
-  {
-    "id": "security-guardrails-prevents-operator-identities-from-cluster-scoped-14024c52",
-    "generatedId": "security-guardrails-prevents-operator-identities-from-cluster-scoped-14024c52",
-    "caseLabel": "security-guardrails-prevents-operator-identities-from-cluster-scoped-14024c52",
-    "file": "test/e2e/Security_Guardrails_test.go",
-    "type": "It",
-    "name": "prevents operator identities from cluster-scoped RBAC writes",
-    "path": [
-      "Security Guardrails",
-      "Operator Pod Hardening",
-      "prevents operator identities from cluster-scoped RBAC writes"
-    ],
-    "labels": [
-      "security",
-      "critical",
-      "pentest",
-      "tokens",
-      "case:security-guardrails-prevents-operator-identities-from-cluster-scoped-14024c52",
-      "rbac"
-    ],
-    "domainLabels": [
-      "security",
-      "critical",
-      "pentest",
-      "tokens",
-      "rbac"
-    ],
-    "steps": [
-      "denying controller clusterrole/clusterrolebinding creation via RBAC",
-      "denying provisioner clusterrole/clusterrolebinding creation via RBAC"
-    ],
-    "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
-  },
-  {
-    "id": "security-guardrails-uses-projected-kubernetes-api-token-with-51dbf1f2",
-    "generatedId": "security-guardrails-uses-projected-kubernetes-api-token-with-51dbf1f2",
-    "caseLabel": "security-guardrails-uses-projected-kubernetes-api-token-with-51dbf1f2",
-    "file": "test/e2e/Security_Guardrails_test.go",
-    "type": "It",
-    "name": "uses projected Kubernetes API token with explicit audience and TTL",
-    "path": [
-      "Security Guardrails",
-      "Operator Pod Hardening",
-      "uses projected Kubernetes API token with explicit audience and TTL"
-    ],
-    "labels": [
-      "security",
-      "critical",
-      "pentest",
-      "tokens",
-      "case:security-guardrails-uses-projected-kubernetes-api-token-with-51dbf1f2"
-    ],
-    "domainLabels": [
-      "security",
-      "critical",
-      "pentest",
-      "tokens"
-    ],
-    "steps": [
-      "inspecting the controller projected service account tokens",
-      "inspecting the provisioner projected Kubernetes API token when present"
-    ],
-    "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
-  },
-  {
-    "id": "security-guardrails-has-required-validatingadmissionpolicy-dependencies-installed-and-87ec7cda",
-    "generatedId": "security-guardrails-has-required-validatingadmissionpolicy-dependencies-installed-and-87ec7cda",
-    "caseLabel": "security-guardrails-has-required-validatingadmissionpolicy-dependencies-installed-and-87ec7cda",
-    "file": "test/e2e/Security_Guardrails_test.go",
-    "type": "It",
-    "name": "has required ValidatingAdmissionPolicy dependencies installed and correctly bound",
-    "path": [
-      "Security Guardrails",
-      "RBAC \u0026 Dependencies",
-      "has required ValidatingAdmissionPolicy dependencies installed and correctly bound"
-    ],
-    "labels": [
-      "security",
-      "critical",
-      "rbac",
-      "case:security-guardrails-has-required-validatingadmissionpolicy-dependencies-installed-and-87ec7cda"
-    ],
-    "domainLabels": [
-      "security",
-      "critical",
-      "rbac"
-    ],
-    "steps": [
-      "waiting for every required policy to finish type checking without warnings"
-    ],
-    "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
-  },
-  {
-    "id": "security-guardrails-restricts-openbao-pod-serviceaccount-pod-patching-abbf5716",
-    "generatedId": "security-guardrails-restricts-openbao-pod-serviceaccount-pod-patching-abbf5716",
-    "caseLabel": "security-guardrails-restricts-openbao-pod-serviceaccount-pod-patching-abbf5716",
-    "file": "test/e2e/Security_Guardrails_test.go",
-    "type": "It",
-    "name": "restricts OpenBao pod ServiceAccount pod patching to cluster pods",
-    "path": [
-      "Security Guardrails",
-      "RBAC \u0026 Dependencies",
-      "restricts OpenBao pod ServiceAccount pod patching to cluster pods"
-    ],
-    "labels": [
-      "security",
-      "critical",
-      "rbac",
-      "case:security-guardrails-restricts-openbao-pod-serviceaccount-pod-patching-abbf5716",
-      "pentest"
-    ],
-    "domainLabels": [
-      "security",
-      "critical",
-      "rbac",
-      "pentest"
-    ],
-    "steps": [
-      "waiting for the cluster StatefulSet to exist and expose the Pod service account",
-      "creating a non-OpenBao pod in the tenant namespace",
-      "authenticating with a token bound to the OpenBao pod"
-    ],
-    "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
-  },
-  {
-    "id": "security-guardrails-allows-managed-pod-deletion-during-maintenance-80b5ee0d",
-    "generatedId": "security-guardrails-allows-managed-pod-deletion-during-maintenance-80b5ee0d",
-    "caseLabel": "security-guardrails-allows-managed-pod-deletion-during-maintenance-80b5ee0d",
-    "file": "test/e2e/Security_Guardrails_test.go",
-    "type": "It",
-    "name": "allows managed Pod deletion during maintenance with cluster maintenance permission",
-    "path": [
-      "Security Guardrails",
-      "Resource Locking (anti-tamper)",
-      "allows managed Pod deletion during maintenance with cluster maintenance permission"
-    ],
-    "labels": [
-      "security",
-      "critical",
-      "tamper",
-      "case:security-guardrails-allows-managed-pod-deletion-during-maintenance-80b5ee0d"
-    ],
-    "domainLabels": [
-      "security",
-      "critical",
-      "tamper"
-    ],
-    "steps": null,
-    "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
-  },
-  {
-    "id": "security-guardrails-prevents-managed-pod-deletion-during-maintenance-238e18f8",
-    "generatedId": "security-guardrails-prevents-managed-pod-deletion-during-maintenance-238e18f8",
-    "caseLabel": "security-guardrails-prevents-managed-pod-deletion-during-maintenance-238e18f8",
-    "file": "test/e2e/Security_Guardrails_test.go",
-    "type": "It",
-    "name": "prevents managed Pod deletion during maintenance without cluster maintenance permission",
-    "path": [
-      "Security Guardrails",
-      "Resource Locking (anti-tamper)",
-      "prevents managed Pod deletion during maintenance without cluster maintenance permission"
-    ],
-    "labels": [
-      "security",
-      "critical",
-      "tamper",
-      "case:security-guardrails-prevents-managed-pod-deletion-during-maintenance-238e18f8"
-    ],
-    "domainLabels": [
-      "security",
-      "critical",
-      "tamper"
-    ],
-    "steps": null,
-    "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
-  },
-  {
-    "id": "security-guardrails-prevents-sidecar-injection-via-statefulset-updates-145c71ee",
-    "generatedId": "security-guardrails-prevents-sidecar-injection-via-statefulset-updates-145c71ee",
-    "caseLabel": "security-guardrails-prevents-sidecar-injection-via-statefulset-updates-145c71ee",
-    "file": "test/e2e/Security_Guardrails_test.go",
-    "type": "It",
-    "name": "prevents sidecar injection via StatefulSet updates",
-    "path": [
-      "Security Guardrails",
-      "Resource Locking (anti-tamper)",
-      "prevents sidecar injection via StatefulSet updates"
-    ],
-    "labels": [
-      "security",
-      "critical",
-      "tamper",
-      "case:security-guardrails-prevents-sidecar-injection-via-statefulset-updates-145c71ee"
-    ],
-    "domainLabels": [
-      "security",
-      "critical",
-      "tamper"
-    ],
-    "steps": null,
-    "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
-  },
-  {
-    "id": "security-guardrails-prevents-unauthorized-deletion-of-the-tls-9e011135",
-    "generatedId": "security-guardrails-prevents-unauthorized-deletion-of-the-tls-9e011135",
-    "caseLabel": "security-guardrails-prevents-unauthorized-deletion-of-the-tls-9e011135",
-    "file": "test/e2e/Security_Guardrails_test.go",
-    "type": "It",
-    "name": "prevents unauthorized deletion of the TLS CA secret",
-    "path": [
-      "Security Guardrails",
-      "Resource Locking (anti-tamper)",
-      "prevents unauthorized deletion of the TLS CA secret"
-    ],
-    "labels": [
-      "security",
-      "critical",
-      "tamper",
-      "case:security-guardrails-prevents-unauthorized-deletion-of-the-tls-9e011135"
-    ],
-    "domainLabels": [
-      "security",
-      "critical",
-      "tamper"
-    ],
-    "steps": null,
-    "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
-  },
-  {
-    "id": "security-guardrails-prevents-unauthorized-deletion-of-the-unseal-2ea235de",
-    "generatedId": "security-guardrails-prevents-unauthorized-deletion-of-the-unseal-2ea235de",
-    "caseLabel": "security-guardrails-prevents-unauthorized-deletion-of-the-unseal-2ea235de",
-    "file": "test/e2e/Security_Guardrails_test.go",
-    "type": "It",
-    "name": "prevents unauthorized deletion of the unseal Secret",
-    "path": [
-      "Security Guardrails",
-      "Resource Locking (anti-tamper)",
-      "prevents unauthorized deletion of the unseal Secret"
-    ],
-    "labels": [
-      "security",
-      "critical",
-      "tamper",
-      "case:security-guardrails-prevents-unauthorized-deletion-of-the-unseal-2ea235de"
-    ],
-    "domainLabels": [
-      "security",
-      "critical",
-      "tamper"
-    ],
-    "steps": null,
-    "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
-  },
-  {
-    "id": "restore-target-jwt-ignores-static-token-secret",
-    "generatedId": "security-guardrails-uses-target-jwt-authentication-without-mounting-1cf38427",
-    "caseLabel": "restore-target-jwt-ignores-static-token-secret",
-    "coverage": [
-      "restore-target-jwt-precedence"
-    ],
-    "file": "test/e2e/Security_Guardrails_test.go",
-    "type": "It",
-    "name": "uses Target JWT authentication without mounting a supplied static token Secret",
-    "path": [
-      "Security Guardrails",
-      "Restore Token Guardrails",
-      "uses Target JWT authentication without mounting a supplied static token Secret"
-    ],
-    "labels": [
-      "security",
-      "critical",
-      "tokens",
-      "pentest",
-      "case:restore-target-jwt-ignores-static-token-secret",
-      "covers:restore-target-jwt-precedence"
-    ],
-    "domainLabels": [
-      "security",
-      "critical",
-      "tokens",
-      "pentest"
-    ],
-    "steps": [
-      "waiting for the operator to publish the target voter pool",
-      "waiting for restore validation to select JWT authentication",
-      "checking the restore Job uses JWT authentication and excludes the static token"
-    ],
-    "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
-  },
-  {
-    "id": "tenant-data-plane-isolation",
-    "generatedId": "tenant-data-isolation-isolates-tenant-data-plane-access-across-eb142963",
-    "caseLabel": "tenant-data-plane-isolation",
-    "coverage": [
-      "tenant-isolation",
-      "data-plane-isolation",
-      "network-isolation"
-    ],
-    "file": "test/e2e/Tenant_Data_Isolation_test.go",
-    "type": "It",
-    "name": "isolates tenant data plane access across namespaces",
-    "path": [
-      "Tenant Data Isolation",
-      "isolates tenant data plane access across namespaces"
-    ],
-    "labels": [
-      "security",
-      "tenant",
-      "tenancy",
-      "case:tenant-data-plane-isolation",
-      "covers:tenant-isolation",
-      "covers:data-plane-isolation",
-      "covers:network-isolation"
-    ],
-    "domainLabels": [
-      "security",
-      "tenant",
-      "tenancy"
-    ],
-    "steps": [
-      "writing tenant-specific secrets through each tenant's own data plane",
-      "verifying each tenant can still reach and read its own cluster",
-      "verifying a labeled pod in tenant A still cannot reach tenant B's data plane",
-      "verifying the same labeled access path works inside tenant B"
-    ],
-    "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
-  },
-  {
-    "id": "tenant-isolation-allows-self-service-provisioning-within-own-67dc337d",
-    "generatedId": "tenant-isolation-allows-self-service-provisioning-within-own-67dc337d",
-    "caseLabel": "tenant-isolation-allows-self-service-provisioning-within-own-67dc337d",
-    "file": "test/e2e/Tenant_Isolation_test.go",
-    "type": "It",
-    "name": "allows self-service provisioning within own namespace",
-    "path": [
-      "Tenant Isolation",
-      "Multi-Tenant: Self-Service (Confused Deputy Prevention)",
-      "allows self-service provisioning within own namespace"
-    ],
-    "labels": [
-      "security",
-      "tenant",
-      "tenancy",
-      "critical",
-      "case:tenant-isolation-allows-self-service-provisioning-within-own-67dc337d"
-    ],
-    "domainLabels": [
-      "security",
-      "tenant",
-      "tenancy",
-      "critical"
-    ],
-    "steps": null,
-    "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
-  },
-  {
-    "id": "tenant-isolation-blocks-cross-namespace-provisioning-attempts-15ee6ba1",
-    "generatedId": "tenant-isolation-blocks-cross-namespace-provisioning-attempts-15ee6ba1",
-    "caseLabel": "tenant-isolation-blocks-cross-namespace-provisioning-attempts-15ee6ba1",
-    "file": "test/e2e/Tenant_Isolation_test.go",
-    "type": "It",
-    "name": "blocks cross-namespace provisioning attempts",
-    "path": [
-      "Tenant Isolation",
-      "Multi-Tenant: Self-Service (Confused Deputy Prevention)",
-      "blocks cross-namespace provisioning attempts"
-    ],
-    "labels": [
-      "security",
-      "tenant",
-      "tenancy",
-      "critical",
-      "case:tenant-isolation-blocks-cross-namespace-provisioning-attempts-15ee6ba1"
-    ],
-    "domainLabels": [
-      "security",
-      "tenant",
-      "tenancy",
-      "critical"
-    ],
-    "steps": null,
-    "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
-  },
-  {
-    "id": "tenant-isolation-creates-an-openbaocluster-without-openbaotenant-ffc0817d",
-    "generatedId": "tenant-isolation-creates-an-openbaocluster-without-openbaotenant-ffc0817d",
-    "caseLabel": "tenant-isolation-creates-an-openbaocluster-without-openbaotenant-ffc0817d",
-    "file": "test/e2e/Tenant_Isolation_test.go",
-    "type": "It",
-    "name": "creates an OpenBaoCluster without OpenBaoTenant",
-    "path": [
-      "Tenant Isolation",
-      "Single-Tenant Mode",
-      "creates an OpenBaoCluster without OpenBaoTenant"
-    ],
-    "labels": [
-      "security",
-      "tenant",
-      "tenancy",
-      "single-tenant",
-      "case:tenant-isolation-creates-an-openbaocluster-without-openbaotenant-ffc0817d"
-    ],
-    "domainLabels": [
-      "security",
-      "tenant",
-      "tenancy",
-      "single-tenant"
-    ],
-    "steps": [
-      "creating OpenBaoCluster directly (no tenant required)"
-    ],
-    "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
-  },
-  {
-    "id": "tenant-isolation-reacts-to-statefulset-deletion-via-event-0a45a642",
-    "generatedId": "tenant-isolation-reacts-to-statefulset-deletion-via-event-0a45a642",
-    "caseLabel": "tenant-isolation-reacts-to-statefulset-deletion-via-event-0a45a642",
-    "file": "test/e2e/Tenant_Isolation_test.go",
-    "type": "It",
-    "name": "reacts to StatefulSet deletion via event-driven reconciliation",
-    "path": [
-      "Tenant Isolation",
-      "Single-Tenant Mode",
-      "reacts to StatefulSet deletion via event-driven reconciliation"
-    ],
-    "labels": [
-      "security",
-      "tenant",
-      "tenancy",
-      "single-tenant",
-      "case:tenant-isolation-reacts-to-statefulset-deletion-via-event-0a45a642"
-    ],
-    "domainLabels": [
-      "security",
-      "tenant",
-      "tenancy",
-      "single-tenant"
-    ],
-    "steps": [
-      "getting the current StatefulSet UID",
-      "deleting the StatefulSet to test event-driven reconciliation",
-      "waiting for StatefulSet to be recreated (event-driven, should be fast)"
-    ],
-    "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
-  },
-  {
-    "id": "tenant-isolation-reconciles-the-cluster-to-available-via-ef2fac83",
-    "generatedId": "tenant-isolation-reconciles-the-cluster-to-available-via-ef2fac83",
-    "caseLabel": "tenant-isolation-reconciles-the-cluster-to-available-via-ef2fac83",
-    "file": "test/e2e/Tenant_Isolation_test.go",
-    "type": "It",
-    "name": "reconciles the cluster to Available via event-driven reconciliation",
-    "path": [
-      "Tenant Isolation",
-      "Single-Tenant Mode",
-      "reconciles the cluster to Available via event-driven reconciliation"
-    ],
-    "labels": [
-      "security",
-      "tenant",
-      "tenancy",
-      "single-tenant",
-      "case:tenant-isolation-reconciles-the-cluster-to-available-via-ef2fac83"
-    ],
-    "domainLabels": [
-      "security",
-      "tenant",
-      "tenancy",
-      "single-tenant"
-    ],
-    "steps": [
-      "waiting for StatefulSet to be created",
-      "waiting for StatefulSet pods to be Ready",
-      "waiting for cluster to become Available"
-    ],
-    "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
-  },
-  {
-    "id": "tenant-isolation-sets-up-single-tenant-mode-environment-4b87e620",
-    "generatedId": "tenant-isolation-sets-up-single-tenant-mode-environment-4b87e620",
-    "caseLabel": "tenant-isolation-sets-up-single-tenant-mode-environment-4b87e620",
-    "file": "test/e2e/Tenant_Isolation_test.go",
-    "type": "It",
-    "name": "sets up single-tenant mode environment",
-    "path": [
-      "Tenant Isolation",
-      "Single-Tenant Mode",
-      "sets up single-tenant mode environment"
-    ],
-    "labels": [
-      "security",
-      "tenant",
-      "tenancy",
-      "single-tenant",
-      "case:tenant-isolation-sets-up-single-tenant-mode-environment-4b87e620"
-    ],
-    "domainLabels": [
-      "security",
-      "tenant",
-      "tenancy",
-      "single-tenant"
-    ],
-    "steps": [
-      "creating the single-tenant namespace",
-      "applying the single-tenant ClusterRole",
-      "creating RoleBinding in target namespace",
-      "patching controller deployment with WATCH_NAMESPACE",
-      "waiting for controller to restart with new configuration"
-    ],
-    "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
-  },
-  {
-    "id": "upgrade-strategies-creates-a-tlsroute-and-reports-healthy-79be45e7",
-    "generatedId": "upgrade-gateway-creates-a-tlsroute-and-reports-healthy-1c3566a0",
-    "caseLabel": "upgrade-strategies-creates-a-tlsroute-and-reports-healthy-79be45e7",
-    "file": "test/e2e/Upgrade_Gateway_test.go",
-    "type": "It",
-    "name": "creates a TLSRoute and reports healthy passthrough integration",
-    "path": [
-      "Upgrade Strategies: Gateway API",
-      "Gateway API",
-      "Gateway TLS Passthrough",
-      "creates a TLSRoute and reports healthy passthrough integration"
-    ],
-    "labels": [
-      "upgrade",
-      "upgrades",
-      "cluster",
-      "slow",
-      "gateway",
-      "requires-gateway-api",
-      "tls-passthrough",
-      "case:upgrade-strategies-creates-a-tlsroute-and-reports-healthy-79be45e7"
-    ],
-    "domainLabels": [
-      "upgrade",
-      "upgrades",
-      "cluster",
-      "slow",
-      "gateway",
-      "requires-gateway-api",
-      "tls-passthrough"
-    ],
-    "steps": [
-      "waiting for passthrough Gateway integration status",
-      "verifying a TLSRoute is created for passthrough access",
-      "verifying BackendTLSPolicy is not created for passthrough mode"
-    ],
-    "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
-  },
-  {
-    "id": "upgrade-gateway-httproute-cutover",
-    "generatedId": "upgrade-gateway-keeps-httproute-stable-and-switches-external-954a56f0",
-    "caseLabel": "upgrade-gateway-httproute-cutover",
-    "file": "test/e2e/Upgrade_Gateway_test.go",
-    "type": "It",
-    "name": "keeps HTTPRoute stable and switches external Service selector at cutover",
-    "path": [
-      "Upgrade Strategies: Gateway API",
-      "Gateway API",
-      "HTTPRoute Blue/Green Cutover",
-      "keeps HTTPRoute stable and switches external Service selector at cutover"
-    ],
-    "labels": [
-      "upgrade",
-      "upgrades",
-      "cluster",
-      "slow",
-      "gateway",
-      "requires-gateway-api",
-      "bluegreen",
-      "e2e-anchor",
-      "case:upgrade-gateway-httproute-cutover"
-    ],
-    "domainLabels": [
-      "upgrade",
-      "upgrades",
-      "cluster",
-      "slow",
-      "gateway",
-      "requires-gateway-api",
-      "bluegreen",
-      "e2e-anchor"
-    ],
-    "steps": [
-      "Capturing HTTPRoute before upgrade to verify stability",
-      "Triggering upgrade",
-      "Verifying external Service remains on Blue while DemotingBlue is in progress",
-      "Waiting for Cleanup phase and verifying the external Service selector switches to Green",
-      "Waiting for Blue/Green upgrade to complete",
-      "Verifying legacy blue/green Services do not exist",
-      "Verifying HTTPRoute remains stable throughout upgrade"
-    ],
-    "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
-  },
-  {
-    "id": "upgrade-backup-lock-contention",
-    "generatedId": "upgrade-operation-lock-holds-a-manual-backup-request-until-805368c4",
-    "caseLabel": "upgrade-backup-lock-contention",
-    "coverage": [
-      "operation-lock",
-      "rolling-upgrade",
-      "backup-queueing"
-    ],
-    "file": "test/e2e/Upgrade_Operation_Lock_test.go",
-    "type": "It",
-    "name": "holds a manual backup request until the rolling upgrade lock is released",
-    "path": [
-      "Upgrade Strategies: Operation Lock Contention",
-      "holds a manual backup request until the rolling upgrade lock is released"
-    ],
-    "labels": [
-      "upgrade",
-      "backup",
-      "operation-lock",
-      "slow",
-      "e2e-anchor",
-      "case:upgrade-backup-lock-contention",
-      "covers:operation-lock",
-      "covers:rolling-upgrade",
-      "covers:backup-queueing"
-    ],
-    "domainLabels": [
-      "upgrade",
-      "backup",
-      "operation-lock",
-      "slow",
-      "e2e-anchor"
-    ],
-    "steps": [
-      "starting a rolling upgrade",
-      "waiting for the upgrade controller to hold the cluster operation lock",
-      "requesting a manual backup while the upgrade lock is held",
-      "verifying the backup request remains queued behind the active upgrade",
-      "waiting for the upgrade to complete",
-      "re-triggering reconcile so the queued backup request is picked up immediately",
-      "verifying the queued backup starts once the upgrade lock is released"
-    ],
-    "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
-  },
-  {
-    "id": "backup-first-bluegreen-operation-order",
-    "generatedId": "upgrade-operation-lock-processes-a-completed-backup-before-starting-45917e47",
-    "caseLabel": "backup-first-bluegreen-operation-order",
-    "coverage": [
-      "operation-lock",
-      "backup-owner-first",
-      "bluegreen-upgrade"
-    ],
-    "file": "test/e2e/Upgrade_Operation_Lock_test.go",
-    "type": "It",
-    "name": "processes a completed backup before starting a blue-green upgrade",
-    "path": [
-      "Upgrade Strategies: Operation Lock Contention",
-      "processes a completed backup before starting a blue-green upgrade"
-    ],
-    "labels": [
-      "upgrade",
-      "backup",
-      "operation-lock",
-      "slow",
-      "e2e-anchor",
-      "case:backup-first-bluegreen-operation-order",
-      "covers:operation-lock",
-      "covers:backup-owner-first",
-      "covers:bluegreen-upgrade"
-    ],
-    "domainLabels": [
-      "upgrade",
-      "backup",
-      "operation-lock",
-      "slow",
-      "e2e-anchor"
-    ],
-    "steps": null,
-    "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
-  },
-  {
-    "id": "backup-first-rolling-operation-order",
-    "generatedId": "upgrade-operation-lock-processes-a-completed-backup-before-starting-a10c668a",
-    "caseLabel": "backup-first-rolling-operation-order",
-    "coverage": [
-      "operation-lock",
-      "backup-owner-first",
-      "rolling-upgrade"
-    ],
-    "file": "test/e2e/Upgrade_Operation_Lock_test.go",
-    "type": "It",
-    "name": "processes a completed backup before starting a rolling upgrade",
-    "path": [
-      "Upgrade Strategies: Operation Lock Contention",
-      "processes a completed backup before starting a rolling upgrade"
-    ],
-    "labels": [
-      "upgrade",
-      "backup",
-      "operation-lock",
-      "slow",
-      "e2e-anchor",
-      "case:backup-first-rolling-operation-order",
-      "covers:operation-lock",
-      "covers:backup-owner-first",
-      "covers:rolling-upgrade"
-    ],
-    "domainLabels": [
-      "upgrade",
-      "backup",
-      "operation-lock",
-      "slow",
-      "e2e-anchor"
-    ],
-    "steps": null,
-    "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
-  },
-  {
-    "id": "rolling-consecutive-execution-identity",
-    "generatedId": "upgrade-rolling-execution-completes-consecutive-upgrades-while-prior-step-32eaae65",
-    "caseLabel": "rolling-consecutive-execution-identity",
-    "coverage": [
-      "rolling-execution-identity"
-    ],
-    "file": "test/e2e/Upgrade_Rolling_Execution_test.go",
-    "type": "It",
-    "name": "completes consecutive upgrades while prior step-down Jobs remain",
-    "path": [
-      "Rolling execution identity",
-      "completes consecutive upgrades while prior step-down Jobs remain"
-    ],
-    "labels": [
-      "upgrade",
-      "upgrades",
-      "rolling",
-      "cluster",
-      "slow",
-      "case:rolling-consecutive-execution-identity",
-      "covers:rolling-execution-identity",
-      "e2e-anchor"
-    ],
-    "domainLabels": [
-      "upgrade",
-      "upgrades",
-      "rolling",
-      "cluster",
-      "slow",
-      "e2e-anchor"
-    ],
-    "steps": [
-      "Retaining successful prior-attempt Jobs for every ordinal before the next upgrade"
-    ],
-    "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
-  },
-  {
-    "id": "upgrade-bluegreen-retry-identity",
-    "generatedId": "upgrade-strategies-holds-in-syncing-and-creates-fresh-d60f290d",
-    "caseLabel": "upgrade-bluegreen-retry-identity",
-    "coverage": [
-      "bluegreen-operation-identity",
-      "bluegreen-replica-drift"
-    ],
-    "file": "test/e2e/Upgrade_Strategies_test.go",
-    "type": "It",
-    "name": "holds in Syncing and creates fresh executor Jobs after rollback before manual promotion",
-    "path": [
-      "Upgrade Strategies",
-      "Blue/Green Syncing Gates",
-      "holds in Syncing and creates fresh executor Jobs after rollback before manual promotion"
-    ],
-    "labels": [
-      "upgrade",
-      "upgrades",
-      "cluster",
-      "slow",
-      "bluegreen",
-      "verification",
-      "case:upgrade-bluegreen-retry-identity",
-      "covers:bluegreen-operation-identity",
-      "covers:bluegreen-replica-drift"
-    ],
-    "domainLabels": [
-      "upgrade",
-      "upgrades",
-      "cluster",
-      "slow",
-      "bluegreen",
-      "verification"
-    ],
-    "steps": [
-      "Triggering a blue/green upgrade with manual promotion",
-      "Waiting for Syncing hold with the hook completed successfully",
-      "Consistently holding in Syncing while no promote request is set",
-      "Recording completed executor Jobs before rollback",
-      "Recording Blue and Green data claims before rollback",
-      "Requesting rollback while increasing the desired replica count",
-      "Waiting for rollback to finish before requesting another upgrade",
-      "Verifying rollback used the captured three-node populations",
-      "Verifying rollback retires Green data claims and preserves Blue data claims",
-      "Requesting the same target again while completed Jobs remain",
-      "Verifying the new attempt completes fresh join and sync Jobs while old Jobs remain",
-      "Verifying the retry uses fresh Green data claims while Blue claims remain unchanged",
-      "Verifying native Raft membership includes all new Green non-voters before promotion",
-      "Approving promotion via spec.upgrade.requests.promote",
-      "Verifying the upgrade resumes and completes cleanly"
-    ],
-    "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
-  },
-  {
-    "id": "upgrade-bluegreen-snapshot-promotion",
-    "generatedId": "upgrade-strategies-executes-blue-green-upgrade-cycle-with-bc1db3b7",
-    "caseLabel": "upgrade-bluegreen-snapshot-promotion",
-    "file": "test/e2e/Upgrade_Strategies_test.go",
-    "type": "It",
-    "name": "executes Blue/Green upgrade cycle with pre-upgrade snapshot",
-    "path": [
-      "Upgrade Strategies",
-      "Blue/Green Upgrade",
-      "executes Blue/Green upgrade cycle with pre-upgrade snapshot"
-    ],
-    "labels": [
-      "upgrade",
-      "upgrades",
-      "cluster",
-      "slow",
-      "bluegreen",
-      "e2e-anchor",
-      "case:upgrade-bluegreen-snapshot-promotion"
-    ],
-    "domainLabels": [
-      "upgrade",
-      "upgrades",
-      "cluster",
-      "slow",
-      "bluegreen",
-      "e2e-anchor"
-    ],
-    "steps": [
-      "Recording the managed Blue workload and its retained data claims",
-      "Writing a secret before upgrade",
-      "Ensuring the external Service exists for zero-downtime probing",
-      "Continuously probing Service availability during the full Blue/Green upgrade",
-      "Triggering upgrade",
-      "Verifying pre-upgrade snapshot job is created",
-      "Waiting for pre-upgrade snapshot job to complete",
-      "Waiting for upgrade to complete",
-      "Verifying upgrade completed successfully with snapshots",
-      "Verifying only the retired Blue workload is removed and its data claims remain",
-      "Verifying Service availability remained continuous during the upgrade",
-      "Verifying critical blue/green executor actions completed successfully",
-      "Verifying secret persists after upgrade"
-    ],
-    "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
-  },
-  {
-    "id": "upgrade-strategies-aborts-before-promotion-when-the-pre-230729f6",
-    "generatedId": "upgrade-strategies-aborts-before-promotion-when-the-pre-230729f6",
-    "caseLabel": "upgrade-strategies-aborts-before-promotion-when-the-pre-230729f6",
-    "file": "test/e2e/Upgrade_Strategies_test.go",
-    "type": "It",
-    "name": "aborts before promotion when the pre-promotion hook fails",
-    "path": [
-      "Upgrade Strategies",
-      "Blue/Green Validation Hook Failure",
-      "aborts before promotion when the pre-promotion hook fails"
-    ],
-    "labels": [
-      "upgrade",
-      "upgrades",
-      "cluster",
-      "slow",
-      "bluegreen",
-      "verification",
-      "failure",
-      "case:upgrade-strategies-aborts-before-promotion-when-the-pre-230729f6"
-    ],
-    "domainLabels": [
-      "upgrade",
-      "upgrades",
-      "cluster",
-      "slow",
-      "bluegreen",
-      "verification",
-      "failure"
-    ],
-    "steps": [
-      "Writing a secret before the failed validation hook upgrade",
-      "Triggering a blue/green upgrade guarded by a failing pre-promotion hook",
-      "Waiting for the pre-promotion hook to fail after green finishes syncing",
-      "Verifying the upgrade aborts safely before promotion",
-      "Verifying promotion never starts after the validation hook fails",
-      "Verifying the original cluster remains readable after the failed upgrade"
-    ],
-    "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
-  },
-  {
-    "id": "upgrade-bluegreen-executor-failure-auto-abort",
-    "generatedId": "upgrade-strategies-induces-executor-failure-and-validates-retry-f587a124",
-    "caseLabel": "upgrade-bluegreen-executor-failure-auto-abort",
-    "file": "test/e2e/Upgrade_Strategies_test.go",
-    "type": "It",
-    "name": "induces executor failure and validates retry plus auto-abort behavior",
-    "path": [
-      "Upgrade Strategies",
-      "Failure Scenarios",
-      "induces executor failure and validates retry plus auto-abort behavior"
-    ],
-    "labels": [
-      "upgrade",
-      "upgrades",
-      "cluster",
-      "slow",
-      "failure",
-      "bluegreen",
-      "e2e-anchor",
-      "case:upgrade-bluegreen-executor-failure-auto-abort"
-    ],
-    "domainLabels": [
-      "upgrade",
-      "upgrades",
-      "cluster",
-      "slow",
-      "failure",
-      "bluegreen",
-      "e2e-anchor"
-    ],
-    "steps": [
-      "Triggering a Blue/Green upgrade",
-      "Waiting for upgrade to enter an early execution phase",
-      "Verifying an initial early-phase executor job fails due to induced policy restriction",
-      "Verifying retry job for that action is created and also fails",
-      "Verifying threshold triggers early-phase abort and cluster returns to idle on original version"
-    ],
-    "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
-  },
-  {
-    "id": "upgrade-strategies-triggers-late-phase-rollback-after-promotion-c44db935",
-    "generatedId": "upgrade-strategies-triggers-late-phase-rollback-after-promotion-c44db935",
-    "caseLabel": "upgrade-strategies-triggers-late-phase-rollback-after-promotion-c44db935",
-    "file": "test/e2e/Upgrade_Strategies_test.go",
-    "type": "It",
-    "name": "triggers late-phase rollback after promotion failures and recovers when auth is restored",
-    "path": [
-      "Upgrade Strategies",
-      "Late-Phase Rollback Scenarios",
-      "triggers late-phase rollback after promotion failures and recovers when auth is restored"
-    ],
-    "labels": [
-      "upgrade",
-      "upgrades",
-      "cluster",
-      "slow",
-      "failure",
-      "bluegreen",
-      "rollback",
-      "case:upgrade-strategies-triggers-late-phase-rollback-after-promotion-c44db935"
-    ],
-    "domainLabels": [
-      "upgrade",
-      "upgrades",
-      "cluster",
-      "slow",
-      "failure",
-      "bluegreen",
-      "rollback"
-    ],
-    "steps": [
-      "Triggering a Blue/Green upgrade",
-      "Waiting for Syncing hold before sending a promote request",
-      "Verifying wait-green-synced completes before forcing promotion",
-      "Introducing a realistic temporary auth misconfiguration and sending a promote request",
-      "Verifying the promote request is recorded before promotion starts",
-      "Verifying promotion executor job fails",
-      "Verifying retry promotion job fails and triggers rollback threshold",
-      "Restoring JWT auth role so rollback automation can proceed",
-      "Verifying rollback was initiated",
-      "Verifying rollback completes and cluster returns to stable initial version"
-    ],
-    "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
-  },
-  {
-    "id": "upgrade-strategies-recovers-a-failed-rolling-upgrade-after-5a3c4b87",
-    "generatedId": "upgrade-strategies-recovers-a-failed-rolling-upgrade-after-5a3c4b87",
-    "caseLabel": "upgrade-strategies-recovers-a-failed-rolling-upgrade-after-5a3c4b87",
-    "coverage": [
-      "lifecycle-job-owner-proof",
-      "rolling-retry-rendered-target"
-    ],
-    "file": "test/e2e/Upgrade_Strategies_test.go",
-    "type": "It",
-    "name": "recovers a failed rolling upgrade after a retry request clears stale state",
-    "path": [
-      "Upgrade Strategies",
-      "Rolling Failure Recovery",
-      "recovers a failed rolling upgrade after a retry request clears stale state"
-    ],
-    "labels": [
-      "upgrade",
-      "upgrades",
-      "cluster",
-      "slow",
-      "rolling",
-      "recovery",
-      "case:upgrade-strategies-recovers-a-failed-rolling-upgrade-after-5a3c4b87",
-      "e2e-anchor",
-      "covers:lifecycle-job-owner-proof",
-      "covers:rolling-retry-rendered-target"
-    ],
-    "domainLabels": [
-      "upgrade",
-      "upgrades",
-      "cluster",
-      "slow",
-      "rolling",
-      "recovery",
-      "e2e-anchor"
-    ],
-    "steps": [
-      "Triggering a rolling upgrade with a bad non-semver image tag",
-      "Waiting for the rolling upgrade to initialize",
-      "Waiting for the first target to run the broken image before expiring its readiness deadline",
-      "Forcing the real timeout/retry path without waiting ten minutes",
-      "Injecting a stale deterministic step-down job for the retry cleanup path",
-      "Restoring the target image and requesting a rolling retry",
-      "Verifying retry preparation clears failed status, records the handled request, and removes the stale step-down job",
-      "Verifying the rolling upgrade resumes and completes successfully"
-    ],
-    "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
-  },
-  {
-    "id": "upgrade-strategies-retries-a-failed-rolling-pre-upgrade-fade7ad8",
-    "generatedId": "upgrade-strategies-retries-a-failed-rolling-pre-upgrade-fade7ad8",
-    "caseLabel": "upgrade-strategies-retries-a-failed-rolling-pre-upgrade-fade7ad8",
-    "file": "test/e2e/Upgrade_Strategies_test.go",
-    "type": "It",
-    "name": "retries a failed rolling pre-upgrade snapshot before starting rollout",
-    "path": [
-      "Upgrade Strategies",
-      "Rolling Snapshot Recovery",
-      "retries a failed rolling pre-upgrade snapshot before starting rollout"
-    ],
-    "labels": [
-      "upgrade",
-      "upgrades",
-      "cluster",
-      "slow",
-      "rolling",
-      "snapshot",
-      "recovery",
-      "case:upgrade-strategies-retries-a-failed-rolling-pre-upgrade-fade7ad8"
-    ],
-    "domainLabels": [
-      "upgrade",
-      "upgrades",
-      "cluster",
-      "slow",
-      "rolling",
-      "snapshot",
-      "recovery"
-    ],
-    "steps": [
-      "Triggering a rolling upgrade with pre-upgrade snapshots enabled",
-      "Waiting for the first pre-upgrade snapshot job to fail while rollout stays blocked",
-      "Repairing the backup policy in OpenBao without changing the cluster generation",
-      "Verifying the failed snapshot job is recycled and a fresh attempt succeeds",
-      "Verifying the rolling upgrade proceeds only after the snapshot succeeds"
-    ],
-    "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
-  },
-  {
-    "id": "upgrade-rolling-happy-path",
-    "generatedId": "upgrade-strategies-performs-rolling-upgrade-2302a23d",
-    "caseLabel": "upgrade-rolling-happy-path",
-    "coverage": [
-      "lifecycle-job-owner-proof"
-    ],
-    "file": "test/e2e/Upgrade_Strategies_test.go",
-    "type": "It",
-    "name": "performs rolling upgrade",
-    "path": [
-      "Upgrade Strategies",
-      "Rolling Upgrade",
-      "performs rolling upgrade"
-    ],
-    "labels": [
-      "upgrade",
-      "upgrades",
-      "cluster",
-      "slow",
-      "rolling",
-      "e2e-anchor",
-      "case:upgrade-rolling-happy-path",
-      "covers:lifecycle-job-owner-proof",
-      "read-replicas",
-      "read-replicas-rolling"
-    ],
-    "domainLabels": [
-      "upgrade",
-      "upgrades",
-      "cluster",
-      "slow",
-      "rolling",
-      "e2e-anchor",
-      "read-replicas",
-      "read-replicas-rolling"
-    ],
-    "steps": [
-      "Writing a secret before upgrade",
-      "Holding the highest ordinal voter until the probe edit is observed",
-      "Triggering upgrade",
-      "Verifying the steady read pool and editing the probe while the first voter replacement is pending",
-      "Verifying the voter rollout starts on the target version",
-      "Monitoring rolling invariants during upgrade",
-      "Verifying rolling step-down jobs are deterministic and successful",
-      "Verifying secret persists after upgrade",
-      "Verifying upgrade metrics reflect idle state"
-    ],
-    "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
-  },
-  {
-    "id": "upgrade-bluegreen-safe-mode-break-glass-recovery",
-    "generatedId": "upgrade-strategies-acknowledges-break-glass-and-resumes-rollback-f99ce2fa",
-    "caseLabel": "upgrade-bluegreen-safe-mode-break-glass-recovery",
-    "file": "test/e2e/Upgrade_Strategies_test.go",
-    "type": "It",
-    "name": "acknowledges break glass and resumes rollback after the upgrade policy is repaired",
-    "path": [
-      "Upgrade Strategies",
-      "Safe Mode (chaos)",
-      "acknowledges break glass and resumes rollback after the upgrade policy is repaired"
-    ],
-    "labels": [
-      "upgrade",
-      "upgrades",
-      "cluster",
-      "slow",
-      "chaos",
-      "bluegreen",
-      "case:upgrade-bluegreen-safe-mode-break-glass-recovery"
-    ],
-    "domainLabels": [
-      "upgrade",
-      "upgrades",
-      "cluster",
-      "slow",
-      "chaos",
-      "bluegreen"
-    ],
-    "steps": [
-      "Repairing the broken upgrade policy inside OpenBao",
-      "Acknowledging break glass with the current nonce",
-      "Verifying break glass deactivates and rollback resumes",
-      "Verifying rollback completes and the cluster returns to the original version"
-    ],
-    "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
-  },
-  {
-    "id": "upgrade-bluegreen-safe-mode-consensus-repair-failure",
-    "generatedId": "upgrade-strategies-enters-safe-mode-when-rollback-consensus-e82ce327",
-    "caseLabel": "upgrade-bluegreen-safe-mode-consensus-repair-failure",
-    "file": "test/e2e/Upgrade_Strategies_test.go",
-    "type": "It",
-    "name": "enters safe mode when rollback consensus repair job fails",
-    "path": [
-      "Upgrade Strategies",
-      "Safe Mode (chaos)",
-      "enters safe mode when rollback consensus repair job fails"
-    ],
-    "labels": [
-      "upgrade",
-      "upgrades",
-      "cluster",
-      "slow",
-      "chaos",
-      "bluegreen",
-      "case:upgrade-bluegreen-safe-mode-consensus-repair-failure"
-    ],
-    "domainLabels": [
-      "upgrade",
-      "upgrades",
-      "cluster",
-      "slow",
-      "chaos",
-      "bluegreen"
-    ],
-    "steps": [
-      "Writing a secret before upgrade",
-      "Triggering a Blue/Green upgrade",
-      "Waiting for Green revision to be created",
-      "Verifying Blue pods are still on initial version and Green pods are on target version",
-      "Forcing rollback",
-      "Waiting for rollback to start",
-      "Finding the rollback consensus repair job",
-      "Waiting for the rollback consensus repair job to fail",
-      "Verifying secret persists in safe mode",
-      "Asserting safe mode is set on the cluster"
-    ],
-    "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
-  },
-  {
-    "id": "idle-upgrade-strategy-switch",
-    "generatedId": "upgrade-strategy-switch-switches-both-directions-at-idle-and-ac0fc484",
-    "caseLabel": "idle-upgrade-strategy-switch",
-    "coverage": [
-      "upgrade-strategy-switch",
-      "stable-workload-identity"
-    ],
-    "file": "test/e2e/Upgrade_Strategy_Switch_test.go",
-    "type": "It",
-    "name": "switches both directions at idle and preserves the active workload",
-    "path": [
-      "Upgrade Strategy Switching",
-      "switches both directions at idle and preserves the active workload"
-    ],
-    "labels": [
-      "upgrade",
-      "rolling",
-      "bluegreen",
-      "slow",
-      "case:idle-upgrade-strategy-switch",
-      "covers:upgrade-strategy-switch",
-      "covers:stable-workload-identity"
-    ],
-    "domainLabels": [
-      "upgrade",
-      "rolling",
-      "bluegreen",
-      "slow"
-    ],
-    "steps": [
-      "recording the initial rolling StatefulSet identity",
-      "switching only the idle strategy from RollingUpdate to BlueGreen",
-      "performing a blue-green upgrade to the intermediate version",
-      "switching only the idle strategy from BlueGreen to RollingUpdate",
-      "keeping the promoted Pods intact after the strategy handoff",
-      "performing a rolling upgrade to the final version against the same StatefulSet"
-    ],
-    "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
-  },
-  {
-    "id": "bluegreen-target-drift-restart",
-    "generatedId": "upgrade-target-drift-abandons-an-outdated-green-revision-without-0a3dcf0d",
-    "caseLabel": "bluegreen-target-drift-restart",
-    "coverage": [
-      "bluegreen-drift",
-      "target-revision-drift",
-      "stale-green-cleanup"
-    ],
-    "file": "test/e2e/Upgrade_Target_Drift_test.go",
-    "type": "It",
-    "name": "abandons an outdated green revision without rolling back",
-    "path": [
-      "Upgrade Strategies: Blue/Green Drift",
-      "abandons an outdated green revision without rolling back"
-    ],
-    "labels": [
-      "upgrade",
-      "bluegreen",
-      "slow",
-      "case:bluegreen-target-drift-restart",
-      "e2e-anchor",
-      "covers:bluegreen-drift",
-      "covers:target-revision-drift",
-      "covers:stale-green-cleanup"
-    ],
-    "domainLabels": [
-      "upgrade",
-      "bluegreen",
-      "slow",
-      "e2e-anchor"
-    ],
-    "steps": [
-      "recording Blue ownership and data before the aborted upgrade",
-      "starting a blue/green upgrade",
-      "waiting for the first green revision to enter an early phase",
-      "changing the desired target image while the first green revision is still in flight",
-      "verifying the stale green workload is cleaned up",
-      "verifying abort preserves Blue and both revisions' recorded data claims",
-      "verifying the stale target is abandoned before any rollback",
-      "verifying no stale workload remains in the namespace"
-    ],
-    "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
-  },
-  {
-    "id": "upgrade-protocol-boundary",
-    "generatedId": "upgrade-version-boundary-rejects-a-pre-2-6-crossing-e78a85ce",
-    "caseLabel": "upgrade-protocol-boundary",
-    "coverage": [
-      "upgrade-version-compatibility"
-    ],
-    "file": "test/e2e/Upgrade_Version_Boundary_test.go",
-    "type": "It",
-    "name": "rejects a pre-2.6 crossing in both strategies without replacing voters",
-    "path": [
-      "Upgrade protocol boundary",
-      "rejects a pre-2.6 crossing in both strategies without replacing voters"
-    ],
-    "labels": [
-      "upgrade",
-      "rolling",
-      "case:upgrade-protocol-boundary",
-      "covers:upgrade-version-compatibility",
-      "e2e-anchor"
-    ],
-    "domainLabels": [
-      "upgrade",
-      "rolling",
-      "e2e-anchor"
-    ],
-    "steps": [
-      "clearing only the rejected version request before any strategy change"
-    ],
-    "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
-  },
-  {
     "id": "anti-tamper-configmap-delete-blocked",
     "generatedId": "anti-tamper-policy-prevents-deletion-of-the-managed-configmap-19c6bc2c",
     "caseLabel": "anti-tamper-configmap-delete-blocked",
@@ -3329,9 +32,7 @@
     ],
     "steps": null,
     "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
+    "pending": false
   },
   {
     "id": "anti-tamper-statefulset-delete-blocked",
@@ -3366,9 +67,7 @@
     ],
     "steps": null,
     "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
+    "pending": false
   },
   {
     "id": "dr-azure-retention",
@@ -3402,14 +101,11 @@
       "e2e-anchor"
     ],
     "steps": [
-      "waiting for the first backup and retention to release the operation lock",
       "retaining one snapshot and creating another verified backup",
       "checking that the worker retains storage identity without OpenBao authentication"
     ],
     "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
+    "pending": false
   },
   {
     "id": "dr-azure-provider-backup-smoke",
@@ -3449,13 +145,10 @@
       "forcing a reconcile after the manual Azure backup trigger",
       "waiting for an Azure backup job to be created",
       "keeping the Development emulator path independent of Hardened Azure identity selection",
-      "waiting for the Azure backup job to complete successfully",
-      "retaining the observed Azure Job's backup key for restore"
+      "waiting for the Azure backup job to complete successfully"
     ],
     "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
+    "pending": false
   },
   {
     "id": "backup-restore-restores-from-azure-backup-using-openbaorestore-b3ea354a",
@@ -3490,9 +183,7 @@
       "creating an OpenBaoRestore resource from the Azure backup key"
     ],
     "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
+    "pending": false
   },
   {
     "id": "dr-gcs-provider-backup-smoke",
@@ -3534,9 +225,7 @@
       "waiting for the GCS backup job to complete successfully"
     ],
     "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
+    "pending": false
   },
   {
     "id": "dr-s3-restorable-backup",
@@ -3578,16 +267,12 @@
       "read-replicas-restore"
     ],
     "steps": [
-      "Writing a secret before backup",
-      "waiting for the source operation lock before requesting a new snapshot",
-      "waiting for the S3 backup job to complete successfully",
-      "waiting for a new snapshot that includes the pre-backup secret",
-      "retaining the observed S3 Job's backup key for restore"
+      "writing and reading the original value before backup",
+      "verifying a new snapshot from the requested S3 backup Job",
+      "changing the live value after the upload"
     ],
     "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
+    "pending": false
   },
   {
     "id": "backup-restore-handles-transient-s3-auth-failure-with-10300347",
@@ -3621,19 +306,15 @@
       "failure-injection"
     ],
     "steps": [
-      "injecting invalid backup credentials",
+      "injecting invalid credentials only on the manual source",
       "triggering a manual backup with invalid credentials",
-      "waiting for backup activity",
-      "restarting the controller while failed backup status is being reconciled",
-      "observing failure status with invalid credentials",
-      "restoring valid credentials and retriggering backup",
-      "verifying backup recovery clears stale failure fields",
-      "ensuring backup operation lock is released after recovery"
+      "replacing the controller after observing the failed attempt's Job",
+      "verifying exactly one failure and the previous successful snapshot",
+      "restoring credentials and writing a distinct value for the retry",
+      "verifying a new Job clears the failure and releases the backup lock"
     ],
     "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
+    "pending": false
   },
   {
     "id": "dr-s3-restore-cr",
@@ -3671,18 +352,16 @@
       "read-replicas-restore"
     ],
     "steps": [
+      "checking that the source value changed after the selected upload",
       "recording voter Pod identities before restore",
-      "verifying restore configuration is accepted before execution",
       "verifying the operator did not restart voters on HTTP acceptance",
       "acknowledging recovery and waiting for managed voter and read-replica restarts",
-      "Verifying secret persists after restore",
+      "verifying the snapshot replaced the newer live value",
       "Verifying restore metrics are emitted",
       "running a new backup while the released restore remains Unknown"
     ],
     "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
+    "pending": false
   },
   {
     "id": "dr-s3-restore-controller-restart",
@@ -3718,56 +397,1174 @@
       "failure-injection"
     ],
     "steps": [
-      "switching the idle cluster to BlueGreen so voters use OnDelete",
-      "waiting for restore to enter Running phase",
-      "restarting controller deployment during restore execution",
-      "authorizing managed voter and read-replica restarts"
+      "waiting for the previous restore hold to clear and the rolling workload to settle",
+      "replacing the controller after observing the restore enter Running",
+      "replacing the controller during the hold and verifying the original claim for one minute",
+      "authorizing managed voter and read-replica restarts",
+      "verifying the recovered upload replaced the live value"
     ],
     "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
+    "pending": false
   },
   {
-    "id": "dr-s3-initial-schedule",
-    "generatedId": "backup-restore-starts-the-first-scheduled-s3-backup-519ec7a4",
-    "caseLabel": "dr-s3-initial-schedule",
-    "file": "test/e2e/backup_restore_test.go",
+    "id": "deletion-policy-delete-all",
+    "generatedId": "cluster-deletionpolicy-deletes-pvcs-and-secrets-when-policy-24a8837f",
+    "caseLabel": "deletion-policy-delete-all",
+    "coverage": [
+      "deletion-policy",
+      "pvc-cleanup",
+      "recoverability-secret-cleanup",
+      "tls-secret-cleanup"
+    ],
+    "file": "test/e2e/cluster_deletionpolicy_test.go",
     "type": "It",
-    "name": "starts the first scheduled S3 backup",
+    "name": "deletes PVCs and Secrets when policy is DeleteAll",
     "path": [
-      "DR: Storage Providers Backup \u0026 Restore",
-      "S3 Backup \u0026 Restore with RustFS",
-      "starts the first scheduled S3 backup"
+      "Cluster Lifecycle: Deletion Policy",
+      "deletes PVCs and Secrets when policy is DeleteAll"
     ],
     "labels": [
-      "dr",
-      "backup",
-      "restore",
-      "storage-providers",
-      "nightly",
-      "slow",
-      "e2e-anchor",
-      "case:dr-s3-initial-schedule"
+      "lifecycle",
+      "cluster",
+      "deletion",
+      "case:deletion-policy-delete-all",
+      "covers:deletion-policy",
+      "covers:pvc-cleanup",
+      "covers:recoverability-secret-cleanup",
+      "covers:tls-secret-cleanup"
     ],
     "domainLabels": [
-      "dr",
-      "backup",
-      "restore",
-      "storage-providers",
-      "nightly",
+      "lifecycle",
+      "cluster",
+      "deletion"
+    ],
+    "steps": null,
+    "focused": false,
+    "pending": false
+  },
+  {
+    "id": "deletion-policy-delete-pvcs",
+    "generatedId": "cluster-deletionpolicy-deletes-pvcs-and-secrets-when-policy-6e1b4a3c",
+    "caseLabel": "deletion-policy-delete-pvcs",
+    "coverage": [
+      "deletion-policy",
+      "pvc-cleanup",
+      "recoverability-secret-cleanup"
+    ],
+    "file": "test/e2e/cluster_deletionpolicy_test.go",
+    "type": "It",
+    "name": "deletes PVCs and Secrets when policy is DeletePVCs",
+    "path": [
+      "Cluster Lifecycle: Deletion Policy",
+      "deletes PVCs and Secrets when policy is DeletePVCs"
+    ],
+    "labels": [
+      "lifecycle",
+      "cluster",
+      "deletion",
+      "case:deletion-policy-delete-pvcs",
+      "covers:deletion-policy",
+      "covers:pvc-cleanup",
+      "covers:recoverability-secret-cleanup"
+    ],
+    "domainLabels": [
+      "lifecycle",
+      "cluster",
+      "deletion"
+    ],
+    "steps": null,
+    "focused": false,
+    "pending": false
+  },
+  {
+    "id": "deletion-policy-retain",
+    "generatedId": "cluster-deletionpolicy-retains-pvcs-and-recoverability-secrets-when-38c0284a",
+    "caseLabel": "deletion-policy-retain",
+    "coverage": [
+      "deletion-policy",
+      "pvc-retention",
+      "recoverability-secret-retention"
+    ],
+    "file": "test/e2e/cluster_deletionpolicy_test.go",
+    "type": "It",
+    "name": "retains PVCs and recoverability secrets when policy is Retain",
+    "path": [
+      "Cluster Lifecycle: Deletion Policy",
+      "retains PVCs and recoverability secrets when policy is Retain"
+    ],
+    "labels": [
+      "lifecycle",
+      "cluster",
+      "deletion",
+      "case:deletion-policy-retain",
+      "covers:deletion-policy",
+      "covers:pvc-retention",
+      "covers:recoverability-secret-retention"
+    ],
+    "domainLabels": [
+      "lifecycle",
+      "cluster",
+      "deletion"
+    ],
+    "steps": null,
+    "focused": false,
+    "pending": false
+  },
+  {
+    "id": "cluster-lifecycle-creates-a-cluster-with-1-replica-9792a98c",
+    "generatedId": "cluster-lifecycle-creates-a-cluster-with-1-replica-b3e1facc",
+    "caseLabel": "cluster-lifecycle-creates-a-cluster-with-1-replica-9792a98c",
+    "file": "test/e2e/cluster_lifecycle_test.go",
+    "type": "It",
+    "name": "creates a cluster with 1 replica and verifies autopilot min_quorum=1",
+    "path": [
+      "Cluster Lifecycle",
+      "Development Profile: Scaling with Autopilot Reconciliation",
+      "creates a cluster with 1 replica and verifies autopilot min_quorum=1"
+    ],
+    "labels": [
+      "lifecycle",
+      "cluster",
+      "profile-development",
+      "scaling",
+      "autopilot",
+      "smoke",
+      "case:cluster-lifecycle-creates-a-cluster-with-1-replica-9792a98c"
+    ],
+    "domainLabels": [
+      "lifecycle",
+      "cluster",
+      "profile-development",
+      "scaling",
+      "autopilot",
+      "smoke"
+    ],
+    "steps": [
+      "waiting for StatefulSet to be ready with 1 replica",
+      "waiting for Available condition",
+      "waiting for SelfInit to complete (SelfInitialized status)",
+      "ensuring public service exists for autopilot verification",
+      "allowing five seconds for the initial Autopilot update",
+      "verifying Raft Autopilot min_quorum=1 (Development profile with 1 replica)",
+      "confirming the initial voting member and recording a value before resizing"
+    ],
+    "focused": false,
+    "pending": false
+  },
+  {
+    "id": "cluster-lifecycle-scales-down-to-1-replica-remains-f03c312f",
+    "generatedId": "cluster-lifecycle-scales-down-to-1-replica-remains-b50f3aef",
+    "caseLabel": "cluster-lifecycle-scales-down-to-1-replica-remains-f03c312f",
+    "file": "test/e2e/cluster_lifecycle_test.go",
+    "type": "It",
+    "name": "scales down to 1 replica, remains responsive, and verifies autopilot min_quorum=1",
+    "path": [
+      "Cluster Lifecycle",
+      "Development Profile: Scaling with Autopilot Reconciliation",
+      "scales down to 1 replica, remains responsive, and verifies autopilot min_quorum=1"
+    ],
+    "labels": [
+      "lifecycle",
+      "cluster",
+      "profile-development",
+      "scaling",
+      "autopilot",
+      "smoke",
+      "case:cluster-lifecycle-scales-down-to-1-replica-remains-f03c312f"
+    ],
+    "domainLabels": [
+      "lifecycle",
+      "cluster",
+      "profile-development",
+      "scaling",
+      "autopilot",
+      "smoke"
+    ],
+    "steps": [
+      "updating cluster to 1 replica",
+      "waiting for the StatefulSet to have at least 1 ready replica",
+      "confirming exactly 1 ready StatefulSet replica",
+      "waiting for Available condition after scale down",
+      "getting public service for autopilot verification",
+      "triggering reconcile after scale down so autopilot settings are refreshed promptly",
+      "verifying Raft Autopilot min_quorum=1 (Development profile with 1 replica)",
+      "confirming the serving voting members and reading the pre-resize value",
+      "verifying the remaining cluster still serves JWT-authenticated KV traffic"
+    ],
+    "focused": false,
+    "pending": false
+  },
+  {
+    "id": "cluster-lifecycle-scales-up-to-3-replicas-and-9bd63a38",
+    "generatedId": "cluster-lifecycle-scales-up-to-3-replicas-and-308877f8",
+    "caseLabel": "cluster-lifecycle-scales-up-to-3-replicas-and-9bd63a38",
+    "file": "test/e2e/cluster_lifecycle_test.go",
+    "type": "It",
+    "name": "scales up to 3 replicas and verifies autopilot min_quorum=3",
+    "path": [
+      "Cluster Lifecycle",
+      "Development Profile: Scaling with Autopilot Reconciliation",
+      "scales up to 3 replicas and verifies autopilot min_quorum=3"
+    ],
+    "labels": [
+      "lifecycle",
+      "cluster",
+      "profile-development",
+      "scaling",
+      "autopilot",
+      "smoke",
+      "case:cluster-lifecycle-scales-up-to-3-replicas-and-9bd63a38"
+    ],
+    "domainLabels": [
+      "lifecycle",
+      "cluster",
+      "profile-development",
+      "scaling",
+      "autopilot",
+      "smoke"
+    ],
+    "steps": [
+      "updating cluster to 3 replicas",
+      "waiting for the StatefulSet to reach at least 3 ready replicas",
+      "confirming exactly 3 ready StatefulSet replicas",
+      "getting public service for autopilot verification",
+      "triggering reconcile after scale up so autopilot settings are refreshed promptly",
+      "verifying Raft Autopilot min_quorum=3 (Development profile with 3 replicas)",
+      "confirming the serving voting members and reading the pre-resize value"
+    ],
+    "focused": false,
+    "pending": false
+  },
+  {
+    "id": "cluster-lifecycle-requires-target-self-init-for-new-clusters",
+    "generatedId": "cluster-lifecycle-requires-target-self-init-for-new-f494925f",
+    "caseLabel": "cluster-lifecycle-requires-target-self-init-for-new-clusters",
+    "file": "test/e2e/cluster_lifecycle_test.go",
+    "type": "It",
+    "name": "requires Target self-init for new clusters and revokes the bootstrap root token",
+    "path": [
+      "Cluster Lifecycle",
+      "Development Profile: Target Self-Initialization",
+      "requires Target self-init for new clusters and revokes the bootstrap root token"
+    ],
+    "labels": [
+      "lifecycle",
+      "cluster",
+      "profile-development",
+      "case:cluster-lifecycle-requires-target-self-init-for-new-clusters"
+    ],
+    "domainLabels": [
+      "lifecycle",
+      "cluster",
+      "profile-development"
+    ],
+    "steps": [
+      "waiting for Secrets to be created",
+      "rejecting a new standard-init Shared cluster",
+      "waiting for native self-initialization without a stored root token"
+    ],
+    "focused": false,
+    "pending": false
+  },
+  {
+    "id": "cluster-lifecycle-creates-an-openbaocluster-and-converges-to-00cd448b",
+    "generatedId": "cluster-lifecycle-creates-an-openbaocluster-and-converges-to-642295cb",
+    "caseLabel": "cluster-lifecycle-creates-an-openbaocluster-and-converges-to-00cd448b",
+    "file": "test/e2e/cluster_lifecycle_test.go",
+    "type": "It",
+    "name": "creates an OpenBaoCluster and converges to Available",
+    "path": [
+      "Cluster Lifecycle",
+      "Tenant + Cluster lifecycle (Self-Init)",
+      "creates an OpenBaoCluster and converges to Available"
+    ],
+    "labels": [
+      "lifecycle",
+      "cluster",
+      "critical",
+      "tenant",
+      "case:cluster-lifecycle-creates-an-openbaocluster-and-converges-to-00cd448b"
+    ],
+    "domainLabels": [
+      "lifecycle",
+      "cluster",
+      "critical",
+      "tenant"
+    ],
+    "steps": [
+      "waiting for OpenBaoCluster to be observed by the API server",
+      "waiting for StatefulSet to be created",
+      "triggering a reconcile and waiting for Available condition",
+      "verifying the approved policy bundle was reconciled",
+      "verifying reconcile metrics are emitted for the cluster",
+      "verifying Raft Autopilot is configured"
+    ],
+    "focused": false,
+    "pending": false
+  },
+  {
+    "id": "cluster-lifecycle-expands-storage-by-increasing-spec-storage-212f934d",
+    "generatedId": "cluster-lifecycle-expands-storage-by-increasing-spec-storage-aea0038d",
+    "caseLabel": "cluster-lifecycle-expands-storage-by-increasing-spec-storage-212f934d",
+    "file": "test/e2e/cluster_lifecycle_test.go",
+    "type": "It",
+    "name": "expands storage by increasing spec.storage.size (if supported)",
+    "path": [
+      "Cluster Lifecycle",
+      "Tenant + Cluster lifecycle (Self-Init)",
+      "expands storage by increasing spec.storage.size (if supported)"
+    ],
+    "labels": [
+      "lifecycle",
+      "cluster",
+      "critical",
+      "tenant",
+      "case:cluster-lifecycle-expands-storage-by-increasing-spec-storage-212f934d"
+    ],
+    "domainLabels": [
+      "lifecycle",
+      "cluster",
+      "critical",
+      "tenant"
+    ],
+    "steps": [
+      "waiting for the data PVC to exist",
+      "capturing the current pod UID (to detect potential restarts)",
+      "updating OpenBaoCluster spec.storage.size from 1Gi to 2Gi",
+      "waiting for the PVC storage request to be updated by the operator",
+      "ensuring the cluster remains Available",
+      "waiting for the pod to restart OR the filesystem resize to complete"
+    ],
+    "focused": false,
+    "pending": false
+  },
+  {
+    "id": "cluster-lifecycle-provisions-tenant-rbac-via-openbaotenant-1798196a",
+    "generatedId": "cluster-lifecycle-provisions-tenant-rbac-via-openbaotenant-6ecbcfaa",
+    "caseLabel": "cluster-lifecycle-provisions-tenant-rbac-via-openbaotenant-1798196a",
+    "file": "test/e2e/cluster_lifecycle_test.go",
+    "type": "It",
+    "name": "provisions tenant RBAC via OpenBaoTenant",
+    "path": [
+      "Cluster Lifecycle",
+      "Tenant + Cluster lifecycle (Self-Init)",
+      "provisions tenant RBAC via OpenBaoTenant"
+    ],
+    "labels": [
+      "lifecycle",
+      "cluster",
+      "critical",
+      "tenant",
+      "case:cluster-lifecycle-provisions-tenant-rbac-via-openbaotenant-1798196a"
+    ],
+    "domainLabels": [
+      "lifecycle",
+      "cluster",
+      "critical",
+      "tenant"
+    ],
+    "steps": [
+      "verifying OpenBaoTenant is provisioned"
+    ],
+    "focused": false,
+    "pending": false
+  },
+  {
+    "id": "wrapper-graceful-pod-termination",
+    "generatedId": "cluster-lifecycle-terminates-openbao-gracefully-when-deleting-a-f4932d7e",
+    "caseLabel": "wrapper-graceful-pod-termination",
+    "file": "test/e2e/cluster_lifecycle_test.go",
+    "type": "It",
+    "name": "terminates OpenBao gracefully when deleting a Pod",
+    "path": [
+      "Cluster Lifecycle",
+      "Tenant + Cluster lifecycle (Self-Init)",
+      "terminates OpenBao gracefully when deleting a Pod"
+    ],
+    "labels": [
+      "lifecycle",
+      "cluster",
+      "critical",
+      "tenant",
+      "case:wrapper-graceful-pod-termination"
+    ],
+    "domainLabels": [
+      "lifecycle",
+      "cluster",
+      "critical",
+      "tenant"
+    ],
+    "steps": [
+      "retaining the terminating Pod until its child exit status can be inspected",
+      "deleting the Pod with its normal termination grace period",
+      "releasing the Pod and waiting for its replacement to become ready"
+    ],
+    "focused": false,
+    "pending": false
+  },
+  {
+    "id": "cluster-lifecycle-writes-file-audit-records-to-managed-fd0d4c2f",
+    "generatedId": "cluster-lifecycle-writes-file-audit-records-to-managed-16d962ef",
+    "caseLabel": "cluster-lifecycle-writes-file-audit-records-to-managed-fd0d4c2f",
+    "file": "test/e2e/cluster_lifecycle_test.go",
+    "type": "It",
+    "name": "writes file audit records to managed audit storage",
+    "path": [
+      "Cluster Lifecycle",
+      "Tenant + Cluster lifecycle (Self-Init)",
+      "writes file audit records to managed audit storage"
+    ],
+    "labels": [
+      "lifecycle",
+      "cluster",
+      "critical",
+      "tenant",
+      "case:cluster-lifecycle-writes-file-audit-records-to-managed-fd0d4c2f",
+      "audit"
+    ],
+    "domainLabels": [
+      "lifecycle",
+      "cluster",
+      "critical",
+      "tenant",
+      "audit"
+    ],
+    "steps": [
+      "waiting for audit file storage readiness",
+      "verifying the managed audit PVC is Bound and RWX",
+      "waiting for SelfInit to create the JWT role used by the audit request",
+      "triggering an audited OpenBao API request",
+      "reading audit records through a collector-style read-only PVC mount"
+    ],
+    "focused": false,
+    "pending": false
+  },
+  {
+    "id": "network-addresses-and-policy",
+    "generatedId": "cluster-networking-advertises-valid-pod-ip-urls-and-74fb00d3",
+    "caseLabel": "network-addresses-and-policy",
+    "coverage": [
+      "pod-ip-advertisement",
+      "network-policy-enforcement"
+    ],
+    "file": "test/e2e/cluster_networking_test.go",
+    "type": "It",
+    "name": "advertises valid Pod IP URLs and enforces workload egress policy",
+    "path": [
+      "Cluster Networking",
+      "advertises valid Pod IP URLs and enforces workload egress policy"
+    ],
+    "labels": [
+      "networking",
+      "critical",
+      "case:network-addresses-and-policy",
+      "e2e-anchor",
+      "covers:pod-ip-advertisement",
+      "covers:network-policy-enforcement"
+    ],
+    "domainLabels": [
+      "networking",
+      "critical",
+      "e2e-anchor"
+    ],
+    "steps": null,
+    "focused": false,
+    "pending": false
+  },
+  {
+    "id": "network-external-tls-and-policy",
+    "generatedId": "cluster-networking-uses-external-tls-with-only-the-84cce767",
+    "caseLabel": "network-external-tls-and-policy",
+    "coverage": [
+      "pod-ip-advertisement",
+      "network-policy-enforcement"
+    ],
+    "file": "test/e2e/cluster_networking_test.go",
+    "type": "It",
+    "name": "uses External TLS with only the stable server name",
+    "path": [
+      "Cluster Networking",
+      "uses External TLS with only the stable server name"
+    ],
+    "labels": [
+      "networking",
+      "critical",
+      "case:network-external-tls-and-policy",
+      "e2e-anchor",
+      "covers:pod-ip-advertisement",
+      "covers:network-policy-enforcement"
+    ],
+    "domainLabels": [
+      "networking",
+      "critical",
+      "e2e-anchor"
+    ],
+    "steps": null,
+    "focused": false,
+    "pending": false
+  },
+  {
+    "id": "hardened-rolling-upgrade",
+    "generatedId": "cluster-profile-hardened-performs-a-hardened-rolling-upgrade-0eb5d0ef",
+    "caseLabel": "hardened-rolling-upgrade",
+    "file": "test/e2e/cluster_profile_hardened_test.go",
+    "type": "It",
+    "name": "performs a hardened rolling upgrade",
+    "path": [
+      "Hardened profile (External TLS + Transit auto-unseal + SelfInit)",
+      "Hardened Rolling Upgrade",
+      "performs a hardened rolling upgrade"
+    ],
+    "labels": [
+      "profile-hardened",
+      "security",
+      "cluster",
+      "upgrade",
+      "rolling",
+      "hardened",
+      "case:hardened-rolling-upgrade"
+    ],
+    "domainLabels": [
+      "profile-hardened",
+      "security",
+      "cluster",
+      "upgrade",
+      "rolling",
+      "hardened"
+    ],
+    "steps": [
+      "verifying the tenant is provisioned for the hardened upgrade cluster",
+      "ensuring the transit credentials secret exists for hardened cluster unseal",
+      "creating external TLS secrets for the hardened upgrade cluster",
+      "creating a hardened cluster configured for rolling upgrades",
+      "writing a secret before the hardened upgrade",
+      "triggering the hardened rolling upgrade",
+      "verifying the hardened rolling upgrade starts",
+      "waiting for the hardened rolling upgrade to complete",
+      "verifying the test secret persists after the hardened upgrade"
+    ],
+    "focused": false,
+    "pending": false
+  },
+  {
+    "id": "hardened-self-init-auto-unseal",
+    "generatedId": "cluster-profile-hardened-creates-a-hardened-cluster-that-self-8008695d",
+    "caseLabel": "hardened-self-init-auto-unseal",
+    "file": "test/e2e/cluster_profile_hardened_test.go",
+    "type": "It",
+    "name": "creates a Hardened cluster that self-initializes and stays unsealed across restarts",
+    "path": [
+      "Hardened profile (External TLS + Transit auto-unseal + SelfInit)",
+      "creates a Hardened cluster that self-initializes and stays unsealed across restarts"
+    ],
+    "labels": [
+      "profile-hardened",
+      "security",
+      "cluster",
+      "case:hardened-self-init-auto-unseal"
+    ],
+    "domainLabels": [
+      "profile-hardened",
+      "security",
+      "cluster"
+    ],
+    "steps": [
+      "creating external TLS secrets required for TLS mode External",
+      "verifying transit token secret can be read from file and access infra-bao transit key",
+      "waiting for OpenBaoCluster to be observed by the API server",
+      "verifying NetworkPolicy was created",
+      "checking for prerequisite resources (ConfigMap and TLS Secrets)",
+      "waiting for StatefulSet to be created",
+      "waiting for the StatefulSet pod to become Ready (proves auto-unseal worked)",
+      "waiting for status.initialized=true (self-init, no operator init)",
+      "triggering reconcile to ensure status is updated",
+      "verifying the encrypted recovery-key backup exists for the declared recipients",
+      "verifying the documented hardened production readiness condition",
+      "asserting root token and static unseal secrets do NOT exist",
+      "deleting pods to verify auto-unseal works after restart (maintenance mode)"
+    ],
+    "focused": false,
+    "pending": false
+  },
+  {
+    "id": "cluster-profile-hardened-provisions-tenant-rbac-via-openbaotenant-90cecec2",
+    "generatedId": "cluster-profile-hardened-provisions-tenant-rbac-via-openbaotenant-e24ef7a2",
+    "caseLabel": "cluster-profile-hardened-provisions-tenant-rbac-via-openbaotenant-90cecec2",
+    "file": "test/e2e/cluster_profile_hardened_test.go",
+    "type": "It",
+    "name": "provisions tenant RBAC via OpenBaoTenant",
+    "path": [
+      "Hardened profile (External TLS + Transit auto-unseal + SelfInit)",
+      "provisions tenant RBAC via OpenBaoTenant"
+    ],
+    "labels": [
+      "profile-hardened",
+      "security",
+      "cluster",
+      "case:cluster-profile-hardened-provisions-tenant-rbac-via-openbaotenant-90cecec2"
+    ],
+    "domainLabels": [
+      "profile-hardened",
+      "security",
+      "cluster"
+    ],
+    "steps": [
+      "verifying OpenBaoTenant is provisioned"
+    ],
+    "focused": false,
+    "pending": false
+  },
+  {
+    "id": "hardened-external-ml-dsa-rollover",
+    "generatedId": "cluster-profile-hardened-rolls-a-hardened-external-tls-cluster-db66b773",
+    "caseLabel": "hardened-external-ml-dsa-rollover",
+    "coverage": [
+      "ml-dsa-ca-rollover",
+      "raft-rejoin"
+    ],
+    "file": "test/e2e/cluster_profile_hardened_test.go",
+    "type": "It",
+    "name": "rolls a Hardened External TLS cluster to ML-DSA-87 and replaces a Raft voter",
+    "path": [
+      "Hardened profile (External TLS + Transit auto-unseal + SelfInit)",
+      "rolls a Hardened External TLS cluster to ML-DSA-87 and replaces a Raft voter"
+    ],
+    "labels": [
+      "profile-hardened",
+      "security",
+      "cluster",
+      "case:hardened-external-ml-dsa-rollover",
+      "covers:ml-dsa-ca-rollover",
+      "covers:raft-rejoin"
+    ],
+    "domainLabels": [
+      "profile-hardened",
+      "security",
+      "cluster"
+    ],
+    "steps": null,
+    "focused": false,
+    "pending": false
+  },
+  {
+    "id": "cluster-profile-hardened-verifies-raft-autopilot-is-configured-with-f66c15e2",
+    "generatedId": "cluster-profile-hardened-verifies-raft-autopilot-is-configured-with-d1cf5f82",
+    "caseLabel": "cluster-profile-hardened-verifies-raft-autopilot-is-configured-with-f66c15e2",
+    "file": "test/e2e/cluster_profile_hardened_test.go",
+    "type": "It",
+    "name": "verifies Raft Autopilot is configured with cleanup_dead_servers enabled",
+    "path": [
+      "Hardened profile (External TLS + Transit auto-unseal + SelfInit)",
+      "verifies Raft Autopilot is configured with cleanup_dead_servers enabled"
+    ],
+    "labels": [
+      "profile-hardened",
+      "security",
+      "cluster",
+      "case:cluster-profile-hardened-verifies-raft-autopilot-is-configured-with-f66c15e2"
+    ],
+    "domainLabels": [
+      "profile-hardened",
+      "security",
+      "cluster"
+    ],
+    "steps": [
+      "ensuring public service exists before creating verification pod",
+      "ensuring public service has ready endpoints",
+      "allowing verification pod egress to OpenBao cluster (NetworkPolicy)",
+      "reading autopilot configuration via JWT authenticated request"
+    ],
+    "focused": false,
+    "pending": false
+  },
+  {
+    "id": "cluster-oci-plugin-install",
+    "generatedId": "cluster-runtime-controls-registers-an-oci-plugin-with-a-ca7d5dc4",
+    "caseLabel": "cluster-oci-plugin-install",
+    "coverage": [
+      "plugin-auto-download",
+      "plugin-directory"
+    ],
+    "file": "test/e2e/cluster_runtime_controls_test.go",
+    "type": "It",
+    "name": "registers an OCI plugin with a writable plugin directory",
+    "path": [
+      "Cluster Runtime Controls",
+      "registers an OCI plugin with a writable plugin directory"
+    ],
+    "labels": [
+      "lifecycle",
+      "cluster",
+      "runtime",
+      "case:cluster-oci-plugin-install",
+      "covers:plugin-auto-download",
+      "covers:plugin-directory"
+    ],
+    "domainLabels": [
+      "lifecycle",
+      "cluster",
+      "runtime"
+    ],
+    "steps": [
+      "waiting for the OpenBao pod to become ready",
+      "verifying the StatefulSet mounts a writable plugin directory",
+      "verifying OpenBao registered the declarative OCI plugin"
+    ],
+    "focused": false,
+    "pending": false
+  },
+  {
+    "id": "self-init-secret-input-lifecycle",
+    "generatedId": "cluster-selfinit-secret-inputs-requires-inputs-before-initialization-and-restarts-e54e1d22",
+    "caseLabel": "self-init-secret-input-lifecycle",
+    "coverage": [
+      "self-init-secret-inputs",
+      "bootstrap-secret-removal"
+    ],
+    "file": "test/e2e/cluster_selfinit_secret_inputs_test.go",
+    "type": "It",
+    "name": "requires inputs before initialization and restarts without the bootstrap Secret",
+    "path": [
+      "Self-init Secret inputs",
+      "requires inputs before initialization and restarts without the bootstrap Secret"
+    ],
+    "labels": [
+      "lifecycle",
+      "cluster",
+      "self-init-inputs",
+      "case:self-init-secret-input-lifecycle",
+      "covers:self-init-secret-inputs",
+      "covers:bootstrap-secret-removal"
+    ],
+    "domainLabels": [
+      "lifecycle",
+      "cluster",
+      "self-init-inputs"
+    ],
+    "steps": [
+      "blocking startup before OpenBao initializes when the Secret is absent",
+      "keeping startup blocked when the Secret lacks the selected key",
+      "consuming the selected key without giving the controller Secret read access",
+      "checking generated resources, events, configuration, and normal logs for the canary",
+      "completing bootstrap and removing the Secret input projections",
+      "deleting the bootstrap Secret and replacing the initialized Pod"
+    ],
+    "focused": false,
+    "pending": false
+  },
+  {
+    "id": "tls-acme-self-init-ready",
+    "generatedId": "cluster-tls-acme-creates-an-acme-tls-cluster-and-9c5103d8",
+    "caseLabel": "tls-acme-self-init-ready",
+    "file": "test/e2e/cluster_tls_acme_test.go",
+    "type": "It",
+    "name": "creates an ACME TLS cluster and becomes Ready (no TLS secrets mounted)",
+    "path": [
+      "ACME TLS (OpenBao native ACME client)",
+      "creates an ACME TLS cluster and becomes Ready (no TLS secrets mounted)"
+    ],
+    "labels": [
+      "tls",
+      "security",
       "slow",
+      "case:tls-acme-self-init-ready"
+    ],
+    "domainLabels": [
+      "tls",
+      "security",
+      "slow"
+    ],
+    "steps": [
+      "setting up ACME service and domain",
+      "creating transit token secret for auto-unseal (include TLS CA for transit and PKI CA for ACME)",
+      "verifying transit token secret can access infra-bao transit key",
+      "preparing ACME shared cache storage",
+      "waiting for OpenBaoCluster to be observed by the API server",
+      "verifying TLS secrets are NOT created (ACME mode)",
+      "checking for prerequisite resources (ConfigMap)",
+      "waiting for StatefulSet to be created",
+      "waiting for the first ACME pod to become Ready after self-init",
+      "waiting for StatefulSet pods to reach the desired replica count",
+      "waiting for the ACME shared cache PVC to become Bound",
+      "verifying documented ACME readiness conditions",
+      "validating that the config contains ACME parameters",
+      "verifying the ACME-issued certificate is trusted by the PKI CA"
+    ],
+    "focused": false,
+    "pending": false
+  },
+  {
+    "id": "cluster-tls-acme-provisions-tenant-rbac-via-openbaotenant-cbd56667",
+    "generatedId": "cluster-tls-acme-provisions-tenant-rbac-via-openbaotenant-5a289767",
+    "caseLabel": "cluster-tls-acme-provisions-tenant-rbac-via-openbaotenant-cbd56667",
+    "file": "test/e2e/cluster_tls_acme_test.go",
+    "type": "It",
+    "name": "provisions tenant RBAC via OpenBaoTenant",
+    "path": [
+      "ACME TLS (OpenBao native ACME client)",
+      "provisions tenant RBAC via OpenBaoTenant"
+    ],
+    "labels": [
+      "tls",
+      "security",
+      "slow",
+      "case:cluster-tls-acme-provisions-tenant-rbac-via-openbaotenant-cbd56667"
+    ],
+    "domainLabels": [
+      "tls",
+      "security",
+      "slow"
+    ],
+    "steps": [
+      "verifying OpenBaoTenant is provisioned"
+    ],
+    "focused": false,
+    "pending": false
+  },
+  {
+    "id": "tls-lifecycle-server-secret-regeneration",
+    "generatedId": "cluster-tls-lifecycle-verifies-operator-managed-tls-with-the-f5dfdd85",
+    "caseLabel": "tls-lifecycle-server-secret-regeneration",
+    "coverage": [
+      "tls-lifecycle",
+      "tls-verification",
+      "secret-regeneration",
+      "cert-replacement",
+      "tls-hot-reload",
+      "pod-stability"
+    ],
+    "file": "test/e2e/cluster_tls_lifecycle_test.go",
+    "type": "It",
+    "name": "verifies operator-managed TLS with the cluster CA and regenerates the server Secret",
+    "path": [
+      "Cluster TLS Lifecycle",
+      "verifies operator-managed TLS with the cluster CA and regenerates the server Secret"
+    ],
+    "labels": [
+      "tls",
+      "cluster",
+      "lifecycle",
+      "case:tls-lifecycle-server-secret-regeneration",
+      "covers:tls-lifecycle",
+      "covers:tls-verification",
+      "covers:secret-regeneration",
+      "covers:cert-replacement",
+      "covers:tls-hot-reload",
+      "covers:pod-stability"
+    ],
+    "domainLabels": [
+      "tls",
+      "cluster",
+      "lifecycle"
+    ],
+    "steps": [
+      "waiting for the cluster to become Available with TLS ready",
+      "waiting for the TLS Secrets to exist",
+      "writing a secret through the JWT-authenticated test role",
+      "reading the secret over TLS with explicit CA validation",
+      "recording the initial certificate and pod reload state",
+      "verifying the pod serves the initial certificate",
+      "verifying the pod rejects a classical-only TLS 1.3 client",
+      "deleting the managed tls-server Secret as the operator controller",
+      "verifying the OpenBao pod stays ready without being recreated while the secret is reissued",
+      "triggering reconcile and waiting for the tls-server Secret to be reissued",
+      "verifying the pod stays ready without restarting",
+      "verifying the pod serves the rotated certificate",
+      "reconfirming cluster readiness and stability after server Secret regeneration",
+      "re-reading the secret over TLS with CA validation after regeneration"
+    ],
+    "focused": false,
+    "pending": false
+  },
+  {
+    "id": "cluster-unseal-kmip-initializes-restarts-and-scales-using-a-d2fcee95",
+    "generatedId": "cluster-unseal-kmip-initializes-restarts-and-scales-using-a-cc4a9d15",
+    "caseLabel": "cluster-unseal-kmip-initializes-restarts-and-scales-using-a-d2fcee95",
+    "file": "test/e2e/cluster_unseal_kmip_test.go",
+    "type": "It",
+    "name": "initializes, restarts, and scales using a PyKMIP-backed KMIP seal",
+    "path": [
+      "Cluster KMIP Unseal",
+      "initializes, restarts, and scales using a PyKMIP-backed KMIP seal"
+    ],
+    "labels": [
+      "cluster",
+      "lifecycle",
+      "unseal",
+      "kmip",
+      "hsm",
+      "case:cluster-unseal-kmip-initializes-restarts-and-scales-using-a-d2fcee95"
+    ],
+    "domainLabels": [
+      "cluster",
+      "lifecycle",
+      "unseal",
+      "kmip",
+      "hsm"
+    ],
+    "steps": [
+      "creating KMIP mTLS material",
+      "starting the PyKMIP fixture server",
+      "creating an OpenBaoCluster configured for KMIP unseal",
+      "waiting for the initial KMIP-sealed pod to become ready",
+      "verifying the rendered OpenBao config contains the KMIP seal stanza",
+      "verifying the StatefulSet projects KMIP credential files",
+      "deleting the pod and validating it auto-unseals after restart",
+      "scaling up to verify new pods can use the seeded KMIP key material",
+      "scaling back down cleanly"
+    ],
+    "focused": false,
+    "pending": false
+  },
+  {
+    "id": "cluster-unseal-pkcs11-initializes-restarts-and-scales-using-a-50e1c83b",
+    "generatedId": "cluster-unseal-pkcs11-initializes-restarts-and-scales-using-a-e14a1f7b",
+    "caseLabel": "cluster-unseal-pkcs11-initializes-restarts-and-scales-using-a-50e1c83b",
+    "file": "test/e2e/cluster_unseal_pkcs11_test.go",
+    "type": "It",
+    "name": "initializes, restarts, and scales using a SoftHSM-backed PKCS#11 seal",
+    "path": [
+      "Cluster PKCS#11 Unseal",
+      "initializes, restarts, and scales using a SoftHSM-backed PKCS#11 seal"
+    ],
+    "labels": [
+      "cluster",
+      "lifecycle",
+      "unseal",
+      "pkcs11",
+      "hsm",
+      "case:cluster-unseal-pkcs11-initializes-restarts-and-scales-using-a-50e1c83b"
+    ],
+    "domainLabels": [
+      "cluster",
+      "lifecycle",
+      "unseal",
+      "pkcs11",
+      "hsm"
+    ],
+    "steps": [
+      "creating the PKCS#11 credentials Secret",
+      "configuring the pinned PKCS#11 plugin for the target OpenBao version",
+      "creating an OpenBaoCluster configured for PKCS#11 unseal",
+      "waiting for the initial PKCS#11-sealed pod to become ready",
+      "verifying the rendered OpenBao config contains the PKCS#11 seal stanza",
+      "verifying the StatefulSet uses the PKCS#11 runtime env wiring",
+      "deleting the pod and validating it auto-unseals after restart",
+      "scaling up to verify new pods can use the seeded PKCS#11 key material",
+      "scaling back down cleanly"
+    ],
+    "focused": false,
+    "pending": false
+  },
+  {
+    "id": "controller-jwt-renewal-recovery",
+    "generatedId": "controller-jwt-renews-target-credentials-and-recovers-older-841bc870",
+    "caseLabel": "controller-jwt-renewal-recovery",
+    "coverage": [
+      "controller-jwt-renewal",
+      "controller-jwt-recovery"
+    ],
+    "file": "test/e2e/controller_jwt_test.go",
+    "type": "It",
+    "name": "renews Target credentials and recovers older snapshot authentication",
+    "path": [
+      "Controller JWT lifecycle",
+      "renews Target credentials and recovers older snapshot authentication"
+    ],
+    "labels": [
+      "lifecycle",
+      "controller-jwt",
+      "slow",
+      "case:controller-jwt-renewal-recovery",
+      "covers:controller-jwt-renewal",
+      "covers:controller-jwt-recovery"
+    ],
+    "domainLabels": [
+      "lifecycle",
+      "controller-jwt",
+      "slow"
+    ],
+    "steps": [
+      "bootstrapping Target mode with the operator-generated roles and policy approval",
+      "deleting an operational policy while the original Target credential ages",
+      "capturing a snapshot with older shared role trust on a Target cluster",
+      "repairing role trust before restoring the older snapshot",
+      "restoring the older snapshot while the CR remains in Target mode",
+      "repairing restored audience trust through the independent administrator login",
+      "observing periodic policy repair during the original Target credential's lifetime",
+      "keeping the same controller process alive beyond the initial JWT's ten-minute lifetime",
+      "repairing a changed operational policy using the renewed Target credential"
+    ],
+    "focused": false,
+    "pending": false
+  },
+  {
+    "id": "manager-leader-failover",
+    "generatedId": "manager-resilience-fails-over-leader-election-and-continues-df1feab5",
+    "caseLabel": "manager-leader-failover",
+    "coverage": [
+      "leader-election",
+      "controller-failover",
+      "post-failover-reconcile"
+    ],
+    "file": "test/e2e/manager_resilience_test.go",
+    "type": "It",
+    "name": "fails over leader election and continues reconciling with a second controller replica",
+    "path": [
+      "Manager Resilience",
+      "fails over leader election and continues reconciling with a second controller replica"
+    ],
+    "labels": [
+      "manager",
+      "cluster",
+      "e2e-anchor",
+      "case:manager-leader-failover",
+      "covers:leader-election",
+      "covers:controller-failover",
+      "covers:post-failover-reconcile"
+    ],
+    "domainLabels": [
+      "manager",
+      "cluster",
       "e2e-anchor"
     ],
     "steps": [
-      "waiting for the original cron deadline without sending a manual trigger",
-      "moving the persisted cron deadline later without a manual backup",
-      "moving the cron deadline earlier and observing a new schedule-originated backup"
+      "scaling the controller deployment to two replicas",
+      "capturing the current controller lease holder",
+      "deleting the current leader pod to force failover",
+      "waiting for a different controller pod to acquire leadership",
+      "updating the cluster after failover and verifying reconciliation still works"
     ],
     "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
+    "pending": false
+  },
+  {
+    "id": "manager-restart-idempotent-reconcile",
+    "generatedId": "manager-resilience-recovers-idempotently-when-the-controller-restarts-7199bb56",
+    "caseLabel": "manager-restart-idempotent-reconcile",
+    "coverage": [
+      "controller-restart",
+      "idempotent-reconcile",
+      "scale-reconcile"
+    ],
+    "file": "test/e2e/manager_resilience_test.go",
+    "type": "It",
+    "name": "recovers idempotently when the controller restarts during initial and scale reconciliation",
+    "path": [
+      "Manager Resilience",
+      "recovers idempotently when the controller restarts during initial and scale reconciliation"
+    ],
+    "labels": [
+      "manager",
+      "cluster",
+      "e2e-anchor",
+      "case:manager-restart-idempotent-reconcile",
+      "covers:controller-restart",
+      "covers:idempotent-reconcile",
+      "covers:scale-reconcile"
+    ],
+    "domainLabels": [
+      "manager",
+      "cluster",
+      "e2e-anchor"
+    ],
+    "steps": [
+      "restarting the controller while the initial reconcile is still in progress",
+      "verifying the cluster still converges to a single ready StatefulSet",
+      "scaling the cluster and restarting the controller during the reconcile",
+      "verifying the scale reconcile finishes without duplicating managed resources",
+      "reconfirming the cluster returns to an available steady state"
+    ],
+    "focused": false,
+    "pending": false
+  },
+  {
+    "id": "operator-manager-metrics-endpoint",
+    "generatedId": "operator-manager-should-ensure-the-metrics-endpoint-is-ff7aa949",
+    "caseLabel": "operator-manager-metrics-endpoint",
+    "coverage": [
+      "manager-metrics-endpoint"
+    ],
+    "file": "test/e2e/operator_manager_test.go",
+    "type": "It",
+    "name": "should ensure the metrics endpoint is serving metrics",
+    "path": [
+      "Manager",
+      "Manager",
+      "should ensure the metrics endpoint is serving metrics"
+    ],
+    "labels": [
+      "manager",
+      "critical",
+      "smoke",
+      "case:operator-manager-metrics-endpoint",
+      "covers:manager-metrics-endpoint"
+    ],
+    "domainLabels": [
+      "manager",
+      "critical",
+      "smoke"
+    ],
+    "steps": [
+      "locating the controller pod",
+      "validating that the metrics service is available",
+      "ensuring the controller pod is ready",
+      "verifying that the controller manager is serving the metrics server",
+      "verifying that the controller metrics endpoint returns data"
+    ],
+    "focused": false,
+    "pending": false
+  },
+  {
+    "id": "platform-openshift-creates-statefulset-pod-template-without-pinned-30198dd7",
+    "generatedId": "platform-openshift-creates-statefulset-pod-template-without-pinned-e92d6c37",
+    "caseLabel": "platform-openshift-creates-statefulset-pod-template-without-pinned-30198dd7",
+    "file": "test/e2e/platform_openshift_test.go",
+    "type": "It",
+    "name": "creates StatefulSet pod template without pinned UID/GID/FSGroup",
+    "path": [
+      "OpenShift Platform",
+      "creates StatefulSet pod template without pinned UID/GID/FSGroup"
+    ],
+    "labels": [
+      "openshift",
+      "platform",
+      "case:platform-openshift-creates-statefulset-pod-template-without-pinned-30198dd7"
+    ],
+    "domainLabels": [
+      "openshift",
+      "platform"
+    ],
+    "steps": [
+      "creating a development cluster on OpenShift",
+      "verifying the StatefulSet pod template leaves UID, GID, and FSGroup unpinned"
+    ],
+    "focused": false,
+    "pending": false
+  },
+  {
+    "id": "platform-openshift-does-not-pin-runasuser-runasgroup-in-ee682f26",
+    "generatedId": "platform-openshift-does-not-pin-runasuser-runasgroup-in-7080bd86",
+    "caseLabel": "platform-openshift-does-not-pin-runasuser-runasgroup-in-ee682f26",
+    "file": "test/e2e/platform_openshift_test.go",
+    "type": "It",
+    "name": "does not pin runAsUser/runAsGroup in operator Deployments",
+    "path": [
+      "OpenShift Platform",
+      "does not pin runAsUser/runAsGroup in operator Deployments"
+    ],
+    "labels": [
+      "openshift",
+      "platform",
+      "case:platform-openshift-does-not-pin-runasuser-runasgroup-in-ee682f26"
+    ],
+    "domainLabels": [
+      "openshift",
+      "platform"
+    ],
+    "steps": null,
+    "focused": false,
+    "pending": false
   },
   {
     "id": "restore-cross-cluster-disposable",
@@ -3795,9 +1592,7 @@
     ],
     "steps": null,
     "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
+    "pending": false
   },
   {
     "id": "restore-cross-cluster-retain",
@@ -3830,9 +1625,7 @@
       "reading the restored data after managed restart with the source still unavailable"
     ],
     "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
+    "pending": false
   },
   {
     "id": "restore-minimal-cancel",
@@ -3865,75 +1658,7 @@
       "withdrawing approval without blocking cleanup of the admitted target"
     ],
     "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
-  },
-  {
-    "id": "restore-minimal-missing-source",
-    "generatedId": "restore-minimal-cleans-a-disposable-target-when-the-ef59e827",
-    "caseLabel": "restore-minimal-missing-source",
-    "file": "test/e2e/restore_minimal_test.go",
-    "type": "It",
-    "name": "cleans a disposable target when the source object is missing",
-    "path": [
-      "Minimal fresh restore and scheduled restore tests",
-      "Fresh target journeys",
-      "cleans a disposable target when the source object is missing"
-    ],
-    "labels": [
-      "restore-minimal",
-      "dr",
-      "backup",
-      "restore",
-      "e2e-anchor",
-      "case:restore-minimal-missing-source"
-    ],
-    "domainLabels": [
-      "restore-minimal",
-      "dr",
-      "backup",
-      "restore",
-      "e2e-anchor"
-    ],
-    "steps": null,
-    "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
-  },
-  {
-    "id": "restore-minimal-digest",
-    "generatedId": "restore-minimal-rejects-changed-snapshot-bytes-before-submission-976cbeb6",
-    "caseLabel": "restore-minimal-digest",
-    "file": "test/e2e/restore_minimal_test.go",
-    "type": "It",
-    "name": "rejects changed snapshot bytes before submission",
-    "path": [
-      "Minimal fresh restore and scheduled restore tests",
-      "Fresh target journeys",
-      "rejects changed snapshot bytes before submission"
-    ],
-    "labels": [
-      "restore-minimal",
-      "dr",
-      "backup",
-      "restore",
-      "e2e-anchor",
-      "case:restore-minimal-digest"
-    ],
-    "domainLabels": [
-      "restore-minimal",
-      "dr",
-      "backup",
-      "restore",
-      "e2e-anchor"
-    ],
-    "steps": null,
-    "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
+    "pending": false
   },
   {
     "id": "restore-minimal-static",
@@ -3967,9 +1692,7 @@
       "preparing the original key as an administrator-owned destination Secret"
     ],
     "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
+    "pending": false
   },
   {
     "id": "restore-minimal-retain",
@@ -4004,20 +1727,18 @@
       "restarting the target and verifying that authentication and data survive"
     ],
     "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
+    "pending": false
   },
   {
     "id": "restore-minimal-scheduled",
-    "generatedId": "restore-minimal-reuses-a-reader-account-across-scheduled-66efdf01",
+    "generatedId": "restore-minimal-reuses-a-reader-account-across-scheduled-073bf0eb",
     "caseLabel": "restore-minimal-scheduled",
     "file": "test/e2e/restore_minimal_test.go",
     "type": "It",
     "name": "reuses a reader account across scheduled restores and removes disposable targets",
     "path": [
       "Minimal fresh restore and scheduled restore tests",
-      "Fresh target journeys",
+      "Scheduled restore tests",
       "reuses a reader account across scheduled restores and removes disposable targets"
     ],
     "labels": [
@@ -4044,41 +1765,1035 @@
       "taking a new backup with the writer before the second disposable restore"
     ],
     "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
+    "pending": false
   },
   {
-    "id": "restore-minimal-identity",
-    "generatedId": "restore-minimal-does-not-confirm-application-when-the-fd1a5ca4",
-    "caseLabel": "restore-minimal-identity",
-    "file": "test/e2e/restore_minimal_test.go",
+    "id": "security-guardrails-accepts-structured-configuration-protected-stanzas-cannot-2a18b9bd",
+    "generatedId": "security-guardrails-accepts-structured-configuration-protected-stanzas-cannot-d08bc1bd",
+    "caseLabel": "security-guardrails-accepts-structured-configuration-protected-stanzas-cannot-2a18b9bd",
+    "file": "test/e2e/security_guardrails_test.go",
     "type": "It",
-    "name": "does not confirm application when the source identity differs",
+    "name": "accepts structured configuration (protected stanzas cannot be overridden)",
     "path": [
-      "Minimal fresh restore and scheduled restore tests",
-      "Source identity deadline",
-      "does not confirm application when the source identity differs"
+      "Security Guardrails",
+      "Admission Policy Enforcement",
+      "accepts structured configuration (protected stanzas cannot be overridden)"
     ],
     "labels": [
-      "restore-minimal",
-      "dr",
-      "backup",
-      "restore",
-      "e2e-anchor",
-      "case:restore-minimal-identity"
+      "security",
+      "critical",
+      "admission",
+      "case:security-guardrails-accepts-structured-configuration-protected-stanzas-cannot-2a18b9bd"
     ],
     "domainLabels": [
-      "restore-minimal",
-      "dr",
-      "backup",
-      "restore",
-      "e2e-anchor"
+      "security",
+      "critical",
+      "admission"
     ],
     "steps": null,
     "focused": false,
-    "pending": false,
-    "suiteFile": "",
-    "suiteTitle": ""
+    "pending": false
+  },
+  {
+    "id": "security-guardrails-blocks-cross-namespace-tenant-targeting-self-6a21b1fd",
+    "generatedId": "security-guardrails-blocks-cross-namespace-tenant-targeting-self-457df9fd",
+    "caseLabel": "security-guardrails-blocks-cross-namespace-tenant-targeting-self-6a21b1fd",
+    "file": "test/e2e/security_guardrails_test.go",
+    "type": "It",
+    "name": "blocks cross-namespace tenant targeting (self-service mode)",
+    "path": [
+      "Security Guardrails",
+      "Admission Policy Enforcement",
+      "blocks cross-namespace tenant targeting (self-service mode)"
+    ],
+    "labels": [
+      "security",
+      "critical",
+      "admission",
+      "case:security-guardrails-blocks-cross-namespace-tenant-targeting-self-6a21b1fd"
+    ],
+    "domainLabels": [
+      "security",
+      "critical",
+      "admission"
+    ],
+    "steps": null,
+    "focused": false,
+    "pending": false
+  },
+  {
+    "id": "security-guardrails-enforces-hardened-profile-invariants-446324b0",
+    "generatedId": "security-guardrails-enforces-hardened-profile-invariants-95ef7cb0",
+    "caseLabel": "security-guardrails-enforces-hardened-profile-invariants-446324b0",
+    "file": "test/e2e/security_guardrails_test.go",
+    "type": "It",
+    "name": "enforces Hardened profile invariants",
+    "path": [
+      "Security Guardrails",
+      "Admission Policy Enforcement",
+      "enforces Hardened profile invariants"
+    ],
+    "labels": [
+      "security",
+      "critical",
+      "admission",
+      "case:security-guardrails-enforces-hardened-profile-invariants-446324b0"
+    ],
+    "domainLabels": [
+      "security",
+      "critical",
+      "admission"
+    ],
+    "steps": null,
+    "focused": false,
+    "pending": false
+  },
+  {
+    "id": "security-guardrails-enforces-digest-pinned-images-for-managed-a108b1a3",
+    "generatedId": "security-guardrails-enforces-digest-pinned-images-for-managed-b73479a3",
+    "caseLabel": "security-guardrails-enforces-digest-pinned-images-for-managed-a108b1a3",
+    "file": "test/e2e/security_guardrails_test.go",
+    "type": "It",
+    "name": "enforces digest-pinned images for managed workloads when digest enforcement is required",
+    "path": [
+      "Security Guardrails",
+      "Admission Policy Enforcement",
+      "enforces digest-pinned images for managed workloads when digest enforcement is required"
+    ],
+    "labels": [
+      "security",
+      "critical",
+      "admission",
+      "case:security-guardrails-enforces-digest-pinned-images-for-managed-a108b1a3"
+    ],
+    "domainLabels": [
+      "security",
+      "critical",
+      "admission"
+    ],
+    "steps": null,
+    "focused": false,
+    "pending": false
+  },
+  {
+    "id": "security-guardrails-requires-backup-and-restore-credential-secret-aa243663",
+    "generatedId": "security-guardrails-requires-backup-and-restore-credential-secret-51670e63",
+    "caseLabel": "security-guardrails-requires-backup-and-restore-credential-secret-aa243663",
+    "file": "test/e2e/security_guardrails_test.go",
+    "type": "It",
+    "name": "requires backup and restore credential Secret read authorization",
+    "path": [
+      "Security Guardrails",
+      "Admission Policy Enforcement",
+      "requires backup and restore credential Secret read authorization"
+    ],
+    "labels": [
+      "security",
+      "critical",
+      "admission",
+      "case:security-guardrails-requires-backup-and-restore-credential-secret-aa243663"
+    ],
+    "domainLabels": [
+      "security",
+      "critical",
+      "admission"
+    ],
+    "steps": null,
+    "focused": false,
+    "pending": false
+  },
+  {
+    "id": "security-guardrails-requires-transit-credential-secret-read-authorization-abe9d539",
+    "generatedId": "security-guardrails-requires-transit-credential-secret-read-authorization-808a5d39",
+    "caseLabel": "security-guardrails-requires-transit-credential-secret-read-authorization-abe9d539",
+    "file": "test/e2e/security_guardrails_test.go",
+    "type": "It",
+    "name": "requires transit credential Secret read authorization",
+    "path": [
+      "Security Guardrails",
+      "Admission Policy Enforcement",
+      "requires transit credential Secret read authorization"
+    ],
+    "labels": [
+      "security",
+      "critical",
+      "admission",
+      "case:security-guardrails-requires-transit-credential-secret-read-authorization-abe9d539"
+    ],
+    "domainLabels": [
+      "security",
+      "critical",
+      "admission"
+    ],
+    "steps": null,
+    "focused": false,
+    "pending": false
+  },
+  {
+    "id": "security-guardrails-reports-degraded-when-gateway-api-crds-d5cb95ff",
+    "generatedId": "security-guardrails-reports-degraded-when-gateway-api-crds-c58aedff",
+    "caseLabel": "security-guardrails-reports-degraded-when-gateway-api-crds-d5cb95ff",
+    "file": "test/e2e/security_guardrails_test.go",
+    "type": "It",
+    "name": "reports Degraded when Gateway API CRDs are missing",
+    "path": [
+      "Security Guardrails",
+      "Configuration Handling",
+      "reports Degraded when Gateway API CRDs are missing"
+    ],
+    "labels": [
+      "security",
+      "critical",
+      "config",
+      "case:security-guardrails-reports-degraded-when-gateway-api-crds-d5cb95ff"
+    ],
+    "domainLabels": [
+      "security",
+      "critical",
+      "config"
+    ],
+    "steps": null,
+    "focused": false,
+    "pending": false
+  },
+  {
+    "id": "security-guardrails-applies-admission-guardrails-to-controller-rbac-7093e068",
+    "generatedId": "security-guardrails-applies-admission-guardrails-to-controller-rbac-92f0b868",
+    "caseLabel": "security-guardrails-applies-admission-guardrails-to-controller-rbac-7093e068",
+    "file": "test/e2e/security_guardrails_test.go",
+    "type": "It",
+    "name": "applies admission guardrails to controller RBAC writes",
+    "path": [
+      "Security Guardrails",
+      "Operator Pod Hardening",
+      "applies admission guardrails to controller RBAC writes"
+    ],
+    "labels": [
+      "security",
+      "critical",
+      "pentest",
+      "tokens",
+      "case:security-guardrails-applies-admission-guardrails-to-controller-rbac-7093e068",
+      "rbac"
+    ],
+    "domainLabels": [
+      "security",
+      "critical",
+      "pentest",
+      "tokens",
+      "rbac"
+    ],
+    "steps": [
+      "denying controller creation of arbitrary Roles",
+      "denying controller creation of RoleBindings that do not match the allowlisted pattern"
+    ],
+    "focused": false,
+    "pending": false
+  },
+  {
+    "id": "security-guardrails-applies-admission-guardrails-to-provisioner-namespace-451d674f",
+    "generatedId": "security-guardrails-applies-admission-guardrails-to-provisioner-namespace-453e6f4f",
+    "caseLabel": "security-guardrails-applies-admission-guardrails-to-provisioner-namespace-451d674f",
+    "file": "test/e2e/security_guardrails_test.go",
+    "type": "It",
+    "name": "applies admission guardrails to provisioner Namespace mutations",
+    "path": [
+      "Security Guardrails",
+      "Operator Pod Hardening",
+      "applies admission guardrails to provisioner Namespace mutations"
+    ],
+    "labels": [
+      "security",
+      "critical",
+      "pentest",
+      "tokens",
+      "case:security-guardrails-applies-admission-guardrails-to-provisioner-namespace-451d674f",
+      "rbac"
+    ],
+    "domainLabels": [
+      "security",
+      "critical",
+      "pentest",
+      "tokens",
+      "rbac"
+    ],
+    "steps": [
+      "denying Namespace label mutations outside the PSS enforcement keys",
+      "allowing Pod Security Standards enforce=restricted label enforcement"
+    ],
+    "focused": false,
+    "pending": false
+  },
+  {
+    "id": "security-guardrails-applies-admission-guardrails-to-provisioner-identity-911cb8f6",
+    "generatedId": "security-guardrails-applies-admission-guardrails-to-provisioner-identity-c687d0f6",
+    "caseLabel": "security-guardrails-applies-admission-guardrails-to-provisioner-identity-911cb8f6",
+    "file": "test/e2e/security_guardrails_test.go",
+    "type": "It",
+    "name": "applies admission guardrails to provisioner identity",
+    "path": [
+      "Security Guardrails",
+      "Operator Pod Hardening",
+      "applies admission guardrails to provisioner identity"
+    ],
+    "labels": [
+      "security",
+      "critical",
+      "pentest",
+      "tokens",
+      "case:security-guardrails-applies-admission-guardrails-to-provisioner-identity-911cb8f6",
+      "rbac"
+    ],
+    "domainLabels": [
+      "security",
+      "critical",
+      "pentest",
+      "tokens",
+      "rbac"
+    ],
+    "steps": [
+      "denying creation of non-allowlisted Roles",
+      "denying updates that attempt to broaden the tenant Role",
+      "denying updates that attempt to grant pods/exec on the tenant Role",
+      "denying RBAC writes in system namespaces"
+    ],
+    "focused": false,
+    "pending": false
+  },
+  {
+    "id": "security-guardrails-disables-default-serviceaccount-token-automount-67dd5069",
+    "generatedId": "security-guardrails-disables-default-serviceaccount-token-automount-da2c5869",
+    "caseLabel": "security-guardrails-disables-default-serviceaccount-token-automount-67dd5069",
+    "file": "test/e2e/security_guardrails_test.go",
+    "type": "It",
+    "name": "disables default ServiceAccount token automount",
+    "path": [
+      "Security Guardrails",
+      "Operator Pod Hardening",
+      "disables default ServiceAccount token automount"
+    ],
+    "labels": [
+      "security",
+      "critical",
+      "pentest",
+      "tokens",
+      "case:security-guardrails-disables-default-serviceaccount-token-automount-67dd5069"
+    ],
+    "domainLabels": [
+      "security",
+      "critical",
+      "pentest",
+      "tokens"
+    ],
+    "steps": null,
+    "focused": false,
+    "pending": false
+  },
+  {
+    "id": "security-guardrails-prevents-operator-identities-from-cluster-scoped-14024c52",
+    "generatedId": "security-guardrails-prevents-operator-identities-from-cluster-scoped-ccb86452",
+    "caseLabel": "security-guardrails-prevents-operator-identities-from-cluster-scoped-14024c52",
+    "file": "test/e2e/security_guardrails_test.go",
+    "type": "It",
+    "name": "prevents operator identities from cluster-scoped RBAC writes",
+    "path": [
+      "Security Guardrails",
+      "Operator Pod Hardening",
+      "prevents operator identities from cluster-scoped RBAC writes"
+    ],
+    "labels": [
+      "security",
+      "critical",
+      "pentest",
+      "tokens",
+      "case:security-guardrails-prevents-operator-identities-from-cluster-scoped-14024c52",
+      "rbac"
+    ],
+    "domainLabels": [
+      "security",
+      "critical",
+      "pentest",
+      "tokens",
+      "rbac"
+    ],
+    "steps": [
+      "denying controller clusterrole/clusterrolebinding creation via RBAC",
+      "denying provisioner clusterrole/clusterrolebinding creation via RBAC"
+    ],
+    "focused": false,
+    "pending": false
+  },
+  {
+    "id": "security-guardrails-uses-projected-kubernetes-api-token-with-51dbf1f2",
+    "generatedId": "security-guardrails-uses-projected-kubernetes-api-token-with-a42149f2",
+    "caseLabel": "security-guardrails-uses-projected-kubernetes-api-token-with-51dbf1f2",
+    "file": "test/e2e/security_guardrails_test.go",
+    "type": "It",
+    "name": "uses projected Kubernetes API token with explicit audience and TTL",
+    "path": [
+      "Security Guardrails",
+      "Operator Pod Hardening",
+      "uses projected Kubernetes API token with explicit audience and TTL"
+    ],
+    "labels": [
+      "security",
+      "critical",
+      "pentest",
+      "tokens",
+      "case:security-guardrails-uses-projected-kubernetes-api-token-with-51dbf1f2"
+    ],
+    "domainLabels": [
+      "security",
+      "critical",
+      "pentest",
+      "tokens"
+    ],
+    "steps": [
+      "inspecting the controller projected service account tokens",
+      "inspecting the provisioner projected Kubernetes API token when present"
+    ],
+    "focused": false,
+    "pending": false
+  },
+  {
+    "id": "security-guardrails-has-required-validatingadmissionpolicy-dependencies-installed-and-87ec7cda",
+    "generatedId": "security-guardrails-has-required-validatingadmissionpolicy-dependencies-installed-and-bdb254da",
+    "caseLabel": "security-guardrails-has-required-validatingadmissionpolicy-dependencies-installed-and-87ec7cda",
+    "file": "test/e2e/security_guardrails_test.go",
+    "type": "It",
+    "name": "has required ValidatingAdmissionPolicy dependencies installed and correctly bound",
+    "path": [
+      "Security Guardrails",
+      "RBAC \u0026 Dependencies",
+      "has required ValidatingAdmissionPolicy dependencies installed and correctly bound"
+    ],
+    "labels": [
+      "security",
+      "critical",
+      "rbac",
+      "case:security-guardrails-has-required-validatingadmissionpolicy-dependencies-installed-and-87ec7cda"
+    ],
+    "domainLabels": [
+      "security",
+      "critical",
+      "rbac"
+    ],
+    "steps": [
+      "waiting for every required policy to finish type checking without warnings"
+    ],
+    "focused": false,
+    "pending": false
+  },
+  {
+    "id": "security-guardrails-restricts-openbao-pod-serviceaccount-pod-patching-abbf5716",
+    "generatedId": "security-guardrails-restricts-openbao-pod-serviceaccount-pod-patching-65df2f16",
+    "caseLabel": "security-guardrails-restricts-openbao-pod-serviceaccount-pod-patching-abbf5716",
+    "file": "test/e2e/security_guardrails_test.go",
+    "type": "It",
+    "name": "restricts OpenBao pod ServiceAccount pod patching to cluster pods",
+    "path": [
+      "Security Guardrails",
+      "RBAC \u0026 Dependencies",
+      "restricts OpenBao pod ServiceAccount pod patching to cluster pods"
+    ],
+    "labels": [
+      "security",
+      "critical",
+      "rbac",
+      "case:security-guardrails-restricts-openbao-pod-serviceaccount-pod-patching-abbf5716",
+      "pentest"
+    ],
+    "domainLabels": [
+      "security",
+      "critical",
+      "rbac",
+      "pentest"
+    ],
+    "steps": [
+      "waiting for the cluster StatefulSet to exist and expose the Pod service account",
+      "creating a non-OpenBao pod in the tenant namespace",
+      "authenticating with a token bound to the OpenBao pod"
+    ],
+    "focused": false,
+    "pending": false
+  },
+  {
+    "id": "security-guardrails-allows-managed-pod-deletion-during-maintenance-80b5ee0d",
+    "generatedId": "security-guardrails-allows-managed-pod-deletion-during-maintenance-7a14460d",
+    "caseLabel": "security-guardrails-allows-managed-pod-deletion-during-maintenance-80b5ee0d",
+    "file": "test/e2e/security_guardrails_test.go",
+    "type": "It",
+    "name": "allows managed Pod deletion during maintenance with cluster maintenance permission",
+    "path": [
+      "Security Guardrails",
+      "Resource Locking (anti-tamper)",
+      "allows managed Pod deletion during maintenance with cluster maintenance permission"
+    ],
+    "labels": [
+      "security",
+      "critical",
+      "tamper",
+      "case:security-guardrails-allows-managed-pod-deletion-during-maintenance-80b5ee0d"
+    ],
+    "domainLabels": [
+      "security",
+      "critical",
+      "tamper"
+    ],
+    "steps": null,
+    "focused": false,
+    "pending": false
+  },
+  {
+    "id": "security-guardrails-prevents-managed-pod-deletion-during-maintenance-238e18f8",
+    "generatedId": "security-guardrails-prevents-managed-pod-deletion-during-maintenance-a8d320f8",
+    "caseLabel": "security-guardrails-prevents-managed-pod-deletion-during-maintenance-238e18f8",
+    "file": "test/e2e/security_guardrails_test.go",
+    "type": "It",
+    "name": "prevents managed Pod deletion during maintenance without cluster maintenance permission",
+    "path": [
+      "Security Guardrails",
+      "Resource Locking (anti-tamper)",
+      "prevents managed Pod deletion during maintenance without cluster maintenance permission"
+    ],
+    "labels": [
+      "security",
+      "critical",
+      "tamper",
+      "case:security-guardrails-prevents-managed-pod-deletion-during-maintenance-238e18f8"
+    ],
+    "domainLabels": [
+      "security",
+      "critical",
+      "tamper"
+    ],
+    "steps": null,
+    "focused": false,
+    "pending": false
+  },
+  {
+    "id": "security-guardrails-prevents-sidecar-injection-via-statefulset-updates-145c71ee",
+    "generatedId": "security-guardrails-prevents-sidecar-injection-via-statefulset-updates-55aec9ee",
+    "caseLabel": "security-guardrails-prevents-sidecar-injection-via-statefulset-updates-145c71ee",
+    "file": "test/e2e/security_guardrails_test.go",
+    "type": "It",
+    "name": "prevents sidecar injection via StatefulSet updates",
+    "path": [
+      "Security Guardrails",
+      "Resource Locking (anti-tamper)",
+      "prevents sidecar injection via StatefulSet updates"
+    ],
+    "labels": [
+      "security",
+      "critical",
+      "tamper",
+      "case:security-guardrails-prevents-sidecar-injection-via-statefulset-updates-145c71ee"
+    ],
+    "domainLabels": [
+      "security",
+      "critical",
+      "tamper"
+    ],
+    "steps": null,
+    "focused": false,
+    "pending": false
+  },
+  {
+    "id": "security-guardrails-prevents-unauthorized-deletion-of-the-tls-9e011135",
+    "generatedId": "security-guardrails-prevents-unauthorized-deletion-of-the-tls-72a19935",
+    "caseLabel": "security-guardrails-prevents-unauthorized-deletion-of-the-tls-9e011135",
+    "file": "test/e2e/security_guardrails_test.go",
+    "type": "It",
+    "name": "prevents unauthorized deletion of the TLS CA secret",
+    "path": [
+      "Security Guardrails",
+      "Resource Locking (anti-tamper)",
+      "prevents unauthorized deletion of the TLS CA secret"
+    ],
+    "labels": [
+      "security",
+      "critical",
+      "tamper",
+      "case:security-guardrails-prevents-unauthorized-deletion-of-the-tls-9e011135"
+    ],
+    "domainLabels": [
+      "security",
+      "critical",
+      "tamper"
+    ],
+    "steps": null,
+    "focused": false,
+    "pending": false
+  },
+  {
+    "id": "security-guardrails-prevents-unauthorized-deletion-of-the-unseal-2ea235de",
+    "generatedId": "security-guardrails-prevents-unauthorized-deletion-of-the-unseal-0342bdde",
+    "caseLabel": "security-guardrails-prevents-unauthorized-deletion-of-the-unseal-2ea235de",
+    "file": "test/e2e/security_guardrails_test.go",
+    "type": "It",
+    "name": "prevents unauthorized deletion of the unseal Secret",
+    "path": [
+      "Security Guardrails",
+      "Resource Locking (anti-tamper)",
+      "prevents unauthorized deletion of the unseal Secret"
+    ],
+    "labels": [
+      "security",
+      "critical",
+      "tamper",
+      "case:security-guardrails-prevents-unauthorized-deletion-of-the-unseal-2ea235de"
+    ],
+    "domainLabels": [
+      "security",
+      "critical",
+      "tamper"
+    ],
+    "steps": null,
+    "focused": false,
+    "pending": false
+  },
+  {
+    "id": "restore-target-jwt-ignores-static-token-secret",
+    "generatedId": "security-guardrails-uses-target-jwt-authentication-without-mounting-24091c27",
+    "caseLabel": "restore-target-jwt-ignores-static-token-secret",
+    "coverage": [
+      "restore-target-jwt-precedence"
+    ],
+    "file": "test/e2e/security_guardrails_test.go",
+    "type": "It",
+    "name": "uses Target JWT authentication without mounting a supplied static token Secret",
+    "path": [
+      "Security Guardrails",
+      "Restore Token Guardrails",
+      "uses Target JWT authentication without mounting a supplied static token Secret"
+    ],
+    "labels": [
+      "security",
+      "critical",
+      "tokens",
+      "pentest",
+      "case:restore-target-jwt-ignores-static-token-secret",
+      "covers:restore-target-jwt-precedence"
+    ],
+    "domainLabels": [
+      "security",
+      "critical",
+      "tokens",
+      "pentest"
+    ],
+    "steps": [
+      "waiting for the operator to publish the target voter pool",
+      "waiting for restore validation to select JWT authentication",
+      "checking the restore Job uses JWT authentication and excludes the static token"
+    ],
+    "focused": false,
+    "pending": false
+  },
+  {
+    "id": "tenant-data-plane-isolation",
+    "generatedId": "tenant-data-isolation-isolates-tenant-data-plane-access-across-b69b2703",
+    "caseLabel": "tenant-data-plane-isolation",
+    "coverage": [
+      "tenant-isolation",
+      "data-plane-isolation",
+      "network-isolation"
+    ],
+    "file": "test/e2e/tenant_data_isolation_test.go",
+    "type": "It",
+    "name": "isolates tenant data plane access across namespaces",
+    "path": [
+      "Tenant Data Isolation",
+      "isolates tenant data plane access across namespaces"
+    ],
+    "labels": [
+      "security",
+      "tenant",
+      "tenancy",
+      "case:tenant-data-plane-isolation",
+      "covers:tenant-isolation",
+      "covers:data-plane-isolation",
+      "covers:network-isolation"
+    ],
+    "domainLabels": [
+      "security",
+      "tenant",
+      "tenancy"
+    ],
+    "steps": [
+      "writing tenant-specific secrets through each tenant's own data plane",
+      "verifying each tenant can still reach and read its own cluster",
+      "verifying a labeled pod in tenant A still cannot reach tenant B's data plane",
+      "verifying the same labeled access path works inside tenant B"
+    ],
+    "focused": false,
+    "pending": false
+  },
+  {
+    "id": "tenant-isolation-allows-self-service-provisioning-within-own-67dc337d",
+    "generatedId": "tenant-isolation-allows-self-service-provisioning-within-own-0dabb03d",
+    "caseLabel": "tenant-isolation-allows-self-service-provisioning-within-own-67dc337d",
+    "file": "test/e2e/tenant_isolation_test.go",
+    "type": "It",
+    "name": "allows self-service provisioning within own namespace",
+    "path": [
+      "Tenant Isolation",
+      "Multi-Tenant: Self-Service (Confused Deputy Prevention)",
+      "allows self-service provisioning within own namespace"
+    ],
+    "labels": [
+      "security",
+      "tenant",
+      "tenancy",
+      "critical",
+      "case:tenant-isolation-allows-self-service-provisioning-within-own-67dc337d"
+    ],
+    "domainLabels": [
+      "security",
+      "tenant",
+      "tenancy",
+      "critical"
+    ],
+    "steps": null,
+    "focused": false,
+    "pending": false
+  },
+  {
+    "id": "tenant-isolation-blocks-cross-namespace-provisioning-attempts-15ee6ba1",
+    "generatedId": "tenant-isolation-blocks-cross-namespace-provisioning-attempts-15a69261",
+    "caseLabel": "tenant-isolation-blocks-cross-namespace-provisioning-attempts-15ee6ba1",
+    "file": "test/e2e/tenant_isolation_test.go",
+    "type": "It",
+    "name": "blocks cross-namespace provisioning attempts",
+    "path": [
+      "Tenant Isolation",
+      "Multi-Tenant: Self-Service (Confused Deputy Prevention)",
+      "blocks cross-namespace provisioning attempts"
+    ],
+    "labels": [
+      "security",
+      "tenant",
+      "tenancy",
+      "critical",
+      "case:tenant-isolation-blocks-cross-namespace-provisioning-attempts-15ee6ba1"
+    ],
+    "domainLabels": [
+      "security",
+      "tenant",
+      "tenancy",
+      "critical"
+    ],
+    "steps": null,
+    "focused": false,
+    "pending": false
+  },
+  {
+    "id": "tenant-isolation-creates-an-openbaocluster-without-openbaotenant-ffc0817d",
+    "generatedId": "tenant-isolation-creates-an-openbaocluster-without-openbaotenant-66efcebd",
+    "caseLabel": "tenant-isolation-creates-an-openbaocluster-without-openbaotenant-ffc0817d",
+    "file": "test/e2e/tenant_isolation_test.go",
+    "type": "It",
+    "name": "creates an OpenBaoCluster without OpenBaoTenant",
+    "path": [
+      "Tenant Isolation",
+      "Single-Tenant Mode",
+      "creates an OpenBaoCluster without OpenBaoTenant"
+    ],
+    "labels": [
+      "security",
+      "tenant",
+      "tenancy",
+      "single-tenant",
+      "case:tenant-isolation-creates-an-openbaocluster-without-openbaotenant-ffc0817d"
+    ],
+    "domainLabels": [
+      "security",
+      "tenant",
+      "tenancy",
+      "single-tenant"
+    ],
+    "steps": [
+      "creating OpenBaoCluster directly (no tenant required)"
+    ],
+    "focused": false,
+    "pending": false
+  },
+  {
+    "id": "tenant-isolation-reacts-to-statefulset-deletion-via-event-0a45a642",
+    "generatedId": "tenant-isolation-reacts-to-statefulset-deletion-via-event-d7829f02",
+    "caseLabel": "tenant-isolation-reacts-to-statefulset-deletion-via-event-0a45a642",
+    "file": "test/e2e/tenant_isolation_test.go",
+    "type": "It",
+    "name": "reacts to StatefulSet deletion via event-driven reconciliation",
+    "path": [
+      "Tenant Isolation",
+      "Single-Tenant Mode",
+      "reacts to StatefulSet deletion via event-driven reconciliation"
+    ],
+    "labels": [
+      "security",
+      "tenant",
+      "tenancy",
+      "single-tenant",
+      "case:tenant-isolation-reacts-to-statefulset-deletion-via-event-0a45a642"
+    ],
+    "domainLabels": [
+      "security",
+      "tenant",
+      "tenancy",
+      "single-tenant"
+    ],
+    "steps": [
+      "getting the current StatefulSet UID",
+      "deleting the StatefulSet to test event-driven reconciliation",
+      "waiting for StatefulSet to be recreated (event-driven, should be fast)"
+    ],
+    "focused": false,
+    "pending": false
+  },
+  {
+    "id": "tenant-isolation-reconciles-the-cluster-to-available-via-ef2fac83",
+    "generatedId": "tenant-isolation-reconciles-the-cluster-to-available-via-1b36fec3",
+    "caseLabel": "tenant-isolation-reconciles-the-cluster-to-available-via-ef2fac83",
+    "file": "test/e2e/tenant_isolation_test.go",
+    "type": "It",
+    "name": "reconciles the cluster to Available via event-driven reconciliation",
+    "path": [
+      "Tenant Isolation",
+      "Single-Tenant Mode",
+      "reconciles the cluster to Available via event-driven reconciliation"
+    ],
+    "labels": [
+      "security",
+      "tenant",
+      "tenancy",
+      "single-tenant",
+      "case:tenant-isolation-reconciles-the-cluster-to-available-via-ef2fac83"
+    ],
+    "domainLabels": [
+      "security",
+      "tenant",
+      "tenancy",
+      "single-tenant"
+    ],
+    "steps": [
+      "waiting for StatefulSet to be created",
+      "waiting for StatefulSet pods to be Ready",
+      "waiting for cluster to become Available"
+    ],
+    "focused": false,
+    "pending": false
+  },
+  {
+    "id": "tenant-isolation-sets-up-single-tenant-mode-environment-4b87e620",
+    "generatedId": "tenant-isolation-sets-up-single-tenant-mode-environment-bf62eee0",
+    "caseLabel": "tenant-isolation-sets-up-single-tenant-mode-environment-4b87e620",
+    "file": "test/e2e/tenant_isolation_test.go",
+    "type": "It",
+    "name": "sets up single-tenant mode environment",
+    "path": [
+      "Tenant Isolation",
+      "Single-Tenant Mode",
+      "sets up single-tenant mode environment"
+    ],
+    "labels": [
+      "security",
+      "tenant",
+      "tenancy",
+      "single-tenant",
+      "case:tenant-isolation-sets-up-single-tenant-mode-environment-4b87e620"
+    ],
+    "domainLabels": [
+      "security",
+      "tenant",
+      "tenancy",
+      "single-tenant"
+    ],
+    "steps": [
+      "creating the single-tenant namespace",
+      "applying the single-tenant ClusterRole",
+      "creating RoleBinding in target namespace",
+      "patching controller deployment with WATCH_NAMESPACE",
+      "waiting for controller to restart with new configuration"
+    ],
+    "focused": false,
+    "pending": false
+  },
+  {
+    "id": "rolling-consecutive-execution-identity",
+    "generatedId": "upgrade-rolling-execution-starts-a-new-execution-for-each-08d95fa2",
+    "caseLabel": "rolling-consecutive-execution-identity",
+    "coverage": [
+      "rolling-execution-identity"
+    ],
+    "file": "test/e2e/upgrade_rolling_execution_test.go",
+    "type": "It",
+    "name": "starts a new execution for each consecutive upgrade",
+    "path": [
+      "Rolling execution identity",
+      "starts a new execution for each consecutive upgrade"
+    ],
+    "labels": [
+      "upgrade",
+      "upgrades",
+      "rolling",
+      "cluster",
+      "slow",
+      "case:rolling-consecutive-execution-identity",
+      "covers:rolling-execution-identity"
+    ],
+    "domainLabels": [
+      "upgrade",
+      "upgrades",
+      "rolling",
+      "cluster",
+      "slow"
+    ],
+    "steps": null,
+    "focused": false,
+    "pending": false
+  },
+  {
+    "id": "upgrade-strategies-recovers-a-failed-rolling-upgrade-after-5a3c4b87",
+    "generatedId": "upgrade-strategies-recovers-a-failed-rolling-upgrade-after-437ba4c7",
+    "caseLabel": "upgrade-strategies-recovers-a-failed-rolling-upgrade-after-5a3c4b87",
+    "coverage": [
+      "lifecycle-job-owner-proof",
+      "rolling-retry-rendered-target"
+    ],
+    "file": "test/e2e/upgrade_strategies_test.go",
+    "type": "It",
+    "name": "recovers a failed rolling upgrade after a retry request clears stale state",
+    "path": [
+      "Upgrade Strategies",
+      "Rolling Failure Recovery",
+      "recovers a failed rolling upgrade after a retry request clears stale state"
+    ],
+    "labels": [
+      "upgrade",
+      "upgrades",
+      "cluster",
+      "slow",
+      "rolling",
+      "recovery",
+      "case:upgrade-strategies-recovers-a-failed-rolling-upgrade-after-5a3c4b87",
+      "e2e-anchor",
+      "covers:lifecycle-job-owner-proof",
+      "covers:rolling-retry-rendered-target"
+    ],
+    "domainLabels": [
+      "upgrade",
+      "upgrades",
+      "cluster",
+      "slow",
+      "rolling",
+      "recovery",
+      "e2e-anchor"
+    ],
+    "steps": [
+      "Triggering a rolling upgrade with a bad non-semver image tag",
+      "Waiting for the rolling upgrade to initialize",
+      "Waiting for the first target to run the broken image before expiring its readiness deadline",
+      "Forcing the real timeout/retry path without waiting ten minutes",
+      "Restoring the target image and requesting a rolling retry",
+      "Verifying retry preparation clears failed status and records the handled request",
+      "Verifying the rolling upgrade resumes and completes successfully"
+    ],
+    "focused": false,
+    "pending": false
+  },
+  {
+    "id": "upgrade-strategies-retries-a-failed-rolling-pre-upgrade-fade7ad8",
+    "generatedId": "upgrade-strategies-retries-a-failed-rolling-pre-upgrade-4ea0ed18",
+    "caseLabel": "upgrade-strategies-retries-a-failed-rolling-pre-upgrade-fade7ad8",
+    "file": "test/e2e/upgrade_strategies_test.go",
+    "type": "It",
+    "name": "retries a failed rolling pre-upgrade snapshot before starting rollout",
+    "path": [
+      "Upgrade Strategies",
+      "Rolling Snapshot Recovery",
+      "retries a failed rolling pre-upgrade snapshot before starting rollout"
+    ],
+    "labels": [
+      "upgrade",
+      "upgrades",
+      "cluster",
+      "slow",
+      "rolling",
+      "snapshot",
+      "recovery",
+      "case:upgrade-strategies-retries-a-failed-rolling-pre-upgrade-fade7ad8"
+    ],
+    "domainLabels": [
+      "upgrade",
+      "upgrades",
+      "cluster",
+      "slow",
+      "rolling",
+      "snapshot",
+      "recovery"
+    ],
+    "steps": [
+      "Checking that the snapshot Job retries its Pods before the rollout starts",
+      "Waiting for a terminal failure without replacing any voter or the Job",
+      "Repairing the backup policy in OpenBao without changing the cluster generation",
+      "Withdrawing the request and waiting for cleanup of the failed snapshot",
+      "Resubmitting the upgrade and checking the snapshot for the new generation",
+      "Verifying the rolling upgrade proceeds only after the snapshot succeeds"
+    ],
+    "focused": false,
+    "pending": false
+  },
+  {
+    "id": "upgrade-rolling-happy-path",
+    "generatedId": "upgrade-strategies-performs-rolling-upgrade-a830f37d",
+    "caseLabel": "upgrade-rolling-happy-path",
+    "coverage": [
+      "lifecycle-job-owner-proof"
+    ],
+    "file": "test/e2e/upgrade_strategies_test.go",
+    "type": "It",
+    "name": "performs rolling upgrade",
+    "path": [
+      "Upgrade Strategies",
+      "Rolling Upgrade",
+      "performs rolling upgrade"
+    ],
+    "labels": [
+      "upgrade",
+      "upgrades",
+      "cluster",
+      "slow",
+      "rolling",
+      "e2e-anchor",
+      "case:upgrade-rolling-happy-path",
+      "covers:lifecycle-job-owner-proof",
+      "read-replicas",
+      "read-replicas-rolling"
+    ],
+    "domainLabels": [
+      "upgrade",
+      "upgrades",
+      "cluster",
+      "slow",
+      "rolling",
+      "e2e-anchor",
+      "read-replicas",
+      "read-replicas-rolling"
+    ],
+    "steps": [
+      "Writing a secret before upgrade",
+      "Holding the reader so voter publication can be checked during the reader rollout",
+      "Holding the first voter replacement until the probe edit is observed",
+      "Triggering upgrade",
+      "Checking the original voter template while the reader is terminating",
+      "Verifying the steady read pool and editing the probe while the first voter replacement is pending",
+      "Verifying the voter rollout starts on the target version",
+      "Monitoring rolling invariants during upgrade",
+      "Verifying the controller stepped down the leader",
+      "Verifying secret persists after upgrade",
+      "Verifying upgrade metrics reflect idle state"
+    ],
+    "focused": false,
+    "pending": false
   }
 ]

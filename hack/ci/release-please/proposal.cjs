@@ -6,8 +6,8 @@ const chart = 'charts/openbao-operator/Chart.yaml';
 const changelog = 'CHANGELOG.md';
 const files = [manifest, chart, changelog];
 
-// Set only after maintainers announce the exclusive UTC cutoff.
-const migrationEnd = null;
+// Exclusive end of the announced support for the 0.7.x API migrator.
+const migrationEnd = '2027-05-01T00:00:00Z';
 
 function route(version, published, migrationOnly, now = Date.now(), cutoff = migrationEnd) {
   const match = /^0\.(7|8)\.(0|[1-9]\d{0,7})(?:-rc\.([1-9]\d{0,7}))?$/.exec(version);

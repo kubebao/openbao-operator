@@ -20,6 +20,7 @@ import (
 	"sigs.k8s.io/yaml"
 
 	api "github.com/kubebao/openbao-operator/api/v1alpha1"
+	app "github.com/kubebao/openbao-operator/internal/app/openbaocluster"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
 	"github.com/kubebao/openbao-operator/internal/service/configuration"
@@ -41,7 +42,9 @@ func TestRetainedRestoreHandoffAdmissionAndReconcile(t *testing.T) {
 	cluster := createMinimalCluster(t, namespace, "handoff")
 	cluster.Spec.Replicas = 1
 	cluster.Status.Initialized = true
+	cluster.Status.CurrentVersion = cluster.Spec.Version
 	cluster.Annotations = map[string]string{constants.AnnotationRestoreOrigin: "request", constants.AnnotationRestoreHold: "request"}
+	createVoterClaims(t, cluster)
 	require.NoError(t, k8sClient.Create(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: resourceidentity.TLSServerSecretName(cluster)}}))
 	controller := newControllerClient(t)
 	manager := workload.NewManager(controller, k8sScheme, constants.PlatformKubernetes)
@@ -62,9 +65,9 @@ func TestRetainedRestoreHandoffAdmissionAndReconcile(t *testing.T) {
 	require.NoError(t, err)
 	require.Contains(t, normal, `service_registration "kubernetes"`)
 	require.NotContains(t, restricted, `service_registration "kubernetes"`)
-	_, err = manager.PrepareRestoreHandoff(ctx, cluster, "replacement-sts", normal)
+	_, err = manager.ApplyRestoreHandoff(ctx, cluster, "replacement-sts", normal)
 	require.ErrorContains(t, err, "recorded target StatefulSet")
-	hash, err := manager.PrepareRestoreHandoff(ctx, cluster, original.UID, normal)
+	hash, err := manager.ApplyRestoreHandoff(ctx, cluster, original.UID, normal)
 	require.NoError(t, err)
 	prepared := &appsv1.StatefulSet{}
 	require.NoError(t, controller.Get(ctx, client.ObjectKeyFromObject(cluster), prepared))
@@ -124,20 +127,34 @@ func TestRetainedRestoreHandoffAdmissionAndReconcile(t *testing.T) {
 			prepared.ResourceVersion = reset.ResourceVersion
 		})
 	}
-	_, err = manager.PrepareRestoreHandoff(ctx, cluster, original.UID, normal)
+	_, err = manager.ApplyRestoreHandoff(ctx, cluster, original.UID, normal)
 	require.NoError(t, err)
 	require.NoError(t, controller.Get(ctx, client.ObjectKeyFromObject(cluster), prepared))
 	generation := prepared.Generation
-	_, err = manager.PrepareRestoreHandoff(ctx, cluster, original.UID, normal)
+	_, err = manager.ApplyRestoreHandoff(ctx, cluster, original.UID, normal)
 	require.NoError(t, err)
 	repeated := &appsv1.StatefulSet{}
 	require.NoError(t, controller.Get(ctx, client.ObjectKeyFromObject(cluster), repeated))
 	require.Equal(t, generation, repeated.Generation, "handoff must be idempotent")
+
+	// The first reconciliation after Resume records the installed version. It
+	// must accept the OnDelete strategy that the managed restart leaves behind.
+	reportVoterRolloutRevision(t, repeated, repeated, 0, cluster.Spec.Version, "resumed")
+	live := &api.OpenBaoCluster{}
+	require.NoError(t, k8sClient.Get(ctx, client.ObjectKeyFromObject(cluster), live))
+	updateClusterStatus(t, live, func(s *api.OpenBaoClusterStatus) { *s, s.CurrentVersion = managed.Status, "" })
+	registered, err := app.NewApplications(app.ApplicationsConfig{Client: controller, APIReader: controller}).RegisterVersion(ctx, live)
+	require.NoError(t, err)
+	require.True(t, registered)
+	require.Equal(t, cluster.Spec.Version, live.Status.CurrentVersion)
+	managed.Status = live.Status
 
 	// Ordinary reconciliation must not trigger a second Pod rollout after Resume.
 	require.NoError(t, manager.EnsureStatefulSet(ctx, logr.Discard(), managed, normal, spec))
 	after := &appsv1.StatefulSet{}
 	require.NoError(t, controller.Get(ctx, client.ObjectKeyFromObject(cluster), after))
 	require.Equal(t, prepared.Spec.Template, after.Spec.Template)
-	require.Equal(t, api.UpdateStrategyRollingUpdate, api.UpdateStrategyType(after.Spec.UpdateStrategy.Type))
+	require.Equal(t, appsv1.OnDeleteStatefulSetStrategyType, after.Spec.UpdateStrategy.Type)
+	require.NotEmpty(t, after.Annotations[constants.AnnotationVoterRolloutTemplate])
+	require.NotContains(t, after.Annotations, constants.AnnotationVoterRolloutPending)
 }

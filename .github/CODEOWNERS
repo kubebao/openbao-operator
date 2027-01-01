@@ -7,7 +7,6 @@
 /.github/CODEOWNERS @dc-tec
 /.github/workflows/** @dc-tec
 /.github/actions/** @dc-tec
-/.github/scripts/** @dc-tec
 /Makefile @dc-tec
 /mk/** @dc-tec
 /hack/ci/** @dc-tec

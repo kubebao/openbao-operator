@@ -16,14 +16,14 @@ import (
 
 func restoreOperationLock(restore *openbaov1alpha1.OpenBaoRestore) opslifecycle.OperationLock {
 	return opslifecycle.OperationLock{
-		Holder:    fmt.Sprintf("%s/%s", constants.ControllerNameOpenBaoRestore, restore.Name),
-		Operation: openbaov1alpha1.ClusterOperationRestore,
+		Holder:     fmt.Sprintf("%s/%s", constants.ControllerNameOpenBaoRestore, restore.Name),
+		Operation:  openbaov1alpha1.ClusterOperationRestore,
+		RequestUID: restore.UID, LegacyMessage: restoreLockMessage(restore),
 	}
 }
 
 func restoreLockMessage(restore *openbaov1alpha1.OpenBaoRestore) string {
-	// A successor can renew the same holder in the same second. Include the
-	// request UID so the two reservations still have distinct lock records.
+	// Keep the description readable by controllers that predate requestUID.
 	return fmt.Sprintf("restore %s/%s (UID %s)", restore.Namespace, restore.Name, restore.UID)
 }
 

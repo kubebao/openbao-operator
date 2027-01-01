@@ -25,11 +25,10 @@ verification.
 | OpenBao server | `RELATED_IMAGE_OPENBAO` plus `spec.version`, or `spec.image` |
 | Config init and wrapper | `OPERATOR_INIT_IMAGE_REPOSITORY`, or `spec.initContainer.image` |
 | Backup and pre-upgrade snapshot executor | `OPERATOR_BACKUP_IMAGE_REPOSITORY`, or `spec.backup.image` |
-| Upgrade executor | `OPERATOR_UPGRADE_IMAGE_REPOSITORY`, or `spec.upgrade.image` |
 | Restore executor | `OpenBaoRestore.spec.image`, then `OpenBaoCluster.spec.backup.image`, then the backup repository default |
 
 The helper-image defaults use the running operator's `OPERATOR_VERSION` as their tag. Promote the controller,
-provisioner, init, backup, and upgrade images as one operator release set. Restore does not have a separate repository
+provisioner, init, and backup images as one operator release set. Restore does not have a separate repository
 environment variable.
 
 ## Set installation defaults
@@ -52,8 +51,6 @@ controller:
       value: registry.example.com/openbao/openbao-init
     - name: OPERATOR_BACKUP_IMAGE_REPOSITORY
       value: registry.example.com/openbao/openbao-backup
-    - name: OPERATOR_UPGRADE_IMAGE_REPOSITORY
-      value: registry.example.com/openbao/openbao-upgrade
 {{< /command >}}
 
 The chart-level pull Secret must exist in the operator namespace. It is used by both operator Deployments.
@@ -91,7 +88,7 @@ environment, decide deliberately whether your verification design can use transp
 changes that trust contract and requires delegated image-trust-root authority on Hardened clusters.
 
 {{< callout type="warning" title="Custom images are delegated executable authority" >}}
-Setting a custom init, backup, upgrade, validation-hook, or plugin executable requires `usecustomexecutables` on the
+Setting a custom init, backup, or plugin executable requires `usecustomexecutables` on the
 target cluster. The older `usehelperimages` verb remains a compatibility alias. This permission is separate from
 registry access and signature trust.
 {{< /callout >}}
@@ -99,11 +96,17 @@ registry access and signature trust.
 ## Verify before disconnecting
 
 {{< checklist title="Private-registry readiness" >}}
-- mirror the controller, provisioner, OpenBao, init, backup, and upgrade images for one operator release
+- mirror the controller, provisioner, OpenBao, init, and backup images for one operator release
 - create chart pull credentials in the operator namespace and workload pull credentials in every tenant namespace
 - test controller-side signature verification against the mirror, not only a kubelet pull
 - create an explicit restore image plan and test the restore workflow while registry access is available
 - keep image digests and promotion records with the release evidence moved into the disconnected environment
 {{< /checklist >}}
+
+Test a cold start in an isolated rehearsal environment. Use a node without the images in its cache and
+a fresh plugin directory. Block the public registry path. Check events for pull failures, confirm the
+configured plugins load and verify that the server unseals. Run a backup and an isolated restore using the
+mirrored executors. A warm image cache can hide an unavailable registry or an omitted seal plugin.
+Review [plugin download settings](../server/#register-plugins) for the selected OpenBao version.
 
 Continue with [supply-chain verification](../../security/supply-chain/) for trust and digest behavior.

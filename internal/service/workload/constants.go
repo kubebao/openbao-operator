@@ -8,13 +8,14 @@ const (
 	configVolumeName         = constants.VolumeConfig
 	pluginVolumeName         = constants.VolumePlugins
 	configInitVolumeName     = constants.VolumeConfigInit
-	configRenderedVolumeName = "config-rendered"
+	configRenderedVolumeName = constants.VolumeConfigRendered
 	unsealVolumeName         = constants.VolumeUnseal
 	tmpVolumeName            = "tmp"
-	utilsVolumeName          = "utils"
+	utilsVolumeName          = constants.VolumeUtils
+	selfInitInputsVolumeName = constants.VolumeSelfInitInputs
 	acmeCacheVolumeName      = "acme-cache"
 	kubeAPIAccessVolumeName  = "kube-api-access"
-	configInitContainerName  = "bao-config-init"
+	configInitContainerName  = constants.ContainerConfigInit
 	configFileName           = constants.OpenBaoConfigFileName
 	configTemplatePath       = "/etc/bao/config/config.hcl"
 	configInitTemplatePath   = "/etc/bao/config-init/config.hcl"

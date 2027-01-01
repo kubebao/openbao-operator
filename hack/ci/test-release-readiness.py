@@ -8,6 +8,7 @@ from datetime import timedelta
 import hashlib
 import importlib.util
 import io
+import itertools
 import json
 import os
 from pathlib import Path
@@ -715,6 +716,15 @@ class Readiness(unittest.TestCase):
                 with self.subTest(version, seconds=seconds), mock.patch.object(readiness.Report, "docs_preview", lambda *_: None):
                     data, _ = self.approved(seconds)
                     data = json.loads(json.dumps(data).replace(EXPECTED["version"], version))
+                    if version.startswith("0.8."):  # This line has no migrator or upgrade image, so nothing may ask for them.
+                        data["jobs"] = [item for item in data["jobs"] if not item["name"].startswith("API Migration E2E")
+                                        and not re.search("openbao-upgrade|upgrade-executor", item["name"])]
+                        data["source"]["migration_cases"], data["migration_run"] = [], None
+                        for name, field in itertools.product(readiness.MIGRATORS, ("files", "checksums")):
+                            del data["bundles"][0][field][name]
+                        for field in ("files", "checksums", "sboms"):
+                            del data["bundles"][0][field]["sbom-openbao-upgrade.spdx.json"]
+                        del data["bundles"][0]["images"]["UPGRADE_EXECUTOR_DIGEST"]
                     for name in ("pull_request", "pull_request_before"):
                         data[name]["base_ref"] = branch
                     report = self.report(data, at=LATER, version=version, base_ref=branch)
@@ -1169,7 +1179,6 @@ else:
 
     def test_expected_jobs_match_the_candidate_workflow(self):
         workflow = (ROOT / readiness.WORKFLOW).read_text()
-        self.assertEqual(tuple(readiness.matrix_values(workflow, "case")), readiness.MIGRATIONS)
         images = re.findall(r"- image_name: (\S+)", workflow)
         self.assertEqual([f"Security Gate (Trivy image {name})" for name in images], list(readiness.SCANS[1:]))
         targets = re.findall(r"- target: (.+)", workflow)

@@ -13,7 +13,7 @@ func (r *NamespaceProvisionerReconciler) tenantRuntime() appprovisioner.TenantRu
 		Recorder:                 r.Recorder,
 		Provisioner:              r.Provisioner,
 		OperatorNamespace:        r.OperatorNamespace,
-		ConditionTypeProvisioned: conditionTypeProvisioned,
+		ConditionTypeProvisioned: constants.TenantProvisionedConditionType,
 		RequeueShort:             constants.RequeueShort,
 		RequeueStandard:          constants.RequeueStandard,
 	}

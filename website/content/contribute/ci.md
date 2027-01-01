@@ -32,6 +32,11 @@ Pull-request CI selects checks from changed paths, including both sides of a ren
 the recorded plan for that run. It fails if a selected job fails, is cancelled, is missing, or is skipped.
 Changes confined to the documentation site normally skip cluster E2E tests.
 
+A draft pull request skips the E2E lanes, the operator upgrade test, and the image and test binary builds that only
+they need. All other selected checks run. Mark the pull request ready for review to start the complete plan. A draft
+run reports `CI Draft` instead of `CI Required`, so it cannot satisfy the merge gate. To test a draft in a cluster,
+[add a request label](#request-more-e2e-coverage).
+
 To reproduce the cluster-independent checks locally, run the [local baseline](../setup/#establish-the-local-baseline).
 `operator:ci-core` runs `make ci-core`, which needs Docker because it builds and scans the images.
 
@@ -71,9 +76,10 @@ make ci-plan CI_PLAN_FORK=true CI_PLAN_LABELS=ci:backup,ci:seal
 make ci-plan CI_PLAN_MODE=committed CI_PLAN_EVENT=workflow_dispatch CI_PLAN_BASE= CI_PLAN_MANUAL=backup,seal
 ```
 
-The default event is a same-repository pull request without labels. Use `CI_PLAN_EVENT=push` in committed
-mode with the previous main SHA for a push. Manual runs have no base. They accept `full`, `backup`,
-`upgrade`, `hardened`, and `seal` as comma-separated requests.
+The default event is a same-repository pull request that is ready for review and has no labels. Set
+`CI_PLAN_DRAFT=true` to preview a draft. Use `CI_PLAN_EVENT=push` in committed mode with the previous main SHA
+for a push. Manual runs have no base. They accept `full`, `backup`, `upgrade`, `hardened`, and `seal` as
+comma-separated requests.
 
 ### Compare the path matchers
 
@@ -127,7 +133,8 @@ images, run, and attempt that the lane used.
 `unmeasured` lists successful work without a recorded duration. It does not change the status. On a rerun, a job
 without a start time is also `unverified`, because the start time shows which attempt ran it. The record has no times
 for inherited jobs. If a required record is missing, the comparison stops without a `results.json`. Do not treat this
-as a pass. Manual and label-triggered runs have the scope `supplementary` and do not replace a required result.
+as a pass. Manual and label-triggered runs have the scope `supplementary`, and draft runs have the scope `draft`. They
+do not replace a required result.
 
 Replay the examples from the repository root. The first command passes. The second fails because one case was skipped
 on Kubernetes 1.36, although the recorded gate succeeded:
@@ -307,21 +314,17 @@ which use artifacts. `fork` in the plan shows whether a member comes from a fork
 | Job | Local command |
 | --- | --- |
 | Lint | `make lint-ci` |
-| Verify Formatting, go.mod/go.sum, Go Toolchain Sync, vendor/ | `make verify-fmt verify-tidy verify-go-toolchain-sync verify-vendor` |
-| Verify Generated Artifacts | `make verify-generated` |
-| API Contract | Run the enforcement tests below, then `make verify-api-contract` |
+| Repository Checks | `make verify-go-toolchain-sync verify-fmt verify-generated`, the API contract commands below, then `make license-check verify-tidy` |
 | Unit Tests | `make test` |
 | Envtest Integration | `make test-ci` |
-| OpenBao Policy 2.6.5 and 2.7.4 | `make test-policy-reconciliation-openbao POLICY_TEST_OPENBAO_IMAGE=openbao/openbao:<version>` |
-| OpenBao TLS 2.7.4 | `make test-tls-key-exchange-openbao` |
-| OpenBao Controller JWT 2.6.5 and 2.7.4 | `make test-controller-jwt-openbao OPENBAO_JWT_TEST_IMAGE=openbao/openbao:<version>` |
+| OpenBao Components | Run the component commands below |
 | Fuzz Smoke | `make fuzz` |
 | OpenBao Config Compatibility | `make verify-openbao-config-compat` |
-| Security, Dependency Licenses | `make vulncheck semgrep-ci security-scan-fs license-check` |
+| Security (vulncheck, Semgrep, Trivy FS) | `make vulncheck semgrep-ci security-scan-fs` |
+| Security (Trivy built images) | `make security-scan-built-images` |
 | Workflow Lint | `make verify-workflows` |
 | Docs Build | `make docs-build` |
-| Helm Chart | `make verify-helm helm-test`, then `bash hack/ci/verify-openshift-helm.sh` |
-| Helm E2E Smoke | `make helm-e2e-smoke` |
+| Helm Chart | `make verify-helm helm-test helm-e2e-smoke`, then `bash hack/ci/verify-openshift-helm.sh` |
 | Operator Upgrade E2E | `make test-e2e-operator-upgrade` |
 | E2E lanes | `make test-e2e E2E_LABEL_FILTER=...` (see [Run E2E tests](../testing/#run-e2e-tests)) |
 
@@ -332,20 +335,30 @@ go test -count=1 ./hack/tools/api_inventory ./hack/tools/crd_compatibility ./tes
 make verify-api-contract
 ```
 
-`API Contract` rejects unclassified API fields, stale inventory snapshots, and breaking or review-required schema
+This check rejects unclassified API fields, stale inventory snapshots, and breaking or review-required schema
 changes against the latest released CRDs. `make report-crd-compatibility` prints a diagnostic report.
+
+`OpenBao Components` runs these commands against real OpenBao containers.
+
+```sh
+make test-policy-reconciliation-openbao POLICY_TEST_OPENBAO_IMAGE=openbao/openbao:<version> # 2.6.5 and 2.7.4
+make test-controller-jwt-openbao OPENBAO_JWT_TEST_IMAGE=openbao/openbao:<version>           # 2.6.5 and 2.7.4
+make test-tls-key-exchange-openbao                                                       # 2.7.4
+```
+
+`Repository Checks` and `OpenBao Components` run every check, even after one fails.
 
 E2E lanes come from `test/e2e/suites.yaml`. Do not duplicate routing or version values in workflow logic. Run
 `make e2e-ci-matrix` to see the full matrix, and `make test-ci-tools` after changing routing or reporting code.
 
 ### Investigate an OpenBao component failure
 
-When CI selects the Go tests, it runs the five OpenBao checks in separate Docker jobs. Each job must pass
+When CI selects the Go tests, `OpenBao Components` runs the five OpenBao checks one after another. All must pass
 for `CI Required` and, on pushes to `main`, for the Edge candidate build. Unit Tests and Envtest Integration
-can finish independently. To reproduce a component check, replace `<version>` with the version in the job name.
+can finish independently. The log prints the command that reproduces each check.
 
-1. Open the first failing attempt. Match the job, revision, run and attempt to
-   `component-<job>-<run>-<attempt>`. CI retains each artifact for seven days. A cancelled runner might stop
+1. Open the first failing attempt. Match the revision, run and attempt to
+   `openbao-components-<run>-<attempt>`. CI retains each artifact for seven days. A cancelled runner might stop
    before upload. A missing artifact or a skipped case leaves the check unverified.
 2. Read the first failure before the cleanup steps. Check the phase, last completed operation, elapsed time,
    assertion location and Docker exit status when available. Docker exit 125 alone does not establish a cause.
@@ -364,7 +377,7 @@ every automatic scenario if it cannot determine the users, for example after a d
 setup. Changes confined to the suite manifest, the generated catalog, Markdown files, or the Go tests of a helper
 package add no scenarios.
 
-CI also follows paths under `test/` that E2E code names, such as the Gateway API CRDs. The CSI hostpath manifests
+CI also follows paths under `test/` that E2E code names, such as the CSI hostpath manifests. Those manifests
 add the scenarios of every lane with `installCSIHostPath`. If E2E code starts to use a fixture in another
 directory, add its path to `hack/ci/e2e-fixture-paths.txt`. If automatic scenarios use a changed fixture that no
 path rule covers, planning fails, even if another change or a label selects E2E. This also applies to a file under

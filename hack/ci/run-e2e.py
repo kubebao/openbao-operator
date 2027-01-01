@@ -22,7 +22,6 @@ IMAGES = {
     "E2E_OPERATOR_IMAGE": ("example.com/openbao-operator", "manager"),
     "E2E_CONFIG_INIT_IMAGE": ("openbao-init", "init"),
     "E2E_BACKUP_EXECUTOR_IMAGE": ("openbao-backup", "backup"),
-    "E2E_UPGRADE_EXECUTOR_IMAGE": ("openbao-upgrade", "upgrade"),
 }
 REPORTS = {"JUNIT": "junit.xml", "JSON": "ginkgo.json", "GOJSON": "go.json"}
 interrupted = 0

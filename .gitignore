@@ -21,7 +21,6 @@ go.work
 .DS_Store
 .devenv/
 .direnv/
-.pre-commit-config.yaml
 .gocache
 devenv.local.nix
 devenv.local.yaml
@@ -54,15 +53,12 @@ dist/crds.yaml
 dist/operator-policy-approval*.hcl
 dist/checksums.txt
 dist/sbom-*.spdx.json
-dist/architecture/
 dist/bench/
 dist/fuzz/
 dist/licenses/
 dist/perf/
 dist/semgrep/
 dist/test/
-dist/mutation/
-tmp/air/
 __debug*
 artifacts/
 

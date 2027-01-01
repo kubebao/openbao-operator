@@ -1,7 +1,9 @@
-## Append samples of your project ##
+# Render for inspection only. The basics collection includes a destructive restore request.
+# Before changing GitOps revisions, check the pruning risk in config/samples/README.md.
 resources:
   - openbao_v1alpha1_openbaotenant.yaml
   - basics
+  - configuration
   - production
   - integrations
 # +kubebuilder:scaffold:manifestskustomizesamples

@@ -244,6 +244,60 @@ func TestHelmTemplateRendersNetworkPublicationAuthority(t *testing.T) {
 	}
 }
 
+func TestHelmUpgradeRequiresRollingUpdate(t *testing.T) {
+	const jobName = "test-openbao-operator-check-upgrade"
+	if hasRenderedObject(string(renderChart(t)), "Job", jobName) {
+		t.Fatal("initial install must not depend on existing CRDs or RBAC")
+	}
+	for _, tc := range []struct {
+		name      string
+		flags     []string
+		namespace string
+	}{
+		{name: "multi tenant"},
+		{name: "release namespace", flags: []string{"--set", "tenancy.mode=single"}, namespace: "openbao"},
+		{name: "target namespace", namespace: "tenant",
+			flags: []string{"--set", "tenancy.mode=single,tenancy.targetNamespace=tenant"}},
+		{name: "openshift", flags: []string{"--set", "platform=openshift"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			args := append([]string{"--is-upgrade", "--set-string",
+				"image.repository=registry.local/manager,image.tag=candidate,image.digest=," +
+					"serviceAccountToken.kubernetesAudience=kube-test",
+			}, tc.flags...)
+			rendered := renderChart(t, args...)
+			assertStrictYAML(t, rendered)
+			job, found := findRenderedObject(string(rendered), "Job", jobName)
+			if !found {
+				t.Fatal("missing pre-upgrade Job")
+			}
+			for _, value := range []string{
+				"helm.sh/hook: pre-upgrade",
+				"serviceAccountName: test-openbao-operator-controller",
+				"automountServiceAccountToken: false",
+				"- /manager",
+				"- check-upgrade",
+				"image: registry.local/manager:candidate",
+				"audience: \"kube-test\"",
+				"backoffLimit: 0",
+				"restartPolicy: Never",
+			} {
+				if !strings.Contains(job, value) {
+					t.Errorf("missing %q in upgrade check", value)
+				}
+			}
+			if strings.Contains(job, "openbao-token") ||
+				strings.Contains(job, "--namespace=") != (tc.namespace != "") ||
+				tc.namespace != "" && !strings.Contains(job, "--namespace="+tc.namespace) {
+				t.Fatalf("unexpected token or namespace for %q", tc.namespace)
+			}
+			if tc.name == "openshift" && (strings.Contains(job, "runAsUser:") || strings.Contains(job, "fsGroup:")) {
+				t.Fatal("upgrade check fixes a UID or group on OpenShift")
+			}
+		})
+	}
+}
+
 func TestHelmTemplateWiresControllerTenancyMode(t *testing.T) {
 	for _, tt := range []struct {
 		name               string

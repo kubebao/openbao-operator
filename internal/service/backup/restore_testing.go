@@ -58,33 +58,33 @@ func (m *Manager) reconcileRestoreTest(ctx context.Context, logger logr.Logger, 
 		metrics.SetRestoreTestLastSuccess(lastSuccess)
 	}
 	if status.Active != nil {
-		return m.observeRestoreTest(ctx, cluster, expected, now)
+		return m.reconcileActiveRestoreTest(ctx, cluster, expected, now)
 	}
 	if config == nil || retentionActive(cluster) {
 		return nil
 	}
 	due, err := restoreTestDue(config, status, backup.SuccessfulBackups, cluster.CreationTimestamp.Time, now)
 	if err != nil {
-		return m.restoreTestCondition(ctx, cluster, expected, metav1.ConditionFalse, "InvalidSchedule", "Restore test schedule is invalid")
+		return m.persistRestoreTestStatusWithCondition(ctx, cluster, expected, metav1.ConditionFalse, "InvalidSchedule", "Restore test schedule is invalid")
 	}
 	if !due {
 		return nil
 	}
 	if (config.CredentialsSecretRef == nil || config.CredentialsSecretRef.Name == "") && config.ServiceAccountName == "" {
-		return m.restoreTestCondition(ctx, cluster, expected, metav1.ConditionFalse, "StorageIdentityRequired",
+		return m.persistRestoreTestStatusWithCondition(ctx, cluster, expected, metav1.ConditionFalse, "StorageIdentityRequired",
 			"Configure destination storage-reader credentials or a reader ServiceAccount; backup writer identities are not inherited")
 	}
 	snapshot := backup.LatestSnapshot
 	if backup.LastBackupName == "" || snapshot == nil || snapshot.ClusterID == "" {
-		return m.restoreTestCondition(ctx, cluster, expected, metav1.ConditionFalse, "NoCompatibleSnapshot", "Waiting for a successful backup with a compatible source identity and version observation")
+		return m.persistRestoreTestStatusWithCondition(ctx, cluster, expected, metav1.ConditionFalse, "NoCompatibleSnapshot", "Waiting for a successful backup with a compatible source identity and version observation")
 	}
 	budget, reason, err := restoreTestSnapshotBudget(config.MaxSnapshotSizeBytes, snapshot.Size)
 	if err != nil {
-		return m.restoreTestCondition(ctx, cluster, expected, metav1.ConditionFalse, reason, err.Error())
+		return m.persistRestoreTestStatusWithCondition(ctx, cluster, expected, metav1.ConditionFalse, reason, err.Error())
 	}
 	template, err := restoreTestTemplate(config.ClusterTemplate, snapshot.Version)
 	if err != nil {
-		return m.restoreTestCondition(ctx, cluster, expected, metav1.ConditionFalse, "NoCompatibleSnapshot", err.Error())
+		return m.persistRestoreTestStatusWithCondition(ctx, cluster, expected, metav1.ConditionFalse, "NoCompatibleSnapshot", err.Error())
 	}
 
 	name := fmt.Sprintf("restore-test-%.12s-%d", cluster.UID, now.UnixNano())
@@ -122,14 +122,16 @@ func (m *Manager) reconcileRestoreTest(ctx context.Context, logger logr.Logger, 
 	child.Spec.Source.Target.WorkloadIdentity = config.WorkloadIdentity.DeepCopy()
 	// Dry-run admission checks destination tenant policy before consuming a run.
 	if err := m.client.Create(ctx, child, client.DryRunAll); err != nil {
-		return m.restoreTestCondition(ctx, cluster, expected, metav1.ConditionFalse, "DestinationRejected", "Destination admission rejected the restore test request; check namespace enrollment, restore-target approval, delegation, and referenced credentials")
+		return m.persistRestoreTestStatusWithCondition(ctx, cluster, expected, metav1.ConditionFalse, "DestinationRejected", "Destination admission rejected the restore test request; check namespace enrollment, restore-target approval, delegation, and referenced credentials")
 	}
 	child.UID, child.ResourceVersion, child.CreationTimestamp, child.ManagedFields = "", "", metav1.Time{}, nil
 	stamp := metav1.NewTime(now)
 	status.LastScheduledAt = &stamp
 	status.LastBackupCount = backup.SuccessfulBackups
 	status.Active = &api.RestoreTestRun{Namespace: config.Namespace, Name: name, Key: backup.LastBackupName, StartedAt: stamp}
-	if err := m.restoreTestCondition(ctx, cluster, expected, metav1.ConditionUnknown, "Running", "Disposable restore test is running"); err != nil {
+	// Only an acknowledged reservation authorizes Create. If the reply is
+	// lost, the next pass reconciles the recorded run without resubmitting it.
+	if err := m.persistRestoreTestStatusWithCondition(ctx, cluster, expected, metav1.ConditionUnknown, "Running", "Disposable restore test is running"); err != nil {
 		return err
 	}
 	if err := m.client.Create(ctx, child); err != nil {
@@ -139,7 +141,7 @@ func (m *Manager) reconcileRestoreTest(ctx context.Context, logger logr.Logger, 
 			status.Last = failedRestoreTestResult(status.Active, now, reasonRestoreTestDestinationRejected, "Destination admission rejected the reserved restore test request")
 			status.Last.Digest = child.Spec.Source.ExpectedDigest
 			status.Active = nil
-			return m.restoreTestCondition(ctx, cluster, expected, metav1.ConditionFalse, "DestinationRejected", "Destination rejected the reserved restore test request")
+			return m.persistRestoreTestStatusWithCondition(ctx, cluster, expected, metav1.ConditionFalse, "DestinationRejected", "Destination rejected the reserved restore test request")
 		}
 		return fmt.Errorf("create reserved restore test request: %w", err)
 	}
@@ -203,7 +205,10 @@ func restoreTestDue(config *api.RestoreTest, status *api.RestoreTestStatus, succ
 	return !schedule.Next(base.UTC()).After(now), nil
 }
 
-func (m *Manager) observeRestoreTest(ctx context.Context, cluster *api.OpenBaoCluster, expected *api.BackupStatus, now time.Time) error {
+// reconcileActiveRestoreTest binds the child UID, records the result and
+// deletes the child on a later pass. A missing child without a recorded UID
+// leaves the reservation active until an administrator releases it.
+func (m *Manager) reconcileActiveRestoreTest(ctx context.Context, cluster *api.OpenBaoCluster, expected *api.BackupStatus, now time.Time) error {
 	status := cluster.Status.Backup.RestoreTest
 	run := status.Active
 	observed, err := readRestoreTestChild(ctx, m.reader, cluster)
@@ -214,7 +219,7 @@ func (m *Manager) observeRestoreTest(ctx context.Context, cluster *api.OpenBaoCl
 		if released, err := releaseRestoreTestReservation(ctx, m.adminOpsMutator, cluster); released || err != nil {
 			return err
 		}
-		return m.restoreTestCondition(ctx, cluster, expected, metav1.ConditionFalse, observed.reason, observed.message)
+		return m.persistRestoreTestStatusWithCondition(ctx, cluster, expected, metav1.ConditionFalse, observed.reason, observed.message)
 	}
 	child := observed.request
 	if child == nil {
@@ -225,7 +230,7 @@ func (m *Manager) observeRestoreTest(ctx context.Context, cluster *api.OpenBaoCl
 		return m.patchRestoreTestStatus(ctx, cluster, expected)
 	}
 	if child.Status.Target != nil && child.Status.Target.Cleanup == api.RestoreTargetCleanupFailed && child.Status.AdministratorDisposition != api.RestoreAdministratorAbandon {
-		return m.restoreTestCondition(ctx, cluster, expected, metav1.ConditionFalse, "CleanupBlocked", "Disposable cleanup needs administrator inspection; no further restore test will start")
+		return m.persistRestoreTestStatusWithCondition(ctx, cluster, expected, metav1.ConditionFalse, "CleanupBlocked", "Disposable cleanup needs administrator inspection; no further restore test will start")
 	}
 	if child.Status.Phase != api.RestorePhaseCompleted && child.Status.Phase != api.RestorePhaseFailed {
 		return nil
@@ -244,7 +249,7 @@ func (m *Manager) observeRestoreTest(ctx context.Context, cluster *api.OpenBaoCl
 		if outcome == api.RestoreTestPassed {
 			status.LastSuccessTime = status.Last.FinishedAt.DeepCopy()
 		}
-		return m.restoreTestCondition(ctx, cluster, expected, condition, string(outcome), status.Last.Message)
+		return m.persistRestoreTestStatusWithCondition(ctx, cluster, expected, condition, string(outcome), status.Last.Message)
 	}
 	if child.DeletionTimestamp == nil {
 		return client.IgnoreNotFound(m.client.Delete(ctx, child, client.Preconditions{UID: &run.UID}))
@@ -264,14 +269,14 @@ func (m *Manager) finishAbsentRestoreTest(ctx context.Context, cluster *api.Open
 	if status.Last.Outcome == api.RestoreTestPassed {
 		value = metav1.ConditionTrue
 	}
-	return m.restoreTestCondition(ctx, cluster, expected, value, string(status.Last.Outcome),
+	return m.persistRestoreTestStatusWithCondition(ctx, cluster, expected, value, string(status.Last.Outcome),
 		"Bound restore test request is absent; any unobserved result is recorded as failed")
 }
 
-func (m *Manager) restoreTestCondition(ctx context.Context, cluster *api.OpenBaoCluster, expected *api.BackupStatus, value metav1.ConditionStatus, reason, message string) error {
+// Persist the reservation or result even when the condition is unchanged.
+func (m *Manager) persistRestoreTestStatusWithCondition(ctx context.Context, cluster *api.OpenBaoCluster, expected *api.BackupStatus, value metav1.ConditionStatus, reason, message string) error {
 	conditions := &cluster.Status.Backup.RestoreTest.Conditions
 	current := meta.FindStatusCondition(*conditions, api.RestoreTestPassedConditionType)
-	// Callers can also change reservation/result fields, so always persist those.
 	if current == nil || current.Status != value || current.Reason != reason || current.ObservedGeneration != cluster.Generation {
 		meta.SetStatusCondition(conditions, metav1.Condition{Type: api.RestoreTestPassedConditionType, Status: value, Reason: reason,
 			Message: message, ObservedGeneration: cluster.Generation})

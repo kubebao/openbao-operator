@@ -22,14 +22,12 @@ const (
 type requestAuthorizer interface {
 	authorize(req *http.Request) error
 	requiresAuth() bool
-	kind() string
 }
 
 type noAuthAuthorizer struct{}
 
 func (noAuthAuthorizer) authorize(*http.Request) error { return nil }
 func (noAuthAuthorizer) requiresAuth() bool            { return false }
-func (noAuthAuthorizer) kind() string                  { return "none" }
 
 type tokenAuthorizer struct {
 	token string
@@ -54,7 +52,6 @@ func (a tokenAuthorizer) authorize(req *http.Request) error {
 }
 
 func (a tokenAuthorizer) requiresAuth() bool { return strings.TrimSpace(a.token) != "" }
-func (a tokenAuthorizer) kind() string       { return "token" }
 
 type inlineJWTAuthorizer struct {
 	role string
@@ -95,7 +92,6 @@ func (a inlineJWTAuthorizer) authorize(req *http.Request) error {
 }
 
 func (a inlineJWTAuthorizer) requiresAuth() bool { return true }
-func (a inlineJWTAuthorizer) kind() string       { return "inline-jwt" }
 
 type inlineAuthParameter struct {
 	Key   string `json:"key"`
@@ -108,16 +104,4 @@ func encodeInlineAuthParameter(key, value string) (string, error) {
 		return "", fmt.Errorf("failed to encode inline auth parameter %q: %w", key, err)
 	}
 	return base64.RawURLEncoding.EncodeToString(payload), nil
-}
-
-func decodeInlineAuthParameter(value string) (inlineAuthParameter, error) {
-	decoded, err := base64.RawURLEncoding.DecodeString(value)
-	if err != nil {
-		return inlineAuthParameter{}, err
-	}
-	var param inlineAuthParameter
-	if err := json.Unmarshal(decoded, &param); err != nil {
-		return inlineAuthParameter{}, err
-	}
-	return param, nil
 }

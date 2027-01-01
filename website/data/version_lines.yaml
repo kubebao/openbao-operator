@@ -11,7 +11,7 @@
   release: "0.7.1"
   state: "Stable"
   showNotice: false
-  sourceRef: "0.7.1"
+  sourceRef: "53872f1cc402ca9e7753554ee75dcf81cd28b520"
   branch: "release-0.7"
   contentRoot: "website/content"
   notice: "Documentation for the 0.7 minor line through OpenBao Operator 0.7.1."

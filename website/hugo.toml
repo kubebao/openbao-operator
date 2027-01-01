@@ -20,6 +20,18 @@ weight = 2
 [versions.next]
 weight = 3
 
+# Import only the presentation layer. The operator owns the version matrix,
+# content, navigation and publication settings for every release line.
+[[module.imports]]
+path = "github.com/kubebao/docs"
+ignoreConfig = true
+  [[module.imports.mounts]]
+  source = "renderer/layouts"
+  target = "layouts"
+  [[module.imports.mounts]]
+  source = "renderer/assets"
+  target = "assets"
+
 # The checked-out content tree is `next`. A stable line is either a frozen snapshot
 # under snapshots/, or extracted from its pinned ref into release-lines/ by
 # scripts/fetch-release-lines.sh. Project, release, and contributor pages track
@@ -61,7 +73,29 @@ source = "release-lines/data"
 target = "data"
 
 [outputs]
-home = ["HTML", "JSON"]
+home = ["HTML", "JSON", "LLMS"]
+
+[outputFormats.Markdown]
+mediaType = "text/markdown"
+baseName = "index"
+isPlainText = true
+permalinkable = false
+
+[outputFormats.LLMS]
+mediaType = "text/plain"
+baseName = "llms"
+isPlainText = true
+permalinkable = false
+
+[[cascade]]
+outputs = ["HTML", "Markdown", "LLMS"]
+[cascade.target]
+path = "/docs"
+
+[[cascade]]
+outputs = ["HTML", "Markdown"]
+[cascade.target]
+path = "/docs/**"
 
 [markup]
   [markup.goldmark]

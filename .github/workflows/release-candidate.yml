@@ -45,7 +45,6 @@ jobs:
       manager_image: ${{ steps.vars.outputs.manager_image }}
       config_init_image: ${{ steps.vars.outputs.config_init_image }}
       backup_executor_image: ${{ steps.vars.outputs.backup_executor_image }}
-      upgrade_executor_image: ${{ steps.vars.outputs.upgrade_executor_image }}
     steps:
       - name: Require a same-repository candidate
         env:
@@ -106,7 +105,6 @@ jobs:
             echo "manager_image=ghcr.io/${owner}/openbao-operator"
             echo "config_init_image=ghcr.io/${owner}/openbao-init"
             echo "backup_executor_image=ghcr.io/${owner}/openbao-backup"
-            echo "upgrade_executor_image=ghcr.io/${owner}/openbao-upgrade"
           } >> "${GITHUB_OUTPUT}"
 
   api-contract:
@@ -236,8 +234,6 @@ jobs:
             image_ref: ${{ needs.prepare.outputs.config_init_image }}:${{ needs.prepare.outputs.build_tag }}
           - image_name: backup-executor
             image_ref: ${{ needs.prepare.outputs.backup_executor_image }}:${{ needs.prepare.outputs.build_tag }}
-          - image_name: upgrade-executor
-            image_ref: ${{ needs.prepare.outputs.upgrade_executor_image }}:${{ needs.prepare.outputs.build_tag }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -343,7 +339,6 @@ jobs:
       MANAGER_REF: ${{ needs.prepare.outputs.manager_image }}:${{ needs.prepare.outputs.build_tag }}
       CONFIG_INIT_REF: ${{ needs.prepare.outputs.config_init_image }}:${{ needs.prepare.outputs.build_tag }}
       BACKUP_EXECUTOR_REF: ${{ needs.prepare.outputs.backup_executor_image }}:${{ needs.prepare.outputs.build_tag }}
-      UPGRADE_EXECUTOR_REF: ${{ needs.prepare.outputs.upgrade_executor_image }}:${{ needs.prepare.outputs.build_tag }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -357,9 +352,7 @@ jobs:
           manager-image: ${{ env.MANAGER_REF }}
           config-init-image: ${{ env.CONFIG_INIT_REF }}
           backup-executor-image: ${{ env.BACKUP_EXECUTOR_REF }}
-          upgrade-executor-image: ${{ env.UPGRADE_EXECUTOR_REF }}
           hardened-init-image: ${{ needs.prepare.outputs.config_init_image }}@${{ needs.build.outputs.config_init_digest }}
-          hardened-upgrade-executor-image: ${{ needs.prepare.outputs.upgrade_executor_image }}@${{ needs.build.outputs.upgrade_executor_digest }}
           operator-version: ${{ needs.prepare.outputs.build_tag }}
           report-dir: artifacts/e2e-reports/release-gate/kind-${{ matrix.k8s }}/${{ matrix.id }}-${{ matrix.coverage }}
           artifact-name: e2e-artifacts-release-gate-kind-${{ matrix.k8s }}-${{ matrix.id }}-${{ matrix.coverage }}-${{ github.run_attempt }}
@@ -435,66 +428,6 @@ jobs:
             ${{ needs.prepare.outputs.config_init_image }}@${{ needs.build.outputs.config_init_digest }}
         run: make test-e2e-operator-upgrade
 
-  api-migration-e2e:
-    name: API Migration E2E (${{ matrix.case }})
-    runs-on: *runner
-    needs: [prepare, build]
-    permissions:
-      contents: read
-      packages: read
-    timeout-minutes: 45
-    strategy:
-      fail-fast: false
-      matrix:
-        # The core subset; nightly runs every case.
-        case: [commit, rollback, recovery, ha, chart, kustomize, hardened, argocd-3.6, flux-2.10, flux-2.10-helmrelease]
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.sha }}
-          # The cases install the released charts and Kustomize bases from their tags.
-          fetch-depth: 0
-          persist-credentials: false
-
-      - name: Setup repo tools
-        uses: ./.github/actions/setup-repo-tools
-        with:
-          cache-tools: false
-
-      - name: Setup Helm
-        uses: ./.github/actions/setup-helm
-
-      - name: Setup Kubernetes CLI tools
-        uses: ./.github/actions/setup-kubernetes-tools
-        with:
-          install-dir: bin/
-
-      - name: Login to GHCR (pull)
-        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Migrate a released installation to the release candidate
-        env:
-          API_MIGRATION_E2E_BACKUP_IMAGE: >-
-            ${{ needs.prepare.outputs.backup_executor_image }}@${{ needs.build.outputs.backup_executor_digest }}
-          API_MIGRATION_E2E_CASE: ${{ matrix.case }}
-          API_MIGRATION_E2E_IMAGE: >-
-            ${{ needs.prepare.outputs.manager_image }}@${{ needs.build.outputs.manager_digest }}
-        run: make test-e2e-api-migration
-
-      - name: Upload migration availability observations
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: api-migration-${{ matrix.case }}-${{ github.run_attempt }}
-          path: dist/test/api-migration/
-          if-no-files-found: ignore
-          retention-days: 7
-
   verify-provenance:
     name: Verify Image Provenance
     runs-on: *runner
@@ -520,7 +453,6 @@ jobs:
             ${{ needs.prepare.outputs.manager_image }}@${{ needs.build.outputs.manager_digest }}
             ${{ needs.prepare.outputs.config_init_image }}@${{ needs.build.outputs.config_init_digest }}
             ${{ needs.prepare.outputs.backup_executor_image }}@${{ needs.build.outputs.backup_executor_digest }}
-            ${{ needs.prepare.outputs.upgrade_executor_image }}@${{ needs.build.outputs.upgrade_executor_digest }}
 
   verify-byte-reproducibility:
     name: Verify Byte Reproducibility
@@ -560,7 +492,6 @@ jobs:
           manager-image: ${{ needs.prepare.outputs.manager_image }}@${{ needs.build.outputs.manager_digest }}
           config-init-image: ${{ needs.prepare.outputs.config_init_image }}@${{ needs.build.outputs.config_init_digest }}
           backup-executor-image: ${{ needs.prepare.outputs.backup_executor_image }}@${{ needs.build.outputs.backup_executor_digest }}
-          upgrade-executor-image: ${{ needs.prepare.outputs.upgrade_executor_image }}@${{ needs.build.outputs.upgrade_executor_digest }}
           registry-username: ${{ github.actor }}
           registry-password: ${{ secrets.GITHUB_TOKEN }}
 
@@ -574,7 +505,6 @@ jobs:
           manager-image: ${{ needs.prepare.outputs.manager_image }}@${{ needs.rebuild.outputs.manager_digest }}
           config-init-image: ${{ needs.prepare.outputs.config_init_image }}@${{ needs.rebuild.outputs.config_init_digest }}
           backup-executor-image: ${{ needs.prepare.outputs.backup_executor_image }}@${{ needs.rebuild.outputs.backup_executor_digest }}
-          upgrade-executor-image: ${{ needs.prepare.outputs.upgrade_executor_image }}@${{ needs.rebuild.outputs.upgrade_executor_digest }}
           registry-username: ${{ github.actor }}
           registry-password: ${{ secrets.GITHUB_TOKEN }}
 
@@ -588,8 +518,6 @@ jobs:
           CONFIG_INIT_REBUILD_DIGEST: ${{ needs.rebuild.outputs.config_init_digest }}
           BACKUP_EXECUTOR_DIGEST: ${{ needs.build.outputs.backup_executor_digest }}
           BACKUP_EXECUTOR_REBUILD_DIGEST: ${{ needs.rebuild.outputs.backup_executor_digest }}
-          UPGRADE_EXECUTOR_DIGEST: ${{ needs.build.outputs.upgrade_executor_digest }}
-          UPGRADE_EXECUTOR_REBUILD_DIGEST: ${{ needs.rebuild.outputs.upgrade_executor_digest }}
           REPRO_REQUIRED_FILES: >-
             install.yaml
             crds.yaml
@@ -597,13 +525,9 @@ jobs:
             operator-policy-approval-with-backup.hcl
             checksums.txt
             openbao-operator-${{ needs.prepare.outputs.chart_version }}.tgz
-            api-migration-darwin-arm64
-            api-migration-linux-amd64
-            api-migration-linux-arm64
             sbom-openbao-operator.spdx.json
             sbom-openbao-init.spdx.json
             sbom-openbao-backup.spdx.json
-            sbom-openbao-upgrade.spdx.json
             cbom-openbao-operator-linux-amd64.cdx.json
             cbom-openbao-operator-linux-arm64.cdx.json
         run: bash hack/ci/verify-byte-reproducibility.sh
@@ -614,14 +538,12 @@ jobs:
           MANAGER_DIGEST: ${{ needs.build.outputs.manager_digest }}
           CONFIG_INIT_DIGEST: ${{ needs.build.outputs.config_init_digest }}
           BACKUP_EXECUTOR_DIGEST: ${{ needs.build.outputs.backup_executor_digest }}
-          UPGRADE_EXECUTOR_DIGEST: ${{ needs.build.outputs.upgrade_executor_digest }}
         run: |
           set -euo pipefail
           mkdir -p dist/candidate/payloads
           for file in install.yaml crds.yaml operator-policy-approval.hcl operator-policy-approval-with-backup.hcl \
-            checksums.txt "openbao-operator-${CHART_VERSION}.tgz" api-migration-darwin-arm64 \
-            api-migration-linux-amd64 api-migration-linux-arm64 sbom-openbao-operator.spdx.json \
-            sbom-openbao-init.spdx.json sbom-openbao-backup.spdx.json sbom-openbao-upgrade.spdx.json \
+            checksums.txt "openbao-operator-${CHART_VERSION}.tgz" sbom-openbao-operator.spdx.json \
+            sbom-openbao-init.spdx.json sbom-openbao-backup.spdx.json \
             cbom-openbao-operator-linux-amd64.cdx.json cbom-openbao-operator-linux-arm64.cdx.json; do
             cp "dist/primary/${file}" "dist/candidate/payloads/${file}"
           done
@@ -629,7 +551,6 @@ jobs:
             echo "MANAGER_DIGEST=${MANAGER_DIGEST}"
             echo "CONFIG_INIT_DIGEST=${CONFIG_INIT_DIGEST}"
             echo "BACKUP_EXECUTOR_DIGEST=${BACKUP_EXECUTOR_DIGEST}"
-            echo "UPGRADE_EXECUTOR_DIGEST=${UPGRADE_EXECUTOR_DIGEST}"
           } > dist/candidate/image-digests.env
           {
             echo "## Release Candidate Payloads"
@@ -669,7 +590,6 @@ jobs:
       - security-images
       - e2e
       - operator-upgrade-e2e
-      - api-migration-e2e
       - verify-provenance
       - verify-byte-reproducibility
     permissions: {}

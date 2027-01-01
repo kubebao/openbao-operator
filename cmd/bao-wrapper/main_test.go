@@ -5,11 +5,36 @@ import (
 	"crypto/sha256"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
 )
+
+func TestAuditDirectoryPreflight(t *testing.T) {
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "audit.jsonl")
+	if err := os.WriteFile(logPath, []byte("existing record\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkAuditDirectory(dir); err != nil {
+		t.Fatal(err)
+	}
+	if files, err := os.ReadDir(dir); err != nil || len(files) != 1 {
+		t.Fatalf("unexpected files after preflight: %v, %v", files, err)
+	}
+	if data, err := os.ReadFile(logPath); err != nil || string(data) != "existing record\n" {
+		t.Fatalf("existing audit log changed: %q, %v", data, err)
+	}
+	if err := checkAuditDirectory(logPath); err == nil {
+		t.Fatal("expected failure when a file occupies the audit directory")
+	}
+	t.Setenv(portopenbao.EnvAuditDirectory, dir)
+	if err := runPreflightChecks(); err == nil {
+		t.Fatal("expected rejection outside the audit mount boundary")
+	}
+}
 
 func TestRunPreflightChecks_PKCS11Library(t *testing.T) {
 	t.Run("skips when seal type is not pkcs11", func(t *testing.T) {

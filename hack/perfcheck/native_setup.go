@@ -115,8 +115,6 @@ func nativeImageBuilds(opts options, scenario scenarioSpec) []nativeImageBuild {
 	switch scenario.Name {
 	case "backup", "restore":
 		builds = append(builds, nativeImageBuild{target: "docker-build-backup", image: opts.BackupExecutorImage})
-	case "rolling-upgrade":
-		builds = append(builds, nativeImageBuild{target: "docker-build-upgrade", image: opts.UpgradeExecutorImage})
 	}
 	return builds
 }
@@ -131,7 +129,7 @@ func nativeImages(opts options, scenario scenarioSpec) []string {
 	case "backup", "restore":
 		images = append(images, opts.BackupExecutorImage)
 	case "rolling-upgrade":
-		images = append(images, opts.UpgradeExecutorImage, opts.UpgradeFromImage, opts.UpgradeToImage)
+		images = append(images, opts.UpgradeFromImage, opts.UpgradeToImage)
 	}
 	return images
 }

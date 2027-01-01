@@ -253,27 +253,32 @@ func NewClusterMetrics(namespace, name string) *ClusterMetrics {
 	}
 }
 
-// SetReadyReplicas records the number of Ready replicas for the cluster.
-func (m *ClusterMetrics) SetReadyReplicas(readyReplicas int32) {
-	clusterReadyReplicasGauge.
-		WithLabelValues(m.namespace, m.name).
-		Set(float64(readyReplicas))
+// SetReadyReplicas records a measured zero and drops stale samples.
+func (m *ClusterMetrics) SetReadyReplicas(voters *openbaov1alpha1.VoterStatus) {
+	var ready *int32
+	if voters != nil {
+		ready = voters.ReadyReplicas
+	}
+	m.setObservedCount(clusterReadyReplicasGauge, ready)
 }
 
-// SetReadReplicaCounts records the observed steady read-replica counts for the cluster.
-func (m *ClusterMetrics) SetReadReplicaCounts(desiredReplicas, readyReplicas, registeredReplicas, healthyReplicas int32) {
-	clusterReadReplicasDesiredGauge.
-		WithLabelValues(m.namespace, m.name).
-		Set(float64(desiredReplicas))
-	clusterReadReplicasReadyGauge.
-		WithLabelValues(m.namespace, m.name).
-		Set(float64(readyReplicas))
-	clusterReadReplicasRegisteredGauge.
-		WithLabelValues(m.namespace, m.name).
-		Set(float64(registeredReplicas))
-	clusterReadReplicasHealthyGauge.
-		WithLabelValues(m.namespace, m.name).
-		Set(float64(healthyReplicas))
+// SetReadReplicaCounts publishes only the counts observed in this pass.
+func (m *ClusterMetrics) SetReadReplicaCounts(readers *openbaov1alpha1.ReadReplicaStatus) {
+	if readers == nil {
+		readers = &openbaov1alpha1.ReadReplicaStatus{}
+	}
+	clusterReadReplicasDesiredGauge.WithLabelValues(m.namespace, m.name).Set(float64(readers.DesiredReplicas))
+	m.setObservedCount(clusterReadReplicasReadyGauge, readers.ReadyReplicas)
+	m.setObservedCount(clusterReadReplicasRegisteredGauge, readers.RegisteredReplicas)
+	m.setObservedCount(clusterReadReplicasHealthyGauge, readers.HealthyReplicas)
+}
+
+func (m *ClusterMetrics) setObservedCount(g *prometheus.GaugeVec, count *int32) {
+	if count == nil {
+		g.DeleteLabelValues(m.namespace, m.name)
+		return
+	}
+	g.WithLabelValues(m.namespace, m.name).Set(float64(*count))
 }
 
 // SetPhase records 1 for the current phase and 0 for other known phases.
@@ -353,13 +358,6 @@ func (m *RestoreMetrics) RecordSuccess(durationSeconds float64) {
 	restoreDurationHistogram.
 		WithLabelValues(m.namespace, m.name).
 		Observe(durationSeconds)
-}
-
-// RecordFailure increments the restore failure counter.
-func (m *RestoreMetrics) RecordFailure() {
-	restoreFailureTotal.
-		WithLabelValues(m.namespace, m.name).
-		Inc()
 }
 
 // RecordFailureWithDuration increments the restore failure counter and records duration.

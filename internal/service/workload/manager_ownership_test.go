@@ -2,7 +2,6 @@ package workload
 
 import (
 	"context"
-	"errors"
 	"strings"
 	"testing"
 
@@ -10,32 +9,16 @@ import (
 	"github.com/stretchr/testify/require"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
-	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
 )
-
-func TestDeleteStatefulSetIfExistsRejectsUnownedStatefulSet(t *testing.T) {
-	cluster := workloadOwnershipCluster()
-	statefulSet := workloadOwnershipStatefulSet(cluster.Name, cluster.Namespace, nil, 0)
-	mgr := workloadOwnershipManager(cluster, statefulSet)
-
-	err := mgr.DeleteStatefulSetIfExists(context.Background(), logr.Discard(), cluster, StatefulSetSpec{Name: statefulSet.Name})
-	if err == nil || !strings.Contains(err.Error(), "requires OpenBaoCluster owner proof") {
-		t.Fatalf("DeleteStatefulSetIfExists() error = %v, want owner proof error", err)
-	}
-
-	stored := &appsv1.StatefulSet{}
-	if getErr := mgr.client.Get(context.Background(), client.ObjectKeyFromObject(statefulSet), stored); getErr != nil {
-		t.Fatalf("expected unowned StatefulSet to remain: %v", getErr)
-	}
-}
 
 func TestEnsureStatefulSetRejectsUnownedExistingStatefulSet(t *testing.T) {
 	cluster := workloadOwnershipCluster()
@@ -62,19 +45,6 @@ func TestEnsureStatefulSetRejectsUnownedExistingStatefulSet(t *testing.T) {
 	}
 }
 
-func TestDeleteStatefulSetIfExistsAllowsOwnedStatefulSet(t *testing.T) {
-	cluster := workloadOwnershipCluster()
-	statefulSet := workloadOwnershipStatefulSet(cluster.Name, cluster.Namespace, workloadOwnershipRef(cluster), 0)
-	mgr := workloadOwnershipManager(cluster, statefulSet)
-
-	if err := mgr.DeleteStatefulSetIfExists(context.Background(), logr.Discard(), cluster, StatefulSetSpec{Name: statefulSet.Name}); err != nil {
-		t.Fatalf("DeleteStatefulSetIfExists() error = %v", err)
-	}
-	if err := mgr.client.Get(context.Background(), client.ObjectKeyFromObject(statefulSet), &appsv1.StatefulSet{}); !apierrors.IsNotFound(err) {
-		t.Fatalf("expected owned StatefulSet to be deleted, got error %v", err)
-	}
-}
-
 func workloadOwnershipCluster() *openbaov1alpha1.OpenBaoCluster {
 	cluster := newMinimalCluster("owned-workload", "default")
 	cluster.UID = types.UID("owned-workload-uid")
@@ -86,7 +56,14 @@ func workloadOwnershipManager(cluster *openbaov1alpha1.OpenBaoCluster, objects .
 	if len(objects) > 0 {
 		builder = builder.WithObjects(objects...)
 	}
-	c := builder.Build()
+	c := builder.WithInterceptorFuncs(interceptor.Funcs{Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+		if obj.GetObjectKind().GroupVersionKind().Kind == "StatefulSet" {
+			obj.SetUID(types.UID(obj.GetName() + "-uid"))
+			obj.SetGeneration(1)
+		}
+		return c.Create(ctx, obj, opts...)
+	},
+	}).Build()
 	return NewManager(c, testScheme, "")
 }
 
@@ -97,7 +74,7 @@ func workloadOwnershipStatefulSet(name, namespace string, ownerRef *metav1.Owner
 			Namespace: namespace,
 		},
 		Spec: appsv1.StatefulSetSpec{
-			Replicas: int32Ptr(replicas),
+			Replicas: ptr.To(replicas),
 		},
 	}
 	if ownerRef != nil {
@@ -117,48 +94,24 @@ func workloadOwnershipRef(cluster *openbaov1alpha1.OpenBaoCluster) *metav1.Owner
 	}
 }
 
-func TestStatefulSetDecrementRequiresFreshCheck(t *testing.T) {
-	changed := errors.New("restore started")
+func TestPublicationRejectsDecrement(t *testing.T) {
 	for _, strategy := range []openbaov1alpha1.UpdateStrategyType{
 		openbaov1alpha1.UpdateStrategyBlueGreen, openbaov1alpha1.UpdateStrategyRollingUpdate,
 	} {
 		t.Run(string(strategy), func(t *testing.T) {
 			cluster := workloadOwnershipCluster()
 			cluster.Status.AcceptedUpgradeStrategy = strategy
+			cluster.Status.Initialized = true
 			live := workloadOwnershipStatefulSet(cluster.Name, cluster.Namespace, workloadOwnershipRef(cluster), 3)
-			mgr := workloadOwnershipManager(cluster, live).WithScaleDownCheck(func(context.Context, *openbaov1alpha1.OpenBaoCluster) error {
-				return changed
-			})
-			desired := live.DeepCopy()
-			desired.Spec.Replicas = int32Ptr(2)
-			require.ErrorIs(t, mgr.applyStatefulSet(t.Context(), cluster, live, desired), changed)
+			mgr := workloadOwnershipManager(cluster, live)
+			err := mgr.EnsureStatefulSet(t.Context(), logr.Discard(), cluster, "pending", StatefulSetSpec{Replicas: 2})
+			require.ErrorContains(t, err, "cannot reduce StatefulSet")
 			stored := &appsv1.StatefulSet{}
 			require.NoError(t, mgr.client.Get(t.Context(), client.ObjectKeyFromObject(live), stored))
 			require.EqualValues(t, 3, *stored.Spec.Replicas)
-			require.False(t, mgr.needsScaleDownCheck(live, 4))
+			configs := &corev1.ConfigMapList{}
+			require.NoError(t, mgr.client.List(t.Context(), configs))
+			require.Empty(t, configs.Items)
 		})
 	}
-}
-
-func TestVoterApplyRejectsConcurrentDigestPublication(t *testing.T) {
-	ctx := t.Context()
-	cluster := workloadOwnershipCluster()
-	cluster.Status.AcceptedUpgradeStrategy = openbaov1alpha1.UpdateStrategyRollingUpdate
-	sts := workloadOwnershipStatefulSet(cluster.Name, cluster.Namespace, workloadOwnershipRef(cluster), 3)
-	sts.UID = "voter-set"
-	mgr := workloadOwnershipManager(cluster, sts)
-	key := client.ObjectKeyFromObject(sts)
-	require.NoError(t, mgr.client.Get(ctx, key, sts))
-	desired := sts.DeepCopy()
-	desired.Annotations = map[string]string{constants.AnnotationVoterTemplateVersion: "2.7.3"}
-
-	// A partition write can save the digest between template planning and
-	// the ownership check. Workload must replan against that new version.
-	published := sts.DeepCopy()
-	published.Annotations = map[string]string{constants.AnnotationVoterDigestSource: "original"}
-	require.NoError(t, mgr.client.Update(ctx, published))
-	err := mgr.applyStatefulSet(ctx, cluster, sts, desired)
-	require.True(t, apierrors.IsConflict(err), "expected a conflict, got %v", err)
-	require.NoError(t, mgr.client.Get(ctx, key, sts))
-	require.Equal(t, "original", sts.Annotations[constants.AnnotationVoterDigestSource])
 }

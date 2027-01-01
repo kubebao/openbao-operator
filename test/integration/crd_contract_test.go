@@ -29,8 +29,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
-	"github.com/kubebao/openbao-operator/internal/platform/constants"
-	"github.com/kubebao/openbao-operator/internal/platform/statusapply"
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 	provisionerpkg "github.com/kubebao/openbao-operator/internal/service/provisioner"
 	hardenedfixtures "github.com/kubebao/openbao-operator/test/fixtures/hardenedcontract"
 )
@@ -286,6 +285,11 @@ func grantNamespacedResourceVerbs(t *testing.T, namespace, username, roleName, a
 	if err := k8sClient.Create(ctx, binding); err != nil {
 		t.Fatalf("create delegated reference rolebinding: %v", err)
 	}
+	// An unrestricted binding grants the verb without a resource name.
+	// Verify it as well before sending requests through admission.
+	if len(resourceNames) == 0 {
+		resourceNames = []string{""}
+	}
 	for _, verb := range verbs {
 		for _, objectName := range resourceNames {
 			waitForResourceAuthorization(t, username, namespace, apiGroup, resourceName, objectName, verb)
@@ -362,6 +366,7 @@ func waitForOpenBaoRestoreAdmissionPolicies(t *testing.T, namespace string) {
 			Spec: openbaov1alpha1.OpenBaoRestoreSpec{
 				Cluster: "policy-probe",
 				Source: openbaov1alpha1.RestoreSource{
+					AllowUnverifiedSnapshot: true,
 					Target: openbaov1alpha1.BackupTarget{
 						Provider: "s3",
 						Endpoint: "http://example.com",
@@ -441,6 +446,25 @@ func TestCRD_OpenBaoTenant_RejectsMissingSpec(t *testing.T) {
 	requireInvalidRequest(t, err)
 }
 
+func TestCRD_OpenBaoRestore_RequiresDigestOrOptOut(t *testing.T) {
+	restore := &openbaov1alpha1.OpenBaoRestore{ObjectMeta: metav1.ObjectMeta{Name: "restore", Namespace: newTestNamespace(t)}}
+	restore.Spec.Cluster = "target"
+	restore.Spec.Source = openbaov1alpha1.RestoreSource{
+		Key: "snapshot.snap", Target: openbaov1alpha1.BackupTarget{Endpoint: "https://storage.example.com", Bucket: "backups"},
+	}
+	unpinned := restore.DeepCopy()
+	err := k8sClient.Create(ctx, unpinned, client.DryRunAll)
+	requireInvalidRequest(t, err)
+	require.ErrorContains(t, err, "set expectedDigest")
+
+	pinned := restore.DeepCopy()
+	pinned.Spec.Source.ExpectedDigest = "sha256:" + strings.Repeat("a", 64)
+	require.NoError(t, k8sClient.Create(ctx, pinned, client.DryRunAll))
+	optOut := restore.DeepCopy()
+	optOut.Spec.Source.AllowUnverifiedSnapshot = true
+	require.NoError(t, k8sClient.Create(ctx, optOut, client.DryRunAll))
+}
+
 func TestVAP_OpenBaoRestore_RejectsSpecMutation(t *testing.T) {
 	ensureDefaultAdmissionPoliciesApplied(t)
 	namespace := newTestNamespace(t)
@@ -455,7 +479,8 @@ func TestVAP_OpenBaoRestore_RejectsSpecMutation(t *testing.T) {
 			Spec: openbaov1alpha1.OpenBaoRestoreSpec{
 				Cluster: "cluster-1",
 				Source: openbaov1alpha1.RestoreSource{
-					Key: "backup.enc",
+					AllowUnverifiedSnapshot: true,
+					Key:                     "backup.enc",
 					Target: openbaov1alpha1.BackupTarget{
 						Endpoint: "https://objectstore.example.com",
 						Bucket:   "backups",
@@ -584,6 +609,7 @@ func TestCRD_OpenBaoCluster_AcceptsVoterResources(t *testing.T) {
 }
 
 func TestCRD_OpenBaoCluster_AcceptsMigratedStabilityFixture(t *testing.T) {
+	t.Parallel()
 	data, err := os.ReadFile(filepath.Join("..", "fixtures", "api-migration", "0.5.0-openbaocluster.yaml"))
 	if err != nil {
 		t.Fatalf("read migrated API fixture: %v", err)
@@ -743,119 +769,42 @@ func TestVAP_OpenBaoCluster_AllowsDefaultInitContainer(t *testing.T) {
 	}
 }
 
-func TestVAP_OpenBaoCluster_GuardsIdleUpgradeStrategySwitches(t *testing.T) {
+func TestVAP_OpenBaoCluster_RequiresRollingUpdate(t *testing.T) {
 	namespace := newTestNamespace(t)
 	waitForOpenBaoClusterAdmissionPolicies(t, namespace)
-
-	healthyStatus := func(status *openbaov1alpha1.OpenBaoClusterStatus) {
-		status.Initialized = true
-		status.Phase = openbaov1alpha1.ClusterPhaseRunning
-		status.CurrentVersion = testOpenBaoVersion244
-		status.ReadyReplicas = 3
-		status.AcceptedUpgradeStrategy = openbaov1alpha1.UpdateStrategyRollingUpdate
-		status.Conditions = []metav1.Condition{
-			{
-				Type:               string(openbaov1alpha1.ConditionAvailable),
-				Status:             metav1.ConditionTrue,
-				Reason:             "Ready",
-				Message:            "all voters are ready",
-				LastTransitionTime: metav1.Now(),
-			},
-		}
+	for _, tc := range []struct {
+		name   string
+		config openbaov1alpha1.UpgradeConfig
+		reason string
+	}{
+		{"strategy", openbaov1alpha1.UpgradeConfig{Strategy: openbaov1alpha1.UpdateStrategyBlueGreen}, "BlueGreen is retired"},
+		{"settings", openbaov1alpha1.UpgradeConfig{BlueGreen: &openbaov1alpha1.BlueGreenConfig{}}, "Remove spec.upgrade.blueGreen"},
+		{"promote", openbaov1alpha1.UpgradeConfig{Requests: &openbaov1alpha1.UpgradeRequestConfig{Promote: "obsolete"}}, "Remove spec.upgrade.blueGreen"},
+		{"rollback", openbaov1alpha1.UpgradeConfig{Requests: &openbaov1alpha1.UpgradeRequestConfig{Rollback: "obsolete"}}, "Remove spec.upgrade.blueGreen"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newMinimalClusterObj(namespace, "retired-"+tc.name)
+			c.Spec.Upgrade = &tc.config
+			err := k8sClient.Create(ctx, c)
+			requireAdmissionDenied(t, err)
+			require.ErrorContains(t, err, tc.reason)
+		})
 	}
-
-	cluster := newMinimalClusterObj(namespace, "cluster-strategy-switch-idle")
-	cluster.Spec.Upgrade = &openbaov1alpha1.UpgradeConfig{
-		Strategy:    openbaov1alpha1.UpdateStrategyRollingUpdate,
-		JWTAuthRole: "upgrade-role",
-	}
-	if err := k8sClient.Create(ctx, cluster); err != nil {
-		t.Fatalf("create strategy-switch cluster: %v", err)
-	}
-	updateClusterStatus(t, cluster, healthyStatus)
-
-	var latest openbaov1alpha1.OpenBaoCluster
-	key := types.NamespacedName{Namespace: namespace, Name: cluster.Name}
-	if err := k8sClient.Get(ctx, key, &latest); err != nil {
-		t.Fatalf("get cluster before RollingUpdate to BlueGreen switch: %v", err)
-	}
-	latest.Spec.Upgrade.Strategy = openbaov1alpha1.UpdateStrategyBlueGreen
-	if err := k8sClient.Update(ctx, &latest); err != nil {
-		t.Fatalf("expected healthy idle RollingUpdate to BlueGreen switch to succeed, got: %v", err)
-	}
-
-	updateClusterStatus(t, &latest, func(status *openbaov1alpha1.OpenBaoClusterStatus) {
-		healthyStatus(status)
-		status.AcceptedUpgradeStrategy = openbaov1alpha1.UpdateStrategyBlueGreen
-		status.BlueGreen = &openbaov1alpha1.BlueGreenStatus{Phase: openbaov1alpha1.PhaseIdle}
-	})
-	explicitNullCluster := &openbaov1alpha1.OpenBaoCluster{
-		TypeMeta: metav1.TypeMeta{
-			APIVersion: openbaov1alpha1.GroupVersion.String(),
-			Kind:       "OpenBaoCluster",
-		},
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      latest.Name,
-			Namespace: latest.Namespace,
-		},
-	}
-	applyConfig, err := statusapply.ToApplyConfigurationWithExplicitNulls(
-		explicitNullCluster,
-		k8sClient,
-		"status.operationLock",
-	)
-	if err != nil {
-		t.Fatalf("build explicit-null operation lock apply: %v", err)
-	}
-	if err := k8sClient.Status().Apply(
-		ctx,
-		applyConfig,
-		client.FieldOwner(constants.FieldOwnerOperationLockStatus),
-	); err != nil {
-		t.Fatalf("persist cleared operation lock as explicit null: %v", err)
-	}
-	var raw unstructured.Unstructured
-	raw.SetAPIVersion(openbaov1alpha1.GroupVersion.String())
-	raw.SetKind("OpenBaoCluster")
-	if err := k8sClient.Get(ctx, key, &raw); err != nil {
-		t.Fatalf("get raw cluster after explicit-null operation lock apply: %v", err)
-	}
-	operationLock, found, err := unstructured.NestedFieldNoCopy(raw.Object, "status", "operationLock")
-	if err != nil || !found || operationLock != nil {
-		t.Fatalf("expected explicit null status.operationLock, found=%v value=%#v err=%v", found, operationLock, err)
-	}
-	if err := k8sClient.Get(ctx, key, &latest); err != nil {
-		t.Fatalf("get cluster before BlueGreen to RollingUpdate switch: %v", err)
-	}
-	latest.Spec.Upgrade.Strategy = openbaov1alpha1.UpdateStrategyRollingUpdate
-	if err := k8sClient.Update(ctx, &latest); err != nil {
-		t.Fatalf("expected healthy idle BlueGreen to RollingUpdate switch to succeed, got: %v", err)
-	}
-
-	blocked := newMinimalClusterObj(namespace, "cluster-strategy-switch-blocked")
-	blocked.Spec.Upgrade = &openbaov1alpha1.UpgradeConfig{
-		Strategy:    openbaov1alpha1.UpdateStrategyRollingUpdate,
-		JWTAuthRole: "upgrade-role",
-	}
-	if err := k8sClient.Create(ctx, blocked); err != nil {
-		t.Fatalf("create blocked strategy-switch cluster: %v", err)
-	}
-	updateClusterStatus(t, blocked, func(status *openbaov1alpha1.OpenBaoClusterStatus) {
-		healthyStatus(status)
-		status.OperationLock = &openbaov1alpha1.OperationLockStatus{
-			Operation: openbaov1alpha1.ClusterOperationBackup,
-			Holder:    "backup-manager",
-		}
-	})
-	if err := k8sClient.Get(ctx, types.NamespacedName{Namespace: namespace, Name: blocked.Name}, blocked); err != nil {
-		t.Fatalf("get blocked strategy-switch cluster: %v", err)
-	}
-	blocked.Spec.Upgrade.Strategy = openbaov1alpha1.UpdateStrategyBlueGreen
-	updateErr := k8sClient.Update(ctx, blocked)
-	requireAdmissionDenied(t, updateErr)
-	if !strings.Contains(updateErr.Error(), "can change only while the cluster is initialized, healthy") {
-		t.Fatalf("unexpected strategy-switch rejection: %v", updateErr)
-	}
+	c := newMinimalClusterObj(namespace, "rolling-update")
+	c.Spec.Upgrade = &openbaov1alpha1.UpgradeConfig{Strategy: openbaov1alpha1.UpdateStrategyRollingUpdate, Requests: &openbaov1alpha1.UpgradeRequestConfig{Retry: "retry"}}
+	require.NoError(t, k8sClient.Create(ctx, c))
+	edit := c.DeepCopy()
+	edit.Spec.Upgrade.Strategy = openbaov1alpha1.UpdateStrategyBlueGreen
+	err := k8sClient.Update(ctx, edit)
+	requireAdmissionDenied(t, err)
+	require.ErrorContains(t, err, "BlueGreen is retired")
+	// Reproduce a strategy edit that the old operator hasn't confirmed.
+	c.Status.AcceptedUpgradeStrategy = openbaov1alpha1.UpdateStrategyBlueGreen
+	require.NoError(t, k8sClient.Status().Update(ctx, c))
+	c.Spec.Upgrade.Requests.Retry = "after-edit"
+	err = k8sClient.Update(ctx, c)
+	requireAdmissionDenied(t, err)
+	require.ErrorContains(t, err, "BlueGreen is retired")
 }
 
 func TestVAP_OpenBaoCluster_RequiresReferenceUseAuthorization(t *testing.T) {
@@ -1751,29 +1700,6 @@ func TestVAP_OpenBaoCluster_DeniesCustomExecutableFieldsWithoutDelegatedVerb(t *
 			},
 		},
 		{
-			name: "custom-upgrade-image",
-			configure: func(cluster *openbaov1alpha1.OpenBaoCluster) {
-				cluster.Spec.Upgrade = &openbaov1alpha1.UpgradeConfig{
-					Image: "ghcr.io/attacker/openbao-upgrade:latest",
-				}
-			},
-		},
-		{
-			name: "bluegreen-hook",
-			configure: func(cluster *openbaov1alpha1.OpenBaoCluster) {
-				cluster.Spec.Upgrade = &openbaov1alpha1.UpgradeConfig{
-					Strategy: openbaov1alpha1.UpdateStrategyBlueGreen,
-					BlueGreen: &openbaov1alpha1.BlueGreenConfig{
-						Verification: &openbaov1alpha1.VerificationConfig{
-							PrePromotionHook: &openbaov1alpha1.ValidationHookConfig{
-								Image: "ghcr.io/attacker/validation-hook:latest",
-							},
-						},
-					},
-				}
-			},
-		},
-		{
 			name: "plugin-image",
 			configure: func(cluster *openbaov1alpha1.OpenBaoCluster) {
 				cluster.Spec.Plugins = []openbaov1alpha1.Plugin{
@@ -1832,15 +1758,7 @@ func TestVAP_OpenBaoCluster_AllowsCustomExecutableFieldsWithDelegatedVerb(t *tes
 		},
 	}
 	cluster.Spec.Upgrade = &openbaov1alpha1.UpgradeConfig{
-		Image:    "ghcr.io/platform/openbao-upgrade:1.2.3",
-		Strategy: openbaov1alpha1.UpdateStrategyBlueGreen,
-		BlueGreen: &openbaov1alpha1.BlueGreenConfig{
-			Verification: &openbaov1alpha1.VerificationConfig{
-				PrePromotionHook: &openbaov1alpha1.ValidationHookConfig{
-					Image: "ghcr.io/platform/openbao-validation-hook:1.2.3",
-				},
-			},
-		},
+		Strategy: openbaov1alpha1.UpdateStrategyRollingUpdate,
 	}
 	cluster.Spec.Plugins = []openbaov1alpha1.Plugin{
 		newTestPluginWithImage("ghcr.io/platform/openbao-plugin:1.2.3"),
@@ -1911,6 +1829,21 @@ func newTestPluginWithImage(image string) openbaov1alpha1.Plugin {
 		BinaryName: "test-plugin",
 		SHA256Sum:  "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
 	}
+}
+
+func TestCRD_OpenBaoCluster_RejectsExcessiveReplicas(t *testing.T) {
+	namespace := newTestNamespace(t)
+	voters := newMinimalClusterObj(namespace, "crd-voters")
+	voters.Spec.Replicas = portworkload.MaxVoters
+	require.NoError(t, k8sClient.Create(ctx, voters.DeepCopy(), client.DryRunAll))
+	voters.Spec.Replicas++
+	requireInvalidRequest(t, k8sClient.Create(ctx, voters, client.DryRunAll))
+
+	readers := newMinimalClusterObj(namespace, "crd-readers")
+	readers.Spec.ReadReplicas = &openbaov1alpha1.ReadReplicaConfig{Replicas: portworkload.MaxReaders}
+	require.NoError(t, k8sClient.Create(ctx, readers.DeepCopy(), client.DryRunAll))
+	readers.Spec.ReadReplicas.Replicas++
+	requireInvalidRequest(t, k8sClient.Create(ctx, readers, client.DryRunAll))
 }
 
 func TestCRD_OpenBaoCluster_RejectsHAACMEWithoutSharedCache(t *testing.T) {
@@ -2246,43 +2179,80 @@ func TestVAP_OpenBaoCluster_RejectsDowngradeBelowCurrentVersion(t *testing.T) {
 	}
 }
 
-func TestVAP_OpenBaoCluster_RejectsRollingTargetRegressionAfterRolloutStarts(t *testing.T) {
+func TestVAP_OpenBaoCluster_KeepsVersionSpelling(t *testing.T) {
 	namespace := newTestNamespace(t)
 	waitForOpenBaoClusterAdmissionPolicies(t, namespace)
-
-	cluster := newMinimalClusterObj(namespace, "cluster-rolling-target-regression")
-	cluster.Spec.Version = "2.6.0"
-	cluster.Spec.Image = "openbao/openbao:2.6.0"
-	if err := k8sClient.Create(ctx, cluster); err != nil {
-		t.Fatalf("create OpenBaoCluster: %v", err)
+	for _, spelling := range [][2]string{{"2.5.0", "v2.5.0"}, {"v2.5.0", "2.5.0"}} {
+		cluster := newMinimalClusterObj(namespace, "cluster-spelling-"+strings.ReplaceAll(spelling[0], ".", "-"))
+		cluster.Spec.Version = spelling[0]
+		require.NoError(t, k8sClient.Create(ctx, cluster))
+		edit := cluster.DeepCopy()
+		edit.Spec.Version = spelling[1]
+		err := k8sClient.Update(ctx, edit)
+		requireAdmissionDenied(t, err)
+		require.ErrorContains(t, err, "Set spec.image to select another tag")
+		// Another edit and a new version in either spelling still work.
+		cluster.Spec.Replicas = 3
+		require.NoError(t, k8sClient.Update(ctx, cluster))
+		cluster.Spec.Version = "v2.6.0"
+		require.NoError(t, k8sClient.Update(ctx, cluster))
 	}
+}
 
-	updateClusterStatus(t, cluster, func(status *openbaov1alpha1.OpenBaoClusterStatus) {
-		status.Initialized = true
-		status.CurrentVersion = testOpenBaoVersion244
-		status.Upgrade = &openbaov1alpha1.UpgradeProgress{
-			FromVersion:      testOpenBaoVersion244,
-			TargetVersion:    "2.6.0",
-			CurrentPartition: 2,
-			CompletedPods:    []int32{2},
-		}
-	})
+func TestVAP_OpenBaoCluster_RejectsRollingTargetRegressionAfterRolloutStarts(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		partition int32
+		completed []int32
+		accepted  int32
+	}{
+		{"legacy completed pod", 3, []int32{2}, 0},
+		{"legacy partition", 2, nil, 0},
+		{"reduction pending before any completion", 4, nil, 5},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			namespace := newTestNamespace(t)
+			waitForOpenBaoClusterAdmissionPolicies(t, namespace)
 
-	var latest openbaov1alpha1.OpenBaoCluster
-	key := types.NamespacedName{Namespace: namespace, Name: cluster.Name}
-	if err := k8sClient.Get(ctx, key, &latest); err != nil {
-		t.Fatalf("get OpenBaoCluster: %v", err)
-	}
+			cluster := newMinimalClusterObj(namespace, "cluster-rolling-target-regression")
+			cluster.Spec.Replicas = 3
+			cluster.Spec.Version = "2.6.0"
+			cluster.Spec.Image = "openbao/openbao:2.6.0"
+			if err := k8sClient.Create(ctx, cluster); err != nil {
+				t.Fatalf("create OpenBaoCluster: %v", err)
+			}
 
-	original := latest.DeepCopy()
-	latest.Spec.Version = testOpenBaoVersion250
-	latest.Spec.Image = testOpenBaoImage250
+			updateClusterStatus(t, cluster, func(status *openbaov1alpha1.OpenBaoClusterStatus) {
+				status.Initialized = true
+				status.CurrentVersion = testOpenBaoVersion244
+				status.Upgrade = &openbaov1alpha1.UpgradeProgress{
+					FromVersion:      testOpenBaoVersion244,
+					TargetVersion:    "2.6.0",
+					CurrentPartition: tc.partition,
+					CompletedPods:    tc.completed,
+				}
+				if tc.accepted > 0 {
+					status.Upgrade.Inputs = &openbaov1alpha1.RollingUpgradeInputs{Replicas: tc.accepted, Image: cluster.Spec.Image}
+				}
+			})
 
-	err := k8sClient.Patch(ctx, &latest, client.MergeFrom(original))
-	requireAdmissionDenied(t, err)
-	wantMessage := "spec.version cannot be reduced below status.upgrade.targetVersion after rolling progress has started."
-	if !strings.Contains(err.Error(), wantMessage) {
-		t.Fatalf("unexpected error message: %v", err)
+			var latest openbaov1alpha1.OpenBaoCluster
+			key := types.NamespacedName{Namespace: namespace, Name: cluster.Name}
+			if err := k8sClient.Get(ctx, key, &latest); err != nil {
+				t.Fatalf("get OpenBaoCluster: %v", err)
+			}
+
+			original := latest.DeepCopy()
+			latest.Spec.Version = testOpenBaoVersion250
+			latest.Spec.Image = testOpenBaoImage250
+
+			err := k8sClient.Patch(ctx, &latest, client.MergeFrom(original))
+			requireAdmissionDenied(t, err)
+			wantMessage := "spec.version cannot be reduced below status.upgrade.targetVersion after rolling progress has started."
+			if !strings.Contains(err.Error(), wantMessage) {
+				t.Fatalf("unexpected error message: %v", err)
+			}
+		})
 	}
 }
 
@@ -2388,6 +2358,7 @@ func TestVAP_OpenBaoRestore_DeniesRestoreWithoutTargetClusterRestoreVerb(t *test
 		Spec: openbaov1alpha1.OpenBaoRestoreSpec{
 			Cluster: "target-cluster",
 			Source: openbaov1alpha1.RestoreSource{
+				AllowUnverifiedSnapshot: true,
 				Target: openbaov1alpha1.BackupTarget{
 					Provider: "s3",
 					Endpoint: "https://objectstore.example.com",
@@ -2429,6 +2400,7 @@ func TestVAP_OpenBaoRestore_RequiresReferenceAuthorization(t *testing.T) {
 			Spec: openbaov1alpha1.OpenBaoRestoreSpec{
 				Cluster: clusterName,
 				Source: openbaov1alpha1.RestoreSource{
+					AllowUnverifiedSnapshot: true,
 					Target: openbaov1alpha1.BackupTarget{
 						Provider: "s3",
 						Endpoint: "https://objectstore.example.com",
@@ -2479,6 +2451,7 @@ func TestVAP_OpenBaoRestore_RequiresReferenceAuthorization(t *testing.T) {
 			Spec: openbaov1alpha1.OpenBaoRestoreSpec{
 				Cluster: clusterName,
 				Source: openbaov1alpha1.RestoreSource{
+					AllowUnverifiedSnapshot: true,
 					Target: openbaov1alpha1.BackupTarget{
 						Provider: "s3",
 						Endpoint: "https://objectstore.example.com",
@@ -2525,6 +2498,7 @@ func TestVAP_OpenBaoRestore_DeniesCustomImageWithoutHelperImageVerb(t *testing.T
 		Spec: openbaov1alpha1.OpenBaoRestoreSpec{
 			Cluster: "target-cluster",
 			Source: openbaov1alpha1.RestoreSource{
+				AllowUnverifiedSnapshot: true,
 				Target: openbaov1alpha1.BackupTarget{
 					Provider: "s3",
 					Endpoint: "https://objectstore.example.com",
@@ -2564,6 +2538,7 @@ func TestVAP_OpenBaoRestore_AllowsCustomImageWithHelperImageVerb(t *testing.T) {
 		Spec: openbaov1alpha1.OpenBaoRestoreSpec{
 			Cluster: clusterName,
 			Source: openbaov1alpha1.RestoreSource{
+				AllowUnverifiedSnapshot: true,
 				Target: openbaov1alpha1.BackupTarget{
 					Provider: "s3",
 					Endpoint: "https://objectstore.example.com",
@@ -2595,6 +2570,7 @@ func TestVAP_OpenBaoRestore_AllowsMetadataUpdateWithoutRedelegatingCustomImage(t
 		Spec: openbaov1alpha1.OpenBaoRestoreSpec{
 			Cluster: clusterName,
 			Source: openbaov1alpha1.RestoreSource{
+				AllowUnverifiedSnapshot: true,
 				Target: openbaov1alpha1.BackupTarget{
 					Provider: "s3",
 					Endpoint: "https://objectstore.example.com",
@@ -2694,6 +2670,7 @@ func TestVAP_OpenBaoRestore_RejectsUnsafeEndpoints(t *testing.T) {
 					Spec: openbaov1alpha1.OpenBaoRestoreSpec{
 						Cluster: "does-not-matter-for-admission",
 						Source: openbaov1alpha1.RestoreSource{
+							AllowUnverifiedSnapshot: true,
 							Target: openbaov1alpha1.BackupTarget{
 								Provider: "s3",
 								Endpoint: tt.endpoint,
@@ -2741,6 +2718,7 @@ func TestVAP_OpenBaoRestore_AllowsInClusterHTTPServiceEndpoint(t *testing.T) {
 		Spec: openbaov1alpha1.OpenBaoRestoreSpec{
 			Cluster: "target-cluster",
 			Source: openbaov1alpha1.RestoreSource{
+				AllowUnverifiedSnapshot: true,
 				Target: openbaov1alpha1.BackupTarget{
 					Provider: "s3",
 					Endpoint: "http://rustfs-svc.rustfs.svc.cluster.local:9000",

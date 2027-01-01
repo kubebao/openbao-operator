@@ -52,38 +52,52 @@ func TestUpgradeDecisionProperties(t *testing.T) {
 			rt.Fatal("decision changed observed state")
 		}
 		pending := strings.TrimSpace(retryRequest) != "" && strings.TrimSpace(retryRequest) != strings.TrimSpace(lastHandledRetry)
-		failed := upgrade.UpgradeFailed(upgradeProgress)
-		matchingTarget := upgradeProgress != nil && upgradeProgress.TargetVersion == specVersion
-		valid := false
-		switch decision.action {
-		case upgradeIdle:
-			valid = upgradeProgress == nil && (currentVersion == "" || currentVersion == specVersion)
-		case upgradeStart:
-			valid = upgradeProgress == nil && currentVersion != "" && currentVersion != specVersion
-		case upgradeResume:
-			valid = matchingTarget && !failed
-		case upgradeRetarget:
-			valid = upgradeProgress != nil && !matchingTarget
-		case upgradeRetry:
-			valid = matchingTarget && failed && pending
-		case upgradeWaitForRetry:
-			valid = matchingTarget && failed && !pending
-		}
-		if !valid {
+		if !permittedAction(cluster, decision.action, pending) {
 			rt.Fatalf("action %s violates its preconditions: cluster=%+v", decision.action, cluster)
 		}
 		wantRetry, wantIgnored := "", ""
 		if pending {
-			if (matchingTarget && failed) || (upgradeProgress != nil && !matchingTarget && upgradeProgress.ExecutionID == "") {
+			if upgradeProgress != nil && upgradeProgress.Failed() && upgradeProgress.TargetVersion == specVersion {
 				wantRetry = strings.TrimSpace(retryRequest)
 			} else {
 				wantIgnored = strings.TrimSpace(retryRequest)
 			}
 		}
-		if decision.retryRequest != wantRetry || decision.acknowledgements.Retry != wantIgnored {
-			rt.Fatalf("retry=%q ignored=%q, want retry=%q ignored=%q", decision.retryRequest, decision.acknowledgements.Retry, wantRetry, wantIgnored)
+		if decision.retryRequest != wantRetry || decision.ignoredRetry != wantIgnored {
+			rt.Fatalf("retry=%q ignored=%q, want retry=%q ignored=%q", decision.retryRequest, decision.ignoredRetry, wantRetry, wantIgnored)
 		}
 	})
+}
+
+func permittedAction(cluster *openbaov1alpha1.OpenBaoCluster, action upgradeAction, pending bool) bool {
+	progress := cluster.Status.Upgrade
+	if progress == nil {
+		current := cluster.Status.CurrentVersion
+		if current == "" || current == cluster.Spec.Version {
+			return action == upgradeIdle
+		}
+		return action == upgradeStart
+	}
+	failed := progress.Failed()
+	if progress.TargetVersion != cluster.Spec.Version {
+		if progress.ExecutionID == "" {
+			return action == upgradeReject
+		}
+		if failed {
+			return action == upgradeWaitForRetry
+		}
+		return action == upgradeHoldTarget
+	}
+	if progress.ExecutionID == "" && (!failed || pending) {
+		return action == upgradeReject
+	}
+	if !failed {
+		return action == upgradeResume
+	}
+	if pending {
+		return action == upgradeRetry
+	}
+	return action == upgradeWaitForRetry
 }
 
 func upgradeProgressGenerator(specVersion string) *rapid.Generator[*openbaov1alpha1.UpgradeProgress] {

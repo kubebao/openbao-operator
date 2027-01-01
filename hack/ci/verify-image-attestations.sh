@@ -10,8 +10,6 @@ set -euo pipefail
 : "${CONFIG_INIT_DIGEST:?CONFIG_INIT_DIGEST is required}"
 : "${BACKUP_EXECUTOR_IMAGE:?BACKUP_EXECUTOR_IMAGE is required}"
 : "${BACKUP_EXECUTOR_DIGEST:?BACKUP_EXECUTOR_DIGEST is required}"
-: "${UPGRADE_EXECUTOR_IMAGE:?UPGRADE_EXECUTOR_IMAGE is required}"
-: "${UPGRADE_EXECUTOR_DIGEST:?UPGRADE_EXECUTOR_DIGEST is required}"
 
 SIGNER_WORKFLOW="${SIGNER_WORKFLOW:-${REPO}/.github/workflows/reusable-build.yml}"
 SOURCE_REF="${SOURCE_REF:-refs/tags/${VERSION}}"
@@ -47,4 +45,7 @@ verify_one() {
 verify_one "${MANAGER_IMAGE}@${MANAGER_DIGEST}"
 verify_one "${CONFIG_INIT_IMAGE}@${CONFIG_INIT_DIGEST}"
 verify_one "${BACKUP_EXECUTOR_IMAGE}@${BACKUP_EXECUTOR_DIGEST}"
-verify_one "${UPGRADE_EXECUTOR_IMAGE}@${UPGRADE_EXECUTOR_DIGEST}"
+# Releases before 0.8 also publish the upgrade image.
+if [[ -n "${UPGRADE_EXECUTOR_IMAGE:-}" ]]; then
+  verify_one "${UPGRADE_EXECUTOR_IMAGE}@${UPGRADE_EXECUTOR_DIGEST:?UPGRADE_EXECUTOR_DIGEST is required}"
+fi

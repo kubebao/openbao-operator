@@ -33,7 +33,7 @@ else
   echo "workflow=false"
 fi
 
-if changed_matches '^(devenv\.(nix|yaml|lock)$|\.hugo-version$|go\.mod$|hack/dev/(install-ast-grep|verify-devenv)\.sh$|hack/dev/tool-versions\.env$|Makefile|mk/)'; then
+if changed_matches '^(devenv\.(nix|yaml|lock)$|\.hugo-version$|go\.mod$|hack/dev/verify-devenv\.sh$|hack/dev/tool-versions\.env$|Makefile|mk/)'; then
   echo "toolchain=true"
 else
   echo "toolchain=false"
@@ -45,16 +45,10 @@ else
   echo "docs=false"
 fi
 
-if changed_matches '^(internal/|cmd/|api/|config/|test/|website/generated/api-reference\.md|go\.(mod|sum)$|vendor/|Makefile|mk/|hack/(ci/|security/osv/|perfcheck/|dev/install-ast-grep\.sh|tools/|helm(chart|values)/|boilerplate\.go\.txt)|\.golangci\.yml|osv-scanner\.toml$)'; then
+if changed_matches '^(internal/|cmd/|api/|config/|test/|website/generated/api-reference\.md|go\.(mod|sum)$|vendor/|Makefile|mk/|hack/(ci/|security/osv/|perfcheck/|tools/|helm(chart|values)/|boilerplate\.go\.txt)|\.golangci\.yml|osv-scanner\.toml$)'; then
   echo "go_quality=true"
 else
   echo "go_quality=false"
-fi
-
-if changed_matches '^\.ast-grep/(sgconfig\.yml$|policy/architecture-boundaries\.yml$|rules/|tests/)'; then
-  echo "ast_grep=true"
-else
-  echo "ast_grep=false"
 fi
 
 if changed_matches '^(api/|config/crd/|hack/ci/route-paths\.sh$|hack/tools/(api_inventory|crd_compatibility)/|test/manifests/apicontract/|go\.(mod|sum)$|vendor/|Makefile$|mk/|\.github/(workflows/(ci|release|release-candidate)\.yml|actions/setup-repo-tools/))'; then
@@ -84,7 +78,7 @@ fi
 
 security_scan=false
 dependency_licenses=false
-if changed_matches '^(internal/|cmd/|api/|config/|charts/|Dockerfile(\..*)?$|test/e2e/images/|hack/(ci/|tools/|security/osv/)|hack/dev/tool-versions\.env$|go\.(mod|sum)$|vendor/|website/assets/js/|\.github/((workflows|actions|scripts)/|(dependabot|dependency-review-config)\.yml$)|\.(semgrepignore|govulnignore)$|\.trivyignore|\.trivy\.yaml|osv-scanner\.toml$|Makefile|mk/)'; then
+if changed_matches '^(internal/|cmd/|api/|config/|charts/|Dockerfile(\..*)?$|test/e2e/images/|hack/(ci/|tools/|security/osv/)|hack/dev/tool-versions\.env$|go\.(mod|sum)$|vendor/|website/(_vendor/|go\.(mod|sum)$)|\.github/((workflows|actions|scripts)/|(dependabot|dependency-review-config)\.yml$)|\.(semgrepignore|govulnignore)$|\.trivyignore|\.trivy\.yaml|osv-scanner\.toml$|Makefile|mk/)'; then
   security_scan=true
   dependency_licenses=true
 fi
@@ -123,7 +117,7 @@ else
   echo "e2e=false"
 fi
 
-if changed_matches '^(api/stability/v1alpha1\.yaml|charts/openbao-operator/|cmd/api-migration/|release-notes/|test/e2e/suites\.yaml|test/fixtures/(api-migration|operator-upgrade)/|Dockerfile(\.init)?$|hack/ci/(operator-upgrade[^/]*|test-operator-upgrade[^/]*|test_e2e_operator_upgrade[^/]*)$|hack/dev/tool-versions\.env$|Makefile|mk/)'; then
+if changed_matches '^(api/stability/v1alpha1\.yaml|charts/openbao-operator/|release-notes/|test/e2e/suites\.yaml|test/fixtures/(api-migration|operator-upgrade)/|Dockerfile(\.init)?$|hack/ci/(operator-upgrade[^/]*|test-operator-upgrade[^/]*|test_e2e_operator_upgrade[^/]*)$|hack/dev/tool-versions\.env$|Makefile|mk/)'; then
   echo "operator_upgrade_e2e=true"
 else
   echo "operator_upgrade_e2e=false"
@@ -135,13 +129,14 @@ else
   echo "e2e_backup=false"
 fi
 
-if changed_matches '^(internal/service/upgrade/|cmd/bao-upgrade/|Makefile|mk/)' ||
-  changed_matches '^(Dockerfile\.upgrade$|hack/ci/Dockerfile\.fast\.upgrade$|internal/platform/constants/upgrade[^/]*$)' ||
-  changed_matches '^(internal/service/identity/|internal/service/workload/(statefulset_builder[^/]*|voter_publication[^/]*)\.go$|api/v1alpha1/openbaocluster_workload_types\.go$)' ||
+if changed_matches '^(internal/service/upgrade/|cmd/controller/check_upgrade\.go$|internal/app/openbaocluster/check_upgrade\.go$|Makefile|mk/)' ||
+  changed_matches '^internal/platform/constants/upgrade[^/]*$' ||
+  changed_matches '^(internal/service/identity/|internal/service/workload/(handoff|statefulset_builder[^/]*|voter_publication[^/]*)\.go$|api/v1alpha1/openbaocluster_workload_types\.go$)' ||
   changed_matches '^(config/policy/openbao-restrict-workload-pod-registration(-binding)?\.yaml$|charts/openbao-operator/templates/admission/workload-pod-registration\.yaml$)' ||
-  changed_matches '^internal/port/workload/(bluegreen|revision|strategy|topology|voter_rollout)\.go$' ||
+  changed_matches '^internal/port/workload/(upgrade_compatibility|revision|strategy|topology|voter_rollout)\.go$' ||
   changed_matches '^test/e2e/(framework/|helpers/)' ||
   changed_matches '^test/e2e/(e2e_suite_test|e2e_versions|operator_helpers|pod_finalizer_test|Upgrade_[^/]*_test|upgrade_fixture|upgrade_probe_observation_test|upgradeversions/versions)\.go$' ||
+  changed_matches '^test/e2e/upgrade_(rolling_execution|snapshot|strategies)_test\.go$' ||
   changed_matches_file 'hack/ci/e2e-lifecycle-paths.txt' ||
   changed_matches_file 'hack/ci/e2e-execution-paths.txt' ||
   changed_matches_file 'hack/ci/e2e-selection-paths.txt'; then

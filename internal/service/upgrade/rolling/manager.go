@@ -3,7 +3,7 @@ package rolling
 import (
 	"context"
 	"errors"
-	"fmt"
+	"time"
 
 	"github.com/go-logr/logr"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -11,7 +11,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
-	"github.com/kubebao/openbao-operator/internal/adapter/kube"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	operatorerrors "github.com/kubebao/openbao-operator/internal/platform/errors"
 	recon "github.com/kubebao/openbao-operator/internal/platform/reconcile"
@@ -21,27 +20,20 @@ import (
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade"
-	"github.com/kubebao/openbao-operator/internal/service/upgrade/raftops"
-)
-
-var (
-	// ErrNoUpgradeToken indicates that no suitable upgrade JWT role is configured.
-	ErrNoUpgradeToken = errors.New("no upgrade JWT role configured: set spec.upgrade.jwtAuthRole or enable spec.selfInit.oidc.enabled")
 )
 
 // Manager reconciles version and Raft-aware upgrade behavior for an OpenBaoCluster.
 type Manager struct {
+	candidate             *portworkload.UpgradeCandidate
 	client                client.Client
 	reader                client.Reader
 	scheme                *runtime.Scheme
 	backupRuntime         portbackup.PreUpgradeSnapshotRuntime
 	recorder              events.EventRecorder
-	clientFactory         raftops.OpenBaoClientFactory
-	clientConfig          portopenbao.ClientConfig
+	clientFactory         portopenbao.ClientFactory
 	operatorImageVerifier imageverify.Verifier
 	adminOpsMutator       adminops.StatusMutator
-	voterRolloutGuard     portworkload.VoterRolloutGuard
-	Platform              string
+	rollout               portworkload.RolloutManager
 }
 
 // NewManager constructs a Manager that uses the provided Kubernetes client and scheme.
@@ -49,9 +41,7 @@ func NewManager(
 	c client.Client,
 	scheme *runtime.Scheme,
 	backupRuntime portbackup.PreUpgradeSnapshotRuntime,
-	clientConfig portopenbao.ClientConfig,
 	operatorImageVerifier imageverify.Verifier,
-	platform string,
 	recorder ...events.EventRecorder,
 ) *Manager {
 	var eventRecorder events.EventRecorder
@@ -64,14 +54,17 @@ func NewManager(
 		scheme:                scheme,
 		backupRuntime:         backupRuntime,
 		recorder:              eventRecorder,
-		clientFactory:         raftops.DefaultOpenBaoClientFactory,
-		clientConfig:          clientConfig,
 		operatorImageVerifier: operatorImageVerifier,
-		Platform:              platform,
 	}
 }
 
-// WithReader configures a live reader for status read-before-write flows.
+// WithCandidate binds a copy of the rolling manager to one Lifecycle pass.
+func (m Manager) WithCandidate(next *portworkload.UpgradeCandidate) *Manager {
+	m.candidate = next
+	return &m
+}
+
+// WithReader sets the live reader for cluster, workload and snapshot checks.
 func (m *Manager) WithReader(reader client.Reader) *Manager {
 	if reader != nil {
 		m.reader = reader
@@ -79,17 +72,10 @@ func (m *Manager) WithReader(reader client.Reader) *Manager {
 	return m
 }
 
-// WithVoterRolloutGuard configures publication validation and Raft catch-up checks.
-func (m *Manager) WithVoterRolloutGuard(guard portworkload.VoterRolloutGuard) *Manager {
-	m.voterRolloutGuard = guard
+// WithRolloutManager configures Raft readiness and voter replacement.
+func (m *Manager) WithRolloutManager(rollout portworkload.RolloutManager) *Manager {
+	m.rollout = rollout
 	return m
-}
-
-func (m *Manager) jobReader() client.Reader {
-	if m.reader != nil {
-		return m.reader
-	}
-	return m.client
 }
 
 // WithAdminOpsStatusMutator configures the adminops-plane status persistence hook.
@@ -100,42 +86,47 @@ func (m *Manager) WithAdminOpsStatusMutator(mutator adminops.StatusMutator) *Man
 	return m
 }
 
-// Reconcile ensures upgrades progress safely for the given OpenBaoCluster.
-//
-// The upgrade state machine follows these phases:
-//  1. Detection: Check if upgrade is needed or if we're resuming an existing one
-//  2. Pre-upgrade Validation: Validate version, check cluster health
-//  3. Initialize Upgrade: Set up upgrade state, lock StatefulSet partition
-//  4. Pod-by-Pod Update: Step down leader if needed, update each pod in reverse ordinal order
-//  5. Finalization: Clear upgrade state, update current version
-//
-// Returns the reconcile result for follow-up scheduling along with any error.
-func (m *Manager) Reconcile(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) (outcome upgrade.ReconcileResult, err error) {
-	outcome.Result, err = m.reconcile(ctx, logger, cluster, &outcome.Acknowledgements)
-	// Cleanup must not gate the current upgrade, idle lock release or a regular backup.
-	if cleanupErr := m.scheduleSnapshotCleanup(ctx, cluster); cleanupErr != nil {
-		logger.Error(cleanupErr, "Failed to schedule cleanup of pre-upgrade snapshot Jobs")
-		outcome.SnapshotCleanupPending = true
-	}
-	return outcome, err
+func metricsFor(c *openbaov1alpha1.OpenBaoCluster) *upgrade.Metrics {
+	return upgrade.NewMetrics(c.Namespace, c.Name)
 }
 
-func (m *Manager) reconcile(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, acknowledgements *upgrade.RequestAcknowledgements) (recon.Result, error) {
+// Reconcile advances one rolling attempt and stops or expires superseded snapshot Jobs.
+// A cleanup failure never releases a reservation or hides an upgrade error.
+func (m *Manager) Reconcile(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) (recon.Result, error) {
+	if err := portworkload.RequireRollingUpdate(cluster); err != nil {
+		return recon.Result{}, err
+	}
+	hold := cluster.Status.BreakGlass
+	if !cluster.Status.Initialized || cluster.Spec.Paused || cluster.DeletionTimestamp != nil || cluster.Annotations[constants.AnnotationRestoreHold] != "" || (hold != nil && hold.Active) {
+		return recon.Result{RequeueAfter: constants.RequeueStandard}, nil
+	}
+	reservation := cluster.Status.OperationLock.DeepCopy()
+	result, err := m.reconcile(ctx, logger, cluster)
+	if err == nil && result.RequeueAfter <= 0 && !reservation.SameReservation(cluster.Status.OperationLock) {
+		result.RequeueAfter = constants.RequeueShort
+	}
+	if cleanupErr := m.stopOrExpireSnapshotJobs(ctx, cluster); cleanupErr != nil {
+		logger.Error(cleanupErr, "Failed to stop or expire pre-upgrade snapshot Jobs")
+		if result.RequeueAfter <= 0 || result.RequeueAfter > time.Minute {
+			result.RequeueAfter = time.Minute
+		}
+	}
+	return result, err
+}
+
+func (m *Manager) reconcile(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) (recon.Result, error) {
 	logger = logger.WithValues(
 		"specVersion", cluster.Spec.Version,
 		"statusVersion", cluster.Status.CurrentVersion,
 	)
 
-	metrics := upgrade.NewMetrics(cluster.Namespace, cluster.Name)
-	strategy := string(portworkload.EffectiveStrategy(cluster))
-
-	if result, done := m.shouldSkipUpgradeReconcile(logger, cluster); done {
-		return result, nil
-	}
 	if progress := cluster.Status.Upgrade; progress != nil && progress.CompletedAt != nil {
-		return m.finishPublishedUpgrade(ctx, logger, cluster, metrics, strategy)
+		return m.finishPublishedUpgrade(ctx, logger, cluster)
 	}
-	if err := upgrade.ValidateUpgradeTargetVersion(logger, cluster.Status.CurrentVersion, cluster.Spec.Version); err != nil {
+	if p := cluster.Status.RollingPreparation(); m.superseded(cluster, p) {
+		return recon.Result{RequeueAfter: constants.RequeueShort}, m.withdrawPreparation(ctx, logger, cluster, p)
+	}
+	if err := upgrade.ValidateUpgradeTargetVersion(logger, cluster.Status.CurrentVersion, portworkload.RollingInputsFor(cluster).Version); err != nil {
 		return recon.Result{}, err
 	}
 	if err := portopenbao.ValidateSealPlugins(cluster); err != nil {
@@ -143,31 +134,41 @@ func (m *Manager) reconcile(ctx context.Context, logger logr.Logger, cluster *op
 	}
 
 	decision := decideUpgrade(cluster)
-	acknowledgements.Merge(decision.acknowledgements)
-	if cluster.Status.Upgrade == nil && portworkload.SameServerVersion(cluster) {
-		state, err := kube.ObservePrefixRollout(ctx, m.jobReader(), cluster)
-		if err != nil {
-			return recon.Result{}, fmt.Errorf("observe voters before rolling upgrade: %w", err)
-		}
-		switch state {
-		case portworkload.PrefixWaiting:
-			return recon.Result{RequeueAfter: constants.RequeueShort}, nil
-		case portworkload.PrefixUpgrade:
-			decision.action = upgradeStart
-		}
+	observed := cluster.Status.UpgradeRequests.DeepCopy()
+	result, err := m.execute(ctx, logger, cluster, decision)
+	if errors.Is(err, errSnapshotPending) {
+		result, err = recon.Result{RequeueAfter: constants.RequeueShort}, nil
+	}
+	if writeErr := upgrade.CommitIgnoredRetry(ctx, m.adminOpsMutator, cluster, observed, decision.ignoredRetry); writeErr != nil {
+		return recon.Result{}, errors.Join(err, writeErr)
+	}
+	return result, err
+}
+
+func (m *Manager) execute(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, decision upgradeDecision) (recon.Result, error) {
+	if ready, err := m.prepareStart(ctx, logger, cluster, &decision); err != nil || !ready {
+		return recon.Result{RequeueAfter: constants.RequeueShort}, err
 	}
 	if decision.action != upgradeIdle {
 		logger.Info("Selected rolling upgrade action", "action", decision.action,
-			"failureReason", upgrade.UpgradeFailureReason(cluster.Status.Upgrade),
+			"failureReason", cluster.Status.Upgrade.FailureReason(),
 			"retryRequestField", upgrade.RequestRetryFieldPath)
 	}
-	if result, done, err := m.ensureUpgradeLock(ctx, logger, cluster, metrics, strategy, decision.action); done || err != nil {
+	if result, done, err := m.ensureUpgradeLock(ctx, logger, cluster, decision.action); done {
 		return result, err
 	}
 
-	if result, done, err := m.prepareUpgradeExecution(ctx, logger, cluster, metrics, strategy, decision); done || err != nil {
-		return result, err
+	if portworkload.Transition(cluster) != nil {
+		return m.reconcileTransition(ctx, logger, cluster, decision)
 	}
+	if cluster.Status.Upgrade != nil {
+		// An older attempt can still have active workers. Keep its reservation
+		// until the previous controller finishes or recovers the upgrade.
+		return recon.Result{}, legacyUpgradeError()
+	}
+	return m.prepareUpgradeExecution(ctx, logger, cluster)
+}
 
-	return m.reconcileUpgradeExecution(ctx, logger, cluster, metrics, strategy)
+func legacyUpgradeError() error {
+	return operatorerrors.WrapPermanentConfig(errors.New("unfinished legacy rolling upgrade: finish or recover the upgrade with the previous controller before migrating"))
 }

@@ -8,80 +8,25 @@ import (
 	"time"
 
 	"github.com/go-logr/logr"
-	"github.com/kubebao/openbao-operator/internal/adapter/security"
-	"github.com/kubebao/openbao-operator/internal/platform/constants"
-	operatorerrors "github.com/kubebao/openbao-operator/internal/platform/errors"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
-	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	"k8s.io/client-go/tools/events"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
-	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
-	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
+	"github.com/kubebao/openbao-operator/internal/platform/constants"
+	operatorerrors "github.com/kubebao/openbao-operator/internal/platform/errors"
+	portbackup "github.com/kubebao/openbao-operator/internal/port/backup"
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 )
-
-var testScheme = func() *runtime.Scheme {
-	scheme := runtime.NewScheme()
-	_ = clientgoscheme.AddToScheme(scheme)
-	_ = openbaov1alpha1.AddToScheme(scheme)
-	return scheme
-}()
-
-const (
-	testBackupJobName         = "backup-test-cluster-20250101-120000"
-	testBackupJWTAuthRole     = "backup-role"
-	testPendingUpgradeVersion = "2.5.0"
-)
-
-func newTestClient(t *testing.T, objs ...client.Object) client.Client {
-	t.Helper()
-	builder := fake.NewClientBuilder().
-		WithScheme(testScheme).
-		WithStatusSubresource(&openbaov1alpha1.OpenBaoCluster{})
-	if len(objs) > 0 {
-		builder = builder.WithObjects(objs...)
-	}
-	return builder.Build()
-}
-
-func newTestClusterWithBackup(name, namespace string) *openbaov1alpha1.OpenBaoCluster {
-	return &openbaov1alpha1.OpenBaoCluster{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      name,
-			Namespace: namespace,
-			UID:       types.UID(name + "-uid"),
-		},
-		Spec: openbaov1alpha1.OpenBaoClusterSpec{
-			Version:  "2.4.4",
-			Image:    "openbao/openbao:2.4.4",
-			Replicas: 3,
-			Backup: &openbaov1alpha1.BackupSchedule{
-				Image:    "openbao-backup:0.1.0",
-				Schedule: "0 3 * * *",
-				Target: openbaov1alpha1.BackupTarget{
-					Endpoint:     "https://s3.amazonaws.com",
-					Bucket:       "test-bucket",
-					PathPrefix:   "backups",
-					UsePathStyle: false,
-				},
-			},
-		},
-		Status: openbaov1alpha1.OpenBaoClusterStatus{
-			Backup: &openbaov1alpha1.BackupStatus{},
-		},
-	}
-}
 
 func TestBackupJobName(t *testing.T) {
 	cluster := newTestClusterWithBackup("test-cluster", "default")
@@ -171,7 +116,7 @@ func TestGetBackupExecutorImage(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := GetBackupExecutorImage(tt.cluster)
+			got, err := portbackup.ExecutorImage(tt.cluster)
 			if err != nil {
 				t.Fatalf("GetBackupExecutorImage() unexpected error: %v", err)
 			}
@@ -191,7 +136,7 @@ func TestGetBackupExecutorImage_DefaultImageConfigurationError(t *testing.T) {
 		},
 	}
 
-	_, err := GetBackupExecutorImage(cluster)
+	_, err := portbackup.ExecutorImage(cluster)
 	if err == nil {
 		t.Fatal("GetBackupExecutorImage() error = nil, want error")
 	}
@@ -405,104 +350,49 @@ func TestBuildBackupJob_WithCredentialsSecret(t *testing.T) {
 }
 
 func TestBuildBackupJob_WithJWTAuth(t *testing.T) {
-	cluster := newTestClusterWithBackup("test-cluster", "default")
-	cluster.Spec.Backup.JWTAuthRole = testBackupJWTAuthRole
-
-	jobName := testBackupJobName
-	job, err := BuildJob(cluster, JobOptions{
-		JobName:   jobName,
-		JobType:   JobTypeScheduled,
-		BackupKey: "test",
-		Platform:  "",
+	t.Run("default audience", func(t *testing.T) {
+		t.Setenv("OPENBAO_JWT_AUDIENCE", "")
+		cluster := newTestClusterWithBackup("test-cluster", "default")
+		cluster.Spec.Backup.JWTAuthRole = testBackupJWTAuthRole
+		requireBackupJobJWT(t, cluster, "openbao-internal")
 	})
-	if err != nil {
-		t.Fatalf("buildBackupJob() error = %v", err)
-	}
 
-	container := job.Spec.Template.Spec.Containers[0]
-	envMap := make(map[string]string)
-	for _, env := range container.Env {
-		envMap[env.Name] = env.Value
-	}
-
-	if envMap[constants.EnvBackupJWTAuthRole] != testBackupJWTAuthRole {
-		t.Errorf(
-			"buildBackupJob() BACKUP_JWT_AUTH_ROLE = %v, want %s",
-			envMap[constants.EnvBackupJWTAuthRole],
-			testBackupJWTAuthRole,
-		)
-	}
-
-	if envMap[constants.EnvBackupAuthMethod] != constants.BackupAuthMethodJWT {
-		t.Errorf("buildBackupJob() BACKUP_AUTH_METHOD = %v, want %s", envMap[constants.EnvBackupAuthMethod], constants.BackupAuthMethodJWT)
-	}
-
-	// Verify projected volume is mounted for JWT token
-	volumeMounts := make(map[string]bool)
-	for _, mount := range container.VolumeMounts {
-		volumeMounts[mount.Name] = true
-	}
-	if !volumeMounts["openbao-token"] {
-		t.Error("buildBackupJob() expected openbao-token volume mount for JWT auth")
-	}
-
-	// Verify projected volume exists
-	volumes := make(map[string]bool)
-	for _, vol := range job.Spec.Template.Spec.Volumes {
-		volumes[vol.Name] = true
-		if vol.Name == "openbao-token" {
-			if vol.Projected == nil {
-				t.Error("buildBackupJob() expected openbao-token volume to be projected")
-			} else if len(vol.Projected.Sources) == 0 {
-				t.Error("buildBackupJob() expected openbao-token projected volume to have sources")
-			} else {
-				sat := vol.Projected.Sources[0].ServiceAccountToken
-				if sat == nil {
-					t.Error("buildBackupJob() expected openbao-token projected volume to have ServiceAccountToken source")
-				} else {
-					if sat.Path != "openbao-token" {
-						t.Errorf("buildBackupJob() expected ServiceAccountToken path to be 'openbao-token', got %q", sat.Path)
-					}
-					if sat.Audience != "openbao-internal" {
-						t.Errorf("buildBackupJob() expected ServiceAccountToken audience to be 'openbao-internal', got %q", sat.Audience)
-					}
-				}
-			}
-		}
-	}
-	if !volumes["openbao-token"] {
-		t.Error("buildBackupJob() expected openbao-token projected volume for JWT auth")
-	}
+	t.Run("custom audience and JWT takes precedence over a token Secret", func(t *testing.T) {
+		t.Setenv("OPENBAO_JWT_AUDIENCE", "  backup-audience  ")
+		cluster := newTestClusterWithBackup("test-cluster", "default")
+		cluster.Spec.Backup.JWTAuthRole = testBackupJWTAuthRole
+		cluster.Spec.Backup.TokenSecretRef = &corev1.LocalObjectReference{Name: "backup-token"}
+		requireBackupJobJWT(t, cluster, "backup-audience")
+	})
 }
 
-func TestBuildBackupJob_DoesNotMountTokenSecretWhenJWTAuthIsEffective(t *testing.T) {
-	cluster := newTestClusterWithBackup("test-cluster", "default")
-	cluster.Spec.Backup.JWTAuthRole = testBackupJWTAuthRole
-	cluster.Spec.Backup.TokenSecretRef = &corev1.LocalObjectReference{
-		Name: "backup-token",
-	}
-
-	job, err := BuildJob(cluster, JobOptions{
-		JobName:   testBackupJobName,
-		JobType:   JobTypeScheduled,
-		BackupKey: "test",
-		Platform:  "",
+func requireBackupJobJWT(t *testing.T, cluster *openbaov1alpha1.OpenBaoCluster, wantAudience string) {
+	t.Helper()
+	job, err := BuildJob(cluster, JobOptions{JobName: testBackupJobName, JobType: JobTypeScheduled, BackupKey: "test"})
+	require.NoError(t, err)
+	pod := job.Spec.Template.Spec
+	container := pod.Containers[0]
+	require.Contains(t, container.Env, corev1.EnvVar{Name: constants.EnvBackupJWTAuthRole, Value: testBackupJWTAuthRole})
+	require.Contains(t, container.Env, corev1.EnvVar{Name: constants.EnvBackupAuthMethod, Value: constants.BackupAuthMethodJWT})
+	require.Contains(t, container.VolumeMounts, corev1.VolumeMount{
+		Name: "openbao-token", MountPath: openBaoTokenMountPath, ReadOnly: true,
 	})
-	if err != nil {
-		t.Fatalf("buildBackupJob() error = %v", err)
+	for _, mount := range container.VolumeMounts {
+		require.NotEqual(t, backupTokenVolumeName, mount.Name)
 	}
 
-	container := job.Spec.Template.Spec.Containers[0]
-	for _, mount := range container.VolumeMounts {
-		if mount.Name == backupTokenVolumeName {
-			t.Fatalf("buildBackupJob() mounted %q even though JWT auth is effective", backupTokenVolumeName)
+	var projection *corev1.ProjectedVolumeSource
+	for _, volume := range pod.Volumes {
+		require.NotEqual(t, backupTokenVolumeName, volume.Name)
+		if volume.Name == "openbao-token" {
+			projection = volume.Projected
 		}
 	}
-	for _, volume := range job.Spec.Template.Spec.Volumes {
-		if volume.Name == backupTokenVolumeName {
-			t.Fatalf("buildBackupJob() added %q volume even though JWT auth is effective", backupTokenVolumeName)
-		}
-	}
+	require.NotNil(t, projection)
+	require.Len(t, projection.Sources, 1)
+	require.Equal(t, &corev1.ServiceAccountTokenProjection{
+		Path: "openbao-token", Audience: wantAudience, ExpirationSeconds: ptr.To(int64(3600)),
+	}, projection.Sources[0].ServiceAccountToken)
 }
 
 func TestBuildBackupJob_WithRoleARN(t *testing.T) {
@@ -616,46 +506,32 @@ func TestBuildBackupJob_WithWorkloadIdentityPodLabels(t *testing.T) {
 }
 
 func TestBuildBackupJob_WithTokenSecret(t *testing.T) {
+	t.Setenv("OPENBAO_JWT_AUDIENCE", "backup-audience")
 	cluster := newTestClusterWithBackup("test-cluster", "default")
-	cluster.Spec.Backup.TokenSecretRef = &corev1.LocalObjectReference{
-		Name: "backup-token",
-	}
+	cluster.Spec.Backup.TokenSecretRef = &corev1.LocalObjectReference{Name: "static-token"}
 
-	jobName := testBackupJobName
-	job, err := BuildJob(cluster, JobOptions{
-		JobName:   jobName,
-		JobType:   JobTypeScheduled,
-		BackupKey: "test",
-		Platform:  "",
+	job, err := BuildJob(cluster, JobOptions{JobName: testBackupJobName, JobType: JobTypeScheduled, BackupKey: "test"})
+	require.NoError(t, err)
+	pod := job.Spec.Template.Spec
+	container := pod.Containers[0]
+	require.Contains(t, container.Env, corev1.EnvVar{Name: constants.EnvBackupTokenSecretName, Value: "static-token"})
+	require.Contains(t, container.Env, corev1.EnvVar{Name: constants.EnvBackupAuthMethod, Value: constants.BackupAuthMethodToken})
+	require.Contains(t, container.VolumeMounts, corev1.VolumeMount{
+		Name: "backup-token", MountPath: backupTokenMountPath, ReadOnly: true,
 	})
-	if err != nil {
-		t.Fatalf("buildBackupJob() error = %v", err)
-	}
-
-	container := job.Spec.Template.Spec.Containers[0]
-	envMap := make(map[string]string)
-	for _, env := range container.Env {
-		envMap[env.Name] = env.Value
-	}
-
-	if envMap[constants.EnvBackupTokenSecretName] != "backup-token" {
-		t.Errorf("buildBackupJob() BACKUP_TOKEN_SECRET_NAME = %v, want backup-token", envMap[constants.EnvBackupTokenSecretName])
-	}
-
-	if envMap[constants.EnvBackupAuthMethod] != constants.BackupAuthMethodToken {
-		t.Errorf("buildBackupJob() BACKUP_AUTH_METHOD = %v, want %s", envMap[constants.EnvBackupAuthMethod], constants.BackupAuthMethodToken)
-	}
-
-	// Verify volume mount
-	hasTokenMount := false
 	for _, mount := range container.VolumeMounts {
-		if mount.Name == "backup-token" {
-			hasTokenMount = true
+		require.NotEqual(t, openBaoTokenVolumeName, mount.Name)
+	}
+
+	var secret *corev1.SecretVolumeSource
+	for _, volume := range pod.Volumes {
+		require.NotEqual(t, openBaoTokenVolumeName, volume.Name)
+		if volume.Name == "backup-token" {
+			secret = volume.Secret
 		}
 	}
-	if !hasTokenMount {
-		t.Error("buildBackupJob() should have backup-token volume mount")
-	}
+	require.NotNil(t, secret)
+	require.Equal(t, "static-token", secret.SecretName)
 }
 
 func TestBuildBackupJob_UsesDefaultExecutorImage(t *testing.T) {
@@ -688,300 +564,263 @@ func TestBuildBackupJob_UsesDefaultExecutorImage(t *testing.T) {
 	}
 }
 
-func reserveTestBackup(cluster *openbaov1alpha1.OpenBaoCluster, name string) {
-	cluster.Status.OperationLock = &openbaov1alpha1.OperationLockStatus{
-		Operation: openbaov1alpha1.ClusterOperationBackup, Holder: backupOperationLockHolder, Message: backupJobLockMessage(name),
+func TestEnsureBackupJob_CreatesJob(t *testing.T) {
+	verifyTarget := func(t *testing.T, cluster *openbaov1alpha1.OpenBaoCluster, target string) {
+		t.Helper()
+		scheduled := time.Date(2025, 1, 15, 3, 0, 0, 0, time.UTC)
+		jobName := backupJobName(cluster, scheduled)
+		reserveTestBackup(cluster, jobName)
+		k8sClient := newTestClient(t, cluster)
+		manager := newBackupJobManager(k8sClient)
+
+		require.NoError(t, manager.ensureBackupJob(t.Context(), logr.Discard(), cluster, jobName, testBackupAttempt(scheduled)))
+
+		job := &batchv1.Job{}
+		require.NoError(t, k8sClient.Get(t.Context(), types.NamespacedName{Namespace: cluster.Namespace, Name: jobName}, job))
+		require.Contains(t, job.Spec.Template.Spec.Containers[0].Env, corev1.EnvVar{Name: constants.EnvStatefulSetName, Value: target})
 	}
+
+	t.Run("original", func(t *testing.T) {
+		verifyTarget(t, newTestClusterWithBackup("test-cluster", "default"), "test-cluster")
+	})
+	t.Run("promoted pool retained by rolling update", func(t *testing.T) {
+		cluster := newTestClusterWithBackup("test-cluster", "default")
+		cluster.Status.AcceptedUpgradeStrategy = openbaov1alpha1.UpdateStrategyRollingUpdate
+		cluster.Status.SetServingVoters(&openbaov1alpha1.VoterPoolIdentity{Revision: "promoted"})
+		verifyTarget(t, cluster, "test-cluster-promoted")
+	})
+	t.Run("verified handoff retains the previous installation record", func(t *testing.T) {
+		cluster := newTestClusterWithBackup("test-cluster", "default")
+		cluster.Status.AcceptedUpgradeStrategy = openbaov1alpha1.UpdateStrategyRollingUpdate
+		cluster.Status.BlueGreen = &openbaov1alpha1.BlueGreenStatus{
+			Phase: openbaov1alpha1.PhaseIdle, BlueRevision: "promoted",
+		}
+		cluster.Status.SetServingVoters(&openbaov1alpha1.VoterPoolIdentity{Revision: "promoted"})
+		verifyTarget(t, cluster, "test-cluster-promoted")
+	})
+	t.Run("later edits cannot retarget the serving pool", func(t *testing.T) {
+		cluster := newTestClusterWithBackup("test-cluster", "default")
+		cluster.Status.AcceptedUpgradeStrategy = openbaov1alpha1.UpdateStrategyRollingUpdate
+		cluster.Status.SetServingVoters(&openbaov1alpha1.VoterPoolIdentity{Revision: "retained"})
+		cluster.Spec.Version, cluster.Spec.Image, cluster.Spec.Replicas = "2.7.4", "openbao/openbao:2.7.4", 5
+		verifyTarget(t, cluster, "test-cluster-retained")
+	})
 }
 
-func TestEnsureBackupJob_CreatesJob(t *testing.T) {
-	ctx := context.Background()
-	logger := logr.Discard()
-	cluster := newTestClusterWithBackup("test-cluster", "default")
-	scheduled := time.Date(2025, 1, 15, 3, 0, 0, 0, time.UTC)
-	jobName := backupJobName(cluster, scheduled)
-	reserveTestBackup(cluster, jobName)
-	k8sClient := newTestClient(t, cluster)
-	manager := withTestAdminOpsStatusPersistence(
-		NewManager(k8sClient, testScheme, portopenbao.ClientConfig{}, security.NewImageVerifier(logr.Discard(), k8sClient, nil), ""),
-		k8sClient,
-	)
-
-	created, err := manager.ensureBackupJob(ctx, logger, cluster, jobName, testBackupAttempt(scheduled))
-	if err != nil {
-		t.Fatalf("ensureBackupJob() error = %v", err)
-	}
-
-	if !created {
-		t.Error("ensureBackupJob() should return true when creating job")
-	}
-
-	// Verify Job was created
-	job := &batchv1.Job{}
-	err = k8sClient.Get(ctx, types.NamespacedName{
-		Namespace: cluster.Namespace,
-		Name:      jobName,
-	}, job)
-
-	if err != nil {
-		t.Fatalf("expected Job to exist: %v", err)
+func TestEnsureBackupJob_RechecksServingPoolOnRetry(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		pool   *openbaov1alpha1.VoterPoolIdentity
+		submit bool
+	}{
+		{name: "serving pool changed", pool: &openbaov1alpha1.VoterPoolIdentity{Revision: "other"}},
+		{name: "serving identity lost with same retained name"},
+		{name: "same pool recorded", pool: &openbaov1alpha1.VoterPoolIdentity{Revision: "promoted"}, submit: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cluster := newTestClusterWithBackup("source", "default")
+			cluster.Status.AcceptedUpgradeStrategy = openbaov1alpha1.UpdateStrategyRollingUpdate
+			cluster.Status.BlueGreen = &openbaov1alpha1.BlueGreenStatus{
+				Phase: openbaov1alpha1.PhaseIdle, BlueRevision: "promoted",
+			}
+			cluster.Status.SetServingVoters(&openbaov1alpha1.VoterPoolIdentity{Revision: "promoted"})
+			reserveTestBackup(cluster, testBackupJobName)
+			patches := 0
+			base := newTestClient(t, cluster)
+			c := &backupCreateRecorder{Client: interceptor.NewClient(base, interceptor.Funcs{
+				SubResourcePatch: func(ctx context.Context, c client.Client, resource string, obj client.Object,
+					patch client.Patch, opts ...client.SubResourcePatchOption,
+				) error {
+					patches++
+					if patches == 1 {
+						// Change only status after the fresh read, forcing an optimistic retry.
+						var live openbaov1alpha1.OpenBaoCluster
+						require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(cluster), &live))
+						if tc.pool != nil {
+							live.Status.BlueGreen = nil
+						}
+						live.Status.SetServingVoters(tc.pool)
+						require.NoError(t, c.Status().Update(ctx, &live))
+					}
+					return c.SubResource(resource).Patch(ctx, obj, patch, opts...)
+				},
+			})}
+			err := newBackupManager(c).ensureBackupJob(t.Context(), logr.Discard(), cluster,
+				testBackupJobName, testBackupAttempt(time.Now()))
+			var jobs batchv1.JobList
+			require.NoError(t, c.List(t.Context(), &jobs))
+			var stored openbaov1alpha1.OpenBaoCluster
+			require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(cluster), &stored))
+			require.Equal(t, cluster.Generation, stored.Generation)
+			require.Equal(t, tc.pool, stored.Status.ServingVoters())
+			if tc.pool == nil {
+				require.Equal(t, "source-promoted", portworkload.StableVoterStatefulSetName(&stored))
+			}
+			if tc.submit {
+				require.NoError(t, err)
+				require.Equal(t, 2, patches)
+				require.Equal(t, []client.ObjectKey{{Namespace: "default", Name: testBackupJobName}}, c.submitted)
+				require.Len(t, jobs.Items, 1)
+				require.Contains(t, jobs.Items[0].Spec.Template.Spec.Containers[0].Env,
+					corev1.EnvVar{Name: constants.EnvStatefulSetName, Value: "source-promoted"})
+				return
+			}
+			require.ErrorIs(t, err, errBackupObservationStale)
+			require.Equal(t, 1, patches)
+			require.Empty(t, c.submitted)
+			require.Empty(t, jobs.Items)
+			require.True(t, backupJobReserved(&stored, testBackupJobName))
+		})
 	}
 }
 
 func TestEnsureBackupJob_CreateAlreadyExists(t *testing.T) {
-	ctx := context.Background()
-	logger := logr.Discard()
 	cluster := newTestClusterWithBackup("test-cluster", "default")
 	scheduled := time.Date(2025, 1, 15, 3, 0, 0, 0, time.UTC)
-	jobName := backupJobName(cluster, scheduled)
-	reserveTestBackup(cluster, jobName)
-
-	k8sClient := fake.NewClientBuilder().
-		WithScheme(testScheme).
-		WithStatusSubresource(cluster).
-		WithObjects(cluster).
-		WithInterceptorFuncs(interceptor.Funcs{
-			Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
-				if _, ok := obj.(*batchv1.Job); ok {
-					if err := c.Create(ctx, obj, opts...); err != nil {
-						return err
-					}
-					return apierrors.NewAlreadyExists(schema.GroupResource{Group: "batch", Resource: "jobs"}, obj.GetName())
-				}
-				return c.Create(ctx, obj, opts...)
-			},
-		}).
-		Build()
-
-	manager := withTestAdminOpsStatusPersistence(
-		NewManager(k8sClient, testScheme, portopenbao.ClientConfig{}, security.NewImageVerifier(logr.Discard(), k8sClient, nil), ""),
-		k8sClient,
-	)
-
-	created, err := manager.ensureBackupJob(ctx, logger, cluster, jobName, testBackupAttempt(scheduled))
-	if err != nil {
-		t.Fatalf("ensureBackupJob() error = %v", err)
-	}
-	if !created {
-		t.Error("ensureBackupJob() should return true when create receives AlreadyExists")
-	}
+	name := backupJobName(cluster, scheduled)
+	reserveTestBackup(cluster, name)
+	base := newTestClient(t, cluster)
+	key := client.ObjectKey{Namespace: cluster.Namespace, Name: name}
+	var calls []string
+	c := interceptor.NewClient(base, interceptor.Funcs{
+		Get: func(ctx context.Context, c client.WithWatch, got client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			if _, ok := obj.(*batchv1.Job); ok {
+				require.Equal(t, key, got)
+				calls = append(calls, "get")
+			}
+			return c.Get(ctx, got, obj, opts...)
+		},
+		Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+			if err := c.Create(ctx, obj, opts...); err != nil {
+				return err
+			}
+			if _, ok := obj.(*batchv1.Job); ok {
+				require.Equal(t, key, client.ObjectKeyFromObject(obj))
+				calls = append(calls, "create")
+				return apierrors.NewAlreadyExists(schema.GroupResource{Group: "batch", Resource: "jobs"}, obj.GetName())
+			}
+			return nil
+		},
+	})
+	manager := newBackupJobManager(c)
+	require.NoError(t, manager.ensureBackupJob(t.Context(), logr.Discard(), cluster, name, testBackupAttempt(scheduled)))
+	require.Equal(t, []string{"get", "create", "get"}, calls)
 }
 
 func TestEnsureBackupJob_CreateAlreadyExistsRejectsForeignJob(t *testing.T) {
-	ctx := context.Background()
 	cluster := newTestClusterWithBackup("test-cluster", "default")
 	scheduled := time.Date(2025, 1, 15, 3, 0, 0, 0, time.UTC)
-	jobName := backupJobName(cluster, scheduled)
-	foreignJob := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{
-		Name:      jobName,
-		Namespace: cluster.Namespace,
-	}}
-	firstJobRead := true
-	reserveTestBackup(cluster, jobName)
-
-	k8sClient := fake.NewClientBuilder().
-		WithScheme(testScheme).
-		WithStatusSubresource(cluster).
-		WithObjects(cluster, foreignJob).
-		WithInterceptorFuncs(interceptor.Funcs{
-			Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-				if _, ok := obj.(*batchv1.Job); ok && firstJobRead {
-					firstJobRead = false
-					return apierrors.NewNotFound(schema.GroupResource{Group: "batch", Resource: "jobs"}, key.Name)
-				}
-				return c.Get(ctx, key, obj, opts...)
-			},
-			Create: func(_ context.Context, _ client.WithWatch, obj client.Object, _ ...client.CreateOption) error {
-				if _, ok := obj.(*batchv1.Job); ok {
-					return apierrors.NewAlreadyExists(schema.GroupResource{Group: "batch", Resource: "jobs"}, obj.GetName())
-				}
-				return nil
-			},
-		}).
-		Build()
-	manager := NewManager(
-		k8sClient,
-		testScheme,
-		portopenbao.ClientConfig{},
-		security.NewImageVerifier(logr.Discard(), k8sClient, nil),
-		"",
-	)
-
-	created, err := manager.ensureBackupJob(ctx, logr.Discard(), cluster, jobName, testBackupAttempt(scheduled))
-	assert.False(t, created)
+	name := backupJobName(cluster, scheduled)
+	reserveTestBackup(cluster, name)
+	foreign := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: cluster.Namespace}}
+	base := newTestClient(t, cluster)
+	c := &backupCreateRecorder{Client: interceptor.NewClient(base, interceptor.Funcs{
+		Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+			// A foreign Job appears between the initial read and Create.
+			require.NoError(t, c.Create(ctx, foreign))
+			return c.Create(ctx, obj, opts...)
+		},
+	})}
+	manager := newBackupJobManager(c)
+	err := manager.ensureBackupJob(t.Context(), logr.Discard(), cluster, name, testBackupAttempt(scheduled))
 	assert.ErrorContains(t, err, "collided with an untrusted existing Job")
 	assert.ErrorContains(t, err, "requires managed controller owner OpenBaoCluster")
-
-	preserved := &batchv1.Job{}
-	assert.NoError(t, k8sClient.Get(ctx, client.ObjectKeyFromObject(foreignJob), preserved))
+	key := client.ObjectKeyFromObject(foreign)
+	require.Equal(t, []client.ObjectKey{key}, c.submitted)
+	var preserved batchv1.Job
+	require.NoError(t, base.Get(t.Context(), key, &preserved))
+	require.Equal(t, foreign.ResourceVersion, preserved.ResourceVersion)
+	require.Empty(t, preserved.OwnerReferences)
 }
 
-func TestEnsureBackupJob_JobAlreadyRunning(t *testing.T) {
-	cluster := newTestClusterWithBackup("test-cluster", "default")
-	scheduled := time.Date(2025, 1, 15, 3, 0, 0, 0, time.UTC)
-	jobName := backupJobName(cluster, scheduled)
+func TestEnsureBackupJobKeepsExistingJob(t *testing.T) {
+	for name, status := range map[string]batchv1.JobStatus{
+		"running":   {Active: 1},
+		"completed": {Succeeded: 1},
+		"failed": {Failed: 1, Conditions: []batchv1.JobCondition{{
+			Type: batchv1.JobFailed, Status: corev1.ConditionTrue, Message: "snapshot upload failed",
+		}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cluster := newTestClusterWithBackup("test-cluster", "default")
+			scheduled := time.Date(2025, 1, 15, 3, 0, 0, 0, time.UTC)
+			job := newBackupJobForCluster(cluster, backupJobName(cluster, scheduled), scheduled)
+			job.Status = status
+			// A different receipt exposes an accidental overwrite.
+			stampTestBackupReceipt(t, job, testBackupAttempt(scheduled.Add(time.Minute)))
+			base := newTestClient(t, cluster, job)
+			key := client.ObjectKeyFromObject(job)
+			var before, after batchv1.Job
+			require.NoError(t, base.Get(t.Context(), key, &before))
 
-	runningJob := managedBackupJobForCluster(&batchv1.Job{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      jobName,
-			Namespace: cluster.Namespace,
-		},
-		Status: batchv1.JobStatus{
-			Active: 1,
-		},
-	}, cluster)
-
-	ctx := context.Background()
-	logger := logr.Discard()
-	k8sClient := newTestClient(t, runningJob)
-	manager := withTestAdminOpsStatusPersistence(
-		NewManager(k8sClient, testScheme, portopenbao.ClientConfig{}, security.NewImageVerifier(logr.Discard(), k8sClient, nil), ""),
-		k8sClient,
-	)
-
-	created, err := manager.ensureBackupJob(ctx, logger, cluster, jobName, testBackupAttempt(scheduled))
-	if err != nil {
-		t.Fatalf("ensureBackupJob() error = %v", err)
-	}
-
-	if !created {
-		t.Error("ensureBackupJob() should return true when job is running")
-	}
-}
-
-func TestEnsureBackupJob_JobCompleted(t *testing.T) {
-	cluster := newTestClusterWithBackup("test-cluster", "default")
-	scheduled := time.Date(2025, 1, 15, 3, 0, 0, 0, time.UTC)
-	jobName := backupJobName(cluster, scheduled)
-
-	completedJob := managedBackupJobForCluster(&batchv1.Job{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      jobName,
-			Namespace: cluster.Namespace,
-		},
-		Status: batchv1.JobStatus{
-			Succeeded: 1,
-		},
-	}, cluster)
-
-	ctx := context.Background()
-	logger := logr.Discard()
-	k8sClient := newTestClient(t, completedJob)
-	manager := withTestAdminOpsStatusPersistence(
-		NewManager(k8sClient, testScheme, portopenbao.ClientConfig{}, security.NewImageVerifier(logr.Discard(), k8sClient, nil), ""),
-		k8sClient,
-	)
-
-	created, err := manager.ensureBackupJob(ctx, logger, cluster, jobName, testBackupAttempt(scheduled))
-	if err != nil {
-		t.Fatalf("ensureBackupJob() error = %v", err)
-	}
-
-	if created {
-		t.Error("ensureBackupJob() should return false when job is completed")
+			c := &backupCreateRecorder{Client: base}
+			recorder := events.NewFakeRecorder(10)
+			manager := newBackupJobManager(c, recorder)
+			require.NoError(t, manager.ensureBackupJob(t.Context(), logr.Discard(), cluster, job.Name, testBackupAttempt(scheduled)))
+			require.Empty(t, c.submitted)
+			require.Empty(t, recorder.Events)
+			require.NoError(t, base.Get(t.Context(), key, &after))
+			require.Equal(t, before, after)
+		})
 	}
 }
 
-func TestEnsureBackupJob_JobFailed(t *testing.T) {
-	cluster := newTestClusterWithBackup("test-cluster", "default")
-	scheduled := time.Date(2025, 1, 15, 3, 0, 0, 0, time.UTC)
-	jobName := backupJobName(cluster, scheduled)
-
-	failedJob := managedBackupJobForCluster(&batchv1.Job{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      jobName,
-			Namespace: cluster.Namespace,
+func TestProcessBackupJob_OlderResult(t *testing.T) {
+	for _, tc := range []struct {
+		name, key string
+		status    batchv1.JobStatus
+		retain    bool
+	}{
+		{name: "recorded success can resume retention", key: " latest.snap ", status: batchv1.JobStatus{Succeeded: 1}, retain: true},
+		{name: "older success", key: "older.snap", status: batchv1.JobStatus{Succeeded: 1}},
+		{name: "older failure", status: batchv1.JobStatus{Failed: 1}},
+		{
+			name: "success takes precedence over a failed condition", key: "latest.snap", retain: true,
+			status: batchv1.JobStatus{Succeeded: 1, Conditions: []batchv1.JobCondition{{
+				Type: batchv1.JobFailed, Status: corev1.ConditionTrue,
+			}}},
 		},
-		Status: batchv1.JobStatus{
-			Failed: 1,
-			Conditions: []batchv1.JobCondition{
-				{
-					Type:    batchv1.JobFailed,
-					Status:  corev1.ConditionTrue,
-					Message: "snapshot upload failed",
-				},
-			},
-		},
-	}, cluster)
-
-	ctx := context.Background()
-	logger := logr.Discard()
-	k8sClient := newTestClient(t, failedJob)
-	manager := withTestAdminOpsStatusPersistence(
-		NewManager(k8sClient, testScheme, portopenbao.ClientConfig{}, security.NewImageVerifier(logr.Discard(), k8sClient, nil), ""),
-		k8sClient,
-	)
-
-	created, err := manager.ensureBackupJob(ctx, logger, cluster, jobName, testBackupAttempt(scheduled))
-	if err != nil {
-		t.Fatalf("ensureBackupJob() error = %v", err)
-	}
-
-	if created {
-		t.Error("ensureBackupJob() should return false when job failed")
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			now := time.Now().UTC().Truncate(time.Second)
+			cluster := newTestClusterWithBackup("source", "default")
+			cluster.Status.Backup.LastBackupTime = ptrToTime(now)
+			cluster.Status.Backup.LastBackupName = "latest.snap"
+			before := cluster.Status.Backup.DeepCopy()
+			job := newBackupJobForCluster(cluster, testBackupJobName, now.Add(-time.Hour))
+			job.Status = tc.status
+			job.Annotations["openbao.org/backup-key"] = tc.key
+			manager := newBackupManager(newTestClient(t, cluster))
+			result, err := manager.processBackupJob(t.Context(), logr.Discard(), cluster, job, backupJobObservation{})
+			require.NoError(t, err)
+			require.Equal(t, backupJobProcessResult{completed: true, successfulCompletion: tc.retain}, result)
+			require.Equal(t, before, cluster.Status.Backup)
+		})
 	}
 }
 
 func TestProcessBackupJobResult_JobSucceeded(t *testing.T) {
 	cluster := newTestClusterWithBackup("test-cluster", "default")
 	scheduled := time.Date(2025, 1, 15, 3, 0, 0, 0, time.UTC)
-	jobName := backupJobName(cluster, scheduled)
+	job := managedBackupJobForCluster(&batchv1.Job{ObjectMeta: metav1.ObjectMeta{
+		Name: backupJobName(cluster, scheduled), Namespace: cluster.Namespace,
+	}}, cluster)
+	job.Annotations["openbao.org/backup-key"] = "test-key-abc"
+	job.Status.Succeeded = 1
+	manager := newBackupJobManager(newTestClient(t, cluster, job))
 
-	succeededJob := managedBackupJobForCluster(&batchv1.Job{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      jobName,
-			Namespace: cluster.Namespace,
-			Annotations: map[string]string{
-				"openbao.org/backup-key": "test-key-abc",
-			},
-		},
-		Status: batchv1.JobStatus{
-			Succeeded: 1,
-		},
-	}, cluster)
-
-	ctx := context.Background()
-	logger := logr.Discard()
-	k8sClient := newTestClient(t, cluster, succeededJob)
-	manager := withTestAdminOpsStatusPersistence(
-		NewManager(k8sClient, testScheme, portopenbao.ClientConfig{}, security.NewImageVerifier(logr.Discard(), k8sClient, nil), ""),
-		k8sClient,
-	)
-
-	result, err := manager.processBackupJobResult(ctx, logger, cluster, jobName)
-	if err != nil {
-		t.Fatalf("processBackupJobResult() error = %v", err)
-	}
-
-	// Verify status was updated
-	if !result.statusUpdated {
-		t.Error("processBackupJobResult() should return true when job succeeded")
-	}
-	if !result.completed || !result.successfulCompletion {
-		t.Fatalf("processBackupJobResult() result = %#v, want successful completion", result)
-	}
-
-	if cluster.Status.Backup.LastBackupTime == nil {
-		t.Error("processBackupJobResult() should set LastBackupTime")
-	}
-
-	if cluster.Status.Backup.LastBackupName != "test-key-abc" {
-		t.Errorf("processBackupJobResult() LastBackupName = %v, want test-key-abc", cluster.Status.Backup.LastBackupName)
-	}
-
-	if cluster.Status.Backup.ConsecutiveFailures != 0 {
-		t.Errorf("processBackupJobResult() ConsecutiveFailures = %v, want 0", cluster.Status.Backup.ConsecutiveFailures)
-	}
-
-	if cluster.Status.Backup.LastFailureReason != "" {
-		t.Errorf("processBackupJobResult() LastFailureReason = %v, want empty", cluster.Status.Backup.LastFailureReason)
-	}
-	if cluster.Status.Backup.LastFailureMessage != "" {
-		t.Errorf("processBackupJobResult() LastFailureMessage = %v, want empty", cluster.Status.Backup.LastFailureMessage)
-	}
-	if cluster.Status.Backup.LastFailureTime != nil {
-		t.Errorf("processBackupJobResult() LastFailureTime = %#v, want nil", cluster.Status.Backup.LastFailureTime)
-	}
+	result, err := manager.processBackupJob(t.Context(), logr.Discard(), cluster, job, backupJobObservation{})
+	require.NoError(t, err)
+	require.True(t, result.statusUpdated)
+	require.True(t, result.completed)
+	require.True(t, result.successfulCompletion)
+	status := cluster.Status.Backup
+	require.NotNil(t, status.LastBackupTime)
+	require.Equal(t, "test-key-abc", status.LastBackupName)
+	require.Zero(t, status.ConsecutiveFailures)
+	require.Empty(t, status.LastFailureReason)
+	require.Empty(t, status.LastFailureMessage)
+	require.Nil(t, status.LastFailureTime)
 }
 
 func TestProcessBackupJobResult_RecordsSizeFromExecutorReport(t *testing.T) {
@@ -1038,7 +877,7 @@ func TestProcessBackupJobResult_RecordsSizeFromExecutorReport(t *testing.T) {
 			require.NoError(t, patchErr)
 			require.True(t, confirmed)
 
-			result, err := manager.processBackupJobResult(t.Context(), logr.Discard(), cluster, job.Name)
+			result, err := manager.processBackupJob(t.Context(), logr.Discard(), cluster, job, backupJobObservation{})
 			require.NoError(t, err)
 			require.True(t, result.successfulCompletion)
 
@@ -1082,12 +921,9 @@ func TestProcessBackupJobResult_RejectsForeignSucceededJob(t *testing.T) {
 		Status: batchv1.JobStatus{Succeeded: 1},
 	}
 	k8sClient := newTestClient(t, cluster, foreignJob)
-	manager := withTestAdminOpsStatusPersistence(
-		NewManager(k8sClient, testScheme, portopenbao.ClientConfig{}, security.NewImageVerifier(logr.Discard(), k8sClient, nil), ""),
-		k8sClient,
-	)
+	manager := newBackupJobManager(k8sClient)
 
-	result, err := manager.processBackupJobResult(context.Background(), logr.Discard(), cluster, jobName)
+	result, err := manager.processBackupJob(t.Context(), logr.Discard(), cluster, foreignJob, backupJobObservation{})
 	assert.Equal(t, backupJobProcessResult{}, result)
 	assert.ErrorContains(t, err, "requires managed controller owner OpenBaoCluster")
 	assert.Nil(t, cluster.Status.Backup.LastBackupTime)
@@ -1105,73 +941,118 @@ func TestProcessBackupJobResult_RejectsSuccessfulJobWithoutBackupKey(t *testing.
 		Status: batchv1.JobStatus{Succeeded: 1},
 	}, cluster)
 	k8sClient := newTestClient(t, cluster, succeededJob)
-	manager := withTestAdminOpsStatusPersistence(
-		NewManager(k8sClient, testScheme, portopenbao.ClientConfig{}, security.NewImageVerifier(logr.Discard(), k8sClient, nil), ""),
-		k8sClient,
-	)
+	manager := newBackupJobManager(k8sClient)
 
-	result, err := manager.processBackupJobResult(context.Background(), logr.Discard(), cluster, jobName)
+	result, err := manager.processBackupJob(t.Context(), logr.Discard(), cluster, succeededJob, backupJobObservation{})
 	assert.Equal(t, backupJobProcessResult{}, result)
 	assert.ErrorContains(t, err, "without openbao.org/backup-key")
 	assert.Nil(t, cluster.Status.Backup.LastBackupTime)
 	assert.Empty(t, cluster.Status.Backup.LastBackupName)
 }
 
-func TestProcessBackupJobResult_JobFailed(t *testing.T) {
+func failedBackupJob(t *testing.T) (*Manager, *openbaov1alpha1.OpenBaoCluster, *batchv1.Job) {
+	t.Helper()
 	cluster := newTestClusterWithBackup("test-cluster", "default")
-	cluster.Status.Backup.ConsecutiveFailures = 0
-	scheduled := time.Date(2025, 1, 15, 3, 0, 0, 0, time.UTC)
-	jobName := backupJobName(cluster, scheduled)
-
-	failedJob := managedBackupJobForCluster(&batchv1.Job{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      jobName,
-			Namespace: cluster.Namespace,
-		},
-		Status: batchv1.JobStatus{
-			Failed: 1,
-		},
+	job := managedBackupJobForCluster(&batchv1.Job{
+		ObjectMeta: metav1.ObjectMeta{Name: "backup-test-cluster-20250115-030000", Namespace: cluster.Namespace, UID: "failed-job"},
+		Status:     batchv1.JobStatus{Failed: 1},
 	}, cluster)
+	return newBackupJobManager(newTestClient(t, cluster, job)), cluster, job
+}
 
-	ctx := context.Background()
-	logger := logr.Discard()
-	k8sClient := newTestClient(t, cluster, failedJob)
-	manager := withTestAdminOpsStatusPersistence(
-		NewManager(k8sClient, testScheme, portopenbao.ClientConfig{}, security.NewImageVerifier(logr.Discard(), k8sClient, nil), ""),
-		k8sClient,
-	)
+func TestProcessBackupJobResult_JobFailed(t *testing.T) {
+	manager, cluster, job := failedBackupJob(t)
+	result, err := manager.processBackupJob(t.Context(), logr.Discard(), cluster, job, backupJobObservation{})
+	require.NoError(t, err)
+	require.True(t, result.statusUpdated)
+	require.True(t, result.completed)
+	require.False(t, result.successfulCompletion)
 
-	result, err := manager.processBackupJobResult(ctx, logger, cluster, jobName)
-	if err != nil {
-		t.Fatalf("processBackupJobResult() error = %v", err)
-	}
+	status := cluster.Status.Backup
+	require.EqualValues(t, 1, status.ConsecutiveFailures)
+	require.Equal(t, ReasonBackupFailed, status.LastFailureReason)
+	require.NotNil(t, status.LastFailureTime)
+	require.NotEmpty(t, status.LastFailureMessage)
+	require.Contains(t, status.LastFailureMessage, "kubectl logs job/"+job.Name)
+	require.Contains(t, status.LastFailureMessage, "generated ServiceAccount")
+	require.EqualValues(t, "failed-job", status.LastFailedJobUID)
+}
 
-	// Verify status was updated
-	if !result.statusUpdated {
-		t.Error("processBackupJobResult() should return true when job failed")
-	}
-	if !result.completed || result.successfulCompletion {
-		t.Fatalf("processBackupJobResult() result = %#v, want failed completion", result)
-	}
+func TestProcessBackupJobResult_JobFailedIdempotent(t *testing.T) {
+	manager, cluster, job := failedBackupJob(t)
+	first, err := manager.processBackupJob(t.Context(), logr.Discard(), cluster, job, backupJobObservation{})
+	require.NoError(t, err)
+	require.True(t, first.statusUpdated)
+	require.EqualValues(t, 1, cluster.Status.Backup.ConsecutiveFailures)
+	recorded := cluster.Status.Backup.DeepCopy()
 
-	if cluster.Status.Backup.ConsecutiveFailures != 1 {
-		t.Errorf("processBackupJobResult() ConsecutiveFailures = %v, want 1", cluster.Status.Backup.ConsecutiveFailures)
-	}
+	replay, err := manager.processBackupJob(t.Context(), logr.Discard(), cluster, job, backupJobObservation{})
+	require.NoError(t, err)
+	require.False(t, replay.statusUpdated)
+	require.EqualValues(t, 1, cluster.Status.Backup.ConsecutiveFailures)
+	require.Equal(t, recorded, cluster.Status.Backup)
 
-	if cluster.Status.Backup.LastFailureReason != ReasonBackupFailed {
-		t.Fatalf("LastFailureReason = %q, want %q", cluster.Status.Backup.LastFailureReason, ReasonBackupFailed)
-	}
-	if cluster.Status.Backup.LastFailureMessage == "" {
-		t.Fatal("processBackupJobResult() should set LastFailureMessage")
-	}
-	if cluster.Status.Backup.LastFailureTime == nil {
-		t.Fatal("processBackupJobResult() should set LastFailureTime")
-	}
-	if !strings.Contains(cluster.Status.Backup.LastFailureMessage, "kubectl logs job/") {
-		t.Fatalf("LastFailureMessage = %q, want log guidance", cluster.Status.Backup.LastFailureMessage)
-	}
-	if !strings.Contains(cluster.Status.Backup.LastFailureMessage, "generated ServiceAccount") {
-		t.Fatalf("LastFailureMessage = %q, want identity guidance", cluster.Status.Backup.LastFailureMessage)
+	// The same failure must also be idempotent after a restart.
+	restarted := newBackupJobManager(manager.client)
+	var stored openbaov1alpha1.OpenBaoCluster
+	key := client.ObjectKeyFromObject(cluster)
+	require.NoError(t, restarted.reader.Get(t.Context(), key, &stored))
+	require.Equal(t, recorded, stored.Status.Backup)
+	var observed batchv1.Job
+	require.NoError(t, restarted.reader.Get(t.Context(), client.ObjectKeyFromObject(job), &observed))
+	replay, err = restarted.processBackupJob(t.Context(), logr.Discard(), &stored, &observed, backupJobObservation{})
+	require.NoError(t, err)
+	require.False(t, replay.statusUpdated)
+	require.Equal(t, recorded, stored.Status.Backup)
+	require.NoError(t, restarted.reader.Get(t.Context(), key, &stored))
+	require.Equal(t, recorded, stored.Status.Backup)
+}
+
+func TestFailedBackupJobCountsOncePerUID(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(*openbaov1alpha1.OpenBaoCluster, *batchv1.Job)
+		want   int32
+	}{
+		{name: "the failure condition arrives after the Pod counter", want: 1,
+			change: func(_ *openbaov1alpha1.OpenBaoCluster, job *batchv1.Job) {
+				job.Status.Conditions = []batchv1.JobCondition{{
+					Type: batchv1.JobFailed, Status: corev1.ConditionTrue, Message: "BackoffLimitExceeded",
+				}}
+			}},
+		{name: "the backup configuration is withdrawn", want: 1,
+			change: func(cluster *openbaov1alpha1.OpenBaoCluster, _ *batchv1.Job) { cluster.Spec.Backup = nil }},
+		{name: "a later image check failed before submission", want: 1,
+			change: func(cluster *openbaov1alpha1.OpenBaoCluster, _ *batchv1.Job) {
+				setBackupFailure(cluster.Status.Backup, constants.ReasonBackupExecutorImageVerificationFailed, "no signature")
+			}},
+		{name: "an earlier release recorded the failure", want: 1,
+			change: func(cluster *openbaov1alpha1.OpenBaoCluster, _ *batchv1.Job) {
+				cluster.Status.Backup.LastFailedJobUID = ""
+			}},
+		{name: "a replacement reuses the name in the same second", want: 2,
+			change: func(_ *openbaov1alpha1.OpenBaoCluster, job *batchv1.Job) { job.UID = "replacement-job" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			first, cluster, job := failedBackupJob(t)
+			_, err := first.processBackupJob(t.Context(), logr.Discard(), cluster, job, backupJobObservation{})
+			require.NoError(t, err)
+			require.EqualValues(t, 1, cluster.Status.Backup.ConsecutiveFailures)
+
+			tc.change(cluster, job)
+			before := cluster.Status.Backup.DeepCopy()
+			restarted := newBackupJobManager(newTestClient(t, cluster, job))
+			replay, err := restarted.processBackupJob(t.Context(), logr.Discard(), cluster, job, backupJobObservation{})
+			require.NoError(t, err)
+			require.True(t, replay.completed)
+			require.Equal(t, tc.want, cluster.Status.Backup.ConsecutiveFailures)
+			require.Equal(t, tc.want > 1, replay.statusUpdated)
+			if tc.want == 1 {
+				require.Equal(t, before, cluster.Status.Backup)
+				return
+			}
+			require.Equal(t, job.UID, cluster.Status.Backup.LastFailedJobUID)
+		})
 	}
 }
 
@@ -1192,59 +1073,6 @@ func TestBackupJobFailureMessage_AppendsFailureHint(t *testing.T) {
 	}
 	if !strings.Contains(message, "generated ServiceAccount identity binding") {
 		t.Fatalf("message = %q, want appended failure hint", message)
-	}
-}
-
-func TestProcessBackupJobResult_JobFailedIdempotent(t *testing.T) {
-	// This test verifies that processBackupJobResult is idempotent for failed jobs.
-	// Calling it multiple times for the same failed job should only increment
-	// ConsecutiveFailures once, not on every call.
-	cluster := newTestClusterWithBackup("test-cluster", "default")
-	cluster.Status.Backup.ConsecutiveFailures = 0
-	scheduled := time.Date(2025, 1, 15, 3, 0, 0, 0, time.UTC)
-	jobName := backupJobName(cluster, scheduled)
-
-	failedJob := managedBackupJobForCluster(&batchv1.Job{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      jobName,
-			Namespace: cluster.Namespace,
-		},
-		Status: batchv1.JobStatus{
-			Failed: 1,
-		},
-	}, cluster)
-
-	ctx := context.Background()
-	logger := logr.Discard()
-	k8sClient := newTestClient(t, cluster, failedJob)
-	manager := withTestAdminOpsStatusPersistence(
-		NewManager(k8sClient, testScheme, portopenbao.ClientConfig{}, security.NewImageVerifier(logr.Discard(), k8sClient, nil), ""),
-		k8sClient,
-	)
-
-	// First call should update status
-	result, err := manager.processBackupJobResult(ctx, logger, cluster, jobName)
-	if err != nil {
-		t.Fatalf("processBackupJobResult() first call error = %v", err)
-	}
-	if !result.statusUpdated {
-		t.Error("processBackupJobResult() first call should return true")
-	}
-	if cluster.Status.Backup.ConsecutiveFailures != 1 {
-		t.Errorf("processBackupJobResult() first call ConsecutiveFailures = %v, want 1", cluster.Status.Backup.ConsecutiveFailures)
-	}
-
-	// Second call should NOT update status (already processed)
-	result, err = manager.processBackupJobResult(ctx, logger, cluster, jobName)
-	if err != nil {
-		t.Fatalf("processBackupJobResult() second call error = %v", err)
-	}
-	if result.statusUpdated {
-		t.Error("processBackupJobResult() second call should return false (already processed)")
-	}
-	// ConsecutiveFailures should still be 1, not 2
-	if cluster.Status.Backup.ConsecutiveFailures != 1 {
-		t.Errorf("processBackupJobResult() second call ConsecutiveFailures = %v, want 1 (idempotent)", cluster.Status.Backup.ConsecutiveFailures)
 	}
 }
 
@@ -1272,63 +1100,27 @@ func TestBackupJobFailureMessage_UsesJobConditionMessage(t *testing.T) {
 
 func TestProcessBackupJobResult_JobNotFound(t *testing.T) {
 	cluster := newTestClusterWithBackup("test-cluster", "default")
-	scheduled := time.Date(2025, 1, 15, 3, 0, 0, 0, time.UTC)
-	jobName := backupJobName(cluster, scheduled)
-
-	ctx := context.Background()
-	logger := logr.Discard()
-	k8sClient := newTestClient(t)
-	manager := withTestAdminOpsStatusPersistence(
-		NewManager(k8sClient, testScheme, portopenbao.ClientConfig{}, security.NewImageVerifier(logr.Discard(), k8sClient, nil), ""),
-		k8sClient,
-	)
-
-	// Should not error when job doesn't exist
-	result, err := manager.processBackupJobResult(ctx, logger, cluster, jobName)
-	if err != nil {
-		t.Fatalf("processBackupJobResult() with missing job should not error, got: %v", err)
-	}
-
-	if result.statusUpdated {
-		t.Error("processBackupJobResult() should return false when job doesn't exist")
-	}
+	reserveTestBackup(cluster, "backup-test-cluster-20250115-030000")
+	manager := newBackupJobManager(newTestClient(t, cluster))
+	jobs, err := manager.observeBackupJobs(t.Context(), cluster)
+	require.NoError(t, err)
+	require.Nil(t, jobs.operationJob)
+	result, err := manager.processBackupJob(t.Context(), logr.Discard(), cluster, jobs.operationJob, jobs)
+	require.NoError(t, err)
+	require.Zero(t, result)
 }
 
 func TestProcessBackupJobResult_JobRunning(t *testing.T) {
 	cluster := newTestClusterWithBackup("test-cluster", "default")
 	scheduled := time.Date(2025, 1, 15, 3, 0, 0, 0, time.UTC)
-	jobName := backupJobName(cluster, scheduled)
-
-	runningJob := managedBackupJobForCluster(&batchv1.Job{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      jobName,
-			Namespace: cluster.Namespace,
-		},
-		Status: batchv1.JobStatus{
-			Active: 1,
-		},
-	}, cluster)
-
-	ctx := context.Background()
-	logger := logr.Discard()
-	k8sClient := newTestClient(t, runningJob)
-	manager := withTestAdminOpsStatusPersistence(
-		NewManager(k8sClient, testScheme, portopenbao.ClientConfig{}, security.NewImageVerifier(logr.Discard(), k8sClient, nil), ""),
-		k8sClient,
-	)
-	manager.operatorImageVerifier = security.NewImageVerifier(log.Log.WithName("backup-image-verifier"), k8sClient, nil)
-
-	result, err := manager.processBackupJobResult(ctx, logger, cluster, jobName)
-	if err != nil {
-		t.Fatalf("processBackupJobResult() error = %v", err)
-	}
-
-	// Status should indicate backup is in progress
-	// (We can't easily test the condition without exposing setBackingUpCondition)
-	// Status was updated (condition set) but job is still running, so no requeue needed
-	if result.statusUpdated {
-		t.Error("processBackupJobResult() should return false when job is still running")
-	}
+	job := managedBackupJobForCluster(&batchv1.Job{ObjectMeta: metav1.ObjectMeta{
+		Name: backupJobName(cluster, scheduled), Namespace: cluster.Namespace,
+	}}, cluster)
+	job.Status.Active = 1
+	manager := newBackupJobManager(newTestClient(t, cluster, job))
+	result, err := manager.processBackupJob(t.Context(), logr.Discard(), cluster, job, backupJobObservation{})
+	require.NoError(t, err)
+	require.Zero(t, result)
 }
 
 func TestBuildBackupJob_SecurityContext(t *testing.T) {

@@ -20,6 +20,39 @@ import (
 	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
 )
 
+// envtest has no StatefulSet controller. Report the settled bootstrap
+// voter, then let Lifecycle register the version before the next repair.
+func registerBootstrapVoter(ctx context.Context, parent *OpenBaoClusterReconciler, req reconcile.Request) {
+	GinkgoHelper()
+	var sts appsv1.StatefulSet
+	Expect(k8sClient.Get(ctx, req.NamespacedName, &sts)).To(Succeed())
+	Expect(sts.Spec.Replicas).To(HaveValue(Equal(int32(1))))
+	sts.Status = appsv1.StatefulSetStatus{
+		ObservedGeneration: sts.Generation, CurrentRevision: "bootstrap", UpdateRevision: "bootstrap",
+		Replicas: 1, ReadyReplicas: 1, UpdatedReplicas: 1, CurrentReplicas: 1,
+	}
+	Expect(k8sClient.Status().Update(ctx, &sts)).To(Succeed())
+	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: sts.Name + "-0", Namespace: sts.Namespace, Labels: sts.Spec.Template.Labels, OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(&sts, appsv1.SchemeGroupVersion.WithKind("StatefulSet"))}}, Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: constants.ContainerBao, Image: sts.Spec.Template.Spec.Containers[0].Image}}}}
+	pod.Labels[appsv1.StatefulSetRevisionLabel] = sts.Status.UpdateRevision
+	Expect(k8sClient.Create(ctx, pod)).To(Succeed())
+	pod.Status = corev1.PodStatus{Phase: corev1.PodRunning, Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}}
+	Expect(k8sClient.Status().Update(ctx, pod)).To(Succeed())
+
+	var cluster openbaov1alpha1.OpenBaoCluster
+	Expect(k8sClient.Get(ctx, req.NamespacedName, &cluster)).To(Succeed())
+	Expect(cluster.Status.CurrentVersion).To(BeEmpty())
+	original := cluster.DeepCopy()
+	cluster.Status.Initialized = true
+	cluster.Status.SelfInitialized = cluster.Spec.SelfInit != nil && cluster.Spec.SelfInit.Enabled
+	Expect(k8sClient.Status().Patch(ctx, &cluster, client.MergeFrom(original))).To(Succeed())
+
+	result, err := (&lifecycleReconciler{parent: parent}).Reconcile(ctx, req)
+	Expect(err).NotTo(HaveOccurred())
+	Expect(result.RequeueAfter).To(Equal(constants.RequeueShort))
+	Expect(k8sClient.Get(ctx, req.NamespacedName, &cluster)).To(Succeed())
+	Expect(cluster.Status.CurrentVersion).To(Equal(cluster.Spec.Version))
+}
+
 var _ = Describe("OpenBaoCluster Initialization", func() {
 	Context("When reconciling initialization state", func() {
 		ctx := context.Background()
@@ -127,19 +160,7 @@ var _ = Describe("OpenBaoCluster Initialization", func() {
 			Expect(err).NotTo(HaveOccurred())
 			Expect(*sts.Spec.Replicas).To(Equal(int32(1)))
 
-			Eventually(func(g Gomega) {
-				latest := &openbaov1alpha1.OpenBaoCluster{}
-				err := k8sClient.Get(ctx, types.NamespacedName{
-					Name:      cluster.Name,
-					Namespace: cluster.Namespace,
-				}, latest)
-				g.Expect(err).NotTo(HaveOccurred())
-
-				original := latest.DeepCopy()
-				latest.Status.Initialized = true
-				err = k8sClient.Status().Patch(ctx, latest, client.MergeFrom(original))
-				g.Expect(err).NotTo(HaveOccurred())
-			}).Should(Succeed())
+			registerBootstrapVoter(ctx, reconciler.parent, req)
 
 			_, err = reconciler.Reconcile(ctx, req)
 			Expect(err).NotTo(HaveOccurred())
@@ -211,6 +232,9 @@ var _ = Describe("OpenBaoCluster Initialization", func() {
 			Expect(err).NotTo(HaveOccurred())
 
 			configMap := &corev1.ConfigMap{}
+			// The first pass establishes the finalizer. Its watch event starts repair.
+			_, err = reconciler.Reconcile(ctx, req)
+			Expect(err).NotTo(HaveOccurred())
 			configMapKey := types.NamespacedName{
 				Name:      resourceidentity.ConfigInitMapName(cluster),
 				Namespace: cluster.Namespace,
@@ -219,12 +243,7 @@ var _ = Describe("OpenBaoCluster Initialization", func() {
 			Expect(configMap.Data[constants.OpenBaoConfigFileName]).To(ContainSubstring("initialize"))
 			Expect(configMap.Data[constants.OpenBaoConfigFileName]).To(ContainSubstring("bootstrap_policy"))
 
-			latest := &openbaov1alpha1.OpenBaoCluster{}
-			Expect(k8sClient.Get(ctx, req.NamespacedName, latest)).To(Succeed())
-			original := latest.DeepCopy()
-			latest.Status.Initialized = true
-			latest.Status.SelfInitialized = true
-			Expect(k8sClient.Status().Patch(ctx, latest, client.MergeFrom(original))).To(Succeed())
+			registerBootstrapVoter(ctx, reconciler.parent, req)
 
 			_, err = reconciler.Reconcile(ctx, req)
 			Expect(err).NotTo(HaveOccurred())

@@ -37,7 +37,6 @@ func nativePerfConfig(opts options) testperf.Config {
 		UpgradeToVersion:       opts.UpgradeToVersion,
 		UpgradeToImage:         opts.UpgradeToImage,
 		BackupExecutorImage:    opts.BackupExecutorImage,
-		UpgradeExecutorImage:   opts.UpgradeExecutorImage,
 		ConfigInitImage:        opts.ConfigInitImage,
 		APIServerCIDR:          opts.APIServerCIDR,
 		StorageClass:           opts.StorageClass,

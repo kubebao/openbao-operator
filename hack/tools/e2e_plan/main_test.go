@@ -53,17 +53,16 @@ func TestBuildGithubMatrixPreservesLaneConfiguration(t *testing.T) {
 		Parallelism: testParallelismPolicy(),
 		CILanes: []ciLaneConfig{
 			{
-				ID:                       "backup-restore",
-				Name:                     "Backup & Restore",
-				LabelFilter:              "((dr || restore) && !openshift)",
-				PRLabelFilter:            "((dr && e2e-anchor) && !openshift)",
-				PRScope:                  "backup",
-				TimeoutMinutes:           45,
-				E2ETimeout:               "40m",
-				InstallCSIHostPath:       true,
-				LoadBackupExecutorImage:  true,
-				LoadUpgradeExecutorImage: false,
-				PreloadStorageEmulators:  []string{"rustfs", "fake-gcs", "azurite"},
+				ID:                      "backup-restore",
+				Name:                    "Backup & Restore",
+				LabelFilter:             "((dr || restore) && !openshift)",
+				PRLabelFilter:           "((dr && e2e-anchor) && !openshift)",
+				PRScope:                 "backup",
+				TimeoutMinutes:          45,
+				E2ETimeout:              "40m",
+				InstallCSIHostPath:      true,
+				LoadBackupExecutorImage: true,
+				PreloadStorageEmulators: []string{"rustfs", "fake-gcs", "azurite"},
 			},
 		},
 	})
@@ -89,9 +88,6 @@ func TestBuildGithubMatrixPreservesLaneConfiguration(t *testing.T) {
 	}
 	if row.LoadBackupExecutorImage != matrixBoolTrue {
 		t.Fatalf("load backup image = %q, want true", row.LoadBackupExecutorImage)
-	}
-	if row.LoadUpgradeExecutorImage != matrixBoolFalse {
-		t.Fatalf("load upgrade image = %q, want false", row.LoadUpgradeExecutorImage)
 	}
 	if row.InstallCSIHostPath != matrixBoolTrue {
 		t.Fatalf("install csi hostpath = %q, want true", row.InstallCSIHostPath)
@@ -489,7 +485,7 @@ func TestRepoManifestKubernetesMatrixPolicy(t *testing.T) {
 	if err != nil {
 		t.Fatalf("build CI matrix: %v", err)
 	}
-	assertKubernetesRowCounts(t, ciMatrix, map[string]int{"1.37.0": 14})
+	assertKubernetesRowCounts(t, ciMatrix, map[string]int{"1.37.0": 9})
 
 	dailyMatrix, err := buildGithubNightlyMatrix(m, "daily", nightlyFilters{})
 	if err != nil {
@@ -498,7 +494,7 @@ func TestRepoManifestKubernetesMatrixPolicy(t *testing.T) {
 	assertKubernetesRowCounts(t, dailyMatrix, map[string]int{
 		"1.35.8": 2,
 		"1.36.4": 2,
-		"1.37.0": 13,
+		"1.37.0": 8,
 	})
 
 	weeklyFirst, err := buildGithubNightlyMatrix(m, "weekly-full", nightlyFilters{
@@ -508,8 +504,8 @@ func TestRepoManifestKubernetesMatrixPolicy(t *testing.T) {
 		t.Fatalf("build first weekly rotation: %v", err)
 	}
 	assertKubernetesRowCounts(t, weeklyFirst, map[string]int{
-		"1.35.8": 13,
-		"1.37.0": 22,
+		"1.35.8": 8,
+		"1.37.0": 17,
 	})
 
 	weeklySecond, err := buildGithubNightlyMatrix(m, "weekly-full", nightlyFilters{
@@ -519,8 +515,8 @@ func TestRepoManifestKubernetesMatrixPolicy(t *testing.T) {
 		t.Fatalf("build second weekly rotation: %v", err)
 	}
 	assertKubernetesRowCounts(t, weeklySecond, map[string]int{
-		"1.36.4": 13,
-		"1.37.0": 22,
+		"1.36.4": 8,
+		"1.37.0": 17,
 	})
 
 	releaseMatrix, err := buildGithubNightlyMatrix(m, "release-gate", nightlyFilters{})
@@ -528,9 +524,9 @@ func TestRepoManifestKubernetesMatrixPolicy(t *testing.T) {
 		t.Fatalf("build release matrix: %v", err)
 	}
 	assertKubernetesRowCounts(t, releaseMatrix, map[string]int{
-		"1.35.8": 13,
-		"1.36.4": 13,
-		"1.37.0": 24,
+		"1.35.8": 8,
+		"1.36.4": 8,
+		"1.37.0": 18,
 	})
 }
 
@@ -722,7 +718,7 @@ func TestSealChangePathPatterns(t *testing.T) {
 		{path: "internal/port/openbao/pkcs11.go", want: true},
 		{path: "test/e2e/images/openbao-softhsm/Dockerfile", want: true},
 		{path: "test/e2e/images/pykmip-server/Dockerfile", want: true},
-		{path: "test/e2e/Cluster_Unseal_KMIP_test.go", want: true},
+		{path: "test/e2e/cluster_unseal_kmip_test.go", want: true},
 		{path: "test/e2e/e2e_suite_test.go", want: true},
 		{path: "hack/tools/e2e_plan/main.go", want: true},
 		{path: ".github/actions/prepare-e2e-lane/action.yml", want: true},
@@ -778,7 +774,14 @@ func TestLifecycleChangePathPatterns(t *testing.T) {
 		path string
 		want bool
 	}{
-		{path: "internal/app/openbaocluster/adminops/reconcile.go", want: true},
+		{path: "internal/app/openbaocluster/operations.go", want: true},
+		{path: "internal/controller/openbaocluster/lifecycle.go", want: true},
+		{path: "internal/service/upgrade/requests.go", want: true},
+		{path: "internal/service/upgrade/rolling/lifecycle.go", want: true},
+		{path: "internal/port/workload/upgrade_compatibility.go", want: true},
+		{path: "internal/service/workload/handoff.go", want: true},
+		{path: "internal/app/openbaocluster/check_upgrade.go", want: false},
+		{path: "internal/service/backup/job_reservation.go", want: true},
 		{path: "internal/platform/statusapply/openbaocluster_operationlock.go", want: true},
 		{path: "internal/service/opslifecycle/lock.go", want: true},
 		{path: "internal/service/backup/manager.go", want: false},
@@ -998,8 +1001,7 @@ func TestReleaseGateTwoStepUpgradeSequences(t *testing.T) {
 		t.Fatal("duplicate qualification context was accepted")
 	}
 	expected := map[string]string{
-		"upgrade-rolling":        "rolling-consecutive-execution-identity",
-		"upgrade-bluegreen-core": "idle-upgrade-strategy-switch",
+		"upgrade-rolling": "rolling-consecutive-execution-identity",
 	}
 	seen := map[string]bool{}
 	for _, row := range matrix.Include {
@@ -1007,9 +1009,6 @@ func TestReleaseGateTwoStepUpgradeSequences(t *testing.T) {
 			continue
 		}
 		wantSequence := "2.6.4,2.6.5,2.7.4"
-		if row.ID == "upgrade-bluegreen-core" {
-			wantSequence = "2.6.4,2.7.0,2.7.4"
-		}
 		if row.UpgradeSequence != wantSequence || row.Kubernetes != m.Versions.Kubernetes.Primary {
 			t.Fatalf("unexpected upgrade sequence row: %+v", row)
 		}

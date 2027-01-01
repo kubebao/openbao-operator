@@ -71,7 +71,9 @@
           "type": "string"
         },
         "upgrade": {
-          "type": "string"
+          "type": "string",
+          "description": "Removed in 0.8.0. Accepts only an empty value.",
+          "maxLength": 0
         }
       }
     },
@@ -143,9 +145,8 @@
       "additionalProperties": false,
       "properties": {
         "apiMigrationHold": {
-          "type": "boolean",
-          "description": "Hold administrative operations and restores during an API migration. Workload and status reconciliation remain active. Does not drain running operations.",
-          "default": false
+          "const": false,
+          "description": "Deprecated and ignored. The 0.7 API group migration left this value in Helm releases. Remove it from your values."
         },
         "replicas": {
           "type": "integer",

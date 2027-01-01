@@ -10,30 +10,28 @@ const (
 	SuffixUnsealKey      = "-unseal-key"
 	SuffixServiceAccount = "-serviceaccount"
 
-	SuffixBackupServiceAccount    = "-backup-serviceaccount"
-	SuffixUpgradeServiceAccount   = "-upgrade-serviceaccount"
-	SuffixRestoreServiceAccount   = "-restore-serviceaccount"
-	SuffixAutopilotServiceAccount = "-autopilot-serviceaccount"
+	SuffixBackupServiceAccount  = "-backup-serviceaccount"
+	SuffixRestoreServiceAccount = "-restore-serviceaccount"
 
-	PrefixRestoreJob   = "restore-"
-	PrefixAutopilotJob = "autopilot-config-"
+	PrefixRestoreJob = "restore-"
 )
 
 // Component names used for labeling and observability.
 const (
-	ComponentOpenBaoCluster  = "openbaocluster"
-	ComponentBackup          = "backup"
-	ComponentRestore         = "restore"
-	ComponentUpgradeSnapshot = "upgrade-snapshot"
-	ComponentAutopilot       = "autopilot"
-	ComponentProvisioner     = "provisioner"
-	ComponentController      = "controller"
+	ComponentOpenBaoCluster = "openbaocluster"
+	ComponentBackup         = "backup"
+	ComponentRestore        = "restore"
+	ComponentProvisioner    = "provisioner"
+	ComponentController     = "controller"
 )
 
 // Well-known container and binary names used across the operator and helper binaries.
 const (
 	// ContainerBao is the name of the OpenBao container.
 	ContainerBao = "openbao"
+
+	// ContainerConfigInit renders the server configuration before startup.
+	ContainerConfigInit = "bao-config-init"
 	// BinaryBao is the name of the OpenBao binary.
 	BinaryBao = "bao"
 )
@@ -42,4 +40,11 @@ const (
 const (
 	ControllerNameOpenBaoCluster = "openbaocluster"
 	ControllerNameOpenBaoRestore = "openbaorestore"
+)
+
+// Lifecycle owns both reservations. It schedules its own retry after
+// acquiring or releasing one.
+const (
+	UpgradeLockHolder = ControllerNameOpenBaoCluster + "/upgrade"
+	BackupLockHolder  = ControllerNameOpenBaoCluster + "/backup"
 )

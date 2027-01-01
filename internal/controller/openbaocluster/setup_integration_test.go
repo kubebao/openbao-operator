@@ -40,7 +40,6 @@ import (
 	"github.com/kubebao/openbao-operator/internal/controller/openbaocluster"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	"github.com/kubebao/openbao-operator/internal/platform/observability"
-	portsecurity "github.com/kubebao/openbao-operator/internal/port/security"
 )
 
 func TestSetupWithManager_ReconcilesClusterInSingleTenantMode(t *testing.T) {
@@ -293,7 +292,7 @@ func TestSetupWithManager_MultiTenantRecreatesDeletedChildrenOnPoll(t *testing.T
 func TestSetupWithManager_RemovesReconcileMetricsAfterDeletion(t *testing.T) {
 	ctx := t.Context()
 	const namespace = "metric-cleanup-test"
-	controllers := []string{"openbaocluster-workload", "openbaocluster-adminops", "openbaocluster-status"}
+	controllers := []string{"openbaocluster-lifecycle", "openbaocluster-health"}
 	liveClient := startOpenBaoClusterManager(t, namespace, true)
 	cluster := newManagerTestCluster(namespace, "metric-cleanup-cluster")
 	cluster.Spec.Paused = true
@@ -450,19 +449,13 @@ func startOpenBaoClusterManager(t *testing.T, namespace string, singleTenant boo
 				Client:            mgr.GetClient(),
 				APIReader:         mgr.GetAPIReader(),
 				Scheme:            mgr.GetScheme(),
-				RestConfig:        cfg,
 				OperatorNamespace: "openbao-operator-system",
 				Recorder:          mgr.GetEventRecorder("openbaocluster-test"),
 			},
+			OIDC: appopenbaocluster.RuntimeOIDCConfig{RestConfig: cfg},
 			ImageVerification: appopenbaocluster.RuntimeImageVerificationConfig{
 				ImageVerifier:         imageVerifier,
 				OperatorImageVerifier: imageVerifier,
-				Infra: appopenbaocluster.InfraImageVerificationRuntime{
-					OperatorImageVerifier:              imageVerifier,
-					VerifyOperatorImage:                portsecurity.VerifyOperatorImageForCluster,
-					IsMainImageVerificationEnabled:     portsecurity.IsMainImageVerificationEnabled,
-					IsOperatorImageVerificationEnabled: portsecurity.IsOperatorImageVerificationEnabled,
-				},
 			},
 		}),
 	}
@@ -603,8 +596,11 @@ func waitForManagedConfigMap(t *testing.T, ctx context.Context, c client.Client,
 		if err := c.Get(ctx, configMapKey, current); err != nil {
 			return false
 		}
-		_, hasConfig := current.Data["config.hcl"]
-		return hasConfig
+		sts := &appsv1.StatefulSet{}
+		if err := c.Get(ctx, client.ObjectKey{Namespace: namespace, Name: clusterName}, sts); err != nil {
+			return false
+		}
+		return current.Data["config-"+sts.Spec.Template.Annotations[constants.AnnotationConfigHash]+".hcl"] != ""
 	}, 20*time.Second, 200*time.Millisecond, "expected manager-driven reconcile to create the managed ConfigMap")
 
 	result := current.DeepCopy()

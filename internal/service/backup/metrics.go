@@ -1,6 +1,8 @@
 package backup
 
 import (
+	"time"
+
 	"github.com/prometheus/client_golang/prometheus"
 	"sigs.k8s.io/controller-runtime/pkg/metrics"
 )
@@ -168,6 +170,14 @@ func (m *Metrics) SetLastDuration(durationSeconds float64) {
 	backupLastDurationSeconds.WithLabelValues(m.namespace, m.name).Set(durationSeconds)
 }
 
+func (m *Metrics) syncLastDuration(recorded string) {
+	if duration, err := time.ParseDuration(recorded); err == nil && duration > 0 {
+		m.SetLastDuration(duration.Seconds())
+		return
+	}
+	backupLastDurationSeconds.DeleteLabelValues(m.namespace, m.name)
+}
+
 // SetLastSize sets the size of the last backup in bytes.
 func (m *Metrics) SetLastSize(sizeBytes int64) {
 	backupLastSizeBytes.WithLabelValues(m.namespace, m.name).Set(float64(sizeBytes))
@@ -212,39 +222,4 @@ func (m *Metrics) SetInProgress(inProgress bool) {
 // IncrementRetentionDeleted increments the retention deleted counter by the given amount.
 func (m *Metrics) IncrementRetentionDeleted(count int) {
 	backupRetentionDeletedTotal.WithLabelValues(m.namespace, m.name).Add(float64(count))
-}
-
-// RecordSuccess records metrics for a successful backup.
-func (m *Metrics) RecordSuccess(durationSeconds float64, sizeBytes int64, timestamp float64) {
-	m.SetState(1)
-	m.SetLastAttemptTimestamp(timestamp)
-	m.SetLastSuccessTimestamp(timestamp)
-	m.SetLastDuration(durationSeconds)
-	m.SetLastSize(sizeBytes)
-	m.IncrementSuccessTotal()
-	m.SetConsecutiveFailures(0)
-	m.SetInProgress(false)
-}
-
-// RecordFailure records metrics for a failed backup.
-func (m *Metrics) RecordFailure(consecutiveFailures int32) {
-	// Note: caller should set last attempt timestamp when available.
-	m.SetState(2)
-	m.IncrementFailureTotal()
-	m.SetConsecutiveFailures(consecutiveFailures)
-	m.SetInProgress(false)
-}
-
-// Clear removes all metrics for this cluster (used on deletion).
-func (m *Metrics) Clear() {
-	backupState.DeleteLabelValues(m.namespace, m.name)
-	backupLastAttemptTimestamp.DeleteLabelValues(m.namespace, m.name)
-	backupLastSuccessTimestamp.DeleteLabelValues(m.namespace, m.name)
-	backupLastDurationSeconds.DeleteLabelValues(m.namespace, m.name)
-	m.clearLastSize()
-	backupSuccessTotal.DeleteLabelValues(m.namespace, m.name)
-	backupFailureTotal.DeleteLabelValues(m.namespace, m.name)
-	backupConsecutiveFailures.DeleteLabelValues(m.namespace, m.name)
-	backupInProgress.DeleteLabelValues(m.namespace, m.name)
-	backupRetentionDeletedTotal.DeleteLabelValues(m.namespace, m.name)
 }

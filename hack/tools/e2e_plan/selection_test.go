@@ -36,8 +36,8 @@ func TestCISelectionUsesRecordedRouting(t *testing.T) {
 	if output, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("build CI planner: %v\n%s", err, output)
 	}
-	upgrades := []string{rollingLaneID, "upgrade-operation-lock", "upgrade-bluegreen-core",
-		"upgrade-bluegreen-verification", "upgrade-bluegreen-recovery", "upgrade-gateway"}
+	upgrades := []string{rollingLaneID}
+	ordinary := []string{"core", "security"}
 	all := slices.Concat([]string{"core", "controller-jwt", "security", "backup-restore", "restore-tests"},
 		upgrades, []string{"hardened", "hsm", "networking"})
 	tests := []struct {
@@ -47,23 +47,23 @@ func TestCISelectionUsesRecordedRouting(t *testing.T) {
 		full, pentest     bool
 		blocked           bool
 	}{
-		{name: "source PR", lanes: append(append([]string{}, all[:3]...), "networking"), routes: []string{"e2e"}},
+		{name: "source PR", lanes: slices.Concat(ordinary, []string{"networking"}), routes: []string{"e2e"}},
 		{
 			name: "fork source PR", head: "fork/repo",
-			lanes: append(append([]string{}, all[:3]...), "networking"), routes: []string{"e2e"},
+			lanes: slices.Concat(ordinary, []string{"networking"}), routes: []string{"e2e"},
 		},
 		{
 			name: "fork hardened and seal", head: "fork/repo", labels: []string{"ci:hardened"},
-			lanes:  []string{"core", "controller-jwt", "security", "hardened", "hsm", "networking"},
+			lanes:  []string{"core", "security", "hardened", "hsm", "networking"},
 			routes: []string{"e2e", "e2e_hardened", "e2e_seal"}, pentest: true,
 		},
 		{
-			name: "backup path", lanes: append(append([]string{}, all[:5]...), "networking"),
+			name: "backup path", lanes: slices.Concat(ordinary, all[3:5], []string{"networking"}),
 			routes: []string{"e2e", "e2e_backup"},
 		},
 		{
 			name:   "upgrade path",
-			lanes:  append(append(append([]string{}, all[:3]...), upgrades...), "networking"),
+			lanes:  slices.Concat(ordinary, upgrades, []string{"networking"}),
 			routes: []string{"e2e", "e2e_upgrade"},
 		},
 		{name: "backup planner path", lanes: all[3:5], routes: []string{"e2e_backup"}},
@@ -73,12 +73,12 @@ func TestCISelectionUsesRecordedRouting(t *testing.T) {
 		{name: "seal label", lanes: []string{"hsm"}, labels: []string{"ci:seal"}},
 		{
 			name:    "extended hardened path without labels",
-			lanes:   []string{"core", "controller-jwt", "security", "hardened", "networking"},
+			lanes:   []string{"core", "security", "hardened", "networking"},
 			routes:  []string{"e2e", "e2e_hardened", "e2e_hardened_extended"},
 			pentest: true,
 		},
 		{
-			name: "hardened path", lanes: []string{"core", "controller-jwt", "security", "hardened", "networking"},
+			name: "hardened path", lanes: []string{"core", "security", "hardened", "networking"},
 			routes: []string{"e2e", "e2e_hardened"},
 		},
 		{name: "seal path", lanes: []string{"hsm"}, routes: []string{"e2e_seal"}},
@@ -142,7 +142,7 @@ func TestCISelectionUsesRecordedRouting(t *testing.T) {
 			routing := map[string]string{}
 			for _, key := range strings.Fields(`manual_e2e_requested manual_full_e2e manual_backup_e2e
 				manual_upgrade_e2e manual_hardened_e2e manual_seal_e2e chart workflow toolchain docs
-				go_quality ast_grep api_contract go_toolchain go_tests config_compat security_scan
+				go_quality api_contract go_toolchain go_tests config_compat security_scan
 				dependency_licenses security_image fuzz e2e operator_upgrade_e2e e2e_backup e2e_upgrade
 				e2e_hardened e2e_hardened_extended e2e_seal`) {
 				routing[key] = "false"
@@ -206,9 +206,6 @@ func TestCISelectionUsesRecordedRouting(t *testing.T) {
 			for _, row := range planned.Include {
 				got = append(got, row.ID)
 			}
-			if slices.Contains(test.lanes, rollingLaneID) {
-				assertOperationLockCoverage(t, planned)
-			}
 			assertLegacyCoverage(t, matrix, planned, cases, test.full, test.pentest)
 			if !slices.Equal(got, test.lanes) {
 				t.Fatalf("planned lanes = %v, want %v", got, test.lanes)
@@ -220,8 +217,6 @@ func TestCISelectionUsesRecordedRouting(t *testing.T) {
 func assertLegacyCoverage(t *testing.T, matrix, planned githubMatrix, cases []catalogCase, full, pentest bool) {
 	t.Helper()
 	for _, row := range planned.Include {
-		// Each planned row uses the same full/PR predicate as the old
-		// runner, with only the declared strategy-switch overlap removed.
 		var raw matrixRow
 		for _, candidate := range matrix.Include {
 			if candidate.ID == row.ID {
@@ -241,14 +236,13 @@ func assertLegacyCoverage(t *testing.T, matrix, planned githubMatrix, cases []ca
 		if row.LabelFilter != legacyFilter {
 			t.Fatalf("lane %s effective filter changed: %s, want %s", row.ID, row.LabelFilter, legacyFilter)
 		}
-		legacyFilter = strings.ReplaceAll(legacyFilter, " && !case:idle-upgrade-strategy-switch", "")
 		filter, err := types.ParseLabelFilter(legacyFilter)
 		if err != nil {
 			t.Fatal(err)
 		}
 		var want []string
 		for _, tc := range cases {
-			if filter(tc.Labels) && (row.ID != rollingLaneID || tc.ID != "idle-upgrade-strategy-switch") {
+			if filter(tc.Labels) {
 				want = append(want, tc.ID)
 			}
 		}
@@ -292,10 +286,9 @@ func TestProfilesPreserveQualificationContexts(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				assertOperationLockCoverage(t, planned)
 				legacyContexts, plannedContexts := map[string]bool{}, map[string]bool{}
 				for _, row := range matrix.Include {
-					legacyFilter := strings.ReplaceAll(row.LabelFilter, " && !case:idle-upgrade-strategy-switch", "")
+					legacyFilter := row.LabelFilter
 					filter, err := types.ParseLabelFilter(legacyFilter)
 					if err != nil {
 						t.Fatal(err)
@@ -316,41 +309,6 @@ func TestProfilesPreserveQualificationContexts(t *testing.T) {
 				}
 			})
 		}
-	}
-}
-
-func assertOperationLockCoverage(t *testing.T, planned githubMatrix) {
-	t.Helper()
-	want := []string{
-		"backup-first-bluegreen-operation-order",
-		"backup-first-rolling-operation-order",
-		"upgrade-backup-lock-contention",
-	}
-	var rolling, locks []string
-	for _, row := range planned.Include {
-		switch row.ID {
-		case rollingLaneID:
-			// Network and version-sequence rows each select one unrelated case.
-			if row.NetworkProfile == "" && row.UpgradeSequence == "" {
-				rolling = append(rolling, row.Kubernetes)
-			}
-		case "upgrade-operation-lock":
-			locks = append(locks, row.Kubernetes)
-			if !slices.Equal(row.ExpectedCaseIDs, want) {
-				t.Fatalf("operation-lock cases on %s = %v, want %v", row.Kubernetes, row.ExpectedCaseIDs, want)
-			}
-			if row.ParallelNodes != 1 || row.PreloadRustFSImage != matrixBoolTrue ||
-				row.PreloadUpgradeImages != matrixBoolTrue ||
-				row.LoadBackupExecutorImage != matrixBoolTrue ||
-				row.LoadUpgradeExecutorImage != matrixBoolTrue {
-				t.Fatal("operation-lock cases require one worker, RustFS, upgrade images and both executors")
-			}
-		}
-	}
-	slices.Sort(rolling)
-	slices.Sort(locks)
-	if len(locks) == 0 || !slices.Equal(locks, rolling) {
-		t.Fatalf("operation-lock Kubernetes versions = %v, want rolling versions %v", locks, rolling)
 	}
 }
 
@@ -379,7 +337,6 @@ func TestNetworkQualificationContexts(t *testing.T) {
 		"network-addresses-and-policy/ipv6":         "",
 		"network-addresses-and-policy/dual-ipv4":    "",
 		"network-addresses-and-policy/dual-ipv6":    "",
-		"cluster-restart-at-rolls-pod/ipv6":         "",
 		"upgrade-rolling-happy-path/ipv6":           "",
 		"dr-s3-restorable-backup/ipv6":              "",
 		"dr-s3-restore-cr/ipv6":                     "",
@@ -417,10 +374,8 @@ func TestUpgradePRCoversVoterIdentity(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := map[string]string{
-		"idle-upgrade-strategy-switch":           "upgrade-bluegreen-core",
-		"bluegreen-target-drift-restart":         "upgrade-bluegreen-core",
-		"rolling-consecutive-execution-identity": rollingLaneID,
-		"upgrade-protocol-boundary":              rollingLaneID,
+		"upgrade-rolling-happy-path":                                          rollingLaneID,
+		"upgrade-strategies-recovers-a-failed-rolling-upgrade-after-5a3c4b87": rollingLaneID,
 	}
 	for _, row := range planned.Include {
 		for _, id := range row.ExpectedCaseIDs {
@@ -454,7 +409,7 @@ func TestWaitOverlapKeepsDedicatedJWTAndParallelRestoreWitnesses(t *testing.T) {
 		}
 		if row.ID == "restore-tests" {
 			want := []string{"restore-minimal-static", "restore-minimal-scheduled", "restore-minimal-retain",
-				"restore-minimal-missing-source", "restore-minimal-digest", "restore-minimal-identity", "restore-minimal-cancel"}
+				"restore-minimal-cancel"}
 			if row.ParallelNodes != 2 || len(row.ExpectedCaseIDs) != len(want) {
 				t.Fatalf("restore witnesses no longer overlap with full case ownership: %+v", row)
 			}
@@ -499,7 +454,7 @@ func TestScenarioOwnershipRejectsDrift(t *testing.T) {
 			for i := range m.CILanes {
 				if m.CILanes[i].ID == rollingLaneID {
 					m.CILanes[i].LabelFilter = strings.ReplaceAll(
-						m.CILanes[i].LabelFilter, " && !case:idle-upgrade-strategy-switch", "",
+						m.CILanes[i].LabelFilter, " && !hardened", "",
 					)
 				}
 			}
@@ -574,18 +529,17 @@ func TestSelectionRejectsEmptyAndRepeatedContexts(t *testing.T) {
 	}
 }
 
-func TestSelectionStrategySwitchSequenceCompatibility(t *testing.T) {
+func TestSelectionRollingSequenceCompatibility(t *testing.T) {
 	m, cases := loadRepoManifest(t), repoCases(t)
 	for _, tc := range []struct {
 		name, lane, sequence string
 		wantErr              bool
 	}{
-		{name: "default", lane: "upgrade-bluegreen-core"},
-		{name: "legacy generation", lane: "upgrade-bluegreen-core", sequence: "2.4.4,2.5.4,2.5.5"},
-		{name: "modern", lane: "upgrade-bluegreen-core", sequence: "2.6.4,2.7.0,2.7.1"},
-		{name: "crossing boundary", lane: "upgrade-bluegreen-core", sequence: "2.5.5,2.6.4,2.7.1", wantErr: true},
-		{name: "prerelease boundary", lane: "upgrade-bluegreen-core", sequence: "2.5.5,2.6.0-rc.1,2.6.4", wantErr: true},
-		{name: "rolling crossing boundary", lane: rollingLaneID, sequence: "2.5.5,2.6.4,2.7.1", wantErr: true},
+		{name: "default", lane: rollingLaneID},
+		{name: "legacy generation", lane: rollingLaneID, sequence: "2.4.4,2.5.4,2.5.5"},
+		{name: "modern", lane: rollingLaneID, sequence: "2.6.4,2.7.0,2.7.1"},
+		{name: "crossing boundary", lane: rollingLaneID, sequence: "2.5.5,2.6.4,2.7.1", wantErr: true},
+		{name: "prerelease boundary", lane: rollingLaneID, sequence: "2.5.5,2.6.0-rc.1,2.6.4", wantErr: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			matrix, err := buildGithubNightlyMatrix(m, "release-gate", nightlyFilters{Lane: tc.lane})
@@ -601,7 +555,7 @@ func TestSelectionStrategySwitchSequenceCompatibility(t *testing.T) {
 				_, err := selectScenarios(matrix, m, cases, nil)
 				if tc.wantErr {
 					if err == nil || !strings.Contains(err.Error(), "blocked by the operator") {
-						t.Fatalf("strategy-switch compatibility error = %v", err)
+						t.Fatalf("rolling sequence compatibility error = %v", err)
 					}
 				} else if err != nil {
 					t.Fatal(err)
@@ -633,21 +587,21 @@ func TestChangedCasesExtendTheirLane(t *testing.T) {
 		}
 		return rows
 	}
+	const consecutive = "rolling-consecutive-execution-identity"
 	const snapshot = "upgrade-strategies-retries-a-failed-rolling-pre-upgrade-fade7ad8"
 	const tokens = "security-guardrails-uses-projected-kubernetes-api-token-with-51dbf1f2"
-	usual, got := plan(), plan("manager-outage-adopts-existing-cluster", snapshot, tokens, "deletion-policy-retain")
+	usual, got := plan(), plan(consecutive, snapshot, tokens, "deletion-policy-retain")
 	for id, row := range usual {
 		want := row
 		switch id {
-		case "core", rollingLaneID:
-			// The added case completes the lane, so its full selector applies.
+		case rollingLaneID:
+			// The added cases complete the lane, so its full selector applies.
 			for _, lane := range matrix.Include {
 				if lane.ID == id {
 					want.LabelFilter = lane.LabelFilter
 				}
 			}
-			added := map[string]string{"core": "manager-outage-adopts-existing-cluster", rollingLaneID: snapshot}[id]
-			want.ExpectedCaseIDs = append(slices.Clone(row.ExpectedCaseIDs), added)
+			want.ExpectedCaseIDs = append(slices.Clone(row.ExpectedCaseIDs), consecutive, snapshot)
 		case "security":
 			want.LabelFilter = "(" + row.LabelFilter + ") || case:" + tokens
 			want.ExpectedCaseIDs = append(slices.Clone(row.ExpectedCaseIDs), tokens)
@@ -669,7 +623,7 @@ func TestChangedCasesExtendTheirLane(t *testing.T) {
 func TestLoadCISelectionRejectsInvalidPlans(t *testing.T) {
 	valid := map[string]any{"version": 1, "sha": "sha", "checks": map[string]bool{"e2e": true, "e2e-matrix": true},
 		"e2eSelection": ciSelection{Cases: []string{}, Scopes: map[string]bool{
-			"always": true, "backup": false, "upgrade": false, "hardened": false, "seal": false,
+			"always": true, "backup": false, "upgrade": false, "hardened": false, "seal": false, "full": false,
 		}},
 	}
 	validPath := filepath.Join(t.TempDir(), "plan.json")

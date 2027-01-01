@@ -5,7 +5,8 @@ weight: 2
 verifiedBy:
   - .github/workflows/prepare-backport.yml
   - hack/ci/prepare_backport.py
-  - .ast-grep/policy/architecture-boundaries.yml
+  - .golangci.yml
+  - test/unit/conventions/conventions_test.go
   - Makefile
   - mk/development.mk
   - .github/workflows/pr-standards.yml
@@ -21,7 +22,7 @@ Keep changes typed, level-triggered, reviewable, and aligned with the repository
 - Wait for a repeated pattern before extracting a shared abstraction.
 - Use defined types for enum-like values. Avoid packages named `util`, `common`, or `shared`.
 - Prefer additive CRD evolution. Document and test any unavoidable migration.
-- Update architecture policy before introducing a boundary the current policy forbids.
+- Decide on a new package boundary before you allow it in the `depguard` section of `.golangci.yml`.
 
 Controllers observe current state, delegate work, patch status, and requeue. They must be idempotent. Do not use unmanaged goroutines, `time.Sleep`, or shell commands such as `kubectl`, `helm`, or `bao` in controller paths.
 
@@ -58,11 +59,10 @@ Never edit generated output by hand.
 | API comments or shapes | `make api-reference` |
 | Served CRD stability decisions | `make update-api-stability-inventory` |
 | Chart CRD, admission, policy, or RBAC inputs | `make helm-sync` |
-| Architecture boundary policy | `make generate-ast-rules` |
 | Configuration renderer behavior | `make test-update-golden` |
 
-Review every regenerated diff and commit source and output together. `make verify-generated` fails when generated
-output is out of date.
+Review every regenerated diff and commit source and output together. `make verify-generated` regenerates the API, CRD,
+and chart files in one step, and fails when the result is not committed.
 
 ## Update the documentation
 
@@ -74,9 +74,8 @@ structure, style, and version lines. Run `make docs-serve` to preview the site a
 Target `main` for features, routine dependency updates and fixes. If a fix also needs a patch, identify the affected
 release line and explain the urgency under **Risk and Compatibility**. Until 0.8.0 ships, propose backports to
 `release-0.7` only for urgent security or data integrity issues, regressions or broken backup, restore or upgrade
-paths. After 0.8.0 ships, target `release-0.8` for regular backports. Limit backports to `release-0.7` to
-migrator security and correctness fixes during the announced
-[migration support window](/contribute/release/#check-the-migration-support-window).
+paths. After 0.8.0 ships, target `release-0.8` for regular backports. Until 30 April 2027, limit backports to
+`release-0.7` to [migrator security and correctness fixes](/contribute/release/#support-the-07x-migrator).
 
 Before merging a fix on `main`, ask a maintainer to choose one of these options.
 

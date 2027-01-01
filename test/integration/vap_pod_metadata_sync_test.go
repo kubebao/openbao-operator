@@ -44,7 +44,7 @@ func TestVAP_PodMetadataSync(t *testing.T) {
 	}, 5*time.Second, 50*time.Millisecond, "configured annotation update must become allowed")
 
 	for _, component := range []string{
-		"openbaocluster", "backup", "restore", "upgrade", "upgrade-snapshot", "validation-hook",
+		"openbaocluster", "backup", "restore", "upgrade-snapshot",
 	} {
 		t.Run(component, func(t *testing.T) {
 			for _, test := range []struct {
@@ -78,6 +78,7 @@ func TestVAP_PodMetadataSync(t *testing.T) {
 				{name: "managed-label", change: func(p *corev1.Pod) { delete(p.Labels, "app.kubernetes.io/managed-by") }},
 				{name: "native-controller-pod", allowed: true},
 				{name: "missing-owner", before: func(p *corev1.Pod) { p.OwnerReferences = nil }},
+				{name: "retired-hook", before: func(p *corev1.Pod) { p.Labels["openbao.org/component"] = "validation-hook" }},
 				{name: "wrong-component", before: func(p *corev1.Pod) { p.Labels["openbao.org/component"] = "unknown" }},
 				{name: "server-with-job-owner", before: func(p *corev1.Pod) {
 					p.Labels["openbao.org/component"] = "openbaocluster"
@@ -122,7 +123,7 @@ func TestVAP_PodMetadataSync(t *testing.T) {
 					if test.allowed {
 						require.NoError(t, err)
 					} else {
-						requirePVCSyncDenied(t, err)
+						requireManagedMutationDenied(t, err)
 					}
 				})
 			}
@@ -132,20 +133,20 @@ func TestVAP_PodMetadataSync(t *testing.T) {
 				if component != "openbaocluster" {
 					pod.OwnerReferences[0].APIVersion, pod.OwnerReferences[0].Kind = "batch/v1", "Job"
 				}
-				requirePVCSyncDenied(t, syncer.Create(ctx, pod.DeepCopy(), client.DryRunAll))
+				requireManagedMutationDenied(t, syncer.Create(ctx, pod.DeepCopy(), client.DryRunAll))
 				require.NoError(t, creator.Create(ctx, pod))
-				requirePVCSyncDenied(t, syncer.Delete(ctx, pod, client.GracePeriodSeconds(0), client.DryRunAll))
+				requireManagedMutationDenied(t, syncer.Delete(ctx, pod, client.GracePeriodSeconds(0), client.DryRunAll))
 			})
 		})
 	}
 	t.Run("no-create-delete-or-other-resource-access", func(t *testing.T) {
-		requirePVCSyncDenied(t, syncer.Create(ctx, newMetadataSyncPod(namespace, "forbidden-create"), client.DryRunAll))
-		requirePVCSyncDenied(t, syncer.Delete(ctx, probe.DeepCopy(), client.GracePeriodSeconds(0), client.DryRunAll))
+		requireManagedMutationDenied(t, syncer.Create(ctx, newMetadataSyncPod(namespace, "forbidden-create"), client.DryRunAll))
+		requireManagedMutationDenied(t, syncer.Delete(ctx, probe.DeepCopy(), client.GracePeriodSeconds(0), client.DryRunAll))
 		config := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "managed-config", Namespace: namespace,
 			Labels: probe.Labels, Annotations: map[string]string{"openbao.org/owner-uid": "cluster-uid"}}}
 		require.NoError(t, creator.Create(ctx, config))
 		config.Annotations[annotationKey] = "host"
-		requirePVCSyncDenied(t, syncer.Update(ctx, config, client.DryRunAll))
+		requireManagedMutationDenied(t, syncer.Update(ctx, config, client.DryRunAll))
 	})
 	t.Run("status-subresource-already-allowed", func(t *testing.T) {
 		pod := &corev1.Pod{}
@@ -169,7 +170,7 @@ func grantPodMetadataSyncAccess(t *testing.T, namespace, username string) {
 func configurePodMetadataSync(t *testing.T, callers map[string]map[string][]string) {
 	t.Helper()
 	policy := &admissionv1.ValidatingAdmissionPolicy{}
-	require.NoError(t, k8sClient.Get(ctx, client.ObjectKey{Name: pvcSyncPolicyName}, policy))
+	require.NoError(t, k8sClient.Get(ctx, client.ObjectKey{Name: managedMutationPolicyName}, policy))
 	encoded, err := json.Marshal(callers)
 	require.NoError(t, err)
 	for i := range policy.Spec.Variables {

@@ -312,6 +312,8 @@ p.write_text(p.read_text().replace('openbao.org/v1alpha1', 'kubebao.org/v1alpha1
             ("partition holds remaining old voters", 2, 1, "old", 2, False),
             ("latest generation is not observed", 0, 3, "candidate", 1, False),
             ("all voters use the current revision", 0, 3, "candidate", 2, True),
+            ("OnDelete replaced some voters", None, 2, "old", 2, False),
+            ("OnDelete keeps the old revision before Kubernetes 1.37", None, 3, "old", 2, True),
         ]
         with tempfile.TemporaryDirectory() as directory:
             binary = Path(directory) / "kubectl"
@@ -322,10 +324,11 @@ p.write_text(p.read_text().replace('openbao.org/v1alpha1', 'kubebao.org/v1alpha1
             binary.chmod(0o700)
             for description, partition, updated, revision, observed, success in cases:
                 with self.subTest(description=description):
+                    strategy = {"type": "OnDelete"} if partition is None else {
+                        "type": "RollingUpdate", "rollingUpdate": {"partition": partition}}
                     statefulset = {
                         "metadata": {"name": "operator-upgrade-hardened", "generation": 2},
-                        "spec": {"replicas": 3, "updateStrategy": {"type": "RollingUpdate",
-                                                                  "rollingUpdate": {"partition": partition}}},
+                        "spec": {"replicas": 3, "updateStrategy": strategy},
                         "status": {"observedGeneration": observed, "readyReplicas": 3,
                                    "updatedReplicas": updated, "currentRevision": revision,
                                    "updateRevision": "candidate"},
@@ -334,7 +337,7 @@ p.write_text(p.read_text().replace('openbao.org/v1alpha1', 'kubebao.org/v1alpha1
                                HARDENED_CLUSTER_RESOURCE="openbaocluster/operator-upgrade-hardened",
                                STATEFULSETS_JSON=json.dumps({"items": [statefulset]}),
                                WAIT_STEP="5" if success else "901")
-                    # Conditions and kubectl's partition-aware rollout status already succeed.
+                    # The cluster conditions already succeed.
                     script = 'set -euo pipefail\n' + functions + (
                         '\nsleep() { SECONDS=$((SECONDS + WAIT_STEP)); }\n'
                         'wait_for_hardened_cluster\necho hardened-ready\n'

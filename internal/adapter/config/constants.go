@@ -21,8 +21,6 @@ const (
 	reqCreateOperatorRole   = "create-operator-role"
 	reqCreateBackupPolicy   = "create-backup-policy"
 	reqCreateBackupRole     = "create-backup-jwt-role"
-	reqCreateUpgradePolicy  = "create-upgrade-policy"
-	reqCreateUpgradeRole    = "create-upgrade-jwt-role"
 	reqCreateRestorePolicy  = "create-restore-policy"
 	reqCreateRestoreRole    = "create-restore-jwt-role"
 	reqInitialRecoveryKeys  = "create-initial-recovery-keys"

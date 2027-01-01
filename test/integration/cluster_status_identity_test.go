@@ -5,6 +5,7 @@ package integration
 import (
 	"context"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/go-logr/logr"
@@ -35,10 +36,11 @@ func replaceStatusTarget(t *testing.T, observed *api.OpenBaoCluster) *api.OpenBa
 }
 
 func TestAdminOpsRejectsReplacedStatusTarget(t *testing.T) {
+	t.Parallel()
 	base, err := client.NewWithWatch(cfg, client.Options{Scheme: k8sScheme})
 	require.NoError(t, err)
 	for _, path := range []string{"acknowledgement", "manager"} {
-		for _, timing := range []string{"before read", "before apply", "after apply"} {
+		for _, timing := range []string{"before read", "before write", "after write"} {
 			t.Run(path+"/"+timing, func(t *testing.T) {
 				original := createMinimalCluster(t, newTestNamespace(t), "adminops")
 				caller := original.DeepCopy()
@@ -46,28 +48,23 @@ func TestAdminOpsRejectsReplacedStatusTarget(t *testing.T) {
 				if timing == "before read" {
 					next = replaceStatusTarget(t, original)
 				}
-				applies := 0
-				writer := interceptor.NewClient(base, interceptor.Funcs{
-					SubResourceApply: func(ctx context.Context, c client.Client, sub string,
-						obj runtime.ApplyConfiguration, opts ...client.SubResourceApplyOption,
-					) error {
-						applies++
-						if applies == 1 && timing == "before apply" {
-							next = replaceStatusTarget(t, original)
-						}
-						err := c.SubResource(sub).Apply(ctx, obj, opts...)
-						if applies == 1 && timing == "after apply" {
-							require.NoError(t, err)
-							next = replaceStatusTarget(t, original)
-						}
-						return err
-					},
-				})
+				writes := 0
+				writer := interceptor.NewClient(base, onAdminOpsWrite(t, func(write func() error) error {
+					writes++
+					if writes == 1 && timing == "before write" {
+						next = replaceStatusTarget(t, original)
+					}
+					err := write()
+					if writes == 1 && timing == "after write" {
+						require.NoError(t, err)
+						next = replaceStatusTarget(t, original)
+					}
+					return err
+				}))
 				var writeErr error
 				switch path {
 				case "acknowledgement":
-					writeErr = app.PatchAdminOpsOwnedFieldsWithReader(ctx, k8sClient, writer, logr.Discard(),
-						original, caller, upgrade.RequestAcknowledgements{Promote: "first"}, "test")
+					writeErr = upgrade.CommitIgnoredRetry(ctx, adminopsstatus.NewMutator(k8sClient, writer), caller, original.Status.UpgradeRequests, "first")
 				case "manager":
 					writeErr = adminopsstatus.MutateWithReader(ctx, k8sClient, writer, caller, func(obj *api.OpenBaoCluster) error {
 						obj.Status.Backup = &api.BackupStatus{SuccessfulBackups: 9}
@@ -78,9 +75,9 @@ func TestAdminOpsRejectsReplacedStatusTarget(t *testing.T) {
 				require.ErrorContains(t, writeErr, "UID changed")
 				require.Equal(t, original, caller, "do not copy a successor's version or status into the caller")
 				if timing == "before read" {
-					require.Zero(t, applies)
+					require.Zero(t, writes)
 				} else {
-					require.Equal(t, 1, applies)
+					require.Equal(t, 1, writes)
 				}
 				assertStatusTargetUnchanged(t, next)
 			})
@@ -98,6 +95,7 @@ func assertStatusTargetUnchanged(t *testing.T, expected *api.OpenBaoCluster) {
 }
 
 func TestClusterStatusProjectionConflict(t *testing.T) {
+	t.Parallel()
 	const replace = "replacement"
 	const backup = "concurrent backup"
 	base, err := client.NewWithWatch(cfg, client.Options{Scheme: k8sScheme})
@@ -151,7 +149,7 @@ func TestClusterStatusProjectionConflict(t *testing.T) {
 						Client: writer, APIReader: k8sClient, WorkloadPolicy: app.DefaultWorkloadResultPolicy(),
 					})
 					desired.Status.Workload = &api.WorkloadControllerStatus{PolicyRevision: "new"}
-					_, writeErr = a.ReconcileWorkload(ctx, logr.Discard(), observed, desired, nil)
+					_, writeErr = a.StartPass().ReconcileWorkload(ctx, logr.Discard(), observed, desired, nil)
 				} else {
 					desired.Status.ReadyReplicas = 1
 					writeErr = app.PatchStatusOwnedFields(ctx, k8sClient, writer, desired)
@@ -182,6 +180,7 @@ func TestClusterStatusProjectionConflict(t *testing.T) {
 }
 
 func TestWorkloadInitializationConflict(t *testing.T) {
+	t.Parallel()
 	// Create both legacy clusters before installing the admission policy.
 	// New clusters must use Target, which requires self-init.
 	c, scheme, config := startIsolatedEnv(t, isolatedEnvOptions{
@@ -334,4 +333,71 @@ func TestWorkloadProgressReplay(t *testing.T) {
 	require.NoError(t, k8sClient.Get(ctx, client.ObjectKeyFromObject(before), &stored))
 	require.True(t, stored.Status.Initialized)
 	require.Equal(t, live.Status.Workload, stored.Status.Workload)
+}
+
+// Installation changes can be the only workload status update in a pass.
+// Replaying a different proof must not undo the newer grant or another
+// controller's checkpoint, even when the pass also confirms initialization.
+func TestWorkloadInstallationConflict(t *testing.T) {
+	original := createMinimalCluster(t, newTestNamespace(t), "installed")
+	key := client.ObjectKeyFromObject(original)
+	reload := func() *api.OpenBaoCluster {
+		t.Helper()
+		var result api.OpenBaoCluster
+		require.NoError(t, k8sClient.Get(ctx, key, &result))
+		return &result
+	}
+	patch := func(before *api.OpenBaoCluster, grant string, initialized bool) error {
+		next := before.DeepCopy()
+		next.Status.SetInstalledNetworkGrants([]string{"v1:" + strings.Repeat(grant, 64)})
+		next.Status.Initialized = initialized
+		return app.PatchWorkloadOwnedFields(ctx, k8sClient, k8sClient, logr.Discard(), before, next, "test")
+	}
+	require.NoError(t, patch(original, "a", false))
+	first := reload()
+	require.Equal(t, []string{"v1:" + strings.Repeat("a", 64)}, first.Status.InstalledNetworkGrants())
+	require.NoError(t, patch(first, "b", false))
+	require.NoError(t, patch(first, "b", false))
+	require.ErrorContains(t, patch(first, "c", false), "workload status changed")
+
+	pool := &api.VoterPoolIdentity{}
+	current := reload()
+	require.NoError(t, adminopsstatus.MutateWithReader(ctx, k8sClient, k8sClient, current, func(c *api.OpenBaoCluster) error {
+		c.Status.SetServingVoters(pool)
+		return nil
+	}, adminops.RespectOwnership))
+	require.NoError(t, patch(first, "c", true))
+	live := reload()
+	require.True(t, live.Status.Initialized)
+	require.Equal(t, []string{"v1:" + strings.Repeat("b", 64)}, live.Status.InstalledNetworkGrants())
+	require.NoError(t, patch(live, "d", true))
+	live = reload()
+	require.Equal(t, []string{"v1:" + strings.Repeat("d", 64)}, live.Status.InstalledNetworkGrants())
+	require.Equal(t, pool, live.Status.ServingVoters(), "workload publication must preserve the original serving pool")
+	promoted := &api.VoterPoolIdentity{Revision: "promoted"}
+	require.NoError(t, adminopsstatus.MutateWithReader(ctx, k8sClient, k8sClient, live, func(c *api.OpenBaoCluster) error {
+		c.Status.SetServingVoters(promoted)
+		return nil
+	}, adminops.RespectOwnership))
+	require.Equal(t, promoted, reload().Status.ServingVoters(), "registration must replace the original selector")
+}
+
+func TestObservedReaderCountsSurviveApply(t *testing.T) {
+	cluster := createMinimalCluster(t, newTestNamespace(t), "observe-readers")
+	key := client.ObjectKeyFromObject(cluster)
+	operator := newControllerClient(t)
+	apply := func(readers *api.ReadReplicaStatus) {
+		t.Helper()
+		cluster.Status.ReadReplicas = readers
+		cluster.Status.ObservedGeneration = cluster.Generation
+		require.NoError(t, app.PatchStatusOwnedFields(ctx, operator, operator, cluster))
+		cluster = &api.OpenBaoCluster{}
+		require.NoError(t, operator.Get(ctx, key, cluster))
+		require.Equal(t, readers, cluster.Status.ReadReplicas)
+	}
+	apply(&api.ReadReplicaStatus{DesiredReplicas: 2, ReadyReplicas: new(int32(2)), HealthyReplicas: new(int32(1)), RegisteredReplicas: new(int32(2))})
+	apply(&api.ReadReplicaStatus{DesiredReplicas: 2, ReadyReplicas: new(int32), RegisteredReplicas: new(int32)})
+	apply(&api.ReadReplicaStatus{DesiredReplicas: 2, HealthyReplicas: new(int32)})
+	apply(&api.ReadReplicaStatus{})
+	apply(nil)
 }

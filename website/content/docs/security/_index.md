@@ -14,15 +14,14 @@ The operator coordinates sensitive infrastructure; it does not make every identi
 
 ## Security routes
 
-<div class="link-grid">
-  <a href="threat-model/"><strong>Threat model</strong><p>Assets, actors, boundaries, assumptions, and controls.</p></a>
-  <a href="tenant-boundaries/"><strong>Tenant boundaries</strong><p>Namespace introduction, controller authority, user bindings, and cleanup.</p></a>
-  <a href="secrets/"><strong>Secrets and credentials</strong><p>Generated bootstrap material, referenced credentials, retention, and access.</p></a>
-  <a href="cryptography/"><strong>Cryptography policy</strong><p>Key sizes, TLS ciphers, certificate validation, and provider boundaries.</p></a>
-  <a href="admission/"><strong>Admission guardrails</strong><p>Required policies, protected intent, and fail-closed behavior.</p></a>
-  <a href="workload/"><strong>Workload security</strong><p>Pod contexts, token projection, writable paths, and job limits.</p></a>
-  <a href="supply-chain/"><strong>Supply chain</strong><p>Signature verification, digest pinning, image credentials, and remaining gaps.</p></a>
-</div>
+| Decision | Check |
+| --- | --- |
+| Who can introduce a namespace or change its controls? | [Tenant boundaries](tenant-boundaries/) and [admission checks](admission/) |
+| Which credentials survive deletion? | [Secrets and credentials](secrets/) |
+| Which processes can read tokens or write to disk? | [Workload security](workload/) |
+| Which keys, ciphers and issuers can we use? | [Cryptography policy](cryptography/) |
+| How do we verify an image before deployment? | [Supply chain](supply-chain/) |
+| What happens if an identity or dependency is compromised? | [Threat model](threat-model/) |
 
 ## Security profiles
 
@@ -33,15 +32,16 @@ for the enforced contract.
 ## Identity and admission
 
 Creating a cluster does not automatically authorize every high-impact field. Delegated Kubernetes permissions protect
-publication, custom images, trust roots, cloud identity references, restore controls, and other dangerous choices. See
-[operator authorization](../configure/operator-authorization/) for the grant procedure.
+publication, custom images, trust roots, cloud identity references, restore controls, and other dangerous choices. Check the
+[tenant role bindings](tenant-boundaries/#bind-tenant-users-deliberately) and the
+[permissions for the requested operation](admission/#understand-protected-intent).
 
 ## Workload and tenant boundaries
 
-The operator uses namespace-scoped delegation, managed-resource provenance, admission policy, security contexts, TLS, and network controls together. No single control substitutes for the rest.
-Use [network policy](../configure/network/) and [service exposure and TLS](../configure/expose/) for the configuration
-procedures; this section keeps only the security contracts that are not already owned there.
+Use [network policy](../configure/network/) to restrict connections and
+[service exposure and TLS](../configure/expose/) to establish the client's trust boundary.
 
-{{< callout type="warning" title="OpenBao still owns its own authorization" >}}
-Kubernetes admission and operator RBAC govern the infrastructure control plane. OpenBao policies, auth methods, and audit configuration govern access inside OpenBao.
+{{< callout type="warning" title="Check authorization in both systems" >}}
+Kubernetes RBAC and admission govern changes to the deployment. OpenBao auth methods and policies govern
+access to data. Verify each identity in the system where it acts.
 {{< /callout >}}

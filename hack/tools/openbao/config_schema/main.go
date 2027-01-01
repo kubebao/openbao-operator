@@ -1,3 +1,5 @@
+// Command config_schema lists the configuration paths found in a local
+// copy of the upstream OpenBao module.
 package main
 
 import (

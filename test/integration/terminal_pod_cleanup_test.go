@@ -23,6 +23,7 @@ import (
 )
 
 func TestTerminalPodCleanupRealAPI(t *testing.T) {
+	t.Parallel()
 	ensureDefaultAdmissionPoliciesApplied(t)
 	operator := newControllerClient(t)
 	syncer := newPrivilegedImpersonatedClient(t, "kubernetes-super-admin")
@@ -145,7 +146,7 @@ func TestTerminalPodCleanupConflictDoesNotBlockWorkload(t *testing.T) {
 			clusterapp.NewTerminalPodCleanupReconciler(writer, operator), next,
 		},
 	})
-	_, err := app.ReconcileWorkload(ctx, logr.Discard(), cluster.DeepCopy(), cluster, nil)
+	_, err := app.StartPass().ReconcileWorkload(ctx, logr.Discard(), cluster.DeepCopy(), cluster, nil)
 	require.NoError(t, err)
 	require.True(t, conflicted, "the delete must produce an API-server precondition conflict")
 	require.True(t, next.called, "cleanup failure must not block later workload steps")
@@ -162,12 +163,14 @@ func createTerminalCleanupFixture(t *testing.T, scenario string) (*openbaov1alph
 	operator := newControllerClient(t)
 	labels := map[string]string{constants.LabelAppManagedBy: constants.LabelValueAppManagedByOpenBaoOperator,
 		constants.LabelOpenBaoCluster: cluster.Name, constants.LabelOpenBaoComponent: constants.ComponentOpenBaoCluster}
-	sts := &appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{Name: cluster.Name, Namespace: namespace, Labels: labels,
-		Annotations:     map[string]string{constants.AnnotationOpenBaoOwnerUID: string(cluster.UID)},
-		OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(cluster, openbaov1alpha1.GroupVersion.WithKind("OpenBaoCluster"))}},
-		Spec: appsv1.StatefulSetSpec{ServiceName: cluster.Name, Selector: &metav1.LabelSelector{MatchLabels: labels},
-			Template: corev1.PodTemplateSpec{ObjectMeta: metav1.ObjectMeta{Labels: labels},
-				Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "openbao", Image: "example.com/app:test"}}}}}}
+	// Metadata updates also pass through the controller's template policy.
+	sts := newScaleAdmissionStatefulSet(namespace, cluster.Name, labels)
+	sts.Labels = labels
+	sts.Annotations = map[string]string{constants.AnnotationOpenBaoOwnerUID: string(cluster.UID)}
+	sts.OwnerReferences = []metav1.OwnerReference{*metav1.NewControllerRef(cluster, openbaov1alpha1.GroupVersion.WithKind("OpenBaoCluster"))}
+	sts.Spec.Replicas = nil
+	sts.Spec.Template.Spec.Containers[0].Name = "openbao"
+	sts.Spec.Template.Spec.Containers[0].Image = "example.com/app:test"
 	require.NoError(t, operator.Create(ctx, sts))
 	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: sts.Name + "-0", Namespace: namespace, Labels: labels,
 		OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(sts, appsv1.SchemeGroupVersion.WithKind("StatefulSet"))}},

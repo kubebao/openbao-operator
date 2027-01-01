@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -29,6 +30,7 @@ const (
 	auditOptionAddress      = "address"
 	auditOptionSocketType   = "socket_type"
 	auditOptionWriteTimeout = "write_timeout"
+	auditOptionLogRaw       = "log_raw"
 
 	auditDeviceContext          = "audit device"
 	auditDeviceOptionsContext   = "audit device options"
@@ -205,6 +207,42 @@ func decodeAuditStringOptions(raw []byte, context string) (map[string]string, er
 	return options, nil
 }
 
+// validateRawAuditOptions applies the limits of the structured fields to the
+// options that OpenBao will receive.
+func validateRawAuditOptions(auditType string, options map[string]string) error {
+	for key, value := range options {
+		if !strings.EqualFold(strings.TrimSpace(key), auditOptionLogRaw) {
+			continue
+		}
+		if raw, err := strconv.ParseBool(value); err != nil || raw {
+			return fmt.Errorf("options.%s must not be enabled: raw audit records contain secrets. "+
+				"Declare the device without this option under a new path and remove this entry", auditOptionLogRaw)
+		}
+	}
+	if auditType != auditTypeHTTP {
+		return nil
+	}
+	if err := validateAuditURI(options[auditOptionURI]); err != nil {
+		return err
+	}
+	_, err := normalizeHTTPAuditHeaders([]byte(options[auditOptionHeaders]), auditHTTPHeadersContext)
+	return err
+}
+
+func validateAuditURI(uri string) error {
+	if auditValueReadsPod(uri) {
+		return fmt.Errorf("the HTTP audit uri must be a literal address, not an env or file reference")
+	}
+	return nil
+}
+
+// auditValueReadsPod matches the values that OpenBao replaces with a file or an
+// environment variable of its own Pod before it calls the audit server.
+func auditValueReadsPod(value string) bool {
+	scheme, _, found := strings.Cut(strings.TrimSpace(value), ":")
+	return found && (strings.EqualFold(scheme, "file") || strings.EqualFold(scheme, "env"))
+}
+
 func auditOptionsToCty(options map[string]string) map[string]cty.Value {
 	ctyOptions := make(map[string]cty.Value, len(options))
 	for key, value := range options {
@@ -224,6 +262,9 @@ func buildFileAuditOptions(options *openbaov1alpha1.FileAuditOptions) map[string
 }
 
 func buildHTTPAuditOptions(options *openbaov1alpha1.HTTPAuditOptions, headersContext string) (map[string]cty.Value, error) {
+	if err := validateAuditURI(options.URI); err != nil {
+		return nil, err
+	}
 	rendered := map[string]cty.Value{
 		auditOptionURI: cty.StringVal(options.URI),
 	}
@@ -275,9 +316,12 @@ func normalizeHTTPAuditHeaders(raw []byte, context string) (string, error) {
 	if headers == nil {
 		return "", fmt.Errorf("%s must be a JSON object with string array values", context)
 	}
-	for header := range headers {
+	for header, values := range headers {
 		if strings.TrimSpace(header) == "" {
 			return "", fmt.Errorf("%s contains an empty header name", context)
+		}
+		if slices.ContainsFunc(values, auditValueReadsPod) {
+			return "", fmt.Errorf("%s: %q must have literal values, not env or file references", context, header)
 		}
 	}
 

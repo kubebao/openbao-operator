@@ -1,0 +1,89 @@
+apiVersion: kubebao.org/v1alpha1
+kind: OpenBaoCluster
+metadata:
+  name: openbao
+  namespace: openbao
+  generation: 2
+spec:
+  version: "2.7.2"
+  replicas: 3
+  readReplicas:
+    replicas: 2
+  profile: Development
+  controllerJWTMode: Target
+  selfInit:
+    enabled: true
+status:
+  observedGeneration: 2
+  phase: Running
+  readyReplicas: 3
+  currentVersion: "2.7.2"
+  voters:
+    publishedReplicas: 3
+    readyReplicas: 3
+    updatedReplicas: 3
+  openbao:
+    version: "2.7.2"
+  readReplicas:
+    desiredReplicas: 2
+    readyReplicas: 2
+    registeredReplicas: 2
+    healthyReplicas: 2
+  conditions:
+  - type: Available
+    status: "True"
+    observedGeneration: 2
+    lastTransitionTime: "2026-11-30T10:00:00Z"
+    reason: AllReplicasReady
+    message: All 3 replicas are ready
+  - type: Degraded
+    status: "False"
+    observedGeneration: 2
+    lastTransitionTime: "2026-11-30T10:00:00Z"
+    reason: Reconciling
+    message: No degradation has been recorded by the controller
+  - type: Upgrading
+    status: "False"
+    observedGeneration: 2
+    lastTransitionTime: "2026-11-30T10:00:00Z"
+    reason: Idle
+  - type: VoterTemplateCurrent
+    status: "True"
+    observedGeneration: 2
+    lastTransitionTime: "2026-11-30T10:00:00Z"
+    reason: AllVotersUpdated
+  - type: VoterStorageReady
+    status: "True"
+    observedGeneration: 2
+    lastTransitionTime: "2026-11-30T10:00:00Z"
+    reason: DataVolumesReady
+  - type: ReadReplicasReady
+    status: "True"
+    observedGeneration: 2
+    lastTransitionTime: "2026-11-30T10:00:00Z"
+    reason: AllReadReplicasReady
+  - type: ReadReplicaTemplateCurrent
+    status: "True"
+    observedGeneration: 2
+    lastTransitionTime: "2026-11-30T10:00:00Z"
+    reason: AllReadReplicasUpdated
+  - type: ReadReplicaStorageReady
+    status: "True"
+    observedGeneration: 2
+    lastTransitionTime: "2026-11-30T10:00:00Z"
+    reason: DataVolumesReady
+  - type: ReadServingAvailable
+    status: "True"
+    observedGeneration: 2
+    lastTransitionTime: "2026-11-30T10:00:00Z"
+    reason: ReadServingAvailable
+  - type: ReadReplicasRegistered
+    status: "True"
+    observedGeneration: 2
+    lastTransitionTime: "2026-11-30T10:00:00Z"
+    reason: RaftMembershipReady
+  - type: ReadReplicasAutopilotHealthy
+    status: "True"
+    observedGeneration: 2
+    lastTransitionTime: "2026-11-30T10:00:00Z"
+    reason: ReadReplicasAutopilotHealthy

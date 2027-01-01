@@ -36,20 +36,6 @@ func TestDefaultBackupImage_WithCustomRepo(t *testing.T) {
 	}
 }
 
-func TestDefaultUpgradeImage_WithVersion(t *testing.T) {
-	t.Setenv(EnvOperatorVersion, "2.0.0")
-	t.Setenv(EnvOperatorUpgradeImageRepo, "")
-
-	got, err := DefaultUpgradeImage()
-	if err != nil {
-		t.Fatalf("DefaultUpgradeImage() unexpected error: %v", err)
-	}
-	want := DefaultUpgradeImageRepository + ":2.0.0"
-	if got != want {
-		t.Errorf("DefaultUpgradeImage() = %v, want %v", got, want)
-	}
-}
-
 func TestDefaultInitImage_WithVersion(t *testing.T) {
 	t.Setenv(EnvOperatorVersion, "3.0.0")
 	t.Setenv(EnvOperatorInitImageRepo, "")
@@ -74,7 +60,6 @@ func TestDefaultImage_ErrorsWithoutVersion(t *testing.T) {
 		fn   func() (string, error)
 	}{
 		{"DefaultBackupImage", DefaultBackupImage},
-		{"DefaultUpgradeImage", DefaultUpgradeImage},
 		{"DefaultInitImage", DefaultInitImage},
 	}
 
@@ -95,7 +80,6 @@ func TestDefaultHelperImageReferenceOverride(t *testing.T) {
 	}{
 		{"init", EnvOperatorInitImage, EnvOperatorInitImageRepo, DefaultInitImage},
 		{"backup", EnvOperatorBackupImage, EnvOperatorBackupImageRepo, DefaultBackupImage},
-		{"upgrade", EnvOperatorUpgradeImage, EnvOperatorUpgradeImageRepo, DefaultUpgradeImage},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			want := "ghcr.io/example/helper@sha256:" + strings.Repeat("a", 64)

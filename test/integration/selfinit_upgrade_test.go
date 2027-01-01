@@ -104,6 +104,7 @@ func requirePendingSelfInitFiles(t *testing.T, pod *corev1.PodSpec, configMapNam
 }
 
 func TestSelfInitAfterRendererUpgrade(t *testing.T) {
+	t.Parallel()
 	// Model existing Shared clusters. New clusters require Target mode.
 	c, scheme, config := startIsolatedEnv(t, isolatedEnvOptions{
 		crdDirs: []string{filepath.Join("..", "..", "config", "crd", "bases")},
@@ -153,6 +154,14 @@ func TestSelfInitAfterRendererUpgrade(t *testing.T) {
 					})
 					var observed api.OpenBaoCluster
 					require.NoError(t, c.Get(ctx, key, &observed))
+					if observed.Status.Initialized && observed.Status.CurrentVersion == "" {
+						apps := app.NewApplications(app.ApplicationsConfig{Client: c, APIReader: c})
+						registered, regErr := apps.RegisterVersion(ctx, &observed)
+						require.NoError(t, regErr)
+						require.True(t, registered)
+						require.NoError(t, c.Get(ctx, key, &observed))
+						require.Equal(t, cluster.Spec.Version, observed.Status.CurrentVersion)
+					}
 					_, err = app.RunWorkloadReconcilers(ctx, c, c, discardLogger(), &observed, observed.DeepCopy(),
 						[]app.SubReconciler{newInfra(), storage, manager}, nil, nil, app.DefaultWorkloadResultPolicy())
 					if tc.wantError != "" {
@@ -201,6 +210,11 @@ func (tc selfInitUpgradeCase) prepare(
 		require.NoError(t, c.Update(ctx, &sts))
 	}
 	pod := createRegisteredBootstrapVoter(t, c, &sts)
+	if tc.wantComplete {
+		// envtest has no StatefulSet controller to report the settled bootstrap voter.
+		sts.Status = appsv1.StatefulSetStatus{ObservedGeneration: sts.Generation, CurrentRevision: "bootstrap", UpdateRevision: "bootstrap", Replicas: 1, ReadyReplicas: 1, UpdatedReplicas: 1}
+		require.NoError(t, c.Status().Update(ctx, &sts))
+	}
 	if tc.pending {
 		const uninitialized = "false"
 		pod.Labels[portopenbao.LabelInitialized] = uninitialized

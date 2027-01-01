@@ -15,78 +15,43 @@ import (
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
-	operatorerrors "github.com/kubebao/openbao-operator/internal/platform/errors"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
-	"github.com/kubebao/openbao-operator/internal/platform/resourceownership"
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
 )
 
 // ensureBackendTLSPolicy manages the Gateway API BackendTLSPolicy for the OpenBaoCluster.
 func (m *Manager) ensureBackendTLSPolicy(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) error {
 	gatewayCfg := cluster.Spec.Gateway
-	gatewayEnabled := gatewayCfg != nil && gatewayCfg.Enabled
-
-	if gatewayCfg != nil && gatewayCfg.TLSPassthrough {
-		name := backendTLSPolicyName(cluster)
-		backendTLSPolicy := &gatewayv1.BackendTLSPolicy{}
-		err := m.client.Get(ctx, types.NamespacedName{
-			Namespace: cluster.Namespace,
-			Name:      name,
-		}, backendTLSPolicy)
-		if err != nil {
-			if operatorerrors.IsCRDMissingError(err) || apierrors.IsNotFound(err) {
-				return nil
-			}
-			return fmt.Errorf("failed to get BackendTLSPolicy %s/%s: %w", cluster.Namespace, name, err)
-		}
-
-		logger.V(1).Info("BackendTLSPolicy not needed with TLS passthrough; deleting", "backendtlspolicy", name)
-		if err := resourceownership.RequireOwnerProof("delete BackendTLSPolicy", backendTLSPolicy, cluster); err != nil {
-			return err
-		}
-		if err := m.client.Delete(ctx, backendTLSPolicy, client.Preconditions{UID: &backendTLSPolicy.UID}); err != nil && !apierrors.IsNotFound(err) {
-			return fmt.Errorf("failed to delete BackendTLSPolicy %s/%s: %w", cluster.Namespace, name, err)
-		}
-		return nil
-	}
-
-	backendTLSEnabled := gatewayEnabled
-	if gatewayCfg != nil && gatewayCfg.BackendTLS != nil && gatewayCfg.BackendTLS.Enabled != nil {
-		backendTLSEnabled = *gatewayCfg.BackendTLS.Enabled
-	}
-
-	if backendTLSEnabled && !cluster.Spec.TLS.Enabled {
-		logger.V(1).Info("BackendTLSPolicy requires TLS to be enabled; skipping", "tls_enabled", cluster.Spec.TLS.Enabled)
-		return nil
-	}
-
-	name := types.NamespacedName{Namespace: cluster.Namespace, Name: backendTLSPolicyName(cluster)}
-
-	return reconcileOptionalResource(ctx, optionalResourceOptions{
+	opts := optionalResourceOptions{
 		kind:              "BackendTLSPolicy",
 		apiVersion:        "gateway.networking.k8s.io/v1",
-		enabled:           backendTLSEnabled,
-		name:              name,
-		owner:             cluster,
+		name:              client.ObjectKey{Namespace: cluster.Namespace, Name: backendTLSPolicyName(cluster)},
 		logger:            logger,
 		logKey:            "backendtlspolicy",
 		deleteDisabledMsg: "BackendTLSPolicy no longer enabled; deleting",
 		deleteInvalidMsg:  "BackendTLSPolicy configuration invalid; deleting existing BackendTLSPolicy",
-		newEmpty: func() client.Object {
-			return &gatewayv1.BackendTLSPolicy{}
-		},
+		newEmpty:          func() client.Object { return &gatewayv1.BackendTLSPolicy{} },
 		buildDesired: func() (client.Object, bool, error) {
 			desired := buildBackendTLSPolicy(cluster)
-			if desired == nil {
-				return nil, false, nil
-			}
-			return desired, true, nil
+			return desired, desired != nil, nil
 		},
 		degradeOnCRDMissing: true,
-		get:                 m.client.Get,
-		delete:              m.client.Delete,
-		apply:               func(ctx context.Context, obj client.Object) error { return m.applyResource(ctx, obj, cluster) },
-	})
+	}
+	if gatewayCfg != nil && gatewayCfg.TLSPassthrough {
+		opts.logger = logger.V(1)
+		return m.deleteOptionalResource(ctx, cluster, opts,
+			"BackendTLSPolicy not needed with TLS passthrough; deleting", allowMissingAPIOnRead)
+	}
+
+	opts.enabled = gatewayCfg != nil && gatewayCfg.Enabled
+	if gatewayCfg != nil && gatewayCfg.BackendTLS != nil && gatewayCfg.BackendTLS.Enabled != nil {
+		opts.enabled = *gatewayCfg.BackendTLS.Enabled
+	}
+	if opts.enabled && !cluster.Spec.TLS.Enabled {
+		logger.V(1).Info("BackendTLSPolicy requires TLS to be enabled; skipping", "tls_enabled", cluster.Spec.TLS.Enabled)
+		return nil
+	}
+	return m.reconcileOptionalResource(ctx, cluster, opts)
 }
 
 // buildBackendTLSPolicy constructs a BackendTLSPolicy for the given OpenBaoCluster.
@@ -104,7 +69,7 @@ func buildBackendTLSPolicy(cluster *openbaov1alpha1.OpenBaoCluster) *gatewayv1.B
 		return nil
 	}
 
-	backendServiceName := externalServiceName(cluster)
+	backendServiceName := resourceidentity.PublicServiceName(cluster)
 	caConfigMapName := cluster.Name + constants.SuffixTLSCA
 
 	hostname := ""
@@ -157,26 +122,13 @@ func (m *Manager) ensureGatewayCAConfigMap(ctx context.Context, logger logr.Logg
 	configMapName := cluster.Name + constants.SuffixTLSCA
 
 	if !enabled {
-		configMap := &corev1.ConfigMap{}
-		err := m.client.Get(ctx, types.NamespacedName{
-			Namespace: cluster.Namespace,
-			Name:      configMapName,
-		}, configMap)
-		if err != nil {
-			if apierrors.IsNotFound(err) {
-				return nil
-			}
-			return fmt.Errorf("failed to get Gateway CA ConfigMap %s/%s: %w", cluster.Namespace, configMapName, err)
-		}
-
-		logger.Info("Gateway disabled; deleting CA ConfigMap", "configmap", configMapName)
-		if err := resourceownership.RequireOwnerProof("delete Gateway CA ConfigMap", configMap, cluster); err != nil {
-			return err
-		}
-		if deleteErr := m.client.Delete(ctx, configMap, client.Preconditions{UID: &configMap.UID}); deleteErr != nil && !apierrors.IsNotFound(deleteErr) {
-			return fmt.Errorf("failed to delete Gateway CA ConfigMap %s/%s: %w", cluster.Namespace, configMapName, deleteErr)
-		}
-		return nil
+		return m.deleteOptionalResource(ctx, cluster, optionalResourceOptions{
+			kind:     "Gateway CA ConfigMap",
+			name:     client.ObjectKey{Namespace: cluster.Namespace, Name: configMapName},
+			logger:   logger,
+			logKey:   "configmap",
+			newEmpty: func() client.Object { return &corev1.ConfigMap{} },
+		}, "Gateway disabled; deleting CA ConfigMap", requireAPI)
 	}
 
 	caSecretName := cluster.Name + constants.SuffixTLSCA

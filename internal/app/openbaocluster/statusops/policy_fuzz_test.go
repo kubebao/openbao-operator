@@ -11,6 +11,7 @@ import (
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/admission"
+	"github.com/kubebao/openbao-operator/internal/platform/hardenedcontract"
 )
 
 func FuzzEvaluateProductionReady(f *testing.F) {
@@ -30,18 +31,19 @@ func FuzzEvaluateProductionReady(f *testing.F) {
 		}
 		cluster.Spec.SelfInit = &openbaov1alpha1.SelfInitConfig{Enabled: selfInitEnabled}
 
-		status, reason, message := evaluateProductionReady(cluster, admissionReady, strings.TrimSpace(admissionSummary), unsafeAdmission)
-		if reason == "" {
+		policies := &admission.Status{OverallReady: admissionReady, UnsafeMode: unsafeAdmission, Dependencies: []admission.DependencyStatus{{
+			Dependency: admission.Dependency{Name: "policy"}, Issues: []string{strings.TrimSpace(admissionSummary)},
+		}}}
+		got := (&StatusState{}).evaluateProductionReady(cluster, policies, hardenedcontract.EvaluateSpec(&cluster.Spec))
+		if got.Reason == "" {
 			t.Fatalf("expected non-empty reason for production-ready evaluation")
 		}
-		if strings.TrimSpace(message) == "" {
+		if strings.TrimSpace(got.Message) == "" {
 			t.Fatalf("expected non-empty message for production-ready evaluation")
 		}
 
-		switch status {
-		case metav1.ConditionTrue, metav1.ConditionFalse:
-		default:
-			t.Fatalf("unexpected condition status %q", status)
+		if got.Status != metav1.ConditionTrue && got.Status != metav1.ConditionFalse {
+			t.Fatalf("unexpected condition status %q", got.Status)
 		}
 	})
 }
@@ -130,28 +132,23 @@ func FuzzApplyAllConditions(f *testing.F) {
 			}
 		}
 
-		upgradeFailed, upgradeInProgress := fuzzUpgradeState(cluster.Status.Upgrade)
 		state := &clusterState{
-			ReadyReplicas:            clampReplicas(readyReplicas),
-			Initialized:              initialized,
-			InitializedKnown:         initializedKnown,
-			Sealed:                   sealed,
-			SealedKnown:              sealedKnown,
-			LeaderCount:              int(profileSeed % 4),
-			LeaderName:               sanitizeClusterToken(leaderName, "leader-0"),
-			BackupInProgress:         upgradeSeed%3 == 1,
-			BackupJobName:            sanitizeClusterToken(storageClass, "backup-job"),
-			UpgradeFailed:            upgradeFailed,
-			UpgradeInProgress:        upgradeInProgress,
-			Available:                clampReplicas(readyReplicas) == clampReplicas(replicas) && clampReplicas(replicas) > 0,
-			DataPVCCount:             int(profileSeed % 4),
-			DataPVCStorageClassUnset: tlsSeed%3 == 0,
+			ServingVoters:    observedVoters(clampReplicas(replicas), clampReplicas(readyReplicas)),
+			Initialized:      initialized,
+			InitializedKnown: initializedKnown,
+			Sealed:           sealed,
+			SealedKnown:      sealedKnown,
+			LeaderCount:      int(profileSeed % 4),
+			LeaderName:       sanitizeClusterToken(leaderName, "leader-0"),
+			BackupInProgress: upgradeSeed%3 == 1,
+			BackupJobName:    sanitizeClusterToken(storageClass, "backup-job"),
+			voterClaims:      claimInventory{count: int(profileSeed % 4), unset: tlsSeed%3 == 0},
 		}
-		if state.DataPVCCount > 0 && strings.TrimSpace(observedStorageClass) != "" {
-			state.DataPVCStorageClassNames = []string{sanitizeClusterToken(observedStorageClass, "default")}
+		if state.voterClaims.count > 0 && strings.TrimSpace(observedStorageClass) != "" {
+			state.voterClaims.classes = []string{sanitizeClusterToken(observedStorageClass, "default")}
 		}
-		if state.DataPVCCount > 0 && len(state.DataPVCStorageClassNames) == 0 {
-			state.DataPVCStorageClassUnset = true
+		if state.voterClaims.count > 0 && len(state.voterClaims.classes) == 0 {
+			state.voterClaims.unset = true
 		}
 		if appArmorEnabled {
 			state.StatefulSet = &appsv1.StatefulSet{
@@ -260,17 +257,6 @@ func fuzzTLSMode(seed uint8) openbaov1alpha1.TLSMode {
 	default:
 		return openbaov1alpha1.TLSModeExternal
 	}
-}
-
-func fuzzUpgradeState(progress *openbaov1alpha1.UpgradeProgress) (failed, inProgress bool) {
-	if progress == nil {
-		return false, false
-	}
-	if progress.Failure == nil {
-		return false, true
-	}
-	failed = strings.TrimSpace(progress.Failure.Reason) != ""
-	return failed, !failed
 }
 
 func fuzzUnsealType(seed uint8) string {

@@ -22,7 +22,7 @@ func TestApplyEvaluatedConditionAllowsKnownReasonStatusPairs(t *testing.T) {
 		{
 			name:          "acme integration",
 			conditionType: openbaov1alpha1.ConditionACMEIntegrationReady,
-			apply:         ApplyACMEIntegrationReadyCondition,
+			apply:         ACMEIntegrationReady.Apply,
 			results: []ConditionResult{
 				conditionResult(metav1.ConditionTrue, constants.ReasonACMEIntegrationReady),
 				conditionResult(metav1.ConditionFalse, constants.ReasonGatewayAPIMissing),
@@ -37,7 +37,7 @@ func TestApplyEvaluatedConditionAllowsKnownReasonStatusPairs(t *testing.T) {
 		{
 			name:          "gateway integration",
 			conditionType: openbaov1alpha1.ConditionGatewayIntegrationReady,
-			apply:         ApplyGatewayIntegrationReadyCondition,
+			apply:         GatewayIntegrationReady.Apply,
 			results: []ConditionResult{
 				conditionResult(metav1.ConditionTrue, constants.ReasonGatewayIntegrationReady),
 				conditionResult(metav1.ConditionFalse, constants.ReasonGatewayAPIMissing),
@@ -62,7 +62,7 @@ func TestApplyEvaluatedConditionAllowsKnownReasonStatusPairs(t *testing.T) {
 		{
 			name:          "ingress integration",
 			conditionType: openbaov1alpha1.ConditionIngressIntegrationReady,
-			apply:         ApplyIngressIntegrationReadyCondition,
+			apply:         IngressIntegrationReady.Apply,
 			results: []ConditionResult{
 				conditionResult(metav1.ConditionTrue, constants.ReasonIngressIntegrationReady),
 				conditionResult(metav1.ConditionFalse, constants.ReasonIngressClassMissing),
@@ -77,7 +77,7 @@ func TestApplyEvaluatedConditionAllowsKnownReasonStatusPairs(t *testing.T) {
 		{
 			name:          "api server network",
 			conditionType: openbaov1alpha1.ConditionAPIServerNetworkReady,
-			apply:         ApplyAPIServerNetworkReadyCondition,
+			apply:         APIServerNetworkReady.Apply,
 			results: []ConditionResult{
 				conditionResult(metav1.ConditionTrue, constants.ReasonAPIServerNetworkReady),
 				conditionResult(metav1.ConditionUnknown, constants.ReasonAPIServerEndpointIPsRecommended),
@@ -92,7 +92,7 @@ func TestApplyEvaluatedConditionAllowsKnownReasonStatusPairs(t *testing.T) {
 		{
 			name:          "tls",
 			conditionType: openbaov1alpha1.ConditionTLSReady,
-			apply:         ApplyTLSReadyCondition,
+			apply:         TLSReady.Apply,
 			results: []ConditionResult{
 				conditionResult(metav1.ConditionTrue, ReasonDisabled),
 				conditionResult(metav1.ConditionTrue, reasonReady),
@@ -106,7 +106,7 @@ func TestApplyEvaluatedConditionAllowsKnownReasonStatusPairs(t *testing.T) {
 		{
 			name:          "acme cache",
 			conditionType: openbaov1alpha1.ConditionACMECacheReady,
-			apply:         ApplyACMECacheReadyCondition,
+			apply:         ACMECacheReady.Apply,
 			results: []ConditionResult{
 				conditionResult(metav1.ConditionTrue, reasonACMECacheReady),
 				conditionResult(metav1.ConditionFalse, reasonACMECacheNotConfigured),
@@ -119,7 +119,7 @@ func TestApplyEvaluatedConditionAllowsKnownReasonStatusPairs(t *testing.T) {
 		{
 			name:          "audit file storage",
 			conditionType: openbaov1alpha1.ConditionAuditFileStorageReady,
-			apply:         ApplyAuditFileStorageReadyCondition,
+			apply:         AuditFileStorageReady.Apply,
 			results: []ConditionResult{
 				conditionResult(metav1.ConditionTrue, reasonAuditFileStorageReady),
 				conditionResult(metav1.ConditionFalse, reasonAuditFileStorageMissing),
@@ -134,7 +134,7 @@ func TestApplyEvaluatedConditionAllowsKnownReasonStatusPairs(t *testing.T) {
 		{
 			name:          "backup configuration",
 			conditionType: openbaov1alpha1.ConditionBackupConfigurationReady,
-			apply:         ApplyBackupConfigurationReadyCondition,
+			apply:         BackupConfigurationReady.Apply,
 			results: []ConditionResult{
 				conditionResult(metav1.ConditionTrue, reasonReady),
 				conditionResult(metav1.ConditionTrue, constants.ReasonAmbientIdentityAssumed),
@@ -153,7 +153,7 @@ func TestApplyEvaluatedConditionAllowsKnownReasonStatusPairs(t *testing.T) {
 		{
 			name:          "cloud unseal identity",
 			conditionType: openbaov1alpha1.ConditionCloudUnsealIdentityReady,
-			apply:         ApplyCloudUnsealIdentityReadyCondition,
+			apply:         CloudUnsealIdentityReady.Apply,
 			results: []ConditionResult{
 				conditionResult(metav1.ConditionTrue, reasonReady),
 				conditionResult(metav1.ConditionTrue, constants.ReasonAmbientIdentityAssumed),
@@ -204,15 +204,15 @@ func TestApplyEvaluatedConditionRejectsUnexpectedResults(t *testing.T) {
 		apply         func(*openbaov1alpha1.OpenBaoCluster, ConditionResult)
 		reason        string
 	}{
-		{openbaov1alpha1.ConditionACMEIntegrationReady, ApplyACMEIntegrationReadyCondition, constants.ReasonACMEIntegrationReady},
-		{openbaov1alpha1.ConditionGatewayIntegrationReady, ApplyGatewayIntegrationReadyCondition, constants.ReasonGatewayIntegrationReady},
-		{openbaov1alpha1.ConditionIngressIntegrationReady, ApplyIngressIntegrationReadyCondition, constants.ReasonIngressIntegrationReady},
-		{openbaov1alpha1.ConditionAPIServerNetworkReady, ApplyAPIServerNetworkReadyCondition, constants.ReasonAPIServerNetworkReady},
-		{openbaov1alpha1.ConditionTLSReady, ApplyTLSReadyCondition, reasonReady},
-		{openbaov1alpha1.ConditionACMECacheReady, ApplyACMECacheReadyCondition, reasonACMECacheReady},
-		{openbaov1alpha1.ConditionAuditFileStorageReady, ApplyAuditFileStorageReadyCondition, reasonAuditFileStorageReady},
-		{openbaov1alpha1.ConditionBackupConfigurationReady, ApplyBackupConfigurationReadyCondition, reasonReady},
-		{openbaov1alpha1.ConditionCloudUnsealIdentityReady, ApplyCloudUnsealIdentityReadyCondition, reasonReady},
+		{openbaov1alpha1.ConditionACMEIntegrationReady, ACMEIntegrationReady.Apply, constants.ReasonACMEIntegrationReady},
+		{openbaov1alpha1.ConditionGatewayIntegrationReady, GatewayIntegrationReady.Apply, constants.ReasonGatewayIntegrationReady},
+		{openbaov1alpha1.ConditionIngressIntegrationReady, IngressIntegrationReady.Apply, constants.ReasonIngressIntegrationReady},
+		{openbaov1alpha1.ConditionAPIServerNetworkReady, APIServerNetworkReady.Apply, constants.ReasonAPIServerNetworkReady},
+		{openbaov1alpha1.ConditionTLSReady, TLSReady.Apply, reasonReady},
+		{openbaov1alpha1.ConditionACMECacheReady, ACMECacheReady.Apply, reasonACMECacheReady},
+		{openbaov1alpha1.ConditionAuditFileStorageReady, AuditFileStorageReady.Apply, reasonAuditFileStorageReady},
+		{openbaov1alpha1.ConditionBackupConfigurationReady, BackupConfigurationReady.Apply, reasonReady},
+		{openbaov1alpha1.ConditionCloudUnsealIdentityReady, CloudUnsealIdentityReady.Apply, reasonReady},
 	}
 
 	for _, tt := range tests {
@@ -250,7 +250,7 @@ func TestApplyEvaluatedConditionTrimsAllowedResult(t *testing.T) {
 	t.Parallel()
 
 	cluster := newOpenBaoClusterStatusTestObject()
-	ApplyTLSReadyCondition(cluster, ConditionResult{
+	TLSReady.Apply(cluster, ConditionResult{
 		Status:  metav1.ConditionTrue,
 		Reason:  " Ready ",
 		Message: " TLS assets are ready ",
@@ -271,7 +271,7 @@ func TestApplyACMECacheReadyConditionRejectsPausedAndProfileNotSet(t *testing.T)
 	for _, reason := range []string{reasonPaused, ReasonProfileNotSet} {
 		t.Run(reason, func(t *testing.T) {
 			cluster := newOpenBaoClusterStatusTestObject()
-			ApplyACMECacheReadyCondition(cluster, ConditionResult{
+			ACMECacheReady.Apply(cluster, ConditionResult{
 				Status:  metav1.ConditionUnknown,
 				Reason:  reason,
 				Message: "blocked",
@@ -305,7 +305,7 @@ func TestApplyEvaluatedConditionPreservesTransitionTimeWhenStatusDoesNotChange(t
 		},
 	}
 
-	ApplyTLSReadyCondition(cluster, ConditionResult{
+	TLSReady.Apply(cluster, ConditionResult{
 		Status:  metav1.ConditionTrue,
 		Reason:  reasonReady,
 		Message: "TLS assets are ready",

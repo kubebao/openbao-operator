@@ -31,7 +31,7 @@ const semgrepFixtures = ".semgrep/tests/"
 
 // securityPatterns select the security scan and, except for semgrepFixtures, the license check.
 var securityPatterns = []string{
-	`^(internal/|cmd/|api/|config/|charts/|Dockerfile(\..*)?$|test/e2e/images/|website/assets/js/)`,
+	`^(internal/|cmd/|api/|config/|charts/|Dockerfile(\..*)?$|test/e2e/images/|website/(_vendor/|go\.(mod|sum)$))`,
 	`^hack/(ci/|tools/|security/osv/|dev/tool-versions\.env$)`,
 	`^(go\.(mod|sum)$|vendor/|osv-scanner\.toml$|Makefile|mk/)`,
 	`^\.github/((workflows|actions|scripts)/|(dependabot|dependency-review-config)\.yml$)`,
@@ -52,7 +52,7 @@ var routeRules = map[string]routeRule{
 	}},
 	"toolchain": {patterns: []string{
 		`^(devenv\.(nix|yaml|lock)$|\.hugo-version$|go\.mod$|Makefile|mk/)`,
-		`^hack/dev/((install-ast-grep|verify-devenv)\.sh$|tool-versions\.env$)`,
+		`^hack/dev/(verify-devenv\.sh$|tool-versions\.env$)`,
 	}},
 	"docs": {patterns: []string{
 		`^(\.hugo-version$|website/|release-notes/|hack/docs/|\.github/actions/docs-build/)`,
@@ -61,10 +61,7 @@ var routeRules = map[string]routeRule{
 	"go_quality": {patterns: []string{
 		`^(internal/|cmd/|api/|config/|test/|website/generated/api-reference\.md)`,
 		`^(go\.(mod|sum)$|vendor/|Makefile|mk/|\.golangci\.yml|osv-scanner\.toml$)`,
-		`^hack/(ci/|security/osv/|perfcheck/|dev/install-ast-grep\.sh|tools/|helm(chart|values)/|boilerplate\.go\.txt)`,
-	}},
-	"ast_grep": {patterns: []string{
-		`^\.ast-grep/(sgconfig\.yml$|policy/architecture-boundaries\.yml$|rules/|tests/)`,
+		`^hack/(ci/|security/osv/|perfcheck/|tools/|helm(chart|values)/|boilerplate\.go\.txt)`,
 	}},
 	"api_contract": {patterns: []string{
 		`^(api/|config/crd/|test/manifests/apicontract/|go\.(mod|sum)$|vendor/|Makefile$|mk/)`,
@@ -104,7 +101,7 @@ var routeRules = map[string]routeRule{
 		`^(go\.(mod|sum)$|vendor/|Makefile|mk/)`,
 	}},
 	"operator_upgrade_e2e": {patterns: []string{
-		`^(api/stability/v1alpha1\.yaml|charts/openbao-operator/|cmd/api-migration/|release-notes/)`,
+		`^(api/stability/v1alpha1\.yaml|charts/openbao-operator/|release-notes/)`,
 		`^test/(e2e/suites\.yaml|fixtures/(api-migration|operator-upgrade)/)`,
 		`^hack/ci/(operator-upgrade[^/]*|test-operator-upgrade[^/]*|test_e2e_operator_upgrade[^/]*)$`,
 		`^(Dockerfile(\.init)?$|hack/dev/tool-versions\.env$|Makefile|mk/)`,
@@ -116,15 +113,17 @@ var routeRules = map[string]routeRule{
 		`^(hack/tools/e2e_(manifest|plan)/|go\.(mod|sum)$|vendor/|Dockerfile\.backup$|Makefile|mk/)`,
 	}},
 	"e2e_upgrade": {files: []string{lifecyclePaths, executionPaths, selectionPaths}, patterns: []string{
-		`^(internal/service/upgrade/|cmd/bao-upgrade/|Makefile|mk/)`,
-		`^(Dockerfile\.upgrade$|hack/ci/Dockerfile\.fast\.upgrade$|internal/platform/constants/upgrade[^/]*$)`,
-		`^internal/service/(identity/|workload/(statefulset_builder[^/]*|voter_publication[^/]*)\.go$)`,
+		`^(internal/service/upgrade/|Makefile|mk/)`,
+		`^(cmd/controller/check_upgrade\.go$|internal/app/openbaocluster/check_upgrade\.go$)`,
+		`^internal/platform/constants/upgrade[^/]*$`,
+		`^internal/service/(identity/|workload/(handoff|statefulset_builder[^/]*|voter_publication[^/]*)\.go$)`,
 		`^api/v1alpha1/openbaocluster_workload_types\.go$`,
 		`^config/policy/openbao-restrict-workload-pod-registration(-binding)?\.yaml$`,
 		`^charts/openbao-operator/templates/admission/workload-pod-registration\.yaml$`,
-		`^internal/port/workload/(bluegreen|revision|strategy|topology|voter_rollout)\.go$`,
+		`^internal/port/workload/(upgrade_compatibility|revision|strategy|topology|voter_rollout)\.go$`,
 		`^test/e2e/(framework/|helpers/|upgradeversions/versions\.go$)`,
 		`^test/e2e/(e2e_suite_test|e2e_versions|operator_helpers|pod_finalizer_test|Upgrade_[^/]*_test)\.go$`,
+		`^test/e2e/upgrade_(rolling_execution|snapshot|strategies)_test\.go$`,
 		`^test/e2e/(upgrade_fixture|upgrade_probe_observation_test)\.go$`,
 	}},
 	"e2e_hardened_extended": {files: []string{hardenedPaths}},

@@ -29,7 +29,7 @@ func assertSingleTenantModeRestoredBeforePreservation(t *testing.T) {
 	t.Helper()
 	root, err := utils.GetProjectDir()
 	require.NoError(t, err)
-	file, err := parser.ParseFile(token.NewFileSet(), filepath.Join(root, "test", "e2e", "Tenant_Isolation_test.go"), nil, 0)
+	file, err := parser.ParseFile(token.NewFileSet(), filepath.Join(root, "test", "e2e", "tenant_isolation_test.go"), nil, 0)
 	require.NoError(t, err)
 	calls := func(node ast.Node, name string) bool {
 		found := false

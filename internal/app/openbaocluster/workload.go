@@ -9,7 +9,6 @@ import (
 	"github.com/go-logr/logr"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/client-go/tools/events"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -19,6 +18,7 @@ import (
 	recon "github.com/kubebao/openbao-operator/internal/platform/reconcile"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
 	initmanagerport "github.com/kubebao/openbao-operator/internal/port/initmanager"
+	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 )
 
@@ -55,6 +55,7 @@ func DefaultWorkloadResultPolicy() WorkloadResultPolicy {
 			constants.ReasonOIDCBootstrapConfigurationInvalid:           {},
 			constants.ReasonAPIServerNetworkConfigurationInvalid:        {},
 			constants.ReasonServiceIPFamilyChangeNotSupported:           {},
+			constants.ReasonReplicaLimitExceeded:                        {},
 			constants.ReasonStorageInvalidSize:                          {},
 			constants.ReasonStorageShrinkNotSupported:                   {},
 			constants.ReasonStorageResizeNotSupported:                   {},
@@ -83,10 +84,10 @@ func (r *autopilotAndResizeReconciler) Reconcile(ctx context.Context, logger log
 		return recon.Result{}, err
 	}
 	resize, err := r.resize.Reconcile(ctx, logger, cluster)
-	return earlierWorkloadRetry(config, resize), err
+	return earlierRetry(config, resize), err
 }
 
-func earlierWorkloadRetry(a, b recon.Result) recon.Result {
+func earlierRetry(a, b recon.Result) recon.Result {
 	if b.RequeueAfter > 0 && (a.RequeueAfter <= 0 || b.RequeueAfter < a.RequeueAfter) {
 		return b
 	}
@@ -112,6 +113,16 @@ func (r *policyConfigReconciler) Reconcile(ctx context.Context, logger logr.Logg
 	return result, err
 }
 
+// replicaLimitReconciler runs before any step that names the requested Pods.
+type replicaLimitReconciler struct{}
+
+func (replicaLimitReconciler) Reconcile(_ context.Context, _ logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) (recon.Result, error) {
+	if err := portworkload.CheckReplicaLimits(cluster); err != nil {
+		return recon.Result{}, operatorerrors.WithReason(constants.ReasonReplicaLimitExceeded, operatorerrors.WrapPermanentConfig(err))
+	}
+	return recon.Result{}, nil
+}
+
 // RunWorkloadReconcilers executes workload orchestration with consistent status patching.
 func RunWorkloadReconcilers(
 	ctx context.Context,
@@ -132,8 +143,13 @@ func RunWorkloadReconcilers(
 	// Run policy repair even when infrastructure or Autopilot returned early.
 	// Otherwise missing operational permissions could prevent their own repair.
 	if policyReconciler != nil {
-		policyResult, _ := policyReconciler.Reconcile(ctx, logger, cluster)
-		result = earlierWorkloadRetry(result, policyResult)
+		policyResult, policyErr := policyReconciler.Reconcile(ctx, logger, cluster)
+		// The policy manager records failed attempts and schedules its own
+		// retry. Propagate unexpected errors without losing a workload error.
+		if policyErr != nil && policyResult.RequeueAfter <= 0 {
+			err = errors.Join(err, fmt.Errorf("repair operational policies: %w", policyErr))
+		}
+		result = earlierRetry(result, policyResult)
 	}
 	if statusErr := PatchWorkloadOwnedFields(ctx, reader, c, logger, original, cluster, "workload-reconcile"); statusErr != nil {
 		return recon.Result{}, statusErr
@@ -163,7 +179,7 @@ func runWorkloadSteps(
 			cluster.Status.Workload.LastError = current
 			if handled, ok := workloadResultForError(err, current, policy); ok {
 				// A maintenance warning can coincide with an Autopilot retry.
-				return earlierWorkloadRetry(handled, result), nil
+				return earlierRetry(handled, result), nil
 			}
 			return recon.Result{}, err
 		}
@@ -201,14 +217,8 @@ func workloadResultForError(
 		}
 	}
 
-	if operatorerrors.IsTransient(err) {
-		shouldRequeue, requeueAfter := operatorerrors.ShouldRequeue(err)
-		if shouldRequeue {
-			if requeueAfter > 0 {
-				return recon.Result{RequeueAfter: requeueAfter}, true
-			}
-			return recon.Result{RequeueAfter: workloadRequeueShort(policy)}, true
-		}
+	if delay := operatorerrors.TransientDelay(err); delay > 0 {
+		return recon.Result{RequeueAfter: delay}, true
 	}
 
 	return recon.Result{}, false
@@ -234,7 +244,7 @@ func (r *autopilotConfigReconciler) Reconcile(ctx context.Context, logger logr.L
 		return recon.Result{}, nil
 	}
 
-	autopilotCluster, err := r.autopilotTargetCluster(ctx, logger, cluster)
+	voters, err := r.autopilotVoters(ctx, cluster)
 	if err != nil {
 		if operatorerrors.IsTransient(err) {
 			logger.V(1).Info("Transient error determining autopilot config target; will retry", "error", err)
@@ -245,7 +255,8 @@ func (r *autopilotConfigReconciler) Reconcile(ctx context.Context, logger logr.L
 		return recon.Result{}, nil
 	}
 
-	if err := r.autopilotRuntime.ReconcileAutopilotConfig(ctx, logger, autopilotCluster); err != nil {
+	desired := portopenbao.ManagedAutopilot(&cluster.Spec, voters)
+	if err := r.autopilotRuntime.ReconcileAutopilotConfig(ctx, logger, cluster, desired); err != nil {
 		if operatorerrors.IsTransient(err) {
 			logger.V(1).Info("Transient error reconciling autopilot config; will retry", "error", err)
 			return recon.Result{RequeueAfter: r.requeueShort}, nil
@@ -285,58 +296,25 @@ func (r *autopilotConfigReconciler) Reconcile(ctx context.Context, logger logr.L
 	return recon.Result{}, nil
 }
 
-func (r *autopilotConfigReconciler) autopilotTargetCluster(
-	ctx context.Context,
-	logger logr.Logger,
-	cluster *openbaov1alpha1.OpenBaoCluster,
-) (*openbaov1alpha1.OpenBaoCluster, error) {
-	if cluster == nil || r.statefulSetReader == nil {
-		return cluster, nil
+// Do not reduce the managed quorum ahead of a staged scale-down.
+func (r *autopilotConfigReconciler) autopilotVoters(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster) (int32, error) {
+	requested := cluster.Spec.Replicas
+	if r.statefulSetReader == nil || !portworkload.ServingPoolKnown(cluster) {
+		return 0, operatorerrors.WrapTransientClusterState(fmt.Errorf("serving voter pool is unknown"))
 	}
-
-	voters := portworkload.ResolveVoterTopology(cluster)
-	statefulSetName := resourceidentity.VoterStatefulSetName(cluster, voters.BlueRevision)
-
-	currentStatefulSet := &appsv1.StatefulSet{}
-	err := r.statefulSetReader.Get(
-		ctx,
-		client.ObjectKey{Name: statefulSetName, Namespace: cluster.Namespace},
-		currentStatefulSet,
-	)
-	switch {
-	case err == nil:
-	case apierrors.IsNotFound(err):
-		return cluster, nil
-	default:
-		return nil, operatorerrors.WrapTransientKubernetesAPI(
-			fmt.Errorf(
-				"failed to get StatefulSet %s/%s for autopilot reconciliation: %w",
-				cluster.Namespace,
-				statefulSetName,
-				err,
-			),
-		)
+	revision := portworkload.StableVoterRevision(cluster)
+	key := client.ObjectKey{Namespace: cluster.Namespace, Name: resourceidentity.VoterStatefulSetName(cluster, revision)}
+	current := &appsv1.StatefulSet{}
+	if err := r.statefulSetReader.Get(ctx, key, current); err != nil {
+		return 0, operatorerrors.WrapTransientKubernetesAPI(fmt.Errorf("get StatefulSet %s for Autopilot: %w", key, err))
 	}
-
-	if currentStatefulSet.Spec.Replicas == nil {
-		return cluster, nil
+	if installed := cluster.Status.Installation(); installed != nil && installed.Voters != nil && installed.Voters.StatefulSetUID != string(current.UID) {
+		return 0, operatorerrors.WrapTransientClusterState(fmt.Errorf("voter StatefulSet %s changed before Autopilot reconciliation", key))
 	}
-
-	appliedReplicas := *currentStatefulSet.Spec.Replicas
-	if cluster.Spec.Replicas >= appliedReplicas {
-		return cluster, nil
+	if !portworkload.InstalledPool(cluster, current, constants.LabelValueOpenBaoWorkloadPoolVoter) {
+		return 0, operatorerrors.WrapTransientClusterState(fmt.Errorf("cannot confirm serving voters from StatefulSet %s", key))
 	}
-
-	logger.V(1).Info(
-		"Using staged StatefulSet replica count for autopilot reconciliation during scale down",
-		"desiredReplicas", cluster.Spec.Replicas,
-		"appliedReplicas", appliedReplicas,
-		"statefulSet", fmt.Sprintf("%s/%s", currentStatefulSet.Namespace, currentStatefulSet.Name),
-	)
-
-	autopilotCluster := cluster.DeepCopy()
-	autopilotCluster.Spec.Replicas = appliedReplicas
-	return autopilotCluster, nil
+	return max(requested, *current.Spec.Replicas), nil
 }
 
 func workloadRequeueShort(policy WorkloadResultPolicy) time.Duration {

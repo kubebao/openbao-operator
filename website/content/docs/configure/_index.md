@@ -19,7 +19,7 @@ constrains every later choice.
 | [Choose a security profile](security-profile/) | Select the enforced `Development` or `Hardened` contract. |
 | [Initialize the cluster](initialize/) | Define bootstrap requests, human access, operator access, and recovery-key custody. |
 | [Operator authentication](operator-authentication/) | Align controller and Job identities, JWT audiences, and OpenBao roles. |
-| [Operator authorization](operator-authorization/) | Keep controller, backup, restore, and upgrade policies separate. |
+| [Operator authorization](operator-authorization/) | Separate the controller, backup and restore policies. Check who can transfer leadership and take snapshots. |
 | [Configure unseal](unseal/) | Place the unseal root of trust and credentials outside the failure boundary you want to protect. |
 | [Configure storage](storage/) | Choose voter and audit storage, understand expansion, and account for the current resource-control gap. |
 | [Configure the server runtime](server/) | Set listener, lease, audit, plugin, and Raft Autopilot behavior. |
@@ -57,10 +57,8 @@ systems and policies those resources depend on, including:
 - human identity, policy, and recovery-key custody;
 - audit collection, backup storage, restore testing, and monitoring.
 
-Do not edit generated workload resources directly. Change the `OpenBaoCluster` or use a documented maintenance or
-recovery workflow.
+Change the `OpenBaoCluster` to update generated workloads. For an exception, follow the
+[maintenance procedure](../operate/maintenance/) and verify the resulting state before you resume normal operation.
 
-{{< callout type="warning" title="A valid manifest is not a production-ready service" >}}
-Admission checks required fields and known unsafe combinations. It cannot prove that a human can sign in, a KMS key is
-recoverable, a StorageClass meets its durability claim, or a backup can restore. Test those outcomes before go-live.
-{{< /callout >}}
+Before routing traffic, [check production readiness](../operate/production-readiness/). Admission cannot
+verify a human login, the availability of an external key or the contents of a restored snapshot.

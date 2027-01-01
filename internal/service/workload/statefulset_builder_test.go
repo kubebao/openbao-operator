@@ -4,6 +4,7 @@ import (
 	"reflect"
 	"testing"
 
+	"github.com/stretchr/testify/require"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/utils/ptr"
@@ -14,109 +15,59 @@ import (
 
 const testRuntimeRestartAt = "2026-01-19T00:00:00Z"
 
-func TestBuildStatefulSetPodSecurityContext(t *testing.T) {
-	tests := []struct {
-		name     string
-		cluster  *openbaov1alpha1.OpenBaoCluster
-		platform string
-		wantUser *int64
-		wantGrp  *int64
-		wantFS   *int64
-	}{
-		{
-			name: "default kubernetes platform pins IDs",
-			cluster: &openbaov1alpha1.OpenBaoCluster{
-				Spec: openbaov1alpha1.OpenBaoClusterSpec{},
-			},
-			platform: constants.PlatformKubernetes,
-			wantUser: ptr.To(constants.UserOpenBao),
-			wantGrp:  ptr.To(constants.GroupOpenBao),
-			wantFS:   ptr.To(constants.GroupOpenBao),
-		},
-		{
-			name: "empty platform defaults to pinning IDs (same as kubernetes)",
-			cluster: &openbaov1alpha1.OpenBaoCluster{
-				Spec: openbaov1alpha1.OpenBaoClusterSpec{},
-			},
-			platform: "",
-			wantUser: ptr.To(constants.UserOpenBao),
-			wantGrp:  ptr.To(constants.GroupOpenBao),
-			wantFS:   ptr.To(constants.GroupOpenBao),
-		},
-		{
-			name: "openshift platform omits IDs",
-			cluster: &openbaov1alpha1.OpenBaoCluster{
-				Spec: openbaov1alpha1.OpenBaoClusterSpec{},
-			},
-			platform: constants.PlatformOpenShift,
-			wantUser: nil,
-			wantGrp:  nil,
-			wantFS:   nil,
-		},
-		{
-			name: "CRD override takes precedence over kubernetes default",
-			cluster: &openbaov1alpha1.OpenBaoCluster{
-				Spec: openbaov1alpha1.OpenBaoClusterSpec{
-					SecurityContext: &corev1.PodSecurityContext{
-						RunAsUser:  ptr.To(int64(1001)),
-						RunAsGroup: ptr.To(int64(2001)),
-						FSGroup:    ptr.To(int64(3001)),
-					},
-				},
-			},
-			platform: constants.PlatformKubernetes,
-			wantUser: ptr.To(int64(1001)),
-			wantGrp:  ptr.To(int64(2001)),
-			wantFS:   ptr.To(int64(3001)),
-		},
-		{
-			name: "CRD override takes precedence over openshift default",
-			cluster: &openbaov1alpha1.OpenBaoCluster{
-				Spec: openbaov1alpha1.OpenBaoClusterSpec{
-					SecurityContext: &corev1.PodSecurityContext{
-						RunAsUser: ptr.To(int64(1001)),
-					},
-				},
-			},
-			platform: constants.PlatformOpenShift,
-			wantUser: ptr.To(int64(1001)),
-			wantGrp:  nil, // Should remain nil as not overridden
-			wantFS:   nil, // Should remain nil as not overridden
-		},
+func TestResolvePodSecurity(t *testing.T) {
+	user, group := ptr.To(constants.UserOpenBao), ptr.To(constants.GroupOpenBao)
+	override := &corev1.PodSecurityContext{
+		RunAsUser:  ptr.To(int64(1001)),
+		RunAsGroup: ptr.To(int64(2001)),
+		FSGroup:    ptr.To(int64(3001)),
 	}
-
-	for _, tt := range tests {
+	onlyUser := &corev1.PodSecurityContext{RunAsUser: override.RunAsUser}
+	for _, tt := range []struct {
+		name                        string
+		platform                    string
+		override                    *corev1.PodSecurityContext
+		wantUser, wantGroup, wantFS *int64
+	}{
+		{"Kubernetes", constants.PlatformKubernetes, nil, user, group, group},
+		{"unknown platform", "", nil, user, group, group},
+		{"OpenShift", constants.PlatformOpenShift, nil, nil, nil, nil},
+		{"override Kubernetes", constants.PlatformKubernetes, override,
+			override.RunAsUser, override.RunAsGroup, override.FSGroup},
+		{"override OpenShift", constants.PlatformOpenShift, onlyUser, override.RunAsUser, nil, nil},
+	} {
 		t.Run(tt.name, func(t *testing.T) {
-			sc := buildStatefulSetPodSecurityContext(tt.cluster, tt.platform)
-
-			if !ptrInt64Equal(sc.RunAsUser, tt.wantUser) {
-				t.Errorf("RunAsUser = %v, want %v", ptrInt64Value(sc.RunAsUser), ptrInt64Value(tt.wantUser))
-			}
-			if !ptrInt64Equal(sc.RunAsGroup, tt.wantGrp) {
-				t.Errorf("RunAsGroup = %v, want %v", ptrInt64Value(sc.RunAsGroup), ptrInt64Value(tt.wantGrp))
-			}
-			if !ptrInt64Equal(sc.FSGroup, tt.wantFS) {
-				t.Errorf("FSGroup = %v, want %v", ptrInt64Value(sc.FSGroup), ptrInt64Value(tt.wantFS))
-			}
+			sc := resolvePodSecurity(tt.override, tt.platform, false)
+			require.Equal(t, tt.wantUser, sc.RunAsUser)
+			require.Equal(t, tt.wantGroup, sc.RunAsGroup)
+			require.Equal(t, tt.wantFS, sc.FSGroup)
+			require.Equal(t, ptr.To(true), sc.RunAsNonRoot)
+			require.Equal(t, corev1.SeccompProfileTypeRuntimeDefault, sc.SeccompProfile.Type)
 		})
 	}
 }
 
-func ptrInt64Equal(a, b *int64) bool {
-	if a == nil && b == nil {
-		return true
+func TestPodSecurityOverrideFields(t *testing.T) {
+	override := &corev1.PodSecurityContext{
+		RunAsNonRoot:        ptr.To(false),
+		FSGroupChangePolicy: ptr.To(corev1.FSGroupChangeOnRootMismatch),
+		SupplementalGroups:  []int64{123},
+		Sysctls:             []corev1.Sysctl{{Name: "net.ipv4.ip_unprivileged_port_start", Value: "80"}},
+		SeccompProfile:      &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeLocalhost, LocalhostProfile: ptr.To("bao")},
+		WindowsOptions:      &corev1.WindowsSecurityContextOptions{RunAsUserName: ptr.To("bao")},
+		SELinuxOptions:      &corev1.SELinuxOptions{Type: "ignored"},
+		AppArmorProfile:     &corev1.AppArmorProfile{Type: corev1.AppArmorProfileTypeUnconfined},
 	}
-	if a == nil || b == nil {
-		return false
-	}
-	return *a == *b
-}
+	want := override.DeepCopy()
+	want.SELinuxOptions = nil
+	want.AppArmorProfile = nil
+	require.Equal(t, want, resolvePodSecurity(override, constants.PlatformOpenShift, false))
 
-func ptrInt64Value(p *int64) int64 {
-	if p == nil {
-		return -1
-	}
-	return *p
+	want.AppArmorProfile = &corev1.AppArmorProfile{Type: corev1.AppArmorProfileTypeRuntimeDefault}
+	got := resolvePodSecurity(override, constants.PlatformOpenShift, true)
+	override.SupplementalGroups[0] = 999
+	*override.SeccompProfile.LocalhostProfile = "changed"
+	require.Equal(t, want, got)
 }
 
 func TestBuildStatefulSet_MaintenanceAnnotations(t *testing.T) {
@@ -196,7 +147,14 @@ func TestBuildStatefulSet_DefaultPlacementPolicy(t *testing.T) {
 		t.Fatalf("expected Pod label %q=%q, got %q", constants.LabelOpenBaoComponent, constants.ComponentOpenBaoCluster, got)
 	}
 
-	placementLabels := statefulSetPlacementLabels(cluster, StatefulSetSpec{Pool: constants.LabelValueOpenBaoWorkloadPoolVoter})
+	placementLabels := map[string]string{
+		constants.LabelAppName:             constants.LabelValueAppNameOpenBao,
+		constants.LabelAppInstance:         cluster.Name,
+		constants.LabelAppManagedBy:        constants.LabelValueAppManagedByOpenBaoOperator,
+		constants.LabelOpenBaoCluster:      cluster.Name,
+		constants.LabelOpenBaoWorkloadPool: constants.LabelValueOpenBaoWorkloadPoolVoter,
+		constants.LabelOpenBaoComponent:    constants.ComponentOpenBaoCluster,
+	}
 
 	affinity := statefulSet.Spec.Template.Spec.Affinity
 	if affinity == nil || affinity.PodAntiAffinity == nil {
@@ -344,6 +302,40 @@ func TestBuildStatefulSet_SourceGenerationDoesNotRollPods(t *testing.T) {
 	}
 }
 
+func TestBuildStatefulSetMetricsListener(t *testing.T) {
+	for _, tc := range []struct {
+		name, profile string
+		metrics       bool
+		enabled       *bool
+		port, want    int32
+	}{
+		{"metrics off", "AllNodes", false, ptr.To(true), 9202, 0},
+		{"active", "Active", true, nil, 9202, 0},
+		{"all nodes", "AllNodes", true, nil, 0, 8202},
+		{"custom", "Active", true, ptr.To(true), 9202, 9202},
+		{"withdraw", "Active", true, ptr.To(false), 9202, 0},
+		{"padded profile", " AllNodes ", true, nil, 9202, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cluster := newMinimalCluster("metrics", "default")
+			cluster.Spec.Observability = &openbaov1alpha1.ObservabilityConfig{Metrics: &openbaov1alpha1.MetricsConfig{
+				Enabled: tc.metrics, ScrapeProfile: tc.profile,
+				MetricsOnlyListener: &openbaov1alpha1.MetricsOnlyListenerConfig{Enabled: tc.enabled, Port: tc.port},
+			}}
+			sts, err := buildStatefulSet(cluster, "test-config", true, "", "", "kubernetes")
+			require.NoError(t, err)
+			containers := sts.Spec.Template.Spec.Containers
+			require.NotEmpty(t, containers)
+			require.Equal(t, "openbao", containers[0].Name)
+			want := []corev1.ContainerPort{{Name: "api", ContainerPort: 8200, Protocol: "TCP"}, {Name: "cluster", ContainerPort: 8201, Protocol: "TCP"}}
+			if tc.want != 0 {
+				want = append(want, corev1.ContainerPort{Name: "metrics", ContainerPort: tc.want, Protocol: "TCP"})
+			}
+			require.ElementsMatch(t, want, containers[0].Ports)
+		})
+	}
+}
+
 func TestBuildStatefulSet_ResolvedMainImageMatchesTemplate(t *testing.T) {
 	t.Setenv(constants.EnvOpenBaoImageRepo, "example.org/openbao")
 	const digest = "example.org/openbao@sha256:verified"
@@ -409,4 +401,25 @@ func TestFreshRestorePodHasNoKubernetesCredential(t *testing.T) {
 			}
 		}
 	}
+}
+
+func TestRetainedReaderImageDoesNotPublishANewerRequest(t *testing.T) {
+	c := newMinimalCluster("example", "default")
+	c.Generation = 9
+	c.Spec.Version = "2.6.5"
+	c.Spec.Image = "openbao/openbao:2.6.5"
+	inputs := &openbaov1alpha1.RollingUpgradeInputs{Image: "openbao/openbao:2.6.4", Replicas: c.Spec.Replicas, ReadReplicas: 1}
+	c.Status.Upgrade = &openbaov1alpha1.UpgradeProgress{ExecutionID: "accepted", TargetVersion: "2.6.4", Inputs: inputs}
+	spec := StatefulSetSpec{Pool: constants.LabelValueOpenBaoWorkloadPoolReadReplica, Name: "example-read", Replicas: 1}
+	render := func() string {
+		t.Helper()
+		set, err := buildStatefulSetForSpec(c, "test-config", true, spec, constants.PlatformKubernetes)
+		require.NoError(t, err)
+		return set.Annotations[constants.AnnotationClusterGeneration]
+	}
+	require.Empty(t, render())
+	c.Spec.Version = c.Status.Upgrade.TargetVersion
+	require.Empty(t, render())
+	c.Spec.Image = inputs.Image
+	require.Equal(t, "9", render())
 }

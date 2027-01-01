@@ -5,10 +5,16 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
+	"github.com/kubebao/openbao-operator/internal/platform/constants"
+	"github.com/kubebao/openbao-operator/internal/platform/resourceownership"
 )
 
 func stringPtr(s string) *string {
@@ -97,7 +103,7 @@ func TestBuildUserAccessBootstrapCondition(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			cond := buildUserAccessBootstrapCondition(tt.cluster)
+			cond := buildUserAccessBootstrapCondition(tt.cluster.Spec.SelfInit)
 
 			assert.Equal(t, string(openbaov1alpha1.ConditionUserAccessBootstrap), cond.Type)
 			assert.Equal(t, tt.wantStatus, cond.Status)
@@ -167,8 +173,7 @@ func TestBuildStorageConfiguredCondition(t *testing.T) {
 				Spec: openbaov1alpha1.OpenBaoClusterSpec{},
 			},
 			state: &clusterState{
-				DataPVCCount:             3,
-				DataPVCStorageClassNames: []string{"gp3"},
+				voterClaims: claimInventory{count: 3, classes: []string{"gp3"}},
 			},
 			wantStatus: metav1.ConditionTrue,
 			wantReason: ReasonStorageClassDefaulted,
@@ -184,8 +189,7 @@ func TestBuildStorageConfiguredCondition(t *testing.T) {
 				},
 			},
 			state: &clusterState{
-				DataPVCCount:             1,
-				DataPVCStorageClassNames: []string{"gp3"},
+				voterClaims: claimInventory{count: 1, classes: []string{"gp3"}},
 			},
 			wantStatus: metav1.ConditionFalse,
 			wantReason: ReasonStorageClassMismatch,
@@ -197,8 +201,7 @@ func TestBuildStorageConfiguredCondition(t *testing.T) {
 				Spec: openbaov1alpha1.OpenBaoClusterSpec{},
 			},
 			state: &clusterState{
-				DataPVCCount:             3,
-				DataPVCStorageClassNames: []string{"fast", "slow"},
+				voterClaims: claimInventory{count: 3, classes: []string{"fast", "slow"}},
 			},
 			wantStatus: metav1.ConditionFalse,
 			wantReason: ReasonStorageClassInconsistent,
@@ -210,8 +213,7 @@ func TestBuildStorageConfiguredCondition(t *testing.T) {
 				Spec: openbaov1alpha1.OpenBaoClusterSpec{},
 			},
 			state: &clusterState{
-				DataPVCCount:             2,
-				DataPVCStorageClassUnset: true,
+				voterClaims: claimInventory{count: 2, unset: true},
 			},
 			wantStatus: metav1.ConditionTrue,
 			wantReason: ReasonStorageClassUnset,
@@ -221,7 +223,7 @@ func TestBuildStorageConfiguredCondition(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			cond := buildStorageConfiguredCondition(tt.cluster, tt.state)
+			cond := buildStorageConfiguredCondition(&tt.cluster.Spec, tt.state)
 
 			assert.Equal(t, string(openbaov1alpha1.ConditionStorageConfigured), cond.Type)
 			assert.Equal(t, tt.wantStatus, cond.Status)
@@ -284,6 +286,14 @@ func TestBuildReadReplicaStorageConfiguredCondition(t *testing.T) {
 			wantInMsg:  "rely on the default StorageClass",
 		},
 		{
+			name: "inherited read storage class mismatch",
+			cluster: &openbaov1alpha1.OpenBaoCluster{Spec: openbaov1alpha1.OpenBaoClusterSpec{
+				Storage:      openbaov1alpha1.StorageConfig{StorageClassName: stringPtr(className)},
+				ReadReplicas: &openbaov1alpha1.ReadReplicaConfig{Replicas: 2},
+			}},
+			state:      &clusterState{readerClaims: claimInventory{count: 2, classes: []string{"gp3"}}},
+			wantStatus: metav1.ConditionFalse, wantReason: ReasonStorageClassMismatch, wantInMsg: "spec.storage.storageClassName",
+		}, {
 			name: "read storage class mismatch",
 			cluster: &openbaov1alpha1.OpenBaoCluster{
 				Spec: openbaov1alpha1.OpenBaoClusterSpec{
@@ -296,8 +306,7 @@ func TestBuildReadReplicaStorageConfiguredCondition(t *testing.T) {
 				},
 			},
 			state: &clusterState{
-				ReadReplicaDataPVCCount:             2,
-				ReadReplicaDataPVCStorageClassNames: []string{"gp3"},
+				readerClaims: claimInventory{count: 2, classes: []string{"gp3"}},
 			},
 			wantStatus: metav1.ConditionFalse,
 			wantReason: ReasonStorageClassMismatch,
@@ -307,12 +316,94 @@ func TestBuildReadReplicaStorageConfiguredCondition(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			cond := buildReadReplicaStorageConfiguredCondition(tt.cluster, tt.state)
+			cond := buildReadReplicaStorageConfiguredCondition(&tt.cluster.Spec, tt.state)
 
 			assert.Equal(t, string(openbaov1alpha1.ConditionReadReplicaStorageConfigured), cond.Type)
 			assert.Equal(t, tt.wantStatus, cond.Status)
 			assert.Equal(t, tt.wantReason, cond.Reason)
 			assert.Contains(t, cond.Message, tt.wantInMsg)
+		})
+	}
+}
+
+func TestIncompleteClassInventoryIsUnknown(t *testing.T) {
+	t.Parallel()
+	spec := &openbaov1alpha1.OpenBaoClusterSpec{
+		Storage:      openbaov1alpha1.StorageConfig{StorageClassName: stringPtr("fast")},
+		ReadReplicas: &openbaov1alpha1.ReadReplicaConfig{Replicas: 1},
+	}
+	state := &StatusState{voterClaims: claimInventory{count: 1}, readerClaims: claimInventory{count: 1}}
+	for _, cond := range []metav1.Condition{buildStorageConfiguredCondition(spec, state), buildReadReplicaStorageConfiguredCondition(spec, state)} {
+		assert.Equal(t, metav1.ConditionUnknown, cond.Status, cond.Type)
+		assert.Equal(t, reasonUnknown, cond.Reason, cond.Type)
+	}
+}
+
+func TestDataStorageReadiness(t *testing.T) {
+	t.Parallel()
+	c := &openbaov1alpha1.OpenBaoCluster{
+		ObjectMeta: metav1.ObjectMeta{Name: "db", Namespace: "tenant", UID: "current", Generation: 4},
+		Spec: openbaov1alpha1.OpenBaoClusterSpec{
+			Replicas: 2,
+			Storage:  openbaov1alpha1.StorageConfig{Size: "2Gi", StorageClassName: stringPtr("fast")},
+			ReadReplicas: &openbaov1alpha1.ReadReplicaConfig{Replicas: 1, Storage: &openbaov1alpha1.ReadReplicaStorageConfig{
+				Size: resource.NewQuantity(3<<30, resource.BinarySI),
+			}},
+		},
+	}
+	claim := func(name, size string) *corev1.PersistentVolumeClaim {
+		pvc := &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{
+			Name: "data-db-" + name, Namespace: c.Namespace, Labels: map[string]string{constants.LabelOpenBaoCluster: c.Name},
+		}}
+		require.NoError(t, resourceownership.SetOwnerUIDAnnotation(pvc, c))
+		pvc.Spec.Resources.Requests = corev1.ResourceList{corev1.ResourceStorage: resource.MustParse(size)}
+		pvc.Spec.StorageClassName = stringPtr("fast")
+		pvc.Status.Phase, pvc.Status.Capacity = corev1.ClaimBound, pvc.Spec.Resources.Requests.DeepCopy()
+		return pvc
+	}
+	const yes, no = metav1.ConditionTrue, metav1.ConditionFalse
+	for _, tc := range []struct {
+		name            string
+		mutate          func(*corev1.PersistentVolumeClaim)
+		voters, readers metav1.ConditionStatus
+	}{
+		{"settled", nil, yes, yes},
+		{"foreign ordinal", func(p *corev1.PersistentVolumeClaim) { p.Annotations = nil }, no, yes},
+		{"previous request", func(p *corev1.PersistentVolumeClaim) {
+			p.Spec.Resources.Requests[corev1.ResourceStorage] = resource.MustParse("1Gi")
+		}, no, yes},
+		{"pending attach", func(p *corev1.PersistentVolumeClaim) { p.Status.Phase = corev1.ClaimPending }, no, yes},
+		{"pending expansion", func(p *corev1.PersistentVolumeClaim) {
+			p.Status.Capacity[corev1.ResourceStorage] = resource.MustParse("1Gi")
+		}, no, yes},
+		{"filesystem restart", func(p *corev1.PersistentVolumeClaim) {
+			p.Status.Conditions = []corev1.PersistentVolumeClaimCondition{{Type: corev1.PersistentVolumeClaimFileSystemResizePending, Status: corev1.ConditionTrue}}
+		}, no, yes},
+		{"reader override", nil, yes, no},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cluster := c.DeepCopy()
+			voter := claim("1", "2Gi")
+			if tc.mutate != nil {
+				tc.mutate(voter)
+			}
+			reader := claim("read-0", "3Gi")
+			if tc.readers == no {
+				reader = claim("read-0", "2Gi")
+			}
+			// Retained claims cannot substitute for a missing or pending ordinal.
+			r := fake.NewClientBuilder().WithObjects(claim("0", "2Gi"), voter, claim("2", "2Gi"), reader, claim("read-1", "3Gi")).Build()
+			state := &StatusState{}
+			require.NoError(t, gatherPVCState(t.Context(), r, cluster, state))
+			applyAllConditions(cluster, state, nil, metav1.Now())
+			for kind, want := range map[string]metav1.ConditionStatus{
+				"StorageConfigured": yes, "VoterStorageReady": tc.voters, "ReadReplicaStorageReady": tc.readers,
+			} {
+				got := meta.FindStatusCondition(cluster.Status.Conditions, kind)
+				require.NotNil(t, got, kind)
+				require.Equal(t, want, got.Status, kind)
+				require.Equal(t, cluster.Generation, got.ObservedGeneration, kind)
+			}
 		})
 	}
 }

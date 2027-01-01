@@ -2,6 +2,7 @@ package networking
 
 import (
 	"context"
+	"fmt"
 
 	"github.com/go-logr/logr"
 	corev1 "k8s.io/api/core/v1"
@@ -11,6 +12,7 @@ import (
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceapply"
+	"github.com/kubebao/openbao-operator/internal/platform/resourceownership"
 )
 
 // Manager reconciles network-owned resources and validations for an OpenBaoCluster.
@@ -42,7 +44,7 @@ func NewManagerWithReader(c client.Client, r client.Reader, scheme *runtime.Sche
 
 // Reconcile ensures network-owned resources are aligned with the desired state for the cluster.
 func (m *Manager) Reconcile(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) error {
-	if err := m.runACMEPreflight(ctx, logger, cluster); err != nil {
+	if err := m.ValidateACMEPreflight(ctx, logger, cluster); err != nil {
 		return err
 	}
 	if err := m.ensureHeadlessService(ctx, logger, cluster); err != nil {
@@ -86,13 +88,7 @@ func (m *Manager) Reconcile(ctx context.Context, logger logr.Logger, cluster *op
 	if err := m.ensureBackendTLSPolicy(ctx, logger, cluster); err != nil {
 		return err
 	}
-	if err := m.ensureNetworkPolicy(ctx, logger, cluster); err != nil {
-		return err
-	}
-	if err := m.ensureJobNetworkPolicy(ctx, logger, cluster); err != nil {
-		return err
-	}
-	return m.ensureCiliumAPIServerPolicy(ctx, logger, cluster)
+	return m.ensureNetworkPolicies(ctx, logger, cluster)
 }
 
 func (m *Manager) applyResource(ctx context.Context, obj client.Object, cluster *openbaov1alpha1.OpenBaoCluster) error {
@@ -102,4 +98,17 @@ func (m *Manager) applyResource(ctx context.Context, obj client.Object, cluster 
 		}
 	}
 	return resourceapply.ApplyOwned(ctx, m.client, m.scheme, cluster, obj)
+}
+
+// A replacement changes UID. The same object can change owners between
+// the live read and the delete, so pin its resource version as well.
+func deletePreconditions(obj client.Object, cluster *openbaov1alpha1.OpenBaoCluster, kind string) (client.Preconditions, error) {
+	if err := resourceownership.RequireOwnerProof("delete "+kind, obj, cluster); err != nil {
+		return client.Preconditions{}, err
+	}
+	uid, rv := obj.GetUID(), obj.GetResourceVersion()
+	if uid == "" || rv == "" {
+		return client.Preconditions{}, fmt.Errorf("cannot delete %s %s without its UID and resourceVersion", kind, client.ObjectKeyFromObject(obj))
+	}
+	return client.Preconditions{UID: &uid, ResourceVersion: &rv}, nil
 }

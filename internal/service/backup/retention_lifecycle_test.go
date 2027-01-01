@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/go-logr/logr"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/require"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -131,7 +132,7 @@ func TestRetentionSubmissionRequiresAzureHTTPSForHardenedSources(t *testing.T) {
 			cluster.Spec.Backup.Target.WorkloadIdentity = &api.WorkloadIdentityConfig{PodLabels: map[string]string{"identity": "writer"}}
 			cluster.Spec.Backup.Target.RoleARN = ""
 			key := cluster.Status.Backup.LastBackupName
-			template, err := buildPreparedJob(t.Context(), nil, cluster, JobOptions{JobName: source.Name, JobType: JobTypeScheduled, BackupKey: key})
+			template, err := (&Manager{}).buildPreparedJob(t.Context(), cluster, JobOptions{JobName: source.Name, JobType: JobTypeScheduled, BackupKey: key})
 			require.NoError(t, err)
 			source.Spec.Template = template.Spec.Template
 			executor := &source.Spec.Template.Spec.Containers[0]
@@ -221,7 +222,7 @@ func TestAzureRetentionRechecksSuccessfulWriter(t *testing.T) {
 			storage := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "storage", Namespace: cluster.Namespace},
 				Data: map[string][]byte{"connectionString": []byte(connection), "accountKey": []byte("Zmlyc3Q=")}}
 			key := cluster.Status.Backup.LastBackupName
-			template, err := buildPreparedJob(t.Context(), newTestClient(t, storage), cluster, JobOptions{
+			template, err := newBackupManager(newTestClient(t, storage)).buildPreparedJob(t.Context(), cluster, JobOptions{
 				JobName: source.Name, JobType: JobTypeScheduled, BackupKey: key,
 			})
 			require.NoError(t, err)
@@ -282,7 +283,7 @@ func newAzureRetentionSource(t *testing.T) (*api.OpenBaoCluster, *batchv1.Job, *
 		CredentialsSecretRef: &corev1.LocalObjectReference{Name: "storage"}}
 	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "storage", Namespace: cluster.Namespace},
 		Data: map[string][]byte{"accountKey": []byte("Zmlyc3Q=")}}
-	template, err := buildPreparedJob(t.Context(), newTestClient(t, secret), cluster, JobOptions{
+	template, err := newBackupManager(newTestClient(t, secret)).buildPreparedJob(t.Context(), cluster, JobOptions{
 		JobName: source.Name, JobType: JobTypeScheduled, BackupKey: cluster.Status.Backup.LastBackupName,
 	})
 	require.NoError(t, err)
@@ -296,13 +297,21 @@ func TestAzureRetentionReadFailureObservesActiveRestoreTest(t *testing.T) {
 	for _, entry := range []string{"finalizing backup", "already reserved"} {
 		for _, state := range []string{"unbound", "terminal", boundChildAbsent, "child read error", "inactive"} {
 			t.Run(entry+"/"+state, func(t *testing.T) {
-				checkAzureRetentionReadFailure(t, entry == "already reserved", state)
+				checkAzureRetentionReadFailure(t, entry == "already reserved", state, nil)
 			})
 		}
 	}
 }
 
-func checkAzureRetentionReadFailure(t *testing.T, reserved bool, state string) {
+func TestAzureRetentionReadFailurePublishesConfirmedDuration(t *testing.T) {
+	for _, elapsed := range []time.Duration{0, 37 * time.Second} {
+		t.Run(elapsed.String(), func(t *testing.T) {
+			checkAzureRetentionReadFailure(t, false, "child read error", &elapsed)
+		})
+	}
+}
+
+func checkAzureRetentionReadFailure(t *testing.T, reserved bool, state string, elapsed *time.Duration) {
 	t.Helper()
 	ctx := t.Context()
 	cluster, source, writer := newAzureRetentionSource(t)
@@ -312,12 +321,29 @@ func checkAzureRetentionReadFailure(t *testing.T, reserved bool, state string) {
 	if !reserved {
 		cluster.Status.Backup.LastBackupName = ""
 	}
+	if elapsed != nil && *elapsed > 0 {
+		source.Status.StartTime = source.CreationTimestamp.DeepCopy()
+		source.Status.CompletionTime = ptrToTime(source.CreationTimestamp.Add(*elapsed))
+	}
 	reader := newRestoreTestSource("reader")
 	cluster.Spec.Backup.RestoreTest = reader.Spec.Backup.RestoreTest
 	cluster.Status.Backup.SuccessfulBackups = 1
 	cluster.Status.Backup.LatestSnapshot = reader.Status.Backup.LatestSnapshot
 	c := newTestClient(t, cluster, source, pod, writer)
 	m := newBackupManager(c)
+	if elapsed != nil {
+		previous := cluster.Status.Backup.DeepCopy()
+		previous.LastBackupName = "older-azure-snapshot.snap"
+		previous.LastBackupTime = ptrToTime(source.CreationTimestamp.Add(-time.Hour).Truncate(time.Second))
+		previous.LastBackupDuration = "11s"
+		confirmed, err := m.patchBackupProgress(ctx, cluster, previous)
+		require.NoError(t, err)
+		require.True(t, confirmed)
+		metrics := NewMetrics(cluster.Namespace, cluster.Name)
+		t.Cleanup(metrics.Clear)
+		metrics.SetLastDuration(11)
+		require.Equal(t, []float64{11}, backupDurationSamples(t, cluster))
+	}
 	protected := ""
 	if state != "inactive" {
 		// Record the reservation through the status owner so it can also
@@ -335,7 +361,7 @@ func checkAzureRetentionReadFailure(t *testing.T, reserved bool, state string) {
 	}
 	writerErr := errors.New("writer read unavailable")
 	childErr := errors.New("child read unavailable")
-	m.WithReader(interceptor.NewClient(c.(client.WithWatch), interceptor.Funcs{
+	m.WithReader(interceptor.NewClient(c, interceptor.Funcs{
 		Get: func(ctx context.Context, c client.WithWatch, k client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
 			switch obj.(type) {
 			case *corev1.Secret:
@@ -356,12 +382,22 @@ func checkAzureRetentionReadFailure(t *testing.T, reserved bool, state string) {
 	require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(cluster), stored))
 	status := stored.Status.Backup
 	require.Equal(t, key, status.LastBackupName)
+	if elapsed != nil {
+		require.EqualValues(t, 2, status.SuccessfulBackups)
+		if *elapsed == 0 {
+			require.Empty(t, status.LastBackupDuration)
+			require.Empty(t, backupDurationSamples(t, cluster))
+		} else {
+			require.Equal(t, elapsed.String(), status.LastBackupDuration)
+			require.Equal(t, []float64{elapsed.Seconds()}, backupDurationSamples(t, cluster))
+		}
+	}
 	require.NotNil(t, status.Retention)
 	run := status.Retention.Active
 	require.NotNil(t, run)
 	require.Equal(t, protected, run.RestoreTestKey)
 	require.Nil(t, run.SubmittedAt)
-	require.True(t, backupJobReserved(stored.Status.OperationLock, source.Name))
+	require.True(t, backupJobReserved(stored, source.Name))
 	worker := client.ObjectKey{Namespace: cluster.Namespace, Name: run.Name}
 	require.True(t, apierrors.IsNotFound(c.Get(ctx, worker, &batchv1.Job{})))
 	switch state {
@@ -518,6 +554,9 @@ func TestRetentionRequiresAllOwnedPodsToTerminate(t *testing.T) {
 	for _, state := range []string{"running", "unlabelled running", "missing", "replaced UID", "terminated"} {
 		t.Run(state, func(t *testing.T) {
 			m, c, cluster, source := reserveRetentionFixture(t)
+			t.Cleanup(NewMetrics(cluster.Namespace, cluster.Name).Clear)
+			deleted := backupRetentionDeletedTotal.WithLabelValues(cluster.Namespace, cluster.Name)
+			before := testutil.ToFloat64(deleted)
 			run := cluster.Status.Backup.Retention.Active
 			run.SubmittedAt = ptrToTime(time.Now().UTC())
 			run.UID = "worker-uid"
@@ -547,14 +586,17 @@ func TestRetentionRequiresAllOwnedPodsToTerminate(t *testing.T) {
 			require.NoError(t, c.Update(t.Context(), cluster))
 			_, err := m.reconcileRetention(t.Context(), logr.Discard(), cluster, time.Now().Add(time.Hour))
 			require.NoError(t, err)
+			require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(cluster), cluster))
 			require.Equal(t, beforeKey, cluster.Status.Backup.LastBackupName)
 			if state == "terminated" {
 				require.Nil(t, cluster.Status.Backup.Retention.Active)
 				require.Nil(t, cluster.Status.OperationLock)
 				require.Equal(t, api.BackupRetentionSucceeded, cluster.Status.Backup.Retention.Last.Outcome)
+				require.Equal(t, before+2, testutil.ToFloat64(deleted))
 			} else {
 				require.NotNil(t, cluster.Status.Backup.Retention.Active)
 				require.NotNil(t, cluster.Status.OperationLock)
+				require.Equal(t, before, testutil.ToFloat64(deleted))
 			}
 		})
 	}
@@ -605,7 +647,7 @@ func TestRetentionWorkerTemplateContainsStorageOnly(t *testing.T) {
 			} else {
 				cluster.Spec.Backup.TokenSecretRef = &corev1.LocalObjectReference{Name: "bao-token"}
 			}
-			job, err := buildPreparedJob(t.Context(), newTestClient(t, secret), cluster, JobOptions{
+			job, err := newBackupManager(newTestClient(t, secret)).buildPreparedJob(t.Context(), cluster, JobOptions{
 				JobName: source.Name, JobType: JobTypeScheduled, BackupKey: cluster.Status.Backup.LastBackupName,
 				VerifiedExecutorDigest: "registry/executor@sha256:verified",
 			})

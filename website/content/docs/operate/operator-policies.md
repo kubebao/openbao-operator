@@ -12,9 +12,8 @@ verifiedBy:
 
 Set `spec.reconcilePolicies: true` to let the operator repair its built-in OpenBao policies. The feature is disabled
 by default. An administrator approves exact policy contents; the operator restores them when they are missing or changed.
-Approval covers both supported upgrade strategies, so switching strategies needs no new approval.
 
-The operator replaces custom edits to `openbao-operator`, `openbao-operator-upgrade`, and `openbao-operator-restore`.
+The operator replaces custom edits to `openbao-operator` and `openbao-operator-restore`.
 It also manages `openbao-operator-backup` when `spec.backup` is configured. Custom JWT role names do not change these
 policy names. Auth methods, JWT roles, and the approval policy remain administrator-managed after initialization.
 
@@ -55,8 +54,7 @@ If the cluster is already initialized, use the enrollment procedure below, inclu
 3. Review the approved paths and capabilities. Save the file as `policy-approval.hcl` in your administrator-managed
    configuration repository. Preserve its contents: approval matches exact policy text, including formatting.
 
-Both files approve the RollingUpdate and BlueGreen variants. The operator installs only the variant required by the
-current strategy and preserves the permissions needed by an unfinished upgrade.
+Both files approve the controller and restore policies. Only the second file also approves the backup policy.
 
 ## Enroll an existing cluster
 
@@ -74,7 +72,7 @@ or repair authentication configuration.
 2. Add `openbao-operator-policy-approval` to `token_policies` in the complete administrator-managed definition of
    `auth/jwt-operator/role/openbao-operator`. Apply that complete definition.
    Preserve its subject, audience, claims, and token settings; a partial role write can reset omitted settings.
-   Attach approval only to the controller role, not the backup, upgrade, or restore roles.
+   Attach approval only to the controller role, not the backup or restore roles.
 3. Set `spec.reconcilePolicies: true` and [verify reconciliation](#verify-reconciliation).
    With standard JWT authentication, cached tokens might lack the new policy until they expire. Restart the controller
    if it needs to obtain fresh tokens sooner. Inline JWT authentication uses the updated role on its next request.
@@ -85,9 +83,16 @@ Get and review a new approval file when an operator release changes policy conte
 Apply it with `bao policy write` as above, or CAS when required, before deploying the change. Role enrollment is not
 repeated. For a shared operator, approve every affected cluster before upgrading the operator.
 
-Replace the previous approval rather than accumulating old policy versions. Each retained version remains available
-to the controller. An operator upgrade with unchanged policies, or a switch between supported upgrade strategies,
-needs no new approval. An existing administrator-managed fleet workflow can apply the reviewed files.
+For an installation that used BlueGreen,
+[complete the switch on the compatible operator](../upgrade-operator/#switch-to-rollingupdate-before-upgrading)
+before removing permissions that it might need for recovery. Then replace any approval that still permits
+the old peer-management policy with the reviewed approval for the target release. The controller cannot
+revoke its own approval. An approval from before 0.8 also permits `openbao-operator-upgrade`, which 0.8 does not use.
+Replacing the approval does not remove that policy or its role.
+[Delete them](../upgrade-operator/#remove-the-upgrade-executor) and review custom role grants separately.
+
+Each retained policy version remains available to the controller. An operator upgrade with unchanged policies
+and approval contents needs no new approval. An administrator-managed fleet workflow can apply the reviewed files.
 
 ## Verify reconciliation
 
@@ -119,6 +124,12 @@ and replace `REPLACE_WITH_VERSION` below with that value. For a missing policy, 
 
 ```sh
 bao read -field=version sys/policies/acl/openbao-operator-policy-approval
+```
+
+Review the policy file against the version you just read. Stop on a read error or unexpected version.
+Use the approved file and the verified version for the write.
+
+```sh
 bao write sys/policies/acl/openbao-operator-policy-approval \
   policy=@policy-approval.hcl cas=REPLACE_WITH_VERSION cas_required=true
 ```

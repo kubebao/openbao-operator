@@ -74,29 +74,23 @@ type UpdateStrategyType string
 const (
 	// UpdateStrategyRollingUpdate uses a rolling update strategy (default).
 	UpdateStrategyRollingUpdate UpdateStrategyType = "RollingUpdate"
-	// UpdateStrategyBlueGreen uses a blue/green deployment strategy.
+	// UpdateStrategyBlueGreen identifies a retired strategy on existing objects.
 	UpdateStrategyBlueGreen UpdateStrategyType = "BlueGreen"
 )
 
-// VerificationConfig allows defining custom health checks before promotion.
+// VerificationConfig preserves legacy BlueGreen checks for existing objects.
 type VerificationConfig struct {
 	// MinSyncDuration ensures the Green cluster stays healthy as a non-voter
 	// for at least this duration before promotion (e.g., "5m").
 	// +optional
 	MinSyncDuration string `json:"minSyncDuration,omitempty"`
 
-	// PrePromotionHook specifies a Job template to run before promoting Green.
-	// The job must complete successfully (exit 0) for promotion to proceed.
-	// If the job fails, the operator either aborts or rolls back automatically
-	// when blueGreen.autoRollback.onValidationFailure is enabled; otherwise it
-	// holds for manual resolution.
-	// The operator assigns the hook a stable identity for each upgrade attempt.
-	// It does not recreate a missing Job after Job creation is committed.
+	// PrePromotionHook records the retired validation Job template.
 	// +optional
 	PrePromotionHook *ValidationHookConfig `json:"prePromotionHook,omitempty"`
 }
 
-// ValidationHookConfig defines a user-supplied validation Job.
+// ValidationHookConfig describes a legacy BlueGreen validation Job.
 type ValidationHookConfig struct {
 	// Image is the container image for the validation job.
 	// +kubebuilder:validation:MinLength=1
@@ -113,7 +107,7 @@ type ValidationHookConfig struct {
 	TimeoutSeconds *int32 `json:"timeoutSeconds,omitempty"`
 }
 
-// AutoRollbackConfig defines conditions that trigger automatic rollback.
+// AutoRollbackConfig preserves legacy BlueGreen rollback settings.
 type AutoRollbackConfig struct {
 	// Enabled controls whether automatic rollback is active.
 	// +kubebuilder:default=true
@@ -128,18 +122,13 @@ type AutoRollbackConfig struct {
 	OnValidationFailure bool `json:"onValidationFailure,omitempty"`
 }
 
-// BlueGreenConfig configures the behavior when Type is BlueGreen.
+// BlueGreenConfig preserves retired settings so the upgrade check can detect them.
 type BlueGreenConfig struct {
-	// AutoPromote controls whether newly started blue/green upgrades
-	// automatically switch traffic and delete the old cluster after sync.
-	// If false when an upgrade starts, that upgrade stays in the Syncing
-	// phase waiting for an explicit promotion request via spec.upgrade.requests.promote.
-	// Changing this field while an upgrade is already in progress affects only
-	// future upgrades.
+	// AutoPromote records the previous promotion setting.
 	// +kubebuilder:default=true
 	AutoPromote bool `json:"autoPromote"`
 
-	// VerificationConfig allows defining custom health checks before promotion.
+	// VerificationConfig preserves legacy BlueGreen checks for existing objects.
 	// +optional
 	Verification *VerificationConfig `json:"verification,omitempty"`
 
@@ -163,31 +152,20 @@ type BlueGreenConfig struct {
 
 // UpgradeRequestConfig defines one-shot operator requests for upgrade workflows.
 type UpgradeRequestConfig struct {
-	// Retry requests another attempt at a failed rolling upgrade.
-	// For an older attempt without an execution ID, a new value also permits
-	// deletion of a matching step-down Job without checking its creation time.
-	// During a target change or completion, the request only authorizes cleanup.
+	// Retry requests another attempt after a failed rolling upgrade or snapshot.
+	// For a failed snapshot, correct the cause and set a new value. The operator
+	// keeps the original upgrade target and reserves a new snapshot Job.
 	//
 	// Use a non-empty value that differs from status.upgradeRequests.lastHandledRetry,
 	// such as an RFC3339 timestamp.
 	// +kubebuilder:validation:MinLength=1
 	// +optional
 	Retry string `json:"retry,omitempty"`
-	// Promote requests promotion of a held blue/green upgrade when changed to a
-	// new non-empty value while spec.upgrade.blueGreen.autoPromote=false.
-	//
-	// The operator compares this value against
-	// status.upgradeRequests.lastHandledPromote and acts only when the value
-	// changes. Recommended value is an RFC3339 timestamp string.
+	// Promote records a retired request. Remove it before upgrading.
 	// +kubebuilder:validation:MinLength=1
 	// +optional
 	Promote string `json:"promote,omitempty"`
-	// Rollback requests a manual abort or rollback of the current blue/green
-	// upgrade when changed to a new non-empty value.
-	//
-	// The operator compares this value against
-	// status.upgradeRequests.lastHandledRollback and acts only when the value
-	// changes. Recommended value is an RFC3339 timestamp string.
+	// Rollback records a retired request. Remove it before upgrading.
 	// +kubebuilder:validation:MinLength=1
 	// +optional
 	Rollback string `json:"rollback,omitempty"`
@@ -195,18 +173,6 @@ type UpgradeRequestConfig struct {
 
 // UpgradeConfig defines configuration for upgrade operations.
 type UpgradeConfig struct {
-	// Image is the container image to use for upgrade operations.
-	//
-	// This image is used by Kubernetes Jobs created during upgrades (for example, blue/green
-	// cluster orchestration actions). The executor runs inside the tenant namespace and
-	// authenticates to OpenBao using a projected ServiceAccount token (JWT auth).
-	//
-	// If not specified, OPERATOR_UPGRADE_IMAGE can supply a complete image reference, including a digest.
-	// Otherwise, defaults to "<repo>:X.Y.Z" where <repo> is derived from OPERATOR_UPGRADE_IMAGE_REPOSITORY
-	// (default: "ghcr.io/kubebao/openbao-upgrade") and the tag matches OPERATOR_VERSION.
-	// +optional
-	Image string `json:"image,omitempty"`
-
 	// PreUpgradeSnapshot, when true, triggers a backup before any upgrade.
 	// When enabled, the upgrade manager will create a backup using the backup
 	// configuration (spec.backup.target, spec.backup.image, etc.) and
@@ -219,28 +185,8 @@ type UpgradeConfig struct {
 	// authentication (jwtAuthRole or tokenSecretRef).
 	// +optional
 	PreUpgradeSnapshot bool `json:"preUpgradeSnapshot,omitempty"`
-	// JWTAuthRole is the name of the JWT Auth role configured in OpenBao
-	// for upgrade executor Jobs. The executor authenticates with a projected
-	// ServiceAccount token from <cluster-name>-upgrade-serviceaccount.
-	//
-	// The role must be configured in OpenBao and must grant the permissions
-	// required by the selected upgrade strategy, including:
-	// - "read" capability on sys/health
-	// - "sudo" and "update" capability on sys/step-down
-	// - "read" capability on sys/storage/raft/autopilot/state
-	// - for Blue/Green, raft join/configuration/remove-peer/promote/demote operations
-	// The role must bind to the upgrade ServiceAccount (<cluster-name>-upgrade-serviceaccount),
-	// which is automatically created by the operator.
-	//
-	// If OIDC is enabled during initial SelfInit bootstrap and this field is
-	// empty, a default role named "openbao-operator-upgrade" will be created.
-	// For already-initialized clusters, configure this role explicitly or keep
-	// the default role created during initial bootstrap.
-	//
-	// This is the supported authentication mechanism for built-in upgrade orchestration.
-	// +optional
-	JWTAuthRole string `json:"jwtAuthRole,omitempty"`
-	// Strategy defines the update strategy to use.
+	// Strategy must be RollingUpdate. Existing BlueGreen installations must
+	// switch on a compatible operator before upgrading.
 	// +kubebuilder:default="RollingUpdate"
 	Strategy UpdateStrategyType `json:"strategy,omitempty"`
 
@@ -249,7 +195,8 @@ type UpgradeConfig struct {
 	// +optional
 	Requests *UpgradeRequestConfig `json:"requests,omitempty"`
 
-	// BlueGreen configures the behavior when Strategy is BlueGreen.
+	// BlueGreen is retired. Remove this field after the previous operator
+	// accepts RollingUpdate.
 	// +optional
 	BlueGreen *BlueGreenConfig `json:"blueGreen,omitempty"`
 }

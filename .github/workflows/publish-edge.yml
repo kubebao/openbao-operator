@@ -46,8 +46,6 @@ jobs:
       config_init_digest: ${{ steps.meta.outputs.config_init_digest }}
       backup_executor_image: ${{ steps.meta.outputs.backup_executor_image }}
       backup_executor_digest: ${{ steps.meta.outputs.backup_executor_digest }}
-      upgrade_executor_image: ${{ steps.meta.outputs.upgrade_executor_image }}
-      upgrade_executor_digest: ${{ steps.meta.outputs.upgrade_executor_digest }}
     steps:
       - name: Download edge candidate bundle from triggering run
         env:
@@ -90,7 +88,6 @@ jobs:
           EXPECTED_MANAGER_IMAGE: ghcr.io/${{ github.repository_owner }}/openbao-operator
           EXPECTED_CONFIG_INIT_IMAGE: ghcr.io/${{ github.repository_owner }}/openbao-init
           EXPECTED_BACKUP_EXECUTOR_IMAGE: ghcr.io/${{ github.repository_owner }}/openbao-backup
-          EXPECTED_UPGRADE_EXECUTOR_IMAGE: ghcr.io/${{ github.repository_owner }}/openbao-upgrade
         run: |
           set -euo pipefail
           python3 - <<'PY'
@@ -112,7 +109,6 @@ jobs:
               ("images.manager.ref", images.get("manager", {}).get("ref"), os.environ["EXPECTED_MANAGER_IMAGE"]),
               ("images.config_init.ref", images.get("config_init", {}).get("ref"), os.environ["EXPECTED_CONFIG_INIT_IMAGE"]),
               ("images.backup_executor.ref", images.get("backup_executor", {}).get("ref"), os.environ["EXPECTED_BACKUP_EXECUTOR_IMAGE"]),
-              ("images.upgrade_executor.ref", images.get("upgrade_executor", {}).get("ref"), os.environ["EXPECTED_UPGRADE_EXECUTOR_IMAGE"]),
           ]
 
           errors = []
@@ -148,8 +144,6 @@ jobs:
               "config_init_digest": images["config_init"]["digest"],
               "backup_executor_image": images["backup_executor"]["ref"],
               "backup_executor_digest": images["backup_executor"]["digest"],
-              "upgrade_executor_image": images["upgrade_executor"]["ref"],
-              "upgrade_executor_digest": images["upgrade_executor"]["digest"],
           }
           for key, value in pairs.items():
               print(f"{key}={value}")
@@ -169,7 +163,6 @@ jobs:
     needs: load-candidate
     outputs:
       chart_digest: ${{ steps.chart.outputs.chart_digest }}
-      artifact_url: ${{ steps.assets.outputs.artifact-url }}
     permissions:
       contents: read
       packages: write
@@ -181,11 +174,9 @@ jobs:
       MANAGER_IMAGE: ${{ needs.load-candidate.outputs.manager_image }}
       CONFIG_INIT_IMAGE: ${{ needs.load-candidate.outputs.config_init_image }}
       BACKUP_EXECUTOR_IMAGE: ${{ needs.load-candidate.outputs.backup_executor_image }}
-      UPGRADE_EXECUTOR_IMAGE: ${{ needs.load-candidate.outputs.upgrade_executor_image }}
       MANAGER_DIGEST: ${{ needs.load-candidate.outputs.manager_digest }}
       CONFIG_INIT_DIGEST: ${{ needs.load-candidate.outputs.config_init_digest }}
       BACKUP_EXECUTOR_DIGEST: ${{ needs.load-candidate.outputs.backup_executor_digest }}
-      UPGRADE_EXECUTOR_DIGEST: ${{ needs.load-candidate.outputs.upgrade_executor_digest }}
     steps:
       - name: Checkout trusted workflow helper sources
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -205,10 +196,8 @@ jobs:
           CHART_VERSION: ${{ needs.load-candidate.outputs.chart_version }}
         run: |
           set -euo pipefail
-          for path in api-migration-linux-amd64 api-migration-linux-arm64 api-migration-darwin-arm64 \
-            "openbao-operator-${CHART_VERSION}.tgz"; do
-            test -f "dist/${path}" || { echo "missing required edge payload: ${path}" >&2; exit 1; }
-          done
+          chart="dist/openbao-operator-${CHART_VERSION}.tgz"
+          test -f "${chart}" || { echo "missing required edge payload: ${chart}" >&2; exit 1; }
           (cd dist && sha256sum --check checksums.txt)
 
       - name: Verify upstream image attestations
@@ -235,12 +224,10 @@ jobs:
           docker buildx imagetools create -t "${MANAGER_IMAGE}:${VERSION}" "${MANAGER_IMAGE}@${MANAGER_DIGEST}"
           docker buildx imagetools create -t "${CONFIG_INIT_IMAGE}:${VERSION}" "${CONFIG_INIT_IMAGE}@${CONFIG_INIT_DIGEST}"
           docker buildx imagetools create -t "${BACKUP_EXECUTOR_IMAGE}:${VERSION}" "${BACKUP_EXECUTOR_IMAGE}@${BACKUP_EXECUTOR_DIGEST}"
-          docker buildx imagetools create -t "${UPGRADE_EXECUTOR_IMAGE}:${VERSION}" "${UPGRADE_EXECUTOR_IMAGE}@${UPGRADE_EXECUTOR_DIGEST}"
 
           docker buildx imagetools create -t "${MANAGER_IMAGE}:edge" "${MANAGER_IMAGE}@${MANAGER_DIGEST}"
           docker buildx imagetools create -t "${CONFIG_INIT_IMAGE}:edge" "${CONFIG_INIT_IMAGE}@${CONFIG_INIT_DIGEST}"
           docker buildx imagetools create -t "${BACKUP_EXECUTOR_IMAGE}:edge" "${BACKUP_EXECUTOR_IMAGE}@${BACKUP_EXECUTOR_DIGEST}"
-          docker buildx imagetools create -t "${UPGRADE_EXECUTOR_IMAGE}:edge" "${UPGRADE_EXECUTOR_IMAGE}@${UPGRADE_EXECUTOR_DIGEST}"
 
       - name: Install cosign
         uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
@@ -253,7 +240,6 @@ jobs:
           cosign sign --yes --new-bundle-format=true "${MANAGER_IMAGE}@${MANAGER_DIGEST}"
           cosign sign --yes --new-bundle-format=true "${CONFIG_INIT_IMAGE}@${CONFIG_INIT_DIGEST}"
           cosign sign --yes --new-bundle-format=true "${BACKUP_EXECUTOR_IMAGE}@${BACKUP_EXECUTOR_DIGEST}"
-          cosign sign --yes --new-bundle-format=true "${UPGRADE_EXECUTOR_IMAGE}@${UPGRADE_EXECUTOR_DIGEST}"
 
       - name: Verify signatures (keyless)
         env:
@@ -283,7 +269,6 @@ jobs:
           verify_signed "${MANAGER_IMAGE}@${MANAGER_DIGEST}"
           verify_signed "${CONFIG_INIT_IMAGE}@${CONFIG_INIT_DIGEST}"
           verify_signed "${BACKUP_EXECUTOR_IMAGE}@${BACKUP_EXECUTOR_DIGEST}"
-          verify_signed "${UPGRADE_EXECUTOR_IMAGE}@${UPGRADE_EXECUTOR_DIGEST}"
 
       - name: Setup Helm
         uses: ./.github-workflow-src/.github/actions/setup-helm
@@ -350,7 +335,7 @@ jobs:
             --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
             dist/checksums.txt >/dev/null
 
-      - name: Verify edge chart, checksums, and CLI attestations
+      - name: Verify edge chart and checksum attestations
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
@@ -361,12 +346,6 @@ jobs:
           VERIFY_CHART: "true"
           CHART_IMAGE: ghcr.io/${{ github.repository_owner }}/charts-edge/openbao-operator
           CHART_DIGEST: ${{ steps.chart.outputs.chart_digest }}
-          EXTRA_FILE_SUBJECTS: >-
-            dist/api-migration-linux-amd64
-            dist/api-migration-linux-arm64
-            dist/api-migration-darwin-arm64
-          EXTRA_FILE_SIGNER_WORKFLOW: ${{ github.repository }}/.github/workflows/reusable-channel-hardening.yml
-          EXTRA_FILE_SOURCE_DIGEST: ${{ needs.load-candidate.outputs.sha }}
         run: bash .github-workflow-src/hack/ci/verify-release-artifact-attestations.sh
 
       - name: Setup Go (for provenance tooling)
@@ -397,8 +376,6 @@ jobs:
           CONFIG_INIT_DIGEST: ${{ needs.load-candidate.outputs.config_init_digest }}
           BACKUP_EXECUTOR_IMAGE: ${{ needs.load-candidate.outputs.backup_executor_image }}
           BACKUP_EXECUTOR_DIGEST: ${{ needs.load-candidate.outputs.backup_executor_digest }}
-          UPGRADE_EXECUTOR_IMAGE: ${{ needs.load-candidate.outputs.upgrade_executor_image }}
-          UPGRADE_EXECUTOR_DIGEST: ${{ needs.load-candidate.outputs.upgrade_executor_digest }}
         run: |
           set -euo pipefail
           (
@@ -412,7 +389,6 @@ jobs:
           )
 
       - name: Upload edge publish artifact
-        id: assets
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: manifests-edge
@@ -423,9 +399,6 @@ jobs:
             dist/checksums.txt.bundle
             dist/provenance-index.json
             dist/metadata.json
-            dist/api-migration-linux-amd64
-            dist/api-migration-linux-arm64
-            dist/api-migration-darwin-arm64
             dist/openbao-operator-${{ needs.load-candidate.outputs.chart_version }}.tgz
           if-no-files-found: error
           retention-days: 7
@@ -446,15 +419,12 @@ jobs:
       CHART_VERSION: ${{ needs.load-candidate.outputs.chart_version }}
       CHART_DIGEST: ${{ needs.promote.outputs.chart_digest }}
       CHART_REF: ghcr.io/${{ github.repository_owner }}/charts-edge/openbao-operator
-      EDGE_ARTIFACT_URL: ${{ needs.promote.outputs.artifact_url }}
       MANAGER_IMAGE: ${{ needs.load-candidate.outputs.manager_image }}
       CONFIG_INIT_IMAGE: ${{ needs.load-candidate.outputs.config_init_image }}
       BACKUP_EXECUTOR_IMAGE: ${{ needs.load-candidate.outputs.backup_executor_image }}
-      UPGRADE_EXECUTOR_IMAGE: ${{ needs.load-candidate.outputs.upgrade_executor_image }}
       MANAGER_DIGEST: ${{ needs.load-candidate.outputs.manager_digest }}
       CONFIG_INIT_DIGEST: ${{ needs.load-candidate.outputs.config_init_digest }}
       BACKUP_EXECUTOR_DIGEST: ${{ needs.load-candidate.outputs.backup_executor_digest }}
-      UPGRADE_EXECUTOR_DIGEST: ${{ needs.load-candidate.outputs.upgrade_executor_digest }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -506,19 +476,10 @@ jobs:
                   "checksums_bundle": "checksums.txt.bundle",
                   "provenance_index": "provenance-index.json",
               },
-              "api_migration": {
-                  "version": os.environ["VERSION"],
-                  "artifact_name": "manifests-edge",
-                  "run_id": os.environ["GITHUB_RUN_ID"],
-                  "artifact_url": os.environ["EDGE_ARTIFACT_URL"],
-                  "retention_days": 7,
-                  "platforms": ["linux-amd64", "linux-arm64", "darwin-arm64"],
-              },
               "images": {
                   "manager": {"ref": os.environ["MANAGER_IMAGE"], "digest": os.environ["MANAGER_DIGEST"]},
                   "config_init": {"ref": os.environ["CONFIG_INIT_IMAGE"], "digest": os.environ["CONFIG_INIT_DIGEST"]},
                   "backup_executor": {"ref": os.environ["BACKUP_EXECUTOR_IMAGE"], "digest": os.environ["BACKUP_EXECUTOR_DIGEST"]},
-                  "upgrade_executor": {"ref": os.environ["UPGRADE_EXECUTOR_IMAGE"], "digest": os.environ["UPGRADE_EXECUTOR_DIGEST"]},
               },
           }
 
@@ -561,8 +522,6 @@ jobs:
               </ul>
               <p>Helm charts: <code>oci://ghcr.io/kubebao/charts-edge/openbao-operator</code>.
                 Use the chart version or digest in <a href="latest/metadata.json">metadata.json</a>.</p>
-              <p>The migration CLI is in the verified Actions bundle linked from <a href="latest/metadata.json">metadata.json</a>.
-                The bundle requires GitHub authentication and is retained for seven days. Use one commit's CLI, chart, and images together.</p>
               <p>See the <a href="../next/docs/get-started/install/">edge installation instructions</a>.</p>
               <p>To install the manifest: <code>kubectl apply --server-side -f latest/install.yaml</code></p>
             </body>

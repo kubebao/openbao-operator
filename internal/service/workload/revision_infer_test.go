@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"testing"
 
-	"github.com/go-logr/logr"
 	"github.com/stretchr/testify/require"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -42,11 +41,7 @@ func newRevisionInferenceStatefulSet(cluster *openbaov1alpha1.OpenBaoCluster, re
 	}
 }
 
-func newRevisionInferencePod(set *appsv1.StatefulSet, ordinal int32, ready bool) *corev1.Pod {
-	condition := corev1.ConditionFalse
-	if ready {
-		condition = corev1.ConditionTrue
-	}
+func newRevisionInferencePod(set *appsv1.StatefulSet, ordinal int32) *corev1.Pod {
 	return &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:            fmt.Sprintf("%s-%d", set.Name, ordinal),
@@ -57,7 +52,7 @@ func newRevisionInferencePod(set *appsv1.StatefulSet, ordinal int32, ready bool)
 		Spec: *set.Spec.Template.Spec.DeepCopy(),
 		Status: corev1.PodStatus{
 			Phase:      corev1.PodRunning,
-			Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: condition}},
+			Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}},
 		},
 	}
 }
@@ -71,204 +66,12 @@ func revisionInferenceTestClient(t *testing.T, objects ...client.Object) client.
 	return fake.NewClientBuilder().WithScheme(scheme).WithObjects(objects...).Build()
 }
 
-func TestInferActiveRevisionFromPods(t *testing.T) {
-	const defaultImage = "registry.example.test/openbao:stable"
-	type population struct {
-		revision string
-		image    string
-		replicas int32
-		ready    int32
-	}
-	tests := []struct {
-		name      string
-		sets      []population
-		upgrade   bool
-		want      string
-		wantImage string
-	}{
-		{
-			name: "unrevisioned workload supplies no candidate",
-			sets: []population{{image: defaultImage, replicas: 1, ready: 1}},
-		},
-		{
-			name: "picks revision with most ready pods",
-			sets: []population{
-				{revision: "blue", image: defaultImage, replicas: 2, ready: 2},
-				{revision: "green", image: defaultImage, replicas: 1},
-			},
-			want: "blue", wantImage: defaultImage,
-		},
-		{
-			name: "ties broken by total pods",
-			sets: []population{
-				{revision: "a", image: defaultImage, replicas: 1, ready: 1},
-				{revision: "b", image: defaultImage, replicas: 2, ready: 1},
-			},
-			want: "b", wantImage: defaultImage,
-		},
-		{
-			name: "ties broken lexicographically",
-			sets: []population{
-				{revision: "a", image: defaultImage, replicas: 2, ready: 1},
-				{revision: "b", image: defaultImage, replicas: 2, ready: 1},
-			},
-			want: "a", wantImage: defaultImage,
-		},
-		{
-			name:    "currentVersion still wins ties during upgrades despite stale BlueImage",
-			upgrade: true,
-			sets: []population{
-				{revision: "a", image: constants.GetOpenBaoImage("2.4.4"), replicas: 1, ready: 1},
-				{revision: "b", image: constants.GetOpenBaoImage("2.4.3"), replicas: 1, ready: 1},
-			},
-			want: "b", wantImage: constants.GetOpenBaoImage("2.4.3"),
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			cluster := &openbaov1alpha1.OpenBaoCluster{
-				ObjectMeta: metav1.ObjectMeta{Name: "test", Namespace: "default", UID: "cluster-uid"},
-			}
-			if tt.upgrade {
-				cluster.Spec.Version = "2.4.4"
-				cluster.Status.CurrentVersion = "2.4.3"
-				cluster.Status.BlueGreen = &openbaov1alpha1.BlueGreenStatus{BlueImage: constants.GetOpenBaoImage("2.4.4")}
-			}
-			objects := []client.Object{cluster}
-			for _, revision := range tt.sets {
-				set := newRevisionInferenceStatefulSet(cluster, revision.revision, revision.image, revision.replicas)
-				objects = append(objects, set)
-				for ordinal := int32(0); ordinal < revision.replicas; ordinal++ {
-					objects = append(objects, newRevisionInferencePod(set, ordinal, ordinal < revision.ready))
-				}
-			}
-
-			got, gotImage, err := InferActiveRevisionFromPods(t.Context(), revisionInferenceTestClient(t, objects...), cluster)
-			require.NoError(t, err)
-			require.Equal(t, tt.want, got)
-			require.Equal(t, tt.wantImage, gotImage)
-		})
-	}
-}
-
-func TestInferActiveRevisionRequiresWorkloadProvenance(t *testing.T) {
-	const trustedImage = "registry.example.test/openbao:stable"
-	for _, tt := range []struct {
-		name   string
-		change func(*appsv1.StatefulSet, *corev1.Pod)
-	}{
-		{name: "Pod has no controller", change: func(_ *appsv1.StatefulSet, pod *corev1.Pod) {
-			pod.OwnerReferences = nil
-		}},
-		{name: "Pod has stale StatefulSet UID", change: func(_ *appsv1.StatefulSet, pod *corev1.Pod) {
-			pod.OwnerReferences[0].UID = "previous-set-uid"
-		}},
-		{name: "Pod falls outside the StatefulSet ordinal range", change: func(set *appsv1.StatefulSet, pod *corev1.Pod) {
-			pod.Name = set.Name + "-1"
-		}},
-		{name: "StatefulSet has stale OpenBaoCluster UID", change: func(set *appsv1.StatefulSet, _ *corev1.Pod) {
-			set.OwnerReferences[0].UID = "previous-cluster-uid"
-		}},
-		{name: "StatefulSet has no reserved owner proof", change: func(set *appsv1.StatefulSet, _ *corev1.Pod) {
-			delete(set.Annotations, constants.AnnotationOpenBaoOwnerUID)
-		}},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			cluster := &openbaov1alpha1.OpenBaoCluster{
-				ObjectMeta: metav1.ObjectMeta{Name: "test", Namespace: "default", UID: "cluster-uid"},
-			}
-			set := newRevisionInferenceStatefulSet(cluster, "blue", trustedImage, 1)
-			pod := newRevisionInferencePod(set, 0, true)
-			tt.change(set, pod)
-
-			revision, image, err := InferActiveRevisionFromPods(t.Context(), revisionInferenceTestClient(t, cluster, set, pod), cluster)
-			require.NoError(t, err)
-			require.Empty(t, revision)
-			require.Empty(t, image)
-		})
-	}
-}
-
 func TestRevisionPodHonorsStatefulSetStartingOrdinal(t *testing.T) {
 	cluster := newMinimalCluster("bao", "ns")
 	set := newRevisionInferenceStatefulSet(cluster, "blue", "openbao:test", 2)
 	set.Spec.Ordinals = &appsv1.StatefulSetOrdinals{Start: 5}
 	for _, ordinal := range []int32{4, 5, 6, 7} {
-		pod := newRevisionInferencePod(set, ordinal, true)
+		pod := newRevisionInferencePod(set, ordinal)
 		require.Equal(t, ordinal == 5 || ordinal == 6, resourceownership.IsStatefulSetPod(pod, set), pod.Name)
-	}
-}
-
-func TestBlueImageOnReturnWithRetainedVoters(t *testing.T) {
-	const revision = "promoted"
-	const currentChanged = "new current revision"
-	const allUpdated = "all voters replaced under OnDelete"
-	const mixedRevisions = "one voter replaced under OnDelete"
-	for _, tc := range []string{"retained", "wrong revision", "different image", "stale voter owner", "incomplete retained pool", "no evidence", currentChanged, allUpdated, mixedRevisions} {
-		t.Run(tc, func(t *testing.T) {
-			cluster := newMinimalCluster("bao", "tenant")
-			cluster.UID = "cluster"
-			original := cluster.Spec.Image
-			cluster.Status.CurrentVersion = cluster.Spec.Version
-			cluster.Status.AcceptedUpgradeStrategy = openbaov1alpha1.UpdateStrategyBlueGreen
-			cluster.Status.BlueGreen = &openbaov1alpha1.BlueGreenStatus{
-				Phase: openbaov1alpha1.PhaseIdle, BlueRevision: revision, BlueControllerRevision: "running", BlueImage: original,
-			}
-			cluster.Spec.Version = "v" + cluster.Spec.Version
-			cluster.Spec.Image = "openbao/openbao@sha256:" + computeConfigHash("resolved")
-			set := newRevisionInferenceStatefulSet(cluster, revision, cluster.Spec.Image, 3)
-			set.Spec.UpdateStrategy.Type = appsv1.OnDeleteStatefulSetStrategyType
-			set.Status.CurrentRevision, set.Status.UpdateRevision = "running", "held-digest-template"
-			set.Annotations[constants.AnnotationVoterPreviousImage] = original
-			switch tc {
-			case "no evidence":
-				delete(set.Annotations, constants.AnnotationVoterPreviousImage)
-			case currentChanged:
-				set.Status.CurrentRevision = set.Status.UpdateRevision
-			}
-			objects := make([]client.Object, 0, 1+*set.Spec.Replicas)
-			objects = append(objects, set)
-			for i := range *set.Spec.Replicas {
-				pod := newRevisionInferencePod(set, i, true)
-				pod.UID = types.UID(pod.Name)
-				pod.Labels[appsv1.StatefulSetRevisionLabel] = set.Status.CurrentRevision
-				if tc == allUpdated || (tc == mixedRevisions && i == 2) {
-					// OnDelete can leave CurrentRevision on the old voters.
-					pod.Labels[appsv1.StatefulSetRevisionLabel] = set.Status.UpdateRevision
-				} else if tc != currentChanged {
-					pod.Spec.Containers[0].Image = original
-				}
-				if i == 2 {
-					switch tc {
-					case "wrong revision":
-						pod.Labels[appsv1.StatefulSetRevisionLabel] = "other-revision"
-					case "different image":
-						pod.Spec.Containers[0].Image = cluster.Spec.Image
-					case "stale voter owner":
-						pod.OwnerReferences[0].UID = "stale-set"
-					case "incomplete retained pool":
-						continue
-					}
-				}
-				objects = append(objects, pod)
-			}
-			c := revisionInferenceTestClient(t, objects...)
-			EnsureBlueGreenStatus(t.Context(), logr.Discard(), c, cluster)
-			require.Equal(t, revision, cluster.Status.BlueGreen.BlueRevision)
-			_, inferred, err := InferActiveRevisionFromPods(t.Context(), c, cluster)
-			require.NoError(t, err)
-			switch tc {
-			case "no evidence", currentChanged, allUpdated:
-				require.Equal(t, cluster.Spec.Image, inferred)
-				require.Equal(t, inferred, cluster.Status.BlueGreen.BlueImage)
-			case "retained":
-				require.Equal(t, original, inferred)
-				require.Equal(t, original, cluster.Status.BlueGreen.BlueImage)
-			default:
-				require.Empty(t, inferred)
-				require.Equal(t, original, cluster.Status.BlueGreen.BlueImage)
-			}
-		})
 	}
 }

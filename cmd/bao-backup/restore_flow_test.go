@@ -113,7 +113,14 @@ func TestExecuteRestoreStagesBeforeSingleHTTPRequest(t *testing.T) {
 			store := &restoreFlowStore{backupFlowBlobStore: backupFlowBlobStore{object: []byte("snapshot")}}
 			ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 			defer cancel()
-			err := executeRestore(ctx, ctx, store, restoreSettings{key: "snapshot", force: true}, dir,
+			claims := 0
+			settings := restoreSettings{key: "snapshot", force: true}
+			settings.beforeSubmit = func(context.Context, portopenbao.ClusterActions, string, int64) error {
+				require.Zero(t, requests.Load())
+				claims++
+				return nil
+			}
+			err := executeRestore(ctx, ctx, store, settings, dir,
 				func(context.Context) (portopenbao.ClusterActions, func(), error) {
 					entries, err := os.ReadDir(dir)
 					require.NoError(t, err)
@@ -129,6 +136,7 @@ func TestExecuteRestoreStagesBeforeSingleHTTPRequest(t *testing.T) {
 			} else {
 				require.ErrorIs(t, err, errSnapshotCategory)
 			}
+			require.Equal(t, 1, claims)
 			require.Equal(t, int32(1), requests.Load())
 			require.Equal(t, "snapshot", <-bodies)
 			require.Equal(t, 1, store.downloads)
@@ -231,9 +239,15 @@ func TestRestorePreparationDeadline(t *testing.T) {
 
 func TestExecuteRestoreClaimFailureOrExpiryPreventsPOST(t *testing.T) {
 	t.Parallel()
-	for _, expires := range []bool{false, true} {
-		name := map[bool]string{false: "claim acknowledgement lost", true: "claim preparation expired"}[expires]
-		t.Run(name, func(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		missing, expires bool
+	}{
+		{name: "missing claim", missing: true},
+		{name: "claim acknowledgement lost"},
+		{name: "claim preparation expired", expires: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
 			store := &restoreFlowStore{backupFlowBlobStore: backupFlowBlobStore{object: []byte("snapshot")}}
 			prepareCtx, cancel := context.WithCancel(t.Context())
@@ -246,12 +260,15 @@ func TestExecuteRestoreClaimFailureOrExpiryPreventsPOST(t *testing.T) {
 				calls++
 				require.NotEmpty(t, digest)
 				require.Equal(t, int64(8), size)
-				if expires {
+				if tc.expires {
 					cancel()
 					return nil
 				}
 				return claimError
 			}}
+			if tc.missing {
+				settings.beforeSubmit = nil
+			}
 			err := executeRestore(t.Context(), prepareCtx, store, settings, dir,
 				func(context.Context) (portopenbao.ClusterActions, func(), error) {
 					return &openbaotest.MockClusterActions{RestoreFunc: func(
@@ -261,12 +278,17 @@ func TestExecuteRestoreClaimFailureOrExpiryPreventsPOST(t *testing.T) {
 						return nil
 					}}, func() {}, nil
 				})
-			if expires {
+			switch {
+			case tc.missing:
+				require.ErrorIs(t, err, errConfigCategory)
+				require.Zero(t, calls)
+			case tc.expires:
 				require.ErrorIs(t, err, context.Canceled)
-			} else {
+				require.Equal(t, 1, calls)
+			default:
 				require.ErrorIs(t, err, claimError)
+				require.Equal(t, 1, calls)
 			}
-			require.Equal(t, 1, calls)
 			assertRestoreScratchEmpty(t, dir)
 		})
 	}

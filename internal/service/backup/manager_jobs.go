@@ -6,6 +6,7 @@ import (
 	"fmt"
 
 	batchv1 "k8s.io/api/batch/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -59,7 +60,9 @@ func (m *Manager) hasPreUpgradeBackupJob(ctx context.Context, cluster *openbaov1
 }
 
 type backupJobObservation struct {
-	hasActive          bool
+	// All selections reference the same read-only API list. The exact
+	// scheduled name is known only after checking for pending recovery.
+	listed             []batchv1.Job
 	activeJob          *batchv1.Job
 	operationJob       *batchv1.Job
 	operationActive    bool
@@ -78,8 +81,8 @@ func (m *Manager) observeBackupJobs(ctx context.Context, cluster *openbaov1alpha
 		return backupJobObservation{}, fmt.Errorf("failed to list backup jobs: %w", err)
 	}
 
-	observation := backupJobObservation{}
-	reservation := heldBackupReservation(cluster.Status.OperationLock)
+	observation := backupJobObservation{listed: jobList.Items}
+	reservation := heldBackupReservation(cluster)
 	for i := range jobList.Items {
 		job := &jobList.Items[i]
 		if err := opslifecycle.RequireManagedJobOwner(
@@ -90,34 +93,61 @@ func (m *Manager) observeBackupJobs(ctx context.Context, cluster *openbaov1alpha
 		); err != nil {
 			return backupJobObservation{}, err
 		}
+		active := scheduledBackupOutcome(job) == ""
 		if reservation.phaseFor(job.Name) != backupUnbound {
-			observation.operationJob = job.DeepCopy()
-			observation.operationActive = !kube.JobSucceeded(job) && !kube.JobFailed(job)
+			observation.operationJob = job
+			observation.operationActive = active
 		}
-		if !kube.JobSucceeded(job) && !kube.JobFailed(job) {
-			observation.hasActive = true
+		if active {
 			if observation.activeJob == nil || job.CreationTimestamp.Before(&observation.activeJob.CreationTimestamp) ||
 				(job.CreationTimestamp.Equal(&observation.activeJob.CreationTimestamp) && job.Name < observation.activeJob.Name) {
-				observation.activeJob = job.DeepCopy()
+				observation.activeJob = job
 			}
 			continue
 		}
-		if backupTerminalNeedsProcessing(cluster, job) &&
-			(observation.pendingTerminal == nil || job.CreationTimestamp.After(observation.pendingTerminal.CreationTimestamp.Time)) {
-			observation.pendingTerminal = job.DeepCopy()
+		if backupTerminalNeedsProcessing(cluster, job) && newerTerminalJob(job, observation.pendingTerminal) {
+			observation.pendingTerminal = job
 		}
-		if observation.mostRecentTerminal == nil || job.CreationTimestamp.After(observation.mostRecentTerminal.CreationTimestamp.Time) {
-			observation.mostRecentTerminal = job.DeepCopy()
+		if newerTerminalJob(job, observation.mostRecentTerminal) {
+			observation.mostRecentTerminal = job
 		}
 	}
 	return observation, nil
+}
+
+// A collision may be older than the most recent terminal Job. This check
+// can only veto reservation. Submission still requires a fresh read.
+func (jobs backupJobObservation) checkExistingReceipt(cluster *openbaov1alpha1.OpenBaoCluster, name string) error {
+	for i := range jobs.listed {
+		job := &jobs.listed[i]
+		if job.Name == name {
+			_, err := decodeBackupAttempt(cluster, job)
+			return err
+		}
+	}
+	return nil
+}
+
+// Jobs can have the same second-resolution creation time. Break ties by
+// name so list ordering cannot change which result a restart processes.
+func newerTerminalJob(job, previous *batchv1.Job) bool {
+	return previous == nil || newerThanJob(&job.CreationTimestamp, job.Name, previous)
+}
+
+func newerThanJob(created *metav1.Time, name string, previous *batchv1.Job) bool {
+	return created.After(previous.CreationTimestamp.Time) ||
+		(created.Equal(&previous.CreationTimestamp) && name < previous.Name)
 }
 
 // A pending request must recover its retained terminal receipt even when a
 // newer completed backup makes that Job's snapshot outcome stale.
 func backupTerminalNeedsProcessing(cluster *openbaov1alpha1.OpenBaoCluster, job *batchv1.Job) bool {
 	if token := manualTriggerToken(cluster); token != "" {
-		var receipt backupAttemptReceipt
+		// An invalid timestamp cannot hide a request token. The full receipt
+		// must still pass validation before the controller accepts the request.
+		var receipt struct {
+			ManualTrigger string `json:"manualTrigger"`
+		}
 		if err := json.Unmarshal([]byte(job.Annotations[backupAttemptAnnotation]), &receipt); err == nil &&
 			receipt.ManualTrigger == token {
 			return true
@@ -127,7 +157,7 @@ func backupTerminalNeedsProcessing(cluster *openbaov1alpha1.OpenBaoCluster, job 
 }
 
 func backupSuccessNeedsProcessing(cluster *openbaov1alpha1.OpenBaoCluster, job *batchv1.Job) bool {
-	if job == nil || !kube.JobSucceeded(job) {
+	if scheduledBackupOutcome(job) != batchv1.JobComplete {
 		return false
 	}
 	status := cluster.Status.Backup

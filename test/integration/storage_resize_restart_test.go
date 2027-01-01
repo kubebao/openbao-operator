@@ -13,7 +13,6 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -50,14 +49,15 @@ func (*resizeRaft) PrepareVoterStepDown(
 	return nil, nil
 }
 
-func (r *resizeRaft) ReconcileAutopilotConfig(context.Context, logr.Logger, *openbaov1alpha1.OpenBaoCluster) error {
+func (r *resizeRaft) ReconcileAutopilotConfig(context.Context, logr.Logger, *openbaov1alpha1.OpenBaoCluster, portopenbao.AutopilotConfig) error {
 	r.configReconciles++
 	return nil
 }
 
 // Run the workload steps in production order. A storage requeue would
-// prevent the voter rollout reconciler from advancing the partition.
+// prevent the voter rollout reconciler from replacing a Pod.
 func TestVoterResizeRestart(t *testing.T) {
+	t.Parallel()
 	t.Run("wait for the other voters", func(t *testing.T) {
 		f := newVoterResizeFixture(t, 0, "voters-1")
 		sibling := &corev1.Pod{}
@@ -107,11 +107,11 @@ func TestVoterResizeRestart(t *testing.T) {
 		f := newVoterResizeFixture(t, 2, "voters-1")
 		f.reconcile()
 		f.requireTargetKept(t)
-		require.EqualValues(t, 2, *f.sts.Spec.UpdateStrategy.RollingUpdate.Partition)
+		require.Empty(t, f.sts.Annotations[constants.AnnotationVoterReplacement])
 		f.raft.index++
 		f.reconcile()
 		f.requireTargetKept(t)
-		require.EqualValues(t, 1, *f.sts.Spec.UpdateStrategy.RollingUpdate.Partition)
+		require.Equal(t, string(f.target.UID), f.sts.Annotations[constants.AnnotationVoterReplacement])
 	})
 }
 
@@ -141,6 +141,7 @@ func newVoterResizeFixture(t *testing.T, partition int32, podName string) *voter
 	cluster.Spec.Maintenance = &openbaov1alpha1.MaintenanceConfig{Enabled: true}
 	require.NoError(t, k8sClient.Create(ctx, cluster))
 	createUnsealKey(t, cluster)
+	createVoterClaims(t, cluster)
 	updateClusterStatus(t, cluster, func(status *openbaov1alpha1.OpenBaoClusterStatus) {
 		status.Initialized = true
 		status.CurrentVersion = cluster.Spec.Version
@@ -154,7 +155,7 @@ func newVoterResizeFixture(t *testing.T, partition int32, podName string) *voter
 			Kubernetes: clusterapp.RuntimeKubernetesConfig{
 				Client: operator, APIReader: operator, Scheme: k8sScheme, OperatorNamespace: "openbao-operator-system",
 			},
-			OIDC: clusterapp.RuntimeOIDCConfig{Issuer: cfg.Host, DiscoveryURL: cfg.Host, DiscoveryCAPEM: string(cfg.CAData)},
+			OIDC: envtestOIDC(),
 			OpenBao: clusterapp.RuntimeOpenBaoConfig{
 				InitManager: &initmanager.Manager{}, Raft: raft,
 				ClientForPod: func(context.Context, *openbaov1alpha1.OpenBaoCluster, string) (portopenbao.ClusterActions, error) {
@@ -165,7 +166,7 @@ func newVoterResizeFixture(t *testing.T, partition int32, podName string) *voter
 			},
 		})
 		require.NoError(t, k8sClient.Get(ctx, client.ObjectKeyFromObject(cluster), cluster))
-		result, err := app.ReconcileWorkload(ctx, logr.Discard(), cluster.DeepCopy(), cluster, nil)
+		result, err := app.StartPass().ReconcileWorkload(ctx, logr.Discard(), cluster.DeepCopy(), cluster, nil)
 		require.NoError(t, err)
 		require.Nil(t, cluster.Status.Workload.LastError)
 		require.NoError(t, k8sClient.Get(ctx, client.ObjectKeyFromObject(cluster), sts))
@@ -184,15 +185,14 @@ func newVoterResizeFixture(t *testing.T, partition int32, podName string) *voter
 	reconcile()
 	simulateVoterRollout(t, operator, original, sts, partition, scaleDownInitialVersion)
 	if partition == 0 {
-		sts.Status.CurrentRevision, sts.Status.CurrentReplicas = sts.Status.UpdateRevision, 3
-		require.NoError(t, k8sClient.Status().Update(ctx, sts))
+		reconcile()
+		raft.index++
+		reconcile()
+		require.Empty(t, sts.Annotations[constants.AnnotationVoterRolloutPending])
 	}
 
-	creator := newPrivilegedImpersonatedClient(t, "system:serviceaccount:kube-system:statefulset-controller")
-	pvc := newManagedStatefulSetPVC(cluster.Namespace, cluster.Name, "data-"+podName)
-	pvc.Annotations[constants.AnnotationOpenBaoOwnerUID] = string(cluster.UID)
-	pvc.Spec.Resources.Requests[corev1.ResourceStorage] = resource.MustParse(cluster.Spec.Storage.Size)
-	require.NoError(t, creator.Create(ctx, pvc))
+	pvc := &corev1.PersistentVolumeClaim{}
+	require.NoError(t, k8sClient.Get(ctx, client.ObjectKey{Namespace: cluster.Namespace, Name: "data-" + podName}, pvc))
 	pvc.Status.Conditions = []corev1.PersistentVolumeClaimCondition{{
 		Type: corev1.PersistentVolumeClaimFileSystemResizePending, Status: corev1.ConditionTrue,
 	}}
@@ -309,7 +309,7 @@ func TestStorageResizeRestartRealAPI(t *testing.T) {
 					},
 				})
 			}
-			result, err := clusterapp.ReconcileStorageResizeRestart(ctx, logr.Discard(), cluster, deps)
+			result, err := clusterapp.NewStorageResizeRestartReconciler(deps).Reconcile(ctx, logr.Discard(), cluster)
 			current := &corev1.Pod{}
 			getErr := k8sClient.Get(ctx, client.ObjectKeyFromObject(pod), current)
 			switch {

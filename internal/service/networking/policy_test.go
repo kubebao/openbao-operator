@@ -1,18 +1,19 @@
-//go:build integration
-// +build integration
-
 package networking
 
 import (
 	"testing"
 
+	"github.com/stretchr/testify/require"
+	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/intstr"
+	"k8s.io/utils/ptr"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
+	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
 )
 
 func TestBuildHTTPRoute_DefaultDoesNotSetSectionName(t *testing.T) {
@@ -151,12 +152,32 @@ func TestBuildTLSRoute_ACMEModeTargetsChallengeService(t *testing.T) {
 	}
 
 	backend := route.Spec.Rules[0].BackendRefs[0]
-	if string(backend.Name) != acmeServiceName(cluster) {
-		t.Fatalf("expected ACME backend name %q, got %q", acmeServiceName(cluster), backend.Name)
+	if string(backend.Name) != resourceidentity.ACMEServiceName(cluster) {
+		t.Fatalf("expected ACME backend name %q, got %q", resourceidentity.ACMEServiceName(cluster), backend.Name)
 	}
-	if backend.Port == nil || int32(*backend.Port) != 443 {
+	if backend.Port == nil || *backend.Port != 443 {
 		t.Fatalf("expected ACME backend port 443, got %v", backend.Port)
 	}
+}
+
+func TestGatewayRoutesTargetPublicServiceAPI(t *testing.T) {
+	cluster := newMinimalCluster("routes", "default")
+	cluster.Spec.Gateway = &openbaov1alpha1.GatewayConfig{
+		Enabled: true, Hostname: "bao.example.local",
+		GatewayRef: openbaov1alpha1.GatewayReference{Name: "traefik-gateway"},
+	}
+	want := gatewayv1.BackendObjectReference{Name: "routes-public", Port: ptr.To(gatewayv1.PortNumber(8200))}
+
+	httpRoute := buildHTTPRoute(cluster)
+	require.Len(t, httpRoute.Spec.Rules, 1)
+	require.Len(t, httpRoute.Spec.Rules[0].BackendRefs, 1)
+	require.Equal(t, want, httpRoute.Spec.Rules[0].BackendRefs[0].BackendObjectReference)
+
+	cluster.Spec.Gateway.TLSPassthrough = true
+	tlsRoute := buildTLSRoute(cluster)
+	require.Len(t, tlsRoute.Spec.Rules, 1)
+	require.Len(t, tlsRoute.Spec.Rules[0].BackendRefs, 1)
+	require.Equal(t, want, tlsRoute.Spec.Rules[0].BackendRefs[0].BackendObjectReference)
 }
 
 func TestBuildHTTPRouteBackends_ServiceSelectorsDefault(t *testing.T) {
@@ -174,8 +195,8 @@ func TestBuildHTTPRouteBackends_ServiceSelectorsDefault(t *testing.T) {
 		t.Fatalf("expected 1 backend, got %d", len(backends))
 	}
 
-	if string(backends[0].Name) != externalServiceName(cluster) {
-		t.Fatalf("expected backend name %q, got %q", externalServiceName(cluster), backends[0].Name)
+	if string(backends[0].Name) != resourceidentity.PublicServiceName(cluster) {
+		t.Fatalf("expected backend name %q, got %q", resourceidentity.PublicServiceName(cluster), backends[0].Name)
 	}
 
 	if backends[0].Weight != nil {
@@ -194,10 +215,11 @@ func TestBuildJobNetworkPolicy_DevelopmentDefaultEgressIncludesHTTPS(t *testing.
 		},
 	}
 
-	policy, err := buildJobNetworkPolicy(cluster, &apiServerInfo{ServiceNetworkCIDR: "10.0.0.0/16"})
+	policies, err := buildNetworkPolicies(cluster, &apiServerInfo{ServiceNetworkCIDR: "10.0.0.0/16"}, "openbao-operator-system", nil)
 	if err != nil {
-		t.Fatalf("buildJobNetworkPolicy() error: %v", err)
+		t.Fatalf("buildNetworkPolicies() error: %v", err)
 	}
+	policy := policies.jobs
 
 	var foundIPv4, foundIPv6 bool
 	for _, rule := range policy.Spec.Egress {
@@ -264,13 +286,12 @@ func TestBuildBackendTLSPolicy_DefaultOnlyMainService(t *testing.T) {
 		t.Fatalf("expected 1 target ref, got %d", len(policy.Spec.TargetRefs))
 	}
 
-	if string(policy.Spec.TargetRefs[0].Name) != externalServiceName(cluster) {
-		t.Fatalf("expected target ref name %q, got %q", externalServiceName(cluster), policy.Spec.TargetRefs[0].Name)
+	if string(policy.Spec.TargetRefs[0].Name) != resourceidentity.PublicServiceName(cluster) {
+		t.Fatalf("expected target ref name %q, got %q", resourceidentity.PublicServiceName(cluster), policy.Spec.TargetRefs[0].Name)
 	}
 }
 
 func TestBuildBackendTLSPolicy_AfterUpgradeCompleteOnlyMainService(t *testing.T) {
-	// After upgrade completes, GreenRevision is cleared, so only main service should be targeted
 	cluster := &openbaov1alpha1.OpenBaoCluster{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      "tls-policy-post-upgrade",
@@ -288,22 +309,20 @@ func TestBuildBackendTLSPolicy_AfterUpgradeCompleteOnlyMainService(t *testing.T)
 				Hostname: "bao.example.com",
 			},
 		},
-		Status: openbaov1alpha1.OpenBaoClusterStatus{
-			BlueGreen: &openbaov1alpha1.BlueGreenStatus{
-				BlueRevision:  "green456", // After upgrade, BlueRevision = former GreenRevision
-				GreenRevision: "",         // GreenRevision is cleared
-				Phase:         openbaov1alpha1.PhaseIdle,
-			},
-		},
+		Status: openbaov1alpha1.OpenBaoClusterStatus{AcceptedUpgradeStrategy: openbaov1alpha1.UpdateStrategyRollingUpdate},
 	}
+	cluster.Status.SetServingVoters(&openbaov1alpha1.VoterPoolIdentity{Revision: "retained"})
 
 	policy := buildBackendTLSPolicy(cluster)
 	if policy == nil {
 		t.Fatalf("expected non-nil BackendTLSPolicy")
 	}
+	if len(policy.Spec.TargetRefs) != 1 {
+		t.Fatalf("expected only the public Service, got %v", policy.Spec.TargetRefs)
+	}
 
-	if string(policy.Spec.TargetRefs[0].Name) != externalServiceName(cluster) {
-		t.Fatalf("expected target ref name %q, got %q", externalServiceName(cluster), policy.Spec.TargetRefs[0].Name)
+	if string(policy.Spec.TargetRefs[0].Name) != resourceidentity.PublicServiceName(cluster) {
+		t.Fatalf("expected target ref name %q, got %q", resourceidentity.PublicServiceName(cluster), policy.Spec.TargetRefs[0].Name)
 	}
 }
 
@@ -344,10 +363,11 @@ func TestBuildNetworkPolicy_DNSNamespace(t *testing.T) {
 				ServiceNetworkCIDR: "10.96.0.0/12",
 			}
 
-			policy, err := buildNetworkPolicy(cluster, apiInfo, "openbao-operator-system")
+			policies, err := buildNetworkPolicies(cluster, apiInfo, "openbao-operator-system", nil)
 			if err != nil {
-				t.Fatalf("buildNetworkPolicy() error: %v", err)
+				t.Fatalf("buildNetworkPolicies() error: %v", err)
 			}
+			policy := policies.workload
 
 			found := false
 			for _, rule := range policy.Spec.Egress {
@@ -405,10 +425,11 @@ func TestBuildJobNetworkPolicy_DNSNamespace(t *testing.T) {
 				},
 			}
 
-			policy, err := buildJobNetworkPolicy(cluster, &apiServerInfo{ServiceNetworkCIDR: "10.0.0.0/16"})
+			policies, err := buildNetworkPolicies(cluster, &apiServerInfo{ServiceNetworkCIDR: "10.0.0.0/16"}, "openbao-operator-system", nil)
 			if err != nil {
-				t.Fatalf("buildJobNetworkPolicy() error: %v", err)
+				t.Fatalf("buildNetworkPolicies() error: %v", err)
 			}
+			policy := policies.jobs
 
 			found := false
 			for _, rule := range policy.Spec.Egress {
@@ -447,10 +468,11 @@ func TestBuildNetworkPolicy_DNSEndpointIPs(t *testing.T) {
 		},
 	}
 
-	policy, err := buildNetworkPolicy(cluster, &apiServerInfo{ServiceNetworkCIDR: "10.96.0.0/12"}, "openbao-operator-system")
+	policies, err := buildNetworkPolicies(cluster, &apiServerInfo{ServiceNetworkCIDR: "10.96.0.0/12"}, "openbao-operator-system", nil)
 	if err != nil {
-		t.Fatalf("buildNetworkPolicy() error: %v", err)
+		t.Fatalf("buildNetworkPolicies() error: %v", err)
 	}
+	policy := policies.workload
 
 	wantCIDRs := map[string]bool{
 		"169.254.20.10/32": false,
@@ -504,10 +526,11 @@ func TestBuildJobNetworkPolicy_DNSEndpointIPs(t *testing.T) {
 		},
 	}
 
-	policy, err := buildJobNetworkPolicy(cluster, &apiServerInfo{ServiceNetworkCIDR: "10.0.0.0/16"})
+	policies, err := buildNetworkPolicies(cluster, &apiServerInfo{ServiceNetworkCIDR: "10.0.0.0/16"}, "openbao-operator-system", nil)
 	if err != nil {
-		t.Fatalf("buildJobNetworkPolicy() error: %v", err)
+		t.Fatalf("buildNetworkPolicies() error: %v", err)
 	}
+	policy := policies.jobs
 
 	found := false
 	for _, rule := range policy.Spec.Egress {
@@ -573,10 +596,11 @@ func TestBuildNetworkPolicy_TrustedIngressPeers(t *testing.T) {
 		},
 	}
 
-	policy, err := buildNetworkPolicy(cluster, &apiServerInfo{ServiceNetworkCIDR: "10.96.0.0/12"}, "openbao-operator-system")
+	policies, err := buildNetworkPolicies(cluster, &apiServerInfo{ServiceNetworkCIDR: "10.96.0.0/12"}, "openbao-operator-system", nil)
 	if err != nil {
-		t.Fatalf("buildNetworkPolicy() error: %v", err)
+		t.Fatalf("buildNetworkPolicies() error: %v", err)
 	}
+	policy := policies.workload
 
 	var foundNamespaceOnly bool
 	var foundNamespaceAndPod bool
@@ -627,10 +651,11 @@ func TestBuildNetworkPolicy_GatewayDoesNotImplicitlyAllowGatewayNamespace(t *tes
 		},
 	}
 
-	policy, err := buildNetworkPolicy(cluster, &apiServerInfo{ServiceNetworkCIDR: "10.96.0.0/12"}, "openbao-operator-system")
+	policies, err := buildNetworkPolicies(cluster, &apiServerInfo{ServiceNetworkCIDR: "10.96.0.0/12"}, "openbao-operator-system", nil)
 	if err != nil {
-		t.Fatalf("buildNetworkPolicy() error: %v", err)
+		t.Fatalf("buildNetworkPolicies() error: %v", err)
 	}
+	policy := policies.workload
 
 	for _, rule := range policy.Spec.Ingress {
 		if !networkPolicyRuleAllowsPort(rule.Ports, constants.PortAPI) {
@@ -647,56 +672,50 @@ func TestBuildNetworkPolicy_GatewayDoesNotImplicitlyAllowGatewayNamespace(t *tes
 }
 
 func TestBuildNetworkPolicy_TrustedIngressPeersAllowMetricsListenerPort(t *testing.T) {
-	cluster := &openbaov1alpha1.OpenBaoCluster{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "trusted-metrics",
-			Namespace: "openbao",
-		},
-		Spec: openbaov1alpha1.OpenBaoClusterSpec{
-			Observability: &openbaov1alpha1.ObservabilityConfig{
-				Metrics: &openbaov1alpha1.MetricsConfig{
-					Enabled:       true,
-					ScrapeProfile: metricsScrapeProfileAllNode,
-					MetricsOnlyListener: &openbaov1alpha1.MetricsOnlyListenerConfig{
-						Port: 9202,
-					},
-				},
-			},
-			Network: &openbaov1alpha1.NetworkConfig{
-				TrustedIngressPeers: []networkingv1.NetworkPolicyPeer{
-					{
-						NamespaceSelector: &metav1.LabelSelector{
-							MatchLabels: map[string]string{
-								"kubernetes.io/metadata.name": "monitoring",
-							},
-						},
-					},
-				},
-			},
-		},
-	}
-
-	policy, err := buildNetworkPolicy(cluster, &apiServerInfo{ServiceNetworkCIDR: "10.96.0.0/12"}, "openbao-operator-system")
-	if err != nil {
-		t.Fatalf("buildNetworkPolicy() error: %v", err)
-	}
-
-	var foundMonitoringRule bool
-	for _, rule := range policy.Spec.Ingress {
-		if !networkPolicyRuleAllowsPort(rule.Ports, constants.PortAPI) ||
-			!networkPolicyRuleAllowsPort(rule.Ports, 9202) {
-			continue
-		}
-		for _, peer := range rule.From {
-			if peer.NamespaceSelector != nil &&
-				peer.NamespaceSelector.MatchLabels["kubernetes.io/metadata.name"] == "monitoring" {
-				foundMonitoringRule = true
+	for _, tc := range []struct {
+		name, profile string
+		enabled       *bool
+		port          int32
+		want          []int32
+	}{
+		{"all nodes", "AllNodes", nil, 9202, []int32{8200, 9202}},
+		{"active", "Active", ptr.To(true), 9202, []int32{8200, 9202}},
+		{"new port", "Active", ptr.To(true), 9203, []int32{8200, 9203}},
+		{"withdraw", "Active", ptr.To(false), 9202, []int32{8200}},
+		{"default", "Active", nil, 9202, []int32{8200}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cluster := newMinimalCluster("trusted-metrics", "openbao")
+			cluster.Spec.Observability = &openbaov1alpha1.ObservabilityConfig{Metrics: &openbaov1alpha1.MetricsConfig{
+				Enabled: true, ScrapeProfile: tc.profile,
+				MetricsOnlyListener: &openbaov1alpha1.MetricsOnlyListenerConfig{Enabled: tc.enabled, Port: tc.port},
+			}}
+			cluster.Spec.Network = &openbaov1alpha1.NetworkConfig{TrustedIngressPeers: []networkingv1.NetworkPolicyPeer{ingressPeer("monitoring")}}
+			policies, err := buildNetworkPolicies(cluster, &apiServerInfo{ServiceNetworkCIDR: "10.96.0.0/12"}, "openbao-operator-system", nil)
+			require.NoError(t, err)
+			var grants [][]int32
+			for _, rule := range policies.workload.Spec.Ingress {
+				for _, peer := range rule.From {
+					if peer.NamespaceSelector == nil || peer.NamespaceSelector.MatchLabels["kubernetes.io/metadata.name"] != "monitoring" {
+						continue
+					}
+					require.Len(t, rule.From, 1)
+					require.Nil(t, peer.PodSelector)
+					require.Nil(t, peer.IPBlock)
+					var ports []int32
+					for _, port := range rule.Ports {
+						require.Equal(t, ptr.To(corev1.ProtocolTCP), port.Protocol)
+						require.NotNil(t, port.Port)
+						require.Equal(t, intstr.Int, port.Port.Type)
+						require.Nil(t, port.EndPort)
+						ports = append(ports, port.Port.IntVal)
+					}
+					grants = append(grants, ports)
+				}
 			}
-		}
-	}
-
-	if !foundMonitoringRule {
-		t.Fatal("expected trusted monitoring peer to allow API and metrics listener ports")
+			require.Len(t, grants, 1)
+			require.ElementsMatch(t, tc.want, grants[0])
+		})
 	}
 }
 
@@ -714,10 +733,11 @@ func TestBuildNetworkPolicy_IngressEnabledDoesNotAllowUnrestrictedAPIIngress(t *
 		},
 	}
 
-	policy, err := buildNetworkPolicy(cluster, &apiServerInfo{ServiceNetworkCIDR: "10.96.0.0/12"}, "openbao-operator-system")
+	policies, err := buildNetworkPolicies(cluster, &apiServerInfo{ServiceNetworkCIDR: "10.96.0.0/12"}, "openbao-operator-system", nil)
 	if err != nil {
-		t.Fatalf("buildNetworkPolicy() error: %v", err)
+		t.Fatalf("buildNetworkPolicies() error: %v", err)
 	}
+	policy := policies.workload
 
 	for i, rule := range policy.Spec.Ingress {
 		if !networkPolicyRuleAllowsPort(rule.Ports, constants.PortAPI) {

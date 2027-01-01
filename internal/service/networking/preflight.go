@@ -17,6 +17,7 @@ import (
 	operatorerrors "github.com/kubebao/openbao-operator/internal/platform/errors"
 	"github.com/kubebao/openbao-operator/internal/platform/openbaotls"
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 )
 
 var (
@@ -28,8 +29,9 @@ const (
 	acmePreflightDNSTimeout = 2 * time.Second
 )
 
-func (m *Manager) runACMEPreflight(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) error {
-	if !usesACMEMode(cluster) {
+// ValidateACMEPreflight checks the gateway, domain names and trust bundle for ACME.
+func (m *Manager) ValidateACMEPreflight(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) error {
+	if !portworkload.ACMEChallengeRequired(cluster) {
 		return nil
 	}
 
@@ -59,12 +61,6 @@ func (m *Manager) runACMEPreflight(ctx context.Context, logger logr.Logger, clus
 	}
 
 	return nil
-}
-
-// ValidateACMEPreflight exposes the ACME-specific preflight checks used by infra
-// reconciliation so other controller surfaces can report the same contract.
-func (m *Manager) ValidateACMEPreflight(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) error {
-	return m.runACMEPreflight(ctx, logger, cluster)
 }
 
 func (m *Manager) preflightACMEDomainResolvability(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) error {

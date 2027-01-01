@@ -17,9 +17,11 @@ import (
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	operatorerrors "github.com/kubebao/openbao-operator/internal/platform/errors"
 	"github.com/kubebao/openbao-operator/internal/platform/openbaotls"
+	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceownership"
 	portauth "github.com/kubebao/openbao-operator/internal/port/auth"
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 )
 
 const (
@@ -68,29 +70,11 @@ func NewManager(clientset kubernetes.Interface, clientFactoryProvider ClientFact
 // This is called during Day 2 operations (e.g., when replicas or autopilot config changes).
 // It handles authentication via root token (non-SelfInit) or JWT (SelfInit).
 // JWT authentication uses the cluster's selected shared or target-specific mode.
-func (m *Manager) ReconcileAutopilotConfig(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) error {
+func (m *Manager) ReconcileAutopilotConfig(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, desired portopenbao.AutopilotConfig) error {
 	// Only reconcile if cluster is initialized
 	if !cluster.Status.Initialized {
 		return nil
 	}
-
-	// Log the Profile and replicas being used for debugging
-	logger.V(1).Info("Reconciling autopilot config",
-		"profile", cluster.Spec.Profile,
-		"replicas", cluster.Spec.Replicas,
-		"cluster", cluster.Name,
-	)
-
-	// Build desired Autopilot configuration
-	desiredConfig := portopenbao.BuildAutopilotConfig(cluster)
-
-	// Log the calculated min_quorum for debugging
-	logger.V(1).Info("Calculated autopilot config",
-		"min_quorum", desiredConfig.MinQuorum,
-		"cleanup_dead_servers", desiredConfig.CleanupDeadServers,
-		"profile", cluster.Spec.Profile,
-		"replicas", cluster.Spec.Replicas,
-	)
 
 	// Get authenticated client
 	// For SelfInit clusters, use ClientManager which handles JWT authentication
@@ -127,7 +111,7 @@ func (m *Manager) ReconcileAutopilotConfig(ctx context.Context, logger logr.Logg
 		}
 	}
 
-	return m.configureAutopilotWithClient(ctx, logger, client, cluster, nil)
+	return m.configureAutopilotWithClient(ctx, logger, client, desired, nil)
 }
 
 // PrepareVoterStepDown binds the authenticated request to the selected Pod.
@@ -156,17 +140,17 @@ func (m *Manager) PrepareVoterStepDown(
 	return c.PrepareLocalStepDown(ctx)
 }
 
-// PrepareScaleDown stages a single safe scale-down step by reconciling the
-// target autopilot configuration, stepping the victim leader down when needed,
-// and removing the departing Raft peer before the StatefulSet shrinks.
-func (m *Manager) PrepareScaleDown(
+// RemoveVoterForScaleDown reconciles Autopilot and removes the last voter
+// ordinal. If it leads, request a step-down and wait for a later pass.
+// Only a successful removal response acknowledges the change.
+func (m *Manager) RemoveVoterForScaleDown(
 	ctx context.Context,
 	logger logr.Logger,
 	cluster *openbaov1alpha1.OpenBaoCluster,
 	statefulSetName string,
 	currentReplicas int32,
 	desiredReplicas int32,
-	check func(context.Context) error,
+	authorize func(context.Context) error,
 ) (bool, error) {
 	if currentReplicas <= desiredReplicas {
 		return false, nil
@@ -177,7 +161,7 @@ func (m *Manager) PrepareScaleDown(
 	if strings.TrimSpace(statefulSetName) == "" {
 		return false, fmt.Errorf("statefulset name is required")
 	}
-	if check == nil {
+	if authorize == nil {
 		return false, fmt.Errorf("scale-down check is required")
 	}
 
@@ -186,11 +170,10 @@ func (m *Manager) PrepareScaleDown(
 		return false, fmt.Errorf("failed to create authenticated OpenBao client for safe scale down: %w", err)
 	}
 
-	scaleStepCluster := cluster.DeepCopy()
-	scaleStepCluster.Spec.Replicas = desiredReplicas
+	step := portopenbao.ManagedAutopilot(&cluster.Spec, desiredReplicas)
 	var refused error
-	err = m.configureAutopilotWithClient(ctx, logger, client, scaleStepCluster, func(checkCtx context.Context) error {
-		refused = check(checkCtx)
+	err = m.configureAutopilotWithClient(ctx, logger, client, step, func(checkCtx context.Context) error {
+		refused = authorize(checkCtx)
 		return refused
 	})
 	// An earlier pass may have removed the peer. Read the membership before
@@ -233,7 +216,7 @@ func (m *Manager) PrepareScaleDown(
 		return false, fmt.Errorf("cannot prepare removal of voter %s: %w", victimPodName, refused)
 	}
 
-	if err := check(configCtx); err != nil {
+	if err := authorize(configCtx); err != nil {
 		return false, err
 	}
 	if decision.Action == portopenbao.RaftPeerStepDown {
@@ -255,18 +238,16 @@ func (m *Manager) PrepareScaleDown(
 	return true, nil
 }
 
-// PrepareReadReplicaScaleDown stages a single safe steady-state read-replica
-// scale-down step by removing the departing non-voter before the StatefulSet
-// shrinks. Unlike voter scale-down, there is no leader step-down or autopilot
-// min_quorum adjustment.
-func (m *Manager) PrepareReadReplicaScaleDown(
+// RemoveReadReplicaForScaleDown removes the departing non-voter before the
+// StatefulSet shrinks. It leaves leadership and Autopilot unchanged.
+func (m *Manager) RemoveReadReplicaForScaleDown(
 	ctx context.Context,
 	logger logr.Logger,
 	cluster *openbaov1alpha1.OpenBaoCluster,
 	statefulSetName string,
 	currentReplicas int32,
 	desiredReplicas int32,
-	check func(context.Context) error,
+	authorize func(context.Context) error,
 ) error {
 	if currentReplicas <= desiredReplicas {
 		return nil
@@ -277,7 +258,7 @@ func (m *Manager) PrepareReadReplicaScaleDown(
 	if strings.TrimSpace(statefulSetName) == "" {
 		return fmt.Errorf("statefulset name is required")
 	}
-	if check == nil {
+	if authorize == nil {
 		return fmt.Errorf("scale-down check is required")
 	}
 
@@ -309,7 +290,7 @@ func (m *Manager) PrepareReadReplicaScaleDown(
 		)
 	}
 
-	if err := check(configCtx); err != nil {
+	if err := authorize(configCtx); err != nil {
 		return err
 	}
 	logger.Info("Removing read-replica Raft peer before scale down", "victim", victimPodName, "node_id", decision.ServerID)
@@ -413,20 +394,14 @@ func (m *Manager) ConfigureAutopilot(ctx context.Context, logger logr.Logger, cl
 }
 
 func (m *Manager) configureAutopilotWithClient(
-	ctx context.Context, logger logr.Logger, client Client, cluster *openbaov1alpha1.OpenBaoCluster,
+	ctx context.Context, logger logr.Logger, client Client, desiredConfig portopenbao.AutopilotConfig,
 	check func(context.Context) error,
 ) error {
 	if client == nil {
 		return fmt.Errorf("OpenBao client is required")
 	}
-	if cluster == nil {
-		return fmt.Errorf("cluster is required")
-	}
-
-	desiredConfig := portopenbao.BuildAutopilotConfig(cluster)
 
 	logger.V(1).Info("Reconciling Raft Autopilot configuration",
-		"cluster", cluster.Name,
 		"cleanup_dead_servers", desiredConfig.CleanupDeadServers,
 		"dead_server_last_contact_threshold", desiredConfig.DeadServerLastContactThreshold,
 		"min_quorum", desiredConfig.MinQuorum,
@@ -635,24 +610,10 @@ func (m *Manager) clientFactory(clusterKey string, caCert []byte, tlsServerName 
 // StatefulSet pod names (e.g. "<cluster>-<revision>-0"), so "<cluster>-0" may not exist.
 func autopilotBaseURL(cluster *openbaov1alpha1.OpenBaoCluster) string {
 	serviceName := cluster.Name
-	if clusterNeedsExternalService(cluster) {
+	if portworkload.PublicServiceRequired(cluster) {
 		// When present, the external Service stays stable across rolling and blue/green strategies.
-		serviceName = cluster.Name + "-public"
+		serviceName = resourceidentity.PublicServiceName(cluster)
 	}
 
 	return fmt.Sprintf("https://%s.%s.svc:%d", serviceName, cluster.Namespace, portAPI)
-}
-
-func clusterNeedsExternalService(cluster *openbaov1alpha1.OpenBaoCluster) bool {
-	if cluster == nil {
-		return false
-	}
-
-	if cluster.Spec.Service != nil {
-		return true
-	}
-	if cluster.Spec.Ingress != nil && cluster.Spec.Ingress.Enabled {
-		return true
-	}
-	return cluster.Spec.Gateway != nil && cluster.Spec.Gateway.Enabled
 }

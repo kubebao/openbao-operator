@@ -8,6 +8,7 @@ import (
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	recon "github.com/kubebao/openbao-operator/internal/platform/reconcile"
+	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
 )
 
 // Manager handles OpenBao cluster initialization.
@@ -28,26 +29,27 @@ type PublishedSelfInit struct {
 
 // AutopilotRuntime exposes day-2 autopilot reconciliation capabilities used by workload orchestration.
 type AutopilotRuntime interface {
-	ReconcileAutopilotConfig(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) error
+	ReconcileAutopilotConfig(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, desired portopenbao.AutopilotConfig) error
 }
 
-// ScaleDownRuntime exposes authenticated Raft membership operations used to
-// stage safe cluster scale-downs one replica at a time. Call check after
-// remote reads and before each change to Autopilot or Raft. Report removed
-// only if this call received a successful peer removal response. Observing
-// a missing peer cannot establish that the removal committed.
+// ScaleDownRuntime changes Raft membership one voter at a time.
 type ScaleDownRuntime interface {
-	PrepareScaleDown(
+	// RemoveVoterForScaleDown can update Autopilot, request a leader
+	// step-down or remove the last ordinal. Call authorize after remote
+	// reads and before each write. Return true only if this call received
+	// a successful removal response. An absent peer gives no acknowledgement.
+	RemoveVoterForScaleDown(
 		ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster,
-		statefulSetName string, currentReplicas, desiredReplicas int32, check func(context.Context) error,
-	) (removed bool, err error)
+		statefulSetName string, currentReplicas, desiredReplicas int32, authorize func(context.Context) error,
+	) (voterRemovalAcknowledged bool, err error)
 }
 
-// ReadReplicaScaleDownRuntime exposes authenticated non-voter membership
-// operations. Call check after reading membership and before removing a peer.
+// ReadReplicaScaleDownRuntime removes a non-voter before the reader pool shrinks.
 type ReadReplicaScaleDownRuntime interface {
-	PrepareReadReplicaScaleDown(
+	// RemoveReadReplicaForScaleDown calls authorize after reading membership
+	// and before removal. If the peer is absent, it returns without a Raft write.
+	RemoveReadReplicaForScaleDown(
 		ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster,
-		statefulSetName string, currentReplicas, desiredReplicas int32, check func(context.Context) error,
+		statefulSetName string, currentReplicas, desiredReplicas int32, authorize func(context.Context) error,
 	) error
 }

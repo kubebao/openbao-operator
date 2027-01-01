@@ -30,6 +30,7 @@ import (
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	"github.com/kubebao/openbao-operator/internal/platform/testutil/robustness"
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 )
 
 // testLogger returns a no-op logger for testing.
@@ -62,11 +63,9 @@ func operationLockConflictOnce(
 						latest.Status.OperationLock = currentOwner.DeepCopy()
 						require.NoError(t, c.Status().Update(ctx, latest))
 						probe.injected = true
-						return apierrors.NewConflict(
-							schema.GroupResource{Group: openbaov1alpha1.GroupVersion.Group, Resource: "openbaoclusters"},
-							cluster.Name,
-							errors.New("operation lock owner changed"),
-						)
+						err := c.Status().Patch(ctx, obj, patch, opts...)
+						require.True(t, apierrors.IsConflict(err), "stale operation lock patch returned %v", err)
+						return err
 					}
 				}
 			}
@@ -233,7 +232,8 @@ func TestReconcilePending(t *testing.T) {
 		Spec: openbaov1alpha1.OpenBaoRestoreSpec{
 			Cluster: "test-cluster",
 			Source: openbaov1alpha1.RestoreSource{
-				Key: "backup-key",
+				AllowUnverifiedSnapshot: true,
+				Key:                     "backup-key",
 			},
 		},
 		Status: openbaov1alpha1.OpenBaoRestoreStatus{
@@ -276,7 +276,8 @@ func TestReconcilePending_AfterGet(t *testing.T) {
 		Spec: openbaov1alpha1.OpenBaoRestoreSpec{
 			Cluster: "test-cluster",
 			Source: openbaov1alpha1.RestoreSource{
-				Key: "backup-key",
+				AllowUnverifiedSnapshot: true,
+				Key:                     "backup-key",
 			},
 		},
 		Status: openbaov1alpha1.OpenBaoRestoreStatus{
@@ -369,6 +370,63 @@ func TestReconcilePhaseRouting(t *testing.T) {
 	}
 }
 
+func TestRestoreWithoutDigestFailsBeforeReadingTarget(t *testing.T) {
+	scheme := runtime.NewScheme()
+	require.NoError(t, openbaov1alpha1.AddToScheme(scheme))
+	restore := &openbaov1alpha1.OpenBaoRestore{ObjectMeta: metav1.ObjectMeta{Name: "restore", Namespace: "default"}}
+	restore.Spec.Cluster = "missing"
+	restore.Spec.Source.Key = "snapshot.snap"
+	restore.Status.Phase = openbaov1alpha1.RestorePhaseValidating
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(restore).WithStatusSubresource(restore).Build()
+	m := &Manager{client: c, reader: c}
+
+	_, err := m.handleValidating(t.Context(), logr.Discard(), restore)
+	require.NoError(t, err)
+	require.Equal(t, openbaov1alpha1.RestorePhaseFailed, restore.Status.Phase)
+	require.Contains(t, restore.Status.Message, "spec.source.expectedDigest is required")
+}
+
+func TestValidateClusterRequiresVerifiedHandoff(t *testing.T) {
+	scheme := runtime.NewScheme()
+	require.NoError(t, openbaov1alpha1.AddToScheme(scheme))
+	restore := &openbaov1alpha1.OpenBaoRestore{ObjectMeta: metav1.ObjectMeta{Name: "restore", Namespace: "default"}}
+	restore.Spec.Cluster = "promoted-cluster"
+	restore.Spec.Source.AllowUnverifiedSnapshot = true
+
+	for _, tc := range []struct {
+		name, revision, candidate, wantErr string
+	}{
+		{name: "verified retained pool", revision: "retained"},
+		{name: "handoff not verified", wantErr: "verify the RollingUpdate handoff"},
+		{name: "different serving record", revision: "other", wantErr: "verify restore target"},
+		{name: "candidate still recorded", revision: "retained", candidate: "candidate", wantErr: "verify restore target"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cluster := &openbaov1alpha1.OpenBaoCluster{
+				ObjectMeta: metav1.ObjectMeta{Name: restore.Spec.Cluster, Namespace: restore.Namespace},
+			}
+			cluster.Status.AcceptedUpgradeStrategy = openbaov1alpha1.UpdateStrategyRollingUpdate
+			cluster.Status.BlueGreen = &openbaov1alpha1.BlueGreenStatus{
+				Phase: openbaov1alpha1.PhaseIdle, BlueRevision: "retained", GreenRevision: tc.candidate,
+			}
+			if tc.revision != "" {
+				cluster.Status.SetServingVoters(&openbaov1alpha1.VoterPoolIdentity{Revision: tc.revision})
+			}
+			m := &Manager{reader: fake.NewClientBuilder().WithScheme(scheme).WithObjects(cluster).Build()}
+			target, result, err := m.reconcileTargetPrerequisites(t.Context(), testLogger(), restore)
+			require.Nil(t, result)
+			if tc.wantErr != "" {
+				require.ErrorContains(t, err, tc.wantErr)
+				require.Nil(t, target)
+				return
+			}
+			require.NoError(t, err)
+			require.NotNil(t, target)
+			require.Equal(t, restore.Spec.Cluster+"-retained", portworkload.StableVoterStatefulSetName(target))
+		})
+	}
+}
+
 func TestValidateClusterState_AllowsAdministratorManagedReadReplicas(t *testing.T) {
 	scheme := runtime.NewScheme()
 	require.NoError(t, openbaov1alpha1.AddToScheme(scheme))
@@ -429,7 +487,7 @@ func TestValidateClusterState_AllowsAdministratorManagedReadReplicas(t *testing.
 		Build()
 
 	mgr := NewManager(k8sClient, scheme, nil, security.NewImageVerifier(testLogger(), k8sClient, nil), "")
-	result, err := mgr.validateClusterState(context.Background(), testLogger(), restore, cluster)
+	result, err := mgr.failIfTargetUnready(context.Background(), testLogger(), restore, cluster)
 	require.NoError(t, err)
 	require.Nil(t, result)
 
@@ -450,9 +508,9 @@ func TestReconcileTerminalPhase_ReleasesOperationLock(t *testing.T) {
 		},
 		Status: openbaov1alpha1.OpenBaoClusterStatus{
 			OperationLock: &openbaov1alpha1.OperationLockStatus{
-				Operation: openbaov1alpha1.ClusterOperationRestore,
-				Holder:    constants.ControllerNameOpenBaoRestore + "/test-restore",
-				Message:   "restore default/test-restore",
+				Operation:  openbaov1alpha1.ClusterOperationRestore,
+				Holder:     constants.ControllerNameOpenBaoRestore + "/test-restore",
+				RequestUID: "test-restore-uid",
 			},
 		},
 	}
@@ -466,7 +524,8 @@ func TestReconcileTerminalPhase_ReleasesOperationLock(t *testing.T) {
 		Spec: openbaov1alpha1.OpenBaoRestoreSpec{
 			Cluster: "test-cluster",
 			Source: openbaov1alpha1.RestoreSource{
-				Key: "snapshot-key",
+				AllowUnverifiedSnapshot: true,
+				Key:                     "snapshot-key",
 			},
 		},
 		Status: openbaov1alpha1.OpenBaoRestoreStatus{
@@ -516,9 +575,9 @@ func TestReconcileTerminalPhase_RetriesLockReleaseAfterTransientFailure(t *testi
 		},
 		Status: openbaov1alpha1.OpenBaoClusterStatus{
 			OperationLock: &openbaov1alpha1.OperationLockStatus{
-				Operation: openbaov1alpha1.ClusterOperationRestore,
-				Holder:    constants.ControllerNameOpenBaoRestore + "/test-restore",
-				Message:   "restore default/test-restore",
+				Operation:  openbaov1alpha1.ClusterOperationRestore,
+				Holder:     constants.ControllerNameOpenBaoRestore + "/test-restore",
+				RequestUID: "test-restore-uid",
 			},
 		},
 	}
@@ -532,7 +591,8 @@ func TestReconcileTerminalPhase_RetriesLockReleaseAfterTransientFailure(t *testi
 		Spec: openbaov1alpha1.OpenBaoRestoreSpec{
 			Cluster: "test-cluster",
 			Source: openbaov1alpha1.RestoreSource{
-				Key: "snapshot-key",
+				AllowUnverifiedSnapshot: true,
+				Key:                     "snapshot-key",
 			},
 		},
 		Status: openbaov1alpha1.OpenBaoRestoreStatus{
@@ -625,7 +685,8 @@ func TestHandleValidating_ForceRetryUsesCurrentNonRestoreOwner(t *testing.T) {
 			OverrideOperationLock: true,
 			Force:                 true,
 			Source: openbaov1alpha1.RestoreSource{
-				Key: "snapshot-key",
+				AllowUnverifiedSnapshot: true,
+				Key:                     "snapshot-key",
 			},
 		},
 		Status: openbaov1alpha1.OpenBaoRestoreStatus{
@@ -652,13 +713,21 @@ func TestHandleValidating_ForceRetryUsesCurrentNonRestoreOwner(t *testing.T) {
 
 	result, err := mgr.handleValidating(context.Background(), testLogger(), restore)
 	require.NoError(t, err)
-	assert.True(t, result.RequeueAfter > 0)
+	assert.Equal(t, restoreRequeueImmediately, result.RequeueAfter)
 	assert.True(t, conflictProbe.injected, "expected the first acquire patch to conflict")
 	assert.Equal(t, 2, conflictProbe.patchAttempts, "expected the acquire to retry after the conflict")
+
+	updatedCluster := &openbaov1alpha1.OpenBaoCluster{}
+	require.NoError(t, k8sClient.Get(t.Context(), client.ObjectKeyFromObject(cluster), updatedCluster))
+	require.NotNil(t, updatedCluster.Status.OperationLock)
+	assert.Equal(t, openbaov1alpha1.ClusterOperationRestore, updatedCluster.Status.OperationLock.Operation)
+	assert.Equal(t, restore.UID, updatedCluster.Status.OperationLock.RequestUID)
 
 	updatedRestore := &openbaov1alpha1.OpenBaoRestore{}
 	require.NoError(t, k8sClient.Get(context.Background(), types.NamespacedName{Name: "test-restore", Namespace: "default"}, updatedRestore))
 	assert.Equal(t, openbaov1alpha1.RestorePhaseRunning, updatedRestore.Status.Phase)
+	require.NotNil(t, updatedRestore.Status.Execution)
+	assert.Equal(t, cluster.UID, updatedRestore.Status.Execution.TargetUID)
 
 	foundOverrideCondition := false
 	for i := range updatedRestore.Status.Conditions {
@@ -710,7 +779,8 @@ func TestHandleValidating_ForceRetryDoesNotReplaceCurrentRestoreOwner(t *testing
 			OverrideOperationLock: true,
 			Force:                 true,
 			Source: openbaov1alpha1.RestoreSource{
-				Key: "snapshot-key",
+				AllowUnverifiedSnapshot: true,
+				Key:                     "snapshot-key",
 			},
 		},
 		Status: openbaov1alpha1.OpenBaoRestoreStatus{
@@ -737,15 +807,13 @@ func TestHandleValidating_ForceRetryDoesNotReplaceCurrentRestoreOwner(t *testing
 
 	result, err := mgr.handleValidating(context.Background(), testLogger(), restore)
 	require.NoError(t, err)
-	assert.True(t, result.RequeueAfter > 0)
+	assert.Equal(t, constants.RequeueShort, result.RequeueAfter)
 	assert.True(t, conflictProbe.injected, "expected the first acquire patch to conflict")
 	assert.Equal(t, 1, conflictProbe.patchAttempts, "expected the retry to reject the current restore owner before patching")
 
 	updatedCluster := &openbaov1alpha1.OpenBaoCluster{}
 	require.NoError(t, k8sClient.Get(context.Background(), client.ObjectKeyFromObject(cluster), updatedCluster))
-	require.NotNil(t, updatedCluster.Status.OperationLock)
-	assert.Equal(t, currentOwner.Operation, updatedCluster.Status.OperationLock.Operation)
-	assert.Equal(t, currentOwner.Holder, updatedCluster.Status.OperationLock.Holder)
+	assert.Equal(t, currentOwner, updatedCluster.Status.OperationLock)
 
 	updatedRestore := &openbaov1alpha1.OpenBaoRestore{}
 	require.NoError(t, k8sClient.Get(context.Background(), client.ObjectKeyFromObject(restore), updatedRestore))
@@ -787,7 +855,8 @@ func TestHandleValidating_SetsActionableOperationLockWaitMessage(t *testing.T) {
 			Cluster:     "test-cluster",
 			JWTAuthRole: "restore-role",
 			Source: openbaov1alpha1.RestoreSource{
-				Key: "snapshot-key",
+				AllowUnverifiedSnapshot: true,
+				Key:                     "snapshot-key",
 			},
 		},
 		Status: openbaov1alpha1.OpenBaoRestoreStatus{
@@ -807,7 +876,7 @@ func TestHandleValidating_SetsActionableOperationLockWaitMessage(t *testing.T) {
 
 	result, err := mgr.handleValidating(context.Background(), testLogger(), restore)
 	require.NoError(t, err)
-	assert.True(t, result.RequeueAfter > 0)
+	assert.Equal(t, constants.RequeueShort, result.RequeueAfter)
 
 	updated := &openbaov1alpha1.OpenBaoRestore{}
 	require.NoError(t, k8sClient.Get(context.Background(), types.NamespacedName{Name: "test-restore", Namespace: "default"}, updated))
@@ -846,7 +915,8 @@ func TestHandleRunning_RestoreJobAlreadyExistsDuringCreate(t *testing.T) {
 			Image:       "ghcr.io/example/restore:0.1.0",
 			JWTAuthRole: "restore",
 			Source: openbaov1alpha1.RestoreSource{
-				Key: "snapshot-key",
+				AllowUnverifiedSnapshot: true,
+				Key:                     "snapshot-key",
 				Target: openbaov1alpha1.BackupTarget{
 					Endpoint: "https://s3.example.com",
 					Bucket:   "example-backups",
@@ -1011,9 +1081,9 @@ func TestHandleRunning_FailedJobSetsActionableMessage(t *testing.T) {
 		},
 		Status: openbaov1alpha1.OpenBaoClusterStatus{
 			OperationLock: &openbaov1alpha1.OperationLockStatus{
-				Operation: openbaov1alpha1.ClusterOperationRestore,
-				Holder:    constants.ControllerNameOpenBaoRestore + "/test-restore",
-				Message:   "restore default/test-restore",
+				Operation:  openbaov1alpha1.ClusterOperationRestore,
+				Holder:     constants.ControllerNameOpenBaoRestore + "/test-restore",
+				RequestUID: "test-restore-uid",
 			},
 		},
 	}
@@ -1027,7 +1097,8 @@ func TestHandleRunning_FailedJobSetsActionableMessage(t *testing.T) {
 		Spec: openbaov1alpha1.OpenBaoRestoreSpec{
 			Cluster: "test-cluster",
 			Source: openbaov1alpha1.RestoreSource{
-				Key: "snapshot-key",
+				AllowUnverifiedSnapshot: true,
+				Key:                     "snapshot-key",
 			},
 		},
 		Status: openbaov1alpha1.OpenBaoRestoreStatus{
@@ -1089,7 +1160,8 @@ func TestReconcilePending_AddsFinalizerThenPatchesStatus(t *testing.T) {
 		Spec: openbaov1alpha1.OpenBaoRestoreSpec{
 			Cluster: "test-cluster",
 			Source: openbaov1alpha1.RestoreSource{
-				Key: "backup-key",
+				AllowUnverifiedSnapshot: true,
+				Key:                     "backup-key",
 			},
 		},
 		Status: openbaov1alpha1.OpenBaoRestoreStatus{
@@ -1124,7 +1196,8 @@ func TestValidatingClusterNotFound(t *testing.T) {
 		Spec: openbaov1alpha1.OpenBaoRestoreSpec{
 			Cluster: "nonexistent-cluster",
 			Source: openbaov1alpha1.RestoreSource{
-				Key: "backup-key",
+				AllowUnverifiedSnapshot: true,
+				Key:                     "backup-key",
 			},
 		},
 		Status: openbaov1alpha1.OpenBaoRestoreStatus{
@@ -1181,7 +1254,8 @@ func TestValidatingUninitializedCluster(t *testing.T) {
 		Spec: openbaov1alpha1.OpenBaoRestoreSpec{
 			Cluster: "test-cluster",
 			Source: openbaov1alpha1.RestoreSource{
-				Key: "backup-key",
+				AllowUnverifiedSnapshot: true,
+				Key:                     "backup-key",
 			},
 			Force: false, // Force is not set
 		},
@@ -1240,7 +1314,8 @@ func TestValidatingNoAuthentication(t *testing.T) {
 		Spec: openbaov1alpha1.OpenBaoRestoreSpec{
 			Cluster: "test-cluster",
 			Source: openbaov1alpha1.RestoreSource{
-				Key: "backup-key",
+				AllowUnverifiedSnapshot: true,
+				Key:                     "backup-key",
 			},
 			// JWTAuthRole and TokenSecretRef are NOT set
 		},
@@ -1304,7 +1379,8 @@ func TestHandleValidating_RejectsUnlabeledStaticRestoreTokenSecret(t *testing.T)
 			Cluster:        "test-cluster",
 			TokenSecretRef: &corev1.LocalObjectReference{Name: "restore-token"},
 			Source: openbaov1alpha1.RestoreSource{
-				Key: "backup-key",
+				AllowUnverifiedSnapshot: true,
+				Key:                     "backup-key",
 				Target: openbaov1alpha1.BackupTarget{
 					Provider: "s3",
 					Bucket:   "backups",
@@ -1378,7 +1454,8 @@ func TestHandleValidating_AcceptsLabeledStaticRestoreTokenSecret(t *testing.T) {
 			Cluster:        "test-cluster",
 			TokenSecretRef: &corev1.LocalObjectReference{Name: "restore-token"},
 			Source: openbaov1alpha1.RestoreSource{
-				Key: "backup-key",
+				AllowUnverifiedSnapshot: true,
+				Key:                     "backup-key",
 				Target: openbaov1alpha1.BackupTarget{
 					Provider: "s3",
 					Bucket:   "backups",
@@ -1455,7 +1532,8 @@ func TestHandleValidating_SetsRestoreConfigurationConditionForAmbientIdentity(t 
 			Cluster:     "test-cluster",
 			JWTAuthRole: "restore-role",
 			Source: openbaov1alpha1.RestoreSource{
-				Key: "backup-key",
+				AllowUnverifiedSnapshot: true,
+				Key:                     "backup-key",
 				Target: openbaov1alpha1.BackupTarget{
 					Provider: "s3",
 					Bucket:   "backups",
@@ -1591,7 +1669,8 @@ func TestBuildRestoreEnvVars(t *testing.T) {
 	restore := &openbaov1alpha1.OpenBaoRestore{
 		Spec: openbaov1alpha1.OpenBaoRestoreSpec{
 			Source: openbaov1alpha1.RestoreSource{
-				Key: "backup-2024-01-01.snap",
+				AllowUnverifiedSnapshot: true,
+				Key:                     "backup-2024-01-01.snap",
 				Target: openbaov1alpha1.BackupTarget{
 					Endpoint:     "https://s3.example.com",
 					Bucket:       "my-bucket",
@@ -1677,6 +1756,7 @@ func TestBuildRestoreVolumes(t *testing.T) {
 					JWTAuthRole:    tt.jwtAuthRole,
 					TokenSecretRef: tt.tokenSecretRef,
 					Source: openbaov1alpha1.RestoreSource{
+						AllowUnverifiedSnapshot: true,
 						Target: openbaov1alpha1.BackupTarget{
 							CredentialsSecretRef: tt.credentialsSecret,
 						},

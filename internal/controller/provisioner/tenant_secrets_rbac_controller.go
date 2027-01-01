@@ -80,17 +80,13 @@ func (r *TenantSecretsRBACReconciler) Reconcile(ctx context.Context, req ctrl.Re
 		}
 	}
 
-	// check if the tenant namespace is provisioned
-	provisioned, err := r.Provisioner.IsTenantNamespaceProvisioned(ctx, req.Namespace)
+	// The tenant controller creates the base binding before Secret RBAC.
+	bound, err := r.Provisioner.HasTenantRoleBinding(ctx, req.Namespace)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-	if !provisioned {
-		// If not yet provisioned, we should verify that this is actually a target namespace
-		// for some OpenBaoTenant. However, this controller watches OpenBaoClusters.
-		// If an OpenBaoCluster exists, we generally expect the namespace to be provisioned soon.
-		// We requeue with a delay to wait for the Provisioner to complete the base RBAC setup.
-		logger.V(1).Info("Tenant namespace not yet provisioned; requeueing to sync secrets RBAC")
+	if !bound {
+		logger.V(1).Info("Waiting for the tenant RoleBinding before synchronizing Secret RBAC")
 		return ctrl.Result{RequeueAfter: constants.RequeueShort}, nil
 	}
 
@@ -113,7 +109,7 @@ func (r *TenantSecretsRBACReconciler) Reconcile(ctx context.Context, req ctrl.Re
 		return ctrl.Result{}, err
 	}
 	if cluster != nil && !before.equal(after) {
-		emitClusterNormalEvent(r.Recorder, cluster, ReasonTenantSecretRBACSynchronized, fmt.Sprintf("Synchronized tenant Secret RBAC allowlists for namespace %s", req.Namespace))
+		emitClusterNormalEvent(r.Recorder, cluster, constants.ReasonTenantSecretRBACSynchronized, fmt.Sprintf("Synchronized tenant Secret RBAC allowlists for namespace %s", req.Namespace))
 	}
 
 	logger.V(1).Info("Synced tenant Secret RBAC allowlists")

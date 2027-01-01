@@ -70,12 +70,12 @@ The target namespace must already exist. `spec.targetNamespace` is required and 
    kubectl -n openbao-demo get openbaotenant openbao-demo \
      -o jsonpath='{.status.provisioned}{"\t"}{.status.conditions[?(@.type=="Provisioned")].status}{"\n"}'
    kubectl -n openbao-demo get rolebinding \
-     openbao-operator-tenant-rolebinding
+     openbao-operator-tenant-rolebinding -o yaml
    {{< /command >}}
 
    The wait command must report `condition met`. The status command must print `true` and `True`. The condition carries
-   the current generation, reason, and message; the RoleBinding is the concrete handoff that allows cluster
-   reconciliation to continue.
+   the current generation, reason and message. Check the RoleBinding subject against the controller
+   ServiceAccount name and operator namespace from the installation owner. Stop if either differs.
 
 ## Onboard centrally
 

@@ -110,7 +110,7 @@ func TestPromoteCreateOwnership(t *testing.T) {
 					return nil
 				},
 			}).Build()
-			err := promoteCreateOwnership(t.Context(), c, obj, "operator")
+			err := PromoteCreateOwnership(t.Context(), c, obj, "operator")
 			if interrupted {
 				require.True(t, apierrors.IsConflict(err))
 				require.True(t, operatorerrors.IsTransient(err))

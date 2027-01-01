@@ -51,11 +51,10 @@ import (
 )
 
 const (
-	defaultProjectImage         = "example.com/openbao-operator:0.0.1"
-	defaultConfigInitImage      = "openbao-init:dev"
-	defaultBackupExecutorImage  = "openbao-backup:dev"
-	defaultUpgradeExecutorImage = "openbao-upgrade:dev"
-	defaultHardenedConfigInit   = ""
+	defaultProjectImage        = "example.com/openbao-operator:0.0.1"
+	defaultConfigInitImage     = "openbao-init:dev"
+	defaultBackupExecutorImage = "openbao-backup:dev"
+	defaultHardenedConfigInit  = ""
 )
 
 type suiteBootstrap struct {
@@ -78,9 +77,6 @@ var (
 	skipCertManagerInstall = os.Getenv("CERT_MANAGER_INSTALL_SKIP") == e2eStringTrue
 	// suiteBootstrapState stores shared bootstrap and cleanup state on every worker.
 	suiteBootstrapState *suiteBootstrap
-	// Note: Gateway API CRDs are NOT installed by default in BeforeSuite.
-	// Individual tests that require Gateway API should use InstallGatewayAPI() and UninstallGatewayAPI()
-	// helper functions to manage Gateway API CRDs on a per-test basis.
 
 	// projectImage is the name of the image which will be build and loaded
 	// with the code source changes to be tested.
@@ -96,20 +92,10 @@ var (
 	// and load it into kind.
 	backupExecutorImage = defaultBackupExecutorImage
 
-	// upgradeExecutorImage is the image used by upgrade Jobs.
-	// It must be resolvable inside the kind cluster; in E2E we build it locally
-	// and load it into kind.
-	upgradeExecutorImage = defaultUpgradeExecutorImage
-
 	// hardenedConfigInitImage optionally overrides the init image for Hardened profile
 	// scenarios. This supports running Hardened tests with signed helper images while
 	// keeping local dev tests on unsigned local helper images.
 	hardenedConfigInitImage = defaultHardenedConfigInit
-
-	// hardenedUpgradeExecutorImage optionally overrides the upgrade executor image for
-	// hardened-only scenarios. This allows full-suite runs to use a signed executor for
-	// hardened coverage while other upgrade scenarios keep using the candidate image.
-	hardenedUpgradeExecutorImage string
 
 	// skipCleanup controls whether to clean up resources after the suite finishes.
 	// Set E2E_SKIP_CLEANUP=true environment variable to preserve the cluster state for debugging.
@@ -123,10 +109,6 @@ var (
 	// loadBackupExecutorImage controls whether the backup executor image is loaded into Kind.
 	// Fast shards that never create backup jobs can disable this to reduce bootstrap time.
 	loadBackupExecutorImage = envBoolDefaultTrue("E2E_LOAD_BACKUP_EXECUTOR_IMAGE")
-
-	// loadUpgradeExecutorImage controls whether the upgrade executor image is loaded into Kind.
-	// Fast shards that never create upgrade jobs can disable this to reduce bootstrap time.
-	loadUpgradeExecutorImage = envBoolDefaultTrue("E2E_LOAD_UPGRADE_EXECUTOR_IMAGE")
 
 	// preloadUpgradeImages controls whether upgrade-version OpenBao images are preloaded into Kind.
 	// This should stay enabled for upgrade-focused shards and can be disabled elsewhere.
@@ -306,9 +288,7 @@ func TestE2E(t *testing.T) {
 	projectImage = envOrDefault("E2E_OPERATOR_IMAGE", projectImage)
 	configInitImage = envOrDefault("E2E_CONFIG_INIT_IMAGE", configInitImage)
 	backupExecutorImage = envOrDefault("E2E_BACKUP_EXECUTOR_IMAGE", backupExecutorImage)
-	upgradeExecutorImage = envOrDefault("E2E_UPGRADE_EXECUTOR_IMAGE", upgradeExecutorImage)
 	hardenedConfigInitImage = envOrDefault("E2E_HARDENED_CONFIG_INIT_IMAGE", hardenedConfigInitImage)
-	hardenedUpgradeExecutorImage = envOrDefault("E2E_HARDENED_UPGRADE_EXECUTOR_IMAGE", hardenedUpgradeExecutorImage)
 	if hardenedConfigInitImage == "" {
 		hardenedConfigInitImage = configInitImage
 	}
@@ -610,15 +590,6 @@ var _ = SynchronizedBeforeSuite(func() []byte {
 
 	// Images are loaded per parallel cluster below.
 
-	if skipImageBuild {
-		By("skipping build of the upgrade executor image")
-	} else {
-		By("building the upgrade executor image")
-		cmd = exec.Command("make", "docker-build-upgrade", fmt.Sprintf("IMG=%s", upgradeExecutorImage))
-		_, err = utils.Run(cmd)
-		ExpectWithOffset(1, err).NotTo(HaveOccurred(), "Failed to build the upgrade executor image")
-	}
-
 	bootstrap := suiteBootstrap{
 		CleanupStatePath:        cleanupState.Name(),
 		Clusters:                []string{clusterName},
@@ -678,25 +649,6 @@ var _ = SynchronizedBeforeSuite(func() []byte {
 				By(fmt.Sprintf("skipping backup executor image load (cluster=%s)", clusterName))
 			}
 
-			if loadUpgradeExecutorImage {
-				By(fmt.Sprintf("loading the upgrade executor image on Kind (cluster=%s)", clusterName))
-				err = utils.LoadImageToKindClusterWithName(upgradeExecutorImage)
-				ExpectWithOffset(1, err).NotTo(HaveOccurred(), fmt.Sprintf("Failed to load the upgrade executor image into Kind (cluster=%s)", clusterName))
-			} else {
-				By(fmt.Sprintf("skipping upgrade executor image load (cluster=%s)", clusterName))
-			}
-
-			if preloadHardenedAssets && strings.TrimSpace(hardenedUpgradeExecutorImage) != "" && hardenedUpgradeExecutorImage != upgradeExecutorImage {
-				By(fmt.Sprintf("loading the hardened upgrade executor image on Kind (cluster=%s)", clusterName))
-				if _, err := utils.Run(exec.Command("docker", "image", "inspect", hardenedUpgradeExecutorImage)); err != nil { // #nosec G204 -- test harness command
-					_, _ = fmt.Fprintf(GinkgoWriter, "Pulling hardened upgrade executor image %q...\n", hardenedUpgradeExecutorImage)
-					_, err = utils.Run(exec.Command("docker", "pull", hardenedUpgradeExecutorImage)) // #nosec G204 -- test harness command
-					ExpectWithOffset(1, err).NotTo(HaveOccurred(), fmt.Sprintf("Failed to pull hardened upgrade executor image %q (cluster=%s)", hardenedUpgradeExecutorImage, clusterName))
-				}
-				err = utils.LoadImageToKindClusterWithName(hardenedUpgradeExecutorImage)
-				ExpectWithOffset(1, err).NotTo(HaveOccurred(), fmt.Sprintf("Failed to load the hardened upgrade executor image into Kind (cluster=%s)", clusterName))
-			}
-
 			By(fmt.Sprintf("pre-loading OpenBao images on Kind to reduce flakiness (cluster=%s)", clusterName))
 			openBaoImages := []string{openBaoImage}
 			if preloadUpgradeImages {
@@ -707,11 +659,8 @@ var _ = SynchronizedBeforeSuite(func() []byte {
 				}
 				openBaoImages = append(
 					openBaoImages,
-					"openbao/openbao:"+boundarySourceVersion,
 					fmt.Sprintf("openbao/openbao:%s", envOrDefault("E2E_UPGRADE_FROM_VERSION", defaultUpgradeFromVersion)),
 					fmt.Sprintf("openbao/openbao:%s", envOrDefault("E2E_UPGRADE_TO_VERSION", defaultUpgradeToVersion)),
-					fmt.Sprintf("openbao/openbao:%s", blueGreenUpgradeFromVersion()),
-					fmt.Sprintf("openbao/openbao:%s", blueGreenUpgradeToVersion()),
 				)
 			}
 			if preloadHardenedAssets {
@@ -906,9 +855,6 @@ func cleanupSharedResources() {
 			})
 		})
 	}
-
-	// Gateway API CRDs are managed per-test, not in AfterSuite.
-	// Individual tests that install Gateway API should clean up using UninstallGatewayAPI.
 }
 
 func cleanupOpenBaoCustomResources(ctx context.Context) error {

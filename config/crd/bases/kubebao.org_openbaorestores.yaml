@@ -79,6 +79,87 @@ spec:
                 description: ClusterTemplate creates a new single-voter target. Existing
                   targets are rejected.
                 properties:
+                  auditFileStorage:
+                    description: |-
+                      AuditFileStorage mounts a pre-created ReadWriteMany claim for file audit
+                      devices in the snapshot. Use a separate claim in the destination namespace.
+                      Disposable cleanup leaves this claim and its audit records in place.
+                    properties:
+                      devices:
+                        description: |-
+                          Devices lists the declarative file devices to keep active after unseal.
+                          A mount alone does not preserve a declarative audit device.
+                        items:
+                          description: |-
+                            RestoreFileAuditDevice preserves a declarative file audit device during recovery.
+                            Copy the path and file options from the source cluster.
+                          properties:
+                            description:
+                              description: Description is the optional source device
+                                description.
+                              type: string
+                            fileOptions:
+                              description: FileOptions must point to a file within
+                                the destination audit mount.
+                              properties:
+                                filePath:
+                                  description: |-
+                                    FilePath is the path to where the audit log will be written.
+                                    Special keywords: "stdout" writes to standard output, "discard" discards output.
+                                  minLength: 1
+                                  type: string
+                                mode:
+                                  description: |-
+                                    Mode is a string containing an octal number representing the bit pattern for the file mode.
+                                    Defaults to "0600" if not specified. Set to "0000" to prevent OpenBao from modifying the file mode.
+                                  type: string
+                              required:
+                              - filePath
+                              type: object
+                            path:
+                              description: Path identifies the device in the root
+                                namespace.
+                              minLength: 1
+                              type: string
+                            type:
+                              description: Type must be file. Restore targets cannot
+                                configure remote audit sinks.
+                              enum:
+                              - file
+                              type: string
+                          required:
+                          - fileOptions
+                          - path
+                          - type
+                          type: object
+                        minItems: 1
+                        type: array
+                      existingClaimName:
+                        description: ExistingClaimName names a separate ReadWriteMany
+                          claim in the recovery namespace.
+                        maxLength: 253
+                        pattern: ^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$
+                        type: string
+                      mode:
+                        allOf:
+                        - enum:
+                          - ManagedPVC
+                          - ExistingPVC
+                        - enum:
+                          - ExistingPVC
+                        description: Mode must be ExistingPVC. Disposable cleanup
+                          leaves the claim in place.
+                        type: string
+                      mountPath:
+                        default: /openbao/audit
+                        description: MountPath must match the source mount under /openbao/audit.
+                        pattern: ^/openbao/audit(/[^/]+)*$
+                        type: string
+                    required:
+                    - devices
+                    - existingClaimName
+                    - mode
+                    type: object
                   configuration:
                     description: Configuration configures KMS plugin behavior for
                       the target server.
@@ -848,8 +929,9 @@ spec:
                             minLength: 1
                             type: string
                           lib:
-                            description: Lib is the path to the PKCS#11 library provided
-                              by the HSM vendor.
+                            description: |-
+                              Lib is the path to the PKCS#11 library provided by the HSM vendor. It must
+                              be an absolute path in the image, not in a mounted volume.
                             minLength: 1
                             type: string
                           mechanism:
@@ -890,8 +972,9 @@ spec:
                                     name:
                                       description: |-
                                         Name is the environment variable name to expose to the OpenBao process.
-                                        Names owned by OpenBao's PKCS#11 seal configuration, such as BAO_HSM_PIN,
-                                        are managed by the operator and must not be configured here.
+                                        Use only variables of the HSM vendor. The operator rejects variables that
+                                        configure OpenBao or its container, such as BAO_HSM_PIN, and variables that
+                                        select programs or libraries, such as PATH and LD_PRELOAD.
                                       pattern: ^[A-Za-z_][A-Za-z0-9_]*$
                                       type: string
                                     secretKey:
@@ -919,8 +1002,9 @@ spec:
                                     mounted file path for a key in spec.unseal.credentialsSecretRef.
                                   properties:
                                     name:
-                                      description: Name is the environment variable
-                                        name to expose to the OpenBao process.
+                                      description: |-
+                                        Name is the environment variable name to expose to the OpenBao process.
+                                        The same names are rejected as in runtime.env.
                                       pattern: ^[A-Za-z_][A-Za-z0-9_]*$
                                       type: string
                                     secretKey:
@@ -940,7 +1024,8 @@ spec:
                                 description: |-
                                   LibraryPath sets LD_LIBRARY_PATH for the OpenBao process. Use this when
                                   the configured PKCS#11 module depends on sibling vendor libraries that
-                                  are not in the image's default dynamic linker search path.
+                                  are not in the image's default dynamic linker search path. Every directory
+                                  must be an absolute path in the image, not in a mounted volume.
                                 type: string
                             type: object
                           slot:
@@ -1194,6 +1279,12 @@ spec:
               source:
                 description: Source defines where the snapshot comes from.
                 properties:
+                  allowUnverifiedSnapshot:
+                    description: |-
+                      AllowUnverifiedSnapshot accepts a request without ExpectedDigest. Whoever can
+                      write to the storage then decides which snapshot is restored. A supplied
+                      ExpectedDigest is still checked.
+                    type: boolean
                   expectedClusterID:
                     description: |-
                       ExpectedClusterID is the native ID observed on the snapshot source.
@@ -1201,7 +1292,9 @@ spec:
                     maxLength: 128
                     type: string
                   expectedDigest:
-                    description: ExpectedDigest pins the staged bytes before submission.
+                    description: |-
+                      ExpectedDigest is the SHA-256 digest of the snapshot object. The executor
+                      checks it before submission. Required unless AllowUnverifiedSnapshot is true.
                     pattern: ^sha256:[a-f0-9]{64}$
                     type: string
                   expectedSize:
@@ -1449,6 +1542,10 @@ spec:
                 - message: expectedSize exceeds maxSnapshotSizeBytes
                   rule: '!has(self.expectedSize) || self.expectedSize <= (has(self.maxSnapshotSizeBytes)
                     ? self.maxSnapshotSizeBytes : 8589934592)'
+                - message: set expectedDigest, or set allowUnverifiedSnapshot to restore
+                    the object without checking its digest
+                  rule: has(self.expectedDigest) || (has(self.allowUnverifiedSnapshot)
+                    && self.allowUnverifiedSnapshot)
               targetLifecycle:
                 description: TargetLifecycle retains recovery targets or deletes disposable
                   test resources.
@@ -1758,6 +1855,10 @@ spec:
                     description: AppliedAt records when the target reported the expected
                       source identity.
                     format: date-time
+                    type: string
+                  auditPVCUID:
+                    description: AuditPVCUID identifies the existing audit claim observed
+                      before target creation.
                     type: string
                   bootstrapClusterID:
                     description: BootstrapClusterID is the native cluster ID of the

@@ -166,7 +166,7 @@ func TestReconcilePrerequisiteConditionsReportsInvalidAzureCredentials(t *testin
 	app := newPrerequisiteStatusTestApplications(reader, scheme)
 	check := func(status metav1.ConditionStatus, reason, message string) {
 		t.Helper()
-		app.ReconcilePrerequisiteConditions(t.Context(), cluster)
+		app.ReconcilePrerequisiteConditions(t.Context(), cluster, &StatusState{})
 		assertPrerequisiteCondition(t, cluster, openbaov1alpha1.ConditionBackupConfigurationReady, status, reason, message)
 	}
 	check(metav1.ConditionFalse, constants.ReasonCredentialsSecretInvalid, "accountKey")

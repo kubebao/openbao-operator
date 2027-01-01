@@ -1,3 +1,5 @@
+// Command provenance_index writes a JSON index of provenance information
+// for a release or a distribution channel.
 package main
 
 import (
@@ -23,14 +25,12 @@ type args struct {
 	version         string
 	sourceDateEpoch int64
 
-	managerImage          string
-	managerDigest         string
-	configInitImage       string
-	configInitDigest      string
-	backupExecutorImage   string
-	backupExecutorDigest  string
-	upgradeExecutorImage  string
-	upgradeExecutorDigest string
+	managerImage         string
+	managerDigest        string
+	configInitImage      string
+	configInitDigest     string
+	backupExecutorImage  string
+	backupExecutorDigest string
 
 	// release mode
 	chartDigest                 string
@@ -114,8 +114,6 @@ func parseArgs() (args, error) {
 	flag.StringVar(&cfg.configInitDigest, "config-init-digest", "", "config-init image digest")
 	flag.StringVar(&cfg.backupExecutorImage, "backup-executor-image", "", "backup image repository")
 	flag.StringVar(&cfg.backupExecutorDigest, "backup-executor-digest", "", "backup image digest")
-	flag.StringVar(&cfg.upgradeExecutorImage, "upgrade-executor-image", "", "upgrade image repository")
-	flag.StringVar(&cfg.upgradeExecutorDigest, "upgrade-executor-digest", "", "upgrade image digest")
 
 	// release mode
 	flag.StringVar(&cfg.chartDigest, "chart-digest", "", "chart digest")
@@ -176,14 +174,12 @@ func parseArgs() (args, error) {
 	}
 
 	requiredImages := map[string]string{
-		"-manager-image":           cfg.managerImage,
-		"-manager-digest":          cfg.managerDigest,
-		"-config-init-image":       cfg.configInitImage,
-		"-config-init-digest":      cfg.configInitDigest,
-		"-backup-executor-image":   cfg.backupExecutorImage,
-		"-backup-executor-digest":  cfg.backupExecutorDigest,
-		"-upgrade-executor-image":  cfg.upgradeExecutorImage,
-		"-upgrade-executor-digest": cfg.upgradeExecutorDigest,
+		"-manager-image":          cfg.managerImage,
+		"-manager-digest":         cfg.managerDigest,
+		"-config-init-image":      cfg.configInitImage,
+		"-config-init-digest":     cfg.configInitDigest,
+		"-backup-executor-image":  cfg.backupExecutorImage,
+		"-backup-executor-digest": cfg.backupExecutorDigest,
 	}
 	for key, value := range requiredImages {
 		if value == "" {
@@ -237,8 +233,7 @@ func buildReleaseIndex(cfg args) (map[string]any, error) {
 	releaseFiles := make([]string, 0, 4+len(sboms))
 	releaseFiles = append(releaseFiles, cfg.installPath, cfg.crdsPath, cfg.checksumsPath, cfg.checksumsBundlePath)
 	releaseFiles = append(releaseFiles, sboms...)
-	for _, name := range []string{"operator-policy-approval.hcl", "operator-policy-approval-with-backup.hcl",
-		"api-migration-darwin-arm64", "api-migration-linux-amd64", "api-migration-linux-arm64"} {
+	for _, name := range []string{"operator-policy-approval.hcl", "operator-policy-approval-with-backup.hcl"} {
 		releaseFiles = append(releaseFiles, filepath.Join(filepath.Dir(cfg.checksumsPath), name))
 	}
 
@@ -393,49 +388,8 @@ func buildChannelIndex(cfg args) (map[string]any, error) {
 			"signing_identity":            "https://github.com/" + cfg.checksumsSignerWorkflow + "@" + cfg.sourceRef,
 		}
 	}
-	if cfg.channel == "edge" {
-		files, err := edgeMigrationArtifacts(cfg)
-		if err != nil {
-			return nil, err
-		}
-		index["api_migration"] = map[string]any{
-			"version":                     cfg.version,
-			"source_digest":               cfg.commit,
-			"attestation_signer_workflow": cfg.repo + "/.github/workflows/reusable-channel-hardening.yml",
-			"files":                       files,
-		}
-	}
 
 	return index, nil
-}
-
-func edgeMigrationArtifacts(cfg args) ([]map[string]any, error) {
-	source, err := hex.DecodeString(cfg.commit)
-	if err != nil || len(source) != 20 || cfg.version != "edge-"+cfg.commit[:12] {
-		return nil, errors.New("edge migration version must identify the source commit")
-	}
-	checksums, err := parseChecksumsFile(cfg.checksumsPath)
-	if err != nil {
-		return nil, fmt.Errorf("parse edge checksums: %w", err)
-	}
-	var files []map[string]any
-	for _, platform := range []string{"linux-amd64", "linux-arm64", "darwin-arm64"} {
-		name := "api-migration-" + platform
-		digest, err := sha256Hex(filepath.Join(filepath.Dir(cfg.checksumsPath), name))
-		if err != nil {
-			return nil, fmt.Errorf("hash edge migration CLI %s: %w", platform, err)
-		}
-		if checksums[name] != digest {
-			return nil, fmt.Errorf("edge migration CLI %s does not match checksums.txt", platform)
-		}
-		files = append(files, map[string]any{
-			"platform":        platform,
-			"path":            name,
-			"digest":          "sha256:" + digest,
-			"attestation_api": apiAttestationURI(cfg.repo, "sha256:"+digest),
-		})
-	}
-	return files, nil
 }
 
 func buildReleaseImages(cfg args) []map[string]any {
@@ -472,11 +426,6 @@ func imageBaseEntries(cfg args) []map[string]any {
 			"name":   "openbao-backup",
 			"ref":    cfg.backupExecutorImage,
 			"digest": cfg.backupExecutorDigest,
-		},
-		{
-			"name":   "openbao-upgrade",
-			"ref":    cfg.upgradeExecutorImage,
-			"digest": cfg.upgradeExecutorDigest,
 		},
 	}
 

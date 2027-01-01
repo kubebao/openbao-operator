@@ -10,6 +10,12 @@ import (
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 )
 
+// ValidateAuditDevices reports settings of spec.audit that rendering refuses.
+func ValidateAuditDevices(cluster *openbaov1alpha1.OpenBaoCluster) error {
+	_, err := buildAuditDeviceBlocks(cluster.Spec.Audit)
+	return err
+}
+
 func buildAuditDeviceBlocks(devices []openbaov1alpha1.AuditDevice) ([]*hclwrite.Block, error) {
 	blocks := make([]*hclwrite.Block, 0, len(devices))
 	seenPaths := make(map[string]struct{}, len(devices))
@@ -33,7 +39,7 @@ func buildAuditDeviceBlocks(devices []openbaov1alpha1.AuditDevice) ([]*hclwrite.
 
 		optionsVal, ok, err := buildAuditOptionsValue(device)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("spec.audit[%d]: %w", index, err)
 		}
 		if ok {
 			block.Body().SetAttributeValue("options", optionsVal)
@@ -80,6 +86,9 @@ func buildAuditOptionsValue(device openbaov1alpha1.AuditDevice) (cty.Value, bool
 		}
 		if len(rawOptions) == 0 {
 			return cty.NilVal, false, nil
+		}
+		if err := validateRawAuditOptions(device.Type, rawOptions); err != nil {
+			return cty.NilVal, false, err
 		}
 		return cty.ObjectVal(auditOptionsToCty(rawOptions)), true, nil
 	}

@@ -1,11 +1,12 @@
 ---
 title: Assess an upgrade to 0.8
-description: Check a 0.7 installation for blockers and open questions before you upgrade the operator to 0.8.
+description: Check for blockers before you upgrade from OpenBao Operator 0.7.1 to 0.8.
 weight: 13
 verifiedBy:
   - hack/tools/upgrade_assessment/upgrade-assessment.sh
   - hack/tools/upgrade_assessment/project.jq
   - hack/tools/upgrade_assessment/assess.jq
+  - internal/service/workload/handoff.go
   - api/v1alpha1/openbaocluster_status_types.go
   - api/v1alpha1/openbaorestore_types.go
   - config/policy
@@ -16,6 +17,14 @@ verifiedBy:
   - internal/port/openbao/pkcs11.go
   - internal/service/backup/manager_preconditions.go
   - internal/service/workload/audit_file_storage.go
+  - internal/app/openbaocluster/check_upgrade.go
+  - internal/port/workload/topology.go
+  - internal/adapter/config/audit_options.go
+  - internal/service/bootstrap/unseal_validation_hsm.go
+  - internal/service/restore/manager_validation.go
+  - config/samples/README.md
+  - config/samples/production/kustomization.yaml
+  - config/samples/configuration/kustomization.yaml
 ---
 
 Use this page before you [upgrade the operator](../upgrade-operator/) from 0.7 to 0.8. Run the assessment script, or do
@@ -25,6 +34,9 @@ the same checks by hand. Neither changes the cluster.
 The assessment can find reasons to wait. It cannot show that the upgrade is safe, and it always reports unknowns.
 Complete the manual checks and rehearse the upgrade in staging.
 {{< /callout >}}
+
+The inventory can identify incompatible upgrade settings. It cannot verify the Pods and Service selectors
+of a voter pool that used BlueGreen. Before you apply the new CRDs, [check the live installation](../upgrade-operator/#check-the-live-installation).
 
 ## Run the assessment
 
@@ -114,7 +126,7 @@ kubectl get openbaotenants.kubebao.org --all-namespaces \
 ```
 
 - **CRDs:** All three exist, store only `v1alpha1`, and are established. Compare any local schema changes with the
-  release. If only `openbao.org` CRDs exist, use [the API group migration](../api-group-migration/).
+  release. If only `openbao.org` CRDs exist, [move the installation to 0.7](../api-group-migration/) first.
 - **Version:** The image tag and `OPERATOR_VERSION` name the same 0.7 release. If the image has only a digest, find its
   release in your deployment records. From 0.7.0, also follow the upgrade notes for 0.7.1. The controller Deployment is
   present, both generations are equal, and no Deployment is being deleted. `READY`, `UPDATED`, `TOTAL`, and `WANTED`
@@ -195,9 +207,13 @@ kubectl get statefulsets --all-namespaces -l app.kubernetes.io/managed-by=openba
 kubectl get jobs --all-namespaces -l app.kubernetes.io/managed-by=openbao-operator
 ```
 
-- **Operations:** Every cluster is `Running`, with equal generations and versions. No lock, upgrade, blue-green phase
-  other than `Idle`, restore test, retention run, restore, or Job is active. Every StatefulSet has equal generations and
-  a finished rollout, its partition is 0 or empty, and it is not being deleted. `WANTED`, `READY`, and `TOTAL` show the
+- **Upgrade strategy:** [Switch to RollingUpdate](../upgrade-operator/#switch-to-rollingupdate-before-upgrading)
+  on a compatible operator first. A previous BlueGreen record must be idle. If a full partition holds the
+  voters after the switch, restart them as that procedure describes. Do not lower the partition yourself.
+- **Operations:** Every cluster is `Running`, with equal generations and versions. No lock, upgrade, restore test,
+  retention run, restore or Job is active. Every StatefulSet has equal generations and no deletion timestamp.
+  The rollout is complete and the partition is 0 or empty.
+  `WANTED`, `READY`, and `TOTAL` show the
   same number. If `TOTAL` differs, Kubernetes still adds or removes Pods, even when the revisions match. A StatefulSet
   can want zero Pods. `TOTAL` is then 0, and an empty `READY` also means 0.
   Keep a pause in place until its owner approves resuming.
@@ -211,7 +227,7 @@ kubectl get jobs --all-namespaces -l app.kubernetes.io/managed-by=openbao-operat
   which requests ran.
 - **Image overrides:** Decide whether each override suits the target release. Include the images for restore tests and
   restore targets. Also check the
-  `OPERATOR_INIT_IMAGE`, `OPERATOR_BACKUP_IMAGE`, and `OPERATOR_UPGRADE_IMAGE` settings, and their `_REPOSITORY`
+  `OPERATOR_INIT_IMAGE` and `OPERATOR_BACKUP_IMAGE` settings, and their `_REPOSITORY`
   variants, on the operator Deployments. `ENV-FROM` in the Deployment commands can
   [supply missing settings](#find-settings-from-other-sources). The script reports those as unknown.
 - **External TLS:** For `External`, check the keys, serving chain, and expiry in `<cluster>-tls-ca` and
@@ -272,16 +288,47 @@ kubectl get statefulsets --all-namespaces -l app.kubernetes.io/managed-by=openba
   path follows the same rule and has no trailing slash. No listed container sets `PATH`. If no container mounts
   audit storage, the command prints only the header.
 - **PKCS#11 variables:** `mapsPath` is `true` if the `pkcs11` seal has a `credentialsSecretRef` and sets `PATH` in
-  `runtime.env` or `runtime.fileEnv`. This is a blocker if `auditStorage` is `true`, or if the last command lists the
-  `openbao` container of a StatefulSet that this cluster owns. A StatefulSet keeps its audit mount after you remove
-  `spec.auditFileStorage`. Check the cluster even if no container sets `PATH` yet, because a change can wait for
-  reconciliation, for example during a pause. Remove the mapping before the upgrade.
+  `runtime.env` or `runtime.fileEnv`. This is a blocker. [Remove the mapping](#change-settings-that-08-rejects) before
+  the upgrade, even if no container sets `PATH` yet. A change can wait for reconciliation, for example during a pause.
 - **Secrets:** The script never reads them. Check the owners of the
   [generated Secrets](../../security/secrets/#know-the-generated-secrets) and keep the original seal key available. Even
   if `kubectl get secret` prints only metadata, it downloads the contents. Use an identity that is allowed to read them.
 - **Backups:** Verify a recent backup and its restore procedure. Status shows only that a backup ran.
 
+## Change settings that 0.8 rejects
+
+Release 0.8 rejects settings that 0.7 accepted. The [live check](../upgrade-operator/#check-the-live-installation) names
+each affected cluster and setting. The assessment script checks only the PKCS#11 `PATH` variable and the upgrade executor fields. Change these settings
+with the 0.7 operator, before the upgrade. If you skip this, OpenBao keeps running after the upgrade, but the operator
+reports `Degraded=True` and stops applying changes to the cluster.
+
+| Rejected setting | Change |
+| --- | --- |
+| More than 15 voters in `spec.replicas`, or more than 100 in `spec.readReplicas.replicas` | [Scale down](../maintenance/#scale-with-the-parent-resource) to the limit |
+| `log_raw` in `spec.audit[].options` | [Declare the audit device](../../configure/server/#configure-audit-devices) without it under a new `path`, and remove the old entry |
+| An `env:` or `file:` reference in the `uri` or `headers` of an HTTP audit device | Use literal values under a new `path`, and remove the old entry |
+| A [reserved variable](../../configure/unseal/#configure-pkcs11) in `runtime.env` or `runtime.fileEnv` of a PKCS#11 seal | Remove it. Put programs, libraries and their settings in the OpenBao image |
+| `lib` or a `runtime.libraryPath` directory of a PKCS#11 seal that is relative, contains `$`, or is in a mounted volume | Put the library in the OpenBao image and use its absolute path |
+
+0.8 also rejects a new `OpenBaoRestore` without `source.expectedDigest`, unless it sets
+`source.allowUnverifiedSnapshot: true`. Update your restore manifests and tools, and record the
+[digest of each snapshot](../restore/#find-the-snapshot-digest). A request that already finished is not affected. The
+operator marks a request without a digest that has not started as `Failed`. `check-upgrade` does not list restore requests.
+
+0.8 removes the upgrade executor and its fields. The check refuses clusters that still set them.
+[Remove these settings](../upgrade-operator/#remove-the-upgrade-executor) and finish any OpenBao upgrade first.
+
 ## Compare a manifest installation
+
+{{< callout type="warning" title="Check GitOps sources that include samples" >}}
+If you track files under `config/samples`, pin the current revision and pause automatic sync and pruning
+before changing it. All `production/` examples use new cluster names in 0.8. The structured configuration
+example moved from `production/` to `configuration/`. Pruning the 0.7 full example with `DeleteAll` can
+delete its persistent volume claims and unseal key.
+
+Compare both rendered inventories, including supporting resources. Keep existing resources in your own
+deployment source. Review the migration steps in `config/samples/README.md` before resuming sync.
+{{< /callout >}}
 
 0.8 does not include the Kustomize overlays of 0.7. Plan the move to a
 [rendered chart](../../configure/installation/#render-the-chart-without-helm), and rehearse it in staging first.

@@ -11,40 +11,14 @@ import (
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	platformsemver "github.com/kubebao/openbao-operator/internal/platform/semver"
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 )
 
 const (
-	configUnsealKeyPath         = "file:///etc/bao/unseal/key"
-	configUnsealKeyID           = "operator-generated-v1"
-	configMaxRequestDuration    = "90s"
-	configNodeIDTemplate        = "${HOSTNAME}"
-	configScrapeProfileAllNodes = "AllNodes"
-
-	jwtPolicyHealthStepDownAutopilot = `path "sys/health" { capabilities = ["read"] }
-path "sys/step-down" { capabilities = ["sudo", "update"] }
-path "sys/storage/raft/configuration" { capabilities = ["read"] }
-path "sys/storage/raft/remove-peer" { capabilities = ["update"] }
-path "sys/storage/raft/autopilot/configuration" { capabilities = ["read", "update"] }
-path "sys/storage/raft/autopilot/state" { capabilities = ["read"] }`
-
-	jwtPolicyUpgradeRolling = `path "sys/health" { capabilities = ["read"] }
-path "sys/step-down" { capabilities = ["sudo", "update"] }
-path "sys/storage/raft/snapshot" { capabilities = ["read"] }
-path "sys/storage/raft/autopilot/state" { capabilities = ["read"] }`
-
-	jwtPolicyUpgradeBlueGreen = `path "sys/health" { capabilities = ["read"] }
-path "sys/step-down" { capabilities = ["sudo", "update"] }
-path "sys/storage/raft/snapshot" { capabilities = ["read"] }
-path "sys/storage/raft/autopilot/state" { capabilities = ["read"] }
-path "sys/storage/raft/join" { capabilities = ["update"] }
-path "sys/storage/raft/configuration" { capabilities = ["read", "update"] }
-path "sys/storage/raft/remove-peer" { capabilities = ["update"] }
-path "sys/storage/raft/promote" { capabilities = ["update"] }
-path "sys/storage/raft/demote" { capabilities = ["update"] }`
-
-	jwtPolicyBackupSnapshot  = `path "sys/storage/raft/snapshot" { capabilities = ["read"] }`
-	jwtPolicyRestoreSnapshot = `path "sys/storage/raft/snapshot" { capabilities = ["update"] }
-path "sys/storage/raft/snapshot-force" { capabilities = ["update"] }`
+	configUnsealKeyPath      = "file:///etc/bao/unseal/key"
+	configUnsealKeyID        = "operator-generated-v1"
+	configMaxRequestDuration = "90s"
+	configNodeIDTemplate     = "${HOSTNAME}"
 )
 
 // OperatorBootstrapConfig holds configuration for operator bootstrap.
@@ -106,10 +80,6 @@ type InfrastructureDetails struct {
 	Namespace           string
 	APIPort             int
 	ClusterPort         int
-	// TargetRevisionForJoin is an optional revision identifier for blue/green deployments.
-	// When set, the retry_join label selector will include this revision to ensure
-	// Green pods only discover Blue pods (not each other).
-	TargetRevisionForJoin string
 	// RetryJoinLabelSelector overrides the generated Kubernetes retry_join label selector.
 	// This is used for workload topologies such as steady-state read replicas that must
 	// only discover a subset of pods.
@@ -141,7 +111,8 @@ func RenderHCL(cluster *openbaov1alpha1.OpenBaoCluster, infra InfrastructureDeta
 	if err := validateListenerProxyProtocol(cluster); err != nil {
 		return nil, err
 	}
-	if err := validateConfigVersionCompatibility(cluster); err != nil {
+	metrics := portworkload.MetricsFor(cluster)
+	if err := validateConfigVersionCompatibility(cluster, metrics); err != nil {
 		return nil, err
 	}
 	if err := ValidateAuditFileStorageConfiguration(cluster); err != nil {
@@ -170,7 +141,7 @@ func RenderHCL(cluster *openbaov1alpha1.OpenBaoCluster, infra InfrastructureDeta
 		PluginDirectory: pluginDirectory,
 	}, body)
 
-	listenerBlocks, err := buildListenerBlocks(cluster)
+	listenerBlocks, err := buildListenerBlocks(cluster, metrics)
 	if err != nil {
 		return nil, err
 	}
@@ -210,7 +181,7 @@ func RenderHCL(cluster *openbaov1alpha1.OpenBaoCluster, infra InfrastructureDeta
 
 	// 10. Render telemetry if configured (via Spec.Telemetry OR Spec.Observability)
 	telemetryConfig := cluster.Spec.Telemetry
-	if cluster.Spec.Observability != nil && cluster.Spec.Observability.Metrics != nil && cluster.Spec.Observability.Metrics.Enabled {
+	if metrics.Enabled {
 		if telemetryConfig == nil {
 			telemetryConfig = &openbaov1alpha1.TelemetryConfig{}
 		} else {
@@ -236,7 +207,7 @@ func RenderHCL(cluster *openbaov1alpha1.OpenBaoCluster, infra InfrastructureDeta
 	return file.Bytes(), nil
 }
 
-func validateConfigVersionCompatibility(cluster *openbaov1alpha1.OpenBaoCluster) error {
+func validateConfigVersionCompatibility(cluster *openbaov1alpha1.OpenBaoCluster, metrics portworkload.MetricsSettings) error {
 	if cluster == nil {
 		return fmt.Errorf("cluster is required")
 	}
@@ -247,7 +218,7 @@ func validateConfigVersionCompatibility(cluster *openbaov1alpha1.OpenBaoCluster)
 		return err
 	}
 
-	if err := validateMetricsOnlyListenerCompatibility(cluster); err != nil {
+	if err := validateMetricsOnlyListenerCompatibility(cluster, metrics); err != nil {
 		return err
 	}
 	if err := validateListenerTLSPolicy(cluster); err != nil {
@@ -266,7 +237,8 @@ func validateConfigVersionCompatibility(cluster *openbaov1alpha1.OpenBaoCluster)
 		return nil
 	}
 
-	ok, err := openBaoVersionAtLeast(cluster.Spec.Version, 2, 5, 0)
+	target := portworkload.RollingInputsFor(cluster).Version
+	ok, err := platformsemver.AtLeast(target, 2, 5, 0)
 	if err != nil {
 		return fmt.Errorf("failed to validate config version compatibility: %w", err)
 	}
@@ -274,27 +246,29 @@ func validateConfigVersionCompatibility(cluster *openbaov1alpha1.OpenBaoCluster)
 		return nil
 	}
 
-	return fmt.Errorf("spec.configuration.plugin.{autoDownload,autoRegister,downloadBehavior} requires OpenBao >= 2.5.0 (spec.version=%q)", cluster.Spec.Version)
+	return fmt.Errorf("spec.configuration.plugin.{autoDownload,autoRegister,downloadBehavior} requires OpenBao >= 2.5.0 (spec.version=%q)", target)
 }
 
-func validateMetricsOnlyListenerCompatibility(cluster *openbaov1alpha1.OpenBaoCluster) error {
-	if !workloadMetricsEnabled(cluster) {
+// Both the accepted target and the serving version must be able to
+// read settings that reach every voter during a rolling upgrade.
+func configVersions(cluster *openbaov1alpha1.OpenBaoCluster) []string {
+	target := portworkload.RollingInputsFor(cluster).Version
+	if current := cluster.Status.CurrentVersion; current != "" && current != target {
+		return []string{target, current}
+	}
+	return []string{target}
+}
+
+func validateMetricsOnlyListenerCompatibility(cluster *openbaov1alpha1.OpenBaoCluster, metrics portworkload.MetricsSettings) error {
+	if metrics.ListenerPort == 0 {
+		if metrics.AllNodes {
+			return fmt.Errorf("spec.observability.metrics.metricsOnlyListener.enabled cannot be false when scrapeProfile is AllNodes")
+		}
 		return nil
 	}
 
-	metrics := cluster.Spec.Observability.Metrics
-	allNodes := strings.TrimSpace(metrics.ScrapeProfile) == configScrapeProfileAllNodes
-	listener := metrics.MetricsOnlyListener
-	if allNodes && listener != nil && listener.Enabled != nil && !*listener.Enabled {
-		return fmt.Errorf("spec.observability.metrics.metricsOnlyListener.enabled cannot be false when scrapeProfile is AllNodes")
-	}
-
-	listenerExplicitlyEnabled := listener != nil && listener.Enabled != nil && *listener.Enabled
-	if !allNodes && !listenerExplicitlyEnabled {
-		return nil
-	}
-
-	ok, err := openBaoVersionAtLeast(cluster.Spec.Version, 2, 5, 0)
+	target := portworkload.RollingInputsFor(cluster).Version
+	ok, err := platformsemver.AtLeast(target, 2, 5, 0)
 	if err != nil {
 		return fmt.Errorf("failed to validate metrics-only listener version compatibility: %w", err)
 	}
@@ -302,16 +276,5 @@ func validateMetricsOnlyListenerCompatibility(cluster *openbaov1alpha1.OpenBaoCl
 		return nil
 	}
 
-	return fmt.Errorf("spec.observability.metrics.metricsOnlyListener requires OpenBao >= 2.5.0 (spec.version=%q)", cluster.Spec.Version)
-}
-
-func openBaoVersionAtLeast(version string, wantMajor, wantMinor, wantPatch int) (bool, error) {
-	return platformsemver.AtLeast(version, wantMajor, wantMinor, wantPatch)
-}
-
-func upgradePolicyForCluster(cluster *openbaov1alpha1.OpenBaoCluster) string {
-	if cluster.Spec.Upgrade != nil && cluster.Spec.Upgrade.Strategy == openbaov1alpha1.UpdateStrategyBlueGreen {
-		return jwtPolicyUpgradeBlueGreen
-	}
-	return jwtPolicyUpgradeRolling
+	return fmt.Errorf("spec.observability.metrics.metricsOnlyListener requires OpenBao >= 2.5.0 (spec.version=%q)", target)
 }

@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"maps"
-	"slices"
 
 	"github.com/go-logr/logr"
 
@@ -12,90 +11,74 @@ import (
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
 )
 
+// Return a copy. A second observation can reuse the first response.
+func (r *infraReconciler) scaleDownMembers(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) (portopenbao.RaftMembers, uint64, error) {
+	if r.deps.ScaleDown.Membership == nil {
+		return nil, 0, fmt.Errorf("authenticated membership observation is required to resume scale down")
+	}
+	config, err := r.deps.ScaleDown.Membership.ReadRaftConfiguration(ctx, logger, cluster)
+	if err != nil {
+		return nil, 0, fmt.Errorf("observe membership before scale-down resume: %w", err)
+	}
+	members, err := portopenbao.MembersByPod(cluster, config)
+	if err != nil {
+		return nil, 0, err
+	}
+	return members, config.Config.Index, nil
+}
+
 func (r *infraReconciler) confirmScaleDownResumeMembership(
 	ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster,
 	victim string, retained map[string]bool,
 ) error {
-	config, err := r.deps.ScaleDown.Membership.ReadRaftConfiguration(ctx, logger, cluster)
-	if err != nil {
-		return fmt.Errorf("observe membership before scale-down resume: %w", err)
-	}
-	// Freeze copied values before another port read can mutate its response.
-	config = snapshotScaleDownResumeConfiguration(config)
-	identity, err := scaleDownResumeMembershipIdentity(config)
+	members, index, err := r.scaleDownMembers(ctx, logger, cluster)
 	if err != nil {
 		return err
 	}
-	autopilot, err := r.deps.ScaleDown.Membership.ReadRaftAutopilotState(ctx, logger, cluster)
-	if err != nil {
-		return fmt.Errorf("observe retained member health before scale-down resume: %w", err)
+	// Bracket two independent health checks with the same membership.
+	// Validate each response before another read can change its values.
+	for range 2 {
+		health, err := r.deps.ScaleDown.Membership.ReadRaftAutopilotState(ctx, logger, cluster)
+		if err != nil {
+			return fmt.Errorf("observe retained member health before scale-down resume: %w", err)
+		}
+		if err := validateRetainedMembers(members, health, victim, retained); err != nil {
+			return err
+		}
 	}
-	if err := validateScaleDownResumeMembership(cluster, config, autopilot, victim, retained); err != nil {
-		return err
-	}
-	confirmedHealth, err := r.deps.ScaleDown.Membership.ReadRaftAutopilotState(ctx, logger, cluster)
-	if err != nil {
-		return fmt.Errorf("confirm retained member health before scale-down resume: %w", err)
-	}
-	confirmedHealth = snapshotScaleDownResumeHealth(confirmedHealth)
-	confirmed, err := r.deps.ScaleDown.Membership.ReadRaftConfiguration(ctx, logger, cluster)
-	if err != nil {
-		return fmt.Errorf("confirm membership before scale-down resume: %w", err)
-	}
-	confirmed = snapshotScaleDownResumeConfiguration(confirmed)
-	confirmedIdentity, err := scaleDownResumeMembershipIdentity(confirmed)
+	current, confirmed, err := r.scaleDownMembers(ctx, logger, cluster)
 	if err != nil {
 		return err
 	}
-	if err := validateScaleDownResumeMembership(cluster, confirmed, confirmedHealth, victim, retained); err != nil {
-		return err
-	}
-	// Zero means unavailable index metadata in OpenBao 2.6.4. Equal values
-	// never establish a committed configuration epoch; compare the complete
-	// observed identity and reject any change in supplied index metadata.
-	if confirmed.Config.Index != config.Config.Index || !maps.Equal(identity, confirmedIdentity) {
+	// OpenBao 2.6.4 can return zero when no configuration index is
+	// available. Equal indices alone cannot prove stable membership.
+	if confirmed != index || !maps.Equal(members, current) {
 		return fmt.Errorf("observed Raft membership changed during scale-down resume")
 	}
 	return nil
 }
 
-type scaleDownResumeMemberIdentity struct {
-	host   string
-	voter  bool
-	leader bool
-}
-
-func snapshotScaleDownResumeHealth(health *portopenbao.RaftAutopilotStateResponse) *portopenbao.RaftAutopilotStateResponse {
-	if health == nil {
-		return nil
+func validateRetainedMembers(
+	members portopenbao.RaftMembers, autopilot *portopenbao.RaftAutopilotStateResponse,
+	victim string, retained map[string]bool,
+) error {
+	if autopilot == nil || len(members) != len(retained) {
+		return fmt.Errorf("authoritative membership and retained member health are required for scale-down resume")
 	}
-	copied := *health
-	copied.Servers = maps.Clone(health.Servers)
-	return &copied
-}
-
-func snapshotScaleDownResumeConfiguration(config *portopenbao.RaftConfigurationResponse) *portopenbao.RaftConfigurationResponse {
-	if config == nil {
-		return nil
-	}
-	copied := *config
-	copied.Config.Servers = slices.Clone(config.Config.Servers)
-	return &copied
-}
-
-// Compare copied member values rather than order, response pointer identity, or
-// a synthetic epoch. The caller separately validates each full health proof.
-func scaleDownResumeMembershipIdentity(config *portopenbao.RaftConfigurationResponse) (map[string]scaleDownResumeMemberIdentity, error) {
-	if config == nil || len(config.Config.Servers) == 0 {
-		return nil, fmt.Errorf("authenticated Raft configuration is required for scale-down resume")
-	}
-	identity := make(map[string]scaleDownResumeMemberIdentity, len(config.Config.Servers))
-	for _, server := range config.Config.Servers {
-		host, err := portopenbao.RaftMemberHost(server.Address)
-		if _, duplicate := identity[server.NodeID]; err != nil || server.NodeID == "" || duplicate {
-			return nil, fmt.Errorf("ambiguous Raft member identity prevents scale-down resume")
+	for pod, member := range members {
+		if member.ID == victim || pod == victim {
+			return fmt.Errorf("scale-down victim %s is still present in Raft membership", victim)
 		}
-		identity[server.NodeID] = scaleDownResumeMemberIdentity{host: host, voter: server.Voter, leader: server.Leader}
+		if voter, ok := retained[pod]; !ok || member.Voter != voter {
+			return fmt.Errorf("observed Raft role or address conflicts for retained Pod %s", pod)
+		}
+		// MembersByPod guarantees one voting leader and nonempty IDs.
+		health := autopilot.Servers[member.ID]
+		host, err := portopenbao.RaftMemberHost(health.Address)
+		if health.ID != member.ID || !health.Healthy || err != nil || host != member.Host ||
+			(member.Leader && autopilot.Leader != member.ID) {
+			return fmt.Errorf("retained Raft member %s lacks current health or leadership proof", member.ID)
+		}
 	}
-	return identity, nil
+	return nil
 }

@@ -18,7 +18,7 @@ mount in place so the operator and its Jobs keep using the same login path and r
 
 ## Prepare the change
 
-1. Migrate one cluster at a time. Finish active backup, restore, and upgrade Jobs before the cutover. Establish
+1. Migrate one cluster at a time. Finish active backup and restore Jobs and rolling upgrades before the cutover. Establish
    an OpenBao administrator session through a login path independent of `jwt-operator`. The session needs access to
    the live mount configuration and to enable, configure, and disable a temporary JWT mount. If another tool
    manages the mount, coordinate its writes so it does not overwrite the cutover.
@@ -102,7 +102,8 @@ bao read auth/jwt-operator/config
 ~~~
 
 Confirm the live mount reports the approved `jwks_url`. Verify fresh login and expected access for the controller
-and each configured backup, restore, and upgrade JWT role that uses this mount. Test the authentication transports
+and each configured backup and restore JWT role that uses this mount. A rolling upgrade uses the controller
+for leadership transfer and the backup identity for the pre-upgrade snapshot. Test the authentication transports
 your installation uses. An existing OpenBao session can still work when new logins fail. Do not count it as a
 successful check. If a check fails, roll back before the next backup can start.
 

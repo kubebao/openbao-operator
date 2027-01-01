@@ -16,7 +16,6 @@ type Version struct {
 
 	major int
 	minor int
-	patch int
 }
 
 // New returns a semantic version from numeric MAJOR.MINOR.PATCH parts.
@@ -54,8 +53,7 @@ func Parse(version string) (*Version, error) {
 	if err != nil {
 		return nil, err
 	}
-	patch, err := versionPartToInt(parsed.Patch(), "patch")
-	if err != nil {
+	if _, err := versionPartToInt(parsed.Patch(), "patch"); err != nil {
 		return nil, err
 	}
 
@@ -63,7 +61,6 @@ func Parse(version string) (*Version, error) {
 		value: parsed,
 		major: major,
 		minor: minor,
-		patch: patch,
 	}, nil
 }
 
@@ -101,11 +98,6 @@ func (v *Version) Major() int {
 // Minor returns the minor version number.
 func (v *Version) Minor() int {
 	return v.minor
-}
-
-// Patch returns the patch version number.
-func (v *Version) Patch() int {
-	return v.patch
 }
 
 // Prerelease returns the prerelease portion of the version.

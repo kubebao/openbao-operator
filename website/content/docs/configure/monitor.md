@@ -14,6 +14,8 @@ verifiedBy:
   - internal/controller/openbaocluster/split_reconcilers.go
   - internal/platform/constants/timing.go
   - internal/platform/observability/metrics.go
+  - internal/controller/openbaocluster/status.go
+  - config/grafana
   - internal/platform/observability/kubernetes.go
   - internal/service/networking/metrics.go
   - internal/service/networking/services.go
@@ -131,6 +133,22 @@ The identity applying the `OpenBaoCluster` needs `get` on the authorization Secr
 ConfigMap. The monitoring peer is also required for the generated workload NetworkPolicy. Hardened clusters reject
 `insecureSkipVerify: true` for workload ServiceMonitors.
 
+### Verify an authenticated scrape
+
+1. In Prometheus, find the target for the active node in the cluster namespace. Check the discovered address,
+   scheme, server name and last scrape time. Verify that TLS validation is enabled.
+2. Run the following query with the job and instance labels from that target.
+
+   ```promql
+   up{job="<job>", instance="<instance>"}
+   ```
+
+   Expect one series with value `1` on successive scrapes. If the series is absent, check ServiceMonitor
+   selection and endpoints. For `0`, inspect the target error. Check the CA and server name for TLS errors,
+   the token and `sys/metrics` policy for permission errors, and ingress rules for timeouts.
+3. Confirm that a workload metric from that target has fresh samples. Repeat after token or certificate
+   rotation. A healthy operator metrics target does not verify the OpenBao listener.
+
 ## Scrape every OpenBao node
 
 Use `AllNodes` only when standby and per-node Raft visibility justifies an additional listener. It requires OpenBao
@@ -197,7 +215,13 @@ is still required. Workload and administrative operations retain their immediate
 | Upgrade | `openbao_upgrade_in_progress`, failure, rollback, and duration metrics |
 | Read pool | `openbao_cluster_read_replicas_desired`, `_ready`, `_registered`, and `_healthy` |
 
-The repository includes focused dashboards under `config/grafana/dashboards/`; apply `config/grafana` as a starting
+`openbao_cluster_ready_replicas` counts Ready voters in the serving pool. Zero means no voter in the observed pool is Ready.
+Health removes the series when it publishes status without a verified count. If a read or status write fails,
+the previous sample can remain until the next successful reconciliation. Check for missing samples and compare
+the [voter conditions](../../reference/status-and-events/#active-voters) with the request before you treat a rollout
+as complete.
+
+The repository includes focused dashboards under `config/grafana/dashboards/`. Apply `config/grafana` as a starting
 point. Alert rules remain user-managed. Begin with availability, stale backups, sustained reconciliation errors, and
 read-pool degradation, then tune thresholds from observed behavior. The last-success backup metric exists only after
 the first successful backup, so a freshness rule must also detect an absent or never-successful series. The same
@@ -207,8 +231,13 @@ restore dashboard shows both, with age thresholds you should adjust to your test
 Keep audit records out of the metrics pipeline. The audit PVC is a collector handoff buffer, not the final retention
 or tamper-resistance boundary.
 
-Finally, verify the Service, ServiceMonitor or VMServiceScrape, Prometheus target state, certificate validation, token
-scope, NetworkPolicy path, and a representative query from each surface.
+### Test notification delivery
+
+Have the on-call owner send a test alert through the same routing labels and receiver as the production rule.
+Use the monitoring platform's test facility or a temporary rule in a rehearsal environment. Keep real cluster
+dependencies available. Confirm that the responder receives the cluster name, namespace and a link to
+[the incident procedure](../../operate/troubleshoot/). Clear the test and verify resolution with the responder.
+Record both times and remove any temporary rule.
 
 ## Attribute Kubernetes API requests
 

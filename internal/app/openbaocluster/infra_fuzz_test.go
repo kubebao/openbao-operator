@@ -13,6 +13,8 @@ import (
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
+	portauth "github.com/kubebao/openbao-operator/internal/port/auth"
+	portsecurity "github.com/kubebao/openbao-operator/internal/port/security"
 )
 
 func FuzzInfraPolicyHelpers(f *testing.F) {
@@ -53,21 +55,23 @@ func FuzzInfraPolicyHelpers(f *testing.F) {
 			t.Fatalf("expected default image %q to contain a tag separator", image)
 		}
 
-		if imageVerificationFailurePolicy(cluster) == "" {
+		if portsecurity.FailurePolicy(cluster.Spec.ImageVerification) == "" {
 			t.Fatalf("expected main image verification failure policy")
 		}
-		if operatorImageVerificationFailurePolicy(cluster) == "" {
+		if portsecurity.FailurePolicy(cluster.Spec.OperatorImageVerification) == "" {
 			t.Fatalf("expected operator image verification failure policy")
 		}
-		_ = defaultIsMainImageVerificationEnabled(cluster)
-		_ = defaultIsOperatorImageVerificationEnabled(cluster)
-		_ = shouldBootstrapJWTAuth(cluster)
+		if portsecurity.IsMainImageVerificationEnabled(cluster) != cluster.Spec.ImageVerification.Enabled ||
+			portsecurity.IsOperatorImageVerificationEnabled(cluster) != cluster.Spec.OperatorImageVerification.Enabled {
+			t.Fatal("configured verification must take precedence over profile defaults")
+		}
+		_ = portauth.OperatorJWTBootstrapEnabled(cluster)
 	})
 }
 
 func FuzzVerifyImageDigestWithPolicy(f *testing.F) {
 	f.Add(true, "ghcr.io/kubebao/openbao@sha256:abc", "Block", true, "sha256:def", "verify failed")
-	f.Add(true, "ghcr.io/kubebao/openbao:2.4.4", "Warn", false, "", "network error")
+	f.Add(true, "ghcr.io/kubebao/openbao:2.4.4", warnImageFailurePolicy, false, "", "network error")
 	f.Add(false, "", "Block", false, "", "")
 
 	f.Fuzz(func(t *testing.T, enabled bool, imageRef, failurePolicy string, verifySucceeds bool, digest, verifyErr string) {
@@ -111,7 +115,7 @@ func FuzzVerifyImageDigestWithPolicy(f *testing.F) {
 			return
 		}
 
-		if opts.failurePolicy == defaultImageVerificationFailurePolicyBlock {
+		if opts.failurePolicy == constants.ImageVerificationFailurePolicyBlock {
 			if err == nil {
 				t.Fatalf("expected blocking policy to return an error")
 			}
@@ -147,7 +151,7 @@ func FuzzComputeStatefulSetSpec(f *testing.F) {
 			}
 		}
 
-		spec := (&infraReconciler{}).computeStatefulSetSpec(logr.Discard(), cluster, sanitizeInfraText(mainDigest, "sha256:main"), sanitizeInfraText(initDigest, "sha256:init"))
+		spec := (&infraReconciler{}).computeStatefulSetSpec(cluster, sanitizeInfraText(mainDigest, "sha256:main"), sanitizeInfraText(initDigest, "sha256:init"))
 		if spec.Replicas != cluster.Spec.Replicas {
 			t.Fatalf("replicas mismatch: got %d want %d", spec.Replicas, cluster.Spec.Replicas)
 		}
@@ -236,16 +240,16 @@ func fuzzInfraUnseal(seed uint8) string {
 
 func fuzzFailurePolicy(seed uint8) string {
 	if seed%2 == 0 {
-		return defaultImageVerificationFailurePolicyBlock
+		return constants.ImageVerificationFailurePolicyBlock
 	}
-	return "Warn"
+	return warnImageFailurePolicy
 }
 
 func fuzzWarnOrBlock(input string) string {
 	if strings.EqualFold(strings.TrimSpace(input), "warn") {
-		return "Warn"
+		return warnImageFailurePolicy
 	}
-	return defaultImageVerificationFailurePolicyBlock
+	return constants.ImageVerificationFailurePolicyBlock
 }
 
 func fuzzInfraBlueGreenPhase(seed uint8) openbaov1alpha1.BlueGreenPhase {

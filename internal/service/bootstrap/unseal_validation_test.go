@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -1026,33 +1027,62 @@ func TestValidatePKCS11UnsealPrerequisites(t *testing.T) {
 			t.Fatalf("validateUnsealPrerequisites() error = %v, want nil", err)
 		}
 	})
+}
 
-	t.Run("runtime env mappings cannot override seal-owned env vars", func(t *testing.T) {
-		cluster := newMinimalCluster("pkcs11-runtime-reserved-env", "default")
+func TestPKCS11RuntimeCannotChooseProgramsOrLibraries(t *testing.T) {
+	check := func(set func(*openbaov1alpha1.PKCS11SealConfig)) error {
+		cluster := newMinimalCluster("pkcs11-runtime", "default")
+		cfg := &openbaov1alpha1.PKCS11SealConfig{
+			Lib: "/usr/lib/softhsm/libsofthsm2.so", TokenLabel: "bao-token", KeyLabel: "bao",
+			Runtime: &openbaov1alpha1.PKCS11RuntimeConfig{},
+		}
+		set(cfg)
 		cluster.Spec.Unseal = &openbaov1alpha1.UnsealConfig{
-			Type: portopenbao.SealTypePKCS11,
-			PKCS11: &openbaov1alpha1.PKCS11SealConfig{
-				Lib:        "/usr/lib/softhsm/libsofthsm2.so",
-				TokenLabel: "bao-token",
-				KeyLabel:   "bao",
-				PIN:        "1234",
-				Runtime: &openbaov1alpha1.PKCS11RuntimeConfig{
-					Env: []openbaov1alpha1.PKCS11RuntimeEnvVar{
-						{Name: "BAO_HSM_PIN", SecretKey: "pin"},
-					},
-				},
-			},
+			Type: portopenbao.SealTypePKCS11, PKCS11: cfg,
+			CredentialsSecretRef: &corev1.LocalObjectReference{Name: "pkcs11-creds"},
 		}
+		secret := &corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{Name: "pkcs11-creds", Namespace: "default"},
+			Data:       map[string][]byte{"BAO_HSM_PIN": []byte("1234"), "value": []byte("value")},
+		}
+		client := fake.NewClientBuilder().WithScheme(testScheme).WithObjects(secret).Build()
+		return NewManager(client, testScheme, "operator-system").validateUnsealPrerequisites(t.Context(), cluster)
+	}
+	setEnv := func(name string) func(*openbaov1alpha1.PKCS11SealConfig) {
+		return func(c *openbaov1alpha1.PKCS11SealConfig) {
+			c.Runtime.Env = []openbaov1alpha1.PKCS11RuntimeEnvVar{{Name: name, SecretKey: "value"}}
+		}
+	}
+	setFile := func(name string) func(*openbaov1alpha1.PKCS11SealConfig) {
+		return func(c *openbaov1alpha1.PKCS11SealConfig) {
+			c.Runtime.FileEnv = []openbaov1alpha1.PKCS11RuntimeFileEnvVar{{Name: name, SecretKey: "value"}}
+		}
+	}
 
-		mgr := NewManager(newTestClient(t), testScheme, "operator-system")
-		err := mgr.validateUnsealPrerequisites(context.Background(), cluster)
-		if err == nil || !errors.Is(err, operatorerrors.ErrPermanentPrerequisitesMissing) {
-			t.Fatalf("expected permanent prerequisites missing error, got %v", err)
+	for _, name := range []string{"SOFTHSM2_CONF", "CS_PKCS11_R3_CFG", "CRYPTOSERVER", "ChrystokiConfigurationPath"} {
+		require.NoError(t, check(setEnv(name)))
+		require.NoError(t, check(setFile(name)))
+	}
+	for _, name := range []string{"PATH", "LD_PRELOAD", "LD_AUDIT", "BAO_HSM_PIN", "BAO_API_ADDR", "VAULT_ADDR", "POD_IP", "UMASK", "OPENSSL_CONF"} {
+		for _, err := range []error{check(setEnv(name)), check(setFile(name))} {
+			require.ErrorIs(t, err, operatorerrors.ErrPermanentPrerequisitesMissing, name)
+			require.ErrorContains(t, err, "is reserved")
 		}
-		if !strings.Contains(err.Error(), "managed by spec.unseal.pkcs11") {
-			t.Fatalf("error = %v, want seal-owned env rejection", err)
+	}
+	for value, allowed := range map[string]bool{
+		"/usr/local/lib": true, "/opt/vendor/lib": true, "/etc/bao-vendor": true,
+		"/etc/bao/seal-creds/value": false, "/openbao/audit/pod": false, "/bao/data": false, "/usr/../tmp": false,
+		"/proc/self/root/etc": false, "/$(BAO_HSM_KEY_LABEL)": false, "lib": false,
+	} {
+		lib := check(func(c *openbaov1alpha1.PKCS11SealConfig) { c.Lib = value })
+		search := check(func(c *openbaov1alpha1.PKCS11SealConfig) { c.Runtime.LibraryPath = "/usr/lib:" + value })
+		if allowed {
+			require.NoError(t, errors.Join(lib, search), value)
+			continue
 		}
-	})
+		require.ErrorContains(t, lib, "spec.unseal.pkcs11.lib must be", value)
+		require.ErrorContains(t, search, "spec.unseal.pkcs11.runtime.libraryPath must be", value)
+	}
 }
 
 func newClientCertKeyPair() ([]byte, []byte, error) {

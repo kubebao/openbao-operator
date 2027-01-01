@@ -200,7 +200,7 @@ var _ = Describe("Restore across independent Kubernetes clusters", Ordered, Seri
 				g.Expect(sourceClient.Get(ctx, client.ObjectKeyFromObject(source), source)).To(Succeed())
 				g.Expect(meta.IsStatusConditionTrue(source.Status.Conditions, string(api.ConditionAvailable))).To(BeTrue())
 			}, 5*time.Minute, 2*time.Second).Should(Succeed())
-			Expect(triggerManualBackup(ctx, sourceClient, source.Namespace, source.Name)).To(Succeed())
+			Expect(triggerManualBackup(ctx, sourceClient, source)).To(Succeed())
 			Eventually(func(g Gomega) {
 				g.Expect(sourceClient.Get(ctx, client.ObjectKeyFromObject(source), source)).To(Succeed())
 				g.Expect(source.Status.Backup).NotTo(BeNil())
@@ -326,9 +326,9 @@ var _ = Describe("Restore across independent Kubernetes clusters", Ordered, Seri
 			Eventually(func(g Gomega) {
 				sts := &appsv1.StatefulSet{}
 				g.Expect(destinationClient.Get(ctx, client.ObjectKeyFromObject(target), sts)).To(Succeed())
-				g.Expect(sts.Spec.UpdateStrategy.Type).To(Equal(appsv1.RollingUpdateStatefulSetStrategyType))
-				g.Expect(sts.Status.ObservedGeneration).To(Equal(sts.Generation))
-				g.Expect(sts.Status.CurrentRevision).To(Equal(sts.Status.UpdateRevision))
+				g.Expect(metav1.IsControlledBy(sts, target)).To(BeTrue())
+				g.Expect(sts.Spec.Replicas).To(HaveValue(Equal(int32(1))))
+				expectSettledVoters(ctx, g, destinationClient, sts)
 				g.Expect(destinationClient.Get(ctx, client.ObjectKeyFromObject(originalPod), resumedPod)).To(Succeed())
 				g.Expect(resumedPod.Labels["openbao-active"]).To(Equal("true"))
 			}, time.Minute, time.Second).Should(Succeed())
@@ -448,7 +448,7 @@ func crossClusterAdministrator(ctx context.Context, c client.Client, target *api
 }
 
 func crossClusterRepairSubjects(admin *controllerJWTAPI, target *api.OpenBaoCluster, controller corev1.Pod) {
-	for _, kind := range []string{"operator", "backup", "restore", "upgrade"} {
+	for _, kind := range []string{"operator", "backup", "restore"} {
 		path := "auth/jwt-operator/role/openbao-operator"
 		subject := "system:serviceaccount:" + controller.Namespace + ":" + controller.Spec.ServiceAccountName
 		if kind != "operator" {

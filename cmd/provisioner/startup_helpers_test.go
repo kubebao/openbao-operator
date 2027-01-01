@@ -15,6 +15,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
+	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	"github.com/kubebao/openbao-operator/internal/platform/entrypoint"
 )
 
@@ -28,25 +29,37 @@ func TestAdmissionStartupFailures(t *testing.T) {
 	t.Setenv("OPENBAO_UNSAFE_ADMISSION_DISABLED", "false")
 	reader := fake.NewClientBuilder().WithScheme(scheme).Build()
 	cfg := runConfig{admissionEnforcement: entrypoint.AdmissionEnforcementFail}
-	tracker, err := initializeAdmissionTracker(t.Context(), reader, cfg)
+	tracker, err := entrypoint.InitializeAdmissionTracker(
+		t.Context(), reader, setupLog, constants.ComponentProvisioner,
+		cfg.admissionEnforcement, cfg.admissionStartupTimeout,
+	)
 	require.Nil(t, tracker)
 	require.ErrorContains(t, err, "admission policy dependencies not ready")
 
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	cfg.admissionStartupTimeout = time.Minute
-	tracker, err = initializeAdmissionTracker(ctx, reader, cfg)
+	tracker, err = entrypoint.InitializeAdmissionTracker(
+		ctx, reader, setupLog, constants.ComponentProvisioner,
+		cfg.admissionEnforcement, cfg.admissionStartupTimeout,
+	)
 	require.Nil(t, tracker)
 	require.ErrorIs(t, err, context.Canceled)
 
 	cfg.admissionEnforcement = entrypoint.AdmissionEnforcementWarn
-	tracker, err = initializeAdmissionTracker(t.Context(), reader, cfg)
+	tracker, err = entrypoint.InitializeAdmissionTracker(
+		t.Context(), reader, setupLog, constants.ComponentProvisioner,
+		cfg.admissionEnforcement, cfg.admissionStartupTimeout,
+	)
 	require.NoError(t, err)
 	require.NotNil(t, tracker.Current())
 	require.False(t, tracker.Current().OverallReady)
 
 	t.Setenv("OPENBAO_UNSAFE_ADMISSION_DISABLED", "true")
-	tracker, err = initializeAdmissionTracker(t.Context(), nil, cfg)
+	tracker, err = entrypoint.InitializeAdmissionTracker(
+		t.Context(), nil, setupLog, constants.ComponentProvisioner,
+		cfg.admissionEnforcement, cfg.admissionStartupTimeout,
+	)
 	require.NoError(t, err)
 	require.True(t, tracker.Current().OverallReady)
 	require.True(t, tracker.Current().UnsafeMode)

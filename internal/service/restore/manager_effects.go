@@ -14,11 +14,11 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
-	"github.com/kubebao/openbao-operator/internal/adapter/security"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	operatorerrors "github.com/kubebao/openbao-operator/internal/platform/errors"
 	"github.com/kubebao/openbao-operator/internal/platform/logging"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
+	"github.com/kubebao/openbao-operator/internal/port/security"
 	"github.com/kubebao/openbao-operator/internal/service/opslifecycle"
 	"github.com/kubebao/openbao-operator/internal/service/workloadidentity"
 )
@@ -50,6 +50,9 @@ func (m *Manager) applyRestoreDecision(
 	case restoreDecisionCreateJob:
 		if !time.Now().Before(restorePreparationDeadline(restore.Status.Execution)) {
 			return m.failRestore(ctx, logger, restore, restorePreparationExpiredMessage)
+		}
+		if err := verifyRestoreHandoff(observation.cluster); err != nil {
+			return ctrl.Result{}, err
 		}
 		if done, err := m.renewRunningRestoreLock(ctx, logger, restore, observation.cluster); done || err != nil {
 			return ctrl.Result{}, err
@@ -149,7 +152,7 @@ func (m *Manager) renewRunningRestoreLock(
 				"restore_name":      restore.Name,
 			})
 			m.emitWarningEvent(restore, ReasonOperationLockLost, "Restore lost the cluster operation lock while running")
-			if restoreExecutionCommitted(restore.Status.Execution) {
+			if ExecutionCommitted(restore.Status.Execution) {
 				logger.Info("Restore lost the operation lock after execution commitment; continuing observation and post-restore recovery",
 					"operationID", restore.Status.Execution.OperationID,
 					"executionStage", restore.Status.Execution.Stage)
@@ -194,13 +197,14 @@ func (m *Manager) rejectRestoreExecutorImage(
 	return m.failRestore(ctx, logger, restore, fmt.Sprintf("failed to determine restore executor image: %v", cause))
 }
 
-// Build the Job from the final readiness check before placing a new hold.
-func (m *Manager) prepareRestoreCommit(ctx context.Context, logger logr.Logger,
+// buildJobAndHoldTarget writes the hold before the execution commitment.
+// A non-nil stop after that write still forbids commitment and Job creation.
+func (m *Manager) buildJobAndHoldTarget(ctx context.Context, logger logr.Logger,
 	restore *openbaov1alpha1.OpenBaoRestore, cluster *openbaov1alpha1.OpenBaoCluster, digest string,
 ) (*batchv1.Job, *ctrl.Result, error) {
-	identity, result, err := m.validatePreparedRestore(ctx, logger, restore, cluster)
-	if err != nil || result != nil {
-		return nil, result, err
+	identity, stop, err := m.reconcilePreparedRestore(ctx, logger, restore, cluster)
+	if err != nil || stop != nil {
+		return nil, stop, err
 	}
 	job, err := m.buildRestoreJob(restore, cluster, digest, identity)
 	if err != nil {
@@ -215,8 +219,8 @@ func (m *Manager) prepareRestoreCommit(ctx context.Context, logger logr.Logger,
 	}
 	// The hold protects only the target. Recheck the independent source
 	// after the hold round trip, just before committing the restore.
-	result, err = m.validateRestoreSourceAndDeadline(ctx, logger, restore)
-	return job, result, err
+	stop, err = m.reconcileSourceAndDeadline(ctx, logger, restore)
+	return job, stop, err
 }
 
 func (m *Manager) createRestoreJob(
@@ -243,15 +247,9 @@ func (m *Manager) createRestoreJob(
 		verifyCtx, cancel := context.WithTimeout(ctx, constants.ImageVerificationTimeout)
 		defer cancel()
 
-		digest, err := security.VerifyOperatorImageForCluster(verifyCtx, logger, m.operatorImageVerifier, cluster, executorImage)
+		digest, err := security.VerifyOperatorImageForCluster(verifyCtx, m.operatorImageVerifier, cluster, executorImage)
 		if err != nil {
-			failurePolicy := ""
-			if cluster.Spec.OperatorImageVerification != nil {
-				failurePolicy = cluster.Spec.OperatorImageVerification.FailurePolicy
-			}
-			if failurePolicy == "" {
-				failurePolicy = constants.ImageVerificationFailurePolicyBlock
-			}
+			failurePolicy := security.FailurePolicy(cluster.Spec.OperatorImageVerification)
 			if failurePolicy == constants.ImageVerificationFailurePolicyBlock {
 				if operatorerrors.IsTransient(err) {
 					original := restore.DeepCopy()
@@ -275,12 +273,12 @@ func (m *Manager) createRestoreJob(
 		}
 	}
 
-	job, result, err := m.prepareRestoreCommit(ctx, logger, restore, cluster, verifiedExecutorDigest)
+	job, stop, err := m.buildJobAndHoldTarget(ctx, logger, restore, cluster, verifiedExecutorDigest)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-	if result != nil {
-		return *result, nil
+	if stop != nil {
+		return *stop, nil
 	}
 	if err := m.markRestoreExecutionCommitted(ctx, restore); err != nil {
 		return ctrl.Result{}, fmt.Errorf("failed to persist restore Job creation commitment: %w", err)

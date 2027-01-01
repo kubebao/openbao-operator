@@ -76,12 +76,7 @@ func (t *Tracker) EnsureFresh(ctx context.Context) (*Status, error) {
 		return cloneStatus(&status), nil
 	}
 
-	t.mu.RLock()
-	current := cloneStatus(t.status)
-	refreshInterval := t.refreshInterval
-	t.mu.RUnlock()
-
-	if current != nil && time.Since(current.CheckedAt) < refreshInterval {
+	if current := t.Current(); current != nil && time.Since(current.CheckedAt) < t.refreshInterval {
 		return current, nil
 	}
 

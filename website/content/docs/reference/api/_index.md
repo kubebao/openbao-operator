@@ -9,8 +9,9 @@ verifiedBy:
 
 Use these pages when you need the exact field name, type, default, or validation rule for an operator custom resource.
 
-The repository generates the source reference from `api/v1alpha1`. The synchronization step pins the Next source ref
-and writes one page per top-level resource so each page has a useful table of contents and unique anchors.
+Choose `OpenBaoCluster` for the desired deployment, `OpenBaoTenant` for namespace delegation or
+`OpenBaoRestore` for a recovery request. Compare the schema with
+[the installed API](../../get-started/install/#check-the-installed-apis) before applying a change.
 
 {{< callout type="warning" title="Apply the matching CRDs" >}}
 The API reference follows the checked-out generated source on `main`, including local changes. Apply CRDs generated

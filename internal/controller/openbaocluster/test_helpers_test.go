@@ -44,8 +44,7 @@ func newStatusTestApplications(c client.Client, scheme *runtime.Scheme) *appopen
 		StatusDependencies: appopenbaocluster.StatusDependencies{
 			Reader: c,
 		},
-		DeletionDependencies: appopenbaocluster.DeletionDependencies{Client: c},
-		StatusIntegration:    integrationDeps,
+		StatusIntegration: integrationDeps,
 	})
 }
 
@@ -67,5 +66,16 @@ func newOpenBaoClusterStatusTestObject() *openbaov1alpha1.OpenBaoCluster {
 				Enabled: true,
 			},
 		},
+	}
+}
+
+// settledCluster has no work in progress.
+func settledCluster() *openbaov1alpha1.OpenBaoCluster {
+	return &openbaov1alpha1.OpenBaoCluster{
+		ObjectMeta: metav1.ObjectMeta{Name: "held", Namespace: "tenant", Generation: 2,
+			Finalizers: []string{openbaov1alpha1.OpenBaoClusterFinalizer}},
+		Spec: openbaov1alpha1.OpenBaoClusterSpec{Profile: openbaov1alpha1.ProfileDevelopment, Replicas: 1, Version: "2.6.4"},
+		Status: openbaov1alpha1.OpenBaoClusterStatus{Initialized: true, CurrentVersion: "2.6.4", ReadyReplicas: 1,
+			AcceptedUpgradeStrategy: openbaov1alpha1.UpdateStrategyRollingUpdate},
 	}
 }

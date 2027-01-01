@@ -1,3 +1,5 @@
+// Command api_inventory resolves the API stability inventory and reports
+// or updates the snapshot of fields covered by each stability decision.
 package main
 
 import (
@@ -78,8 +80,10 @@ type inventory struct {
 	Snapshot       string   `yaml:"snapshot"`
 	Notes          []string `yaml:"notes,omitempty"`
 	// GroupTransitions is enforced by hack/tools/crd_compatibility.
-	GroupTransitions []groupTransition   `yaml:"groupTransitions,omitempty"`
-	Resources        []resourceInventory `yaml:"resources"`
+	GroupTransitions []groupTransition `yaml:"groupTransitions,omitempty"`
+	// AcceptedChanges is enforced by hack/tools/crd_compatibility.
+	AcceptedChanges []map[string]string `yaml:"acceptedChanges,omitempty"`
+	Resources       []resourceInventory `yaml:"resources"`
 }
 
 type groupTransition struct {

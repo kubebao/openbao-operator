@@ -9,7 +9,6 @@ rules:
       - go
     paths:
       include:
-        - /.github/scripts/**/*.go
         - /hack/**/*.go
       exclude:
         - '**/*_test.go'

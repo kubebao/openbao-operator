@@ -1,8 +1,8 @@
 package backup
 
 import (
+	"context"
 	"fmt"
-	"strings"
 
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -11,9 +11,11 @@ import (
 	"k8s.io/utils/ptr"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
+	"github.com/kubebao/openbao-operator/internal/adapter/auth"
 	"github.com/kubebao/openbao-operator/internal/adapter/security"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
-	operatorerrors "github.com/kubebao/openbao-operator/internal/platform/errors"
+	portauth "github.com/kubebao/openbao-operator/internal/port/auth"
+	portbackup "github.com/kubebao/openbao-operator/internal/port/backup"
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
 	"github.com/kubebao/openbao-operator/internal/service/backup/jobenv"
 	"github.com/kubebao/openbao-operator/internal/service/workloadidentity"
@@ -55,6 +57,37 @@ type JobOptions struct {
 	TargetStatefulSetName string
 }
 
+// BuildPreUpgradeJob constructs a pre-upgrade snapshot backup job.
+func (m *Manager) BuildPreUpgradeJob(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, opts portbackup.JobBuildOptions) (*batchv1.Job, error) {
+	return m.buildPreparedJob(ctx, cluster, JobOptions{
+		JobName:                opts.JobName,
+		JobType:                JobTypePreUpgrade,
+		FilenamePrefix:         opts.FilenamePrefix,
+		VerifiedExecutorDigest: opts.VerifiedExecutorDigest,
+		TargetStatefulSetName:  opts.TargetStatefulSetName,
+	})
+}
+
+// Use the last Secret read to build the Job. Image verification and a backup
+// reservation can outlive an earlier readiness check.
+func (m *Manager) buildPreparedJob(ctx context.Context,
+	cluster *openbaov1alpha1.OpenBaoCluster, opts JobOptions,
+) (*batchv1.Job, error) {
+	opts.ClientConfig, opts.Platform = m.clientConfig, m.Platform
+	if backup := cluster.Spec.Backup; backup != nil && cluster.Spec.Profile == openbaov1alpha1.ProfileHardened &&
+		backup.Target.Provider == constants.StorageProviderAzure {
+		ready, err := workloadidentity.EvaluateAzureStorage(ctx, m.reader, cluster.Namespace, backup.Target, false)
+		if err != nil {
+			return nil, fmt.Errorf("check Azure backup credentials: %w", err)
+		}
+		if ready.Status != metav1.ConditionTrue {
+			return nil, newBackupWarningError(ready.Reason, ready.Message)
+		}
+		opts.AzureIdentity = ready.AzureIdentity
+	}
+	return BuildJob(cluster, opts)
+}
+
 // BuildJob creates a Kubernetes Job for executing a backup.
 // This is the single source of truth for backup job construction, used by both
 // the Backup Manager (scheduled backups) and Upgrade Manager (pre-upgrade snapshots).
@@ -71,7 +104,7 @@ func BuildJob(cluster *openbaov1alpha1.OpenBaoCluster, opts JobOptions) (*batchv
 	image := opts.VerifiedExecutorDigest
 	if image == "" {
 		var err error
-		image, err = GetBackupExecutorImage(cluster)
+		image, err = portbackup.ExecutorImage(cluster)
 		if err != nil {
 			return nil, fmt.Errorf("failed to determine backup executor image: %w", err)
 		}
@@ -252,17 +285,14 @@ func BuildBackupJobVolumeMounts(cluster *openbaov1alpha1.OpenBaoCluster, tlsTrus
 		})
 	}
 
-	// Mount JWT token from projected volume (preferred method)
-	if jobenv.EffectiveBackupJWTRole(cluster) != "" {
+	role, token := portauth.EffectiveBackupAuth(cluster)
+	if role != "" {
 		mounts = append(mounts, corev1.VolumeMount{
 			Name:      openBaoTokenVolumeName,
 			MountPath: openBaoTokenMountPath,
 			ReadOnly:  true,
 		})
-	}
-
-	// Mount token secret only when static-token auth is effective.
-	if backupUsesStaticTokenAuth(cluster) {
+	} else if token != nil {
 		mounts = append(mounts, corev1.VolumeMount{
 			Name:      backupTokenVolumeName,
 			MountPath: backupTokenMountPath,
@@ -329,9 +359,8 @@ func BuildBackupJobVolumes(cluster *openbaov1alpha1.OpenBaoCluster, tlsTrust por
 		})
 	}
 
-	// JWT token from projected volume (preferred method)
-	if jobenv.EffectiveBackupJWTRole(cluster) != "" {
-		audience := jobenv.OpenBaoJWTAudience()
+	role, token := portauth.EffectiveBackupAuth(cluster)
+	if role != "" {
 		volumes = append(volumes, corev1.Volume{
 			Name: openBaoTokenVolumeName,
 			VolumeSource: corev1.VolumeSource{
@@ -341,24 +370,20 @@ func BuildBackupJobVolumes(cluster *openbaov1alpha1.OpenBaoCluster, tlsTrust por
 							ServiceAccountToken: &corev1.ServiceAccountTokenProjection{
 								Path:              openBaoTokenFileRelativePath,
 								ExpirationSeconds: ptr.To(int64(3600)),
-								Audience:          audience,
+								Audience:          auth.OpenBaoJWTAudience(),
 							},
 						},
 					},
 				},
 			},
 		})
-	}
-
-	// Token secret (fallback method when JWT Auth is not used)
-	if backupUsesStaticTokenAuth(cluster) {
-		secretName := cluster.Spec.Backup.TokenSecretRef.Name
+	} else if token != nil {
 		tokenFileMode := int32(0400)
 		volumes = append(volumes, corev1.Volume{
 			Name: backupTokenVolumeName,
 			VolumeSource: corev1.VolumeSource{
 				Secret: &corev1.SecretVolumeSource{
-					SecretName:  secretName,
+					SecretName:  token.Name,
 					DefaultMode: &tokenFileMode,
 				},
 			},
@@ -366,28 +391,4 @@ func BuildBackupJobVolumes(cluster *openbaov1alpha1.OpenBaoCluster, tlsTrust por
 	}
 
 	return volumes
-}
-
-func backupUsesStaticTokenAuth(cluster *openbaov1alpha1.OpenBaoCluster) bool {
-	return cluster.Spec.Backup.TokenSecretRef != nil && jobenv.EffectiveBackupJWTRole(cluster) == ""
-}
-
-// GetBackupExecutorImage returns the backup executor image to use.
-// If not specified in the cluster spec, returns the default image derived from
-// OPERATOR_BACKUP_IMAGE_REPOSITORY and OPERATOR_VERSION environment variables.
-func GetBackupExecutorImage(cluster *openbaov1alpha1.OpenBaoCluster) (string, error) {
-	if cluster.Spec.Backup != nil && strings.TrimSpace(cluster.Spec.Backup.Image) != "" {
-		return cluster.Spec.Backup.Image, nil
-	}
-	image, err := constants.DefaultBackupImage()
-	if err != nil {
-		return "", operatorerrors.WrapPermanentConfig(operatorerrors.WithReason(
-			constants.ReasonHelperImageConfigurationInvalid,
-			fmt.Errorf(
-				"default backup executor image is unavailable; set spec.backup.image explicitly or configure OPERATOR_VERSION in the operator Deployment: %w",
-				err,
-			),
-		))
-	}
-	return image, nil
 }

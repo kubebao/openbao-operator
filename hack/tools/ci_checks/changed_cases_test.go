@@ -14,8 +14,8 @@ import (
 )
 
 const (
-	managerSpecs = "test/e2e/Manager_Resilience_test.go"
-	outageCase   = "manager-outage-adopts-existing-cluster"
+	managerSpecs = "test/e2e/manager_resilience_test.go"
+	managerCase  = "manager-leader-failover"
 )
 
 func plannedCases(lanes []previewLane) map[string][]string {
@@ -45,8 +45,8 @@ func catalogIDs(t *testing.T, files ...string) []string {
 }
 
 func TestChangedE2EFilesSelectTheirCases(t *testing.T) {
-	manual := catalogIDs(t, "test/e2e/Platform_OpenShift_test.go", "test/e2e/restore_cross_cluster_test.go")
-	locks := catalogIDs(t, "test/e2e/Upgrade_Operation_Lock_test.go")
+	manual := catalogIDs(t, "test/e2e/platform_openshift_test.go", "test/e2e/restore_cross_cluster_test.go")
+	rolling := catalogIDs(t, "test/e2e/upgrade_rolling_execution_test.go")
 	restores := catalogIDs(t, "test/e2e/restore_minimal_test.go", "test/e2e/backup_restore_test.go")
 	var all []string
 	for _, id := range catalogIDs(t) {
@@ -58,7 +58,7 @@ func TestChangedE2EFilesSelectTheirCases(t *testing.T) {
 		return replayCase{name: name, paths: []string{"test/e2e/" + name}}
 	}
 	mixed := file("mixed.go")
-	mixed.paths = []string{managerSpecs, "test/e2e/Upgrade_Operation_Lock_test.go", ".trivyignore"}
+	mixed.paths = []string{managerSpecs, "test/e2e/upgrade_rolling_execution_test.go", ".trivyignore"}
 	labels := file(filepath.Base(managerSpecs))
 	labels.name, labels.labels, labels.fork = "request label on a fork", "ci:backup", true
 	group := file(filepath.Base(managerSpecs))
@@ -67,17 +67,16 @@ func TestChangedE2EFilesSelectTheirCases(t *testing.T) {
 		replayCase
 		want []string
 	}{
-		{file("Manager_Resilience_test.go"), catalogIDs(t, managerSpecs)},
-		{file("Security_Guardrails_test.go"), catalogIDs(t, "test/e2e/Security_Guardrails_test.go")},
-		{file("Upgrade_Gateway_test.go"), catalogIDs(t, "test/e2e/Upgrade_Gateway_test.go")},
-		{file("Upgrade_Strategies_test.go"), catalogIDs(t, "test/e2e/Upgrade_Strategies_test.go")},
-		{file("Cluster_Lifecycle_test.go"), catalogIDs(t, "test/e2e/Cluster_Lifecycle_test.go")},
-		{file("Upgrade_Operation_Lock_test.go"), locks},
-		{mixed, append(catalogIDs(t, managerSpecs), locks...)},
+		{file("manager_resilience_test.go"), catalogIDs(t, managerSpecs)},
+		{file("security_guardrails_test.go"), catalogIDs(t, "test/e2e/security_guardrails_test.go")},
+		{file("upgrade_strategies_test.go"), catalogIDs(t, "test/e2e/upgrade_strategies_test.go")},
+		{file("cluster_lifecycle_test.go"), catalogIDs(t, "test/e2e/cluster_lifecycle_test.go")},
+		{file("upgrade_rolling_execution_test.go"), rolling},
+		{mixed, append(catalogIDs(t, managerSpecs), rolling...)},
 		{labels, append(catalogIDs(t, managerSpecs), restores...)},
 		{group, catalogIDs(t, managerSpecs)},
 		{file("restore_minimal_helpers.go"), restores},
-		{file("Platform_OpenShift_test.go"), nil},
+		{file("platform_openshift_test.go"), nil},
 		{file("README.md"), nil},
 		// The consumers of these files are uncertain.
 		{file("e2e_suite_test.go"), all},
@@ -107,7 +106,7 @@ func TestChangedE2EFilesSelectTheirCases(t *testing.T) {
 			}
 			for lane, ids := range lanes {
 				for _, id := range ids {
-					if slices.Contains(manual, id) || slices.Contains(locks, id) != (lane == "upgrade-operation-lock") {
+					if slices.Contains(manual, id) {
 						t.Errorf("%s runs in lane %s", id, lane)
 					}
 				}
@@ -129,12 +128,9 @@ func TestChangedE2EFilesSelectTheirCases(t *testing.T) {
 // Fixtures outside test/e2e add exactly the scenarios that use them.
 func TestSharedFixturesSelectTheirCases(t *testing.T) {
 	const (
-		utils      = "test/utils/utils.go"
-		csi        = "test/manifests/csi-hostpath/rbac.yaml"
-		gatewayDir = "test/manifests/gateway-api/v1.5.1/"
-		gatewayCRD = gatewayDir + "crds/gateway.networking.k8s.io_gateways.yaml"
+		utils = "test/utils/utils.go"
+		csi   = "test/manifests/csi-hostpath/rbac.yaml"
 	)
-	gateway := catalogIDs(t, "test/e2e/Upgrade_Gateway_test.go")
 	manager := catalogIDs(t, managerSpecs)
 	t.Chdir(repoRoot)
 	// The full matrix shows every automatic scenario, and the lanes that install the CSI driver.
@@ -147,8 +143,8 @@ func TestSharedFixturesSelectTheirCases(t *testing.T) {
 			}
 		}
 	}
-	if len(storage) == 0 || len(storage) == len(all) || len(gateway) == 0 {
-		t.Fatalf("%d of %d scenarios use the CSI driver and %d use Gateway API", len(storage), len(all), len(gateway))
+	if len(storage) == 0 || len(storage) == len(all) {
+		t.Fatalf("%d of %d scenarios use the CSI driver", len(storage), len(all))
 	}
 	type fixtureCase struct {
 		replayCase
@@ -161,13 +157,9 @@ func TestSharedFixturesSelectTheirCases(t *testing.T) {
 	tests := []fixtureCase{
 		change(all, utils),
 		change(all, "test/utils/deleted.go"),
-		change(gateway, gatewayDir+"crds/deleted.yaml"),
-		change(all, "test/manifests/gateway-api/testdata/crds/unread.yaml"),
 		change(storage, "test/manifests/csi-hostpath/testdata/unread.yaml"),
-		change(all, "README.md", csi, gatewayCRD, utils),
-		change(slices.Concat(gateway, manager), managerSpecs, gatewayCRD),
-		change(slices.Concat(gateway, storage), csi, gatewayCRD),
-		change(slices.Concat(gateway, storage, manager), managerSpecs, csi, gatewayCRD, "website/content/_index.md"),
+		change(all, "README.md", csi, utils),
+		change(slices.Concat(storage, manager), managerSpecs, csi, "website/content/_index.md"),
 		// Its only consumer needs an OpenShift cluster.
 		change(nil, "test/utils/openshift.go"),
 		// The path rule for the helper sources matches, but nothing builds or names this file.
@@ -175,7 +167,6 @@ func TestSharedFixturesSelectTheirCases(t *testing.T) {
 	}
 	for pattern, want := range map[string][]string{
 		"test/manifests/csi-hostpath/*.yaml": storage, "test/manifests/csi-hostpath/*/*.yaml": storage,
-		gatewayDir + "crds/*.yaml": gateway,
 	} {
 		files, err := filepath.Glob(pattern)
 		if err != nil || len(files) == 0 {
@@ -186,7 +177,8 @@ func TestSharedFixturesSelectTheirCases(t *testing.T) {
 		}
 	}
 	for _, path := range []string{
-		gatewayDir + "README.md", "test/utils/utils_kind_manifest_test.go", "test/utils/deleted_test.go",
+		"test/manifests/gateway-api/v1.5.1/crds/gateway.networking.k8s.io_gateways.yaml",
+		"test/manifests/gateway-api/v1.5.1/README.md", "test/utils/utils_kind_manifest_test.go", "test/utils/deleted_test.go",
 		"test/fixtures/cilium/ciliumnetworkpolicies.yaml", "test/fixtures/hardenedcontract/fixtures.go",
 		"test/integration/suite_test.go", "test/manifests/argocd/health_test.go",
 		"test/integration/testdata/input.yaml", "test/manifests/argocd/testdata/input.yaml",
@@ -432,40 +424,43 @@ func TestSpecConsumersFollowEmbeddedFiles(t *testing.T) {
 // However E2E code writes the path of a fixture, a change to the fixture keeps its scenarios.
 func TestFixturePathFormsKeepTheirCases(t *testing.T) {
 	t.Parallel()
-	const literal = `"test/manifests/gateway-api/v1.5.1/crds"`
+	const fixture = "test/manifests/example/v1/crds/a.yaml"
 	dir := editableSpecs(t)
-	helper := filepath.Join(dir, "test/e2e/framework/framework.go")
-	source, err := os.ReadFile(helper)
+	copySelector(t, dir)
+	rules := filepath.Join(dir, fixturePaths)
+	patterns, err := os.ReadFile(rules)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Count(string(source), literal) != 2 {
-		t.Fatalf("%s no longer names the Gateway API CRDs twice", helper)
+	writeFile(t, rules, string(patterns)+"^test/manifests/example/.*\\.yaml$\n")
+	specs := filepath.Join(dir, managerSpecs)
+	source, err := os.ReadFile(specs)
+	if err != nil {
+		t.Fatal(err)
 	}
-	gateway := slices.Sorted(slices.Values(catalogIDs(t, "test/e2e/Upgrade_Gateway_test.go")))
-	manual := catalogIDs(t, "test/e2e/Platform_OpenShift_test.go", "test/e2e/restore_cross_cluster_test.go")
+	manager := slices.Sorted(slices.Values(catalogIDs(t, managerSpecs)))
+	manual := catalogIDs(t, "test/e2e/platform_openshift_test.go", "test/e2e/restore_cross_cluster_test.go")
 	all := slices.Sorted(slices.Values(slices.DeleteFunc(catalogIDs(t), func(id string) bool {
 		return slices.Contains(manual, id)
 	})))
 	selected := func(expression, fixture string) ([]string, error) {
-		writeFile(t, helper, strings.ReplaceAll(string(source), literal, expression))
+		writeFile(t, specs, string(source)+"\nvar _ = Describe(\"data\", func() { readFile("+expression+") })\n")
 		plan := checkPlan{Checks: map[string]bool{"e2e-matrix": true}}
 		plan.E2E.Scopes = map[string]bool{}
 		err := plan.selectChangedCases(dir, []string{fixture}, goMatcher)
 		return plan.E2E.Cases, err
 	}
-	const crd = "test/manifests/gateway-api/v1.5.1/crds/gateway.networking.k8s.io_gateways.yaml"
 	for expression, want := range map[string][]string{
-		literal: gateway,
-		`path.Join("test", "manifests", "gateway-api", "v1.5.1", "crds")`:     gateway,
-		`filepath.Join("test", "manifests", "gateway-api", "v1.5.1", "crds")`: gateway,
-		`localfp.Join("test", "manifests", "gateway-api", "v1.5.1", "crds")`:  gateway,
-		`filepath.Join("test", "manifests", "gateway-api", version, "crds")`:  gateway,
-		`"test" + "/manifests/gateway-api/v1.5.1/crds"`:                       gateway,
+		`"test/manifests/example/v1/crds"`:                               manager,
+		`path.Join("test", "manifests", "example", "v1", "crds")`:        manager,
+		`filepath.Join("test", "manifests", "example", "v1", "crds")`:    manager,
+		`localfp.Join("test", "manifests", "example", "v1", "crds")`:     manager,
+		`filepath.Join("test", "manifests", "example", version, "crds")`: manager,
+		`"test" + "/manifests/example/v1/crds"`:                          manager,
 		// No expression shows that this code reads a fixture.
-		`filepath.Join(testDir, "manifests", "gateway-api", version, "crds")`: all,
+		`filepath.Join(testDir, "manifests", "example", version, "crds")`: all,
 	} {
-		if got, err := selected(expression, crd); err != nil || !slices.Equal(got, want) {
+		if got, err := selected(expression, fixture); err != nil || !slices.Equal(got, want) {
 			t.Errorf("%s selects %d scenarios, want %d: %v", expression, len(got), len(want), err)
 		}
 	}
@@ -483,7 +478,7 @@ func TestExternalFixturesNeedPathRules(t *testing.T) {
 	t.Parallel()
 	const (
 		admission = "test/manifests/admission/input.yaml"
-		crd       = "test/manifests/gateway-api/v1.5.1/crds/gateway.networking.k8s.io_gateways.yaml"
+		csi       = "test/manifests/csi-hostpath/rbac.yaml"
 		manual    = "test/manifests/manual/input.yaml"
 	)
 	read := []string{"test/manifests/example/input.yaml", "test/manifests/example/testdata/input.yaml",
@@ -491,7 +486,7 @@ func TestExternalFixturesNeedPathRules(t *testing.T) {
 	dir := editableSpecs(t)
 	copySelector(t, dir)
 	for file, paths := range map[string][]string{
-		managerSpecs: append([]string{admission}, read...), "test/e2e/Platform_OpenShift_test.go": {manual},
+		managerSpecs: append([]string{admission}, read...), "test/e2e/platform_openshift_test.go": {manual},
 	} {
 		source, err := os.ReadFile(filepath.Join(dir, file))
 		if err != nil {
@@ -510,11 +505,11 @@ func TestExternalFixturesNeedPathRules(t *testing.T) {
 	}
 	want := slices.Sorted(slices.Values(catalogIDs(t, managerSpecs)))
 	for _, path := range read {
-		for _, paths := range [][]string{{path}, {path, managerSpecs}, {managerSpecs, path}, {crd, path}} {
+		for _, paths := range [][]string{{path}, {path, managerSpecs}, {managerSpecs, path}, {csi, path}} {
 			for _, full := range []bool{false, true} {
 				_, err := selected(full, paths...)
 				if err == nil || !strings.Contains(err.Error(), fixturePaths) || !strings.Contains(err.Error(), path) ||
-					strings.Contains(err.Error(), crd) || strings.Contains(err.Error(), managerSpecs) {
+					strings.Contains(err.Error(), csi) || strings.Contains(err.Error(), managerSpecs) {
 					t.Errorf("full = %t: %q does not report only the missing rule: %v", full, paths, err)
 				}
 			}
@@ -550,7 +545,7 @@ func TestExternalFixturesNeedPathRules(t *testing.T) {
 		for _, fork := range []string{routingFalse, routingTrue} {
 			plan := makePlan(t, dir, base, "CI_PLAN_MATCHER="+matcher, "CI_PLAN_FORK="+fork)
 			if !slices.Equal(plan.Expected.E2E.Cases, want) ||
-				!slices.Contains(plannedCases(plan.Lanes)["core"], outageCase) {
+				!slices.Contains(plannedCases(plan.Lanes)["core"], managerCase) {
 				t.Errorf("%s matcher, fork = %s: selected %q, want %q", matcher, fork, plan.Expected.E2E.Cases, want)
 			}
 		}
@@ -653,8 +648,8 @@ func TestWorkflowPlansChangedCases(t *testing.T) {
 		if recorded.Checks["fork-e2e"] != fork || recorded.Checks["build-e2e-image-artifacts"] != fork {
 			t.Errorf("fork = %t selects the wrong image transport", fork)
 		}
-		if !slices.Contains(plannedCases(lanes)["core"], outageCase) {
-			t.Errorf("fork = %t: the workflow matrix lacks %s", fork, outageCase)
+		if !slices.Contains(recorded.E2E.Cases, managerCase) || !slices.Contains(plannedCases(lanes)["core"], managerCase) {
+			t.Errorf("fork = %t: the workflow lacks %s", fork, managerCase)
 		}
 		preview := makePlan(t, dir, base, "CI_PLAN_MODE=committed", fmt.Sprintf("CI_PLAN_FORK=%t", fork))
 		if !reflect.DeepEqual(preview.Expected, recorded) || !reflect.DeepEqual(preview.Lanes, lanes) {
@@ -717,7 +712,7 @@ func TestChangedCasesUseTheMatcherOfTheirPlan(t *testing.T) {
 					t.Errorf("%s does not report %q: %v", source, test.missing, err)
 				case passes && err != nil:
 					t.Errorf("%s: %v", source, err)
-				case passes && (!slices.Equal(plan.E2E.Cases, want) || !slices.Contains(plannedCases(lanes)["core"], outageCase)):
+				case passes && (!slices.Equal(plan.E2E.Cases, want) || !slices.Contains(plannedCases(lanes)["core"], managerCase)):
 					t.Errorf("%s selects %q, want %q", source, plan.E2E.Cases, want)
 				}
 			}
@@ -752,8 +747,8 @@ func TestPreviewSelectsRenamedAndNewSpecs(t *testing.T) {
 	writeFile(t, manifest, strings.ReplaceAll(string(data), managerSpecs, "test/e2e/Manager Renamed_test.go"))
 	for _, state := range []string{"untracked", "staged"} {
 		plan := makePlan(t, dir, base)
-		if !slices.Contains(plan.Paths, managerSpecs) || !slices.Contains(plan.Expected.E2E.Cases, outageCase) ||
-			!slices.Contains(plannedCases(plan.Lanes)["core"], outageCase) {
+		if !slices.Contains(plan.Paths, managerSpecs) || !slices.Contains(plan.Expected.E2E.Cases, managerCase) ||
+			!slices.Contains(plannedCases(plan.Lanes)["core"], managerCase) {
 			t.Errorf("%s rename lost the changed scenario: %+v", state, plan.Expected.E2E)
 		}
 		gitCommand(t, dir, "add", "--all")
@@ -786,7 +781,7 @@ func TestPreviewSelectsNamedRegistration(t *testing.T) {
 	for _, matcher := range []string{shellMatcher, goMatcher} {
 		plan := makePlan(t, dir, base, "CI_PLAN_MATCHER="+matcher)
 		if !slices.Equal(plan.Expected.E2E.Cases, want) ||
-			!slices.Contains(plannedCases(plan.Lanes)["core"], outageCase) {
+			!slices.Contains(plannedCases(plan.Lanes)["core"], managerCase) {
 			t.Errorf("the %s matcher does not run the changed scenario: %+v", matcher, plan.Expected.E2E)
 		}
 	}

@@ -3,10 +3,12 @@ title: Run planned maintenance
 description: Drain, scale, restart, or pause a cluster without bypassing quorum and admission safeguards.
 weight: 14
 verifiedBy:
+  - internal/port/workload/upgrade_compatibility.go
   - api/v1alpha1/openbaocluster_types.go
   - api/v1alpha1/openbaocluster_workload_types.go
   - config/policy/openbao-lock-managed-resource-mutations.yaml
   - config/rbac/openbaocluster_maintenance_role.yaml
+  - internal/service/workload/statefulset_builder.go
   - internal/controller/openbaocluster/split_reconcilers.go
   - internal/controller/openbaocluster/status.go
   - internal/app/openbaocluster/statusops/blocked_policy.go
@@ -32,6 +34,8 @@ verifiedBy:
   - internal/service/workload/manager.go
   - internal/service/workload/voter_scale_down.go
   - internal/service/workload/voter_restart_inputs.go
+  - internal/platform/constants/annotations.go
+  - internal/service/workload/statefulset_builder_spec.go
   - test/integration/scale_down_restore_test.go
   - test/integration/voter_removal_confirmation_test.go
   - test/integration/voter_rollout_inputs_test.go
@@ -44,42 +48,152 @@ verifiedBy:
 Use the parent `OpenBaoCluster` controls for planned work. Directly changing operator-managed StatefulSets, Pods, or
 PVCs bypasses lifecycle coordination and is normally blocked by admission.
 
+Start with the checks below. Then choose one operation. [Drain a node](#drain-a-node),
+[request a restart](#request-a-rolling-restart) or [change capacity](#scale-with-the-parent-resource).
+If a previous [reduction is pending](#investigate-a-pending-reduction), resolve it first.
+
 ## Check quorum and disruption protection
+
+Use `<namespace>` for the workload namespace and `<name>` for the cluster. Verify the
+[current conditions and voter counts](../../reference/status-and-events/#openbaocluster-status).
+Stop if there is an active operation, uncertain membership or no usable recovery point.
 
 For three or more voter replicas, the operator creates `<cluster>-pdb` with `maxUnavailable: 1`. It does not create a
 voter PodDisruptionBudget for one or two replicas because one voluntary eviction would already break quorum.
 
 {{< command label="verify" title="Check placement and the disruption budget" >}}
-kubectl -n <namespace> get pods -l openbao.org/cluster=<name> -o wide
+kubectl -n <namespace> get pods -l 'openbao.org/cluster=<name>,openbao.org/workload-pool' -o wide
 kubectl -n <namespace> get pdb <name>-pdb -o yaml
-kubectl -n <namespace> exec <pod-name> -- bao operator raft list-peers
 {{< /command >}}
 
-The Raft command requires an authenticated OpenBao session with configuration read access. Use your approved
-interactive login path; do not pass a privileged token on the command line.
+Use an authenticated `bao` session for this cluster with permission to read Raft configuration.
+
+{{< command label="verify" title="Identify the voting members and leader" >}}
+bao operator raft list-peers
+{{< /command >}}
+
+Confirm one leader and a healthy voting majority throughout the planned disruption. A single voter cannot
+serve while it restarts. Two voters lose quorum when one stops. Schedule an outage in either case.
 
 {{< callout type="note" title="A PodDisruptionBudget covers voluntary disruption only" >}}
 Node drains, autoscaler evictions, and the eviction API respect a PDB. Node loss, OOM termination, and kernel failure
 do not. Keep enough voters across independent failure domains.
 {{< /callout >}}
 
-Drain one failure domain at a time and wait for replacement readiness before continuing:
+## Drain a node
+
+Check the other workloads on `<node-name>`. Drain one node at a time. Wait for replacement readiness
+and verify Raft membership before continuing. If eviction is blocked, investigate the budget or local
+data before retrying.
 
 {{< command label="apply" title="Drain a node" >}}
-kubectl drain <node-name> --ignore-daemonsets --delete-emptydir-data
+kubectl drain <node-name> --ignore-daemonsets
 {{< /command >}}
 
+The drain stops if a Pod uses `emptyDir`. The `--delete-emptydir-data` flag discards that local data.
+Use it only after the affected workload owners confirm that the data can be lost.
 Do not use `--disable-eviction` to bypass the PDB during routine maintenance.
 
 During normal Pod termination, the wrapper forwards `SIGTERM` to OpenBao and waits for it to exit. It sends
 `SIGKILL` if the child remains alive after 25 seconds. Managed OpenBao Pods use the default 30-second termination grace
 period. Forced deletion or a shorter grace period can prevent OpenBao from completing shutdown.
 
+## Request a rolling restart
+
+1. Record the current restart value and the UID of every voter and read replica. Run these checks with `jq`.
+   The workload pool label excludes backup and restore Pods that share the cluster label.
+
+   {{< command label="inspect" title="Compare restart requests and Pod identities" >}}
+   kubectl -n <namespace> get openbaocluster <name> -o json | jq '{
+     uid: .metadata.uid, requested: .spec.runtime.restartAt, generation: .metadata.generation,
+     observed: .status.observedGeneration, voters: .status.voters, readers: .status.readReplicas
+   }'
+   kubectl -n <namespace> get pods -l 'openbao.org/cluster=<name>,openbao.org/workload-pool' -o json |
+     jq '.items[] | {pod: .metadata.name, uid: .metadata.uid,
+       restart: .metadata.annotations["openbao.org/restart-at"],
+       ready: [.status.conditions[]? | select(.type=="Ready").status]}'
+   {{< /command >}}
+
+2. Change `spec.runtime.restartAt` once. The new value must be non-empty and different from the last one.
+   If a GitOps controller owns the field, change it in the source manifest. Otherwise use this patch.
+
+   {{< command label="apply" title="Request a new restart timestamp" >}}
+   restart_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+   kubectl -n <namespace> patch openbaocluster <name> --type merge \
+     -p "{\"spec\":{\"runtime\":{\"restartAt\":\"$restart_at\"}}}"
+   {{< /command >}}
+
+3. Repeat step 1. If submission timed out, check the stored value before you consider a retry.
+   A new timestamp requests another rollout. The operator updates the Pod template. With a steady read pool,
+   [read replicas](../../configure/read-replicas/) converge before voter replacement starts.
+4. For each server, match the annotation to the requested value. Require a new UID and `Ready=True`.
+   Check `VoterTemplateCurrent=True` at the current generation. The last replacement can use the new
+   template before it is ready. Wait for `status.voters.readyReplicas` and `status.voters.updatedReplicas`
+   to match `spec.replicas`. If a replacement stays sealed,
+   [repair its dependency](../recover-sealed/) before you proceed.
+5. Check Raft membership again and read known data through the application endpoint.
+
 ## Scale with the parent resource
 
 Change `spec.replicas` for voters or `spec.readReplicas.replicas` for read replicas on the `OpenBaoCluster`. When
 the operator's admission policies are enabled, they reject updates to the `scale` subresource on operator-managed
 StatefulSets, even in maintenance mode.
+
+A cluster can have up to 15 voters and 100 read replicas.
+
+{{< callout type="warning" title="Scaling down deletes data claims" >}}
+The StatefulSet deletes the persistent volume claim (PVC) for each removed ordinal, even when
+`spec.deletionPolicy` is `Retain`. That policy applies when you delete the cluster. Before reducing either
+pool, [take a recovery snapshot](../backups/) and verify the stored object and access to the original unseal key.
+Increasing the count again does not restore a deleted claim.
+{{< /callout >}}
+
+### Change the voter count
+
+Use `<namespace>` and `<name>` for the namespace and name of the `OpenBaoCluster`.
+The example reduces five voters to three. A `Hardened` cluster requires at least three voters.
+
+1. Check the current request, the running workloads and the live Raft configuration. Run `bao` in an
+   authenticated session for this cluster with permission to read Raft membership.
+
+   {{< command label="inspect" title="Compare the requested and running voter counts" >}}
+   kubectl -n <namespace> get openbaocluster <name> \
+     -o custom-columns='REQUESTED:.spec.replicas,GENERATION:.metadata.generation,OBSERVED:.status.observedGeneration'
+   kubectl -n <namespace> get statefulsets -l openbao.org/cluster=<name> \
+     -o custom-columns='NAME:.metadata.name,DESIRED:.spec.replicas,CURRENT:.status.replicas,READY:.status.readyReplicas'
+   kubectl -n <namespace> get pods -l 'openbao.org/cluster=<name>,openbao.org/workload-pool' -o wide
+   bao operator raft list-peers
+   {{< /command >}}
+
+   Identify the voter StatefulSet separately from any read replicas. Confirm five healthy voters and a leader.
+   If a change is already in progress, wait for it to finish. If three voters are already requested, skip the
+   patch and check progress. Keep the current configuration, TLS and unseal credentials available.
+
+2. After you verify the recovery point, reduce the requested count. The patch stops if the request has
+   changed from five. If the patch fails, repeat the checks before deciding whether to continue.
+
+   {{< command label="apply" title="Reduce five voters to three" >}}
+   kubectl -n <namespace> patch openbaocluster <name> --type=json -p '[
+     {"op":"test","path":"/spec/replicas","value":5},
+     {"op":"replace","path":"/spec/replicas","value":3}
+   ]'
+   {{< /command >}}
+
+3. Repeat the checks in step 1. Wait until the observed generation matches the request, the voter StatefulSet
+   reports three desired, current and ready replicas, and the same three voters appear in Raft with one leader.
+   Confirm that an application can read known data before starting more maintenance.
+
+   If five voters still serve, the reduction is incomplete even if `Available=True`. Do not delete Pods,
+   remove peers manually or start a drain to advance it. Check the conditions and the guidance below.
+
+### Increase capacity
+
+Check that the previous reduction has finished. If a data claim still exists for an ordinal you intend to
+add, the operator waits. Verify its owner and recovery requirements. Never reuse stale Raft data.
+Increase the desired count on the parent resource. Verify the new Pods, their claims and their Raft roles.
+Read replicas do not contribute to voting quorum.
+
+### Investigate a pending reduction
 
 If you reduce the voter count during a configuration rollout, the operator first finishes the published
 rollout. Wait for the rollout and the reduction to finish before changing the unseal Secret reference.
@@ -100,14 +214,9 @@ Even without a rollout, the operator checks the configuration, self-initializati
 TLS Secret that the remaining voters need to restart. If one is missing or cannot be read, it keeps the voter
 count and does not remove a voter. The reduction continues after you restore the input.
 
-After Raft confirms removal, a missing startup input no longer blocks the lower replica count. The operator
-plans to write only the count when it reduces a settled cluster from two voters to one or when the voter
-configuration changes during the reduction. In these cases, it skips the second input check.
-
-For other settled voter reductions on initialized clusters, the operator checks the inputs again to decide
-which change to write first. If an input is unavailable, it writes the lower count before other changes. During
-this check, it can restore a missing configuration or the marker of a completed self-initialization. It does not
-recreate an unseal Secret. It cannot repair inputs while a restore holds the operation lock.
+After Raft confirms removal, the operator lowers only the StatefulSet replica count. A missing startup
+input no longer blocks this step. The operator checks pending configuration and Pod template changes
+in a later reconciliation.
 
 If the operator stopped after a voter left Raft and at least two voters should remain, a later attempt reads
 the Raft membership. It finishes the reduction only if every remaining voter Pod is a Raft voter and any other
@@ -115,7 +224,7 @@ members are nonvoting read replicas. Otherwise, it keeps the voter count and tri
 
 During a rollout, the operator checks the published inputs again before it replaces another voter. If every
 voter in an `OnDelete` repair is already Ready on the corrected template, the operator can finish the repair
-without reading the old unseal Secret. It still checks Raft health before restoring `RollingUpdate`. If you
+without reading the old unseal Secret. It still checks Raft health before finishing the rollout. If you
 restored the previous reference, reapply the change after the rollout and reduction finish.
 
 If the published template needs a missing self-initialization ConfigMap, the operator can restore an inert
@@ -146,39 +255,18 @@ highest-ordinal Pod UID, StatefulSet owner, and current revision. Only the targe
 current replica. During voter recovery, the read StatefulSet must have matching current and update revisions.
 If you remove `spec.readReplicas`, voter recovery still checks every reader in the live read StatefulSet until it drains.
 
-If you reduce `spec.replicas` after the operator publishes an upgrade but before it replaces any voter, the
-StatefulSet can have two revisions. The operator verifies the target version and rendered template at the live
-replica count before removing a peer from either pool. If you reduce both pools, the operator waits for
-Kubernetes to report the final voter count before removing a read peer. If the template also changes, scale-down waits.
-You can still enable or disable maintenance during this hold. To resume, revert the additional template change
-on the `OpenBaoCluster` and reapply it after the upgrade. A pending voter restart can wait until the upgrade
-finishes, even if the read replicas have already restarted.
+An accepted upgrade keeps its voter and reader counts. If you request fewer voters during the
+upgrade, the operator defers the reduction until the rollout finishes. When both pools shrink,
+the operator waits for Kubernetes to observe the voter decrement before removing a read peer.
 
-Before you withdraw an upgrade, check both pools. The partition must protect every voter, and all voters must
-be ready on the original revision. The read StatefulSet and its Pods must still use the original OpenBao image.
-If the read pool has received the target image, keep the target version and image and let the upgrade finish.
+To [withdraw an upgrade](../upgrades/#withdraw-a-version-change-before-the-upgrade-starts),
+restore the original version and image before `status.upgrade` appears. Once an attempt starts,
+let it finish before changing the version or reducing the voter count.
 
-If these conditions hold and the upgrade has not started, restore `spec.version` and `spec.image` to the
-running version and image. If you also reduce `spec.replicas`, the operator restores the template at the live
-voter count before it prepares the first decrement.
-
-If the replica write fails after peer removal and the departing voter becomes unready or starts terminating,
-the operator can finish the interrupted decrement while the upgrade is frozen. The StatefulSet must reflect the
-current cluster generation. The partition must still protect every voter, and no Pod can have moved to the new
-revision. Recovery preserves the template and partition. The upgrade starts separately.
-
-If the interrupted write affects a read replica, the voter revisions normally must match. A frozen rolling
-upgrade permits recovery with two voter revisions when you still request at least one reader. The voter count
-must match the request. Every voter must remain Ready on the original revision under a full partition.
-
-Before the upgrade starts, the published voter template must match the current cluster generation. At the
-initial checkpoint, the operator verifies the voter publication recorded by the upgrade. A later change to
-the requested reader count can advance the generation without invalidating that publication. Older upgrades
-without a recorded publication still require the current generation.
-
-After the Raft observations, the operator rechecks the voter StatefulSet, the retained Pods, and the identity
-of the departing reader. It finishes only the interrupted decrement, even if you requested a further reduction.
-The upgrade still waits for the read pool to converge before releasing a voter.
+If Raft removed a peer before the replica write failed, the operator can finish that decrement
+after it verifies the retained Pods and the companion StatefulSet. A held legacy partition or
+mixed revisions block recovery. Complete a legacy rollout with the controller that started it.
+After a recovered decrement, the operator checks both pools again before removing another peer.
 
 Recovery compares two authenticated configurations that bracket fresh retained-member health checks. The member
 IDs, normalized addresses, roles, and leader must match. OpenBao 2.6.4 returns a zero configuration index, so
@@ -196,45 +284,18 @@ Read-replica recovery retains every voter and requires all voters to be healthy.
 
 This recovery applies to voters and read replicas. Status observations and operation-lock renewals do not block
 it. The operator checks the scale decision and operation identity again before changing the replica count. A
-changed operation, active restore hold, or break-glass state blocks recovery.
+changed operation or an active restore hold blocks recovery.
 
 You can disable maintenance during a two-to-one hold. If you enable it, the grant can stay pending, for example
 while the second voter is not Ready. Before you rely on direct access, verify that `openbao.org/maintenance` is
 `true` on the StatefulSet and on each Pod that you will change:
 
 {{< command label="inspect" title="Check the maintenance grant" >}}
-kubectl -n <namespace> get statefulsets,pods -l openbao.org/cluster=<name> -o json | \
+kubectl -n <namespace> get statefulsets,pods \
+  -l 'openbao.org/cluster=<name>,openbao.org/component notin (backup,restore,upgrade-snapshot)' -o json | \
   jq -r '.items[] | .kind + "/" + .metadata.name + "\t" +
     (.metadata.annotations["openbao.org/maintenance"] // "not granted")'
 {{< /command >}}
-
-{{< command label="apply" title="Set the voter count" >}}
-kubectl -n <namespace> patch openbaocluster <name> --type merge -p '{
-  "spec": {
-    "replicas": 3
-  }
-}'
-{{< /command >}}
-
-Hardened clusters reject fewer than three voters. The StatefulSet deletes the PVC for an ordinal removed by scaling,
-so take a recovery snapshot before reducing capacity.
-
-## Request a rolling restart
-
-Change `spec.runtime.restartAt` to a new non-empty value. An RFC 3339 timestamp is recommended.
-
-{{< command label="apply" title="Restart managed workloads" >}}
-kubectl -n <namespace> patch openbaocluster <name> --type merge -p "{
-  \"spec\": {
-    \"runtime\": {
-      \"restartAt\": \"$(date -u +%Y-%m-%dT%H:%M:%SZ)\"
-    }
-  }
-}"
-{{< /command >}}
-
-The value becomes a Pod-template annotation and creates a new StatefulSet revision. When steady read replicas exist,
-the operator converges that pool before it restarts voters.
 
 ## Authorize direct maintenance only when required
 
@@ -295,8 +356,8 @@ Resume only after you record the manual change and its desired-state consequence
 kubectl -n <namespace> patch openbaocluster <name> --type merge -p '{"spec":{"paused":false}}'
 {{< /command >}}
 
-Pause is independent of blue-green break glass. If `status.breakGlass.active=true`, follow
-[Recover a failed rollback](../recover-failed-rollback/) and acknowledge its current nonce only after repair.
+Pausing reconciliation cannot complete a previous operator's upgrade. If a legacy rollback is unresolved,
+[recover it on the compatible operator](../recover-failed-rollback/) before you upgrade the operator.
 
 ## Close the window
 

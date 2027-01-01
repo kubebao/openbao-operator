@@ -15,20 +15,15 @@ import (
 	"github.com/kubebao/openbao-operator/internal/platform/logging"
 )
 
-// OrphanRetentionSecrets removes owner references from secrets required for
+// orphanRetentionSecrets removes owner references from secrets required for
 // recoverability when retention policy is used.
-func OrphanRetentionSecrets(
+func orphanRetentionSecrets(
 	ctx context.Context,
 	logger logr.Logger,
 	kubeClient client.Client,
 	cluster *openbaov1alpha1.OpenBaoCluster,
-	retentionSecretNames []string,
 ) error {
-	if len(retentionSecretNames) == 0 {
-		return fmt.Errorf("retention secret names are required")
-	}
-
-	for _, secretName := range retentionSecretNames {
+	for _, secretName := range recoverySecretNames(cluster) {
 		removed, found, err := RemoveClusterOwnerReference(ctx, logger, kubeClient, cluster, secretName)
 		if err != nil {
 			return fmt.Errorf("failed to orphan secret %s: %w", secretName, err)

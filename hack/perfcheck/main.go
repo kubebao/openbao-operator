@@ -1,3 +1,5 @@
+// Command perfcheck captures performance measurements, verifies them
+// against a baseline and produces reports for native and Ginkgo scenarios.
 package main
 
 import (
@@ -134,10 +136,6 @@ func defaultOptions(mode string) options {
 			"PERF_BACKUP_EXECUTOR_IMAGE",
 			"openbao-backup:dev",
 		),
-		UpgradeExecutorImage: envOrDefault(
-			"PERF_UPGRADE_EXECUTOR_IMAGE",
-			"openbao-upgrade:dev",
-		),
 		OpenBaoVersion:     envOrDefault("PERF_OPENBAO_VERSION", "2.6.5"),
 		OpenBaoImage:       envOrDefault("PERF_OPENBAO_IMAGE", "openbao/openbao:2.6.5"),
 		UpgradeFromVersion: envOrDefault("PERF_UPGRADE_FROM_VERSION", "2.6.1"),
@@ -187,12 +185,6 @@ func bindExecutionFlags(fs *flag.FlagSet, opts *options) {
 		"backup-executor-image",
 		opts.BackupExecutorImage,
 		"backup and restore executor image",
-	)
-	fs.StringVar(
-		&opts.UpgradeExecutorImage,
-		"upgrade-executor-image",
-		opts.UpgradeExecutorImage,
-		"upgrade executor image",
 	)
 	fs.StringVar(&opts.OpenBaoVersion, "openbao-version", opts.OpenBaoVersion, "OpenBao version")
 	fs.StringVar(&opts.OpenBaoImage, "openbao-image", opts.OpenBaoImage, "OpenBao image")

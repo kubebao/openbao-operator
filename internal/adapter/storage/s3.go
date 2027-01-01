@@ -1,9 +1,3 @@
-// Package storage provides cloud-agnostic object storage interfaces and implementations
-// for backup operations in the OpenBao Operator.
-//
-// This file contains AWS S3 / S3-compatible storage implementation using Go CDK.
-// For Azure Blob Storage, see azure.go (when available).
-// For Google Cloud Storage, see gcs.go (when available).
 package storage
 
 import (

@@ -3,19 +3,30 @@ package statusops
 import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"github.com/kubebao/openbao-operator/internal/service/workload"
+)
+
+type readerPresence uint8
+
+const (
+	readersAbsent readerPresence = iota
+	readersPresent
+	readersUnconfirmed
 )
 
 // StatusState holds observed cluster state used for status computation.
 type StatusState struct {
-	// StatefulSet observed state.
-	StatefulSet   *appsv1.StatefulSet
-	ReadyReplicas int32
-	Available     bool
-	StatusStale   bool // StatefulSet status may lag behind reality.
+	workload.ServingVoters
 
-	// Read-replica StatefulSet observed state.
+	// A pool can still serve traffic during a reduction even when the
+	// requested ordinals have already disappeared from public status.
+	readerPool                    readerPresence
+	readerTemplate                metav1.ConditionStatus
 	ReadReplicaStatefulSet        *appsv1.StatefulSet
 	ReadReplicaReadyReplicas      int32
+	ReadReplicaReadinessKnown     bool
 	ReadReplicaRegisteredReplicas int32
 	ReadReplicaHealthyReplicas    int32
 	ReadReplicaMembershipKnown    bool
@@ -23,18 +34,9 @@ type StatusState struct {
 	ReadServingAvailable          bool
 	ReadServingKnown              bool
 
-	// Data PVC storage state.
-	DataPVCCount             int
-	DataPVCStorageClassNames []string
-	DataPVCStorageClassUnset bool
-
-	// Read-replica PVC storage state.
-	ReadReplicaDataPVCCount             int
-	ReadReplicaDataPVCStorageClassNames []string
-	ReadReplicaDataPVCStorageClassUnset bool
+	voterClaims, readerClaims claimInventory
 
 	// Pod state.
-	Pods             []corev1.Pod
 	Pod0             *corev1.Pod
 	LeaderName       string
 	LeaderCount      int
@@ -46,10 +48,4 @@ type StatusState struct {
 	// Backup state.
 	BackupJobName    string
 	BackupInProgress bool
-
-	// Upgrade state (computed from cluster.Status).
-	UpgradeFailed            bool
-	UpgradeInProgress        bool
-	RollingUpgradeInProgress bool
-	BlueGreenInProgress      bool
 }

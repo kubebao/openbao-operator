@@ -19,7 +19,8 @@ This page is generated from the `api/v1alpha1` Go types.
 
 ## kubebao.org/v1alpha1
 
-Package v1alpha1 contains API Schema definitions for the openbao v1alpha1 API group.
+Package v1alpha1 defines the OpenBaoCluster, OpenBaoRestore and
+OpenBaoTenant resources in the kubebao.org/v1alpha1 API.
 
 ### Resource Types
 - [OpenBaoRestore](#openbaorestore)
@@ -104,6 +105,25 @@ _Appears in:_
 | `accessKey` _string_ | AccessKey is the AWS access key ID to use.<br />Note: It is strongly recommended to use CredentialsSecretRef or Workload Identity (IRSA) instead. |  | Optional: \{\} <br /> |
 | `secretKey` _string_ | SecretKey is the AWS secret access key to use.<br />Note: It is strongly recommended to use CredentialsSecretRef or Workload Identity (IRSA) instead. |  | Optional: \{\} <br /> |
 | `sessionToken` _string_ | SessionToken specifies the AWS session token. |  | Optional: \{\} <br /> |
+
+
+#### AuditFileStorageMode
+
+_Underlying type:_ _string_
+
+AuditFileStorageMode controls how the operator provides shared filesystem storage for file audit logs.
+
+_Validation:_
+- Enum: [ManagedPVC ExistingPVC]
+
+_Appears in:_
+- [AuditFileStorageConfig](../openbaocluster/#auditfilestorageconfig)
+- [RestoreAuditFileStorage](#restoreauditfilestorage)
+
+| Field | Description |
+| --- | --- |
+| `ManagedPVC` | AuditFileStorageModeManagedPVC instructs the operator to create a dedicated RWX PVC.<br /> |
+| `ExistingPVC` | AuditFileStorageModeExistingPVC instructs the operator to mount an existing RWX PVC.<br /> |
 
 
 #### AzureKeyVaultSealConfig
@@ -194,6 +214,26 @@ _Appears in:_
 | `gcs` _[GCSTargetConfig](#gcstargetconfig)_ | GCS contains Google Cloud Storage specific configuration.<br />Only used when Provider is "gcs". |  | Optional: \{\} <br /> |
 | `azure` _[AzureTargetConfig](#azuretargetconfig)_ | Azure contains Azure Blob Storage specific configuration.<br />Only used when Provider is "azure". |  | Optional: \{\} <br /> |
 | `insecureSkipVerify` _boolean_ | InsecureSkipVerify allows skipping TLS verification (useful for MinIO/LocalStack/Azurite with self-signed certs).<br />This applies to all providers that support TLS.<br />Hardened clusters reject insecureSkipVerify. |  | Optional: \{\} <br /> |
+
+
+#### FileAuditOptions
+
+
+
+FileAuditOptions configures options for file audit devices.
+See: https://openbao.org/docs/audit/file/
+
+
+
+_Appears in:_
+- [AuditDevice](../openbaocluster/#auditdevice)
+- [RestoreFileAuditDevice](#restorefileauditdevice)
+- [SelfInitAuditDevice](../openbaocluster/#selfinitauditdevice)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `filePath` _string_ | FilePath is the path to where the audit log will be written.<br />Special keywords: "stdout" writes to standard output, "discard" discards output. |  | MinLength: 1 <br /> |
+| `mode` _string_ | Mode is a string containing an octal number representing the bit pattern for the file mode.<br />Defaults to "0600" if not specified. Set to "0000" to prevent OpenBao from modifying the file mode. |  | Optional: \{\} <br /> |
 
 
 #### GCPCloudKMSSealConfig
@@ -409,7 +449,7 @@ _Appears in:_
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
-| `libraryPath` _string_ | LibraryPath sets LD_LIBRARY_PATH for the OpenBao process. Use this when<br />the configured PKCS#11 module depends on sibling vendor libraries that<br />are not in the image's default dynamic linker search path. |  | Optional: \{\} <br /> |
+| `libraryPath` _string_ | LibraryPath sets LD_LIBRARY_PATH for the OpenBao process. Use this when<br />the configured PKCS#11 module depends on sibling vendor libraries that<br />are not in the image's default dynamic linker search path. Every directory<br />must be an absolute path in the image, not in a mounted volume. |  | Optional: \{\} <br /> |
 | `env` _[PKCS11RuntimeEnvVar](#pkcs11runtimeenvvar) array_ | Env exposes literal environment variables from keys in<br />spec.unseal.credentialsSecretRef. Use this for vendor runtime settings<br />such as HSM endpoints or authentication key references. |  | MaxItems: 16 <br />Optional: \{\} <br /> |
 | `fileEnv` _[PKCS11RuntimeFileEnvVar](#pkcs11runtimefileenvvar) array_ | FileEnv exposes environment variables whose values are paths to files<br />mounted from keys in spec.unseal.credentialsSecretRef. Use this for vendor<br />settings that expect a config file path, for example SOFTHSM2_CONF or<br />vendor-specific PKCS#11 client configuration variables. |  | MaxItems: 16 <br />Optional: \{\} <br /> |
 
@@ -456,7 +496,7 @@ _Appears in:_
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
-| `lib` _string_ | Lib is the path to the PKCS#11 library provided by the HSM vendor. |  | MinLength: 1 <br /> |
+| `lib` _string_ | Lib is the path to the PKCS#11 library provided by the HSM vendor. It must<br />be an absolute path in the image, not in a mounted volume. |  | MinLength: 1 <br /> |
 | `slot` _string_ | Slot is the slot number where the HSM token is located. |  | Optional: \{\} <br /> |
 | `tokenLabel` _string_ | TokenLabel is the token label of the HSM slot to use instead of Slot. |  | Optional: \{\} <br /> |
 | `pin` _string_ | PIN is the PIN for accessing the HSM token.<br />Note: It is strongly recommended to use CredentialsSecretRef instead of setting this directly. |  | Optional: \{\} <br /> |
@@ -571,6 +611,26 @@ _Appears in:_
 | `Abandon` |  |
 
 
+#### RestoreAuditFileStorage
+
+
+
+RestoreAuditFileStorage binds the destination claim and the file devices
+that OpenBao must keep active after it applies the snapshot.
+
+
+
+_Appears in:_
+- [RestoreClusterTemplate](#restoreclustertemplate)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `mode` _[AuditFileStorageMode](#auditfilestoragemode)_ | Mode must be ExistingPVC. Disposable cleanup leaves the claim in place. |  | Enum: [ExistingPVC] <br /> |
+| `existingClaimName` _string_ | ExistingClaimName names a separate ReadWriteMany claim in the recovery namespace. |  | MaxLength: 253 <br />Pattern: `^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$` <br /> |
+| `mountPath` _string_ | MountPath must match the source mount under /openbao/audit. | /openbao/audit | Pattern: `^/openbao/audit(/[^/]+)*$` <br />Optional: \{\} <br /> |
+| `devices` _[RestoreFileAuditDevice](#restorefileauditdevice) array_ | Devices lists the declarative file devices to keep active after unseal.<br />A mount alone does not preserve a declarative audit device. |  | MinItems: 1 <br /> |
+
+
 #### RestoreClusterTemplate
 
 
@@ -590,6 +650,7 @@ _Appears in:_
 | `image` _string_ | Image defaults to the version-derived image. Versions with build metadata<br />require an explicit matching image because '+' is not valid in an image tag. |  | Optional: \{\} <br /> |
 | `storage` _[StorageConfig](#storageconfig)_ |  |  |  |
 | `tls` _[TLSConfig](#tlsconfig)_ |  |  |  |
+| `auditFileStorage` _[RestoreAuditFileStorage](#restoreauditfilestorage)_ | AuditFileStorage mounts a pre-created ReadWriteMany claim for file audit<br />devices in the snapshot. Use a separate claim in the destination namespace.<br />Disposable cleanup leaves this claim and its audit records in place. |  | Optional: \{\} <br /> |
 | `service` _[RestoreTargetServiceConfig](#restoretargetserviceconfig)_ | Service configures an optional ClusterIP Service for the destination.<br />When omitted, the target has only its internal headless Service. |  | Optional: \{\} <br /> |
 | `unseal` _[UnsealConfig](../openbaocluster/#unsealconfig)_ | Unseal uses the same provider configuration as OpenBaoCluster. The target<br />must be able to decrypt the snapshot with the original seal key material. |  |  |
 | `serviceAccount` _[ServiceAccountConfig](#serviceaccountconfig)_ | ServiceAccount configures credentials supplied through workload identity. |  | Optional: \{\} <br /> |
@@ -668,6 +729,26 @@ _Appears in:_
 | `followThroughCompletedAt` _[Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.35/#time-v1-meta)_ | FollowThroughCompletedAt is when post-restore recovery completed. |  | Optional: \{\} <br /> |
 
 
+#### RestoreFileAuditDevice
+
+
+
+RestoreFileAuditDevice preserves a declarative file audit device during recovery.
+Copy the path and file options from the source cluster.
+
+
+
+_Appears in:_
+- [RestoreAuditFileStorage](#restoreauditfilestorage)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `type` _string_ | Type must be file. Restore targets cannot configure remote audit sinks. |  | Enum: [file] <br /> |
+| `path` _string_ | Path identifies the device in the root namespace. |  | MinLength: 1 <br /> |
+| `description` _string_ | Description is the optional source device description. |  | Optional: \{\} <br /> |
+| `fileOptions` _[FileAuditOptions](#fileauditoptions)_ | FileOptions must point to a file within the destination audit mount. |  |  |
+
+
 #### RestorePhase
 
 _Underlying type:_ _string_
@@ -742,7 +823,8 @@ _Appears in:_
 | `maxSnapshotSizeBytes` _integer_ | MaxSnapshotSizeBytes bounds the downloaded snapshot and reserves matching<br />disk-backed scratch storage for the restore Job. The default is 8 GiB. | 8589934592 | Minimum: 1 <br />Optional: \{\} <br /> |
 | `expectedClusterID` _string_ | ExpectedClusterID is the native ID observed on the snapshot source.<br />Required for a fresh target; supplied metadata is an administrator assertion. |  | MaxLength: 128 <br />Optional: \{\} <br /> |
 | `expectedVersion` _string_ | ExpectedVersion is the source version observed when taking the snapshot. |  | MaxLength: 64 <br />Optional: \{\} <br /> |
-| `expectedDigest` _string_ | ExpectedDigest pins the staged bytes before submission. |  | Pattern: `^sha256:[a-f0-9]\{64\}$` <br />Optional: \{\} <br /> |
+| `expectedDigest` _string_ | ExpectedDigest is the SHA-256 digest of the snapshot object. The executor<br />checks it before submission. Required unless AllowUnverifiedSnapshot is true. |  | Pattern: `^sha256:[a-f0-9]\{64\}$` <br />Optional: \{\} <br /> |
+| `allowUnverifiedSnapshot` _boolean_ | AllowUnverifiedSnapshot accepts a request without ExpectedDigest. Whoever can<br />write to the storage then decides which snapshot is restored. A supplied<br />ExpectedDigest is still checked. |  | Optional: \{\} <br /> |
 | `expectedSize` _integer_ | ExpectedSize is the expected snapshot object size in bytes.<br />It must not exceed MaxSnapshotSizeBytes, which defaults to 8 GiB when omitted. |  | Minimum: 1 <br />Optional: \{\} <br /> |
 | `target` _[BackupTarget](#backuptarget)_ | Target reuses BackupTarget for storage connection details.<br />This includes endpoint, bucket, region, credentials, etc. |  |  |
 | `key` _string_ | Key is the full path to the snapshot object in the bucket.<br />For example, "clusters/prod/2025-10-14-120000.snap". |  | MinLength: 1 <br /> |
@@ -858,6 +940,7 @@ _Appears in:_
 | `reservedAt` _[Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.35/#time-v1-meta)_ | ReservedAt records the single target creation attempt. |  |  |
 | `uid` _[UID](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.35/#uid-types-pkg)_ | UID identifies the target OpenBaoCluster created for this request. |  | Optional: \{\} <br /> |
 | `dataPVCUID` _[UID](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.35/#uid-types-pkg)_ | DataPVCUID identifies the target's original data PersistentVolumeClaim. |  | Optional: \{\} <br /> |
+| `auditPVCUID` _[UID](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.35/#uid-types-pkg)_ | AuditPVCUID identifies the existing audit claim observed before target creation. |  | Optional: \{\} <br /> |
 | `bootstrapClusterID` _string_ | BootstrapClusterID is the native cluster ID of the empty target before restore. |  | Optional: \{\} <br /> |
 | `appliedAt` _[Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.35/#time-v1-meta)_ | AppliedAt records when the target reported the expected source identity. |  | Optional: \{\} <br /> |
 | `cleanup` _[RestoreTargetCleanup](#restoretargetcleanup)_ | Cleanup is Pending, Complete, or Failed. A failed ownership check preserves<br />the refused resource; cleanup can still delete the original bound cluster. |  | Enum: [Pending Complete Failed] <br />Optional: \{\} <br /> |

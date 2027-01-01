@@ -3,6 +3,7 @@ title: Configure storage
 description: Choose data and audit storage, expand PVCs safely, and understand the current workload-resource controls.
 weight: 7
 verifiedBy:
+  - cmd/bao-wrapper/preflight.go
   - api/v1alpha1/openbaocluster_workload_types.go
   - api/v1alpha1/openbaocluster_configuration_types.go
   - config/policy/openbao-validate-openbaocluster.yaml
@@ -11,9 +12,12 @@ verifiedBy:
   - internal/app/openbaocluster/storage.go
   - internal/app/openbaocluster/storage_pvc.go
   - internal/app/openbaocluster/storage_resize_restart.go
-  - internal/controller/openbaocluster/status_audit_file_storage.go
-  - internal/controller/openbaocluster/status_condition_builders.go
+  - internal/app/openbaocluster/statusops/storage_readiness.go
+  - internal/app/openbaocluster/statusops/condition_builders.go
+  - internal/service/workload/data_claims.go
   - internal/service/bootstrap/audit_file_storage.go
+  - internal/port/openbao/audit_file_storage.go
+  - internal/service/workload/statefulset_builder_probe_volumes.go
   - internal/service/workload/statefulset_builder_containers.go
   - internal/service/workload/statefulset_builder_spec.go
   - internal/service/workload/voter_rollout_health.go
@@ -221,9 +225,28 @@ spec:
 The claim must exist in the same namespace, be `Bound`, and include `ReadWriteMany`. The applying user needs delegated
 `use` permission on the PVC. `size` and `storageClassName` are valid only in `ManagedPVC` mode.
 
-On standard Kubernetes, generated Pods default to UID `100`, GID `1000`, and `fsGroup: 1000`. OpenShift leaves those
-IDs unset for Security Context Constraints, and `spec.securityContext` can override them. Verify writable ownership
-against the rendered Pod security context and the CSI driver's `fsGroup` behavior.
+### Check audit writes before first startup
+
+For both PVC modes, each Pod mounts its own directory on the claim. With the example above, a write to
+`/openbao/audit/audit.jsonl` in the container creates `<pod-name>/audit.jsonl` on the volume.
+Before starting OpenBao, `bao-wrapper` creates, writes and removes a temporary file in the mounted
+directory as the server user. A failed check stops startup before self-initialization. Check the
+`openbao` container logs for `audit file storage preflight failed`. The check leaves existing audit
+files untouched. A specific log file can still have incorrect permissions.
+
+1. Check the Pod security context. Standard Kubernetes defaults for these Pods are UID `100`, GID `1000`
+   and `fsGroup: 1000`. OpenShift assigns IDs through Security Context Constraints. Check for overrides
+   in `spec.securityContext`.
+2. Test the same storage class and mount settings on a disposable claim. Use the same non-root identity
+   and a Pod name as the volume subdirectory. Verify that the process can create and append to a file
+   **inside that directory**. A writable volume root can still contain a root-owned subdirectory.
+3. If the check fails, correct the directory permissions or use a storage driver that applies the required
+   group ownership. Repeat the check before creating the cluster.
+4. After startup, send an authenticated request and verify its path and result in the active voter's audit
+   records. If initialization failed, preserve the claims and inspect the server logs before taking further action.
+
+The check runs at each container start with the updated wrapper. For an existing installation, verify
+that replacement Pods use the updated helper image. Continue to monitor writes and available capacity.
 
 {{< callout type="warning" title="Adding audit storage can require StatefulSet recreation" >}}
 Volume and mount fields are locked on an existing StatefulSet. If `AuditFileStorageReady=False` reports
@@ -306,9 +329,16 @@ See [Blocked audit devices](https://openbao.org/docs/audit/#blocked-audit-device
      -o jsonpath='{range .status.conditions[*]}{.type}={.status}{"\t"}{.reason}{"\t"}{.message}{"\n"}{end}'
    {{< /command >}}
 
-`StorageConfigured=True` confirms the effective voter StorageClass is resolved and consistent. It does not prove
-requested capacity or filesystem expansion completed. `AuditFileStorageReady=True` confirms the audit claim is Bound,
-RWX, and mounted by the generated workload. A configured audit claim that is not ready blocks Hardened
-`ProductionReady`; it does not independently determine Pod availability.
+Check the conditions for the current generation.
+
+- `StorageConfigured=True` confirms that the operator resolved a consistent voter StorageClass.
+- `VoterStorageReady=True` confirms that every requested voter has a bound data claim that meets the
+  class and capacity requirements. No expansion or filesystem restart is pending on these claims.
+  A retained claim for a removed voter cannot satisfy the check for a missing voter.
+- If you request read replicas, check `ReadReplicaStorageConfigured` and `ReadReplicaStorageReady`
+  for that pool.
+- `AuditFileStorageReady=True` confirms the audit claim is Bound, supports ReadWriteMany and is mounted
+  by the generated workload. A configured audit claim that is still pending blocks Hardened
+  `ProductionReady`. [Verify audit writes](#check-audit-writes-before-first-startup) separately.
 
 Continue with [server runtime configuration](../server/).

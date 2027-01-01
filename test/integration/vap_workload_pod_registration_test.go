@@ -50,7 +50,7 @@ func testWorkloadPodRegistration(t *testing.T, customAccount string) {
 	})))
 	tenantController := newImpersonatedClient(t, controllerUsername)
 	require.Eventually(t, func() bool {
-		return identity.NewManager(tenantController, k8sScheme).Reconcile(ctx, logr.Discard(), cluster) == nil
+		return identity.NewManager(tenantController, k8sScheme).Reconcile(ctx, logr.Discard(), cluster, cluster.Spec.Replicas, 0) == nil
 	}, 5*time.Second, 50*time.Millisecond, "the tenant Role must let the controller delegate the registration marker")
 	saName := resourceidentity.ServiceAccountName(cluster)
 	admin, err := kubernetes.NewForConfig(cfg)
@@ -94,6 +94,16 @@ func testWorkloadPodRegistration(t *testing.T, customAccount string) {
 	require.NoError(t, controller.Create(ctx, first))
 	require.NoError(t, controller.Create(ctx, second))
 	firstClient := credential(first)
+	// A valid patch can succeed before admission is ready. Use an unmanaged Pod
+	// so the managed-resource lock cannot supply the denial instead.
+	control := newPod(cluster.Name + "-2")
+	control.OwnerReferences, control.Labels = nil, nil
+	require.NoError(t, controller.Create(ctx, control))
+	require.EventuallyWithT(t, func(capture *assert.CollectT) {
+		err := patchLabel(firstClient, control, "example.com/admission-control")
+		require.ErrorContains(capture, err, "An OpenBao workload identity may only change service registration labels")
+	}, 5*time.Second, 50*time.Millisecond, "wait for the registration policy to deny the control patch")
+
 	require.Eventually(t, func() bool {
 		return patchLabel(firstClient, first, "openbao-active") == nil
 	}, 5*time.Second, 50*time.Millisecond, "a Pod-bound token must support registration on its Pod")

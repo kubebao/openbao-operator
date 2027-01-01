@@ -7,6 +7,7 @@ import (
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
+	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
 )
 
 const (
@@ -63,8 +64,8 @@ func ComputeACMEDomains(cluster *openbaov1alpha1.OpenBaoCluster) []string {
 		out = append(out, d)
 	}
 
-	if len(out) == 0 && cluster != nil {
-		out = append(out, fmt.Sprintf("%s-acme.%s.svc", cluster.Name, cluster.Namespace))
+	if len(out) == 0 {
+		out = append(out, fmt.Sprintf("%s.%s.svc", resourceidentity.ACMEServiceName(cluster), cluster.Namespace))
 	}
 
 	return out

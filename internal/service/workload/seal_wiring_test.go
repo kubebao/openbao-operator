@@ -1,7 +1,6 @@
 package workload
 
 import (
-	"path"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
@@ -13,12 +12,22 @@ import (
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
 )
 
+func renderedSealPod(t *testing.T, cluster *openbaov1alpha1.OpenBaoCluster) corev1.PodSpec {
+	t.Helper()
+	sts, err := buildStatefulSetForSpec(cluster, "config", true, StatefulSetSpec{}, constants.PlatformKubernetes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return sts.Spec.Template.Spec
+}
+
 func TestSealWiring_StaticDefault_MountsUnseal(t *testing.T) {
 	cluster := newMinimalCluster("seal-static-default", "default")
 
-	env := buildContainerEnv(cluster)
-	mounts := buildContainerVolumeMounts(cluster, path.Dir(openBaoRenderedConfig))
-	volumes := buildStatefulSetVolumes(cluster, StatefulSetSpec{Pool: constants.LabelValueOpenBaoWorkloadPoolVoter})
+	pod := renderedSealPod(t, cluster)
+	env := pod.Containers[0].Env
+	mounts := pod.Containers[0].VolumeMounts
+	volumes := pod.Volumes
 
 	if hasVolume(volumes, sealCredsVolumeName) {
 		t.Fatalf("expected %q volume to be absent for static seal", sealCredsVolumeName)
@@ -64,6 +73,7 @@ func TestSealWiring_ExternalTypes_WithCredentials_MountsSealCredsAndEnv(t *testi
 				envAzureADResource,
 			},
 		},
+		{name: "unknown", unsealType: "unknown", expectSealCredsVolume: true},
 		{name: "kmip", unsealType: portopenbao.SealTypeKMIP, expectSealCredsVolume: true},
 		{name: "kms", unsealType: portopenbao.SealTypeKMSPlugin, expectSealCredsVolume: true},
 		{name: "ocikms", unsealType: portopenbao.SealTypeOCIKMS, expectSealCredsVolume: true},
@@ -87,9 +97,10 @@ func TestSealWiring_ExternalTypes_WithCredentials_MountsSealCredsAndEnv(t *testi
 				}
 			}
 
-			env := buildContainerEnv(cluster)
-			mounts := buildContainerVolumeMounts(cluster, path.Dir(openBaoRenderedConfig))
-			volumes := buildStatefulSetVolumes(cluster, StatefulSetSpec{Pool: constants.LabelValueOpenBaoWorkloadPoolVoter})
+			pod := renderedSealPod(t, cluster)
+			env := pod.Containers[0].Env
+			mounts := pod.Containers[0].VolumeMounts
+			volumes := pod.Volumes
 
 			if hasVolume(volumes, unsealVolumeName) {
 				t.Fatalf("expected %q volume to be absent for external seal type %q", unsealVolumeName, tc.unsealType)
@@ -148,9 +159,10 @@ func TestSealWiring_ExternalTypes_WithoutCredentials_DoesNotMountSealCredsOrEnv(
 			cluster := newMinimalCluster("seal-"+unsealType, "default")
 			cluster.Spec.Unseal = &openbaov1alpha1.UnsealConfig{Type: unsealType}
 
-			env := buildContainerEnv(cluster)
-			mounts := buildContainerVolumeMounts(cluster, path.Dir(openBaoRenderedConfig))
-			volumes := buildStatefulSetVolumes(cluster, StatefulSetSpec{Pool: constants.LabelValueOpenBaoWorkloadPoolVoter})
+			pod := renderedSealPod(t, cluster)
+			env := pod.Containers[0].Env
+			mounts := pod.Containers[0].VolumeMounts
+			volumes := pod.Volumes
 
 			if hasVolume(volumes, sealCredsVolumeName) || hasVolumeMount(mounts, sealCredsVolumeName) {
 				t.Fatalf("expected %q volume/mount to be absent when credentialsSecretRef is not set", sealCredsVolumeName)
@@ -174,7 +186,8 @@ func TestSealWiring_TransitInlineToken_DoesNotInjectVaultTokenEnv(t *testing.T) 
 		},
 	}
 
-	env := buildContainerEnv(cluster)
+	pod := renderedSealPod(t, cluster)
+	env := pod.Containers[0].Env
 	if hasEnvVar(env, envVaultToken) {
 		t.Fatalf("expected %s to be absent when transit token is configured inline", envVaultToken)
 	}
@@ -192,7 +205,8 @@ func TestSealWiring_OCIKMSAPIKey_WithCredentials_IncludesOCIConfigEnv(t *testing
 		},
 	}
 
-	env := buildContainerEnv(cluster)
+	pod := renderedSealPod(t, cluster)
+	env := pod.Containers[0].Env
 	configEnv := findEnvVar(env, envOCIConfigFile)
 	if configEnv == nil {
 		t.Fatalf("expected %s env var for ocikms api-key mode", envOCIConfigFile)
@@ -221,12 +235,14 @@ func TestSealWiring_PKCS11RuntimeEnv(t *testing.T) {
 				},
 				FileEnv: []openbaov1alpha1.PKCS11RuntimeFileEnvVar{
 					{Name: "CS_PKCS11_R3_CFG", SecretKey: "cs_pkcs11_R3.cfg"},
+					{Name: "CS_ALT_CFG", SecretKey: "cs_pkcs11_R3.cfg"},
 				},
 			},
 		},
 	}
 
-	env := buildContainerEnv(cluster)
+	pod := renderedSealPod(t, cluster)
+	env := pod.Containers[0].Env
 
 	for name, want := range map[string]string{
 		portopenbao.EnvBaoSealType:      portopenbao.SealTypePKCS11,
@@ -236,6 +252,7 @@ func TestSealWiring_PKCS11RuntimeEnv(t *testing.T) {
 		portopenbao.EnvBaoHSMMechanism:  "AES_GCM",
 		portopenbao.EnvLDLibraryPath:    "/usr/local/lib",
 		"CS_PKCS11_R3_CFG":              "/etc/bao/seal-creds/cs_pkcs11_R3.cfg",
+		"CS_ALT_CFG":                    "/etc/bao/seal-creds/cs_pkcs11_R3.cfg",
 	} {
 		got := findEnvVar(env, name)
 		if got == nil || got.Value != want {
@@ -256,8 +273,8 @@ func TestSealWiring_PKCS11RuntimeEnv(t *testing.T) {
 		t.Fatalf("expected %s to come from SecretKeyRef", portopenbao.EnvBaoHSMPIN)
 	}
 
-	mounts := buildContainerVolumeMounts(cluster, path.Dir(openBaoRenderedConfig))
-	volumes := buildStatefulSetVolumes(cluster, StatefulSetSpec{Pool: constants.LabelValueOpenBaoWorkloadPoolVoter})
+	mounts := pod.Containers[0].VolumeMounts
+	volumes := pod.Volumes
 	if !hasVolumeMountWithPath(mounts, sealCredsVolumeName, sealCredsVolumeMountPath) {
 		t.Fatalf("expected %q volume mount at %q for PKCS#11 fileEnv", sealCredsVolumeName, sealCredsVolumeMountPath)
 	}
@@ -295,14 +312,15 @@ func TestSealWiring_PKCS11RuntimeEnvOnlyDoesNotMountSecretVolume(t *testing.T) {
 		},
 	}
 
-	env := buildContainerEnv(cluster)
+	pod := renderedSealPod(t, cluster)
+	env := pod.Containers[0].Env
 	cryptoServer := findEnvVar(env, "CRYPTOSERVER")
 	if cryptoServer == nil || cryptoServer.ValueFrom == nil || cryptoServer.ValueFrom.SecretKeyRef == nil {
 		t.Fatal("expected CRYPTOSERVER to come from SecretKeyRef")
 	}
 
-	mounts := buildContainerVolumeMounts(cluster, path.Dir(openBaoRenderedConfig))
-	volumes := buildStatefulSetVolumes(cluster, StatefulSetSpec{Pool: constants.LabelValueOpenBaoWorkloadPoolVoter})
+	mounts := pod.Containers[0].VolumeMounts
+	volumes := pod.Volumes
 	if hasVolume(volumes, sealCredsVolumeName) || hasVolumeMount(mounts, sealCredsVolumeName) {
 		t.Fatalf("expected %q volume/mount to be absent for PKCS#11 env-only runtime settings", sealCredsVolumeName)
 	}
@@ -323,7 +341,8 @@ func TestSealWiring_PKCS11InlinePINDoesNotInjectHSMPINEnv(t *testing.T) {
 		},
 	}
 
-	env := buildContainerEnv(cluster)
+	pod := renderedSealPod(t, cluster)
+	env := pod.Containers[0].Env
 	if hasEnvVar(env, portopenbao.EnvBaoHSMPIN) {
 		t.Fatalf("expected %s env var to be absent when pin is configured inline", portopenbao.EnvBaoHSMPIN)
 	}
@@ -343,8 +362,9 @@ func TestSealWiring_StaticExplicitAndImplicit_StillMountsUnseal(t *testing.T) {
 			cluster := newMinimalCluster("seal-"+tc.name, "default")
 			cluster.Spec.Unseal = tc.unseal
 
-			mounts := buildContainerVolumeMounts(cluster, path.Dir(openBaoRenderedConfig))
-			volumes := buildStatefulSetVolumes(cluster, StatefulSetSpec{Pool: constants.LabelValueOpenBaoWorkloadPoolVoter})
+			pod := renderedSealPod(t, cluster)
+			mounts := pod.Containers[0].VolumeMounts
+			volumes := pod.Volumes
 
 			if !hasVolume(volumes, unsealVolumeName) || !hasVolumeMount(mounts, unsealVolumeName) {
 				t.Fatalf("expected %q volume and mount for static seal case %q", unsealVolumeName, tc.name)
@@ -365,9 +385,10 @@ func TestSealWiring_AzureKeyVaultWorkloadIdentity_ProjectsToken(t *testing.T) {
 		},
 	}
 
-	env := buildContainerEnv(cluster)
-	mounts := buildContainerVolumeMounts(cluster, path.Dir(openBaoRenderedConfig))
-	volumes := buildStatefulSetVolumes(cluster, StatefulSetSpec{Pool: constants.LabelValueOpenBaoWorkloadPoolVoter})
+	pod := renderedSealPod(t, cluster)
+	env := pod.Containers[0].Env
+	mounts := pod.Containers[0].VolumeMounts
+	volumes := pod.Volumes
 
 	wantEnv := map[string]string{
 		envAzureClientID:           "client-456",
@@ -423,8 +444,9 @@ func TestSealWiring_AzureKeyVaultWorkloadIdentity_KeepsSecretSettings(t *testing
 		},
 	}
 
-	env := buildContainerEnv(cluster)
-	volumes := buildStatefulSetVolumes(cluster, StatefulSetSpec{Pool: constants.LabelValueOpenBaoWorkloadPoolVoter})
+	pod := renderedSealPod(t, cluster)
+	env := pod.Containers[0].Env
+	volumes := pod.Volumes
 
 	for _, name := range []string{envAzureEnvironment, envAzureADResource} {
 		e := findEnvVar(env, name)
@@ -499,12 +521,12 @@ func TestSealWiring_StaticReferencedKey(t *testing.T) {
 		CredentialsSecretRef: &corev1.LocalObjectReference{Name: "snapshot-seal"},
 	}
 
-	provider := newSealWiringProvider(cluster)
-	volume, ok := getVolume(provider.Volumes(), unsealVolumeName)
+	pod := renderedSealPod(t, cluster)
+	volume, ok := getVolume(pod.Volumes, unsealVolumeName)
 	if !ok || volume.Secret == nil || volume.Secret.SecretName != "snapshot-seal" {
 		t.Fatalf("static restore must mount the referenced key: %#v", volume)
 	}
-	if !hasVolumeMountWithPath(provider.VolumeMounts(), unsealVolumeName, openBaoUnsealMountPath) {
+	if !hasVolumeMountWithPath(pod.Containers[0].VolumeMounts, unsealVolumeName, openBaoUnsealMountPath) {
 		t.Fatal("referenced keys must use the existing static seal path")
 	}
 }

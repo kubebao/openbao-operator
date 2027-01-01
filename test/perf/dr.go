@@ -92,6 +92,8 @@ func (n *nativeScenarioContext) runRestore(ctx context.Context) (Result, error) 
 			Source: openbaov1alpha1.RestoreSource{
 				Target: fixture.target,
 				Key:    backupKey,
+				// The fixture owns the storage.
+				AllowUnverifiedSnapshot: true,
 			},
 			Image: n.opts.BackupExecutorImage,
 			Force: true,

@@ -614,9 +614,10 @@ def routes_in(public):
 class Page(HTMLParser):
     def __init__(self, path):
         super().__init__(convert_charrefs=True)
-        self.redirect = self.current = None
-        self.lines, self.text, self.links = [], [], []
-        self.menu = self.label = self.article = False
+        self.redirect = self.current = self.menu = None
+        self.menus, self.fallbacks = [], []
+        self.text, self.links = [], []
+        self.noscript = self.label = self.article = False
         self.feed(path.read_text())
 
     def handle_starttag(self, tag, attrs):
@@ -626,20 +627,29 @@ class Page(HTMLParser):
             self.links.append(values["href"])
         if tag == "meta" and values.get("http-equiv") == "refresh":
             self.redirect = values["content"].split("url=", 1)[1]
+        if tag == "noscript":
+            self.noscript = True
         if tag == "summary" and (values.get("aria-label") or "").startswith("Documentation version, currently "):
             self.current = values["aria-label"].rsplit(" ", 1)[1]
-        self.menu = self.menu or (tag == "div" and values.get("class") == "version-menu")
-        self.label = self.menu and tag == "span"
+        if tag == "div" and values.get("class") == "version-menu":
+            self.menu = []
+            menus = self.fallbacks if self.noscript else self.menus
+            menus.append((self.current, self.menu))
+            self.current = None
+        self.label = self.menu is not None and tag == "span"
 
     def handle_endtag(self, tag):
         self.article = self.article and tag != "article"
-        self.menu = self.menu and tag != "div"
+        if tag == "div":
+            self.menu = None
+        if tag == "noscript":
+            self.noscript = False
         self.label = False
 
     def handle_data(self, data):
         self.text.append(data)
         if self.label:
-            self.lines.append(data.strip())
+            self.menu.append(data.strip())
 
 
 def check_routes(site, public, version, manual):
@@ -658,7 +668,10 @@ def check_routes(site, public, version, manual):
         prefix = "/" if name == default else f"/{name}/"
         home, docs = page(prefix), page(f"{prefix}docs/")
         passed[prefix] = home and not home.redirect
-        passed[f"{prefix}docs/"] = docs and docs.current == label and docs.lines == labels
+        # Older bases have no noscript fallback. When present it must match
+        # the primary selector, including the active line and ordering.
+        selector = [(label, labels)]
+        passed[f"{prefix}docs/"] = docs and docs.menus == selector and docs.fallbacks in ([], selector)
 
     prefix = "/" if line_of(version) == default else f"/{line_of(version)}/"
     for name in API_PAGES:

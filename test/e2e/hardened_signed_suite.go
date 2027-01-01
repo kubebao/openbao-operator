@@ -15,10 +15,6 @@ const (
 	envEnableHardenedSignedSuite = "E2E_ENABLE_HARDENED_SIGNED_SUITE"
 	envOpenBaoImage              = "E2E_OPENBAO_IMAGE"
 	envHardenedConfigInitImage   = "E2E_HARDENED_CONFIG_INIT_IMAGE"
-	envHardenedUpgradeImage      = "E2E_HARDENED_UPGRADE_EXECUTOR_IMAGE"
-	envUpgradeExecutorImage      = "E2E_UPGRADE_EXECUTOR_IMAGE"
-
-	defaultSignedUpgradeExecutorImage = "ghcr.io/kubebao/openbao-upgrade:edge"
 )
 
 func hardenedSignedSuiteHint() string {
@@ -53,11 +49,4 @@ func requireHardenedSignedSuite() {
 			envHardenedConfigInitImage,
 		))
 	}
-}
-
-func hardenedSignedUpgradeExecutorImage() string {
-	if image := envOrDefault(envHardenedUpgradeImage, ""); strings.TrimSpace(image) != "" {
-		return image
-	}
-	return envOrDefault(envUpgradeExecutorImage, defaultSignedUpgradeExecutorImage)
 }

@@ -31,8 +31,6 @@ helperImages:
   init: ""
   # -- Backup and restore executor image reference
   backup: ""
-  # -- Upgrade executor image reference
-  upgrade: ""
 
 # -- Image pull secrets for operator images
 imagePullSecrets: []
@@ -74,11 +72,6 @@ tenancy:
 
 # -- Controller deployment configuration
 controller:
-  # -- Hold administrative operations and restores during an API migration.
-  # Workload and status reconciliation remain active. Does not drain running
-  # operations. Change this value through an operator rollout to resume.
-  apiMigrationHold: false
-
   # -- Number of controller replicas. Set to 0 only to stop reconciliation during a controlled maintenance window
   replicas: 1
 

@@ -9,8 +9,11 @@ import (
 	"strings"
 	"testing"
 
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
+
 	"github.com/go-logr/logr"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -36,27 +39,27 @@ import (
 )
 
 type scaleDownRuntimeStub struct {
-	prepareFunc     func(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, statefulSetName string, currentReplicas, desiredReplicas int32) error
-	readPrepareFunc func(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, statefulSetName string, currentReplicas, desiredReplicas int32) error
+	removeVoterFunc  func(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, statefulSetName string, currentReplicas, desiredReplicas int32) error
+	removeReaderFunc func(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, statefulSetName string, currentReplicas, desiredReplicas int32) error
 }
 
-func (s scaleDownRuntimeStub) PrepareScaleDown(
+func (s scaleDownRuntimeStub) RemoveVoterForScaleDown(
 	ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster,
 	statefulSetName string, currentReplicas, desiredReplicas int32, _ func(context.Context) error,
 ) (bool, error) {
-	if s.prepareFunc != nil {
-		err := s.prepareFunc(ctx, logger, cluster, statefulSetName, currentReplicas, desiredReplicas)
+	if s.removeVoterFunc != nil {
+		err := s.removeVoterFunc(ctx, logger, cluster, statefulSetName, currentReplicas, desiredReplicas)
 		return err == nil, err
 	}
 	return false, nil
 }
 
-func (s scaleDownRuntimeStub) PrepareReadReplicaScaleDown(
+func (s scaleDownRuntimeStub) RemoveReadReplicaForScaleDown(
 	ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster,
 	statefulSetName string, currentReplicas, desiredReplicas int32, _ func(context.Context) error,
 ) error {
-	if s.readPrepareFunc != nil {
-		return s.readPrepareFunc(ctx, logger, cluster, statefulSetName, currentReplicas, desiredReplicas)
+	if s.removeReaderFunc != nil {
+		return s.removeReaderFunc(ctx, logger, cluster, statefulSetName, currentReplicas, desiredReplicas)
 	}
 	return nil
 }
@@ -186,7 +189,7 @@ func TestHandleScaleDownSafety(t *testing.T) {
 			if tt.name != "scale down blocks without runtime" {
 				r.deps.ScaleDown = InfraScaleDownRuntime{
 					Runtime: scaleDownRuntimeStub{
-						prepareFunc: func(_ context.Context, _ logr.Logger, gotCluster *openbaov1alpha1.OpenBaoCluster, statefulSetName string, currentReplicas, desiredReplicas int32) error {
+						removeVoterFunc: func(_ context.Context, _ logr.Logger, gotCluster *openbaov1alpha1.OpenBaoCluster, statefulSetName string, currentReplicas, desiredReplicas int32) error {
 							assert.Same(t, cluster, gotCluster)
 							assert.Equal(t, clusterName, statefulSetName)
 							assert.Equal(t, tt.currentReplicas, currentReplicas)
@@ -206,7 +209,9 @@ func TestHandleScaleDownSafety(t *testing.T) {
 				}
 			}
 
-			appliedReplicas, _, err := r.handleScaleDownSafety(context.Background(), cluster, tt.desiredReplicas, sts)
+			appliedReplicas, _, err := r.removePeerBeforeDecrement(t.Context(), cluster, guardedStatefulSet{
+				sts: sts, spec: workloadsvc.StatefulSetSpec{Pool: constants.LabelValueOpenBaoWorkloadPoolVoter, Replicas: tt.desiredReplicas},
+			})
 			assert.Equal(t, tt.expectedApplied, appliedReplicas)
 			if tt.expectedError == "" {
 				assert.NoError(t, err)
@@ -237,9 +242,11 @@ func TestHandleScaleDownSafetyWithAbsentVoter(t *testing.T) {
 			r := &infraReconciler{}
 			// The stub reports success without a removal in this call.
 			r.deps.ScaleDown.Runtime = scaleDownRuntimeStub{}
-			next, removed, err := r.handleScaleDownSafety(t.Context(), &openbaov1alpha1.OpenBaoCluster{}, 1, sts)
+			next, voterRemovalAcknowledged, err := r.removePeerBeforeDecrement(t.Context(), &openbaov1alpha1.OpenBaoCluster{}, guardedStatefulSet{
+				sts: sts, spec: workloadsvc.StatefulSetSpec{Pool: constants.LabelValueOpenBaoWorkloadPoolVoter, Replicas: 1},
+			})
 			assert.Equal(t, tc.want, next)
-			assert.False(t, removed)
+			assert.False(t, voterRemovalAcknowledged)
 			if tc.err == "" {
 				assert.NoError(t, err)
 			} else {
@@ -304,7 +311,7 @@ func TestHandleReadReplicaScaleDownSafety(t *testing.T) {
 			generation:      2,
 			observedGen:     2,
 			expectedApplied: 2,
-			expectedError:   "waiting for StatefulSet default/test-cluster-read to settle at 2 replicas before next read-replica scale-down step",
+			expectedError:   "waiting for StatefulSet default/test-cluster-read to settle at 2 replicas before next scale-down step",
 		},
 		{
 			name:            "scale down requeues when runtime blocks",
@@ -368,7 +375,7 @@ func TestHandleReadReplicaScaleDownSafety(t *testing.T) {
 			if tt.name != "scale down blocks without runtime" {
 				r.deps.ScaleDown = InfraScaleDownRuntime{
 					ReadReplicaRuntime: scaleDownRuntimeStub{
-						readPrepareFunc: func(_ context.Context, _ logr.Logger, gotCluster *openbaov1alpha1.OpenBaoCluster, statefulSetName string, currentReplicas, desiredReplicas int32) error {
+						removeReaderFunc: func(_ context.Context, _ logr.Logger, gotCluster *openbaov1alpha1.OpenBaoCluster, statefulSetName string, currentReplicas, desiredReplicas int32) error {
 							assert.Same(t, cluster, gotCluster)
 							assert.Equal(t, clusterName, statefulSetName)
 							assert.Equal(t, tt.currentReplicas, currentReplicas)
@@ -388,7 +395,10 @@ func TestHandleReadReplicaScaleDownSafety(t *testing.T) {
 				}
 			}
 
-			appliedReplicas, err := r.handleReadReplicaScaleDownSafety(context.Background(), cluster, tt.desiredReplicas, sts)
+			appliedReplicas, voterRemovalAcknowledged, err := r.removePeerBeforeDecrement(t.Context(), cluster, guardedStatefulSet{
+				sts: sts, spec: workloadsvc.StatefulSetSpec{Pool: constants.LabelValueOpenBaoWorkloadPoolReadReplica, Replicas: tt.desiredReplicas},
+			})
+			assert.False(t, voterRemovalAcknowledged)
 			assert.Equal(t, tt.expectedApplied, appliedReplicas)
 			if tt.expectedError == "" {
 				assert.NoError(t, err)
@@ -400,7 +410,7 @@ func TestHandleReadReplicaScaleDownSafety(t *testing.T) {
 	}
 }
 
-func TestReconcileDisabledReadReplicas_DeletesDrainedResources(t *testing.T) {
+func TestReconcileDrainedReaders_DeletesDrainedResources(t *testing.T) {
 	scheme := runtime.NewScheme()
 	_ = clientgoscheme.AddToScheme(scheme)
 	_ = openbaov1alpha1.AddToScheme(scheme)
@@ -412,10 +422,12 @@ func TestReconcileDisabledReadReplicas_DeletesDrainedResources(t *testing.T) {
 			UID:       types.UID("test-cluster-uid"),
 		},
 	}
+	cluster.Spec.Version = "2.7.2"
 	readReplicas := int32(0)
 	readSTS := &appsv1.StatefulSet{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:            resourceidentity.ReadReplicaStatefulSetName(cluster),
+			UID:             "readers",
 			Namespace:       cluster.Namespace,
 			OwnerReferences: []metav1.OwnerReference{infraOwnerRef(cluster)},
 		},
@@ -460,10 +472,43 @@ func TestReconcileDisabledReadReplicas_DeletesDrainedResources(t *testing.T) {
 		SkipReconciliation: true,
 	}
 
+	key := client.ObjectKeyFromObject(readSTS)
+	require.NoError(t, k8sClient.Get(t.Context(), key, readSTS))
 	reads := guardedStatefulSet{sts: readSTS, spec: readSpec}
-	requeue, err := r.reconcileDisabledReadReplicas(context.Background(), logr.Discard(), cluster, reads)
+	installed := cluster.Status.EnsureInstallation()
+	installed.Voters = &openbaov1alpha1.InstalledPool{StatefulSetUID: "voters"}
+	installed.Readers = &openbaov1alpha1.InstalledPool{StatefulSetUID: "other"}
+	_, err := r.reconcileDrainedReaders(t.Context(), logr.Discard(), cluster, reads)
+	require.ErrorContains(t, err, "cannot confirm replacement")
+	require.Equal(t, "other", installed.Readers.StatefulSetUID)
+	// A lost status write must leave the drained pool in place. Otherwise
+	// the next request can create a pool with no claims and an old proof.
+	for range 2 {
+		installed.Readers = &openbaov1alpha1.InstalledPool{StatefulSetUID: "readers"}
+		wait, err := r.reconcileDrainedReaders(context.Background(), logr.Discard(), cluster, reads)
+		assert.NoError(t, err)
+		assert.True(t, wait)
+		assert.Nil(t, installed.Readers)
+		assert.NoError(t, k8sClient.Get(context.Background(), client.ObjectKeyFromObject(readSTS), &appsv1.StatefulSet{}))
+		assert.NoError(t, k8sClient.Get(context.Background(), client.ObjectKeyFromObject(readConfig), &corev1.ConfigMap{}))
+	}
+	// A later write can invalidate the observation that the readers drained.
+	changed := readSTS.DeepCopy()
+	changed.Annotations = map[string]string{"example.com/change": "new"}
+	require.NoError(t, k8sClient.Update(t.Context(), changed))
+	_, err = r.reconcileDrainedReaders(t.Context(), logr.Discard(), cluster, reads)
+	assert.True(t, apierrors.IsConflict(err), "stale drain must not authorize deletion: %v", err)
+	require.NoError(t, k8sClient.Get(t.Context(), key, readSTS))
+	requeue, err := r.reconcileDrainedReaders(t.Context(), logr.Discard(), cluster, reads)
+	assert.NoError(t, err)
+	assert.True(t, requeue)
+	assert.NoError(t, k8sClient.Get(t.Context(), client.ObjectKeyFromObject(readConfig), &corev1.ConfigMap{}))
+	reads.sts = nil
+	requeue, err = r.reconcileDrainedReaders(t.Context(), logr.Discard(), cluster, reads)
 	assert.NoError(t, err)
 	assert.False(t, requeue)
+	assert.Equal(t, "voters", installed.Voters.StatefulSetUID)
+	assert.Nil(t, installed.Readers)
 
 	err = k8sClient.Get(context.Background(), types.NamespacedName{Namespace: cluster.Namespace, Name: readSTS.Name}, &appsv1.StatefulSet{})
 	assert.True(t, apierrors.IsNotFound(err))
@@ -471,7 +516,7 @@ func TestReconcileDisabledReadReplicas_DeletesDrainedResources(t *testing.T) {
 	assert.True(t, apierrors.IsNotFound(err))
 }
 
-func TestReconcileDisabledReadReplicas_RequeuesUntilDrained(t *testing.T) {
+func TestReconcileDrainedReaders_RequeuesUntilDrained(t *testing.T) {
 	scheme := runtime.NewScheme()
 	_ = clientgoscheme.AddToScheme(scheme)
 	_ = openbaov1alpha1.AddToScheme(scheme)
@@ -532,22 +577,41 @@ func TestReconcileDisabledReadReplicas_RequeuesUntilDrained(t *testing.T) {
 	reads := guardedStatefulSet{sts: readSTS, spec: readSpec}
 	unowned := reads.sts.DeepCopy()
 	unowned.OwnerReferences = nil
-	_, err := r.reconcileDisabledReadReplicas(t.Context(), logr.Discard(), cluster, guardedStatefulSet{sts: unowned, spec: readSpec})
+	_, err := r.reconcileDrainedReaders(t.Context(), logr.Discard(), cluster, guardedStatefulSet{sts: unowned, spec: readSpec})
 	assert.ErrorContains(t, err, "requires OpenBaoCluster owner proof")
 
-	requeue, err := r.reconcileDisabledReadReplicas(context.Background(), logr.Discard(), cluster, reads)
+	installed := cluster.Status.EnsureInstallation()
+	installed.Voters = &openbaov1alpha1.InstalledPool{StatefulSetUID: "voters"}
+	installed.Readers = &openbaov1alpha1.InstalledPool{StatefulSetUID: "readers"}
+	requeue, err := r.reconcileDrainedReaders(context.Background(), logr.Discard(), cluster, reads)
 	assert.NoError(t, err)
 	assert.True(t, requeue)
+	assert.Equal(t, "voters", installed.Voters.StatefulSetUID)
+	assert.NotNil(t, installed.Readers)
 
 	updatedSTS := &appsv1.StatefulSet{}
 	err = k8sClient.Get(context.Background(), types.NamespacedName{Namespace: cluster.Namespace, Name: readSTS.Name}, updatedSTS)
 	assert.NoError(t, err)
 	if assert.NotNil(t, updatedSTS.Spec.Replicas) {
-		assert.EqualValues(t, 0, *updatedSTS.Spec.Replicas)
+		assert.EqualValues(t, currentReplicas, *updatedSTS.Spec.Replicas, "cleanup cannot bypass Raft removal")
 	}
 
 	err = k8sClient.Get(context.Background(), types.NamespacedName{Namespace: cluster.Namespace, Name: readConfig.Name}, &corev1.ConfigMap{})
 	assert.NoError(t, err)
+
+	// A missing StatefulSet can indicate a repair, not a completed drain.
+	require.NoError(t, k8sClient.Delete(t.Context(), updatedSTS))
+	claim := &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Namespace: cluster.Namespace, Name: "data-" + readSpec.Name + "-0"}}
+	require.NoError(t, k8sClient.Create(t.Context(), claim))
+	reads.sts = nil
+	_, err = r.reconcileDrainedReaders(t.Context(), logr.Discard(), cluster, reads)
+	require.ErrorContains(t, err, "cannot confirm the reader pool drained")
+	require.Equal(t, "readers", installed.Readers.StatefulSetUID)
+	require.NoError(t, k8sClient.Delete(t.Context(), claim))
+	wait, err := r.reconcileDrainedReaders(t.Context(), logr.Discard(), cluster, reads)
+	require.NoError(t, err)
+	require.True(t, wait)
+	require.Nil(t, installed.Readers)
 }
 
 func TestInfraReconciler_ResolveOIDC_LazyDiscoveryForSelfInit(t *testing.T) {
@@ -565,13 +629,11 @@ func TestInfraReconciler_ResolveOIDC_LazyDiscoveryForSelfInit(t *testing.T) {
 	var called int
 	r := &infraReconciler{deps: InfraDependencies{
 		Kubernetes: InfraKubernetesRuntime{Client: fake.NewClientBuilder().Build()},
-		OIDC: InfraOIDCRuntime{
-			RestConfig:  &rest.Config{Host: "https://kubernetes.default.svc"},
-			OIDCIssuer:  "",
-			OIDCJWTKeys: nil,
-			DiscoverOIDCConfig: func(ctx context.Context, cfg *rest.Config) (*OIDCConfig, error) {
+		OIDC: RuntimeOIDCConfig{
+			RestConfig: &rest.Config{Host: "https://kubernetes.default.svc"},
+			Discover: func(ctx context.Context, cfg *rest.Config, _ string) (*portauth.OIDCConfig, error) {
 				called++
-				return &OIDCConfig{
+				return &portauth.OIDCConfig{
 					IssuerURL: "https://issuer.example",
 					JWKSURL:   "https://issuer.example/keys",
 				}, nil
@@ -586,163 +648,51 @@ func TestInfraReconciler_ResolveOIDC_LazyDiscoveryForSelfInit(t *testing.T) {
 	assert.Equal(t, "https://issuer.example/keys", oidc.JWKSURL)
 }
 
-func TestInfraReconciler_VerifyInitContainerImageDigest_UsesResolvedDefaultImage(t *testing.T) {
+type recordingImageVerifier struct {
+	refs   []string
+	digest string
+}
+
+func (v *recordingImageVerifier) Verify(_ context.Context, ref string, _ imageverify.VerifyConfig) (string, error) {
+	v.refs = append(v.refs, ref)
+	return v.digest, nil
+}
+
+func TestResolveVerifiedImages(t *testing.T) {
 	t.Setenv(constants.EnvOperatorVersion, "1.2.3")
-
-	cluster := &openbaov1alpha1.OpenBaoCluster{
-		Spec: openbaov1alpha1.OpenBaoClusterSpec{
-			Profile: openbaov1alpha1.ProfileHardened,
-		},
-	}
-
-	var verifiedImage string
-	r := &infraReconciler{deps: InfraDependencies{
-		ImageVerification: InfraImageVerificationRuntime{
-			VerifyOperatorImage: func(_ context.Context, _ logr.Logger, _ imageverify.Verifier, _ *openbaov1alpha1.OpenBaoCluster, imageRef string) (string, error) {
-				verifiedImage = imageRef
-				return "ghcr.io/kubebao/openbao-init@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", nil
-			},
-		},
+	cluster := &openbaov1alpha1.OpenBaoCluster{Spec: openbaov1alpha1.OpenBaoClusterSpec{
+		Profile: openbaov1alpha1.ProfileHardened, Version: "2.4.4", Image: "ghcr.io/openbao/openbao:2.4.4",
 	}}
-
-	initImage, err := r.resolveInitContainerImage(cluster)
+	main := &recordingImageVerifier{digest: "ghcr.io/openbao/openbao@sha256:" + strings.Repeat("a", 64)}
+	helper := &recordingImageVerifier{digest: "ghcr.io/kubebao/openbao-init@sha256:" + strings.Repeat("b", 64)}
+	r := &infraReconciler{deps: InfraDependencies{ImageVerification: RuntimeImageVerificationConfig{
+		ImageVerifier: main, OperatorImageVerifier: helper,
+	}}}
+	got, err := r.resolveVerifiedImages(t.Context(), logr.Discard(), cluster)
 	if err != nil {
-		t.Fatalf("resolveInitContainerImage() error = %v", err)
+		t.Fatal(err)
 	}
-	if initImage != "ghcr.io/kubebao/openbao-init:1.2.3" {
-		t.Fatalf("resolveInitContainerImage() = %q, want %q", initImage, "ghcr.io/kubebao/openbao-init:1.2.3")
-	}
+	assert.Equal(t, []string{cluster.Spec.Image}, main.refs)
+	assert.Equal(t, []string{"ghcr.io/kubebao/openbao-init:1.2.3"}, helper.refs)
+	assert.Equal(t, resolvedInfraImages{mainSource: cluster.Spec.Image, mainImage: main.digest, initImage: helper.digest}, got)
 
-	digest, err := r.verifyInitContainerImageDigest(context.Background(), logr.Discard(), cluster, initImage)
+	cluster.Spec.ImageVerification = &openbaov1alpha1.ImageVerificationConfig{Enabled: false}
+	got, err = r.resolveVerifiedImages(t.Context(), logr.Discard(), cluster)
 	if err != nil {
-		t.Fatalf("verifyInitContainerImageDigest() error = %v", err)
+		t.Fatal(err)
 	}
-	if digest != "ghcr.io/kubebao/openbao-init@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" {
-		t.Fatalf("verifyInitContainerImageDigest() = %q", digest)
-	}
-	if verifiedImage != initImage {
-		t.Fatalf("verified image = %q, want %q", verifiedImage, initImage)
-	}
+	assert.Len(t, main.refs, 1)
+	assert.Len(t, helper.refs, 2)
+	assert.Equal(t, resolvedInfraImages{mainSource: cluster.Spec.Image, mainImage: cluster.Spec.Image, initImage: helper.digest}, got)
 }
 
-func TestComputeStatefulSetSpec_BlueGreenCleanupRetainsStatefulSetName(t *testing.T) {
-	cluster := &openbaov1alpha1.OpenBaoCluster{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "bluegreen-cluster",
-			Namespace: "default",
-		},
-		Spec: openbaov1alpha1.OpenBaoClusterSpec{
-			Replicas: 3,
-			Upgrade: &openbaov1alpha1.UpgradeConfig{
-				Strategy: openbaov1alpha1.UpdateStrategyBlueGreen,
-			},
-		},
-		Status: openbaov1alpha1.OpenBaoClusterStatus{
-			BlueGreen: &openbaov1alpha1.BlueGreenStatus{
-				Phase:        openbaov1alpha1.PhaseCleanup,
-				BlueRevision: "blue123",
-			},
-		},
-	}
-
-	spec := (&infraReconciler{}).computeStatefulSetSpec(logr.Discard(), cluster, "sha256:main", "sha256:init")
-	assert.True(t, spec.SkipReconciliation)
-	assert.Equal(t, "blue123", spec.Revision)
-	assert.Equal(t, "bluegreen-cluster-blue123", spec.Name)
-}
-
-func TestInfraReconciler_ResolveTargetMainImage_BlueGreenRecoversOwnedTemplate(t *testing.T) {
-	scheme := runtime.NewScheme()
-	_ = clientgoscheme.AddToScheme(scheme)
-	_ = openbaov1alpha1.AddToScheme(scheme)
-
-	cluster := &openbaov1alpha1.OpenBaoCluster{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "test-cluster",
-			Namespace: "default",
-			UID:       "cluster-uid",
-		},
-		Spec: openbaov1alpha1.OpenBaoClusterSpec{
-			Version:  "2.4.4",
-			Image:    "openbao/openbao:2.4.4",
-			Replicas: 3,
-			Upgrade: &openbaov1alpha1.UpgradeConfig{
-				Strategy: openbaov1alpha1.UpdateStrategyBlueGreen,
-				BlueGreen: &openbaov1alpha1.BlueGreenConfig{
-					AutoPromote: false,
-				},
-			},
-		},
-		Status: openbaov1alpha1.OpenBaoClusterStatus{
-			CurrentVersion: "2.4.3", // upgrade pending
-			BlueGreen: &openbaov1alpha1.BlueGreenStatus{
-				Phase:        openbaov1alpha1.PhaseIdle,
-				BlueRevision: "rev-old",
-				BlueImage:    "", // missing in status; should be inferred
-			},
-		},
-	}
-
-	const activeImage = "registry.example.test/openbao:2.4.3"
-	set := &appsv1.StatefulSet{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:            "test-cluster-rev-old",
-			Namespace:       cluster.Namespace,
-			UID:             "active-set-uid",
-			Labels:          resourceidentity.Labels(cluster),
-			Annotations:     map[string]string{constants.AnnotationOpenBaoOwnerUID: string(cluster.UID)},
-			OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(cluster, openbaov1alpha1.GroupVersion.WithKind("OpenBaoCluster"))},
-		},
-		Spec: appsv1.StatefulSetSpec{
-			Replicas: ptr.To(int32(1)),
-			Template: corev1.PodTemplateSpec{
-				ObjectMeta: metav1.ObjectMeta{Labels: resourceidentity.VoterPodSelectorLabelsWithRevision(cluster, "rev-old")},
-				Spec:       corev1.PodSpec{Containers: []corev1.Container{{Name: constants.ContainerBao, Image: activeImage}}},
-			},
-		},
-	}
-	activePod := &corev1.Pod{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "test-cluster-rev-old-0",
-			Namespace: "default",
-			OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(set,
-				appsv1.SchemeGroupVersion.WithKind("StatefulSet"))},
-			Labels: map[string]string{
-				"app.kubernetes.io/name":       "openbao",
-				"app.kubernetes.io/instance":   "test-cluster",
-				"app.kubernetes.io/managed-by": "openbao-operator",
-				"openbao.org/cluster":          "test-cluster",
-				"openbao.org/revision":         "rev-old",
-			},
-		},
-		Spec: corev1.PodSpec{
-			Containers: []corev1.Container{
-				{Name: "openbao", Image: "openbao/openbao:2.4.3"},
-			},
-		},
-		Status: corev1.PodStatus{
-			Phase: corev1.PodRunning,
-			Conditions: []corev1.PodCondition{
-				{Type: corev1.PodReady, Status: corev1.ConditionTrue},
-			},
-		},
-	}
-
-	k8sClient := fake.NewClientBuilder().
-		WithScheme(scheme).
-		WithObjects(cluster, set, activePod).
-		Build()
-
-	r := &infraReconciler{deps: InfraDependencies{
-		Kubernetes: InfraKubernetesRuntime{
-			Client: k8sClient,
-			Scheme: scheme,
-		},
-	}}
-
-	got := r.resolveTargetMainImage(context.Background(), logr.Discard(), cluster)
-	assert.Equal(t, activeImage, got)
-	assert.Equal(t, activeImage, cluster.Status.BlueGreen.BlueImage)
+func TestComputeStatefulSetSpecRetainsVerifiedPool(t *testing.T) {
+	cluster := &openbaov1alpha1.OpenBaoCluster{ObjectMeta: metav1.ObjectMeta{Name: "cluster", Namespace: "default"}, Spec: openbaov1alpha1.OpenBaoClusterSpec{Replicas: 3}}
+	cluster.Status.SetServingVoters(&openbaov1alpha1.VoterPoolIdentity{Revision: "retained"})
+	spec := (&infraReconciler{}).computeStatefulSetSpec(cluster, "sha256:main", "sha256:init")
+	assert.False(t, spec.SkipReconciliation)
+	assert.Equal(t, "retained", spec.Revision)
+	assert.Equal(t, "cluster-retained", spec.Name)
 }
 
 func TestInfraReconciler_Reconcile_BlocksInvalidVersionSelection(t *testing.T) {
@@ -1098,7 +1048,7 @@ func TestInfraReconciler_Reconcile_DoesNotRequeuePermanentScaleDownPrerequisites
 			},
 		},
 		Status: openbaov1alpha1.OpenBaoClusterStatus{
-			Initialized: true,
+			Initialized: true, CurrentVersion: "2.5.0",
 		},
 	}
 	statefulSet := &appsv1.StatefulSet{
@@ -1137,7 +1087,7 @@ func TestInfraReconciler_Reconcile_DoesNotRequeuePermanentScaleDownPrerequisites
 			},
 			ScaleDown: InfraScaleDownRuntime{
 				Runtime: scaleDownRuntimeStub{
-					prepareFunc: func(context.Context, logr.Logger, *openbaov1alpha1.OpenBaoCluster, string, int32, int32) error {
+					removeVoterFunc: func(context.Context, logr.Logger, *openbaov1alpha1.OpenBaoCluster, string, int32, int32) error {
 						return operatorerrors.WrapPermanentPrerequisitesMissing(errors.New("missing raft permissions"))
 					},
 				},
@@ -1239,9 +1189,9 @@ func TestInfraReconciler_ResolveOIDC_ForbiddenDiscoveryReturnsBootstrapReason(t 
 	r := &infraReconciler{
 		deps: InfraDependencies{
 			Kubernetes: InfraKubernetesRuntime{Client: fake.NewClientBuilder().Build()},
-			OIDC: InfraOIDCRuntime{
+			OIDC: RuntimeOIDCConfig{
 				RestConfig: &rest.Config{Host: "https://kubernetes.default.svc"},
-				DiscoverOIDCConfig: func(ctx context.Context, cfg *rest.Config) (*OIDCConfig, error) {
+				Discover: func(ctx context.Context, cfg *rest.Config, _ string) (*portauth.OIDCConfig, error) {
 					return nil, errors.New("forbidden")
 				},
 				DiscoveryStatusCode: func(err error) (int, bool) {
@@ -1282,10 +1232,10 @@ func TestInfraReconciler_ResolveOIDC_EmptyIssuerReturnsBootstrapReason(t *testin
 	r := &infraReconciler{
 		deps: InfraDependencies{
 			Kubernetes: InfraKubernetesRuntime{Client: fake.NewClientBuilder().Build()},
-			OIDC: InfraOIDCRuntime{
+			OIDC: RuntimeOIDCConfig{
 				RestConfig: &rest.Config{Host: "https://kubernetes.default.svc"},
-				DiscoverOIDCConfig: func(ctx context.Context, cfg *rest.Config) (*OIDCConfig, error) {
-					return &OIDCConfig{JWKSURL: "https://issuer.example/keys"}, nil
+				Discover: func(ctx context.Context, cfg *rest.Config, _ string) (*portauth.OIDCConfig, error) {
+					return &portauth.OIDCConfig{JWKSURL: "https://issuer.example/keys"}, nil
 				},
 			},
 		},
@@ -1312,10 +1262,10 @@ func TestInfraReconciler_ResolveOIDC_NoJWTValidationMaterialReturnsBootstrapReas
 	r := &infraReconciler{
 		deps: InfraDependencies{
 			Kubernetes: InfraKubernetesRuntime{Client: fake.NewClientBuilder().Build()},
-			OIDC: InfraOIDCRuntime{
+			OIDC: RuntimeOIDCConfig{
 				RestConfig: &rest.Config{Host: "https://kubernetes.default.svc"},
-				DiscoverOIDCConfig: func(ctx context.Context, cfg *rest.Config) (*OIDCConfig, error) {
-					return &OIDCConfig{IssuerURL: "https://issuer.example"}, nil
+				Discover: func(ctx context.Context, cfg *rest.Config, _ string) (*portauth.OIDCConfig, error) {
+					return &portauth.OIDCConfig{IssuerURL: "https://issuer.example"}, nil
 				},
 			},
 		},
@@ -1342,9 +1292,9 @@ func TestInfraReconciler_ResolveOIDC_MalformedJWKSReturnsBootstrapReason(t *test
 	r := &infraReconciler{
 		deps: InfraDependencies{
 			Kubernetes: InfraKubernetesRuntime{Client: fake.NewClientBuilder().Build()},
-			OIDC: InfraOIDCRuntime{
+			OIDC: RuntimeOIDCConfig{
 				RestConfig: &rest.Config{Host: "https://kubernetes.default.svc"},
-				DiscoverOIDCConfig: func(ctx context.Context, cfg *rest.Config) (*OIDCConfig, error) {
+				Discover: func(ctx context.Context, cfg *rest.Config, _ string) (*portauth.OIDCConfig, error) {
 					return nil, fmt.Errorf("%w: failed to parse jwks document: %w", portauth.ErrDiscoveryContentInvalid, malformedJSONError())
 				},
 			},
@@ -1372,9 +1322,9 @@ func TestInfraReconciler_ResolveOIDC_TransientJWKSFetchFailureStaysTransient(t *
 	r := &infraReconciler{
 		deps: InfraDependencies{
 			Kubernetes: InfraKubernetesRuntime{Client: fake.NewClientBuilder().Build()},
-			OIDC: InfraOIDCRuntime{
+			OIDC: RuntimeOIDCConfig{
 				RestConfig: &rest.Config{Host: "https://kubernetes.default.svc"},
-				DiscoverOIDCConfig: func(ctx context.Context, cfg *rest.Config) (*OIDCConfig, error) {
+				Discover: func(ctx context.Context, cfg *rest.Config, _ string) (*portauth.OIDCConfig, error) {
 					return nil, fmt.Errorf("failed to fetch JWKS keys: failed to fetch jwks endpoint: %w", context.DeadlineExceeded)
 				},
 			},
@@ -1422,4 +1372,29 @@ func infraOwnerRef(cluster *openbaov1alpha1.OpenBaoCluster) metav1.OwnerReferenc
 		UID:        cluster.UID,
 		Controller: &controller,
 	}
+}
+
+func TestPinnedPoolsAndLiveRequests(t *testing.T) {
+	c := &openbaov1alpha1.OpenBaoCluster{}
+	c.Spec.Version = "2.7.5"
+	c.Spec.Image = "example.test/pending:2.7.5"
+	c.Spec.Replicas = 1
+	c.Status.Upgrade = &openbaov1alpha1.UpgradeProgress{
+		ExecutionID: "live", TargetVersion: "2.7.3",
+		Inputs: &openbaov1alpha1.RollingUpgradeInputs{Image: "test/accepted:2.7.3", Replicas: 5, ReadReplicas: 2},
+	}
+	before := c.DeepCopy()
+	r := &infraReconciler{}
+	image := portworkload.RollingInputsFor(c).ServerImage()
+	assert.Equal(t, "test/accepted:2.7.3", image)
+	v := r.computeStatefulSetSpec(c, image, "")
+	reads := r.computeReadReplicaStatefulSetSpec(c, image, "")
+	assert.EqualValues(t, 5, v.Replicas)
+	assert.EqualValues(t, 2, reads.Replicas)
+	assert.False(t, reads.SkipReconciliation)
+	assert.Equal(t, before, c)
+	c.Status.Upgrade.Failure = &openbaov1alpha1.ControllerErrorStatus{Reason: "PodTimeout"}
+	after := portworkload.RollingInputsFor(c).ServerImage()
+	assert.Equal(t, c.Spec.Image, after)
+	assert.True(t, r.computeReadReplicaStatefulSetSpec(c, after, "").SkipReconciliation)
 }

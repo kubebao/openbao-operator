@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -53,14 +54,14 @@ func TestApprovedPolicyRepair(t *testing.T) {
 	manager := &configuration.PolicyManager{ClientFor: func(context.Context, *api.OpenBaoCluster) (portopenbao.PolicyClient, error) { return store, nil }}
 	_, err = manager.Reconcile(t.Context(), logr.Discard(), cluster)
 	require.NoError(t, err)
-	require.Equal(t, 4, store.writes, "approved policies can be created")
+	require.Equal(t, 3, store.writes, "approved policies can be created")
 
 	for _, tc := range []struct {
 		name, path string
 		data       map[string]any
 	}{
 		{"unapproved contents", "sys/policies/acl/openbao-operator", map[string]any{"policy": `path "*" { capabilities = ["sudo"] }`}},
-		{"unapproved upgrade contents", "sys/policies/acl/openbao-operator-upgrade", map[string]any{"policy": `path "*" { capabilities = ["sudo"] }`}},
+		{"unapproved restore contents", "sys/policies/acl/openbao-operator-restore", map[string]any{"policy": `path "*" { capabilities = ["sudo"] }`}},
 		{"extra key", "sys/policies/acl/openbao-operator", map[string]any{"policy": configbuilder.OperatorPolicies(cluster)[0].Policy, "cas_required": false}},
 		{"legacy path", "sys/policy/openbao-operator", map[string]any{"policy": configbuilder.OperatorPolicies(cluster)[0].Policy}},
 		{"other policy", "sys/policies/acl/application", map[string]any{"policy": configbuilder.OperatorPolicies(cluster)[0].Policy}},
@@ -85,51 +86,75 @@ func TestApprovedPolicyRepair(t *testing.T) {
 	_, err = manager.Reconcile(t.Context(), logr.Discard(), cluster)
 	require.NoError(t, err)
 	require.Equal(t, 1, store.writes)
+	var restorePolicy string
 	for _, policy := range configbuilder.OperatorPolicies(cluster) {
 		actual, err := admin.ReadACLPolicy(t.Context(), policy.Name)
 		require.NoError(t, err)
 		require.NotNil(t, actual)
 		require.Equal(t, policy.Policy, *actual)
+		if policy.Name == portauth.PolicyNameRestore {
+			restorePolicy = policy.Policy
+		}
 	}
+	require.NotEmpty(t, restorePolicy)
 
 	approval := configbuilder.OperatorPolicyApproval(cluster)
-	for _, strategy := range []api.UpdateStrategyType{api.UpdateStrategyBlueGreen, api.UpdateStrategyRollingUpdate} {
-		cluster.Spec.Upgrade = &api.UpgradeConfig{Strategy: strategy}
-		require.Equal(t, approval, configbuilder.OperatorPolicyApproval(cluster))
-		require.Error(t, configuration.RequirePolicyReady(cluster, portauth.PolicyNameUpgrade), "new operations wait for the selected variant")
-		store.writes = 0
-		_, err = manager.Reconcile(t.Context(), logr.Discard(), cluster)
-		require.NoError(t, err, "either strategy is approved without administrator intervention")
-		require.Equal(t, 1, store.writes, "a strategy change bypasses the successful verification interval")
-		require.NoError(t, configuration.RequirePolicyReady(cluster, portauth.PolicyNameUpgrade))
-		for _, policy := range configbuilder.OperatorPolicies(cluster) {
-			if policy.Name != portauth.PolicyNameUpgrade {
-				continue
-			}
-			actual, err := admin.ReadACLPolicy(t.Context(), policy.Name)
-			require.NoError(t, err)
-			require.NotNil(t, actual)
-			require.Equal(t, policy.Policy, *actual, "install only the selected strategy's permissions")
-			status, _ := request(t, address, issued.Auth.Token, http.MethodPut, "sys/policies/acl/"+policy.Name,
-				map[string]any{"policy": policy.Policy + "\n"})
-			require.Equal(t, http.StatusForbidden, status, "approval still requires exact contents")
-		}
-		code, _ = request(t, address, root, http.MethodDelete, "sys/policies/acl/"+portauth.PolicyNameUpgrade, nil)
-		require.Equal(t, http.StatusNoContent, code)
-		cluster.Status.Workload.PolicyReconciliation.LastVerified.Time = time.Now().Add(-6 * time.Minute)
-		_, err = manager.Reconcile(t.Context(), logr.Discard(), cluster)
-		require.NoError(t, err)
-		require.Equal(t, 2, store.writes, "either approved variant can be recreated after deletion")
-	}
+	cluster.Spec.Upgrade = &api.UpgradeConfig{Strategy: api.UpdateStrategyRollingUpdate}
+	require.Equal(t, approval, configbuilder.OperatorPolicyApproval(cluster))
+	require.NoError(t, configuration.CheckPolicyObservation(cluster, portauth.PolicyNameRestore))
+	store.writes = 0
+	_, err = manager.Reconcile(t.Context(), logr.Discard(), cluster)
+	require.NoError(t, err)
+	require.Zero(t, store.writes, "requesting the default strategy leaves the installed policy unchanged")
 
+	const restorePath = "sys/policies/acl/" + portauth.PolicyNameRestore
+	code, _ = request(t, address, issued.Auth.Token, http.MethodPut, restorePath, map[string]any{"policy": restorePolicy + "\n"})
+	require.Equal(t, http.StatusForbidden, code, "approval requires exact contents")
+
+	require.NoError(t, admin.WriteACLPolicy(t.Context(), portauth.PolicyNameRestore, "path \"sys/health\" { capabilities = [\"read\"] }"))
+	cluster.Status.Workload.PolicyReconciliation.LastVerified.Time = time.Now().Add(-6 * time.Minute)
+	_, err = manager.Reconcile(t.Context(), logr.Discard(), cluster)
+	require.NoError(t, err)
+	require.Equal(t, 1, store.writes, "only the changed restore policy is repaired")
+	actual, err := admin.ReadACLPolicy(t.Context(), portauth.PolicyNameRestore)
+	require.NoError(t, err)
+	require.NotNil(t, actual)
+	require.Equal(t, restorePolicy, *actual)
+
+	code, _ = request(t, address, root, http.MethodDelete, restorePath, nil)
+	require.Equal(t, http.StatusNoContent, code)
+	cluster.Status.Workload.PolicyReconciliation.LastVerified.Time = time.Now().Add(-6 * time.Minute)
+	_, err = manager.Reconcile(t.Context(), logr.Discard(), cluster)
+	require.NoError(t, err)
+	require.Equal(t, 2, store.writes, "the approved restore policy is recreated after deletion")
+	actual, err = admin.ReadACLPolicy(t.Context(), portauth.PolicyNameRestore)
+	require.NoError(t, err)
+	require.NotNil(t, actual)
+	require.Equal(t, restorePolicy, *actual)
+	require.NoError(t, configuration.CheckPolicyObservation(cluster, portauth.PolicyNameRestore))
+
+	// Keep reads so the manager can detect the missing policy, then deny its repair.
+	var readOnly strings.Builder
+	for _, policy := range configbuilder.OperatorPolicies(cluster) {
+		_, _ = fmt.Fprintf(&readOnly, "path \"sys/policies/acl/%s\" { capabilities = [\"read\"] }\n", policy.Name)
+	}
+	require.NoError(t, admin.WriteACLPolicy(t.Context(), portauth.PolicyNameApproval, readOnly.String()))
+	code, _ = request(t, address, root, http.MethodDelete, restorePath, nil)
+	require.Equal(t, http.StatusNoContent, code)
+	cluster.Status.Workload.PolicyReconciliation.LastVerified.Time = time.Now().Add(-6 * time.Minute)
+	result, err := manager.Reconcile(t.Context(), logr.Discard(), cluster)
+	require.Error(t, err, "revoked approval cannot authorize the missing restore policy")
+	require.Equal(t, 3, store.writes, "repair was attempted and denied")
+	missing, err = admin.ReadACLPolicy(t.Context(), portauth.PolicyNameRestore)
+	require.NoError(t, err)
+	require.Nil(t, missing)
+	require.Equal(t, 5*time.Minute, result.RequeueAfter)
+	require.Error(t, configuration.CheckPolicyObservation(cluster, portauth.PolicyNameRestore))
+	require.NoError(t, configuration.CheckPolicyObservation(cluster, portauth.PolicyNameBackup))
 	code, _ = request(t, address, root, http.MethodDelete, "sys/policies/acl/"+portauth.PolicyNameApproval, nil)
 	require.Equal(t, http.StatusNoContent, code)
-	cluster.Spec.Upgrade = &api.UpgradeConfig{Strategy: api.UpdateStrategyBlueGreen}
-	result, err := manager.Reconcile(t.Context(), logr.Discard(), cluster)
-	require.Error(t, err, "revoked approval cannot authorize changed upgrade permissions")
-	require.Equal(t, 5*time.Minute, result.RequeueAfter)
-	require.Error(t, configuration.RequirePolicyReady(cluster, portauth.PolicyNameUpgrade))
-	require.NoError(t, configuration.RequirePolicyReady(cluster, portauth.PolicyNameBackup))
+	code, _ = request(t, address, issued.Auth.Token, http.MethodPut, restorePath, map[string]any{"policy": restorePolicy})
+	require.Equal(t, http.StatusForbidden, code, "the issued credential cannot restore the policy after approval is deleted")
 	writes := store.writes
 	_, err = manager.Reconcile(t.Context(), logr.Discard(), cluster)
 	require.NoError(t, err)

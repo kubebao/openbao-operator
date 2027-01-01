@@ -1,3 +1,5 @@
+// Command testonly_exports reports exported declarations in cmd and
+// internal that only tests reference.
 package main
 
 import (

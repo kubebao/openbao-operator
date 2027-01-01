@@ -13,7 +13,6 @@ const (
 	LabelOpenBaoCluster            = "openbao.org/cluster"
 	LabelOpenBaoComponent          = "openbao.org/component"
 	LabelOpenBaoBackupType         = "openbao.org/backup-type"
-	LabelOpenBaoTenant             = "openbao.org/tenant"
 	LabelOpenBaoRevision           = "openbao.org/revision"
 	LabelOpenBaoWorkloadPool       = "openbao.org/workload-pool"
 	LabelOpenBaoProfile            = "openbao.org/profile"
@@ -32,10 +31,6 @@ const (
 	LabelValueAppManagedByOpenBaoOperator = "openbao-operator"
 	LabelValueDigestEnforcementRequired   = "required"
 
-	LabelValueOpenBaoTenant = "true"
-
-	// Component label values for operator pods.
-	LabelValueAppComponentController  = "controller"
 	LabelValueAppComponentProvisioner = "provisioner"
 
 	LabelValueOpenBaoWorkloadPoolVoter       = "voter"
@@ -49,7 +44,6 @@ const (
 	ServiceAccountRoleMain    = "main"
 	ServiceAccountRoleBackup  = "backup"
 	ServiceAccountRoleRestore = "restore"
-	ServiceAccountRoleUpgrade = "upgrade"
 )
 
 // Backup type values for the openbao.org/backup-type label.
@@ -58,6 +52,4 @@ const (
 	BackupTypePreUpgrade = "pre-upgrade"
 	// BackupTypeScheduled indicates a backup taken on a scheduled basis.
 	BackupTypeScheduled = "scheduled"
-	// BackupTypeManual indicates a manually triggered backup.
-	BackupTypeManual = "manual"
 )

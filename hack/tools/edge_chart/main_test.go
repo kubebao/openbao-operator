@@ -20,8 +20,6 @@ func testConfig() config {
 				digest: "sha256:" + strings.Repeat("2", 64), key: "init"},
 			{name: "openbao-backup", ref: "ghcr.io/kubebao/openbao-backup",
 				digest: "sha256:" + strings.Repeat("3", 64), key: "backup"},
-			{name: "openbao-upgrade", ref: "ghcr.io/kubebao/openbao-upgrade",
-				digest: "sha256:" + strings.Repeat("4", 64), key: "upgrade"},
 		},
 	}
 }
@@ -54,7 +52,7 @@ func TestPreparePinsCandidateWithoutChangingTenancyOrPolicy(t *testing.T) {
 	for _, key := range []string{"tenancy", "admissionPolicies", "provisioner", "controller", "platform"} {
 		require.Equal(t, before[key], values[key], key)
 	}
-	for i, key := range []string{"init", "backup", "upgrade"} {
+	for i, key := range []string{"init", "backup"} {
 		require.Equal(t, cfg.images[i+1].ref+"@"+cfg.images[i+1].digest, mapping(values, "helperImages")[key])
 	}
 }

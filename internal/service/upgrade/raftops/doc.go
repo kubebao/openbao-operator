@@ -1,3 +1,2 @@
-// Package raftops provides upgrade-specific OpenBao and Raft coordination
-// helpers shared by executor flows and controller-side upgrade strategies.
+// Package raftops builds OpenBao API clients for individual voter Pods during rolling upgrades.
 package raftops

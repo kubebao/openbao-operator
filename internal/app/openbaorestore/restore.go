@@ -3,6 +3,7 @@ package openbaorestore
 import (
 	"context"
 	"errors"
+	"fmt"
 
 	"github.com/go-logr/logr"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -25,6 +26,41 @@ type RestoreReconciler interface {
 	Reconcile(ctx context.Context, logger logr.Logger, restoreResource *openbaov1alpha1.OpenBaoRestore) (recon.Result, error)
 }
 
+// ReconcileOpenBaoRestore delegates lifecycle orchestration to the restore manager.
+func ReconcileOpenBaoRestore(
+	ctx context.Context,
+	restoreResource *openbaov1alpha1.OpenBaoRestore,
+	logger logr.Logger,
+	restoreManager RestoreReconciler,
+) (recon.Result, error) {
+	if restoreManager == nil {
+		return recon.Result{}, fmt.Errorf("restore manager is required")
+	}
+	if restoreResource == nil {
+		return recon.Result{}, fmt.Errorf("restore resource is required")
+	}
+
+	logger = logger.WithValues(
+		"restore", restoreResource.Name,
+		"namespace", restoreResource.Namespace,
+		"cluster", restoreResource.Spec.Cluster,
+		"phase", restoreResource.Status.Phase,
+	)
+	logger.Info("Reconciling OpenBaoRestore")
+
+	result, err := restoreManager.Reconcile(ctx, logger, restoreResource)
+	if err != nil {
+		logger.Error(err, "Reconciliation failed")
+		return result, err
+	}
+
+	if result.RequeueAfter > 0 {
+		logger.V(1).Info("Requeuing reconciliation", "requeueAfter", result.RequeueAfter)
+	}
+
+	return result, nil
+}
+
 // CanContinueWithoutAdmission reports whether reconciliation can only observe
 // and drain an execution that crossed its durable creation boundary. The
 // restore manager does not create a Job from any of these states.
@@ -35,13 +71,9 @@ func CanContinueWithoutAdmission(restoreResource *openbaov1alpha1.OpenBaoRestore
 
 	// Managed Resume mutates workloads. It needs the current acknowledgement
 	// and controller-only restart-status policy; observation and Abandon can drain.
-	if restoreResource.Status.Phase == openbaov1alpha1.RestorePhaseUnknown && restoreResource.Status.AdministratorDisposition == "" {
-		acknowledgement := restoreResource.Annotations[constants.AnnotationRestoreAcknowledge]
-		operation := string(restoreResource.UID)
-		if acknowledgement != operation+"/Abandon" &&
-			(restoreResource.Status.Restart != nil || acknowledgement == operation+"/Resume") {
-			return false
-		}
+	if restoreResource.Status.Phase == openbaov1alpha1.RestorePhaseUnknown &&
+		restore.PendingRecoveryAction(restoreResource, string(restoreResource.UID)) == openbaov1alpha1.RestoreAdministratorResume {
+		return false
 	}
 
 	// Deletion may drain unsubmitted work and release finalizers, but it must
@@ -49,23 +81,14 @@ func CanContinueWithoutAdmission(restoreResource *openbaov1alpha1.OpenBaoRestore
 	if !restoreResource.DeletionTimestamp.IsZero() {
 		return true
 	}
-	if restoreResource.Status.Execution == nil {
+	if !restore.ExecutionCommitted(restoreResource.Status.Execution) {
 		return false
 	}
 
-	switch restoreResource.Status.Execution.Stage {
-	case openbaov1alpha1.RestoreExecutionStageCommitted,
-		openbaov1alpha1.RestoreExecutionStageCreated,
-		openbaov1alpha1.RestoreExecutionStageTerminalObserved,
-		openbaov1alpha1.RestoreExecutionStageFollowThroughComplete,
-		openbaov1alpha1.RestoreExecutionStageUnknown:
-		return restoreResource.Status.Phase == openbaov1alpha1.RestorePhaseRunning ||
-			restoreResource.Status.Phase == openbaov1alpha1.RestorePhaseCompleted ||
-			restoreResource.Status.Phase == openbaov1alpha1.RestorePhaseFailed ||
-			restoreResource.Status.Phase == openbaov1alpha1.RestorePhaseUnknown
-	default:
-		return false
-	}
+	return restoreResource.Status.Phase == openbaov1alpha1.RestorePhaseRunning ||
+		restoreResource.Status.Phase == openbaov1alpha1.RestorePhaseCompleted ||
+		restoreResource.Status.Phase == openbaov1alpha1.RestorePhaseFailed ||
+		restoreResource.Status.Phase == openbaov1alpha1.RestorePhaseUnknown
 }
 
 // RestoreDependencies contains the runtime inputs needed to build the restore reconciler.
@@ -92,19 +115,19 @@ func (a restoreManagerAdapter) Reconcile(ctx context.Context, logger logr.Logger
 // NewRestoreReconciler constructs the restore reconciler used by the controller.
 func NewRestoreReconciler(deps RestoreDependencies) RestoreReconciler {
 	workloads := workload.NewManager(deps.Client, deps.Scheme, deps.Platform).WithReader(deps.APIReader)
-	prepare := func(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, uid types.UID) (string, error) {
+	applyHandoff := func(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, statefulSetUID types.UID) (string, error) {
 		managed := cluster.DeepCopy()
 		delete(managed.Annotations, constants.AnnotationRestoreOrigin)
 		config, err := configuration.Render(managed, configuration.RenderOptions{})
 		if err != nil {
 			return "", err
 		}
-		hash, err := workloads.PrepareRestoreHandoff(ctx, cluster, uid, config)
+		configHash, err := workloads.ApplyRestoreHandoff(ctx, cluster, statefulSetUID, config)
 		var blocked *workload.RestoreHandoffBlockedError
 		if errors.As(err, &blocked) {
 			return "", restore.RetainedTargetBlocked(blocked.Message)
 		}
-		return hash, err
+		return configHash, err
 	}
 
 	return restoreManagerAdapter{
@@ -115,6 +138,6 @@ func NewRestoreReconciler(deps RestoreDependencies) RestoreReconciler {
 			deps.OperatorImageVerifier,
 			deps.Platform,
 			deps.ClientConfig,
-		).WithReader(deps.APIReader).WithRecoveryClientFactory(deps.RecoveryClientFor).WithRetainedTargetPreparer(prepare),
+		).WithReader(deps.APIReader).WithRecoveryClientFactory(deps.RecoveryClientFor).WithRetainedTargetHandoff(applyHandoff),
 	}
 }

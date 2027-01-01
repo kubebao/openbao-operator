@@ -177,22 +177,22 @@ func TestMatchersProduceTheSamePlan(t *testing.T) {
 		"release-notes/0.8.0.md"}
 	tests := []replayCase{
 		{name: "pilot documentation", paths: releaseDocs, jobs: "docs"},
-		{name: "pilot tooling", paths: tooling, jobs: "e2e lint security operator-upgrade-e2e", lanes: 14},
-		{name: "pilot pair", paths: slices.Concat(releaseDocs, tooling), jobs: "docs e2e lint security", lanes: 14},
-		{name: "pilot pair reversed", paths: slices.Concat(tooling, releaseDocs), jobs: "docs e2e lint", lanes: 14},
-		{name: "backport automation", paths: backport, jobs: "docs e2e workflow-lint", lanes: 4},
-		{name: "archive automation", paths: archive, jobs: "docs e2e workflow-lint", lanes: 4},
+		{name: "pilot tooling", paths: tooling, jobs: "e2e lint security operator-upgrade-e2e", lanes: 8},
+		{name: "pilot pair", paths: slices.Concat(releaseDocs, tooling), jobs: "docs e2e lint security", lanes: 8},
+		{name: "pilot pair reversed", paths: slices.Concat(tooling, releaseDocs), jobs: "docs e2e lint", lanes: 8},
+		{name: "backport automation", paths: backport, jobs: "docs e2e workflow-lint", lanes: 3},
+		{name: "archive automation", paths: archive, jobs: "docs e2e workflow-lint", lanes: 3},
 		{name: "release only", paths: release, jobs: "docs helm operator-upgrade-e2e"},
-		{name: "release and runtime", paths: slices.Concat(release, runtime), jobs: "docs helm e2e test-unit", lanes: 10},
-		{name: "runtime fork", paths: runtime, fork: true, jobs: "fork-e2e build-e2e-image-artifacts", lanes: 10},
-		{name: "rename", paths: []string{"internal/service/upgrade/old.go", "website/old.go"}, jobs: "docs e2e", lanes: 10},
-		{name: "seal images", paths: []string{"test/e2e/images/pykmip-server/Dockerfile"}, jobs: "e2e security", lanes: 5},
+		{name: "release and runtime", paths: slices.Concat(release, runtime), jobs: "docs helm e2e test-unit", lanes: 4},
+		{name: "runtime fork", paths: runtime, fork: true, jobs: "fork-e2e build-e2e-image-artifacts", lanes: 4},
+		{name: "rename", paths: []string{"internal/service/upgrade/old.go", "website/old.go"}, jobs: "docs e2e", lanes: 4},
+		{name: "seal images", paths: []string{"test/e2e/images/pykmip-server/Dockerfile"}, jobs: "e2e security", lanes: 4},
 		{name: "supplemental labels", paths: releaseDocs, labels: "ci:backup,ci:hardened", jobs: "docs e2e", lanes: 3},
-		{name: "full label", paths: releaseDocs, labels: "ci:full-e2e", fork: true, jobs: "docs fork-e2e", lanes: 14},
+		{name: "full label", paths: releaseDocs, labels: "ci:full-e2e", fork: true, jobs: "docs fork-e2e", lanes: 9},
 		{name: "unknown impact", paths: []string{"new-component/main.rs"}},
-		{name: "push", event: eventPush, paths: releaseDocs, jobs: "docs e2e security test-unit", lanes: 14},
-		{name: "manual", event: eventWorkflowDispatch, manual: "backup,seal", jobs: "api-contract e2e", lanes: 3},
-		{name: "manual without requests", event: eventWorkflowDispatch, jobs: "api-contract"},
+		{name: "push", event: eventPush, paths: releaseDocs, jobs: "docs e2e security test-unit", lanes: 9},
+		{name: "manual", event: eventWorkflowDispatch, manual: "backup,seal", jobs: "repository-checks e2e", lanes: 3},
+		{name: "manual without requests", event: eventWorkflowDispatch, jobs: "repository-checks"},
 	}
 	t.Chdir(repoRoot)
 	shellPlans, goPlans := replayPlans(t, tests, shellMatcher), replayPlans(t, tests, goMatcher)
@@ -216,7 +216,7 @@ func TestMatchersProduceTheSamePlan(t *testing.T) {
 			}
 			for _, lane := range got.Lanes {
 				for _, key := range []string{"k8s", "kind_node_image", "openbao_image", "load_backup_executor_image",
-					"load_upgrade_executor_image", "network_profile"} {
+					"network_profile"} {
 					if _, exists := lane[key]; !exists {
 						t.Errorf("lane %v lacks %s", lane["id"], key)
 					}

@@ -15,7 +15,53 @@ groupTransitions:
   - from: openbao.org
     to: kubebao.org
     release: 0.7.0
-    migration: cmd/api-migration
+    migration: https://github.com/kubebao/openbao-operator/tree/release-0.7/cmd/api-migration
+acceptedChanges:
+  # Incompatible changes approved for one release. The CRD compatibility gate accepts
+  # only an exact match. Remove an entry once every baseline includes its release.
+  - release: 0.8.0
+    kind: OpenBaoCluster
+    path: spec.replicas
+    classification: validation-tightened
+    detail: maximum changed from <unset> to "15"
+  - release: 0.8.0
+    kind: OpenBaoCluster
+    path: spec.readReplicas.replicas
+    classification: validation-tightened
+    detail: maximum changed from <unset> to "100"
+  # The controller transfers leadership itself. No Job needs an image or a role.
+  - release: 0.8.0
+    kind: OpenBaoCluster
+    path: spec.upgrade.image
+    classification: field-removed
+    detail: field is absent from the current schema
+  - release: 0.8.0
+    kind: OpenBaoCluster
+    path: spec.upgrade.jwtAuthRole
+    classification: field-removed
+    detail: field is absent from the current schema
+  - release: 0.8.0
+    kind: OpenBaoCluster
+    path: spec.selfInit.oidc.additionalSubjects.upgrade
+    classification: field-removed
+    detail: field is absent from the current schema
+  - release: 0.8.0
+    kind: OpenBaoCluster
+    path: spec.selfInit.oidc.additionalSubjects.upgrade[]
+    classification: field-removed
+    detail: field is absent from the current schema
+  # Restores need expectedDigest or allowUnverifiedSnapshot.
+  - release: 0.8.0
+    kind: OpenBaoRestore
+    path: spec.source
+    classification: validation-tightened
+    detail: added 1 CEL validation rule(s)
+  # The 0.6.1 baseline also lacks the snapshot size rule, which old requests satisfy.
+  - release: 0.8.0
+    kind: OpenBaoRestore
+    path: spec.source
+    classification: validation-tightened
+    detail: added 2 CEL validation rule(s)
 resources:
   - kind: OpenBaoCluster
     crd: config/crd/bases/kubebao.org_openbaoclusters.yaml
@@ -330,25 +376,25 @@ resources:
       - path: spec.upgrade
         classification: beta-stable
         owner: upgrade
-        omission: controller uses RollingUpdate without creating an upgrade executor flow
-      - path: spec.upgrade.blueGreen.verification.prePromotionHook.timeoutSeconds
-        omission: hook timeout is 300 seconds
-      - path: spec.upgrade.image
-        omission: controller derives the upgrade image repository and operator-version tag
-      - path: spec.upgrade.jwtAuthRole
-        omission: self-init OIDC uses the operator-managed upgrade role
+        omission: controller uses RollingUpdate without a pre-upgrade snapshot
+      - path: spec.upgrade.blueGreen
+        classification: deprecated
+        mutability: transition-guarded
+        rationale: Remove these settings after a compatible controller accepts RollingUpdate. The new controller never runs them.
       - path: spec.upgrade.requests.promote
-        mutability: request-token
-        rationale: A changed non-empty value requests promotion of a held blue-green upgrade.
+        classification: deprecated
+        mutability: transition-guarded
+        rationale: Remove the request on the compatible controller after the switch. RollingUpdate has no promotion step.
       - path: spec.upgrade.requests.retry
         mutability: request-token
-        rationale: A changed non-empty value requests retry of the current failed rolling upgrade.
+        rationale: A new non-empty value requests a retry after a rolling upgrade or snapshot failure.
       - path: spec.upgrade.requests.rollback
-        mutability: request-token
-        rationale: A changed non-empty value requests abort or rollback of the current blue-green upgrade.
+        classification: deprecated
+        mutability: transition-guarded
+        rationale: Complete recovery and remove the request on the compatible controller. RollingUpdate cannot roll back a cutover.
       - path: spec.upgrade.strategy
         mutability: transition-guarded
-        rationale: Admission permits isolated strategy changes only while the cluster is healthy and idle.
+        rationale: Only RollingUpdate is accepted. Keep the BlueGreen wire value so the operator can detect and reject an incomplete switch.
       - path: spec.version
         classification: beta-stable
         owner: workload
@@ -392,8 +438,9 @@ resources:
         owner: restore-status
         rationale: Written only by earlier releases; read to preserve the legacy restore-revision annotation.
       - path: status.blueGreen
-        classification: informational
+        classification: deprecated
         owner: upgrade-status
+        rationale: An idle record identifies a previous voter pool during import. Use status.voters for serving counts.
       - path: status.breakGlass
         classification: stable-automation
         owner: lifecycle-safety
@@ -428,24 +475,43 @@ resources:
           - ReadReplicaStorageConfigured
           - ReadReplicasAutopilotHealthy
           - ReadReplicasReady
+          - ReadReplicasRegistered
           - ReadServingAvailable
           - SecurityRisk
           - StorageConfigured
           - TLSReady
           - Upgrading
           - UserAccessBootstrap
+          - VoterTemplateCurrent
         rationale: Condition types are stable; reason sets may expand and messages are best-effort.
       - path: status.conditions[].message
         classification: informational
+      - path: status.controllerState
+        classification: informational
+        owner: lifecycle-status
+        rationale: The operator uses these checkpoints to resume interrupted work. Clients read conditions and operation results.
       - path: status.currentVersion
         classification: stable-automation
         owner: workload-status
       - path: status.initialized
         classification: stable-automation
         owner: bootstrap-status
+      - path: status.lastUpgrade
+        classification: stable-automation
+        owner: upgrade-status
+        omission: No attempt with a known identity and target has ended.
+        rationale: Identify each attempt by cluster UID and execution ID. Keep the last confirmed outcome during a retry.
+      - path: status.lastUpgrade.reason
+        classification: informational
+        rationale: Reason codes can expand independently of outcomes.
       - path: status.observedGeneration
         classification: stable-automation
         owner: status-controller
+      - path: status.openbao
+        classification: stable-automation
+        owner: status-controller
+        omission: Missing values indicate incomplete observations. A zero count is an observation.
+        rationale: Initialization is durable. Leadership, seal counts and versions describe active voter registration.
       - path: status.operationLock
         classification: informational
         owner: lifecycle-status
@@ -469,7 +535,7 @@ resources:
         owner: upgrade-status
       - path: status.upgrade.completedAt
         classification: informational
-        rationale: Records verified rollout completion until the status controller publishes the target version.
+        rationale: Records completion in the same write as the installed version until Lifecycle retires the checkpoint.
       - path: status.upgrade.executionID
         classification: informational
         omission: legacy in-flight upgrade keeps legacy Job names until an explicit retry
@@ -477,6 +543,17 @@ resources:
       - path: status.upgradeRequests
         classification: informational
         owner: upgrade-status
+      - path: status.upgradeRequests.lastHandledPromote
+        classification: deprecated
+        rationale: Preserved as history only. No new promotion requests are accepted.
+      - path: status.upgradeRequests.lastHandledRollback
+        classification: deprecated
+        rationale: Preserved as history only. No new rollback requests are accepted.
+      - path: status.voters
+        classification: stable-automation
+        owner: status-controller
+        omission: An absent count is unknown. A present zero is distinct.
+        rationale: Readiness and adoption of the published voter template are separate observations.
       - path: status.workload
         classification: informational
         owner: workload-status
@@ -515,6 +592,8 @@ resources:
       - path: spec.source.expectedDigest
         classification: additive-unfrozen
       - path: spec.source.expectedSize
+        classification: additive-unfrozen
+      - path: spec.source.allowUnverifiedSnapshot
         classification: additive-unfrozen
       - path: spec.source.maxSnapshotSizeBytes
         classification: additive-unfrozen

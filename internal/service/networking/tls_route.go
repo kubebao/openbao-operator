@@ -13,6 +13,7 @@ import (
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 )
 
 // ensureTLSRoute manages the Gateway API TLSRoute for the OpenBaoCluster using Server-Side Apply.
@@ -21,30 +22,21 @@ func (m *Manager) ensureTLSRoute(ctx context.Context, logger logr.Logger, cluste
 	enabled := gatewayCfg != nil && gatewayCfg.Enabled && gatewayCfg.TLSPassthrough
 	name := types.NamespacedName{Namespace: cluster.Namespace, Name: tlsRouteName(cluster)}
 
-	return reconcileOptionalResource(ctx, optionalResourceOptions{
+	return m.reconcileOptionalResource(ctx, cluster, optionalResourceOptions{
 		kind:              "TLSRoute",
 		apiVersion:        "gateway.networking.k8s.io/v1",
 		enabled:           enabled,
 		name:              name,
-		owner:             cluster,
 		logger:            logger,
 		logKey:            "tlsroute",
 		deleteDisabledMsg: "TLSRoute no longer enabled; deleting",
 		deleteInvalidMsg:  "TLSRoute configuration invalid; deleting existing TLSRoute",
-		newEmpty: func() client.Object {
-			return &gatewayv1.TLSRoute{}
-		},
+		newEmpty:          func() client.Object { return &gatewayv1.TLSRoute{} },
 		buildDesired: func() (client.Object, bool, error) {
 			desired := buildTLSRoute(cluster)
-			if desired == nil {
-				return nil, false, nil
-			}
-			return desired, true, nil
+			return desired, desired != nil, nil
 		},
 		degradeOnCRDMissing: true,
-		get:                 m.client.Get,
-		delete:              m.client.Delete,
-		apply:               func(ctx context.Context, obj client.Object) error { return m.applyResource(ctx, obj, cluster) },
 	})
 }
 
@@ -64,11 +56,11 @@ func buildTLSRoute(cluster *openbaov1alpha1.OpenBaoCluster) *gatewayv1.TLSRoute 
 		gatewayNamespace = cluster.Namespace
 	}
 
-	backendServiceName := externalServiceName(cluster)
+	backendServiceName := resourceidentity.PublicServiceName(cluster)
 	hostname := gatewayv1.Hostname(gw.Hostname)
 	port := gatewayv1.PortNumber(constants.PortAPI)
-	if usesACMEMode(cluster) {
-		backendServiceName = acmeServiceName(cluster)
+	if portworkload.ACMEChallengeRequired(cluster) {
+		backendServiceName = resourceidentity.ACMEServiceName(cluster)
 		port = gatewayv1.PortNumber(443)
 	}
 	gatewayNS := gatewayv1.Namespace(gatewayNamespace)

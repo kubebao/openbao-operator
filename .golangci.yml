@@ -6,9 +6,11 @@ linters:
   enable:
     - bodyclose
     - copyloopvar
+    - depguard
     - dupl
     - errcheck
     - errorlint
+    - forbidigo
     - ginkgolinter
     - goconst
     - gocyclo
@@ -26,6 +28,295 @@ linters:
     - unparam
     - unused
   settings:
+    depguard:
+      # Import boundaries between the layers of internal/. In lax mode the longest matching prefix wins, so allow
+      # lists the exceptions to deny. A trailing $ matches only that package. A service without its own rule may not
+      # import other services or adapters.
+      rules:
+        controllers:
+          list-mode: lax
+          files: ['**/internal/controller/**', '!$test']
+          deny:
+            - &services {pkg: github.com/kubebao/openbao-operator/internal/service/, desc: use an allowed service or go through a port}
+            - &adapters {pkg: github.com/kubebao/openbao-operator/internal/adapter/, desc: use an allowed adapter or go through a port}
+            - {pkg: github.com/kubebao/openbao-operator/internal/app/, desc: controllers import only the root package of an application}
+            - {pkg: github.com/kubebao/openbao-operator/internal/port/workload, desc: delegate workload decisions to the application}
+            - {pkg: github.com/kubebao/openbao-operator/internal/platform/logging, desc: delegate audit logging to the application}
+          allow:
+            - github.com/kubebao/openbao-operator/internal/app/openbaocluster$
+            - github.com/kubebao/openbao-operator/internal/app/openbaorestore$
+            - github.com/kubebao/openbao-operator/internal/app/provisioner$
+        controllers-only-from-cmd:
+          list-mode: lax
+          files:
+            - '**/internal/**'
+            - '!**/internal/controller/**'
+            - '!$test'
+          deny:
+            - {pkg: github.com/kubebao/openbao-operator/internal/controller, desc: only cmd wires controllers}
+        apps:
+          list-mode: lax
+          files: ['**/internal/app/**', '!$test']
+          deny:
+            - *adapters
+            - {pkg: sigs.k8s.io/controller-runtime$, desc: return application results and let the controller translate them}
+            - {pkg: sigs.k8s.io/controller-runtime/pkg/reconcile, desc: return application results and let the controller translate them}
+        ports:
+          list-mode: lax
+          files: ['**/internal/port/**', '!$test']
+          deny:
+            - *adapters
+        adapters:
+          list-mode: lax
+          files: ['**/internal/adapter/**', '!$test']
+          deny:
+            - *services
+            - *adapters
+        status-writers:
+          list-mode: lax
+          files:
+            - '**/internal/**'
+            - '!**/internal/app/openbaocluster/patch.go'
+            - '!**/internal/app/openbaocluster/adminopsstatus/mutate.go'
+            - '!**/internal/service/opslifecycle/lock.go'
+            - '!$test'
+          deny:
+            - {pkg: github.com/kubebao/openbao-operator/internal/platform/statusapply, desc: only the owners of a status field write it}
+        runtime-dependencies:
+          list-mode: lax
+          files:
+            - '**/internal/**'
+            - '**/cmd/**'
+            - '!**/cmd/bao-wrapper/**'
+            - '!$test'
+          deny:
+            - {pkg: os/exec, desc: use Go clients instead of external commands}
+            - {pkg: net/http/httputil, desc: HTTP dumps contain tokens}
+        services-by-default:
+          list-mode: lax
+          files:
+            - '**/internal/service/**'
+            - '!**/internal/service/configuration/**'
+            - '!**/internal/service/bootstrap/**'
+            - '!**/internal/service/backup/**'
+            - '!**/internal/service/certs/**'
+            - '!**/internal/service/init/**'
+            - '!**/internal/service/provisioner/**'
+            - '!**/internal/service/restore/**'
+            - '!**/internal/service/workload/**'
+            - '!**/internal/service/workloadidentity/**'
+            - '!**/internal/service/upgrade/*.go'
+            - '!**/internal/service/upgrade/{core,raftops,rolling,snapshot}/**'
+            - '!$test'
+          deny:
+            - *services
+            - *adapters
+        service-configuration:
+          list-mode: lax
+          files: ['**/internal/service/configuration/**', '!$test']
+          deny:
+            - *services
+            - *adapters
+          allow:
+            - github.com/kubebao/openbao-operator/internal/adapter/config
+        service-bootstrap:
+          list-mode: lax
+          files: ['**/internal/service/bootstrap/**', '!$test']
+          deny:
+            - *services
+            - *adapters
+          allow:
+            - github.com/kubebao/openbao-operator/internal/service/configuration
+            - github.com/kubebao/openbao-operator/internal/adapter/auth
+            - github.com/kubebao/openbao-operator/internal/adapter/config
+        service-backup:
+          list-mode: lax
+          files: ['**/internal/service/backup/**', '!$test']
+          deny:
+            - *services
+            - *adapters
+          allow:
+            - github.com/kubebao/openbao-operator/internal/service/backup
+            - github.com/kubebao/openbao-operator/internal/service/opslifecycle
+            - github.com/kubebao/openbao-operator/internal/service/workloadidentity
+            - github.com/kubebao/openbao-operator/internal/adapter/auth
+            - github.com/kubebao/openbao-operator/internal/adapter/kube
+            - github.com/kubebao/openbao-operator/internal/adapter/security
+            - github.com/kubebao/openbao-operator/internal/adapter/storage
+        service-certs:
+          list-mode: lax
+          files: ['**/internal/service/certs/**', '!$test']
+          deny:
+            - *services
+            - *adapters
+          allow:
+            - github.com/kubebao/openbao-operator/internal/adapter/cluster
+            - github.com/kubebao/openbao-operator/internal/adapter/kube
+        service-init:
+          list-mode: lax
+          files: ['**/internal/service/init/**', '!$test']
+          deny:
+            - *services
+            - *adapters
+          allow:
+            - github.com/kubebao/openbao-operator/internal/adapter/openbao
+        service-provisioner:
+          list-mode: lax
+          files: ['**/internal/service/provisioner/**', '!$test']
+          deny:
+            - *services
+            - *adapters
+          allow:
+            - github.com/kubebao/openbao-operator/internal/adapter/cluster
+            - github.com/kubebao/openbao-operator/internal/adapter/kube
+        service-restore:
+          list-mode: lax
+          files: ['**/internal/service/restore/**', '!$test']
+          deny:
+            - *services
+            - *adapters
+          allow:
+            - github.com/kubebao/openbao-operator/internal/service/opslifecycle
+            - github.com/kubebao/openbao-operator/internal/service/workloadidentity
+            - github.com/kubebao/openbao-operator/internal/adapter/auth
+            - github.com/kubebao/openbao-operator/internal/adapter/kube
+            - github.com/kubebao/openbao-operator/internal/adapter/openbao
+            - github.com/kubebao/openbao-operator/internal/adapter/security
+            - github.com/kubebao/openbao-operator/internal/adapter/storageenv
+        service-upgrade:
+          list-mode: lax
+          files: ['**/internal/service/upgrade/*.go', '!$test']
+          deny:
+            - *services
+            - *adapters
+          allow:
+            - github.com/kubebao/openbao-operator/internal/service/configuration
+            - github.com/kubebao/openbao-operator/internal/service/opslifecycle
+            - github.com/kubebao/openbao-operator/internal/service/upgrade/core
+            - github.com/kubebao/openbao-operator/internal/service/upgrade/raftops
+            - github.com/kubebao/openbao-operator/internal/adapter/auth
+            - github.com/kubebao/openbao-operator/internal/adapter/kube
+            - github.com/kubebao/openbao-operator/internal/adapter/security
+        service-upgrade-core:
+          list-mode: lax
+          files: ['**/internal/service/upgrade/core/**', '!$test']
+          deny:
+            - *services
+            - *adapters
+          allow:
+            - github.com/kubebao/openbao-operator/internal/service/opslifecycle
+            - github.com/kubebao/openbao-operator/internal/service/upgrade$
+        service-upgrade-raftops:
+          list-mode: lax
+          files: ['**/internal/service/upgrade/raftops/**', '!$test']
+          deny:
+            - *services
+            - *adapters
+          allow:
+            - github.com/kubebao/openbao-operator/internal/adapter/openbao
+        service-upgrade-rolling:
+          list-mode: lax
+          files: ['**/internal/service/upgrade/rolling/**', '!$test']
+          deny:
+            - *services
+            - *adapters
+          allow:
+            - github.com/kubebao/openbao-operator/internal/service/opslifecycle
+            - github.com/kubebao/openbao-operator/internal/service/upgrade$
+            - github.com/kubebao/openbao-operator/internal/service/upgrade/core
+            - github.com/kubebao/openbao-operator/internal/service/upgrade/raftops
+            - github.com/kubebao/openbao-operator/internal/service/upgrade/snapshot
+            - github.com/kubebao/openbao-operator/internal/adapter/kube
+        service-upgrade-snapshot:
+          list-mode: lax
+          files: ['**/internal/service/upgrade/snapshot/**', '!$test']
+          deny:
+            - *services
+            - *adapters
+          allow:
+            - github.com/kubebao/openbao-operator/internal/service/opslifecycle
+            - github.com/kubebao/openbao-operator/internal/service/upgrade$
+            - github.com/kubebao/openbao-operator/internal/adapter/kube
+        service-workload:
+          list-mode: lax
+          files: ['**/internal/service/workload/**', '!$test']
+          deny:
+            - *services
+            - *adapters
+          allow:
+            - github.com/kubebao/openbao-operator/internal/adapter/security
+        service-workloadidentity:
+          list-mode: lax
+          files: ['**/internal/service/workloadidentity/**', '!$test']
+          deny:
+            - *services
+            - *adapters
+          allow:
+            - github.com/kubebao/openbao-operator/internal/adapter/storageenv
+        bootstrap-manager:
+          list-mode: lax
+          files: ['**/internal/service/bootstrap/manager.go']
+          deny:
+            - {pkg: github.com/kubebao/openbao-operator/internal/adapter/config, desc: render through the configuration service}
+        app-openbaocluster:
+          list-mode: lax
+          files:
+            - '**/internal/app/openbaocluster/*.go'
+            - '!**/internal/app/openbaocluster/operations.go'
+            - '!$test'
+          deny:
+            - *services
+          allow:
+            - github.com/kubebao/openbao-operator/internal/service/bootstrap
+            - github.com/kubebao/openbao-operator/internal/service/certs
+            - github.com/kubebao/openbao-operator/internal/service/configuration
+            - github.com/kubebao/openbao-operator/internal/service/identity
+            - github.com/kubebao/openbao-operator/internal/service/networking
+            - github.com/kubebao/openbao-operator/internal/service/upgrade$
+            - github.com/kubebao/openbao-operator/internal/service/workload
+        app-openbaocluster-operations:
+          list-mode: lax
+          files: ['**/internal/app/openbaocluster/operations.go']
+          deny:
+            - *services
+          allow:
+            - github.com/kubebao/openbao-operator/internal/service/backup
+            - github.com/kubebao/openbao-operator/internal/service/configuration
+            - github.com/kubebao/openbao-operator/internal/service/upgrade$
+            - github.com/kubebao/openbao-operator/internal/service/upgrade/rolling
+            - github.com/kubebao/openbao-operator/internal/service/workload$
+        app-openbaocluster-adminopsstatus:
+          list-mode: lax
+          files: ['**/internal/app/openbaocluster/adminopsstatus/**', '!$test']
+          deny:
+            - *services
+        app-openbaocluster-deletionops:
+          list-mode: lax
+          files: ['**/internal/app/openbaocluster/deletionops/**', '!$test']
+          deny:
+            - *services
+          allow:
+            - github.com/kubebao/openbao-operator/internal/service/backup
+            - github.com/kubebao/openbao-operator/internal/service/workload$
+        app-openbaocluster-statusops:
+          list-mode: lax
+          files: ['**/internal/app/openbaocluster/statusops/**', '!$test']
+          deny:
+            - *services
+          allow:
+            - github.com/kubebao/openbao-operator/internal/service/configuration
+            - github.com/kubebao/openbao-operator/internal/service/networking
+            - github.com/kubebao/openbao-operator/internal/service/upgrade$
+            - github.com/kubebao/openbao-operator/internal/service/workload$
+    forbidigo:
+      # The exclusions below limit these to operator code.
+      analyze-types: true
+      forbid:
+        - {pattern: '^context\.(Background|TODO)$', msg: pass the context of the caller}
+        - {pattern: '^time\.Sleep$', msg: return RequeueAfter instead}
+        - {pattern: '^panic$', msg: return an error}
+        - {pattern: '^(fmt|log)\.Print(f|ln)?$', msg: use the structured logger}
+        - {pattern: '^client\.SubResourceWriter\.(Apply|Patch|Update)$', msg: write status through the application layer}
     goconst:
       # Retain the pre-upgrade scope; composite literals include test tables and manifests.
       exclude-types:
@@ -46,6 +337,16 @@ linters:
   exclusions:
     generated: lax
     rules:
+      - linters: [forbidigo]
+        path: _test\.go$
+      - linters: [forbidigo]
+        path-except: ^(internal|cmd/(controller|provisioner))/
+      - linters: [forbidigo]
+        path: ^cmd/
+        text: pass the context of the caller
+      - linters: [forbidigo]
+        path: ^internal/(app|platform)/
+        text: write status through the application layer
       - linters:
           - lll
         path: api/*

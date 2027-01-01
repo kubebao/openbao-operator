@@ -18,24 +18,6 @@ const (
 	EnvClusterReplicas  = "CLUSTER_REPLICAS"
 	EnvStatefulSetName  = "STATEFULSET_NAME" // StatefulSet name for pod discovery (may include revision for Blue/Green)
 
-	// Upgrade executor
-	EnvUpgradeAction        = "UPGRADE_ACTION"
-	EnvUpgradeJWTAuthRole   = "UPGRADE_JWT_AUTH_ROLE"
-	EnvUpgradeBlueReplicas  = "UPGRADE_BLUE_REPLICAS"
-	EnvUpgradeBlueRevision  = "UPGRADE_BLUE_REVISION"
-	EnvUpgradeGreenRevision = "UPGRADE_GREEN_REVISION"
-	EnvUpgradeSyncThreshold = "UPGRADE_SYNC_THRESHOLD"
-	EnvUpgradeTimeout       = "UPGRADE_TIMEOUT"
-
-	// Autopilot executor
-	EnvAutopilotJWTAuthRole             = "AUTOPILOT_JWT_AUTH_ROLE"
-	EnvAutopilotMinQuorum               = "AUTOPILOT_MIN_QUORUM"
-	EnvAutopilotCleanupDeadServers      = "AUTOPILOT_CLEANUP_DEAD_SERVERS"
-	EnvAutopilotDeadServerThreshold     = "AUTOPILOT_DEAD_SERVER_THRESHOLD"
-	EnvAutopilotServerStabilizationTime = "AUTOPILOT_SERVER_STABILIZATION_TIME"
-	EnvAutopilotLastContactThreshold    = "AUTOPILOT_LAST_CONTACT_THRESHOLD"
-	EnvAutopilotMaxTrailingLogs         = "AUTOPILOT_MAX_TRAILING_LOGS"
-
 	// Smart Client Limits
 	EnvClientQPS                            = "OPENBAO_CLIENT_QPS"
 	EnvClientBurst                          = "OPENBAO_CLIENT_BURST"
@@ -77,10 +59,8 @@ const (
 	EnvTLSCAPath             = "TLS_CA_PATH"
 	EnvTLSServerName         = "TLS_SERVER_NAME"
 
-	EnvBackupCredentialsSecretName      = "BACKUP_CREDENTIALS_SECRET_NAME"      // #nosec G101 -- This is an environment variable name constant, not a credential
-	EnvBackupCredentialsSecretNamespace = "BACKUP_CREDENTIALS_SECRET_NAMESPACE" // #nosec G101 -- This is an environment variable name constant, not a credential
-	EnvBackupTokenSecretName            = "BACKUP_TOKEN_SECRET_NAME"
-	EnvBackupTokenSecretNamespace       = "BACKUP_TOKEN_SECRET_NAMESPACE"
+	EnvBackupCredentialsSecretName = "BACKUP_CREDENTIALS_SECRET_NAME" // #nosec G101 -- This is an environment variable name constant, not a credential
+	EnvBackupTokenSecretName       = "BACKUP_TOKEN_SECRET_NAME"
 
 	EnvAWSRoleARN              = "AWS_ROLE_ARN"
 	EnvAWSWebIdentityTokenFile = "AWS_WEB_IDENTITY_TOKEN_FILE" // #nosec G101 -- This is an environment variable name constant, not a credential
@@ -96,28 +76,22 @@ const (
 
 	// Operator
 	EnvOperatorVersion                      = "OPERATOR_VERSION"
-	EnvOpenBaoJWTAudience                   = "OPENBAO_JWT_AUDIENCE"
 	EnvOpenBaoJWTAuthStrategy               = "OPENBAO_JWT_AUTH_STRATEGY"
 	EnvTenantNamespacePodSecurityLabelsMode = "OPENBAO_TENANT_NAMESPACE_POD_SECURITY_LABELS_MODE"
 
 	// Operator-managed image repositories
-	EnvOperatorBackupImageRepo  = "OPERATOR_BACKUP_IMAGE_REPOSITORY"
-	EnvOperatorUpgradeImageRepo = "OPERATOR_UPGRADE_IMAGE_REPOSITORY"
-	EnvOperatorInitImageRepo    = "OPERATOR_INIT_IMAGE_REPOSITORY"
+	EnvOperatorBackupImageRepo = "OPERATOR_BACKUP_IMAGE_REPOSITORY"
+	EnvOperatorInitImageRepo   = "OPERATOR_INIT_IMAGE_REPOSITORY"
 
 	// Complete helper image references take precedence over repository/version defaults.
-	EnvOperatorBackupImage  = "OPERATOR_BACKUP_IMAGE"
-	EnvOperatorUpgradeImage = "OPERATOR_UPGRADE_IMAGE"
-	EnvOperatorInitImage    = "OPERATOR_INIT_IMAGE"
+	EnvOperatorBackupImage = "OPERATOR_BACKUP_IMAGE"
+	EnvOperatorInitImage   = "OPERATOR_INIT_IMAGE"
 )
 
 // Default image repositories.
 const (
 	// DefaultBackupImageRepository is the default image repository used for backup executor.
 	DefaultBackupImageRepository = "ghcr.io/kubebao/openbao-backup"
-
-	// DefaultUpgradeImageRepository is the default image repository used for upgrade executor.
-	DefaultUpgradeImageRepository = "ghcr.io/kubebao/openbao-upgrade"
 
 	// DefaultInitImageRepository is the default image repository used for the init (config rendering + wrapper) container.
 	DefaultInitImageRepository = "ghcr.io/kubebao/openbao-init"

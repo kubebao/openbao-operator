@@ -15,18 +15,46 @@ import (
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 )
+
+// During a reduction the StatefulSet can still have more Pods than
+// the request or the ready count. A pending upgrade retains its own size.
+func (s *StatusState) sharedACMECacheRequirement(cluster *openbaov1alpha1.OpenBaoCluster) metav1.ConditionStatus {
+	if !portopenbao.UsesACMEMode(cluster) {
+		return metav1.ConditionFalse
+	}
+	voters := s.PublishedReplicas
+	if voters == 0 {
+		voters = cluster.Status.ReadyReplicas
+	}
+	if s.StatefulSet != nil {
+		voters = max(voters, s.StatefulSet.Status.Replicas)
+	}
+	// The ACME challenge Service selects voters and readers.
+	if s.readersExpected(cluster) || max(cluster.Spec.Replicas, portworkload.RollingInputsFor(cluster).Replicas, voters) > 1 {
+		return metav1.ConditionTrue
+	}
+	if s.readerPool == readersUnconfirmed {
+		return metav1.ConditionUnknown
+	}
+	return metav1.ConditionFalse
+}
 
 // EvaluateACMECacheReadiness evaluates the shared ACME cache when it applies to the cluster.
 // The reader is the reconciler's cached Kubernetes API reader.
-func EvaluateACMECacheReadiness(
+func (s *StatusState) EvaluateACMECacheReadiness(
 	ctx context.Context,
 	reader client.Reader,
 	cluster *openbaov1alpha1.OpenBaoCluster,
 ) (ConditionResult, bool) {
-	if !portopenbao.UsesACMEMode(cluster) ||
-		(!portopenbao.RequiresSharedACMECache(cluster) && !portopenbao.HasACMESharedCache(cluster)) {
-		return ConditionResult{}, false
+	if !portopenbao.HasACMESharedCache(cluster) {
+		switch s.sharedACMECacheRequirement(cluster) {
+		case metav1.ConditionFalse:
+			return ConditionResult{}, false
+		case metav1.ConditionUnknown:
+			return ConditionResult{Status: metav1.ConditionUnknown, Reason: reasonUnknown, Message: "Waiting to confirm whether read replicas require a shared ACME cache"}, true
+		}
 	}
 
 	claimName := portopenbao.ACMESharedCacheClaimName(cluster)

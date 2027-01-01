@@ -1,115 +1,114 @@
-# OpenBaoCluster with Azure Key Vault Auto-Unseal
-#
-# This example demonstrates using Azure Key Vault for auto-unseal instead of storing
-# the unseal key in Kubernetes Secrets. This provides enhanced security by shifting
-# the root of trust to Azure Key Vault.
-#
-# Prerequisites:
-# - Azure Key Vault (or Managed HSM) created
-# - Key created in the Key Vault
-# - Azure AD application with permissions to access the Key Vault
-# - Managed Service Identity (MSI) configured OR credentials Secret
-#
-# See: https://openbao.org/docs/configuration/seal/azurekeyvault/
+# Azure Key Vault with a projected token. Register this ServiceAccount as a federated identity.
+# New cluster only. Review config/samples/README.md before changing GitOps sources.
 apiVersion: kubebao.org/v1alpha1
 kind: OpenBaoCluster
 metadata:
-  labels:
-    app.kubernetes.io/name: openbao-operator
-    app.kubernetes.io/managed-by: kustomize
-  name: openbaocluster-azure
+  name: bao-azure
 spec:
   profile: Hardened
   controllerJWTMode: Target
-  version: "2.4.4"
   replicas: 3
+  version: "2.7.4"
+  image: ghcr.io/openbao/openbao:2.7.4@sha256:6e7c059d654591ae0bc342e9d86d7f8e8c63ecc3353d1b7ea9087da302969908
+  imageVerification:
+    enabled: true
+    failurePolicy: Block
+    issuer: https://token.actions.githubusercontent.com
+    subject: https://github.com/openbao/openbao/.github/workflows/release-images.yml@refs/tags/v2.7.4
+  operatorImageVerification:
+    enabled: true
+    failurePolicy: Block
+  storage:
+    size: 10Gi
+  deletionPolicy: Retain
+  service:
+    type: ClusterIP
+  # Supply bao-azure-tls-ca and bao-azure-tls-server in the tenant namespace.
   tls:
     enabled: true
     mode: External
-  storage:
-    size: "10Gi"
-  deletionPolicy: Retain
-  # Structured configuration
   configuration:
-    logLevel: "info"
-    ui: true
-    logging:
-      format: "json"
-  # Optional: configure Azure Workload Identity metadata for the OpenBao Pods
-  # serviceAccount:
-  #   annotations:
-  #     azure.workload.identity/client-id: "87654321-4321-4321-4321-210987654321"
-  # podMetadata:
-  #   labels:
-  #     azure.workload.identity/use: "true"
-  # Azure Key Vault seal configuration
+    plugin:
+      autoDownload: true
+      autoRegister: true
+      downloadBehavior: fail
+  plugins:
+    - type: kms
+      name: azurekeyvault
+      image: ghcr.io/openbao/openbao-plugin-kms-azure:v0.1.1@sha256:505c99420e6c55722f7892e0ab367ab36712ddd54fe554c80b225e405e3f3a78
   unseal:
     type: azurekeyvault
     azureKeyVault:
-      # Name of the Azure Key Vault
-      vaultName: "my-openbao-vault"
-      # Name of the key in the Key Vault
-      keyName: "openbao-unseal-key"
-      # Optional: Azure tenant ID (required if not using MSI)
-      # tenantID: "12345678-1234-1234-1234-123456789012"
-      # Optional: Azure client ID (required if not using MSI)
-      # clientID: "87654321-4321-4321-4321-210987654321"
-      # Optional: Azure client secret (STRONGLY recommended to use CredentialsSecretRef or MSI)
-      # clientSecret: "your-client-secret"
-      # Optional: Azure AD resource endpoint (for Managed HSM, use "managedhsm.azure.net")
-      # resource: "managedhsm.azure.net"
-      # Optional: Azure environment (e.g., "AzurePublicCloud", "AzureUSGovernmentCloud")
-      # environment: "AzurePublicCloud"
-    # Optional: If not using Managed Service Identity (MSI)
-    # credentialsSecretRef:
-    #   name: azure-keyvault-credentials
-  # Self-initialization (required for Hardened profile)
+      vaultName: example-openbao
+      keyName: openbao-unseal
+      tenantID: "11111111-1111-1111-1111-111111111111"
+      workloadIdentity:
+        clientID: "22222222-2222-2222-2222-222222222222"
+  network:
+    trustedIngressPeers:
+      - namespaceSelector:
+          matchLabels:
+            kubernetes.io/metadata.name: platform-ops
+        podSelector:
+          matchLabels:
+            app.kubernetes.io/name: bao-client
+    egressRules:
+      # Replace the documentation addresses with all required endpoint ranges.
+      - to:
+          - ipBlock:
+              cidr: 192.0.2.10/32 # Human identity provider
+          - ipBlock:
+              cidr: 192.0.2.12/32 # Plugin registry and download endpoints
+          - ipBlock:
+              cidr: 192.0.2.13/32 # Key service and provider authentication
+        ports:
+          - protocol: TCP
+            port: 443
+  # Choose an encrypted ReadWriteMany class and collect records off the volume.
+  auditFileStorage:
+    mode: ManagedPVC
+    size: 20Gi
+    storageClassName: rwx-encrypted
+  audit:
+    - type: file
+      path: secure-audit
+      fileOptions:
+        filePath: /openbao/audit/audit.jsonl
+        mode: "0600"
   selfInit:
     enabled: true
     oidc:
       enabled: true
     requests:
-      # Replace the example issuer and audience with values tested against your identity provider.
-      - name: enable-human-jwt-auth
+      # Independent human login for checking Raft membership. This role cannot
+      # export snapshots. Plan administrator access before first initialization.
+      - name: define-raft-reader
         operation: update
-        path: sys/auth/jwt
-        authMethod:
-          type: jwt
-      - name: configure-human-jwt-auth
-        operation: update
-        path: auth/jwt/config
-        data:
-          jwks_url: "https://idp.example.com/.well-known/jwks.json"
-          bound_issuer: "https://idp.example.com/"
-      - name: create-platform-operator-policy
-        operation: update
-        path: sys/policies/acl/platform-operator
+        path: sys/policies/acl/raft-reader
         policy:
           policy: |
-            path "*" {
-              capabilities = ["create", "read", "update", "delete", "list", "sudo"]
-            }
-      - name: bind-platform-operator-role
+            path "auth/token/lookup-self" { capabilities = ["read"] }
+            path "sys/storage/raft/configuration" { capabilities = ["read"] }
+      - name: enable-human-jwt
         operation: update
-        path: auth/jwt/role/platform-operator
+        path: sys/auth/human
+        authMethod:
+          type: jwt
+      - name: configure-human-jwt
+        operation: update
+        path: auth/human/config
+        data:
+          oidc_discovery_url: https://idp.example.com/realms/operations
+          bound_issuer: https://idp.example.com/realms/operations
+      - name: bind-raft-reader
+        operation: update
+        path: auth/human/role/raft-reader
         data:
           role_type: jwt
-          bound_audiences:
-            - openbao
-          bound_claims:
-            groups: platform-operators
           user_claim: sub
-          token_policies:
-            - platform-operator
----
-# Example: Create Azure Key Vault credentials Secret (only if not using MSI)
-# apiVersion: v1
-# kind: Secret
-# metadata:
-#   name: azure-keyvault-credentials
-#   namespace: openbaocluster-azure
-# type: Opaque
-# stringData:
-#   AZURE_CLIENT_ID: "87654321-4321-4321-4321-210987654321"
-#   AZURE_CLIENT_SECRET: "your-client-secret"
-#   AZURE_TENANT_ID: "12345678-1234-1234-1234-123456789012"
+          bound_subject: replace-with-operator-subject
+          bound_audiences: [bao-azure]
+          token_policies: [raft-reader]
+          token_no_default_policy: true
+          token_ttl: 15m
+          token_max_ttl: 15m

@@ -3,10 +3,13 @@ package statusops
 import (
 	"github.com/go-logr/logr"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/utils/ptr"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/admission"
+	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	recon "github.com/kubebao/openbao-operator/internal/platform/reconcile"
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 )
 
 // PolicyInput contains the observed and persisted state used to compute the
@@ -21,49 +24,47 @@ type PolicyInput struct {
 
 // ApplyPolicy computes normal status fields and a requeue decision from observed state.
 func ApplyPolicy(logger logr.Logger, input PolicyInput) recon.Result {
+	observeActiveVoters(input.Cluster, input.State)
 	applyAllConditions(input.Cluster, input.State, input.AdmissionState, input.Now)
 
-	input.Cluster.Status.ReadyReplicas = input.State.ReadyReplicas
-	input.Cluster.Status.ReadReplicas = buildReadReplicaStatus(input.Cluster, input.State)
+	input.Cluster.Status.ReadyReplicas = ptr.Deref(input.State.ReadyReplicas, 0)
+	input.Cluster.Status.ReadReplicas = buildReadReplicaStatus(&input.Cluster.Spec, input.State)
 	input.Cluster.Status.ActiveLeader = input.State.LeaderName
-	input.Cluster.Status.Phase = computePhase(input.State)
+	input.Cluster.Status.Phase = computePhase(&input.Cluster.Status, input.State)
 
-	observedVersion := ObservedVersionFromPods(input.State)
-	ReconcileCurrentVersion(logger, input.Cluster, input.State, observedVersion)
-
-	return determineStatusRequeue(logger, input.State, input.Original, input.Cluster)
+	return determineStatusRequeue(logger, input)
 }
 
 func buildReadReplicaStatus(
-	cluster *openbaov1alpha1.OpenBaoCluster,
+	spec *openbaov1alpha1.OpenBaoClusterSpec,
 	state *StatusState,
 ) *openbaov1alpha1.ReadReplicaStatus {
-	if cluster.Spec.ReadReplicas == nil {
+	if spec.ReadReplicas == nil {
 		return nil
 	}
 
 	status := &openbaov1alpha1.ReadReplicaStatus{
-		DesiredReplicas: cluster.Spec.ReadReplicas.Replicas,
+		DesiredReplicas: spec.ReadReplicas.Replicas,
 	}
 
-	if state != nil {
-		status.ReadyReplicas = state.ReadReplicaReadyReplicas
-		status.RegisteredReplicas = state.ReadReplicaRegisteredReplicas
-		status.HealthyReplicas = state.ReadReplicaHealthyReplicas
-		status.Storage.DesiredPVCs = cluster.Spec.ReadReplicas.Replicas
-		status.Storage.BoundPVCs = int32(state.ReadReplicaDataPVCCount)
-		switch {
-		case len(state.ReadReplicaDataPVCStorageClassNames) == 1:
-			status.Storage.StorageClassName = state.ReadReplicaDataPVCStorageClassNames[0]
-		case cluster.Spec.ReadReplicas.Storage != nil && cluster.Spec.ReadReplicas.Storage.StorageClassName != nil:
-			status.Storage.StorageClassName = *cluster.Spec.ReadReplicas.Storage.StorageClassName
+	status.Storage.DesiredPVCs = spec.ReadReplicas.Replicas
+	status.Storage.StorageClassName, _ = portworkload.StorageClass(spec, constants.LabelValueOpenBaoWorkloadPoolReadReplica)
+	if state != nil && status.DesiredReplicas > 0 {
+		if state.ReadReplicaReadinessKnown {
+			status.ReadyReplicas = ptr.To(state.ReadReplicaReadyReplicas)
 		}
-		return status
+		if state.ReadReplicaMembershipKnown {
+			status.RegisteredReplicas = ptr.To(state.ReadReplicaRegisteredReplicas)
+		}
+		if state.ReadReplicaAutopilotKnown {
+			status.HealthyReplicas = ptr.To(state.ReadReplicaHealthyReplicas)
+		}
 	}
-
-	status.Storage.DesiredPVCs = cluster.Spec.ReadReplicas.Replicas
-	if cluster.Spec.ReadReplicas.Storage != nil && cluster.Spec.ReadReplicas.Storage.StorageClassName != nil {
-		status.Storage.StorageClassName = *cluster.Spec.ReadReplicas.Storage.StorageClassName
+	if state != nil {
+		status.Storage.BoundPVCs = state.readerClaims.bound
+		if len(state.readerClaims.classes) == 1 {
+			status.Storage.StorageClassName = state.readerClaims.classes[0]
+		}
 	}
 	return status
 }

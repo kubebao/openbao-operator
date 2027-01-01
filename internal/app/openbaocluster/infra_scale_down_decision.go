@@ -24,38 +24,33 @@ type scaleDownPoolDecision struct {
 
 // Compare the intended pools across live reads. Readiness can change independently.
 type scaleDownDecision struct {
-	voter, reader                         scaleDownPoolDecision
-	strategy                              openbaov1alpha1.UpdateStrategyType
-	readDrain, blueGreen, rolling         bool
-	phase                                 openbaov1alpha1.BlueGreenPhase
-	operationID, controllerRevision       string
-	greenRevision                         string
-	greenReplicas                         int32
-	restoreOrigin                         string
-	fromVersion, targetVersion, startedAt string
-	executionID                           string
-	partition                             int32
+	voter, reader                                         scaleDownPoolDecision
+	rolling                                               bool
+	restoreOrigin                                         string
+	currentVersion, fromVersion, targetVersion, startedAt string
+	executionID                                           string
+	inputs                                                openbaov1alpha1.RollingUpgradeInputs
+	hasInputs, hasFailure, failed, completed              bool
 }
 
 func (r *infraReconciler) scaleDownDecision(cluster *openbaov1alpha1.OpenBaoCluster) scaleDownDecision {
-	voter := r.computeStatefulSetSpec(logr.Discard(), cluster, "", "")
+	voter := r.computeStatefulSetSpec(cluster, "", "")
 	reader := r.computeReadReplicaStatefulSetSpec(cluster, "", "")
 	decision := scaleDownDecision{
-		voter:         scaleDownPoolDecision{voter.Name, voter.Revision, voter.Replicas, voter.SkipReconciliation},
-		strategy:      portworkload.EffectiveStrategy(cluster),
-		readDrain:     applyOperationalReadReplicaStageDown(cluster, &reader),
-		restoreOrigin: cluster.Annotations[constants.AnnotationRestoreOrigin],
+		voter:          scaleDownPoolDecision{voter.Name, voter.Revision, voter.Replicas, voter.SkipReconciliation},
+		restoreOrigin:  cluster.Annotations[constants.AnnotationRestoreOrigin],
+		currentVersion: cluster.Status.CurrentVersion,
 	}
 	decision.reader = scaleDownPoolDecision{reader.Name, reader.Revision, reader.Replicas, reader.SkipReconciliation}
-	if bg := cluster.Status.BlueGreen; bg != nil {
-		decision.blueGreen, decision.phase, decision.operationID = true, bg.Phase, bg.OperationID
-		decision.controllerRevision = bg.BlueControllerRevision
-		decision.greenRevision, decision.greenReplicas = bg.GreenRevision, bg.GreenReplicas
-	}
 	if rolling := cluster.Status.Upgrade; rolling != nil {
 		decision.rolling, decision.fromVersion, decision.targetVersion = true, rolling.FromVersion, rolling.TargetVersion
 		decision.executionID = rolling.ExecutionID
-		decision.partition = rolling.CurrentPartition
+		// Invalidate a stale observation when the object appears or its reason becomes nonblank.
+		decision.hasFailure, decision.failed = rolling.Failure != nil, rolling.Failed()
+		decision.completed = rolling.CompletedAt != nil
+		if rolling.Inputs != nil {
+			decision.inputs, decision.hasInputs = *rolling.Inputs, true
+		}
 		if rolling.StartedAt != nil {
 			decision.startedAt = rolling.StartedAt.UTC().Format(time.RFC3339Nano)
 		}
@@ -72,18 +67,22 @@ const (
 	finishTwoToOne
 )
 
-func (action scaleDownAction) permitsLock(before, live *openbaov1alpha1.OperationLockStatus) bool {
-	// Backups do not change the voter pool. Only the confirmed count patch
-	// can cross backup attempts or a new restore reservation before the hold.
-	if action == finishTwoToOne && (before == nil || before.Operation == openbaov1alpha1.ClusterOperationBackup) {
-		return live == nil || live.Operation == openbaov1alpha1.ClusterOperationBackup ||
-			live.Operation == openbaov1alpha1.ClusterOperationRestore
+// Only the pass that removed the second voter can finish the same decrement
+// across a generation change, a backup or a new restore reservation before the hold.
+func (action scaleDownAction) permitsDecrement(observed, current *openbaov1alpha1.OpenBaoCluster) bool {
+	if portworkload.RollingInputsFor(current).Replicas != portworkload.RollingInputsFor(observed).Replicas {
+		return false
 	}
-	if before == nil || live == nil {
-		return before == live
+	before, live := observed.Status.OperationLock, current.Status.OperationLock
+	if action == finishTwoToOne {
+		if before == nil || before.Operation == openbaov1alpha1.ClusterOperationBackup {
+			return live == nil || live.Operation == openbaov1alpha1.ClusterOperationBackup ||
+				live.Operation == openbaov1alpha1.ClusterOperationRestore
+		}
+	} else if current.Generation != observed.Generation {
+		return false
 	}
-	return live.Operation != openbaov1alpha1.ClusterOperationRestore && before.Operation == live.Operation &&
-		before.Holder == live.Holder && before.AcquiredAt.Equal(live.AcquiredAt)
+	return portworkload.SameOperation(before, live)
 }
 
 // Recheck the decision even when the generation is unchanged. Restore takes
@@ -98,27 +97,25 @@ func (r *infraReconciler) currentScaleDownCluster(
 		}
 		return nil, infraReadError(fmt.Errorf("read current cluster before scale down: %w", err))
 	}
-	if observed.UID == "" || current.UID != observed.UID ||
+	if portworkload.RequireRollingUpdate(current) != nil || observed.UID == "" || current.UID != observed.UID ||
 		!current.DeletionTimestamp.IsZero() || current.Status.Initialized != observed.Status.Initialized || current.Spec.Paused ||
 		current.Annotations[constants.AnnotationRestoreHold] != "" ||
 		(current.Status.BreakGlass != nil && current.Status.BreakGlass.Active) {
 		return nil, errScaleDownChanged
 	}
-	// Only the pass that removed the second voter can finish the same
-	// decrement across a spec edit. It writes no template or configuration.
-	if (current.Generation != observed.Generation && action != finishTwoToOne) ||
-		current.Spec.Replicas != observed.Spec.Replicas ||
-		!action.permitsLock(observed.Status.OperationLock, current.Status.OperationLock) ||
-		r.scaleDownDecision(current) != r.scaleDownDecision(observed) {
+	if !action.permitsDecrement(observed, current) || r.scaleDownDecision(current) != r.scaleDownDecision(observed) {
 		return nil, errScaleDownChanged
 	}
-	if err := upgrade.ValidateUpgradeTargetVersion(logr.Discard(), current.Status.CurrentVersion, current.Spec.Version); err != nil {
+	if err := upgrade.ValidateUpgradeTargetVersion(logr.Discard(), current.Status.CurrentVersion, portworkload.RollingInputsFor(current).Version); err != nil {
 		return nil, err
 	}
 	return current, nil
 }
 
-func (r *infraReconciler) checkScaleDown(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster) error {
-	_, err := r.currentScaleDownCluster(ctx, cluster, requireSameOperation)
+func (r *infraReconciler) checkTopology(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster) error {
+	_, err := r.readTopology(ctx, cluster)
 	return err
+}
+func (r *infraReconciler) readTopology(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster) (*openbaov1alpha1.OpenBaoCluster, error) {
+	return r.currentScaleDownCluster(ctx, cluster, requireSameOperation)
 }

@@ -1,5 +1,3 @@
-// Package backup provides backup management for OpenBao clusters.
-// It handles scheduled snapshots to object storage and retention policy enforcement.
 package backup
 
 import (
@@ -7,20 +5,10 @@ import (
 	"k8s.io/client-go/tools/events"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
-	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	"github.com/kubebao/openbao-operator/internal/port/adminops"
 	"github.com/kubebao/openbao-operator/internal/port/imageverify"
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
-	"github.com/kubebao/openbao-operator/internal/service/opslifecycle"
 )
-
-const backupOperationLockHolder = constants.ControllerNameOpenBaoCluster + "/backup"
-
-var backupOperationLock = opslifecycle.OperationLock{
-	Holder:    backupOperationLockHolder,
-	Operation: openbaov1alpha1.ClusterOperationBackup,
-}
 
 // Manager reconciles backup configuration and execution for an OpenBaoCluster.
 type Manager struct {
@@ -66,12 +54,4 @@ func (m *Manager) WithAdminOpsStatusMutator(mutator adminops.StatusMutator) *Man
 		m.adminOpsMutator = mutator
 	}
 	return m
-}
-
-// BackupResult contains the result of a successful backup.
-type BackupResult struct {
-	// Key is the object storage key where the backup was stored.
-	Key string
-	// Size is the size of the backup in bytes.
-	Size int64
 }

@@ -21,7 +21,7 @@ func TestEnsurePodDisruptionBudget(t *testing.T) {
 	cluster.Spec.Replicas = 3
 
 	ctx := context.Background()
-	spec := StatefulSetSpec{Pool: constants.LabelValueOpenBaoWorkloadPoolVoter}
+	spec := StatefulSetSpec{Pool: constants.LabelValueOpenBaoWorkloadPoolVoter, Replicas: cluster.Spec.Replicas}
 
 	if err := manager.ensurePodDisruptionBudget(ctx, logr.Discard(), cluster, spec); err != nil {
 		t.Fatalf("ensurePodDisruptionBudget() error = %v", err)
@@ -75,7 +75,7 @@ func TestEnsurePodDisruptionBudgetExcludesJobPods(t *testing.T) {
 	cluster.Spec.Replicas = 3
 
 	ctx := context.Background()
-	spec := StatefulSetSpec{Pool: constants.LabelValueOpenBaoWorkloadPoolVoter}
+	spec := StatefulSetSpec{Pool: constants.LabelValueOpenBaoWorkloadPoolVoter, Replicas: cluster.Spec.Replicas}
 
 	if err := manager.ensurePodDisruptionBudget(ctx, logr.Discard(), cluster, spec); err != nil {
 		t.Fatalf("ensurePodDisruptionBudget() error = %v", err)
@@ -140,7 +140,7 @@ func TestEnsurePodDisruptionBudgetSkipsSingleReplica(t *testing.T) {
 	cluster.Spec.Replicas = 1
 
 	ctx := context.Background()
-	spec := StatefulSetSpec{Pool: constants.LabelValueOpenBaoWorkloadPoolVoter}
+	spec := StatefulSetSpec{Pool: constants.LabelValueOpenBaoWorkloadPoolVoter, Replicas: cluster.Spec.Replicas}
 
 	if err := manager.ensurePodDisruptionBudget(ctx, logr.Discard(), cluster, spec); err != nil {
 		t.Fatalf("ensurePodDisruptionBudget() error = %v", err)
@@ -162,10 +162,10 @@ func TestEnsurePodDisruptionBudgetLabels(t *testing.T) {
 	manager := NewManager(k8sClient, testScheme, "")
 
 	cluster := newMinimalCluster("pdb-labels", "default")
-	cluster.Spec.Replicas = 5
+	cluster.Spec.Replicas = 1 // The published pool still has five voters.
 
 	ctx := context.Background()
-	spec := StatefulSetSpec{Pool: constants.LabelValueOpenBaoWorkloadPoolVoter}
+	spec := StatefulSetSpec{Pool: constants.LabelValueOpenBaoWorkloadPoolVoter, Replicas: 5}
 
 	if err := manager.ensurePodDisruptionBudget(ctx, logr.Discard(), cluster, spec); err != nil {
 		t.Fatalf("ensurePodDisruptionBudget() error = %v", err)
@@ -202,7 +202,7 @@ func TestEnsurePodDisruptionBudgetIsIdempotent(t *testing.T) {
 	cluster.Spec.Replicas = 3
 
 	ctx := context.Background()
-	spec := StatefulSetSpec{Pool: constants.LabelValueOpenBaoWorkloadPoolVoter}
+	spec := StatefulSetSpec{Pool: constants.LabelValueOpenBaoWorkloadPoolVoter, Replicas: cluster.Spec.Replicas}
 
 	// Create PDB first time
 	if err := manager.ensurePodDisruptionBudget(ctx, logr.Discard(), cluster, spec); err != nil {

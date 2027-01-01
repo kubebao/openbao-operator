@@ -5,6 +5,7 @@ weight: 11
 verifiedBy:
   - api/v1alpha1/openbaocluster_status_types.go
   - api/v1alpha1/openbaorestore_types.go
+  - api/v1alpha1/openbaorestore_target_types.go
   - api/v1alpha1/openbaocluster_operations_types.go
   - api/v1alpha1/openbaocluster_selfinit_types.go
   - config/policy/openbao-validate-openbaorestore.yaml
@@ -69,14 +70,34 @@ a second operator before applying the request.
 
 {{< callout type="note" title="Guarantees and limits" >}}
 - The operator submits a snapshot at most once per request. It never retries or recreates a committed restore.
-- The executor stages and size-checks the whole snapshot before submitting it. With `expectedDigest`, it also
-  checks the SHA-256 digest. Without a digest, a key-only source can be replaced by another object.
+- The executor stages and size-checks the whole snapshot before submitting it. It also checks the SHA-256 digest in
+  `expectedDigest`. With `allowUnverifiedSnapshot: true`, you can leave out the digest, but then anyone who can write to
+  the storage can replace the object.
 - On an existing cluster, the operator can confirm that OpenBao accepted the snapshot, not that it finished applying.
   Such a restore ends `Unknown` and keeps the cluster held until an administrator acknowledges recovery.
 - The hold stops operator management. It does not stop running processes or client traffic.
 - After administrator `Resume`, the operator restarts voters and read replicas. The administrator still validates
   restored data and repairs trust when needed.
 {{< /callout >}}
+
+## Check the audit paths in the snapshot
+
+OpenBao restores the audit device configuration from the snapshot. During unseal, it tries to open each
+configured audit file. If the directory is missing or read-only, OpenBao can seal again after the restore
+Job succeeds.
+
+OpenBao can also disable a restored declarative device if the target configuration omits it.
+Match the source device definitions as well as the file paths. An empty file can exist after
+OpenBao disables the device.
+
+If the source writes to a dedicated mount such as `/openbao/audit`, use a separate recovery claim
+at the same path. Setting `force: true` does not change the target filesystem.
+
+- For an existing target, configure [audit storage](../../configure/storage/#configure-audit-file-storage)
+  before creating the cluster. [Verify writes](../../configure/storage/#check-audit-writes-before-first-startup)
+  on the target before submitting the restore.
+- For a fresh target or a scheduled restore test, [prepare a destination audit claim](new-cluster/#mount-a-destination-audit-claim).
+  The operator cannot infer the file paths from an encrypted snapshot.
 
 ## Before you begin
 
@@ -86,6 +107,7 @@ a second operator before applying the request.
 - Select the target profile before starting the restore. While the restore hold is active, the
   `openbao-protect-restore-execution` admission policy prevents changes to `spec.profile`.
 - The exact snapshot key exists and has been tested in an isolated restore rehearsal.
+- You have the [SHA-256 digest of the snapshot](#find-the-snapshot-digest).
 - The restore Job can reach object storage and the target cluster.
 - For GCS OAuth or Azure token credentials, check that the source and its redirects use the same
   [approved storage host](../backups/#verify-the-storage-endpoint-and-certificate).
@@ -225,7 +247,33 @@ Azure Jobs with static tokens request `EXECUTOR_MODE=restore-guarded-storage`. H
 `EXECUTOR_MODE=restore-azure-identity` with either authentication method. An older bundled executor that does
 not support the requested mode exits at startup before contacting storage.
 
+## Find the snapshot digest
+
+Use `source.expectedDigest` to pin the bytes the executor may submit. The format is `sha256:` followed by
+64 lowercase hexadecimal characters. Obtain the expected digest independently of the object you download.
+
+- For the latest backup, match `status.backup.lastBackupName` to the selected key and copy `digest` from
+  `status.backup.latestSnapshot`.
+- For an older backup, use the protected record saved with that backup. The operator keeps only the
+  latest summary.
+- If the record is missing, verify a trusted copy through an isolated recovery and calculate its SHA-256
+  digest. This identifies the copy you inspected. Hashing an unknown download alone cannot establish
+  its origin.
+
+{{< callout type="danger" title="Stop if the snapshot identity is uncertain" >}}
+If you cannot establish a trusted digest, seek a recovery decision from the data owner.
+Using `source.allowUnverifiedSnapshot: true` in place of `source.expectedDigest` accepts whichever object
+storage returns. Anyone who can replace it can choose the restored data and access policies.
+{{< /callout >}}
+
 ## Create the restore request
+
+Before submission, check that the caller has `restore` on the named target `OpenBaoCluster` and `get` on
+referenced Secrets. Cloud identity metadata requires `usecloudidentities`. A custom restore image requires
+`usecustomexecutables` or `usehelperimages`.
+
+Save the manifest as `restore.yaml`. Use a unique request name. Replace the target, storage settings, key and
+digest with the values you verified. After creation the spec is immutable.
 
 {{< command label="configure" title="Restore an S3 snapshot" >}}
 apiVersion: kubebao.org/v1alpha1
@@ -245,6 +293,7 @@ spec:
       credentialsSecretRef:
         name: s3-restore-credentials
     key: clusters/security/prod-cluster/last-good.snap
+    expectedDigest: sha256:<64 lowercase hexadecimal characters>
   jwtAuthRole: openbao-operator-restore
 {{< /command >}}
 
@@ -263,56 +312,24 @@ S3 uses `source.target.s3` for `region`, `usePathStyle`, and `roleArn`. Configur
 top-level compatibility fields independently, including `false` addressing and an empty role override.
 Omitted nested fields retain the top-level values and defaults. See [storage target configuration](../backups/).
 
-Apply the request once:
+{{< callout type="danger" title="Confirm the destination before submission" >}}
+Isolate the target from client writes. Confirm its Kubernetes context, namespace, name and UID, the recovery
+point and the original unseal key. If an earlier request might have run, [resolve its outcome](recover-uncertain/)
+first. Revoking your permission after acceptance cannot cancel the restore.
+{{< /callout >}}
+
+Create the request once. If the response is lost, look it up by name. Do not create a second request.
 
 {{< command label="apply" title="Start the restore" >}}
-kubectl apply -f restore.yaml
+kubectl create -f restore.yaml
 {{< /command >}}
-
-Admission requires the caller to have `restore` on the named target `OpenBaoCluster`. Referenced Secrets require
-`get`; cloud identity metadata requires `usecloudidentities`; a custom restore image requires
-`usecustomexecutables` or `usehelperimages`. The spec cannot be edited after creation; create a new request to change
-restore intent.
-
-## Understand authorization and cancellation
-
-API acceptance authorizes one execution of the immutable request. The controller uses its own identity to prepare
-and execute that work. Removing the submitter's `restore` permission or other delegated permissions does not cancel
-an accepted request. The controller does not reauthorize the original submitter before creating the Job.
-
-The request names a target in its namespace. During preparation, the controller records that target's UID in
-`status.execution.targetUID`. It also binds the execution to the request UID, then records the Job and executor Pod
-identities. A replacement target does not inherit a prepared execution. Before preparation, the named target can be
-replaced. Referenced Secrets and ServiceAccounts are selected by name; API acceptance does not freeze their contents
-or pin their UIDs. Set `expectedDigest` to bind the request to expected snapshot bytes.
-
-To cancel accepted work, delete the request before `status.execution.stage` changes from `Prepared` to `Committed`.
-You must have permission to delete the request. If deletion reaches the API server first, the stale commitment write
-conflicts and the controller does not create the Job. If commitment wins, an existing-target or `Retain` restore can
-proceed and admission rejects deletion until recovery permits it. A `Disposable` request permits deletion after
-commitment, but its finalizer starts Job and target cleanup; that does not prove that snapshot submission was canceled.
-Inspect the current request after either response. A client-side timeout does not prove cancellation.
-
-If a lock acquisition can still succeed, the controller can record the request UID in
-`status.restoreCancellationUID` on the target cluster to invalidate the pending write.
-The UID can remain there after the request is gone. It does not indicate lock ownership
-or confirm that cancellation finished.
-
-Install the matching `OpenBaoCluster` custom resource definition (CRD) before upgrading the
-controller. If the API server discards `status.restoreCancellationUID`, the controller keeps
-the restore finalizer. Update the CRD so the controller can retry cancellation.
-
-If you reuse a request name, compare the new request's `metadata.uid` with the UID in the target
-cluster's `status.operationLock.message`. The lock holder uses the request name, so it can be the
-same for both requests. Older lock messages can omit the UID.
-
-After commitment, use the [uncertain-restore recovery procedure](recover-uncertain/) when execution cannot be proved.
-Revoking permission, deleting the Job, or restarting the controller does not authorize another submission.
 
 ## Monitor the lifecycle
 
-{{< command label="verify" title="Watch restore and cluster state together" >}}
-kubectl -n <namespace> get openbaorestore <restore-name> -w
+Replace `<restore-name>` with the request name and `<cluster>` with the target cluster name. Record the
+request UID, the target UID and any Job identity. Repeat this check to follow the same execution.
+
+{{< command label="inspect" title="Read restore, Job and cluster state" >}}
 kubectl -n <namespace> get openbaorestore <restore-name> -o yaml
 kubectl -n <namespace> get jobs -l openbao.org/cluster=<cluster>
 kubectl -n <namespace> get openbaocluster <cluster> -o yaml
@@ -351,6 +368,43 @@ An existing-target or `Retain` request permits deletion after commitment only wh
 completed, or been acknowledged. Disposable cleanup retains its finalizer until cleanup completes or an administrator
 accepts responsibility. Do not remove finalizers or the `openbao.org/restore-hold` annotation to bypass recovery.
 
+## Understand authorization and cancellation
+
+API acceptance authorizes one execution of the immutable request. The controller uses its own identity to prepare
+and execute that work. Removing the submitter's `restore` permission or other delegated permissions does not cancel
+an accepted request. The controller does not reauthorize the original submitter before creating the Job.
+
+The request names a target in its namespace. During preparation, the controller records that target's UID in
+`status.execution.targetUID`. It also binds the execution to the request UID, then records the Job and executor Pod
+identities. A replacement target does not inherit a prepared execution. Before preparation, the named target can be
+replaced. Referenced Secrets and ServiceAccounts are selected by name; API acceptance does not freeze their contents
+or pin their UIDs. `expectedDigest` binds the request to the expected snapshot bytes.
+
+To cancel accepted work, delete the request before `status.execution.stage` changes from `Prepared` to `Committed`.
+You must have permission to delete the request. If deletion reaches the API server first, the stale commitment write
+conflicts and the controller does not create the Job. If commitment wins, an existing-target or `Retain` restore can
+proceed and admission rejects deletion until recovery permits it. A `Disposable` request permits deletion after
+commitment, but its finalizer starts Job and target cleanup; that does not prove that snapshot submission was canceled.
+Inspect the current request after either response. A client-side timeout does not prove cancellation.
+
+If a lock acquisition can still succeed, the controller can record the request UID in
+`status.restoreCancellationUID` on the target cluster to invalidate the pending write.
+The UID can remain there after the request is gone. It does not indicate lock ownership
+or confirm that cancellation finished.
+
+Install the matching `OpenBaoCluster` custom resource definition (CRD) before upgrading the
+controller. If the API server discards `status.restoreCancellationUID`, the controller keeps
+the restore finalizer. Update the CRD so the controller can retry cancellation.
+
+If you reuse a request name, compare the request's `metadata.uid` with `status.operationLock.requestUID`
+on the target cluster. Older controllers can record the UID in `status.operationLock.message` instead.
+The name alone cannot identify the original request. If neither field contains the UID, finish recovery
+with the previous controller [before upgrading](../upgrade-operator/#check-the-live-installation).
+Do not edit the lock or the hold to force a release.
+
+After commitment, use the [uncertain-restore recovery procedure](recover-uncertain/) when execution cannot be proved.
+Revoking permission, deleting the Job, or restarting the controller does not authorize another submission.
+
 ## Use a force restore
 
 Set `force: true` only when disaster recovery cannot use the normal verified restore. It uses OpenBao's
@@ -369,8 +423,9 @@ spec:
 {{< /command >}}
 
 `overrideOperationLock` requires `force: true`. The controller can replace a non-restore operation lock and records an
-`OperationLockOverride` condition, Warning Event, and audit signal. It does not acknowledge
-`status.breakGlass`; that is a separate rollback-recovery decision.
+`OperationLockOverride` condition, Warning Event, and audit signal. Even with both options set, the operator
+requires a compatible target. If the cluster previously used BlueGreen, the operator must first verify
+[the switch to RollingUpdate](../upgrade-operator/#switch-to-rollingupdate-before-upgrading).
 
 After a forced restore, verify `bao status`, `bao operator raft list-peers`, declared replica readiness, client login,
 and representative application data before returning traffic. If the target remains sealed or leaderless, continue

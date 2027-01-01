@@ -4,19 +4,15 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 KUSTOMIZE_BIN="${KUSTOMIZE_BIN:-${ROOT_DIR}/bin/kustomize}"
 
+# Other kustomize versions can fail on config/default.
 if [ ! -x "${KUSTOMIZE_BIN}" ]; then
-  if command -v kustomize >/dev/null 2>&1; then
-    KUSTOMIZE_BIN="$(command -v kustomize)"
-  else
-    echo "error: kustomize is required. Run 'make bootstrap' first." >&2
-    exit 1
-  fi
+  echo "error: ${KUSTOMIZE_BIN} is missing. Run 'make kustomize' first." >&2
+  exit 1
 fi
 
 OPERATOR_VERSION="${OPERATOR_VERSION:-edge}"
 OPERATOR_INIT_IMAGE_REPOSITORY="${OPERATOR_INIT_IMAGE_REPOSITORY:-ghcr.io/kubebao/openbao-init}"
 OPERATOR_BACKUP_IMAGE_REPOSITORY="${OPERATOR_BACKUP_IMAGE_REPOSITORY:-ghcr.io/kubebao/openbao-backup}"
-OPERATOR_UPGRADE_IMAGE_REPOSITORY="${OPERATOR_UPGRADE_IMAGE_REPOSITORY:-ghcr.io/kubebao/openbao-upgrade}"
 TILT_MANAGER_IMAGE="${TILT_MANAGER_IMAGE:-controller}"
 
 tmpdir="$(mktemp -d)"
@@ -27,8 +23,7 @@ cp -R "${ROOT_DIR}/config" "${tmpdir}/config"
 python3 - "$tmpdir/config/manager/controller.yaml" "$tmpdir/config/manager/provisioner.yaml" \
   "${OPERATOR_VERSION}" \
   "${OPERATOR_INIT_IMAGE_REPOSITORY}" \
-  "${OPERATOR_BACKUP_IMAGE_REPOSITORY}" \
-  "${OPERATOR_UPGRADE_IMAGE_REPOSITORY}" <<'PY'
+  "${OPERATOR_BACKUP_IMAGE_REPOSITORY}" <<'PY'
 import pathlib
 import re
 import sys
@@ -38,7 +33,6 @@ operator_version = sys.argv[3]
 extra_env = [
     ("OPERATOR_INIT_IMAGE_REPOSITORY", sys.argv[4]),
     ("OPERATOR_BACKUP_IMAGE_REPOSITORY", sys.argv[5]),
-    ("OPERATOR_UPGRADE_IMAGE_REPOSITORY", sys.argv[6]),
 ]
 
 

@@ -31,6 +31,12 @@ func ApplyOpenBaoClusterAdminOpsStatus(
 		return fmt.Errorf("cluster is required")
 	}
 
+	status := openbaov1alpha1.OpenBaoClusterStatus{
+		Backup:   cluster.Status.Backup,
+		Restore:  cluster.Status.Restore,
+		AdminOps: cluster.Status.AdminOps,
+	}
+	copyUpgradeStatus(&status, &cluster.Status)
 	applyConfig, err := ToApplyConfiguration(&openbaov1alpha1.OpenBaoCluster{
 		TypeMeta: metav1.TypeMeta{
 			APIVersion: openbaov1alpha1.GroupVersion.String(),
@@ -41,16 +47,7 @@ func ApplyOpenBaoClusterAdminOpsStatus(
 			Namespace:       cluster.Namespace,
 			ResourceVersion: cluster.ResourceVersion,
 		},
-		Status: openbaov1alpha1.OpenBaoClusterStatus{
-			AcceptedUpgradeStrategy: cluster.Status.AcceptedUpgradeStrategy,
-			Upgrade:                 cluster.Status.Upgrade,
-			UpgradeRequests:         cluster.Status.UpgradeRequests,
-			Backup:                  cluster.Status.Backup,
-			Restore:                 cluster.Status.Restore,
-			BlueGreen:               cluster.Status.BlueGreen,
-			BreakGlass:              cluster.Status.BreakGlass,
-			AdminOps:                cluster.Status.AdminOps,
-		},
+		Status: status,
 	}, c)
 	if err != nil {
 		return fmt.Errorf("failed to convert cluster to ApplyConfiguration: %w", err)
@@ -64,4 +61,18 @@ func ApplyOpenBaoClusterAdminOpsStatus(
 	}
 
 	return c.Status().Apply(ctx, applyConfig, applyOpts...)
+}
+
+// copyUpgradeStatus limits upgrade writes to the workflow and its public
+// result. Backup, the installed workload and the lock have separate writers.
+func copyUpgradeStatus(dst, src *openbaov1alpha1.OpenBaoClusterStatus) {
+	dst.CurrentVersion = src.CurrentVersion
+	dst.AcceptedUpgradeStrategy = src.AcceptedUpgradeStrategy
+	dst.LastUpgrade = src.LastUpgrade
+	dst.Upgrade = src.Upgrade
+	dst.UpgradeRequests = src.UpgradeRequests
+	dst.BlueGreen = src.BlueGreen
+	dst.BreakGlass = src.BreakGlass
+	dst.SetRollingPreparation(src.RollingPreparation())
+	dst.SetServingVoters(src.ServingVoters())
 }

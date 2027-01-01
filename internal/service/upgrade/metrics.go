@@ -9,8 +9,6 @@ import (
 type UpgradeStatus int
 
 const (
-	// UpgradeStatusNone indicates no upgrade is in progress.
-	UpgradeStatusNone UpgradeStatus = 0
 	// UpgradeStatusRunning indicates an upgrade is in progress.
 	UpgradeStatusRunning UpgradeStatus = 1
 	// UpgradeStatusSuccess indicates the last upgrade succeeded.
@@ -65,17 +63,6 @@ var (
 		[]string{"namespace", "name", "strategy"},
 	)
 
-	// upgradeRollbackTotalCounter tracks rollbacks triggered during upgrades.
-	upgradeRollbackTotalCounter = prometheus.NewCounterVec(
-		prometheus.CounterOpts{
-			Namespace: "openbao",
-			Subsystem: "upgrade",
-			Name:      "rollback_total",
-			Help:      "Total number of upgrade rollbacks triggered",
-		},
-		[]string{"namespace", "name", "strategy"},
-	)
-
 	// upgradeDurationHistogram tracks the total duration of upgrades.
 	upgradeDurationHistogram = prometheus.NewHistogramVec(
 		prometheus.HistogramOpts{
@@ -94,7 +81,7 @@ var (
 			Namespace: "openbao",
 			Subsystem: "upgrade",
 			Name:      "pod_duration_seconds",
-			Help:      "Duration to upgrade each pod in seconds",
+			Help:      "Seconds from replacement voter Pod creation to readiness during an upgrade",
 			Buckets:   []float64{10, 30, 60, 120, 180, 300, 600},
 		},
 		[]string{"namespace", "name", "pod"},
@@ -155,13 +142,13 @@ var (
 		[]string{"namespace", "name"},
 	)
 
-	// upgradePartitionGauge tracks the current partition value during upgrades.
+	// upgradePartitionGauge tracks the number of voters remaining in the upgrade.
 	upgradePartitionGauge = prometheus.NewGaugeVec(
 		prometheus.GaugeOpts{
 			Namespace: "openbao",
 			Subsystem: "upgrade",
 			Name:      "partition",
-			Help:      "Current partition value during upgrade (0 means all pods updated)",
+			Help:      "Number of voters remaining in the rolling upgrade",
 		},
 		[]string{"namespace", "name"},
 	)
@@ -174,7 +161,6 @@ func init() {
 		upgradeTotalCounter,
 		upgradeSuccessTotalCounter,
 		upgradeFailureTotalCounter,
-		upgradeRollbackTotalCounter,
 		upgradeDurationHistogram,
 		upgradePodDurationHistogram,
 		upgradeStepDownCounter,
@@ -206,23 +192,18 @@ func (m *Metrics) SetStatus(status UpgradeStatus) {
 }
 
 // IncrementTotal increments the total upgrades initiated counter.
-func (m *Metrics) IncrementTotal(strategy string) {
-	upgradeTotalCounter.WithLabelValues(m.namespace, m.name, strategy).Inc()
+func (m *Metrics) IncrementTotal() {
+	upgradeTotalCounter.WithLabelValues(m.namespace, m.name, rollingStrategy).Inc()
 }
 
 // IncrementSuccess increments the successful upgrades counter.
-func (m *Metrics) IncrementSuccess(strategy string) {
-	upgradeSuccessTotalCounter.WithLabelValues(m.namespace, m.name, strategy).Inc()
+func (m *Metrics) IncrementSuccess() {
+	upgradeSuccessTotalCounter.WithLabelValues(m.namespace, m.name, rollingStrategy).Inc()
 }
 
 // IncrementFailure increments the failed upgrades counter.
-func (m *Metrics) IncrementFailure(strategy string) {
-	upgradeFailureTotalCounter.WithLabelValues(m.namespace, m.name, strategy).Inc()
-}
-
-// IncrementRollback increments the rollbacks triggered counter.
-func (m *Metrics) IncrementRollback(strategy string) {
-	upgradeRollbackTotalCounter.WithLabelValues(m.namespace, m.name, strategy).Inc()
+func (m *Metrics) IncrementFailure() {
+	upgradeFailureTotalCounter.WithLabelValues(m.namespace, m.name, rollingStrategy).Inc()
 }
 
 // RecordDuration records the total duration of an upgrade.
@@ -310,24 +291,7 @@ func (m *Metrics) SetTotalPods(count int) {
 	upgradeTotalPodsGauge.WithLabelValues(m.namespace, m.name).Set(float64(count))
 }
 
-// SetPartition sets the current partition value during upgrade.
+// SetPartition reports the remaining voter count under the original metric name.
 func (m *Metrics) SetPartition(partition int32) {
 	upgradePartitionGauge.WithLabelValues(m.namespace, m.name).Set(float64(partition))
-}
-
-// Clear resets all metrics for this cluster (used on deletion).
-func (m *Metrics) Clear() {
-	upgradeStatusGauge.DeleteLabelValues(m.namespace, m.name)
-	for _, strategy := range []string{"RollingUpdate", "BlueGreen"} {
-		upgradeTotalCounter.DeleteLabelValues(m.namespace, m.name, strategy)
-		upgradeSuccessTotalCounter.DeleteLabelValues(m.namespace, m.name, strategy)
-		upgradeFailureTotalCounter.DeleteLabelValues(m.namespace, m.name, strategy)
-		upgradeRollbackTotalCounter.DeleteLabelValues(m.namespace, m.name, strategy)
-	}
-	upgradeInProgressGauge.DeleteLabelValues(m.namespace, m.name)
-	upgradePodsCompletedGauge.DeleteLabelValues(m.namespace, m.name)
-	upgradeTotalPodsGauge.DeleteLabelValues(m.namespace, m.name)
-	upgradePartitionGauge.DeleteLabelValues(m.namespace, m.name)
-	upgradeStepDownCounter.DeleteLabelValues(m.namespace, m.name)
-	upgradeStepDownFailuresCounter.DeleteLabelValues(m.namespace, m.name)
 }

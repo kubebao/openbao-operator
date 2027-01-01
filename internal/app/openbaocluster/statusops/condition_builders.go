@@ -9,14 +9,23 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
+	"github.com/kubebao/openbao-operator/internal/platform/constants"
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 )
 
 // buildAvailableCondition builds the Available condition based on replica counts.
 // ObservedGeneration and LastTransitionTime must be set by the caller.
-func buildAvailableCondition(cluster *openbaov1alpha1.OpenBaoCluster, readyReplicas int32) metav1.Condition {
-	available := readyReplicas == cluster.Spec.Replicas && readyReplicas > 0
-
-	if available {
+func buildAvailableCondition(state *StatusState) metav1.Condition {
+	if state.ReadyReplicas == nil {
+		return metav1.Condition{
+			Type:    string(openbaov1alpha1.ConditionAvailable),
+			Status:  metav1.ConditionUnknown,
+			Reason:  reasonUnknown,
+			Message: "Waiting for a consistent observation of the serving voter StatefulSet and its Pods",
+		}
+	}
+	readyReplicas := *state.ReadyReplicas
+	if state.Available() {
 		return metav1.Condition{
 			Type:    string(openbaov1alpha1.ConditionAvailable),
 			Status:  metav1.ConditionTrue,
@@ -38,61 +47,47 @@ func buildAvailableCondition(cluster *openbaov1alpha1.OpenBaoCluster, readyRepli
 		Type:    string(openbaov1alpha1.ConditionAvailable),
 		Status:  metav1.ConditionFalse,
 		Reason:  ReasonNotReady,
-		Message: fmt.Sprintf("Only %d/%d replicas are ready", readyReplicas, cluster.Spec.Replicas),
+		Message: fmt.Sprintf("Only %d/%d replicas are ready", readyReplicas, state.PublishedReplicas),
 	}
 }
 
 // buildDegradedCondition builds the Degraded condition based on cluster state.
 // ObservedGeneration and LastTransitionTime must be set by the caller.
 func buildDegradedCondition(
-	cluster *openbaov1alpha1.OpenBaoCluster,
-	upgradeFailed bool,
+	spec *openbaov1alpha1.OpenBaoClusterSpec,
+	status *openbaov1alpha1.OpenBaoClusterStatus,
 ) metav1.Condition {
-	if cluster.Status.BreakGlass != nil && cluster.Status.BreakGlass.Active {
+	if status.BreakGlass != nil && status.BreakGlass.Active {
 		return metav1.Condition{
 			Type:    string(openbaov1alpha1.ConditionDegraded),
 			Status:  metav1.ConditionTrue,
 			Reason:  reasonBreakGlassRequired,
-			Message: buildBreakGlassConditionMessage(cluster),
+			Message: buildBreakGlassConditionMessage(status.BreakGlass.Message),
 		}
 	}
 
-	if upgradeFailed && cluster.Status.Upgrade != nil {
+	if status.Upgrade.Failed() {
 		return metav1.Condition{
 			Type:    string(openbaov1alpha1.ConditionDegraded),
 			Status:  metav1.ConditionTrue,
-			Reason:  rollingUpgradeFailureReason(cluster.Status.Upgrade),
-			Message: buildRollingUpgradeFailedMessage(cluster),
+			Reason:  status.Upgrade.FailureReason(),
+			Message: buildRollingUpgradeFailedMessage(status.Upgrade),
 		}
 	}
 
-	if cluster.Status.Workload != nil && cluster.Status.Workload.LastError != nil {
-		return metav1.Condition{
-			Type:    string(openbaov1alpha1.ConditionDegraded),
-			Status:  metav1.ConditionTrue,
-			Reason:  cluster.Status.Workload.LastError.Reason,
-			Message: cluster.Status.Workload.LastError.Message,
+	if status.Workload != nil && status.Workload.LastError != nil {
+		return degraded(status.Workload.LastError)
+	}
+	if status.AdminOps != nil && status.AdminOps.LastError != nil {
+		return degraded(status.AdminOps.LastError)
+	}
+	if spec.ReconcilePolicies && status.Workload != nil && status.Workload.PolicyReconciliation != nil {
+		if last := status.Workload.PolicyReconciliation.LastError; last != nil {
+			return degraded(last)
 		}
 	}
 
-	if cluster.Status.AdminOps != nil && cluster.Status.AdminOps.LastError != nil {
-		return metav1.Condition{
-			Type:    string(openbaov1alpha1.ConditionDegraded),
-			Status:  metav1.ConditionTrue,
-			Reason:  cluster.Status.AdminOps.LastError.Reason,
-			Message: cluster.Status.AdminOps.LastError.Message,
-		}
-	}
-	if cluster.Spec.ReconcilePolicies && cluster.Status.Workload != nil && cluster.Status.Workload.PolicyReconciliation != nil {
-		if policyError := cluster.Status.Workload.PolicyReconciliation.LastError; policyError != nil {
-			return metav1.Condition{
-				Type: string(openbaov1alpha1.ConditionDegraded), Status: metav1.ConditionTrue,
-				Reason: policyError.Reason, Message: policyError.Message,
-			}
-		}
-	}
-
-	selfInitEnabled := cluster.Spec.SelfInit != nil && cluster.Spec.SelfInit.Enabled
+	selfInitEnabled := spec.SelfInit != nil && spec.SelfInit.Enabled
 	if !selfInitEnabled {
 		return metav1.Condition{
 			Type:    string(openbaov1alpha1.ConditionDegraded),
@@ -108,6 +103,10 @@ func buildDegradedCondition(
 		Reason:  reasonReconciling,
 		Message: "No degradation has been recorded by the controller",
 	}
+}
+
+func degraded(last *openbaov1alpha1.ControllerErrorStatus) metav1.Condition {
+	return metav1.Condition{Type: string(openbaov1alpha1.ConditionDegraded), Status: metav1.ConditionTrue, Reason: last.Reason, Message: last.Message}
 }
 
 // buildBackupCondition builds the BackingUp condition based on backup job state.
@@ -134,72 +133,35 @@ func buildBackupCondition(backupInProgress bool, backupJobName string) metav1.Co
 	}
 }
 
-func desiredReadReplicaCount(cluster *openbaov1alpha1.OpenBaoCluster) int32 {
-	if cluster.Spec.ReadReplicas == nil {
-		return 0
-	}
-	return cluster.Spec.ReadReplicas.Replicas
-}
-
-func desiredReadReplicaStorageClassName(cluster *openbaov1alpha1.OpenBaoCluster) string {
-	if cluster.Spec.ReadReplicas == nil || cluster.Spec.ReadReplicas.Storage == nil || cluster.Spec.ReadReplicas.Storage.StorageClassName == nil {
-		return ""
-	}
-	return strings.TrimSpace(*cluster.Spec.ReadReplicas.Storage.StorageClassName)
-}
-
 // buildReadReplicasReadyCondition reports whether the read-replica pool has the
 // desired number of Ready Pods.
-func buildReadReplicasReadyCondition(cluster *openbaov1alpha1.OpenBaoCluster, state *StatusState) metav1.Condition {
-	desired := desiredReadReplicaCount(cluster)
-	if desired == 0 {
-		return metav1.Condition{
-			Type:    string(openbaov1alpha1.ConditionReadReplicasReady),
-			Status:  metav1.ConditionFalse,
-			Reason:  ReasonNoReadReplicasConfigured,
-			Message: "No steady-state read replicas are configured",
-		}
+func buildReadReplicasReadyCondition(desired int32, state *StatusState) metav1.Condition {
+	c := metav1.Condition{Type: string(openbaov1alpha1.ConditionReadReplicasReady), Status: metav1.ConditionFalse}
+	switch {
+	case desired == 0:
+		c.Reason, c.Message = ReasonNoReadReplicasConfigured, "No steady-state read replicas are configured"
+	case state == nil || !state.ReadReplicaReadinessKnown:
+		c.Status, c.Reason, c.Message = metav1.ConditionUnknown, reasonUnknown, "Read-replica readiness has not been observed yet"
+	case state.ReadReplicaReadyReplicas == 0:
+		c.Reason, c.Message = ReasonNoReadyReadReplicas, "No read replicas are ready yet"
+	case state.ReadReplicaReadyReplicas != desired:
+		c.Reason, c.Message = ReasonReadReplicasNotReady, fmt.Sprintf("Only %d/%d read replicas are ready", state.ReadReplicaReadyReplicas, desired)
+	case !state.readersAtSize(desired):
+		c.Reason, c.Message = ReasonReadReplicasNotReady, "Waiting for the read-replica StatefulSet to reach the requested size"
+	default:
+		c.Status, c.Reason, c.Message = metav1.ConditionTrue, ReasonAllReadReplicasReady, fmt.Sprintf("All %d read replicas are ready", desired)
 	}
+	return c
+}
 
-	if state == nil {
-		return metav1.Condition{
-			Type:    string(openbaov1alpha1.ConditionReadReplicasReady),
-			Status:  metav1.ConditionUnknown,
-			Reason:  reasonUnknown,
-			Message: "Read-replica readiness has not been observed yet",
-		}
-	}
-
-	if state.ReadReplicaReadyReplicas == desired {
-		return metav1.Condition{
-			Type:    string(openbaov1alpha1.ConditionReadReplicasReady),
-			Status:  metav1.ConditionTrue,
-			Reason:  ReasonAllReadReplicasReady,
-			Message: fmt.Sprintf("All %d read replicas are ready", desired),
-		}
-	}
-
-	if state.ReadReplicaReadyReplicas == 0 {
-		return metav1.Condition{
-			Type:    string(openbaov1alpha1.ConditionReadReplicasReady),
-			Status:  metav1.ConditionFalse,
-			Reason:  ReasonNoReadyReadReplicas,
-			Message: "No read replicas are ready yet",
-		}
-	}
-
-	return metav1.Condition{
-		Type:    string(openbaov1alpha1.ConditionReadReplicasReady),
-		Status:  metav1.ConditionFalse,
-		Reason:  ReasonReadReplicasNotReady,
-		Message: fmt.Sprintf("Only %d/%d read replicas are ready", state.ReadReplicaReadyReplicas, desired),
-	}
+func (state *StatusState) readersAtSize(desired int32) bool {
+	set := state.ReadReplicaStatefulSet
+	return set != nil && set.Spec.Replicas != nil && *set.Spec.Replicas == desired
 }
 
 // buildReadServingAvailableCondition reports whether at least one read-replica
 // Pod is observed in a read-serving state.
-func buildReadServingAvailableCondition(cluster *openbaov1alpha1.OpenBaoCluster, state *StatusState) metav1.Condition {
-	desired := desiredReadReplicaCount(cluster)
+func buildReadServingAvailableCondition(desired int32, state *StatusState) metav1.Condition {
 	if desired == 0 {
 		return metav1.Condition{
 			Type:    string(openbaov1alpha1.ConditionReadServingAvailable),
@@ -218,7 +180,7 @@ func buildReadServingAvailableCondition(cluster *openbaov1alpha1.OpenBaoCluster,
 		}
 	}
 
-	if state.ReadReplicaReadyReplicas == 0 {
+	if state.ReadReplicaReadinessKnown && state.ReadReplicaReadyReplicas == 0 {
 		return metav1.Condition{
 			Type:    string(openbaov1alpha1.ConditionReadServingAvailable),
 			Status:  metav1.ConditionFalse,
@@ -239,7 +201,7 @@ func buildReadServingAvailableCondition(cluster *openbaov1alpha1.OpenBaoCluster,
 	if state.ReadServingAvailable {
 		reason := ReasonReadServingAvailable
 		message := "At least one read replica is serving reads"
-		if !state.Available {
+		if state.ReadyReplicas != nil && !state.Available() {
 			reason = ReasonReadServingWithoutQuorum
 			message = "At least one read replica is serving reads even though the voter pool is not fully available"
 		}
@@ -261,8 +223,7 @@ func buildReadServingAvailableCondition(cluster *openbaov1alpha1.OpenBaoCluster,
 
 // buildRaftMembershipReadyCondition reports whether observed non-voter
 // membership matches the declared read-replica pool size.
-func buildRaftMembershipReadyCondition(cluster *openbaov1alpha1.OpenBaoCluster, state *StatusState) metav1.Condition {
-	desired := desiredReadReplicaCount(cluster)
+func buildRaftMembershipReadyCondition(desired int32, state *StatusState) metav1.Condition {
 	if desired == 0 {
 		return metav1.Condition{
 			Type:    string(openbaov1alpha1.ConditionRaftMembershipReady),
@@ -281,21 +242,21 @@ func buildRaftMembershipReadyCondition(cluster *openbaov1alpha1.OpenBaoCluster, 
 		}
 	}
 
-	if state.ReadReplicaRegisteredReplicas == desired {
-		return metav1.Condition{
-			Type:    string(openbaov1alpha1.ConditionRaftMembershipReady),
-			Status:  metav1.ConditionTrue,
-			Reason:  ReasonRaftMembershipReady,
-			Message: fmt.Sprintf("Observed %d/%d read replicas registered in Raft membership", desired, desired),
-		}
-	}
-
 	if !state.ReadReplicaMembershipKnown {
 		return metav1.Condition{
 			Type:    string(openbaov1alpha1.ConditionRaftMembershipReady),
 			Status:  metav1.ConditionUnknown,
 			Reason:  reasonUnknown,
 			Message: "Raft membership has not been observed yet",
+		}
+	}
+
+	if state.ReadReplicaRegisteredReplicas == desired {
+		return metav1.Condition{
+			Type:    string(openbaov1alpha1.ConditionRaftMembershipReady),
+			Status:  metav1.ConditionTrue,
+			Reason:  ReasonRaftMembershipReady,
+			Message: fmt.Sprintf("Observed %d/%d read replicas registered in Raft membership", desired, desired),
 		}
 	}
 
@@ -309,8 +270,7 @@ func buildRaftMembershipReadyCondition(cluster *openbaov1alpha1.OpenBaoCluster, 
 
 // buildReadReplicasAutopilotHealthyCondition reports whether the observed
 // read-replica peers are healthy according to the Raft Autopilot state endpoint.
-func buildReadReplicasAutopilotHealthyCondition(cluster *openbaov1alpha1.OpenBaoCluster, state *StatusState) metav1.Condition {
-	desired := desiredReadReplicaCount(cluster)
+func buildReadReplicasAutopilotHealthyCondition(desired int32, state *StatusState) metav1.Condition {
 	if desired == 0 {
 		return metav1.Condition{
 			Type:    string(openbaov1alpha1.ConditionReadReplicasAutopilotHealthy),
@@ -364,191 +324,94 @@ func buildReadReplicasAutopilotHealthyCondition(cluster *openbaov1alpha1.OpenBao
 	}
 }
 
-// buildStorageConfiguredCondition reports whether the workload is using an explicit
-// or consistently resolved storage class, so users can see the effective one-shot choice.
-func buildStorageConfiguredCondition(cluster *openbaov1alpha1.OpenBaoCluster, state *StatusState) metav1.Condition {
-	desiredStorageClassName := ""
-	if cluster.Spec.Storage.StorageClassName != nil {
-		desiredStorageClassName = strings.TrimSpace(*cluster.Spec.Storage.StorageClassName)
+func (inv claimInventory) readiness(kind openbaov1alpha1.ConditionType, desired int32) metav1.Condition {
+	c := metav1.Condition{Type: string(kind), Status: metav1.ConditionUnknown, Reason: reasonUnknown, Message: "Waiting for a valid storage request and an observation of its data volumes"}
+	if inv.ready == nil || desired < 1 {
+		return c
 	}
-
-	if state == nil {
-		return metav1.Condition{
-			Type:    string(openbaov1alpha1.ConditionStorageConfigured),
-			Status:  metav1.ConditionUnknown,
-			Reason:  reasonUnknown,
-			Message: "Storage configuration has not been observed yet",
-		}
+	c.Message = fmt.Sprintf("%d of %d requested data volumes are bound at the requested size with no pending expansion", *inv.ready, desired)
+	c.Status, c.Reason = metav1.ConditionFalse, "DataVolumesPending"
+	if *inv.ready == desired {
+		c.Status, c.Reason = metav1.ConditionTrue, "DataVolumesReady"
 	}
-
-	if state.DataPVCCount == 0 {
-		if desiredStorageClassName != "" {
-			return metav1.Condition{
-				Type:    string(openbaov1alpha1.ConditionStorageConfigured),
-				Status:  metav1.ConditionTrue,
-				Reason:  ReasonStorageClassConfigured,
-				Message: fmt.Sprintf("Configured to request StorageClass %q when data PVCs are created. This choice becomes effectively immutable after PVC creation.", desiredStorageClassName),
-			}
-		}
-		return metav1.Condition{
-			Type:    string(openbaov1alpha1.ConditionStorageConfigured),
-			Status:  metav1.ConditionUnknown,
-			Reason:  ReasonStorageClassPending,
-			Message: "No data PVCs are present yet and spec.storage.storageClassName is unset. The cluster will rely on the default StorageClass when PVCs are created; set it explicitly on new clusters if you need a specific class.",
-		}
-	}
-
-	if state.DataPVCStorageClassUnset && len(state.DataPVCStorageClassNames) == 0 {
-		if desiredStorageClassName != "" {
-			return metav1.Condition{
-				Type:    string(openbaov1alpha1.ConditionStorageConfigured),
-				Status:  metav1.ConditionFalse,
-				Reason:  ReasonStorageClassMismatch,
-				Message: fmt.Sprintf("spec.storage.storageClassName=%q does not match the observed data PVCs, which were created without a StorageClass. Storage class selection is effectively immutable after PVC creation.", desiredStorageClassName),
-			}
-		}
-		return metav1.Condition{
-			Type:    string(openbaov1alpha1.ConditionStorageConfigured),
-			Status:  metav1.ConditionTrue,
-			Reason:  ReasonStorageClassUnset,
-			Message: fmt.Sprintf("All %d data PVCs were created without a StorageClass. Set spec.storage.storageClassName explicitly on new clusters if you need a specific class; the effective storage path is immutable after PVC creation.", state.DataPVCCount),
-		}
-	}
-
-	if state.DataPVCStorageClassUnset || len(state.DataPVCStorageClassNames) > 1 {
-		observed := append([]string{}, state.DataPVCStorageClassNames...)
-		if state.DataPVCStorageClassUnset {
-			observed = append(observed, "<unset>")
-		}
-		sort.Strings(observed)
-		return metav1.Condition{
-			Type:    string(openbaov1alpha1.ConditionStorageConfigured),
-			Status:  metav1.ConditionFalse,
-			Reason:  ReasonStorageClassInconsistent,
-			Message: fmt.Sprintf("Observed inconsistent StorageClass values across %d data PVCs: %s. All OpenBao data PVCs should use one effective storage class.", state.DataPVCCount, strings.Join(observed, ", ")),
-		}
-	}
-
-	observedStorageClassName := state.DataPVCStorageClassNames[0]
-	if desiredStorageClassName == "" {
-		return metav1.Condition{
-			Type:    string(openbaov1alpha1.ConditionStorageConfigured),
-			Status:  metav1.ConditionTrue,
-			Reason:  ReasonStorageClassDefaulted,
-			Message: fmt.Sprintf("Using default StorageClass %q on %d data PVCs. Set spec.storage.storageClassName explicitly on new clusters if you need a specific class; this choice is effectively immutable after PVC creation.", observedStorageClassName, state.DataPVCCount),
-		}
-	}
-	if desiredStorageClassName != observedStorageClassName {
-		return metav1.Condition{
-			Type:    string(openbaov1alpha1.ConditionStorageConfigured),
-			Status:  metav1.ConditionFalse,
-			Reason:  ReasonStorageClassMismatch,
-			Message: fmt.Sprintf("spec.storage.storageClassName=%q does not match the observed data PVC StorageClass %q. Storage class selection is effectively immutable after PVC creation.", desiredStorageClassName, observedStorageClassName),
-		}
-	}
-
-	return metav1.Condition{
-		Type:    string(openbaov1alpha1.ConditionStorageConfigured),
-		Status:  metav1.ConditionTrue,
-		Reason:  ReasonStorageClassConfigured,
-		Message: fmt.Sprintf("Using configured StorageClass %q on %d data PVCs. This choice is effectively immutable after PVC creation.", observedStorageClassName, state.DataPVCCount),
-	}
+	return c
 }
 
-// buildReadReplicaStorageConfiguredCondition reports whether the read-replica
-// pool is using an explicit or consistently resolved storage class.
-func buildReadReplicaStorageConfiguredCondition(cluster *openbaov1alpha1.OpenBaoCluster, state *StatusState) metav1.Condition {
-	desiredReplicas := desiredReadReplicaCount(cluster)
-	if desiredReplicas == 0 {
-		return metav1.Condition{
-			Type:    string(openbaov1alpha1.ConditionReadReplicaStorageConfigured),
-			Status:  metav1.ConditionFalse,
-			Reason:  ReasonNoReadReplicasConfigured,
-			Message: "No steady-state read replicas are configured",
-		}
-	}
-
-	desiredStorageClassName := desiredReadReplicaStorageClassName(cluster)
+func buildStorageConfiguredCondition(spec *openbaov1alpha1.OpenBaoClusterSpec, state *StatusState) metav1.Condition {
+	const kind = openbaov1alpha1.ConditionStorageConfigured
 	if state == nil {
-		return metav1.Condition{
-			Type:    string(openbaov1alpha1.ConditionReadReplicaStorageConfigured),
-			Status:  metav1.ConditionUnknown,
-			Reason:  reasonUnknown,
-			Message: "Read-replica storage configuration has not been observed yet",
-		}
+		return storageNotObserved(kind)
 	}
+	desired, field := portworkload.StorageClass(spec, constants.LabelValueOpenBaoWorkloadPoolVoter)
+	return storageClassCondition(kind, desired, field, state.voterClaims.count, state.voterClaims.classes, state.voterClaims.unset)
+}
 
-	if state.ReadReplicaDataPVCCount == 0 {
-		if desiredStorageClassName != "" {
-			return metav1.Condition{
-				Type:    string(openbaov1alpha1.ConditionReadReplicaStorageConfigured),
-				Status:  metav1.ConditionTrue,
-				Reason:  ReasonStorageClassConfigured,
-				Message: fmt.Sprintf("Configured to request StorageClass %q when read-replica data PVCs are created. This choice becomes effectively immutable after PVC creation.", desiredStorageClassName),
-			}
-		}
-		return metav1.Condition{
-			Type:    string(openbaov1alpha1.ConditionReadReplicaStorageConfigured),
-			Status:  metav1.ConditionUnknown,
-			Reason:  ReasonStorageClassPending,
-			Message: "No read-replica data PVCs are present yet and spec.readReplicas.storage.storageClassName is unset. The read pool will rely on the default StorageClass when PVCs are created; set it explicitly on new clusters if you need a specific class.",
-		}
+func buildReadReplicaStorageConfiguredCondition(spec *openbaov1alpha1.OpenBaoClusterSpec, state *StatusState) metav1.Condition {
+	const kind = openbaov1alpha1.ConditionReadReplicaStorageConfigured
+	if portworkload.DesiredReaders(spec.ReadReplicas) == 0 {
+		return metav1.Condition{Type: string(kind), Status: metav1.ConditionFalse, Reason: ReasonNoReadReplicasConfigured,
+			Message: "No steady-state read replicas are configured"}
 	}
-
-	if state.ReadReplicaDataPVCStorageClassUnset && len(state.ReadReplicaDataPVCStorageClassNames) == 0 {
-		if desiredStorageClassName != "" {
-			return metav1.Condition{
-				Type:    string(openbaov1alpha1.ConditionReadReplicaStorageConfigured),
-				Status:  metav1.ConditionFalse,
-				Reason:  ReasonStorageClassMismatch,
-				Message: fmt.Sprintf("spec.readReplicas.storage.storageClassName=%q does not match the observed read-replica data PVCs, which were created without a StorageClass. Storage class selection is effectively immutable after PVC creation.", desiredStorageClassName),
-			}
-		}
-		return metav1.Condition{
-			Type:    string(openbaov1alpha1.ConditionReadReplicaStorageConfigured),
-			Status:  metav1.ConditionTrue,
-			Reason:  ReasonStorageClassUnset,
-			Message: fmt.Sprintf("All %d read-replica data PVCs were created without a StorageClass. Set spec.readReplicas.storage.storageClassName explicitly on new clusters if you need a specific class; the effective storage path is immutable after PVC creation.", state.ReadReplicaDataPVCCount),
-		}
+	if state == nil {
+		return storageNotObserved(kind)
 	}
+	desired, field := portworkload.StorageClass(spec, constants.LabelValueOpenBaoWorkloadPoolReadReplica)
+	return storageClassCondition(kind, desired, field, state.readerClaims.count, state.readerClaims.classes, state.readerClaims.unset)
+}
 
-	if state.ReadReplicaDataPVCStorageClassUnset || len(state.ReadReplicaDataPVCStorageClassNames) > 1 {
-		observed := append([]string{}, state.ReadReplicaDataPVCStorageClassNames...)
-		if state.ReadReplicaDataPVCStorageClassUnset {
+func storageNotObserved(kind openbaov1alpha1.ConditionType) metav1.Condition {
+	message := "Storage configuration has not been observed yet"
+	if kind == openbaov1alpha1.ConditionReadReplicaStorageConfigured {
+		message = "Read-replica storage configuration has not been observed yet"
+	}
+	return metav1.Condition{Type: string(kind), Status: metav1.ConditionUnknown, Reason: reasonUnknown, Message: message}
+}
+
+// Both pools use the same rules once reader inheritance has been resolved.
+// An unset class on existing claims differs from an omitted request before creation.
+func storageClassCondition(kind openbaov1alpha1.ConditionType, desired, field string, count int, classes []string, unset bool) metav1.Condition {
+	pool := "data"
+	owner, all := "cluster", "OpenBao data PVCs"
+	if kind == openbaov1alpha1.ConditionReadReplicaStorageConfigured {
+		pool = "read-replica data"
+		owner, all = "read pool", "read-replica data PVCs"
+	}
+	result := func(value metav1.ConditionStatus, reason, message string) metav1.Condition {
+		return metav1.Condition{Type: string(kind), Status: value, Reason: reason, Message: message}
+	}
+	switch {
+	case count == 0 && desired != "":
+		return result(metav1.ConditionTrue, ReasonStorageClassConfigured, fmt.Sprintf(
+			"Configured to request StorageClass %q when %s PVCs are created. This choice becomes effectively immutable after PVC creation.", desired, pool))
+	case count == 0:
+		return result(metav1.ConditionUnknown, ReasonStorageClassPending, fmt.Sprintf(
+			"No %s PVCs are present yet and %s is unset. The %s will rely on the default StorageClass when PVCs are created; set it explicitly on new clusters if you need a specific class.",
+			pool, field, owner))
+	case len(classes) == 0 && !unset:
+		return storageNotObserved(kind)
+	case len(classes) == 0 && desired != "":
+		return result(metav1.ConditionFalse, ReasonStorageClassMismatch, fmt.Sprintf(
+			"%s=%q does not match the observed %s PVCs, which were created without a StorageClass. Storage class selection is effectively immutable after PVC creation.", field, desired, pool))
+	case len(classes) == 0:
+		return result(metav1.ConditionTrue, ReasonStorageClassUnset, fmt.Sprintf(
+			"All %d %s PVCs were created without a StorageClass. Set %s explicitly on new clusters if you need a specific class; the effective storage path is immutable after PVC creation.", count, pool, field))
+	case unset || len(classes) > 1:
+		observed := append([]string{}, classes...)
+		if unset {
 			observed = append(observed, "<unset>")
 		}
 		sort.Strings(observed)
-		return metav1.Condition{
-			Type:    string(openbaov1alpha1.ConditionReadReplicaStorageConfigured),
-			Status:  metav1.ConditionFalse,
-			Reason:  ReasonStorageClassInconsistent,
-			Message: fmt.Sprintf("Observed inconsistent StorageClass values across %d read-replica data PVCs: %s. All read-replica data PVCs should use one effective storage class.", state.ReadReplicaDataPVCCount, strings.Join(observed, ", ")),
-		}
-	}
-
-	observedStorageClassName := state.ReadReplicaDataPVCStorageClassNames[0]
-	if desiredStorageClassName == "" {
-		return metav1.Condition{
-			Type:    string(openbaov1alpha1.ConditionReadReplicaStorageConfigured),
-			Status:  metav1.ConditionTrue,
-			Reason:  ReasonStorageClassDefaulted,
-			Message: fmt.Sprintf("Using default StorageClass %q on %d read-replica data PVCs. Set spec.readReplicas.storage.storageClassName explicitly on new clusters if you need a specific class; this choice is effectively immutable after PVC creation.", observedStorageClassName, state.ReadReplicaDataPVCCount),
-		}
-	}
-	if desiredStorageClassName != observedStorageClassName {
-		return metav1.Condition{
-			Type:    string(openbaov1alpha1.ConditionReadReplicaStorageConfigured),
-			Status:  metav1.ConditionFalse,
-			Reason:  ReasonStorageClassMismatch,
-			Message: fmt.Sprintf("spec.readReplicas.storage.storageClassName=%q does not match the observed read-replica data PVC StorageClass %q. Storage class selection is effectively immutable after PVC creation.", desiredStorageClassName, observedStorageClassName),
-		}
-	}
-
-	return metav1.Condition{
-		Type:    string(openbaov1alpha1.ConditionReadReplicaStorageConfigured),
-		Status:  metav1.ConditionTrue,
-		Reason:  ReasonStorageClassConfigured,
-		Message: fmt.Sprintf("Using configured StorageClass %q on %d read-replica data PVCs. This choice is effectively immutable after PVC creation.", observedStorageClassName, state.ReadReplicaDataPVCCount),
+		return result(metav1.ConditionFalse, ReasonStorageClassInconsistent, fmt.Sprintf(
+			"Observed inconsistent StorageClass values across %d %s PVCs: %s. All %s should use one effective storage class.", count, pool, strings.Join(observed, ", "), all))
+	case desired == "":
+		return result(metav1.ConditionTrue, ReasonStorageClassDefaulted, fmt.Sprintf(
+			"Using default StorageClass %q on %d %s PVCs. Set %s explicitly on new clusters if you need a specific class; this choice is effectively immutable after PVC creation.", classes[0], count, pool, field))
+	case desired != classes[0]:
+		return result(metav1.ConditionFalse, ReasonStorageClassMismatch, fmt.Sprintf(
+			"%s=%q does not match the observed %s PVC StorageClass %q. Storage class selection is effectively immutable after PVC creation.", field, desired, pool, classes[0]))
+	default:
+		return result(metav1.ConditionTrue, ReasonStorageClassConfigured, fmt.Sprintf(
+			"Using configured StorageClass %q on %d %s PVCs. This choice is effectively immutable after PVC creation.", classes[0], count, pool))
 	}
 }
 

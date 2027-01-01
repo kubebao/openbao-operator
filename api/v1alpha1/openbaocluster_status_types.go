@@ -17,9 +17,67 @@ limitations under the License.
 package v1alpha1
 
 import (
+	"strings"
+
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 )
+
+// RollingUpgradeInputs records the image and pool sizes accepted for a rolling
+// upgrade. Each pool keeps its concrete Pod template on the owned StatefulSet.
+type RollingUpgradeInputs struct {
+	// SnapshotUID identifies the completed pre-upgrade Job, even after cleanup.
+	// +optional
+	SnapshotUID string `json:"snapshotUID,omitempty"`
+	// SnapshotPolicy identifies the backup inputs accepted with the recovery point.
+	// +optional
+	SnapshotPolicy string `json:"snapshotPolicy,omitempty"`
+	// Image is the submitted image reference before digest resolution.
+	Image string `json:"image"`
+	// Replicas counts the voters that must finish this upgrade. A pending
+	// reduction can make this count higher than spec.replicas.
+	// +kubebuilder:validation:Minimum=1
+	Replicas int32 `json:"replicas"`
+	// ReadReplicas is the number of readers that must converge before a voter can change.
+	// +kubebuilder:validation:Minimum=0
+	ReadReplicas int32 `json:"readReplicas"`
+	// TransitionHash identifies the authorized workload inputs across voter placement edits.
+	// +optional
+	TransitionHash string `json:"transitionHash,omitempty"`
+	// ResolvedImage is the server image selected by the image policy.
+	// +optional
+	ResolvedImage string `json:"resolvedImage,omitempty"`
+	// ResolvedInitImage is the configuration renderer selected by the image policy.
+	// +optional
+	ResolvedInitImage string `json:"resolvedInitImage,omitempty"`
+	// ReadinessSeconds bounds the reader and voter rollout from startedAt.
+	// +optional
+	ReadinessSeconds int64 `json:"readinessSeconds,omitempty"`
+	// VoterUID identifies the serving voter StatefulSet.
+	// +optional
+	VoterUID string `json:"voterUID,omitempty"`
+	// VoterSource identifies the voter template before this transition.
+	// +optional
+	VoterSource string `json:"voterSource,omitempty"`
+	// VoterTarget verifies the proposed or published voter template.
+	// +optional
+	VoterTarget string `json:"voterTarget,omitempty"`
+	// VoterCorrection permits a retry to replace a published target with mixed voter revisions.
+	// +optional
+	VoterCorrection bool `json:"voterCorrection,omitempty"`
+	// VoterFence invalidates conditional writes for an earlier proposal.
+	// +optional
+	VoterFence string `json:"voterFence,omitempty"`
+	// ReaderUID identifies the serving reader StatefulSet.
+	// +optional
+	ReaderUID string `json:"readerUID,omitempty"`
+	// ReaderSource identifies the reader template before this transition.
+	// +optional
+	ReaderSource string `json:"readerSource,omitempty"`
+	// ReaderTarget verifies the proposed or published reader template.
+	// +optional
+	ReaderTarget string `json:"readerTarget,omitempty"`
+}
 
 // UpgradeProgress tracks the state of an in-progress upgrade.
 type UpgradeProgress struct {
@@ -28,6 +86,10 @@ type UpgradeProgress struct {
 	// Older in-flight upgrades can omit it until an explicit retry is accepted.
 	// +optional
 	ExecutionID string `json:"executionID,omitempty"`
+	// Inputs preserves the accepted request while a later edit waits in spec.
+	// Older attempts can omit it.
+	// +optional
+	Inputs *RollingUpgradeInputs `json:"inputs,omitempty"`
 	// PreUpgradeSnapshotJobName identifies the successful snapshot Job for this
 	// rolling upgrade. The controller can resume after Kubernetes removes the Job.
 	// +optional
@@ -40,27 +102,42 @@ type UpgradeProgress struct {
 	// +optional
 	StartedAt *metav1.Time `json:"startedAt,omitempty"`
 	// CompletedAt records when the target workload passed the final rollout checks.
-	// AdminOps retains this checkpoint until the status controller publishes the target version.
+	// Lifecycle records this timestamp and the accepted version together before it releases the lock.
 	// +optional
 	CompletedAt *metav1.Time `json:"completedAt,omitempty"`
-	// CurrentPartition is the current StatefulSet partition value.
+	// CurrentPartition counts voters not yet observed Ready on the accepted revision.
+	// Older controllers reported the StatefulSet partition here.
 	CurrentPartition int32 `json:"currentPartition"`
 	// CompletedPods lists ordinals of pods that have been successfully upgraded.
 	// +optional
 	CompletedPods []int32 `json:"completedPods,omitempty"`
-	// LastStepDownTime records when the last leader step-down was performed.
+	// LastStepDownTime records when the controller first asked the voter being
+	// replaced to step down as leader. The operator clears it when that voter
+	// is upgraded.
 	// +optional
 	LastStepDownTime *metav1.Time `json:"lastStepDownTime,omitempty"`
 	// Failure is the structured rolling-upgrade failure status.
-	// When Failure.Reason is non-empty, the upgrade is considered failed.
+	// The upgrade has failed if Failure.Reason contains a non-whitespace character.
 	// +optional
 	// +nullable
 	// +kubebuilder:validation:Nullable
 	Failure *ControllerErrorStatus `json:"failure,omitempty"`
 }
 
-// ControllerErrorStatus captures a controller-scoped error signal that the status controller
-// can translate into high-level conditions.
+// FailureReason returns the rolling failure reason without surrounding whitespace.
+func (p *UpgradeProgress) FailureReason() string {
+	if p == nil || p.Failure == nil {
+		return ""
+	}
+	return strings.TrimSpace(p.Failure.Reason)
+}
+
+// Failed reports whether the attempt has a nonblank failure reason.
+func (p *UpgradeProgress) Failed() bool {
+	return p.FailureReason() != ""
+}
+
+// ControllerErrorStatus describes an error that Health can report in cluster conditions.
 type ControllerErrorStatus struct {
 	// Reason is a low-cardinality identifier for the error.
 	// +optional
@@ -73,7 +150,7 @@ type ControllerErrorStatus struct {
 	At *metav1.Time `json:"at,omitempty"`
 }
 
-// WorkloadControllerStatus holds status owned by the workload controller.
+// WorkloadControllerStatus records workload reconciliation progress.
 type WorkloadControllerStatus struct {
 	// PolicyRevision identifies the last complete built-in policy bundle verified
 	// or repaired successfully. This records reconciliation progress, not authorization.
@@ -84,7 +161,7 @@ type WorkloadControllerStatus struct {
 	// +optional
 	PolicyReconciliation *PolicyReconciliationStatus `json:"policyReconciliation,omitempty"`
 
-	// LastError is the last workload-controller error observed for this cluster.
+	// LastError records a workload reconciliation error.
 	// +optional
 	// +nullable
 	// +kubebuilder:validation:Nullable
@@ -115,9 +192,9 @@ type PolicyReconciliationStatus struct {
 	LastError *ControllerErrorStatus `json:"lastError,omitempty"`
 }
 
-// AdminOpsControllerStatus holds status owned by the adminops controller.
+// AdminOpsControllerStatus records errors from the operation phase of Lifecycle.
 type AdminOpsControllerStatus struct {
-	// LastError is the last adminops-controller error observed for this cluster.
+	// LastError records a backup or upgrade reconciliation error.
 	// +optional
 	// +nullable
 	// +kubebuilder:validation:Nullable
@@ -226,7 +303,8 @@ type BlueGreenValidationHookStatus struct {
 	TerminalObservedAt *metav1.Time `json:"terminalObservedAt,omitempty"`
 }
 
-// BlueGreenStatus tracks the lifecycle of the "Green" revision during blue/green upgrades.
+// BlueGreenStatus preserves the last handoff from an earlier operator.
+// A completed switch can retain an idle record that identifies the serving voters.
 type BlueGreenStatus struct {
 	// Phase is the current phase of the blue/green upgrade.
 	Phase BlueGreenPhase `json:"phase,omitempty"`
@@ -257,7 +335,7 @@ type BlueGreenStatus struct {
 	// GreenVersion records the Green target version or a verified change
 	// to the spelling of the running version. After promotion, it remains
 	// set in Idle until status.currentVersion records the promoted version.
-	// In Idle with GreenImage set, AdminOps clears both fields after Status
+	// In Idle with GreenImage set, Lifecycle clears both fields after it
 	// accepts the spelling or the request changes.
 	// +optional
 	GreenVersion string `json:"greenVersion,omitempty"`
@@ -267,10 +345,9 @@ type BlueGreenStatus struct {
 	GreenReplicas int32 `json:"greenReplicas,omitempty"`
 	// GreenRevision is the hash/name of the next cluster (if upgrade in progress).
 	GreenRevision string `json:"greenRevision,omitempty"`
-	// ManualPromotionRequired snapshots whether the current in-flight blue/green
-	// upgrade requires an explicit spec.upgrade.requests.promote request before
-	// promotion can proceed. It is derived from spec.upgrade.blueGreen.autoPromote
-	// when the upgrade starts.
+	// ManualPromotionRequired records whether the operator needs approval
+	// to promote Green. After the operator requires approval, enabling
+	// automatic promotion cannot remove this requirement for the attempt.
 	// +optional
 	ManualPromotionRequired bool `json:"manualPromotionRequired,omitempty"`
 	// StartTime is when the current phase began.
@@ -373,6 +450,16 @@ type BackupStatus struct {
 	// LastFailureTime is when the last backup failure was recorded.
 	// +optional
 	LastFailureTime *metav1.Time `json:"lastFailureTime,omitempty"`
+	// LastFailedJobUID identifies the latest failed backup Job counted in
+	// consecutiveFailures. A successful backup clears it.
+	// +optional
+	LastFailedJobUID types.UID `json:"lastFailedJobUID,omitempty"`
+	// LastFailedJobCreationTime orders failed Jobs after Kubernetes deletes the last counted Job.
+	// +optional
+	LastFailedJobCreationTime *metav1.Time `json:"lastFailedJobCreationTime,omitempty"`
+	// LastFailedJobName breaks ties between failed Jobs created in the same second.
+	// +optional
+	LastFailedJobName string `json:"lastFailedJobName,omitempty"`
 }
 
 // ReadReplicaStorageStatus captures observed storage state for the read-replica
@@ -390,23 +477,23 @@ type ReadReplicaStorageStatus struct {
 	StorageClassName string `json:"storageClassName,omitempty"`
 }
 
-// ReadReplicaStatus captures observed state for the read-replica pool.
+// ReadReplicaStatus reports the requested reader ordinals. An omitted
+// count means the operator could not determine it or readers are disabled.
+// A count of zero means the operator observed no matching readers.
 type ReadReplicaStatus struct {
-	// DesiredReplicas is the desired number of read replicas.
+	// DesiredReplicas reflects spec.readReplicas.replicas.
 	// +optional
 	DesiredReplicas int32 `json:"desiredReplicas,omitempty"`
-	// ReadyReplicas is the number of Ready read-replica Pods observed.
+	// ReadyReplicas counts Ready reader Pods in the current StatefulSet.
 	// +optional
-	ReadyReplicas int32 `json:"readyReplicas,omitempty"`
-	// RegisteredReplicas is the number of observed non-voter peers registered in
-	// Raft membership.
+	ReadyReplicas *int32 `json:"readyReplicas,omitempty"`
+	// RegisteredReplicas counts readers registered as non-voters in Raft.
 	// +optional
-	RegisteredReplicas int32 `json:"registeredReplicas,omitempty"`
-	// HealthyReplicas is the number of read-replica peers that are currently
-	// healthy according to the Raft Autopilot state endpoint.
+	RegisteredReplicas *int32 `json:"registeredReplicas,omitempty"`
+	// HealthyReplicas counts non-voting readers that Raft Autopilot reports as healthy.
 	// +optional
-	HealthyReplicas int32 `json:"healthyReplicas,omitempty"`
-	// Storage captures read-replica-specific storage observation state.
+	HealthyReplicas *int32 `json:"healthyReplicas,omitempty"`
+	// Storage describes the data claims for read replicas.
 	// +optional
 	Storage ReadReplicaStorageStatus `json:"storage,omitempty"`
 }
@@ -426,7 +513,42 @@ type ClusterRestoreStatus struct {
 	RestartCompletedAt *metav1.Time `json:"restartCompletedAt,omitempty"`
 }
 
-// DriftStatus tracks drift detection and correction events for a cluster.
+// VoterStatus reports the active voter pool. A missing count means Health
+// could not establish it. Zero means Health observed no matching replicas.
+type VoterStatus struct {
+	// PublishedReplicas is the size of the active voter pool published to Kubernetes.
+	// During a resize, this can differ from both spec.replicas and the upgrade target.
+	// A missing value means the operator could not confirm the publication.
+	// +kubebuilder:validation:Minimum=1
+	// +optional
+	PublishedReplicas *int32 `json:"publishedReplicas,omitempty"`
+	// ReadyReplicas counts Ready replicas reported by the active StatefulSet.
+	// +optional
+	ReadyReplicas *int32 `json:"readyReplicas,omitempty"`
+	// UpdatedReplicas counts Pods on the published template, regardless of readiness.
+	// +optional
+	UpdatedReplicas *int32 `json:"updatedReplicas,omitempty"`
+}
+
+// OpenBaoStatus reports initialization and service registration observations
+// for the active voter pool. Missing fields mean the observation is unavailable.
+type OpenBaoStatus struct {
+	// Initialized is true once the operator confirms initialization. Before
+	// confirmation, false requires all active voters to report uninitialized.
+	// +optional
+	Initialized *bool `json:"initialized,omitempty"`
+	// ReportedLeader names the only voter reporting active leadership. This
+	// observation does not establish Raft quorum.
+	// +optional
+	ReportedLeader string `json:"reportedLeader,omitempty"`
+	// Version is the unambiguous version reported by every active voter.
+	// +optional
+	Version string `json:"version,omitempty"`
+	// SealedReplicas counts sealed voters when every active voter reports seal state.
+	// +optional
+	SealedReplicas *int32 `json:"sealedReplicas,omitempty"`
+}
+
 // OpenBaoClusterStatus defines the observed state of an OpenBaoCluster.
 type OpenBaoClusterStatus struct {
 	// ObservedGeneration is the most recent metadata.generation that has been
@@ -442,12 +564,20 @@ type OpenBaoClusterStatus struct {
 	// ReadyReplicas is the number of replicas that are currently Ready.
 	// +optional
 	ReadyReplicas int32 `json:"readyReplicas,omitempty"`
+	// Voters reports the active voter pool separately from read replicas.
+	// +optional
+	Voters *VoterStatus `json:"voters,omitempty"`
+	// OpenBao reports observations from the active voter pool.
+	// +optional
+	OpenBao *OpenBaoStatus `json:"openbao,omitempty"`
 	// ReadReplicas captures observed state for the read-replica pool.
 	// +optional
 	// +nullable
 	// +kubebuilder:validation:Nullable
 	ReadReplicas *ReadReplicaStatus `json:"readReplicas,omitempty"`
-	// CurrentVersion is the OpenBao version currently running on the cluster.
+	// CurrentVersion is the version that Lifecycle established at installation
+	// or confirmed after the last completed upgrade. Individual voters can run
+	// different versions during an upgrade.
 	// +optional
 	CurrentVersion string `json:"currentVersion,omitempty"`
 	// AcceptedUpgradeStrategy is the upgrade strategy the operator has accepted
@@ -466,9 +596,13 @@ type OpenBaoClusterStatus struct {
 	// exists for this cluster (the root token was auto-revoked).
 	// +optional
 	SelfInitialized bool `json:"selfInitialized,omitempty"`
-	// Upgrade tracks the state of an in-progress upgrade (if any).
-	// When non-nil, an upgrade is in progress and the UpgradeManager is orchestrating
-	// the pod-by-pod rolling update with leader step-down.
+	// LastUpgrade is the most recent attempt with a confirmed outcome. It
+	// remains visible when a later attempt starts.
+	// +optional
+	LastUpgrade *UpgradeResult `json:"lastUpgrade,omitempty"`
+	// Upgrade is the rolling recovery checkpoint. For progress, read the
+	// Upgrading condition. The checkpoint can remain after an attempt
+	// finishes or fails.
 	// +optional
 	// +kubebuilder:validation:Nullable
 	Upgrade *UpgradeProgress `json:"upgrade,omitempty"`
@@ -487,10 +621,15 @@ type OpenBaoClusterStatus struct {
 	// +optional
 	// +kubebuilder:validation:Nullable
 	Restore *ClusterRestoreStatus `json:"restore,omitempty"`
-	// BlueGreen tracks the state of blue/green upgrades (if enabled).
+	// BlueGreen preserves the previous operator’s voter identity. A switch to
+	// RollingUpdate must finish on a compatible operator before an upgrade.
 	// +optional
 	// +kubebuilder:validation:Nullable
 	BlueGreen *BlueGreenStatus `json:"blueGreen,omitempty"`
+	// ControllerState holds recovery checkpoints for the operator. Clients
+	// use conditions and operation results to monitor the cluster.
+	// +optional
+	ControllerState *ClusterControllerState `json:"controllerState,omitempty"`
 	// OperationLock prevents concurrent long-running operations (upgrade/backup/restore)
 	// from acting on the same cluster at the same time.
 	// +optional
@@ -507,12 +646,12 @@ type OpenBaoClusterStatus struct {
 	// +optional
 	// +kubebuilder:validation:Nullable
 	BreakGlass *BreakGlassStatus `json:"breakGlass,omitempty"`
-	// Workload holds signals owned by the workload controller (infrastructure reconciliation).
+	// Workload records infrastructure reconciliation progress.
 	// +optional
 	// +nullable
 	// +kubebuilder:validation:Nullable
 	Workload *WorkloadControllerStatus `json:"workload,omitempty"`
-	// AdminOps holds signals owned by the adminops controller (upgrade + backup).
+	// AdminOps reports errors from the backup and upgrade workflows.
 	// +optional
 	// +nullable
 	// +kubebuilder:validation:Nullable
@@ -543,6 +682,10 @@ type OperationLockStatus struct {
 	// Holder is a stable identifier for the lock holder (controller/component).
 	// +optional
 	Holder string `json:"holder,omitempty"`
+	// RequestUID identifies the resource that owns this operation. Reusing
+	// a request name does not transfer ownership to the new object.
+	// +optional
+	RequestUID types.UID `json:"requestUID,omitempty"`
 	// Message provides human-readable context for why the lock is held.
 	// +optional
 	Message string `json:"message,omitempty"`

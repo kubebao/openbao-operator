@@ -1,0 +1,148 @@
+package rolling
+
+import (
+	"fmt"
+	"testing"
+
+	"github.com/go-logr/logr"
+	"github.com/stretchr/testify/require"
+	appsv1 "k8s.io/api/apps/v1"
+	batchv1 "k8s.io/api/batch/v1"
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/utils/ptr"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+
+	api "github.com/kubebao/openbao-operator/api/v1alpha1"
+	"github.com/kubebao/openbao-operator/internal/platform/constants"
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
+	workloadsvc "github.com/kubebao/openbao-operator/internal/service/workload"
+)
+
+func TestSnapshotHandoff(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		voters        int32
+		version       string
+		wantSnapshots int
+	}{
+		{name: "version change with one voter", voters: 1, version: "2.4.4", wantSnapshots: 1},
+		{name: "version change with three voters", voters: 3, version: "2.4.4", wantSnapshots: 1},
+		{name: "new image at the same version", voters: 3, version: "2.4.3"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			scheme := newSchemeWithRBAC()
+			cluster := newPreUpgradeSnapshotCluster()
+			cluster.Generation = 2
+			cluster.Spec.Profile = api.ProfileDevelopment
+			cluster.Spec.Version = tc.version
+			cluster.Spec.Replicas = tc.voters
+			original := fmt.Sprintf("openbao/openbao@sha256:%064x", 1)
+			desired := fmt.Sprintf("openbao/openbao@sha256:%064x", 2)
+			cluster.Spec.Image = desired
+			sts := &appsv1.StatefulSet{
+				ObjectMeta: metav1.ObjectMeta{
+					Name: portworkload.StableVoterStatefulSetName(cluster), Namespace: cluster.Namespace, UID: "set",
+					OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(cluster, api.GroupVersion.WithKind("OpenBaoCluster"))},
+					Annotations: map[string]string{
+						constants.AnnotationClusterGeneration: "2", constants.AnnotationResolvedMainImage: desired,
+						constants.AnnotationOpenBaoOwnerUID: string(cluster.UID), constants.AnnotationVoterTemplateVersion: tc.version,
+						constants.AnnotationVoterRolloutTemplate: fmt.Sprintf("%064x", 1),
+					},
+				},
+				Spec: appsv1.StatefulSetSpec{
+					ServiceName: cluster.Name, Replicas: ptr.To(tc.voters),
+					UpdateStrategy: appsv1.StatefulSetUpdateStrategy{
+						Type: appsv1.OnDeleteStatefulSetStrategyType,
+					},
+				},
+				Status: appsv1.StatefulSetStatus{ReadyReplicas: tc.voters, Replicas: tc.voters, CurrentRevision: "rev-a", UpdateRevision: "rev-a", UpdatedReplicas: tc.voters},
+			}
+			sts.Spec.Template.Spec.Containers = []corev1.Container{{Name: constants.ContainerBao, Image: desired}}
+			ca := &corev1.Secret{
+				ObjectMeta: metav1.ObjectMeta{Name: cluster.Name + constants.SuffixTLSCA, Namespace: cluster.Namespace},
+				Data:       map[string][]byte{"ca.crt": []byte("fake-ca")},
+			}
+			objects := make([]client.Object, 0, 3+int(tc.voters))
+			objects = append(objects, cluster, sts, ca)
+			for i := range int(tc.voters) {
+				pod := readyRollingTestPod(cluster, i, i == 0)
+				pod.Name = portworkload.StableVoterPodName(cluster, int32(i))
+				pod.Labels[appsv1.StatefulSetPodNameLabel] = pod.Name
+				pod.OwnerReferences = []metav1.OwnerReference{*metav1.NewControllerRef(sts, appsv1.SchemeGroupVersion.WithKind("StatefulSet"))}
+				pod.Spec.Containers = []corev1.Container{{Name: constants.ContainerBao, Image: original}}
+				adoptRetryResetObjects(cluster, sts, pod)
+				objects = append(objects, pod)
+			}
+			c := fake.NewClientBuilder().WithScheme(scheme).
+				WithObjects(objects...).WithStatusSubresource(&api.OpenBaoCluster{}).
+				WithReturnManagedFields().WithInterceptorFuncs(interceptor.Funcs{Create: assignSnapshotUID}).Build()
+			manager := newManagerWithClientFactory(c, scheme, snapshotBackups(c), rollingTestClientFactory(), nil).
+				WithAdminOpsStatusMutator(testAdminOpsMutator(c)).WithRolloutManager(renderingRollout{})
+			spec := workloadsvc.StatefulSetSpec{Replicas: tc.voters, Image: desired}
+			plan := workloadsvc.AssessVoters(cluster, sts, spec)
+			require.Equal(t, tc.wantSnapshots > 0, plan.PreparingUpgrade())
+			if plan.PreparingUpgrade() {
+				manager = manager.WithCandidate(publishedCandidate(t, sts))
+			}
+			_, err := manager.Reconcile(t.Context(), logr.Discard(), cluster)
+			require.NoError(t, err)
+			jobs := &batchv1.JobList{}
+			require.NoError(t, c.List(t.Context(), jobs, client.InNamespace(cluster.Namespace)))
+			require.Len(t, jobs.Items, tc.wantSnapshots)
+			for i := range jobs.Items {
+				require.Nil(t, jobs.Items[i].Spec.TTLSecondsAfterFinished)
+				container := jobs.Items[i].Spec.Template.Spec.Containers[0]
+				require.Contains(t, container.Env, corev1.EnvVar{Name: constants.EnvStatefulSetName, Value: sts.Name})
+			}
+			require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(sts), sts))
+			require.Equal(t, appsv1.OnDeleteStatefulSetStrategyType, sts.Spec.UpdateStrategy.Type)
+			require.Nil(t, cluster.Status.Upgrade)
+			if tc.wantSnapshots != 0 {
+				resumeAfterSnapshotExpiry(t, c, cluster, &jobs.Items[0])
+			}
+		})
+	}
+}
+
+func resumeAfterSnapshotExpiry(t *testing.T, c client.WithWatch, cluster *api.OpenBaoCluster, job *batchv1.Job) {
+	t.Helper()
+	ctx := t.Context()
+	jobKey := client.ObjectKeyFromObject(job)
+	job.Status = batchv1.JobStatus{Succeeded: 1, Conditions: []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}}}
+	require.NoError(t, c.Status().Update(ctx, job))
+	// Cleanup can run after a stale controller missed the lock acquisition.
+	stale := cluster.DeepCopy()
+	stale.Status.OperationLock = nil
+	require.NoError(t, NewManager(c, c.Scheme(), nil, nil).stopOrExpireSnapshotJobs(ctx, stale))
+	require.NoError(t, c.Get(ctx, jobKey, job))
+	require.Nil(t, job.Spec.TTLSecondsAfterFinished)
+	reconcile := func() {
+		t.Helper()
+		require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(cluster), cluster))
+		manager := newManagerWithClientFactory(c, c.Scheme(), snapshotBackups(c), rollingTestClientFactory(), nil).
+			WithAdminOpsStatusMutator(testAdminOpsMutator(c)).WithRolloutManager(renderingRollout{})
+		if cluster.Status.Upgrade == nil {
+			sts := &appsv1.StatefulSet{}
+			require.NoError(t, c.Get(ctx, client.ObjectKey{Namespace: cluster.Namespace, Name: portworkload.StableVoterStatefulSetName(cluster)}, sts))
+			manager = manager.WithCandidate(publishedCandidate(t, sts))
+		}
+		_, err := manager.Reconcile(ctx, logr.Discard(), cluster)
+		require.NoError(t, err)
+		require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(cluster), cluster))
+		require.NotNil(t, cluster.Status.Upgrade)
+		require.Equal(t, jobKey.Name, cluster.Status.Upgrade.PreUpgradeSnapshotJobName)
+	}
+	reconcile()
+	require.NoError(t, c.Get(ctx, jobKey, job))
+	require.NotNil(t, job.Spec.TTLSecondsAfterFinished)
+	require.NoError(t, c.Delete(ctx, job))
+	require.True(t, apierrors.IsNotFound(c.Get(ctx, jobKey, &batchv1.Job{})), "Job must be absent before resume")
+	reconcile()
+	jobs := &batchv1.JobList{}
+	require.NoError(t, c.List(ctx, jobs, client.InNamespace(cluster.Namespace)))
+	require.Empty(t, jobs.Items, "recreated snapshot after a successful Job expired")
+}

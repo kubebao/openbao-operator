@@ -1,0 +1,7 @@
+{{ with .OutputFormats.Get "Markdown" }}
+  <div class="article-formats">
+    <a href="{{ .RelPermalink }}" type="text/markdown" data-markdown-link>View as Markdown</a>
+    <button type="button" data-markdown-copy hidden>Copy as Markdown</button>
+    <span role="status"></span>
+  </div>
+{{ end }}

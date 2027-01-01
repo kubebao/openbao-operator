@@ -3,6 +3,8 @@ title: Admission guardrails
 description: Keep the operator's required admission policies enforced and understand which actions they protect.
 weight: 4
 verifiedBy:
+  - config/policy/openbao-validate-openbaocluster.yaml
+  - config/policy/openbao-lock-managed-resource-mutations.yaml
   - charts/openbao-operator/templates/admission
   - charts/openbao-operator/templates/controller/deployment.yaml
   - charts/openbao-operator/templates/provisioner/deployment.yaml
@@ -109,12 +111,21 @@ An identity that can edit `OpenBaoCluster` still needs explicit authority for hi
 delegated verbs for operations such as network publication, restore, custom executables, cloud identities, image
 trust roots, referenced ServiceAccounts, StorageClasses, Gateways, IngressClasses, Secrets, and PVCs.
 
+Admission accepts only `RollingUpdate` for OpenBao upgrades. Omitting the strategy selects that default.
+An update cannot switch a cluster whose previous spec or accepted strategy still selects BlueGreen.
+Admission also rejects `spec.upgrade.blueGreen` and nonempty `spec.upgrade.requests.promote` or
+`spec.upgrade.requests.rollback`.
+[Complete and verify the switch](../../operate/upgrade-operator/#switch-to-rollingupdate-before-upgrading)
+on a compatible operator before installing these policies.
+
 Admission also requires owner references or operator-written owner-UID provenance before operator identities mutate
 or delete deterministic child resources. This blocks a pre-created object with the expected name from being adopted
 silently.
 
-Use [operator authorization](../../configure/operator-authorization/) for grant examples and
-[tenant boundaries](../tenant-boundaries/) for the controller/provisioner authority split.
+Check the [tenant role binding](../tenant-boundaries/#bind-tenant-users-deliberately) first. Then check the
+Kubernetes permissions for the requested change. For example, [publishing a route](../../configure/expose/#preserve-delegated-authority)
+and [delegating backup settings](../../operate/backups/#delegate-configuration-safely) require different grants.
+Changing an OpenBao policy cannot resolve a Kubernetes admission denial.
 
 ## Trust CSI provisioner ServiceAccounts
 
@@ -227,9 +238,9 @@ RBAC permission to update Pods.
 
 The allowance applies only to updates of existing Pods with the operator's managed labels and a controller UID
 reference. OpenBao server Pods require a StatefulSet controller reference. Helper Pods require a Job controller
-reference and component `backup`, `restore`, `upgrade`, `upgrade-snapshot`, or `validation-hook`. This includes
-backup, restore, upgrade, pre-upgrade snapshot, retention, and validation hook Jobs. It preserves an owner-UID
-annotation when present. It can add, change, or remove the configured annotations. Pod spec, status, labels, owner
+reference and component `backup`, `restore`, `upgrade`, or `upgrade-snapshot`. This includes backup, restore,
+upgrade, pre-upgrade snapshot, and retention Jobs. The allowance preserves an owner-UID annotation when present.
+It can add, change, or remove the configured annotations. Pod spec, status, labels, owner
 references, finalizers, deletion metadata, and all other annotations must remain unchanged. It grants no Pod creation
 or deletion and no access to other resource kinds.
 Annotation keys under `openbao.org/`, `vcluster.loft.sh/`, `kubernetes.io/`, `k8s.io/`, or subdomains of the two

@@ -23,6 +23,7 @@ import (
 	operatorerrors "github.com/kubebao/openbao-operator/internal/platform/errors"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
+	workloadsvc "github.com/kubebao/openbao-operator/internal/service/workload"
 )
 
 type scaleDownResumeClusterChange struct {
@@ -58,9 +59,6 @@ func scaleDownResumeClusterChanges() []scaleDownResumeClusterChange {
 		{name: "active voter revision", setup: withBlueGreen, mutate: func(c *openbaov1alpha1.OpenBaoCluster) { c.Status.BlueGreen.BlueRevision = "other" }},
 		{name: "blue-green phase", setup: withBlueGreen, mutate: func(c *openbaov1alpha1.OpenBaoCluster) { c.Status.BlueGreen.Phase = openbaov1alpha1.PhaseSyncing }},
 		{name: "blue-green attempt", setup: withBlueGreen, mutate: func(c *openbaov1alpha1.OpenBaoCluster) { c.Status.BlueGreen.OperationID = "operation-2" }},
-		{name: "legacy voter revision", setup: withBlueGreen, mutate: func(c *openbaov1alpha1.OpenBaoCluster) {
-			c.Status.BlueGreen.BlueControllerRevision = "replacement-controller"
-		}},
 		{name: "reader drain cancelled", setup: func(f *scaleDownResumeFixture) {
 			withBlueGreen(f)
 			f.cluster.Status.BlueGreen.Phase = openbaov1alpha1.PhaseSyncing
@@ -107,6 +105,18 @@ func scaleDownResumeClusterChanges() []scaleDownResumeClusterChange {
 		{name: "pause", metadata: true, mutate: func(c *openbaov1alpha1.OpenBaoCluster) { c.Spec.Paused = true; c.Generation++ }},
 		{name: "downgrade", mutate: func(c *openbaov1alpha1.OpenBaoCluster) { c.Status.CurrentVersion = "2.7.0" }},
 	}
+}
+
+func TestScaleDownDetectsRollingFailureChanges(t *testing.T) {
+	r := &infraReconciler{}
+	c := &openbaov1alpha1.OpenBaoCluster{}
+	c.Status.Upgrade = &openbaov1alpha1.UpgradeProgress{}
+	before := r.scaleDownDecision(c)
+	c.Status.Upgrade.Failure = &openbaov1alpha1.ControllerErrorStatus{}
+	empty := r.scaleDownDecision(c)
+	require.NotEqual(t, before, empty)
+	c.Status.Upgrade.Failure.Reason = "PodNotReady"
+	require.NotEqual(t, empty, r.scaleDownDecision(c))
 }
 
 func TestScaleDownResumeClusterDecision(t *testing.T) {
@@ -174,6 +184,53 @@ func TestScaleDownResumeClusterDecision(t *testing.T) {
 	}
 }
 
+func TestTopologyDuringRollingReduction(t *testing.T) {
+	f := newScaleDownResumeFixture(t, false, -1)
+	f.cluster.Status.Upgrade = &openbaov1alpha1.UpgradeProgress{
+		ExecutionID: "attempt", TargetVersion: f.cluster.Spec.Version, CurrentPartition: 3,
+		Inputs: &openbaov1alpha1.RollingUpgradeInputs{Replicas: 3, Image: f.cluster.Spec.Image},
+	}
+	c := f.client(t, interceptor.Funcs{})
+	r := NewInfraReconciler(InfraDependencies{Kubernetes: InfraKubernetesRuntime{Client: c, APIReader: c}})
+	observed := f.cluster
+	require.EqualValues(t, 3, r.scaleDownDecision(observed).voter.replicas)
+	require.NoError(t, r.checkTopology(t.Context(), observed))
+	current := &openbaov1alpha1.OpenBaoCluster{}
+	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(f.cluster), current))
+	require.EqualValues(t, 1, current.Spec.Replicas)
+	current.Status.Upgrade.Inputs.Image = "different"
+	require.NoError(t, c.Status().Update(t.Context(), current))
+	require.ErrorIs(t, r.checkTopology(t.Context(), observed), errScaleDownChanged)
+}
+
+func TestWaitForUncertainVotersBeforeUpgrade(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		change func(*portopenbao.RaftConfiguration)
+		wait   bool
+	}{
+		{name: "present"},
+		{name: "custom node ID", change: func(c *portopenbao.RaftConfiguration) { c.Servers[2].NodeID = "random-id" }},
+		{name: "nonvoter", wait: true, change: func(c *portopenbao.RaftConfiguration) { c.Servers[2].Voter = false }},
+		{name: "foreign service", wait: true, change: func(c *portopenbao.RaftConfiguration) { c.Servers[2].Address = "resume-2.other.default.svc:8201" }},
+		{name: "duplicate", wait: true, change: func(c *portopenbao.RaftConfiguration) { c.Servers = append(c.Servers, c.Servers[2]) }},
+		{name: "other voter missing", wait: true, change: func(c *portopenbao.RaftConfiguration) { c.Servers = c.Servers[1:] }},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newScaleDownResumeFixture(t, false, -1)
+			cfg := &f.membership.config.Config
+			cfg.Servers = append(cfg.Servers, portopenbao.RaftServer{NodeID: "resume-2", Address: "resume-2.resume.default.svc:8201", Voter: true})
+			if tt.change != nil {
+				tt.change(cfg)
+			}
+			r := NewInfraReconciler(InfraDependencies{ScaleDown: InfraScaleDownRuntime{Membership: f.membership}})
+			wait, err := r.recoverBeforeUpgrade(t.Context(), logr.Discard(), f.cluster, f.voters)
+			require.NoError(t, err)
+			require.Equal(t, tt.wait, wait)
+		})
+	}
+}
+
 func TestScaleDownRequiresCurrentCluster(t *testing.T) {
 	f := newScaleDownResumeFixture(t, false, -1)
 	cached := f.client(t, interceptor.Funcs{})
@@ -186,8 +243,8 @@ func TestScaleDownRequiresCurrentCluster(t *testing.T) {
 	r := &infraReconciler{deps: InfraDependencies{Kubernetes: InfraKubernetesRuntime{
 		Client: cached, APIReader: f.client(t, interceptor.Funcs{}),
 	}}}
-	require.ErrorIs(t, r.checkScaleDown(t.Context(), observed), errScaleDownChanged)
-	require.ErrorIs(t, r.checkScaleDown(t.Context(), f.cluster), errScaleDownChanged)
+	require.ErrorIs(t, r.checkTopology(t.Context(), observed), errScaleDownChanged)
+	require.ErrorIs(t, r.checkTopology(t.Context(), f.cluster), errScaleDownChanged)
 	_, err := r.currentScaleDownCluster(t.Context(), observed, finishTwoToOne)
 	require.NoError(t, err)
 	_, err = r.currentScaleDownCluster(t.Context(), f.cluster, finishTwoToOne)
@@ -199,11 +256,11 @@ func TestScaleDownRequiresCurrentCluster(t *testing.T) {
 			return readErr
 		},
 	})
-	err = r.checkScaleDown(t.Context(), observed)
+	err = r.checkTopology(t.Context(), observed)
 	require.ErrorIs(t, err, readErr)
 	require.True(t, operatorerrors.IsTransientKubernetesAPI(err))
 	readErr = apierrors.NewNotFound(openbaov1alpha1.GroupVersion.WithResource("openbaoclusters").GroupResource(), observed.Name)
-	require.ErrorIs(t, r.checkScaleDown(t.Context(), observed), errScaleDownChanged)
+	require.ErrorIs(t, r.checkTopology(t.Context(), observed), errScaleDownChanged)
 }
 
 func TestScaleDownPreparedReadRetries(t *testing.T) {
@@ -239,7 +296,7 @@ func TestScaleDownPreparedReadRetries(t *testing.T) {
 				},
 			})
 			r := &infraReconciler{deps: InfraDependencies{Kubernetes: InfraKubernetesRuntime{Client: c, APIReader: c}}}
-			target := guardedStatefulSet{sts: f.sts, spec: r.computeStatefulSetSpec(logr.Discard(), f.cluster, "", "")}
+			target := guardedStatefulSet{sts: f.sts, spec: r.computeStatefulSetSpec(f.cluster, "", "")}
 			err := r.patchPreparedDecrement(t.Context(), f.cluster, target, tc.action)
 			require.ErrorIs(t, err, tc.err)
 			require.Equal(t, tc.reads, reads)
@@ -247,7 +304,7 @@ func TestScaleDownPreparedReadRetries(t *testing.T) {
 	}
 }
 
-func TestScaleDownStartupErrorDuringFrozenPublication(t *testing.T) {
+func TestScaleDownStartupErrorDuringHeldPublication(t *testing.T) {
 	for _, tc := range []struct {
 		name, reason string
 		requested    int32
@@ -264,11 +321,12 @@ func TestScaleDownStartupErrorDuringFrozenPublication(t *testing.T) {
 			previous := &openbaov1alpha1.ControllerErrorStatus{Reason: tc.reason}
 			c.Status.Workload = &openbaov1alpha1.WorkloadControllerStatus{LastError: previous}
 			voters := guardedStatefulSet{sts: &appsv1.StatefulSet{}}
-			// A frozen publication can temporarily keep the live count even
+			// An active rollout can temporarily keep the live count even
 			// when the user has requested fewer voters.
 			voters.spec.Replicas = 3
 			voters.sts.Spec.Replicas = &voters.spec.Replicas
-			wait, err := (&infraReconciler{}).reconcileBeforeVoterScaleDown(t.Context(), logr.Discard(), &c, voters)
+			wait, err := (&infraReconciler{}).prepareVoters(t.Context(), logr.Discard(), &c, voters,
+				workloadsvc.VoterChange{Replicas: 3, Action: workloadsvc.ReconcileVoters})
 			require.NoError(t, err)
 			require.False(t, wait)
 			if tc.cleared {
@@ -290,6 +348,7 @@ func TestScaleDownOwnerCheckSkipsMaintenance(t *testing.T) {
 		{name: "stale ownership check", paused: true, wantErr: errScaleDownChanged},
 		{name: "record owner UID"},
 		{name: "wait for publication", rollout: true},
+		{name: "publication wait after pause", rollout: true, paused: true, wantErr: errScaleDownChanged},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newScaleDownResumeFixture(t, false, -1)
@@ -313,13 +372,14 @@ func TestScaleDownOwnerCheckSkipsMaintenance(t *testing.T) {
 			}
 			c := f.client(t, interceptor.Funcs{})
 			r := &infraReconciler{deps: InfraDependencies{Kubernetes: InfraKubernetesRuntime{Client: c, APIReader: c}}}
-			voters := guardedStatefulSet{sts: f.sts, spec: r.computeStatefulSetSpec(logr.Discard(), observed, "", "")}
-			wait, err := r.reconcileBeforeVoterScaleDown(t.Context(), logr.Discard(), observed, voters)
+			voters := guardedStatefulSet{sts: f.sts, spec: r.computeStatefulSetSpec(observed, "", "")}
+			wait, err := r.prepareVoters(t.Context(), logr.Discard(), observed, voters,
+				workloadsvc.VoterChange{Replicas: voters.spec.Replicas})
 			require.ErrorIs(t, err, tc.wantErr)
 			require.True(t, wait)
 			stored := &appsv1.StatefulSet{}
 			require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(reader), stored))
-			if tc.rollout {
+			if tc.rollout && !tc.paused {
 				require.Equal(t, "true", stored.Annotations[constants.AnnotationMaintenance])
 			} else {
 				require.Equal(t, reader.ResourceVersion, stored.ResourceVersion, "ownership checks must leave readers unchanged")
@@ -335,7 +395,7 @@ func TestScaleDownGenerationChangeRequiresConfirmedRemoval(t *testing.T) {
 	f.cluster.Spec.Maintenance = &openbaov1alpha1.MaintenanceConfig{Enabled: true}
 	r := &infraReconciler{}
 	r.deps.Kubernetes.APIReader = f.client(t, interceptor.Funcs{})
-	require.ErrorIs(t, r.checkScaleDown(t.Context(), observed), errScaleDownChanged)
+	require.ErrorIs(t, r.checkTopology(t.Context(), observed), errScaleDownChanged)
 	_, err := r.currentScaleDownCluster(t.Context(), observed, finishTwoToOne)
 	require.NoError(t, err)
 }
@@ -366,8 +426,16 @@ func TestScaleDownBackupLockChanges(t *testing.T) {
 		{"restore already reserved", restore, restore, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			require.False(t, requireSameOperation.permitsLock(tc.before, tc.live))
-			require.Equal(t, tc.canFinish, finishTwoToOne.permitsLock(tc.before, tc.live))
+			observed := newScaleDownResumeFixture(t, false, -1).cluster
+			observed.Status.OperationLock = tc.before
+			current := observed.DeepCopy()
+			current.Status.OperationLock = tc.live
+			require.False(t, requireSameOperation.permitsDecrement(observed, current))
+			require.Equal(t, tc.canFinish, finishTwoToOne.permitsDecrement(observed, current))
+			current.Generation++
+			require.Equal(t, tc.canFinish, finishTwoToOne.permitsDecrement(observed, current))
+			current.Spec.Replicas++
+			require.False(t, finishTwoToOne.permitsDecrement(observed, current))
 		})
 	}
 }

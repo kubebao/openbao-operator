@@ -34,21 +34,21 @@ func TestParse(t *testing.T) {
 	}
 }
 
-func TestParseStrategySwitch(t *testing.T) {
+func TestRollingUpgradeSequenceCompatibility(t *testing.T) {
 	for _, tc := range []struct {
 		name, sequence, wantErr string
 	}{
 		{name: "default", sequence: DefaultSequence},
-		{name: "rolling boundary after legacy BlueGreen", sequence: "2.4.4,2.5.5,2.6.5", wantErr: "RollingUpdate step"},
+		{name: "second step crosses the protocol boundary", sequence: "2.4.4,2.5.5,2.6.5", wantErr: "RollingUpdate step"},
 		{name: "modern", sequence: "2.6.4,2.7.0,2.7.1"},
 		{name: "same forwarding generation", sequence: "2.6.0-rc.1,2.6.0,2.6.4"},
-		{name: "crossing boundary", sequence: "2.5.5,2.6.4,2.7.1", wantErr: "BlueGreen step"},
-		{name: "prerelease boundary", sequence: "2.5.5,2.6.0-rc.1,2.6.4", wantErr: "BlueGreen step"},
-		{name: "next major boundary", sequence: "2.5.5,3.0.0,3.0.1", wantErr: "BlueGreen step"},
+		{name: "crossing boundary", sequence: "2.5.5,2.6.4,2.7.1", wantErr: "RollingUpdate step"},
+		{name: "prerelease boundary", sequence: "2.5.5,2.6.0-rc.1,2.6.4", wantErr: "RollingUpdate step"},
+		{name: "next major boundary", sequence: "2.5.5,3.0.0,3.0.1", wantErr: "RollingUpdate step"},
 		{name: "invalid sequence", sequence: "2.6.4,2.7.1", wantErr: "requires three"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := ParseStrategySwitch(tc.sequence)
+			_, err := Parse(tc.sequence)
 			if tc.wantErr != "" {
 				require.ErrorContains(t, err, tc.wantErr)
 			} else {

@@ -144,7 +144,7 @@ func TestPreparedRestoreLosesDefaultRoleWithoutToken(t *testing.T) {
 	initial := f.cluster(t)
 	initial.Spec.SelfInit = &api.SelfInitConfig{Enabled: true, OIDC: &api.SelfInitOIDCConfig{Enabled: true}}
 	manager := NewManager(f.client, f.scheme, nil, nil, "")
-	_, result, err := manager.validateExecutionReadiness(t.Context(), testLogger(), f.restore(t), initial)
+	_, result, err := manager.reconcileExecutionReadiness(t.Context(), testLogger(), f.restore(t), initial)
 	require.NoError(t, err)
 	require.Nil(t, result)
 

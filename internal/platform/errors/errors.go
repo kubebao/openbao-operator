@@ -11,9 +11,11 @@ import (
 	"syscall"
 	"time"
 
+	"golang.org/x/net/http2"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	meta "k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/runtime"
+	utilnet "k8s.io/apimachinery/pkg/util/net"
 )
 
 // ReasonedError wraps an error with a low-cardinality reason string that can be
@@ -258,10 +260,7 @@ func WrapPermanentPrerequisitesMissing(err error) error {
 
 // IsTransient checks if an error is transient (should be retried).
 func IsTransient(err error) bool {
-	return IsTransientConnection(err) ||
-		IsTransientRemoteOverloaded(err) ||
-		IsTransientClusterState(err) ||
-		IsTransientKubernetesAPI(err)
+	return TransientDelay(err) > 0
 }
 
 // IsPermanent checks if an error is permanent (requires user intervention).
@@ -274,55 +273,37 @@ func IsPermanent(err error) bool {
 	return errors.Is(err, ErrPermanentConfig) || errors.Is(err, ErrPermanentPrerequisitesMissing)
 }
 
-// ShouldRequeue determines if an error should trigger a requeue.
-// Transient errors should requeue; permanent errors should not.
-// Returns (shouldRequeue, requeueAfter).
-func ShouldRequeue(err error) (bool, time.Duration) {
-	if err == nil {
-		return false, 0
+// TransientDelay returns the fixed delay for a transient error. A zero delay
+// leaves permanent error policy and controller backoff to the caller.
+func TransientDelay(err error) time.Duration {
+	// A joined error can match several classes. Connection failures take
+	// precedence over overload, which takes precedence over convergence.
+	switch {
+	case IsTransientConnection(err):
+		return 5 * time.Second
+	case IsTransientRemoteOverloaded(err):
+		return 15 * time.Second
+	case IsTransientClusterState(err), IsTransientKubernetesAPI(err):
+		return 5 * time.Second
+	default:
+		return 0
 	}
-
-	if IsTransient(err) {
-		// For transient connection errors, requeue with a short delay
-		if IsTransientConnection(err) {
-			return true, 5 * time.Second
-		}
-		// For remote overloaded errors, requeue with a longer delay to reduce pressure
-		if IsTransientRemoteOverloaded(err) {
-			return true, 15 * time.Second
-		}
-		// For transient cluster convergence states, requeue with a short delay
-		if IsTransientClusterState(err) {
-			return true, 5 * time.Second
-		}
-		// For transient Kubernetes API errors, requeue with a short delay
-		if IsTransientKubernetesAPI(err) {
-			return true, 5 * time.Second
-		}
-	}
-
-	// Permanent errors should not requeue automatically
-	if IsPermanent(err) {
-		return false, 0
-	}
-
-	// For unknown errors, default to requeue (controller-runtime will handle backoff)
-	return true, 0
 }
 
-// IsCRDMissingError checks if an error indicates that a CRD is not installed.
-// This is a permanent configuration error that requires user intervention.
+// IsCRDMissingError reports a missing resource API or an unregistered kind.
 func IsCRDMissingError(err error) bool {
 	if err == nil {
 		return false
 	}
 
-	if meta.IsNoMatchError(err) || isRuntimeNotRegisteredError(err) {
-		return true
+	// A denial or a wrapper can quote the discovery error. For a Kubernetes
+	// status, only a 404 describing the missing endpoint counts.
+	const missing = "could not find the requested resource"
+	var status apierrors.APIStatus
+	if errors.As(err, &status) {
+		return apierrors.IsNotFound(err) && strings.Contains(strings.ToLower(status.Status().Message), missing)
 	}
-
-	errStr := strings.ToLower(err.Error())
-	return strings.Contains(errStr, "could not find the requested resource")
+	return meta.IsNoMatchError(err) || isRuntimeNotRegisteredError(err)
 }
 
 func isRuntimeNotRegisteredError(err error) bool {
@@ -332,4 +313,18 @@ func isRuntimeNotRegisteredError(err error) bool {
 		}
 	}
 	return false
+}
+
+// IsInterruptedResponse reports a connection failure that can obscure the outcome of an API request.
+func IsInterruptedResponse(err error) bool {
+	// An API status can quote a connection failure in its message.
+	var status apierrors.APIStatus
+	if errors.As(err, &status) {
+		return false
+	}
+	// Once the headers arrive, client-go can return a wrapped stream
+	// reset or a closed connection while reading the response body.
+	var streamErr http2.StreamError
+	return IsTransientConnection(err) || errors.As(err, &streamErr) ||
+		utilnet.IsProbableEOF(err) || utilnet.IsHTTP2ConnectionLost(err)
 }

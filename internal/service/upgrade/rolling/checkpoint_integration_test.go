@@ -12,7 +12,6 @@ import (
 	"github.com/stretchr/testify/require"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/tools/events"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -34,7 +33,7 @@ func TestRollingCheckpointWrites(t *testing.T) {
 			ControllerJWTMode: api.ControllerJWTModeTarget, Storage: api.StorageConfig{Size: "10Gi"},
 			InitContainer: &api.InitContainerConfig{Image: "openbao/openbao-init:latest"},
 			TLS:           api.TLSConfig{Enabled: true, RotationPeriod: "720h"},
-			Upgrade:       &api.UpgradeConfig{JWTAuthRole: "upgrade", Requests: &api.UpgradeRequestConfig{Retry: "retry-a"}},
+			Upgrade:       &api.UpgradeConfig{Requests: &api.UpgradeRequestConfig{Retry: "retry-a"}},
 		}}
 		require.NoError(t, live.Create(ctx, cluster))
 		cluster.Status.Initialized, cluster.Status.CurrentVersion = true, fromVersion
@@ -53,7 +52,9 @@ func TestRollingCheckpointWrites(t *testing.T) {
 			// the checkpoint after its first status read to force a real conflict.
 			changed := false
 			c := interceptor.NewClient(live, interceptor.Funcs{
-				SubResourceApply: func(ctx context.Context, c client.Client, sub string, obj runtime.ApplyConfiguration, opts ...client.SubResourceApplyOption) error {
+				SubResourcePatch: func(ctx context.Context, c client.Client, sub string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
+					require.Equal(t, "status", sub)
+					require.IsType(t, &api.OpenBaoCluster{}, obj)
 					if !changed {
 						changed = true
 						current := &api.OpenBaoCluster{}
@@ -69,7 +70,7 @@ func TestRollingCheckpointWrites(t *testing.T) {
 						}
 						require.NoError(t, live.Status().Update(ctx, current))
 					}
-					return c.SubResource(sub).Apply(ctx, obj, opts...)
+					return c.SubResource(sub).Patch(ctx, obj, patch, opts...)
 				},
 			})
 			recorder := events.NewFakeRecorder(4)
@@ -103,7 +104,7 @@ func TestRollingCheckpointWrites(t *testing.T) {
 		report bool
 	}{
 		{loss: lostReadBack, report: true},
-		{loss: "apply-response", report: true},
+		{loss: "patch-response", report: true},
 		{loss: "replay", replay: true, report: true},
 		{loss: "replay-changed", replay: true},
 		{loss: "unconfirmed"},
@@ -121,13 +122,15 @@ func TestRollingCheckpointWrites(t *testing.T) {
 			attempted := false
 			reads := 0
 			c := interceptor.NewClient(live, interceptor.Funcs{
-				SubResourceApply: func(ctx context.Context, c client.Client, sub string, obj runtime.ApplyConfiguration, opts ...client.SubResourceApplyOption) error {
+				SubResourcePatch: func(ctx context.Context, c client.Client, sub string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
+					require.Equal(t, "status", sub)
+					require.IsType(t, &api.OpenBaoCluster{}, obj)
 					require.False(t, attempted, "an ambiguous write must not be repeated")
 					if loss == "rejected" {
 						attempted = true
 						return apierrors.NewBadRequest("rejected failure checkpoint")
 					}
-					if err := c.SubResource(sub).Apply(ctx, obj, opts...); err != nil {
+					if err := c.SubResource(sub).Patch(ctx, obj, patch, opts...); err != nil {
 						return err
 					}
 					attempted = true
@@ -136,7 +139,7 @@ func TestRollingCheckpointWrites(t *testing.T) {
 					}
 					if tc.replay {
 						// Model the conflict client-go returns when it replays the saved
-						// apply with its original resource version after Retry-After.
+						// patch with its original resource version after Retry-After.
 						resource := api.GroupVersion.WithResource("openbaoclusters").GroupResource()
 						return apierrors.NewConflict(resource, cluster.Name, errors.New("stale resource version"))
 					}
@@ -208,7 +211,7 @@ func TestRollingCheckpointWrites(t *testing.T) {
 				if !changed {
 					changed = true
 					return testAdminOpsMutator(live)(ctx, cluster.DeepCopy(), func(current *api.OpenBaoCluster) error {
-						upgrade.MarkRetryRequestHandled(&current.Status, "retry-b")
+						require.NoError(t, upgrade.RecordRetry(current.Status.UpgradeRequests, &current.Status, "retry-b"))
 						return nil
 					}, adminops.RespectOwnership)
 				}
@@ -216,7 +219,9 @@ func TestRollingCheckpointWrites(t *testing.T) {
 			},
 		})
 		m := &Manager{adminOpsMutator: testAdminOpsMutator(c)}
-		err := m.patchRetryStatus(ctx, cluster, "retry-a")
+		err := m.commitProgress(ctx, cluster, func(live *api.OpenBaoCluster) error {
+			return acceptRetry(cluster, live, "retry-a", "new-attempt", attemptInputs(cluster, 3))
+		})
 		require.True(t, changed)
 		got := &api.OpenBaoCluster{}
 		require.NoError(t, live.Get(ctx, client.ObjectKeyFromObject(cluster), got))
@@ -243,9 +248,11 @@ func TestRollingCheckpointWrites(t *testing.T) {
 			require.NoError(t, live.Status().Update(ctx, cluster, client.FieldOwner("earlier-writer")))
 			m := &Manager{client: live, reader: live, adminOpsMutator: testAdminOpsMutator(live)}
 			if retrying {
-				require.NoError(t, m.patchRetryStatus(ctx, cluster, "retry-a"))
+				require.NoError(t, m.commitProgress(ctx, cluster, func(live *api.OpenBaoCluster) error {
+					return acceptRetry(cluster, live, "retry-a", "new-attempt", attemptInputs(cluster, 3))
+				}))
 			} else {
-				require.NoError(t, m.clearRetiredUpgrade(ctx, cluster, ""))
+				require.NoError(t, m.clearRetiredUpgrade(ctx, cluster))
 			}
 			// The next ordinary AdminOps apply must preserve the committed transition.
 			require.NoError(t, m.adminOpsMutator(ctx, cluster, func(obj *api.OpenBaoCluster) error {

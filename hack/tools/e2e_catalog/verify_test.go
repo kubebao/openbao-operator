@@ -40,9 +40,8 @@ func TestVerifyE2EManifestIsReadOnlyAndUsesFreshCatalog(t *testing.T) {
 		want  string // Empty when verification must pass.
 	}{
 		{"valid local edit", []checkoutEdit{{suites, "", "# local note\n"}}, ""},
-		{"changed output", []checkoutEdit{{"test/e2e/catalog/README.md", "", "stale\n"}}, outdated},
-		{"extra output", []checkoutEdit{{"test/e2e/catalog/suites/Old_test.md", "", "old\n"}}, outdated},
-		{"missing output", []checkoutEdit{{"test/e2e/catalog/suites/restore_minimal_test.md", "", ""}}, outdated},
+		{"extra output", []checkoutEdit{{"test/e2e/catalog/old.json", "", "old\n"}}, outdated},
+		{"missing output", []checkoutEdit{{"test/e2e/catalog/cases.json", "", ""}}, outdated},
 		// The validators reject this catalog, so reaching the comparison proves they read the fresh one.
 		{"invalid committed cases", []checkoutEdit{{"test/e2e/catalog/cases.json", "[", "{"}}, outdated},
 		{"invalid spec", []checkoutEdit{{addedFile, "", "package"}}, addedFile},
@@ -92,7 +91,7 @@ func TestVerifyE2EManifestRunsAndCleansUp(t *testing.T) {
 		t.Run("without running "+flags, func(t *testing.T) {
 			t.Parallel()
 			// A run that executes the recipe fails with status 2, because the catalog is out of date.
-			dir := editableCheckout(t, root, []checkoutEdit{{"test/e2e/catalog/README.md", "", "stale\n"}})
+			dir := editableCheckout(t, root, []checkoutEdit{{"test/e2e/catalog/cases.json", "", "\n"}})
 			cmd, checkTemp := makeCommand(t, dir, append(slices.Clone(verify), flags)...)
 			output, _ := cmd.CombinedOutput()
 			checkTemp()

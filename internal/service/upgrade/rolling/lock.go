@@ -1,0 +1,114 @@
+package rolling
+
+import (
+	"context"
+	"errors"
+	"fmt"
+
+	"github.com/go-logr/logr"
+	"k8s.io/apimachinery/pkg/api/equality"
+
+	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
+	"github.com/kubebao/openbao-operator/internal/platform/constants"
+	recon "github.com/kubebao/openbao-operator/internal/platform/reconcile"
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
+	"github.com/kubebao/openbao-operator/internal/service/upgrade"
+	"github.com/kubebao/openbao-operator/internal/service/upgrade/core"
+)
+
+func (m *Manager) ensureUpgradeLock(
+	ctx context.Context,
+	logger logr.Logger,
+	cluster *openbaov1alpha1.OpenBaoCluster,
+	action upgradeAction,
+) (recon.Result, bool, error) {
+	switch action {
+	case upgradeReject:
+		if portworkload.Transition(cluster) != nil {
+			return recon.Result{}, true, rollingAttemptChanged()
+		}
+		return recon.Result{}, true, legacyUpgradeError()
+	case upgradeHoldTarget:
+		logger.Info("Restore the accepted version to resume the rolling upgrade", "targetVersion", cluster.Status.Upgrade.TargetVersion)
+		return recon.Result{RequeueAfter: constants.RequeueStandard}, true, nil
+	case upgradeIdle:
+		upgrade.SetInactiveProgressMetrics(metricsFor(cluster))
+	case upgradeWaitForRetry:
+		upgrade.SetTerminalProgressMetrics(metricsFor(cluster), upgrade.UpgradeStatusFailed)
+	case upgradeStart, upgradeRetry, upgradeResume:
+		result, err := m.acquireUpgradeLock(ctx, logger, cluster)
+		return result, err != nil || result.RequeueAfter > 0, err
+	default:
+		return recon.Result{}, true, fmt.Errorf("unknown rolling upgrade action %q", action)
+	}
+	if err := m.releaseIdleUpgradeLock(ctx, logger, cluster); err != nil {
+		if !errors.Is(err, errSnapshotPending) {
+			logger.Error(err, "Failed to release stale upgrade operation lock")
+		}
+		return recon.Result{RequeueAfter: constants.RequeueShort}, true, nil
+	}
+	return recon.Result{}, true, nil
+}
+
+func (m *Manager) releaseIdleUpgradeLock(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) error {
+	return core.ReleaseUpgradeLockIfHeldWithReaderIf(ctx, m.reader, m.client, logger, cluster, func(live *openbaov1alpha1.OpenBaoCluster) error {
+		if p := live.Status.RollingPreparation(); p != nil && p.SnapshotJob != "" && !p.SnapshotComplete {
+			if _, err := m.preparedSnapshot(ctx, live, p); err != nil {
+				return err
+			}
+		}
+		return m.checkSnapshotWorkers(ctx, live, "")
+	})
+}
+
+func (m *Manager) acquireUpgradeLock(
+	ctx context.Context,
+	logger logr.Logger,
+	cluster *openbaov1alpha1.OpenBaoCluster,
+) (recon.Result, error) {
+	lockMessage := fmt.Sprintf("upgrade to %s", portworkload.RollingInputsFor(cluster).Version)
+	if cluster.Status.Upgrade != nil && cluster.Status.Upgrade.TargetVersion != "" {
+		lockMessage = fmt.Sprintf("upgrade to %s (in progress)", cluster.Status.Upgrade.TargetVersion)
+	}
+
+	lockResult, err := core.AcquireUpgradeLockWithReaderIf(ctx, m.reader, m.client, logger, cluster, lockMessage, func(live *openbaov1alpha1.OpenBaoCluster) error {
+		if !equality.Semantic.DeepEqual(live.Status.Upgrade, cluster.Status.Upgrade) {
+			return rollingAttemptChanged()
+		}
+		return nil
+	})
+	if err != nil {
+		return recon.Result{}, fmt.Errorf("failed to acquire upgrade operation lock: %w", err)
+	}
+	if lockResult.Blocked {
+		return m.handleBlockedUpgradeLock(ctx, logger, cluster, lockResult.LockErr)
+	}
+
+	return recon.Result{}, nil
+}
+
+func (m *Manager) handleBlockedUpgradeLock(
+	ctx context.Context,
+	logger logr.Logger,
+	cluster *openbaov1alpha1.OpenBaoCluster,
+	lockErr error,
+) (recon.Result, error) {
+	m.emitWarningEvent(cluster, upgrade.ReasonOperationLockBlocked, "Upgrade blocked by operation lock: %v", lockErr)
+
+	if cluster.Status.Upgrade == nil {
+		logger.Info("Upgrade blocked by operation lock", "error", lockErr.Error())
+		return recon.Result{RequeueAfter: constants.RequeueShort}, nil
+	}
+
+	m.recordUpgradeFailure(
+		ctx,
+		logger,
+		cluster,
+		cluster.Status.Upgrade.DeepCopy(),
+		upgrade.ReasonUpgradeFailed,
+		"upgrade halted due to concurrent operation lock",
+		"Failed to persist rolling upgrade status after lock contention",
+	)
+
+	return recon.Result{}, fmt.Errorf("upgrade in progress but operation lock is held by another operation: %w", lockErr)
+}

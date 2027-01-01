@@ -3,33 +3,34 @@ package backup
 import (
 	"context"
 	"fmt"
+	"sync"
 	"time"
 
 	"github.com/go-logr/logr"
 	batchv1 "k8s.io/api/batch/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
-	"github.com/kubebao/openbao-operator/internal/adapter/kube"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
-	"github.com/kubebao/openbao-operator/internal/port/adminops"
 	"github.com/kubebao/openbao-operator/internal/service/opslifecycle"
 )
 
-func (m *Manager) syncBackupMetrics(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, metrics *Metrics) error {
+// Publish the observed status and Job outcomes without changing the cluster.
+// Only the latest successful Job can supply a missing duration.
+func (m *Manager) publishBackupMetrics(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, metrics *Metrics) (*batchv1.Job, error) {
 	if metrics == nil {
-		return nil
+		return nil, nil
 	}
 
 	m.syncBackupStatusMetrics(cluster, metrics)
 
 	snapshot, err := m.collectBackupJobMetricsSnapshot(ctx, cluster, metrics)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	m.applyBackupJobSnapshotToMetrics(cluster, metrics, snapshot)
-
-	return m.backfillBackupGaugesFromLatestSuccess(ctx, cluster, metrics, snapshot.newestSucceeded)
+	return snapshot.newestSucceeded, nil
 }
 
 type backupJobMetricsSnapshot struct {
@@ -56,11 +57,7 @@ func (m *Manager) syncBackupStatusMetrics(cluster *openbaov1alpha1.OpenBaoCluste
 
 	metrics.syncLastSize(recordedBackupSize(cluster.Status.Backup))
 
-	if cluster.Status.Backup.LastBackupDuration != "" {
-		if d, err := time.ParseDuration(cluster.Status.Backup.LastBackupDuration); err == nil {
-			metrics.SetLastDuration(d.Seconds())
-		}
-	}
+	metrics.syncLastDuration(cluster.Status.Backup.LastBackupDuration)
 }
 
 func (m *Manager) collectBackupJobMetricsSnapshot(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, metrics *Metrics) (backupJobMetricsSnapshot, error) {
@@ -85,13 +82,13 @@ func (m *Manager) collectBackupJobMetricsSnapshot(ctx context.Context, cluster *
 			return backupJobMetricsSnapshot{}, err
 		}
 
-		switch {
-		case kube.JobSucceeded(job):
+		switch scheduledBackupOutcome(job) {
+		case batchv1.JobComplete:
 			if markBackupJobMetricsSeen(cluster.Namespace, cluster.Name, job.UID, "success") {
 				metrics.IncrementSuccessTotal()
 			}
 			snapshot.newestSucceeded = newestBackupJob(snapshot.newestSucceeded, job)
-		case kube.JobFailed(job):
+		case batchv1.JobFailed:
 			if markBackupJobMetricsSeen(cluster.Namespace, cluster.Name, job.UID, "failure") {
 				metrics.IncrementFailureTotal()
 			}
@@ -102,6 +99,15 @@ func (m *Manager) collectBackupJobMetricsSnapshot(ctx context.Context, cluster *
 	}
 
 	return snapshot, nil
+}
+
+// Count each Job UID and outcome once per cluster in this process.
+var backupJobMetricsSeen sync.Map // key: string -> struct{}
+
+func markBackupJobMetricsSeen(namespace, name string, jobUID types.UID, outcome string) bool {
+	key := namespace + "/" + name + "/" + string(jobUID) + "/" + outcome
+	_, loaded := backupJobMetricsSeen.LoadOrStore(key, struct{}{})
+	return !loaded
 }
 
 func newestBackupJob(a, b *batchv1.Job) *batchv1.Job {
@@ -194,72 +200,56 @@ func recordedBackupSize(status *openbaov1alpha1.BackupStatus) int64 {
 	return status.LastBackupSize
 }
 
-// Retention can hold the backup lock across restarts. Refresh only the size
-// here so telemetry failures do not block cleanup or change the Job duration.
-func (m *Manager) syncBackupSizeForRetention(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, metrics *Metrics) {
+// Retention can hold the lock across restarts. A failed size repair must
+// leave the report visible in metrics and allow cleanup to continue.
+func (m *Manager) repairBackupSizeForRetention(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, metrics *Metrics) {
 	status := cluster.Status.Backup
 	if metrics == nil || status == nil {
 		return
 	}
-	size := recordedBackupSize(status)
-	metrics.syncLastSize(size)
-	if size != status.LastBackupSize {
-		if err := m.backfillBackupGaugesFromLatestSuccess(ctx, cluster, metrics, nil); err != nil {
-			logger.Error(err, "Failed to repair backup size during retention")
-		}
+	metrics.syncLastSize(recordedBackupSize(status))
+	if err := m.repairAndPublishBackupMeasurements(ctx, cluster, metrics, nil); err != nil {
+		logger.Error(err, "Failed to repair backup size during retention")
 	}
 }
 
-func (m *Manager) backfillBackupGaugesFromLatestSuccess(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, metrics *Metrics, newestSucceeded *batchv1.Job) error {
+// A prior Job can outlive its snapshot. A legacy Job can lack a receipt,
+// but a present receipt must identify the same scheduled occurrence.
+func matchesRecordedBackup(cluster *openbaov1alpha1.OpenBaoCluster, job *batchv1.Job) bool {
+	key := cluster.Status.Backup.LastBackupName
+	if job == nil || key == "" || backupResultKey(job) != key {
+		return false
+	}
+	_, err := decodeBackupAttempt(cluster, job)
+	return err == nil
+}
+
+func (m *Manager) repairAndPublishBackupMeasurements(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, metrics *Metrics, newestSucceeded *batchv1.Job) error {
 	if metrics == nil || cluster == nil || cluster.Status.Backup == nil {
 		return nil
 	}
 
 	observed := cluster.Status.Backup
+	// Size comes from the live report even if the Job cannot supply timing.
+	if !matchesRecordedBackup(cluster, newestSucceeded) {
+		newestSucceeded = nil
+	}
 	if newestSucceeded != nil && observed.LastBackupTime == nil {
 		metrics.SetLastSuccessTimestamp(float64(backupJobTimestamp(newestSucceeded).Unix()))
 	}
 
-	duration, hasDuration := jobDuration(newestSucceeded)
-	if hasDuration {
-		metrics.SetLastDuration(duration.Seconds())
+	var missingDuration time.Duration
+	if observed.LastBackupDuration == "" {
+		missingDuration, _ = jobDuration(newestSucceeded)
 	}
-
-	backfillDuration := hasDuration && observed.LastBackupDuration == ""
-	backfillSize := observed.LastBackupSize != recordedBackupSize(observed)
-	if !backfillDuration && !backfillSize {
-		return nil
+	confirmed, err := m.repairBackupMeasurements(ctx, cluster, missingDuration)
+	if err != nil || confirmed == nil {
+		return err
 	}
-	if m.adminOpsMutator == nil {
-		return fmt.Errorf("adminops status mutator is required")
-	}
-
-	uid := cluster.UID
-	backupName := observed.LastBackupName
-	err := m.adminOpsMutator(ctx, cluster, func(obj *openbaov1alpha1.OpenBaoCluster) error {
-		if obj.UID != uid {
-			return fmt.Errorf("cluster identity changed while backfilling backup metrics")
-		}
-		current := obj.Status.Backup
-		if current == nil {
-			return nil
-		}
-		if backfillDuration && current.LastBackupName == backupName && current.LastBackupDuration == "" {
-			current.LastBackupDuration = duration.String()
-		}
-		// Copy the live report's size. An older observation might refer to a
-		// different snapshot, even when the Cluster UID is unchanged.
-		if backfillSize {
-			current.LastBackupSize = recordedBackupSize(current)
-		}
-		return nil
-	}, adminops.ForceOwnershipOnConflict)
-	if err != nil {
-		return fmt.Errorf("failed to patch backup status after metrics backfill: %w", err)
-	}
-
-	if cluster.Status.Backup != nil {
-		metrics.syncLastSize(cluster.Status.Backup.LastBackupSize)
+	// A later success or another writer can change the measurements before read-back.
+	metrics.syncLastSize(confirmed.LastBackupSize)
+	if missingDuration > 0 {
+		metrics.syncLastDuration(confirmed.LastBackupDuration)
 	}
 	return nil
 }

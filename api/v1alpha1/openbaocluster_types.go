@@ -129,6 +129,12 @@ const (
 	// ConditionStorageConfigured indicates persistent storage has either been
 	// explicitly configured or consistently resolved from observed PVCs.
 	ConditionStorageConfigured ConditionType = "StorageConfigured"
+	// ConditionVoterStorageReady indicates that all requested voter data
+	// volumes are bound and have finished expanding to the requested size.
+	ConditionVoterStorageReady ConditionType = "VoterStorageReady"
+	// ConditionReadReplicaStorageReady applies the same check to the
+	// requested read replicas, including their storage overrides.
+	ConditionReadReplicaStorageReady ConditionType = "ReadReplicaStorageReady"
 	// ConditionReadReplicasReady indicates whether the read-replica pool has the
 	// desired number of Ready Pods.
 	ConditionReadReplicasReady ConditionType = "ReadReplicasReady"
@@ -136,8 +142,17 @@ const (
 	// currently observed in a state that should serve reads for the validated
 	// OpenBao version.
 	ConditionReadServingAvailable ConditionType = "ReadServingAvailable"
-	// ConditionRaftMembershipReady indicates whether observed voter and
-	// non-voter membership matches the operator's declared topology.
+	// ConditionVoterTemplateCurrent indicates whether all expected active
+	// voters use the published Pod template for the observed generation.
+	ConditionVoterTemplateCurrent ConditionType = "VoterTemplateCurrent"
+	// ConditionReadReplicaTemplateCurrent reports whether all requested
+	// readers run the current Pod template, or the pool has drained.
+	ConditionReadReplicaTemplateCurrent ConditionType = "ReadReplicaTemplateCurrent"
+	// ConditionReadReplicasRegistered compares the observed non-voter count
+	// with the requested read-replica count.
+	ConditionReadReplicasRegistered ConditionType = "ReadReplicasRegistered"
+	// ConditionRaftMembershipReady reports the same read-replica registration
+	// check for existing clients. It does not report voter membership or quorum.
 	ConditionRaftMembershipReady ConditionType = "RaftMembershipReady"
 	// ConditionReadReplicasAutopilotHealthy indicates whether the read-replica
 	// pool is healthy according to the Raft Autopilot state endpoint.
@@ -214,6 +229,7 @@ type OpenBaoClusterSpec struct {
 	Observability *ObservabilityConfig `json:"observability,omitempty"`
 	// Replicas is the desired number of quorum-carrying voter Pods.
 	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=15
 	// +kubebuilder:default=3
 	Replicas int32 `json:"replicas"`
 	// Resources defines resource requests and limits for voter OpenBao containers.
@@ -335,15 +351,9 @@ type OpenBaoClusterSpec struct {
 	Telemetry *TelemetryConfig `json:"telemetry,omitempty"`
 	// Upgrade configures upgrade operations.
 	//
-	// Built-in upgrade executor Jobs authenticate with JWT auth using the
-	// upgrade ServiceAccount (<cluster-name>-upgrade-serviceaccount). If
-	// spec.selfInit.oidc.enabled is true during initial SelfInit bootstrap and
-	// spec.upgrade.jwtAuthRole is empty, the operator creates the default
-	// "openbao-operator-upgrade" role. Already-initialized clusters must keep
-	// that role or configure spec.upgrade.jwtAuthRole explicitly.
-	//
-	// Pre-upgrade snapshots use spec.backup configuration and backup
-	// authentication rather than spec.upgrade credentials.
+	// The controller steps down the Raft leader before it replaces that voter.
+	// Pre-upgrade snapshots use the configuration and authentication of
+	// spec.backup.
 	// +optional
 	Upgrade *UpgradeConfig `json:"upgrade,omitempty"`
 	// Unseal defines the auto-unseal configuration.
@@ -354,7 +364,7 @@ type OpenBaoClusterSpec struct {
 	// +optional
 	ImageVerification *ImageVerificationConfig `json:"imageVerification,omitempty"`
 	// OperatorImageVerification configures supply chain security checks for operator-managed helper images
-	// (init container and backup/upgrade/restore executors) and custom BlueGreen validation-hook images.
+	// (init container and backup, upgrade and restore executors).
 	// Helper images are typically signed by the operator project (e.g., kubebao/openbao-operator)
 	// rather than the OpenBao upstream project.
 	// If omitted, helper image verification does not fall back to ImageVerification.

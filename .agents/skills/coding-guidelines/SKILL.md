@@ -1,3 +1,8 @@
+---
+name: coding-guidelines
+description: Behavioral guidelines that reduce common LLM coding mistakes in this repository.
+---
+
 # Coding Guidelines
 
 Behavioral guidelines to reduce common LLM coding mistakes.
@@ -44,10 +49,7 @@ The test: Every changed line should trace directly to the user's request.
 
 ## 3.1 Vendored Go Dependencies
 
-When editing Go dependencies:
-- Treat `vendor/` as a required generated artifact.
-- If `go.mod`/`go.sum` changes, run `make verify-vendor` and commit resulting `vendor/` updates.
-- Do not leave dependency-only changes without synchronized vendored content.
+When `go.mod` or `go.sum` changes, run `make vendor` and commit the `vendor/` changes with it.
 
 ## 4. Goal-Driven Execution
 
@@ -67,30 +69,14 @@ For multi-step tasks, state a brief plan:
 
 Strong success criteria let you loop independently. Weak criteria ("make it work") require constant clarification.
 
-## 5. Architecture Boundaries First
+## 5. Repository Rules First
 
-For runtime code changes, apply the layer model in `.agents/rules/architecture.md` and the ast policy source of truth `.ast-grep/policy/architecture-boundaries.yml`:
-
-- `L2` controllers: `internal/controller/*`
-- `L3` app orchestration: `internal/app/*`
-- `L4` services/managers: `internal/service/{backup,restore,upgrade,infra,certs,init,provisioner,opslifecycle,workloadidentity}`
-- `L5` ports: `internal/port/*`
-- `L6` adapters: `internal/adapter/{kube,openbao,storage,auth,raft,security,storageenv,...}`
-- `L7` platform/cross-cutting: `internal/platform/{errors,logging,reconcile,constants,predicates,observability}`
-
-Guardrails:
-
-- Keep controllers as plumbing/delegation, not orchestration hubs.
-- Prefer port interfaces over concrete cross-package dependencies.
-- Do not introduce `service -> controller` or `adapter -> service/controller` imports.
-- Do not reintroduce a generic `internal/interfaces` bucket.
+Before you change runtime code, read [`.agents/rules/repository.md`](../../rules/repository.md). It lists the layers and
+their allowed imports, who writes the operation lock and status, where RBAC lives, and what to regenerate.
 
 For structural changes, verify:
 
 ```sh
-make generate-ast-rules
-make verify-arch-policy
-make test-ast
-make lint-ast
-make report-internal-deps
+make lint
+go test ./test/unit/conventions/
 ```

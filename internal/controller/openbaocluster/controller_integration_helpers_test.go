@@ -13,7 +13,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
-	"k8s.io/client-go/rest"
+
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
@@ -22,7 +22,6 @@ import (
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	portauth "github.com/kubebao/openbao-operator/internal/port/auth"
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
-	portsecurity "github.com/kubebao/openbao-operator/internal/port/security"
 )
 
 type testApplicationsOptions struct {
@@ -31,37 +30,15 @@ type testApplicationsOptions struct {
 }
 
 func newTestOpenBaoClusterApplications(options testApplicationsOptions) *appopenbaocluster.Applications {
-	var discover func(context.Context, *rest.Config) (*appopenbaocluster.OIDCConfig, error)
-	if options.OIDCDiscover != nil {
-		discover = func(ctx context.Context, config *rest.Config) (*appopenbaocluster.OIDCConfig, error) {
-			discovered, err := options.OIDCDiscover(ctx, config, "")
-			if err != nil {
-				return nil, err
-			}
-			if discovered == nil {
-				return nil, nil
-			}
-			return &appopenbaocluster.OIDCConfig{
-				IssuerURL:          discovered.IssuerURL,
-				OIDCDiscoveryURL:   discovered.OIDCDiscoveryURL,
-				OIDCDiscoveryCAPEM: discovered.OIDCDiscoveryCAPEM,
-				JWKSURL:            discovered.JWKSURL,
-				JWKSCAPEM:          discovered.JWKSCAPEM,
-				JWKSKeys:           discovered.JWKSKeys,
-			}, nil
-		}
-	}
-
 	imageVerifier := security.NewImageVerifier(logr.Discard(), k8sClient, nil)
 	return appopenbaocluster.NewRuntimeApplications(appopenbaocluster.RuntimeApplicationsConfig{
 		Kubernetes: appopenbaocluster.RuntimeKubernetesConfig{
-			Client:     k8sClient,
-			APIReader:  k8sClient,
-			Scheme:     k8sClient.Scheme(),
-			RestConfig: cfg,
+			Client:    k8sClient,
+			APIReader: k8sClient,
+			Scheme:    k8sClient.Scheme(),
 		},
 		OIDC: appopenbaocluster.RuntimeOIDCConfig{
-			Discover: discover,
+			RestConfig: cfg, Discover: options.OIDCDiscover,
 			DiscoveryStatusCode: func(err error) (int, bool) {
 				if options.OIDCDiscover == nil {
 					return 0, false
@@ -78,23 +55,6 @@ func newTestOpenBaoClusterApplications(options testApplicationsOptions) *appopen
 		ImageVerification: appopenbaocluster.RuntimeImageVerificationConfig{
 			ImageVerifier:         imageVerifier,
 			OperatorImageVerifier: imageVerifier,
-			Infra: appopenbaocluster.InfraImageVerificationRuntime{
-				OperatorImageVerifier: imageVerifier,
-				VerifyImageFunc: func(
-					ctx context.Context,
-					logger logr.Logger,
-					cluster *openbaov1alpha1.OpenBaoCluster,
-					imageRef string,
-				) (string, error) {
-					if !portsecurity.IsMainImageVerificationEnabled(cluster) {
-						return "", nil
-					}
-					return portsecurity.VerifyImageForCluster(ctx, logger, imageVerifier, cluster, imageRef)
-				},
-				VerifyOperatorImage:                portsecurity.VerifyOperatorImageForCluster,
-				IsMainImageVerificationEnabled:     portsecurity.IsMainImageVerificationEnabled,
-				IsOperatorImageVerificationEnabled: portsecurity.IsOperatorImageVerificationEnabled,
-			},
 		},
 	})
 }
@@ -104,20 +64,13 @@ type testCompositeReconciler struct {
 }
 
 func (r *testCompositeReconciler) Reconcile(ctx context.Context, req reconcile.Request) (reconcile.Result, error) {
-	statusReconciler := &openBaoClusterStatusReconciler{parent: r.parent}
-	workloadReconciler := &openBaoClusterWorkloadReconciler{parent: r.parent}
-	adminOpsReconciler := &openBaoClusterAdminOpsReconciler{parent: r.parent}
+	health := &healthReconciler{parent: r.parent}
+	lifecycle := &lifecycleReconciler{parent: r.parent}
 
-	if result, err := statusReconciler.Reconcile(ctx, req); err != nil {
+	if result, err := lifecycle.Reconcile(ctx, req); err != nil {
 		return result, err
 	}
-	if result, err := workloadReconciler.Reconcile(ctx, req); err != nil {
-		return result, err
-	}
-	if result, err := adminOpsReconciler.Reconcile(ctx, req); err != nil {
-		return result, err
-	}
-	return statusReconciler.Reconcile(ctx, req)
+	return health.Reconcile(ctx, req)
 }
 
 func ensureTenantNamespaceProvisioned(ctx context.Context, namespace string) {

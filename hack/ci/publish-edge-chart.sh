@@ -32,7 +32,7 @@ else
     exit 1
   fi
   # Retain the complete candidate image set for as long as its chart is available.
-  for prefix in MANAGER CONFIG_INIT BACKUP_EXECUTOR UPGRADE_EXECUTOR; do
+  for prefix in MANAGER CONFIG_INIT BACKUP_EXECUTOR; do
     image_var="${prefix}_IMAGE"
     digest_var="${prefix}_DIGEST"
     image="${!image_var}"

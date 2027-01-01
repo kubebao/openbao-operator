@@ -239,10 +239,10 @@ func TestChangeDetectionRoutesRealGitDiffs(t *testing.T) {
 		{"empty diff", "", "", eventPullRequest, nil},
 		{"docs", "", "website/content/example.md", eventPullRequest, []string{"docs"}},
 		{"scripts", "", ".github/scripts/example.go", eventPullRequest, []string{"workflow"}},
+		{"controller", "", "internal/controller/openbaocluster/reconcile.go", eventPullRequest,
+			[]string{"go_quality", "go_tests", "security_scan"}},
 		{"renamed upgrade", "remove:internal/service/upgrade/old.go", "website/old.go", eventPullRequest,
 			[]string{"e2e_upgrade"}},
-		{"api migration command", "", "cmd/api-migration/main.go", eventPullRequest,
-			[]string{"operator_upgrade_e2e", "go_tests"}},
 		{"operator upgrade jwt helper", "", "hack/ci/operator-upgrade-jwt-migration.py", eventPullRequest,
 			[]string{"operator_upgrade_e2e"}},
 		{"manifest tests", "", "test/manifests/argocd/health_test.go", eventPullRequest, []string{"go_tests"}},
@@ -316,20 +316,13 @@ func TestSharedExecutionChangesSelectEveryLaneFamily(t *testing.T) {
 
 func TestLintInputRouting(t *testing.T) {
 	t.Parallel()
-	ast := []string{"lint"}
+	quality := []string{"lint", "repository-checks"}
 	for _, test := range []struct {
 		path string
 		jobs []string
 	}{
-		{".ast-grep/sgconfig.yml", ast},
-		{".ast-grep/rules/reconcile-shape/no-sleep-in-reconcile-path.yml", ast},
-		{".ast-grep/rules/generated/architecture-boundary/no-adapter-imports-in-app-layer.yml", ast},
-		{".ast-grep/policy/architecture-boundaries.yml", ast},
-		{".ast-grep/tests/reconcile-shape/no-sleep-in-reconcile-path-test.yml", ast},
-		{".ast-grep/tests/__snapshots__/no-sleep-in-reconcile-path-snapshot.yml", ast},
 		{".github/actionlint.yaml", []string{"workflow-lint"}},
-		{".golangci.yml", []string{"lint", "verify-fmt", "tidy-check", "verify-vendor", "verify-generated"}},
-		{".ast-grep/policy/README.md", nil},
+		{".golangci.yml", quality},
 	} {
 		t.Run(test.path, func(t *testing.T) {
 			t.Parallel()
@@ -376,7 +369,7 @@ func TestMixedLintInputRouting(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	mixed, err := runRouting(t, "normal", path, "", eventPullRequest, ".ast-grep/sgconfig.yml", ".github/actionlint.yaml")
+	mixed, err := runRouting(t, "normal", path, "", eventPullRequest, ".golangci.yml", ".github/actionlint.yaml")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -386,6 +379,7 @@ func TestMixedLintInputRouting(t *testing.T) {
 			t.Fatal(err)
 		}
 		want.Checks["lint"] = true
+		want.Checks["repository-checks"] = true
 		want.Checks["workflow-lint"] = true
 		got, err := buildPlan(eventPullRequest, "refs/pull/1/merge", "owner/repo", "sha", prEvent(head), mixed)
 		if err != nil {
@@ -460,7 +454,7 @@ func TestScannerInputRouting(t *testing.T) {
 	t.Parallel()
 	const (
 		security = "security"
-		licenses = "dependency-licenses"
+		licenses = "repository-checks"
 		images   = "security-image"
 		fixture  = ".semgrep/tests/go/example.go"
 		docs     = "website/content/example.md"
@@ -474,7 +468,6 @@ func TestScannerInputRouting(t *testing.T) {
 		{[]string{"api/v1alpha1/zz_generated.deepcopy.go"}, scanners},
 		{[]string{"internal/example.go"}, scanners},
 		{[]string{"cmd/bao-probe/main.go"}, scanners},
-		{[]string{"cmd/api-migration/main.go"}, scanners},
 		{[]string{"vendor/modules.txt"}, scanners},
 		{[]string{"Dockerfile.init"}, scanners},
 		{[]string{"mk/development.mk"}, scanners},
@@ -549,17 +542,13 @@ func TestLicenseTargetsCoverShippedPrograms(t *testing.T) {
 		}
 		return found
 	}
-	const cli = "./cmd/api-migration"
 	want := map[string][]string{}
 	for _, platform := range strings.Split(matches(".github/workflows/reusable-build.yml", `platforms: (\S+)`)[0], ",") {
-		for _, dockerfile := range []string{"Dockerfile", "Dockerfile.init", "Dockerfile.backup", "Dockerfile.upgrade"} {
+		for _, dockerfile := range []string{"Dockerfile", "Dockerfile.init", "Dockerfile.backup"} {
 			for _, program := range matches(dockerfile, `go build .* (?:\./)?(cmd/\S+)`) {
 				want[platform] = append(want[platform], "./"+strings.TrimSuffix(program, "/main.go"))
 			}
 		}
-	}
-	for _, platform := range strings.Fields(matches("hack/ci/build-api-migration.sh", `for platform in (.+); do`)[0]) {
-		want[platform] = append(want[platform], cli)
 	}
 	goroot, err := exec.Command("go", "env", "GOROOT").Output()
 	if err != nil {
@@ -632,7 +621,7 @@ exec "`+sort+`" "$@"
 
 	// A failure must leave the previous report, or none, and only remove the temporary file of its own run.
 	const (
-		rows   = "darwin-arm64,url,MIT\nlinux-amd64,url,MIT\nlinux-arm64,url,MIT\nshared,url,MIT\n"
+		rows   = "linux-amd64,url,MIT\nlinux-arm64,url,MIT\nshared,url,MIT\n"
 		csv    = "go-licenses-report.csv"
 		stderr = "go-licenses-report.stderr.log"
 		other  = csv + ".other"
@@ -683,7 +672,7 @@ func TestLicenseReportRejectsDirectory(t *testing.T) {
 				}
 				// The stand-ins create the directory during the last scan, or after the last check in the recipe.
 				for path, script := range map[string]string{
-					tool:                          `echo row,url,MIT; [ "$WHEN $GOOS" != "scan darwin" ] || eval "$CREATE"`,
+					tool:                          `echo row,url,MIT; [ "$WHEN $GOARCH" != "scan arm64" ] || eval "$CREATE"`,
 					filepath.Join(dir, "python3"): `[ "$WHEN" != replace ] || eval "$CREATE"; exec "$PYTHON" "$@"`,
 				} {
 					writeFile(t, path, "#!/bin/sh\n"+script+"\n")
@@ -749,7 +738,7 @@ func TestOSVPolicyChangesRequireVendorVerification(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if !plan.Checks["verify-vendor"] {
+				if !plan.Checks["repository-checks"] {
 					t.Fatalf("OSV policy change %s from %s does not require vendor verification", path, head)
 				}
 			}
@@ -843,13 +832,12 @@ func TestSharedSelectionChangesSelectEveryLaneFamily(t *testing.T) {
 			if plan.E2E.Full || plan.E2E.IncludePentest != (path == "test/e2e/suites.yaml") {
 				t.Fatal("shared selection paths must retain their automatic PR coverage")
 			}
-			if path == "hack/ci/route-paths.sh" && !plan.Checks["api-contract"] {
+			if path == "hack/ci/route-paths.sh" && !plan.Checks["repository-checks"] {
 				t.Fatal("matcher changes must run the API contract routing tests")
 			}
 			lanes := plannedLanes(plan)
-			want := "core,controller-jwt,security,backup-restore,restore-tests,upgrade-rolling," +
-				"upgrade-operation-lock,upgrade-bluegreen-core,upgrade-bluegreen-verification," +
-				"upgrade-bluegreen-recovery,upgrade-gateway,hardened,hsm,networking"
+			want := "core,security,backup-restore,restore-tests,upgrade-rolling," +
+				"hardened,hsm,networking"
 			if strings.Join(lanes, ",") != want {
 				t.Fatalf("shared selection change planned %v, want all automatic lanes", lanes)
 			}
@@ -869,10 +857,9 @@ func TestSharedSelectionChangesSelectEveryLaneFamily(t *testing.T) {
 
 func TestChangesSelectOwningLaneFamily(t *testing.T) {
 	const (
-		core    = "core,controller-jwt,security,"
-		backup  = "backup-restore,restore-tests,"
-		upgrade = "upgrade-rolling,upgrade-operation-lock,upgrade-bluegreen-core," +
-			"upgrade-bluegreen-verification,upgrade-bluegreen-recovery,upgrade-gateway,"
+		core               = "core,security,"
+		backup             = "backup-restore,restore-tests,"
+		upgrade            = "upgrade-rolling,"
 		defaultLanes       = core + "networking"
 		upgradeLanes       = core + upgrade + "networking"
 		bootstrapLanes     = core + backup + upgrade + "networking"
@@ -896,9 +883,10 @@ func TestChangesSelectOwningLaneFamily(t *testing.T) {
 		{"internal/adapter/openbao/client.go", defaultLanes},
 		{"test/e2e/restore_minimal_helpers.go", core + backup + "networking"},
 		{"test/e2e/backup_observation.go", core + backup + "networking"},
-		{"test/e2e/Upgrade_Gateway_test.go", upgradeLanes},
+		{"test/e2e/upgrade_rolling_execution_test.go", upgradeLanes},
+		{"test/e2e/upgrade_snapshot_test.go", upgradeLanes},
+		{"test/e2e/upgrade_strategies_test.go", upgradeLanes},
 		{"test/e2e/Upgrade_Rolling_Execution_test.go", upgradeLanes},
-		{"test/e2e/Upgrade_Strategy_Switch_test.go", upgradeLanes},
 		{"test/e2e/Upgrade_Version_Boundary_test.go", upgradeLanes},
 		{"test/e2e/Upgrade_Café_test.go", upgradeLanes},
 		{"test/e2e/Upgrade__test.go", upgradeLanes},
@@ -909,7 +897,10 @@ func TestChangesSelectOwningLaneFamily(t *testing.T) {
 		{"test/e2e/upgrade_fixture.go", upgradeLanes},
 		{"test/e2e/upgrade_probe_observation_test.go", upgradeLanes},
 		{"test/e2e/upgradeversions/versions.go", upgradeLanes},
-		{"internal/port/workload/bluegreen.go", upgradeLanes},
+		{"internal/port/workload/upgrade_compatibility.go", bootstrapLanes},
+		{"internal/service/workload/handoff.go", bootstrapLanes},
+		{"cmd/controller/check_upgrade.go", core + upgrade + "hardened,networking"},
+		{"internal/app/openbaocluster/check_upgrade.go", core + upgrade + "hardened,networking"},
 		{"internal/port/workload/revision.go", upgradeLanes},
 		{"internal/port/workload/strategy.go", upgradeLanes},
 		{"internal/port/workload/topology.go", upgradeLanes},
@@ -931,8 +922,10 @@ func TestChangesSelectOwningLaneFamily(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if plan.E2E.Full || plan.E2E.IncludePentest {
-					t.Fatal("expected the default PR selector and pentest policy")
+				preflight := test.path == "cmd/controller/check_upgrade.go" ||
+					test.path == "internal/app/openbaocluster/check_upgrade.go"
+				if plan.E2E.Full || plan.E2E.IncludePentest != preflight {
+					t.Fatalf("unexpected PR selector for %s (full=%t, pentest=%t)", test.path, plan.E2E.Full, plan.E2E.IncludePentest)
 				}
 				if lanes := plannedLanes(plan); strings.Join(lanes, ",") != test.lanes {
 					t.Fatalf("PR from %s planned %v, want %s", head, lanes, test.lanes)

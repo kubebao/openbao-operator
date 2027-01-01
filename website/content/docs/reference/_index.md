@@ -1,19 +1,21 @@
 ---
 title: Reference
-description: Exact compatibility, support, API, status, event, release, and limitation contracts for OpenBao Operator.
+description: Look up tested versions, API fields, status conditions, support periods and known limitations.
 weight: 5
 hideChildren: true
+verifiedBy:
+  - website/data/version_lines.yaml
+  - website/generated/api-reference.md
 ---
 
-Use reference pages when you need an exact field, supported version, observable condition, or project policy.
+| Question | Reference |
+| --- | --- |
+| Which Kubernetes and OpenBao versions have been tested together? | [Compatibility](compatibility/) |
+| Which fields can I set on this resource? | [Generated API reference](api/) |
+| What does the operator observe and when is that observation current? | [Status and events](status-and-events/) |
+| Which release lines receive fixes? | [Release lifecycle](release-lifecycle/) |
+| Which deployments and transitions have restrictions? | [Known limitations](known-limitations/) |
 
-<div class="link-grid">
-  <a href="compatibility/"><strong>Compatibility</strong><p>Validated Kubernetes and OpenBao versions, CI coverage, and upgrade cautions.</p></a>
-  <a href="api/"><strong>API</strong><p>Generated fields, defaults, and validation for each custom resource.</p></a>
-  <a href="status-and-events/"><strong>Status and events</strong><p>Condition types, phases, Events, and audit-log signals.</p></a>
-  <a href="release-lifecycle/"><strong>Release lifecycle</strong><p>Support window, channels, stable gates, and deprecation rules.</p></a>
-  <a href="known-limitations/"><strong>Known limitations</strong><p>Unsupported paths, incomplete contracts, and current constraints.</p></a>
-</div>
-
-A validated version does not imply that every topology or transition is supported. Check compatibility and known
-limitations together before you choose an upgrade or recovery path.
+For an existing installation, check both compatibility and limitations before you
+[assess an upgrade](../operate/upgrade-assessment/). For a failing service, start with
+[cluster troubleshooting](../operate/troubleshoot/).

@@ -3,6 +3,7 @@ title: Configure the server runtime
 description: Tune OpenBao server settings, audit devices, plugins, and Raft Autopilot after the baseline works.
 weight: 8
 verifiedBy:
+  - internal/service/workload/voter_rollout.go
   - api/v1alpha1/openbaocluster_configuration_types.go
   - config/policy/openbao-validate-openbaocluster.yaml
   - internal/adapter/config/builder.go
@@ -138,14 +139,30 @@ new TLS connection and record both TLS 1.3 and the negotiated hybrid group. TLS 
 key exchange. Confirm that a classical-only TLS 1.3 client and a TLS 1.2 client both fail to connect.
 
 Listener changes use the workload configuration update path and require server restarts. Certificate hot reload does
-not apply changed key exchange settings. Follow the configured rolling or blue/green update procedure and verify each
-replica after it restarts. To permit classical clients again, add a classical group or remove the key exchange list,
-then apply the same update procedure.
+not apply changed key exchange settings. Monitor the
+[rolling replacement](../../operate/upgrades/#wait-for-raft-catch-up-between-voter-replacements)
+and verify each replica after it restarts. To permit classical clients again, add a classical group or remove the
+key exchange list, then repeat the rollout checks.
 
 ## Configure audit devices
 
-Declare audit devices in `spec.audit` when they must exist as part of the cluster configuration. Supported structured
-types are file, HTTP, syslog, and socket.
+Declare audit devices in `spec.audit`. OpenBao 2.7.4 rejects `sys/audit/*` creation requests by default,
+including [requests during self-init](../initialize/#use-the-structured-request-fields).
+
+For a disposable cluster, send records to standard output. Restrict access to Pod logs. After a client
+request, check the identity, request path and result in the audit records on the active voter.
+
+{{< command label="configure" title="Send audit records to the container log" >}}
+spec:
+  audit:
+    - type: file
+      path: stdout
+      fileOptions:
+        filePath: stdout
+{{< /command >}}
+
+For a shared file destination, choose a storage class that supports the
+[required access mode](../storage/#configure-audit-file-storage) and arrange collection and retention.
 
 {{< command label="configure" title="Write file audit records to shared storage" >}}
 spec:
@@ -162,8 +179,8 @@ spec:
         mode: "0600"
 {{< /command >}}
 
-The structured field is `fileOptions.filePath` in camel case. File paths must live under the effective
-`auditFileStorage.mountPath`, which defaults to `/openbao/audit`.
+Use `fileOptions.filePath` for the destination. Files on disk must be under
+`spec.auditFileStorage.mountPath`, which defaults to `/openbao/audit`.
 
 | Type | Structured fields |
 | --- | --- |
@@ -171,6 +188,16 @@ The structured field is `fileOptions.filePath` in camel case. File paths must li
 | HTTP | `uri` and optional `headers` shaped as `map[string][]string` |
 | Syslog | Optional `facility` and `tag` |
 | Socket | Optional `address`, `socketType`, and `writeTimeout` |
+
+The operator rejects two settings that can copy secrets out of the OpenBao Pod, in the structured fields and in
+`options`:
+
+- **`log_raw`:** raw audit records contain secrets. Without this option, OpenBao hashes sensitive values.
+- **`env:` and `file:` references** in the HTTP `uri` and `headers`: OpenBao replaces them with values from its own Pod.
+  Use literal values. Anyone who can read the `OpenBaoCluster` can read a header value.
+
+OpenBao does not start if you change the options of a declarative device in place. To remove a rejected option, declare
+the device without it under a new `path` and remove the old entry in the same change.
 
 The generic `options` object remains available for flat string-valued advanced options. Structured options take
 precedence and reject nested objects or arrays except the typed HTTP headers field.
@@ -284,5 +311,11 @@ kubectl explain openbaocluster.spec.audit
 kubectl explain openbaocluster.spec.plugins
 {{< /command >}}
 
-After an update, inspect the `OpenBaoCluster` conditions, generated ConfigMap, StatefulSet revision, Pod events, and
-OpenBao logs. A schema-valid option can still be incompatible with the selected OpenBao version or external runtime.
+After an update, check the [current conditions](../../reference/status-and-events/#openbaocluster-status)
+and the generated configuration. If the Pod template changes, follow the StatefulSet update revision and
+each replacement Pod. Check events and OpenBao logs for rejected settings. Keep sensitive log entries
+out of support requests.
+
+Test the affected behavior directly. For a listener change, open a fresh connection with the expected TLS
+settings. For an audit change, make a request and find its event at the destination. For a plugin change,
+exercise the configured backend. Stop if the effect is missing or any voter has failed to restart.

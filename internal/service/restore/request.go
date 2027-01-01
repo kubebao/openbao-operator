@@ -69,7 +69,7 @@ func (m *Manager) acquireRestoreLock(
 	lock := restoreOperationLock(request)
 	var acquiring bool
 	result, err := opslifecycle.AcquireWithReaderResult(ctx, m.reader, m.client, cluster, lock, opslifecycle.AcquireOptions{
-		Message: restoreLockMessage(request),
+		Message: lock.LegacyMessage,
 		ForceIf: forceIf,
 		Check: func(live *api.OpenBaoCluster) error {
 			acquiring = false
@@ -90,7 +90,7 @@ func (m *Manager) acquireRestoreLock(
 	// An older controller may have finalized a cancellation without changing
 	// the target version. Compensate for an observed late write in that case.
 	checkErr := retryRestoreLockCleanup(ctx, func() error {
-		return m.confirmRestoreLock(ctx, request, cluster)
+		return m.recheckRequestAndReleaseStaleLock(ctx, request, cluster)
 	})
 	if checkErr != nil {
 		return result, checkErr
@@ -105,7 +105,10 @@ func retryRestoreLockCleanup(ctx context.Context, cleanup func() error) error {
 	return retry.OnError(retry.DefaultRetry, retryable, cleanup)
 }
 
-func (m *Manager) confirmRestoreLock(ctx context.Context, request *api.OpenBaoRestore, cluster *api.OpenBaoCluster) error {
+// A late lock write can outlive cancellation. Release this request's lock
+// if the request disappeared, was replaced or is deleting with submission
+// ruled out. An unrelated edit only invalidates the current pass.
+func (m *Manager) recheckRequestAndReleaseStaleLock(ctx context.Context, request *api.OpenBaoRestore, cluster *api.OpenBaoCluster) error {
 	current, err := m.readRequest(ctx, request)
 	if err != nil {
 		return err
@@ -118,15 +121,8 @@ func (m *Manager) confirmRestoreLock(ctx context.Context, request *api.OpenBaoRe
 			return errRestoreObservationChanged
 		}
 	}
-	// Never undo a successor's renewal, even if the holder and timestamps
-	// match. Older locks without a request UID also stay untouched here.
-	check := func(live *api.OpenBaoCluster) error {
-		if live.Status.OperationLock.Message != restoreLockMessage(request) {
-			return errRestoreObservationChanged
-		}
-		return nil
-	}
-	err = opslifecycle.ReleaseWithReaderIf(ctx, m.reader, m.client, cluster, restoreOperationLock(request), check)
+	// The lock identity check protects both typed and legacy reservations.
+	err = opslifecycle.ReleaseWithReader(ctx, m.reader, m.client, cluster, restoreOperationLock(request))
 	if err != nil && !opslifecycle.IsLockHeld(err) {
 		return err
 	}

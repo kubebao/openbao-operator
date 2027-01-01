@@ -17,9 +17,10 @@ import (
 	"github.com/kubebao/openbao-operator/internal/service/workloadidentity"
 )
 
-// Check the source before provisioning the disposable target and again before
-// committing the Job. Never use a replacement cluster's profile or credentials.
-func (m *Manager) validateAzureTestSource(ctx context.Context, logger logr.Logger, request *api.OpenBaoRestore) (*ctrl.Result, error) {
+// Reconcile the source before provisioning the disposable target and again
+// before committing the Job. An unbound request waits for the source to
+// record its UID. A replaced source fails the request.
+func (m *Manager) reconcileAzureTestSource(ctx context.Context, logger logr.Logger, request *api.OpenBaoRestore) (*ctrl.Result, error) {
 	if !portrestore.IsAzureRestoreTest(request) {
 		return nil, nil
 	}
@@ -67,7 +68,7 @@ func (m *Manager) validateAzureTestSource(ctx context.Context, logger logr.Logge
 		return &ctrl.Result{RequeueAfter: restoreRequeueJobPoll}, err
 	}
 	if source.Profile == api.ProfileHardened && request.Status.Phase == api.RestorePhaseValidating && request.Status.Target == nil {
-		return m.checkAzureReader(ctx, logger, request, nil)
+		return m.reconcileAzureReaderAccess(ctx, logger, request, nil)
 	}
 	return nil, nil
 }
@@ -77,9 +78,9 @@ func invalidAzureTestSource(err error) bool {
 		apierrors.IsInvalid(err) || apierrors.IsBadRequest(err) || apierrors.IsMethodNotSupported(err)
 }
 
-// Check the independent reader before provisioning a test target or acquiring
-// a restore lock. Recheck under the lock and during final Job preparation.
-func (m *Manager) checkAzureReader(ctx context.Context, logger logr.Logger,
+// Record reader failures before provisioning a test target or acquiring a
+// restore lock. A repairable Secret can wait without holding the target lock.
+func (m *Manager) reconcileAzureReaderAccess(ctx context.Context, logger logr.Logger,
 	request *api.OpenBaoRestore, target *api.OpenBaoCluster,
 ) (*ctrl.Result, error) {
 	ready, err := workloadidentity.EvaluateAzureStorage(ctx, m.reader, request.Namespace,

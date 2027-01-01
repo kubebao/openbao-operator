@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -37,15 +38,15 @@ func TestBuildPlanEventAndTrustPolicy(t *testing.T) {
 		required, excluded []string
 	}{
 		{"docs PR", eventPullRequest, "owner/repo", nil, []string{"docs"},
-			[]string{changesJob, "docs"}, []string{"e2e", "test-unit", "api-contract"}},
+			[]string{changesJob, "docs"}, []string{"e2e", "test-unit", "repository-checks"}},
 		{"contract PR", eventPullRequest, "owner/repo", nil, []string{"api_contract"},
-			[]string{changesJob, "api-contract"}, []string{"e2e", "test-unit"}},
+			[]string{changesJob, "repository-checks"}, []string{"e2e", "test-unit"}},
 		{"main push", eventPush, "", nil, nil,
-			[]string{"e2e", "test-unit", "security", "api-contract", "operator-upgrade-e2e"}, []string{"helm-e2e-smoke"}},
+			[]string{"e2e", "test-unit", "security", "repository-checks", "helm", "operator-upgrade-e2e"}, nil},
 		{"ordinary manual run", eventWorkflowDispatch, "", nil, nil,
-			[]string{changesJob, "api-contract"}, []string{"e2e", "test-unit"}},
+			[]string{changesJob, "repository-checks"}, []string{"e2e", "test-unit"}},
 		{"manual backup", eventWorkflowDispatch, "", nil, []string{"manual_e2e_requested", "manual_backup_e2e"},
-			[]string{"e2e", "build-e2e-images", "operator-upgrade-e2e", "api-contract"}, []string{"test-unit"}},
+			[]string{"e2e", "build-e2e-images", "operator-upgrade-e2e", "repository-checks"}, []string{"test-unit"}},
 		{"same repo source", eventPullRequest, "owner/repo", nil, []string{"e2e", "go_tests"},
 			[]string{"e2e", "test-unit", "test-integration"}, []string{"docs"}},
 		{"fork source", eventPullRequest, "fork/repo", []string{"ci:full-e2e"}, []string{"e2e", "go_tests"},
@@ -57,7 +58,7 @@ func TestBuildPlanEventAndTrustPolicy(t *testing.T) {
 		{"operator upgrade only", eventPullRequest, "owner/repo", nil, []string{"operator_upgrade_e2e"},
 			[]string{"build-artifacts", "build-e2e-images", "operator-upgrade-e2e"}, []string{"e2e", "e2e-matrix"}},
 		{"chart", eventPullRequest, "owner/repo", nil, []string{"chart"},
-			[]string{"helm", "helm-e2e-smoke"}, []string{"e2e"}},
+			[]string{"helm"}, []string{"e2e"}},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -86,6 +87,41 @@ func TestBuildPlanEventAndTrustPolicy(t *testing.T) {
 				t.Fatal("selected fork E2E is reported as excluded")
 			}
 		})
+	}
+}
+
+func TestDraftRunsE2EOnlyOnRequest(t *testing.T) {
+	routing := emptyRouting()
+	for _, key := range []string{"go_tests", "e2e", "operator_upgrade_e2e", "e2e_backup", "e2e_hardened_extended"} {
+		routing[key] = routingTrue
+	}
+	for label, scopes := range map[string][]string{"": nil, "ci:upgrade": {"upgrade"}} {
+		event := prEvent("owner/repo", label)
+		event.PullRequest.Draft = true
+		plan, err := buildPlan(eventPullRequest, "ref", "owner/repo", "sha", event, routing)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := plan.selectChangedCases(repoRoot, []string{managerSpecs}, shellMatcher); err != nil {
+			t.Fatal(err)
+		}
+		var selected []string
+		for scope, run := range plan.E2E.Scopes {
+			if run {
+				selected = append(selected, scope)
+			}
+		}
+		if !slices.Equal(selected, scopes) || plan.E2E.IncludePentest || len(plan.E2E.Cases) != 0 {
+			t.Errorf("draft with label %q selects %+v", label, plan.E2E)
+		}
+		if !plan.Checks["test-unit"] || !plan.Checks["test-integration"] {
+			t.Errorf("draft with label %q lost a fast check", label)
+		}
+		for _, job := range []string{"build-artifacts", "build-e2e-images", "operator-upgrade-e2e", "e2e-matrix", "e2e"} {
+			if plan.Checks[job] != (scopes != nil) {
+				t.Errorf("draft with label %q: %s = %t", label, job, plan.Checks[job])
+			}
+		}
 	}
 }
 
@@ -299,7 +335,7 @@ func TestCLIPlanAndCheck(t *testing.T) {
 	if err := json.Unmarshal([]byte(value), &checks); err != nil {
 		t.Fatal(err)
 	}
-	if !checks["api-contract"] || checks["e2e"] {
+	if !checks["repository-checks"] || checks["e2e"] {
 		t.Fatal("incorrect workflow output expectations")
 	}
 	results := successfulResults(recorded)
@@ -312,7 +348,7 @@ func TestCLIPlanAndCheck(t *testing.T) {
 	if err := run(check); err != nil {
 		t.Fatal(err)
 	}
-	results["api-contract"] = jobResult{"skipped"}
+	results["repository-checks"] = jobResult{"skipped"}
 	if err := writeJSON(needsPath, results); err != nil {
 		t.Fatal(err)
 	}

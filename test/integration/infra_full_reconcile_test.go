@@ -4,6 +4,7 @@
 package integration
 
 import (
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 	"strconv"
 	"testing"
 
@@ -12,7 +13,6 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
-	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
@@ -29,8 +29,10 @@ func TestInfraFullReconcile_StatefulSet_SSAAndIdempotency(t *testing.T) {
 	cluster := createMinimalCluster(t, namespace, "infra-full-reconcile")
 	createTLSSecret(t, namespace, cluster.Name)
 	createUnsealKey(t, cluster)
+	createVoterClaims(t, cluster)
 	updateClusterStatus(t, cluster, func(status *openbaov1alpha1.OpenBaoClusterStatus) {
 		status.Initialized = true
+		status.CurrentVersion = cluster.Spec.Version
 	})
 
 	controllerClient := newControllerClient(t)
@@ -91,7 +93,6 @@ func TestInfraFullReconcile_StatefulSet_SSAAndIdempotency(t *testing.T) {
 
 	// Simulate drift/other-actor writes:
 	// - Add an external annotation (should be preserved by SSA).
-	// - Set a RollingUpdate partition (the new template must first lock all voters).
 	// - Change the main container image (infra should reconcile it back).
 	drifted := sts.DeepCopy()
 	original := sts.DeepCopy()
@@ -101,11 +102,6 @@ func TestInfraFullReconcile_StatefulSet_SSAAndIdempotency(t *testing.T) {
 	}
 	drifted.Annotations["openbao.org/maintenance"] = testTrueString
 	drifted.Annotations["example.com/external-annotation"] = testTrueString
-	drifted.Spec.UpdateStrategy.Type = appsv1.RollingUpdateStatefulSetStrategyType
-	drifted.Spec.UpdateStrategy.RollingUpdate = &appsv1.RollingUpdateStatefulSetStrategy{
-		Partition: ptr.To(int32(1)),
-	}
-
 	foundMain := false
 	for i := range drifted.Spec.Template.Spec.Containers {
 		if drifted.Spec.Template.Spec.Containers[i].Name == constants.ContainerBao {
@@ -123,7 +119,12 @@ func TestInfraFullReconcile_StatefulSet_SSAAndIdempotency(t *testing.T) {
 		t.Fatalf("patch drifted StatefulSet: %v", err)
 	}
 
+	// A newer template cannot replace an unobserved one.
 	spec = newTestStatefulSetSpec(cluster)
+	require.ErrorIs(t, reconcileClusterResources(ctx, logr.Discard(), controllerClient, k8sScheme, cluster, spec), portworkload.ErrVoterTemplateRolloutPending)
+	require.NoError(t, k8sClient.Get(ctx, stsKey, drifted))
+	drifted.Status = appsv1.StatefulSetStatus{ObservedGeneration: drifted.Generation, Replicas: cluster.Spec.Replicas, UpdatedReplicas: cluster.Spec.Replicas, ReadyReplicas: cluster.Spec.Replicas, UpdateRevision: "observed"}
+	require.NoError(t, k8sClient.Status().Update(ctx, drifted))
 	if err := reconcileClusterResources(ctx, logr.Discard(), controllerClient, k8sScheme, cluster, spec); err != nil {
 		t.Fatalf("Reconcile() after drift error = %v", err)
 	}
@@ -143,12 +144,7 @@ func TestInfraFullReconcile_StatefulSet_SSAAndIdempotency(t *testing.T) {
 		t.Fatalf("expected external annotation to be preserved, got %#v", updated.Annotations)
 	}
 
-	rollingUpdate := updated.Spec.UpdateStrategy.RollingUpdate
-	if rollingUpdate == nil || rollingUpdate.Partition == nil ||
-		*rollingUpdate.Partition != cluster.Spec.Replicas {
-		t.Fatalf("expected the changed template to lock all voters, got %#v", rollingUpdate)
-	}
-
+	require.Equal(t, appsv1.OnDeleteStatefulSetStrategyType, updated.Spec.UpdateStrategy.Type)
 	foundMain = false
 	for i := range updated.Spec.Template.Spec.Containers {
 		if updated.Spec.Template.Spec.Containers[i].Name == constants.ContainerBao {
@@ -171,21 +167,8 @@ func TestInfraFullReconcile_StatefulSet_SSAAndIdempotency(t *testing.T) {
 		t.Fatalf("expected StatefulSet to remain SSA-managed by fieldManager openbao-operator")
 	}
 
-	// Once the desired template is published, SSA must preserve rollout progress.
-	progress := updated.DeepCopy()
-	progress.Spec.UpdateStrategy.RollingUpdate.Partition = ptr.To(int32(1))
-	if err := controllerClient.Patch(ctx, progress, client.MergeFrom(updated)); err != nil {
-		t.Fatalf("advance partition: %v", err)
-	}
-	if err := reconcileClusterResources(ctx, logr.Discard(), controllerClient, k8sScheme, cluster, spec); err != nil {
-		t.Fatalf("Reconcile() third call error = %v", err)
-	}
-	if err := k8sClient.Get(ctx, stsKey, updated); err != nil {
-		t.Fatal(err)
-	}
-	if *updated.Spec.UpdateStrategy.RollingUpdate.Partition != 1 {
-		t.Fatal("unchanged template reset rollout progress")
-	}
+	// Replaying SSA cannot launch a native rollout.
+	require.Equal(t, appsv1.OnDeleteStatefulSetStrategyType, updated.Spec.UpdateStrategy.Type)
 }
 
 func TestInfraRevokesMaintenanceGrantedDuringAuditMountError(t *testing.T) {
@@ -193,17 +176,17 @@ func TestInfraRevokesMaintenanceGrantedDuringAuditMountError(t *testing.T) {
 	cluster := createMinimalCluster(t, namespace, "audit-maintenance")
 	createTLSSecret(t, namespace, cluster.Name)
 	createUnsealKey(t, cluster)
+	createVoterClaims(t, cluster)
 	updateClusterStatus(t, cluster, func(status *openbaov1alpha1.OpenBaoClusterStatus) {
 		status.Initialized = true
+		status.CurrentVersion = cluster.Spec.Version
 	})
 	controlClient := newControllerClient(t)
 	infra := appopenbaocluster.NewInfraReconciler(appopenbaocluster.InfraDependencies{
 		Kubernetes: appopenbaocluster.InfraKubernetesRuntime{
 			Client: controlClient, APIReader: controlClient, Scheme: k8sScheme, OperatorNamespace: "openbao-operator-system",
 		},
-		OIDC: appopenbaocluster.InfraOIDCRuntime{
-			OIDCIssuer: cfg.Host, OIDCDiscoveryURL: cfg.Host, OIDCDiscoveryCAPEM: string(cfg.CAData),
-		},
+		OIDC: envtestOIDC(),
 	})
 	clusterKey := client.ObjectKeyFromObject(cluster)
 	require.NoError(t, k8sClient.Get(ctx, clusterKey, cluster))

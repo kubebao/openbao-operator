@@ -1,0 +1,15 @@
+{{- $inner := .Inner -}}
+{{- $content := (partial "command-content.html" $inner).code -}}
+{{- if or (hasPrefix $content "apiVersion:") (hasPrefix $content "spec:") (hasPrefix $content "image:") (hasPrefix $content "metrics:") (hasPrefix $content "- name:") -}}
+  {{- $validatedManifest := transform.Unmarshal $content -}}
+{{- end -}}
+<div class="command-block">
+  <div class="command-head">
+    <div>
+      <span>{{ .Get "label" | default "terminal" }}</span>
+      <p>{{ .Get "title" | default "Run this command" }}</p>
+    </div>
+    <button type="button" data-copy-button>Copy</button>
+  </div>
+  <pre><code>{{ $content | htmlEscape | safeHTML }}</code></pre>
+</div>

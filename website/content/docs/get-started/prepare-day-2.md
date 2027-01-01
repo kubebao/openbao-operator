@@ -1,123 +1,80 @@
 ---
 title: Prepare for production operations
-description: Establish access, backup, restore, monitoring, and safe upgrade procedures after creating the first cluster.
+description: Plan a three-voter Hardened deployment with independent unseal, human access and a scoped application identity.
 weight: 5
 verifiedBy:
-  - api/v1alpha1/openbaocluster_operations_types.go
-  - api/v1alpha1/openbaorestore_types.go
-  - api/v1alpha1/openbaocluster_status_types.go
-  - internal/service/upgrade/strategy_transition.go
-  - internal/service/upgrade/strategy_transition_test.go
+  - api/v1alpha1/openbaocluster_types.go
+  - api/v1alpha1/openbaocluster_selfinit_types.go
+  - api/v1alpha1/openbaocluster_unseal_types.go
+  - api/v1alpha1/openbaocluster_workload_types.go
+  - internal/service/bootstrap/unseal_validation_transit.go
   - config/policy/openbao-validate-openbaocluster.yaml
-  - docs/user-guide/openbaocluster/operations/upgrades.md
+  - internal/service/upgrade/version.go
 ---
 
-A running cluster proves the installation path. Complete these controls before teams depend on it as a production
-service.
+Plan a new cluster before you accept application data. The example uses `payments-bao` in `payments` and
+a client called `payments-api` in `payments-app`. These names illustrate the ownership boundaries.
+Use a pinned release and its matching manual for a production deployment.
 
-## Complete the production baseline
+## Establish the dependencies first
 
-| Area | Required outcome |
-| --- | --- |
-| Security | A complete `Hardened` profile, external trust, non-static unseal, and reviewed delegated authority |
-| Access | Tested operator lifecycle authentication and at least one tested human login |
-| Durability | Explicit storage, retention, deletion, and failure-domain decisions |
-| Recovery | Scheduled snapshots and a successful restore rehearsal |
-| Exposure | Reviewed TLS, service, DNS, ingress or Gateway API, and NetworkPolicy boundary |
-| Observability | Alerts for status conditions, sealing, leadership, storage, Jobs, and reconciliation failures |
-| Change | A staged upgrade procedure with backup, rollback, and post-change checks |
-| Ownership | Named responders for Kubernetes, OpenBao administration, unseal, backup storage, and external dependencies |
+1. Have the platform team prepare three failure domains, persistent volumes, DNS and an issuer for
+   [External TLS](../../configure/expose/#supply-external-certificates). Check the server names and trust
+   bundles from the client network and the cluster network.
+2. Have the key custodian [bootstrap a separate Transit service](../../configure/unseal/#configure-transit).
+   It must be possible to start that service while `payments-bao` is sealed. Rehearse recovery of the original
+   wrapping key before storing application data.
+3. [Authorize the namespace](../onboard-namespace/) for a shared operator. For a dedicated operator, verify that
+   `payments` is its watched namespace. Allow the [required network paths](../../configure/network/), including
+   DNS, Kubernetes discovery, Transit and backup storage.
+4. Assign an OpenBao administrator, a storage owner and an incident responder. Agree on the maximum acceptable
+   data loss and outage. Set the backup schedule and retention to meet those objectives.
 
-Use the [configuration guide](../../configure/) to replace evaluation defaults. Use the
-[security guide](../../security/) to review authority and trust boundaries.
+## Define the cluster and its users
 
-## Test access before removing bootstrap options
+1. Select [Hardened](../../configure/security-profile/) with three voting replicas, `controllerJWTMode: Target`,
+   External TLS and Transit unseal. Set voter resources, [persistent storage](../../configure/storage/),
+   placement and the deletion policy. Size any read replicas separately.
+2. [Configure self-init](../../configure/initialize/) with OpenID Connect (OIDC) and a non-empty request list.
+   Establish human access before OpenBao revokes the bootstrap root token. Include the required
+   [operator roles and policies](../../configure/operator-authorization/) for the operations you intend to run.
+3. [Give the application access to one record](../../configure/initialize/#give-an-application-access-to-one-record).
+   Bind its role to the `payments-api` ServiceAccount in `payments-app` and its intended token audience.
+4. Configure [audit devices](../../configure/server/#configure-audit-devices) in `spec.audit` before the first
+   startup. Verify that the destination accepts records from every voter.
 
-- Confirm the controller can authenticate through its projected JWT and perform its maintenance calls.
-- Test the human authentication method, role, policy, and network path with a real non-root identity.
-- Confirm backup, restore, and upgrade Jobs use their own ServiceAccounts and policies.
-- Store no root token or unseal material in tickets, shell history, logs, or unencrypted support bundles.
+## Verify the three voters
 
-`ProductionReady=True` is not proof of a usable human login. The user-access condition is a heuristic, not an
-end-to-end authentication test.
+During bootstrap, `Running` and `Available=True` can describe a single ready voter while the operator
+is still adding the other two. Check the requested and published counts together.
 
-## Prove backup and restore
+{{< command label="inspect" title="Compare the requested voters with the running Pods and volumes" >}}
+kubectl -n payments get openbaocluster payments-bao -o json | jq '{
+  generation: .metadata.generation, observed: .status.observedGeneration,
+  requested: .spec.replicas, voters: .status.voters,
+  initialized: .status.initialized, selfInitialized: .status.selfInitialized
+}'
+kubectl -n payments get pods -l openbao.org/cluster=payments-bao,openbao.org/workload-pool=voter -o wide
+kubectl -n payments get pvc
+{{< /command >}}
 
-Configure the backup target, credentials or workload identity, schedule, retention, and required egress. Then verify:
-
-1. The backup Job authenticates to OpenBao and reads a Raft snapshot.
-2. The Job writes the expected object with the intended encryption and retention.
-3. Monitoring records both success and failure.
-4. A separate restore rehearsal reconstructs a cluster and verifies data, leadership, sealing, and client access.
-
-A successful snapshot is not a completed recovery control until restore has been exercised.
-
-## Establish the service boundary
-
-Choose the external access mechanism together with its TLS mode, DNS owner, source restrictions, and failure behavior.
-Review which controller owns each generated Service, Ingress, TLSRoute, certificate, and NetworkPolicy. Temporary
-evaluation exposure must not become the production boundary by accident.
+1. Require matching generations and both initialization fields set to `true`. For this example,
+   `requested`, `publishedReplicas`, `readyReplicas` and `updatedReplicas` must all equal three.
+   Verify three Ready voters on distinct nodes and a Bound data claim for each voter.
+2. Sign in as the administrator. [Check live Raft membership](../../operate/maintenance/#check-quorum-and-disruption-protection).
+   Require three voters, one leader and an unsealed server on each node. A joining peer can appear in
+   the membership list before it becomes a voter.
+3. Test a new application login through its intended endpoint. Read the
+   synthetic record as the application. Confirm the unrelated read returns a permission error. Check that the
+   audit destination records the correct identity for both requests. Investigate any unexpected access before
+   you add real data.
 
 ## Plan upgrades
 
-Start with `RollingUpdate` unless parallel Green validation or manual promotion justifies the extra BlueGreen
-resources and authority. Before changing a version:
+Review [compatibility](../../reference/compatibility/) and [assess the existing installation](../../operate/upgrade-assessment/).
+The operator blocks a direct OpenBao upgrade from a version before 2.6 to 2.6 or later. For a legacy `BlueGreen`
+installation, keep the compatible operator until you
+[verify the switch to RollingUpdate](../../operate/upgrade-operator/#switch-to-rollingupdate-before-upgrading).
 
-- verify the exact operator, Kubernetes, and OpenBao versions in the [compatibility matrix](../../reference/compatibility/);
-- make a restorable pre-upgrade snapshot;
-- confirm the upgrade Job's JWT role and image;
-- define hold, retry, rollback, and post-upgrade checks;
-- stage the exact topology and integrations outside production.
-
-## Switch an idle upgrade strategy
-
-OpenBao Operator 0.4.2 and later can switch an existing cluster from `RollingUpdate` to `BlueGreen` or from `BlueGreen` to
-`RollingUpdate` without renaming the active StatefulSet or replacing its PVCs.
-
-The cluster must be initialized and idle. Every voter and configured read replica must be Ready,
-`status.currentVersion` must equal `spec.version`, and no upgrade, backup, restore, resize, restart, Green workload,
-pending request, failure, operation lock, or safe-mode recovery can be active.
-
-1. Finish or recover every active disruptive operation.
-2. Verify `status.phase=Running`, `Available=True`, all replicas Ready, and BlueGreen absent or `Idle` without a Green
-   revision.
-3. Before switching to `BlueGreen`, configure a resolvable upgrade executor image. Enroll
-   [approved policy reconciliation](../../operate/operator-policies/) or give the upgrade JWT role the
-   [BlueGreen peer-management capabilities](../../configure/operator-authorization/#define-the-upgrade-policy).
-4. Patch only `spec.upgrade.strategy`.
-5. Wait for `status.acceptedUpgradeStrategy` to report the requested value and, when policy reconciliation is enabled,
-   `PolicyReconciliationReady=True`.
-6. Change the OpenBao version, image, replicas, storage, or restart controls in a later request.
-
-{{< command label="switch" title="Switch BlueGreen to RollingUpdate" >}}
-kubectl -n <namespace> patch openbaocluster <name> \
-  --type merge \
-  -p '{"spec":{"upgrade":{"strategy":"RollingUpdate"}}}'
-kubectl -n <namespace> get openbaocluster <name> \
-  -o jsonpath='{.status.acceptedUpgradeStrategy}{"\n"}'
-{{< /command >}}
-
-{{< command label="switch" title="Switch RollingUpdate to BlueGreen" >}}
-kubectl -n <namespace> patch openbaocluster <name> \
-  --type merge \
-  -p '{"spec":{"upgrade":{"strategy":"BlueGreen"}}}'
-kubectl -n <namespace> get openbaocluster <name> \
-  -o jsonpath='{.status.acceptedUpgradeStrategy}{"\n"}'
-{{< /command >}}
-
-{{< callout type="warning" title="Separate the strategy and version requests" >}}
-Do not combine a strategy change with a workload change. Neither strategy provides a qualified upgrade path from
-an OpenBao version before 2.6 to 2.6 or newer. Keep the current server version until a compatible path is qualified.
-See the [upgrade limitation](../../operate/upgrades/#choose-the-strategy).
-{{< /callout >}}
-
-Self-init policies are not rewritten after bootstrap. A cluster initialized with rolling-only upgrade permissions
-needs a manual policy update before it can switch to `BlueGreen`.
-
-## Monitor the operating contract
-
-Alert on `Available`, `Degraded`, `ProductionReady`, TLS, storage, sealing, leadership, backup, restore, upgrade, and
-operation-lock signals that apply to the cluster. Pair every alert with an owner, diagnostic entry point, and safe exit
-condition.
-
-Continue in the [operations guide](../../operate/) for routine changes, incidents, and recovery.
+Use the [production readiness checklist](../../operate/production-readiness/) to decide whether to open the
+service to clients. Record the observed results and unresolved risks with the service owner.

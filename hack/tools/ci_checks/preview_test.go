@@ -89,21 +89,21 @@ func TestDirtyPreviewPreservesCheckout(t *testing.T) {
 	gitCommand(t, dir, "add", "README.md")
 	writeFile(t, filepath.Join(dir, "README.md"), "base")
 	gitCommand(t, dir, "rm", ".github/actionlint.yaml")
-	writeFile(t, filepath.Join(dir, ".ast-grep/rules/café\nrule.yml"), "untracked")
+	writeFile(t, filepath.Join(dir, "scratch/café\nrule.yml"), "untracked")
 	writeFile(t, filepath.Join(dir, ".golangci.yml"), "unstaged")
 	snapshot := func() []string {
 		return []string{
 			gitCommand(t, dir, "rev-parse", "HEAD"), gitCommand(t, dir, "ls-files", "-s"),
 			gitCommand(t, dir, "diff", "--binary"), gitCommand(t, dir, "status", "--porcelain"),
-			gitCommand(t, dir, "hash-object", ".ast-grep/rules/café\nrule.yml"),
+			gitCommand(t, dir, "hash-object", "scratch/café\nrule.yml"),
 		}
 	}
 	before := snapshot()
 	plan := makePlan(t, dir, base)
-	want := []string{".ast-grep/rules/café\nrule.yml", ".github/actionlint.yaml", ".golangci.yml", "README.md",
-		"internal/service/upgrade/old.go", "old.go", "website/new.md"}
+	want := []string{".github/actionlint.yaml", ".golangci.yml", "README.md",
+		"internal/service/upgrade/old.go", "old.go", "scratch/café\nrule.yml", "website/new.md"}
 	if plan.Version != 1 || plan.Mode != localPreview || plan.Head != head || plan.Base != base ||
-		!slices.Equal(plan.Paths, want) || !slices.Equal(plan.Reasons["lint"], []string{"go_quality", "ast_grep"}) ||
+		!slices.Equal(plan.Paths, want) || !slices.Equal(plan.Reasons["lint"], []string{"go_quality"}) ||
 		!plan.Expected.E2E.Scopes["upgrade"] || !plan.Expected.Checks["workflow-lint"] {
 		t.Fatalf("unexpected preview: %+v", plan)
 	}
@@ -123,7 +123,6 @@ func TestCommittedPreviewMatchesWorkflow(t *testing.T) {
 		paths                 []string
 		fork                  bool
 	}{
-		{"AST lint", "", "", []string{".ast-grep/policy/architecture-boundaries.yml"}, false},
 		{"workflow lint", "", "", []string{".github/actionlint.yaml"}, true},
 		{"Go lint", "", "", []string{".golangci.yml"}, false},
 		{"release docs", "", "", []string{".github/pull_request_template.md", "SECURITY.md",
@@ -194,10 +193,11 @@ func TestPreviewRejectsInvalidInputs(t *testing.T) {
 	t.Chdir(dir)
 	for _, args := range [][]string{
 		{"--mode=unknown"}, {"--event-name=other"}, {"--base="}, {"--base=missing"},
-		{"--fork=yes"}, {"--labels=ci:unknown"}, {"--manual=seal"}, {"--head=" + base},
+		{"--fork=yes"}, {"--draft=yes"}, {"--labels=ci:unknown"}, {"--manual=seal"}, {"--head=" + base},
 		{"--mode=committed", "--event-name=workflow_dispatch", "--base=" + base},
 		{"--mode=committed", "--event-name=workflow_dispatch", "--base=", "--manual=backup,unknown"},
 		{"--mode=committed", "--event-name=push", "--fork=true"},
+		{"--mode=committed", "--event-name=push", "--draft=true"},
 		{"--mode=committed", "--event-name=push", "--labels=ci:backup"},
 		{"--mode=committed", "--event-name=schedule"}, {"--matcher=other"}, {"--group=missing.json"},
 		{"--mode=committed", "--event-name=merge_group"},
@@ -276,12 +276,12 @@ func TestAdvisoryComparison(t *testing.T) {
 		write(matrix, map[string]any{"include": plan.Lanes})
 	}
 	plan := makePlan(t, dir, base, "CI_PLAN_MODE=committed", "CI_PLAN_HEAD="+head,
-		"CI_PLAN_FORK=true", "CI_PLAN_LABELS=ci:seal")
+		"CI_PLAN_FORK=true", "CI_PLAN_DRAFT=true", "CI_PLAN_LABELS=ci:seal")
 	if plan.Expected.SHA != sha || plan.Head != head || plan.Base != base || !plan.Expected.Checks["fork-e2e"] ||
 		!slices.Equal(plan.Paths, []string{"website/new.md"}) {
 		t.Fatalf("incorrect merge preview: %+v", plan)
 	}
-	writeFile(t, filepath.Join(artifacts, "event.json"), `{"pull_request":{"head":{"sha":"`+head+
+	writeFile(t, filepath.Join(artifacts, "event.json"), `{"pull_request":{"draft":true,"head":{"sha":"`+head+
 		`","repo":{"full_name":"external/repo"}},"base":{"sha":"`+base+`"},"labels":[{"name":"CI:seal"}]}}`)
 	record(plan)
 	summary(plan, false)
@@ -315,7 +315,7 @@ func TestAdvisoryComparison(t *testing.T) {
 	compare(eventPullRequest, false)
 
 	manual := makePlan(t, dir, "", "CI_PLAN_MODE=committed", "CI_PLAN_EVENT=workflow_dispatch", "CI_PLAN_MANUAL=backup")
-	if !manual.Expected.Checks["api-contract"] || !manual.Expected.E2E.Scopes["backup"] ||
+	if !manual.Expected.Checks["repository-checks"] || !manual.Expected.E2E.Scopes["backup"] ||
 		manual.Expected.Checks["docs"] || len(manual.Paths) != 0 {
 		t.Fatalf("manual run used diff routing: %+v", manual)
 	}
@@ -446,32 +446,32 @@ func TestOnlySafeLaneFiltersBecomeCommands(t *testing.T) {
 func TestTextPreviewIncludesHostedChecks(t *testing.T) {
 	jobs := readChannelWorkflow(t, "../../../"+ciWorkflow).Jobs
 	plan := changePlan{Expected: checkPlan{Checks: map[string]bool{
-		"security": true, "api-contract": true, "helm": true, "docs": true, "e2e-matrix": true,
+		"security": true, "repository-checks": true, "helm": true, "docs": true, "e2e-matrix": true,
 	}}}
 	view := plan.text()
 	for _, want := range []string{"make vulncheck semgrep-ci security-scan-fs",
-		"bash hack/ci/verify-openshift-helm.sh", "make verify-helm helm-test",
+		"bash hack/ci/verify-openshift-helm.sh", "make verify-helm helm-test helm-e2e-smoke",
 		"make verify-e2e-manifest", "make build-e2e-binaries", "clean checkout",
 		"hack/docs/test-publish-gh-pages.sh", "hack/docs/test-check-published-stable.sh", "hack/docs/test-release-docs.py"} {
 		if !strings.Contains(view, want) {
 			t.Errorf("missing %q", want)
 		}
 	}
-	// Keep both API checks in workflow order. Never run these commands from the preview.
+	// Keep the checks in workflow order. Never run these commands from the preview.
 	previous := -1
 	checks := 0
-	for _, step := range jobs["api-contract"].Steps {
+	for _, step := range jobs["repository-checks"].Steps {
 		if step.Run == "" {
 			continue
 		}
 		index := strings.Index(view, step.Run)
 		if index <= previous {
-			t.Errorf("missing or misplaced API check %q", step.Run)
+			t.Errorf("missing or misplaced check %q", step.Run)
 		}
 		previous = index
 		checks++
 	}
-	if checks != 2 {
-		t.Fatalf("expected two API checks, got %d", checks)
+	if checks != 7 {
+		t.Fatalf("expected seven repository checks, got %d", checks)
 	}
 }

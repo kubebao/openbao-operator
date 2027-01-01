@@ -3,19 +3,25 @@ package networking
 import (
 	"context"
 	"errors"
-	"strings"
 	"testing"
 
 	"github.com/go-logr/logr"
+	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	meta "k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 
-	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
+	api "github.com/kubebao/openbao-operator/api/v1alpha1"
+	"github.com/kubebao/openbao-operator/internal/platform/constants"
+	operatorerrors "github.com/kubebao/openbao-operator/internal/platform/errors"
 )
 
 func newHTTPRouteNoKindMatchError() error {
@@ -25,389 +31,288 @@ func newHTTPRouteNoKindMatchError() error {
 	}
 }
 
-func newGatewayOptionalResourceOptions(degradeOnCRDMissing bool, applyErr error) optionalResourceOptions {
+func newGatewayOptionalResourceOptions(degradeOnCRDMissing bool) optionalResourceOptions {
 	return optionalResourceOptions{
 		kind:                "HTTPRoute",
 		apiVersion:          "gateway.networking.k8s.io/v1",
 		enabled:             true,
-		name:                types.NamespacedName{Namespace: "default", Name: "x"},
+		name:                client.ObjectKey{Namespace: "default", Name: "x"},
 		logger:              logr.Discard(),
 		degradeOnCRDMissing: degradeOnCRDMissing,
-		newEmpty: func() client.Object {
-			return &corev1.ConfigMap{}
-		},
+		newEmpty:            func() client.Object { return &gatewayv1.HTTPRoute{} },
 		buildDesired: func() (client.Object, bool, error) {
-			return &corev1.ConfigMap{
-				ObjectMeta: metav1.ObjectMeta{Name: "x", Namespace: "default"},
-			}, true, nil
+			return &gatewayv1.HTTPRoute{ObjectMeta: metav1.ObjectMeta{Name: "x", Namespace: "default"}}, true, nil
 		},
-		get:    func(_ context.Context, _ client.ObjectKey, _ client.Object, _ ...client.GetOption) error { return nil },
-		delete: func(_ context.Context, _ client.Object, _ ...client.DeleteOption) error { return nil },
-		apply:  func(_ context.Context, _ client.Object) error { return applyErr },
 	}
+}
+
+// Count cleanup reads separately from the ownership check inside applyResource.
+// Each valid apply in these tests starts with an absent object and calls Create.
+type optionalResourceFixture struct {
+	cluster *api.OpenBaoCluster
+	opts    optionalResourceOptions
+
+	deleteErr, applyErr error
+	appliedGVK          schema.GroupVersionKind
+	getCalls            int
+	deleteCalls         int
+	applyCalls          int
+}
+
+func newOptionalResourceFixture(t *testing.T) *optionalResourceFixture {
+	t.Helper()
+	return &optionalResourceFixture{
+		cluster: newMinimalCluster("cluster", "default"),
+		opts: optionalResourceOptions{
+			kind:              "ConfigMap",
+			apiVersion:        "v1",
+			name:              client.ObjectKey{Namespace: "default", Name: "x"},
+			logger:            logr.Discard(),
+			logKey:            "configmap",
+			deleteDisabledMsg: "disabled; deleting",
+			deleteInvalidMsg:  "invalid; deleting",
+			newEmpty:          func() client.Object { return &corev1.ConfigMap{} },
+			buildDesired: func() (client.Object, bool, error) {
+				t.Fatalf("buildDesired should not be called")
+				return nil, false, nil
+			},
+		},
+	}
+}
+
+func (f *optionalResourceFixture) ownedMetadata() metav1.ObjectMeta {
+	return metav1.ObjectMeta{
+		Name: "x", Namespace: "default", UID: "observed-uid", ResourceVersion: "17",
+		Annotations: map[string]string{constants.AnnotationOpenBaoOwnerUID: string(f.cluster.UID)},
+	}
+}
+
+func (f *optionalResourceFixture) reconcile(t *testing.T, existing ...client.Object) error {
+	t.Helper()
+	c := fake.NewClientBuilder().WithScheme(testScheme).WithObjects(existing...).WithInterceptorFuncs(interceptor.Funcs{
+		Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+			f.deleteCalls++
+			if f.deleteErr != nil {
+				return f.deleteErr
+			}
+			return c.Delete(ctx, obj, opts...)
+		},
+		Apply: func(context.Context, client.WithWatch, runtime.ApplyConfiguration, ...client.ApplyOption) error {
+			t.Fatal("unexpected apply to an existing resource")
+			return nil
+		},
+		Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+			f.applyCalls++
+			f.appliedGVK = obj.GetObjectKind().GroupVersionKind()
+			if f.applyErr != nil {
+				return f.applyErr
+			}
+			return c.Create(ctx, obj, opts...)
+		},
+	}).Build()
+	reader := interceptor.NewClient(c, interceptor.Funcs{
+		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			f.getCalls++
+			return c.Get(ctx, key, obj, opts...)
+		},
+	})
+	m := NewManagerWithReader(c, reader, testScheme, "operators", "")
+	return m.reconcileOptionalResource(t.Context(), f.cluster, f.opts)
+}
+
+func (f *optionalResourceFixture) requireCalls(t *testing.T, reads, deletes, applies int) {
+	t.Helper()
+	require.Equal(t, reads, f.getCalls, "cleanup reads")
+	require.Equal(t, deletes, f.deleteCalls, "deletes")
+	require.Equal(t, applies, f.applyCalls, "applies")
 }
 
 func TestReconcileOptionalResource_Disabled_NoopsWhenNotFound(t *testing.T) {
 	t.Parallel()
-
-	var getCalls, deleteCalls, applyCalls int
-
-	opts := optionalResourceOptions{
-		kind:              "ConfigMap",
-		apiVersion:        "v1",
-		enabled:           false,
-		name:              types.NamespacedName{Namespace: "default", Name: "x"},
-		logger:            logr.Discard(),
-		deleteDisabledMsg: "disabled; deleting",
-		newEmpty: func() client.Object {
-			return &corev1.ConfigMap{}
-		},
-		buildDesired: func() (client.Object, bool, error) {
-			t.Fatalf("buildDesired should not be called")
-			return nil, false, nil
-		},
-		get: func(_ context.Context, _ client.ObjectKey, _ client.Object, _ ...client.GetOption) error {
-			getCalls++
-			return apierrors.NewNotFound(schema.GroupResource{Group: "", Resource: "configmaps"}, "x")
-		},
-		delete: func(_ context.Context, _ client.Object, _ ...client.DeleteOption) error {
-			deleteCalls++
-			return nil
-		},
-		apply: func(_ context.Context, _ client.Object) error {
-			applyCalls++
-			return nil
-		},
-	}
-
-	if err := reconcileOptionalResource(context.Background(), opts); err != nil {
-		t.Fatalf("expected nil, got %v", err)
-	}
-	if getCalls != 1 || deleteCalls != 0 || applyCalls != 0 {
-		t.Fatalf("unexpected calls: get=%d delete=%d apply=%d", getCalls, deleteCalls, applyCalls)
-	}
+	f := newOptionalResourceFixture(t)
+	require.NoError(t, f.reconcile(t))
+	f.requireCalls(t, 1, 0, 0)
 }
 
 func TestReconcileOptionalResource_Disabled_DeletesWhenPresent(t *testing.T) {
 	t.Parallel()
-
-	var getCalls, deleteCalls, applyCalls int
-
-	opts := optionalResourceOptions{
-		kind:              "ConfigMap",
-		apiVersion:        "v1",
-		enabled:           false,
-		name:              types.NamespacedName{Namespace: "default", Name: "x"},
-		logger:            logr.Discard(),
-		deleteDisabledMsg: "disabled; deleting",
-		logKey:            "configmap",
-		newEmpty: func() client.Object {
-			return &corev1.ConfigMap{}
-		},
-		buildDesired: func() (client.Object, bool, error) {
-			t.Fatalf("buildDesired should not be called")
-			return nil, false, nil
-		},
-		get: func(_ context.Context, _ client.ObjectKey, _ client.Object, _ ...client.GetOption) error {
-			getCalls++
-			return nil
-		},
-		delete: func(_ context.Context, _ client.Object, _ ...client.DeleteOption) error {
-			deleteCalls++
-			return nil
-		},
-		apply: func(_ context.Context, _ client.Object) error {
-			applyCalls++
-			return nil
-		},
-	}
-
-	if err := reconcileOptionalResource(context.Background(), opts); err != nil {
-		t.Fatalf("expected nil, got %v", err)
-	}
-	if getCalls != 1 || deleteCalls != 1 || applyCalls != 0 {
-		t.Fatalf("unexpected calls: get=%d delete=%d apply=%d", getCalls, deleteCalls, applyCalls)
-	}
+	f := newOptionalResourceFixture(t)
+	require.NoError(t, f.reconcile(t, &corev1.ConfigMap{ObjectMeta: f.ownedMetadata()}))
+	f.requireCalls(t, 1, 1, 0)
 }
 
 func TestReconcileOptionalResource_DisabledRejectsUnownedExistingResource(t *testing.T) {
 	t.Parallel()
-
-	var deleteCalls int
-	owner := &openbaov1alpha1.OpenBaoCluster{
-		ObjectMeta: metav1.ObjectMeta{Name: "cluster", Namespace: "default", UID: types.UID("cluster-uid")},
-	}
-
-	opts := optionalResourceOptions{
-		kind:              "ConfigMap",
-		apiVersion:        "v1",
-		enabled:           false,
-		name:              types.NamespacedName{Namespace: "default", Name: "cluster-config"},
-		owner:             owner,
-		logger:            logr.Discard(),
-		deleteDisabledMsg: "disabled; deleting",
-		newEmpty: func() client.Object {
-			return &corev1.ConfigMap{}
-		},
-		buildDesired: func() (client.Object, bool, error) {
-			t.Fatalf("buildDesired should not be called")
-			return nil, false, nil
-		},
-		get: func(_ context.Context, _ client.ObjectKey, obj client.Object, _ ...client.GetOption) error {
-			obj.SetName("cluster-config")
-			obj.SetNamespace("default")
-			return nil
-		},
-		delete: func(_ context.Context, _ client.Object, _ ...client.DeleteOption) error {
-			deleteCalls++
-			return nil
-		},
-		apply: func(_ context.Context, _ client.Object) error { return nil },
-	}
-
-	err := reconcileOptionalResource(context.Background(), opts)
-	if err == nil {
-		t.Fatal("expected owner proof error, got nil")
-	}
-	if !strings.Contains(err.Error(), "requires OpenBaoCluster owner proof") {
-		t.Fatalf("error = %q, want owner proof error", err.Error())
-	}
-	if deleteCalls != 0 {
-		t.Fatalf("deleteCalls = %d, want 0", deleteCalls)
-	}
+	f := newOptionalResourceFixture(t)
+	f.opts.name.Name = "cluster-config"
+	obj := &corev1.ConfigMap{ObjectMeta: f.ownedMetadata()}
+	obj.Name, obj.Annotations = "cluster-config", nil
+	err := f.reconcile(t, obj)
+	require.ErrorContains(t, err, "requires OpenBaoCluster owner proof")
+	f.requireCalls(t, 1, 0, 0)
 }
 
 func TestReconcileOptionalResource_Enabled_InvalidConfig_DeletesWhenPresent(t *testing.T) {
 	t.Parallel()
-
-	var getCalls, deleteCalls, applyCalls int
-
-	opts := optionalResourceOptions{
-		kind:             "ConfigMap",
-		apiVersion:       "v1",
-		enabled:          true,
-		name:             types.NamespacedName{Namespace: "default", Name: "x"},
-		logger:           logr.Discard(),
-		deleteInvalidMsg: "invalid; deleting",
-		newEmpty: func() client.Object {
-			return &corev1.ConfigMap{}
-		},
-		buildDesired: func() (client.Object, bool, error) {
-			return nil, false, nil
-		},
-		get: func(_ context.Context, _ client.ObjectKey, _ client.Object, _ ...client.GetOption) error {
-			getCalls++
-			return nil
-		},
-		delete: func(_ context.Context, _ client.Object, _ ...client.DeleteOption) error {
-			deleteCalls++
-			return nil
-		},
-		apply: func(_ context.Context, _ client.Object) error {
-			applyCalls++
-			return nil
-		},
-	}
-
-	if err := reconcileOptionalResource(context.Background(), opts); err != nil {
-		t.Fatalf("expected nil, got %v", err)
-	}
-	if getCalls != 1 || deleteCalls != 1 || applyCalls != 0 {
-		t.Fatalf("unexpected calls: get=%d delete=%d apply=%d", getCalls, deleteCalls, applyCalls)
-	}
+	f := newOptionalResourceFixture(t)
+	f.opts.enabled = true
+	f.opts.buildDesired = func() (client.Object, bool, error) { return nil, false, nil }
+	require.NoError(t, f.reconcile(t, &corev1.ConfigMap{ObjectMeta: f.ownedMetadata()}))
+	f.requireCalls(t, 1, 1, 0)
 }
 
 func TestReconcileOptionalResource_Enabled_ValidConfig_Applies(t *testing.T) {
 	t.Parallel()
-
-	var getCalls, deleteCalls, applyCalls int
-
-	opts := optionalResourceOptions{
-		kind:       "ConfigMap",
-		apiVersion: "v1",
-		enabled:    true,
-		name:       types.NamespacedName{Namespace: "default", Name: "x"},
-		logger:     logr.Discard(),
-		newEmpty: func() client.Object {
-			return &corev1.ConfigMap{}
-		},
-		buildDesired: func() (client.Object, bool, error) {
-			return &corev1.ConfigMap{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      "x",
-					Namespace: "default",
-				},
-			}, true, nil
-		},
-		get: func(_ context.Context, _ client.ObjectKey, _ client.Object, _ ...client.GetOption) error {
-			getCalls++
-			return nil
-		},
-		delete: func(_ context.Context, _ client.Object, _ ...client.DeleteOption) error {
-			deleteCalls++
-			return nil
-		},
-		apply: func(_ context.Context, obj client.Object) error {
-			applyCalls++
-			got := obj.GetObjectKind().GroupVersionKind()
-			want := schema.FromAPIVersionAndKind("v1", "ConfigMap")
-			if got != want {
-				t.Fatalf("unexpected GVK: got=%v want=%v", got, want)
-			}
-			return nil
-		},
+	f := newOptionalResourceFixture(t)
+	f.opts.enabled = true
+	f.opts.buildDesired = func() (client.Object, bool, error) {
+		return &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "x", Namespace: "default"}}, true, nil
 	}
-
-	if err := reconcileOptionalResource(context.Background(), opts); err != nil {
-		t.Fatalf("expected nil, got %v", err)
-	}
-	if getCalls != 0 || deleteCalls != 0 || applyCalls != 1 {
-		t.Fatalf("unexpected calls: get=%d delete=%d apply=%d", getCalls, deleteCalls, applyCalls)
-	}
+	require.NoError(t, f.reconcile(t))
+	f.requireCalls(t, 0, 0, 1)
+	require.Equal(t, schema.FromAPIVersionAndKind("v1", "ConfigMap"), f.appliedGVK)
 }
 
 func TestReconcileOptionalResource_Enabled_BuildError_Propagates(t *testing.T) {
 	t.Parallel()
-
 	buildErr := errors.New("boom")
-
-	var getCalls, deleteCalls, applyCalls int
-
-	opts := optionalResourceOptions{
-		kind:       "ConfigMap",
-		apiVersion: "v1",
-		enabled:    true,
-		name:       types.NamespacedName{Namespace: "default", Name: "x"},
-		logger:     logr.Discard(),
-		newEmpty: func() client.Object {
-			return &corev1.ConfigMap{}
-		},
-		buildDesired: func() (client.Object, bool, error) {
-			return nil, false, buildErr
-		},
-		get: func(_ context.Context, _ client.ObjectKey, _ client.Object, _ ...client.GetOption) error {
-			getCalls++
-			return nil
-		},
-		delete: func(_ context.Context, _ client.Object, _ ...client.DeleteOption) error {
-			deleteCalls++
-			return nil
-		},
-		apply: func(_ context.Context, _ client.Object) error {
-			applyCalls++
-			return nil
-		},
-	}
-
-	err := reconcileOptionalResource(context.Background(), opts)
-	if !errors.Is(err, buildErr) {
-		t.Fatalf("expected %v, got %v", buildErr, err)
-	}
-	if getCalls != 0 || deleteCalls != 0 || applyCalls != 0 {
-		t.Fatalf("unexpected calls: get=%d delete=%d apply=%d", getCalls, deleteCalls, applyCalls)
-	}
+	f := newOptionalResourceFixture(t)
+	f.opts.enabled = true
+	f.opts.buildDesired = func() (client.Object, bool, error) { return nil, false, buildErr }
+	require.ErrorIs(t, f.reconcile(t), buildErr)
+	f.requireCalls(t, 0, 0, 0)
 }
 
 func TestReconcileOptionalResource_CRDMissingOnApply_DegradesWhenConfigured(t *testing.T) {
 	t.Parallel()
-
-	crdMissingErr := newHTTPRouteNoKindMatchError()
-	err := reconcileOptionalResource(context.Background(), newGatewayOptionalResourceOptions(true, crdMissingErr))
-	if !errors.Is(err, ErrGatewayAPIMissing) {
-		t.Fatalf("expected ErrGatewayAPIMissing, got %T: %v", err, err)
-	}
+	f := newOptionalResourceFixture(t)
+	f.opts = newGatewayOptionalResourceOptions(true)
+	f.applyErr = newHTTPRouteNoKindMatchError()
+	require.ErrorIs(t, f.reconcile(t), ErrGatewayAPIMissing)
+	f.requireCalls(t, 0, 0, 1)
 }
 
 func TestReconcileOptionalResource_CRDMissingOnApply_CanBeIgnored(t *testing.T) {
 	t.Parallel()
-
-	opts := newGatewayOptionalResourceOptions(false, newHTTPRouteNoKindMatchError())
-	opts.ignoreCRDMissing = true
-
-	if err := reconcileOptionalResource(context.Background(), opts); err != nil {
-		t.Fatalf("expected nil, got %v", err)
-	}
+	f := newOptionalResourceFixture(t)
+	f.opts = newGatewayOptionalResourceOptions(false)
+	f.opts.ignoreCRDMissing = true
+	f.applyErr = newHTTPRouteNoKindMatchError()
+	require.NoError(t, f.reconcile(t))
+	f.requireCalls(t, 0, 0, 1)
 }
 
 func TestReconcileOptionalResource_CRDMissingOnApply_DoesNotDegradeWhenDisabled(t *testing.T) {
 	t.Parallel()
-
-	crdMissingErr := newHTTPRouteNoKindMatchError()
-
-	opts := optionalResourceOptions{
-		kind:       "HTTPRoute",
-		apiVersion: "gateway.networking.k8s.io/v1",
-		enabled:    true,
-		name:       types.NamespacedName{Namespace: "default", Name: "x"},
-		logger:     logr.Discard(),
-		newEmpty: func() client.Object {
-			return &corev1.ConfigMap{}
-		},
-		buildDesired: func() (client.Object, bool, error) {
-			return &corev1.ConfigMap{
-				ObjectMeta: metav1.ObjectMeta{Name: "x", Namespace: "default"},
-			}, true, nil
-		},
-		get:    func(_ context.Context, _ client.ObjectKey, _ client.Object, _ ...client.GetOption) error { return nil },
-		delete: func(_ context.Context, _ client.Object, _ ...client.DeleteOption) error { return nil },
-		apply:  func(_ context.Context, _ client.Object) error { return crdMissingErr },
-	}
-
-	err := reconcileOptionalResource(context.Background(), opts)
-	if err == nil {
-		t.Fatalf("expected error, got nil")
-	}
-	if errors.Is(err, ErrGatewayAPIMissing) {
-		t.Fatalf("did not expect ErrGatewayAPIMissing, got %T: %v", err, err)
-	}
+	f := newOptionalResourceFixture(t)
+	f.opts = newGatewayOptionalResourceOptions(false)
+	f.applyErr = newHTTPRouteNoKindMatchError()
+	err := f.reconcile(t)
+	require.Error(t, err)
+	require.ErrorIs(t, err, f.applyErr)
+	require.NotErrorIs(t, err, ErrGatewayAPIMissing)
+	f.requireCalls(t, 0, 0, 1)
 }
 
 func TestReconcileOptionalResource_CRDMissingOnDelete_IsIgnored(t *testing.T) {
 	t.Parallel()
-
-	crdMissingErr := errors.New("could not find the requested resource")
-
-	var getCalls, deleteCalls int
-
-	opts := optionalResourceOptions{
-		kind:              "HTTPRoute",
-		apiVersion:        "gateway.networking.k8s.io/v1",
-		enabled:           false,
-		name:              types.NamespacedName{Namespace: "default", Name: "x"},
-		logger:            logr.Discard(),
-		deleteDisabledMsg: "disabled; deleting",
-		newEmpty: func() client.Object {
-			return &corev1.ConfigMap{}
-		},
-		buildDesired: func() (client.Object, bool, error) {
-			t.Fatalf("buildDesired should not be called")
-			return nil, false, nil
-		},
-		get: func(_ context.Context, _ client.ObjectKey, _ client.Object, _ ...client.GetOption) error {
-			getCalls++
-			return nil
-		},
-		delete: func(_ context.Context, _ client.Object, _ ...client.DeleteOption) error {
-			deleteCalls++
-			return crdMissingErr
-		},
-		apply: func(_ context.Context, _ client.Object) error { return nil },
-	}
-
-	if err := reconcileOptionalResource(context.Background(), opts); err != nil {
-		t.Fatalf("expected nil, got %v", err)
-	}
-	if getCalls != 1 || deleteCalls != 1 {
-		t.Fatalf("unexpected calls: get=%d delete=%d", getCalls, deleteCalls)
-	}
+	f := newOptionalResourceFixture(t)
+	f.opts.kind, f.opts.apiVersion = "HTTPRoute", "gateway.networking.k8s.io/v1"
+	f.opts.newEmpty = func() client.Object { return &gatewayv1.HTTPRoute{} }
+	f.deleteErr = newHTTPRouteNoKindMatchError()
+	existing := &gatewayv1.HTTPRoute{ObjectMeta: f.ownedMetadata()}
+	require.NoError(t, f.reconcile(t, existing))
+	f.requireCalls(t, 1, 1, 0)
 }
 
 func TestReconcileOptionalResource_NotFoundOnApply_DegradesWhenConfigured(t *testing.T) {
 	t.Parallel()
+	f := newOptionalResourceFixture(t)
+	f.opts = newGatewayOptionalResourceOptions(true)
+	f.applyErr = apierrors.NewNotFound(schema.GroupResource{Group: "gateway.networking.k8s.io", Resource: "httproutes"}, "x")
+	require.ErrorIs(t, f.reconcile(t), ErrGatewayAPIMissing)
+	f.requireCalls(t, 0, 0, 1)
+}
 
-	notFoundErr := apierrors.NewNotFound(schema.GroupResource{Group: "gateway.networking.k8s.io", Resource: "httproutes"}, "x")
-	err := reconcileOptionalResource(context.Background(), newGatewayOptionalResourceOptions(true, notFoundErr))
-	if !errors.Is(err, ErrGatewayAPIMissing) {
-		t.Fatalf("expected ErrGatewayAPIMissing, got %T: %v", err, err)
+// A conflict that quotes a discovery failure must reach the caller. The
+// three resources handle a genuinely missing API differently.
+func TestOptionalResourceApplyPropagatesConflict(t *testing.T) {
+	for _, resource := range []struct {
+		name   string
+		ensure func(*Manager, context.Context, logr.Logger, *api.OpenBaoCluster) error
+	}{
+		{"HTTPRoute", (*Manager).ensureHTTPRoute},
+		{"ServiceMonitor", (*Manager).ensureWorkloadServiceMonitor},
+		{"CiliumNetworkPolicy", (*Manager).ensureCiliumAPIServerPolicy},
+	} {
+		for _, stage := range []string{"read", "create"} {
+			t.Run(resource.name+"/"+stage, func(t *testing.T) {
+				cluster := newMinimalCluster("bao", "tenant")
+				cluster.Spec.Network = &api.NetworkConfig{APIServerEgress: &api.APIServerEgressConfig{Mode: "Cilium"}}
+				cluster.Spec.Gateway = &api.GatewayConfig{
+					Enabled: true, Hostname: "bao.example.org", GatewayRef: api.GatewayReference{Name: "edge"},
+				}
+				cluster.Spec.Observability = &api.ObservabilityConfig{
+					Metrics: &api.MetricsConfig{Enabled: true, ServiceMonitor: &api.ServiceMonitorConfig{Enabled: true}},
+				}
+				key := schema.GroupResource{Resource: resource.name}
+				conflict := apierrors.NewConflict(key, "bao", errors.New("could not find the requested resource"))
+				var calls []string
+				c := fake.NewClientBuilder().WithScheme(testScheme).WithInterceptorFuncs(interceptor.Funcs{
+					Get: func(context.Context, client.WithWatch, client.ObjectKey, client.Object, ...client.GetOption) error {
+						calls = append(calls, "read")
+						if stage == "read" {
+							return conflict
+						}
+						return apierrors.NewNotFound(key, "bao")
+					},
+					Create: func(context.Context, client.WithWatch, client.Object, ...client.CreateOption) error {
+						calls = append(calls, "create")
+						return conflict
+					},
+				}).Build()
+				err := resource.ensure(NewManager(c, testScheme, "operators", ""), t.Context(), logr.Discard(), cluster)
+				require.ErrorIs(t, err, conflict)
+				require.NotErrorIs(t, err, operatorerrors.ErrPermanentConfig)
+				if stage == "read" {
+					require.Equal(t, []string{"read"}, calls)
+				} else {
+					require.Equal(t, []string{"read", "create"}, calls)
+				}
+			})
+		}
+	}
+}
+
+func TestOptionalResourceApplyChecksExistingOwner(t *testing.T) {
+	for _, owner := range []string{"cluster-uid", "foreign"} {
+		t.Run(owner, func(t *testing.T) {
+			cluster := newMinimalCluster("cluster", "default")
+			cluster.UID = "cluster-uid"
+			obj := &gatewayv1.HTTPRoute{ObjectMeta: metav1.ObjectMeta{
+				Name: "x", Namespace: "default", UID: "route-uid", ResourceVersion: "18",
+				Annotations: map[string]string{constants.AnnotationOpenBaoOwnerUID: owner},
+			}}
+			writes := 0
+			c := fake.NewClientBuilder().WithScheme(testScheme).WithObjects(obj).WithInterceptorFuncs(interceptor.Funcs{
+				Apply: func(ctx context.Context, c client.WithWatch, cfg runtime.ApplyConfiguration, opts ...client.ApplyOption) error {
+					writes++
+					return c.Apply(ctx, cfg, opts...)
+				},
+			}).Build()
+			m := NewManager(c, testScheme, "operators", "")
+			err := m.reconcileOptionalResource(t.Context(), cluster, newGatewayOptionalResourceOptions(true))
+			if owner == "foreign" {
+				require.ErrorContains(t, err, "owner proof")
+				require.Zero(t, writes)
+			} else {
+				require.NoError(t, err)
+				require.Equal(t, 1, writes)
+			}
+			current := &gatewayv1.HTTPRoute{}
+			require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(obj), current))
+			require.Equal(t, types.UID("route-uid"), current.UID)
+			require.Equal(t, owner, current.Annotations[constants.AnnotationOpenBaoOwnerUID])
+		})
 	}
 }

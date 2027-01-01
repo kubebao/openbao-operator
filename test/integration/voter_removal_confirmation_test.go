@@ -39,7 +39,7 @@ type peerRemoval struct {
 	observed  func() // runs when the peer is already absent
 }
 
-func (r *peerRemoval) PrepareScaleDown(
+func (r *peerRemoval) RemoveVoterForScaleDown(
 	ctx context.Context, _ logr.Logger, _ *api.OpenBaoCluster, _ string, from, _ int32, check func(context.Context) error,
 ) (bool, error) {
 	if r.raft.voters < int(from) {

@@ -25,6 +25,7 @@ func azureTestRequest(profile api.Profile) (*api.OpenBaoRestore, *api.OpenBaoClu
 	r := preparedRestoreRequest()
 	r.Spec.TargetLifecycle = api.RestoreTargetLifecycleDisposable
 	r.Spec.ClusterTemplate = &api.RestoreClusterTemplate{}
+	r.Spec.Source.AllowUnverifiedSnapshot = true
 	r.Spec.Source.Target = api.BackupTarget{Provider: constants.StorageProviderAzure, Bucket: "snapshots",
 		Azure:                &api.AzureTargetConfig{StorageAccount: "example"},
 		CredentialsSecretRef: &corev1.LocalObjectReference{Name: "reader"}}

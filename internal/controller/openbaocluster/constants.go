@@ -18,9 +18,8 @@ const (
 
 	ReasonImageVersionMismatch = constants.ReasonImageVersionMismatch
 
-	controllerNameWorkload = "openbaocluster-workload"
-	controllerNameAdminOps = "openbaocluster-adminops"
-	controllerNameStatus   = "openbaocluster-status"
+	controllerNameLifecycle = "openbaocluster-lifecycle"
+	controllerNameHealth    = "openbaocluster-health"
 
 	annotationLastDevelopmentWarning     = "openbao.org/last-development-warning"
 	annotationLastAmbientUnsealNote      = "openbao.org/last-ambient-unseal-identity-note"

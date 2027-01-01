@@ -15,6 +15,16 @@ type StatefulSetSpec struct {
 	// Image is the container image to use (verified digest if available)
 	Image string
 
+	// VoterImageSource is the reference selected before image verification.
+	// Only the ordinary voter publication carries it.
+	VoterImageSource string
+
+	// RollingTarget pins the assessed template and population for the
+	// publication that starts an upgrade. Other reconciles leave it empty.
+	RollingTarget string
+	// BeforePublish checks live dependencies after staging the configuration.
+	BeforePublish func() error
+
 	// InitContainerImage is the resolved init container image to use.
 	// When operator image verification is enabled, this should be a digest.
 	InitContainerImage string
@@ -22,23 +32,16 @@ type StatefulSetSpec struct {
 	// Replicas is the desired replica count
 	Replicas int32
 
-	// ConfigHash is used for pod annotations to trigger restarts on config changes
-	ConfigHash string
-
 	// RestartAt overrides the effective pod-template restart annotation for this
 	// workload pool. Nil falls back to the cluster-level runtime request.
 	RestartAt *string
 
-	// DisableSelfInit prevents pod self-initialization (used for Green pods in BlueGreen)
+	// DisableSelfInit prevents read replicas from initializing the cluster.
 	DisableSelfInit bool
 
-	// SkipReconciliation indicates the StatefulSet should not be reconciled
-	// (e.g., during BlueGreen cleanup phases)
+	// SkipReconciliation leaves an unconfigured reader pool alone.
 	SkipReconciliation bool
 
 	// staticUnsealSecret keeps an existing operator-generated static key.
 	staticUnsealSecret string
-
-	// verifyGeneratedUnsealKey is set for Green, which is published without Bootstrap.
-	verifyGeneratedUnsealKey bool
 }

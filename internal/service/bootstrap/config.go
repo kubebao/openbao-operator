@@ -110,24 +110,21 @@ func (m *Manager) ensureUnsealSecret(ctx context.Context, logger logr.Logger, cl
 // status records initialization. If those records are lost, another pool of this
 // cluster still shows earlier use, whichever Secret it mounts.
 func (m *Manager) unsealKeyMayBeInUse(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster) (bool, error) {
-	if cluster.Status.Initialized {
+	if portworkload.InstallationStarted(&cluster.Status) {
 		return true, nil
 	}
 	if _, completed, err := m.SelfInitState(ctx, cluster); err != nil || completed {
 		return completed, err
 	}
-	voter := resourceidentity.VoterStatefulSetName(cluster, portworkload.ResolveVoterTopology(cluster).ActiveRevision)
+	voter := portworkload.StableVoterStatefulSetName(cluster)
 	if voters, err := m.statefulSetMetadata(ctx, cluster.Namespace, voter); err != nil || voters != nil {
 		return voters != nil, err
 	}
-	for _, name := range portworkload.SurvivingPoolNames(cluster) {
-		pool, err := m.statefulSetMetadata(ctx, cluster.Namespace, name)
-		if err != nil {
-			return false, err
-		}
-		if pool == nil {
-			continue
-		}
+	pool, err := m.statefulSetMetadata(ctx, cluster.Namespace, resourceidentity.ReadReplicaStatefulSetName(cluster))
+	if err != nil {
+		return false, err
+	}
+	if pool != nil {
 		recorded, err := resourceownership.RecordsClusterHistory(pool, cluster)
 		if err != nil {
 			return false, fmt.Errorf("%w: %w", portopenbao.ErrStaticUnsealSourceUnverified, err)
@@ -136,7 +133,8 @@ func (m *Manager) unsealKeyMayBeInUse(ctx context.Context, cluster *openbaov1alp
 			return true, nil
 		}
 	}
-	return false, nil
+	claims, err := resourceownership.RetainedData(ctx, m.reader, cluster, voter)
+	return len(claims) > 0, err
 }
 
 // statefulSetMetadata returns nil if the StatefulSet does not exist.
@@ -228,7 +226,7 @@ func (m *Manager) UsesStaticJWTKeys(cluster *openbaov1alpha1.OpenBaoCluster) boo
 
 func (m *Manager) jwtValidationConfig(cluster *openbaov1alpha1.OpenBaoCluster) *configbuilder.OperatorBootstrapConfig {
 	issuer := m.oidcIssuer
-	if shouldBootstrapJWTAuth(cluster) && cluster.Spec.SelfInit.OIDC.Issuer != "" {
+	if portauth.OperatorJWTBootstrapEnabled(cluster) && cluster.Spec.SelfInit.OIDC.Issuer != "" {
 		issuer = cluster.Spec.SelfInit.OIDC.Issuer
 	}
 	return &configbuilder.OperatorBootstrapConfig{
@@ -250,7 +248,7 @@ func (m *Manager) selfInitContent(cluster *openbaov1alpha1.OpenBaoCluster) (stri
 	}
 
 	var bootstrapConfig *configbuilder.OperatorBootstrapConfig
-	if shouldBootstrapJWTAuth(cluster) {
+	if portauth.OperatorJWTBootstrapEnabled(cluster) {
 		operatorAudience := auth.OpenBaoJWTAudience()
 		if err := validateBootstrapAudience(cluster, operatorAudience); err != nil {
 			return "", err
@@ -344,8 +342,4 @@ func (m *Manager) observeSelfInitConfig(ctx context.Context, cluster *openbaov1a
 	}
 	completed, err := resourceownership.CheckSelfInitCompletionMarker("preserve completed self-init configuration", &cm, cluster)
 	return &cm, completed, err
-}
-
-func shouldBootstrapJWTAuth(cluster *openbaov1alpha1.OpenBaoCluster) bool {
-	return portauth.OperatorJWTBootstrapEnabled(cluster)
 }

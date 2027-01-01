@@ -10,6 +10,6 @@
 ^charts/openbao-operator/templates/(admission|controller|provisioner)/
 ^config/manager/(controller|provisioner)\.yaml$
 ^test/e2e/(framework|helpers)/
-^test/e2e/(e2e_suite_test|Cluster_Profile_Hardened_test|Cluster_TLS_ACME_test|hardened_signed_suite)\.go$
+^test/e2e/(e2e_suite_test|cluster_profile_hardened_test|cluster_tls_acme_test|hardened_signed_suite)\.go$
 ^test/e2e/suites\.yaml$
 ^hack/ci/e2e-hardened-paths\.txt$

@@ -8,15 +8,15 @@ verifiedBy:
   - api/v1alpha1/openbaocluster_configuration_types.go
   - config/policy/openbao-enforce-managed-image-digests.yaml
   - config/policy/openbao-validate-openbaocluster.yaml
-  - internal/adapter/security/cluster_image_verification.go
+  - internal/port/security/image_verification.go
   - internal/adapter/security/image_verifier.go
   - internal/adapter/security/image_verifier_keychain.go
   - internal/adapter/security/image_verifier_verify.go
   - internal/adapter/security/workload_labels.go
   - internal/app/openbaocluster/infra_images.go
   - internal/service/backup/job.go
-  - internal/service/restore/manager_running.go
-  - internal/service/upgrade/image_verification.go
+  - internal/service/restore/manager_effects.go
+  - internal/service/upgrade/rolling/snapshot_create.go
 ---
 
 The controller resolves configured images to digests, verifies signatures against the selected trust policy, and uses
@@ -31,8 +31,8 @@ is valid.
 
 | Configuration | Images covered |
 | --- | --- |
-| `spec.imageVerification` | OpenBao server images, including blue-green target images |
-| `spec.operatorImageVerification` | Config init, backup, restore, upgrade executor, and BlueGreen validation-hook images |
+| `spec.imageVerification` | OpenBao server images for voters and read replicas |
+| `spec.operatorImageVerification` | Config init and the backup and restore executor images |
 
 {{< command label="configure" title="Require both image policies" >}}
 spec:
@@ -52,7 +52,7 @@ Use either a public key or a complete keyless issuer-and-subject pair. The opera
 only for recognized official repositories. A mirror, fork, or internal image needs explicit trust configuration even
 when it was copied from an official registry.
 
-Helper images in `ghcr.io/kubebao/openbao-{init,backup,upgrade}` use KubeBao workflow identities. Historical helpers in `ghcr.io/dc-tec/openbao-{init,backup,upgrade}` use the original `dc-tec/openbao-operator` workflow identities. Each repository trusts only its corresponding publisher. The OpenBao server image trust policy is unchanged.
+Helper images in `ghcr.io/kubebao/openbao-{init,backup}` use KubeBao workflow identities. Historical helpers in `ghcr.io/dc-tec/openbao-{init,backup,upgrade}` use the original `dc-tec/openbao-operator` workflow identities. Each repository trusts only its corresponding publisher. The OpenBao server image trust policy is unchanged.
 
 Hardened clusters enable both verification surfaces when the blocks are omitted and require `Block`. Custom public
 keys, issuer or subject matchers, regular-expression matchers, or `ignoreTlog` require `useimagetrustroots` on the
@@ -126,16 +126,10 @@ capabilities. See [policy enrollment](../../operate/operator-policies/#get-an-ap
 The in-cluster verifier does not verify the Helm chart, CRDs, operator installation image, GitHub Actions, or other
 release artifacts. Verify those in the installation and release process.
 
-Custom blue-green validation-hook images pass through `operatorImageVerification` before the Job is created. A
-successful verification is pinned by digest; `Block` prevents Job creation on failure and `Warn` retains the original
-reference. Hardened requires the blocking policy. The CR author also needs `usecustomexecutables`, and custom hook
-publishers normally need explicit operator-image trust roots.
-
 {{< checklist title="Artifact review" >}}
 - verify the publisher identity for both OpenBao and operator helper images
 - test verification against the actual registry or mirror and its authentication path
 - require `Block` and inspect rendered digest references for production workloads
-- include custom validation-hook publishers in `operatorImageVerification`
 - validate plugin artifacts outside the operator's managed image-verification surfaces
 - retain chart, CRD, image-digest, signature, and provenance evidence with the deployed release
 {{< /checklist >}}

@@ -7,7 +7,6 @@ import (
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
-	portauth "github.com/kubebao/openbao-operator/internal/port/auth"
 	"github.com/kubebao/openbao-operator/internal/port/blobstore"
 )
 
@@ -41,11 +40,6 @@ func ResolveDestination(target openbaov1alpha1.BackupTarget) blobstore.Destinati
 		Bucket:   target.Bucket,
 		Region:   target.EffectiveS3Region(),
 	}, azureContainer)
-}
-
-// EffectiveJWTRole returns the configured role or a default when OIDC is enabled.
-func EffectiveJWTRole(configuredRole string, oidcEnabled bool, defaultRole string) string {
-	return portauth.EffectiveJWTRole(configuredRole, oidcEnabled, defaultRole)
 }
 
 // AppendProviderEnvVars appends provider-specific BACKUP_* env vars.

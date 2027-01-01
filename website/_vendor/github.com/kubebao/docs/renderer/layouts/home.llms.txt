@@ -1,0 +1,8 @@
+# OpenBao Operator manuals
+
+> Choose the manual for the installed operator. The OpenBao server version does not identify the operator release. If the operator release is unknown, check the installed chart or controller image before following a procedure.
+
+## Versions
+{{ range hugo.Sites }}
+- [{{ partial "manual-line.html" . }}]({{ ((.GetPage "/docs").OutputFormats.Get "LLMS").Permalink }}) · {{ (index hugo.Data.version_lines .Version.Name).notice }}
+{{- end }}

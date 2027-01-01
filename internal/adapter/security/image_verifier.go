@@ -8,11 +8,15 @@ import (
 	"github.com/go-logr/logr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	"github.com/kubebao/openbao-operator/internal/platform/cryptopolicy"
 	"github.com/kubebao/openbao-operator/internal/port/imageverify"
 )
 
 //go:embed trusted_root.json
 var embeddedTrustedRootJSON []byte
+
+// Share the registry connection pool across image-verifier instances.
+var imageRegistryTransport = cryptopolicy.NewHTTPTransport()
 
 const (
 	noSignaturesFoundErrorFragment = "no signatures found"
@@ -64,7 +68,7 @@ func NewImageVerifier(logger logr.Logger, k8sReader client.Reader, trustedRootCo
 // The digest can be used to pin the image in StatefulSets to prevent TOCTOU attacks.
 func (v *ImageVerifier) Verify(ctx context.Context, imageRef string, config imageverify.VerifyConfig) (string, error) {
 	// Validate that either PublicKey OR keyless identity is provided.
-	if config.PublicKey == "" && !hasKeylessConfig(config) {
+	if config.PublicKey == "" && !config.HasKeylessIdentity() {
 		return "", fmt.Errorf("either PublicKey OR keyless identity (Issuer/Subject or IssuerRegExp/SubjectRegExp) must be provided for image verification")
 	}
 

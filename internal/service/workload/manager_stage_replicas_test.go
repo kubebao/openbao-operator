@@ -15,7 +15,7 @@ func TestDesiredStatefulSetReplicas_UsesStagedReplicasForVoters(t *testing.T) {
 		Replicas: 2,
 	}
 
-	got := desiredStatefulSetReplicas(cluster, true, spec)
+	got := desiredStatefulSetReplicas(cluster.Spec.Replicas, true, spec)
 	if got != spec.Replicas {
 		t.Fatalf("desiredStatefulSetReplicas() = %d, want %d", got, spec.Replicas)
 	}
@@ -31,7 +31,7 @@ func TestDesiredStatefulSetReplicas_ReadReplicasStayZeroBeforeInitialization(t *
 		Replicas: 2,
 	}
 
-	got := desiredStatefulSetReplicas(cluster, false, spec)
+	got := desiredStatefulSetReplicas(cluster.Spec.Replicas, false, spec)
 	if got != 0 {
 		t.Fatalf("desiredStatefulSetReplicas() = %d, want 0", got)
 	}

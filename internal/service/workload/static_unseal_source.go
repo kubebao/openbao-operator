@@ -31,19 +31,13 @@ func (m *Manager) resolveStaticUnsealSource(
 		return "", nil
 	}
 	if cluster.Spec.Unseal == nil || cluster.Spec.Unseal.CredentialsSecretRef == nil {
-		if spec.verifyGeneratedUnsealKey {
-			return "", m.requireGeneratedUnsealKey(ctx, cluster, "publish Green StatefulSet with")
-		}
 		return "", nil
 	}
 	generated, err := m.staticUnsealSecretName(ctx, logger, cluster)
 	if err != nil {
 		return "", err
 	}
-	selected := generated
-	if selected == "" {
-		selected = cluster.Spec.Unseal.CredentialsSecretRef.Name
-	}
+	selected := selectedStaticKey(cluster, generated)
 	return generated, m.checkStaticUnsealMounts(ctx, cluster, existing, statefulSetNameForSpec(cluster, spec), selected)
 }
 
@@ -60,9 +54,6 @@ func (m *Manager) CheckStaticUnsealSource(
 			return fmt.Errorf("%w: %w", portopenbao.ErrStaticUnsealSourceUnverified, err)
 		}
 		return err
-	}
-	if existing == nil {
-		existing = &appsv1.StatefulSet{}
 	}
 	_, err := m.resolveStaticUnsealSource(ctx, logr.Discard(), cluster, existing, StatefulSetSpec{Name: name})
 	return err
@@ -95,8 +86,8 @@ func (m *Manager) staticUnsealSecretName(ctx context.Context, logger logr.Logger
 	return name, nil
 }
 
-// requireGeneratedUnsealKey covers publication and peer removal that do not
-// follow the Bootstrap check: Green, which AdminOps publishes, and scale down.
+// Scale-down can run before bootstrap. Confirm ownership of the generated
+// unseal Secret before changing membership.
 func (m *Manager) requireGeneratedUnsealKey(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, action string) error {
 	name := resourceidentity.UnsealSecretName(cluster)
 	metadata, err := m.secretMetadata(ctx, cluster.Namespace, name)
@@ -129,12 +120,13 @@ func requireGeneratedKeyOwner(action string, metadata *metav1.PartialObjectMetad
 func (m *Manager) checkStaticUnsealMounts(
 	ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, existing *appsv1.StatefulSet, target, selected string,
 ) error {
-	if existing.Name != "" {
+	hasMounts := existing != nil && existing.Name != ""
+	if hasMounts {
 		if err := requireStaticUnsealMount(existing, selected); err != nil {
 			return err
 		}
 	}
-	voter := resourceidentity.VoterStatefulSetName(cluster, portworkload.ResolveVoterTopology(cluster).ActiveRevision)
+	voter := portworkload.StableVoterStatefulSetName(cluster)
 	if target != voter {
 		active, err := m.staticUnsealPool(ctx, cluster, voter)
 		if err != nil {
@@ -147,31 +139,21 @@ func (m *Manager) checkStaticUnsealMounts(
 	}
 	// A matching voter can proceed even if another pool has the wrong mount.
 	// That pool waits on its own check, so an administrator can still remove it.
-	if existing.Name != "" {
+	if hasMounts {
 		return nil
 	}
-	// The voter is being recreated. Another pool can be the last record of the
-	// original key. Conflicting ownership holds the voter whatever the pool mounts.
-	for _, name := range portworkload.SurvivingPoolNames(cluster) {
-		pool, err := m.staticUnsealPool(ctx, cluster, name)
-		if err != nil {
-			return err
-		}
-		if pool == nil {
-			continue
-		}
-		recorded, err := resourceownership.RecordsClusterHistory(pool, cluster)
-		if err != nil {
-			return fmt.Errorf("%w: %w", portopenbao.ErrStaticUnsealSourceUnverified, err)
-		}
-		if !recorded {
-			continue
-		}
-		if err := requireStaticUnsealMount(pool, selected); err != nil {
-			return err
-		}
+	pool, err := m.staticUnsealPool(ctx, cluster, resourceidentity.ReadReplicaStatefulSetName(cluster))
+	if err != nil || pool == nil {
+		return err
 	}
-	return nil
+	recorded, err := resourceownership.RecordsClusterHistory(pool, cluster)
+	if err != nil {
+		return fmt.Errorf("%w: %w", portopenbao.ErrStaticUnsealSourceUnverified, err)
+	}
+	if !recorded {
+		return nil
+	}
+	return requireStaticUnsealMount(pool, selected)
 }
 
 func (m *Manager) staticUnsealPool(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, name string) (*appsv1.StatefulSet, error) {
@@ -195,16 +177,4 @@ func requireStaticUnsealMount(set *appsv1.StatefulSet, selected string) error {
 	}
 	return fmt.Errorf("%w: cannot verify the selected static unseal Secret against StatefulSet %s/%s: selected Secret %q, mounted %s",
 		portopenbao.ErrStaticUnsealSourceUnverified, set.Namespace, set.Name, selected, mounted)
-}
-
-// overrideStaticUnsealSecret points the static unseal volume at secretName.
-func overrideStaticUnsealSecret(volumes []corev1.Volume, secretName string) {
-	if secretName == "" {
-		return
-	}
-	for i := range volumes {
-		if volumes[i].Name == unsealVolumeName && volumes[i].Secret != nil {
-			volumes[i].Secret.SecretName = secretName
-		}
-	}
 }

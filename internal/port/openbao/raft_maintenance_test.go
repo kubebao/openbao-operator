@@ -13,6 +13,27 @@ func ptrToInt32(v int32) *int32 {
 	return &v
 }
 
+func TestAutopilotInstallationAndStagedVoters(t *testing.T) {
+	t.Parallel()
+	want := portopenbao.AutopilotConfig{CleanupDeadServers: true, DeadServerLastContactThreshold: "24h", MinQuorum: 3, ServerStabilizationTime: "10s"}
+	if got := portopenbao.BootstrapAutopilot(); got != want {
+		t.Fatalf("self-init default changed: %+v", got)
+	}
+	spec := openbaov1alpha1.OpenBaoClusterSpec{Replicas: 1}
+	if got := portopenbao.ManagedAutopilot(&spec, 4); got.MinQuorum != 4 || !got.CleanupDeadServers || got.DeadServerLastContactThreshold != "5m" {
+		t.Fatalf("staged voters: %+v", got)
+	}
+	overrides := &openbaov1alpha1.RaftAutopilotConfig{MinQuorum: ptrToInt32(3)}
+	spec.Configuration = &openbaov1alpha1.OpenBaoConfiguration{Raft: &openbaov1alpha1.RaftConfig{Autopilot: overrides}}
+	if got := portopenbao.ManagedAutopilot(&spec, 4); got.MinQuorum != 3 {
+		t.Fatalf("quorum override: %+v", got)
+	}
+	overrides.MinQuorum = nil
+	if got := portopenbao.ManagedAutopilot(&spec, 1); got.MinQuorum != 1 || got.CleanupDeadServers {
+		t.Fatalf("removed override: %+v", got)
+	}
+}
+
 func TestBuildAutopilotConfig_EdgeCases(t *testing.T) {
 	t.Parallel()
 
@@ -164,354 +185,111 @@ func ptrTo(v bool) *bool {
 }
 
 func TestBuildAutopilotConfig(t *testing.T) {
+	// Declare the expected quorum and cleanup independently in each row.
+	standard := func(quorum int, cleanup bool) portopenbao.AutopilotConfig {
+		return portopenbao.AutopilotConfig{
+			MinQuorum: quorum, CleanupDeadServers: cleanup, MaxTrailingLogs: 1000,
+			DeadServerLastContactThreshold: "5m", LastContactThreshold: "10s", ServerStabilizationTime: "10s",
+		}
+	}
+	single := standard(1, false)
+	stable, dead, contact, logs := single, single, single, single
+	stable.ServerStabilizationTime = "30s"
+	dead.DeadServerLastContactThreshold = "1m"
+	contact.LastContactThreshold = "30s"
+	logs.MaxTrailingLogs = 2000
+
 	tests := []struct {
-		name    string
-		cluster *openbaov1alpha1.OpenBaoCluster
-		want    portopenbao.AutopilotConfig
+		name     string
+		profile  openbaov1alpha1.Profile
+		replicas int32
+		override *openbaov1alpha1.RaftAutopilotConfig
+		want     portopenbao.AutopilotConfig
 	}{
 		{
-			name: "Hardened profile with 3 replicas",
-			cluster: &openbaov1alpha1.OpenBaoCluster{
-				Spec: openbaov1alpha1.OpenBaoClusterSpec{
-					Profile:  openbaov1alpha1.ProfileHardened,
-					Replicas: 3,
-				},
+			name: "Hardened profile with 3 replicas", profile: openbaov1alpha1.ProfileHardened,
+			replicas: 3, want: standard(3, true),
+		},
+		{
+			name: "Hardened profile with 5 replicas", profile: openbaov1alpha1.ProfileHardened,
+			replicas: 5, want: standard(5, true),
+		},
+		{
+			name: "Hardened profile with 1 replica (edge case, should still use 3)", profile: openbaov1alpha1.ProfileHardened,
+			replicas: 1, want: standard(3, true),
+		},
+		{
+			name: "Development profile with 1 replica", profile: openbaov1alpha1.ProfileDevelopment,
+			replicas: 1, want: standard(1, false),
+		},
+		{
+			name: "Development profile with 2 replicas", profile: openbaov1alpha1.ProfileDevelopment,
+			replicas: 2, want: standard(2, false),
+		},
+		{
+			name: "Development profile with 3 replicas", profile: openbaov1alpha1.ProfileDevelopment,
+			replicas: 3, want: standard(3, true),
+		},
+		{
+			name: "User-provided MinQuorum override (Hardened)", profile: openbaov1alpha1.ProfileHardened, replicas: 3,
+			override: &openbaov1alpha1.RaftAutopilotConfig{MinQuorum: ptrToInt32(5)}, want: standard(5, true),
+		},
+		{
+			name: "User-provided MinQuorum override (Development)", profile: openbaov1alpha1.ProfileDevelopment, replicas: 1,
+			override: &openbaov1alpha1.RaftAutopilotConfig{MinQuorum: ptrToInt32(2)}, want: standard(2, false),
+		},
+		{
+			name: "User-provided ServerStabilizationTime override", profile: openbaov1alpha1.ProfileDevelopment, replicas: 1,
+			override: &openbaov1alpha1.RaftAutopilotConfig{ServerStabilizationTime: "30s"}, want: stable,
+		},
+		{
+			name: "User-provided DeadServerLastContactThreshold override", profile: openbaov1alpha1.ProfileDevelopment, replicas: 1,
+			override: &openbaov1alpha1.RaftAutopilotConfig{DeadServerLastContactThreshold: "1m"}, want: dead,
+		},
+		{
+			name: "User-provided CleanupDeadServers override (disabled)", profile: openbaov1alpha1.ProfileDevelopment, replicas: 1,
+			override: &openbaov1alpha1.RaftAutopilotConfig{CleanupDeadServers: ptrTo(false)}, want: standard(1, false),
+		},
+		{
+			name: "User-provided LastContactThreshold override", profile: openbaov1alpha1.ProfileDevelopment, replicas: 1,
+			override: &openbaov1alpha1.RaftAutopilotConfig{LastContactThreshold: "30s"}, want: contact,
+		},
+		{
+			name: "User-provided MaxTrailingLogs override", profile: openbaov1alpha1.ProfileDevelopment, replicas: 1,
+			override: &openbaov1alpha1.RaftAutopilotConfig{MaxTrailingLogs: ptrToInt32(2000)}, want: logs,
+		},
+		{
+			name: "All user overrides provided", profile: openbaov1alpha1.ProfileHardened, replicas: 3,
+			override: &openbaov1alpha1.RaftAutopilotConfig{
+				CleanupDeadServers: ptrTo(false), MinQuorum: ptrToInt32(7), MaxTrailingLogs: ptrToInt32(2000),
+				DeadServerLastContactThreshold: "10m", LastContactThreshold: "30s", ServerStabilizationTime: "20s",
 			},
 			want: portopenbao.AutopilotConfig{
-				CleanupDeadServers:             true,
-				DeadServerLastContactThreshold: "5m",
-				LastContactThreshold:           "10s",
-				MaxTrailingLogs:                1000,
-				ServerStabilizationTime:        "10s",
-				MinQuorum:                      3,
+				CleanupDeadServers: false, MinQuorum: 7, MaxTrailingLogs: 2000,
+				DeadServerLastContactThreshold: "10m", LastContactThreshold: "30s", ServerStabilizationTime: "20s",
 			},
 		},
 		{
-			name: "Hardened profile with 5 replicas",
-			cluster: &openbaov1alpha1.OpenBaoCluster{
-				Spec: openbaov1alpha1.OpenBaoClusterSpec{
-					Profile:  openbaov1alpha1.ProfileHardened,
-					Replicas: 5,
-				},
-			},
-			want: portopenbao.AutopilotConfig{
-				CleanupDeadServers:             true,
-				DeadServerLastContactThreshold: "5m",
-				LastContactThreshold:           "10s",
-				MaxTrailingLogs:                1000,
-				ServerStabilizationTime:        "10s",
-				MinQuorum:                      5,
-			},
-		},
-		{
-			name: "Hardened profile with 1 replica (edge case, should still use 3)",
-			cluster: &openbaov1alpha1.OpenBaoCluster{
-				Spec: openbaov1alpha1.OpenBaoClusterSpec{
-					Profile:  openbaov1alpha1.ProfileHardened,
-					Replicas: 1,
-				},
-			},
-			want: portopenbao.AutopilotConfig{
-				CleanupDeadServers:             true,
-				DeadServerLastContactThreshold: "5m",
-				LastContactThreshold:           "10s",
-				MaxTrailingLogs:                1000,
-				ServerStabilizationTime:        "10s",
-				MinQuorum:                      3,
-			},
-		},
-		{
-			name: "Development profile with 1 replica",
-			cluster: &openbaov1alpha1.OpenBaoCluster{
-				Spec: openbaov1alpha1.OpenBaoClusterSpec{
-					Profile:  openbaov1alpha1.ProfileDevelopment,
-					Replicas: 1,
-				},
-			},
-			want: portopenbao.AutopilotConfig{
-				CleanupDeadServers:             false, // Auto-disabled because MinQuorum < 3
-				DeadServerLastContactThreshold: "5m",
-				LastContactThreshold:           "10s",
-				MaxTrailingLogs:                1000,
-				ServerStabilizationTime:        "10s",
-				MinQuorum:                      1,
-			},
-		},
-		{
-			name: "Development profile with 2 replicas",
-			cluster: &openbaov1alpha1.OpenBaoCluster{
-				Spec: openbaov1alpha1.OpenBaoClusterSpec{
-					Profile:  openbaov1alpha1.ProfileDevelopment,
-					Replicas: 2,
-				},
-			},
-			want: portopenbao.AutopilotConfig{
-				CleanupDeadServers:             false, // Auto-disabled because MinQuorum < 3
-				DeadServerLastContactThreshold: "5m",
-				LastContactThreshold:           "10s",
-				MaxTrailingLogs:                1000,
-				ServerStabilizationTime:        "10s",
-				MinQuorum:                      2,
-			},
-		},
-		{
-			name: "Development profile with 3 replicas",
-			cluster: &openbaov1alpha1.OpenBaoCluster{
-				Spec: openbaov1alpha1.OpenBaoClusterSpec{
-					Profile:  openbaov1alpha1.ProfileDevelopment,
-					Replicas: 3,
-				},
-			},
-			want: portopenbao.AutopilotConfig{
-				CleanupDeadServers:             true,
-				DeadServerLastContactThreshold: "5m",
-				LastContactThreshold:           "10s",
-				MaxTrailingLogs:                1000,
-				ServerStabilizationTime:        "10s",
-				MinQuorum:                      3,
-			},
-		},
-		{
-			name: "User-provided MinQuorum override (Hardened)",
-			cluster: &openbaov1alpha1.OpenBaoCluster{
-				Spec: openbaov1alpha1.OpenBaoClusterSpec{
-					Profile:  openbaov1alpha1.ProfileHardened,
-					Replicas: 3,
-					Configuration: &openbaov1alpha1.OpenBaoConfiguration{
-						Raft: &openbaov1alpha1.RaftConfig{
-							Autopilot: &openbaov1alpha1.RaftAutopilotConfig{
-								MinQuorum: ptrToInt32(5),
-							},
-						},
-					},
-				},
-			},
-			want: portopenbao.AutopilotConfig{
-				CleanupDeadServers:             true,
-				DeadServerLastContactThreshold: "5m",
-				LastContactThreshold:           "10s",
-				MaxTrailingLogs:                1000,
-				ServerStabilizationTime:        "10s",
-				MinQuorum:                      5, // User override respected
-			},
-		},
-		{
-			name: "User-provided MinQuorum override (Development)",
-			cluster: &openbaov1alpha1.OpenBaoCluster{
-				Spec: openbaov1alpha1.OpenBaoClusterSpec{
-					Profile:  openbaov1alpha1.ProfileDevelopment,
-					Replicas: 1,
-					Configuration: &openbaov1alpha1.OpenBaoConfiguration{
-						Raft: &openbaov1alpha1.RaftConfig{
-							Autopilot: &openbaov1alpha1.RaftAutopilotConfig{
-								MinQuorum: ptrToInt32(2),
-							},
-						},
-					},
-				},
-			},
-			want: portopenbao.AutopilotConfig{
-				CleanupDeadServers:             false, // Auto-disabled because MinQuorum < 3
-				DeadServerLastContactThreshold: "5m",
-				LastContactThreshold:           "10s",
-				MaxTrailingLogs:                1000,
-				ServerStabilizationTime:        "10s",
-				MinQuorum:                      2, // User override respected
-			},
-		},
-		{
-			name: "User-provided ServerStabilizationTime override",
-			cluster: &openbaov1alpha1.OpenBaoCluster{
-				Spec: openbaov1alpha1.OpenBaoClusterSpec{
-					Profile:  openbaov1alpha1.ProfileDevelopment,
-					Replicas: 1,
-					Configuration: &openbaov1alpha1.OpenBaoConfiguration{
-						Raft: &openbaov1alpha1.RaftConfig{
-							Autopilot: &openbaov1alpha1.RaftAutopilotConfig{
-								ServerStabilizationTime: "30s",
-							},
-						},
-					},
-				},
-			},
-			want: portopenbao.AutopilotConfig{
-				CleanupDeadServers:             false, // Auto-disabled because MinQuorum < 3
-				DeadServerLastContactThreshold: "5m",
-				LastContactThreshold:           "10s",
-				MaxTrailingLogs:                1000,
-				ServerStabilizationTime:        "30s", // User override respected
-				MinQuorum:                      1,
-			},
-		},
-		{
-			name: "User-provided DeadServerLastContactThreshold override",
-			cluster: &openbaov1alpha1.OpenBaoCluster{
-				Spec: openbaov1alpha1.OpenBaoClusterSpec{
-					Profile:  openbaov1alpha1.ProfileDevelopment,
-					Replicas: 1,
-					Configuration: &openbaov1alpha1.OpenBaoConfiguration{
-						Raft: &openbaov1alpha1.RaftConfig{
-							Autopilot: &openbaov1alpha1.RaftAutopilotConfig{
-								DeadServerLastContactThreshold: "1m",
-							},
-						},
-					},
-				},
-			},
-			want: portopenbao.AutopilotConfig{
-				CleanupDeadServers:             false, // Auto-disabled because MinQuorum < 3
-				DeadServerLastContactThreshold: "1m",  // User override respected
-				LastContactThreshold:           "10s",
-				MaxTrailingLogs:                1000,
-				ServerStabilizationTime:        "10s",
-				MinQuorum:                      1,
-			},
-		},
-		{
-			name: "User-provided CleanupDeadServers override (disabled)",
-			cluster: &openbaov1alpha1.OpenBaoCluster{
-				Spec: openbaov1alpha1.OpenBaoClusterSpec{
-					Profile:  openbaov1alpha1.ProfileDevelopment,
-					Replicas: 1,
-					Configuration: &openbaov1alpha1.OpenBaoConfiguration{
-						Raft: &openbaov1alpha1.RaftConfig{
-							Autopilot: &openbaov1alpha1.RaftAutopilotConfig{
-								CleanupDeadServers: ptrTo(false),
-							},
-						},
-					},
-				},
-			},
-			want: portopenbao.AutopilotConfig{
-				CleanupDeadServers:             false, // User override respected
-				DeadServerLastContactThreshold: "5m",
-				LastContactThreshold:           "10s",
-				MaxTrailingLogs:                1000,
-				ServerStabilizationTime:        "10s",
-				MinQuorum:                      1,
-			},
-		},
-		{
-			name: "User-provided LastContactThreshold override",
-			cluster: &openbaov1alpha1.OpenBaoCluster{
-				Spec: openbaov1alpha1.OpenBaoClusterSpec{
-					Profile:  openbaov1alpha1.ProfileDevelopment,
-					Replicas: 1,
-					Configuration: &openbaov1alpha1.OpenBaoConfiguration{
-						Raft: &openbaov1alpha1.RaftConfig{
-							Autopilot: &openbaov1alpha1.RaftAutopilotConfig{
-								LastContactThreshold: "30s",
-							},
-						},
-					},
-				},
-			},
-			want: portopenbao.AutopilotConfig{
-				CleanupDeadServers:             false, // Auto-disabled because MinQuorum < 3
-				DeadServerLastContactThreshold: "5m",
-				LastContactThreshold:           "30s", // User override respected
-				MaxTrailingLogs:                1000,
-				ServerStabilizationTime:        "10s",
-				MinQuorum:                      1,
-			},
-		},
-		{
-			name: "User-provided MaxTrailingLogs override",
-			cluster: &openbaov1alpha1.OpenBaoCluster{
-				Spec: openbaov1alpha1.OpenBaoClusterSpec{
-					Profile:  openbaov1alpha1.ProfileDevelopment,
-					Replicas: 1,
-					Configuration: &openbaov1alpha1.OpenBaoConfiguration{
-						Raft: &openbaov1alpha1.RaftConfig{
-							Autopilot: &openbaov1alpha1.RaftAutopilotConfig{
-								MaxTrailingLogs: ptrToInt32(2000),
-							},
-						},
-					},
-				},
-			},
-			want: portopenbao.AutopilotConfig{
-				CleanupDeadServers:             false, // Auto-disabled because MinQuorum < 3
-				DeadServerLastContactThreshold: "5m",
-				LastContactThreshold:           "10s",
-				MaxTrailingLogs:                2000, // User override respected
-				ServerStabilizationTime:        "10s",
-				MinQuorum:                      1,
-			},
-		},
-		{
-			name: "All user overrides provided",
-			cluster: &openbaov1alpha1.OpenBaoCluster{
-				Spec: openbaov1alpha1.OpenBaoClusterSpec{
-					Profile:  openbaov1alpha1.ProfileHardened,
-					Replicas: 3,
-					Configuration: &openbaov1alpha1.OpenBaoConfiguration{
-						Raft: &openbaov1alpha1.RaftConfig{
-							Autopilot: &openbaov1alpha1.RaftAutopilotConfig{
-								CleanupDeadServers:             ptrTo(false),
-								DeadServerLastContactThreshold: "10m",
-								LastContactThreshold:           "30s",
-								MaxTrailingLogs:                ptrToInt32(2000),
-								ServerStabilizationTime:        "20s",
-								MinQuorum:                      ptrToInt32(7),
-							},
-						},
-					},
-				},
-			},
-			want: portopenbao.AutopilotConfig{
-				CleanupDeadServers:             false,
-				DeadServerLastContactThreshold: "10m",
-				LastContactThreshold:           "30s",
-				MaxTrailingLogs:                2000,
-				ServerStabilizationTime:        "20s",
-				MinQuorum:                      7,
-			},
-		},
-		{
-			name: "Development profile with 0 replicas (edge case, should use 1)",
-			cluster: &openbaov1alpha1.OpenBaoCluster{
-				Spec: openbaov1alpha1.OpenBaoClusterSpec{
-					Profile:  openbaov1alpha1.ProfileDevelopment,
-					Replicas: 0,
-				},
-			},
-			want: portopenbao.AutopilotConfig{
-				CleanupDeadServers:             false, // Auto-disabled because MinQuorum < 3
-				DeadServerLastContactThreshold: "5m",
-				LastContactThreshold:           "10s",
-				MaxTrailingLogs:                1000,
-				ServerStabilizationTime:        "10s",
-				MinQuorum:                      1, // Minimum enforced
-			},
+			name: "Development profile with 0 replicas (edge case, should use 1)", profile: openbaov1alpha1.ProfileDevelopment,
+			replicas: 0, want: standard(1, false),
 		},
 	}
-
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			before := tt.cluster.DeepCopy()
-			got := portopenbao.BuildAutopilotConfig(tt.cluster)
-			if !reflect.DeepEqual(tt.cluster, before) {
+			spec := openbaov1alpha1.OpenBaoClusterSpec{Profile: tt.profile, Replicas: tt.replicas}
+			if tt.override != nil {
+				spec.Configuration = &openbaov1alpha1.OpenBaoConfiguration{
+					Raft: &openbaov1alpha1.RaftConfig{Autopilot: tt.override},
+				}
+			}
+			cluster := &openbaov1alpha1.OpenBaoCluster{Spec: spec}
+			before := cluster.DeepCopy()
+			got := portopenbao.BuildAutopilotConfig(cluster)
+			if !reflect.DeepEqual(cluster, before) {
 				t.Fatal("BuildAutopilotConfig() mutated the input cluster")
 			}
-
-			if got.CleanupDeadServers != tt.want.CleanupDeadServers {
-				t.Errorf("CleanupDeadServers = %v, want %v", got.CleanupDeadServers, tt.want.CleanupDeadServers)
-			}
-			if got.DeadServerLastContactThreshold != tt.want.DeadServerLastContactThreshold {
-				t.Errorf("DeadServerLastContactThreshold = %q, want %q", got.DeadServerLastContactThreshold, tt.want.DeadServerLastContactThreshold)
-			}
-			if got.ServerStabilizationTime != tt.want.ServerStabilizationTime {
-				t.Errorf("ServerStabilizationTime = %q, want %q", got.ServerStabilizationTime, tt.want.ServerStabilizationTime)
-			}
-			if got.MinQuorum != tt.want.MinQuorum {
-				t.Errorf("MinQuorum = %d, want %d", got.MinQuorum, tt.want.MinQuorum)
-			}
-			if got.LastContactThreshold != tt.want.LastContactThreshold {
-				t.Errorf("LastContactThreshold = %q, want %q", got.LastContactThreshold, tt.want.LastContactThreshold)
-			}
-			if got.MaxTrailingLogs != tt.want.MaxTrailingLogs {
-				t.Errorf("MaxTrailingLogs = %d, want %d", got.MaxTrailingLogs, tt.want.MaxTrailingLogs)
+			if got != tt.want {
+				t.Errorf("BuildAutopilotConfig() = %+v, want %+v", got, tt.want)
 			}
 		})
 	}

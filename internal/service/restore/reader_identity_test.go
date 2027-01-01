@@ -46,10 +46,13 @@ func TestRestoreReaderAccountKeepsIndependentTargetGrants(t *testing.T) {
 		require.Equal(t, "true", job.Spec.Template.Labels["azure.workload.identity/use"])
 		role := &rbacv1.Role{}
 		require.NoError(t, c.Get(t.Context(), client.ObjectKey{Namespace: account.Namespace, Name: name + "-restore-serviceaccount-role"}, role))
+		require.Equal(t, cluster.UID, role.OwnerReferences[0].UID)
+		require.Len(t, role.Rules, 3)
 		require.Equal(t, []string{request.Name}, role.Rules[1].ResourceNames)
 		require.Equal(t, []string{request.Name}, role.Rules[2].ResourceNames)
 		binding := &rbacv1.RoleBinding{}
 		require.NoError(t, c.Get(t.Context(), client.ObjectKey{Namespace: account.Namespace, Name: name + "-restore-serviceaccount-rolebinding"}, binding))
+		require.Equal(t, role.Name, binding.RoleRef.Name)
 		require.Equal(t, account.Name, binding.Subjects[0].Name)
 		require.Equal(t, cluster.UID, binding.OwnerReferences[0].UID)
 	}
@@ -96,6 +99,5 @@ func TestFreshTargetAuthorizesOnlySelectedRestoreSubject(t *testing.T) {
 	require.NotNil(t, subjects)
 	require.Equal(t, []api.KubernetesServiceAccountSubject{"system:serviceaccount:recovery:snapshot-reader"}, subjects.Restore)
 	require.Empty(t, subjects.Backup)
-	require.Empty(t, subjects.Upgrade)
 	require.Empty(t, subjects.Operator)
 }

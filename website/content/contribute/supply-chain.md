@@ -32,9 +32,8 @@ Automation, pinned identities, and retained evidence improve assurance, but they
 
 ## Enforce dependency policy
 
-The blocking license gate covers every program in the release images on Linux AMD64 and ARM64. It also covers
-`api-migration` on Linux AMD64, Linux ARM64 and macOS ARM64. It uses the vendored modules. When you ship another
-program or platform, update the package lists and `license-check` in `mk/development.mk`.
+The blocking license gate covers every program in the release images on Linux AMD64 and ARM64. It uses the vendored
+modules. When you ship another program or platform, update the package list and `license-check` in `mk/development.mk`.
 
 | License class | Policy |
 | --- | --- |

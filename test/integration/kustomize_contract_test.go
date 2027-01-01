@@ -412,7 +412,7 @@ func TestKustomizeDefault_LockManagedPolicyRequiresOpenBaoLabels(t *testing.T) {
 	}
 }
 
-func TestKustomizeDefault_OpenBaoClusterPolicyGuardsUpgradeStrategySwitches(t *testing.T) {
+func TestKustomizeDefault_OpenBaoClusterPolicyRequiresRollingUpdate(t *testing.T) {
 	yamlBytes := kustomizeBuild(t, filepath.Join("..", "..", "config", "default"))
 	objs := parseYAMLToUnstructured(t, yamlBytes, func(u *unstructured.Unstructured) bool {
 		gvk := u.GroupVersionKind()
@@ -425,62 +425,14 @@ func TestKustomizeDefault_OpenBaoClusterPolicyGuardsUpgradeStrategySwitches(t *t
 		t.Fatalf("expected exactly one openbao-validate-openbaocluster policy, got %d", len(objs))
 	}
 
-	variables, found, err := unstructured.NestedSlice(objs[0].Object, "spec", "variables")
-	if err != nil || !found {
-		t.Fatalf("read policy variables: found=%v err=%v", found, err)
-	}
-
-	var hasRequestedStrategy bool
-	var hasPreviousStrategy bool
-	var hasStrategyChanged bool
-	var hasIdleStatusGuard bool
-	var idleStatusExpression string
-	var hasHandledRequestsGuard bool
-	for _, variable := range variables {
-		variableMap, ok := variable.(map[string]any)
-		if !ok {
-			continue
-		}
-		name, _ := variableMap["name"].(string)
-		switch name {
-		case "requested_upgrade_strategy":
-			hasRequestedStrategy = true
-		case "previous_upgrade_strategy":
-			hasPreviousStrategy = true
-		case "upgrade_strategy_changed":
-			hasStrategyChanged = true
-		case "upgrade_strategy_status_idle":
-			hasIdleStatusGuard = true
-			idleStatusExpression, _ = variableMap["expression"].(string)
-		case "upgrade_requests_handled":
-			hasHandledRequestsGuard = true
-		}
-	}
-
-	if !hasRequestedStrategy || !hasPreviousStrategy || !hasStrategyChanged || !hasIdleStatusGuard || !hasHandledRequestsGuard {
-		t.Fatalf(
-			"expected guarded strategy transition variables, got requested=%v previous=%v changed=%v idle=%v requests=%v",
-			hasRequestedStrategy,
-			hasPreviousStrategy,
-			hasStrategyChanged,
-			hasIdleStatusGuard,
-			hasHandledRequestsGuard,
-		)
-	}
-	if !strings.Contains(idleStatusExpression, "!has(oldObject.status.operationLock) || oldObject.status.operationLock == null") {
-		t.Fatalf("idle strategy transition guard must treat an SSA-cleared operation lock as idle, got %q", idleStatusExpression)
-	}
-
 	validations, found, err := unstructured.NestedSlice(objs[0].Object, "spec", "validations")
 	if err != nil || !found {
 		t.Fatalf("read policy validations: found=%v err=%v", found, err)
 	}
 
 	wantMessages := []string{
-		"Change only spec.upgrade.strategy first; wait for the operator to accept it before changing version, image, replicas, storage, or restart controls.",
-		"spec.upgrade.strategy can change only while the cluster is initialized, healthy, fully ready, at spec.version, and no upgrade, backup/restore lock, restart/resize, BlueGreen phase, failure, pending Green workload, or safe-mode recovery is active.",
-		"Finish or clear pending spec.upgrade.requests before changing spec.upgrade.strategy.",
-		"Switching to BlueGreen requires spec.upgrade.jwtAuthRole or the default upgrade role created by enabled spec.selfInit.oidc bootstrap.",
+		"BlueGreen is retired. Switch to RollingUpdate and verify the switch on a compatible operator before upgrading.",
+		"Remove spec.upgrade.blueGreen and promotion or rollback requests on a compatible operator before upgrading.",
 	}
 	foundMessages := make(map[string]bool, len(wantMessages))
 	for _, validation := range validations {
@@ -578,8 +530,6 @@ func TestKustomizeDefault_OpenBaoClusterPolicyProtectsTransitUnseal(t *testing.T
 			strings.Contains(expression, `variables.custom_executables_authorized`) &&
 			strings.Contains(expression, `object.spec.initContainer.image`) &&
 			strings.Contains(expression, `object.spec.backup.image`) &&
-			strings.Contains(expression, `object.spec.upgrade.image`) &&
-			strings.Contains(expression, `object.spec.upgrade.blueGreen.verification.prePromotionHook`) &&
 			strings.Contains(expression, `object.spec.plugins.all`):
 			foundCustomExecutablesAuthorizer = true
 		case strings.Contains(message, "custom image verification trust roots") &&

@@ -20,15 +20,6 @@ type trustedRootSnapshot struct {
 	material root.TrustedMaterial
 }
 
-// loadTrustedRoot loads the trusted root material for keyless verification.
-func (v *ImageVerifier) loadTrustedRoot(ctx context.Context) (root.TrustedMaterial, error) {
-	snapshot, err := v.loadTrustedRootSnapshot(ctx)
-	if err != nil {
-		return nil, err
-	}
-	return snapshot.material, nil
-}
-
 func (v *ImageVerifier) loadTrustedRootSnapshot(ctx context.Context) (trustedRootSnapshot, error) {
 	if v.trustedRootConfig != nil {
 		configMapName := strings.TrimSpace(v.trustedRootConfig.ConfigMapName)

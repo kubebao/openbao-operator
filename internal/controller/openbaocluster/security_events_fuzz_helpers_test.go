@@ -7,6 +7,8 @@ import (
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 )
 
+const unsealTypeStatic = "static"
+
 func fuzzProfile(seed uint8) openbaov1alpha1.Profile {
 	switch seed % 3 {
 	case 0:

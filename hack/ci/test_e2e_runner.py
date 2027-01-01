@@ -231,7 +231,7 @@ elif tool == "ginkgo":
     log("run", temp=env["TMPDIR"], output=str(output), existing=env["E2E_USE_EXISTING_CLUSTER"],
         disposable=env["E2E_DISPOSABLE"],
         context=config.read_text().splitlines()[0], images=[env.get("E2E_" + n + "_IMAGE") for n in
-        ("OPERATOR", "CONFIG_INIT", "BACKUP_EXECUTOR", "UPGRADE_EXECUTOR")])
+        ("OPERATOR", "CONFIG_INIT", "BACKUP_EXECUTOR")])
     if "replace" in faults:
         info = json.loads(network.read_text())
         info["Containers"] = {"f"*64: {}}
@@ -592,13 +592,13 @@ class RunnerTests(RunFixture):
         a, b = [c for c in self.calls() if c["event"] == "run"]
         for key in ("name", "context", "config", "temp", "output"):
             self.assertNotEqual(a[key], b[key])
-        self.assertEqual(len(set(a["images"] + b["images"])), 8)
+        self.assertEqual(len(set(a["images"] + b["images"])), 6)
         self.assertEqual(self.events().count("remove"), 2)
         self.assertEqual(self.events().count("release"), 2)
 
     def test_images_from_one_repository_remain_distinct(self):
         repo = "registry.example.org:5000/testing/tools"
-        roles = ("OPERATOR", "CONFIG_INIT", "BACKUP_EXECUTOR", "UPGRADE_EXECUTOR")
+        roles = ("OPERATOR", "CONFIG_INIT", "BACKUP_EXECUTOR")
         images = {f"E2E_{role}_IMAGE": f"{repo}:{role.lower()}" for role in roles}
         for target, cluster in (("test-e2e", ""), ("test-e2e-ci", "prepared")):
             for skip in ("false", "true"):
@@ -611,7 +611,7 @@ class RunnerTests(RunFixture):
                     else:
                         owner, = [c["args"][-1].rsplit("=", 1)[1] for c in self.calls() if c["event"] == "images"]
                         self.assertEqual(run["images"], [f"{repo}:e2e-{owner}-{role}" for role in
-                                                         ("manager", "init", "backup", "upgrade")])
+                                                         ("manager", "init", "backup")])
 
     def test_supplied_and_prepared_modes_never_own_a_cluster(self):
         for target in ("test-e2e-existing", "test-e2e-ci"):

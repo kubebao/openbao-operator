@@ -100,10 +100,11 @@ func executeRestore(
 		return categorizef(errSnapshotCategory, "restore preparation expired: %w", err)
 	}
 
-	if settings.beforeSubmit != nil {
-		if err := settings.beforeSubmit(prepareCtx, baoClient, staged.digest, staged.size); err != nil {
-			return err
-		}
+	if settings.beforeSubmit == nil {
+		return categorizef(errConfigCategory, "restore submission claim is required")
+	}
+	if err := settings.beforeSubmit(prepareCtx, baoClient, staged.digest, staged.size); err != nil {
+		return err
 	}
 	if err := prepareCtx.Err(); err != nil {
 		return fmt.Errorf("submission claim expired before POST: %w", err)

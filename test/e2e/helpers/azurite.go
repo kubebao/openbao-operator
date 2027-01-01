@@ -331,7 +331,7 @@ echo "Successfully created container '%s'."
 		return fmt.Errorf("container creation pod failed, phase=%s, logs:\n%s", result.Phase, result.Logs)
 	}
 
-	_ = DeletePodBestEffort(ctx, c, namespace, pod.Name)
+	_ = DeletePodBestEffort(ctx, c, pod)
 	return nil
 }
 

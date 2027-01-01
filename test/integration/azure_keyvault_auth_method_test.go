@@ -27,6 +27,7 @@ func azureKeyVaultUnseal(authMethod string) *openbaov1alpha1.UnsealConfig {
 }
 
 func TestVAP_OpenBaoCluster_AzureKeyVaultAuthMethod(t *testing.T) {
+	t.Parallel()
 	namespace := newTestNamespace(t)
 	waitForOpenBaoClusterAdmissionPolicies(t, namespace)
 	tests := []struct {

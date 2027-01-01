@@ -5,7 +5,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/go-logr/logr"
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/port/imageverify"
 )
@@ -84,11 +83,16 @@ func FuzzVerifyImageForCluster(f *testing.F) {
 		}
 		cluster.Namespace = namespace
 
-		verifier := fuzzCaptureVerifier{}
+		verify, enabled := VerifyImageForCluster, enableMain
 		if useOperatorFn {
-			_, _ = VerifyOperatorImageForCluster(context.Background(), logr.Discard(), verifier, cluster, imageRef)
-			return
+			verify, enabled = VerifyOperatorImageForCluster, enableOp
 		}
-		_, _ = VerifyImageForCluster(context.Background(), logr.Discard(), verifier, cluster, imageRef)
+		digest, err := verify(context.Background(), fuzzCaptureVerifier{}, cluster, imageRef)
+		if digest != "" && (err != nil || !enabled) {
+			t.Fatalf("got digest %q with enabled=%t, err=%v", digest, enabled, err)
+		}
+		if enabled && err == nil && digest == "" {
+			t.Fatal("missing digest after verification")
+		}
 	})
 }

@@ -1,20 +1,35 @@
 ---
 title: Documentation
-description: Unreleased guidance tracking main for installing, configuring, operating, securing, and understanding OpenBao Operator.
+description: Install OpenBao Operator, verify a deployment, respond to incidents and plan changes.
 weight: 1
 hideChildren: true
+verifiedBy:
+  - website/data/version_lines.yaml
+  - website/data/navigation.yaml
 ---
 
-Use the route that matches the work in front of you. This manual tracks unreleased behavior on `main`.
+This manual describes the unreleased operator. For a running installation, check the controller image or Helm
+release and select the matching manual. The OpenBao server version alone cannot identify the operator release.
 
-<div class="link-grid">
-  <a href="get-started/"><strong>Get started</strong><p>Choose a deployment model, install the operator, and create the first cluster.</p></a>
-  <a href="configure/"><strong>Configure</strong><p>Set the security, storage, network, exposure, and observability baseline.</p></a>
-  <a href="operate/"><strong>Operate</strong><p>Prepare for production, backups, upgrades, incidents, and recovery.</p></a>
-  <a href="security/"><strong>Security</strong><p>Review trust boundaries, admission controls, workload posture, and tenant isolation.</p></a>
-  <a href="reference/"><strong>Reference</strong><p>Check compatibility, support policy, API fields, conditions, and limitations.</p></a>
-</div>
+## Start with the cluster you have
 
-{{< callout type="note" title="About versions" >}}
-Do not use `next` as a stable production contract. Select the unprefixed manual for the latest stable minor line.
-{{< /callout >}}
+| Situation | First step |
+| --- | --- |
+| Clients cannot connect | [Collect cluster evidence](operate/troubleshoot/) before you change the workload. |
+| A voter stays sealed | [Check the unseal provider, credentials and key](operate/recover-sealed/). |
+| Raft has no leader | [Identify the surviving voters](operate/recover-no-leader/). Preserve their volumes. |
+| A restore ends in `Unknown` | [Establish what ran](operate/restore/recover-uncertain/) before you submit anything else. |
+| A rollout stops | [Examine the held upgrade](operate/upgrades/#recover-a-held-rolling-failure). |
+
+## Install or change a cluster
+
+| Goal | Procedure |
+| --- | --- |
+| Try the operator | [Choose the namespace model](get-started/), install it and verify an authenticated read. |
+| Plan production | [Design a separate Hardened deployment](get-started/prepare-day-2/) and [check readiness](operate/production-readiness/). |
+| Configure access | [Set identity, storage, network and trust](configure/). Review [who can change them](security/). |
+| Protect data | [Verify a backup in storage](operate/backups/) and [rehearse a restore](operate/restore/). |
+| Maintain the service | [Drain, resize or restart](operate/maintenance/). Check [other operations](operate/). |
+| Upgrade an existing installation | Choose [the operator](operate/upgrade-operator/) or [the OpenBao server](operate/upgrades/). |
+
+Use the [reference](reference/) to check version support, API fields, conditions and known limitations.

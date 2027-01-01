@@ -77,7 +77,7 @@ func TestPolicyReconciliationStatus(t *testing.T) {
 		WorkloadReconcilers: []openbaocluster.SubReconciler{policyRepairObserver{observe: func(c *openbaov1alpha1.OpenBaoCluster) {
 			observations++
 			if observations == 1 {
-				require.NoError(t, configuration.RequirePolicyReady(c, portauth.PolicyNameOperator), "unobserved policies do not block infrastructure")
+				require.NoError(t, configuration.CheckPolicyObservation(c, portauth.PolicyNameOperator), "unobserved policies do not block infrastructure")
 			}
 		}}},
 	})
@@ -88,7 +88,7 @@ func TestPolicyReconciliationStatus(t *testing.T) {
 		writes       int
 	}{
 		{readDenied: true}, // Enabling before enrollment preserves existing operations.
-		{writes: 3},
+		{writes: 2},
 		{}, // A matching revision still reads live policies without rewriting them.
 		{readDenied: true},
 		{},
@@ -105,7 +105,7 @@ func TestPolicyReconciliationStatus(t *testing.T) {
 			delete(store.values, portauth.PolicyNameOperator)
 		}
 		hadVerified := cluster.Status.Workload != nil && cluster.Status.Workload.PolicyRevision != ""
-		result, err := applications.ReconcileWorkload(ctx, logr.Discard(), cluster.DeepCopy(), cluster, nil)
+		result, err := applications.StartPass().ReconcileWorkload(ctx, logr.Discard(), cluster.DeepCopy(), cluster, nil)
 		require.NoError(t, err)
 		require.Equal(t, step.writes, store.writes)
 		require.Nil(t, cluster.Status.Workload.LastError)
@@ -117,21 +117,22 @@ func TestPolicyReconciliationStatus(t *testing.T) {
 			}
 			require.Equal(t, "PolicyReconciliationFailed", cluster.Status.Workload.PolicyReconciliation.LastError.Reason)
 			if step.deletePolicy {
-				require.Error(t, configuration.RequirePolicyReady(cluster, portauth.PolicyNameOperator))
+				require.Error(t, configuration.CheckPolicyObservation(cluster, portauth.PolicyNameOperator))
 				require.Contains(t, cluster.Status.Workload.PolicyReconciliation.Revisions, portauth.PolicyNameOperator)
 				require.Empty(t, cluster.Status.Workload.PolicyReconciliation.Revisions[portauth.PolicyNameOperator])
 			} else {
-				require.NoError(t, configuration.RequirePolicyReady(cluster, portauth.PolicyNameOperator))
+				require.NoError(t, configuration.CheckPolicyObservation(cluster, portauth.PolicyNameOperator))
 			}
 		} else {
 			require.Nil(t, cluster.Status.Workload.LastError)
-			require.NoError(t, configuration.RequirePolicyReady(cluster, portauth.PolicyNameOperator))
+			require.NoError(t, configuration.CheckPolicyObservation(cluster, portauth.PolicyNameOperator))
 		}
 	}
 	require.Equal(t, 7, observations, "infrastructure repair still runs when OpenBao policy reads or writes fail")
 }
 
 func TestPolicyReconciliationWithoutSelfInit(t *testing.T) {
+	t.Parallel()
 	c, _, _ := startIsolatedEnv(t, isolatedEnvOptions{
 		crdDirs: []string{filepath.Join("..", "..", "config", "crd", "bases")},
 	})
@@ -148,7 +149,7 @@ func TestPolicyReconciliationWithoutSelfInit(t *testing.T) {
 	require.Empty(t, cluster.Spec.ControllerJWTMode)
 }
 
-func TestPolicyRepairAfterDeclaredIdleStrategyChange(t *testing.T) {
+func TestPolicyRepairAfterBackupEnrollment(t *testing.T) {
 	cluster := newMinimalClusterObj(newTestNamespace(t), "policy-bundle-change")
 	waitForOpenBaoClusterAdmissionPolicies(t, cluster.Namespace)
 	cluster.Spec.ReconcilePolicies = true
@@ -188,12 +189,12 @@ func TestPolicyRepairAfterDeclaredIdleStrategyChange(t *testing.T) {
 	reconcile()
 	require.Zero(t, store.writes, "a fresh manager must honor the persisted verification cache")
 	before := cluster.DeepCopy()
-	cluster.Spec.Upgrade = &openbaov1alpha1.UpgradeConfig{Strategy: openbaov1alpha1.UpdateStrategyBlueGreen}
+	cluster.Spec.Backup = &openbaov1alpha1.BackupSchedule{Schedule: "0 0 * * *", JWTAuthRole: "backup", Target: openbaov1alpha1.BackupTarget{Endpoint: "https://storage.example", Bucket: "snapshots"}}
 	require.NoError(t, k8sClient.Patch(ctx, cluster, client.MergeFrom(before)))
 	require.Equal(t, verified, cluster.Status.Workload.PolicyReconciliation.LastVerified)
 	reconcile()
 	require.Equal(t, initialUID, cluster.UID)
 	require.NotEqual(t, initialRevision, cluster.Status.Workload.PolicyRevision)
 	require.NotEmpty(t, store.values[portauth.PolicyNameOperator], "repair uses the declared bundle change, not a backdated status")
-	require.NoError(t, configuration.RequirePolicyReady(cluster, portauth.PolicyNameOperator))
+	require.NoError(t, configuration.CheckPolicyObservation(cluster, portauth.PolicyNameOperator))
 }

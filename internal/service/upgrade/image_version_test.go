@@ -33,6 +33,11 @@ func TestValidateImageRefMatchesVersion(t *testing.T) {
 			imageRef: "registry.example.com/openbao/openbao:v2.5.0",
 		},
 		{
+			name:     "prerelease tag matches a prefixed target",
+			version:  "v2.5.0-rc.1",
+			imageRef: "registry.example.com/openbao/openbao:2.5.0-rc.1",
+		},
+		{
 			name:     "digest pin is allowed",
 			version:  "2.5.0",
 			imageRef: "registry.example.com/openbao/openbao@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
@@ -46,6 +51,20 @@ func TestValidateImageRefMatchesVersion(t *testing.T) {
 			name:       "mismatched semver tag is rejected",
 			version:    "2.5.0",
 			imageRef:   "registry.example.com/openbao/openbao:2.4.4",
+			wantErr:    true,
+			wantReason: ReasonImageVersionMismatch,
+		},
+		{
+			name:       "matching precedence without the required build is rejected",
+			version:    "2.5.0+build.1",
+			imageRef:   "registry.example.com/openbao/openbao:2.5.0",
+			wantErr:    true,
+			wantReason: ReasonImageVersionMismatch,
+		},
+		{
+			name:       "release tag cannot replace a prerelease",
+			version:    "2.5.0-rc.1",
+			imageRef:   "registry.example.com/openbao/openbao:2.5.0",
 			wantErr:    true,
 			wantReason: ReasonImageVersionMismatch,
 		},

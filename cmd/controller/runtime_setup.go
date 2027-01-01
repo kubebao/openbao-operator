@@ -21,8 +21,9 @@ import (
 	openbaoclustercontroller "github.com/kubebao/openbao-operator/internal/controller/openbaocluster"
 	openbaorestorecontroller "github.com/kubebao/openbao-operator/internal/controller/openbaorestore"
 	"github.com/kubebao/openbao-operator/internal/platform/admission"
+	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	"github.com/kubebao/openbao-operator/internal/platform/entrypoint"
-	portauth "github.com/kubebao/openbao-operator/internal/port/auth"
+
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
 	certmanager "github.com/kubebao/openbao-operator/internal/service/certs"
 	"github.com/kubebao/openbao-operator/internal/service/configuration"
@@ -35,7 +36,6 @@ type controllerProcessRuntime struct {
 	platform                 string
 	restoreRecoveryClientFor restore.RecoveryClientFactory
 	singleTenantMode         bool
-	apiMigrationHold         bool
 	admissionTracker         *admission.Tracker
 	oidcRuntime              appopenbaocluster.RuntimeOIDCConfig
 	openBaoRuntime           appopenbaocluster.RuntimeOpenBaoConfig
@@ -98,8 +98,9 @@ func buildControllerProcessRuntime(
 	}
 
 	oidcConfig := discoverStartupOIDC(ctx, config)
-	admissionTracker, err := initializeAdmissionTracker(
-		ctx, mgr.GetAPIReader(), cfg.admissionEnforcement, cfg.admissionStartupTimeout,
+	admissionTracker, err := entrypoint.InitializeAdmissionTracker(
+		ctx, mgr.GetAPIReader(), setupLog, constants.ComponentController,
+		cfg.admissionEnforcement, cfg.admissionStartupTimeout,
 	)
 	if err != nil {
 		return controllerProcessRuntime{}, err
@@ -113,18 +114,8 @@ func buildControllerProcessRuntime(
 		platform:                 platform,
 		restoreRecoveryClientFor: restoreRecoveryClientFactory(clientset, clientMgr, tokens),
 		singleTenantMode:         singleTenantMode,
-		apiMigrationHold:         cfg.apiMigrationHold,
 		admissionTracker:         admissionTracker,
-		oidcRuntime: appopenbaocluster.RuntimeOIDCConfig{
-			Issuer:              oidcConfig.IssuerURL,
-			DiscoveryURL:        oidcConfig.OIDCDiscoveryURL,
-			DiscoveryCAPEM:      oidcConfig.OIDCDiscoveryCAPEM,
-			JWKSURL:             oidcConfig.JWKSURL,
-			JWKSCAPEM:           oidcConfig.JWKSCAPEM,
-			JWTKeys:             oidcConfig.JWKSKeys,
-			Discover:            openBaoClusterOIDCDiscoverer(auth.DiscoverConfig),
-			DiscoveryStatusCode: portauth.DiscoveryStatusCode,
-		},
+		oidcRuntime:              oidcConfig,
 		openBaoRuntime: appopenbaocluster.RuntimeOpenBaoConfig{
 			TLSReload:   reloadSignaler,
 			InitManager: initMgr,
@@ -139,7 +130,10 @@ func buildControllerProcessRuntime(
 				clientFactory,
 			),
 		},
-		imageVerificationRuntime: openBaoClusterImageVerificationRuntime(imageVerifier, operatorImageVerifier),
+		imageVerificationRuntime: appopenbaocluster.RuntimeImageVerificationConfig{
+			ImageVerifier:         imageVerifier,
+			OperatorImageVerifier: operatorImageVerifier,
+		},
 	}, nil
 }
 
@@ -159,7 +153,6 @@ func setupControllers(ctx context.Context, mgr ctrl.Manager, runtime controllerP
 			AdmissionTracker: runtime.admissionTracker,
 			Recorder:         mgr.GetEventRecorder(controllerNameOpenBaoCluster),
 			SingleTenantMode: runtime.singleTenantMode,
-			APIMigrationHold: runtime.apiMigrationHold,
 		},
 		Applications: applications,
 	}).SetupWithManager(mgr); err != nil {
@@ -169,7 +162,6 @@ func setupControllers(ctx context.Context, mgr ctrl.Manager, runtime controllerP
 	if err := (&openbaorestorecontroller.OpenBaoRestoreReconciler{
 		Client:           mgr.GetClient(),
 		AdmissionTracker: runtime.admissionTracker,
-		APIMigrationHold: runtime.apiMigrationHold,
 		RestoreReconciler: appopenbaorestore.NewRestoreReconciler(appopenbaorestore.RestoreDependencies{
 			Client:                mgr.GetClient(),
 			APIReader:             mgr.GetAPIReader(),

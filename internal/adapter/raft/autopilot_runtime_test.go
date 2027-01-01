@@ -27,29 +27,36 @@ import (
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
 )
 
+func checkAutopilotBaseURL(t *testing.T, name, namespace string, service *openbaov1alpha1.ServiceConfig, want string) {
+	t.Helper()
+	cluster := &openbaov1alpha1.OpenBaoCluster{
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace},
+		Spec:       openbaov1alpha1.OpenBaoClusterSpec{Service: service},
+	}
+	if got := autopilotBaseURL(cluster); got != want {
+		t.Fatalf("autopilotBaseURL() = %q, want %q", got, want)
+	}
+}
+
 func TestAutopilotBaseURL(t *testing.T) {
 	t.Parallel()
-	cluster := &openbaov1alpha1.OpenBaoCluster{
-		ObjectMeta: metav1.ObjectMeta{Name: "cluster-a", Namespace: "tenant-ns"},
-		Spec:       openbaov1alpha1.OpenBaoClusterSpec{Service: &openbaov1alpha1.ServiceConfig{}},
-	}
-	got := autopilotBaseURL(cluster)
-	want := "https://cluster-a-public.tenant-ns.svc:8200"
-	if got != want {
-		t.Fatalf("autopilotBaseURL()=%q, want %q", got, want)
-	}
+	checkAutopilotBaseURL(t, "cluster-a", "tenant-ns", &openbaov1alpha1.ServiceConfig{},
+		"https://cluster-a-public.tenant-ns.svc:8200")
 }
 
 func TestAutopilotBaseURL_UsesHeadlessServiceWithoutExternalService(t *testing.T) {
 	t.Parallel()
-	cluster := &openbaov1alpha1.OpenBaoCluster{
-		ObjectMeta: metav1.ObjectMeta{Name: "cluster-a", Namespace: "tenant-ns"},
-	}
-	got := autopilotBaseURL(cluster)
-	want := "https://cluster-a.tenant-ns.svc:8200"
-	if got != want {
-		t.Fatalf("autopilotBaseURL()=%q, want %q", got, want)
-	}
+	checkAutopilotBaseURL(t, "cluster-a", "tenant-ns", nil, "https://cluster-a.tenant-ns.svc:8200")
+}
+
+func TestAutopilotBaseURL_UsesPublicServiceWhenRendered(t *testing.T) {
+	checkAutopilotBaseURL(t, "openbaocluster-dev", "openbaocluster-dev", &openbaov1alpha1.ServiceConfig{},
+		"https://openbaocluster-dev-public.openbaocluster-dev.svc:8200")
+}
+
+func TestAutopilotBaseURL_FallsBackToHeadlessService(t *testing.T) {
+	checkAutopilotBaseURL(t, "openbaocluster-dev", "openbaocluster-dev", nil,
+		"https://openbaocluster-dev.openbaocluster-dev.svc:8200")
 }
 
 func TestHandleJWTAuthError(t *testing.T) {
@@ -230,7 +237,7 @@ func TestReconcileAutopilotConfig_EarlyBranches(t *testing.T) {
 			Spec:       openbaov1alpha1.OpenBaoClusterSpec{Replicas: 3},
 			Status:     openbaov1alpha1.OpenBaoClusterStatus{Initialized: false},
 		}
-		if err := mgr.ReconcileAutopilotConfig(context.Background(), logr.Discard(), cluster); err != nil {
+		if err := mgr.ReconcileAutopilotConfig(context.Background(), logr.Discard(), cluster, portopenbao.BuildAutopilotConfig(cluster)); err != nil {
 			t.Fatalf("expected nil error for uninitialized cluster, got %v", err)
 		}
 	})
@@ -245,7 +252,7 @@ func TestReconcileAutopilotConfig_EarlyBranches(t *testing.T) {
 			},
 			Status: openbaov1alpha1.OpenBaoClusterStatus{Initialized: true},
 		}
-		if err := mgr.ReconcileAutopilotConfig(context.Background(), logr.Discard(), cluster); err != nil {
+		if err := mgr.ReconcileAutopilotConfig(context.Background(), logr.Discard(), cluster, portopenbao.BuildAutopilotConfig(cluster)); err != nil {
 			t.Fatalf("expected nil error for missing root token secret, got %v", err)
 		}
 	})
@@ -262,7 +269,7 @@ func TestReconcileAutopilotConfig_EarlyBranches(t *testing.T) {
 			},
 			Status: openbaov1alpha1.OpenBaoClusterStatus{Initialized: true},
 		}
-		if err := mgr.ReconcileAutopilotConfig(context.Background(), logr.Discard(), cluster); err != nil {
+		if err := mgr.ReconcileAutopilotConfig(context.Background(), logr.Discard(), cluster, portopenbao.BuildAutopilotConfig(cluster)); err != nil {
 			t.Fatalf("expected nil error when operator JWT bootstrap is disabled, got %v", err)
 		}
 	})
@@ -274,7 +281,7 @@ func TestReconcileAutopilotConfig_EarlyBranches(t *testing.T) {
 			Status:     openbaov1alpha1.OpenBaoClusterStatus{Initialized: true},
 		}
 		mgr := NewManager(k8sfake.NewClientset(maintenanceRootTokenSecret(cluster)), nil, nil)
-		err := mgr.ReconcileAutopilotConfig(context.Background(), logr.Discard(), cluster)
+		err := mgr.ReconcileAutopilotConfig(context.Background(), logr.Discard(), cluster, portopenbao.BuildAutopilotConfig(cluster))
 		if err == nil || !strings.Contains(err.Error(), "failed to create authenticated OpenBao client") {
 			t.Fatalf("expected authenticated client creation error, got %v", err)
 		}
@@ -317,7 +324,7 @@ func TestRaftRequiresCurrentInitializationResult(t *testing.T) {
 			require.Equal(t, 1, factory.newWithToken)
 			_, err = mgr.clientset.CoreV1().Secrets(cluster.Namespace).Update(t.Context(), secret, metav1.UpdateOptions{})
 			require.NoError(t, err)
-			require.NoError(t, mgr.ReconcileAutopilotConfig(t.Context(), logr.Discard(), cluster))
+			require.NoError(t, mgr.ReconcileAutopilotConfig(t.Context(), logr.Discard(), cluster, portopenbao.BuildAutopilotConfig(cluster)))
 			require.Equal(t, 1, factory.newWithToken)
 			client, err := mgr.newAuthenticatedRaftClient(t.Context(), cluster, autopilotBaseURL(cluster))
 			require.Error(t, err)
@@ -335,7 +342,7 @@ func TestRaftInitializationResultReadError(t *testing.T) {
 		return true, nil, context.DeadlineExceeded
 	})
 	mgr.clientset = clientset
-	require.ErrorIs(t, mgr.ReconcileAutopilotConfig(t.Context(), logr.Discard(), cluster), context.DeadlineExceeded)
+	require.ErrorIs(t, mgr.ReconcileAutopilotConfig(t.Context(), logr.Discard(), cluster, portopenbao.BuildAutopilotConfig(cluster)), context.DeadlineExceeded)
 	client, err := mgr.newAuthenticatedRaftClient(t.Context(), cluster, autopilotBaseURL(cluster))
 	require.ErrorIs(t, err, context.DeadlineExceeded)
 	require.Nil(t, client)
@@ -483,11 +490,11 @@ func TestScaleDownRechecksBeforeRaftChanges(t *testing.T) {
 			}
 			var err error
 			if tc.reader {
-				err = mgr.PrepareReadReplicaScaleDown(t.Context(), logr.Discard(), cluster, "cluster", 3, 2, check)
+				err = mgr.RemoveReadReplicaForScaleDown(t.Context(), logr.Discard(), cluster, "cluster", 3, 2, check)
 			} else {
-				var removed bool
-				removed, err = mgr.PrepareScaleDown(t.Context(), logr.Discard(), cluster, "cluster", 3, 2, check)
-				require.False(t, removed)
+				var voterRemovalAcknowledged bool
+				voterRemovalAcknowledged, err = mgr.RemoveVoterForScaleDown(t.Context(), logr.Discard(), cluster, "cluster", 3, 2, check)
+				require.False(t, voterRemovalAcknowledged)
 			}
 			require.ErrorIs(t, err, changed)
 			require.Equal(t, tc.want, c.calls)
@@ -519,9 +526,9 @@ func TestScaleDownReadsMembershipAfterRefusedAutopilotChange(t *testing.T) {
 				Config: portopenbao.RaftConfiguration{Servers: servers},
 			}}
 			mgr, cluster := newMaintenanceTestManager(c)
-			removed, err := mgr.PrepareScaleDown(t.Context(), logr.Discard(), cluster, "cluster", tc.voters, tc.voters-1,
+			voterRemovalAcknowledged, err := mgr.RemoveVoterForScaleDown(t.Context(), logr.Discard(), cluster, "cluster", tc.voters, tc.voters-1,
 				func(context.Context) error { return refused })
-			require.False(t, removed)
+			require.False(t, voterRemovalAcknowledged)
 			require.ErrorIs(t, err, tc.want)
 			require.Equal(t, tc.calls, c.calls)
 		})
@@ -601,9 +608,9 @@ func TestScaleDownRequiresRetainedVoters(t *testing.T) {
 					step.Spec.Replicas = 2
 					c.autopilotConfig = portopenbao.BuildAutopilotConfig(step)
 				}
-				removed, err := mgr.PrepareScaleDown(t.Context(), logr.Discard(), cluster, "cluster", 3, 2,
+				voterRemovalAcknowledged, err := mgr.RemoveVoterForScaleDown(t.Context(), logr.Discard(), cluster, "cluster", 3, 2,
 					func(context.Context) error { return refused })
-				require.False(t, removed)
+				require.False(t, voterRemovalAcknowledged)
 				require.Equal(t, []string{"read-autopilot", "read"}, c.calls)
 				if tc.ok {
 					require.NoError(t, err)
@@ -616,7 +623,7 @@ func TestScaleDownRequiresRetainedVoters(t *testing.T) {
 	}
 }
 
-func TestPrepareScaleDown_RemovesFollowerAndUpdatesAutopilot(t *testing.T) {
+func TestRemoveVoterForScaleDown_RemovesFollowerAndUpdatesAutopilot(t *testing.T) {
 	t.Parallel()
 
 	cluster := &openbaov1alpha1.OpenBaoCluster{
@@ -652,10 +659,10 @@ func TestPrepareScaleDown_RemovesFollowerAndUpdatesAutopilot(t *testing.T) {
 	)
 
 	mgr := NewManager(clientset, provider, nil)
-	removed, err := mgr.PrepareScaleDown(t.Context(), logr.Discard(), cluster, "cluster", 3, 2, allowScaleDown)
-	require.True(t, removed)
+	voterRemovalAcknowledged, err := mgr.RemoveVoterForScaleDown(t.Context(), logr.Discard(), cluster, "cluster", 3, 2, allowScaleDown)
+	require.True(t, voterRemovalAcknowledged)
 	if err != nil {
-		t.Fatalf("PrepareScaleDown() error = %v", err)
+		t.Fatalf("RemoveVoterForScaleDown() error = %v", err)
 	}
 
 	if len(client.configureCalls) != 1 {
@@ -690,7 +697,7 @@ func TestPrepareScaleDown_RemovesFollowerAndUpdatesAutopilot(t *testing.T) {
 	}
 }
 
-func TestPrepareScaleDown_StepsDownLeaderVictim(t *testing.T) {
+func TestRemoveVoterForScaleDown_StepsDownLeaderVictim(t *testing.T) {
 	t.Parallel()
 
 	cluster := &openbaov1alpha1.OpenBaoCluster{
@@ -723,8 +730,8 @@ func TestPrepareScaleDown_StepsDownLeaderVictim(t *testing.T) {
 	)
 
 	mgr := NewManager(clientset, &fakeScaleDownFactoryProvider{factory: &fakeScaleDownFactory{client: client}}, nil)
-	removed, err := mgr.PrepareScaleDown(t.Context(), logr.Discard(), cluster, "cluster", 3, 2, allowScaleDown)
-	require.False(t, removed)
+	voterRemovalAcknowledged, err := mgr.RemoveVoterForScaleDown(t.Context(), logr.Discard(), cluster, "cluster", 3, 2, allowScaleDown)
+	require.False(t, voterRemovalAcknowledged)
 	if err == nil || !strings.Contains(err.Error(), "waiting for leader step-down on cluster-2 to complete") {
 		t.Fatalf("expected step-down wait error, got %v", err)
 	}
@@ -742,7 +749,7 @@ func TestPrepareScaleDown_StepsDownLeaderVictim(t *testing.T) {
 	}
 }
 
-func TestPrepareReadReplicaScaleDown_RemovesNonVoter(t *testing.T) {
+func TestRemoveReadReplicaForScaleDown_RemovesNonVoter(t *testing.T) {
 	t.Parallel()
 
 	cluster := &openbaov1alpha1.OpenBaoCluster{
@@ -775,9 +782,9 @@ func TestPrepareReadReplicaScaleDown_RemovesNonVoter(t *testing.T) {
 	)
 
 	mgr := NewManager(clientset, &fakeScaleDownFactoryProvider{factory: &fakeScaleDownFactory{client: client}}, nil)
-	err := mgr.PrepareReadReplicaScaleDown(context.Background(), logr.Discard(), cluster, "cluster-read", 2, 1, allowScaleDown)
+	err := mgr.RemoveReadReplicaForScaleDown(context.Background(), logr.Discard(), cluster, "cluster-read", 2, 1, allowScaleDown)
 	if err != nil {
-		t.Fatalf("PrepareReadReplicaScaleDown() error = %v", err)
+		t.Fatalf("RemoveReadReplicaForScaleDown() error = %v", err)
 	}
 	if len(client.removeCalls) != 1 || client.removeCalls[0] != "cluster-read-1" {
 		t.Fatalf("removeCalls = %v, want [cluster-read-1]", client.removeCalls)
@@ -793,7 +800,7 @@ func TestPrepareReadReplicaScaleDown_RemovesNonVoter(t *testing.T) {
 	}
 }
 
-func TestPrepareScaleDown_OperationResults(t *testing.T) {
+func TestRemoveVoterForScaleDown_OperationResults(t *testing.T) {
 	t.Parallel()
 
 	failure := errors.New("injected failure")
@@ -879,11 +886,11 @@ func TestPrepareScaleDown_OperationResults(t *testing.T) {
 			before := cluster.DeepCopy()
 			var err error
 			if tt.readReplica {
-				err = mgr.PrepareReadReplicaScaleDown(t.Context(), logr.Discard(), cluster, "cluster", 3, 2, allowScaleDown)
+				err = mgr.RemoveReadReplicaForScaleDown(t.Context(), logr.Discard(), cluster, "cluster", 3, 2, allowScaleDown)
 			} else {
-				var removed bool
-				removed, err = mgr.PrepareScaleDown(t.Context(), logr.Discard(), cluster, "cluster", 3, 2, allowScaleDown)
-				require.False(t, removed)
+				var voterRemovalAcknowledged bool
+				voterRemovalAcknowledged, err = mgr.RemoveVoterForScaleDown(t.Context(), logr.Discard(), cluster, "cluster", 3, 2, allowScaleDown)
+				require.False(t, voterRemovalAcknowledged)
 			}
 			if tt.wantError == "" {
 				if err != nil {
@@ -915,18 +922,18 @@ func TestPrepareScaleDown_OperationResults(t *testing.T) {
 	}
 }
 
-func TestPrepareScaleDown_NoDownscaleSkipsValidation(t *testing.T) {
+func TestRemoveVoterForScaleDown_NoDownscaleSkipsValidation(t *testing.T) {
 	t.Parallel()
 
 	mgr := &Manager{}
 	for _, replicas := range []int32{2, 3} {
-		removed, err := mgr.PrepareScaleDown(t.Context(), logr.Discard(), nil, "", 2, replicas, allowScaleDown)
-		require.False(t, removed)
+		voterRemovalAcknowledged, err := mgr.RemoveVoterForScaleDown(t.Context(), logr.Discard(), nil, "", 2, replicas, allowScaleDown)
+		require.False(t, voterRemovalAcknowledged)
 		if err != nil {
-			t.Errorf("PrepareScaleDown(2, %d) = %v, want nil", replicas, err)
+			t.Errorf("RemoveVoterForScaleDown(2, %d) = %v, want nil", replicas, err)
 		}
-		if err := mgr.PrepareReadReplicaScaleDown(context.Background(), logr.Discard(), nil, "", 2, replicas, allowScaleDown); err != nil {
-			t.Errorf("PrepareReadReplicaScaleDown(2, %d) = %v, want nil", replicas, err)
+		if err := mgr.RemoveReadReplicaForScaleDown(context.Background(), logr.Discard(), nil, "", 2, replicas, allowScaleDown); err != nil {
+			t.Errorf("RemoveReadReplicaForScaleDown(2, %d) = %v, want nil", replicas, err)
 		}
 	}
 }
@@ -944,7 +951,7 @@ func TestAutopilotConfiguration_ErrorClassification(t *testing.T) {
 			if initial {
 				err = mgr.ConfigureAutopilot(context.Background(), logr.Discard(), cluster, "root-token")
 			} else {
-				err = mgr.ReconcileAutopilotConfig(context.Background(), logr.Discard(), cluster)
+				err = mgr.ReconcileAutopilotConfig(context.Background(), logr.Discard(), cluster, portopenbao.BuildAutopilotConfig(cluster))
 				wantText = "transient connection error: " + wantText
 			}
 			if err == nil || err.Error() != wantText || !errors.Is(err, failure) {
@@ -977,7 +984,7 @@ func TestAutopilotConfiguration_InvalidConfig(t *testing.T) {
 			if initial {
 				err = mgr.ConfigureAutopilot(t.Context(), logr.Discard(), cluster, "root-token")
 			} else {
-				err = mgr.ReconcileAutopilotConfig(t.Context(), logr.Discard(), cluster)
+				err = mgr.ReconcileAutopilotConfig(t.Context(), logr.Discard(), cluster, portopenbao.BuildAutopilotConfig(cluster))
 			}
 			if !errors.Is(err, failure) || !portopenbao.IsStatus(err, http.StatusBadRequest) {
 				t.Fatalf("error = %v, want original HTTP 400 rejection", err)
@@ -1084,9 +1091,9 @@ func TestAutopilotReconcileReadsBeforeWriting(t *testing.T) {
 			}
 			var err error
 			if tt.scaleDown {
-				_, err = mgr.PrepareScaleDown(t.Context(), logr.Discard(), cluster, "cluster", 3, 2, allowScaleDown)
+				_, err = mgr.RemoveVoterForScaleDown(t.Context(), logr.Discard(), cluster, "cluster", 3, 2, allowScaleDown)
 			} else {
-				err = mgr.ReconcileAutopilotConfig(t.Context(), logr.Discard(), cluster)
+				err = mgr.ReconcileAutopilotConfig(t.Context(), logr.Discard(), cluster, portopenbao.BuildAutopilotConfig(cluster))
 			}
 			want := []string{"read-autopilot"}
 			if tt.readFailure {
@@ -1110,9 +1117,9 @@ func TestAutopilotReconcileReadsBeforeWriting(t *testing.T) {
 			if !tt.readFailure {
 				c.calls = nil
 				if tt.scaleDown {
-					_, err = mgr.PrepareScaleDown(t.Context(), logr.Discard(), cluster, "cluster", 3, 2, allowScaleDown)
+					_, err = mgr.RemoveVoterForScaleDown(t.Context(), logr.Discard(), cluster, "cluster", 3, 2, allowScaleDown)
 				} else {
-					err = mgr.ReconcileAutopilotConfig(t.Context(), logr.Discard(), cluster)
+					err = mgr.ReconcileAutopilotConfig(t.Context(), logr.Discard(), cluster, portopenbao.BuildAutopilotConfig(cluster))
 				}
 				if err != nil {
 					t.Fatal(err)
@@ -1160,7 +1167,7 @@ func TestTargetJWT_IssuanceFailureNeverUsesRootToken(t *testing.T) {
 		leader, err := mgr.PrepareVoterStepDown(t.Context(), cluster, "cluster-0")
 		require.ErrorIs(t, err, issuanceErr)
 		require.Nil(t, leader)
-		err = mgr.ReconcileAutopilotConfig(context.Background(), logr.Discard(), cluster)
+		err = mgr.ReconcileAutopilotConfig(context.Background(), logr.Discard(), cluster, portopenbao.BuildAutopilotConfig(cluster))
 		if !errors.Is(err, issuanceErr) {
 			t.Fatalf("Autopilot error = %v, want issuance error", err)
 		}

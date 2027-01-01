@@ -1,49 +1,26 @@
 package snapshot
 
 import (
+	"context"
+	"fmt"
+
 	batchv1 "k8s.io/api/batch/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/kubebao/openbao-operator/internal/adapter/kube"
-	"github.com/kubebao/openbao-operator/internal/service/upgrade"
+	api "github.com/kubebao/openbao-operator/api/v1alpha1"
+	"github.com/kubebao/openbao-operator/internal/service/opslifecycle"
 )
 
-// JobState classifies the state of a pre-upgrade snapshot Job.
-type JobState string
-
-const (
-	JobStateNone      JobState = ""
-	JobStateRunning   JobState = "running"
-	JobStateFailed    JobState = "failed"
-	JobStateSucceeded JobState = "succeeded"
-)
-
-// JobStateFromBatchJob classifies a Kubernetes Job.
-func JobStateFromBatchJob(job *batchv1.Job) JobState {
-	if job == nil {
-		return JobStateNone
+// ReadJob returns only Jobs managed by this cluster. A missing Job
+// has no result. Transport errors and ownership conflicts block progress.
+func ReadJob(ctx context.Context, reader client.Reader, cluster *api.OpenBaoCluster, name string) (*batchv1.Job, error) {
+	job, err := opslifecycle.ReadManagedJob(ctx, reader, client.ObjectKey{Namespace: cluster.Namespace, Name: name}, cluster, api.GroupVersion.WithKind("OpenBaoCluster"), "observe pre-upgrade backup")
+	if apierrors.IsNotFound(err) {
+		return nil, nil
 	}
-	if kube.JobSucceeded(job) {
-		return JobStateSucceeded
+	if err != nil {
+		return nil, fmt.Errorf("failed to get backup job %s: %w", name, err)
 	}
-	if kube.JobFailed(job) {
-		return JobStateFailed
-	}
-	return JobStateRunning
-}
-
-// JobStateFromResult classifies a generic upgrade Job result.
-func JobStateFromResult(result *upgrade.JobResult) JobState {
-	if result == nil || !result.Exists {
-		return JobStateNone
-	}
-	if result.Succeeded {
-		return JobStateSucceeded
-	}
-	if result.Failed {
-		return JobStateFailed
-	}
-	if result.Running {
-		return JobStateRunning
-	}
-	return JobStateNone
+	return job, nil
 }

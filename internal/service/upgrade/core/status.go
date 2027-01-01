@@ -6,34 +6,22 @@ import (
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 )
 
-// SetUpgradeStarted initializes the upgrade progress status when an upgrade begins.
-func SetUpgradeStarted(status *openbaov1alpha1.OpenBaoClusterStatus, from, to string, replicas int32) {
+// NewUpgradeProgress starts with every voter awaiting confirmation.
+func NewUpgradeProgress(from, to string, replicas int32) *openbaov1alpha1.UpgradeProgress {
 	now := metav1.Now()
 
-	status.Upgrade = &openbaov1alpha1.UpgradeProgress{
+	return &openbaov1alpha1.UpgradeProgress{
 		TargetVersion:    to,
 		FromVersion:      from,
 		StartedAt:        &now,
-		CurrentPartition: replicas, // Start with partition = replicas (no pods updated yet)
+		CurrentPartition: replicas,
 		CompletedPods:    []int32{},
-		Failure:          nil,
 	}
 }
 
-// SetUpgradeProgress updates the upgrade progress during the rolling update.
-// This is called after each pod is successfully upgraded.
-func SetUpgradeProgress(status *openbaov1alpha1.OpenBaoClusterStatus, partition int32, completedPod int32) {
-	if status.Upgrade == nil {
-		return
-	}
-
-	status.Upgrade.CurrentPartition = partition
-	status.Upgrade.CompletedPods = append(status.Upgrade.CompletedPods, completedPod)
-}
-
-// SetStepDownPerformed records that a leader step-down was performed.
-func SetStepDownPerformed(status *openbaov1alpha1.OpenBaoClusterStatus) {
-	if status.Upgrade == nil {
+// SetStepDownRequested records the first step-down request for the voter being replaced.
+func SetStepDownRequested(status *openbaov1alpha1.OpenBaoClusterStatus) {
+	if status.Upgrade == nil || status.Upgrade.LastStepDownTime != nil {
 		return
 	}
 

@@ -14,12 +14,27 @@ This chart installs the OpenBao Operator and its cluster-scoped dependencies.
 
 ## Install
 
-Follow the [Getting started guide](https://docs.kubebao.org/docs/get-started/) to choose a deployment
-model, install the operator, onboard a namespace, and create your first OpenBao cluster.
-The [installation procedure](https://docs.kubebao.org/docs/get-started/install/) covers Helm values,
-namespace label ownership, CRDs, and verification.
+Choose the manual that matches your chart. Use the same manual for installation, the client login and cleanup.
 
-The source chart uses KubeBao image repositories. Its version fields remain at the last release until release preparation updates them. To evaluate unreleased changes, use a verified edge chart or set the manager and helper image references to matching candidate builds. For 0.5.1 and earlier, follow the stable installation guide, which uses the published `dc-tec` artifacts.
+| Chart | Installation | First cluster |
+| --- | --- | --- |
+| Current stable release | [Install the released chart](https://docs.kubebao.org/docs/get-started/install/) | [Use the stable example and its access check](https://docs.kubebao.org/docs/get-started/create-cluster/) |
+| Unreleased source or edge build | [Install the edge chart](https://docs.kubebao.org/next/docs/get-started/install/) | [Use the Next example and check the client policies](https://docs.kubebao.org/next/docs/get-started/create-cluster/) |
+
+For an older release, select its manual before starting. For 0.5.1 and earlier, use the artifacts published
+under `dc-tec`. The source chart keeps the previous release version until release preparation.
+Use a verified edge chart or set the manager and helper images to matching candidate builds.
+
+## Try the source chart examples
+
+The Artifact Hub examples assume multi-tenant mode. Create `openbao-demo` first and verify that the
+`OpenBaoTenant` in `openbao-operator-system` grants the controller access there. Create the
+`dev-cluster-client` ServiceAccount in `openbao-demo` before creating `dev-cluster`. Use the
+[Next client login](https://docs.kubebao.org/next/docs/get-started/create-cluster/#create-an-evaluation-cluster).
+The token lookup must return `[dev-evaluation]`. The example uses `Retain`. Deleting the cluster leaves recovery material.
+
+For a dedicated operator, skip `OpenBaoTenant`. Set both the cluster namespace and the ServiceAccount
+namespace in `bound_subject` to the watched namespace. Use the manual for the operator version you installed.
 
 ## Common Configuration
 
@@ -66,7 +81,7 @@ tenancy:
 
 ### Pin default helper images
 
-Set `helperImages.init`, `helperImages.backup`, and `helperImages.upgrade` to complete image references when the
+Set `helperImages.init` and `helperImages.backup` to complete image references when the
 installation must pin default helpers by digest. Empty values use the configured repository and operator version.
 Image fields on an `OpenBaoCluster` or `OpenBaoRestore` still take precedence over these defaults.
 
@@ -75,8 +90,12 @@ Edge packages populate these values and the manager digest from the verified can
 
 ## Upgrade
 
-Follow [Upgrade the operator](https://docs.kubebao.org/docs/get-started/install/#upgrade-the-operator)
-to update CRDs and review OpenBao policy changes before upgrading the controller.
+For a stable release, follow [Upgrade the operator](https://docs.kubebao.org/docs/operate/upgrade-operator/).
+
+Before installing this source revision, finish any BlueGreen operation and switch to RollingUpdate
+on a compatible release. [Check the live installation](../../website/content/docs/operate/upgrade-operator.md#check-the-live-installation)
+before applying CRDs. The Helm pre-upgrade Job repeats the check with the controller ServiceAccount.
+Keep hooks enabled.
 
 ## Uninstall
 

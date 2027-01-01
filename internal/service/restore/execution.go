@@ -42,7 +42,9 @@ func restorePreparationDeadline(execution *openbaov1alpha1.RestoreExecutionStatu
 	return execution.PreparedAt.Add(constants.DefaultRestorePreparationTimeout)
 }
 
-func restoreExecutionCommitted(execution *openbaov1alpha1.RestoreExecutionStatus) bool {
+// ExecutionCommitted reports whether the request crossed the durable boundary
+// after which the controller can only observe and drain the existing execution.
+func ExecutionCommitted(execution *openbaov1alpha1.RestoreExecutionStatus) bool {
 	if execution == nil {
 		return false
 	}
@@ -158,7 +160,7 @@ func restoreSubmissionExcluded(request *openbaov1alpha1.OpenBaoRestore) bool {
 	if request.Status.SubmissionClaim != nil {
 		return false
 	}
-	if !restoreExecutionCommitted(request.Status.Execution) {
+	if !ExecutionCommitted(request.Status.Execution) {
 		return true
 	}
 

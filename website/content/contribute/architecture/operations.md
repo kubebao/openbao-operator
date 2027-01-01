@@ -3,12 +3,22 @@ title: Operations
 description: The coordination model for backup, restore, upgrade, status persistence, and operation locks.
 weight: 3
 verifiedBy:
+  - internal/service/upgrade/rolling/snapshot_workflow.go
+  - internal/port/workload/upgrade_compatibility.go
+  - internal/service/workload/handoff.go
+  - api/v1alpha1/openbaocluster_controller_state.go
   - api/v1alpha1/openbaocluster_status_types.go
   - config/policy/openbao-lock-managed-resource-mutations.yaml
-  - internal/app/openbaocluster/adminops/reconcile.go
+  - internal/app/openbaocluster/operations.go
+  - internal/service/upgrade/rolling/start.go
+  - internal/service/upgrade/rolling/lock.go
+  - internal/service/upgrade/rolling/publication.go
+  - internal/service/upgrade/rolling/completion.go
+  - internal/service/upgrade/outcome.go
+  - internal/service/upgrade/requests.go
   - internal/service/configuration/policies.go
   - internal/app/openbaocluster/patch_test.go
-  - internal/app/openbaorestore/reconcile.go
+  - internal/app/openbaorestore/restore.go
   - internal/app/openbaorestore/reconcile_test.go
   - internal/service/opslifecycle/lock.go
   - internal/service/opslifecycle/lock_test.go
@@ -20,14 +30,17 @@ verifiedBy:
   - internal/service/backup/manager_execution_test.go
   - internal/service/backup/job_reservation.go
   - internal/service/backup/job_reservation_test.go
-  - internal/service/backup/job_submission.go
   - internal/service/backup/attempt_receipt.go
+  - internal/service/backup/receipt_failure_recovery_test.go
   - test/integration/backup_submission_test.go
   - internal/service/backup/retention_reservation.go
   - internal/service/backup/retention_lifecycle.go
   - internal/service/backup/retention_job.go
   - internal/service/backup/snapshot_summary.go
   - internal/service/restore/manager_reconcile.go
+  - internal/service/restore/manager_effects.go
+  - internal/service/restore/submission_claim.go
+  - internal/service/restore/terminal_receipt_test.go
   - internal/service/restore/manager_helpers.go
   - internal/service/restore/manager_status.go
   - internal/service/restore/acknowledgement.go
@@ -37,8 +50,14 @@ verifiedBy:
   - test/integration/restore_request_identity_test.go
   - internal/service/restore/manager_test.go
   - internal/service/upgrade/rolling/manager_test.go
-  - internal/service/upgrade/bluegreen/manager_phase_machine_test.go
-  - internal/service/upgrade/snapshot/reconcile_test.go
+  - internal/service/upgrade/rolling/read_replicas.go
+  - internal/service/upgrade/rolling/transition.go
+  - internal/service/upgrade/rolling/voters.go
+  - internal/service/upgrade/rolling/step_down.go
+  - internal/service/upgrade/raftops/pod_client.go
+  - internal/service/upgrade/snapshot/validation.go
+  - internal/service/upgrade/snapshot/job_state.go
+  - internal/service/upgrade/snapshot/job_state_test.go
 ---
 
 Backup, restore, and upgrade are long-running operations with different control paths but one collision boundary. Their
@@ -48,20 +67,21 @@ progress is persisted so reconciliation can resume after a process restart or a 
 
 | Path | Responsibility |
 | --- | --- |
-| Workload controller | Keep configuration, identity, networking, storage, and StatefulSets converged |
-| AdminOps controller | Run backup schedules and upgrade strategies without blocking workload repair |
+| Lifecycle repair | Converge configuration, identity, networking, storage and StatefulSets |
+| Lifecycle operations | Advance backups and upgrades after checking the current installation and reservation |
+| Health | Observe workload health independently and publish conditions |
 | Restore controller | Validate and execute explicit `OpenBaoRestore` requests outside normal cluster reconciliation |
 | Operation lifecycle service | Standardize lock identity, acquire and release behavior, retry intent, and phase audit fields |
 
-`internal/service/opslifecycle` coordinates operations; it does not choose an upgrade strategy, validate a restore
-source, or decide whether a backup target is usable. Those decisions remain in the domain services.
+`internal/service/opslifecycle` coordinates operations. The domain services decide when to release the next
+voter, whether a restore source is valid, and whether a backup target is usable.
 
 ## Use one persisted operation lock
 
 `status.operationLock` is the mutex for disruptive work on an `OpenBaoCluster`. The lock records both the operation and
 holder. Acquisition renews an exact matching lock, and release succeeds only for the matching identity.
 
-The operator patches the lock separately from [AdminOps status](../invariants-and-boundaries/#treat-status-as-owned-planes).
+The operator patches the lock separately from [workflow status](../invariants-and-boundaries/#treat-status-as-owned-planes).
 On a resource version conflict, it reads the cluster again and rechecks the lock holder. A conflicting operation
 normally waits and requeues. A restore can take over a non-restore lock only when the request sets both
 `spec.force` and `spec.overrideOperationLock` to `true`. An active backup retention reservation blocks
@@ -109,7 +129,7 @@ target has no new hold. Recording the disposition still requires the original re
 The target can accept an `Abandon` patch even if the controller loses the response. If the administrator
 then withdraws the acknowledgement and no managed restart was recorded, the target can remain paused
 with the lock held. If the disposition is missing, verify the request UID and
-[reapply `Abandon`](../../../docs/operate/restore/recover-uncertain/#cancel-managed-recovery-or-take-over).
+[reapply `Abandon`](/next/docs/operate/restore/recover-uncertain/#cancel-managed-recovery-or-take-over).
 
 ## Check policy readiness per operation
 
@@ -126,23 +146,29 @@ Policy observations coordinate operations; OpenBao ACLs remain the authorization
 
 ## Back up without moving data through the controller
 
-The backup service runs from the AdminOps path:
+Lifecycle calls the backup service to perform these steps.
 
-1. Evaluate a cron window or manual trigger and prevent duplicate launches for the same window.
+1. Evaluate the cron window or manual trigger and check for an existing attempt.
 2. Validate cluster, authentication, target, and conflicting-operation prerequisites.
 3. Acquire the backup operation lock.
 4. Create an executor Job. The Job authenticates to OpenBao, streams the Raft snapshot, and uploads it to object storage.
 5. Observe the terminal Job result and update backup timing, success, or failure status once.
 6. If the Job being finalized succeeded, evaluate retention for that Job and release the lock when cleanup ends.
 
-The backup controller writes `backup job <name>` to `status.operationLock.message` to reserve the Job.
-Before it requests Job creation, it changes the message to `submitting backup job <name>`.
-Both strings are part of the persisted format.
+The backup service reserves the Job by recording its name in `status.controllerState.backup.jobName`
+with the lock. Before sending the create request it sets `submitting`. The lock message still describes
+the reservation for operators. Lifecycle reads the message to recover an older lock only when the typed
+reservation is absent.
 
-If the create outcome is uncertain and the controller cannot find the Job, it keeps the submission lock.
-To recover, the controller verifies the Job's managed ownership and matches its name to the held lock.
-It changes a matching submission back to a reservation. Recording the attempt receipt and starting
-retention both require a matching reservation.
+If the create response is lost, the controller checks for a Job with the reserved name and managed ownership.
+It changes a matching submission back to a reservation. Recording the attempt receipt and starting retention
+both require a matching reservation.
+
+If the Job is still absent two minutes after submission, the controller checks the acquisition and renewal
+times on each attempt to release the lock. A retry can reuse both the Job name and the submission phase.
+After releasing the expired lock, the controller evaluates the pending trigger or overdue schedule
+again. This can produce an extra backup if Kubernetes already removed
+the Job. A restore follows a [different submission rule](#restore-through-an-explicit-request).
 
 The controller never handles snapshot bytes. Provider credentials and transport details are Job inputs; schedule,
 status, lock, and retention decisions remain in the control plane. After a restart, the controller can recover
@@ -167,7 +193,8 @@ and service instead of hiding destructive recovery in `OpenBaoCluster` reconcili
 
 The restore service validates the target, snapshot source, credentials, initialization state, and lock state before it
 creates a restore Job. A force option may override specific safety checks, and operation-lock override requires explicit
-intent. A submission claim reserves one attempt. The executor never retries the submission.
+intent. The executor sends the snapshot only after the API server acknowledges its submission claim.
+If the response is lost, the executor stops. It never reuses a stored claim or retries the submission.
 
 A failed Job closes the claim window when the operator saves its terminal result. A concurrent claim conflicts
 with that status write. The operator reads the request again after a conflict.
@@ -187,32 +214,25 @@ application when that voter reports the expected source cluster ID and version. 
 requires administrator recovery. A disposable target proceeds to cleanup, which can require administrator
 intervention. Check application readiness separately after a retained restore reaches `Completed`.
 
-## Upgrade with strategy-owned state machines
+## Advance one upgrade decision at a time
 
-Upgrade runs on the AdminOps path. Version and image policy, health, operation-lock state, and optional snapshot
-prerequisites are checked before a strategy advances.
+Lifecycle runs only rolling upgrades. If a prior operator managed a BlueGreen cluster, Lifecycle requires
+a [verified switch to RollingUpdate](/next/docs/operate/upgrade-operator/#switch-to-rollingupdate-before-upgrading)
+before it adopts the serving StatefulSet. It cannot finish an earlier promotion or rollback.
+
+The rolling manager checks the version, image policy, operation ownership, health and snapshot
+before it authorizes publication. Readers must converge before the voter StatefulSet can change.
+Workload replaces stale standbys before it transfers leadership and replaces the old leader.
+Each replacement requires fresh Raft health and catch-up checks. A partial rollout can leave voters
+at different versions. Recovery resumes from the observed pools and the recorded attempt.
 
 | Package | Responsibility |
 | --- | --- |
-| `internal/service/upgrade/rolling` | StatefulSet partition progression, reverse-ordinal replacement, leader step-down, health checks, retries, and convergence |
-| `internal/service/upgrade/bluegreen` | Green deployment, synchronization, promotion, cutover, rollback, cleanup, and break-glass |
-| `internal/service/upgrade/core` | Shared lock, status, metrics session, and strategy-neutral lifecycle mechanics |
-| `internal/service/upgrade/snapshot` | Shared pre-upgrade snapshot validation, Job preparation, and existing-Job result handling |
-| `internal/service/upgrade/raftops` | OpenBao and Raft leader, membership, promotion, demotion, removal, and Autopilot actions |
-
-### Rolling strategy
-
-The manager holds the StatefulSet partition and replaces one pod at a time in reverse ordinal order. It transfers
-leadership before replacing the leader, waits for Kubernetes and OpenBao health after each step, and finalizes only when
-revision and workload state converge.
-
-### Blue-green strategy
-
-The manager creates a parallel green revision, joins and synchronizes it, promotes it through explicit phases, and
-switches the client Service only after the green side can safely take over. Late failures enter rollback. If consensus
-repair cannot continue safely, the manager records break-glass state and stops risky automation.
-
-Blue-green needs a second workload revision and approximately doubles storage use during the transition.
+| `internal/service/upgrade/rolling` | Transition authorization, snapshot orchestration, reader checks, retries and completion |
+| `internal/service/workload` | Pool publication, voter selection, Raft checks, leadership transfer and conditional Pod deletion |
+| `internal/service/upgrade/core` | Operation lock and status helpers |
+| `internal/service/upgrade/snapshot` | Validates pre-upgrade snapshot prerequisites and reads managed Jobs |
+| `internal/service/upgrade/raftops` | Builds OpenBao API clients for individual voter Pods |
 
 ## Persist enough state to resume
 
@@ -221,17 +241,16 @@ Blue-green needs a second workload revision and approximately doubles storage us
 | `status.backup` | Schedule window, last attempt and success, next run, and failure counters |
 | `OpenBaoRestore.status` | Validation, running, terminal result, conditions, and Job progress |
 | `status.upgrade` | Rolling progress, completed pods, failure, and finalization state |
-| `status.blueGreen` | Active phase, promotion, cutover, cleanup, or rollback progress |
-| `status.upgradeRequests` | Edge-trigger bookkeeping for retry, promote, and rollback requests |
-| `status.breakGlass` | Nonce and diagnostics for manual acknowledgement |
+| `status.controllerState.servingVoters` | Serving StatefulSet identity across rolling attempts |
+| `status.lastUpgrade` | Outcome of the last attempt that ended |
+| `status.upgradeRequests.lastHandledRetry` | Last retry token observed, including ignored requests |
 | `status.operationLock` | Current disruptive operation and exact holder |
 | `status.restoreCancellationUID` | Last restore request that needed a separate write to invalidate a pending lock acquisition |
 
-Pre-upgrade snapshot flows and routine backup flows share backup port types and Job-building/runtime contracts, but the
-upgrade snapshot package owns pre-upgrade orchestration. This preserves the service dependency boundary while keeping
-executor behavior consistent.
+Pre-upgrade snapshots and routine backups use the same backup port types and Job runtime contracts.
+The rolling manager owns the pre-upgrade snapshot and records its Job name in the upgrade checkpoint.
 
-{{< callout type="warning" title="Availability wins over automatic progress" >}}
-An ambiguous health result pauses or retries a rolling upgrade. A late blue-green failure rolls back or enters break
-glass. A restore never becomes a routine reconcile side effect.
+{{< callout type="warning" title="Check health before replacing a voter" >}}
+An ambiguous health result holds the rollout. A restore requires a separate request and can overwrite
+OpenBao data. It never runs automatically to undo a failed upgrade.
 {{< /callout >}}

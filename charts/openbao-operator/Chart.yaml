@@ -92,8 +92,6 @@ annotations:
       image: ghcr.io/kubebao/openbao-init:0.7.0
     - name: openbao-backup
       image: ghcr.io/kubebao/openbao-backup:0.7.0
-    - name: openbao-upgrade
-      image: ghcr.io/kubebao/openbao-upgrade:0.7.0
   artifacthub.io/crds: |
     - kind: OpenBaoCluster
       version: v1alpha1
@@ -110,41 +108,55 @@ annotations:
       name: openbaorestores.kubebao.org
       displayName: OpenBaoRestore
       description: Requests restore operations from snapshot backups.
+  # The evaluation requires the dev-cluster-client ServiceAccount in openbao-demo.
+  # Restore requests belong in the recovery procedure and need a verified snapshot.
   artifacthub.io/crdsExamples: |
-    - apiVersion: kubebao.org/v1alpha1
-      kind: OpenBaoCluster
-      metadata:
-        name: openbaocluster-sample
-      spec:
-        version: "2.6.5"
-        replicas: 3
-        profile: Development
-        tls:
-          enabled: true
-          rotationPeriod: "720h"
-        storage:
-          size: "10Gi"
     - apiVersion: kubebao.org/v1alpha1
       kind: OpenBaoTenant
       metadata:
-        name: openbaocluster-full-tenant
+        name: openbao-demo
         namespace: openbao-operator-system
       spec:
-        targetNamespace: openbaocluster-full
+        targetNamespace: openbao-demo
     - apiVersion: kubebao.org/v1alpha1
-      kind: OpenBaoRestore
+      kind: OpenBaoCluster
       metadata:
-        name: openbaorestore-sample
+        name: dev-cluster
+        namespace: openbao-demo
       spec:
-        cluster: openbaocluster-sample
-        source:
-          target:
-            endpoint: https://s3.amazonaws.com
-            bucket: openbao-backups
-            region: us-east-1
-            credentialsSecretRef:
-              name: s3-credentials
-          key: clusters/openbaocluster-sample/2025-01-01-120000.snap
+        version: "2.7.4"
+        replicas: 1
+        profile: Development
+        controllerJWTMode: Target
+        selfInit:
+          enabled: true
+          oidc:
+            enabled: true
+          requests:
+            - name: create-evaluation-policy
+              operation: update
+              path: sys/policies/acl/dev-evaluation
+              policy:
+                policy: 'path "auth/token/lookup-self" { capabilities = ["read"] }'
+            - name: create-evaluation-role
+              operation: update
+              path: auth/jwt-operator/role/dev-evaluation
+              data:
+                role_type: jwt
+                user_claim: sub
+                bound_audiences: [openbao-evaluation]
+                bound_subject: system:serviceaccount:openbao-demo:dev-cluster-client
+                token_policies: [dev-evaluation]
+                token_no_default_policy: true
+                token_ttl: 10m
+                token_max_ttl: 10m
+        tls:
+          enabled: true
+          mode: OperatorManaged
+          rotationPeriod: "720h"
+        storage:
+          size: "10Gi"
+        deletionPolicy: Retain
   artifacthub.io/maintainers: |
     - name: dc-tec
       email: roel@decort.tech

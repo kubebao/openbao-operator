@@ -133,6 +133,7 @@ type ReadReplicaStorageConfig struct {
 type ReadReplicaConfig struct {
 	// Replicas is the desired number of permanent non-voters.
 	// +kubebuilder:validation:Minimum=0
+	// +kubebuilder:validation:Maximum=100
 	// +optional
 	Replicas int32 `json:"replicas,omitempty"`
 	// Service configures an optional dedicated Service for read traffic.

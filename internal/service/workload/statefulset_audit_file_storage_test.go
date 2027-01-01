@@ -66,6 +66,8 @@ func TestStatefulSet_WithAuditFileStorageCustomMountPath(t *testing.T) {
 	if got, want := mount.MountPath, "/openbao/audit/records"; got != want {
 		t.Fatalf("audit file storage mount path = %q, want %q", got, want)
 	}
+	require.Contains(t, statefulSet.Spec.Template.Spec.Containers[0].Env,
+		corev1.EnvVar{Name: "OPENBAO_OPERATOR_AUDIT_DIR", Value: mount.MountPath})
 }
 
 func TestStatefulSet_DoesNotMountAuditFileStorageWithoutResolvedClaim(t *testing.T) {

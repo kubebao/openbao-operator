@@ -8,6 +8,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/go-logr/logr"
+
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	appsv1 "k8s.io/api/apps/v1"
@@ -96,23 +98,29 @@ var _ = Describe("OpenBaoCluster Reconcile", func() {
 					return c.Get(ctx, k, obj, opts...)
 				},
 			})
-			status := &openBaoClusterStatusReconciler{parent: parent}
+			if recorder != nil {
+				if err := parent.emitSecurityWarningEvents(ctx, logr.Discard(), cached.DeepCopy()); err != nil {
+					return err
+				}
+			}
+			status := &healthReconciler{parent: parent}
 			_, err = status.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 			return err
 		}
 
-		It("preserves a concurrent finalizer when Status adds its own", func() {
+		It("preserves a concurrent finalizer when Lifecycle adds its own", func() {
 			cached := createMinimalCluster("status-finalizer-conflict", false)
 			live := cached.DeepCopy()
 			const other = "example.com/another-controller"
 			live.Finalizers = []string{other}
 			Expect(k8sClient.Update(ctx, live)).To(Succeed())
 
-			Expect(apierrors.IsConflict(reconcileCachedStatus(cached, nil))).To(BeTrue())
+			lifecycle := &lifecycleReconciler{parent: newReconciler().parent}
+			Expect(apierrors.IsConflict(lifecycle.setFinalizer(ctx, cached.DeepCopy(), true))).To(BeTrue())
 			current := &openbaov1alpha1.OpenBaoCluster{}
 			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(live), current)).To(Succeed())
 			Expect(current.ResourceVersion).To(Equal(live.ResourceVersion))
-			Expect(reconcileCachedStatus(current, nil)).To(Succeed())
+			Expect(lifecycle.setFinalizer(ctx, current, true)).To(Succeed())
 			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(live), current)).To(Succeed())
 			Expect(current.Finalizers).To(ConsistOf(other, openbaov1alpha1.OpenBaoClusterFinalizer))
 		})
@@ -130,6 +138,7 @@ var _ = Describe("OpenBaoCluster Reconcile", func() {
 
 			recorder := events.NewFakeRecorder(20)
 			Expect(reconcileCachedStatus(cached, recorder)).To(HaveOccurred())
+			Expect(reconcileCachedStatus(cached, nil)).To(HaveOccurred())
 			Expect(recorder.Events).NotTo(Receive())
 			current := &openbaov1alpha1.OpenBaoCluster{}
 			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(cached), current)).To(Succeed())
@@ -252,8 +261,15 @@ var _ = Describe("OpenBaoCluster Reconcile", func() {
 
 			available := meta.FindStatusCondition(updated.Status.Conditions, string(openbaov1alpha1.ConditionAvailable))
 			Expect(available).NotTo(BeNil())
-			Expect(available.Status).To(Equal(metav1.ConditionFalse))
-			Expect(available.Reason).To(Equal("NoReplicasReady"))
+			// No Pods exist yet. Only a complete inventory can establish zero Ready voters.
+			Expect(available.Status).To(Equal(metav1.ConditionUnknown))
+			Expect(available.Reason).To(Equal("Unknown"))
+			Expect(available.ObservedGeneration).To(Equal(updated.Generation))
+			// Self-initialization publishes one voter before the first Pod starts.
+			Expect(updated.Status.Voters).NotTo(BeNil())
+			Expect(updated.Status.Voters.PublishedReplicas).To(HaveValue(Equal(int32(1))))
+			Expect(updated.Status.Voters.ReadyReplicas).To(BeNil())
+			Expect(updated.Status.Voters.UpdatedReplicas).To(BeNil())
 
 			degraded := meta.FindStatusCondition(updated.Status.Conditions, string(openbaov1alpha1.ConditionDegraded))
 			Expect(degraded).NotTo(BeNil())
@@ -306,7 +322,7 @@ var _ = Describe("OpenBaoCluster Reconcile", func() {
 
 			degraded := meta.FindStatusCondition(updated.Status.Conditions, string(openbaov1alpha1.ConditionDegraded))
 			Expect(degraded).NotTo(BeNil())
-			Expect(degraded.Status).To(Equal(metav1.ConditionFalse))
+			Expect(degraded.Status).To(Equal(metav1.ConditionUnknown))
 			Expect(degraded.Reason).To(Equal("Paused"))
 
 			tlsReady := meta.FindStatusCondition(updated.Status.Conditions, string(openbaov1alpha1.ConditionTLSReady))
@@ -439,9 +455,11 @@ var _ = Describe("OpenBaoCluster Reconcile", func() {
 				Applications: newTestOpenBaoClusterApplications(testApplicationsOptions{}),
 			}
 
-			result, err := (&openBaoClusterWorkloadReconciler{parent: parent}).Reconcile(ctx, req)
+			result, err := (&lifecycleReconciler{parent: parent}).Reconcile(ctx, req)
 			Expect(err).NotTo(HaveOccurred())
-			Expect(result.RequeueAfter).To(BeZero())
+			// The invalid target blocks changes to the voter template. Lifecycle
+			// still polls the installed cluster for unrelated repairs.
+			Expect(result.RequeueAfter).To(Equal(constants.RequeueStandard))
 
 			currentSTS := &appsv1.StatefulSet{}
 			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: cluster.Name, Namespace: cluster.Namespace}, currentSTS)).To(Succeed())
@@ -455,7 +473,7 @@ var _ = Describe("OpenBaoCluster Reconcile", func() {
 			Expect(updated.Status.Workload.LastError.Reason).To(Equal(ReasonImageVersionMismatch))
 			Expect(updated.Status.CurrentVersion).To(Equal(stableVersion))
 
-			statusReconciler := &openBaoClusterStatusReconciler{parent: parent}
+			statusReconciler := &healthReconciler{parent: parent}
 			_, err = statusReconciler.Reconcile(ctx, req)
 			Expect(err).NotTo(HaveOccurred())
 			_, err = statusReconciler.Reconcile(ctx, req)

@@ -184,7 +184,7 @@ func (bootstrapPodRaftRuntime) ConfigureAutopilot(
 }
 
 func (bootstrapPodRaftRuntime) ReconcileAutopilotConfig(
-	context.Context, logr.Logger, *openbaov1alpha1.OpenBaoCluster,
+	context.Context, logr.Logger, *openbaov1alpha1.OpenBaoCluster, portopenbao.AutopilotConfig,
 ) error {
 	return nil
 }

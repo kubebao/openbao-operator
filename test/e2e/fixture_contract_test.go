@@ -61,6 +61,7 @@ func TestE2EFixtureAzuriteSetup(t *testing.T) {
 						require.Equal(t, azuriteNamespace, pod.Namespace)
 						require.Equal(t, "azurite-container-create", pod.Labels["openbao.org/component"])
 						podName = pod.Name
+						pod.UID = "azurite-initializer"
 						pod.Status.Phase = corev1.PodSucceeded
 					}
 					return c.Create(ctx, obj, opts...)

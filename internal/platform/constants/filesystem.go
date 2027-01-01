@@ -21,6 +21,9 @@ const (
 	VolumeTLS             = "tls"
 	VolumeConfig          = "config"
 	VolumeConfigInit      = "config-init"
+	VolumeConfigRendered  = "config-rendered"
+	VolumeSelfInitInputs  = "self-init-inputs"
+	VolumeUtils           = "utils"
 	VolumeUnseal          = "unseal"
 	VolumeSealCredentials = "seal-creds"
 	VolumeData            = "data"
@@ -33,23 +36,14 @@ const VolumeAuditFileStorage = "audit-file-storage"
 // seal's workload identity.
 const VolumeAzureIdentityToken = "azure-identity-token"
 
-// TLS file paths mounted into OpenBao pods and helper executables.
-const (
-	PathTLSCACert     = PathTLS + "/ca.crt"
-	PathTLSServerCert = PathTLS + "/tls.crt"
-	PathTLSServerKey  = PathTLS + "/tls.key"
-)
+// PathTLSCACert is the CA certificate path in OpenBao Pods and helper containers.
+const PathTLSCACert = PathTLS + "/ca.crt"
 
 // Backup executor mounted file paths.
 const (
 	PathBackupToken       = "/etc/bao/backup/token/token"           // #nosec G101 -- This is a file path constant, not a credential
 	PathBackupCredentials = "/etc/bao/backup/credentials"           // #nosec G101 -- This is a file path constant, not a credential
 	PathBackupJWTToken    = "/var/run/secrets/tokens/openbao-token" // #nosec G101 -- This is a file path constant, not a credential
-)
-
-// Upgrade executor mounted file paths.
-const (
-	PathUpgradeJWTToken = "/var/run/secrets/tokens/openbao-token" // #nosec G101 -- This is a file path constant, not a credential
 )
 
 // Operator controller mounted file paths.

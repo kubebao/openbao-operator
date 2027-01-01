@@ -4,9 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"io"
-	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/kubebao/openbao-operator/internal/app/openbaocluster/adminopsstatus"
 
 	"github.com/go-logr/logr"
 	"github.com/stretchr/testify/require"
@@ -24,6 +25,81 @@ import (
 	"github.com/kubebao/openbao-operator/internal/service/upgrade"
 )
 
+func TestHealthRetryRejectsReplacedVoters(t *testing.T) {
+	t.Parallel()
+	c := &openbaov1alpha1.OpenBaoCluster{ObjectMeta: metav1.ObjectMeta{Name: "test", UID: "cluster", Generation: 3, ResourceVersion: "1"}}
+	c.Status.SetServingVoters(&openbaov1alpha1.VoterPoolIdentity{Revision: "retained"})
+	live := c.DeepCopy()
+	live.ResourceVersion = "2"
+	_, err := statusForRetry(c, live, c.Status, constants.FieldOwnerStatus)
+	require.NoError(t, err)
+	live.Status.SetServingVoters(&openbaov1alpha1.VoterPoolIdentity{Revision: "other"})
+	_, err = statusForRetry(c, live, c.Status, constants.FieldOwnerStatus)
+	require.ErrorContains(t, err, "active pool")
+	live = c.DeepCopy()
+	live.Status.Initialized = true
+	_, err = statusForRetry(c, live, c.Status, constants.FieldOwnerStatus)
+	require.ErrorContains(t, err, "initialization")
+	live = c.DeepCopy()
+	live.Status.CurrentVersion = "2.7.4"
+	desired := openbaov1alpha1.OpenBaoClusterStatus{Voters: &openbaov1alpha1.VoterStatus{}}
+	_, err = statusForRetry(c, live, desired, constants.FieldOwnerStatus)
+	require.ErrorContains(t, err, "operation changed")
+	live = c.DeepCopy()
+	live.Status.SetRollingPreparation(&openbaov1alpha1.RollingPreparation{Attempt: "accepted"})
+	_, err = statusForRetry(c, live, desired, constants.FieldOwnerStatus)
+	require.ErrorContains(t, err, "operation changed")
+	live = c.DeepCopy()
+	live.Status.Upgrade = &openbaov1alpha1.UpgradeProgress{ExecutionID: "retry"}
+	_, err = statusForRetry(c, live, desired, constants.FieldOwnerStatus)
+	require.ErrorContains(t, err, "operation changed")
+	live = c.DeepCopy()
+	live.DeletionTimestamp = &metav1.Time{}
+	_, err = statusForRetry(c, live, desired, constants.FieldOwnerStatus)
+	require.ErrorContains(t, err, "deletion")
+	verified := c.DeepCopy()
+	verified.Status.BlueGreen = &openbaov1alpha1.BlueGreenStatus{Phase: openbaov1alpha1.PhaseIdle, BlueRevision: "retained"}
+	verified.Status.AcceptedUpgradeStrategy = openbaov1alpha1.UpdateStrategyRollingUpdate
+	live = verified.DeepCopy()
+	live.Status.SetServingVoters(nil)
+	_, err = statusForRetry(verified, live, desired, constants.FieldOwnerStatus)
+	require.ErrorContains(t, err, "active pool")
+	live = c.DeepCopy()
+	live.Status.AcceptedUpgradeStrategy = openbaov1alpha1.UpdateStrategyRollingUpdate
+	_, err = statusForRetry(c, live, desired, constants.FieldOwnerStatus)
+	require.ErrorContains(t, err, "active pool")
+}
+
+func TestHealthRetryAfterPoolRecovery(t *testing.T) {
+	t.Parallel()
+	c := &openbaov1alpha1.OpenBaoCluster{ObjectMeta: metav1.ObjectMeta{Name: "test", UID: "cluster", Generation: 3, ResourceVersion: "1"}}
+	c.Status.SetServingVoters(&openbaov1alpha1.VoterPoolIdentity{})
+	installed := c.Status.EnsureInstallation()
+	installed.Voters = &openbaov1alpha1.InstalledPool{StatefulSetUID: "voters"}
+	installed.Readers = &openbaov1alpha1.InstalledPool{StatefulSetUID: "readers"}
+	voters := openbaov1alpha1.OpenBaoClusterStatus{Voters: &openbaov1alpha1.VoterStatus{}}
+	readers := openbaov1alpha1.OpenBaoClusterStatus{ReadReplicas: &openbaov1alpha1.ReadReplicaStatus{}}
+	for _, tc := range []struct {
+		name    string
+		change  func(*openbaov1alpha1.InstallationState)
+		desired openbaov1alpha1.OpenBaoClusterStatus
+	}{
+		{"rebound voters", func(i *openbaov1alpha1.InstallationState) { i.Voters.StatefulSetUID = "replacement-voters" }, voters},
+		{"rebound readers", func(i *openbaov1alpha1.InstallationState) { i.Readers.StatefulSetUID = "replacement-readers" }, readers},
+		{"retired readers", func(i *openbaov1alpha1.InstallationState) { i.Readers = nil }, voters},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			live := c.DeepCopy()
+			live.ResourceVersion = "2"
+			_, err := statusForRetry(c, live, tc.desired, constants.FieldOwnerStatus)
+			require.NoError(t, err)
+			tc.change(live.Status.Installation())
+			_, err = statusForRetry(c, live, tc.desired, constants.FieldOwnerStatus)
+			require.Error(t, err)
+		})
+	}
+}
+
 func TestPatchStatusOwnedFields_PreservesPointerClearsInApplyPayload(t *testing.T) {
 	t.Parallel()
 
@@ -36,6 +112,9 @@ func TestPatchStatusOwnedFields_PreservesPointerClearsInApplyPayload(t *testing.
 		},
 	}
 
+	zero := int32(0)
+	cluster.Status.Voters = &openbaov1alpha1.VoterStatus{ReadyReplicas: &zero}
+	cluster.Status.OpenBao = &openbaov1alpha1.OpenBaoStatus{SealedReplicas: &zero}
 	scheme := newPatchTestScheme(t)
 	var capturedOptions client.SubResourceApplyOptions
 	var subResourceName string
@@ -69,10 +148,18 @@ func TestPatchStatusOwnedFields_PreservesPointerClearsInApplyPayload(t *testing.
 	}
 	gotPayload := string(payload)
 	require.Contains(t, gotPayload, `"resourceVersion":"11"`)
+	require.Contains(t, gotPayload, `"voters":{"readyReplicas":0}`)
+	require.Contains(t, gotPayload, `"openbao":{"sealedReplicas":0}`)
 	want := `"readReplicas":null`
 	if !strings.Contains(gotPayload, want) {
 		t.Fatalf("apply payload missing %s: %s", want, gotPayload)
 	}
+
+	cluster.Status.Voters = &openbaov1alpha1.VoterStatus{}
+	cluster.Status.OpenBao = &openbaov1alpha1.OpenBaoStatus{}
+	require.NoError(t, PatchStatusOwnedFields(t.Context(), k8sClient, k8sClient, cluster))
+	require.NotContains(t, string(payload), `"voters"`)
+	require.NotContains(t, string(payload), `"openbao"`)
 }
 
 func TestPatchStatusOwnedFields_RejectsFieldOwnershipConflict(t *testing.T) {
@@ -143,160 +230,32 @@ func TestClusterStatusRejectsMixedObservations(t *testing.T) {
 	}
 	next := original.DeepCopy()
 	next.UID = "successor"
-	c := fake.NewClientBuilder().WithScheme(newPatchTestScheme(t)).Build()
+	c := fake.NewClientBuilder().WithScheme(newPatchTestScheme(t)).WithObjects(next).Build()
+	require.ErrorContains(t, upgrade.CommitIgnoredRetry(t.Context(), adminopsstatus.NewMutator(c, c), original, original.Status.UpgradeRequests, "handled"), "UID changed")
 	require.ErrorContains(t, PatchWorkloadOwnedFields(t.Context(), c, c, logr.Discard(), original, next, "test"), "UID changed")
-	require.ErrorContains(t, PatchAdminOpsOwnedFieldsWithReader(t.Context(), c, c, logr.Discard(), original, next,
-		upgrade.RequestAcknowledgements{}, "test"), "UID changed")
+
 }
 
-func TestPatchAdminOpsOwnedFields_PatchesAdminOpsFieldsWithoutBackup(t *testing.T) {
+func TestRetryReceiptPreservesUnrelatedFields(t *testing.T) {
 	t.Parallel()
-
-	cluster := &openbaov1alpha1.OpenBaoCluster{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "adminops-status",
-			Namespace: "default",
-		},
-		Status: openbaov1alpha1.OpenBaoClusterStatus{
-			Backup: &openbaov1alpha1.BackupStatus{
-				LastFailureReason: "existing-backup-state",
-			},
-		},
-	}
-	original := cluster.DeepCopy()
+	cluster := &openbaov1alpha1.OpenBaoCluster{ObjectMeta: metav1.ObjectMeta{Name: "record-retry", Namespace: "default", UID: "same"}}
+	cluster.Status.BlueGreen = &openbaov1alpha1.BlueGreenStatus{Phase: openbaov1alpha1.PhaseIdle, BlueRevision: "serving"}
+	cluster.Status.Backup = &openbaov1alpha1.BackupStatus{LastFailureReason: "previous"}
+	c := fake.NewClientBuilder().WithScheme(newPatchTestScheme(t)).WithStatusSubresource(cluster).WithObjects(cluster).Build()
 	desired := cluster.DeepCopy()
-	desired.Status.BlueGreen = &openbaov1alpha1.BlueGreenStatus{Phase: openbaov1alpha1.PhasePromoting}
-	desired.Status.UpgradeRequests = &openbaov1alpha1.UpgradeRequestStatus{LastHandledPromote: "req-1"}
-	desired.Status.Backup = &openbaov1alpha1.BackupStatus{LastFailureReason: "should-not-be-patched"}
-	desired.Status.BreakGlass = &openbaov1alpha1.BreakGlassStatus{
-		Active:  true,
-		Reason:  openbaov1alpha1.BreakGlassReasonRollbackConsensusRepairFailed,
-		Message: "manual recovery required",
-	}
-	desired.Status.AdminOps = &openbaov1alpha1.AdminOpsControllerStatus{
-		LastError: &openbaov1alpha1.ControllerErrorStatus{Reason: "Test", Message: "boom"},
-	}
-
-	scheme := newPatchTestScheme(t)
-	var capturedOptions client.SubResourceApplyOptions
-	var applyCalls int
-	var subResourceName string
-
-	k8sClient := fake.NewClientBuilder().
-		WithScheme(scheme).
-		WithStatusSubresource(cluster).
-		WithObjects(cluster.DeepCopy()).
-		WithInterceptorFuncs(interceptor.Funcs{
-			SubResourceApply: func(ctx context.Context, c client.Client, subResource string, obj runtime.ApplyConfiguration, opts ...client.SubResourceApplyOption) error {
-				applyCalls++
-				subResourceName = subResource
-				capturedOptions = *(&client.SubResourceApplyOptions{}).ApplyOpts(opts)
-				return c.Status().Apply(ctx, obj, opts...)
-			},
-		}).
-		Build()
-
-	if err := PatchAdminOpsOwnedFieldsWithReader(context.Background(), k8sClient, k8sClient, logr.Discard(), original, desired, upgrade.RequestAcknowledgements{Promote: "req-1"}, "test"); err != nil {
-		t.Fatalf("PatchAdminOpsOwnedFieldsWithReader() error = %v", err)
-	}
-
-	if applyCalls < 1 {
-		t.Fatalf("status apply calls = %d, want >=1", applyCalls)
-	}
-	if subResourceName != "status" {
-		t.Fatalf("subResourceName = %q, want status", subResourceName)
-	}
-	if capturedOptions.FieldManager != constants.FieldOwnerAdminOpsStatus {
-		t.Fatalf("FieldManager = %q, want %q", capturedOptions.FieldManager, constants.FieldOwnerAdminOpsStatus)
-	}
-	if applyCalls > 1 {
-		if capturedOptions.Force == nil || !*capturedOptions.Force {
-			t.Fatalf("Force = %v, want true on conflict-retry apply", capturedOptions.Force)
-		}
-	} else if capturedOptions.Force != nil && *capturedOptions.Force {
-		t.Fatalf("Force = %v, want unset/false when no retry is needed", capturedOptions.Force)
-	}
-
-	stored := &openbaov1alpha1.OpenBaoCluster{}
-	if err := k8sClient.Get(context.Background(), client.ObjectKeyFromObject(cluster), stored); err != nil {
-		t.Fatalf("Get() error = %v", err)
-	}
-
-	if !reflect.DeepEqual(stored.Status.BlueGreen, desired.Status.BlueGreen) {
-		t.Fatalf("stored blueGreen = %#v, want %#v", stored.Status.BlueGreen, desired.Status.BlueGreen)
-	}
-	if !reflect.DeepEqual(stored.Status.UpgradeRequests, desired.Status.UpgradeRequests) {
-		t.Fatalf("stored upgradeRequests = %#v, want %#v", stored.Status.UpgradeRequests, desired.Status.UpgradeRequests)
-	}
-	if !reflect.DeepEqual(stored.Status.BreakGlass, desired.Status.BreakGlass) {
-		t.Fatalf("stored breakGlass = %#v, want %#v", stored.Status.BreakGlass, desired.Status.BreakGlass)
-	}
-	if !reflect.DeepEqual(stored.Status.AdminOps, desired.Status.AdminOps) {
-		t.Fatalf("stored adminOps = %#v, want %#v", stored.Status.AdminOps, desired.Status.AdminOps)
-	}
-	if !reflect.DeepEqual(stored.Status.Backup, original.Status.Backup) {
-		t.Fatalf("stored backup = %#v, want preserved original %#v", stored.Status.Backup, original.Status.Backup)
-	}
+	desired.Status.Backup = nil
+	mutate := adminopsstatus.NewMutator(c, c)
+	require.NoError(t, upgrade.CommitIgnoredRetry(t.Context(), mutate, desired, nil, "handled"))
+	got := &openbaov1alpha1.OpenBaoCluster{}
+	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(cluster), got))
+	require.Equal(t, cluster.Status.Backup, got.Status.Backup)
+	require.Equal(t, cluster.Status.BlueGreen, got.Status.BlueGreen)
+	require.Equal(t, "handled", got.Status.UpgradeRequests.LastHandledRetry)
+	desired.UID = "old"
+	require.ErrorContains(t, upgrade.CommitIgnoredRetry(t.Context(), mutate, desired, nil, "second"), "UID changed")
 }
 
-func TestPatchAdminOpsGuardsRollbackTransitions(t *testing.T) {
-	t.Parallel()
-	observed := &openbaov1alpha1.OpenBaoCluster{ObjectMeta: metav1.ObjectMeta{Name: "rollback", Namespace: "default"}}
-	observed.Status.AcceptedUpgradeStrategy = openbaov1alpha1.UpdateStrategyBlueGreen
-	observed.Status.BlueGreen = &openbaov1alpha1.BlueGreenStatus{Phase: openbaov1alpha1.PhaseRollingBack, RollbackAttempt: 1}
-	observed.Status.BreakGlass = &openbaov1alpha1.BreakGlassStatus{Nonce: "previous"}
-	failure := observed.DeepCopy()
-	failure.Status.BreakGlass = &openbaov1alpha1.BreakGlassStatus{
-		Active: true, Nonce: "failure", Reason: openbaov1alpha1.BreakGlassReasonRollbackConsensusRepairFailed,
-	}
-	live := observed.DeepCopy()
-	upgrade.MarkPromoteRequestHandled(&live.Status, "newer")
-	upgrade.MarkRollbackRequestHandled(&live.Status, "newer")
-	ack := upgrade.RequestAcknowledgements{Promote: "older", Rollback: "older"}
-	patch := func(before, desired, current *openbaov1alpha1.OpenBaoCluster) error {
-		c := fake.NewClientBuilder().WithScheme(newPatchTestScheme(t)).
-			WithStatusSubresource(current).WithObjects(current.DeepCopy()).Build()
-		return PatchAdminOpsOwnedFieldsWithReader(t.Context(), c, c, logr.Discard(), before, desired, ack, "rollback")
-	}
-
-	// A second Job failure needs a new hold even if both ignored requests changed.
-	desired := failure.DeepCopy()
-	require.NoError(t, patch(observed, desired, live))
-	require.Equal(t, failure.Status.BreakGlass, desired.Status.BreakGlass)
-	require.Equal(t, live.Status.UpgradeRequests, desired.Status.UpgradeRequests)
-
-	// Another pass saved the same recovered count before seeing the Job fail.
-	failure.Status.BlueGreen.BlueReplicas = 3
-	recovered := live.DeepCopy()
-	recovered.Status.BlueGreen.BlueReplicas = 3
-	desired = failure.DeepCopy()
-	require.NoError(t, patch(observed, desired, recovered))
-	require.Equal(t, failure.Status.BreakGlass, desired.Status.BreakGlass)
-	require.Equal(t, live.Status.UpgradeRequests, desired.Status.UpgradeRequests)
-
-	const changed = "BlueGreen status changed"
-	newAttempt := recovered.DeepCopy()
-	newAttempt.Status.BlueGreen.RollbackAttempt++
-	require.ErrorContains(t, patch(observed, failure.DeepCopy(), newAttempt), changed)
-	otherCount := recovered.DeepCopy()
-	otherCount.Status.BlueGreen.BlueReplicas = 2
-	require.ErrorContains(t, patch(observed, failure.DeepCopy(), otherCount), changed)
-	otherStrategy := recovered.DeepCopy()
-	otherStrategy.Status.AcceptedUpgradeStrategy = openbaov1alpha1.UpdateStrategyRollingUpdate
-	require.ErrorContains(t, patch(observed, failure.DeepCopy(), otherStrategy), changed)
-	otherHold := recovered.DeepCopy()
-	otherHold.Status.BreakGlass.Nonce = "later"
-	require.ErrorContains(t, patch(observed, failure.DeepCopy(), otherHold), changed)
-
-	// Starting rollback depends on the request. A different receipt stops it.
-	start := observed.DeepCopy()
-	start.Status.BlueGreen.Phase = openbaov1alpha1.PhaseSyncing
-	latest := start.DeepCopy()
-	upgrade.MarkRollbackRequestHandled(&latest.Status, "newer")
-	require.ErrorContains(t, patch(start, observed.DeepCopy(), latest), "acknowledgement")
-}
-
-func TestPatchAdminOpsPreservesNewerError(t *testing.T) {
+func TestOperationPreservesNewerError(t *testing.T) {
 	t.Parallel()
 	for _, action := range []string{"unchanged", "clear", "replace"} {
 		t.Run(action, func(t *testing.T) {
@@ -316,10 +275,10 @@ func TestPatchAdminOpsPreservesNewerError(t *testing.T) {
 			live.Status.AdminOps.LastError.Reason = "LaterPass"
 			c := fake.NewClientBuilder().WithScheme(newPatchTestScheme(t)).
 				WithStatusSubresource(live).WithObjects(live).Build()
-			ack := upgrade.RequestAcknowledgements{Promote: "handled"}
-			require.NoError(t, PatchAdminOpsOwnedFieldsWithReader(t.Context(), c, c, logr.Discard(), original, desired, ack, action))
+			require.NoError(t, RecordOperationError(t.Context(), adminopsstatus.NewMutator(c, c), original, desired, desired.Status.AdminOps.LastError))
+			require.NoError(t, upgrade.CommitIgnoredRetry(t.Context(), adminopsstatus.NewMutator(c, c), desired, original.Status.UpgradeRequests, "handled"))
 			require.Equal(t, live.Status.AdminOps, desired.Status.AdminOps)
-			require.Equal(t, "handled", desired.Status.UpgradeRequests.LastHandledPromote)
+			require.Equal(t, "handled", desired.Status.UpgradeRequests.LastHandledRetry)
 		})
 	}
 }
@@ -373,7 +332,7 @@ func TestPatchAdminOpsOwnedFields_IgnoresManagerOwnedChanges(t *testing.T) {
 					},
 				}).Build()
 
-			require.NoError(t, PatchAdminOpsOwnedFieldsWithReader(t.Context(), c, c, logr.Discard(), original, desired, upgrade.RequestAcknowledgements{}, tt.name))
+			require.NoError(t, upgrade.CommitIgnoredRetry(t.Context(), adminopsstatus.NewMutator(c, c), desired, original.Status.UpgradeRequests, ""))
 			require.Zero(t, applies, "manager-owned changes must not trigger a final status write")
 			stored := &openbaov1alpha1.OpenBaoCluster{}
 			require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(cluster), stored))

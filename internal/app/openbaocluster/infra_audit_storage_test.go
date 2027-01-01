@@ -61,7 +61,7 @@ func TestInfraReconcileKeepsMaintenanceCurrentWhenAuditStorageIsBlocked(t *testi
 						APIServerEndpointIPs: []string{"192.0.2.10"},
 					},
 				},
-				Status: openbaov1alpha1.OpenBaoClusterStatus{Initialized: true},
+				Status: openbaov1alpha1.OpenBaoClusterStatus{Initialized: true, CurrentVersion: "2.6.0"},
 			}
 			if tt.mountPath != "" {
 				cluster.Spec.AuditFileStorage = &openbaov1alpha1.AuditFileStorageConfig{
@@ -129,7 +129,7 @@ func TestInfraReconcileKeepsMaintenanceCurrentWhenAuditStorageIsBlocked(t *testi
 				scaleDownCalls++
 				return nil
 			}
-			scaleDownRuntime := scaleDownRuntimeStub{prepareFunc: recordScaleDown, readPrepareFunc: recordScaleDown}
+			scaleDownRuntime := scaleDownRuntimeStub{removeVoterFunc: recordScaleDown, removeReaderFunc: recordScaleDown}
 			r := NewInfraReconciler(InfraDependencies{
 				Kubernetes: InfraKubernetesRuntime{Client: k8sClient, Scheme: scheme, OperatorNamespace: "openbao-operator-system"},
 				ScaleDown:  InfraScaleDownRuntime{Runtime: scaleDownRuntime, ReadReplicaRuntime: scaleDownRuntime},

@@ -4,12 +4,15 @@ description: Evaluate unreleased main by installing the edge channel with Helm o
 weight: 2
 verifiedBy:
   - .github/workflows/publish-edge.yml
+  - .github/workflows/reusable-channel-hardening.yml
   - hack/ci/generate-channel-manifests.sh
   - hack/ci/publish-edge-chart.sh
   - hack/tools/edge_chart
   - internal/platform/constants/images.go
   - charts/openbao-operator/values.yaml
   - charts/openbao-operator/templates/provisioner/deployment.yaml
+  - charts/openbao-operator/templates/controller/deployment.yaml
+  - charts/openbao-operator/templates/rbac/single-tenant-clusterrole.yaml
   - config/default/kustomization.yaml
 ---
 
@@ -26,15 +29,22 @@ Use the current stable manual and a pinned release for production.
 
 - Confirm that the cluster meets the [Next compatibility requirements](../../reference/compatibility/).
 - Use an identity that can create cluster-scoped CRDs, RBAC, and ValidatingAdmissionPolicies.
-- Install `kubectl`, Helm, `curl`, `jq`, and Cosign.
+- Install `kubectl`, `curl`, `jq` and Cosign 3. Use Helm for the chart or `sha256sum` for the manifest.
 - If the cluster cannot pull from public registries, [mirror runtime images and configure registry credentials](../../configure/air-gapped/)
   before installing the operator.
 
 ## Install the edge chart
 
+For a dedicated installation, [create the target namespace and set the single-tenant values](../../configure/installation/#run-in-single-tenant-mode)
+in `operator-values.yaml` before installation. The chart creates a RoleBinding in the target namespace.
+Helm's `--create-namespace` flag creates only the release namespace.
+
 Edge charts use `oci://ghcr.io/kubebao/charts-edge/openbao-operator`. This repository is not registered in Artifact Hub.
 Each package contains the CRDs, RBAC, and admission policies from the candidate commit and pins the controller,
 Provisioner, and default helper images to the verified image digests. OpenBao server images remain cluster configuration.
+
+For an existing installation, [check the upgrade prerequisites](../../operate/upgrade-operator/) before applying CRDs.
+Stop if a legacy upgrade, rollback or restore is unresolved.
 
 Use this procedure for a new Helm installation or an existing edge Helm release. It does not adopt an installation
 created with the generated manifest. Store your Helm overrides in `operator-values.yaml`; use an empty mapping (`{}`)
@@ -48,13 +58,13 @@ if you do not need overrides. [Customize the installation](../../configure/insta
      --output edge-metadata.json
    jq '{sha, chart, images}' edge-metadata.json
    export EDGE_CHART=oci://ghcr.io/kubebao/charts-edge/openbao-operator
-   export EDGE_CHART_DIGEST="$(jq -er '.chart.digest' edge-metadata.json)"
+   EDGE_CHART_DIGEST=$(jq -er '.chart.digest' edge-metadata.json)
    {{< /command >}}
 
+   Stop if the download or digest lookup fails. Check the commit against the candidate you intend to run.
    The chart version has the form `0.0.0-edge.<CI-run-id>.<attempt>.g<commit>`. The `0.0.0` base is independent of stable
    and planned release versions. Retain the metadata with your evaluation configuration. Pin the chart digest in GitOps
    so a new merge does not change the selected candidate.
-
 
 2. Verify the chart publisher identity.
 
@@ -71,8 +81,13 @@ if you do not need overrides. [Customize the installation](../../configure/insta
 
 3. Apply the CRDs from the selected chart before installing or upgrading the controller.
 
-   {{< command label="apply" title="Apply the matching edge CRDs" >}}
+   {{< command label="inspect" title="Extract the verified chart CRDs" >}}
    helm show crds "${EDGE_CHART}@${EDGE_CHART_DIGEST}" > edge-crds.yaml
+   {{< /command >}}
+
+   Stop if extraction fails. Check the CRD names and schema changes in `edge-crds.yaml`.
+
+   {{< command label="apply" title="Apply the matching edge CRDs" >}}
    kubectl apply --server-side --field-manager=openbao-operator-crds -f edge-crds.yaml
    {{< /command >}}
 
@@ -96,7 +111,12 @@ if you do not need overrides. [Customize the installation](../../configure/insta
    Overriding `image` or `helperImages`, or setting helper image environment variables through `controller.extraEnv`,
    can replace the package's candidate image selection.
 
-5. Verify both deployments in multi-tenant mode.
+5. Verify the installation for your tenancy mode.
+
+   **Single-tenant** — [Check the watched namespace and RoleBinding](../../configure/installation/#run-in-single-tenant-mode).
+   Compare the controller image with the manager digest in `edge-metadata.json`. Skip the Provisioner checks.
+
+   **Multi-tenant** — Verify both Deployments.
 
    {{< command label="verify" title="Verify the edge Helm installation" >}}
    kubectl -n openbao-operator-system rollout status deployment/openbao-operator-controller --timeout=2m
@@ -105,57 +125,125 @@ if you do not need overrides. [Customize the installation](../../configure/insta
      -o 'custom-columns=NAME:.metadata.name,IMAGE:.spec.template.spec.containers[0].image'
    {{< /command >}}
 
-   Both deployments must use the manager digest in `edge-metadata.json`.
+   Both Deployments must use the manager digest in `edge-metadata.json`.
 
-To run one controller for one existing namespace instead, without `OpenBaoTenant` or the Provisioner, add
-`--set tenancy.mode=single --set tenancy.targetNamespace=<namespace>` to the install command. Only the controller
-runs, and you skip namespace onboarding. [Single-tenant mode](../../configure/installation/#run-in-single-tenant-mode)
-describes when to choose it and how to verify the scope.
+6. [Check the CRDs and admission policies](#check-the-installed-apis).
 
 ## Install without Helm
 
-The edge channel also publishes the default multi-tenant installation as one manifest, generated from the same
-commit as the chart.
+The published manifest uses the default multi-tenant settings. For other names, namespaces or tenancy settings,
+[render the chart](../../configure/installation/#render-the-chart-without-helm).
 
-1. Read the channel metadata and record the `sha`, generation time, and image digests.
+For an existing installation, start with the [refresh prerequisites](#refresh-an-edge-installation).
+For a new installation, verify the files below and then apply the manifest.
+
+### Verify the manifest files
+
+Start in an empty directory for each candidate. Run the steps in the same shell. Stop if any command fails.
+
+1. Select the build. Use `latest` only for this lookup.
 
    {{< command label="inspect" title="Review the current edge build" >}}
-   export EDGE_ROOT=https://docs.kubebao.org/edge/latest
-   curl --fail --silent --show-error "${EDGE_ROOT}/metadata.json"
+   curl -fsS https://docs.kubebao.org/edge/latest/metadata.json -o selected.json
+   jq '{sha, generated_at, chart, images}' selected.json
    {{< /command >}}
 
-2. Apply the manifest with server-side apply, because the CRDs exceed the size limit of the
-   `last-applied-configuration` annotation.
+   Compare the full `sha` with the commit you intend to run. Keep this selection with your installation record.
 
-   {{< command label="apply" title="Install the edge manifest" >}}
-   kubectl apply --server-side -f "${EDGE_ROOT}/install.yaml"
+2. Download the files from the directory named after the first 12 characters of that commit.
+
+   {{< command label="download" title="Download one edge build" >}}
+   (
+     set -e
+     id=$(jq -er '.sha | select(test("^[0-9a-f]{40}$")) | .[:12]' selected.json)
+     base="https://docs.kubebao.org/edge/$id"
+     curl -fsS "$base/metadata.json" -o edge-metadata.json
+     for file in install.yaml crds.yaml checksums.txt checksums.txt.bundle; do
+       curl -fsS "$base/$file" -o "$file"
+     done
+   )
    {{< /command >}}
 
-3. Run the Deployment checks from step 5 of the chart procedure, then check the APIs and admission policies.
+3. Check the full commit, chart and image selection. The result must be `true`.
 
-   {{< command label="verify" title="Verify cluster-scoped resources" >}}
-   kubectl get crd \
-     openbaoclusters.kubebao.org \
-     openbaotenants.kubebao.org \
-     openbaorestores.kubebao.org
-   kubectl get validatingadmissionpolicies
+   {{< command label="verify" title="Match the downloaded build to the selection" >}}
+   jq -e --slurpfile selected selected.json '
+     .channel == "edge" and .sha == $selected[0].sha and .short_sha == .sha[:12] and
+     .chart == $selected[0].chart and .images == $selected[0].images
+   ' edge-metadata.json
    {{< /command >}}
 
-The manifest always uses the default namespace, names, and settings. For anything else,
-[render the chart](../../configure/installation/#render-the-chart-without-helm) and apply the result.
+4. Verify the publisher of the checksums. Continue only if Cosign reports successful verification.
+
+   {{< command label="verify" title="Verify the signed checksum list" >}}
+   cosign verify-blob \
+     --bundle checksums.txt.bundle \
+     --certificate-identity https://github.com/kubebao/openbao-operator/.github/workflows/publish-edge.yml@refs/heads/main \
+     --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+     checksums.txt
+   {{< /command >}}
+
+5. Match the chart version in the signed list and verify both local files.
+
+   {{< command label="verify" title="Check the candidate and both manifest checksums" >}}
+   version=$(jq -er '.chart.version' edge-metadata.json)
+   awk -v chart="openbao-operator-$version.tgz" '
+     $2 == chart { found = 1 }
+     $2 == "install.yaml" || $2 == "crds.yaml" { print; seen[$2]++ }
+     END { exit !(found && seen["install.yaml"] == 1 && seen["crds.yaml"] == 1) }
+   ' checksums.txt > manifests.sha256 && sha256sum --check manifests.sha256
+   {{< /command >}}
+
+   Require `install.yaml: OK` and `crds.yaml: OK`. Review the CRDs, permissions and image digests.
+   Use these files unchanged for the [new installation](#apply-the-verified-manifest) or
+   [refresh](#refresh-an-edge-installation). Do not download either file again during the operation.
+
+### Apply the verified manifest
+
+For a new installation, apply the verified local file. Use server-side apply because the CRDs exceed the size
+limit of the `last-applied-configuration` annotation.
+
+{{< command label="apply" title="Install the verified edge manifest" >}}
+kubectl apply --server-side -f install.yaml
+{{< /command >}}
+
+Check [both Deployments](#install-the-edge-chart) as in step 5 of the chart procedure. Compare their images
+with the manager digest in `edge-metadata.json`. [Check the installed APIs](#check-the-installed-apis).
+
+## Check the installed APIs
+
+Confirm that all three CRDs are established and that the policies and bindings match the selected package.
+
+{{< command label="verify" title="Check cluster-scoped resources" >}}
+kubectl wait --for=condition=Established --timeout=2m \
+  crd/openbaoclusters.kubebao.org crd/openbaotenants.kubebao.org crd/openbaorestores.kubebao.org
+kubectl get validatingadmissionpolicies,validatingadmissionpolicybindings
+{{< /command >}}
+
+Stop if an API is missing or a required policy has no binding. For a shared operator,
+[onboard the namespace](../onboard-namespace/). For a dedicated operator,
+[create the cluster in the watched namespace](../create-cluster/).
 
 ## Refresh an edge installation
 
 The edge channel is mutable. To move a Helm installation to a newer candidate, repeat the chart procedure from step 1
-with the new metadata. To refresh a manifest installation, re-read `metadata.json` and apply the CRDs before the
-complete manifest:
+with the new metadata. For an installation created from a manifest, apply the new CRDs before the complete manifest.
 
-{{< command label="upgrade" title="Refresh to the current edge build" >}}
-kubectl apply --server-side -f "${EDGE_ROOT}/crds.yaml"
-kubectl apply --server-side -f "${EDGE_ROOT}/install.yaml"
+Review OpenBao policy changes first. Self-init does not update existing policies.
+Check the [upgrade prerequisites](../../operate/upgrade-operator/) before changing the schema.
+[Verify the manifest files](#verify-the-manifest-files) in a new directory. Use that directory for both commands.
+
+{{< command label="upgrade" title="Apply the candidate CRDs" >}}
+kubectl apply --server-side -f crds.yaml
 {{< /command >}}
 
-Self-init does not update existing OpenBao policies; review OpenBao-side policy changes before refreshing.
+Confirm that all three CRDs applied. Stop on a [field ownership conflict](#resolve-field-ownership-conflicts).
+
+{{< command label="upgrade" title="Apply the matching edge installation" >}}
+kubectl apply --server-side -f install.yaml
+{{< /command >}}
+
+Repeat the Deployment and [API checks](#check-the-installed-apis). Check that clients can still authenticate.
 
 Published edge charts and their referenced images have no automatic expiry under the current retention policy.
 They remain evaluation artifacts with no production support commitment. Nightly Helm charts are not published yet.
@@ -196,10 +284,8 @@ the separate CRD apply step or configure a GitOps controller's HelmRelease.
 | Symptom | Check |
 | --- | --- |
 | `no matches for kind "OpenBaoCluster"` | The CRDs are installed and `Established` |
-| Controller runs but the Provisioner is absent | The install did not set `tenancy.mode=single` |
+| Controller runs but the Provisioner is absent | In single-tenant mode this is expected. In multi-tenant mode check the Helm values and Provisioner Deployment. |
 | Tenant provisioning fails on a namespace label update | The platform restricts Pod Security labels; [set external label ownership](../../configure/installation/#set-pod-security-label-ownership) |
 | Pods run but admission rejects ordinary resources | Policy bindings, rendered identity variables, and API server ValidatingAdmissionPolicy support |
 | Custom names break reconciliation | Every ServiceAccount, RoleBinding subject, admission variable, and JWT bound subject |
 | OpenShift rejects Pod security fields | [Platform selection](../../configure/installation/#select-the-platform) and SCC ownership |
-
-In multi-tenant mode, continue with [namespace onboarding](../onboard-namespace/).

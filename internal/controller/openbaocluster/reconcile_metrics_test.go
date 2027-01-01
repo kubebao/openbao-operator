@@ -21,7 +21,7 @@ import (
 )
 
 func TestClusterReconcileMetrics_OwnerAbsent(t *testing.T) {
-	for _, controller := range []string{controllerNameWorkload, controllerNameAdminOps, controllerNameStatus} {
+	for _, controller := range []string{controllerNameLifecycle, controllerNameHealth} {
 		t.Run(controller, func(t *testing.T) {
 			key := client.ObjectKey{Namespace: "metrics", Name: t.Name()}
 			c := fake.NewClientBuilder().WithScheme(newOpenBaoClusterTestScheme(t)).Build()
@@ -38,30 +38,29 @@ func TestClusterReconcileMetrics_OwnerAbsent(t *testing.T) {
 }
 
 func TestClusterReconcileMetrics_DeletingOwner(t *testing.T) {
-	for _, controller := range []string{controllerNameWorkload, controllerNameAdminOps} {
-		for _, pending := range []bool{true, false} {
-			t.Run(fmt.Sprintf("%s/pending=%t", controller, pending), func(t *testing.T) {
-				key := client.ObjectKey{Namespace: "metrics", Name: t.Name()}
-				cluster := deletingMetricsCluster(key, pending)
-				c := fake.NewClientBuilder().WithScheme(newOpenBaoClusterTestScheme(t)).WithObjects(cluster).Build()
-				parent := &OpenBaoClusterReconciler{Client: c, ControllerRuntime: ControllerRuntime{APIReader: c}}
-				seedReconcileMetrics(t, key, controller)
-				_, err := metricTestClusterReconciler(parent, controller).Reconcile(t.Context(), ctrl.Request{NamespacedName: key})
-				require.NoError(t, err)
-				counts := reconcileMetricCounts(t, key, controller)
-				if pending {
-					require.Equal(t, 2.0, counts["duration"])
-					require.Equal(t, 1.0, counts["FirstReason"])
-					require.Equal(t, 1.0, counts["SecondReason"])
-				} else {
-					require.Empty(t, counts)
-				}
-			})
-		}
+	const controller = controllerNameHealth
+	for _, pending := range []bool{true, false} {
+		t.Run(fmt.Sprintf("%s/pending=%t", controller, pending), func(t *testing.T) {
+			key := client.ObjectKey{Namespace: "metrics", Name: t.Name()}
+			cluster := deletingMetricsCluster(key, pending)
+			c := fake.NewClientBuilder().WithScheme(newOpenBaoClusterTestScheme(t)).WithObjects(cluster).Build()
+			parent := &OpenBaoClusterReconciler{Client: c, ControllerRuntime: ControllerRuntime{APIReader: c}}
+			seedReconcileMetrics(t, key, controller)
+			_, err := metricTestClusterReconciler(parent, controller).Reconcile(t.Context(), ctrl.Request{NamespacedName: key})
+			require.NoError(t, err)
+			counts := reconcileMetricCounts(t, key, controller)
+			if pending {
+				require.Equal(t, 2.0, counts["duration"])
+				require.Equal(t, 1.0, counts["FirstReason"])
+				require.Equal(t, 1.0, counts["SecondReason"])
+			} else {
+				require.Empty(t, counts)
+			}
+		})
 	}
 }
 
-func TestClusterReconcileMetrics_StatusFinalization(t *testing.T) {
+func TestClusterReconcileMetrics_LifecycleFinalization(t *testing.T) {
 	for _, tc := range []struct {
 		name                                     string
 		alreadyFinalized, failPatch, childAbsent bool
@@ -92,9 +91,9 @@ func TestClusterReconcileMetrics_StatusFinalization(t *testing.T) {
 					},
 				}).Build()
 			parent := &OpenBaoClusterReconciler{Client: c, Applications: newStatusTestApplications(c, scheme)}
-			seedReconcileMetrics(t, key, controllerNameStatus)
-			_, err := (&openBaoClusterStatusReconciler{parent: parent}).Reconcile(t.Context(), ctrl.Request{NamespacedName: key})
-			counts := reconcileMetricCounts(t, key, controllerNameStatus)
+			seedReconcileMetrics(t, key, controllerNameLifecycle)
+			_, err := (&lifecycleReconciler{parent: parent}).Reconcile(t.Context(), ctrl.Request{NamespacedName: key})
+			counts := reconcileMetricCounts(t, key, controllerNameLifecycle)
 			if tc.failPatch || tc.childAbsent {
 				require.Error(t, err)
 				require.Equal(t, 2.0, counts["duration"])
@@ -122,12 +121,10 @@ func deletingMetricsCluster(key client.ObjectKey, pending bool) *openbaov1alpha1
 
 func metricTestClusterReconciler(parent *OpenBaoClusterReconciler, controller string) reconcile.Reconciler {
 	switch controller {
-	case controllerNameWorkload:
-		return &openBaoClusterWorkloadReconciler{parent: parent}
-	case controllerNameAdminOps:
-		return &openBaoClusterAdminOpsReconciler{parent: parent}
+	case controllerNameLifecycle:
+		return &lifecycleReconciler{parent: parent}
 	default:
-		return &openBaoClusterStatusReconciler{parent: parent}
+		return &healthReconciler{parent: parent}
 	}
 }
 

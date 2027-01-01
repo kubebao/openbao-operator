@@ -1,7 +1,6 @@
 package workload
 
 import (
-	"path"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
@@ -143,7 +142,7 @@ func TestBuildStatefulSetForSpec_ReadReplicaPoolUsesSharedHeadlessDNS(t *testing
 		t.Fatalf("StatefulSet serviceName = %q, want %q", got, resourceidentity.HeadlessServiceName(cluster))
 	}
 
-	mounts := buildContainerVolumeMounts(cluster, path.Dir(openBaoRenderedConfig))
+	mounts := sts.Spec.Template.Spec.Containers[0].VolumeMounts
 	if !hasVolumeMountWithPath(mounts, dataVolumeName, openBaoDataPath) {
 		t.Fatalf("expected data volume mount at %q", openBaoDataPath)
 	}

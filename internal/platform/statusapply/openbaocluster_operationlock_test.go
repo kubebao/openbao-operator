@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -142,5 +143,33 @@ func TestMutateAndPatchOpenBaoClusterOperationLockStatus_UsesOptimisticLockPatch
 	}
 	if got.Status.Phase != stored.Status.Phase || got.Status.ReadyReplicas != stored.Status.ReadyReplicas {
 		t.Fatalf("unowned status fields changed: got=%+v want=%+v", got.Status, stored.Status)
+	}
+}
+
+func TestBackupReservationNeedsServingSchema(t *testing.T) {
+	t.Parallel()
+	stored := &openbaov1alpha1.OpenBaoCluster{ObjectMeta: metav1.ObjectMeta{Name: "previous-schema", Namespace: "default", ResourceVersion: "18"}}
+	c := fake.NewClientBuilder().WithScheme(newOpenBaoClusterStatusTestScheme(t)).WithStatusSubresource(stored).WithObjects(stored).WithInterceptorFuncs(interceptor.Funcs{
+		SubResourcePatch: func(_ context.Context, _ client.Client, _ string, obj client.Object, patch client.Patch, _ ...client.SubResourcePatchOption) error {
+			data, err := patch.Data(obj)
+			if err != nil {
+				return err
+			}
+			for _, field := range []string{`"resourceVersion":"18"`, `"operationLock":`, `"controllerState":`, `"jobName":"snapshot"`} {
+				if !strings.Contains(string(data), field) {
+					t.Fatalf("missing %s in %s", field, data)
+				}
+			}
+			// Simulate the previous CRD returning only the lock.
+			return json.Unmarshal([]byte(`{"status":{"operationLock":{"holder":"backup"}}}`), obj)
+		},
+	}).Build()
+	_, err := MutateAndPatchOpenBaoClusterOperationLockStatusWithReader(t.Context(), c, c, client.ObjectKeyFromObject(stored), func(cluster *openbaov1alpha1.OpenBaoCluster) error {
+		cluster.Status.OperationLock = &openbaov1alpha1.OperationLockStatus{Operation: openbaov1alpha1.ClusterOperationBackup, Holder: "backup"}
+		cluster.Status.ControllerState = &openbaov1alpha1.ClusterControllerState{Backup: &openbaov1alpha1.BackupOperationState{JobName: "snapshot", Submitting: true}}
+		return nil
+	})
+	if err == nil || !strings.Contains(err.Error(), "not persisted") {
+		t.Fatalf("expected a missing checkpoint error, got %v", err)
 	}
 }

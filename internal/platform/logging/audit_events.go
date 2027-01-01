@@ -22,7 +22,6 @@ const (
 
 	// Backup lifecycle events.
 	EventBackupManualTriggerDetected = "BackupManualTriggerDetected"
-	EventBackupManualTriggerSkipped  = "BackupManualTriggerSkipped"
 	EventBackupJobCreated            = "BackupJobCreated"
 	EventBackupJobSucceeded          = "BackupJobSucceeded"
 	EventBackupJobFailed             = "BackupJobFailed"
@@ -42,13 +41,7 @@ const (
 	EventStepDownCompleted            = "StepDownCompleted"
 	EventPreUpgradeSnapshotJobCreated = "PreUpgradeSnapshotJobCreated"
 	EventPreUpgradeSnapshotCompleted  = "PreUpgradeSnapshotCompleted"
-	EventPreUpgradeSnapshotRetry      = "PreUpgradeSnapshotRetry"
 	EventPreUpgradeSnapshotFailed     = "PreUpgradeSnapshotFailed"
-	EventBlueGreenPhaseTransition     = "BlueGreenPhaseTransition"
-	EventRollbackInitiated            = "RollbackInitiated"
-	EventRollbackCompleted            = "RollbackCompleted"
-	EventBreakGlassEntered            = "BreakGlassEntered"
-	EventBreakGlassAcknowledged       = "BreakGlassAcknowledged"
 
 	// Control-plane privilege mutation events.
 	EventTenantSecurityViolationBlocked = "TenantSecurityViolationBlocked"

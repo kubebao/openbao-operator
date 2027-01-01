@@ -296,7 +296,7 @@ func newMinimalRestoreFixture(ctx context.Context) *minimalRestoreFixture {
 	gomega.Expect(f.client.Create(ctx, f.source)).To(gomega.Succeed())
 	gomega.Expect(f.client.Create(ctx, newBackupNetworkPolicy(f.sourceFW.Namespace, f.source.Name, f.storageNamespace.Name, 9000, "backup"))).To(gomega.Succeed())
 	f.sourceFW.WaitForCondition(f.source.Name, api.ConditionAvailable, metav1.ConditionTrue)
-	gomega.Expect(triggerManualBackup(ctx, f.client, f.source.Namespace, f.source.Name)).To(gomega.Succeed())
+	gomega.Expect(triggerManualBackup(ctx, f.client, f.source)).To(gomega.Succeed())
 	gomega.Eventually(func(g gomega.Gomega) {
 		g.Expect(f.client.Get(ctx, client.ObjectKeyFromObject(f.source), f.source)).To(gomega.Succeed())
 		g.Expect(f.source.Status.Backup).NotTo(gomega.BeNil())

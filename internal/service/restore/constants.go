@@ -41,9 +41,6 @@ const (
 	// ReasonRestoreSucceeded indicates the restore operation succeeded.
 	ReasonRestoreSucceeded = "RestoreSucceeded"
 
-	// ReasonAuthRequired indicates authentication was not configured for restore.
-	ReasonAuthRequired = constants.ReasonAuthenticationRequired
-
 	// ReasonOperationLockBlocked indicates restore is waiting for another operation to release the cluster lock.
 	ReasonOperationLockBlocked = constants.ReasonOperationLockBlocked
 

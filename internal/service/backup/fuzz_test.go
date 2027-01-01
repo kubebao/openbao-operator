@@ -1,14 +1,13 @@
 package backup
 
 import (
-	"context"
 	"errors"
-	"io"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/go-logr/logr"
+	"github.com/stretchr/testify/require"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
@@ -73,6 +72,7 @@ func FuzzParseRetentionMaxAge(f *testing.F) {
 func FuzzApplyRetention(f *testing.F) {
 	f.Add(int32(1), int64(24), false, "default/cluster/", "valid")
 	f.Add(int32(0), int64(0), true, "prefix/", "invalid")
+	f.Add(int32(2), int64(0), true, "backups", "valid")
 
 	f.Fuzz(func(t *testing.T, maxCount int32, maxAgeHours int64, deleteFails bool, prefix, keyKind string) {
 		prefix = sanitizeBackupPrefix(prefix)
@@ -97,9 +97,9 @@ func FuzzApplyRetention(f *testing.F) {
 			})
 		}
 
-		store := &fuzzBlobStore{
-			objects:        objects,
-			deleteBatchErr: deleteFails,
+		store := &recordingRetentionStore{objects: objects}
+		if deleteFails {
+			store.deleteErr = errors.New("delete batch failed")
 		}
 
 		policy := RetentionPolicy{
@@ -110,15 +110,24 @@ func FuzzApplyRetention(f *testing.F) {
 		}
 
 		listPrefix := GetBackupListPrefix(prefix, "default", "cluster")
-		result, err := ApplyRetention(context.Background(), logr.Discard(), store, listPrefix, policy)
+		result, err := ApplyRetention(t.Context(), logr.Discard(), store, listPrefix, policy)
+		require.NoError(t, err)
+		// The first object is the newest scheduled backup or an unrelated key.
+		// A batch error can hide a partial deletion in the reported counts.
+		require.NotContains(t, store.attempted, objects[0].Key)
 		if policy.MaxCount == 0 && policy.MaxAge == 0 {
-			if err != nil {
-				t.Fatalf("ApplyRetention() unexpected error: %v", err)
-			}
+			require.Empty(t, store.prefixes)
+			require.Zero(t, store.batches)
 			return
 		}
-		if err != nil {
-			t.Fatalf("ApplyRetention() error = %v", err)
+		if deleteFails && store.batches > 0 {
+			require.Len(t, result.Errors, 1)
+			require.ErrorIs(t, result.Errors[0], store.deleteErr)
+			require.Zero(t, result.DeletedByCount)
+			require.Zero(t, result.DeletedByAge)
+		} else {
+			require.Empty(t, result.Errors)
+			require.Len(t, store.attempted, result.DeletedByAge+result.DeletedByCount)
 		}
 		if result.TotalBackups < 0 || result.DeletedByAge < 0 || result.DeletedByCount < 0 {
 			t.Fatalf("retention result contains negative counts")
@@ -130,6 +139,24 @@ func FuzzApplyRetention(f *testing.F) {
 			t.Fatalf("retention deleted every backup: byAge=%d byCount=%d total=%d",
 				result.DeletedByAge, result.DeletedByCount, result.TotalBackups)
 		}
+	})
+}
+
+func FuzzBackupJobJWTAudience(f *testing.F) {
+	f.Add("")
+	f.Add("  ")
+	f.Add("  backup-audience  ")
+
+	f.Fuzz(func(t *testing.T, audience string) {
+		audience = strings.ReplaceAll(audience, "\x00", "")
+		t.Setenv("OPENBAO_JWT_AUDIENCE", audience)
+		want := strings.TrimSpace(audience)
+		if want == "" {
+			want = "openbao-internal"
+		}
+		cluster := newTestClusterWithBackup("test-cluster", "default")
+		cluster.Spec.Backup.JWTAuthRole = testBackupJWTAuthRole
+		requireBackupJobJWT(t, cluster, want)
 	})
 }
 
@@ -179,28 +206,6 @@ func FuzzBuildJob(f *testing.F) {
 		}
 	})
 }
-
-type fuzzBlobStore struct {
-	objects        []blobstore.ObjectInfo
-	deleteBatchErr bool
-}
-
-func (f *fuzzBlobStore) Upload(context.Context, string, io.Reader) error { return nil }
-func (f *fuzzBlobStore) Download(context.Context, string) (io.ReadCloser, error) {
-	return nil, errors.New("not implemented")
-}
-func (f *fuzzBlobStore) Delete(context.Context, string) error { return nil }
-func (f *fuzzBlobStore) DeleteBatch(context.Context, []string) error {
-	if f.deleteBatchErr {
-		return errors.New("delete batch failed")
-	}
-	return nil
-}
-func (f *fuzzBlobStore) List(context.Context, string) ([]blobstore.ObjectInfo, error) {
-	return append([]blobstore.ObjectInfo(nil), f.objects...), nil
-}
-func (f *fuzzBlobStore) Head(context.Context, string) (*blobstore.ObjectInfo, error) { return nil, nil }
-func (f *fuzzBlobStore) Close() error                                                { return nil }
 
 func sanitizeBackupSegment(input, fallback string) string {
 	var b strings.Builder

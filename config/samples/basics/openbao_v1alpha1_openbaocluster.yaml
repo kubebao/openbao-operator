@@ -1,3 +1,6 @@
+# Legacy example. Keep the existing server version for consumers of this collection.
+# For a new evaluation, see ../evaluation.yaml and the client login in the handbook.
+# Do not upgrade an existing cluster by substituting the evaluation manifest.
 apiVersion: kubebao.org/v1alpha1
 kind: OpenBaoCluster
 metadata:
@@ -10,7 +13,7 @@ spec:
   # image: "openbao/openbao:2.4.4" # Optional: inferred from version
   # Optional: Supply chain security (Cosign image verification + digest pinning).
   # When enabled, verification applies to all operator-managed images for this cluster
-  # (StatefulSets, Deployments, and Jobs), including helper images like backup/upgrade executors.
+  # (StatefulSets, Deployments, and Jobs), including helper images like the backup executor.
   # imageVerification:
   #   enabled: true
   #   # publicKey: |

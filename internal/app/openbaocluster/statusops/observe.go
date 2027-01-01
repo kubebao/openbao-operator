@@ -1,9 +1,11 @@
 package statusops
 
 import (
+	"cmp"
 	"context"
 	"fmt"
-	"sort"
+	"net"
+	"slices"
 	"strings"
 
 	"github.com/go-logr/logr"
@@ -11,16 +13,18 @@ import (
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/apimachinery/pkg/labels"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
+	"github.com/kubebao/openbao-operator/internal/platform/resourceownership"
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
-	"github.com/kubebao/openbao-operator/internal/service/upgrade"
+	"github.com/kubebao/openbao-operator/internal/service/workload"
 )
 
 // PodObserver exposes pod-local health observation used for read-serving state.
@@ -37,64 +41,49 @@ type MembershipRuntime interface {
 	ReadRaftAutopilotState(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) (*portopenbao.RaftAutopilotStateResponse, error)
 }
 
-// LabelConfig supplies labels used during status observation.
-type LabelConfig struct {
-	AppInstanceKey       string
-	AppManagedByKey      string
-	AppManagedByValue    string
-	OpenBaoClusterKey    string
-	OpenBaoComponentKey  string
-	BackupComponentValue string
-	AppNameKey           string
-	AppNameValue         string
-	OpenBaoRevisionKey   string
+// Dependencies supplies the readers for one Health observation.
+type Dependencies struct {
+	Reader client.Reader
+	// PoolReader bypasses the cache for serving pools and their Pods.
+	// If unset, Health uses Reader for all Kubernetes observations.
+	PoolReader         client.Reader
+	PodObserverFactory PodObserverFactory
+	MembershipRuntime  MembershipRuntime
 }
 
-// GatherState performs API calls to observe cluster state for status computation.
-func GatherState(
-	ctx context.Context,
-	logger logr.Logger,
-	reader client.Reader,
-	podObserverFactory PodObserverFactory,
-	membershipRuntime MembershipRuntime,
-	cluster *openbaov1alpha1.OpenBaoCluster,
-	labelCfg LabelConfig,
+// GatherState observes the cluster before the status policy runs.
+func (d Dependencies) GatherState(
+	ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster,
 ) (*StatusState, error) {
+	if d.Reader == nil {
+		return nil, fmt.Errorf("status reader dependency is required")
+	}
 	state := &StatusState{}
 
-	// Compute upgrade state from cluster.Status.
-	state.RollingUpgradeInProgress = cluster.Status.Upgrade != nil
-	if state.RollingUpgradeInProgress && upgrade.UpgradeFailed(cluster.Status.Upgrade) {
-		state.UpgradeFailed = true
-	}
-
-	state.BlueGreenInProgress = cluster.Status.BlueGreen != nil &&
-		cluster.Status.BlueGreen.Phase != "" &&
-		cluster.Status.BlueGreen.Phase != openbaov1alpha1.PhaseIdle
-
-	state.UpgradeInProgress = (state.RollingUpgradeInProgress && !state.UpgradeFailed) || state.BlueGreenInProgress
-
-	if err := gatherBackupState(ctx, reader, cluster, state, labelCfg); err != nil {
+	if err := gatherBackupState(ctx, d.Reader, cluster, state); err != nil {
 		return nil, err
 	}
 
-	voters := portworkload.ResolveVoterTopology(cluster)
-	if err := gatherStatefulSetState(ctx, logger, reader, cluster, voters, state); err != nil {
+	pools := cmp.Or(d.PoolReader, d.Reader)
+	if err := gatherReadReplicaSet(ctx, pools, cluster, state); err != nil {
+		logger.Info("Failed to observe read-replica readiness", "error", err)
+	}
+
+	if err := gatherPVCState(ctx, d.Reader, cluster, state); err != nil {
 		return nil, err
 	}
 
-	if err := gatherPVCState(ctx, reader, cluster, state, labelCfg); err != nil {
-		return nil, err
+	gatherReadServingState(ctx, logger, pools, d.PodObserverFactory, cluster, state)
+	gatherRaftMembershipState(ctx, logger, d.MembershipRuntime, cluster, state)
+	gatherReadReplicaAutopilotHealthState(ctx, logger, d.MembershipRuntime, cluster, state)
+
+	// A repeated cache read cannot confirm the publication across a Pod list.
+	voters, err := workload.ObserveServingVoters(ctx, pools, cluster)
+	if err != nil {
+		return nil, fmt.Errorf("observe serving voters for %s/%s: %w", cluster.Namespace, cluster.Name, err)
 	}
-
-	if err := gatherPodState(ctx, reader, cluster, voters, state, labelCfg); err != nil {
-		return nil, err
-	}
-
-	gatherReadServingState(ctx, logger, reader, podObserverFactory, cluster, state, labelCfg)
-	gatherRaftMembershipState(ctx, logger, membershipRuntime, cluster, state)
-	gatherReadReplicaAutopilotHealthState(ctx, logger, membershipRuntime, cluster, state)
-
+	state.ServingVoters = voters
+	observeVoterLabels(state)
 	return state, nil
 }
 
@@ -103,20 +92,14 @@ func gatherBackupState(
 	reader client.Reader,
 	cluster *openbaov1alpha1.OpenBaoCluster,
 	state *StatusState,
-	labelsCfg LabelConfig,
 ) error {
 	jobList := &batchv1.JobList{}
-	labelSelector := labels.SelectorFromSet(map[string]string{
-		labelsCfg.AppInstanceKey:      cluster.Name,
-		labelsCfg.AppManagedByKey:     labelsCfg.AppManagedByValue,
-		labelsCfg.OpenBaoClusterKey:   cluster.Name,
-		labelsCfg.OpenBaoComponentKey: labelsCfg.BackupComponentValue,
-	})
-
-	if err := reader.List(ctx, jobList,
-		client.InNamespace(cluster.Namespace),
-		client.MatchingLabelsSelector{Selector: labelSelector},
-	); err != nil {
+	if err := reader.List(ctx, jobList, client.InNamespace(cluster.Namespace), client.MatchingLabels{
+		constants.LabelAppInstance:      cluster.Name,
+		constants.LabelAppManagedBy:     constants.LabelValueAppManagedByOpenBaoOperator,
+		constants.LabelOpenBaoCluster:   cluster.Name,
+		constants.LabelOpenBaoComponent: constants.ComponentBackup,
+	}); err != nil {
 		return fmt.Errorf("failed to list backup Jobs for OpenBaoCluster %s/%s: %w", cluster.Namespace, cluster.Name, err)
 	}
 
@@ -138,184 +121,118 @@ func gatherBackupState(
 	return nil
 }
 
-func gatherPVCState(
-	ctx context.Context,
-	reader client.Reader,
-	cluster *openbaov1alpha1.OpenBaoCluster,
-	state *StatusState,
-	labelsCfg LabelConfig,
-) error {
-	var pvcList corev1.PersistentVolumeClaimList
-	if err := reader.List(ctx, &pvcList,
-		client.InNamespace(cluster.Namespace),
-		client.MatchingLabels(map[string]string{labelsCfg.OpenBaoClusterKey: cluster.Name}),
-	); err != nil {
-		return fmt.Errorf("failed to list PVCs for OpenBaoCluster %s/%s: %w", cluster.Namespace, cluster.Name, err)
-	}
-
-	dataPVCPrefix := constants.VolumeData + "-" + cluster.Name + "-"
-	readDataPVCPrefix := constants.VolumeData + "-" + cluster.Name + "-read-"
-	storageClasses := map[string]struct{}{}
-	readStorageClasses := map[string]struct{}{}
-	for i := range pvcList.Items {
-		pvc := &pvcList.Items[i]
-		if strings.HasPrefix(pvc.Name, readDataPVCPrefix) {
-			state.ReadReplicaDataPVCCount++
-			if pvc.Spec.StorageClassName == nil || strings.TrimSpace(*pvc.Spec.StorageClassName) == "" {
-				state.ReadReplicaDataPVCStorageClassUnset = true
-				continue
-			}
-
-			readStorageClasses[strings.TrimSpace(*pvc.Spec.StorageClassName)] = struct{}{}
-			continue
-		}
-		if !strings.HasPrefix(pvc.Name, dataPVCPrefix) {
-			continue
-		}
-
-		state.DataPVCCount++
-		if pvc.Spec.StorageClassName == nil || strings.TrimSpace(*pvc.Spec.StorageClassName) == "" {
-			state.DataPVCStorageClassUnset = true
-			continue
-		}
-
-		storageClasses[strings.TrimSpace(*pvc.Spec.StorageClassName)] = struct{}{}
-	}
-
-	if len(storageClasses) == 0 {
-		if len(readStorageClasses) == 0 {
-			return nil
-		}
-	} else {
-		state.DataPVCStorageClassNames = make([]string, 0, len(storageClasses))
-		for className := range storageClasses {
-			state.DataPVCStorageClassNames = append(state.DataPVCStorageClassNames, className)
-		}
-		sort.Strings(state.DataPVCStorageClassNames)
-	}
-
-	if len(readStorageClasses) == 0 {
-		return nil
-	}
-
-	state.ReadReplicaDataPVCStorageClassNames = make([]string, 0, len(readStorageClasses))
-	for className := range readStorageClasses {
-		state.ReadReplicaDataPVCStorageClassNames = append(state.ReadReplicaDataPVCStorageClassNames, className)
-	}
-	sort.Strings(state.ReadReplicaDataPVCStorageClassNames)
-
-	return nil
-}
-
-func gatherStatefulSetState(
-	ctx context.Context,
-	logger logr.Logger,
-	reader client.Reader,
-	cluster *openbaov1alpha1.OpenBaoCluster,
-	voters portworkload.VoterTopology,
-	state *StatusState,
-) error {
-	statefulSetName := types.NamespacedName{
-		Namespace: cluster.Namespace,
-		Name:      resourceidentity.VoterStatefulSetName(cluster, voters.ActiveRevision),
-	}
-	statefulSet := &appsv1.StatefulSet{}
-	err := reader.Get(ctx, statefulSetName, statefulSet)
+func gatherPVCState(ctx context.Context, reader client.Reader, cluster *openbaov1alpha1.OpenBaoCluster, state *StatusState) error {
+	claims, err := workload.ListDataClaims(ctx, reader, cluster)
 	if err != nil {
-		if !apierrors.IsNotFound(err) {
-			return fmt.Errorf("failed to get StatefulSet %s/%s for status update: %w", cluster.Namespace, statefulSetName.Name, err)
-		}
-		// StatefulSet not found: cluster is initializing.
-		state.ReadyReplicas = 0
-		state.Available = false
-		return nil
+		return err
 	}
-
-	state.StatefulSet = statefulSet
-	state.ReadyReplicas = statefulSet.Status.ReadyReplicas
-	desiredReplicas := cluster.Spec.Replicas
-	state.Available = state.ReadyReplicas == desiredReplicas && state.ReadyReplicas > 0
-
-	statefulSetStillScaling := statefulSet.Status.ObservedGeneration < statefulSet.Generation ||
-		statefulSet.Status.Replicas < desiredReplicas
-
-	statusPotentiallyStale := statefulSet.Status.Replicas == desiredReplicas &&
-		statefulSet.Status.ReadyReplicas < statefulSet.Status.Replicas &&
-		statefulSet.Status.ReadyReplicas < desiredReplicas
-
-	state.StatusStale = statefulSetStillScaling || statusPotentiallyStale
-
-	logger.V(1).Info("StatefulSet status read for ReadyReplicas calculation",
-		"statefulSetReadyReplicas", statefulSet.Status.ReadyReplicas,
-		"statefulSetReplicas", statefulSet.Status.Replicas,
-		"statefulSetCurrentReplicas", statefulSet.Status.CurrentReplicas,
-		"statefulSetUpdatedReplicas", statefulSet.Status.UpdatedReplicas,
-		"statefulSetObservedGeneration", statefulSet.Status.ObservedGeneration,
-		"statefulSetGeneration", statefulSet.Generation,
-		"desiredReplicas", desiredReplicas,
-		"calculatedReadyReplicas", state.ReadyReplicas,
-		"available", state.Available,
-		"statusStale", state.StatusStale)
-
-	readReplicaDesired := int32(0)
-	if cluster.Spec.ReadReplicas != nil {
-		readReplicaDesired = cluster.Spec.ReadReplicas.Replicas
-	}
-	if readReplicaDesired == 0 {
-		return nil
-	}
-
-	readStatefulSetName := types.NamespacedName{
-		Namespace: cluster.Namespace,
-		Name:      resourceidentity.ReadReplicaStatefulSetName(cluster),
-	}
-	readStatefulSet := &appsv1.StatefulSet{}
-	if err := reader.Get(ctx, readStatefulSetName, readStatefulSet); err != nil {
-		if apierrors.IsNotFound(err) {
-			state.ReadReplicaReadyReplicas = 0
-			return nil
-		}
-		return fmt.Errorf("failed to get read StatefulSet %s/%s for status update: %w", cluster.Namespace, readStatefulSetName.Name, err)
-	}
-
-	state.ReadReplicaStatefulSet = readStatefulSet
-	state.ReadReplicaReadyReplicas = readStatefulSet.Status.ReadyReplicas
-
+	spec := &cluster.Spec
+	state.voterClaims = observeClaims(spec, claims, constants.LabelValueOpenBaoWorkloadPoolVoter, spec.Replicas)
+	state.readerClaims = observeClaims(spec, claims, constants.LabelValueOpenBaoWorkloadPoolReadReplica, portworkload.DesiredReaders(spec.ReadReplicas))
 	return nil
 }
 
-func gatherPodState(
+type claimInventory struct {
+	count   int
+	classes []string
+	unset   bool
+	bound   int32
+	ready   *int32
+}
+
+// Include retained claims in the storage class check. Only the requested
+// ordinals can demonstrate that an expansion has finished.
+func observeClaims(spec *openbaov1alpha1.OpenBaoClusterSpec, claims []workload.DataClaim, pool string, desired int32) claimInventory {
+	var inv claimInventory
+	storage, err := portworkload.ResolveDataStorage(spec, pool)
+	if err == nil && desired > 0 {
+		inv.ready = new(int32)
+	}
+	for _, claim := range claims {
+		if claim.Reader != (pool == constants.LabelValueOpenBaoWorkloadPoolReadReplica) {
+			continue
+		}
+		inv.count++
+		name := strings.TrimSpace(ptr.Deref(claim.PVC.Spec.StorageClassName, ""))
+		if name == "" {
+			inv.unset = true
+		} else if !slices.Contains(inv.classes, name) {
+			inv.classes = append(inv.classes, name)
+		}
+		if claim.PVC.Status.Phase == corev1.ClaimBound {
+			inv.bound++
+		}
+		if inv.ready != nil && claim.Ordinal < int64(desired) && claim.ReadyFor(storage) {
+			(*inv.ready)++
+		}
+	}
+	slices.Sort(inv.classes)
+	return inv
+}
+
+func gatherReadReplicaSet(
 	ctx context.Context,
 	reader client.Reader,
 	cluster *openbaov1alpha1.OpenBaoCluster,
-	voters portworkload.VoterTopology,
 	state *StatusState,
-	labelsCfg LabelConfig,
 ) error {
-	podSelector := resourceidentity.VoterPodSelectorLabels(cluster)
-	podSelector[labelsCfg.AppNameKey] = labelsCfg.AppNameValue
-	podSelector[labelsCfg.AppManagedByKey] = labelsCfg.AppManagedByValue
-	if voters.ActiveRevision != "" {
-		podSelector[labelsCfg.OpenBaoRevisionKey] = voters.ActiveRevision
-	} else if voters.ControllerRevision != "" {
-		podSelector[appsv1.ControllerRevisionHashLabelKey] = voters.ControllerRevision
+	desired := portworkload.DesiredReaders(cluster.Spec.ReadReplicas)
+	key := client.ObjectKey{Namespace: cluster.Namespace, Name: resourceidentity.ReadReplicaStatefulSetName(cluster)}
+	installed := cluster.Status.Installation()
+	var set appsv1.StatefulSet
+	if err := reader.Get(ctx, key, &set); err != nil {
+		if !apierrors.IsNotFound(err) {
+			state.readerPool = readersUnconfirmed
+			return fmt.Errorf("get read StatefulSet %s: %w", key, err)
+		}
+		if installed != nil && installed.Readers != nil {
+			state.readerPool = readersPresent
+		}
+		state.ReadReplicaReadinessKnown = true
+		return nil
+	}
+	state.readerPool = readersUnconfirmed
+	// A replacement can be Ready before recovery accepts its identity.
+	if installed != nil && installed.Readers != nil && installed.Readers.StatefulSetUID != string(set.UID) {
+		return nil
+	}
+	if !portworkload.IsReaderSet(cluster, &set) {
+		return nil
+	}
+	// Even if the controller has yet to observe a reduction, readers can
+	// still answer an ACME challenge until the last Pod stops.
+	if max(*set.Spec.Replicas, set.Status.Replicas, set.Status.CurrentReplicas, set.Status.UpdatedReplicas) > 0 {
+		state.readerPool = readersPresent
+	}
+	if !currentReaderSet(&set) {
+		return nil
+	}
+	state.ReadReplicaStatefulSet = &set
+	if state.readerPool == readersUnconfirmed {
+		state.readerPool = readersAbsent
+	} else if desired == 0 {
+		state.readerTemplate = metav1.ConditionFalse
 	}
 
-	var pods corev1.PodList
-	if err := reader.List(ctx, &pods,
-		client.InNamespace(cluster.Namespace),
-		client.MatchingLabels(podSelector),
-	); err != nil {
-		return fmt.Errorf("failed to list pods for OpenBaoCluster %s/%s: %w", cluster.Namespace, cluster.Name, err)
+	// While the pool drains, a partial total can include readers outside
+	// the request. Only the serving observation can identify those Pods.
+	if set.Status.Replicas <= desired || set.Status.ReadyReplicas == 0 || set.Status.ReadyReplicas == set.Status.Replicas {
+		state.ReadReplicaReadyReplicas = min(desired, set.Status.ReadyReplicas)
+		state.ReadReplicaReadinessKnown = true
 	}
+	return nil
+}
 
-	state.Pods = pods.Items
+func currentReaderSet(set *appsv1.StatefulSet) bool {
+	return (set.Spec.Ordinals == nil || set.Spec.Ordinals.Start == 0) &&
+		set.Generation > 0 && set.Status.ObservedGeneration == set.Generation && set.Status.Replicas == *set.Spec.Replicas &&
+		set.Status.ReadyReplicas >= 0 && set.Status.ReadyReplicas <= set.Status.Replicas
+}
 
-	pod0Name := resourceidentity.VoterStatefulSetName(cluster, voters.ActiveRevision) + "-0"
-
-	for i := range pods.Items {
-		pod := &pods.Items[i]
-		if pod.Name == pod0Name {
+func observeVoterLabels(state *StatusState) {
+	for i := range state.Pods {
+		pod := &state.Pods[i]
+		if pod.Name == state.StatefulSet.Name+"-0" {
 			state.Pod0 = pod
 
 			initialized, present, err := portopenbao.ParseBoolLabel(pod.Labels, portopenbao.LabelInitialized)
@@ -341,8 +258,6 @@ func gatherPodState(
 			}
 		}
 	}
-
-	return nil
 }
 
 func gatherReadServingState(
@@ -352,56 +267,166 @@ func gatherReadServingState(
 	podObserverFactory PodObserverFactory,
 	cluster *openbaov1alpha1.OpenBaoCluster,
 	state *StatusState,
-	labelsCfg LabelConfig,
 ) {
-	if cluster == nil || cluster.Spec.ReadReplicas == nil || cluster.Spec.ReadReplicas.Replicas == 0 {
+	if cluster == nil || state == nil {
 		return
 	}
-	if state == nil || state.ReadReplicaReadyReplicas == 0 || podObserverFactory == nil {
+	set := state.ReadReplicaStatefulSet
+	desired := portworkload.DesiredReaders(cluster.Spec.ReadReplicas)
+	if desired <= 0 || set == nil {
 		return
 	}
+	candidate := readersOnRequest(cluster, set, desired)
+	probe := podObserverFactory != nil && set.Status.ReadyReplicas > 0
+	if !candidate {
+		state.readerTemplate = metav1.ConditionFalse
+	}
+	if !candidate && !probe {
+		return
+	}
+	pods, ok := listReaderPods(ctx, logger, reader, cluster, state)
+	if !ok {
+		return
+	}
+	ready, complete, current := readyReaders(set, desired, pods)
+	if candidate {
+		state.readerTemplate = current
+	}
+	if !probe {
+		return
+	}
+	state.ReadReplicaReadinessKnown = complete
+	state.ReadReplicaReadyReplicas = 0
+	if complete {
+		state.ReadReplicaReadyReplicas = int32(len(ready))
+	}
 
-	readSelector := resourceidentity.ReadReplicaPodSelectorLabels(cluster)
-	readSelector[labelsCfg.AppNameKey] = labelsCfg.AppNameValue
-	readSelector[labelsCfg.AppManagedByKey] = labelsCfg.AppManagedByValue
+	available, observed := observeReaderHealth(ctx, logger, podObserverFactory, cluster, ready)
+	state.ReadServingAvailable = available
+	state.ReadServingKnown = available || complete && observed
+}
 
+// One healthy reader establishes availability. A negative observation
+// requires a response from every Ready reader.
+func observeReaderHealth(
+	ctx context.Context, logger logr.Logger, factory PodObserverFactory,
+	cluster *openbaov1alpha1.OpenBaoCluster, ready []string,
+) (available, observed bool) {
+	observed = len(ready) > 0
+	for _, name := range ready {
+		observer, err := factory(ctx, cluster, name)
+		if err != nil || observer == nil {
+			logger.Info("Failed to create pod observer for read-replica pod", "pod", name, "error", err)
+			observed = false
+			continue
+		}
+		health, err := observer.Health(ctx)
+		if err != nil || health == nil {
+			logger.Info("Failed to read pod-local health for read-replica pod", "pod", name, "error", err)
+			observed = false
+			continue
+		}
+		if health.Initialized && !health.Sealed {
+			return true, true
+		}
+	}
+	return false, observed
+}
+
+// Reader adoption is independent of readiness. A complete rolling update
+// needs both the request generation on the set and the revision on each Pod.
+func readersOnRequest(c *openbaov1alpha1.OpenBaoCluster, set *appsv1.StatefulSet, desired int32) bool {
+	gen, ok := portworkload.RecordedGeneration(c, set)
+	if !ok || gen != c.Generation || set.Status.Replicas != desired || set.Status.UpdatedReplicas != desired ||
+		set.Status.CurrentRevision == "" || set.Status.CurrentRevision != set.Status.UpdateRevision {
+		return false
+	}
+	image := portworkload.OpenBaoContainerImage(&set.Spec.Template.Spec)
+	// A resumed publication uses the accepted voter probe budget even
+	// when the user has since changed the requested startup probe.
+	return image != "" && image == set.Annotations[constants.AnnotationResolvedMainImage] &&
+		portworkload.StartupProbeFailureThreshold(portworkload.PublishedProbes(set)) == portworkload.StartupProbeFailureThreshold(c.Spec.Probes) &&
+		portworkload.PublishedRestartAt(set) == portworkload.RequestedRestartAt(c)
+}
+
+// A failed or partial list says nothing about adoption. Readiness from
+// the StatefulSet remains usable until a conflicting observation arrives.
+func listReaderPods(
+	ctx context.Context, logger logr.Logger, reader client.Reader,
+	cluster *openbaov1alpha1.OpenBaoCluster, state *StatusState,
+) ([]corev1.Pod, bool) {
 	var pods corev1.PodList
 	if err := reader.List(ctx, &pods,
 		client.InNamespace(cluster.Namespace),
-		client.MatchingLabels(readSelector),
+		client.MatchingLabels(resourceidentity.ReadReplicaPodSelectorLabels(cluster)),
 	); err != nil {
 		logger.Info("Failed to list read-replica pods for read-serving observation", "error", err)
-		return
+		return nil, false
 	}
+	if pods.Continue != "" || ptr.Deref(pods.RemainingItemCount, 0) != 0 {
+		return nil, false
+	}
+	set := state.ReadReplicaStatefulSet
+	var live appsv1.StatefulSet
+	if reader.Get(ctx, client.ObjectKeyFromObject(set), &live) != nil || live.UID != set.UID || live.ResourceVersion != set.ResourceVersion {
+		state.ReadReplicaReadinessKnown = false
+		state.ReadReplicaReadyReplicas = 0
+		state.ReadReplicaStatefulSet = nil
+		state.readerTemplate = metav1.ConditionUnknown
+		state.readerPool = readersUnconfirmed
+		return nil, false
+	}
+	return pods.Items, true
+}
 
-	observed := 0
-	for i := range pods.Items {
-		pod := &pods.Items[i]
-		if !isPodReady(pod) {
+func readyReaders(set *appsv1.StatefulSet, desired int32, pods []corev1.Pod) ([]string, bool, metav1.ConditionStatus) {
+	updated := int32(0)
+	ready := make([]string, 0, len(pods))
+	names := make(map[string]bool)
+	uids := make(map[types.UID]bool)
+	observed := int32(0)
+	for i := range pods {
+		pod := &pods[i]
+		if !currentReaderPod(set, desired, pod) {
 			continue
 		}
-
-		observer, err := podObserverFactory(ctx, cluster, pod.Name)
-		if err != nil {
-			logger.Info("Failed to create pod observer for read-replica pod", "pod", pod.Name, "error", err)
+		if names[pod.Name] || uids[pod.UID] {
+			return nil, false, metav1.ConditionUnknown
+		}
+		names[pod.Name], uids[pod.UID] = true, true
+		if portworkload.AtPublishedRevision(set, pod) {
+			updated++
+		}
+		status := workload.PodReadiness(pod)
+		if status != corev1.ConditionTrue && status != corev1.ConditionFalse {
 			continue
 		}
-
-		health, err := observer.Health(ctx)
-		if err != nil {
-			logger.Info("Failed to read pod-local health for read-replica pod", "pod", pod.Name, "error", err)
-			continue
-		}
-
 		observed++
-		if health != nil && health.Initialized && !health.Sealed {
-			state.ReadServingAvailable = true
+		if status == corev1.ConditionTrue {
+			ready = append(ready, pod.Name)
 		}
 	}
-
-	if observed > 0 {
-		state.ReadServingKnown = true
+	// The aggregate may include departing ordinals, but cannot contradict
+	// the readiness of the readers still requested.
+	expected := min(set.Status.Replicas, desired)
+	other := set.Status.Replicas - expected
+	count := int32(len(ready))
+	consistent := count <= set.Status.ReadyReplicas && count+other >= set.Status.ReadyReplicas
+	adoption := metav1.ConditionUnknown
+	if len(names) == int(desired) && len(pods) == len(names) {
+		adoption = metav1.ConditionFalse
+		if updated == desired {
+			adoption = metav1.ConditionTrue
+		}
 	}
+	return ready, observed == expected && consistent, adoption
+}
+
+func currentReaderPod(set *appsv1.StatefulSet, desired int32, pod *corev1.Pod) bool {
+	ordinal, ok := resourceidentity.StatefulSetPodOrdinal(set.Name, pod.Name)
+	return ok && ordinal < int64(desired) && resourceownership.IsStatefulSetPod(pod, set) &&
+		pod.UID != "" && pod.DeletionTimestamp == nil && pod.Labels[constants.LabelOpenBaoRevision] == "" &&
+		pod.Status.Phase != corev1.PodFailed && pod.Status.Phase != corev1.PodSucceeded
 }
 
 func gatherRaftMembershipState(
@@ -411,34 +436,33 @@ func gatherRaftMembershipState(
 	cluster *openbaov1alpha1.OpenBaoCluster,
 	state *StatusState,
 ) {
-	if cluster == nil || cluster.Spec.ReadReplicas == nil || cluster.Spec.ReadReplicas.Replicas == 0 {
+	if cluster == nil || state == nil || membershipRuntime == nil ||
+		portworkload.DesiredReaders(cluster.Spec.ReadReplicas) <= 0 {
 		return
 	}
-	if membershipRuntime == nil || state == nil {
-		return
-	}
-
-	raftConfig, err := membershipRuntime.ReadRaftConfiguration(ctx, logger, cluster)
+	config, err := membershipRuntime.ReadRaftConfiguration(ctx, logger, cluster)
 	if err != nil {
 		logger.Info("Failed to observe Raft membership for read replicas", "error", err)
 		return
 	}
-	if raftConfig == nil {
+	if config == nil || config.Config.Servers == nil {
 		return
 	}
 
-	prefix := resourceidentity.ReadReplicaStatefulSetName(cluster) + "-"
-	count := int32(0)
-	for _, server := range raftConfig.Config.Servers {
-		if server.Voter {
-			continue
+	peers := make(readerPeers)
+	for _, server := range config.Config.Servers {
+		pod, ok := readerPeerPod(cluster, server.Address, server.NodeID)
+		if !ok || (pod != "" && server.Leader && !server.Voter) {
+			return
 		}
-		if strings.HasPrefix(server.NodeID, prefix) || strings.Contains(server.Address, prefix) {
-			count++
+		// Record other node IDs too. An opaque ID cannot belong both to a
+		// reader and to an unrelated server in the same configuration.
+		peer := readerPeer{pod: pod, id: cmp.Or(server.NodeID, pod), counted: pod != "" && !server.Voter}
+		if !peers.observe(peer) {
+			return
 		}
 	}
-
-	state.ReadReplicaRegisteredReplicas = count
+	state.ReadReplicaRegisteredReplicas = peers.count()
 	state.ReadReplicaMembershipKnown = true
 }
 
@@ -449,45 +473,138 @@ func gatherReadReplicaAutopilotHealthState(
 	cluster *openbaov1alpha1.OpenBaoCluster,
 	state *StatusState,
 ) {
-	if cluster == nil || cluster.Spec.ReadReplicas == nil || cluster.Spec.ReadReplicas.Replicas == 0 {
+	if cluster == nil || state == nil || membershipRuntime == nil ||
+		portworkload.DesiredReaders(cluster.Spec.ReadReplicas) <= 0 {
 		return
 	}
-	if membershipRuntime == nil || state == nil {
-		return
-	}
-
-	autopilotState, err := membershipRuntime.ReadRaftAutopilotState(ctx, logger, cluster)
+	health, err := membershipRuntime.ReadRaftAutopilotState(ctx, logger, cluster)
 	if err != nil {
 		logger.Info("Failed to observe Raft Autopilot health for read replicas", "error", err)
 		return
 	}
-	if autopilotState == nil {
+	if health == nil || health.Servers == nil || missingReaderHealth(cluster, health) {
 		return
 	}
 
-	prefix := resourceidentity.ReadReplicaStatefulSetName(cluster) + "-"
-	count := int32(0)
-	for _, server := range autopilotState.Servers {
-		if strings.HasPrefix(server.ID, prefix) || strings.HasPrefix(server.Name, prefix) || strings.Contains(server.Address, prefix) {
-			if server.Healthy {
-				count++
-			}
+	peers := make(readerPeers)
+	for key, server := range health.Servers {
+		pod, ok := readerPeerPod(cluster, server.Address, key, server.ID, server.Name)
+		if !ok {
+			return
+		}
+		if pod == "" {
+			continue
+		}
+		nonVoter, known := autopilotReaderRole(health, key, server)
+		peer := readerPeer{pod: pod, id: key, counted: nonVoter && server.Healthy}
+		if !known || !peers.observe(peer) {
+			return
 		}
 	}
-
-	state.ReadReplicaHealthyReplicas = count
+	state.ReadReplicaHealthyReplicas = peers.count()
 	state.ReadReplicaAutopilotKnown = true
 }
 
-func isPodReady(pod *corev1.Pod) bool {
-	if pod == nil {
-		return false
-	}
-	for i := range pod.Status.Conditions {
-		c := pod.Status.Conditions[i]
-		if c.Type == corev1.PodReady {
-			return c.Status == corev1.ConditionTrue
+// A missing sample can belong to a requested reader, even if the server
+// ID is opaque. Only a known departing ordinal is safe to exclude.
+func missingReaderHealth(cluster *openbaov1alpha1.OpenBaoCluster, health *portopenbao.RaftAutopilotStateResponse) bool {
+	set := resourceidentity.ReadReplicaStatefulSetName(cluster)
+	desired := int64(portworkload.DesiredReaders(cluster.Spec.ReadReplicas))
+	for _, id := range health.NonVoters {
+		if _, ok := health.Servers[id]; ok {
+			continue
+		}
+		if ordinal, ok := resourceidentity.StatefulSetPodOrdinal(set, id); !ok || ordinal < desired {
+			return true
 		}
 	}
 	return false
+}
+
+func autopilotReaderRole(
+	health *portopenbao.RaftAutopilotStateResponse, id string, server portopenbao.RaftAutopilotServerState,
+) (nonVoter, known bool) {
+	if id == "" || (server.ID != "" && server.ID != id) {
+		return false, false
+	}
+	voter := id == health.Leader || slices.Contains(health.Voters, id) ||
+		server.Status == "leader" || server.Status == "voter"
+	nonVoter = slices.Contains(health.NonVoters, id) ||
+		server.Status == "non-voter" || server.Status == "non_voter" || server.Status == "nonvoter"
+	return nonVoter, voter != nonVoter
+}
+
+// IDs can be opaque. A reader needs an exact Pod identity from the
+// server ID, name or address. Only conflicts involving a requested reader
+// invalidate the count.
+func readerPeerPod(cluster *openbaov1alpha1.OpenBaoCluster, address string, names ...string) (string, bool) {
+	set := resourceidentity.ReadReplicaStatefulSetName(cluster)
+	desired := int64(portworkload.DesiredReaders(cluster.Spec.ReadReplicas))
+	pod, consistent := readerPeerHost(cluster, address)
+	expected := false
+	for _, name := range append(names, pod) {
+		ordinal, ok := resourceidentity.StatefulSetPodOrdinal(set, name)
+		if !ok {
+			continue
+		}
+		if pod != "" && pod != name {
+			consistent = false
+		}
+		pod = name
+		expected = expected || ordinal < desired
+	}
+	if !expected {
+		return "", true
+	}
+	return pod, consistent
+}
+
+func readerPeerHost(cluster *openbaov1alpha1.OpenBaoCluster, address string) (string, bool) {
+	if address == "" {
+		return "", true
+	}
+	host, err := portopenbao.RaftMemberHost(address)
+	if err != nil {
+		return "", false
+	}
+	if net.ParseIP(host) != nil {
+		return "", true
+	}
+	if !strings.Contains(host, ".") {
+		return host, true
+	}
+	suffix := "." + resourceidentity.HeadlessServiceName(cluster) + "." + cluster.Namespace + ".svc"
+	return strings.CutSuffix(host, suffix)
+}
+
+type readerPeer struct {
+	pod, id string
+	counted bool
+}
+
+// Index by both names so repeated rows count once and neither a Pod nor a
+// server ID can contribute conflicting evidence.
+type readerPeers map[string]readerPeer
+
+func (peers readerPeers) observe(peer readerPeer) bool {
+	for _, name := range []string{peer.pod, peer.id} {
+		if name == "" {
+			continue
+		}
+		if old, seen := peers[name]; seen && old != peer {
+			return false
+		}
+		peers[name] = peer
+	}
+	return true
+}
+
+func (peers readerPeers) count() int32 {
+	var count int32
+	for key, peer := range peers {
+		if key == peer.pod && peer.counted {
+			count++
+		}
+	}
+	return count
 }

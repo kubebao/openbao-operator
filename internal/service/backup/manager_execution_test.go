@@ -77,8 +77,16 @@ type failOnceReader struct {
 
 type deleteTerminalJobsAfterListReader struct {
 	client.Reader
-	client  client.Client
-	deleted bool
+	client             client.Client
+	deleted            bool
+	readsAfterDeletion []client.ObjectKey
+}
+
+func (r *deleteTerminalJobsAfterListReader) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	if _, ok := obj.(*batchv1.Job); ok && r.deleted {
+		r.readsAfterDeletion = append(r.readsAfterDeletion, key)
+	}
+	return r.Reader.Get(ctx, key, obj, opts...)
 }
 
 func (r *deleteTerminalJobsAfterListReader) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
@@ -283,6 +291,9 @@ func TestReconcile_ProcessesOwnedTerminalJobFromSingleObservation(t *testing.T) 
 	}
 	if !reader.deleted {
 		t.Fatal("test reader did not delete the terminal Job after List")
+	}
+	if len(reader.readsAfterDeletion) > 0 {
+		t.Fatalf("expected the original Job observation, got follow-up reads of %v", reader.readsAfterDeletion)
 	}
 
 	updated := &openbaov1alpha1.OpenBaoCluster{}

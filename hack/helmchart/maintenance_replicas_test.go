@@ -50,6 +50,17 @@ func TestHelmMaintenanceReplicas(t *testing.T) {
 	}
 }
 
+// Releases that the 0.7 API group migration moved keep controller.apiMigrationHold=false in their values.
+// An active hold must fail instead of being ignored, because this version cannot hold operations.
+func TestHelmAcceptsOnlyReleasedMigrationHold(t *testing.T) {
+	renderChart(t, "--set", "controller.apiMigrationHold=false")
+	output, err := exec.CommandContext(t.Context(), "helm", "template", "test",
+		filepath.Join("..", "..", "charts", "openbao-operator"), "--set", "controller.apiMigrationHold=true").CombinedOutput()
+	if err == nil || !strings.Contains(string(output), "apiMigrationHold") {
+		t.Fatalf("an active hold must fail schema validation: error=%v\n%s", err, output)
+	}
+}
+
 func TestHelmRejectsInvalidMaintenanceValues(t *testing.T) {
 	if _, err := exec.LookPath("helm"); err != nil {
 		t.Skip("helm binary not available")

@@ -109,146 +109,9 @@ else:
                         env=dict(PATH=str(root) + os.pathsep + os.environ["PATH"], CASE=case,
                                  GITHUB_RUN_ATTEMPT=attempt, GITHUB_RUN_ID="101",
                                  GITHUB_REPOSITORY="kubebao/openbao-operator", GITHUB_OUTPUT=str(output)),
-                        capture_output=True, text=True, check=False)
+                        stdin=subprocess.DEVNULL, capture_output=True, text=True, check=False)
                     self.assertEqual(result.returncode == 0, expected is not None, result.stderr)
                     self.assertEqual(output.read_text().strip(), expected or "")
-
-    def test_release_report_uses_the_package_selected_by_the_successful_attempt(self):
-        resolve = step("reproducibility.yml", "Resolve successful release run")
-        download = step("reproducibility.yml", "Download reproducibility report artifact")
-        # Each case has its selected report, exit status and error. A silent jq check exits with 1.
-        history = (None, 5, "Incomplete release job history")
-        package = (None, 5, "No unique successful package for this release")
-        upload = (None, 5, "No unique successful report upload")
-        cases = {
-            "manual": ("release-reproducibility-report-2", 0, ""),
-            "repackaged": ("release-reproducibility-report-2", 0, ""),
-            "promotion_only": ("release-reproducibility-report-1", 0, ""),
-            "delayed": ("release-reproducibility-report-2", 0, ""),
-            "legacy": ("release-reproducibility-report", 0, ""),
-            "legacy_retry": ("release-reproducibility-report", 1, ""),
-            "expired": ("release-reproducibility-report-2", 1, ""),
-            "missing_artifact": ("release-reproducibility-report-2", 1, ""),
-            "jobs_error": (None, 5, "HTTP 502 from the test double"),
-            "other_tag": (None, 1, "No successful Release workflow run found for tag 0.7.1"),
-            "unknown_attempt": history, "stale_jobs": history,
-            "missing_job": package, "duplicate": package, "failed": package,
-            "missing_step": upload, "ambiguous_step": upload,
-        }
-        repo = "repos/kubebao/openbao-operator"
-        run = repo + "/actions/runs/101"
-        lookup = [f"api {repo}/git/ref/tags/0.7.1", f"api {repo}/actions/workflows/release.yml/runs?"
-                  f"event=push&status=completed&head_sha={SHA}&per_page=100"]
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            binary = root / "gh"
-            binary.write_text('''#!/usr/bin/env python3
-import json, os, sys
-from pathlib import Path
-case = os.environ["CASE"]
-repo = "repos/kubebao/openbao-operator"
-run = repo + "/actions/runs/101"
-args = sys.argv[1:]
-with open("calls", "a") as calls:
-    print(*args, file=calls)
-if args == ["api", repo + "/git/ref/tags/0.7.1"]:
-    data = {"object": {"type": "commit", "sha": "a" * 40}}
-elif args[0] == "api" and args[1].startswith(repo + "/actions/workflows/release.yml/runs?"):
-    selected = {"id": 101, "run_attempt": 2, "conclusion": "success", "head_branch": "0.7.1"}
-    runs = [dict(selected, id=102, head_branch="0.7.1-rc.1"), dict(selected, id=103, conclusion="failure")]
-    if case != "other_tag":
-        runs.append(selected)
-    data = {"workflow_runs": runs}
-elif args == ["api", "--paginate", run + "/jobs?filter=all&per_page=100"]:
-    if case == "jobs_error":
-        sys.exit("HTTP 502 from the test double")
-    upload = "Upload attempt reproducibility report"
-    if case.startswith("legacy"):
-        upload = "Upload reproducibility report"
-    job = {"name": "Package Release Payloads", "run_attempt": 1, "status": "completed", "conclusion": "success",
-           "steps": [{"name": upload, "conclusion": "success"}]}
-    jobs = [job]
-    if case not in ("promotion_only", "stale_jobs"):
-        jobs.append(dict(job, run_attempt=2))
-    if case == "duplicate":
-        jobs.append(jobs[-1])
-    if case == "missing_job":
-        jobs = [dict(job, name="Another job")]
-    if case == "missing_step":
-        jobs[-1]["steps"] = []
-    if case == "ambiguous_step":
-        jobs[-1]["steps"].append({"name": "Upload reproducibility report", "conclusion": "success"})
-    if case == "failed":
-        jobs[-1]["conclusion"] = "failure"
-    if case == "unknown_attempt":
-        jobs[-1].pop("run_attempt")
-    if case == "delayed":
-        jobs.append(dict(job, run_attempt=3))
-    if case != "stale_jobs":
-        print(json.dumps({"jobs": [{"name": "Promote + Publish Release", "run_attempt": 2}]}))
-    data = {"jobs": jobs}
-elif args[0] == "api" and args[1].startswith(run + "/artifacts?name="):
-    report = args[1].split("name=")[1]
-    artifacts = [{"name": report, "expired": case == "expired"}]
-    if case == "missing_artifact":
-        artifacts = []
-    data = {"total_count": len(artifacts), "artifacts": artifacts}
-elif args[:4] == ["run", "download", "101", "-n"] and args[5:] == ["-D", "dist/report"]:
-    report = Path("dist/report/reproducibility-report.md")
-    report.parent.mkdir(parents=True, exist_ok=True)
-    report.write_text(args[4])
-    sys.exit(0)
-elif args == ["api", run]:
-    data = {"run_attempt": 3 if case == "legacy_retry" else 2, "status": "completed", "conclusion": "success"}
-else:
-    raise SystemExit(f"unexpected call: {sys.argv}")
-print(json.dumps(data))
-''')
-            binary.chmod(0o700)
-            calls = root / "calls"
-            for case, (selected, status, error) in cases.items():
-                with self.subTest(case=case):
-                    output = root / "output"
-                    output.write_text("")
-                    calls.write_text("")
-                    event = "workflow_dispatch" if case in ("manual", "other_tag") else "workflow_run"
-                    env = dict(PATH=str(root) + os.pathsep + os.environ["PATH"], CASE=case, EVENT_NAME=event,
-                               WORKFLOW_RUN_ID="101", WORKFLOW_RUN_ATTEMPT="2", WORKFLOW_RUN_HEAD_BRANCH="0.7.1",
-                               INPUT_TAG="0.7.1", REPO="kubebao/openbao-operator", GH_REPO="kubebao/openbao-operator",
-                               GITHUB_OUTPUT=str(output))
-                    # Bash can read the startup files of the user when stdin is a socket. They can replace PATH.
-                    result = subprocess.run(["bash", "-c", resolve], cwd=root, env=env, stdin=subprocess.DEVNULL,
-                                            capture_output=True, text=True)
-                    self.assertEqual(calls.read_text().splitlines(), lookup if event == "workflow_dispatch" else [],
-                                     result.stderr)
-                    if case == "other_tag":
-                        self.assertEqual((result.returncode, result.stderr.strip()), (status, error))
-                        self.assertEqual(output.read_text(), "")
-                        continue
-                    self.assertEqual(result.returncode, 0, result.stderr)
-                    resolved = dict(line.split("=", 1) for line in output.read_text().splitlines())
-                    self.assertEqual(resolved, {"run_id": "101", "run_attempt": "2", "tag": "0.7.1"})
-                    report = root / "dist/report/reproducibility-report.md"
-                    report.unlink(missing_ok=True)
-                    calls.write_text("")
-                    env.update(RUN_ID=resolved["run_id"], RUN_ATTEMPT=resolved["run_attempt"])
-                    result = subprocess.run(["bash", "-c", download], cwd=root, env=env, stdin=subprocess.DEVNULL,
-                                            capture_output=True, text=True)
-                    expected = [f"api --paginate {run}/jobs?filter=all&per_page=100"]
-                    if selected:
-                        expected.append(f"api {run}/artifacts?name={selected}")
-                    downloaded = selected and case not in ("expired", "missing_artifact")
-                    if downloaded:
-                        expected.append(f"run download 101 -n {selected} -D dist/report")
-                    if case.startswith("legacy"):
-                        expected.append(f"api {run}")
-                    self.assertEqual(calls.read_text().splitlines(), expected, result.stderr)
-                    self.assertEqual(result.returncode, status, result.stderr)
-                    if error:
-                        self.assertIn(error, result.stderr)
-                    else:
-                        self.assertEqual(result.stderr, "")
-                    self.assertEqual(report.read_text() if report.exists() else None, selected if downloaded else None)
 
     def test_release_pr_requires_review_and_qualification(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -293,7 +156,7 @@ else:
                                RUNNER_TEMP=str(root), REQUIRED_LABEL="release:ready",
                                REQUIRED_APPROVER="dc-tec", CASE=case)
                     result = subprocess.run(["bash", "-c", step("release-pr-gate.yml", "Evaluate release PR gate")],
-                                            cwd=ROOT, env=env, text=True, capture_output=True)
+                                            cwd=ROOT, env=env, stdin=subprocess.DEVNULL, text=True, capture_output=True)
                     self.assertEqual(result.returncode == 0, success, result.stdout + result.stderr)
                     if success:
                         self.assertIn("Qualified by Release Candidate run 101", result.stdout)
@@ -325,7 +188,7 @@ else:
                                    REPO="kubebao/openbao-operator", RUN_ID="101",
                                    ENVIRONMENT_NAME=environment, REVIEWS=json.dumps(reviews))
                         result = subprocess.run(["bash", "hack/ci/check-release-approval.sh"],
-                                                cwd=ROOT, env=env, capture_output=True)
+                                                cwd=ROOT, env=env, stdin=subprocess.DEVNULL, capture_output=True)
                         self.assertEqual(result.returncode == 0, expected, result.stderr)
 
     def test_partial_retry_retains_only_verified_same_run_approval(self):
@@ -364,7 +227,7 @@ else:
                                REQUIRED_APPROVER='other' if case == 'other_approver' else 'dc-tec',
                                ALLOW_PRIOR_ATTEMPT_APPROVAL='false' if case == 'disabled' else 'true')
                     result = subprocess.run(['bash', 'hack/ci/check-release-approval.sh'], cwd=ROOT,
-                                            env=env, text=True, capture_output=True)
+                                            env=env, stdin=subprocess.DEVNULL, text=True, capture_output=True)
                     self.assertEqual(result.returncode == 0, case == 'retained', result.stdout + result.stderr)
                     if case == 'retained':
                         self.assertIn('verified approval in attempt 1', result.stdout)
@@ -423,11 +286,11 @@ else:
                                    GH_TOKEN="unused-test-token", GITHUB_ACTOR="dc-tec", VERSION="0.7.0",
                                    CHART_VERSION="0.7.0", OWNER="example", CALLS=str(calls),
                                    STATUS=status, BODY=matching if body is None else body, CASE=name)
-                        for key in ["MANAGER", "CONFIG_INIT", "BACKUP_EXECUTOR", "UPGRADE_EXECUTOR"]:
+                        for key in ["MANAGER", "CONFIG_INIT", "BACKUP_EXECUTOR"]:
                             env[key + "_IMAGE"] = "ghcr.io/example/" + key.lower()
                             env[key + "_DIGEST"] = digest
                         result = subprocess.run(["bash", "-c", step("release.yml", title)],
-                                                cwd=root, env=env, text=True, capture_output=True)
+                                                cwd=root, env=env, stdin=subprocess.DEVNULL, text=True, capture_output=True)
                         self.assertEqual(result.returncode == 0, success, result.stdout + result.stderr)
                         mutations = [x for x in calls.read_text().splitlines()
                                      if x.startswith("push ") or x.startswith("buildx imagetools create ")]
@@ -440,7 +303,7 @@ else:
         baseline = next(x.split('"')[1] for x in fixture.read_text().splitlines() if 'image: "ghcr.io/kubebao/openbao-init@' in x)
         env = dict(os.environ, DEFAULT_HARDENED_INIT_IMAGE=baseline, HARDENED_INIT_IMAGE="ghcr.io/kubebao/openbao-init@sha256:" + "a" * 64,
                    FIXTURE_DIR=str(fixture.parent), E2E_CANDIDATE_PR="7")
-        result = subprocess.run(["bash", "-c", render], env=env, text=True, capture_output=True)
+        result = subprocess.run(["bash", "-c", render], env=env, stdin=subprocess.DEVNULL, text=True, capture_output=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("failurePolicy: Block", result.stdout)
         self.assertIn("subject: https://github.com/kubebao/openbao-operator/.github/workflows/reusable-build.yml@refs/pull/7/merge", result.stdout)
@@ -490,7 +353,7 @@ elif args[:2] not in (['release', 'upload'], ['release', 'edit']):
             script = step("release.yml", "Publish GitHub Release").replace(
                 "${{ needs.prepare.outputs.version }}", version)
             result = subprocess.run(["bash", "-c", script], cwd=root, env=env,
-                                    text=True, capture_output=True)
+                                    stdin=subprocess.DEVNULL, text=True, capture_output=True)
             return result, [json.loads(line) for line in calls.read_text().splitlines()]
 
     def test_stable_latest_uses_numeric_versions_and_all_pages(self):

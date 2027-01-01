@@ -19,15 +19,11 @@ GINKGO ?= $(LOCALBIN)/ginkgo
 GOVULNCHECK ?= $(LOCALBIN)/govulncheck
 GOVULNCHECK_IGNORE ?= $(LOCALBIN)/govulncheck-ignore
 GO_LICENSES ?= $(LOCALBIN)/go-licenses
-GOMU ?= $(LOCALBIN)/gomu
 GOTESTSUM ?= $(LOCALBIN)/gotestsum
 DLV ?= $(LOCALBIN)/dlv
-AIR ?= $(LOCALBIN)/air
 BENCHSTAT ?= $(LOCALBIN)/benchstat
 SEMGREP ?= $(LOCALBIN)/semgrep
 SEMGREP_VENV ?= $(LOCALBIN)/semgrep-venv
-AST_GREP_LOCAL_BIN ?= $(LOCALBIN)/ast-grep
-AST_GREP ?= $(AST_GREP_LOCAL_BIN)
 
 define go-install-tool
 @set -e; \
@@ -65,13 +61,10 @@ ACTIONLINT_VERSION ?= v1.7.11
 GOVULNCHECK_VERSION ?= v1.8.0
 GOVULNCHECK_IGNORE_VERSION ?= v1.0.0
 GO_LICENSES_VERSION ?= v2.0.1
-GOMU_VERSION ?= v0.1.0
 GOTESTSUM_VERSION ?= v1.13.0
 DLV_VERSION ?= v1.26.1
-AIR_VERSION ?= v1.64.5
 BENCHSTAT_VERSION ?= v0.0.0-20260211190930-8161c38c6cdc
 SEMGREP_VERSION ?= 1.157.0
-AST_GREP_VERSION ?= 0.42.3
 
 .PHONY: kustomize
 kustomize: $(KUSTOMIZE) ## Download kustomize locally if necessary.
@@ -131,11 +124,6 @@ go-licenses: $(GO_LICENSES) ## Download go-licenses locally if necessary.
 $(GO_LICENSES): $(LOCALBIN)
 	$(call go-install-tool,$(GO_LICENSES),github.com/google/go-licenses/v2,$(GO_LICENSES_VERSION))
 
-.PHONY: gomu
-gomu: $(GOMU) ## Download gomu locally if necessary.
-$(GOMU): $(LOCALBIN)
-	$(call go-install-tool,$(GOMU),github.com/sivchari/gomu/cmd/gomu,$(GOMU_VERSION))
-
 .PHONY: gotestsum
 gotestsum: $(GOTESTSUM) ## Download gotestsum locally if necessary.
 $(GOTESTSUM): $(LOCALBIN)
@@ -145,11 +133,6 @@ $(GOTESTSUM): $(LOCALBIN)
 dlv: $(DLV) ## Download Delve locally if necessary.
 $(DLV): $(LOCALBIN)
 	$(call go-install-tool,$(DLV),github.com/go-delve/delve/cmd/dlv,$(DLV_VERSION))
-
-.PHONY: air
-air: $(AIR) ## Download Air locally if necessary.
-$(AIR): $(LOCALBIN)
-	$(call go-install-tool,$(AIR),github.com/air-verse/air,$(AIR_VERSION))
 
 .PHONY: benchstat
 benchstat: $(BENCHSTAT) ## Download benchstat locally if necessary.
@@ -174,9 +157,3 @@ $(SEMGREP): $(LOCALBIN)
 		"$(SEMGREP_VENV)/bin/pip" install "semgrep==$(SEMGREP_VERSION)"; \
 	fi
 	@ln -sf "$$(realpath "$(SEMGREP_VENV)/bin/semgrep")" "$(SEMGREP)"
-
-.PHONY: ast-grep
-ast-grep: $(LOCALBIN) ## Install the pinned ast-grep release binary locally if necessary.
-	@AST_GREP_VERSION="$(AST_GREP_VERSION)" \
-		AST_GREP_DESTINATION="$(AST_GREP_LOCAL_BIN)" \
-		bash hack/dev/install-ast-grep.sh

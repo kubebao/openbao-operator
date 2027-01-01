@@ -30,6 +30,7 @@ spec:
       credentialsSecretRef:
         name: operator-upgrade-restore-storage
     key: fixture.snap
+    expectedDigest: sha256:0000000000000000000000000000000000000000000000000000000000000000
   tokenSecretRef:
     name: operator-upgrade-unlabeled-restore-token
   force: true

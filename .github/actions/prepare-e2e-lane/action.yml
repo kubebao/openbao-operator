@@ -23,19 +23,8 @@ inputs:
   backup-executor-image:
     description: Backup executor image reference.
     required: true
-  upgrade-executor-image:
-    description: Upgrade executor image reference.
-    required: true
-  hardened-upgrade-executor-image:
-    description: Optional hardened upgrade executor image reference.
-    required: false
-    default: ""
   load-backup-executor-image:
     description: Whether to pull and load the backup executor image.
-    required: false
-    default: "true"
-  load-upgrade-executor-image:
-    description: Whether to pull and load the upgrade executor image.
     required: false
     default: "true"
   preload-storage-emulators:
@@ -94,10 +83,7 @@ runs:
         MANAGER_IMAGE: ${{ inputs.manager-image }}
         CONFIG_INIT_IMAGE: ${{ inputs.config-init-image }}
         BACKUP_EXECUTOR_IMAGE: ${{ inputs.backup-executor-image }}
-        UPGRADE_EXECUTOR_IMAGE: ${{ inputs.upgrade-executor-image }}
-        HARDENED_UPGRADE_EXECUTOR_IMAGE: ${{ inputs.hardened-upgrade-executor-image }}
         LOAD_BACKUP_EXECUTOR_IMAGE: ${{ inputs.load-backup-executor-image }}
-        LOAD_UPGRADE_EXECUTOR_IMAGE: ${{ inputs.load-upgrade-executor-image }}
       run: |
         set -euo pipefail
 
@@ -136,12 +122,6 @@ runs:
 
         if [[ "${LOAD_BACKUP_EXECUTOR_IMAGE}" == "true" ]]; then
           candidate_image "${BACKUP_EXECUTOR_IMAGE}"
-        fi
-
-        if [[ "${LOAD_UPGRADE_EXECUTOR_IMAGE}" == "true" ]] && [[ -n "${HARDENED_UPGRADE_EXECUTOR_IMAGE}" ]]; then
-          pull_image "${HARDENED_UPGRADE_EXECUTOR_IMAGE}"
-        elif [[ "${LOAD_UPGRADE_EXECUTOR_IMAGE}" == "true" ]]; then
-          candidate_image "${UPGRADE_EXECUTOR_IMAGE}"
         fi
 
     - name: Create Kind cluster

@@ -15,6 +15,8 @@ import (
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
+	"github.com/kubebao/openbao-operator/internal/platform/resourceapply"
+	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceownership"
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
@@ -41,42 +43,61 @@ type voterPodObservation struct {
 }
 
 type voterDisruption struct {
+	pods           []corev1.Pod
 	target         string
+	targetUID      string
 	replacing      bool
 	expectedLeader *bool
-	retryPod       *corev1.Pod
+	mixed          bool
 }
 
-// CheckVoterRollout gates template rollouts and managed upgrades.
-func (m *Manager) CheckVoterRollout(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, sts *appsv1.StatefulSet, target string, replacing bool) error {
-	return m.checkVoterDisruption(ctx, logger, cluster, sts, voterDisruption{target: target, replacing: replacing})
-}
-
-// CheckVoterRetry verifies the selected Pod on both sides of the Raft reads.
-// The rolling upgrade manager owns the checkpoint and the final deletion.
-func (m *Manager) CheckVoterRetry(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster,
-	sts *appsv1.StatefulSet, pod *corev1.Pod,
-) error {
-	if pod == nil || pod.Name == "" || pod.UID == "" {
-		return fmt.Errorf("%w: retry requires the original voter identity", portworkload.ErrVoterRolloutWaiting)
+// ReconcileVoterPublicationReadiness records Raft progress before a version change.
+// A retry can repair one unavailable voter after a failed publication.
+func (m *Manager) ReconcileVoterPublicationReadiness(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, sts *appsv1.StatefulSet) error {
+	if in := portworkload.Transition(cluster); in != nil && in.VoterCorrection {
+		return m.reconcileCorrectionReadiness(ctx, logger, cluster, sts)
 	}
-	return m.checkVoterDisruption(ctx, logger, cluster, sts, voterDisruption{target: pod.Name, replacing: true, retryPod: pod})
+	return m.reconcileDisruptionReadiness(ctx, logger, cluster, sts, voterDisruption{})
 }
 
-// CheckVoterRestart also verifies the choice between step-down and deletion
+// An accepted retry can correct a failed publication while one replacement
+// is unavailable. Check every other member, including those still on the
+// source revision. Publication alone does not authorize a deletion.
+func (m *Manager) reconcileCorrectionReadiness(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, sts *appsv1.StatefulSet) error {
+	if !observedVoterRevision(sts) {
+		return portworkload.ErrVoterRolloutWaiting
+	}
+	action := voterDisruption{mixed: true}
+	for ordinal := range *sts.Spec.Replicas {
+		pod, err := resourceapply.ReadStatefulSetPod(ctx, m.reader, sts, fmt.Sprintf("%s-%d", sts.Name, ordinal))
+		if err != nil || pod.DeletionTimestamp != nil || pod.Labels[appsv1.StatefulSetRevisionLabel] == "" {
+			return portworkload.ErrVoterRolloutWaiting
+		}
+		if portworkload.PodReady(pod) {
+			continue
+		}
+		if action.replacing {
+			return portworkload.ErrVoterRolloutWaiting
+		}
+		leader := false
+		action.target, action.targetUID, action.replacing, action.expectedLeader = pod.Name, string(pod.UID), true, &leader
+	}
+	return m.reconcileDisruptionReadiness(ctx, logger, cluster, sts, action)
+}
+
+// ReconcileVoterRestartReadiness records Raft progress and verifies the choice between step-down and deletion
 // against the same Raft configuration used to check the remaining voters.
-func (m *Manager) CheckVoterRestart(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, sts *appsv1.StatefulSet, target string, isLeader bool) error {
-	return m.checkVoterDisruption(ctx, logger, cluster, sts, voterDisruption{target: target, replacing: true, expectedLeader: &isLeader})
+func (m *Manager) ReconcileVoterRestartReadiness(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, sts *appsv1.StatefulSet, target string, isLeader bool) error {
+	return m.reconcileDisruptionReadiness(ctx, logger, cluster, sts, voterDisruption{target: target, replacing: true, expectedLeader: &isLeader})
 }
 
 // The first healthy observation is persisted. A later, changed Autopilot sample
 // must show that every remaining voter reached that observation's leader index.
 // This prevents cached pre-restart health from immediately releasing another Pod.
-func (m *Manager) checkVoterDisruption(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster,
+func (m *Manager) reconcileDisruptionReadiness(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster,
 	sts *appsv1.StatefulSet, action voterDisruption,
 ) error {
-	target, replacing := action.target, action.replacing
-	c, reader, membership := m.client, m.reader, m.raftMembership
+	c, reader := m.client, m.reader
 	replicas, err := portworkload.VoterReplicaCount(sts)
 	if err != nil {
 		return err
@@ -90,46 +111,22 @@ func (m *Manager) checkVoterDisruption(ctx context.Context, logger logr.Logger, 
 	if err := resourceownership.RequireOwnerProof("observe voter rollout", sts, cluster); err != nil {
 		return err
 	}
-	pods, err := observeVoterPods(ctx, reader, cluster, sts, action)
+	pods, err := observeVoterPods(ctx, reader, sts, action)
 	if err != nil {
 		return resetVoterObservation(ctx, c, sts, err)
 	}
-	if membership == nil {
-		return resetVoterObservation(ctx, c, sts, fmt.Errorf("authenticated Raft membership observer is unavailable"))
-	}
-	configuration, err := membership.ReadRaftConfiguration(ctx, logger, cluster)
+	settings := portopenbao.ManagedAutopilot(&cluster.Spec, replicas)
+	health, configIndex, err := m.observeVoterRaft(ctx, logger, cluster, pods, action, settings)
 	if err != nil {
 		return resetVoterObservation(ctx, c, sts, err)
-	}
-	state, err := membership.ReadRaftAutopilotState(ctx, logger, cluster)
-	if err != nil {
-		return resetVoterObservation(ctx, c, sts, err)
-	}
-	names := make([]string, len(pods))
-	for i := range pods {
-		names[i] = pods[i].Name
-	}
-	excluded := ""
-	if replacing {
-		excluded = target
-	}
-	health, err := portopenbao.CheckVoterDisruption(configuration, state, names, excluded, portopenbao.BuildAutopilotConfig(cluster))
-	if err != nil {
-		return resetVoterObservation(ctx, c, sts, err)
-	}
-	if action.expectedLeader != nil && portopenbao.IsVoterLeader(configuration, target) != *action.expectedLeader {
-		return resetVoterObservation(ctx, c, sts, fmt.Errorf("leadership of %s differs between Raft and the Pod probe", target))
 	}
 	contextKey := rolloutDigest(struct {
 		StatefulSet, Revision, Template, Target, Leader string
 		Replacing                                       bool
 		Term, Configuration                             uint64
 		Pods                                            []voterPodObservation
-	}{string(sts.UID), sts.Status.UpdateRevision, sts.Annotations[constants.AnnotationVoterRolloutTemplate], target, health.LeaderID,
-		replacing, health.LeaderTerm, configuration.Config.Index, pods})
-	if action.retryPod != nil {
-		contextKey = rolloutDigest([2]string{contextKey, sts.Annotations[constants.AnnotationVoterRetryReset]})
-	}
+	}{string(sts.UID), sts.Status.UpdateRevision, sts.Annotations[constants.AnnotationVoterRolloutTemplate], action.target, health.LeaderID,
+		action.replacing, health.LeaderTerm, configIndex, pods})
 	// Membership calls can take time. Re-read identities before recording or
 	// accepting the observation, and bind every write to the live StatefulSet RV.
 	live := &appsv1.StatefulSet{}
@@ -139,14 +136,51 @@ func (m *Manager) checkVoterDisruption(ctx context.Context, logger logr.Logger, 
 	if live.UID != sts.UID || live.Generation != sts.Generation || live.Status.UpdateRevision != sts.Status.UpdateRevision {
 		return fmt.Errorf("%w: StatefulSet changed during Raft observation", portworkload.ErrVoterRolloutWaiting)
 	}
-	confirmedPods, err := observeVoterPods(ctx, reader, cluster, live, action)
+	confirmedPods, err := observeVoterPods(ctx, reader, live, action)
 	if err != nil || rolloutDigest(confirmedPods) != rolloutDigest(pods) {
 		return resetVoterObservation(ctx, c, live, fmt.Errorf("voter Pod identities or readiness changed during Raft observation"))
 	}
-	return checkVoterProgress(ctx, c, live, contextKey, health)
+	return reconcileVoterProgress(ctx, c, live, contextKey, health)
 }
 
-func checkVoterProgress(ctx context.Context, c client.Client, live *appsv1.StatefulSet, contextKey string, health portopenbao.VoterRolloutHealth) error {
+// Use the same live membership for the disruption check, leader check and
+// configuration index bound to the next observation.
+func (m *Manager) observeVoterRaft(
+	ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster,
+	pods []voterPodObservation, action voterDisruption, settings portopenbao.AutopilotConfig,
+) (portopenbao.VoterRolloutHealth, uint64, error) {
+	var health portopenbao.VoterRolloutHealth
+	membership := m.raftMembership
+	if membership == nil {
+		return health, 0, fmt.Errorf("authenticated Raft membership observer is unavailable")
+	}
+	configuration, err := membership.ReadRaftConfiguration(ctx, logger, cluster)
+	if err != nil {
+		return health, 0, err
+	}
+	state, err := membership.ReadRaftAutopilotState(ctx, logger, cluster)
+	if err != nil {
+		return health, 0, err
+	}
+	names := make([]string, len(pods))
+	for i := range pods {
+		names[i] = pods[i].Name
+	}
+	excluded := ""
+	if action.replacing {
+		excluded = action.target
+	}
+	health, err = portopenbao.CheckVoterDisruption(configuration, state, names, excluded, settings)
+	if err != nil {
+		return health, 0, err
+	}
+	if action.expectedLeader != nil && portopenbao.IsVoterLeader(configuration, action.target) != *action.expectedLeader {
+		return health, 0, fmt.Errorf("leadership of %s differs between Raft and the Pod probe", action.target)
+	}
+	return health, configuration.Config.Index, nil
+}
+
+func reconcileVoterProgress(ctx context.Context, c client.Client, live *appsv1.StatefulSet, contextKey string, health portopenbao.VoterRolloutHealth) error {
 	now := time.Now().UTC()
 	current := voterRolloutObservation{Context: contextKey, Followers: make(map[string]voterFollowerObservation, len(health.Followers)), LeaderIndex: health.LeaderIndex, ObservedAt: now}
 	for pod, peer := range health.Followers {
@@ -178,42 +212,49 @@ func checkVoterProgress(ctx context.Context, c client.Client, live *appsv1.State
 	return nil
 }
 
-func observeVoterPods(ctx context.Context, reader client.Reader, cluster *openbaov1alpha1.OpenBaoCluster,
-	sts *appsv1.StatefulSet, action voterDisruption,
-) ([]voterPodObservation, error) {
-	rule, err := action.revisionRule(cluster, sts)
-	if err != nil {
-		return nil, err
+func observedVoterRevision(sts *appsv1.StatefulSet) bool {
+	return sts.Spec.Replicas != nil && *sts.Spec.Replicas > 0 && sts.Status.ObservedGeneration >= sts.Generation && sts.Status.UpdateRevision != ""
+}
+
+// Shared replacement and correction can encounter mixed revisions in any
+// ordinal order. Startup, storage restart and completion require the target.
+func observeVoterPods(ctx context.Context, reader client.Reader, sts *appsv1.StatefulSet, action voterDisruption) ([]voterPodObservation, error) {
+	if !observedVoterRevision(sts) {
+		return nil, fmt.Errorf("voter StatefulSet has not observed the desired voter template")
+	}
+	if action.target != "" {
+		ordinal, ok := resourceidentity.StatefulSetPodOrdinal(sts.Name, action.target)
+		if !ok || ordinal >= int64(*sts.Spec.Replicas) {
+			return nil, fmt.Errorf("target %s is outside the voter StatefulSet", action.target)
+		}
 	}
 	pods := make([]voterPodObservation, 0, *sts.Spec.Replicas)
 	for ordinal := int32(0); ordinal < *sts.Spec.Replicas; ordinal++ {
 		name := fmt.Sprintf("%s-%d", sts.Name, ordinal)
-		pod := &corev1.Pod{}
-		if err := reader.Get(ctx, client.ObjectKey{Namespace: sts.Namespace, Name: name}, pod); err != nil {
-			return nil, err
-		}
-		observation, err := action.observePod(sts, pod)
+		pod, err := resourceapply.ReadStatefulSetPod(ctx, reader, sts, name)
 		if err != nil {
 			return nil, err
 		}
-		if err := rule.check(sts, ordinal, name, pod.Labels[appsv1.StatefulSetRevisionLabel]); err != nil {
+		if action.pods != nil && (len(action.pods) != int(*sts.Spec.Replicas) || action.pods[ordinal].UID != pod.UID) {
+			return nil, fmt.Errorf("voter %s changed after selection", pod.Name)
+		}
+		observation, err := action.observePod(pod)
+		if err != nil {
 			return nil, err
+		}
+		if !action.mixed && !portworkload.AtPublishedRevision(sts, pod) {
+			return nil, fmt.Errorf("waiting for the updated revision on voter Pod %s with the published image", pod.Name)
 		}
 		pods = append(pods, observation)
 	}
 	return pods, nil
 }
 
-func (action voterDisruption) observePod(sts *appsv1.StatefulSet, pod *corev1.Pod) (voterPodObservation, error) {
-	owner := metav1.GetControllerOf(pod)
-	if owner == nil || owner.UID != sts.UID || owner.Kind != "StatefulSet" || pod.UID == "" {
-		return voterPodObservation{}, fmt.Errorf("voter Pod %s does not match the StatefulSet identity", pod.Name)
+func (action voterDisruption) observePod(pod *corev1.Pod) (voterPodObservation, error) {
+	if pod.Name == action.target && action.targetUID != "" && (string(pod.UID) != action.targetUID || pod.DeletionTimestamp != nil) {
+		return voterPodObservation{}, fmt.Errorf("voter Pod %s changed before activation", pod.Name)
 	}
 	observation, ready := observeVoterReadiness(pod)
-	if selected := action.retryPod; selected != nil && pod.Name == action.target &&
-		(pod.UID != selected.UID || pod.ResourceVersion != selected.ResourceVersion || pod.DeletionTimestamp != nil) {
-		return voterPodObservation{}, fmt.Errorf("retry voter Pod %s changed before replacement", pod.Name)
-	}
 	if (pod.Name != action.target || !action.replacing) && (!ready || pod.DeletionTimestamp != nil) {
 		return voterPodObservation{}, fmt.Errorf("waiting for voter Pod %s readiness", pod.Name)
 	}
@@ -231,40 +272,32 @@ func observeVoterReadiness(pod *corev1.Pod) (voterPodObservation, bool) {
 	return observation, false
 }
 
-// Contact age grows without a heartbeat. Only an advanced replication index or
-// a reduced age establishes a newer follower observation. Other changed fields,
-// including a growing LastContact duration, do not establish fresh contact.
-func hasFreshVoterContact(before, current voterFollowerObservation) bool {
-	if current.Index > before.Index {
-		return true
-	}
-	oldAge, oldErr := time.ParseDuration(before.LastContact)
-	newAge, newErr := time.ParseDuration(current.LastContact)
-	return oldErr == nil && newErr == nil && newAge >= 0 && newAge < oldAge
-}
-
-// Keep the greatest observed contact age so a later decrease proves a heartbeat.
+// Contact age grows without a heartbeat. Save every follower's greatest age
+// while waiting so a later decrease proves fresh contact after a restart.
 func updateVoterContactBounds(previous *voterRolloutObservation, current map[string]voterFollowerObservation) (bool, error) {
 	var waiting error
-	contactBoundsChanged := false
+	changed := false
 	for pod, sample := range current {
 		before, found := previous.Followers[pod]
-		if !found || !hasFreshVoterContact(before, sample) {
-			if waiting == nil {
-				waiting = fmt.Errorf("%w: Autopilot has not refreshed voter %s observation", portworkload.ErrVoterRolloutWaiting, pod)
-			}
-			if found {
-				oldAge, oldErr := time.ParseDuration(before.LastContact)
-				age, ageErr := time.ParseDuration(sample.LastContact)
-				if oldErr == nil && ageErr == nil && oldAge >= 0 && age > oldAge {
-					before.LastContact = sample.LastContact
-					previous.Followers[pod] = before
-					contactBoundsChanged = true
-				}
-			}
+		if found && sample.Index > before.Index {
+			continue
+		}
+		oldAge, oldErr := time.ParseDuration(before.LastContact)
+		age, err := time.ParseDuration(sample.LastContact)
+		comparable := found && oldErr == nil && err == nil && oldAge >= 0 && age >= 0
+		if comparable && age < oldAge {
+			continue
+		}
+		if waiting == nil {
+			waiting = fmt.Errorf("%w: Autopilot has not refreshed voter %s observation", portworkload.ErrVoterRolloutWaiting, pod)
+		}
+		if comparable && age > oldAge {
+			before.LastContact = sample.LastContact
+			previous.Followers[pod] = before
+			changed = true
 		}
 	}
-	return contactBoundsChanged, waiting
+	return changed, waiting
 }
 
 func rolloutDigest(value any) string {
@@ -283,14 +316,14 @@ func writeVoterObservation(ctx context.Context, c client.Client, sts *appsv1.Sta
 		updated.Annotations = map[string]string{}
 	}
 	updated.Annotations[constants.AnnotationVoterRolloutObservation] = string(data)
-	return c.Patch(ctx, updated, client.MergeFromWithOptions(sts, client.MergeFromWithOptimisticLock{}), client.FieldOwner(constants.FieldOwnerVoterRollout))
+	return resourceapply.PatchVoterRollout(ctx, c, sts, updated)
 }
 
 func resetVoterObservation(ctx context.Context, c client.Client, sts *appsv1.StatefulSet, reason error) error {
 	if sts.Annotations[constants.AnnotationVoterRolloutObservation] != "" {
 		updated := sts.DeepCopy()
 		delete(updated.Annotations, constants.AnnotationVoterRolloutObservation)
-		if err := c.Patch(ctx, updated, client.MergeFromWithOptions(sts, client.MergeFromWithOptimisticLock{}), client.FieldOwner(constants.FieldOwnerVoterRollout)); err != nil {
+		if err := resourceapply.PatchVoterRollout(ctx, c, sts, updated); err != nil {
 			return err
 		}
 	}

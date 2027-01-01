@@ -1,12 +1,14 @@
 # Documentation website
 
-This directory contains the OpenBao Operator documentation site. Hugo builds the stable minor lines and `next`
-without a JavaScript package or browser-bundle dependency graph.
+This repository owns the OpenBao Operator handbook, its release lines and the Pages deployment.
+Hugo uses the layouts, shortcodes, CSS and JavaScript from [kubebao/docs](https://github.com/kubebao/docs).
+The pinned renderer ships in [`_vendor/`](_vendor/), so local builds and release previews work offline.
 
 - `content/` is the `next` line and the shared project, release, and contributor pages. It tracks `main`.
 - The build reads each stable manual from the tag or commit pinned in `data/version_lines.yaml`. A line without a
   pin is a snapshot under `snapshots/`.
-- Repository-owned Hugo layouts, CSS, and a small search script; no theme, Node.js, or npm.
+- `hugo.toml` selects the content, navigation and output formats for each line. The operator also owns the
+  generated API reference, static files and redirect ledger.
 
 ## Run locally
 
@@ -15,8 +17,11 @@ without a JavaScript package or browser-bundle dependency graph.
 devenv shell make docs-serve
 ```
 
-Open <http://127.0.0.1:1313/>. Stable lines need their source refs locally; run `git fetch origin --tags` if the
-build reports a missing ref.
+Open <http://127.0.0.1:1313/>. Edit a page under `content/docs/` and check its live preview under `/next/docs/`.
+If a stable line reports a missing ref, check its `sourceRef` and `branch` in
+[`data/version_lines.yaml`](data/version_lines.yaml). Fetch release tags with `git fetch origin --tags`.
+For a documentation fix pinned to a commit, fetch the branch that contains it, for example
+`git fetch origin release-0.7`.
 
 ## Build strictly
 
@@ -24,18 +29,62 @@ build reports a missing ref.
 devenv shell make docs-build
 ```
 
-The build:
+The build checks `content/docs/reference/api/` against `generated/api-reference.md`. Run `make api-reference`
+to regenerate both from `api/v1alpha1`. The build extracts each pinned manual and its navigation into
+`release-lines/`, then renders the site into `public/`. It applies the [redirect ledger](redirects/README.md)
+and checks links, fragments, navigation and duplicate IDs. Git ignores both output directories.
 
-1. checks that `content/docs/reference/api/` matches `generated/api-reference.md` (`make api-reference` regenerates
-   both from `api/v1alpha1`);
-2. runs `scripts/fetch-release-lines.sh`, which extracts `website/content/_index.md`, `website/content/docs/`, and
-   `website/data/navigation.yaml` from each line with a `sourceRef` into the ignored `release-lines/` directory;
-3. builds the site into the ignored `public/` directory;
-4. writes the compatibility redirects described in `redirects/`;
-5. checks links, fragments, navigation, and duplicate IDs in the rendered HTML.
+With full Git history, the build looks up the last change to each page. Markdown pages from a release ref name
+that ref. Next and snapshot pages show their last commit only when the file matches the committed version.
+Live previews omit these page revisions because the content can change while Hugo runs. Shallow clones also
+omit them and the dates for extracted pages.
 
-With a full Git history, the build uses each page's last commit date at the pinned revision.
-In a shallow clone, extracted pages show the reading time and omit the Git date.
+## Update the renderer
+
+Make presentation changes in [kubebao/docs](https://github.com/kubebao/docs/blob/main/CONTRIBUTING.md).
+Run these commands from the operator repository root with the pinned Hugo and Go versions. Replace the example
+commit ID with the full SHA of the reviewed renderer change. The update needs access to the module and its checksums.
+
+```sh
+renderer_commit=7311eea6c6684cdbd500321abe7f40db1b72209c
+cd website
+hugo mod get "github.com/kubebao/docs@$renderer_commit"
+hugo mod tidy
+hugo mod verify
+hugo mod vendor
+cd ..
+make docs-build
+```
+
+Review and commit [`go.mod`](go.mod), [`go.sum`](go.sum) and the regenerated `_vendor/` together. The
+version in [`_vendor/modules.txt`](_vendor/modules.txt) must match `website/go.mod`. Check the changed files
+against the reviewed revision. Only `renderer/layouts` and `renderer/assets` belong in the module mount.
+Keep the operator's release selection and Pages workflow here.
+
+## Check the manual formats
+
+Hugo renders each manual page as HTML and as `index.md` from the same versioned source. The root
+`/llms.txt` lists the available operator versions. Each manual has a task index under its own prefix,
+such as `/docs/llms.txt` or `/next/docs/llms.txt`. Indexes link to canonical pages and exclude redirects.
+The HTML link and the copy button use the same file. Viewing Markdown requires no JavaScript.
+
+After `make docs-build`, check the output in `website/public/`.
+
+1. Choose a version in `llms.txt`. Follow its index to a task and confirm the release label and canonical
+   URL. For Next, check the unreleased warning. Follow a link in the procedure and verify the version.
+2. Compare the HTML article and Markdown side by side. Check step order, warnings, code indentation and
+   the boundaries between observations and writes. Preserve the exact text of every command.
+3. Compare inline code in the generated API reference with the HTML. Check the `serviceAccountName`
+   pattern in `OpenBaoRestore` on each line. Link resolution must preserve literal text such as `](`
+   in validation patterns and code blocks.
+4. Test the task from the HTML page with the keyboard. Check both the Markdown link and copy action.
+   Without clipboard access or JavaScript, the link must still work.
+
+When adding a shortcode in `kubebao/docs`, provide a plain-text rendering in `renderer/layouts/shortcodes/`
+for the `Markdown` output.
+Check the matching entry in the release line's `index.json`. Search results must use the HTML text.
+With Hugo 0.164.0, naming this format `Handbook` made search include Markdown fences and callout markup.
+Keep generated files out of the source tree.
 
 ## Version policy
 
@@ -48,8 +97,8 @@ In a shallow clone, extracted pages show the reading time and omit the Git date.
 
 `data/version_lines.yaml` pins each git-built line to a `sourceRef`: its latest release tag, or a later commit on its
 `release-X.Y` branch that carries a documentation-only fix. A snapshot line has no `sourceRef`; its tree and its
-`data/navigation_<line>.yaml` are frozen on `main`. Layouts and shared pages always come from `main`, so every line
-must render with the current templates. Docs link to shared pages with root paths, such as `/releases/0.7.0/`, so a
+`data/navigation_<line>.yaml` are frozen on `main`. Every line uses the same pinned renderer and the shared
+pages from `main`. Docs link to shared pages with root paths, such as `/releases/0.7.0/`, so a
 tree renders the same under any prefix. Patch releases update their minor line; they do not create
 a route. Each route of a retired line redirects to its final release note. `/latest/` routes redirect to the
 equivalent unprefixed stable pages.

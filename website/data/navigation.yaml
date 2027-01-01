@@ -58,6 +58,18 @@ primary:
     items:
       - title: Operations overview
         url: docs/operate/
+      - title: Incidents and recovery
+        items:
+          - title: Troubleshoot a cluster
+            url: docs/operate/troubleshoot/
+          - title: Recover from no leader
+            url: docs/operate/recover-no-leader/
+          - title: Recover a sealed cluster
+            url: docs/operate/recover-sealed/
+          - title: Resolve a legacy BlueGreen rollback
+            url: docs/operate/recover-failed-rollback/
+          - title: Recover a restore in the Unknown phase
+            url: docs/operate/restore/recover-uncertain/
       - title: Review production readiness
         url: docs/operate/production-readiness/
       - title: Routine operations
@@ -77,7 +89,7 @@ primary:
                 url: docs/operate/restore/tests/
               - title: Restore authentication
                 url: docs/operate/restore/authentication/
-          - title: Upgrade a cluster
+          - title: Upgrade the OpenBao server
             url: docs/operate/upgrades/
           - title: Upgrade the operator
             url: docs/operate/upgrade-operator/
@@ -93,35 +105,12 @@ primary:
         items:
           - title: Migrate to the kubebao.org API group
             url: docs/operate/api-group-migration/
-            items:
-              - title: Helm CLI
-                url: docs/operate/api-group-migration/helm/
-              - title: kubectl or Kustomize
-                url: docs/operate/api-group-migration/kubectl/
-              - title: Flux HelmRelease
-                url: docs/operate/api-group-migration/flux-helmrelease/
-              - title: Flux Kustomization
-                url: docs/operate/api-group-migration/flux-kustomization/
-              - title: Argo CD
-                url: docs/operate/api-group-migration/argocd/
           - title: Migrate controller JWT authentication
             url: docs/operate/controller-jwt-migration/
           - title: Migrate operator JWT verification to dynamic JWKS
             url: docs/operate/operator-jwks-migration/
           - title: Upgrade OpenBao to 2.7
             url: docs/operate/openbao-270/
-      - title: Incidents and recovery
-        items:
-          - title: Troubleshoot a cluster
-            url: docs/operate/troubleshoot/
-          - title: Recover from no leader
-            url: docs/operate/recover-no-leader/
-          - title: Recover a sealed cluster
-            url: docs/operate/recover-sealed/
-          - title: Recover a failed rollback
-            url: docs/operate/recover-failed-rollback/
-          - title: Recover an uncertain restore
-            url: docs/operate/restore/recover-uncertain/
   - title: Security
     description: Review trust boundaries and production controls.
     url: docs/security/

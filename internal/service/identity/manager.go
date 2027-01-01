@@ -10,6 +10,7 @@ import (
 	rbacv1 "k8s.io/api/rbac/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
@@ -33,14 +34,11 @@ func NewManager(c client.Client, scheme *runtime.Scheme) *Manager {
 }
 
 // Reconcile ensures the cluster ServiceAccount and RBAC resources exist.
-func (m *Manager) Reconcile(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) error {
+func (m *Manager) Reconcile(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, voters, readers int32) error {
 	if err := m.ensureServiceAccount(ctx, logger, cluster); err != nil {
 		return err
 	}
-	if err := m.ensureRBAC(ctx, logger, cluster); err != nil {
-		return err
-	}
-	return nil
+	return m.ensureRBAC(ctx, cluster, voters, readers)
 }
 
 func (m *Manager) ensureServiceAccount(ctx context.Context, _ logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) error {
@@ -76,12 +74,12 @@ func serviceAccountLabels(cluster *openbaov1alpha1.OpenBaoCluster) map[string]st
 	return labels
 }
 
-func (m *Manager) ensureRBAC(ctx context.Context, _ logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) error {
+func (m *Manager) ensureRBAC(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, voters, readers int32) error {
 	saName := resourceidentity.ServiceAccountName(cluster)
 	roleName := saName + "-role"
 	roleBindingName := saName + "-rolebinding"
 
-	podResourceNames := openBaoPodResourceNames(cluster)
+	podResourceNames := openBaoPodResourceNames(cluster, voters, readers)
 
 	role := &rbacv1.Role{
 		TypeMeta: metav1.TypeMeta{
@@ -154,72 +152,19 @@ func (m *Manager) applyResource(ctx context.Context, obj client.Object, cluster 
 	return resourceapply.ApplyOwned(ctx, m.client, m.scheme, cluster, obj)
 }
 
-func openBaoPodResourceNames(cluster *openbaov1alpha1.OpenBaoCluster) []string {
-	voterReplicas := cluster.Spec.Replicas
-	if voterReplicas < 3 {
-		voterReplicas = 3
+func openBaoPodResourceNames(cluster *openbaov1alpha1.OpenBaoCluster, voters, readers int32) []string {
+	// The accepted rollout and the live pools determine who still needs
+	// registration. Public readiness can already reflect the smaller request.
+	target := portworkload.RollingInputsFor(cluster)
+	voterReplicas := max(target.Replicas, voters, 3)
+	readReplicas := max(target.ReadReplicas, readers)
+	names := make([]string, 0, int(voterReplicas)+int(readReplicas))
+	for i := range voterReplicas {
+		names = append(names, portworkload.StableVoterPodName(cluster, i))
 	}
-
-	prefixReplicaCounts := map[string]int32{
-		portworkload.StableVoterStatefulSetName(cluster): voterReplicas,
-	}
-
-	if portworkload.EffectiveStrategy(cluster) == openbaov1alpha1.UpdateStrategyBlueGreen {
-		// Keep the original name authorized for initial BlueGreen bootstrap and
-		// RollingUpdate-to-BlueGreen transitions with an unrevisioned Blue.
-		prefixReplicaCounts[cluster.Name] = voterReplicas
-		resolvedImage := cluster.Spec.Image
-		if resolvedImage == "" {
-			resolvedImage = constants.GetOpenBaoImage(cluster.Spec.Version)
-		}
-
-		blueRevision := ""
-		if cluster.Status.BlueGreen == nil {
-			blueRevision = portworkload.OpenBaoClusterRevision(cluster.Spec.Version, resolvedImage, cluster.Spec.Replicas)
-		} else {
-			blueRevision = cluster.Status.BlueGreen.BlueRevision
-		}
-		if blueRevision != "" {
-			prefixReplicaCounts[fmt.Sprintf("%s-%s", cluster.Name, blueRevision)] = voterReplicas
-		}
-
-		if cluster.Status.BlueGreen != nil && cluster.Status.BlueGreen.GreenRevision != "" {
-			prefixReplicaCounts[fmt.Sprintf("%s-%s", cluster.Name, cluster.Status.BlueGreen.GreenRevision)] = voterReplicas
-		}
-	}
-
-	if readReplicas := readReplicaPodResourceCount(cluster); readReplicas > 0 {
-		prefixReplicaCounts[resourceidentity.ReadReplicaStatefulSetName(cluster)] = readReplicas
-	}
-
-	total := 0
-	for _, replicas := range prefixReplicaCounts {
-		total += int(replicas)
-	}
-	names := make([]string, 0, total)
-	for prefix, replicas := range prefixReplicaCounts {
-		for i := int32(0); i < replicas; i++ {
-			names = append(names, prefix+"-"+strconv.FormatInt(int64(i), 10))
-		}
+	prefix := resourceidentity.ReadReplicaStatefulSetName(cluster)
+	for i := range readReplicas {
+		names = append(names, prefix+"-"+strconv.FormatInt(int64(i), 10))
 	}
 	return names
-}
-
-func readReplicaPodResourceCount(cluster *openbaov1alpha1.OpenBaoCluster) int32 {
-	var replicas int32
-	if cluster.Spec.ReadReplicas != nil {
-		replicas = cluster.Spec.ReadReplicas.Replicas
-	}
-	if cluster.Status.ReadReplicas != nil {
-		if cluster.Status.ReadReplicas.DesiredReplicas > replicas {
-			replicas = cluster.Status.ReadReplicas.DesiredReplicas
-		}
-		if cluster.Status.ReadReplicas.ReadyReplicas > replicas {
-			replicas = cluster.Status.ReadReplicas.ReadyReplicas
-		}
-		if cluster.Status.ReadReplicas.RegisteredReplicas > replicas {
-			replicas = cluster.Status.ReadReplicas.RegisteredReplicas
-		}
-	}
-	return replicas
 }

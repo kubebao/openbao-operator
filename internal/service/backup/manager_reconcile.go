@@ -10,9 +10,7 @@ import (
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
-	"github.com/kubebao/openbao-operator/internal/platform/logging"
 	recon "github.com/kubebao/openbao-operator/internal/platform/reconcile"
-	"github.com/kubebao/openbao-operator/internal/service/opslifecycle"
 )
 
 // A stale decision must also stop follow-up work such as restore tests.
@@ -30,10 +28,9 @@ func (m *Manager) Reconcile(ctx context.Context, logger logr.Logger, cluster *op
 		}
 		return result, triggerErr
 	}
-	// Retention can start during backup finalization or resume on a later pass.
-	// A writer read failure must not delay binding or observing an existing
-	// restore test, which uses its own reader.
-	if errors.Is(err, errAzureRetentionCredentialRead) && restoreTestActive(cluster) {
+	// An invalid receipt or an unavailable retention writer must not delay
+	// an existing restore test. Its child has independent identity and access.
+	if restoreTestActive(cluster) && (errors.Is(err, errBackupReceipt) || errors.Is(err, errAzureRetentionCredentialRead)) {
 		err = errors.Join(err, m.reconcileRestoreTest(ctx, logger, cluster, time.Now().UTC()))
 	}
 	return result, errors.Join(err, triggerErr)
@@ -49,7 +46,7 @@ func (m *Manager) reconcileBackup(ctx context.Context, logger logr.Logger, clust
 	now := time.Now().UTC()
 
 	if retentionActive(cluster) {
-		m.syncBackupSizeForRetention(ctx, logger, cluster, metrics)
+		m.repairBackupSizeForRetention(ctx, logger, cluster, metrics)
 		result, err := m.reconcileRetention(ctx, logger, cluster, now)
 		if err != nil {
 			return result, err
@@ -69,14 +66,15 @@ func (m *Manager) reconcileBackup(ctx context.Context, logger logr.Logger, clust
 		if err := validateBackupHardenedConfiguration(cluster); err != nil {
 			return recon.Result{}, err
 		}
-		if err := m.syncBackupMetrics(ctx, cluster, metrics); err != nil {
+		latest, err := m.publishBackupMetrics(ctx, cluster, metrics)
+		if err != nil {
 			return recon.Result{}, err
 		}
-		if err := m.ensureBackupServiceAccount(ctx, logger, cluster); err != nil {
-			return recon.Result{}, fmt.Errorf("failed to ensure backup ServiceAccount: %w", err)
+		if err := m.repairAndPublishBackupMeasurements(ctx, cluster, metrics, latest); err != nil {
+			return recon.Result{}, err
 		}
-		if err := m.ensureBackupRBAC(ctx, logger, cluster); err != nil {
-			return recon.Result{}, fmt.Errorf("failed to ensure backup RBAC: %w", err)
+		if err := m.EnsureJobAccess(ctx, cluster); err != nil {
+			return recon.Result{}, err
 		}
 		if err := m.ensureBackupStatus(ctx, cluster); err != nil {
 			return recon.Result{}, err
@@ -90,7 +88,13 @@ func (m *Manager) reconcileBackup(ctx context.Context, logger logr.Logger, clust
 		}
 		return recon.Result{}, err
 	}
-	result, err := m.applyBackupDecision(ctx, logger, cluster, metrics, decideBackup(observation))
+	decision := decideBackup(observation)
+	result, err := m.applyBackupDecision(ctx, logger, cluster, metrics, decision)
+	// A snapshot can commit before retention fails. Only publish the
+	// duration read back from status, even on this partial success.
+	if decision.kind == backupDecisionFinalize && cluster.Status.Backup != nil {
+		metrics.syncLastDuration(cluster.Status.Backup.LastBackupDuration)
+	}
 	if err != nil {
 		return result, err
 	}
@@ -111,24 +115,6 @@ func (m *Manager) ensureBackupStatus(ctx context.Context, cluster *openbaov1alph
 
 	if _, err := m.patchBackupProgress(ctx, cluster, &openbaov1alpha1.BackupStatus{}); err != nil {
 		return fmt.Errorf("failed to initialize backup status: %w", err)
-	}
-	return nil
-}
-
-func (m *Manager) releaseBackupLock(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, contextNote string) error {
-	message := heldBackupLockMessage(cluster.Status.OperationLock)
-	if err := opslifecycle.ReleaseWithReader(ctx,
-		retentionGuardReader{Reader: m.reader, uid: cluster.UID, lockMessage: message},
-		m.client, cluster, backupOperationLock); err != nil && !opslifecycle.IsLockHeld(err) {
-		logger.Error(err, "Failed to release backup operation lock", "context", contextNote)
-		return fmt.Errorf("failed to release backup operation lock %s: %w", contextNote, err)
-	} else if err == nil {
-		logging.LogAuditEvent(logger, logging.EventOperationLockReleased, map[string]string{
-			"cluster_namespace": cluster.Namespace,
-			"cluster_name":      cluster.Name,
-			"operation":         string(openbaov1alpha1.ClusterOperationBackup),
-			"holder":            backupOperationLockHolder,
-		})
 	}
 	return nil
 }

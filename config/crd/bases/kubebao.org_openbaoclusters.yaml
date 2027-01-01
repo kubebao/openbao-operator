@@ -97,11 +97,13 @@ spec:
                             Headers is a JSON object describing headers. Must take the shape map[string][]string,
                             i.e., an object of headers, with each having one or more values.
                             Headers without values will be ignored. The operator renders this object as OpenBao's
-                            expected JSON-encoded options.headers string.
+                            expected JSON-encoded options.headers string. Values must be literal. The operator rejects
+                            env and file references, because OpenBao would read them from its own Pod.
                           x-kubernetes-preserve-unknown-fields: true
                         uri:
-                          description: URI is the URI of the remote server where the
-                            audit logs will be written.
+                          description: |-
+                            URI is the URI of the remote server where the audit logs will be written.
+                            The operator rejects env and file references.
                           minLength: 1
                           type: string
                       required:
@@ -114,6 +116,7 @@ spec:
                         If structured options (FileOptions, HTTPOptions, etc.) are provided, they take precedence.
                         OpenBao audit options are string-to-string; scalar JSON values are rendered as strings,
                         while nested objects and arrays are rejected. For HTTP headers, prefer httpOptions.headers.
+                        The operator rejects log_raw, because raw audit records contain secrets.
                       x-kubernetes-preserve-unknown-fields: true
                     path:
                       description: Path is the path of the audit device in the root
@@ -285,6 +288,88 @@ spec:
                           RestoreClusterTemplate is the supported fresh recovery target profile.
                           Administrators must prepare the destination namespace network boundary.
                         properties:
+                          auditFileStorage:
+                            description: |-
+                              AuditFileStorage mounts a pre-created ReadWriteMany claim for file audit
+                              devices in the snapshot. Use a separate claim in the destination namespace.
+                              Disposable cleanup leaves this claim and its audit records in place.
+                            properties:
+                              devices:
+                                description: |-
+                                  Devices lists the declarative file devices to keep active after unseal.
+                                  A mount alone does not preserve a declarative audit device.
+                                items:
+                                  description: |-
+                                    RestoreFileAuditDevice preserves a declarative file audit device during recovery.
+                                    Copy the path and file options from the source cluster.
+                                  properties:
+                                    description:
+                                      description: Description is the optional source
+                                        device description.
+                                      type: string
+                                    fileOptions:
+                                      description: FileOptions must point to a file
+                                        within the destination audit mount.
+                                      properties:
+                                        filePath:
+                                          description: |-
+                                            FilePath is the path to where the audit log will be written.
+                                            Special keywords: "stdout" writes to standard output, "discard" discards output.
+                                          minLength: 1
+                                          type: string
+                                        mode:
+                                          description: |-
+                                            Mode is a string containing an octal number representing the bit pattern for the file mode.
+                                            Defaults to "0600" if not specified. Set to "0000" to prevent OpenBao from modifying the file mode.
+                                          type: string
+                                      required:
+                                      - filePath
+                                      type: object
+                                    path:
+                                      description: Path identifies the device in the
+                                        root namespace.
+                                      minLength: 1
+                                      type: string
+                                    type:
+                                      description: Type must be file. Restore targets
+                                        cannot configure remote audit sinks.
+                                      enum:
+                                      - file
+                                      type: string
+                                  required:
+                                  - fileOptions
+                                  - path
+                                  - type
+                                  type: object
+                                minItems: 1
+                                type: array
+                              existingClaimName:
+                                description: ExistingClaimName names a separate ReadWriteMany
+                                  claim in the recovery namespace.
+                                maxLength: 253
+                                pattern: ^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$
+                                type: string
+                              mode:
+                                allOf:
+                                - enum:
+                                  - ManagedPVC
+                                  - ExistingPVC
+                                - enum:
+                                  - ExistingPVC
+                                description: Mode must be ExistingPVC. Disposable
+                                  cleanup leaves the claim in place.
+                                type: string
+                              mountPath:
+                                default: /openbao/audit
+                                description: MountPath must match the source mount
+                                  under /openbao/audit.
+                                pattern: ^/openbao/audit(/[^/]+)*$
+                                type: string
+                            required:
+                            - devices
+                            - existingClaimName
+                            - mode
+                            type: object
                           configuration:
                             description: Configuration configures KMS plugin behavior
                               for the target server.
@@ -1069,8 +1154,9 @@ spec:
                                     minLength: 1
                                     type: string
                                   lib:
-                                    description: Lib is the path to the PKCS#11 library
-                                      provided by the HSM vendor.
+                                    description: |-
+                                      Lib is the path to the PKCS#11 library provided by the HSM vendor. It must
+                                      be an absolute path in the image, not in a mounted volume.
                                     minLength: 1
                                     type: string
                                   mechanism:
@@ -1111,8 +1197,9 @@ spec:
                                             name:
                                               description: |-
                                                 Name is the environment variable name to expose to the OpenBao process.
-                                                Names owned by OpenBao's PKCS#11 seal configuration, such as BAO_HSM_PIN,
-                                                are managed by the operator and must not be configured here.
+                                                Use only variables of the HSM vendor. The operator rejects variables that
+                                                configure OpenBao or its container, such as BAO_HSM_PIN, and variables that
+                                                select programs or libraries, such as PATH and LD_PRELOAD.
                                               pattern: ^[A-Za-z_][A-Za-z0-9_]*$
                                               type: string
                                             secretKey:
@@ -1140,9 +1227,9 @@ spec:
                                             mounted file path for a key in spec.unseal.credentialsSecretRef.
                                           properties:
                                             name:
-                                              description: Name is the environment
-                                                variable name to expose to the OpenBao
-                                                process.
+                                              description: |-
+                                                Name is the environment variable name to expose to the OpenBao process.
+                                                The same names are rejected as in runtime.env.
                                               pattern: ^[A-Za-z_][A-Za-z0-9_]*$
                                               type: string
                                             secretKey:
@@ -1162,7 +1249,8 @@ spec:
                                         description: |-
                                           LibraryPath sets LD_LIBRARY_PATH for the OpenBao process. Use this when
                                           the configured PKCS#11 module depends on sibling vendor libraries that
-                                          are not in the image's default dynamic linker search path.
+                                          are not in the image's default dynamic linker search path. Every directory
+                                          must be an absolute path in the image, not in a mounted volume.
                                         type: string
                                     type: object
                                   slot:
@@ -3138,7 +3226,7 @@ spec:
               operatorImageVerification:
                 description: |-
                   OperatorImageVerification configures supply chain security checks for operator-managed helper images
-                  (init container and backup/upgrade/restore executors) and custom BlueGreen validation-hook images.
+                  (init container and backup, upgrade and restore executors).
                   Helper images are typically signed by the operator project (e.g., kubebao/openbao-operator)
                   rather than the OpenBao upstream project.
                   If omitted, helper image verification does not fall back to ImageVerification.
@@ -3366,6 +3454,7 @@ spec:
                   replicas:
                     description: Replicas is the desired number of permanent non-voters.
                     format: int32
+                    maximum: 100
                     minimum: 0
                     type: integer
                   service:
@@ -4777,6 +4866,7 @@ spec:
                 description: Replicas is the desired number of quorum-carrying voter
                   Pods.
                 format: int32
+                maximum: 15
                 minimum: 1
                 type: integer
               resources:
@@ -5183,19 +5273,6 @@ spec:
                             maxItems: 32
                             type: array
                             x-kubernetes-list-type: set
-                          upgrade:
-                            description: Upgrade lists additional upgrade Job ServiceAccount
-                              subjects.
-                            items:
-                              description: |-
-                                KubernetesServiceAccountSubject is the exact subject claim in a projected
-                                Kubernetes ServiceAccount token.
-                              maxLength: 340
-                              pattern: ^system:serviceaccount:[a-z0-9]([-a-z0-9]*[a-z0-9])?:[a-z0-9]([-a-z0-9.]*[a-z0-9])?$
-                              type: string
-                            maxItems: 32
-                            type: array
-                            x-kubernetes-list-type: set
                         type: object
                       audience:
                         description: |-
@@ -5269,11 +5346,13 @@ spec:
                                     Headers is a JSON object describing headers. Must take the shape map[string][]string,
                                     i.e., an object of headers, with each having one or more values.
                                     Headers without values will be ignored. The operator renders this object as OpenBao's
-                                    expected JSON-encoded options.headers string.
+                                    expected JSON-encoded options.headers string. Values must be literal. The operator rejects
+                                    env and file references, because OpenBao would read them from its own Pod.
                                   x-kubernetes-preserve-unknown-fields: true
                                 uri:
-                                  description: URI is the URI of the remote server
-                                    where the audit logs will be written.
+                                  description: |-
+                                    URI is the URI of the remote server where the audit logs will be written.
+                                    The operator rejects env and file references.
                                   minLength: 1
                                   type: string
                               required:
@@ -6161,8 +6240,9 @@ spec:
                         minLength: 1
                         type: string
                       lib:
-                        description: Lib is the path to the PKCS#11 library provided
-                          by the HSM vendor.
+                        description: |-
+                          Lib is the path to the PKCS#11 library provided by the HSM vendor. It must
+                          be an absolute path in the image, not in a mounted volume.
                         minLength: 1
                         type: string
                       mechanism:
@@ -6203,8 +6283,9 @@ spec:
                                 name:
                                   description: |-
                                     Name is the environment variable name to expose to the OpenBao process.
-                                    Names owned by OpenBao's PKCS#11 seal configuration, such as BAO_HSM_PIN,
-                                    are managed by the operator and must not be configured here.
+                                    Use only variables of the HSM vendor. The operator rejects variables that
+                                    configure OpenBao or its container, such as BAO_HSM_PIN, and variables that
+                                    select programs or libraries, such as PATH and LD_PRELOAD.
                                   pattern: ^[A-Za-z_][A-Za-z0-9_]*$
                                   type: string
                                 secretKey:
@@ -6232,8 +6313,9 @@ spec:
                                 mounted file path for a key in spec.unseal.credentialsSecretRef.
                               properties:
                                 name:
-                                  description: Name is the environment variable name
-                                    to expose to the OpenBao process.
+                                  description: |-
+                                    Name is the environment variable name to expose to the OpenBao process.
+                                    The same names are rejected as in runtime.env.
                                   pattern: ^[A-Za-z_][A-Za-z0-9_]*$
                                   type: string
                                 secretKey:
@@ -6253,7 +6335,8 @@ spec:
                             description: |-
                               LibraryPath sets LD_LIBRARY_PATH for the OpenBao process. Use this when
                               the configured PKCS#11 module depends on sibling vendor libraries that
-                              are not in the image's default dynamic linker search path.
+                              are not in the image's default dynamic linker search path. Every directory
+                              must be an absolute path in the image, not in a mounted volume.
                             type: string
                         type: object
                       slot:
@@ -6410,29 +6493,18 @@ spec:
                 description: |-
                   Upgrade configures upgrade operations.
 
-                  Built-in upgrade executor Jobs authenticate with JWT auth using the
-                  upgrade ServiceAccount (<cluster-name>-upgrade-serviceaccount). If
-                  spec.selfInit.oidc.enabled is true during initial SelfInit bootstrap and
-                  spec.upgrade.jwtAuthRole is empty, the operator creates the default
-                  "openbao-operator-upgrade" role. Already-initialized clusters must keep
-                  that role or configure spec.upgrade.jwtAuthRole explicitly.
-
-                  Pre-upgrade snapshots use spec.backup configuration and backup
-                  authentication rather than spec.upgrade credentials.
+                  The controller steps down the Raft leader before it replaces that voter.
+                  Pre-upgrade snapshots use the configuration and authentication of
+                  spec.backup.
                 properties:
                   blueGreen:
-                    description: BlueGreen configures the behavior when Strategy is
-                      BlueGreen.
+                    description: |-
+                      BlueGreen is retired. Remove this field after the previous operator
+                      accepts RollingUpdate.
                     properties:
                       autoPromote:
                         default: true
-                        description: |-
-                          AutoPromote controls whether newly started blue/green upgrades
-                          automatically switch traffic and delete the old cluster after sync.
-                          If false when an upgrade starts, that upgrade stays in the Syncing
-                          phase waiting for an explicit promotion request via spec.upgrade.requests.promote.
-                          Changing this field while an upgrade is already in progress affects only
-                          future upgrades.
+                        description: AutoPromote records the previous promotion setting.
                         type: boolean
                       autoRollback:
                         description: AutoRollback configures automatic rollback behavior.
@@ -6472,8 +6544,8 @@ spec:
                           Requires spec.backup to be configured.
                         type: boolean
                       verification:
-                        description: VerificationConfig allows defining custom health
-                          checks before promotion.
+                        description: VerificationConfig preserves legacy BlueGreen
+                          checks for existing objects.
                         properties:
                           minSyncDuration:
                             description: |-
@@ -6481,14 +6553,8 @@ spec:
                               for at least this duration before promotion (e.g., "5m").
                             type: string
                           prePromotionHook:
-                            description: |-
-                              PrePromotionHook specifies a Job template to run before promoting Green.
-                              The job must complete successfully (exit 0) for promotion to proceed.
-                              If the job fails, the operator either aborts or rolls back automatically
-                              when blueGreen.autoRollback.onValidationFailure is enabled; otherwise it
-                              holds for manual resolution.
-                              The operator assigns the hook a stable identity for each upgrade attempt.
-                              It does not recreate a missing Job after Job creation is committed.
+                            description: PrePromotionHook records the retired validation
+                              Job template.
                             properties:
                               args:
                                 description: Args are arguments passed to the command.
@@ -6518,40 +6584,6 @@ spec:
                     required:
                     - autoPromote
                     type: object
-                  image:
-                    description: |-
-                      Image is the container image to use for upgrade operations.
-
-                      This image is used by Kubernetes Jobs created during upgrades (for example, blue/green
-                      cluster orchestration actions). The executor runs inside the tenant namespace and
-                      authenticates to OpenBao using a projected ServiceAccount token (JWT auth).
-
-                      If not specified, OPERATOR_UPGRADE_IMAGE can supply a complete image reference, including a digest.
-                      Otherwise, defaults to "<repo>:X.Y.Z" where <repo> is derived from OPERATOR_UPGRADE_IMAGE_REPOSITORY
-                      (default: "ghcr.io/kubebao/openbao-upgrade") and the tag matches OPERATOR_VERSION.
-                    type: string
-                  jwtAuthRole:
-                    description: |-
-                      JWTAuthRole is the name of the JWT Auth role configured in OpenBao
-                      for upgrade executor Jobs. The executor authenticates with a projected
-                      ServiceAccount token from <cluster-name>-upgrade-serviceaccount.
-
-                      The role must be configured in OpenBao and must grant the permissions
-                      required by the selected upgrade strategy, including:
-                      - "read" capability on sys/health
-                      - "sudo" and "update" capability on sys/step-down
-                      - "read" capability on sys/storage/raft/autopilot/state
-                      - for Blue/Green, raft join/configuration/remove-peer/promote/demote operations
-                      The role must bind to the upgrade ServiceAccount (<cluster-name>-upgrade-serviceaccount),
-                      which is automatically created by the operator.
-
-                      If OIDC is enabled during initial SelfInit bootstrap and this field is
-                      empty, a default role named "openbao-operator-upgrade" will be created.
-                      For already-initialized clusters, configure this role explicitly or keep
-                      the default role created during initial bootstrap.
-
-                      This is the supported authentication mechanism for built-in upgrade orchestration.
-                    type: string
                   preUpgradeSnapshot:
                     description: |-
                       PreUpgradeSnapshot, when true, triggers a backup before any upgrade.
@@ -6571,40 +6603,31 @@ spec:
                       upgrade workflow. The operator acts only when a request value changes.
                     properties:
                       promote:
-                        description: |-
-                          Promote requests promotion of a held blue/green upgrade when changed to a
-                          new non-empty value while spec.upgrade.blueGreen.autoPromote=false.
-
-                          The operator compares this value against
-                          status.upgradeRequests.lastHandledPromote and acts only when the value
-                          changes. Recommended value is an RFC3339 timestamp string.
+                        description: Promote records a retired request. Remove it
+                          before upgrading.
                         minLength: 1
                         type: string
                       retry:
                         description: |-
-                          Retry requests another attempt at a failed rolling upgrade.
-                          For an older attempt without an execution ID, a new value also permits
-                          deletion of a matching step-down Job without checking its creation time.
-                          During a target change or completion, the request only authorizes cleanup.
+                          Retry requests another attempt after a failed rolling upgrade or snapshot.
+                          For a failed snapshot, correct the cause and set a new value. The operator
+                          keeps the original upgrade target and reserves a new snapshot Job.
 
                           Use a non-empty value that differs from status.upgradeRequests.lastHandledRetry,
                           such as an RFC3339 timestamp.
                         minLength: 1
                         type: string
                       rollback:
-                        description: |-
-                          Rollback requests a manual abort or rollback of the current blue/green
-                          upgrade when changed to a new non-empty value.
-
-                          The operator compares this value against
-                          status.upgradeRequests.lastHandledRollback and acts only when the value
-                          changes. Recommended value is an RFC3339 timestamp string.
+                        description: Rollback records a retired request. Remove it
+                          before upgrading.
                         minLength: 1
                         type: string
                     type: object
                   strategy:
                     default: RollingUpdate
-                    description: Strategy defines the update strategy to use.
+                    description: |-
+                      Strategy must be RollingUpdate. Existing BlueGreen installations must
+                      switch on a compatible operator before upgrading.
                     enum:
                     - RollingUpdate
                     - BlueGreen
@@ -6676,13 +6699,12 @@ spec:
                   example "prod-cluster-0".
                 type: string
               adminOps:
-                description: AdminOps holds signals owned by the adminops controller
-                  (upgrade + backup).
+                description: AdminOps reports errors from the backup and upgrade workflows.
                 nullable: true
                 properties:
                   lastError:
-                    description: LastError is the last adminops-controller error observed
-                      for this cluster.
+                    description: LastError records a backup or upgrade reconciliation
+                      error.
                     nullable: true
                     properties:
                       at:
@@ -6736,6 +6758,20 @@ spec:
                     description: LastBackupTime is the timestamp of the last successful
                       backup.
                     format: date-time
+                    type: string
+                  lastFailedJobCreationTime:
+                    description: LastFailedJobCreationTime orders failed Jobs after
+                      Kubernetes deletes the last counted Job.
+                    format: date-time
+                    type: string
+                  lastFailedJobName:
+                    description: LastFailedJobName breaks ties between failed Jobs
+                      created in the same second.
+                    type: string
+                  lastFailedJobUID:
+                    description: |-
+                      LastFailedJobUID identifies the latest failed backup Job counted in
+                      consecutiveFailures. A successful backup clears it.
                     type: string
                   lastFailureMessage:
                     description: LastFailureMessage is the detailed message for the
@@ -7153,8 +7189,9 @@ spec:
                     type: integer
                 type: object
               blueGreen:
-                description: BlueGreen tracks the state of blue/green upgrades (if
-                  enabled).
+                description: |-
+                  BlueGreen preserves the previous operator’s voter identity. A switch to
+                  RollingUpdate must finish on a compatible operator before an upgrade.
                 properties:
                   blueControllerRevision:
                     description: |-
@@ -7200,7 +7237,7 @@ spec:
                       GreenVersion records the Green target version or a verified change
                       to the spelling of the running version. After promotion, it remains
                       set in Idle until status.currentVersion records the promoted version.
-                      In Idle with GreenImage set, AdminOps clears both fields after Status
+                      In Idle with GreenImage set, Lifecycle clears both fields after it
                       accepts the spelling or the request changes.
                     type: string
                   jobFailureCount:
@@ -7215,10 +7252,9 @@ spec:
                     type: string
                   manualPromotionRequired:
                     description: |-
-                      ManualPromotionRequired snapshots whether the current in-flight blue/green
-                      upgrade requires an explicit spec.upgrade.requests.promote request before
-                      promotion can proceed. It is derived from spec.upgrade.blueGreen.autoPromote
-                      when the upgrade starts.
+                      ManualPromotionRequired records whether the operator needs approval
+                      to promote Green. After the operator requires approval, enabling
+                      automatic promotion cannot remove this requirement for the attempt.
                     type: boolean
                   operationID:
                     description: OperationID identifies the current blue/green upgrade
@@ -7428,9 +7464,192 @@ spec:
                 x-kubernetes-list-map-keys:
                 - type
                 x-kubernetes-list-type: map
+              controllerState:
+                description: |-
+                  ControllerState holds recovery checkpoints for the operator. Clients
+                  use conditions and operation results to monitor the cluster.
+                properties:
+                  backup:
+                    description: Backup identifies the Job reserved by the current
+                      backup owner.
+                    properties:
+                      jobName:
+                        description: JobName is the exact name in the cluster namespace.
+                        maxLength: 253
+                        minLength: 1
+                        type: string
+                      submitting:
+                        description: |-
+                          Submitting prevents a second submission until the operator observes the
+                          owned Job, confirms that creation failed, or stops waiting for the Job.
+                        type: boolean
+                    required:
+                    - jobName
+                    type: object
+                  installation:
+                    description: Installation records the commitments needed to repair
+                      lost resources.
+                    properties:
+                      networkGrants:
+                        description: |-
+                          NetworkGrants identifies the accepted routes in both ordinary network
+                          policies. A repair can restore a route only if it is still authorized.
+                        items:
+                          pattern: ^v1:[a-f0-9]{64}$
+                          type: string
+                        maxItems: 1024
+                        type: array
+                        x-kubernetes-list-type: atomic
+                      readers:
+                        description: Readers identifies the last settled read replica
+                          pool.
+                        properties:
+                          generation:
+                            description: Generation is the observed StatefulSet generation.
+                            format: int64
+                            minimum: 1
+                            type: integer
+                          joined:
+                            description: |-
+                              Joined records that the installed voters joined an existing cluster
+                              without the bootstrap configuration. Recovery must preserve that choice.
+                            type: boolean
+                          recoveryID:
+                            description: |-
+                              RecoveryID binds the resolved images and retained storage to the
+                              cluster request that the pool has adopted.
+                            pattern: ^v1:[a-f0-9]{64}$
+                            type: string
+                          requestGeneration:
+                            description: RequestGeneration identifies the adopted
+                              cluster request.
+                            format: int64
+                            minimum: 1
+                            type: integer
+                          statefulSetUID:
+                            description: StatefulSetUID identifies the observed StatefulSet
+                              incarnation.
+                            minLength: 1
+                            type: string
+                        required:
+                        - generation
+                        - recoveryID
+                        - requestGeneration
+                        - statefulSetUID
+                        type: object
+                      voters:
+                        description: Voters identifies the last settled voter pool.
+                        properties:
+                          generation:
+                            description: Generation is the observed StatefulSet generation.
+                            format: int64
+                            minimum: 1
+                            type: integer
+                          joined:
+                            description: |-
+                              Joined records that the installed voters joined an existing cluster
+                              without the bootstrap configuration. Recovery must preserve that choice.
+                            type: boolean
+                          recoveryID:
+                            description: |-
+                              RecoveryID binds the resolved images and retained storage to the
+                              cluster request that the pool has adopted.
+                            pattern: ^v1:[a-f0-9]{64}$
+                            type: string
+                          requestGeneration:
+                            description: RequestGeneration identifies the adopted
+                              cluster request.
+                            format: int64
+                            minimum: 1
+                            type: integer
+                          statefulSetUID:
+                            description: StatefulSetUID identifies the observed StatefulSet
+                              incarnation.
+                            minLength: 1
+                            type: string
+                        required:
+                        - generation
+                        - recoveryID
+                        - requestGeneration
+                        - statefulSetUID
+                        type: object
+                    type: object
+                  rolling:
+                    description: Rolling records the accepted workload and any pending
+                      recovery point.
+                    properties:
+                      attempt:
+                        description: Attempt identifies this acceptance across retries
+                          of the status write.
+                        type: string
+                      fromVersion:
+                        description: FromVersion identifies the serving version at
+                          acceptance.
+                        type: string
+                      poolUID:
+                        description: PoolUID identifies the StatefulSet that must
+                          still serve the voters.
+                        type: string
+                      snapshotComplete:
+                        description: SnapshotComplete records success independently
+                          of Job retention.
+                        type: boolean
+                      snapshotJob:
+                        description: SnapshotJob reserves the required recovery point
+                          before submission.
+                        type: string
+                      snapshotPolicy:
+                        description: |-
+                          SnapshotPolicy identifies the requested backup inputs without the
+                          schedule or retention of periodic backups.
+                        type: string
+                      snapshotRetry:
+                        description: |-
+                          SnapshotRetry identifies the retry request in effect when the operator
+                          reserved this Job. A failed Job needs a different request to try again.
+                        type: string
+                      snapshotStopping:
+                        description: |-
+                          SnapshotStopping prevents a cancelled Job from authorizing the rollout
+                          even if the request changes back before the worker exits.
+                        type: boolean
+                      snapshotUID:
+                        description: SnapshotUID binds observations to one instance
+                          of the reserved Job.
+                        type: string
+                      targetHash:
+                        description: TargetHash binds recovery to the transition,
+                          excluding voter resources and placement.
+                        type: string
+                      targetVersion:
+                        description: TargetVersion identifies the proposed OpenBao
+                          version.
+                        type: string
+                    required:
+                    - attempt
+                    - fromVersion
+                    - poolUID
+                    - targetHash
+                    - targetVersion
+                    type: object
+                  servingVoters:
+                    description: ServingVoters retains the serving pool across operations
+                      and strategy changes.
+                    properties:
+                      revision:
+                        description: |-
+                          Revision is the suffix of the serving StatefulSet name. An empty
+                          suffix selects the original StatefulSet named after the cluster.
+                        type: string
+                    required:
+                    - revision
+                    type: object
+                type: object
               currentVersion:
-                description: CurrentVersion is the OpenBao version currently running
-                  on the cluster.
+                description: |-
+                  CurrentVersion is the version that Lifecycle established at installation
+                  or confirmed after the last completed upgrade. Individual voters can run
+                  different versions during an upgrade.
                 type: string
               initialized:
                 description: |-
@@ -7438,12 +7657,75 @@ spec:
                   This is set to true after the first pod is initialized using bao operator init
                   or after self-initialization completes.
                 type: boolean
+              lastUpgrade:
+                description: |-
+                  LastUpgrade is the most recent attempt with a confirmed outcome. It
+                  remains visible when a later attempt starts.
+                properties:
+                  executionID:
+                    description: |-
+                      ExecutionID identifies the attempt within one cluster UID. A retry has
+                      a new ID.
+                    type: string
+                  finishedAt:
+                    description: FinishedAt records when the operator confirmed this
+                      outcome.
+                    format: date-time
+                    type: string
+                  fromVersion:
+                    description: FromVersion is the installed version at the start
+                      of the attempt.
+                    type: string
+                  outcome:
+                    description: Outcome applies only to this attempt.
+                    enum:
+                    - Succeeded
+                    - Failed
+                    - Cancelled
+                    type: string
+                  reason:
+                    description: Reason identifies a reported failure.
+                    type: string
+                  targetVersion:
+                    description: TargetVersion is the accepted version, even if spec.version
+                      changes.
+                    type: string
+                required:
+                - executionID
+                - fromVersion
+                - outcome
+                - targetVersion
+                type: object
+                x-kubernetes-map-type: atomic
               observedGeneration:
                 description: |-
                   ObservedGeneration is the most recent metadata.generation that has been
                   reconciled into this status.
                 format: int64
                 type: integer
+              openbao:
+                description: OpenBao reports observations from the active voter pool.
+                properties:
+                  initialized:
+                    description: |-
+                      Initialized is true once the operator confirms initialization. Before
+                      confirmation, false requires all active voters to report uninitialized.
+                    type: boolean
+                  reportedLeader:
+                    description: |-
+                      ReportedLeader names the only voter reporting active leadership. This
+                      observation does not establish Raft quorum.
+                    type: string
+                  sealedReplicas:
+                    description: SealedReplicas counts sealed voters when every active
+                      voter reports seal state.
+                    format: int32
+                    type: integer
+                  version:
+                    description: Version is the unambiguous version reported by every
+                      active voter.
+                    type: string
+                type: object
               operationLock:
                 description: |-
                   OperationLock prevents concurrent long-running operations (upgrade/backup/restore)
@@ -7475,6 +7757,11 @@ spec:
                       lock during reconciliation.
                     format: date-time
                     type: string
+                  requestUID:
+                    description: |-
+                      RequestUID identifies the resource that owns this operation. Reusing
+                      a request name does not transfer ownership to the new object.
+                    type: string
                 type: object
                 x-kubernetes-map-type: atomic
               phase:
@@ -7492,29 +7779,26 @@ spec:
                 nullable: true
                 properties:
                   desiredReplicas:
-                    description: DesiredReplicas is the desired number of read replicas.
+                    description: DesiredReplicas reflects spec.readReplicas.replicas.
                     format: int32
                     type: integer
                   healthyReplicas:
-                    description: |-
-                      HealthyReplicas is the number of read-replica peers that are currently
-                      healthy according to the Raft Autopilot state endpoint.
+                    description: HealthyReplicas counts non-voting readers that Raft
+                      Autopilot reports as healthy.
                     format: int32
                     type: integer
                   readyReplicas:
-                    description: ReadyReplicas is the number of Ready read-replica
-                      Pods observed.
+                    description: ReadyReplicas counts Ready reader Pods in the current
+                      StatefulSet.
                     format: int32
                     type: integer
                   registeredReplicas:
-                    description: |-
-                      RegisteredReplicas is the number of observed non-voter peers registered in
-                      Raft membership.
+                    description: RegisteredReplicas counts readers registered as non-voters
+                      in Raft.
                     format: int32
                     type: integer
                   storage:
-                    description: Storage captures read-replica-specific storage observation
-                      state.
+                    description: Storage describes the data claims for read replicas.
                     properties:
                       boundPVCs:
                         description: BoundPVCs is the number of observed data PVCs
@@ -7573,14 +7857,14 @@ spec:
                 type: boolean
               upgrade:
                 description: |-
-                  Upgrade tracks the state of an in-progress upgrade (if any).
-                  When non-nil, an upgrade is in progress and the UpgradeManager is orchestrating
-                  the pod-by-pod rolling update with leader step-down.
+                  Upgrade is the rolling recovery checkpoint. For progress, read the
+                  Upgrading condition. The checkpoint can remain after an attempt
+                  finishes or fails.
                 properties:
                   completedAt:
                     description: |-
                       CompletedAt records when the target workload passed the final rollout checks.
-                      AdminOps retains this checkpoint until the status controller publishes the target version.
+                      Lifecycle records this timestamp and the accepted version together before it releases the lock.
                     format: date-time
                     type: string
                   completedPods:
@@ -7591,8 +7875,9 @@ spec:
                       type: integer
                     type: array
                   currentPartition:
-                    description: CurrentPartition is the current StatefulSet partition
-                      value.
+                    description: |-
+                      CurrentPartition counts voters not yet observed Ready on the accepted revision.
+                      Older controllers reported the StatefulSet partition here.
                     format: int32
                     type: integer
                   executionID:
@@ -7604,7 +7889,7 @@ spec:
                   failure:
                     description: |-
                       Failure is the structured rolling-upgrade failure status.
-                      When Failure.Reason is non-empty, the upgrade is considered failed.
+                      The upgrade has failed if Failure.Reason contains a non-whitespace character.
                     nullable: true
                     properties:
                       at:
@@ -7622,9 +7907,93 @@ spec:
                   fromVersion:
                     description: FromVersion is the version being upgraded from.
                     type: string
+                  inputs:
+                    description: |-
+                      Inputs preserves the accepted request while a later edit waits in spec.
+                      Older attempts can omit it.
+                    properties:
+                      image:
+                        description: Image is the submitted image reference before
+                          digest resolution.
+                        type: string
+                      readReplicas:
+                        description: ReadReplicas is the number of readers that must
+                          converge before a voter can change.
+                        format: int32
+                        minimum: 0
+                        type: integer
+                      readerSource:
+                        description: ReaderSource identifies the reader template before
+                          this transition.
+                        type: string
+                      readerTarget:
+                        description: ReaderTarget verifies the proposed or published
+                          reader template.
+                        type: string
+                      readerUID:
+                        description: ReaderUID identifies the serving reader StatefulSet.
+                        type: string
+                      readinessSeconds:
+                        description: ReadinessSeconds bounds the reader and voter
+                          rollout from startedAt.
+                        format: int64
+                        type: integer
+                      replicas:
+                        description: |-
+                          Replicas counts the voters that must finish this upgrade. A pending
+                          reduction can make this count higher than spec.replicas.
+                        format: int32
+                        minimum: 1
+                        type: integer
+                      resolvedImage:
+                        description: ResolvedImage is the server image selected by
+                          the image policy.
+                        type: string
+                      resolvedInitImage:
+                        description: ResolvedInitImage is the configuration renderer
+                          selected by the image policy.
+                        type: string
+                      snapshotPolicy:
+                        description: SnapshotPolicy identifies the backup inputs accepted
+                          with the recovery point.
+                        type: string
+                      snapshotUID:
+                        description: SnapshotUID identifies the completed pre-upgrade
+                          Job, even after cleanup.
+                        type: string
+                      transitionHash:
+                        description: TransitionHash identifies the authorized workload
+                          inputs across voter placement edits.
+                        type: string
+                      voterCorrection:
+                        description: VoterCorrection permits a retry to replace a
+                          published target with mixed voter revisions.
+                        type: boolean
+                      voterFence:
+                        description: VoterFence invalidates conditional writes for
+                          an earlier proposal.
+                        type: string
+                      voterSource:
+                        description: VoterSource identifies the voter template before
+                          this transition.
+                        type: string
+                      voterTarget:
+                        description: VoterTarget verifies the proposed or published
+                          voter template.
+                        type: string
+                      voterUID:
+                        description: VoterUID identifies the serving voter StatefulSet.
+                        type: string
+                    required:
+                    - image
+                    - readReplicas
+                    - replicas
+                    type: object
                   lastStepDownTime:
-                    description: LastStepDownTime records when the last leader step-down
-                      was performed.
+                    description: |-
+                      LastStepDownTime records when the controller first asked the voter being
+                      replaced to step down as leader. The operator clears it when that voter
+                      is upgraded.
                     format: date-time
                     type: string
                   preUpgradeSnapshotJobName:
@@ -7665,14 +8034,35 @@ spec:
                       value that the operator has handled.
                     type: string
                 type: object
+              voters:
+                description: Voters reports the active voter pool separately from
+                  read replicas.
+                properties:
+                  publishedReplicas:
+                    description: |-
+                      PublishedReplicas is the size of the active voter pool published to Kubernetes.
+                      During a resize, this can differ from both spec.replicas and the upgrade target.
+                      A missing value means the operator could not confirm the publication.
+                    format: int32
+                    minimum: 1
+                    type: integer
+                  readyReplicas:
+                    description: ReadyReplicas counts Ready replicas reported by the
+                      active StatefulSet.
+                    format: int32
+                    type: integer
+                  updatedReplicas:
+                    description: UpdatedReplicas counts Pods on the published template,
+                      regardless of readiness.
+                    format: int32
+                    type: integer
+                type: object
               workload:
-                description: Workload holds signals owned by the workload controller
-                  (infrastructure reconciliation).
+                description: Workload records infrastructure reconciliation progress.
                 nullable: true
                 properties:
                   lastError:
-                    description: LastError is the last workload-controller error observed
-                      for this cluster.
+                    description: LastError records a workload reconciliation error.
                     nullable: true
                     properties:
                       at:

@@ -30,7 +30,3 @@ func statefulSetNameForSpec(cluster *openbaov1alpha1.OpenBaoCluster, spec Statef
 func configMapNameForSpec(cluster *openbaov1alpha1.OpenBaoCluster, spec StatefulSetSpec) string {
 	return resourceidentity.ConfigMapNameForPoolWithRevision(cluster, spec.Pool, spec.Revision)
 }
-
-func int32Ptr(v int32) *int32 {
-	return &v
-}

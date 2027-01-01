@@ -60,13 +60,6 @@ func DescribeStorageIdentity(target openbaov1alpha1.BackupTarget, serviceAccount
 	}
 }
 
-// ConditionSummary returns a durable status-oriented description of how backup
-// or restore storage access is expected to work for the generated Job
-// ServiceAccount and pod template.
-func ConditionSummary(target openbaov1alpha1.BackupTarget, serviceAccountName string) string {
-	return DescribeStorageIdentity(target, serviceAccountName).Message
-}
-
 // IdentityConfigurationEventMessage returns a human-readable event message for
 // backup or restore workloads when the target relies on workload identity,
 // projected web identity, or the provider default chain.

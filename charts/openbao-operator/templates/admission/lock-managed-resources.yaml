@@ -6,7 +6,7 @@ metadata:
   labels:
     {{- include "openbao-operator.labels" . | nindent 4 }}
   annotations:
-    openbao.org/admission-policy-fingerprint: sha256:39b5d0f72c0dd3d4d61caab2757d80998a2e3c02776bc20339ada196942ebf8b
+    openbao.org/admission-policy-fingerprint: sha256:d76c72e15818e1ecef28123cdfe1e788523d397361911741808c0f1b66ae119e
 spec:
   failurePolicy: Fail
   matchConstraints:
@@ -446,7 +446,7 @@ spec:
           ((oldObject.metadata.labels["openbao.org/component"] == "openbaocluster" &&
               ref.apiVersion == "apps/v1" && ref.kind == "StatefulSet") ||
             (oldObject.metadata.labels["openbao.org/component"] in
-              ["backup", "restore", "upgrade", "upgrade-snapshot", "validation-hook"] &&
+              ["backup", "restore", "upgrade-snapshot"] &&
               ref.apiVersion == "batch/v1" && ref.kind == "Job"))) &&
         object.spec == oldObject.spec && (has(object.status) == has(oldObject.status) && (!has(object.status) || object.status == oldObject.status)) && has(object.metadata.labels) && object.metadata.labels == oldObject.metadata.labels && has(object.metadata.ownerReferences) && object.metadata.ownerReferences == oldObject.metadata.ownerReferences && (has(object.metadata.finalizers) == has(oldObject.metadata.finalizers) &&
           (!has(object.metadata.finalizers) || object.metadata.finalizers == oldObject.metadata.finalizers)) &&

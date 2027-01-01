@@ -17,12 +17,10 @@ const (
 	// The API migration suite uses this same image with 2.6 plugin registration.
 	softHSMOpenBaoVersion = "2.6.5"
 
-	// Both single-hop strategies use the same patch pair. Separate scenarios
+	// The rolling upgrade uses a patch pair. Separate scenarios
 	// cover the 2.6 to 2.7 migration and the pre-2.6 protocol boundary.
-	defaultUpgradeFromVersion          = "2.7.2"
-	defaultUpgradeToVersion            = defaultOpenBaoVersion
-	defaultBlueGreenUpgradeFromVersion = defaultUpgradeFromVersion
-	defaultBlueGreenUpgradeToVersion   = defaultUpgradeToVersion
+	defaultUpgradeFromVersion = "2.7.2"
+	defaultUpgradeToVersion   = defaultOpenBaoVersion
 )
 
 var (
@@ -50,27 +48,8 @@ func init() {
 	apiServerCIDR = strings.TrimSpace(os.Getenv("E2E_API_SERVER_CIDR"))
 }
 
-func blueGreenUpgradeFromVersion() string {
-	return envOrDefault(
-		"E2E_BLUEGREEN_UPGRADE_FROM_VERSION",
-		envOrDefault("E2E_UPGRADE_FROM_VERSION", defaultBlueGreenUpgradeFromVersion),
-	)
-}
-
-func blueGreenUpgradeToVersion() string {
-	return envOrDefault(
-		"E2E_BLUEGREEN_UPGRADE_TO_VERSION",
-		envOrDefault("E2E_UPGRADE_TO_VERSION", defaultBlueGreenUpgradeToVersion),
-	)
-}
-
 // twoStepUpgradeVersions is independent of the single-hop upgrade overrides.
 func twoStepUpgradeVersions() ([3]string, error) {
 	sequence := envOrDefault("E2E_UPGRADE_SEQUENCE", upgradeversions.DefaultSequence)
 	return upgradeversions.Parse(sequence)
-}
-
-func strategySwitchUpgradeVersions() ([3]string, error) {
-	sequence := envOrDefault("E2E_UPGRADE_SEQUENCE", upgradeversions.DefaultSequence)
-	return upgradeversions.ParseStrategySwitch(sequence)
 }

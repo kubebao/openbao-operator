@@ -9,6 +9,7 @@ import (
 	"github.com/kubebao/openbao-operator/internal/adapter/openbao"
 	"github.com/kubebao/openbao-operator/internal/platform/openbaotls"
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 )
 
 func readTargetHealth(ctx context.Context, config portopenbao.ClientConfig) (*portopenbao.HealthStatus, error) {
@@ -39,7 +40,7 @@ func (m *Manager) targetHealth(ctx context.Context, cluster *openbaov1alpha1.Ope
 	config.TLSServerName = portopenbao.ComputeTLSServerName(cluster)
 
 	var leader *activeTargetVoter
-	statefulSetName := restoreTargetStatefulSetName(cluster)
+	statefulSetName := portworkload.StableVoterStatefulSetName(cluster)
 	for i := int32(0); i < cluster.Spec.Replicas; i++ {
 		podName := fmt.Sprintf("%s-%d", statefulSetName, i)
 		config.BaseURL = fmt.Sprintf("https://%s.%s.%s.svc:8200", podName, cluster.Name, cluster.Namespace)

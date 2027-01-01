@@ -7,7 +7,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/go-logr/logr"
 	"github.com/stretchr/testify/require"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -19,10 +18,10 @@ import (
 	"github.com/kubebao/openbao-operator/internal/app/openbaocluster"
 	"github.com/kubebao/openbao-operator/internal/app/openbaocluster/adminopsstatus"
 	"github.com/kubebao/openbao-operator/internal/port/adminops"
-	"github.com/kubebao/openbao-operator/internal/service/upgrade"
 )
 
 func TestAdminOpsFinalPatchPreservesConcurrentRestore(t *testing.T) {
+	t.Parallel()
 	baseWriter, err := client.NewWithWatch(cfg, client.Options{Scheme: k8sScheme})
 	require.NoError(t, err)
 	completedAt := metav1.NewTime(time.Now().UTC().Truncate(time.Second))
@@ -92,7 +91,7 @@ func TestAdminOpsFinalPatchPreservesConcurrentRestore(t *testing.T) {
 						return err
 					},
 				})
-				require.NoError(t, openbaocluster.PatchAdminOpsOwnedFieldsWithReader(ctx, k8sClient, writer, logr.Discard(), original, desired, upgrade.RequestAcknowledgements{}, "adminops-error"))
+				require.NoError(t, openbaocluster.RecordOperationError(ctx, adminopsstatus.NewMutator(k8sClient, writer), original, desired, desired.Status.AdminOps.LastError))
 
 				stored := &openbaov1alpha1.OpenBaoCluster{}
 				require.NoError(t, k8sClient.Get(ctx, client.ObjectKeyFromObject(cluster), stored))

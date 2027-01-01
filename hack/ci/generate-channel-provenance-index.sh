@@ -14,8 +14,6 @@ set -euo pipefail
 : "${CONFIG_INIT_DIGEST:?CONFIG_INIT_DIGEST is required}"
 : "${BACKUP_EXECUTOR_IMAGE:?BACKUP_EXECUTOR_IMAGE is required}"
 : "${BACKUP_EXECUTOR_DIGEST:?BACKUP_EXECUTOR_DIGEST is required}"
-: "${UPGRADE_EXECUTOR_IMAGE:?UPGRADE_EXECUTOR_IMAGE is required}"
-: "${UPGRADE_EXECUTOR_DIGEST:?UPGRADE_EXECUTOR_DIGEST is required}"
 
 INDEX_PATH="${INDEX_PATH:-dist/provenance-index.json}"
 CHECKSUMS_PATH="${CHECKSUMS_PATH:-dist/checksums.txt}"
@@ -53,6 +51,4 @@ GOFLAGS="${GOFLAGS:--mod=vendor}" go run ./hack/tools/provenance_index \
   -config-init-image "${CONFIG_INIT_IMAGE}" \
   -config-init-digest "${CONFIG_INIT_DIGEST}" \
   -backup-executor-image "${BACKUP_EXECUTOR_IMAGE}" \
-  -backup-executor-digest "${BACKUP_EXECUTOR_DIGEST}" \
-  -upgrade-executor-image "${UPGRADE_EXECUTOR_IMAGE}" \
-  -upgrade-executor-digest "${UPGRADE_EXECUTOR_DIGEST}"
+  -backup-executor-digest "${BACKUP_EXECUTOR_DIGEST}"

@@ -20,17 +20,18 @@ import (
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
 )
 
-// PublishedVoterInputsReady checks the bootstrap inputs used by the next
-// replacement. The desired spec can already refer to a different provider.
-// Never generate unseal material or render new requests for this template.
-func (m *Manager) PublishedVoterInputsReady(
+// EnsurePublishedVoterInputs checks the next replacement's bootstrap inputs.
+// If status confirms self-initialization, it can restore the completed marker
+// and return false until a later pass observes it. Never generate unseal
+// material or render new requests for the published template.
+func (m *Manager) EnsurePublishedVoterInputs(
 	ctx context.Context, cluster *api.OpenBaoCluster, pod *corev1.PodSpec, content string,
 ) (bool, error) {
 	required, files := publishedSealKeys(pod)
 	for _, volume := range pod.Volumes {
 		switch volume.Name {
 		case constants.VolumeConfigInit:
-			ready, err := m.publishedSelfInitReady(ctx, cluster, volume.ConfigMap)
+			ready, err := m.ensurePublishedSelfInitMarker(ctx, cluster, volume.ConfigMap)
 			if err != nil || !ready {
 				return false, err
 			}
@@ -63,7 +64,7 @@ func (m *Manager) PublishedVoterInputsReady(
 	return true, nil
 }
 
-func (m *Manager) publishedSelfInitReady(
+func (m *Manager) ensurePublishedSelfInitMarker(
 	ctx context.Context, cluster *api.OpenBaoCluster, source *corev1.ConfigMapVolumeSource,
 ) (bool, error) {
 	if source == nil || source.Name != resourceidentity.ConfigInitMapName(cluster) || len(source.Items) != 0 {

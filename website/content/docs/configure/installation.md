@@ -1,6 +1,6 @@
 ---
-title: Customize the installation
-description: Set tenancy, names, namespaces, Pod Security label ownership, and the platform through Helm values.
+title: Customize a multi-tenant or single-tenant installation
+description: Set up a single-tenant operator, customize Helm values or render a manifest for your platform.
 weight: 3
 aliases:
   - /docs/get-started/single-tenant/
@@ -108,7 +108,7 @@ the platform must own that RoleBinding explicitly.
 
    When `targetNamespace` is empty, the controller watches the release namespace.
 
-3. Install or render the chart with these values, then verify the scope.
+3. [Install the chart](../../get-started/install/#install-the-edge-chart) with these values, then verify the scope.
 
    {{< command label="verify" title="Verify single-tenant scope" >}}
    kubectl -n openbao-operator-system rollout status \
@@ -116,11 +116,14 @@ the platform must own that RoleBinding explicitly.
    kubectl -n openbao-operator-system get deployment \
      openbao-operator-controller \
      -o jsonpath='{.spec.template.spec.containers[0].env[?(@.name=="WATCH_NAMESPACE")].value}{"\n"}'
-   kubectl -n openbao get rolebinding openbao-operator-single-tenant
-   kubectl -n openbao-operator-system get deployments
+   kubectl -n openbao get rolebinding openbao-operator-single-tenant -o yaml
+   kubectl -n openbao-operator-system get deployments \
+     -o 'custom-columns=NAME:.metadata.name,ACCOUNT:.spec.template.spec.serviceAccountName,IMAGE:.spec.template.spec.containers[0].image'
    {{< /command >}}
 
-   The JSONPath command must print `openbao`, and the Deployment list must contain no Provisioner.
+   The JSONPath command must print `openbao`. Check that the RoleBinding grants the `openbao-operator-single-tenant`
+   ClusterRole to the controller's actual ServiceAccount in `openbao-operator-system`. This release must have
+   no Provisioner. If any value differs, correct the chart values before you create a cluster.
 
 Skip namespace onboarding and [create the cluster](../../get-started/create-cluster/) in the watched namespace.
 

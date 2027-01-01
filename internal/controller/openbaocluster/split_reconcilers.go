@@ -7,6 +7,7 @@ import (
 
 	"github.com/go-logr/logr"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/client-go/tools/events"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
@@ -14,305 +15,104 @@ import (
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	appopenbaocluster "github.com/kubebao/openbao-operator/internal/app/openbaocluster"
+	"github.com/kubebao/openbao-operator/internal/platform/admission"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	"github.com/kubebao/openbao-operator/internal/platform/observability"
-	portauth "github.com/kubebao/openbao-operator/internal/port/auth"
 )
 
-type openBaoClusterWorkloadReconciler struct {
+// ControllerRuntime groups the controller-runtime and operator process
+// dependencies shared by lifecycle and status reconciliation.
+type ControllerRuntime struct {
+	APIReader        client.Reader
+	AdmissionTracker *admission.Tracker
+	Recorder         events.EventRecorder
+	// SingleTenantMode indicates the controller is running in single-tenant mode.
+	// When true, the controller uses Owns() watches for event-driven reconciliation
+	// and caching is enabled for the watched namespace.
+	SingleTenantMode bool
+}
+
+// OpenBaoClusterReconciler reconciles an OpenBaoCluster object.
+type OpenBaoClusterReconciler struct {
+	client.Client
+	ControllerRuntime
+	Applications *appopenbaocluster.Applications
+}
+
+type lifecycleReconciler struct {
 	parent *OpenBaoClusterReconciler
 }
 
-type openBaoClusterAdminOpsReconciler struct {
+type healthReconciler struct {
 	parent *OpenBaoClusterReconciler
 }
 
-type openBaoClusterStatusReconciler struct {
-	parent *OpenBaoClusterReconciler
-}
+type clusterHandler func(context.Context, logr.Logger, *openbaov1alpha1.OpenBaoCluster, func(error)) (ctrl.Result, error)
 
-func reconcileErrorReason(err error) string {
-	return appopenbaocluster.ReconcileErrorReason(err)
-}
-
-func (r *OpenBaoClusterReconciler) loggerFor(ctx context.Context, _ ctrl.Request, _ string) logr.Logger {
-	// controller-runtime already injects controller/reconcile identifiers, including
-	// namespace/name for the reconciled object.
-	return log.FromContext(ctx)
-}
-
-func (r *openBaoClusterWorkloadReconciler) Reconcile(ctx context.Context, req ctrl.Request) (result ctrl.Result, err error) {
+// Run the shared read, metrics and tenant checks. A deleting cluster must
+// always reach its finalizer, even after tenant provisioning has stopped.
+func (r *OpenBaoClusterReconciler) run(ctx context.Context, req ctrl.Request, controller string, reader client.Reader, handle clusterHandler) (result ctrl.Result, err error) {
 	start := time.Now()
-	reconcileMetrics := observability.NewReconcileMetrics(req.Namespace, req.Name, controllerNameWorkload)
-	recordedError := false
+	metrics := observability.NewReconcileMetrics(req.Namespace, req.Name, controller)
+	recorded := false
 	recordError := func(e error) {
-		if e == nil {
-			return
+		if e != nil {
+			metrics.IncrementError(appopenbaocluster.ReconcileErrorReason(e))
+			recorded = true
 		}
-		reconcileMetrics.IncrementError(reconcileErrorReason(e))
-		recordedError = true
 	}
 	defer func() {
-		reconcileMetrics.ObserveDuration(time.Since(start).Seconds())
-		if err != nil && !recordedError {
+		metrics.ObserveDuration(time.Since(start).Seconds())
+		if !recorded {
 			recordError(err)
 		}
 	}()
-
-	logger := r.parent.loggerFor(ctx, req, controllerNameWorkload)
-	logger.V(1).Info("Reconciling OpenBaoCluster workload")
-
+	logger := log.FromContext(ctx)
 	cluster := &openbaov1alpha1.OpenBaoCluster{}
-	if err := r.parent.Get(ctx, req.NamespacedName, cluster); err != nil {
+	if err := reader.Get(ctx, req.NamespacedName, cluster); err != nil {
 		if apierrors.IsNotFound(err) {
-			reconcileMetrics.Clear()
+			metrics.Clear()
 			return ctrl.Result{}, nil
 		}
-		return ctrl.Result{}, fmt.Errorf("failed to get OpenBaoCluster %s/%s: %w", req.Namespace, req.Name, err)
+		return ctrl.Result{}, fmt.Errorf("read OpenBaoCluster %s: %w", req.NamespacedName, err)
 	}
-
-	if shouldSkipWorkloadReconcile(cluster) {
-		if !cluster.DeletionTimestamp.IsZero() &&
-			!controllerutil.ContainsFinalizer(cluster, openbaov1alpha1.OpenBaoClusterFinalizer) {
-			reconcileMetrics.Clear()
+	pending, err := appopenbaocluster.CheckReconciliation(cluster)
+	if err != nil {
+		return ctrl.Result{}, fmt.Errorf("OpenBaoCluster %s needs a compatible operator: %w", req.NamespacedName, err)
+	}
+	if cluster.DeletionTimestamp.IsZero() {
+		if result, err, blocked := r.pauseForTenantOnboarding(ctx, logger, controller, cluster.Namespace); blocked {
+			return result, err
 		}
-		return ctrl.Result{}, nil
 	}
-	if result, err, blocked := r.parent.pauseForTenantOnboarding(ctx, logger, controllerNameWorkload, cluster.Namespace); blocked {
-		return result, err
-	}
-
-	if result, blocked := r.parent.pauseForAdmissionDependencyLoss(ctx, logger, controllerNameWorkload); blocked {
-		return result, nil
-	}
-	if !controllerutil.ContainsFinalizer(cluster, openbaov1alpha1.OpenBaoClusterFinalizer) {
+	// Only the lifecycle reconciler can accept a previous operator's switch.
+	// Leave its readiness evidence untouched until the live handoff succeeds.
+	if pending {
+		if controller == controllerNameHealth {
+			return ctrl.Result{RequeueAfter: constants.RequeueShort}, nil
+		}
+		if r.Applications == nil {
+			return ctrl.Result{}, fmt.Errorf("cannot verify the previous operator's RollingUpdate handoff for %s", req.NamespacedName)
+		}
+		changed, registerErr := r.Applications.RegisterVersion(ctx, cluster)
+		if registerErr != nil {
+			return ctrl.Result{}, fmt.Errorf("verify RollingUpdate handoff for %s: %w", req.NamespacedName, registerErr)
+		}
+		if !changed {
+			return ctrl.Result{}, fmt.Errorf("finish the RollingUpdate switch on the previous operator for %s", req.NamespacedName)
+		}
 		return ctrl.Result{RequeueAfter: constants.RequeueShort}, nil
 	}
-
-	result, err = r.reconcileCluster(ctx, logger, cluster, recordError)
+	result, err = handle(ctx, logger, cluster, recordError)
+	if err == nil && !cluster.DeletionTimestamp.IsZero() && !controllerutil.ContainsFinalizer(cluster, openbaov1alpha1.OpenBaoClusterFinalizer) {
+		metrics.Clear()
+	}
 	return result, err
 }
 
-func shouldSkipWorkloadReconcile(cluster *openbaov1alpha1.OpenBaoCluster) bool {
-	return cluster == nil ||
-		!cluster.DeletionTimestamp.IsZero() ||
-		cluster.Spec.Paused ||
-		cluster.Spec.Profile == ""
-}
-
-func (r *openBaoClusterWorkloadReconciler) reconcileCluster(
-	ctx context.Context,
-	logger logr.Logger,
-	cluster *openbaov1alpha1.OpenBaoCluster,
-	recordError func(error),
-) (ctrl.Result, error) {
-	original := cluster.DeepCopy()
-	if r.parent.Applications == nil {
-		return ctrl.Result{}, fmt.Errorf("OpenBaoCluster applications are not configured")
+func (r *OpenBaoClusterReconciler) liveReader() client.Reader {
+	if r.APIReader != nil {
+		return r.APIReader
 	}
-
-	appResult, appErr := r.parent.Applications.ReconcileWorkload(
-		ctx,
-		logger,
-		original,
-		cluster,
-		recordError,
-	)
-	if appErr == nil &&
-		cluster.Status.Workload != nil &&
-		cluster.Status.Workload.LastError == nil {
-		// Pods are not watched in either mode. Refresh an idle workload so later
-		// terminal status or finalizer changes can complete a pending deletion.
-		refresh := steadyStateStatusRefreshRequeueAfter(time.Now())
-		if appResult.RequeueAfter <= 0 {
-			appResult.RequeueAfter = refresh
-		} else if !r.parent.SingleTenantMode && portauth.PolicyReconciliationEnabled(cluster) {
-			// Multi-tenant infrastructure relies on polling rather than child watches.
-			// The policy verification cache must not lengthen that repair interval.
-			appResult.RequeueAfter = min(appResult.RequeueAfter, refresh)
-		}
-	}
-	return ctrl.Result{RequeueAfter: appResult.RequeueAfter}, appErr
-}
-
-func (r *openBaoClusterAdminOpsReconciler) Reconcile(ctx context.Context, req ctrl.Request) (result ctrl.Result, err error) {
-	start := time.Now()
-	reconcileMetrics := observability.NewReconcileMetrics(req.Namespace, req.Name, controllerNameAdminOps)
-	recordedError := false
-	recordError := func(e error) {
-		if e == nil {
-			return
-		}
-		reconcileMetrics.IncrementError(reconcileErrorReason(e))
-		recordedError = true
-	}
-	defer func() {
-		reconcileMetrics.ObserveDuration(time.Since(start).Seconds())
-		if err != nil && !recordedError {
-			recordError(err)
-		}
-	}()
-
-	logger := r.parent.loggerFor(ctx, req, controllerNameAdminOps)
-	logger.V(1).Info("Reconciling OpenBaoCluster admin operations")
-
-	cluster := &openbaov1alpha1.OpenBaoCluster{}
-	reader := r.parent.APIReader
-	if reader == nil {
-		reader = r.parent.Client
-	}
-	if err := reader.Get(ctx, req.NamespacedName, cluster); err != nil {
-		if apierrors.IsNotFound(err) {
-			reconcileMetrics.Clear()
-			return ctrl.Result{}, nil
-		}
-		return ctrl.Result{}, fmt.Errorf("failed to get OpenBaoCluster %s/%s: %w", req.Namespace, req.Name, err)
-	}
-
-	// The startup hold must precede every admin operation, including scheduling,
-	// operation reservation, retention, restore tests, and history/status writes.
-	if r.parent.APIMigrationHold {
-		return ctrl.Result{}, nil
-	}
-
-	if !cluster.DeletionTimestamp.IsZero() || cluster.Spec.Paused || cluster.Spec.Profile == "" {
-		if !cluster.DeletionTimestamp.IsZero() &&
-			!controllerutil.ContainsFinalizer(cluster, openbaov1alpha1.OpenBaoClusterFinalizer) {
-			reconcileMetrics.Clear()
-		}
-		return ctrl.Result{}, nil
-	}
-	if result, err, blocked := r.parent.pauseForTenantOnboarding(ctx, logger, controllerNameAdminOps, cluster.Namespace); blocked {
-		return result, err
-	}
-
-	if result, blocked := r.parent.pauseForAdmissionDependencyLoss(ctx, logger, controllerNameAdminOps); blocked {
-		return result, nil
-	}
-	if !controllerutil.ContainsFinalizer(cluster, openbaov1alpha1.OpenBaoClusterFinalizer) {
-		return ctrl.Result{RequeueAfter: constants.RequeueShort}, nil
-	}
-
-	original := cluster.DeepCopy()
-	if r.parent.Applications == nil {
-		return ctrl.Result{}, fmt.Errorf("OpenBaoCluster applications are not configured")
-	}
-	appResult, appErr := r.parent.Applications.ReconcileAdminOps(ctx, logger, original, cluster, recordError)
-	return ctrl.Result{RequeueAfter: appResult.RequeueAfter}, appErr
-}
-
-func (r *openBaoClusterStatusReconciler) Reconcile(ctx context.Context, req ctrl.Request) (result ctrl.Result, err error) {
-	start := time.Now()
-	reconcileMetrics := observability.NewReconcileMetrics(req.Namespace, req.Name, controllerNameStatus)
-	recordedError := false
-	recordError := func(e error) {
-		if e == nil {
-			return
-		}
-		reconcileMetrics.IncrementError(reconcileErrorReason(e))
-		recordedError = true
-	}
-	defer func() {
-		reconcileMetrics.ObserveDuration(time.Since(start).Seconds())
-		if err != nil && !recordedError {
-			recordError(err)
-		}
-	}()
-
-	logger := r.parent.loggerFor(ctx, req, controllerNameStatus)
-	logger.V(1).Info("Reconciling OpenBaoCluster status")
-
-	cluster := &openbaov1alpha1.OpenBaoCluster{}
-	if err := r.parent.Get(ctx, req.NamespacedName, cluster); err != nil {
-		if apierrors.IsNotFound(err) {
-			reconcileMetrics.Clear()
-			return ctrl.Result{}, nil
-		}
-		return ctrl.Result{}, fmt.Errorf("failed to get OpenBaoCluster %s/%s: %w", req.Namespace, req.Name, err)
-	}
-
-	if !cluster.DeletionTimestamp.IsZero() {
-		logger.Info("OpenBaoCluster is marked for deletion")
-		if controllerutil.ContainsFinalizer(cluster, openbaov1alpha1.OpenBaoClusterFinalizer) {
-			if r.parent.Applications == nil {
-				return ctrl.Result{}, fmt.Errorf("OpenBaoCluster applications are not configured")
-			}
-			deletionResult, err := r.parent.Applications.HandleDeletion(ctx, logger, cluster)
-			if err != nil {
-				return ctrl.Result{}, err
-			}
-			if deletionResult.RequeueAfter > 0 {
-				return ctrl.Result{RequeueAfter: deletionResult.RequeueAfter}, nil
-			}
-			original := cluster.DeepCopy()
-			controllerutil.RemoveFinalizer(cluster, openbaov1alpha1.OpenBaoClusterFinalizer)
-			if err := r.parent.Patch(ctx, cluster, client.MergeFromWithOptions(original, client.MergeFromWithOptimisticLock{})); err != nil {
-				return ctrl.Result{}, fmt.Errorf("failed to remove finalizer from OpenBaoCluster %s/%s: %w", cluster.Namespace, cluster.Name, err)
-			}
-		}
-		reconcileMetrics.Clear()
-		return ctrl.Result{}, nil
-	}
-
-	if result, err, blocked := r.parent.pauseForTenantOnboarding(ctx, logger, controllerNameStatus, cluster.Namespace); blocked {
-		return result, err
-	}
-
-	if !controllerutil.ContainsFinalizer(cluster, openbaov1alpha1.OpenBaoClusterFinalizer) {
-		original := cluster.DeepCopy()
-		controllerutil.AddFinalizer(cluster, openbaov1alpha1.OpenBaoClusterFinalizer)
-		if err := r.parent.Patch(ctx, cluster, client.MergeFromWithOptions(original, client.MergeFromWithOptimisticLock{})); err != nil {
-			return ctrl.Result{}, fmt.Errorf("failed to add finalizer to OpenBaoCluster %s/%s: %w", cluster.Namespace, cluster.Name, err)
-		}
-		return ctrl.Result{}, nil
-	}
-
-	if cluster.Spec.Paused {
-		if err := r.parent.updateStatusForPaused(ctx, logger, cluster); err != nil {
-			return ctrl.Result{}, err
-		}
-		return ctrl.Result{}, nil
-	}
-
-	if err := r.parent.emitSecurityWarningEvents(ctx, logger, cluster); err != nil {
-		logger.Error(err, "Failed to emit security warning events")
-	}
-
-	if cluster.Spec.Profile == "" {
-		if err := r.parent.updateStatusForProfileNotSet(ctx, logger, cluster); err != nil {
-			return ctrl.Result{}, err
-		}
-		requeueAfter := safetyNetRequeueAfter(time.Now())
-		return ctrl.Result{RequeueAfter: requeueAfter}, nil
-	}
-
-	statusUpdateResult, err := r.parent.updateStatus(ctx, logger, cluster)
-	if err != nil {
-		return ctrl.Result{}, err
-	}
-	if statusUpdateResult.RequeueAfter > 0 {
-		return statusUpdateResult, nil
-	}
-
-	if r.parent.Applications != nil && r.parent.Applications.InitializationConfigured() && !cluster.Status.Initialized {
-		return ctrl.Result{RequeueAfter: constants.RequeueShort}, nil
-	}
-
-	// In steady state, keep status fresh on a normal cadence. In multi-tenant mode
-	// we do not watch child resources directly, so relying only on the safety-net
-	// requeue can leave health conditions stale for many minutes after runtime drift.
-	requeueAfter := steadyStateStatusRefreshRequeueAfter(time.Now())
-	return ctrl.Result{RequeueAfter: requeueAfter}, nil
-}
-
-func steadyStateStatusRefreshRequeueAfter(now time.Time) time.Duration {
-	if constants.RequeueStandard > 0 {
-		return constants.RequeueStandard
-	}
-	return safetyNetRequeueAfter(now)
-}
-
-func safetyNetRequeueAfter(now time.Time) time.Duration {
-	jitterNanos := now.UnixNano() % int64(constants.RequeueSafetyNetJitter)
-	return constants.RequeueSafetyNetBase + time.Duration(jitterNanos)
+	return r.Client
 }

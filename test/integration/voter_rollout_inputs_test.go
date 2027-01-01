@@ -27,6 +27,7 @@ import (
 )
 
 func TestScaleDownRechecksPublishedVoterInputs(t *testing.T) {
+	t.Parallel()
 	const input = "published-transit"
 	for _, tt := range []struct {
 		name                            string
@@ -92,7 +93,7 @@ func TestScaleDownRechecksPublishedVoterInputs(t *testing.T) {
 				require.Equal(t, published.UID, observed.UID)
 				require.Equal(t, published.Spec.Template, observed.Spec.Template)
 				require.EqualValues(t, 3, *observed.Spec.Replicas)
-				require.Equal(t, wantPartition, *observed.Spec.UpdateStrategy.RollingUpdate.Partition)
+				require.Equal(t, wantPartition < 3, observed.Annotations[constants.AnnotationVoterReplacement] != "")
 				require.Empty(t, f.raft.steps)
 			}
 			if tt.missingMap {
@@ -201,7 +202,7 @@ func TestScaleDownChecksPublishedTransitFiles(t *testing.T) {
 				require.Equal(t, published.UID, observed.UID)
 				require.Equal(t, published.Spec.Template, observed.Spec.Template)
 				require.EqualValues(t, 3, *observed.Spec.Replicas)
-				require.Equal(t, wantPartition, *observed.Spec.UpdateStrategy.RollingUpdate.Partition)
+				require.Equal(t, wantPartition < 3, observed.Annotations[constants.AnnotationVoterReplacement] != "")
 				require.Empty(t, f.raft.steps)
 			}
 			if tc.rotate {
@@ -254,7 +255,7 @@ func testScaleDownAfterSecretRotation(t *testing.T, interrupted bool) {
 	failed := f.startVoterRepair(t)
 	repair := f.reconcile(t)
 	require.Equal(t, appsv1.OnDeleteStatefulSetStrategyType, repair.Spec.UpdateStrategy.Type)
-	require.NotEmpty(t, repair.Annotations[constants.AnnotationVoterTemplateRepair])
+	require.NotEmpty(t, repair.Annotations[constants.AnnotationVoterRolloutPending])
 	repair.Status.ObservedGeneration = repair.Generation
 	repair.Status.UpdateRevision = "corrected"
 	repair.Status.UpdatedReplicas = 0
@@ -329,9 +330,9 @@ func testScaleDownAfterSecretRotation(t *testing.T, interrupted bool) {
 	require.Equal(t, repair.Spec, repairStep().Spec, "a repeated Raft sample cannot finish the repair")
 	f.raft.index++
 	finished := repairStep()
-	require.Equal(t, appsv1.RollingUpdateStatefulSetStrategyType, finished.Spec.UpdateStrategy.Type)
-	require.Zero(t, *finished.Spec.UpdateStrategy.RollingUpdate.Partition)
-	require.Empty(t, finished.Annotations[constants.AnnotationVoterTemplateRepair])
+
+	require.Equal(t, appsv1.OnDeleteStatefulSetStrategyType, finished.Spec.UpdateStrategy.Type)
+	require.Empty(t, finished.Annotations[constants.AnnotationVoterRolloutPending])
 	require.Empty(t, finished.Annotations[constants.AnnotationVoterRolloutObservation])
 
 	finished.Status.ObservedGeneration = finished.Generation

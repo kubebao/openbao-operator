@@ -28,7 +28,7 @@ func FuzzOpenBaoVersionAtLeast(f *testing.F) {
 	}
 
 	f.Fuzz(func(t *testing.T, version string) {
-		_, _ = openBaoVersionAtLeast(version, 2, 5, 0)
+		_, _ = platformsemver.AtLeast(version, 2, 5, 0)
 	})
 }
 

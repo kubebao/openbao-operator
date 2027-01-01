@@ -7,7 +7,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
-	"github.com/kubebao/openbao-operator/internal/platform/admission"
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 )
 
 func TestBuildAvailableCondition(t *testing.T) {
@@ -43,13 +43,7 @@ func TestBuildAvailableCondition(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			cluster := &openbaov1alpha1.OpenBaoCluster{
-				Spec: openbaov1alpha1.OpenBaoClusterSpec{
-					Replicas: tt.replicas,
-				},
-			}
-
-			cond := buildAvailableCondition(cluster, tt.readyReplicas)
+			cond := buildAvailableCondition(&StatusState{ServingVoters: observedVoters(tt.replicas, tt.readyReplicas)})
 
 			assert.Equal(t, string(openbaov1alpha1.ConditionAvailable), cond.Type)
 			assert.Equal(t, tt.wantStatus, cond.Status)
@@ -60,13 +54,11 @@ func TestBuildAvailableCondition(t *testing.T) {
 
 func TestBuildDegradedCondition(t *testing.T) {
 	tests := []struct {
-		name            string
-		cluster         *openbaov1alpha1.OpenBaoCluster
-		admissionStatus *admission.Status
-		upgradeFailed   bool
-		wantStatus      metav1.ConditionStatus
-		wantReason      string
-		wantInMessage   string
+		name          string
+		cluster       *openbaov1alpha1.OpenBaoCluster
+		wantStatus    metav1.ConditionStatus
+		wantReason    string
+		wantInMessage string
 	}{
 		{
 			name: "no degradation with selfInit enabled",
@@ -115,7 +107,6 @@ func TestBuildDegradedCondition(t *testing.T) {
 					},
 				},
 			},
-			upgradeFailed: true,
 			wantStatus:    metav1.ConditionTrue,
 			wantReason:    "PodNotReady",
 			wantInMessage: upgradeRequestRetryFieldPath,
@@ -124,7 +115,7 @@ func TestBuildDegradedCondition(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			cond := buildDegradedCondition(tt.cluster, tt.upgradeFailed)
+			cond := buildDegradedCondition(&tt.cluster.Spec, &tt.cluster.Status)
 
 			assert.Equal(t, string(openbaov1alpha1.ConditionDegraded), cond.Type)
 			assert.Equal(t, tt.wantStatus, cond.Status)
@@ -180,56 +171,11 @@ func TestBuildUpgradingCondition(t *testing.T) {
 			wantStatus: metav1.ConditionFalse,
 			wantInMsg:  upgradeRequestRetryFieldPath,
 		},
-		{
-			name: "blue green syncing with manual approval",
-			cluster: &openbaov1alpha1.OpenBaoCluster{
-				Spec: openbaov1alpha1.OpenBaoClusterSpec{
-					Version: "2.1.0",
-					Upgrade: &openbaov1alpha1.UpgradeConfig{
-						Strategy: openbaov1alpha1.UpdateStrategyBlueGreen,
-						BlueGreen: &openbaov1alpha1.BlueGreenConfig{
-							AutoPromote: false,
-						},
-					},
-				},
-				Status: openbaov1alpha1.OpenBaoClusterStatus{
-					CurrentVersion: "2.0.0",
-					BlueGreen: &openbaov1alpha1.BlueGreenStatus{
-						Phase:                   openbaov1alpha1.PhaseSyncing,
-						GreenRevision:           "green-abc",
-						ManualPromotionRequired: true,
-					},
-				},
-			},
-			wantStatus: metav1.ConditionTrue,
-			wantInMsg:  upgradeRequestPromoteFieldPath,
-		},
-		{
-			name: "blue green rollback includes rollback reason",
-			cluster: &openbaov1alpha1.OpenBaoCluster{
-				Spec: openbaov1alpha1.OpenBaoClusterSpec{
-					Version: "2.1.0",
-					Upgrade: &openbaov1alpha1.UpgradeConfig{
-						Strategy: openbaov1alpha1.UpdateStrategyBlueGreen,
-					},
-				},
-				Status: openbaov1alpha1.OpenBaoClusterStatus{
-					CurrentVersion: "2.0.0",
-					BlueGreen: &openbaov1alpha1.BlueGreenStatus{
-						Phase:          openbaov1alpha1.PhaseRollingBack,
-						BlueRevision:   "blue-123",
-						RollbackReason: "quorum lost",
-					},
-				},
-			},
-			wantStatus: metav1.ConditionTrue,
-			wantInMsg:  "Rollback reason: quorum lost.",
-		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			cond := buildUpgradingCondition(tt.cluster)
+			cond := buildUpgradingCondition(&tt.cluster.Status)
 
 			assert.Equal(t, string(openbaov1alpha1.ConditionUpgrading), cond.Type)
 			assert.Equal(t, tt.wantStatus, cond.Status)
@@ -271,6 +217,7 @@ func TestBuildBackupCondition(t *testing.T) {
 }
 
 func TestBuildReadReplicasReadyCondition(t *testing.T) {
+	_, set := readerFixture()
 	tests := []struct {
 		name       string
 		cluster    *openbaov1alpha1.OpenBaoCluster
@@ -292,7 +239,7 @@ func TestBuildReadReplicasReadyCondition(t *testing.T) {
 					ReadReplicas: &openbaov1alpha1.ReadReplicaConfig{Replicas: 2},
 				},
 			},
-			state:      &clusterState{ReadReplicaReadyReplicas: 2},
+			state:      &clusterState{ReadReplicaReadyReplicas: 2, ReadReplicaReadinessKnown: true, ReadReplicaStatefulSet: set},
 			wantStatus: metav1.ConditionTrue,
 			wantReason: ReasonAllReadReplicasReady,
 		},
@@ -303,7 +250,7 @@ func TestBuildReadReplicasReadyCondition(t *testing.T) {
 					ReadReplicas: &openbaov1alpha1.ReadReplicaConfig{Replicas: 2},
 				},
 			},
-			state:      &clusterState{},
+			state:      &clusterState{ReadReplicaReadinessKnown: true},
 			wantStatus: metav1.ConditionFalse,
 			wantReason: ReasonNoReadyReadReplicas,
 		},
@@ -311,7 +258,7 @@ func TestBuildReadReplicasReadyCondition(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			cond := buildReadReplicasReadyCondition(tt.cluster, tt.state)
+			cond := buildReadReplicasReadyCondition(portworkload.DesiredReaders(tt.cluster.Spec.ReadReplicas), tt.state)
 
 			assert.Equal(t, string(openbaov1alpha1.ConditionReadReplicasReady), cond.Type)
 			assert.Equal(t, tt.wantStatus, cond.Status)
@@ -343,13 +290,22 @@ func TestBuildReadServingAvailableCondition(t *testing.T) {
 				},
 			},
 			state: &clusterState{
-				Available:                false,
+				ServingVoters:            observedVoters(3, 1),
 				ReadReplicaReadyReplicas: 1,
 				ReadServingKnown:         true,
 				ReadServingAvailable:     true,
 			},
 			wantStatus: metav1.ConditionTrue,
 			wantReason: ReasonReadServingWithoutQuorum,
+		},
+		{
+			name: "unknown voter readiness preserves observed reader availability",
+			cluster: &openbaov1alpha1.OpenBaoCluster{
+				Spec: openbaov1alpha1.OpenBaoClusterSpec{ReadReplicas: &openbaov1alpha1.ReadReplicaConfig{Replicas: 1}},
+			},
+			state:      &clusterState{ReadReplicaReadyReplicas: 1, ReadServingKnown: true, ReadServingAvailable: true},
+			wantStatus: metav1.ConditionTrue,
+			wantReason: ReasonReadServingAvailable,
 		},
 		{
 			name: "ready replicas not yet observed serving",
@@ -366,7 +322,7 @@ func TestBuildReadServingAvailableCondition(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			cond := buildReadServingAvailableCondition(tt.cluster, tt.state)
+			cond := buildReadServingAvailableCondition(portworkload.DesiredReaders(tt.cluster.Spec.ReadReplicas), tt.state)
 
 			assert.Equal(t, string(openbaov1alpha1.ConditionReadServingAvailable), cond.Type)
 			assert.Equal(t, tt.wantStatus, cond.Status)
@@ -419,7 +375,7 @@ func TestBuildRaftMembershipReadyCondition(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			cond := buildRaftMembershipReadyCondition(tt.cluster, tt.state)
+			cond := buildRaftMembershipReadyCondition(portworkload.DesiredReaders(tt.cluster.Spec.ReadReplicas), tt.state)
 
 			assert.Equal(t, string(openbaov1alpha1.ConditionRaftMembershipReady), cond.Type)
 			assert.Equal(t, tt.wantStatus, cond.Status)
@@ -486,7 +442,7 @@ func TestBuildReadReplicasAutopilotHealthyCondition(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			cond := buildReadReplicasAutopilotHealthyCondition(tt.cluster, tt.state)
+			cond := buildReadReplicasAutopilotHealthyCondition(portworkload.DesiredReaders(tt.cluster.Spec.ReadReplicas), tt.state)
 
 			assert.Equal(t, string(openbaov1alpha1.ConditionReadReplicasAutopilotHealthy), cond.Type)
 			assert.Equal(t, tt.wantStatus, cond.Status)
@@ -575,21 +531,23 @@ func TestComputePhase(t *testing.T) {
 	tests := []struct {
 		name      string
 		state     *clusterState
+		progress  *openbaov1alpha1.UpgradeProgress
 		wantPhase openbaov1alpha1.ClusterPhase
 	}{
 		{
 			name:      "initializing",
-			state:     &clusterState{Available: false},
+			state:     &clusterState{},
 			wantPhase: openbaov1alpha1.ClusterPhaseInitializing,
 		},
 		{
 			name:      "running",
-			state:     &clusterState{Available: true},
+			state:     &clusterState{ServingVoters: observedVoters(3, 3)},
 			wantPhase: openbaov1alpha1.ClusterPhaseRunning,
 		},
 		{
 			name:      "upgrading",
-			state:     &clusterState{UpgradeInProgress: true},
+			state:     &clusterState{},
+			progress:  &openbaov1alpha1.UpgradeProgress{},
 			wantPhase: openbaov1alpha1.ClusterPhaseUpgrading,
 		},
 		{
@@ -598,15 +556,18 @@ func TestComputePhase(t *testing.T) {
 			wantPhase: openbaov1alpha1.ClusterPhaseBackingUp,
 		},
 		{
-			name:      "failed",
-			state:     &clusterState{UpgradeFailed: true},
+			name:  "failed",
+			state: &clusterState{},
+			progress: &openbaov1alpha1.UpgradeProgress{
+				Failure: &openbaov1alpha1.ControllerErrorStatus{Reason: "PodNotReady"},
+			},
 			wantPhase: openbaov1alpha1.ClusterPhaseFailed,
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			phase := computePhase(tt.state)
+			phase := computePhase(&openbaov1alpha1.OpenBaoClusterStatus{Upgrade: tt.progress}, tt.state)
 			assert.Equal(t, tt.wantPhase, phase)
 		})
 	}

@@ -52,16 +52,16 @@ func testWorkloadRetriesDiscovery(t *testing.T, pending bool) {
 	infra := app.NewInfraReconciler(app.InfraDependencies{
 		Kubernetes: app.InfraKubernetesRuntime{Client: c, APIReader: c, Scheme: scheme},
 		Events:     app.InfraEventRuntime{Recorder: recorder},
-		OIDC: app.InfraOIDCRuntime{
+		OIDC: app.RuntimeOIDCConfig{
 			RestConfig: &rest.Config{}, DiscoveryStatusCode: portauth.DiscoveryStatusCode,
-			OIDCIssuer: "https://issuer.example", OIDCJWTKeys: []string{"stale-startup-key"},
-			DiscoverOIDCConfig: func(context.Context, *rest.Config) (*app.OIDCConfig, error) {
+			Startup: portauth.OIDCConfig{IssuerURL: "https://issuer.example", JWKSKeys: []string{"stale-startup-key"}},
+			Discover: func(context.Context, *rest.Config, string) (*portauth.OIDCConfig, error) {
 				calls++
 				return nil, fmt.Errorf("https://private.example/path?query=secret: %w", failure)
 			},
 		},
 	})
-	r := &openBaoClusterWorkloadReconciler{parent: &OpenBaoClusterReconciler{
+	r := &lifecycleReconciler{parent: &OpenBaoClusterReconciler{
 		Client: c, Applications: app.NewApplications(app.ApplicationsConfig{
 			Client: c, APIReader: c, WorkloadReconcilers: []app.SubReconciler{infra},
 			WorkloadPolicy: app.DefaultWorkloadResultPolicy(),
@@ -85,7 +85,7 @@ func testWorkloadRetriesDiscovery(t *testing.T, pending bool) {
 	reconcile := func() *api.ControllerErrorStatus {
 		t.Helper()
 		var recorded error
-		result, err := r.reconcileCluster(t.Context(), logr.Discard(), cluster, func(err error) { recorded = err })
+		result, err := r.reconcileWorkload(t.Context(), logr.Discard(), cluster, r.parent.Applications.StartPass(), func(err error) { recorded = err })
 		require.NoError(t, err)
 		require.Equal(t, 5*time.Second, result.RequeueAfter)
 		require.ErrorIs(t, recorded, failure)

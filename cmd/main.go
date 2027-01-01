@@ -36,20 +36,24 @@ import (
 
 func run(ctx context.Context, args []string) error {
 	if len(args) == 0 {
-		return &entrypoint.UsageError{Err: fmt.Errorf("missing command (valid commands: provisioner, controller)")}
+		return &entrypoint.UsageError{
+			Err: fmt.Errorf("missing command (valid commands: provisioner, controller, check-upgrade)"),
+		}
 	}
 
 	switch command := args[0]; command {
+	case "check-upgrade":
+		return controller.CheckUpgrade(ctx, args[1:])
 	case "provisioner":
 		return provisioner.Run(ctx, args[1:])
 	case "controller":
 		return controller.Run(ctx, args[1:])
 	case "-h", "--help":
-		fmt.Fprintln(os.Stderr, "Usage: manager <controller|provisioner> [flags]")
+		fmt.Fprintln(os.Stderr, "Usage: manager <controller|provisioner|check-upgrade> [flags]")
 		return flag.ErrHelp
 	default:
 		return &entrypoint.UsageError{
-			Err: fmt.Errorf("unknown command %q (valid commands: provisioner, controller)", command),
+			Err: fmt.Errorf("unknown command %q (valid commands: provisioner, controller, check-upgrade)", command),
 		}
 	}
 }

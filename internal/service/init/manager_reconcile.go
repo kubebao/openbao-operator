@@ -123,7 +123,10 @@ func (m *Manager) reconcile(
 	if recoverStandard {
 		m.recordOperatorInitCompletion(logger, cluster, selfInitEnabled)
 	} else {
-		m.recordSelfInitCompletion(ctx, logger, cluster)
+		cluster.Status.Initialized = true
+		cluster.Status.SelfInitialized = true
+		m.reconcileInitialAutopilot(ctx, logger, cluster)
+		emitNormalEvent(m.recorder, cluster, ReasonInitCompleted, "Self-initialization completed for cluster %s", cluster.Name)
 	}
 	return recon.Result{RequeueAfter: constants.RequeueShort}, nil
 }
@@ -251,18 +254,16 @@ func (m *Manager) bootstrapHealthConfirmed(
 	return confirmed
 }
 
-func (m *Manager) recordSelfInitCompletion(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) {
-	cluster.Status.Initialized = true
-	cluster.Status.SelfInitialized = true
-
-	if err := m.raftRuntime.ReconcileAutopilotConfig(ctx, logger, cluster); err != nil {
+// Initialization remains confirmed if the first Autopilot update fails.
+// The workload reconciler retries it on subsequent passes.
+func (m *Manager) reconcileInitialAutopilot(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) {
+	if err := m.raftRuntime.ReconcileAutopilotConfig(ctx, logger, cluster, portopenbao.BuildAutopilotConfig(cluster)); err != nil {
 		if operatorerrors.IsTransient(err) {
 			logger.V(1).Info("Raft Autopilot configuration not ready for self-init cluster; will retry via reconciler", "error", err)
 		} else {
 			logger.Error(err, "Failed to configure Raft Autopilot for self-init cluster; will retry via reconciler")
 		}
 	}
-	emitNormalEvent(m.recorder, cluster, ReasonInitCompleted, "Self-initialization completed for cluster %s", cluster.Name)
 }
 
 func (m *Manager) observeSelfInitConfig(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster) (*corev1.ConfigMap, bool, error) {

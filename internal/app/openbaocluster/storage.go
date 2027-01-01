@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/http"
+	"slices"
 	"time"
 
 	"github.com/go-logr/logr"
@@ -17,7 +17,6 @@ import (
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	operatorerrors "github.com/kubebao/openbao-operator/internal/platform/errors"
 	recon "github.com/kubebao/openbao-operator/internal/platform/reconcile"
-	"github.com/kubebao/openbao-operator/internal/platform/resourceownership"
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 	workloadsvc "github.com/kubebao/openbao-operator/internal/service/workload"
@@ -27,7 +26,6 @@ const (
 	eventReasonPVCResize               = "PVCResize"
 	eventReasonPVCResizeLeaderStepDown = "PVCResizeLeaderStepDown"
 	eventReasonPVCResizePodRestart     = "PVCResizePodRestart"
-	storageVolumeDataPrefix            = "data-"
 	storageRequeueShort                = 5 * time.Second
 )
 
@@ -58,16 +56,7 @@ func NewStorageReconciler(deps StorageDependencies) SubReconciler {
 }
 
 func (r *storageReconciler) Reconcile(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) (recon.Result, error) {
-	return ReconcileStorage(ctx, logger, cluster, r.deps)
-}
-
-// ReconcileStorage validates and applies supported PVC storage expansion changes.
-func ReconcileStorage(
-	ctx context.Context,
-	logger logr.Logger,
-	cluster *openbaov1alpha1.OpenBaoCluster,
-	deps StorageDependencies,
-) (recon.Result, error) {
+	deps := r.deps
 	if cluster == nil {
 		return recon.Result{}, nil
 	}
@@ -75,61 +64,24 @@ func ReconcileStorage(
 		return recon.Result{}, fmt.Errorf("storage client is required")
 	}
 
-	desiredQty, desiredStorageClassName, err := desiredStorageSpec(cluster)
+	reader := deps.Resources.APIReader
+	if reader == nil {
+		reader = deps.Resources.Client
+	}
+	claims, err := workloadsvc.ListDataClaims(ctx, reader, cluster)
 	if err != nil {
 		return recon.Result{}, err
 	}
-	readDesiredQty, readDesiredStorageClassName, readPoolConfigured, err := desiredReadReplicaStorageSpec(cluster, desiredQty, desiredStorageClassName)
+	plan, err := planExpansions(cluster, claims)
 	if err != nil {
 		return recon.Result{}, err
 	}
-
-	pvcs, err := listClusterPVCs(ctx, deps.Resources.Client, cluster)
-	if err != nil {
-		return recon.Result{}, err
-	}
-	if len(pvcs.Voters) == 0 && len(pvcs.ReadReplicas) == 0 {
-		return recon.Result{}, nil
-	}
-
-	if err := validateStorageChangeAllowed("spec.storage", desiredQty, desiredStorageClassName, pvcs.Voters); err != nil {
-		return recon.Result{}, err
-	}
-	if readPoolConfigured {
-		if err := validateStorageChangeAllowed("spec.readReplicas.storage", readDesiredQty, readDesiredStorageClassName, pvcs.ReadReplicas); err != nil {
-			return recon.Result{}, err
-		}
-	}
-
-	patched, err := expandPVCs(ctx, deps.Resources.Client, deps.Events.Recorder, cluster, logger, desiredQty, pvcs.Voters)
-	if err != nil {
-		return recon.Result{}, err
-	}
-	if patched > 0 {
-		logger.Info("Requested voter PVC storage expansion", "count", patched, "desired", desiredQty.String())
-	}
-
-	if readPoolConfigured {
-		readPatched, err := expandPVCs(ctx, deps.Resources.Client, deps.Events.Recorder, cluster, logger, readDesiredQty, pvcs.ReadReplicas)
-		if err != nil {
-			return recon.Result{}, err
-		}
-		if readPatched > 0 {
-			logger.Info("Requested read-replica PVC storage expansion", "count", readPatched, "desired", readDesiredQty.String())
-		}
-	}
-
-	return recon.Result{}, nil
+	return recon.Result{}, expandPVCs(ctx, deps.Resources.Client, deps.Events.Recorder, cluster, logger, plan)
 }
 
 // StoragePodClient checks leadership at a specific Pod without credentials.
 type StoragePodClient interface {
 	IsLeader(ctx context.Context) (bool, error)
-}
-
-// StorageLeaderRuntime prepares an authenticated step-down only for the current leader.
-type StorageLeaderRuntime interface {
-	PrepareVoterStepDown(context.Context, *openbaov1alpha1.OpenBaoCluster, string) (portopenbao.LeaderStepDown, error)
 }
 
 // StoragePodClientFactory constructs pod-targeted OpenBao API clients.
@@ -142,11 +94,11 @@ type StoragePodRuntime struct {
 
 // StorageResizeRestartDependencies provides dependencies for filesystem resize restarts.
 type StorageResizeRestartDependencies struct {
-	VoterGuard portworkload.VoterRestartGuard
-	Leaders    StorageLeaderRuntime
-	Resources  StorageResourceRuntime
-	Events     StorageEventRuntime
-	Pods       StoragePodRuntime
+	RestartReadiness portworkload.VoterRestartReadiness
+	Leaders          portopenbao.LeaderRuntime
+	Resources        StorageResourceRuntime
+	Events           StorageEventRuntime
+	Pods             StoragePodRuntime
 }
 
 type storageResizeRestartReconciler struct {
@@ -159,16 +111,7 @@ func NewStorageResizeRestartReconciler(deps StorageResizeRestartDependencies) Su
 }
 
 func (r *storageResizeRestartReconciler) Reconcile(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) (recon.Result, error) {
-	return ReconcileStorageResizeRestart(ctx, logger, cluster, r.deps)
-}
-
-// ReconcileStorageResizeRestart performs controlled pod restarts when PVC filesystem expansion is pending.
-func ReconcileStorageResizeRestart(
-	ctx context.Context,
-	logger logr.Logger,
-	cluster *openbaov1alpha1.OpenBaoCluster,
-	deps StorageResizeRestartDependencies,
-) (recon.Result, error) {
+	deps := r.deps
 	if cluster == nil || !cluster.Status.Initialized {
 		return recon.Result{}, nil
 	}
@@ -181,19 +124,14 @@ func ReconcileStorageResizeRestart(
 		apiReader = deps.Resources.Client
 	}
 
-	var pvcList corev1.PersistentVolumeClaimList
-	if err := apiReader.List(ctx, &pvcList,
-		client.InNamespace(cluster.Namespace),
-		client.MatchingLabels(map[string]string{labelOpenBaoCluster: cluster.Name}),
-	); err != nil {
-		if operatorerrors.IsTransientKubernetesAPI(err) || apierrors.IsConflict(err) {
-			return recon.Result{}, operatorerrors.WrapTransientKubernetesAPI(fmt.Errorf("failed to list PVCs for OpenBaoCluster %s/%s: %w", cluster.Namespace, cluster.Name, err))
-		}
-		return recon.Result{}, fmt.Errorf("failed to list PVCs for OpenBaoCluster %s/%s: %w", cluster.Namespace, cluster.Name, err)
+	claims, err := workloadsvc.ListDataClaims(ctx, apiReader, cluster)
+	if err != nil {
+		return recon.Result{}, err
 	}
-	pvcList.Items = filterPVCsByOwnerProof(pvcList.Items, cluster)
-
-	pending := anyPVCFileSystemResizePending(pvcList.Items)
+	claims = slices.DeleteFunc(claims, func(claim workloadsvc.DataClaim) bool {
+		return !workloadsvc.FileSystemResizePending(claim.PVC)
+	})
+	pending := len(claims) > 0
 	if pending && (cluster.Spec.Maintenance == nil || !cluster.Spec.Maintenance.Enabled) {
 		return recon.Result{}, operatorerrors.WithReason(
 			constants.ReasonStorageRestartRequired,
@@ -203,17 +141,13 @@ func ReconcileStorageResizeRestart(
 		)
 	}
 
-	// A health wait can end the workload pass before it clears this warning.
-	if status := cluster.Status.Workload; status != nil && status.LastError != nil &&
-		status.LastError.Reason == constants.ReasonStorageRestartRequired {
-		status.LastError = nil
-	}
+	clearRestartWarning(cluster)
 	if !pending || resizeRestartBlocked(cluster) {
 		// Yield to the operation owner without blocking later workload steps.
 		return recon.Result{}, nil
 	}
 
-	target, err := nextPodNeedingFSResizeRestart(ctx, apiReader, cluster, pvcList.Items)
+	target, err := nextPodNeedingFSResizeRestart(ctx, apiReader, cluster, claims)
 	if err != nil {
 		return recon.Result{}, err
 	}
@@ -222,6 +156,14 @@ func ReconcileStorageResizeRestart(
 	}
 
 	return target.restartIfSafe(ctx, logger, cluster, apiReader, deps)
+}
+
+func clearRestartWarning(cluster *openbaov1alpha1.OpenBaoCluster) {
+	// A health wait can end the workload pass before it clears this warning.
+	if status := cluster.Status.Workload; status != nil && status.LastError != nil &&
+		status.LastError.Reason == constants.ReasonStorageRestartRequired {
+		status.LastError = nil
+	}
 }
 
 func (target *resizeRestartTarget) restartIfSafe(
@@ -247,7 +189,7 @@ func (target *resizeRestartTarget) restartIfSafe(
 		}
 	}
 
-	if !targetPod.DeletionTimestamp.IsZero() || !isPodReady(targetPod) {
+	if !targetPod.DeletionTimestamp.IsZero() || !portworkload.PodReady(targetPod) {
 		return recon.Result{RequeueAfter: storageRequeueShort}, nil
 	}
 
@@ -283,7 +225,7 @@ func (target *resizeRestartTarget) restartIfSafe(
 	if leader != nil {
 		logger.Info("Stepping down leader before filesystem resize restart", "pod", targetPod.Name)
 		if err := leader.StepDownLeader(ctx); err != nil {
-			if stepDownRedirected(err) {
+			if portopenbao.IsRedirect(err) {
 				// The selected Pod is now a standby. Recheck the voters next pass.
 				return recon.Result{RequeueAfter: storageRequeueShort}, nil
 			}
@@ -301,7 +243,11 @@ func (target *resizeRestartTarget) restartIfSafe(
 	logger.Info("Restarting pod to complete filesystem resize", "pod", targetPod.Name)
 	if err := deps.Resources.Client.Delete(ctx, targetPod, client.Preconditions{
 		UID: &targetPod.UID, ResourceVersion: &targetPod.ResourceVersion,
-	}); err != nil && !apierrors.IsNotFound(err) {
+	}); err != nil {
+		if apierrors.IsNotFound(err) {
+			// Another actor removed this Pod. Observe its replacement next pass.
+			return recon.Result{RequeueAfter: storageRequeueShort}, nil
+		}
 		if operatorerrors.IsTransientKubernetesAPI(err) || apierrors.IsConflict(err) {
 			return recon.Result{}, operatorerrors.WrapTransientKubernetesAPI(fmt.Errorf("failed to delete pod %s/%s for filesystem resize restart: %w", targetPod.Namespace, targetPod.Name, err))
 		}
@@ -309,15 +255,10 @@ func (target *resizeRestartTarget) restartIfSafe(
 	}
 
 	if deps.Events.Recorder != nil {
-		deps.Events.Recorder.Eventf(cluster, nil, corev1.EventTypeNormal, eventReasonPVCResizePodRestart, eventReasonPVCResizePodRestart, "Restarted pod %s to complete filesystem resize", targetPod.Name)
+		deps.Events.Recorder.Eventf(cluster, nil, corev1.EventTypeNormal, eventReasonPVCResizePodRestart, eventReasonPVCResizePodRestart, "Requested restart of Pod %s to complete filesystem resize", targetPod.Name)
 	}
 
 	return recon.Result{RequeueAfter: storageRequeueShort}, nil
-}
-
-func stepDownRedirected(err error) bool {
-	code, ok := portopenbao.StatusCode(err)
-	return ok && code >= http.StatusMultipleChoices && code < http.StatusBadRequest
 }
 
 // Authenticate before checking readiness so a slow login cannot invalidate
@@ -333,20 +274,17 @@ func (target *resizeRestartTarget) prepareVoterRestart(
 	if replicas <= 1 {
 		return nil, nil // Read replicas and single voters require no Raft check.
 	}
-	if deps.VoterGuard == nil {
-		return nil, fmt.Errorf("voter rollout guard is required for a filesystem resize restart")
+	if deps.RestartReadiness == nil {
+		return nil, fmt.Errorf("voter restart readiness is required for a filesystem resize restart")
 	}
-	// A pending scale request must not change the voter set we verify.
-	live := cluster.DeepCopy()
-	live.Spec.Replicas = replicas
 	var leader portopenbao.LeaderStepDown
 	if isLeader {
 		if deps.Leaders == nil {
 			return nil, fmt.Errorf("authenticated leader step-down is required for a filesystem resize restart")
 		}
 		var err error
-		leader, err = deps.Leaders.PrepareVoterStepDown(ctx, live, target.pod.Name)
-		if stepDownRedirected(err) {
+		leader, err = deps.Leaders.PrepareVoterStepDown(ctx, cluster, target.pod.Name)
+		if portopenbao.IsRedirect(err) {
 			return nil, fmt.Errorf("%w: %s redirected step-down preparation", portworkload.ErrVoterRolloutWaiting, target.pod.Name)
 		}
 		if err != nil {
@@ -356,19 +294,8 @@ func (target *resizeRestartTarget) prepareVoterRestart(
 			return nil, fmt.Errorf("%w: %s is no longer the Raft leader", portworkload.ErrVoterRolloutWaiting, target.pod.Name)
 		}
 	}
-	if err := deps.VoterGuard.CheckVoterRestart(ctx, logger, live, target.owner, target.pod.Name, isLeader); err != nil {
+	if err := deps.RestartReadiness.ReconcileVoterRestartReadiness(ctx, logger, cluster, target.owner, target.pod.Name, isLeader); err != nil {
 		return nil, err
 	}
 	return leader, nil
-}
-
-func filterPVCsByOwnerProof(pvcs []corev1.PersistentVolumeClaim, cluster *openbaov1alpha1.OpenBaoCluster) []corev1.PersistentVolumeClaim {
-	owned := pvcs[:0]
-	for i := range pvcs {
-		pvc := pvcs[i]
-		if resourceownership.HasOwnerProof(&pvc, cluster) {
-			owned = append(owned, pvc)
-		}
-	}
-	return owned
 }

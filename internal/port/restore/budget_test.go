@@ -15,8 +15,8 @@ func TestSnapshotBudget(t *testing.T) {
 		maxBytes     int64
 		scratchBytes int64
 	}{
-		{"default", 0, constants.DefaultRestoreScratchLimitBytes},
-		{"explicit default", constants.DefaultRestoreSnapshotLimitBytes, constants.DefaultRestoreScratchLimitBytes},
+		{"default", 0, 9012 * mib},
+		{"explicit default", constants.DefaultRestoreSnapshotLimitBytes, 9012 * mib},
 		{"larger than legacy cap", 9 * 1024 * mib, 10138 * mib},
 		{"sixteen GiB", 16 * 1024 * mib, 18023 * mib},
 		{"round up", 10*mib + 1, 12 * mib},

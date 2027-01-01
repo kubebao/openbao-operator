@@ -109,7 +109,9 @@ func (m *Manager) handlePending(ctx context.Context, logger logr.Logger, restore
 	return ctrl.Result{RequeueAfter: restoreRequeueImmediately}, nil
 }
 
-// handleValidating validates preconditions and transitions to Running.
+// handleValidating can persist a failure or a wait at any prerequisite.
+// A non-nil stop ends the pass even when the status write succeeded and
+// err is nil. Continue to Running only when every prerequisite allows it.
 func (m *Manager) handleValidating(ctx context.Context, logger logr.Logger, restore *openbaov1alpha1.OpenBaoRestore) (ctrl.Result, error) {
 	budget, err := portrestore.ResolveSnapshotBudget(restore.Spec.Source.MaxSnapshotSizeBytes)
 	if err != nil {
@@ -118,31 +120,30 @@ func (m *Manager) handleValidating(ctx context.Context, logger logr.Logger, rest
 	if restore.Spec.Source.ExpectedSize > budget.MaxBytes {
 		return m.failRestore(ctx, logger, restore, "Expected snapshot size exceeds maxSnapshotSizeBytes")
 	}
-	if result, err := m.validateAzureTestSource(ctx, logger, restore); result != nil || err != nil {
-		if err != nil {
-			return ctrl.Result{}, err
-		}
-		return *result, nil
+	stop, err := m.reconcileAzureTestSource(ctx, logger, restore)
+	if err != nil {
+		return ctrl.Result{}, err
 	}
-	if ready, result, err := m.prepareTarget(ctx, logger, restore); !ready || err != nil {
+	if stop != nil {
+		return *stop, nil
+	}
+	if ready, result, err := m.reconcileFreshTarget(ctx, logger, restore); !ready || err != nil {
 		return result, err
 	}
 
-	// Validate and get target cluster
-	cluster, result, err := m.validateCluster(ctx, logger, restore)
-	if result != nil || err != nil {
-		if result != nil {
-			return *result, err
-		}
+	cluster, stop, err := m.reconcileTargetPrerequisites(ctx, logger, restore)
+	if stop != nil {
+		return *stop, err
+	}
+	if err != nil {
 		return ctrl.Result{}, err
 	}
 
-	// Acquire operation lock
-	lockBefore, forceAcquired, result, err := m.acquireOperationLock(ctx, logger, restore, cluster)
-	if result != nil || err != nil {
-		if result != nil {
-			return *result, err
-		}
+	lockBefore, forceAcquired, stop, err := m.acquireOperationLock(ctx, logger, restore, cluster)
+	if stop != nil {
+		return *stop, err
+	}
+	if err != nil {
 		return ctrl.Result{}, err
 	}
 
@@ -154,19 +155,19 @@ func (m *Manager) handleValidating(ctx context.Context, logger logr.Logger, rest
 		}
 	}
 
-	// Validate cluster state
-	if result, err := m.validateClusterState(ctx, logger, restore, cluster); result != nil || err != nil {
-		if result != nil {
-			return *result, err
-		}
+	stop, err = m.failIfTargetUnready(ctx, logger, restore, cluster)
+	if stop != nil {
+		return *stop, err
+	}
+	if err != nil {
 		return ctrl.Result{}, err
 	}
 
-	// Validate restore auth/storage/egress assumptions the operator can verify.
-	if _, result, err := m.validateExecutionReadiness(ctx, logger, restore, cluster); result != nil || err != nil {
-		if result != nil {
-			return *result, err
-		}
+	_, stop, err = m.reconcileExecutionReadiness(ctx, logger, restore, cluster)
+	if stop != nil {
+		return *stop, err
+	}
+	if err != nil {
 		return ctrl.Result{}, err
 	}
 

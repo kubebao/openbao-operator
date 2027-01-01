@@ -14,7 +14,7 @@ import (
 )
 
 // OpenBaoClusterOperationLockStatusMutator updates operation lock status fields
-// on the provided desired cluster object before the apply is persisted.
+// and the backup reservation together before the optimistic status patch.
 type OpenBaoClusterOperationLockStatusMutator func(*openbaov1alpha1.OpenBaoCluster) error
 
 // MutateAndPatchOpenBaoClusterOperationLockStatusWithReader updates the lock
@@ -56,16 +56,28 @@ func MutateAndPatchOpenBaoClusterOperationLockStatusWithReader(
 		if err := mutate(desired); err != nil {
 			return err
 		}
-		if equality.Semantic.DeepEqual(current.Status.OperationLock, desired.Status.OperationLock) {
-			updated = desired
+		base := operationLockStatusPatchObject(current)
+		patchTarget := operationLockStatusPatchObject(desired)
+		if equality.Semantic.DeepEqual(base.Status, patchTarget.Status) {
+			updated = current
 			return nil
 		}
 
-		patched, err := patchOpenBaoClusterOperationLockStatus(ctx, c, current, desired.Status.OperationLock)
+		patch := client.MergeFromWithOptions(base, client.MergeFromWithOptimisticLock{})
+		data, err := patch.Data(patchTarget)
 		if err != nil {
+			return fmt.Errorf("encode operation ownership: %w", err)
+		}
+		// Decode into an empty status. An omitted response field must not
+		// inherit its requested value from the object passed to Patch.
+		patchTarget.Status = openbaov1alpha1.OpenBaoClusterStatus{}
+		if err := c.Status().Patch(ctx, patchTarget, client.RawPatch(patch.Type(), data)); err != nil {
 			return err
 		}
-		updated = patched
+		if err := confirmReservation(desired, patchTarget); err != nil {
+			return err
+		}
+		updated = patchTarget
 		return nil
 	})
 	if err != nil {
@@ -75,30 +87,27 @@ func MutateAndPatchOpenBaoClusterOperationLockStatusWithReader(
 	return updated, nil
 }
 
-func patchOpenBaoClusterOperationLockStatus(
-	ctx context.Context,
-	c client.Client,
-	current *openbaov1alpha1.OpenBaoCluster,
-	desiredLock *openbaov1alpha1.OperationLockStatus,
-) (*openbaov1alpha1.OpenBaoCluster, error) {
-	base := operationLockStatusPatchObject(current, current.Status.OperationLock)
-	desired := operationLockStatusPatchObject(current, desiredLock)
-	patch := client.MergeFromWithOptions(base, client.MergeFromWithOptimisticLock{})
-	if err := c.Status().Patch(ctx, desired, patch); err != nil {
-		return nil, err
+func confirmReservation(desired, patchTarget *openbaov1alpha1.OpenBaoCluster) error {
+	// A server with the preceding CRD can prune the reservation. Do not
+	// submit a Job until the response confirms durable submission intent.
+	if !equality.Semantic.DeepEqual(backupState(desired), backupState(patchTarget)) {
+		return fmt.Errorf("backup checkpoint was not persisted. Check the installed OpenBaoCluster CRD")
 	}
-	return desired, nil
+	lock, stored := desired.Status.OperationLock, patchTarget.Status.OperationLock
+	if lock != nil && lock.RequestUID != "" && (stored == nil || stored.RequestUID != lock.RequestUID) {
+		return fmt.Errorf("operation request UID was not persisted. Check the installed OpenBaoCluster CRD")
+	}
+	return nil
 }
 
-func operationLockStatusPatchObject(
-	cluster *openbaov1alpha1.OpenBaoCluster,
-	lock *openbaov1alpha1.OperationLockStatus,
-) *openbaov1alpha1.OpenBaoCluster {
-	var lockCopy *openbaov1alpha1.OperationLockStatus
-	if lock != nil {
-		lockCopy = lock.DeepCopy()
+func backupState(cluster *openbaov1alpha1.OpenBaoCluster) *openbaov1alpha1.BackupOperationState {
+	if state := cluster.Status.ControllerState; state != nil {
+		return state.Backup
 	}
+	return nil
+}
 
+func operationLockStatusPatchObject(cluster *openbaov1alpha1.OpenBaoCluster) *openbaov1alpha1.OpenBaoCluster {
 	return &openbaov1alpha1.OpenBaoCluster{
 		TypeMeta: metav1.TypeMeta{
 			APIVersion: openbaov1alpha1.GroupVersion.String(),
@@ -110,7 +119,10 @@ func operationLockStatusPatchObject(
 			ResourceVersion: cluster.ResourceVersion,
 		},
 		Status: openbaov1alpha1.OpenBaoClusterStatus{
-			OperationLock: lockCopy,
+			OperationLock: cluster.Status.OperationLock.DeepCopy(),
+			// Project both sides, even on release. The patch can delete the
+			// backup field without replacing other recovery checkpoints.
+			ControllerState: &openbaov1alpha1.ClusterControllerState{Backup: backupState(cluster).DeepCopy()},
 		},
 	}
 }

@@ -67,7 +67,7 @@ func TestPreparedRestoreRechecksProfileBeforeFailure(t *testing.T) {
 		require.NoError(t, f.base.Update(t.Context(), secret))
 
 		manager := NewManager(f.client, f.scheme, nil, nil, "")
-		_, result, err := manager.validatePreparedRestore(t.Context(), testLogger(), f.restore(t), target)
+		_, result, err := manager.reconcilePreparedRestore(t.Context(), testLogger(), f.restore(t), target)
 		require.NoError(t, err)
 		require.NotNil(t, result)
 		stored := f.restore(t)
@@ -148,7 +148,7 @@ func checkPreparedRestoreProfileChange(t *testing.T, changeBack bool) {
 	})
 	manager := NewManager(f.client, f.scheme, nil, nil, "")
 	before := f.restore(t)
-	_, result, err := manager.validatePreparedRestore(t.Context(), testLogger(), before.DeepCopy(), f.cluster(t))
+	_, result, err := manager.reconcilePreparedRestore(t.Context(), testLogger(), before.DeepCopy(), f.cluster(t))
 	require.True(t, changed, "did not read the source Secret: %s", f.restore(t).Status.Message)
 	if changeBack {
 		require.ErrorContains(t, err, "generation changed")
@@ -163,7 +163,7 @@ func checkPreparedRestoreProfileChange(t *testing.T, changeBack bool) {
 	f.client = f.base
 	if changeBack {
 		// Check the restored key pair without invoking image verification.
-		_, result, err = manager.validatePreparedRestore(t.Context(), testLogger(), f.restore(t), f.cluster(t))
+		_, result, err = manager.reconcilePreparedRestore(t.Context(), testLogger(), f.restore(t), f.cluster(t))
 		require.NoError(t, err)
 		require.Nil(t, result)
 		condition := meta.FindStatusCondition(f.restore(t).Status.Conditions, RestoreConfigurationConditionType)
@@ -432,8 +432,9 @@ func preparedRestoreRequest() *openbaov1alpha1.OpenBaoRestore {
 	r := newRunningRestoreForObservation()
 	r.Spec.Image = "example.com/restore:0.5.0"
 	r.Spec.Source = openbaov1alpha1.RestoreSource{
-		Key:    "snapshots/restore.snap",
-		Target: openbaov1alpha1.BackupTarget{Endpoint: "https://s3.example.com", Bucket: "snapshots"},
+		AllowUnverifiedSnapshot: true,
+		Key:                     "snapshots/restore.snap",
+		Target:                  openbaov1alpha1.BackupTarget{Endpoint: "https://s3.example.com", Bucket: "snapshots"},
 	}
 	return r
 }
@@ -470,6 +471,7 @@ func newPreparedRestoreFixture(t *testing.T, r *openbaov1alpha1.OpenBaoRestore) 
 	cluster.Status.OperationLock = &openbaov1alpha1.OperationLockStatus{
 		Operation: openbaov1alpha1.ClusterOperationRestore,
 		Holder:    constants.ControllerNameOpenBaoRestore + "/" + r.Name,
+		Message:   restoreLockMessage(r),
 	}
 	sts := restoreTestVoterPool(cluster)
 	f.key, f.clusterKey = client.ObjectKeyFromObject(r), client.ObjectKeyFromObject(cluster)

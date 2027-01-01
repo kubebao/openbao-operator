@@ -8,17 +8,10 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
+	"github.com/kubebao/openbao-operator/internal/app/openbaocluster/statusops"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	networkingmanager "github.com/kubebao/openbao-operator/internal/service/networking"
 )
-
-// IngressIntegrationResult is the controller-facing evaluation result for the
-// operator-managed ingress contract.
-type IngressIntegrationResult struct {
-	Status  metav1.ConditionStatus
-	Reason  string
-	Message string
-}
 
 // EvaluateIngressIntegration validates the operator-managed ingress
 // prerequisites and controller support for the selected ingress mode.
@@ -26,7 +19,7 @@ func EvaluateIngressIntegration(
 	ctx context.Context,
 	deps StatusIntegrationDependencies,
 	cluster *openbaov1alpha1.OpenBaoCluster,
-) IngressIntegrationResult {
+) statusops.ConditionResult {
 	manager := networkingmanager.NewManagerWithReader(
 		deps.Client,
 		deps.APIReader,
@@ -38,37 +31,37 @@ func EvaluateIngressIntegration(
 
 	switch {
 	case err == nil:
-		return IngressIntegrationResult{
+		return statusops.ConditionResult{
 			Status:  metav1.ConditionTrue,
 			Reason:  constants.ReasonIngressIntegrationReady,
 			Message: "Ingress integration prerequisites are satisfied",
 		}
 	case errors.Is(err, networkingmanager.ErrIngressClassMissing):
-		return IngressIntegrationResult{
+		return statusops.ConditionResult{
 			Status:  metav1.ConditionFalse,
 			Reason:  constants.ReasonIngressClassMissing,
 			Message: err.Error(),
 		}
 	case errors.Is(err, networkingmanager.ErrIngressObjectMissing):
-		return IngressIntegrationResult{
+		return statusops.ConditionResult{
 			Status:  metav1.ConditionUnknown,
 			Reason:  constants.ReasonIngressObjectPending,
 			Message: err.Error(),
 		}
 	case errors.Is(err, networkingmanager.ErrIngressLoadBalancerPending):
-		return IngressIntegrationResult{
+		return statusops.ConditionResult{
 			Status:  metav1.ConditionUnknown,
 			Reason:  constants.ReasonIngressLoadBalancerPending,
 			Message: err.Error(),
 		}
 	case errors.Is(err, networkingmanager.ErrIngressCapabilitiesUnknown):
-		return IngressIntegrationResult{
+		return statusops.ConditionResult{
 			Status:  metav1.ConditionUnknown,
 			Reason:  constants.ReasonIngressCapabilitiesUnknown,
 			Message: err.Error(),
 		}
 	default:
-		return IngressIntegrationResult{
+		return statusops.ConditionResult{
 			Status:  metav1.ConditionUnknown,
 			Reason:  constants.ReasonUnknown,
 			Message: fmt.Sprintf("Failed to evaluate ingress integration prerequisites: %v", err),

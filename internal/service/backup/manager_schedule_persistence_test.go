@@ -142,8 +142,8 @@ func TestApplyBackupDecision_ConcurrentScheduleChangePreventsStaleCreate(t *test
 			observed := newTestClusterWithBackup("concurrent-schedule", "default")
 			observed.Spec.Backup.Schedule = testEveryMinuteBackupSchedule
 			observed.Status.Backup.NextScheduledBackup = ptrToTime(now.Add(-time.Minute))
+			observed.Status.Backup.LastBackupName = "concurrent.snap"
 			stored := observed.DeepCopy()
-			stored.Status.Backup.LastBackupName = "concurrent.snap"
 			stored.Status.Backup.RestoreTest = &openbaov1alpha1.RestoreTestStatus{LastSuccessTime: ptrToTime(now)}
 			stored.Status.Backup.Retention = &openbaov1alpha1.BackupRetentionStatus{
 				Conditions: []metav1.Condition{{Type: "Ready", Status: metav1.ConditionTrue, Reason: "Preserved"}},
@@ -158,16 +158,19 @@ func TestApplyBackupDecision_ConcurrentScheduleChangePreventsStaleCreate(t *test
 			case "cluster replaced":
 				stored.UID = "replacement-uid"
 			}
-			k8sClient := newTestClient(t, stored)
+			k8sClient := &backupCreateRecorder{Client: newTestClient(t, stored)}
 			manager := newBackupManager(k8sClient)
 			before := observed.DeepCopy()
-			result, err := manager.applyBackupDecision(context.Background(), logr.Discard(), observed,
-				NewMetrics(observed.Namespace, observed.Name), decideBackup(backupObservation{
-					configured: true, due: true, now: now,
-					initialNextSchedule: observed.Status.Backup.NextScheduledBackup.Time,
-					scheduledTime:       observed.Status.Backup.NextScheduledBackup.Time,
-					nextSchedule:        now.Add(time.Minute),
-				}))
+			decision := decideBackup(backupObservation{
+				configured: true, due: true, now: now,
+				initialNextSchedule: observed.Status.Backup.NextScheduledBackup.Time,
+				scheduledTime:       observed.Status.Backup.NextScheduledBackup.Time,
+				nextSchedule:        now.Add(time.Minute),
+			})
+			require.Equal(t, backupDecisionCreate, decision.kind)
+			result, err := manager.applyBackupDecision(t.Context(), logr.Discard(), observed,
+				NewMetrics(observed.Namespace, observed.Name), decision)
+			require.Empty(t, k8sClient.submitted)
 			if stored.UID != before.UID {
 				// Stop this pass before restore-test scheduling. A normal
 				// schedule change only needs a fresh observation.
@@ -192,57 +195,80 @@ func TestApplyBackupDecision_ConcurrentScheduleChangePreventsStaleCreate(t *test
 
 func TestApplyBackupDecision_NewerReadBackDeadlinePreventsStaleCreate(t *testing.T) {
 	now := time.Date(2026, 10, 23, 12, 15, 0, 0, time.UTC)
-	cluster := newTestClusterWithBackup("readback-schedule", "default")
-	cluster.Spec.Backup.Schedule = testEveryMinuteBackupSchedule
-	cluster.Annotations = map[string]string{constants.AnnotationTriggerBackup: "request-1"}
-	cluster.Status.Backup.NextScheduledBackup = ptrToTime(now.Add(time.Hour))
 	next := now.Add(time.Minute)
 	newer := now.Add(2 * time.Hour)
-	k8sClient := newTestClient(t, cluster)
-	manager := newBackupManager(k8sClient)
-	mutator := manager.adminOpsMutator
-	manager.WithAdminOpsStatusMutator(func(ctx context.Context, obj *openbaov1alpha1.OpenBaoCluster,
-		mutate func(*openbaov1alpha1.OpenBaoCluster) error, ownership adminops.OwnershipPolicy,
-	) error {
-		// Apply the callback successfully, then model a concurrent write that
-		// becomes visible in the mutator's final read-back.
-		if err := mutator(ctx, obj, mutate, ownership); err != nil {
-			return err
-		}
-		require.True(t, obj.Status.Backup.NextScheduledBackup.Time.Equal(next))
-		live := &openbaov1alpha1.OpenBaoCluster{}
-		key := client.ObjectKeyFromObject(obj)
-		if err := k8sClient.Get(ctx, key, live); err != nil {
-			return err
-		}
-		live.Status.Backup.NextScheduledBackup = ptrToTime(newer)
-		live.Status.Backup.LastBackupName = "newer-history.snap"
-		live.Status.Backup.RestoreTest = &openbaov1alpha1.RestoreTestStatus{LastSuccessTime: ptrToTime(now)}
-		if err := k8sClient.Status().Update(ctx, live); err != nil {
-			return err
-		}
-		return k8sClient.Get(ctx, key, obj)
-	})
-	decision := decideBackup(backupObservation{
-		configured: true, due: true, now: now, manualTriggerToken: "request-1",
-		initialNextSchedule: next, scheduledTime: now, nextSchedule: next,
-	})
-	require.Equal(t, backupDecisionCreate, decision.kind)
-	result, err := manager.applyBackupDecision(context.Background(), logr.Discard(), cluster,
-		NewMetrics(cluster.Namespace, cluster.Name), decision)
-	require.ErrorIs(t, err, errBackupObservationStale)
-	require.Equal(t, constants.RequeueShort, result.RequeueAfter)
-	var stored openbaov1alpha1.OpenBaoCluster
-	require.NoError(t, k8sClient.Get(context.Background(), client.ObjectKeyFromObject(cluster), &stored))
-	require.True(t, stored.Status.Backup.NextScheduledBackup.Time.Equal(newer))
-	require.Equal(t, "newer-history.snap", stored.Status.Backup.LastBackupName)
-	require.NotNil(t, stored.Status.Backup.RestoreTest.LastSuccessTime)
-	require.Equal(t, stored.Status.Backup, cluster.Status.Backup)
-	require.Equal(t, "request-1", stored.Annotations[constants.AnnotationTriggerBackup])
-	require.Nil(t, stored.Status.OperationLock)
-	var jobs batchv1.JobList
-	require.NoError(t, k8sClient.List(context.Background(), &jobs, client.InNamespace(cluster.Namespace)))
-	require.Empty(t, jobs.Items, "newer read-back status must prevent a stale backup Job")
+	for _, tc := range []struct {
+		name     string
+		deadline time.Time
+		history  string
+		submit   bool
+	}{
+		{name: "unchanged", deadline: next, submit: true},
+		{name: "deadline", deadline: newer},
+		{name: "history", deadline: next, history: "newer-history.snap"},
+		{name: "deadline and history", deadline: newer, history: "newer-history.snap"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			cluster := newTestClusterWithBackup("readback-schedule", "default")
+			cluster.Spec.Backup.Schedule = testEveryMinuteBackupSchedule
+			cluster.Spec.Backup.JWTAuthRole = testBackupJWTAuthRole
+			cluster.Annotations = map[string]string{constants.AnnotationTriggerBackup: "request-1"}
+			cluster.Status.Backup.NextScheduledBackup = ptrToTime(now.Add(time.Hour))
+			c := &backupCreateRecorder{Client: newTestClient(t, cluster)}
+			manager := newBackupManager(c)
+			mutator := manager.adminOpsMutator
+			readBack := false
+			manager.WithAdminOpsStatusMutator(func(ctx context.Context, obj *openbaov1alpha1.OpenBaoCluster,
+				mutate func(*openbaov1alpha1.OpenBaoCluster) error, ownership adminops.OwnershipPolicy,
+			) error {
+				if err := mutator(ctx, obj, mutate, ownership); err != nil || readBack {
+					return err
+				}
+				// Interfere only after the schedule was written, before the caller sees it.
+				live := &openbaov1alpha1.OpenBaoCluster{}
+				key := client.ObjectKeyFromObject(obj)
+				require.NoError(t, c.Get(ctx, key, live))
+				require.True(t, obj.Status.Backup.NextScheduledBackup.Time.Equal(next))
+				require.True(t, live.Status.Backup.NextScheduledBackup.Time.Equal(next))
+				readBack = true
+				live.Status.Backup.NextScheduledBackup = ptrToTime(tc.deadline)
+				live.Status.Backup.LastBackupName = tc.history
+				live.Status.Backup.RestoreTest = &openbaov1alpha1.RestoreTestStatus{LastSuccessTime: ptrToTime(now)}
+				require.NoError(t, c.Status().Update(ctx, live))
+				return c.Get(ctx, key, obj)
+			})
+			decision := decideBackup(backupObservation{
+				configured: true, due: true, now: now, manualTriggerToken: "request-1",
+				initialNextSchedule: next, scheduledTime: now, nextSchedule: next,
+			})
+			require.Equal(t, backupDecisionCreate, decision.kind)
+			result, err := manager.applyBackupDecision(ctx, logr.Discard(), cluster,
+				NewMetrics(cluster.Namespace, cluster.Name), decision)
+			require.True(t, readBack)
+			var stored openbaov1alpha1.OpenBaoCluster
+			require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(cluster), &stored))
+			var jobs batchv1.JobList
+			require.NoError(t, c.List(ctx, &jobs, client.InNamespace(cluster.Namespace)))
+			if tc.submit {
+				require.NoError(t, err)
+				require.Len(t, jobs.Items, 1)
+				require.Equal(t, []client.ObjectKey{client.ObjectKeyFromObject(&jobs.Items[0])}, c.submitted)
+				require.Equal(t, "request-1", stored.Status.Backup.LastHandledManualTrigger)
+				return
+			}
+			require.ErrorIs(t, err, errBackupObservationStale)
+			require.Equal(t, constants.RequeueShort, result.RequeueAfter)
+			require.True(t, stored.Status.Backup.NextScheduledBackup.Time.Equal(tc.deadline))
+			require.Equal(t, tc.history, stored.Status.Backup.LastBackupName)
+			require.NotNil(t, stored.Status.Backup.RestoreTest.LastSuccessTime)
+			require.Equal(t, stored.Status.Backup, cluster.Status.Backup)
+			require.Equal(t, "request-1", stored.Annotations[constants.AnnotationTriggerBackup])
+			require.Nil(t, stored.Status.OperationLock)
+			require.Empty(t, c.submitted)
+			require.Empty(t, jobs.Items, "newer read-back status must prevent a stale backup Job")
+		})
+	}
 }
 
 func TestApplyBackupDecision_InitialSchedulePreservesLiveStatus(t *testing.T) {
@@ -296,4 +322,31 @@ func TestApplyBackupDecision_InitialScheduleWriteFailure(t *testing.T) {
 	require.ErrorIs(t, err, writeErr)
 	require.Zero(t, result.RequeueAfter)
 	require.Nil(t, cluster.Status.Backup.NextScheduledBackup)
+}
+
+func TestBackupRejectsScheduleWithoutFutureOccurrence(t *testing.T) {
+	for _, manual := range []bool{false, true} {
+		t.Run(map[bool]string{false: "scheduled", true: "manual"}[manual], func(t *testing.T) {
+			cluster := newTestClusterWithBackup("impossible-schedule", "default")
+			cluster.Spec.Backup.Schedule = "0 0 31 2 *"
+			cluster.Spec.Backup.JWTAuthRole = testBackupJWTAuthRole
+			cluster.Status.Initialized = true
+			cluster.Status.CurrentVersion = cluster.Spec.Version
+			if manual {
+				cluster.Annotations = map[string]string{constants.AnnotationTriggerBackup: "pending"}
+			}
+			c := newTestClient(t, cluster)
+			_, err := newBackupManager(c).Reconcile(t.Context(), logr.Discard(), cluster)
+			require.ErrorContains(t, err, "no future occurrence")
+			var stored openbaov1alpha1.OpenBaoCluster
+			require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(cluster), &stored))
+			require.Nil(t, stored.Status.OperationLock)
+			var jobs batchv1.JobList
+			require.NoError(t, c.List(t.Context(), &jobs, client.InNamespace(cluster.Namespace)))
+			require.Empty(t, jobs.Items)
+			if manual {
+				require.Equal(t, "pending", stored.Annotations[constants.AnnotationTriggerBackup])
+			}
+		})
+	}
 }

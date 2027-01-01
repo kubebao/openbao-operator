@@ -1,11 +1,12 @@
 package workload
 
 import (
-	"path"
+	"cmp"
 	"strconv"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
 
@@ -13,242 +14,139 @@ import (
 	"github.com/kubebao/openbao-operator/internal/adapter/security"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
-	"github.com/kubebao/openbao-operator/internal/port/initmanager"
+	"github.com/kubebao/openbao-operator/internal/platform/resourceownership"
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 )
 
-const (
-	statefulSetPlacementPreferredWeight = 100
-	statefulSetTopologyKeyHostname      = "kubernetes.io/hostname"
-	statefulSetTopologyKeyZone          = "topology.kubernetes.io/zone"
-)
-
-// buildStatefulSetForSpec constructs a StatefulSet for the given OpenBaoCluster.
-// verifiedImageDigest is the verified image digest to use (if provided, overrides cluster.Spec.Image).
-// verifiedInitContainerDigest is the resolved init container image to use.
-// When operator image verification is enabled, this should be a digest.
-// spec identifies the target workload pool and rollout shape.
-func buildStatefulSetForSpec(cluster *openbaov1alpha1.OpenBaoCluster, configContent string, initialized bool, spec StatefulSetSpec, platform string) (*appsv1.StatefulSet, error) {
-	var secretInputs []initmanager.SecretInput
-	if !initialized && !cluster.Status.Initialized && !cluster.Status.SelfInitialized &&
-		!spec.DisableSelfInit && cluster.Spec.SelfInit != nil && cluster.Spec.SelfInit.Enabled {
-		var err error
-		secretInputs, err = initmanager.SecretInputs(cluster.Spec.SelfInit.Requests)
-		if err != nil {
-			return nil, err
-		}
-	}
-	if spec.Pool == "" {
-		spec.Pool = constants.LabelValueOpenBaoWorkloadPoolVoter
-	}
-
-	labels := resourceidentity.PodSelectorLabelsForPoolWithRevision(cluster, spec.Pool, spec.Revision)
-
-	replicas := desiredStatefulSetReplicas(cluster, initialized, spec)
-
-	pvc, err := buildStatefulSetPVC(cluster, spec)
+// buildStatefulSetForSpec is shared by publication and audit storage preflight.
+func buildStatefulSetForSpec(
+	cluster *openbaov1alpha1.OpenBaoCluster, configContent string, initialized bool, spec StatefulSetSpec, platform string,
+) (*appsv1.StatefulSet, error) {
+	spec.Pool = cmp.Or(spec.Pool, constants.LabelValueOpenBaoWorkloadPoolVoter)
+	// Preserve the diagnostic order for invalid bootstrap requests, storage,
+	// helper images and audit mounts.
+	boot, err := resolveBootstrap(cluster, initialized, spec.DisableSelfInit)
 	if err != nil {
 		return nil, err
 	}
-
-	podLabels, annotations := buildStatefulSetPodLabelsAndAnnotations(cluster, spec, configContent)
-
-	probes := buildStatefulSetProbeExecActions(cluster)
-	renderedConfigDir := path.Dir(openBaoRenderedConfig)
-	volumes := buildStatefulSetVolumes(cluster, spec)
-
-	initContainers, err := buildInitContainers(cluster, spec.InitContainerImage, spec.DisableSelfInit)
+	claim, err := resolveDataClaim(cluster, spec.Pool)
 	if err != nil {
 		return nil, err
 	}
-
-	var enableServiceLinks *bool
-	if cluster.Annotations[constants.AnnotationRestoreOrigin] != "" {
-		enableServiceLinks = ptr.To(false)
+	inputs, err := resolvePodInputs(cluster, spec, platform, configContent, boot)
+	if err != nil {
+		return nil, err
 	}
-
-	statefulSetName := statefulSetNameForSpec(cluster, spec)
-	// Stamp only StatefulSet metadata, so a source generation change alone does
-	// not roll Pods. SSA publishes these markers atomically with the rendered template.
-	statefulSetAnnotations := map[string]string{
-		constants.AnnotationClusterGeneration: strconv.FormatInt(cluster.Generation, 10),
-		constants.AnnotationResolvedMainImage: getContainerImage(cluster, spec.Image),
+	topology := resolveTopology(cluster, spec, initialized, inputs.runtime.image)
+	template, err := renderPodTemplate(inputs)
+	if err != nil {
+		return nil, err
 	}
-	if spec.Pool == constants.LabelValueOpenBaoWorkloadPoolVoter {
-		statefulSetAnnotations[constants.AnnotationVoterTemplateVersion] = cluster.Spec.Version
-		if portworkload.EffectiveStrategy(cluster) == openbaov1alpha1.UpdateStrategyBlueGreen &&
-			portworkload.DesiredStrategy(cluster) == openbaov1alpha1.UpdateStrategyRollingUpdate {
-			statefulSetAnnotations[constants.AnnotationVoterHandoffGeneration] = statefulSetAnnotations[constants.AnnotationClusterGeneration]
-		}
+	return renderStatefulSet(topology, template, claim), nil
+}
+
+type statefulSetTopology struct {
+	metadata metav1.ObjectMeta
+	selector map[string]string
+	service  string
+	replicas int32
+}
+
+func resolveTopology(
+	cluster *openbaov1alpha1.OpenBaoCluster, spec StatefulSetSpec, initialized bool, image string,
+) statefulSetTopology {
+	// Keep generation and handoff markers off the Pod template. Metadata-only
+	// changes must not create a new Pod revision.
+	target := portworkload.RollingInputsFor(cluster)
+	generation := strconv.FormatInt(cluster.Generation, 10)
+	annotations := map[string]string{
+		constants.AnnotationClusterGeneration: generation,
+		constants.AnnotationResolvedMainImage: image,
 	}
 	if cluster.Spec.Maintenance != nil && cluster.Spec.Maintenance.Enabled {
-		statefulSetAnnotations[constants.AnnotationMaintenance] = maintenanceAnnotationEnabledValue
+		annotations[constants.AnnotationMaintenance] = maintenanceAnnotationEnabledValue
 	}
-
-	statefulSet := &appsv1.StatefulSet{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:        statefulSetName,
+	if spec.Pool == constants.LabelValueOpenBaoWorkloadPoolVoter {
+		annotations[constants.AnnotationVoterTemplateVersion] = target.Version
+	} else if target.Version != cluster.Spec.Version || target.ServerImage() != resourceidentity.OpenBaoSpecImage(cluster) {
+		// An accepted upgrade can finish after the next image request.
+		// Do not attribute its reader template to that newer request.
+		delete(annotations, constants.AnnotationClusterGeneration)
+	}
+	labels := resourceidentity.Labels(cluster)
+	security.AddManagedWorkloadSecurityLabels(labels, cluster)
+	return statefulSetTopology{
+		metadata: metav1.ObjectMeta{
+			Name:        statefulSetNameForSpec(cluster, spec),
 			Namespace:   cluster.Namespace,
-			Labels:      resourceidentity.Labels(cluster),
-			Annotations: statefulSetAnnotations,
+			Labels:      labels,
+			Annotations: annotations,
 		},
+		selector: resourceidentity.PodSelectorLabelsForPoolWithRevision(cluster, spec.Pool, spec.Revision),
+		service:  resourceidentity.HeadlessServiceName(cluster),
+		replicas: desiredStatefulSetReplicas(target.Replicas, initialized, spec),
+	}
+}
+
+func desiredStatefulSetReplicas(voters int32, initialized bool, spec StatefulSetSpec) int32 {
+	reader := spec.Pool == constants.LabelValueOpenBaoWorkloadPoolReadReplica
+	switch {
+	case !initialized && reader:
+		return 0
+	case !initialized:
+		return 1
+	case reader || spec.Replicas > 0:
+		return spec.Replicas
+	default:
+		return voters
+	}
+}
+
+func resolveDataClaim(cluster *openbaov1alpha1.OpenBaoCluster, pool string) (corev1.PersistentVolumeClaim, error) {
+	storage, err := portworkload.ResolveDataStorage(&cluster.Spec, pool)
+	if err != nil {
+		return corev1.PersistentVolumeClaim{}, err
+	}
+	claim := corev1.PersistentVolumeClaim{
+		ObjectMeta: metav1.ObjectMeta{Name: dataVolumeName, Labels: resourceidentity.Labels(cluster)},
+		Spec: corev1.PersistentVolumeClaimSpec{
+			AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
+			Resources: corev1.VolumeResourceRequirements{
+				Requests: corev1.ResourceList{corev1.ResourceStorage: storage.Size},
+			},
+		},
+	}
+	if storage.ClassName != "" {
+		claim.Spec.StorageClassName = &storage.ClassName
+	}
+	if err := resourceownership.SetOwnerUIDAnnotation(&claim, cluster); err != nil {
+		return corev1.PersistentVolumeClaim{}, err
+	}
+	return claim, nil
+}
+
+func renderStatefulSet(
+	topology statefulSetTopology, template corev1.PodTemplateSpec, claim corev1.PersistentVolumeClaim,
+) *appsv1.StatefulSet {
+	strategy := appsv1.RollingUpdateStatefulSetStrategyType
+	if topology.selector[constants.LabelOpenBaoWorkloadPool] == constants.LabelValueOpenBaoWorkloadPoolVoter {
+		strategy = appsv1.OnDeleteStatefulSetStrategyType
+	}
+	return &appsv1.StatefulSet{
+		ObjectMeta: topology.metadata,
 		Spec: appsv1.StatefulSetSpec{
-			ServiceName: resourceidentity.HeadlessServiceName(cluster),
-			Replicas:    int32Ptr(replicas),
-			// Scale-down removes the departing Raft peer before shrinking the StatefulSet.
-			// Reusing that ordinal's old data directory on a later scale-up resurrects
-			// stale Raft membership, so scaled-down PVCs must be deleted.
-			PersistentVolumeClaimRetentionPolicy: buildStatefulSetPVCRetentionPolicy(),
-			Selector: &metav1.LabelSelector{
-				MatchLabels: labels,
-			},
-			UpdateStrategy: buildStatefulSetUpdateStrategy(cluster, spec),
-			Template: corev1.PodTemplateSpec{
-				ObjectMeta: metav1.ObjectMeta{
-					Labels:      podLabels,
-					Annotations: annotations,
-				},
-				Spec: corev1.PodSpec{
-					EnableServiceLinks: enableServiceLinks,
-					// RESTORE ISOLATION: Always false (safe default)
-					// The wrapper binary runs as PID 1 in the OpenBao container and manages
-					// the OpenBao process directly, eliminating the need for ShareProcessNamespace
-					// and the tls-reloader sidecar. This restores container isolation.
-					ShareProcessNamespace: ptr.To(false),
-					// Use soft spread defaults so production clusters distribute Raft members
-					// across nodes/zones without making small dev clusters unschedulable.
-					Affinity: buildStatefulSetAffinity(cluster, spec),
-					// SECURITY: Explicitly disable automount for all containers, then mount
-					// ServiceAccount token only where needed (OpenBao container for Kubernetes Auth)
-					AutomountServiceAccountToken: ptr.To(false),
-					ServiceAccountName:           resourceidentity.ServiceAccountName(cluster),
-					NodeSelector:                 buildStatefulSetNodeSelector(cluster, spec),
-					SecurityContext:              buildStatefulSetPodSecurityContext(cluster, platform),
-					InitContainers:               initContainers,
-					Tolerations:                  buildStatefulSetTolerations(cluster, spec),
-					Containers:                   buildContainers(cluster, spec, renderedConfigDir, probes),
-					ImagePullSecrets:             cluster.Spec.ImagePullSecrets,
-					TopologySpreadConstraints:    buildStatefulSetTopologySpreadConstraints(cluster, spec),
-					Volumes:                      volumes,
-				},
-			},
-			VolumeClaimTemplates: []corev1.PersistentVolumeClaim{
-				pvc,
+			ServiceName:          topology.service,
+			Replicas:             ptr.To(topology.replicas),
+			Selector:             &metav1.LabelSelector{MatchLabels: topology.selector},
+			UpdateStrategy:       appsv1.StatefulSetUpdateStrategy{Type: strategy},
+			Template:             template,
+			VolumeClaimTemplates: []corev1.PersistentVolumeClaim{claim},
+			// Scale-down removes the Raft peer first. A later scale-up must
+			// never reuse that ordinal's data with stale Raft membership.
+			PersistentVolumeClaimRetentionPolicy: &appsv1.StatefulSetPersistentVolumeClaimRetentionPolicy{
+				WhenDeleted: appsv1.RetainPersistentVolumeClaimRetentionPolicyType,
+				WhenScaled:  appsv1.DeletePersistentVolumeClaimRetentionPolicyType,
 			},
 		},
 	}
-
-	addSelfInitSecretInputs(&statefulSet.Spec.Template.Spec, secretInputs)
-	security.AddManagedWorkloadSecurityLabels(statefulSet.Labels, cluster)
-
-	if err := validateAuditFileStoragePodMounts(&statefulSet.Spec.Template.Spec); err != nil {
-		return nil, err
-	}
-	return statefulSet, nil
-}
-
-func buildStatefulSetPVCRetentionPolicy() *appsv1.StatefulSetPersistentVolumeClaimRetentionPolicy {
-	return &appsv1.StatefulSetPersistentVolumeClaimRetentionPolicy{
-		WhenDeleted: appsv1.RetainPersistentVolumeClaimRetentionPolicyType,
-		WhenScaled:  appsv1.DeletePersistentVolumeClaimRetentionPolicyType,
-	}
-}
-
-func buildStatefulSetAffinity(cluster *openbaov1alpha1.OpenBaoCluster, spec StatefulSetSpec) *corev1.Affinity {
-	if spec.Pool == constants.LabelValueOpenBaoWorkloadPoolReadReplica &&
-		cluster.Spec.ReadReplicas != nil &&
-		cluster.Spec.ReadReplicas.Template != nil &&
-		cluster.Spec.ReadReplicas.Template.Scheduling != nil &&
-		cluster.Spec.ReadReplicas.Template.Scheduling.Affinity != nil {
-		return cluster.Spec.ReadReplicas.Template.Scheduling.Affinity.DeepCopy()
-	}
-
-	return &corev1.Affinity{
-		PodAntiAffinity: &corev1.PodAntiAffinity{
-			PreferredDuringSchedulingIgnoredDuringExecution: []corev1.WeightedPodAffinityTerm{
-				{
-					Weight: statefulSetPlacementPreferredWeight,
-					PodAffinityTerm: corev1.PodAffinityTerm{
-						LabelSelector: &metav1.LabelSelector{
-							MatchLabels: statefulSetPlacementLabels(cluster, spec),
-						},
-						TopologyKey: statefulSetTopologyKeyHostname,
-					},
-				},
-			},
-		},
-	}
-}
-
-func buildStatefulSetTopologySpreadConstraints(cluster *openbaov1alpha1.OpenBaoCluster, spec StatefulSetSpec) []corev1.TopologySpreadConstraint {
-	if spec.Pool == constants.LabelValueOpenBaoWorkloadPoolReadReplica &&
-		cluster.Spec.ReadReplicas != nil &&
-		cluster.Spec.ReadReplicas.Template != nil &&
-		cluster.Spec.ReadReplicas.Template.Scheduling != nil &&
-		cluster.Spec.ReadReplicas.Template.Scheduling.TopologySpreadConstraints != nil {
-		return append([]corev1.TopologySpreadConstraint(nil), cluster.Spec.ReadReplicas.Template.Scheduling.TopologySpreadConstraints...)
-	}
-
-	placementLabels := statefulSetPlacementLabels(cluster, spec)
-
-	return []corev1.TopologySpreadConstraint{
-		{
-			MaxSkew:           1,
-			TopologyKey:       statefulSetTopologyKeyHostname,
-			WhenUnsatisfiable: corev1.ScheduleAnyway,
-			LabelSelector: &metav1.LabelSelector{
-				MatchLabels: placementLabels,
-			},
-		},
-		{
-			MaxSkew:           1,
-			TopologyKey:       statefulSetTopologyKeyZone,
-			WhenUnsatisfiable: corev1.ScheduleAnyway,
-			LabelSelector: &metav1.LabelSelector{
-				MatchLabels: placementLabels,
-			},
-		},
-	}
-}
-
-func buildStatefulSetNodeSelector(cluster *openbaov1alpha1.OpenBaoCluster, spec StatefulSetSpec) map[string]string {
-	if spec.Pool == constants.LabelValueOpenBaoWorkloadPoolReadReplica &&
-		cluster.Spec.ReadReplicas != nil &&
-		cluster.Spec.ReadReplicas.Template != nil &&
-		cluster.Spec.ReadReplicas.Template.Scheduling != nil &&
-		cluster.Spec.ReadReplicas.Template.Scheduling.NodeSelector != nil {
-		return mapClone(cluster.Spec.ReadReplicas.Template.Scheduling.NodeSelector)
-	}
-	return nil
-}
-
-func buildStatefulSetTolerations(cluster *openbaov1alpha1.OpenBaoCluster, spec StatefulSetSpec) []corev1.Toleration {
-	if spec.Pool == constants.LabelValueOpenBaoWorkloadPoolReadReplica &&
-		cluster.Spec.ReadReplicas != nil &&
-		cluster.Spec.ReadReplicas.Template != nil &&
-		cluster.Spec.ReadReplicas.Template.Scheduling != nil &&
-		cluster.Spec.ReadReplicas.Template.Scheduling.Tolerations != nil {
-		return append([]corev1.Toleration(nil), cluster.Spec.ReadReplicas.Template.Scheduling.Tolerations...)
-	}
-	return nil
-}
-
-func mapClone(in map[string]string) map[string]string {
-	if len(in) == 0 {
-		return nil
-	}
-	out := make(map[string]string, len(in))
-	for k, v := range in {
-		out[k] = v
-	}
-	return out
-}
-
-func statefulSetPlacementLabels(cluster *openbaov1alpha1.OpenBaoCluster, spec StatefulSetSpec) map[string]string {
-	labels := resourceidentity.PodSelectorLabelsForPool(cluster, spec.Pool)
-	if labels == nil {
-		labels = make(map[string]string)
-	}
-	labels[constants.LabelOpenBaoComponent] = constants.ComponentOpenBaoCluster
-	return labels
 }

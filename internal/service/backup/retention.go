@@ -38,22 +38,19 @@ type RetentionResult struct {
 	Errors []error
 }
 
-// ApplyRetention applies retention policy to scheduled backups in the given prefix.
-// It lists scheduled backups, sorts them by timestamp (newest first), and deletes
-// backups that exceed MaxCount or are older than MaxAge.
-//
-// Retention is applied after a successful backup upload:
-// 1. List all objects matching the prefix and keep only scheduled backup keys
-// 2. Sort by timestamp (newest first)
-// 3. If MaxCount > 0: Delete all objects beyond MaxCount
-// 4. If MaxAge is set: Delete all objects older than Now - MaxAge
-//
-// The newest backup and policy.ProtectedKey are always retained, so retention
-// never leaves the prefix without a restorable snapshot.
+type retentionStore interface {
+	List(ctx context.Context, prefix string) ([]blobstore.ObjectInfo, error)
+	DeleteBatch(ctx context.Context, keys []string) error
+}
+
+// ApplyRetention removes scheduled backups that exceed the count or age limit.
+// The newest backup, ProtectedKey and RestoreTestKey are always retained.
+// A failed list returns an error. A failed batch leaves both deletion counts
+// at zero and records the error in the result.
 func ApplyRetention(
 	ctx context.Context,
 	logger logr.Logger,
-	storageClient blobstore.BlobStore,
+	storageClient retentionStore,
 	prefix string,
 	policy RetentionPolicy,
 ) (*RetentionResult, error) {
@@ -117,29 +114,20 @@ func ApplyRetention(
 	backupsLen := int32(len(backups))
 	for i := int32(0); i < backupsLen; i++ {
 		backup := backups[i]
-		if i == 0 || (policy.RestoreTestKey != "" && backup.key == policy.RestoreTestKey) || (policy.ProtectedKey != "" && backup.key == policy.ProtectedKey) {
+		// Protected backups keep their rank. Count takes precedence over age.
+		switch {
+		case i == 0,
+			policy.RestoreTestKey != "" && backup.key == policy.RestoreTestKey,
+			policy.ProtectedKey != "" && backup.key == policy.ProtectedKey:
+			continue
+		case policy.MaxCount > 0 && i >= policy.MaxCount:
+			result.DeletedByCount++
+		case policy.MaxAge > 0 && now.Sub(backup.timestamp) > policy.MaxAge:
+			result.DeletedByAge++
+		default:
 			continue
 		}
-		shouldDelete := false
-
-		// Check MaxCount
-		if policy.MaxCount > 0 && i >= policy.MaxCount {
-			shouldDelete = true
-			result.DeletedByCount++
-		}
-
-		// Check MaxAge (only if not already marked for deletion by count)
-		if !shouldDelete && policy.MaxAge > 0 {
-			age := now.Sub(backup.timestamp)
-			if age > policy.MaxAge {
-				shouldDelete = true
-				result.DeletedByAge++
-			}
-		}
-
-		if shouldDelete {
-			keysToDelete = append(keysToDelete, backup.key)
-		}
+		keysToDelete = append(keysToDelete, backup.key)
 	}
 
 	// Delete backups

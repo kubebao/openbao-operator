@@ -30,11 +30,11 @@ type restoreScaleDownFixture struct {
 	request *api.OpenBaoRestore
 }
 
-func (r *voterScaleDownRecorder) PrepareReadReplicaScaleDown(
+func (r *voterScaleDownRecorder) RemoveReadReplicaForScaleDown(
 	ctx context.Context, logger logr.Logger, c *api.OpenBaoCluster,
 	name string, from, to int32, check func(context.Context) error,
 ) error {
-	_, err := r.PrepareScaleDown(ctx, logger, c, name, from, to, check)
+	_, err := r.RemoveVoterForScaleDown(ctx, logger, c, name, from, to, check)
 	return err
 }
 
@@ -110,7 +110,7 @@ func (f *restoreScaleDownFixture) workload() *app.Applications {
 
 func (f *restoreScaleDownFixture) expectWait(t *testing.T, observed *api.OpenBaoCluster) {
 	t.Helper()
-	result, err := f.workload().ReconcileWorkload(ctx, logr.Discard(), observed.DeepCopy(), observed.DeepCopy(), nil)
+	result, err := f.workload().StartPass().ReconcileWorkload(ctx, logr.Discard(), observed.DeepCopy(), observed.DeepCopy(), nil)
 	require.NoError(t, err)
 	if observed.Annotations[constants.AnnotationRestoreHold] == "" {
 		require.Positive(t, result.RequeueAfter)
@@ -162,6 +162,12 @@ func TestScaleDownRejectsReplacedCluster(t *testing.T) {
 			f := newRestoreScaleDown(t, 3, pool == "reader")
 			f.requestScaleDown(t)
 			observed := f.cluster
+			// The installation fixture already applied an empty workload
+			// section. Exercise the first status write from a controller
+			// that observed this cluster before the section existed.
+			observed.Status.Workload = nil
+			require.NoError(t, k8sClient.Status().Update(ctx, observed))
+			require.Nil(t, observed.Status.Workload)
 			observed.Finalizers = nil
 			require.NoError(t, k8sClient.Update(ctx, observed))
 			require.NoError(t, k8sClient.Delete(ctx, observed, client.Preconditions{UID: &observed.UID}))
@@ -181,7 +187,7 @@ func TestScaleDownRejectsReplacedCluster(t *testing.T) {
 			result, err := app.NewInfraReconciler(f.deps).Reconcile(ctx, logr.Discard(), observed.DeepCopy())
 			require.NoError(t, err)
 			require.Positive(t, result.RequeueAfter)
-			_, err = f.workload().ReconcileWorkload(ctx, logr.Discard(), observed, observed.DeepCopy(), nil)
+			_, err = f.workload().StartPass().ReconcileWorkload(ctx, logr.Discard(), observed, observed.DeepCopy(), nil)
 			require.ErrorContains(t, err, "cluster UID")
 			assertStatusTargetUnchanged(t, live)
 			require.Empty(t, f.raft.steps)
@@ -437,15 +443,15 @@ func TestScaleDownInterruptedByRestore(t *testing.T) {
 	installRestoreExecutionPolicy(t)
 	installStatefulSetMutationPolicy(t)
 	for _, tc := range []struct {
-		name                                 string
-		reader, drain, conflict, duringApply bool
+		name                                string
+		reader, drain, conflict, duringRead bool
 	}{
 		{name: "voter"},
 		{name: "reader", reader: true},
 		{name: "disabled readers", reader: true, drain: true},
 		{name: "disabled reader patch conflict", reader: true, drain: true, conflict: true},
-		{name: "voter ownership read", duringApply: true},
-		{name: "reader ownership read", reader: true, duringApply: true},
+		{name: "voter ownership read", duringRead: true},
+		{name: "reader ownership read", reader: true, duringRead: true},
 		{name: "voter replica patch conflict", conflict: true},
 		{name: "reader replica patch conflict", reader: true, conflict: true},
 	} {
@@ -459,8 +465,8 @@ func TestScaleDownInterruptedByRestore(t *testing.T) {
 			switch {
 			case tc.conflict:
 				f.prepareRestoreDuringPatch(t)
-			case tc.duringApply:
-				f.prepareRestoreDuringApply(t)
+			case tc.duringRead:
+				f.prepareRestoreDuringRead(t)
 			default:
 				f.raft.afterPrepare = func() { f.prepareRestore(t) }
 			}
@@ -471,7 +477,7 @@ func TestScaleDownInterruptedByRestore(t *testing.T) {
 
 			// Both a stale pre-lock observation and a fresh Prepared lock must
 			// leave the count intact. Restore must then give the workload a turn.
-			if !tc.conflict && !tc.duringApply {
+			if !tc.conflict && !tc.duringRead {
 				f.expectWait(t, f.cluster)
 				f.expectWait(t, getRestoreModelCluster(t, f.cluster.Namespace, f.cluster.Name))
 			}
@@ -505,11 +511,11 @@ func TestScaleDownInterruptedByRestore(t *testing.T) {
 	}
 }
 
-func (f *restoreScaleDownFixture) prepareRestoreDuringApply(t *testing.T) {
+func (f *restoreScaleDownFixture) prepareRestoreDuringRead(t *testing.T) {
 	t.Helper()
-	// The API reader observes the pool. The writer checks ownership once more
-	// when it prepares the StatefulSet apply.
-	f.deps.Kubernetes.Client = interceptor.NewClient(f.operator, interceptor.Funcs{
+	// Acquire the restore lock during the final StatefulSet ownership
+	// read, after peer removal and before the count patch.
+	f.deps.Kubernetes.APIReader = interceptor.NewClient(f.operator, interceptor.Funcs{
 		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey,
 			obj client.Object, opts ...client.GetOption,
 		) error {
@@ -524,7 +530,7 @@ func (f *restoreScaleDownFixture) prepareRestoreDuringApply(t *testing.T) {
 
 func (f *restoreScaleDownFixture) prepareRestoreDuringPatch(t *testing.T) {
 	t.Helper()
-	// An HCL change selects the replica-only write on the accepted template.
+	// A pending HCL edit must not be published during a patch retry.
 	if f.target == f.original || f.cluster.Spec.ReadReplicas != nil {
 		f.cluster.Spec.Configuration = &api.OpenBaoConfiguration{LogLevel: "debug"}
 		require.NoError(t, k8sClient.Update(ctx, f.cluster))
@@ -555,14 +561,11 @@ func TestScaleDownDisabledReadersRetriesStatusConflict(t *testing.T) {
 	c.Spec.ReadReplicas = &api.ReadReplicaConfig{Replicas: 2}
 	reads := &readScaleDownRecorder{}
 	f.deps.ScaleDown.ReadReplicaRuntime = reads
-	publishFrozenVoterUpgrade(t, f)
+	require.NoError(t, k8sClient.Update(ctx, c))
+	frozen := f.reconcile(t)
 	reader := f.reportReadyReadPool(t)
 	c.Spec.ReadReplicas = nil
 	require.NoError(t, k8sClient.Update(ctx, c))
-	frozen := f.reconcile(t) // Revalidate the voter publication at the new generation.
-	require.NotEqual(t, frozen.Status.CurrentRevision, frozen.Status.UpdateRevision)
-	require.Empty(t, reads.steps)
-
 	attempts := 0
 	f.deps.Kubernetes.Client = interceptor.NewClient(f.operator, interceptor.Funcs{
 		Patch: func(ctx context.Context, cl client.WithWatch, obj client.Object,

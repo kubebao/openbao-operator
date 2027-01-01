@@ -36,7 +36,6 @@ jobs:
       manager_image: ${{ steps.vars.outputs.manager_image }}
       config_init_image: ${{ steps.vars.outputs.config_init_image }}
       backup_executor_image: ${{ steps.vars.outputs.backup_executor_image }}
-      upgrade_executor_image: ${{ steps.vars.outputs.upgrade_executor_image }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -83,7 +82,6 @@ jobs:
             echo "manager_image=ghcr.io/${owner}/openbao-operator"
             echo "config_init_image=ghcr.io/${owner}/openbao-init"
             echo "backup_executor_image=ghcr.io/${owner}/openbao-backup"
-            echo "upgrade_executor_image=ghcr.io/${owner}/openbao-upgrade"
           } >> "${GITHUB_OUTPUT}"
 
       - name: Resolve qualified release candidate
@@ -176,7 +174,6 @@ jobs:
             ${{ needs.prepare.outputs.manager_image }}@${{ needs.build.outputs.manager_digest }}
             ${{ needs.prepare.outputs.config_init_image }}@${{ needs.build.outputs.config_init_digest }}
             ${{ needs.prepare.outputs.backup_executor_image }}@${{ needs.build.outputs.backup_executor_digest }}
-            ${{ needs.prepare.outputs.upgrade_executor_image }}@${{ needs.build.outputs.upgrade_executor_digest }}
 
   verify-candidate:
     name: Verify Qualified Candidate Images
@@ -204,7 +201,6 @@ jobs:
             ${{ needs.prepare.outputs.manager_image }}@${{ needs.build.outputs.manager_digest }}
             ${{ needs.prepare.outputs.config_init_image }}@${{ needs.build.outputs.config_init_digest }}
             ${{ needs.prepare.outputs.backup_executor_image }}@${{ needs.build.outputs.backup_executor_digest }}
-            ${{ needs.prepare.outputs.upgrade_executor_image }}@${{ needs.build.outputs.upgrade_executor_digest }}
 
   package:
     name: Package Release Payloads
@@ -244,7 +240,6 @@ jobs:
           manager-image: ${{ needs.prepare.outputs.manager_image }}@${{ needs.build.outputs.manager_digest }}
           config-init-image: ${{ needs.prepare.outputs.config_init_image }}@${{ needs.build.outputs.config_init_digest }}
           backup-executor-image: ${{ needs.prepare.outputs.backup_executor_image }}@${{ needs.build.outputs.backup_executor_digest }}
-          upgrade-executor-image: ${{ needs.prepare.outputs.upgrade_executor_image }}@${{ needs.build.outputs.upgrade_executor_digest }}
           registry-username: ${{ github.actor }}
           registry-password: ${{ secrets.GITHUB_TOKEN }}
 
@@ -259,7 +254,7 @@ jobs:
         id: qualified
         run: |
           set -euo pipefail
-          for key in MANAGER_DIGEST CONFIG_INIT_DIGEST BACKUP_EXECUTOR_DIGEST UPGRADE_EXECUTOR_DIGEST; do
+          for key in MANAGER_DIGEST CONFIG_INIT_DIGEST BACKUP_EXECUTOR_DIGEST; do
             value="$(sed -n "s/^${key}=//p" dist/candidate/image-digests.env)"
             if [[ ! "${value}" =~ ^sha256:[0-9a-f]{64}$ ]]; then
               echo "qualified candidate has no valid ${key}" >&2
@@ -278,8 +273,6 @@ jobs:
           CONFIG_INIT_REBUILD_DIGEST: ${{ steps.qualified.outputs.config_init_digest }}
           BACKUP_EXECUTOR_DIGEST: ${{ needs.build.outputs.backup_executor_digest }}
           BACKUP_EXECUTOR_REBUILD_DIGEST: ${{ steps.qualified.outputs.backup_executor_digest }}
-          UPGRADE_EXECUTOR_DIGEST: ${{ needs.build.outputs.upgrade_executor_digest }}
-          UPGRADE_EXECUTOR_REBUILD_DIGEST: ${{ steps.qualified.outputs.upgrade_executor_digest }}
           REPRO_REQUIRED_FILES: >-
             install.yaml
             crds.yaml
@@ -287,13 +280,9 @@ jobs:
             operator-policy-approval-with-backup.hcl
             checksums.txt
             openbao-operator-${{ needs.prepare.outputs.chart_version }}.tgz
-            api-migration-darwin-arm64
-            api-migration-linux-amd64
-            api-migration-linux-arm64
             sbom-openbao-operator.spdx.json
             sbom-openbao-init.spdx.json
             sbom-openbao-backup.spdx.json
-            sbom-openbao-upgrade.spdx.json
             cbom-openbao-operator-linux-amd64.cdx.json
             cbom-openbao-operator-linux-arm64.cdx.json
         run: bash hack/ci/verify-byte-reproducibility.sh
@@ -311,8 +300,6 @@ jobs:
           CONFIG_INIT_CANDIDATE_DIGEST: ${{ steps.qualified.outputs.config_init_digest }}
           BACKUP_EXECUTOR_DIGEST: ${{ needs.build.outputs.backup_executor_digest }}
           BACKUP_EXECUTOR_CANDIDATE_DIGEST: ${{ steps.qualified.outputs.backup_executor_digest }}
-          UPGRADE_EXECUTOR_DIGEST: ${{ needs.build.outputs.upgrade_executor_digest }}
-          UPGRADE_EXECUTOR_CANDIDATE_DIGEST: ${{ steps.qualified.outputs.upgrade_executor_digest }}
         run: |
           set -euo pipefail
           mkdir -p dist
@@ -366,7 +353,6 @@ jobs:
           compare_digest "openbao-operator" "${MANAGER_DIGEST}" "${MANAGER_CANDIDATE_DIGEST}"
           compare_digest "openbao-init" "${CONFIG_INIT_DIGEST}" "${CONFIG_INIT_CANDIDATE_DIGEST}"
           compare_digest "openbao-backup" "${BACKUP_EXECUTOR_DIGEST}" "${BACKUP_EXECUTOR_CANDIDATE_DIGEST}"
-          compare_digest "openbao-upgrade" "${UPGRADE_EXECUTOR_DIGEST}" "${UPGRADE_EXECUTOR_CANDIDATE_DIGEST}"
           emit ""
           emit "### Artifact Bytes"
           emit "| Artifact | Release sha256 | Qualified sha256 | Match |"
@@ -377,13 +363,9 @@ jobs:
           compare_file "operator-policy-approval-with-backup.hcl"
           compare_file "checksums.txt"
           compare_file "openbao-operator-${CHART_VERSION}.tgz"
-          for platform in darwin-arm64 linux-amd64 linux-arm64; do
-            compare_file "api-migration-${platform}"
-          done
           compare_file "sbom-openbao-operator.spdx.json"
           compare_file "sbom-openbao-init.spdx.json"
           compare_file "sbom-openbao-backup.spdx.json"
-          compare_file "sbom-openbao-upgrade.spdx.json"
           compare_file "cbom-openbao-operator-linux-amd64.cdx.json"
           compare_file "cbom-openbao-operator-linux-arm64.cdx.json"
 
@@ -399,13 +381,9 @@ jobs:
             dist/release/operator-policy-approval-with-backup.hcl
             dist/release/checksums.txt
             dist/release/openbao-operator-${{ needs.prepare.outputs.chart_version }}.tgz
-            dist/release/api-migration-darwin-arm64
-            dist/release/api-migration-linux-amd64
-            dist/release/api-migration-linux-arm64
             dist/release/sbom-openbao-operator.spdx.json
             dist/release/sbom-openbao-init.spdx.json
             dist/release/sbom-openbao-backup.spdx.json
-            dist/release/sbom-openbao-upgrade.spdx.json
             dist/release/cbom-openbao-operator-linux-amd64.cdx.json
             dist/release/cbom-openbao-operator-linux-arm64.cdx.json
           if-no-files-found: error
@@ -480,11 +458,9 @@ jobs:
           MANAGER_IMAGE: ${{ needs.prepare.outputs.manager_image }}
           CONFIG_INIT_IMAGE: ${{ needs.prepare.outputs.config_init_image }}
           BACKUP_EXECUTOR_IMAGE: ${{ needs.prepare.outputs.backup_executor_image }}
-          UPGRADE_EXECUTOR_IMAGE: ${{ needs.prepare.outputs.upgrade_executor_image }}
           MANAGER_DIGEST: ${{ needs.build.outputs.manager_digest }}
           CONFIG_INIT_DIGEST: ${{ needs.build.outputs.config_init_digest }}
           BACKUP_EXECUTOR_DIGEST: ${{ needs.build.outputs.backup_executor_digest }}
-          UPGRADE_EXECUTOR_DIGEST: ${{ needs.build.outputs.upgrade_executor_digest }}
         run: |
           set -euo pipefail
           # shellcheck source=../../hack/ci/release-registry.sh
@@ -517,7 +493,6 @@ jobs:
           promote "${MANAGER_IMAGE}" "${MANAGER_DIGEST}"
           promote "${CONFIG_INIT_IMAGE}" "${CONFIG_INIT_DIGEST}"
           promote "${BACKUP_EXECUTOR_IMAGE}" "${BACKUP_EXECUTOR_DIGEST}"
-          promote "${UPGRADE_EXECUTOR_IMAGE}" "${UPGRADE_EXECUTOR_DIGEST}"
 
       - name: Install cosign
         uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
@@ -529,17 +504,14 @@ jobs:
           MANAGER_IMAGE: ${{ needs.prepare.outputs.manager_image }}
           CONFIG_INIT_IMAGE: ${{ needs.prepare.outputs.config_init_image }}
           BACKUP_EXECUTOR_IMAGE: ${{ needs.prepare.outputs.backup_executor_image }}
-          UPGRADE_EXECUTOR_IMAGE: ${{ needs.prepare.outputs.upgrade_executor_image }}
           MANAGER_DIGEST: ${{ needs.build.outputs.manager_digest }}
           CONFIG_INIT_DIGEST: ${{ needs.build.outputs.config_init_digest }}
           BACKUP_EXECUTOR_DIGEST: ${{ needs.build.outputs.backup_executor_digest }}
-          UPGRADE_EXECUTOR_DIGEST: ${{ needs.build.outputs.upgrade_executor_digest }}
         run: |
           set -euo pipefail
           cosign sign --yes --new-bundle-format=true "${MANAGER_IMAGE}@${MANAGER_DIGEST}"
           cosign sign --yes --new-bundle-format=true "${CONFIG_INIT_IMAGE}@${CONFIG_INIT_DIGEST}"
           cosign sign --yes --new-bundle-format=true "${BACKUP_EXECUTOR_IMAGE}@${BACKUP_EXECUTOR_DIGEST}"
-          cosign sign --yes --new-bundle-format=true "${UPGRADE_EXECUTOR_IMAGE}@${UPGRADE_EXECUTOR_DIGEST}"
 
       - name: Setup Helm
         uses: ./.github/actions/setup-helm
@@ -624,12 +596,6 @@ jobs:
         with:
           subject-path: dist/checksums.txt
 
-      # Administrators download one binary; let them verify it on its own.
-      - name: Attest api-migration binaries provenance (GitHub)
-        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
-        with:
-          subject-path: dist/api-migration-*
-
       - name: Sign release checksums (keyless, bundle format)
         run: |
           set -euo pipefail
@@ -658,10 +624,6 @@ jobs:
           VERSION: ${{ needs.prepare.outputs.version }}
           OWNER: ${{ github.repository_owner }}
           CHART_DIGEST: ${{ steps.chart-digest.outputs.chart_digest }}
-          EXTRA_FILE_SUBJECTS: >-
-            dist/api-migration-darwin-arm64
-            dist/api-migration-linux-amd64
-            dist/api-migration-linux-arm64
         run: bash hack/ci/verify-release-artifact-attestations.sh
 
       - name: Export Scorecard-compatible release signature assets
@@ -708,8 +670,6 @@ jobs:
           CONFIG_INIT_DIGEST: ${{ needs.build.outputs.config_init_digest }}
           BACKUP_EXECUTOR_IMAGE: ${{ needs.prepare.outputs.backup_executor_image }}
           BACKUP_EXECUTOR_DIGEST: ${{ needs.build.outputs.backup_executor_digest }}
-          UPGRADE_EXECUTOR_IMAGE: ${{ needs.prepare.outputs.upgrade_executor_image }}
-          UPGRADE_EXECUTOR_DIGEST: ${{ needs.build.outputs.upgrade_executor_digest }}
           CHART_DIGEST: ${{ steps.chart-digest.outputs.chart_digest }}
         run: bash hack/ci/generate-provenance-index.sh
 
@@ -761,13 +721,9 @@ jobs:
             dist/checksums.txt.bundle
             dist/checksums.txt.sigstore.json
             dist/checksums.intoto.jsonl
-            dist/api-migration-darwin-arm64
-            dist/api-migration-linux-amd64
-            dist/api-migration-linux-arm64
             dist/sbom-openbao-operator.spdx.json
             dist/sbom-openbao-init.spdx.json
             dist/sbom-openbao-backup.spdx.json
-            dist/sbom-openbao-upgrade.spdx.json
             dist/cbom-openbao-operator-linux-amd64.cdx.json
             dist/cbom-openbao-operator-linux-arm64.cdx.json
             dist/provenance-index.json

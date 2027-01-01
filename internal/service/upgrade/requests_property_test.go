@@ -14,115 +14,44 @@ func TestUpgradeRequestHelperProperties(t *testing.T) {
 
 	rapid.Check(t, func(rt *rapid.T) {
 		retry := requestValueGenerator().Draw(rt, "retry")
-		promote := requestValueGenerator().Draw(rt, "promote")
-		rollback := requestValueGenerator().Draw(rt, "rollback")
-		lastRetry := requestValueGenerator().Draw(rt, "last_retry")
-		lastPromote := requestValueGenerator().Draw(rt, "last_promote")
-		lastRollback := requestValueGenerator().Draw(rt, "last_rollback")
-
-		cluster := &openbaov1alpha1.OpenBaoCluster{
-			Spec: openbaov1alpha1.OpenBaoClusterSpec{
-				Upgrade: &openbaov1alpha1.UpgradeConfig{
-					Requests: &openbaov1alpha1.UpgradeRequestConfig{
-						Retry:    retry,
-						Promote:  promote,
-						Rollback: rollback,
-					},
-				},
-			},
-			Status: openbaov1alpha1.OpenBaoClusterStatus{
-				UpgradeRequests: &openbaov1alpha1.UpgradeRequestStatus{
-					LastHandledRetry:    lastRetry,
-					LastHandledPromote:  lastPromote,
-					LastHandledRollback: lastRollback,
-				},
-			},
-		}
-
-		assertRequestHelper(t, "retry", RetryRequestValue(cluster), RetryRequestPending(cluster), retry, lastRetry)
-		assertRequestHelper(t, "promote", PromoteRequestValue(cluster), PromoteRequestPending(cluster), promote, lastPromote)
-		assertRequestHelper(t, "rollback", RollbackRequestValue(cluster), RollbackRequestPending(cluster), rollback, lastRollback)
-	})
-}
-
-func TestUpgradeRequestMarkHandledProperties(t *testing.T) {
-	t.Parallel()
-
-	rapid.Check(t, func(rt *rapid.T) {
-		retry := requestValueGenerator().Draw(rt, "retry")
-		promote := requestValueGenerator().Draw(rt, "promote")
-		rollback := requestValueGenerator().Draw(rt, "rollback")
-		status := &openbaov1alpha1.OpenBaoClusterStatus{}
-
-		MarkRetryRequestHandled(status, retry)
-		MarkPromoteRequestHandled(status, promote)
-		MarkRollbackRequestHandled(status, rollback)
-
-		if status.UpgradeRequests == nil {
-			t.Fatalf("UpgradeRequests = nil, want initialized")
-		}
-		if got := status.UpgradeRequests.LastHandledRetry; got != strings.TrimSpace(retry) {
-			t.Fatalf("LastHandledRetry = %q, want %q", got, strings.TrimSpace(retry))
-		}
-		if got := status.UpgradeRequests.LastHandledPromote; got != strings.TrimSpace(promote) {
-			t.Fatalf("LastHandledPromote = %q, want %q", got, strings.TrimSpace(promote))
-		}
-		if got := status.UpgradeRequests.LastHandledRollback; got != strings.TrimSpace(rollback) {
-			t.Fatalf("LastHandledRollback = %q, want %q", got, strings.TrimSpace(rollback))
-		}
-
-		cluster := &openbaov1alpha1.OpenBaoCluster{
-			Spec: openbaov1alpha1.OpenBaoClusterSpec{
-				Upgrade: &openbaov1alpha1.UpgradeConfig{
-					Requests: &openbaov1alpha1.UpgradeRequestConfig{
-						Retry:    retry,
-						Promote:  promote,
-						Rollback: rollback,
-					},
-				},
-			},
-			Status: *status,
-		}
-		if RetryRequestPending(cluster) || PromoteRequestPending(cluster) || RollbackRequestPending(cluster) {
-			t.Fatalf("requests remained pending after mark handled: status=%+v spec=%+v",
-				cluster.Status.UpgradeRequests, cluster.Spec.Upgrade.Requests)
-		}
-
-		MarkRetryRequestHandled(nil, retry)
-		MarkPromoteRequestHandled(nil, promote)
-		MarkRollbackRequestHandled(nil, rollback)
-	})
-}
-
-func TestUpgradeRequestNilSafeProperties(t *testing.T) {
-	t.Parallel()
-
-	rapid.Check(t, func(rt *rapid.T) {
+		last := requestValueGenerator().Draw(rt, "previous")
+		promoted := requestValueGenerator().Draw(rt, "historical_promotion")
+		rolledBack := requestValueGenerator().Draw(rt, "historical_rollback")
 		cluster := &openbaov1alpha1.OpenBaoCluster{}
-		if rapid.Bool().Draw(rt, "has_upgrade") {
-			cluster.Spec.Upgrade = &openbaov1alpha1.UpgradeConfig{}
+		cluster.Spec.Upgrade = &openbaov1alpha1.UpgradeConfig{Requests: &openbaov1alpha1.UpgradeRequestConfig{Retry: retry}}
+		cluster.Status.UpgradeRequests = &openbaov1alpha1.UpgradeRequestStatus{LastHandledRetry: last, LastHandledPromote: promoted, LastHandledRollback: rolledBack}
+		assertRequestHelper(rt, RetryRequest(cluster), PendingRetry(cluster), retry, last)
+		before := cluster.Status.DeepCopy()
+		if err := RecordRetry(before.UpgradeRequests, &cluster.Status, retry); err != nil {
+			rt.Fatal(err)
 		}
-		if RetryRequestValue(cluster) != "" || PromoteRequestValue(cluster) != "" || RollbackRequestValue(cluster) != "" {
-			t.Fatalf("request values = retry:%q promote:%q rollback:%q, want all empty",
-				RetryRequestValue(cluster), PromoteRequestValue(cluster), RollbackRequestValue(cluster))
+		if PendingRetry(cluster) != "" || RetryRequest(cluster) != strings.TrimSpace(retry) {
+			rt.Fatal("the recorded request must remain visible and stop being pending")
 		}
-		if RetryRequestPending(cluster) || PromoteRequestPending(cluster) || RollbackRequestPending(cluster) {
-			t.Fatalf("requests are pending with missing request config")
+		got := cluster.Status.UpgradeRequests
+		if got.LastHandledPromote != promoted || got.LastHandledRollback != rolledBack {
+			rt.Fatal("recording a retry changed history")
+		}
+		if err := RecordRetry(before.UpgradeRequests, &cluster.Status, retry); err != nil {
+			rt.Fatal("replaying the same receipt failed", err)
 		}
 	})
 }
 
-func assertRequestHelper(t *testing.T, name, gotValue string, gotPending bool, rawRequest, rawHandled string) {
+func assertRequestHelper(t *rapid.T, gotValue, gotPending, rawRequest, rawHandled string) {
 	t.Helper()
 
 	wantValue := strings.TrimSpace(rawRequest)
-	wantPending := wantValue != "" && wantValue != strings.TrimSpace(rawHandled)
+	wantPending := wantValue
+	if wantValue == strings.TrimSpace(rawHandled) {
+		wantPending = ""
+	}
 	if gotValue != wantValue {
-		t.Fatalf("%s request value = %q, want %q", name, gotValue, wantValue)
+		t.Fatalf("request value = %q, want %q", gotValue, wantValue)
 	}
 	if gotPending != wantPending {
-		t.Fatalf("%s request pending = %t, want %t for rawRequest=%q rawHandled=%q",
-			name, gotPending, wantPending, rawRequest, rawHandled)
+		t.Fatalf("pending request = %q, want %q for rawRequest=%q rawHandled=%q",
+			gotPending, wantPending, rawRequest, rawHandled)
 	}
 }
 

@@ -49,6 +49,7 @@ type restoreLifecycleScenario struct {
 }
 
 func TestRestoreLifecycleModelIntegration(t *testing.T) {
+	t.Parallel()
 	setDefaultRestoreModelRapidChecks(t)
 
 	rapid.Check(t, func(rt *rapid.T) {
@@ -474,7 +475,8 @@ func createRestoreModelRequest(
 		Spec: openbaov1alpha1.OpenBaoRestoreSpec{
 			Cluster: clusterName,
 			Source: openbaov1alpha1.RestoreSource{
-				Key: "snapshots/" + restoreName + ".snap",
+				AllowUnverifiedSnapshot: true,
+				Key:                     "snapshots/" + restoreName + ".snap",
 				Target: openbaov1alpha1.BackupTarget{
 					Endpoint: "http://minio." + namespace + ".svc",
 					Bucket:   testBackupBucket,

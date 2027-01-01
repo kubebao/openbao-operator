@@ -7,7 +7,6 @@ import (
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
-	workloadsvc "github.com/kubebao/openbao-operator/internal/service/workload"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -16,22 +15,10 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
-// Rendering and event tests isolate Raft IO. retry_raft_test uses the real guard.
-type renderingRetryGuard struct{}
+// Rendering and event tests isolate Raft checks.
+type renderingRollout struct{}
 
-func (renderingRetryGuard) ObserveVoterUpgrade(cluster *openbaov1alpha1.OpenBaoCluster, sts *appsv1.StatefulSet) (portworkload.VoterPublication, bool) {
-	return (&workloadsvc.Manager{}).ObserveVoterUpgrade(cluster, sts)
-}
-
-func (renderingRetryGuard) CheckVoterUpgradeConfig(context.Context, *openbaov1alpha1.OpenBaoCluster, *appsv1.StatefulSet) error {
-	return nil
-}
-
-func (renderingRetryGuard) CheckVoterRollout(context.Context, logr.Logger, *openbaov1alpha1.OpenBaoCluster, *appsv1.StatefulSet, string, bool) error {
-	return nil
-}
-
-func (renderingRetryGuard) CheckVoterRetry(context.Context, logr.Logger, *openbaov1alpha1.OpenBaoCluster, *appsv1.StatefulSet, *corev1.Pod) error {
+func (renderingRollout) ReconcileVoterPublicationReadiness(context.Context, logr.Logger, *openbaov1alpha1.OpenBaoCluster, *appsv1.StatefulSet) error {
 	return nil
 }
 
@@ -72,3 +59,17 @@ func adoptRetryResetObjects(cluster *openbaov1alpha1.OpenBaoCluster, sts *appsv1
 		}
 	}
 }
+
+func (renderingRollout) RollVoters(context.Context, logr.Logger, *openbaov1alpha1.OpenBaoCluster, *appsv1.StatefulSet, portworkload.AuthorizeVoterRollout) (portworkload.VoterRollout, error) {
+	return portworkload.VoterRollout{}, portworkload.ErrVoterRolloutWaiting
+}
+func (renderingRollout) CheckReaderConfig(context.Context, *openbaov1alpha1.OpenBaoCluster, *appsv1.StatefulSet) error {
+	return nil
+}
+
+const (
+	priorVoterImage      = "openbao:previous"
+	oldRaftRevision      = "old"
+	updatedRaftRevision  = "new"
+	refreshedRaftContact = "500us"
+)

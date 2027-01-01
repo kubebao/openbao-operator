@@ -58,13 +58,13 @@ func TestPublishedVoterProviderInputs(t *testing.T) {
 			pod.Containers = []corev1.Container{{Name: constants.ContainerBao, Env: []corev1.EnvVar{env}}}
 			m := NewManager(c, testScheme, "operator")
 			if tc.missing != "" {
-				ready, err := m.PublishedVoterInputsReady(t.Context(), cluster, pod, "")
+				ready, err := m.EnsurePublishedVoterInputs(t.Context(), cluster, pod, "")
 				require.ErrorContains(t, err, tc.missing)
 				require.False(t, ready)
 				s.Data = map[string][]byte{tc.missing: []byte("example")}
 				require.NoError(t, c.Update(t.Context(), s))
 			}
-			ready, err := m.PublishedVoterInputsReady(t.Context(), cluster, pod, "")
+			ready, err := m.EnsurePublishedVoterInputs(t.Context(), cluster, pod, "")
 			require.NoError(t, err)
 			require.True(t, ready)
 		})
@@ -97,7 +97,7 @@ func TestPublishedVoterLegacyStaticOwnership(t *testing.T) {
 			tc.change(secret)
 			require.NoError(t, c.Create(t.Context(), secret))
 			m := NewManager(c, testScheme, "operator")
-			ready, err := m.PublishedVoterInputsReady(t.Context(), cluster, pod, "")
+			ready, err := m.EnsurePublishedVoterInputs(t.Context(), cluster, pod, "")
 			require.Equal(t, tc.valid, ready)
 			require.Equal(t, !tc.valid, err != nil)
 			current := &corev1.Secret{}
@@ -152,7 +152,7 @@ func TestPublishedVoterSecretAccessAfterRotation(t *testing.T) {
 					return apierrors.NewForbidden(corev1.Resource("secrets"), old, errors.New("reference access revoked"))
 				},
 			})
-			ready, err := NewManagerWithReader(c, reader, testScheme, "operator").PublishedVoterInputsReady(t.Context(), cluster, pod, "")
+			ready, err := NewManagerWithReader(c, reader, testScheme, "operator").EnsurePublishedVoterInputs(t.Context(), cluster, pod, "")
 			require.False(t, ready)
 			require.ErrorIs(t, err, operatorerrors.ErrPermanentPrerequisitesMissing)
 			require.ErrorContains(t, err, old)
@@ -207,7 +207,7 @@ seal "awskms" { extra_input = "/etc/bao/seal-creds/plugin-key" }`},
 				Containers: []corev1.Container{{Name: constants.ContainerBao, Env: tc.env}}}
 			m := NewManager(c, testScheme, "operator")
 			if tc.missing != "" {
-				ready, err := m.PublishedVoterInputsReady(t.Context(), cluster, pod, tc.content)
+				ready, err := m.EnsurePublishedVoterInputs(t.Context(), cluster, pod, tc.content)
 				require.ErrorContains(t, err, tc.missing)
 				require.False(t, ready)
 				if s.Data == nil {
@@ -216,7 +216,7 @@ seal "awskms" { extra_input = "/etc/bao/seal-creds/plugin-key" }`},
 				s.Data[tc.missing] = []byte("example")
 				require.NoError(t, c.Update(t.Context(), s))
 			}
-			ready, err := m.PublishedVoterInputsReady(t.Context(), cluster, pod, tc.content)
+			ready, err := m.EnsurePublishedVoterInputs(t.Context(), cluster, pod, tc.content)
 			require.NoError(t, err)
 			require.True(t, ready)
 		})

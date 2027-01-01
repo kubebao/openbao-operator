@@ -4,12 +4,82 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/go-logr/logr"
+	"github.com/stretchr/testify/require"
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/utils/ptr"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 )
+
+func observedMetricsService(t *testing.T, metrics *openbaov1alpha1.MetricsConfig) *corev1.Service {
+	t.Helper()
+	cluster := newMinimalCluster("bao", "tenant")
+	cluster.Spec.Observability = &openbaov1alpha1.ObservabilityConfig{Metrics: metrics}
+	manager, c := serviceFixture(cluster)
+	require.NoError(t, manager.ensureMetricsService(t.Context(), logr.Discard(), cluster))
+	service := &corev1.Service{}
+	require.NoError(t, c.Get(t.Context(), client.ObjectKey{Namespace: "tenant", Name: "bao-metrics"}, service))
+	require.NotContains(t, service.Spec.Selector, "openbao.org/workload-pool")
+	require.Len(t, service.Spec.Ports, 1)
+	require.Equal(t, "https-metrics", service.Spec.Ports[0].Name)
+	require.Equal(t, corev1.ProtocolTCP, service.Spec.Ports[0].Protocol)
+	return service
+}
+
+func TestEnsureMetricsService_CreatesActiveMetricsSelector(t *testing.T) {
+	for _, tc := range []struct {
+		name, profile string
+		listener      *openbaov1alpha1.MetricsOnlyListenerConfig
+		port          int32
+		target        string
+	}{
+		{"default", "", nil, 8200, "api"},
+		{"padded profile", " AllNodes ", nil, 8200, "api"},
+		{"unknown profile", "Other", nil, 8200, "api"},
+		{"port alone", "Active", &openbaov1alpha1.MetricsOnlyListenerConfig{Port: 9202}, 8200, "api"},
+		{"custom", "Active", &openbaov1alpha1.MetricsOnlyListenerConfig{Enabled: ptr.To(true), Port: 9202}, 9202, "metrics"},
+		{"disabled", "Active", &openbaov1alpha1.MetricsOnlyListenerConfig{Enabled: ptr.To(false), Port: 9202}, 8200, "api"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			service := observedMetricsService(t, &openbaov1alpha1.MetricsConfig{
+				Enabled: true, ScrapeProfile: tc.profile, MetricsOnlyListener: tc.listener,
+			})
+			require.Equal(t, "true", service.Spec.Selector["openbao-active"])
+			require.Equal(t, "Active", service.Labels["openbao.org/scrape-profile"])
+			require.NotEqual(t, "None", service.Spec.ClusterIP)
+			require.False(t, service.Spec.PublishNotReadyAddresses)
+			require.Equal(t, tc.port, service.Spec.Ports[0].Port)
+			require.Equal(t, intstr.FromString(tc.target), service.Spec.Ports[0].TargetPort)
+		})
+	}
+}
+
+func TestEnsureMetricsService_AllNodesUsesHeadlessMetricsListener(t *testing.T) {
+	for _, tc := range []struct {
+		profile  string
+		listener *openbaov1alpha1.MetricsOnlyListenerConfig
+		port     int32
+	}{
+		{"AllNodes", nil, 8202},
+		{"AllNodes", &openbaov1alpha1.MetricsOnlyListenerConfig{Port: 9202}, 9202},
+	} {
+		service := observedMetricsService(t, &openbaov1alpha1.MetricsConfig{
+			Enabled: true, ScrapeProfile: tc.profile, MetricsOnlyListener: tc.listener,
+		})
+		require.NotContains(t, service.Spec.Selector, "openbao-active")
+		require.Equal(t, "None", service.Spec.ClusterIP)
+		require.True(t, service.Spec.PublishNotReadyAddresses)
+		require.Equal(t, "AllNodes", service.Labels["openbao.org/scrape-profile"])
+		require.Equal(t, tc.port, service.Spec.Ports[0].Port)
+		require.Equal(t, intstr.FromString("metrics"), service.Spec.Ports[0].TargetPort)
+	}
+}
 
 func TestBuildWorkloadServiceMonitor_IncludesAuthTLSAndSelector(t *testing.T) {
 	cluster := newMinimalCluster("metrics-cluster", "security")
@@ -39,7 +109,7 @@ func TestBuildWorkloadServiceMonitor_IncludesAuthTLSAndSelector(t *testing.T) {
 		},
 	}
 
-	monitor, err := buildWorkloadServiceMonitor(cluster)
+	monitor, err := buildWorkloadServiceMonitor(cluster, portworkload.MetricsFor(cluster))
 	if err != nil {
 		t.Fatalf("buildWorkloadServiceMonitor() error = %v", err)
 	}
@@ -124,7 +194,7 @@ func TestBuildWorkloadServiceMonitor_PreservesOperatorIdentityLabels(t *testing.
 		},
 	}
 
-	monitor, err := buildWorkloadServiceMonitor(cluster)
+	monitor, err := buildWorkloadServiceMonitor(cluster, portworkload.MetricsFor(cluster))
 	if err != nil {
 		t.Fatalf("buildWorkloadServiceMonitor() error = %v", err)
 	}
@@ -158,7 +228,7 @@ func TestBuildWorkloadServiceMonitor_RejectsInvalidTLSCAConfig(t *testing.T) {
 		},
 	}
 
-	_, err := buildWorkloadServiceMonitor(cluster)
+	_, err := buildWorkloadServiceMonitor(cluster, portworkload.MetricsFor(cluster))
 	if err == nil {
 		t.Fatal("expected error, got nil")
 	}
@@ -176,7 +246,7 @@ func TestBuildWorkloadServiceMonitor_AllNodesAddsRelabeling(t *testing.T) {
 		},
 	}
 
-	monitor, err := buildWorkloadServiceMonitor(cluster)
+	monitor, err := buildWorkloadServiceMonitor(cluster, portworkload.MetricsFor(cluster))
 	if err != nil {
 		t.Fatalf("buildWorkloadServiceMonitor() error = %v", err)
 	}

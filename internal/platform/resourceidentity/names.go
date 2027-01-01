@@ -96,6 +96,24 @@ func TLSServerSecretName(cluster *openbaov1alpha1.OpenBaoCluster) string {
 	return cluster.Name + constants.SuffixTLSServer
 }
 
+// PublicServiceName identifies the stable client endpoint across upgrades.
+func PublicServiceName(cluster *openbaov1alpha1.OpenBaoCluster) string {
+	return cluster.Name + "-public"
+}
+
+// ACMEServiceName names the challenge endpoint used before a Pod is ready.
+func ACMEServiceName(cluster *openbaov1alpha1.OpenBaoCluster) string {
+	return cluster.Name + "-acme"
+}
+
+// ServicePodSelector excludes helper Jobs. They carry the same cluster labels
+// as server Pods but do not expose OpenBao listeners.
+func ServicePodSelector(cluster *openbaov1alpha1.OpenBaoCluster) map[string]string {
+	selector := PodSelectorLabels(cluster)
+	selector[constants.LabelOpenBaoComponent] = constants.ComponentOpenBaoCluster
+	return selector
+}
+
 func HeadlessServiceName(cluster *openbaov1alpha1.OpenBaoCluster) string {
 	return cluster.Name
 }
@@ -111,10 +129,15 @@ func VoterStatefulSetName(cluster *openbaov1alpha1.OpenBaoCluster, revision stri
 
 // OpenBaoSpecImage returns the image used for initial voter identity and rendering.
 func OpenBaoSpecImage(cluster *openbaov1alpha1.OpenBaoCluster) string {
-	if image := strings.TrimSpace(cluster.Spec.Image); image != "" {
-		return image
+	return ServerImage(cluster.Spec.Version, cluster.Spec.Image)
+}
+
+// ServerImage resolves a release's default reference when no custom image is set.
+func ServerImage(version, image string) string {
+	if ref := strings.TrimSpace(image); ref != "" {
+		return ref
 	}
-	return constants.GetOpenBaoImage(cluster.Spec.Version)
+	return constants.GetOpenBaoImage(version)
 }
 
 func ReadReplicaStatefulSetName(cluster *openbaov1alpha1.OpenBaoCluster) string {
@@ -139,6 +162,11 @@ func RestoreServiceAccountName(cluster *openbaov1alpha1.OpenBaoCluster, request 
 		return request.Spec.ServiceAccountName
 	}
 	return cluster.Name + constants.SuffixRestoreServiceAccount
+}
+
+// DataClaimOrdinal matches the canonical names of a pool's data claims.
+func DataClaimOrdinal(pool, name string) (int64, bool) {
+	return StatefulSetPodOrdinal(constants.VolumeData+"-"+pool, name)
 }
 
 // StatefulSetPodOrdinal accepts only the canonical decimal suffix. The caller

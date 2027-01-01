@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	netv1 "k8s.io/api/networking/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -24,6 +25,7 @@ import (
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 )
 
 // These private recovery fixtures keep API-server UID/RV preconditions next to
@@ -35,6 +37,7 @@ func TestScaleDownResumeRealAPIPreconditions(t *testing.T) {
 	t.Cleanup(func() { require.NoError(t, testEnv.Stop()) })
 	scheme := runtime.NewScheme()
 	require.NoError(t, corev1.AddToScheme(scheme))
+	require.NoError(t, netv1.AddToScheme(scheme))
 	require.NoError(t, appsv1.AddToScheme(scheme))
 	require.NoError(t, openbaov1alpha1.AddToScheme(scheme))
 	live, err := client.NewWithWatch(cfg, client.Options{Scheme: scheme})
@@ -84,13 +87,17 @@ func TestScaleDownResumeRealAPIPreconditions(t *testing.T) {
 			}
 			// A fresh reconciler has no in-memory receipt of the preceding peer
 			// removal. Recovery depends on current authenticated observations.
-			r := &infraReconciler{deps: InfraDependencies{Kubernetes: InfraKubernetesRuntime{Client: writer, APIReader: live}, ScaleDown: InfraScaleDownRuntime{Membership: f.membership}}}
+			r := &infraReconciler{deps: InfraDependencies{Kubernetes: InfraKubernetesRuntime{Client: writer, APIReader: live, Scheme: live.Scheme()}, ScaleDown: InfraScaleDownRuntime{Membership: f.membership}}}
 			if tc.race == "" {
 				require.True(t, f.cluster.Status.Initialized)
-				require.False(t, statefulSetSettledAtReplicas(f.sts, *f.sts.Spec.Replicas))
+				require.False(t, portworkload.CurrentReplicasReady(f.sts))
 				result, reconcileErr := r.Reconcile(t.Context(), logr.Discard(), f.cluster)
 				require.NoError(t, reconcileErr)
 				require.Positive(t, result.RequeueAfter)
+				discovery := &corev1.Service{}
+				require.NoError(t, live.Get(t.Context(), client.ObjectKey{Namespace: ns, Name: resourceidentity.HeadlessServiceName(f.cluster)}, discovery))
+				require.Equal(t, corev1.ClusterIPNone, discovery.Spec.ClusterIP)
+				require.True(t, discovery.Spec.PublishNotReadyAddresses)
 			} else {
 				resumed, resumeErr := r.resumeRemovedPeerScaleDown(t.Context(), logr.Discard(), f.cluster, f.sts, f.desired, tc.readReplica)
 				require.False(t, resumed)
@@ -116,6 +123,7 @@ func TestScaleDownResumeClusterDecisionRealAPI(t *testing.T) {
 	t.Cleanup(func() { require.NoError(t, testEnv.Stop()) })
 	scheme := runtime.NewScheme()
 	require.NoError(t, corev1.AddToScheme(scheme))
+	require.NoError(t, netv1.AddToScheme(scheme))
 	require.NoError(t, appsv1.AddToScheme(scheme))
 	require.NoError(t, openbaov1alpha1.AddToScheme(scheme))
 	live, err := client.New(cfg, client.Options{Scheme: scheme})

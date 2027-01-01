@@ -69,6 +69,7 @@ func TestAccessRouting(t *testing.T) {
 		{"internal/adapter/storageenv/env.go", storage},
 		{"cmd/bao-backup/storage_config.go", storage},
 		{"internal/service/upgrade/snapshot/runtime.go", storage},
+		{"internal/service/upgrade/snapshot/prepare.go", storage},
 		{"api/v1alpha1/backup_target.go", storage},
 		{"api/v1alpha1/restore_test_types.go", "backup"},
 	} {
@@ -101,8 +102,8 @@ func checkAccessJobs(t *testing.T, plan checkPlan, fork bool, path string) {
 	}
 	if strings.HasPrefix(path, "config/rbac/") || strings.HasPrefix(path, "config/policy/") ||
 		strings.HasPrefix(path, "charts/openbao-operator/") {
-		if !plan.Checks["helm"] || !plan.Checks["helm-e2e-smoke"] {
-			t.Error("installer change lost Helm verification or smoke tests")
+		if !plan.Checks["helm"] {
+			t.Error("installer change lost Helm verification and smoke tests")
 		}
 	}
 	for job, want := range map[string]bool{
@@ -146,7 +147,6 @@ func checkAccessCases(t *testing.T, rows []plannedLane, scopes string) {
 			"operator-manager-metrics-endpoint",
 			"cluster-lifecycle-provisions-tenant-rbac-via-openbaotenant-1798196a",
 		},
-		"controller-jwt": {"controller-jwt-renewal-recovery"},
 		"security": {
 			"tenant-data-plane-isolation",
 			"security-guardrails-has-required-validatingadmissionpolicy-dependencies-installed-and-87ec7cda",
@@ -158,14 +158,9 @@ func checkAccessCases(t *testing.T, rows []plannedLane, scopes string) {
 		case "backup":
 			want["backup-restore"] = []string{"dr-azure-provider-backup-smoke", "dr-gcs-provider-backup-smoke",
 				"dr-s3-restorable-backup"}
-			want["restore-tests"] = []string{"restore-minimal-identity", "restore-minimal-scheduled"}
+			want["restore-tests"] = []string{"restore-minimal-static", "restore-minimal-scheduled"}
 		case "upgrade":
-			want["upgrade-rolling"] = []string{"rolling-consecutive-execution-identity"}
-			want["upgrade-operation-lock"] = []string{"upgrade-backup-lock-contention"}
-			want["upgrade-bluegreen-core"] = []string{"upgrade-bluegreen-snapshot-promotion"}
-			want["upgrade-bluegreen-verification"] = []string{"upgrade-bluegreen-retry-identity"}
-			want["upgrade-bluegreen-recovery"] = []string{"upgrade-bluegreen-executor-failure-auto-abort"}
-			want["upgrade-gateway"] = []string{"upgrade-gateway-httproute-cutover"}
+			want["upgrade-rolling"] = []string{"upgrade-rolling-happy-path"}
 		case "hardened":
 			want["hardened"] = []string{"cluster-profile-hardened-provisions-tenant-rbac-via-openbaotenant-90cecec2"}
 		case "seal":

@@ -74,6 +74,12 @@ if [[ ! -f "${EXPECTED_CHART_FILE}" ]]; then
   fail "reviewed Chart.yaml not found: ${EXPECTED_CHART_FILE}"
 fi
 
+image_names=(openbao-operator openbao-init openbao-backup)
+# Releases before 0.8 also publish the upgrade image.
+if [[ "${VERSION}" == 0.[0-7].* ]]; then
+  image_names+=(openbao-upgrade)
+fi
+
 required_assets=(
   install.yaml
   crds.yaml
@@ -81,12 +87,11 @@ required_assets=(
   checksums.txt.bundle
   checksums.txt.sigstore.json
   checksums.intoto.jsonl
-  sbom-openbao-operator.spdx.json
-  sbom-openbao-init.spdx.json
-  sbom-openbao-backup.spdx.json
-  sbom-openbao-upgrade.spdx.json
   provenance-index.json
 )
+for image_name in "${image_names[@]}"; do
+  required_assets+=("sbom-${image_name}.spdx.json")
+done
 
 info "checking remote tag ${VERSION}"
 tag_refs="$(git ls-remote --tags "${GIT_REMOTE}" "refs/tags/${VERSION}" "refs/tags/${VERSION}^{}")" ||
@@ -128,7 +133,7 @@ fi
 mapfile -t asset_names < <(jq -r '.assets[].name' <<<"${release_json}" | LC_ALL=C sort)
 missing_assets=()
 for asset in "${required_assets[@]}"; do
-  if ! printf '%s\n' "${asset_names[@]}" | grep -Fxq "${asset}"; then
+  if ! printf '%s\n' "${asset_names[@]}" | grep -Fx "${asset}" >/dev/null; then
     missing_assets+=("${asset}")
   fi
 done
@@ -193,8 +198,8 @@ if [[ "${provenance_checksums_digest}" != "${checksums_digest}" ]]; then
 fi
 
 image_count="$(jq '.images | length' "${tmpdir}/provenance-index.json")"
-if [[ "${image_count}" != "4" ]]; then
-  fail "provenance-index.json must contain exactly four release images, found ${image_count}"
+if [[ "${image_count}" != "${#image_names[@]}" ]]; then
+  fail "provenance-index.json must contain exactly ${#image_names[@]} release images, found ${image_count}"
 fi
 
 image_value() {
@@ -212,18 +217,15 @@ config_init_image="$(image_value openbao-init ref)"
 config_init_digest="$(image_value openbao-init digest)"
 backup_executor_image="$(image_value openbao-backup ref)"
 backup_executor_digest="$(image_value openbao-backup digest)"
-upgrade_executor_image="$(image_value openbao-upgrade ref)"
-upgrade_executor_digest="$(image_value openbao-upgrade digest)"
+upgrade_executor_image=""
+upgrade_executor_digest=""
+if [[ " ${image_names[*]} " == *" openbao-upgrade "* ]]; then
+  upgrade_executor_image="$(image_value openbao-upgrade ref)"
+  upgrade_executor_digest="$(image_value openbao-upgrade digest)"
+fi
 
-expected_image_refs=(
-  "openbao-operator=ghcr.io/${OWNER}/openbao-operator"
-  "openbao-init=ghcr.io/${OWNER}/openbao-init"
-  "openbao-backup=ghcr.io/${OWNER}/openbao-backup"
-  "openbao-upgrade=ghcr.io/${OWNER}/openbao-upgrade"
-)
-for expected in "${expected_image_refs[@]}"; do
-  image_name="${expected%%=*}"
-  expected_ref="${expected#*=}"
+for image_name in "${image_names[@]}"; do
+  expected_ref="ghcr.io/${OWNER}/${image_name}"
   actual_ref="$(image_value "${image_name}" ref)"
   if [[ "${actual_ref}" != "${expected_ref}" ]]; then
     fail "provenance image ${image_name} ref is '${actual_ref}', expected '${expected_ref}'"

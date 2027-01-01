@@ -89,3 +89,7 @@ tests:
     status: Degraded
     message: Cluster phase is Failed
   inputPath: testdata/degraded_failedPhase.yaml
+- healthStatus:
+    status: Healthy
+    message: All 3 replicas are ready
+  inputPath: testdata/healthy_observed.yaml

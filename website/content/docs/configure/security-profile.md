@@ -28,8 +28,8 @@ every required trust, identity, storage, and network dependency is ready.
 | Image verification | Optional; `Warn` or `Block` when enabled | Enabled for OpenBao and helper images; `Warn` and explicit disablement are rejected |
 | Network and runtime escape hatches | Permitted where the API supports them | Broad or insecure forms are rejected |
 
-`Development` is not a less complete spelling of `Hardened`. The profile changes admission, runtime readiness, image
-verification, bootstrap credential handling, and Raft Autopilot defaults.
+The profile changes admission, runtime readiness, image verification, bootstrap credential handling and
+Raft Autopilot defaults.
 
 ## Create a disposable evaluation cluster
 
@@ -121,9 +121,9 @@ not a transition mode; admission rejects it.
 ## Add AppArmor only when the platform supports it
 
 Set `spec.workloadHardening.appArmorEnabled: true` to request the runtime-default AppArmor profile on OpenBao
-StatefulSets and the built-in backup and upgrade Jobs. Restore and custom validation-hook Jobs do not currently
-receive this setting. It remains opt-in because unsupported nodes would leave the affected workload unschedulable;
-use platform policy for the remaining Job surfaces.
+StatefulSets and the built-in backup Jobs. Restore Jobs do not receive this setting.
+Check node support before you enable AppArmor. Unsupported nodes can leave the workload unschedulable.
+Apply the required controls for restore Jobs through platform policy.
 
 ## Verify the effective profile
 

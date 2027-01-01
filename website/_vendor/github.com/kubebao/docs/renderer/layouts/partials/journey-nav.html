@@ -1,0 +1,42 @@
+{{- if eq .CurrentSection.Path "/docs/get-started" }}
+  {{- $root := .CurrentSection }}
+  {{- $single := $root.GetPage "single-tenant" }}
+  {{- $install := $root.GetPage "install" }}
+  {{- $create := $root.GetPage "create-cluster" }}
+  {{- $onboard := $root.GetPage "onboard-namespace" }}
+  {{- $prepare := $root.GetPage "prepare-day-2" }}
+  {{- $model := $root.GetPage "deployment-model" }}
+  <nav class="journey-nav" aria-label="Get started">
+    {{- if eq . $install }}
+      <a href="{{ $onboard.RelPermalink }}"><span>Multi-tenant</span><strong>{{ $onboard.Title }}</strong></a>
+      {{- with $single }}
+        <a href="{{ .RelPermalink }}"><span>Single-tenant</span><strong>{{ .Title }}</strong></a>
+      {{- else }}
+        <a href="{{ $create.RelPermalink }}"><span>Single-tenant</span><strong>{{ $create.Title }}</strong></a>
+      {{- end }}
+    {{- else }}
+      {{- $previous := $root }}
+      {{- $next := $model }}
+      {{- if eq . $model }}
+        {{- $next = $install }}
+      {{- else if or (eq . $onboard) (eq . $single) }}
+        {{- $previous = $install }}
+        {{- $next = $create }}
+      {{- else if eq . $create }}
+        {{- $previous = $install }}
+        {{- $next = $prepare }}
+      {{- else if eq . $prepare }}
+        {{- $previous = $create }}
+        {{- $next = .Site.GetPage "/docs/operate/production-readiness" }}
+      {{- end }}
+      {{- if ne . $root }}
+        <a href="{{ $previous.RelPermalink }}"><span>Previous</span><strong>{{ $previous.Title }}</strong></a>
+      {{- else }}
+        <span></span>
+      {{- end }}
+      {{- with $next }}
+        <a href="{{ .RelPermalink }}"><span>Next</span><strong>{{ .Title }}</strong></a>
+      {{- end }}
+    {{- end }}
+  </nav>
+{{- end }}

@@ -24,10 +24,8 @@ import (
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
 	"github.com/kubebao/openbao-operator/internal/adapter/auth"
-	"github.com/kubebao/openbao-operator/internal/platform/admission"
+	appopenbaocluster "github.com/kubebao/openbao-operator/internal/app/openbaocluster"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
-	"github.com/kubebao/openbao-operator/internal/platform/entrypoint"
-	"github.com/kubebao/openbao-operator/internal/platform/logging"
 	portauth "github.com/kubebao/openbao-operator/internal/port/auth"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 )
@@ -140,7 +138,7 @@ func newManagerOptions(
 	return mgrOpts
 }
 
-func discoverStartupOIDC(ctx context.Context, config *rest.Config) *portauth.OIDCConfig {
+func discoverStartupOIDC(ctx context.Context, config *rest.Config) appopenbaocluster.RuntimeOIDCConfig {
 	oidcConfig, err := auth.DiscoverConfig(ctx, config, "")
 	if err != nil {
 		setupLog.Error(err, "Failed to discover Kubernetes OIDC configuration. Hardened profile requires OIDC.")
@@ -159,99 +157,10 @@ func discoverStartupOIDC(ctx context.Context, config *rest.Config) *portauth.OID
 	if err != nil && oidcConfig.IssuerURL != "" {
 		setupLog.Info("Continuing with partial OIDC discovery results")
 	}
-	return oidcConfig
-}
-
-func initializeAdmissionTracker(
-	ctx context.Context,
-	reader client.Reader,
-	admissionEnforcement string,
-	admissionStartupTimeout time.Duration,
-) (*admission.Tracker, error) {
-	admissionTracker := admission.NewTracker(
-		reader,
-		admission.DefaultDependencies(),
-		admission.DefaultNamePrefixes(),
-		30*time.Second,
-	)
-
-	if admission.UnsafeAdmissionDisabled() {
-		setupLog.Info("UNSAFE MODE: admission policy enforcement disabled; skipping dependency checks")
-		logging.LogAuditEvent(setupLog, logging.EventAdmissionUnsafeModeEnabled, map[string]string{
-			"component":             "controller",
-			"admission_enforcement": admissionEnforcement,
-		})
-		admission.SetAdmissionDependenciesReady(true)
-		admissionTracker.MarkReadyForUnsafeMode()
-		return admissionTracker, nil
+	return appopenbaocluster.RuntimeOIDCConfig{
+		RestConfig: config, Startup: *oidcConfig, Discover: auth.DiscoverConfig,
+		DiscoveryStatusCode: portauth.DiscoveryStatusCode,
 	}
-
-	var admissionStatus admission.Status
-	switch admissionEnforcement {
-	case entrypoint.AdmissionEnforcementFail:
-		setupLog.Info("Waiting for admission policy dependencies", "timeout", admissionStartupTimeout)
-		status, err := admission.WaitForDependencies(
-			ctx,
-			reader,
-			admission.DefaultDependencies(),
-			admission.DefaultNamePrefixes(),
-			admissionStartupTimeout,
-			2*time.Second,
-		)
-		admissionStatus = status
-		if !admissionStatus.OverallReady {
-			if err == nil {
-				err = fmt.Errorf("admission policy dependencies not ready")
-			}
-			logging.LogAuditEvent(setupLog, logging.EventAdmissionStartupBlocked, map[string]string{
-				"component":             "controller",
-				"admission_enforcement": admissionEnforcement,
-				"summary":               admissionStatus.SummaryMessage(),
-			})
-			setupLog.Error(
-				err,
-				"Admission policy dependencies not ready; refusing to start",
-				"summary",
-				admissionStatus.SummaryMessage(),
-			)
-			admission.SetAdmissionDependenciesReady(false)
-			return nil, fmt.Errorf("admission policy dependencies not ready (%s): %w",
-				admissionStatus.SummaryMessage(), err)
-		}
-	default:
-		admissionCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-		defer cancel()
-		status, err := admission.CheckDependencies(
-			admissionCtx,
-			reader,
-			admission.DefaultDependencies(),
-			admission.DefaultNamePrefixes(),
-		)
-		admissionStatus = status
-		if err != nil {
-			setupLog.Error(err, "Failed to evaluate admission policy dependencies; treating admission as not ready")
-			admissionStatus.OverallReady = false
-		}
-	}
-
-	admission.SetAdmissionDependenciesReady(admissionStatus.OverallReady)
-	admissionTracker.Set(admissionStatus)
-	if admissionStatus.OverallReady {
-		setupLog.Info("Admission policy dependencies ready")
-		logging.LogAuditEvent(setupLog, logging.EventAdmissionDependenciesReady, map[string]string{
-			"component":             "controller",
-			"admission_enforcement": admissionEnforcement,
-		})
-	} else {
-		setupLog.Info("Admission policy dependencies not ready", "summary", admissionStatus.SummaryMessage())
-		logging.LogAuditEvent(setupLog, logging.EventAdmissionDependenciesNotReady, map[string]string{
-			"component":             "controller",
-			"admission_enforcement": admissionEnforcement,
-			"summary":               admissionStatus.SummaryMessage(),
-		})
-	}
-
-	return admissionTracker, nil
 }
 
 func operatorNamespaceFromEnv() string {
@@ -293,7 +202,6 @@ func unavailableHelperImageDefaultFields() []string {
 	}{
 		{field: "spec.initContainer.image", fn: constants.DefaultInitImage},
 		{field: "spec.backup.image", fn: constants.DefaultBackupImage},
-		{field: "spec.upgrade.image", fn: constants.DefaultUpgradeImage},
 	}
 
 	missing := make([]string, 0, len(checks))

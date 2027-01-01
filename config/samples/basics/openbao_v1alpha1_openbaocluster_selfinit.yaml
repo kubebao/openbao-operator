@@ -1,3 +1,6 @@
+# Legacy example. Keep the existing server version for consumers of this collection.
+# For a new evaluation, see ../evaluation.yaml and the client login in the handbook.
+# Do not upgrade an existing cluster by substituting the evaluation manifest.
 # OpenBaoCluster with Self-Initialization
 #
 # This example demonstrates OpenBao's self-initialization feature, which allows

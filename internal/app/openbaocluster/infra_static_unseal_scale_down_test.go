@@ -25,6 +25,9 @@ import (
 	operatorerrors "github.com/kubebao/openbao-operator/internal/platform/errors"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
+	"github.com/kubebao/openbao-operator/internal/service/configuration"
+	"github.com/kubebao/openbao-operator/internal/service/workload"
 )
 
 const (
@@ -41,7 +44,7 @@ type heldRaft struct {
 	before, after func()
 }
 
-func (r *heldRaft) PrepareScaleDown(
+func (r *heldRaft) RemoveVoterForScaleDown(
 	ctx context.Context, _ logr.Logger, _ *openbaov1alpha1.OpenBaoCluster, name string, current, _ int32, check func(context.Context) error,
 ) (bool, error) {
 	victim := fmt.Sprintf("%s-%d", name, current-1)
@@ -61,10 +64,10 @@ func (r *heldRaft) PrepareScaleDown(
 	return true, nil
 }
 
-func (r *heldRaft) PrepareReadReplicaScaleDown(
+func (r *heldRaft) RemoveReadReplicaForScaleDown(
 	ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, name string, current, desired int32, check func(context.Context) error,
 ) error {
-	_, err := r.PrepareScaleDown(ctx, logger, cluster, name, current, desired, check)
+	_, err := r.RemoveVoterForScaleDown(ctx, logger, cluster, name, current, desired, check)
 	return err
 }
 
@@ -91,7 +94,7 @@ func mountReferencedKey(set *appsv1.StatefulSet) {
 type heldFixture struct {
 	t       *testing.T
 	c       client.Client
-	r       SubReconciler
+	r       *infraReconciler
 	raft    *heldRaft
 	patched func(types.PatchType) error
 }
@@ -129,6 +132,13 @@ func newHeldFixture(t *testing.T, change func(*heldObjects)) *heldFixture {
 		c := fake.NewClientBuilder().WithScheme(scheme).WithReturnManagedFields().WithObjects(objects...).
 			WithStatusSubresource(&appsv1.StatefulSet{}, &openbaov1alpha1.OpenBaoCluster{}).
 			WithInterceptorFuncs(interceptor.Funcs{
+				Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+					if obj.GetObjectKind().GroupVersionKind().Kind == "StatefulSet" {
+						obj.SetUID(types.UID(obj.GetName() + "-uid"))
+						obj.SetGeneration(1)
+					}
+					return c.Create(ctx, obj, opts...)
+				},
 				Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
 					if _, set := obj.(*appsv1.StatefulSet); set && f.patched != nil {
 						if err := f.patched(patch.Type()); err != nil {
@@ -144,7 +154,22 @@ func newHeldFixture(t *testing.T, change func(*heldObjects)) *heldFixture {
 			ScaleDown:  InfraScaleDownRuntime{Runtime: f.raft, ReadReplicaRuntime: f.raft},
 		})
 	}
-	connect(cluster, key, tls, reference)
+	base := make([]client.Object, 0, 4+cluster.Spec.Replicas)
+	base = append(base, cluster, key, tls, reference)
+	claims := make([]metav1.PartialObjectMetadata, 0, cluster.Spec.Replicas)
+	for ordinal := range cluster.Spec.Replicas {
+		claim := &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{
+			Namespace: cluster.Namespace, Name: fmt.Sprintf("data-%s-%d", cluster.Name, ordinal), UID: types.UID(fmt.Sprintf("original-%d", ordinal)),
+			Annotations: map[string]string{constants.AnnotationOpenBaoOwnerUID: string(cluster.UID)},
+		}}
+		claims = append(claims, metav1.PartialObjectMetadata{ObjectMeta: claim.ObjectMeta})
+		base = append(base, claim)
+	}
+	spec := workload.StatefulSetSpec{Replicas: cluster.Spec.Replicas}
+	content, err := configuration.Render(cluster, configuration.RenderOptions{})
+	require.NoError(t, err)
+	cluster.Status.EnsureInstallation().Voters = &openbaov1alpha1.InstalledPool{StatefulSetUID: "old-set", Generation: 1, RequestGeneration: cluster.Generation, RecoveryID: spec.PoolRecoveryID(cluster, content, "", claims)}
+	connect(base...)
 	for range 3 {
 		require.NoError(t, f.reconcile())
 	}
@@ -155,9 +180,10 @@ func newHeldFixture(t *testing.T, change func(*heldObjects)) *heldFixture {
 	o.cluster.Spec.Maintenance = &openbaov1alpha1.MaintenanceConfig{Enabled: true}
 	o.cluster.Generation++
 	for _, set := range []*appsv1.StatefulSet{o.voters, o.reads} {
-		set.UID, set.Generation = types.UID(set.Name+"-uid"), 1
+		require.NotEmpty(t, set.UID)
 		settleHeldPool(set)
 	}
+	o.cluster.Status.Installation().Voters.StatefulSetUID = string(o.voters.UID)
 	change(o)
 	objects := []client.Object{o.cluster, o.voters, o.reads, tls, reference}
 	if !o.withoutKey {
@@ -170,6 +196,11 @@ func newHeldFixture(t *testing.T, change func(*heldObjects)) *heldFixture {
 		for i := range *set.Spec.Replicas {
 			name := fmt.Sprintf("%s-%d", set.Name, i)
 			f.raft.peers[name] = true
+			claim := set.Spec.VolumeClaimTemplates[0].DeepCopy()
+			claim.Namespace, claim.Name = cluster.Namespace, "data-"+name
+			claim.Status.Capacity = claim.Spec.Resources.Requests.DeepCopy()
+			claim.Status.Phase = corev1.ClaimBound
+			objects = append(objects, claim)
 			objects = append(objects, &corev1.Pod{ObjectMeta: metav1.ObjectMeta{
 				Name: name, Namespace: set.Namespace, UID: types.UID(name + "-uid"), Labels: resourceidentity.Labels(cluster),
 				OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(set, appsv1.SchemeGroupVersion.WithKind("StatefulSet"))},
@@ -190,7 +221,15 @@ func settleHeldPool(set *appsv1.StatefulSet) {
 }
 
 func (f *heldFixture) reconcile() error {
-	_, err := f.r.Reconcile(f.t.Context(), logr.Discard(), f.cluster())
+	c := f.cluster()
+	var next portworkload.UpgradeCandidate
+	_, err := f.r.WithCandidate(&next).Reconcile(f.t.Context(), logr.Discard(), c)
+	if err == nil && next.PublishVoters != nil {
+		c.Status.OperationLock = &openbaov1alpha1.OperationLockStatus{Operation: openbaov1alpha1.ClusterOperationUpgrade, Holder: constants.UpgradeLockHolder}
+		c.Status.SetRollingPreparation(&openbaov1alpha1.RollingPreparation{Attempt: "fixture", FromVersion: c.Status.CurrentVersion, TargetVersion: c.Spec.Version, PoolUID: string(next.Voters.UID), TargetHash: next.TransitionHash})
+		require.NoError(f.t, f.c.Status().Update(f.t.Context(), c))
+		_, err = next.PublishVoters(f.t.Context(), logr.Discard(), c, nil)
+	}
 	return err
 }
 

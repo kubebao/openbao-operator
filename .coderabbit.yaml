@@ -64,21 +64,7 @@ knowledge_base:
     filePatterns:
       - files: "website/content/contribute/standards.md"
         applyTo: "**"
-      - files: ".agents/rules/architecture.md"
-        applyTo: "api/**/*.go,cmd/**/*.go,internal/**/*.go"
-      - files: >-
-          .agents/rules/code-style.md,
-          .agents/rules/error-handling.md,
-          .agents/rules/naming-conventions.md,
-          .agents/rules/security-practices.md
-        applyTo: "**/*.go"
-      - files: ".agents/rules/kubernetes-patterns.md"
-        applyTo: "internal/controller/**/*.go"
-      - files: ".agents/rules/testing-standards.md"
-        applyTo: "**/*_test.go,test/**"
-      - files: ".agents/rules/generated-artifacts.md"
-        applyTo: >-
-          api/**,config/**,charts/**,dist/**,hack/**,go.mod,go.sum,vendor/**,
-          website/generated/**,.ast-grep/**
-      - files: ".agents/rules/documentation.md,website/EDITORIAL.md"
+      - files: ".agents/rules/repository.md"
+        applyTo: "**"
+      - files: "website/EDITORIAL.md"
         applyTo: "**/*.md"

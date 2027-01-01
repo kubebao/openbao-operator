@@ -2,8 +2,6 @@ package constants
 
 // Common condition reasons used by the operator for various Status conditions.
 const (
-	// Error indicates a generic failure state.
-	ReasonError = "Error"
 	// ReasonUnknown indicates the operator cannot yet determine a more specific state.
 	ReasonUnknown = "Unknown"
 	// ReasonLeaderUnknown indicates the operator cannot determine the current cluster leader.

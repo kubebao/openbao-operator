@@ -14,7 +14,13 @@ ROOT = Path(__file__).resolve().parents[2]
 REPOSITORY = "kubebao/openbao-operator"
 DIGEST = "sha256:" + "1" * 64
 HEAD = "a" * 40
-IMAGES = ["openbao-operator", "openbao-init", "openbao-backup", "openbao-upgrade"]
+
+
+def images(version):
+    """Releases before 0.8 also publish the upgrade image."""
+    names = ["openbao-operator", "openbao-init", "openbao-backup"]
+    return names if version == "0.8.0" else [*names, "openbao-upgrade"]
+
 
 MOCK = r'''#!/usr/bin/env python3
 import fnmatch
@@ -152,7 +158,7 @@ class PostReleasePublisherTests(unittest.TestCase):
         names = [
             "install.yaml", "crds.yaml", "checksums.txt.bundle",
             "checksums.txt.sigstore.json", "checksums.intoto.jsonl",
-            *["sbom-" + image + ".spdx.json" for image in IMAGES],
+            *["sbom-" + image + ".spdx.json" for image in images(version)],
         ]
         for name in names:
             (self.assets / name).write_text(name + "\n", encoding="utf-8")
@@ -183,7 +189,7 @@ class PostReleasePublisherTests(unittest.TestCase):
             },
             "images": [
                 {"name": image, "ref": "ghcr.io/" + owner + "/" + image, "digest": DIGEST}
-                for image in IMAGES
+                for image in images(version)
             ],
             "chart": {"digest": DIGEST},
         }
@@ -279,10 +285,11 @@ class PostReleasePublisherTests(unittest.TestCase):
         self.assertEqual(evidence["release_pr"]["base_ref"], self.merged_prs[0]["baseRefName"])
         self.assertEqual(evidence["release_pr"]["head_ref"], self.merged_prs[0]["headRefName"])
         commands = [json.loads(line) for line in (self.directory / "commands.jsonl").read_text().splitlines()]
-        self.assertEqual(sum(command[:3] == ["gh", "attestation", "verify"] for command in commands), 6)
-        self.assertEqual(sum(command[0] == "cosign" for command in commands), 6)
+        published = len(images(self.version)) + 1  # The images and the chart.
+        self.assertEqual(sum(command[:3] == ["gh", "attestation", "verify"] for command in commands), published + 1)
+        self.assertEqual(sum(command[0] == "cosign" for command in commands), published + 1)
         attestations = self.attestation_commands()
-        self.assertEqual(sum("--bundle-from-oci" in command for command in attestations), 5)
+        self.assertEqual(sum("--bundle-from-oci" in command for command in attestations), published)
         checksum_command = attestations[-1]
         self.assertEqual(Path(checksum_command[checksum_command.index("--bundle") + 1]).name, "checksums.intoto.jsonl")
 

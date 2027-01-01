@@ -3,15 +3,16 @@ title: Back up a cluster
 description: Schedule Raft snapshots, choose storage and OpenBao identities, trigger a backup, and verify the result.
 weight: 10
 verifiedBy:
+  - internal/service/upgrade/rolling/snapshot_workflow.go
   - cmd/bao-backup/backup_flow.go
   - cmd/bao-backup/storage_config.go
   - internal/adapter/storage/s3.go
   - internal/adapter/storageenv/azure_identity.go
   - internal/service/backup/config_storage.go
   - internal/service/workloadidentity/azure.go
+  - internal/app/openbaocluster/prerequisite_status.go
   - internal/app/openbaocluster/statusops/blocked_policy.go
   - internal/app/openbaocluster/statusops/condition_contract.go
-  - internal/service/backup/strategy_runtime.go
   - api/v1alpha1/openbaocluster_operations_types.go
   - api/v1alpha1/openbaocluster_status_types.go
   - api/v1alpha1/restore_test_types.go
@@ -28,9 +29,9 @@ verifiedBy:
   - internal/service/backup/job.go
   - internal/service/backup/job_builder.go
   - internal/service/backup/jobenv/build.go
-  - internal/service/backup/job_submission.go
+  - internal/service/backup/job_reservation.go
   - internal/service/backup/retention_reservation.go
-  - internal/service/backup/manager_observation.go
+  - internal/service/backup/manager_decision.go
   - internal/service/backup/manager_jobs.go
   - internal/service/backup/snapshot_summary.go
   - internal/service/backup/storage_endpoint_guard.go
@@ -66,15 +67,27 @@ Prepare two independent identities:
    `<cluster>-backup-serviceaccount`; use `tokenSecretRef` only as a compatibility path.
 2. An object-storage identity. Use `credentialsSecretRef`, workload-identity metadata, or S3 `s3.roleArn`.
 
-When self-init OIDC bootstrap is enabled, an empty `jwtAuthRole` resolves to `openbao-operator-backup` and the operator
-creates the policy and role during initial bootstrap. Otherwise, configure `jwtAuthRole` or `tokenSecretRef` explicitly.
+When both `spec.selfInit.enabled` and `spec.selfInit.oidc.enabled` are true, backups use the default
+`openbao-operator-backup` role if you omit `jwtAuthRole`. The operator creates the role and policy during
+bootstrap only if you configure `spec.backup` before initialization. If you add backups later, make sure the
+role and policy exist in OpenBao.
+
+Scheduled backups and pre-upgrade snapshots use the configured or default JWT role even if the Secret in
+`tokenSecretRef` is missing. If neither role applies, you must supply an existing token Secret.
 
 Hardened clusters also require explicit, port-scoped `spec.network.egressRules` and an explicit storage identity. See
 [Configure network policy](../../configure/network/).
 
 ## Configure an S3 backup
 
-This is the preferred minimal shape when self-init OIDC bootstrap is enabled:
+This `OpenBaoCluster` fragment schedules a daily snapshot at 03:00 UTC. It assumes self-init OIDC and an
+S3 bucket in `us-east-1`. Replace the bucket, region, endpoint and prefix for your deployment. Review
+[retention and deletion](#set-retention-and-pre-upgrade-snapshots) before using a bucket with existing data.
+
+Have the storage owner create `s3-backup-credentials` in the workload namespace with `accessKeyId` and
+`secretAccessKey`. Give the backup identity only the required bucket and prefix permissions.
+Use an independent read-only identity for verification. See [storage options](#choose-a-storage-provider)
+for temporary credentials, private endpoints and other providers.
 
 {{< command label="configure" title="Schedule an S3 snapshot" >}}
 spec:
@@ -94,6 +107,9 @@ spec:
       maxAge: 336h
 {{< /command >}}
 
+Merge the fragment into the cluster manifest and submit it through the system that owns the resource.
+Check [delegated permissions](#delegate-configuration-safely) if admission rejects the change.
+
 The operator evaluates the five-field cron expression in `schedule` in UTC, including after a restart.
 Set the provider explicitly. The default is `s3`.
 
@@ -105,6 +121,80 @@ When you change `spec.backup.schedule`, the operator selects the next occurrence
 It preserves a persisted overdue deadline if that deadline also matches the current expression, so one missed
 occurrence can still run after a restart or schedule edit. Changing the schedule does not replace an active backup Job.
 You do not need a manual backup to activate a changed schedule.
+
+## Trigger and verify a backup
+
+Use `kubectl` and `jq` for the cluster checks. Replace `<namespace>` and `<name>` with the workload namespace
+and cluster name. Use the same shell for this procedure. The operator creates Jobs directly.
+
+1. Record the cluster UID, current backup time, object key and any outstanding request.
+
+   {{< command label="inspect" title="Check readiness and outstanding backup work" >}}
+   kubectl -n <namespace> get openbaocluster <name> -o json | jq '{
+     uid: .metadata.uid, generation: .metadata.generation, observed: .status.observedGeneration,
+     request: .metadata.annotations["openbao.org/trigger-backup"], lock: .status.operationLock,
+     readiness: [.status.conditions[]? | select(.type=="BackupConfigurationReady")],
+     backup: .status.backup
+   }'
+   {{< /command >}}
+
+   Wait for `BackupConfigurationReady=True` at the current generation. If the cluster is paused, has a restore
+   hold or shows an operation lock or pending request, resolve that work first. Do not overwrite another request.
+
+2. Submit a unique request. Keep the printed value. If submission fails or times out, repeat step 1 before
+   taking another action.
+
+   {{< command label="apply" title="Request one manual backup" >}}
+   trigger="manual-$(date -u +%Y%m%dT%H%M%SZ)-$$"
+   printf '%s\n' "$trigger"
+   kubectl -n <namespace> annotate openbaocluster <name> "openbao.org/trigger-backup=$trigger"
+   {{< /command >}}
+
+3. Repeat step 1. When `status.backup.lastHandledManualTrigger` matches `$trigger`, the controller has
+   recorded an attempt. Find its Job while the receipt is still available.
+
+   {{< command label="inspect" title="Match the request to its Job and object key" >}}
+   kubectl -n <namespace> get jobs -l openbao.org/cluster=<name> -o json |
+     jq --arg trigger "$trigger" '.items[] |
+       select((.metadata.annotations["kubebao.org/backup-attempt"] | fromjson?).manualTrigger == $trigger) |
+       {job: .metadata.name, uid: .metadata.uid, owner: .metadata.ownerReferences,
+        key: .metadata.annotations["openbao.org/backup-key"], conditions: .status.conditions}'
+   {{< /command >}}
+
+   Match the controller owner UID to the cluster UID. Record the Job UID and key. Wait for `Complete=True`.
+   On failure, inspect [the stage that stopped](#find-where-a-running-backup-is-waiting). If the Job is gone,
+   [review the receipt and recovery rules](#interpret-manual-backup-receipts) before submitting another request.
+
+4. Repeat step 1. Require a later `lastBackupTime` and a `lastBackupName` equal to the Job's key. Save the
+   bucket, key and `latestSnapshot` together in a protected recovery record. It contains the source cluster ID,
+   version, size and digest. A later backup can replace this evidence. Stop if the values are missing or refer
+   to another backup. [Establish the source and digest independently](../restore/#find-the-snapshot-digest).
+
+5. Verify the stored object. For the AWS example, use the AWS CLI with the reader identity. Replace `<bucket>`
+   and `<key>` with the recorded values. Work on an approved encrypted volume with room for the snapshot.
+   The download contains sensitive data.
+
+   {{< command label="verify" title="Download the recorded object into a private directory" >}}
+   snapshot_dir=$(mktemp -d ./snapshot-check.XXXXXXXX) &&
+     aws s3api get-object --region us-east-1 --bucket '<bucket>' --key '<key>' "$snapshot_dir/backup.snap"
+   {{< /command >}}
+
+   Stop if the download fails. Compute the size and SHA-256 digest of the downloaded bytes.
+
+   {{< command label="verify" title="Compare snapshot bytes with the saved source report" >}}
+   wc -c < "$snapshot_dir/backup.snap"
+   openssl dgst -sha256 "$snapshot_dir/backup.snap"
+   {{< /command >}}
+
+   Match the byte count to `latestSnapshot.size` and the hexadecimal hash to the part of `latestSnapshot.digest`
+   after `sha256:`. If either differs, quarantine the copy and investigate. Never substitute a new digest to
+   make a mismatch pass. Dispose of the local copy under your data-handling policy after verification.
+
+6. Verify a separate scheduled run after `nextScheduledBackup`. Check its Job, key and stored object as above.
+   [Choose an isolated target](../restore/#choose-a-restore-method) that supports the source audit paths.
+   Restore the snapshot and verify a known record before relying on it for recovery.
+
+## Choose a storage provider
 
 | Provider | Required target fields | Secret keys |
 | --- | --- | --- |
@@ -195,7 +285,7 @@ backup Job. Bind the generated backup ServiceAccount or supply storage credentia
 ## Verify HTTPS for Hardened Azure Blob jobs
 
 Hardened clusters require verified HTTPS for Azure Blob Storage. This applies to scheduled
-and manual backups, RollingUpdate and BlueGreen pre-upgrade snapshots, retention, and restores
+and manual backups, pre-upgrade snapshots, retention, and restores
 into Hardened clusters. A [scheduled restore test](../restore/tests/) from a Hardened source keeps this requirement
 even though the disposable target uses Development. Development clusters can use HTTP emulators with shared keys or connection strings.
 
@@ -326,23 +416,20 @@ Storage clients reject AWS metadata (`fd00:ec2::254`), EKS Pod Identity (`fd00:e
 remain supported. Credential discovery
 uses a separate HTTP client, so these destination checks do not block workload-identity providers.
 
-## Trigger and verify a backup
+## Interpret manual backup receipts
 
-The operator does not create a CronJob. Trigger an immediate backup by changing the one-shot annotation value.
-Choose a unique value for each new request. A retained Job receipt with the same value identifies an existing attempt.
-Use at most 1,024 UTF-8 bytes. Admission rejects larger new values, but permits unchanged legacy values and
-authorized API migration imports. The controller ignores oversized values when deciding whether to start a manual
-backup and attempts to clear them without acknowledgement. Scheduled backups and owned Job completion continue
-if that cleanup fails. Request a backup with a valid value:
-
-{{< command label="apply" title="Request a manual backup" >}}
-kubectl -n <namespace> annotate openbaocluster <name> \
-  openbao.org/trigger-backup="$(date -u +%Y-%m-%dT%H:%M:%SZ)" --overwrite
-{{< /command >}}
+Use a distinct value of at most 1,024 UTF-8 bytes for each request. A retained Job receipt with the same
+value identifies an existing attempt. Admission rejects larger new values but permits unchanged legacy values
+and authorized API migration imports. The controller ignores oversized values and tries to clear them without
+acknowledgement. Scheduled backups and owned Job completion continue if cleanup fails.
 
 The controller reserves the backup operation before it prepares a new Job. When it records submission intent,
-it checks that the reservation still belongs to that Job. If the cluster is deleting, paused or on hold for a
-restore, the controller releases its reservation and leaves the manual request pending. If another operation
+it checks that the reservation still belongs to that Job and the manual request still matches the prepared Job.
+If you remove or replace the request before that write succeeds, the controller releases the unused reservation.
+It processes a replacement request on the next reconciliation. A new manual request does not cancel a scheduled
+backup.
+
+If the cluster is deleting, paused or on hold for a restore, the controller releases its reservation and leaves the manual request pending. If another operation
 took the lock, the controller leaves that lock in place. In both cases, the controller ends the pass before
 scheduling a restore test. A later change to the cluster cannot cancel a submission already in progress.
 
@@ -363,23 +450,13 @@ the status update but the controller loses the response, cannot read back status
 the events, recovery does not replay them. Event delivery is best effort. Use backup status and the Job to
 verify the attempt.
 
-If the controller loses the Job creation response, it retains the backup operation lock and recovers the receipt
-when it observes the owned Job. If the Job remains absent, it holds the operation instead of submitting another Job.
-This hold also covers a controller interruption after it records submission intent but before it sends Create.
-Inspect `status.operationLock.message`: `submitting backup job <name>` identifies an uncertain submission, and
-`backup job <name>` identifies a reservation or an observed Job. Check that named Job, backup status, and object storage. A timed-out
-Create call or an absent Job alone does not prove that no Job ran. This version has no self-service command to
-release an uncertain backup submission. Contact the [maintainers](https://github.com/kubebao/openbao-operator/issues)
-with the Cluster UID, operation lock, Job state, and backup observations before changing status or retrying.
-
-{{< command label="verify" title="Inspect backup readiness and outcome" >}}
-kubectl -n <namespace> get openbaocluster <name> \
-  -o jsonpath='{range .status.conditions[?(@.type=="BackupConfigurationReady")]}{.status}{" "}{.reason}{"\n"}{.message}{"\n"}{end}'
-kubectl -n <namespace> get openbaocluster <name> -o jsonpath='{.status.backup}' | jq
-kubectl -n <namespace> get openbaocluster <name> -o jsonpath='{.status.operationLock}' | jq
-kubectl -n <namespace> get job <job-name-from-operation-lock>
-kubectl -n <namespace> get jobs -l openbao.org/cluster=<name>
-{{< /command >}}
+If the controller loses the Job creation response, or stops just before it sends the request, it keeps the backup
+operation lock and recovers the receipt when it observes the owned Job. If the Job is still absent two minutes
+after submission, the controller checks that the lock has not been renewed or replaced. It then releases the
+expired lock and retries the pending request or overdue schedule. A scheduled retry uses the same Job name.
+In rare cases, such as a Job that ran and was collected while the operator was down, this creates one extra backup.
+The operator records the Job name and submission intent in `status.controllerState.backup`. For older reservations
+without these fields, it reads the Job name from `status.operationLock.message`.
 
 A successful run advances `lastBackupTime` and `lastBackupName`. The operator records the duration and size when it has
 that information. The operator checks that the reporting Pod names the backup Job as its controller and that
@@ -393,6 +470,10 @@ must first recover the backup lock, a failed repair can delay retention until th
 
 Failure details are in `lastFailureReason`, `lastFailureMessage`, and `lastFailureTime`. Confirm the object
 independently in storage before relying on it.
+
+The operator records the UID, name, and creation time of the last failed Job it counted. If Kubernetes
+deletes that Job, an older failure does not increment `consecutiveFailures` again. A successful backup
+clears the failure count and the recorded Job identity.
 
 If the snapshot stream fails during upload, the executor aborts the write, so the failed snapshot creates no object.
 After upload, it checks that the stored object size matches the number of bytes streamed and deletes the object if they
@@ -432,9 +513,9 @@ upload and never turns a retention error into a failed snapshot. Retention alway
 snapshot recorded in `status.backup.lastBackupName`, even when they are older than `maxAge`. Snapshot object keys use
 the time the backup Job was created, so a backup delayed past its schedule is not treated as old.
 
-Retention only manages scheduled and manual snapshots stored directly under the cluster prefix. It leaves pre-upgrade
-and blue-green phase snapshots, nested objects, and any other files in that prefix untouched. Remove those by hand or
-with storage lifecycle rules.
+Retention manages only scheduled and manual snapshots stored directly under the cluster prefix.
+It leaves pre-upgrade snapshots, snapshots from earlier upgrade workflows, nested objects, and other files
+untouched. Manage those objects separately or with storage lifecycle rules.
 
 Retention runs in a separate Job with the successful backup's writer ServiceAccount and storage credentials.
 This supports credential Secrets, S3 web identity, and GCS or Azure workload identity. The storage identity needs
@@ -493,9 +574,11 @@ uncertainty.
 
 ### Require a pre-upgrade snapshot
 
-Enable `spec.upgrade.preUpgradeSnapshot: true` to require a snapshot before either upgrade strategy. Blue-green also
-accepts `spec.upgrade.blueGreen.preUpgradeSnapshot`, but the top-level field keeps one policy across strategies. The
-upgrade does not continue if its required snapshot fails.
+Set `spec.upgrade.preUpgradeSnapshot: true` and configure `spec.backup` before you request a rolling upgrade.
+The operator waits for the required snapshot to succeed before replacing a voter. If it fails,
+[recover the snapshot Job](../upgrades/#recover-a-failed-rolling-snapshot) before continuing.
 
 A backup is complete only after you [restore it into an isolated target](../restore/) and validate the recovered data.
-[Schedule restore tests](../restore/tests/) to do this automatically for the latest backup.
+Check the [audit paths](../restore/#check-the-audit-paths-in-the-snapshot) before you
+[schedule restore tests](../restore/tests/). These tests check snapshot integrity and leader health.
+Verify logins and data separately.

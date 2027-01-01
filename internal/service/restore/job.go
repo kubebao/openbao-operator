@@ -22,6 +22,7 @@ import (
 	portauth "github.com/kubebao/openbao-operator/internal/port/auth"
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
 	portrestore "github.com/kubebao/openbao-operator/internal/port/restore"
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 	"github.com/kubebao/openbao-operator/internal/service/workloadidentity"
 )
 
@@ -270,7 +271,7 @@ func buildRestoreEnvVars(
 		},
 		{
 			Name:  constants.EnvStatefulSetName,
-			Value: restoreTargetStatefulSetName(cluster),
+			Value: portworkload.StableVoterStatefulSetName(cluster),
 		},
 		{
 			Name:  constants.EnvClusterNamespace,
@@ -346,16 +347,6 @@ func buildRestoreEnvVars(
 	// as the executor reads credentials from the mounted secret.
 
 	return envVars
-}
-
-func restoreTargetStatefulSetName(cluster *openbaov1alpha1.OpenBaoCluster) string {
-	if cluster == nil {
-		return ""
-	}
-	if cluster.Status.BlueGreen != nil && cluster.Status.BlueGreen.BlueRevision != "" {
-		return fmt.Sprintf("%s-%s", cluster.Name, cluster.Status.BlueGreen.BlueRevision)
-	}
-	return cluster.Name
 }
 
 // buildRestoreVolumes builds volumes for the restore job.
@@ -502,7 +493,7 @@ func buildRestoreVolumeMounts(restore *openbaov1alpha1.OpenBaoRestore, cluster *
 }
 
 func effectiveRestoreJWTRole(restore *openbaov1alpha1.OpenBaoRestore, cluster *openbaov1alpha1.OpenBaoCluster) string {
-	return storageenv.EffectiveJWTRole(
+	return portauth.EffectiveJWTRole(
 		restore.Spec.JWTAuthRole,
 		portauth.OperatorJWTBootstrapEnabled(cluster),
 		portauth.RoleNameRestore,

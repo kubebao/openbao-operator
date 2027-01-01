@@ -17,7 +17,7 @@ import (
 	"pgregory.net/rapid"
 )
 
-func TestEffectiveBackupJWTRoleProperties(t *testing.T) {
+func TestBuildEnvVarsJWTRoleProperties(t *testing.T) {
 	t.Parallel()
 
 	rapid.Check(t, func(rt *rapid.T) {
@@ -39,8 +39,8 @@ func TestEffectiveBackupJWTRoleProperties(t *testing.T) {
 		if want == "" && selfInitEnabled && oidcEnabled {
 			want = portauth.RoleNameBackup
 		}
-		if got := EffectiveBackupJWTRole(cluster); got != want {
-			t.Fatalf("EffectiveBackupJWTRole() = %q, want %q", got, want)
+		if got := envMap(BuildEnvVars(cluster, Options{}, ""))[constants.EnvBackupJWTAuthRole]; got != want {
+			rt.Fatalf("backup JWT role = %q, want %q", got, want)
 		}
 	})
 }
@@ -194,7 +194,7 @@ func assertAuthEnvVars(
 ) {
 	t.Helper()
 
-	jwtRole := EffectiveBackupJWTRole(cluster)
+	jwtRole, token := portauth.EffectiveBackupAuth(cluster)
 	if jwtRole != "" {
 		assertEnvValue(t, got, constants.EnvBackupJWTAuthRole, jwtRole)
 		assertEnvValue(t, got, constants.EnvBackupAuthMethod, constants.BackupAuthMethodJWT)
@@ -207,7 +207,7 @@ func assertAuthEnvVars(
 	} else {
 		assertEnvAbsent(t, got, constants.EnvBackupJWTAuthRole)
 		assertEnvAbsent(t, got, constants.EnvOpenBaoJWTAuthStrategy)
-		if cluster.Spec.Backup.TokenSecretRef != nil {
+		if token != nil {
 			assertEnvValue(t, got, constants.EnvBackupAuthMethod, constants.BackupAuthMethodToken)
 		} else {
 			assertEnvAbsent(t, got, constants.EnvBackupAuthMethod)

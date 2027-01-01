@@ -3,6 +3,9 @@ title: Recover a sealed cluster
 description: Isolate seal, credential, trust, and network failures without replacing recovery material.
 weight: 32
 verifiedBy:
+  - api/v1alpha1/openbaocluster_controller_state.go
+  - internal/app/openbaocluster/installation_version.go
+  - internal/platform/resourceownership/data.go
   - api/v1alpha1/openbaocluster_unseal_types.go
   - api/v1alpha1/openbaocluster_types.go
   - internal/service/bootstrap/config.go
@@ -13,6 +16,8 @@ verifiedBy:
   - internal/port/workload/strategy.go
   - internal/port/workload/topology.go
   - internal/service/workload/static_unseal_source.go
+  - internal/service/workload/seal_wiring.go
+  - internal/app/openbaocluster/statusops/observe.go
   - internal/service/workload/static_unseal_source_test.go
   - internal/service/workload/statefulset_builder.go
   - internal/service/workload/finalization.go
@@ -24,7 +29,7 @@ verifiedBy:
   - test/integration/static_unseal_source_test.go
   - internal/service/bootstrap/unseal_validation.go
   - internal/service/workloadidentity/cloud_unseal.go
-  - internal/controller/openbaocluster/status_cloud_unseal_identity.go
+  - internal/app/openbaocluster/cloud_unseal_identity.go
 ---
 
 A running but sealed Pod cannot serve requests. Identify the configured seal first, then repair its existing credential,
@@ -35,13 +40,17 @@ trust, or network path. Do not create new seal material as a trial fix.
 {{< command label="inspect" title="Read seal and dependency signals" >}}
 kubectl -n <namespace> get openbaocluster <name> \
   -o jsonpath='{range .status.conditions[*]}{.type}={.status} {.reason}{"\n"}{.message}{"\n"}{end}'
-kubectl -n <namespace> get openbaocluster <name> -o yaml | yq '.spec.unseal'
-kubectl -n <namespace> exec <pod-name> -- bao status
-kubectl -n <namespace> logs <pod-name> -c openbao
+kubectl -n <namespace> get openbaocluster <name> \
+  -o jsonpath='{.spec.unseal.type}{"\t"}{.spec.unseal.credentialsSecretRef.name}{"\n"}'
+kubectl -n <namespace> get pods -l 'openbao.org/cluster=<name>,openbao.org/workload-pool=voter' \
+  -L openbao-sealed,openbao-active
 {{< /command >}}
 
-`OpenBaoSealed` is derived from OpenBao's service-registration label on Pods; use `bao status` to confirm. If the
-cluster is unsealed but has no leader, switch to [Recover from no leader](../recover-no-leader/).
+`OpenBaoSealed` reflects the label on voter 0. Another voter can fail before it publishes a label.
+If the server responds, run `bao status` against that voter with its trusted CA and TLS name.
+If the container restarts, inspect its [previous logs](../troubleshoot/#collect-evidence).
+Keep logs private. They can include audit records. If the cluster is unsealed but has no leader,
+switch to [Recover from no leader](../recover-no-leader/).
 
 ## Diagnose the selected seal
 
@@ -55,6 +64,23 @@ cluster is unsealed but has no leader, switch to [Recover from no leader](../rec
 
 For external seals, compare the Secret keys and mounted file paths with [Configure unseal](../../configure/unseal/).
 Look for `permission denied`, `x509`, `AccessDenied`, and timeout errors before rotating any credential.
+
+## Recover a voter that cannot use Transit
+
+If a replacement enters `CrashLoopBackOff`, stop further maintenance. Record its Pod UID, restart count
+and the current `spec.runtime.restartAt`. Keep the healthy voters running.
+
+1. Check the last server error. A timeout calls for DNS and network checks. For an `x509` error, verify the
+   CA bundle and server name. HTTP 403 on `transit/encrypt/<key>` or `transit/decrypt/<key>` means the
+   request reached a server. Verify the endpoint, mount, key name, token lifetime and policy.
+2. Ask the Transit administrator to verify the original key by decrypting a saved test ciphertext.
+   If this fails with known working access, recover the original key and its versions before proceeding.
+3. If the credential failed, verify a replacement against the same key. Update the `token` entry in the
+   [referenced Secret](../../configure/unseal/#configure-transit) through its owner. Preserve the CA and
+   any client certificate files. Do not print the token.
+4. The server reads this token from its environment at container start. If Kubernetes is already retrying
+   the container, watch the same Pod for a successful start. Wait for the operator to continue the
+   original rollout. Do not change the timestamp again or delete a second voter.
 
 ## Recover the static-seal Secret
 
@@ -76,19 +102,18 @@ kubectl -n <namespace> get secret <name>-unseal-key -o json | \
 Without `spec.unseal.credentialsSecretRef`, the operator creates this key only for a new cluster. If the Secret is
 missing, the operator does not create another key when any of these show earlier use:
 
-- Initialization or self-initialization is complete.
-- The voter StatefulSet exists.
-- A read-replica, Blue, or Green StatefulSet remains with [verified or conflicting ownership
-  records](#resolve-a-static-key-mismatch) for this cluster, whichever Secret it mounts. Unrelated StatefulSets are
-  ignored.
+- Status records initialization, self-initialization, an installed version, or an upgrade. A completed self-init
+  marker also counts.
+- The serving voter StatefulSet exists.
+- A read-replica StatefulSet has [verified or conflicting ownership records](#resolve-a-static-key-mismatch)
+  for this cluster, whichever Secret it mounts.
+- A data PVC remains for the voter StatefulSet. Before initialization the operator also checks for reader PVCs,
+  the original voter PVCs, and revisioned data PVCs with the cluster's owner UID annotation.
 
-It leaves the workloads unchanged, reports `PrerequisitesMissing` in `status.workload.lastError`, and continues after
-you restore the original Secret.
-
-The operator does not search for StatefulSets. It checks the fixed read-replica name and the revisions in
-`status.blueGreen`. If that status is lost, the operator can derive only the name that a new cluster with the current
-spec would use, so it can miss StatefulSets from earlier revisions. Before the operator reconciles an `OpenBaoCluster`
-without its status, check for remaining StatefulSets and restore the original Secret.
+The operator leaves the workloads unchanged and reports `PrerequisitesMissing` in `status.workload.lastError`.
+Restore the original Secret before continuing. If status is missing, inventory all StatefulSets and PVCs
+first. An earlier pool can have a revision suffix. Never infer that a cluster is new from a missing
+StatefulSet named `<cluster>`.
 
 If the Secret is missing, pause the cluster before restoring it. If the Secret exists but reconciliation rejects its
 ownership, leave the original key in place while you verify its origin. Recovery in the same `OpenBaoCluster` requires
@@ -104,15 +129,14 @@ unseal material. If the key is lost, a Raft snapshot alone does not recreate it.
 
 A static seal can also use the Secret named in `spec.unseal.credentialsSecretRef`. A generated `<cluster>-unseal-key`
 Secret that belongs to the current cluster takes precedence over that reference. If the cluster sets the reference,
-the operator compares the selected Secret with existing mounts before it publishes a voter, read-replica, or Green
+the operator compares the selected Secret with existing mounts before it publishes a voter or read-replica
 StatefulSet. If they differ, or if only one ownership record on the generated Secret matches the cluster, it stops
 before changing that StatefulSet.
 
 Without the reference, the operator requires the generated Secret and both ownership records, but does not compare
 mounts. Compare the mounts yourself with the command below.
 
-If the voter StatefulSet is missing, the operator also checks who owns each remaining read-replica, Blue, or Green
-StatefulSet:
+If the voter StatefulSet is missing, the operator checks who owns the remaining read-replica StatefulSet.
 
 | Ownership records | Result |
 | --- | --- |
@@ -121,13 +145,13 @@ StatefulSet:
 | Conflicting or incomplete: only some records identify this cluster. Examples are a matching annotation with a controller reference to another cluster, or an exact controller reference with the `app.kubernetes.io/managed-by` label and another `openbao.org/*` label, but without this cluster's `openbao.org/cluster` label | The operator waits, even if the mounted Secret matches |
 | No record of this cluster's UID, or a controller reference without the annotation and without the labels that admission protects: `app.kubernetes.io/managed-by: openbao-operator` together with any `openbao.org/*` label | Ignored |
 
-Check `status.workload.lastError`, or `status.adminOps.lastError` for a Green StatefulSet:
+Check `status.workload.lastError` for the cause.
 
 - For a mount mismatch, the error names the StatefulSet, the selected Secret, and the mounted Secret.
 - For incomplete ownership, the error names the generated Secret or the StatefulSet. The operator checks ownership
   before it compares mounts, so the error does not show whether the mounts match.
 
-With `credentialsSecretRef` set, an existing read-replica or Green StatefulSet also waits while the active voter
+With `credentialsSecretRef` set, an existing read-replica StatefulSet also waits while the active voter
 StatefulSet is missing. It keeps its current template until the voter returns.
 
 Before a scale down removes a Raft peer, the operator checks the source for the StatefulSet that is shrinking. With
@@ -170,10 +194,15 @@ kubectl -n <namespace> get openbaocluster <name> \
   -o jsonpath='requested={.spec.readReplicas.replicas}{"\n"}lastError={.status.workload.lastError}{"\n"}'
 kubectl -n <namespace> get statefulset <name>-read \
   -o jsonpath='spec={.spec.replicas} status={.status.replicas} generation={.metadata.generation} observed={.status.observedGeneration}{"\n"}'
-kubectl -n <namespace> exec <voter-pod> -- bao operator raft list-peers
 {{< /command >}}
 
-`raft list-peers` needs an authenticated session with access to the Raft configuration. The operator removes the read
+Use an authenticated `bao` session for this cluster with access to the Raft configuration.
+
+{{< command label="inspect" title="Match the read replicas to Raft members" >}}
+bao operator raft list-peers
+{{< /command >}}
+
+The operator removes the read
 replica with the highest ordinal first. If the StatefulSet has three replicas, that is `<name>-read-2`.
 
 | What you see | State |
@@ -201,19 +230,23 @@ Do not remove `spec.readReplicas` to release the voter template change. That rem
 
 A published template does not show that the voters use it. The read replicas keep their template, and their mismatch
 stops each reconciliation before the voter rollout. With more than one voter, all voters can stay on the old template
-until you repair the read replicas. Do not wait for new voter Pods first. Do not lower the StatefulSet partition or
+until you repair the read replicas. Do not wait for new voter Pods first. Do not change the StatefulSet strategy or
 delete voter Pods to force the rollout.
 
 After you withdraw the reduction:
 
-1. Identify the active voter StatefulSet. If `status.blueGreen.blueRevision` is empty, its name is `<name>`. Otherwise,
-   it is `<name>-<blueRevision>`, even if the cluster now uses rolling updates. In the mounts that you listed, confirm
-   that its controller is this `OpenBaoCluster`, with the same UID.
+1. Read the serving voter identity recorded by the current operator.
 
    {{< command label="inspect" title="Read the recorded voter revision" >}}
-   kubectl -n <namespace> get openbaocluster <name> \
-     -o jsonpath='uid={.metadata.uid}{"\n"}blueRevision={.status.blueGreen.blueRevision}{"\n"}'
+   kubectl -n <namespace> get openbaocluster <name> -o json | \
+     jq '{uid: .metadata.uid, servingVoters: .status.controllerState.servingVoters}'
    {{< /command >}}
+
+   If `servingVoters` is absent or `null`, stop.
+   [Check the live installation](../upgrade-operator/#check-the-live-installation)
+   before making changes. An empty `servingVoters.revision` identifies the StatefulSet named `<name>`.
+   A nonempty revision identifies `<name>-<revision>`. In the mounts you listed, verify that this StatefulSet's
+   controller is the `OpenBaoCluster` with the UID shown above.
 
 2. Check the published template and list the Raft peers again. Replace `.resources` with the field that you changed.
 
@@ -221,7 +254,7 @@ After you withdraw the reduction:
    kubectl -n <namespace> get statefulset <voter-statefulset> -o json | \
      jq '{uid: .metadata.uid, generation: .metadata.generation, observed: .status.observedGeneration,
        change: (.spec.template.spec.containers[] | select(.name == "openbao") | .resources),
-       partition: .spec.updateStrategy.rollingUpdate.partition, updateRevision: .status.updateRevision}'
+       strategy: .spec.updateStrategy.type, updateRevision: .status.updateRevision}'
    {{< /command >}}
 
    Continue only if `change` shows the requested value, `generation` equals `observed`, and Raft still lists every
@@ -301,9 +334,9 @@ Treat recreation as a separate recovery decision with its own authorization. Bef
   but the live policy can differ. Do not proceed unless you have verified that deletion retains every data PVC.
 - Keep a working quorum. If the voters with the wrong mount are needed for quorum, plan the outage and the restore path
   first.
-- Resolve an active upgrade first. For a Green StatefulSet, use the supported
-  [blue-green controls](../upgrades/#control-a-blue-green-promotion) instead of recreating it. If a rollback has failed,
-  follow [Recover a failed rollback](../recover-failed-rollback/).
+- Resolve any [active upgrade](../upgrades/) first. If you find an unfinished legacy upgrade or a second voter
+  StatefulSet, stop. [Verify the switch](../upgrade-operator/#switch-to-rollingupdate-before-upgrading)
+  on the compatible operator before you remove or recreate any StatefulSet.
 - Use [maintenance mode](../maintenance/#authorize-direct-maintenance-only-when-required) to authorize the change. The
   operator keeps maintenance annotations current while it waits, even if the StatefulSet or its Pods lost an identity
   label. The StatefulSet still needs the exact controller reference and a matching `openbao.org/owner-uid` annotation,
@@ -311,7 +344,7 @@ Treat recreation as a separate recovery decision with its own authorization. Bef
   [the limits of maintenance mode](#check-the-limits-of-maintenance-mode) first.
 
 With `credentialsSecretRef` set, the operator does not recreate a missing voter StatefulSet while a remaining
-read-replica, Blue, or Green StatefulSet mounts a different Secret or has conflicting ownership records. The operator
+read-replica StatefulSet mounts a different Secret or has conflicting ownership records. The operator
 never repairs those records. Establish which cluster the StatefulSet belongs to before you correct or remove it.
 
 If no StatefulSet remains, no mount identifies the original key. Confirm the selected Secret before you allow the
@@ -351,17 +384,27 @@ Before you close the maintenance window:
 
 ## Verify recovery
 
-After repairing the dependency, restart through `spec.runtime.restartAt` only if the process must reload mounted
-material. Then verify every voter:
+If an operation is in progress, check its recovery first. With no rollout in progress, use a
+[rolling restart](../maintenance/#request-a-rolling-restart) only if a running process must reload the
+repaired material and the cluster meets the restart prerequisites. Then verify every voter.
+For TLS, replace `<server-name>` with a name on the server certificate. The example uses the mounted
+CA file. If your deployment uses a different trust bundle, substitute its path.
 
 {{< command label="verify" title="Confirm unseal and service state" >}}
-kubectl -n <namespace> get pods -l openbao.org/cluster=<name>
-kubectl -n <namespace> exec <pod-name> -- bao status
-kubectl -n <namespace> exec <pod-name> -- bao operator raft list-peers
+kubectl -n <namespace> get pods -l 'openbao.org/cluster=<name>,openbao.org/workload-pool=voter'
+kubectl -n <namespace> exec <pod-name> -c openbao -- env \
+  BAO_ADDR=https://127.0.0.1:8200 BAO_CACERT=/etc/bao/tls/ca.crt \
+  BAO_TLS_SERVER_NAME=<server-name> bao status
 {{< /command >}}
 
-`raft list-peers` requires an authenticated OpenBao session with Raft configuration read access. Use your approved
-interactive login path; do not put a privileged token in the command line or shell history.
+Use an authenticated `bao` session with permission to read the Raft configuration.
+
+{{< command label="verify" title="Confirm a leader and the expected Raft membership" >}}
+bao operator raft list-peers
+{{< /command >}}
+
+Read a known record as the application through its normal endpoint. Confirm that the on-call responder
+received the original alert and its resolution.
 
 Finish when all intended voters are unsealed and Ready, a leader exists, and `Available=True`. A manual
 `bao operator unseal` prompt is not a generic escape hatch for the operator's auto-seal modes; repair the configured

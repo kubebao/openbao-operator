@@ -16,9 +16,8 @@
 ^internal/service/workload/(statefulset_builder[^/]*|voter_publication[^/]*)\.go$
 ^internal/service/(backup|restore|upgrade)/(ensure|job[^/]*|retention_job|service_account|rolling_job_identity)\.go$
 ^internal/service/backup/jobenv/
-^internal/service/upgrade/bluegreen/job[^/]*\.go$
 ^test/manifests/admission/
 ^test/integration/(cloud_identity|azure_workload_identity_statefulset|kustomize_contract)_test\.go$
 ^test/integration/(vap_[^/]*|controller_jwt[^/]*|controller_rbac_helpers|hardened_contract_agreement|provisioner_namespace_finalization|migration_import_admission)_test\.go$
-^test/e2e/(Security_Guardrails|Tenant_Isolation|Tenant_Data_Isolation|anti_tamper_policy)_test\.go$
+^test/e2e/(security_guardrails|tenant_isolation|tenant_data_isolation|anti_tamper_policy)_test\.go$
 ^hack/ci/e2e-access-paths\.txt$

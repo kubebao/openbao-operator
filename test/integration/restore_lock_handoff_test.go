@@ -33,7 +33,7 @@ func (f *restoreHandoff) delayAcquisition(t *testing.T) func() error {
 		SubResourcePatch: func(cctx context.Context, c client.Client, sub string, obj client.Object,
 			patch client.Patch, opts ...client.SubResourcePatchOption,
 		) error {
-			if cluster, ok := obj.(*api.OpenBaoCluster); ok && cluster.Status.OperationLock != nil {
+			if cluster, ok := obj.(*api.OpenBaoCluster); ok && clusterStatusDelta(t, patch, cluster).OperationLock != nil {
 				require.Nil(t, pending)
 				pending = func() error { return c.SubResource(sub).Patch(ctx, obj, patch, opts...) }
 				cancel()

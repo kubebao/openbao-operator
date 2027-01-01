@@ -6,7 +6,7 @@ metadata:
   labels:
     {{- include "openbao-operator.labels" . | nindent 4 }}
   annotations:
-    openbao.org/admission-policy-fingerprint: sha256:f51be87c3ca98fa454a04c73c4c96ced1b71eaeb8e785da67d8effc08743b0e0
+    openbao.org/admission-policy-fingerprint: sha256:69c0d1b8e0e3a071c908df4ba7c9feda9e3dd604432d5179038d266a6e162827
 spec:
   failurePolicy: Fail
   matchConstraints:
@@ -32,15 +32,17 @@ spec:
       expression: |-
         object.metadata.ownerReferences == oldObject.metadata.ownerReferences && oldObject.metadata.ownerReferences.exists(o,
           o.apiVersion == 'kubebao.org/v1alpha1' && o.kind == 'OpenBaoCluster' && o.controller)
-    # Select one source in the existing voter ConfigMap. Keep the volume
+    # Select one source in the same pool ConfigMap. Keep the volume
     # name, ConfigMap, file path and permissions fixed across revisions.
     - name: old_config
       expression: oldObject.spec.template.spec.volumes.filter(v, v.name == 'config')
     - name: new_config
       expression: object.spec.template.spec.volumes.filter(v, v.name == 'config')
-    - name: voter_config_selection
+    - name: pool_config_selection
       expression: |-
-        variables.same_cluster && oldObject.spec.template.metadata.labels['openbao.org/workload-pool'] == 'voter' && object.spec.template.metadata.labels['openbao.org/workload-pool'] == 'voter' && variables.old_config.size() == 1 && variables.new_config.size() == 1 && has(variables.old_config[0].configMap) && has(variables.new_config[0].configMap) && variables.old_config[0].configMap.name == variables.new_config[0].configMap.name && variables.old_config[0].configMap.defaultMode == variables.new_config[0].configMap.defaultMode && !has(variables.old_config[0].configMap.optional) && !has(variables.new_config[0].configMap.optional) && object.spec.template.metadata.annotations['openbao.org/config-hash'].matches('^[0-9a-f]{64}$') && has(variables.new_config[0].configMap.items) && variables.new_config[0].configMap.items.size() == 1 && variables.new_config[0].configMap.items.all(i,
+        variables.same_cluster && oldObject.spec.template.metadata.labels['openbao.org/workload-pool'] in ['voter', 'read-replica'] && object.spec.template.metadata.labels['openbao.org/workload-pool'] ==
+          oldObject.spec.template.metadata.labels['openbao.org/workload-pool'] &&
+        variables.old_config.size() == 1 && variables.new_config.size() == 1 && has(variables.old_config[0].configMap) && has(variables.new_config[0].configMap) && variables.old_config[0].configMap.name == variables.new_config[0].configMap.name && variables.old_config[0].configMap.defaultMode == variables.new_config[0].configMap.defaultMode && !has(variables.old_config[0].configMap.optional) && !has(variables.new_config[0].configMap.optional) && object.spec.template.metadata.annotations['openbao.org/config-hash'].matches('^[0-9a-f]{64}$') && has(variables.new_config[0].configMap.items) && variables.new_config[0].configMap.items.size() == 1 && variables.new_config[0].configMap.items.all(i,
           i.key == 'config-' + object.spec.template.metadata.annotations['openbao.org/config-hash'] + '.hcl' &&
           i.path == 'config.hcl' && !has(i.mode))
     # Bootstrap cleanup can remove only the optional Secret input projection.
@@ -52,7 +54,7 @@ spec:
           v.projected.sources.all(s, has(s.secret) && has(s.secret.optional) && s.secret.optional)) &&
         (object.spec.template.spec.volumes ==
           oldObject.spec.template.spec.volumes.filter(v, v.name != 'self-init-inputs') ||
-          (variables.voter_config_selection &&
+          (variables.pool_config_selection &&
             object.spec.template.spec.volumes.filter(v, v.name != 'config') ==
               oldObject.spec.template.spec.volumes.filter(v, v.name != 'self-init-inputs' && v.name != 'config')))
     # Resume can add only the normal Kubernetes API projection. This cannot
@@ -83,7 +85,7 @@ spec:
   # dynamic after checking each field against the container schema.
   validations:
     - expression: |-
-        !variables.is_controller || object.spec.template.spec.volumes == oldObject.spec.template.spec.volumes || variables.bootstrap_input_cleanup || (variables.voter_config_selection &&
+        !variables.is_controller || object.spec.template.spec.volumes == oldObject.spec.template.spec.volumes || variables.bootstrap_input_cleanup || (variables.pool_config_selection &&
           object.spec.template.spec.volumes.filter(v, v.name != 'config') ==
             oldObject.spec.template.spec.volumes.filter(v, v.name != 'config')) ||
         (variables.handoff &&

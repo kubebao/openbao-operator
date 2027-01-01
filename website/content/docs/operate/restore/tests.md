@@ -5,12 +5,14 @@ weight: 5
 verifiedBy:
   - api/v1alpha1/restore_test_types.go
   - config/policy/openbao-protect-restore-execution.yaml
+  - config/policy/openbao-validate-openbaocluster.yaml
   - internal/service/backup/restore_testing.go
   - internal/service/backup/restore_test_child.go
   - internal/service/backup/restore_test_result.go
   - internal/service/backup/snapshot_summary.go
   - internal/service/restore/target.go
   - internal/service/restore/target_cleanup.go
+  - internal/service/restore/target_recovery.go
   - internal/service/restore/azure_test_source.go
   - internal/service/workloadidentity/azure.go
   - test/integration/restore_testing_test.go
@@ -33,6 +35,14 @@ cluster and exported as metrics.
 {{< /callout >}}
 
 ## Before you begin
+
+Check [where the source writes audit files](../#check-the-audit-paths-in-the-snapshot). If the device
+uses a dedicated volume, [prepare a separate audit claim](../new-cluster/#mount-a-destination-audit-claim)
+and set `spec.backup.restoreTest.clusterTemplate.auditFileStorage` on the source. Include the file
+devices from `spec.audit` in `auditFileStorage.devices`. The person configuring the schedule needs
+`use` on that PVC in the destination namespace. Each test leaves its Pod directory
+on the claim after cleanup. Include those records in your retention and capacity planning.
+Verify audit delivery separately on a retained target. A test can pass with an empty audit file.
 
 1. Prepare and approve a destination namespace. See [Prepare a recovery namespace](../prepare-namespace/).
 2. Prepare destination storage credentials and access to the original unseal key. The configured unseal provider must
@@ -171,7 +181,23 @@ follow [Release an uncertain run](#release-an-uncertain-run).
 
 ## Read the result
 
-Read `status.backup.restoreTest` on the source cluster:
+Replace `<source-namespace>` and `<source-cluster>` with the source namespace and cluster name.
+Use `jq` to check which run the operator observed and whether a previous acknowledgement remains.
+
+{{< command label="inspect" title="Identify the scheduled test and the source resource version" >}}
+kubectl -n <source-namespace> get openbaocluster <source-cluster> -o json | jq '{
+  uid: .metadata.uid, resourceVersion: .metadata.resourceVersion,
+  acknowledgement: .metadata.annotations["openbao.org/restore-test-acknowledge"],
+  test: .status.backup.restoreTest
+}'
+{{< /command >}}
+
+Match the destination and key to the snapshot you intended to test. A disposable request can report
+`Unknown` with `status.target.appliedAt` set while cleanup runs. Check `spec.targetLifecycle` before
+acting on a message about retained targets. Do not send `Resume` to a disposable target.
+
+On the source cluster, wait for `status.backup.restoreTest.active` to clear. A passing result can appear
+before the operator releases the reservation. Check these fields in `status.backup.restoreTest`.
 
 - `last.outcome` is `Passed` or `Failed`. `last.reason` and `last.message` retain a bounded diagnostic after cleanup.
 - `last.namespace`, `last.key`, and `last.digest` identify the destination and pinned snapshot. The digest is present
@@ -204,20 +230,26 @@ request alone.
 
 ## Release an uncertain run
 
-For `RequestMissing` or `RequestReplaced`, inspect the destination and stop any older controller that could complete
-a delayed request creation. Take responsibility for remaining destination resources. Then acknowledge the exact run
-on the source cluster; do not edit its status subresource.
+Use this procedure only for `RequestMissing` or `RequestReplaced`. You need patch access and the
+`restore` verb on the source cluster, plus admission permissions for its configured resources.
 
-```bash
-run=$(kubectl -n <source-namespace> get openbaocluster <source-cluster> -o jsonpath='{.status.backup.restoreTest.active.name}')
-kubectl -n <source-namespace> annotate openbaocluster <source-cluster> \
-  "openbao.org/restore-test-acknowledge=${run}/Release" --overwrite
-```
+1. [Read the source status](#read-the-result). Record the source UID and the active run's name, key and namespace.
+   Inspect the destination for a late request or a replacement. Do not delete an object whose ownership is unclear.
+2. Stop any older controller that could complete a delayed creation. Take responsibility for remaining destination
+   resources. The acknowledgement cannot release cleanup of a recorded request or delete a replacement.
+3. Read the source status again. Stop if the UID, active run or reason changed. Check any prior acknowledgement
+   with the administrator who made it. Replace `<run-name>` with the verified `active.name` and use the latest
+   `metadata.resourceVersion` from that same read.
 
-This requires patch access and the `restore` verb on the source cluster, plus admission permissions for its configured
-resources. Check that `active` is empty and `last.reason` is `AdministratorReleased`. The acknowledgement cannot
-release a recorded request's cleanup or delete a replacement. It also works with testing disabled and during source
-deletion. A consumed acknowledgement cannot release a later run; remove it when convenient.
+   {{< command label="recover" title="Release only the reviewed restore test" >}}
+   kubectl -n <source-namespace> annotate openbaocluster <source-cluster> \
+     --resource-version='<resource-version>' 'openbao.org/restore-test-acknowledge=<run-name>/Release'
+   {{< /command >}}
+
+   If the resource changed or an acknowledgement already exists, stop and check the run again.
+   A consumed acknowledgement cannot release a later run. Remove it only after confirming that release.
+4. Check that the run cleared from `active` and that `last.name` matches the run with
+   `last.reason=AdministratorReleased`. Release also works when testing is disabled or the source is being deleted.
 
 An enabled schedule can start a later due run after release. Preserve external logs if you need detailed provider or
 executor errors: the operator keeps only one sanitized result and deletes the test request and target.

@@ -19,6 +19,7 @@ func TestDecideUpgrade(t *testing.T) {
 		specVersion      string
 		currentVersion   string
 		targetVersion    string
+		unstarted        bool
 		failure          *openbaov1alpha1.ControllerErrorStatus
 		retry            string
 		handledRetry     string
@@ -43,9 +44,13 @@ func TestDecideUpgrade(t *testing.T) {
 		{name: "failed with empty retry", targetVersion: "2.5.0", failure: failure, retry: " \t", wantAction: upgradeWaitForRetry},
 		{name: "failed with handled retry", targetVersion: "2.5.0", failure: failure, retry: " retry-1 ", handledRetry: "retry-1", wantAction: upgradeWaitForRetry},
 		{name: "failed with fresh retry", targetVersion: "2.5.0", failure: failure, retry: " retry-2 ", handledRetry: "retry-1", wantAction: upgradeRetry, wantRetry: "retry-2"},
-		{name: "retarget healthy upgrade", targetVersion: "2.4.1", wantAction: upgradeRetarget},
-		{name: "retarget failed upgrade", targetVersion: "2.4.1", failure: failure, wantAction: upgradeRetarget},
-		{name: "retarget takes precedence over retry", targetVersion: "2.4.1", failure: failure, retry: "retry-1", wantAction: upgradeRetarget, wantRetry: "retry-1"},
+		{name: "active older target", targetVersion: "2.4.1", wantAction: upgradeHoldTarget},
+		{name: "failed older target", targetVersion: "2.4.1", failure: failure, retry: "retry-1", wantAction: upgradeWaitForRetry, wantIgnoredRetry: "retry-1"},
+		{name: "unstarted same target", targetVersion: "2.5.0", unstarted: true, wantAction: upgradeReject},
+		{name: "unstarted different target", targetVersion: "2.4.1", unstarted: true, wantAction: upgradeReject},
+		{name: "unstarted failure without retry", targetVersion: "2.5.0", unstarted: true, failure: failure, wantAction: upgradeWaitForRetry},
+		{name: "unstarted failure with retry", targetVersion: "2.5.0", unstarted: true, failure: failure, retry: "retry-1", wantAction: upgradeReject, wantRetry: "retry-1"},
+		{name: "unstarted failure for another target", targetVersion: "2.4.1", unstarted: true, failure: failure, retry: "retry-1", wantAction: upgradeReject, wantIgnoredRetry: "retry-1"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -66,12 +71,15 @@ func TestDecideUpgrade(t *testing.T) {
 			}
 			if tt.targetVersion != "" {
 				cluster.Status.Upgrade = &openbaov1alpha1.UpgradeProgress{TargetVersion: tt.targetVersion, Failure: tt.failure}
+				if !tt.unstarted {
+					cluster.Status.Upgrade.ExecutionID = "attempt"
+				}
 			}
 			before := cluster.DeepCopy()
 			decision := decideUpgrade(cluster)
 			require.Equal(t, upgradeDecision{
 				action: tt.wantAction, retryRequest: tt.wantRetry,
-				acknowledgements: upgrade.RequestAcknowledgements{Retry: tt.wantIgnoredRetry},
+				ignoredRetry: tt.wantIgnoredRetry,
 			}, decision)
 			require.Equal(t, before, cluster, "decisions must preserve observed state")
 		})

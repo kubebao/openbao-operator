@@ -16,6 +16,4 @@ const (
 
 	UserBackup  int64 = 1000
 	GroupBackup int64 = 1000
-
-	UserNonRoot int64 = 65532
 )

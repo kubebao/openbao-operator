@@ -12,11 +12,9 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
-// IsTenantNamespaceProvisioned returns true if the tenant namespace has been provisioned
-// (i.e., the core tenant RoleBinding exists).
-//
-// SECURITY: RBAC objects are not cached, so this avoids requiring list/watch permissions.
-func (m *Manager) IsTenantNamespaceProvisioned(ctx context.Context, namespace string) (bool, error) {
+// HasTenantRoleBinding checks the base RoleBinding before synchronizing Secret
+// permissions. A direct get avoids listing or watching RBAC objects.
+func (m *Manager) HasTenantRoleBinding(ctx context.Context, namespace string) (bool, error) {
 	if namespace == "" {
 		return false, fmt.Errorf("namespace is required")
 	}

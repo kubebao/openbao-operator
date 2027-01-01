@@ -5,11 +5,9 @@ import (
 	"fmt"
 	"time"
 
-	appsv1 "k8s.io/api/apps/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
-	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade/core"
@@ -20,13 +18,6 @@ type upgradeTimeoutSpec struct {
 	Reason   string
 	Message  string
 	Error    string
-}
-
-func failUpgradeIfStartedTimeout(cluster *openbaov1alpha1.OpenBaoCluster, timeout upgradeTimeoutSpec) error {
-	if cluster == nil || cluster.Status.Upgrade == nil {
-		return nil
-	}
-	return failUpgradeIfTimestampTimeout(cluster, cluster.Status.Upgrade.StartedAt, timeout)
 }
 
 func failUpgradeIfTimestampTimeout(cluster *openbaov1alpha1.OpenBaoCluster, startedAt *metav1.Time, timeout upgradeTimeoutSpec) error {
@@ -41,74 +32,29 @@ func failUpgradeIfTimestampTimeout(cluster *openbaov1alpha1.OpenBaoCluster, star
 	return errors.New(timeout.Error)
 }
 
-// Read the accepted budget before resume validation, even if the StatefulSet
-// is temporarily unavailable. A pending probe edit cannot change the deadline.
-func rollingReadinessDeadline(cluster *openbaov1alpha1.OpenBaoCluster) time.Duration {
-	if cluster == nil {
-		return upgrade.DefaultPodReadyTimeout
-	}
-	if progress := cluster.Status.Upgrade; progress != nil {
-		if budget, ok := upgrade.RollingReadinessBudget(progress.ExecutionID); ok {
-			return budget
-		}
-	}
-	return readinessDeadline(cluster, cluster.Spec.Probes)
+// A queued probe or replica edit cannot change the accepted deadline.
+func rollingReadinessDeadline(in *openbaov1alpha1.RollingUpgradeInputs) time.Duration {
+	return time.Duration(min(in.ReadinessSeconds, upgrade.MaxRollingReadinessSeconds)) * time.Second
 }
 
-func publishedReadinessDeadline(cluster *openbaov1alpha1.OpenBaoCluster, sts *appsv1.StatefulSet) time.Duration {
-	for _, c := range sts.Spec.Template.Spec.Containers {
-		if c.Name == constants.ContainerBao && c.StartupProbe != nil {
-			return readinessDeadline(cluster, &openbaov1alpha1.ProbeConfig{
-				Startup: &openbaov1alpha1.StartupProbeConfig{FailureThreshold: c.StartupProbe.FailureThreshold},
-			})
-		}
-	}
-	return upgrade.DefaultPodReadyTimeout
-}
-
-// The deadline starts with the upgrade. Longer budgets cover sequential restarts.
-func readinessDeadline(cluster *openbaov1alpha1.OpenBaoCluster, probes *openbaov1alpha1.ProbeConfig) time.Duration {
+// The default is fixed. An extended budget covers sequential restarts.
+func readinessSeconds(voters, readers int32, probes *openbaov1alpha1.ProbeConfig) int64 {
 	extension := portworkload.StartupBudgetExtension(probes)
 	if extension <= 0 {
-		return upgrade.DefaultPodReadyTimeout
+		return int64(upgrade.DefaultPodReadyTimeout / time.Second)
 	}
 	seconds := int64((upgrade.DefaultPodReadyTimeout + extension) / time.Second)
-	pods := max(int64(1), int64(cluster.Spec.Replicas))
-	if cluster.Spec.ReadReplicas != nil {
-		pods += max(int64(0), int64(cluster.Spec.ReadReplicas.Replicas))
-	}
-	seconds *= pods
-	// Saturate before converting seconds to nanoseconds for an oversized spec.
-	return time.Duration(min(seconds, upgrade.MaxRollingReadinessSeconds)) * time.Second
+	pods := max(int64(1), int64(voters)) + max(int64(0), int64(readers))
+	return min(seconds*pods, upgrade.MaxRollingReadinessSeconds)
 }
 
-func podRevisionTimeout(podName string, cluster *openbaov1alpha1.OpenBaoCluster) upgradeTimeoutSpec {
-	deadline := rollingReadinessDeadline(cluster)
-	return upgradeTimeoutSpec{
-		Deadline: deadline,
-		Reason:   upgrade.ReasonPodNotReady,
-		Message:  fmt.Sprintf(upgrade.MessagePodNotReady, podName, deadline),
-		Error:    fmt.Sprintf("pod %s did not roll to update revision within %v", podName, deadline),
-	}
-}
-
-func podReadyTimeout(podName string, cluster *openbaov1alpha1.OpenBaoCluster) upgradeTimeoutSpec {
-	deadline := rollingReadinessDeadline(cluster)
+func podReadyTimeout(podName string, in *openbaov1alpha1.RollingUpgradeInputs) upgradeTimeoutSpec {
+	deadline := rollingReadinessDeadline(in)
 	return upgradeTimeoutSpec{
 		Deadline: deadline,
 		Reason:   upgrade.ReasonPodNotReady,
 		Message:  fmt.Sprintf(upgrade.MessagePodNotReady, podName, deadline),
 		Error:    fmt.Sprintf("pod %s did not become ready within %v", podName, deadline),
-	}
-}
-
-func podHealthTimeout(podName string, cluster *openbaov1alpha1.OpenBaoCluster) upgradeTimeoutSpec {
-	deadline := rollingReadinessDeadline(cluster) + upgrade.DefaultHealthCheckTimeout
-	return upgradeTimeoutSpec{
-		Deadline: deadline,
-		Reason:   upgrade.ReasonHealthCheckFailed,
-		Message:  fmt.Sprintf(upgrade.MessageHealthCheckFailed, podName, "timeout"),
-		Error:    fmt.Sprintf("OpenBao health check timeout for pod %s after %v", podName, deadline),
 	}
 }
 

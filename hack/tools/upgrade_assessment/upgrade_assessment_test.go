@@ -86,7 +86,7 @@ func healthy() installation {
 			"metadata": object{"namespace": "team", "name": "bao", "uid": clusterUID, "generation": 2},
 			"spec":     object{"version": "2.6.5", "replicas": 3, "tls": object{"enabled": true, "mode": "OperatorManaged"}},
 			"status": object{"observedGeneration": 2, "initialized": true, "phase": "Running", "currentVersion": "2.6.5",
-				"blueGreen": object{"phase": "Idle"}},
+				"acceptedUpgradeStrategy": "RollingUpdate", "blueGreen": object{"phase": "Idle"}},
 		}},
 		restores: {}, jobs: {},
 		tenants: {object{"metadata": object{"namespace": "openbao-operator-system", "name": "team"},
@@ -489,6 +489,17 @@ func TestFindings(t *testing.T) {
 			"[blocker] operations: team/bao: status.upgrade is set."},
 		"pending version": {status("currentVersion", "2.6.4"),
 			"[blocker] operations: team/bao: The current version differs"},
+		"old strategy": {spec("upgrade", object{"strategy": "BlueGreen"}),
+			"[blocker] operations: team/bao: Switch to RollingUpdate"},
+		"unverified switch": {status("acceptedUpgradeStrategy", "BlueGreen"),
+			"[blocker] operations: team/bao: Switch to RollingUpdate"},
+		"unacknowledged pool": {status("acceptedUpgradeStrategy", nil),
+			"[blocker] operations: team/bao: Switch to RollingUpdate"},
+		"retired configuration": {spec("upgrade", object{"blueGreen": object{}}), "[blocker] operations: team/bao: Remove"},
+		"promotion token": {spec("upgrade", object{"requests": object{"promote": canary}}),
+			"[blocker] operations: team/bao: Remove"},
+		"withdrawn request": {status("blueGreen", object{"phase": "Idle", "greenRevision": canary}),
+			"[blocker] operations: team/bao: Complete"},
 		"blue-green": {status("blueGreen", object{"phase": "Syncing"}),
 			"[blocker] operations: team/bao: A blue-green upgrade is in phase Syncing."},
 		"break glass": {status("breakGlass", object{"active": true}), "[blocker] operations: team/bao: Break glass"},
@@ -1334,6 +1345,9 @@ func TestStatefulSetPodCount(t *testing.T) {
 			} {
 				t.Run(name+" "+strategy+" "+title, func(t *testing.T) {
 					t.Parallel()
+					if strategy == "OnDelete" && name == "bao" {
+						test.want = append(test.want, blocker+"Verify the switch to RollingUpdate on a compatible release.")
+					}
 					check(t, pool(name, wanted, strategy, test.status), test.want...)
 				})
 			}
@@ -1475,10 +1489,10 @@ func TestEnvFromPrefix(t *testing.T) {
 		return "[unknown] images" + subject + "envFrom can supply these helper image settings: " + settings +
 			". Check its sources."
 	}
-	images := image("OPERATOR_INIT_IMAGE, OPERATOR_BACKUP_IMAGE, OPERATOR_UPGRADE_IMAGE, " +
-		"OPERATOR_INIT_IMAGE_REPOSITORY, OPERATOR_BACKUP_IMAGE_REPOSITORY, OPERATOR_UPGRADE_IMAGE_REPOSITORY")
+	images := image("OPERATOR_INIT_IMAGE, OPERATOR_BACKUP_IMAGE, " +
+		"OPERATOR_INIT_IMAGE_REPOSITORY, OPERATOR_BACKUP_IMAGE_REPOSITORY")
 	empty := object{name: "", account: "", unsafeAdmission: ""}
-	for _, setting := range []string{"INIT", "BACKUP", "UPGRADE"} {
+	for _, setting := range []string{"INIT", "BACKUP"} {
 		empty["OPERATOR_"+setting+"_IMAGE"], empty["OPERATOR_"+setting+"_IMAGE_REPOSITORY"] = "", ""
 	}
 	own := object{account: "openbao-operator-controller"}
@@ -1776,11 +1790,10 @@ func TestAuditStorage(t *testing.T) {
 	}
 }
 
-// The operator takes the environment from the cluster but keeps the mounts of the StatefulSet.
 func TestRequestedPath(t *testing.T) {
 	t.Parallel()
-	const requested = "[blocker] storage: team/bao: The PKCS#11 runtime settings map PATH, " +
-		"and OpenBao mounts audit storage. Remove the mapping before the upgrade."
+	const requested = "[blocker] storage: team/bao: The PKCS#11 runtime settings map PATH. " +
+		"Remove the mapping before the upgrade."
 	const live = "[blocker] storage: team/bao: A container with the audit mount sets PATH. Remove it before the upgrade."
 	runtime := func(field string, names ...string) func(installation) {
 		return func(i installation) {
@@ -1791,50 +1804,15 @@ func TestRequestedPath(t *testing.T) {
 			unseal := i.at(clusters, "spec", "unseal")
 			unseal["type"], unseal["credentialsSecretRef"] = "pkcs11", object{"name": canary}
 			within(unseal, "pkcs11", "runtime")[field] = mappings
-			i.at(clusters, "spec")["auditFileStorage"] = object{"mode": "ManagedPVC"}
 		}
 	}
 	unseal := func(field string, value any) func(installation) {
 		return func(i installation) { i.at(clusters, "spec", "unseal")[field] = value }
 	}
-	noStorage := func(i installation) { delete(i.at(clusters, "spec"), "auditFileStorage") }
 	mounted := func(container string, env ...any) func(installation) {
 		return func(i installation) {
 			i.at(sets, "spec", "template", "spec")["containers"] = list{object{"name": container, "env": env,
 				"volumeMounts": list{object{"name": "audit-file-storage", "mountPath": "/openbao/audit"}}}}
-		}
-	}
-	// readers adds a read-replica StatefulSet. Only this one mounts audit storage.
-	readers := func(i installation) {
-		data, err := json.Marshal(i[sets][0])
-		require.NoError(t, err)
-		voters := object{}
-		require.NoError(t, json.Unmarshal(data, &voters))
-		mounted("openbao")(i)
-		i.at(sets, "metadata")["name"] = readPool
-		i[sets] = append(i[sets], voters)
-		within(i.at(clusters, "spec"), "readReplicas")["replicas"] = 3
-	}
-	// unrelated adds a StatefulSet with an audit mount that this cluster does not own.
-	unrelated := func(field string, value any) func(installation) {
-		return func(i installation) {
-			owned := i[sets][0]
-			data, err := json.Marshal(owned)
-			require.NoError(t, err)
-			other := object{}
-			require.NoError(t, json.Unmarshal(data, &other))
-			i[sets][0] = other
-			mounted("openbao")(i)
-			within(other, "metadata")["name"] = "other"
-			switch field {
-			case "namespace":
-				within(other, "metadata")[field] = value
-			case "cluster":
-				within(other, "metadata", "labels")["openbao.org/cluster"] = value
-			default:
-				within(other, "metadata")["ownerReferences"] = value
-			}
-			i[sets] = append(i[sets], owned)
 		}
 	}
 	all := func(changes ...func(installation)) []func(installation) { return changes }
@@ -1846,26 +1824,17 @@ func TestRequestedPath(t *testing.T) {
 		changes []func(installation)
 		want    []string
 	}{
-		"env":                      {all(env), []string{requested}},
-		"fileEnv":                  {all(fileEnv), []string{requested}},
-		"paused":                   {all(env, pause), []string{requested}},
-		"other names":              {all(otherNames, runtime("fileEnv", "PATHS")), nil},
-		"static seal":              {all(env, unseal("type", "static")), nil},
-		"default seal":             {all(env, unseal("type", nil)), nil},
-		"other seal":               {all(fileEnv, unseal("type", "kmip")), nil},
-		"no credentials":           {all(env, unseal("credentialsSecretRef", nil)), nil},
-		"no audit storage":         {all(env, noStorage), nil},
-		"env, retained mount":      {all(env, noStorage, mounted("openbao")), []string{requested}},
-		"fileEnv, retained mount":  {all(fileEnv, noStorage, mounted("openbao")), []string{requested}},
-		"retained reader mount":    {all(env, noStorage, readers), []string{requested}},
-		"sidecar mount":            {all(env, noStorage, mounted("sidecar")), nil},
-		"mount in other namespace": {all(env, noStorage, unrelated("namespace", "other")), nil},
-		"mount of other cluster":   {all(env, noStorage, unrelated("cluster", "other")), nil},
-		"mount without owner":      {all(env, noStorage, unrelated("owner", nil)), nil},
-		"retained mount, no PATH":  {all(otherNames, noStorage, mounted("openbao")), nil},
-		"requested and live":       {all(env, livePath), []string{requested, live}},
-		"live":                     {all(otherNames, livePath), []string{live}},
-		"live PATH in a sidecar":   {all(otherNames, mounted("sidecar", object{"name": "PATH"})), []string{live}},
+		"env":                    {all(env), []string{requested}},
+		"fileEnv":                {all(fileEnv), []string{requested}},
+		"paused":                 {all(env, pause), []string{requested}},
+		"other names":            {all(otherNames, runtime("fileEnv", "PATHS")), nil},
+		"static seal":            {all(env, unseal("type", "static")), nil},
+		"default seal":           {all(env, unseal("type", nil)), nil},
+		"other seal":             {all(fileEnv, unseal("type", "kmip")), nil},
+		"no credentials":         {all(env, unseal("credentialsSecretRef", nil)), nil},
+		"requested and live":     {all(env, livePath), []string{requested, live}},
+		"live":                   {all(otherNames, livePath), []string{live}},
+		"live PATH in a sidecar": {all(otherNames, mounted("sidecar", object{"name": "PATH"})), []string{live}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -1891,46 +1860,22 @@ func TestRequestedPath(t *testing.T) {
 	}
 
 	// Use only values that the collector can write. Another value or no value is not evidence.
-	const unknown = "[unknown] storage: team/bao: The inventory does not show whether PATH from " +
-		"the PKCS#11 runtime settings reaches an audit mount."
-	invalid := map[string]any{"missing": missing, "null": nil, "text": "yes", "true text": "true", "number": 1,
-		"list": list{true}, "object": object{}}
-	other := func(value any) map[string]any {
-		values := maps.Clone(invalid)
-		values["boolean"] = value
-		return values
-	}
-	kept := all(env, noStorage, mounted("openbao"))
-	for name, test := range map[string]struct {
-		read, field string
-		values      map[string]any
-		changes     []func(installation)
-		want        string
-	}{
-		"mapping":                   {"clusters", "mapsPath", invalid, all(env), unknown},
-		"mapping, retained mount":   {"clusters", "mapsPath", invalid, kept, unknown},
-		"request":                   {"clusters", "auditMount", other(true), all(env), unknown},
-		"no request":                {"clusters", "auditMount", other(false), all(env, noStorage), unknown},
-		"request, retained mount":   {"clusters", "auditMount", other(true), kept, requested},
-		"retained mount":            {"statefulsets", "auditMounted", invalid, kept, unknown},
-		"retained mount, requested": {"statefulsets", "auditMounted", invalid, all(env, mounted("openbao")), requested},
-	} {
-		for kind, value := range test.values {
-			t.Run(name+" "+kind, func(t *testing.T) {
-				t.Parallel()
-				i := healthy()
-				for _, change := range test.changes {
-					change(i)
-				}
-				f := collect(t, i, nil)
-				f.item(test.read, "", change(test.field, value))
-				report := f.assess()
-				require.Contains(t, report, test.want)
-				require.NotContains(t, report, map[string]string{unknown: requested, requested: unknown}[test.want])
-				require.Contains(t, report,
-					"[unknown] storage: "+test.read+" (all namespaces): The read did not succeed: incomplete.")
-			})
-		}
+	const unknown = "[unknown] storage: team/bao: The inventory does not show whether " +
+		"the PKCS#11 runtime settings map PATH."
+	for kind, value := range map[string]any{"missing": missing, "null": nil, "text": "yes", "true text": "true",
+		"number": 1, "list": list{true}, "object": object{}} {
+		t.Run("mapping "+kind, func(t *testing.T) {
+			t.Parallel()
+			i := healthy()
+			env(i)
+			f := collect(t, i, nil)
+			f.item("clusters", "", change("mapsPath", value))
+			report := f.assess()
+			require.Contains(t, report, unknown)
+			require.NotContains(t, report, requested)
+			require.Contains(t, report,
+				"[unknown] storage: clusters (all namespaces): The read did not succeed: incomplete.")
+		})
 	}
 }
 
@@ -1940,11 +1885,20 @@ func TestImageOverrides(t *testing.T) {
 		path := strings.Split(field, ".")
 		within(o, path[:len(path)-1]...)[path[len(path)-1]] = "registry.example/" + canary
 	}
-	for _, field := range []string{"spec.image", "spec.initContainer.image", "spec.backup.image", "spec.upgrade.image",
+	for _, field := range []string{"spec.image", "spec.initContainer.image", "spec.backup.image",
 		"spec.backup.restoreTest.clusterTemplate.image", "spec.backup.restoreTest.clusterTemplate.initContainer.image"} {
 		i := healthy()
 		set(i[clusters][0].(object), field)
 		require.Equal(t, []string{"[review] images: team/bao: Image overrides: " + field + "."},
+			findings(collect(t, i, nil).assess(), "blocker", "review", "unknown"))
+	}
+	for _, field := range []string{
+		"spec.upgrade.image", "spec.upgrade.jwtAuthRole", "spec.selfInit.oidc.additionalSubjects.upgrade",
+	} {
+		i := healthy()
+		set(i[clusters][0].(object), field)
+		require.Equal(t, []string{"[blocker] images: team/bao: 0.8 has no upgrade executor. " +
+			"Remove these fields before the upgrade: " + field + "."},
 			findings(collect(t, i, nil).assess(), "blocker", "review", "unknown"))
 	}
 	for _, field := range []string{
@@ -1963,8 +1917,8 @@ func TestImageOverrides(t *testing.T) {
 func TestHelperImagesFromOtherSources(t *testing.T) {
 	t.Parallel()
 	const hidden = "[unknown] images: openbao-operator-controller: envFrom can supply these helper image settings: "
-	settings := []string{"OPERATOR_INIT_IMAGE", "OPERATOR_BACKUP_IMAGE", "OPERATOR_UPGRADE_IMAGE",
-		"OPERATOR_INIT_IMAGE_REPOSITORY", "OPERATOR_BACKUP_IMAGE_REPOSITORY", "OPERATOR_UPGRADE_IMAGE_REPOSITORY"}
+	settings := []string{"OPERATOR_INIT_IMAGE", "OPERATOR_BACKUP_IMAGE",
+		"OPERATOR_INIT_IMAGE_REPOSITORY", "OPERATOR_BACKUP_IMAGE_REPOSITORY"}
 	from := func(d any, kind string) { manager(d)["envFrom"] = list{object{kind: object{"name": canary}}} }
 	for _, kind := range []string{"configMapRef", "secretRef"} {
 		i := healthy()

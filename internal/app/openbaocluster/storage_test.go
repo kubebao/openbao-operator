@@ -19,6 +19,7 @@ import (
 	"k8s.io/client-go/tools/events"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
@@ -51,7 +52,7 @@ func TestStorageReconciler_ExpandsPVCs(t *testing.T) {
 			Name:      "data-test-0",
 			Namespace: "default",
 			Labels: map[string]string{
-				labelOpenBaoCluster: "test",
+				constants.LabelOpenBaoCluster: "test",
 			},
 		},
 		Spec: corev1.PersistentVolumeClaimSpec{
@@ -103,7 +104,7 @@ func TestStorageReconciler_RejectsShrink(t *testing.T) {
 			Name:      "data-test-0",
 			Namespace: "default",
 			Labels: map[string]string{
-				labelOpenBaoCluster: "test",
+				constants.LabelOpenBaoCluster: "test",
 			},
 		},
 		Spec: corev1.PersistentVolumeClaimSpec{
@@ -154,7 +155,7 @@ func TestStorageReconciler_RejectsStorageClassChangeWhenPVCClassIsUnset(t *testi
 			Name:      "data-test-0",
 			Namespace: "default",
 			Labels: map[string]string{
-				labelOpenBaoCluster: "test",
+				constants.LabelOpenBaoCluster: "test",
 			},
 		},
 		Spec: corev1.PersistentVolumeClaimSpec{
@@ -205,7 +206,7 @@ func TestStorageReconciler_IgnoresACMECachePVCForStorageClassValidation(t *testi
 			Name:      "data-test-0",
 			Namespace: "default",
 			Labels: map[string]string{
-				labelOpenBaoCluster: "test",
+				constants.LabelOpenBaoCluster: "test",
 			},
 		},
 		Spec: corev1.PersistentVolumeClaimSpec{
@@ -225,7 +226,7 @@ func TestStorageReconciler_IgnoresACMECachePVCForStorageClassValidation(t *testi
 			Name:      "test-acme-cache",
 			Namespace: "default",
 			Labels: map[string]string{
-				labelOpenBaoCluster: "test",
+				constants.LabelOpenBaoCluster: "test",
 			},
 		},
 		Spec: corev1.PersistentVolumeClaimSpec{
@@ -280,7 +281,7 @@ func TestStorageReconciler_ExpandsReadReplicaPVCsUsingReadReplicaStorageSpec(t *
 			Name:      "data-test-0",
 			Namespace: "default",
 			Labels: map[string]string{
-				labelOpenBaoCluster: "test",
+				constants.LabelOpenBaoCluster: "test",
 			},
 		},
 		Spec: corev1.PersistentVolumeClaimSpec{
@@ -297,7 +298,7 @@ func TestStorageReconciler_ExpandsReadReplicaPVCsUsingReadReplicaStorageSpec(t *
 			Name:      "data-" + resourceidentity.ReadReplicaStatefulSetName(cluster) + "-0",
 			Namespace: "default",
 			Labels: map[string]string{
-				labelOpenBaoCluster: "test",
+				constants.LabelOpenBaoCluster: "test",
 			},
 		},
 		Spec: corev1.PersistentVolumeClaimSpec{
@@ -387,7 +388,7 @@ func TestStorageResizeRestartReconciler_RestartsFollowerPod(t *testing.T) {
 			Name:      "data-test-0",
 			Namespace: "default",
 			Labels: map[string]string{
-				labelOpenBaoCluster: "test",
+				constants.LabelOpenBaoCluster: "test",
 			},
 		},
 		Status: corev1.PersistentVolumeClaimStatus{
@@ -411,29 +412,113 @@ func TestStorageResizeRestartReconciler_RestartsFollowerPod(t *testing.T) {
 	}
 
 	sts := bindStorageRestartTestPod(cluster, pod, pvc, cluster.Name)
-	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(cluster, pvc, pod, sts).Build()
-
-	r := NewStorageResizeRestartReconciler(
-		StorageResizeRestartDependencies{
-			Resources: StorageResourceRuntime{Client: c, APIReader: c},
-			Events:    StorageEventRuntime{Recorder: events.NewFakeRecorder(10)},
-			Pods: StoragePodRuntime{
-				ClientForPodFunc: func(_ context.Context, _ *openbaov1alpha1.OpenBaoCluster, _ string) (StoragePodClient, error) {
-					return &openbao.MockClusterActions{
-						IsLeaderFunc: func(ctx context.Context) (bool, error) { return false, nil },
-					}, nil
+	for _, tc := range []struct {
+		name        string
+		alreadyGone bool
+	}{
+		{name: "delete accepted"},
+		{name: "Pod disappeared before deletion", alreadyGone: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(cluster, pvc, pod, sts).Build()
+			recorder := events.NewFakeRecorder(10)
+			var writer client.Client = c
+			if tc.alreadyGone {
+				writer = interceptor.NewClient(c, interceptor.Funcs{
+					Delete: func(ctx context.Context, base client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+						require.NoError(t, base.Delete(ctx, obj))
+						return base.Delete(ctx, obj, opts...)
+					},
+				})
+			}
+			r := NewStorageResizeRestartReconciler(StorageResizeRestartDependencies{
+				Resources: StorageResourceRuntime{Client: writer, APIReader: c},
+				Events:    StorageEventRuntime{Recorder: recorder},
+				Pods: StoragePodRuntime{
+					ClientForPodFunc: func(_ context.Context, _ *openbaov1alpha1.OpenBaoCluster, _ string) (StoragePodClient, error) {
+						return &openbao.MockClusterActions{
+							IsLeaderFunc: func(ctx context.Context) (bool, error) { return false, nil },
+						}, nil
+					},
 				},
-			},
-		},
-	)
+			})
 
-	res, err := r.Reconcile(context.Background(), logr.Discard(), cluster)
-	require.NoError(t, err)
-	require.NotZero(t, res.RequeueAfter)
+			res, err := r.Reconcile(t.Context(), logr.Discard(), cluster)
+			require.NoError(t, err)
+			require.Positive(t, res.RequeueAfter)
+			err = c.Get(t.Context(), client.ObjectKeyFromObject(pod), &corev1.Pod{})
+			require.True(t, apierrors.IsNotFound(err), "expected resized Pod to be deleted, got %v", err)
+			if tc.alreadyGone {
+				require.Empty(t, recorder.Events)
+				return
+			}
+			require.Len(t, recorder.Events, 1)
+			require.Equal(t, "Normal PVCResizePodRestart Requested restart of Pod test-0 to complete filesystem resize", <-recorder.Events)
+		})
+	}
+}
 
-	got := &corev1.Pod{}
-	err = c.Get(context.Background(), client.ObjectKeyFromObject(pod), got)
-	require.True(t, apierrors.IsNotFound(err), "expected resized Pod to be deleted, got %v", err)
+// A prepared upgrade waits for the filesystem resize, so only its lock may
+// hold the restart.
+func TestStorageResizeRestartReconciler_PreparedUpgrade(t *testing.T) {
+	scheme := runtime.NewScheme()
+	require.NoError(t, clientgoscheme.AddToScheme(scheme))
+	require.NoError(t, openbaov1alpha1.AddToScheme(scheme))
+
+	for _, tt := range []struct {
+		name string
+		lock *openbaov1alpha1.OperationLockStatus
+	}{
+		{name: "without the lock"},
+		{name: "with the lock", lock: &openbaov1alpha1.OperationLockStatus{Operation: openbaov1alpha1.ClusterOperationUpgrade}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			cluster := &openbaov1alpha1.OpenBaoCluster{
+				ObjectMeta: metav1.ObjectMeta{Name: "test", Namespace: "default"},
+				Spec: openbaov1alpha1.OpenBaoClusterSpec{
+					Maintenance: &openbaov1alpha1.MaintenanceConfig{Enabled: true},
+				},
+				Status: openbaov1alpha1.OpenBaoClusterStatus{
+					Initialized: true, Phase: openbaov1alpha1.ClusterPhaseUpgrading, OperationLock: tt.lock,
+				},
+			}
+			cluster.Status.SetRollingPreparation(&openbaov1alpha1.RollingPreparation{Attempt: "prepared"})
+			pvc := &corev1.PersistentVolumeClaim{
+				ObjectMeta: metav1.ObjectMeta{
+					Name: "data-test-0", Namespace: "default", Labels: map[string]string{constants.LabelOpenBaoCluster: "test"},
+				},
+				Status: corev1.PersistentVolumeClaimStatus{
+					Conditions: []corev1.PersistentVolumeClaimCondition{
+						{Type: corev1.PersistentVolumeClaimFileSystemResizePending, Status: corev1.ConditionTrue},
+					},
+				},
+			}
+			markStorageTestPVC(cluster, pvc)
+			pod := &corev1.Pod{
+				ObjectMeta: metav1.ObjectMeta{Name: "test-0", Namespace: "default"},
+				Status: corev1.PodStatus{
+					Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}},
+				},
+			}
+			sts := bindStorageRestartTestPod(cluster, pod, pvc, cluster.Name)
+			c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(cluster, pvc, pod, sts).Build()
+
+			r := NewStorageResizeRestartReconciler(StorageResizeRestartDependencies{
+				Resources: StorageResourceRuntime{Client: c, APIReader: c},
+				Pods: StoragePodRuntime{
+					ClientForPodFunc: func(context.Context, *openbaov1alpha1.OpenBaoCluster, string) (StoragePodClient, error) {
+						return &openbao.MockClusterActions{
+							IsLeaderFunc: func(context.Context) (bool, error) { return false, nil },
+						}, nil
+					},
+				},
+			})
+			_, err := r.Reconcile(t.Context(), logr.Discard(), cluster)
+			require.NoError(t, err)
+			err = c.Get(t.Context(), client.ObjectKeyFromObject(pod), &corev1.Pod{})
+			require.Equal(t, tt.lock == nil, apierrors.IsNotFound(err), "Pod deletion: %v", err)
+		})
+	}
 }
 
 func TestStorageResizeRestartReconciler_StepsDownLeaderFirst(t *testing.T) {
@@ -457,7 +542,7 @@ func TestStorageResizeRestartReconciler_StepsDownLeaderFirst(t *testing.T) {
 			Name:      "data-test-0",
 			Namespace: "default",
 			Labels: map[string]string{
-				labelOpenBaoCluster: "test",
+				constants.LabelOpenBaoCluster: "test",
 			},
 		},
 		Status: corev1.PersistentVolumeClaimStatus{
@@ -486,15 +571,15 @@ func TestStorageResizeRestartReconciler_StepsDownLeaderFirst(t *testing.T) {
 	for _, scenario := range []struct {
 		name           string
 		change         string
-		blueGreen      bool
+		retained       bool
 		unrelatedError bool
 		wantStepDown   bool
 	}{
-		{name: "guard uses three published voters during a scale request", wantStepDown: true},
-		{name: "idle blue-green revision", blueGreen: true, wantStepDown: true},
-		{name: "guard unavailable", change: "no guard"},
-		{name: "guard waiting", change: "wait"},
-		{name: "guard waiting with unrelated error", change: "wait", unrelatedError: true},
+		{name: "readiness check uses three published voters during a scale request", wantStepDown: true},
+		{name: "retained serving revision", retained: true, wantStepDown: true},
+		{name: "readiness check unavailable", change: "no readiness check"},
+		{name: "waiting for readiness", change: "wait"},
+		{name: "waiting for readiness with unrelated error", change: "wait", unrelatedError: true},
 		{name: "Raft reports a different leader", change: "moved"},
 		{name: "target redirects during authentication", change: "login redirect"},
 		{name: "target became a standby before step-down", change: "redirect"},
@@ -510,11 +595,11 @@ func TestStorageResizeRestartReconciler_StepsDownLeaderFirst(t *testing.T) {
 			ctx := t.Context()
 			cluster, pod, pvc := cluster.DeepCopy(), pod.DeepCopy(), pvc.DeepCopy()
 			setName := cluster.Name
-			if scenario.blueGreen {
-				cluster.Status.BlueGreen = &openbaov1alpha1.BlueGreenStatus{BlueRevision: "blue", Phase: openbaov1alpha1.PhaseIdle}
+			if scenario.retained {
+				cluster.Status.SetServingVoters(&openbaov1alpha1.VoterPoolIdentity{Revision: "blue"})
 				setName += "-blue"
 				pod.Name, pvc.Name = setName+"-0", "data-"+setName+"-0"
-				pod.Labels[labelOpenBaoRevision] = "blue"
+				pod.Labels[constants.LabelOpenBaoRevision] = "blue"
 			}
 			sts := bindStorageRestartTestPod(cluster, pod, pvc, setName)
 			previous := &openbaov1alpha1.ControllerErrorStatus{Reason: constants.ReasonStorageRestartRequired}
@@ -522,10 +607,6 @@ func TestStorageResizeRestartReconciler_StepsDownLeaderFirst(t *testing.T) {
 				previous.Reason = constants.ReasonVoterScaleDownCheckFailed
 			}
 			cluster.Status.Workload = &openbaov1alpha1.WorkloadControllerStatus{LastError: previous}
-			if scenario.blueGreen {
-				sts.Spec.UpdateStrategy.Type = appsv1.OnDeleteStatefulSetStrategyType
-				sts.Status.CurrentRevision = "previous"
-			}
 			cluster.Spec.Replicas = 1 // The published StatefulSet still has three voters.
 			c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(cluster, pvc, pod, sts).Build()
 			guarded, steppedDown := false, false
@@ -540,9 +621,10 @@ func TestStorageResizeRestartReconciler_StepsDownLeaderFirst(t *testing.T) {
 						}, nil
 					},
 				},
-				Leaders: resizeLeaderRuntime(func(live *openbaov1alpha1.OpenBaoCluster, name string) (portopenbao.LeaderStepDown, error) {
+				Leaders: resizeLeaderRuntime(func(request *openbaov1alpha1.OpenBaoCluster, name string) (portopenbao.LeaderStepDown, error) {
 					require.Equal(t, pod.Name, name)
-					require.EqualValues(t, 3, live.Spec.Replicas)
+					require.Same(t, cluster, request)
+					require.EqualValues(t, 1, request.Spec.Replicas)
 					if scenario.change == "login redirect" {
 						return nil, portopenbao.NewAPIError("login", http.StatusTemporaryRedirect, nil)
 					}
@@ -559,8 +641,10 @@ func TestStorageResizeRestartReconciler_StepsDownLeaderFirst(t *testing.T) {
 					}}, nil
 				}),
 			}
-			if scenario.change != "no guard" {
-				deps.VoterGuard = resizeVoterGuard{t: t, check: func(target string) error {
+			if scenario.change != "no readiness check" {
+				deps.RestartReadiness = resizeRestartReadiness{t: t, request: cluster, owner: sts, check: func(target string) error {
+					require.EqualValues(t, 1, cluster.Spec.Replicas)
+					require.EqualValues(t, 3, *sts.Spec.Replicas)
 					require.Equal(t, pod.Name, target)
 					guarded = true
 					switch scenario.change {
@@ -597,8 +681,8 @@ func TestStorageResizeRestartReconciler_StepsDownLeaderFirst(t *testing.T) {
 				}}
 			}
 			res, err := NewStorageResizeRestartReconciler(deps).Reconcile(ctx, logr.Discard(), cluster)
-			if scenario.change == "no guard" {
-				require.ErrorContains(t, err, "guard is required")
+			if scenario.change == "no readiness check" {
+				require.ErrorContains(t, err, "restart readiness is required")
 			} else {
 				require.NoError(t, err)
 				require.Equal(t, scenario.change != "moved" && scenario.change != "login redirect", guarded)
@@ -633,7 +717,7 @@ func TestStorageResizeRestartReconciler_RequiresMaintenance(t *testing.T) {
 			Name:      "data-test-0",
 			Namespace: "default",
 			Labels: map[string]string{
-				labelOpenBaoCluster: "test",
+				constants.LabelOpenBaoCluster: "test",
 			},
 		},
 		Status: corev1.PersistentVolumeClaimStatus{
@@ -687,7 +771,7 @@ func TestStorageResizeRestartReconciler_PrefersReadReplicaPods(t *testing.T) {
 			Name:      "data-test-0",
 			Namespace: "default",
 			Labels: map[string]string{
-				labelOpenBaoCluster: "test",
+				constants.LabelOpenBaoCluster: "test",
 			},
 		},
 		Status: corev1.PersistentVolumeClaimStatus{
@@ -702,7 +786,7 @@ func TestStorageResizeRestartReconciler_PrefersReadReplicaPods(t *testing.T) {
 			Name:      "data-" + resourceidentity.ReadReplicaStatefulSetName(cluster) + "-0",
 			Namespace: "default",
 			Labels: map[string]string{
-				labelOpenBaoCluster: "test",
+				constants.LabelOpenBaoCluster: "test",
 			},
 		},
 		Status: corev1.PersistentVolumeClaimStatus{
@@ -731,7 +815,7 @@ func TestStorageResizeRestartReconciler_PrefersReadReplicaPods(t *testing.T) {
 		WithObjects(cluster, voterPVC, readPVC, voterPod, readPod, voterSet, readSet).Build()
 	var selectedPod string
 	attempts := 0
-	raft := &runtimeRaftStub{autopilotRuntimeStub{reconcileFunc: func(context.Context, logr.Logger, *openbaov1alpha1.OpenBaoCluster) error {
+	raft := &runtimeRaftStub{autopilotRuntimeStub{reconcileFunc: func(context.Context, logr.Logger, *openbaov1alpha1.OpenBaoCluster, portopenbao.AutopilotConfig) error {
 		attempts++
 		return operatorerrors.WrapTransientConnection(errors.New("Autopilot config unavailable"))
 	}}}
@@ -750,7 +834,7 @@ func TestStorageResizeRestartReconciler_PrefersReadReplicaPods(t *testing.T) {
 	// The fixtures already contain the StatefulSets and expanded claims.
 	// Run the production steps after storage provisioning.
 	cluster.Status.Workload = &openbaov1alpha1.WorkloadControllerStatus{}
-	steps := app.config.WorkloadReconcilers[4:]
+	steps := app.config.WorkloadReconcilers[5:]
 	disabled := cluster.DeepCopy()
 	disabled.Spec.Maintenance.Enabled = false
 	res, err := runWorkloadSteps(t.Context(), logr.Discard(), disabled, steps, nil, app.config.WorkloadPolicy)
@@ -832,7 +916,7 @@ func TestStorageResizeRestartReconciler_SkipsUnverifiedPod(t *testing.T) {
 			pvc := &corev1.PersistentVolumeClaim{
 				ObjectMeta: metav1.ObjectMeta{
 					Name: "data-test-0", Namespace: cluster.Namespace,
-					Labels: map[string]string{labelOpenBaoCluster: cluster.Name},
+					Labels: map[string]string{constants.LabelOpenBaoCluster: cluster.Name},
 				},
 				Status: corev1.PersistentVolumeClaimStatus{
 					Conditions: []corev1.PersistentVolumeClaimCondition{
@@ -854,7 +938,7 @@ func TestStorageResizeRestartReconciler_SkipsUnverifiedPod(t *testing.T) {
 			tt.change(pod, sts)
 			reader := fake.NewClientBuilder().WithScheme(scheme).WithObjects(cluster, pvc, sts, pod).Build()
 			attemptedProbe := false
-			_, err := ReconcileStorageResizeRestart(ctx, logr.Discard(), cluster, StorageResizeRestartDependencies{
+			r := NewStorageResizeRestartReconciler(StorageResizeRestartDependencies{
 				Resources: StorageResourceRuntime{Client: cached, APIReader: reader},
 				Pods: StoragePodRuntime{
 					ClientForPodFunc: func(context.Context, *openbaov1alpha1.OpenBaoCluster, string) (StoragePodClient, error) {
@@ -863,6 +947,7 @@ func TestStorageResizeRestartReconciler_SkipsUnverifiedPod(t *testing.T) {
 					},
 				},
 			})
+			_, err := r.Reconcile(ctx, logr.Discard(), cluster)
 			require.NoError(t, err)
 			require.False(t, attemptedProbe, "unverified Pod must not receive a leadership probe")
 			require.NoError(t, cached.Get(ctx, client.ObjectKeyFromObject(pod), &corev1.Pod{}))
@@ -903,7 +988,7 @@ func TestStorageResizeRestartReconciler_WaitsForTerminatingVoter(t *testing.T) {
 				pvc := &corev1.PersistentVolumeClaim{
 					ObjectMeta: metav1.ObjectMeta{
 						Name: "data-" + name, Namespace: cluster.Namespace,
-						Labels: map[string]string{labelOpenBaoCluster: cluster.Name},
+						Labels: map[string]string{constants.LabelOpenBaoCluster: cluster.Name},
 					},
 					Status: corev1.PersistentVolumeClaimStatus{
 						Conditions: []corev1.PersistentVolumeClaimCondition{
@@ -931,9 +1016,9 @@ func TestStorageResizeRestartReconciler_WaitsForTerminatingVoter(t *testing.T) {
 			}
 			c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(append(objects, sts)...).Build()
 			var probed []string
-			result, err := ReconcileStorageResizeRestart(ctx, logr.Discard(), cluster, StorageResizeRestartDependencies{
-				VoterGuard: resizeVoterGuard{t: t},
-				Resources:  StorageResourceRuntime{Client: c, APIReader: c},
+			r := NewStorageResizeRestartReconciler(StorageResizeRestartDependencies{
+				RestartReadiness: resizeRestartReadiness{t: t, request: cluster, owner: sts},
+				Resources:        StorageResourceRuntime{Client: c, APIReader: c},
 				Pods: StoragePodRuntime{
 					ClientForPodFunc: func(_ context.Context, _ *openbaov1alpha1.OpenBaoCluster, name string) (StoragePodClient, error) {
 						probed = append(probed, name)
@@ -943,6 +1028,7 @@ func TestStorageResizeRestartReconciler_WaitsForTerminatingVoter(t *testing.T) {
 					},
 				},
 			})
+			result, err := r.Reconcile(ctx, logr.Discard(), cluster)
 			require.NoError(t, err)
 			require.Equal(t, storageRequeueShort, result.RequeueAfter)
 			if tt.verified {
@@ -967,14 +1053,18 @@ func (r resizeLeaderRuntime) PrepareVoterStepDown(_ context.Context, cluster *op
 	return r(cluster, name)
 }
 
-type resizeVoterGuard struct {
-	t     *testing.T
-	check func(string) error
+type resizeRestartReadiness struct {
+	t       *testing.T
+	request *openbaov1alpha1.OpenBaoCluster
+	owner   *appsv1.StatefulSet
+	check   func(string) error
 }
 
-func (g resizeVoterGuard) CheckVoterRestart(_ context.Context, _ logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, sts *appsv1.StatefulSet, target string, isLeader bool) error {
+func (g resizeRestartReadiness) ReconcileVoterRestartReadiness(_ context.Context, _ logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, sts *appsv1.StatefulSet, target string, isLeader bool) error {
 	g.t.Helper()
-	require.Equal(g.t, *sts.Spec.Replicas, cluster.Spec.Replicas)
+	require.Same(g.t, g.request, cluster)
+	require.Equal(g.t, g.owner.UID, sts.UID)
+	require.Equal(g.t, g.owner.Spec.Replicas, sts.Spec.Replicas)
 	require.NotEmpty(g.t, target)
 	if g.check != nil {
 		require.True(g.t, isLeader)
@@ -997,6 +1087,7 @@ func bindStorageRestartTestPod(
 	}}
 	replicas := max(cluster.Spec.Replicas, 1)
 	sts.Spec.Replicas = &replicas
+	sts.Spec.ServiceName = resourceidentity.HeadlessServiceName(cluster)
 	sts.Status.CurrentRevision, sts.Status.UpdateRevision = "stable", "stable"
 	pod.UID = types.UID(pod.Name + "-uid")
 	if pod.Labels == nil {

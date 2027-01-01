@@ -1,0 +1,2 @@
+{{- $line := index hugo.Data.version_lines .Version.Name -}}
+OpenBao Operator {{ $line.label }} · {{ $line.state }}{{ if ne .Version.Name "next" }} · {{ $line.release }}{{ end -}}

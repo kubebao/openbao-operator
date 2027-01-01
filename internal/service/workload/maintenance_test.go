@@ -300,18 +300,14 @@ func (f *maintenanceFixture) requireMarked(mgr *Manager, set, pod bool) {
 
 func TestOwnedMaintenanceWithoutIdentityLabels(t *testing.T) {
 	const name = maintenancePool
-	blueGreen := func(c *openbaov1alpha1.OpenBaoCluster) {
-		c.Spec.Upgrade = &openbaov1alpha1.UpgradeConfig{Strategy: openbaov1alpha1.UpdateStrategyBlueGreen}
-		c.Status.AcceptedUpgradeStrategy = openbaov1alpha1.UpdateStrategyBlueGreen
-		c.Status.BlueGreen = &openbaov1alpha1.BlueGreenStatus{
-			Phase: openbaov1alpha1.PhaseSyncing, BlueRevision: "blue", GreenRevision: "green",
-		}
+	retained := func(c *openbaov1alpha1.OpenBaoCluster) {
+		c.Status.SetServingVoters(&openbaov1alpha1.VoterPoolIdentity{Revision: "retained"})
 	}
 	for _, pool := range []struct {
 		name   string
 		status func(*openbaov1alpha1.OpenBaoCluster)
 	}{
-		{name: name}, {name: name + "-read"}, {name: name + "-blue", status: blueGreen}, {name: name + "-green", status: blueGreen},
+		{name: name}, {name: name + "-read"}, {name: name + "-retained", status: retained},
 	} {
 		for _, label := range []string{
 			constants.LabelAppName, constants.LabelAppInstance, constants.LabelAppManagedBy, constants.LabelOpenBaoCluster, "all",

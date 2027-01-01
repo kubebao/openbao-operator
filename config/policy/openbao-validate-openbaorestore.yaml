@@ -2,7 +2,7 @@ apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
   annotations:
-    openbao.org/admission-policy-fingerprint: sha256:064ae955a11c165715ca193dd210fd6df0870cdda3754dddd9f1f7dfc9a1dc01
+    openbao.org/admission-policy-fingerprint: sha256:0fa0314dda1a4cc9e7681a453dce62e8d4cdc1f0a8eddb5768ddae33fa5c0ea5
   name: openbao-validate-openbaorestore
 spec:
   failurePolicy: Fail
@@ -259,3 +259,8 @@ spec:
         !has(object.spec.clusterTemplate.storage.storageClassName) || object.spec.clusterTemplate.storage.storageClassName.trim() == '' ||
         authorizer.group("storage.k8s.io").resource("storageclasses").name(object.spec.clusterTemplate.storage.storageClassName).check("use").allowed()
       message: "Fresh restore targets require use authority for their StorageClass."
+    - expression: >-
+        variables.delegated_authority || !has(object.spec.clusterTemplate) ||
+        !has(object.spec.clusterTemplate.auditFileStorage) ||
+        authorizer.group("").resource("persistentvolumeclaims").namespace(request.namespace).name(object.spec.clusterTemplate.auditFileStorage.existingClaimName).check("use").allowed()
+      message: "Fresh restore targets require use authority for the destination audit PVC."

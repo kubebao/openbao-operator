@@ -6,10 +6,10 @@ import (
 	"net"
 	"net/netip"
 	"net/url"
-	"regexp"
 	"strings"
 
 	"github.com/kubebao/openbao-operator/internal/adapter/storage"
+	"github.com/kubebao/openbao-operator/internal/port/blobstore"
 )
 
 type endpointResolver interface {
@@ -17,17 +17,6 @@ type endpointResolver interface {
 }
 
 var defaultStorageEndpointResolver endpointResolver = net.DefaultResolver
-
-var (
-	ambiguousNumericHostPattern = regexp.MustCompile(`(?i)^(0x[0-9a-f]+|[0-9]+)(\.(0x[0-9a-f]+|[0-9]+)){0,3}$`)
-	// These cloud identity endpoints use ULA addresses rather than IPv6 link-local addresses.
-	// https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/configuring-IMDS-new-instances.html
-	// https://docs.aws.amazon.com/eks/latest/userguide/pod-identities.html
-	// https://docs.cloud.google.com/compute/docs/metadata/overview
-	awsInstanceMetadataIPv6    = netip.MustParseAddr("fd00:ec2::254")
-	awsPodIdentityIPv6         = netip.MustParseAddr("fd00:ec2::23")
-	googleInstanceMetadataIPv6 = netip.MustParseAddr("fd20:ce::254")
-)
 
 // ValidateStorageEndpointAccess rejects storage endpoints that resolve to local or metadata-adjacent addresses.
 func ValidateStorageEndpointAccess(ctx context.Context, cfg storage.Config) error {
@@ -81,7 +70,7 @@ func s3VirtualHostedEndpoint(endpoint, bucket string) (string, error) {
 		return "", fmt.Errorf("storage endpoint must be an absolute URL with host")
 	}
 
-	host := normalizeEndpointHost(parsed.Hostname())
+	host := blobstore.NormalizeEndpointHost(parsed.Hostname())
 	if host == "" || net.ParseIP(host) != nil || strings.Contains(host, ":") {
 		return "", nil
 	}
@@ -107,24 +96,10 @@ func validateEndpointURLAccess(ctx context.Context, resolver endpointResolver, d
 		return fmt.Errorf("%s must be an absolute URL with host", description)
 	}
 
-	host := normalizeEndpointHost(parsed.Hostname())
-	if host == "" {
-		return fmt.Errorf("%s must include a host", description)
-	}
-	if host == "localhost" || strings.HasSuffix(host, ".localhost") {
-		return fmt.Errorf("%s host %q is not allowed", description, host)
-	}
-	if addr, err := netip.ParseAddr(host); err == nil {
-		if isForbiddenEndpointAddress(addr) {
-			return fmt.Errorf("%s host %q is not allowed", description, host)
-		}
-		return nil
-	}
-	if ambiguousNumericHostPattern.MatchString(host) {
-		return fmt.Errorf("%s host %q uses ambiguous numeric IP encoding", description, host)
-	}
-	if strings.Contains(host, ":") {
-		return fmt.Errorf("%s host %q uses ambiguous IP encoding", description, host)
+	host := blobstore.NormalizeEndpointHost(parsed.Hostname())
+	addr, err := blobstore.CheckEndpointHost(description, host)
+	if err != nil || addr.IsValid() {
+		return err
 	}
 
 	if resolver == nil {
@@ -134,34 +109,7 @@ func validateEndpointURLAccess(ctx context.Context, resolver endpointResolver, d
 	if err != nil {
 		return fmt.Errorf("%s host %q could not be resolved: %w", description, host, err)
 	}
-	if len(addrs) == 0 {
-		return fmt.Errorf("%s host %q did not resolve to any IP addresses", description, host)
-	}
-	for _, addr := range addrs {
-		if isForbiddenEndpointAddress(addr) {
-			return fmt.Errorf("%s host %q resolves to forbidden address %s", description, host, addr)
-		}
-	}
-
-	return nil
-}
-
-func normalizeEndpointHost(host string) string {
-	host = strings.ToLower(strings.TrimSpace(host))
-	host = strings.TrimSuffix(host, ".")
-	return host
-}
-
-func isForbiddenEndpointAddress(addr netip.Addr) bool {
-	addr = addr.Unmap().WithZone("")
-	return !addr.IsValid() ||
-		addr.IsLoopback() ||
-		addr.IsLinkLocalUnicast() ||
-		addr.IsUnspecified() ||
-		addr.IsMulticast() ||
-		addr == awsInstanceMetadataIPv6 ||
-		addr == awsPodIdentityIPv6 ||
-		addr == googleInstanceMetadataIPv6
+	return blobstore.CheckEndpointAddresses(description, host, addrs)
 }
 
 type storageEndpointCandidate struct {

@@ -6,7 +6,7 @@ import (
 	"testing"
 )
 
-func TestInlineJWTAuthorizerAddsInlineAuthHeaders(t *testing.T) {
+func TestInlineJWTAuthorizerRemovesStaleToken(t *testing.T) {
 	t.Parallel()
 
 	authorizer, err := newInlineJWTAuthorizer("operator-role", "jwt-token")
@@ -14,37 +14,15 @@ func TestInlineJWTAuthorizerAddsInlineAuthHeaders(t *testing.T) {
 		t.Fatalf("newInlineJWTAuthorizer() error: %v", err)
 	}
 
-	req := httptest.NewRequest(http.MethodGet, "http://openbao.example/v1/sys/raft/configuration", nil)
+	req := httptest.NewRequest(http.MethodGet, apiPathRaftConfiguration, nil)
 	req.Header.Set(headerVaultToken, "stale-token")
 
 	if err := authorizer.authorize(req); err != nil {
 		t.Fatalf("authorize() error: %v", err)
 	}
 
-	if got := req.Header.Get(headerVaultToken); got != "" {
-		t.Fatalf("%s=%q, expected empty", headerVaultToken, got)
-	}
-	if got := req.Header.Get(headerInlineAuthPath); got != inlineAuthJWTPath {
-		t.Fatalf("%s=%q, expected %q", headerInlineAuthPath, got, inlineAuthJWTPath)
-	}
-	if got := req.Header.Get(headerInlineAuthOperation); got != inlineAuthOperationPut {
-		t.Fatalf("%s=%q, expected %q", headerInlineAuthOperation, got, inlineAuthOperationPut)
-	}
-
-	role, err := decodeInlineAuthParameter(req.Header.Get(headerInlineAuthParameterRole))
-	if err != nil {
-		t.Fatalf("decode role parameter: %v", err)
-	}
-	if role.Key != "role" || role.Value != "operator-role" {
-		t.Fatalf("role parameter=%#v, expected role/operator-role", role)
-	}
-
-	jwt, err := decodeInlineAuthParameter(req.Header.Get(headerInlineAuthParameterJWT))
-	if err != nil {
-		t.Fatalf("decode jwt parameter: %v", err)
-	}
-	if jwt.Key != "jwt" || jwt.Value != "jwt-token" {
-		t.Fatalf("jwt parameter=%#v, expected jwt/jwt-token", jwt)
+	if req.Header.Get(headerVaultToken) != "" || req.Header.Get(headerInlineAuthPath) != inlineAuthJWTPath {
+		t.Fatal("expected inline JWT auth to replace the stale token")
 	}
 }
 

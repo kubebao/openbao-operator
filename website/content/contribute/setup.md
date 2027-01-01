@@ -34,8 +34,9 @@ devenv tasks run operator:doctor
 devenv shell
 ```
 
-- `devenv test` checks the pinned toolchain and installs the pre-commit and pre-push hooks.
-- `operator:bootstrap` installs the remaining repository-managed tools.
+- `devenv test` checks the pinned toolchain.
+- `operator:bootstrap` runs `make bootstrap`. It installs the remaining repository-managed tools and the pre-commit and
+  pre-push hooks.
 - `operator:doctor` checks Docker and Kubernetes access. It only warns when Docker is unreachable, but the baseline
   below needs Docker.
 
@@ -45,7 +46,10 @@ CLI from the nixpkgs revision in `devenv.lock`, so CI can use an older CLI than 
 if the lock has no valid nixpkgs revision or does not match the URL in `devenv.yaml`.
 
 Run `devenv tasks list` to see the other entry points. For Gopls, Delve, and other editor tooling, use
-`devenv --profile editor shell`. The hook bypass variables are for deliberate one-off exceptions only.
+`devenv --profile editor shell`.
+
+All worktrees share the hooks, and each hook runs `hack/dev/pre-commit.sh` or `hack/dev/pre-push.sh` from the current
+worktree. Each script names a variable that skips it. Use that only for a deliberate one-off exception.
 
 ## Establish the local baseline
 
@@ -63,7 +67,7 @@ needs Docker. During development, run [focused tests]({{< relref "/contribute/te
 
 | Loop | Use it for | Limits |
 | --- | --- | --- |
-| Host controller | Renderers, workload reconciliation, and decision logic | No admission webhooks, NetworkPolicy, or Target controller authentication |
+| Host controller | Renderers, workload reconciliation, and decision logic | No admission policies, NetworkPolicy, or Target controller authentication |
 | Kind | Admission, RBAC, networking, and lifecycle behavior | Slower rebuilds |
 | Tilt | Repeated in-cluster edits | Needs a running cluster; `make tilt-up`, then `make tilt-down` |
 

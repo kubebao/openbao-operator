@@ -1,3 +1,7 @@
+# Standalone recovery example. Submitting this request can overwrite the target.
+# Choose an isolated target and replace the example bucket, object key and all-zero
+# digest with a verified snapshot record. Check restore authority and unseal access.
+# See website/content/docs/operate/restore/_index.md before creating the request.
 apiVersion: kubebao.org/v1alpha1
 kind: OpenBaoRestore
 metadata:
@@ -15,6 +19,8 @@ spec:
       credentialsSecretRef:
         name: s3-credentials
     key: clusters/openbaocluster-sample/2025-01-01-120000.snap
+    # Copy the digest from status.backup.latestSnapshot, or compute it from a trusted copy.
+    expectedDigest: sha256:0000000000000000000000000000000000000000000000000000000000000000
   # jwtAuthRole: restore
   # tokenSecretRef:
   #   name: restore-token

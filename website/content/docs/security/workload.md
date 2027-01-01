@@ -8,7 +8,6 @@ verifiedBy:
   - internal/service/backup/job_builder.go
   - internal/service/provisioner/manager_tenant.go
   - internal/service/restore/job.go
-  - internal/service/upgrade/job_builder.go
   - internal/service/workload/statefulset_builder.go
   - internal/service/workload/statefulset_builder_containers.go
   - internal/service/workload/statefulset_builder_probe_volumes.go
@@ -21,7 +20,7 @@ the baseline.
 
 ## Generated baseline
 
-| Control | OpenBao workload | Built-in backup, restore, and upgrade executors |
+| Control | OpenBao workload | Built-in backup and restore executors |
 | --- | --- | --- |
 | User | Non-root; UID 100 and GID/fsGroup 1000 on standard Kubernetes | Non-root; UID/GID/fsGroup 1000 on standard Kubernetes |
 | OpenShift | UID, GID, and fsGroup left to SCC | UID, GID, and fsGroup left to SCC |
@@ -60,19 +59,28 @@ warn. With external label ownership, the platform must set and maintain an equiv
 also leaves namespace policy to the platform.
 
 `spec.workloadHardening.appArmorEnabled: true` adds `RuntimeDefault` AppArmor to StatefulSets and the built-in backup
-and upgrade executors when the platform supports it.
+executor when the platform supports it.
 
-{{< callout type="note" title="Custom validation hooks retain a separate command boundary" >}}
-Blue-green validation-hook Jobs disable token automounting, run non-root with a read-only root filesystem, drop
-capabilities, use RuntimeDefault seccomp, and receive fixed resource bounds. Their image is verified through
-`operatorImageVerification`. They do not currently receive the optional AppArmor setting, and the supplied command
-remains author-controlled; require `usecustomexecutables` and apply platform policy for that remaining boundary.
-{{< /callout >}}
+## Inspect the admitted workload
+
+Compare a running voter with the generated template. Replace `<namespace>` and `<pod>` with the workload
+namespace and Pod name. Repeat for a reader and for each enabled Job while its Pod still exists.
+
+{{< command label="inspect" title="Check Pod and container restrictions without reading credentials" >}}
+kubectl -n <namespace> get pod <pod> -o json | jq '.spec | {
+  serviceAccountName, automountServiceAccountToken, securityContext,
+  containers: [(.initContainers[]?, .containers[]) |
+    {name, securityContext, mounts: [.volumeMounts[]? | {name, mountPath, readOnly}]}]
+}'
+{{< /command >}}
+
+Compare the admitted security contexts with the platform rules above. If an admission webhook added a
+container or a mount, confirm its owner and access before granting it trust.
 
 {{< checklist title="Runtime review" >}}
 - render a voter StatefulSet, read-replica StatefulSet, and each enabled lifecycle Job
 - verify the init container has no Kubernetes token mount
 - test writable data, temporary, audit, and credential paths under the effective UID and fsGroup
 - verify tenant namespaces enforce the intended Pod Security level
-- confirm custom hooks and plugin executables meet controls the operator does not supply
+- verify the source and integrity of plugin executables before deployment
 {{< /checklist >}}

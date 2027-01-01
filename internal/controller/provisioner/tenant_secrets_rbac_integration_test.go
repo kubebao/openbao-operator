@@ -73,9 +73,6 @@ func TestTenantSecretsRBAC_SetupWithManager_SynchronizesSecretAllowlists(t *test
 				},
 				TokenSecretRef: &corev1.LocalObjectReference{Name: "backup-token"},
 			},
-			Upgrade: &openbaov1alpha1.UpgradeConfig{
-				JWTAuthRole: "upgrade-role",
-			},
 			Unseal: &openbaov1alpha1.UnsealConfig{
 				CredentialsSecretRef: &corev1.LocalObjectReference{Name: "unseal-creds"},
 			},
@@ -90,6 +87,7 @@ func TestTenantSecretsRBAC_SetupWithManager_SynchronizesSecretAllowlists(t *test
 		Spec: openbaov1alpha1.OpenBaoRestoreSpec{
 			Cluster: "cluster-a",
 			Source: openbaov1alpha1.RestoreSource{
+				AllowUnverifiedSnapshot: true,
 				Target: openbaov1alpha1.BackupTarget{
 					Endpoint:             "https://objectstore.example.com",
 					Bucket:               "restore-backups",

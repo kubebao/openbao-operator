@@ -9,7 +9,7 @@ import (
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
-	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
+
 	workloadsvc "github.com/kubebao/openbao-operator/internal/service/workload"
 )
 
@@ -118,18 +118,15 @@ func TestApplyReadFirstRestartOrdering_AllowsVoterRestartAfterReadPoolConverges(
 	}
 }
 
-func TestPVCRestartPoolPriority_PrefersReadReplicaPool(t *testing.T) {
-	cluster := &openbaov1alpha1.OpenBaoCluster{
-		ObjectMeta: metav1.ObjectMeta{Name: "test", Namespace: "default"},
+func TestPVCResizeOrder(t *testing.T) {
+	claim := func(name string, reader bool, n int64) workloadsvc.DataClaim {
+		return workloadsvc.DataClaim{PVC: &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Name: name}}, Reader: reader, Ordinal: n}
 	}
-
-	readPod := resourceidentity.ReadReplicaStatefulSetName(cluster) + "-0"
-	voterPod := cluster.Name + "-0"
-	if got := pvcRestartPoolPriority(cluster, readPod); got != 0 {
-		t.Fatalf("read pool priority = %d, want 0", got)
-	}
-	if got := pvcRestartPoolPriority(cluster, voterPod); got != 1 {
-		t.Fatalf("voter pool priority = %d, want 1", got)
+	reader := claim("data-test-read-12", true, 12)
+	first := claim("data-test-2", false, 2)
+	other := claim("data-test-11", false, 11)
+	if compareResizeOrder(reader, first) >= 0 || compareResizeOrder(first, reader) <= 0 || compareResizeOrder(first, other) >= 0 || compareResizeOrder(first, first) != 0 {
+		t.Fatal("resize readers first, then voters by ascending numeric ordinal")
 	}
 }
 

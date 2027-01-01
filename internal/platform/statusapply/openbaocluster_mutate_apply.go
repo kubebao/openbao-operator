@@ -6,6 +6,7 @@ import (
 	"fmt"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -50,11 +51,11 @@ func MutateAndApplyOpenBaoClusterAdminOpsStatusWithReader(
 	})
 }
 
-// MutateAndPatchRollingCheckpointWithReader writes a retry or retirement with
+// MutateAndPatchUpgradeCheckpointWithReader writes an upgrade checkpoint with
 // the same conflict and read-back checks as the AdminOps apply path. Omitting
 // a field from an apply cannot reliably clear a value owned by another writer.
 // The write outcome is independent of the subsequent read.
-func MutateAndPatchRollingCheckpointWithReader(
+func MutateAndPatchUpgradeCheckpointWithReader(
 	ctx context.Context,
 	reader client.Reader,
 	c client.Client,
@@ -63,13 +64,7 @@ func MutateAndPatchRollingCheckpointWithReader(
 ) (*openbaov1alpha1.OpenBaoCluster, WriteOutcome, error) {
 	return mutateAdminOpsStatus(ctx, reader, c, observed, mutate, func(current, desired *openbaov1alpha1.OpenBaoCluster) error {
 		next := current.DeepCopy()
-		next.Status.Upgrade = desired.Status.Upgrade
-		if requests := desired.Status.UpgradeRequests; requests != nil {
-			if next.Status.UpgradeRequests == nil {
-				next.Status.UpgradeRequests = &openbaov1alpha1.UpgradeRequestStatus{}
-			}
-			next.Status.UpgradeRequests.LastHandledRetry = requests.LastHandledRetry
-		}
+		copyUpgradeStatus(&next.Status, &desired.Status)
 		patch := client.MergeFromWithOptions(current, client.MergeFromWithOptimisticLock{})
 		return c.Status().Patch(ctx, next, patch, client.FieldOwner(constants.FieldOwnerAdminOpsStatus))
 	})
@@ -98,19 +93,8 @@ func mutateAdminOpsStatus(
 
 	key, uid := client.ObjectKeyFromObject(observed), observed.UID
 	read := func() (*openbaov1alpha1.OpenBaoCluster, error) {
-		var current openbaov1alpha1.OpenBaoCluster
-		if err := reader.Get(ctx, key, &current); err != nil {
-			return nil, err
-		}
-		if current.UID != uid {
-			return nil, fmt.Errorf("cluster UID changed")
-		}
-		if current.ResourceVersion == "" {
-			return nil, fmt.Errorf("cluster resource version is missing")
-		}
-		return &current, nil
+		return readStatusTarget(ctx, reader, key, uid)
 	}
-
 	var outcome WriteOutcome
 	if err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		outcome = NotWritten
@@ -141,4 +125,18 @@ func mutateAdminOpsStatus(
 		return nil, WriteAccepted, fmt.Errorf("failed to get cluster %s/%s after adminops status write: %w", key.Namespace, key.Name, err)
 	}
 	return updated, WriteAccepted, nil
+}
+
+func readStatusTarget(ctx context.Context, reader client.Reader, key client.ObjectKey, uid types.UID) (*openbaov1alpha1.OpenBaoCluster, error) {
+	var current openbaov1alpha1.OpenBaoCluster
+	if err := reader.Get(ctx, key, &current); err != nil {
+		return nil, err
+	}
+	if current.UID != uid {
+		return nil, fmt.Errorf("cluster UID changed")
+	}
+	if current.ResourceVersion == "" {
+		return nil, fmt.Errorf("cluster resource version is missing")
+	}
+	return &current, nil
 }

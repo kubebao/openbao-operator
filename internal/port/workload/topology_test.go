@@ -1,146 +1,66 @@
 package workload
 
 import (
-	"slices"
 	"testing"
 
-	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
+	appsv1 "k8s.io/api/apps/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
+	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
+
+	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 )
 
-func TestBlueGreenActiveRevision_SwitchesInCleanup(t *testing.T) {
-	cluster := &openbaov1alpha1.OpenBaoCluster{
-		Spec: openbaov1alpha1.OpenBaoClusterSpec{
-			Version:  "2.5.0",
-			Image:    "openbao/openbao:2.5.0",
-			Replicas: 3,
-			Upgrade: &openbaov1alpha1.UpgradeConfig{
-				Strategy: openbaov1alpha1.UpdateStrategyBlueGreen,
-			},
-		},
-		Status: openbaov1alpha1.OpenBaoClusterStatus{
-			BlueGreen: &openbaov1alpha1.BlueGreenStatus{
-				BlueRevision:  "blue-rev",
-				GreenRevision: "green-rev",
-				Phase:         openbaov1alpha1.PhaseCleanup,
-			},
-		},
+func TestServingVoterIdentityOutlivesStrategy(t *testing.T) {
+	const promoted = "promoted"
+	c := &openbaov1alpha1.OpenBaoCluster{}
+	c.Name = "bao"
+	c.Status.Initialized = true
+	c.Status.AcceptedUpgradeStrategy = openbaov1alpha1.UpdateStrategyRollingUpdate
+	c.Status.SetServingVoters(&openbaov1alpha1.VoterPoolIdentity{Revision: promoted})
+	if got := StableVoterStatefulSetName(c); got != "bao-promoted" {
+		t.Fatalf("rolling after promotion selected %s", got)
 	}
-
-	if got := ResolveVoterTopology(cluster).ActiveRevision; got != "green-rev" {
-		t.Fatalf("expected green revision in cleanup phase, got %q", got)
+	c.Status.BlueGreen = &openbaov1alpha1.BlueGreenStatus{Phase: openbaov1alpha1.PhaseIdle, BlueRevision: promoted}
+	if !ServingPoolKnown(c) || StableVoterPodName(c, 1) != "bao-promoted-1" {
+		t.Fatal("failed to retain the serving identity")
 	}
-
-	cluster.Status.BlueGreen.Phase = openbaov1alpha1.PhaseDemotingBlue
-	if got := ResolveVoterTopology(cluster).ActiveRevision; got != "blue-rev" {
-		t.Fatalf("expected blue revision before cleanup phase, got %q", got)
-	}
-
-	cluster.Status.BlueGreen.BlueRevision = ""
-	cluster.Status.BlueGreen.Phase = openbaov1alpha1.PhaseCleanup
-	if got := ResolveVoterTopology(cluster).ActiveRevision; got != "green-rev" {
-		t.Fatalf("expected green revision in cleanup after unrevisioned Blue, got %q", got)
+	c.Status.BlueGreen.GreenRevision = "candidate"
+	if ServingPoolKnown(c) || StableVoterRevision(c) != promoted {
+		t.Fatal("an incomplete switch cannot redirect traffic or permit reconciliation")
 	}
 }
 
-func TestResolveVoterTopology(t *testing.T) {
-	if got := ResolveVoterTopology(nil); got != (VoterTopology{}) {
-		t.Fatalf("nil cluster: got %+v", got)
+func TestReaderObservationDoesNotAuthorizeRecovery(t *testing.T) {
+	c := &openbaov1alpha1.OpenBaoCluster{}
+	c.Namespace, c.Name, c.UID = "ns", "reader-proof", "cluster"
+	sts := &appsv1.StatefulSet{}
+	sts.Namespace, sts.Name = c.Namespace, resourceidentity.ReadReplicaStatefulSetName(c)
+	sts.UID, sts.ResourceVersion = "readers", "1"
+	sts.OwnerReferences = []metav1.OwnerReference{*metav1.NewControllerRef(c, openbaov1alpha1.GroupVersion.WithKind("OpenBaoCluster"))}
+	sts.Annotations = map[string]string{constants.AnnotationOpenBaoOwnerUID: string(c.UID)}
+	sts.Spec.ServiceName = resourceidentity.HeadlessServiceName(c)
+	const pool = constants.LabelValueOpenBaoWorkloadPoolReadReplica
+	sts.Spec.Template.Labels = map[string]string{constants.LabelOpenBaoWorkloadPool: pool}
+	for _, size := range []int32{-1, 0, 1} {
+		sts.Spec.Replicas = &size
+		if IsReaderSet(c, sts) != (size >= 0) || InstalledPool(c, sts, pool) != (size > 0) {
+			t.Fatalf("unexpected reader identity or recovery decision at size %d", size)
+		}
 	}
-
-	t.Setenv(constants.EnvOpenBaoImageRepo, "registry.example/bao")
-	initial := OpenBaoClusterRevision("2.5.0", "registry.example/bao:2.5.0", 3)
-	explicit := OpenBaoClusterRevision("2.5.0", "example/bao:custom", 3)
-	for _, test := range []struct {
-		name     string
-		accepted openbaov1alpha1.UpdateStrategyType
-		image    string
-		status   *openbaov1alpha1.BlueGreenStatus
-		want     VoterTopology
-	}{
-		{
-			name: "derive initial Blue with the configured repository",
-			want: VoterTopology{BlueGreen: true, BlueRevision: initial, ActiveRevision: initial},
-		},
-		{
-			name:  "trim explicit image before deriving initial Blue",
-			image: " example/bao:custom ",
-			want:  VoterTopology{BlueGreen: true, BlueRevision: explicit, ActiveRevision: explicit},
-		},
-		{
-			name:     "pending strategy switch keeps the original rolling workload",
-			accepted: openbaov1alpha1.UpdateStrategyRollingUpdate,
-			want:     VoterTopology{},
-		},
-		{
-			name:   "recorded empty Blue keeps the original name",
-			status: &openbaov1alpha1.BlueGreenStatus{BlueRevision: " ", BlueControllerRevision: " controller "},
-			want:   VoterTopology{BlueGreen: true, ControllerRevision: "controller"},
-		},
-		{
-			name: "empty Green keeps Blue during cleanup",
-			status: &openbaov1alpha1.BlueGreenStatus{
-				Phase: openbaov1alpha1.PhaseCleanup, BlueRevision: " blue ", GreenRevision: " ", BlueControllerRevision: "controller",
-			},
-			want: VoterTopology{BlueGreen: true, BlueRevision: "blue", ActiveRevision: "blue"},
-		},
-		{
-			name:     "rolling retains recorded Blue",
-			accepted: openbaov1alpha1.UpdateStrategyRollingUpdate,
-			status:   &openbaov1alpha1.BlueGreenStatus{BlueRevision: " blue "},
-			want:     VoterTopology{BlueRevision: "blue", ActiveRevision: "blue"},
-		},
-		{
-			name:     "rolling ignores a retained controller revision",
-			accepted: openbaov1alpha1.UpdateStrategyRollingUpdate,
-			status:   &openbaov1alpha1.BlueGreenStatus{BlueControllerRevision: "controller"},
-			want:     VoterTopology{},
-		},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			cluster := &openbaov1alpha1.OpenBaoCluster{
-				Spec: openbaov1alpha1.OpenBaoClusterSpec{
-					Version: "2.5.0", Replicas: 3, Image: test.image,
-					Upgrade: &openbaov1alpha1.UpgradeConfig{Strategy: openbaov1alpha1.UpdateStrategyBlueGreen},
-				},
-				Status: openbaov1alpha1.OpenBaoClusterStatus{
-					AcceptedUpgradeStrategy: test.accepted, BlueGreen: test.status,
-				},
-			}
-			if got := ResolveVoterTopology(cluster); got != test.want {
-				t.Fatalf("got %+v, want %+v", got, test.want)
-			}
-		})
+	sts.Spec.Replicas = new(int32)
+	sts.Status.Replicas = 2
+	if ObservedReaders(c, sts) != 2 {
+		t.Fatal("the last running readers still need their identities")
 	}
-}
-
-func TestSurvivingPoolNames(t *testing.T) {
-	const reader = "cluster-read"
-	for _, test := range []struct {
-		name   string
-		status *openbaov1alpha1.BlueGreenStatus
-		want   []string
-	}{
-		{name: "no recorded revisions", want: []string{reader}},
-		{name: "idle", status: &openbaov1alpha1.BlueGreenStatus{Phase: openbaov1alpha1.PhaseIdle, BlueRevision: "blue"},
-			want: []string{reader}},
-		{name: "Green before cutover", want: []string{reader, "cluster-green"},
-			status: &openbaov1alpha1.BlueGreenStatus{Phase: openbaov1alpha1.PhaseDeployingGreen, BlueRevision: "blue", GreenRevision: "green"}},
-		{name: "Blue during cleanup", want: []string{reader, "cluster-blue"},
-			status: &openbaov1alpha1.BlueGreenStatus{Phase: openbaov1alpha1.PhaseCleanup, BlueRevision: "blue", GreenRevision: "green"}},
-		{name: "original voters during cleanup", want: []string{reader, "cluster"},
-			status: &openbaov1alpha1.BlueGreenStatus{Phase: openbaov1alpha1.PhaseCleanup, GreenRevision: "green"}},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			cluster := &openbaov1alpha1.OpenBaoCluster{
-				Spec: openbaov1alpha1.OpenBaoClusterSpec{Version: "2.5.0", Replicas: 3,
-					Upgrade: &openbaov1alpha1.UpgradeConfig{Strategy: openbaov1alpha1.UpdateStrategyBlueGreen}},
-				Status: openbaov1alpha1.OpenBaoClusterStatus{BlueGreen: test.status},
-			}
-			cluster.Name = "cluster"
-			if got := SurvivingPoolNames(cluster); !slices.Equal(got, test.want) {
-				t.Fatalf("got %v, want %v", got, test.want)
-			}
-		})
+	sts.Status.Replicas = 0
+	if ObservedReaders(c, sts) != 0 {
+		t.Fatal("an observed empty pool must release old reader names")
+	}
+	sts.Status.Replicas = 2
+	sts.Annotations = nil
+	if IsReaderSet(c, sts) || ObservedReaders(c, sts) != 0 {
+		t.Fatal("an empty set without the owner annotation cannot establish reader readiness")
 	}
 }

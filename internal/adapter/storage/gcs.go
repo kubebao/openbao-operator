@@ -1,7 +1,3 @@
-// Package storage provides cloud-agnostic object storage interfaces and implementations
-// for backup operations in the OpenBao Operator.
-//
-// This file contains Google Cloud Storage implementation using Go CDK.
 package storage
 
 import (

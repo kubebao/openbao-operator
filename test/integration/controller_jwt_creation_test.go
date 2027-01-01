@@ -19,6 +19,7 @@ import (
 )
 
 func TestControllerJWTMode_CreateContract(t *testing.T) {
+	t.Parallel()
 	c, _, _ := startIsolatedEnv(t, isolatedEnvOptions{
 		crdDirs: []string{filepath.Join("..", "..", "config", "crd", "bases")},
 	})

@@ -2,16 +2,17 @@ package workload
 
 import (
 	"crypto/sha256"
-	"encoding/hex"
+	"encoding/json"
 	"fmt"
+
+	corev1 "k8s.io/api/core/v1"
 )
 
-const revisionLength = 16
-
-// OpenBaoClusterRevision derives a voter revision from the exact inputs supplied
-// by the caller. The encoding and digest length are part of existing StatefulSet
-// names. Callers decide whether to resolve an empty image before hashing.
-func OpenBaoClusterRevision(version, image string, replicas int32) string {
-	sum := sha256.Sum256([]byte(fmt.Sprintf("version=%s\nimage=%s\nreplicas=%d\n", version, image, replicas)))
-	return hex.EncodeToString(sum[:])[:revisionLength]
+// TemplateFingerprint identifies the complete Pod template as observed.
+func TemplateFingerprint(template *corev1.PodTemplateSpec) (string, error) {
+	data, err := json.Marshal(template)
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("%x", sha256.Sum256(data)), nil
 }

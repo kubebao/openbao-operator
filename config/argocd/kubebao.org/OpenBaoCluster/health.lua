@@ -1,83 +1,182 @@
-local hs = {}
-
-if obj.status == nil then
-  hs.status = "Progressing"
-  hs.message = "Waiting for the operator to report status"
-  return hs
+local function waiting(message)
+  return {status = "Progressing", message = message}
 end
 
-local generation = obj.metadata.generation or 0
-if (obj.status.observedGeneration or 0) < generation then
-  hs.status = "Progressing"
-  hs.message = "Waiting for the operator to observe the latest spec"
-  return hs
+local function message(report, fallback)
+  if report and type(report.message) == "string" and report.message ~= "" then
+    return report.message
+  end
+  return fallback
+end
+
+local function positiveInteger(value)
+  return type(value) == "number" and value > 0 and value % 1 == 0
+end
+
+-- A requested pause takes precedence over the last observation.
+local spec = type(obj.spec) == "table" and obj.spec or {}
+if spec.paused == true then
+  return {status = "Suspended", message = "Reconciliation is paused; availability is not being evaluated"}
+end
+local status = obj.status
+if type(status) ~= "table" then
+  return waiting("Waiting for the operator to report status")
+end
+local generation = type(obj.metadata) == "table" and obj.metadata.generation
+if not positiveInteger(generation) or status.observedGeneration ~= generation then
+  return waiting("Waiting for the operator to observe the latest spec")
 end
 
 local conditions = {}
-for _, condition in ipairs(obj.status.conditions or {}) do
-  conditions[condition.type] = condition
-end
-
-local available = conditions.Available
-local availableCurrent = available ~= nil and
-  (available.observedGeneration == nil or available.observedGeneration == generation)
-
--- A paused cluster keeps its last phase, which can be Failed, so report the pause first.
-if availableCurrent and available.status == "Unknown" and available.reason == "Paused" then
-  hs.status = "Suspended"
-  hs.message = available.message or "Reconciliation is paused"
-  return hs
-end
-
--- Degraded reasons that only warn: a cluster that is otherwise ready stays Healthy.
-local warningReasons = { RootTokenStored = true }
-local degraded = conditions.Degraded
-local warning = nil
-if degraded ~= nil and degraded.status == "True" then
-  if not warningReasons[degraded.reason] then
-    hs.status = "Degraded"
-    hs.message = degraded.message
-    return hs
+local invalid = false
+for _, c in ipairs(type(status.conditions) == "table" and status.conditions or {}) do
+  if type(c) ~= "table" or type(c.type) ~= "string" or conditions[c.type] then
+    invalid = true
+  else
+    conditions[c.type] = c
   end
-  warning = degraded.message
 end
 
-if obj.status.phase == "Failed" then
-  hs.status = "Degraded"
-  hs.message = "Cluster phase is Failed"
-  return hs
-end
+-- Even a partial public report rules out the legacy fallback. Older releases
+-- already published reader readiness, serving and Autopilot conditions.
+local legacy = status.voters == nil and status.openbao == nil and
+  not conditions.VoterTemplateCurrent and not conditions.VoterStorageReady and
+  not conditions.ReadReplicaTemplateCurrent and not conditions.ReadReplicasRegistered and
+  not conditions.ReadReplicaStorageReady
 
--- spec.version can start with "v"; the version read from the pods does not.
-local desiredVersion = obj.spec.version
-local currentVersion = obj.status.currentVersion
-local versionReached = currentVersion ~= nil and (currentVersion == desiredVersion or
-  "v" .. currentVersion == desiredVersion or currentVersion == "v" .. desiredVersion)
-
-local readyPhases = { Running = true, BackingUp = true }
-local availableNow = availableCurrent and available.status == "True"
-local ready = availableNow and readyPhases[obj.status.phase]
-if ready and versionReached then
-  hs.status = "Healthy"
-  hs.message = available.message or "Available"
-  if warning ~= nil then
-    hs.message = hs.message .. ". Warning: " .. warning
+local function current(name)
+  local c = conditions[name]
+  if c and c.observedGeneration == generation then
+    return c
   end
-  return hs
 end
 
-hs.status = "Progressing"
-if ready then
-  -- The old voters stay ready until the upgrade starts, so readiness alone does not mean the new version runs.
-  hs.message = "Waiting for the cluster to report version " .. desiredVersion
-  if currentVersion ~= nil then
-    hs.message = hs.message .. "; current version is " .. currentVersion
-  end
-elseif available ~= nil and available.status ~= "True" then
-  hs.message = available.message
-elseif available ~= nil and not availableNow then
-  hs.message = "Waiting for the operator to observe the latest spec"
-else
-  hs.message = "Cluster phase is " .. (obj.status.phase or "not reported")
+local function ready(name)
+  local c = current(name)
+  return c and c.status == "True"
 end
-return hs
+
+local available = current("Available")
+if legacy and conditions.Available and conditions.Available.observedGeneration == nil then
+  available = conditions.Available
+end
+if available and available.status == "Unknown" and available.reason == "Paused" then
+  return {status = "Suspended", message = message(available, "Reconciliation is paused")}
+end
+
+-- Report a confirmed failure even when other observations are missing.
+local degraded = current("Degraded")
+local warning = degraded and degraded.status == "True" and degraded.reason == "RootTokenStored"
+if degraded and degraded.status == "True" and not warning then
+  return {status = "Degraded", message = message(degraded, "The operator reported a failure")}
+end
+local intervention = status.breakGlass
+if type(intervention) == "table" and intervention.active == true then
+  return {status = "Degraded", message = message(intervention, "Manual intervention is required")}
+end
+if legacy and status.phase == "Failed" then
+  return {status = "Degraded", message = "Cluster phase is Failed"}
+end
+if intervention ~= nil and (type(intervention) ~= "table" or
+    intervention.active ~= nil and type(intervention.active) ~= "boolean") then
+  return waiting("Waiting for the operator to report whether intervention is required")
+end
+local clear = degraded and (degraded.status == "False" or warning)
+local legacyWithoutDegraded = legacy and not conditions.Degraded
+if invalid or not (clear or legacyWithoutDegraded) then
+  return waiting("Waiting for the operator to report current cluster health")
+end
+if not available then
+  return waiting("Waiting for the operator to observe the latest spec")
+end
+if available.status ~= "True" then
+  return waiting(message(available, "Waiting for all serving voters to become ready"))
+end
+if legacy and status.phase ~= "Running" and status.phase ~= "BackingUp" then
+  return waiting("Cluster phase is " .. (type(status.phase) == "string" and status.phase or "not reported"))
+end
+
+-- The condition covers preparation, which precedes a change to the running Pods.
+local upgrading = current("Upgrading")
+if (not legacy or conditions.Upgrading) and (not upgrading or upgrading.status ~= "False") then
+  return waiting("Waiting for the upgrade to finish")
+end
+
+local requested = spec.replicas
+local voters = legacy and status or status.voters
+if not positiveInteger(requested) or type(voters) ~= "table" or voters.readyReplicas ~= requested or
+    (not legacy and voters.publishedReplicas ~= nil and voters.publishedReplicas ~= requested) then
+  return waiting("Waiting for the requested voter count")
+end
+
+-- Only legacy status uses the last installed version in place of a Pod observation.
+local desired = spec.version
+local observed = type(status.openbao) == "table" and status.openbao.version
+if legacy then
+  observed = status.currentVersion
+end
+if type(desired) ~= "string" or desired == "" then
+  return waiting("Waiting for the requested version")
+end
+if type(observed) ~= "string" or observed == "" or
+    not (observed == desired or "v" .. observed == desired or observed == "v" .. desired) then
+  local detail = "Waiting for the cluster to report version " .. desired
+  if type(observed) == "string" and observed ~= "" then
+    detail = detail .. (legacy and "; current version is " or ". Observed version is ") .. observed
+  end
+  return waiting(detail)
+end
+
+local function checkReaders(count)
+  if count == nil or count == 0 then
+    return
+  end
+  local readers = status.readReplicas
+  if not positiveInteger(count) or type(readers) ~= "table" or
+      (readers.desiredReplicas ~= nil and readers.desiredReplicas ~= count) or
+      readers.readyReplicas ~= count or not ready("ReadReplicasReady") then
+    return waiting("Waiting for the requested read replicas to become ready")
+  end
+  if not ready("ReadReplicaStorageReady") then
+    return waiting("Waiting for read replica storage to be ready")
+  end
+  if not ready("ReadServingAvailable") then
+    return waiting("Waiting for read replicas to serve traffic")
+  end
+  if readers.registeredReplicas ~= count or not ready("ReadReplicasRegistered") then
+    return waiting("Waiting for the requested read replicas to register with Raft")
+  end
+  -- Autopilot may be unavailable. A current negative observation still blocks the wave.
+  local autopilot = current("ReadReplicasAutopilotHealthy")
+  if (autopilot and autopilot.status == "False") or
+      (readers.healthyReplicas ~= nil and readers.healthyReplicas ~= count) then
+    return waiting("Waiting for Autopilot to report healthy read replicas")
+  end
+end
+
+if not legacy then
+  local template = current("VoterTemplateCurrent")
+  if not template or template.status ~= "True" or voters.updatedReplicas ~= requested then
+    return waiting("Waiting for all voters to use the published template")
+  end
+  if not ready("VoterStorageReady") then
+    return waiting("Waiting for voter storage to be ready")
+  end
+  if spec.readReplicas ~= nil then
+    local pending = checkReaders(type(spec.readReplicas) == "table" and spec.readReplicas.replicas)
+    if pending then
+      return pending
+    end
+  end
+  -- A zero or omitted reader count still needs confirmation that the pool has drained.
+  local readerTemplate = current("ReadReplicaTemplateCurrent")
+  if not readerTemplate or readerTemplate.status ~= "True" then
+    return waiting(message(readerTemplate, "Waiting for read replica changes to finish"))
+  end
+end
+
+local detail = message(available, "Available")
+if warning then
+  detail = detail .. ". Warning: " .. message(degraded, "The operator stores the root token in a Secret")
+end
+return {status = "Healthy", message = detail}

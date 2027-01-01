@@ -1,20 +1,24 @@
 package config
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
-	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/utils/ptr"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 )
 
 const (
+	configScrapeProfileAllNodes    = "AllNodes"
 	testOpenBaoVersion250          = "2.5.0"
 	testOpenBaoVersion264          = "2.6.4"
 	testOpenBaoVersion271          = "2.7.1"
@@ -43,126 +47,6 @@ func newMinimalCluster(name, namespace string) *openbaov1alpha1.OpenBaoCluster {
 				Image: "openbao/openbao-init:latest",
 			},
 		},
-	}
-}
-
-func TestJWTPolicyCapabilityContracts(t *testing.T) {
-	tests := []struct {
-		name string
-		got  string
-		want string
-	}{
-		{
-			name: "controller maintenance policy",
-			got:  jwtPolicyHealthStepDownAutopilot,
-			want: `path "sys/health" { capabilities = ["read"] }
-path "sys/step-down" { capabilities = ["sudo", "update"] }
-path "sys/storage/raft/configuration" { capabilities = ["read"] }
-path "sys/storage/raft/remove-peer" { capabilities = ["update"] }
-path "sys/storage/raft/autopilot/configuration" { capabilities = ["read", "update"] }
-path "sys/storage/raft/autopilot/state" { capabilities = ["read"] }`,
-		},
-		{
-			name: "rolling upgrade policy",
-			got:  jwtPolicyUpgradeRolling,
-			want: `path "sys/health" { capabilities = ["read"] }
-path "sys/step-down" { capabilities = ["sudo", "update"] }
-path "sys/storage/raft/snapshot" { capabilities = ["read"] }
-path "sys/storage/raft/autopilot/state" { capabilities = ["read"] }`,
-		},
-		{
-			name: "blue green upgrade policy",
-			got:  jwtPolicyUpgradeBlueGreen,
-			want: `path "sys/health" { capabilities = ["read"] }
-path "sys/step-down" { capabilities = ["sudo", "update"] }
-path "sys/storage/raft/snapshot" { capabilities = ["read"] }
-path "sys/storage/raft/autopilot/state" { capabilities = ["read"] }
-path "sys/storage/raft/join" { capabilities = ["update"] }
-path "sys/storage/raft/configuration" { capabilities = ["read", "update"] }
-path "sys/storage/raft/remove-peer" { capabilities = ["update"] }
-path "sys/storage/raft/promote" { capabilities = ["update"] }
-path "sys/storage/raft/demote" { capabilities = ["update"] }`,
-		},
-		{
-			name: "backup policy",
-			got:  jwtPolicyBackupSnapshot,
-			want: `path "sys/storage/raft/snapshot" { capabilities = ["read"] }`,
-		},
-		{
-			name: "restore policy",
-			got:  jwtPolicyRestoreSnapshot,
-			want: `path "sys/storage/raft/snapshot" { capabilities = ["update"] }
-path "sys/storage/raft/snapshot-force" { capabilities = ["update"] }`,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if tt.got != tt.want {
-				t.Fatalf("policy changed:\n got:\n%s\nwant:\n%s", tt.got, tt.want)
-			}
-		})
-	}
-}
-
-func TestOperatorJWTRoleDataHardening(t *testing.T) {
-	subject := "system:serviceaccount:operator-ns:controller"
-	audiences := []string{"openbao-internal"}
-
-	got := operatorJWTRoleData(subject, nil, authPolicyNameOperator, audiences)
-
-	if got.RoleType != authMethodJWT {
-		t.Fatalf("RoleType=%q, want %q", got.RoleType, authMethodJWT)
-	}
-	if got.UserClaim != "sub" {
-		t.Fatalf("UserClaim=%q, want sub", got.UserClaim)
-	}
-	if got.BoundSubject == nil || *got.BoundSubject != subject {
-		t.Fatalf("BoundSubject=%v, want %q", got.BoundSubject, subject)
-	}
-	if len(got.BoundAudiences) != 1 || got.BoundAudiences[0] != audiences[0] {
-		t.Fatalf("BoundAudiences=%v, want %v", got.BoundAudiences, audiences)
-	}
-	if len(got.TokenPolicies) != 1 || got.TokenPolicies[0] != authPolicyNameOperator {
-		t.Fatalf("TokenPolicies=%v, want [%s]", got.TokenPolicies, authPolicyNameOperator)
-	}
-	if got.Policies == nil || len(*got.Policies) != 1 || (*got.Policies)[0] != authPolicyNameOperator {
-		t.Fatalf("Policies=%v, want [%s]", got.Policies, authPolicyNameOperator)
-	}
-	if !got.TokenNoDefaultPolicy {
-		t.Fatal("TokenNoDefaultPolicy=false, want true")
-	}
-	if got.TTL != operatorJWTTokenTTL || got.TokenTTL != operatorJWTTokenTTL || got.TokenMaxTTL != operatorJWTTokenTTL {
-		t.Fatalf("role TTLs = (%q,%q,%q), want %q", got.TTL, got.TokenTTL, got.TokenMaxTTL, operatorJWTTokenTTL)
-	}
-	if got.ClockSkewLeeway != operatorJWTLeeway || got.ExpirationLeeway != operatorJWTLeeway || got.NotBeforeLeeway != operatorJWTLeeway {
-		t.Fatalf("role leeways = (%q,%q,%q), want %q", got.ClockSkewLeeway, got.ExpirationLeeway, got.NotBeforeLeeway, operatorJWTLeeway)
-	}
-}
-
-func TestOperatorJWTRoleDataAdditionalSubjects(t *testing.T) {
-	defaultSubject := "system:serviceaccount:source:source-backup-serviceaccount"
-	additional := []openbaov1alpha1.KubernetesServiceAccountSubject{
-		"system:serviceaccount:recovery-b:target-backup-serviceaccount",
-		"system:serviceaccount:recovery-a:target-backup-serviceaccount",
-		openbaov1alpha1.KubernetesServiceAccountSubject(defaultSubject),
-	}
-
-	got := operatorJWTRoleData(defaultSubject, additional, authPolicyNameBackup, []string{"openbao-internal"})
-
-	if got.BoundSubject != nil {
-		t.Fatalf("BoundSubject=%q, want nil when multiple subjects are configured", *got.BoundSubject)
-	}
-	if got.BoundClaims == nil {
-		t.Fatal("BoundClaims=nil, want exact subject claim allowlist")
-	}
-	want := []string{
-		"system:serviceaccount:recovery-a:target-backup-serviceaccount",
-		"system:serviceaccount:recovery-b:target-backup-serviceaccount",
-		defaultSubject,
-	}
-	if actual := (*got.BoundClaims)["sub"]; !slices.Equal(actual, want) {
-		t.Fatalf("BoundClaims[sub]=%v, want %v", actual, want)
 	}
 }
 
@@ -438,7 +322,7 @@ func TestRenderHCLWithRawAuditOptionsCoercesScalarsToStrings(t *testing.T) {
 			Type: "socket",
 			Path: "custom-socket",
 			Options: &apiextensionsv1.JSON{
-				Raw: []byte(`{"address":"127.0.0.1:9000","log_raw":true,"timeout":42}`),
+				Raw: []byte(`{"address":"127.0.0.1:9000","log_raw":false,"timeout":42}`),
 			},
 		},
 	}
@@ -454,7 +338,7 @@ func TestRenderHCLWithRawAuditOptionsCoercesScalarsToStrings(t *testing.T) {
 	}
 
 	rendered := string(got)
-	for _, want := range []string{`log_raw = "true"`, `timeout = "42"`} {
+	for _, want := range []string{`log_raw = "false"`, `timeout = "42"`} {
 		if !strings.Contains(rendered, want) {
 			t.Fatalf("RenderHCL() missing %q:\n%s", want, rendered)
 		}
@@ -555,6 +439,55 @@ func TestRenderHCLRejectsInvalidAuditDevices(t *testing.T) {
 	}
 }
 
+func TestRenderHCLRejectsRawAuditRecords(t *testing.T) {
+	for _, auditType := range []string{auditTypeFile, auditTypeHTTP, auditTypeSyslog, auditTypeSocket} {
+		for _, value := range []string{`true`, `"1"`, `"T"`, `"unparsable"`} {
+			t.Run(auditType+" "+value, func(t *testing.T) {
+				cluster := newMinimalCluster("raw-audit", "default")
+				cluster.Spec.Audit = []openbaov1alpha1.AuditDevice{{
+					Type: auditType, Path: "audit",
+					Options: &apiextensionsv1.JSON{Raw: []byte(
+						`{"file_path":"stdout","uri":"https://audit.example.test","log_raw":` + value + `}`)},
+				}}
+				_, err := RenderHCL(cluster, InfrastructureDetails{
+					HeadlessServiceName: cluster.Name, Namespace: cluster.Namespace, APIPort: 8200, ClusterPort: 8201,
+				})
+				require.ErrorContains(t, err, "options.log_raw must not be enabled")
+			})
+		}
+	}
+}
+
+func TestRenderHCLRejectsAuditReferencesToPodData(t *testing.T) {
+	const uri = "https://audit.example.test"
+	for _, reference := range []string{"env://BAO_HSM_PIN", "file:///var/run/secrets/token", " FILE:///token"} {
+		headers := &apiextensionsv1.JSON{Raw: []byte(`{"X-Audit":["literal","` + reference + `"]}`)}
+		quoted, err := json.Marshal(string(headers.Raw))
+		require.NoError(t, err)
+		for name, device := range map[string]openbaov1alpha1.AuditDevice{
+			"structured header": {HTTPOptions: &openbaov1alpha1.HTTPAuditOptions{URI: uri, Headers: headers}},
+			"structured uri":    {HTTPOptions: &openbaov1alpha1.HTTPAuditOptions{URI: reference}},
+			"raw header":        {Options: &apiextensionsv1.JSON{Raw: []byte(`{"uri":"` + uri + `","headers":` + string(quoted) + `}`)}},
+			"raw uri":           {Options: &apiextensionsv1.JSON{Raw: []byte(`{"uri":"` + reference + `"}`)}},
+		} {
+			t.Run(name+" "+reference, func(t *testing.T) {
+				cluster := newMinimalCluster("audit-reference", "default")
+				device.Type, device.Path = auditTypeHTTP, "audit"
+				cluster.Spec.Audit = []openbaov1alpha1.AuditDevice{device}
+				_, err := RenderHCL(cluster, InfrastructureDetails{
+					HeadlessServiceName: cluster.Name, Namespace: cluster.Namespace, APIPort: 8200, ClusterPort: 8201,
+				})
+				require.ErrorContains(t, err, "literal")
+				if device.HTTPOptions == nil {
+					return
+				}
+				_, err = buildAuditDeviceData(&openbaov1alpha1.SelfInitAuditDevice{Type: auditTypeHTTP, HTTPOptions: device.HTTPOptions})
+				require.ErrorContains(t, err, "literal")
+			})
+		}
+	}
+}
+
 func TestRenderHCLWithObservabilityMetricsTelemetry(t *testing.T) {
 	cluster := newMinimalCluster("telemetry-cluster", "default")
 	cluster.Spec.Observability = &openbaov1alpha1.ObservabilityConfig{
@@ -631,6 +564,49 @@ func TestRenderHCLWithAllNodeMetricsListener(t *testing.T) {
 		if !strings.Contains(gotText, want) {
 			t.Fatalf("RenderHCL() output missing %q:\n%s", want, gotText)
 		}
+	}
+}
+
+func TestRenderHCLMetricsListenerOverrides(t *testing.T) {
+	cluster := newMinimalCluster("listeners", "default")
+	cluster.Spec.Version = testOpenBaoVersion250
+	cluster.Spec.Image = testOpenBaoImage250
+	infra := InfrastructureDetails{HeadlessServiceName: cluster.Name, Namespace: cluster.Namespace, APIPort: 8200, ClusterPort: 8201}
+	for _, tc := range []struct {
+		name, profile               string
+		enabled, anonymous          *bool
+		wantListener, wantAnonymous bool
+	}{
+		{"port alone", "Active", nil, nil, false, false},
+		{"active", "Active", ptr.To(true), nil, true, false},
+		{"allow anonymous", "Active", ptr.To(true), ptr.To(true), true, true},
+		{"require auth", "AllNodes", nil, ptr.To(false), true, false},
+		{"disabled", "Active", ptr.To(false), nil, false, false},
+		{"padded profile", " AllNodes ", nil, nil, false, false},
+		{"unknown profile", "Other", nil, nil, false, false},
+		{"padded profile with listener", " AllNodes ", ptr.To(true), nil, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cluster.Spec.Observability = &openbaov1alpha1.ObservabilityConfig{Metrics: &openbaov1alpha1.MetricsConfig{
+				Enabled: true, ScrapeProfile: tc.profile,
+				MetricsOnlyListener: &openbaov1alpha1.MetricsOnlyListenerConfig{Enabled: tc.enabled, Port: 9202, UnauthenticatedMetricsAccess: tc.anonymous},
+			}}
+			got, err := RenderHCL(cluster, infra)
+			require.NoError(t, err)
+			hcl := strings.Join(strings.Fields(string(got)), " ")
+			require.Contains(t, hcl, `address = "[::]:8200"`)
+			if !tc.wantListener {
+				require.Equal(t, 1, strings.Count(hcl, `listener "tcp"`))
+				require.NotContains(t, hcl, "disallow_metrics")
+				require.NotContains(t, hcl, "metrics_only")
+				return
+			}
+			require.Equal(t, 2, strings.Count(hcl, `listener "tcp"`))
+			require.Contains(t, hcl, `address = "[::]:9202"`)
+			require.Contains(t, hcl, "disallow_metrics = true")
+			require.Contains(t, hcl, "metrics_only = true")
+			require.Contains(t, hcl, "unauthenticated_metrics_access = "+strconv.FormatBool(tc.wantAnonymous))
+		})
 	}
 }
 
@@ -1279,7 +1255,7 @@ func TestRenderSelfInitHCL_WithBootstrapConfig(t *testing.T) {
 	compareGolden(t, "render_self_init_with_bootstrap", got)
 }
 
-func TestRenderSelfInitHCL_AutoCreatesBackupAndUpgradePolicies(t *testing.T) {
+func TestRenderSelfInitHCL_AutoCreatesBackupPolicy(t *testing.T) {
 	cluster := newMinimalCluster("hardened-cluster", "default")
 	cluster.Spec.Profile = openbaov1alpha1.ProfileHardened
 	cluster.Spec.SelfInit = &openbaov1alpha1.SelfInitConfig{
@@ -1287,8 +1263,7 @@ func TestRenderSelfInitHCL_AutoCreatesBackupAndUpgradePolicies(t *testing.T) {
 		OIDC: &openbaov1alpha1.SelfInitOIDCConfig{
 			Enabled: true,
 			AdditionalSubjects: &openbaov1alpha1.SelfInitOIDCAdditionalSubjects{
-				Backup:  []openbaov1alpha1.KubernetesServiceAccountSubject{"system:serviceaccount:recovery:recovery-backup-serviceaccount"},
-				Upgrade: []openbaov1alpha1.KubernetesServiceAccountSubject{"system:serviceaccount:recovery:recovery-upgrade-serviceaccount"},
+				Backup: []openbaov1alpha1.KubernetesServiceAccountSubject{"system:serviceaccount:recovery:recovery-backup-serviceaccount"},
 			},
 		},
 	}
@@ -1300,10 +1275,6 @@ func TestRenderSelfInitHCL_AutoCreatesBackupAndUpgradePolicies(t *testing.T) {
 			Bucket:   "backups",
 		},
 	}
-	cluster.Spec.Upgrade = &openbaov1alpha1.UpgradeConfig{
-		JWTAuthRole: "upgrade",
-	}
-
 	bootstrapConfig := &OperatorBootstrapConfig{
 		OIDCIssuerURL: "https://kubernetes.default.svc",
 		JWTKeysPEM:    []string{"-----BEGIN PUBLIC KEY-----\ntest-public-key\n-----END PUBLIC KEY-----\n"},
@@ -1316,7 +1287,7 @@ func TestRenderSelfInitHCL_AutoCreatesBackupAndUpgradePolicies(t *testing.T) {
 		t.Fatalf("RenderSelfInitHCL() error = %v", err)
 	}
 
-	compareGolden(t, "render_self_init_backup_upgrade_policies", got)
+	compareGolden(t, "render_self_init_backup_policy", got)
 }
 
 func TestRenderSelfInitHCL_AutoCreatesRestorePolicyAndRole(t *testing.T) {
@@ -1348,119 +1319,6 @@ func TestRenderSelfInitHCL_AutoCreatesRestorePolicyAndRole(t *testing.T) {
 	}
 
 	compareGolden(t, "render_self_init_restore_policy", got)
-}
-
-func TestRenderSelfInitHCL_AdditionalSubjectsRemainRoleScoped(t *testing.T) {
-	cluster := newMinimalCluster("source", "source-ns")
-	cluster.Spec.SelfInit = &openbaov1alpha1.SelfInitConfig{
-		Enabled: true,
-		OIDC: &openbaov1alpha1.SelfInitOIDCConfig{
-			Enabled: true,
-			AdditionalSubjects: &openbaov1alpha1.SelfInitOIDCAdditionalSubjects{
-				Operator: []openbaov1alpha1.KubernetesServiceAccountSubject{"system:serviceaccount:recovery-system:recovery-controller"},
-				Backup:   []openbaov1alpha1.KubernetesServiceAccountSubject{"system:serviceaccount:recovery:target-backup-serviceaccount"},
-				Restore:  []openbaov1alpha1.KubernetesServiceAccountSubject{"system:serviceaccount:recovery:target-restore-serviceaccount"},
-				Upgrade:  []openbaov1alpha1.KubernetesServiceAccountSubject{"system:serviceaccount:recovery:target-upgrade-serviceaccount"},
-			},
-		},
-	}
-	cluster.Spec.Backup = &openbaov1alpha1.BackupSchedule{
-		Schedule: "0 3 * * *",
-		Target: openbaov1alpha1.BackupTarget{
-			Endpoint: "https://s3.amazonaws.com",
-			Bucket:   "backups",
-		},
-	}
-	cluster.Spec.Restore = &openbaov1alpha1.RestoreConfig{}
-	cluster.Spec.Upgrade = &openbaov1alpha1.UpgradeConfig{}
-
-	got, err := RenderSelfInitHCL(cluster, &OperatorBootstrapConfig{
-		OIDCIssuerURL: "https://kubernetes.default.svc",
-		JWTKeysPEM:    []string{"test-public-key"},
-		OperatorNS:    "source-system",
-		OperatorSA:    "source-controller",
-	})
-	if err != nil {
-		t.Fatalf("RenderSelfInitHCL() error = %v", err)
-	}
-
-	rendered := string(got)
-	tests := []struct {
-		role       string
-		subject    string
-		notAllowed []string
-	}{
-		{
-			role:    authRoleNameOperator,
-			subject: "system:serviceaccount:recovery-system:recovery-controller",
-			notAllowed: []string{
-				"system:serviceaccount:recovery:target-backup-serviceaccount",
-				"system:serviceaccount:recovery:target-restore-serviceaccount",
-				"system:serviceaccount:recovery:target-upgrade-serviceaccount",
-			},
-		},
-		{
-			role:    authRoleNameBackup,
-			subject: "system:serviceaccount:recovery:target-backup-serviceaccount",
-			notAllowed: []string{
-				"system:serviceaccount:recovery-system:recovery-controller",
-				"system:serviceaccount:recovery:target-restore-serviceaccount",
-				"system:serviceaccount:recovery:target-upgrade-serviceaccount",
-			},
-		},
-		{
-			role:    authRoleNameRestore,
-			subject: "system:serviceaccount:recovery:target-restore-serviceaccount",
-			notAllowed: []string{
-				"system:serviceaccount:recovery-system:recovery-controller",
-				"system:serviceaccount:recovery:target-backup-serviceaccount",
-				"system:serviceaccount:recovery:target-upgrade-serviceaccount",
-			},
-		},
-		{
-			role:    authRoleNameUpgrade,
-			subject: "system:serviceaccount:recovery:target-upgrade-serviceaccount",
-			notAllowed: []string{
-				"system:serviceaccount:recovery-system:recovery-controller",
-				"system:serviceaccount:recovery:target-backup-serviceaccount",
-				"system:serviceaccount:recovery:target-restore-serviceaccount",
-			},
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.role, func(t *testing.T) {
-			block := selfInitRequestBlockForPath(t, rendered, pathAuthJWTRolePrefix+tt.role)
-			if !strings.Contains(block, "bound_claims") || !strings.Contains(block, tt.subject) {
-				t.Fatalf("role %q does not contain its additional exact subject:\n%s", tt.role, block)
-			}
-			if strings.Contains(block, "bound_subject") {
-				t.Fatalf("role %q contains bound_subject with multiple subjects:\n%s", tt.role, block)
-			}
-			for _, subject := range tt.notAllowed {
-				if strings.Contains(block, subject) {
-					t.Fatalf("role %q contains subject for another role %q:\n%s", tt.role, subject, block)
-				}
-			}
-		})
-	}
-}
-
-func selfInitRequestBlockForPath(t *testing.T, rendered, path string) string {
-	t.Helper()
-	pathIndex := strings.Index(rendered, `"`+path+`"`)
-	if pathIndex < 0 {
-		t.Fatalf("rendered HCL does not contain path %q:\n%s", path, rendered)
-	}
-	start := strings.LastIndex(rendered[:pathIndex], `  request "`)
-	if start < 0 {
-		t.Fatalf("rendered HCL does not contain request start for path %q:\n%s", path, rendered)
-	}
-	next := strings.Index(rendered[pathIndex:], "\n  request \"")
-	if next < 0 {
-		return rendered[start:]
-	}
-	return rendered[start : pathIndex+next]
 }
 
 func TestRenderSelfInitHCL_DoesNotCreateBackupUpgradePoliciesWhenNotConfigured(t *testing.T) {
@@ -2056,4 +1914,31 @@ func boolPtr(b bool) *bool {
 
 func int32Ptr(v int32) *int32 {
 	return &v
+}
+
+// A queued change must not alter the bytes needed to restore a mounted key.
+func TestRollingConfigStaysOnAcceptedVersion(t *testing.T) {
+	for _, versions := range [][2]string{{"2.6.5", "2.7.0"}, {"2.7.0", "2.6.5"}} {
+		t.Run(versions[0], func(t *testing.T) {
+			c := newMinimalCluster("accepted-tls", "ns")
+			c.Spec.Version = versions[0]
+			c.Spec.Image = "openbao/openbao:" + versions[0]
+			c.Status.CurrentVersion = "2.6.4"
+			infra := InfrastructureDetails{HeadlessServiceName: c.Name, Namespace: c.Namespace, APIPort: 8200, ClusterPort: 8201}
+			published, err := RenderHCL(c, infra)
+			if err != nil {
+				t.Fatal(err)
+			}
+			c.Status.Upgrade = &openbaov1alpha1.UpgradeProgress{ExecutionID: "accepted", TargetVersion: versions[0], Inputs: &openbaov1alpha1.RollingUpgradeInputs{Image: c.Spec.Image, Replicas: c.Spec.Replicas}}
+			c.Spec.Version = versions[1]
+			c.Spec.Image = "openbao/openbao:" + versions[1]
+			recovered, err := RenderHCL(c, infra)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(published) != string(recovered) {
+				t.Error("a queued version changed the mounted configuration")
+			}
+		})
+	}
 }

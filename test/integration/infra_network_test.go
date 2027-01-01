@@ -4,6 +4,7 @@
 package integration
 
 import (
+	"context"
 	"testing"
 
 	"github.com/go-logr/logr"
@@ -13,9 +14,12 @@ import (
 	networkingv1 "k8s.io/api/networking/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
@@ -254,6 +258,87 @@ func TestInfraNetwork_ExternalService_CreatesAndDeletes(t *testing.T) {
 	}
 }
 
+func TestInfraNetwork_ActiveMetricsListenerChangesPort(t *testing.T) {
+	ensureDefaultAdmissionPoliciesApplied(t)
+	cluster := newMinimalClusterObj(newTestNamespace(t), "observed")
+	cluster.Spec.Version, cluster.Spec.Image = testOpenBaoVersion250, testOpenBaoImage250
+	cluster.Spec.Observability = &openbaov1alpha1.ObservabilityConfig{
+		Metrics: &openbaov1alpha1.MetricsConfig{Enabled: true, ScrapeProfile: "Active"},
+	}
+	require.NoError(t, k8sClient.Create(ctx, cluster))
+	manager := networkingmanager.NewManager(newControllerClient(t), k8sScheme, "openbao-operator-system", constants.PlatformKubernetes)
+	key := client.ObjectKey{Namespace: cluster.Namespace, Name: "observed-metrics"}
+	monitor := &unstructured.Unstructured{}
+	monitor.SetAPIVersion("monitoring.coreos.com/v1")
+	monitor.SetKind("ServiceMonitor")
+	require.NoError(t, manager.Reconcile(ctx, logr.Discard(), cluster))
+	var first *corev1.Service
+	var monitorUID types.UID
+	checkScrape := func(port int32, target string) {
+		t.Helper()
+		svc := &corev1.Service{}
+		require.NoError(t, k8sClient.Get(ctx, key, svc))
+		require.Equal(t, "true", svc.Spec.Selector["openbao-active"])
+		require.False(t, svc.Spec.PublishNotReadyAddresses)
+		// A stale entry can survive a port change in a server-side apply list.
+		require.Equal(t, []corev1.ServicePort{{
+			Name: "https-metrics", Protocol: corev1.ProtocolTCP, Port: port, TargetPort: intstr.FromString(target),
+		}}, svc.Spec.Ports)
+		require.NoError(t, k8sClient.Get(ctx, key, monitor))
+		endpoints, found, err := unstructured.NestedSlice(monitor.Object, "spec", "endpoints")
+		require.NoError(t, err)
+		require.True(t, found)
+		require.Len(t, endpoints, 1)
+		endpoint, ok := endpoints[0].(map[string]any)
+		require.True(t, ok)
+		require.Equal(t, "https-metrics", endpoint["port"])
+
+		if first == nil {
+			first, monitorUID = svc, monitor.GetUID()
+			require.NotEmpty(t, first.UID)
+			require.NotEmpty(t, first.Spec.ClusterIPs)
+			require.NotContains(t, first.Spec.ClusterIPs, "None")
+			require.NotEmpty(t, monitorUID)
+			return
+		}
+		require.Equal(t, first.UID, svc.UID)
+		require.Equal(t, first.Spec.ClusterIPs, svc.Spec.ClusterIPs)
+		require.Equal(t, first.Spec.Selector, svc.Spec.Selector)
+		require.Equal(t, monitorUID, monitor.GetUID())
+	}
+	configure := func(listener, scrape bool) {
+		t.Helper()
+		current := &openbaov1alpha1.OpenBaoCluster{}
+		require.NoError(t, k8sClient.Get(ctx, client.ObjectKeyFromObject(cluster), current))
+		require.Equal(t, cluster.UID, current.UID)
+		current.Spec.Observability.Metrics.MetricsOnlyListener = &openbaov1alpha1.MetricsOnlyListenerConfig{
+			Enabled: ptr.To(listener), Port: 9202,
+		}
+		current.Spec.Observability.Metrics.ServiceMonitor = &openbaov1alpha1.ServiceMonitorConfig{Enabled: scrape}
+		require.NoError(t, k8sClient.Update(ctx, current))
+		require.NoError(t, manager.Reconcile(ctx, logr.Discard(), current))
+	}
+
+	checkScrape(8200, "api")
+	configure(true, true)
+	checkScrape(9202, "metrics")
+	configure(false, true)
+	checkScrape(8200, "api")
+	configure(true, true)
+	checkScrape(9202, "metrics")
+
+	// Disable only the monitor. The dedicated listener is still requested.
+	configure(true, false)
+	for _, obj := range []client.Object{&corev1.Service{}, monitor} {
+		err := k8sClient.Get(ctx, key, obj)
+		require.True(t, apierrors.IsNotFound(err), "get %T: %v", obj, err)
+		var status *apierrors.StatusError
+		require.ErrorAs(t, err, &status)
+		require.NotNil(t, status.ErrStatus.Details)
+		require.Equal(t, key.Name, status.ErrStatus.Details.Name)
+	}
+}
+
 func TestInfraNetwork_Ingress_CreatesAndDeletes(t *testing.T) {
 	namespace := newTestNamespace(t)
 
@@ -288,6 +373,18 @@ func TestInfraNetwork_Ingress_CreatesAndDeletes(t *testing.T) {
 	if err := k8sClient.Get(ctx, types.NamespacedName{Namespace: namespace, Name: cluster.Name}, ing); err != nil {
 		t.Fatalf("expected Ingress to exist: %v", err)
 	}
+	require.Equal(t, []networkingv1.IngressTLS{{
+		Hosts: []string{"bao.example.local"}, SecretName: resourceidentity.TLSServerSecretName(cluster),
+	}}, ing.Spec.TLS)
+	require.Len(t, ing.Spec.Rules, 1)
+	require.Equal(t, "bao.example.local", ing.Spec.Rules[0].Host)
+	require.NotNil(t, ing.Spec.Rules[0].HTTP)
+	require.Len(t, ing.Spec.Rules[0].HTTP.Paths, 1)
+	backend := ing.Spec.Rules[0].HTTP.Paths[0].Backend.Service
+	require.NotNil(t, backend)
+	require.Equal(t, cluster.Name+"-public", backend.Name)
+	serviceKey := types.NamespacedName{Namespace: namespace, Name: backend.Name}
+	require.NoError(t, k8sClient.Get(ctx, serviceKey, &corev1.Service{}), "the Ingress needs a Service behind it")
 
 	// Disable ingress and ensure deletion.
 	cluster.Spec.Ingress.Enabled = false
@@ -352,6 +449,72 @@ func TestInfraNetwork_HTTPRoute_CreatesAndDeletes(t *testing.T) {
 		t.Fatalf("expected HTTPRoute to be deleted")
 	} else if !apierrors.IsNotFound(err) {
 		t.Fatalf("get HTTPRoute: %v", err)
+	}
+}
+
+// Clients keep one route and one Service while the voters change version.
+func TestInfraNetwork_GatewayRoutingDuringRollingUpgrade(t *testing.T) {
+	for _, tt := range []struct {
+		name, suffix string
+		passthrough  bool
+	}{
+		{name: "HTTPRoute", suffix: infraHTTPRouteSuffix},
+		{name: "TLSRoute", suffix: infraTLSRouteSuffix, passthrough: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			namespace := newTestNamespace(t)
+			cluster := newMinimalClusterObj(namespace, "infra-gateway-upgrade")
+			cluster.Spec.Gateway = &openbaov1alpha1.GatewayConfig{
+				Enabled: true, TLSPassthrough: tt.passthrough, Hostname: "bao.example.local",
+				GatewayRef: openbaov1alpha1.GatewayReference{Name: "traefik-gateway"},
+			}
+			require.NoError(t, k8sClient.Create(ctx, cluster))
+			createTLSSecret(t, namespace, cluster.Name)
+			from, target := cluster.Spec.Version, "2.7.4"
+			manager := networkingmanager.NewManager(newControllerClient(t), k8sScheme, "openbao-operator-system", constants.PlatformKubernetes)
+
+			type routing struct {
+				routeUID, serviceUID               types.UID
+				routeGeneration, serviceGeneration int64
+				routeSpec                          any
+				serviceSpec                        corev1.ServiceSpec
+			}
+			reconcile := func(change func(*openbaov1alpha1.OpenBaoClusterStatus)) routing {
+				t.Helper()
+				updateClusterStatus(t, cluster, change)
+				require.NoError(t, k8sClient.Get(ctx, client.ObjectKeyFromObject(cluster), cluster))
+				require.NoError(t, manager.Reconcile(ctx, logr.Discard(), cluster))
+				service := &corev1.Service{}
+				require.NoError(t, k8sClient.Get(ctx, client.ObjectKey{Namespace: namespace, Name: cluster.Name + infraPublicServiceSuffix}, service))
+				seen := routing{serviceUID: service.UID, serviceGeneration: service.Generation, serviceSpec: service.Spec}
+				key := client.ObjectKey{Namespace: namespace, Name: cluster.Name + tt.suffix}
+				if tt.passthrough {
+					route := &gatewayv1.TLSRoute{}
+					require.NoError(t, k8sClient.Get(ctx, key, route))
+					seen.routeUID, seen.routeGeneration, seen.routeSpec = route.UID, route.Generation, route.Spec
+				} else {
+					route := &gatewayv1.HTTPRoute{}
+					require.NoError(t, k8sClient.Get(ctx, key, route))
+					seen.routeUID, seen.routeGeneration, seen.routeSpec = route.UID, route.Generation, route.Spec
+				}
+				return seen
+			}
+
+			before := reconcile(func(status *openbaov1alpha1.OpenBaoClusterStatus) {
+				status.Initialized, status.CurrentVersion = true, from
+				status.AcceptedUpgradeStrategy = openbaov1alpha1.UpdateStrategyRollingUpdate
+			})
+			cluster.Spec.Version, cluster.Spec.Image = target, "openbao/openbao:"+target
+			require.NoError(t, k8sClient.Update(ctx, cluster))
+			require.Equal(t, before, reconcile(func(status *openbaov1alpha1.OpenBaoClusterStatus) {
+				status.Upgrade = &openbaov1alpha1.UpgradeProgress{
+					ExecutionID: "upgrade", FromVersion: from, TargetVersion: target, CurrentPartition: 1, CompletedPods: []int32{2},
+				}
+			}), "during the upgrade")
+			require.Equal(t, before, reconcile(func(status *openbaov1alpha1.OpenBaoClusterStatus) {
+				status.CurrentVersion, status.Upgrade = target, nil
+			}), "after the upgrade")
+		})
 	}
 }
 
@@ -427,12 +590,82 @@ func TestInfraNetwork_GatewayCAConfigMap_CreatesUpdatesAndDeletes(t *testing.T) 
 	}
 }
 
-func TestInfraNetwork_BlueGreenExternalService_UsesRevisionSelectorAndCleansStaleServices(t *testing.T) {
+func createLegacyService(t *testing.T, cluster *openbaov1alpha1.OpenBaoCluster, suffix string) *corev1.Service {
+	t.Helper()
+	service := &corev1.Service{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:            cluster.Name + suffix,
+			Namespace:       cluster.Namespace,
+			OwnerReferences: []metav1.OwnerReference{integrationOwnerRef(cluster)},
+		},
+		Spec: corev1.ServiceSpec{
+			Ports: []corev1.ServicePort{{Name: "api", Port: constants.PortAPI, Protocol: corev1.ProtocolTCP}},
+		},
+	}
+	require.NoError(t, k8sClient.Create(ctx, service))
+	return service
+}
+
+func TestInfraNetwork_LegacyServiceDeleteConflictsAfterUpdate(t *testing.T) {
+	ensureDefaultAdmissionPoliciesApplied(t)
+	cluster := newMinimalClusterObj(newTestNamespace(t), "legacy-race")
+	cluster.Spec.Service = &openbaov1alpha1.ServiceConfig{}
+	require.NoError(t, k8sClient.Create(ctx, cluster))
+	blue := createLegacyService(t, cluster, "-public-blue")
+	green := createLegacyService(t, cluster, "-public-green")
+
+	var deletes []string
+	var firstDeleteErr error
+	controller := interceptor.NewClient(newControllerClient(t), interceptor.Funcs{
+		Delete: func(call context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+			deletes = append(deletes, obj.GetName())
+			if obj.GetName() == blue.Name && len(deletes) == 1 {
+				// Keep the UID and owner so only a version precondition can reject the delete.
+				changed := blue.DeepCopy()
+				changed.Annotations = map[string]string{"example.com/change": "concurrent"}
+				require.NoError(t, k8sClient.Update(call, changed))
+				require.Equal(t, blue.UID, changed.UID)
+				require.NotEqual(t, blue.ResourceVersion, changed.ResourceVersion)
+				firstDeleteErr = c.Delete(call, obj, opts...)
+				return firstDeleteErr
+			}
+			return c.Delete(call, obj, opts...)
+		},
+	})
+	manager := networkingmanager.NewManager(controller, k8sScheme, "openbao-operator-system", constants.PlatformKubernetes)
+	err := manager.Reconcile(ctx, logr.Discard(), cluster)
+	require.True(t, apierrors.IsConflict(err), "stale Service delete must conflict: %v", err)
+	require.Equal(t, []string{blue.Name}, deletes)
+	require.True(t, apierrors.IsConflict(firstDeleteErr), "DELETE response: %v", firstDeleteErr)
+	current := &corev1.Service{}
+	require.NoError(t, k8sClient.Get(ctx, client.ObjectKeyFromObject(blue), current))
+	require.Equal(t, blue.UID, current.UID)
+	require.Nil(t, current.DeletionTimestamp)
+	require.Equal(t, "concurrent", current.Annotations["example.com/change"])
+	require.NoError(t, k8sClient.Get(ctx, client.ObjectKeyFromObject(green), current))
+	require.Equal(t, green.UID, current.UID)
+	require.Equal(t, green.ResourceVersion, current.ResourceVersion)
+	require.Nil(t, current.DeletionTimestamp)
+	stable := client.ObjectKey{Namespace: cluster.Namespace, Name: cluster.Name + infraPublicServiceSuffix}
+	require.NoError(t, k8sClient.Get(ctx, stable, current))
+	require.Nil(t, current.DeletionTimestamp)
+	stableUID := current.UID
+
+	require.NoError(t, manager.Reconcile(ctx, logr.Discard(), cluster))
+	require.Equal(t, []string{blue.Name, blue.Name, green.Name}, deletes)
+	require.NoError(t, k8sClient.Get(ctx, stable, current))
+	require.Equal(t, stableUID, current.UID)
+	for _, service := range []*corev1.Service{blue, green} {
+		require.True(t, apierrors.IsNotFound(k8sClient.Get(ctx, client.ObjectKeyFromObject(service), current)))
+	}
+}
+
+func TestInfraNetwork_RetainedVotersUseStableServiceAndRemoveStaleEndpoints(t *testing.T) {
 	namespace := newTestNamespace(t)
 
-	cluster := newMinimalClusterObj(namespace, "infra-bluegreen-service-selector")
+	cluster := newMinimalClusterObj(namespace, "infra-retained-voters")
 	cluster.Spec.Upgrade = &openbaov1alpha1.UpgradeConfig{
-		Strategy: openbaov1alpha1.UpdateStrategyBlueGreen,
+		Strategy: openbaov1alpha1.UpdateStrategyRollingUpdate,
 	}
 	cluster.Spec.Gateway = &openbaov1alpha1.GatewayConfig{
 		Enabled: true,
@@ -447,52 +680,18 @@ func TestInfraNetwork_BlueGreenExternalService_UsesRevisionSelectorAndCleansStal
 	if err := k8sClient.Get(ctx, types.NamespacedName{Namespace: namespace, Name: cluster.Name}, cluster); err != nil {
 		t.Fatalf("get OpenBaoCluster: %v", err)
 	}
-	createTLSSecret(t, namespace, cluster.Name)
 
-	staleBlue := &corev1.Service{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:            cluster.Name + "-public-blue",
-			Namespace:       namespace,
-			OwnerReferences: []metav1.OwnerReference{integrationOwnerRef(cluster)},
-		},
-		Spec: corev1.ServiceSpec{
-			Ports: []corev1.ServicePort{
-				{Name: "api", Port: constants.PortAPI, Protocol: corev1.ProtocolTCP},
-			},
-		},
-	}
-	if err := k8sClient.Create(ctx, staleBlue); err != nil {
-		t.Fatalf("create stale blue Service: %v", err)
-	}
-	staleGreen := &corev1.Service{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:            cluster.Name + "-public-green",
-			Namespace:       namespace,
-			OwnerReferences: []metav1.OwnerReference{integrationOwnerRef(cluster)},
-		},
-		Spec: corev1.ServiceSpec{
-			Ports: []corev1.ServicePort{
-				{Name: "api", Port: constants.PortAPI, Protocol: corev1.ProtocolTCP},
-			},
-		},
-	}
-	if err := k8sClient.Create(ctx, staleGreen); err != nil {
-		t.Fatalf("create stale green Service: %v", err)
-	}
+	staleBlue := createLegacyService(t, cluster, "-public-blue")
+	staleGreen := createLegacyService(t, cluster, "-public-green")
 
-	createUnsealKey(t, cluster)
 	updateClusterStatus(t, cluster, func(status *openbaov1alpha1.OpenBaoClusterStatus) {
 		status.Initialized = true
-		status.BlueGreen = &openbaov1alpha1.BlueGreenStatus{
-			Phase:         openbaov1alpha1.PhasePromoting,
-			BlueRevision:  "blue123",
-			GreenRevision: "green456",
-		}
+		status.AcceptedUpgradeStrategy = openbaov1alpha1.UpdateStrategyRollingUpdate
+		status.SetServingVoters(&openbaov1alpha1.VoterPoolIdentity{Revision: "retained"})
 	})
 
-	controllerClient := newControllerClient(t)
-	spec := newTestStatefulSetSpec(cluster)
-	if err := reconcileClusterResources(ctx, discardLogger(), controllerClient, k8sScheme, cluster, spec); err != nil {
+	manager := networkingmanager.NewManager(newControllerClient(t), k8sScheme, "openbao-operator-system", constants.PlatformKubernetes)
+	if err := manager.Reconcile(ctx, logr.Discard(), cluster); err != nil {
 		t.Fatalf("Reconcile() error = %v", err)
 	}
 
@@ -501,9 +700,7 @@ func TestInfraNetwork_BlueGreenExternalService_UsesRevisionSelectorAndCleansStal
 	if err := k8sClient.Get(ctx, types.NamespacedName{Namespace: namespace, Name: mainSvcName}, mainSvc); err != nil {
 		t.Fatalf("expected main external Service to exist: %v", err)
 	}
-	if mainSvc.Spec.Selector[constants.LabelOpenBaoRevision] != "blue123" {
-		t.Fatalf("expected main Service selector revision=blue123 got %#v", mainSvc.Spec.Selector)
-	}
+	require.Equal(t, resourceidentity.ServicePodSelector(cluster), mainSvc.Spec.Selector)
 
 	if err := k8sClient.Get(ctx, types.NamespacedName{Namespace: namespace, Name: staleBlue.Name}, staleBlue); err == nil {
 		t.Fatalf("expected stale blue Service to be deleted")
@@ -530,33 +727,14 @@ func TestInfraNetwork_BlueGreenExternalService_UsesRevisionSelectorAndCleansStal
 		t.Fatalf("expected HTTPRoute backend %q got %q", mainSvcName, route.Spec.Rules[0].BackendRefs[0].Name)
 	}
 
-	updateClusterStatus(t, cluster, func(status *openbaov1alpha1.OpenBaoClusterStatus) {
-		status.BlueGreen.Phase = openbaov1alpha1.PhaseDemotingBlue
-	})
-	spec = newTestStatefulSetSpec(cluster)
-	if err := reconcileClusterResources(ctx, discardLogger(), controllerClient, k8sScheme, cluster, spec); err != nil {
-		t.Fatalf("Reconcile() during demoting blue error = %v", err)
-	}
-	if err := k8sClient.Get(ctx, types.NamespacedName{Namespace: namespace, Name: mainSvcName}, mainSvc); err != nil {
-		t.Fatalf("get main Service during demoting blue: %v", err)
-	}
-	if mainSvc.Spec.Selector[constants.LabelOpenBaoRevision] != "blue123" {
-		t.Fatalf("expected main Service selector revision=blue123 during demoting blue, got %#v", mainSvc.Spec.Selector)
-	}
-
-	updateClusterStatus(t, cluster, func(status *openbaov1alpha1.OpenBaoClusterStatus) {
-		status.BlueGreen.Phase = openbaov1alpha1.PhaseCleanup
-	})
-	spec = newTestStatefulSetSpec(cluster)
-	if err := reconcileClusterResources(ctx, discardLogger(), controllerClient, k8sScheme, cluster, spec); err != nil {
-		t.Fatalf("Reconcile() during cleanup error = %v", err)
-	}
-	if err := k8sClient.Get(ctx, types.NamespacedName{Namespace: namespace, Name: mainSvcName}, mainSvc); err != nil {
-		t.Fatalf("get main Service during cleanup: %v", err)
-	}
-	if mainSvc.Spec.Selector[constants.LabelOpenBaoRevision] != "green456" {
-		t.Fatalf("expected main Service selector revision=green456 during cleanup, got %#v", mainSvc.Spec.Selector)
-	}
+	// Repair a selector left behind by a previous operator in place.
+	uid := mainSvc.UID
+	mainSvc.Spec.Selector[constants.LabelOpenBaoRevision] = "retired"
+	require.NoError(t, newControllerClient(t).Update(ctx, mainSvc))
+	require.NoError(t, manager.Reconcile(ctx, logr.Discard(), cluster))
+	require.NoError(t, k8sClient.Get(ctx, client.ObjectKeyFromObject(mainSvc), mainSvc))
+	require.Equal(t, uid, mainSvc.UID)
+	require.Equal(t, resourceidentity.ServicePodSelector(cluster), mainSvc.Spec.Selector)
 }
 
 func TestInfraNetwork_TLSRoute_CreatesAndDeletes(t *testing.T) {
@@ -740,5 +918,45 @@ func TestInfraNetwork_BackendTLSPolicy_CreatesAndDeletes(t *testing.T) {
 		t.Fatalf("expected BackendTLSPolicy to be deleted after enabling TLS passthrough")
 	} else if !apierrors.IsNotFound(err) {
 		t.Fatalf("get BackendTLSPolicy: %v", err)
+	}
+}
+
+// Exercise defaulting, ownership and status persistence on the real API.
+// A new API endpoint is not an installed grant even after the spec accepts it.
+func TestInfraNetwork_RepairInstalledPolicies(t *testing.T) {
+	f := newVoterScaleDownFixtureWithSetup(t, 3, func(c *openbaov1alpha1.OpenBaoCluster) {
+		c.Spec.Network = &openbaov1alpha1.NetworkConfig{APIServerEndpointIPs: []string{"192.0.2.23"}}
+	})
+	c := f.cluster
+	key := client.ObjectKeyFromObject(c)
+	require.NoError(t, k8sClient.Get(ctx, key, c))
+	m := networkingmanager.NewManager(f.operator, k8sScheme, "openbao-operator-system", constants.PlatformKubernetes)
+	require.NoError(t, m.Reconcile(ctx, logr.Discard(), c))
+	grants := c.Status.InstalledNetworkGrants()
+	require.NotEmpty(t, grants)
+	require.NoError(t, k8sClient.Status().Update(ctx, c))
+	get := func(name string) *networkingv1.NetworkPolicy {
+		t.Helper()
+		p := &networkingv1.NetworkPolicy{}
+		require.NoError(t, k8sClient.Get(ctx, client.ObjectKey{Namespace: key.Namespace, Name: name}, p))
+		return p
+	}
+	before := []*networkingv1.NetworkPolicy{get(key.Name + "-network-policy"), get(key.Name + "-jobs-network-policy")}
+	for _, p := range before {
+		require.NoError(t, f.operator.Delete(ctx, p))
+	}
+	require.NoError(t, k8sClient.Get(ctx, key, c))
+	c.Spec.Network.APIServerEndpointIPs = append(c.Spec.Network.APIServerEndpointIPs, "192.0.2.24")
+	require.NoError(t, k8sClient.Update(ctx, c))
+	require.NoError(t, k8sClient.Get(ctx, key, c))
+	require.Equal(t, grants, c.Status.InstalledNetworkGrants())
+	require.NoError(t, m.RepairInstallation(ctx, logr.Discard(), c))
+	for _, p := range before {
+		after := get(p.Name)
+		require.NotEqual(t, p.UID, after.UID)
+		require.Equal(t, p.Spec, after.Spec)
+		require.True(t, metav1.IsControlledBy(after, c))
+		require.NoError(t, m.RepairInstallation(ctx, logr.Discard(), c))
+		require.Equal(t, after.ResourceVersion, get(p.Name).ResourceVersion)
 	}
 }

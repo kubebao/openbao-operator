@@ -1,6 +1,6 @@
 ---
 title: Expose OpenBao
-description: Choose Gateway API, Ingress, or a direct Service and keep certificate, DNS, and publication ownership explicit.
+description: Choose a client endpoint, verify TLS and rotate certificates without losing trust between replicas.
 weight: 9
 verifiedBy:
   - internal/app/openbaocluster/statusops/tls_readiness.go
@@ -10,8 +10,9 @@ verifiedBy:
   - config/policy/openbao-validate-openbaocluster.yaml
   - internal/platform/openbaotls/validation.go
   - internal/service/networking/ingress.go
-  - internal/service/networking/service_revision.go
+  - internal/platform/resourceidentity/names.go
   - internal/service/networking/services.go
+  - internal/port/workload/service.go
   - test/e2e/tlskeyexchange/external_test.go
 ---
 
@@ -32,10 +33,14 @@ that path. Ingress remains useful where it is already the platform standard. A d
 parts, but leaves perimeter policy to the load balancer and network. Configure one managed edge path unless you have a
 deliberate reason to publish both Gateway and Ingress; admission does not make them mutually exclusive.
 
-The main client Service is `<cluster>-public`. With RollingUpdate, it can select voters and configured steady read
-replicas; OpenBao serves eligible reads locally and forwards writes to the active leader. BlueGreen revision scoping
-currently excludes steady read replicas from this Service. The operator does not create a second Gateway or Ingress
-route for the opt-in dedicated read-replica Service.
+For an internal client, set `spec.service.type: ClusterIP`. The operator creates `<cluster>-public` when you
+set `spec.service`. Enabling Gateway or Ingress also creates it, except on restore targets. The suffix
+`-public` does not mean that the Service has an external address. The headless Service `<cluster>` publishes
+addresses for peer discovery even when Pods are not ready.
+
+The main client Service, `<cluster>-public`, selects voters and configured read replicas. OpenBao can serve
+eligible reads locally and forwards writes to the active leader. The operator does not create a second
+Gateway or Ingress route for the optional [read-replica Service](../read-replicas/#choose-the-endpoint).
 
 Use `spec.service.ipFamilyPolicy` and `spec.service.ipFamilies` to select the main Service's IP families. The dedicated
 read Service has the same fields under `spec.readReplicas.service`. See [IPv6 and dual-stack networking](../network/#use-ipv6-and-dual-stack-networks)
@@ -160,12 +165,17 @@ openssl pkey -in server-export.key -provparam ml-dsa.output_formats=seed-only -o
 If Kubernetes accepts the Secret with a key parsing warning, check the `TLSReady` condition and verify the
 certificate on a fresh handshake.
 
-To replace the CA, update trust before replacing the certificate.
+### Rotate certificates
+
+For `External` TLS, have the issuer or Secret owner stage the replacement. Check the names, expiry date
+and matching private key before you change the server Secret. For a leaf renewal under an unchanged CA,
+use step 2. For a CA replacement, complete all three steps.
 
 1. Put a trust bundle that includes both the current and replacement CAs in the `ca.crt` key of both Secrets.
    Update any separately configured client or proxy trust stores.
 2. Replace the serving certificate and its private key together. Verify the replacement chain on a fresh handshake
-   against each replica and check that probes and day-2 clients can connect.
+   against each replica and check that probes, the operator and application clients can connect.
+   Stop if any listener still presents the old certificate or a connection fails.
 3. After verifying the replacement chain, remove the old CA from both Secrets and the client trust stores.
    Check new connections with the replacement CA.
 

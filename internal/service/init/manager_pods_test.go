@@ -26,17 +26,17 @@ func TestReconcileSelfInitRequiresVerifiedBootstrapVoter(t *testing.T) {
 		wantComplete bool
 	}{
 		{name: "owned unrevisioned voter", wantComplete: true},
-		{name: "owned BlueGreen voter", baseRevision: "blue", wantComplete: true},
+		{name: "owned retained voter", baseRevision: "retained", wantComplete: true},
 		{
-			name:         "ready BlueGreen voter reports sealed",
-			baseRevision: "blue",
+			name:         "ready retained voter reports sealed",
+			baseRevision: "retained",
 			change: func(_ *openbaov1alpha1.OpenBaoCluster, _ *appsv1.StatefulSet, pod *corev1.Pod) {
 				pod.Labels[portopenbao.LabelSealed] = "true"
 			},
 		},
 		{
-			name:         "ready BlueGreen voter without registration",
-			baseRevision: "blue",
+			name:         "ready retained voter without registration",
+			baseRevision: "retained",
 			change: func(_ *openbaov1alpha1.OpenBaoCluster, _ *appsv1.StatefulSet, pod *corev1.Pod) {
 				delete(pod.Labels, portopenbao.LabelInitialized)
 				delete(pod.Labels, portopenbao.LabelSealed)
@@ -99,16 +99,29 @@ func TestReconcileSelfInitRequiresVerifiedBootstrapVoter(t *testing.T) {
 			},
 		},
 		{
-			name: "BlueGreen voter revision still unknown",
+			name: "previous operator has not accepted rolling updates",
 			change: func(cluster *openbaov1alpha1.OpenBaoCluster, _ *appsv1.StatefulSet, _ *corev1.Pod) {
 				cluster.Status.AcceptedUpgradeStrategy = openbaov1alpha1.UpdateStrategyBlueGreen
 			},
 		},
 		{
-			name:         "Pod belongs to a different BlueGreen revision",
-			baseRevision: "blue",
+			name: "handoff has no verified serving identity",
 			change: func(cluster *openbaov1alpha1.OpenBaoCluster, _ *appsv1.StatefulSet, _ *corev1.Pod) {
-				cluster.Status.BlueGreen.BlueRevision = "new-blue"
+				cluster.Status.AcceptedUpgradeStrategy = openbaov1alpha1.UpdateStrategyRollingUpdate
+				cluster.Status.BlueGreen = &openbaov1alpha1.BlueGreenStatus{Phase: openbaov1alpha1.PhaseIdle}
+			},
+		},
+		{
+			name:         "candidate does not replace the retained voter",
+			baseRevision: "candidate",
+			change: func(cluster *openbaov1alpha1.OpenBaoCluster, _ *appsv1.StatefulSet, _ *corev1.Pod) {
+				cluster.Status.SetServingVoters(&openbaov1alpha1.VoterPoolIdentity{Revision: "retained"})
+			},
+		},
+		{
+			name: "original pool does not replace the retained voter",
+			change: func(cluster *openbaov1alpha1.OpenBaoCluster, _ *appsv1.StatefulSet, _ *corev1.Pod) {
+				cluster.Status.SetServingVoters(&openbaov1alpha1.VoterPoolIdentity{Revision: "retained"})
 			},
 		},
 	}
@@ -124,8 +137,8 @@ func TestReconcileSelfInitRequiresVerifiedBootstrapVoter(t *testing.T) {
 			}
 			podName := "cluster-0"
 			if tt.baseRevision != "" {
-				cluster.Status.AcceptedUpgradeStrategy = openbaov1alpha1.UpdateStrategyBlueGreen
-				cluster.Status.BlueGreen = &openbaov1alpha1.BlueGreenStatus{BlueRevision: tt.baseRevision}
+				cluster.Status.AcceptedUpgradeStrategy = openbaov1alpha1.UpdateStrategyRollingUpdate
+				cluster.Status.SetServingVoters(&openbaov1alpha1.VoterPoolIdentity{Revision: tt.baseRevision})
 				podName = "cluster-" + tt.baseRevision + "-0"
 			}
 			pod := registeredBootstrapPod(cluster)

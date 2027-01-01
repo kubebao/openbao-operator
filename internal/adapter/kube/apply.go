@@ -1,4 +1,3 @@
-// Package kube provides Kubernetes-specific utilities and helpers.
 package kube
 
 import (

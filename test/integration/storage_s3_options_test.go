@@ -109,7 +109,7 @@ func storageTargetObject(namespace, kind string, target api.BackupTarget) (clien
 		return cluster, func() *api.BackupTarget { return &cluster.Spec.Backup.Target }
 	}
 	request := &api.OpenBaoRestore{ObjectMeta: metav1.ObjectMeta{Name: "nested-request", Namespace: namespace},
-		Spec: api.OpenBaoRestoreSpec{Cluster: "nested-target", Source: api.RestoreSource{Key: "snapshot", Target: target}},
+		Spec: api.OpenBaoRestoreSpec{Cluster: "nested-target", Source: api.RestoreSource{AllowUnverifiedSnapshot: true, Key: "snapshot", Target: target}},
 	}
 	return request, func() *api.BackupTarget { return &request.Spec.Source.Target }
 }

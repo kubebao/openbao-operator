@@ -2,138 +2,101 @@ package rolling
 
 import (
 	"context"
-	"errors"
-	"fmt"
-	"slices"
 
-	"github.com/go-logr/logr"
-	corev1 "k8s.io/api/core/v1"
+	appsv1 "k8s.io/api/apps/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/uuid"
 
-	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
+	api "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
-	"github.com/kubebao/openbao-operator/internal/port/adminops"
+	"github.com/kubebao/openbao-operator/internal/platform/resourceapply"
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade"
+	"github.com/kubebao/openbao-operator/internal/service/upgrade/core"
 )
 
-var errRetrySnapshotPending = errors.New("waiting for pre-upgrade snapshot before retry")
-
-// prepareFailedUpgradeRetry executes a retry selected by decideUpgrade.
-// Lock acquisition only refreshes lock status, so the decision and captured
-// request still describe the same observed upgrade when preparation starts.
-func (m *Manager) prepareFailedUpgradeRetry(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, retryRequest string) error {
-	logger.Info("Preparing retry for failed rolling upgrade",
-		"retryRequest", retryRequest,
-		"targetVersion", cluster.Status.Upgrade.TargetVersion,
-		"currentPartition", cluster.Status.Upgrade.CurrentPartition)
-	m.emitNormalEvent(cluster, upgrade.ReasonRollingRetryRequested, "Rolling upgrade retry requested for target version %s", cluster.Status.Upgrade.TargetVersion)
-
-	if err := m.retireStepDownJobs(ctx, logger, cluster, upgradeRetry); err != nil {
+func (m *Manager) retryTransition(ctx context.Context, c *api.OpenBaoCluster, request string) error {
+	old := portworkload.Transition(c)
+	in, err := m.transitionInputs(c)
+	if err != nil {
 		return err
 	}
-	// A retry can span multiple reconciles. Recheck the snapshot request
-	// even after reset preparation has switched the voters to OnDelete.
-	if portworkload.SameServerVersion(cluster) {
-		name, ready, err := m.prepareRollingSnapshot(ctx, logger, cluster)
-		if err != nil {
-			return err
-		}
-		if !ready {
-			return errRetrySnapshotPending
-		}
-		if err := m.recordResumedSnapshot(ctx, cluster, name); err != nil {
-			return err
-		}
-	}
-	if err := m.resetRolloutPodsForRetry(ctx, logger, cluster); err != nil {
+	if _, err := m.readRollingStart(ctx, c); err != nil {
 		return err
 	}
-
-	if err := m.patchRetryStatus(ctx, cluster, retryRequest); err != nil {
-		return fmt.Errorf("failed to clear failed upgrade state for retry: %w", err)
-	}
-	logger.Info("Cleared failed rolling upgrade state and resumed upgrade")
-	m.emitNormalEvent(cluster, upgrade.ReasonRollingRetryAccepted, "Rolling upgrade retry accepted for target version %s", cluster.Status.Upgrade.TargetVersion)
-	return nil
-}
-
-func (m *Manager) patchRetryStatus(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, retryRequest string) error {
-	if m.adminOpsMutator == nil {
-		return fmt.Errorf("adminops status mutator is required")
-	}
-	expected := cluster.Status.Upgrade
-	if expected == nil || retryRequest == "" {
+	if request == "" || !core.IsUpgradeOperationLockHeldByUs(c.Status.OperationLock) || in.VoterUID != old.VoterUID ||
+		in.ReaderUID != old.ReaderUID || in.Replicas != old.Replicas || in.ReadReplicas != old.ReadReplicas ||
+		in.VoterSource != old.VoterSource && in.VoterSource != old.VoterTarget ||
+		in.ReaderSource != old.ReaderSource && in.ReaderSource != old.ReaderTarget {
 		return rollingAttemptChanged()
 	}
-	executionID := string(uuid.NewUUID())
-
-	if err := m.adminOpsMutator(ctx, cluster, func(obj *openbaov1alpha1.OpenBaoCluster) error {
-		current := obj.Status.Upgrade
-		if current == nil || current.CompletedAt != nil || current.TargetVersion != expected.TargetVersion ||
-			obj.Spec.Version != expected.TargetVersion || obj.Generation != cluster.Generation ||
-			upgrade.RetryRequestValue(obj) != retryRequest {
-			return rollingAttemptChanged()
+	// Retrying before publication must still pass the original full-health
+	// gate. Only a proved earlier publication can have mixed revisions.
+	if in.VoterSource == old.VoterTarget && m.candidate.Voters.Annotations[constants.AnnotationPoolAttempt] == c.Status.Upgrade.ExecutionID {
+		in.VoterCorrection = true
+	} else if in.VoterSource == old.VoterSource {
+		in.VoterCorrection = old.VoterCorrection
+	} else {
+		return rollingAttemptChanged()
+	}
+	in.SnapshotUID, in.SnapshotPolicy = old.SnapshotUID, old.SnapshotPolicy
+	// Invalidate outstanding writes on both UIDs before changing the grant.
+	for _, set := range []*appsv1.StatefulSet{m.candidate.Readers, m.candidate.Voters} {
+		if set == nil {
+			continue
 		}
-		if retryAcknowledged(obj, retryRequest) {
-			return nil
+		next := set.DeepCopy()
+		metav1.SetMetaDataAnnotation(&next.ObjectMeta, constants.AnnotationPublicationFence, string(uuid.NewUUID()))
+		if err := resourceapply.PatchVoterRollout(ctx, m.client, set, next); err != nil {
+			return err
 		}
-		if !upgrade.UpgradeFailed(expected) || !equality.Semantic.DeepEqual(current, expected) {
-			return rollingAttemptChanged()
+		if set == m.candidate.Voters {
+			in.VoterFence = next.Annotations[constants.AnnotationPublicationFence]
 		}
-		if err := (upgrade.RequestAcknowledgements{Retry: retryRequest}).ApplyTo(cluster, obj); err != nil {
-			return rollingAttemptChanged()
+	}
+	id := "ondelete." + string(uuid.NewUUID())
+	return m.commitProgress(ctx, c, func(live *api.OpenBaoCluster) error {
+		if err := confirmRollingStart(c, live); err != nil {
+			return err
 		}
-		clearUpgradeFailureForRetry(obj)
-		current.ExecutionID = executionID
+		if err := acceptRetry(c, live, request, id, *in); err != nil {
+			return err
+		}
+		live.Status.Upgrade.CompletedPods = nil
+		live.Status.Upgrade.CurrentPartition = in.Replicas
 		return nil
-	}, adminops.PatchRollingCheckpoint); err != nil {
-		return fmt.Errorf("failed to patch retry status: %w", err)
-	}
-	progress := cluster.Status.Upgrade
-	if progress == nil || progress.CompletedAt != nil || progress.TargetVersion != expected.TargetVersion ||
-		!retryAcknowledged(cluster, retryRequest) {
-		return rollingAttemptChanged()
-	}
-	if progress.ExecutionID == "" {
-		return m.failUnpersistedExecution(ctx, cluster)
-	}
-	if progress.Failure != nil || progress.LastStepDownTime != nil {
-		return rollingAttemptChanged()
-	}
-
-	return nil
-}
-
-func retryAcknowledged(cluster *openbaov1alpha1.OpenBaoCluster, request string) bool {
-	return cluster.Status.UpgradeRequests != nil && cluster.Status.UpgradeRequests.LastHandledRetry == request
-}
-
-func retryResetOrdinals(cluster *openbaov1alpha1.OpenBaoCluster) []int32 {
-	if cluster == nil || cluster.Status.Upgrade == nil || cluster.Status.Upgrade.CurrentPartition <= 0 {
-		return nil
-	}
-
-	return slices.DeleteFunc(attemptOrdinals(cluster.Status.Upgrade), func(ordinal int32) bool {
-		return cluster.Spec.Replicas > 0 && ordinal >= cluster.Spec.Replicas
 	})
 }
 
-func baoContainerImage(containers []corev1.Container) string {
-	for i := range containers {
-		if containers[i].Name == constants.ContainerBao {
-			return containers[i].Image
-		}
+func acceptRetry(cluster, obj *api.OpenBaoCluster, retryRequest, executionID string, inputs api.RollingUpgradeInputs) error {
+	expected := cluster.Status.Upgrade
+	current := obj.Status.Upgrade
+	if current == nil || current.CompletedAt != nil || current.TargetVersion != expected.TargetVersion ||
+		obj.Spec.Version != expected.TargetVersion || obj.Generation != cluster.Generation ||
+		upgrade.RetryRequest(obj) != retryRequest {
+		return rollingAttemptChanged()
 	}
-	if len(containers) == 0 {
-		return ""
+	if retryAcknowledged(obj, retryRequest) {
+		return nil
 	}
-	return containers[0].Image
+	if !expected.Failed() || !equality.Semantic.DeepEqual(current, expected) {
+		return rollingAttemptChanged()
+	}
+	if err := upgrade.RecordRetry(cluster.Status.UpgradeRequests, &obj.Status, retryRequest); err != nil {
+		return rollingAttemptChanged()
+	}
+	clearUpgradeFailureForRetry(obj)
+	current.ExecutionID = executionID
+	current.Inputs = &inputs
+	return nil
 }
 
-func clearUpgradeFailureForRetry(cluster *openbaov1alpha1.OpenBaoCluster) {
+func retryAcknowledged(cluster *api.OpenBaoCluster, request string) bool {
+	return cluster.Status.UpgradeRequests != nil && cluster.Status.UpgradeRequests.LastHandledRetry == request
+}
+
+func clearUpgradeFailureForRetry(cluster *api.OpenBaoCluster) {
 	if cluster == nil || cluster.Status.Upgrade == nil {
 		return
 	}

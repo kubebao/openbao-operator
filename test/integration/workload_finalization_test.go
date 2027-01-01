@@ -21,6 +21,7 @@ import (
 )
 
 func TestWorkloadFinalizationRealAPI(t *testing.T) {
+	t.Parallel()
 	ensureDefaultAdmissionPoliciesApplied(t)
 	for _, scenario := range []string{"failed", "succeeded", "running", "pending", "finalizer", "paused",
 		"pod-version-race", "replacement-race", "cluster-replacement", "restore-hold-race"} {
@@ -160,6 +161,7 @@ func TestWorkloadFinalizationRejectsStatefulSetWriteRace(t *testing.T) {
 }
 
 func TestWorkloadFinalizationMigratesLegacyProvenanceRealAPI(t *testing.T) {
+	t.Parallel()
 	ensureDefaultAdmissionPoliciesApplied(t)
 	for _, scenario := range []string{"legacy", "legacy-paused", "legacy-foreground", "metadata-race", "set-replacement-race",
 		"cluster-replacement-race", "hold-before-stamp", "foreign-owner-reference", "foreign-provenance"} {

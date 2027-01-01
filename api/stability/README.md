@@ -59,6 +59,42 @@ Render the fully resolved field table for review with:
 go run ./hack/tools/api_inventory --format markdown
 ```
 
+## Approve an incompatible change
+
+The gate rejects removed fields and tighter validation. When a release needs one, add the change to
+`acceptedChanges` in `v1alpha1.yaml` with the kind, path, classification and detail from the report. Describe the
+change in the upgrade guide and make `check-upgrade` report affected clusters.
+
+## OpenBaoCluster status compatibility
+
+Keep both the data available to readers and the data required to resume work when you change status.
+These are separate decisions. The served and storage version remains `kubebao.org/v1alpha1`.
+
+| Need | Fields to read | Compatibility decision |
+| --- | --- | --- |
+| Serving voter availability | `observedGeneration`, `Available` and `voters.readyReplicas` | Check the condition’s generation. A healthy serving pool can differ from `spec.replicas`. The legacy `readyReplicas` alone cannot distinguish zero from an unknown count. |
+| Requested voter rollout | `VoterTemplateCurrent`, `voters.readyReplicas` and `voters.updatedReplicas` | Require a current, true condition and both counts equal to `spec.replicas`. Missing counts are unknown. |
+| Server observations | `openbao` | A mixed pool can omit the version. Keep `currentVersion` as the installation baseline. |
+| Read-pool membership | `ReadReplicasRegistered` | Keep `RaftMembershipReady` for current consumers. Neither condition establishes voter quorum. |
+| Upgrade progress and outcome | `Upgrading` and `lastUpgrade` | Match the execution ID within one cluster UID. Never use the last result to resume an operation. |
+| Controller recovery | `controllerState`, `operationLock`, `upgrade`, `blueGreen`, `upgradeRequests` and legacy restore data | Retain checkpoints needed by installed controllers, admission rules and recovery. Keep new recovery-only data under `controllerState`. |
+
+For new optional fields, test objects written without the fields and verify that an upgrade with
+unchanged inputs preserves the running workload. Preserve the differences between omitted settings,
+explicit values and inherited defaults. Moving a field requires a migration path for its readers and
+a way to resume any outstanding operation without repeating it.
+
+The current controller supports only RollingUpdate. Retain the former BlueGreen fields and strategy value so
+existing data survives a CRD update. An incompatible request blocks the upgrade. A compatible controller must
+complete the switch and record its acceptance first. The new controller verifies the serving voter pool before
+importing its identity. See [Switch to RollingUpdate](../../website/content/docs/operate/upgrade-operator.md#switch-to-rollingupdate-before-upgrading).
+
+Before serving a second version, verify round trips across both schemas, field ownership under
+server-side apply, admission rules and owner references, client discovery, and the behavior of the
+CLI, Console and GitOps integrations. Test interrupted upgrades and restores with retained data.
+Serving a new version, changing the storage version and declaring general availability each require
+a separate release decision.
+
 ## CRD compatibility gate
 
 The gate compares the generated CRDs with two committed snapshots offline. Either
@@ -92,12 +128,13 @@ For each baseline CRD in the `from` group, the checker:
 
 The checker rejects a declaration that the current CRDs do not satisfy. Removing the
 declaration makes the move a breaking `field-removed` change again. Existing resources
-move with `cmd/api-migration`; the declaration does not replace that procedure.
+move with the 0.7 [`api-migration`] command; the declaration does not replace that procedure.
 
-The command's [retirement policy](../../cmd/api-migration/README.md#retirement-policy) targets removal from `main`
-for 0.8.0. Keep `groupTransitions` while the supported baseline or required historical comparisons cross this group
-change. Retiring the declaration and checker logic requires a separate baseline-policy review. Preserve historical
-snapshots, and update migration references to the retained 0.7.x source or guide when the command leaves `main`.
+`main` no longer contains that command. Keep `groupTransitions` while the supported baseline or required historical
+comparisons cross this group change. Retiring the declaration and checker logic requires a separate baseline-policy
+review. Preserve historical snapshots.
+
+[`api-migration`]: https://github.com/kubebao/openbao-operator/tree/release-0.7/cmd/api-migration
 
 Run the inventory and compatibility gate with:
 

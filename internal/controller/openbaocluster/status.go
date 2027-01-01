@@ -13,10 +13,18 @@ import (
 	"github.com/kubebao/openbao-operator/internal/platform/observability"
 )
 
-// patchStatusSSA publishes the Status controller's observation for this generation.
+// patchStatusSSA publishes the Health controller's observation for this generation.
 func (r *OpenBaoClusterReconciler) patchStatusSSA(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster) error {
 	cluster.Status.ObservedGeneration = cluster.Generation
-	return appopenbaocluster.PatchStatusOwnedFields(ctx, r.APIReader, r.Client, cluster)
+	if err := appopenbaocluster.PatchStatusOwnedFields(ctx, r.APIReader, r.Client, cluster); err != nil {
+		return err
+	}
+	// Blocked policies clear Voters but preserve the legacy ready count.
+	metrics := observability.NewClusterMetrics(cluster.Namespace, cluster.Name)
+	metrics.SetReadyReplicas(cluster.Status.Voters)
+	metrics.SetReadReplicaCounts(cluster.Status.ReadReplicas)
+	metrics.SetPhase(cluster.Status.Phase)
+	return nil
 }
 
 func (r *OpenBaoClusterReconciler) updateStatusForPaused(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) error {
@@ -48,26 +56,18 @@ func (r *OpenBaoClusterReconciler) updateStatus(ctx context.Context, logger logr
 		return ctrl.Result{}, fmt.Errorf("OpenBaoCluster applications are not configured")
 	}
 
-	// Capture original state to check for changes (e.g. ReadyReplicas), but NOT for patching merge.
 	original := cluster.DeepCopy()
-
-	// Set prerequisite conditions before observed-state policy runs.
-	r.Applications.ReconcilePrerequisiteConditions(ctx, cluster)
-
-	// 1. Gather all observed state (API calls).
 	state, err := r.Applications.GatherStatusState(ctx, logger, cluster)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
 
-	// 2. Refresh admission state and apply normal status policy.
+	// Evaluate ACME storage against the same voter pool as readiness.
+	r.Applications.ReconcilePrerequisiteConditions(ctx, cluster, state)
 	now := metav1.Now()
-	admissionStatus, refreshErr := r.ensureAdmissionStatusFresh(ctx)
+	admissionStatus, refreshErr := r.AdmissionTracker.EnsureFresh(ctx)
 	if refreshErr != nil {
 		logger.Info("Failed to refresh admission dependency status during status reconciliation", "error", refreshErr)
-	}
-	if admissionStatus == nil {
-		admissionStatus = r.currentAdmissionStatus()
 	}
 	policyResult := appopenbaocluster.ApplyStatusPolicy(logger, appopenbaocluster.StatusPolicyInput{
 		Original:       original,
@@ -76,39 +76,23 @@ func (r *OpenBaoClusterReconciler) updateStatus(ctx context.Context, logger logr
 		AdmissionState: admissionStatus,
 		Now:            now,
 	})
-	// 3. Update per-cluster metrics.
-	clusterMetrics := observability.NewClusterMetrics(cluster.Namespace, cluster.Name)
-	clusterMetrics.SetReadyReplicas(state.ReadyReplicas)
-	if cluster.Status.ReadReplicas != nil {
-		clusterMetrics.SetReadReplicaCounts(
-			cluster.Status.ReadReplicas.DesiredReplicas,
-			cluster.Status.ReadReplicas.ReadyReplicas,
-			cluster.Status.ReadReplicas.RegisteredReplicas,
-			cluster.Status.ReadReplicas.HealthyReplicas,
-		)
-	} else {
-		clusterMetrics.SetReadReplicaCounts(0, 0, 0, 0)
+	// Publish metrics only after the status writer accepts this observation.
+	if err := r.patchStatusSSA(ctx, cluster); err != nil {
+		return ctrl.Result{}, fmt.Errorf("failed to update status for OpenBaoCluster %s/%s: %w", cluster.Namespace, cluster.Name, err)
 	}
-	clusterMetrics.SetPhase(cluster.Status.Phase)
 
-	if appopenbaocluster.ShouldWarnSelfInitDisabled(cluster) {
+	if appopenbaocluster.ShouldWarnSelfInitDisabled(cluster.Spec.SelfInit) {
 		logger.Info("SECURITY WARNING: SelfInit is disabled - root token will be stored in Secret",
 			"cluster_namespace", cluster.Namespace,
 			"cluster_name", cluster.Name,
 			"secret_name", cluster.Name+"-root-token")
 	}
 
-	// 4. Persist status.
-	if err := r.patchStatusSSA(ctx, cluster); err != nil {
-		return ctrl.Result{}, fmt.Errorf("failed to update status for OpenBaoCluster %s/%s: %w", cluster.Namespace, cluster.Name, err)
-	}
-
 	logger.V(1).Info("Updated status for OpenBaoCluster",
 		"readyReplicas", state.ReadyReplicas,
-		"readReplicaReadyReplicas", state.ReadReplicaReadyReplicas,
+		"readReplicaReadyReplicas", state.ReadReplicaReadyReplicas, "readReplicaReadinessKnown", state.ReadReplicaReadinessKnown,
 		"phase", cluster.Status.Phase,
 		"currentVersion", cluster.Status.CurrentVersion)
 
-	// 5. Return the policy requeue decision.
 	return ctrl.Result{RequeueAfter: policyResult.RequeueAfter}, nil
 }

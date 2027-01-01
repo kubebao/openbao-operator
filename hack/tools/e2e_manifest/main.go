@@ -1,3 +1,5 @@
+// Command e2e_manifest checks the suite manifest against the end-to-end
+// scenario catalog and validates which cases each suite selects.
 package main
 
 import (
@@ -60,26 +62,24 @@ type parallelismPolicy struct {
 }
 
 type ciLaneConfig struct {
-	NetworkProfile           string `yaml:"networkProfile"`
-	ID                       string `yaml:"id"`
-	Name                     string `yaml:"name"`
-	LabelFilter              string `yaml:"labelFilter"`
-	PRLabelFilter            string `yaml:"prLabelFilter"`
-	PRScope                  string `yaml:"prScope"`
-	TimeoutMinutes           int    `yaml:"timeoutMinutes"`
-	E2ETimeout               string `yaml:"e2eTimeout"`
-	ParallelNodes            int    `yaml:"parallelNodes"`
-	IncludeInPRMatrix        *bool  `yaml:"includeInPRMatrix"`
-	ExcludePentestOnDefault  bool   `yaml:"excludePentestOnDefaultPR"`
-	HardenedSigned           bool   `yaml:"hardenedSigned"`
-	OpenBaoImage             string `yaml:"openbaoImage"`
-	HardenedInitImage        string `yaml:"hardenedInitImage"`
-	HardenedUpgradeImage     string `yaml:"hardenedUpgradeExecutorImage"`
-	InstallCSIHostPath       bool   `yaml:"installCSIHostPath"`
-	LoadBackupExecutorImage  bool   `yaml:"loadBackupExecutorImage"`
-	LoadUpgradeExecutorImage bool   `yaml:"loadUpgradeExecutorImage"`
-	PreloadUpgradeImages     bool   `yaml:"preloadUpgradeImages"`
-	PreloadHardenedAssets    bool   `yaml:"preloadHardenedAssets"`
+	NetworkProfile          string `yaml:"networkProfile"`
+	ID                      string `yaml:"id"`
+	Name                    string `yaml:"name"`
+	LabelFilter             string `yaml:"labelFilter"`
+	PRLabelFilter           string `yaml:"prLabelFilter"`
+	PRScope                 string `yaml:"prScope"`
+	TimeoutMinutes          int    `yaml:"timeoutMinutes"`
+	E2ETimeout              string `yaml:"e2eTimeout"`
+	ParallelNodes           int    `yaml:"parallelNodes"`
+	IncludeInPRMatrix       *bool  `yaml:"includeInPRMatrix"`
+	ExcludePentestOnDefault bool   `yaml:"excludePentestOnDefaultPR"`
+	HardenedSigned          bool   `yaml:"hardenedSigned"`
+	OpenBaoImage            string `yaml:"openbaoImage"`
+	HardenedInitImage       string `yaml:"hardenedInitImage"`
+	InstallCSIHostPath      bool   `yaml:"installCSIHostPath"`
+	LoadBackupExecutorImage bool   `yaml:"loadBackupExecutorImage"`
+	PreloadUpgradeImages    bool   `yaml:"preloadUpgradeImages"`
+	PreloadHardenedAssets   bool   `yaml:"preloadHardenedAssets"`
 }
 
 type nightlyPlanConfig struct {
@@ -757,6 +757,7 @@ var allowedParallelIsolation = map[string]bool{
 var allowedPRScopes = map[string]bool{
 	"always":   true,
 	"backup":   true,
+	"full":     true,
 	"hardened": true,
 	"manual":   true,
 	"seal":     true,

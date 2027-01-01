@@ -2,94 +2,107 @@ package statusops
 
 import (
 	"github.com/go-logr/logr"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/utils/ptr"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	recon "github.com/kubebao/openbao-operator/internal/platform/reconcile"
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 )
 
-func determineStatusRequeue(
-	logger logr.Logger,
-	state *StatusState,
-	original, cluster *openbaov1alpha1.OpenBaoCluster,
-) recon.Result {
+func determineStatusRequeue(logger logr.Logger, input PolicyInput) recon.Result {
+	state, original, cluster := input.State, input.Original, input.Cluster
 	if state == nil || original == nil || cluster == nil {
 		return recon.Result{}
 	}
 
-	previousReadyReplicas := original.Status.ReadyReplicas
-	readyReplicasChanged := state.ReadyReplicas != previousReadyReplicas
-	desiredReadReplicas := desiredReadReplicaCount(cluster)
-	previousReadReadyReplicas := int32(0)
-	previousReadRegisteredReplicas := int32(0)
-	previousReadHealthyReplicas := int32(0)
-	if original.Status.ReadReplicas != nil {
-		previousReadReadyReplicas = original.Status.ReadReplicas.ReadyReplicas
-		previousReadRegisteredReplicas = original.Status.ReadReplicas.RegisteredReplicas
-		previousReadHealthyReplicas = original.Status.ReadReplicas.HealthyReplicas
-	}
-	readReadyReplicasChanged := state.ReadReplicaReadyReplicas != previousReadReadyReplicas
-	readRegisteredReplicasChanged := state.ReadReplicaRegisteredReplicas != previousReadRegisteredReplicas
-	readHealthyReplicasChanged := state.ReadReplicaHealthyReplicas != previousReadHealthyReplicas
-
-	if state.StatusStale {
-		logger.V(1).Info("StatefulSet status may be stale; requeuing to check status")
+	if state.StatefulSet != nil && !state.Available() {
+		logger.V(1).Info("Waiting for all serving voters to report ready",
+			"publishedReplicas", state.PublishedReplicas, "readyReplicas", state.ReadyReplicas)
 		return recon.Result{RequeueAfter: constants.RequeueShort}
 	}
 
-	if !state.Available && state.ReadyReplicas > 0 {
-		logger.V(1).Info("Not all replicas are ready; requeuing to check status",
-			"readyReplicas", state.ReadyReplicas,
-			"desiredReplicas", cluster.Spec.Replicas)
+	if state.Available() && *state.ReadyReplicas != original.Status.ReadyReplicas {
+		logger.V(1).Info("All serving voters became ready",
+			"readyReplicas", *state.ReadyReplicas, "previousReadyReplicas", original.Status.ReadyReplicas)
 		return recon.Result{RequeueAfter: constants.RequeueShort}
 	}
 
-	if state.Available && readyReplicasChanged {
-		logger.V(1).Info("All replicas became ready; requeuing once to ensure status is persisted",
-			"readyReplicas", state.ReadyReplicas,
-			"previousReadyReplicas", previousReadyReplicas)
+	if refreshVoters(input) {
 		return recon.Result{RequeueAfter: constants.RequeueShort}
 	}
 
-	if desiredReadReplicas > 0 && state.ReadReplicaReadyReplicas != desiredReadReplicas {
+	return requeueReaders(logger, state, original.Status.ReadReplicas, portworkload.DesiredReaders(cluster.Spec.ReadReplicas))
+}
+
+// Health does not watch Pods. A replacement can finish between steady-state checks.
+func refreshVoters(input PolicyInput) bool {
+	switch upgradePhase(&input.Cluster.Status) {
+	case openbaov1alpha1.ClusterPhaseFailed:
+		return false
+	case openbaov1alpha1.ClusterPhaseUpgrading:
+		return true
+	}
+	template := meta.FindStatusCondition(input.Cluster.Status.Conditions, string(openbaov1alpha1.ConditionVoterTemplateCurrent))
+	if template == nil {
+		return false
+	}
+	if template.Status != metav1.ConditionUnknown {
+		return template.Reason == ReasonRolloutInProgress
+	}
+
+	// An edit can wait for an upgrade to finish before publication starts.
+	// Allow one normal interval from the later transition, even if publication stalls.
+	since := template.LastTransitionTime
+	upgrading := meta.FindStatusCondition(input.Cluster.Status.Conditions, string(openbaov1alpha1.ConditionUpgrading))
+	if upgrading != nil && upgrading.Reason == reasonIdle && upgrading.LastTransitionTime.After(since.Time) {
+		since = upgrading.LastTransitionTime
+	}
+	elapsed := input.Now.Sub(since.Time)
+	return elapsed >= 0 && elapsed < constants.RequeueStandard && input.State.AwaitingRollingPublication(input.Cluster)
+}
+
+func requeueReaders(
+	logger logr.Logger, state *StatusState, previous *openbaov1alpha1.ReadReplicaStatus, desiredReadReplicas int32,
+) recon.Result {
+	if desiredReadReplicas <= 0 {
+		return recon.Result{}
+	}
+
+	if !state.ReadReplicaReadinessKnown || !state.readersAtSize(desiredReadReplicas) || state.ReadReplicaReadyReplicas != desiredReadReplicas {
 		logger.V(1).Info("Read replica pool is still converging; requeuing to refresh status",
 			"readReplicaReadyReplicas", state.ReadReplicaReadyReplicas,
 			"desiredReadReplicas", desiredReadReplicas)
 		return recon.Result{RequeueAfter: constants.RequeueShort}
 	}
 
-	if desiredReadReplicas > 0 && state.ReadReplicaReadyReplicas == desiredReadReplicas {
-		if !state.ReadServingKnown || !state.ReadServingAvailable {
-			logger.V(1).Info("Read replica serving state has not fully converged; requeuing to refresh status",
-				"readServingKnown", state.ReadServingKnown,
-				"readServingAvailable", state.ReadServingAvailable,
-				"desiredReadReplicas", desiredReadReplicas)
-			return recon.Result{RequeueAfter: constants.RequeueShort}
-		}
-		if !state.ReadReplicaMembershipKnown || state.ReadReplicaRegisteredReplicas != desiredReadReplicas {
-			logger.V(1).Info("Read replica raft membership has not fully converged; requeuing to refresh status",
-				"readReplicaMembershipKnown", state.ReadReplicaMembershipKnown,
-				"readReplicaRegisteredReplicas", state.ReadReplicaRegisteredReplicas,
-				"desiredReadReplicas", desiredReadReplicas)
-			return recon.Result{RequeueAfter: constants.RequeueShort}
-		}
-		if !state.ReadReplicaAutopilotKnown {
-			logger.V(1).Info("Read replica Autopilot health has not been observed yet; requeuing to refresh status",
-				"desiredReadReplicas", desiredReadReplicas)
-			return recon.Result{RequeueAfter: constants.RequeueShort}
-		}
+	if !state.ReadServingKnown || !state.ReadServingAvailable {
+		logger.V(1).Info("Read replica serving state has not fully converged; requeuing to refresh status",
+			"readServingKnown", state.ReadServingKnown,
+			"readServingAvailable", state.ReadServingAvailable,
+			"desiredReadReplicas", desiredReadReplicas)
+		return recon.Result{RequeueAfter: constants.RequeueShort}
 	}
-
-	if desiredReadReplicas > 0 && (readReadyReplicasChanged || readRegisteredReplicasChanged || readHealthyReplicasChanged) {
-		logger.V(1).Info("Read replica status changed; requeuing once to ensure status is persisted",
-			"readReplicaReadyReplicas", state.ReadReplicaReadyReplicas,
-			"previousReadReplicaReadyReplicas", previousReadReadyReplicas,
+	if !state.ReadReplicaMembershipKnown || state.ReadReplicaRegisteredReplicas != desiredReadReplicas {
+		logger.V(1).Info("Read replica raft membership has not fully converged; requeuing to refresh status",
+			"readReplicaMembershipKnown", state.ReadReplicaMembershipKnown,
 			"readReplicaRegisteredReplicas", state.ReadReplicaRegisteredReplicas,
-			"previousReadReplicaRegisteredReplicas", previousReadRegisteredReplicas,
-			"readReplicaHealthyReplicas", state.ReadReplicaHealthyReplicas,
-			"previousReadReplicaHealthyReplicas", previousReadHealthyReplicas)
+			"desiredReadReplicas", desiredReadReplicas)
+		return recon.Result{RequeueAfter: constants.RequeueShort}
+	}
+	if !state.ReadReplicaAutopilotKnown {
+		logger.V(1).Info("Read replica Autopilot health has not been observed yet; requeuing to refresh status",
+			"desiredReadReplicas", desiredReadReplicas)
 		return recon.Result{RequeueAfter: constants.RequeueShort}
 	}
 
+	if previous == nil || !ptr.Equal(previous.ReadyReplicas, &state.ReadReplicaReadyReplicas) ||
+		!ptr.Equal(previous.RegisteredReplicas, &state.ReadReplicaRegisteredReplicas) ||
+		!ptr.Equal(previous.HealthyReplicas, &state.ReadReplicaHealthyReplicas) {
+		logger.V(1).Info("Read replica counts changed. Rechecking status")
+		return recon.Result{RequeueAfter: constants.RequeueShort}
+	}
 	return recon.Result{}
 }

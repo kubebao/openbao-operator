@@ -64,15 +64,12 @@ func TestUpgradeMetrics_EmitsSeries(t *testing.T) {
 	totalBefore := testutil.CollectAndCount(upgradeTotalCounter)
 	successBefore := testutil.CollectAndCount(upgradeSuccessTotalCounter)
 	failureBefore := testutil.CollectAndCount(upgradeFailureTotalCounter)
-	rollbackBefore := testutil.CollectAndCount(upgradeRollbackTotalCounter)
-	m.IncrementTotal("RollingUpdate")
-	m.IncrementSuccess("RollingUpdate")
-	m.IncrementFailure("RollingUpdate")
-	m.IncrementRollback("RollingUpdate")
+	m.IncrementTotal()
+	m.IncrementSuccess()
+	m.IncrementFailure()
 	totalAfter := testutil.CollectAndCount(upgradeTotalCounter)
 	successAfter := testutil.CollectAndCount(upgradeSuccessTotalCounter)
 	failureAfter := testutil.CollectAndCount(upgradeFailureTotalCounter)
-	rollbackAfter := testutil.CollectAndCount(upgradeRollbackTotalCounter)
 	if totalAfter != totalBefore+1 {
 		t.Fatalf("expected upgrade total series to increase by 1 (before=%d, after=%d)", totalBefore, totalAfter)
 	}
@@ -81,9 +78,6 @@ func TestUpgradeMetrics_EmitsSeries(t *testing.T) {
 	}
 	if failureAfter != failureBefore+1 {
 		t.Fatalf("expected upgrade failure_total series to increase by 1 (before=%d, after=%d)", failureBefore, failureAfter)
-	}
-	if rollbackAfter != rollbackBefore+1 {
-		t.Fatalf("expected upgrade rollback_total series to increase by 1 (before=%d, after=%d)", rollbackBefore, rollbackAfter)
 	}
 
 	durationBefore := testutil.CollectAndCount(upgradeDurationHistogram)

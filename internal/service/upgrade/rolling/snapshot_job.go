@@ -2,57 +2,159 @@ package rolling
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
+	"regexp"
 	"strconv"
 	"strings"
 
 	batchv1 "k8s.io/api/batch/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/uuid"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/adapter/kube"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceownership"
-	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
-	"github.com/kubebao/openbao-operator/internal/service/opslifecycle"
+	"github.com/kubebao/openbao-operator/internal/service/upgrade"
+	"github.com/kubebao/openbao-operator/internal/service/upgrade/snapshot"
 )
 
-// findExistingPreUpgradeBackupJob finds an existing pre-upgrade backup job for this cluster.
-// It returns nil when the current generation has no Job.
-func (m *Manager) findExistingPreUpgradeBackupJob(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster) (*batchv1.Job, error) {
-	expectedJobName := m.backupJobName(cluster)
-	job, err := opslifecycle.ReadManagedJob(ctx, m.jobReader(), types.NamespacedName{
-		Name:      expectedJobName,
-		Namespace: cluster.Namespace,
-	}, cluster, openbaov1alpha1.GroupVersion.WithKind("OpenBaoCluster"), "observe pre-upgrade backup")
+var errSnapshotPending = errors.New("waiting for pre-upgrade snapshot")
+
+// Only admission can adopt a generation-only Job from an older controller.
+// Look up the transition name even after the first Job expires. The queued
+// upgrade can already have started its own snapshot at the same generation.
+func (m *Manager) selectSnapshotJob(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster) (*batchv1.Job, string, error) {
+	generation := strconv.FormatInt(cluster.Generation, 10)
+	legacy := snapshotJobPrefix(cluster) + generation
+	scoped := resumedSnapshotPrefix(cluster, cluster.Status.Upgrade) + generation
+	job, err := snapshot.ReadJob(ctx, m.reader, cluster, legacy)
 	if err != nil {
-		if apierrors.IsNotFound(err) {
-			return nil, nil
-		}
-		return nil, fmt.Errorf("failed to get backup job %s: %w", expectedJobName, err)
+		return nil, "", err
 	}
-
-	return job, nil
+	name := m.backupJobName(cluster)
+	if job != nil {
+		bound := job.Annotations[constants.AnnotationSnapshotTransition]
+		switch {
+		case bound == scoped || (bound == "" && name == legacy):
+			return job, legacy, nil
+		case bound == "":
+			return job, legacy, m.bindSnapshot(ctx, job, scoped)
+		case kube.JobTerminalCondition(job) == "":
+			return nil, "", fmt.Errorf("previous pre-upgrade snapshot Job %s is still running", job.Name)
+		}
+		name = scoped
+	}
+	current, err := snapshot.ReadJob(ctx, m.reader, cluster, scoped)
+	if current != nil {
+		name = scoped
+	}
+	return current, name, err
 }
 
-// backupJobName generates a deterministic name for a pre-upgrade backup job.
-// The name is based on cluster generation to ensure idempotency per upgrade operation.
+// Bind an earlier controller's Job before recording success. Cleanup can lag
+// behind completion and the next transition must not use that success again.
+func (m *Manager) bindSnapshot(ctx context.Context, job *batchv1.Job, transition string) error {
+	before := job.DeepCopy()
+	metav1.SetMetaDataAnnotation(&job.ObjectMeta, constants.AnnotationSnapshotTransition, transition)
+	if err := m.client.Patch(ctx, job, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{})); err != nil {
+		return fmt.Errorf("bind pre-upgrade snapshot Job %s: %w", job.Name, err)
+	}
+	if job.Annotations[constants.AnnotationSnapshotTransition] != transition {
+		return fmt.Errorf("pre-upgrade snapshot Job %s lost its transition", job.Name)
+	}
+	return nil
+}
+
+// A prior controller can have saved the receipt before it marked the Job.
+// A removed Job no longer occupies the name of the queued request.
+func (m *Manager) bindRecordedSnapshot(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster) error {
+	progress := cluster.Status.Upgrade
+	if progress == nil || progress.PreUpgradeSnapshotJobName == "" {
+		return nil
+	}
+	name := progress.PreUpgradeSnapshotJobName
+	generation := strconv.FormatInt(cluster.Generation, 10)
+	if name != snapshotJobPrefix(cluster)+generation || name == m.backupJobName(cluster) {
+		return nil
+	}
+	job, err := snapshot.ReadJob(ctx, m.reader, cluster, name)
+	if err != nil || job == nil {
+		return err
+	}
+	transition := resumedSnapshotPrefix(cluster, cluster.Status.Upgrade) + generation
+	switch job.Annotations[constants.AnnotationSnapshotTransition] {
+	case "":
+		return m.bindSnapshot(ctx, job, transition)
+	case transition:
+		return nil
+	default:
+		return fmt.Errorf("recorded pre-upgrade snapshot Job %s belongs to a different transition", name)
+	}
+}
+
+// A late snapshot for X → A can run at the generation that requests A → B.
+// Leave the generation-only name to the request that owns that generation.
 func (m *Manager) backupJobName(cluster *openbaov1alpha1.OpenBaoCluster) string {
-	return snapshotJobPrefix(cluster) + strconv.FormatInt(cluster.Generation, 10)
+	prefix := snapshotJobPrefix(cluster)
+	if p := cluster.Status.Upgrade; p != nil && !upgrade.RollingStartedInGeneration(p, cluster.Generation) {
+		prefix = resumedSnapshotPrefix(cluster, p)
+	}
+	return prefix + strconv.FormatInt(cluster.Generation, 10)
 }
+
+// Use the transition, which survives retries, and leave room for a
+// 19-digit generation in the Job name even with a long cluster name.
+func snapshotTransition(cluster *openbaov1alpha1.OpenBaoCluster, p *openbaov1alpha1.UpgradeProgress) string {
+	from, to := cluster.Status.CurrentVersion, cluster.Spec.Version
+	if p != nil {
+		from, to = p.FromVersion, p.TargetVersion
+	}
+	key := sha256.Sum256([]byte(string(cluster.UID) + "\x00" + from + "\x00" + to))
+	return fmt.Sprintf("%x", key[:12])
+}
+
+func resumedSnapshotPrefix(cluster *openbaov1alpha1.OpenBaoCluster, p *openbaov1alpha1.UpgradeProgress) string {
+	return "pre-upgrade-" + snapshotTransition(cluster, p) + "-gen"
+}
+
+// A default can change across restarts without a new cluster generation.
+// Reserve a unique replacement in status before submitting another Job.
+func (m *Manager) replacementSnapshotName(c *openbaov1alpha1.OpenBaoCluster, previous string) string {
+	if gen, ok := snapshotGeneration(c, previous); ok && gen < c.Generation {
+		return m.backupJobName(c)
+	}
+	nonce := strings.ReplaceAll(string(uuid.NewUUID()), "-", "")[:11]
+	return fmt.Sprintf("pre-%s-%s-gen%d", snapshotTransition(c, c.Status.Upgrade), nonce, c.Generation)
+}
+
+var resumedSnapshotPattern = regexp.MustCompile("^pre-(upgrade-[a-f0-9]{24}|[a-f0-9]{24}-[a-f0-9]{11})-gen")
 
 func snapshotJobPrefix(cluster *openbaov1alpha1.OpenBaoCluster) string {
 	return "pre-upgrade-backup-" + cluster.Name + "-gen"
 }
 
+func validSnapshotReceipt(cluster *openbaov1alpha1.OpenBaoCluster, progress *openbaov1alpha1.UpgradeProgress) bool {
+	name := progress.PreUpgradeSnapshotJobName
+	_, ok := snapshotGeneration(cluster, name)
+	return ok && (strings.HasPrefix(name, snapshotJobPrefix(cluster)) || strings.HasPrefix(name, resumedSnapshotPrefix(cluster, progress)) ||
+		strings.HasPrefix(name, "pre-"+snapshotTransition(cluster, progress)+"-"))
+}
+
 func snapshotGeneration(cluster *openbaov1alpha1.OpenBaoCluster, name string) (int64, bool) {
-	suffix, ok := strings.CutPrefix(name, snapshotJobPrefix(cluster))
+	prefix := snapshotJobPrefix(cluster)
+	if !strings.HasPrefix(name, prefix) {
+		prefix = resumedSnapshotPattern.FindString(name)
+		if prefix == "" {
+			return 0, false
+		}
+	}
+	suffix := strings.TrimPrefix(name, prefix)
 	generation, err := strconv.ParseInt(suffix, 10, 64)
-	return generation, ok && err == nil && generation > 0 && generation <= cluster.Generation && strconv.FormatInt(generation, 10) == suffix
+	return generation, err == nil && generation > 0 && generation <= cluster.Generation && strconv.FormatInt(generation, 10) == suffix
 }
 
 func snapshotLabels(cluster *openbaov1alpha1.OpenBaoCluster) client.MatchingLabels {
@@ -65,9 +167,66 @@ func snapshotLabels(cluster *openbaov1alpha1.OpenBaoCluster) client.MatchingLabe
 	}
 }
 
-// Use the Job watch cache to find candidates. Generations only increase for
-// this cluster UID. An optimistic patch protects against Job replacement.
-func (m *Manager) scheduleSnapshotCleanup(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster) error {
+// Earlier controllers could start a snapshot before writing either
+// rolling checkpoint. A missing preparation or a new generation does
+// not prove that the worker stopped. At admission allow only the Job
+// being adopted. On release require every worker to have settled.
+func (m *Manager) checkSnapshotWorkers(ctx context.Context, c *openbaov1alpha1.OpenBaoCluster, adopt string) error {
+	var jobs batchv1.JobList
+	if err := m.reader.List(ctx, &jobs, client.InNamespace(c.Namespace), snapshotLabels(c)); err != nil {
+		return fmt.Errorf("check outstanding pre-upgrade snapshot Jobs: %w", err)
+	}
+	for i := range jobs.Items {
+		job := &jobs.Items[i]
+		if job.Name == adopt || kube.JobTerminalCondition(job) != "" {
+			continue
+		}
+		if _, ok := ownedSnapshotGeneration(c, job); ok {
+			return errSnapshotPending
+		}
+	}
+	return nil
+}
+
+func ownedSnapshotGeneration(c *openbaov1alpha1.OpenBaoCluster, job *batchv1.Job) (int64, bool) {
+	if !resourceownership.HasManagedControllerOwnerProof(job, c, openbaov1alpha1.GroupVersion.WithKind("OpenBaoCluster")) {
+		return 0, false
+	}
+	return snapshotGeneration(c, job.Name)
+}
+
+// Keep the current generation until the execution records success or an
+// accepted replacement excludes this Job. An ordinary generation name
+// can still be waiting for a queued upgrade to claim it.
+func (m *Manager) expireRecordedOrReplacedJob(ctx context.Context, c *openbaov1alpha1.OpenBaoCluster, job *batchv1.Job) error {
+	terminal := kube.JobTerminalCondition(job)
+	if terminal == "" || job.Spec.TTLSecondsAfterFinished != nil {
+		return nil
+	}
+	progress := c.Status.Upgrade
+	var replacement string
+	if p := c.Status.RollingPreparation(); p != nil {
+		replacement = p.SnapshotJob
+	} else if progress != nil {
+		replacement = progress.PreUpgradeSnapshotJobName
+		if job.Name == replacement && terminal == batchv1.JobComplete {
+			return m.patchSnapshotJobDeadlines(ctx, job, expireJob)
+		}
+	}
+	if replacement == job.Name || !strings.HasPrefix(replacement, "pre-"+snapshotTransition(c, progress)+"-") {
+		return nil
+	}
+	// A cached preparation can be older than the Job list. Check the
+	// replacement before freeing quota for its worker.
+	if _, err := m.readRollingStart(ctx, c); err != nil {
+		return err
+	}
+	return m.patchSnapshotJobDeadlines(ctx, job, expireJobNow)
+}
+
+// Use the watch cache to find Jobs and guard each patch by resource version.
+// Only a live worker check can authorize release of the upgrade lock.
+func (m *Manager) stopOrExpireSnapshotJobs(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster) error {
 	if !cluster.Status.Initialized || cluster.Generation < 1 || cluster.DeletionTimestamp != nil {
 		return nil
 	}
@@ -77,117 +236,26 @@ func (m *Manager) scheduleSnapshotCleanup(ctx context.Context, cluster *openbaov
 	}
 	var cleanupErr error
 	for i := range jobs.Items {
-		job := &jobs.Items[i]
-		if job.DeletionTimestamp != nil ||
-			!resourceownership.HasManagedControllerOwnerProof(job, cluster, openbaov1alpha1.GroupVersion.WithKind("OpenBaoCluster")) {
-			continue
-		}
-		generation, ok := snapshotGeneration(cluster, job.Name)
-		if !ok {
-			continue
-		}
-		if generation == cluster.Generation {
-			acknowledged, err := m.snapshotAcknowledged(ctx, cluster, job)
-			if err != nil {
-				cleanupErr = errors.Join(cleanupErr, err)
-			}
-			if !acknowledged {
-				continue
-			}
-		}
-		action := expireSnapshot
-		if generation < cluster.Generation && kube.JobTerminalCondition(job) == "" {
-			action = stopSupersededSnapshot
-		}
-		if err := m.setSnapshotCleanup(ctx, job, action); client.IgnoreNotFound(err) != nil {
+		if err := m.stopOrExpireSnapshotJob(ctx, cluster, &jobs.Items[i]); client.IgnoreNotFound(err) != nil {
 			cleanupErr = errors.Join(cleanupErr, err)
 		}
 	}
 	return cleanupErr
 }
 
-func (m *Manager) snapshotAcknowledged(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, job *batchv1.Job) (bool, error) {
-	if job.Spec.TTLSecondsAfterFinished != nil || !kube.JobSucceeded(job) {
-		return false, nil
+func (m *Manager) stopOrExpireSnapshotJob(ctx context.Context, c *openbaov1alpha1.OpenBaoCluster, job *batchv1.Job) error {
+	generation, ok := ownedSnapshotGeneration(c, job)
+	if !ok || job.DeletionTimestamp != nil {
+		return nil
 	}
-	if progress := cluster.Status.Upgrade; progress != nil {
-		return progress.PreUpgradeSnapshotJobName == job.Name, nil
+	if p := c.Status.RollingPreparation(); p != nil && p.SnapshotJob == job.Name && !p.SnapshotComplete {
+		return nil
 	}
-	// A legacy digest change can start with equal version strings. Check
-	// the live publication before treating the checkpoint as retired.
-	if cluster.Status.CurrentVersion == "" || cluster.Status.CurrentVersion != cluster.Spec.Version {
-		return false, nil
+	if generation == c.Generation {
+		return m.expireRecordedOrReplacedJob(ctx, c, job)
 	}
-	state, err := kube.ObservePrefixRollout(ctx, m.jobReader(), cluster)
-	return err == nil && state == portworkload.PrefixUnchanged, err
-}
-
-// countFailedPreUpgradeBackupJobs counts failed pre-upgrade backup jobs that belong
-// to the current upgrade attempt name family (expected name and optional suffixes).
-func (m *Manager) countFailedPreUpgradeBackupJobs(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, expectedJobName string) (int, error) {
-	jobList := &batchv1.JobList{}
-	if err := m.jobReader().List(ctx, jobList, client.InNamespace(cluster.Namespace), snapshotLabels(cluster)); err != nil {
-		return 0, fmt.Errorf("failed to list backup jobs: %w", err)
+	if kube.JobTerminalCondition(job) == "" {
+		return m.patchSnapshotJobDeadlines(ctx, job, stopAndExpireJob)
 	}
-
-	count := 0
-	for i := range jobList.Items {
-		job := &jobList.Items[i]
-		if !isCurrentAttemptPreUpgradeBackupJobName(job.Name, expectedJobName) {
-			continue
-		}
-		if err := opslifecycle.RequireManagedJobOwner(
-			"count failed pre-upgrade backup",
-			job,
-			cluster,
-			openbaov1alpha1.GroupVersion.WithKind("OpenBaoCluster"),
-		); err != nil {
-			return 0, err
-		}
-		if kube.JobFailed(job) {
-			count++
-		}
-	}
-	return count, nil
-}
-
-func isCurrentAttemptPreUpgradeBackupJobName(name string, expected string) bool {
-	name = strings.TrimSpace(name)
-	expected = strings.TrimSpace(expected)
-	if name == "" || expected == "" {
-		return false
-	}
-	if name == expected {
-		return true
-	}
-	return strings.HasPrefix(name, expected+"-")
-}
-
-// deletePreUpgradeBackupJob deletes a specific pre-upgrade backup job.
-func (m *Manager) deletePreUpgradeBackupJob(
-	ctx context.Context,
-	cluster *openbaov1alpha1.OpenBaoCluster,
-	jobName string,
-) error {
-	job, err := opslifecycle.ReadManagedJob(ctx, m.jobReader(), types.NamespacedName{
-		Name:      jobName,
-		Namespace: cluster.Namespace,
-	}, cluster, openbaov1alpha1.GroupVersion.WithKind("OpenBaoCluster"), "delete pre-upgrade backup")
-	if err != nil {
-		if apierrors.IsNotFound(err) {
-			return nil // Already deleted
-		}
-		return fmt.Errorf("failed to get job: %w", err)
-	}
-
-	// Use propagation policy to delete pods as well
-	propagation := metav1.DeletePropagationBackground
-	if err := m.client.Delete(ctx, job, &client.DeleteOptions{
-		PropagationPolicy: &propagation,
-		Preconditions:     &metav1.Preconditions{UID: &job.UID},
-	}); err != nil && !apierrors.IsNotFound(err) {
-		return fmt.Errorf("failed to delete job: %w", err)
-	}
-
-	return nil
+	return m.patchSnapshotJobDeadlines(ctx, job, expireJob)
 }

@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	netv1 "k8s.io/api/networking/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -68,7 +69,7 @@ func newScaleDownResumeFixture(t *testing.T, readReplica bool, readers int32) *s
 	cluster := &openbaov1alpha1.OpenBaoCluster{
 		ObjectMeta: metav1.ObjectMeta{Name: "resume", Namespace: "default", UID: "cluster-uid", ResourceVersion: "10"},
 		Spec:       openbaov1alpha1.OpenBaoClusterSpec{Replicas: 1, Image: "openbao:new", Version: "2.6.4"},
-		Status:     openbaov1alpha1.OpenBaoClusterStatus{Initialized: true},
+		Status:     openbaov1alpha1.OpenBaoClusterStatus{Initialized: true, CurrentVersion: "2.6.4"},
 	}
 	if readers >= 0 {
 		cluster.Spec.ReadReplicas = &openbaov1alpha1.ReadReplicaConfig{Replicas: readers}
@@ -113,7 +114,7 @@ func (f *scaleDownResumeFixture) addWorkload(t *testing.T, name string, replicas
 	}
 	for ordinal := int32(0); ordinal < replicas; ordinal++ {
 		podName := fmt.Sprintf("%s-%d", name, ordinal)
-		pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: podName, Namespace: f.cluster.Namespace,
+		pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: podName, Namespace: f.cluster.Namespace, UID: types.UID(podName),
 			Labels:          map[string]string{appsv1.StatefulSetRevisionLabel: sts.Status.CurrentRevision},
 			OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(sts, appsv1.SchemeGroupVersion.WithKind("StatefulSet"))}},
 			Status: corev1.PodStatus{Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}},
@@ -140,6 +141,7 @@ func (f *scaleDownResumeFixture) client(t *testing.T, hooks interceptor.Funcs) c
 	scheme := runtime.NewScheme()
 	require.NoError(t, appsv1.AddToScheme(scheme))
 	require.NoError(t, corev1.AddToScheme(scheme))
+	require.NoError(t, netv1.AddToScheme(scheme))
 	require.NoError(t, openbaov1alpha1.AddToScheme(scheme))
 	return fake.NewClientBuilder().WithScheme(scheme).WithObjects(f.objects...).
 		WithStatusSubresource(&appsv1.StatefulSet{}, &corev1.Pod{}, &openbaov1alpha1.OpenBaoCluster{}).
@@ -175,6 +177,24 @@ func TestPreparedDecrementRejectsWorkloadChanges(t *testing.T) {
 	}
 }
 
+// Inspect the single payload that both the probe and the store receive.
+// A fake store can accept a patch that omits its UID precondition.
+func requireReplicaDecrement(t *testing.T, before *appsv1.StatefulSet, obj client.Object, patch client.Patch) client.Patch {
+	t.Helper()
+	kind := patch.Type()
+	require.Equal(t, types.MergePatchType, kind)
+	require.Equal(t, client.ObjectKeyFromObject(before), client.ObjectKeyFromObject(obj))
+	payload, err := patch.Data(obj)
+	require.NoError(t, err)
+	var actual map[string]interface{}
+	require.NoError(t, json.Unmarshal(payload, &actual))
+	require.Equal(t, map[string]interface{}{
+		"metadata": map[string]interface{}{"uid": string(before.UID), "resourceVersion": before.ResourceVersion},
+		"spec":     map[string]interface{}{"replicas": float64(*before.Spec.Replicas - 1)},
+	}, actual, "recovery must not apply a new image, config, or template")
+	return client.RawPatch(kind, payload)
+}
+
 func TestResumeRemovedPeerScaleDown(t *testing.T) {
 	for _, tc := range []struct {
 		name        string
@@ -192,15 +212,7 @@ func TestResumeRemovedPeerScaleDown(t *testing.T) {
 			patches := 0
 			c := f.client(t, interceptor.Funcs{Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
 				patches++
-				payload, err := patch.Data(obj)
-				require.NoError(t, err)
-				var actual map[string]interface{}
-				require.NoError(t, json.Unmarshal(payload, &actual))
-				require.Equal(t, map[string]interface{}{
-					"metadata": map[string]interface{}{"uid": string(f.sts.UID), "resourceVersion": f.sts.ResourceVersion},
-					"spec":     map[string]interface{}{"replicas": float64(*f.sts.Spec.Replicas - 1)},
-				}, actual, "recovery must not apply a new image, config, or template")
-				return c.Patch(ctx, obj, patch, opts...)
+				return c.Patch(ctx, obj, requireReplicaDecrement(t, f.sts, obj, patch), opts...)
 			}})
 			r := &infraReconciler{deps: InfraDependencies{Kubernetes: InfraKubernetesRuntime{Client: c, APIReader: c}, ScaleDown: InfraScaleDownRuntime{Membership: f.membership}}}
 			resumed, err := r.resumeRemovedPeerScaleDown(t.Context(), logr.Discard(), f.cluster, f.sts, f.desired, tc.readReplica)
@@ -250,6 +262,10 @@ func TestScaleDownResumeRejectsUncertainState(t *testing.T) {
 		{"foreign workload", func(f *scaleDownResumeFixture) { f.sts.OwnerReferences[0].UID = "foreign" }},
 		{"missing provenance", func(f *scaleDownResumeFixture) { f.sts.Annotations = nil }},
 		{"unobserved workload", func(f *scaleDownResumeFixture) { f.sts.Status.ObservedGeneration-- }},
+		{"legacy partition", func(f *scaleDownResumeFixture) {
+			f.sts.Spec.UpdateStrategy = appsv1.StatefulSetUpdateStrategy{Type: appsv1.RollingUpdateStatefulSetStrategyType, RollingUpdate: &appsv1.RollingUpdateStatefulSetStrategy{Partition: ptr.To(int32(3))}}
+		}},
+		{"missing retained UID", func(f *scaleDownResumeFixture) { f.objects[2].(*corev1.Pod).UID = "" }},
 		{"mixed workload revisions", func(f *scaleDownResumeFixture) { f.sts.Status.UpdateRevision = "new" }},
 		{"retained Pod unready", func(f *scaleDownResumeFixture) {
 			f.objects[2].(*corev1.Pod).Status.Conditions[0].Status = corev1.ConditionFalse

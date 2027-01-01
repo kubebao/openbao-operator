@@ -1,104 +1,116 @@
-# OpenBaoCluster with PKCS#11 Auto-Unseal (HSM)
-#
-# This example demonstrates using a Hardware Security Module (HSM) via PKCS#11
-# for auto-unseal. This provides the highest level of security by using dedicated
-# hardware for key management.
-#
-# Prerequisites:
-# - HSM device accessible from the cluster
-# - PKCS#11 library provided by the HSM vendor
-# - HSM slot configured with appropriate keys
-# - PIN for accessing the HSM (stored securely)
-#
-# See: https://openbao.org/docs/configuration/seal/pkcs11/
+# PKCS#11 requires your signed server image with the vendor module and its dependencies.
+# New cluster only. Review config/samples/README.md before changing GitOps sources.
 apiVersion: kubebao.org/v1alpha1
 kind: OpenBaoCluster
 metadata:
-  labels:
-    app.kubernetes.io/name: openbao-operator
-    app.kubernetes.io/managed-by: kustomize
-  name: openbaocluster-pkcs11
+  name: bao-pkcs11
 spec:
   profile: Hardened
   controllerJWTMode: Target
-  version: "2.4.4"
   replicas: 3
+  version: "2.7.4"
+  # Replace the image and signing identity with those of your HSM build.
+  image: registry.example.com/platform/openbao-pkcs11:2.7.4
+  imageVerification:
+    enabled: true
+    failurePolicy: Block
+    issuer: https://token.actions.githubusercontent.com
+    subject: https://github.com/example/openbao-pkcs11/.github/workflows/release.yml@refs/tags/v2.7.4
+  operatorImageVerification:
+    enabled: true
+    failurePolicy: Block
+  storage:
+    size: 10Gi
+  deletionPolicy: Retain
+  service:
+    type: ClusterIP
+  # Supply bao-pkcs11-tls-ca and bao-pkcs11-tls-server in the tenant namespace.
   tls:
     enabled: true
     mode: External
-  storage:
-    size: "10Gi"
-  deletionPolicy: Retain
-  # Structured configuration
   configuration:
-    logLevel: "info"
-    ui: true
-    logging:
-      format: "json"
-  # PKCS#11 seal configuration
+    plugin:
+      autoDownload: true
+      autoRegister: true
+      downloadBehavior: fail
+  plugins:
+    - type: kms
+      name: pkcs11
+      image: ghcr.io/openbao/openbao-plugin-kms-pkcs11:v0.4.0@sha256:ab7ef39c6e77f22cb43342e5b2991bfd91d49ed3a792f87b12ad04612299fef9
   unseal:
     type: pkcs11
+    credentialsSecretRef:
+      name: pkcs11-runtime
     pkcs11:
-      # Path to the PKCS#11 library provided by the HSM vendor
-      lib: "/usr/lib/libpkcs11.so"
-      # Select one HSM slot by number or tokenLabel.
-      slot: "0"
-      # Optional: PIN for accessing the HSM token (STRONGLY recommended to use CredentialsSecretRef)
-      # pin: "your-hsm-pin"
-      # Label for the encryption key used by OpenBao
-      keyLabel: "vault-key"
-      # Optional: Disable the software encryption fallback.
-      # disableSoftwareEncryption: true
-      # Optional: Hash algorithm for RSA with OAEP padding (sha1, sha224, sha256, sha384, sha512)
-      # rsaOAEPHash: "sha256"
-    # Optional: Reference to Secret containing HSM PIN
-    # credentialsSecretRef:
-    #   name: pkcs11-pin
-  # Self-initialization (required for Hardened profile)
+      lib: /usr/local/lib/libpkcs11.so
+      tokenLabel: OpenBao
+      keyLabel: bao-root-key-aes
+      mechanism: AES_GCM
+      runtime:
+        libraryPath: /usr/local/lib
+  network:
+    trustedIngressPeers:
+      - namespaceSelector:
+          matchLabels:
+            kubernetes.io/metadata.name: platform-ops
+        podSelector:
+          matchLabels:
+            app.kubernetes.io/name: bao-client
+    egressRules:
+      # Replace the documentation addresses with all required endpoint ranges.
+      - to:
+          - ipBlock:
+              cidr: 192.0.2.10/32 # Human identity provider
+          - ipBlock:
+              cidr: 192.0.2.12/32 # Plugin registry and download endpoints
+        ports:
+          - protocol: TCP
+            port: 443
+  # Choose an encrypted ReadWriteMany class and collect records off the volume.
+  auditFileStorage:
+    mode: ManagedPVC
+    size: 20Gi
+    storageClassName: rwx-encrypted
+  audit:
+    - type: file
+      path: secure-audit
+      fileOptions:
+        filePath: /openbao/audit/audit.jsonl
+        mode: "0600"
   selfInit:
     enabled: true
     oidc:
       enabled: true
     requests:
-      # Replace the example issuer and audience with values tested against your identity provider.
-      - name: enable-human-jwt-auth
+      # Independent human login for checking Raft membership. This role cannot
+      # export snapshots. Plan administrator access before first initialization.
+      - name: define-raft-reader
         operation: update
-        path: sys/auth/jwt
-        authMethod:
-          type: jwt
-      - name: configure-human-jwt-auth
-        operation: update
-        path: auth/jwt/config
-        data:
-          jwks_url: "https://idp.example.com/.well-known/jwks.json"
-          bound_issuer: "https://idp.example.com/"
-      - name: create-platform-operator-policy
-        operation: update
-        path: sys/policies/acl/platform-operator
+        path: sys/policies/acl/raft-reader
         policy:
           policy: |
-            path "*" {
-              capabilities = ["create", "read", "update", "delete", "list", "sudo"]
-            }
-      - name: bind-platform-operator-role
+            path "auth/token/lookup-self" { capabilities = ["read"] }
+            path "sys/storage/raft/configuration" { capabilities = ["read"] }
+      - name: enable-human-jwt
         operation: update
-        path: auth/jwt/role/platform-operator
+        path: sys/auth/human
+        authMethod:
+          type: jwt
+      - name: configure-human-jwt
+        operation: update
+        path: auth/human/config
+        data:
+          oidc_discovery_url: https://idp.example.com/realms/operations
+          bound_issuer: https://idp.example.com/realms/operations
+      - name: bind-raft-reader
+        operation: update
+        path: auth/human/role/raft-reader
         data:
           role_type: jwt
-          bound_audiences:
-            - openbao
-          bound_claims:
-            groups: platform-operators
           user_claim: sub
-          token_policies:
-            - platform-operator
----
-# Example: Create PKCS#11 PIN Secret
-# apiVersion: v1
-# kind: Secret
-# metadata:
-#   name: pkcs11-pin
-#   namespace: openbaocluster-pkcs11
-# type: Opaque
-# stringData:
-#   VAULT_HSM_PIN: "your-hsm-pin"
+          bound_subject: replace-with-operator-subject
+          bound_audiences: [bao-pkcs11]
+          token_policies: [raft-reader]
+          token_no_default_policy: true
+          token_ttl: 15m
+          token_max_ttl: 15m

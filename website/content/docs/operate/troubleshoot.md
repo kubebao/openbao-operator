@@ -3,21 +3,33 @@ title: Troubleshoot a cluster
 description: Use conditions, events, workloads, and dependency checks to isolate an OpenBao failure before recovery.
 weight: 30
 verifiedBy:
+  - internal/port/workload/upgrade_compatibility.go
+  - internal/service/workload/handoff.go
   - api/v1alpha1/openbaocluster_types.go
-  - internal/controller/openbaocluster/status_condition_builders.go
-  - internal/controller/openbaocluster/status_tls.go
-  - internal/controller/openbaocluster/status_api_server_network.go
-  - internal/controller/openbaocluster/status_gateway_integration.go
-  - internal/controller/openbaocluster/status_acme_integration.go
+  - internal/app/openbaocluster/statusops/condition_builders.go
+  - internal/app/openbaocluster/prerequisite_status.go
+  - internal/app/openbaocluster/api_server_network.go
+  - internal/app/openbaocluster/gateway_integration.go
+  - internal/app/openbaocluster/acme_integration.go
   - internal/service/networking
-  - internal/service/workload/voter_config.go
+  - internal/service/workload/configuration.go
   - internal/service/workload/voter_scale_down.go
   - cmd/bao-config-init/render.go
   - test/integration/voter_startup_config_test.go
 ---
 
-Diagnose the failing boundary before changing the resource. `status.phase` is a summary; condition `reason` and
-`message`, Kubernetes Events, and the affected Pod or Job logs contain the actionable detail.
+Start with a read-only check. Preserve the cluster UID, request generation and relevant workload identities
+before you change a resource.
+
+| Symptom | First decision |
+| --- | --- |
+| A Pod stays sealed or exits during unseal | [Check the original unseal key, credentials and network path](../recover-sealed/). |
+| Pods are Ready but a client fails | [Trace the request from the affected client](#check-the-client-path). |
+| Clients report no active server | [Check for a leader and a surviving quorum](../recover-no-leader/). |
+| A voter count stays above the request | [Identify the pending removal](../maintenance/#investigate-a-pending-reduction). |
+| A version change stops | [Check the active attempt and failure reason](../upgrades/#recover-a-held-rolling-failure). |
+| A backup appears overdue | [Locate the waiting stage](../backups/#find-where-a-running-backup-is-waiting). |
+| A restore ends in `Unknown` | [Preserve the hold and determine what ran](../restore/recover-uncertain/). |
 
 ## Collect evidence
 
@@ -37,6 +49,39 @@ kubectl -n <namespace> logs <pod-name> -c openbao --previous
 kubectl -n <namespace> logs job/<job-name>
 {{< /command >}}
 
+## Check the serving voters
+
+Compare `metadata.generation` with `status.observedGeneration` and the generation on each condition.
+If they differ, wait for a fresh observation. Use `Available` to check the serving voters. During a resize,
+`spec.replicas` can differ from the size of the serving pool. To check whether the requested rollout has
+finished, see [OpenBaoCluster status](../../reference/status-and-events/#openbaocluster-status).
+
+## Check the client path
+
+Record the failing operation, hostname, client identity, time and error. Use the same network and
+identity for the final check. A successful port-forward or an administrator login tests a different path.
+
+1. From the affected client, check DNS, TCP connectivity and TLS trust for its configured endpoint.
+   Check the certificate name and chain where [TLS terminates](../../configure/expose/#choose-where-tls-terminates).
+   Keep certificate verification enabled.
+2. Identify the Service behind that endpoint. For a Gateway or Ingress, check the route and backend
+   port. Substitute the [client Service name](../../configure/expose/#choose-the-entry-path) for
+   `<service>`. Check its selector and the readiness of each endpoint.
+
+   {{< command label="inspect" title="Check the main client Service and its endpoints" >}}
+   kubectl -n <namespace> get service <service> -o wide
+   kubectl -n <namespace> get endpointslices -l 'kubernetes.io/service-name=<service>' -o json |
+     jq '.items[].endpoints[] | {pod: .targetRef.name, addresses, ready: .conditions.ready}'
+   {{< /command >}}
+
+3. If no backend is ready, check the selector, Pod readiness and leader. If connections time out,
+   check client egress and server ingress. For HTTP 403, use the audit record to identify the caller
+   and denied path. Check the login role and policy before changing access.
+4. After the repair, sign in again as the affected client and read a known permitted record through
+   its normal endpoint. Verify the expected value and the caller in the audit record. Where the
+   client has a scoped policy, check that a known unrelated record still returns HTTP 403.
+   If a write timed out, check whether it took effect before deciding whether to repeat it.
+
 ## Route by condition
 
 | Signal | Check next |
@@ -50,7 +95,7 @@ kubectl -n <namespace> logs job/<job-name>
 | `NodeSecurityCapabilityMismatch=True` | Requested AppArmor or other node hardening is unavailable on scheduled nodes |
 | `OpenBaoSealed=True` | [Recover a sealed cluster](../recover-sealed/) |
 | `OpenBaoLeader=False` or no active leader | [Recover from no leader](../recover-no-leader/) |
-| `Degraded=True` with break glass | [Recover a failed rollback](../recover-failed-rollback/) |
+| The operator cannot verify the previous switch to `RollingUpdate` | [Check the live installation](../upgrade-operator/#check-the-live-installation). If a legacy rollback failed, [resolve it on the compatible operator](../recover-failed-rollback/). |
 
 Observed `OpenBaoInitialized`, `OpenBaoSealed`, and `OpenBaoLeader` conditions come from OpenBao service-registration
 labels on Pods. Confirm critical incidents with `bao status` from a reachable Pod.
@@ -74,14 +119,14 @@ See [Configure network policy](../../configure/network/) and [Expose OpenBao](..
 
 ## Recover a voter configuration source
 
-If a voter reports `FailedMount` for a missing ConfigMap key or `bao-config-init` reports a digest mismatch,
-keep the remaining voters running. During a rollout, the affected Pod can use an earlier revision than the
-StatefulSet template.
+If a voter or read replica reports `FailedMount` for a missing ConfigMap key or `bao-config-init` reports a
+digest mismatch, keep the remaining Pods running. During a rollout, the affected Pod can use an earlier
+revision than the StatefulSet template.
 
 1. Find the affected Pod's revision, expected SHA-256 digest, ConfigMap and key. Replace `<namespace>` and
    `<pod>` with the Pod's namespace and name. The command requires `jq`.
 
-   {{< command label="inspect" title="Identify the source selected by the voter" >}}
+   {{< command label="inspect" title="Identify the source selected by the Pod" >}}
    kubectl -n <namespace> get pod <pod> -o json | jq -r '
      (.spec.volumes[] | select(.name == "config") | .configMap) as $cm |
      [.metadata.labels["controller-revision-hash"], .metadata.annotations["openbao.org/config-hash"],
@@ -98,7 +143,7 @@ StatefulSet template.
 
 3. If the Pod and StatefulSet template expect the same digest, revert pending configuration edits on the
    `OpenBaoCluster` to the last accepted settings. The operator can recreate a missing key when those settings
-   reproduce the digest. Wait for the digest to match and the voter to become Ready before retrying the edit.
+   reproduce the digest. Wait for the digest to match and the Pod to become Ready before retrying the edit.
 4. If the missing source belongs to an earlier revision, or the digest still differs, preserve the current
    ConfigMap and locate the matching source in a verified backup. Escalate with the revision, key and digest.
    Do not copy the latest source into an earlier key or restart other voters to force progress.
@@ -108,8 +153,8 @@ edit and reduce its size before retrying. Do not remove earlier keys to make roo
 
 ## Escalate deliberately
 
-Move to recovery when you have identified a seal dependency, leadership failure, failed rollback, or need for
-snapshot restore. Do not use restore as a generic diagnostic action: it overwrites current OpenBao state.
+Move to recovery when you have identified a seal dependency, leadership failure, or need for a snapshot restore.
+Avoid using restore as a diagnostic step. It overwrites current OpenBao state.
 
 If you need to stop operator changes while preserving evidence, use a bounded [cluster pause](../maintenance/). A pause
 does not stop Kubernetes controllers or prove the workload is healthy.

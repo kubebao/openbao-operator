@@ -1,13 +1,25 @@
 package cluster
 
 import (
-	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/require"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 )
+
+func TestComputeRequiredDNSSANs_RetainedVoters(t *testing.T) {
+	cluster := &openbaov1alpha1.OpenBaoCluster{ObjectMeta: metav1.ObjectMeta{Name: "bao", Namespace: "ns"}}
+	cluster.Spec.Replicas = 1
+	cluster.Status.AcceptedUpgradeStrategy = openbaov1alpha1.UpdateStrategyRollingUpdate
+	cluster.Status.SetServingVoters(&openbaov1alpha1.VoterPoolIdentity{Revision: "promoted"})
+	want := []string{"bao-promoted-0.bao.ns.svc", "bao-promoted-0.bao.ns.svc.cluster.local"}
+	require.ElementsMatch(t, want, ComputeRequiredDNSSANs(cluster))
+
+	cluster.Status.BlueGreen = &openbaov1alpha1.BlueGreenStatus{BlueRevision: "stale", GreenRevision: "other"}
+	require.ElementsMatch(t, want, ComputeRequiredDNSSANs(cluster))
+}
 
 func TestComputeRequiredDNSSANs_NoBlueGreen(t *testing.T) {
 	cluster := &openbaov1alpha1.OpenBaoCluster{
@@ -42,36 +54,17 @@ func TestComputeRequiredDNSSANs_BlueRevisionOnly(t *testing.T) {
 		},
 	}
 
-	dnsNames := ComputeRequiredDNSSANs(cluster)
-	expectedCount := 6 // 3 replicas * 2 DNS suffixes (.svc and .svc.cluster.local)
-	if len(dnsNames) != expectedCount {
-		t.Errorf("Expected %d DNS names, got %d", expectedCount, len(dnsNames))
-	}
-
-	// Verify expected DNS names are present
-	expectedDNS := map[string]bool{
-		"test-cluster-abc123-0.test-cluster.default.svc":               false,
-		"test-cluster-abc123-0.test-cluster.default.svc.cluster.local": false,
-		"test-cluster-abc123-1.test-cluster.default.svc":               false,
-		"test-cluster-abc123-1.test-cluster.default.svc.cluster.local": false,
-		"test-cluster-abc123-2.test-cluster.default.svc":               false,
-		"test-cluster-abc123-2.test-cluster.default.svc.cluster.local": false,
-	}
-
-	for _, dnsName := range dnsNames {
-		if _, ok := expectedDNS[dnsName]; ok {
-			expectedDNS[dnsName] = true
-		}
-	}
-
-	for dnsName, found := range expectedDNS {
-		if !found {
-			t.Errorf("Expected DNS name %q not found in results", dnsName)
-		}
-	}
+	require.ElementsMatch(t, []string{
+		"test-cluster-abc123-0.test-cluster.default.svc",
+		"test-cluster-abc123-0.test-cluster.default.svc.cluster.local",
+		"test-cluster-abc123-1.test-cluster.default.svc",
+		"test-cluster-abc123-1.test-cluster.default.svc.cluster.local",
+		"test-cluster-abc123-2.test-cluster.default.svc",
+		"test-cluster-abc123-2.test-cluster.default.svc.cluster.local",
+	}, ComputeRequiredDNSSANs(cluster))
 }
 
-func TestComputeRequiredDNSSANs_BothRevisions(t *testing.T) {
+func TestComputeRequiredDNSSANs_OnlyServingRevision(t *testing.T) {
 	cluster := &openbaov1alpha1.OpenBaoCluster{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      "test-cluster",
@@ -88,30 +81,28 @@ func TestComputeRequiredDNSSANs_BothRevisions(t *testing.T) {
 		},
 	}
 
-	dnsNames := ComputeRequiredDNSSANs(cluster)
-	expectedCount := 8 // 2 revisions * 2 replicas * 2 DNS suffixes
-	if len(dnsNames) != expectedCount {
-		t.Errorf("Expected %d DNS names, got %d", expectedCount, len(dnsNames))
+	blue := []string{
+		"test-cluster-blue-rev-0.test-cluster.production.svc",
+		"test-cluster-blue-rev-0.test-cluster.production.svc.cluster.local",
+		"test-cluster-blue-rev-1.test-cluster.production.svc",
+		"test-cluster-blue-rev-1.test-cluster.production.svc.cluster.local",
 	}
-
-	// Verify both revisions are included
-	hasBlue := false
-	hasGreen := false
-	for _, dnsName := range dnsNames {
-		if strings.Contains(dnsName, "blue-rev") {
-			hasBlue = true
-		}
-		if strings.Contains(dnsName, "green-rev") {
-			hasGreen = true
-		}
+	green := []string{
+		"test-cluster-green-rev-0.test-cluster.production.svc",
+		"test-cluster-green-rev-0.test-cluster.production.svc.cluster.local",
+		"test-cluster-green-rev-1.test-cluster.production.svc",
+		"test-cluster-green-rev-1.test-cluster.production.svc.cluster.local",
 	}
-
-	if !hasBlue {
-		t.Error("Expected Blue revision DNS names not found")
-	}
-	if !hasGreen {
-		t.Error("Expected Green revision DNS names not found")
-	}
+	require.ElementsMatch(t, blue, ComputeRequiredDNSSANs(cluster))
+	cluster.Spec.Replicas = 1
+	cluster.Status.SetServingVoters(&openbaov1alpha1.VoterPoolIdentity{Revision: "green-rev"})
+	require.ElementsMatch(t, green[:2], ComputeRequiredDNSSANs(cluster))
+	cluster.Status.AcceptedUpgradeStrategy = openbaov1alpha1.UpdateStrategyRollingUpdate
+	cluster.Status.BlueGreen = nil
+	cluster.Status.Upgrade = &openbaov1alpha1.UpgradeProgress{Inputs: &openbaov1alpha1.RollingUpgradeInputs{Replicas: 2}}
+	require.ElementsMatch(t, green, ComputeRequiredDNSSANs(cluster))
+	cluster.Status.Upgrade = nil
+	require.ElementsMatch(t, green[:2], ComputeRequiredDNSSANs(cluster))
 }
 
 func TestComputeRequiredDNSSANs_EmptyRevisions(t *testing.T) {

@@ -1,98 +1,69 @@
 package upgrade
 
 import (
+	"context"
+	"fmt"
 	"strings"
 
-	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
+	api "github.com/kubebao/openbao-operator/api/v1alpha1"
+	"github.com/kubebao/openbao-operator/internal/port/adminops"
 )
 
-const (
-	RequestRetryFieldPath    = "spec.upgrade.requests.retry"
-	RequestPromoteFieldPath  = "spec.upgrade.requests.promote"
-	RequestRollbackFieldPath = "spec.upgrade.requests.rollback"
-)
+const RequestRetryFieldPath = "spec.upgrade.requests.retry"
 
-func RetryRequestValue(cluster *openbaov1alpha1.OpenBaoCluster) string {
-	if cluster == nil || cluster.Spec.Upgrade == nil || cluster.Spec.Upgrade.Requests == nil {
+// RetryRequest returns the token even after acceptance so a resumed attempt
+// can compare it with its checkpoint.
+func RetryRequest(c *api.OpenBaoCluster) string {
+	if c == nil || c.Spec.Upgrade == nil || c.Spec.Upgrade.Requests == nil {
 		return ""
 	}
-	return strings.TrimSpace(cluster.Spec.Upgrade.Requests.Retry)
+	return strings.TrimSpace(c.Spec.Upgrade.Requests.Retry)
 }
 
-func PromoteRequestValue(cluster *openbaov1alpha1.OpenBaoCluster) string {
-	if cluster == nil || cluster.Spec.Upgrade == nil || cluster.Spec.Upgrade.Requests == nil {
-		return ""
-	}
-	return strings.TrimSpace(cluster.Spec.Upgrade.Requests.Promote)
-}
-
-func RollbackRequestValue(cluster *openbaov1alpha1.OpenBaoCluster) string {
-	if cluster == nil || cluster.Spec.Upgrade == nil || cluster.Spec.Upgrade.Requests == nil {
-		return ""
-	}
-	return strings.TrimSpace(cluster.Spec.Upgrade.Requests.Rollback)
-}
-
-func RetryRequestPending(cluster *openbaov1alpha1.OpenBaoCluster) bool {
-	request := RetryRequestValue(cluster)
-	return request != "" && request != lastHandledRetry(cluster)
-}
-
-func PromoteRequestPending(cluster *openbaov1alpha1.OpenBaoCluster) bool {
-	request := PromoteRequestValue(cluster)
-	return request != "" && request != lastHandledPromote(cluster)
-}
-
-func RollbackRequestPending(cluster *openbaov1alpha1.OpenBaoCluster) bool {
-	request := RollbackRequestValue(cluster)
-	return request != "" && request != lastHandledRollback(cluster)
-}
-
-func MarkRetryRequestHandled(status *openbaov1alpha1.OpenBaoClusterStatus, value string) {
+func lastRetry(status *api.UpgradeRequestStatus) string {
 	if status == nil {
-		return
-	}
-	ensureUpgradeRequestStatus(status).LastHandledRetry = strings.TrimSpace(value)
-}
-
-func MarkPromoteRequestHandled(status *openbaov1alpha1.OpenBaoClusterStatus, value string) {
-	if status == nil {
-		return
-	}
-	ensureUpgradeRequestStatus(status).LastHandledPromote = strings.TrimSpace(value)
-}
-
-func MarkRollbackRequestHandled(status *openbaov1alpha1.OpenBaoClusterStatus, value string) {
-	if status == nil {
-		return
-	}
-	ensureUpgradeRequestStatus(status).LastHandledRollback = strings.TrimSpace(value)
-}
-
-func ensureUpgradeRequestStatus(status *openbaov1alpha1.OpenBaoClusterStatus) *openbaov1alpha1.UpgradeRequestStatus {
-	if status.UpgradeRequests == nil {
-		status.UpgradeRequests = &openbaov1alpha1.UpgradeRequestStatus{}
-	}
-	return status.UpgradeRequests
-}
-
-func lastHandledRetry(cluster *openbaov1alpha1.OpenBaoCluster) string {
-	if cluster == nil || cluster.Status.UpgradeRequests == nil {
 		return ""
 	}
-	return strings.TrimSpace(cluster.Status.UpgradeRequests.LastHandledRetry)
+	return strings.TrimSpace(status.LastHandledRetry)
 }
 
-func lastHandledPromote(cluster *openbaov1alpha1.OpenBaoCluster) string {
-	if cluster == nil || cluster.Status.UpgradeRequests == nil {
+// PendingRetry returns a retry only once per recorded token.
+func PendingRetry(c *api.OpenBaoCluster) string {
+	token := RetryRequest(c)
+	if token == "" || token == lastRetry(c.Status.UpgradeRequests) {
 		return ""
 	}
-	return strings.TrimSpace(cluster.Status.UpgradeRequests.LastHandledPromote)
+	return token
 }
 
-func lastHandledRollback(cluster *openbaov1alpha1.OpenBaoCluster) string {
-	if cluster == nil || cluster.Status.UpgradeRequests == nil {
-		return ""
+// RecordRetry only changes the receipt that the decision observed.
+// Preserve legacy receipts when the controller retries a status patch.
+func RecordRetry(observed *api.UpgradeRequestStatus, live *api.OpenBaoClusterStatus, token string) error {
+	token = strings.TrimSpace(token)
+	current := lastRetry(live.UpgradeRequests)
+	if token == "" || current == token {
+		return nil
 	}
-	return strings.TrimSpace(cluster.Status.UpgradeRequests.LastHandledRollback)
+	if current != lastRetry(observed) {
+		return fmt.Errorf("upgrade request acknowledgement changed during reconciliation")
+	}
+	if live.UpgradeRequests == nil {
+		live.UpgradeRequests = &api.UpgradeRequestStatus{}
+	}
+	live.UpgradeRequests.LastHandledRetry = token
+	return nil
+}
+
+// CommitIgnoredRetry records the observed token even when a later spec edit
+// requests a new retry. A retry that starts work belongs in that checkpoint.
+func CommitIgnoredRetry(ctx context.Context, mutate adminops.StatusMutator, c *api.OpenBaoCluster, observed *api.UpgradeRequestStatus, token string) error {
+	if token == "" {
+		return nil
+	}
+	if mutate == nil {
+		return fmt.Errorf("recording a retry requires a status writer")
+	}
+	return mutate(ctx, c, func(live *api.OpenBaoCluster) error {
+		return RecordRetry(observed, &live.Status, token)
+	}, adminops.PatchUpgradeCheckpoint)
 }

@@ -22,6 +22,7 @@ import (
 )
 
 func TestRestoreDefaultRoleChangesBeforeHold(t *testing.T) {
+	t.Parallel()
 	c, scheme, cfg := startIsolatedEnv(t, isolatedEnvOptions{
 		crdDirs: []string{filepath.Join("..", "..", "config", "crd", "bases")},
 	})
@@ -41,7 +42,7 @@ func TestRestoreDefaultRoleChangesBeforeHold(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{Name: "default-role", Namespace: namespace},
 		Spec: api.OpenBaoRestoreSpec{
 			Cluster: cluster.Name, Image: "openbao-backup:dev",
-			Source: api.RestoreSource{Key: "snapshot.snap", Target: api.BackupTarget{
+			Source: api.RestoreSource{AllowUnverifiedSnapshot: true, Key: "snapshot.snap", Target: api.BackupTarget{
 				Bucket: testBackupBucket, Endpoint: "https://storage.example.com",
 			}},
 		},

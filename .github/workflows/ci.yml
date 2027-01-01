@@ -6,7 +6,7 @@ on:
     types: [checks_requested]
     branches: [main]
   pull_request:
-    types: [opened, synchronize, reopened]
+    types: [opened, synchronize, reopened, ready_for_review]
   workflow_dispatch:
     inputs:
       pr_number:
@@ -72,7 +72,6 @@ jobs:
       toolchain: ${{ steps.diff.outputs.toolchain || steps.plan.outputs.toolchain }}
       docs: ${{ steps.diff.outputs.docs }}
       go_quality: ${{ steps.diff.outputs.go_quality }}
-      ast_grep: ${{ steps.diff.outputs.ast_grep }}
       api_contract: ${{ steps.diff.outputs.api_contract }}
       go_toolchain: ${{ steps.diff.outputs.go_toolchain }}
       go_tests: ${{ steps.diff.outputs.go_tests }}
@@ -140,7 +139,7 @@ jobs:
               echo "manual_upgrade_e2e=${MANUAL_UPGRADE_E2E}"
               echo "manual_hardened_e2e=${MANUAL_HARDENED_E2E}"
               echo "manual_seal_e2e=${MANUAL_SEAL_E2E}"
-              for key in chart workflow toolchain docs go_quality ast_grep api_contract go_toolchain go_tests config_compat security_scan dependency_licenses security_image fuzz e2e operator_upgrade_e2e e2e_backup e2e_upgrade e2e_hardened e2e_hardened_extended e2e_seal; do
+              for key in chart workflow toolchain docs go_quality api_contract go_toolchain go_tests config_compat security_scan dependency_licenses security_image fuzz e2e operator_upgrade_e2e e2e_backup e2e_upgrade e2e_hardened e2e_hardened_extended e2e_seal; do
                 echo "${key}=false"
               done
             } >> "${GITHUB_OUTPUT}"
@@ -266,44 +265,11 @@ jobs:
           skip-dirs: test/manifests,vendor,bin
           trivy-config: .trivy.yaml
 
-  dependency-licenses:
-    name: Dependency Licenses
-    needs: changes
-    if: fromJSON(needs.changes.outputs.expected_checks)['dependency-licenses']
-    runs-on: *runner
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Setup repo tools
-        uses: ./.github/actions/setup-repo-tools
-
-      - name: Verify shipped dependency licenses
-        run: make license-check
-
   security-image:
-    name: Security (Trivy built image ${{ matrix.image_name }})
+    name: Security (Trivy built images)
     needs: changes
     if: fromJSON(needs.changes.outputs.expected_checks)['security-image']
     runs-on: *runner
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - image_name: manager
-            build_target: docker-build
-            image_ref: local/openbao-operator-pr-scan:${{ github.sha }}
-          - image_name: config-init
-            build_target: docker-build-init
-            image_ref: local/openbao-init-pr-scan:${{ github.sha }}
-          - image_name: backup-executor
-            build_target: docker-build-backup
-            image_ref: local/openbao-backup-pr-scan:${{ github.sha }}
-          - image_name: upgrade-executor
-            build_target: docker-build-upgrade
-            image_ref: local/openbao-upgrade-pr-scan:${{ github.sha }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -313,18 +279,47 @@ jobs:
       - name: Configure Docker Hub cache
         uses: ./.github/actions/setup-docker-mirror
 
-      - name: Build image
-        run: make ${{ matrix.build_target }} IMG="${{ matrix.image_ref }}"
+      - name: Build images
+        run: |
+          set -euo pipefail
+          make docker-build IMG=local/openbao-operator:scan
+          make docker-build-init IMG=local/openbao-init:scan
+          make docker-build-backup IMG=local/openbao-backup:scan
 
       - name: Install Trivy (safe pinned release)
         uses: ./.github/actions/setup-trivy
 
-      - name: Run Trivy image scan
+      - name: Scan the manager image
+        if: ${{ !cancelled() }}
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # 0.36.0
         with:
           skip-setup-trivy: true
           scan-type: image
-          image-ref: ${{ matrix.image_ref }}
+          image-ref: local/openbao-operator:scan
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
+          trivyignores: .trivyignore
+
+      - name: Scan the config-init image
+        if: ${{ !cancelled() }}
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # 0.36.0
+        with:
+          skip-setup-trivy: true
+          scan-type: image
+          image-ref: local/openbao-init:scan
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
+          trivyignores: .trivyignore
+
+      - name: Scan the backup-executor image
+        if: ${{ !cancelled() }}
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # 0.36.0
+        with:
+          skip-setup-trivy: true
+          scan-type: image
+          image-ref: local/openbao-backup:scan
           severity: HIGH,CRITICAL
           ignore-unfixed: true
           exit-code: "1"
@@ -431,10 +426,10 @@ jobs:
       - name: Run linter
         run: make lint-ci
 
-  verify-fmt:
-    name: Verify Formatting
+  repository-checks:
+    name: Repository Checks
     needs: changes
-    if: fromJSON(needs.changes.outputs.expected_checks)['verify-fmt']
+    if: fromJSON(needs.changes.outputs.expected_checks)['repository-checks']
     runs-on: *runner
     steps:
       - name: Checkout
@@ -445,97 +440,33 @@ jobs:
       - name: Setup repo tools
         uses: ./.github/actions/setup-repo-tools
 
-      - name: Verify gofmt
-        run: make verify-fmt
-
-  tidy-check:
-    name: Verify go.mod/go.sum
-    needs: changes
-    if: fromJSON(needs.changes.outputs.expected_checks)['tidy-check']
-    runs-on: *runner
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Setup repo tools
-        uses: ./.github/actions/setup-repo-tools
-
-      - name: Verify tidy
-        run: make verify-tidy
-
-  go-toolchain-sync:
-    name: Verify Go Toolchain Sync
-    needs: changes
-    if: fromJSON(needs.changes.outputs.expected_checks)['go-toolchain-sync']
-    runs-on: *runner
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
+      # Every check runs, so one attempt shows all problems.
       - name: Verify Go toolchain sync
         run: make verify-go-toolchain-sync
 
-  verify-vendor:
-    name: Verify vendor/
-    needs: changes
-    if: fromJSON(needs.changes.outputs.expected_checks)['verify-vendor']
-    runs-on: *runner
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Setup repo tools
-        uses: ./.github/actions/setup-repo-tools
-        with:
-          cache-tools: false
-
-      - name: Verify vendor tree
-        run: make verify-vendor
-
-  verify-generated:
-    name: Verify Generated Artifacts
-    needs: changes
-    if: fromJSON(needs.changes.outputs.expected_checks)['verify-generated']
-    runs-on: *runner
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Setup repo tools
-        uses: ./.github/actions/setup-repo-tools
+      - name: Verify gofmt
+        if: ${{ !cancelled() }}
+        run: make verify-fmt
 
       - name: Verify generated files
+        if: ${{ !cancelled() }}
         run: make verify-generated
 
-  api-contract:
-    name: API Contract
-    needs: changes
-    if: fromJSON(needs.changes.outputs.expected_checks)['api-contract']
-    runs-on: *runner
-    env:
-      GOFLAGS: -mod=vendor
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Setup repo tools
-        uses: ./.github/actions/setup-repo-tools
-
       - name: Test API contract enforcement
+        if: ${{ !cancelled() }}
         run: go test -count=1 ./hack/tools/api_inventory ./hack/tools/crd_compatibility ./test/manifests/apicontract
 
       - name: Verify API contract
+        if: ${{ !cancelled() }}
         run: make verify-api-contract
+
+      - name: Verify vendor tree and shipped dependency licenses
+        if: ${{ !cancelled() }}
+        run: make license-check
+
+      - name: Verify tidy
+        if: ${{ !cancelled() }}
+        run: make verify-tidy
 
   test-unit:
     name: Unit Tests
@@ -599,14 +530,14 @@ jobs:
 
       - *diagnose-failure
 
-  openbao-policy-26:
-    name: OpenBao Policy 2.6.5
+  openbao-components:
+    name: OpenBao Components
     needs: changes
-    if: fromJSON(needs.changes.outputs.expected_checks)['openbao-policy-26']
+    if: fromJSON(needs.changes.outputs.expected_checks)['openbao-components']
     runs-on: *runner
     env:
       GOFLAGS: -mod=vendor
-    steps: &openbao-steps
+    steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -630,46 +561,10 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: component-${{ github.job }}-${{ github.run_id }}-${{ github.run_attempt }}
+          name: openbao-components-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/component.txt
           if-no-files-found: error
           retention-days: 7
-
-  openbao-policy-27:
-    name: OpenBao Policy 2.7.4
-    needs: changes
-    if: fromJSON(needs.changes.outputs.expected_checks)['openbao-policy-27']
-    runs-on: *runner
-    env:
-      GOFLAGS: -mod=vendor
-    steps: *openbao-steps
-
-  openbao-tls-27:
-    name: OpenBao TLS 2.7.4
-    needs: changes
-    if: fromJSON(needs.changes.outputs.expected_checks)['openbao-tls-27']
-    runs-on: *runner
-    env:
-      GOFLAGS: -mod=vendor
-    steps: *openbao-steps
-
-  openbao-jwt-26:
-    name: OpenBao Controller JWT 2.6.5
-    needs: changes
-    if: fromJSON(needs.changes.outputs.expected_checks)['openbao-jwt-26']
-    runs-on: *runner
-    env:
-      GOFLAGS: -mod=vendor
-    steps: *openbao-steps
-
-  openbao-jwt-27:
-    name: OpenBao Controller JWT 2.7.4
-    needs: changes
-    if: fromJSON(needs.changes.outputs.expected_checks)['openbao-jwt-27']
-    runs-on: *runner
-    env:
-      GOFLAGS: -mod=vendor
-    steps: *openbao-steps
 
   fuzz:
     name: Fuzz Smoke
@@ -747,6 +642,7 @@ jobs:
     needs: changes
     if: fromJSON(needs.changes.outputs.expected_checks)['helm']
     runs-on: *runner
+    timeout-minutes: 20
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -776,33 +672,18 @@ jobs:
       - name: Verify OpenShift templating (SCC-compatible)
         run: bash hack/ci/verify-openshift-helm.sh
 
-  helm-e2e-smoke:
-    name: Helm E2E Smoke (kind)
-    runs-on: *runner
-    timeout-minutes: 20
-    needs: changes
-    if: fromJSON(needs.changes.outputs.expected_checks)['helm-e2e-smoke']
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
       - name: Configure Docker Hub cache
+        if: ${{ !cancelled() && needs.changes.outputs.chart == 'true' }}
         uses: ./.github/actions/setup-docker-mirror
 
-      - name: Setup repo tools
-        uses: ./.github/actions/setup-repo-tools
-
-      - name: Setup Helm
-        uses: ./.github/actions/setup-helm
-
       - name: Setup Kubernetes CLI tools
+        if: ${{ !cancelled() && needs.changes.outputs.chart == 'true' }}
         uses: ./.github/actions/setup-kubernetes-tools
         with:
           install-dir: bin/
 
       - name: Run Helm E2E smoke
+        if: ${{ !cancelled() && needs.changes.outputs.chart == 'true' }}
         env:
           GOFLAGS: -mod=vendor
         run: make helm-e2e-smoke
@@ -849,7 +730,6 @@ jobs:
       manager_ref: ${{ steps.refs.outputs.manager_ref }}
       config_init_ref: ${{ steps.refs.outputs.config_init_ref }}
       backup_executor_ref: ${{ steps.refs.outputs.backup_executor_ref }}
-      upgrade_executor_ref: ${{ steps.refs.outputs.upgrade_executor_ref }}
       openbao_softhsm_ref: ${{ steps.refs.outputs.openbao_softhsm_ref }}
       pykmip_server_ref: ${{ steps.refs.outputs.pykmip_server_ref }}
     steps:
@@ -903,7 +783,6 @@ jobs:
             echo "manager_repo=ghcr.io/${GITHUB_REPOSITORY_OWNER}/${prefix}-openbao-operator"
             echo "config_init_repo=ghcr.io/${GITHUB_REPOSITORY_OWNER}/${prefix}-openbao-init"
             echo "backup_executor_repo=ghcr.io/${GITHUB_REPOSITORY_OWNER}/${prefix}-openbao-backup"
-            echo "upgrade_executor_repo=ghcr.io/${GITHUB_REPOSITORY_OWNER}/${prefix}-openbao-upgrade"
             echo "openbao_softhsm_repo=ghcr.io/${GITHUB_REPOSITORY_OWNER}/${prefix}-openbao-softhsm"
             echo "pykmip_server_repo=ghcr.io/${GITHUB_REPOSITORY_OWNER}/${prefix}-pykmip-server"
           } >> "${GITHUB_OUTPUT}"
@@ -953,20 +832,6 @@ jobs:
           cache-from: type=gha,scope=${{ github.event_name == 'push' && 'main-e2e' || 'pr-e2e' }}-openbao-backup
           cache-to: type=gha,mode=max,scope=${{ github.event_name == 'push' && 'main-e2e' || 'pr-e2e' }}-openbao-backup
 
-      - name: Build upgrade image
-        id: build-upgrade
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
-        with:
-          context: .
-          file: hack/ci/Dockerfile.fast.upgrade
-          platforms: linux/amd64
-          push: true
-          provenance: false
-          sbom: false
-          tags: ${{ steps.image-repos.outputs.upgrade_executor_repo }}:${{ steps.tag.outputs.value }}
-          cache-from: type=gha,scope=${{ github.event_name == 'push' && 'main-e2e' || 'pr-e2e' }}-openbao-upgrade
-          cache-to: type=gha,mode=max,scope=${{ github.event_name == 'push' && 'main-e2e' || 'pr-e2e' }}-openbao-upgrade
-
       - name: Build SoftHSM-enabled OpenBao fixture image
         if: env.BUILD_SEAL_FIXTURES == 'true'
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
@@ -1003,7 +868,6 @@ jobs:
             echo "manager_ref=${{ steps.image-repos.outputs.manager_repo }}:${{ steps.tag.outputs.value }}"
             echo "config_init_ref=${{ steps.image-repos.outputs.config_init_repo }}:${{ steps.tag.outputs.value }}"
             echo "backup_executor_ref=${{ steps.image-repos.outputs.backup_executor_repo }}:${{ steps.tag.outputs.value }}"
-            echo "upgrade_executor_ref=${{ steps.image-repos.outputs.upgrade_executor_repo }}:${{ steps.tag.outputs.value }}"
             if [[ "${BUILD_SEAL_FIXTURES}" == "true" ]]; then
               echo "openbao_softhsm_ref=${{ steps.image-repos.outputs.openbao_softhsm_repo }}:${{ steps.tag.outputs.value }}"
               echo "pykmip_server_ref=${{ steps.image-repos.outputs.pykmip_server_repo }}:${{ steps.tag.outputs.value }}"
@@ -1023,7 +887,6 @@ jobs:
       manager_ref: ${{ steps.build.outputs.manager_ref }}
       config_init_ref: ${{ steps.build.outputs.config_init_ref }}
       backup_executor_ref: ${{ steps.build.outputs.backup_executor_ref }}
-      upgrade_executor_ref: ${{ steps.build.outputs.upgrade_executor_ref }}
       openbao_softhsm_ref: ${{ steps.build.outputs.openbao_softhsm_ref }}
       pykmip_server_ref: ${{ steps.build.outputs.pykmip_server_ref }}
       artifact_name: ${{ steps.build.outputs.artifact_name }}
@@ -1264,7 +1127,6 @@ jobs:
           manager-image: ${{ needs.build-e2e-images.outputs.manager_ref }}
           config-init-image: ${{ needs.build-e2e-images.outputs.config_init_ref }}
           backup-executor-image: ${{ needs.build-e2e-images.outputs.backup_executor_ref }}
-          upgrade-executor-image: ${{ needs.build-e2e-images.outputs.upgrade_executor_ref }}
           openbao-image: ${{ matrix.id == 'hsm' && needs.build-e2e-images.outputs.openbao_softhsm_ref || matrix.openbao_image }}
           kmip-server-image: ${{ matrix.id == 'hsm' && needs.build-e2e-images.outputs.pykmip_server_ref || '' }}
           configure-docker-mirror: "true"
@@ -1298,7 +1160,6 @@ jobs:
           manager-image: ${{ needs.build-e2e-image-artifacts.outputs.manager_ref }}
           config-init-image: ${{ needs.build-e2e-image-artifacts.outputs.config_init_ref }}
           backup-executor-image: ${{ needs.build-e2e-image-artifacts.outputs.backup_executor_ref }}
-          upgrade-executor-image: ${{ needs.build-e2e-image-artifacts.outputs.upgrade_executor_ref }}
           openbao-image: ${{ matrix.id == 'hsm' && needs.build-e2e-image-artifacts.outputs.openbao_softhsm_ref || matrix.openbao_image }}
           kmip-server-image: ${{ matrix.id == 'hsm' && needs.build-e2e-image-artifacts.outputs.pykmip_server_ref || '' }}
           configure-docker-mirror: "true"
@@ -1311,34 +1172,24 @@ jobs:
       - *diagnose-failure
 
   ci-required:
-    name: ${{ github.event_name == 'workflow_dispatch' && 'CI Supplementary' || 'CI Required' }}
+    # A draft runs without E2E, so its result must not satisfy the merge gate.
+    name: ${{ github.event_name == 'workflow_dispatch' && 'CI Supplementary' || github.event.pull_request.draft && 'CI Draft' || 'CI Required' }}
     runs-on: *runner
     if: always()
     needs:
       - changes
       - security
       - security-image
-      - dependency-licenses
       - workflow-lint
       - lint
-      - verify-fmt
-      - tidy-check
-      - go-toolchain-sync
-      - verify-vendor
-      - verify-generated
-      - api-contract
+      - repository-checks
       - test-unit
       - test-integration
-      - openbao-policy-26
-      - openbao-policy-27
-      - openbao-tls-27
-      - openbao-jwt-26
-      - openbao-jwt-27
+      - openbao-components
       - fuzz
       - openbao-config-compat
       - docs
       - helm
-      - helm-e2e-smoke
       - build-artifacts
       - build-e2e-images
       - build-e2e-image-artifacts
@@ -1394,7 +1245,6 @@ jobs:
       manager_image: ${{ steps.vars.outputs.manager_image }}
       config_init_image: ${{ steps.vars.outputs.config_init_image }}
       backup_executor_image: ${{ steps.vars.outputs.backup_executor_image }}
-      upgrade_executor_image: ${{ steps.vars.outputs.upgrade_executor_image }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1428,7 +1278,6 @@ jobs:
             echo "manager_image=ghcr.io/${owner}/openbao-operator"
             echo "config_init_image=ghcr.io/${owner}/openbao-init"
             echo "backup_executor_image=ghcr.io/${owner}/openbao-backup"
-            echo "upgrade_executor_image=ghcr.io/${owner}/openbao-upgrade"
           } >> "${GITHUB_OUTPUT}"
 
   build-edge-candidate:
@@ -1439,19 +1288,10 @@ jobs:
       - security
       - workflow-lint
       - lint
-      - verify-fmt
-      - tidy-check
-      - go-toolchain-sync
-      - verify-vendor
-      - verify-generated
-      - api-contract
+      - repository-checks
       - test-unit
       - test-integration
-      - openbao-policy-26
-      - openbao-policy-27
-      - openbao-tls-27
-      - openbao-jwt-26
-      - openbao-jwt-27
+      - openbao-components
       - openbao-config-compat
       - docs
       - helm
@@ -1472,7 +1312,6 @@ jobs:
       manager_image: ${{ needs.prepare-edge-candidate.outputs.manager_image }}
       config_init_image: ${{ needs.prepare-edge-candidate.outputs.config_init_image }}
       backup_executor_image: ${{ needs.prepare-edge-candidate.outputs.backup_executor_image }}
-      upgrade_executor_image: ${{ needs.prepare-edge-candidate.outputs.upgrade_executor_image }}
       byte_artifact_name: edge-byte-verified-assets
 
   assemble-edge-candidate-bundle:
@@ -1502,8 +1341,6 @@ jobs:
           CONFIG_INIT_DIGEST: ${{ needs.build-edge-candidate.outputs.config_init_digest }}
           BACKUP_EXECUTOR_IMAGE: ${{ needs.prepare-edge-candidate.outputs.backup_executor_image }}
           BACKUP_EXECUTOR_DIGEST: ${{ needs.build-edge-candidate.outputs.backup_executor_digest }}
-          UPGRADE_EXECUTOR_IMAGE: ${{ needs.prepare-edge-candidate.outputs.upgrade_executor_image }}
-          UPGRADE_EXECUTOR_DIGEST: ${{ needs.build-edge-candidate.outputs.upgrade_executor_digest }}
         run: |
           set -euo pipefail
           python3 - <<'PY' > dist/candidate/metadata.json
@@ -1524,17 +1361,11 @@ jobs:
                   "install_yaml": "install.yaml",
                   "crds_yaml": "crds.yaml",
                   "checksums_txt": "checksums.txt",
-                  "api_migration": {
-                      "linux-amd64": "api-migration-linux-amd64",
-                      "linux-arm64": "api-migration-linux-arm64",
-                      "darwin-arm64": "api-migration-darwin-arm64",
-                  },
               },
               "images": {
                   "manager": {"ref": os.environ["MANAGER_IMAGE"], "digest": os.environ["MANAGER_DIGEST"]},
                   "config_init": {"ref": os.environ["CONFIG_INIT_IMAGE"], "digest": os.environ["CONFIG_INIT_DIGEST"]},
                   "backup_executor": {"ref": os.environ["BACKUP_EXECUTOR_IMAGE"], "digest": os.environ["BACKUP_EXECUTOR_DIGEST"]},
-                  "upgrade_executor": {"ref": os.environ["UPGRADE_EXECUTOR_IMAGE"], "digest": os.environ["UPGRADE_EXECUTOR_DIGEST"]},
               },
           }
 
@@ -1550,9 +1381,6 @@ jobs:
             dist/candidate/install.yaml \
             dist/candidate/crds.yaml \
             dist/candidate/checksums.txt \
-            dist/candidate/api-migration-linux-amd64 \
-            dist/candidate/api-migration-linux-arm64 \
-            dist/candidate/api-migration-darwin-arm64 \
             "dist/candidate/openbao-operator-${CHART_VERSION}.tgz" \
             dist/candidate/metadata.json; do
             test -f "${path}" || { echo "missing required edge candidate file: ${path}" >&2; exit 1; }

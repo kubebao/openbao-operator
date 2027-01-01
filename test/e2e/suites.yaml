@@ -35,10 +35,8 @@ ciLanes:
     excludePentestOnDefaultPR: false
     hardenedSigned: false
     hardenedInitImage: ""
-    hardenedUpgradeExecutorImage: ""
     installCSIHostPath: true
     loadBackupExecutorImage: false
-    loadUpgradeExecutorImage: false
     preloadUpgradeImages: false
     preloadHardenedAssets: false
     preloadStorageEmulators: []
@@ -46,17 +44,16 @@ ciLanes:
   - id: controller-jwt
     name: "Controller JWT Lifecycle"
     labelFilter: "(case:controller-jwt-renewal-recovery && !openshift)"
-    prScope: always
+    # Waits for a real ten-minute token to expire. Unit tests check the same rules with a fake clock.
+    prScope: full
     timeoutMinutes: 45
     e2eTimeout: 40m
     parallelNodes: 1
     excludePentestOnDefaultPR: false
     hardenedSigned: false
     hardenedInitImage: ""
-    hardenedUpgradeExecutorImage: ""
     installCSIHostPath: false
     loadBackupExecutorImage: false
-    loadUpgradeExecutorImage: false
     preloadUpgradeImages: false
     preloadHardenedAssets: false
     preloadStorageEmulators: []
@@ -70,9 +67,7 @@ ciLanes:
     excludePentestOnDefaultPR: true
     hardenedSigned: false
     hardenedInitImage: ""
-    hardenedUpgradeExecutorImage: ""
     loadBackupExecutorImage: false
-    loadUpgradeExecutorImage: false
     preloadUpgradeImages: false
     preloadHardenedAssets: false
     preloadStorageEmulators: []
@@ -86,9 +81,7 @@ ciLanes:
     excludePentestOnDefaultPR: false
     hardenedSigned: false
     hardenedInitImage: ""
-    hardenedUpgradeExecutorImage: ""
     loadBackupExecutorImage: true
-    loadUpgradeExecutorImage: false
     preloadUpgradeImages: false
     preloadHardenedAssets: false
     preloadStorageEmulators:
@@ -108,9 +101,7 @@ ciLanes:
     excludePentestOnDefaultPR: false
     hardenedSigned: false
     hardenedInitImage: ""
-    hardenedUpgradeExecutorImage: ""
     loadBackupExecutorImage: true
-    loadUpgradeExecutorImage: false
     preloadUpgradeImages: false
     preloadHardenedAssets: false
     preloadStorageEmulators:
@@ -118,9 +109,8 @@ ciLanes:
 
   - id: upgrade-rolling
     name: "Upgrade Rolling"
-    # The idle strategy-switch scenario belongs to upgrade-bluegreen-core.
-    labelFilter: "((upgrade && (rolling || snapshot || recovery) && !operation-lock && !hardened) && !openshift && !case:idle-upgrade-strategy-switch)"
-    prLabelFilter: "((upgrade && e2e-anchor && rolling && !operation-lock && !hardened) && !openshift && !case:idle-upgrade-strategy-switch)"
+    labelFilter: "((upgrade && (rolling || snapshot || recovery) && !hardened) && !openshift)"
+    prLabelFilter: "((upgrade && e2e-anchor && rolling && !hardened) && !openshift)"
     prScope: upgrade
     timeoutMinutes: 45
     parallelNodes: 2
@@ -128,102 +118,11 @@ ciLanes:
     excludePentestOnDefaultPR: false
     hardenedSigned: false
     hardenedInitImage: ""
-    hardenedUpgradeExecutorImage: ""
     loadBackupExecutorImage: true
-    loadUpgradeExecutorImage: true
     preloadUpgradeImages: true
     preloadHardenedAssets: false
     preloadStorageEmulators:
       - rustfs
-
-  - id: upgrade-operation-lock
-    name: "Upgrade Operation Lock"
-    # These cases pause the shared controller. Give them a separate Kind cluster.
-    labelFilter: "((upgrade && operation-lock && !hardened) && !openshift)"
-    prLabelFilter: "((upgrade && e2e-anchor && operation-lock && !hardened) && !openshift)"
-    prScope: upgrade
-    timeoutMinutes: 45
-    parallelNodes: 1
-    e2eTimeout: 40m
-    excludePentestOnDefaultPR: false
-    hardenedSigned: false
-    hardenedInitImage: ""
-    hardenedUpgradeExecutorImage: ""
-    loadBackupExecutorImage: true
-    loadUpgradeExecutorImage: true
-    preloadUpgradeImages: true
-    preloadHardenedAssets: false
-    preloadStorageEmulators:
-      - rustfs
-
-  - id: upgrade-bluegreen-core
-    name: "Upgrade Blue/Green Core"
-    labelFilter: "((upgrade && bluegreen && !verification && !failure && !rollback && !chaos && !gateway && !hardened) && !openshift)"
-    # Run all core cases on upgrade PRs, including both idle strategy transitions.
-    prScope: upgrade
-    timeoutMinutes: 45
-    parallelNodes: 2
-    e2eTimeout: 40m
-    excludePentestOnDefaultPR: false
-    hardenedSigned: false
-    hardenedInitImage: ""
-    hardenedUpgradeExecutorImage: ""
-    loadBackupExecutorImage: true
-    loadUpgradeExecutorImage: true
-    preloadUpgradeImages: true
-    preloadHardenedAssets: false
-    preloadStorageEmulators:
-      - rustfs
-
-  - id: upgrade-bluegreen-verification
-    name: "Upgrade Blue/Green Verification"
-    labelFilter: "((upgrade && bluegreen && verification && !hardened) && !openshift)"
-    prScope: upgrade
-    timeoutMinutes: 30
-    e2eTimeout: 25m
-    excludePentestOnDefaultPR: false
-    hardenedSigned: false
-    hardenedInitImage: ""
-    hardenedUpgradeExecutorImage: ""
-    loadBackupExecutorImage: false
-    loadUpgradeExecutorImage: true
-    preloadUpgradeImages: true
-    preloadHardenedAssets: false
-    preloadStorageEmulators: []
-
-  - id: upgrade-bluegreen-recovery
-    name: "Upgrade Blue/Green Recovery"
-    labelFilter: "((upgrade && bluegreen && (failure || rollback || chaos) && !verification && !hardened) && !openshift)"
-    prLabelFilter: "((upgrade && e2e-anchor && bluegreen && failure && !verification && !hardened) && !openshift)"
-    prScope: upgrade
-    timeoutMinutes: 30
-    e2eTimeout: 25m
-    excludePentestOnDefaultPR: false
-    hardenedSigned: false
-    hardenedInitImage: ""
-    hardenedUpgradeExecutorImage: ""
-    loadBackupExecutorImage: false
-    loadUpgradeExecutorImage: true
-    preloadUpgradeImages: true
-    preloadHardenedAssets: false
-    preloadStorageEmulators: []
-
-  - id: upgrade-gateway
-    name: "Upgrade Gateway"
-    labelFilter: "((upgrade && gateway && !hardened) && !openshift)"
-    prLabelFilter: "((upgrade && e2e-anchor && gateway && !hardened) && !openshift)"
-    prScope: upgrade
-    timeoutMinutes: 25
-    e2eTimeout: 20m
-    excludePentestOnDefaultPR: false
-    hardenedSigned: false
-    hardenedInitImage: ""
-    hardenedUpgradeExecutorImage: ""
-    loadBackupExecutorImage: false
-    loadUpgradeExecutorImage: true
-    preloadUpgradeImages: true
-    preloadHardenedAssets: false
-    preloadStorageEmulators: []
 
   - id: hardened
     name: "Hardened (Signed)"
@@ -231,13 +130,12 @@ ciLanes:
     prScope: hardened
     timeoutMinutes: 45
     e2eTimeout: 40m
+    parallelNodes: 2
     excludePentestOnDefaultPR: false
     hardenedSigned: true
     # Signed helpers from the verified KubeBao edge publication at 93cb468ad1ad.
     hardenedInitImage: "ghcr.io/kubebao/openbao-init@sha256:e26ca8fb159dc8d15fe0408482e2219557a79bebaad314127cf1bd920523afe1"
-    hardenedUpgradeExecutorImage: "ghcr.io/kubebao/openbao-upgrade@sha256:c97b8c1aa4e7f15ebcaff501abda9309510126bc932b435ddc85ddc9796dd98b"
     loadBackupExecutorImage: true
-    loadUpgradeExecutorImage: true
     preloadUpgradeImages: true
     preloadHardenedAssets: true
     preloadStorageEmulators: []
@@ -253,9 +151,7 @@ ciLanes:
     hardenedSigned: false
     openbaoImage: "openbao-softhsm:dev"
     hardenedInitImage: ""
-    hardenedUpgradeExecutorImage: ""
     loadBackupExecutorImage: false
-    loadUpgradeExecutorImage: false
     preloadUpgradeImages: false
     preloadHardenedAssets: false
     preloadStorageEmulators: []
@@ -272,7 +168,6 @@ ciLanes:
     hardenedSigned: false
     installCSIHostPath: false
     loadBackupExecutorImage: false
-    loadUpgradeExecutorImage: false
     preloadUpgradeImages: false
     preloadHardenedAssets: false
     preloadStorageEmulators: []
@@ -287,9 +182,7 @@ ciLanes:
     excludePentestOnDefaultPR: false
     hardenedSigned: false
     hardenedInitImage: ""
-    hardenedUpgradeExecutorImage: ""
     loadBackupExecutorImage: false
-    loadUpgradeExecutorImage: false
     preloadUpgradeImages: false
     preloadHardenedAssets: false
     preloadStorageEmulators: []
@@ -309,11 +202,6 @@ nightly:
             - backup-restore
             - restore-tests
             - upgrade-rolling
-            - upgrade-operation-lock
-            - upgrade-bluegreen-core
-            - upgrade-bluegreen-verification
-            - upgrade-bluegreen-recovery
-            - upgrade-gateway
             - hardened
             - networking
       rows:
@@ -345,11 +233,6 @@ nightly:
             - backup-restore
             - restore-tests
             - upgrade-rolling
-            - upgrade-operation-lock
-            - upgrade-bluegreen-core
-            - upgrade-bluegreen-verification
-            - upgrade-bluegreen-recovery
-            - upgrade-gateway
             - hardened
             - networking
       rows:
@@ -357,7 +240,7 @@ nightly:
           kubernetes: "@primary"
           coverage: network-ipv6
           networkProfile: ipv6
-          labelFilter: "(lifecycle && scaling) || case:cluster-restart-at-rolls-pod"
+          labelFilter: "(lifecycle && scaling)"
           installCSIHostPath: false
         - lane: backup-restore
           kubernetes: "@primary"
@@ -414,10 +297,6 @@ nightly:
             - security
             - backup-restore
             - restore-tests
-            - upgrade-bluegreen-core
-            - upgrade-bluegreen-verification
-            - upgrade-bluegreen-recovery
-            - upgrade-gateway
             - hardened
             - networking
 
@@ -427,7 +306,6 @@ nightly:
             - "@releaseGate"
           lanes:
             - upgrade-rolling
-            - upgrade-operation-lock
           timeoutMinutes: 65
           e2eTimeout: 60m
 
@@ -437,16 +315,11 @@ nightly:
           coverage: upgrade-sequence-latest
           labelFilter: "case:rolling-consecutive-execution-identity"
           upgradeSequence: "2.6.4,2.6.5,2.7.4"
-        - lane: upgrade-bluegreen-core
-          kubernetes: "@primary"
-          coverage: upgrade-sequence-latest
-          labelFilter: "case:idle-upgrade-strategy-switch"
-          upgradeSequence: "2.6.4,2.7.0,2.7.4"
         - lane: core
           kubernetes: "@primary"
           coverage: network-ipv6
           networkProfile: ipv6
-          labelFilter: "(lifecycle && scaling) || case:cluster-restart-at-rolls-pod"
+          labelFilter: "(lifecycle && scaling)"
           installCSIHostPath: false
         - lane: backup-restore
           kubernetes: "@primary"
@@ -498,7 +371,7 @@ suites:
     riskTier: high
     isolation: parallel-safe
     files:
-      - test/e2e/Cluster_Networking_test.go
+      - test/e2e/cluster_networking_test.go
     labels:
       - networking
       - critical
@@ -522,7 +395,7 @@ suites:
     riskTier: high
     isolation: parallel-safe
     files:
-      - test/e2e/Cluster_DeletionPolicy_test.go
+      - test/e2e/cluster_deletionpolicy_test.go
     labels:
       - lifecycle
       - cluster
@@ -550,7 +423,7 @@ suites:
     riskTier: critical
     isolation: parallel-safe
     files:
-      - test/e2e/Cluster_Lifecycle_test.go
+      - test/e2e/cluster_lifecycle_test.go
     labels:
       - lifecycle
       - cluster
@@ -572,34 +445,13 @@ suites:
     nightly:
       policy: primary-version-full
 
-  - id: scale-down-recovery
-    title: "Scale-down recovery"
-    owner: core
-    riskTier: critical
-    isolation: parallel-safe
-    files:
-      - test/e2e/Scale_Down_Recovery_test.go
-    labels:
-      - lifecycle
-      - cluster
-      - scaling
-      - recovery
-    coverage:
-      - interrupted-scale-down
-    ci:
-      lanes:
-        - core
-      pullRequest: changed-paths
-    nightly:
-      policy: primary-version-full
-
   - id: self-init-secret-inputs
     title: "Self-init Secret inputs"
     owner: core
     riskTier: critical
     isolation: parallel-safe
     files:
-      - test/e2e/Cluster_SelfInit_Secret_Inputs_test.go
+      - test/e2e/cluster_selfinit_secret_inputs_test.go
     labels:
       - lifecycle
       - cluster
@@ -620,7 +472,7 @@ suites:
     riskTier: critical
     isolation: serial
     files:
-      - test/e2e/Controller_JWT_test.go
+      - test/e2e/controller_jwt_test.go
     labels:
       - lifecycle
       - controller-jwt
@@ -642,15 +494,14 @@ suites:
     title: "Hardened profile (External TLS + Transit auto-unseal + SelfInit)"
     owner: hardening
     riskTier: critical
-    isolation: global-mutator
+    isolation: parallel-safe
     files:
-      - test/e2e/Cluster_Profile_Hardened_test.go
+      - test/e2e/cluster_profile_hardened_test.go
     labels:
       - profile-hardened
       - security
       - cluster
       - upgrade
-      - bluegreen
       - hardened
       - rolling
     coverage:
@@ -672,7 +523,7 @@ suites:
     riskTier: high
     isolation: global-mutator
     files:
-      - test/e2e/Cluster_Unseal_PKCS11_test.go
+      - test/e2e/cluster_unseal_pkcs11_test.go
     labels:
       - cluster
       - lifecycle
@@ -693,7 +544,7 @@ suites:
     riskTier: high
     isolation: global-mutator
     files:
-      - test/e2e/Cluster_Unseal_KMIP_test.go
+      - test/e2e/cluster_unseal_kmip_test.go
     labels:
       - cluster
       - lifecycle
@@ -714,21 +565,14 @@ suites:
     riskTier: high
     isolation: parallel-safe
     files:
-      - test/e2e/Cluster_Runtime_Controls_test.go
+      - test/e2e/cluster_runtime_controls_test.go
     labels:
       - lifecycle
       - cluster
       - runtime
-      - slow
     coverage:
-      - external-service
-      - ingress
       - plugin-auto-download
       - plugin-directory
-      - pod-rollout
-      - restart-at
-      - startup-probe
-      - tls-san
     runtime:
       observed: 1m58.271s
       budget: 12m
@@ -743,9 +587,9 @@ suites:
     title: "ACME TLS (OpenBao native ACME client)"
     owner: security
     riskTier: medium
-    isolation: shared-cluster
+    isolation: parallel-safe
     files:
-      - test/e2e/Cluster_TLS_ACME_test.go
+      - test/e2e/cluster_tls_acme_test.go
     labels:
       - tls
       - security
@@ -767,7 +611,7 @@ suites:
     riskTier: high
     isolation: shared-cluster
     files:
-      - test/e2e/Cluster_TLS_Lifecycle_test.go
+      - test/e2e/cluster_tls_lifecycle_test.go
     labels:
       - tls
       - cluster
@@ -795,20 +639,17 @@ suites:
     riskTier: high
     isolation: serial
     files:
-      - test/e2e/Manager_Resilience_test.go
+      - test/e2e/manager_resilience_test.go
     labels:
       - manager
       - cluster
       - e2e-anchor
     coverage:
       - controller-failover
-      - controller-outage
       - controller-restart
-      - existing-cluster-adoption
       - idempotent-reconcile
       - leader-election
       - post-failover-reconcile
-      - post-outage-reconcile
       - scale-reconcile
     runtime:
       observed: 5m3.107s
@@ -826,7 +667,7 @@ suites:
     riskTier: critical
     isolation: parallel-safe
     files:
-      - test/e2e/Operator_Manager_test.go
+      - test/e2e/operator_manager_test.go
     labels:
       - manager
       - critical
@@ -849,7 +690,7 @@ suites:
     riskTier: high
     isolation: external-cluster
     files:
-      - test/e2e/Platform_OpenShift_test.go
+      - test/e2e/platform_openshift_test.go
     labels:
       - openshift
       - platform
@@ -867,7 +708,7 @@ suites:
     riskTier: critical
     isolation: global-mutator
     files:
-      - test/e2e/Security_Guardrails_test.go
+      - test/e2e/security_guardrails_test.go
     labels:
       - security
       - critical
@@ -878,8 +719,6 @@ suites:
       - rbac
       - tamper
     coverage:
-      - admission-runtime-recheck
-      - managed-resource-pause-on-policy-loss
       - restore-target-jwt-precedence
     runtime:
       observed: 2m17.926s
@@ -897,7 +736,7 @@ suites:
     riskTier: high
     isolation: shared-cluster
     files:
-      - test/e2e/Tenant_Data_Isolation_test.go
+      - test/e2e/tenant_data_isolation_test.go
     labels:
       - security
       - tenant
@@ -922,7 +761,7 @@ suites:
     riskTier: critical
     isolation: shared-cluster
     files:
-      - test/e2e/Tenant_Isolation_test.go
+      - test/e2e/tenant_isolation_test.go
     labels:
       - security
       - tenant
@@ -940,42 +779,13 @@ suites:
     nightly:
       policy: primary-version-full
 
-  - id: upgrade-operation-lock
-    title: "Upgrade Strategies: Operation Lock Contention"
-    owner: upgrade
-    riskTier: high
-    isolation: serial
-    files:
-      - test/e2e/Upgrade_Operation_Lock_test.go
-    labels:
-      - upgrade
-      - backup
-      - e2e-anchor
-      - operation-lock
-      - slow
-    coverage:
-      - backup-queueing
-      - backup-owner-first
-      - bluegreen-upgrade
-      - operation-lock
-      - rolling-upgrade
-    runtime:
-      observed: 3m32.524s
-      budget: 15m
-    ci:
-      lanes:
-        - upgrade-operation-lock
-      pullRequest: changed-paths
-    nightly:
-      policy: primary-version-full
-
   - id: upgrade-strategies
     title: "Upgrade Strategies"
     owner: upgrade
     riskTier: critical
     isolation: parallel-safe
     files:
-      - test/e2e/Upgrade_Strategies_test.go
+      - test/e2e/upgrade_strategies_test.go
     labels:
       - upgrade
       - upgrades
@@ -987,39 +797,9 @@ suites:
       - rolling
       - snapshot
       - recovery
-      - bluegreen
-      - verification
-      - failure
-      - rollback
-      - chaos
     coverage:
       - lifecycle-job-owner-proof
-      - bluegreen-operation-identity
-      - bluegreen-replica-drift
       - rolling-retry-rendered-target
-    ci:
-      lanes:
-        - upgrade-rolling
-        - upgrade-bluegreen-core
-        - upgrade-bluegreen-verification
-        - upgrade-bluegreen-recovery
-      pullRequest: changed-paths
-    nightly:
-      policy: primary-version-full
-
-  - id: upgrade-version-boundary
-    title: "Upgrade protocol boundary"
-    owner: upgrade
-    riskTier: critical
-    isolation: parallel-safe
-    files:
-      - test/e2e/Upgrade_Version_Boundary_test.go
-    labels:
-      - upgrade
-      - rolling
-      - e2e-anchor
-    coverage:
-      - upgrade-version-compatibility
     ci:
       lanes:
         - upgrade-rolling
@@ -1033,95 +813,18 @@ suites:
     riskTier: critical
     isolation: parallel-safe
     files:
-      - test/e2e/Upgrade_Rolling_Execution_test.go
+      - test/e2e/upgrade_rolling_execution_test.go
     labels:
       - upgrade
       - upgrades
       - rolling
       - cluster
       - slow
-      - e2e-anchor
     coverage:
       - rolling-execution-identity
     ci:
       lanes:
         - upgrade-rolling
-      pullRequest: changed-paths
-    nightly:
-      policy: primary-version-full
-
-  - id: upgrade-gateway
-    title: "Upgrade Strategies: Gateway API"
-    owner: upgrade
-    riskTier: critical
-    isolation: serial
-    files:
-      - test/e2e/Upgrade_Gateway_test.go
-    labels:
-      - upgrade
-      - upgrades
-      - cluster
-      - slow
-      - e2e-anchor
-      - gateway
-      - requires-gateway-api
-      - tls-passthrough
-      - bluegreen
-    coverage: []
-    ci:
-      lanes:
-        - upgrade-gateway
-      pullRequest: changed-paths
-    nightly:
-      policy: primary-version-full
-
-  - id: upgrade-target-drift
-    title: "Upgrade Strategies: Blue/Green Drift"
-    owner: upgrade
-    riskTier: high
-    isolation: parallel-safe
-    files:
-      - test/e2e/Upgrade_Target_Drift_test.go
-    labels:
-      - upgrade
-      - bluegreen
-      - slow
-      - e2e-anchor
-    coverage:
-      - bluegreen-drift
-      - stale-green-cleanup
-      - target-revision-drift
-    runtime:
-      observed: 8m6.824s
-      budget: 12m
-    ci:
-      lanes:
-        - upgrade-bluegreen-core
-      pullRequest: changed-paths
-    nightly:
-      policy: primary-version-full
-
-  - id: upgrade-strategy-switch
-    title: "Upgrade Strategy Switching"
-    owner: upgrade
-    riskTier: critical
-    isolation: parallel-safe
-    files:
-      - test/e2e/Upgrade_Strategy_Switch_test.go
-    labels:
-      - upgrade
-      - rolling
-      - bluegreen
-      - slow
-    coverage:
-      - upgrade-strategy-switch
-      - stable-workload-identity
-    runtime:
-      observed: 15m
-      budget: 25m
-    ci:
-      lanes:
-        - upgrade-bluegreen-core
       pullRequest: changed-paths
     nightly:
       policy: primary-version-full

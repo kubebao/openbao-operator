@@ -6,6 +6,7 @@ aliases:
   - /docs/get-started/operator-authentication/
   - /docs/operate/controller-jwt-mode/
 verifiedBy:
+  - internal/service/upgrade/rolling/step_down.go
   - charts/openbao-operator/templates/controller/deployment.yaml
   - charts/openbao-operator/values.yaml
   - cmd/bao-config-init/render.go
@@ -36,12 +37,13 @@ with its projected token, OpenBao JWT role, and policy.
 
 | Actor | Kubernetes identity | OpenBao authentication | Boundary |
 | --- | --- | --- | --- |
+| Human administrator | Identity chosen by the platform | [Human login](../initialize/#define-access-before-self-init) | Administration and recovery |
+| Application | Dedicated workload ServiceAccount | [Application role](../initialize/#give-an-application-access-to-one-record) | Only the permitted data paths |
 | Provisioner | Provisioner ServiceAccount in the operator namespace | None | Kubernetes RBAC only |
-| Controller | Controller ServiceAccount in the operator namespace | Shared or target-specific JWT bound to `openbao-operator` | Routine lifecycle and maintenance |
+| Controller | Controller ServiceAccount in the operator namespace | Shared or target-specific JWT bound to `openbao-operator` | Routine lifecycle, maintenance and leader step-down |
 | OpenBao Pods | Per-cluster ServiceAccount | Runtime and unseal integrations | Server workload identity |
 | Backup Job | Generated backup ServiceAccount | Projected JWT or backup token Secret | Snapshot read and object storage |
 | Restore Job | Generated restore ServiceAccount | Projected JWT or restore token Secret | Destructive snapshot restore |
-| Upgrade Job | Generated upgrade ServiceAccount | Projected JWT | Rolling or BlueGreen orchestration |
 
 Changing JWT transport does not merge these identities. Each actor retains its own ServiceAccount, role, audience,
 and policy.
@@ -106,12 +108,18 @@ as `X-Vault-Token`.
 kubectl -n openbao-operator-system set env \
   deployment/openbao-operator-controller \
   OPENBAO_JWT_AUTH_STRATEGY=standard
+{{< /command >}}
+
+If you manage the controller through Helm or GitOps, persist the same setting there. Check the rollout
+before testing a fresh login.
+
+{{< command label="verify" title="Confirm that the controller rollout finished" >}}
 kubectl -n openbao-operator-system rollout status \
-  deployment/openbao-operator-controller
+  deployment/openbao-operator-controller --timeout=2m
 {{< /command >}}
 
 Leave the variable unset, or set it to `inline`, for the default path. The controller propagates the selected strategy
-to JWT-backed backup, restore, and upgrade Jobs.
+to JWT-backed backup and restore Jobs.
 
 {{< callout type="warning" title="Redact inline-auth headers" >}}
 `X-Vault-Inline-Auth-Parameter-jwt` contains the selected ServiceAccount credential. Redact it wherever you redact
@@ -180,7 +188,7 @@ path "sys/storage/raft/autopilot/state" {
 }
 {{< /command >}}
 
-Do not add backup, restore, or upgrade permissions to this policy. Those belong to job-specific roles.
+Do not add backup or restore permissions to this policy. Those belong to job-specific roles.
 
 ## Verify a custom installation
 

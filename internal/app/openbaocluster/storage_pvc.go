@@ -3,201 +3,144 @@ package openbaocluster
 import (
 	"context"
 	"fmt"
-	"strings"
 
 	"github.com/go-logr/logr"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/client-go/tools/events"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	operatorerrors "github.com/kubebao/openbao-operator/internal/platform/errors"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
-	"github.com/kubebao/openbao-operator/internal/platform/resourceownership"
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
+	workloadsvc "github.com/kubebao/openbao-operator/internal/service/workload"
 )
 
-func desiredStorageSpec(cluster *openbaov1alpha1.OpenBaoCluster) (resource.Quantity, string, error) {
-	desiredQty, err := resource.ParseQuantity(cluster.Spec.Storage.Size)
+// upgradeStorageReady checks the claims still in service, including voters
+// whose requested removal follows the upgrade. A larger request alone does
+// not prove that the provisioner and the filesystem have finished expanding.
+func (r *infraReconciler) upgradeStorageReady(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, pools ...guardedStatefulSet) (bool, error) {
+	claims, err := workloadsvc.ListDataClaims(ctx, r.infraReader(), cluster)
 	if err != nil {
-		return resource.Quantity{}, "", operatorerrors.WithReason(
-			constants.ReasonStorageInvalidSize,
-			operatorerrors.WrapPermanentConfig(fmt.Errorf("invalid spec.storage.size %q: %w", cluster.Spec.Storage.Size, err)),
-		)
+		return false, err
 	}
-
-	var desiredStorageClassName string
-	if cluster.Spec.Storage.StorageClassName != nil && *cluster.Spec.Storage.StorageClassName != "" {
-		desiredStorageClassName = *cluster.Spec.Storage.StorageClassName
-	}
-
-	return desiredQty, desiredStorageClassName, nil
-}
-
-func desiredReadReplicaStorageSpec(cluster *openbaov1alpha1.OpenBaoCluster, voterQty resource.Quantity, voterStorageClassName string) (resource.Quantity, string, bool, error) {
-	if cluster == nil || cluster.Spec.ReadReplicas == nil || cluster.Spec.ReadReplicas.Replicas == 0 {
-		return resource.Quantity{}, "", false, nil
-	}
-
-	desiredQty := voterQty.DeepCopy()
-	desiredStorageClassName := voterStorageClassName
-
-	if cluster.Spec.ReadReplicas.Storage != nil {
-		if cluster.Spec.ReadReplicas.Storage.Size != nil {
-			desiredQty = cluster.Spec.ReadReplicas.Storage.Size.DeepCopy()
-		}
-		if cluster.Spec.ReadReplicas.Storage.StorageClassName != nil && *cluster.Spec.ReadReplicas.Storage.StorageClassName != "" {
-			desiredStorageClassName = *cluster.Spec.ReadReplicas.Storage.StorageClassName
-		}
-	}
-
-	if desiredQty.Cmp(voterQty) < 0 {
-		return resource.Quantity{}, "", false, operatorerrors.WithReason(
-			constants.ReasonStorageInvalidSize,
-			operatorerrors.WrapPermanentConfig(fmt.Errorf(
-				"spec.readReplicas.storage.size cannot be smaller than spec.storage.size (%s < %s)",
-				desiredQty.String(), voterQty.String(),
-			)),
-		)
-	}
-
-	return desiredQty, desiredStorageClassName, true, nil
-}
-
-type clusterDataPVCs struct {
-	Voters       []corev1.PersistentVolumeClaim
-	ReadReplicas []corev1.PersistentVolumeClaim
-}
-
-func listClusterPVCs(ctx context.Context, c client.Client, cluster *openbaov1alpha1.OpenBaoCluster) (clusterDataPVCs, error) {
-	var pvcList corev1.PersistentVolumeClaimList
-	if err := c.List(ctx, &pvcList,
-		client.InNamespace(cluster.Namespace),
-		client.MatchingLabels(map[string]string{labelOpenBaoCluster: cluster.Name}),
-	); err != nil {
-		if operatorerrors.IsTransientKubernetesAPI(err) || apierrors.IsConflict(err) {
-			return clusterDataPVCs{}, operatorerrors.WrapTransientKubernetesAPI(fmt.Errorf("failed to list PVCs for OpenBaoCluster %s/%s: %w", cluster.Namespace, cluster.Name, err))
-		}
-		return clusterDataPVCs{}, fmt.Errorf("failed to list PVCs for OpenBaoCluster %s/%s: %w", cluster.Namespace, cluster.Name, err)
-	}
-
-	dataPVCs := clusterDataPVCs{
-		Voters:       make([]corev1.PersistentVolumeClaim, 0, len(pvcList.Items)),
-		ReadReplicas: make([]corev1.PersistentVolumeClaim, 0, len(pvcList.Items)),
-	}
-	for i := range pvcList.Items {
-		pvc := pvcList.Items[i]
-		if !resourceownership.HasOwnerProof(&pvc, cluster) {
+	for _, pool := range pools {
+		if pool.sts == nil || pool.sts.Spec.Replicas == nil || pool.spec.Replicas == 0 {
 			continue
 		}
-		if !isManagedDataPVC(cluster.Name, pvc.Name) {
-			continue
+		storage, err := portworkload.ResolveDataStorage(&cluster.Spec, pool.spec.Pool)
+		if err != nil {
+			return false, err
 		}
-		if isReadReplicaDataPVC(cluster, pvc.Name) {
-			dataPVCs.ReadReplicas = append(dataPVCs.ReadReplicas, pvc)
-			continue
+		remaining := *pool.sts.Spec.Replicas
+		for _, claim := range claims {
+			pvc := claim.PVC
+			ordinal, match := resourceidentity.DataClaimOrdinal(pool.sts.Name, pvc.Name)
+			if !match || ordinal >= int64(*pool.sts.Spec.Replicas) {
+				continue
+			}
+			if !claim.ReadyFor(storage) {
+				return false, nil
+			}
+			remaining--
 		}
-		dataPVCs.Voters = append(dataPVCs.Voters, pvc)
+		if remaining != 0 {
+			return false, nil
+		}
 	}
-
-	return dataPVCs, nil
+	return true, nil
 }
 
-func isManagedDataPVC(clusterName, pvcName string) bool {
-	return strings.HasPrefix(pvcName, storageVolumeDataPrefix+clusterName+"-")
+type claimExpansion struct {
+	pvc  *corev1.PersistentVolumeClaim
+	size resource.Quantity
 }
 
-func isReadReplicaDataPVC(cluster *openbaov1alpha1.OpenBaoCluster, pvcName string) bool {
-	return strings.HasPrefix(pvcName, storageVolumeDataPrefix+resourceidentity.ReadReplicaStatefulSetName(cluster)+"-")
-}
-
-func validateStorageChangeAllowed(fieldPath string, desiredQty resource.Quantity, desiredStorageClassName string, pvcs []corev1.PersistentVolumeClaim) error {
-	for i := range pvcs {
-		pvc := &pvcs[i]
-		currentStorageClassName := ""
-		if pvc.Spec.StorageClassName != nil && *pvc.Spec.StorageClassName != "" {
-			currentStorageClassName = *pvc.Spec.StorageClassName
-		}
-
-		if desiredStorageClassName != "" && currentStorageClassName != desiredStorageClassName {
-			return operatorerrors.WithReason(
-				constants.ReasonStorageClassChangeNotSupported,
-				operatorerrors.WrapPermanentConfig(fmt.Errorf(
-					"%s.storageClassName cannot be changed for an existing cluster (PVC %s has %q, desired %q)",
-					fieldPath, pvc.Name, currentStorageClassName, desiredStorageClassName,
-				)),
-			)
-		}
-
-		curr, ok := pvc.Spec.Resources.Requests[corev1.ResourceStorage]
-		if !ok {
-			continue
-		}
-		if desiredQty.Cmp(curr) < 0 {
-			return operatorerrors.WithReason(
-				constants.ReasonStorageShrinkNotSupported,
-				operatorerrors.WrapPermanentConfig(fmt.Errorf(
-					"%s.size cannot be decreased (requested %s but PVC %s already requests %s); revert the change",
-					fieldPath, desiredQty.String(), pvc.Name, curr.String(),
-				)),
-			)
+// Validate both pools before changing either one. A disabled reader pool keeps
+// its retained claims, even if the voters now request a different size.
+func planExpansions(cluster *openbaov1alpha1.OpenBaoCluster, claims []workloadsvc.DataClaim) ([]claimExpansion, error) {
+	voter, err := portworkload.ResolveDataStorage(&cluster.Spec, constants.LabelValueOpenBaoWorkloadPoolVoter)
+	if err != nil {
+		return nil, operatorerrors.WithReason(constants.ReasonStorageInvalidSize, operatorerrors.WrapPermanentConfig(err))
+	}
+	var reader portworkload.DataStorage
+	if portworkload.DesiredReaders(cluster.Spec.ReadReplicas) > 0 {
+		reader, err = portworkload.ResolveDataStorage(&cluster.Spec, constants.LabelValueOpenBaoWorkloadPoolReadReplica)
+		if err != nil {
+			return nil, operatorerrors.WithReason(constants.ReasonStorageInvalidSize, operatorerrors.WrapPermanentConfig(err))
 		}
 	}
 
-	return nil
+	var result []claimExpansion
+	for _, claim := range claims {
+		spec := voter
+		if claim.Reader {
+			if reader.Size.IsZero() {
+				continue
+			}
+			spec = reader
+		}
+		grow, err := assessClaim(claim.PVC, spec)
+		if err != nil {
+			return nil, err
+		}
+		if grow {
+			result = append(result, claimExpansion{pvc: claim.PVC, size: spec.Size})
+		}
+	}
+	return result, nil
 }
 
-func expandPVCs(
-	ctx context.Context,
-	c client.Client,
-	recorder events.EventRecorder,
-	cluster *openbaov1alpha1.OpenBaoCluster,
-	logger logr.Logger,
-	desiredQty resource.Quantity,
-	pvcs []corev1.PersistentVolumeClaim,
-) (int, error) {
-	patched := 0
-	for i := range pvcs {
-		pvc := &pvcs[i]
+func assessClaim(pvc *corev1.PersistentVolumeClaim, spec portworkload.DataStorage) (bool, error) {
+	class := ptr.Deref(pvc.Spec.StorageClassName, "")
+	if spec.ClassName != "" && class != spec.ClassName {
+		return false, operatorerrors.WithReason(constants.ReasonStorageClassChangeNotSupported, operatorerrors.WrapPermanentConfig(fmt.Errorf(
+			"%s cannot be changed for an existing cluster (PVC %s has %q, desired %q)", spec.ClassField, pvc.Name, class, spec.ClassName)))
+	}
+	current, ok := pvc.Spec.Resources.Requests[corev1.ResourceStorage]
+	if !ok {
+		return false, nil
+	}
+	diff := spec.Size.Cmp(current)
+	if diff < 0 {
+		return false, operatorerrors.WithReason(constants.ReasonStorageShrinkNotSupported, operatorerrors.WrapPermanentConfig(fmt.Errorf(
+			"%s cannot be decreased (requested %s but PVC %s already requests %s). Revert the change", spec.SizeField, spec.Size.String(), pvc.Name, current.String())))
+	}
+	return diff > 0, nil
+}
 
-		currentQty, ok := pvc.Spec.Resources.Requests[corev1.ResourceStorage]
-		if !ok {
-			logger.V(1).Info("PVC missing storage request; skipping", "pvc", pvc.Name)
-			continue
-		}
-		if desiredQty.Cmp(currentQty) <= 0 {
-			continue
-		}
-
-		orig := pvc.DeepCopy()
-		if pvc.Spec.Resources.Requests == nil {
-			pvc.Spec.Resources.Requests = corev1.ResourceList{}
-		}
+func expandPVCs(ctx context.Context, c client.Client, recorder events.EventRecorder, cluster *openbaov1alpha1.OpenBaoCluster, logger logr.Logger, plan []claimExpansion) error {
+	for _, change := range plan {
+		pvc, desiredQty := change.pvc.DeepCopy(), change.size
+		currentQty := pvc.Spec.Resources.Requests[corev1.ResourceStorage]
 		pvc.Spec.Resources.Requests[corev1.ResourceStorage] = desiredQty
-
-		if err := c.Patch(ctx, pvc, client.MergeFrom(orig)); err != nil {
+		// Bind the new request to the exact claim version assessed above.
+		patch := client.MergeFromWithOptions(change.pvc, client.MergeFromWithOptimisticLock{})
+		if err := c.Patch(ctx, pvc, patch); err != nil {
 			if apierrors.IsNotFound(err) {
 				continue
 			}
 			if operatorerrors.IsTransientKubernetesAPI(err) || apierrors.IsConflict(err) {
-				return patched, operatorerrors.WrapTransientKubernetesAPI(fmt.Errorf("failed to patch PVC %s/%s for resize: %w", pvc.Namespace, pvc.Name, err))
+				return operatorerrors.WrapTransientKubernetesAPI(fmt.Errorf("failed to patch PVC %s/%s for resize: %w", pvc.Namespace, pvc.Name, err))
 			}
 			if apierrors.IsInvalid(err) || apierrors.IsForbidden(err) {
-				return patched, operatorerrors.WithReason(
+				return operatorerrors.WithReason(
 					constants.ReasonStorageResizeNotSupported,
 					operatorerrors.WrapPermanentConfig(fmt.Errorf("PVC %s cannot be expanded to %s: %w", pvc.Name, desiredQty.String(), err)),
 				)
 			}
-			return patched, fmt.Errorf("failed to patch PVC %s/%s for resize: %w", pvc.Namespace, pvc.Name, err)
+			return fmt.Errorf("failed to patch PVC %s/%s for resize: %w", pvc.Namespace, pvc.Name, err)
 		}
 
-		patched++
+		logger.Info("Requested PVC storage expansion", "claim", pvc.Name, "desired", desiredQty.String())
 		if recorder != nil {
 			recorder.Eventf(cluster, nil, corev1.EventTypeNormal, eventReasonPVCResize, eventReasonPVCResize, "Resizing PVC %s from %s to %s", pvc.Name, currentQty.String(), desiredQty.String())
 		}
 	}
 
-	return patched, nil
+	return nil
 }

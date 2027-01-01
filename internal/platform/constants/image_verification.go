@@ -7,14 +7,10 @@ const (
 
 // Condition reasons for image verification failures.
 const (
-	ReasonImageVerificationFailed                  = "ImageVerificationFailed"
-	ReasonInitContainerImageVerificationFailed     = "InitContainerImageVerificationFailed"
-	ReasonBackupExecutorImageVerificationFailed    = "BackupExecutorImageVerificationFailed"
-	ReasonUpgradeExecutorImageVerificationFailed   = "UpgradeExecutorImageVerificationFailed"
-	ReasonRestoreExecutorImageVerificationFailed   = "RestoreExecutorImageVerificationFailed"
-	ReasonBlueGreenImageVerificationFailed         = "BlueGreenImageVerificationFailed"
-	ReasonBlueGreenSnapshotImageVerificationFailed = "BlueGreenSnapshotImageVerificationFailed"
-	ReasonValidationHookImageVerificationFailed    = "ValidationHookImageVerificationFailed"
-	ReasonPreUpgradeBackupImageVerificationFailed  = "PreUpgradeBackupImageVerificationFailed"
-	ReasonHelperImageConfigurationInvalid          = "HelperImageConfigurationInvalid"
+	ReasonImageVerificationFailed               = "ImageVerificationFailed"
+	ReasonInitContainerImageVerificationFailed  = "InitContainerImageVerificationFailed"
+	ReasonBackupExecutorImageVerificationFailed = "BackupExecutorImageVerificationFailed"
+
+	ReasonPreUpgradeBackupImageVerificationFailed = "PreUpgradeBackupImageVerificationFailed"
+	ReasonHelperImageConfigurationInvalid         = "HelperImageConfigurationInvalid"
 )

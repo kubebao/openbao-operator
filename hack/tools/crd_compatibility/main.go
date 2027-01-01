@@ -1,3 +1,6 @@
+// Command crd_compatibility compares generated custom resource definitions
+// with a normalized release baseline. It can report changes or enforce
+// the compatibility contract.
 package main
 
 import (
@@ -16,6 +19,7 @@ import (
 
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	utilyaml "k8s.io/apimachinery/pkg/util/yaml"
+	"sigs.k8s.io/yaml"
 )
 
 const (
@@ -27,6 +31,7 @@ const (
 	impactCompatible    = "compatible"
 	impactReview        = "review"
 	impactMigration     = "migration"
+	impactAccepted      = "accepted"
 	validationRelaxed   = "validation-relaxed"
 	validationTightened = "validation-tightened"
 	trueValue           = "true"
@@ -213,7 +218,12 @@ func buildReport(baselinePath, contractPath, currentDir, target, mode string) (r
 	if err != nil {
 		return report{}, err
 	}
+	accepted, err := loadAcceptedChanges(contractPath)
+	if err != nil {
+		return report{}, err
+	}
 	changes := append(moves, compareSnapshots(baselineNodes, current)...)
+	acceptChanges(changes, accepted)
 	sortChanges(changes)
 	return report{
 		Baseline: baseline.Release,
@@ -221,6 +231,43 @@ func buildReport(baselinePath, contractPath, currentDir, target, mode string) (r
 		Mode:     mode,
 		Changes:  changes,
 	}, nil
+}
+
+// acceptedChange approves one exact incompatible change for a release.
+type acceptedChange struct {
+	Release        string `json:"release"`
+	Kind           string `json:"kind"`
+	Path           string `json:"path"`
+	Classification string `json:"classification"`
+	Detail         string `json:"detail"`
+}
+
+func loadAcceptedChanges(path string) ([]acceptedChange, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("read API contract %s: %w", path, err)
+	}
+	var contract struct {
+		AcceptedChanges []acceptedChange `json:"acceptedChanges"`
+	}
+	if err := yaml.Unmarshal(data, &contract); err != nil {
+		return nil, fmt.Errorf("parse API contract %s: %w", path, err)
+	}
+	return contract.AcceptedChanges, nil
+}
+
+func acceptChanges(changes []change, accepted []acceptedChange) {
+	for i := range changes {
+		c := &changes[i]
+		for _, a := range accepted {
+			if a.Release != "" && a.Kind == c.Kind && a.Path == c.Path &&
+				a.Classification == c.Classification && a.Detail == c.Detail {
+				c.Impact = impactAccepted
+				c.Detail += ", approved for " + a.Release
+				break
+			}
+		}
+	}
 }
 
 func loadSnapshot(path string) (snapshot, error) {
@@ -914,6 +961,9 @@ func writeReport(writer io.Writer, result report, format string) error {
 	if counts[impactMigration] > 0 {
 		summary += fmt.Sprintf(", %d declared group move(s)", counts[impactMigration])
 	}
+	if counts[impactAccepted] > 0 {
+		summary += fmt.Sprintf(", %d approved", counts[impactAccepted])
+	}
 	if _, err := fmt.Fprintln(writer, summary); err != nil {
 		return err
 	}
@@ -1000,7 +1050,9 @@ func sortNodes(nodes []schemaNode) {
 }
 
 func sortChanges(changes []change) {
-	impactOrder := map[string]int{impactBreaking: 0, impactReview: 1, impactMigration: 2, impactCompatible: 3}
+	impactOrder := map[string]int{
+		impactBreaking: 0, impactReview: 1, impactMigration: 2, impactAccepted: 3, impactCompatible: 4,
+	}
 	sort.Slice(changes, func(i, j int) bool {
 		if impactOrder[changes[i].Impact] != impactOrder[changes[j].Impact] {
 			return impactOrder[changes[i].Impact] < impactOrder[changes[j].Impact]

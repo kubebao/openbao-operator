@@ -43,7 +43,8 @@ func TestRestoreHandleValidating_HardenedRequiresEgressRules(t *testing.T) {
 		Spec: openbaov1alpha1.OpenBaoRestoreSpec{
 			Cluster: "test",
 			Source: openbaov1alpha1.RestoreSource{
-				Key: "snap",
+				AllowUnverifiedSnapshot: true,
+				Key:                     "snap",
 				Target: openbaov1alpha1.BackupTarget{
 					Endpoint: "https://example.com",
 					Bucket:   "b",
@@ -125,7 +126,8 @@ func TestRestoreHandleValidating_HardenedRejectsAmbientStorageIdentity(t *testin
 			JWTAuthRole: "restore-role",
 			Force:       true,
 			Source: openbaov1alpha1.RestoreSource{
-				Key: "snap",
+				AllowUnverifiedSnapshot: true,
+				Key:                     "snap",
 				Target: openbaov1alpha1.BackupTarget{
 					Endpoint: "https://example.com",
 					Bucket:   "b",

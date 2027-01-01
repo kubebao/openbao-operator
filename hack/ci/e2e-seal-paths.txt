@@ -9,7 +9,7 @@
 ^internal/service/bootstrap/(config|unseal_validation[^/]*)\.go$
 ^internal/service/workload/seal_wiring\.go$
 ^internal/service/workloadidentity/cloud_unseal\.go$
-^test/e2e/(Cluster_Unseal_(KMIP|PKCS11)_test|kmip_suite|softhsm_suite)\.go$
+^test/e2e/(cluster_unseal_(kmip|pkcs11)_test|kmip_suite|softhsm_suite)\.go$
 ^test/e2e/e2e_suite_test\.go$
 ^test/e2e/images/(openbao-softhsm|pykmip-server)/
 ^test/e2e/suites\.yaml$

@@ -12,7 +12,6 @@ verifiedBy:
   - .github/workflows/post-release-verification.yml
   - .github/workflows/publish-edge.yml
   - .github/workflows/publish-nightly.yml
-  - .github/workflows/ghcr-housekeeping.yml
   - .github/workflows/trusted-root-refresh.yml
   - hack/ci/create-release-tag-and-draft.sh
   - hack/ci/generate-provenance-index.sh
@@ -34,9 +33,8 @@ Perform these actions from a known-clean administrator session. The inspection c
 3. Block SemVer tag creation through the repository ruleset. Stop approvals for both the `release-candidate` and
    `release-publish` environments, and remove the `release:candidate` label from open release PRs. An approved
    candidate run can push images to GHCR.
-4. Pause GHCR housekeeping so evidence and reachability metadata are not deleted during the investigation.
-5. Revoke active sessions or tokens that may belong to a compromised maintainer or automation identity.
-6. Rotate affected App private keys, release-tag GPG material, repository or organization secrets, PATs, SSH keys, and
+4. Revoke active sessions or tokens that may belong to a compromised maintainer or automation identity.
+5. Rotate affected App private keys, release-tag GPG material, repository or organization secrets, PATs, SSH keys, and
    account credentials after capturing the identifiers needed for the incident record.
 
 These controls live in GitHub settings and App administration, not in the checkout. Record who changed each control and
@@ -67,7 +65,6 @@ for workflow in \
   post-release-verification.yml \
   publish-edge.yml \
   publish-nightly.yml \
-  ghcr-housekeeping.yml \
   pages.yml \
   trusted-root-refresh.yml \
   scorecard.yml
@@ -162,7 +159,7 @@ that the workflow source at that ref was benign. Review the tagged source and th
 | Release identities | App installation permissions, private-key history, SemVer ruleset bypass, environment approvals, and workflow token permissions |
 | Maintainer identity | Sessions, MFA events, SSH and GPG keys, PATs, recovery methods, and unexpected settings changes |
 | Published subjects | Image and chart digests, signatures, attestations, checksum bundles, SBOMs, provenance index, draft releases, and channel manifests |
-| Registry cleanup | GHCR housekeeping runs, deletion plans, retained referrers, and any package or version deletion |
+| Registry contents | Deleted packages or versions, and the referrers that remain |
 | Trust roots | `trusted-root-refresh` inputs and commits, signer expectations, and affected verification policy |
 
 Assume every secret available to a compromised workflow or identity is exposed. Rotate from the root of trust outward:

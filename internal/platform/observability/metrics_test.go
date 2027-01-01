@@ -85,6 +85,22 @@ func gatherReconcileSeries(t *testing.T, m *ReconcileMetrics) map[string][]*dto.
 	return result
 }
 
+func TestClusterMetrics_ReadyReplicas(t *testing.T) {
+	m := NewClusterMetrics("readiness", "serving")
+	t.Cleanup(m.Clear)
+	for _, missing := range []*openbaov1alpha1.VoterStatus{nil, {}} {
+		ready := int32(3)
+		voters := &openbaov1alpha1.VoterStatus{ReadyReplicas: &ready}
+		m.SetReadyReplicas(voters)
+		require.Equal(t, 3.0, testutil.ToFloat64(clusterReadyReplicasGauge.WithLabelValues(m.namespace, m.name)))
+		m.SetReadyReplicas(missing)
+		require.False(t, clusterReadyReplicasGauge.DeleteLabelValues(m.namespace, m.name))
+		ready = 0
+		m.SetReadyReplicas(voters)
+		require.True(t, clusterReadyReplicasGauge.DeleteLabelValues(m.namespace, m.name))
+	}
+}
+
 func TestClusterMetrics_SetPhase(t *testing.T) {
 	tests := []struct {
 		name   string
@@ -263,34 +279,21 @@ func TestRestoreMetrics_EmitsSeries(t *testing.T) {
 }
 
 func TestClusterMetrics_ReadReplicaSeries(t *testing.T) {
-	namespace := fmt.Sprintf("ns-%s", t.Name())
-	name := fmt.Sprintf("name-%s", t.Name())
-
-	desiredBefore := testutil.CollectAndCount(clusterReadReplicasDesiredGauge)
-	readyBefore := testutil.CollectAndCount(clusterReadReplicasReadyGauge)
-	registeredBefore := testutil.CollectAndCount(clusterReadReplicasRegisteredGauge)
-	healthyBefore := testutil.CollectAndCount(clusterReadReplicasHealthyGauge)
-
-	m := NewClusterMetrics(namespace, name)
-	m.SetReadReplicaCounts(2, 2, 2, 1)
-
-	desiredAfter := testutil.CollectAndCount(clusterReadReplicasDesiredGauge)
-	readyAfter := testutil.CollectAndCount(clusterReadReplicasReadyGauge)
-	registeredAfter := testutil.CollectAndCount(clusterReadReplicasRegisteredGauge)
-	healthyAfter := testutil.CollectAndCount(clusterReadReplicasHealthyGauge)
-
-	if desiredAfter != desiredBefore+1 {
-		t.Fatalf("expected read replica desired series to increase by 1 (before=%d, after=%d)", desiredBefore, desiredAfter)
+	m := NewClusterMetrics("readiness", "readers")
+	t.Cleanup(m.Clear)
+	sample := &openbaov1alpha1.ReadReplicaStatus{DesiredReplicas: 2, ReadyReplicas: new(int32(2)), RegisteredReplicas: new(int32(1)), HealthyReplicas: new(int32)}
+	m.SetReadReplicaCounts(sample)
+	for gauge, want := range map[*prometheus.GaugeVec]float64{
+		clusterReadReplicasDesiredGauge: 2, clusterReadReplicasReadyGauge: 2,
+		clusterReadReplicasRegisteredGauge: 1, clusterReadReplicasHealthyGauge: 0,
+	} {
+		require.Equal(t, want, testutil.ToFloat64(gauge.WithLabelValues(m.namespace, m.name)))
 	}
-	if readyAfter != readyBefore+1 {
-		t.Fatalf("expected read replica ready series to increase by 1 (before=%d, after=%d)", readyBefore, readyAfter)
-	}
-	if registeredAfter != registeredBefore+1 {
-		t.Fatalf("expected read replica registered series to increase by 1 (before=%d, after=%d)", registeredBefore, registeredAfter)
-	}
-	if healthyAfter != healthyBefore+1 {
-		t.Fatalf("expected read replica healthy series to increase by 1 (before=%d, after=%d)", healthyBefore, healthyAfter)
-	}
-
-	m.Clear()
+	sample.RegisteredReplicas = nil
+	m.SetReadReplicaCounts(sample)
+	require.False(t, clusterReadReplicasRegisteredGauge.DeleteLabelValues(m.namespace, m.name))
+	require.True(t, clusterReadReplicasHealthyGauge.DeleteLabelValues(m.namespace, m.name), "a measured zero remains a sample")
+	m.SetReadReplicaCounts(nil)
+	require.False(t, clusterReadReplicasReadyGauge.DeleteLabelValues(m.namespace, m.name))
+	require.Zero(t, testutil.ToFloat64(clusterReadReplicasDesiredGauge.WithLabelValues(m.namespace, m.name)))
 }

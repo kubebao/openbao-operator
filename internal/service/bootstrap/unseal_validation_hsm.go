@@ -3,11 +3,13 @@ package bootstrap
 import (
 	"context"
 	"fmt"
+	"path"
 	"strings"
 
 	"k8s.io/apimachinery/pkg/api/validate/content"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
+	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
 )
 
@@ -77,7 +79,7 @@ func (m *Manager) validatePKCS11UnsealPrerequisites(ctx context.Context, cluster
 		)
 	}
 
-	if err := validatePKCS11RuntimeEnvMappings(cfg.PKCS11); err != nil {
+	if err := ValidatePKCS11Runtime(cfg.PKCS11); err != nil {
 		return providerPrerequisitesError(err)
 	}
 
@@ -113,9 +115,23 @@ func pkcs11RuntimeNeedsCredentialsSecret(runtime *openbaov1alpha1.PKCS11RuntimeC
 	return len(portopenbao.PKCS11RuntimeMappings(runtime)) > 0
 }
 
-func validatePKCS11RuntimeEnvMappings(cfg *openbaov1alpha1.PKCS11SealConfig) error {
-	if cfg == nil || cfg.Runtime == nil {
+// ValidatePKCS11Runtime leaves the choice of programs and libraries to the
+// OpenBao image. The runtime settings can only configure the vendor's module.
+func ValidatePKCS11Runtime(cfg *openbaov1alpha1.PKCS11SealConfig) error {
+	if cfg == nil {
 		return nil
+	}
+	if err := validateImageLibraryPath(cfg.Lib); err != nil {
+		return fmt.Errorf("spec.unseal.pkcs11.lib %w", err)
+	}
+	if cfg.Runtime == nil {
+		return nil
+	}
+	// The loader accepts both separators.
+	for dir := range strings.FieldsFuncSeq(cfg.Runtime.LibraryPath, func(r rune) bool { return r == ':' || r == ';' }) {
+		if err := validateImageLibraryPath(dir); err != nil {
+			return fmt.Errorf("spec.unseal.pkcs11.runtime.libraryPath %w", err)
+		}
 	}
 
 	mappings := portopenbao.PKCS11RuntimeMappings(cfg.Runtime)
@@ -137,12 +153,31 @@ func validatePKCS11RuntimeEnvMappings(cfg *openbaov1alpha1.PKCS11SealConfig) err
 	return nil
 }
 
+// validateImageLibraryPath rejects paths that Pod volumes or kernel file systems
+// can serve. Kubernetes and the loader both expand "$" in these settings.
+func validateImageLibraryPath(value string) error {
+	value = strings.TrimSpace(value)
+	if !path.IsAbs(value) || strings.Contains(value, "$") {
+		return fmt.Errorf("must be an absolute path without variables")
+	}
+	clean := path.Clean(value) + "/"
+	for _, dir := range []string{
+		"/etc/bao/", "/bao/", portopenbao.AuditFileStorageDefaultMountPath + "/", constants.PathPlugins + "/",
+		"/utils/", "/tmp/", "/run/", "/var/run/", "/proc/", "/dev/", "/sys/",
+	} {
+		if strings.HasPrefix(clean, dir) {
+			return fmt.Errorf("must be in the OpenBao image, not below %s", strings.TrimSuffix(dir, "/"))
+		}
+	}
+	return nil
+}
+
 func validatePKCS11RuntimeEnvName(name string) error {
 	if errs := content.IsCIdentifier(name); len(errs) > 0 {
 		return fmt.Errorf("environment variable name must match ^[A-Za-z_][A-Za-z0-9_]*$: %s", strings.Join(errs, "; "))
 	}
-	if portopenbao.IsPKCS11SealOwnedEnvVar(name) {
-		return fmt.Errorf("environment variable %q is managed by spec.unseal.pkcs11", name)
+	if portopenbao.IsPKCS11ReservedEnvVar(name) {
+		return fmt.Errorf("environment variable %q is reserved, set only variables of the HSM vendor", name)
 	}
 	return nil
 }

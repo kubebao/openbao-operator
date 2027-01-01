@@ -25,6 +25,7 @@ type checkPlan struct {
 	Version int             `json:"version"`
 	SHA     string          `json:"sha"`
 	Event   string          `json:"event"`
+	Draft   bool            `json:"draft,omitempty"`
 	Checks  map[string]bool `json:"checks"`
 	Reason  string          `json:"e2eExclusionReason,omitempty"`
 	E2E     e2eSelection    `json:"e2eSelection"`
@@ -45,7 +46,8 @@ type requestLabel struct {
 
 type eventPayload struct {
 	PullRequest struct {
-		Head struct {
+		Draft bool `json:"draft"`
+		Head  struct {
 			Repo struct {
 				FullName string `json:"full_name"`
 			} `json:"repo"`
@@ -65,7 +67,7 @@ type jobResult struct {
 var routingKeys = []string{
 	"manual_e2e_requested", "manual_full_e2e", "manual_backup_e2e", "manual_upgrade_e2e",
 	"manual_hardened_e2e", "manual_seal_e2e", "chart", "workflow", "toolchain", "docs",
-	"go_quality", "ast_grep", "api_contract", "go_toolchain", "go_tests", "config_compat", "security_scan",
+	"go_quality", "api_contract", "go_toolchain", "go_tests", "config_compat", "security_scan",
 	"dependency_licenses", "security_image", "fuzz", "e2e", "operator_upgrade_e2e", "e2e_backup", "e2e_upgrade",
 	"e2e_hardened", "e2e_hardened_extended", "e2e_seal",
 }
@@ -214,7 +216,7 @@ func buildPlan(
 	if eventName == eventPullRequest && event.PullRequest.Head.Repo.FullName == "" {
 		return checkPlan{}, errors.New("pull request head repository is missing")
 	}
-	routes, err := parseRouting(eventName, routing)
+	routes, err := parseRouting(eventName, event.PullRequest.Draft, routing)
 	if err != nil {
 		return checkPlan{}, err
 	}
@@ -227,33 +229,28 @@ func buildPlan(
 	}
 	build := e2e || routes["operator_upgrade_e2e"]
 	checks := map[string]bool{
-		changesJob:        true,
-		"lint":            mainPush || routes["go_quality"] || routes["ast_grep"],
-		"api-contract":    mainPush || eventName == eventWorkflowDispatch || routes["api_contract"],
-		"helm-e2e-smoke":  routes["chart"],
+		changesJob: true,
+		"lint":     mainPush || routes["go_quality"],
+		"repository-checks": mainPush || eventName == eventWorkflowDispatch || routes["go_quality"] ||
+			routes["go_toolchain"] || routes["dependency_licenses"] || routes["api_contract"],
 		"build-artifacts": build, "build-e2e-images": build && !fork,
 		"build-e2e-image-artifacts": build && fork,
 		"operator-upgrade-e2e":      build && !fork, "fork-operator-upgrade-e2e": build && fork,
 		"e2e-matrix": e2e, "e2e": e2e && !fork, "fork-e2e": e2e && fork,
 	}
 	for job, route := range map[string]string{
-		"security": "security_scan", "dependency-licenses": "dependency_licenses", "security-image": "security_image",
-		"workflow-lint": "workflow", "verify-fmt": "go_quality", "tidy-check": "go_quality",
-		"go-toolchain-sync": "go_toolchain", "verify-vendor": "go_quality", "verify-generated": "go_quality",
-		"test-unit": "go_tests", "test-integration": "go_tests", "fuzz": "fuzz",
-		"openbao-policy-26":     "go_tests",
-		"openbao-policy-27":     "go_tests",
-		"openbao-tls-27":        "go_tests",
-		"openbao-jwt-26":        "go_tests",
-		"openbao-jwt-27":        "go_tests",
+		"security": "security_scan", "security-image": "security_image",
+		"workflow-lint": "workflow",
+		"test-unit":     "go_tests", "test-integration": "go_tests", "fuzz": "fuzz",
+		"openbao-components":    "go_tests",
 		"openbao-config-compat": "config_compat", "docs": "docs", "helm": "chart",
 	} {
 		checks[job] = mainPush || routes[route]
 	}
-	plan := checkPlan{Version: planVersion, SHA: sha, Event: eventName, Checks: checks}
+	plan := checkPlan{Version: planVersion, SHA: sha, Event: eventName, Draft: event.PullRequest.Draft, Checks: checks}
 	plan.E2E = selection
 	if !e2e {
-		plan.Reason = "Current path, label, and manual-input policy does not select the Ginkgo E2E matrix."
+		plan.Reason = "Current draft, path, label, and manual-input policy does not select the Ginkgo E2E matrix."
 	}
 	return plan, nil
 }
@@ -275,13 +272,15 @@ func buildE2ESelection(eventName string, mainPush bool, event eventPayload, rout
 			"upgrade":  full || routes["manual_upgrade_e2e"] || labels["ci:upgrade"] || routes["e2e_upgrade"],
 			"hardened": full || hardened || routes["e2e_hardened"],
 			"seal":     full || routes["manual_seal_e2e"] || labels["ci:seal"] || routes["e2e_seal"],
+			// Slow lanes that a pull request runs only on request or when their own specs change.
+			"full": full,
 		},
 		IncludePentest: full || hardened,
 		Cases:          []string{},
 	}
 }
 
-func parseRouting(eventName string, routing map[string]string) (map[string]bool, error) {
+func parseRouting(eventName string, draft bool, routing map[string]string) (map[string]bool, error) {
 	routes := make(map[string]bool, len(routingKeys))
 	for _, key := range routingKeys {
 		value := routing[key]
@@ -294,6 +293,12 @@ func parseRouting(eventName string, routing map[string]string) (map[string]bool,
 		routes["manual_hardened_e2e"] || routes["manual_seal_e2e"]
 	if routes["manual_e2e_requested"] != manual || (manual && eventName != eventWorkflowDispatch) {
 		return nil, errors.New("manual E2E outputs are inconsistent with the event or requested suites")
+	}
+	if draft {
+		// E2E waits until the pull request is ready. Request labels still select their suites.
+		for key := range routes {
+			routes[key] = routes[key] && !strings.Contains(key, "e2e")
+		}
 	}
 	return routes, nil
 }

@@ -40,17 +40,28 @@ setup-envtest: ; `+setup+"\n"+string(recipes))
 	return write
 }
 
+func find(t *testing.T, name string) component {
+	t.Helper()
+	for _, c := range components {
+		if c.name+" "+c.version == name {
+			return c
+		}
+	}
+	t.Fatalf("no component %s", name)
+	return component{}
+}
+
 func TestMakeComponentSelection(t *testing.T) {
 	for name, expected := range map[string]string{
-		"openbao-policy-26": "test-policy-reconciliation-openbao POLICY_TEST_OPENBAO_IMAGE=openbao/openbao:2.6.5",
-		"openbao-policy-27": "test-policy-reconciliation-openbao POLICY_TEST_OPENBAO_IMAGE=openbao/openbao:2.7.4",
-		"openbao-tls-27":    "test-tls-key-exchange-openbao PQ_TLS_TEST_OPENBAO_IMAGE=openbao/openbao:2.7.4",
-		"openbao-jwt-26":    "test-controller-jwt-openbao OPENBAO_JWT_TEST_IMAGE=openbao/openbao:2.6.5",
-		"openbao-jwt-27":    "test-controller-jwt-openbao OPENBAO_JWT_TEST_IMAGE=openbao/openbao:2.7.4",
+		"policy 2.6.5": "test-policy-reconciliation-openbao POLICY_TEST_OPENBAO_IMAGE=openbao/openbao:2.6.5",
+		"policy 2.7.4": "test-policy-reconciliation-openbao POLICY_TEST_OPENBAO_IMAGE=openbao/openbao:2.7.4",
+		"tls 2.7.4":    "test-tls-key-exchange-openbao PQ_TLS_TEST_OPENBAO_IMAGE=openbao/openbao:2.7.4",
+		"jwt 2.6.5":    "test-controller-jwt-openbao OPENBAO_JWT_TEST_IMAGE=openbao/openbao:2.6.5",
+		"jwt 2.7.4":    "test-controller-jwt-openbao OPENBAO_JWT_TEST_IMAGE=openbao/openbao:2.7.4",
 	} {
 		t.Run(name, func(t *testing.T) {
 			write := componentFixture(t, "true")
-			j := jobs[name]
+			j := find(t, name)
 			tag := "e2e"
 			if j.pkg == "integration" {
 				tag = "integration"
@@ -91,7 +102,7 @@ func TestMakeComponentSelection(t *testing.T) {
 func TestMakeSetupFailure(t *testing.T) {
 	componentFixture(t, "echo do-not-copy && exit 1")
 	var log bytes.Buffer
-	if jobs["openbao-jwt-26"].run(&log) {
+	if find(t, "jwt 2.6.5").run(&log) {
 		t.Fatal("setup failure passed")
 	}
 	got := log.String()
@@ -106,7 +117,7 @@ func TestMakeBuildFailure(t *testing.T) {
 	write := componentFixture(t, "true")
 	write("test/integration/controller_jwt_test.go", "package fixture\nvar _ = privateBuildError\n")
 	var log bytes.Buffer
-	if jobs["openbao-jwt-27"].run(&log) ||
+	if find(t, "jwt 2.7.4").run(&log) ||
 		!strings.Contains(log.String(), `Go build failed phase="setup" last="make started"`) ||
 		strings.Contains(log.String(), "privateBuildError") {
 		t.Fatal(log.String())
@@ -132,12 +143,12 @@ func TestJWTAttempts(t *testing.T) {
 		send(t, &first, e)
 	}
 	var log bytes.Buffer
-	if jobs["openbao-jwt-26"].check(&first, &log) {
+	if find(t, "jwt 2.6.5").check(&first, &log) {
 		t.Fatal("failed attempt passed")
 	}
 	saved := log.String()
-	for _, id := range []string{"openbao-jwt-26", "openbao-jwt-27"} {
-		if !jobs[id].check(bytes.NewReader(retry.Bytes()), &log) {
+	for _, id := range []string{"jwt 2.6.5", "jwt 2.7.4"} {
+		if !find(t, id).check(bytes.NewReader(retry.Bytes()), &log) {
 			t.Fatal("retry failed")
 		}
 	}
@@ -171,7 +182,7 @@ func TestTLSFailureBeforeCleanup(t *testing.T) {
 	send(t, &input, e)
 	e.Action = "fail"
 	send(t, &input, e)
-	if jobs["openbao-tls-27"].check(&input, &log) {
+	if find(t, "tls 2.7.4").check(&input, &log) {
 		t.Fatal("timeout passed")
 	}
 	got := log.String()
@@ -203,7 +214,7 @@ func TestTLSSubtestFailureSurvivesLaterHealthCheck(t *testing.T) {
 		e.Package = "github.com/kubebao/openbao-operator/test/e2e/tlskeyexchange"
 		send(t, &input, e)
 	}
-	if jobs["openbao-tls-27"].check(&input, &log) {
+	if find(t, "tls 2.7.4").check(&input, &log) {
 		t.Fatal("failed subtest passed")
 	}
 	got := log.String()
@@ -262,7 +273,7 @@ func TestHybridPQKeyExchange(t *testing.T) {
 }
 `)
 	var log bytes.Buffer
-	if jobs["openbao-tls-27"].run(&log) {
+	if find(t, "tls 2.7.4").run(&log) {
 		t.Fatal("failed subtests passed")
 	}
 	got := log.String()
@@ -314,7 +325,7 @@ func TestRejectIncompleteResults(t *testing.T) {
 		e.Test = policy.cases[0] + e.Test
 		var input, log bytes.Buffer
 		send(t, &input, e)
-		if jobs["openbao-policy-26"].check(&input, &log) {
+		if find(t, "policy 2.6.5").check(&input, &log) {
 			t.Errorf("accepted %+v", e)
 		}
 	}

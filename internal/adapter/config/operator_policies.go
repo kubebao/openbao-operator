@@ -14,30 +14,50 @@ type OperatorPolicy struct {
 	Policy string `json:"policy"`
 }
 
-// OperatorPolicies returns the policies generated during JWT bootstrap.
-// Configurable JWT role names never become policy-write targets.
-func OperatorPolicies(cluster *openbaov1alpha1.OpenBaoCluster) []OperatorPolicy {
-	policies := []OperatorPolicy{
-		{Name: portauth.PolicyNameOperator, Policy: jwtPolicyHealthStepDownAutopilot},
-		{Name: portauth.PolicyNameUpgrade, Policy: upgradePolicyForCluster(cluster)},
-		{Name: portauth.PolicyNameRestore, Policy: jwtPolicyRestoreSnapshot},
+func controllerPolicy() OperatorPolicy {
+	return OperatorPolicy{
+		Name: portauth.PolicyNameOperator,
+		Policy: `path "sys/health" { capabilities = ["read"] }
+path "sys/step-down" { capabilities = ["sudo", "update"] }
+path "sys/storage/raft/configuration" { capabilities = ["read"] }
+path "sys/storage/raft/remove-peer" { capabilities = ["update"] }
+path "sys/storage/raft/autopilot/configuration" { capabilities = ["read", "update"] }
+path "sys/storage/raft/autopilot/state" { capabilities = ["read"] }`,
 	}
+}
+
+func restorePolicy() OperatorPolicy {
+	return OperatorPolicy{
+		Name: portauth.PolicyNameRestore,
+		Policy: `path "sys/storage/raft/snapshot" { capabilities = ["update"] }
+path "sys/storage/raft/snapshot-force" { capabilities = ["update"] }`,
+	}
+}
+
+func backupPolicy() OperatorPolicy {
+	return OperatorPolicy{
+		Name:   portauth.PolicyNameBackup,
+		Policy: `path "sys/storage/raft/snapshot" { capabilities = ["read"] }`,
+	}
+}
+
+// OperatorPolicies returns the fixed policies in revision and approval order.
+// Self-init skips jobs without a JWT role.
+func OperatorPolicies(cluster *openbaov1alpha1.OpenBaoCluster) []OperatorPolicy {
+	policies := []OperatorPolicy{controllerPolicy(), restorePolicy()}
 	if cluster.Spec.Backup != nil {
-		policies = append(policies, OperatorPolicy{Name: portauth.PolicyNameBackup, Policy: jwtPolicyBackupSnapshot})
+		policies = append(policies, backupPolicy())
 	}
 	return policies
 }
 
 // OperatorPolicyApproval renders an ACL that permits only the exact policy
-// contents for this cluster, including both supported upgrade strategies.
+// contents for this cluster.
 // Runtime reconciliation must never write this ACL.
 func OperatorPolicyApproval(cluster *openbaov1alpha1.OpenBaoCluster) string {
 	file := hclwrite.NewEmptyFile()
 	for _, policy := range OperatorPolicies(cluster) {
 		contents := []cty.Value{cty.StringVal(policy.Policy)}
-		if policy.Name == portauth.PolicyNameUpgrade {
-			contents = []cty.Value{cty.StringVal(jwtPolicyUpgradeRolling), cty.StringVal(jwtPolicyUpgradeBlueGreen)}
-		}
 		body := file.Body().AppendNewBlock("path", []string{pathSysPoliciesACLPrefix + policy.Name}).Body()
 		body.SetAttributeValue("capabilities", cty.ListVal([]cty.Value{cty.StringVal("read"), cty.StringVal("update")}))
 		// required_parameters would also block parameterless reads. The policy

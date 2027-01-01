@@ -24,7 +24,6 @@ def configure():
     if seal and (not os.environ["OPENBAO_IMAGE"] or not os.environ["KMIP_SERVER_IMAGE"]):
         raise ValueError("seal lanes require exact per-run SoftHSM and PyKMIP image references")
     hardened_init = os.environ["HARDENED_INIT_IMAGE"] or row["hardened_init_image"]
-    hardened_upgrade = os.environ["HARDENED_UPGRADE_IMAGE"] or row["hardened_upgrade_executor_image"]
     report = Path(os.environ["REPORT_DIR"])
     report.mkdir(parents=True, exist_ok=True)
     lane_name = row["name"]
@@ -65,9 +64,7 @@ def configure():
         "E2E_OPERATOR_IMAGE": os.environ["MANAGER_IMAGE"],
         "E2E_CONFIG_INIT_IMAGE": os.environ["CONFIG_INIT_IMAGE"],
         "E2E_BACKUP_EXECUTOR_IMAGE": os.environ["BACKUP_EXECUTOR_IMAGE"],
-        "E2E_UPGRADE_EXECUTOR_IMAGE": hardened_upgrade or os.environ["UPGRADE_EXECUTOR_IMAGE"],
         "E2E_HARDENED_CONFIG_INIT_IMAGE": hardened_init,
-        "E2E_HARDENED_UPGRADE_EXECUTOR_IMAGE": hardened_upgrade,
         "E2E_OPENBAO_IMAGE": os.environ["OPENBAO_IMAGE"] or row["openbao_image"],
         "E2E_KMIP_SERVER_IMAGE": os.environ["KMIP_SERVER_IMAGE"],
         "E2E_RUSTFS_IMAGE": row["rustfs_image"],
@@ -75,7 +72,7 @@ def configure():
         "E2E_AZURITE_IMAGE": row["azurite_image"],
     }
     for key in (
-        "load_backup_executor_image", "load_upgrade_executor_image", "preload_upgrade_images",
+        "load_backup_executor_image", "preload_upgrade_images",
         "preload_hardened_assets", "preload_storage_emulators", "preload_rustfs_image",
         "preload_fake_gcs_image", "preload_azurite_image",
     ):
@@ -89,7 +86,7 @@ def configure():
             output.write(f"{key}={value}\n")
     # Bind the lane evidence to its planned row, effective images and attempt.
     images = ("E2E_OPERATOR_IMAGE", "E2E_CONFIG_INIT_IMAGE", "E2E_HARDENED_CONFIG_INIT_IMAGE", "E2E_BACKUP_EXECUTOR_IMAGE",
-              "E2E_UPGRADE_EXECUTOR_IMAGE", "E2E_OPENBAO_IMAGE", "E2E_KMIP_SERVER_IMAGE")
+              "E2E_OPENBAO_IMAGE", "E2E_KMIP_SERVER_IMAGE")
     record = {"version": 1, "workflow": run_identity(os.environ["GITHUB_SHA"]), "artifact": os.environ["ARTIFACT_NAME"],
               "lane": row, "images": {key: values[key] for key in images}}
     (report / "lane.json").write_text(json.dumps(record, indent=2) + "\n")

@@ -68,11 +68,18 @@ func TestOpenBaoClusterReconciler_InitialReconcile(t *testing.T) {
 		}
 	})
 
-	t.Run("creates active Service when spec.service is set", func(t *testing.T) {
-		// External service is only created when spec.service is configured
-		// Minimal cluster doesn't have this set, so we just verify the pattern.
-		// Real scenarios with spec.service are tested in infra_network_test.go.
-		t.Skip("active Service requires spec.service configuration; minimal cluster skips this")
+	t.Run("omits the public Service without external access", func(t *testing.T) {
+		if cluster.Spec.Service != nil || cluster.Spec.Ingress != nil || cluster.Spec.Gateway != nil {
+			t.Fatal("the minimal cluster must have no external access configuration")
+		}
+		key := types.NamespacedName{Name: clusterName + infraPublicServiceSuffix, Namespace: namespace}
+		err := k8sClient.Get(ctx, key, &corev1.Service{})
+		if err == nil {
+			t.Fatalf("unexpected public Service %s", key)
+		}
+		if !apierrors.IsNotFound(err) {
+			t.Fatalf("get public Service %s: %v", key, err)
+		}
 	})
 
 	t.Run("creates ConfigMap", func(t *testing.T) {
@@ -83,10 +90,11 @@ func TestOpenBaoClusterReconciler_InitialReconcile(t *testing.T) {
 			t.Fatalf("expected ConfigMap to be created: %v", err)
 		}
 
-		// Should contain HCL config
-		if _, ok := cm.Data["config.hcl"]; !ok {
-			t.Error("expected ConfigMap to contain config.hcl")
+		sts := &appsv1.StatefulSet{}
+		if err := k8sClient.Get(ctx, types.NamespacedName{Name: clusterName, Namespace: namespace}, sts); err != nil {
+			t.Fatal(err)
 		}
+		checkConfigProjection(t, sts, cm)
 	})
 }
 
@@ -99,6 +107,7 @@ func TestOpenBaoClusterReconciler_StatusConditions(t *testing.T) {
 	cluster := createMinimalCluster(t, namespace, clusterName)
 	createTLSSecret(t, namespace, clusterName)
 	createUnsealKey(t, cluster)
+	createVoterClaims(t, cluster)
 
 	// Update status to simulate initialized cluster
 	updateClusterStatus(t, cluster, func(status *openbaov1alpha1.OpenBaoClusterStatus) {
@@ -147,19 +156,19 @@ func TestOpenBaoClusterReconciler_VersionUpgradeTrigger(t *testing.T) {
 	createTLSSecret(t, namespace, clusterName)
 	createUnsealKey(t, cluster)
 
-	// Set up initialized cluster with a current version
-	updateClusterStatus(t, cluster, func(status *openbaov1alpha1.OpenBaoClusterStatus) {
-		status.Initialized = true
-		status.Phase = openbaov1alpha1.ClusterPhaseRunning
-		status.CurrentVersion = "2.4.0"
-	})
-
 	// Run initial reconciliation
 	controllerClient := newControllerClient(t)
 	spec := newTestStatefulSetSpec(cluster)
 	if err := reconcileClusterResources(ctx, discardLogger(), controllerClient, k8sScheme, cluster, spec); err != nil {
 		t.Fatalf("initial InfraManager.Reconcile error: %v", err)
 	}
+
+	// Set up initialized cluster with a current version
+	updateClusterStatus(t, cluster, func(status *openbaov1alpha1.OpenBaoClusterStatus) {
+		status.Initialized = true
+		status.Phase = openbaov1alpha1.ClusterPhaseRunning
+		status.CurrentVersion = "2.4.0"
+	})
 
 	t.Run("version mismatch triggers upgrade need", func(t *testing.T) {
 		var latest openbaov1alpha1.OpenBaoCluster

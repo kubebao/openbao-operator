@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
@@ -66,6 +67,33 @@ func TestOperatorJWTBootstrapEnabled(t *testing.T) {
 			if got := OperatorJWTBootstrapEnabled(tt.cluster); got != tt.want {
 				t.Fatalf("OperatorJWTBootstrapEnabled() = %t, want %t", got, tt.want)
 			}
+		})
+	}
+}
+
+func TestEffectiveBackupAuth(t *testing.T) {
+	t.Parallel()
+	token := &corev1.LocalObjectReference{Name: "backup-token"}
+	for _, tc := range []struct {
+		name, role     string
+		selfInit, oidc bool
+		wantRole       string
+		wantToken      *corev1.LocalObjectReference
+	}{
+		{"configured role takes precedence", " custom-role ", true, true, "custom-role", nil},
+		{"default role", " ", true, true, RoleNameBackup, nil},
+		{"self-init disabled", "", false, true, "", token},
+		{"OIDC disabled", "", true, false, "", token},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cluster := &openbaov1alpha1.OpenBaoCluster{}
+			cluster.Spec.Backup = &openbaov1alpha1.BackupSchedule{JWTAuthRole: tc.role, TokenSecretRef: token}
+			cluster.Spec.SelfInit = &openbaov1alpha1.SelfInitConfig{
+				Enabled: tc.selfInit, OIDC: &openbaov1alpha1.SelfInitOIDCConfig{Enabled: tc.oidc},
+			}
+			role, ref := EffectiveBackupAuth(cluster)
+			require.Equal(t, tc.wantRole, role)
+			require.Equal(t, tc.wantToken, ref)
 		})
 	}
 }

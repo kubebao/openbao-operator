@@ -21,8 +21,7 @@ import (
 type Dependencies struct {
 	Client client.Client
 	// APIReader supplies uncached execution custody and status observations.
-	APIReader        client.Reader
-	RetentionSecrets []string
+	APIReader client.Reader
 }
 
 // Handle applies the deletion policy for an OpenBaoCluster.
@@ -53,11 +52,7 @@ func Handle(ctx context.Context, logger logr.Logger, deps Dependencies, cluster 
 	// Admission prevents GC from deleting these Secrets before this reconcile.
 	// Orphan retained material before waiting for workload termination.
 	if policy == openbaov1alpha1.DeletionPolicyRetain {
-		retentionSecrets := deps.RetentionSecrets
-		if len(retentionSecrets) == 0 {
-			retentionSecrets = DefaultRetentionSecrets(cluster)
-		}
-		if err := OrphanRetentionSecrets(ctx, logger, deps.Client, cluster, retentionSecrets); err != nil {
+		if err := orphanRetentionSecrets(ctx, logger, deps.Client, cluster); err != nil {
 			return recon.Result{}, fmt.Errorf("failed to orphan retention secrets: %w", err)
 		}
 	}
@@ -82,12 +77,11 @@ func Handle(ctx context.Context, logger logr.Logger, deps Dependencies, cluster 
 		}
 	}
 
-	// Backup deletion for DeletionPolicyDeleteAll will be implemented alongside BackupManager data path.
+	// All deletion policies retain external snapshots.
 	return recon.Result{}, nil
 }
 
-// DefaultRetentionSecrets returns the generated secrets that must survive a retained cluster deletion.
-func DefaultRetentionSecrets(cluster *openbaov1alpha1.OpenBaoCluster) []string {
+func recoverySecretNames(cluster *openbaov1alpha1.OpenBaoCluster) []string {
 	return []string{
 		cluster.Name + constants.SuffixUnsealKey,
 		cluster.Name + constants.SuffixRootToken,

@@ -1,6 +1,7 @@
 package backup
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -15,7 +16,6 @@ import (
 	"github.com/kubebao/openbao-operator/internal/platform/logging"
 	recon "github.com/kubebao/openbao-operator/internal/platform/reconcile"
 	"github.com/kubebao/openbao-operator/internal/port/adminops"
-	"github.com/kubebao/openbao-operator/internal/service/opslifecycle"
 )
 
 func (m *Manager) applyBackupDecision(
@@ -161,26 +161,24 @@ func (m *Manager) applyCreateBackup(
 		logger.Info("Backup is due, ensuring backup Job", "job", jobName)
 	}
 	lockHeldByUs := backupOperationLock.IsHeldBy(cluster.Status.OperationLock)
+	if !lockHeldByUs {
+		if err := observation.jobs.checkExistingReceipt(cluster, jobName); err != nil {
+			return recon.Result{}, err
+		}
+	}
 
-	if blockedResult, err := m.acquireBackupLock(ctx, logger, cluster, jobName); err != nil {
-		return recon.Result{}, err
-	} else if blockedResult != nil {
-		return *blockedResult, nil
+	if err := m.reserveBackupJob(ctx, cluster, jobName); err != nil {
+		return m.handleBackupReservationError(logger, cluster, err)
 	}
 	if !lockHeldByUs {
-		logging.LogAuditEvent(logger, logging.EventOperationLockAcquired, map[string]string{
-			"cluster_namespace": cluster.Namespace,
-			"cluster_name":      cluster.Name,
-			"operation":         string(openbaov1alpha1.ClusterOperationBackup),
-			"holder":            backupOperationLockHolder,
-		})
+		logging.LogAuditEvent(logger, logging.EventOperationLockAcquired, backupLockAuditFields(cluster))
 	}
 
 	attempt := backupAttemptReceipt{
 		Time: observation.now, ScheduledTime: observation.scheduledTime,
 		NextScheduled: observation.nextSchedule, ManualTrigger: observation.manualTriggerToken,
 	}
-	if _, err := m.ensureBackupJob(ctx, logger, cluster, jobName, attempt); err != nil {
+	if err := m.ensureBackupJob(ctx, logger, cluster, jobName, attempt); err != nil {
 		if errors.Is(err, errBackupSubmissionBlocked) {
 			metrics.SetInProgress(false)
 			if releaseErr := m.releaseBackupLock(ctx, logger, cluster, "after blocked submission"); releaseErr != nil {
@@ -236,21 +234,14 @@ func (m *Manager) applyObserveBackup(
 	if !observation.ownsLock {
 		job = observation.jobs.activeJob
 		if job != nil {
-			if blocked, err := m.acquireBackupLock(ctx, logger, cluster, job.Name); err != nil {
-				return recon.Result{}, err
-			} else if blocked != nil {
-				return *blocked, nil
+			if err := m.reserveBackupJob(ctx, cluster, job.Name); err != nil {
+				return m.handleBackupReservationError(logger, cluster, err)
 			}
 		}
 	}
-	receipt, err := m.recoverBackupAttempt(ctx, logger, cluster, job)
+	receipt, err := m.recoverObservedBackup(ctx, logger, cluster, job)
 	if err != nil {
 		return recon.Result{}, err
-	}
-	if receipt == nil && job != nil {
-		if err := m.recoverLegacyBackupSchedule(ctx, cluster, job); err != nil {
-			return recon.Result{}, err
-		}
 	}
 	if receipt != nil && receipt.ManualTrigger != "" && receipt.ManualTrigger == observation.manualTriggerToken {
 		if err := m.clearManualTriggerAnnotation(ctx, logger, cluster, receipt.ManualTrigger); err != nil {
@@ -269,35 +260,34 @@ func (m *Manager) applyFinalizeBackup(
 	metrics *Metrics,
 	observation backupObservation,
 ) (recon.Result, error) {
-	job := observation.jobs.mostRecentTerminal
+	job := cmp.Or(observation.jobs.pendingTerminal, observation.jobs.mostRecentTerminal)
 	if observation.ownsLock {
 		// The controller can stop between acquiring the lock and creating its
 		// Job. An unrelated terminal Job must not prevent lock release.
 		job = observation.jobs.operationJob
-		reservation := heldBackupReservation(cluster.Status.OperationLock)
-		if job == nil && reservation.phase == backupSubmitting && reservation.jobName != "" {
-			return recon.Result{}, fmt.Errorf("backup Job %s/%s submission is uncertain and the Job is not observable; inspect its outcome before clearing the operation lock",
-				cluster.Namespace, reservation.jobName)
+		reservation := heldBackupReservation(cluster)
+		if wait := reservation.submissionWait(cluster, observation.now); job == nil && wait > 0 {
+			logger.Info("Waiting for the submitted backup Job to appear", "job", reservation.jobName, "retryAfter", wait)
+			metrics.SetInProgress(true)
+			return recon.Result{RequeueAfter: wait}, nil
 		}
-	}
-	if !observation.ownsLock && observation.jobs.pendingTerminal != nil {
-		job = observation.jobs.pendingTerminal
-		if blocked, err := m.acquireBackupLock(ctx, logger, cluster, job.Name); err != nil {
+	} else if job != nil {
+		// Invalid terminal evidence cannot reserve an idle cluster or
+		// change its result. An existing reservation still needs recovery.
+		if _, err := decodeBackupAttempt(cluster, job); err != nil {
 			return recon.Result{}, err
-		} else if blocked != nil {
-			return *blocked, nil
 		}
-		observation.ownsLock = true
+		if observation.jobs.pendingTerminal != nil {
+			if err := m.reserveBackupJob(ctx, cluster, job.Name); err != nil {
+				return m.handleBackupReservationError(logger, cluster, err)
+			}
+			observation.ownsLock = true
+		}
 	}
 	if observation.ownsLock {
-		receipt, err := m.recoverBackupAttempt(ctx, logger, cluster, job)
+		receipt, err := m.recoverObservedBackup(ctx, logger, cluster, job)
 		if err != nil {
 			return recon.Result{}, err
-		}
-		if receipt == nil && job != nil {
-			if err := m.recoverLegacyBackupSchedule(ctx, cluster, job); err != nil {
-				return recon.Result{}, err
-			}
 		}
 		if receipt != nil && receipt.ManualTrigger != "" {
 			if err := m.clearManualTriggerAnnotation(ctx, logger, cluster, receipt.ManualTrigger); err != nil {
@@ -306,18 +296,14 @@ func (m *Manager) applyFinalizeBackup(
 		}
 	}
 
-	jobResult := backupJobProcessResult{}
-	if job != nil {
-		var err error
-		jobResult, err = m.processBackupJob(ctx, logger, cluster, job)
-		if err != nil {
-			return recon.Result{}, fmt.Errorf("failed to process backup Job: %w", err)
-		}
+	jobResult, err := m.processBackupJob(ctx, logger, cluster, job, observation.jobs)
+	if err != nil {
+		return recon.Result{}, fmt.Errorf("failed to process backup Job: %w", err)
 	}
 	// Snapshot status can survive a lost read-back or a controller restart before
 	// retention is reserved. The source Job identity, not statusUpdated, deduplicates cleanup.
 	if jobResult.successfulCompletion && job != nil {
-		m.syncBackupSizeForRetention(ctx, logger, cluster, metrics)
+		m.repairBackupSizeForRetention(ctx, logger, cluster, metrics)
 		if err := m.reserveRetention(ctx, cluster, job, observation.now); err != nil {
 			return retentionPollResult(), err
 		}
@@ -341,34 +327,4 @@ func (m *Manager) applyFinalizeBackup(
 		return recon.Result{RequeueAfter: constants.RequeueShort}, nil
 	}
 	return recon.Result{RequeueAfter: observation.scheduledTime.Sub(observation.now)}, nil
-}
-
-func (m *Manager) acquireBackupLock(
-	ctx context.Context,
-	logger logr.Logger,
-	cluster *openbaov1alpha1.OpenBaoCluster,
-	jobName string,
-) (*recon.Result, error) {
-	message := backupJobLockMessage(jobName)
-	if err := opslifecycle.AcquireWithReader(ctx,
-		retentionGuardReader{Reader: m.reader, uid: cluster.UID, lockMessage: message},
-		m.client, cluster, backupOperationLock, opslifecycle.AcquireOptions{Message: message}); err != nil {
-		if opslifecycle.IsLockHeld(err) {
-			fields := map[string]string{
-				"cluster_namespace": cluster.Namespace,
-				"cluster_name":      cluster.Name,
-				"operation":         string(openbaov1alpha1.ClusterOperationBackup),
-				"holder":            backupOperationLockHolder,
-			}
-			opslifecycle.AddHeldAuditFields(fields, err)
-			logging.LogAuditEvent(logger, logging.EventOperationLockBlocked, fields)
-			m.emitWarningEvent(cluster, ReasonOperationLockBlocked, "Backup blocked by operation lock: %v", err)
-			logger.Info("Backup blocked by operation lock", "error", err.Error())
-			result := recon.Result{RequeueAfter: opslifecycle.RequeueDelay(opslifecycle.RetryClassStandard)}
-			return &result, nil
-		}
-		return nil, fmt.Errorf("failed to acquire backup operation lock: %w", err)
-	}
-
-	return nil, nil
 }

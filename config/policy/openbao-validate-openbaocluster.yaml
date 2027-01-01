@@ -3,7 +3,7 @@ kind: ValidatingAdmissionPolicy
 metadata:
   name: openbao-validate-openbaocluster
   annotations:
-    openbao.org/admission-policy-fingerprint: sha256:c1020a486391a5778a4414ed186850ff3d76224bfca5cfdec93cf062a394cba0
+    openbao.org/admission-policy-fingerprint: sha256:c2c46e15660e1a5e8b63ad891a54d9aa3f0ba832a9be3b1113e7128c890b2c7f
 spec:
   failurePolicy: Fail
   matchConstraints:
@@ -118,66 +118,8 @@ spec:
     - name: previous_upgrade_strategy
       expression: >-
         oldObject != null && has(oldObject.spec.upgrade) && has(oldObject.spec.upgrade.strategy) && oldObject.spec.upgrade.strategy != "" ? oldObject.spec.upgrade.strategy : "RollingUpdate"
-    - name: upgrade_strategy_changed
-      expression: >-
-        oldObject != null && variables.requested_upgrade_strategy != variables.previous_upgrade_strategy
-    - name: upgrade_strategy_status_idle
-      expression: >-
-        oldObject != null &&
-        has(oldObject.status) &&
-        has(oldObject.status.initialized) && oldObject.status.initialized == true &&
-        has(oldObject.status.phase) && oldObject.status.phase == "Running" &&
-        has(oldObject.status.currentVersion) && oldObject.status.currentVersion == oldObject.spec.version &&
-        has(oldObject.status.readyReplicas) && oldObject.status.readyReplicas == oldObject.spec.replicas &&
-        has(oldObject.status.acceptedUpgradeStrategy) && oldObject.status.acceptedUpgradeStrategy == variables.previous_upgrade_strategy &&
-        (!has(oldObject.status.upgrade)) &&
-        (!has(oldObject.status.operationLock) || oldObject.status.operationLock == null) &&
-        (!has(oldObject.status.breakGlass) || !has(oldObject.status.breakGlass.active) || oldObject.status.breakGlass.active == false) &&
-        (!has(oldObject.status.workload) || !has(oldObject.status.workload.lastError)) &&
-        has(oldObject.status.conditions) &&
-        oldObject.status.conditions.exists(c, c.type == "Available" && c.status == "True") &&
-        !oldObject.status.conditions.exists(c, c.type == "Degraded" && c.status == "True") &&
-        (!has(oldObject.status.blueGreen) ||
-          ((!has(oldObject.status.blueGreen.phase) || oldObject.status.blueGreen.phase == "Idle") &&
-           (!has(oldObject.status.blueGreen.greenRevision) || oldObject.status.blueGreen.greenRevision == "") &&
-           (!has(oldObject.status.blueGreen.startTime)) &&
-           (!has(oldObject.status.blueGreen.rollbackStartTime)) &&
-           (!has(oldObject.status.blueGreen.manualPromotionRequired) || oldObject.status.blueGreen.manualPromotionRequired == false) &&
-           (!has(oldObject.status.blueGreen.jobFailureCount) || oldObject.status.blueGreen.jobFailureCount == 0) &&
-           (!has(oldObject.status.blueGreen.lastJobFailure) || oldObject.status.blueGreen.lastJobFailure == ""))) &&
-        (!has(oldObject.spec.readReplicas) || oldObject.spec.readReplicas.replicas == 0 ||
-          (has(oldObject.status.readReplicas) && has(oldObject.status.readReplicas.readyReplicas) && oldObject.status.readReplicas.readyReplicas == oldObject.spec.readReplicas.replicas))
-    - name: upgrade_requests_handled
-      expression: >-
-        oldObject == null || !has(object.spec.upgrade) || !has(object.spec.upgrade.requests) ||
-        (((!has(object.spec.upgrade.requests.retry) || object.spec.upgrade.requests.retry == "") ||
-          (has(oldObject.status.upgradeRequests) && has(oldObject.status.upgradeRequests.lastHandledRetry) && object.spec.upgrade.requests.retry == oldObject.status.upgradeRequests.lastHandledRetry)) &&
-         ((!has(object.spec.upgrade.requests.promote) || object.spec.upgrade.requests.promote == "") ||
-          (has(oldObject.status.upgradeRequests) && has(oldObject.status.upgradeRequests.lastHandledPromote) && object.spec.upgrade.requests.promote == oldObject.status.upgradeRequests.lastHandledPromote)) &&
-         ((!has(object.spec.upgrade.requests.rollback) || object.spec.upgrade.requests.rollback == "") ||
-          (has(oldObject.status.upgradeRequests) && has(oldObject.status.upgradeRequests.lastHandledRollback) && object.spec.upgrade.requests.rollback == oldObject.status.upgradeRequests.lastHandledRollback)))
-    - name: requested_image
-      expression: >-
-        has(object.spec.image) ? object.spec.image : ""
-    - name: previous_image
-      expression: >-
-        oldObject != null && has(oldObject.spec.image) ? oldObject.spec.image : ""
-    - name: requested_runtime_restart
-      expression: >-
-        has(object.spec.runtime) && has(object.spec.runtime.restartAt) ? object.spec.runtime.restartAt : ""
-    - name: previous_runtime_restart
-      expression: >-
-        oldObject != null && has(oldObject.spec.runtime) && has(oldObject.spec.runtime.restartAt) ? oldObject.spec.runtime.restartAt : ""
-    - name: requested_read_replicas
-      expression: >-
-        has(object.spec.readReplicas) ? object.spec.readReplicas.replicas : 0
-    - name: previous_read_replicas
-      expression: >-
-        oldObject != null && has(oldObject.spec.readReplicas) ? oldObject.spec.readReplicas.replicas : 0
     - name: has_pre_upgrade_snapshot
       expression: has(object.spec.upgrade) && has(object.spec.upgrade.preUpgradeSnapshot) && object.spec.upgrade.preUpgradeSnapshot == true
-    - name: has_bluegreen_pre_upgrade_snapshot
-      expression: has(object.spec.upgrade) && has(object.spec.upgrade.blueGreen) && has(object.spec.upgrade.blueGreen.preUpgradeSnapshot) && object.spec.upgrade.blueGreen.preUpgradeSnapshot == true
     - name: backup_endpoint
       expression: >-
         variables.has_backup && has(object.spec.backup.target.endpoint) ? object.spec.backup.target.endpoint.trim() : ""
@@ -297,7 +239,11 @@ spec:
         variables.rolling_target_version_core.split(".").map(part, int(part))
     - name: rolling_upgrade_progress_started
       expression: >-
-        oldObject != null && has(oldObject.status) && has(oldObject.status.upgrade) && (oldObject.status.upgrade.currentPartition < oldObject.spec.replicas || (has(oldObject.status.upgrade.completedPods) && size(oldObject.status.upgrade.completedPods) > 0))
+        oldObject != null && has(oldObject.status) && has(oldObject.status.upgrade) &&
+        (oldObject.status.upgrade.currentPartition <
+          (has(oldObject.status.upgrade.inputs) && has(oldObject.status.upgrade.inputs.replicas)
+            ? oldObject.status.upgrade.inputs.replicas : oldObject.spec.replicas) ||
+         (has(oldObject.status.upgrade.completedPods) && size(oldObject.status.upgrade.completedPods) > 0))
     - name: custom_executables_authorized
       expression: >-
         authorizer.group("kubebao.org").resource("openbaoclusters").namespace(request.namespace).name(object.metadata.name).check("usecustomexecutables").allowed() ||
@@ -598,6 +544,11 @@ spec:
         object.spec.backup.restoreTest.clusterTemplate.storage.storageClassName.trim() == '' ||
         authorizer.group("storage.k8s.io").resource("storageclasses").name(object.spec.backup.restoreTest.clusterTemplate.storage.storageClassName).check("use").allowed()
       message: "Restore testing requires use authority for the destination StorageClass."
+    - expression: >-
+        !variables.restore_test_authorization_required ||
+        !has(object.spec.backup.restoreTest.clusterTemplate.auditFileStorage) ||
+        authorizer.group("").resource("persistentvolumeclaims").namespace(object.spec.backup.restoreTest.namespace).name(object.spec.backup.restoreTest.clusterTemplate.auditFileStorage.existingClaimName).check("use").allowed()
+      message: "Restore tests require use authority for the destination audit PVC."
 
     # An authorized migration import keeps the source's declared mode; a Shared
     # Cluster can switch to Target later through the documented role preparation.
@@ -1046,9 +997,9 @@ spec:
           size(object.spec.network.trustedIngressPeers) > 0)
       message: spec.ingress.enabled requires at least one spec.network.trustedIngressPeers entry so NetworkPolicy ingress remains source-scoped.
     - expression: >-
-        !(variables.has_pre_upgrade_snapshot || variables.has_bluegreen_pre_upgrade_snapshot) ||
+        !variables.has_pre_upgrade_snapshot ||
         variables.has_backup
-      message: spec.backup is required when pre-upgrade snapshots are enabled (spec.upgrade.preUpgradeSnapshot or spec.upgrade.blueGreen.preUpgradeSnapshot).
+      message: spec.backup is required when pre-upgrade snapshots are enabled (spec.upgrade.preUpgradeSnapshot).
     - expression: >-
         !variables.has_backup ||
         (object.spec.backup.schedule != "" &&
@@ -1056,32 +1007,23 @@ spec:
           object.spec.backup.schedule.matches("^\\S+\\s+\\S+\\s+\\S+\\s+\\S+\\s+\\S+$"))
       message: spec.backup requires schedule, OpenBao auth (jwtAuthRole or tokenSecretRef, or self-init OIDC bootstrap enabled when jwtAuthRole is empty/unset for auto-creation of "openbao-operator-backup" role), and a 5-field cron expression. Hardened profile requires explicit storage credentials via target.credentialsSecretRef, target.workloadIdentity, or target.s3.roleArn (target.roleArn for compatibility) for S3 targets.
     - expression: >-
-        !variables.upgrade_strategy_changed ||
-        (object.spec.version == oldObject.spec.version &&
-          variables.requested_image == variables.previous_image &&
-          object.spec.replicas == oldObject.spec.replicas &&
-          variables.requested_read_replicas == variables.previous_read_replicas &&
-          object.spec.storage == oldObject.spec.storage &&
-          variables.requested_runtime_restart == variables.previous_runtime_restart)
-      message: "Change only spec.upgrade.strategy first; wait for the operator to accept it before changing version, image, replicas, storage, or restart controls."
+        variables.requested_upgrade_strategy == "RollingUpdate" &&
+        variables.previous_upgrade_strategy == "RollingUpdate" &&
+        (oldObject == null || !has(oldObject.status) ||
+         !has(oldObject.status.acceptedUpgradeStrategy) ||
+         oldObject.status.acceptedUpgradeStrategy != "BlueGreen")
+      message: "BlueGreen is retired. Switch to RollingUpdate and verify the switch on a compatible operator before upgrading."
     - expression: >-
-        !variables.upgrade_strategy_changed ||
-        variables.upgrade_strategy_status_idle
-      message: "spec.upgrade.strategy can change only while the cluster is initialized, healthy, fully ready, at spec.version, and no upgrade, backup/restore lock, restart/resize, BlueGreen phase, failure, pending Green workload, or safe-mode recovery is active."
-    - expression: >-
-        !variables.upgrade_strategy_changed ||
-        variables.upgrade_requests_handled
-      message: "Finish or clear pending spec.upgrade.requests before changing spec.upgrade.strategy."
-    - expression: >-
-        !variables.upgrade_strategy_changed ||
-        variables.requested_upgrade_strategy != "BlueGreen" ||
-        ((has(object.spec.upgrade.jwtAuthRole) && object.spec.upgrade.jwtAuthRole.trim() != "") ||
-          (has(object.spec.selfInit) && object.spec.selfInit.enabled == true && has(object.spec.selfInit.oidc) && object.spec.selfInit.oidc.enabled == true))
-      message: "Switching to BlueGreen requires spec.upgrade.jwtAuthRole or the default upgrade role created by enabled spec.selfInit.oidc bootstrap."
+        !has(object.spec.upgrade) ||
+        (!has(object.spec.upgrade.blueGreen) &&
+         (!has(object.spec.upgrade.requests) ||
+          ((!has(object.spec.upgrade.requests.promote) || object.spec.upgrade.requests.promote == "") &&
+           (!has(object.spec.upgrade.requests.rollback) || object.spec.upgrade.requests.rollback == ""))))
+      message: "Remove spec.upgrade.blueGreen and promotion or rollback requests on a compatible operator before upgrading."
     - expression: >-
         !has(object.spec.profile) ||
         object.spec.profile != "Hardened" ||
-        !(variables.has_backup || variables.has_pre_upgrade_snapshot || variables.has_bluegreen_pre_upgrade_snapshot) ||
+        !(variables.has_backup || variables.has_pre_upgrade_snapshot) ||
         (has(object.spec.network) &&
           has(object.spec.network.egressRules) &&
           size(object.spec.network.egressRules) > 0)
@@ -1128,12 +1070,10 @@ spec:
         (
           (!has(object.spec.initContainer) || !has(object.spec.initContainer.image) || object.spec.initContainer.image == "") &&
           (!has(object.spec.backup) || !has(object.spec.backup.image) || object.spec.backup.image == "") &&
-          (!has(object.spec.upgrade) || !has(object.spec.upgrade.image) || object.spec.upgrade.image == "") &&
-          (!has(object.spec.upgrade) || !has(object.spec.upgrade.blueGreen) || !has(object.spec.upgrade.blueGreen.verification) || !has(object.spec.upgrade.blueGreen.verification.prePromotionHook)) &&
           (!has(object.spec.plugins) || object.spec.plugins.all(p, (!has(p.image) || p.image == "") && (!has(p.command) || p.command == "")))
         ) ||
         variables.custom_executables_authorized
-      message: "Users configuring CR-selected custom executables (custom init, backup, upgrade, blue/green hook, or plugin executable configuration) must be authorized to use custom executables on this OpenBaoCluster."
+      message: "Users configuring CR-selected custom executables (custom init, backup, or plugin executable configuration) must be authorized to use custom executables on this OpenBaoCluster."
     # Supply-chain protection: Hardened image verification may use official defaults without extra RBAC,
     # but CR-selected trust roots require a separate delegation.
     - expression: >-
@@ -1354,6 +1294,11 @@ spec:
     - expression: >-
         !variables.requested_below_current_version
       message: "spec.version cannot be downgraded below status.currentVersion."
+    # Another tag for the same version belongs in spec.image, not in the version spelling.
+    - expression: >-
+        request.operation != "UPDATE" ||
+        (object.spec.version != "v" + oldObject.spec.version && oldObject.spec.version != "v" + object.spec.version)
+      message: "spec.version cannot add or remove a leading v without changing the version. Set spec.image to select another tag."
     # Upgrade Safety: once rolling progress has started, do not allow lowering the target version.
     - expression: >-
         !variables.requested_below_rolling_target

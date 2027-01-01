@@ -128,6 +128,7 @@ type RestoreExecutionStatus struct {
 
 // RestoreSource defines where the snapshot comes from.
 // +kubebuilder:validation:XValidation:rule="!has(self.expectedSize) || self.expectedSize <= (has(self.maxSnapshotSizeBytes) ? self.maxSnapshotSizeBytes : 8589934592)",message="expectedSize exceeds maxSnapshotSizeBytes"
+// +kubebuilder:validation:XValidation:rule="has(self.expectedDigest) || (has(self.allowUnverifiedSnapshot) && self.allowUnverifiedSnapshot)",message="set expectedDigest, or set allowUnverifiedSnapshot to restore the object without checking its digest"
 type RestoreSource struct {
 	// MaxSnapshotSizeBytes bounds the downloaded snapshot and reserves matching
 	// disk-backed scratch storage for the restore Job. The default is 8 GiB.
@@ -145,10 +146,16 @@ type RestoreSource struct {
 	// +kubebuilder:validation:MaxLength=64
 	// +optional
 	ExpectedVersion string `json:"expectedVersion,omitempty"`
-	// ExpectedDigest pins the staged bytes before submission.
+	// ExpectedDigest is the SHA-256 digest of the snapshot object. The executor
+	// checks it before submission. Required unless AllowUnverifiedSnapshot is true.
 	// +kubebuilder:validation:Pattern=`^sha256:[a-f0-9]{64}$`
 	// +optional
 	ExpectedDigest string `json:"expectedDigest,omitempty"`
+	// AllowUnverifiedSnapshot accepts a request without ExpectedDigest. Whoever can
+	// write to the storage then decides which snapshot is restored. A supplied
+	// ExpectedDigest is still checked.
+	// +optional
+	AllowUnverifiedSnapshot bool `json:"allowUnverifiedSnapshot,omitempty"`
 	// ExpectedSize is the expected snapshot object size in bytes.
 	// It must not exceed MaxSnapshotSizeBytes, which defaults to 8 GiB when omitted.
 	// +kubebuilder:validation:Minimum=1

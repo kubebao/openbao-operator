@@ -3,6 +3,7 @@ package openbaocluster
 import (
 	"context"
 	"fmt"
+	"slices"
 
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/rest"
@@ -11,11 +12,11 @@ import (
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
+	portauth "github.com/kubebao/openbao-operator/internal/port/auth"
 	"github.com/kubebao/openbao-operator/internal/port/imageverify"
 	initmanagerport "github.com/kubebao/openbao-operator/internal/port/initmanager"
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
 	"github.com/kubebao/openbao-operator/internal/service/configuration"
-	workloadsvc "github.com/kubebao/openbao-operator/internal/service/workload"
 )
 
 // RuntimeKubernetesConfig groups Kubernetes collaborators used to construct
@@ -24,7 +25,6 @@ type RuntimeKubernetesConfig struct {
 	Client            client.Client
 	APIReader         client.Reader
 	Scheme            *runtime.Scheme
-	RestConfig        *rest.Config
 	OperatorNamespace string
 	Platform          string
 	Recorder          events.EventRecorder
@@ -32,14 +32,10 @@ type RuntimeKubernetesConfig struct {
 
 // RuntimeOIDCConfig groups OIDC discovery state used by workload bootstrap.
 type RuntimeOIDCConfig struct {
-	Issuer              string
-	DiscoveryURL        string
-	DiscoveryCAPEM      string
-	JWKSURL             string
-	JWKSCAPEM           string
-	JWTKeys             []string
-	Discover            func(context.Context, *rest.Config) (*OIDCConfig, error)
-	DiscoveryStatusCode func(error) (int, bool)
+	RestConfig          *rest.Config
+	Startup             portauth.OIDCConfig
+	Discover            portauth.DiscoverConfigFunc
+	DiscoveryStatusCode portauth.DiscoveryStatusCodeFunc
 }
 
 // RuntimeOpenBaoConfig groups OpenBao-facing collaborators.
@@ -58,7 +54,7 @@ type RuntimeRaft interface {
 	initmanagerport.AutopilotRuntime
 	initmanagerport.ScaleDownRuntime
 	initmanagerport.ReadReplicaScaleDownRuntime
-	StorageLeaderRuntime
+	portopenbao.LeaderRuntime
 	StatusMembershipRuntime
 }
 
@@ -66,7 +62,6 @@ type RuntimeRaft interface {
 type RuntimeImageVerificationConfig struct {
 	ImageVerifier         imageverify.Verifier
 	OperatorImageVerifier imageverify.Verifier
-	Infra                 InfraImageVerificationRuntime
 }
 
 // RuntimeApplicationsConfig contains the process-level collaborators required
@@ -78,7 +73,7 @@ type RuntimeApplicationsConfig struct {
 	ImageVerification RuntimeImageVerificationConfig
 }
 
-// NewRuntimeApplications constructs the workload, admin-operations, status,
+// NewRuntimeApplications constructs the workload, operation, status,
 // and deletion applications from process-level collaborators.
 func NewRuntimeApplications(config RuntimeApplicationsConfig) *Applications {
 	var policyReconciler SubReconciler
@@ -92,56 +87,44 @@ func NewRuntimeApplications(config RuntimeApplicationsConfig) *Applications {
 		}
 	}
 
-	voterManager := workloadsvc.NewManager(config.Kubernetes.Client, config.Kubernetes.Scheme, config.Kubernetes.Platform).
-		WithReader(config.Kubernetes.APIReader).WithRaftMembershipReader(config.OpenBao.Raft).WithRecorder(config.Kubernetes.Recorder)
+	infra := NewInfraReconciler(InfraDependencies{
+		InitManager: config.OpenBao.InitManager,
+		Kubernetes: InfraKubernetesRuntime{
+			Client:            config.Kubernetes.Client,
+			APIReader:         config.Kubernetes.APIReader,
+			Scheme:            config.Kubernetes.Scheme,
+			OperatorNamespace: config.Kubernetes.OperatorNamespace,
+			Platform:          config.Kubernetes.Platform,
+		},
+		OIDC:              config.OIDC,
+		ImageVerification: config.ImageVerification,
+		Events:            InfraEventRuntime{Recorder: config.Kubernetes.Recorder},
+		ScaleDown: InfraScaleDownRuntime{
+			Runtime:            config.OpenBao.Raft,
+			ReadReplicaRuntime: config.OpenBao.Raft,
+			Membership:         config.OpenBao.Raft,
+		},
+	})
+	voterManager := infra.newWorkloadManager().WithRecorder(config.Kubernetes.Recorder)
 	workloadReconcilers := []SubReconciler{
+		replicaLimitReconciler{},
 		NewTerminalPodCleanupReconciler(config.Kubernetes.Client, config.Kubernetes.APIReader),
 		NewCertificatesReconciler(CertificatesDependencies{
 			Client:   config.Kubernetes.Client,
 			Scheme:   config.Kubernetes.Scheme,
 			Reloader: config.OpenBao.TLSReload,
 		}),
-		NewInfraReconciler(InfraDependencies{
-			InitManager: config.OpenBao.InitManager,
-			Kubernetes: InfraKubernetesRuntime{
-				Client:            config.Kubernetes.Client,
-				APIReader:         config.Kubernetes.APIReader,
-				Scheme:            config.Kubernetes.Scheme,
-				OperatorNamespace: config.Kubernetes.OperatorNamespace,
-				Platform:          config.Kubernetes.Platform,
-			},
-			OIDC: InfraOIDCRuntime{
-				RestConfig:          config.Kubernetes.RestConfig,
-				OIDCIssuer:          config.OIDC.Issuer,
-				OIDCDiscoveryURL:    config.OIDC.DiscoveryURL,
-				OIDCDiscoveryCAPEM:  config.OIDC.DiscoveryCAPEM,
-				OIDCJWKSURL:         config.OIDC.JWKSURL,
-				OIDCJWKSCAPEM:       config.OIDC.JWKSCAPEM,
-				OIDCJWTKeys:         config.OIDC.JWTKeys,
-				DiscoverOIDCConfig:  config.OIDC.Discover,
-				DiscoveryStatusCode: config.OIDC.DiscoveryStatusCode,
-			},
-			ImageVerification: config.ImageVerification.Infra,
-			Events:            InfraEventRuntime{Recorder: config.Kubernetes.Recorder},
-			Pods: InfraPodRuntime{
-				ClientForPodFunc: func(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, podName string) (ScaleDownPodClient, error) {
-					return clientForPod(ctx, cluster, podName)
-				},
-			},
-			ScaleDown: InfraScaleDownRuntime{
-				Runtime:            config.OpenBao.Raft,
-				ReadReplicaRuntime: config.OpenBao.Raft,
-				Membership:         config.OpenBao.Raft,
-			},
-		}),
+	}
+	infraIndex := len(workloadReconcilers)
+	workloadReconcilers = append(workloadReconcilers, infra,
 		NewStorageReconciler(StorageDependencies{
-			Resources: StorageResourceRuntime{Client: config.Kubernetes.Client},
+			Resources: StorageResourceRuntime{Client: config.Kubernetes.Client, APIReader: config.Kubernetes.APIReader},
 			Events:    StorageEventRuntime{Recorder: config.Kubernetes.Recorder},
 		}),
-	}
+	)
 	resize := NewStorageResizeRestartReconciler(StorageResizeRestartDependencies{
-		VoterGuard: voterManager,
-		Leaders:    config.OpenBao.Raft,
+		RestartReadiness: voterManager,
+		Leaders:          config.OpenBao.Raft,
 		Resources: StorageResourceRuntime{
 			Client:    config.Kubernetes.Client,
 			APIReader: config.Kubernetes.APIReader,
@@ -171,42 +154,29 @@ func NewRuntimeApplications(config RuntimeApplicationsConfig) *Applications {
 		&voterRolloutReconciler{manager: voterManager},
 	)
 
-	return NewApplications(ApplicationsConfig{
+	operations := NewOperationFactory(config)
+	apps := NewApplications(ApplicationsConfig{
 		Client:              config.Kubernetes.Client,
 		APIReader:           config.Kubernetes.APIReader,
 		WorkloadReconcilers: workloadReconcilers,
 		PolicyReconciler:    policyReconciler,
 		WorkloadPolicy:      DefaultWorkloadResultPolicy(),
-		AdminOpsApplication: NewAdminOpsApplication(AdminOpsDependencies{
-			Client:                config.Kubernetes.Client,
-			APIReader:             config.Kubernetes.APIReader,
-			Scheme:                config.Kubernetes.Scheme,
-			Recorder:              config.Kubernetes.Recorder,
-			SmartClientConfig:     config.OpenBao.SmartClientConfig,
-			RaftMembership:        config.OpenBao.Raft,
-			ImageVerifier:         config.ImageVerification.ImageVerifier,
-			OperatorImageVerifier: config.ImageVerification.OperatorImageVerifier,
-			RequeueShort:          constants.RequeueShort,
-			Platform:              config.Kubernetes.Platform,
-		}),
 		StatusDependencies: StatusDependencies{
 			Reader:            config.Kubernetes.Client,
+			PoolReader:        config.Kubernetes.APIReader,
 			MembershipRuntime: config.OpenBao.Raft,
 			PodObserverFactory: func(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, podName string) (StatusPodObserver, error) {
 				actions, err := clientForPod(ctx, cluster, podName)
 				if err != nil {
 					return nil, err
 				}
-				observer, ok := actions.(interface {
-					Health(ctx context.Context) (*portopenbao.HealthStatus, error)
-				})
+				observer, ok := actions.(StatusPodObserver)
 				if !ok {
 					return nil, fmt.Errorf("OpenBao client for pod %s does not expose health observation", podName)
 				}
 				return observer, nil
 			},
 		},
-		DeletionDependencies: DeletionDependencies{Client: config.Kubernetes.Client, APIReader: config.Kubernetes.APIReader},
 		StatusIntegration: StatusIntegrationDependencies{
 			Client:            config.Kubernetes.Client,
 			APIReader:         config.Kubernetes.APIReader,
@@ -216,4 +186,10 @@ func NewRuntimeApplications(config RuntimeApplicationsConfig) *Applications {
 		},
 		InitializationConfigured: config.OpenBao.InitManager != nil,
 	})
+	apps.bind = func(pass *LifecyclePass) {
+		pass.config.WorkloadReconcilers = slices.Clone(workloadReconcilers)
+		pass.config.WorkloadReconcilers[infraIndex] = infra.WithCandidate(&pass.next)
+		pass.config.Operations = operations(&pass.next)
+	}
+	return apps
 }

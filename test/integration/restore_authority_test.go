@@ -186,7 +186,7 @@ func newAcceptedRestoreAuthorityRequest(t *testing.T) (*api.OpenBaoRestore, clie
 		ObjectMeta: metav1.ObjectMeta{Name: "accepted", Namespace: namespace},
 		Spec: api.OpenBaoRestoreSpec{
 			Cluster: cluster.Name, JWTAuthRole: "restore-role", Image: "openbao-backup:dev",
-			Source: api.RestoreSource{Key: "snapshot.snap", Target: api.BackupTarget{
+			Source: api.RestoreSource{AllowUnverifiedSnapshot: true, Key: "snapshot.snap", Target: api.BackupTarget{
 				Bucket: testBackupBucket, Endpoint: "https://storage.example.com",
 			}},
 		},

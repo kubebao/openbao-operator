@@ -32,7 +32,7 @@ func TestEnsureServiceAccountCreatesAndUpdates(t *testing.T) {
 
 	ctx := context.Background()
 
-	if err := manager.Reconcile(ctx, logr.Discard(), cluster); err != nil {
+	if err := manager.Reconcile(ctx, logr.Discard(), cluster, cluster.Spec.Replicas, 0); err != nil {
 		t.Fatalf("Reconcile() error = %v", err)
 	}
 
@@ -65,7 +65,7 @@ func TestEnsureServiceAccount_IsIdempotent(t *testing.T) {
 	ctx := context.Background()
 
 	// First reconcile creates the ServiceAccount
-	if err := manager.Reconcile(ctx, logr.Discard(), cluster); err != nil {
+	if err := manager.Reconcile(ctx, logr.Discard(), cluster, cluster.Spec.Replicas, 0); err != nil {
 		t.Fatalf("Reconcile() error = %v", err)
 	}
 
@@ -80,7 +80,7 @@ func TestEnsureServiceAccount_IsIdempotent(t *testing.T) {
 	}
 
 	// Second reconcile with same cluster should be idempotent (SSA)
-	if err := manager.Reconcile(ctx, logr.Discard(), cluster); err != nil {
+	if err := manager.Reconcile(ctx, logr.Discard(), cluster, cluster.Spec.Replicas, 0); err != nil {
 		t.Fatalf("Reconcile() second call error = %v", err)
 	}
 
@@ -113,7 +113,7 @@ func TestEnsureRBACCreatesRoleAndRoleBinding(t *testing.T) {
 
 	ctx := context.Background()
 
-	if err := manager.Reconcile(ctx, logr.Discard(), cluster); err != nil {
+	if err := manager.Reconcile(ctx, logr.Discard(), cluster, cluster.Spec.Replicas, 0); err != nil {
 		t.Fatalf("Reconcile() error = %v", err)
 	}
 
@@ -242,23 +242,18 @@ func TestEnsureRBACCreatesRoleAndRoleBinding(t *testing.T) {
 	}
 }
 
-func TestEnsureRBAC_IncludesBlueGreenPodResourceNames(t *testing.T) {
+func TestEnsureRBAC_OnlyRetainedVotersCanBePatched(t *testing.T) {
 	k8sClient, scheme := envtestClientForPackage(t)
 	manager := NewManager(k8sClient, scheme)
 
 	ns := testNamespace(t)
-	cluster := newMinimalCluster("infra-rbac-bluegreen", ns)
-	cluster.Spec.Upgrade = &openbaov1alpha1.UpgradeConfig{
-		Strategy: openbaov1alpha1.UpdateStrategyBlueGreen,
-	}
-	cluster.Status.BlueGreen = &openbaov1alpha1.BlueGreenStatus{
-		BlueRevision:  "rev-blue",
-		GreenRevision: "rev-green",
-	}
+	cluster := newMinimalCluster("infra-rbac-retained", ns)
+	cluster.Status.AcceptedUpgradeStrategy = openbaov1alpha1.UpdateStrategyRollingUpdate
+	cluster.Status.SetServingVoters(&openbaov1alpha1.VoterPoolIdentity{Revision: "retained"})
 	createClusterCRForTest(t, k8sClient, cluster)
 
 	ctx := context.Background()
-	if err := manager.Reconcile(ctx, logr.Discard(), cluster); err != nil {
+	if err := manager.Reconcile(ctx, logr.Discard(), cluster, cluster.Spec.Replicas, 0); err != nil {
 		t.Fatalf("Reconcile() error = %v", err)
 	}
 
@@ -286,13 +281,13 @@ func TestEnsureRBAC_IncludesBlueGreenPodResourceNames(t *testing.T) {
 		t.Fatalf("expected pod mutation rule to exist")
 	}
 
-	for _, expected := range []string{
-		cluster.Name + "-rev-blue-0",
-		cluster.Name + "-rev-green-0",
-	} {
-		if !slices.Contains(mutationRule.ResourceNames, expected) {
-			t.Fatalf("expected mutation rule to include %q, got %v", expected, mutationRule.ResourceNames)
-		}
+	expected := []string{
+		cluster.Name + "-retained-0",
+		cluster.Name + "-retained-1",
+		cluster.Name + "-retained-2",
+	}
+	if !slices.Equal(mutationRule.ResourceNames, expected) {
+		t.Fatalf("pod mutation rule grants %v, want only %v", mutationRule.ResourceNames, expected)
 	}
 }
 
@@ -302,15 +297,11 @@ func TestEnsureRBAC_RetainsReadReplicaPodResourceNamesDuringScaleDown(t *testing
 
 	ns := testNamespace(t)
 	cluster := newMinimalCluster("infra-rbac-read", ns)
-	cluster.Status.ReadReplicas = &openbaov1alpha1.ReadReplicaStatus{
-		DesiredReplicas:    2,
-		ReadyReplicas:      2,
-		RegisteredReplicas: 2,
-	}
+	cluster.Spec.ReadReplicas = &openbaov1alpha1.ReadReplicaConfig{Replicas: 1}
 	createClusterCRForTest(t, k8sClient, cluster)
 
 	ctx := context.Background()
-	if err := manager.Reconcile(ctx, logr.Discard(), cluster); err != nil {
+	if err := manager.Reconcile(ctx, logr.Discard(), cluster, cluster.Spec.Replicas, 2); err != nil {
 		t.Fatalf("Reconcile() error = %v", err)
 	}
 
@@ -359,12 +350,12 @@ func TestEnsureRBAC_IsIdempotent(t *testing.T) {
 	ctx := context.Background()
 
 	// First reconcile creates RBAC
-	if err := manager.Reconcile(ctx, logr.Discard(), cluster); err != nil {
+	if err := manager.Reconcile(ctx, logr.Discard(), cluster, cluster.Spec.Replicas, 0); err != nil {
 		t.Fatalf("Reconcile() error = %v", err)
 	}
 
 	// Second reconcile should be idempotent (SSA)
-	if err := manager.Reconcile(ctx, logr.Discard(), cluster); err != nil {
+	if err := manager.Reconcile(ctx, logr.Discard(), cluster, cluster.Spec.Replicas, 0); err != nil {
 		t.Fatalf("Reconcile() second call error = %v", err)
 	}
 
@@ -415,7 +406,7 @@ func TestServiceAccountHasOwnerReferenceForGC(t *testing.T) {
 	createClusterCRForTest(t, k8sClient, cluster)
 
 	// Create ServiceAccount via Reconcile
-	if err := manager.Reconcile(ctx, logr.Discard(), cluster); err != nil {
+	if err := manager.Reconcile(ctx, logr.Discard(), cluster, cluster.Spec.Replicas, 0); err != nil {
 		t.Fatalf("Reconcile() error = %v", err)
 	}
 
@@ -458,7 +449,7 @@ func TestRBACHasOwnerReferenceForGC(t *testing.T) {
 	createClusterCRForTest(t, k8sClient, cluster)
 
 	// Create RBAC via Reconcile
-	if err := manager.Reconcile(ctx, logr.Discard(), cluster); err != nil {
+	if err := manager.Reconcile(ctx, logr.Discard(), cluster, cluster.Spec.Replicas, 0); err != nil {
 		t.Fatalf("Reconcile() error = %v", err)
 	}
 

@@ -50,7 +50,7 @@ func TestReconcilePrerequisiteConditionsPreservesOrder(t *testing.T) {
 		},
 	}
 
-	applications.ReconcilePrerequisiteConditions(t.Context(), cluster)
+	applications.ReconcilePrerequisiteConditions(t.Context(), cluster, &StatusState{})
 
 	want := []string{
 		string(openbaov1alpha1.ConditionAPIServerNetworkReady),
@@ -103,7 +103,7 @@ func TestReconcilePrerequisiteConditionsRemovesInapplicableConditions(t *testing
 		})
 	}
 
-	applications.ReconcilePrerequisiteConditions(t.Context(), cluster)
+	applications.ReconcilePrerequisiteConditions(t.Context(), cluster, &StatusState{})
 
 	for _, conditionType := range optionalConditions {
 		if condition := meta.FindStatusCondition(cluster.Status.Conditions, string(conditionType)); condition != nil {
@@ -153,7 +153,7 @@ func TestReconcilePrerequisiteConditionsTurnsReadErrorsIntoUnknownConditions(t *
 		},
 	}
 
-	applications.ReconcilePrerequisiteConditions(t.Context(), cluster)
+	applications.ReconcilePrerequisiteConditions(t.Context(), cluster, &StatusState{})
 
 	const wantBackupMessage = "Failed to evaluate backup Job prerequisites: failed to read backup storage credentials Secret default/backup-creds: reader unavailable"
 	assertPrerequisiteCondition(
@@ -234,7 +234,7 @@ func TestReconcilePrerequisiteConditionsReportsAzureWorkloadIdentityRecreate(t *
 		cluster := newCluster()
 		reader := fake.NewClientBuilder().WithScheme(scheme).WithObjects(newStatefulSet(cluster, cluster.Name, false)).Build()
 
-		newPrerequisiteStatusTestApplications(reader, scheme).ReconcilePrerequisiteConditions(t.Context(), cluster)
+		newPrerequisiteStatusTestApplications(reader, scheme).ReconcilePrerequisiteConditions(t.Context(), cluster, &StatusState{})
 
 		assertPrerequisiteCondition(
 			t,
@@ -254,7 +254,7 @@ func TestReconcilePrerequisiteConditionsReportsAzureWorkloadIdentityRecreate(t *
 			newStatefulSet(cluster, resourceidentity.ReadReplicaStatefulSetName(cluster), false),
 		).Build()
 
-		newPrerequisiteStatusTestApplications(reader, scheme).ReconcilePrerequisiteConditions(t.Context(), cluster)
+		newPrerequisiteStatusTestApplications(reader, scheme).ReconcilePrerequisiteConditions(t.Context(), cluster, &StatusState{})
 
 		assertPrerequisiteCondition(
 			t,
@@ -271,7 +271,7 @@ func TestReconcilePrerequisiteConditionsReportsAzureWorkloadIdentityRecreate(t *
 		cluster := newCluster()
 		reader := fake.NewClientBuilder().WithScheme(scheme).WithObjects(newStatefulSet(cluster, cluster.Name, true)).Build()
 
-		newPrerequisiteStatusTestApplications(reader, scheme).ReconcilePrerequisiteConditions(t.Context(), cluster)
+		newPrerequisiteStatusTestApplications(reader, scheme).ReconcilePrerequisiteConditions(t.Context(), cluster, &StatusState{})
 
 		assertPrerequisiteCondition(
 			t,

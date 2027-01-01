@@ -18,7 +18,12 @@ import (
 const customizationsDir = "../../../config/argocd"
 
 // luaTimeout is the execution deadline Argo CD gives each Lua script.
-const luaTimeout = time.Second
+const (
+	luaTimeout                 = time.Second
+	conditionFalse             = "False"
+	conditionUnknown           = "Unknown"
+	readReplicaTemplateCurrent = "ReadReplicaTemplateCurrent"
+)
 
 type healthTests struct {
 	Tests []struct {
@@ -50,6 +55,73 @@ func TestHealthChecksMatchFixtures(t *testing.T) {
 				require.Equal(t, test.HealthStatus, health)
 			})
 		}
+	}
+}
+
+// An available serving pool can differ from the requested population or template.
+// Legacy operators report neither voters nor VoterTemplateCurrent.
+func TestServingVotersAndConvergence(t *testing.T) {
+	dir := filepath.Join(customizationsDir, "kubebao.org", "OpenBaoCluster")
+	script := string(readFile(t, filepath.Join(dir, "health.lua")))
+	fixture := readFile(t, filepath.Join(dir, "testdata", "healthy_running.yaml"))
+	for _, tc := range []struct {
+		name           string
+		ready, updated int
+		template       string
+		reason         string
+		generation     int
+		want           string
+	}{
+		{"settled", 3, 3, "True", "", 2, "Healthy"},
+		{"waiting for reduction", 5, 5, conditionUnknown, "", 2, "Progressing"},
+		{"waiting for expansion", 1, 1, conditionUnknown, "", 2, "Progressing"},
+		{"same version change", 3, 1, conditionFalse, "", 2, "Progressing"},
+		{"unconfirmed template", 3, 3, conditionUnknown, "", 2, "Progressing"},
+		{"missing condition", 3, 3, "", "", 2, "Progressing"},
+		{"stale template", 3, 3, "True", "", 1, "Progressing"},
+		{"conflicting updated count", 3, 1, "True", "", 2, "Progressing"},
+		{"conflicting ready count", 5, 3, "True", "", 2, "Progressing"},
+		{"missing ready count despite legacy readiness", -1, 3, "True", "", 2, "Progressing"},
+		{"missing updated count", 3, -1, "True", "", 2, "Progressing"},
+		{"only server observations", -1, -1, "", "", 2, "Progressing"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var obj map[string]any
+			require.NoError(t, yaml.Unmarshal(fixture, &obj))
+			status, ok := obj["status"].(map[string]any)
+			require.True(t, ok)
+			status["openbao"] = map[string]any{"version": "2.7.2"}
+			conditions, ok := status["conditions"].([]any)
+			require.True(t, ok)
+			conditions = append(conditions, map[string]any{
+				"type": "VoterStorageReady", "status": "True", "observedGeneration": float64(2),
+			}, map[string]any{
+				"type": readReplicaTemplateCurrent, "status": "True", "observedGeneration": float64(2),
+				"reason": "ReadReplicasDisabled",
+			}, map[string]any{
+				"type": "Upgrading", "status": conditionFalse, "observedGeneration": float64(2),
+			})
+			voters := map[string]any{}
+			if tc.ready >= 0 {
+				voters["readyReplicas"] = float64(tc.ready)
+			}
+			if tc.updated >= 0 {
+				voters["updatedReplicas"] = float64(tc.updated)
+			}
+			if len(voters) > 0 {
+				status["voters"] = voters
+			}
+			if tc.template != "" {
+				conditions = append(conditions, map[string]any{
+					"type": "VoterTemplateCurrent", "status": tc.template, "reason": tc.reason,
+					"observedGeneration": float64(tc.generation),
+				})
+			}
+			status["conditions"] = conditions
+			health, err := runHealthCheck(script, obj)
+			require.NoError(t, err)
+			require.Equal(t, tc.want, health.Status, health.Message)
+		})
 	}
 }
 

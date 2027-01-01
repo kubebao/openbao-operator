@@ -8,10 +8,8 @@ import (
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 )
 
-// RenderOptions controls how the shared config.hcl render contract is specialized
-// for callers such as blue/green upgrades.
+// RenderOptions selects the Raft peers and membership role of a workload pool.
 type RenderOptions struct {
-	TargetRevisionForJoin  string
 	RetryJoinLabelSelector string
 	RetryJoinAsNonVoter    bool
 }
@@ -21,6 +19,11 @@ func ValidateAuditFileStorage(cluster *openbaov1alpha1.OpenBaoCluster) error {
 	return configbuilder.ValidateAuditFileStorageConfiguration(cluster)
 }
 
+// ValidateAuditDevices reports settings of spec.audit that Render refuses.
+func ValidateAuditDevices(cluster *openbaov1alpha1.OpenBaoCluster) error {
+	return configbuilder.ValidateAuditDevices(cluster)
+}
+
 // Render renders the operator-managed config.hcl for an OpenBaoCluster.
 func Render(cluster *openbaov1alpha1.OpenBaoCluster, opts RenderOptions) (string, error) {
 	renderedConfig, err := configbuilder.RenderHCL(cluster, configbuilder.InfrastructureDetails{
@@ -28,7 +31,6 @@ func Render(cluster *openbaov1alpha1.OpenBaoCluster, opts RenderOptions) (string
 		Namespace:              cluster.Namespace,
 		APIPort:                constants.PortAPI,
 		ClusterPort:            constants.PortCluster,
-		TargetRevisionForJoin:  opts.TargetRevisionForJoin,
 		RetryJoinLabelSelector: opts.RetryJoinLabelSelector,
 		RetryJoinAsNonVoter:    opts.RetryJoinAsNonVoter,
 	})

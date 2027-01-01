@@ -19,7 +19,8 @@ This page is generated from the `api/v1alpha1` Go types.
 
 ## kubebao.org/v1alpha1
 
-Package v1alpha1 contains API Schema definitions for the openbao v1alpha1 API group.
+Package v1alpha1 defines the OpenBaoCluster, OpenBaoRestore and
+OpenBaoTenant resources in the kubebao.org/v1alpha1 API.
 
 ### Resource Types
 - [OpenBaoCluster](#openbaocluster)
@@ -127,7 +128,7 @@ _Appears in:_
 
 
 
-AdminOpsControllerStatus holds status owned by the adminops controller.
+AdminOpsControllerStatus records errors from the operation phase of Lifecycle.
 
 
 
@@ -136,7 +137,7 @@ _Appears in:_
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
-| `lastError` _[ControllerErrorStatus](#controllererrorstatus)_ | LastError is the last adminops-controller error observed for this cluster. |  | Optional: \{\} <br /> |
+| `lastError` _[ControllerErrorStatus](#controllererrorstatus)_ | LastError records a backup or upgrade reconciliation error. |  | Optional: \{\} <br /> |
 
 
 #### AuditDevice
@@ -160,7 +161,7 @@ _Appears in:_
 | `httpOptions` _[HTTPAuditOptions](#httpauditoptions)_ | HTTPOptions configures options for HTTP audit devices.<br />Only used when Type is "http". |  | Optional: \{\} <br /> |
 | `syslogOptions` _[SyslogAuditOptions](#syslogauditoptions)_ | SyslogOptions configures options for syslog audit devices.<br />Only used when Type is "syslog". |  | Optional: \{\} <br /> |
 | `socketOptions` _[SocketAuditOptions](#socketauditoptions)_ | SocketOptions configures options for socket audit devices.<br />Only used when Type is "socket". |  | Optional: \{\} <br /> |
-| `options` _[JSON](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.35/#json-v1-apiextensions-k8s-io)_ | Options contains device-specific configuration options as a string map.<br />This is a fallback for backward compatibility and advanced use cases.<br />If structured options (FileOptions, HTTPOptions, etc.) are provided, they take precedence.<br />OpenBao audit options are string-to-string; scalar JSON values are rendered as strings,<br />while nested objects and arrays are rejected. For HTTP headers, prefer httpOptions.headers. |  | Optional: \{\} <br /> |
+| `options` _[JSON](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.35/#json-v1-apiextensions-k8s-io)_ | Options contains device-specific configuration options as a string map.<br />This is a fallback for backward compatibility and advanced use cases.<br />If structured options (FileOptions, HTTPOptions, etc.) are provided, they take precedence.<br />OpenBao audit options are string-to-string; scalar JSON values are rendered as strings,<br />while nested objects and arrays are rejected. For HTTP headers, prefer httpOptions.headers.<br />The operator rejects log_raw, because raw audit records contain secrets. |  | Optional: \{\} <br /> |
 
 
 #### AuditFileStorageConfig
@@ -200,6 +201,7 @@ _Validation:_
 
 _Appears in:_
 - [AuditFileStorageConfig](#auditfilestorageconfig)
+- [RestoreAuditFileStorage](#restoreauditfilestorage)
 
 | Field | Description |
 | --- | --- |
@@ -211,7 +213,7 @@ _Appears in:_
 
 
 
-AutoRollbackConfig defines conditions that trigger automatic rollback.
+AutoRollbackConfig preserves legacy BlueGreen rollback settings.
 
 
 
@@ -299,6 +301,24 @@ _Appears in:_
 | --- | --- | --- | --- |
 | `enabled` _boolean_ | Enabled controls whether the Operator creates a BackendTLSPolicy.<br />When true (default when Gateway is enabled), the Operator creates a BackendTLSPolicy<br />that enables HTTPS and certificate validation for backend connections.<br />When false, no BackendTLSPolicy is created and the Gateway will use HTTP (or rely on<br />external configuration for TLS).<br />Hardened clusters reject backendTLS.enabled=false. | true | Optional: \{\} <br /> |
 | `hostname` _string_ | Hostname is the hostname to verify in the backend certificate.<br />If not specified, defaults to the stable TLS server name used by operator-managed<br />clients (for example, openbao-cluster-&lt;cluster-name&gt;.local).<br />This must match a DNS SAN in the backend certificate. |  | Optional: \{\} <br /> |
+
+
+#### BackupOperationState
+
+
+
+BackupOperationState distinguishes a reservation from a Job whose
+creation may have succeeded without a response from the API server.
+
+
+
+_Appears in:_
+- [ClusterControllerState](#clustercontrollerstate)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `jobName` _string_ | JobName is the exact name in the cluster namespace. |  | MaxLength: 253 <br />MinLength: 1 <br /> |
+| `submitting` _boolean_ | Submitting prevents a second submission until the operator observes the<br />owned Job, confirms that creation failed, or stops waiting for the Job. |  | Optional: \{\} <br /> |
 
 
 #### BackupRetention
@@ -479,6 +499,9 @@ _Appears in:_
 | `lastFailureReason` _string_ | LastFailureReason is the low-cardinality reason code for the last backup failure (if applicable). |  | Optional: \{\} <br /> |
 | `lastFailureMessage` _string_ | LastFailureMessage is the detailed message for the last backup failure (if applicable). |  | Optional: \{\} <br /> |
 | `lastFailureTime` _[Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.35/#time-v1-meta)_ | LastFailureTime is when the last backup failure was recorded. |  | Optional: \{\} <br /> |
+| `lastFailedJobUID` _[UID](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.35/#uid-types-pkg)_ | LastFailedJobUID identifies the latest failed backup Job counted in<br />consecutiveFailures. A successful backup clears it. |  | Optional: \{\} <br /> |
+| `lastFailedJobCreationTime` _[Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.35/#time-v1-meta)_ | LastFailedJobCreationTime orders failed Jobs after Kubernetes deletes the last counted Job. |  | Optional: \{\} <br /> |
+| `lastFailedJobName` _string_ | LastFailedJobName breaks ties between failed Jobs created in the same second. |  | Optional: \{\} <br /> |
 
 
 #### BackupTarget
@@ -516,7 +539,7 @@ _Appears in:_
 
 
 
-BlueGreenConfig configures the behavior when Type is BlueGreen.
+BlueGreenConfig preserves retired settings so the upgrade check can detect them.
 
 
 
@@ -525,8 +548,8 @@ _Appears in:_
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
-| `autoPromote` _boolean_ | AutoPromote controls whether newly started blue/green upgrades<br />automatically switch traffic and delete the old cluster after sync.<br />If false when an upgrade starts, that upgrade stays in the Syncing<br />phase waiting for an explicit promotion request via spec.upgrade.requests.promote.<br />Changing this field while an upgrade is already in progress affects only<br />future upgrades. | true |  |
-| `verification` _[VerificationConfig](#verificationconfig)_ | VerificationConfig allows defining custom health checks before promotion. |  | Optional: \{\} <br /> |
+| `autoPromote` _boolean_ | AutoPromote records the previous promotion setting. | true |  |
+| `verification` _[VerificationConfig](#verificationconfig)_ | VerificationConfig preserves legacy BlueGreen checks for existing objects. |  | Optional: \{\} <br /> |
 | `maxJobFailures` _integer_ | MaxJobFailures is the maximum consecutive job failures before aborting/rolling back.<br />Defaults to 5 if not specified. | 5 | Minimum: 1 <br />Optional: \{\} <br /> |
 | `preUpgradeSnapshot` _boolean_ | PreUpgradeSnapshot triggers a backup at the start of an upgrade.<br />Creates a recovery point before any changes are made.<br />Requires spec.backup to be configured. |  | Optional: \{\} <br /> |
 | `autoRollback` _[AutoRollbackConfig](#autorollbackconfig)_ | AutoRollback configures automatic rollback behavior. |  | Optional: \{\} <br /> |
@@ -562,7 +585,8 @@ _Appears in:_
 
 
 
-BlueGreenStatus tracks the lifecycle of the "Green" revision during blue/green upgrades.
+BlueGreenStatus preserves the last handoff from an earlier operator.
+A completed switch can retain an idle record that identifies the serving voters.
 
 
 
@@ -578,10 +602,10 @@ _Appears in:_
 | `blueImage` _string_ | BlueImage is the container image used by the Blue cluster.<br />This ensures the Blue cluster is not actively upgraded when spec.image changes. |  |  |
 | `blueReplicas` _integer_ | BlueReplicas is the voter population captured when the upgrade starts.<br />It remains fixed until Green becomes the stable workload. |  | Minimum: 1 <br />Optional: \{\} <br /> |
 | `greenImage` _string_ | GreenImage records the Green target image or the verified tag for a<br />version spelling change. In Idle, Status accepts the new spelling<br />only if spec.image and spec.version still match GreenImage and<br />GreenVersion. |  | Optional: \{\} <br /> |
-| `greenVersion` _string_ | GreenVersion records the Green target version or a verified change<br />to the spelling of the running version. After promotion, it remains<br />set in Idle until status.currentVersion records the promoted version.<br />In Idle with GreenImage set, AdminOps clears both fields after Status<br />accepts the spelling or the request changes. |  | Optional: \{\} <br /> |
+| `greenVersion` _string_ | GreenVersion records the Green target version or a verified change<br />to the spelling of the running version. After promotion, it remains<br />set in Idle until status.currentVersion records the promoted version.<br />In Idle with GreenImage set, Lifecycle clears both fields after it<br />accepts the spelling or the request changes. |  | Optional: \{\} <br /> |
 | `greenReplicas` _integer_ | GreenReplicas is the replica count selected for the in-flight target. |  | Minimum: 1 <br />Optional: \{\} <br /> |
 | `greenRevision` _string_ | GreenRevision is the hash/name of the next cluster (if upgrade in progress). |  |  |
-| `manualPromotionRequired` _boolean_ | ManualPromotionRequired snapshots whether the current in-flight blue/green<br />upgrade requires an explicit spec.upgrade.requests.promote request before<br />promotion can proceed. It is derived from spec.upgrade.blueGreen.autoPromote<br />when the upgrade starts. |  | Optional: \{\} <br /> |
+| `manualPromotionRequired` _boolean_ | ManualPromotionRequired records whether the operator needs approval<br />to promote Green. After the operator requires approval, enabling<br />automatic promotion cannot remove this requirement for the attempt. |  | Optional: \{\} <br /> |
 | `startTime` _[Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.35/#time-v1-meta)_ | StartTime is when the current phase began. |  |  |
 | `jobFailureCount` _integer_ | JobFailureCount tracks consecutive job failures in the current phase.<br />Reset to 0 on phase transition or successful job completion. |  | Optional: \{\} <br /> |
 | `lastJobFailure` _string_ | LastJobFailure records the name of the last failed job for debugging. |  | Optional: \{\} <br /> |
@@ -700,6 +724,26 @@ _Appears in:_
 | `acknowledgedAt` _[Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.35/#time-v1-meta)_ | AcknowledgedAt records when break glass was acknowledged. |  | Optional: \{\} <br /> |
 
 
+#### ClusterControllerState
+
+
+
+ClusterControllerState contains the information needed to resume work
+after an interruption. Only the operator interprets these fields.
+
+
+
+_Appears in:_
+- [OpenBaoClusterStatus](#openbaoclusterstatus)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `servingVoters` _[VoterPoolIdentity](#voterpoolidentity)_ | ServingVoters retains the serving pool across operations and strategy changes. |  | Optional: \{\} <br /> |
+| `installation` _[InstallationState](#installationstate)_ | Installation records the commitments needed to repair lost resources. |  | Optional: \{\} <br /> |
+| `rolling` _[RollingPreparation](#rollingpreparation)_ | Rolling records the accepted workload and any pending recovery point. |  | Optional: \{\} <br /> |
+| `backup` _[BackupOperationState](#backupoperationstate)_ | Backup identifies the Job reserved by the current backup owner. |  | Optional: \{\} <br /> |
+
+
 #### ClusterOperation
 
 _Underlying type:_ _string_
@@ -765,8 +809,7 @@ _Appears in:_
 
 
 
-ControllerErrorStatus captures a controller-scoped error signal that the status controller
-can translate into high-level conditions.
+ControllerErrorStatus describes an error that Health can report in cluster conditions.
 
 
 
@@ -831,6 +874,7 @@ See: https://openbao.org/docs/audit/file/
 
 _Appears in:_
 - [AuditDevice](#auditdevice)
+- [RestoreFileAuditDevice](#restorefileauditdevice)
 - [SelfInitAuditDevice](#selfinitauditdevice)
 
 | Field | Description | Default | Validation |
@@ -933,8 +977,8 @@ _Appears in:_
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
-| `uri` _string_ | URI is the URI of the remote server where the audit logs will be written. |  | MinLength: 1 <br /> |
-| `headers` _[JSON](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.35/#json-v1-apiextensions-k8s-io)_ | Headers is a JSON object describing headers. Must take the shape map[string][]string,<br />i.e., an object of headers, with each having one or more values.<br />Headers without values will be ignored. The operator renders this object as OpenBao's<br />expected JSON-encoded options.headers string. |  | Optional: \{\} <br /> |
+| `uri` _string_ | URI is the URI of the remote server where the audit logs will be written.<br />The operator rejects env and file references. |  | MinLength: 1 <br /> |
+| `headers` _[JSON](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.35/#json-v1-apiextensions-k8s-io)_ | Headers is a JSON object describing headers. Must take the shape map[string][]string,<br />i.e., an object of headers, with each having one or more values.<br />Headers without values will be ignored. The operator renders this object as OpenBao's<br />expected JSON-encoded options.headers string. Values must be literal. The operator rejects<br />env and file references, because OpenBao would read them from its own Pod. |  | Optional: \{\} <br /> |
 
 
 #### ImageVerificationConfig
@@ -1069,6 +1113,46 @@ _Appears in:_
 | `shares` _integer_ | Shares is the total number of recovery-key shares to create. |  | Maximum: 255 <br />Minimum: 1 <br /> |
 | `threshold` _integer_ | Threshold is the number of recovery-key shares required for recovery<br />operations such as generate-root. |  | Maximum: 255 <br />Minimum: 1 <br /> |
 | `recipients` _[RecoveryKeyRecipient](#recoverykeyrecipient) array_ | Recipients lists the public OpenPGP recipients for encrypted recovery<br />shares. Each recipient is passed to OpenBao as one pgp_keys entry; use<br />fingerprints for custody mapping instead of relying on share numbering. |  | MaxItems: 255 <br />MinItems: 1 <br /> |
+
+
+#### InstallationState
+
+
+
+InstallationState binds repair to what the operator previously established.
+A request alone cannot establish that a replacement is safe.
+
+
+
+_Appears in:_
+- [ClusterControllerState](#clustercontrollerstate)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `voters` _[InstalledPool](#installedpool)_ | Voters identifies the last settled voter pool. |  | Optional: \{\} <br /> |
+| `readers` _[InstalledPool](#installedpool)_ | Readers identifies the last settled read replica pool. |  | Optional: \{\} <br /> |
+| `networkGrants` _string array_ | NetworkGrants identifies the accepted routes in both ordinary network<br />policies. A repair can restore a route only if it is still authorized. |  | MaxItems: 1024 <br />items:Pattern: `^v1:[a-f0-9]\{64\}$` <br />Optional: \{\} <br /> |
+
+
+#### InstalledPool
+
+
+
+InstalledPool records the source of a verified recovery decision. The
+operator replaces it only after the new publication has converged.
+
+
+
+_Appears in:_
+- [InstallationState](#installationstate)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `statefulSetUID` _string_ | StatefulSetUID identifies the observed StatefulSet incarnation. |  | MinLength: 1 <br /> |
+| `generation` _integer_ | Generation is the observed StatefulSet generation. |  | Minimum: 1 <br /> |
+| `requestGeneration` _integer_ | RequestGeneration identifies the adopted cluster request. |  | Minimum: 1 <br /> |
+| `recoveryID` _string_ | RecoveryID binds the resolved images and retained storage to the<br />cluster request that the pool has adopted. |  | Pattern: `^v1:[a-f0-9]\{64\}$` <br /> |
+| `joined` _boolean_ | Joined records that the installed voters joined an existing cluster<br />without the bootstrap configuration. Recovery must preserve that choice. |  | Optional: \{\} <br /> |
 
 
 #### KMIPSealConfig
@@ -1328,7 +1412,7 @@ _Appears in:_
 | `podMetadata` _[PodMetadataConfig](#podmetadataconfig)_ | PodMetadata configures additional labels and annotations for the OpenBao Pod template.<br />This is useful for platform integrations that select Pods via metadata, such as<br />Azure Workload Identity. Operator-managed Pod metadata takes precedence. |  | Optional: \{\} <br /> |
 | `imagePullSecrets` _[LocalObjectReference](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.35/#localobjectreference-v1-core) array_ | ImagePullSecrets is a list of references to secrets in the same namespace<br />to use for pulling any images used by this Cluster (server, init, sidecars). |  | Optional: \{\} <br /> |
 | `observability` _[ObservabilityConfig](#observabilityconfig)_ | Observability configures telemetry and metrics integration. |  | Optional: \{\} <br /> |
-| `replicas` _integer_ | Replicas is the desired number of quorum-carrying voter Pods. | 3 | Minimum: 1 <br /> |
+| `replicas` _integer_ | Replicas is the desired number of quorum-carrying voter Pods. | 3 | Maximum: 15 <br />Minimum: 1 <br /> |
 | `resources` _[ResourceRequirements](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.35/#resourcerequirements-v1-core)_ | Resources defines resource requests and limits for voter OpenBao containers.<br />Read replicas use spec.readReplicas.template.resources instead. |  | Optional: \{\} <br /> |
 | `readReplicas` _[ReadReplicaConfig](#readreplicaconfig)_ | ReadReplicas configures the steady-state non-voter read-replica pool. |  | Optional: \{\} <br /> |
 | `paused` _boolean_ | Paused, when true, pauses reconciliation for this OpenBaoCluster (except delete and finalizers). |  | Optional: \{\} <br /> |
@@ -1355,10 +1439,10 @@ _Appears in:_
 | `auditFileStorage` _[AuditFileStorageConfig](#auditfilestorageconfig)_ | AuditFileStorage configures a shared filesystem integration point for file audit devices.<br />When configured, file audit device paths must be under auditFileStorage.mountPath. |  | Optional: \{\} <br /> |
 | `plugins` _[Plugin](#plugin) array_ | Plugins configures declarative plugins for the OpenBao cluster.<br />See: https://openbao.org/docs/configuration/plugins/ |  | Optional: \{\} <br /> |
 | `telemetry` _[TelemetryConfig](#telemetryconfig)_ | Telemetry configures telemetry reporting for the OpenBao cluster.<br />See: https://openbao.org/docs/configuration/telemetry/ |  | Optional: \{\} <br /> |
-| `upgrade` _[UpgradeConfig](#upgradeconfig)_ | Upgrade configures upgrade operations.<br />Built-in upgrade executor Jobs authenticate with JWT auth using the<br />upgrade ServiceAccount (&lt;cluster-name&gt;-upgrade-serviceaccount). If<br />spec.selfInit.oidc.enabled is true during initial SelfInit bootstrap and<br />spec.upgrade.jwtAuthRole is empty, the operator creates the default<br />"openbao-operator-upgrade" role. Already-initialized clusters must keep<br />that role or configure spec.upgrade.jwtAuthRole explicitly.<br />Pre-upgrade snapshots use spec.backup configuration and backup<br />authentication rather than spec.upgrade credentials. |  | Optional: \{\} <br /> |
+| `upgrade` _[UpgradeConfig](#upgradeconfig)_ | Upgrade configures upgrade operations.<br />The controller steps down the Raft leader before it replaces that voter.<br />Pre-upgrade snapshots use the configuration and authentication of<br />spec.backup. |  | Optional: \{\} <br /> |
 | `unseal` _[UnsealConfig](#unsealconfig)_ | Unseal defines the auto-unseal configuration.<br />If omitted, defaults to "static" mode managed by the operator. |  | Optional: \{\} <br /> |
 | `imageVerification` _[ImageVerificationConfig](#imageverificationconfig)_ | ImageVerification configures supply chain security checks. |  | Optional: \{\} <br /> |
-| `operatorImageVerification` _[ImageVerificationConfig](#imageverificationconfig)_ | OperatorImageVerification configures supply chain security checks for operator-managed helper images<br />(init container and backup/upgrade/restore executors) and custom BlueGreen validation-hook images.<br />Helper images are typically signed by the operator project (e.g., kubebao/openbao-operator)<br />rather than the OpenBao upstream project.<br />If omitted, helper image verification does not fall back to ImageVerification.<br />In Development, omitted means disabled. In Hardened, omitted means enabled. |  | Optional: \{\} <br /> |
+| `operatorImageVerification` _[ImageVerificationConfig](#imageverificationconfig)_ | OperatorImageVerification configures supply chain security checks for operator-managed helper images<br />(init container and backup, upgrade and restore executors).<br />Helper images are typically signed by the operator project (e.g., kubebao/openbao-operator)<br />rather than the OpenBao upstream project.<br />If omitted, helper image verification does not fall back to ImageVerification.<br />In Development, omitted means disabled. In Hardened, omitted means enabled. |  | Optional: \{\} <br /> |
 | `workloadHardening` _[WorkloadHardeningConfig](#workloadhardeningconfig)_ | WorkloadHardening configures opt-in workload hardening features. |  | Optional: \{\} <br /> |
 | `securityContext` _[PodSecurityContext](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.35/#podsecuritycontext-v1-core)_ | SecurityContext allows specifying the PodSecurityContext for the OpenBao Pods.<br />If set, these values override the default security context generated by the operator.<br />This is useful for OpenShift (SCC) compatibility or custom security requirements. |  | Optional: \{\} <br /> |
 | `profile` _[Profile](#profile)_ | Profile defines the security posture for this cluster.<br />When set to "Hardened", the operator enforces strict security requirements:<br />- TLS must use External or ACME trust, with no TLS disablement or skip-verify paths<br />- Unseal must use external KMS (no static unseal)<br />- SelfInit must be enabled (no root token)<br />- Network additions must be explicit and least-privilege<br />- Backup/restore storage identity must be explicit<br />- Dangerous runtime flags and backend HTTP are rejected<br />When set to "Development", relaxed security is allowed but a security warning<br />condition is set. |  | Enum: [Hardened Development] <br /> |
@@ -1368,7 +1452,6 @@ _Appears in:_
 
 
 
-DriftStatus tracks drift detection and correction events for a cluster.
 OpenBaoClusterStatus defines the observed state of an OpenBaoCluster.
 
 
@@ -1382,21 +1465,25 @@ _Appears in:_
 | `phase` _[ClusterPhase](#clusterphase)_ | Phase is a high-level summary of the cluster state. |  | Enum: [Initializing Running Upgrading BackingUp Failed] <br />Optional: \{\} <br /> |
 | `activeLeader` _string_ | ActiveLeader is the current Raft leader pod name, for example "prod-cluster-0". |  | Optional: \{\} <br /> |
 | `readyReplicas` _integer_ | ReadyReplicas is the number of replicas that are currently Ready. |  | Optional: \{\} <br /> |
+| `voters` _[VoterStatus](#voterstatus)_ | Voters reports the active voter pool separately from read replicas. |  | Optional: \{\} <br /> |
+| `openbao` _[OpenBaoStatus](#openbaostatus)_ | OpenBao reports observations from the active voter pool. |  | Optional: \{\} <br /> |
 | `readReplicas` _[ReadReplicaStatus](#readreplicastatus)_ | ReadReplicas captures observed state for the read-replica pool. |  | Optional: \{\} <br /> |
-| `currentVersion` _string_ | CurrentVersion is the OpenBao version currently running on the cluster. |  | Optional: \{\} <br /> |
+| `currentVersion` _string_ | CurrentVersion is the version that Lifecycle established at installation<br />or confirmed after the last completed upgrade. Individual voters can run<br />different versions during an upgrade. |  | Optional: \{\} <br /> |
 | `acceptedUpgradeStrategy` _[UpdateStrategyType](#updatestrategytype)_ | AcceptedUpgradeStrategy is the upgrade strategy the operator has accepted<br />after applying idle-state transition guards. While a requested strategy<br />change is blocked, controllers continue using this strategy so an existing<br />operation can finish safely. |  | Enum: [RollingUpdate BlueGreen] <br />Optional: \{\} <br /> |
 | `initialized` _boolean_ | Initialized indicates whether the OpenBao cluster has been initialized.<br />This is set to true after the first pod is initialized using bao operator init<br />or after self-initialization completes. |  | Optional: \{\} <br /> |
 | `selfInitialized` _boolean_ | SelfInitialized indicates whether the cluster was initialized using<br />OpenBao's self-initialization feature. When true, no root token Secret<br />exists for this cluster (the root token was auto-revoked). |  | Optional: \{\} <br /> |
-| `upgrade` _[UpgradeProgress](#upgradeprogress)_ | Upgrade tracks the state of an in-progress upgrade (if any).<br />When non-nil, an upgrade is in progress and the UpgradeManager is orchestrating<br />the pod-by-pod rolling update with leader step-down. |  | Optional: \{\} <br /> |
+| `lastUpgrade` _[UpgradeResult](#upgraderesult)_ | LastUpgrade is the most recent attempt with a confirmed outcome. It<br />remains visible when a later attempt starts. |  | Optional: \{\} <br /> |
+| `upgrade` _[UpgradeProgress](#upgradeprogress)_ | Upgrade is the rolling recovery checkpoint. For progress, read the<br />Upgrading condition. The checkpoint can remain after an attempt<br />finishes or fails. |  | Optional: \{\} <br /> |
 | `upgradeRequests` _[UpgradeRequestStatus](#upgraderequeststatus)_ | UpgradeRequests tracks which explicit upgrade request values have already<br />been handled so one-shot requests are edge-triggered instead of level-triggered. |  | Optional: \{\} <br /> |
 | `backup` _[BackupStatus](#backupstatus)_ | Backup tracks the state of backups for this cluster. |  | Optional: \{\} <br /> |
 | `restore` _[ClusterRestoreStatus](#clusterrestorestatus)_ | Restore retains post-restore restart status written by earlier releases.<br />It is deprecated: new restores report status on OpenBaoRestore, and the<br />operator reads this field only to preserve legacy Pod templates. |  | Optional: \{\} <br /> |
-| `blueGreen` _[BlueGreenStatus](#bluegreenstatus)_ | BlueGreen tracks the state of blue/green upgrades (if enabled). |  | Optional: \{\} <br /> |
+| `blueGreen` _[BlueGreenStatus](#bluegreenstatus)_ | BlueGreen preserves the previous operator’s voter identity. A switch to<br />RollingUpdate must finish on a compatible operator before an upgrade. |  | Optional: \{\} <br /> |
+| `controllerState` _[ClusterControllerState](#clustercontrollerstate)_ | ControllerState holds recovery checkpoints for the operator. Clients<br />use conditions and operation results to monitor the cluster. |  | Optional: \{\} <br /> |
 | `operationLock` _[OperationLockStatus](#operationlockstatus)_ | OperationLock prevents concurrent long-running operations (upgrade/backup/restore)<br />from acting on the same cluster at the same time. |  | Optional: \{\} <br /> |
 | `restoreCancellationUID` _[UID](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.35/#uid-types-pkg)_ | RestoreCancellationUID identifies the last restore request that needed a<br />separate status write to invalidate a pending lock acquisition. It does<br />not indicate lock ownership or completion of cancellation. |  | Optional: \{\} <br /> |
 | `breakGlass` _[BreakGlassStatus](#breakglassstatus)_ | BreakGlass records when the operator has halted quorum-risk automation and requires<br />explicit operator acknowledgment to continue. |  | Optional: \{\} <br /> |
-| `workload` _[WorkloadControllerStatus](#workloadcontrollerstatus)_ | Workload holds signals owned by the workload controller (infrastructure reconciliation). |  | Optional: \{\} <br /> |
-| `adminOps` _[AdminOpsControllerStatus](#adminopscontrollerstatus)_ | AdminOps holds signals owned by the adminops controller (upgrade + backup). |  | Optional: \{\} <br /> |
+| `workload` _[WorkloadControllerStatus](#workloadcontrollerstatus)_ | Workload records infrastructure reconciliation progress. |  | Optional: \{\} <br /> |
+| `adminOps` _[AdminOpsControllerStatus](#adminopscontrollerstatus)_ | AdminOps reports errors from the backup and upgrade workflows. |  | Optional: \{\} <br /> |
 | `conditions` _[Condition](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.35/#condition-v1-meta) array_ | Conditions represent the current state of the OpenBaoCluster resource. |  | Optional: \{\} <br /> |
 
 
@@ -1434,6 +1521,26 @@ _Appears in:_
 | `enableResponseHeaderRaftNodeID` _boolean_ | EnableResponseHeaderRaftNodeID enables the Raft node ID in response headers.<br />When true, OpenBao includes the Raft node ID in HTTP response headers. |  | Optional: \{\} <br /> |
 
 
+#### OpenBaoStatus
+
+
+
+OpenBaoStatus reports initialization and service registration observations
+for the active voter pool. Missing fields mean the observation is unavailable.
+
+
+
+_Appears in:_
+- [OpenBaoClusterStatus](#openbaoclusterstatus)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `initialized` _boolean_ | Initialized is true once the operator confirms initialization. Before<br />confirmation, false requires all active voters to report uninitialized. |  | Optional: \{\} <br /> |
+| `reportedLeader` _string_ | ReportedLeader names the only voter reporting active leadership. This<br />observation does not establish Raft quorum. |  | Optional: \{\} <br /> |
+| `version` _string_ | Version is the unambiguous version reported by every active voter. |  | Optional: \{\} <br /> |
+| `sealedReplicas` _integer_ | SealedReplicas counts sealed voters when every active voter reports seal state. |  | Optional: \{\} <br /> |
+
+
 #### OperationLockStatus
 
 
@@ -1449,6 +1556,7 @@ _Appears in:_
 | --- | --- | --- | --- |
 | `operation` _[ClusterOperation](#clusteroperation)_ | Operation is the operation currently holding the lock. |  | Enum: [Upgrade Backup Restore] <br />Optional: \{\} <br /> |
 | `holder` _string_ | Holder is a stable identifier for the lock holder (controller/component). |  | Optional: \{\} <br /> |
+| `requestUID` _[UID](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.35/#uid-types-pkg)_ | RequestUID identifies the resource that owns this operation. Reusing<br />a request name does not transfer ownership to the new object. |  | Optional: \{\} <br /> |
 | `message` _string_ | Message provides human-readable context for why the lock is held. |  | Optional: \{\} <br /> |
 | `acquiredAt` _[Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.35/#time-v1-meta)_ | AcquiredAt is when the lock was first acquired. |  | Optional: \{\} <br /> |
 | `renewedAt` _[Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.35/#time-v1-meta)_ | RenewedAt is updated when the holder reasserts the lock during reconciliation. |  | Optional: \{\} <br /> |
@@ -1469,7 +1577,7 @@ _Appears in:_
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
-| `libraryPath` _string_ | LibraryPath sets LD_LIBRARY_PATH for the OpenBao process. Use this when<br />the configured PKCS#11 module depends on sibling vendor libraries that<br />are not in the image's default dynamic linker search path. |  | Optional: \{\} <br /> |
+| `libraryPath` _string_ | LibraryPath sets LD_LIBRARY_PATH for the OpenBao process. Use this when<br />the configured PKCS#11 module depends on sibling vendor libraries that<br />are not in the image's default dynamic linker search path. Every directory<br />must be an absolute path in the image, not in a mounted volume. |  | Optional: \{\} <br /> |
 | `env` _[PKCS11RuntimeEnvVar](#pkcs11runtimeenvvar) array_ | Env exposes literal environment variables from keys in<br />spec.unseal.credentialsSecretRef. Use this for vendor runtime settings<br />such as HSM endpoints or authentication key references. |  | MaxItems: 16 <br />Optional: \{\} <br /> |
 | `fileEnv` _[PKCS11RuntimeFileEnvVar](#pkcs11runtimefileenvvar) array_ | FileEnv exposes environment variables whose values are paths to files<br />mounted from keys in spec.unseal.credentialsSecretRef. Use this for vendor<br />settings that expect a config file path, for example SOFTHSM2_CONF or<br />vendor-specific PKCS#11 client configuration variables. |  | MaxItems: 16 <br />Optional: \{\} <br /> |
 
@@ -1516,7 +1624,7 @@ _Appears in:_
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
-| `lib` _string_ | Lib is the path to the PKCS#11 library provided by the HSM vendor. |  | MinLength: 1 <br /> |
+| `lib` _string_ | Lib is the path to the PKCS#11 library provided by the HSM vendor. It must<br />be an absolute path in the image, not in a mounted volume. |  | MinLength: 1 <br /> |
 | `slot` _string_ | Slot is the slot number where the HSM token is located. |  | Optional: \{\} <br /> |
 | `tokenLabel` _string_ | TokenLabel is the token label of the HSM slot to use instead of Slot. |  | Optional: \{\} <br /> |
 | `pin` _string_ | PIN is the PIN for accessing the HSM token.<br />Note: It is strongly recommended to use CredentialsSecretRef instead of setting this directly. |  | Optional: \{\} <br /> |
@@ -1704,7 +1812,7 @@ _Appears in:_
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
-| `replicas` _integer_ | Replicas is the desired number of permanent non-voters. |  | Minimum: 0 <br />Optional: \{\} <br /> |
+| `replicas` _integer_ | Replicas is the desired number of permanent non-voters. |  | Maximum: 100 <br />Minimum: 0 <br />Optional: \{\} <br /> |
 | `service` _[ReadReplicaServiceConfig](#readreplicaserviceconfig)_ | Service configures an optional dedicated Service for read traffic. |  | Optional: \{\} <br /> |
 | `template` _[ReadReplicaTemplateConfig](#readreplicatemplateconfig)_ | Template configures read-replica-specific Pod template overrides. |  | Optional: \{\} <br /> |
 | `storage` _[ReadReplicaStorageConfig](#readreplicastorageconfig)_ | Storage configures read-replica-specific storage overrides. |  | Optional: \{\} <br /> |
@@ -1754,7 +1862,9 @@ _Appears in:_
 
 
 
-ReadReplicaStatus captures observed state for the read-replica pool.
+ReadReplicaStatus reports the requested reader ordinals. An omitted
+count means the operator could not determine it or readers are disabled.
+A count of zero means the operator observed no matching readers.
 
 
 
@@ -1763,11 +1873,11 @@ _Appears in:_
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
-| `desiredReplicas` _integer_ | DesiredReplicas is the desired number of read replicas. |  | Optional: \{\} <br /> |
-| `readyReplicas` _integer_ | ReadyReplicas is the number of Ready read-replica Pods observed. |  | Optional: \{\} <br /> |
-| `registeredReplicas` _integer_ | RegisteredReplicas is the number of observed non-voter peers registered in<br />Raft membership. |  | Optional: \{\} <br /> |
-| `healthyReplicas` _integer_ | HealthyReplicas is the number of read-replica peers that are currently<br />healthy according to the Raft Autopilot state endpoint. |  | Optional: \{\} <br /> |
-| `storage` _[ReadReplicaStorageStatus](#readreplicastoragestatus)_ | Storage captures read-replica-specific storage observation state. |  | Optional: \{\} <br /> |
+| `desiredReplicas` _integer_ | DesiredReplicas reflects spec.readReplicas.replicas. |  | Optional: \{\} <br /> |
+| `readyReplicas` _integer_ | ReadyReplicas counts Ready reader Pods in the current StatefulSet. |  | Optional: \{\} <br /> |
+| `registeredReplicas` _integer_ | RegisteredReplicas counts readers registered as non-voters in Raft. |  | Optional: \{\} <br /> |
+| `healthyReplicas` _integer_ | HealthyReplicas counts non-voting readers that Raft Autopilot reports as healthy. |  | Optional: \{\} <br /> |
+| `storage` _[ReadReplicaStorageStatus](#readreplicastoragestatus)_ | Storage describes the data claims for read replicas. |  | Optional: \{\} <br /> |
 
 
 #### ReadReplicaStorageConfig
@@ -1865,6 +1975,26 @@ _Appears in:_
 | `initial` _[InitialRecoveryKeysConfig](#initialrecoverykeysconfig)_ | Initial configures the first recovery-key generation request for a<br />self-initialized cluster using auto-unseal. |  | Optional: \{\} <br /> |
 
 
+#### RestoreAuditFileStorage
+
+
+
+RestoreAuditFileStorage binds the destination claim and the file devices
+that OpenBao must keep active after it applies the snapshot.
+
+
+
+_Appears in:_
+- [RestoreClusterTemplate](#restoreclustertemplate)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `mode` _[AuditFileStorageMode](#auditfilestoragemode)_ | Mode must be ExistingPVC. Disposable cleanup leaves the claim in place. |  | Enum: [ExistingPVC] <br /> |
+| `existingClaimName` _string_ | ExistingClaimName names a separate ReadWriteMany claim in the recovery namespace. |  | MaxLength: 253 <br />Pattern: `^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$` <br /> |
+| `mountPath` _string_ | MountPath must match the source mount under /openbao/audit. | /openbao/audit | Pattern: `^/openbao/audit(/[^/]+)*$` <br />Optional: \{\} <br /> |
+| `devices` _[RestoreFileAuditDevice](#restorefileauditdevice) array_ | Devices lists the declarative file devices to keep active after unseal.<br />A mount alone does not preserve a declarative audit device. |  | MinItems: 1 <br /> |
+
+
 #### RestoreClusterTemplate
 
 
@@ -1884,6 +2014,7 @@ _Appears in:_
 | `image` _string_ | Image defaults to the version-derived image. Versions with build metadata<br />require an explicit matching image because '+' is not valid in an image tag. |  | Optional: \{\} <br /> |
 | `storage` _[StorageConfig](#storageconfig)_ |  |  |  |
 | `tls` _[TLSConfig](#tlsconfig)_ |  |  |  |
+| `auditFileStorage` _[RestoreAuditFileStorage](#restoreauditfilestorage)_ | AuditFileStorage mounts a pre-created ReadWriteMany claim for file audit<br />devices in the snapshot. Use a separate claim in the destination namespace.<br />Disposable cleanup leaves this claim and its audit records in place. |  | Optional: \{\} <br /> |
 | `service` _[RestoreTargetServiceConfig](#restoretargetserviceconfig)_ | Service configures an optional ClusterIP Service for the destination.<br />When omitted, the target has only its internal headless Service. |  | Optional: \{\} <br /> |
 | `unseal` _[UnsealConfig](#unsealconfig)_ | Unseal uses the same provider configuration as OpenBaoCluster. The target<br />must be able to decrypt the snapshot with the original seal key material. |  |  |
 | `serviceAccount` _[ServiceAccountConfig](#serviceaccountconfig)_ | ServiceAccount configures credentials supplied through workload identity. |  | Optional: \{\} <br /> |
@@ -1913,6 +2044,26 @@ _Appears in:_
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
 | `jwtAuthRole` _string_ | JWTAuthRole is the name of the JWT Auth role configured in OpenBao<br />for restore operations. When set, and when spec.selfInit.oidc.enabled is true,<br />the operator bootstraps a restore policy and JWT role bound to the restore ServiceAccount<br />(&lt;cluster-name&gt;-restore-serviceaccount).<br />If OIDC is enabled in SelfInit and this field is empty, a default role<br />named "openbao-operator-restore" will be assumed/created.<br />The role must grant "update" capability on sys/storage/raft/snapshot and<br />sys/storage/raft/snapshot-force. The force endpoint supports explicitly<br />requested break-glass restores. |  | Optional: \{\} <br /> |
+
+
+#### RestoreFileAuditDevice
+
+
+
+RestoreFileAuditDevice preserves a declarative file audit device during recovery.
+Copy the path and file options from the source cluster.
+
+
+
+_Appears in:_
+- [RestoreAuditFileStorage](#restoreauditfilestorage)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `type` _string_ | Type must be file. Restore targets cannot configure remote audit sinks. |  | Enum: [file] <br /> |
+| `path` _string_ | Path identifies the device in the root namespace. |  | MinLength: 1 <br /> |
+| `description` _string_ | Description is the optional source device description. |  | Optional: \{\} <br /> |
+| `fileOptions` _[FileAuditOptions](#fileauditoptions)_ | FileOptions must point to a file within the destination audit mount. |  |  |
 
 
 #### RestoreTargetConfiguration
@@ -2057,6 +2208,67 @@ _Appears in:_
 | `conditions` _[Condition](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.35/#condition-v1-meta) array_ | Conditions reports scheduling and restore test outcomes without secret data.<br />The Passed condition summarizes the current state. |  | Optional: \{\} <br /> |
 
 
+#### RollingPreparation
+
+
+
+RollingPreparation binds a workload to its recovery point before publication.
+It also records a snapshot requested before the first voter replacement
+when the operator has already published the new template.
+
+
+
+_Appears in:_
+- [ClusterControllerState](#clustercontrollerstate)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `attempt` _string_ | Attempt identifies this acceptance across retries of the status write. |  |  |
+| `fromVersion` _string_ | FromVersion identifies the serving version at acceptance. |  |  |
+| `targetVersion` _string_ | TargetVersion identifies the proposed OpenBao version. |  |  |
+| `poolUID` _string_ | PoolUID identifies the StatefulSet that must still serve the voters. |  |  |
+| `targetHash` _string_ | TargetHash binds recovery to the transition, excluding voter resources and placement. |  |  |
+| `snapshotJob` _string_ | SnapshotJob reserves the required recovery point before submission. |  | Optional: \{\} <br /> |
+| `snapshotPolicy` _string_ | SnapshotPolicy identifies the requested backup inputs without the<br />schedule or retention of periodic backups. |  | Optional: \{\} <br /> |
+| `snapshotUID` _string_ | SnapshotUID binds observations to one instance of the reserved Job. |  | Optional: \{\} <br /> |
+| `snapshotRetry` _string_ | SnapshotRetry identifies the retry request in effect when the operator<br />reserved this Job. A failed Job needs a different request to try again. |  | Optional: \{\} <br /> |
+| `snapshotStopping` _boolean_ | SnapshotStopping prevents a cancelled Job from authorizing the rollout<br />even if the request changes back before the worker exits. |  | Optional: \{\} <br /> |
+| `snapshotComplete` _boolean_ | SnapshotComplete records success independently of Job retention. |  | Optional: \{\} <br /> |
+
+
+#### RollingUpgradeInputs
+
+
+
+RollingUpgradeInputs records the image and pool sizes accepted for a rolling
+upgrade. Each pool keeps its concrete Pod template on the owned StatefulSet.
+
+
+
+_Appears in:_
+- [UpgradeProgress](#upgradeprogress)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `snapshotUID` _string_ | SnapshotUID identifies the completed pre-upgrade Job, even after cleanup. |  | Optional: \{\} <br /> |
+| `snapshotPolicy` _string_ | SnapshotPolicy identifies the backup inputs accepted with the recovery point. |  | Optional: \{\} <br /> |
+| `image` _string_ | Image is the submitted image reference before digest resolution. |  |  |
+| `replicas` _integer_ | Replicas counts the voters that must finish this upgrade. A pending<br />reduction can make this count higher than spec.replicas. |  | Minimum: 1 <br /> |
+| `readReplicas` _integer_ | ReadReplicas is the number of readers that must converge before a voter can change. |  | Minimum: 0 <br /> |
+| `transitionHash` _string_ | TransitionHash identifies the authorized workload inputs across voter placement edits. |  | Optional: \{\} <br /> |
+| `resolvedImage` _string_ | ResolvedImage is the server image selected by the image policy. |  | Optional: \{\} <br /> |
+| `resolvedInitImage` _string_ | ResolvedInitImage is the configuration renderer selected by the image policy. |  | Optional: \{\} <br /> |
+| `readinessSeconds` _integer_ | ReadinessSeconds bounds the reader and voter rollout from startedAt. |  | Optional: \{\} <br /> |
+| `voterUID` _string_ | VoterUID identifies the serving voter StatefulSet. |  | Optional: \{\} <br /> |
+| `voterSource` _string_ | VoterSource identifies the voter template before this transition. |  | Optional: \{\} <br /> |
+| `voterTarget` _string_ | VoterTarget verifies the proposed or published voter template. |  | Optional: \{\} <br /> |
+| `voterCorrection` _boolean_ | VoterCorrection permits a retry to replace a published target with mixed voter revisions. |  | Optional: \{\} <br /> |
+| `voterFence` _string_ | VoterFence invalidates conditional writes for an earlier proposal. |  | Optional: \{\} <br /> |
+| `readerUID` _string_ | ReaderUID identifies the serving reader StatefulSet. |  | Optional: \{\} <br /> |
+| `readerSource` _string_ | ReaderSource identifies the reader template before this transition. |  | Optional: \{\} <br /> |
+| `readerTarget` _string_ | ReaderTarget verifies the proposed or published reader template. |  | Optional: \{\} <br /> |
+
+
 #### RuntimeConfig
 
 
@@ -2190,7 +2402,6 @@ _Appears in:_
 | `operator` _[KubernetesServiceAccountSubject](#kubernetesserviceaccountsubject) array_ | Operator lists additional controller ServiceAccount subjects. |  | MaxItems: 32 <br />MaxLength: 340 <br />Pattern: `^system:serviceaccount:[a-z0-9]([-a-z0-9]*[a-z0-9])?:[a-z0-9]([-a-z0-9.]*[a-z0-9])?$` <br />Optional: \{\} <br /> |
 | `backup` _[KubernetesServiceAccountSubject](#kubernetesserviceaccountsubject) array_ | Backup lists additional backup Job ServiceAccount subjects. |  | MaxItems: 32 <br />MaxLength: 340 <br />Pattern: `^system:serviceaccount:[a-z0-9]([-a-z0-9]*[a-z0-9])?:[a-z0-9]([-a-z0-9.]*[a-z0-9])?$` <br />Optional: \{\} <br /> |
 | `restore` _[KubernetesServiceAccountSubject](#kubernetesserviceaccountsubject) array_ | Restore lists additional restore Job ServiceAccount subjects. |  | MaxItems: 32 <br />MaxLength: 340 <br />Pattern: `^system:serviceaccount:[a-z0-9]([-a-z0-9]*[a-z0-9])?:[a-z0-9]([-a-z0-9.]*[a-z0-9])?$` <br />Optional: \{\} <br /> |
-| `upgrade` _[KubernetesServiceAccountSubject](#kubernetesserviceaccountsubject) array_ | Upgrade lists additional upgrade Job ServiceAccount subjects. |  | MaxItems: 32 <br />MaxLength: 340 <br />Pattern: `^system:serviceaccount:[a-z0-9]([-a-z0-9]*[a-z0-9])?:[a-z0-9]([-a-z0-9.]*[a-z0-9])?$` <br />Optional: \{\} <br /> |
 
 
 #### SelfInitOIDCConfig
@@ -2718,7 +2929,7 @@ _Appears in:_
 | Field | Description |
 | --- | --- |
 | `RollingUpdate` | UpdateStrategyRollingUpdate uses a rolling update strategy (default).<br /> |
-| `BlueGreen` | UpdateStrategyBlueGreen uses a blue/green deployment strategy.<br /> |
+| `BlueGreen` | UpdateStrategyBlueGreen identifies a retired strategy on existing objects.<br /> |
 
 
 #### UpgradeConfig
@@ -2734,12 +2945,29 @@ _Appears in:_
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
-| `image` _string_ | Image is the container image to use for upgrade operations.<br />This image is used by Kubernetes Jobs created during upgrades (for example, blue/green<br />cluster orchestration actions). The executor runs inside the tenant namespace and<br />authenticates to OpenBao using a projected ServiceAccount token (JWT auth).<br />If not specified, OPERATOR_UPGRADE_IMAGE can supply a complete image reference, including a digest.<br />Otherwise, defaults to "&lt;repo&gt;:X.Y.Z" where &lt;repo&gt; is derived from OPERATOR_UPGRADE_IMAGE_REPOSITORY<br />(default: "ghcr.io/kubebao/openbao-upgrade") and the tag matches OPERATOR_VERSION. |  | Optional: \{\} <br /> |
 | `preUpgradeSnapshot` _boolean_ | PreUpgradeSnapshot, when true, triggers a backup before any upgrade.<br />When enabled, the upgrade manager will create a backup using the backup<br />configuration (spec.backup.target, spec.backup.image, etc.) and<br />wait for it to complete before proceeding with the upgrade.<br />If the backup fails, the upgrade will be blocked and a Degraded condition<br />will be set with Reason=PreUpgradeBackupFailed.<br />Requires spec.backup to be configured with target, image, and<br />authentication (jwtAuthRole or tokenSecretRef). |  | Optional: \{\} <br /> |
-| `jwtAuthRole` _string_ | JWTAuthRole is the name of the JWT Auth role configured in OpenBao<br />for upgrade executor Jobs. The executor authenticates with a projected<br />ServiceAccount token from &lt;cluster-name&gt;-upgrade-serviceaccount.<br />The role must be configured in OpenBao and must grant the permissions<br />required by the selected upgrade strategy, including:<br />- "read" capability on sys/health<br />- "sudo" and "update" capability on sys/step-down<br />- "read" capability on sys/storage/raft/autopilot/state<br />- for Blue/Green, raft join/configuration/remove-peer/promote/demote operations<br />The role must bind to the upgrade ServiceAccount (&lt;cluster-name&gt;-upgrade-serviceaccount),<br />which is automatically created by the operator.<br />If OIDC is enabled during initial SelfInit bootstrap and this field is<br />empty, a default role named "openbao-operator-upgrade" will be created.<br />For already-initialized clusters, configure this role explicitly or keep<br />the default role created during initial bootstrap.<br />This is the supported authentication mechanism for built-in upgrade orchestration. |  | Optional: \{\} <br /> |
-| `strategy` _[UpdateStrategyType](#updatestrategytype)_ | Strategy defines the update strategy to use. | RollingUpdate | Enum: [RollingUpdate BlueGreen] <br /> |
+| `strategy` _[UpdateStrategyType](#updatestrategytype)_ | Strategy must be RollingUpdate. Existing BlueGreen installations must<br />switch on a compatible operator before upgrading. | RollingUpdate | Enum: [RollingUpdate BlueGreen] <br /> |
 | `requests` _[UpgradeRequestConfig](#upgraderequestconfig)_ | Requests defines explicit one-shot operator requests for the current<br />upgrade workflow. The operator acts only when a request value changes. |  | Optional: \{\} <br /> |
-| `blueGreen` _[BlueGreenConfig](#bluegreenconfig)_ | BlueGreen configures the behavior when Strategy is BlueGreen. |  | Optional: \{\} <br /> |
+| `blueGreen` _[BlueGreenConfig](#bluegreenconfig)_ | BlueGreen is retired. Remove this field after the previous operator<br />accepts RollingUpdate. |  | Optional: \{\} <br /> |
+
+
+#### UpgradeOutcome
+
+_Underlying type:_ _string_
+
+UpgradeOutcome describes how one attempt ended.
+
+_Validation:_
+- Enum: [Succeeded Failed Cancelled]
+
+_Appears in:_
+- [UpgradeResult](#upgraderesult)
+
+| Field | Description |
+| --- | --- |
+| `Succeeded` |  |
+| `Failed` |  |
+| `Cancelled` |  |
 
 
 #### UpgradeProgress
@@ -2756,15 +2984,16 @@ _Appears in:_
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
 | `executionID` _string_ | ExecutionID identifies the current rolling upgrade attempt.<br />It remains stable across controller restarts and changes when a retry is accepted.<br />Older in-flight upgrades can omit it until an explicit retry is accepted. |  | Optional: \{\} <br /> |
+| `inputs` _[RollingUpgradeInputs](#rollingupgradeinputs)_ | Inputs preserves the accepted request while a later edit waits in spec.<br />Older attempts can omit it. |  | Optional: \{\} <br /> |
 | `preUpgradeSnapshotJobName` _string_ | PreUpgradeSnapshotJobName identifies the successful snapshot Job for this<br />rolling upgrade. The controller can resume after Kubernetes removes the Job. |  | Optional: \{\} <br /> |
 | `targetVersion` _string_ | TargetVersion is the version being upgraded to. |  |  |
 | `fromVersion` _string_ | FromVersion is the version being upgraded from. |  |  |
 | `startedAt` _[Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.35/#time-v1-meta)_ | StartedAt is when the upgrade began. |  | Optional: \{\} <br /> |
-| `completedAt` _[Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.35/#time-v1-meta)_ | CompletedAt records when the target workload passed the final rollout checks.<br />AdminOps retains this checkpoint until the status controller publishes the target version. |  | Optional: \{\} <br /> |
-| `currentPartition` _integer_ | CurrentPartition is the current StatefulSet partition value. |  |  |
+| `completedAt` _[Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.35/#time-v1-meta)_ | CompletedAt records when the target workload passed the final rollout checks.<br />Lifecycle records this timestamp and the accepted version together before it releases the lock. |  | Optional: \{\} <br /> |
+| `currentPartition` _integer_ | CurrentPartition counts voters not yet observed Ready on the accepted revision.<br />Older controllers reported the StatefulSet partition here. |  |  |
 | `completedPods` _integer array_ | CompletedPods lists ordinals of pods that have been successfully upgraded. |  | Optional: \{\} <br /> |
-| `lastStepDownTime` _[Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.35/#time-v1-meta)_ | LastStepDownTime records when the last leader step-down was performed. |  | Optional: \{\} <br /> |
-| `failure` _[ControllerErrorStatus](#controllererrorstatus)_ | Failure is the structured rolling-upgrade failure status.<br />When Failure.Reason is non-empty, the upgrade is considered failed. |  | Optional: \{\} <br /> |
+| `lastStepDownTime` _[Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.35/#time-v1-meta)_ | LastStepDownTime records when the controller first asked the voter being<br />replaced to step down as leader. The operator clears it when that voter<br />is upgraded. |  | Optional: \{\} <br /> |
+| `failure` _[ControllerErrorStatus](#controllererrorstatus)_ | Failure is the structured rolling-upgrade failure status.<br />The upgrade has failed if Failure.Reason contains a non-whitespace character. |  | Optional: \{\} <br /> |
 
 
 #### UpgradeRequestConfig
@@ -2780,9 +3009,9 @@ _Appears in:_
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
-| `retry` _string_ | Retry requests another attempt at a failed rolling upgrade.<br />For an older attempt without an execution ID, a new value also permits<br />deletion of a matching step-down Job without checking its creation time.<br />During a target change or completion, the request only authorizes cleanup.<br />Use a non-empty value that differs from status.upgradeRequests.lastHandledRetry,<br />such as an RFC3339 timestamp. |  | MinLength: 1 <br />Optional: \{\} <br /> |
-| `promote` _string_ | Promote requests promotion of a held blue/green upgrade when changed to a<br />new non-empty value while spec.upgrade.blueGreen.autoPromote=false.<br />The operator compares this value against<br />status.upgradeRequests.lastHandledPromote and acts only when the value<br />changes. Recommended value is an RFC3339 timestamp string. |  | MinLength: 1 <br />Optional: \{\} <br /> |
-| `rollback` _string_ | Rollback requests a manual abort or rollback of the current blue/green<br />upgrade when changed to a new non-empty value.<br />The operator compares this value against<br />status.upgradeRequests.lastHandledRollback and acts only when the value<br />changes. Recommended value is an RFC3339 timestamp string. |  | MinLength: 1 <br />Optional: \{\} <br /> |
+| `retry` _string_ | Retry requests another attempt after a failed rolling upgrade or snapshot.<br />For a failed snapshot, correct the cause and set a new value. The operator<br />keeps the original upgrade target and reserves a new snapshot Job.<br />Use a non-empty value that differs from status.upgradeRequests.lastHandledRetry,<br />such as an RFC3339 timestamp. |  | MinLength: 1 <br />Optional: \{\} <br /> |
+| `promote` _string_ | Promote records a retired request. Remove it before upgrading. |  | MinLength: 1 <br />Optional: \{\} <br /> |
+| `rollback` _string_ | Rollback records a retired request. Remove it before upgrading. |  | MinLength: 1 <br />Optional: \{\} <br /> |
 
 
 #### UpgradeRequestStatus
@@ -2803,11 +3032,33 @@ _Appears in:_
 | `lastHandledRollback` _string_ | LastHandledRollback is the last observed spec.upgrade.requests.rollback<br />value that the operator has handled. |  | Optional: \{\} <br /> |
 
 
+#### UpgradeResult
+
+
+
+UpgradeResult records how one attempt ended, independently of current
+cluster health. It does not grant permission to start or retry work.
+
+
+
+_Appears in:_
+- [OpenBaoClusterStatus](#openbaoclusterstatus)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `executionID` _string_ | ExecutionID identifies the attempt within one cluster UID. A retry has<br />a new ID. |  |  |
+| `fromVersion` _string_ | FromVersion is the installed version at the start of the attempt. |  |  |
+| `targetVersion` _string_ | TargetVersion is the accepted version, even if spec.version changes. |  |  |
+| `outcome` _[UpgradeOutcome](#upgradeoutcome)_ | Outcome applies only to this attempt. |  | Enum: [Succeeded Failed Cancelled] <br /> |
+| `reason` _string_ | Reason identifies a reported failure. |  | Optional: \{\} <br /> |
+| `finishedAt` _[Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.35/#time-v1-meta)_ | FinishedAt records when the operator confirmed this outcome. |  | Optional: \{\} <br /> |
+
+
 #### ValidationHookConfig
 
 
 
-ValidationHookConfig defines a user-supplied validation Job.
+ValidationHookConfig describes a legacy BlueGreen validation Job.
 
 
 
@@ -2826,7 +3077,7 @@ _Appears in:_
 
 
 
-VerificationConfig allows defining custom health checks before promotion.
+VerificationConfig preserves legacy BlueGreen checks for existing objects.
 
 
 
@@ -2836,14 +3087,50 @@ _Appears in:_
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
 | `minSyncDuration` _string_ | MinSyncDuration ensures the Green cluster stays healthy as a non-voter<br />for at least this duration before promotion (e.g., "5m"). |  | Optional: \{\} <br /> |
-| `prePromotionHook` _[ValidationHookConfig](#validationhookconfig)_ | PrePromotionHook specifies a Job template to run before promoting Green.<br />The job must complete successfully (exit 0) for promotion to proceed.<br />If the job fails, the operator either aborts or rolls back automatically<br />when blueGreen.autoRollback.onValidationFailure is enabled; otherwise it<br />holds for manual resolution.<br />The operator assigns the hook a stable identity for each upgrade attempt.<br />It does not recreate a missing Job after Job creation is committed. |  | Optional: \{\} <br /> |
+| `prePromotionHook` _[ValidationHookConfig](#validationhookconfig)_ | PrePromotionHook records the retired validation Job template. |  | Optional: \{\} <br /> |
+
+
+#### VoterPoolIdentity
+
+
+
+VoterPoolIdentity selects the pool that serves client traffic. A strategy
+change does not rename the pool.
+
+
+
+_Appears in:_
+- [ClusterControllerState](#clustercontrollerstate)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `revision` _string_ | Revision is the suffix of the serving StatefulSet name. An empty<br />suffix selects the original StatefulSet named after the cluster. |  |  |
+
+
+#### VoterStatus
+
+
+
+VoterStatus reports the active voter pool. A missing count means Health
+could not establish it. Zero means Health observed no matching replicas.
+
+
+
+_Appears in:_
+- [OpenBaoClusterStatus](#openbaoclusterstatus)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `publishedReplicas` _integer_ | PublishedReplicas is the size of the active voter pool published to Kubernetes.<br />During a resize, this can differ from both spec.replicas and the upgrade target.<br />A missing value means the operator could not confirm the publication. |  | Minimum: 1 <br />Optional: \{\} <br /> |
+| `readyReplicas` _integer_ | ReadyReplicas counts Ready replicas reported by the active StatefulSet. |  | Optional: \{\} <br /> |
+| `updatedReplicas` _integer_ | UpdatedReplicas counts Pods on the published template, regardless of readiness. |  | Optional: \{\} <br /> |
 
 
 #### WorkloadControllerStatus
 
 
 
-WorkloadControllerStatus holds status owned by the workload controller.
+WorkloadControllerStatus records workload reconciliation progress.
 
 
 
@@ -2854,7 +3141,7 @@ _Appears in:_
 | --- | --- | --- | --- |
 | `policyRevision` _string_ | PolicyRevision identifies the last complete built-in policy bundle verified<br />or repaired successfully. This records reconciliation progress, not authorization. |  | Optional: \{\} <br /> |
 | `policyReconciliation` _[PolicyReconciliationStatus](#policyreconciliationstatus)_ | PolicyReconciliation records individual policy observations and retry scheduling. |  | Optional: \{\} <br /> |
-| `lastError` _[ControllerErrorStatus](#controllererrorstatus)_ | LastError is the last workload-controller error observed for this cluster. |  | Optional: \{\} <br /> |
+| `lastError` _[ControllerErrorStatus](#controllererrorstatus)_ | LastError records a workload reconciliation error. |  | Optional: \{\} <br /> |
 
 
 #### WorkloadHardeningConfig

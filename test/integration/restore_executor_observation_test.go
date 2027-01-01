@@ -5,8 +5,10 @@ package integration
 import (
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/go-logr/logr"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -21,6 +23,7 @@ import (
 // Supply Job-controller and kubelet observations through a real API server.
 // This test checks lifecycle decisions, not physical executor termination.
 func TestRestoreManager_WaitsForTerminalJobAndExecutorObservations(t *testing.T) {
+	t.Parallel()
 	for _, succeeded := range []bool{false, true} {
 		for _, deleting := range []bool{false, true} {
 			t.Run(fmt.Sprintf("succeeded=%t/deleting=%t", succeeded, deleting), func(t *testing.T) {
@@ -49,6 +52,12 @@ func TestRestoreManager_WaitsForTerminalJobAndExecutorObservations(t *testing.T)
 				require.NoError(t, k8sClient.Get(ctx, key, job))
 				originalJobUID := job.UID
 				if deleting {
+					// This case observes a deletion already in progress. Wait for
+					// admission to observe the previous test's policy removal
+					// before issuing the single real deletion.
+					require.EventuallyWithT(t, func(check *assert.CollectT) {
+						require.NoError(check, k8sClient.Delete(ctx, r, client.DryRunAll))
+					}, 10*time.Second, 100*time.Millisecond)
 					require.NoError(t, k8sClient.Delete(ctx, r))
 					step()
 					latest := getRestoreModelRequest(t, namespace, r.Name)

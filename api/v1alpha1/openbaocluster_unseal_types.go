@@ -265,7 +265,8 @@ type OCIKMSSealConfig struct {
 type PKCS11RuntimeConfig struct {
 	// LibraryPath sets LD_LIBRARY_PATH for the OpenBao process. Use this when
 	// the configured PKCS#11 module depends on sibling vendor libraries that
-	// are not in the image's default dynamic linker search path.
+	// are not in the image's default dynamic linker search path. Every directory
+	// must be an absolute path in the image, not in a mounted volume.
 	// +optional
 	LibraryPath string `json:"libraryPath,omitempty"`
 
@@ -289,8 +290,9 @@ type PKCS11RuntimeConfig struct {
 // spec.unseal.credentialsSecretRef.
 type PKCS11RuntimeEnvVar struct {
 	// Name is the environment variable name to expose to the OpenBao process.
-	// Names owned by OpenBao's PKCS#11 seal configuration, such as BAO_HSM_PIN,
-	// are managed by the operator and must not be configured here.
+	// Use only variables of the HSM vendor. The operator rejects variables that
+	// configure OpenBao or its container, such as BAO_HSM_PIN, and variables that
+	// select programs or libraries, such as PATH and LD_PRELOAD.
 	// +kubebuilder:validation:Pattern=`^[A-Za-z_][A-Za-z0-9_]*$`
 	Name string `json:"name"`
 
@@ -305,6 +307,7 @@ type PKCS11RuntimeEnvVar struct {
 // mounted file path for a key in spec.unseal.credentialsSecretRef.
 type PKCS11RuntimeFileEnvVar struct {
 	// Name is the environment variable name to expose to the OpenBao process.
+	// The same names are rejected as in runtime.env.
 	// +kubebuilder:validation:Pattern=`^[A-Za-z_][A-Za-z0-9_]*$`
 	Name string `json:"name"`
 
@@ -320,7 +323,8 @@ type PKCS11RuntimeFileEnvVar struct {
 // +kubebuilder:validation:XValidation:rule="(has(self.slot) && size(self.slot) > 0) || (has(self.tokenLabel) && size(self.tokenLabel) > 0)",message="spec.unseal.pkcs11.slot or spec.unseal.pkcs11.tokenLabel is required"
 // +kubebuilder:validation:XValidation:rule="!(has(self.slot) && size(self.slot) > 0 && has(self.tokenLabel) && size(self.tokenLabel) > 0)",message="spec.unseal.pkcs11.slot and spec.unseal.pkcs11.tokenLabel are mutually exclusive"
 type PKCS11SealConfig struct {
-	// Lib is the path to the PKCS#11 library provided by the HSM vendor.
+	// Lib is the path to the PKCS#11 library provided by the HSM vendor. It must
+	// be an absolute path in the image, not in a mounted volume.
 	// +kubebuilder:validation:MinLength=1
 	Lib string `json:"lib"`
 

@@ -97,13 +97,13 @@ func loadCISelection(path, sha string) (*ciSelection, error) {
 		Full: *plan.Selection.Full, Scopes: plan.Selection.Scopes, IncludePentest: *plan.Selection.IncludePentest,
 		Cases: plan.Selection.Cases,
 	}
-	for _, scope := range []string{"always", "backup", "upgrade", "hardened", "seal"} {
+	for _, scope := range []string{"always", "backup", "upgrade", "hardened", "seal", "full"} {
 		selected, exists := selection.Scopes[scope]
 		if !exists || (selection.Full && !selected) {
 			return nil, fmt.Errorf("missing or inconsistent E2E scope %q", scope)
 		}
 	}
-	if len(selection.Scopes) != 5 || (selection.Full && !selection.IncludePentest) {
+	if len(selection.Scopes) != 6 || (selection.Full && !selection.IncludePentest) {
 		return nil, fmt.Errorf("inconsistent E2E selection policy")
 	}
 	return selection, nil
@@ -250,22 +250,15 @@ func selectScenarios(
 				return githubMatrix{}, fmt.Errorf("lane %s selects scenario %s outside its full owner", row.ID, tc.ID)
 			}
 			sequence := row.UpgradeSequence
-			switch tc.ID {
-			case "rolling-consecutive-execution-identity", "idle-upgrade-strategy-switch":
+			if tc.ID == "rolling-consecutive-execution-identity" {
 				if sequence == "" {
 					sequence = upgradeversions.DefaultSequence
 				}
-				parse := upgradeversions.Parse
-				if tc.ID == "idle-upgrade-strategy-switch" {
-					parse = upgradeversions.ParseStrategySwitch
-				}
-				if _, err := parse(sequence); err != nil {
+				if _, err := upgradeversions.Parse(sequence); err != nil {
 					return githubMatrix{}, fmt.Errorf("lane %s upgrade sequence: %w", row.ID, err)
 				}
-			default:
-				if sequence != "" {
-					return githubMatrix{}, fmt.Errorf("lane %s sets an upgrade sequence for unrelated scenario %s", row.ID, tc.ID)
-				}
+			} else if sequence != "" {
+				return githubMatrix{}, fmt.Errorf("lane %s sets an upgrade sequence for unrelated scenario %s", row.ID, tc.ID)
 			}
 			key := strings.Join([]string{row.Kubernetes, row.OpenBaoImage, row.NetworkProfile, sequence, tc.ID}, "\x00")
 			if previous, exists := seen[key]; exists {

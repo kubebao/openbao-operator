@@ -19,19 +19,19 @@ func TestEvaluateOpenBaoCluster_HardenedContractViolations(t *testing.T) {
 				fixture.Configure(cluster)
 			}
 
-			violation := hardenedcontract.EvaluateOpenBaoCluster(cluster)
+			violation := hardenedcontract.EvaluateSpec(&cluster.Spec)
 			if fixture.RuntimeRule == "" {
 				if violation != nil {
-					t.Fatalf("EvaluateOpenBaoCluster() = %#v, want nil", violation)
+					t.Fatalf("EvaluateSpec() = %#v, want nil", violation)
 				}
 				return
 			}
 			if violation == nil {
-				t.Fatalf("EvaluateOpenBaoCluster() = nil, want rule %q", fixture.RuntimeRule)
+				t.Fatalf("EvaluateSpec() = nil, want rule %q", fixture.RuntimeRule)
 			}
 			if violation.Reason != constants.ReasonSecurityViolation || violation.Rule != fixture.RuntimeRule {
 				t.Fatalf(
-					"EvaluateOpenBaoCluster() = %#v, want SecurityViolation rule %q",
+					"EvaluateSpec() = %#v, want SecurityViolation rule %q",
 					violation,
 					fixture.RuntimeRule,
 				)

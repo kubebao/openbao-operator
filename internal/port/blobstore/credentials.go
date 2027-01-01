@@ -35,7 +35,6 @@ func EffectiveS3Region(targetRegion, credentialRegion string) string {
 const (
 	SecretKeyAccessKeyID     = "accessKeyId"
 	SecretKeySecretAccessKey = "secretAccessKey"
-	SecretKeySessionToken    = "sessionToken"
 	SecretKeyRegion          = "region"
 	SecretKeyCACert          = "caCert"
 )

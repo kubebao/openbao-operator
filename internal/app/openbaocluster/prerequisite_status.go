@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 
-	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
@@ -18,144 +17,54 @@ import (
 func (a *Applications) ReconcilePrerequisiteConditions(
 	ctx context.Context,
 	cluster *openbaov1alpha1.OpenBaoCluster,
+	state *StatusState,
 ) {
-	applyAPIServerNetworkStatus(ctx, a.config.StatusIntegration, cluster)
-	applyTLSStatus(ctx, a.config.StatusDependencies, cluster)
-	applyACMEIntegrationStatus(ctx, a.config.StatusIntegration, cluster)
-	applyACMECacheStatus(ctx, a.config.StatusDependencies, cluster)
-	applyAuditFileStorageStatus(ctx, a.config.StatusDependencies, cluster)
-	applyGatewayIntegrationStatus(ctx, a.config.StatusIntegration, cluster)
-	applyIngressIntegrationStatus(ctx, a.config.StatusIntegration, cluster)
-	applyBackupConfigurationStatus(ctx, a.config.StatusDependencies, cluster)
-	applyCloudUnsealIdentityStatus(ctx, a.config.StatusDependencies, cluster)
-}
+	deps := a.config.StatusDependencies
+	integrations := a.config.StatusIntegration
+	statusops.APIServerNetworkReady.Apply(cluster, EvaluateAPIServerNetwork(ctx, integrations, cluster))
+	statusops.TLSReady.Apply(cluster, statusops.EvaluateTLSReadiness(ctx, deps.Reader, cluster))
 
-func applyAPIServerNetworkStatus(
-	ctx context.Context,
-	deps StatusIntegrationDependencies,
-	cluster *openbaov1alpha1.OpenBaoCluster,
-) {
-	result := EvaluateAPIServerNetwork(ctx, deps, cluster)
-	statusops.ApplyAPIServerNetworkReadyCondition(cluster, statusops.ConditionResult{
-		Status:  result.Status,
-		Reason:  result.Reason,
-		Message: result.Message,
-	})
-}
-
-func applyTLSStatus(
-	ctx context.Context,
-	deps StatusDependencies,
-	cluster *openbaov1alpha1.OpenBaoCluster,
-) {
-	statusops.ApplyTLSReadyCondition(cluster, statusops.EvaluateTLSReadiness(ctx, deps.Reader, cluster))
-}
-
-func applyACMEIntegrationStatus(
-	ctx context.Context,
-	deps StatusIntegrationDependencies,
-	cluster *openbaov1alpha1.OpenBaoCluster,
-) {
-	if !portopenbao.UsesACMEMode(cluster) {
-		removePrerequisiteCondition(cluster, openbaov1alpha1.ConditionACMEIntegrationReady)
-		return
+	if portopenbao.UsesACMEMode(cluster) {
+		statusops.ACMEIntegrationReady.Apply(cluster, EvaluateACMEIntegration(ctx, integrations, cluster))
+	} else {
+		statusops.ACMEIntegrationReady.Remove(cluster)
+	}
+	if cache, applies := state.EvaluateACMECacheReadiness(ctx, deps.Reader, cluster); applies {
+		statusops.ACMECacheReady.Apply(cluster, cache)
+	} else {
+		statusops.ACMECacheReady.Remove(cluster)
+	}
+	if storage, applies := statusops.EvaluateAuditFileStorageReadiness(ctx, deps.Reader, cluster); applies {
+		statusops.AuditFileStorageReady.Apply(cluster, storage)
+	} else {
+		statusops.AuditFileStorageReady.Remove(cluster)
 	}
 
-	result := EvaluateACMEIntegration(ctx, deps, cluster)
-	statusops.ApplyACMEIntegrationReadyCondition(cluster, statusops.ConditionResult{
-		Status:  result.Status,
-		Reason:  result.Reason,
-		Message: result.Message,
-	})
+	if gateway := cluster.Spec.Gateway; gateway != nil && gateway.Enabled {
+		statusops.GatewayIntegrationReady.Apply(cluster, EvaluateGatewayIntegration(ctx, integrations, cluster))
+	} else {
+		statusops.GatewayIntegrationReady.Remove(cluster)
+	}
+	if ingress := cluster.Spec.Ingress; ingress != nil && ingress.Enabled {
+		statusops.IngressIntegrationReady.Apply(cluster, EvaluateIngressIntegration(ctx, integrations, cluster))
+	} else {
+		statusops.IngressIntegrationReady.Remove(cluster)
+	}
+
+	if cluster.Spec.Backup != nil {
+		result, err := EvaluateBackupConfiguration(ctx, deps.Reader, cluster)
+		if err != nil {
+			result = unknownPrerequisite("evaluate backup Job prerequisites", err)
+		}
+		statusops.BackupConfigurationReady.Apply(cluster, result)
+	} else {
+		statusops.BackupConfigurationReady.Remove(cluster)
+	}
+	applyCloudUnsealIdentityStatus(ctx, deps, cluster)
 }
 
-func applyACMECacheStatus(
-	ctx context.Context,
-	deps StatusDependencies,
-	cluster *openbaov1alpha1.OpenBaoCluster,
-) {
-	result, applicable := statusops.EvaluateACMECacheReadiness(ctx, deps.Reader, cluster)
-	if !applicable {
-		removePrerequisiteCondition(cluster, openbaov1alpha1.ConditionACMECacheReady)
-		return
-	}
-	statusops.ApplyACMECacheReadyCondition(cluster, result)
-}
-
-func applyAuditFileStorageStatus(
-	ctx context.Context,
-	deps StatusDependencies,
-	cluster *openbaov1alpha1.OpenBaoCluster,
-) {
-	result, applicable := statusops.EvaluateAuditFileStorageReadiness(ctx, deps.Reader, cluster)
-	if !applicable {
-		removePrerequisiteCondition(cluster, openbaov1alpha1.ConditionAuditFileStorageReady)
-		return
-	}
-	statusops.ApplyAuditFileStorageReadyCondition(cluster, result)
-}
-
-func applyGatewayIntegrationStatus(
-	ctx context.Context,
-	deps StatusIntegrationDependencies,
-	cluster *openbaov1alpha1.OpenBaoCluster,
-) {
-	if cluster.Spec.Gateway == nil || !cluster.Spec.Gateway.Enabled {
-		removePrerequisiteCondition(cluster, openbaov1alpha1.ConditionGatewayIntegrationReady)
-		return
-	}
-
-	result := EvaluateGatewayIntegration(ctx, deps, cluster)
-	statusops.ApplyGatewayIntegrationReadyCondition(cluster, statusops.ConditionResult{
-		Status:  result.Status,
-		Reason:  result.Reason,
-		Message: result.Message,
-	})
-}
-
-func applyIngressIntegrationStatus(
-	ctx context.Context,
-	deps StatusIntegrationDependencies,
-	cluster *openbaov1alpha1.OpenBaoCluster,
-) {
-	if cluster.Spec.Ingress == nil || !cluster.Spec.Ingress.Enabled {
-		removePrerequisiteCondition(cluster, openbaov1alpha1.ConditionIngressIntegrationReady)
-		return
-	}
-
-	result := EvaluateIngressIntegration(ctx, deps, cluster)
-	statusops.ApplyIngressIntegrationReadyCondition(cluster, statusops.ConditionResult{
-		Status:  result.Status,
-		Reason:  result.Reason,
-		Message: result.Message,
-	})
-}
-
-func applyBackupConfigurationStatus(
-	ctx context.Context,
-	deps StatusDependencies,
-	cluster *openbaov1alpha1.OpenBaoCluster,
-) {
-	if cluster.Spec.Backup == nil {
-		removePrerequisiteCondition(cluster, openbaov1alpha1.ConditionBackupConfigurationReady)
-		return
-	}
-
-	result, err := EvaluateBackupConfiguration(ctx, deps.Reader, cluster)
-	if err != nil {
-		statusops.ApplyBackupConfigurationReadyCondition(cluster, statusops.ConditionResult{
-			Status:  metav1.ConditionUnknown,
-			Reason:  constants.ReasonUnknown,
-			Message: fmt.Sprintf("Failed to evaluate backup Job prerequisites: %v", err),
-		})
-		return
-	}
-
-	statusops.ApplyBackupConfigurationReadyCondition(cluster, statusops.ConditionResult{
-		Status:  result.Status,
-		Reason:  result.Reason,
-		Message: result.Message,
-	})
+func unknownPrerequisite(action string, err error) statusops.ConditionResult {
+	return statusops.ConditionResult{Status: metav1.ConditionUnknown, Reason: constants.ReasonUnknown, Message: fmt.Sprintf("Failed to %s: %v", action, err)}
 }
 
 func applyCloudUnsealIdentityStatus(
@@ -165,40 +74,20 @@ func applyCloudUnsealIdentityStatus(
 ) {
 	result, applicable, err := EvaluateCloudUnsealIdentity(ctx, deps.Reader, cluster)
 	if !applicable {
-		removePrerequisiteCondition(cluster, openbaov1alpha1.ConditionCloudUnsealIdentityReady)
+		statusops.CloudUnsealIdentityReady.Remove(cluster)
 		return
 	}
-
 	if err != nil {
-		statusops.ApplyCloudUnsealIdentityReadyCondition(cluster, statusops.ConditionResult{
-			Status:  metav1.ConditionUnknown,
-			Reason:  constants.ReasonUnknown,
-			Message: fmt.Sprintf("Failed to evaluate cloud KMS unseal identity prerequisites: %v", err),
-		})
+		statusops.CloudUnsealIdentityReady.Apply(cluster, unknownPrerequisite("evaluate cloud KMS unseal identity prerequisites", err))
 		return
 	}
-
-	recreate, recreateRequired, err := statusops.EvaluateAzureWorkloadIdentityStatefulSets(ctx, deps.Reader, cluster)
-	if err != nil {
-		statusops.ApplyCloudUnsealIdentityReadyCondition(cluster, statusops.ConditionResult{
-			Status:  metav1.ConditionUnknown,
-			Reason:  constants.ReasonUnknown,
-			Message: fmt.Sprintf("Failed to inspect OpenBao StatefulSets for the Azure workload identity token projection: %v", err),
-		})
-		return
+	recreate, required, err := statusops.EvaluateAzureWorkloadIdentityStatefulSets(ctx, deps.Reader, cluster)
+	switch {
+	case err != nil:
+		statusops.CloudUnsealIdentityReady.Apply(cluster, unknownPrerequisite("inspect OpenBao StatefulSets for the Azure workload identity token projection", err))
+	case required:
+		statusops.CloudUnsealIdentityReady.Apply(cluster, recreate)
+	default:
+		statusops.CloudUnsealIdentityReady.Apply(cluster, statusops.ConditionResult{Status: result.Status, Reason: result.Reason, Message: result.Message})
 	}
-	if recreateRequired {
-		statusops.ApplyCloudUnsealIdentityReadyCondition(cluster, recreate)
-		return
-	}
-
-	statusops.ApplyCloudUnsealIdentityReadyCondition(cluster, statusops.ConditionResult{
-		Status:  result.Status,
-		Reason:  result.Reason,
-		Message: result.Message,
-	})
-}
-
-func removePrerequisiteCondition(cluster *openbaov1alpha1.OpenBaoCluster, conditionType openbaov1alpha1.ConditionType) {
-	meta.RemoveStatusCondition(&cluster.Status.Conditions, string(conditionType))
 }

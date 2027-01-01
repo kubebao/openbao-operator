@@ -30,7 +30,7 @@ type checkedRemoval struct {
 	before, after func()
 }
 
-func (r *checkedRemoval) PrepareScaleDown(
+func (r *checkedRemoval) RemoveVoterForScaleDown(
 	ctx context.Context, _ logr.Logger, _ *api.OpenBaoCluster, _ string, from, _ int32, check func(context.Context) error,
 ) (bool, error) {
 	if r.peers < from {
@@ -50,10 +50,10 @@ func (r *checkedRemoval) PrepareScaleDown(
 	return true, nil
 }
 
-func (r *checkedRemoval) PrepareReadReplicaScaleDown(
+func (r *checkedRemoval) RemoveReadReplicaForScaleDown(
 	ctx context.Context, logger logr.Logger, c *api.OpenBaoCluster, name string, from, to int32, check func(context.Context) error,
 ) error {
-	_, err := r.PrepareScaleDown(ctx, logger, c, name, from, to, check)
+	_, err := r.RemoveVoterForScaleDown(ctx, logger, c, name, from, to, check)
 	return err
 }
 

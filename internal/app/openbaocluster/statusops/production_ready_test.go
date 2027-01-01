@@ -11,7 +11,9 @@ import (
 	"k8s.io/utils/ptr"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
+	"github.com/kubebao/openbao-operator/internal/platform/admission"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
+	"github.com/kubebao/openbao-operator/internal/platform/hardenedcontract"
 )
 
 func TestEvaluateProductionReady(t *testing.T) {
@@ -477,11 +479,40 @@ func TestEvaluateProductionReady(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			status, reason, _ := evaluateProductionReady(tt.cluster, true, "", tt.unsafeAdmission)
-			assert.Equal(t, tt.wantStatus, status)
-			assert.Equal(t, tt.wantReason, reason)
+			policies := &admission.Status{OverallReady: true, UnsafeMode: tt.unsafeAdmission}
+			got := (&StatusState{}).evaluateProductionReady(tt.cluster, policies, hardenedcontract.EvaluateSpec(&tt.cluster.Spec))
+			assert.Equal(t, tt.wantStatus, got.Status)
+			assert.Equal(t, tt.wantReason, got.Reason)
 		})
 	}
+}
+
+func TestProductionReadyRequiresHealthyVotersWithAuditStorage(t *testing.T) {
+	cluster := newProductionReadyHardenedCluster()
+	cluster.Spec.Replicas = 3
+	cluster.Spec.AuditFileStorage = &openbaov1alpha1.AuditFileStorageConfig{
+		Mode: openbaov1alpha1.AuditFileStorageModeManagedPVC, Size: "5Gi",
+	}
+	cluster.Status.Conditions = []metav1.Condition{
+		{Type: string(AuditFileStorageReady), Status: metav1.ConditionTrue},
+		{Type: string(openbaov1alpha1.ConditionDegraded), Status: metav1.ConditionTrue},
+	}
+	s := &StatusState{}
+	s.PublishedReplicas = 3
+	s.ReadyReplicas = ptr.To(int32(3))
+	check := func(want metav1.ConditionStatus) {
+		t.Helper()
+		got := s.evaluateProductionReady(cluster, nil, nil)
+		assert.Equal(t, want, got.Status, got.Message)
+	}
+	check(metav1.ConditionFalse) // Storage and Pod readiness can outlive a bootstrap error.
+	cluster.Status.Conditions[1].Status = metav1.ConditionFalse
+	check(metav1.ConditionTrue)
+	s.ReadyReplicas = nil
+	check(metav1.ConditionFalse)
+	s.ReadyReplicas = ptr.To(int32(1))
+	s.PublishedReplicas = 1
+	check(metav1.ConditionFalse)
 }
 
 func newProductionReadyHardenedCluster() *openbaov1alpha1.OpenBaoCluster {
@@ -595,13 +626,7 @@ func TestHardenedSecurityContextWeakensPodSecurity(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			cluster := &openbaov1alpha1.OpenBaoCluster{
-				Spec: openbaov1alpha1.OpenBaoClusterSpec{
-					SecurityContext: tt.securityContext,
-				},
-			}
-
-			assert.Equal(t, tt.want, hardenedSecurityContextWeakensPodSecurity(cluster))
+			assert.Equal(t, tt.want, hardenedSecurityContextWeakensPodSecurity(tt.securityContext))
 		})
 	}
 }

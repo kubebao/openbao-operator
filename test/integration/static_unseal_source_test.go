@@ -64,6 +64,7 @@ func TestVAP_OpenBaoCluster_StaticUnsealSourceIsImmutable(t *testing.T) {
 }
 
 func TestStaticUnsealSourceSurvivesLostRecords(t *testing.T) {
+	t.Parallel()
 	c := newControllerClient(t)
 	for _, tt := range []struct {
 		name string

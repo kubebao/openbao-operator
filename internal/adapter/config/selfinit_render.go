@@ -13,16 +13,16 @@ import (
 	platformsemver "github.com/kubebao/openbao-operator/internal/platform/semver"
 	portauth "github.com/kubebao/openbao-operator/internal/port/auth"
 	"github.com/kubebao/openbao-operator/internal/port/initmanager"
+	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 	"github.com/zclconf/go-cty/cty"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 )
 
-type autopilotRequestConfig struct {
-	CleanupDeadServers             bool   `json:"cleanup_dead_servers"`
-	DeadServerLastContactThreshold string `json:"dead_server_last_contact_threshold"`
-	MinQuorum                      int    `json:"min_quorum"`
-	ServerStabilizationTime        string `json:"server_stabilization_time"`
-}
+const (
+	autopilotRequestName = "configure-autopilot"
+	autopilotRequestPath = "sys/storage/raft/autopilot/configuration"
+)
 
 // UsesStaticJWTKeys reports whether self-init will publish jwt_validation_pubkeys.
 // Use the same selection as the renderer, including fresh restore targets.
@@ -89,12 +89,12 @@ func RenderSelfInitHCL(cluster *openbaov1alpha1.OpenBaoCluster, bootstrapConfig 
 	// Render user self-init requests if enabled
 	if cluster.Spec.SelfInit != nil && cluster.Spec.SelfInit.Enabled {
 		requests := cluster.Spec.SelfInit.Requests
-		if !hasRequest(requests, "configure-autopilot") {
+		if !hasAutopilotRequest(requests) {
 			req, err := defaultAutopilotRequest()
 			if err != nil {
 				return nil, fmt.Errorf("failed to create default autopilot request: %w", err)
 			}
-			requests = append(requests, req)
+			requests = append(requests[:len(requests):len(requests)], req)
 		}
 
 		if err := renderSelfInitStanzas(body, requests); err != nil {
@@ -113,7 +113,7 @@ func validateSelfInitRequestVersion(cluster *openbaov1alpha1.OpenBaoCluster) err
 		if len(request.Headers) == 0 && request.When == nil && len(request.DataFrom) == 0 {
 			continue
 		}
-		supported, err := platformsemver.AtLeast(cluster.Spec.Version, 2, 6, 0)
+		supported, err := platformsemver.AtLeast(portworkload.RollingInputsFor(cluster).Version, 2, 6, 0)
 		if err != nil {
 			return fmt.Errorf("validate self-init request version: %w", err)
 		}
@@ -198,9 +198,13 @@ func hasRequestPath(requests []openbaov1alpha1.SelfInitRequest, path string) boo
 	return false
 }
 
-func hasRequest(requests []openbaov1alpha1.SelfInitRequest, name string) bool {
+func hasAutopilotRequest(requests []openbaov1alpha1.SelfInitRequest) bool {
 	for _, req := range requests {
-		if req.Name == name {
+		if req.Name == autopilotRequestName {
+			return true
+		}
+		if strings.Trim(req.Path, "/") == autopilotRequestPath && (req.Operation == openbaov1alpha1.SelfInitOperationUpdate ||
+			req.Operation == openbaov1alpha1.SelfInitOperationCreate || req.Operation == openbaov1alpha1.SelfInitOperationPatch) {
 			return true
 		}
 	}
@@ -208,20 +212,15 @@ func hasRequest(requests []openbaov1alpha1.SelfInitRequest, name string) bool {
 }
 
 func defaultAutopilotRequest() (openbaov1alpha1.SelfInitRequest, error) {
-	data, err := json.Marshal(autopilotRequestConfig{
-		CleanupDeadServers:             true,
-		DeadServerLastContactThreshold: "24h",
-		MinQuorum:                      3,
-		ServerStabilizationTime:        "10s",
-	})
+	data, err := json.Marshal(portopenbao.BootstrapAutopilot())
 	if err != nil {
 		return openbaov1alpha1.SelfInitRequest{}, err
 	}
 
 	return openbaov1alpha1.SelfInitRequest{
-		Name:      "configure-autopilot",
+		Name:      autopilotRequestName,
 		Operation: openbaov1alpha1.SelfInitOperationUpdate,
-		Path:      "sys/storage/raft/autopilot/configuration",
+		Path:      autopilotRequestPath,
 		Data: &apiextensionsv1.JSON{
 			Raw: data,
 		},

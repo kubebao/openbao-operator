@@ -190,10 +190,9 @@ func TestRollingUpgradeClusterEnablesPublicService(t *testing.T) {
 		namespace: "perf-test",
 		runID:     "rolling-probe",
 		opts: Config{
-			UpgradeFromVersion:   "2.6.1",
-			UpgradeFromImage:     "ghcr.io/openbao/openbao:2.6.1",
-			UpgradeExecutorImage: "ghcr.io/kubebao/openbao-operator-upgrade:dev",
-			ConfigInitImage:      "ghcr.io/kubebao/openbao-operator-config-init:dev",
+			UpgradeFromVersion: "2.6.1",
+			UpgradeFromImage:   "ghcr.io/openbao/openbao:2.6.1",
+			ConfigInitImage:    "ghcr.io/kubebao/openbao-operator-config-init:dev",
 		},
 	}
 
@@ -203,9 +202,6 @@ func TestRollingUpgradeClusterEnablesPublicService(t *testing.T) {
 	}
 	if cluster.Spec.Service.Type != "" {
 		t.Fatalf("public service type = %q, want operator default", cluster.Spec.Service.Type)
-	}
-	if cluster.Spec.Upgrade == nil || cluster.Spec.Upgrade.Image != native.opts.UpgradeExecutorImage {
-		t.Fatalf("upgrade config = %#v, want executor image %q", cluster.Spec.Upgrade, native.opts.UpgradeExecutorImage)
 	}
 	if cluster.Spec.Replicas != 3 {
 		t.Fatalf("replicas = %d, want 3", cluster.Spec.Replicas)

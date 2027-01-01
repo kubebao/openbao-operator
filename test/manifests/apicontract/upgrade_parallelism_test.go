@@ -13,7 +13,7 @@ import (
 )
 
 // A manifest classification alone does not make Ginkgo serialize shared
-// controller mutations or Gateway API installation. Check the runtime decorators.
+// controller mutations. Check the runtime decorators.
 func TestUpgradeParallelismPreservesSerialMutators(t *testing.T) {
 	root := repositoryRoot(t)
 	data, err := os.ReadFile(filepath.Join(root, "test/e2e/suites.yaml"))
@@ -30,7 +30,10 @@ func TestUpgradeParallelismPreservesSerialMutators(t *testing.T) {
 		} `yaml:"suites"`
 	}
 	require.NoError(t, yaml.Unmarshal(data, &manifest))
-	for id, nodes := range map[string]int{"upgrade-rolling": 2, "upgrade-bluegreen-core": 2, "upgrade-operation-lock": 1} {
+	for _, lane := range manifest.Lanes {
+		require.NotEqual(t, "upgrade-bluegreen-core", lane.ID, "retired strategy has no test lane")
+	}
+	for id, nodes := range map[string]int{"upgrade-rolling": 2} {
 		found := false
 		for _, lane := range manifest.Lanes {
 			if lane.ID == id {
@@ -40,7 +43,7 @@ func TestUpgradeParallelismPreservesSerialMutators(t *testing.T) {
 		}
 		require.True(t, found, id)
 	}
-	for _, id := range []string{"upgrade-operation-lock", "upgrade-gateway"} {
+	for _, id := range []string{"manager-resilience"} {
 		found := false
 		for _, suite := range manifest.Suites {
 			if suite.ID != id {
@@ -49,14 +52,14 @@ func TestUpgradeParallelismPreservesSerialMutators(t *testing.T) {
 			found = true
 			require.Equal(t, "serial", suite.Isolation, id)
 			for _, file := range suite.Files {
-				assertSerialDescribe(t, filepath.Join(root, file), id == "upgrade-operation-lock")
+				assertSerialDescribe(t, filepath.Join(root, file))
 			}
 		}
 		require.True(t, found, id)
 	}
 }
 
-func assertSerialDescribe(t *testing.T, path string, ordered bool) {
+func assertSerialDescribe(t *testing.T, path string) {
 	t.Helper()
 	file, err := parser.ParseFile(token.NewFileSet(), path, nil, 0)
 	require.NoError(t, err)
@@ -84,9 +87,6 @@ func assertSerialDescribe(t *testing.T, path string, ordered bool) {
 					}
 				}
 				require.True(t, decorators["Serial"], "%s must retain the worker barrier", path)
-				if ordered {
-					require.True(t, decorators["Ordered"], "%s must preserve operation-lock case order", path)
-				}
 			}
 		}
 	}
