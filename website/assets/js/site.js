@@ -136,6 +136,29 @@
     });
   });
 
+  const markdownButton = document.querySelector('[data-markdown-copy]');
+  const markdownLink = document.querySelector('[data-markdown-link]');
+  if (markdownButton && markdownLink && navigator.clipboard?.writeText) {
+    markdownButton.hidden = false;
+    const message = markdownButton.parentElement.querySelector('[role="status"]');
+    markdownButton.addEventListener('click', async () => {
+      markdownButton.disabled = true;
+      message.textContent = 'Copying…';
+      try {
+        const response = await fetch(markdownLink.href);
+        if (!response.ok) throw new Error('Markdown unavailable');
+        const text = await response.text();
+        if (!text.startsWith('# ')) throw new Error('Unexpected document');
+        await navigator.clipboard.writeText(text);
+        message.textContent = 'Copied';
+      } catch {
+        message.textContent = 'Copy failed. Open the Markdown link and copy the page manually.';
+      } finally {
+        markdownButton.disabled = false;
+      }
+    });
+  }
+
   const dialog = document.querySelector('[data-search-dialog]');
   const input = dialog?.querySelector('[data-search-input]');
   const results = dialog?.querySelector('[data-search-results]');

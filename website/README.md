@@ -37,6 +37,25 @@ The build:
 With a full Git history, the build uses each page's last commit date at the pinned revision.
 In a shallow clone, extracted pages show the reading time and omit the Git date.
 
+## Check the manual formats
+
+Hugo renders each manual page as HTML and as `index.md` from the same versioned source. The root
+`/llms.txt` lists the available operator versions. Each manual has a task index under its own prefix,
+such as `/docs/llms.txt` or `/next/docs/llms.txt`. Indexes link to canonical pages and exclude redirects.
+The HTML link and the copy button use the same file. Viewing Markdown requires no JavaScript.
+
+After `make docs-build`, check the output in `website/public/`.
+
+1. Choose a version in `llms.txt`. Follow its index to a task and confirm the release label and canonical
+   URL. For Next, check the unreleased warning. Follow a link in the procedure and verify the version.
+2. Compare the HTML article and Markdown side by side. Check step order, warnings, code indentation and
+   the boundaries between observations and writes. Preserve the exact text of every command.
+3. Test the task from the HTML page with the keyboard. Check both the Markdown link and copy action.
+   Without clipboard access or JavaScript, the link must still work.
+
+When adding a shortcode, provide a plain-text rendering in `layouts/shortcodes/` for the `Handbook` output.
+Keep generated files out of the source tree.
+
 ## Version policy
 
 | Route | Source |

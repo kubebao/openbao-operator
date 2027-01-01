@@ -42,6 +42,10 @@ prerequisites, warnings, or explanations.
   with an imperative.
 - Introduce each command with its action and effect, explain placeholders such as `<namespace>` before the command,
   and state the observable result after it.
+- End a copyable block before the reader must inspect output or decide whether to proceed. Keep checks labeled
+  `inspect` or `verify` free of cluster mutations. Put optional watches in a separate block and explain how to stop them.
+- For asynchronous operations, identify the request and its current observation. Check the live workload and the
+  affected client operation separately. Explain how to handle a lost response before suggesting another submission.
 - Make examples complete for the task they claim. Label partial manifests and policies as fragments.
 - Keep commands safe to paste after substitution. Avoid commands that overwrite operator-owned resources, expose
   credentials, or imply that a destructive operation is reversible.
@@ -96,6 +100,8 @@ reproducible evidence.
 - Use `aliases` when you move a page, so the old URL keeps working.
 - Add every page to the line's navigation file: `data/navigation.yaml` for `next`, or `data/navigation_<line>.yaml`
   for a stable line. `make docs-build` rejects pages missing from navigation and sidebar links that cross versions.
+- Keep prerequisites, warnings, command boundaries and release information in both HTML and Markdown.
+  Check the [rendered formats](README.md#check-the-manual-formats) when editing a shortcode or layout.
 - Layouts must work without JavaScript for content and navigation, with keyboard access, visible focus, and unique
   element IDs.
 

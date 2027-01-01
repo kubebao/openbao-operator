@@ -61,7 +61,29 @@ source = "release-lines/data"
 target = "data"
 
 [outputs]
-home = ["HTML", "JSON"]
+home = ["HTML", "JSON", "LLMS"]
+
+[outputFormats.Handbook]
+mediaType = "text/markdown"
+baseName = "index"
+isPlainText = true
+permalinkable = false
+
+[outputFormats.LLMS]
+mediaType = "text/plain"
+baseName = "llms"
+isPlainText = true
+permalinkable = false
+
+[[cascade]]
+outputs = ["HTML", "Handbook", "LLMS"]
+[cascade.target]
+path = "/docs"
+
+[[cascade]]
+outputs = ["HTML", "Handbook"]
+[cascade.target]
+path = "/docs/**"
 
 [markup]
   [markup.goldmark]

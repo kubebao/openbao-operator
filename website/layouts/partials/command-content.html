@@ -1,0 +1,17 @@
+{{- $content := . -}}
+{{- $indent := "" -}}
+{{- $foundContent := false -}}
+{{- range split $content "\n" -}}
+  {{- if and (not $foundContent) (ne (strings.TrimSpace .) "") -}}
+    {{- $foundContent = true -}}
+    {{- $matches := findRE `^[ \t]*` . 1 -}}
+    {{- if gt (len $matches) 0 -}}
+      {{- $indent = index $matches 0 -}}
+    {{- end -}}
+  {{- end -}}
+{{- end -}}
+{{- if ne $indent "" -}}
+  {{- $content = replaceRE (printf `(?m)^%s` $indent) "" $content -}}
+{{- end -}}
+{{- $content = strings.TrimSpace $content -}}
+{{- return (dict "code" $content "indent" $indent) -}}

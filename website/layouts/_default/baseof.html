@@ -9,6 +9,12 @@
     {{ if eq site.Version.Name "next" }}<meta name="robots" content="noindex,follow">{{ end }}
     <title>{{ if not .IsHome }}{{ .Title }} · {{ end }}{{ if not site.Version.IsDefault }}{{ (index hugo.Data.version_lines site.Version.Name).label }} · {{ end }}{{ site.Title }}</title>
     <link rel="canonical" href="{{ .Permalink }}">
+    {{ with .OutputFormats.Get "Handbook" }}
+    <link rel="alternate" type="text/markdown" href="{{ .Permalink }}">
+    <link rel="describedby" type="text/plain" href="{{ ((site.GetPage "/docs").OutputFormats.Get "LLMS").Permalink }}">
+    {{ else with .OutputFormats.Get "LLMS" }}
+    <link rel="describedby" type="text/plain" href="{{ .Permalink }}">
+    {{ end }}
     <link rel="icon" type="image/png" sizes="512x512" href="{{ "img/brand/kubebao-github-avatar.png" | relURL }}">
     {{ $styles := resources.Get "css/site.css" | minify | fingerprint }}
     <link rel="stylesheet" href="{{ $styles.RelPermalink }}" integrity="{{ $styles.Data.Integrity }}">
@@ -18,6 +24,14 @@
   <body class="{{ if .IsHome }}is-home{{ else if eq .Section "docs" }}is-doc has-doc-sidebar{{ else }}is-global{{ end }}">
     <a class="skip-link" href="#main-content">Skip to content</a>
     {{ partial "header.html" . }}
+    <noscript>
+      <nav class="fallback-nav" aria-label="Browse this manual">
+        {{ range partial "line-navigation.html" . }}
+          {{ with $.Site.GetPage (printf "/%s" .url) }}<a href="{{ .RelPermalink }}">{{ .Title }}</a>{{ end }}
+        {{ end }}
+        {{ partial "version-switcher.html" . }}
+      </nav>
+    </noscript>
     <button class="nav-scrim" type="button" aria-label="Close navigation" data-nav-close></button>
     {{ block "body" . }}{{ end }}
     {{ partial "search.html" . }}

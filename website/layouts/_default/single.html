@@ -17,6 +17,7 @@
             {{ end }}
           {{ end }}
           <p class="page-meta">{{ if not $updated.IsZero }}Updated {{ $updated.Format "2 January 2006" }} · {{ end }}{{ .ReadingTime }} min read</p>
+          {{ partial "article-formats.html" . }}
         </header>
         {{ partial "mobile-toc.html" . }}
         <div class="article-content">
