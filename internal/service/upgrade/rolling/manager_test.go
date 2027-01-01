@@ -543,7 +543,7 @@ func TestReconcile_ReleasesStaleUpgradeLockWhenUpgradeIsIdle(t *testing.T) {
 			if cluster.Status.OperationLock != nil {
 				t.Fatalf("expected in-memory operation lock to be released, got %+v", cluster.Status.OperationLock)
 			}
-			if waitingForRetry && !upgrade.UpgradeFailed(cluster.Status.Upgrade) {
+			if waitingForRetry && !cluster.Status.Upgrade.Failed() {
 				t.Fatal("waiting for retry must preserve failed upgrade progress")
 			}
 		})

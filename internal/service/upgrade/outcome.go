@@ -40,8 +40,8 @@ func recordExecution(status *api.OpenBaoClusterStatus, progress *api.UpgradeProg
 		result.ExecutionID = parsed.Attempt
 	}
 	switch {
-	case UpgradeFailed(progress):
-		result.Outcome, result.Reason = api.UpgradeFailed, UpgradeFailureReason(progress)
+	case progress.Failed():
+		result.Outcome, result.Reason = api.UpgradeFailed, progress.FailureReason()
 		result.FinishedAt = UpgradeFailureAt(progress).DeepCopy()
 	case progress.CompletedAt != nil && status.CurrentVersion == progress.TargetVersion:
 		result.Outcome, result.FinishedAt = api.UpgradeSucceeded, progress.CompletedAt.DeepCopy()

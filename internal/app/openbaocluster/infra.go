@@ -192,14 +192,14 @@ func (r *infraReconciler) reconcile(ctx context.Context, logger logr.Logger, clu
 		if voters.sts == nil || string(voters.sts.UID) != accepted.VoterUID {
 			return recon.Result{}, fmt.Errorf("cannot verify the authorized voter pool")
 		}
-		if cluster.Status.Upgrade.CompletedAt != nil || cluster.Status.Upgrade.Failure != nil && upgrade.PendingRetry(cluster) == "" {
+		if cluster.Status.Upgrade.CompletedAt != nil || cluster.Status.Upgrade.Failed() && upgrade.PendingRetry(cluster) == "" {
 			return recon.Result{}, nil
 		}
 		actual, err := portworkload.RollingTarget(voters.sts)
 		if err != nil {
 			return recon.Result{}, err
 		}
-		if cluster.Status.Upgrade.Failure == nil && portworkload.PublishedVoterTarget(cluster, voters.sts, actual) {
+		if !cluster.Status.Upgrade.Failed() && portworkload.PublishedVoterTarget(cluster, voters.sts, actual) {
 			return recon.Result{}, errors.Join(r.verifyPublishedImages(ctx, logger, cluster, accepted), r.repairPoolConfigs(ctx, cluster))
 		}
 	}

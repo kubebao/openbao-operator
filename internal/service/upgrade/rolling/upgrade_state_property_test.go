@@ -78,7 +78,7 @@ func permittedAction(cluster *openbaov1alpha1.OpenBaoCluster, action upgradeActi
 		}
 		return action == upgradeStart
 	}
-	failed := upgrade.UpgradeFailed(progress)
+	failed := progress.Failed()
 	if progress.TargetVersion != cluster.Spec.Version {
 		if progress.ExecutionID == "" {
 			return action == upgradeRetarget

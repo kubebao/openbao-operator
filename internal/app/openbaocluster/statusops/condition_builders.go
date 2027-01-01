@@ -11,7 +11,6 @@ import (
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
-	"github.com/kubebao/openbao-operator/internal/service/upgrade"
 )
 
 // buildAvailableCondition builds the Available condition based on replica counts.
@@ -67,11 +66,11 @@ func buildDegradedCondition(
 		}
 	}
 
-	if upgrade.UpgradeFailed(status.Upgrade) {
+	if status.Upgrade.Failed() {
 		return metav1.Condition{
 			Type:    string(openbaov1alpha1.ConditionDegraded),
 			Status:  metav1.ConditionTrue,
-			Reason:  upgrade.UpgradeFailureReason(status.Upgrade),
+			Reason:  status.Upgrade.FailureReason(),
 			Message: buildRollingUpgradeFailedMessage(status.Upgrade),
 		}
 	}

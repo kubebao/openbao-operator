@@ -14,7 +14,7 @@ const upgradeRequestRetryFieldPath = "spec.upgrade.requests.retry"
 
 func upgradePhase(status *openbaov1alpha1.OpenBaoClusterStatus) openbaov1alpha1.ClusterPhase {
 	switch {
-	case upgrade.UpgradeFailed(status.Upgrade):
+	case status.Upgrade.Failed():
 		return openbaov1alpha1.ClusterPhaseFailed
 	case status.Upgrade != nil || status.RollingPreparation() != nil:
 		return openbaov1alpha1.ClusterPhaseUpgrading
@@ -29,9 +29,9 @@ func buildUpgradingCondition(status *openbaov1alpha1.OpenBaoClusterStatus) metav
 	rolling := status.Upgrade
 	preparation := status.RollingPreparation()
 	switch {
-	case upgrade.UpgradeFailed(rolling):
+	case rolling.Failed():
 		cond.Status = metav1.ConditionFalse
-		cond.Reason = upgrade.UpgradeFailureReason(rolling)
+		cond.Reason = rolling.FailureReason()
 		cond.Message = buildRollingUpgradeFailedMessage(rolling)
 	case rolling != nil:
 		from, to := rollingVersionRange(rolling)

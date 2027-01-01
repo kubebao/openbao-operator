@@ -107,6 +107,18 @@ func scaleDownResumeClusterChanges() []scaleDownResumeClusterChange {
 	}
 }
 
+func TestScaleDownDetectsRollingFailureChanges(t *testing.T) {
+	r := &infraReconciler{}
+	c := &openbaov1alpha1.OpenBaoCluster{}
+	c.Status.Upgrade = &openbaov1alpha1.UpgradeProgress{}
+	before := r.scaleDownDecision(c)
+	c.Status.Upgrade.Failure = &openbaov1alpha1.ControllerErrorStatus{}
+	empty := r.scaleDownDecision(c)
+	require.NotEqual(t, before, empty)
+	c.Status.Upgrade.Failure.Reason = "PodNotReady"
+	require.NotEqual(t, empty, r.scaleDownDecision(c))
+}
+
 func TestScaleDownResumeClusterDecision(t *testing.T) {
 	for _, readReplica := range []bool{false, true} {
 		for _, during := range []bool{false, true} {

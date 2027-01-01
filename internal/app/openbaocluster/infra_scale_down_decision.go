@@ -30,7 +30,7 @@ type scaleDownDecision struct {
 	currentVersion, fromVersion, targetVersion, startedAt string
 	executionID                                           string
 	inputs                                                openbaov1alpha1.RollingUpgradeInputs
-	hasInputs, failed, completed                          bool
+	hasInputs, hasFailure, failed, completed              bool
 }
 
 func (r *infraReconciler) scaleDownDecision(cluster *openbaov1alpha1.OpenBaoCluster) scaleDownDecision {
@@ -45,7 +45,9 @@ func (r *infraReconciler) scaleDownDecision(cluster *openbaov1alpha1.OpenBaoClus
 	if rolling := cluster.Status.Upgrade; rolling != nil {
 		decision.rolling, decision.fromVersion, decision.targetVersion = true, rolling.FromVersion, rolling.TargetVersion
 		decision.executionID = rolling.ExecutionID
-		decision.failed, decision.completed = rolling.Failure != nil, rolling.CompletedAt != nil
+		// Invalidate a stale observation when the object appears or its reason becomes nonblank.
+		decision.hasFailure, decision.failed = rolling.Failure != nil, rolling.Failed()
+		decision.completed = rolling.CompletedAt != nil
 		if rolling.Inputs != nil {
 			decision.inputs, decision.hasInputs = *rolling.Inputs, true
 		}

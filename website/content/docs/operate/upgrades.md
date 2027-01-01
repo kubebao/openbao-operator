@@ -220,7 +220,8 @@ and voter count. The operator can apply the correction and replace the unavailab
 
 ## Recover a held rolling failure
 
-Fix the cause recorded in `status.upgrade.failure`. Set `spec.upgrade.requests.retry` to a new value.
+The operator marks a rolling upgrade as failed when `status.upgrade.failure.reason` contains a
+non-whitespace character. Fix the reported cause, then set `spec.upgrade.requests.retry` to a new value.
 The following command uses the current UTC time for the request.
 
 {{< command label="apply" title="Retry a rolling upgrade" >}}

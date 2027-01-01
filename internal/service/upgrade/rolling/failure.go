@@ -27,8 +27,8 @@ func (m *Manager) recordUpgradeFailure(
 ) {
 	// A timeout or a rejected step-down can already have set the local
 	// failure. Only the persisted checkpoint says whether we reported it.
-	firstFailure := !upgrade.UpgradeFailed(observed)
-	if !upgrade.UpgradeFailed(cluster.Status.Upgrade) {
+	firstFailure := !observed.Failed()
+	if !cluster.Status.Upgrade.Failed() {
 		core.SetUpgradeFailed(&cluster.Status, defaultReason, defaultMessage)
 	}
 	failure := cluster.Status.Upgrade.Failure
@@ -71,7 +71,7 @@ func (m *Manager) failureCheckpointSaved(ctx context.Context, cluster *openbaov1
 }
 
 func sameFailureCheckpoint(cluster, live *openbaov1alpha1.OpenBaoCluster) bool {
-	if cluster.UID == "" || live.UID != cluster.UID || !upgrade.UpgradeFailed(cluster.Status.Upgrade) {
+	if cluster.UID == "" || live.UID != cluster.UID || !cluster.Status.Upgrade.Failed() {
 		return false
 	}
 	// Compare the API representation. metav1.Time loses fractional seconds

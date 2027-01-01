@@ -111,7 +111,7 @@ type RollingInputs struct {
 // RollingInputsFor returns the accepted target during execution. Legacy
 // checkpoints need the original request, and retries validate the new request.
 func RollingInputsFor(c *openbaov1alpha1.OpenBaoCluster) RollingInputs {
-	if p := c.Status.Upgrade; p != nil && p.ExecutionID != "" && p.Inputs != nil && p.CompletedAt == nil && p.Failure == nil {
+	if p := c.Status.Upgrade; p != nil && p.ExecutionID != "" && p.Inputs != nil && p.CompletedAt == nil && !p.Failed() {
 		return RollingInputs{p.TargetVersion, *p.Inputs}
 	}
 	return RollingInputs{c.Spec.Version, openbaov1alpha1.RollingUpgradeInputs{

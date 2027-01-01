@@ -23,7 +23,7 @@ func acceptRetry(cluster, obj *openbaov1alpha1.OpenBaoCluster, retryRequest, exe
 	if retryAcknowledged(obj, retryRequest) {
 		return nil
 	}
-	if !upgrade.UpgradeFailed(expected) || !equality.Semantic.DeepEqual(current, expected) {
+	if !expected.Failed() || !equality.Semantic.DeepEqual(current, expected) {
 		return rollingAttemptChanged()
 	}
 	if err := upgrade.RecordRetry(cluster.Status.UpgradeRequests, &obj.Status, retryRequest); err != nil {

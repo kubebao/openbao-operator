@@ -17,6 +17,7 @@ import (
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 )
 
 const (
@@ -55,6 +56,25 @@ func voterTemplateFixture(t *testing.T) (*Manager, *openbaov1alpha1.OpenBaoClust
 	c := fake.NewClientBuilder().WithScheme(testScheme).WithObjects(objects...).Build()
 	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(sts), sts))
 	return NewManager(c, testScheme, "").WithRaftMembershipReader(observer), cluster, sts, observer
+}
+
+func TestApprovedTargetRequiresUnfailedAttempt(t *testing.T) {
+	_, c, sts, _ := voterTemplateFixture(t)
+	sts.Spec.UpdateStrategy = appsv1.StatefulSetUpdateStrategy{Type: appsv1.OnDeleteStatefulSetStrategyType}
+	source, err := portworkload.RollingTarget(sts)
+	require.NoError(t, err)
+	c.Status.OperationLock = &openbaov1alpha1.OperationLockStatus{Operation: openbaov1alpha1.ClusterOperationUpgrade, Holder: constants.UpgradeLockHolder}
+	c.Status.Upgrade = &openbaov1alpha1.UpgradeProgress{
+		ExecutionID: "attempt", FromVersion: c.Status.CurrentVersion,
+		Inputs: &openbaov1alpha1.RollingUpgradeInputs{
+			TransitionHash: "accepted", VoterUID: string(sts.UID), VoterSource: source, VoterTarget: "next", Replicas: *sts.Spec.Replicas,
+		},
+		Failure: &openbaov1alpha1.ControllerErrorStatus{Reason: " \t"},
+	}
+	spec := StatefulSetSpec{Pool: constants.LabelValueOpenBaoWorkloadPoolVoter, RollingTarget: "next", Replicas: *sts.Spec.Replicas}
+	require.True(t, spec.approvedTarget(c, sts))
+	c.Status.Upgrade.Failure.Reason = "PodNotReady"
+	require.False(t, spec.approvedTarget(c, sts))
 }
 
 func TestVoterTemplateRolloutDoesNotAdvanceWhilePausedOrInBreakGlass(t *testing.T) {

@@ -160,7 +160,7 @@ func (m *Manager) execute(ctx context.Context, logger logr.Logger, cluster *open
 	}
 	if decision.action != upgradeIdle {
 		logger.Info("Selected rolling upgrade action", "action", decision.action,
-			"failureReason", upgrade.UpgradeFailureReason(cluster.Status.Upgrade),
+			"failureReason", cluster.Status.Upgrade.FailureReason(),
 			"retryRequestField", upgrade.RequestRetryFieldPath)
 	}
 	if result, done, err := m.ensureUpgradeLock(ctx, logger, cluster, decision.action); done {

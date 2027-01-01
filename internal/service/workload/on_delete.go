@@ -62,7 +62,7 @@ func (spec StatefulSetSpec) approvedTarget(c *api.OpenBaoCluster, existing *apps
 	}
 	lock, p := c.Status.OperationLock, c.Status.Upgrade
 	if lock == nil || lock.Operation != api.ClusterOperationUpgrade || lock.Holder != constants.UpgradeLockHolder ||
-		p.Failure != nil || p.CompletedAt != nil || p.FromVersion != c.Status.CurrentVersion || p.ExecutionID == "" {
+		p.Failed() || p.CompletedAt != nil || p.FromVersion != c.Status.CurrentVersion || p.ExecutionID == "" {
 		return false
 	}
 	if spec.Pool == constants.LabelValueOpenBaoWorkloadPoolReadReplica {

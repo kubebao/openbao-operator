@@ -129,6 +129,7 @@ func TestPublishedUpgradeVerifiesAcceptedImagesUnderLivePolicy(t *testing.T) {
 	c.Status.Upgrade = &api.UpgradeProgress{ExecutionID: "active", TargetVersion: c.Spec.Version, Inputs: &api.RollingUpgradeInputs{
 		TransitionHash: "transition", VoterUID: string(sts.UID), VoterTarget: digest, ResolvedImage: image, ResolvedInitImage: helper, Image: image, Replicas: *sts.Spec.Replicas,
 	}}
+	c.Status.Upgrade.Failure = &api.ControllerErrorStatus{Reason: " \t"}
 	c.Spec.Version, c.Spec.Image, c.Spec.InitContainer.Image = "2.6.5", "unavailable:2.6.5", "unavailable:init"
 	c.Spec.ImageVerification = &api.ImageVerificationConfig{Enabled: true, FailurePolicy: "Block", PublicKey: "test-key"}
 	c.Spec.OperatorImageVerification = c.Spec.ImageVerification.DeepCopy()

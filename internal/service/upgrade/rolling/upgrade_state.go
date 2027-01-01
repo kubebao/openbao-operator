@@ -43,12 +43,12 @@ func decideUpgrade(cluster *openbaov1alpha1.OpenBaoCluster) upgradeDecision {
 		// An older checkpoint without the inputs cannot authorize a different
 		// publication. A failed operation must be repaired at its own version.
 		decision.action = upgradeHoldTarget
-		if upgrade.UpgradeFailed(progress) {
+		if progress.Failed() {
 			decision.action = upgradeWaitForRetry
 		}
 	case target != progress.TargetVersion:
 		decision.action = upgradeRetarget
-	case !upgrade.UpgradeFailed(progress):
+	case !progress.Failed():
 		decision.action = upgradeResume
 	case retry != "":
 		decision.action = upgradeRetry

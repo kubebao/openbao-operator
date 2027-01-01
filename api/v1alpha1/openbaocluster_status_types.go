@@ -17,6 +17,8 @@ limitations under the License.
 package v1alpha1
 
 import (
+	"strings"
+
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 )
@@ -120,6 +122,19 @@ type UpgradeProgress struct {
 	// +nullable
 	// +kubebuilder:validation:Nullable
 	Failure *ControllerErrorStatus `json:"failure,omitempty"`
+}
+
+// FailureReason returns the rolling failure reason without surrounding whitespace.
+func (p *UpgradeProgress) FailureReason() string {
+	if p == nil || p.Failure == nil {
+		return ""
+	}
+	return strings.TrimSpace(p.Failure.Reason)
+}
+
+// Failed reports whether the attempt has a nonblank failure reason.
+func (p *UpgradeProgress) Failed() bool {
+	return p.FailureReason() != ""
 }
 
 // ControllerErrorStatus describes an error that Health can report in cluster conditions.

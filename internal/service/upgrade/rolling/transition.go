@@ -96,7 +96,7 @@ func (m *Manager) reconcileTransition(ctx context.Context, logger logr.Logger, c
 		return wait, m.retryTransition(ctx, c, decision.retryRequest)
 	}
 	p := c.Status.Upgrade
-	if p.Failure != nil || p.CompletedAt != nil || p.ExecutionID == "" || p.FromVersion != c.Status.CurrentVersion || p.StartedAt == nil {
+	if p.Failed() || p.CompletedAt != nil || p.ExecutionID == "" || p.FromVersion != c.Status.CurrentVersion || p.StartedAt == nil {
 		return wait, rollingAttemptChanged()
 	}
 	before := p.DeepCopy()
@@ -105,7 +105,7 @@ func (m *Manager) reconcileTransition(ctx context.Context, logger logr.Logger, c
 		return wait, err
 	}
 	result, err := m.advanceTransition(ctx, logger, c)
-	if p.Failure != nil {
+	if p.Failed() {
 		m.recordUpgradeFailure(ctx, logger, c, before, p.Failure.Reason, p.Failure.Message, "Failed to persist step-down failure")
 		return wait, err
 	}
@@ -268,7 +268,7 @@ func (m *Manager) liveAuthorization(ctx context.Context, c *api.OpenBaoCluster) 
 	if err != nil {
 		return nil, err
 	}
-	if !core.IsUpgradeOperationLockHeldByUs(live.Status.OperationLock) || !live.Status.Initialized || live.Status.Upgrade.Failure != nil ||
+	if !core.IsUpgradeOperationLockHeldByUs(live.Status.OperationLock) || !live.Status.Initialized || live.Status.Upgrade.Failed() ||
 		live.Status.Upgrade.CompletedAt != nil || time.Since(live.Status.Upgrade.StartedAt.Time) > rollingReadinessDeadline(live) {
 		return nil, portworkload.ErrVoterRolloutWaiting
 	}
