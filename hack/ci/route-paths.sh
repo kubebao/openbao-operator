@@ -136,7 +136,7 @@ if changed_matches '^(internal/service/upgrade/|cmd/controller/check_upgrade\.go
   changed_matches '^internal/port/workload/(upgrade_compatibility|revision|strategy|topology|voter_rollout)\.go$' ||
   changed_matches '^test/e2e/(framework/|helpers/)' ||
   changed_matches '^test/e2e/(e2e_suite_test|e2e_versions|operator_helpers|pod_finalizer_test|Upgrade_[^/]*_test|upgrade_fixture|upgrade_probe_observation_test|upgradeversions/versions)\.go$' ||
-  changed_matches '^test/e2e/upgrade_(gateway|rolling_execution|snapshot|strategies)_test\.go$' ||
+  changed_matches '^test/e2e/upgrade_(rolling_execution|snapshot|strategies)_test\.go$' ||
   changed_matches_file 'hack/ci/e2e-lifecycle-paths.txt' ||
   changed_matches_file 'hack/ci/e2e-execution-paths.txt' ||
   changed_matches_file 'hack/ci/e2e-selection-paths.txt'; then
