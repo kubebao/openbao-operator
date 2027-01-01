@@ -74,12 +74,12 @@ func TestAcquireAndReleaseUpgradeOperationLock(t *testing.T) {
 		WithReturnManagedFields().
 		Build()
 
-	lock, err := AcquireUpgradeLockWithReader(t.Context(), nil, k8sClient, logr.Discard(), cluster, "starting upgrade")
+	lock, err := AcquireUpgradeLockWithReaderIf(t.Context(), nil, k8sClient, logr.Discard(), cluster, "starting upgrade", nil)
 	if err != nil {
-		t.Fatalf("AcquireUpgradeLockWithReader() unexpected error: %v", err)
+		t.Fatalf("AcquireUpgradeLockWithReaderIf() unexpected error: %v", err)
 	}
 	if lock.Blocked || cluster.Status.OperationLock == nil {
-		t.Fatal("AcquireUpgradeLockWithReader() did not acquire the upgrade lock")
+		t.Fatal("AcquireUpgradeLockWithReaderIf() did not acquire the upgrade lock")
 	}
 	if cluster.Status.OperationLock.Holder != UpgradeOperationLockHolder {
 		t.Fatalf("lock holder=%q, want %q", cluster.Status.OperationLock.Holder, UpgradeOperationLockHolder)
@@ -140,15 +140,15 @@ func TestAcquireUpgradeLockBlocked(t *testing.T) {
 		WithObjects(cluster).
 		Build()
 
-	result, err := AcquireUpgradeLockWithReader(context.Background(), nil, k8sClient, logr.Discard(), cluster, "starting upgrade")
+	result, err := AcquireUpgradeLockWithReaderIf(context.Background(), nil, k8sClient, logr.Discard(), cluster, "starting upgrade", nil)
 	if err != nil {
-		t.Fatalf("AcquireUpgradeLockWithReader() unexpected error: %v", err)
+		t.Fatalf("AcquireUpgradeLockWithReaderIf() unexpected error: %v", err)
 	}
 	if !result.Blocked {
-		t.Fatal("AcquireUpgradeLockWithReader() Blocked=false, want true")
+		t.Fatal("AcquireUpgradeLockWithReaderIf() Blocked=false, want true")
 	}
 	if !IsOperationLockHeld(result.LockErr) {
-		t.Fatalf("AcquireUpgradeLockWithReader() lockErr=%v, want held lock error", result.LockErr)
+		t.Fatalf("AcquireUpgradeLockWithReaderIf() lockErr=%v, want held lock error", result.LockErr)
 	}
 }
 
@@ -198,7 +198,7 @@ func TestUpgradeOperationLockRequiresCluster(t *testing.T) {
 		{
 			name: "acquire nil cluster",
 			invoke: func() error {
-				_, err := AcquireUpgradeLockWithReader(context.Background(), nil, nil, logr.Discard(), nil, "message")
+				_, err := AcquireUpgradeLockWithReaderIf(context.Background(), nil, nil, logr.Discard(), nil, "message", nil)
 				return err
 			},
 			wantErr: "cluster is required",

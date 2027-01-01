@@ -160,7 +160,7 @@ func TestRollingCompletionResumesAfterRestoreReleasesLock(t *testing.T) {
 
 func requireRollingUpgradeLock(t *testing.T, controller client.Client, cluster *api.OpenBaoCluster) {
 	t.Helper()
-	lock, err := core.AcquireUpgradeLockWithReader(ctx, k8sClient, controller, logr.Discard(), cluster, "upgrade")
+	lock, err := core.AcquireUpgradeLockWithReaderIf(ctx, k8sClient, controller, logr.Discard(), cluster, "upgrade", nil)
 	require.NoError(t, err)
 	require.False(t, lock.Blocked)
 }

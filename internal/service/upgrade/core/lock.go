@@ -43,19 +43,6 @@ func IsUpgradeOperationLockHeldByUs(lock *openbaov1alpha1.OperationLockStatus) b
 	return upgradeOperationLock.IsHeldBy(lock)
 }
 
-// AcquireUpgradeLockWithReader acquires the upgrade lock and emits the common
-// audit event shape for success and lock contention using a dedicated reader.
-func AcquireUpgradeLockWithReader(
-	ctx context.Context,
-	reader client.Reader,
-	c client.Client,
-	logger logr.Logger,
-	cluster *openbaov1alpha1.OpenBaoCluster,
-	message string,
-) (LockAcquireResult, error) {
-	return AcquireUpgradeLockWithReaderIf(ctx, reader, c, logger, cluster, message, nil)
-}
-
 // AcquireUpgradeLockWithReaderIf rechecks the caller's checkpoint before
 // each optimistic acquisition and keeps the normal upgrade audit events.
 func AcquireUpgradeLockWithReaderIf(
