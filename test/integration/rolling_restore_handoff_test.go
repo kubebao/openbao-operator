@@ -15,6 +15,7 @@ import (
 
 	api "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/app/openbaocluster/adminopsstatus"
+	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	operatorerrors "github.com/kubebao/openbao-operator/internal/platform/errors"
 	"github.com/kubebao/openbao-operator/internal/port/adminops"
 	"github.com/kubebao/openbao-operator/internal/service/opslifecycle"
@@ -105,7 +106,7 @@ func TestRollingCompletionResumesAfterRestoreReleasesLock(t *testing.T) {
 	// Exercise lock takeover and release without running a restore executor.
 	lock := opslifecycle.OperationLock{Operation: api.ClusterOperationRestore, Holder: "restore"}
 	require.NoError(t, opslifecycle.AcquireWithReader(ctx, k8sClient, controller, cluster, lock,
-		opslifecycle.AcquireOptions{Force: true}))
+		opslifecycle.AcquireOptions{ForceIf: core.IsUpgradeOperationLockHeldByUs}))
 	reconcile := func() error {
 		t.Helper()
 		key := client.ObjectKeyFromObject(cluster)
@@ -115,7 +116,7 @@ func TestRollingCompletionResumesAfterRestoreReleasesLock(t *testing.T) {
 		result, err := manager.Reconcile(ctx, logr.Discard(), cluster)
 		require.NoError(t, k8sClient.Get(ctx, key, cluster))
 		if err == nil && cluster.Status.Upgrade != nil {
-			require.Positive(t, result.RequeueAfter)
+			require.Equal(t, constants.RequeueShort, result.RequeueAfter)
 		}
 		return err
 	}

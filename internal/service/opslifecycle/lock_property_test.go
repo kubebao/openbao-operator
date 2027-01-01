@@ -96,7 +96,7 @@ func TestHeldErrorClassificationProperties(t *testing.T) {
 	})
 }
 
-func TestPhaseAndRequeueProperties(t *testing.T) {
+func TestPhaseTransitionProperties(t *testing.T) {
 	t.Parallel()
 
 	rapid.Check(t, func(rt *rapid.T) {
@@ -123,23 +123,6 @@ func TestPhaseAndRequeueProperties(t *testing.T) {
 		got["new_field"] = "new-value"
 		if !stringMapsEqual(fields, fieldsBefore) {
 			t.Fatalf("phaseTransitionFields() mutated input: got %+v want %+v", fields, fieldsBefore)
-		}
-
-		retryClass := retryClassGenerator().Draw(rt, "retry_class")
-		delay := RequeueDelay(retryClass)
-		switch retryClass {
-		case RetryClassLockContention, RetryClassProgressPoll:
-			if delay != requeueShort {
-				t.Fatalf("RequeueDelay(%q) = %s, want %s", retryClass, delay, requeueShort)
-			}
-		case RetryClassStandard:
-			if delay != requeueStandard {
-				t.Fatalf("RequeueDelay(%q) = %s, want %s", retryClass, delay, requeueStandard)
-			}
-		default:
-			if delay != requeueStandard {
-				t.Fatalf("RequeueDelay(%q) = %s, want default %s", retryClass, delay, requeueStandard)
-			}
 		}
 	})
 }
@@ -168,16 +151,6 @@ func fieldKeyGenerator() *rapid.Generator[string] {
 		proptest.Identifier(),
 		rapid.SampledFrom([]string{"phase_from", "phase_to", "cluster_name", "restore_name", "operation"}),
 	)
-}
-
-func retryClassGenerator() *rapid.Generator[RetryClass] {
-	return rapid.SampledFrom([]RetryClass{
-		RetryClassLockContention,
-		RetryClassProgressPoll,
-		RetryClassStandard,
-		"",
-		RetryClass("unknown"),
-	})
 }
 
 func copyStringMap(input map[string]string) map[string]string {

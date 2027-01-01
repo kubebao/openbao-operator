@@ -134,7 +134,7 @@ func TestOperationLockStaleReleaseDoesNotClearForcedReplacement(t *testing.T) {
 		k8sClient,
 		forceCaller,
 		replacement,
-		opslifecycle.AcquireOptions{Message: "forced restore", Force: true},
+		opslifecycle.AcquireOptions{Message: "forced restore", ForceIf: owner.IsHeldBy},
 	); err != nil {
 		t.Fatalf("force replacement operation lock: %v", err)
 	}

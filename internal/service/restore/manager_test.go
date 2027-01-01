@@ -872,7 +872,7 @@ func TestHandleValidating_SetsActionableOperationLockWaitMessage(t *testing.T) {
 
 	result, err := mgr.handleValidating(context.Background(), testLogger(), restore)
 	require.NoError(t, err)
-	assert.True(t, result.RequeueAfter > 0)
+	assert.Equal(t, constants.RequeueShort, result.RequeueAfter)
 
 	updated := &openbaov1alpha1.OpenBaoRestore{}
 	require.NoError(t, k8sClient.Get(context.Background(), types.NamespacedName{Name: "test-restore", Namespace: "default"}, updated))

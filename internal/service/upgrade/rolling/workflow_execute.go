@@ -10,7 +10,6 @@ import (
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	"github.com/kubebao/openbao-operator/internal/platform/logging"
 	recon "github.com/kubebao/openbao-operator/internal/platform/reconcile"
-	"github.com/kubebao/openbao-operator/internal/service/opslifecycle"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade/core"
 )
@@ -23,7 +22,7 @@ func (m *Manager) finishPublishedUpgrade(
 	// Completion can resume before normal lock acquisition. Keep the
 	// checkpoint while another operation owns the installation.
 	if lock := cluster.Status.OperationLock; lock != nil && !core.IsUpgradeOperationLockHeldByUs(lock) {
-		return recon.Result{RequeueAfter: opslifecycle.RequeueDelay(opslifecycle.RetryClassLockContention)}, nil
+		return recon.Result{RequeueAfter: constants.RequeueShort}, nil
 	}
 	progress := cluster.Status.Upgrade
 	if cluster.Status.CurrentVersion != progress.TargetVersion {

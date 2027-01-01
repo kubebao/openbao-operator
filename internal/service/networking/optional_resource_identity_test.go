@@ -237,8 +237,7 @@ func TestOptionalResourceCleanupErrors(t *testing.T) {
 				}
 				if apierrors.IsForbidden(tt.want) || apierrors.IsConflict(tt.want) {
 					require.NotErrorIs(t, err, operatorerrors.ErrPermanentConfig)
-					requeue, _ := operatorerrors.ShouldRequeue(err)
-					require.True(t, requeue)
+					require.False(t, operatorerrors.IsPermanent(err))
 				}
 			})
 		}

@@ -24,7 +24,6 @@ type OperationLock struct {
 // AcquireOptions configures how lock acquisition should behave.
 type AcquireOptions struct {
 	Message string
-	Force   bool
 	// Backup reserves the Job together with backup ownership.
 	Backup *openbaov1alpha1.BackupOperationState
 	// Check validates the operation's checkpoint on the fresh cluster before
@@ -146,7 +145,7 @@ func acquire(status *openbaov1alpha1.OpenBaoClusterStatus, lock OperationLock, o
 		if current.AcquiredAt == nil {
 			current.AcquiredAt = &now
 		}
-	case opts.Force || (opts.ForceIf != nil && opts.ForceIf(current)):
+	case opts.ForceIf != nil && opts.ForceIf(current):
 		result.Forced = true
 		status.OperationLock = newOperationLockStatus(lock, opts.Message, now)
 	default:

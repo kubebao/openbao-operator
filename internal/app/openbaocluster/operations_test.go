@@ -129,6 +129,11 @@ func TestOperationErrorsAndRetry(t *testing.T) {
 			wantErrContains: "status patch failed",
 		},
 		{
+			name:            "unknown errors reach controller backoff",
+			reconcilerErr:   errors.New("unknown failure"),
+			wantErrContains: "unknown failure",
+		},
+		{
 			name:            "permanent error returns original error",
 			reconcilerErr:   operatorerrors.WrapPermanentConfig(errors.New("invalid setting")),
 			wantErrContains: "invalid setting",

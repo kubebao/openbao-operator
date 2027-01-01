@@ -808,77 +808,31 @@ func TestIsPermanent(t *testing.T) {
 	}
 }
 
-func TestShouldRequeue(t *testing.T) {
-	tests := []struct {
-		name        string
-		err         error
-		wantRequeue bool
-		wantAfter   time.Duration
+func TestTransientDelay(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		err  error
+		want time.Duration
 	}{
-		{
-			name:        "nil error",
-			err:         nil,
-			wantRequeue: false,
-			wantAfter:   0,
-		},
-		{
-			name:        "transient connection",
-			err:         ErrTransientConnection,
-			wantRequeue: true,
-			wantAfter:   5 * time.Second,
-		},
-		{
-			name:        "transient K8s API",
-			err:         ErrTransientKubernetesAPI,
-			wantRequeue: true,
-			wantAfter:   5 * time.Second,
-		},
-		{
-			name:        "transient cluster state",
-			err:         ErrTransientClusterState,
-			wantRequeue: true,
-			wantAfter:   5 * time.Second,
-		},
-		{
-			name:        "connection refused",
-			err:         newConnectionRefusedError(),
-			wantRequeue: true,
-			wantAfter:   5 * time.Second,
-		},
-		{
-			name:        "rate limit",
-			err:         newTooManyRequestsError(),
-			wantRequeue: true,
-			wantAfter:   5 * time.Second,
-		},
-		{
-			name:        "permanent config",
-			err:         ErrPermanentConfig,
-			wantRequeue: false,
-			wantAfter:   0,
-		},
-		{
-			name:        "permanent prerequisites missing",
-			err:         ErrPermanentPrerequisitesMissing,
-			wantRequeue: false,
-			wantAfter:   0,
-		},
-		{
-			name:        "unknown error",
-			err:         errors.New("unknown error"),
-			wantRequeue: true,
-			wantAfter:   0,
-		},
-	}
-
-	for _, tt := range tests {
+		{"nil", nil, 0},
+		{"transient connection", ErrTransientConnection, 5 * time.Second},
+		{"transient K8s API", ErrTransientKubernetesAPI, 5 * time.Second},
+		{"transient cluster state", ErrTransientClusterState, 5 * time.Second},
+		{"connection refused", newConnectionRefusedError(), 5 * time.Second},
+		{"rate limit", newTooManyRequestsError(), 5 * time.Second},
+		{"overload", ErrTransientRemoteOverloaded, 15 * time.Second},
+		{"overload precedes convergence", errors.Join(ErrTransientClusterState, ErrTransientRemoteOverloaded), 15 * time.Second},
+		{"connection precedes overload", errors.Join(ErrTransientRemoteOverloaded, ErrTransientConnection), 5 * time.Second},
+		{"permanent config", ErrPermanentConfig, 0},
+		{"permanent prerequisites missing", ErrPermanentPrerequisitesMissing, 0},
+		{"unknown error", errors.New("unknown error"), 0},
+	} {
 		t.Run(tt.name, func(t *testing.T) {
-			gotRequeue, gotAfter := ShouldRequeue(tt.err)
-			if gotRequeue != tt.wantRequeue {
-				t.Errorf("ShouldRequeue() requeue = %v, want %v", gotRequeue, tt.wantRequeue)
+			if got := TransientDelay(tt.err); got != tt.want {
+				t.Errorf("TransientDelay() = %v, want %v", got, tt.want)
 			}
-			if gotAfter != tt.wantAfter {
-				t.Errorf("ShouldRequeue() after = %v, want %v", gotAfter, tt.wantAfter)
+			if IsTransient(tt.err) != (tt.want > 0) {
+				t.Errorf("unexpected transient classification for %v", tt.err)
 			}
 		})
 	}

@@ -22,7 +22,7 @@ func TestActiveRetentionBlocksFreshOperationAcquisitionAfterLockCleared(t *testi
 				Active: &api.BackupRetentionRun{Name: "retention"},
 			}}
 			c := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&api.OpenBaoCluster{}).WithObjects(live).Build()
-			err := AcquireWithReader(t.Context(), c, c, stale, OperationLock{Holder: "new-operation", Operation: operation}, AcquireOptions{Force: true})
+			err := AcquireWithReader(t.Context(), c, c, stale, OperationLock{Holder: "new-operation", Operation: operation}, AcquireOptions{})
 			require.True(t, IsLockHeld(err), "%v", err)
 			require.Nil(t, stale.Status.OperationLock)
 		})

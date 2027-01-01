@@ -217,14 +217,8 @@ func workloadResultForError(
 		}
 	}
 
-	if operatorerrors.IsTransient(err) {
-		shouldRequeue, requeueAfter := operatorerrors.ShouldRequeue(err)
-		if shouldRequeue {
-			if requeueAfter > 0 {
-				return recon.Result{RequeueAfter: requeueAfter}, true
-			}
-			return recon.Result{RequeueAfter: workloadRequeueShort(policy)}, true
-		}
+	if delay := operatorerrors.TransientDelay(err); delay > 0 {
+		return recon.Result{RequeueAfter: delay}, true
 	}
 
 	return recon.Result{}, false

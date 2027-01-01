@@ -135,7 +135,7 @@ func (m *Manager) acquireOperationLock(ctx context.Context, logger logr.Logger, 
 			if statusErr := m.patchStatus(ctx, restore, original); statusErr != nil {
 				return nil, false, nil, fmt.Errorf("failed to patch restore status after lock contention: %w", statusErr)
 			}
-			result := ctrl.Result{RequeueAfter: opslifecycle.RequeueDelay(opslifecycle.RetryClassLockContention)}
+			result := ctrl.Result{RequeueAfter: constants.RequeueShort}
 			return nil, false, &result, nil
 		}
 		return nil, false, nil, fmt.Errorf("failed to acquire cluster operation lock: %w", err)

@@ -12,7 +12,6 @@ import (
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	recon "github.com/kubebao/openbao-operator/internal/platform/reconcile"
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
-	"github.com/kubebao/openbao-operator/internal/service/opslifecycle"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade/core"
 )
@@ -98,7 +97,7 @@ func (m *Manager) handleBlockedUpgradeLock(
 
 	if cluster.Status.Upgrade == nil {
 		logger.Info("Upgrade blocked by operation lock", "error", lockErr.Error())
-		return recon.Result{RequeueAfter: opslifecycle.RequeueDelay(opslifecycle.RetryClassLockContention)}, nil
+		return recon.Result{RequeueAfter: constants.RequeueShort}, nil
 	}
 
 	m.recordUpgradeFailure(

@@ -75,13 +75,8 @@ func (o *Operations) Reconcile(ctx context.Context, logger logr.Logger, cluster 
 			return pass.next, nil
 		}
 	}
-	if operatorerrors.IsTransient(err) {
-		if retry, delay := operatorerrors.ShouldRequeue(err); retry {
-			if delay <= 0 {
-				delay = constants.RequeueShort
-			}
-			return recon.Result{RequeueAfter: delay}, nil
-		}
+	if delay := operatorerrors.TransientDelay(err); delay > 0 {
+		return recon.Result{RequeueAfter: delay}, nil
 	}
 	return pass.next, err
 }

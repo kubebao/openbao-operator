@@ -120,7 +120,7 @@ func (m *Manager) handleBackupReservationError(
 	logging.LogAuditEvent(logger, logging.EventOperationLockBlocked, fields)
 	m.emitWarningEvent(cluster, ReasonOperationLockBlocked, "Backup blocked by operation lock: %v", err)
 	logger.Info("Backup blocked by operation lock", "error", err.Error())
-	return recon.Result{RequeueAfter: opslifecycle.RequeueDelay(opslifecycle.RetryClassStandard)}, nil
+	return recon.Result{RequeueAfter: constants.RequeueStandard}, nil
 }
 
 func (m *Manager) releaseBackupLock(

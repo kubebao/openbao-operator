@@ -180,8 +180,7 @@ func TestCiliumAPIServerDisableRetriesForbiddenCleanup(t *testing.T) {
 			err = m.ensureCiliumAPIServerPolicy(context.Background(), logr.Discard(), cluster)
 			require.True(t, apierrors.IsForbidden(err), "%v", err)
 			require.NotErrorIs(t, err, operatorerrors.ErrPermanentConfig)
-			shouldRequeue, _ := operatorerrors.ShouldRequeue(err)
-			require.True(t, shouldRequeue)
+			require.False(t, operatorerrors.IsPermanent(err))
 			require.Positive(t, reads, "cleanup must read the policy before deciding whether deletion is safe")
 			current := newCiliumAPIServerPolicy(cluster)
 			blocked = false
