@@ -31,7 +31,7 @@ runs:
   using: composite
   steps:
     - name: Setup Go
-      uses: actions/setup-go@4b73464bb391d4059bd26b0524d20df3927bd417 # v6.3.0
+      uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
       with:
         go-version-file: ${{ inputs.go-version-file }}
         check-latest: ${{ inputs.check-latest }}
@@ -45,7 +45,7 @@ runs:
 
     - name: Cache repo tools
       if: inputs.cache-tools == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
-      uses: actions/cache@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ${{ inputs.tool-cache-path }}
         key: ${{ runner.os }}-${{ runner.arch }}-tools-${{ hashFiles('Makefile', 'mk/*.mk', 'go.mod', 'go.sum') }}
