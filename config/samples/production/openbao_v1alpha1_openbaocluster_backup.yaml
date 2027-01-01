@@ -1,4 +1,5 @@
-# OpenBaoCluster with Backup Configuration
+# Development example for scheduled backups. Review the authentication settings,
+# object storage endpoint and credentials before adapting this manifest.
 #
 # This example demonstrates scheduled backups of OpenBao Raft snapshots to
 # object storage. Backups are executed using Kubernetes Jobs with a dedicated
@@ -41,15 +42,14 @@ spec:
     logging:
       format: "json"
   # Self-initialization with backup policy (for JWT Auth)
-  # Note: For Hardened profile clusters, backup and upgrade policies/roles are
-  # automatically created when spec.backup.jwtAuthRole and spec.upgrade.jwtAuthRole
-  # are configured. This example shows manual configuration for non-Hardened clusters.
+  # Note: With spec.selfInit.oidc.enabled, the backup policy and role are created
+  # automatically when spec.backup is configured. This example shows manual configuration.
   selfInit:
     enabled: true
     oidc:
       enabled: true
     requests:
-      # Enable JWT authentication (or opt-in to bootstrap via spec.selfInit.oidc.enabled: true)
+      # These requests configure a separate JWT mount at auth/jwt.
       - name: enable-jwt-auth
         operation: update
         path: sys/auth/jwt

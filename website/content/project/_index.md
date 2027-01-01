@@ -7,7 +7,12 @@ hideChildren: true
 
 OpenBao Operator is maintained by [KubeBao](https://kubebao.org), an independent open-source project. It is not an official OpenBao project.
 
-The repository and new artifacts use KubeBao coordinates. Releases published before the transfer, including 0.5.1 and earlier, retain their `dc-tec` image and chart locations and original signing identities. Since 0.7.0, the Kubernetes API is `kubebao.org/v1alpha1`; see [Migrate to the kubebao.org API group](../docs/operate/api-group-migration/).
+The repository and new releases use the `kubebao` organization. Releases published before the move, including
+0.5.1 and earlier, retain their `dc-tec` image and chart locations and original signing identities.
+
+OpenBao Operator 0.7 changed the Kubernetes API group from `openbao.org` to `kubebao.org`. If you run 0.6,
+do not upgrade in place. [Follow the migration guide](../docs/operate/api-group-migration/).
+You can [share migration feedback in issue #785](https://github.com/kubebao/openbao-operator/issues/785).
 
 The operator handbook documents the current release contract. This section records future direction and design work
 that is not part of it.

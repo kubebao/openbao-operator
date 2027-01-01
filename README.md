@@ -19,7 +19,9 @@
 </div>
 
 > [!WARNING]
-> **Pre-GA Release**: OpenBao Operator is intended for real deployments, but the CRD API remains `v1alpha1`, minor releases may introduce breaking changes, and support is best-effort for the latest stable line only. For production, use the `Hardened` profile, keep admission enforcement enabled, pin explicit versions, and validate upgrades in staging.
+> The API is `v1alpha1`. Minor releases can introduce breaking changes. The maintainers provide best-effort
+> support for the latest stable release line. For production, use the `Hardened` profile, keep admission
+> enforcement enabled, pin versions and test upgrades in staging.
 
 ---
 
@@ -34,8 +36,10 @@ model, install the operator, onboard a namespace, and create your first OpenBao 
 
 The documentation covers evaluation and production prerequisites, including platform-managed namespace security and
 private registries.
-For upgrades and removal, see [Upgrade the operator](https://docs.kubebao.org/docs/get-started/install/#upgrade-the-operator)
-and [Uninstall the operator](https://docs.kubebao.org/docs/get-started/install/#uninstall-the-operator).
+
+If you run 0.6, do not upgrade in place. [Migrate to the 0.7 API group](https://docs.kubebao.org/docs/operate/api-group-migration/).
+For other versions, see [Upgrade the operator](https://docs.kubebao.org/docs/operate/upgrade-operator/).
+To remove an installation, [uninstall the operator](https://docs.kubebao.org/docs/get-started/install/#uninstall-the-operator).
 
 ## Documentation
 
@@ -43,27 +47,30 @@ Full documentation is available at **[docs.kubebao.org](https://docs.kubebao.org
 
 | | |
 | :---: | :---: |
-| [![User Guide](https://img.shields.io/badge/User_Guide-007EC6?style=for-the-badge&logo=readthedocs&logoColor=white)](https://docs.kubebao.org/docs/get-started) | [![Architecture](https://img.shields.io/badge/Architecture-326CE5?style=for-the-badge&logo=kubernetes&logoColor=white)](https://docs.kubebao.org/docs/architecture) |
+| [![User Guide](https://img.shields.io/badge/User_Guide-007EC6?style=for-the-badge&logo=readthedocs&logoColor=white)](https://docs.kubebao.org/docs/get-started/) | [![Architecture](https://img.shields.io/badge/Architecture-326CE5?style=for-the-badge&logo=kubernetes&logoColor=white)](https://docs.kubebao.org/contribute/architecture/) |
 | **Installation, Operations, Day-2 Tasks** | **Component Design, Boundaries, Flows** |
-| [![Security](https://img.shields.io/badge/Security-000000?style=for-the-badge&logo=imou&logoColor=white)](https://docs.kubebao.org/docs/security) | [![Contributing](https://img.shields.io/badge/Contributing-181717?style=for-the-badge&logo=github&logoColor=white)](https://docs.kubebao.org/contribute) |
+| [![Security](https://img.shields.io/badge/Security-000000?style=for-the-badge&logo=imou&logoColor=white)](https://docs.kubebao.org/docs/security/) | [![Contributing](https://img.shields.io/badge/Contributing-181717?style=for-the-badge&logo=github&logoColor=white)](https://docs.kubebao.org/contribute/) |
 | **Threat Model, Hardening, RBAC** | **Dev Setup, Coding Standards, Release** |
-| [![Compatibility](https://img.shields.io/badge/Compatibility-10b981?style=for-the-badge&logo=kubernetes&logoColor=white)](https://docs.kubebao.org/next/docs/reference/compatibility) | [![Samples](https://img.shields.io/badge/Samples-9333ea?style=for-the-badge&logo=yaml&logoColor=white)](config/samples/) |
-| **Validated K8s/OpenBao Versions** | **Ready-to-apply Example Manifests** |
+| [![Compatibility](https://img.shields.io/badge/Compatibility-10b981?style=for-the-badge&logo=kubernetes&logoColor=white)](https://docs.kubebao.org/docs/reference/compatibility/) | [![Samples](https://img.shields.io/badge/Samples-9333ea?style=for-the-badge&logo=yaml&logoColor=white)](config/samples/) |
+| **Stable release compatibility** | **Configuration examples to adapt** |
+
+> [!WARNING]
+> Choose one example and review its version, credentials and deletion policy. Do not apply the entire
+> samples directory. The Kustomize collection includes a restore request. The
+> [full example](config/samples/production/openbao_v1alpha1_openbaocluster_full.yaml) under `production/`
+> uses `Development` and `DeleteAll`. Deleting the cluster can remove its persistent volume claims and unseal key.
 
 Recommended entry points:
 
 - [Deployment Decision Guide](https://docs.kubebao.org/docs/get-started/deployment-model/)
-- [Operator Invariants](https://docs.kubebao.org/docs/architecture/invariants-and-boundaries/)
+- [Operator Invariants](https://docs.kubebao.org/contribute/architecture/invariants-and-boundaries/)
 - [Production Checklist](https://docs.kubebao.org/docs/operate/production-readiness/)
 
 ## Compatibility
 
-The Helm chart requires Kubernetes 1.34 or newer. Functional CI targets **Kubernetes 1.37 with OpenBao 2.7.4**.
-The compatibility matrix also covers Kubernetes 1.35 and 1.36. The release candidate checks operator upgrades
-on Kubernetes 1.34, which [reached end of life](https://kubernetes.io/releases/1.34/).
-
-OpenBao 2.6.5 remains a migration target. See the [compatibility matrix](https://docs.kubebao.org/next/docs/reference/compatibility/)
-for test coverage and the scope of best-effort support for the latest stable release line.
+Check the [stable compatibility matrix](https://docs.kubebao.org/docs/reference/compatibility/) for the
+Kubernetes and OpenBao versions tested with the latest release. Select your operator version in the handbook
+if you run an older release.
 
 ## CRDs (API Surface)
 
@@ -73,26 +80,32 @@ for test coverage and the scope of best-effort support for the latest stable rel
 
 ## Features
 
-- **Two-Controller Architecture**: Separate controller and provisioner components with least-privilege RBAC boundaries.
-- **Security Profiles with Guardrails**: `Development` vs `Hardened`, enforced by admission policies to prevent insecure combinations.
-- **Self-Init + OIDC Bootstrap**: OpenBao self-initialization, with optional JWT/OIDC bootstrap via `spec.selfInit.oidc.enabled`.
-- **TLS, Your Way**: Operator-managed TLS with rotation, external TLS, and ACME mode where OpenBao owns certificates (with ACME challenge Service support).
-- **Streaming Raft Backups**: Snapshot streaming to S3/GCS/Azure with retention controls (no local staging).
-- **Declarative Restores**: Restore workflows via `OpenBaoRestore` with operation locking and safe overrides.
-- **Safe Upgrades**: Rolling and blue/green upgrade strategies, including pre-upgrade snapshots. `RollingUpdate` is the default recommended strategy.
-- **Horizontal Read Scaling**: Steady-state read replicas as non-voters, with a dedicated read Service and a shared primary endpoint that can include read replicas.
-- **Multi-Tenancy**: Namespace-scoped tenancy model with policy enforcement via `OpenBaoTenant`. Multi-tenant mode is the default and recommended production operating model.
+- **Tenancy** — In multi-tenant mode, the Provisioner grants the controller access to tenant namespaces.
+  Single-tenant mode runs without the Provisioner.
+- **Initialization** — For new clusters, both [security profiles](https://docs.kubebao.org/docs/configure/security-profile/)
+  require `spec.controllerJWTMode: Target`, self-initialization with OIDC and at least one self-init request.
+- **TLS** — Use operator-managed certificates for evaluation. For `Hardened` clusters, supply external
+  certificates or configure OpenBao to obtain them through ACME.
+- **Backups and restores** — Schedule Raft snapshots in S3, Google Cloud Storage or Azure Blob Storage.
+  Use `OpenBaoRestore` to request a restore.
+- **OpenBao upgrades** — The 0.7 operator supports `RollingUpdate` (the default) and `BlueGreen`.
+  [Review the upgrade requirements](https://docs.kubebao.org/docs/operate/upgrades/) before changing the server version.
+- **Read scaling** — Add non-voting replicas and route reads through a dedicated Service.
 
-## Security Model
+## Security model
 
-- **Threat model**: Design assumptions and attacker model ([Threat Model](https://docs.kubebao.org/docs/security/threat-model/))
-- **RBAC boundaries**: Least-privilege split between controller and provisioner ([Tenant Boundaries](https://docs.kubebao.org/docs/security/tenant-boundaries/))
-- **Guardrails**: Validating admission policies that block dangerous settings before they reach the cluster ([Admission Policies](https://docs.kubebao.org/docs/security/admission/))
-- **Multi-tenancy**: Namespace isolation guarantees and limits ([Tenant Boundaries](https://docs.kubebao.org/docs/security/tenant-boundaries/))
+- The [threat model](https://docs.kubebao.org/docs/security/threat-model/) describes the operator's trust assumptions.
+- [Tenant boundaries](https://docs.kubebao.org/docs/security/tenant-boundaries/) explain how the controller
+  gets access to each namespace and what that isolation covers.
+- [Admission policies](https://docs.kubebao.org/docs/security/admission/) describe which requests Kubernetes rejects.
+- [Report security issues privately](SECURITY.md#reporting-a-vulnerability).
 
 ## Contributing
 
-We welcome contributions! Please see the [Contributing Guide](https://docs.kubebao.org/contribute) for details on:
+The [Next compatibility matrix](https://docs.kubebao.org/next/docs/reference/compatibility/) describes
+unreleased changes on `main`.
+
+We welcome contributions! Please see the [Contributing Guide](https://docs.kubebao.org/contribute/) for details on:
 
 - Setting up your development environment.
 - Running the PR-equivalent local gate (`devenv test` followed by the `operator:bootstrap`, `operator:doctor`, and

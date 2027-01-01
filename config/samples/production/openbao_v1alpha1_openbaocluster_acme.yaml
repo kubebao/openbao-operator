@@ -94,7 +94,7 @@ spec:
     # Optional: If not using IRSA (IAM Roles for Service Accounts)
     # credentialsSecretRef:
     #   name: aws-kms-credentials
-  # Self-initialization (required for Hardened profile)
+  # Both profiles require self-initialization with OIDC for new clusters.
   selfInit:
     enabled: true
     oidc:
@@ -108,10 +108,7 @@ spec:
           type: file
           fileOptions:
             filePath: /var/log/openbao/audit.log
-      # OIDC bootstrap (opt-in via spec.selfInit.oidc.enabled: true)
-      # Backup and upgrade policies/roles are also automatically created when
-      # spec.backup.jwtAuthRole and spec.upgrade.jwtAuthRole are configured
-      # Create an admin policy
+      # Review the permissions before binding this policy to an identity.
       - name: create-admin-policy
         operation: update
         path: sys/policies/acl/admin

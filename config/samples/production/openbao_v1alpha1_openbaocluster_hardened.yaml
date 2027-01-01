@@ -1,23 +1,11 @@
-# OpenBaoCluster with Hardened Security Profile
+# Hardened example with External TLS, AWS KMS and a separate human JWT login.
+# Supply the TLS Secrets and KMS identity before creating the cluster. Replace the
+# sample CIDR, issuer and audience. Check the audit path is writable and durable.
+# Review the broad admin policy before binding it to an identity.
 #
-# This example demonstrates the fields enforced by the Hardened security profile.
-# It is a starting point, not evidence that the external dependencies or access
-# paths are production-ready. The Hardened profile enforces strict requirements:
-# - External TLS management (cert-manager or CSI)
-# - External KMS for auto-unseal (no static keys in Kubernetes Secrets)
-# - Self-initialization enabled (no root token stored)
-# - JWT authentication (opt-in via spec.selfInit.oidc.enabled)
-#
-# IMPORTANT: The Hardened profile is REQUIRED for production deployments.
-# The Development profile stores root tokens in Kubernetes Secrets, which
-# poses a significant security risk in production environments.
-#
-# Prerequisites:
-# - cert-manager installed (or another external TLS provider)
-# - AWS KMS key created (or another external KMS provider)
-# - CA and server certificate Secrets must be created before deployment
-#
-# See: https://openbao.org/docs/configuration/self-init/
+# Self-init configures the controller's JWT authentication and revokes the initial
+# root token. Test a new human login before relying on this service.
+# See website/content/docs/operate/production-readiness.md.
 apiVersion: kubebao.org/v1alpha1
 kind: OpenBaoCluster
 metadata:
@@ -32,13 +20,12 @@ spec:
   version: "2.4.4"
   image: "openbao/openbao:2.4.4"
   replicas: 3
-  # External TLS management (required for Hardened profile)
-  # The operator expects these Secrets to exist:
+  # External TLS uses the following Secrets in the cluster namespace.
   # - <cluster-name>-tls-ca: CA certificate (ca.crt, optionally ca.key)
   # - <cluster-name>-tls-server: Server certificate (tls.crt, tls.key, ca.crt)
   tls:
     enabled: true
-    mode: External # Required for Hardened profile
+    mode: External
   storage:
     size: "10Gi"
   deletionPolicy: Retain
@@ -92,11 +79,7 @@ spec:
           type: file
           fileOptions:
             filePath: /var/log/openbao/audit.log
-      # JWT authentication is automatically bootstrapped by spec.selfInit.oidc.enabled
-      # Backup and upgrade policies/roles are also automatically created when
-      # spec.backup.jwtAuthRole and spec.upgrade.jwtAuthRole are configured
-      # You can still add additional configuration if needed
-      # Create an admin policy with broad permissions
+      # This policy grants broad permissions on every path.
       - name: create-admin-policy
         operation: update
         path: sys/policies/acl/admin
