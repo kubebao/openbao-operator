@@ -63,11 +63,9 @@ func operationLockConflictOnce(
 						latest.Status.OperationLock = currentOwner.DeepCopy()
 						require.NoError(t, c.Status().Update(ctx, latest))
 						probe.injected = true
-						return apierrors.NewConflict(
-							schema.GroupResource{Group: openbaov1alpha1.GroupVersion.Group, Resource: "openbaoclusters"},
-							cluster.Name,
-							errors.New("operation lock owner changed"),
-						)
+						err := c.Status().Patch(ctx, obj, patch, opts...)
+						require.True(t, apierrors.IsConflict(err), "stale operation lock patch returned %v", err)
+						return err
 					}
 				}
 			}
@@ -715,13 +713,21 @@ func TestHandleValidating_ForceRetryUsesCurrentNonRestoreOwner(t *testing.T) {
 
 	result, err := mgr.handleValidating(context.Background(), testLogger(), restore)
 	require.NoError(t, err)
-	assert.True(t, result.RequeueAfter > 0)
+	assert.Equal(t, restoreRequeueImmediately, result.RequeueAfter)
 	assert.True(t, conflictProbe.injected, "expected the first acquire patch to conflict")
 	assert.Equal(t, 2, conflictProbe.patchAttempts, "expected the acquire to retry after the conflict")
+
+	updatedCluster := &openbaov1alpha1.OpenBaoCluster{}
+	require.NoError(t, k8sClient.Get(t.Context(), client.ObjectKeyFromObject(cluster), updatedCluster))
+	require.NotNil(t, updatedCluster.Status.OperationLock)
+	assert.Equal(t, openbaov1alpha1.ClusterOperationRestore, updatedCluster.Status.OperationLock.Operation)
+	assert.Equal(t, restore.UID, updatedCluster.Status.OperationLock.RequestUID)
 
 	updatedRestore := &openbaov1alpha1.OpenBaoRestore{}
 	require.NoError(t, k8sClient.Get(context.Background(), types.NamespacedName{Name: "test-restore", Namespace: "default"}, updatedRestore))
 	assert.Equal(t, openbaov1alpha1.RestorePhaseRunning, updatedRestore.Status.Phase)
+	require.NotNil(t, updatedRestore.Status.Execution)
+	assert.Equal(t, cluster.UID, updatedRestore.Status.Execution.TargetUID)
 
 	foundOverrideCondition := false
 	for i := range updatedRestore.Status.Conditions {
@@ -801,15 +807,13 @@ func TestHandleValidating_ForceRetryDoesNotReplaceCurrentRestoreOwner(t *testing
 
 	result, err := mgr.handleValidating(context.Background(), testLogger(), restore)
 	require.NoError(t, err)
-	assert.True(t, result.RequeueAfter > 0)
+	assert.Equal(t, constants.RequeueShort, result.RequeueAfter)
 	assert.True(t, conflictProbe.injected, "expected the first acquire patch to conflict")
 	assert.Equal(t, 1, conflictProbe.patchAttempts, "expected the retry to reject the current restore owner before patching")
 
 	updatedCluster := &openbaov1alpha1.OpenBaoCluster{}
 	require.NoError(t, k8sClient.Get(context.Background(), client.ObjectKeyFromObject(cluster), updatedCluster))
-	require.NotNil(t, updatedCluster.Status.OperationLock)
-	assert.Equal(t, currentOwner.Operation, updatedCluster.Status.OperationLock.Operation)
-	assert.Equal(t, currentOwner.Holder, updatedCluster.Status.OperationLock.Holder)
+	assert.Equal(t, currentOwner, updatedCluster.Status.OperationLock)
 
 	updatedRestore := &openbaov1alpha1.OpenBaoRestore{}
 	require.NoError(t, k8sClient.Get(context.Background(), client.ObjectKeyFromObject(restore), updatedRestore))

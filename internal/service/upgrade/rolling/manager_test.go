@@ -12,6 +12,7 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/tools/events"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -573,6 +574,29 @@ func TestReconcile_RetriesStaleUpgradeLockReleaseAfterFailure(t *testing.T) {
 	if patchAttempts != 2 {
 		t.Fatalf("status patch attempts = %d, want 2", patchAttempts)
 	}
+}
+
+func TestReconcileWaitsForLockBeforeUpgradeStarts(t *testing.T) {
+	t.Parallel()
+	observed := newPreUpgradeSnapshotCluster()
+	live := observed.DeepCopy()
+	live.Status.OperationLock = &openbaov1alpha1.OperationLockStatus{
+		Operation: openbaov1alpha1.ClusterOperationBackup, Holder: constants.BackupLockHolder,
+	}
+	sts := servingSnapshotVoters(live)
+	m := readySnapshotManager(live, sts).WithCandidate(publishedCandidate(t, sts))
+	recorder := events.NewFakeRecorder(2)
+	m.recorder = recorder
+
+	result, err := m.Reconcile(t.Context(), testLogger(), observed)
+	require.NoError(t, err)
+	require.Equal(t, constants.RequeueShort, result.RequeueAfter)
+	expectEventContains(t, recorder, corev1.EventTypeWarning, upgrade.ReasonOperationLockBlocked)
+	stored := &openbaov1alpha1.OpenBaoCluster{}
+	require.NoError(t, m.reader.Get(t.Context(), client.ObjectKeyFromObject(live), stored))
+	require.Equal(t, live.Status.OperationLock, stored.Status.OperationLock)
+	require.Nil(t, stored.Status.Upgrade)
+	require.Nil(t, stored.Status.RollingPreparation())
 }
 
 func TestReconcile_PersistsFailureWhenUpgradeLockIsBlockedMidUpgrade(t *testing.T) {
