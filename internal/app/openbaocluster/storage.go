@@ -243,7 +243,11 @@ func (target *resizeRestartTarget) restartIfSafe(
 	logger.Info("Restarting pod to complete filesystem resize", "pod", targetPod.Name)
 	if err := deps.Resources.Client.Delete(ctx, targetPod, client.Preconditions{
 		UID: &targetPod.UID, ResourceVersion: &targetPod.ResourceVersion,
-	}); err != nil && !apierrors.IsNotFound(err) {
+	}); err != nil {
+		if apierrors.IsNotFound(err) {
+			// Another actor removed this Pod. Observe its replacement next pass.
+			return recon.Result{RequeueAfter: storageRequeueShort}, nil
+		}
 		if operatorerrors.IsTransientKubernetesAPI(err) || apierrors.IsConflict(err) {
 			return recon.Result{}, operatorerrors.WrapTransientKubernetesAPI(fmt.Errorf("failed to delete pod %s/%s for filesystem resize restart: %w", targetPod.Namespace, targetPod.Name, err))
 		}
@@ -251,7 +255,7 @@ func (target *resizeRestartTarget) restartIfSafe(
 	}
 
 	if deps.Events.Recorder != nil {
-		deps.Events.Recorder.Eventf(cluster, nil, corev1.EventTypeNormal, eventReasonPVCResizePodRestart, eventReasonPVCResizePodRestart, "Restarted pod %s to complete filesystem resize", targetPod.Name)
+		deps.Events.Recorder.Eventf(cluster, nil, corev1.EventTypeNormal, eventReasonPVCResizePodRestart, eventReasonPVCResizePodRestart, "Requested restart of Pod %s to complete filesystem resize", targetPod.Name)
 	}
 
 	return recon.Result{RequeueAfter: storageRequeueShort}, nil

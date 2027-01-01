@@ -36,7 +36,7 @@ type failingTenantProvisioner struct {
 	cleanupErr error
 }
 
-func (p failingTenantProvisioner) EnsureTenantRBAC(context.Context, *openbaov1alpha1.OpenBaoTenant) error {
+func (p failingTenantProvisioner) ReconcileTenantResources(context.Context, *openbaov1alpha1.OpenBaoTenant) error {
 	return p.ensureErr
 }
 

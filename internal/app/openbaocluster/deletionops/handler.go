@@ -77,7 +77,7 @@ func Handle(ctx context.Context, logger logr.Logger, deps Dependencies, cluster 
 		}
 	}
 
-	// Backup deletion for DeletionPolicyDeleteAll will be implemented alongside BackupManager data path.
+	// All deletion policies retain external snapshots.
 	return recon.Result{}, nil
 }
 

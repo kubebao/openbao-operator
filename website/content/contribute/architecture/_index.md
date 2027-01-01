@@ -20,9 +20,14 @@ verifiedBy:
   - internal/platform/resourceapply/voter.go
   - internal/service/upgrade/rolling/publication.go
   - internal/service/upgrade/rolling/transition.go
+  - internal/service/upgrade/rolling/read_replicas.go
+  - internal/service/upgrade/rolling/preparation.go
   - internal/service/upgrade/rolling/retry.go
   - internal/service/backup/job_reservation.go
+  - internal/service/backup/manager_status.go
+  - internal/service/backup/restore_testing.go
   - internal/service/restore/request.go
+  - internal/service/restore/manager_validation.go
   - internal/service/restore/manager_effects.go
   - internal/service/restore/recovery_restart.go
   - cmd/bao-backup/restore_flow.go
@@ -56,6 +61,10 @@ Start with the behavior you want to change. Search the checkout for the named fu
 Read the package overview with `go doc`, for example `go doc ./internal/service/workload`.
 Check what a new controller can read if the previous one stops immediately after the write.
 
+Distinguish a read from a repair. For example, `readMountedConfig` inspects the mounted configuration.
+`EnsureVoterRestartConfig` can restore missing data. After a repair, the controller waits for another pass
+to verify the stored bytes before replacing a Pod.
+
 ### Replace or remove a voter
 
 - **Replace a Pod.** In `internal/service/workload`, `rollOrdinary` checks the current request. During an
@@ -65,8 +74,9 @@ Check what a new controller can read if the previous one stops immediately after
   delete. Check `TestVoterReplacementSimulation` for ordinary replacement,
   `TestReplacementSurvivesLostDeleteAndLeadershipTransfer` for a lost reply and
   `TestRollingPublicationRechecksExactFailureCheckpoint` for upgrade authorization.
-- **Reduce the voter count.** In `internal/app/openbaocluster`, follow `reducePool` through Raft peer removal
-  and the StatefulSet replica change. After an interruption, `finishRemovedPeerScaleDown` checks the retained
+- **Reduce the voter count.** In `internal/app/openbaocluster`, `reducePool` calls `removePeerBeforeDecrement`
+  before changing the replica count. Only an acknowledged voter removal permits the two-to-one change in
+  that pass. After an interruption, `finishRemovedPeerScaleDown` checks the retained
   membership before calling `PatchReplicas`. See [scale-down ordering](workload-lifecycle/#scale-down-during-a-voter-rollout)
   and `TestVoterRemovalSimulation`.
 
@@ -77,12 +87,19 @@ decides when a Job can start.
 
 - **Scheduled or manual backup.** In `internal/service/backup`, `decideBackup` selects the action.
   `applyCreateBackup` reserves the Job name under the lock. `markBackupSubmission` rechecks the reservation
-  before creation. Follow the [attempt receipt](operations/#back-up-without-moving-data-through-the-controller)
+  before creation. `markBackupJobObserved` clears the submission flag on the lock.
+  Follow the [attempt receipt](operations/#back-up-without-moving-data-through-the-controller)
   through `TestBackupLostCreateReply` and `TestBackupRecoversCommittedJobAfterLostCreateResponse`.
+- **Backup measurements.** `publishBackupMetrics` updates Prometheus gauges. `repairBackupMeasurements`
+  can write the size and duration to `status.backup`. See `TestDurationBackfillPublishesOnlyConfirmedStatus`.
 - **Pre-upgrade snapshot.** In `internal/service/upgrade/rolling`, `prepareRollingSnapshot` follows the reserved
   Job. When a snapshot is required, `authorizeTransition` checks its completion and UID before saving the
   [upgrade authorization](operations/#advance-one-upgrade-decision-at-a-time) in `status.upgrade`.
-  `advanceTransition` checks the readers before publishing the voters. See `TestRollingSnapshotSimulation`
+  If the reservation changes, `stopReservedSnapshotJob` records the stop request before shortening the Job
+  deadline. See `TestRollingSnapshotSimulation`.
+- **Publish an upgrade.** In `advanceTransition`, `reconcileReaders` can publish the reader template or
+  record the new pool UID. `PublishVoters` rechecks the readers and the live authorization after staging
+  configuration and before applying the voter template. See `TestVoterRecheckDoesNotAdoptReaderPool`
   and `TestAuthorizationAcrossPublicationRestart`.
 - **Retry a failed upgrade.** In `rolling`, `retryTransition` checks the accepted attempt.
   `acceptRetry` clears the failure and records the request token in the same status write.
@@ -91,10 +108,12 @@ decides when a Job can start.
 ### Restore a snapshot or resume management
 
 - **Take or release the lock.** In `internal/service/restore`, `acquireRestoreLock` checks the request identity.
+  `recheckRequestAndReleaseStaleLock` can release a lock acquired during cancellation.
   `invalidateRestoreAcquisition` prevents a delayed acquisition from succeeding after cancellation.
   See [lock takeover](operations/#use-one-persisted-operation-lock), `TestRestoreLockWinsDuringCancellation`
   and `TestRestoreReportsOverrideAfterRequestEdit`.
-- **Submit a restore.** In `restore`, `decideRestore` selects the next action.
+- **Submit a restore.** In `restore`, `reconcileExecutionReadiness` can record a failure and release the lock.
+  A non-nil `stop` ends the pass even when the status write succeeds. `decideRestore` selects the next action.
   `applyRestoreDecision` handles Job creation and records the result. The executor in `cmd/bao-backup`
   must receive confirmation from `ClaimRestore` before sending the snapshot. See
   `TestExecuteRestoreClaimFailureOrExpiryPreventsPOST` and `TestRestoreClaimAdmissionAndConcurrency`.
@@ -102,6 +121,8 @@ decides when a Job can start.
   to [classify the outcome](operations/#restore-through-an-explicit-request). See `TestRestoreFailedJobReceipt`
   for legacy requests. After `Resume`, `restartAcknowledgedTarget` records progress in `status.restart`.
   `TestResumeRestartsOnceAcrossLostResponses` checks that the controller saves completion before releasing the hold.
+- **Run a scheduled restore test.** In `internal/service/backup`, `reconcileActiveRestoreTest` saves the
+  result before deleting the child request on a later pass. See `TestRestoreTestReservesOneRequestAcrossRestarts`.
 
 ### Change cluster status
 

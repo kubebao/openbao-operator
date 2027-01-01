@@ -157,7 +157,7 @@ func ReconcileOpenBaoTenant(ctx context.Context, key types.NamespacedName, logge
 	}
 
 	logger.Info("Provisioning tenant RBAC", "target_namespace", targetNS)
-	if err := runtime.Provisioner.EnsureTenantRBAC(ctx, tenant); err != nil {
+	if err := runtime.Provisioner.ReconcileTenantResources(ctx, tenant); err != nil {
 		runtime.emitTenantWarningEvent(tenant, constants.ReasonTenantProvisioningFailed, fmt.Sprintf("Tenant provisioning failed for namespace %s: %v", targetNS, err))
 		original := tenant.DeepCopy()
 		tenant.Status.Provisioned = false

@@ -42,9 +42,10 @@ func policyDigest(contents string) string {
 	return fmt.Sprintf("%x", sha256.Sum256([]byte(contents)))
 }
 
-// RequirePolicyReady checks only the policy needed by a new operation.
-// Status records progress; OpenBao ACLs remain the authorization boundary.
-func RequirePolicyReady(cluster *openbaov1alpha1.OpenBaoCluster, name string) error {
+// CheckPolicyObservation blocks a new operation when the observed policy
+// differs from the required revision. An unobserved policy does not block
+// enrollment. OpenBao enforces the actual permissions.
+func CheckPolicyObservation(cluster *openbaov1alpha1.OpenBaoCluster, name string) error {
 	if !portauth.PolicyReconciliationEnabled(cluster) {
 		return nil
 	}

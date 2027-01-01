@@ -115,7 +115,7 @@ func (op scheduledOperation) checkPolicy(cluster *api.OpenBaoCluster) error {
 	if op.policy == portauth.PolicyNameOperator && lock != nil && lock.Operation == api.ClusterOperationUpgrade {
 		return nil
 	}
-	return configuration.RequirePolicyReady(cluster, op.policy)
+	return configuration.CheckPolicyObservation(cluster, op.policy)
 }
 
 type operationPass struct {

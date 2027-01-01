@@ -19,6 +19,7 @@ import (
 	"k8s.io/client-go/tools/events"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
@@ -411,29 +412,50 @@ func TestStorageResizeRestartReconciler_RestartsFollowerPod(t *testing.T) {
 	}
 
 	sts := bindStorageRestartTestPod(cluster, pod, pvc, cluster.Name)
-	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(cluster, pvc, pod, sts).Build()
-
-	r := NewStorageResizeRestartReconciler(
-		StorageResizeRestartDependencies{
-			Resources: StorageResourceRuntime{Client: c, APIReader: c},
-			Events:    StorageEventRuntime{Recorder: events.NewFakeRecorder(10)},
-			Pods: StoragePodRuntime{
-				ClientForPodFunc: func(_ context.Context, _ *openbaov1alpha1.OpenBaoCluster, _ string) (StoragePodClient, error) {
-					return &openbao.MockClusterActions{
-						IsLeaderFunc: func(ctx context.Context) (bool, error) { return false, nil },
-					}, nil
+	for _, tc := range []struct {
+		name        string
+		alreadyGone bool
+	}{
+		{name: "delete accepted"},
+		{name: "Pod disappeared before deletion", alreadyGone: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(cluster, pvc, pod, sts).Build()
+			recorder := events.NewFakeRecorder(10)
+			var writer client.Client = c
+			if tc.alreadyGone {
+				writer = interceptor.NewClient(c, interceptor.Funcs{
+					Delete: func(ctx context.Context, base client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+						require.NoError(t, base.Delete(ctx, obj))
+						return base.Delete(ctx, obj, opts...)
+					},
+				})
+			}
+			r := NewStorageResizeRestartReconciler(StorageResizeRestartDependencies{
+				Resources: StorageResourceRuntime{Client: writer, APIReader: c},
+				Events:    StorageEventRuntime{Recorder: recorder},
+				Pods: StoragePodRuntime{
+					ClientForPodFunc: func(_ context.Context, _ *openbaov1alpha1.OpenBaoCluster, _ string) (StoragePodClient, error) {
+						return &openbao.MockClusterActions{
+							IsLeaderFunc: func(ctx context.Context) (bool, error) { return false, nil },
+						}, nil
+					},
 				},
-			},
-		},
-	)
+			})
 
-	res, err := r.Reconcile(context.Background(), logr.Discard(), cluster)
-	require.NoError(t, err)
-	require.NotZero(t, res.RequeueAfter)
-
-	got := &corev1.Pod{}
-	err = c.Get(context.Background(), client.ObjectKeyFromObject(pod), got)
-	require.True(t, apierrors.IsNotFound(err), "expected resized Pod to be deleted, got %v", err)
+			res, err := r.Reconcile(t.Context(), logr.Discard(), cluster)
+			require.NoError(t, err)
+			require.Positive(t, res.RequeueAfter)
+			err = c.Get(t.Context(), client.ObjectKeyFromObject(pod), &corev1.Pod{})
+			require.True(t, apierrors.IsNotFound(err), "expected resized Pod to be deleted, got %v", err)
+			if tc.alreadyGone {
+				require.Empty(t, recorder.Events)
+				return
+			}
+			require.Len(t, recorder.Events, 1)
+			require.Equal(t, "Normal PVCResizePodRestart Requested restart of Pod test-0 to complete filesystem resize", <-recorder.Events)
+		})
+	}
 }
 
 // A prepared upgrade waits for the filesystem resize, so only its lock may

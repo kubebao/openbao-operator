@@ -86,8 +86,8 @@ func (m *Manager) staticUnsealSecretName(ctx context.Context, logger logr.Logger
 	return name, nil
 }
 
-// requireGeneratedUnsealKey covers publication and peer removal that do not
-// follow the Bootstrap check: Green, which AdminOps publishes, and scale down.
+// Scale-down can run before bootstrap. Confirm ownership of the generated
+// unseal Secret before changing membership.
 func (m *Manager) requireGeneratedUnsealKey(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, action string) error {
 	name := resourceidentity.UnsealSecretName(cluster)
 	metadata, err := m.secretMetadata(ctx, cluster.Namespace, name)

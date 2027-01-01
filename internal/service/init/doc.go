@@ -7,5 +7,7 @@
 //
 // [Manager.RecoverSelfInit] handles a failed issuer refresh. It can observe
 // requests that were already published, but cannot publish new requests or
-// start operator-managed initialization.
+// start operator-managed initialization. Confirming self-init retires the
+// requests and attempts to configure Autopilot. A failed Autopilot update
+// does not undo initialization. The workload reconciler retries it.
 package init

@@ -9,7 +9,7 @@ import (
 )
 
 // ResolveInitContainerImage returns the configured init image or the
-// operator default shared by voter, reader and Green Pods.
+// operator default shared by voter and reader Pods.
 func ResolveInitContainerImage(config *openbaov1alpha1.InitContainerConfig) (string, error) {
 	if config != nil && config.Image != "" {
 		return config.Image, nil

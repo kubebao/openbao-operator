@@ -18,6 +18,7 @@ verifiedBy:
   - internal/app/openbaocluster/statusops/blocked_policy.go
   - internal/app/openbaocluster/statusops/condition_upgrade.go
   - internal/service/workload/data_claims.go
+  - internal/app/openbaocluster/storage.go
   - internal/app/openbaocluster/statusops/condition_builders.go
   - internal/service/workload/serving_voters.go
   - internal/service/workload/compute.go
@@ -276,6 +277,10 @@ The operator emits these lifecycle reasons on parent resources. `Normal` records
 | Backup | `BackupManualTriggerAccepted`, `BackupSkipped`, `BackupStarted`, `BackupIdentityConfiguration`, `BackupJobCreated`, `BackupCompleted`, `BackupFailed`, `OperationLockBlocked` |
 | Restore | `RestoreValidationStarted`, `RestoreStarted`, `RestoreIdentityConfiguration`, `RestoreJobCreated`, `RestoreCompleted`, `RestoreFailed`, `OperationLockBlocked`, `OperationLockLost`, `OperationLockOverride` |
 | Tenant provisioning | `TenantProvisioned`, `TenantRBACCleaned`, `TenantProvisioningBlocked`, `TenantProvisioningFailed` |
+
+`PVCResizePodRestart` means the Kubernetes API accepted a request to delete the Pod for a filesystem resize.
+The replacement has a new UID. Check its readiness and the claim's `FileSystemResizePending` condition
+separately. The operator skips this Event if the Pod was already absent.
 
 `TenantRBACCleaned` confirms that tenant RBAC and the operator-managed `ResourceQuota` and `LimitRange` were removed.
 Pod Security labels are intentionally outside that event's cleanup contract.

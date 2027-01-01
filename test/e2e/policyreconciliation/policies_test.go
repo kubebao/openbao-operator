@@ -101,7 +101,7 @@ func TestApprovedPolicyRepair(t *testing.T) {
 	approval := configbuilder.OperatorPolicyApproval(cluster)
 	cluster.Spec.Upgrade = &api.UpgradeConfig{Strategy: api.UpdateStrategyRollingUpdate}
 	require.Equal(t, approval, configbuilder.OperatorPolicyApproval(cluster))
-	require.NoError(t, configuration.RequirePolicyReady(cluster, portauth.PolicyNameRestore))
+	require.NoError(t, configuration.CheckPolicyObservation(cluster, portauth.PolicyNameRestore))
 	store.writes = 0
 	_, err = manager.Reconcile(t.Context(), logr.Discard(), cluster)
 	require.NoError(t, err)
@@ -131,7 +131,7 @@ func TestApprovedPolicyRepair(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, actual)
 	require.Equal(t, restorePolicy, *actual)
-	require.NoError(t, configuration.RequirePolicyReady(cluster, portauth.PolicyNameRestore))
+	require.NoError(t, configuration.CheckPolicyObservation(cluster, portauth.PolicyNameRestore))
 
 	// Keep reads so the manager can detect the missing policy, then deny its repair.
 	var readOnly strings.Builder
@@ -149,8 +149,8 @@ func TestApprovedPolicyRepair(t *testing.T) {
 	require.NoError(t, err)
 	require.Nil(t, missing)
 	require.Equal(t, 5*time.Minute, result.RequeueAfter)
-	require.Error(t, configuration.RequirePolicyReady(cluster, portauth.PolicyNameRestore))
-	require.NoError(t, configuration.RequirePolicyReady(cluster, portauth.PolicyNameBackup))
+	require.Error(t, configuration.CheckPolicyObservation(cluster, portauth.PolicyNameRestore))
+	require.NoError(t, configuration.CheckPolicyObservation(cluster, portauth.PolicyNameBackup))
 	code, _ = request(t, address, root, http.MethodDelete, "sys/policies/acl/"+portauth.PolicyNameApproval, nil)
 	require.Equal(t, http.StatusNoContent, code)
 	code, _ = request(t, address, issued.Auth.Token, http.MethodPut, restorePath, map[string]any{"policy": restorePolicy})

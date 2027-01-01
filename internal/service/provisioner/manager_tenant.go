@@ -10,9 +10,9 @@ import (
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 )
 
-// EnsureTenantRBAC ensures that a Role and RoleBinding exist in the given namespace
-// for the operator to manage OpenBaoCluster resources.
-func (m *Manager) EnsureTenantRBAC(ctx context.Context, tenant *openbaov1alpha1.OpenBaoTenant) error {
+// ReconcileTenantResources applies base and Secret RBAC, optional Pod Security
+// labels, and the tenant's ResourceQuota and LimitRange.
+func (m *Manager) ReconcileTenantResources(ctx context.Context, tenant *openbaov1alpha1.OpenBaoTenant) error {
 	namespace := tenant.Spec.TargetNamespace
 
 	role := GenerateTenantRole(namespace)

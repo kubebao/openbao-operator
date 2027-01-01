@@ -6,6 +6,6 @@
 //
 // [PolicyManager.Reconcile] checks each policy independently. It can repair
 // policy contents but cannot grant itself approval or change JWT roles or
-// auth mounts. [RequirePolicyReady] checks the policy needed to start a
-// particular operation.
+// auth mounts. [CheckPolicyObservation] blocks a new operation on known
+// policy drift. Enrollment can begin before any observation exists.
 package configuration

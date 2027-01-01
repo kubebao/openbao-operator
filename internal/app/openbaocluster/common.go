@@ -43,7 +43,7 @@ func ReconcileErrorReason(err error) string {
 	if reason, ok := operatorerrors.Reason(err); ok {
 		return reason
 	}
-	// AdminOps publishes Green without the infrastructure error mapping.
+	// Rolling publication can return these errors outside infrastructure reconciliation.
 	if errors.Is(err, portopenbao.ErrStaticUnsealSourceUnverified) || errors.Is(err, workloadsvc.ErrStatefulSetPrerequisitesMissing) {
 		return constants.ReasonPrerequisitesMissing
 	}

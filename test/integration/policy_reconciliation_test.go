@@ -77,7 +77,7 @@ func TestPolicyReconciliationStatus(t *testing.T) {
 		WorkloadReconcilers: []openbaocluster.SubReconciler{policyRepairObserver{observe: func(c *openbaov1alpha1.OpenBaoCluster) {
 			observations++
 			if observations == 1 {
-				require.NoError(t, configuration.RequirePolicyReady(c, portauth.PolicyNameOperator), "unobserved policies do not block infrastructure")
+				require.NoError(t, configuration.CheckPolicyObservation(c, portauth.PolicyNameOperator), "unobserved policies do not block infrastructure")
 			}
 		}}},
 	})
@@ -117,15 +117,15 @@ func TestPolicyReconciliationStatus(t *testing.T) {
 			}
 			require.Equal(t, "PolicyReconciliationFailed", cluster.Status.Workload.PolicyReconciliation.LastError.Reason)
 			if step.deletePolicy {
-				require.Error(t, configuration.RequirePolicyReady(cluster, portauth.PolicyNameOperator))
+				require.Error(t, configuration.CheckPolicyObservation(cluster, portauth.PolicyNameOperator))
 				require.Contains(t, cluster.Status.Workload.PolicyReconciliation.Revisions, portauth.PolicyNameOperator)
 				require.Empty(t, cluster.Status.Workload.PolicyReconciliation.Revisions[portauth.PolicyNameOperator])
 			} else {
-				require.NoError(t, configuration.RequirePolicyReady(cluster, portauth.PolicyNameOperator))
+				require.NoError(t, configuration.CheckPolicyObservation(cluster, portauth.PolicyNameOperator))
 			}
 		} else {
 			require.Nil(t, cluster.Status.Workload.LastError)
-			require.NoError(t, configuration.RequirePolicyReady(cluster, portauth.PolicyNameOperator))
+			require.NoError(t, configuration.CheckPolicyObservation(cluster, portauth.PolicyNameOperator))
 		}
 	}
 	require.Equal(t, 7, observations, "infrastructure repair still runs when OpenBao policy reads or writes fail")
@@ -196,5 +196,5 @@ func TestPolicyRepairAfterBackupEnrollment(t *testing.T) {
 	require.Equal(t, initialUID, cluster.UID)
 	require.NotEqual(t, initialRevision, cluster.Status.Workload.PolicyRevision)
 	require.NotEmpty(t, store.values[portauth.PolicyNameOperator], "repair uses the declared bundle change, not a backdated status")
-	require.NoError(t, configuration.RequirePolicyReady(cluster, portauth.PolicyNameOperator))
+	require.NoError(t, configuration.CheckPolicyObservation(cluster, portauth.PolicyNameOperator))
 }

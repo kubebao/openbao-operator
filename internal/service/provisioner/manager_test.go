@@ -91,7 +91,7 @@ func TestNewManager_InvalidNamespacePodSecurityLabelsMode(t *testing.T) {
 	}
 }
 
-func TestEnsureTenantRBAC_CreatesRoleAndRoleBinding(t *testing.T) {
+func TestReconcileTenantResources_CreatesRoleAndRoleBinding(t *testing.T) {
 	namespace := testNamespace
 	// Create namespace for Pod Security labels test
 	ns := &corev1.Namespace{
@@ -132,9 +132,9 @@ func TestEnsureTenantRBAC_CreatesRoleAndRoleBinding(t *testing.T) {
 		},
 	}
 
-	err = manager.EnsureTenantRBAC(ctx, tenant)
+	err = manager.ReconcileTenantResources(ctx, tenant)
 	if err != nil {
-		t.Fatalf("EnsureTenantRBAC() error = %v", err)
+		t.Fatalf("ReconcileTenantResources() error = %v", err)
 	}
 
 	// Verify Role was created
@@ -193,7 +193,7 @@ func TestEnsureTenantRBAC_CreatesRoleAndRoleBinding(t *testing.T) {
 	}
 }
 
-func TestEnsureTenantRBAC_ExternalNamespacePodSecurityLabelsModeSkipsNamespaceUpdate(t *testing.T) {
+func TestReconcileTenantResources_ExternalNamespacePodSecurityLabelsModeSkipsNamespaceUpdate(t *testing.T) {
 	t.Setenv(constants.EnvTenantNamespacePodSecurityLabelsMode, NamespacePodSecurityLabelsModeExternal)
 
 	namespace := testNamespace
@@ -213,8 +213,8 @@ func TestEnsureTenantRBAC_ExternalNamespacePodSecurityLabelsModeSkipsNamespaceUp
 	}
 
 	ctx := context.Background()
-	if err := manager.EnsureTenantRBAC(ctx, newTestTenant(namespace)); err != nil {
-		t.Fatalf("EnsureTenantRBAC() error = %v", err)
+	if err := manager.ReconcileTenantResources(ctx, newTestTenant(namespace)); err != nil {
+		t.Fatalf("ReconcileTenantResources() error = %v", err)
 	}
 
 	role := &rbacv1.Role{}
@@ -244,7 +244,7 @@ func TestEnsureTenantRBAC_ExternalNamespacePodSecurityLabelsModeSkipsNamespaceUp
 	}
 }
 
-func TestEnsureTenantRBAC_EnforceNamespacePodSecurityLabelsModeTreatsNamespaceUpdateDenialAsFatal(t *testing.T) {
+func TestReconcileTenantResources_EnforceNamespacePodSecurityLabelsModeTreatsNamespaceUpdateDenialAsFatal(t *testing.T) {
 	t.Setenv(constants.EnvTenantNamespacePodSecurityLabelsMode, NamespacePodSecurityLabelsModeEnforce)
 
 	namespace := testNamespace
@@ -259,21 +259,21 @@ func TestEnsureTenantRBAC_EnforceNamespacePodSecurityLabelsModeTreatsNamespaceUp
 		t.Fatalf("NewManager() failed: %v", err)
 	}
 
-	err = manager.EnsureTenantRBAC(context.Background(), newTestTenant(namespace))
+	err = manager.ReconcileTenantResources(context.Background(), newTestTenant(namespace))
 	if err == nil {
-		t.Fatal("EnsureTenantRBAC() error = nil, want namespace update denial")
+		t.Fatal("ReconcileTenantResources() error = nil, want namespace update denial")
 	}
 	for _, want := range []string{
 		"failed to update namespace",
 		"namespace updates are managed by platform policy",
 	} {
 		if !strings.Contains(err.Error(), want) {
-			t.Fatalf("EnsureTenantRBAC() error = %q, want it to contain %q", err.Error(), want)
+			t.Fatalf("ReconcileTenantResources() error = %q, want it to contain %q", err.Error(), want)
 		}
 	}
 }
 
-func TestEnsureTenantRBAC_UpdatesRoleWhenRulesChange(t *testing.T) {
+func TestReconcileTenantResources_UpdatesRoleWhenRulesChange(t *testing.T) {
 	namespace := testNamespace
 	// Create namespace first (required for Pod Security label updates)
 	ns := &corev1.Namespace{
@@ -313,9 +313,9 @@ func TestEnsureTenantRBAC_UpdatesRoleWhenRulesChange(t *testing.T) {
 			TargetNamespace: namespace,
 		},
 	}
-	err = manager.EnsureTenantRBAC(ctx, tenant)
+	err = manager.ReconcileTenantResources(ctx, tenant)
 	if err != nil {
-		t.Fatalf("EnsureTenantRBAC() error = %v", err)
+		t.Fatalf("ReconcileTenantResources() error = %v", err)
 	}
 
 	// Verify Role was updated
@@ -350,7 +350,7 @@ func TestEnsureTenantRBAC_UpdatesRoleWhenRulesChange(t *testing.T) {
 	}
 }
 
-func TestEnsureTenantRBAC_UpdatesRoleBindingWhenSubjectsChange(t *testing.T) {
+func TestReconcileTenantResources_UpdatesRoleBindingWhenSubjectsChange(t *testing.T) {
 	namespace := testNamespace
 	// Create namespace first (required for Pod Security label updates)
 	ns := &corev1.Namespace{
@@ -395,9 +395,9 @@ func TestEnsureTenantRBAC_UpdatesRoleBindingWhenSubjectsChange(t *testing.T) {
 			TargetNamespace: namespace,
 		},
 	}
-	err = manager.EnsureTenantRBAC(ctx, tenant)
+	err = manager.ReconcileTenantResources(ctx, tenant)
 	if err != nil {
-		t.Fatalf("EnsureTenantRBAC() error = %v", err)
+		t.Fatalf("ReconcileTenantResources() error = %v", err)
 	}
 
 	// Verify RoleBinding was updated
@@ -426,7 +426,7 @@ func TestEnsureTenantRBAC_UpdatesRoleBindingWhenSubjectsChange(t *testing.T) {
 	}
 }
 
-func TestEnsureTenantRBAC_HandlesAlreadyExistsGracefully(t *testing.T) {
+func TestReconcileTenantResources_HandlesAlreadyExistsGracefully(t *testing.T) {
 	namespace := testNamespace
 	// Create namespace first (required for Pod Security label updates)
 	ns := &corev1.Namespace{
@@ -459,9 +459,9 @@ func TestEnsureTenantRBAC_HandlesAlreadyExistsGracefully(t *testing.T) {
 			TargetNamespace: namespace,
 		},
 	}
-	err = manager.EnsureTenantRBAC(ctx, tenant)
+	err = manager.ReconcileTenantResources(ctx, tenant)
 	if err != nil {
-		t.Fatalf("EnsureTenantRBAC() error = %v", err)
+		t.Fatalf("ReconcileTenantResources() error = %v", err)
 	}
 }
 
@@ -595,14 +595,14 @@ func TestCleanupTenantResources_ReturnsGovernanceDeleteError(t *testing.T) {
 	}
 }
 
-func TestIsTenantNamespaceProvisioned(t *testing.T) {
+func TestHasTenantRoleBinding(t *testing.T) {
 	t.Run("rejects empty namespace", func(t *testing.T) {
 		manager, err := NewManager(newTestClient(t), logr.Discard())
 		if err != nil {
 			t.Fatalf("NewManager() failed: %v", err)
 		}
-		if _, err := manager.IsTenantNamespaceProvisioned(context.Background(), ""); err == nil {
-			t.Fatal("IsTenantNamespaceProvisioned() error = nil, want namespace validation error")
+		if _, err := manager.HasTenantRoleBinding(context.Background(), ""); err == nil {
+			t.Fatal("HasTenantRoleBinding() error = nil, want namespace validation error")
 		}
 	})
 
@@ -611,9 +611,9 @@ func TestIsTenantNamespaceProvisioned(t *testing.T) {
 		if err != nil {
 			t.Fatalf("NewManager() failed: %v", err)
 		}
-		provisioned, err := manager.IsTenantNamespaceProvisioned(context.Background(), testNamespace)
+		provisioned, err := manager.HasTenantRoleBinding(context.Background(), testNamespace)
 		if err != nil || provisioned {
-			t.Fatalf("IsTenantNamespaceProvisioned() = (%v, %v), want (false, nil)", provisioned, err)
+			t.Fatalf("HasTenantRoleBinding() = (%v, %v), want (false, nil)", provisioned, err)
 		}
 	})
 
@@ -623,9 +623,9 @@ func TestIsTenantNamespaceProvisioned(t *testing.T) {
 		if err != nil {
 			t.Fatalf("NewManager() failed: %v", err)
 		}
-		provisioned, err := manager.IsTenantNamespaceProvisioned(context.Background(), testNamespace)
+		provisioned, err := manager.HasTenantRoleBinding(context.Background(), testNamespace)
 		if err != nil || !provisioned {
-			t.Fatalf("IsTenantNamespaceProvisioned() = (%v, %v), want (true, nil)", provisioned, err)
+			t.Fatalf("HasTenantRoleBinding() = (%v, %v), want (true, nil)", provisioned, err)
 		}
 	})
 
@@ -643,8 +643,8 @@ func TestIsTenantNamespaceProvisioned(t *testing.T) {
 		if err != nil {
 			t.Fatalf("NewManager() failed: %v", err)
 		}
-		if _, err := manager.IsTenantNamespaceProvisioned(context.Background(), testNamespace); !errors.Is(err, readErr) {
-			t.Fatalf("IsTenantNamespaceProvisioned() error = %v, want read error", err)
+		if _, err := manager.HasTenantRoleBinding(context.Background(), testNamespace); !errors.Is(err, readErr) {
+			t.Fatalf("HasTenantRoleBinding() error = %v, want read error", err)
 		}
 	})
 }
@@ -709,7 +709,7 @@ func TestCleanupTenantResources_ReturnsRBACOperationError(t *testing.T) {
 	}
 }
 
-func TestEnsureTenantRBAC_AppliesPodSecurityLabels(t *testing.T) {
+func TestReconcileTenantResources_AppliesPodSecurityLabels(t *testing.T) {
 	namespace := testNamespace
 	// Create namespace
 	ns := &corev1.Namespace{
@@ -739,9 +739,9 @@ func TestEnsureTenantRBAC_AppliesPodSecurityLabels(t *testing.T) {
 			TargetNamespace: namespace,
 		},
 	}
-	err = manager.EnsureTenantRBAC(ctx, tenant)
+	err = manager.ReconcileTenantResources(ctx, tenant)
 	if err != nil {
-		t.Fatalf("EnsureTenantRBAC() error = %v", err)
+		t.Fatalf("ReconcileTenantResources() error = %v", err)
 	}
 
 	// Verify Pod Security labels were applied
@@ -771,7 +771,7 @@ func TestEnsureTenantRBAC_AppliesPodSecurityLabels(t *testing.T) {
 	}
 }
 
-func TestEnsureTenantRBAC_UpdatesPodSecurityLabels(t *testing.T) {
+func TestReconcileTenantResources_UpdatesPodSecurityLabels(t *testing.T) {
 	namespace := testNamespace
 	// Create namespace with incorrect Pod Security labels
 	ns := &corev1.Namespace{
@@ -802,9 +802,9 @@ func TestEnsureTenantRBAC_UpdatesPodSecurityLabels(t *testing.T) {
 			TargetNamespace: namespace,
 		},
 	}
-	err = manager.EnsureTenantRBAC(ctx, tenant)
+	err = manager.ReconcileTenantResources(ctx, tenant)
 	if err != nil {
-		t.Fatalf("EnsureTenantRBAC() error = %v", err)
+		t.Fatalf("ReconcileTenantResources() error = %v", err)
 	}
 
 	// Verify Pod Security labels were updated to restricted
@@ -1101,7 +1101,7 @@ func extractSecretResourceNames(rules []rbacv1.PolicyRule) []string {
 	return out
 }
 
-func TestEnsureTenantRBAC_AppliesConfiguredQuotas(t *testing.T) {
+func TestReconcileTenantResources_AppliesConfiguredQuotas(t *testing.T) {
 	namespace := testNamespace
 	// Create namespace
 	ns := &corev1.Namespace{
@@ -1147,9 +1147,9 @@ func TestEnsureTenantRBAC_AppliesConfiguredQuotas(t *testing.T) {
 		},
 	}
 
-	err = manager.EnsureTenantRBAC(ctx, tenant)
+	err = manager.ReconcileTenantResources(ctx, tenant)
 	if err != nil {
-		t.Fatalf("EnsureTenantRBAC() error = %v", err)
+		t.Fatalf("ReconcileTenantResources() error = %v", err)
 	}
 
 	// Verify ResourceQuota
