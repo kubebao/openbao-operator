@@ -85,14 +85,6 @@ func testVoterConfigPublication(t *testing.T, oldVersion, newVersion, queued str
 		CurrentRevision: "old", UpdateRevision: "new",
 	}
 	require.NoError(t, k8sClient.Status().Update(ctx, published))
-	updateClusterStatus(t, cluster, func(s *api.OpenBaoClusterStatus) {
-		s.Upgrade = &api.UpgradeProgress{FromVersion: oldVersion, TargetVersion: newVersion, CurrentPartition: 3}
-		if queued != "" {
-			s.Upgrade.ExecutionID = "accepted"
-			s.Upgrade.Inputs = &api.RollingUpgradeInputs{Replicas: 3, Image: cluster.Spec.Image}
-		}
-	})
-
 	// A resource-only edit changes the template but leaves the published HCL reproducible.
 	require.NoError(t, k8sClient.Get(ctx, key, cluster))
 	if queued != "" {
@@ -136,6 +128,7 @@ func testVoterConfigPublication(t *testing.T, oldVersion, newVersion, queued str
 	updateClusterStatus(t, cluster, func(s *api.OpenBaoClusterStatus) {
 		s.CurrentVersion = newVersion
 		s.Upgrade = nil
+		s.OperationLock = nil
 	})
 	// A completed upgrade can still recreate an old Pod before the next
 	// rollout. Recover its accepted input before staging a different one.
@@ -146,8 +139,8 @@ func testVoterConfigPublication(t *testing.T, oldVersion, newVersion, queued str
 	cluster.Spec.Configuration = nil
 	require.NoError(t, k8sClient.Update(ctx, cluster))
 	recovered, _ := reconcile()
-	recovered.Status.ObservedGeneration = recovered.Generation
-	require.NoError(t, k8sClient.Status().Update(ctx, recovered))
+	reportVoterRolloutRevision(t, published, recovered, 0, newVersion, "recovered")
+	completeOrdinaryRollout(t, operator, cluster)
 	cluster.Spec.Configuration = &api.OpenBaoConfiguration{LogLevel: "debug"}
 	require.NoError(t, k8sClient.Update(ctx, cluster))
 	updated, changed := reconcile()

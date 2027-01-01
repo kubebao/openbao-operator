@@ -9,7 +9,6 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -17,31 +16,6 @@ import (
 
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 )
-
-func TestNextVoterOnMissingPod(t *testing.T) {
-	sts := &appsv1.StatefulSet{
-		ObjectMeta: metav1.ObjectMeta{Name: "example", Namespace: "test", UID: "set", Generation: 1},
-		Spec:       appsv1.StatefulSetSpec{Replicas: ptr.To(int32(1)), UpdateStrategy: portworkload.PartitionedStrategy(&appsv1.StatefulSet{}, 1)},
-		Status:     appsv1.StatefulSetStatus{ObservedGeneration: 1, UpdateRevision: "revision"},
-	}
-	reader := fake.NewClientBuilder().WithObjects(sts).Build()
-	for _, tc := range []struct {
-		name       string
-		activation portworkload.VoterActivation
-		want       portworkload.VoterAction
-	}{
-		{"workload", portworkload.VoterActivation{}, portworkload.WaitForVoter},
-		{"upgrade", portworkload.VoterActivation{UpgradePartition: ptr.To(int32(1))}, portworkload.WaitForVoter},
-		{"retry verifies the replacement separately", portworkload.VoterActivation{RetryUID: func(string) types.UID { return "old" }}, portworkload.VerifyVoters},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			step, err := NextVoter(t.Context(), reader, sts, tc.activation)
-			require.NoError(t, err)
-			require.Equal(t, tc.want, step.Action)
-			require.Nil(t, step.Pod)
-		})
-	}
-}
 
 func TestDeleteVoterFences(t *testing.T) {
 	for _, tc := range []struct {

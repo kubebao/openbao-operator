@@ -190,7 +190,7 @@ func servingVoterSet(
 	return &sts, nil
 }
 
-// Before registration, require a unique managed RollingUpdate publication.
+// Before registration, require a unique managed voter publication.
 func bootstrapVoterSet(ctx context.Context, reader client.Reader, cluster *api.OpenBaoCluster) (*appsv1.StatefulSet, error) {
 	set, err := resourceownership.SoleVoterSet(ctx, reader, cluster)
 	if errors.Is(err, resourceownership.ErrMultipleVoterSets) || errors.Is(err, resourceownership.ErrIncompleteVoterSets) {
@@ -199,7 +199,7 @@ func bootstrapVoterSet(ctx context.Context, reader client.Reader, cluster *api.O
 	if err != nil || set == nil {
 		return nil, err
 	}
-	if !resourceownership.IsVoterSet(cluster, set) || set.Name != cluster.Name || set.Spec.UpdateStrategy.Type != appsv1.RollingUpdateStatefulSetStrategyType {
+	if !resourceownership.IsVoterSet(cluster, set) || set.Name != cluster.Name || (set.Spec.UpdateStrategy.Type != appsv1.RollingUpdateStatefulSetStrategyType && set.Spec.UpdateStrategy.Type != appsv1.OnDeleteStatefulSetStrategyType) {
 		return nil, nil
 	}
 	return set, nil

@@ -22,8 +22,14 @@ import (
 )
 
 // RollingUpgradeInputs records the image and pool sizes accepted for a rolling
-// upgrade. ExecutionID binds the resolved voter template.
+// upgrade. Each pool keeps its concrete Pod template on the owned StatefulSet.
 type RollingUpgradeInputs struct {
+	// SnapshotUID identifies the completed pre-upgrade Job, even after cleanup.
+	// +optional
+	SnapshotUID string `json:"snapshotUID,omitempty"`
+	// SnapshotPolicy identifies the backup inputs accepted with the recovery point.
+	// +optional
+	SnapshotPolicy string `json:"snapshotPolicy,omitempty"`
 	// Image is the submitted image reference before digest resolution.
 	Image string `json:"image"`
 	// Replicas counts the voters that must finish this upgrade. A pending
@@ -33,6 +39,39 @@ type RollingUpgradeInputs struct {
 	// ReadReplicas is the number of readers that must converge before a voter can change.
 	// +kubebuilder:validation:Minimum=0
 	ReadReplicas int32 `json:"readReplicas"`
+	// TransitionHash identifies the authorized workload inputs across voter placement edits.
+	// +optional
+	TransitionHash string `json:"transitionHash,omitempty"`
+	// ResolvedImage is the server image selected by the image policy.
+	// +optional
+	ResolvedImage string `json:"resolvedImage,omitempty"`
+	// ResolvedInitImage is the configuration renderer selected by the image policy.
+	// +optional
+	ResolvedInitImage string `json:"resolvedInitImage,omitempty"`
+	// ReadinessSeconds bounds the reader and voter rollout from startedAt.
+	// +optional
+	ReadinessSeconds int64 `json:"readinessSeconds,omitempty"`
+	// VoterUID identifies the serving voter StatefulSet.
+	// +optional
+	VoterUID string `json:"voterUID,omitempty"`
+	// VoterSource identifies the voter template before this transition.
+	// +optional
+	VoterSource string `json:"voterSource,omitempty"`
+	// VoterTarget verifies the proposed or published voter template.
+	// +optional
+	VoterTarget string `json:"voterTarget,omitempty"`
+	// VoterFence invalidates conditional writes for an earlier proposal.
+	// +optional
+	VoterFence string `json:"voterFence,omitempty"`
+	// ReaderUID identifies the serving reader StatefulSet.
+	// +optional
+	ReaderUID string `json:"readerUID,omitempty"`
+	// ReaderSource identifies the reader template before this transition.
+	// +optional
+	ReaderSource string `json:"readerSource,omitempty"`
+	// ReaderTarget verifies the proposed or published reader template.
+	// +optional
+	ReaderTarget string `json:"readerTarget,omitempty"`
 }
 
 // UpgradeProgress tracks the state of an in-progress upgrade.
@@ -61,7 +100,7 @@ type UpgradeProgress struct {
 	// Lifecycle records this timestamp and the accepted version together before it releases the lock.
 	// +optional
 	CompletedAt *metav1.Time `json:"completedAt,omitempty"`
-	// CurrentPartition is the current StatefulSet partition value.
+	// CurrentPartition counts outstanding voters. Older attempts use the rolling partition.
 	CurrentPartition int32 `json:"currentPartition"`
 	// CompletedPods lists ordinals of pods that have been successfully upgraded.
 	// +optional

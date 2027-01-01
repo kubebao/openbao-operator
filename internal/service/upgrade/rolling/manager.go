@@ -41,7 +41,6 @@ type Manager struct {
 	operatorImageVerifier imageverify.Verifier
 	adminOpsMutator       adminops.StatusMutator
 	voterRolloutGuard     portworkload.VoterRolloutGuard
-	leaders               portopenbao.LeaderRuntime
 }
 
 // NewManager constructs a Manager that uses the provided Kubernetes client and scheme.
@@ -81,12 +80,6 @@ func (m *Manager) WithVoterRolloutGuard(guard portworkload.VoterRolloutGuard) *M
 	return m
 }
 
-// WithLeaderRuntime configures authenticated leader step-down requests.
-func (m *Manager) WithLeaderRuntime(leaders portopenbao.LeaderRuntime) *Manager {
-	m.leaders = leaders
-	return m
-}
-
 func (m *Manager) jobReader() client.Reader {
 	if m.reader != nil {
 		return m.reader
@@ -113,7 +106,7 @@ func (m *Manager) Reconcile(ctx context.Context, logger logr.Logger, cluster *op
 		return recon.Result{}, err
 	}
 	hold := cluster.Status.BreakGlass
-	if !cluster.Status.Initialized || (hold != nil && hold.Active) {
+	if !cluster.Status.Initialized || cluster.Spec.Paused || cluster.DeletionTimestamp != nil || cluster.Annotations[constants.AnnotationRestoreHold] != "" || (hold != nil && hold.Active) {
 		return recon.Result{RequeueAfter: constants.RequeueStandard}, nil
 	}
 	reservation := cluster.Status.OperationLock.DeepCopy()
@@ -174,11 +167,13 @@ func (m *Manager) execute(ctx context.Context, logger logr.Logger, cluster *open
 		return result, err
 	}
 
-	if result, err := m.prepareUpgradeExecution(ctx, logger, cluster, decision); result.RequeueAfter > 0 || err != nil {
-		return result, err
+	if portworkload.Transition(cluster) != nil {
+		return m.reconcileTransition(ctx, logger, cluster, decision)
 	}
-
-	return m.reconcileUpgradeExecution(ctx, logger, cluster)
+	if cluster.Status.Upgrade != nil {
+		return recon.Result{}, operatorerrors.WrapPermanentConfig(errors.New("unfinished legacy rolling upgrade: finish or recover the upgrade with the previous controller before migrating"))
+	}
+	return m.prepareUpgradeExecution(ctx, logger, cluster)
 }
 
 // A resolved image change can need a snapshot even when the version

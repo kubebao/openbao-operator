@@ -19,7 +19,6 @@ import (
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceownership"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade"
-	"github.com/kubebao/openbao-operator/internal/service/upgrade/core"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade/snapshot"
 )
 
@@ -257,58 +256,4 @@ func (m *Manager) cleanupSnapshotJob(ctx context.Context, c *openbaov1alpha1.Ope
 		return m.setSnapshotCleanup(ctx, job, stopSupersededSnapshot)
 	}
 	return m.setSnapshotCleanup(ctx, job, expireSnapshot)
-}
-
-// A late snapshot loses its purpose once a voter moves. Stop only the
-// reserved Job, or the previous controller's Job for this transition.
-// Give it a TTL before forgetting the name. Never record a receipt.
-func (m *Manager) retireLostSnapshot(ctx context.Context, c *openbaov1alpha1.OpenBaoCluster, p *openbaov1alpha1.RollingPreparation) error {
-	job, err := m.lostSnapshotJob(ctx, c, p)
-	if err != nil || job == nil {
-		return err
-	}
-	if !core.IsUpgradeOperationLockHeldByUs(c.Status.OperationLock) || job.UID == "" {
-		return rollingAttemptChanged()
-	}
-	if _, err := m.readRollingStart(ctx, c); err != nil {
-		return err
-	}
-	if kube.JobTerminalCondition(job) != "" {
-		return m.setSnapshotCleanup(ctx, job, expireSnapshot)
-	}
-	if p != nil {
-		if err := m.markSnapshotStopping(ctx, c, p, job); err != nil {
-			return err
-		}
-	}
-	if err := m.setSnapshotCleanup(ctx, job, stopSupersededSnapshot); err != nil {
-		return err
-	}
-	return errSnapshotPending
-}
-
-func (m *Manager) lostSnapshotJob(ctx context.Context, c *openbaov1alpha1.OpenBaoCluster, p *openbaov1alpha1.RollingPreparation) (*batchv1.Job, error) {
-	if p != nil {
-		job, err := snapshot.ReadJob(ctx, m.jobReader(), c, p.SnapshotJob)
-		if job != nil && p.SnapshotUID != "" && p.SnapshotUID != string(job.UID) {
-			return nil, rollingAttemptChanged()
-		}
-		return job, err
-	}
-	generation := strconv.FormatInt(c.Generation, 10)
-	legacy, scoped := snapshotJobPrefix(c)+generation, resumedSnapshotPrefix(c, c.Status.Upgrade)+generation
-	job, err := snapshot.ReadJob(ctx, m.jobReader(), c, legacy)
-	if err != nil {
-		return nil, err
-	}
-	// Like selectSnapshotJob, recognize an unbound generation-only Job
-	// even when the previous controller started it after the first request.
-	// Once it expires, the same generation can also have a scoped worker.
-	if job != nil && (kube.JobTerminalCondition(job) == "" || job.Spec.TTLSecondsAfterFinished == nil) {
-		bound := job.Annotations[constants.AnnotationSnapshotTransition]
-		if bound == "" || bound == scoped {
-			return job, nil
-		}
-	}
-	return snapshot.ReadJob(ctx, m.jobReader(), c, scoped)
 }

@@ -40,7 +40,7 @@ func (s *voterMembershipStub) ReadRaftConfiguration(_ context.Context, _ logr.Lo
 
 func (s *voterMembershipStub) ReadRaftAutopilotState(_ context.Context, _ logr.Logger, c *openbaov1alpha1.OpenBaoCluster) (*portopenbao.RaftAutopilotStateResponse, error) {
 	if s.onRead != nil {
-		s.onRead("autopilot", c)
+		s.onRead(sampleAutopilot, c)
 	}
 	return s.state, s.err
 }
@@ -211,7 +211,7 @@ func TestVoterRolloutRejectsChangedPodIdentity(t *testing.T) {
 	require.ErrorIs(t, observer.guard(c).CheckVoterRollout(t.Context(), logr.Discard(), cluster, sts, rolloutFollower(), true), portworkload.ErrVoterRolloutWaiting)
 	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(sts), sts))
 	observer.onRead = func(operation string, _ *openbaov1alpha1.OpenBaoCluster) {
-		if operation != "autopilot" {
+		if operation != sampleAutopilot {
 			return
 		}
 		pod := &corev1.Pod{}
@@ -239,7 +239,7 @@ func TestVoterRolloutRejectsChangedStatefulSet(t *testing.T) {
 	peer.LastIndex++
 	observer.state.Servers["bao-2"] = peer
 	observer.onRead = func(operation string, _ *openbaov1alpha1.OpenBaoCluster) {
-		if operation == "autopilot" {
+		if operation == sampleAutopilot {
 			live := &appsv1.StatefulSet{}
 			require.NoError(t, c.Get(t.Context(), key, live))
 			live.Generation++
@@ -286,7 +286,7 @@ func TestVoterRolloutRequiresRecentObservation(t *testing.T) {
 }
 
 func TestVoterRolloutClearsObservationOnLostRaftAccess(t *testing.T) {
-	for _, reads := range [][]string{{"configuration"}, {"configuration", "autopilot"}} {
+	for _, reads := range [][]string{{"configuration"}, {"configuration", sampleAutopilot}} {
 		denied := reads[len(reads)-1]
 		t.Run(denied, func(t *testing.T) {
 			c, cluster, sts, observer := rolloutGateFixture(t)
@@ -580,3 +580,5 @@ func TestVoterRevisionRuleRejectsInvalidTargetBeforePodReads(t *testing.T) {
 	_, err = observeVoterPods(t.Context(), reader, cluster, sts, action)
 	require.ErrorContains(t, err, "has not observed")
 }
+
+const sampleAutopilot = "autopilot"

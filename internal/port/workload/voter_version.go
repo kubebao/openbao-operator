@@ -23,7 +23,7 @@ func InitialVoterVersion(cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet, r
 		return ""
 	}
 	if !voterTemplateSettled(sts) && (!reported || sts.Status.ObservedGeneration < sts.Generation || sts.Status.ReadyReplicas == 0 ||
-		sts.Status.CurrentRevision == "" || sts.Status.CurrentRevision != sts.Status.UpdateRevision) {
+		!RevisionsSettled(sts)) {
 		return ""
 	}
 	version := sts.Annotations[constants.AnnotationVoterTemplateVersion]
@@ -51,7 +51,7 @@ func SettledVoterVersion(cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet, v
 
 func voterTemplateSettled(sts *appsv1.StatefulSet) bool {
 	status := &sts.Status
-	return status.ObservedGeneration >= sts.Generation && status.CurrentRevision != "" && status.CurrentRevision == status.UpdateRevision &&
+	return status.ObservedGeneration >= sts.Generation && RevisionsSettled(sts) &&
 		sts.Spec.Replicas != nil && *sts.Spec.Replicas > 0 && *sts.Spec.Replicas == status.Replicas && status.ReadyReplicas == status.Replicas
 }
 
@@ -79,6 +79,15 @@ func publishedVoterVersion(cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet,
 // HasDistinctVoterRevisions reports whether Kubernetes has identified a
 // template different from the one used by the current voters.
 func HasDistinctVoterRevisions(sts *appsv1.StatefulSet) bool {
+	if sts.Spec.UpdateStrategy.Type == appsv1.OnDeleteStatefulSetStrategyType {
+		return sts.Spec.Replicas != nil && sts.Status.UpdatedReplicas != *sts.Spec.Replicas
+	}
 	s := &sts.Status
 	return s.CurrentRevision != "" && s.UpdateRevision != "" && s.CurrentRevision != s.UpdateRevision
+}
+
+// RevisionsSettled checks the controller's aggregate revision evidence.
+// Callers still verify the actual Pods before authorizing a disruption.
+func RevisionsSettled(sts *appsv1.StatefulSet) bool {
+	return sts.Status.UpdateRevision != "" && ServingRevision(sts) == sts.Status.UpdateRevision && !HasDistinctVoterRevisions(sts)
 }

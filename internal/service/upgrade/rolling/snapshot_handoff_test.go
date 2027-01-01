@@ -54,13 +54,12 @@ func TestSnapshotHandoff(t *testing.T) {
 					},
 				},
 				Spec: appsv1.StatefulSetSpec{
-					Replicas: ptr.To(tc.voters),
+					ServiceName: cluster.Name, Replicas: ptr.To(tc.voters),
 					UpdateStrategy: appsv1.StatefulSetUpdateStrategy{
-						Type:          appsv1.RollingUpdateStatefulSetStrategyType,
-						RollingUpdate: &appsv1.RollingUpdateStatefulSetStrategy{Partition: ptr.To(tc.voters)},
+						Type: appsv1.OnDeleteStatefulSetStrategyType,
 					},
 				},
-				Status: appsv1.StatefulSetStatus{ReadyReplicas: tc.voters, Replicas: tc.voters, CurrentRevision: "rev-a", UpdateRevision: "rev-b"},
+				Status: appsv1.StatefulSetStatus{ReadyReplicas: tc.voters, Replicas: tc.voters, CurrentRevision: "rev-a", UpdateRevision: "rev-a", UpdatedReplicas: tc.voters},
 			}
 			sts.Spec.Template.Spec.Containers = []corev1.Container{{Name: constants.ContainerBao, Image: desired}}
 			ca := &corev1.Secret{
@@ -100,7 +99,7 @@ func TestSnapshotHandoff(t *testing.T) {
 				require.Contains(t, container.Env, corev1.EnvVar{Name: constants.EnvStatefulSetName, Value: sts.Name})
 			}
 			require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(sts), sts))
-			require.EqualValues(t, tc.voters, *sts.Spec.UpdateStrategy.RollingUpdate.Partition, "partition must not advance before the snapshot completes")
+			require.Equal(t, appsv1.OnDeleteStatefulSetStrategyType, sts.Spec.UpdateStrategy.Type)
 			require.Nil(t, cluster.Status.Upgrade)
 			if tc.wantSnapshots != 0 {
 				resumeAfterSnapshotExpiry(t, c, cluster, &jobs.Items[0])

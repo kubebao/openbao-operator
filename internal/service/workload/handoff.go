@@ -38,7 +38,7 @@ func CheckRollingHandoff(ctx context.Context, reader client.Reader, c *api.OpenB
 		return nil, nil
 	}
 	if !resourceownership.IsVoterSet(c, set) || set.Name != portworkload.StableVoterStatefulSetName(c) ||
-		set.Spec.UpdateStrategy.Type != appsv1.RollingUpdateStatefulSetStrategyType {
+		set.Spec.UpdateStrategy.Type != appsv1.RollingUpdateStatefulSetStrategyType && (portworkload.HandoffPending(c) || set.Spec.UpdateStrategy.Type != appsv1.OnDeleteStatefulSetStrategyType) {
 		return nil, fmt.Errorf("verify ownership and RollingUpdate on voter StatefulSet %s with the previous operator", set.Name)
 	}
 	if !portworkload.HandoffPending(c) {

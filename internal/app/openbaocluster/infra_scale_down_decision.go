@@ -29,7 +29,6 @@ type scaleDownDecision struct {
 	restoreOrigin                                         string
 	currentVersion, fromVersion, targetVersion, startedAt string
 	executionID                                           string
-	partition                                             int32
 	inputs                                                openbaov1alpha1.RollingUpgradeInputs
 	hasInputs, failed, completed                          bool
 }
@@ -46,7 +45,6 @@ func (r *infraReconciler) scaleDownDecision(cluster *openbaov1alpha1.OpenBaoClus
 	if rolling := cluster.Status.Upgrade; rolling != nil {
 		decision.rolling, decision.fromVersion, decision.targetVersion = true, rolling.FromVersion, rolling.TargetVersion
 		decision.executionID = rolling.ExecutionID
-		decision.partition = rolling.CurrentPartition
 		decision.failed, decision.completed = rolling.Failure != nil, rolling.CompletedAt != nil
 		if rolling.Inputs != nil {
 			decision.inputs, decision.hasInputs = *rolling.Inputs, true

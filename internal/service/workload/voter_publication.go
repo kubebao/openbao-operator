@@ -82,10 +82,6 @@ func (v voterTemplate) ordinalReleased(ordinal int32) bool {
 	return v.partition != nil && ordinal >= *v.partition
 }
 
-func (v voterTemplate) allOrdinalsHeld() bool {
-	return v.partition != nil && *v.partition >= *v.sts.Spec.Replicas
-}
-
 // A partition can hold the entire requested range before OrderedReady
 // creates every Pod. A verified retained Pod identifies its mount then.
 func (v voterTemplate) holdsAllOrdinals() bool {
@@ -155,7 +151,7 @@ func (m *Manager) CheckVoterConfig(ctx context.Context, cluster *api.OpenBaoClus
 
 func (v voterTemplate) publication(cluster *api.OpenBaoCluster) (portworkload.VoterPublication, bool) {
 	if v.marker == "" || v.awaitingRepairTemplate() ||
-		(v.repair == "" && v.sts.Spec.UpdateStrategy.Type != appsv1.RollingUpdateStatefulSetStrategyType) {
+		(v.repair == "" && v.sts.Spec.UpdateStrategy.Type != appsv1.RollingUpdateStatefulSetStrategyType && v.sts.Spec.UpdateStrategy.Type != appsv1.OnDeleteStatefulSetStrategyType) {
 		return portworkload.VoterPublication{}, false
 	}
 	source, ok := v.observedSourceGeneration(cluster)
@@ -170,7 +166,7 @@ func (v voterTemplate) publication(cluster *api.OpenBaoCluster) (portworkload.Vo
 
 func (v voterTemplate) observedSourceGeneration(cluster *api.OpenBaoCluster) (int64, bool) {
 	sts := v.sts
-	if sts.Status.ObservedGeneration < sts.Generation || sts.Status.CurrentRevision == "" || sts.Status.UpdateRevision == "" {
+	if sts.Status.ObservedGeneration < sts.Generation || portworkload.ServingRevision(sts) == "" || sts.Status.UpdateRevision == "" {
 		return 0, false
 	}
 	return portworkload.VoterTemplateSource(cluster, sts)

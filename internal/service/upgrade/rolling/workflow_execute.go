@@ -2,9 +2,7 @@ package rolling
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"time"
 
 	"github.com/go-logr/logr"
 
@@ -16,65 +14,6 @@ import (
 	"github.com/kubebao/openbao-operator/internal/service/upgrade"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade/core"
 )
-
-func (m *Manager) reconcileUpgradeExecution(
-	ctx context.Context,
-	logger logr.Logger,
-	cluster *openbaov1alpha1.OpenBaoCluster,
-) (recon.Result, error) {
-	// The accepted clock includes the reader rollout. A lost
-	// publication cannot extend the attempt indefinitely.
-	observed := cluster.Status.Upgrade.DeepCopy()
-	if result, err := m.ensureReadReplicaPoolReadyForRollingUpgrade(ctx, logger, cluster); result.RequeueAfter > 0 || err != nil {
-		if timeout := failUpgradeIfStartedTimeout(cluster, readerPublicationTimeout(cluster)); timeout != nil {
-			m.recordUpgradeFailure(ctx, logger, cluster, observed,
-				upgrade.ReasonPodNotReady, timeout.Error(), "Failed to persist reader timeout")
-			return recon.Result{}, errors.Join(timeout, err)
-		}
-		return result, err
-	}
-
-	podStartTime := time.Now()
-	readyToFinalize, err := m.performPodByPodUpgrade(ctx, logger, cluster)
-	if err != nil {
-		if retryUpgradeStep(err) {
-			logger.Info("Holding rolling upgrade until partition and Raft checks pass", "reason", err.Error(), "retryAfter", constants.RequeueShort)
-			m.emitWarningEvent(cluster, upgrade.ReasonRollingPartitionRetry, "Holding rolling upgrade: %s", err.Error())
-			return recon.Result{RequeueAfter: constants.RequeueShort}, nil
-		}
-		m.recordUpgradeFailure(ctx, logger, cluster, observed,
-			upgrade.ReasonUpgradeFailed, err.Error(), "Failed to update status after upgrade failure")
-		return recon.Result{}, err
-	}
-	if !readyToFinalize {
-		return m.requeueAfterProgressPatch(ctx, cluster, observed, "failed to update upgrade progress")
-	}
-
-	return m.finalizeConvergedUpgrade(ctx, logger, cluster, observed, podStartTime)
-}
-
-func (m *Manager) finalizeConvergedUpgrade(
-	ctx context.Context,
-	logger logr.Logger,
-	cluster *openbaov1alpha1.OpenBaoCluster,
-	observed *openbaov1alpha1.UpgradeProgress,
-	podStartTime time.Time,
-) (recon.Result, error) {
-	converged, err := m.waitForFinalizationConverged(ctx, logger, cluster)
-	if err != nil {
-		return recon.Result{}, err
-	}
-	if !converged {
-		return m.requeueAfterProgressPatch(ctx, cluster, observed, "failed to persist upgrade progress while waiting for convergence")
-	}
-	if cluster.Status.Upgrade.CurrentPartition != 0 {
-		recordCompletedTargetPodUpgrade(logger, cluster, 0, podStartTime)
-	}
-	if err := m.recordUpgradeCompletion(ctx, cluster, observed); err != nil {
-		return recon.Result{}, err
-	}
-	return recon.Result{RequeueAfter: constants.RequeueShort}, nil
-}
 
 func (m *Manager) finishPublishedUpgrade(
 	ctx context.Context,
@@ -116,17 +55,5 @@ func (m *Manager) finishPublishedUpgrade(
 	logging.LogAuditEvent(logger, logging.EventUpgradeCompleted, upgrade.UpgradeCompletedAuditFields(cluster, toVersion))
 	m.emitNormalEvent(cluster, upgrade.ReasonUpgradeComplete, upgrade.MessageUpgradeComplete, fromVersion, toVersion)
 	logger.Info("Upgrade completed successfully", "version", toVersion, "duration", duration)
-	return recon.Result{RequeueAfter: constants.RequeueShort}, nil
-}
-
-func (m *Manager) requeueAfterProgressPatch(
-	ctx context.Context,
-	cluster *openbaov1alpha1.OpenBaoCluster,
-	observed *openbaov1alpha1.UpgradeProgress,
-	errorMessage string,
-) (recon.Result, error) {
-	if err := m.patchUpgradeStatus(ctx, cluster, observed); err != nil {
-		return recon.Result{}, fmt.Errorf("%s: %w", errorMessage, err)
-	}
 	return recon.Result{RequeueAfter: constants.RequeueShort}, nil
 }

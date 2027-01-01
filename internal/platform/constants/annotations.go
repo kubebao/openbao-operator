@@ -14,6 +14,12 @@ const (
 	AnnotationVoterTemplateVersion = "openbao.org/voter-template-version"
 	// AnnotationVoterTemplateSource identifies the image reference resolved for the steady voter template.
 	AnnotationVoterTemplateSource = "openbao.org/voter-template-source"
+	// AnnotationVoterRolloutPending holds a publication through the final Raft check.
+	AnnotationVoterRolloutPending = "openbao.org/voter-rollout-pending"
+	// AnnotationVoterReplacement pins a pending deletion to one Pod UID.
+	AnnotationVoterReplacement = "openbao.org/voter-replacement"
+	// AnnotationPoolAttempt identifies a pool created during an authorized transition.
+	AnnotationPoolAttempt = "openbao.org/pool-attempt"
 	// AnnotationPublicationFence invalidates conditional writes for a superseded proposal.
 	AnnotationPublicationFence = "openbao.org/publication-fence"
 	// AnnotationVoterRolloutTemplate identifies the rendered template protected by a partition.

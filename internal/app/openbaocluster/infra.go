@@ -197,7 +197,42 @@ func (r *infraReconciler) reconcile(ctx context.Context, logger logr.Logger, clu
 		return recon.Result{}, err
 	}
 	workload := r.newWorkloadManager()
+	if sts := voters.sts; sts != nil && sts.Spec.UpdateStrategy.Type == appsv1.RollingUpdateStatefulSetStrategyType && portworkload.VoterPartition(sts) == 0 && cluster.Status.Upgrade == nil && cluster.Status.RollingPreparation() == nil {
+		// A previous removal can leave one unavailable member. Finish the
+		// acknowledged decrement before requiring a healthy migration source.
+		if voters.shrinking() && r.handleInterruptedScaleDown(ctx, logger, cluster, sts, voterSpec.Replicas, false) {
+			return recon.Result{RequeueAfter: infraRequeueShort}, nil
+		}
+		reads, err := r.observeStatefulSet(ctx, cluster.Namespace, readSpec)
+		if err != nil {
+			return recon.Result{}, err
+		}
+		if reads.shrinking() && r.handleInterruptedScaleDown(ctx, logger, cluster, reads.sts, readSpec.Replicas, true) {
+			return recon.Result{RequeueAfter: infraRequeueShort}, nil
+		}
+	}
+	if changed, err := workload.AdoptVoters(ctx, cluster, voters.sts); changed || err != nil {
+		return recon.Result{RequeueAfter: infraRequeueShort}, err
+	}
 	plan := workloadsvc.AssessVoters(cluster, voters.sts, voterSpec)
+	if accepted := portworkload.Transition(cluster); accepted != nil {
+		if voters.sts == nil || string(voters.sts.UID) != accepted.VoterUID {
+			return recon.Result{}, fmt.Errorf("cannot verify the authorized voter pool")
+		}
+		if cluster.Status.Upgrade.CompletedAt != nil || cluster.Status.Upgrade.Failure != nil && upgrade.PendingRetry(cluster) == "" {
+			return recon.Result{}, nil
+		}
+		actual, err := portworkload.RollingTarget(voters.sts)
+		if err != nil {
+			return recon.Result{}, err
+		}
+		if actual == accepted.VoterTarget && cluster.Status.Upgrade.Failure == nil {
+			// Resume from the stored publication even when spec now renders a different template.
+			return recon.Result{}, r.repairPoolConfigs(ctx, cluster)
+		}
+		plan = workloadsvc.VoterChange{Action: workloadsvc.PrepareVoterUpgrade, Replicas: accepted.Replicas}
+		readSpec.Replicas, readSpec.SkipReconciliation = accepted.ReadReplicas, accepted.ReadReplicas == 0
+	}
 	voters.spec.Replicas = plan.Replicas
 	if wait, err := r.prepareVoters(ctx, logger, cluster, voters, plan); err != nil || wait {
 		return recon.Result{RequeueAfter: infraRequeueShort}, err

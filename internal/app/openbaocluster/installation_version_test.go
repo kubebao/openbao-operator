@@ -106,6 +106,7 @@ func TestLifecycleRegisterVersion(t *testing.T) {
 		{"stale observation", nil, "", true, "installation changed"},
 		{"resumed restore target", func(_ *openbaov1alpha1.OpenBaoCluster, s *appsv1.StatefulSet, _ *corev1.Pod) {
 			s.Spec.UpdateStrategy.Type = appsv1.OnDeleteStatefulSetStrategyType
+			s.Status.UpdatedReplicas = *s.Spec.Replicas
 		}, version, false, ""},
 		{"unregistered BlueGreen pool", func(c *openbaov1alpha1.OpenBaoCluster, s *appsv1.StatefulSet, p *corev1.Pod) {
 			set, pod := registrationPool(c, "blue", version)

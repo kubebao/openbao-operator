@@ -139,7 +139,7 @@ func TestRetainedRestoreHandoffAdmissionAndReconcile(t *testing.T) {
 
 	// The first reconciliation after Resume records the installed version. It
 	// must accept the OnDelete strategy that the managed restart leaves behind.
-	createVoterPodsFrom(t, repeated, repeated, 0, cluster.Spec.Version)
+	reportVoterRolloutRevision(t, repeated, repeated, 0, cluster.Spec.Version, "resumed")
 	live := &api.OpenBaoCluster{}
 	require.NoError(t, k8sClient.Get(ctx, client.ObjectKeyFromObject(cluster), live))
 	updateClusterStatus(t, live, func(s *api.OpenBaoClusterStatus) { *s, s.CurrentVersion = managed.Status, "" })
@@ -154,5 +154,5 @@ func TestRetainedRestoreHandoffAdmissionAndReconcile(t *testing.T) {
 	after := &appsv1.StatefulSet{}
 	require.NoError(t, controller.Get(ctx, client.ObjectKeyFromObject(cluster), after))
 	require.Equal(t, prepared.Spec.Template, after.Spec.Template)
-	require.Equal(t, api.UpdateStrategyRollingUpdate, api.UpdateStrategyType(after.Spec.UpdateStrategy.Type))
+	require.Equal(t, appsv1.OnDeleteStatefulSetStrategyType, after.Spec.UpdateStrategy.Type)
 }

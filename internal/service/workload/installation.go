@@ -198,8 +198,7 @@ func retainedClaimIDs(c *api.OpenBaoCluster, name string, claims []metav1.Partia
 // healthy pool with the requested size.
 func (spec StatefulSetSpec) adoptedBy(c *api.OpenBaoCluster, sts *appsv1.StatefulSet, content string) bool {
 	return settledPool(c) && portworkload.InstalledPool(c, sts, spec.Pool) && portworkload.CurrentReplicasReady(sts) &&
-		sts.Status.UpdatedReplicas == spec.Replicas && *sts.Spec.Replicas == spec.Replicas && sts.Status.CurrentRevision != "" &&
-		sts.Status.CurrentRevision == sts.Status.UpdateRevision && !configChanged(sts, content)
+		sts.Status.UpdatedReplicas == spec.Replicas && *sts.Spec.Replicas == spec.Replicas && portworkload.RevisionsSettled(sts) && !configChanged(sts, content)
 }
 
 // Promoted voters joined Blue without bootstrapping. Their startup arguments

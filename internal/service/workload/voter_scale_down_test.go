@@ -1,22 +1,18 @@
 package workload
 
 import (
-	"errors"
 	"fmt"
 	"strings"
 	"testing"
 
-	"github.com/go-logr/logr"
 	"github.com/stretchr/testify/require"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	api "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
-	"github.com/kubebao/openbao-operator/internal/platform/resourceapply"
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 )
@@ -145,88 +141,6 @@ func TestVoterRevisionsConverged(t *testing.T) {
 			require.False(t, VoterRevisionsConverged(cluster, changed))
 		})
 	}
-}
-
-func TestScaleDownChecksRepairBeforeReleasingVoters(t *testing.T) {
-	const published = "published"
-	for _, tc := range []struct {
-		name                                                        string
-		rolling, oldRevision, oldImage, unready, foreign, finishing bool
-	}{
-		{name: "all repaired", finishing: true},
-		{name: "partition release", rolling: true},
-		{name: "stale updated count", oldRevision: true},
-		{name: "old image with new revision", oldImage: true},
-		{name: "still starting", unready: true},
-		{name: "different owner", foreign: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			cluster := newMinimalCluster("bao", "ns")
-			cluster.Generation = 1
-			cluster.Status.Initialized = true
-			cluster.Status.CurrentVersion = cluster.Spec.Version
-			sts, err := buildStatefulSet(cluster, published, true, "", "", "")
-			require.NoError(t, err)
-			require.NoError(t, resourceapply.PrepareOwned(sts, cluster, testScheme))
-			sts.UID = "repairing-voters"
-			sts.Annotations[constants.AnnotationVoterRolloutTemplate] = "repair"
-			sts.Annotations[constants.AnnotationClusterGeneration] = "1"
-			sts.Annotations[constants.AnnotationResolvedMainImage] = cluster.Spec.Image
-			if !tc.rolling {
-				sts.Annotations[constants.AnnotationVoterTemplateRepair] = "repair"
-				sts.Spec.UpdateStrategy = appsv1.StatefulSetUpdateStrategy{Type: appsv1.OnDeleteStatefulSetStrategyType}
-			}
-			sts.Status = appsv1.StatefulSetStatus{
-				Replicas: 3, ReadyReplicas: 3, UpdatedReplicas: 3, CurrentRevision: "old", UpdateRevision: "next",
-			}
-			cluster.Spec.Replicas = 2
-			cluster.Generation++
-			spec := StatefulSetSpec{Pool: constants.LabelValueOpenBaoWorkloadPoolVoter, Replicas: 2}
-			cm := workloadConfigMap(cluster, configMapNameForSpec(cluster, spec), map[string]string{configFileName: published})
-			require.NoError(t, resourceapply.PrepareOwned(cm, cluster, testScheme))
-			objects := make([]client.Object, 0, 2+*sts.Spec.Replicas)
-			objects = append(objects, sts, cm)
-			for i := range *sts.Spec.Replicas {
-				pod := newRevisionInferencePod(sts, i, i != 1 || !tc.unready)
-				pod.UID = types.UID(pod.Name)
-				pod.Annotations = sts.Spec.Template.ObjectMeta.DeepCopy().Annotations
-				pod.Labels[appsv1.StatefulSetRevisionLabel] = sts.Status.UpdateRevision
-				if i == 1 && tc.oldRevision {
-					pod.Labels[appsv1.StatefulSetRevisionLabel] = sts.Status.CurrentRevision
-				}
-				if i == 1 && tc.oldImage {
-					pod.Spec.Containers[0].Image += "-previous"
-				}
-				if i == 1 && tc.foreign {
-					pod.OwnerReferences[0].UID = "another-set"
-				}
-				objects = append(objects, pod)
-			}
-			m := NewManager(revisionInferenceTestClient(t, objects...), testScheme, "")
-			changed := errors.New("scale-down decision changed")
-			check := func(content string, finishingRepair bool) (bool, error) {
-				require.Equal(t, published, content)
-				require.Equal(t, tc.finishing, finishingRepair)
-				return false, changed
-			}
-			result, err := m.ReconcileVoterRolloutBeforeScaleDown(t.Context(), logr.Discard(), cluster, spec, sts, nil, check)
-			require.ErrorIs(t, err, changed, "even a completed repair must check the scale-down decision")
-			require.Equal(t, VoterScaleDownWaitForRollout, result)
-		})
-	}
-}
-
-func TestRetryKeepsRestoredStrategyWithPendingGrowth(t *testing.T) {
-	_, c, sts, _ := voterTemplateFixture(t)
-	c.Spec.Replicas = 5
-	c.Status.Upgrade = &api.UpgradeProgress{TargetVersion: c.Spec.Version, Failure: &api.ControllerErrorStatus{Reason: "PodNotReady"}}
-	sts.Spec.UpdateStrategy = portworkload.PartitionedStrategy(sts, 0)
-	plan := AssessVoters(c, sts, StatefulSetSpec{Replicas: c.Spec.Replicas})
-	require.EqualValues(t, 3, plan.Replicas)
-	desired := sts.DeepCopy()
-	desired.Spec.Replicas = &plan.Replicas
-	v := readVoterTemplate(sts)
-	require.Equal(t, keepVoterTemplate, v.planPublication(c, desired, v.marker), "the completed retry reset must survive a delayed acknowledgement")
 }
 
 func TestVoterReplicasDuringRetry(t *testing.T) {

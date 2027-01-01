@@ -234,7 +234,7 @@ func TestSettledConfigCleanupChecksLiveVoters(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			objects := []client.Object{sts}
 			for i := range *sts.Spec.Replicas {
-				pod := newRevisionInferencePod(sts, i, true)
+				pod := newRevisionInferencePod(sts, i)
 				pod.UID = types.UID(pod.Name)
 				pod.Annotations = sts.Spec.Template.ObjectMeta.DeepCopy().Annotations
 				pod.Labels[appsv1.StatefulSetRevisionLabel] = sts.Status.UpdateRevision
@@ -314,7 +314,7 @@ func publishedRendererPod(t *testing.T) (*appsv1.StatefulSet, *corev1.Pod) {
 	bindConfig(nil, sts, resourceidentity.ConfigMapName(c))
 	addSelfInitSecretInputs(&sts.Spec.Template.Spec, []initmanager.SecretInput{{SecretName: "bootstrap", SecretKey: "input", FileName: "input"}})
 	sts.Status.UpdateRevision = "current"
-	pod := newRevisionInferencePod(sts, 0, true)
+	pod := newRevisionInferencePod(sts, 0)
 	pod.Annotations = sts.Spec.Template.ObjectMeta.DeepCopy().Annotations
 	pod.Labels[appsv1.StatefulSetRevisionLabel] = sts.Status.UpdateRevision
 	require.True(t, portworkload.ReadyWithPublishedConfig(sts, pod))

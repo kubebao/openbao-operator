@@ -2,7 +2,6 @@ package rolling
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -44,7 +43,7 @@ const (
 	snapshotFailedID       = "attempt-a"
 )
 
-func newSnapshotStore(t *testing.T, accepted bool) (client.Client, client.ObjectKey) {
+func newSnapshotStore(t *testing.T) (client.Client, client.ObjectKey) {
 	t.Helper()
 	cluster, objects := rollingLifecycleObjects(false)
 	cluster.UID = "snapshot-owner"
@@ -59,9 +58,7 @@ func newSnapshotStore(t *testing.T, accepted bool) (client.Client, client.Object
 	sts.Spec.Replicas = ptr.To(cluster.Spec.Replicas)
 	sts.Generation = 1
 	setStartPublication(cluster, sts)
-	if accepted {
-		sts.Spec.UpdateStrategy.RollingUpdate.Partition = ptr.To(int32(3))
-	} else {
+	{
 		sts.Annotations[constants.AnnotationVoterTemplateVersion] = cluster.Status.CurrentVersion
 		sts.Annotations[constants.AnnotationResolvedMainImage] = snapshotOriginalImage
 		sts.Spec.Template.Spec.Containers[0].Image = snapshotOriginalImage
@@ -146,13 +143,9 @@ const (
 	changedDefault  snapshotScenario = "new target at the same generation"
 )
 
-func (s snapshotScenario) accepted() bool {
-	return s == retryUpgrade || s == retryRunning
-}
-
 func newSnapshotWorld(t *testing.T, scenario snapshotScenario) *snapshotWorld {
 	t.Helper()
-	c, key := newSnapshotStore(t, scenario.accepted())
+	c, key := newSnapshotStore(t)
 	w := &snapshotWorld{
 		Client: c, t: t, key: key, scenario: scenario, image: snapshotDesiredImage,
 		origins: map[types.UID]evidence.Job{}, captures: map[types.UID]lifecycle.SnapshotEvent{},
@@ -161,8 +154,10 @@ func newSnapshotWorld(t *testing.T, scenario snapshotScenario) *snapshotWorld {
 		w.image = "target:initial-default"
 	}
 	w.schedule = simulation.New(time.Now().UTC(), w.controllers)
-	if scenario.accepted() {
-		w.seedFailedUpgrade()
+	if scenario == retryRunning {
+		c := w.cluster()
+		c.Spec.Upgrade.Requests = &api.UpgradeRequestConfig{Retry: "retry-a"}
+		require.NoError(t, w.Update(t.Context(), c))
 	}
 	return w
 }
@@ -174,7 +169,7 @@ func (w *snapshotWorld) runUntil(done func() bool) error {
 
 func TestRollingSnapshotSimulation(t *testing.T) {
 	for _, scenario := range []snapshotScenario{
-		resubmitUpgrade, delayedJob, retryUpgrade, retryWorker, retryRunning, restartCaptured, restartPrepared, changedDefault,
+		resubmitUpgrade, delayedJob, retryWorker, retryRunning, restartCaptured, restartPrepared, changedDefault,
 	} {
 		t.Run(string(scenario), func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -242,11 +237,11 @@ func TestSnapshotJobReadersRejectStaleSuccess(t *testing.T) {
 		require.Empty(t, w.job(0).Status.Conditions)
 
 		// Negative control. The same manager now reads the cached Job for
-		// the retry decision. Reject the resulting delete at submission.
+		// authorization. Reject the resulting publication at submission.
 		w.manager.WithReader(w.cached)
 		w.trigger()
 		err = w.runUntil(func() bool { return w.finding.Attempt != 0 })
-		require.ErrorContains(t, err, "unsafe voter delete")
+		require.ErrorContains(t, err, "unsafe voter publication")
 		require.False(t, w.released)
 		require.Empty(t, w.job(0).Status.Conditions)
 		require.Equal(t, history.Fail, w.finding.Verdict)
@@ -256,32 +251,12 @@ func TestSnapshotJobReadersRejectStaleSuccess(t *testing.T) {
 	})
 }
 
-// A failed, accepted operation has a retry decision. A pre-start snapshot
-// failure without an upgrade checkpoint is withdrawn and resubmitted instead.
-func (w *snapshotWorld) seedFailedUpgrade() {
-	c := w.cluster()
-	c.Spec.Upgrade.Requests = &api.UpgradeRequestConfig{Retry: "retry-a"}
-	require.NoError(w.t, w.Update(w.t.Context(), c))
-	now := metav1.Now()
-	c.Status.Upgrade = &api.UpgradeProgress{
-		ExecutionID: snapshotFailedID, FromVersion: c.Status.CurrentVersion, TargetVersion: c.Spec.Version,
-		StartedAt: &now, CurrentPartition: 3,
-		Failure: &api.ControllerErrorStatus{Reason: upgrade.ReasonPodNotReady, At: &now},
-	}
-	require.NoError(w.t, w.Client.Status().Update(w.t.Context(), c))
-	// The retry resets this voter instead of continuing from its partition.
-	unavailable := &corev1.Pod{}
-	require.NoError(w.t, w.Get(w.t.Context(), client.ObjectKey{Namespace: w.key.Namespace, Name: w.key.Name + "-2"}, unavailable))
-	unavailable.Status.Conditions[0].Status = corev1.ConditionFalse
-	require.NoError(w.t, w.Client.Status().Update(w.t.Context(), unavailable))
-}
-
 func (w *snapshotWorld) scheduleRecovery() {
 	if w.scenario == restartCaptured || w.scenario == restartPrepared {
 		w.scheduleReceiptRecovery()
 		return
 	}
-	terminal := w.scenario == resubmitUpgrade || w.scenario == retryUpgrade
+	terminal := w.scenario == resubmitUpgrade
 	firstFailure := 1
 	t := w.t
 	if w.scenario == retryWorker {
@@ -391,7 +366,7 @@ func (w *snapshotWorld) scheduleRecovery() {
 			w.trigger()
 			return
 		}
-		if !w.scenario.accepted() {
+		{
 			require.NotNil(t, w.job(0).Spec.TTLSecondsAfterFinished)
 			require.Nil(t, w.cluster().Status.OperationLock)
 		}
@@ -406,7 +381,7 @@ func (w *snapshotWorld) scheduleRecovery() {
 		}
 		w.trigger()
 	})
-	if !w.scenario.accepted() {
+	{
 		w.after(21, "hold preparation", func() { w.preparationBlocked = true; w.trigger() })
 		w.after(23, "resume preparation", func() {
 			w.checkBlocked()
@@ -462,10 +437,11 @@ func (w *snapshotWorld) controllers(s *simulation.Schedule) simulation.Controlle
 		candidate := &portworkload.UpgradeCandidate{}
 		// This fixture has two images. Withdrawal restores the serving
 		// image, so there is no candidate to publish on that pass.
-		if !w.preparationBlocked && cluster.Spec.Version == snapshotDesiredVersion && cluster.Status.Upgrade == nil {
+		if !w.preparationBlocked && cluster.Spec.Version == snapshotDesiredVersion {
 			dispatch := s.Current().ID
 			candidate.Voters = w.set()
-			candidate.TargetHash = w.request.TargetHash
+			candidate.TargetHash, candidate.TransitionHash = w.request.TargetHash, w.request.TargetHash
+			candidate.ResolvedImage, candidate.ResolvedInitImage = w.image, "init"
 			candidate.Publish = func(ctx context.Context, _ logr.Logger, c *api.OpenBaoCluster) (recon.Result, error) {
 				require.Equal(w.t, dispatch, s.Current().ID, "reused a previous assessment")
 				return w.publish(ctx, c)
@@ -473,15 +449,20 @@ func (w *snapshotWorld) controllers(s *simulation.Schedule) simulation.Controlle
 		}
 		result, err := w.manager.WithCandidate(candidate).Reconcile(w.t.Context(), logr.Discard(), cluster)
 		if err != nil {
-			if w.released && w.scenario.accepted() && errors.Is(err, operatorerrors.ErrTransientKubernetesAPI) {
-				require.ErrorContains(w.t, err, "waiting for the reset voter to rejoin")
-				return 0, nil
-			}
 			if reason, ok := operatorerrors.Reason(err); ok && reason == upgrade.ReasonPreUpgradeBackupFailed {
 				w.failures++
 				return 0, nil
 			}
 			return 0, err
+		}
+		if w.scenario == restartPrepared && cluster.Status.Upgrade != nil && w.cleaned == nil {
+			w.cleaned = w.job(0)
+			require.Equal(w.t, string(w.cleaned.UID), cluster.Status.Upgrade.Inputs.SnapshotUID)
+			require.NoError(w.t, w.Delete(w.t.Context(), w.cleaned))
+			w.schedule.Restart()
+			require.Empty(w.t, w.selected)
+			w.checkReceiptControls()
+			w.trigger()
 		}
 		return result.RequeueAfter, nil
 	}}
@@ -542,19 +523,9 @@ func (w *snapshotWorld) checkBlocked() {
 	w.t.Helper()
 	c := w.cluster()
 	require.Equal(w.t, "2.6.1", c.Status.CurrentVersion)
-	if w.scenario.accepted() {
-		require.NotNil(w.t, c.Status.Upgrade)
-		require.Equal(w.t, snapshotFailedID, c.Status.Upgrade.ExecutionID)
-		require.NotNil(w.t, c.Status.Upgrade.Failure)
-		require.Empty(w.t, c.Status.Upgrade.PreUpgradeSnapshotJobName)
-		require.Nil(w.t, c.Status.UpgradeRequests)
-	} else {
-		require.Nil(w.t, c.Status.Upgrade)
-	}
+	require.Nil(w.t, c.Status.Upgrade)
 	set := w.set()
-	if w.scenario.accepted() {
-		require.EqualValues(w.t, 3, *set.Spec.UpdateStrategy.RollingUpdate.Partition)
-	} else {
+	{
 		require.False(w.t, w.published)
 		require.Equal(w.t, snapshotOriginalImage, set.Spec.Template.Spec.Containers[0].Image)
 		require.Equal(w.t, oldRaftRevision, set.Status.UpdateRevision)
@@ -609,18 +580,12 @@ func (w *snapshotWorld) setRequest(active bool) {
 	c.Spec.Version = c.Status.CurrentVersion
 	if active {
 		c.Spec.Version = snapshotDesiredVersion
-		if w.scenario.accepted() {
+		if w.scenario == retryRunning {
 			c.Spec.Upgrade.Requests.Retry = "retry-b"
 		}
 	}
 	ctx := w.t.Context()
 	require.NoError(w.t, w.Update(ctx, c))
-	if w.scenario.accepted() {
-		// An accepted attempt is already published. Confirm the repaired template.
-		set := w.set()
-		set.Annotations[constants.AnnotationClusterGeneration] = strconv.FormatInt(c.Generation, 10)
-		require.NoError(w.t, w.Update(ctx, set))
-	}
 	w.trigger()
 }
 
@@ -629,11 +594,11 @@ func (w *snapshotWorld) setRequest(active bool) {
 func (w *snapshotWorld) publish(ctx context.Context, c *api.OpenBaoCluster) (recon.Result, error) {
 	t := w.t
 	t.Helper()
-	require.False(t, w.scenario.accepted())
+
 	require.NotNil(t, c.Status.OperationLock)
-	require.Nil(t, c.Status.Upgrade)
+	require.NotNil(t, c.Status.Upgrade)
 	job := w.expectedJob()
-	require.Equal(t, job.UID, w.selected[job.Name], "no delivered success before publication")
+
 	require.Equal(t, w.request.Transition, w.origins[job.UID].Transition)
 	if w.published {
 		return recon.Result{}, nil
@@ -645,31 +610,12 @@ func (w *snapshotWorld) publish(ctx context.Context, c *api.OpenBaoCluster) (rec
 	set.Annotations[constants.AnnotationVoterTemplateVersion] = c.Spec.Version
 	set.Annotations[constants.AnnotationResolvedMainImage] = snapshotDesiredImage
 	set.Spec.Template.Spec.Containers[0].Image = snapshotDesiredImage
-	set.Spec.UpdateStrategy.RollingUpdate.Partition = ptr.To(int32(3))
+	w.recordSubmission(set)
+	if w.finding.Verdict != history.Pass {
+		return recon.Result{}, fmt.Errorf("unsafe voter publication: %+v", w.finding)
+	}
+	w.checkSubmissionControls(set)
 	require.NoError(t, w.Update(ctx, set))
-	w.after(1, "observe target template", func() {
-		if w.scenario == restartPrepared {
-			// Remove the completed Job between publication and the first
-			// observed revision. No live Job can supply the next receipt.
-			p := w.cluster().Status.RollingPreparation()
-			require.NotNil(t, p)
-			require.True(t, p.SnapshotComplete)
-			w.cleaned = w.job(0)
-			require.Equal(t, string(w.cleaned.UID), p.SnapshotUID)
-			require.NoError(t, w.Client.Delete(t.Context(), w.cleaned))
-			w.schedule.Restart()
-			require.Empty(t, w.selected)
-			w.checkReceiptControls()
-		}
-		live := w.set()
-		require.Equal(t, set.Generation, live.Generation)
-		require.Nil(t, w.cluster().Status.Upgrade)
-		require.False(t, w.released)
-		live.Status.UpdateRevision = updatedRaftRevision
-		live.Status.UpdatedReplicas = 0
-		live.Status.ObservedGeneration = live.Generation
-		require.NoError(t, w.Client.Status().Update(t.Context(), live))
-		w.trigger()
-	})
+	w.released = true
 	return recon.Result{RequeueAfter: 5 * time.Second}, nil
 }

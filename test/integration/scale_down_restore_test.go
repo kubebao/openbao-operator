@@ -561,14 +561,11 @@ func TestScaleDownDisabledReadersRetriesStatusConflict(t *testing.T) {
 	c.Spec.ReadReplicas = &api.ReadReplicaConfig{Replicas: 2}
 	reads := &readScaleDownRecorder{}
 	f.deps.ScaleDown.ReadReplicaRuntime = reads
-	publishFrozenVoterUpgrade(t, f)
+	require.NoError(t, k8sClient.Update(ctx, c))
+	frozen := f.reconcile(t)
 	reader := f.reportReadyReadPool(t)
 	c.Spec.ReadReplicas = nil
 	require.NoError(t, k8sClient.Update(ctx, c))
-	frozen := f.reconcile(t) // Revalidate the voter publication at the new generation.
-	require.NotEqual(t, frozen.Status.CurrentRevision, frozen.Status.UpdateRevision)
-	require.Empty(t, reads.steps)
-
 	attempts := 0
 	f.deps.Kubernetes.Client = interceptor.NewClient(f.operator, interceptor.Funcs{
 		Patch: func(ctx context.Context, cl client.WithWatch, obj client.Object,

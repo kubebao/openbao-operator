@@ -128,13 +128,17 @@ func resolveDataClaim(cluster *openbaov1alpha1.OpenBaoCluster, pool string) (cor
 func renderStatefulSet(
 	topology statefulSetTopology, template corev1.PodTemplateSpec, claim corev1.PersistentVolumeClaim,
 ) *appsv1.StatefulSet {
+	strategy := appsv1.RollingUpdateStatefulSetStrategyType
+	if topology.selector[constants.LabelOpenBaoWorkloadPool] == constants.LabelValueOpenBaoWorkloadPoolVoter {
+		strategy = appsv1.OnDeleteStatefulSetStrategyType
+	}
 	return &appsv1.StatefulSet{
 		ObjectMeta: topology.metadata,
 		Spec: appsv1.StatefulSetSpec{
 			ServiceName:          topology.service,
 			Replicas:             ptr.To(topology.replicas),
 			Selector:             &metav1.LabelSelector{MatchLabels: topology.selector},
-			UpdateStrategy:       appsv1.StatefulSetUpdateStrategy{Type: appsv1.RollingUpdateStatefulSetStrategyType},
+			UpdateStrategy:       appsv1.StatefulSetUpdateStrategy{Type: strategy},
 			Template:             template,
 			VolumeClaimTemplates: []corev1.PersistentVolumeClaim{claim},
 			// Scale-down removes the Raft peer first. A later scale-up must

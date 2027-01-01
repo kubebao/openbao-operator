@@ -229,10 +229,47 @@ func reconcilePreparedPools(deps app.InfraDependencies, cluster *api.OpenBaoClus
 		}
 		return k.APIReader.Get(ctx, client.ObjectKeyFromObject(cluster), cluster)
 	}
-	accepted := cluster.DeepCopy()
-	accepted.Status.OperationLock = &api.OperationLockStatus{Operation: api.ClusterOperationUpgrade, Holder: constants.UpgradeLockHolder}
-	accepted.Status.SetRollingPreparation(&api.RollingPreparation{Attempt: "fixture", FromVersion: accepted.Status.CurrentVersion, TargetVersion: accepted.Spec.Version, PoolUID: string(next.Voters.UID), TargetHash: next.TargetHash})
-	_, err = next.Publish(ctx, logr.Discard(), accepted)
+	// Persist the same per-pool evidence used by the upgrade operation,
+	// then obtain a new proposal against that checkpoint.
+	if cluster.Status.Upgrade == nil {
+		in := portworkload.RollingInputsFor(cluster).RollingUpgradeInputs
+		in.Replicas = *next.Voters.Spec.Replicas
+		in.TransitionHash, in.VoterUID, in.VoterTarget = next.TransitionHash, string(next.Voters.UID), next.TargetHash
+		in.ResolvedImage, in.ResolvedInitImage = next.ResolvedImage, next.ResolvedInitImage
+		in.VoterSource, err = portworkload.RollingTarget(next.Voters)
+		if err != nil {
+			return err
+		}
+		in.ReaderTarget = next.ReaderHash
+		if next.Readers != nil && next.ReaderHash != "" {
+			in.ReaderUID = string(next.Readers.UID)
+			in.ReaderSource, err = portworkload.RollingTarget(next.Readers)
+			if err != nil {
+				return err
+			}
+		}
+		cluster.Status.OperationLock = &api.OperationLockStatus{Operation: api.ClusterOperationUpgrade, Holder: constants.UpgradeLockHolder}
+		now := metav1.Now()
+		cluster.Status.Upgrade = &api.UpgradeProgress{ExecutionID: "fixture", FromVersion: cluster.Status.CurrentVersion, TargetVersion: cluster.Spec.Version, StartedAt: &now, Inputs: &in}
+		if err := k8sClient.Status().Update(ctx, cluster); err != nil {
+			return err
+		}
+		next = portworkload.UpgradeCandidate{}
+		if _, err := app.NewInfraReconciler(deps).WithCandidate(&next).Reconcile(ctx, logr.Discard(), cluster); err != nil || next.Publish == nil {
+			return err
+		}
+	}
+	if next.PublishReaders != nil {
+		if next.Readers == nil || next.Readers.Annotations[constants.AnnotationPoolAttempt] == "" {
+			_, err = next.PublishReaders(ctx, logr.Discard(), cluster)
+			return err
+		}
+		if next.Readers.Status.ObservedGeneration < next.Readers.Generation || next.Readers.Status.ReadyReplicas != *next.Readers.Spec.Replicas {
+			return nil
+		}
+	}
+	next.BeforeVoters = func() error { return nil }
+	_, err = next.Publish(ctx, logr.Discard(), cluster)
 	return err
 }
 
@@ -335,7 +372,7 @@ func TestScaleDownWaitsForPublishedVoterRollout(t *testing.T) {
 				require.Empty(t, raft.steps)
 				require.Equal(t, published.Spec.Template, got.Spec.Template)
 				require.EqualValues(t, 3, *got.Spec.Replicas)
-				require.Equal(t, want, *got.Spec.UpdateStrategy.RollingUpdate.Partition)
+				require.Equal(t, want < tt.partition && tt.partition > 1, got.Annotations[constants.AnnotationVoterReplacement] != "")
 			}
 			observed := &corev1.ConfigMap{}
 			err := k8sClient.Get(ctx, configKey, observed)
@@ -357,19 +394,28 @@ func TestScaleDownWaitsForPublishedVoterRollout(t *testing.T) {
 			// verify the next workload selected after that observation.
 			settled := &appsv1.StatefulSet{}
 			require.NoError(t, k8sClient.Get(ctx, key, settled))
-			before := settled.DeepCopy()
-			*settled.Spec.UpdateStrategy.RollingUpdate.Partition = 0
-			require.NoError(t, operator.Patch(ctx, settled, client.MergeFrom(before)))
+			creator := newPrivilegedImpersonatedClient(t, "system:serviceaccount:kube-system:statefulset-controller")
+			for ordinal := range *settled.Spec.Replicas {
+				pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("%s-%d", settled.Name, ordinal), Namespace: settled.Namespace}}
+				require.NoError(t, creator.Delete(ctx, pod, client.GracePeriodSeconds(0)))
+			}
 			settled.Status = appsv1.StatefulSetStatus{
-				ObservedGeneration: settled.Generation, Replicas: 3, ReadyReplicas: 3, CurrentReplicas: 3,
-				UpdatedReplicas: 3, CurrentRevision: "new", UpdateRevision: "new",
+				ObservedGeneration: settled.Generation, Replicas: 3, ReadyReplicas: 3, CurrentReplicas: 0,
+				UpdatedReplicas: 3, CurrentRevision: "old", UpdateRevision: "new",
 			}
 			require.NoError(t, k8sClient.Status().Update(ctx, settled))
+			createVoterPodsFrom(t, settled, settled, 0, cluster.Status.CurrentVersion)
+			for range 4 {
+				raft.index++
+				if reconcile().Annotations[constants.AnnotationVoterRolloutPending] == "" {
+					break
+				}
+			}
 			next := reconcile()
 			if tt.version != "" {
 				require.Empty(t, raft.steps)
 				require.EqualValues(t, 3, *next.Spec.Replicas)
-				require.EqualValues(t, 3, *next.Spec.UpdateStrategy.RollingUpdate.Partition)
+				require.Equal(t, appsv1.OnDeleteStatefulSetStrategyType, next.Spec.UpdateStrategy.Type)
 				require.Equal(t, tt.image, next.Annotations[constants.AnnotationResolvedMainImage])
 				return
 			}
@@ -423,9 +469,9 @@ func TestScaleDownContinuesPublishedRepair(t *testing.T) {
 	key := client.ObjectKeyFromObject(pod)
 	repair := f.reconcile(t)
 	require.Equal(t, appsv1.OnDeleteStatefulSetStrategyType, repair.Spec.UpdateStrategy.Type)
-	require.NotEmpty(t, repair.Annotations[constants.AnnotationVoterTemplateRepair])
+	require.NotEmpty(t, repair.Annotations[constants.AnnotationVoterRolloutPending])
 	require.Equal(t, repair.Annotations[constants.AnnotationVoterRolloutTemplate],
-		repair.Annotations[constants.AnnotationVoterTemplateRepair])
+		repair.Annotations[constants.AnnotationVoterRolloutPending])
 	repair.Status.ObservedGeneration = repair.Generation
 	repair.Status.UpdateRevision = "corrected"
 	repair.Status.UpdatedReplicas = 0
@@ -433,7 +479,7 @@ func TestScaleDownContinuesPublishedRepair(t *testing.T) {
 
 	cluster.Spec.Replicas = 1
 	require.NoError(t, k8sClient.Update(ctx, cluster))
-	for pass := range 4 {
+	for pass := range 5 {
 		if pass == 2 {
 			// Even with fresh Raft evidence, a missing startup input must
 			// delay OnDelete repair until the next pass verifies the marker.
@@ -448,7 +494,7 @@ func TestScaleDownContinuesPublishedRepair(t *testing.T) {
 		require.Equal(t, repair.Spec, got.Spec)
 		current := &corev1.Pod{}
 		err := k8sClient.Get(ctx, key, current)
-		if pass == 3 {
+		if pass == 4 {
 			require.True(t, apierrors.IsNotFound(err) || current.DeletionTimestamp != nil,
 				"fresh Raft evidence must allow the repair")
 		} else {
@@ -538,9 +584,7 @@ func simulateVoterRollout(
 	t *testing.T, operator client.Client, old, sts *appsv1.StatefulSet, partition int32, version string,
 ) {
 	t.Helper()
-	before := sts.DeepCopy()
-	*sts.Spec.UpdateStrategy.RollingUpdate.Partition = partition
-	require.NoError(t, operator.Patch(ctx, sts, client.MergeFrom(before)))
+	require.Equal(t, appsv1.OnDeleteStatefulSetStrategyType, sts.Spec.UpdateStrategy.Type)
 	reportVoterRollout(t, old, sts, partition, version)
 }
 
@@ -600,9 +644,11 @@ func TestOriginalRegistrationBeforeOwnerMigration(t *testing.T) {
 	f := newVoterScaleDownFixture(t, 3)
 	live := f.original.DeepCopy()
 	createVoterPodsFrom(t, f.original, live, 0, scaleDownInitialVersion)
-	require.Equal(t, appsv1.RollingUpdateStatefulSetStrategyType, live.Spec.UpdateStrategy.Type)
+	live.Spec.UpdateStrategy = appsv1.StatefulSetUpdateStrategy{Type: appsv1.RollingUpdateStatefulSetStrategyType}
 	delete(live.Annotations, constants.AnnotationOpenBaoOwnerUID)
 	require.NoError(t, f.operator.Patch(ctx, live, client.MergeFrom(f.original)))
+	live.Status.ObservedGeneration = live.Generation
+	require.NoError(t, k8sClient.Status().Update(ctx, live))
 	updateClusterStatus(t, f.cluster, func(s *api.OpenBaoClusterStatus) {
 		s.CurrentVersion = ""
 		s.AcceptedUpgradeStrategy = ""
@@ -624,6 +670,6 @@ func TestOriginalRegistrationBeforeOwnerMigration(t *testing.T) {
 	require.Equal(t, live.UID, stamped.UID)
 	require.Equal(t, live.Spec.Template, stamped.Spec.Template)
 	require.Equal(t, live.Spec.Replicas, stamped.Spec.Replicas)
-	require.Equal(t, appsv1.RollingUpdateStatefulSetStrategyType, stamped.Spec.UpdateStrategy.Type)
-	require.Equal(t, live.Spec.Replicas, stamped.Spec.UpdateStrategy.RollingUpdate.Partition)
+	stamped = f.reconcile(t)
+	require.Equal(t, appsv1.OnDeleteStatefulSetStrategyType, stamped.Spec.UpdateStrategy.Type)
 }

@@ -1,40 +1,25 @@
 package workload
 
 import (
-	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/types"
-	"k8s.io/utils/ptr"
 
 	api "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 )
 
-func activationPool(replicas, partition int32) (*appsv1.StatefulSet, map[string]*corev1.Pod) {
+func activationPool(replicas, partition int32) *appsv1.StatefulSet {
 	sts := &appsv1.StatefulSet{
 		ObjectMeta: metav1.ObjectMeta{Name: "bao-retained"},
 		Spec:       appsv1.StatefulSetSpec{Replicas: &replicas},
 		Status:     appsv1.StatefulSetStatus{UpdateRevision: "new"},
 	}
-	sts.Spec.UpdateStrategy = PartitionedStrategy(sts, partition)
-	pods := make(map[string]*corev1.Pod, replicas)
-	for ordinal := range replicas {
-		name := fmt.Sprintf("%s-%d", sts.Name, ordinal)
-		revision := "old"
-		if ordinal >= partition {
-			revision = sts.Status.UpdateRevision
-		}
-		pods[name] = &corev1.Pod{
-			ObjectMeta: metav1.ObjectMeta{Name: name, UID: types.UID(name), Labels: map[string]string{appsv1.StatefulSetRevisionLabel: revision}},
-			Status:     corev1.PodStatus{Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}},
-		}
-	}
-	return sts, pods
+	sts.Spec.UpdateStrategy = appsv1.StatefulSetUpdateStrategy{Type: appsv1.RollingUpdateStatefulSetStrategyType, RollingUpdate: &appsv1.RollingUpdateStatefulSetStrategy{Partition: &partition}}
+	return sts
 }
 
 func TestVoterTemplateSource(t *testing.T) {
@@ -42,7 +27,7 @@ func TestVoterTemplateSource(t *testing.T) {
 	cluster.Status.CurrentVersion = "2.7.2"
 	cluster.Status.AcceptedUpgradeStrategy = api.UpdateStrategyRollingUpdate
 	cluster.Status.SetServingVoters(&api.VoterPoolIdentity{Revision: "retained"})
-	sts, _ := activationPool(3, 3)
+	sts := activationPool(3, 3)
 	sts.Namespace, sts.UID, sts.Generation = cluster.Namespace, "serving", 7
 	sts.OwnerReferences = []metav1.OwnerReference{*metav1.NewControllerRef(cluster, api.GroupVersion.WithKind("OpenBaoCluster"))}
 	sts.Spec.Template.Spec.Containers = []corev1.Container{{Name: constants.ContainerBao, Image: "bao:2.7.2"}}
@@ -72,7 +57,7 @@ func TestVoterTemplateSource(t *testing.T) {
 }
 
 func TestCurrentReplicasReady(t *testing.T) {
-	sts, _ := activationPool(3, 3)
+	sts := activationPool(3, 3)
 	sts.Generation, sts.Status.ObservedGeneration = 5, 5
 	sts.Status.CurrentRevision = "current"
 	sts.Status.Replicas, sts.Status.CurrentReplicas, sts.Status.ReadyReplicas = 3, 3, 3
@@ -94,64 +79,4 @@ func TestCurrentReplicasReady(t *testing.T) {
 			require.False(t, CurrentReplicasReady(other))
 		})
 	}
-}
-
-func TestVoterActivationUsesPublishedOrder(t *testing.T) {
-	for _, replicas := range []int32{3, 5} {
-		for partition := replicas; partition >= 0; partition-- {
-			sts, pods := activationPool(replicas, partition)
-			read := func(name string) (*corev1.Pod, error) { return pods[name], nil }
-			for _, activation := range []VoterActivation{{}, {UpgradePartition: &partition}} {
-				step, err := activation.Next(sts, read)
-				require.NoError(t, err)
-				if partition == 0 {
-					require.Equal(t, VerifyVoters, step.Action)
-					require.Nil(t, step.Pod)
-					continue
-				}
-				require.Equal(t, ReleaseVoterPartition, step.Action)
-				require.True(t, step.NeedsRelease)
-				require.Equal(t, partition-1, step.Ordinal)
-				require.Same(t, pods[fmt.Sprintf("%s-%d", sts.Name, partition-1)], step.Pod)
-			}
-			if partition < replicas {
-				// The recorded checkpoint still precedes this release.
-				upgrade := VoterActivation{UpgradePartition: ptr.To(partition + 1)}
-				step, err := upgrade.Next(sts, read)
-				require.NoError(t, err)
-				require.Equal(t, ConfirmVoter, step.Action)
-				require.False(t, step.NeedsRelease)
-				require.Equal(t, partition, step.Ordinal)
-			}
-		}
-	}
-}
-
-func TestVoterActivationRepairAuthority(t *testing.T) {
-	sts := &appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{Name: "bao"}, Spec: appsv1.StatefulSetSpec{
-		Replicas: ptr.To(int32(1)), Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{
-			Containers: []corev1.Container{{Name: constants.ContainerBao, Image: "published"}}}},
-	}, Status: appsv1.StatefulSetStatus{UpdateRevision: "new"}}
-	sts.Spec.UpdateStrategy = PartitionedStrategy(sts, 0)
-	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "bao-0", UID: "original",
-		Labels: map[string]string{appsv1.StatefulSetRevisionLabel: "old"}},
-		Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: constants.ContainerBao, Image: "stale"}}}}
-	read := func(string) (*corev1.Pod, error) { return pod, nil }
-	upgrade := VoterActivation{UpgradePartition: ptr.To(int32(1))}
-	retry := VoterActivation{RetryUID: func(string) types.UID { return "original" }}
-
-	step, err := (VoterActivation{}).Next(sts, read)
-	require.NoError(t, err)
-	require.Equal(t, WaitForVoter, step.Action, "ordinary rollout cannot delete a released Pod")
-	for _, activation := range []VoterActivation{upgrade, retry} {
-		step, err = activation.Next(sts, read)
-		require.NoError(t, err)
-		require.Equal(t, RepairVoter, step.Action)
-		require.Same(t, pod, step.Pod)
-	}
-	pod.UID = "replacement"
-	step, err = retry.Next(sts, read)
-	require.NoError(t, err)
-	require.Equal(t, VerifyVoters, step.Action)
-	require.Nil(t, step.Pod, "retry cannot select a replacement with the same name")
 }

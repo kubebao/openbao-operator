@@ -5,13 +5,10 @@ import (
 	"fmt"
 
 	"github.com/go-logr/logr"
-	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/adapter/kube"
-	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade/snapshot"
 )
@@ -23,19 +20,17 @@ func (m *Manager) prepareRollingSnapshot(
 	ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster,
 ) (string, bool, error) {
 
-	if cluster.Status.Upgrade != nil {
-		if err := m.acceptLateSnapshot(ctx, cluster); err != nil {
-			return "", false, err
-		}
-	}
 	p := cluster.Status.RollingPreparation()
+	if p == nil && cluster.Spec.Upgrade != nil && cluster.Spec.Upgrade.PreUpgradeSnapshot {
+		return "", false, rollingAttemptChanged()
+	}
 	if p == nil || p.SnapshotJob == "" {
 		// Old controllers could leave a worker running across a schedule
 		// edit. A receipt, an opt-out or a lost source cannot stop that Job.
 		if err := m.checkSnapshotWorkers(ctx, cluster, ""); err != nil {
 			return "", false, err
 		}
-		return m.snapshotReceipt(ctx, cluster)
+		return "", true, nil
 	}
 	keep, err := m.keepPreparedSnapshot(ctx, cluster, p)
 	if err != nil || !keep {
@@ -49,28 +44,6 @@ func (m *Manager) prepareRollingSnapshot(
 		return "", false, rollingAttemptChanged()
 	}
 	return p.SnapshotJob, true, nil
-}
-
-// Without a reservation, only a recorded receipt can satisfy a required
-// snapshot. An opt-in after the first voter moves cannot protect the start.
-func (m *Manager) snapshotReceipt(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster) (string, bool, error) {
-	if cluster.Spec.Upgrade == nil || !cluster.Spec.Upgrade.PreUpgradeSnapshot {
-		return "", true, nil
-	}
-	progress := cluster.Status.Upgrade
-	if progress == nil || progress.TargetVersion != portworkload.RollingInputsFor(cluster).Version {
-		return "", false, rollingAttemptChanged()
-	}
-	if progress.PreUpgradeSnapshotJobName == "" {
-		return "", true, nil
-	}
-	if !validSnapshotReceipt(cluster, progress) {
-		return "", false, fmt.Errorf("invalid pre-upgrade snapshot Job name in the rolling upgrade checkpoint")
-	}
-	if err := m.bindRecordedSnapshot(ctx, cluster); err != nil {
-		return "", false, err
-	}
-	return progress.PreUpgradeSnapshotJobName, true, nil
 }
 
 func (m *Manager) reconcileRollingSnapshotJob(
@@ -110,74 +83,6 @@ func (m *Manager) reconcileRollingSnapshotJob(
 		return "", false, err
 	}
 	return job.Name, true, nil
-}
-
-// An older checkpoint or an upgrade that enabled snapshots after start can
-// lack a receipt. Keep the Job until the same attempt has saved its result.
-func (m *Manager) recordResumedSnapshot(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, name string) error {
-	progress := cluster.Status.Upgrade
-	if name == "" || progress.PreUpgradeSnapshotJobName == name {
-		return nil
-	}
-	p := cluster.Status.RollingPreparation()
-	if progress.CompletedAt != nil || progress.PreUpgradeSnapshotJobName != "" || p == nil {
-		return rollingAttemptChanged()
-	}
-	source, err := m.snapshotSource(ctx, cluster)
-	if err != nil {
-		return err
-	}
-	if err := checkPreparedPublication(p, source, name); err != nil {
-		return err
-	}
-	next := progress.DeepCopy()
-	next.PreUpgradeSnapshotJobName = name
-	now := metav1.Now()
-	next.StartedAt = &now
-	return m.commitExecution(ctx, cluster, next)
-}
-
-// A full checkpoint can outlive a partition change. Only a live partition
-// over all voters proves that the original cluster is still complete.
-func (m *Manager) snapshotSource(ctx context.Context, c *openbaov1alpha1.OpenBaoCluster) (*appsv1.StatefulSet, error) {
-	progress := c.Status.Upgrade
-	p := c.Status.RollingPreparation()
-	moved := progress.CurrentPartition == 0 || len(progress.CompletedPods) != 0
-	if p == nil && moved {
-		return nil, nil
-	}
-	sts, replicas, err := m.getVoterRolloutStatefulSet(ctx, c)
-	if err != nil {
-		return nil, err
-	}
-	if p != nil && (string(sts.UID) != p.PoolUID || !snapshotBelongsTo(p, c)) {
-		return nil, rollingAttemptChanged()
-	}
-	if moved {
-		return nil, nil
-	}
-	held, err := snapshotHeld(progress, sts, replicas)
-	if !held || err != nil {
-		return nil, err
-	}
-	return sts, nil
-}
-
-func snapshotHeld(progress *openbaov1alpha1.UpgradeProgress, sts *appsv1.StatefulSet, replicas int32) (bool, error) {
-	if progress.CurrentPartition < 0 || progress.CurrentPartition > replicas {
-		return false, fmt.Errorf("%w: cannot confirm voter partition for pre-upgrade snapshot", errPartitionRetry)
-	}
-	strategy := sts.Spec.UpdateStrategy
-	if progress.Failure != nil && strategy.Type == appsv1.OnDeleteStatefulSetStrategyType {
-		// The retry can already have replaced a voter.
-		return false, nil
-	}
-	update := strategy.RollingUpdate
-	if strategy.Type != appsv1.RollingUpdateStatefulSetStrategyType || update == nil ||
-		update.Partition == nil || *update.Partition < 0 || *update.Partition > replicas {
-		return false, fmt.Errorf("%w: cannot confirm voter partition for pre-upgrade snapshot", errPartitionRetry)
-	}
-	return progress.CurrentPartition == replicas && *update.Partition == replicas, nil
 }
 
 func confirmSnapshotCheckpoint(status *openbaov1alpha1.OpenBaoClusterStatus, name string) error {

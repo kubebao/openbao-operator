@@ -134,9 +134,9 @@ func TestVoterStartupSourceAcrossTemplatePublication(t *testing.T) {
 	require.Equal(t, f.original.Spec.Template, held.Spec.Template)
 	require.Equal(t, original, voterStartupSource(t, held, config()))
 
-	// Voter zero can be recreated from currentRevision until the last release.
+	// Retain the original source while old voters can still mount it.
 	published := f.reconcile(t)
-	require.Equal(t, int32(3), *published.Spec.UpdateStrategy.RollingUpdate.Partition)
+	require.Equal(t, appsv1.OnDeleteStatefulSetStrategyType, published.Spec.UpdateStrategy.Type)
 	sources := config()
 	require.Equal(t, original, voterStartupSource(t, f.original, sources))
 	debug := voterStartupSource(t, published, sources)
@@ -172,9 +172,7 @@ func TestVoterStartupSourceAcrossTemplatePublication(t *testing.T) {
 
 	require.NoError(t, k8sClient.Get(ctx, key, published))
 	reportVoterRolloutRevision(t, published, published, 0, f.cluster.Spec.Version, "debug")
-	published.Status.CurrentRevision = "debug"
-	published.Status.CurrentReplicas = 3
-	require.NoError(t, k8sClient.Status().Update(ctx, published))
+	completeOrdinaryRollout(t, f.operator, f.cluster)
 	f.reconcile(t)
 	remaining := config()
 	require.Len(t, remaining.Data, 1)
@@ -238,6 +236,9 @@ func TestVoterDecrementBeforeConfigStaging(t *testing.T) {
 	require.Equal(t, f.original.Spec.Template, reduced.Spec.Template)
 	require.Equal(t, f.original.Spec.UpdateStrategy, reduced.Spec.UpdateStrategy)
 	require.Equal(t, cm.ResourceVersion, f.voterConfig(t).ResourceVersion)
+	reduced.Status.ObservedGeneration = reduced.Generation
+	reduced.Status.Replicas, reduced.Status.UpdatedReplicas, reduced.Status.CurrentReplicas = 1, 1, 1
+	require.NoError(t, k8sClient.Status().Update(ctx, reduced))
 	_, err := app.NewInfraReconciler(f.deps).Reconcile(ctx, logr.Discard(), f.cluster)
 	require.True(t, apierrors.IsInvalid(err), "expected ConfigMap size rejection, got %v", err)
 	require.Len(t, f.raft.steps, 1)

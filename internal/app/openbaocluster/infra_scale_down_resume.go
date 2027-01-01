@@ -195,10 +195,10 @@ func (t *scaleDownResumeTopology) observeCompanion(
 		return err
 	}
 	count := *other.Spec.Replicas
-	if other.Status.CurrentReplicas != count || readReplica && other.Status.ReadyReplicas != count {
+	if portworkload.ServingReplicas(other) != count || readReplica && other.Status.ReadyReplicas != count {
 		return fmt.Errorf("companion workload is not settled for scale-down resume")
 	}
-	if other.Status.CurrentRevision != other.Status.UpdateRevision {
+	if portworkload.ServingRevision(other) != other.Status.UpdateRevision {
 		// Only a published, fully held voter upgrade can wait on a
 		// reader decrement. A drain to zero has no reader readiness gate.
 		publication, frozen := workloadsvc.FrozenVoterPublicationForReadRecovery(cluster, other)
@@ -216,11 +216,11 @@ func (t *scaleDownResumeTopology) checkVictim(
 	ctx context.Context, reader client.Reader, cluster *openbaov1alpha1.OpenBaoCluster, sts *appsv1.StatefulSet, readReplica bool,
 ) error {
 	ordinal := *sts.Spec.Replicas - 1
-	mixed := sts.Status.CurrentRevision != sts.Status.UpdateRevision
+	mixed := portworkload.ServingRevision(sts) != sts.Status.UpdateRevision
 	if mixed && (readReplica || sts.Status.ReadyReplicas != ordinal || !workloadsvc.FrozenVoterUpgrade(cluster, sts)) {
 		return fmt.Errorf("scale-down target has an unconfirmed version transition")
 	}
-	deficit := *sts.Spec.Replicas - sts.Status.CurrentReplicas
+	deficit := *sts.Spec.Replicas - portworkload.ServingReplicas(sts)
 	if deficit < 0 || deficit > 1 {
 		return fmt.Errorf("workload current replica deficit is not one terminating scale-down victim")
 	}
@@ -245,7 +245,7 @@ func scaleDownPod(ctx context.Context, reader client.Reader, sts *appsv1.Statefu
 		return nil, fmt.Errorf("read Pod %s before scale-down resume: %w", key.Name, err)
 	}
 	if !resourceownership.IsStatefulSetPod(pod, sts) ||
-		pod.Labels[appsv1.StatefulSetRevisionLabel] != sts.Status.CurrentRevision {
+		pod.Labels[appsv1.StatefulSetRevisionLabel] != portworkload.ServingRevision(sts) {
 		return nil, fmt.Errorf("cannot verify the owner or revision of Pod %s", pod.Name)
 	}
 	return pod, nil
@@ -259,7 +259,7 @@ func validateScaleDownWorkloadIdentity(cluster *openbaov1alpha1.OpenBaoCluster, 
 	if sts.UID == "" || sts.ResourceVersion == "" || !sts.DeletionTimestamp.IsZero() ||
 		sts.Spec.Replicas == nil || *sts.Spec.Replicas < 0 ||
 		sts.Spec.ServiceName != resourceidentity.HeadlessServiceName(cluster) ||
-		sts.Status.ObservedGeneration < sts.Generation || (*sts.Spec.Replicas > 0 && sts.Status.CurrentRevision == "") ||
+		sts.Status.ObservedGeneration < sts.Generation || (*sts.Spec.Replicas > 0 && portworkload.ServingRevision(sts) == "") ||
 		sts.Status.Replicas != *sts.Spec.Replicas {
 		return fmt.Errorf("workload identity or observed revision is not current for scale down")
 	}

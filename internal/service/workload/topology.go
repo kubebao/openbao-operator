@@ -13,7 +13,6 @@ import (
 
 	api "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
-	"github.com/kubebao/openbao-operator/internal/platform/resourceapply"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceownership"
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 )
@@ -44,8 +43,7 @@ func (m *Manager) GrowServingVoters(ctx context.Context, logger logr.Logger, clu
 	if sts.Spec.Replicas == nil || *sts.Spec.Replicas >= spec.Replicas || !v.canGrowServingRevision(cluster) {
 		return fmt.Errorf("%w: waiting for the serving revision before growth", portworkload.ErrVoterRolloutWaiting)
 	}
-	// A full partition creates new Pods from currentRevision. The
-	// published template might mount a different configuration key.
+	// Growth starts Pods with the serving configuration.
 	_, _, available, err := m.ReadVoterRestartConfig(ctx, cluster, sts, func() (string, error) {
 		return config, nil
 	})
@@ -59,27 +57,16 @@ func (m *Manager) GrowServingVoters(ctx context.Context, logger logr.Logger, clu
 	if err := m.checkGrowth(ctx, cluster, sts, spec.Replicas); err != nil {
 		return err
 	}
-	// Wait for Kubernetes to observe the new hold before adding voters.
-	if v.hasDistinctRevisions() && portworkload.VoterPartition(sts) < spec.Replicas {
-		return resourceapply.PatchVoterRollout(ctx, m.client, sts, portworkload.WithPartition(sts, spec.Replicas))
-	}
 	if err := m.ensurePodDisruptionBudget(ctx, logger, cluster, spec); err != nil {
 		return err
 	}
 	return PatchReplicas(ctx, m.client, sts, spec.Replicas)
 }
 
-// A late growth request can arrive after publication but before acceptance.
-// A full partition keeps new ordinals on currentRevision too.
+// Grow only the settled serving template. Any version transition waits
+// until Kubernetes and Raft observe the additional voters.
 func (v voterTemplate) canGrowServingRevision(cluster *api.OpenBaoCluster) bool {
-	if skipVoterRollout(cluster) || v.hasReplacementHold(cluster) {
-		return false
-	}
-	if !v.hasDistinctRevisions() {
-		return !v.changesVersion(cluster) && VoterRevisionsConverged(cluster, v.sts)
-	}
-	_, observed := v.observedSourceGeneration(cluster)
-	return observed && v.partitionFrozen() && v.changesVersion(cluster)
+	return !skipVoterRollout(cluster) && !v.changesVersion(cluster) && VoterRevisionsConverged(cluster, v.sts)
 }
 
 // Use the publication response as the precondition. Never retry a stale

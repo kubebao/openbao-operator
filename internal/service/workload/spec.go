@@ -22,6 +22,8 @@ type StatefulSetSpec struct {
 	// RollingTarget pins the assessed template and population for the
 	// publication that starts an upgrade. Other reconciles leave it empty.
 	RollingTarget string
+	// BeforePublish checks live dependencies after staging the configuration.
+	BeforePublish func() error
 
 	// InitContainerImage is the resolved init container image to use.
 	// When operator image verification is enabled, this should be a digest.

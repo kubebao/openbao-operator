@@ -37,7 +37,7 @@ func servingSet(cluster *api.OpenBaoCluster, revision string) (*appsv1.StatefulS
 		Replicas: 1, ObservedGeneration: 2, ReadyReplicas: 1, UpdatedReplicas: 1, UpdateRevision: "published",
 	}
 	sts.Spec.UpdateStrategy.Type = appsv1.RollingUpdateStatefulSetStrategyType
-	pod := newRevisionInferencePod(sts, 0, true)
+	pod := newRevisionInferencePod(sts, 0)
 	pod.UID = types.UID(pod.Name)
 	pod.Labels[appsv1.StatefulSetRevisionLabel] = sts.Status.UpdateRevision
 	return sts, pod
@@ -347,7 +347,7 @@ func TestObserveServingVotersListEvidence(t *testing.T) {
 	sts, first := servingSet(cluster, "")
 	sts.Spec.Replicas = ptr.To(int32(2))
 	sts.Status.Replicas, sts.Status.ReadyReplicas, sts.Status.UpdatedReplicas = 2, 2, 2
-	second := newRevisionInferencePod(sts, 1, true)
+	second := newRevisionInferencePod(sts, 1)
 	second.UID = "second"
 	second.Labels[appsv1.StatefulSetRevisionLabel] = sts.Status.UpdateRevision
 	readErr := errors.New("list failed")

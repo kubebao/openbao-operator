@@ -47,6 +47,7 @@ func TestSwitchedVoterRegistration(t *testing.T) {
 	// already ran the full pool when it handed control to RollingUpdate.
 	staged := set.DeepCopy()
 	set.Spec.Replicas = &c.Spec.Replicas
+	set.Spec.UpdateStrategy = appsv1.StatefulSetUpdateStrategy{Type: appsv1.RollingUpdateStatefulSetStrategyType}
 	require.NoError(t, operator.Patch(ctx, &set, client.MergeFrom(staged)))
 	require.Equal(t, int32(3), *set.Spec.Replicas)
 	set.Status = appsv1.StatefulSetStatus{

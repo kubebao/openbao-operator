@@ -15,7 +15,6 @@ import (
 	api "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
-	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 )
 
 type switchFixture struct {
@@ -54,7 +53,7 @@ func switchedVoters() switchFixture {
 // The old controller holds its new template above every voter after a switch.
 func (x switchFixture) hold() {
 	s := x.set
-	s.Spec.UpdateStrategy = portworkload.PartitionedStrategy(s, 1)
+	s.Spec.UpdateStrategy = legacyPartition(1)
 	s.Status.UpdatedReplicas = 0
 	s.Status.UpdateRevision = "deferred"
 }
@@ -85,7 +84,7 @@ func TestRollingHandoff(t *testing.T) {
 		{"different strategy", func(x switchFixture) { x.set.Spec.UpdateStrategy.Type = appsv1.OnDeleteStatefulSetStrategyType }, false},
 		{"new pod pending", func(x switchFixture) { x.set.Status.UpdatedReplicas = 0 }, false},
 		{"matching template under a partition", func(x switchFixture) {
-			x.set.Spec.UpdateStrategy = portworkload.PartitionedStrategy(x.set, 1)
+			x.set.Spec.UpdateStrategy = legacyPartition(1)
 		}, false},
 		{"unobserved publication", func(x switchFixture) { x.set.Generation++ }, false},
 		{"old voter", func(x switchFixture) { x.pod.OwnerReferences[0].UID = "old-workload" }, false},
@@ -160,4 +159,8 @@ func TestRollingHandoffRechecksWorkload(t *testing.T) {
 	_, err := CheckRollingHandoff(t.Context(), reader, x.cluster)
 	require.ErrorContains(t, err, "changed while verifying")
 	require.Equal(t, 2, reads)
+}
+
+func legacyPartition(n int32) appsv1.StatefulSetUpdateStrategy {
+	return appsv1.StatefulSetUpdateStrategy{Type: appsv1.RollingUpdateStatefulSetStrategyType, RollingUpdate: &appsv1.RollingUpdateStatefulSetStrategy{Partition: &n}}
 }

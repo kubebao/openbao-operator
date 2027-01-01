@@ -23,7 +23,6 @@ import (
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	operatorerrors "github.com/kubebao/openbao-operator/internal/platform/errors"
 	recon "github.com/kubebao/openbao-operator/internal/platform/reconcile"
-	"github.com/kubebao/openbao-operator/internal/port/adminops"
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade"
 	upgradecore "github.com/kubebao/openbao-operator/internal/service/upgrade/core"
@@ -35,7 +34,7 @@ func publishedCandidate(t *testing.T, sts *appsv1.StatefulSet) *portworkload.Upg
 	t.Helper()
 	target, err := portworkload.RollingTarget(sts)
 	require.NoError(t, err)
-	return &portworkload.UpgradeCandidate{Voters: sts, TargetHash: target, Publish: func(context.Context, logr.Logger, *openbaov1alpha1.OpenBaoCluster) (recon.Result, error) {
+	return &portworkload.UpgradeCandidate{Voters: sts, TargetHash: target, TransitionHash: target, ResolvedImage: "target", ResolvedInitImage: "helper", Publish: func(context.Context, logr.Logger, *openbaov1alpha1.OpenBaoCluster) (recon.Result, error) {
 		return recon.Result{}, nil
 	}}
 }
@@ -105,7 +104,7 @@ func TestValidateUpgrade_BlocksInvalidVersionSelection(t *testing.T) {
 }
 
 func rollingTestPool(cluster *openbaov1alpha1.OpenBaoCluster) metav1.ObjectMeta {
-	return metav1.ObjectMeta{Name: cluster.Name, Namespace: cluster.Namespace, UID: "serving",
+	return metav1.ObjectMeta{Name: cluster.Name, Namespace: cluster.Namespace, UID: "serving", Annotations: map[string]string{constants.AnnotationOpenBaoOwnerUID: string(cluster.UID)},
 		OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(cluster, openbaov1alpha1.GroupVersion.WithKind("OpenBaoCluster"))}}
 }
 
@@ -164,363 +163,6 @@ func TestValidateUpgrade_LeaderUnknownIsTransientClusterState(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "no leader found in cluster") {
 		t.Fatalf("error=%q, want no leader detail", err.Error())
-	}
-}
-
-func TestValidateUpgrade_ResumeHealthAllowsOneUnavailableTarget(t *testing.T) {
-	t.Parallel()
-
-	scheme := newScheme()
-	cluster := &openbaov1alpha1.OpenBaoCluster{
-		ObjectMeta: metav1.ObjectMeta{Name: "test-cluster", Namespace: "default", UID: "test-cluster-uid"},
-		Spec: openbaov1alpha1.OpenBaoClusterSpec{
-			Version:  "2.5.0",
-			Replicas: 3,
-		},
-		Status: openbaov1alpha1.OpenBaoClusterStatus{
-			CurrentVersion: "2.4.4",
-			Upgrade: &openbaov1alpha1.UpgradeProgress{
-				FromVersion:      "2.4.4",
-				TargetVersion:    "2.5.0",
-				CurrentPartition: 3,
-			},
-		},
-	}
-
-	sts := healthTestVoters(cluster, 2)
-
-	caSecret := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      cluster.Name + constants.SuffixTLSCA,
-			Namespace: cluster.Namespace,
-		},
-		Data: map[string][]byte{
-			"ca.crt": []byte("fake-ca"),
-		},
-	}
-
-	pod0 := readyRollingTestPod(cluster, 0, true)
-	pod1 := readyRollingTestPod(cluster, 1, false)
-	pod2 := pendingRollingTestPod(cluster, 2)
-
-	k8sClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(sts, caSecret, pod0, pod1, pod2).Build()
-	mgr := newManagerWithClientFactory(
-		k8sClient,
-		scheme,
-		nil,
-		rollingTestClientFactory(), nil,
-	).WithReader(k8sClient).WithAdminOpsStatusMutator(testAdminOpsMutator(k8sClient))
-
-	if err := mgr.validateUpgrade(context.Background(), testLogger(), cluster); err != nil {
-		t.Fatalf("validateUpgrade() error = %v, want nil", err)
-	}
-}
-
-func TestValidateUpgrade_ResumeHealthBlocksQuorumLoss(t *testing.T) {
-	t.Parallel()
-
-	scheme := newScheme()
-	cluster := &openbaov1alpha1.OpenBaoCluster{
-		ObjectMeta: metav1.ObjectMeta{Name: "test-cluster", Namespace: "default", UID: "test-cluster-uid"},
-		Spec: openbaov1alpha1.OpenBaoClusterSpec{
-			Version:  "2.5.0",
-			Replicas: 3,
-		},
-		Status: openbaov1alpha1.OpenBaoClusterStatus{
-			CurrentVersion: "2.4.4",
-			Upgrade: &openbaov1alpha1.UpgradeProgress{
-				FromVersion:      "2.4.4",
-				TargetVersion:    "2.5.0",
-				CurrentPartition: 3,
-			},
-		},
-	}
-
-	sts := healthTestVoters(cluster, 1)
-
-	caSecret := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      cluster.Name + constants.SuffixTLSCA,
-			Namespace: cluster.Namespace,
-		},
-		Data: map[string][]byte{
-			"ca.crt": []byte("fake-ca"),
-		},
-	}
-
-	pod0 := readyRollingTestPod(cluster, 0, true)
-	pod1 := pendingRollingTestPod(cluster, 1)
-	pod2 := pendingRollingTestPod(cluster, 2)
-
-	k8sClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(sts, caSecret, pod0, pod1, pod2).Build()
-	mgr := newManagerWithClientFactory(
-		k8sClient,
-		scheme,
-		nil,
-		rollingTestClientFactory(), nil,
-	).WithReader(k8sClient).WithAdminOpsStatusMutator(testAdminOpsMutator(k8sClient))
-
-	err := mgr.validateUpgrade(context.Background(), testLogger(), cluster)
-	if err == nil {
-		t.Fatal("expected validation error")
-	}
-	if !operatorerrors.IsTransientClusterState(err) {
-		t.Fatalf("expected transient cluster state error, got %v", err)
-	}
-	reason, ok := operatorerrors.Reason(err)
-	if !ok {
-		t.Fatalf("expected reasoned error, got %v", err)
-	}
-	if reason != upgrade.ReasonClusterNotReady {
-		t.Fatalf("reason=%q, want %q", reason, upgrade.ReasonClusterNotReady)
-	}
-	if !strings.Contains(err.Error(), "quorum-ready replicas") {
-		t.Fatalf("validateUpgrade() error = %v, want quorum-ready replicas failure", err)
-	}
-}
-
-func TestValidateUpgrade_ResumeHealthMarksTimedOutTargetAsPodNotReady(t *testing.T) {
-	t.Parallel()
-
-	scheme := newScheme()
-	startedAt := metav1.NewTime(time.Now().Add(-(upgrade.DefaultPodReadyTimeout + time.Minute)))
-	cluster := &openbaov1alpha1.OpenBaoCluster{
-		ObjectMeta: metav1.ObjectMeta{Name: "test-cluster", Namespace: "default", UID: "test-cluster-uid"},
-		Spec: openbaov1alpha1.OpenBaoClusterSpec{
-			Version:  "2.5.0",
-			Replicas: 3,
-		},
-		Status: openbaov1alpha1.OpenBaoClusterStatus{
-			CurrentVersion: "2.4.4",
-			Upgrade: &openbaov1alpha1.UpgradeProgress{
-				FromVersion:      "2.4.4",
-				TargetVersion:    "2.5.0",
-				CurrentPartition: 3,
-				StartedAt:        &startedAt,
-			},
-		},
-	}
-
-	sts := healthTestVoters(cluster, 1)
-
-	k8sClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(sts).Build()
-	mgr := newManagerWithClientFactory(
-		k8sClient,
-		scheme,
-		nil,
-		rollingTestClientFactory(), nil,
-	).WithReader(k8sClient).WithAdminOpsStatusMutator(testAdminOpsMutator(k8sClient))
-
-	err := mgr.validateUpgrade(context.Background(), testLogger(), cluster)
-	if err == nil {
-		t.Fatal("expected validation error")
-	}
-	if !strings.Contains(err.Error(), "did not become ready within") {
-		t.Fatalf("validateUpgrade() error = %v, want pod-ready timeout", err)
-	}
-	if cluster.Status.Upgrade == nil {
-		t.Fatal("expected rolling upgrade status to remain present")
-	}
-	if cluster.Status.Upgrade.Failure == nil || cluster.Status.Upgrade.Failure.Reason != upgrade.ReasonPodNotReady {
-		t.Fatalf("Failure=%#v, want reason %q", cluster.Status.Upgrade.Failure, upgrade.ReasonPodNotReady)
-	}
-	if !strings.Contains(cluster.Status.Upgrade.Failure.Message, "test-cluster-2") {
-		t.Fatalf("Failure.Message=%q, want target pod name", cluster.Status.Upgrade.Failure.Message)
-	}
-}
-
-func TestReconcile_PersistsResumeValidationFailureStatus(t *testing.T) {
-	t.Parallel()
-
-	scheme := newScheme()
-	startedAt := metav1.NewTime(time.Now().Add(-(upgrade.DefaultPodReadyTimeout + time.Minute)))
-	cluster := &openbaov1alpha1.OpenBaoCluster{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "test-cluster",
-			Namespace: "default",
-			UID:       types.UID("test-cluster-uid"),
-		},
-		Spec: openbaov1alpha1.OpenBaoClusterSpec{
-			Version:  "2.5.0",
-			Replicas: 3,
-		},
-		Status: openbaov1alpha1.OpenBaoClusterStatus{
-			Initialized:    true,
-			CurrentVersion: "2.4.4",
-			Upgrade: &openbaov1alpha1.UpgradeProgress{
-				FromVersion:      "2.4.4",
-				TargetVersion:    "2.5.0",
-				CurrentPartition: 3,
-				StartedAt:        &startedAt,
-			},
-		},
-	}
-
-	sts := healthTestVoters(cluster, 1)
-
-	k8sClient := fake.NewClientBuilder().
-		WithScheme(scheme).
-		WithStatusSubresource(&openbaov1alpha1.OpenBaoCluster{}).
-		WithObjects(cluster, sts).
-		Build()
-	mgr := newManagerWithClientFactory(
-		k8sClient,
-		scheme,
-		nil,
-		rollingTestClientFactory(), nil,
-	).WithReader(k8sClient).WithAdminOpsStatusMutator(testAdminOpsMutator(k8sClient))
-
-	// Compare the checkpoint as encoded by the API, including timestamp precision.
-	require.NoError(t, k8sClient.Get(t.Context(), client.ObjectKeyFromObject(cluster), cluster))
-	_, err := mgr.Reconcile(context.Background(), testLogger(), cluster)
-	if err == nil {
-		t.Fatal("expected reconcile error")
-	}
-	if !strings.Contains(err.Error(), "did not become ready within") {
-		t.Fatalf("Reconcile() error = %v, want pod-ready timeout", err)
-	}
-
-	latest := &openbaov1alpha1.OpenBaoCluster{}
-	if getErr := k8sClient.Get(context.Background(), client.ObjectKeyFromObject(cluster), latest); getErr != nil {
-		t.Fatalf("failed to get cluster: %v", getErr)
-	}
-	if latest.Status.Upgrade == nil {
-		t.Fatal("expected persisted rolling upgrade status")
-	}
-	if latest.Status.Upgrade.Failure == nil || latest.Status.Upgrade.Failure.Reason != upgrade.ReasonPodNotReady {
-		t.Fatalf("persisted Failure=%#v, want reason %q", latest.Status.Upgrade.Failure, upgrade.ReasonPodNotReady)
-	}
-	if !strings.Contains(latest.Status.Upgrade.Failure.Message, "test-cluster-2") {
-		t.Fatalf("persisted Failure.Message=%q, want target pod name", latest.Status.Upgrade.Failure.Message)
-	}
-}
-
-func TestValidateUpgrade_ResumeHealthBlocksNonTargetUnavailableReplica(t *testing.T) {
-	t.Parallel()
-
-	scheme := newScheme()
-	cluster := &openbaov1alpha1.OpenBaoCluster{
-		ObjectMeta: metav1.ObjectMeta{Name: "test-cluster", Namespace: "default", UID: "test-cluster-uid"},
-		Spec: openbaov1alpha1.OpenBaoClusterSpec{
-			Version:  "2.5.0",
-			Replicas: 3,
-		},
-		Status: openbaov1alpha1.OpenBaoClusterStatus{
-			CurrentVersion: "2.4.4",
-			Upgrade: &openbaov1alpha1.UpgradeProgress{
-				FromVersion:      "2.4.4",
-				TargetVersion:    "2.5.0",
-				CurrentPartition: 2,
-				CompletedPods:    []int32{2},
-			},
-		},
-	}
-
-	sts := healthTestVoters(cluster, 2)
-
-	caSecret := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      cluster.Name + constants.SuffixTLSCA,
-			Namespace: cluster.Namespace,
-		},
-		Data: map[string][]byte{
-			"ca.crt": []byte("fake-ca"),
-		},
-	}
-
-	pod0 := pendingRollingTestPod(cluster, 0)
-	pod1 := readyRollingTestPod(cluster, 1, false)
-	pod2 := readyRollingTestPod(cluster, 2, true)
-
-	k8sClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(sts, caSecret, pod0, pod1, pod2).Build()
-	mgr := newManagerWithClientFactory(
-		k8sClient,
-		scheme,
-		nil,
-		rollingTestClientFactory(), nil,
-	)
-
-	err := mgr.validateUpgrade(context.Background(), testLogger(), cluster)
-	if err == nil {
-		t.Fatal("expected validation error")
-	}
-	if !operatorerrors.IsTransientClusterState(err) {
-		t.Fatalf("expected transient cluster state error, got %v", err)
-	}
-	reason, ok := operatorerrors.Reason(err)
-	if !ok {
-		t.Fatalf("expected reasoned error, got %v", err)
-	}
-	if reason != upgrade.ReasonPodNotReady {
-		t.Fatalf("reason=%q, want %q", reason, upgrade.ReasonPodNotReady)
-	}
-	if !strings.Contains(err.Error(), "non-target pod test-cluster-0 is not ready") {
-		t.Fatalf("validateUpgrade() error = %v, want non-target readiness failure", err)
-	}
-}
-
-func TestValidateUpgrade_ResumeHealthMarksTimedOutNonTargetAsPodNotReady(t *testing.T) {
-	t.Parallel()
-
-	scheme := newScheme()
-	startedAt := metav1.NewTime(time.Now().Add(-(upgrade.DefaultPodReadyTimeout + time.Minute)))
-	cluster := &openbaov1alpha1.OpenBaoCluster{
-		ObjectMeta: metav1.ObjectMeta{Name: "test-cluster", Namespace: "default", UID: "test-cluster-uid"},
-		Spec: openbaov1alpha1.OpenBaoClusterSpec{
-			Version:  "2.5.0",
-			Replicas: 3,
-		},
-		Status: openbaov1alpha1.OpenBaoClusterStatus{
-			CurrentVersion: "2.4.4",
-			Upgrade: &openbaov1alpha1.UpgradeProgress{
-				FromVersion:      "2.4.4",
-				TargetVersion:    "2.5.0",
-				CurrentPartition: 2,
-				CompletedPods:    []int32{2},
-				StartedAt:        &startedAt,
-			},
-		},
-	}
-
-	sts := healthTestVoters(cluster, 2)
-
-	caSecret := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      cluster.Name + constants.SuffixTLSCA,
-			Namespace: cluster.Namespace,
-		},
-		Data: map[string][]byte{
-			"ca.crt": []byte("fake-ca"),
-		},
-	}
-
-	pod0 := pendingRollingTestPod(cluster, 0)
-	pod1 := readyRollingTestPod(cluster, 1, false)
-	pod2 := readyRollingTestPod(cluster, 2, true)
-
-	k8sClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(sts, caSecret, pod0, pod1, pod2).Build()
-	mgr := newManagerWithClientFactory(
-		k8sClient,
-		scheme,
-		nil,
-		rollingTestClientFactory(), nil,
-	)
-
-	err := mgr.validateUpgrade(context.Background(), testLogger(), cluster)
-	if err == nil {
-		t.Fatal("expected validation error")
-	}
-	if !strings.Contains(err.Error(), "non-target pod test-cluster-0 is not ready") {
-		t.Fatalf("validateUpgrade() error = %v, want non-target readiness failure", err)
-	}
-	if cluster.Status.Upgrade == nil {
-		t.Fatal("expected rolling upgrade status to remain present")
-	}
-	if cluster.Status.Upgrade.Failure == nil || cluster.Status.Upgrade.Failure.Reason != upgrade.ReasonPodNotReady {
-		t.Fatalf("Failure=%#v, want reason %q", cluster.Status.Upgrade.Failure, upgrade.ReasonPodNotReady)
-	}
-	if !strings.Contains(cluster.Status.Upgrade.Failure.Message, "test-cluster-0") {
-		t.Fatalf("Failure.Message=%q, want non-target pod name", cluster.Status.Upgrade.Failure.Message)
 	}
 }
 
@@ -633,7 +275,7 @@ func TestIsPodReady(t *testing.T) {
 }
 
 func TestStablePoolOrdinalSelection(t *testing.T) {
-	cluster := readReplicaRollingTestCluster(2)
+	cluster := newPreUpgradeSnapshotCluster()
 	scheme := newScheme()
 	c := fake.NewClientBuilder().WithScheme(scheme).Build()
 	for _, suffix := range []string{"0", "01", "2", "10", "-1", "1", "read-0", "backup", "3"} {
@@ -1097,8 +739,8 @@ func TestReconcile_ReleasesUpgradeLockOnValidationFailureBeforeStart(t *testing.
 				WithStatusSubresource(&openbaov1alpha1.OpenBaoCluster{}).
 				WithObjects(cluster).
 				Build()
-			sts := &appsv1.StatefulSet{Spec: appsv1.StatefulSetSpec{Replicas: &cluster.Spec.Replicas}, Status: appsv1.StatefulSetStatus{CurrentRevision: "a", UpdateRevision: "b"}}
-			mgr := NewManager(k8sClient, scheme, nil, nil).WithCandidate(publishedCandidate(t, sts))
+			sts := servingSnapshotVoters(cluster)
+			mgr := NewManager(k8sClient, scheme, nil, nil).WithVoterRolloutGuard(renderingRetryGuard{}).WithCandidate(publishedCandidate(t, sts))
 
 			_, err := mgr.Reconcile(context.Background(), testLogger(), cluster)
 			if err == nil || !strings.Contains(err.Error(), tt.wantErrSubstr) {
@@ -1208,57 +850,6 @@ func TestUpgradeProgressTracking(t *testing.T) {
 	}
 }
 
-// TestVersionMismatchDuringUpgrade tests handling of spec.version changes during upgrade.
-func TestVersionMismatchDuringUpgrade(t *testing.T) {
-	tests := []struct {
-		name             string
-		upgradeTarget    string
-		specVersion      string
-		shouldClearState bool
-	}{
-		{
-			name:             "same version - continue",
-			upgradeTarget:    "2.5.0",
-			specVersion:      "2.5.0",
-			shouldClearState: false,
-		},
-		{
-			name:             "different version - clear and restart",
-			upgradeTarget:    "2.5.0",
-			specVersion:      "2.6.0",
-			shouldClearState: true,
-		},
-		{
-			name:             "downgrade during upgrade",
-			upgradeTarget:    "2.5.0",
-			specVersion:      "2.4.0",
-			shouldClearState: true,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			cluster := &openbaov1alpha1.OpenBaoCluster{
-				Spec: openbaov1alpha1.OpenBaoClusterSpec{Version: tt.specVersion},
-				Status: openbaov1alpha1.OpenBaoClusterStatus{
-					Upgrade: &openbaov1alpha1.UpgradeProgress{TargetVersion: tt.upgradeTarget, FromVersion: "2.4.0"},
-				},
-			}
-			decision := decideUpgrade(cluster)
-			manager := &Manager{adminOpsMutator: func(_ context.Context, obj *openbaov1alpha1.OpenBaoCluster,
-				mutate func(*openbaov1alpha1.OpenBaoCluster) error, _ adminops.OwnershipPolicy) error {
-				return mutate(obj)
-			}}
-			if err := manager.applyUpgradeDecision(t.Context(), logr.Discard(), cluster, decision); err != nil {
-				t.Fatal(err)
-			}
-			if (cluster.Status.Upgrade == nil) != tt.shouldClearState {
-				t.Fatalf("Upgrade=%+v, want cleared=%t", cluster.Status.Upgrade, tt.shouldClearState)
-			}
-		})
-	}
-}
-
 // TestWaitForPodReady_LevelTriggered tests the level-triggered behavior of waitForPodReady.
 // It verifies that the function returns (true, nil) when pod is ready,
 // (false, nil) when pod is not ready (requeue), and (false, error) on timeout.
@@ -1335,52 +926,6 @@ func TestWaitForPodReady_LevelTriggered(t *testing.T) {
 				if elapsed <= upgrade.DefaultPodReadyTimeout {
 					t.Errorf("Expected timeout condition, but elapsed %v <= %v", elapsed, upgrade.DefaultPodReadyTimeout)
 				}
-			}
-		})
-	}
-}
-
-// TestWaitForPodHealthy_LevelTriggered tests the timeout behavior of waitForPodHealthy.
-func TestWaitForPodHealthy_LevelTriggered(t *testing.T) {
-	tests := []struct {
-		name         string
-		upgradeStart time.Duration
-		wantTimeout  bool
-	}{
-		{
-			name:         "within timeout window",
-			upgradeStart: 1 * time.Minute,
-			wantTimeout:  false,
-		},
-		{
-			name:         "past timeout window",
-			upgradeStart: upgrade.DefaultPodReadyTimeout + upgrade.DefaultHealthCheckTimeout + 1*time.Minute,
-			wantTimeout:  true,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			now := metav1.Now()
-			startTime := metav1.NewTime(now.Add(-tt.upgradeStart))
-
-			cluster := &openbaov1alpha1.OpenBaoCluster{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      "test-cluster",
-					Namespace: "default",
-				},
-				Status: openbaov1alpha1.OpenBaoClusterStatus{
-					Upgrade: &openbaov1alpha1.UpgradeProgress{
-						StartedAt: &startTime,
-					},
-				},
-			}
-
-			elapsed := time.Since(cluster.Status.Upgrade.StartedAt.Time)
-			isTimeout := elapsed > upgrade.DefaultPodReadyTimeout+upgrade.DefaultHealthCheckTimeout
-
-			if isTimeout != tt.wantTimeout {
-				t.Errorf("timeout detection: got %v, want %v (elapsed: %v)", isTimeout, tt.wantTimeout, elapsed)
 			}
 		})
 	}

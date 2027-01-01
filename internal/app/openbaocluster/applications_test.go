@@ -4,6 +4,8 @@ import (
 	"context"
 	"testing"
 
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
+
 	"github.com/go-logr/logr"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -291,12 +293,16 @@ func TestRuntimeVoterReleaseRechecksPause(t *testing.T) {
 			Annotations:     map[string]string{constants.AnnotationClusterGeneration: "1"},
 			OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(observed, openbaov1alpha1.GroupVersion.WithKind("OpenBaoCluster"))}},
 		Spec: appsv1.StatefulSetSpec{Replicas: ptr.To(int32(1)), Template: corev1.PodTemplateSpec{Spec: spec},
-			UpdateStrategy: appsv1.StatefulSetUpdateStrategy{Type: appsv1.RollingUpdateStatefulSetStrategyType,
-				RollingUpdate: &appsv1.RollingUpdateStatefulSetStrategy{Partition: ptr.To(int32(1))}}},
+			UpdateStrategy: appsv1.StatefulSetUpdateStrategy{Type: appsv1.OnDeleteStatefulSetStrategyType}},
 		Status: appsv1.StatefulSetStatus{ObservedGeneration: 1, CurrentRevision: "old", UpdateRevision: "new"},
 	}
 	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "bao-0", Namespace: "ns", UID: "pod",
 		OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(sts, appsv1.SchemeGroupVersion.WithKind("StatefulSet"))}}, Spec: spec}
+	pod.Labels = map[string]string{appsv1.StatefulSetRevisionLabel: "old"}
+	digest, err := portworkload.TemplateFingerprint(portworkload.StoredTemplate(&sts.Spec.Template))
+	require.NoError(t, err)
+	sts.Annotations[constants.AnnotationVoterRolloutTemplate] = digest
+	sts.Annotations[constants.AnnotationVoterRolloutPending] = digest
 	live := observed.DeepCopy()
 	live.Spec.Paused = true
 	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(sts, pod, live).Build()
@@ -310,7 +316,7 @@ func TestRuntimeVoterReleaseRechecksPause(t *testing.T) {
 		require.NoError(t, err)
 		got := &appsv1.StatefulSet{}
 		require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(sts), got))
-		require.Equal(t, want, *got.Spec.UpdateStrategy.RollingUpdate.Partition)
+		require.Equal(t, want == 0, got.Annotations[constants.AnnotationVoterReplacement] == string(pod.UID))
 		if want == 1 {
 			require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(observed), live))
 			live.Spec.Paused = false

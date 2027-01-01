@@ -7491,10 +7491,6 @@ spec:
                         description: Attempt identifies this acceptance across retries
                           of the status write.
                         type: string
-                      fence:
-                        description: Fence identifies the last invalidation of pending
-                          voter writes.
-                        type: string
                       fromVersion:
                         description: FromVersion identifies the serving version at
                           acceptance.
@@ -7530,22 +7526,13 @@ spec:
                         description: SnapshotUID binds observations to one instance
                           of the reserved Job.
                         type: string
-                      sourceHash:
-                        description: SourceHash identifies the serving voter template
-                          and population before publication.
-                        type: string
                       targetHash:
-                        description: TargetHash identifies the exact proposed voter
-                          template and population.
+                        description: TargetHash binds recovery to the transition,
+                          excluding voter resources and placement.
                         type: string
                       targetVersion:
                         description: TargetVersion identifies the proposed OpenBao
                           version.
-                        type: string
-                      transitionHash:
-                        description: |-
-                          TransitionHash binds the recovery point to the version transition.
-                          It excludes voter resource requests, limits and placement.
                         type: string
                     required:
                     - attempt
@@ -7797,8 +7784,8 @@ spec:
                       type: integer
                     type: array
                   currentPartition:
-                    description: CurrentPartition is the current StatefulSet partition
-                      value.
+                    description: CurrentPartition counts outstanding voters. Older
+                      attempts use the rolling partition.
                     format: int32
                     type: integer
                   executionID:
@@ -7843,6 +7830,22 @@ spec:
                         format: int32
                         minimum: 0
                         type: integer
+                      readerSource:
+                        description: ReaderSource identifies the reader template before
+                          this transition.
+                        type: string
+                      readerTarget:
+                        description: ReaderTarget verifies the proposed or published
+                          reader template.
+                        type: string
+                      readerUID:
+                        description: ReaderUID identifies the serving reader StatefulSet.
+                        type: string
+                      readinessSeconds:
+                        description: ReadinessSeconds bounds the reader and voter
+                          rollout from startedAt.
+                        format: int64
+                        type: integer
                       replicas:
                         description: |-
                           Replicas counts the voters that must finish this upgrade. A pending
@@ -7850,6 +7853,41 @@ spec:
                         format: int32
                         minimum: 1
                         type: integer
+                      resolvedImage:
+                        description: ResolvedImage is the server image selected by
+                          the image policy.
+                        type: string
+                      resolvedInitImage:
+                        description: ResolvedInitImage is the configuration renderer
+                          selected by the image policy.
+                        type: string
+                      snapshotPolicy:
+                        description: SnapshotPolicy identifies the backup inputs accepted
+                          with the recovery point.
+                        type: string
+                      snapshotUID:
+                        description: SnapshotUID identifies the completed pre-upgrade
+                          Job, even after cleanup.
+                        type: string
+                      transitionHash:
+                        description: TransitionHash identifies the authorized workload
+                          inputs across voter placement edits.
+                        type: string
+                      voterFence:
+                        description: VoterFence invalidates conditional writes for
+                          an earlier proposal.
+                        type: string
+                      voterSource:
+                        description: VoterSource identifies the voter template before
+                          this transition.
+                        type: string
+                      voterTarget:
+                        description: VoterTarget verifies the proposed or published
+                          voter template.
+                        type: string
+                      voterUID:
+                        description: VoterUID identifies the serving voter StatefulSet.
+                        type: string
                     required:
                     - image
                     - readReplicas

@@ -4,6 +4,8 @@
 package integration
 
 import (
+	"github.com/kubebao/openbao-operator/internal/platform/constants"
+	"github.com/kubebao/openbao-operator/internal/platform/resourceapply"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -15,7 +17,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
-func TestStatefulSetPartitionOptimisticLockConflict(t *testing.T) {
+func TestVoterReplacementOptimisticLockConflict(t *testing.T) {
 	namespace := newTestNamespace(t)
 	sts := &appsv1.StatefulSet{
 		ObjectMeta: metav1.ObjectMeta{Name: "rolling-conflict", Namespace: namespace},
@@ -29,10 +31,7 @@ func TestStatefulSetPartitionOptimisticLockConflict(t *testing.T) {
 					Name: "bao", Image: "openbao/openbao:2.6.2",
 				}}},
 			},
-			UpdateStrategy: appsv1.StatefulSetUpdateStrategy{
-				Type:          appsv1.RollingUpdateStatefulSetStrategyType,
-				RollingUpdate: &appsv1.RollingUpdateStatefulSetStrategy{Partition: ptr.To(int32(1))},
-			},
+			UpdateStrategy: appsv1.StatefulSetUpdateStrategy{Type: appsv1.OnDeleteStatefulSetStrategyType},
 		},
 	}
 	require.NoError(t, k8sClient.Create(ctx, sts))
@@ -43,16 +42,16 @@ func TestStatefulSetPartitionOptimisticLockConflict(t *testing.T) {
 	current.Annotations = map[string]string{"example.com/other-writer": "true"}
 	require.NoError(t, k8sClient.Update(ctx, current))
 
-	partitionPatch := stale.DeepCopy()
-	partitionPatch.Spec.UpdateStrategy.RollingUpdate.Partition = ptr.To(int32(0))
-	err := k8sClient.Patch(ctx, partitionPatch, client.MergeFromWithOptions(stale, client.MergeFromWithOptimisticLock{}))
-	require.Error(t, err)
-	require.True(t, apierrors.IsConflict(err), "expected API server conflict, got %v", err)
-
+	write := func(before *appsv1.StatefulSet) error {
+		after := before.DeepCopy()
+		metav1.SetMetaDataAnnotation(&after.ObjectMeta, constants.AnnotationVoterReplacement, "expected-uid")
+		return resourceapply.PatchVoterRollout(ctx, k8sClient, before, after)
+	}
+	require.True(t, apierrors.IsConflict(write(stale)))
 	require.NoError(t, k8sClient.Get(ctx, client.ObjectKeyFromObject(sts), current))
-	retry := current.DeepCopy()
-	retry.Spec.UpdateStrategy.RollingUpdate.Partition = ptr.To(int32(0))
-	require.NoError(t, k8sClient.Patch(ctx, retry, client.MergeFromWithOptions(current, client.MergeFromWithOptimisticLock{})))
+	require.Empty(t, current.Annotations[constants.AnnotationVoterReplacement])
+	require.NoError(t, write(current))
 	require.NoError(t, k8sClient.Get(ctx, client.ObjectKeyFromObject(sts), current))
-	require.Equal(t, int32(0), *current.Spec.UpdateStrategy.RollingUpdate.Partition)
+	require.Equal(t, "expected-uid", current.Annotations[constants.AnnotationVoterReplacement])
+	require.Equal(t, "true", current.Annotations["example.com/other-writer"])
 }

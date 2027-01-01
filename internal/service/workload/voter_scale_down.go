@@ -101,13 +101,6 @@ func (v voterTemplate) assessUpgrade(cluster *api.OpenBaoCluster, spec StatefulS
 	}
 }
 
-func (v voterTemplate) needsFrozenRefresh(cluster *api.OpenBaoCluster) bool {
-	if v.withdrawalRequested(cluster) {
-		return v.canWithdrawVoters(cluster)
-	}
-	return v.staleUpgrade(cluster)
-}
-
 func (v voterTemplate) staleUpgrade(cluster *api.OpenBaoCluster) bool {
 	// A replica edit or a return to the target after a blocked withdrawal
 	// invalidates the source generation. Revalidate at the live count.
@@ -141,11 +134,6 @@ func (v voterTemplate) canWithdrawVoters(cluster *api.OpenBaoCluster) bool {
 	}
 	source, ok := v.observedSourceGeneration(cluster)
 	return ok && source < cluster.Generation && v.repair == "" && v.hasDistinctRevisions() && v.frozenAtCurrentRevision()
-}
-
-func (v voterTemplate) holdsUpgradeGrowth(cluster *api.OpenBaoCluster) bool {
-	return cluster.Spec.Replicas > *v.sts.Spec.Replicas && pendingVersionUpgrade(cluster) &&
-		v.repair == "" && v.version == cluster.Spec.Version && portworkload.VoterPartition(v.sts) >= cluster.Spec.Replicas
 }
 
 // A failed attempt retains its selected population. Older failures
@@ -207,24 +195,20 @@ func (m *Manager) ReconcileVoterRolloutBeforeScaleDown(
 		logger.Info("Waiting for the mounted voter configuration before replacement", "statefulset", sts.Name)
 		return VoterScaleDownWaitForRollout, err
 	}
-	// OnDelete can leave currentRevision behind after every voter has
-	// restarted. Check the live Pods before retiring the startup check.
-	finishingRepair := false
-	if template.repair != "" && sts.Status.UpdatedReplicas == *sts.Spec.Replicas {
-		finishingRepair, err = m.podsUseConfig(ctx, sts)
-		if err != nil {
+	// Do not require access to a retired Secret to record an already
+	// completed replacement. The rollout still verifies every UID and Raft.
+	settled := portworkload.CurrentReplicasReady(sts) && portworkload.RevisionsSettled(sts)
+	if settled {
+		err = m.checkPoolPods(ctx, sts, func(_ int32, pod *corev1.Pod) bool { return podUsesConfig(pod, sts) })
+		if err != nil && !errors.Is(err, portworkload.ErrVoterTemplateRolloutPending) {
 			return VoterScaleDownWaitForRollout, err
 		}
+		settled = err == nil
 	}
-	if ready, err := checkRollout(content, finishingRepair); err != nil || !ready {
+	if ready, err := checkRollout(content, settled); err != nil || !ready {
 		return VoterScaleDownWaitForRollout, err
 	}
-	if finishingRepair {
-		// Never select a replacement after skipping its startup checks.
-		_, err = m.finishVoterTemplateRepair(ctx, logger, cluster, sts)
-	} else {
-		_, err = m.reconcilePublishedVoterRollout(ctx, logger, cluster, sts)
-	}
+	_, err = m.rollOrdinary(ctx, logger, cluster, sts)
 	return VoterScaleDownWaitForRollout, err
 }
 
@@ -244,7 +228,7 @@ func (v voterTemplate) planVoterScaleDown(cluster *api.OpenBaoCluster, spec Stat
 	if _, observed := v.publication(cluster); !observed || !v.workloadOwnsRollout(cluster) {
 		return waitForVoterPublication
 	}
-	if v.repair == "" && (pendingVersionUpgrade(cluster) || v.image != getContainerImage(cluster, spec.Image)) {
+	if v.repair == "" && v.sts.Spec.UpdateStrategy.Type != appsv1.OnDeleteStatefulSetStrategyType && (pendingVersionUpgrade(cluster) || v.image != getContainerImage(cluster, spec.Image)) {
 		return verifyCurrentVoterImage
 	}
 	return continueVoterRollout
@@ -254,13 +238,13 @@ func (v voterTemplate) planVoterScaleDown(cluster *api.OpenBaoCluster, spec Stat
 // rules out a pending template replacement. It does not establish readiness.
 func VoterRevisionsConverged(cluster *api.OpenBaoCluster, sts *appsv1.StatefulSet) bool {
 	return sts != nil && sts.DeletionTimestamp.IsZero() &&
-		sts.Status.ObservedGeneration >= sts.Generation && sts.Status.CurrentRevision != "" &&
+		sts.Status.ObservedGeneration >= sts.Generation && portworkload.ServingRevision(sts) != "" &&
 		readVoterTemplate(sts).matchingRevisionsWithoutHold(cluster) &&
 		resourceownership.HasManagedControllerOwnerProof(sts, cluster, api.GroupVersion.WithKind("OpenBaoCluster"))
 }
 
 func (v voterTemplate) matchingRevisionsWithoutHold(cluster *api.OpenBaoCluster) bool {
-	return !v.hasReplacementHold(cluster) && v.sts.Status.CurrentRevision == v.sts.Status.UpdateRevision
+	return !v.hasReplacementHold(cluster) && !v.hasDistinctRevisions() && portworkload.ServingRevision(v.sts) == v.sts.Status.UpdateRevision
 }
 
 func (v voterTemplate) beforeVoterRemoval(spec StatefulSetSpec) voterScaleDownAction {

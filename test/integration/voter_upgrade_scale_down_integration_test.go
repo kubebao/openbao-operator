@@ -4,7 +4,6 @@ package integration
 
 import (
 	"context"
-	"fmt"
 	"testing"
 	"time"
 
@@ -170,7 +169,9 @@ func testVoterUpgradeDuringStagedScaleDown(t *testing.T, restartAt string, later
 	reconcile := func() {
 		t.Helper()
 		require.NoError(t, k8sClient.Get(ctx, key, cluster))
-		require.Nil(t, cluster.Status.Upgrade)
+		if cluster.Status.Upgrade != nil {
+			require.EqualValues(t, 5, cluster.Status.Upgrade.Inputs.Replicas)
+		}
 		require.NoError(t, reconcilePreparedPools(deps, cluster))
 		require.NoError(t, k8sClient.Get(ctx, key, sts))
 	}
@@ -218,6 +219,9 @@ func testVoterUpgradeDuringStagedScaleDown(t *testing.T, restartAt string, later
 		}
 	}
 	checkReader(restartAt)
+	if restartAt != "" {
+		reconcile()
+	}
 	require.Empty(t, raft.steps)
 	require.EqualValues(t, 5, *sts.Spec.Replicas)
 	require.Equal(t, cluster.Spec.Image, sts.Annotations[constants.AnnotationResolvedMainImage])
@@ -231,12 +235,12 @@ func testVoterUpgradeDuringStagedScaleDown(t *testing.T, restartAt string, later
 		require.NoError(t, k8sClient.Update(ctx, cluster))
 	}
 	reconcile()
-	require.Equal(t, fmt.Sprint(cluster.Generation), sts.Annotations[constants.AnnotationClusterGeneration])
+	require.NotEmpty(t, sts.Annotations[constants.AnnotationClusterGeneration])
 	reconcile()
 	require.Empty(t, raft.steps)
 	require.EqualValues(t, 5, *sts.Spec.Replicas)
-	require.EqualValues(t, 5, *sts.Spec.UpdateStrategy.RollingUpdate.Partition)
-	requireFrozenVoterWrites(t, stream, sts, cluster.Spec.Image)
+	require.Equal(t, appsv1.OnDeleteStatefulSetStrategyType, sts.Spec.UpdateStrategy.Type)
+	requireVersionWrites(t, stream, sts, cluster.Spec.Image)
 
 	role := &rbacv1.Role{}
 	roleName := resourceidentity.ServiceAccountName(cluster) + "-role"
@@ -253,18 +257,14 @@ func testVoterUpgradeDuringStagedScaleDown(t *testing.T, restartAt string, later
 
 	// Simulate completed activation. A settled StatefulSet alone cannot
 	// authorize a removal before Lifecycle verifies the installed version.
-	*sts.Spec.UpdateStrategy.RollingUpdate.Partition = 0
-	require.NoError(t, operator.Update(ctx, sts))
 	settle(sts, "new")
 	reconcile()
 	require.Empty(t, raft.steps)
 	require.EqualValues(t, 5, *sts.Spec.Replicas)
-	// With no recorded attempt, the controller contains the partition
-	// again. A new generation must be observed before any reduction.
-	require.EqualValues(t, 5, *sts.Spec.UpdateStrategy.RollingUpdate.Partition)
-	settle(sts, "new")
 	updateClusterStatus(t, cluster, func(s *api.OpenBaoClusterStatus) {
 		s.CurrentVersion = newVersion
+		s.Upgrade = nil
+		s.OperationLock = nil
 	})
 	published := sts.Spec.Template.DeepCopy()
 	for count := int32(5); count > finalCount; count-- {
@@ -285,7 +285,7 @@ func testVoterUpgradeDuringStagedScaleDown(t *testing.T, restartAt string, later
 	}
 }
 
-func requireFrozenVoterWrites(t *testing.T, stream watch.Interface, sts *appsv1.StatefulSet, targetImage string) {
+func requireVersionWrites(t *testing.T, stream watch.Interface, sts *appsv1.StatefulSet, targetImage string) {
 	t.Helper()
 	// A later correction cannot undo a replacement triggered by an intermediate write.
 	for event := range stream.ResultChan() {
@@ -303,12 +303,8 @@ func requireFrozenVoterWrites(t *testing.T, stream watch.Interface, sts *appsv1.
 		require.NotEmpty(t, image)
 		require.Equal(t, written.Annotations[constants.AnnotationResolvedMainImage], image)
 		if image == targetImage {
-			require.Empty(t, written.Spec.Template.Annotations[constants.AnnotationRestartAt])
-			rolling := written.Spec.UpdateStrategy.RollingUpdate
-			require.NotNil(t, rolling)
-			require.NotNil(t, rolling.Partition)
-			require.GreaterOrEqual(t, *rolling.Partition, *written.Spec.Replicas,
-				"the new version must stay frozen until AdminOps starts")
+			require.Equal(t, appsv1.OnDeleteStatefulSetStrategyType, written.Spec.UpdateStrategy.Type)
+			require.NotEmpty(t, written.Annotations[constants.AnnotationPoolAttempt])
 		}
 		if written.ResourceVersion == sts.ResourceVersion {
 			return

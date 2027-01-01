@@ -27,7 +27,7 @@ func TestVoterReplacementOwnership(t *testing.T) {
 			change: func(c *api.OpenBaoCluster, _ *appsv1.StatefulSet) {
 				c.Spec.Version = requestedVoterVersion
 			},
-			resizeYields: true, scaleDown: verifyCurrentVoterImage, observeRaft: true,
+			resizeYields: true, scaleDown: verifyCurrentVoterImage,
 		},
 		{
 			name: "published version from an older generation",
@@ -52,7 +52,7 @@ func TestVoterReplacementOwnership(t *testing.T) {
 				s.Annotations[constants.AnnotationVoterRolloutTemplate] = "deferred:" + marker
 				*s.Spec.UpdateStrategy.RollingUpdate.Partition = 3
 			},
-			resizeYields: true, scaleDown: continueVoterRollout, observeRaft: true,
+			resizeYields: true, scaleDown: continueVoterRollout,
 		},
 		{
 			name: "missing marker with mixed revisions",
@@ -67,7 +67,7 @@ func TestVoterReplacementOwnership(t *testing.T) {
 				s.Spec.UpdateStrategy = onDelete
 				s.Annotations[constants.AnnotationVoterTemplateRepair] = s.Annotations[constants.AnnotationVoterRolloutTemplate]
 			},
-			resizeYields: true, scaleDown: continueVoterRollout, observeRaft: true,
+			resizeYields: true, scaleDown: continueVoterRollout,
 		},
 		{
 			name: "retry hold after revisions converge",
@@ -108,7 +108,7 @@ func TestVoterReplacementOwnership(t *testing.T) {
 
 			require.Equal(t, tt.resizeYields, VoterRolloutOwnsReplacements(cluster, sts))
 			require.Equal(t, tt.scaleDown, readVoterTemplate(sts).planVoterScaleDown(cluster, StatefulSetSpec{Replicas: 1}))
-			// Only the workload owner starts a fresh Raft observation on the first pass.
+			// A legacy marker cannot authorize a replacement.
 			_, err := m.ReconcileVoterRollout(t.Context(), logr.Discard(), cluster)
 			require.NoError(t, err)
 			live := &appsv1.StatefulSet{}

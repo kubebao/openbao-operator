@@ -35,7 +35,7 @@ func buildUpgradingCondition(status *openbaov1alpha1.OpenBaoClusterStatus) metav
 		cond.Message = buildRollingUpgradeFailedMessage(rolling)
 	case rolling != nil:
 		from, to := rollingVersionRange(rolling)
-		cond.Message = fmt.Sprintf("Rolling upgrade from %s to %s is in progress (partition=%d).", from, to, rolling.CurrentPartition)
+		cond.Message = fmt.Sprintf("Rolling upgrade from %s to %s is in progress (%d voters remaining).", from, to, rolling.CurrentPartition)
 	case preparation != nil && preparation.SnapshotJob != "" && !preparation.SnapshotComplete && !preparation.SnapshotStopping:
 		// The reservation precedes the Job.
 		cond.Message = fmt.Sprintf("Taking a snapshot before upgrading from %s to %s.", preparation.FromVersion, preparation.TargetVersion)

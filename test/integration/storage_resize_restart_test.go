@@ -55,7 +55,7 @@ func (r *resizeRaft) ReconcileAutopilotConfig(context.Context, logr.Logger, *ope
 }
 
 // Run the workload steps in production order. A storage requeue would
-// prevent the voter rollout reconciler from advancing the partition.
+// prevent the voter rollout reconciler from replacing a Pod.
 func TestVoterResizeRestart(t *testing.T) {
 	t.Parallel()
 	t.Run("wait for the other voters", func(t *testing.T) {
@@ -107,11 +107,11 @@ func TestVoterResizeRestart(t *testing.T) {
 		f := newVoterResizeFixture(t, 2, "voters-1")
 		f.reconcile()
 		f.requireTargetKept(t)
-		require.EqualValues(t, 2, *f.sts.Spec.UpdateStrategy.RollingUpdate.Partition)
+		require.Empty(t, f.sts.Annotations[constants.AnnotationVoterReplacement])
 		f.raft.index++
 		f.reconcile()
 		f.requireTargetKept(t)
-		require.EqualValues(t, 1, *f.sts.Spec.UpdateStrategy.RollingUpdate.Partition)
+		require.Equal(t, string(f.target.UID), f.sts.Annotations[constants.AnnotationVoterReplacement])
 	})
 }
 
@@ -185,8 +185,10 @@ func newVoterResizeFixture(t *testing.T, partition int32, podName string) *voter
 	reconcile()
 	simulateVoterRollout(t, operator, original, sts, partition, scaleDownInitialVersion)
 	if partition == 0 {
-		sts.Status.CurrentRevision, sts.Status.CurrentReplicas = sts.Status.UpdateRevision, 3
-		require.NoError(t, k8sClient.Status().Update(ctx, sts))
+		reconcile()
+		raft.index++
+		reconcile()
+		require.Empty(t, sts.Annotations[constants.AnnotationVoterRolloutPending])
 	}
 
 	pvc := &corev1.PersistentVolumeClaim{}

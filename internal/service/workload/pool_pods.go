@@ -61,11 +61,11 @@ func observedPodImage(sts *appsv1.StatefulSet, pod *corev1.Pod, currentVersion s
 func (m *Manager) currentPodsOnImage(
 	ctx context.Context, pool *appsv1.StatefulSet, image, version string,
 ) error {
-	if !portworkload.CurrentReplicasReady(pool) || *pool.Spec.Replicas <= 0 || pool.Status.CurrentRevision == "" {
+	if !portworkload.CurrentReplicasReady(pool) || *pool.Spec.Replicas <= 0 || portworkload.ServingRevision(pool) == "" {
 		return portworkload.ErrVoterTemplateRolloutPending
 	}
 	return m.checkPoolPods(ctx, pool, func(_ int32, pod *corev1.Pod) bool {
-		if !portworkload.PodReady(pod) || pod.Labels[appsv1.StatefulSetRevisionLabel] != pool.Status.CurrentRevision {
+		if !portworkload.PodReady(pod) || pod.Labels[appsv1.StatefulSetRevisionLabel] != portworkload.ServingRevision(pool) {
 			return false
 		}
 		actual, _ := observedPodImage(pool, pod, version)

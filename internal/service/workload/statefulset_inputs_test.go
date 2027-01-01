@@ -192,7 +192,7 @@ func TestStatefulSetChangesStayOutsidePodTemplate(t *testing.T) {
 	spec := StatefulSetSpec{Image: "mirror.example.org/bao:verified"}
 	initial, err := buildStatefulSetForSpec(cluster, "config", true, spec, constants.PlatformKubernetes)
 	require.NoError(t, err)
-	require.Equal(t, appsv1.RollingUpdateStatefulSetStrategyType, initial.Spec.UpdateStrategy.Type)
+	require.Equal(t, appsv1.OnDeleteStatefulSetStrategyType, initial.Spec.UpdateStrategy.Type)
 	require.Equal(t, spec.Image, initial.Spec.Template.Spec.Containers[0].Image)
 	require.Equal(t, spec.Image, initial.Annotations[constants.AnnotationResolvedMainImage])
 
@@ -209,7 +209,7 @@ func TestStatefulSetChangesStayOutsidePodTemplate(t *testing.T) {
 	require.Equal(t, maintenanceAnnotationEnabledValue, updated.Annotations[constants.AnnotationMaintenance])
 	require.Equal(t, cluster.Spec.Replicas, *updated.Spec.Replicas)
 	require.Equal(t, "20Gi", updated.Spec.VolumeClaimTemplates[0].Spec.Resources.Requests.Storage().String())
-	require.Equal(t, appsv1.RollingUpdateStatefulSetStrategyType, updated.Spec.UpdateStrategy.Type)
+	require.Equal(t, appsv1.OnDeleteStatefulSetStrategyType, updated.Spec.UpdateStrategy.Type)
 
 	spec.Pool = constants.LabelValueOpenBaoWorkloadPoolReadReplica
 	reader, err := buildStatefulSetForSpec(cluster, "config", true, spec, constants.PlatformKubernetes)

@@ -22,7 +22,11 @@ import (
 // even while storage or growth blocks it. Only a prepared change has a
 // Publish function. An accepted attempt resumes from its own checkpoint.
 type UpgradeCandidate struct {
-	Voters *appsv1.StatefulSet
+	BeforeVoters                                 func() error
+	Voters                                       *appsv1.StatefulSet
+	Readers                                      *appsv1.StatefulSet
+	ResolvedImage, ResolvedInitImage, ReaderHash string
+	PublishReaders                               func(context.Context, logr.Logger, *openbaov1alpha1.OpenBaoCluster) (recon.Result, error)
 	// Serving confirms the workload assessment found no pending upgrade.
 	Serving        bool
 	TargetHash     string
@@ -159,4 +163,29 @@ type VoterRolloutGuard interface {
 // restart target as well as the health of the remaining voters.
 type VoterRestartGuard interface {
 	CheckVoterRestart(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, sts *appsv1.StatefulSet, target string, isLeader bool) error
+}
+
+// Transition returns the authorization recorded before publishing either pool.
+// Legacy execution IDs do not authorize an OnDelete publication.
+func Transition(c *openbaov1alpha1.OpenBaoCluster) *openbaov1alpha1.RollingUpgradeInputs {
+	if p := c.Status.Upgrade; p != nil && p.Inputs != nil && p.Inputs.TransitionHash != "" {
+		return p.Inputs
+	}
+	return nil
+}
+
+// VoterRollout reports a single inventory. Completed ordinals can be
+// non-contiguous because a leader stays until all standbys have moved.
+type VoterRollout struct {
+	Pods          []corev1.Pod
+	Completed     []int32
+	StepDownError error
+	Converged     bool
+	SteppingDown  string
+}
+
+// VoterRoller advances one observed publication under a live authorization.
+type VoterRoller interface {
+	RollVoters(context.Context, logr.Logger, *openbaov1alpha1.OpenBaoCluster, *appsv1.StatefulSet, func(string) error) (VoterRollout, error)
+	CheckReaderConfig(context.Context, *openbaov1alpha1.OpenBaoCluster, *appsv1.StatefulSet) error
 }

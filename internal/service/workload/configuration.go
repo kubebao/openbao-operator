@@ -90,12 +90,12 @@ func (v voterTemplate) configCleanupCandidate() bool {
 	sts := v.sts
 	s := sts.Status
 	if sts.DeletionTimestamp != nil || sts.Spec.Replicas == nil || s.ObservedGeneration < sts.Generation ||
-		s.CurrentRevision == "" || s.UpdateRevision == "" || s.Replicas != *sts.Spec.Replicas ||
+		portworkload.ServingRevision(sts) == "" || s.UpdateRevision == "" || s.Replicas != *sts.Spec.Replicas ||
 		s.UpdatedReplicas != s.Replicas || s.ReadyReplicas != s.Replicas {
 		return false
 	}
 	// A rolling partition can recreate an old voter until the revisions converge.
-	return s.CurrentRevision == s.UpdateRevision && s.CurrentReplicas == s.Replicas
+	return portworkload.RevisionsSettled(sts) && portworkload.ServingReplicas(sts) == s.Replicas
 }
 
 func (m *Manager) canRetireConfig(ctx context.Context, sts *appsv1.StatefulSet) (bool, error) {

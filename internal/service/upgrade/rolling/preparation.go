@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
-	"time"
 
 	"github.com/go-logr/logr"
 	batchv1 "k8s.io/api/batch/v1"
@@ -28,37 +27,24 @@ import (
 func (m *Manager) acceptPreparation(ctx context.Context, c *api.OpenBaoCluster) error {
 	p := c.Status.RollingPreparation()
 	candidate := m.candidate
-	if candidate == nil || candidate.Voters == nil || candidate.Voters.UID == "" || candidate.TargetHash == "" {
+	if candidate == nil || candidate.Voters == nil || candidate.Voters.UID == "" || candidate.TargetHash == "" || candidate.TransitionHash == "" {
 		return fmt.Errorf("a verified rolling target and voter pool are required")
 	}
 	if p == nil {
 		p = &api.RollingPreparation{
 			Attempt: string(uuid.NewUUID()), FromVersion: c.Status.CurrentVersion, TargetVersion: c.Spec.Version,
-			PoolUID: string(candidate.Voters.UID), TargetHash: candidate.TargetHash,
-		}
-		if candidate.TransitionHash != "" {
-			source, err := portworkload.RollingTarget(candidate.Voters)
-			if err != nil {
-				return err
-			}
-			p.SourceHash, p.TransitionHash = source, candidate.TransitionHash
-			p.Fence = candidate.Voters.Annotations[constants.AnnotationPublicationFence]
+			PoolUID: string(candidate.Voters.UID), TargetHash: candidate.TransitionHash,
 		}
 	} else {
 		if p.Attempt == "" || !matchesPreparation(p, c, candidate) {
 			return rollingAttemptChanged()
 		}
 		p = p.DeepCopy()
-		if p.TransitionHash != "" {
-			if candidate.TransitionHash != p.TransitionHash {
-				return fmt.Errorf("%w: restore the authorized transition before publication", errPartitionRetry)
-			}
-			if err := m.refreshProposal(ctx, c, p, candidate.TargetHash); err != nil {
-				return err
-			}
-		} else if p.TargetHash != candidate.TargetHash && p.SnapshotJob == "" {
+		// Preparation grants no publication rights. If the recovery
+		// inputs change, replace the reservation before authorizing.
+		if p.SnapshotJob == "" && p.TargetHash != candidate.TransitionHash {
 			p.Attempt = string(uuid.NewUUID())
-			p.TargetHash = candidate.TargetHash
+			p.TargetHash = candidate.TransitionHash
 		}
 	}
 	return m.reservePreparation(ctx, c, p)
@@ -68,7 +54,7 @@ func (m *Manager) acceptPreparation(ctx context.Context, c *api.OpenBaoCluster) 
 // Advance the resource version on that same object before replacing the
 // proposal. A crash between this patch and the status write leaves the old
 // proposal fenced. Another pass can finish the status write.
-func (m *Manager) refreshProposal(ctx context.Context, c *api.OpenBaoCluster, p *api.RollingPreparation, target string) error {
+func (m *Manager) refreshProposal(ctx context.Context, c *api.OpenBaoCluster, p *api.RollingUpgradeInputs, target string) error {
 	sts, _, err := m.getVoterRolloutStatefulSet(ctx, c)
 	if err != nil {
 		return err
@@ -77,16 +63,16 @@ func (m *Manager) refreshProposal(ctx context.Context, c *api.OpenBaoCluster, p 
 	if err != nil {
 		return err
 	}
-	if string(sts.UID) != p.PoolUID || actual != p.SourceHash && actual != p.TargetHash {
+	if string(sts.UID) != p.VoterUID || actual != p.VoterSource && actual != p.VoterTarget {
 		return rollingAttemptChanged()
 	}
-	if target == p.TargetHash && p.Fence == sts.Annotations[constants.AnnotationPublicationFence] {
+	if target == p.VoterTarget && p.VoterFence == sts.Annotations[constants.AnnotationPublicationFence] {
 		return nil
 	}
-	if actual != p.SourceHash || actual == p.TargetHash {
-		return fmt.Errorf("%w: the accepted voter template is already published", errPartitionRetry)
+	if actual != p.VoterSource || actual == p.VoterTarget {
+		return fmt.Errorf("%w: the accepted voter template is already published", errRolloutRetry)
 	}
-	if p.Fence == sts.Annotations[constants.AnnotationPublicationFence] {
+	if p.VoterFence == sts.Annotations[constants.AnnotationPublicationFence] {
 		updated := sts.DeepCopy()
 		metav1.SetMetaDataAnnotation(&updated.ObjectMeta, constants.AnnotationPublicationFence, string(uuid.NewUUID()))
 		if err := resourceapply.PatchVoterRollout(ctx, m.client, sts, updated); err != nil {
@@ -94,78 +80,8 @@ func (m *Manager) refreshProposal(ctx context.Context, c *api.OpenBaoCluster, p 
 		}
 		sts = updated
 	}
-	p.TargetHash, p.Fence = target, sts.Annotations[constants.AnnotationPublicationFence]
+	p.VoterTarget, p.VoterFence = target, sts.Annotations[constants.AnnotationPublicationFence]
 	return nil
-}
-
-// Before execution IDs, some checkpoints contained only a start time or
-// the version pair. Scope the latter to this cluster and transition. The
-// reservation separately binds the voter pool and the observed Job UID.
-func snapshotAttempt(c *api.OpenBaoCluster) string {
-	progress := c.Status.Upgrade
-	if progress.ExecutionID != "" {
-		return progress.ExecutionID
-	}
-	if progress.StartedAt != nil {
-		return "started-" + progress.StartedAt.UTC().Format(time.RFC3339Nano)
-	}
-	return "legacy-" + snapshotTransition(c, progress)
-}
-
-func snapshotBelongsTo(p *api.RollingPreparation, c *api.OpenBaoCluster) bool {
-	progress := c.Status.Upgrade
-	return p.Attempt == snapshotAttempt(c) && p.FromVersion == progress.FromVersion && p.TargetVersion == progress.TargetVersion
-}
-
-// A snapshot requested after publication still belongs to the accepted
-// execution. A change to the request cannot let the first voter skip it.
-func (m *Manager) acceptLateSnapshot(ctx context.Context, c *api.OpenBaoCluster) error {
-	progress := c.Status.Upgrade
-	if p := c.Status.RollingPreparation(); p != nil {
-		if !snapshotBelongsTo(p, c) || p.SnapshotJob == "" {
-			return rollingAttemptChanged()
-		}
-		return nil
-	}
-	if progress.PreUpgradeSnapshotJobName != "" || c.Spec.Upgrade == nil || !c.Spec.Upgrade.PreUpgradeSnapshot {
-		return nil
-	}
-	sts, err := m.snapshotSource(ctx, c)
-	if err != nil {
-		return err
-	}
-	if sts == nil {
-		return m.retireLostSnapshot(ctx, c, nil)
-	}
-	target, err := portworkload.RollingTarget(sts)
-	if err != nil {
-		return err
-	}
-	return m.reservePreparation(ctx, c, &api.RollingPreparation{
-		Attempt: snapshotAttempt(c), FromVersion: progress.FromVersion, TargetVersion: progress.TargetVersion,
-		PoolUID: string(sts.UID), TargetHash: target,
-	})
-}
-
-// Only a failed rollout can stage a correction after publication. Require
-// the same voter pool and proof that no voter has been released.
-func (m *Manager) snapshotTarget(ctx context.Context, c *api.OpenBaoCluster, p *api.RollingPreparation) (string, error) {
-	progress := c.Status.Upgrade
-	if progress == nil {
-		if next := m.candidate; next != nil && next.TargetHash != "" {
-			return next.TargetHash, nil
-		}
-		return p.TargetHash, nil
-	}
-	sts, err := m.snapshotSource(ctx, c)
-	if err != nil || sts == nil {
-		return "", err
-	}
-	target, err := portworkload.RollingTarget(sts)
-	if err == nil && target != p.TargetHash && progress.Failure == nil {
-		return "", rollingAttemptChanged()
-	}
-	return target, err
 }
 
 func (m *Manager) reservePreparation(ctx context.Context, c *api.OpenBaoCluster, p *api.RollingPreparation) error {
@@ -264,15 +180,9 @@ func (m *Manager) keepPreparedSnapshot(ctx context.Context, c *api.OpenBaoCluste
 	if err != nil {
 		return false, err
 	}
-	target, err := m.snapshotTarget(ctx, c, p)
-	if err != nil {
-		return false, err
-	}
-	if c.Status.Upgrade != nil && target == "" {
-		if err := m.retireLostSnapshot(ctx, c, p); err != nil {
-			return false, err
-		}
-		return false, m.savePreparation(ctx, c, nil)
+	target := p.TargetHash
+	if n := m.candidate; n != nil && n.TransitionHash != "" {
+		target = n.TransitionHash
 	}
 	if !p.SnapshotStopping && target == p.TargetHash && (policy == "" || policy == p.SnapshotPolicy) {
 		return true, nil
@@ -285,11 +195,6 @@ func (m *Manager) keepPreparedSnapshot(ctx context.Context, c *api.OpenBaoCluste
 
 func (m *Manager) replaceSnapshot(ctx context.Context, c *api.OpenBaoCluster, p *api.RollingPreparation, target, policy string) error {
 	next := *p
-	if c.Status.Upgrade == nil && p.TransitionHash != "" {
-		if err := m.refreshProposal(ctx, c, &next, ""); err != nil {
-			return err
-		}
-	}
 	if target != p.TargetHash && c.Status.Upgrade == nil {
 		next.Attempt = string(uuid.NewUUID())
 	}
@@ -363,24 +268,15 @@ func (m *Manager) withdrawPreparation(ctx context.Context, logger logr.Logger, c
 	if pending, err := m.stopPreparedSnapshot(ctx, c, p); err != nil || pending {
 		return err
 	}
-	sts, n, err := m.getVoterRolloutStatefulSet(ctx, c)
+	sts, _, err := m.getVoterRolloutStatefulSet(ctx, c)
 	if err != nil {
 		return err
 	}
 	if c.Status.CurrentVersion != p.FromVersion || string(sts.UID) != p.PoolUID {
 		return rollingAttemptChanged()
 	}
-	s := sts.Status
-	if !portworkload.CurrentReplicasReady(sts) || s.CurrentRevision == "" || s.UpdateRevision == "" {
+	if !portworkload.CurrentReplicasReady(sts) || !portworkload.RevisionsSettled(sts) {
 		return nil
-	}
-	if s.CurrentRevision != s.UpdateRevision && (portworkload.VoterPartition(sts) != n || s.UpdatedReplicas != 0) {
-		return nil
-	}
-	if p.TransitionHash != "" {
-		if err := m.refreshProposal(ctx, c, p.DeepCopy(), ""); err != nil {
-			return err
-		}
 	}
 	if err := m.savePreparation(ctx, c, nil); err != nil {
 		return err

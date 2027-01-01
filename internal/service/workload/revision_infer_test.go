@@ -41,11 +41,7 @@ func newRevisionInferenceStatefulSet(cluster *openbaov1alpha1.OpenBaoCluster, re
 	}
 }
 
-func newRevisionInferencePod(set *appsv1.StatefulSet, ordinal int32, ready bool) *corev1.Pod {
-	condition := corev1.ConditionFalse
-	if ready {
-		condition = corev1.ConditionTrue
-	}
+func newRevisionInferencePod(set *appsv1.StatefulSet, ordinal int32) *corev1.Pod {
 	return &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:            fmt.Sprintf("%s-%d", set.Name, ordinal),
@@ -56,7 +52,7 @@ func newRevisionInferencePod(set *appsv1.StatefulSet, ordinal int32, ready bool)
 		Spec: *set.Spec.Template.Spec.DeepCopy(),
 		Status: corev1.PodStatus{
 			Phase:      corev1.PodRunning,
-			Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: condition}},
+			Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}},
 		},
 	}
 }
@@ -75,7 +71,7 @@ func TestRevisionPodHonorsStatefulSetStartingOrdinal(t *testing.T) {
 	set := newRevisionInferenceStatefulSet(cluster, "blue", "openbao:test", 2)
 	set.Spec.Ordinals = &appsv1.StatefulSetOrdinals{Start: 5}
 	for _, ordinal := range []int32{4, 5, 6, 7} {
-		pod := newRevisionInferencePod(set, ordinal, true)
+		pod := newRevisionInferencePod(set, ordinal)
 		require.Equal(t, ordinal == 5 || ordinal == 6, resourceownership.IsStatefulSetPod(pod, set), pod.Name)
 	}
 }

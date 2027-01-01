@@ -8,6 +8,7 @@ import (
 	"github.com/go-logr/logr"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	metav1unstructured "k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -30,6 +31,7 @@ type Manager struct {
 	scheme         *runtime.Scheme
 	platform       string
 	raftMembership portopenbao.RaftMembershipReader
+	leaders        portopenbao.LeaderRuntime
 	recorder       events.EventRecorder
 	readTopology   func(context.Context, *openbaov1alpha1.OpenBaoCluster) (*openbaov1alpha1.OpenBaoCluster, error)
 }
@@ -63,6 +65,7 @@ func (m *Manager) checkTopology(ctx context.Context, c *openbaov1alpha1.OpenBaoC
 // WithRaftMembershipReader configures the authenticated voter rollout observer.
 func (m *Manager) WithRaftMembershipReader(reader portopenbao.RaftMembershipReader) *Manager {
 	m.raftMembership = reader
+	m.leaders, _ = reader.(portopenbao.LeaderRuntime)
 	return m
 }
 
@@ -158,10 +161,15 @@ func (m *Manager) publishPool(
 		if err := m.reader.Get(ctx, client.ObjectKeyFromObject(cluster), &live); err != nil {
 			return nil, fmt.Errorf("confirm authorization before voter publication: %w", err)
 		}
-		if !portworkload.CurrentRollingRequest(cluster, &live) || live.Status.Upgrade != nil ||
+		if !portworkload.CurrentRollingRequest(cluster, &live) || !equality.Semantic.DeepEqual(live.Status.Upgrade, cluster.Status.Upgrade) ||
 			!ptr.Equal(cluster.Status.RollingPreparation(), live.Status.RollingPreparation()) ||
-			!approvedRollingTarget(&live, existing, spec.RollingTarget) {
+			!spec.approvedTarget(&live, existing) {
 			return nil, portworkload.ErrVoterRolloutWaiting
+		}
+	}
+	if spec.BeforePublish != nil {
+		if err := spec.BeforePublish(); err != nil {
+			return nil, err
 		}
 	}
 	applied, err := m.applyStatefulSet(ctx, m.client, cluster, existing, desired)
@@ -214,11 +222,13 @@ func publicationObject(existing, desired *appsv1.StatefulSet) (client.Object, er
 		desired.Spec.VolumeClaimTemplates = existing.Spec.VolumeClaimTemplates
 		desired.Spec.Replicas = existing.Spec.Replicas
 	}
-	// Kubernetes supplies the creation default. Activation owns the partition.
+	// Create voters with OnDelete. A separate conditional patch adopts legacy sets.
 	fields, err := runtime.DefaultUnstructuredConverter.ToUnstructured(desired)
 	if err != nil {
 		return nil, fmt.Errorf("encode StatefulSet publication: %w", err)
 	}
-	metav1unstructured.RemoveNestedField(fields, "spec", "updateStrategy")
+	if desired.Spec.UpdateStrategy.Type != appsv1.OnDeleteStatefulSetStrategyType || existing != nil && existing.Spec.UpdateStrategy.Type != appsv1.OnDeleteStatefulSetStrategyType {
+		metav1unstructured.RemoveNestedField(fields, "spec", "updateStrategy")
+	}
 	return &metav1unstructured.Unstructured{Object: fields}, nil
 }

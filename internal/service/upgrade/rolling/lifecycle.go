@@ -141,48 +141,6 @@ func (m *Manager) failUnpersistedExecution(ctx context.Context, cluster *openbao
 	return cause
 }
 
-func (m *Manager) waitForFinalizationConverged(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) (bool, error) {
-	if err := failUpgradeIfStartedTimeout(cluster, podHealthTimeout("voter rollout", cluster)); err != nil {
-		return false, err
-	}
-	sts, replicas, err := m.getVoterRolloutStatefulSet(ctx, cluster)
-	if err != nil {
-		return false, err
-	}
-	if !m.executionTemplateObserved(sts, cluster) || !poolConverged(sts, replicas) {
-		logger.Info("Waiting for the published StatefulSet to converge before finalizing the rolling upgrade",
-			"readyReplicas", sts.Status.ReadyReplicas, "updatedReplicas", sts.Status.UpdatedReplicas,
-			"desiredReplicas", replicas, "currentRevision", sts.Status.CurrentRevision, "updateRevision", sts.Status.UpdateRevision)
-		return false, nil
-	}
-	partition := portworkload.VoterPartition(sts)
-	if partition != 0 && (cluster.Status.Upgrade == nil || cluster.Status.Upgrade.CurrentPartition != 0) {
-		return false, nil
-	}
-	pods, err := m.getClusterPods(ctx, cluster)
-	if err != nil {
-		return false, fmt.Errorf("failed to list cluster pods while checking upgrade convergence: %w", err)
-	}
-	if ready, err := m.poolHealthy(ctx, logger, cluster, sts, pods); err != nil || !ready {
-		return false, err
-	}
-
-	if err := m.checkRaftVoterRollout(ctx, logger, cluster, sts, nil, false); err != nil {
-		if errors.Is(err, errPartitionRetry) {
-			logger.Info("Waiting for Raft catch-up before finalizing rolling upgrade", "reason", err.Error())
-			return false, nil
-		}
-		return false, err
-	}
-	// A stale partition may remain after the final checkpoint. Repair it
-	// only after the same convergence and health checks as completion.
-	if partition != 0 {
-		logger.Info("Releasing a stale partition after voter convergence", "partition", partition)
-		return false, m.releaseUpgradeVoter(ctx, cluster, sts, 0)
-	}
-	return true, nil
-}
-
 func (m *Manager) podHealthy(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, podName string) (bool, error) {
 	caCert, err := raftops.LoadClusterCACert(ctx, m.client, cluster)
 	if err != nil {

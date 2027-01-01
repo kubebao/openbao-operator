@@ -27,7 +27,7 @@ import (
 
 func TestVoterRemovalSimulation(t *testing.T) {
 	t.Run("three to two after lost reply", func(t *testing.T) {
-		w := newRemovalWorld(t, 3, false)
+		w := newRemovalWorld(t, 3)
 		lost := w.loseRemovalReply("example-2", "example-0", "example-1")
 		w.depart()
 		w.restart()
@@ -61,7 +61,7 @@ func TestVoterRemovalSimulation(t *testing.T) {
 	})
 
 	t.Run("two to one needs a new acknowledgement", func(t *testing.T) {
-		w := newRemovalWorld(t, 2, false)
+		w := newRemovalWorld(t, 2)
 		lost := w.loseRemovalReply("example-1", "example-0")
 		w.restart()
 		// Both Pods still report Ready. The survivor cannot establish the
@@ -83,12 +83,11 @@ func TestVoterRemovalSimulation(t *testing.T) {
 		require.Equal(t, w.victim, w.writes[0].Acknowledged)
 	})
 
-	t.Run("four to three with frozen upgrade", func(t *testing.T) {
-		w := newRemovalWorld(t, 4, true)
-		// An older operator already removed this voter under a full partition.
+	t.Run("four to three after removal", func(t *testing.T) {
+		w := newRemovalWorld(t, 4)
+		// An older operator already removed this voter.
 		delete(w.raft.peers, w.victim)
-		w.until(func() bool { return len(w.view.Voters) == 3 })
-		require.Empty(t, w.writes, "departing Pod still reports Ready")
+		require.Empty(t, w.writes)
 		w.depart()
 		w.rejectPatch = true
 		w.until(func() bool { return len(w.writes) > 0 })
@@ -131,7 +130,7 @@ type removalWorld struct {
 	withdraw, rejectPatch, committed bool
 }
 
-func newRemovalWorld(t *testing.T, from int32, frozen bool) *removalWorld {
+func newRemovalWorld(t *testing.T, from int32) *removalWorld {
 	t.Helper()
 	f := newHeldFixture(t, func(o *heldObjects) {
 		o.cluster.Spec.Maintenance = nil
@@ -141,11 +140,7 @@ func newRemovalWorld(t *testing.T, from int32, frozen bool) *removalWorld {
 		settleHeldPool(o.reads)
 		*o.voters.Spec.Replicas = from
 		settleHeldPool(o.voters)
-		if frozen {
-			(&scaleDownResumeFixture{cluster: o.cluster, voters: o.voters}).freezeVoters()
-			*o.voters.Spec.UpdateStrategy.RollingUpdate.Partition = from
-			o.voters.Status.UpdatedReplicas = 0
-		}
+
 	})
 	w := &removalWorld{
 		heldFixture: f, Client: f.c, initial: f.set(heldVoters), victim: fmt.Sprintf("%s-%d", heldVoters, from-1),

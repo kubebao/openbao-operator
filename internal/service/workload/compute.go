@@ -102,10 +102,11 @@ func (m *Manager) EnsureStatefulSet(ctx context.Context, logger logr.Logger, clu
 	// Protect existing Pods before staging configuration. The requested count
 	// can affect the freeze, but only a separate write can grow the pool.
 	requested := *desired.Spec.Replicas
-	if err := m.protectPublication(ctx, logger, cluster, spec, existing, desired, configContent); err != nil {
+	if err := m.protectPublication(ctx, cluster, spec, existing, desired, configContent); err != nil {
 		return err
 	}
 	recordVoterSource(cluster, spec, existing, desired)
+	markPoolAttempt(cluster, spec, desired)
 	applied, err := m.publishPool(ctx, cluster, existing, desired, spec, configContent)
 	if err != nil {
 		return err
@@ -142,33 +143,16 @@ func recordVoterSource(cluster *openbaov1alpha1.OpenBaoCluster, spec StatefulSet
 }
 
 func (m *Manager) protectPublication(
-	ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, spec StatefulSetSpec,
+	ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, spec StatefulSetSpec,
 	existing, desired *appsv1.StatefulSet, content string,
 ) error {
-	if existing == nil {
-		return nil
-	}
-	err := m.prepareVoterTemplateRollout(ctx, cluster, spec, existing, desired)
-	if err == nil {
-		return m.reconcileStatefulSetUpdateStrategy(ctx, logger, cluster, spec.Pool, existing)
-	}
-	if errors.Is(err, portworkload.ErrVoterTemplateRolloutPending) {
-		// A withdrawal can restore the original HCL while a retained voter
-		// is waiting for its mount. A full partition still uses currentRevision.
-		source := existing
-		if v := readVoterTemplate(existing); configChanged(existing, content) && v.holdsAllOrdinals() && v.hasDistinctRevisions() &&
-			v.withdrawalRequested(cluster) {
-			retained, _, readErr := m.voterRestartSource(ctx, existing)
-			if readErr != nil {
-				return fmt.Errorf("identify retained configuration: %w", readErr)
-			}
-			source = retained
+	if spec.Pool == constants.LabelValueOpenBaoWorkloadPoolVoter {
+		if existing != nil && (existing.Spec.UpdateStrategy.Type != appsv1.OnDeleteStatefulSetStrategyType || existing.Annotations[constants.AnnotationVoterTemplateRepair] != "") {
+			return portworkload.ErrVoterTemplateRolloutPending
 		}
-		if repair := m.restoreMountedConfig(ctx, cluster, source, configMapNameForSpec(cluster, spec), content); repair != nil {
-			return repair
-		}
+		return m.prepareOnDelete(ctx, cluster, spec, existing, desired, content)
 	}
-	return err
+	return nil
 }
 
 func (m *Manager) observePool(
@@ -234,7 +218,6 @@ func preparePool(cluster *openbaov1alpha1.OpenBaoCluster, spec StatefulSetSpec, 
 		if err := preserveAndValidateStatefulSetTemplate(desired, existing); err != nil {
 			return err
 		}
-		spec.preserveFrozenRestart(cluster, existing, desired)
 		if cluster.Status.Initialized || cluster.Status.SelfInitialized {
 			removeSelfInitSecretInputs(&desired.Spec.Template.Spec)
 		}

@@ -9,61 +9,12 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/types"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
-	"github.com/kubebao/openbao-operator/internal/platform/constants"
-	recon "github.com/kubebao/openbao-operator/internal/platform/reconcile"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceownership"
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 )
-
-func (m *Manager) ensureReadReplicaPoolReadyForRollingUpgrade(
-	ctx context.Context,
-	logger logr.Logger,
-	cluster *openbaov1alpha1.OpenBaoCluster,
-) (recon.Result, error) {
-	if cluster == nil || portworkload.RollingInputsFor(cluster).ReadReplicas <= 0 {
-		return recon.Result{}, nil
-	}
-	voters, _, err := m.getVoterRolloutStatefulSet(ctx, cluster)
-	if err != nil {
-		return recon.Result{}, err
-	}
-	if m.executionTemplateObserved(voters, cluster) {
-		if ready, err := m.readersOnPublication(ctx, logger, cluster, voters); err != nil || ready {
-			return recon.Result{}, err
-		}
-	}
-	return recon.Result{RequeueAfter: constants.RequeueShort}, nil
-}
-
-// Both a rolling release and a retry reset can replace a voter. Check the
-// readers against the resolved voter image, even for a mutable tag.
-func (m *Manager) readersOnPublication(
-	ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, voters *appsv1.StatefulSet,
-) (bool, error) {
-	sts, err := m.getReadReplicaStatefulSet(ctx, cluster)
-	if err != nil {
-		return false, err
-	}
-	count := portworkload.RollingInputsFor(cluster).ReadReplicas
-	if !poolConverged(sts, count) {
-		logger.Info("Waiting for read-replica StatefulSet convergence before rolling voter upgrade", "statefulSet", sts.Name, "desiredReplicas", count)
-		return false, nil
-	}
-	if !resourceownership.HasOwnerProof(sts, cluster) || !resourceownership.HasOwnerProof(voters, cluster) ||
-		voters.DeletionTimestamp != nil || !portworkload.ReadersMatchVoters(sts, voters) {
-		logger.Info("Waiting for the published voter image and startup budget on read replicas", "statefulSet", sts.Name)
-		return false, nil
-	}
-	pods := &corev1.PodList{}
-	if err := m.jobReader().List(ctx, pods, client.InNamespace(cluster.Namespace), client.MatchingLabels(resourceidentity.ReadReplicaPodSelectorLabels(cluster))); err != nil {
-		return false, fmt.Errorf("failed to list read-replica pods: %w", err)
-	}
-	return m.poolHealthy(ctx, logger, cluster, sts, pods.Items)
-}
 
 func poolConverged(sts *appsv1.StatefulSet, replicas int32) bool {
 	return sts.DeletionTimestamp == nil && sts.Status.ObservedGeneration >= sts.Generation &&

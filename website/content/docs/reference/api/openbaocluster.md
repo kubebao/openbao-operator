@@ -2181,10 +2181,7 @@ _Appears in:_
 | `fromVersion` _string_ | FromVersion identifies the serving version at acceptance. |  |  |
 | `targetVersion` _string_ | TargetVersion identifies the proposed OpenBao version. |  |  |
 | `poolUID` _string_ | PoolUID identifies the StatefulSet that must still serve the voters. |  |  |
-| `sourceHash` _string_ | SourceHash identifies the serving voter template and population before publication. |  | Optional: \{\} <br /> |
-| `fence` _string_ | Fence identifies the last invalidation of pending voter writes. |  | Optional: \{\} <br /> |
-| `transitionHash` _string_ | TransitionHash binds the recovery point to the version transition.<br />It excludes voter resource requests, limits and placement. |  | Optional: \{\} <br /> |
-| `targetHash` _string_ | TargetHash identifies the exact proposed voter template and population. |  |  |
+| `targetHash` _string_ | TargetHash binds recovery to the transition, excluding voter resources and placement. |  |  |
 | `snapshotJob` _string_ | SnapshotJob reserves the required recovery point before submission. |  | Optional: \{\} <br /> |
 | `snapshotPolicy` _string_ | SnapshotPolicy identifies the requested backup inputs without the<br />schedule or retention of periodic backups. |  | Optional: \{\} <br /> |
 | `snapshotUID` _string_ | SnapshotUID binds observations to one instance of the reserved Job. |  | Optional: \{\} <br /> |
@@ -2198,7 +2195,7 @@ _Appears in:_
 
 
 RollingUpgradeInputs records the image and pool sizes accepted for a rolling
-upgrade. ExecutionID binds the resolved voter template.
+upgrade. Each pool keeps its concrete Pod template on the owned StatefulSet.
 
 
 
@@ -2207,9 +2204,22 @@ _Appears in:_
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
+| `snapshotUID` _string_ | SnapshotUID identifies the completed pre-upgrade Job, even after cleanup. |  | Optional: \{\} <br /> |
+| `snapshotPolicy` _string_ | SnapshotPolicy identifies the backup inputs accepted with the recovery point. |  | Optional: \{\} <br /> |
 | `image` _string_ | Image is the submitted image reference before digest resolution. |  |  |
 | `replicas` _integer_ | Replicas counts the voters that must finish this upgrade. A pending<br />reduction can make this count higher than spec.replicas. |  | Minimum: 1 <br /> |
 | `readReplicas` _integer_ | ReadReplicas is the number of readers that must converge before a voter can change. |  | Minimum: 0 <br /> |
+| `transitionHash` _string_ | TransitionHash identifies the authorized workload inputs across voter placement edits. |  | Optional: \{\} <br /> |
+| `resolvedImage` _string_ | ResolvedImage is the server image selected by the image policy. |  | Optional: \{\} <br /> |
+| `resolvedInitImage` _string_ | ResolvedInitImage is the configuration renderer selected by the image policy. |  | Optional: \{\} <br /> |
+| `readinessSeconds` _integer_ | ReadinessSeconds bounds the reader and voter rollout from startedAt. |  | Optional: \{\} <br /> |
+| `voterUID` _string_ | VoterUID identifies the serving voter StatefulSet. |  | Optional: \{\} <br /> |
+| `voterSource` _string_ | VoterSource identifies the voter template before this transition. |  | Optional: \{\} <br /> |
+| `voterTarget` _string_ | VoterTarget verifies the proposed or published voter template. |  | Optional: \{\} <br /> |
+| `voterFence` _string_ | VoterFence invalidates conditional writes for an earlier proposal. |  | Optional: \{\} <br /> |
+| `readerUID` _string_ | ReaderUID identifies the serving reader StatefulSet. |  | Optional: \{\} <br /> |
+| `readerSource` _string_ | ReaderSource identifies the reader template before this transition. |  | Optional: \{\} <br /> |
+| `readerTarget` _string_ | ReaderTarget verifies the proposed or published reader template. |  | Optional: \{\} <br /> |
 
 
 #### RuntimeConfig
@@ -2933,7 +2943,7 @@ _Appears in:_
 | `fromVersion` _string_ | FromVersion is the version being upgraded from. |  |  |
 | `startedAt` _[Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.35/#time-v1-meta)_ | StartedAt is when the upgrade began. |  | Optional: \{\} <br /> |
 | `completedAt` _[Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.35/#time-v1-meta)_ | CompletedAt records when the target workload passed the final rollout checks.<br />Lifecycle records this timestamp and the accepted version together before it releases the lock. |  | Optional: \{\} <br /> |
-| `currentPartition` _integer_ | CurrentPartition is the current StatefulSet partition value. |  |  |
+| `currentPartition` _integer_ | CurrentPartition counts outstanding voters. Older attempts use the rolling partition. |  |  |
 | `completedPods` _integer array_ | CompletedPods lists ordinals of pods that have been successfully upgraded. |  | Optional: \{\} <br /> |
 | `lastStepDownTime` _[Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.35/#time-v1-meta)_ | LastStepDownTime records when the controller first asked the voter being<br />replaced to step down as leader. The operator clears it when that voter<br />is upgraded. |  | Optional: \{\} <br /> |
 | `failure` _[ControllerErrorStatus](#controllererrorstatus)_ | Failure is the structured rolling-upgrade failure status.<br />When Failure.Reason is non-empty, the upgrade is considered failed. |  | Optional: \{\} <br /> |

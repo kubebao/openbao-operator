@@ -5,11 +5,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/go-logr/logr/testr"
 	"github.com/stretchr/testify/require"
-	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	api "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade"
@@ -54,26 +51,6 @@ func TestDefaultRollingDeadlineUnchanged(t *testing.T) {
 	started := metav1.NewTime(time.Now().Add(-upgrade.DefaultPodReadyTimeout - time.Minute))
 	cluster := &api.OpenBaoCluster{Status: api.OpenBaoClusterStatus{Upgrade: &api.UpgradeProgress{StartedAt: &started}}}
 	require.Error(t, failUpgradeIfStartedTimeout(cluster, podReadyTimeout("bao-0", nil)))
-}
-
-func TestSlowPodReadinessDoesNotAdvanceRollout(t *testing.T) {
-	manager, cluster, sts, _ := rollingRaftFixture(t, 1)
-	started := metav1.NewTime(time.Now().Add(-11 * time.Minute))
-	cluster.Status.Upgrade.StartedAt = &started
-	cluster.Spec.Probes = &api.ProbeConfig{Startup: &api.StartupProbeConfig{FailureThreshold: 180}}
-	pod := &corev1.Pod{}
-	require.NoError(t, manager.client.Get(t.Context(), client.ObjectKey{Namespace: sts.Namespace, Name: "bao-0"}, pod))
-	pod.Status.Conditions = nil
-	require.NoError(t, manager.client.Status().Update(t.Context(), pod))
-	ready, err := manager.performPodByPodUpgrade(t.Context(), testr.New(t), cluster)
-	require.NoError(t, err, "the controller must keep waiting within the extended budget")
-	require.False(t, ready, "a longer deadline must not treat an unready Pod as ready")
-	require.Nil(t, cluster.Status.Upgrade.Failure)
-
-	cluster.Spec.Probes = nil
-	ready, err = manager.performPodByPodUpgrade(t.Context(), testr.New(t), cluster)
-	require.Error(t, err, "the default deadline must still expire")
-	require.False(t, ready)
 }
 
 func TestRollingStartupBudgetCoversSequentialVoters(t *testing.T) {

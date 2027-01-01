@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"time"
 
-	appsv1 "k8s.io/api/apps/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
@@ -46,16 +45,15 @@ func rollingReadinessDeadline(cluster *openbaov1alpha1.OpenBaoCluster) time.Dura
 	if cluster == nil {
 		return upgrade.DefaultPodReadyTimeout
 	}
+	if in := portworkload.Transition(cluster); in != nil {
+		return time.Duration(min(in.ReadinessSeconds, upgrade.MaxRollingReadinessSeconds)) * time.Second
+	}
 	if progress := cluster.Status.Upgrade; progress != nil {
 		if budget, ok := upgrade.RollingReadinessBudget(progress.ExecutionID); ok {
 			return budget
 		}
 	}
 	return readinessDeadline(&cluster.Spec, cluster.Spec.Probes)
-}
-
-func publishedReadinessDeadline(cluster *openbaov1alpha1.OpenBaoCluster, sts *appsv1.StatefulSet) time.Duration {
-	return readinessDeadline(&cluster.Spec, portworkload.PublishedProbes(sts))
 }
 
 // The deadline starts with the upgrade. Longer budgets cover sequential restarts.
@@ -69,12 +67,6 @@ func readinessDeadline(spec *openbaov1alpha1.OpenBaoClusterSpec, probes *openbao
 	seconds *= pods
 	// Saturate before converting seconds to nanoseconds for an oversized spec.
 	return time.Duration(min(seconds, upgrade.MaxRollingReadinessSeconds)) * time.Second
-}
-
-func readerPublicationTimeout(cluster *openbaov1alpha1.OpenBaoCluster) upgradeTimeoutSpec {
-	deadline := rollingReadinessDeadline(cluster)
-	message := fmt.Sprintf("read replicas did not converge on the published voter image within %v", deadline)
-	return upgradeTimeoutSpec{Deadline: deadline, Reason: upgrade.ReasonPodNotReady, Message: message, Error: message}
 }
 
 func podRevisionTimeout(podName string, cluster *openbaov1alpha1.OpenBaoCluster) upgradeTimeoutSpec {

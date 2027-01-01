@@ -6,14 +6,12 @@ import (
 
 	"github.com/go-logr/logr"
 	appsv1 "k8s.io/api/apps/v1"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	recon "github.com/kubebao/openbao-operator/internal/platform/reconcile"
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 	bootstrapmanager "github.com/kubebao/openbao-operator/internal/service/bootstrap"
-	"github.com/kubebao/openbao-operator/internal/service/upgrade"
 	workloadsvc "github.com/kubebao/openbao-operator/internal/service/workload"
 )
 
@@ -80,7 +78,9 @@ func (p *poolPublication) prepare(
 	ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster,
 ) (recon.Result, error) {
 	r := p.infra
-	p.stagedRestartOrdering = applyReadFirstRestartOrdering(cluster, &p.voters, &p.reads)
+	if !p.plan.PreparingUpgrade() {
+		p.stagedRestartOrdering = applyReadFirstRestartOrdering(cluster, &p.voters, &p.reads)
+	}
 	if err := r.guardAzureWorkloadIdentityStatefulSets(ctx, logger, cluster, p.voters, p.reads); err != nil {
 		return recon.Result{}, r.mapManagerReconcileError(err)
 	}
@@ -154,7 +154,24 @@ func (p *poolPublication) publishOrDefer(
 	if err := p.workload.AssessTransition(ctx, logger, cluster, p.infra.next, p.voters.spec, p.configContent); err != nil {
 		return recon.Result{}, err
 	}
-	target := p.infra.next.TargetHash
+	next := p.infra.next
+	next.Readers = p.reads.sts
+	if p.reads.spec.Replicas > 0 {
+		content, err := p.bootstrap.RenderConfig(cluster, bootstrapReadReplicaRenderOptions(cluster, p.voters.spec))
+		if err != nil {
+			return recon.Result{}, err
+		}
+		next.ReaderHash, err = p.workload.RollingTarget(ctx, logger, cluster, p.reads.sts, p.reads.spec, content)
+		if err != nil {
+			return recon.Result{}, err
+		}
+		next.PublishReaders = func(ctx context.Context, logger logr.Logger, current *openbaov1alpha1.OpenBaoCluster) (recon.Result, error) {
+			proposal := *p
+			proposal.reads.spec.RollingTarget = next.ReaderHash
+			return proposal.publishUpgrade(ctx, logger, current)
+		}
+	}
+	target := next.TargetHash
 	uid, generation, decision := cluster.UID, cluster.Generation, p.infra.scaleDownDecision(cluster)
 	p.infra.next.Publish = func(ctx context.Context, logger logr.Logger, current *openbaov1alpha1.OpenBaoCluster) (recon.Result, error) {
 		if current.UID != uid || current.Generation != generation || p.infra.scaleDownDecision(current) != decision {
@@ -162,6 +179,7 @@ func (p *poolPublication) publishOrDefer(
 		}
 		proposal := *p
 		proposal.voters.spec.RollingTarget = target
+		proposal.voters.spec.BeforePublish = next.BeforeVoters
 		return proposal.publishUpgrade(ctx, logger, current)
 	}
 	return recon.Result{}, nil
@@ -183,57 +201,29 @@ func (p *poolPublication) publishUpgrade(
 	if err != nil || !ready {
 		return recon.Result{RequeueAfter: infraRequeueShort}, err
 	}
-	return p.publish(ctx, logger, current)
+	if portworkload.Transition(current) != nil {
+		if p.reads.spec.RollingTarget != "" {
+			return p.reconcileReadPool(ctx, logger, current)
+		}
+		if p.voters.spec.BeforePublish == nil {
+			return recon.Result{}, portworkload.ErrVoterRolloutWaiting
+		}
+		return recon.Result{}, p.workload.Reconcile(ctx, logger, current, p.configContent, p.voters.spec)
+	}
+	return recon.Result{}, portworkload.ErrVoterRolloutWaiting
 }
 
 func (p *poolPublication) publish(
 	ctx context.Context, logger logr.Logger, current *openbaov1alpha1.OpenBaoCluster,
 ) (recon.Result, error) {
 	if err := p.workload.Reconcile(ctx, logger, current, p.configContent, p.voters.spec); err != nil {
-		if err := p.infra.handleVoterWorkloadError(ctx, logger, current, err); err != nil || p.change != publishPools {
-			return recon.Result{}, err
-		}
-		resume, err := p.resumeReaderPublication(ctx, current)
-		if err != nil || resume == nil {
-			return recon.Result{}, err
-		}
-		current = resume
+		return recon.Result{}, p.infra.handleVoterWorkloadError(ctx, logger, current, err)
 	}
 	if p.change != publishPools {
 		// Observe the voter publication before preparing a read removal.
 		return recon.Result{RequeueAfter: infraRequeueShort}, nil
 	}
 	return p.reconcileReadPool(ctx, logger, current)
-}
-
-// AdminOps can accept a voter publication before the readers receive it.
-// Finish that publication while the voter template holds a later edit.
-func (p *poolPublication) resumeReaderPublication(
-	ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster,
-) (*openbaov1alpha1.OpenBaoCluster, error) {
-	r, reads := p.infra, p.reads
-	if reads.spec.Replicas < 1 || reads.spec.SkipReconciliation || !upgrade.RollingPublicationBound(cluster.Status.Upgrade) {
-		return nil, nil
-	}
-	live, err := r.currentScaleDownCluster(ctx, cluster, requireSameOperation)
-	if err != nil {
-		return nil, err
-	}
-	voters := &appsv1.StatefulSet{}
-	key := client.ObjectKey{Namespace: live.Namespace, Name: portworkload.StableVoterStatefulSetName(live)}
-	if err := r.infraReader().Get(ctx, key, voters); err != nil {
-		return nil, infraReadError(err)
-	}
-	pub, ok := p.workload.ObserveVoterUpgrade(live, voters)
-	if !ok || pub.Image != reads.spec.Image || !upgrade.MatchesRollingPublication(live, voters, pub) {
-		return nil, nil
-	}
-	if reads.sts != nil && reads.sts.Spec.Replicas != nil && *reads.sts.Spec.Replicas == reads.spec.Replicas &&
-		portworkload.ReadersMatchVoters(reads.sts, voters) {
-		return nil, nil
-	}
-	live.Spec.Probes = portworkload.PublishedProbes(voters)
-	return live, nil
 }
 
 func (p *poolPublication) reconcileReadPool(

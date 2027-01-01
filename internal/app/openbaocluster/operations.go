@@ -47,7 +47,7 @@ func NewOperationFactory(config RuntimeApplicationsConfig) func(*portworkload.Up
 	backups := backup.NewManager(k.Client, k.Scheme, bao.SmartClientConfig, images.OperatorImageVerifier, k.Platform, k.Recorder).
 		WithReader(reader).WithAdminOpsStatusMutator(mutate)
 	manager := rolling.NewManager(k.Client, k.Scheme, backups, images.OperatorImageVerifier, k.Recorder).
-		WithReader(reader).WithAdminOpsStatusMutator(mutate).WithVoterRolloutGuard(voters).WithLeaderRuntime(bao.Raft)
+		WithReader(reader).WithAdminOpsStatusMutator(mutate).WithVoterRolloutGuard(voters)
 	return func(next *portworkload.UpgradeCandidate) *Operations {
 		return &Operations{Upgrade: manager.WithCandidate(next).Reconcile, Backup: backups.Reconcile, Mutate: mutate}
 	}

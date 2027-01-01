@@ -43,11 +43,13 @@ type voterPodObservation struct {
 }
 
 type voterDisruption struct {
+	pods           []corev1.Pod
 	target         string
 	targetUID      string
 	replacing      bool
 	expectedLeader *bool
 	retryPod       *corev1.Pod
+	mixed          bool
 }
 
 // CheckVoterRollout confirms the observed upgrade target after leadership
@@ -245,7 +247,7 @@ func (action voterDisruption) revisionRule(cluster *openbaov1alpha1.OpenBaoClust
 	if action.replacing && template.retainsCurrentRevision(cluster) {
 		return voterRevisionRule{retainCurrent: true}, nil
 	}
-	if !ordered {
+	if action.mixed || !ordered {
 		return voterRevisionRule{firstUpdated: int64(*sts.Spec.Replicas)}, nil
 	}
 	if !action.replacing && action.targetUID != "" {
@@ -280,6 +282,9 @@ func observeVoterPods(ctx context.Context, reader client.Reader, cluster *openba
 		pod, err := resourceapply.ReadVoter(ctx, reader, sts, name)
 		if err != nil {
 			return nil, err
+		}
+		if action.pods != nil && action.pods[len(action.pods)-1-int(ordinal)].UID != pod.UID {
+			return nil, fmt.Errorf("voter %s changed after selection", pod.Name)
 		}
 		observation, err := action.observePod(pod)
 		if err != nil {

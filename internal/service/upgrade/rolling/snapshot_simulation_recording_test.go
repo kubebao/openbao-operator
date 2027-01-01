@@ -16,15 +16,12 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
-	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	api "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/adapter/kube"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
-	"github.com/kubebao/openbao-operator/internal/service/upgrade"
 	"github.com/kubebao/openbao-operator/test/lifecycle"
 	evidence "github.com/kubebao/openbao-operator/test/lifecycle/backup"
 	"github.com/kubebao/openbao-operator/test/lifecycle/history"
@@ -47,19 +44,6 @@ func (w *snapshotWorld) observeRequest(c *api.OpenBaoCluster) {
 	target.Spec.Template.Spec.Containers[0].Image = w.image
 	hash, err := portworkload.RollingTarget(target)
 	require.NoError(w.t, err)
-	if w.scenario.accepted() {
-		p := c.Status.Upgrade
-		require.NotNil(w.t, p)
-		w.request = contract.Attempt{
-			ClusterUID: string(c.UID), From: p.FromVersion, Target: p.TargetVersion,
-			Transition: "existing", AttemptID: snapshotFailedID,
-			PoolUID: string(target.UID), TargetHash: hash,
-		}
-		if p.ExecutionID == snapshotFailedID {
-			w.record(lifecycle.SnapshotEvent{Kind: lifecycle.SnapshotAccepted, Attempt: w.request})
-		}
-		return
-	}
 	if c.Spec.Version == c.Status.CurrentVersion {
 		if w.request != (contract.Attempt{}) {
 			w.record(lifecycle.SnapshotEvent{Kind: lifecycle.SnapshotWithdrawn, Attempt: w.request})
@@ -106,12 +90,7 @@ func (w *snapshotWorld) Create(ctx context.Context, obj client.Object, opts ...c
 	if err := w.Client.Create(ctx, job, opts...); err != nil {
 		return err
 	}
-	if w.scenario.accepted() {
-		require.Equal(w.t, snapshotFailedID, p.Attempt)
-		require.Equal(w.t, c.Spec.Upgrade.Requests.Retry, p.SnapshotRetry)
-	} else {
-		require.NotEqual(w.t, w.preparedAttempt, p.Attempt, "resubmission reused the withdrawn attempt")
-	}
+	require.NotEqual(w.t, w.preparedAttempt, p.Attempt, "resubmission reused the withdrawn attempt")
 	w.preparedAttempt = p.Attempt
 	w.lastJobStart = len(w.observations)
 	w.jobs = append(w.jobs, client.ObjectKeyFromObject(job))
@@ -213,15 +192,15 @@ func (w *snapshotWorld) sawResult(kind lifecycle.SnapshotKind, receipt evidence.
 // to an observed success and its original binding before redelivery. A Job
 // name, a cached notification or a capture alone cannot establish success.
 func (w *snapshotWorld) observeReceipt(c *api.OpenBaoCluster) {
-	p := c.Status.RollingPreparation()
-	if p == nil || !p.SnapshotComplete || p.SnapshotUID == "" || w.selected[p.SnapshotJob] != "" {
+	p := c.Status.Upgrade
+	if p == nil || p.Inputs == nil || p.Inputs.SnapshotUID == "" || w.selected[p.PreUpgradeSnapshotJobName] != "" {
 		return
 	}
-	uid := types.UID(p.SnapshotUID)
+	uid := types.UID(p.Inputs.SnapshotUID)
 	origin, ok := w.origins[uid]
-	if !ok || string(c.UID) != origin.ClusterUID || origin.ID != p.SnapshotJob ||
-		p.Attempt != w.preparedAttempt || origin.Transition != w.request.Transition ||
-		origin.AttemptID != w.request.AttemptID || origin.PoolUID != p.PoolUID || origin.TargetHash != p.TargetHash ||
+	if !ok || string(c.UID) != origin.ClusterUID || origin.ID != p.PreUpgradeSnapshotJobName ||
+		p.ExecutionID != "ondelete."+w.preparedAttempt || origin.Transition != w.request.Transition ||
+		origin.AttemptID != w.request.AttemptID || origin.PoolUID != p.Inputs.VoterUID || origin.TargetHash != p.Inputs.VoterTarget ||
 		origin.From != p.FromVersion || origin.Target != p.TargetVersion {
 		return
 	}
@@ -230,75 +209,22 @@ func (w *snapshotWorld) observeReceipt(c *api.OpenBaoCluster) {
 		return
 	}
 	w.record(lifecycle.SnapshotEvent{Kind: lifecycle.SnapshotJob, Job: origin})
-	w.selectCapture(p.SnapshotJob, uid)
+	w.selectCapture(p.PreUpgradeSnapshotJobName, uid)
 	w.record(lifecycle.SnapshotEvent{Kind: lifecycle.SnapshotResult, Receipt: receipt})
 }
 
 func (w *snapshotWorld) checkReceiptControls() {
 	w.t.Helper()
-	for _, change := range []func(*api.RollingPreparation){
-		func(p *api.RollingPreparation) { p.SnapshotUID = "different-job" },
-		func(p *api.RollingPreparation) { p.SnapshotComplete = false },
-		func(p *api.RollingPreparation) { p.Attempt = "different-attempt" },
-		func(p *api.RollingPreparation) { p.TargetHash = "different-target" },
+	for _, change := range []func(*api.UpgradeProgress){
+		func(p *api.UpgradeProgress) { p.Inputs.SnapshotUID = "different-job" },
+		func(p *api.UpgradeProgress) { p.ExecutionID = "different-execution" },
+		func(p *api.UpgradeProgress) { p.Inputs.VoterTarget = "different-target" },
 	} {
 		c := w.cluster()
-		change(c.Status.RollingPreparation())
+		change(c.Status.Upgrade)
 		w.observeReceipt(c)
 		require.Empty(w.t, w.selected)
 	}
-}
-
-// A retry can first disrupt a voter by deleting it under OnDelete.
-// The plan binds the still-failed attempt and pending decision to that UID.
-// The manager acknowledges the retry only after it has repaired the voters.
-func (w *snapshotWorld) Delete(ctx context.Context, obj client.Object, opts ...client.DeleteOption) error {
-	pod, ok := obj.(*corev1.Pod)
-	if !ok {
-		return w.Client.Delete(ctx, obj, opts...)
-	}
-	prefix := len(w.observations)
-	w.recordSubmission(pod, opts...)
-	require.True(w.t, w.scenario.accepted())
-	require.Equal(w.t, w.key.Name+"-2", pod.Name)
-	if w.finding.Verdict != history.Pass {
-		return fmt.Errorf("unsafe voter delete: %+v", w.finding)
-	}
-	// A name-only delete of the very same object has no such protection.
-	fork := *w
-	fork.observations = slices.Clone(w.observations[:prefix])
-	fork.recordSubmission(pod)
-	require.Equal(w.t, history.Fail, fork.finding.Verdict)
-	require.Equal(w.t, "ResetTargetsObservedPod", fork.finding.Rule)
-	err := w.Client.Delete(ctx, obj, opts...)
-	w.released = err == nil
-	return err
-}
-
-func (w *snapshotWorld) Patch(ctx context.Context, obj client.Object, patch client.Patch,
-	opts ...client.PatchOption,
-) error {
-	set, ok := obj.(*appsv1.StatefulSet)
-	if !ok {
-		return w.Client.Patch(ctx, obj, patch, opts...)
-	}
-	// A patch can carry changes absent from the object supplied to Patch.
-	// Evaluate its effect on a copy before forwarding the real submission.
-	live := w.set()
-	probe := fake.NewClientBuilder().WithScheme(w.Scheme()).WithObjects(live).Build()
-	submitted := set.DeepCopy()
-	require.NoError(w.t, probe.Patch(ctx, submitted, patch, opts...))
-	if rolling := submitted.Spec.UpdateStrategy.RollingUpdate; rolling == nil || ptr.Deref(rolling.Partition, 0) >= 3 {
-		return w.Client.Patch(ctx, obj, patch, opts...)
-	}
-	w.recordSubmission(submitted)
-	require.False(w.t, w.scenario.accepted())
-	require.Equal(w.t, history.Pass, w.finding.Verdict, "%+v", w.finding)
-	w.checkSubmissionControls(submitted)
-	err := w.Client.Patch(ctx, obj, patch, opts...)
-	require.EqualValues(w.t, 2, *set.Spec.UpdateStrategy.RollingUpdate.Partition)
-	w.released = err == nil
-	return err
 }
 
 // Each fork retains the successful receipt. A different preparation,
@@ -337,42 +263,20 @@ func (w *snapshotWorld) checkSubmissionControls(submitted *appsv1.StatefulSet) {
 // Record even invalid submissions before the caller checks their safety.
 // Convert a publication to the proposal's alias only after verifying that
 // the checkpoint covers the preparation observed at Job submission.
-func (w *snapshotWorld) recordSubmission(obj client.Object, opts ...client.DeleteOption) {
+func (w *snapshotWorld) recordSubmission(obj client.Object) {
 	action := lifecycle.SnapshotEvent{Kind: lifecycle.SnapshotDisruption, SelectionRequired: true}
-	pod, _ := obj.(*corev1.Pod)
-	if pod != nil {
-		observed := w.pods[client.ObjectKeyFromObject(pod)]
-		action.PodUID = string(observed.UID)
-		action.Delete.ObservedVersion = observed.ResourceVersion
-		if conditions := (&client.DeleteOptions{}).ApplyOptions(opts).Preconditions; conditions != nil {
-			action.Delete.RequiredUID = string(ptr.Deref(conditions.UID, ""))
-			action.Delete.RequiredVersion = ptr.Deref(conditions.ResourceVersion, "")
-		}
-		w.recordResetPlan(pod.Name)
-	}
 	if c := w.read; c != nil && c.Status.Upgrade != nil && w.voters != nil {
 		p := c.Status.Upgrade
 		a := w.request
 		a.ClusterUID, a.From, a.Target = string(c.UID), p.FromVersion, p.TargetVersion
 		a.PoolUID = string(w.voters.UID)
-		hash, err := portworkload.RollingTarget(w.voters)
-		require.NoError(w.t, err)
-		a.TargetHash = hash
+		a.TargetHash = p.Inputs.VoterTarget
 		a.AttemptID = p.ExecutionID
-		if pod == nil {
-			a.AttemptID = ""
-			pub, observed := (renderingRetryGuard{}).ObserveVoterUpgrade(c, w.voters)
-			budget, bound := upgrade.RollingReadinessBudget(p.ExecutionID)
-			if observed && bound && p.ExecutionID == upgrade.NewRollingPublicationID(c, w.voters, pub, w.preparedAttempt, budget) {
-				a.AttemptID = w.request.AttemptID
-			}
-			w.record(lifecycle.SnapshotEvent{Kind: lifecycle.SnapshotAccepted, Attempt: a})
-		} else if p.Failure != nil && c.Spec.Upgrade != nil && c.Spec.Upgrade.Requests != nil {
-			decision := c.Spec.Upgrade.Requests.Retry
-			if ack := c.Status.UpgradeRequests; ack == nil || ack.LastHandledRetry != decision {
-				action.Retry = contract.Retry{DecisionID: decision, PreviousID: p.ExecutionID}
-			}
+		if p.ExecutionID == "ondelete."+w.preparedAttempt {
+			a.AttemptID = w.request.AttemptID
 		}
+		w.record(lifecycle.SnapshotEvent{Kind: lifecycle.SnapshotAccepted, Attempt: a})
+		var err error
 		action.Attempt = a
 		if submitted, ok := obj.(*appsv1.StatefulSet); ok {
 			action.Attempt.PoolUID = string(submitted.UID)
@@ -385,33 +289,6 @@ func (w *snapshotWorld) recordSubmission(obj client.Object, opts ...client.Delet
 		Data: recovery.Data{ClusterUID: w.request.ClusterUID, Epoch: 1}})
 	w.record(action)
 	w.finding = lifecycle.CheckSnapshot(w.observations)
-}
-
-// The observed plan and the pending request are independent inputs. A
-// missing or stale plan supplies no reset permission for the Pod delete.
-func (w *snapshotWorld) recordResetPlan(name string) {
-	set := w.voters
-	if set == nil || set.Spec.UpdateStrategy.Type != appsv1.OnDeleteStatefulSetStrategyType {
-		return
-	}
-	var plan retryResetPlan
-	err := json.Unmarshal([]byte(set.Annotations[constants.AnnotationVoterRetryReset]), &plan)
-	if err != nil || plan.Complete || plan.Context.StatefulSet != set.UID ||
-		plan.Context.Revision != set.Status.UpdateRevision {
-		return
-	}
-	for _, p := range plan.Pods {
-		if p.Name != name {
-			continue
-		}
-		attempt := w.request
-		attempt.ClusterUID = string(plan.Context.Cluster)
-		w.record(lifecycle.SnapshotEvent{
-			Kind: lifecycle.SnapshotResetPlan, Attempt: attempt, PodUID: string(p.UID),
-			Retry: contract.Retry{DecisionID: plan.Context.Request, PreviousID: plan.Context.Attempt},
-		})
-		return
-	}
 }
 
 // A Job name can contain a generated execution ID. Keep the actual names
@@ -480,14 +357,8 @@ func (w *snapshotWorld) verify() {
 	}
 	require.Equal(t, "2.6.1", w.cluster().Status.CurrentVersion)
 	require.Equal(t, snapshotDesiredVersion, w.cluster().Status.Upgrade.TargetVersion)
-	if w.scenario.accepted() {
-		require.Equal(t, appsv1.OnDeleteStatefulSetStrategyType, w.set().Spec.UpdateStrategy.Type)
-		require.Equal(t, snapshotFailedID, w.cluster().Status.Upgrade.ExecutionID)
-		require.Equal(t, "retry-b", w.observations[len(w.observations)-1].Retry.DecisionID)
-	} else {
-		require.True(t, w.published)
-		require.EqualValues(t, 2, *w.set().Spec.UpdateStrategy.RollingUpdate.Partition)
-	}
+	require.True(t, w.published)
+	require.Equal(t, appsv1.OnDeleteStatefulSetStrategyType, w.set().Spec.UpdateStrategy.Type)
 	require.Equal(t, history.Pass, w.finding.Verdict)
 	require.Equal(t, len(w.observations), w.finding.Attempt)
 	replay := w.trace()
