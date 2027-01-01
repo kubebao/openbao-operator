@@ -54,7 +54,7 @@ func (m *Manager) createPreUpgradeBackupJob(ctx context.Context, logger logr.Log
 			return fmt.Errorf("failed to create backup job: %w", err)
 		}
 		key := client.ObjectKey{Namespace: cluster.Namespace, Name: jobName}
-		if _, readErr := opslifecycle.ReadManagedJob(ctx, m.jobReader(), key, cluster,
+		if _, readErr := opslifecycle.ReadManagedJob(ctx, m.reader, key, cluster,
 			openbaov1alpha1.GroupVersion.WithKind("OpenBaoCluster"), "use existing pre-upgrade backup"); readErr != nil {
 			return fmt.Errorf("pre-upgrade backup Job create collided with an untrusted existing Job: %w", readErr)
 		}

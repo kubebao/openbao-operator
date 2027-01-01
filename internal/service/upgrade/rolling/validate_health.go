@@ -85,7 +85,7 @@ func (m *Manager) getClusterPods(ctx context.Context, cluster *openbaov1alpha1.O
 		constants.LabelAppName:      constants.LabelValueAppNameOpenBao,
 		constants.LabelAppManagedBy: constants.LabelValueAppManagedByOpenBaoOperator,
 	}
-	if err := m.jobReader().List(ctx, podList, client.InNamespace(cluster.Namespace), selector); err != nil {
+	if err := m.reader.List(ctx, podList, client.InNamespace(cluster.Namespace), selector); err != nil {
 		return nil, err
 	}
 	name := portworkload.StableVoterStatefulSetName(cluster)

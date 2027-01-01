@@ -26,7 +26,7 @@ func (m *Manager) transitionReaders(ctx context.Context, logger logr.Logger, c *
 	}
 	sts := &appsv1.StatefulSet{}
 	key := client.ObjectKey{Namespace: c.Namespace, Name: resourceidentity.ReadReplicaStatefulSetName(c)}
-	err := m.jobReader().Get(ctx, key, sts)
+	err := m.reader.Get(ctx, key, sts)
 	missing := apierrors.IsNotFound(err)
 	if err != nil && !missing {
 		return err
@@ -74,7 +74,7 @@ func (m *Manager) verifyReaders(ctx context.Context, logger logr.Logger, c *api.
 		return err
 	}
 	for ordinal := range in.ReadReplicas {
-		pod, err := resourceapply.ReadVoter(ctx, m.jobReader(), sts, fmt.Sprintf("%s-%d", sts.Name, ordinal))
+		pod, err := resourceapply.ReadVoter(ctx, m.reader, sts, fmt.Sprintf("%s-%d", sts.Name, ordinal))
 		if err != nil || !portworkload.ReadyWithPublishedConfig(sts, pod) {
 			return portworkload.ErrVoterRolloutWaiting
 		}
@@ -82,7 +82,7 @@ func (m *Manager) verifyReaders(ctx context.Context, logger logr.Logger, c *api.
 		if err != nil || !healthy {
 			return portworkload.ErrVoterRolloutWaiting
 		}
-		current, err := resourceapply.ReadVoter(ctx, m.jobReader(), sts, pod.Name)
+		current, err := resourceapply.ReadVoter(ctx, m.reader, sts, pod.Name)
 		if err != nil || current.UID != pod.UID || !portworkload.ReadyWithPublishedConfig(sts, current) {
 			return portworkload.ErrVoterRolloutWaiting
 		}
@@ -107,7 +107,7 @@ func (m *Manager) getReadReplicaStatefulSet(ctx context.Context, cluster *api.Op
 		Namespace: cluster.Namespace,
 		Name:      resourceidentity.ReadReplicaStatefulSetName(cluster),
 	}
-	if err := m.jobReader().Get(ctx, stsKey, sts); err != nil {
+	if err := m.reader.Get(ctx, stsKey, sts); err != nil {
 		if apierrors.IsNotFound(err) {
 			return nil, fmt.Errorf("read-replica StatefulSet not found while preparing rolling upgrade")
 		}

@@ -64,7 +64,7 @@ func (m Manager) WithCandidate(next *portworkload.UpgradeCandidate) *Manager {
 	return &m
 }
 
-// WithReader configures a live reader for status read-before-write flows.
+// WithReader sets the live reader for cluster, workload and snapshot checks.
 func (m *Manager) WithReader(reader client.Reader) *Manager {
 	if reader != nil {
 		m.reader = reader
@@ -76,13 +76,6 @@ func (m *Manager) WithReader(reader client.Reader) *Manager {
 func (m *Manager) WithVoterRolloutGuard(guard portworkload.VoterRolloutGuard) *Manager {
 	m.voterRolloutGuard = guard
 	return m
-}
-
-func (m *Manager) jobReader() client.Reader {
-	if m.reader != nil {
-		return m.reader
-	}
-	return m.client
 }
 
 // WithAdminOpsStatusMutator configures the adminops-plane status persistence hook.

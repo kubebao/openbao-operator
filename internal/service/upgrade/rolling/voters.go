@@ -25,7 +25,7 @@ import (
 
 func (m *Manager) getVoterRolloutStatefulSet(ctx context.Context, cluster *api.OpenBaoCluster) (*appsv1.StatefulSet, int32, error) {
 	sts := &appsv1.StatefulSet{}
-	if err := m.jobReader().Get(ctx, client.ObjectKey{Namespace: cluster.Namespace, Name: portworkload.StableVoterStatefulSetName(cluster)}, sts); err != nil {
+	if err := m.reader.Get(ctx, client.ObjectKey{Namespace: cluster.Namespace, Name: portworkload.StableVoterStatefulSetName(cluster)}, sts); err != nil {
 		return nil, 0, fmt.Errorf("%w: observe voter rollout StatefulSet: %w", errRolloutRetry, err)
 	}
 	if sts.DeletionTimestamp != nil || !resourceownership.HasExactControllerOwnerReference(sts, cluster, api.GroupVersion.WithKind("OpenBaoCluster")) {
@@ -96,7 +96,7 @@ func (m *Manager) verifyVoterProgress(ctx context.Context, logger logr.Logger, c
 	}
 	// The API probes can span another replacement. Confirm the same UIDs.
 	for i := range pods {
-		pod, err := resourceapply.ReadVoter(ctx, m.jobReader(), sts, pods[i].Name)
+		pod, err := resourceapply.ReadVoter(ctx, m.reader, sts, pods[i].Name)
 		if err != nil || pod.UID != pods[i].UID || !portworkload.ReadyWithPublishedConfig(sts, pod) {
 			return false, portworkload.ErrVoterRolloutWaiting
 		}

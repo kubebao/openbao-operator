@@ -31,7 +31,7 @@ func (m *Manager) selectSnapshotJob(ctx context.Context, cluster *openbaov1alpha
 	generation := strconv.FormatInt(cluster.Generation, 10)
 	legacy := snapshotJobPrefix(cluster) + generation
 	scoped := resumedSnapshotPrefix(cluster, cluster.Status.Upgrade) + generation
-	job, err := snapshot.ReadJob(ctx, m.jobReader(), cluster, legacy)
+	job, err := snapshot.ReadJob(ctx, m.reader, cluster, legacy)
 	if err != nil {
 		return nil, "", err
 	}
@@ -48,7 +48,7 @@ func (m *Manager) selectSnapshotJob(ctx context.Context, cluster *openbaov1alpha
 		}
 		name = scoped
 	}
-	current, err := snapshot.ReadJob(ctx, m.jobReader(), cluster, scoped)
+	current, err := snapshot.ReadJob(ctx, m.reader, cluster, scoped)
 	if current != nil {
 		name = scoped
 	}
@@ -81,7 +81,7 @@ func (m *Manager) bindRecordedSnapshot(ctx context.Context, cluster *openbaov1al
 	if name != snapshotJobPrefix(cluster)+generation || name == m.backupJobName(cluster) {
 		return nil
 	}
-	job, err := snapshot.ReadJob(ctx, m.jobReader(), cluster, name)
+	job, err := snapshot.ReadJob(ctx, m.reader, cluster, name)
 	if err != nil || job == nil {
 		return err
 	}
@@ -173,7 +173,7 @@ func snapshotLabels(cluster *openbaov1alpha1.OpenBaoCluster) client.MatchingLabe
 // being adopted. On release require every worker to have settled.
 func (m *Manager) checkSnapshotWorkers(ctx context.Context, c *openbaov1alpha1.OpenBaoCluster, adopt string) error {
 	var jobs batchv1.JobList
-	if err := m.jobReader().List(ctx, &jobs, client.InNamespace(c.Namespace), snapshotLabels(c)); err != nil {
+	if err := m.reader.List(ctx, &jobs, client.InNamespace(c.Namespace), snapshotLabels(c)); err != nil {
 		return fmt.Errorf("check outstanding pre-upgrade snapshot Jobs: %w", err)
 	}
 	for i := range jobs.Items {

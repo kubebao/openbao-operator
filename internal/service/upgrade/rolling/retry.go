@@ -87,7 +87,8 @@ func acceptRetry(cluster, obj *api.OpenBaoCluster, retryRequest, executionID str
 		return rollingAttemptChanged()
 	}
 	clearUpgradeFailureForRetry(obj)
-	bindAttempt(obj, executionID, inputs)
+	current.ExecutionID = executionID
+	current.Inputs = &inputs
 	return nil
 }
 
@@ -104,10 +105,4 @@ func clearUpgradeFailureForRetry(cluster *api.OpenBaoCluster) {
 	cluster.Status.Upgrade.Failure = nil
 	cluster.Status.Upgrade.LastStepDownTime = nil
 	cluster.Status.Upgrade.StartedAt = &now
-}
-
-func bindAttempt(cluster *api.OpenBaoCluster, id string, inputs api.RollingUpgradeInputs) {
-	progress := cluster.Status.Upgrade
-	progress.ExecutionID = id
-	progress.Inputs = &inputs
 }

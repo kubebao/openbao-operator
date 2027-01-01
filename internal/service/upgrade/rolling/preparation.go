@@ -120,7 +120,7 @@ func (m *Manager) preparedSnapshot(
 	if p == nil || p.SnapshotJob == "" {
 		return nil, rollingAttemptChanged()
 	}
-	job, err := snapshot.ReadJob(ctx, m.jobReader(), c, p.SnapshotJob)
+	job, err := snapshot.ReadJob(ctx, m.reader, c, p.SnapshotJob)
 	if err != nil {
 		return nil, err
 	}

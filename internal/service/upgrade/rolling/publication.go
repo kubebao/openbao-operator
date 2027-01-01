@@ -177,7 +177,7 @@ func (m *Manager) liveAuthorization(ctx context.Context, c *api.OpenBaoCluster) 
 
 func (m *Manager) readRollingStart(ctx context.Context, cluster *api.OpenBaoCluster) (*api.OpenBaoCluster, error) {
 	live := &api.OpenBaoCluster{}
-	if err := m.jobReader().Get(ctx, client.ObjectKeyFromObject(cluster), live); err != nil {
+	if err := m.reader.Get(ctx, client.ObjectKeyFromObject(cluster), live); err != nil {
 		return nil, fmt.Errorf("confirm rolling upgrade start: %w", err)
 	}
 	return live, confirmRollingStart(cluster, live)
