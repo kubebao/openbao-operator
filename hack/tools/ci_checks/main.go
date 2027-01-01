@@ -219,7 +219,8 @@ func buildPlan(
 	if eventName == eventPullRequest && slices.Contains([]string{source, target}, "") {
 		return checkPlan{}, errors.New("pull request head repository or target branch is missing")
 	}
-	fast := usesMergeQueue(eventName, target)
+	// Only main has a merge queue to run the deferred checks.
+	fast := eventName == eventPullRequest && target == "main"
 	routes, err := parseRouting(eventName, fast, routing)
 	if err != nil {
 		return checkPlan{}, err
@@ -262,11 +263,6 @@ func buildPlan(
 		}[fast]
 	}
 	return plan, nil
-}
-
-// usesMergeQueue is false for release branches. They have no queue, so their pull requests run the selected E2E tests.
-func usesMergeQueue(eventName, target string) bool {
-	return eventName == eventPullRequest && !strings.HasPrefix(target, "release-")
 }
 
 func buildE2ESelection(eventName string, everything bool, event eventPayload, routes map[string]bool) e2eSelection {

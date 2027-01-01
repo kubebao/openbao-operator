@@ -40,8 +40,8 @@ the merge queue, on the commit that becomes `main`:
 | [Push to `main`](#pushes-to-main) | The Edge build, without tests if a merge group tested the commit |
 | [Nightly](#nightly) | What the merge queue does not test |
 
-Release branches have no merge queue. A pull request to a `release-X.Y` branch also runs the fuzz and E2E tests that the
-changed paths select. Changes confined to the documentation site normally skip them.
+Only `main` has a merge queue. For other targets, including `release-X.Y` and integration branches, the pull request
+runs the fuzz and E2E tests that the changed paths select. Documentation-only changes normally skip them.
 
 To reproduce the cluster-independent checks locally, run the [local baseline](../setup/#establish-the-local-baseline).
 `operator:ci-core` runs `make ci-core`, which needs Docker because it builds and scans the images.
@@ -357,7 +357,7 @@ reproduces each check.
 
 ### Changed E2E files
 
-This section applies to pull requests to release branches. The merge queue runs every automatic scenario.
+These rules apply to PRs that target other branches. On `main`, the merge queue runs every automatic scenario.
 
 When you change a file under `test/e2e/`, CI adds the scenarios that run it to the lanes selected by the path
 rules. A scenario file adds its own scenarios. A shared helper adds the scenarios in every file that uses it,
