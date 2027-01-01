@@ -1,5 +1,3 @@
-// Package restore provides restore management for OpenBao clusters.
-// It handles restoring snapshots from object storage to an OpenBao cluster.
 package restore
 
 import (

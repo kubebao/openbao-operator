@@ -1,5 +1,3 @@
-// Package backup provides backup management for OpenBao clusters.
-// It handles scheduled snapshots to object storage and retention policy enforcement.
 package backup
 
 import (

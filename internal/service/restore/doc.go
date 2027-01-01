@@ -1,0 +1,44 @@
+// Package restore loads a snapshot into an existing cluster or into a new one
+// that it creates for the request.
+//
+// # Entry points
+//
+// [Manager.Reconcile] does one step of an OpenBaoRestore. [ClaimRestore] runs in
+// the restore Job (cmd/bao-backup), just before it sends the snapshot.
+// [ExecutionCommitted] and [PendingRecoveryAction] tell callers how far a request
+// is.
+//
+// # One restore
+//
+//  1. Pending and Validating: check the request, create a new target if asked,
+//     and take the operation lock. The request can still fail safely.
+//  2. Running, Prepared: check everything again and put the restore hold on the
+//     target. All other work on that cluster stops.
+//  3. Running, Committed: recorded before the Job is created. From here the
+//     operator only observes and never creates a second Job.
+//  4. The Job claims the submission once, then sends the snapshot.
+//  5. The Job ends. A failed Job without a claim sent nothing, so the request is
+//     Failed. Any other end is Unknown, also when the Job succeeded: it does not
+//     prove that OpenBao applied the snapshot.
+//
+// From Unknown, an administrator acknowledges Resume or Abandon. Resume restarts
+// the Pods one at a time and then removes the hold. Abandon removes the hold and
+// leaves the cluster paused. For a new target, the operator can confirm the
+// snapshot itself, because the cluster identity changes. It deletes a disposable
+// target without an acknowledgement.
+//
+// # State
+//
+// This package owns the status of OpenBaoRestore, its finalizer, and the restore
+// hold on the cluster. The execution and claim in that status are the record of
+// what happened. The Job can disappear, so it is only extra evidence.
+//
+// # Rules
+//
+//   - Never create a restore Job twice, and never send a snapshot after an
+//     uncertain claim.
+//   - Never read a missing Job or Pod as proof that it stopped.
+//   - Never remove the hold or the lock from a committed restore without an
+//     acknowledgement, unless the record shows that no snapshot was sent.
+//   - Never change a target whose UID is not the recorded one.
+package restore
