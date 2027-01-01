@@ -46,7 +46,7 @@ Run these commands from the operator repository root with the pinned Hugo and Go
 commit ID with the full SHA of the reviewed renderer change. The update needs access to the module and its checksums.
 
 ```sh
-renderer_commit=c9020fc8d84bb947d32dfc573c4af06d0ff6d212
+renderer_commit=7311eea6c6684cdbd500321abe7f40db1b72209c
 cd website
 hugo mod get "github.com/kubebao/docs@$renderer_commit"
 hugo mod tidy
