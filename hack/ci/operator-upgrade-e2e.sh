@@ -274,7 +274,11 @@ inject_api_server_endpoint_ips() {
 # wait_for_workloads_settled waits until every fixture StatefulSet has finished
 # its rollout and stayed unchanged for 30 seconds: an operator upgrade rolls
 # them shortly after its Deployments become ready.
+# Voters can use OnDelete, which "kubectl rollout status" does not support.
+# Before Kubernetes 1.37, such a StatefulSet also keeps its old currentRevision.
+# Without a name, every fixture StatefulSet must settle.
 wait_for_workloads_settled() {
+  local name="${1:-}"
   local deadline=$((SECONDS + 900))
   local previous=""
   local current=""
@@ -292,10 +296,11 @@ wait_for_workloads_settled() {
     fi
     if ! current="$(
       "${KUBECTL_BIN}" get statefulsets -n "${TENANT_NAMESPACE}" -o json \
-        --request-timeout="${request_timeout}s" | jq -c '
-        [.items[] | {name: .metadata.name, generation: .metadata.generation,
+        --request-timeout="${request_timeout}s" | jq -c --arg name "${name}" '
+        [.items[] | select($name == "" or .metadata.name == $name) |
+          {name: .metadata.name, generation: .metadata.generation,
           settled: ((.status.observedGeneration // 0) == .metadata.generation and
-            (.status.currentRevision // "") != "" and .status.currentRevision == .status.updateRevision and
+            (.status.updateRevision // "") != "" and
             (.status.readyReplicas // 0) == .spec.replicas and (.status.updatedReplicas // 0) == .spec.replicas)}]'
     )"; then
       echo "Failed to sample fixture StatefulSets; retrying within the settlement deadline" >&2
@@ -304,8 +309,8 @@ wait_for_workloads_settled() {
     if ((SECONDS >= deadline)); then
       break
     fi
-    if [[ -n "${current}" ]] && jq -e '
-      any(.[]; .name == "operator-upgrade-hardened") and all(.[]; .settled)
+    if [[ -n "${current}" ]] && jq -e --arg name "${name:-operator-upgrade-hardened}" '
+      any(.[]; .name == $name) and all(.[]; .settled)
     ' <<<"${current}" >/dev/null && [[ "${current}" == "${previous}" ]]; then
       stable=$((stable + 1))
       if ((stable >= 6)); then
@@ -340,11 +345,7 @@ wait_for_hardened_cluster() {
     -n "${TENANT_NAMESPACE}" \
     --for=condition=ProductionReady \
     --timeout=12m >/dev/null
-  "${KUBECTL_BIN}" rollout status statefulset/operator-upgrade-hardened \
-    -n "${TENANT_NAMESPACE}" \
-    --timeout=12m >/dev/null
-  # A partitioned rollout can report success while old voters remain. Wait for
-  # every replacement before selecting an active Pod for JWT migration.
+  # Wait for every replacement before selecting an active Pod for JWT migration.
   echo "Waiting for all fixture voter replacements to finish..." >&2
   wait_for_workloads_settled
 }
@@ -1077,18 +1078,14 @@ jq -e --arg image "${LOCAL_MANAGER_IMAGE}" --arg version "${TARGET_VERSION}" '
 ' <<<"${deployments_json}" >/dev/null
 
 wait_for_statefulset_init_image operator-upgrade "${LOCAL_INIT_IMAGE}"
-"${KUBECTL_BIN}" rollout status statefulset/operator-upgrade \
-  -n "${TENANT_NAMESPACE}" \
-  --timeout=10m >/dev/null
+wait_for_workloads_settled operator-upgrade
 "${KUBECTL_BIN}" wait "${CLUSTER_RESOURCE}" \
   -n "${TENANT_NAMESPACE}" \
   --for=condition=Available \
   --timeout=10m >/dev/null
 
 wait_for_statefulset_init_image operator-upgrade-transit "${LOCAL_INIT_IMAGE}"
-"${KUBECTL_BIN}" rollout status statefulset/operator-upgrade-transit \
-  -n "${TENANT_NAMESPACE}" \
-  --timeout=10m >/dev/null
+wait_for_workloads_settled operator-upgrade-transit
 "${KUBECTL_BIN}" wait "${TRANSIT_CLUSTER_RESOURCE}" \
   -n "${TENANT_NAMESPACE}" \
   --for=condition=Available \
