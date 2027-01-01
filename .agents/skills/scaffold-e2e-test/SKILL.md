@@ -7,6 +7,11 @@ description: Add a new end-to-end test scenario under test/e2e.
 
 Use this skill to add a new E2E test scenario under `test/e2e/`.
 
+## Before you start
+
+Check that the case needs a real cluster: Raft, Pod replacement, storage, networking, or images. Otherwise, write a unit
+or integration test instead. Extend an existing case when it already builds the cluster that you need.
+
 ## Checklist
 
 1. Keep the scenario focused and tied to a regression surface (ACME, External TLS, Transit unseal, Hardened profile).

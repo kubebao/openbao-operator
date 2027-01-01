@@ -63,7 +63,7 @@ needs Docker. During development, run [focused tests]({{< relref "/contribute/te
 
 | Loop | Use it for | Limits |
 | --- | --- | --- |
-| Host controller | Renderers, workload reconciliation, and decision logic | No admission webhooks, NetworkPolicy, or Target controller authentication |
+| Host controller | Renderers, workload reconciliation, and decision logic | No admission policies, NetworkPolicy, or Target controller authentication |
 | Kind | Admission, RBAC, networking, and lifecycle behavior | Slower rebuilds |
 | Tilt | Repeated in-cluster edits | Needs a running cluster; `make tilt-up`, then `make tilt-down` |
 

@@ -4,7 +4,7 @@ description: The safety properties, package layers, controller split, and status
 weight: 1
 verifiedBy:
   - internal/platform/statusapply/openbaocluster.go
-  - .agents/rules/architecture.md
+  - .agents/rules/repository.md
   - .golangci.yml
   - test/unit/conventions/conventions_test.go
   - internal/controller/openbaocluster/lifecycle.go

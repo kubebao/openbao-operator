@@ -14,7 +14,7 @@ report. Prefer deleting or simplifying tooling over extending it.
 - `api/v1alpha1`: CRD types. `config/`: generated CRDs, RBAC, admission policies. `charts/`: Helm chart.
 - `cmd/`: the manager and its helper binaries.
 - `internal/`: layered packages (controller, app, service, port, adapter, platform). Lint enforces the import direction;
-  see `.agents/rules/architecture.md`.
+  see `.agents/rules/repository.md`.
 - `test/integration` uses envtest. `test/e2e` uses Ginkgo on Kind, with the suites in `test/e2e/suites.yaml`.
 - `hack/`: CI, release, and generation tooling. `website/`: Hugo documentation.
 
@@ -25,6 +25,7 @@ report. Prefer deleting or simplifying tooling over extending it.
 ```sh
 make test                # unit tests
 make test-integration    # envtest
+make test-e2e-support    # tests of the E2E helpers, without a cluster
 make lint                # golangci-lint
 make verify-generated    # generated files are committed and current
 make ci-core             # everything that CI runs without a cluster
@@ -34,14 +35,15 @@ make test-e2e E2E_FOCUS="Backup" E2E_FAIL_ON_EMPTY=true
 ```
 
 `make bootstrap` installs pinned tools in `bin/`. Put `bin/` first on `PATH`: newer versions of `kustomize` fail on
-`config/default`. Go builds use the committed `vendor/` tree.
+`config/default`. Go builds use the committed `vendor/` tree. Code in `test/e2e` needs
+`-tags e2e`, and integration tests need `-tags integration`. Without the tag, Go skips those files.
 
 ## Rules and skills
 
-Read the rules that match your change before you edit.
-
-- `.agents/rules/`: architecture, code style, errors, naming, Kubernetes, security, testing, generated files, docs.
+- `.agents/rules/repository.md`: layers, ownership, RBAC, generated files, and which test to write. Read it before you
+  edit.
 - `.agents/skills/`: steps for status conditions, E2E tests, design models, the local dev loop, and code review.
+  `.claude/skills` links to it.
 - `website/content/contribute/`: the contributor guide. It wins when the rules differ from it.
 
 ## Conventions

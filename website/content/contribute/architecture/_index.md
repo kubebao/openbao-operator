@@ -4,7 +4,7 @@ description: The control-plane boundaries and lifecycle contracts that keep Open
 weight: 3
 hideChildren: true
 verifiedBy:
-  - .agents/rules/architecture.md
+  - .agents/rules/repository.md
   - .golangci.yml
   - test/unit/conventions/conventions_test.go
   - internal/app/openbaocluster/runtime_applications.go

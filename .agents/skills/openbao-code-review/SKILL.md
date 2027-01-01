@@ -21,13 +21,10 @@ Use this skill for a focused review of operator changes that affect Hardened/ACM
    - Failures surface as actionable Conditions with stable reasons.
 5. **Docs and tests**
    - User guide recipes match current behavior.
-   - Unit/golden/e2e coverage exists for new logic.
-6. **Architecture boundaries (section 6 model)**
-   - Controllers (`internal/controller/*`) remain plumbing and delegate orchestration to `internal/app/*`.
-   - Services/managers do not import controller packages.
-   - Adapters do not import services/controllers.
-   - Ports (`internal/port/*`) are used for service-adapter seams where applicable.
-   - No reintroduction of `internal/interfaces`.
+   - The fastest test that can catch a regression covers new logic. A new E2E case needs a real cluster to prove its point.
+6. **Layers and ownership**
+   - The change follows [`.agents/rules/repository.md`](../../rules/repository.md): imports, operation lock, status
+     writers, and RBAC.
 
 ## Architecture Evidence
 

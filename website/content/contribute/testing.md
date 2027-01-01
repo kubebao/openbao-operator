@@ -13,13 +13,14 @@ verifiedBy:
 ---
 
 Start at the lowest-cost layer that can prove the behavior. Move up when it depends on Kubernetes API semantics,
-controller wiring, or a real workload.
+controller wiring, or a real workload. An upgrade, backup, or restore change does not need an E2E case by itself. Add
+one only when no faster test can catch the bug, and extend an existing case if you can.
 
 | Change | Layer | Command |
 | --- | --- | --- |
 | Pure Go logic, parsers, renderers, builders, manifests | Unit tests | `make test` |
 | Reconciliation, finalizers, status, admission, defaulting | EnvTest integration | `make test-integration` |
-| Networking, storage, upgrades, backup, restore, workload startup | Kind E2E | `make test-e2e E2E_LABEL_FILTER=...` |
+| What only a real cluster shows: Raft, Pod replacement, storage, networking, images | Kind E2E | `make test-e2e E2E_LABEL_FILTER=...` |
 | Platform compatibility, disaster recovery, performance | Focused or scheduled validation | See [specialized checks](#run-specialized-checks) |
 
 `make test-ci` runs unit, integration, and E2E support tests together and enforces the coverage floor. It is what the

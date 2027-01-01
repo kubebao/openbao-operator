@@ -11,7 +11,7 @@ Use this skill when you need to choose the right local iteration loop for OpenBa
 
 - Use `make run-controller` or `make run-provisioner` to run from your host against the current kubeconfig.
 - Use `make debug-controller`, `make debug-provisioner`, or `make debug-test PKG=... TEST=...` when you need breakpoints, stepping, or goroutine inspection with Delve.
-- Use `make tilt-up` when the repro depends on in-cluster behavior such as webhooks, RBAC, image wiring, or multi-resource logs.
+- Use `make tilt-up` when the repro depends on in-cluster behavior such as admission policies, RBAC, image wiring, or multi-resource logs.
 - Use `make test-sum` or `make test-integration-sum` when you want readable test output plus JUnit and coverage artifacts under `dist/test/`.
 - Use `make bench-save` followed by `make bench-compare OLD=... NEW=...` when validating performance-sensitive changes.
 
