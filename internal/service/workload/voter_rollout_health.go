@@ -283,7 +283,7 @@ func observeVoterPods(ctx context.Context, reader client.Reader, cluster *openba
 		if err != nil {
 			return nil, err
 		}
-		if action.pods != nil && action.pods[len(action.pods)-1-int(ordinal)].UID != pod.UID {
+		if action.pods != nil && (len(action.pods) != int(*sts.Spec.Replicas) || action.pods[ordinal].UID != pod.UID) {
 			return nil, fmt.Errorf("voter %s changed after selection", pod.Name)
 		}
 		observation, err := action.observePod(pod)

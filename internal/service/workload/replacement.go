@@ -82,7 +82,8 @@ func (m *Manager) RollVoters(ctx context.Context, logger logr.Logger, c *api.Ope
 		return result, nil
 	}
 	// A timeout followed by an old read cannot prove that a delete failed.
-	// Keep the exact UID selected until a replacement appears and recovers.
+	// Keep the exact UID selected until a replacement appears. Its readiness
+	// and Raft catch-up still gate the next deletion.
 	if sts.Annotations[constants.AnnotationVoterReplacement] == "" {
 		return result, m.pinReplacement(ctx, sts, string(target.UID))
 	}
@@ -115,23 +116,42 @@ func (m *Manager) confirmRollout(ctx context.Context, c *api.OpenBaoCluster, sts
 	return nil
 }
 
-// Observe the complete inventory before choosing a standby. A missing,
-// terminating or unready replacement blocks even a higher ordinal.
+// Observe every ordinal before retiring a delete. A new Pod can need a
+// corrected template to become Ready, even though its predecessor is gone.
+func (m *Manager) observeReplacements(ctx context.Context, sts *appsv1.StatefulSet, result *portworkload.VoterRollout) error {
+	pin := sts.Annotations[constants.AnnotationVoterReplacement]
+	found := false
+	for ordinal := range *sts.Spec.Replicas {
+		pod, err := resourceapply.ReadVoter(ctx, m.reader, sts, fmt.Sprintf("%s-%d", sts.Name, ordinal))
+		if err != nil {
+			return fmt.Errorf("%w: %w", portworkload.ErrVoterRolloutWaiting, err)
+		}
+		if pod.DeletionTimestamp != nil || pod.Labels[appsv1.StatefulSetRevisionLabel] == "" {
+			return portworkload.ErrVoterRolloutWaiting
+		}
+		found = found || string(pod.UID) == pin
+		result.Pods = append(result.Pods, *pod)
+	}
+	if pin != "" && !found {
+		if err := m.pinReplacement(ctx, sts, ""); err != nil {
+			return err
+		}
+		return portworkload.ErrVoterRolloutWaiting
+	}
+	return nil
+}
+
 func (m *Manager) selectReplacement(ctx context.Context, logger logr.Logger, c *api.OpenBaoCluster, sts *appsv1.StatefulSet, result *portworkload.VoterRollout) (*corev1.Pod, bool, error) {
+	if err := m.observeReplacements(ctx, sts, result); err != nil {
+		return nil, false, err
+	}
 	pin := sts.Annotations[constants.AnnotationVoterReplacement]
 	var stale []*corev1.Pod
 	var pending, unavailable *corev1.Pod
 	for ordinal := *sts.Spec.Replicas - 1; ordinal >= 0; ordinal-- {
-		pod, err := resourceapply.ReadVoter(ctx, m.reader, sts, fmt.Sprintf("%s-%d", sts.Name, ordinal))
-		if err != nil {
-			return nil, false, fmt.Errorf("%w: %w", portworkload.ErrVoterRolloutWaiting, err)
-		}
-		if pod.DeletionTimestamp != nil || pod.Labels[appsv1.StatefulSetRevisionLabel] == "" {
-			return nil, false, portworkload.ErrVoterRolloutWaiting
-		}
-		result.Pods = append(result.Pods, *pod)
+		pod := &result.Pods[ordinal]
 		if pod.Labels[appsv1.StatefulSetRevisionLabel] == sts.Status.UpdateRevision {
-			if PodReadiness(pod) != corev1.ConditionTrue || !portworkload.ReadyWithPublishedConfig(sts, pod) {
+			if string(pod.UID) == pin || !portworkload.ReadyWithPublishedConfig(sts, pod) {
 				return nil, false, portworkload.ErrVoterRolloutWaiting
 			}
 			result.Completed = append(result.Completed, ordinal)
@@ -147,12 +167,6 @@ func (m *Manager) selectReplacement(ctx context.Context, logger logr.Logger, c *
 			unavailable = pod
 		}
 		stale = append(stale, pod)
-	}
-	if pin != "" && pending == nil {
-		if err := m.pinReplacement(ctx, sts, ""); err != nil {
-			return nil, false, err
-		}
-		return nil, false, portworkload.ErrVoterRolloutWaiting
 	}
 	if len(stale) == 0 {
 		return nil, false, nil

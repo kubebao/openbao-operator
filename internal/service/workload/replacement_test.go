@@ -122,6 +122,45 @@ func TestReplacementSurvivesLostDeleteAndLeadershipTransfer(t *testing.T) {
 	require.Equal(t, []types.UID{"bao-1", "bao-0"}, deletes)
 }
 
+func TestUnreadyReplacementAllowsCorrectionWithoutAnotherDelete(t *testing.T) {
+	ctx := t.Context()
+	m, c, sts, _ := setupReplacement(t)
+	key := client.ObjectKey{Namespace: c.Namespace, Name: "bao-1"}
+	pod := &corev1.Pod{}
+	require.NoError(t, m.reader.Get(ctx, key, pod))
+	sts.Annotations[constants.AnnotationVoterReplacement] = string(pod.UID)
+	require.NoError(t, m.client.Update(ctx, sts))
+	require.NoError(t, m.client.Delete(ctx, pod))
+	pass := func() {
+		t.Helper()
+		_, err := m.ReconcileVoterRollout(ctx, logr.Discard(), c)
+		require.NoError(t, err)
+		require.NoError(t, m.reader.Get(ctx, client.ObjectKeyFromObject(sts), sts))
+	}
+	pass()
+	require.Equal(t, string(pod.UID), sts.Annotations[constants.AnnotationVoterReplacement])
+
+	pod.UID, pod.ResourceVersion = "failed-replacement", ""
+	pod.Labels[appsv1.StatefulSetRevisionLabel] = sts.Status.UpdateRevision
+	pod.Status.Conditions[0].Status = corev1.ConditionFalse
+	require.NoError(t, m.client.Create(ctx, pod))
+	pass()
+	require.Empty(t, sts.Annotations[constants.AnnotationVoterReplacement])
+	pass()
+	require.Empty(t, sts.Annotations[constants.AnnotationVoterReplacement])
+	require.NotEmpty(t, sts.Annotations[constants.AnnotationVoterRolloutPending])
+	require.NoError(t, m.reader.Get(ctx, key, pod))
+	require.Equal(t, types.UID("failed-replacement"), pod.UID)
+
+	// A later edit can repair this Pod without waiting for it to become Ready.
+	c.Generation++
+	desired := sts.DeepCopy()
+	desired.Spec.Template.Spec.Containers[0].Image = "corrected"
+	spec := StatefulSetSpec{Pool: constants.LabelValueOpenBaoWorkloadPoolVoter, Replicas: *sts.Spec.Replicas}
+	require.NoError(t, m.prepareOnDelete(ctx, c, spec, sts, desired, ""))
+	require.NotEqual(t, sts.Annotations[constants.AnnotationVoterRolloutPending], desired.Annotations[constants.AnnotationVoterRolloutPending])
+}
+
 func TestOrdinaryRolloutRechecksLiveAuthority(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
