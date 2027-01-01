@@ -31,6 +31,8 @@ To provision the target yourself, use a [restore request for an existing cluster
 
 ## Before you begin
 
+- [Check the audit paths in the snapshot](../#check-the-audit-paths-in-the-snapshot). If a file audit
+  device requires a dedicated mount, provision the target yourself. The template cannot supply that mount.
 - The namespace is enrolled with the operator and approved for restore targets. See
   [Prepare a recovery namespace](../prepare-namespace/).
 - The required unseal, storage, and TLS credentials are available in that namespace.

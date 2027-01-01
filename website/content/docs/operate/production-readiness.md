@@ -43,6 +43,10 @@ kubectl -n <namespace> get openbaocluster <name> -o json | jq '{
 3. Compare `status.currentVersion` with `spec.version`. Check the [voter counts](../../reference/status-and-events/#active-voters)
    against `spec.replicas`. Resolve any active operation before you take a baseline.
 
+For file auditing, [verify a write on the active voter](../../configure/storage/#check-audit-writes-before-first-startup).
+`AuditFileStorageReady=True` and `ProductionReady=True` can both appear when OpenBao cannot open the
+audit file. If `Degraded=True` or the expected record is missing, stop and check the server logs.
+
 ## Capture a baseline
 
 Check the running Pods and their persistent volume claims (PVCs). Verify the voter PodDisruptionBudget (PDB).

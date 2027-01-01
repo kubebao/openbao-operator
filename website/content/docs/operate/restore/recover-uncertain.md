@@ -52,10 +52,13 @@ kubectl -n <namespace> get jobs,pods -l openbao.org/cluster=<cluster> \
    old server processes outside the recovered workload. Deleting a Pod object does not stop a process on an
    unreachable node. An executor Pod that failed before any container started never reports termination; fence its
    node if needed, then delete that Pod.
-2. Repair voter health, unseal access, and restored operator JWT/TLS trust when needed. See
+2. If the target sealed again, check the OpenBao logs for `failed to setup audit table`. Compare the
+   [audit paths in the snapshot](../#check-the-audit-paths-in-the-snapshot) with the writable mounts on
+   the target. A successful Job alone does not confirm that OpenBao applied the snapshot.
+3. Repair voter health, unseal access, and restored operator JWT/TLS trust when needed. See
    [Restore authentication](../authentication/). Keep application traffic stopped
    throughout recovery.
-3. Decide who takes responsibility for the target before you acknowledge the result.
+4. Decide who takes responsibility for the target before you acknowledge the result.
 
 ## Acknowledge the outcome
 

@@ -5,6 +5,7 @@ weight: 11
 verifiedBy:
   - api/v1alpha1/openbaocluster_status_types.go
   - api/v1alpha1/openbaorestore_types.go
+  - api/v1alpha1/openbaorestore_target_types.go
   - api/v1alpha1/openbaocluster_operations_types.go
   - api/v1alpha1/openbaocluster_selfinit_types.go
   - config/policy/openbao-validate-openbaorestore.yaml
@@ -78,6 +79,20 @@ a second operator before applying the request.
 - After administrator `Resume`, the operator restarts voters and read replicas. The administrator still validates
   restored data and repairs trust when needed.
 {{< /callout >}}
+
+## Check the audit paths in the snapshot
+
+OpenBao restores the audit device configuration from the snapshot. During unseal, it tries to open each
+configured audit file. If the directory is missing or read-only, OpenBao can seal again after the restore
+Job succeeds.
+
+If the source writes to a dedicated mount such as `/openbao/audit`, prepare an isolated
+`OpenBaoCluster` with its own [audit storage](../../configure/storage/#configure-audit-file-storage).
+Use the same path on every voter and [verify writes](../../configure/storage/#check-audit-writes-before-first-startup).
+Keep the source and recovery claims separate. Follow the existing-cluster procedure below.
+
+`spec.clusterTemplate` cannot configure `auditFileStorage`. Neither a fresh target nor a scheduled
+restore test can supply that mount. Setting `force: true` does not change the target filesystem.
 
 ## Before you begin
 

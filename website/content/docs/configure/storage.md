@@ -15,6 +15,8 @@ verifiedBy:
   - internal/app/openbaocluster/statusops/condition_builders.go
   - internal/service/workload/data_claims.go
   - internal/service/bootstrap/audit_file_storage.go
+  - internal/port/openbao/audit_file_storage.go
+  - internal/service/workload/statefulset_builder_probe_volumes.go
   - internal/service/workload/statefulset_builder_containers.go
   - internal/service/workload/statefulset_builder_spec.go
   - internal/service/workload/voter_rollout_health.go
@@ -222,9 +224,22 @@ spec:
 The claim must exist in the same namespace, be `Bound`, and include `ReadWriteMany`. The applying user needs delegated
 `use` permission on the PVC. `size` and `storageClassName` are valid only in `ManagedPVC` mode.
 
-On standard Kubernetes, generated Pods default to UID `100`, GID `1000`, and `fsGroup: 1000`. OpenShift leaves those
-IDs unset for Security Context Constraints, and `spec.securityContext` can override them. Verify writable ownership
-against the rendered Pod security context and the CSI driver's `fsGroup` behavior.
+### Check audit writes before first startup
+
+For both PVC modes, each Pod mounts its own directory on the claim. With the example above, a write to
+`/openbao/audit/audit.jsonl` in the container creates `<pod-name>/audit.jsonl` on the volume.
+If OpenBao cannot open the file, self-initialization can fail even when `AuditFileStorageReady=True`.
+
+1. Check the Pod security context. Standard Kubernetes defaults for these Pods are UID `100`, GID `1000`
+   and `fsGroup: 1000`. OpenShift assigns IDs through Security Context Constraints. Check for overrides
+   in `spec.securityContext`.
+2. Test the same storage class and mount settings on a disposable claim. Use the same non-root identity
+   and a Pod name as the volume subdirectory. Verify that the process can create and append to a file
+   **inside that directory**. A writable volume root can still contain a root-owned subdirectory.
+3. If the check fails, correct the directory permissions or use a storage driver that applies the required
+   group ownership. Repeat the check before creating the cluster.
+4. After startup, send an authenticated request and verify its path and result in the active voter's audit
+   records. If initialization failed, preserve the claims and inspect the server logs before taking further action.
 
 {{< callout type="warning" title="Adding audit storage can require StatefulSet recreation" >}}
 Volume and mount fields are locked on an existing StatefulSet. If `AuditFileStorageReady=False` reports
@@ -317,6 +332,6 @@ Check the conditions for the current generation.
   for that pool.
 - `AuditFileStorageReady=True` confirms the audit claim is Bound, supports ReadWriteMany and is mounted
   by the generated workload. A configured audit claim that is still pending blocks Hardened
-  `ProductionReady`. Check Pod availability separately.
+  `ProductionReady`. [Verify audit writes](#check-audit-writes-before-first-startup) separately.
 
 Continue with [server runtime configuration](../server/).

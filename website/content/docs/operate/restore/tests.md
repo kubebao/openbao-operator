@@ -35,6 +35,10 @@ cluster and exported as metrics.
 
 ## Before you begin
 
+Check [where the source writes audit files](../#check-the-audit-paths-in-the-snapshot). If a file audit
+device needs a dedicated mount, use an isolated existing cluster for the rehearsal. Scheduled tests
+cannot mount a separate audit volume.
+
 1. Prepare and approve a destination namespace. See [Prepare a recovery namespace](../prepare-namespace/).
 2. Prepare destination storage credentials and access to the original unseal key. The configured unseal provider must
    decrypt the source snapshot. Storage connection settings come from the source backup configuration; `credentialsSecretRef` selects

@@ -217,9 +217,12 @@ storage, its own seal, its TLS credentials and its administrators independent of
 3. Grant the workload token only the operations it needs on `transit/encrypt/openbao-unseal` and
    `transit/decrypt/openbao-unseal`. Assign an owner to renew or replace the token before it expires.
    Deliver it and the CA certificate to `transit-unseal` in the workload namespace through your Secret manager.
-4. From the workload network, verify the TLS chain and encrypt and decrypt a test value. Confirm that the token
+4. Verify that an independent identity can issue a separate token for the
+   [recovery target](../../operate/restore/new-cluster/#transit-example). Scope it to the same wrapping key.
+   The workload token does not need permission to issue other tokens.
+5. From the workload network, verify the TLS chain and encrypt and decrypt a test value. Confirm that the token
    cannot change the wrapping key. Save the test ciphertext outside the workload cluster.
-5. In an isolated rehearsal, restart Transit on its original storage while the workload is unavailable.
+6. In an isolated rehearsal, restart Transit on its original storage while the workload is unavailable.
    Decrypt the saved ciphertext. Repeat after restoring a copy of Transit from backup with its original seal.
    Retain all key versions needed by the workload and its snapshots.
 

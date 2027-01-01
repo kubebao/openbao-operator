@@ -191,8 +191,8 @@ and cluster name. Use the same shell for this procedure. The operator creates Jo
    make a mismatch pass. Dispose of the local copy under your data-handling policy after verification.
 
 6. Verify a separate scheduled run after `nextScheduledBackup`. Check its Job, key and stored object as above.
-   Rehearse [restoring the snapshot in isolation](../restore/new-cluster/) and verify a known record before
-   relying on it for recovery.
+   [Choose an isolated target](../restore/#choose-a-restore-method) that supports the source audit paths.
+   Restore the snapshot and verify a known record before relying on it for recovery.
 
 ## Choose a storage provider
 
@@ -574,4 +574,6 @@ The operator waits for the required snapshot to succeed before replacing a voter
 [recover the snapshot Job](../upgrades/#recover-a-failed-rolling-snapshot) before continuing.
 
 A backup is complete only after you [restore it into an isolated target](../restore/) and validate the recovered data.
-[Schedule restore tests](../restore/tests/) to do this automatically for the latest backup.
+If the [audit paths](../restore/#check-the-audit-paths-in-the-snapshot) allow a fresh target, you can
+[schedule restore tests](../restore/tests/) to check snapshot integrity and leader health. Verify logins
+and data separately.
