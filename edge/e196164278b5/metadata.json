@@ -1,0 +1,33 @@
+{
+  "artifacts": {
+    "checksums_bundle": "checksums.txt.bundle",
+    "checksums_txt": "checksums.txt",
+    "crds_yaml": "crds.yaml",
+    "install_yaml": "install.yaml",
+    "provenance_index": "provenance-index.json"
+  },
+  "channel": "edge",
+  "chart": {
+    "digest": "sha256:4b05bd0ae35348b4f8613169ac2c7a9ffa9964d07061d0101f1197bb86ad743a",
+    "ref": "ghcr.io/kubebao/charts-edge/openbao-operator",
+    "version": "0.0.0-edge.53209549831.1.ge196164278b5"
+  },
+  "generated_at": "2027-01-01T23:13:23Z",
+  "images": {
+    "backup_executor": {
+      "digest": "sha256:ba21f352c8b383821dd118ff94fd74855aebbbe6474b5964c3ccfcc345fe4a5d",
+      "ref": "ghcr.io/kubebao/openbao-backup"
+    },
+    "config_init": {
+      "digest": "sha256:682573a947e0c6c2834cabdd401a96949ed241c870c4f3c582522c01bb98ef71",
+      "ref": "ghcr.io/kubebao/openbao-init"
+    },
+    "manager": {
+      "digest": "sha256:3afa38f7765f0018008cdee9c0d70408b4626d200342d2aab7320551b593272d",
+      "ref": "ghcr.io/kubebao/openbao-operator"
+    }
+  },
+  "sha": "e196164278b53c52724f0c0ec9d5c74bc0047072",
+  "short_sha": "e196164278b5",
+  "version": "edge-e196164278b5"
+}
