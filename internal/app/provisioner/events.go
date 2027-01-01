@@ -4,15 +4,6 @@ import (
 	corev1 "k8s.io/api/core/v1"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
-	"github.com/kubebao/openbao-operator/internal/platform/constants"
-)
-
-const (
-	ReasonTenantProvisioned            = constants.ReasonTenantProvisioned
-	ReasonTenantRBACCleaned            = constants.ReasonTenantRBACCleaned
-	ReasonTenantProvisioningBlocked    = constants.ReasonTenantProvisioningBlocked
-	ReasonTenantProvisioningFailed     = constants.ReasonTenantProvisioningFailed
-	ReasonTenantSecretRBACSynchronized = constants.ReasonTenantSecretRBACSynchronized
 )
 
 func (r TenantRuntime) emitTenantNormalEvent(tenant *openbaov1alpha1.OpenBaoTenant, reason, note string) {

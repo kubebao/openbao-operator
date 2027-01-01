@@ -76,7 +76,7 @@ func ReconcileOpenBaoTenant(ctx context.Context, key types.NamespacedName, logge
 			"target_namespace": targetNS,
 			"reason":           constants.ReasonSecurityViolation,
 		})
-		runtime.emitTenantWarningEvent(tenant, ReasonTenantProvisioningBlocked, fmt.Sprintf("Tenant provisioning blocked for namespace %s: %v", targetNS, err))
+		runtime.emitTenantWarningEvent(tenant, constants.ReasonTenantProvisioningBlocked, fmt.Sprintf("Tenant provisioning blocked for namespace %s: %v", targetNS, err))
 
 		original := tenant.DeepCopy()
 		tenant.Status.Provisioned = false
@@ -122,8 +122,8 @@ func ReconcileOpenBaoTenant(ctx context.Context, key types.NamespacedName, logge
 			tenant.Status.Provisioned = false
 			message := fmt.Sprintf("target namespace %s not found", targetNS)
 			tenant.Status.LastError = message
-			setTenantProvisionedCondition(runtime, tenant, metav1.ConditionFalse, ReasonTenantProvisioningBlocked, message)
-			runtime.emitTenantWarningEvent(tenant, ReasonTenantProvisioningBlocked, fmt.Sprintf("Tenant provisioning blocked because target namespace %s was not found", targetNS))
+			setTenantProvisionedCondition(runtime, tenant, metav1.ConditionFalse, constants.ReasonTenantProvisioningBlocked, message)
+			runtime.emitTenantWarningEvent(tenant, constants.ReasonTenantProvisioningBlocked, fmt.Sprintf("Tenant provisioning blocked because target namespace %s was not found", targetNS))
 			if patchErr := patchStatus(ctx, runtime.Client, tenant, original); patchErr != nil {
 				return TenantReconcileResult{}, fmt.Errorf("failed to update OpenBaoTenant status: %w", patchErr)
 			}
@@ -149,7 +149,7 @@ func ReconcileOpenBaoTenant(ctx context.Context, key types.NamespacedName, logge
 			message = fmt.Sprintf("target namespace %s is terminating; tenant RBAC cleanup completed", targetNS)
 		}
 		tenant.Status.LastError = message
-		setTenantProvisionedCondition(runtime, tenant, metav1.ConditionFalse, ReasonTenantProvisioningBlocked, message)
+		setTenantProvisionedCondition(runtime, tenant, metav1.ConditionFalse, constants.ReasonTenantProvisioningBlocked, message)
 		if err := patchStatus(ctx, runtime.Client, tenant, original); err != nil {
 			return TenantReconcileResult{}, fmt.Errorf("update tenant namespace finalization status: %w", err)
 		}
@@ -158,11 +158,11 @@ func ReconcileOpenBaoTenant(ctx context.Context, key types.NamespacedName, logge
 
 	logger.Info("Provisioning tenant RBAC", "target_namespace", targetNS)
 	if err := runtime.Provisioner.EnsureTenantRBAC(ctx, tenant); err != nil {
-		runtime.emitTenantWarningEvent(tenant, ReasonTenantProvisioningFailed, fmt.Sprintf("Tenant provisioning failed for namespace %s: %v", targetNS, err))
+		runtime.emitTenantWarningEvent(tenant, constants.ReasonTenantProvisioningFailed, fmt.Sprintf("Tenant provisioning failed for namespace %s: %v", targetNS, err))
 		original := tenant.DeepCopy()
 		tenant.Status.Provisioned = false
 		tenant.Status.LastError = err.Error()
-		setTenantProvisionedCondition(runtime, tenant, metav1.ConditionFalse, ReasonTenantProvisioningFailed, err.Error())
+		setTenantProvisionedCondition(runtime, tenant, metav1.ConditionFalse, constants.ReasonTenantProvisioningFailed, err.Error())
 		if statusErr := patchStatus(ctx, runtime.Client, tenant, original); statusErr != nil {
 			return TenantReconcileResult{}, fmt.Errorf("failed to update OpenBaoTenant status: %w (original error: %w)", statusErr, err)
 		}
@@ -176,7 +176,7 @@ func ReconcileOpenBaoTenant(ctx context.Context, key types.NamespacedName, logge
 		runtime,
 		tenant,
 		metav1.ConditionTrue,
-		ReasonTenantProvisioned,
+		constants.ReasonTenantProvisioned,
 		fmt.Sprintf("Tenant RBAC provisioned for namespace %s", targetNS),
 	)
 	if err := patchStatus(ctx, runtime.Client, tenant, original); err != nil {
@@ -189,7 +189,7 @@ func ReconcileOpenBaoTenant(ctx context.Context, key types.NamespacedName, logge
 		"tenant_name":      tenant.Name,
 		"target_namespace": targetNS,
 	})
-	runtime.emitTenantNormalEvent(tenant, ReasonTenantProvisioned, fmt.Sprintf("Provisioned tenant RBAC for namespace %s", targetNS))
+	runtime.emitTenantNormalEvent(tenant, constants.ReasonTenantProvisioned, fmt.Sprintf("Provisioned tenant RBAC for namespace %s", targetNS))
 	// Namespace access is get-only. Poll declared target namespaces so deletion
 	// can release tenant RBAC without adding cluster-wide namespace list/watch.
 	return TenantReconcileResult{Result: recon.Result{RequeueAfter: resolveRequeueStandard(runtime)}}, nil
@@ -252,7 +252,7 @@ func reconcileDeletion(
 	})
 	runtime.emitTenantNormalEvent(
 		tenant,
-		ReasonTenantRBACCleaned,
+		constants.ReasonTenantRBACCleaned,
 		fmt.Sprintf("Cleaned tenant RBAC, ResourceQuota, and LimitRange for namespace %s", targetNS),
 	)
 
@@ -340,7 +340,7 @@ func ensureAdmissionDependenciesReady(
 	cancel()
 	if err != nil {
 		logger.Info("Admission policy dependencies not ready; delaying tenant provisioning", "error", err)
-		runtime.emitTenantWarningEvent(tenant, ReasonTenantProvisioningBlocked, fmt.Sprintf("Tenant provisioning blocked until admission dependencies are ready: %v", err))
+		runtime.emitTenantWarningEvent(tenant, constants.ReasonTenantProvisioningBlocked, fmt.Sprintf("Tenant provisioning blocked until admission dependencies are ready: %v", err))
 		return false, recon.Result{RequeueAfter: admissionDependencyRequeueAfter}
 	}
 
@@ -356,14 +356,14 @@ func ensureAdmissionDependenciesReady(
 		runtime,
 		tenant,
 		metav1.ConditionFalse,
-		ReasonTenantProvisioningBlocked,
+		constants.ReasonTenantProvisioningBlocked,
 		message,
 	)
 	// Keep existing behavior: best-effort status patch while requeueing.
 	_ = patchStatus(ctx, runtime.Client, tenant, original)
 
 	logger.Info("Admission policy dependencies not ready; delaying tenant provisioning", "summary", message)
-	runtime.emitTenantWarningEvent(tenant, ReasonTenantProvisioningBlocked, fmt.Sprintf("Tenant provisioning blocked until admission dependencies are ready: %s", message))
+	runtime.emitTenantWarningEvent(tenant, constants.ReasonTenantProvisioningBlocked, fmt.Sprintf("Tenant provisioning blocked until admission dependencies are ready: %s", message))
 	return false, recon.Result{RequeueAfter: admissionDependencyRequeueAfter}
 }
 
@@ -391,7 +391,7 @@ func conditionTypeProvisioned(runtime TenantRuntime) string {
 	if runtime.ConditionTypeProvisioned != "" {
 		return runtime.ConditionTypeProvisioned
 	}
-	return "Provisioned"
+	return constants.TenantProvisionedConditionType
 }
 
 func resolveRequeueShort(runtime TenantRuntime) time.Duration {

@@ -113,7 +113,7 @@ func (r *TenantSecretsRBACReconciler) Reconcile(ctx context.Context, req ctrl.Re
 		return ctrl.Result{}, err
 	}
 	if cluster != nil && !before.equal(after) {
-		emitClusterNormalEvent(r.Recorder, cluster, ReasonTenantSecretRBACSynchronized, fmt.Sprintf("Synchronized tenant Secret RBAC allowlists for namespace %s", req.Namespace))
+		emitClusterNormalEvent(r.Recorder, cluster, constants.ReasonTenantSecretRBACSynchronized, fmt.Sprintf("Synchronized tenant Secret RBAC allowlists for namespace %s", req.Namespace))
 	}
 
 	logger.V(1).Info("Synced tenant Secret RBAC allowlists")

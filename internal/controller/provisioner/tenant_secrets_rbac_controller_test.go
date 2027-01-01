@@ -20,6 +20,7 @@ import (
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	appprovisioner "github.com/kubebao/openbao-operator/internal/app/provisioner"
 	"github.com/kubebao/openbao-operator/internal/platform/admission"
+	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	"github.com/kubebao/openbao-operator/internal/service/provisioner"
 )
 
@@ -244,7 +245,7 @@ func TestTenantSecretsRBACReconcile_ProvisionedNamespaceSyncsAllowlists(t *testi
 		t.Fatalf("expected reader rolebinding: %v", err)
 	}
 
-	expectEventContains(t, recorder, "Normal", ReasonTenantSecretRBACSynchronized)
+	expectEventContains(t, recorder, "Normal", constants.ReasonTenantSecretRBACSynchronized)
 }
 
 func TestTenantSecretsRBACReconcile_RemovesStaleSecretRBAC(t *testing.T) {

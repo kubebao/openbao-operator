@@ -185,7 +185,7 @@ func TestReconcileOpenBaoTenant_SecurityViolation(t *testing.T) {
 		updated.Status.LastError,
 	)
 
-	expectEventContains(t, recorder, "Warning", ReasonTenantProvisioningBlocked)
+	expectEventContains(t, recorder, "Warning", constants.ReasonTenantProvisioningBlocked)
 }
 
 func TestReconcileOpenBaoTenant_FinalizerAndProvisioning(t *testing.T) {
@@ -231,11 +231,11 @@ func TestReconcileOpenBaoTenant_FinalizerAndProvisioning(t *testing.T) {
 		t,
 		updated,
 		metav1.ConditionTrue,
-		ReasonTenantProvisioned,
+		constants.ReasonTenantProvisioned,
 		"Tenant RBAC provisioned for namespace tenant-ns",
 	)
 
-	expectEventContains(t, recorder, "Normal", ReasonTenantProvisioned)
+	expectEventContains(t, recorder, "Normal", constants.ReasonTenantProvisioned)
 
 	role := &rbacv1.Role{}
 	if getErr := runtime.Client.Get(context.Background(), types.NamespacedName{Name: provisionermanager.TenantRoleName, Namespace: "tenant-ns"}, role); getErr != nil {
@@ -284,7 +284,7 @@ func TestReconcileOpenBaoTenant_TargetNamespaceMissing(t *testing.T) {
 		t,
 		updated,
 		metav1.ConditionFalse,
-		ReasonTenantProvisioningBlocked,
+		constants.ReasonTenantProvisioningBlocked,
 		"target namespace missing-ns not found",
 	)
 }
@@ -327,7 +327,7 @@ func TestReconcileOpenBaoTenant_AdmissionNotReadyRequeues(t *testing.T) {
 		t,
 		updated,
 		metav1.ConditionFalse,
-		ReasonTenantProvisioningBlocked,
+		constants.ReasonTenantProvisioningBlocked,
 		updated.Status.LastError,
 	)
 }
@@ -372,7 +372,7 @@ func TestReconcileOpenBaoTenant_ProvisioningFailure(t *testing.T) {
 		t,
 		updated,
 		metav1.ConditionFalse,
-		ReasonTenantProvisioningFailed,
+		constants.ReasonTenantProvisioningFailed,
 		provisioningErr.Error(),
 	)
 }
@@ -466,7 +466,7 @@ func TestReconcileOpenBaoTenant_DeletionPaths(t *testing.T) {
 			t.Fatalf("namespace labels = %#v, want unchanged %#v", got, podSecurityLabels)
 		}
 
-		expectEventContains(t, recorder, "Normal", ReasonTenantRBACCleaned)
+		expectEventContains(t, recorder, "Normal", constants.ReasonTenantRBACCleaned)
 	})
 
 	t.Run("retains finalizer when tenant claim listing fails", func(t *testing.T) {
