@@ -10,6 +10,7 @@ import (
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	operatorerrors "github.com/kubebao/openbao-operator/internal/platform/errors"
+	"github.com/kubebao/openbao-operator/internal/platform/openbaotls"
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade"
@@ -35,7 +36,7 @@ func (m *Manager) verifyClusterHealth(ctx context.Context, logger logr.Logger, c
 	if sts.Status.ReadyReplicas != voters || len(pods) != int(voters) {
 		return transientClusterStatef(upgrade.ReasonClusterNotReady, "waiting for all %d voters (%d ready, %d present)", voters, sts.Status.ReadyReplicas, len(pods))
 	}
-	caCert, err := raftops.LoadClusterCACert(ctx, m.client, cluster)
+	caCert, err := openbaotls.LoadClusterTrustBundle(ctx, m.client, cluster)
 	if err != nil {
 		return fmt.Errorf("failed to get CA certificate: %w", err)
 	}
@@ -76,7 +77,7 @@ func (m *Manager) voterHealth(ctx context.Context, logger logr.Logger, cluster *
 	if !portworkload.PodReady(pod) || !pod.DeletionTimestamp.IsZero() || pod.Status.Phase != corev1.PodRunning {
 		return false, false, transientClusterStatef(upgrade.ReasonClusterNotReady, "voter %s is not ready", name)
 	}
-	apiClient, err := raftops.NewClusterPodClient(cluster, name, caCert, m.clientFactory, raftops.ClusterPodClientOptions{})
+	apiClient, err := raftops.NewClusterPodClient(cluster, name, caCert, m.clientFactory)
 	if err != nil {
 		logger.V(1).Info("Failed to create client for pod", "pod", name, "error", err)
 		return false, false, nil

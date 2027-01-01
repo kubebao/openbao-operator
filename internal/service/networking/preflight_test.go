@@ -310,13 +310,13 @@ func TestRunACMEPreflight(t *testing.T) {
 				Build()
 			mgr := NewManager(c, scheme, "op-ns", "")
 
-			err := mgr.runACMEPreflight(context.Background(), logr.Discard(), tt.cluster)
+			err := mgr.ValidateACMEPreflight(context.Background(), logr.Discard(), tt.cluster)
 			if (err != nil) != tt.wantErr {
-				t.Errorf("runACMEPreflight() error = %v, wantErr %v", err, tt.wantErr)
+				t.Errorf("ValidateACMEPreflight() error = %v, wantErr %v", err, tt.wantErr)
 			}
 			if tt.wantErr && tt.errTarget != nil {
 				if !errors.Is(err, tt.errTarget) {
-					t.Errorf("runACMEPreflight() error = %v, want target %v", err, tt.errTarget)
+					t.Errorf("ValidateACMEPreflight() error = %v, want target %v", err, tt.errTarget)
 				}
 			}
 		})

@@ -13,6 +13,7 @@ import (
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
+	portauth "github.com/kubebao/openbao-operator/internal/port/auth"
 	portsecurity "github.com/kubebao/openbao-operator/internal/port/security"
 )
 
@@ -64,7 +65,7 @@ func FuzzInfraPolicyHelpers(f *testing.F) {
 			portsecurity.IsOperatorImageVerificationEnabled(cluster) != cluster.Spec.OperatorImageVerification.Enabled {
 			t.Fatal("configured verification must take precedence over profile defaults")
 		}
-		_ = shouldBootstrapJWTAuth(cluster)
+		_ = portauth.OperatorJWTBootstrapEnabled(cluster)
 	})
 }
 

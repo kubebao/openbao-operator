@@ -13,6 +13,7 @@ import (
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	recon "github.com/kubebao/openbao-operator/internal/platform/reconcile"
+	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
 )
 
 type caMaterial struct {
@@ -31,7 +32,7 @@ func (m *Manager) reconcileOperatorManagedTLS(ctx context.Context, logger logr.L
 		return recon.Result{}, err
 	}
 
-	serverSecretName := serverSecretName(cluster)
+	serverSecretName := resourceidentity.TLSServerSecretName(cluster)
 	serverSecret, found, err := m.getSecret(ctx, cluster.Namespace, serverSecretName, "server TLS Secret")
 	if err != nil {
 		return recon.Result{}, err
@@ -166,7 +167,7 @@ func (m *Manager) issueAndApplyServerSecret(
 		return fmt.Errorf("failed to %s for OpenBaoCluster %s/%s: %w", action, cluster.Namespace, cluster.Name, err)
 	}
 
-	serverSecret := buildServerSecret(cluster, serverSecretName(cluster), serverCertPEM, serverKeyPEM, ca.certPEM)
+	serverSecret := buildServerSecret(cluster, resourceidentity.TLSServerSecretName(cluster), serverCertPEM, serverKeyPEM, ca.certPEM)
 	if err := m.writeOwnedSecret(ctx, cluster, serverSecret, observed, "server TLS Secret"); err != nil {
 		return err
 	}

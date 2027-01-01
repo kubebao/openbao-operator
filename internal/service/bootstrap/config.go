@@ -226,7 +226,7 @@ func (m *Manager) UsesStaticJWTKeys(cluster *openbaov1alpha1.OpenBaoCluster) boo
 
 func (m *Manager) jwtValidationConfig(cluster *openbaov1alpha1.OpenBaoCluster) *configbuilder.OperatorBootstrapConfig {
 	issuer := m.oidcIssuer
-	if shouldBootstrapJWTAuth(cluster) && cluster.Spec.SelfInit.OIDC.Issuer != "" {
+	if portauth.OperatorJWTBootstrapEnabled(cluster) && cluster.Spec.SelfInit.OIDC.Issuer != "" {
 		issuer = cluster.Spec.SelfInit.OIDC.Issuer
 	}
 	return &configbuilder.OperatorBootstrapConfig{
@@ -248,7 +248,7 @@ func (m *Manager) selfInitContent(cluster *openbaov1alpha1.OpenBaoCluster) (stri
 	}
 
 	var bootstrapConfig *configbuilder.OperatorBootstrapConfig
-	if shouldBootstrapJWTAuth(cluster) {
+	if portauth.OperatorJWTBootstrapEnabled(cluster) {
 		operatorAudience := auth.OpenBaoJWTAudience()
 		if err := validateBootstrapAudience(cluster, operatorAudience); err != nil {
 			return "", err
@@ -342,8 +342,4 @@ func (m *Manager) observeSelfInitConfig(ctx context.Context, cluster *openbaov1a
 	}
 	completed, err := resourceownership.CheckSelfInitCompletionMarker("preserve completed self-init configuration", &cm, cluster)
 	return &cm, completed, err
-}
-
-func shouldBootstrapJWTAuth(cluster *openbaov1alpha1.OpenBaoCluster) bool {
-	return portauth.OperatorJWTBootstrapEnabled(cluster)
 }

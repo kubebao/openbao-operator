@@ -493,7 +493,7 @@ func buildRestoreVolumeMounts(restore *openbaov1alpha1.OpenBaoRestore, cluster *
 }
 
 func effectiveRestoreJWTRole(restore *openbaov1alpha1.OpenBaoRestore, cluster *openbaov1alpha1.OpenBaoCluster) string {
-	return storageenv.EffectiveJWTRole(
+	return portauth.EffectiveJWTRole(
 		restore.Spec.JWTAuthRole,
 		portauth.OperatorJWTBootstrapEnabled(cluster),
 		portauth.RoleNameRestore,

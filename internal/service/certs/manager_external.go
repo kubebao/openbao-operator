@@ -7,6 +7,7 @@ import (
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/openbaotls"
+	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
 )
 
 // reconcileExternalTLS handles TLS reconciliation when Mode is External.
@@ -22,7 +23,7 @@ func (m *Manager) reconcileExternalTLS(ctx context.Context, logger logr.Logger, 
 		return true, nil
 	}
 
-	serverSecretName := serverSecretName(cluster)
+	serverSecretName := resourceidentity.TLSServerSecretName(cluster)
 	serverSecret, found, err := m.getSecret(ctx, cluster.Namespace, serverSecretName, "server TLS Secret")
 	if err != nil {
 		return false, err

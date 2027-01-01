@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
+	"github.com/kubebao/openbao-operator/internal/platform/openbaotls"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -37,7 +38,7 @@ func TestLoadClusterCACert(t *testing.T) {
 		WithObjects(secret).
 		Build()
 
-	got, err := LoadClusterCACert(ctx, c, cluster)
+	got, err := openbaotls.LoadClusterTrustBundle(ctx, c, cluster)
 	require.NoError(t, err)
 	require.Equal(t, []byte("cert"), got)
 }
@@ -64,7 +65,7 @@ func TestLoadClusterCACert_MissingKey(t *testing.T) {
 		WithObjects(secret).
 		Build()
 
-	_, err := LoadClusterCACert(ctx, c, cluster)
+	_, err := openbaotls.LoadClusterTrustBundle(ctx, c, cluster)
 	require.Error(t, err)
 	require.True(t, strings.Contains(err.Error(), `trust bundle key "ca.crt" missing`))
 }

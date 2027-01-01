@@ -238,7 +238,7 @@ func validateConfigVersionCompatibility(cluster *openbaov1alpha1.OpenBaoCluster)
 	}
 
 	target := portworkload.RollingInputsFor(cluster).Version
-	ok, err := openBaoVersionAtLeast(target, 2, 5, 0)
+	ok, err := platformsemver.AtLeast(target, 2, 5, 0)
 	if err != nil {
 		return fmt.Errorf("failed to validate config version compatibility: %w", err)
 	}
@@ -277,7 +277,7 @@ func validateMetricsOnlyListenerCompatibility(cluster *openbaov1alpha1.OpenBaoCl
 	}
 
 	target := portworkload.RollingInputsFor(cluster).Version
-	ok, err := openBaoVersionAtLeast(target, 2, 5, 0)
+	ok, err := platformsemver.AtLeast(target, 2, 5, 0)
 	if err != nil {
 		return fmt.Errorf("failed to validate metrics-only listener version compatibility: %w", err)
 	}
@@ -286,8 +286,4 @@ func validateMetricsOnlyListenerCompatibility(cluster *openbaov1alpha1.OpenBaoCl
 	}
 
 	return fmt.Errorf("spec.observability.metrics.metricsOnlyListener requires OpenBao >= 2.5.0 (spec.version=%q)", target)
-}
-
-func openBaoVersionAtLeast(version string, wantMajor, wantMinor, wantPatch int) (bool, error) {
-	return platformsemver.AtLeast(version, wantMajor, wantMinor, wantPatch)
 }

@@ -33,10 +33,6 @@ func (r *infraReconciler) oidcBootstrapConfigurationError(err error) error {
 	return operatorerrors.WithReason(constants.ReasonOIDCBootstrapConfigurationInvalid, err)
 }
 
-func shouldBootstrapJWTAuth(cluster *openbaov1alpha1.OpenBaoCluster) bool {
-	return portauth.OperatorJWTBootstrapEnabled(cluster)
-}
-
 func (r *infraReconciler) oidcDiscoveryError(err error) error {
 	if err == nil {
 		return nil
@@ -120,7 +116,7 @@ func (r *infraReconciler) resolveOIDC(
 	startup.JWKSKeys = slices.Clone(startup.JWKSKeys)
 	effective := &startup
 
-	if !shouldBootstrapJWTAuth(cluster) {
+	if !portauth.OperatorJWTBootstrapEnabled(cluster) {
 		return effective, nil, nil
 	}
 
@@ -220,6 +216,6 @@ func (r *infraReconciler) selfInitStillCurrent(
 		live.Annotations[constants.AnnotationRestoreOrigin] == cluster.Annotations[constants.AnnotationRestoreOrigin] &&
 		(live.Status.BreakGlass == nil || !live.Status.BreakGlass.Active) &&
 		(live.Status.OperationLock == nil || live.Status.OperationLock.Operation != openbaov1alpha1.ClusterOperationRestore) &&
-		!live.Status.Initialized && !live.Status.SelfInitialized && shouldBootstrapJWTAuth(&live) &&
+		!live.Status.Initialized && !live.Status.SelfInitialized && portauth.OperatorJWTBootstrapEnabled(&live) &&
 		portworkload.StableVoterStatefulSetName(&live) == voterName, nil
 }

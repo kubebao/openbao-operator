@@ -124,10 +124,6 @@ func caSecretName(cluster *openbaov1alpha1.OpenBaoCluster) string {
 	return cluster.Name + constants.SuffixTLSCA
 }
 
-func serverSecretName(cluster *openbaov1alpha1.OpenBaoCluster) string {
-	return cluster.Name + constants.SuffixTLSServer
-}
-
 func generateCA(cluster *openbaov1alpha1.OpenBaoCluster, now time.Time) ([]byte, []byte, error) {
 	// Use ECDSA P-256 for better security and performance compared to RSA-2048
 	privateKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)

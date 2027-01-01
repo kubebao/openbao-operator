@@ -24,6 +24,7 @@ import (
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
+	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
 )
 
 func TestSecretNames(t *testing.T) {
@@ -46,7 +47,7 @@ func TestSecretNames(t *testing.T) {
 		},
 		{
 			name:     "Server secret name suffix",
-			fn:       serverSecretName,
+			fn:       resourceidentity.TLSServerSecretName,
 			expected: "test-cluster-tls-server",
 		},
 	}
@@ -253,7 +254,7 @@ func TestReconcileCreatesCAAndServerSecrets(t *testing.T) {
 	serverSecret := &corev1.Secret{}
 	err = client.Get(context.Background(), types.NamespacedName{
 		Namespace: cluster.Namespace,
-		Name:      serverSecretName(cluster),
+		Name:      resourceidentity.TLSServerSecretName(cluster),
 	}, serverSecret)
 	if err != nil {
 		t.Fatalf("expected server TLS Secret to exist: %v", err)
@@ -342,7 +343,7 @@ func TestReconcileBackfillsManagedSecretLabels(t *testing.T) {
 	}
 	serverSecret := &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      serverSecretName(cluster),
+			Name:      resourceidentity.TLSServerSecretName(cluster),
 			Namespace: cluster.Namespace,
 			Annotations: map[string]string{
 				constants.AnnotationOpenBaoOwnerUID: string(cluster.UID),
@@ -381,7 +382,7 @@ func TestReconcileBackfillsManagedSecretLabels(t *testing.T) {
 	gotServer := &corev1.Secret{}
 	if err := client.Get(context.Background(), types.NamespacedName{
 		Namespace: cluster.Namespace,
-		Name:      serverSecretName(cluster),
+		Name:      resourceidentity.TLSServerSecretName(cluster),
 	}, gotServer); err != nil {
 		t.Fatalf("failed to get server Secret: %v", err)
 	}
@@ -429,17 +430,17 @@ func TestReconcileRejectsIncompleteOperatorManagedSecretOwnerProof(t *testing.T)
 		{name: "CA with controller reference only", secretName: caSecretName(cluster), remove: func(s *corev1.Secret) {
 			s.Annotations = nil
 		}},
-		{name: "server with controller reference only", secretName: serverSecretName(cluster), remove: func(s *corev1.Secret) {
+		{name: "server with controller reference only", secretName: resourceidentity.TLSServerSecretName(cluster), remove: func(s *corev1.Secret) {
 			s.Annotations = nil
 		}},
-		{name: "server with annotation only", secretName: serverSecretName(cluster), remove: func(s *corev1.Secret) {
+		{name: "server with annotation only", secretName: resourceidentity.TLSServerSecretName(cluster), remove: func(s *corev1.Secret) {
 			s.OwnerReferences = nil
 		}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			caSecret, serverSecret := &corev1.Secret{}, &corev1.Secret{}
 			caKey := ctrlclient.ObjectKey{Namespace: cluster.Namespace, Name: caSecretName(cluster)}
-			serverKey := ctrlclient.ObjectKey{Namespace: cluster.Namespace, Name: serverSecretName(cluster)}
+			serverKey := ctrlclient.ObjectKey{Namespace: cluster.Namespace, Name: resourceidentity.TLSServerSecretName(cluster)}
 			require.NoError(t, seedClient.Get(t.Context(), caKey, caSecret))
 			require.NoError(t, seedClient.Get(t.Context(), serverKey, serverSecret))
 			observed := caSecret
@@ -495,7 +496,7 @@ func TestWriteOwnedSecretRequiresObservedVersionForRotation(t *testing.T) {
 	cluster := &openbaov1alpha1.OpenBaoCluster{ObjectMeta: metav1.ObjectMeta{
 		Name: "rotation", Namespace: "security", UID: "cluster-uid",
 	}}
-	existing := buildServerSecret(cluster, serverSecretName(cluster), []byte("old cert"), []byte("old key"), []byte("ca"))
+	existing := buildServerSecret(cluster, resourceidentity.TLSServerSecretName(cluster), []byte("old cert"), []byte("old key"), []byte("ca"))
 	existing.UID = "secret-uid"
 	existing.OwnerReferences = []metav1.OwnerReference{certOwnerRef(cluster)}
 	existing.Annotations = map[string]string{constants.AnnotationOpenBaoOwnerUID: string(cluster.UID)}
@@ -683,7 +684,7 @@ func TestReconcileRotatesNearExpiryCertAndSignalsReload(t *testing.T) {
 	serverSecret := &corev1.Secret{}
 	if err := client.Get(ctx, types.NamespacedName{
 		Namespace: cluster.Namespace,
-		Name:      serverSecretName(cluster),
+		Name:      resourceidentity.TLSServerSecretName(cluster),
 	}, serverSecret); err != nil {
 		t.Fatalf("expected server Secret to exist: %v", err)
 	}
@@ -807,7 +808,7 @@ func TestReconcileReissuesServerCertOnSANMismatch(t *testing.T) {
 	}
 
 	caSecret := buildCASecret(cluster, caSecretName(cluster), caCertPEM, caKeyPEM)
-	serverSecret := buildServerSecret(cluster, serverSecretName(cluster), staleServerCertPEM, staleServerKeyPEM, parsedCAPEM)
+	serverSecret := buildServerSecret(cluster, resourceidentity.TLSServerSecretName(cluster), staleServerCertPEM, staleServerKeyPEM, parsedCAPEM)
 	for _, secret := range []*corev1.Secret{caSecret, serverSecret} {
 		secret.OwnerReferences = []metav1.OwnerReference{certOwnerRef(cluster)}
 		secret.Annotations = map[string]string{constants.AnnotationOpenBaoOwnerUID: string(cluster.UID)}
@@ -828,7 +829,7 @@ func TestReconcileReissuesServerCertOnSANMismatch(t *testing.T) {
 	updatedServerSecret := &corev1.Secret{}
 	if err := client.Get(context.Background(), types.NamespacedName{
 		Namespace: cluster.Namespace,
-		Name:      serverSecretName(cluster),
+		Name:      resourceidentity.TLSServerSecretName(cluster),
 	}, updatedServerSecret); err != nil {
 		t.Fatalf("expected updated server TLS Secret to exist: %v", err)
 	}
@@ -904,7 +905,7 @@ func TestReconcileExternalModeWaitsForSecrets(t *testing.T) {
 	serverSecret := &corev1.Secret{}
 	err = client.Get(ctx, types.NamespacedName{
 		Namespace: cluster.Namespace,
-		Name:      serverSecretName(cluster),
+		Name:      resourceidentity.TLSServerSecretName(cluster),
 	}, serverSecret)
 	if err == nil {
 		t.Fatalf("expected server TLS Secret to not exist in External mode")
@@ -999,7 +1000,7 @@ func TestReconcileExternalModeTriggersReloadOnExistingSecrets(t *testing.T) {
 	}
 
 	if err := client.Get(ctx, types.NamespacedName{
-		Namespace: cluster.Namespace, Name: serverSecretName(cluster),
+		Namespace: cluster.Namespace, Name: resourceidentity.TLSServerSecretName(cluster),
 	}, serverSecret); err != nil {
 		t.Fatalf("failed to read server TLS Secret: %v", err)
 	}
@@ -1026,7 +1027,7 @@ func TestReconcileExternalModeTriggersReloadOnExistingSecrets(t *testing.T) {
 	updatedServerSecret := &corev1.Secret{}
 	err = client.Get(ctx, types.NamespacedName{
 		Namespace: cluster.Namespace,
-		Name:      serverSecretName(cluster),
+		Name:      resourceidentity.TLSServerSecretName(cluster),
 	}, updatedServerSecret)
 	if err != nil {
 		t.Fatalf("expected server Secret to still exist: %v", err)
@@ -1086,7 +1087,7 @@ func TestReconcile_ACMEMode_SkipsReconciliation(t *testing.T) {
 	serverSecret := &corev1.Secret{}
 	err = k8sClient.Get(ctx, types.NamespacedName{
 		Namespace: cluster.Namespace,
-		Name:      serverSecretName(cluster),
+		Name:      resourceidentity.TLSServerSecretName(cluster),
 	}, serverSecret)
 	if !apierrors.IsNotFound(err) {
 		t.Fatalf("expected server Secret to NOT exist in ACME mode, got: %v", err)

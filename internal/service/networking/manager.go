@@ -44,7 +44,7 @@ func NewManagerWithReader(c client.Client, r client.Reader, scheme *runtime.Sche
 
 // Reconcile ensures network-owned resources are aligned with the desired state for the cluster.
 func (m *Manager) Reconcile(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) error {
-	if err := m.runACMEPreflight(ctx, logger, cluster); err != nil {
+	if err := m.ValidateACMEPreflight(ctx, logger, cluster); err != nil {
 		return err
 	}
 	if err := m.ensureHeadlessService(ctx, logger, cluster); err != nil {

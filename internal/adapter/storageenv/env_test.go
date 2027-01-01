@@ -8,6 +8,7 @@ import (
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
+	portauth "github.com/kubebao/openbao-operator/internal/port/auth"
 )
 
 const boolTrueString = "true"
@@ -44,13 +45,13 @@ func TestProviderEnvVars_NestedS3Options(t *testing.T) {
 }
 
 func TestEffectiveJWTRole(t *testing.T) {
-	if got := EffectiveJWTRole("custom-role", true, "default-role"); got != "custom-role" {
+	if got := portauth.EffectiveJWTRole("custom-role", true, "default-role"); got != "custom-role" {
 		t.Fatalf("configured role should win, got %q", got)
 	}
-	if got := EffectiveJWTRole("", true, "default-role"); got != "default-role" {
+	if got := portauth.EffectiveJWTRole("", true, "default-role"); got != "default-role" {
 		t.Fatalf("default role should apply when oidc enabled, got %q", got)
 	}
-	if got := EffectiveJWTRole("", false, "default-role"); got != "" {
+	if got := portauth.EffectiveJWTRole("", false, "default-role"); got != "" {
 		t.Fatalf("empty role expected when oidc disabled, got %q", got)
 	}
 }

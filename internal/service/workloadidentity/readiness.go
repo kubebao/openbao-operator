@@ -82,7 +82,7 @@ func EvaluateRestoreReadiness(ctx context.Context, reader client.Reader, restore
 		Cluster:                   cluster,
 		Namespace:                 restore.Namespace,
 		ServiceAccountName:        resourceidentity.RestoreServiceAccountName(cluster, restore),
-		JWTAuthRole:               storageenv.EffectiveJWTRole(restore.Spec.JWTAuthRole, portauth.OperatorJWTBootstrapEnabled(cluster), portauth.RoleNameRestore),
+		JWTAuthRole:               portauth.EffectiveJWTRole(restore.Spec.JWTAuthRole, portauth.OperatorJWTBootstrapEnabled(cluster), portauth.RoleNameRestore),
 		TokenSecretRef:            restore.Spec.TokenSecretRef,
 		Target:                    restore.Spec.Source.Target,
 		RequireEgressRules:        cluster.Spec.Profile == openbaov1alpha1.ProfileHardened,

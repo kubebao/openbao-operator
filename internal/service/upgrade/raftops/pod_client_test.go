@@ -4,7 +4,6 @@ import (
 	"context"
 	"io"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/require"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -31,6 +30,7 @@ func TestNewClusterPodClient(t *testing.T) {
 	t.Parallel()
 
 	cluster := &openbaov1alpha1.OpenBaoCluster{
+		Spec: openbaov1alpha1.OpenBaoClusterSpec{TLS: openbaov1alpha1.TLSConfig{Enabled: true}},
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      "cluster-a",
 			Namespace: "ns-a",
@@ -46,18 +46,14 @@ func TestNewClusterPodClient(t *testing.T) {
 			got = cfg
 			return stubClusterActions{}, nil
 		},
-		ClusterPodClientOptions{
-			ConnectionTimeout:   2 * time.Second,
-			RequestTimeout:      3 * time.Second,
-			SmartClientDisabled: true,
-		},
 	)
 	require.NoError(t, err)
 	require.NotNil(t, client)
 	require.Equal(t, "ns-a/cluster-a", got.ClusterKey)
 	require.Equal(t, "https://cluster-a-0.cluster-a.ns-a.svc:8200", got.BaseURL)
 	require.Equal(t, []byte("ca-cert"), got.CACert)
-	require.Equal(t, 2*time.Second, got.ConnectionTimeout)
-	require.Equal(t, 3*time.Second, got.RequestTimeout)
-	require.True(t, got.SmartClientDisabled)
+	require.Equal(t, "openbao-cluster-cluster-a.local", got.TLSServerName)
+	require.Zero(t, got.ConnectionTimeout)
+	require.Zero(t, got.RequestTimeout)
+	require.False(t, got.SmartClientDisabled)
 }

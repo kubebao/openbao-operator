@@ -2,18 +2,10 @@ package raftops
 
 import (
 	"fmt"
-	"time"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
 )
-
-// ClusterPodClientOptions tunes controller-side OpenBao pod client behavior.
-type ClusterPodClientOptions struct {
-	ConnectionTimeout   time.Duration
-	RequestTimeout      time.Duration
-	SmartClientDisabled bool
-}
 
 // NewClusterPodClient builds an OpenBao API client targeting a specific cluster pod.
 func NewClusterPodClient(
@@ -21,7 +13,6 @@ func NewClusterPodClient(
 	podName string,
 	caCert []byte,
 	clientFactory OpenBaoClientFactory,
-	opts ClusterPodClientOptions,
 ) (portopenbao.ClusterActions, error) {
 	if cluster == nil {
 		return nil, fmt.Errorf("cluster is required")
@@ -34,13 +25,10 @@ func NewClusterPodClient(
 	}
 
 	apiClient, err := clientFactory(portopenbao.ClientConfig{
-		ClusterKey:          fmt.Sprintf("%s/%s", cluster.Namespace, cluster.Name),
-		BaseURL:             ClusterPodURL(cluster, podName),
-		CACert:              caCert,
-		TLSServerName:       portopenbao.ComputeTLSServerName(cluster),
-		ConnectionTimeout:   opts.ConnectionTimeout,
-		RequestTimeout:      opts.RequestTimeout,
-		SmartClientDisabled: opts.SmartClientDisabled,
+		ClusterKey:    fmt.Sprintf("%s/%s", cluster.Namespace, cluster.Name),
+		BaseURL:       ClusterPodURL(cluster, podName),
+		CACert:        caCert,
+		TLSServerName: portopenbao.ComputeTLSServerName(cluster),
 	})
 	if err != nil {
 		return nil, fmt.Errorf("failed to create OpenBao client for pod %s: %w", podName, err)

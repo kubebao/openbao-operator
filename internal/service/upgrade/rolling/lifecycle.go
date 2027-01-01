@@ -11,6 +11,7 @@ import (
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	operatorerrors "github.com/kubebao/openbao-operator/internal/platform/errors"
+	"github.com/kubebao/openbao-operator/internal/platform/openbaotls"
 	"github.com/kubebao/openbao-operator/internal/port/adminops"
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade"
@@ -142,13 +143,13 @@ func (m *Manager) failUnpersistedExecution(ctx context.Context, cluster *openbao
 }
 
 func (m *Manager) podHealthy(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, podName string) (bool, error) {
-	caCert, err := raftops.LoadClusterCACert(ctx, m.client, cluster)
+	caCert, err := openbaotls.LoadClusterTrustBundle(ctx, m.client, cluster)
 	if err != nil {
 		logger.V(1).Info("CA certificate not available yet while checking Pod health", "pod", podName, "error", err)
 		return false, nil
 	}
 
-	apiClient, err := raftops.NewClusterPodClient(cluster, podName, caCert, m.clientFactory, raftops.ClusterPodClientOptions{})
+	apiClient, err := raftops.NewClusterPodClient(cluster, podName, caCert, m.clientFactory)
 	if err != nil {
 		if operatorerrors.IsTransientConnection(err) {
 			logger.V(1).Info("Transient connection error creating client while checking Pod health", "pod", podName, "error", err)
