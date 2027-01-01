@@ -217,7 +217,9 @@ func (r backupReservation) submissionWait(cluster *api.OpenBaoCluster, now time.
 	return submitted.Add(backupSubmissionGrace).Sub(now)
 }
 
-func (m *Manager) observeBackupSubmission(ctx context.Context, cluster *api.OpenBaoCluster, name string) error {
+// markBackupJobObserved renews a submitting reservation and clears Submitting.
+// Only the matching Job's receipt can acknowledge the manual request.
+func (m *Manager) markBackupJobObserved(ctx context.Context, cluster *api.OpenBaoCluster, name string) error {
 	reservation := heldBackupReservation(cluster)
 	switch reservation.phaseFor(name) {
 	case backupReserved:

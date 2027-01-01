@@ -90,7 +90,7 @@ func metricsFor(c *openbaov1alpha1.OpenBaoCluster) *upgrade.Metrics {
 	return upgrade.NewMetrics(c.Namespace, c.Name)
 }
 
-// Reconcile advances one rolling attempt and collects superseded snapshot Jobs.
+// Reconcile advances one rolling attempt and stops or expires superseded snapshot Jobs.
 // A cleanup failure never releases a reservation or hides an upgrade error.
 func (m *Manager) Reconcile(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) (recon.Result, error) {
 	if err := portworkload.RequireRollingUpdate(cluster); err != nil {
@@ -105,8 +105,8 @@ func (m *Manager) Reconcile(ctx context.Context, logger logr.Logger, cluster *op
 	if err == nil && result.RequeueAfter <= 0 && !reservation.SameReservation(cluster.Status.OperationLock) {
 		result.RequeueAfter = constants.RequeueShort
 	}
-	if cleanupErr := m.ScheduleSnapshotCleanup(ctx, cluster); cleanupErr != nil {
-		logger.Error(cleanupErr, "Failed to schedule cleanup of pre-upgrade snapshot Jobs")
+	if cleanupErr := m.stopOrExpireSnapshotJobs(ctx, cluster); cleanupErr != nil {
+		logger.Error(cleanupErr, "Failed to stop or expire pre-upgrade snapshot Jobs")
 		if result.RequeueAfter <= 0 || result.RequeueAfter > time.Minute {
 			result.RequeueAfter = time.Minute
 		}

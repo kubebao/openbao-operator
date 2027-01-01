@@ -198,7 +198,7 @@ func ownedSnapshotGeneration(c *openbaov1alpha1.OpenBaoCluster, job *batchv1.Job
 // Keep the current generation until the execution records success or an
 // accepted replacement excludes this Job. An ordinary generation name
 // can still be waiting for a queued upgrade to claim it.
-func (m *Manager) retireReplacedSnapshot(ctx context.Context, c *openbaov1alpha1.OpenBaoCluster, job *batchv1.Job) error {
+func (m *Manager) expireRecordedOrReplacedJob(ctx context.Context, c *openbaov1alpha1.OpenBaoCluster, job *batchv1.Job) error {
 	terminal := kube.JobTerminalCondition(job)
 	if terminal == "" || job.Spec.TTLSecondsAfterFinished != nil {
 		return nil
@@ -210,7 +210,7 @@ func (m *Manager) retireReplacedSnapshot(ctx context.Context, c *openbaov1alpha1
 	} else if progress != nil {
 		replacement = progress.PreUpgradeSnapshotJobName
 		if job.Name == replacement && terminal == batchv1.JobComplete {
-			return m.setSnapshotCleanup(ctx, job, expireSnapshot)
+			return m.patchSnapshotJobDeadlines(ctx, job, expireJob)
 		}
 	}
 	if replacement == job.Name || !strings.HasPrefix(replacement, "pre-"+snapshotTransition(c, progress)+"-") {
@@ -221,12 +221,12 @@ func (m *Manager) retireReplacedSnapshot(ctx context.Context, c *openbaov1alpha1
 	if _, err := m.readRollingStart(ctx, c); err != nil {
 		return err
 	}
-	return m.setSnapshotCleanup(ctx, job, discardSupersededSnapshot)
+	return m.patchSnapshotJobDeadlines(ctx, job, expireJobNow)
 }
 
-// ScheduleSnapshotCleanup uses the watch cache for cleanup. Neither a stale list nor a failed TTL
-// patch can release a reservation. Protect each patch by resource version.
-func (m *Manager) ScheduleSnapshotCleanup(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster) error {
+// Use the watch cache to find Jobs and guard each patch by resource version.
+// Only a live worker check can authorize release of the upgrade lock.
+func (m *Manager) stopOrExpireSnapshotJobs(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster) error {
 	if !cluster.Status.Initialized || cluster.Generation < 1 || cluster.DeletionTimestamp != nil {
 		return nil
 	}
@@ -236,14 +236,14 @@ func (m *Manager) ScheduleSnapshotCleanup(ctx context.Context, cluster *openbaov
 	}
 	var cleanupErr error
 	for i := range jobs.Items {
-		if err := m.cleanupSnapshotJob(ctx, cluster, &jobs.Items[i]); client.IgnoreNotFound(err) != nil {
+		if err := m.stopOrExpireSnapshotJob(ctx, cluster, &jobs.Items[i]); client.IgnoreNotFound(err) != nil {
 			cleanupErr = errors.Join(cleanupErr, err)
 		}
 	}
 	return cleanupErr
 }
 
-func (m *Manager) cleanupSnapshotJob(ctx context.Context, c *openbaov1alpha1.OpenBaoCluster, job *batchv1.Job) error {
+func (m *Manager) stopOrExpireSnapshotJob(ctx context.Context, c *openbaov1alpha1.OpenBaoCluster, job *batchv1.Job) error {
 	generation, ok := ownedSnapshotGeneration(c, job)
 	if !ok || job.DeletionTimestamp != nil {
 		return nil
@@ -252,10 +252,10 @@ func (m *Manager) cleanupSnapshotJob(ctx context.Context, c *openbaov1alpha1.Ope
 		return nil
 	}
 	if generation == c.Generation {
-		return m.retireReplacedSnapshot(ctx, c, job)
+		return m.expireRecordedOrReplacedJob(ctx, c, job)
 	}
 	if kube.JobTerminalCondition(job) == "" {
-		return m.setSnapshotCleanup(ctx, job, stopSupersededSnapshot)
+		return m.patchSnapshotJobDeadlines(ctx, job, stopAndExpireJob)
 	}
-	return m.setSnapshotCleanup(ctx, job, expireSnapshot)
+	return m.patchSnapshotJobDeadlines(ctx, job, expireJob)
 }

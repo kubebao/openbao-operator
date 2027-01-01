@@ -29,28 +29,26 @@ func (m *Manager) recordFailedPreUpgradeBackupJob(
 			jobName, cluster.Generation))
 }
 
-// An older controller can leave a TTL on an unacknowledged Job. Update only
-// the owned Job revision whose outcome we observed.
-type snapshotCleanup int
+type snapshotJobAction int
 
 const (
-	keepSnapshot snapshotCleanup = iota
-	expireSnapshot
-	stopSupersededSnapshot
-	drainReservedSnapshot
-	discardSupersededSnapshot
+	retainJob snapshotJobAction = iota
+	expireJob
+	stopAndExpireJob
+	stopAndRetainJob
+	expireJobNow
 )
 
-func (m *Manager) setSnapshotCleanup(ctx context.Context, job *batchv1.Job, action snapshotCleanup) error {
-	// A TTL counts from completion. An older Job can already have a
-	// TTL and still need a deadline to stop waiting for a worker.
-	stop := (action == stopSupersededSnapshot || action == drainReservedSnapshot) && ptr.Deref(job.Spec.ActiveDeadlineSeconds, 0) != 1
-	expire := action == expireSnapshot || action == stopSupersededSnapshot || action == discardSupersededSnapshot
+func (m *Manager) patchSnapshotJobDeadlines(ctx context.Context, job *batchv1.Job, action snapshotJobAction) error {
+	// The active deadline requests cancellation. The TTL controls deletion
+	// after completion. A reserved Job must survive cancellation as evidence.
+	stop := (action == stopAndExpireJob || action == stopAndRetainJob) && ptr.Deref(job.Spec.ActiveDeadlineSeconds, 0) != 1
+	expire := action == expireJob || action == stopAndExpireJob || action == expireJobNow
 	if !stop && expire == (job.Spec.TTLSecondsAfterFinished != nil) {
 		return nil
 	}
 	before := job.DeepCopy()
-	if action == discardSupersededSnapshot {
+	if action == expireJobNow {
 		job.Spec.TTLSecondsAfterFinished = ptr.To(int32(0))
 	} else if !expire {
 		job.Spec.TTLSecondsAfterFinished = nil
@@ -61,7 +59,7 @@ func (m *Manager) setSnapshotCleanup(ctx context.Context, job *batchv1.Job, acti
 		job.Spec.ActiveDeadlineSeconds = ptr.To(int64(1))
 	}
 	if err := m.client.Patch(ctx, job, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{})); err != nil {
-		return fmt.Errorf("configure cleanup of pre-upgrade snapshot Job %s: %w", job.Name, err)
+		return fmt.Errorf("patch deadlines for pre-upgrade snapshot Job %s: %w", job.Name, err)
 	}
 	return nil
 }

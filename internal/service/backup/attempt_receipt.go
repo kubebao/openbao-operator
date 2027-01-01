@@ -70,7 +70,9 @@ func (m *Manager) recoverBackupAttempt(
 		api.GroupVersion.WithKind("OpenBaoCluster")); err != nil {
 		return nil, err
 	}
-	if err := m.observeBackupSubmission(ctx, cluster, job.Name); err != nil {
+	// Record the owned Job even if its receipt is absent or invalid. The
+	// separate attempt write below rechecks that we still hold the reservation.
+	if err := m.markBackupJobObserved(ctx, cluster, job.Name); err != nil {
 		return nil, err
 	}
 	receipt, err := decodeBackupAttempt(cluster, job)

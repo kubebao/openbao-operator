@@ -4,7 +4,8 @@
 //
 // [Manager.Reconcile] does one step of an upgrade. [Manager.WithCandidate] gives
 // it the template that the workload step prepared in the same pass.
-// [Manager.ScheduleSnapshotCleanup] removes old pre-upgrade snapshot Jobs.
+// Reconcile can shorten a superseded Job's active deadline to stop it.
+// A separate TTL controls when Kubernetes deletes a finished Job.
 //
 // # Steps
 //
@@ -30,7 +31,10 @@
 //   - Never start without the accepted snapshot when one is required, and never
 //     take a snapshot after the first voter changed. Another Job with the same
 //     name is not the accepted one.
-//   - Never release the lock while a snapshot Job can still run.
+//   - Record the stop request and Job UID before shortening a reserved Job's
+//     deadline. Wait for the worker to stop before replacing the reservation.
+//   - Check live Jobs before releasing the lock. A deadline alone does not
+//     prove that a worker stopped.
 //   - Never overwrite recorded progress that this pass did not read.
 //   - A short API error is not a failed upgrade. Retry until the readiness
 //     deadline.

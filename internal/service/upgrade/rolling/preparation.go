@@ -133,9 +133,9 @@ func (m *Manager) preparedSnapshot(
 	return job, nil
 }
 
-// keepPreparedSnapshot preserves an accepted requirement until a qualified
-// replacement is available. The old Job can finish after a cancellation.
-func (m *Manager) keepPreparedSnapshot(ctx context.Context, c *api.OpenBaoCluster, p *api.RollingPreparation) (bool, error) {
+// reconcileSnapshotReservation stops a superseded worker before replacing its
+// reservation. A false result means the caller must wait for the worker to stop.
+func (m *Manager) reconcileSnapshotReservation(ctx context.Context, c *api.OpenBaoCluster, p *api.RollingPreparation) (bool, error) {
 	if !validSnapshotReceipt(c, &api.UpgradeProgress{FromVersion: p.FromVersion, TargetVersion: p.TargetVersion, PreUpgradeSnapshotJobName: p.SnapshotJob}) {
 		return false, fmt.Errorf("invalid prepared snapshot Job name %q", p.SnapshotJob)
 	}
@@ -150,13 +150,13 @@ func (m *Manager) keepPreparedSnapshot(ctx context.Context, c *api.OpenBaoCluste
 	if !p.SnapshotStopping && target == p.TargetHash && (policy == "" || policy == p.SnapshotPolicy) {
 		return true, nil
 	}
-	if pending, err := m.stopPreparedSnapshot(ctx, c, p); err != nil || pending {
+	if pending, err := m.stopReservedSnapshotJob(ctx, c, p); err != nil || pending {
 		return false, err
 	}
-	return true, m.replaceSnapshot(ctx, c, p, target, policy)
+	return true, m.replaceSnapshotReservation(ctx, c, p, target, policy)
 }
 
-func (m *Manager) replaceSnapshot(ctx context.Context, c *api.OpenBaoCluster, p *api.RollingPreparation, target, policy string) error {
+func (m *Manager) replaceSnapshotReservation(ctx context.Context, c *api.OpenBaoCluster, p *api.RollingPreparation, target, policy string) error {
 	next := *p
 	if target != p.TargetHash && c.Status.Upgrade == nil {
 		next.Attempt = string(uuid.NewUUID())
@@ -168,7 +168,9 @@ func (m *Manager) replaceSnapshot(ctx context.Context, c *api.OpenBaoCluster, p 
 	return m.savePreparation(ctx, c, &next)
 }
 
-func (m *Manager) stopPreparedSnapshot(ctx context.Context, c *api.OpenBaoCluster, p *api.RollingPreparation) (bool, error) {
+// Persist the Job UID and stop request before shortening its deadline.
+// Keep the Job until a later pass observes a terminal condition.
+func (m *Manager) stopReservedSnapshotJob(ctx context.Context, c *api.OpenBaoCluster, p *api.RollingPreparation) (bool, error) {
 	if p.SnapshotJob == "" || p.SnapshotComplete {
 		return false, nil
 	}
@@ -179,7 +181,7 @@ func (m *Manager) stopPreparedSnapshot(ctx context.Context, c *api.OpenBaoCluste
 	if err := m.markSnapshotStopping(ctx, c, p, job); err != nil {
 		return false, err
 	}
-	return true, m.setSnapshotCleanup(ctx, job, drainReservedSnapshot)
+	return true, m.patchSnapshotJobDeadlines(ctx, job, stopAndRetainJob)
 }
 
 func (m *Manager) markSnapshotStopping(ctx context.Context, c *api.OpenBaoCluster, p *api.RollingPreparation, job *batchv1.Job) error {
@@ -228,7 +230,7 @@ func (m *Manager) withdrawPreparation(ctx context.Context, logger logr.Logger, c
 		_, err := core.AcquireUpgradeLockWithReaderIf(ctx, m.reader, m.client, logger, c, "settle upgrade preparation", func(live *api.OpenBaoCluster) error { return confirmRollingStart(c, live) })
 		return err
 	}
-	if pending, err := m.stopPreparedSnapshot(ctx, c, p); err != nil || pending {
+	if pending, err := m.stopReservedSnapshotJob(ctx, c, p); err != nil || pending {
 		return err
 	}
 	sts, _, err := m.getVoterRolloutStatefulSet(ctx, c)

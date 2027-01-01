@@ -210,7 +210,7 @@ func TestRollingPreparationNewTargetAtSameGeneration(t *testing.T) {
 			stale.Status.RollingPreparation().SnapshotJob = m.replacementSnapshotName(c, job.Name)
 			current.Status = job.Status
 			require.NoError(t, m.client.Status().Update(ctx, current))
-			require.ErrorIs(t, m.ScheduleSnapshotCleanup(ctx, stale), errRolloutRetry)
+			require.ErrorIs(t, m.stopOrExpireSnapshotJobs(ctx, stale), errRolloutRetry)
 			require.NoError(t, m.client.Get(ctx, client.ObjectKeyFromObject(current), current))
 			require.Nil(t, current.Spec.TTLSecondsAfterFinished)
 		})

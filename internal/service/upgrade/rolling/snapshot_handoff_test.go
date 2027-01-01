@@ -117,7 +117,7 @@ func resumeAfterSnapshotExpiry(t *testing.T, c client.WithWatch, cluster *api.Op
 	// Cleanup can run after a stale controller missed the lock acquisition.
 	stale := cluster.DeepCopy()
 	stale.Status.OperationLock = nil
-	require.NoError(t, NewManager(c, c.Scheme(), nil, nil).ScheduleSnapshotCleanup(ctx, stale))
+	require.NoError(t, NewManager(c, c.Scheme(), nil, nil).stopOrExpireSnapshotJobs(ctx, stale))
 	require.NoError(t, c.Get(ctx, jobKey, job))
 	require.Nil(t, job.Spec.TTLSecondsAfterFinished)
 	reconcile := func() {

@@ -59,6 +59,44 @@ func (m *Manager) patchBackupProgress(
 	return true, nil
 }
 
+// repairBackupMeasurements returns the status read back after a repair.
+// If no repair is needed or the backup status disappeared, it returns nil.
+func (m *Manager) repairBackupMeasurements(
+	ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster, missingDuration time.Duration,
+) (*openbaov1alpha1.BackupStatus, error) {
+	observed := cluster.Status.Backup
+	repairSize := observed.LastBackupSize != recordedBackupSize(observed)
+	if !repairSize && missingDuration <= 0 {
+		return nil, nil
+	}
+	if m.adminOpsMutator == nil {
+		return nil, fmt.Errorf("adminops status mutator is required")
+	}
+	uid, backupName := cluster.UID, observed.LastBackupName
+	err := m.adminOpsMutator(ctx, cluster, func(obj *openbaov1alpha1.OpenBaoCluster) error {
+		if obj.UID != uid {
+			return fmt.Errorf("cluster identity changed while repairing backup measurements")
+		}
+		current := obj.Status.Backup
+		if current == nil {
+			return nil
+		}
+		// The duration belongs to one Job. The live report can already describe
+		// a later snapshot, so always take the size from that report.
+		if missingDuration > 0 && current.LastBackupName == backupName && current.LastBackupDuration == "" {
+			current.LastBackupDuration = missingDuration.String()
+		}
+		if repairSize {
+			current.LastBackupSize = recordedBackupSize(current)
+		}
+		return nil
+	}, adminops.ForceOwnershipOnConflict)
+	if err != nil {
+		return nil, fmt.Errorf("failed to repair backup measurements in status: %w", err)
+	}
+	return cluster.Status.Backup, nil
+}
+
 type backupAttemptUpdate struct {
 	advanced       bool
 	manualAccepted bool

@@ -46,7 +46,7 @@ func (m *Manager) reconcileBackup(ctx context.Context, logger logr.Logger, clust
 	now := time.Now().UTC()
 
 	if retentionActive(cluster) {
-		m.syncBackupSizeForRetention(ctx, logger, cluster, metrics)
+		m.repairBackupSizeForRetention(ctx, logger, cluster, metrics)
 		result, err := m.reconcileRetention(ctx, logger, cluster, now)
 		if err != nil {
 			return result, err
@@ -66,7 +66,11 @@ func (m *Manager) reconcileBackup(ctx context.Context, logger logr.Logger, clust
 		if err := validateBackupHardenedConfiguration(cluster); err != nil {
 			return recon.Result{}, err
 		}
-		if err := m.syncBackupMetrics(ctx, cluster, metrics); err != nil {
+		latest, err := m.publishBackupMetrics(ctx, cluster, metrics)
+		if err != nil {
+			return recon.Result{}, err
+		}
+		if err := m.repairAndPublishBackupMeasurements(ctx, cluster, metrics, latest); err != nil {
 			return recon.Result{}, err
 		}
 		if err := m.EnsureJobAccess(ctx, cluster); err != nil {

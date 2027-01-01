@@ -31,8 +31,8 @@ func (m *Manager) prepareRollingSnapshot(
 		}
 		return "", true, nil
 	}
-	keep, err := m.keepPreparedSnapshot(ctx, cluster, p)
-	if err != nil || !keep {
+	reserved, err := m.reconcileSnapshotReservation(ctx, cluster, p)
+	if err != nil || !reserved {
 		return "", false, err
 	}
 	p = cluster.Status.RollingPreparation()
@@ -63,12 +63,12 @@ func (m *Manager) reconcileRollingSnapshotJob(
 	failed := terminal == batchv1.JobFailed
 	if retry := upgrade.PendingRetry(cluster); failed && retry != "" && retry != p.SnapshotRetry {
 		// Persist the replacement and request together before creating a new worker.
-		if err := m.replaceSnapshot(ctx, cluster, p, p.TargetHash, p.SnapshotPolicy); err != nil {
+		if err := m.replaceSnapshotReservation(ctx, cluster, p, p.TargetHash, p.SnapshotPolicy); err != nil {
 			return "", false, err
 		}
 		return "", false, m.createPreUpgradeBackupJob(ctx, logger, cluster)
 	}
-	if err := m.setSnapshotCleanup(ctx, job, keepSnapshot); err != nil {
+	if err := m.patchSnapshotJobDeadlines(ctx, job, retainJob); err != nil {
 		return "", false, err
 	}
 	if failed {
