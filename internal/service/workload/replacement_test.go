@@ -80,6 +80,9 @@ func TestReplacementSurvivesLostDeleteAndLeadershipTransfer(t *testing.T) {
 	old := &corev1.Pod{}
 	key := client.ObjectKey{Name: "bao-1", Namespace: c.Namespace}
 	require.NoError(t, base.Get(ctx, key, old))
+	// Raft identifies bao-1 as a standby despite its stale active label.
+	old.Labels[portopenbao.LabelActive] = "true"
+	require.NoError(t, base.Update(ctx, old))
 	for range 3 {
 		pass(true)
 	}

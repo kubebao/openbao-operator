@@ -23,6 +23,7 @@ import (
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	operatorerrors "github.com/kubebao/openbao-operator/internal/platform/errors"
 	recon "github.com/kubebao/openbao-operator/internal/platform/reconcile"
+	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade"
 	upgradecore "github.com/kubebao/openbao-operator/internal/service/upgrade/core"
@@ -112,7 +113,7 @@ func healthTestVoters(cluster *openbaov1alpha1.OpenBaoCluster, ready int32) *app
 	return &appsv1.StatefulSet{ObjectMeta: rollingTestPool(cluster), Spec: appsv1.StatefulSetSpec{Replicas: &cluster.Spec.Replicas}, Status: appsv1.StatefulSetStatus{Replicas: cluster.Spec.Replicas, ReadyReplicas: ready}}
 }
 
-func TestValidateUpgrade_LeaderUnknownIsTransientClusterState(t *testing.T) {
+func TestValidateUpgrade_VoterLeadership(t *testing.T) {
 	t.Parallel()
 
 	scheme := newScheme()
@@ -127,42 +128,49 @@ func TestValidateUpgrade_LeaderUnknownIsTransientClusterState(t *testing.T) {
 		},
 	}
 
-	sts := healthTestVoters(cluster, 3)
-	caSecret := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      cluster.Name + constants.SuffixTLSCA,
-			Namespace: cluster.Namespace,
-		},
-		Data: map[string][]byte{"ca.crt": []byte("fake-ca")},
-	}
-	pod0 := readyRollingTestPod(cluster, 0, false)
-	pod1 := readyRollingTestPod(cluster, 1, false)
-	pod2 := readyRollingTestPod(cluster, 2, false)
-
-	k8sClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(sts, caSecret, pod0, pod1, pod2).Build()
-	mgr := newManagerWithClientFactory(
-		k8sClient,
-		scheme,
-		nil,
-		rollingTestClientFactory(), nil,
-	).WithReader(k8sClient).WithAdminOpsStatusMutator(testAdminOpsMutator(k8sClient))
-
-	err := mgr.validateUpgrade(context.Background(), testLogger(), cluster)
-	if err == nil {
-		t.Fatal("expected validation error")
-	}
-	if !operatorerrors.IsTransientClusterState(err) {
-		t.Fatalf("expected transient cluster state error, got %v", err)
-	}
-	reason, ok := operatorerrors.Reason(err)
-	if !ok {
-		t.Fatalf("expected reasoned error, got %v", err)
-	}
-	if reason != upgrade.ReasonLeaderUnknown {
-		t.Fatalf("reason=%q, want %q", reason, upgrade.ReasonLeaderUnknown)
-	}
-	if !strings.Contains(err.Error(), "no leader found in cluster") {
-		t.Fatalf("error=%q, want no leader detail", err.Error())
+	for _, tc := range []struct {
+		name, firstLabel                string
+		secondActive, deleting          bool
+		wantLeader, wantErr, wantReason string
+	}{
+		{name: "one active label", firstLabel: "false", secondActive: true, wantLeader: "test-cluster-1"},
+		{name: "missing label uses the API", wantLeader: "test-cluster-0"},
+		{name: "no leader", firstLabel: "false", wantErr: "no leader found in cluster", wantReason: upgrade.ReasonLeaderUnknown},
+		{name: "invalid label", firstLabel: "invalid", wantErr: "no leader found in cluster", wantReason: upgrade.ReasonLeaderUnknown},
+		{name: "deleting leader", firstLabel: "true", deleting: true, wantErr: "is not ready", wantReason: upgrade.ReasonClusterNotReady},
+		{name: "two leaders", firstLabel: "true", secondActive: true, wantErr: "multiple leaders detected"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := cluster.DeepCopy()
+			first := readyRollingTestPod(c, 0, false)
+			if tc.firstLabel == "" {
+				delete(first.Labels, portopenbao.LabelActive)
+			} else {
+				first.Labels[portopenbao.LabelActive] = tc.firstLabel
+			}
+			if tc.deleting {
+				now := metav1.Now()
+				first.DeletionTimestamp, first.Finalizers = &now, []string{"test"}
+			}
+			k8sClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(
+				healthTestVoters(c, 3), testClusterCASecret(c), first,
+				readyRollingTestPod(c, 1, tc.secondActive), readyRollingTestPod(c, 2, false),
+			).Build()
+			mgr := newManagerWithClientFactory(k8sClient, scheme, nil, rollingTestClientFactory(), nil)
+			err := mgr.validateUpgrade(t.Context(), testLogger(), c)
+			require.Equal(t, tc.wantLeader, c.Status.ActiveLeader)
+			if tc.wantErr == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorContains(t, err, tc.wantErr)
+			if tc.wantReason != "" {
+				require.True(t, operatorerrors.IsTransientClusterState(err))
+				reason, ok := operatorerrors.Reason(err)
+				require.True(t, ok)
+				require.Equal(t, tc.wantReason, reason)
+			}
+		})
 	}
 }
 
