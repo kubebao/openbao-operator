@@ -212,7 +212,7 @@ func (tc selfInitUpgradeCase) prepare(
 	pod := createRegisteredBootstrapVoter(t, c, &sts)
 	if tc.wantComplete {
 		// envtest has no StatefulSet controller to report the settled bootstrap voter.
-		sts.Status = appsv1.StatefulSetStatus{ObservedGeneration: sts.Generation, CurrentRevision: "bootstrap", UpdateRevision: "bootstrap", Replicas: 1, ReadyReplicas: 1}
+		sts.Status = appsv1.StatefulSetStatus{ObservedGeneration: sts.Generation, CurrentRevision: "bootstrap", UpdateRevision: "bootstrap", Replicas: 1, ReadyReplicas: 1, UpdatedReplicas: 1}
 		require.NoError(t, c.Status().Update(ctx, &sts))
 	}
 	if tc.pending {

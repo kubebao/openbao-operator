@@ -77,6 +77,7 @@ func TestPendingUpgradeRespectsRetryDelay(t *testing.T) {
 	sts.OwnerReferences = []metav1.OwnerReference{*metav1.NewControllerRef(cluster, api.GroupVersion.WithKind("OpenBaoCluster"))}
 	sts.Spec.Replicas = ptr.To(int32(3))
 	sts.Status.ReadyReplicas = 2
+	sts.Spec.UpdateStrategy.Type = appsv1.OnDeleteStatefulSetStrategyType
 	sts.Status.CurrentRevision, sts.Status.UpdateRevision = "serving", "frozen"
 	next := &portworkload.UpgradeCandidate{Voters: sts, TargetHash: "candidate", Publish: func(context.Context, logr.Logger, *api.OpenBaoCluster) (recon.Result, error) {
 		t.Fatal("cannot republish before all voters are ready")
@@ -116,7 +117,7 @@ func TestPendingUpgradeRespectsRetryDelay(t *testing.T) {
 	}
 	require.Nil(t, read().Status.OperationLock)
 	require.Equal(t, 1, passes)
-	require.Equal(t, 2, writes)
+	require.Zero(t, writes, "unready voters cannot take the upgrade lock")
 	released := read()
 	held := released.DeepCopy()
 	held.Status.OperationLock = &api.OperationLockStatus{Operation: api.ClusterOperationRestore, Holder: "restore", RequestUID: "external"}

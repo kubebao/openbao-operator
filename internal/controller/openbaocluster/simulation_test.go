@@ -15,7 +15,6 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
-	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
@@ -230,13 +229,12 @@ func (w *voterWorld) edit() error {
 }
 
 // The external StatefulSet actor acknowledges the published template only
-// after the API has stored it with the partition closed.
+// after the API has stored it under OnDelete.
 func (w *voterWorld) observePublication() error {
 	w.t.Helper()
 	set := w.set()
 	require.Equal(w.t, editedRevision, set.Spec.Template.Annotations[editKey])
-	require.NotNil(w.t, set.Spec.UpdateStrategy.RollingUpdate)
-	require.EqualValues(w.t, 3, ptr.Deref(set.Spec.UpdateStrategy.RollingUpdate.Partition, 0))
+	require.Equal(w.t, appsv1.OnDeleteStatefulSetStrategyType, set.Spec.UpdateStrategy.Type)
 	set.Generation++
 	ctx := w.t.Context()
 	require.NoError(w.t, w.store.Update(ctx, set))
@@ -284,6 +282,19 @@ type rolloutRaft struct {
 	world         *voterWorld
 	reader        *voterReader
 	configuration *bao.RaftConfiguration
+}
+
+func (r *rolloutRaft) PrepareVoterStepDown(_ context.Context, _ *api.OpenBaoCluster, name string) (bao.LeaderStepDown, error) {
+	require.Equal(r.world.t, r.world.raft.Leader, name)
+	return r, nil
+}
+
+func (r *rolloutRaft) StepDownLeader(context.Context) error {
+	w := r.world
+	require.Equal(w.t, []int32{2, 1}, w.committed)
+	w.raft.Leader = "bao-1"
+	w.raft.Term++
+	return w.schedule.After(6*time.Second, "observe election", w.replicate)
 }
 
 func (r *rolloutRaft) ReadRaftConfiguration(
@@ -369,7 +380,7 @@ func (r *voterReader) Get(ctx context.Context, key client.ObjectKey, obj client.
 		r.world.subject.ClusterUID = string(v.UID)
 		r.view.ClusterGeneration = v.Generation
 	case *appsv1.StatefulSet:
-		if key == r.world.req.NamespacedName && v.Spec.UpdateStrategy.RollingUpdate != nil {
+		if key == r.world.req.NamespacedName && v.Spec.UpdateStrategy.Type == appsv1.OnDeleteStatefulSetStrategyType {
 			r.readSet = true
 			r.world.subject.SetUID = string(v.UID)
 			r.view.SetGeneration = v.Generation
@@ -384,7 +395,8 @@ func (r *voterReader) Get(ctx context.Context, key client.ObjectKey, obj client.
 				r.view.RecoveredSample = ref.sample
 			}
 			r.world.subject.Revision = v.Status.UpdateRevision
-			r.view.Partition = ptr.Deref(v.Spec.UpdateStrategy.RollingUpdate.Partition, 0)
+			// In this schedule the old voters form a contiguous prefix.
+			r.view.Partition = *v.Spec.Replicas - v.Status.UpdatedReplicas
 			if r.view.Pods == nil {
 				r.view.Pods = make([]history.Pod, *v.Spec.Replicas)
 			}

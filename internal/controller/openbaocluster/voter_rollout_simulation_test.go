@@ -8,6 +8,8 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -17,9 +19,6 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/types"
-	k8sfake "k8s.io/client-go/kubernetes/fake"
-	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
@@ -37,7 +36,7 @@ type rolloutScenario string
 const (
 	uninterrupted rolloutScenario = "uninterrupted"
 	loseResponse  rolloutScenario = "lost response and restart"
-	rejectPatch   rolloutScenario = "conflict before commit"
+	rejectDelete  rolloutScenario = "conflict before commit"
 	loseWakeup    rolloutScenario = "lost wake-up"
 	pauseRelease  rolloutScenario = "pause before release"
 	delayReturn   rolloutScenario = "delayed replacement after restart"
@@ -47,7 +46,7 @@ const (
 func TestVoterReplacementSimulation(t *testing.T) {
 	var baseline []history.Release
 	for _, scenario := range []rolloutScenario{
-		uninterrupted, loseResponse, rejectPatch, loseWakeup, pauseRelease, delayReturn, resumeReading,
+		uninterrupted, loseResponse, rejectDelete, loseWakeup, pauseRelease, delayReturn, resumeReading,
 	} {
 		t.Run(string(scenario), func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -114,9 +113,9 @@ func (w *voterWorld) verify() {
 	require.Equal(t, w.scenario != uninterrupted, w.faultUsed)
 	require.True(t, w.availableObserved)
 	require.GreaterOrEqual(t, w.unavailable, 3)
-	require.Equal(t, int32(0), *w.set().Spec.UpdateStrategy.RollingUpdate.Partition)
+	require.EqualValues(t, 3, w.set().Status.UpdatedReplicas)
 	attempts := 3
-	if w.scenario == rejectPatch {
+	if w.scenario == rejectDelete {
 		attempts++
 	}
 	w.verifyEvidence(attempts)
@@ -188,8 +187,8 @@ func (w *voterWorld) verifyEvidence(attempts int) {
 	require.Equal(t, lost, counts[history.Lost])
 	require.Equal(t, restarted, counts[history.Restarted])
 	if w.scenario == resumeReading {
-		// The first release needs a pre-restart reference and exactly one
-		// fresh sample. A second new reading would hide a lost reference.
+		// The first deletion needs a pre-restart reference and two fresh
+		// samples for UID selection and deletion. An extra reading could hide a lost reference.
 		var fresh, recovered int
 		for _, e := range trace.Events[:replay[1].Attempt-1] {
 			if e.Process == 2 && e.Kind == history.Sampled {
@@ -199,11 +198,11 @@ func (w *voterWorld) verifyEvidence(attempts int) {
 				recovered = e.View.RecoveredSample
 			}
 		}
-		require.Equal(t, 1, fresh)
+		require.Equal(t, 2, fresh, "one sample for pinning and another before deletion")
 		require.Positive(t, recovered)
 		require.Contains(t, replay[1].Evidence, recovered)
 	}
-	if w.scenario == rejectPatch {
+	if w.scenario == rejectDelete {
 		checkConflictReads(t, trace)
 	}
 }
@@ -280,7 +279,7 @@ func (w *voterWorld) run() error {
 	w.start = time.Now().UTC()
 	s := simulation.New(w.start, w.controllers)
 	require.NoError(w.t, s.After(0, "edit voter template", w.edit))
-	limits := simulation.Limits{MaxDuration: 3 * time.Minute, MaxReconciles: 50, MaxEvents: 85}
+	limits := simulation.Limits{MaxDuration: 3 * time.Minute, MaxReconciles: 70, MaxEvents: 110}
 	if err := s.RunUntil(limits, func() bool { return w.settled && w.availableObserved }); err != nil {
 		return err
 	}
@@ -326,9 +325,16 @@ func (w *voterWorld) checkHealth(before workload.ServingPool) {
 	report := w.voterReport(string(w.scenario))
 	findings := lifecycle.CheckVoterStatus(len(w.schedule.Trace()), &before, report)
 	require.Equal(w.t, history.Pass, lifecycle.Verdict(findings), "%+v", findings)
-	require.NotNil(w.t, report.Ready)
-	require.NotNil(w.t, report.Updated)
-	if report.Available == "False" {
+	if w.pending {
+		require.Equal(w.t, "Unknown", report.Available)
+		require.NotEqual(w.t, "True", report.TemplateCurrent)
+	} else {
+		require.NotNil(w.t, report.Ready)
+		if before.Generation == before.Publication {
+			require.NotNil(w.t, report.Updated)
+		}
+	}
+	if report.Available != "True" {
 		w.unavailable++
 	} else if report.TemplateCurrent == "True" {
 		w.availableObserved = true
@@ -355,7 +361,7 @@ func (w *voterWorld) reconcile(controller reconcile.Reconciler) (delay time.Dura
 	if err == nil && !w.published && w.set().Spec.Template.Annotations[editKey] == editedRevision {
 		return result.RequeueAfter, w.schedule.After(0, "observe publication", w.observePublication)
 	}
-	if err != nil && w.scenario == rejectPatch && apierrors.IsConflict(err) {
+	if err != nil && w.scenario == rejectDelete && apierrors.IsConflict(err) {
 		return time.Second, nil
 	}
 	if len(w.committed) == 1 && !w.pending && !w.caughtUp {
@@ -367,100 +373,60 @@ func (w *voterWorld) reconcile(controller reconcile.Reconciler) (delay time.Dura
 	return result.RequeueAfter, err
 }
 
-func TestRejectedRawPartitionPatch(t *testing.T) {
-	ctx := t.Context()
-	w := newVoterWorld(t)
-	set := &appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{Name: w.req.Name, Namespace: w.req.Namespace, UID: "voters"}}
-	set.Spec.UpdateStrategy.RollingUpdate = &appsv1.RollingUpdateStatefulSetStrategy{Partition: ptr.To(int32(3))}
-	require.NoError(t, w.store.Create(ctx, set))
-	w.subject = history.Subject{ClusterUID: string(w.cluster().UID), SetUID: string(set.UID), Revision: editedRevision}
-	w.reader = &voterReader{world: w}
-
-	// Both recorders see the same unmodified object. Only the patch skips
-	// a voter, and its stale resourceVersion prevents the write.
-	publication := &publicationClient{Client: w.store, w: w}
-	rollout := &rolloutClient{Client: publication, world: w}
-	patch := client.RawPatch(types.MergePatchType, []byte(`{
-		"metadata":{"resourceVersion":"stale"},
-		"spec":{"updateStrategy":{"rollingUpdate":{"partition":1}}}
-	}`))
-	w.schedule = simulation.New(w.start, func(*simulation.Schedule) simulation.Controllers {
-		return simulation.Controllers{
-			string(history.Lifecycle): func() (time.Duration, error) { return 0, rollout.Patch(ctx, set, patch) },
-		}
-	})
-	require.NoError(t, w.schedule.Trigger(0, string(history.Lifecycle)))
-	err := w.schedule.RunUntil(simulation.Limits{MaxEvents: 1, MaxReconciles: 1}, func() bool { return false })
-	require.True(t, apierrors.IsConflict(err), "%v", err)
-	require.EqualValues(t, 3, partitionOf(set))
-	require.EqualValues(t, 3, partitionOf(w.set()))
-	require.Equal(t, []int32{1}, publication.releases)
-	require.Equal(t, []history.Release{{From: 3, To: 1}}, w.releases())
-	require.Len(t, w.trace.Events, 2)
-	require.Equal(t, history.Rejected, w.trace.Events[1].Kind)
-	replay, err := lifecycle.CheckReleases(w.trace)
-	require.NoError(t, err)
-	require.Equal(t, replay, w.online)
-	require.Equal(t, "VoterReleaseMatchesPublication", replay[0].Rule)
-	require.Equal(t, history.Fail, replay[0].Verdict)
-}
-
-// The simple tracker applies the patch without enforcing resourceVersion.
-// Only the backing client decides whether to accept the submission.
-func (w *voterWorld) submittedRelease(ctx context.Context, set *appsv1.StatefulSet, patch client.Patch) history.Release {
-	w.t.Helper()
-	live := w.set()
-	data, err := patch.Data(set.DeepCopy())
-	require.NoError(w.t, err)
-	sets := k8sfake.NewSimpleClientset(live.DeepCopy()).AppsV1().StatefulSets(set.Namespace)
-	submitted, err := sets.Patch(ctx, set.Name, patch.Type(), data, metav1.PatchOptions{})
-	require.NoError(w.t, err)
-	return history.Release{From: partitionOf(live), To: partitionOf(submitted)}
-}
-
-// Observe the attempted patch before calling the backing API. An API error
-// cannot erase an unsafe attempt. The model never filters a production call.
 func (c *rolloutClient) Patch(ctx context.Context, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
 	w := c.world
 	set, ok := obj.(*appsv1.StatefulSet)
 	if !ok || !w.recording() {
 		return c.Client.Patch(ctx, obj, patch, opts...)
 	}
-	step := w.submittedRelease(ctx, set, patch)
-	if step.From <= step.To {
-		// Treat the stored value as opaque. Associate a changed value only
-		// with a sample delivered during this dispatch and an accepted write.
-		key := constants.AnnotationVoterRolloutObservation
-		before := w.set().Annotations[key]
-		if err := c.Client.Patch(ctx, obj, patch, opts...); err != nil {
-			return err
-		}
-		if value := set.Annotations[key]; before != value {
-			w.reference.value = ""
-			if w.reader.lastSample != 0 {
-				w.reference.value, w.reference.sample = value, w.reader.lastSample
-			}
-		}
-		return nil
+	// Treat the stored value as opaque. Associate a changed value only
+	// with a sample delivered during this dispatch and an accepted write.
+	key := constants.AnnotationVoterRolloutObservation
+	before := w.set().Annotations[key]
+	if err := c.Client.Patch(ctx, obj, patch, opts...); err != nil {
+		return err
 	}
+	if value := set.Annotations[key]; before != value {
+		w.reference.value = ""
+		if w.reader.lastSample != 0 {
+			w.reference.value, w.reference.sample = value, w.reader.lastSample
+		}
+	}
+	return nil
+}
+
+func (c *rolloutClient) Delete(ctx context.Context, obj client.Object, opts ...client.DeleteOption) error {
+	w := c.world
+	pod, ok := obj.(*corev1.Pod)
+	if !ok || !w.recording() {
+		return c.Client.Delete(ctx, obj, opts...)
+	}
+	options := (&client.DeleteOptions{}).ApplyOptions(opts)
+	require.NotNil(w.t, options.Preconditions)
+	require.Equal(w.t, pod.UID, *options.Preconditions.UID)
+	require.Equal(w.t, pod.ResourceVersion, *options.Preconditions.ResourceVersion)
+	set := w.set()
+	require.Equal(w.t, string(pod.UID), set.Annotations[constants.AnnotationVoterReplacement])
+	require.NotEqual(w.t, pod.Name, w.raft.Leader)
+	ordinal, err := strconv.ParseInt(strings.TrimPrefix(pod.Name, set.Name+"-"), 10, 32)
+	require.NoError(w.t, err)
+	step := history.Release{From: *set.Spec.Replicas - set.Status.UpdatedReplicas, To: int32(ordinal)}
 	w.reader.record()
 	attempt := w.record(history.Event{Actor: history.Lifecycle, Kind: history.Attempted, Release: step})
 	events := w.trace.Events
 	w.online = append(w.online, lifecycle.AssessRelease(events[:attempt-1], events[attempt-1])...)
 	outcome := history.Event{Actor: history.API, Cause: attempt, Release: step, Kind: history.Rejected}
-	if w.scenario == rejectPatch && !w.faultUsed {
+	if w.scenario == rejectDelete && !w.faultUsed {
 		w.faultUsed = true
-		// Change only metadata. The real optimistic patch must lose the race.
 		live := w.set()
 		metav1.SetMetaDataAnnotation(&live.ObjectMeta, "example.org/other", "updated")
 		require.NoError(w.t, w.store.Update(ctx, live))
-	}
-	applied := set.DeepCopy()
-	if err := c.Client.Patch(ctx, applied, patch, opts...); err != nil {
+
 		w.record(outcome)
-		if w.scenario == rejectPatch {
-			require.True(w.t, apierrors.IsConflict(err))
-		}
+		return apierrors.NewConflict(corev1.Resource("pods"), pod.Name, errors.New("changed during deletion"))
+	}
+	if err := c.Client.Delete(ctx, obj, opts...); err != nil {
+		w.record(outcome)
 		return err
 	}
 	outcome.Kind = history.Committed
@@ -472,7 +438,6 @@ func (c *rolloutClient) Patch(ctx context.Context, obj client.Object, patch clie
 		w.record(history.Event{Actor: history.API, Cause: commit, Kind: history.Lost, Release: step})
 		panic(simulation.ErrResponseLost)
 	}
-	*set = *applied
 	return nil
 }
 
@@ -505,12 +470,7 @@ func (w *voterWorld) replaceAfterCommit(ordinal int32) {
 	s := w.schedule
 	require.NoError(w.t, s.After(time.Second, "voter unavailable", func() error {
 		set := w.set()
-		key := client.ObjectKey{Namespace: set.Namespace, Name: fmt.Sprintf("%s-%d", set.Name, ordinal)}
-		pod := &corev1.Pod{}
 		ctx := w.t.Context()
-		require.NoError(w.t, w.store.Get(ctx, key, pod))
-		pod.Status.Conditions[0].Status = corev1.ConditionFalse
-		require.NoError(w.t, w.store.Status().Update(ctx, pod))
 		set.Status.ReadyReplicas--
 		set.Status.AvailableReplicas--
 		require.NoError(w.t, w.store.Status().Update(ctx, set))
@@ -531,9 +491,7 @@ func (w *voterWorld) replace(ordinal int32) {
 	ctx := w.t.Context()
 	set := w.set()
 	key := client.ObjectKey{Namespace: set.Namespace, Name: fmt.Sprintf("%s-%d", set.Name, ordinal)}
-	old := &corev1.Pod{}
-	require.NoError(w.t, w.store.Get(ctx, key, old))
-	require.NoError(w.t, w.store.Delete(ctx, old))
+	require.True(w.t, apierrors.IsNotFound(w.store.Get(ctx, key, &corev1.Pod{})))
 	w.pod(set, ordinal, editedRevision)
 	claim := &corev1.PersistentVolumeClaim{}
 	require.NoError(w.t, w.store.Get(ctx, client.ObjectKey{Namespace: set.Namespace, Name: "data-" + key.Name}, claim))
@@ -542,10 +500,6 @@ func (w *voterWorld) replace(ordinal int32) {
 	set.Status.ReadyReplicas++
 	set.Status.AvailableReplicas++
 	set.Status.CurrentReplicas--
-	if ordinal == 0 {
-		set.Status.CurrentRevision = editedRevision
-		set.Status.CurrentReplicas = 3
-	}
 	require.NoError(w.t, w.store.Status().Update(ctx, set))
 	w.pending = false
 	if ordinal == 2 {
@@ -554,7 +508,7 @@ func (w *voterWorld) replace(ordinal int32) {
 	}
 
 	w.raft.Voters[ordinal].PodUID = key.Name + "-" + editedRevision
-	require.NoError(w.t, w.schedule.After(6*time.Second, "fresh follower contact", w.replicate))
+	require.NoError(w.t, w.schedule.After(11*time.Second, "fresh follower contact", w.replicate))
 }
 
 // Deliver the old healthy sample twice, then a current but lagging one.
@@ -563,7 +517,7 @@ func (w *voterWorld) replace(ordinal int32) {
 func (w *voterWorld) holdReplication() {
 	w.t.Helper()
 	s := w.schedule
-	require.NoError(w.t, s.After(10*time.Second, "observe lag", func() error {
+	require.NoError(w.t, s.After(15*time.Second, "observe lag", func() error {
 		p := &w.raft.Voters[2]
 		p.PodUID = "bao-2-edited"
 		p.Index = 1
@@ -572,17 +526,17 @@ func (w *voterWorld) holdReplication() {
 	}))
 	// These replies are healthy and show replication progress, but the
 	// follower has not yet reached the leader index of its first sample.
-	require.NoError(w.t, s.After(15*time.Second, "healthy follower behind", func() error {
+	require.NoError(w.t, s.After(20*time.Second, "healthy follower behind", func() error {
 		p := &w.raft.Voters[2]
 		p.Healthy = true
 		p.Index = 1990
 		return nil
 	}))
-	require.NoError(w.t, s.After(20*time.Second, "follower advances", func() error {
+	require.NoError(w.t, s.After(25*time.Second, "follower advances", func() error {
 		w.raft.Voters[2].Index = 1995
 		return nil
 	}))
-	require.NoError(w.t, s.After(25*time.Second, "catch up", func() error {
+	require.NoError(w.t, s.After(30*time.Second, "catch up", func() error {
 		p := &w.raft.Voters[2]
 		p.Index = w.raft.Voters[0].Index
 		p.Healthy = true

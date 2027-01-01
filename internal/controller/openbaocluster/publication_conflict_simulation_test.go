@@ -9,9 +9,9 @@ import (
 	"github.com/go-logr/logr"
 	"github.com/stretchr/testify/require"
 	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	api "github.com/kubebao/openbao-operator/api/v1alpha1"
@@ -23,7 +23,7 @@ import (
 const publicationTarget = "2.7.4"
 
 // A request for three voters on the new version arrives while five voters
-// serve. The partition closes, but a status update races the template write.
+// serve. A status update races the authorized template write.
 // During the retry delay ordinary repair cannot release the old revision.
 // The actor grants publication directly. U1 tests the rolling decision.
 func TestPublicationConflictSimulation(t *testing.T) {
@@ -34,11 +34,6 @@ func TestPublicationConflictSimulation(t *testing.T) {
 		life, _ := w.bind()
 		w.install(life)
 		initial := w.set()
-		initial.Spec.UpdateStrategy = appsv1.StatefulSetUpdateStrategy{
-			Type:          appsv1.RollingUpdateStatefulSetStrategyType,
-			RollingUpdate: &appsv1.RollingUpdateStatefulSetStrategy{Partition: ptr.To(int32(0))},
-		}
-		require.NoError(t, w.store.Update(ctx, initial))
 		c := w.cluster()
 		c.Generation++
 		c.Spec.Replicas = 3
@@ -53,18 +48,18 @@ func TestPublicationConflictSimulation(t *testing.T) {
 		w.store = probe
 		require.Error(t, probe.publish())
 		require.True(t, probe.conflicted, "the original apply must lose the status race")
-		checkFrozen := func() {
+		checkOriginal := func() {
 			t.Helper()
 			current := w.set()
 			require.Equal(t, initial.UID, current.UID)
 			require.Equal(t, initial.Spec.Template, current.Spec.Template)
 			require.EqualValues(t, 5, *current.Spec.Replicas)
-			require.EqualValues(t, 5, partitionOf(current))
+			require.Equal(t, appsv1.OnDeleteStatefulSetStrategyType, current.Spec.UpdateStrategy.Type)
 			require.Equal(t, initialRevision, current.Status.UpdateRevision)
 			require.Equal(t, serving.Pods, w.servingPool().Pods)
-			require.Nil(t, w.cluster().Status.Upgrade)
+			require.Equal(t, "accepted", w.cluster().Status.Upgrade.ExecutionID)
 		}
-		checkFrozen()
+		checkOriginal()
 		// Restart, keep the same five healthy members and observe fresh
 		// replication. Neither fresh sample authorizes the ordinary rollout.
 		life, _ = w.bind()
@@ -75,14 +70,14 @@ func TestPublicationConflictSimulation(t *testing.T) {
 			_, err := life.reconcileWorkload(ctx, logr.Discard(), w.cluster(), pass, nil)
 			require.NoError(t, err)
 			require.Empty(t, probe.releases, "attempted release before publishing the version change")
-			checkFrozen()
+			checkOriginal()
 		}
 
 		require.NoError(t, probe.publish())
 		published := w.set()
 		require.Equal(t, initial.UID, published.UID)
 		require.EqualValues(t, 5, *published.Spec.Replicas)
-		require.EqualValues(t, 5, partitionOf(published))
+		require.Equal(t, appsv1.OnDeleteStatefulSetStrategyType, published.Spec.UpdateStrategy.Type)
 		require.Equal(t, publicationTarget, published.Annotations[constants.AnnotationVoterTemplateVersion])
 		require.Equal(t, c.Spec.Image, published.Spec.Template.Spec.Containers[0].Image)
 		require.Equal(t, initialRevision, published.Status.UpdateRevision, "the StatefulSet actor has not observed publication")
@@ -95,7 +90,7 @@ type publicationClient struct {
 	client.Client
 	w          *voterWorld
 	conflicted bool
-	releases   []int32
+	releases   []string
 }
 
 func (c *publicationClient) publish() error {
@@ -120,12 +115,18 @@ func (c *publicationClient) publish() error {
 	if !c.conflicted {
 		require.NotEmpty(t, next.TargetHash)
 		cluster.Status.OperationLock = &api.OperationLockStatus{Operation: api.ClusterOperationUpgrade, Holder: constants.UpgradeLockHolder}
-		cluster.Status.SetRollingPreparation(&api.RollingPreparation{
-			Attempt: "upgrade", FromVersion: cluster.Status.CurrentVersion, TargetVersion: cluster.Spec.Version,
-			PoolUID: string(next.Voters.UID), TargetHash: next.TargetHash,
-		})
+		source, err := portworkload.RollingTarget(next.Voters)
+		require.NoError(t, err)
+		cluster.Status.Upgrade = &api.UpgradeProgress{ExecutionID: "accepted", FromVersion: cluster.Status.CurrentVersion, TargetVersion: cluster.Spec.Version, Inputs: &api.RollingUpgradeInputs{
+			VoterSource: source, VoterTarget: next.TargetHash, TransitionHash: next.TransitionHash, VoterUID: string(next.Voters.UID), Replicas: 5, Image: cluster.Spec.Image, ResolvedImage: next.ResolvedImage, ResolvedInitImage: next.ResolvedInitImage,
+		}}
 		require.NoError(t, c.Client.Status().Update(t.Context(), cluster))
+		next = portworkload.UpgradeCandidate{}
+		_, err = app.NewInfraReconciler(deps).WithCandidate(&next).Reconcile(t.Context(), logr.Discard(), cluster)
+		require.NoError(t, err)
+		require.NotNil(t, next.Publish)
 	}
+	next.BeforeVoters = func() error { return nil }
 	_, err = next.Publish(t.Context(), logr.Discard(), cluster)
 	return err
 }
@@ -139,7 +140,7 @@ func (c *publicationClient) Apply(ctx context.Context, obj runtime.ApplyConfigur
 	t, s := c.w.t, c.w.set()
 	require.Equal(t, s.UID, o.GetUID())
 	require.Equal(t, s.ResourceVersion, o.GetResourceVersion())
-	require.EqualValues(t, 5, partitionOf(s))
+	require.Equal(t, appsv1.OnDeleteStatefulSetStrategyType, s.Spec.UpdateStrategy.Type)
 	s.Status.Conditions = append(s.Status.Conditions, appsv1.StatefulSetCondition{Type: "Advanced", Status: "True"})
 	require.NoError(t, c.Client.Status().Update(ctx, s))
 	require.NotEqual(t, s.ResourceVersion, o.GetResourceVersion())
@@ -148,18 +149,9 @@ func (c *publicationClient) Apply(ctx context.Context, obj runtime.ApplyConfigur
 	return err
 }
 
-func (c *publicationClient) Patch(ctx context.Context, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
-	if set, ok := obj.(*appsv1.StatefulSet); ok {
-		if step := c.w.submittedRelease(ctx, set, patch); step.To < step.From {
-			c.releases = append(c.releases, step.To)
-		}
+func (c *publicationClient) Delete(ctx context.Context, obj client.Object, opts ...client.DeleteOption) error {
+	if _, ok := obj.(*corev1.Pod); ok {
+		c.releases = append(c.releases, obj.GetName())
 	}
-	return c.Client.Patch(ctx, obj, patch, opts...)
-}
-
-func partitionOf(s *appsv1.StatefulSet) int32 {
-	if s.Spec.UpdateStrategy.RollingUpdate == nil {
-		return 0
-	}
-	return ptr.Deref(s.Spec.UpdateStrategy.RollingUpdate.Partition, 0)
+	return c.Client.Delete(ctx, obj, opts...)
 }

@@ -99,6 +99,11 @@ func TestReaderConfigAcrossFailedPublication(t *testing.T) {
 	require.NoError(t, k8sClient.Get(ctx, key, observed))
 	require.Equal(t, current.Spec.Template, observed.Spec.Template)
 	require.Equal(t, initial, checkConfigProjection(t, observed, config()))
+	// The same voter publication is still active after the reader apply failed.
+	voters := &appsv1.StatefulSet{}
+	require.NoError(t, k8sClient.Get(ctx, client.ObjectKeyFromObject(f.cluster), voters))
+	reportVoterRolloutRevision(t, f.original, voters, 0, f.cluster.Spec.Version, "debug")
+	completeOrdinaryRollout(t, f.operator, f.cluster)
 	f.reconcile(t)
 	require.NoError(t, k8sClient.Get(ctx, key, observed))
 	sources := config()
