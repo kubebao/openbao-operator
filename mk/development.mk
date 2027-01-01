@@ -381,7 +381,7 @@ docs-build: ## Build and validate the canonical Hugo documentation site. Writes 
 docs-serve: ## Serve the Hugo documentation locally. http://localhost:1313/
 	@"$(DOCS_DIR)/scripts/sync-api-reference.sh" --check
 	@"$(DOCS_DIR)/scripts/fetch-release-lines.sh" --serve
-	@$(HUGO) server --source "$(DOCS_DIR)" --baseURL http://127.0.0.1:1313/
+	@$(HUGO) server --disableFastRender --source "$(DOCS_DIR)" --baseURL http://127.0.0.1:1313/
 
 E2E_PARALLEL_NODES ?= 1
 E2E_TIMEOUT ?= 1h
