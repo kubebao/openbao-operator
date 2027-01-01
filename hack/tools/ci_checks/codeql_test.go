@@ -16,6 +16,7 @@ import (
 const (
 	codeQLRunner  = "ubuntu-24.04"
 	codeQLSuccess = "success"
+	setupGo       = "./.github/actions/setup-repo-tools"
 )
 
 type codeQLStep struct {
@@ -154,30 +155,30 @@ func TestCodeQLBuildAndUploadPreserveForkIsolation(t *testing.T) {
 			positions["build"] = i
 			continue
 		}
-		if !pinnedAction.MatchString(step.Uses) {
+		if step.Uses != setupGo && !pinnedAction.MatchString(step.Uses) {
 			t.Fatalf("CodeQL action is not pinned to a full commit: %s", step.Uses)
 		}
 		name, _, _ := strings.Cut(step.Uses, "@")
 		positions[name], steps[name] = i, step
-		if name != "actions/setup-go" && step.If != "" {
+		if name != setupGo && step.If != "" {
 			t.Fatalf("%s must not skip fork PRs", name)
 		}
 	}
 	for _, action := range []string{
-		"actions/checkout", "actions/setup-go", "github/codeql-action/init", "github/codeql-action/analyze",
+		"actions/checkout", setupGo, "github/codeql-action/init", "github/codeql-action/analyze",
 	} {
 		if _, exists := steps[action]; !exists {
 			t.Fatalf("missing CodeQL action %s", action)
 		}
 	}
-	checkout, setup, init, upload := steps["actions/checkout"], steps["actions/setup-go"],
+	checkout, setup, init, upload := steps["actions/checkout"], steps[setupGo],
 		steps["github/codeql-action/init"], steps["github/codeql-action/analyze"]
 	if checkout.With["persist-credentials"] != routingFalse || checkout.With["ref"] != "" {
 		t.Fatal("CodeQL must scan the PR merge ref without persisted checkout credentials")
 	}
-	if setup.If != "matrix.language == 'go'" || setup.With["cache"] != routingFalse ||
-		setup.With["go-version-file"] != "go.mod" {
-		t.Fatal("Go analysis must use the module toolchain without persisting fork dependency caches")
+	if setup.If != "matrix.language == 'go'" ||
+		!reflect.DeepEqual(setup.With, map[string]string{"build-cache": routingTrue}) {
+		t.Fatal("Go analysis must use the module toolchain and only restore the cache of main")
 	}
 	if init.With["languages"] != "${{ matrix.language }}" || init.With["build-mode"] != "${{ matrix.build-mode }}" ||
 		init.With["dependency-caching"] != routingFalse || init.With["token"] != "" {
@@ -188,7 +189,7 @@ func TestCodeQLBuildAndUploadPreserveForkIsolation(t *testing.T) {
 		t.Fatal("CodeQL must upload and process results with the default token")
 	}
 	order := []string{
-		"actions/checkout", "group", "actions/setup-go", "github/codeql-action/init", "build",
+		"actions/checkout", "group", setupGo, "github/codeql-action/init", "build",
 		"github/codeql-action/analyze", "processing",
 	}
 	for i := 1; i < len(order); i++ {

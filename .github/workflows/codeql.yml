@@ -56,12 +56,12 @@ jobs:
           HEAD_SHA: ${{ github.event.merge_group.head_sha }}
         run: test "${GITHUB_SHA}" = "${HEAD_SHA}" && test "$(git rev-parse HEAD)" = "${HEAD_SHA}"
 
-      - name: Set up Go
+      # CodeQL reads the source of every package that the build names, also if the compiled package is in the cache.
+      - name: Set up Go and the build cache
         if: matrix.language == 'go'
-        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        uses: ./.github/actions/setup-repo-tools
         with:
-          go-version-file: go.mod
-          cache: false
+          build-cache: "true"
 
       - name: Initialize CodeQL
         uses: github/codeql-action/init@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
