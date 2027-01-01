@@ -8,7 +8,6 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	api "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
@@ -106,14 +105,7 @@ func (m *Manager) confirmRollout(ctx context.Context, c *api.OpenBaoCluster, sts
 			return portworkload.ErrVoterRolloutWaiting
 		}
 	}
-	var current appsv1.StatefulSet
-	if err := m.reader.Get(ctx, client.ObjectKeyFromObject(sts), &current); err != nil {
-		return err
-	}
-	if current.UID != sts.UID || current.ResourceVersion != sts.ResourceVersion || current.DeletionTimestamp != nil {
-		return portworkload.ErrVoterRolloutWaiting
-	}
-	return nil
+	return m.confirmPoolSnapshot(ctx, sts)
 }
 
 // Observe every ordinal before retiring a delete. A new Pod can need a

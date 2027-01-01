@@ -29,41 +29,17 @@ type upgradeDecision struct {
 // The checkpoint acknowledges a retry that authorized work. The workflow
 // commits ignored requests even when reconciliation returns an error.
 func decideUpgrade(cluster *openbaov1alpha1.OpenBaoCluster) upgradeDecision {
-	progress := cluster.Status.Upgrade
 	retry := upgrade.PendingRetry(cluster)
 	target := portworkload.RollingInputsFor(cluster).Version
-	decision := upgradeDecision{}
-	sameTarget := progress != nil && target == progress.TargetVersion
-	if sameTarget && progress.Failed() {
-		// Leave a recovery request pending until an executor accepts it.
-		decision.retryRequest = retry
+	decision := upgradeDecision{action: upgradeIdle}
+	if cluster.Status.Upgrade != nil {
+		decision = decideExistingAttempt(cluster, target, retry)
+	} else if current := cluster.Status.CurrentVersion; current != "" && !semver.SameVersion(target, current) {
+		decision.action = upgradeStart
 	}
-	transition := portworkload.Transition(cluster)
-	started := progress != nil && startedAttempt(progress)
-	switch {
-	case progress == nil:
-		decision.action = upgradeIdle
-		if cluster.Status.CurrentVersion != "" && !semver.SameVersion(target, cluster.Status.CurrentVersion) {
-			decision.action = upgradeStart
-		}
-	case progress.Failed() && decision.retryRequest == "" && (sameTarget || started):
-		// A terminal failure can release its lock after all snapshot workers settle.
-		decision.action = upgradeWaitForRetry
-	case !sameTarget && started:
-		// An older attempt without accepted inputs needs its original request.
-		decision.action = upgradeHoldTarget
-	case transition == nil && !started:
-		decision.action = upgradeReject
-	case decision.retryRequest != "":
-		// A failed transition can acquire a new execution ID on retry.
-		decision.action = upgradeRetry
-	case transition != nil && (progress.ExecutionID == "" || progress.StartedAt == nil):
-		decision.action = upgradeReject
-	default:
-		decision.action = upgradeResume
-	}
+
 	// A snapshot can fail independently of an otherwise active rollout.
-	// Do not discard a retry before its replacement reservation commits.
+	// Keep its retry pending until the replacement reservation commits.
 	if p := cluster.Status.RollingPreparation(); p != nil && p.SnapshotJob != "" && p.SnapshotRetry != retry && !p.SnapshotComplete {
 		return decision
 	}
@@ -71,6 +47,39 @@ func decideUpgrade(cluster *openbaov1alpha1.OpenBaoCluster) upgradeDecision {
 		decision.ignoredRetry = retry
 	}
 	return decision
+}
+
+func decideExistingAttempt(cluster *openbaov1alpha1.OpenBaoCluster, target, retry string) upgradeDecision {
+	p := cluster.Status.Upgrade
+	started := startedAttempt(p)
+	if p.TargetVersion != target {
+		// A changed request cannot replace an older attempt or its workers.
+		switch {
+		case !started:
+			return upgradeDecision{action: upgradeReject}
+		case p.Failed():
+			return upgradeDecision{action: upgradeWaitForRetry}
+		default:
+			return upgradeDecision{action: upgradeHoldTarget}
+		}
+	}
+
+	transition := portworkload.Transition(cluster) != nil
+	if p.Failed() {
+		if retry == "" {
+			return upgradeDecision{action: upgradeWaitForRetry}
+		}
+		// A retry can establish a new transition identity. Keep a request
+		// pending even if a legacy checkpoint cannot accept it.
+		if !transition && !started {
+			return upgradeDecision{action: upgradeReject, retryRequest: retry}
+		}
+		return upgradeDecision{action: upgradeRetry, retryRequest: retry}
+	}
+	if !started || transition && (p.ExecutionID == "" || p.StartedAt == nil) {
+		return upgradeDecision{action: upgradeReject}
+	}
+	return upgradeDecision{action: upgradeResume}
 }
 
 func startedAttempt(progress *openbaov1alpha1.UpgradeProgress) bool {

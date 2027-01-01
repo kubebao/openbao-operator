@@ -23,15 +23,9 @@ func RollingStartedInGeneration(progress *api.UpgradeProgress, generation int64)
 	return ok && attempt.Generation == generation
 }
 
-// RollingReadinessBudget returns the timeout recorded when the upgrade started.
-func RollingReadinessBudget(id string) (time.Duration, bool) {
-	attempt, ok := parseRollingAttempt(id)
-	return time.Duration(attempt.ReadinessSeconds) * time.Second, ok
-}
-
 type rollingAttemptV1 struct {
-	Generation, ReadinessSeconds int64
-	Attempt                      string
+	Generation int64
+	Attempt    string
 }
 
 func parseRollingAttempt(id string) (rollingAttemptV1, bool) {
@@ -48,5 +42,5 @@ func parseRollingAttempt(id string) (rollingAttemptV1, bool) {
 	if err != nil || seconds < 1 || seconds > MaxRollingReadinessSeconds {
 		return rollingAttemptV1{}, false
 	}
-	return rollingAttemptV1{Generation: generation, ReadinessSeconds: seconds, Attempt: fields[2]}, true
+	return rollingAttemptV1{Generation: generation, Attempt: fields[2]}, true
 }

@@ -1,7 +1,6 @@
 package rolling
 
 import (
-	"cmp"
 	"context"
 	"slices"
 
@@ -14,7 +13,7 @@ import (
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 )
 
-// getClusterPods selects the stable voter pool in descending ordinal order.
+// getClusterPods selects the stable voter pool.
 func (m *Manager) getClusterPods(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster) ([]corev1.Pod, error) {
 	podList := &corev1.PodList{}
 	selector := client.MatchingLabels{
@@ -26,14 +25,8 @@ func (m *Manager) getClusterPods(ctx context.Context, cluster *openbaov1alpha1.O
 		return nil, err
 	}
 	name := portworkload.StableVoterStatefulSetName(cluster)
-	pods := slices.DeleteFunc(podList.Items, func(pod corev1.Pod) bool {
+	return slices.DeleteFunc(podList.Items, func(pod corev1.Pod) bool {
 		_, ok := resourceidentity.StatefulSetPodOrdinal(name, pod.Name)
 		return !ok || pod.Labels[constants.LabelOpenBaoComponent] == constants.ComponentBackup
-	})
-	slices.SortFunc(pods, func(a, b corev1.Pod) int {
-		i, _ := resourceidentity.StatefulSetPodOrdinal(name, a.Name)
-		j, _ := resourceidentity.StatefulSetPodOrdinal(name, b.Name)
-		return cmp.Compare(j, i)
-	})
-	return pods, nil
+	}), nil
 }

@@ -57,7 +57,7 @@ func TestReconcileRollingFailureReason(t *testing.T) {
 				c.Spec.Version = queuedVersion
 				require.NoError(t, m.client.Update(ctx, c))
 			}
-			c.Status.Upgrade.StartedAt = &metav1.Time{Time: time.Now().Add(-rollingReadinessDeadline(c) - time.Minute)}
+			c.Status.Upgrade.StartedAt = &metav1.Time{Time: time.Now().Add(-rollingReadinessDeadline(c.Status.Upgrade.Inputs) - time.Minute)}
 			c.Status.Upgrade.Failure = tc.failure
 			require.NoError(t, m.client.Status().Update(ctx, c))
 			require.NoError(t, m.reader.Get(ctx, key, c))

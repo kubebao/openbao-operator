@@ -307,11 +307,11 @@ func TestStablePoolOrdinalSelection(t *testing.T) {
 	if err != nil || len(pods) != 4 {
 		t.Fatalf("got %d pods, %v", len(pods), err)
 	}
-	for i, want := range []string{"10", "2", "1", "0"} {
-		if pods[i].Name != cluster.Name+"-"+want {
-			t.Errorf("position %d = %s, expected ordinal %s", i, pods[i].Name, want)
-		}
+	names := make([]string, len(pods))
+	for i := range pods {
+		names[i] = pods[i].Name
 	}
+	require.ElementsMatch(t, []string{cluster.Name + "-0", cluster.Name + "-1", cluster.Name + "-2", cluster.Name + "-10"}, names)
 }
 
 func TestGetPodURL(t *testing.T) {

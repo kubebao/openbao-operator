@@ -376,7 +376,7 @@ func TestRollingTimeoutAndRetry(t *testing.T) {
 	require.NoError(t, live.Get(ctx, key, pod))
 	pod.Status = corev1.PodStatus{Phase: corev1.PodPending}
 	require.NoError(t, live.Status().Update(ctx, pod))
-	c.Status.Upgrade.StartedAt = &metav1.Time{Time: time.Now().Add(-rollingReadinessDeadline(c) - time.Minute)}
+	c.Status.Upgrade.StartedAt = &metav1.Time{Time: time.Now().Add(-rollingReadinessDeadline(c.Status.Upgrade.Inputs) - time.Minute)}
 	require.NoError(t, live.Status().Update(ctx, c))
 	recorder = events.NewFakeRecorder(4)
 	failures := func() float64 { return lifecycleMetric(t, "openbao_upgrade_failure_total", c.Namespace) }

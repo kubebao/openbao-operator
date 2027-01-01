@@ -68,9 +68,7 @@ func (m *Manager) transitionInputs(c *api.OpenBaoCluster) (*api.RollingUpgradeIn
 	if err != nil {
 		return nil, err
 	}
-	budget := c.Spec
-	budget.Replicas = replicas
-	in.ReadinessSeconds = int64(readinessDeadline(&budget, budget.Probes) / time.Second)
+	in.ReadinessSeconds = readinessSeconds(in.Replicas, in.ReadReplicas, c.Spec.Probes)
 	if in.ReadReplicas > 0 {
 		if n.ReaderHash == "" || n.PublishReaders == nil {
 			return nil, portworkload.ErrVoterRolloutWaiting
@@ -96,11 +94,12 @@ func (m *Manager) reconcileTransition(ctx context.Context, logger logr.Logger, c
 		return wait, m.retryTransition(ctx, c, decision.retryRequest)
 	}
 	p := c.Status.Upgrade
-	if p.Failed() || p.CompletedAt != nil || p.ExecutionID == "" || p.FromVersion != c.Status.CurrentVersion || p.StartedAt == nil {
+	if p.FromVersion != c.Status.CurrentVersion {
 		return wait, rollingAttemptChanged()
 	}
 	before := p.DeepCopy()
-	if err := failUpgradeIfStartedTimeout(c, podReadyTimeout(portworkload.StableVoterStatefulSetName(c), c)); err != nil {
+	timeout := podReadyTimeout(portworkload.StableVoterStatefulSetName(c), p.Inputs)
+	if err := failUpgradeIfTimestampTimeout(c, p.StartedAt, timeout); err != nil {
 		m.recordUpgradeFailure(ctx, logger, c, before, upgrade.ReasonPodNotReady, err.Error(), "Failed to persist rollout timeout")
 		return wait, err
 	}
@@ -269,7 +268,7 @@ func (m *Manager) liveAuthorization(ctx context.Context, c *api.OpenBaoCluster) 
 		return nil, err
 	}
 	if !core.IsUpgradeOperationLockHeldByUs(live.Status.OperationLock) || !live.Status.Initialized || live.Status.Upgrade.Failed() ||
-		live.Status.Upgrade.CompletedAt != nil || time.Since(live.Status.Upgrade.StartedAt.Time) > rollingReadinessDeadline(live) {
+		live.Status.Upgrade.CompletedAt != nil || time.Since(live.Status.Upgrade.StartedAt.Time) > rollingReadinessDeadline(live.Status.Upgrade.Inputs) {
 		return nil, portworkload.ErrVoterRolloutWaiting
 	}
 	return live, nil

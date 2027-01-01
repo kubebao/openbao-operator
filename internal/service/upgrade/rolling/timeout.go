@@ -20,13 +20,6 @@ type upgradeTimeoutSpec struct {
 	Error    string
 }
 
-func failUpgradeIfStartedTimeout(cluster *openbaov1alpha1.OpenBaoCluster, timeout upgradeTimeoutSpec) error {
-	if cluster == nil || cluster.Status.Upgrade == nil {
-		return nil
-	}
-	return failUpgradeIfTimestampTimeout(cluster, cluster.Status.Upgrade.StartedAt, timeout)
-}
-
 func failUpgradeIfTimestampTimeout(cluster *openbaov1alpha1.OpenBaoCluster, startedAt *metav1.Time, timeout upgradeTimeoutSpec) error {
 	if startedAt == nil {
 		return nil
@@ -39,38 +32,24 @@ func failUpgradeIfTimestampTimeout(cluster *openbaov1alpha1.OpenBaoCluster, star
 	return errors.New(timeout.Error)
 }
 
-// Read the accepted budget before resume validation, even if the StatefulSet
-// is temporarily unavailable. A pending probe edit cannot change the deadline.
-func rollingReadinessDeadline(cluster *openbaov1alpha1.OpenBaoCluster) time.Duration {
-	if cluster == nil {
-		return upgrade.DefaultPodReadyTimeout
-	}
-	if in := portworkload.Transition(cluster); in != nil {
-		return time.Duration(min(in.ReadinessSeconds, upgrade.MaxRollingReadinessSeconds)) * time.Second
-	}
-	if progress := cluster.Status.Upgrade; progress != nil {
-		if budget, ok := upgrade.RollingReadinessBudget(progress.ExecutionID); ok {
-			return budget
-		}
-	}
-	return readinessDeadline(&cluster.Spec, cluster.Spec.Probes)
+// A queued probe or replica edit cannot change the accepted deadline.
+func rollingReadinessDeadline(in *openbaov1alpha1.RollingUpgradeInputs) time.Duration {
+	return time.Duration(min(in.ReadinessSeconds, upgrade.MaxRollingReadinessSeconds)) * time.Second
 }
 
-// The deadline starts with the upgrade. Longer budgets cover sequential restarts.
-func readinessDeadline(spec *openbaov1alpha1.OpenBaoClusterSpec, probes *openbaov1alpha1.ProbeConfig) time.Duration {
+// The default is fixed. An extended budget covers sequential restarts.
+func readinessSeconds(voters, readers int32, probes *openbaov1alpha1.ProbeConfig) int64 {
 	extension := portworkload.StartupBudgetExtension(probes)
 	if extension <= 0 {
-		return upgrade.DefaultPodReadyTimeout
+		return int64(upgrade.DefaultPodReadyTimeout / time.Second)
 	}
 	seconds := int64((upgrade.DefaultPodReadyTimeout + extension) / time.Second)
-	pods := max(int64(1), int64(spec.Replicas)) + max(int64(0), int64(portworkload.DesiredReaders(spec.ReadReplicas)))
-	seconds *= pods
-	// Saturate before converting seconds to nanoseconds for an oversized spec.
-	return time.Duration(min(seconds, upgrade.MaxRollingReadinessSeconds)) * time.Second
+	pods := max(int64(1), int64(voters)) + max(int64(0), int64(readers))
+	return min(seconds*pods, upgrade.MaxRollingReadinessSeconds)
 }
 
-func podReadyTimeout(podName string, cluster *openbaov1alpha1.OpenBaoCluster) upgradeTimeoutSpec {
-	deadline := rollingReadinessDeadline(cluster)
+func podReadyTimeout(podName string, in *openbaov1alpha1.RollingUpgradeInputs) upgradeTimeoutSpec {
+	deadline := rollingReadinessDeadline(in)
 	return upgradeTimeoutSpec{
 		Deadline: deadline,
 		Reason:   upgrade.ReasonPodNotReady,

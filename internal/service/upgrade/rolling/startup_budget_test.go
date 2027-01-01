@@ -23,13 +23,13 @@ func TestStartupBudgetExtendsRollingDeadline(t *testing.T) {
 	started := metav1.NewTime(time.Now().Add(-11 * time.Minute))
 	cluster.Status.Upgrade = &api.UpgradeProgress{Inputs: inputs, StartedAt: &started}
 	cluster.Spec.Probes = nil // A queued edit cannot shorten the accepted deadline.
-	timeout := podReadyTimeout(cluster.Name, cluster)
+	timeout := podReadyTimeout(cluster.Name, cluster.Status.Upgrade.Inputs)
 	require.Equal(t, 20*time.Minute, timeout.Deadline)
-	require.NoError(t, failUpgradeIfStartedTimeout(cluster, timeout))
+	require.NoError(t, failUpgradeIfTimestampTimeout(cluster, cluster.Status.Upgrade.StartedAt, timeout))
 	require.Nil(t, cluster.Status.Upgrade.Failure)
 
 	cluster.Status.Upgrade.StartedAt = &metav1.Time{Time: time.Now().Add(-21 * time.Minute)}
-	require.ErrorContains(t, failUpgradeIfStartedTimeout(cluster, timeout), "20m")
+	require.ErrorContains(t, failUpgradeIfTimestampTimeout(cluster, cluster.Status.Upgrade.StartedAt, timeout), "20m")
 	require.NotNil(t, cluster.Status.Upgrade.Failure)
 	require.Equal(t, upgrade.ReasonPodNotReady, cluster.Status.Upgrade.Failure.Reason)
 	require.Contains(t, cluster.Status.Upgrade.Failure.Message, "20m")
@@ -38,27 +38,19 @@ func TestStartupBudgetExtendsRollingDeadline(t *testing.T) {
 func TestDefaultRollingDeadlineUnchanged(t *testing.T) {
 	started := metav1.NewTime(time.Now().Add(-upgrade.DefaultPodReadyTimeout - time.Minute))
 	cluster := &api.OpenBaoCluster{Status: api.OpenBaoClusterStatus{Upgrade: &api.UpgradeProgress{StartedAt: &started}}}
-	require.Error(t, failUpgradeIfStartedTimeout(cluster, podReadyTimeout("bao-0", nil)))
+	in := &api.RollingUpgradeInputs{ReadinessSeconds: readinessSeconds(1, 0, nil)}
+	require.Error(t, failUpgradeIfTimestampTimeout(cluster, &started, podReadyTimeout("bao-0", in)))
 }
 
 func TestRollingStartupBudgetCoversSequentialVoters(t *testing.T) {
+	probes := &api.ProbeConfig{Startup: &api.StartupProbeConfig{FailureThreshold: 180}}
 	for _, replicas := range []int32{1, 3, 5} {
-		cluster := &api.OpenBaoCluster{Spec: api.OpenBaoClusterSpec{
-			Replicas: replicas,
-			Probes:   &api.ProbeConfig{Startup: &api.StartupProbeConfig{FailureThreshold: 180}},
-		}}
-		require.Equal(t, time.Duration(replicas)*20*time.Minute, rollingReadinessDeadline(cluster))
-		cluster.Spec.Probes = nil
-		require.Equal(t, upgrade.DefaultPodReadyTimeout, rollingReadinessDeadline(cluster))
+		require.Equal(t, int64(replicas)*20*60, readinessSeconds(replicas, 0, probes))
+		require.Equal(t, int64(upgrade.DefaultPodReadyTimeout/time.Second), readinessSeconds(replicas, 0, nil))
 	}
-	cluster := &api.OpenBaoCluster{Spec: api.OpenBaoClusterSpec{
-		Replicas: 3, ReadReplicas: &api.ReadReplicaConfig{Replicas: 2},
-		Probes: &api.ProbeConfig{Startup: &api.StartupProbeConfig{FailureThreshold: 180}},
-	}}
-	require.Equal(t, 100*time.Minute, rollingReadinessDeadline(cluster), "read replicas also restart before voters")
-	cluster = &api.OpenBaoCluster{Spec: api.OpenBaoClusterSpec{
-		Replicas: math.MaxInt32,
-		Probes:   &api.ProbeConfig{Startup: &api.StartupProbeConfig{FailureThreshold: 720}},
-	}}
-	require.Equal(t, time.Duration(upgrade.MaxRollingReadinessSeconds)*time.Second, rollingReadinessDeadline(cluster))
+	require.Equal(t, int64(100*60), readinessSeconds(3, 2, probes), "read replicas also restart before voters")
+	probes.Startup.FailureThreshold = 720
+	require.Equal(t, upgrade.MaxRollingReadinessSeconds, readinessSeconds(math.MaxInt32, 0, probes))
+	require.Equal(t, time.Duration(upgrade.MaxRollingReadinessSeconds)*time.Second,
+		rollingReadinessDeadline(&api.RollingUpgradeInputs{ReadinessSeconds: math.MaxInt64}))
 }
