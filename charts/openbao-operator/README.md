@@ -23,6 +23,17 @@ The source chart keeps the previous release version until release preparation. F
 use a verified edge chart or set the manager and helper images to matching candidate builds.
 For 0.5.1 and earlier, use the artifacts published under `dc-tec` for the installed release.
 
+## Try the chart examples
+
+The Artifact Hub examples assume multi-tenant mode. Create `openbao-demo` first and verify that the
+`OpenBaoTenant` in `openbao-operator-system` grants the controller access there. Create the
+`dev-cluster-client` ServiceAccount in `openbao-demo` before creating `dev-cluster`. Follow
+[Create the first cluster](https://docs.kubebao.org/next/docs/get-started/create-cluster/) for the client
+login, expected policies and cleanup. The example uses `Retain`. Deleting the cluster leaves recovery material.
+
+For a dedicated operator, skip `OpenBaoTenant`. Set both the cluster namespace and the ServiceAccount
+namespace in `bound_subject` to the watched namespace. Use the manual for the operator version you installed.
+
 ## Common Configuration
 
 The examples below are Helm values fragments. Merge the settings you need into `operator-values.yaml` and use that

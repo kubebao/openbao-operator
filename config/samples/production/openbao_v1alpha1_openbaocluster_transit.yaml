@@ -1,16 +1,8 @@
-# OpenBaoCluster with Transit Auto-Unseal
-#
-# This example demonstrates using OpenBao's Transit Secret Engine for auto-unseal.
-# This is useful when you want to use an existing OpenBao cluster as the root of trust
-# for sealing/unsealing another OpenBao cluster.
-#
-# Prerequisites:
-# - An existing OpenBao cluster (infra-bao) with Transit secret engine enabled
-# - A transit key created in the infra-bao cluster
-# - A token with encrypt/decrypt permissions on the transit key
-# - TLS certificates for connecting to infra-bao (if using HTTPS)
-#
-# See: https://openbao.org/docs/configuration/seal/transit/
+# Transit seal configuration example. Prepare an independent Transit service,
+# its original key, verified HTTPS, and a scoped token before creating the cluster.
+# Supply the workload TLS Secrets, network rules and a tested human identity.
+# Replace the example JWT settings and narrow the administrator policy.
+# See website/content/docs/configure/unseal.md and config/samples/README.md.
 apiVersion: kubebao.org/v1alpha1
 kind: OpenBaoCluster
 metadata:
@@ -56,11 +48,7 @@ spec:
       # tlsClientKey: "/etc/bao/seal-creds/client.key"
       # Optional: SNI server name
       # tlsServerName: "infra-bao.example.com"
-      # Optional: Skip TLS verification (NOT RECOMMENDED for production)
-      # tlsSkipVerify: false
-    # Token for authenticating to infra-bao
-    # It is STRONGLY recommended to use CredentialsSecretRef instead of setting token directly
-    # The token should be an orphan token with encrypt/decrypt permissions on the transit key
+    # Mount the token and trusted CA from the workload namespace.
     credentialsSecretRef:
       name: transit-seal-token
   # Self-initialization (required for Hardened profile)
@@ -111,12 +99,8 @@ spec:
 # kind: Secret
 # metadata:
 #   name: transit-seal-token
-#   namespace: openbaocluster-transit
+#   namespace: <workload-namespace>
 # type: Opaque
 # stringData:
-#   token: "s.Qf1s5zigZ4OX6akYjQXJC1jY"
-#   # Optional: CA certificate for TLS verification
-#   # ca.crt: |
-#   #   -----BEGIN CERTIFICATE-----
-#   #   ...
-#   #   -----END CERTIFICATE-----
+#   token: <scoped-transit-token>
+#   ca.crt: <trusted-Transit-CA-bundle>

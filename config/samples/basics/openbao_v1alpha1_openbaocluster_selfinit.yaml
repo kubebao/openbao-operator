@@ -6,7 +6,7 @@
 # - The root token is automatically revoked after initialization (not stored)
 # - Initial configuration (audit devices, auth methods, etc.) is applied during init
 #
-# Requires OpenBao v2.4.0 or later.
+# Initial requests run only once. Bind the actual namespace before creating the cluster.
 # See: https://openbao.org/docs/configuration/self-init/
 apiVersion: kubebao.org/v1alpha1
 kind: OpenBaoCluster
@@ -17,7 +17,7 @@ metadata:
   name: openbaocluster-selfinit
 spec:
   controllerJWTMode: Target
-  version: "2.4.4"
+  version: "2.7.4"
   replicas: 3
   profile: Development
   tls:
@@ -44,7 +44,7 @@ spec:
         path: sys/policies/acl/sample-read
         policy:
           policy: |
-            path "sys/health" {
+            path "auth/token/lookup-self" {
               capabilities = ["read"]
             }
       # Bind a dedicated ServiceAccount to the JWT mount created by selfInit.oidc.
@@ -61,6 +61,8 @@ spec:
           token_policies:
             - sample-read
           token_no_default_policy: true
+          token_ttl: 10m
+          token_max_ttl: 10m
 ---
 apiVersion: v1
 kind: ServiceAccount

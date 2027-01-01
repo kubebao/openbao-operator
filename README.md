@@ -35,6 +35,10 @@ and verify a client login. For production, review the
 [readiness checklist](https://docs.kubebao.org/docs/operate/production-readiness/) before choosing the
 seal, TLS issuer and recovery path.
 
+For this checkout, use the [unreleased operator handbook](https://docs.kubebao.org/next/docs/).
+If you run an existing installation, [assess the upgrade](website/content/docs/operate/upgrade-assessment.md)
+before changing the CRDs or controller.
+
 For the stable release, see [Upgrade the operator](https://docs.kubebao.org/docs/operate/upgrade-operator/)
 and [Uninstall the operator](https://docs.kubebao.org/docs/get-started/install/#uninstall-the-operator).
 
@@ -44,7 +48,7 @@ Full documentation is available at **[docs.kubebao.org](https://docs.kubebao.org
 
 | | |
 | :---: | :---: |
-| [![User Guide](https://img.shields.io/badge/User_Guide-007EC6?style=for-the-badge&logo=readthedocs&logoColor=white)](https://docs.kubebao.org/docs/get-started) | [![Architecture](https://img.shields.io/badge/Architecture-326CE5?style=for-the-badge&logo=kubernetes&logoColor=white)](https://docs.kubebao.org/docs/architecture) |
+| [![User Guide](https://img.shields.io/badge/User_Guide-007EC6?style=for-the-badge&logo=readthedocs&logoColor=white)](https://docs.kubebao.org/docs/get-started) | [![Architecture](https://img.shields.io/badge/Architecture-326CE5?style=for-the-badge&logo=kubernetes&logoColor=white)](https://docs.kubebao.org/contribute/architecture/) |
 | **Installation, Operations, Day-2 Tasks** | **Component Design, Boundaries, Flows** |
 | [![Security](https://img.shields.io/badge/Security-000000?style=for-the-badge&logo=imou&logoColor=white)](https://docs.kubebao.org/docs/security) | [![Contributing](https://img.shields.io/badge/Contributing-181717?style=for-the-badge&logo=github&logoColor=white)](https://docs.kubebao.org/contribute) |
 | **Threat Model, Hardening, RBAC** | **Dev Setup, Coding Standards, Release** |
@@ -59,7 +63,7 @@ The full example selects `DeleteAll`. Deleting that cluster can destroy its loca
 Recommended entry points:
 
 - [Deployment Decision Guide](https://docs.kubebao.org/docs/get-started/deployment-model/)
-- [Operator Invariants](https://docs.kubebao.org/docs/architecture/invariants-and-boundaries/)
+- [Operator Invariants](https://docs.kubebao.org/contribute/architecture/invariants-and-boundaries/)
 - [Production Checklist](https://docs.kubebao.org/docs/operate/production-readiness/)
 
 ## Compatibility
