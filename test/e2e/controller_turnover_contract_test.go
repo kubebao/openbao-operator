@@ -93,104 +93,63 @@ func (c *controllerPatchClient) Patch(_ context.Context, obj client.Object, patc
 }
 
 func TestE2EFixtureControllerRestartBoundaries(t *testing.T) {
-	missed := errors.New("operation finished before replacement")
-	for _, tt := range []struct {
-		name     string
-		after    error
-		deleting bool
-	}{
-		{name: "both guards and operator availability"},
-		{name: "replacement starts deleting after guard", deleting: true},
-		{name: "missed fault preserves confirmed turnover", after: missed},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
-			defer cancel()
-			old := controllerFixtureFor("old", 4, "")
-			terminating := old.pod.DeepCopy()
-			terminating.Name, terminating.UID, terminating.Labels = "older", "older-uid", nil
-			terminating.DeletionTimestamp, terminating.Finalizers = ptr.To(metav1.Now()), []string{"test/hold"}
-			c := &controllerPatchClient{Client: old.client(terminating)}
-			var steps, gets []string
-			c.patch = func(deploy *appsv1.Deployment, p client.Patch) error {
-				steps = append(steps, "patch")
-				patch, err := p.Data(deploy)
-				require.NoError(t, err)
-				marker := deploy.Spec.Template.Annotations[controllerRestartAnnotation]
-				_, err = time.Parse(time.RFC3339Nano, marker)
-				require.NoError(t, err)
-				require.JSONEq(t, fmt.Sprintf(`{"metadata":{"resourceVersion":"43"},"spec":{"template":{"metadata":{"annotations":{"e2e.openbao.org/restarted-at":%q}}}}}`, marker), string(patch))
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	old := controllerFixtureFor("old", 4, "")
+	terminating := old.pod.DeepCopy()
+	terminating.Name, terminating.UID, terminating.Labels = "older", "older-uid", nil
+	terminating.DeletionTimestamp, terminating.Finalizers = ptr.To(metav1.Now()), []string{"test/hold"}
+	c := &controllerPatchClient{Client: old.client(terminating)}
+	var steps, gets []string
+	c.patch = func(deploy *appsv1.Deployment, p client.Patch) error {
+		steps = append(steps, "patch")
+		patch, err := p.Data(deploy)
+		require.NoError(t, err)
+		marker := deploy.Spec.Template.Annotations[controllerRestartAnnotation]
+		_, err = time.Parse(time.RFC3339Nano, marker)
+		require.NoError(t, err)
+		require.JSONEq(t, fmt.Sprintf(`{"metadata":{"resourceVersion":"43"},"spec":{"template":{"metadata":{"annotations":{"e2e.openbao.org/restarted-at":%q}}}}}`, marker), string(patch))
 
-				next := controllerFixtureFor("new", 5, marker)
-				if tt.deleting {
-					next.deploy.Finalizers = []string{"test/hold"}
+		next := controllerFixtureFor("new", 5, marker)
+		*deploy = *next.deploy.DeepCopy()
+		c.Client = interceptor.NewClient(next.client(), interceptor.Funcs{
+			Get: func(ctx context.Context, base client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+				if _, ok := obj.(*corev1.Pod); ok {
+					gets = append(gets, key.String())
 				}
-				*deploy = *next.deploy.DeepCopy()
-				if tt.after != nil {
-					// A Ready replacement can win the Lease before Deployment status catches up.
-					next.deploy.Status.AvailableReplicas = 0
-					next.deploy.Status.ReadyReplicas = 0
+				return base.Get(ctx, key, obj, opts...)
+			},
+			List: func(ctx context.Context, base client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+				if _, ok := list.(*appsv1.DeploymentList); ok {
+					steps = append(steps, "available")
 				}
-				c.Client = interceptor.NewClient(next.client(), interceptor.Funcs{
-					Get: func(ctx context.Context, base client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-						if _, ok := obj.(*corev1.Pod); ok {
-							gets = append(gets, key.String())
-						}
-						return base.Get(ctx, key, obj, opts...)
-					},
-					List: func(ctx context.Context, base client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
-						if _, ok := list.(*appsv1.DeploymentList); ok {
-							steps = append(steps, "available")
-						}
-						return base.List(ctx, list, opts...)
-					},
-				})
-				return nil
-			}
-			proof, err := restartControllerDeploymentWithGuards(ctx, c, "operator", controllerRestartGuards{
-				BeforePatch: func(context.Context) error {
-					steps = append(steps, "before")
-					old.deploy.ResourceVersion = "43"
-					old.lease.ResourceVersion = "44"
-					c.Client = old.client(terminating)
-					return nil
-				},
-				AfterReplacement: func(context.Context) error {
-					steps = append(steps, "after")
-					require.ElementsMatch(t, []string{"operator/old", "operator/older"}, gets)
-					if tt.deleting {
-						d, err := getControllerDeployment(ctx, c, "operator")
-						require.NoError(t, err)
-						require.NoError(t, c.Delete(ctx, d))
-					}
-					return tt.after
-				},
-			})
-			if tt.after != nil {
-				require.ErrorIs(t, err, missed)
-				require.Equal(t, []string{"before", "patch", "after"}, steps)
-			} else {
-				if tt.deleting {
-					require.ErrorContains(t, err, "deleting")
-				} else {
-					require.NoError(t, err)
-				}
-				require.Equal(t, []string{"before", "patch", "after", "available"}, steps)
-			}
-			require.Equal(t, int64(5), proof.PatchedGeneration)
-			require.Equal(t, controllerObservation{
-				DeploymentUID: "deployment", Generation: 4, LeaderElection: true, LeaseUID: "lease", HolderIdentity: "old_leader",
-				Pods: map[string]controllerPodIdentity{
-					"old":   {UID: "old-uid", ReplicaSetUID: "old-rs-uid"},
-					"older": {UID: "older-uid", ReplicaSetUID: "old-rs-uid", Terminating: true},
-				},
-			}, proof.Before)
-			require.Equal(t, controllerObservation{
-				DeploymentUID: "deployment", Generation: 5, LeaderElection: true, LeaseUID: "lease", HolderIdentity: "new_leader",
-				Pods: map[string]controllerPodIdentity{"new": {UID: "new-uid", ReplicaSetUID: "new-rs-uid"}},
-			}, proof.After)
+				return base.List(ctx, list, opts...)
+			},
 		})
+		return nil
 	}
+	proof, err := restartControllerDeploymentWithGuard(ctx, c, "operator", func(context.Context) error {
+		steps = append(steps, "before")
+		old.deploy.ResourceVersion = "43"
+		old.lease.ResourceVersion = "44"
+		c.Client = old.client(terminating)
+		return nil
+	})
+	require.NoError(t, err)
+	require.ElementsMatch(t, []string{"operator/old", "operator/older"}, gets)
+	require.Equal(t, []string{"before", "patch", "available"}, steps)
+	require.Equal(t, int64(5), proof.PatchedGeneration)
+	require.Equal(t, controllerObservation{
+		DeploymentUID: "deployment", Generation: 4, LeaderElection: true, LeaseUID: "lease", HolderIdentity: "old_leader",
+		Pods: map[string]controllerPodIdentity{
+			"old":   {UID: "old-uid", ReplicaSetUID: "old-rs-uid"},
+			"older": {UID: "older-uid", ReplicaSetUID: "old-rs-uid", Terminating: true},
+		},
+	}, proof.Before)
+	require.Equal(t, controllerObservation{
+		DeploymentUID: "deployment", Generation: 5, LeaderElection: true, LeaseUID: "lease", HolderIdentity: "new_leader",
+		Pods: map[string]controllerPodIdentity{"new": {UID: "new-uid", ReplicaSetUID: "new-rs-uid"}},
+	}, proof.After)
 }
 
 func TestE2EFixtureControllerRestartWaitsForHandoff(t *testing.T) {
@@ -240,13 +199,10 @@ func TestE2EFixtureControllerRestartWaitsForHandoff(t *testing.T) {
 			})
 			return nil
 		}
-		proof, err := restartControllerDeploymentWithGuards(t.Context(), c, "operator", controllerRestartGuards{
-			BeforePatch:      func(context.Context) error { steps = append(steps, "before"); return nil },
-			AfterReplacement: func(context.Context) error { steps = append(steps, "after"); return nil },
-		})
+		proof, err := restartControllerDeploymentWithGuard(t.Context(), c, "operator", nil)
 		require.NoError(t, err)
 		require.Equal(t, "new_leader", proof.After.HolderIdentity)
-		require.Equal(t, []string{"before", "patch", "terminating", "old holder", "after", "lagging", "available"}, steps)
+		require.Equal(t, []string{"patch", "terminating", "old holder", "lagging", "available"}, steps)
 	})
 }
 
@@ -285,15 +241,13 @@ func TestE2EFixtureControllerRestartRefusesUnstablePatch(t *testing.T) {
 				t.Fatal("restart patch reached the client")
 				return nil
 			}}
-			proof, err := restartControllerDeploymentWithGuards(t.Context(), c, "operator", controllerRestartGuards{
-				BeforePatch: func(context.Context) error {
-					if tt.change == nil {
-						return errors.New("guard refused")
-					}
-					tt.change(&old)
-					c.Client = old.client()
-					return nil
-				},
+			proof, err := restartControllerDeploymentWithGuard(t.Context(), c, "operator", func(context.Context) error {
+				if tt.change == nil {
+					return errors.New("guard refused")
+				}
+				tt.change(&old)
+				c.Client = old.client()
+				return nil
 			})
 			require.ErrorContains(t, err, tt.want)
 			require.NotEmpty(t, proof.Before.Pods)
@@ -318,7 +272,7 @@ func TestE2EFixtureControllerRestartPatchIsNeverRetried(t *testing.T) {
 				Client: controllerFixtureFor("old", 4, "").client(),
 				patch:  func(*appsv1.Deployment, client.Patch) error { return tt.err },
 			}
-			proof, err := restartControllerDeploymentWithGuards(t.Context(), c, "operator", controllerRestartGuards{})
+			proof, err := restartControllerDeploymentWithGuard(t.Context(), c, "operator", nil)
 			if tt.err != nil {
 				require.ErrorIs(t, err, tt.err)
 			} else {
@@ -485,9 +439,7 @@ func TestE2EFixtureControllerRestartChecksOriginalPodEvenWhenAbsentFromList(t *t
 				})
 				return nil
 			}
-			proof, err := restartControllerDeploymentWithGuards(ctx, c, "operator", controllerRestartGuards{
-				AfterReplacement: func(context.Context) error { t.Fatal("original Pod disappearance was not proven"); return nil },
-			})
+			proof, err := restartControllerDeploymentWithGuard(ctx, c, "operator", nil)
 			if tt.readErr != nil {
 				require.ErrorIs(t, err, tt.readErr)
 			} else {

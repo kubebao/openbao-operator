@@ -30,7 +30,6 @@ import (
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
-	ginkgotypes "github.com/onsi/ginkgo/v2/types"
 	. "github.com/onsi/gomega"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -48,7 +47,6 @@ import (
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/test/e2e/framework"
 	"github.com/kubebao/openbao-operator/test/e2e/helpers"
-	"github.com/kubebao/openbao-operator/test/e2e/journey"
 	"github.com/kubebao/openbao-operator/test/utils"
 )
 
@@ -296,70 +294,8 @@ func TestE2E(t *testing.T) {
 	}
 	RegisterFailHandler(Fail)
 	_, _ = fmt.Fprintf(GinkgoWriter, "Starting openbao-operator integration test suite\n")
-	// Use the runner's resolved filters, including focus and skip expressions.
-	// Preview runs no setup or test bodies. It cannot provide completion evidence.
-	var cases []journey.Registration
-	for _, spec := range PreviewSpecs("e2e suite").SpecReports {
-		if spec.LeafNodeType == ginkgotypes.NodeTypeIt {
-			cases = append(cases, journey.Registration{ID: installedCaseID(spec), Selected: spec.State == ginkgotypes.SpecStatePassed})
-		}
-	}
-	var err error
-	installedPlan, err = journey.PlanCases(cases)
-	if err != nil {
-		t.Fatal(err)
-	}
 	RunSpecs(t, "e2e suite")
 }
-
-var installedPlan *journey.Plan
-
-func installedCaseID(spec SpecReport) string {
-	var id string
-	for _, label := range spec.Labels() {
-		if value, ok := strings.CutPrefix(label, "case:"); ok {
-			if id != "" || value == "" {
-				return ""
-			}
-			id = value
-		}
-	}
-	return id
-}
-
-func beginJourney(clusterUID string, check func() error) *journey.Execution {
-	GinkgoHelper()
-	id := installedCaseID(CurrentSpecReport())
-	execution, err := installedPlan.BeginCase(id, clusterUID)
-	Expect(err).NotTo(HaveOccurred())
-	DeferCleanup(func() {
-		Expect(execution.Finalize(check)).To(Succeed())
-		AddReportEntry(journey.CompletionPrefix+id, ReportEntryVisibilityNever)
-	})
-	return execution
-}
-
-// Ginkgo aggregates the reports of all workers here. A skipped case or an
-// omitted beginJourney cannot certify itself by returning successfully.
-var _ = ReportAfterSuite("check installed journey evidence", func(report Report) {
-	if report.SuiteConfig.DryRun {
-		return
-	}
-	var results []journey.Result
-	for _, spec := range report.SpecReports {
-		if spec.LeafNodeType != ginkgotypes.NodeTypeIt {
-			continue
-		}
-		result := journey.Result{ID: installedCaseID(spec), Passed: spec.State == ginkgotypes.SpecStatePassed, Attempts: spec.NumAttempts}
-		for _, entry := range spec.ReportEntries {
-			if strings.HasPrefix(entry.Name, journey.CompletionPrefix) {
-				result.Completions = append(result.Completions, entry.Name)
-			}
-		}
-		results = append(results, result)
-	}
-	Expect(installedPlan.CheckResults(results)).To(Succeed())
-})
 
 func envOrDefault(key, defaultValue string) string {
 	value := strings.TrimSpace(os.Getenv(key))

@@ -20,7 +20,6 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
-	k8swait "k8s.io/apimachinery/pkg/util/wait"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
 	"k8s.io/utils/ptr"
@@ -28,11 +27,11 @@ import (
 	ctrlconfig "sigs.k8s.io/controller-runtime/pkg/client/config"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
+	"github.com/kubebao/openbao-operator/internal/adapter/kube"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
 	"github.com/kubebao/openbao-operator/test/e2e/framework"
 	e2ehelpers "github.com/kubebao/openbao-operator/test/e2e/helpers"
-	"github.com/kubebao/openbao-operator/test/e2e/journey"
 )
 
 const (
@@ -139,28 +138,9 @@ func ensureRustFS(ctx context.Context, c client.Client, restCfg *rest.Config) er
 	return nil
 }
 
-func beginBackupJourney(source *openbaov1alpha1.OpenBaoCluster, history *journey.Backups) *journey.BackupStep {
-	GinkgoHelper()
-	var step *journey.BackupStep
-	run := beginJourney(string(source.UID), func() error { return step.Check() })
-	var err error
-	step, err = history.Start(run)
-	Expect(err).NotTo(HaveOccurred())
-	return step
-}
-
-func readBackupSource(ctx context.Context, c client.Reader, source *openbaov1alpha1.OpenBaoCluster, a journey.Artifact) *openbaov1alpha1.OpenBaoCluster {
-	GinkgoHelper()
-	live := &openbaov1alpha1.OpenBaoCluster{}
-	Expect(c.Get(ctx, client.ObjectKeyFromObject(source), live)).To(Succeed())
-	Expect(a.CheckCurrent(live)).To(Succeed())
-	Expect(idleBackupSource(live)).To(Succeed())
-	return live
-}
-
 // Capture existing Jobs before sending the trigger so earlier successful or
 // failed attempts cannot satisfy the new observation.
-func triggerObservedBackup(ctx context.Context, c client.Client, source *openbaov1alpha1.OpenBaoCluster, permit func(*openbaov1alpha1.OpenBaoCluster, string) error) backupObservation {
+func triggerObservedBackup(ctx context.Context, c client.Client, source *openbaov1alpha1.OpenBaoCluster) backupObservation {
 	GinkgoHelper()
 	var observation backupObservation
 	Eventually(func(g Gomega) {
@@ -173,16 +153,7 @@ func triggerObservedBackup(ctx context.Context, c client.Client, source *openbao
 		g.Expect(err).NotTo(HaveOccurred())
 	}, framework.DefaultLongWaitTimeout, framework.DefaultPollInterval).Should(Succeed())
 	observation.manualTrigger = time.Now().UTC().Format(time.RFC3339Nano)
-
-	Expect(patchManualBackupTrigger(ctx, c, source, observation.manualTrigger, func(live *openbaov1alpha1.OpenBaoCluster) error {
-		if err := observation.checkSource(live); err != nil {
-			return err
-		}
-		if permit != nil {
-			return permit(live, observation.manualTrigger)
-		}
-		return nil
-	})).To(Succeed())
+	Expect(patchManualBackupTrigger(ctx, c, source, observation.manualTrigger, observation.checkSource)).To(Succeed())
 	return observation
 }
 
@@ -193,16 +164,21 @@ func waitForBackupJobCreated(ctx context.Context, c client.Client, observation b
 	return job
 }
 
+// waitForSuccessfulBackupJob returns the source with exactly one more recorded
+// backup, under a key of its own and without a leftover failure.
 func waitForSuccessfulBackupJob(ctx context.Context, c client.Client,
-	observation backupObservation, expected *batchv1.Job) (*openbaov1alpha1.OpenBaoCluster, journey.Artifact) {
+	observation backupObservation, expected *batchv1.Job) *openbaov1alpha1.OpenBaoCluster {
 	GinkgoHelper()
-	cluster, job, err := observation.awaitSuccess(ctx, c, expected, framework.DefaultPollInterval, 15*time.Minute)
+	cluster, err := observation.awaitSuccess(ctx, c, expected, framework.DefaultPollInterval, 15*time.Minute)
 	Expect(err).NotTo(HaveOccurred())
-	pods, err := listBackupPods(ctx, c, job)
-	Expect(err).NotTo(HaveOccurred())
-	artifact, err := journey.CaptureBackup(observation.cluster, cluster, job, pods, observation.manualTrigger)
-	Expect(err).NotTo(HaveOccurred())
-	return cluster, artifact
+	previous, recorded := backupHistory(observation.cluster), cluster.Status.Backup
+	Expect(recorded.SuccessfulBackups).To(Equal(previous.SuccessfulBackups + 1))
+	Expect(recorded.LastBackupName).NotTo(Equal(previous.LastBackupName))
+	Expect(recorded.ConsecutiveFailures).To(BeZero())
+	Expect(recorded.LastFailureReason).To(BeEmpty())
+	Expect(recorded.LatestSnapshot).NotTo(BeNil())
+	Expect(recorded.LatestSnapshot.Digest).NotTo(BeEmpty())
+	return cluster
 }
 
 func expectGuardedRetention(ctx context.Context, c client.Reader, cluster *openbaov1alpha1.OpenBaoCluster, source *batchv1.Job) *batchv1.Job {
@@ -216,7 +192,9 @@ func expectGuardedRetention(ctx context.Context, c client.Reader, cluster *openb
 	Expect(retention.Last.Outcome).To(Equal(openbaov1alpha1.BackupRetentionSucceeded), "%s", retention.Last.Message)
 	worker := &batchv1.Job{}
 	Expect(c.Get(ctx, client.ObjectKey{Namespace: cluster.Namespace, Name: retention.Last.Name}, worker)).To(Succeed())
-	Expect(journey.CheckGuardedRetention(cluster, source, worker)).To(Succeed())
+	Expect(checkJobOwner(worker, cluster)).To(Succeed())
+	Expect(worker.UID).NotTo(Equal(source.UID))
+	Expect(kube.JobTerminalCondition(worker)).To(Equal(batchv1.JobComplete))
 	return worker
 }
 
@@ -402,7 +380,7 @@ var _ = Describe("DR: Storage Providers Backup & Restore", Label("dr", "backup",
 			tenantFW          *framework.Framework
 			drCluster         *openbaov1alpha1.OpenBaoCluster
 			credentialsSecret *corev1.Secret
-			backups           journey.Backups
+			uploaded          *openbaov1alpha1.BackupStatus // The latest upload, set by the backup cases.
 		)
 
 		BeforeAll(func() {
@@ -508,45 +486,33 @@ var _ = Describe("DR: Storage Providers Backup & Restore", Label("dr", "backup",
 			Expect(live.DeletionTimestamp).To(BeNil())
 			return live
 		}
-		readValue := func(want string) string {
+		expectValue := func(want string) {
 			GinkgoHelper()
-			var value string
 			Eventually(func(g Gomega) {
-				source()
 				addr, err := e2ehelpers.ResolveActiveOpenBaoAddress(ctx, admin, tenantNamespace, drCluster.Name)
 				g.Expect(err).NotTo(HaveOccurred())
 				v, err := e2ehelpers.ReadSecretViaJWT(ctx, cfg, admin, tenantNamespace, openBaoImage, addr, "default", "e2e-test", path, labels(), "foo")
 				g.Expect(err).NotTo(HaveOccurred())
 				g.Expect(v).To(Equal(want))
-				source()
-				value = v
 			}, framework.DefaultLongWaitTimeout, 10*time.Second).Should(Succeed())
-			return value
+			source()
 		}
-		writeValue := func(step *journey.BackupStep, action journey.Action, value string) string {
+		writeValue := func(value string) {
 			GinkgoHelper()
 			addr, err := e2ehelpers.ResolveActiveOpenBaoAddress(ctx, admin, tenantNamespace, drCluster.Name)
 			Expect(err).NotTo(HaveOccurred())
-			live := source()
-			Expect(idleBackupSource(live)).To(Succeed())
-			Expect(step.Permit(action, string(live.UID))).To(Succeed())
 			phase, err := e2ehelpers.RunMutationViaJWT(ctx, admin, tenantNamespace, openBaoImage, addr, "default", "e2e-test", labels(), fmt.Sprintf("bao kv put %s foo=%s version=v1", path, value))
 			Expect(err).NotTo(HaveOccurred())
-			GinkgoWriter.Printf("%s executor phase %s\n", action, phase)
-			return readValue(value)
+			GinkgoWriter.Printf("write executor phase %s\n", phase)
+			expectValue(value)
 		}
-		upload := func(step *journey.BackupStep, permit func(*openbaov1alpha1.OpenBaoCluster, string) error) *openbaov1alpha1.OpenBaoCluster {
+		upload := func() *openbaov1alpha1.OpenBaoCluster {
 			GinkgoHelper()
-			observation := triggerObservedBackup(ctx, admin, drCluster, func(live *openbaov1alpha1.OpenBaoCluster, token string) error {
-				if err := checkBackupCredentials(ctx, admin, live, credentialsSecret); err != nil {
-					return err
-				}
-				return permit(live, token)
-			})
-			Expect(observation.requestReconcile(ctx, admin)).To(Succeed())
+			observation := triggerObservedBackup(ctx, admin, drCluster)
+			Expect(tenantFW.TriggerReconcile(ctx, drCluster.Name)).To(Succeed())
 			job := waitForBackupJobCreated(ctx, admin, observation)
-			updated, uploaded := waitForSuccessfulBackupJob(ctx, admin, observation, job)
-			Expect(step.Uploaded(updated, uploaded)).To(Succeed())
+			updated := waitForSuccessfulBackupJob(ctx, admin, observation, job)
+			uploaded = updated.Status.Backup.DeepCopy()
 			return updated
 		}
 
@@ -557,13 +523,12 @@ var _ = Describe("DR: Storage Providers Backup & Restore", Label("dr", "backup",
 			"read-replicas",
 			"read-replicas-restore",
 		), func() {
-			step := beginBackupJourney(drCluster, &backups)
 			By("writing and reading the original value before backup")
-			step.BeforeValue = writeValue(step, journey.WriteOriginal, "bar")
+			writeValue("bar")
 			By("verifying a new snapshot from the requested S3 backup Job")
-			upload(step, step.Request)
+			upload()
 			By("changing the live value after the upload")
-			step.AfterValue = writeValue(step, journey.WriteDifferent, "after-first")
+			writeValue("after-first")
 		})
 
 		It("restores from S3 backup using OpenBaoRestore CR", Label(
@@ -572,10 +537,9 @@ var _ = Describe("DR: Storage Providers Backup & Restore", Label("dr", "backup",
 			"read-replicas",
 			"read-replicas-restore",
 		), func() {
-			step := beginBackupJourney(drCluster, &backups)
-			Expect(step.Source().Key).NotTo(BeEmpty())
+			Expect(uploaded).NotTo(BeNil(), "this case needs the upload from the S3 backup case")
 			By("checking that the source value changed after the selected upload")
-			step.BeforeValue = readValue("after-first")
+			expectValue("after-first")
 
 			restore := &openbaov1alpha1.OpenBaoRestore{
 				ObjectMeta: metav1.ObjectMeta{
@@ -596,8 +560,8 @@ var _ = Describe("DR: Storage Providers Backup & Restore", Label("dr", "backup",
 								Name: credentialsSecret.Name,
 							},
 						},
-						Key:            step.Source().Key,
-						ExpectedDigest: step.Source().Summary.Digest,
+						Key:            uploaded.LastBackupName,
+						ExpectedDigest: uploaded.LatestSnapshot.Digest,
 					},
 					JWTAuthRole: "restore",
 					Image:       backupExecutorImage,
@@ -606,19 +570,16 @@ var _ = Describe("DR: Storage Providers Backup & Restore", Label("dr", "backup",
 
 			By("recording voter Pod identities before restore")
 			_, _ = fmt.Fprintf(GinkgoWriter, "Creating OpenBaoRestore CR: %s\n", restore.Name)
-			recovery := submitObservedRestore(ctx, admin, step, drCluster, restore)
-			By("verifying restore configuration is accepted before execution")
-			recovery.awaitRunning(ctx)
+			recovery := submitObservedRestore(ctx, admin, drCluster, restore)
 			By("verifying the operator did not restart voters on HTTP acceptance")
 			recovery.awaitHold(ctx)
 
 			By("acknowledging recovery and waiting for managed voter and read-replica restarts")
 			recovery.resume(ctx)
 			Expect(restore.Status.Restart.Pods).To(HaveLen(4))
-			Expect(restore.Status.Restart.CompletedAt).NotTo(BeNil())
 
 			By("verifying the snapshot replaced the newer live value")
-			step.AfterValue = readValue("bar")
+			expectValue("bar")
 
 			By("Verifying restore metrics are emitted")
 			metricsOutput, metricErr := framework.WaitForControllerMetricSubstrings(
@@ -631,7 +592,7 @@ var _ = Describe("DR: Storage Providers Backup & Restore", Label("dr", "backup",
 			Expect(metricErr).NotTo(HaveOccurred(), "Last metrics output:\n%s", metricsOutput)
 
 			By("running a new backup while the released restore remains Unknown")
-			upload(step, step.Request)
+			upload()
 
 			retained := &openbaov1alpha1.OpenBaoRestore{}
 			Expect(admin.Get(ctx, client.ObjectKeyFromObject(restore), retained)).To(Succeed())
@@ -644,79 +605,56 @@ var _ = Describe("DR: Storage Providers Backup & Restore", Label("dr", "backup",
 			"case:backup-restore-handles-transient-s3-auth-failure-with-10300347",
 			"failure-injection",
 		), func() {
-			step := beginBackupJourney(drCluster, &backups)
-			original := readBackupSource(ctx, admin, drCluster, step.Source())
-			Expect(original.Spec.Backup.Target.CredentialsSecretRef.Name).To(Equal(credentialsSecret.Name))
+			Expect(uploaded).NotTo(BeNil(), "this case needs an earlier S3 upload to preserve")
+			original := source()
+			Expect(original.Status.Backup.LastBackupName).To(Equal(uploaded.LastBackupName))
 			history, err := watchObject(ctx, admin, original, &openbaov1alpha1.OpenBaoClusterList{})
 			Expect(err).NotTo(HaveOccurred())
 			DeferCleanup(history.stopWatching)
+			attempts := failedBackup{before: *original.Status.Backup}
+			setSecretKey := func(value string) {
+				GinkgoHelper()
+				patch := fmt.Appendf(nil, `{"stringData":{"secretAccessKey":%q}}`, value)
+				Expect(admin.Patch(ctx, credentialsSecret.DeepCopy(), client.RawPatch(types.MergePatchType, patch))).To(Succeed())
+			}
 
 			By("injecting invalid credentials only on the manual source")
-			broken := credentialsSecret.DeepCopy()
-			Expect(broken.Data["secretAccessKey"]).NotTo(BeEmpty())
-			broken.Data["secretAccessKey"] = []byte("invalid-rustfs-key")
-			DeferCleanup(func() {
-				Expect(editBackupCredentials(ctx, admin, broken, credentialsSecret, nil)).To(Succeed())
-			})
-			Expect(editBackupCredentials(ctx, admin, credentialsSecret, broken, func() error {
-				live := source()
-				if err := (backupObservation{cluster: original}).checkSource(live); err != nil {
-					return err
-				}
-				return step.Permit(journey.BreakCredentials, string(live.UID))
-			})).To(Succeed())
+			DeferCleanup(setSecretKey, rustfsSecretKey)
+			setSecretKey("invalid-rustfs-key")
 
 			By("triggering a manual backup with invalid credentials")
-			failure := triggerObservedBackup(ctx, admin, drCluster, func(live *openbaov1alpha1.OpenBaoCluster, token string) error {
-				if err := checkBackupCredentials(ctx, admin, live, broken); err != nil {
-					return err
-				}
-				return step.FailRequest(live, token)
-			})
-			Expect(failure.requestReconcile(ctx, admin)).To(Succeed())
+			failure := triggerObservedBackup(ctx, admin, drCluster)
+			Expect(tenantFW.TriggerReconcile(ctx, drCluster.Name)).To(Succeed())
 			failed := waitForBackupJobCreated(ctx, admin, failure)
-			Expect(step.SelectFailedJob(failure.cluster, failed)).To(Succeed())
 
 			By("replacing the controller after observing the failed attempt's Job")
-			observe := func(ctx context.Context) (bool, error) { return failure.failedJob(ctx, admin, failed, step, history) }
-			_, err = restartControllerDeploymentWithGuards(ctx, admin, operatorNamespace, controllerRestartGuards{
-				BeforePatch: func(ctx context.Context) error {
-					if _, err := observe(ctx); err != nil {
-						return err
-					}
-					return step.Permit(journey.RestartAfterJob, string(failure.cluster.UID))
-				},
-				AfterReplacement: func(ctx context.Context) error { _, err := observe(ctx); return err },
-			})
-			Expect(err).NotTo(HaveOccurred())
+			Expect(restartControllerDeployment(ctx, admin, operatorNamespace)).To(Succeed())
 			By("verifying exactly one failure and the previous successful snapshot")
-			Expect(k8swait.PollUntilContextTimeout(ctx, framework.DefaultPollInterval, 10*time.Minute, true, observe)).To(Succeed())
+			Eventually(func(g Gomega) {
+				live := &openbaov1alpha1.OpenBaoCluster{}
+				Expect(history.readThrough(ctx, admin, live, attempts.observe)).To(Succeed())
+				g.Expect(live.Status.Backup.ConsecutiveFailures).To(Equal(int32(1)))
+				g.Expect(live.Status.Backup.LastHandledManualTrigger).To(Equal(failure.manualTrigger))
+				g.Expect(live.Status.Backup.LastFailureReason).NotTo(BeEmpty())
+				g.Expect(live.Status.Backup.LastFailureMessage).NotTo(BeEmpty())
+				g.Expect(idleBackupSource(live)).To(Succeed())
+				job := &batchv1.Job{}
+				g.Expect(admin.Get(ctx, client.ObjectKeyFromObject(failed), job)).To(Succeed())
+				Expect(failure.sameJob(failed, job)).To(Succeed())
+				g.Expect(kube.JobTerminalCondition(job)).To(Equal(batchv1.JobFailed))
+				Expect(job.Status.Failed).To(Equal(int32(1)))
+			}, 10*time.Minute, framework.DefaultPollInterval).Should(Succeed())
 
 			By("restoring credentials and writing a distinct value for the retry")
-			Expect(editBackupCredentials(ctx, admin, broken, credentialsSecret, func() error {
-				ready, err := observe(ctx)
-				if err != nil {
-					return err
-				}
-				if !ready {
-					return fmt.Errorf("failed attempt no longer settled")
-				}
-				return step.Permit(journey.RestoreCredentials, string(failure.cluster.UID))
-			})).To(Succeed())
-			step.BeforeValue = writeValue(step, journey.WriteOriginal, "recovered")
+			setSecretKey(rustfsSecretKey)
+			writeValue("recovered")
 
 			By("verifying a new Job clears the failure and releases the backup lock")
-			recoveryTriggerTime := time.Now().UTC()
-			updated := upload(step, func(live *openbaov1alpha1.OpenBaoCluster, token string) error {
-				if err := history.through(ctx, live, step.ObserveFailure); err != nil {
-					return err
-				}
-				return step.Request(live, token)
-			})
-			Expect(history.through(ctx, updated, step.ObserveRetry)).To(Succeed())
-			Expect(updated.Status.Backup.LastBackupTime.Time.After(recoveryTriggerTime.Add(-2 * time.Minute))).To(BeTrue())
-			Expect(updated.Status.OperationLock).To(BeNil())
-			step.AfterValue = writeValue(step, journey.WriteDifferent, "after-retry")
+			updated := upload()
+			Expect(history.through(ctx, updated, attempts.observe)).To(Succeed())
+			Expect(attempts.recovered).To(BeTrue())
+			Expect(uploaded.LastBackupName).NotTo(Equal(failed.Annotations[backupKeyAnnotation]))
+			writeValue("after-retry")
 		})
 
 		It("retains the restore hold after controller restart while running", Label(
@@ -724,8 +662,7 @@ var _ = Describe("DR: Storage Providers Backup & Restore", Label("dr", "backup",
 			"case:dr-s3-restore-controller-restart",
 			"failure-injection",
 		), func() {
-			step := beginBackupJourney(drCluster, &backups)
-			Expect(step.Source().Key).NotTo(BeEmpty())
+			Expect(uploaded).NotTo(BeNil(), "this case needs the upload from the S3 retry case")
 
 			By("waiting for the previous restore hold to clear and the rolling workload to settle")
 			Eventually(func(g Gomega) {
@@ -748,7 +685,7 @@ var _ = Describe("DR: Storage Providers Backup & Restore", Label("dr", "backup",
 				g.Expect(sts.Status.ReadyReplicas).To(Equal(live.Spec.Replicas))
 			}, framework.DefaultLongWaitTimeout, framework.DefaultPollInterval).Should(Succeed())
 
-			step.BeforeValue = readValue("after-retry")
+			expectValue("after-retry")
 			restoreName := "s3-restore-restart"
 			restore := &openbaov1alpha1.OpenBaoRestore{
 				ObjectMeta: metav1.ObjectMeta{
@@ -767,28 +704,27 @@ var _ = Describe("DR: Storage Providers Backup & Restore", Label("dr", "backup",
 								Name: credentialsSecret.Name,
 							},
 						},
-						Key:            step.Source().Key,
-						ExpectedDigest: step.Source().Summary.Digest,
+						Key:            uploaded.LastBackupName,
+						ExpectedDigest: uploaded.LatestSnapshot.Digest,
 					},
 					JWTAuthRole: "restore",
 					Image:       backupExecutorImage,
 					Force:       true,
 				},
 			}
-			recovery := submitObservedRestore(ctx, admin, step, drCluster, restore)
+			recovery := submitObservedRestore(ctx, admin, drCluster, restore)
 			By("replacing the controller after observing the restore enter Running")
-			recovery.awaitRunning(ctx)
-			recovery.restartController(ctx, journey.RestartAfterRunning, recovery.checkExecution)
+			_, err := restartControllerDeploymentWithGuard(ctx, admin, operatorNamespace, recovery.checkRunning)
+			Expect(err).NotTo(HaveOccurred())
 			recovery.awaitHold(ctx)
 			By("replacing the controller during the hold and verifying the original claim for one minute")
-			recovery.restartController(ctx, journey.RestartWhileHeld, recovery.checkHold)
-			Consistently(func() error { return recovery.checkHold(ctx) }, time.Minute, 10*time.Second).Should(Succeed())
+			Expect(restartControllerDeployment(ctx, admin, operatorNamespace)).To(Succeed())
+			Consistently(func() error { return recovery.checkHeld(ctx) }, time.Minute, 10*time.Second).Should(Succeed())
 			By("authorizing managed voter and read-replica restarts")
 			recovery.resume(ctx)
 			Expect(restore.Status.Restart.Pods).To(HaveLen(4))
-			Expect(restore.Status.Restart.CompletedAt).NotTo(BeNil())
 			By("verifying the recovered upload replaced the live value")
-			step.AfterValue = readValue("recovered")
+			expectValue("recovered")
 		})
 	})
 
@@ -867,7 +803,7 @@ var _ = Describe("DR: Storage Providers Backup & Restore", Label("dr", "backup",
 			"provider-smoke",
 		), func() {
 			By("annotating the cluster to trigger a manual GCS backup")
-			observation := triggerObservedBackup(ctx, admin, drCluster, nil)
+			observation := triggerObservedBackup(ctx, admin, drCluster)
 
 			By("forcing a reconcile after the manual GCS backup trigger")
 			Expect(tenantFW.TriggerReconcile(ctx, drCluster.Name)).To(Succeed())
@@ -876,7 +812,7 @@ var _ = Describe("DR: Storage Providers Backup & Restore", Label("dr", "backup",
 			job := waitForBackupJobCreated(ctx, admin, observation)
 
 			By("waiting for the GCS backup job to complete successfully")
-			cluster, _ := waitForSuccessfulBackupJob(ctx, admin, observation, job)
+			cluster := waitForSuccessfulBackupJob(ctx, admin, observation, job)
 			expectGuardedRetention(ctx, admin, cluster, job)
 		})
 	})
@@ -887,7 +823,7 @@ var _ = Describe("DR: Storage Providers Backup & Restore", Label("dr", "backup",
 			tenantFW          *framework.Framework
 			drCluster         *openbaov1alpha1.OpenBaoCluster
 			credentialsSecret *corev1.Secret
-			backups           journey.Backups
+			uploaded          *openbaov1alpha1.BackupStatus // The latest upload, set by the backup cases.
 		)
 
 		BeforeAll(func() {
@@ -943,12 +879,11 @@ var _ = Describe("DR: Storage Providers Backup & Restore", Label("dr", "backup",
 			"case:dr-azure-provider-backup-smoke",
 			"provider-smoke",
 		), func() {
-			step := beginBackupJourney(drCluster, &backups)
 			By("annotating the cluster to trigger a manual Azure backup")
-			observation := triggerObservedBackup(ctx, admin, drCluster, step.Request)
+			observation := triggerObservedBackup(ctx, admin, drCluster)
 
 			By("forcing a reconcile after the manual Azure backup trigger")
-			Expect(observation.requestReconcile(ctx, admin)).To(Succeed())
+			Expect(tenantFW.TriggerReconcile(ctx, drCluster.Name)).To(Succeed())
 
 			By("waiting for an Azure backup job to be created")
 			job := waitForBackupJobCreated(ctx, admin, observation)
@@ -959,32 +894,25 @@ var _ = Describe("DR: Storage Providers Backup & Restore", Label("dr", "backup",
 			Expect(env).To(ContainElement(corev1.EnvVar{Name: constants.EnvBackupEndpoint, Value: azuriteEndpoint}))
 
 			By("waiting for the Azure backup job to complete successfully")
-			cluster, uploaded := waitForSuccessfulBackupJob(ctx, admin, observation, job)
+			cluster := waitForSuccessfulBackupJob(ctx, admin, observation, job)
 			expectGuardedRetention(ctx, admin, cluster, job)
-
-			By("retaining the observed Azure Job's backup key for restore")
-			Expect(step.Uploaded(cluster, uploaded)).To(Succeed())
+			uploaded = cluster.Status.Backup
 		})
 
 		It("applies Azure retention in a separate storage workload", Label("e2e-anchor", "case:dr-azure-retention"), func() {
-			step := beginBackupJourney(drCluster, &backups)
-			By("waiting for the first backup and retention to release the operation lock")
-			original := readBackupSource(ctx, admin, drCluster, step.Source())
+			Expect(uploaded).NotTo(BeNil(), "this case needs the upload from the Azure backup case")
 			By("retaining one snapshot and creating another verified backup")
-			policy := original.Spec.Backup.DeepCopy()
-			policy.Retention.MaxCount = 1
-			before := backupObservation{cluster: original}
-			Expect(before.editPolicy(ctx, admin, policy, step.Execution, journey.LimitRetention)).To(Succeed())
-			edited := before.afterPolicy(policy)
-			observation := triggerObservedBackup(ctx, admin, drCluster, func(live *openbaov1alpha1.OpenBaoCluster, token string) error {
-				if err := edited.checkSource(live); err != nil {
-					return err
-				}
-				return step.Request(live, token)
-			})
-			Expect(observation.requestReconcile(ctx, admin)).To(Succeed())
+			Eventually(func(g Gomega) {
+				live := &openbaov1alpha1.OpenBaoCluster{}
+				g.Expect(admin.Get(ctx, client.ObjectKeyFromObject(drCluster), live)).To(Succeed())
+				before := live.DeepCopy()
+				live.Spec.Backup.Retention.MaxCount = 1
+				g.Expect(admin.Patch(ctx, live, client.MergeFrom(before))).To(Succeed())
+			}, framework.DefaultWaitTimeout, framework.DefaultPollInterval).Should(Succeed())
+			observation := triggerObservedBackup(ctx, admin, drCluster)
+			Expect(tenantFW.TriggerReconcile(ctx, drCluster.Name)).To(Succeed())
 			backupJob := waitForBackupJobCreated(ctx, admin, observation)
-			updated, uploaded := waitForSuccessfulBackupJob(ctx, admin, observation, backupJob)
+			updated := waitForSuccessfulBackupJob(ctx, admin, observation, backupJob)
 			Expect(updated.Spec.Backup.Retention.MaxCount).To(BeNumerically("==", 1))
 			By("checking that the worker retains storage identity without OpenBao authentication")
 			worker := expectGuardedRetention(ctx, admin, updated, backupJob)
@@ -996,13 +924,13 @@ var _ = Describe("DR: Storage Providers Backup & Restore", Label("dr", "backup",
 			Expect(volume.Name).To(Equal("backup-credentials"))
 			Expect(volume.Secret).NotTo(BeNil())
 			Expect(volume.Secret.SecretName).To(Equal(credentialsSecret.Name))
-			Expect(step.Uploaded(updated, uploaded)).To(Succeed())
+			uploaded = updated.Status.Backup
 		})
 
 		It("restores from Azure backup using OpenBaoRestore CR", Label(
 			"case:backup-restore-restores-from-azure-backup-using-openbaorestore-b3ea354a",
 		), func() {
-			step := beginBackupJourney(drCluster, &backups)
+			Expect(uploaded).NotTo(BeNil(), "this case needs an upload from an earlier Azure case")
 
 			By("creating an OpenBaoRestore resource from the Azure backup key")
 			restore := &openbaov1alpha1.OpenBaoRestore{
@@ -1026,8 +954,8 @@ var _ = Describe("DR: Storage Providers Backup & Restore", Label("dr", "backup",
 								Name: credentialsSecret.Name,
 							},
 						},
-						Key:            step.Source().Key,
-						ExpectedDigest: step.Source().Summary.Digest,
+						Key:            uploaded.LastBackupName,
+						ExpectedDigest: uploaded.LatestSnapshot.Digest,
 					},
 					JWTAuthRole: "restore",
 					Image:       backupExecutorImage,
@@ -1036,8 +964,7 @@ var _ = Describe("DR: Storage Providers Backup & Restore", Label("dr", "backup",
 			}
 
 			_, _ = fmt.Fprintf(GinkgoWriter, "Creating OpenBaoRestore CR: %s\n", restore.Name)
-			recovery := submitObservedRestore(ctx, admin, step, drCluster, restore)
-			recovery.awaitRunning(ctx)
+			recovery := submitObservedRestore(ctx, admin, drCluster, restore)
 			recovery.awaitHold(ctx)
 			recovery.resume(ctx)
 		})

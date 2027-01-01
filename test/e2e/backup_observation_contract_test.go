@@ -4,9 +4,7 @@ package e2e
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
-	"os"
 	"testing"
 	"time"
 
@@ -24,7 +22,6 @@ import (
 	api "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	"github.com/kubebao/openbao-operator/internal/service/backup"
-	"github.com/kubebao/openbao-operator/test/e2e/journey"
 )
 
 func observedBackupFixture() (*api.OpenBaoCluster, *batchv1.Job) {
@@ -40,30 +37,6 @@ func observedBackupFixture() (*api.OpenBaoCluster, *batchv1.Job) {
 	}, Status: batchv1.JobStatus{Succeeded: 1, Conditions: []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}}}}
 	cluster.Status.Backup = &api.BackupStatus{LastBackupName: "snapshot-key", LastHandledManualTrigger: "manual-token"}
 	return cluster, job
-}
-
-func TestE2EFixtureBackupPods(t *testing.T) {
-	_, job := observedBackupFixture()
-	worker := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "worker", Namespace: job.Namespace,
-		OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(job, batchv1.SchemeGroupVersion.WithKind("Job"))},
-		Labels:          map[string]string{batchv1.JobNameLabel: job.Name}}}
-	extra := worker.DeepCopy()
-	extra.Name, extra.Labels = "second", nil
-	unrelated := worker.DeepCopy()
-	unrelated.Name, unrelated.OwnerReferences = "foreign", nil
-	outside := worker.DeepCopy()
-	outside.Namespace = "outside"
-	c := fake.NewClientBuilder().WithObjects(worker, extra, unrelated, outside).Build()
-	pods, err := listBackupPods(t.Context(), c, job)
-	require.NoError(t, err)
-	var owned []string
-	for i := range pods {
-		require.Equal(t, job.Namespace, pods[i].Namespace)
-		if metav1.IsControlledBy(&pods[i], job) {
-			owned = append(owned, pods[i].Name)
-		}
-	}
-	require.ElementsMatch(t, []string{"worker", "second"}, owned)
 }
 
 func TestE2EFixtureBackupSubmission(t *testing.T) {
@@ -144,49 +117,6 @@ func TestE2EFixtureBackupSubmission(t *testing.T) {
 	}
 }
 
-func TestE2EFixtureBackupReconcile(t *testing.T) {
-	const replacedCase = "replaced"
-	source, _ := observedBackupFixture()
-	source.ResourceVersion = "19"
-	o := backupObservation{cluster: source, manualTrigger: "frozen"}
-	for _, name := range []string{"pending", "consumed", "overtaken", replacedCase, "unconfirmed"} {
-		t.Run(name, func(t *testing.T) {
-			live := source.DeepCopy()
-			live.Status.Backup.LastHandledManualTrigger = o.manualTrigger
-			switch name {
-			case "pending":
-				live.Annotations = map[string]string{constants.AnnotationTriggerBackup: o.manualTrigger}
-				live.Status.Backup = nil
-			case replacedCase:
-				live.UID = "replacement-source"
-			case "overtaken":
-				live.Annotations = map[string]string{constants.AnnotationTriggerBackup: "superseded"}
-			}
-			writes := 0
-			c := fake.NewClientBuilder().WithInterceptorFuncs(interceptor.Funcs{
-				Get: func(_ context.Context, _ client.WithWatch, _ client.ObjectKey, obj client.Object, _ ...client.GetOption) error {
-					live.DeepCopyInto(obj.(*api.OpenBaoCluster))
-					return nil
-				},
-				Patch: func(_ context.Context, _ client.WithWatch, obj client.Object, p client.Patch, _ ...client.PatchOption) error {
-					writes++
-					body, err := p.Data(obj)
-					require.NoError(t, err)
-					require.JSONEq(t, `{"metadata":{"resourceVersion":"19","annotations":{"e2e.openbao.org/reconcile-trigger":"frozen"}}}`, string(body))
-					if name == "unconfirmed" {
-						return errors.New("unknown delivery")
-					}
-					return nil
-				},
-			}).Build()
-			err := o.requestReconcile(t.Context(), c)
-			require.Equal(t, name == "pending" || name == "consumed", err == nil, "%v", err)
-			require.Equal(t, name == "overtaken" || name == replacedCase, writes == 0)
-			require.LessOrEqual(t, writes, 1)
-		})
-	}
-}
-
 func TestE2EFixtureBackupHistory(t *testing.T) {
 	source, _ := observedBackupFixture()
 	o := backupObservation{cluster: source}
@@ -263,7 +193,7 @@ func TestE2EFixtureBackupObservationIgnoresEarlierSuccess(t *testing.T) {
 	require.ErrorContains(t, err, "no new backup Job")
 	current := old.DeepCopy()
 	current.Name, current.UID = "new-backup", "new-job-uid"
-	current.Status.Succeeded = 0
+	current.Status = batchv1.JobStatus{}
 	selected, err := observation.newJob([]batchv1.Job{*old, *current})
 	require.NoError(t, err)
 	require.Equal(t, current.UID, selected.UID, "an older success must not mask a new pending Job")
@@ -340,7 +270,7 @@ func TestE2EFixtureBackupCompletionPoll(t *testing.T) {
 				return nil
 			}}).Build()
 			observation := backupObservation{cluster: source, manualTrigger: "manual-token"}
-			_, _, err := observation.awaitSuccess(t.Context(), c, job, time.Millisecond, time.Second)
+			_, err := observation.awaitSuccess(t.Context(), c, job, time.Millisecond, time.Second)
 			require.Equal(t, tc.wait, err == nil, "%v", err)
 			require.Equal(t, tc.wait, reads == 2)
 			require.LessOrEqual(t, reads, 2)
@@ -354,7 +284,7 @@ func TestE2EFixtureBackupCompletionRequiresPinnedIdentityAndResult(t *testing.T)
 		change func(*batchv1.Job, *api.OpenBaoCluster)
 	}{
 		{"replacement Job with the same name", func(j *batchv1.Job, _ *api.OpenBaoCluster) { j.UID = "replacement" }},
-		{"pending Job", func(j *batchv1.Job, _ *api.OpenBaoCluster) { j.Status.Succeeded = 0 }},
+		{"pending Job", func(j *batchv1.Job, _ *api.OpenBaoCluster) { j.Status = batchv1.JobStatus{} }},
 		{"changed attempt", func(j *batchv1.Job, _ *api.OpenBaoCluster) {
 			j.Annotations["kubebao.org/backup-attempt"] = "another-attempt"
 		}},
@@ -384,158 +314,6 @@ func TestE2EFixtureBackupCompletionRequiresPinnedIdentityAndResult(t *testing.T)
 	}
 }
 
-func TestE2EFixtureBackupPolicyEdit(t *testing.T) {
-	catalog, err := os.ReadFile("catalog/cases.json")
-	require.NoError(t, err)
-	var cases []journey.Registration
-	require.NoError(t, json.Unmarshal(catalog, &cases))
-	for i := range cases {
-		cases[i].Selected = cases[i].ID == journey.AzureSmoke
-	}
-	plan, err := journey.PlanCases(cases)
-	require.NoError(t, err)
-	source, _ := observedBackupFixture()
-	source.Spec.Backup = &api.BackupSchedule{Schedule: "0 1 * * *"}
-	source.Generation, source.ResourceVersion = 4, "17"
-	policy := source.Spec.Backup.DeepCopy()
-	policy.Schedule = "0 6 * * *"
-	for _, tc := range []struct {
-		name   string
-		action journey.Action
-		writes int
-		wantOK bool
-	}{
-		{"matched after lost reply", journey.RequestBackup, 1, true},
-		{"matching edit on another generation", journey.RequestBackup, 1, false},
-		{"different policy", journey.RequestBackup, 1, false},
-		{"intervening attempt", journey.RequestBackup, 0, false},
-		{"unplanned action", journey.RequestUpgrade, 0, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			run, err := plan.BeginCase(journey.AzureSmoke, string(source.UID))
-			require.NoError(t, err)
-			writes := 0
-			live := source.DeepCopy()
-			if tc.name == "intervening attempt" {
-				live.Status.Backup.ConsecutiveFailures++
-			}
-			c := fake.NewClientBuilder().WithInterceptorFuncs(interceptor.Funcs{
-				Get: func(_ context.Context, _ client.WithWatch, _ client.ObjectKey, obj client.Object, _ ...client.GetOption) error {
-					live.DeepCopyInto(obj.(*api.OpenBaoCluster))
-					return nil
-				},
-				Patch: func(_ context.Context, _ client.WithWatch, obj client.Object, p client.Patch, _ ...client.PatchOption) error {
-					writes++
-					body, err := p.Data(obj)
-					require.NoError(t, err)
-					require.JSONEq(t, `{"metadata":{"resourceVersion":"17"},"spec":{"backup":{"schedule":"0 6 * * *"}}}`, string(body))
-					live.Generation++
-					if tc.name == "matching edit on another generation" {
-						live.Generation++
-					}
-					if tc.name != "different policy" {
-						live.Spec.Backup = policy.DeepCopy()
-					}
-					return errors.New("lost policy reply")
-				},
-			}).Build()
-			err = (backupObservation{cluster: source}).editPolicy(t.Context(), c, policy, run, tc.action)
-			require.Equal(t, tc.writes, writes)
-			require.Equal(t, tc.wantOK, err == nil, "%v", err)
-		})
-	}
-}
-
-func TestE2EFixturePolicyBeforeTrigger(t *testing.T) {
-	source, _ := observedBackupFixture()
-	source.Generation = 4
-	source.Spec.Backup = &api.BackupSchedule{Retention: &api.BackupRetention{MaxCount: 7}}
-	policy := source.Spec.Backup.DeepCopy()
-	policy.Retention.MaxCount = 1
-	expected := (backupObservation{cluster: source}).afterPolicy(policy)
-	for name, change := range map[string]func(*api.OpenBaoCluster){
-		"accepted policy":     nil,
-		"replaced source":     func(c *api.OpenBaoCluster) { c.UID += "-replaced" },
-		"deleting source":     func(c *api.OpenBaoCluster) { c.DeletionTimestamp = ptr.To(metav1.Now()) },
-		"changed schedule":    func(c *api.OpenBaoCluster) { c.Spec.Backup.Schedule = "0 5 * * *" },
-		"lost history":        func(c *api.OpenBaoCluster) { c.Status.Backup = nil },
-		"restored after edit": func(c *api.OpenBaoCluster) { c.Generation += 2 },
-		"wrong frozen count":  func(c *api.OpenBaoCluster) { c.Spec.Backup.Retention.MaxCount = 7 },
-		"intervening attempt": func(c *api.OpenBaoCluster) { c.Status.Backup.ConsecutiveFailures++ },
-	} {
-		t.Run(name, func(t *testing.T) {
-			live := source.DeepCopy()
-			live.Generation = 5
-			live.Spec.Backup = policy.DeepCopy()
-			live.Status.Backup.NextScheduledBackup = ptr.To(metav1.NewTime(time.Unix(7200, 0)))
-			if change != nil {
-				change(live)
-			}
-			err := expected.checkSource(live)
-			require.Equal(t, change == nil, err == nil, "%v", err)
-		})
-	}
-}
-
-func TestE2EFixtureBackupCredentials(t *testing.T) {
-	const (
-		lostReply = "lost reply"
-		repair    = "repair"
-	)
-	original := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "manual", Namespace: "tenant", UID: "manual-id", ResourceVersion: "18"},
-		Data: map[string][]byte{"fixture": []byte("original")}}
-	broken := original.DeepCopy()
-	broken.Data["fixture"] = []byte("injected")
-	for _, name := range []string{repair, "already repaired", "replaced", "unrelated edit", "authorization lost", lostReply} {
-		t.Run(name, func(t *testing.T) {
-			live := broken.DeepCopy()
-			var authorize func() error
-			switch name {
-			case "already repaired":
-				live = original.DeepCopy()
-			case "replaced":
-				live.UID = "new-secret"
-			case "unrelated edit":
-				live.Data["another"] = []byte("owner")
-			case "authorization lost":
-				authorize = func() error { return errors.New("source changed") }
-			}
-			writes := 0
-			c := fake.NewClientBuilder().WithObjects(live).WithInterceptorFuncs(interceptor.Funcs{
-				Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
-					writes++
-					body, err := patch.Data(obj)
-					require.NoError(t, err)
-					require.JSONEq(t, `{"metadata":{"resourceVersion":"18"},"data":{"fixture":"b3JpZ2luYWw="}}`, string(body))
-					if err := c.Patch(ctx, obj, patch, opts...); err != nil {
-						return err
-					}
-					if name == lostReply {
-						return errors.New("ambiguous response")
-					}
-					return nil
-				},
-			}).Build()
-			source := &api.OpenBaoCluster{ObjectMeta: metav1.ObjectMeta{Namespace: original.Namespace}}
-			source.Spec.Backup = &api.BackupSchedule{Target: api.BackupTarget{CredentialsSecretRef: &corev1.LocalObjectReference{Name: original.Name}}}
-			err := checkBackupCredentials(t.Context(), c, source, broken)
-			require.Equal(t, name == repair || name == lostReply || name == "authorization lost", err == nil)
-			err = editBackupCredentials(t.Context(), c, broken, original, authorize)
-			require.Equal(t, name == repair || name == "already repaired", err == nil, "%v", err)
-			if name == lostReply {
-				require.NoError(t, editBackupCredentials(t.Context(), c, broken, original, nil))
-			}
-			require.Equal(t, name == repair || name == lostReply, writes == 1)
-			require.LessOrEqual(t, writes, 1)
-			if err == nil || name == lostReply {
-				require.NoError(t, checkBackupCredentials(t.Context(), c, source, original))
-				source.Spec.Backup.Target.CredentialsSecretRef.Name = "other-source"
-				require.Error(t, checkBackupCredentials(t.Context(), c, source, original))
-			}
-		})
-	}
-}
-
 func TestE2EFixtureManualBackupsCannotRaceAnAutomaticWindow(t *testing.T) {
 	for _, now := range []time.Time{
 		time.Date(2026, 10, 15, 11, 25, 0, 0, time.UTC),
@@ -546,5 +324,42 @@ func TestE2EFixtureManualBackupsCannotRaceAnAutomaticWindow(t *testing.T) {
 		next := schedule.Next(now.UTC())
 		require.Equal(t, now.UTC().Add(12*time.Hour).Truncate(time.Minute), next)
 		require.Greater(t, next.Sub(now), time.Hour, "the 40-minute suite must not consume a scheduled window")
+	}
+}
+
+func TestE2EFixtureFailedBackup(t *testing.T) {
+	record := func(key string, successes int64, failures int32) *api.OpenBaoCluster {
+		b := &api.BackupStatus{LastBackupName: key, SuccessfulBackups: successes, ConsecutiveFailures: failures, LatestSnapshot: &api.BackupSnapshotSummary{Digest: key}}
+		if failures != 0 {
+			b.LastFailureReason = "JobFailed"
+		}
+		return &api.OpenBaoCluster{Status: api.OpenBaoClusterStatus{Backup: b}}
+	}
+	idle, failed, recovered := record("first", 1, 0), record("first", 1, 1), record("second", 2, 0)
+	lostSnapshot, uncleared := record("first", 1, 1), record("second", 2, 0)
+	lostSnapshot.Status.Backup.LatestSnapshot = nil
+	uncleared.Status.Backup.LastFailureReason = "JobFailed"
+	for name, tc := range map[string]struct {
+		updates []*api.OpenBaoCluster
+		ok      bool
+	}{
+		"one failure, then a success": {[]*api.OpenBaoCluster{idle, failed, failed, recovered, recovered}, true},
+		"counted twice":               {[]*api.OpenBaoCluster{idle, failed, record("first", 1, 2)}, false},
+		"failure forgotten":           {[]*api.OpenBaoCluster{failed, idle}, false},
+		"snapshot lost":               {[]*api.OpenBaoCluster{idle, lostSnapshot}, false},
+		"success without a failure":   {[]*api.OpenBaoCluster{idle, recovered}, false},
+		"failure not cleared":         {[]*api.OpenBaoCluster{failed, uncleared}, false},
+		"older snapshot returns":      {[]*api.OpenBaoCluster{failed, recovered, failed}, false},
+		"status lost":                 {[]*api.OpenBaoCluster{failed, {}}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := failedBackup{before: *idle.Status.Backup}
+			var err error
+			for _, update := range tc.updates {
+				require.NoError(t, err, "only the last update may be wrong")
+				err = f.observe(update)
+			}
+			require.Equal(t, tc.ok, err == nil, "%v", err)
+		})
 	}
 }

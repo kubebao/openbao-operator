@@ -32,7 +32,6 @@ import (
 	platformconstants "github.com/kubebao/openbao-operator/internal/platform/constants"
 	"github.com/kubebao/openbao-operator/test/e2e/framework"
 	e2ehelpers "github.com/kubebao/openbao-operator/test/e2e/helpers"
-	"github.com/kubebao/openbao-operator/test/e2e/journey"
 )
 
 var _ = Describe("Cluster Lifecycle", Label("lifecycle", "cluster"), Ordered, func() {
@@ -507,14 +506,11 @@ var _ = Describe("Cluster Lifecycle", Label("lifecycle", "cluster"), Ordered, fu
 		checkQuorum := func(svc *corev1.Service, want int, timeout time.Duration) {
 			GinkgoHelper()
 			Eventually(func() error {
-				observed, err := e2ehelpers.VerifyRaftAutopilotMinQuorumViaJWT(
+				_, err := e2ehelpers.VerifyRaftAutopilotMinQuorumViaJWT(
 					ctx, cfg, c, f.Namespace, openBaoImage,
 					"https://"+net.JoinHostPort(svc.Spec.ClusterIP, "8200"),
 					"default", map[string]string{"role": "test-verifier"}, want,
 				)
-				if err == nil {
-					scaling.stage.MinQuorum = observed
-				}
 				return err
 			}, timeout, 5*time.Second).Should(Succeed(), "expected Raft Autopilot min_quorum=%d", want)
 		}
@@ -550,10 +546,8 @@ path "sys/storage/raft/autopilot/state" { capabilities = ["read"] }`)...)
 			cluster := lifecycleCluster(f.Namespace, clusterName, requests)
 			cluster.Spec.Service = &openbaov1alpha1.ServiceConfig{Type: "ClusterIP"}
 
-			Expect(installedCaseID(CurrentSpecReport())).To(Equal(journey.CreateVoters))
 			Expect(c.Create(ctx, cluster)).To(Succeed())
-			scaling = &scalingFixture{ctx: ctx, tenant: f, cfg: cfg}
-			scaling.beginVoterStage(cluster)
+			scaling = &scalingFixture{ctx: ctx, tenant: f, cfg: cfg, request: cluster}
 
 			By("waiting for StatefulSet to be ready with 1 replica")
 			waitForReady(1)
@@ -589,14 +583,14 @@ path "sys/storage/raft/autopilot/state" { capabilities = ["read"] }`)...)
 			checkQuorum(svc, 1, 2*time.Minute)
 			By("confirming the initial voting member and recording a value before resizing")
 			scaling.verifyServingVoters()
-			scaling.stage.Marker = scaling.writeScalingValue(journey.WriteMarker, markerPath, "before-"+string(cluster.UID))
+			scaling.writeValue(markerPath, "before-resize")
 		})
 
 		It("scales up to 3 replicas and verifies autopilot min_quorum=3", Label(
 			"case:cluster-lifecycle-scales-up-to-3-replicas-and-9bd63a38",
 		), func() {
 			By("updating cluster to 3 replicas")
-			scaling.editVoters(journey.IncreaseVoters)
+			scaling.resize(1, 3)
 			By("waiting for the StatefulSet to reach at least 3 ready replicas")
 			waitForReady(3)
 			By("confirming exactly 3 ready StatefulSet replicas")
@@ -605,19 +599,19 @@ path "sys/storage/raft/autopilot/state" { capabilities = ["read"] }`)...)
 			By("getting public service for autopilot verification")
 			svc := publicService()
 			By("triggering reconcile after scale up so autopilot settings are refreshed promptly")
-			scaling.editVoters(journey.RefreshQuorum)
+			Expect(f.TriggerReconcile(ctx, clusterName)).To(Succeed())
 			By("verifying Raft Autopilot min_quorum=3 (Development profile with 3 replicas)")
 			checkQuorum(svc, 3, framework.DefaultLongWaitTimeout)
 			By("confirming the serving voting members and reading the pre-resize value")
 			scaling.verifyServingVoters()
-			scaling.stage.Marker = scaling.readScalingValue(markerPath, "before-"+string(scaling.stage.Request.UID))
+			scaling.expectValue(markerPath, "before-resize")
 		})
 
 		It("scales down to 1 replica, remains responsive, and verifies autopilot min_quorum=1", Label(
 			"case:cluster-lifecycle-scales-down-to-1-replica-remains-f03c312f",
 		), func() {
 			By("updating cluster to 1 replica")
-			scaling.editVoters(journey.DecreaseVoters)
+			scaling.resize(3, 1)
 			By("waiting for the StatefulSet to have at least 1 ready replica")
 			waitForReady(1)
 			By("confirming exactly 1 ready StatefulSet replica")
@@ -628,15 +622,15 @@ path "sys/storage/raft/autopilot/state" { capabilities = ["read"] }`)...)
 			By("getting public service for autopilot verification")
 			svc := publicService()
 			By("triggering reconcile after scale down so autopilot settings are refreshed promptly")
-			scaling.editVoters(journey.RefreshQuorum)
+			Expect(f.TriggerReconcile(ctx, clusterName)).To(Succeed())
 			By("verifying Raft Autopilot min_quorum=1 (Development profile with 1 replica)")
 			checkQuorum(svc, 1, framework.DefaultLongWaitTimeout)
 			By("confirming the serving voting members and reading the pre-resize value")
 			scaling.verifyServingVoters()
-			scaling.stage.Marker = scaling.readScalingValue(markerPath, "before-"+string(scaling.stage.Request.UID))
+			scaling.expectValue(markerPath, "before-resize")
 
 			By("verifying the remaining cluster still serves JWT-authenticated KV traffic")
-			scaling.stage.Smoke = scaling.writeScalingValue(journey.WriteSmoke, "secret/scaling-cluster-scaledown-smoke", "still-responsive-after-3-to-1")
+			scaling.writeValue("secret/scaling-cluster-scaledown-smoke", "still-responsive-after-3-to-1")
 		})
 	})
 })

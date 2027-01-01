@@ -9,17 +9,16 @@ import (
 	"time"
 
 	batchv1 "k8s.io/api/batch/v1"
-	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	api "github.com/kubebao/openbao-operator/api/v1alpha1"
+	"github.com/kubebao/openbao-operator/internal/adapter/kube"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
-	"github.com/kubebao/openbao-operator/test/e2e/framework"
-	"github.com/kubebao/openbao-operator/test/e2e/journey"
 )
 
 const backupKeyAnnotation = "openbao.org/backup-key"
@@ -95,36 +94,6 @@ func patchManualBackupTrigger(ctx context.Context, c client.Client, source *api.
 	})
 }
 
-// Request another reconciliation only for the backup we just submitted.
-// The controller may already have consumed its trigger.
-func (o backupObservation) requestReconcile(ctx context.Context, c client.Client) error {
-	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
-		live := &api.OpenBaoCluster{}
-		if err := c.Get(ctx, client.ObjectKeyFromObject(o.cluster), live); err != nil {
-			return err
-		}
-		pending := live.Annotations[constants.AnnotationTriggerBackup]
-		handled := live.Status.Backup != nil && live.Status.Backup.LastHandledManualTrigger == o.manualTrigger
-		if live.UID != o.cluster.UID || live.Generation != o.cluster.Generation || o.manualTrigger == "" ||
-			(pending != o.manualTrigger && (pending != "" || !handled)) {
-			return fmt.Errorf("backup request changed before reconcile")
-		}
-		before := live.DeepCopy()
-		if live.Annotations == nil {
-			live.Annotations = make(map[string]string)
-		}
-		live.Annotations[framework.ReconcileTriggerAnnotationKey] = o.manualTrigger
-		result, err := patchClusterOnce(ctx, c, before, live)
-		if err != nil {
-			return err
-		}
-		if result.Annotations[framework.ReconcileTriggerAnnotationKey] != o.manualTrigger {
-			return fmt.Errorf("unconfirmed backup reconciliation request")
-		}
-		return nil
-	})
-}
-
 // Freeze attempt and retention evidence across conflicts. Changes to the next
 // deadline or a restore drill do not establish another backup attempt.
 func backupHistory(c *api.OpenBaoCluster) api.BackupStatus {
@@ -191,7 +160,7 @@ func (o backupObservation) newJob(jobs []batchv1.Job) (*batchv1.Job, error) {
 	var selected *batchv1.Job
 	for i := range jobs {
 		job := &jobs[i]
-		if err := journey.CheckJobOwner(job, o.cluster); err != nil {
+		if err := checkJobOwner(job, o.cluster); err != nil {
 			return nil, err
 		}
 		if o.previousJobUIDs[job.UID] {
@@ -215,7 +184,7 @@ func (o backupObservation) sameJob(expected, current *batchv1.Job) error {
 	if current.UID != expected.UID || current.Name != expected.Name || current.Namespace != expected.Namespace || current.DeletionTimestamp != nil {
 		return fmt.Errorf("backup Job identity changed while waiting for completion")
 	}
-	if err := journey.CheckJobOwner(current, o.cluster); err != nil {
+	if err := checkJobOwner(current, o.cluster); err != nil {
 		return err
 	}
 	key := expected.Annotations[backupKeyAnnotation]
@@ -233,26 +202,22 @@ func (o backupObservation) successfulJob(expected, current *batchv1.Job, cluster
 	if err := o.sameJob(expected, current); err != nil {
 		return err
 	}
-	state, err := journey.SnapshotJobState(current.Status)
-	if err != nil {
-		return err
-	}
-	if state == journey.SnapshotFailed || cluster.UID != o.cluster.UID || cluster.DeletionTimestamp != nil {
+	result := kube.JobTerminalCondition(current)
+	if result == batchv1.JobFailed || cluster.UID != o.cluster.UID || cluster.DeletionTimestamp != nil {
 		return fmt.Errorf("backup Job %s failed or lost its source", current.Name)
 	}
 	b := cluster.Status.Backup
-	if state != journey.SnapshotSucceeded || current.Status.Succeeded == 0 || b == nil ||
+	if result != batchv1.JobComplete || b == nil ||
 		b.LastBackupName != expected.Annotations[backupKeyAnnotation] || b.LastHandledManualTrigger != o.manualTrigger || idleBackupSource(cluster) != nil {
 		return errBackupPending
 	}
 	return nil
 }
 
-func (o backupObservation) awaitSuccess(ctx context.Context, c client.Reader, expected *batchv1.Job, interval, timeout time.Duration) (*api.OpenBaoCluster, *batchv1.Job, error) {
+func (o backupObservation) awaitSuccess(ctx context.Context, c client.Reader, expected *batchv1.Job, interval, timeout time.Duration) (*api.OpenBaoCluster, error) {
 	var cluster *api.OpenBaoCluster
-	var job *batchv1.Job
 	err := wait.PollUntilContextTimeout(ctx, interval, timeout, true, func(ctx context.Context) (bool, error) {
-		job = &batchv1.Job{}
+		job := &batchv1.Job{}
 		if err := c.Get(ctx, client.ObjectKeyFromObject(expected), job); err != nil {
 			return false, err
 		}
@@ -266,121 +231,43 @@ func (o backupObservation) awaitSuccess(ctx context.Context, c client.Reader, ex
 		}
 		return err == nil, err
 	})
-	return cluster, job, err
+	return cluster, err
 }
 
-// A label selector would hide a second controlled Pod with missing labels.
-// The journey verifies the owner before it uses any executor result.
-func listBackupPods(ctx context.Context, c client.Reader, job *batchv1.Job) ([]corev1.Pod, error) {
-	var pods corev1.PodList
-	if err := c.List(ctx, &pods, client.InNamespace(job.Namespace)); err != nil {
-		return nil, err
-	}
-	return pods.Items, nil
-}
-
-// Drain the status history even if the request finished while the controller
-// was being replaced. The Job and the reported failure must agree.
-func (o backupObservation) failedJob(ctx context.Context, c client.Reader, expected *batchv1.Job, step *journey.BackupStep, history *objectHistory[*api.OpenBaoCluster]) (bool, error) {
-	job := &batchv1.Job{}
-	if err := c.Get(ctx, client.ObjectKeyFromObject(expected), job); err != nil {
-		return false, err
-	}
-	if err := o.sameJob(expected, job); err != nil {
-		return false, err
-	}
-	live := &api.OpenBaoCluster{}
-	if err := history.readThrough(ctx, c, live, step.ObserveFailure); err != nil {
-		return false, err
-	}
-	pods, err := listBackupPods(ctx, c, job)
-	if err != nil {
-		return false, err
-	}
-	ready, err := step.FailureReady(live, job, pods)
-	return ready && idleBackupSource(live) == nil, err
-}
-
-// Only the policy and generation may change between the accepted edit
-// and the next trigger. Do not adopt a newer attempt as the starting point.
-func (o backupObservation) afterPolicy(policy *api.BackupSchedule) backupObservation {
-	expected := o.cluster.DeepCopy()
-	expected.Generation++
-	expected.Spec.Backup = policy.DeepCopy()
-	return backupObservation{cluster: expected}
-}
-
-// Check the injected and repaired values on each attempt to submit a trigger.
-func checkBackupCredentials(ctx context.Context, c client.Reader, source *api.OpenBaoCluster, want *corev1.Secret) error {
-	if source.Spec.Backup == nil || source.Spec.Backup.Target.CredentialsSecretRef == nil || source.Spec.Backup.Target.CredentialsSecretRef.Name != want.Name || source.Namespace != want.Namespace {
-		return fmt.Errorf("backup credential reference changed on %s", source.Name)
-	}
-	current := &corev1.Secret{}
-	if err := c.Get(ctx, client.ObjectKeyFromObject(want), current); err != nil {
-		return err
-	}
-	if current.UID != want.UID || want.UID == "" || current.DeletionTimestamp != nil || !equality.Semantic.DeepEqual(current.Data, want.Data) {
-		return fmt.Errorf("backup credentials no longer match the expected value on %s", want.Name)
+// A matching Job name alone is not ownership.
+func checkJobOwner(job *batchv1.Job, owner *api.OpenBaoCluster) error {
+	if job.Namespace != owner.Namespace || !metav1.IsControlledBy(job, owner) || job.Annotations[constants.AnnotationOpenBaoOwnerUID] != string(owner.UID) {
+		return fmt.Errorf("job %s/%s does not belong to cluster %s UID %q", job.Namespace, job.Name, owner.Name, owner.UID)
 	}
 	return nil
 }
 
-// Only the manual S3 source uses these credentials. Cleanup can restore
-// the injected value, but must never overwrite someone else's edit.
-func editBackupCredentials(ctx context.Context, c client.Client, from, to *corev1.Secret, authorize func() error) error {
-	live := &corev1.Secret{}
-	if err := c.Get(ctx, client.ObjectKeyFromObject(from), live); err != nil {
-		return err
-	}
-	if from.UID == "" || live.UID != from.UID || live.DeletionTimestamp != nil {
-		return fmt.Errorf("lost backup credentials object %s", from.Name)
-	}
-	if authorize == nil && equality.Semantic.DeepEqual(live.Data, to.Data) {
-		return nil
-	}
-	if !equality.Semantic.DeepEqual(live.Data, from.Data) {
-		return fmt.Errorf("backup credentials changed outside this attempt")
-	}
-	if authorize != nil {
-		if err := authorize(); err != nil {
-			return err
-		}
-	}
-	before := live.DeepCopy()
-	live.Data = to.DeepCopy().Data
-	if err := c.Patch(ctx, live, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{})); err != nil {
-		return fmt.Errorf("could not confirm backup credential edit on %s", from.Name)
-	}
-	if live.UID != from.UID || !equality.Semantic.DeepEqual(live.Data, to.Data) {
-		return fmt.Errorf("backup credential edit did not persist on %s", from.Name)
-	}
-	return nil
+// failedBackup follows every status update around one failed attempt. The
+// failure counts once and the previous snapshot stays on record until a later
+// backup succeeds, also when another controller takes over.
+type failedBackup struct {
+	before            api.BackupStatus
+	failed, recovered bool
 }
 
-// Apply the requested policy once to the idle source whose attempts we
-// recorded. A conflict can refresh the version, never the expected history.
-func (o backupObservation) editPolicy(ctx context.Context, c client.Client, policy *api.BackupSchedule, run *journey.Execution, action journey.Action) error {
-	key := client.ObjectKeyFromObject(o.cluster)
-	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
-		live := &api.OpenBaoCluster{}
-		if err := c.Get(ctx, key, live); err != nil {
-			return err
+func (f *failedBackup) observe(c *api.OpenBaoCluster) error {
+	b := c.Status.Backup
+	if b == nil {
+		return fmt.Errorf("backup status disappeared")
+	}
+	switch {
+	case f.failed && b.SuccessfulBackups == f.before.SuccessfulBackups+1 && b.LastBackupName != f.before.LastBackupName:
+		f.recovered = true
+		if b.ConsecutiveFailures != 0 || b.LastFailureReason != "" || b.LastFailureMessage != "" || b.LastFailureTime != nil {
+			return fmt.Errorf("the successful backup did not clear the earlier failure")
 		}
-		if err := o.checkSource(live); err != nil {
-			return err
-		}
-		if err := run.Permit(action, string(live.UID)); err != nil {
-			return err
-		}
-		before := live.DeepCopy()
-		live.Spec.Backup = policy.DeepCopy()
-		updated, err := patchClusterOnce(ctx, c, before, live)
-		if err != nil {
-			return err
-		}
-		if updated.Generation != before.Generation+1 || !equality.Semantic.DeepEqual(updated.Spec.Backup, policy) {
-			return fmt.Errorf("cannot confirm backup policy edit on %s", key)
-		}
-		return nil
-	})
+	case f.recovered || b.SuccessfulBackups != f.before.SuccessfulBackups || b.LastBackupName != f.before.LastBackupName ||
+		!equality.Semantic.DeepEqual(b.LatestSnapshot, f.before.LatestSnapshot):
+		return fmt.Errorf("the previous successful snapshot changed without a successful backup")
+	case b.ConsecutiveFailures > 1 || f.failed && b.ConsecutiveFailures == 0:
+		return fmt.Errorf("one failed attempt was recorded as %d consecutive failures", b.ConsecutiveFailures)
+	default:
+		f.failed = b.ConsecutiveFailures == 1
+	}
+	return nil
 }

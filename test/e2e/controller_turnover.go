@@ -68,22 +68,17 @@ type controllerTurnover struct {
 	PatchedGeneration int64
 }
 
-type controllerRestartGuards struct {
-	// Each guard runs once. An error stops the operation and preserves the
-	// observations already made, including any confirmed replacement.
-	BeforePatch      func(context.Context) error
-	AfterReplacement func(context.Context) error
-}
-
 var errControllerPending = errors.New("observation pending")
 
 func restartControllerDeployment(ctx context.Context, c client.Client, namespace string) error {
-	_, err := restartControllerDeploymentWithGuards(ctx, c, namespace, controllerRestartGuards{})
+	_, err := restartControllerDeploymentWithGuard(ctx, c, namespace, nil)
 	return err
 }
 
-func restartControllerDeploymentWithGuards(
-	ctx context.Context, c client.Client, namespace string, guards controllerRestartGuards,
+// The optional guard runs once, right before the patch. An error stops the
+// restart and preserves the observations already made.
+func restartControllerDeploymentWithGuard(
+	ctx context.Context, c client.Client, namespace string, guard func(context.Context) error,
 ) (controllerTurnover, error) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
@@ -100,8 +95,8 @@ func restartControllerDeploymentWithGuards(
 	if err != nil {
 		return result, fmt.Errorf("before controller restart: %w", err)
 	}
-	if guards.BeforePatch != nil {
-		if err := guards.BeforePatch(ctx); err != nil {
+	if guard != nil {
+		if err := guard(ctx); err != nil {
 			return result, fmt.Errorf("before controller restart patch: %w", err)
 		}
 	}
@@ -121,11 +116,6 @@ func restartControllerDeploymentWithGuards(
 		return result, fmt.Errorf("controller Deployment %s generation %d: %w", patched.UID, patched.Generation, err)
 	}
 	// Deployment counters and the provisioner can lag behind the new leader.
-	if guards.AfterReplacement != nil {
-		if err := guards.AfterReplacement(ctx); err != nil {
-			return result, fmt.Errorf("after controller replacement: %w", err)
-		}
-	}
 	if err := waitForController(ctx, func() error { return operatorDeploymentsAvailable(ctx, c, patched) }); err != nil {
 		return result, fmt.Errorf("wait for operator deployments after controller restart: %w", err)
 	}

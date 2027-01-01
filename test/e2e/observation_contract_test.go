@@ -9,8 +9,6 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
-	apps "k8s.io/api/apps/v1"
-	batch "k8s.io/api/batch/v1"
 	core "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -22,7 +20,6 @@ import (
 
 	api "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/test/e2e/framework"
-	"github.com/kubebao/openbao-operator/test/e2e/journey"
 )
 
 // patchClusterOnce sends one edit against the version the caller checked.
@@ -206,36 +203,6 @@ func (h *objectHistory[T]) advance(wait context.Context, done func() bool, obser
 	}
 	return nil
 }
-func TestE2EFixtureSnapshotWithdrawal(t *testing.T) {
-	for _, changed := range []bool{false, true} {
-		start := &apps.StatefulSet{ObjectMeta: metav1.ObjectMeta{Name: "voters", Namespace: "tenant", UID: "pool", ResourceVersion: "before", Generation: 8}}
-		held, released := int32(3), int32(0)
-		start.Spec.UpdateStrategy = apps.StatefulSetUpdateStrategy{Type: apps.RollingUpdateStatefulSetStrategyType, RollingUpdate: &apps.RollingUpdateStatefulSetStrategy{Partition: &held}}
-		start.Spec.Template.Spec.Containers = []core.Container{{Name: "bao", Image: "previous"}}
-		end := start.DeepCopy()
-		end.Generation++
-		end.ResourceVersion = "again"
-		end.Spec.UpdateStrategy.RollingUpdate.Partition = &released
-		stream := watch.NewRaceFreeFake()
-		r := snapshotRecovery{serving: start}
-		h := objectHistory[*apps.StatefulSet]{stream: stream, key: client.ObjectKeyFromObject(start), uid: start.UID, version: start.ResourceVersion}
-		if changed {
-			middle := end.DeepCopy()
-			middle.Spec.Template.Spec.Containers[0].Image = "proposed"
-			middle.ResourceVersion = "transient-template"
-			stream.Modify(middle)
-			end.Generation++
-		}
-		stream.Modify(end)
-		stream.Stop()
-		err := h.through(t.Context(), end, r.checkOriginalTemplate)
-		if changed {
-			require.ErrorContains(t, err, "serving template changed")
-		} else {
-			require.NoError(t, err)
-		}
-	}
-}
 
 const watchExpired = "expired"
 
@@ -329,122 +296,6 @@ func TestE2EFixtureObjectHistory(t *testing.T) {
 			require.Equal(t, 1, reads)
 			if name == watchExpired {
 				require.True(t, apierrors.IsResourceExpired(err))
-			}
-		})
-	}
-}
-
-// watchNewJob starts from an empty collection, before the request. A
-// pre-existing Job, replacement or missed create cannot prove execution.
-func watchNewJob(ctx context.Context, c client.WithWatch, key client.ObjectKey) (watch.Interface, error) {
-	list := &batch.JobList{}
-	space := client.InNamespace(key.Namespace)
-	name := client.MatchingFields{"metadata.name": key.Name}
-	if err := c.List(ctx, list, space, name); err != nil {
-		return nil, err
-	}
-	if len(list.Items) != 0 || list.ResourceVersion == "" || list.ResourceVersion == "0" {
-		return nil, fmt.Errorf("cannot establish absence of Job %s at a collection version", key)
-	}
-	return c.Watch(ctx, &batch.JobList{}, space, name, &client.ListOptions{Raw: &metav1.ListOptions{ResourceVersion: list.ResourceVersion}})
-}
-
-func awaitSnapshotState(ctx context.Context, stream watch.Interface, key client.ObjectKey, owner *api.OpenBaoCluster, want journey.SnapshotState) (*batch.Job, error) {
-	var uid types.UID
-	for {
-		event, err := nextWatchEvent(ctx, stream)
-		if err != nil {
-			return nil, fmt.Errorf("watch snapshot Job %s: %w", key, err)
-		}
-		j, ok := event.Object.(*batch.Job)
-		if !ok || j.UID == "" || j.DeletionTimestamp != nil || client.ObjectKeyFromObject(j) != key {
-			return nil, fmt.Errorf("unexpected Job event for %s", key)
-		}
-		if uid == "" && event.Type == watch.Added {
-			uid = j.UID
-		} else if uid != j.UID || event.Type != watch.Modified {
-			return nil, fmt.Errorf("lost Job creation or identity for %s", key)
-		}
-		if err := journey.CheckJobOwner(j, owner); err != nil {
-			return nil, err
-		}
-		got, err := journey.SnapshotJobState(j.Status)
-		if err != nil {
-			return nil, err
-		}
-		if got == want {
-			return j, nil
-		}
-		if got == journey.SnapshotFailed || got == journey.SnapshotSucceeded {
-			return nil, fmt.Errorf("Job %s reached %s before observing %s", key, got, want)
-		}
-	}
-}
-
-func TestE2EFixtureSnapshotWatch(t *testing.T) {
-	owner := &api.OpenBaoCluster{ObjectMeta: metav1.ObjectMeta{Name: "source", Namespace: "tenant", UID: "source-id"}}
-	key := client.ObjectKey{Namespace: owner.Namespace, Name: "snapshot"}
-	start := &batch.Job{ObjectMeta: metav1.ObjectMeta{Namespace: key.Namespace, Name: key.Name, UID: "new",
-		OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(owner, api.GroupVersion.WithKind("OpenBaoCluster"))},
-		Annotations:     map[string]string{"openbao.org/owner-uid": string(owner.UID)}}}
-	for _, name := range []string{"complete", "existing", "missing version", "missed create", "UID swap", "foreign owner", "premature terminal", "closed", watchExpired} {
-		t.Run(name, func(t *testing.T) {
-			events := watch.NewRaceFreeFake()
-			c := fake.NewClientBuilder().WithInterceptorFuncs(interceptor.Funcs{
-				List: func(_ context.Context, _ client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
-					opt := (&client.ListOptions{}).ApplyOptions(opts)
-					require.Equal(t, key.Namespace, opt.Namespace)
-					require.Equal(t, "metadata.name=snapshot", opt.FieldSelector.String())
-					if name != "missing version" {
-						list.SetResourceVersion("collection")
-					}
-					if name == "existing" {
-						list.(*batch.JobList).Items = []batch.Job{*start}
-					}
-					return nil
-				},
-				Watch: func(_ context.Context, _ client.WithWatch, _ client.ObjectList, opts ...client.ListOption) (watch.Interface, error) {
-					opt := (&client.ListOptions{}).ApplyOptions(opts)
-					require.Equal(t, key.Namespace, opt.Namespace)
-					require.Equal(t, "metadata.name=snapshot", opt.FieldSelector.String())
-					require.Equal(t, "collection", opt.Raw.ResourceVersion)
-					return events, nil
-				},
-			}).Build()
-			stream, err := watchNewJob(t.Context(), c, key)
-			if name == "existing" || name == "missing version" {
-				require.Error(t, err)
-				return
-			}
-			require.NoError(t, err)
-			if name == watchExpired {
-				events.Error(&metav1.Status{Code: 410, Reason: metav1.StatusReasonExpired})
-			}
-			events.Action(watch.Bookmark, start)
-			if name != "missed create" {
-				events.Add(start)
-			}
-			next := start.DeepCopy()
-			condition := batch.JobComplete
-			switch name {
-			case "UID swap":
-				next.UID = "replacement-job"
-			case "foreign owner":
-				next.OwnerReferences = nil
-			case "premature terminal":
-				condition = batch.JobFailed
-			}
-			next.Status.Conditions = []batch.JobCondition{{Type: condition, Status: core.ConditionTrue}}
-			if name != "closed" {
-				events.Modify(next)
-			}
-			events.Stop()
-			got, err := awaitSnapshotState(t.Context(), stream, key, owner, journey.SnapshotSucceeded)
-			if name == "complete" {
-				require.NoError(t, err)
-				require.Equal(t, next, got)
-			} else {
-				require.Error(t, err)
 			}
 		})
 	}
