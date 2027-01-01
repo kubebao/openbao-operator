@@ -42,6 +42,9 @@ verifiedBy:
   - internal/service/upgrade/rolling/step_down.go
 ---
 
+If you are changing the operator version, follow [Upgrade the operator](../upgrade-operator/).
+Keep the OpenBao server version unchanged during that upgrade.
+
 Use `RollingUpdate` to upgrade OpenBao in place. The read-replica StatefulSet uses Kubernetes
 `RollingUpdate`. The voter StatefulSet uses `OnDelete` throughout its lifetime. The operator waits
 for the readers to converge before it publishes the voter template. It then replaces stale standbys

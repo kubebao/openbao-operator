@@ -1,6 +1,6 @@
 ---
 title: Assess an upgrade to 0.8
-description: Check a 0.7 installation for blockers and open questions before you upgrade the operator to 0.8.
+description: Check for blockers before you upgrade from OpenBao Operator 0.7.1 to 0.8.
 weight: 13
 verifiedBy:
   - hack/tools/upgrade_assessment/upgrade-assessment.sh

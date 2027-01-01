@@ -4,6 +4,7 @@ description: Evaluate unreleased main by installing the edge channel with Helm o
 weight: 2
 verifiedBy:
   - .github/workflows/publish-edge.yml
+  - .github/workflows/reusable-channel-hardening.yml
   - hack/ci/generate-channel-manifests.sh
   - hack/ci/publish-edge-chart.sh
   - hack/tools/edge_chart
@@ -28,7 +29,7 @@ Use the current stable manual and a pinned release for production.
 
 - Confirm that the cluster meets the [Next compatibility requirements](../../reference/compatibility/).
 - Use an identity that can create cluster-scoped CRDs, RBAC, and ValidatingAdmissionPolicies.
-- Install `kubectl`, Helm, `curl`, `jq`, and Cosign.
+- Install `kubectl`, `curl`, `jq` and Cosign 3. Use Helm for the chart or `sha256sum` for the manifest.
 - If the cluster cannot pull from public registries, [mirror runtime images and configure registry credentials](../../configure/air-gapped/)
   before installing the operator.
 
@@ -130,28 +131,84 @@ if you do not need overrides. [Customize the installation](../../configure/insta
 
 ## Install without Helm
 
-The edge channel also publishes the default multi-tenant installation as one manifest, generated from the same
-commit as the chart.
+The published manifest uses the default multi-tenant settings. For other names, namespaces or tenancy settings,
+[render the chart](../../configure/installation/#render-the-chart-without-helm).
 
-1. Read the channel metadata and record the `sha`, generation time, and image digests.
+For an existing installation, start with the [refresh prerequisites](#refresh-an-edge-installation).
+For a new installation, verify the files below and then apply the manifest.
+
+### Verify the manifest files
+
+Start in an empty directory for each candidate. Run the steps in the same shell. Stop if any command fails.
+
+1. Select the build. Use `latest` only for this lookup.
 
    {{< command label="inspect" title="Review the current edge build" >}}
-   export EDGE_ROOT=https://docs.kubebao.org/edge/latest
-   curl --fail --silent --show-error "${EDGE_ROOT}/metadata.json"
+   curl -fsS https://docs.kubebao.org/edge/latest/metadata.json -o selected.json
+   jq '{sha, generated_at, chart, images}' selected.json
    {{< /command >}}
 
-2. Apply the manifest with server-side apply, because the CRDs exceed the size limit of the
-   `last-applied-configuration` annotation.
+   Compare the full `sha` with the commit you intend to run. Keep this selection with your installation record.
 
-   {{< command label="apply" title="Install the edge manifest" >}}
-   kubectl apply --server-side -f "${EDGE_ROOT}/install.yaml"
+2. Download the files from the directory named after the first 12 characters of that commit.
+
+   {{< command label="download" title="Download one edge build" >}}
+   (
+     set -e
+     id=$(jq -er '.sha | select(test("^[0-9a-f]{40}$")) | .[:12]' selected.json)
+     base="https://docs.kubebao.org/edge/$id"
+     curl -fsS "$base/metadata.json" -o edge-metadata.json
+     for file in install.yaml crds.yaml checksums.txt checksums.txt.bundle; do
+       curl -fsS "$base/$file" -o "$file"
+     done
+   )
    {{< /command >}}
 
-3. Check both Deployments as in step 5 of the chart procedure. Compare their images with the recorded digests.
-   If the channel advanced between requests, stop and identify the installed candidate.
+3. Check the full commit, chart and image selection. The result must be `true`.
 
-The manifest always uses the default namespace, names, and settings. For anything else,
-[render the chart](../../configure/installation/#render-the-chart-without-helm) and apply the result.
+   {{< command label="verify" title="Match the downloaded build to the selection" >}}
+   jq -e --slurpfile selected selected.json '
+     .channel == "edge" and .sha == $selected[0].sha and .short_sha == .sha[:12] and
+     .chart == $selected[0].chart and .images == $selected[0].images
+   ' edge-metadata.json
+   {{< /command >}}
+
+4. Verify the publisher of the checksums. Continue only if Cosign reports successful verification.
+
+   {{< command label="verify" title="Verify the signed checksum list" >}}
+   cosign verify-blob \
+     --bundle checksums.txt.bundle \
+     --certificate-identity https://github.com/kubebao/openbao-operator/.github/workflows/publish-edge.yml@refs/heads/main \
+     --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+     checksums.txt
+   {{< /command >}}
+
+5. Match the chart version in the signed list and verify both local files.
+
+   {{< command label="verify" title="Check the candidate and both manifest checksums" >}}
+   version=$(jq -er '.chart.version' edge-metadata.json)
+   awk -v chart="openbao-operator-$version.tgz" '
+     $2 == chart { found = 1 }
+     $2 == "install.yaml" || $2 == "crds.yaml" { print; seen[$2]++ }
+     END { exit !(found && seen["install.yaml"] == 1 && seen["crds.yaml"] == 1) }
+   ' checksums.txt > manifests.sha256 && sha256sum --check manifests.sha256
+   {{< /command >}}
+
+   Require `install.yaml: OK` and `crds.yaml: OK`. Review the CRDs, permissions and image digests.
+   Use these files unchanged for the [new installation](#apply-the-verified-manifest) or
+   [refresh](#refresh-an-edge-installation). Do not download either file again during the operation.
+
+### Apply the verified manifest
+
+For a new installation, apply the verified local file. Use server-side apply because the CRDs exceed the size
+limit of the `last-applied-configuration` annotation.
+
+{{< command label="apply" title="Install the verified edge manifest" >}}
+kubectl apply --server-side -f install.yaml
+{{< /command >}}
+
+Check [both Deployments](#install-the-edge-chart) as in step 5 of the chart procedure. Compare their images
+with the manager digest in `edge-metadata.json`. [Check the installed APIs](#check-the-installed-apis).
 
 ## Check the installed APIs
 
@@ -170,22 +227,20 @@ Stop if an API is missing or a required policy has no binding. For a shared oper
 ## Refresh an edge installation
 
 The edge channel is mutable. To move a Helm installation to a newer candidate, repeat the chart procedure from step 1
-with the new metadata. To refresh a manifest installation, re-read `metadata.json` and apply the CRDs before the
-complete manifest.
+with the new metadata. For an installation created from a manifest, apply the new CRDs before the complete manifest.
 
 Review OpenBao policy changes first. Self-init does not update existing policies.
 Check the [upgrade prerequisites](../../operate/upgrade-operator/) before changing the schema.
-Use the edge channel URL from [the manifest procedure](#install-without-helm) for `EDGE_ROOT`.
+[Verify the manifest files](#verify-the-manifest-files) in a new directory. Use that directory for both commands.
 
 {{< command label="upgrade" title="Apply the candidate CRDs" >}}
-kubectl apply --server-side -f "${EDGE_ROOT}/crds.yaml"
+kubectl apply --server-side -f crds.yaml
 {{< /command >}}
 
-Confirm that all three CRDs applied and the channel still points to the selected commit. Stop on a field
-ownership conflict or a change of candidate.
+Confirm that all three CRDs applied. Stop on a [field ownership conflict](#resolve-field-ownership-conflicts).
 
 {{< command label="upgrade" title="Apply the matching edge installation" >}}
-kubectl apply --server-side -f "${EDGE_ROOT}/install.yaml"
+kubectl apply --server-side -f install.yaml
 {{< /command >}}
 
 Repeat the Deployment and [API checks](#check-the-installed-apis). Check that clients can still authenticate.

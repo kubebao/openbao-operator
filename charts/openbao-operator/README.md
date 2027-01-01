@@ -14,22 +14,24 @@ This chart installs the OpenBao Operator and its cluster-scoped dependencies.
 
 ## Install
 
-Choose a [tenancy mode](https://docs.kubebao.org/docs/get-started/) before installation.
-In multi-tenant mode, onboard the namespace. In single-tenant mode, verify the watched namespace and its RoleBinding.
-The [installation procedure](https://docs.kubebao.org/docs/get-started/install/) covers Helm values,
-namespace label ownership, CRDs, and verification.
+Choose the manual that matches your chart. Use the same manual for installation, the client login and cleanup.
 
-The source chart keeps the previous release version until release preparation. For unreleased changes,
-use a verified edge chart or set the manager and helper images to matching candidate builds.
-For 0.5.1 and earlier, use the artifacts published under `dc-tec` for the installed release.
+| Chart | Installation | First cluster |
+| --- | --- | --- |
+| Current stable release | [Install the released chart](https://docs.kubebao.org/docs/get-started/install/) | [Use the stable example and its access check](https://docs.kubebao.org/docs/get-started/create-cluster/) |
+| Unreleased source or edge build | [Install the edge chart](https://docs.kubebao.org/next/docs/get-started/install/) | [Use the Next example and check the client policies](https://docs.kubebao.org/next/docs/get-started/create-cluster/) |
 
-## Try the chart examples
+For an older release, select its manual before starting. For 0.5.1 and earlier, use the artifacts published
+under `dc-tec`. The source chart keeps the previous release version until release preparation.
+Use a verified edge chart or set the manager and helper images to matching candidate builds.
+
+## Try the source chart examples
 
 The Artifact Hub examples assume multi-tenant mode. Create `openbao-demo` first and verify that the
 `OpenBaoTenant` in `openbao-operator-system` grants the controller access there. Create the
-`dev-cluster-client` ServiceAccount in `openbao-demo` before creating `dev-cluster`. Follow
-[Create the first cluster](https://docs.kubebao.org/next/docs/get-started/create-cluster/) for the client
-login, expected policies and cleanup. The example uses `Retain`. Deleting the cluster leaves recovery material.
+`dev-cluster-client` ServiceAccount in `openbao-demo` before creating `dev-cluster`. Use the
+[Next client login](https://docs.kubebao.org/next/docs/get-started/create-cluster/#create-an-evaluation-cluster).
+The token lookup must return `[dev-evaluation]`. The example uses `Retain`. Deleting the cluster leaves recovery material.
 
 For a dedicated operator, skip `OpenBaoTenant`. Set both the cluster namespace and the ServiceAccount
 namespace in `bound_subject` to the watched namespace. Use the manual for the operator version you installed.

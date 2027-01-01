@@ -1,5 +1,5 @@
 ---
-title: Recover an uncertain restore
+title: Recover a restore in the Unknown phase
 description: Inspect a restore that ended Unknown, complete recovery, and release management with Resume or Abandon.
 weight: 1
 verifiedBy:

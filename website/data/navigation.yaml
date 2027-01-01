@@ -68,7 +68,7 @@ primary:
             url: docs/operate/recover-sealed/
           - title: Resolve a legacy BlueGreen rollback
             url: docs/operate/recover-failed-rollback/
-          - title: Recover an uncertain restore
+          - title: Recover a restore in the Unknown phase
             url: docs/operate/restore/recover-uncertain/
       - title: Review production readiness
         url: docs/operate/production-readiness/

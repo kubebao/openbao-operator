@@ -30,11 +30,15 @@ Verify the controller is available. Choose the row for your installation before 
 | [Multi-tenant](../onboard-namespace/) | The Provisioner is available, `OpenBaoTenant.status.provisioned` is `true` and the tenant RoleBinding names the controller. | `openbao-demo` |
 | [Single-tenant](../../configure/installation/#run-in-single-tenant-mode) | The controller's `WATCH_NAMESPACE` matches the target namespace and its RoleBinding exists. Skip the Provisioner and `OpenBaoTenant` checks. | `openbao` |
 
-Set `namespace` in the shell you use for the rest of this page. For the single-tenant example, use
-`namespace=openbao` instead. If your installation uses a different namespace, use its actual name.
+Run only the block for your installation. If your target namespace differs from the example, substitute
+its name. Use the same shell for the remaining steps.
 
-{{< command label="configure" title="Select the evaluation namespace" >}}
+{{< command label="configure" title="Multi-tenant · Select the onboarded namespace" >}}
 namespace=openbao-demo
+{{< /command >}}
+
+{{< command label="configure" title="Single-tenant · Select the watched namespace" >}}
+namespace=openbao
 {{< /command >}}
 
 Check the current Kubernetes context, storage and permissions. You also need to read the cluster,
@@ -141,20 +145,30 @@ and recovery material in the namespace.
          port: 6443
    {{< /command >}}
 
-3. Create the cluster in the selected namespace.
+3. Check that the role names the client you created. The first line shows the expected subject.
+
+   {{< command label="inspect" title="Compare the ServiceAccount subject with the manifest" >}}
+   printf 'Expected subject: system:serviceaccount:%s:dev-cluster-client\n' "$namespace"
+   grep 'bound_subject:' cluster.yaml
+   {{< /command >}}
+
+   Stop if the subject is missing or differs from the expected value. Correct `cluster.yaml` before
+   creating the cluster. Self-init runs once.
+
+4. Create the cluster in the selected namespace.
 
    {{< command label="apply" title="Create the cluster" >}}
    kubectl -n "$namespace" create -f cluster.yaml
    {{< /command >}}
 
-4. Wait for availability. If the wait times out, [diagnose the first reconcile](#troubleshoot-the-first-reconcile)
+5. Wait for availability. If the wait times out, [diagnose the first reconcile](#troubleshoot-the-first-reconcile)
    before making another change.
 
    {{< command label="verify" title="Wait for cluster availability" >}}
    kubectl -n "$namespace" wait --for=condition=Available openbaocluster/dev-cluster --timeout=10m
    {{< /command >}}
 
-5. Compare the current request with the observed status, Pod and storage.
+6. Compare the current request with the observed status, Pod and storage.
 
    {{< command label="verify" title="Verify the running cluster and its storage" >}}
    kubectl -n "$namespace" get openbaocluster dev-cluster -o yaml
@@ -165,7 +179,7 @@ and recovery material in the namespace.
    both `Available` and `TLSReady` are `True`. Require `status.voters.readyReplicas=1` and `VoterTemplateCurrent=True`.
    Verify that `dev-cluster-0` is Ready and its persistent volume claim is Bound.
 
-6. Request a short-lived Kubernetes token and exchange it for an OpenBao token. Read only the policy names
+7. Request a short-lived Kubernetes token and exchange it for an OpenBao token. Read only the policy names
    from the authenticated session. Keep the pipeline together so the token goes directly to the client.
 
    {{< command label="login" title="Sign in and read the evaluation client's policies" >}}

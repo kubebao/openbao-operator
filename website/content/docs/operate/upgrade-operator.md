@@ -1,6 +1,6 @@
 ---
 title: Upgrade the operator
-description: Supported operator upgrade paths, CRD sequencing, verification, and downgrade stance.
+description: Upgrade from OpenBao Operator 0.7.1 to 0.8, check the CRDs and verify the running workloads.
 weight: 13
 aliases:
   - /docs/reference/operator-upgrades/
