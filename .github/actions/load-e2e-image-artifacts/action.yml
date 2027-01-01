@@ -1,5 +1,5 @@
 name: Load fork E2E images
-description: Verify same-run image archives before loading them on an unprivileged runner.
+description: Verify the image archives that the job downloaded from the same run, then load them on an unprivileged runner.
 inputs:
   artifact-name:
     description: Exact image artifact selected by the successful producer job.
@@ -22,11 +22,6 @@ runs:
         set -euo pipefail
         [[ "${PRODUCER_ATTEMPT}" =~ ^[1-9][0-9]*$ ]]
         test "${IMAGE_ARTIFACT}" = "e2e-images-${GITHUB_RUN_ID}-${PRODUCER_ATTEMPT}"
-    - name: Download fork E2E images
-      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-      with:
-        name: ${{ inputs.artifact-name }}
-        path: ${{ runner.temp }}/e2e-image-artifacts
     - name: Verify and load fork E2E images
       shell: bash
       env:

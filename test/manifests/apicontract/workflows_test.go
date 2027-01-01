@@ -59,9 +59,8 @@ func TestAPIContractWorkflowDependencies(t *testing.T) {
 			t.Fatal("API contract must be a blocking job and step")
 		}
 	}
-	for _, job := range []string{"ci-required", "build-edge-candidate"} {
-		assertNeeds(t, ci.Jobs[job], ciContractJob)
-	}
+	assertNeeds(t, ci.Jobs["ci-required"], ciContractJob)
+	assertNeeds(t, ci.Jobs["build-edge-candidate"], "ci-required")
 	for _, job := range []string{"authorize", "build", "rebuild", "qualified"} {
 		assertNeeds(t, candidate.Jobs[job], "api-contract")
 	}

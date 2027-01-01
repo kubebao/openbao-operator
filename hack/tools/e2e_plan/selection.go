@@ -99,7 +99,8 @@ func loadCISelection(path, sha string) (*ciSelection, error) {
 	}
 	for _, scope := range []string{"always", "backup", "upgrade", "hardened", "seal", "full"} {
 		selected, exists := selection.Scopes[scope]
-		if !exists || (selection.Full && !selected) {
+		// Only a request adds the nightly scenarios of the full scope.
+		if !exists || (selection.Full && !selected && scope != "full") {
 			return nil, fmt.Errorf("missing or inconsistent E2E scope %q", scope)
 		}
 	}
@@ -218,21 +219,21 @@ func selectScenarios(
 			if !selection.Scopes[row.PRScope] {
 				continue
 			}
-			if !selection.Full {
-				full := row.LabelFilter
-				if row.PRLabelFilter != "" {
-					row.LabelFilter = row.PRLabelFilter
-				}
-				row.LabelFilter = "(" + row.LabelFilter + ") && !lower-layer-covered"
-				if row.ExcludePentestOnDefault == "true" && !selection.IncludePentest {
-					row.LabelFilter = "(" + row.LabelFilter + ") && !pentest"
-				}
-				selector, err := includeCases(row.LabelFilter, full, cases, selection.Cases)
-				if err != nil {
-					return githubMatrix{}, fmt.Errorf("lane %s: %w", row.ID, err)
-				}
-				row.LabelFilter = selector
+			full := row.LabelFilter
+			if !selection.Full && row.PRLabelFilter != "" {
+				row.LabelFilter = row.PRLabelFilter
 			}
+			if !selection.Scopes["full"] {
+				row.LabelFilter = "(" + row.LabelFilter + ") && !on-request"
+			}
+			if row.ExcludePentestOnDefault == "true" && !selection.IncludePentest {
+				row.LabelFilter = "(" + row.LabelFilter + ") && !pentest"
+			}
+			selector, err := includeCases(row.LabelFilter, full, cases, selection.Cases)
+			if err != nil {
+				return githubMatrix{}, fmt.Errorf("lane %s: %w", row.ID, err)
+			}
+			row.LabelFilter = selector
 		}
 		filter, err := types.ParseLabelFilter(row.LabelFilter)
 		if err != nil {

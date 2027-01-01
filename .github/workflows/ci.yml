@@ -58,6 +58,9 @@ jobs:
   changes:
     name: Detect Changes
     runs-on: &runner ubuntu-24.04
+    permissions:
+      contents: read
+      actions: read
     outputs:
       expected_checks: ${{ steps.plan.outputs.expected_checks }}
       build_seal_fixtures: ${{ steps.plan.outputs.build_seal_fixtures }}
@@ -69,7 +72,7 @@ jobs:
       manual_seal_e2e: ${{ steps.diff.outputs.manual_seal_e2e }}
       chart: ${{ steps.diff.outputs.chart }}
       workflow: ${{ steps.diff.outputs.workflow }}
-      toolchain: ${{ steps.diff.outputs.toolchain || steps.plan.outputs.toolchain }}
+      toolchain: ${{ steps.diff.outputs.toolchain }}
       docs: ${{ steps.diff.outputs.docs }}
       go_quality: ${{ steps.diff.outputs.go_quality }}
       api_contract: ${{ steps.diff.outputs.api_contract }}
@@ -93,17 +96,8 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
 
-      # The event names only the preceding group. Verify every member before the planner reads them.
-      - name: Verify merge group members
-        id: group
-        if: github.event_name == 'merge_group'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: python3 hack/ci/merge-group.py members --output artifacts/ci-routing/group.json
-
       - name: Detect chart changes
         id: diff
-        if: github.event_name != 'merge_group'
         shell: bash
         env:
           EVENT_NAME: ${{ github.event_name }}
@@ -116,70 +110,79 @@ jobs:
           MANUAL_SEAL_E2E: ${{ inputs.force_seal_e2e && 'true' || 'false' }}
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha || '' }}
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha || '' }}
-          PUSH_BEFORE_SHA: ${{ github.event.before || '' }}
         run: |
           set -euo pipefail
 
-          head_sha="${GITHUB_SHA}"
-          base_sha=""
           # The planner reads this list again to select the scenarios of changed E2E files.
           changed_paths=artifacts/ci-routing/changed-paths
           mkdir -p "${changed_paths%/*}"
           : > "${changed_paths}"
 
           if [[ "${EVENT_NAME}" == "workflow_dispatch" ]]; then
-            if [[ -n "${EXPECTED_HEAD_SHA:-}" && "${EXPECTED_HEAD_SHA}" != "${head_sha}" ]]; then
+            if [[ -n "${EXPECTED_HEAD_SHA:-}" && "${EXPECTED_HEAD_SHA}" != "${GITHUB_SHA}" ]]; then
               echo "::error::The requested revision no longer matches the dispatch ref."
               exit 1
             fi
-            {
-              echo "manual_e2e_requested=${MANUAL_E2E_REQUESTED}"
-              echo "manual_full_e2e=${MANUAL_FULL_E2E}"
-              echo "manual_backup_e2e=${MANUAL_BACKUP_E2E}"
-              echo "manual_upgrade_e2e=${MANUAL_UPGRADE_E2E}"
-              echo "manual_hardened_e2e=${MANUAL_HARDENED_E2E}"
-              echo "manual_seal_e2e=${MANUAL_SEAL_E2E}"
-              for key in chart workflow toolchain docs go_quality api_contract go_toolchain go_tests config_compat security_scan dependency_licenses security_image fuzz e2e operator_upgrade_e2e e2e_backup e2e_upgrade e2e_hardened e2e_hardened_extended e2e_seal; do
-                echo "${key}=false"
-              done
-            } >> "${GITHUB_OUTPUT}"
-            echo "::notice::workflow_dispatch run: skipping diff-based routing and using manual inputs."
-            exit 0
           fi
 
           {
-            echo "manual_e2e_requested=false"
-            echo "manual_full_e2e=false"
-            echo "manual_backup_e2e=false"
-            echo "manual_upgrade_e2e=false"
-            echo "manual_hardened_e2e=false"
-            echo "manual_seal_e2e=false"
+            echo "manual_e2e_requested=${MANUAL_E2E_REQUESTED}"
+            echo "manual_full_e2e=${MANUAL_FULL_E2E}"
+            echo "manual_backup_e2e=${MANUAL_BACKUP_E2E}"
+            echo "manual_upgrade_e2e=${MANUAL_UPGRADE_E2E}"
+            echo "manual_hardened_e2e=${MANUAL_HARDENED_E2E}"
+            echo "manual_seal_e2e=${MANUAL_SEAL_E2E}"
           } >> "${GITHUB_OUTPUT}"
 
-          if [[ "${EVENT_NAME}" == "pull_request" ]]; then
-            base_sha="${PR_BASE_SHA}"
-            head_sha="${PR_HEAD_SHA}"
-          elif [[ "${EVENT_NAME}" == "push" ]]; then
-            base_sha="${PUSH_BEFORE_SHA}"
-          else
+          selected=""
+          case "${EVENT_NAME}" in
+            merge_group|push) selected=true ;; # A group and main run everything.
+            workflow_dispatch) selected=false ;; # A manual run adds only the suites that it names.
+          esac
+          if [[ -n "${selected}" ]]; then
+            for key in chart workflow toolchain docs go_quality api_contract go_toolchain go_tests config_compat security_scan dependency_licenses security_image fuzz e2e operator_upgrade_e2e e2e_backup e2e_upgrade e2e_hardened e2e_hardened_extended e2e_seal; do
+              echo "${key}=${selected}"
+            done >> "${GITHUB_OUTPUT}"
+            exit 0
+          fi
+
+          if [[ "${EVENT_NAME}" != "pull_request" ]]; then
             echo "Unsupported event: ${EVENT_NAME}" >&2
             exit 1
           fi
 
           # Keep Git's NUL-delimited paths intact, including names Git would quote for display.
           # A failed diff must not become an empty change list.
-          git cat-file -e "${head_sha}^{commit}"
-          if [[ "${EVENT_NAME}" == "push" && "${base_sha}" =~ ^0+$ ]]; then
-            git ls-tree -r --name-only -z "${head_sha}" > "${changed_paths}"
-          else
-            if ! git cat-file -e "${base_sha}^{commit}" 2>/dev/null; then
-              git fetch --no-tags --depth=1 origin "${base_sha}"
-              git cat-file -e "${base_sha}^{commit}"
-            fi
-            # Include both paths of a rename in routing.
-            git diff --no-renames --name-only -z "${base_sha}" "${head_sha}" > "${changed_paths}"
+          git cat-file -e "${PR_HEAD_SHA}^{commit}"
+          if ! git cat-file -e "${PR_BASE_SHA}^{commit}" 2>/dev/null; then
+            git fetch --no-tags --depth=1 origin "${PR_BASE_SHA}"
+            git cat-file -e "${PR_BASE_SHA}^{commit}"
           fi
+          # Include both paths of a rename in routing.
+          git diff --no-renames --name-only -z "${PR_BASE_SHA}" "${PR_HEAD_SHA}" > "${changed_paths}"
           bash hack/ci/route-paths.sh "${changed_paths}" >> "${GITHUB_OUTPUT}"
+
+      # A merge queue moves main to the commit that its group tested. A PR run does not count, because it can test less.
+      # Without an answer from GitHub, this run tests everything.
+      - name: Find the merge group run that tested this commit
+        id: tested
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          api="repos/${GITHUB_REPOSITORY}/actions"
+          runs="$(gh api "${api}/workflows/ci.yml/runs?event=merge_group&head_sha=${GITHUB_SHA}&per_page=100" \
+            --jq '.workflow_runs[].id')" || runs=""
+          for run in ${runs}; do
+            # Advisory jobs can still run, so read the gate and not the result of the run.
+            gate="$(gh api --paginate "${api}/runs/${run}/jobs?per_page=100" \
+              --jq '.jobs[] | select(.name == "CI Required") | .conclusion')" || gate=""
+            if [[ "${gate}" == success ]]; then
+              echo "run=${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${run}" >> "${GITHUB_OUTPUT}"
+              break
+            fi
+          done
 
       - name: Setup repo tools
         uses: ./.github/actions/setup-repo-tools
@@ -190,25 +193,19 @@ jobs:
         id: plan
         env:
           GOFLAGS: -mod=vendor
-          GROUP_TARGET: ${{ steps.group.outputs.target }}
           ROUTING_JSON: ${{ toJSON(steps.diff.outputs) }}
+          TESTED_BY: ${{ steps.tested.outputs.run }}
         run: |
           set -euo pipefail
           mkdir -p artifacts/ci-routing
-          group=()
-          if [[ "${GITHUB_EVENT_NAME}" == merge_group ]]; then
-            # The planner collects the paths and requests of every member and writes the routing record.
-            group=(--group artifacts/ci-routing/group.json --target "${GROUP_TARGET}")
-          else
-            printf '%s\n' "${ROUTING_JSON}" > artifacts/ci-routing/routing.json
-          fi
+          printf '%s\n' "${ROUTING_JSON}" > artifacts/ci-routing/routing.json
           go build -o artifacts/ci-routing/ ./hack/tools/ci_checks ./hack/tools/ci_report
           artifacts/ci-routing/ci_checks plan \
             --event "${GITHUB_EVENT_PATH}" --event-name "${GITHUB_EVENT_NAME}" \
             --ref "${GITHUB_REF}" --repository "${GITHUB_REPOSITORY}" --sha "${GITHUB_SHA}" \
             --routing artifacts/ci-routing/routing.json --changed-paths artifacts/ci-routing/changed-paths \
-            --plan artifacts/ci-routing/expected-checks.json --github-output "${GITHUB_OUTPUT}" "${group[@]}"
-          jq -r '"toolchain=\(.toolchain)"' artifacts/ci-routing/routing.json >> "${GITHUB_OUTPUT}"
+            --tested-by "${TESTED_BY}" \
+            --plan artifacts/ci-routing/expected-checks.json --github-output "${GITHUB_OUTPUT}"
           jq -r '"build_seal_fixtures=\(.e2eSelection.scopes.seal)"' artifacts/ci-routing/expected-checks.json >> "${GITHUB_OUTPUT}"
           {
             echo '## Planned jobs'
@@ -254,6 +251,7 @@ jobs:
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # 0.36.0
         with:
           skip-setup-trivy: true
+          cache: ${{ github.event_name != 'merge_group' }}
           scan-type: fs
           scan-ref: .
           scanners: vuln,misconfig
@@ -294,6 +292,7 @@ jobs:
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # 0.36.0
         with:
           skip-setup-trivy: true
+          cache: ${{ github.event_name != 'merge_group' }}
           scan-type: image
           image-ref: local/openbao-operator:scan
           severity: HIGH,CRITICAL
@@ -306,6 +305,7 @@ jobs:
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # 0.36.0
         with:
           skip-setup-trivy: true
+          cache: ${{ github.event_name != 'merge_group' }}
           scan-type: image
           image-ref: local/openbao-init:scan
           severity: HIGH,CRITICAL
@@ -318,6 +318,7 @@ jobs:
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # 0.36.0
         with:
           skip-setup-trivy: true
+          cache: ${{ github.event_name != 'merge_group' }}
           scan-type: image
           image-ref: local/openbao-backup:scan
           severity: HIGH,CRITICAL
@@ -347,13 +348,14 @@ jobs:
           node-version: "24"
           package-manager-cache: false
 
-      - name: Run actionlint
-        run: make verify-workflows
+      # The three parts of this target are independent: actionlint, the release scripts, and the CI tools.
+      - name: Verify workflows, release automation, and CI tools
+        run: make --jobs=3 --output-sync=target verify-workflows
 
   devenv-contract:
     name: Devenv Contract (advisory)
     needs: changes
-    if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || needs.changes.outputs.toolchain == 'true'
+    if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name != 'merge_group' && needs.changes.outputs.toolchain == 'true')
     runs-on: *runner
     continue-on-error: true
     steps:
@@ -422,6 +424,8 @@ jobs:
 
       - name: Setup repo tools
         uses: ./.github/actions/setup-repo-tools
+        with:
+          build-cache: "true"
 
       - name: Run linter
         run: make lint-ci
@@ -484,10 +488,11 @@ jobs:
       - name: Setup repo tools
         uses: ./.github/actions/setup-repo-tools
         with:
-          cache-tools: false
+          build-cache: "true"
 
-      - name: Run unit tests
-        run: make test
+      # Envtest Integration runs all other unit tests.
+      - name: Run the unit tests of the tooling
+        run: make test GO_PACKAGE_PATTERNS=./hack/...
 
       - &diagnose-failure
         name: Explain failed validation
@@ -497,11 +502,11 @@ jobs:
         run: |
           case "$GITHUB_EVENT_NAME" in
             push) owner='Integration must check the landed revision before proceeding.' ;;
-            merge_group) owner='Integration must check the combined revision and member plans.' ;;
+            merge_group) owner='The PRs of this group must be checked together.' ;;
             *) owner='The author must inspect the first failed step on this revision.' ;;
           esac
           case "$GITHUB_JOB" in
-            test-unit) action='Reproduce with make test.' ;;
+            test-unit) action='Reproduce with make test GO_PACKAGE_PATTERNS=./hack/...' ;;
             test-integration) action='Reproduce with make test-ci. Check setup and coverage separately.' ;;
             e2e|fork-e2e) action='Compare the lane report with expected-cases.json. Check selected skips.' ;;
             *) action='Compare the recorded plan with required job results. Missing evidence blocks validation.' ;;
@@ -510,10 +515,27 @@ jobs:
           echo "$owner $action Preserve the original attempt." >> "$GITHUB_STEP_SUMMARY"
 
   test-integration:
-    name: Envtest Integration
+    name: Envtest Integration (${{ matrix.name }})
     needs: changes
     if: fromJSON(needs.changes.outputs.expected_checks)['test-integration']
     runs-on: *runner
+    strategy:
+      fail-fast: false
+      matrix:
+        # Together these jobs run what "make test-ci" runs. The coverage floor applies to internal/ only. The last two
+        # use the same pattern to select and to skip tests, so a new test always runs in one of them.
+        include:
+          - name: API and internal packages
+            target: test-ci
+            packages: ./api/... ./internal/...
+          - name: commands and test packages, 1 of 2
+            target: test-integration-sum
+            packages: ./cmd/... ./test/...
+            flags: -run '^Test[A-P]'
+          - name: commands and test packages, 2 of 2
+            target: test-integration-sum
+            packages: ./cmd/... ./test/...
+            flags: -skip '^Test[A-P]'
     env:
       GOFLAGS: -mod=vendor
     steps:
@@ -524,9 +546,15 @@ jobs:
 
       - name: Setup repo tools
         uses: ./.github/actions/setup-repo-tools
+        with:
+          build-cache: "true"
 
-      - name: Run unit, integration, and cluster-independent E2E support tests with coverage gate
-        run: make test-ci
+      - name: Run unit, integration, and cluster-independent E2E support tests
+        env:
+          TARGET: ${{ matrix.target }}
+          PACKAGES: ${{ matrix.packages }}
+          FLAGS: ${{ matrix.flags }}
+        run: make "${TARGET}" GO_PACKAGE_PATTERNS="${PACKAGES}" INTEGRATION_TEST_FLAGS="${FLAGS}"
 
       - *diagnose-failure
 
@@ -549,7 +577,7 @@ jobs:
       - name: Setup repo tools
         uses: ./.github/actions/setup-repo-tools
         with:
-          cache-tools: false
+          build-cache: "true"
 
       - name: Run OpenBao component tests
         shell: bash
@@ -995,6 +1023,27 @@ jobs:
         with:
           persist-credentials: false
 
+      # This takes less than two minutes, but on a slow runner it can use up the whole job. A composite action cannot
+      # limit the time of a step, so the jobs download the images themselves.
+      - &download-e2e-images
+        name: Download E2E images
+        id: images
+        continue-on-error: true
+        timeout-minutes: 5
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ needs.build-e2e-image-artifacts.outputs.artifact_name }}
+          path: ${{ runner.temp }}/e2e-image-artifacts
+
+      - &retry-e2e-images
+        name: Download E2E images again
+        if: steps.images.outcome != 'success'
+        timeout-minutes: 5
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ needs.build-e2e-image-artifacts.outputs.artifact_name }}
+          path: ${{ runner.temp }}/e2e-image-artifacts
+
       - name: Configure Docker Hub cache
         uses: ./.github/actions/setup-docker-mirror
 
@@ -1153,6 +1202,9 @@ jobs:
         with:
           persist-credentials: false
 
+      - *download-e2e-images
+      - *retry-e2e-images
+
       - name: Run planned E2E lane
         uses: ./.github/actions/run-e2e-lane
         with:
@@ -1282,20 +1334,9 @@ jobs:
 
   build-edge-candidate:
     name: Build + Verify Edge Candidate
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs:
-      - prepare-edge-candidate
-      - security
-      - workflow-lint
-      - lint
-      - repository-checks
-      - test-unit
-      - test-integration
-      - openbao-components
-      - openbao-config-compat
-      - docs
-      - helm
-      - e2e
+    # By default, GitHub skips this job if any earlier job was skipped. CI Required accepts only the planned skips.
+    if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.prepare-edge-candidate.result == 'success' && needs.ci-required.result == 'success' }}
+    needs: [prepare-edge-candidate, ci-required]
     permissions:
       contents: read
       packages: write
@@ -1317,7 +1358,7 @@ jobs:
   assemble-edge-candidate-bundle:
     name: Assemble Edge Candidate Bundle
     runs-on: *runner
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: ${{ !cancelled() && needs.build-edge-candidate.result == 'success' }}
     needs: [prepare-edge-candidate, build-edge-candidate]
     permissions:
       contents: read
@@ -1507,9 +1548,7 @@ jobs:
             event_base="$(jq -er .pull_request.base.sha "${GITHUB_EVENT_PATH}")"
             merge_base="$(git merge-base "${event_base}" "${GITHUB_SHA}^1" || true)"
           fi
-          group=()
-          if [[ -f ../artifacts/ci-routing/group.json ]]; then group=(--group ../artifacts/ci-routing/group.json); fi
-          go run ./hack/tools/ci_checks results --artifacts ../artifacts "${group[@]}" \
+          go run ./hack/tools/ci_checks results --artifacts ../artifacts \
             --event "${GITHUB_EVENT_PATH}" --sha "${GITHUB_SHA}" --tree "${tree}" \
             --parents "${parents}" --merge-base "${merge_base}" \
             --run-id "${GITHUB_RUN_ID}" --attempt "${GITHUB_RUN_ATTEMPT}" \

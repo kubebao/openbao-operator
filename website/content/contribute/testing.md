@@ -34,8 +34,8 @@ failure requires a real cluster.
 | Real Raft membership, Pod replacement, storage, networking or images work together | Kind E2E | `make test-e2e E2E_LABEL_FILTER=...` |
 | Platform compatibility, disaster recovery, performance | Focused or scheduled validation | See [specialized checks](#run-specialized-checks) |
 
-`make test-ci` runs unit, integration, and E2E support tests together and enforces the coverage floor. It is what the
-`Envtest Integration` CI job runs. It skips the tests of the tooling in `hack/`, which `make test` runs.
+`make test-ci` runs unit, integration, and E2E support tests together and enforces the coverage floor. In CI, the three
+`Envtest Integration` jobs share this work. It skips the tests of the tooling in `hack/`, which `make test` runs.
 
 Slow tests in `test/integration` run in parallel. Call `t.Parallel()` in a new one if it works only in its own
 namespace or starts its own API server. Leave it out when the test sets environment variables or changes
@@ -193,7 +193,10 @@ make test-e2e-existing KUBECONFIG=/path/to/test.kubeconfig \
 parallelism. When you add an E2E scenario or change its scope:
 
 1. Give it one unique `case:<id>` label. Keep the ID when the title, file, or lane changes.
-2. Update its suite in `suites.yaml`, including the owning lanes in `ci.lanes`.
+2. Update its suite in `suites.yaml`, including the owning lanes in `ci.lanes`. If a scenario is too slow for every CI
+   run, give it the `on-request` label. Add a row to the `daily` profile for its lane and set `labelFilter` to the
+   scenario's `case:<id>` label. For example, the `upgrade-rolling` row uses
+   `labelFilter: "case:rolling-consecutive-execution-identity"`. Omit the filter only to run the entire lane.
 3. Run `make e2e-catalog` to update the generated `test/e2e/catalog/cases.json`, and commit the result.
 4. Run `make verify-e2e-manifest`. It checks the suites and CI matrices against a freshly generated catalog and
    fails if the committed one is out of date. It doesn't change your files.

@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -494,8 +495,21 @@ func TestRepoManifestKubernetesMatrixPolicy(t *testing.T) {
 	assertKubernetesRowCounts(t, dailyMatrix, map[string]int{
 		"1.35.8": 2,
 		"1.36.4": 2,
-		"1.37.0": 8,
+		"1.37.0": 2,
 	})
+	daily, err := selectScenarios(dailyMatrix, m, repoCases(t), nil)
+	if err != nil {
+		t.Fatalf("select daily scenarios: %v", err)
+	}
+	var primary []string
+	for _, row := range daily.Include {
+		if row.Kubernetes == m.Versions.Kubernetes.Primary {
+			primary = append(primary, row.ExpectedCaseIDs...)
+		}
+	}
+	if !slices.Equal(primary, nightlyCases) {
+		t.Fatalf("daily scenarios on the primary version = %v, want %v", primary, nightlyCases)
+	}
 
 	weeklyFirst, err := buildGithubNightlyMatrix(m, "weekly-full", nightlyFilters{
 		CompatibilityRotationIndex: 0,
@@ -505,7 +519,7 @@ func TestRepoManifestKubernetesMatrixPolicy(t *testing.T) {
 	}
 	assertKubernetesRowCounts(t, weeklyFirst, map[string]int{
 		"1.35.8": 8,
-		"1.37.0": 17,
+		"1.37.0": 9,
 	})
 
 	weeklySecond, err := buildGithubNightlyMatrix(m, "weekly-full", nightlyFilters{
@@ -516,7 +530,7 @@ func TestRepoManifestKubernetesMatrixPolicy(t *testing.T) {
 	}
 	assertKubernetesRowCounts(t, weeklySecond, map[string]int{
 		"1.36.4": 8,
-		"1.37.0": 17,
+		"1.37.0": 9,
 	})
 
 	releaseMatrix, err := buildGithubNightlyMatrix(m, "release-gate", nightlyFilters{})

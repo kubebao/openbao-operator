@@ -14,7 +14,7 @@ import (
 	"github.com/kubebao/openbao-operator/test/e2e/framework"
 )
 
-var _ = Describe("Rolling execution identity", Label("upgrade", "upgrades", "rolling", "cluster", "slow"), func() {
+var _ = Describe("Rolling execution identity", Label("upgrade", "upgrades", "rolling", "cluster", "slow", "on-request"), func() {
 	It("starts a new execution for each consecutive upgrade", Label(
 		"case:rolling-consecutive-execution-identity", "covers:rolling-execution-identity",
 	), func() {

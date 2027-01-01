@@ -44,7 +44,8 @@ ciLanes:
   - id: controller-jwt
     name: "Controller JWT Lifecycle"
     labelFilter: "(case:controller-jwt-renewal-recovery && !openshift)"
-    # Waits for a real ten-minute token to expire. Unit tests check the same rules with a fake clock.
+    # Waits for a real ten-minute token to expire, so it runs nightly, for releases and on request. Unit tests check
+    # the same rules with a fake clock.
     prScope: full
     timeoutMinutes: 45
     e2eTimeout: 40m
@@ -187,24 +188,19 @@ ciLanes:
     preloadHardenedAssets: false
     preloadStorageEmulators: []
 
+# Full CI runs test the primary version, so the scheduled profiles cover only what CI does not.
 nightly:
   profiles:
     - id: daily
-      description: "Full primary-version coverage plus compatibility smoke coverage."
-      laneSets:
-        - coverage: full
-          kubernetes:
-            - "@primary"
-          lanes:
-            - core
-            - controller-jwt
-            - security
-            - backup-restore
-            - restore-tests
-            - upgrade-rolling
-            - hardened
-            - networking
+      description: "Smoke coverage on the compatibility versions, and the scenarios that are too slow for CI."
       rows:
+        - lane: controller-jwt
+          kubernetes: "@primary"
+          coverage: full
+        - lane: upgrade-rolling
+          kubernetes: "@primary"
+          coverage: full
+          labelFilter: "case:rolling-consecutive-execution-identity"
         - lane: core
           kubernetes: "@compatibility"
           coverage: compatibility-smoke
@@ -219,11 +215,10 @@ nightly:
           e2eTimeout: 40m
 
     - id: weekly-full
-      description: "Full primary coverage plus alternating full compatibility coverage."
+      description: "Full coverage on one compatibility version, which alternates, plus the network profiles."
       laneSets:
         - coverage: full
           kubernetes:
-            - "@primary"
             - "@compatibility"
           rotateCompatibility: true
           lanes:
@@ -387,7 +382,7 @@ suites:
         - networking
       pullRequest: always
     nightly:
-      policy: primary-version-full
+      policy: compatibility-full
 
   - id: cluster-deletion-policy
     title: "Cluster Lifecycle: Deletion Policy"
@@ -415,7 +410,7 @@ suites:
         - core
       pullRequest: changed-paths
     nightly:
-      policy: primary-version-full
+      policy: compatibility-full
 
   - id: cluster-lifecycle
     title: "Cluster Lifecycle"
@@ -443,7 +438,7 @@ suites:
         - core
       pullRequest: changed-paths
     nightly:
-      policy: primary-version-full
+      policy: compatibility-full
 
   - id: self-init-secret-inputs
     title: "Self-init Secret inputs"
@@ -464,7 +459,7 @@ suites:
         - core
       pullRequest: changed-paths
     nightly:
-      policy: primary-version-full
+      policy: compatibility-full
 
   - id: controller-jwt
     title: "Controller JWT lifecycle"
@@ -515,7 +510,7 @@ suites:
         - hardened
       pullRequest: changed-paths
     nightly:
-      policy: primary-version-full
+      policy: compatibility-full
 
   - id: cluster-unseal-pkcs11
     title: "Cluster PKCS#11 Unseal"
@@ -536,7 +531,7 @@ suites:
         - hsm
       pullRequest: changed-paths
     nightly:
-      policy: primary-version-full
+      policy: compatibility-full
 
   - id: cluster-unseal-kmip
     title: "Cluster KMIP Unseal"
@@ -557,7 +552,7 @@ suites:
         - hsm
       pullRequest: changed-paths
     nightly:
-      policy: primary-version-full
+      policy: compatibility-full
 
   - id: cluster-runtime-controls
     title: "Cluster Runtime Controls"
@@ -581,7 +576,7 @@ suites:
         - core
       pullRequest: changed-paths
     nightly:
-      policy: primary-version-full
+      policy: compatibility-full
 
   - id: cluster-tls-acme
     title: "ACME TLS (OpenBao native ACME client)"
@@ -603,7 +598,7 @@ suites:
         - hardened
       pullRequest: changed-paths
     nightly:
-      policy: primary-version-full
+      policy: compatibility-full
 
   - id: cluster-tls-lifecycle
     title: "Cluster TLS Lifecycle"
@@ -631,7 +626,7 @@ suites:
         - security
       pullRequest: changed-paths
     nightly:
-      policy: primary-version-full
+      policy: compatibility-full
 
   - id: manager-resilience
     title: "Manager Resilience"
@@ -659,7 +654,7 @@ suites:
         - core
       pullRequest: changed-paths
     nightly:
-      policy: primary-version-full
+      policy: compatibility-full
 
   - id: operator-manager
     title: "Manager"
@@ -682,7 +677,7 @@ suites:
         - core
       pullRequest: changed-paths
     nightly:
-      policy: primary-version-full
+      policy: compatibility-full
 
   - id: platform-openshift
     title: "OpenShift Platform"
@@ -728,7 +723,7 @@ suites:
         - security
       pullRequest: changed-paths
     nightly:
-      policy: primary-version-full
+      policy: compatibility-full
 
   - id: tenant-data-isolation
     title: "Tenant Data Isolation"
@@ -753,7 +748,7 @@ suites:
         - security
       pullRequest: changed-paths
     nightly:
-      policy: primary-version-full
+      policy: compatibility-full
 
   - id: tenant-isolation
     title: "Tenant Isolation"
@@ -777,7 +772,7 @@ suites:
         - security
       pullRequest: changed-paths
     nightly:
-      policy: primary-version-full
+      policy: compatibility-full
 
   - id: upgrade-strategies
     title: "Upgrade Strategies"
@@ -805,7 +800,7 @@ suites:
         - upgrade-rolling
       pullRequest: changed-paths
     nightly:
-      policy: primary-version-full
+      policy: compatibility-full
 
   - id: rolling-execution
     title: "Rolling execution identity"
@@ -820,6 +815,7 @@ suites:
       - rolling
       - cluster
       - slow
+      - on-request
     coverage:
       - rolling-execution-identity
     ci:
@@ -853,7 +849,7 @@ suites:
         - security
       pullRequest: changed-paths
     nightly:
-      policy: primary-version-full
+      policy: compatibility-full
 
   - id: restore-cross-cluster
     title: "Restore across independent Kubernetes clusters"
@@ -897,7 +893,7 @@ suites:
         - restore-tests
       pullRequest: changed-paths
     nightly:
-      policy: primary-version-full
+      policy: compatibility-full
 
   - id: backup-restore
     title: "DR: Storage Providers Backup & Restore"
@@ -928,4 +924,4 @@ suites:
         - backup-restore
       pullRequest: changed-paths
     nightly:
-      policy: primary-version-full
+      policy: compatibility-full

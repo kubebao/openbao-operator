@@ -9,10 +9,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
-	"sync"
 	"unicode/utf8"
 )
 
@@ -38,14 +36,20 @@ type changePlan struct {
 	Head     string              `json:"head"`
 	Fork     bool                `json:"fork"`
 	Draft    bool                `json:"draft,omitempty"`
-	Group    *mergeGroup         `json:"group,omitempty"`
-	Source   []testedCommit      `json:"source,omitempty"`
+	Source   *testedCommit       `json:"source,omitempty"`
 	Paths    []string            `json:"paths"`
 	Unrouted []string            `json:"unrouted,omitempty"`
 	Routing  map[string]string   `json:"routing"`
 	Expected checkPlan           `json:"expected"`
 	Reasons  map[string][]string `json:"reasons"`
 	Lanes    []previewLane       `json:"lanes"`
+}
+
+// testedCommit records what Git stores for the tested commit.
+type testedCommit struct {
+	Commit  string   `json:"commit"`
+	Tree    string   `json:"tree"`
+	Parents []string `json:"parents"`
 }
 
 // previewLane is a complete matrix row, including its versions, images, and preload settings.
@@ -64,7 +68,7 @@ func preview(args []string) error {
 	labels := flags.String("labels", "", "comma-separated CI request labels")
 	manual := flags.String("manual", "", "comma-separated manual suite requests")
 	flags.StringVar(&plan.Matcher, "matcher", shellMatcher, "path matcher: shell drives CI, go is compared with it")
-	group := flags.String("group", "", "merge group JSON path; --base pins the original target SHA")
+	testedBy := flags.String("tested-by", "", "URL of the merge group run that tested the pushed commit")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
@@ -77,7 +81,8 @@ func preview(args []string) error {
 	}
 	plan.Version = 1
 	plan.Fork, plan.Draft = *fork == routingTrue, *draft == routingTrue
-	if err := plan.build(*event, *labels, *manual, *group); err != nil {
+	plan.Expected.TestedBy = *testedBy
+	if err := plan.build(*event, *labels, *manual); err != nil {
 		return err
 	}
 	if *format == "text" {
@@ -89,12 +94,9 @@ func preview(args []string) error {
 	return encoder.Encode(plan)
 }
 
-func (p *changePlan) build(event, labels, manual, group string) error {
+func (p *changePlan) build(event, labels, manual string) error {
 	if p.Matcher != shellMatcher && p.Matcher != goMatcher {
 		return fmt.Errorf("unknown path matcher %q", p.Matcher)
-	}
-	if (event == eventMergeGroup) != (group != "") {
-		return errors.New("merge_group and --group must be used together")
 	}
 	if event != eventPullRequest && (p.Fork || p.Draft || labels != "" || p.Head != "" || p.Mode != committed) {
 		return errors.New("fork, draft, labels, merge head and local changes apply only to pull requests")
@@ -106,12 +108,7 @@ func (p *changePlan) build(event, labels, manual, group string) error {
 	if err != nil {
 		return err
 	}
-	if event == eventMergeGroup {
-		labels, err = p.collectGroup(group, sha)
-	} else {
-		err = p.collect(event, sha)
-	}
-	if err != nil {
+	if err := p.collect(event, sha); err != nil {
 		return err
 	}
 	// The preview is JSON, which cannot hold other bytes. The plan of a CI run keeps them.
@@ -126,10 +123,28 @@ func (p *changePlan) build(event, labels, manual, group string) error {
 	return p.plan(event, sha, labels, manual)
 }
 
+func (p *changePlan) recordSource(sha string) error {
+	data, err := gitOutput("show", "-s", "--format=%T %P", sha)
+	if err != nil {
+		return err
+	}
+	fields := strings.Fields(data)
+	if len(fields) == 0 {
+		return fmt.Errorf("commit %s has no tree", sha)
+	}
+	p.Source = &testedCommit{Commit: sha, Tree: fields[0], Parents: fields[1:]}
+	return nil
+}
+
 // expect turns the collected paths and requests into job expectations.
 func (p *changePlan) expect(event, sha, labels, manual string) error {
 	var err error
-	if p.Matcher == goMatcher {
+	if event == eventMergeGroup || event == eventPush {
+		p.Routing = map[string]string{}
+		for key := range routeRules {
+			p.Routing[key] = routingTrue
+		}
+	} else if p.Matcher == goMatcher {
 		p.Routing, p.Unrouted, err = routePaths(".", p.Paths)
 	} else {
 		p.Routing, err = selectorRouting(".", p.Paths)
@@ -139,11 +154,6 @@ func (p *changePlan) expect(event, sha, labels, manual string) error {
 	}
 	if err := addManual(p.Routing, manual); err != nil {
 		return err
-	}
-	if event == eventMergeGroup {
-		if labels, err = p.broaden(labels); err != nil {
-			return err
-		}
 	}
 	return p.explain(event, sha, labels)
 }
@@ -244,14 +254,11 @@ func (p *changePlan) collect(event, sha string) error {
 	} else if err := p.verifyMerge(sha); err != nil {
 		return err
 	}
-	if event == eventWorkflowDispatch {
+	if event != eventPullRequest {
 		if p.Base != "" {
-			return errors.New("workflow_dispatch has no diff; set CI_PLAN_BASE to empty")
+			return fmt.Errorf("%s has no diff; set CI_PLAN_BASE to empty", event)
 		}
 		return nil
-	}
-	if event == eventPush && p.Base == strings.Repeat("0", 40) {
-		return p.addPaths("ls-tree", "-r", "--name-only", "-z", p.Head)
 	}
 	base, err := commitSHA(p.Base)
 	if err != nil {
@@ -283,8 +290,9 @@ func (p *changePlan) verifyMerge(sha string) error {
 	if p.Mode != committed {
 		return errors.New("a PR head applies only to a committed merge")
 	}
-	if err := requireCommits(p.Base); err != nil {
-		return fmt.Errorf("event base: %w", err)
+	// An abbreviated or symbolic revision can move.
+	if base, err := commitSHA(p.Base); err != nil || base != p.Base {
+		return fmt.Errorf("event base: expected an available full commit SHA, got %q", p.Base)
 	}
 	data, err := gitOutput("show", "-s", "--format=%P", sha)
 	if err != nil {
@@ -392,33 +400,6 @@ func selectorRouting(root string, paths []string) (map[string]string, error) {
 	return routes, nil
 }
 
-// selectorUnrouted returns the paths that select no output of the shell matcher. The matcher reports
-// only the combined outputs of its list, so it runs once for each path.
-func selectorUnrouted(root string, paths []string) ([]string, error) {
-	routed, failures := make([]bool, len(paths)), make([]error, len(paths))
-	slots := make(chan struct{}, runtime.GOMAXPROCS(0))
-	var wait sync.WaitGroup
-	for i, path := range paths {
-		slots <- struct{}{}
-		wait.Go(func() {
-			defer func() { <-slots }()
-			routes, err := selectorRouting(root, []string{path})
-			failures[i] = err
-			for _, value := range routes {
-				routed[i] = routed[i] || value == routingTrue
-			}
-		})
-	}
-	wait.Wait()
-	var unrouted []string
-	for i, path := range paths {
-		if !routed[i] {
-			unrouted = append(unrouted, path)
-		}
-	}
-	return unrouted, errors.Join(failures...)
-}
-
 func addManual(routes map[string]string, manual string) error {
 	for _, key := range routingKeys {
 		if strings.HasPrefix(key, "manual_") {
@@ -437,25 +418,14 @@ func addManual(routes map[string]string, manual string) error {
 	return nil
 }
 
-// usesImageArtifacts reports whether images travel as artifacts instead of through the registry. No group
-// may publish images, even if every member comes from this repository. Fork keeps the actual origin.
-func (p *changePlan) usesImageArtifacts() bool {
-	return p.Fork || p.Group != nil
-}
-
 // Replay each active input through the existing planner so the explanation
 // follows its job policy, including the mutually exclusive image transports.
 func (p *changePlan) explain(event, sha, labels string) error {
 	const repo = "base/repo"
-	source := event
-	if event == eventMergeGroup {
-		// A group has the combined pull request policy of its members.
-		event = eventPullRequest
-	}
 	var payload eventPayload
 	payload.PullRequest.Draft = p.Draft
 	payload.PullRequest.Head.Repo.FullName = repo
-	if p.usesImageArtifacts() {
+	if p.Fork {
 		payload.PullRequest.Head.Repo.FullName = "fork/repo"
 	}
 	empty := make(map[string]string, len(routingKeys))
@@ -469,7 +439,7 @@ func (p *changePlan) explain(event, sha, labels string) error {
 	p.Reasons = map[string][]string{}
 	for job, selected := range baseline.Checks {
 		if selected {
-			p.Reasons[job] = []string{source}
+			p.Reasons[job] = []string{event}
 		}
 	}
 	add := func(reason string, input eventPayload, routes map[string]string) error {
@@ -510,10 +480,14 @@ func (p *changePlan) explain(event, sha, labels string) error {
 			payload.PullRequest.Labels = append(payload.PullRequest.Labels, requestLabel{Name: label})
 		}
 	}
+	testedBy := p.Expected.TestedBy
 	p.Expected, err = buildPlan(event, mainRef, repo, sha, payload, p.Routing)
 	if err != nil {
 		return err
 	}
-	p.Expected.Event = source
+	if testedBy != "" {
+		p.Reasons = map[string][]string{changesJob: {event}}
+		return p.Expected.skipTested(testedBy)
+	}
 	return p.Expected.selectChangedCases(".", p.Paths, p.Matcher)
 }

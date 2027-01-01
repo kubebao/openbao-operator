@@ -139,14 +139,10 @@ func runRouting(
 	if base == "missing" {
 		baseSHA = strings.Repeat("f", 40)
 	}
-	if base == "initial push" {
-		baseSHA = strings.Repeat("0", 40)
-		paths = gitPaths(t, dir, "ls-tree", "-r", "--name-only", "-z", headSHA)
-	}
 	outputPath := filepath.Join(t.TempDir(), "outputs")
 	writeFile(t, outputPath, "")
 	env := append(os.Environ(), "EVENT_NAME="+event, "GITHUB_SHA="+headSHA, "PR_BASE_SHA="+baseSHA,
-		"PR_HEAD_SHA="+headSHA, "PUSH_BEFORE_SHA="+baseSHA, "GITHUB_OUTPUT="+outputPath)
+		"PR_HEAD_SHA="+headSHA, "GITHUB_OUTPUT="+outputPath)
 	for _, key := range routingKeys {
 		if strings.HasPrefix(key, "manual_") {
 			env = append(env, strings.ToUpper(key)+"=false")
@@ -225,9 +221,6 @@ func TestChangeDetectionFailsClosed(t *testing.T) {
 	if _, err := runRouting(t, "missing", "", "", eventPullRequest); err == nil {
 		t.Fatal("unavailable base accepted")
 	}
-	if _, err := runRouting(t, "initial push", "", "ls-tree", eventPush); err == nil {
-		t.Fatal("failed initial tree listing accepted")
-	}
 }
 
 func TestChangeDetectionRoutesRealGitDiffs(t *testing.T) {
@@ -250,8 +243,7 @@ func TestChangeDetectionRoutesRealGitDiffs(t *testing.T) {
 			[]string{"docs", "go_tests"}},
 		{"argocd health script", "", "config/argocd/kubebao.org/OpenBaoCluster/health.lua", eventPullRequest,
 			[]string{"go_tests"}},
-		{"initial push", "initial push", "", eventPush, []string{"docs"}},
-		{"initial push with quoted path", "initial push", "hack/tools/e2e_plan/café.go", eventPush,
+		{"quoted path", "", "hack/tools/e2e_plan/café.go", eventPullRequest,
 			[]string{"workflow", "e2e", "e2e_upgrade"}},
 		{"existing base ignores failed fetch", "", "README.md", eventPullRequest, []string{"docs"}},
 	}
@@ -284,6 +276,7 @@ func TestChangeDetectionRoutesRealGitDiffs(t *testing.T) {
 }
 
 func TestSharedExecutionChangesSelectEveryLaneFamily(t *testing.T) {
+	t.Parallel()
 	for _, path := range []string{
 		".github/actions/run-e2e-lane/action.yml",
 		".github/actions/prepare-e2e-lane/action.yml",
@@ -301,6 +294,7 @@ func TestSharedExecutionChangesSelectEveryLaneFamily(t *testing.T) {
 		"hack/tools/e2e_report/main.go",
 	} {
 		t.Run(path, func(t *testing.T) {
+			t.Parallel()
 			outputs, err := runRouting(t, "normal", path, "", eventPullRequest)
 			if err != nil {
 				t.Fatal(err)
@@ -799,6 +793,7 @@ func lanePlanner(t *testing.T) func(checkPlan) []string {
 }
 
 func TestSharedSelectionChangesSelectEveryLaneFamily(t *testing.T) {
+	t.Parallel()
 	plannedLanes := lanePlanner(t)
 	for _, path := range []string{
 		"hack/ci/create-network-kind.sh",
@@ -815,6 +810,7 @@ func TestSharedSelectionChangesSelectEveryLaneFamily(t *testing.T) {
 		"hack/ci/route-paths.sh",
 	} {
 		t.Run(path, func(t *testing.T) {
+			t.Parallel()
 			routing, err := runRouting(t, "normal", path, "", eventPullRequest)
 			if err != nil {
 				t.Fatal(err)
@@ -856,6 +852,7 @@ func TestSharedSelectionChangesSelectEveryLaneFamily(t *testing.T) {
 }
 
 func TestChangesSelectOwningLaneFamily(t *testing.T) {
+	t.Parallel()
 	const (
 		core               = "core,security,"
 		backup             = "backup-restore,restore-tests,"
@@ -909,6 +906,7 @@ func TestChangesSelectOwningLaneFamily(t *testing.T) {
 		{"test/e2e/upgrade_versions_contract_test.go", defaultLanes},
 	} {
 		t.Run(test.path, func(t *testing.T) {
+			t.Parallel()
 			routing, err := runRouting(t, "normal", test.path, "", eventPullRequest)
 			if err != nil {
 				t.Fatal(err)

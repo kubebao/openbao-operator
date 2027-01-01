@@ -122,7 +122,10 @@ func TestRecoverySecretDeletionRealAPIRaces(t *testing.T) {
 							require.NoError(t, k8sClient.Update(ctx, cluster))
 						case "restore-hold":
 							cluster.Annotations = map[string]string{constants.AnnotationRestoreHold: "recovery"}
-							require.NoError(t, k8sClient.Update(ctx, cluster))
+							// The API server can still enforce the policy of an earlier test for a moment.
+							require.Eventually(t, func() bool {
+								return k8sClient.Update(ctx, cluster) == nil
+							}, 10*time.Second, 50*time.Millisecond)
 						case "cluster-replacement":
 							cluster.Finalizers = nil
 							require.NoError(t, k8sClient.Update(ctx, cluster))

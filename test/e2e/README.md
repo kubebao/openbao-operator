@@ -32,8 +32,8 @@ JWT replay with inline and standard authentication. Set `OPENBAO_JWT_TEST_IMAGE`
 The `controller-jwt` E2E scenario runs the deployed controller against self-initialized OpenBao. It waits past the
 ten-minute token lifetime, requires OpenBao to reject the expired credential within 90 seconds, and checks that
 Autopilot and policy repair continue with fresh tokens from the same controller process. Kubernetes doesn't issue
-shorter tokens, so the scenario runs nightly, for releases, and in full CI runs. A pull request runs it only when its
-spec or fixtures change, or with the `ci:full-e2e` label. Allow about 35 minutes:
+shorter tokens, so the scenario runs nightly, for releases, and in manual full CI runs. A pull request runs it only when
+its spec or fixtures change, or with the `ci:full-e2e` label. Allow about 35 minutes:
 
 ```sh
 make test-e2e E2E_LABEL_FILTER=controller-jwt E2E_TIMEOUT=35m E2E_FAIL_ON_EMPTY=true

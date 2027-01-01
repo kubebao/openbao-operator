@@ -8,6 +8,7 @@ import (
 )
 
 func TestAccessRouting(t *testing.T) {
+	t.Parallel()
 	matrix := matrixPlanner(t)
 	const (
 		repo     = "owner/repo"
@@ -74,6 +75,7 @@ func TestAccessRouting(t *testing.T) {
 		{"api/v1alpha1/restore_test_types.go", "backup"},
 	} {
 		t.Run(test.path, func(t *testing.T) {
+			t.Parallel()
 			routing, err := runRouting(t, "normal", test.path, "", eventPullRequest)
 			if err != nil {
 				t.Fatal(err)
@@ -186,6 +188,7 @@ func checkAccessCases(t *testing.T, rows []plannedLane, scopes string) {
 }
 
 func TestAccessDiffRouting(t *testing.T) {
+	t.Parallel()
 	const (
 		grant   = "config/rbac/provisioner_minimal_role.yaml"
 		storage = "internal/port/blobstore/destination.go"

@@ -94,15 +94,14 @@ func (c *comparison) checkSource() {
 		// The plan can be wrong. Record the commits of the event and report planned values as problems.
 		source.Base, source.Head = pr.Base.SHA, pr.Head.SHA
 	}
-	if p.Mode != committed || len(p.Source) == 0 {
+	if p.Mode != committed || p.Source == nil {
 		c.problem("the plan does not describe a committed revision")
 		return
 	}
-	tested := p.Source[len(p.Source)-1]
-	c.same("planned commit", tested.Commit, c.SHA)
-	c.same("planned tree", tested.Tree, c.Tree)
-	if !slices.Equal(tested.Parents, c.Parents) {
-		c.problem("planned parents are %q, but Git records %q", tested.Parents, c.Parents)
+	c.same("planned commit", p.Source.Commit, c.SHA)
+	c.same("planned tree", p.Source.Tree, c.Tree)
+	if !slices.Equal(p.Source.Parents, c.Parents) {
+		c.problem("planned parents are %q, but Git records %q", p.Source.Parents, c.Parents)
 	}
 	runHead := c.SHA
 	switch c.Run.Event {
@@ -118,22 +117,18 @@ func (c *comparison) checkSource() {
 		}
 	case eventPush:
 		source.Target = c.Event.Ref
-		c.same("planned base", p.Base, c.Event.Before)
 		c.same("pushed commit", c.Event.After, c.SHA)
 	case eventWorkflowDispatch:
 		source.Target = c.Event.Ref
 	case eventMergeGroup:
 		source.Target = c.Event.MergeGroup.BaseRef
-		c.checkGroup()
+		c.same("group head", c.Event.MergeGroup.HeadSHA, c.SHA)
 	default:
 		c.problem("unsupported event %q", c.Run.Event)
 	}
 	c.same("run head", c.Run.HeadSHA, runHead)
 	if source.Target == "" || source.Target == "refs/heads/" {
 		c.problem("target branch is missing")
-	}
-	if (p.Group != nil || c.Group != nil) && c.Run.Event != eventMergeGroup {
-		c.problem("only a merge group has participants")
 	}
 }
 
@@ -153,43 +148,9 @@ func (c *comparison) checkMerge() {
 	}
 }
 
-// checkGroup requires the planned participants to match an independent record and the tested content.
-func (c *comparison) checkGroup() {
-	planned := c.Plan.Group
-	if planned == nil || c.Group == nil {
-		c.problem("merge group participants are missing")
-		return
-	}
-	c.record.Source.Members = planned.Members
-	if !reflect.DeepEqual(planned, c.Group) {
-		c.problem("planned participants differ from the recorded merge group")
-	}
-	c.same("planned base", c.Plan.Base, c.Group.Target)
-	c.same("group base", c.Group.Base, c.Event.MergeGroup.BaseSHA)
-	c.same("group head", c.Event.MergeGroup.HeadSHA, c.SHA)
-	if len(c.Plan.Source) != len(planned.Members) {
-		c.problem("the plan does not record every commit in the merge group")
-		return
-	}
-	previous := planned.Target
-	bases := []string{planned.Target}
-	for i, member := range planned.Members {
-		commit := c.Plan.Source[i]
-		if commit.Commit != member.Commit || len(commit.Parents) == 0 || commit.Parents[0] != previous {
-			c.problem("member #%d does not follow the preceding commit", member.Number)
-		}
-		// A merge commit names the head. A squashed commit must contain the same result as merging it.
-		merged := len(commit.Parents) == 2 && commit.Parents[1] == member.Head
-		squashed := len(commit.Parents) == 1 && commit.Tree != "" && commit.Tree == commit.Merged
-		if !merged && !squashed {
-			c.problem("member #%d does not contain head %q", member.Number, member.Head)
-		}
-		previous = member.Commit
-		bases = append(bases, member.Commit)
-	}
-	if !slices.Contains(bases[:len(bases)-1], c.Group.Base) {
-		c.problem("group base is neither the target nor an earlier member")
-	}
+// usesImageArtifacts reports whether images travel as artifacts instead of through the registry.
+func (c *comparison) usesImageArtifacts() bool {
+	return c.Plan.Fork || c.Run.Event == eventMergeGroup
 }
 
 func (c *comparison) checkPlan() {
@@ -413,7 +374,7 @@ func (c *comparison) checkLane(row previewLane, found []laneEvidence) laneRecord
 		OpenBaoImage: row.text("openbao_image"), NetworkProfile: row.text("network_profile"),
 		Result: statusFailed, Cases: []caseRecord{}}
 	job := "e2e"
-	if c.Plan.usesImageArtifacts() {
+	if c.usesImageArtifacts() {
 		job = "fork-e2e"
 	}
 	display, err := renderJobName(c.Workflow[job].Name, row)
@@ -546,7 +507,7 @@ func (c *comparison) checkImages(name string, row previewLane, images map[string
 		planned["E2E_OPENBAO_IMAGE"], planned["E2E_KMIP_SERVER_IMAGE"] = row.text("openbao_image"), ""
 	}
 	producer := "build-e2e-images"
-	if c.Plan.usesImageArtifacts() {
+	if c.usesImageArtifacts() {
 		producer = "build-e2e-image-artifacts"
 	}
 	// One job builds every image. A reused job keeps the tag of its own attempt in all lanes.
@@ -571,7 +532,7 @@ func (c *comparison) checkImages(name string, row previewLane, images map[string
 	}
 	for _, role := range builtImages {
 		want, ok := planned[role.key]
-		if !ok && c.Plan.usesImageArtifacts() {
+		if !ok && c.usesImageArtifacts() {
 			want = fmt.Sprintf("openbao-fork-e2e-%s:%d-%d", role.fork, c.ID, attempt)
 		} else if !ok {
 			want = fmt.Sprintf("ghcr.io/%s/%s-%s:e2e-%d-%d", owner, prefix, role.registry, c.ID, attempt)

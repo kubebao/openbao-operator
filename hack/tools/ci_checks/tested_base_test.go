@@ -37,10 +37,12 @@ var (
 		"operator-upgrade-e2e": {"Operator Upgrade E2E"},
 		"security":             {"Security (vulncheck + Semgrep + Trivy FS)"},
 		"security-image":       {"Security (Trivy built images)"},
-		"test-integration":     {"Envtest Integration"},
-		"openbao-components":   {"OpenBao Components"},
-		"repository-checks":    {"Repository Checks"},
-		"test-unit":            {"Unit Tests"},
+		"test-integration": {"Envtest Integration (API and internal packages)",
+			"Envtest Integration (commands and test packages, 1 of 2)",
+			"Envtest Integration (commands and test packages, 2 of 2)"},
+		"openbao-components": {"OpenBao Components"},
+		"repository-checks":  {"Repository Checks"},
+		"test-unit":          {"Unit Tests"},
 	}
 )
 
@@ -209,11 +211,10 @@ func TestComparisonExplainsMakeFailures(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(stubs, "make"), []byte("#!/bin/sh\nexit 3\n"), 0755); err != nil {
 		t.Fatal(err)
 	}
-	push := `{"before":"` + base + `"}`
 	pullRequest := `{"pull_request":{"base":{"sha":"` + base + `"},"labels":[{"name":"ci:seal"}],` +
 		`"head":{"sha":"` + base + `","repo":{"full_name":"fork/injected"}}}}`
 	for _, test := range []struct{ name, path, event, payload, log, want string }{
-		{"syntax error", realPath, eventPush, push, "Makefile:2:",
+		{"syntax error", realPath, eventPullRequest, pullRequest, "Makefile:2:",
 			"exit status 2. See `preview.log` in the `ci-change-plan-1` artifact."},
 		// The default inputs preview another change, so the hint must name every input of a pull request.
 		{"empty log", stubs + ":" + realPath, eventPullRequest, pullRequest, "",
@@ -254,12 +255,12 @@ func TestAdvancedTargetExpectsEveryRecordedInstance(t *testing.T) {
 	f := newTargetFixture(t)
 	sha := f.merge(t, f.advanced)
 	plan := makePlan(t, f.dir, f.event, f.options(routingFalse, shellMatcher)...)
-	evidence, err := loadResults(examples, "", filepath.Join(examples, "event.json"), "../../../"+ciWorkflow, "")
+	evidence, err := loadResults(examples, "", filepath.Join(examples, "event.json"), "../../../"+ciWorkflow)
 	if err != nil {
 		t.Fatal(err)
 	}
 	evidence.Plan, evidence.Recorded, evidence.Jobs = plan, plan.Expected, nil
-	evidence.testedRun = testedRun{sha, plan.Source[0].Tree, []string{f.advanced, f.head}, f.event, 1001, 1}
+	evidence.testedRun = testedRun{sha, plan.Source.Tree, []string{f.advanced, f.head}, f.event, 1001, 1}
 	pr := &evidence.Event.PullRequest
 	pr.Base.SHA, pr.Head.SHA, evidence.Run.HeadSHA = f.event, f.head, f.head
 	want := []string{}
@@ -285,7 +286,7 @@ func TestAdvancedTargetExpectsEveryRecordedInstance(t *testing.T) {
 	}
 	slices.Sort(got)
 	slices.Sort(want)
-	if len(advancedInstances) != 14 || len(want) != 16 || !slices.Equal(got, want) || len(record.Problems) != 0 {
+	if len(advancedInstances) != 14 || len(want) != 18 || !slices.Equal(got, want) || len(record.Problems) != 0 {
 		t.Errorf("planned instances %q, want %q, problems %q", got, want, record.Problems)
 	}
 	// On a partial rerun, only the affected job has a new start time.

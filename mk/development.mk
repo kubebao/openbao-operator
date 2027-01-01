@@ -125,7 +125,7 @@ test-integration: manifests generate vet kustomize setup-envtest ## Run envtest-
 .PHONY: test-integration-sum
 test-integration-sum: manifests generate vet kustomize setup-envtest gotestsum ## Run envtest-based integration tests with gotestsum output and JUnit XML.
 	@mkdir -p "$(TEST_ARTIFACT_DIR)"
-	KUBEBUILDER_ASSETS="$(shell "$(ENVTEST)" use $(ENVTEST_K8S_VERSION) --bin-dir "$(LOCALBIN)" -p path)" GOFLAGS="$(GOFLAGS_VENDOR)" "$(GOTESTSUM)" --format="$(GOTESTSUM_FORMAT)" --junitfile "$(TEST_ARTIFACT_DIR)/integration.xml" -- -tags=integration -count=1 -coverprofile "$(TEST_ARTIFACT_DIR)/integration.cover.out" $$(GOFLAGS="$(GOFLAGS_VENDOR)" go list -tags=integration $(GO_PACKAGE_PATTERNS) | grep -vx '$(E2E_SUITE_PACKAGE)')
+	KUBEBUILDER_ASSETS="$(shell "$(ENVTEST)" use $(ENVTEST_K8S_VERSION) --bin-dir "$(LOCALBIN)" -p path)" GOFLAGS="$(GOFLAGS_VENDOR)" "$(GOTESTSUM)" --format="$(GOTESTSUM_FORMAT)" --junitfile "$(TEST_ARTIFACT_DIR)/integration.xml" -- -tags=integration -count=1 $(INTEGRATION_TEST_FLAGS) -coverprofile "$(TEST_ARTIFACT_DIR)/integration.cover.out" $$(GOFLAGS="$(GOFLAGS_VENDOR)" go list -tags=integration $(GO_PACKAGE_PATTERNS) | grep -vx '$(E2E_SUITE_PACKAGE)')
 
 .PHONY: fuzz
 fuzz: ## Run the curated fuzz smoke sweep across repo fuzz targets.

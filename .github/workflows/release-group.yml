@@ -1,6 +1,6 @@
 name: Release Group Gate
 
-# Release PR Gate decides for a pull request. This workflow repeats its decision for the merge group that contains it.
+# Release PR Gate decides for a pull request. This workflow repeats its decision when the queue tests that pull request.
 on:
   merge_group:
     types: [checks_requested]
@@ -19,9 +19,9 @@ jobs:
   gate:
     name: Gate Release PR Merge
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 10
     steps:
-      # Never check out the group. The scripts read it only as Git objects.
+      # Never check out the group. The next step reads it only as Git objects.
       - name: Checkout trusted gate scripts
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -29,31 +29,39 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
 
-      - name: Verify the group and look for a release PR
-        id: inspect
+      - name: Check a release PR again
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python3 hack/ci/merge-group.py inspect --output "${RUNNER_TEMP}/release"
-
-      - name: Set up Go
-        if: steps.inspect.outputs.release != 'false'
-        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version-file: go.mod
-          cache: false
-
-      - name: Install pinned Hugo
-        if: steps.inspect.outputs.release != 'false'
+          REPO: ${{ github.repository }}
+          BASE_SHA: ${{ github.event.merge_group.base_sha }}
+          GROUP_SHA: ${{ github.event.merge_group.head_sha }}
+          GROUP_REF: ${{ github.event.merge_group.head_ref }}
         run: |
-          bash hack/docs/install-hugo.sh "${RUNNER_TEMP}/hugo-bin"
-          echo "${RUNNER_TEMP}/hugo-bin" >> "${GITHUB_PATH}"
+          set -euo pipefail
 
-      - name: Render the preview and the test matrix without a token
-        if: steps.inspect.outputs.release != 'false'
-        run: python3 hack/ci/merge-group.py prepare --output "${RUNNER_TEMP}/release"
+          fail() {
+            echo "::error::$*"
+            exit 1
+          }
 
-      - name: Collect new release evidence and decide
-        if: steps.inspect.outputs.release != 'false'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: python3 hack/ci/merge-group.py decide --output "${RUNNER_TEMP}/release"
+          # BASE_SHA is the entry in front of this PR, or main. The entry in front has its own check.
+          git fetch --quiet --no-tags origin "${GROUP_SHA}"
+          files="$(git log -m --first-parent --no-renames --name-only --format= "${BASE_SHA}..${GROUP_SHA}")"
+          if ! grep -Fx ".release-please-manifest.json" <<<"${files}" >/dev/null; then
+            echo "Not a release PR (.release-please-manifest.json unchanged)."
+            exit 0
+          fi
+
+          if [[ "$(git rev-parse "${GROUP_SHA}^@")" != "$(git rev-parse HEAD)" ]]; then
+            fail "A release PR must be alone in the queue. Queue it again when the queue is empty."
+          fi
+          [[ "${GROUP_REF}" =~ /pr-([1-9][0-9]*)-[0-9a-f]{40}$ ]] || fail "No PR number in ${GROUP_REF}."
+          export PR_NUMBER="${BASH_REMATCH[1]}"
+          head_sha="$(bash hack/ci/check-release-pr.sh <<<"${files}")" || fail "PR #${PR_NUMBER} is not ready to release."
+
+          # Only the tree of the PR head is qualified, and the tag must reproduce it.
+          git fetch --quiet --no-tags origin "${head_sha}"
+          if ! git diff --quiet "${head_sha}" "${GROUP_SHA}"; then
+            fail "PR #${PR_NUMBER} does not contain the newest main. Update it, then qualify and approve the new head."
+          fi
+          echo "PR #${PR_NUMBER} can release ${head_sha}."

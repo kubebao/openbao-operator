@@ -162,7 +162,9 @@ func TestChannelCallersPreserveTrustedEntryPoints(t *testing.T) {
 		}
 	}
 	want := map[string]string{
-		"ci.yml/build-edge-candidate":         "github.event_name == 'push' && github.ref == 'refs/heads/main'",
+		"ci.yml/build-edge-candidate": "${{ !cancelled() && github.event_name == 'push' && " +
+			"github.ref == 'refs/heads/main' && " +
+			"needs.prepare-edge-candidate.result == 'success' && needs.ci-required.result == 'success' }}",
 		"nightly.yml/build-nightly-candidate": "",
 	}
 	if !reflect.DeepEqual(callers, want) {

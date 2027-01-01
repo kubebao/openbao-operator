@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -43,6 +44,9 @@ func TestBuildPlanEventAndTrustPolicy(t *testing.T) {
 			[]string{changesJob, "repository-checks"}, []string{"e2e", "test-unit"}},
 		{"main push", eventPush, "", nil, nil,
 			[]string{"e2e", "test-unit", "security", "repository-checks", "helm", "operator-upgrade-e2e"}, nil},
+		{"merge group", eventMergeGroup, "", nil, nil,
+			[]string{"fork-e2e", "test-unit", "security", "repository-checks", "helm", "fork-operator-upgrade-e2e"},
+			[]string{"e2e", "build-e2e-images", "operator-upgrade-e2e"}},
 		{"ordinary manual run", eventWorkflowDispatch, "", nil, nil,
 			[]string{changesJob, "repository-checks"}, []string{"e2e", "test-unit"}},
 		{"manual backup", eventWorkflowDispatch, "", nil, []string{"manual_e2e_requested", "manual_backup_e2e"},
@@ -269,6 +273,59 @@ func TestWorkflowUsesRecordedExpectations(t *testing.T) {
 		}
 		if workflow.Jobs[job].If != want {
 			t.Errorf("%s condition = %q, want %q", job, workflow.Jobs[job].If, want)
+		}
+	}
+}
+
+// Main reuses only the gate of a merge group run for its own commit. Without an answer, it tests everything.
+func TestMainFindsItsMergeGroupRun(t *testing.T) {
+	t.Parallel()
+	var script string
+	for _, step := range readWorkflow(t)[changesJob].Steps {
+		if step.ID == "tested" {
+			script = step.Run
+		}
+	}
+	bin := t.TempDir()
+	// The stub answers the two requests as gh does after its --jq filter.
+	stub := `#!/usr/bin/env bash
+case "$*" in
+  *"/workflows/ci.yml/runs?event=merge_group&head_sha=a&"*) request="$RUNS" ;;
+  *"/runs/7/jobs?"*) request="$FIRST" ;;
+  *"/runs/8/jobs?"*) request="$SECOND" ;;
+  *) exit 2 ;;
+esac
+if [[ "$request" == error ]]; then echo '{"message":"success"}'; exit 1; fi
+printf '%s\n' "$request"
+`
+	if err := os.WriteFile(filepath.Join(bin, "gh"), []byte(stub), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct{ name, runs, first, second, want string }{
+		{"passed", "7", "success", "", "7"},
+		{"another run passed", "7\n8", "failure", "success", "8"},
+		{"failed", "7", "failure", "", ""},
+		{"still running", "7", "null", "", ""},
+		{"no gate", "7", "", "", ""},
+		{"no group", "", "", "", ""},
+		{"no list of runs", "error", "success", "", ""},
+		{"no list of jobs", "7", "error", "", ""},
+	} {
+		output := filepath.Join(t.TempDir(), "output")
+		writeFile(t, output, "")
+		cmd := exec.Command("bash", "-c", script)
+		cmd.Env = []string{"PATH=" + bin + ":" + os.Getenv("PATH"), "GITHUB_SHA=a", "GITHUB_OUTPUT=" + output,
+			"GITHUB_REPOSITORY=owner/repo", "GITHUB_SERVER_URL=https://host",
+			"RUNS=" + test.runs, "FIRST=" + test.first, "SECOND=" + test.second}
+		if log, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("%s: %v\n%s", test.name, err, log)
+		}
+		want := ""
+		if test.want != "" {
+			want = "https://host/owner/repo/actions/runs/" + test.want
+		}
+		if got := readOutputs(t, output)["run"]; got != want {
+			t.Errorf("%s: found %q, want %q", test.name, got, want)
 		}
 	}
 }

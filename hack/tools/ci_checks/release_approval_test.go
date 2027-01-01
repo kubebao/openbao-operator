@@ -1,8 +1,10 @@
 package main
 
 import (
+	"maps"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -97,5 +99,43 @@ func TestReleaseWritesRequireApproval(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// The release check of a group must stay as limited as the gate for pull requests.
+func TestReleaseGroupWorkflowReadsOnly(t *testing.T) {
+	data, err := os.ReadFile("../../../.github/workflows/release-group.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var workflow struct {
+		On          map[string]any    `yaml:"on"`
+		Permissions map[string]string `yaml:"permissions"`
+		Jobs        map[string]struct {
+			Name        string            `yaml:"name"`
+			If          string            `yaml:"if"`
+			Permissions map[string]string `yaml:"permissions"`
+			Steps       []channelStep     `yaml:"steps"`
+		} `yaml:"jobs"`
+	}
+	if err := yaml.Unmarshal(data, &workflow); err != nil {
+		t.Fatal(err)
+	}
+	trigger := map[string]any{eventMergeGroup: map[string]any{
+		"types": []any{"checks_requested"}, "branches": []any{"main"}}}
+	read := map[string]string{"actions": "read", "contents": "read", "pull-requests": "read"}
+	gate := workflow.Jobs["gate"]
+	if !reflect.DeepEqual(workflow.On, trigger) || !maps.Equal(workflow.Permissions, read) || len(workflow.Jobs) != 1 ||
+		gate.Name != "Gate Release PR Merge" || gate.If != "" || gate.Permissions != nil {
+		t.Error("the workflow must only read, and always report the required check for groups on main")
+	}
+	if strings.Contains(string(data), "secrets.") {
+		t.Error("the release check of a group must not receive repository secrets")
+	}
+	for _, step := range gate.Steps {
+		if strings.HasPrefix(step.Uses, "actions/checkout@") && (step.With["persist-credentials"] != routingFalse ||
+			step.With["ref"] != "refs/heads/${{ github.event.repository.default_branch }}") {
+			t.Error("the release check must not check out the group or keep credentials")
+		}
 	}
 }

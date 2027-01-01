@@ -19,7 +19,6 @@ verifiedBy:
   - hack/tools/ci_report/history.go
   - hack/tools/ci_report/main.go
   - hack/tools/ci_checks/routes.go
-  - hack/tools/ci_checks/group.go
   - hack/tools/ci_checks/results.go
   - hack/tools/ci_checks/results_compare.go
   - hack/ci/configure-e2e-lane.py
@@ -77,9 +76,9 @@ make ci-plan CI_PLAN_MODE=committed CI_PLAN_EVENT=workflow_dispatch CI_PLAN_BASE
 ```
 
 The default event is a same-repository pull request that is ready for review and has no labels. Set
-`CI_PLAN_DRAFT=true` to preview a draft. Use `CI_PLAN_EVENT=push` in committed mode with the previous main SHA
-for a push. Manual runs have no base. They accept `full`, `backup`, `upgrade`, `hardened`, and `seal` as
-comma-separated requests.
+`CI_PLAN_DRAFT=true` to preview a draft. For `CI_PLAN_EVENT=push`, use committed mode and an empty `CI_PLAN_BASE`.
+Manual runs and merge groups also have no base. Manual runs accept `full`, `backup`, `upgrade`, `hardened`, and `seal`
+as comma-separated requests.
 
 ### Compare the path matchers
 
@@ -155,14 +154,10 @@ Take `--sha`, `--tree`, `--parents`, `--run-id`, and `--attempt` from the checko
 verify, not from the downloaded records. For a pull request, set `--merge-base` to the output of `git merge-base` for
 the event base and the first parent. It must be the event base.
 
-For a merge group, set `--group` to the participants recorded when the group formed and generate `plan.json` from the
-checkout. The comparison uses the commits in that plan to check the member order and that each group commit contains
-the listed pull request head.
-
 ### Investigate a failed attempt
 
 Unit, integration, and E2E jobs and the CI gate add a warning and a job summary on failure.
-Inspect the first failed step before cleanup. On a group or a push to main, ask the integrator to check the
+Inspect the first failed step before cleanup. On a group or a push to `main`, ask the integrator to check the
 combined or landed revision. Preserve earlier failures when a retry passes. Check the original lane report
 for selected skips after a failure. A skipped case provides no evidence that the case passed or failed.
 
@@ -249,65 +244,40 @@ and the plan comparison to verify the selected jobs and cases.
 
 ### Merge groups
 
-`main` has no merge queue. CI, CodeQL and the Release Group Gate have `merge_group` triggers for `main`, but GitHub
-starts them only if a maintainer enables a queue. That is a separate decision. The checks for pull requests, pushes and
-manual runs do not change.
+CI, CodeQL and the Release Group Gate have `merge_group` triggers for `main`. GitHub starts them only while a merge
+queue is on for `main`.
 
-The event names the group commit and the commit before it, but no pull requests. `hack/ci/merge-group.py` starts at the
-tip of `main` and finds the pull request of each commit from the queue branch
-`gh-readonly-queue/main/pr-<number>-<parent>`. It then checks that:
+CI runs every job and the full E2E set for each group, except for two slow scenarios that run [nightly](#nightly). The
+paths and `ci:` labels of the pull requests in the group do not change this. The jobs pass the E2E images as artifacts
+and do not publish them. CodeQL analyzes all four language groups on the group commit. The
+[Release Group Gate]({{< relref "/contribute/release.md#release-prs-in-a-merge-group" >}}) decides whether a release PR
+can merge.
 
-- Each commit is one squash commit on the commit before it.
-- The pull request is open, targets `main`, and has the same head in the API and in Git.
-- A merge of that head into the parent gives the tree of the commit.
-- All of this, including the labels, is unchanged at the end of the check.
+GitHub runs the workflow files from the group commit. A pull request that changes them also changes the checks of its
+own group, so review these changes with care.
 
-If one of these points fails, the job fails and the group cannot merge. If the queue still contains the group, rerun
-the job.
-
-The CI plan of a group combines the paths and `ci:` labels of all its pull requests, even if a later one reverts a
-change. Every group passes its E2E images between jobs as artifacts and never publishes them to the registry. CodeQL
-analyzes all four language groups on the group commit.
-
-Before you enable a queue, prove these assumptions with a rehearsal:
-
-- GitHub documents only the `gh-readonly-queue/main` prefix. The rest of the branch name comes from earlier rehearsals.
-- The workflow token can read pull requests, checks and approvals with the current read permissions.
-- GitHub lists the pull request on each `Release PR Gate` run while that pull request is in the queue.
-- The branches of all entries still exist when the jobs start.
-- GitHub runs the workflow files from the group commit. A pull request that changes them also changes the checks of its
-  own group, so these checks cannot guarantee their own isolation. Their review stays essential, and maintainers must
-  [keep release PRs separate from workflow changes]({{< relref "/contribute/release.md#release-prs-in-a-merge-group" >}})
-  before a pull request enters the queue.
-
-### Preview a merge group
-
-The preview can plan several pull requests as one group. Check out the group head and describe the group in a JSON file outside the checkout, such as `/tmp/group.json`:
-
-```json
-{
-  "target": "<target branch commit before the first member>",
-  "base": "<base commit from the event>",
-  "head": "<group head commit>",
-  "members": [
-    {"number": 101, "head": "<PR head>", "commit": "<commit in the group>", "fork": false, "requests": []},
-    {"number": 102, "head": "<PR head>", "commit": "<commit in the group>", "fork": true, "requests": ["ci:seal"]}
-  ]
-}
-```
+To see the plan of a group, run this command from a clean checkout:
 
 ```sh
-make ci-plan CI_PLAN_MODE=committed CI_PLAN_EVENT=merge_group CI_PLAN_BASE="$target_sha" CI_PLAN_GROUP=/tmp/group.json
+make ci-plan CI_PLAN_MODE=committed CI_PLAN_EVENT=merge_group CI_PLAN_BASE=
 ```
 
-CI stores this file as `group.json` in the `ci-routing` artifact. Use full commit SHAs. Set `CI_PLAN_BASE` to the same commit as `target`. Record this commit when the group forms.
-The target branch can advance to an earlier member, and a later replay from that commit would leave the member out.
+### Pushes to main
 
-List every member in order, including members already contained in the event base. The plan
-combines the paths and requests of all members, even if a later member reverts a change. The preview rejects
-missing or reordered members. If a path matches no rule, the plan selects every route and the full E2E matrix.
-Each matcher decides this with its own rules. If the group needs E2E images, the plan selects the fork image jobs,
-which use artifacts. `fork` in the plan shows whether a member comes from a fork.
+A merge queue moves `main` to the exact commit that a group tested. For each push, the `Detect Changes` job looks for a
+merge group run of CI on that commit in which `CI Required` passed.
+
+- If it finds one, CI skips the tests. Their result is on the group run, which the plan names in `testedBy`.
+- If it does not, CI runs the same jobs and scenarios as for a group. This applies to a direct merge, to a merge while
+  the queue is off, and when GitHub does not answer. A passing pull request run does not count.
+
+The Edge candidate build waits for `CI Required` in both cases, and `Publish Edge` uses only a CI run that passed.
+
+To see the plan of a push after a passed group, set `CI_PLAN_TESTED_BY` to the address of the group run:
+
+```sh
+make ci-plan CI_PLAN_MODE=committed CI_PLAN_EVENT=push CI_PLAN_BASE= CI_PLAN_TESTED_BY="$run_url"
+```
 
 ## Pull-request jobs
 
@@ -315,8 +285,8 @@ which use artifacts. `fork` in the plan shows whether a member comes from a fork
 | --- | --- |
 | Lint | `make lint-ci` |
 | Repository Checks | `make verify-go-toolchain-sync verify-fmt verify-generated`, the API contract commands below, then `make license-check verify-tidy` |
-| Unit Tests | `make test` |
-| Envtest Integration | `make test-ci` |
+| Unit Tests | `make test GO_PACKAGE_PATTERNS=./hack/...` |
+| Envtest Integration, in three parts | `make test-ci` |
 | OpenBao Components | Run the component commands below |
 | Fuzz Smoke | `make fuzz` |
 | OpenBao Config Compatibility | `make verify-openbao-config-compat` |
@@ -327,6 +297,13 @@ which use artifacts. `fork` in the plan shows whether a member comes from a fork
 | Helm Chart | `make verify-helm helm-test helm-e2e-smoke`, then `bash hack/ci/verify-openshift-helm.sh` |
 | Operator Upgrade E2E | `make test-e2e-operator-upgrade` |
 | E2E lanes | `make test-e2e E2E_LABEL_FILTER=...` (see [Run E2E tests](../testing/#run-e2e-tests)) |
+
+`Unit Tests` covers the tooling in `hack/`. `Envtest Integration` runs all other unit tests with the integration tests, so
+no test runs twice.
+
+Lint, the test jobs and the Go analysis of CodeQL restore one build cache with compiled packages, lint results and
+tools. Only Nightly saves it, on `main`, when the dependencies or tools changed. It contains no test results. Until
+the next Nightly run, a pull request that changes `go.mod` compiles more and takes longer.
 
 Run the API enforcement tests before checking the contract against the latest release.
 
@@ -354,8 +331,7 @@ E2E lanes come from `test/e2e/suites.yaml`. Do not duplicate routing or version 
 ### Investigate an OpenBao component failure
 
 When CI selects the Go tests, `OpenBao Components` runs the five OpenBao checks one after another. All must pass
-for `CI Required` and, on pushes to `main`, for the Edge candidate build. Unit Tests and Envtest Integration
-can finish independently. The log prints the command that reproduces each check.
+for `CI Required`. Unit Tests and Envtest Integration can finish independently. The log prints the command that reproduces each check.
 
 1. Open the first failing attempt. Match the revision, run and attempt to
    `openbao-components-<run>-<attempt>`. CI retains each artifact for seven days. A cancelled runner might stop
@@ -405,7 +381,7 @@ It does not cancel a run or change its recorded checks.
 
 | Label | Effect |
 | --- | --- |
-| `ci:full-e2e` | Run the full pull-request E2E set |
+| `ci:full-e2e` | Run the full E2E set, including the slow nightly scenarios |
 | `ci:backup` | Run the backup and restore lanes |
 | `ci:upgrade` | Run the workload upgrade lanes |
 | `ci:hardened` | Run the signed Hardened lane |
@@ -444,7 +420,7 @@ contributor's code trusted, so review workflow and action changes before you app
 
 | Workflow | When it runs | What it adds |
 | --- | --- | --- |
-| Nightly | Daily | Broader Kubernetes and OpenBao versions, the full E2E matrix, and a nightly channel build |
+| Nightly | Daily | What full CI runs do not cover; see [Nightly](#nightly) |
 | Restore Compatibility | Daily | Restore scenarios against the 2.7.0 minimum and the latest stable OpenBao release |
 | CodeQL | Pull requests, pushes, weekly | Code scanning for Actions, Go, JavaScript/TypeScript, and Python; `CodeQL Required` reports the result |
 | Scorecard | Pushes to `main`, weekly | Advisory OpenSSF Scorecard results; not a merge or release gate |
@@ -452,3 +428,18 @@ contributor's code trusted, so review workflow and action changes before you app
 
 Passing pull-request CI does not authorize publication. Edge, nightly, and release channels add their own
 reproducibility, provenance, and signing gates; see [supply-chain controls]({{< relref "/contribute/supply-chain.md" >}}).
+
+### Nightly
+
+Full CI runs test the primary Kubernetes version, so Nightly runs only these checks:
+
+- Every day: vulnerability and security scans with current data, longer fuzzing, the configuration check with the
+  upstream schema changes, E2E smoke tests on the older Kubernetes versions, and two scenarios that are too slow for CI:
+  controller JWT renewal and consecutive upgrades.
+- On Sunday, instead of these E2E tests: every nightly lane on one older Kubernetes version, which alternates each week,
+  and selected scenarios on IPv4, IPv6, and dual-stack clusters.
+
+If you change one of the two slow scenarios, add the `ci:full-e2e` label to run it before the merge.
+
+Run `make e2e-nightly-matrix` to see the lanes of a day, and add `E2E_NIGHTLY_PROFILE=weekly-full` for Sunday. The
+nightly channel build waits for the scans, the configuration check, and the E2E lanes of that run.

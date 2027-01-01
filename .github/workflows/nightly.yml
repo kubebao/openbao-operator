@@ -55,6 +55,44 @@ jobs:
 
       - name: Setup repo tools
         uses: ./.github/actions/setup-repo-tools
+        with:
+          cache-go: false
+          cache-tools: false
+
+      # The path and the key must match the build cache in setup-repo-tools. The key changes only with the dependencies
+      # and tools, because rebuilding the packages of this repository is quick.
+      - name: Look for the build cache of the pull request checks
+        id: build-cache
+        if: github.ref == 'refs/heads/main'
+        uses: actions/cache/restore@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
+        with:
+          path: &build-cache-path |
+            ~/.cache/go-build
+            ~/.cache/golangci-lint
+            bin/
+          key: &build-cache-key go-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('go.mod', 'go.sum', 'mk/dependencies.mk') }}
+          lookup-only: true
+
+      # Build with the flags of the checks, but run no tests, so their results never enter the cache.
+      - name: Fill the build cache
+        id: fill
+        if: github.ref == 'refs/heads/main' && steps.build-cache.outputs.cache-hit != 'true'
+        continue-on-error: true # A missing cache only makes pull requests slower.
+        env:
+          CGO_ENABLED: "0"
+          GOFLAGS: -mod=vendor
+        run: |
+          make controller-gen kustomize setup-envtest gotestsum vet lint-ci
+          go test -exec true -coverprofile /dev/null ./hack/...
+          go test -exec true -coverprofile /dev/null -tags=integration ./api/... ./cmd/... ./internal/... ./test/...
+          go test -exec true -tags=e2e ./test/e2e/...
+
+      - name: Save the build cache
+        if: steps.fill.outcome == 'success'
+        uses: actions/cache/save@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
+        with:
+          path: *build-cache-path
+          key: *build-cache-key
 
       - name: Run vulncheck
         env:
@@ -392,91 +430,6 @@ jobs:
           artifact-name: e2e-artifacts-${{ matrix.profile }}-kind-${{ matrix.k8s }}-${{ matrix.id }}-${{ matrix.coverage }}-${{ github.run_attempt }}
           registry-token: ${{ secrets.GITHUB_TOKEN }}
 
-  operator-upgrade-e2e:
-    name: Operator Upgrade E2E
-    runs-on: *runner
-    needs: build-e2e-images
-    permissions:
-      contents: read
-      packages: read
-    timeout-minutes: 45
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Setup repo tools
-        uses: ./.github/actions/setup-repo-tools
-        with:
-          cache-tools: false
-
-      - name: Setup Helm 3 compatibility client
-        id: helm3
-        uses: ./.github/actions/setup-helm
-        with:
-          version-key: HELM3_COMPAT_VERSION
-
-      - name: Setup Helm 4
-        id: helm4
-        uses: ./.github/actions/setup-helm
-
-      - name: Setup Kubernetes CLI tools
-        uses: ./.github/actions/setup-kubernetes-tools
-        with:
-          install-dir: bin/
-
-      - name: Login to GHCR (pull)
-        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Upgrade previous stable operator to nightly candidate
-        env:
-          HELM: ${{ steps.helm4.outputs.helm-path }}
-          HELM_INSTALL: ${{ steps.helm3.outputs.helm-path }}
-          OPERATOR_UPGRADE_E2E_MANAGER_SOURCE: ${{ needs.build-e2e-images.outputs.manager_ref }}
-          OPERATOR_UPGRADE_E2E_INIT_SOURCE: ${{ needs.build-e2e-images.outputs.config_init_ref }}
-        run: make test-e2e-operator-upgrade
-
-  docs:
-    name: Docs Build
-    runs-on: *runner
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-
-      - name: Build docs
-        uses: ./.github/actions/docs-build
-
-  helm:
-    name: Helm Chart
-    runs-on: *runner
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Setup repo tools
-        uses: ./.github/actions/setup-repo-tools
-        with:
-          cache-tools: false
-
-      - name: Verify Helm chart synced inputs
-        env:
-          GOFLAGS: -mod=vendor
-        run: make verify-helm
-
-      - name: Setup Helm
-        uses: ./.github/actions/setup-helm
-
-      - name: Lint
-        run: helm lint charts/openbao-operator --namespace openbao-operator-system
-
-      - name: Template
-        run: helm template openbao-operator charts/openbao-operator --namespace openbao-operator-system --include-crds > /dev/null
-
   prepare-nightly-candidate:
     name: Prepare Nightly Candidate
     runs-on: *runner
@@ -540,10 +493,7 @@ jobs:
       - prepare-nightly-candidate
       - security
       - openbao-config-compat
-      - docs
-      - helm
       - e2e
-      - operator-upgrade-e2e
     permissions:
       contents: read
       packages: write

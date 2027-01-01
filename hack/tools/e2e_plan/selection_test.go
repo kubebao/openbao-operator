@@ -15,6 +15,9 @@ import (
 
 const rollingLaneID = "upgrade-rolling"
 
+// CI leaves these scenarios to the daily profile and the release gate.
+var nightlyCases = []string{"controller-jwt-renewal-recovery", "rolling-consecutive-execution-identity"}
+
 func repoCases(t *testing.T) []catalogCase {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join("..", "..", "..", "test", "e2e", "catalog", "cases.json"))
@@ -40,6 +43,8 @@ func TestCISelectionUsesRecordedRouting(t *testing.T) {
 	ordinary := []string{"core", "security"}
 	all := slices.Concat([]string{"core", "controller-jwt", "security", "backup-restore", "restore-tests"},
 		upgrades, []string{"hardened", "hsm", "networking"})
+	// The JWT lane has only a nightly scenario, so it runs only on request.
+	automatic := slices.Concat(all[:1], all[2:])
 	tests := []struct {
 		name, event, head string
 		labels, routes    []string
@@ -83,7 +88,8 @@ func TestCISelectionUsesRecordedRouting(t *testing.T) {
 		},
 		{name: "seal path", lanes: []string{"hsm"}, routes: []string{"e2e_seal"}},
 		{name: "full label", lanes: all, labels: []string{"ci:full-e2e"}, full: true, pentest: true},
-		{name: "main push", event: "push", lanes: all, full: true, pentest: true},
+		{name: "main push", event: "push", lanes: automatic, full: true, pentest: true},
+		{name: "merge group", event: "merge_group", lanes: automatic, full: true, pentest: true},
 		{
 			name:    "manual full",
 			event:   "workflow_dispatch",
@@ -206,15 +212,25 @@ func TestCISelectionUsesRecordedRouting(t *testing.T) {
 			for _, row := range planned.Include {
 				got = append(got, row.ID)
 			}
-			assertLegacyCoverage(t, matrix, planned, cases, test.full, test.pentest)
+			requested := slices.Equal(test.lanes, all)
+			assertLegacyCoverage(t, matrix, planned, cases, test.full, test.pentest, requested)
 			if !slices.Equal(got, test.lanes) {
 				t.Fatalf("planned lanes = %v, want %v", got, test.lanes)
+			}
+			for _, id := range nightlyCases {
+				if slices.ContainsFunc(planned.Include, func(row matrixRow) bool {
+					return slices.Contains(row.ExpectedCaseIDs, id)
+				}) != requested {
+					t.Errorf("nightly scenario %s runs without a request, or not on request", id)
+				}
 			}
 		})
 	}
 }
 
-func assertLegacyCoverage(t *testing.T, matrix, planned githubMatrix, cases []catalogCase, full, pentest bool) {
+func assertLegacyCoverage(
+	t *testing.T, matrix, planned githubMatrix, cases []catalogCase, full, pentest, requested bool,
+) {
 	t.Helper()
 	for _, row := range planned.Include {
 		var raw matrixRow
@@ -224,14 +240,14 @@ func assertLegacyCoverage(t *testing.T, matrix, planned githubMatrix, cases []ca
 			}
 		}
 		legacyFilter := raw.LabelFilter
-		if !full {
-			if raw.PRLabelFilter != "" {
-				legacyFilter = raw.PRLabelFilter
-			}
-			legacyFilter = "(" + legacyFilter + ") && !lower-layer-covered"
-			if raw.ExcludePentestOnDefault == "true" && !pentest {
-				legacyFilter = "(" + legacyFilter + ") && !pentest"
-			}
+		if !full && raw.PRLabelFilter != "" {
+			legacyFilter = raw.PRLabelFilter
+		}
+		if !requested {
+			legacyFilter = "(" + legacyFilter + ") && !on-request"
+		}
+		if raw.ExcludePentestOnDefault == "true" && !pentest {
+			legacyFilter = "(" + legacyFilter + ") && !pentest"
 		}
 		if row.LabelFilter != legacyFilter {
 			t.Fatalf("lane %s effective filter changed: %s, want %s", row.ID, row.LabelFilter, legacyFilter)
