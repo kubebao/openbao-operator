@@ -11,8 +11,10 @@ verifiedBy:
   - internal/service/restore/acknowledgement.go
   - internal/service/networking/manager.go
   - internal/service/workload/restore_handoff.go
+  - internal/service/workload/on_delete.go
   - config/policy/openbao-protect-restore-execution.yaml
   - config/policy/openbao-validate-openbaorestore.yaml
+  - test/integration/restore_handoff_test.go
   - test/integration/restore_testing_test.go
   - test/e2e/restore_cross_cluster_test.go
 ---
@@ -242,8 +244,18 @@ Service. Keep application traffic blocked even if the target has a DNS address.
 During `Resume`, the operator prepares the normal configuration and Kubernetes API token mount under the restore hold.
 It keeps automatic rollouts stopped and replaces the target Pod through the managed restart. It releases the hold only
 after the replacement uses the prepared template and passes readiness, health, and controller authentication checks.
-Normal reconciliation then resumes without a second Pod rollout. Check the
-[effective network policies](../prepare-namespace/#prepare-the-network-boundary) again after handoff.
+Normal reconciliation then resumes without a second Pod rollout.
+
+## Verify a retained target after Resume
+
+When the restore reports `RecoveryReleased=True` with reason `Resumed`, check the target
+`OpenBaoCluster`. Wait for the operator to observe its current generation. Verify that one voter
+is Ready and updated, `VoterTemplateCurrent=True`, and `Degraded=False`. Check the
+[effective network policies](../prepare-namespace/#prepare-the-network-boundary) again.
+
+If the target stays degraded, keep it isolated. Inspect the condition message and events even if
+the restore reports `Completed` and the data is readable. Do not edit the StatefulSet or remove
+rollout annotations to clear the error.
 
 After a retained target is available, use an identity valid in the snapshot. Check a record written before
 the backup and confirm a later change is absent. Verify that the source still contains the later change.

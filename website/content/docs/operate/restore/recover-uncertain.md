@@ -105,8 +105,9 @@ For a fresh retained target, `Resume` also enables the normal configuration and 
 replacing its Pod. The hold remains until that replacement is healthy and controller authentication succeeds.
 
 Wait for `status.restart.completedAt`, `status.administratorDisposition: Resume`, and `RecoveryReleased=True` with
-reason `Resumed`. A retained fresh target can then become `Completed` if its application was confirmed. An
-existing-cluster request remains `Unknown`; that phase no longer means management is held once recovery is released.
+reason `Resumed`. For a fresh retained target, the request can then become `Completed` if the operator
+confirmed that OpenBao applied the snapshot. [Verify the target after Resume](../new-cluster/#verify-a-retained-target-after-resume).
+An existing-cluster request remains `Unknown` after the operator releases the hold.
 
 The `openbao_restore_state` metric reports 0 when no request exists, 1 for pending or running, 2 for success, 3 for failure, 4 for an unresolved unknown
 outcome or blocked cleanup, 5 for restarting, 6 for resumed management, and 7 for administrator handoff. It is rebuilt

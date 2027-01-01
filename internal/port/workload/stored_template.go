@@ -40,6 +40,9 @@ func StoredTemplate(template *corev1.PodTemplateSpec) *corev1.PodTemplateSpec {
 	if s.SchedulerName == corev1.DefaultSchedulerName {
 		s.SchedulerName = ""
 	}
+	if s.EnableServiceLinks != nil && *s.EnableServiceLinks == corev1.DefaultEnableServiceLinks {
+		s.EnableServiceLinks = nil
+	}
 	if ptr.Deref(s.TerminationGracePeriodSeconds, 0) == corev1.DefaultTerminationGracePeriodSeconds {
 		s.TerminationGracePeriodSeconds = nil
 	}

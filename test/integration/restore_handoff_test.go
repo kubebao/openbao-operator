@@ -155,4 +155,6 @@ func TestRetainedRestoreHandoffAdmissionAndReconcile(t *testing.T) {
 	require.NoError(t, controller.Get(ctx, client.ObjectKeyFromObject(cluster), after))
 	require.Equal(t, prepared.Spec.Template, after.Spec.Template)
 	require.Equal(t, appsv1.OnDeleteStatefulSetStrategyType, after.Spec.UpdateStrategy.Type)
+	require.NotEmpty(t, after.Annotations[constants.AnnotationVoterRolloutTemplate])
+	require.NotContains(t, after.Annotations, constants.AnnotationVoterRolloutPending)
 }
