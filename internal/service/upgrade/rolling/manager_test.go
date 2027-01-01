@@ -90,7 +90,7 @@ func TestValidateUpgrade_BlocksInvalidVersionSelection(t *testing.T) {
 			if tt.wantReason == upgrade.ReasonDowngradeBlocked {
 				_, err = mgr.reconcile(t.Context(), testLogger(), tt.cluster)
 			} else {
-				err = mgr.validateUpgrade(t.Context(), testLogger(), tt.cluster)
+				err = mgr.ensureUpgradePrerequisites(t.Context(), testLogger(), tt.cluster)
 			}
 			if err == nil {
 				t.Fatal("expected validation error")
@@ -162,7 +162,7 @@ func TestValidateUpgrade_VoterLeadership(t *testing.T) {
 				readyRollingTestPod(c, 1, tc.secondActive), readyRollingTestPod(c, 2, false),
 			).Build()
 			mgr := newManagerWithClientFactory(k8sClient, scheme, nil, rollingTestClientFactory(), nil)
-			err := mgr.validateUpgrade(t.Context(), testLogger(), c)
+			err := mgr.verifyClusterHealth(t.Context(), testLogger(), c)
 			require.Equal(t, tc.wantLeader, c.Status.ActiveLeader)
 			if tc.wantErr == "" {
 				require.NoError(t, err)

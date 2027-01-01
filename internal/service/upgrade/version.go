@@ -9,22 +9,6 @@ import (
 	platformsemver "github.com/kubebao/openbao-operator/internal/platform/semver"
 )
 
-// VersionChange represents the type of version change detected.
-type VersionChange string
-
-const (
-	// VersionChangeNone indicates no version change.
-	VersionChangeNone VersionChange = "None"
-	// VersionChangePatch indicates a patch-level upgrade (e.g., 2.4.0 -> 2.4.1).
-	VersionChangePatch VersionChange = "Patch"
-	// VersionChangeMinor indicates a minor-level upgrade (e.g., 2.4.0 -> 2.5.0).
-	VersionChangeMinor VersionChange = "Minor"
-	// VersionChangeMajor indicates a major-level upgrade (e.g., 2.x -> 3.x).
-	VersionChangeMajor VersionChange = "Major"
-	// VersionChangeDowngrade indicates a version downgrade.
-	VersionChangeDowngrade VersionChange = "Downgrade"
-)
-
 // ValidateUpgradeTargetVersion enforces version-policy rules for a requested
 // target version while logging non-blocking warnings for higher-risk upgrades.
 func ValidateUpgradeTargetVersion(logger logr.Logger, currentVersion, targetVersion string) error {
@@ -49,8 +33,7 @@ func ValidateUpgradeTargetVersion(logger logr.Logger, currentVersion, targetVers
 		return nil
 	}
 
-	change := compareVersions(current, target)
-	if change == VersionChangeDowngrade {
+	if target.Compare(current) < 0 {
 		logger.Info("Downgrade detected and blocked",
 			"from", currentVersion,
 			"to", targetVersion)
@@ -68,12 +51,11 @@ func ValidateUpgradeTargetVersion(logger logr.Logger, currentVersion, targetVers
 		)
 	}
 
-	if change == VersionChangeMajor {
+	if target.Major() != current.Major() {
 		logger.Info("Major version upgrade detected; proceed with caution",
 			"from", currentVersion,
 			"to", targetVersion)
-	}
-	if skipsMinor(current, target) {
+	} else if target.Minor()-current.Minor() > 1 {
 		logger.Info("Minor version skip detected; some intermediate versions may be skipped",
 			"from", currentVersion,
 			"to", targetVersion)
@@ -84,23 +66,4 @@ func ValidateUpgradeTargetVersion(logger logr.Logger, currentVersion, targetVers
 
 func isPre26Version(v *platformsemver.Version) bool {
 	return v.Major() < 2 || v.Major() == 2 && v.Minor() < 6
-}
-
-func skipsMinor(from, to *platformsemver.Version) bool {
-	return from.Major() == to.Major() && to.Minor()-from.Minor() > 1
-}
-
-func compareVersions(from, to *platformsemver.Version) VersionChange {
-	switch cmp := to.Compare(from); {
-	case cmp < 0:
-		return VersionChangeDowngrade
-	case cmp == 0:
-		return VersionChangeNone
-	case to.Major() != from.Major():
-		return VersionChangeMajor
-	case to.Minor() != from.Minor():
-		return VersionChangeMinor
-	default:
-		return VersionChangePatch
-	}
 }

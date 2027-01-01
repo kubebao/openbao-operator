@@ -13,6 +13,10 @@ func FuzzParseVersionAndCompareVersions(f *testing.F) {
 	f.Add("2.4.0", "2.4.1")
 	f.Add("v2.4.0-rc1", "2.4.0")
 	f.Add("", "2.4")
+	f.Add("2.7.0", "2.7.0-rc.2")
+	f.Add("2.5.0", "2.6.0-rc.1")
+	f.Add("2.7.0+build.2", "2.7.0+build.1")
+	f.Add("invalid", "2.7.0")
 
 	f.Fuzz(func(t *testing.T, from, to string) {
 		fromVer, fromErr := semver.Parse(from)
@@ -57,23 +61,17 @@ func FuzzParseVersionAndCompareVersions(f *testing.F) {
 			}
 			return
 		}
-		change := compareVersions(fromVer, toVer)
-		isDowngrade := reason == ReasonDowngradeBlocked
-		switch change {
-		case VersionChangeNone:
-			if isDowngrade {
-				t.Fatalf("identical versions cannot be a downgrade")
+		switch {
+		case toVer.Compare(fromVer) < 0:
+			if reason != ReasonDowngradeBlocked {
+				t.Fatalf("expected downgrade rejection for %q to %q, got %v", from, to, err)
 			}
-		case VersionChangeDowngrade:
-			if !isDowngrade {
-				t.Fatalf("downgrade classification inconsistent")
+		case isPre26Version(fromVer) && !isPre26Version(toVer):
+			if reason != ReasonUpgradeVersionIncompatible {
+				t.Fatalf("expected incompatible upgrade from %q to %q, got %v", from, to, err)
 			}
-		case VersionChangePatch, VersionChangeMinor, VersionChangeMajor:
-			if isDowngrade {
-				t.Fatalf("upgrade classification inconsistent for %v", change)
-			}
-		default:
-			t.Fatalf("unexpected version change %q", change)
+		case err != nil:
+			t.Fatalf("expected to allow %q to %q, got %v", from, to, err)
 		}
 	})
 }

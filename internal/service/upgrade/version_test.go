@@ -5,6 +5,8 @@ import (
 	"testing"
 
 	"github.com/go-logr/logr"
+	"github.com/go-logr/logr/funcr"
+	"github.com/stretchr/testify/require"
 
 	operatorerrors "github.com/kubebao/openbao-operator/internal/platform/errors"
 	"github.com/kubebao/openbao-operator/internal/platform/semver"
@@ -236,211 +238,64 @@ func TestValidateUpgradeTargetVersion(t *testing.T) {
 	}
 }
 
-func TestCompareVersions(t *testing.T) {
-	tests := []struct {
-		name       string
-		from       string
-		to         string
-		wantChange VersionChange
-		wantErr    bool
+func TestUpgradeVersionPolicy(t *testing.T) {
+	const (
+		downgrade = "Downgrade detected and blocked"
+		major     = "Major version upgrade detected"
+		skip      = "Minor version skip detected"
+	)
+	for _, tt := range []struct {
+		from, to, reason, log string
 	}{
-		// Patch upgrades
-		{
-			name:       "patch upgrade",
-			from:       "2.4.0",
-			to:         "2.4.1",
-			wantChange: VersionChangePatch,
-		},
-		{
-			name:       "patch upgrade multiple",
-			from:       "2.4.0",
-			to:         "2.4.5",
-			wantChange: VersionChangePatch,
-		},
-
-		// Minor upgrades
-		{
-			name:       "minor upgrade",
-			from:       "2.4.0",
-			to:         "2.5.0",
-			wantChange: VersionChangeMinor,
-		},
-		{
-			name:       "minor upgrade with patch diff",
-			from:       "2.4.5",
-			to:         "2.5.0",
-			wantChange: VersionChangeMinor,
-		},
-
-		// Major upgrades
-		{
-			name:       "major upgrade",
-			from:       "2.4.0",
-			to:         "3.0.0",
-			wantChange: VersionChangeMajor,
-		},
-		{
-			name:       "major upgrade from 1 to 2",
-			from:       "1.9.9",
-			to:         "2.0.0",
-			wantChange: VersionChangeMajor,
-		},
-
-		// Downgrades
-		{
-			name:       "patch downgrade",
-			from:       "2.4.5",
-			to:         "2.4.0",
-			wantChange: VersionChangeDowngrade,
-		},
-		{
-			name:       "minor downgrade",
-			from:       "2.5.0",
-			to:         "2.4.0",
-			wantChange: VersionChangeDowngrade,
-		},
-		{
-			name:       "major downgrade",
-			from:       "3.0.0",
-			to:         "2.4.0",
-			wantChange: VersionChangeDowngrade,
-		},
-
-		// No change
-		{
-			name:       "same version",
-			from:       "2.4.0",
-			to:         "2.4.0",
-			wantChange: VersionChangeNone,
-		},
-		{
-			name:       "same version with v prefix",
-			from:       "v2.4.0",
-			to:         "2.4.0",
-			wantChange: VersionChangeNone,
-		},
-
-		// Prerelease handling
-		{
-			name:       "prerelease to release",
-			from:       "2.4.0-rc1",
-			to:         "2.4.0",
-			wantChange: VersionChangePatch,
-		},
-		{
-			name:       "release to prerelease is downgrade",
-			from:       "2.4.0",
-			to:         "2.4.0-rc1",
-			wantChange: VersionChangeDowngrade,
-		},
-		{
-			name:       "prerelease to different prerelease",
-			from:       "2.4.0-alpha",
-			to:         "2.4.0-beta",
-			wantChange: VersionChangePatch,
-		},
-		{
-			name:       "numeric prerelease identifiers use semver precedence",
-			from:       "2.4.0-rc.2",
-			to:         "2.4.0-rc.10",
-			wantChange: VersionChangePatch,
-		},
-		{
-			name:       "numeric prerelease downgrade uses semver precedence",
-			from:       "2.4.0-rc.10",
-			to:         "2.4.0-rc.2",
-			wantChange: VersionChangeDowngrade,
-		},
-		{
-			name:       "build metadata does not affect precedence",
-			from:       "2.4.0+build.1",
-			to:         "2.4.0+build.2",
-			wantChange: VersionChangeNone,
-		},
-
-		// Error cases
-		{
-			name:    "invalid from version",
-			from:    "invalid",
-			to:      "2.4.0",
-			wantErr: true,
-		},
-		{
-			name:    "invalid to version",
-			from:    "2.4.0",
-			to:      "invalid",
-			wantErr: true,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			from, fromErr := semver.Parse(tt.from)
-			to, toErr := semver.Parse(tt.to)
-			err := errors.Join(fromErr, toErr)
-			if (err != nil) != tt.wantErr {
-				t.Errorf("CompareVersions(%q, %q) error = %v, wantErr %v", tt.from, tt.to, err, tt.wantErr)
-				return
+		{"2.4.0", "2.4.1", "", ""},
+		{"2.4.0", "2.4.5", "", ""},
+		{"2.4.0", "2.5.0", "", ""},
+		{"2.4.5", "2.5.0", "", ""},
+		{"2.4.0", "3.0.0", ReasonUpgradeVersionIncompatible, ""},
+		{"1.9.9", "2.0.0", "", major},
+		{"2.4.5", "2.4.0", ReasonDowngradeBlocked, downgrade},
+		{"2.5.0", "2.4.0", ReasonDowngradeBlocked, downgrade},
+		{"3.0.0", "2.4.0", ReasonDowngradeBlocked, downgrade},
+		{"2.4.0", "2.4.0", "", ""},
+		{"v2.4.0", "2.4.0", "", ""},
+		{"2.4.0-rc1", "2.4.0", "", ""},
+		{"2.4.0", "2.4.0-rc1", ReasonDowngradeBlocked, downgrade},
+		{"2.4.0-alpha", "2.4.0-beta", "", ""},
+		{"2.4.0-rc.2", "2.4.0-rc.10", "", ""},
+		{"2.4.0-rc.10", "2.4.0-rc.2", ReasonDowngradeBlocked, downgrade},
+		{"2.4.0+build.1", "2.4.0+build.2", "", ""},
+		{"invalid", "2.4.0", "", ""},
+		{"2.4.0", "invalid", ReasonInvalidVersion, ""},
+		{"2.4.1", "2.4.0", ReasonDowngradeBlocked, downgrade},
+		{"3.0.0", "2.0.0", ReasonDowngradeBlocked, downgrade},
+		{"2.4.0", "2.6.0", ReasonUpgradeVersionIncompatible, ""},
+		{"2.4.0", "2.8.0", ReasonUpgradeVersionIncompatible, ""},
+		{"2.4.0", "3.6.0", ReasonUpgradeVersionIncompatible, ""},
+		{"2.6.0", "2.4.0", ReasonDowngradeBlocked, downgrade},
+		{"invalid", "2.6.0", "", ""},
+		{"2.6.0", "2.8.0", "", skip},
+		{"2.6.0", "2.10.0", "", skip},
+		{"2.6.0", "3.10.0", "", major},
+	} {
+		t.Run(tt.from+" to "+tt.to, func(t *testing.T) {
+			var logs []string
+			logger := funcr.NewJSON(func(line string) { logs = append(logs, line) }, funcr.Options{})
+			err := ValidateUpgradeTargetVersion(logger, tt.from, tt.to)
+			if tt.reason == "" {
+				require.NoError(t, err)
+			} else {
+				require.ErrorIs(t, err, operatorerrors.ErrPermanentConfig)
+				reason, ok := operatorerrors.Reason(err)
+				require.True(t, ok)
+				require.Equal(t, tt.reason, reason)
 			}
-			if tt.wantErr {
-				return
-			}
-			if got := compareVersions(from, to); got != tt.wantChange {
-				t.Errorf("CompareVersions(%q, %q) = %v, want %v", tt.from, tt.to, got, tt.wantChange)
-			}
-		})
-	}
-}
-
-func TestIsDowngrade(t *testing.T) {
-	tests := []struct {
-		name string
-		from string
-		to   string
-		want bool
-	}{
-		{"patch downgrade", "2.4.1", "2.4.0", true},
-		{"minor downgrade", "2.5.0", "2.4.0", true},
-		{"major downgrade", "3.0.0", "2.0.0", true},
-		{"patch upgrade", "2.4.0", "2.4.1", false},
-		{"same version", "2.4.0", "2.4.0", false},
-		{"invalid from", "invalid", "2.4.0", false},
-		{"invalid to", "2.4.0", "invalid", false},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			reason, _ := operatorerrors.Reason(ValidateUpgradeTargetVersion(logr.Discard(), tt.from, tt.to))
-			if got := reason == ReasonDowngradeBlocked; got != tt.want {
-				t.Errorf("IsDowngrade(%q, %q) = %v, want %v", tt.from, tt.to, got, tt.want)
-			}
-		})
-	}
-}
-
-func TestIsSkipMinorUpgrade(t *testing.T) {
-	tests := []struct {
-		name string
-		from string
-		to   string
-		want bool
-	}{
-		{"no skip", "2.4.0", "2.5.0", false},
-		{"single skip", "2.4.0", "2.6.0", true},
-		{"multiple skips", "2.4.0", "2.8.0", true},
-		{"different major", "2.4.0", "3.6.0", false},
-		{"downgrade", "2.6.0", "2.4.0", false},
-		{"patch only", "2.4.0", "2.4.5", false},
-		{"invalid from", "invalid", "2.6.0", false},
-		{"invalid to", "2.4.0", "invalid", false},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			from, fromErr := semver.Parse(tt.from)
-			to, toErr := semver.Parse(tt.to)
-			if got := fromErr == nil && toErr == nil && skipsMinor(from, to); got != tt.want {
-				t.Errorf("IsSkipMinorUpgrade(%q, %q) = %v, want %v", tt.from, tt.to, got, tt.want)
+			if tt.log == "" {
+				require.Empty(t, logs)
+			} else {
+				require.Len(t, logs, 1)
+				require.Contains(t, logs[0], tt.log)
+				require.Contains(t, logs[0], tt.from)
+				require.Contains(t, logs[0], tt.to)
 			}
 		})
 	}

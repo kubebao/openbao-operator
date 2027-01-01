@@ -16,6 +16,7 @@ import (
 	operatorerrors "github.com/kubebao/openbao-operator/internal/platform/errors"
 	recon "github.com/kubebao/openbao-operator/internal/platform/reconcile"
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
+	"github.com/kubebao/openbao-operator/internal/service/upgrade"
 )
 
 func (m *Manager) prepareUpgradeExecution(
@@ -73,7 +74,11 @@ func (m *Manager) readRollingStart(ctx context.Context, cluster *openbaov1alpha1
 }
 
 func (m *Manager) ensureUpgradePrerequisites(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) error {
-	if err := m.validateUpgrade(ctx, logger, cluster); err != nil {
+	target := portworkload.RollingInputsFor(cluster)
+	if err := upgrade.ValidateImageRefMatchesVersion(target.Version, target.Image); err != nil {
+		return err
+	}
+	if err := m.verifyClusterHealth(ctx, logger, cluster); err != nil {
 		return err
 	}
 	if cluster.Status.Upgrade == nil {
