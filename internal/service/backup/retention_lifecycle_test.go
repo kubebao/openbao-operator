@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/go-logr/logr"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/require"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -553,6 +554,9 @@ func TestRetentionRequiresAllOwnedPodsToTerminate(t *testing.T) {
 	for _, state := range []string{"running", "unlabelled running", "missing", "replaced UID", "terminated"} {
 		t.Run(state, func(t *testing.T) {
 			m, c, cluster, source := reserveRetentionFixture(t)
+			t.Cleanup(NewMetrics(cluster.Namespace, cluster.Name).Clear)
+			deleted := backupRetentionDeletedTotal.WithLabelValues(cluster.Namespace, cluster.Name)
+			before := testutil.ToFloat64(deleted)
 			run := cluster.Status.Backup.Retention.Active
 			run.SubmittedAt = ptrToTime(time.Now().UTC())
 			run.UID = "worker-uid"
@@ -582,14 +586,17 @@ func TestRetentionRequiresAllOwnedPodsToTerminate(t *testing.T) {
 			require.NoError(t, c.Update(t.Context(), cluster))
 			_, err := m.reconcileRetention(t.Context(), logr.Discard(), cluster, time.Now().Add(time.Hour))
 			require.NoError(t, err)
+			require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(cluster), cluster))
 			require.Equal(t, beforeKey, cluster.Status.Backup.LastBackupName)
 			if state == "terminated" {
 				require.Nil(t, cluster.Status.Backup.Retention.Active)
 				require.Nil(t, cluster.Status.OperationLock)
 				require.Equal(t, api.BackupRetentionSucceeded, cluster.Status.Backup.Retention.Last.Outcome)
+				require.Equal(t, before+2, testutil.ToFloat64(deleted))
 			} else {
 				require.NotNil(t, cluster.Status.Backup.Retention.Active)
 				require.NotNil(t, cluster.Status.OperationLock)
+				require.Equal(t, before, testutil.ToFloat64(deleted))
 			}
 		})
 	}

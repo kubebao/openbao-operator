@@ -75,12 +75,15 @@ func TestSyncBackupMetricsAfterCompletion(t *testing.T) {
 	defer metrics.Clear()
 
 	metrics.SetInProgress(true)
+	assertBackupGaugeValue(t, backupInProgress, cluster, 1)
 	metrics.SetConsecutiveFailures(1)
 	require.NoError(t, manager.syncBackupMetrics(t.Context(), cluster, metrics))
 	assertBackupGaugeValue(t, backupState, cluster, 1)
 	assertBackupGaugeValue(t, backupInProgress, cluster, 0)
 	assertBackupGaugeValue(t, backupConsecutiveFailures, cluster, 0)
 	assertBackupGaugeValue(t, backupLastAttemptTimestamp, cluster, float64(at.Unix()))
+	require.Equal(t, 1.0, testutil.ToFloat64(backupSuccessTotal.WithLabelValues(cluster.Namespace, cluster.Name)))
+	require.Zero(t, testutil.ToFloat64(backupFailureTotal.WithLabelValues(cluster.Namespace, cluster.Name)))
 
 	failed := newBackupJobForCluster(cluster, "failed", at.Add(time.Minute))
 	failed.Status.Failed = 1
@@ -318,41 +321,37 @@ func TestCollectBackupJobMetricsSnapshotUpdatesMetricsAndDeduplicates(t *testing
 	running := newBackupJobForCluster(cluster, "backup-running", time.Unix(1700003000, 0))
 	running.Status.Active = 1
 
-	manager := newBackupManager(newTestClient(t, succeeded, failed, running))
+	c := newTestClient(t, succeeded, failed, running)
+	manager := newBackupManager(c)
 	metrics := NewMetrics(cluster.Namespace, cluster.Name)
 	resetBackupTestState(cluster.Namespace, cluster.Name)
 	defer metrics.Clear()
 
-	snapshot, err := manager.collectBackupJobMetricsSnapshot(context.Background(), cluster, metrics)
-	if err != nil {
-		t.Fatalf("collectBackupJobMetricsSnapshot() error = %v", err)
+	check := func(wantFailed *batchv1.Job, failures float64) {
+		t.Helper()
+		snapshot, err := manager.collectBackupJobMetricsSnapshot(t.Context(), cluster, metrics)
+		require.NoError(t, err)
+		require.True(t, snapshot.inProgress)
+		require.NotNil(t, snapshot.newestSucceeded)
+		require.Equal(t, succeeded.Name, snapshot.newestSucceeded.Name)
+		require.Equal(t, succeeded.UID, snapshot.newestSucceeded.UID)
+		require.NotNil(t, snapshot.newestFailed)
+		require.Equal(t, wantFailed.Name, snapshot.newestFailed.Name)
+		require.Equal(t, wantFailed.UID, snapshot.newestFailed.UID)
+		require.Equal(t, 1.0, testutil.ToFloat64(backupSuccessTotal.WithLabelValues(cluster.Namespace, cluster.Name)))
+		require.Equal(t, failures, testutil.ToFloat64(backupFailureTotal.WithLabelValues(cluster.Namespace, cluster.Name)))
 	}
+	check(failed, 1)
+	check(failed, 1)
 
-	if !snapshot.inProgress {
-		t.Fatal("snapshot.inProgress = false, want true")
-	}
-	if snapshot.newestSucceeded == nil || snapshot.newestSucceeded.Name != succeeded.Name {
-		t.Fatalf("snapshot.newestSucceeded = %#v, want %q", snapshot.newestSucceeded, succeeded.Name)
-	}
-	if snapshot.newestFailed == nil || snapshot.newestFailed.Name != failed.Name {
-		t.Fatalf("snapshot.newestFailed = %#v, want %q", snapshot.newestFailed, failed.Name)
-	}
-	if got := testutil.ToFloat64(backupSuccessTotal.WithLabelValues(cluster.Namespace, cluster.Name)); got != 1 {
-		t.Fatalf("backupSuccessTotal = %v, want 1", got)
-	}
-	if got := testutil.ToFloat64(backupFailureTotal.WithLabelValues(cluster.Namespace, cluster.Name)); got != 1 {
-		t.Fatalf("backupFailureTotal = %v, want 1", got)
-	}
-
-	if _, err := manager.collectBackupJobMetricsSnapshot(context.Background(), cluster, metrics); err != nil {
-		t.Fatalf("second collectBackupJobMetricsSnapshot() error = %v", err)
-	}
-	if got := testutil.ToFloat64(backupSuccessTotal.WithLabelValues(cluster.Namespace, cluster.Name)); got != 1 {
-		t.Fatalf("backupSuccessTotal after dedupe = %v, want 1", got)
-	}
-	if got := testutil.ToFloat64(backupFailureTotal.WithLabelValues(cluster.Namespace, cluster.Name)); got != 1 {
-		t.Fatalf("backupFailureTotal after dedupe = %v, want 1", got)
-	}
+	// A new Job can reuse the name of a collected Job.
+	require.NoError(t, c.Delete(t.Context(), failed))
+	replacement := newBackupJobForCluster(cluster, failed.Name, failedAt.Add(time.Minute))
+	replacement.UID = "second-failure"
+	replacement.Status.Failed = 1
+	require.NoError(t, c.Create(t.Context(), replacement))
+	check(replacement, 2)
+	check(replacement, 2)
 }
 
 func TestCollectBackupJobMetricsSnapshotFiltersByBackupType(t *testing.T) {
