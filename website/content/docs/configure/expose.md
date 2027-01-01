@@ -12,6 +12,7 @@ verifiedBy:
   - internal/service/networking/ingress.go
   - internal/platform/resourceidentity/names.go
   - internal/service/networking/services.go
+  - internal/port/workload/service.go
   - test/e2e/tlskeyexchange/external_test.go
 ---
 
@@ -31,6 +32,11 @@ Gateway API is the most explicit model for new shared platforms. Use [the Gatewa
 that path. Ingress remains useful where it is already the platform standard. A direct Service has the fewest moving
 parts, but leaves perimeter policy to the load balancer and network. Configure one managed edge path unless you have a
 deliberate reason to publish both Gateway and Ingress; admission does not make them mutually exclusive.
+
+For an internal client, set `spec.service.type: ClusterIP`. The operator creates `<cluster>-public` when you
+set `spec.service`. Enabling Gateway or Ingress also creates it, except on restore targets. The suffix
+`-public` does not mean that the Service has an external address. The headless Service `<cluster>` publishes
+addresses for peer discovery even when Pods are not ready.
 
 The main client Service, `<cluster>-public`, selects voters and configured read replicas. OpenBao can serve
 eligible reads locally and forwards writes to the active leader. The operator does not create a second

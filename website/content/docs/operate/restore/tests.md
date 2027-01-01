@@ -11,6 +11,7 @@ verifiedBy:
   - internal/service/backup/snapshot_summary.go
   - internal/service/restore/target.go
   - internal/service/restore/target_cleanup.go
+  - internal/service/restore/target_recovery.go
   - internal/service/restore/azure_test_source.go
   - internal/service/workloadidentity/azure.go
   - test/integration/restore_testing_test.go
@@ -182,8 +183,12 @@ kubectl -n <source-namespace> get openbaocluster <source-cluster> -o json | jq '
 }'
 {{< /command >}}
 
-Match the destination and key to the snapshot you intended to test. Interpret `status.backup.restoreTest`
-as follows.
+Match the destination and key to the snapshot you intended to test. A disposable request can report
+`Unknown` with `status.target.appliedAt` set while cleanup runs. Check `spec.targetLifecycle` before
+acting on a message about retained targets. Do not send `Resume` to a disposable target.
+
+On the source cluster, wait for `status.backup.restoreTest.active` to clear. A passing result can appear
+before the operator releases the reservation. Check these fields in `status.backup.restoreTest`.
 
 - `last.outcome` is `Passed` or `Failed`. `last.reason` and `last.message` retain a bounded diagnostic after cleanup.
 - `last.namespace`, `last.key`, and `last.digest` identify the destination and pinned snapshot. The digest is present

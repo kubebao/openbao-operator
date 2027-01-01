@@ -8,31 +8,20 @@ restore in [restore-cross-cluster.md](restore-cross-cluster.md).
 ## Bootstrap coverage
 
 Changes to the bootstrap paths in [the lifecycle path list](../../hack/ci/e2e-lifecycle-paths.txt) select both
-the upgrade and backup suites. BlueGreen exercises startup with a revisioned voter. The suite does not force
-a delayed seal label or a particular source of initialization evidence.
-The fresh-target restore tests cover the restore controller's independent health check and the restore outcome.
-The restore controller can place a hold before Workload records `status.selfInitialized`. These tests do not
-verify that Workload confirmed self-init before the handoff.
+the upgrade and backup suites. The fresh-target restore tests cover the restore controller's independent
+health check and the restore outcome. The restore controller can place a hold before Workload records
+`status.selfInitialized`. These tests do not verify that Workload confirmed self-init before the handoff.
 
 ## Upgrade version sequences
 
-The consecutive rolling and idle strategy-switch scenarios perform two upgrades. `E2E_UPGRADE_SEQUENCE` selects their
-initial, intermediate, and final OpenBao versions, for example `2.6.4,2.7.0,2.7.4`. It must contain exactly three
-increasing versions without build metadata, which the tests use as image tags. The default is
-`DefaultSequence` in `test/e2e/upgradeversions/versions.go`; the release gate adds rows ending at the current 2.7 target
-(see `suites.yaml`).
+The [consecutive rolling upgrade scenario](upgrade_rolling_execution_test.go) checks that two successive
+upgrades of a three-voter cluster get different execution IDs. The [suite manifest](suites.yaml) assigns
+`case:rolling-consecutive-execution-identity` to the `upgrade-rolling` lane, which uses two Ginkgo workers.
 
-The first strategy-switch step uses BlueGreen and the second RollingUpdate. Both strategies reject a pre-2.6 to 2.6 or
-newer crossing, and the planner rejects such sequences before execution. `TestUpgradeBoundaryPreservesWorkloadRealAPI`
-verifies that rejection separately. The sequence is independent of `E2E_UPGRADE_FROM_VERSION`,
-`E2E_UPGRADE_TO_VERSION`, and the blue-green overrides.
-
-Changes to voter strategy, topology, revision, BlueGreen coordination, or rollout code in `internal/port/workload`
-select the upgrade lanes without a PR label. The `upgrade-bluegreen-core` lane runs the idle strategy-switch case
-on upgrade PRs. It checks that changing strategy preserves the active StatefulSet and the promoted Pods.
-
-The `upgrade-rolling` and `upgrade-bluegreen-core` lanes use two Ginkgo workers. Each ordered scenario owns its tenant
-namespace and, where it takes snapshots, its own RustFS namespace.
+Set `E2E_UPGRADE_SEQUENCE` to three increasing semantic versions without build metadata. The
+[version parser](upgradeversions/versions.go) defaults to `2.6.3,2.6.4,2.6.5`. It rejects a step from a
+version before 2.6 to 2.6 or later. The release row `upgrade-sequence-latest` uses `2.6.4,2.6.5,2.7.4`.
+The single-upgrade overrides `E2E_UPGRADE_FROM_VERSION` and `E2E_UPGRADE_TO_VERSION` do not affect this sequence.
 
 ## Controller JWT
 

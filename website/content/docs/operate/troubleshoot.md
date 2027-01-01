@@ -23,7 +23,8 @@ before you change a resource.
 
 | Symptom | First decision |
 | --- | --- |
-| A Pod stays sealed | [Check the original unseal key, credentials and network path](../recover-sealed/). |
+| A Pod stays sealed or exits during unseal | [Check the original unseal key, credentials and network path](../recover-sealed/). |
+| Pods are Ready but a client fails | [Trace the request from the affected client](#check-the-client-path). |
 | Clients report no active server | [Check for a leader and a surviving quorum](../recover-no-leader/). |
 | A voter count stays above the request | [Identify the pending removal](../maintenance/#investigate-a-pending-reduction). |
 | A version change stops | [Check the active attempt and failure reason](../upgrades/#recover-a-held-rolling-failure). |
@@ -54,6 +55,32 @@ Compare `metadata.generation` with `status.observedGeneration` and the generatio
 If they differ, wait for a fresh observation. Use `Available` to check the serving voters. During a resize,
 `spec.replicas` can differ from the size of the serving pool. To check whether the requested rollout has
 finished, see [OpenBaoCluster status](../../reference/status-and-events/#openbaocluster-status).
+
+## Check the client path
+
+Record the failing operation, hostname, client identity, time and error. Use the same network and
+identity for the final check. A successful port-forward or an administrator login tests a different path.
+
+1. From the affected client, check DNS, TCP connectivity and TLS trust for its configured endpoint.
+   Check the certificate name and chain where [TLS terminates](../../configure/expose/#choose-where-tls-terminates).
+   Keep certificate verification enabled.
+2. Identify the Service behind that endpoint. For a Gateway or Ingress, check the route and backend
+   port. Substitute the [client Service name](../../configure/expose/#choose-the-entry-path) for
+   `<service>`. Check its selector and the readiness of each endpoint.
+
+   {{< command label="inspect" title="Check the main client Service and its endpoints" >}}
+   kubectl -n <namespace> get service <service> -o wide
+   kubectl -n <namespace> get endpointslices -l 'kubernetes.io/service-name=<service>' -o json |
+     jq '.items[].endpoints[] | {pod: .targetRef.name, addresses, ready: .conditions.ready}'
+   {{< /command >}}
+
+3. If no backend is ready, check the selector, Pod readiness and leader. If connections time out,
+   check client egress and server ingress. For HTTP 403, use the audit record to identify the caller
+   and denied path. Check the login role and policy before changing access.
+4. After the repair, sign in again as the affected client and read a known permitted record through
+   its normal endpoint. Verify the expected value and the caller in the audit record. Where the
+   client has a scoped policy, check that a known unrelated record still returns HTTP 403.
+   If a write timed out, check whether it took effect before deciding whether to repeat it.
 
 ## Route by condition
 

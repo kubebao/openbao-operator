@@ -16,6 +16,8 @@ verifiedBy:
   - internal/port/workload/strategy.go
   - internal/port/workload/topology.go
   - internal/service/workload/static_unseal_source.go
+  - internal/service/workload/seal_wiring.go
+  - internal/app/openbaocluster/statusops/observe.go
   - internal/service/workload/static_unseal_source_test.go
   - internal/service/workload/statefulset_builder.go
   - internal/service/workload/finalization.go
@@ -38,13 +40,17 @@ trust, or network path. Do not create new seal material as a trial fix.
 {{< command label="inspect" title="Read seal and dependency signals" >}}
 kubectl -n <namespace> get openbaocluster <name> \
   -o jsonpath='{range .status.conditions[*]}{.type}={.status} {.reason}{"\n"}{.message}{"\n"}{end}'
-kubectl -n <namespace> get openbaocluster <name> -o yaml | yq '.spec.unseal'
-kubectl -n <namespace> exec <pod-name> -- bao status
-kubectl -n <namespace> logs <pod-name> -c openbao
+kubectl -n <namespace> get openbaocluster <name> \
+  -o jsonpath='{.spec.unseal.type}{"\t"}{.spec.unseal.credentialsSecretRef.name}{"\n"}'
+kubectl -n <namespace> get pods -l 'openbao.org/cluster=<name>,openbao.org/workload-pool=voter' \
+  -L openbao-sealed,openbao-active
 {{< /command >}}
 
-`OpenBaoSealed` is derived from OpenBao's service-registration label on Pods; use `bao status` to confirm. If the
-cluster is unsealed but has no leader, switch to [Recover from no leader](../recover-no-leader/).
+`OpenBaoSealed` reflects the label on voter 0. Another voter can fail before it publishes a label.
+If the server responds, run `bao status` against that voter with its trusted CA and TLS name.
+If the container restarts, inspect its [previous logs](../troubleshoot/#collect-evidence).
+Keep logs private. They can include audit records. If the cluster is unsealed but has no leader,
+switch to [Recover from no leader](../recover-no-leader/).
 
 ## Diagnose the selected seal
 
@@ -58,6 +64,23 @@ cluster is unsealed but has no leader, switch to [Recover from no leader](../rec
 
 For external seals, compare the Secret keys and mounted file paths with [Configure unseal](../../configure/unseal/).
 Look for `permission denied`, `x509`, `AccessDenied`, and timeout errors before rotating any credential.
+
+## Recover a voter that cannot use Transit
+
+If a replacement enters `CrashLoopBackOff`, stop further maintenance. Record its Pod UID, restart count
+and the current `spec.runtime.restartAt`. Keep the healthy voters running.
+
+1. Check the last server error. A timeout calls for DNS and network checks. For an `x509` error, verify the
+   CA bundle and server name. HTTP 403 on `transit/encrypt/<key>` or `transit/decrypt/<key>` means the
+   request reached a server. Verify the endpoint, mount, key name, token lifetime and policy.
+2. Ask the Transit administrator to verify the original key by decrypting a saved test ciphertext.
+   If this fails with known working access, recover the original key and its versions before proceeding.
+3. If the credential failed, verify a replacement against the same key. Update the `token` entry in the
+   [referenced Secret](../../configure/unseal/#configure-transit) through its owner. Preserve the CA and
+   any client certificate files. Do not print the token.
+4. The server reads this token from its environment at container start. If Kubernetes is already retrying
+   the container, watch the same Pod for a successful start. Wait for the operator to continue the
+   original rollout. Do not change the timestamp again or delete a second voter.
 
 ## Recover the static-seal Secret
 
@@ -361,12 +384,17 @@ Before you close the maintenance window:
 
 ## Verify recovery
 
-After repairing the dependency, restart through `spec.runtime.restartAt` only if the process must reload mounted
-material. Then verify every voter:
+If an operation is in progress, check its recovery first. With no rollout in progress, use a
+[rolling restart](../maintenance/#request-a-rolling-restart) only if a running process must reload the
+repaired material and the cluster meets the restart prerequisites. Then verify every voter.
+For TLS, replace `<server-name>` with a name on the server certificate. The example uses the mounted
+CA file. If your deployment uses a different trust bundle, substitute its path.
 
 {{< command label="verify" title="Confirm unseal and service state" >}}
-kubectl -n <namespace> get pods -l openbao.org/cluster=<name>
-kubectl -n <namespace> exec <pod-name> -- bao status
+kubectl -n <namespace> get pods -l 'openbao.org/cluster=<name>,openbao.org/workload-pool=voter'
+kubectl -n <namespace> exec <pod-name> -c openbao -- env \
+  BAO_ADDR=https://127.0.0.1:8200 BAO_CACERT=/etc/bao/tls/ca.crt \
+  BAO_TLS_SERVER_NAME=<server-name> bao status
 {{< /command >}}
 
 Use an authenticated `bao` session with permission to read the Raft configuration.
