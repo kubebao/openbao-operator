@@ -201,6 +201,7 @@ _Validation:_
 
 _Appears in:_
 - [AuditFileStorageConfig](#auditfilestorageconfig)
+- [RestoreAuditFileStorage](#restoreauditfilestorage)
 
 | Field | Description |
 | --- | --- |
@@ -871,6 +872,7 @@ See: https://openbao.org/docs/audit/file/
 
 _Appears in:_
 - [AuditDevice](#auditdevice)
+- [RestoreFileAuditDevice](#restorefileauditdevice)
 - [SelfInitAuditDevice](#selfinitauditdevice)
 
 | Field | Description | Default | Validation |
@@ -1971,6 +1973,26 @@ _Appears in:_
 | `initial` _[InitialRecoveryKeysConfig](#initialrecoverykeysconfig)_ | Initial configures the first recovery-key generation request for a<br />self-initialized cluster using auto-unseal. |  | Optional: \{\} <br /> |
 
 
+#### RestoreAuditFileStorage
+
+
+
+RestoreAuditFileStorage binds the destination claim and the file devices
+that OpenBao must keep active after it applies the snapshot.
+
+
+
+_Appears in:_
+- [RestoreClusterTemplate](#restoreclustertemplate)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `mode` _[AuditFileStorageMode](#auditfilestoragemode)_ | Mode must be ExistingPVC. Disposable cleanup leaves the claim in place. |  | Enum: [ExistingPVC] <br /> |
+| `existingClaimName` _string_ | ExistingClaimName names a separate ReadWriteMany claim in the recovery namespace. |  | MaxLength: 253 <br />Pattern: `^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$` <br /> |
+| `mountPath` _string_ | MountPath must match the source mount under /openbao/audit. | /openbao/audit | Pattern: `^/openbao/audit(/[^/]+)*$` <br />Optional: \{\} <br /> |
+| `devices` _[RestoreFileAuditDevice](#restorefileauditdevice) array_ | Devices lists the declarative file devices to keep active after unseal.<br />A mount alone does not preserve a declarative audit device. |  | MinItems: 1 <br /> |
+
+
 #### RestoreClusterTemplate
 
 
@@ -1990,6 +2012,7 @@ _Appears in:_
 | `image` _string_ | Image defaults to the version-derived image. Versions with build metadata<br />require an explicit matching image because '+' is not valid in an image tag. |  | Optional: \{\} <br /> |
 | `storage` _[StorageConfig](#storageconfig)_ |  |  |  |
 | `tls` _[TLSConfig](#tlsconfig)_ |  |  |  |
+| `auditFileStorage` _[RestoreAuditFileStorage](#restoreauditfilestorage)_ | AuditFileStorage mounts a pre-created ReadWriteMany claim for file audit<br />devices in the snapshot. Use a separate claim in the destination namespace.<br />Disposable cleanup leaves this claim and its audit records in place. |  | Optional: \{\} <br /> |
 | `service` _[RestoreTargetServiceConfig](#restoretargetserviceconfig)_ | Service configures an optional ClusterIP Service for the destination.<br />When omitted, the target has only its internal headless Service. |  | Optional: \{\} <br /> |
 | `unseal` _[UnsealConfig](#unsealconfig)_ | Unseal uses the same provider configuration as OpenBaoCluster. The target<br />must be able to decrypt the snapshot with the original seal key material. |  |  |
 | `serviceAccount` _[ServiceAccountConfig](#serviceaccountconfig)_ | ServiceAccount configures credentials supplied through workload identity. |  | Optional: \{\} <br /> |
@@ -2019,6 +2042,26 @@ _Appears in:_
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
 | `jwtAuthRole` _string_ | JWTAuthRole is the name of the JWT Auth role configured in OpenBao<br />for restore operations. When set, and when spec.selfInit.oidc.enabled is true,<br />the operator bootstraps a restore policy and JWT role bound to the restore ServiceAccount<br />(&lt;cluster-name&gt;-restore-serviceaccount).<br />If OIDC is enabled in SelfInit and this field is empty, a default role<br />named "openbao-operator-restore" will be assumed/created.<br />The role must grant "update" capability on sys/storage/raft/snapshot and<br />sys/storage/raft/snapshot-force. The force endpoint supports explicitly<br />requested break-glass restores. |  | Optional: \{\} <br /> |
+
+
+#### RestoreFileAuditDevice
+
+
+
+RestoreFileAuditDevice preserves a declarative file audit device during recovery.
+Copy the path and file options from the source cluster.
+
+
+
+_Appears in:_
+- [RestoreAuditFileStorage](#restoreauditfilestorage)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `type` _string_ | Type must be file. Restore targets cannot configure remote audit sinks. |  | Enum: [file] <br /> |
+| `path` _string_ | Path identifies the device in the root namespace. |  | MinLength: 1 <br /> |
+| `description` _string_ | Description is the optional source device description. |  | Optional: \{\} <br /> |
+| `fileOptions` _[FileAuditOptions](#fileauditoptions)_ | FileOptions must point to a file within the destination audit mount. |  |  |
 
 
 #### RestoreTargetConfiguration

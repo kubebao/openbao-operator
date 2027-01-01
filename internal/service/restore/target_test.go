@@ -262,6 +262,64 @@ func TestFreshTargetValidationFailureIsTerminal(t *testing.T) {
 	}
 }
 
+func TestFreshTargetRejectsUnusableAuditClaim(t *testing.T) {
+	const replaced = "replaced audit claim"
+	for _, scenario := range []string{"missing claim", "single writer", replaced, "changed mount", "removed device", "outside mount", "no device"} {
+		t.Run(scenario, func(t *testing.T) {
+			c, request := freshTargetFixture(t)
+			request.Spec.ClusterTemplate.AuditFileStorage = &api.RestoreAuditFileStorage{
+				Mode: api.AuditFileStorageModeExistingPVC, ExistingClaimName: "audit",
+				Devices: []api.RestoreFileAuditDevice{{
+					Type: "file", Path: "secure-audit", FileOptions: api.FileAuditOptions{FilePath: "/openbao/audit/audit.jsonl"},
+				}},
+			}
+			switch scenario {
+			case "outside mount":
+				request.Spec.ClusterTemplate.AuditFileStorage.Devices[0].FileOptions.FilePath = "/openbao/audit/../data/audit.jsonl"
+			case "no device":
+				request.Spec.ClusterTemplate.AuditFileStorage.Devices = nil
+			}
+			require.NoError(t, c.Update(t.Context(), request))
+			audit := &corev1.PersistentVolumeClaim{
+				ObjectMeta: metav1.ObjectMeta{Namespace: request.Namespace, Name: "audit", UID: "original"},
+				Spec:       corev1.PersistentVolumeClaimSpec{AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteMany}},
+				Status:     corev1.PersistentVolumeClaimStatus{Phase: corev1.ClaimBound},
+			}
+			switch scenario {
+			case replaced, "changed mount", "removed device":
+				cluster, data := freshTargetObjects(request)
+				request.Status.Target = &api.RestoreTargetStatus{
+					UID: cluster.UID, ReservedAt: metav1.Now(), AuditPVCUID: audit.UID,
+					DataPVCUID: data.UID, BootstrapClusterID: "bootstrap",
+				}
+				switch scenario {
+				case replaced:
+					audit.UID = "new-audit-uid"
+				case "changed mount":
+					cluster.Spec.AuditFileStorage.MountPath = "/openbao/audit/other"
+				case "removed device":
+					cluster.Spec.Audit = nil
+				}
+				require.NoError(t, c.Create(t.Context(), cluster))
+				require.NoError(t, c.Create(t.Context(), data))
+				require.NoError(t, c.Status().Update(t.Context(), request))
+			}
+			if scenario == "single writer" {
+				audit.Spec.AccessModes = []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce}
+			}
+			if scenario != "missing claim" {
+				require.NoError(t, c.Create(t.Context(), audit))
+			}
+			ready, _, err := NewManager(c, c.Scheme(), nil, nil, "").reconcileFreshTarget(t.Context(), logr.Discard(), request)
+			require.NoError(t, err)
+			require.False(t, ready)
+			require.Equal(t, api.RestorePhaseFailed, request.Status.Phase)
+			require.Contains(t, request.Status.Message, "audit PVC")
+			require.Nil(t, request.Status.Execution)
+		})
+	}
+}
+
 func TestFreshTargetRequiresProtectedPVCOwnership(t *testing.T) {
 	for _, owned := range []bool{false, true} {
 		t.Run(map[bool]string{false: "tenant collision", true: "original owner"}[owned], func(t *testing.T) {

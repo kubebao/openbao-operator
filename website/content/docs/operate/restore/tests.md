@@ -5,6 +5,7 @@ weight: 5
 verifiedBy:
   - api/v1alpha1/restore_test_types.go
   - config/policy/openbao-protect-restore-execution.yaml
+  - config/policy/openbao-validate-openbaocluster.yaml
   - internal/service/backup/restore_testing.go
   - internal/service/backup/restore_test_child.go
   - internal/service/backup/restore_test_result.go
@@ -35,9 +36,13 @@ cluster and exported as metrics.
 
 ## Before you begin
 
-Check [where the source writes audit files](../#check-the-audit-paths-in-the-snapshot). If a file audit
-device needs a dedicated mount, use an isolated existing cluster for the rehearsal. Scheduled tests
-cannot mount a separate audit volume.
+Check [where the source writes audit files](../#check-the-audit-paths-in-the-snapshot). If the device
+uses a dedicated volume, [prepare a separate audit claim](../new-cluster/#mount-a-destination-audit-claim)
+and set `spec.backup.restoreTest.clusterTemplate.auditFileStorage` on the source. Include the file
+devices from `spec.audit` in `auditFileStorage.devices`. The person configuring the schedule needs
+`use` on that PVC in the destination namespace. Each test leaves its Pod directory
+on the claim after cleanup. Include those records in your retention and capacity planning.
+Verify audit delivery separately on a retained target. A test can pass with an empty audit file.
 
 1. Prepare and approve a destination namespace. See [Prepare a recovery namespace](../prepare-namespace/).
 2. Prepare destination storage credentials and access to the original unseal key. The configured unseal provider must

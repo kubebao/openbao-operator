@@ -3,7 +3,7 @@ kind: ValidatingAdmissionPolicy
 metadata:
   name: openbao-validate-openbaocluster
   annotations:
-    openbao.org/admission-policy-fingerprint: sha256:737d64e8be8163d025faef8e86af49faba6364f049c38fc26217f411b5cd2837
+    openbao.org/admission-policy-fingerprint: sha256:c2c46e15660e1a5e8b63ad891a54d9aa3f0ba832a9be3b1113e7128c890b2c7f
 spec:
   failurePolicy: Fail
   matchConstraints:
@@ -544,6 +544,11 @@ spec:
         object.spec.backup.restoreTest.clusterTemplate.storage.storageClassName.trim() == '' ||
         authorizer.group("storage.k8s.io").resource("storageclasses").name(object.spec.backup.restoreTest.clusterTemplate.storage.storageClassName).check("use").allowed()
       message: "Restore testing requires use authority for the destination StorageClass."
+    - expression: >-
+        !variables.restore_test_authorization_required ||
+        !has(object.spec.backup.restoreTest.clusterTemplate.auditFileStorage) ||
+        authorizer.group("").resource("persistentvolumeclaims").namespace(object.spec.backup.restoreTest.namespace).name(object.spec.backup.restoreTest.clusterTemplate.auditFileStorage.existingClaimName).check("use").allowed()
+      message: "Restore tests require use authority for the destination audit PVC."
 
     # An authorized migration import keeps the source's declared mode; a Shared
     # Cluster can switch to Target later through the documented role preparation.

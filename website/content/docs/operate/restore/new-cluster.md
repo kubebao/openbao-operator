@@ -12,6 +12,8 @@ verifiedBy:
   - internal/service/networking/manager.go
   - internal/service/workload/restore_handoff.go
   - config/policy/openbao-protect-restore-execution.yaml
+  - config/policy/openbao-validate-openbaorestore.yaml
+  - test/integration/restore_testing_test.go
   - test/e2e/restore_cross_cluster_test.go
 ---
 
@@ -32,7 +34,7 @@ To provision the target yourself, use a [restore request for an existing cluster
 ## Before you begin
 
 - [Check the audit paths in the snapshot](../#check-the-audit-paths-in-the-snapshot). If a file audit
-  device requires a dedicated mount, provision the target yourself. The template cannot supply that mount.
+  device requires a dedicated mount, [prepare its claim](#mount-a-destination-audit-claim).
 - The namespace is enrolled with the operator and approved for restore targets. See
   [Prepare a recovery namespace](../prepare-namespace/).
 - The required unseal, storage, and TLS credentials are available in that namespace.
@@ -50,7 +52,7 @@ To provision the target yourself, use a [restore request for an existing cluster
   this metadata if no valid executor report is available or successful reports disagree. In that case, verify
   the source details independently before creating the request.
 - You have `create` on `openbaoclusters`, `get` on the referenced unseal and image pull Secrets, and `use` on the
-  StorageClass and any ServiceAccount in the destination namespace.
+  StorageClass, any ServiceAccount and the audit claim if you specify one.
 
 Admission requires these fields whenever `spec.clusterTemplate` is set:
 
@@ -98,6 +100,44 @@ spec:
 
 The plugin settings use the same fields as `OpenBaoCluster.spec.configuration.plugin`. Other server configuration
 fields are not exposed by the restore template.
+
+### Mount a destination audit claim
+
+If the source declares file audit devices under `/openbao/audit`, create a separate `ReadWriteMany`
+persistent volume claim (PVC) in the recovery namespace. Reserve it for recovery. Never mount the
+source claim. Grant the person creating the restore `use` on the named destination PVC.
+
+Copy the file devices from the source cluster's `spec.audit` into `auditFileStorage.devices`. Match
+the original device paths, file options and mount path. Replace the claim name in this example.
+
+```yaml
+spec:
+  clusterTemplate:
+    auditFileStorage:
+      mode: ExistingPVC
+      existingClaimName: recovery-audit
+      mountPath: /openbao/audit
+      devices:
+        - type: file
+          path: secure-audit
+          fileOptions:
+            filePath: /openbao/audit/audit.jsonl
+            mode: "0600"
+```
+
+The template supports `ExistingPVC` and declarative file devices with structured `fileOptions`.
+Use an isolated, separately provisioned cluster if you need other device types or options. Each Pod uses
+its own subdirectory. [Test writes as the server user](../../../configure/storage/#check-audit-writes-before-first-startup)
+before the rehearsal. Prepare any nested directories that the audit file paths require.
+
+The operator records `status.target.auditPVCUID` before creating the target. A claim that waits for its
+first consumer can bind after Pod creation. The operator waits for the claim to bind and rejects a
+replacement during validation. Disposable cleanup leaves the audit PVC in place. Protect the records,
+monitor capacity and apply your retention policy separately.
+
+On a retained target, sign in and read a known record. Find the matching request and response in
+`<pod-name>/audit.jsonl` on the claim before releasing the hold. A successful restore Job and a
+healthy leader do not confirm audit delivery.
 
 ### Select destination Service IP families
 
@@ -219,7 +259,7 @@ Keep client routing isolated until you decide which cluster will serve traffic. 
 
 ## Resolve blocked cleanup
 
-Cleanup ends `Failed` when a recorded cluster or PVC was replaced, or a PVC lacks proof that the target created it.
+Cleanup ends `Failed` when a recorded cluster or data PVC was replaced, or a data PVC lacks proof that the target created it.
 The operator still deletes the cluster it created; it leaves the refused PVC for inspection.
 
 1. Compare the live objects with the UIDs in `status.target`.

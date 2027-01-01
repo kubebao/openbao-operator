@@ -3,6 +3,9 @@ package restore
 import (
 	"context"
 	"fmt"
+	"path"
+	"reflect"
+	"slices"
 	"time"
 
 	"github.com/go-logr/logr"
@@ -15,6 +18,7 @@ import (
 	api "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceownership"
+	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 )
 
@@ -45,8 +49,27 @@ func freshTargetTimeout(request *api.OpenBaoRestore, now time.Time) string {
 	return ""
 }
 
+// OpenBao removes declarative devices missing from the target configuration
+// after unseal. Preserve their identity and file options as well as the mount.
+func projectRestoreAudit(audit *api.RestoreAuditFileStorage) (*api.AuditFileStorageConfig, []api.AuditDevice) {
+	if audit == nil {
+		return nil, nil
+	}
+	storage := &api.AuditFileStorageConfig{
+		Mode: audit.Mode, ExistingClaimName: audit.ExistingClaimName, MountPath: audit.MountPath,
+	}
+	devices := make([]api.AuditDevice, 0, len(audit.Devices))
+	for _, d := range audit.Devices {
+		devices = append(devices, api.AuditDevice{
+			Type: d.Type, Path: d.Path, Description: d.Description, FileOptions: &d.FileOptions,
+		})
+	}
+	return storage, devices
+}
+
 func projectRestoreTarget(request *api.OpenBaoRestore) *api.OpenBaoCluster {
 	template := request.Spec.ClusterTemplate.DeepCopy()
+	storage, devices := projectRestoreAudit(template.AuditFileStorage)
 	var configuration *api.OpenBaoConfiguration
 	if template.Configuration != nil {
 		configuration = &api.OpenBaoConfiguration{Plugin: template.Configuration.Plugin}
@@ -80,6 +103,8 @@ func projectRestoreTarget(request *api.OpenBaoRestore) *api.OpenBaoCluster {
 			DeletionPolicy:    api.DeletionPolicyRetain,
 			ControllerJWTMode: api.ControllerJWTModeTarget,
 			Storage:           template.Storage,
+			AuditFileStorage:  storage,
+			Audit:             devices,
 			TLS:               template.TLS,
 			Service:           service,
 			Resources:         template.Resources,
@@ -139,6 +164,22 @@ func (m *Manager) reconcileFreshTarget(ctx context.Context, logger logr.Logger, 
 		return false, result, err
 	}
 
+	if audit := request.Spec.ClusterTemplate.AuditFileStorage; audit != nil {
+		claim, err := m.targetAuditClaim(ctx, request)
+		if err != nil {
+			return false, ctrl.Result{}, err
+		}
+		storage, devices := projectRestoreAudit(audit)
+		if claim == nil || claim.UID != target.AuditPVCUID || !reflect.DeepEqual(cluster.Spec.AuditFileStorage, storage) ||
+			!reflect.DeepEqual(cluster.Spec.Audit, devices) {
+			result, err := m.failRestore(ctx, logger, request, "Fresh target audit PVC, mount or device changed before restore", ReasonTargetStorageChanged)
+			return false, result, err
+		}
+		if claim.Status.Phase != corev1.ClaimBound {
+			return false, ctrl.Result{RequeueAfter: restoreRequeueJobCheck}, nil
+		}
+	}
+
 	pvc := &corev1.PersistentVolumeClaim{}
 	if err := m.reader.Get(ctx, client.ObjectKey{Namespace: request.Namespace, Name: targetPVCName(request)}, pvc); err != nil {
 		if apierrors.IsNotFound(err) {
@@ -176,6 +217,44 @@ func (m *Manager) reconcileFreshTarget(ctx context.Context, logger logr.Logger, 
 	return false, ctrl.Result{RequeueAfter: restoreRequeueImmediately}, m.patchStatus(ctx, request, before)
 }
 
+// A pre-created claim can still be waiting for its first consumer. Bind its
+// identity before creating the target and require Bound before submission.
+func (m *Manager) targetAuditClaim(ctx context.Context, request *api.OpenBaoRestore) (*corev1.PersistentVolumeClaim, error) {
+	audit := request.Spec.ClusterTemplate.AuditFileStorage
+	if audit.Mode != api.AuditFileStorageModeExistingPVC || audit.ExistingClaimName == "" {
+		return nil, nil
+	}
+	claim := &corev1.PersistentVolumeClaim{}
+	if err := m.reader.Get(ctx, client.ObjectKey{Namespace: request.Namespace, Name: audit.ExistingClaimName}, claim); err != nil {
+		return nil, client.IgnoreNotFound(err)
+	}
+	if claim.UID == "" || claim.DeletionTimestamp != nil || claim.Status.Phase == corev1.ClaimLost ||
+		!slices.Contains(claim.Spec.AccessModes, corev1.ReadWriteMany) {
+		return nil, nil
+	}
+	return claim, nil
+}
+
+func validTargetAudit(cluster *api.OpenBaoCluster) bool {
+	mount := portopenbao.AuditFileStorageMountPath(cluster)
+	if raw := cluster.Spec.AuditFileStorage.MountPath; raw != "" && raw != mount {
+		return false
+	}
+	if len(cluster.Spec.Audit) == 0 || portopenbao.ValidateAuditFileStorageMountPath(mount) != nil {
+		return false
+	}
+	for _, device := range cluster.Spec.Audit {
+		if device.Type != "file" || device.FileOptions == nil {
+			return false
+		}
+		file := device.FileOptions.FilePath
+		if file != path.Clean(file) || !portopenbao.PathUnderAuditFileStorage(cluster, file) {
+			return false
+		}
+	}
+	return true
+}
+
 func (m *Manager) createFreshTarget(ctx context.Context, logger logr.Logger, request *api.OpenBaoRestore, targetExists bool) (ctrl.Result, error) {
 	if message := freshTargetTimeout(request, time.Now()); message != "" {
 		result, err := m.failRestore(ctx, logger, request, message, ReasonTargetBootstrapTimedOut)
@@ -195,6 +274,20 @@ func (m *Manager) createFreshTarget(ctx context.Context, logger logr.Logger, req
 	}
 
 	child := projectRestoreTarget(request)
+	target := &api.RestoreTargetStatus{}
+	if child.Spec.AuditFileStorage != nil {
+		if !validTargetAudit(child) {
+			return m.failRestore(ctx, logger, request, "Fresh target audit PVC requires file audit devices under the configured /openbao/audit mount", ReasonDestinationRejected)
+		}
+		claim, err := m.targetAuditClaim(ctx, request)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		if claim == nil {
+			return m.failRestore(ctx, logger, request, "Fresh target requires an existing ReadWriteMany audit PVC", ReasonDestinationRejected)
+		}
+		target.AuditPVCUID = claim.UID
+	}
 	// Validate before consuming the creation attempt. This also applies API
 	// defaults and installation-specific admission to the bounded template.
 	if err := m.client.Create(ctx, child, client.DryRunAll); err != nil {
@@ -206,7 +299,8 @@ func (m *Manager) createFreshTarget(ctx context.Context, logger logr.Logger, req
 	}
 	child.ObjectMeta = projectRestoreTarget(request).ObjectMeta
 	before := request.DeepCopy()
-	request.Status.Target = &api.RestoreTargetStatus{ReservedAt: metav1.Now()}
+	target.ReservedAt = metav1.Now()
+	request.Status.Target = target
 	if err := m.patchStatus(ctx, request, before); err != nil {
 		return ctrl.Result{}, err
 	}

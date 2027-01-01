@@ -31,6 +31,43 @@ const (
 	RestoreAdministratorAbandon RestoreAdministratorDisposition = "Abandon"
 )
 
+// RestoreAuditFileStorage binds the destination claim and the file devices
+// that OpenBao must keep active after it applies the snapshot.
+type RestoreAuditFileStorage struct {
+	// Mode must be ExistingPVC. Disposable cleanup leaves the claim in place.
+	// +kubebuilder:validation:Enum=ExistingPVC
+	Mode AuditFileStorageMode `json:"mode"`
+	// ExistingClaimName names a separate ReadWriteMany claim in the recovery namespace.
+	// +kubebuilder:validation:MaxLength=253
+	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$`
+	ExistingClaimName string `json:"existingClaimName"`
+	// MountPath must match the source mount under /openbao/audit.
+	// +kubebuilder:default=/openbao/audit
+	// +kubebuilder:validation:Pattern=`^/openbao/audit(/[^/]+)*$`
+	// +optional
+	MountPath string `json:"mountPath,omitempty"`
+	// Devices lists the declarative file devices to keep active after unseal.
+	// A mount alone does not preserve a declarative audit device.
+	// +kubebuilder:validation:MinItems=1
+	Devices []RestoreFileAuditDevice `json:"devices"`
+}
+
+// RestoreFileAuditDevice preserves a declarative file audit device during recovery.
+// Copy the path and file options from the source cluster.
+type RestoreFileAuditDevice struct {
+	// Type must be file. Restore targets cannot configure remote audit sinks.
+	// +kubebuilder:validation:Enum=file
+	Type string `json:"type"`
+	// Path identifies the device in the root namespace.
+	// +kubebuilder:validation:MinLength=1
+	Path string `json:"path"`
+	// Description is the optional source device description.
+	// +optional
+	Description string `json:"description,omitempty"`
+	// FileOptions must point to a file within the destination audit mount.
+	FileOptions FileAuditOptions `json:"fileOptions"`
+}
+
 // RestoreClusterTemplate is the supported fresh recovery target profile.
 // Administrators must prepare the destination namespace network boundary.
 // +kubebuilder:validation:XValidation:rule="self.tls.enabled && self.tls.mode in ['OperatorManaged', 'External'] && !has(self.tls.acme)",message="restore targets require OperatorManaged or External TLS"
@@ -55,6 +92,12 @@ type RestoreClusterTemplate struct {
 	Image   string        `json:"image,omitempty"`
 	Storage StorageConfig `json:"storage"`
 	TLS     TLSConfig     `json:"tls"`
+
+	// AuditFileStorage mounts a pre-created ReadWriteMany claim for file audit
+	// devices in the snapshot. Use a separate claim in the destination namespace.
+	// Disposable cleanup leaves this claim and its audit records in place.
+	// +optional
+	AuditFileStorage *RestoreAuditFileStorage `json:"auditFileStorage,omitempty"`
 
 	// Service configures an optional ClusterIP Service for the destination.
 	// When omitted, the target has only its internal headless Service.
@@ -139,6 +182,10 @@ type RestoreTargetStatus struct {
 	// DataPVCUID identifies the target's original data PersistentVolumeClaim.
 	// +optional
 	DataPVCUID types.UID `json:"dataPVCUID,omitempty"`
+
+	// AuditPVCUID identifies the existing audit claim observed before target creation.
+	// +optional
+	AuditPVCUID types.UID `json:"auditPVCUID,omitempty"`
 
 	// BootstrapClusterID is the native cluster ID of the empty target before restore.
 	// +optional

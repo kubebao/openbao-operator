@@ -574,6 +574,6 @@ The operator waits for the required snapshot to succeed before replacing a voter
 [recover the snapshot Job](../upgrades/#recover-a-failed-rolling-snapshot) before continuing.
 
 A backup is complete only after you [restore it into an isolated target](../restore/) and validate the recovered data.
-If the [audit paths](../restore/#check-the-audit-paths-in-the-snapshot) allow a fresh target, you can
-[schedule restore tests](../restore/tests/) to check snapshot integrity and leader health. Verify logins
-and data separately.
+Check the [audit paths](../restore/#check-the-audit-paths-in-the-snapshot) before you
+[schedule restore tests](../restore/tests/). These tests check snapshot integrity and leader health.
+Verify logins and data separately.

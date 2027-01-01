@@ -86,8 +86,9 @@ Verify that the `payments-api` ServiceAccount can read that record and cannot wr
 For **backup**, verify that the `raft-reader` role can read Raft membership and cannot export a snapshot.
 For either cluster, [verify a stored snapshot](../../website/content/docs/operate/backups.md#trigger-and-verify-a-backup).
 Rehearse a restore into an isolated cluster with its own writable `/openbao/audit` volume.
-The [fresh-target template](../../website/content/docs/operate/restore/_index.md#check-the-audit-paths-in-the-snapshot)
-cannot provide that mount. For **full**, write a new version of the test record on the source after
+For a fresh target or a scheduled test, [mount a separate recovery claim](../../website/content/docs/operate/restore/new-cluster.md#mount-a-destination-audit-claim)
+and copy `spec.audit` into the template's `auditFileStorage.devices`. Verify audit records on the retained target.
+For **full**, write a new version of the test record on the source after
 the backup. Verify that the target returns the earlier version. For **backup**, arrange a separate
 identity to write and read test data. The `raft-reader` role only inspects membership.
 Complete the [production checks](../../website/content/docs/operate/production-readiness.md) before routing traffic.

@@ -79,6 +79,87 @@ spec:
                 description: ClusterTemplate creates a new single-voter target. Existing
                   targets are rejected.
                 properties:
+                  auditFileStorage:
+                    description: |-
+                      AuditFileStorage mounts a pre-created ReadWriteMany claim for file audit
+                      devices in the snapshot. Use a separate claim in the destination namespace.
+                      Disposable cleanup leaves this claim and its audit records in place.
+                    properties:
+                      devices:
+                        description: |-
+                          Devices lists the declarative file devices to keep active after unseal.
+                          A mount alone does not preserve a declarative audit device.
+                        items:
+                          description: |-
+                            RestoreFileAuditDevice preserves a declarative file audit device during recovery.
+                            Copy the path and file options from the source cluster.
+                          properties:
+                            description:
+                              description: Description is the optional source device
+                                description.
+                              type: string
+                            fileOptions:
+                              description: FileOptions must point to a file within
+                                the destination audit mount.
+                              properties:
+                                filePath:
+                                  description: |-
+                                    FilePath is the path to where the audit log will be written.
+                                    Special keywords: "stdout" writes to standard output, "discard" discards output.
+                                  minLength: 1
+                                  type: string
+                                mode:
+                                  description: |-
+                                    Mode is a string containing an octal number representing the bit pattern for the file mode.
+                                    Defaults to "0600" if not specified. Set to "0000" to prevent OpenBao from modifying the file mode.
+                                  type: string
+                              required:
+                              - filePath
+                              type: object
+                            path:
+                              description: Path identifies the device in the root
+                                namespace.
+                              minLength: 1
+                              type: string
+                            type:
+                              description: Type must be file. Restore targets cannot
+                                configure remote audit sinks.
+                              enum:
+                              - file
+                              type: string
+                          required:
+                          - fileOptions
+                          - path
+                          - type
+                          type: object
+                        minItems: 1
+                        type: array
+                      existingClaimName:
+                        description: ExistingClaimName names a separate ReadWriteMany
+                          claim in the recovery namespace.
+                        maxLength: 253
+                        pattern: ^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$
+                        type: string
+                      mode:
+                        allOf:
+                        - enum:
+                          - ManagedPVC
+                          - ExistingPVC
+                        - enum:
+                          - ExistingPVC
+                        description: Mode must be ExistingPVC. Disposable cleanup
+                          leaves the claim in place.
+                        type: string
+                      mountPath:
+                        default: /openbao/audit
+                        description: MountPath must match the source mount under /openbao/audit.
+                        pattern: ^/openbao/audit(/[^/]+)*$
+                        type: string
+                    required:
+                    - devices
+                    - existingClaimName
+                    - mode
+                    type: object
                   configuration:
                     description: Configuration configures KMS plugin behavior for
                       the target server.
@@ -1774,6 +1855,10 @@ spec:
                     description: AppliedAt records when the target reported the expected
                       source identity.
                     format: date-time
+                    type: string
+                  auditPVCUID:
+                    description: AuditPVCUID identifies the existing audit claim observed
+                      before target creation.
                     type: string
                   bootstrapClusterID:
                     description: BootstrapClusterID is the native cluster ID of the

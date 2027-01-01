@@ -44,6 +44,9 @@ generate_page() {
         gsub(/\[OpenBaoRestoreSpec\]\(#openbaorestorespec\)/, "[OpenBaoRestoreSpec](../openbaorestore/#openbaorestorespec)", line)
       }
       if (resource == "openbaorestore") {
+        gsub(/\[AuditFileStorageConfig\]\(#auditfilestorageconfig\)/, "[AuditFileStorageConfig](../openbaocluster/#auditfilestorageconfig)", line)
+        gsub(/\[AuditDevice\]\(#auditdevice\)/, "[AuditDevice](../openbaocluster/#auditdevice)", line)
+        gsub(/\[SelfInitAuditDevice\]\(#selfinitauditdevice\)/, "[SelfInitAuditDevice](../openbaocluster/#selfinitauditdevice)", line)
         gsub(/\[OpenBaoConfiguration\]\(#openbaoconfiguration\)/, "[OpenBaoConfiguration](../openbaocluster/#openbaoconfiguration)", line)
         gsub(/\[ReadReplicaTemplateConfig\]\(#readreplicatemplateconfig\)/, "[ReadReplicaTemplateConfig](../openbaocluster/#readreplicatemplateconfig)", line)
         gsub(/\[BackupSchedule\]\(#backupschedule\)/, "[BackupSchedule](../openbaocluster/#backupschedule)", line)

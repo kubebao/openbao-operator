@@ -86,13 +86,18 @@ OpenBao restores the audit device configuration from the snapshot. During unseal
 configured audit file. If the directory is missing or read-only, OpenBao can seal again after the restore
 Job succeeds.
 
-If the source writes to a dedicated mount such as `/openbao/audit`, prepare an isolated
-`OpenBaoCluster` with its own [audit storage](../../configure/storage/#configure-audit-file-storage).
-Use the same path on every voter and [verify writes](../../configure/storage/#check-audit-writes-before-first-startup).
-Keep the source and recovery claims separate. Follow the existing-cluster procedure below.
+OpenBao can also disable a restored declarative device if the target configuration omits it.
+Match the source device definitions as well as the file paths. An empty file can exist after
+OpenBao disables the device.
 
-`spec.clusterTemplate` cannot configure `auditFileStorage`. Neither a fresh target nor a scheduled
-restore test can supply that mount. Setting `force: true` does not change the target filesystem.
+If the source writes to a dedicated mount such as `/openbao/audit`, use a separate recovery claim
+at the same path. Setting `force: true` does not change the target filesystem.
+
+- For an existing target, configure [audit storage](../../configure/storage/#configure-audit-file-storage)
+  before creating the cluster. [Verify writes](../../configure/storage/#check-audit-writes-before-first-startup)
+  on the target before submitting the restore.
+- For a fresh target or a scheduled restore test, [prepare a destination audit claim](new-cluster/#mount-a-destination-audit-claim).
+  The operator cannot infer the file paths from an encrypted snapshot.
 
 ## Before you begin
 

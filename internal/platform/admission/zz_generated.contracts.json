@@ -3796,6 +3796,10 @@
           "message": "Restore testing requires use authority for the destination StorageClass."
         },
         {
+          "expression": "!variables.restore_test_authorization_required || !has(object.spec.backup.restoreTest.clusterTemplate.auditFileStorage) || authorizer.group(\"\").resource(\"persistentvolumeclaims\").namespace(object.spec.backup.restoreTest.namespace).name(object.spec.backup.restoreTest.clusterTemplate.auditFileStorage.existingClaimName).check(\"use\").allowed()",
+          "message": "Restore tests require use authority for the destination audit PVC."
+        },
+        {
           "expression": "request.operation != \"CREATE\" || (has(object.spec.controllerJWTMode) \u0026\u0026 object.spec.controllerJWTMode == \"Target\") || variables.is_authorized_migration_import",
           "message": "spec.controllerJWTMode is required to be Target when creating a cluster"
         },
@@ -4577,6 +4581,10 @@
           {
             "expression": "!variables.restore_test_authorization_required || !has(object.spec.backup.restoreTest.clusterTemplate.storage.storageClassName) || object.spec.backup.restoreTest.clusterTemplate.storage.storageClassName.trim() == '' || authorizer.group(\"storage.k8s.io\").resource(\"storageclasses\").name(object.spec.backup.restoreTest.clusterTemplate.storage.storageClassName).check(\"use\").allowed()",
             "message": "Restore testing requires use authority for the destination StorageClass."
+          },
+          {
+            "expression": "!variables.restore_test_authorization_required || !has(object.spec.backup.restoreTest.clusterTemplate.auditFileStorage) || authorizer.group(\"\").resource(\"persistentvolumeclaims\").namespace(object.spec.backup.restoreTest.namespace).name(object.spec.backup.restoreTest.clusterTemplate.auditFileStorage.existingClaimName).check(\"use\").allowed()",
+            "message": "Restore tests require use authority for the destination audit PVC."
           },
           {
             "expression": "request.operation != \"CREATE\" || (has(object.spec.controllerJWTMode) \u0026\u0026 object.spec.controllerJWTMode == \"Target\") || variables.is_authorized_migration_import",
@@ -5382,6 +5390,10 @@
         {
           "expression": "variables.delegated_authority || !has(object.spec.clusterTemplate) || !has(object.spec.clusterTemplate.storage.storageClassName) || object.spec.clusterTemplate.storage.storageClassName.trim() == '' || authorizer.group(\"storage.k8s.io\").resource(\"storageclasses\").name(object.spec.clusterTemplate.storage.storageClassName).check(\"use\").allowed()",
           "message": "Fresh restore targets require use authority for their StorageClass."
+        },
+        {
+          "expression": "variables.delegated_authority || !has(object.spec.clusterTemplate) || !has(object.spec.clusterTemplate.auditFileStorage) || authorizer.group(\"\").resource(\"persistentvolumeclaims\").namespace(request.namespace).name(object.spec.clusterTemplate.auditFileStorage.existingClaimName).check(\"use\").allowed()",
+          "message": "Fresh restore targets require use authority for the destination audit PVC."
         }
       ],
       "failurePolicy": "Fail",
@@ -5595,6 +5607,10 @@
           {
             "expression": "variables.delegated_authority || !has(object.spec.clusterTemplate) || !has(object.spec.clusterTemplate.storage.storageClassName) || object.spec.clusterTemplate.storage.storageClassName.trim() == '' || authorizer.group(\"storage.k8s.io\").resource(\"storageclasses\").name(object.spec.clusterTemplate.storage.storageClassName).check(\"use\").allowed()",
             "message": "Fresh restore targets require use authority for their StorageClass."
+          },
+          {
+            "expression": "variables.delegated_authority || !has(object.spec.clusterTemplate) || !has(object.spec.clusterTemplate.auditFileStorage) || authorizer.group(\"\").resource(\"persistentvolumeclaims\").namespace(request.namespace).name(object.spec.clusterTemplate.auditFileStorage.existingClaimName).check(\"use\").allowed()",
+            "message": "Fresh restore targets require use authority for the destination audit PVC."
           }
         ],
         "failurePolicy": "Fail",

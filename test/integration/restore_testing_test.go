@@ -16,6 +16,7 @@ import (
 	networkingv1 "k8s.io/api/networking/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/intstr"
@@ -327,6 +328,55 @@ func TestRestoreTestSourceProfileAdmission(t *testing.T) {
 	}
 }
 
+func recoveryFileAudit() []api.RestoreFileAuditDevice {
+	return []api.RestoreFileAuditDevice{{
+		Type: "file", Path: "secure-audit", FileOptions: api.FileAuditOptions{FilePath: "/openbao/audit/audit.jsonl", Mode: "0600"},
+	}}
+}
+
+func TestRestoreAuditClaimRequiresDestinationUse(t *testing.T) {
+	installRestoreExecutionPolicy(t)
+	source, destination := newTestNamespace(t), newTestNamespace(t)
+	waitForOpenBaoClusterAdmissionPolicies(t, source)
+	setRestoreDestinationApproval(t, destination, "true")
+	username := "audit-claim-" + source
+	grantTenantOpenBaoWriteAccess(t, source, username)
+	grantNamespacedResourceVerbs(t, destination, username, "restore-author", "kubebao.org", "*", nil, "*")
+	grantNamespacedResourceVerbs(t, destination, username, "transit-reader", "", "secrets", []string{"transit", "reader"}, "get")
+	grantNamespacedResourceVerbs(t, source, username, "source-audit", "", "persistentvolumeclaims", []string{"audit"}, "use")
+	author := newImpersonatedClient(t, username)
+	manual := newFreshRestoreRequest(destination, "audit-restore")
+	manual.Spec.ClusterTemplate.AuditFileStorage = &api.RestoreAuditFileStorage{
+		Mode: api.AuditFileStorageModeExistingPVC, ExistingClaimName: "audit", Devices: recoveryFileAudit(),
+	}
+	cluster := newMinimalClusterObj(source, "audit-source")
+	cluster.Spec.InitContainer = nil
+	cluster.Spec.Backup = &api.BackupSchedule{
+		Schedule: "0 0 * * *", JWTAuthRole: "backup", Target: manual.Spec.Source.Target,
+		RestoreTest: &api.RestoreTest{
+			EverySuccessfulBackups: 1, Namespace: destination,
+			CredentialsSecretRef: &corev1.LocalObjectReference{Name: "reader"},
+			ClusterTemplate:      *manual.Spec.ClusterTemplate.DeepCopy(),
+		},
+	}
+	for _, obj := range []client.Object{manual, cluster} {
+		require.ErrorContains(t, author.Create(ctx, obj, client.DryRunAll), "destination audit PVC")
+	}
+	grantNamespacedResourceVerbs(t, destination, username, "audit-claim", "", "persistentvolumeclaims", []string{"audit"}, "use")
+	for _, obj := range []client.Object{manual, cluster} {
+		require.NoError(t, author.Create(ctx, obj, client.DryRunAll))
+	}
+	invalid := manual.DeepCopy()
+	invalid.Spec.ClusterTemplate.AuditFileStorage.Mode = api.AuditFileStorageModeManagedPVC
+	require.ErrorContains(t, k8sClient.Create(ctx, invalid, client.DryRunAll), "ExistingPVC")
+	invalid = manual.DeepCopy()
+	invalid.Spec.ClusterTemplate.AuditFileStorage.Devices = nil
+	require.ErrorContains(t, k8sClient.Create(ctx, invalid, client.DryRunAll), "auditFileStorage.devices")
+	invalid = manual.DeepCopy()
+	invalid.Spec.ClusterTemplate.AuditFileStorage.Devices[0].Type = "http"
+	require.ErrorContains(t, k8sClient.Create(ctx, invalid, client.DryRunAll), "Unsupported value")
+}
+
 func TestRestoreTestReservesOneRequestAcrossRestarts(t *testing.T) {
 	installRestoreExecutionPolicy(t)
 	namespace := newTestNamespace(t)
@@ -354,6 +404,17 @@ func TestRestoreTestReservesOneRequestAcrossRestarts(t *testing.T) {
 				TLS:    api.TLSConfig{Enabled: true, Mode: api.TLSModeOperatorManaged, RotationPeriod: "720h"},
 				Unseal: api.UnsealConfig{Type: "transit", Transit: &api.TransitSealConfig{Address: "https://seal.example", KeyName: "recovery", MountPath: "transit"}, CredentialsSecretRef: &corev1.LocalObjectReference{Name: "transit"}}},
 		},
+	}
+	audit := &corev1.PersistentVolumeClaim{
+		ObjectMeta: metav1.ObjectMeta{Name: "recovery-audit", Namespace: destination},
+		Spec: corev1.PersistentVolumeClaimSpec{
+			AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteMany},
+			Resources:   corev1.VolumeResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceStorage: resource.MustParse("1Gi")}},
+		},
+	}
+	require.NoError(t, k8sClient.Create(ctx, audit))
+	cluster.Spec.Backup.RestoreTest.ClusterTemplate.AuditFileStorage = &api.RestoreAuditFileStorage{
+		Mode: api.AuditFileStorageModeExistingPVC, ExistingClaimName: audit.Name, Devices: recoveryFileAudit(),
 	}
 	// Source write authority does not grant destination restore authority.
 	username := "restore-test-source-editor"
@@ -421,6 +482,13 @@ func TestRestoreTestReservesOneRequestAcrossRestarts(t *testing.T) {
 	target := &api.OpenBaoCluster{}
 	require.NoError(t, controller.Get(ctx, client.ObjectKey{Namespace: destination, Name: child.Spec.Cluster}, target))
 	require.Equal(t, child.Status.Target.UID, target.UID)
+	require.Equal(t, audit.UID, child.Status.Target.AuditPVCUID)
+	require.Equal(t, &api.AuditFileStorageConfig{
+		Mode: api.AuditFileStorageModeExistingPVC, ExistingClaimName: audit.Name, MountPath: "/openbao/audit",
+	}, target.Spec.AuditFileStorage)
+	require.Equal(t, []api.AuditDevice{{
+		Type: "file", Path: "secure-audit", FileOptions: &api.FileAuditOptions{FilePath: "/openbao/audit/audit.jsonl", Mode: "0600"},
+	}}, target.Spec.Audit)
 	require.True(t, apierrors.IsForbidden(controller.Get(ctx, client.ObjectKey{Namespace: destination, Name: "transit"}, &corev1.Secret{})))
 
 	// Template StorageClass delegation is checked as the configuring user, even
@@ -453,8 +521,9 @@ func TestRestoreTestReservesOneRequestAcrossRestarts(t *testing.T) {
 	setRestoreDestinationApproval(t, destination, "")
 	// A finished child's result is saved before it is deleted. The next
 	// reconciliation clears the reservation without starting the same count again.
-	child.Status = api.OpenBaoRestoreStatus{Phase: api.RestorePhaseCompleted,
-		Target: &api.RestoreTargetStatus{ReservedAt: metav1.Now(), AppliedAt: &metav1.Time{Time: time.Now()}, Cleanup: api.RestoreTargetCleanupComplete}}
+	child.Status.Phase = api.RestorePhaseCompleted
+	child.Status.Target.AppliedAt = ptr.To(metav1.Now())
+	child.Status.Target.Cleanup = api.RestoreTargetCleanupComplete
 	require.NoError(t, k8sClient.Status().Update(ctx, child))
 	for i := 0; i < 4; i++ {
 		require.NoError(t, k8sClient.Get(ctx, client.ObjectKeyFromObject(cluster), cluster))
@@ -471,6 +540,8 @@ func TestRestoreTestReservesOneRequestAcrossRestarts(t *testing.T) {
 	require.Equal(t, api.RestoreTestPassed, cluster.Status.Backup.RestoreTest.Last.Outcome)
 	require.NoError(t, k8sClient.List(ctx, children, client.InNamespace(destination)))
 	require.Empty(t, children.Items)
+	require.NoError(t, k8sClient.Get(ctx, client.ObjectKeyFromObject(audit), audit))
+	require.Equal(t, child.Status.Target.AuditPVCUID, audit.UID)
 	before = cluster.DeepCopy()
 	cluster.Finalizers = nil
 	require.NoError(t, controller.Patch(ctx, cluster, client.MergeFrom(before)))
