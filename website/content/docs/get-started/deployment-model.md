@@ -3,7 +3,9 @@ title: Choose a deployment model
 description: Choose tenancy, security, bootstrap, TLS, installation, and upgrade contracts for the environment.
 weight: 1
 verifiedBy:
-  - internal/service/upgrade/rolling/rollout.go
+  - internal/port/workload/upgrade_compatibility.go
+  - internal/service/upgrade/rolling/voters.go
+  - internal/service/workload/replacement.go
   - charts/openbao-operator/values.yaml
   - api/v1alpha1/openbaocluster_types.go
   - api/v1alpha1/openbaocluster_networking_types.go

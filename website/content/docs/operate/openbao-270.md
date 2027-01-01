@@ -4,7 +4,7 @@ description: Prepare external seal and application plugins before upgrading Open
 weight: 22
 verifiedBy:
   - api/v1alpha1/openbaocluster_types.go
-  - internal/service/upgrade/version_compatibility.go
+  - internal/service/upgrade/version.go
 ---
 
 OpenBao 2.7 removes several built-in seal, authentication, and secrets plugins.

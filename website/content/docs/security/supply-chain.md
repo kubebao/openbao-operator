@@ -16,7 +16,7 @@ verifiedBy:
   - internal/app/openbaocluster/infra_images.go
   - internal/service/backup/job.go
   - internal/service/restore/manager_effects.go
-  - internal/service/upgrade/image_verification.go
+  - internal/service/upgrade/rolling/snapshot_create.go
 ---
 
 The controller resolves configured images to digests, verifies signatures against the selected trust policy, and uses

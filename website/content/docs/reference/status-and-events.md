@@ -8,7 +8,9 @@ verifiedBy:
   - internal/port/workload/topology.go
   - internal/service/upgrade/requests.go
   - internal/service/upgrade/outcome.go
-  - internal/service/upgrade/rolling/workflow_execute.go
+  - internal/service/upgrade/rolling/publication.go
+  - internal/service/upgrade/rolling/voters.go
+  - internal/service/upgrade/rolling/completion.go
   - api/v1alpha1/openbaocluster_status_types.go
   - api/v1alpha1/openbaocluster_upgrade_result.go
   - internal/app/openbaocluster/statusops/voters.go

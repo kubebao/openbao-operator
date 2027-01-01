@@ -8,7 +8,7 @@ verifiedBy:
   - test/e2e/e2e_versions.go
   - test/e2e/upgrade_strategies_test.go
   - test/e2e/backup_restore_test.go
-  - internal/service/upgrade/version_compatibility.go
+  - internal/service/upgrade/version.go
 ---
 
 The operator and Helm chart require Kubernetes 1.34 or newer. The tables describe configured validation targets

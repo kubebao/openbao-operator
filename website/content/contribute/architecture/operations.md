@@ -10,8 +10,10 @@ verifiedBy:
   - api/v1alpha1/openbaocluster_status_types.go
   - config/policy/openbao-lock-managed-resource-mutations.yaml
   - internal/app/openbaocluster/operations.go
-  - internal/service/upgrade/rolling/workflow_prepare.go
-  - internal/service/upgrade/rolling/workflow_execute.go
+  - internal/service/upgrade/rolling/start.go
+  - internal/service/upgrade/rolling/lock.go
+  - internal/service/upgrade/rolling/publication.go
+  - internal/service/upgrade/rolling/completion.go
   - internal/service/upgrade/outcome.go
   - internal/service/upgrade/requests.go
   - internal/service/configuration/policies.go
@@ -45,7 +47,8 @@ verifiedBy:
   - internal/service/restore/manager_test.go
   - internal/service/upgrade/rolling/manager_test.go
   - internal/service/upgrade/rolling/read_replicas.go
-  - internal/service/upgrade/rolling/rollout.go
+  - internal/service/upgrade/rolling/transition.go
+  - internal/service/upgrade/rolling/voters.go
   - internal/service/upgrade/rolling/step_down.go
   - internal/service/upgrade/raftops/pod_client.go
   - internal/service/upgrade/snapshot/validation.go

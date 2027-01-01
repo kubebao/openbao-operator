@@ -89,7 +89,7 @@ verifiedBy:
   - internal/service/backup/manager_preconditions.go
   - internal/app/openbaocluster/operations.go
   - internal/app/openbaocluster/installation_version.go
-  - internal/service/upgrade/rolling/workflow_execute.go
+  - internal/service/upgrade/rolling/completion.go
   - internal/app/openbaocluster/check_upgrade.go
   - internal/service/upgrade/rolling/snapshot_create.go
   - internal/service/upgrade/rolling/snapshot_job.go
@@ -100,10 +100,12 @@ verifiedBy:
   - internal/service/upgrade/rolling/transition_integration_test.go
   - internal/service/upgrade/rolling/snapshot_job_test.go
   - internal/service/upgrade/rolling/snapshot_workflow.go
-  - internal/service/upgrade/rolling/workflow_prepare.go
+  - internal/service/upgrade/rolling/start.go
+  - internal/service/upgrade/rolling/publication.go
+  - internal/service/upgrade/rolling/read_replicas.go
   - api/v1alpha1/openbaocluster_status_types.go
   - internal/service/upgrade/rolling/manager.go
-  - internal/service/upgrade/rolling/raft_rollout.go
+  - internal/service/upgrade/rolling/voters.go
   - internal/service/upgrade/rolling/publication_integration_test.go
   - internal/service/workload/on_delete.go
   - internal/service/workload/replacement.go

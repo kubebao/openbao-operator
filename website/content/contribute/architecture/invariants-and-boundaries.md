@@ -10,8 +10,9 @@ verifiedBy:
   - internal/controller/openbaocluster/lifecycle.go
   - internal/controller/openbaocluster/health.go
   - internal/app/openbaocluster/operations.go
-  - internal/service/upgrade/rolling/workflow_prepare.go
-  - internal/service/upgrade/rolling/workflow_execute.go
+  - internal/service/upgrade/rolling/lock.go
+  - internal/service/upgrade/rolling/publication.go
+  - internal/service/upgrade/rolling/completion.go
   - internal/service/upgrade/outcome.go
   - internal/app/openbaocluster/statusops/voters.go
   - internal/app/openbaocluster/installation_version.go
@@ -31,7 +32,7 @@ verifiedBy:
   - internal/service/upgrade/requests.go
   - internal/service/upgrade/rolling/checkpoint_integration_test.go
   - internal/service/upgrade/rolling/failure.go
-  - internal/service/upgrade/rolling/lifecycle.go
+  - internal/service/upgrade/rolling/checkpoint.go
   - internal/service/upgrade/rolling/retry.go
   - test/integration/adminops_acknowledgements_test.go
   - test/integration/adminops_upgrade_requests_test.go

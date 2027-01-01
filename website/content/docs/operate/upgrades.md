@@ -22,7 +22,11 @@ verifiedBy:
   - internal/service/backup/manager_preconditions.go
   - internal/service/workload/on_delete.go
   - internal/service/workload/replacement.go
+  - internal/service/upgrade/rolling/publication.go
   - internal/service/upgrade/rolling/transition.go
+  - internal/service/upgrade/rolling/read_replicas.go
+  - internal/service/upgrade/rolling/voters.go
+  - internal/service/upgrade/rolling/retry.go
   - internal/service/upgrade/rolling/transition_integration_test.go
   - internal/service/workload/voter_publication.go
   - internal/service/workload/voter_rollout.go

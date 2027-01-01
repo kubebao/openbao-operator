@@ -15,7 +15,7 @@ verifiedBy:
   - internal/app/openbaocluster/statusops/voters.go
   - internal/service/workload/serving_voters.go
   - internal/app/openbaocluster/installation_version.go
-  - internal/service/upgrade/rolling/workflow_execute.go
+  - internal/service/upgrade/rolling/completion.go
   - internal/service/restore/acknowledgement.go
   - internal/service/restore/target.go
   - internal/service/workload/handoff.go

@@ -13,7 +13,8 @@ verifiedBy:
   - website/content/docs/configure/initialize.md
   - charts/openbao-operator/README.md
   - internal/service/upgrade/version.go
-  - internal/service/upgrade/rolling/workflow_prepare.go
+  - internal/service/upgrade/rolling/manager.go
+  - internal/service/upgrade/rolling/start.go
   - internal/service/upgrade/rolling/publication.go
   - internal/service/upgrade/rolling/snapshot_workflow.go
   - internal/app/openbaocluster/check_upgrade.go

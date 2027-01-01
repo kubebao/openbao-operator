@@ -6,10 +6,11 @@ verifiedBy:
   - api/v1alpha1/openbaocluster_operations_types.go
   - api/v1alpha1/openbaorestore_types.go
   - api/v1alpha1/openbaocluster_status_types.go
-  - internal/service/upgrade/rolling/rollout.go
+  - internal/service/upgrade/rolling/voters.go
+  - internal/service/workload/replacement.go
   - internal/service/workload/handoff.go
   - config/policy/openbao-validate-openbaocluster.yaml
-  - internal/service/upgrade/version_compatibility.go
+  - internal/service/upgrade/version.go
 ---
 
 A running cluster proves the installation path. Complete these controls before teams depend on it as a production
