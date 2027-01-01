@@ -121,7 +121,8 @@ cannot change the wrapping key. Save the test ciphertext outside the workload cl
 Decrypt the saved ciphertext. Repeat after restoring a copy of Transit from backup with its original seal.
 Retain all key versions needed by the workload and its snapshots.</li></ol><aside class="callout callout-warning" role=note><div class=callout-icon aria-hidden=true>!</div><div><p class=callout-title>Recover the original wrapping key first</p><div class=callout-body>A workload snapshot cannot recover Transit. A new key with the same name cannot decrypt existing data.
 If the test ciphertext no longer decrypts, stop and <a href=../../operate/recover-sealed/>check the provider</a>
-before restarting another voter.</div></div></aside><p>Use this <code>OpenBaoCluster</code> fragment after you verify the provider.</p><p>Transit addresses must be absolute HTTPS URLs. The operator rejects userinfo, query strings, fragments, localhost,
+before restarting another voter.</div></div></aside><p>To practice without the operator, choose a <a href=https://github.com/kubebao/openbao-reference/tree/594ef86fe2d3dbbdd63819259781b6a2e60f2e9d>standalone Transit exercise</a> on a workstation or in Kind.
+Both exercises use a separate OpenBao server and verify recovery by decrypting the original test ciphertext.</p><p>Use this <code>OpenBaoCluster</code> fragment after you verify the provider.</p><p>Transit addresses must be absolute HTTPS URLs. The operator rejects userinfo, query strings, fragments, localhost,
 loopback, link-local, unspecified, scoped-IP, and ambiguous numeric-host forms.</p><div class=command-block><div class=command-head><div><span>configure</span><p>Use transit with Secret-backed credentials</p></div><button type=button data-copy-button>Copy</button></div><pre><code>spec:
   unseal:
     type: transit

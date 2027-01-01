@@ -1,6 +1,6 @@
 # Prepare for production operations
 
-OpenBao Operator Next · Unreleased · Page revision c53c24c9138a88e708d573ad0495200f94fc8871
+OpenBao Operator Next · Unreleased · Page revision f7a7ef181e9685f2c7ffb582aab16e484c7cbc1c
 
 Tracks unreleased behavior on main. Do not use it as a stable production contract.
 
@@ -11,6 +11,12 @@ Plan a three-voter Hardened deployment with independent unseal, human access and
 Plan a new cluster before you accept application data. The example uses `payments-bao` in `payments` and
 a client called `payments-api` in `payments-app`. These names illustrate the ownership boundaries.
 Use a pinned release and its matching manual for a production deployment.
+
+To practice with synthetic data, use the [payments lab][payments] on a disposable Linux AMD64 guest.
+Build the pinned 0.8 development revision, restore a backup and test application access during an upgrade.
+The lab requires APIs that the 0.7 release lacks.
+
+[payments]: https://github.com/kubebao/openbao-reference/tree/594ef86fe2d3dbbdd63819259781b6a2e60f2e9d
 
 ## Establish the dependencies first
 

@@ -1,6 +1,6 @@
 # Configure unseal
 
-OpenBao Operator Next · Unreleased · Page revision c53c24c9138a88e708d573ad0495200f94fc8871
+OpenBao Operator Next · Unreleased · Page revision f7a7ef181e9685f2c7ffb582aab16e484c7cbc1c
 
 Tracks unreleased behavior on main. Do not use it as a stable production contract.
 
@@ -241,6 +241,11 @@ storage, its own seal, its TLS credentials and its administrators independent of
 > If the test ciphertext no longer decrypts, stop and [check the provider](https://docs.kubebao.org/next/docs/operate/recover-sealed/)
 > before restarting another voter.
 
+
+To practice without the operator, choose a [standalone Transit exercise][transit] on a workstation or in Kind.
+Both exercises use a separate OpenBao server and verify recovery by decrypting the original test ciphertext.
+
+[transit]: https://github.com/kubebao/openbao-reference/tree/594ef86fe2d3dbbdd63819259781b6a2e60f2e9d
 
 Use this `OpenBaoCluster` fragment after you verify the provider.
 

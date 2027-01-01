@@ -39,7 +39,9 @@
 <button type=button data-markdown-copy hidden>Copy as Markdown</button>
 <span role=status></span></div></header><details class=mobile-toc><summary>On this page</summary><nav id=MobileTableOfContents><ul><li><a href=#establish-the-dependencies-first>Establish the dependencies first</a></li><li><a href=#define-the-cluster-and-its-users>Define the cluster and its users</a></li><li><a href=#verify-the-three-voters>Verify the three voters</a></li><li><a href=#plan-upgrades>Plan upgrades</a></li></ul></nav></details><div class=article-content><p>Plan a new cluster before you accept application data. The example uses <code>payments-bao</code> in <code>payments</code> and
 a client called <code>payments-api</code> in <code>payments-app</code>. These names illustrate the ownership boundaries.
-Use a pinned release and its matching manual for a production deployment.</p><h2 id=establish-the-dependencies-first>Establish the dependencies first</h2><ol><li>Have the platform team prepare three failure domains, persistent volumes, DNS and an issuer for
+Use a pinned release and its matching manual for a production deployment.</p><p>To practice with synthetic data, use the <a href=https://github.com/kubebao/openbao-reference/tree/594ef86fe2d3dbbdd63819259781b6a2e60f2e9d>payments lab</a> on a disposable Linux AMD64 guest.
+Build the pinned 0.8 development revision, restore a backup and test application access during an upgrade.
+The lab requires APIs that the 0.7 release lacks.</p><h2 id=establish-the-dependencies-first>Establish the dependencies first</h2><ol><li>Have the platform team prepare three failure domains, persistent volumes, DNS and an issuer for
 <a href=../../configure/expose/#supply-external-certificates>External TLS</a>. Check the server names and trust
 bundles from the client network and the cluster network.</li><li>Have the key custodian <a href=../../configure/unseal/#configure-transit>bootstrap a separate Transit service</a>.
 It must be possible to start that service while <code>payments-bao</code> is sealed. Rehearse recovery of the original
