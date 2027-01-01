@@ -110,6 +110,22 @@ func TestReleaseBackupLockPreservesChangedLegacyMessage(t *testing.T) {
 	require.Equal(t, live.Status.OperationLock, stored.Status.OperationLock)
 }
 
+func TestReleaseBackupLockPreservesRenewedSubmission(t *testing.T) {
+	cluster := newTestClusterWithBackup("source", "default")
+	reserveTestBackup(cluster, "snapshot")
+	cluster.Status.OperationLock.Message = backupSubmissionMessage("snapshot")
+	now := time.Now().Truncate(time.Second)
+	cluster.Status.OperationLock.RenewedAt = ptrToTime(now.Add(-backupSubmissionGrace))
+	live := cluster.DeepCopy()
+	live.Status.OperationLock.RenewedAt = ptrToTime(now)
+	c := newTestClient(t, live)
+	err := newBackupManager(c).releaseBackupLock(t.Context(), logr.Discard(), cluster, "expired submission")
+	require.ErrorIs(t, err, errBackupOperationChanged)
+	var stored api.OpenBaoCluster
+	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(live), &stored))
+	require.True(t, live.Status.OperationLock.RenewedAt.Equal(stored.Status.OperationLock.RenewedAt))
+}
+
 func TestBackupIdentityIsIndependentOfLockDescription(t *testing.T) {
 	cluster := newTestClusterWithBackup("source", "default")
 	c := newTestClient(t, cluster)

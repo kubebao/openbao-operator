@@ -127,7 +127,16 @@ func (m *Manager) releaseBackupLock(
 	ctx context.Context, logger logr.Logger, cluster *api.OpenBaoCluster, contextNote string,
 ) error {
 	reservation := heldBackupReservation(cluster)
-	err := opslifecycle.ReleaseWithReaderIf(ctx, m.reader, m.client, cluster, backupOperationLock, reservation.check)
+	observed := cluster.Status.OperationLock
+	err := opslifecycle.ReleaseWithReaderIf(ctx, m.reader, m.client, cluster, backupOperationLock, func(live *api.OpenBaoCluster) error {
+		// A scheduled retry reuses the Job name and phase. A new acquisition
+		// or renewal invalidates the decision to release the observed lock.
+		current := live.Status.OperationLock
+		if !observed.SameReservation(current) || !observed.RenewedAt.Equal(current.RenewedAt) {
+			return errBackupOperationChanged
+		}
+		return reservation.check(live)
+	})
 	if opslifecycle.IsLockHeld(err) {
 		return nil
 	}

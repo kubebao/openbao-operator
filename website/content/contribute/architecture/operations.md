@@ -164,8 +164,10 @@ If the create response is lost, the controller checks for a Job with the reserve
 It changes a matching submission back to a reservation. Recording the attempt receipt and starting retention
 both require a matching reservation.
 
-If the Job is still absent two minutes after submission, the controller releases the lock and evaluates the
-pending trigger or overdue schedule again. This can produce an extra backup if Kubernetes already removed
+If the Job is still absent two minutes after submission, the controller checks the acquisition and renewal
+times on each attempt to release the lock. A retry can reuse both the Job name and the submission phase.
+After releasing the expired lock, the controller evaluates the pending trigger or overdue schedule
+again. This can produce an extra backup if Kubernetes already removed
 the Job. A restore follows a [different submission rule](#restore-through-an-explicit-request).
 
 The controller never handles snapshot bytes. Provider credentials and transport details are Job inputs; schedule,

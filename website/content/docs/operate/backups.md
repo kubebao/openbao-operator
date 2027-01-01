@@ -452,7 +452,8 @@ verify the attempt.
 
 If the controller loses the Job creation response, or stops just before it sends the request, it keeps the backup
 operation lock and recovers the receipt when it observes the owned Job. If the Job is still absent two minutes
-after the submission, the controller releases the lock and takes the pending request or the overdue schedule again.
+after submission, the controller checks that the lock has not been renewed or replaced. It then releases the
+expired lock and retries the pending request or overdue schedule. A scheduled retry uses the same Job name.
 In rare cases, such as a Job that ran and was collected while the operator was down, this creates one extra backup.
 The operator records the Job name and submission intent in `status.controllerState.backup`. For older reservations
 without these fields, it reads the Job name from `status.operationLock.message`.

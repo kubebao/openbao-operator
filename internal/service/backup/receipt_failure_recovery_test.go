@@ -340,6 +340,48 @@ func checkLostCreateReply(t *testing.T, committed, forbidden, replaced, collided
 	require.False(t, stored.Status.ControllerState.Backup.Submitting)
 }
 
+func TestExpiredSubmissionCannotReleaseScheduledRetry(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := t.Context()
+		logger := logr.Discard()
+		time.Sleep(3 * time.Hour)
+		cluster := newTerminalSiblingCluster()
+		due := time.Now().UTC()
+		cluster.Status.Backup.NextScheduledBackup = ptrToTime(due)
+		c := newTestClient(t, cluster)
+		m := newBackupManager(c)
+		name := backupJobName(cluster, due)
+		submit := func() {
+			t.Helper()
+			require.NoError(t, m.reserveBackupJob(ctx, cluster, name))
+			require.NoError(t, m.markBackupSubmission(ctx, cluster, name, cluster.Name, ""))
+		}
+
+		// Two replicas observe the same expired submission without a Job.
+		submit()
+		time.Sleep(backupSubmissionGrace)
+		stale := cluster.DeepCopy()
+		observation, err := m.observeBackup(ctx, logger, stale, time.Now().UTC())
+		require.NoError(t, err)
+		decision := decideBackup(observation)
+		require.Equal(t, backupDecisionFinalize, decision.kind)
+		reconcileTerminalBackup(t, c, cluster)
+		require.Nil(t, cluster.Status.OperationLock)
+
+		// The retry uses the same scheduled name. Pause after Create, before
+		// the controller can record that it observed the new Job.
+		submit()
+		job := newBackupJobForCluster(cluster, name, time.Now().UTC())
+		require.NoError(t, c.Create(ctx, job))
+		before := cluster.Status.OperationLock.DeepCopy()
+		_, err = m.applyBackupDecision(ctx, logger, stale, NewMetrics(cluster.Namespace, cluster.Name), decision)
+		require.NoError(t, err)
+		require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(cluster), cluster))
+		require.Equal(t, before, cluster.Status.OperationLock)
+		require.Equal(t, &api.BackupOperationState{JobName: name, Submitting: true}, cluster.Status.ControllerState.Backup)
+	})
+}
+
 // A stopped operator can wake up and create its Job after another replica
 // has retried the request. Both Jobs finish and the request counts once.
 func TestBackupJobAppearsAfterRetry(t *testing.T) {
