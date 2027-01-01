@@ -193,7 +193,8 @@ make test-e2e-existing KUBECONFIG=/path/to/test.kubeconfig \
 parallelism. When you add an E2E scenario or change its scope:
 
 1. Give it one unique `case:<id>` label. Keep the ID when the title, file, or lane changes.
-2. Update its suite in `suites.yaml`, including the owning lanes in `ci.lanes`.
+2. Update its suite in `suites.yaml`, including the owning lanes in `ci.lanes`. If a scenario is too slow for every CI
+   run, give it the `on-request` label and add a row for it to the `daily` profile.
 3. Run `make e2e-catalog` to update the generated `test/e2e/catalog/cases.json`, and commit the result.
 4. Run `make verify-e2e-manifest`. It checks the suites and CI matrices against a freshly generated catalog and
    fails if the committed one is out of date. It doesn't change your files.

@@ -44,7 +44,8 @@ ciLanes:
   - id: controller-jwt
     name: "Controller JWT Lifecycle"
     labelFilter: "(case:controller-jwt-renewal-recovery && !openshift)"
-    # Waits for a real ten-minute token to expire. Unit tests check the same rules with a fake clock.
+    # Waits for a real ten-minute token to expire, so it runs nightly, for releases and on request. Unit tests check
+    # the same rules with a fake clock.
     prScope: full
     timeoutMinutes: 45
     e2eTimeout: 40m
@@ -187,12 +188,19 @@ ciLanes:
     preloadHardenedAssets: false
     preloadStorageEmulators: []
 
-# CI runs every lane on the primary version, so the scheduled profiles cover only what CI does not.
+# Full CI runs test the primary version, so the scheduled profiles cover only what CI does not.
 nightly:
   profiles:
     - id: daily
-      description: "Smoke coverage on the compatibility versions."
+      description: "Smoke coverage on the compatibility versions, and the scenarios that are too slow for CI."
       rows:
+        - lane: controller-jwt
+          kubernetes: "@primary"
+          coverage: full
+        - lane: upgrade-rolling
+          kubernetes: "@primary"
+          coverage: full
+          labelFilter: "case:rolling-consecutive-execution-identity"
         - lane: core
           kubernetes: "@compatibility"
           coverage: compatibility-smoke
@@ -475,7 +483,7 @@ suites:
         - controller-jwt
       pullRequest: changed-paths
     nightly:
-      policy: compatibility-full
+      policy: primary-version-full
 
   - id: cluster-profile-hardened
     title: "Hardened profile (External TLS + Transit auto-unseal + SelfInit)"
@@ -807,6 +815,7 @@ suites:
       - rolling
       - cluster
       - slow
+      - on-request
     coverage:
       - rolling-execution-identity
     ci:
@@ -814,7 +823,7 @@ suites:
         - upgrade-rolling
       pullRequest: changed-paths
     nightly:
-      policy: compatibility-full
+      policy: primary-version-full
 
   - id: anti-tamper-policy
     title: "Security: Anti-Tamper Policy"

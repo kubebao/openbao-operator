@@ -773,6 +773,7 @@ var allowedPullRequestPolicies = map[string]bool{
 var allowedNightlyPolicies = map[string]bool{
 	"external-cluster-scheduled": true,
 	"compatibility-full":         true,
+	"primary-version-full":       true,
 }
 
 var allowedNightlyCoverage = map[string]bool{

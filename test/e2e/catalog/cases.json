@@ -2638,6 +2638,7 @@
       "rolling",
       "cluster",
       "slow",
+      "on-request",
       "case:rolling-consecutive-execution-identity",
       "covers:rolling-execution-identity"
     ],
@@ -2646,7 +2647,8 @@
       "upgrades",
       "rolling",
       "cluster",
-      "slow"
+      "slow",
+      "on-request"
     ],
     "steps": null,
     "focused": false,

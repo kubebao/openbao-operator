@@ -263,7 +263,8 @@ func buildE2ESelection(eventName string, everything bool, event eventPayload, ro
 			labels[strings.ToLower(label.Name)] = true
 		}
 	}
-	full := everything || routes["manual_full_e2e"] || labels["ci:full-e2e"]
+	requested := routes["manual_full_e2e"] || labels["ci:full-e2e"]
+	full := everything || requested
 	hardened := routes["manual_hardened_e2e"] || labels["ci:hardened"] || routes["e2e_hardened_extended"]
 	return e2eSelection{
 		Full: full,
@@ -273,8 +274,9 @@ func buildE2ESelection(eventName string, everything bool, event eventPayload, ro
 			"upgrade":  full || routes["manual_upgrade_e2e"] || labels["ci:upgrade"] || routes["e2e_upgrade"],
 			"hardened": full || hardened || routes["e2e_hardened"],
 			"seal":     full || routes["manual_seal_e2e"] || labels["ci:seal"] || routes["e2e_seal"],
-			// Slow lanes that a pull request runs only on request or when their own specs change.
-			"full": full,
+			// Scenarios that are so slow that they run nightly. CI runs them only on request, and a pull request also
+			// when their own specs change.
+			"full": requested,
 		},
 		IncludePentest: full || hardened,
 		Cases:          []string{},

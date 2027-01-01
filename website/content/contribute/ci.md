@@ -247,10 +247,11 @@ and the plan comparison to verify the selected jobs and cases.
 CI, CodeQL and the Release Group Gate have `merge_group` triggers for `main`. GitHub starts them only while a merge
 queue is on for `main`.
 
-CI runs every job and the full E2E set for each group. The paths and `ci:` labels of the pull requests in the group do
-not change this. The jobs pass the E2E images as artifacts and do not publish them. CodeQL analyzes all four language
-groups on the group commit. The [Release Group Gate]({{< relref "/contribute/release.md#release-prs-in-a-merge-group" >}})
-decides whether a release PR can merge.
+CI runs every job and the full E2E set for each group, except for two slow scenarios that run [nightly](#nightly). The
+paths and `ci:` labels of the pull requests in the group do not change this. The jobs pass the E2E images as artifacts
+and do not publish them. CodeQL analyzes all four language groups on the group commit. The
+[Release Group Gate]({{< relref "/contribute/release.md#release-prs-in-a-merge-group" >}}) decides whether a release PR
+can merge.
 
 GitHub runs the workflow files from the group commit. A pull request that changes them also changes the checks of its
 own group, so review these changes with care.
@@ -267,8 +268,8 @@ A merge queue moves `main` to the exact commit that a group tested. For each pus
 merge group run of CI on that commit in which `CI Required` passed.
 
 - If it finds one, CI skips the tests. Their result is on the group run, which the plan names in `testedBy`.
-- If it does not, CI runs every job and the full E2E set. This applies to a direct merge, to a merge while the queue is
-  off, and when GitHub does not answer. A passing pull request run does not count.
+- If it does not, CI runs the same jobs and scenarios as for a group. This applies to a direct merge, to a merge while
+  the queue is off, and when GitHub does not answer. A passing pull request run does not count.
 
 The Edge candidate build waits for `CI Required` in both cases, and `Publish Edge` uses only a CI run that passed.
 
@@ -380,7 +381,7 @@ It does not cancel a run or change its recorded checks.
 
 | Label | Effect |
 | --- | --- |
-| `ci:full-e2e` | Run the full pull-request E2E set |
+| `ci:full-e2e` | Run the full E2E set, including the slow nightly scenarios |
 | `ci:backup` | Run the backup and restore lanes |
 | `ci:upgrade` | Run the workload upgrade lanes |
 | `ci:hardened` | Run the signed Hardened lane |
@@ -430,12 +431,15 @@ reproducibility, provenance, and signing gates; see [supply-chain controls]({{< 
 
 ### Nightly
 
-Full CI runs test every E2E lane on the primary Kubernetes version, so Nightly runs only these checks:
+Full CI runs test the primary Kubernetes version, so Nightly runs only these checks:
 
 - Every day: vulnerability and security scans with current data, longer fuzzing, the configuration check with the
-  upstream schema changes, and E2E smoke tests on the older Kubernetes versions.
-- On Sunday, instead of the smoke tests: every nightly lane on one older Kubernetes version, which alternates each week,
+  upstream schema changes, E2E smoke tests on the older Kubernetes versions, and two scenarios that are too slow for CI:
+  controller JWT renewal and consecutive upgrades.
+- On Sunday, instead of these E2E tests: every nightly lane on one older Kubernetes version, which alternates each week,
   and selected scenarios on IPv4, IPv6, and dual-stack clusters.
+
+If you change one of the two slow scenarios, add the `ci:full-e2e` label to run it before the merge.
 
 Run `make e2e-nightly-matrix` to see the lanes of a day, and add `E2E_NIGHTLY_PROFILE=weekly-full` for Sunday. The
 nightly channel build waits for the scans, the configuration check, and the E2E lanes of that run.
