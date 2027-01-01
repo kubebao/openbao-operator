@@ -8,6 +8,7 @@ verifiedBy:
   - api/v1alpha1/openbaocluster_workload_types.go
   - config/policy/openbao-lock-managed-resource-mutations.yaml
   - config/rbac/openbaocluster_maintenance_role.yaml
+  - internal/service/workload/statefulset_builder.go
   - internal/controller/openbaocluster/split_reconcilers.go
   - internal/controller/openbaocluster/status.go
   - internal/app/openbaocluster/statusops/blocked_policy.go
@@ -83,6 +84,60 @@ the operator's admission policies are enabled, they reject updates to the `scale
 StatefulSets, even in maintenance mode.
 
 A cluster can have up to 15 voters and 100 read replicas.
+
+{{< callout type="warning" title="Scaling down deletes data claims" >}}
+The StatefulSet deletes the persistent volume claim (PVC) for each removed ordinal, even when
+`spec.deletionPolicy` is `Retain`. That policy applies when you delete the cluster. Before reducing either
+pool, [take a recovery snapshot](../backups/) and verify the stored object and access to the original unseal key.
+Increasing the count again does not restore a deleted claim.
+{{< /callout >}}
+
+### Change the voter count
+
+Use `<namespace>` and `<name>` for the namespace and name of the `OpenBaoCluster`.
+The example reduces five voters to three. A `Hardened` cluster requires at least three voters.
+
+1. Check the current request, the running workloads and the live Raft configuration. Run `bao` in an
+   authenticated session for this cluster with permission to read Raft membership.
+
+   {{< command label="inspect" title="Compare the requested and running voter counts" >}}
+   kubectl -n <namespace> get openbaocluster <name> \
+     -o custom-columns='REQUESTED:.spec.replicas,GENERATION:.metadata.generation,OBSERVED:.status.observedGeneration'
+   kubectl -n <namespace> get statefulsets -l openbao.org/cluster=<name> \
+     -o custom-columns='NAME:.metadata.name,DESIRED:.spec.replicas,CURRENT:.status.replicas,READY:.status.readyReplicas'
+   kubectl -n <namespace> get pods -l openbao.org/cluster=<name> -o wide
+   bao operator raft list-peers
+   {{< /command >}}
+
+   Identify the voter StatefulSet separately from any read replicas. Confirm five healthy voters and a leader.
+   If a change is already in progress, wait for it to finish. If three voters are already requested, skip the
+   patch and check progress. Keep the current configuration, TLS and unseal credentials available.
+
+2. After you verify the recovery point, reduce the requested count. The patch stops if the request has
+   changed from five. If the patch fails, repeat the checks before deciding whether to continue.
+
+   {{< command label="apply" title="Reduce five voters to three" >}}
+   kubectl -n <namespace> patch openbaocluster <name> --type=json -p '[
+     {"op":"test","path":"/spec/replicas","value":5},
+     {"op":"replace","path":"/spec/replicas","value":3}
+   ]'
+   {{< /command >}}
+
+3. Repeat the checks in step 1. Wait until the observed generation matches the request, the voter StatefulSet
+   reports three desired, current and ready replicas, and the same three voters appear in Raft with one leader.
+   Confirm that an application can read known data before starting more maintenance.
+
+   If five voters still serve, the reduction is incomplete even if `Available=True`. Do not delete Pods,
+   remove peers manually or start a drain to advance it. Check the conditions and the guidance below.
+
+### Increase capacity
+
+Check that the previous reduction has finished. If a data claim still exists for an ordinal you intend to
+add, the operator waits. Verify its owner and recovery requirements. Never reuse stale Raft data.
+Increase the desired count on the parent resource. Verify the new Pods, their claims and their Raft roles.
+Read replicas do not contribute to voting quorum.
+
+### Investigate a pending reduction
 
 If you reduce the voter count during a configuration rollout, the operator first finishes the published
 rollout. Wait for the rollout and the reduction to finish before changing the unseal Secret reference.
@@ -184,19 +239,6 @@ kubectl -n <namespace> get statefulsets,pods -l openbao.org/cluster=<name> -o js
   jq -r '.items[] | .kind + "/" + .metadata.name + "\t" +
     (.metadata.annotations["openbao.org/maintenance"] // "not granted")'
 {{< /command >}}
-
-{{< command label="apply" title="Set the voter count" >}}
-kubectl -n <namespace> patch openbaocluster <name> --type merge -p '{
-  "spec": {
-    "replicas": 3
-  }
-}'
-{{< /command >}}
-
-Hardened clusters reject fewer than three voters. The StatefulSet deletes the PVC for an ordinal removed by scaling,
-so take a recovery snapshot before reducing capacity. If a data claim still exists for an ordinal that you want
-to add, the operator waits before increasing the replica count. Check that the previous scale-down finished.
-If the claim belongs to an earlier installation, preserve it until you verify its ownership and recovery needs.
 
 ## Request a rolling restart
 
