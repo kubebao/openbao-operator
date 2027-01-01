@@ -1,6 +1,8 @@
 package workload
 
 import (
+	"k8s.io/utils/ptr"
+
 	api "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
@@ -33,23 +35,41 @@ func RevisionServices(c *api.OpenBaoCluster) [2]RevisionService {
 	}
 }
 
-// MetricsOnlyListenerPort returns zero when metrics use the main listener
-// or are disabled. Configuring a port alone does not enable a listener.
-func MetricsOnlyListenerPort(observability *api.ObservabilityConfig) int32 {
-	if observability == nil || observability.Metrics == nil || !observability.Metrics.Enabled {
-		return 0
+// MetricsSettings describes the scrape resources and listener for one cluster.
+// ListenerPort is zero when scraping uses the API listener or metrics are off.
+type MetricsSettings struct {
+	Enabled                      bool
+	AllNodes                     bool
+	ServiceMonitorEnabled        bool
+	ListenerPort                 int32
+	UnauthenticatedMetricsAccess bool
+}
+
+// MetricsFor applies the profile defaults before the listener overrides.
+func MetricsFor(c *api.OpenBaoCluster) MetricsSettings {
+	if c == nil || c.Spec.Observability == nil || c.Spec.Observability.Metrics == nil {
+		return MetricsSettings{}
 	}
-	metrics := observability.Metrics
-	listener := metrics.MetricsOnlyListener
-	enabled := metrics.ScrapeProfile == "AllNodes"
-	if listener != nil && listener.Enabled != nil {
-		enabled = *listener.Enabled
+	metrics := c.Spec.Observability.Metrics
+	if !metrics.Enabled {
+		return MetricsSettings{}
 	}
-	if !enabled {
-		return 0
+
+	// Only the exact API value opts in to scraping standby nodes.
+	settings := MetricsSettings{
+		Enabled:               true,
+		AllNodes:              metrics.ScrapeProfile == "AllNodes",
+		ServiceMonitorEnabled: metrics.ServiceMonitor == nil || metrics.ServiceMonitor.Enabled,
 	}
-	if listener != nil && listener.Port > 0 {
-		return listener.Port
+	listener := ptr.Deref(metrics.MetricsOnlyListener, api.MetricsOnlyListenerConfig{})
+	if !ptr.Deref(listener.Enabled, settings.AllNodes) {
+		return settings
 	}
-	return constants.PortMetrics
+
+	settings.ListenerPort = constants.PortMetrics
+	if listener.Port > 0 {
+		settings.ListenerPort = listener.Port
+	}
+	settings.UnauthenticatedMetricsAccess = ptr.Deref(listener.UnauthenticatedMetricsAccess, settings.AllNodes)
+	return settings
 }

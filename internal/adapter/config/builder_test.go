@@ -18,6 +18,7 @@ import (
 )
 
 const (
+	configScrapeProfileAllNodes    = "AllNodes"
 	testOpenBaoVersion250          = "2.5.0"
 	testOpenBaoVersion264          = "2.6.4"
 	testOpenBaoVersion271          = "2.7.1"
@@ -582,6 +583,8 @@ func TestRenderHCLMetricsListenerOverrides(t *testing.T) {
 		{"require auth", "AllNodes", nil, ptr.To(false), true, false},
 		{"disabled", "Active", ptr.To(false), nil, false, false},
 		{"padded profile", " AllNodes ", nil, nil, false, false},
+		{"unknown profile", "Other", nil, nil, false, false},
+		{"padded profile with listener", " AllNodes ", ptr.To(true), nil, true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cluster.Spec.Observability = &openbaov1alpha1.ObservabilityConfig{Metrics: &openbaov1alpha1.MetricsConfig{

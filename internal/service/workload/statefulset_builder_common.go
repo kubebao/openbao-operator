@@ -92,7 +92,7 @@ func resolvePodInputs(
 		initImage:       cmp.Or(spec.InitContainerImage, initImage),
 		pullSecrets:     slices.Clone(cluster.Spec.ImagePullSecrets),
 		startupFailures: portworkload.StartupProbeFailureThreshold(cluster.Spec.Probes),
-		metricsPort:     portworkload.MetricsOnlyListenerPort(cluster.Spec.Observability),
+		metricsPort:     portworkload.MetricsFor(cluster).ListenerPort,
 		probeServerName: portopenbao.ComputeTLSServerName(cluster),
 		probeCAFile:     constants.PathTLSCACert,
 	}

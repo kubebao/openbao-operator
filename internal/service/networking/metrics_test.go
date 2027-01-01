@@ -14,6 +14,7 @@ import (
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 )
 
 func observedMetricsService(t *testing.T, metrics *openbaov1alpha1.MetricsConfig) *corev1.Service {
@@ -33,18 +34,22 @@ func observedMetricsService(t *testing.T, metrics *openbaov1alpha1.MetricsConfig
 
 func TestEnsureMetricsService_CreatesActiveMetricsSelector(t *testing.T) {
 	for _, tc := range []struct {
-		name     string
-		listener *openbaov1alpha1.MetricsOnlyListenerConfig
-		port     int32
-		target   string
+		name, profile string
+		listener      *openbaov1alpha1.MetricsOnlyListenerConfig
+		port          int32
+		target        string
 	}{
-		{"default", nil, 8200, "api"},
-		{"port alone", &openbaov1alpha1.MetricsOnlyListenerConfig{Port: 9202}, 8200, "api"},
-		{"custom", &openbaov1alpha1.MetricsOnlyListenerConfig{Enabled: ptr.To(true), Port: 9202}, 9202, "metrics"},
-		{"disabled", &openbaov1alpha1.MetricsOnlyListenerConfig{Enabled: ptr.To(false), Port: 9202}, 8200, "api"},
+		{"default", "", nil, 8200, "api"},
+		{"padded profile", " AllNodes ", nil, 8200, "api"},
+		{"unknown profile", "Other", nil, 8200, "api"},
+		{"port alone", "Active", &openbaov1alpha1.MetricsOnlyListenerConfig{Port: 9202}, 8200, "api"},
+		{"custom", "Active", &openbaov1alpha1.MetricsOnlyListenerConfig{Enabled: ptr.To(true), Port: 9202}, 9202, "metrics"},
+		{"disabled", "Active", &openbaov1alpha1.MetricsOnlyListenerConfig{Enabled: ptr.To(false), Port: 9202}, 8200, "api"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			service := observedMetricsService(t, &openbaov1alpha1.MetricsConfig{Enabled: true, MetricsOnlyListener: tc.listener})
+			service := observedMetricsService(t, &openbaov1alpha1.MetricsConfig{
+				Enabled: true, ScrapeProfile: tc.profile, MetricsOnlyListener: tc.listener,
+			})
 			require.Equal(t, "true", service.Spec.Selector["openbao-active"])
 			require.Equal(t, "Active", service.Labels["openbao.org/scrape-profile"])
 			require.NotEqual(t, "None", service.Spec.ClusterIP)
@@ -63,7 +68,6 @@ func TestEnsureMetricsService_AllNodesUsesHeadlessMetricsListener(t *testing.T) 
 	}{
 		{"AllNodes", nil, 8202},
 		{"AllNodes", &openbaov1alpha1.MetricsOnlyListenerConfig{Port: 9202}, 9202},
-		{" AllNodes ", nil, 8202},
 	} {
 		service := observedMetricsService(t, &openbaov1alpha1.MetricsConfig{
 			Enabled: true, ScrapeProfile: tc.profile, MetricsOnlyListener: tc.listener,
@@ -105,7 +109,7 @@ func TestBuildWorkloadServiceMonitor_IncludesAuthTLSAndSelector(t *testing.T) {
 		},
 	}
 
-	monitor, err := buildWorkloadServiceMonitor(cluster)
+	monitor, err := buildWorkloadServiceMonitor(cluster, portworkload.MetricsFor(cluster))
 	if err != nil {
 		t.Fatalf("buildWorkloadServiceMonitor() error = %v", err)
 	}
@@ -190,7 +194,7 @@ func TestBuildWorkloadServiceMonitor_PreservesOperatorIdentityLabels(t *testing.
 		},
 	}
 
-	monitor, err := buildWorkloadServiceMonitor(cluster)
+	monitor, err := buildWorkloadServiceMonitor(cluster, portworkload.MetricsFor(cluster))
 	if err != nil {
 		t.Fatalf("buildWorkloadServiceMonitor() error = %v", err)
 	}
@@ -224,7 +228,7 @@ func TestBuildWorkloadServiceMonitor_RejectsInvalidTLSCAConfig(t *testing.T) {
 		},
 	}
 
-	_, err := buildWorkloadServiceMonitor(cluster)
+	_, err := buildWorkloadServiceMonitor(cluster, portworkload.MetricsFor(cluster))
 	if err == nil {
 		t.Fatal("expected error, got nil")
 	}
@@ -242,7 +246,7 @@ func TestBuildWorkloadServiceMonitor_AllNodesAddsRelabeling(t *testing.T) {
 		},
 	}
 
-	monitor, err := buildWorkloadServiceMonitor(cluster)
+	monitor, err := buildWorkloadServiceMonitor(cluster, portworkload.MetricsFor(cluster))
 	if err != nil {
 		t.Fatalf("buildWorkloadServiceMonitor() error = %v", err)
 	}

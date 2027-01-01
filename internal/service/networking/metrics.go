@@ -3,6 +3,7 @@ package networking
 import (
 	"context"
 	"fmt"
+	"maps"
 	"strings"
 
 	"github.com/go-logr/logr"
@@ -27,24 +28,24 @@ func metricsServiceName(cluster *openbaov1alpha1.OpenBaoCluster) string {
 
 func (m *Manager) ensureMetricsService(ctx context.Context, _ logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) error {
 	svcName := metricsServiceName(cluster)
-	if !workloadServiceMonitorEnabled(cluster) {
+	metrics := portworkload.MetricsFor(cluster)
+	if !metrics.ServiceMonitorEnabled {
 		if err := m.deleteServiceIfExists(ctx, cluster, svcName); err != nil {
 			return fmt.Errorf("failed to delete metrics Service %s/%s: %w", cluster.Namespace, svcName, err)
 		}
 		return nil
 	}
 
-	labels := metricsResourceLabels(cluster)
+	labels := metricsResourceLabels(cluster, metrics)
 	selector := resourceidentity.ServicePodSelector(cluster)
-	allNodes := workloadMetricsAllNodes(cluster)
 	clusterIP := ""
-	if allNodes {
+	if metrics.AllNodes {
 		clusterIP = corev1.ClusterIPNone
 	} else {
 		selector[portopenbao.LabelActive] = labelValueTrue
 	}
 	servicePort, targetPort := int32(constants.PortAPI), intstr.FromString("api")
-	if port := metricsOnlyListenerPort(cluster); port != 0 {
+	if port := metrics.ListenerPort; port != 0 {
 		servicePort, targetPort = port, intstr.FromString("metrics")
 	}
 
@@ -62,7 +63,7 @@ func (m *Manager) ensureMetricsService(ctx context.Context, _ logr.Logger, clust
 			IPFamilyPolicy:           ptr.To(corev1.IPFamilyPolicyPreferDualStack),
 			Type:                     corev1.ServiceTypeClusterIP,
 			ClusterIP:                clusterIP,
-			PublishNotReadyAddresses: allNodes,
+			PublishNotReadyAddresses: metrics.AllNodes,
 			Selector:                 selector,
 			Ports: []corev1.ServicePort{
 				{
@@ -84,11 +85,12 @@ func (m *Manager) ensureMetricsService(ctx context.Context, _ logr.Logger, clust
 
 func (m *Manager) ensureWorkloadServiceMonitor(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster) error {
 	name := types.NamespacedName{Namespace: cluster.Namespace, Name: metricsServiceName(cluster)}
+	metrics := portworkload.MetricsFor(cluster)
 
 	return m.reconcileOptionalResource(ctx, cluster, optionalResourceOptions{
 		kind:              "ServiceMonitor",
 		apiVersion:        "monitoring.coreos.com/v1",
-		enabled:           workloadServiceMonitorEnabled(cluster),
+		enabled:           metrics.ServiceMonitorEnabled,
 		name:              name,
 		logger:            logger,
 		logKey:            "servicemonitor",
@@ -98,79 +100,38 @@ func (m *Manager) ensureWorkloadServiceMonitor(ctx context.Context, logger logr.
 			return newServiceMonitorObject(cluster.Namespace, metricsServiceName(cluster))
 		},
 		buildDesired: func() (client.Object, bool, error) {
-			desired, err := buildWorkloadServiceMonitor(cluster)
+			desired, err := buildWorkloadServiceMonitor(cluster, metrics)
 			return desired, desired != nil, err
 		},
 		ignoreCRDMissing: true,
 	})
 }
 
-func workloadMetricsEnabled(cluster *openbaov1alpha1.OpenBaoCluster) bool {
-	return cluster != nil &&
-		cluster.Spec.Observability != nil &&
-		cluster.Spec.Observability.Metrics != nil &&
-		cluster.Spec.Observability.Metrics.Enabled
-}
-
-func workloadServiceMonitorEnabled(cluster *openbaov1alpha1.OpenBaoCluster) bool {
-	if !workloadMetricsEnabled(cluster) {
-		return false
-	}
-	serviceMonitor := cluster.Spec.Observability.Metrics.ServiceMonitor
-	return serviceMonitor == nil || serviceMonitor.Enabled
-}
-
-func workloadMetricsScrapeProfile(cluster *openbaov1alpha1.OpenBaoCluster) string {
-	if !workloadMetricsEnabled(cluster) {
-		return metricsScrapeProfileActive
-	}
-	profile := strings.TrimSpace(cluster.Spec.Observability.Metrics.ScrapeProfile)
-	if profile == "" {
-		return metricsScrapeProfileActive
-	}
-	return profile
-}
-
-func workloadMetricsAllNodes(cluster *openbaov1alpha1.OpenBaoCluster) bool {
-	return workloadMetricsScrapeProfile(cluster) == metricsScrapeProfileAllNode
-}
-
-func metricsOnlyListenerPort(cluster *openbaov1alpha1.OpenBaoCluster) int32 {
-	if !workloadMetricsEnabled(cluster) {
-		return 0
-	}
-	// The Service and network policy use the same normalized profile as the monitor.
-	metrics := *cluster.Spec.Observability.Metrics
-	metrics.ScrapeProfile = workloadMetricsScrapeProfile(cluster)
-	return portworkload.MetricsOnlyListenerPort(&openbaov1alpha1.ObservabilityConfig{Metrics: &metrics})
-}
-
-func metricsResourceLabels(cluster *openbaov1alpha1.OpenBaoCluster) map[string]string {
+func metricsResourceLabels(cluster *openbaov1alpha1.OpenBaoCluster, metrics portworkload.MetricsSettings) map[string]string {
 	labels := resourceidentity.Labels(cluster)
 	labels[constants.LabelAppComponent] = metricsComponentLabelValue
 	labels[constants.LabelOpenBaoComponent] = metricsComponentLabelValue
-	labels[metricsScrapeProfileLabel] = workloadMetricsScrapeProfile(cluster)
+	labels[metricsScrapeProfileLabel] = metricsScrapeProfileActive
+	if metrics.AllNodes {
+		labels[metricsScrapeProfileLabel] = metricsScrapeProfileAllNode
+	}
 	return labels
 }
 
-func buildWorkloadServiceMonitor(cluster *openbaov1alpha1.OpenBaoCluster) (*unstructured.Unstructured, error) {
-	if !workloadServiceMonitorEnabled(cluster) {
+func buildWorkloadServiceMonitor(cluster *openbaov1alpha1.OpenBaoCluster, metrics portworkload.MetricsSettings) (*unstructured.Unstructured, error) {
+	if !metrics.ServiceMonitorEnabled {
 		return nil, nil
 	}
 
 	serviceMonitor := cluster.Spec.Observability.Metrics.ServiceMonitor
-	labels := metricsResourceLabels(cluster)
-	requiredLabels := metricsResourceLabels(cluster)
+	requiredLabels := metricsResourceLabels(cluster, metrics)
+	labels := map[string]string{}
 	if serviceMonitor != nil {
-		for key, value := range serviceMonitor.Labels {
-			labels[key] = value
-		}
+		maps.Copy(labels, serviceMonitor.Labels)
 	}
-	for key, value := range requiredLabels {
-		labels[key] = value
-	}
+	maps.Copy(labels, requiredLabels)
 
-	endpoint, err := buildServiceMonitorEndpoint(cluster, serviceMonitor)
+	endpoint, err := buildServiceMonitorEndpoint(cluster, serviceMonitor, metrics.AllNodes)
 	if err != nil {
 		return nil, err
 	}
@@ -196,14 +157,14 @@ func buildWorkloadServiceMonitor(cluster *openbaov1alpha1.OpenBaoCluster) (*unst
 			"matchNames": []interface{}{cluster.Namespace},
 		},
 		"selector": map[string]interface{}{
-			"matchLabels": stringMapToInterface(metricsResourceLabels(cluster)),
+			"matchLabels": stringMapToInterface(requiredLabels),
 		},
 		"endpoints": []interface{}{endpoint},
 	}
 	return obj, nil
 }
 
-func buildServiceMonitorEndpoint(cluster *openbaov1alpha1.OpenBaoCluster, serviceMonitor *openbaov1alpha1.ServiceMonitorConfig) (map[string]interface{}, error) {
+func buildServiceMonitorEndpoint(cluster *openbaov1alpha1.OpenBaoCluster, serviceMonitor *openbaov1alpha1.ServiceMonitorConfig, allNodes bool) (map[string]interface{}, error) {
 	endpoint := map[string]interface{}{
 		"port": metricsServicePortName,
 		"path": metricsPath,
@@ -237,7 +198,7 @@ func buildServiceMonitorEndpoint(cluster *openbaov1alpha1.OpenBaoCluster, servic
 			}
 		}
 	}
-	if workloadMetricsAllNodes(cluster) {
+	if allNodes {
 		endpoint["relabelings"] = []interface{}{
 			map[string]interface{}{
 				"sourceLabels": []interface{}{"__meta_kubernetes_pod_name"},

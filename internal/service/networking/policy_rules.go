@@ -15,6 +15,7 @@ import (
 
 	api "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/platform/constants"
+	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 )
 
 const (
@@ -102,7 +103,7 @@ func (r *policyRules) trustedIngress(cluster *api.OpenBaoCluster, policy *netv1.
 	if !r.permitIngress(policy, rule, false) {
 		return
 	}
-	if port := metricsOnlyListenerPort(cluster); port != 0 {
+	if port := portworkload.MetricsFor(cluster).ListenerPort; port != 0 {
 		listener := netv1.NetworkPolicyIngressRule{From: rule.From, Ports: []netv1.NetworkPolicyPort{tcp(int(port))}}
 		if r.permitIngress(policy, listener, false) {
 			rule.Ports = append(rule.Ports, listener.Ports...)
