@@ -232,6 +232,11 @@ If the test ciphertext no longer decrypts, stop and [check the provider](../../o
 before restarting another voter.
 {{< /callout >}}
 
+To practice without the operator, choose a [standalone Transit exercise][transit] on a workstation or in Kind.
+Both exercises use a separate OpenBao server and verify recovery by decrypting the original test ciphertext.
+
+[transit]: https://github.com/kubebao/openbao-reference/tree/594ef86fe2d3dbbdd63819259781b6a2e60f2e9d
+
 Use this `OpenBaoCluster` fragment after you verify the provider.
 
 Transit addresses must be absolute HTTPS URLs. The operator rejects userinfo, query strings, fragments, localhost,
