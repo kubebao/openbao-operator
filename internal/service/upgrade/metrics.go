@@ -144,13 +144,13 @@ var (
 		[]string{"namespace", "name"},
 	)
 
-	// upgradePartitionGauge tracks the current partition value during upgrades.
+	// upgradePartitionGauge tracks the number of voters remaining in the upgrade.
 	upgradePartitionGauge = prometheus.NewGaugeVec(
 		prometheus.GaugeOpts{
 			Namespace: "openbao",
 			Subsystem: "upgrade",
 			Name:      "partition",
-			Help:      "Current partition value during upgrade (0 means all pods updated)",
+			Help:      "Number of voters remaining in the rolling upgrade",
 		},
 		[]string{"namespace", "name"},
 	)
@@ -293,7 +293,7 @@ func (m *Metrics) SetTotalPods(count int) {
 	upgradeTotalPodsGauge.WithLabelValues(m.namespace, m.name).Set(float64(count))
 }
 
-// SetPartition sets the current partition value during upgrade.
+// SetPartition reports the remaining voter count under the original metric name.
 func (m *Metrics) SetPartition(partition int32) {
 	upgradePartitionGauge.WithLabelValues(m.namespace, m.name).Set(float64(partition))
 }

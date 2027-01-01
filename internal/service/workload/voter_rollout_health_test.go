@@ -582,3 +582,35 @@ func TestVoterRevisionRuleRejectsInvalidTargetBeforePodReads(t *testing.T) {
 }
 
 const sampleAutopilot = "autopilot"
+
+func TestVoterCorrectionVerifiesRemainingVoters(t *testing.T) {
+	ctx := t.Context()
+	c, cluster, sts, observer := rolloutGateFixture(t)
+	cluster.Status.Upgrade = &openbaov1alpha1.UpgradeProgress{Inputs: &openbaov1alpha1.RollingUpgradeInputs{TransitionHash: "attempt", VoterCorrection: true}}
+	change := func(name string, ready bool) {
+		t.Helper()
+		pod := &corev1.Pod{}
+		require.NoError(t, c.Get(ctx, client.ObjectKey{Namespace: sts.Namespace, Name: name}, pod))
+		if ready {
+			pod.Labels[appsv1.StatefulSetRevisionLabel] = "before-correction"
+			require.NoError(t, c.Update(ctx, pod))
+		} else {
+			pod.Status.Conditions = nil
+			require.NoError(t, c.Status().Update(ctx, pod))
+		}
+	}
+	change("bao-2", false)
+	change("bao-1", true)
+	check := func() error {
+		require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(sts), sts))
+		return observer.guard(c).CheckVoterRollout(ctx, logr.Discard(), cluster, sts, nil, false)
+	}
+	require.ErrorContains(t, check(), "awaiting a fresh Autopilot observation")
+	require.ErrorContains(t, check(), "has not refreshed")
+	peer := observer.state.Servers["bao-1"]
+	peer.LastIndex++
+	observer.state.Servers["bao-1"] = peer
+	require.NoError(t, check())
+	change("bao-1", false)
+	require.ErrorIs(t, check(), portworkload.ErrVoterRolloutWaiting)
+}

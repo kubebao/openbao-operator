@@ -60,6 +60,9 @@ type RollingUpgradeInputs struct {
 	// VoterTarget verifies the proposed or published voter template.
 	// +optional
 	VoterTarget string `json:"voterTarget,omitempty"`
+	// VoterCorrection permits a retry to replace a published target with mixed voter revisions.
+	// +optional
+	VoterCorrection bool `json:"voterCorrection,omitempty"`
 	// VoterFence invalidates conditional writes for an earlier proposal.
 	// +optional
 	VoterFence string `json:"voterFence,omitempty"`
@@ -100,7 +103,8 @@ type UpgradeProgress struct {
 	// Lifecycle records this timestamp and the accepted version together before it releases the lock.
 	// +optional
 	CompletedAt *metav1.Time `json:"completedAt,omitempty"`
-	// CurrentPartition counts outstanding voters. Older attempts use the rolling partition.
+	// CurrentPartition counts voters not yet observed Ready on the accepted revision.
+	// Older controllers reported the StatefulSet partition here.
 	CurrentPartition int32 `json:"currentPartition"`
 	// CompletedPods lists ordinals of pods that have been successfully upgraded.
 	// +optional

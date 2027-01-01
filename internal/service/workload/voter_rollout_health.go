@@ -55,6 +55,9 @@ type voterDisruption struct {
 // CheckVoterRollout confirms the observed upgrade target after leadership
 // transfer. Workload-only replacements have no authority to step it down.
 func (m *Manager) CheckVoterRollout(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, sts *appsv1.StatefulSet, pod *corev1.Pod, replacing bool) error {
+	if in := portworkload.Transition(cluster); in != nil && in.VoterCorrection && pod == nil && !replacing {
+		return m.checkVoterCorrection(ctx, logger, cluster, sts)
+	}
 	action := voterDisruption{replacing: replacing}
 	if pod != nil {
 		action.target, action.targetUID = pod.Name, string(pod.UID)
@@ -65,6 +68,31 @@ func (m *Manager) CheckVoterRollout(ctx context.Context, logger logr.Logger, clu
 		}
 		leader := false
 		action.expectedLeader = &leader
+	}
+	return m.checkVoterDisruption(ctx, logger, cluster, sts, action)
+}
+
+// An accepted retry can correct a failed publication while one replacement
+// is unavailable. Check every other member, including those still on the
+// source revision. Publication alone does not authorize a deletion.
+func (m *Manager) checkVoterCorrection(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, sts *appsv1.StatefulSet) error {
+	if !observedVoterRevision(sts) {
+		return portworkload.ErrVoterRolloutWaiting
+	}
+	action := voterDisruption{mixed: true}
+	for ordinal := range *sts.Spec.Replicas {
+		pod, err := resourceapply.ReadVoter(ctx, m.reader, sts, fmt.Sprintf("%s-%d", sts.Name, ordinal))
+		if err != nil || pod.DeletionTimestamp != nil || pod.Labels[appsv1.StatefulSetRevisionLabel] == "" {
+			return portworkload.ErrVoterRolloutWaiting
+		}
+		if portworkload.PodReady(pod) {
+			continue
+		}
+		if action.replacing {
+			return portworkload.ErrVoterRolloutWaiting
+		}
+		leader := false
+		action.target, action.targetUID, action.replacing, action.expectedLeader = pod.Name, string(pod.UID), true, &leader
 	}
 	return m.checkVoterDisruption(ctx, logger, cluster, sts, action)
 }
@@ -236,6 +264,9 @@ func (action voterDisruption) revisionRule(cluster *openbaov1alpha1.OpenBaoClust
 		}
 		// An unavailable original voter can be repaired before higher ordinals.
 		ordered = portworkload.PodReady(action.retryPod)
+	}
+	if action.target == "" && action.mixed {
+		return voterRevisionRule{firstUpdated: int64(*sts.Spec.Replicas)}, nil
 	}
 	if action.target == "" {
 		return voterRevisionRule{firstUpdated: 0}, nil

@@ -2216,6 +2216,7 @@ _Appears in:_
 | `voterUID` _string_ | VoterUID identifies the serving voter StatefulSet. |  | Optional: \{\} <br /> |
 | `voterSource` _string_ | VoterSource identifies the voter template before this transition. |  | Optional: \{\} <br /> |
 | `voterTarget` _string_ | VoterTarget verifies the proposed or published voter template. |  | Optional: \{\} <br /> |
+| `voterCorrection` _boolean_ | VoterCorrection permits a retry to replace a published target with mixed voter revisions. |  | Optional: \{\} <br /> |
 | `voterFence` _string_ | VoterFence invalidates conditional writes for an earlier proposal. |  | Optional: \{\} <br /> |
 | `readerUID` _string_ | ReaderUID identifies the serving reader StatefulSet. |  | Optional: \{\} <br /> |
 | `readerSource` _string_ | ReaderSource identifies the reader template before this transition. |  | Optional: \{\} <br /> |
@@ -2943,7 +2944,7 @@ _Appears in:_
 | `fromVersion` _string_ | FromVersion is the version being upgraded from. |  |  |
 | `startedAt` _[Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.35/#time-v1-meta)_ | StartedAt is when the upgrade began. |  | Optional: \{\} <br /> |
 | `completedAt` _[Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.35/#time-v1-meta)_ | CompletedAt records when the target workload passed the final rollout checks.<br />Lifecycle records this timestamp and the accepted version together before it releases the lock. |  | Optional: \{\} <br /> |
-| `currentPartition` _integer_ | CurrentPartition counts outstanding voters. Older attempts use the rolling partition. |  |  |
+| `currentPartition` _integer_ | CurrentPartition counts voters not yet observed Ready on the accepted revision.<br />Older controllers reported the StatefulSet partition here. |  |  |
 | `completedPods` _integer array_ | CompletedPods lists ordinals of pods that have been successfully upgraded. |  | Optional: \{\} <br /> |
 | `lastStepDownTime` _[Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.35/#time-v1-meta)_ | LastStepDownTime records when the controller first asked the voter being<br />replaced to step down as leader. The operator clears it when that voter<br />is upgraded. |  | Optional: \{\} <br /> |
 | `failure` _[ControllerErrorStatus](#controllererrorstatus)_ | Failure is the structured rolling-upgrade failure status.<br />When Failure.Reason is non-empty, the upgrade is considered failed. |  | Optional: \{\} <br /> |

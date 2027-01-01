@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/go-logr/logr"
 	"github.com/stretchr/testify/require"
@@ -15,6 +16,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/tools/events"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
@@ -23,6 +25,7 @@ import (
 	recon "github.com/kubebao/openbao-operator/internal/platform/reconcile"
 	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
+	"github.com/kubebao/openbao-operator/internal/service/upgrade"
 	"github.com/kubebao/openbao-operator/internal/service/workload"
 )
 
@@ -267,4 +270,79 @@ func TestRollingSnapshotReceiptConflict(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestRollingTimeoutAndRetry(t *testing.T) {
+	live := newRollingTestAPI(t)
+	ctx, logger := t.Context(), logr.Discard()
+	w := workload.NewManager(live, live.Scheme(), "")
+	c, sts := publishInitialVoters(t, live, w, "timeout-retry", 1)
+	createRollingVoter(t, live, c, sts, 0, oldRaftRevision)
+	c.Spec.Version, c.Spec.Image = "2.7.2", "openbao/openbao:broken"
+	require.NoError(t, live.Update(ctx, c))
+	read := func() {
+		t.Helper()
+		require.NoError(t, live.Get(ctx, client.ObjectKeyFromObject(c), c))
+		require.NoError(t, live.Get(ctx, client.ObjectKeyFromObject(sts), sts))
+	}
+	var recorder *events.FakeRecorder
+	reconcile := func() error {
+		t.Helper()
+		read()
+		m := newManagerWithClientFactory(live, live.Scheme(), snapshotBackups(live), rollingTestClientFactory(), nil).WithVoterRolloutGuard(w).WithAdminOpsStatusMutator(testAdminOpsMutator(live))
+		if recorder != nil {
+			m.recorder = recorder
+		}
+		n := &portworkload.UpgradeCandidate{Voters: sts}
+		spec := workload.StatefulSetSpec{Name: c.Name, Pool: constants.LabelValueOpenBaoWorkloadPoolVoter, Replicas: 1, Image: c.Spec.Image, InitContainerImage: c.Spec.InitContainer.Image}
+		require.NoError(t, w.AssessTransition(ctx, logger, c, n, spec, "fixture"))
+		n.Publish = func(ctx context.Context, l logr.Logger, current *api.OpenBaoCluster) (recon.Result, error) {
+			spec.RollingTarget, spec.BeforePublish = n.TargetHash, n.BeforeVoters
+			return recon.Result{}, w.EnsureStatefulSet(ctx, l, current, "fixture", spec)
+		}
+		_, err := m.WithCandidate(n).Reconcile(ctx, logger, c)
+		read()
+		return err
+	}
+	require.NoError(t, reconcile())
+	require.NoError(t, reconcile())
+	require.Equal(t, c.Spec.Image, portworkload.OpenBaoContainerImage(&sts.Spec.Template.Spec))
+	old := c.Status.Upgrade.ExecutionID
+	sts.Status.ObservedGeneration, sts.Status.UpdateRevision, sts.Status.ReadyReplicas = sts.Generation, "broken", 0
+	require.NoError(t, live.Status().Update(ctx, sts))
+	pod := &corev1.Pod{}
+	key := client.ObjectKey{Namespace: c.Namespace, Name: c.Name + "-0"}
+	require.NoError(t, live.Get(ctx, key, pod))
+	require.NoError(t, live.Delete(ctx, pod, client.GracePeriodSeconds(0)))
+	createRollingVoter(t, live, c, sts, 0, "broken")
+	require.NoError(t, live.Get(ctx, key, pod))
+	pod.Status = corev1.PodStatus{Phase: corev1.PodPending}
+	require.NoError(t, live.Status().Update(ctx, pod))
+	c.Status.Upgrade.StartedAt = &metav1.Time{Time: time.Now().Add(-rollingReadinessDeadline(c) - time.Minute)}
+	require.NoError(t, live.Status().Update(ctx, c))
+	recorder = events.NewFakeRecorder(4)
+	failures := func() float64 { return lifecycleMetric(t, "openbao_upgrade_failure_total", c.Namespace) }
+	before := failures()
+	require.Error(t, reconcile())
+	require.NotNil(t, c.Status.Upgrade.Failure)
+	require.Equal(t, upgrade.ReasonPodNotReady, c.Status.Upgrade.Failure.Reason)
+	expectEventContains(t, recorder, corev1.EventTypeWarning, upgrade.ReasonPodNotReady)
+	require.NoError(t, reconcile())
+	require.Empty(t, recorder.Events)
+	require.Equal(t, before+1, failures())
+	require.Empty(t, sts.Annotations[constants.AnnotationVoterReplacement])
+	c.Spec.Image = "openbao/openbao:2.7.2"
+	c.Spec.Upgrade.Requests = &api.UpgradeRequestConfig{Retry: "correct"}
+	require.NoError(t, live.Update(ctx, c))
+	require.NoError(t, reconcile())
+	require.NotEqual(t, old, c.Status.Upgrade.ExecutionID)
+	require.Nil(t, c.Status.Upgrade.Failure)
+	require.True(t, c.Status.Upgrade.Inputs.VoterCorrection)
+	require.Equal(t, "correct", c.Status.UpgradeRequests.LastHandledRetry)
+	require.NoError(t, reconcile())
+	require.Equal(t, c.Spec.Image, portworkload.OpenBaoContainerImage(&sts.Spec.Template.Spec))
+	sts.Status.ObservedGeneration, sts.Status.UpdateRevision = sts.Generation, "corrected"
+	require.NoError(t, live.Status().Update(ctx, sts))
+	require.NoError(t, reconcile())
+	require.Equal(t, string(pod.UID), sts.Annotations[constants.AnnotationVoterReplacement])
 }

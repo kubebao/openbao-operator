@@ -16,42 +16,6 @@ import (
 	"github.com/kubebao/openbao-operator/internal/service/upgrade/core"
 )
 
-type upgradeFailureDetails struct {
-	FirstFailure bool
-	Reason       string
-	Message      string
-}
-
-func resolveUpgradeFailure(cluster *openbaov1alpha1.OpenBaoCluster, defaultReason string, defaultMessage string) upgradeFailureDetails {
-	details := upgradeFailureDetails{
-		FirstFailure: true,
-		Reason:       defaultReason,
-		Message:      defaultMessage,
-	}
-	if cluster == nil {
-		return details
-	}
-
-	if cluster.Status.Upgrade != nil {
-		details.FirstFailure = upgrade.UpgradeFailureAt(cluster.Status.Upgrade) == nil
-	}
-
-	if cluster.Status.Upgrade == nil || !upgrade.UpgradeFailed(cluster.Status.Upgrade) {
-		core.SetUpgradeFailed(&cluster.Status, defaultReason, defaultMessage)
-	}
-
-	if cluster.Status.Upgrade != nil {
-		if reason := upgrade.UpgradeFailureReason(cluster.Status.Upgrade); reason != "" {
-			details.Reason = reason
-		}
-		if message := upgrade.UpgradeFailureMessage(cluster.Status.Upgrade); message != "" {
-			details.Message = message
-		}
-	}
-
-	return details
-}
-
 func (m *Manager) recordUpgradeFailure(
 	ctx context.Context,
 	logger logr.Logger,
@@ -61,7 +25,13 @@ func (m *Manager) recordUpgradeFailure(
 	defaultMessage string,
 	patchErrorLog string,
 ) {
-	details := resolveUpgradeFailure(cluster, defaultReason, defaultMessage)
+	// A timeout or a rejected step-down can already have set the local
+	// failure. Only the persisted checkpoint says whether we reported it.
+	firstFailure := !upgrade.UpgradeFailed(observed)
+	if !upgrade.UpgradeFailed(cluster.Status.Upgrade) {
+		core.SetUpgradeFailed(&cluster.Status, defaultReason, defaultMessage)
+	}
+	failure := cluster.Status.Upgrade.Failure
 	if err := m.patchUpgradeStatus(ctx, cluster, observed); err != nil {
 		logger.Error(err, patchErrorLog)
 		if !m.failureCheckpointSaved(ctx, cluster, err) {
@@ -72,15 +42,15 @@ func (m *Manager) recordUpgradeFailure(
 	metrics := metricsFor(cluster)
 	metrics.SetStatus(upgrade.UpgradeStatusFailed)
 
-	if details.FirstFailure {
+	if firstFailure {
 		metrics.IncrementFailure()
 		logging.LogAuditEvent(logger, logging.EventUpgradeFailed, map[string]string{
 			"cluster_namespace": cluster.Namespace,
 			"cluster_name":      cluster.Name,
 			"strategy":          string(openbaov1alpha1.UpdateStrategyRollingUpdate),
-			"reason":            details.Reason,
+			"reason":            failure.Reason,
 		})
-		m.emitWarningEvent(cluster, details.Reason, upgrade.MessageUpgradeFailed, details.Message)
+		m.emitWarningEvent(cluster, failure.Reason, upgrade.MessageUpgradeFailed, failure.Message)
 	}
 }
 

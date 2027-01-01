@@ -99,7 +99,7 @@ func (m *Manager) reconcileTransition(ctx context.Context, logger logr.Logger, c
 		return wait, rollingAttemptChanged()
 	}
 	before := p.DeepCopy()
-	if err := failUpgradeIfStartedTimeout(c, podHealthTimeout("rolling upgrade", c)); err != nil {
+	if err := failUpgradeIfStartedTimeout(c, podReadyTimeout(portworkload.StableVoterStatefulSetName(c), c)); err != nil {
 		m.recordUpgradeFailure(ctx, logger, c, before, upgrade.ReasonPodNotReady, err.Error(), "Failed to persist rollout timeout")
 		return wait, err
 	}
@@ -139,7 +139,7 @@ func (m *Manager) advanceTransition(ctx context.Context, logger logr.Logger, c *
 	if err != nil {
 		return false, err
 	}
-	published := actual == in.VoterTarget && (in.VoterTarget == in.VoterSource || sts.Annotations[constants.AnnotationPoolAttempt] == c.Status.Upgrade.ExecutionID)
+	published := actual == in.VoterTarget && (in.VoterCorrection && in.VoterTarget == in.VoterSource || sts.Annotations[constants.AnnotationPoolAttempt] == c.Status.Upgrade.ExecutionID)
 	if !published {
 		if actual != in.VoterSource || !m.sameTransition(c) {
 			return false, portworkload.ErrVoterRolloutWaiting
@@ -248,7 +248,7 @@ func (m *Manager) liveAuthorization(ctx context.Context, c *api.OpenBaoCluster) 
 		return nil, err
 	}
 	if !core.IsUpgradeOperationLockHeldByUs(live.Status.OperationLock) || !live.Status.Initialized || live.Status.Upgrade.Failure != nil ||
-		live.Status.Upgrade.CompletedAt != nil || time.Since(live.Status.Upgrade.StartedAt.Time) > rollingReadinessDeadline(live)+upgrade.DefaultHealthCheckTimeout {
+		live.Status.Upgrade.CompletedAt != nil || time.Since(live.Status.Upgrade.StartedAt.Time) > rollingReadinessDeadline(live) {
 		return nil, portworkload.ErrVoterRolloutWaiting
 	}
 	return live, nil
@@ -344,6 +344,15 @@ func (m *Manager) retryTransition(ctx context.Context, c *api.OpenBaoCluster, re
 		in.ReaderUID != old.ReaderUID || in.Replicas != old.Replicas || in.ReadReplicas != old.ReadReplicas ||
 		in.VoterSource != old.VoterSource && in.VoterSource != old.VoterTarget ||
 		in.ReaderSource != old.ReaderSource && in.ReaderSource != old.ReaderTarget {
+		return rollingAttemptChanged()
+	}
+	// Retrying before publication must still pass the original full-health
+	// gate. Only a proved earlier publication can have mixed revisions.
+	if in.VoterSource == old.VoterTarget && m.candidate.Voters.Annotations[constants.AnnotationPoolAttempt] == c.Status.Upgrade.ExecutionID {
+		in.VoterCorrection = true
+	} else if in.VoterSource == old.VoterSource {
+		in.VoterCorrection = old.VoterCorrection
+	} else {
 		return rollingAttemptChanged()
 	}
 	in.SnapshotUID, in.SnapshotPolicy = old.SnapshotUID, old.SnapshotPolicy

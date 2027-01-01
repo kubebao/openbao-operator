@@ -7785,8 +7785,9 @@ spec:
                       type: integer
                     type: array
                   currentPartition:
-                    description: CurrentPartition counts outstanding voters. Older
-                      attempts use the rolling partition.
+                    description: |-
+                      CurrentPartition counts voters not yet observed Ready on the accepted revision.
+                      Older controllers reported the StatefulSet partition here.
                     format: int32
                     type: integer
                   executionID:
@@ -7874,6 +7875,10 @@ spec:
                         description: TransitionHash identifies the authorized workload
                           inputs across voter placement edits.
                         type: string
+                      voterCorrection:
+                        description: VoterCorrection permits a retry to replace a
+                          published target with mixed voter revisions.
+                        type: boolean
                       voterFence:
                         description: VoterFence invalidates conditional writes for
                           an earlier proposal.

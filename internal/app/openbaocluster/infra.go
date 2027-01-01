@@ -226,7 +226,8 @@ func (r *infraReconciler) reconcile(ctx context.Context, logger logr.Logger, clu
 		if err != nil {
 			return recon.Result{}, err
 		}
-		if actual == accepted.VoterTarget && cluster.Status.Upgrade.Failure == nil {
+		if actual == accepted.VoterTarget && cluster.Status.Upgrade.Failure == nil &&
+			(accepted.VoterCorrection && actual == accepted.VoterSource || voters.sts.Annotations[constants.AnnotationPoolAttempt] == cluster.Status.Upgrade.ExecutionID) {
 			// Resume from the stored publication even when spec now renders a different template.
 			return recon.Result{}, r.repairPoolConfigs(ctx, cluster)
 		}
