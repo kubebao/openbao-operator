@@ -3,7 +3,11 @@ title: Protect the software supply chain
 description: Apply dependency, provenance, reproducibility, distribution, and repository controls from design through publication.
 weight: 6
 verifiedBy:
+  - .github/CODEOWNERS
   - .github/workflows/ci.yml
+  - .github/workflows/release-pr-gate.yml
+  - .github/workflows/release-group.yml
+  - hack/ci/check-release-pr.sh
   - .github/workflows/release.yml
   - .github/workflows/publish-edge.yml
   - .github/workflows/publish-nightly.yml
@@ -59,10 +63,20 @@ checks their packaging, rendering, reproducibility, and publication retry guards
 
 ## Maintain repository controls
 
-These controls live in GitHub settings, not in the checkout:
+Review changes to workflows, CI tooling and tests carefully. A pull request can change the checks that evaluate it.
+Check the [repository rulesets](https://github.com/kubebao/openbao-operator/rules) for the target branch.
 
-- The review-approvals ruleset requires CODEOWNER approval for workflow, CI tooling, and test changes, because a pull
-  request can change the checks that judge it. Required CI checks have no bypass actors.
+- On `main`, GitHub requires a pull request, resolved review threads, passing required checks and the
+  [merge queue](../ci/#merge-groups). The branch rules allow a merge without review approval.
+- On `release-X.Y` branches, the `review-approvals` ruleset requires approval from someone other than the last pusher.
+  A code owner must approve changes to paths listed in
+  [CODEOWNERS](https://github.com/kubebao/openbao-operator/blob/main/.github/CODEOWNERS).
+  The ruleset permits a designated maintainer to bypass these review requirements through a pull request.
+- On both targets, required checks have no bypass actors. For [release PRs](../release/#run-the-release),
+  the release gate also requires `dc-tec` to approve the current head commit.
+
+Review the GitHub Actions settings when you change a workflow.
+
 - External contributors' workflow runs require approval. Keep fork secret and write-token forwarding disabled.
 - KubeBao's organization Actions policy allows the Scorecard, SARIF upload, and CodeQL actions only at specific
   revisions. Add a reviewed revision to the allowlist before you merge an update to one of those action pins;
