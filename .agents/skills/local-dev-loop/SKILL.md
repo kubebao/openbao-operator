@@ -5,7 +5,9 @@ description: Choose the local run, debug, test, or benchmark loop for operator w
 
 # Skill: local-dev-loop
 
-Use this skill when you need to choose the right local iteration loop for OpenBao Operator work, especially when Delve, Tilt, gotestsum, or benchstat are involved.
+Run `go version` in the checkout and compare it with `go.mod`. If they differ, check `go env GOTOOLCHAIN`.
+`GOTOOLCHAIN=local` forces the host compiler even when the required Go version is cached. For an offline
+run, use `GOPROXY=off` with the matching toolchain. See [local setup](../../../website/content/contribute/setup.md).
 
 ## Pick the right loop
 

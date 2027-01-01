@@ -12,7 +12,9 @@ Health owns top-level `status.conditions`. Lifecycle owns workload and operation
 nested results such as `status.backup.restoreTest.conditions`. Keep each result with its existing writer.
 
 For a new top-level condition, declare its `ConditionType` in `api/v1alpha1/openbaocluster_types.go`.
-Follow the [generation rules](../../rules/repository.md#generated-files) for API changes.
+Check the `status.conditions` entry in `api/stability/v1alpha1.yaml`. Adding a type to `stableValues`
+proposes a compatibility commitment for automation. Call out that decision and review the
+[resolved inventory](../../../api/stability/README.md) alongside the [generated files](../../rules/repository.md#generated-files).
 
 ## Define the observation
 
