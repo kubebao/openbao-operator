@@ -40,7 +40,31 @@ Use a pinned release and its matching manual for a production deployment.
    [operator roles and policies](../../configure/operator-authorization/) for the operations you intend to run.
 3. [Give the application access to one record](../../configure/initialize/#give-an-application-access-to-one-record).
    Bind its role to the `payments-api` ServiceAccount in `payments-app` and its intended token audience.
-4. Test a new administrator login and a new application login through their intended endpoints. Read the
+4. Configure [audit devices](../../configure/server/#configure-audit-devices) in `spec.audit` before the first
+   startup. Verify that the destination accepts records from every voter.
+
+## Verify the three voters
+
+During bootstrap, `Running` and `Available=True` can describe a single ready voter while the operator
+is still adding the other two. Check the requested and published counts together.
+
+{{< command label="inspect" title="Compare the requested voters with the running Pods and volumes" >}}
+kubectl -n payments get openbaocluster payments-bao -o json | jq '{
+  generation: .metadata.generation, observed: .status.observedGeneration,
+  requested: .spec.replicas, voters: .status.voters,
+  initialized: .status.initialized, selfInitialized: .status.selfInitialized
+}'
+kubectl -n payments get pods -l openbao.org/cluster=payments-bao,openbao.org/workload-pool=voter -o wide
+kubectl -n payments get pvc
+{{< /command >}}
+
+1. Require matching generations and both initialization fields set to `true`. For this example,
+   `requested`, `publishedReplicas`, `readyReplicas` and `updatedReplicas` must all equal three.
+   Verify three Ready voters on distinct nodes and a Bound data claim for each voter.
+2. Sign in as the administrator. [Check live Raft membership](../../operate/maintenance/#check-quorum-and-disruption-protection).
+   Require three voters, one leader and an unsealed server on each node. A joining peer can appear in
+   the membership list before it becomes a voter.
+3. Test a new application login through its intended endpoint. Read the
    synthetic record as the application. Confirm the unrelated read returns a permission error. Check that the
    audit destination records the correct identity for both requests. Investigate any unexpected access before
    you add real data.

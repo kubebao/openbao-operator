@@ -17,9 +17,13 @@ verifiedBy:
   - test/e2e/backup_restore_test.go
 ---
 
-A restore ends `Unknown` when the snapshot was submitted but the operator cannot confirm that it finished applying,
-or when it cannot determine whether submission happened. The operator never retries it. The target keeps its
-`openbao.org/restore-hold` annotation and the operation lock until an administrator acknowledges recovery.
+Check `status.message` and the target before you act on `Unknown`. The operator can report this phase
+when it cannot confirm submission or application. A [new target with `targetLifecycle: Retain`](../new-cluster/)
+also waits in `Unknown` for administrator handoff. In that case, `status.target.appliedAt` can already
+show that the operator confirmed application. Verify the restored data before you resume management.
+
+The operator never retries the submission. The target keeps its `openbao.org/restore-hold` annotation
+and operation lock while it waits for an administrator.
 
 {{< callout type="note" title="Guarantees and limits" >}}
 - The hold stops operator management of the target. It does not stop executor or OpenBao processes.

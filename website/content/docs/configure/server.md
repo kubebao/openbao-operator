@@ -146,8 +146,23 @@ key exchange list, then repeat the rollout checks.
 
 ## Configure audit devices
 
-Declare audit devices in `spec.audit` when they must exist as part of the cluster configuration. Supported structured
-types are file, HTTP, syslog, and socket.
+Declare audit devices in `spec.audit`. OpenBao 2.7.4 rejects `sys/audit/*` creation requests by default,
+including [requests during self-init](../initialize/#use-the-structured-request-fields).
+
+For a disposable cluster, send records to standard output. Restrict access to Pod logs. After a client
+request, check the identity, request path and result in the audit records on the active voter.
+
+{{< command label="configure" title="Send audit records to the container log" >}}
+spec:
+  audit:
+    - type: file
+      path: stdout
+      fileOptions:
+        filePath: stdout
+{{< /command >}}
+
+For a shared file destination, choose a storage class that supports the
+[required access mode](../storage/#configure-audit-file-storage) and arrange collection and retention.
 
 {{< command label="configure" title="Write file audit records to shared storage" >}}
 spec:
@@ -164,8 +179,8 @@ spec:
         mode: "0600"
 {{< /command >}}
 
-The structured field is `fileOptions.filePath` in camel case. File paths must live under the effective
-`auditFileStorage.mountPath`, which defaults to `/openbao/audit`.
+Use `fileOptions.filePath` for the destination. Files on disk must be under
+`spec.auditFileStorage.mountPath`, which defaults to `/openbao/audit`.
 
 | Type | Structured fields |
 | --- | --- |

@@ -62,7 +62,7 @@ For three or more voter replicas, the operator creates `<cluster>-pdb` with `max
 voter PodDisruptionBudget for one or two replicas because one voluntary eviction would already break quorum.
 
 {{< command label="verify" title="Check placement and the disruption budget" >}}
-kubectl -n <namespace> get pods -l openbao.org/cluster=<name> -o wide
+kubectl -n <namespace> get pods -l 'openbao.org/cluster=<name>,openbao.org/workload-pool' -o wide
 kubectl -n <namespace> get pdb <name>-pdb -o yaml
 {{< /command >}}
 
@@ -101,13 +101,14 @@ period. Forced deletion or a shorter grace period can prevent OpenBao from compl
 ## Request a rolling restart
 
 1. Record the current restart value and the UID of every voter and read replica. Run these checks with `jq`.
+   The workload pool label excludes backup and restore Pods that share the cluster label.
 
    {{< command label="inspect" title="Compare restart requests and Pod identities" >}}
    kubectl -n <namespace> get openbaocluster <name> -o json | jq '{
      uid: .metadata.uid, requested: .spec.runtime.restartAt, generation: .metadata.generation,
      observed: .status.observedGeneration, voters: .status.voters, readers: .status.readReplicas
    }'
-   kubectl -n <namespace> get pods -l openbao.org/cluster=<name> -o json |
+   kubectl -n <namespace> get pods -l 'openbao.org/cluster=<name>,openbao.org/workload-pool' -o json |
      jq '.items[] | {pod: .metadata.name, uid: .metadata.uid,
        restart: .metadata.annotations["openbao.org/restart-at"],
        ready: [.status.conditions[]? | select(.type=="Ready").status]}'
@@ -126,7 +127,9 @@ period. Forced deletion or a shorter grace period can prevent OpenBao from compl
    A new timestamp requests another rollout. The operator updates the Pod template. With a steady read pool,
    [read replicas](../../configure/read-replicas/) converge before voter replacement starts.
 4. For each server, match the annotation to the requested value. Require a new UID and `Ready=True`.
-   Check `VoterTemplateCurrent=True` at the current generation. If a replacement stays sealed,
+   Check `VoterTemplateCurrent=True` at the current generation. The last replacement can use the new
+   template before it is ready. Wait for `status.voters.readyReplicas` and `status.voters.updatedReplicas`
+   to match `spec.replicas`. If a replacement stays sealed,
    [repair its dependency](../recover-sealed/) before you proceed.
 5. Check Raft membership again and read known data through the application endpoint.
 
@@ -158,7 +161,7 @@ The example reduces five voters to three. A `Hardened` cluster requires at least
      -o custom-columns='REQUESTED:.spec.replicas,GENERATION:.metadata.generation,OBSERVED:.status.observedGeneration'
    kubectl -n <namespace> get statefulsets -l openbao.org/cluster=<name> \
      -o custom-columns='NAME:.metadata.name,DESIRED:.spec.replicas,CURRENT:.status.replicas,READY:.status.readyReplicas'
-   kubectl -n <namespace> get pods -l openbao.org/cluster=<name> -o wide
+   kubectl -n <namespace> get pods -l 'openbao.org/cluster=<name>,openbao.org/workload-pool' -o wide
    bao operator raft list-peers
    {{< /command >}}
 
@@ -288,7 +291,8 @@ while the second voter is not Ready. Before you rely on direct access, verify th
 `true` on the StatefulSet and on each Pod that you will change:
 
 {{< command label="inspect" title="Check the maintenance grant" >}}
-kubectl -n <namespace> get statefulsets,pods -l openbao.org/cluster=<name> -o json | \
+kubectl -n <namespace> get statefulsets,pods \
+  -l 'openbao.org/cluster=<name>,openbao.org/component notin (backup,restore,upgrade-snapshot)' -o json | \
   jq -r '.items[] | .kind + "/" + .metadata.name + "\t" +
     (.metadata.annotations["openbao.org/maintenance"] // "not granted")'
 {{< /command >}}

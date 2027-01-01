@@ -13,6 +13,11 @@ name `production` does not select the Hardened profile. Some examples still use 
 Check [version compatibility](../../website/content/docs/reference/compatibility.md) and
 [plugin requirements](../../website/content/docs/operate/openbao-270.md) before adapting an example.
 
+For a new OpenBao 2.7.4 cluster, check the example for `sys/audit/*` in `spec.selfInit.requests`.
+Move the device to [`spec.audit`](../../website/content/docs/configure/server.md#configure-audit-devices)
+and omit the request before first startup. The default server rejects API audit creation and can remain
+sealed after a failed self-init. Do not replay requests on an existing cluster.
+
 ## Prepare the namespace and access
 
 1. Choose a namespace. For a shared operator, adapt the [central tenant request](openbao_v1alpha1_openbaotenant.yaml)

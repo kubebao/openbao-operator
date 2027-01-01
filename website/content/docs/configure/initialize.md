@@ -147,11 +147,10 @@ The operator can stop before it checks the first voter, even if it saved a stand
 
 ## Define access before self-init
 
-Bootstrap these surfaces together:
-
 1. Choose the human authentication method and external identity owner.
 2. Add requests that enable the auth method, configure it, create the policy, and bind a role or user to that policy.
-3. Add any secret engines and audit devices required at first login.
+3. Add requests for the secrets engines you need at first login. Declare
+   [audit devices](../server/#configure-audit-devices) in `spec.audit` before you create the cluster.
 4. Set `controllerJWTMode: Target` and enable `selfInit.oidc` for controller authentication.
 5. Configure initial recovery keys when a non-static auto-unseal cluster needs a generate-root recovery path.
 
@@ -312,7 +311,7 @@ requests that pass Kubernetes admission. The admission policy checks JWT mount a
 | `authMethod` | Enable an auth mount through `sys/auth/*` |
 | `policy` | Create or update an ACL policy through `sys/policies/*` |
 | `secretEngine` | Enable a mount through `sys/mounts/*` |
-| `auditDevice` | Enable an audit device through `sys/audit/*` |
+| `auditDevice` | Represent an existing `sys/audit/*` request on a server that permits API audit creation |
 | `data` | Send an object payload when no structured field exists |
 | `dataFrom` | Supply top-level string fields from same-namespace Secret keys during first initialization |
 | `headers` | Add request-specific HTTP headers as `map[string][]string` |
@@ -320,6 +319,15 @@ requests that pass Kubernetes admission. The admission policy checks JWT mount a
 | `allowFailure` | Continue initialization after an optional request fails |
 
 Supported operations are `create`, `read`, `update`, `patch`, `delete`, and `list`.
+
+{{< callout type="warning" title="Check for audit requests before first startup" >}}
+OpenBao 2.7.4 rejects audit creation through the API by default. A required `sys/audit/*` request can
+fail self-init and leave the first voter sealed. For a new cluster, move the device to `spec.audit`
+and omit the request. Hardened rejects `unsafeAllowAPIAuditCreation`.
+
+If initialization has started, preserve the volume and check which requests ran. Changing the request
+list does not undo a partial initialization. Do not initialize the server again.
+{{< /callout >}}
 
 Use valid HCL identifiers, such as `default_role`, for top-level `data` keys. Nested object keys remain strings.
 The operator rejects file-backed profile values in `data` and `when`. On OpenBao 2.6.0 or later, use `dataFrom`
