@@ -56,7 +56,8 @@ func TestBackupSubmissionRechecksTarget(t *testing.T) {
 	}
 	submitting := nextBackup.DeepCopy()
 	submitting.Message = "submitting backup job newer-backup"
-	submitting.RenewedAt = ptr.To(metav1.Now().Rfc3339Copy())
+	// metav1.Time decodes API timestamps in time.Local at second precision.
+	submitting.RenewedAt = ptr.To(metav1.NewTime(time.Now().Truncate(time.Second)))
 	hold := func(t *testing.T, c *api.OpenBaoCluster) {
 		t.Helper()
 		before := c.DeepCopy()
