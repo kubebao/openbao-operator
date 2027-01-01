@@ -47,6 +47,59 @@ func setupReplacement(t *testing.T) (*Manager, *api.OpenBaoCluster, *appsv1.Stat
 	return m, c, sts, observer
 }
 
+func TestSelectReplacementSkipsHighestOrdinalLeader(t *testing.T) {
+	ctx := t.Context()
+	m, c, sts, raft := setupReplacement(t)
+	pod := &corev1.Pod{}
+	require.NoError(t, m.reader.Get(ctx, client.ObjectKey{Namespace: c.Namespace, Name: "bao-2"}, pod))
+	pod.Labels[appsv1.StatefulSetRevisionLabel] = previousRevision
+	require.NoError(t, m.client.Update(ctx, pod))
+	raft.configuration.Config.Servers[0].Leader = false
+	raft.configuration.Config.Servers[2].Leader = true
+	raft.state.Leader = "bao-2"
+
+	var result portworkload.VoterRollout
+	target, leader, err := m.selectReplacement(ctx, logr.Discard(), c, sts, &result)
+	require.NoError(t, err)
+	require.Empty(t, result.Completed)
+	require.NotNil(t, target)
+	require.Equal(t, "bao-1", target.Name)
+	require.False(t, leader)
+}
+
+func TestSelectReplacementWaitsForPublishedVoter(t *testing.T) {
+	ctx := t.Context()
+	m, c, sts, raft := setupReplacement(t)
+	raft.configuration.Config.Servers[0].Leader = false
+	raft.configuration.Config.Servers[1].Leader = true
+	raft.state.Leader = "bao-1"
+	pod := &corev1.Pod{}
+	require.NoError(t, m.reader.Get(ctx, client.ObjectKey{Namespace: c.Namespace, Name: "bao-0"}, pod))
+	require.NoError(t, m.client.Delete(ctx, pod))
+	wait := func() {
+		t.Helper()
+		target, _, err := m.selectReplacement(ctx, logr.Discard(), c, sts, &portworkload.VoterRollout{})
+		require.ErrorIs(t, err, portworkload.ErrVoterRolloutWaiting)
+		require.Nil(t, target)
+	}
+	wait()
+	pod.UID, pod.ResourceVersion = "new-0", ""
+	pod.Labels[appsv1.StatefulSetRevisionLabel] = sts.Status.UpdateRevision
+	pod.Status.Conditions[0].Status = corev1.ConditionFalse
+	require.NoError(t, m.client.Create(ctx, pod))
+	wait()
+
+	pod.Status.Conditions[0].Status = corev1.ConditionTrue
+	require.NoError(t, m.client.Status().Update(ctx, pod))
+	var result portworkload.VoterRollout
+	target, leader, err := m.selectReplacement(ctx, logr.Discard(), c, sts, &result)
+	require.NoError(t, err)
+	require.Equal(t, []int32{2, 0}, result.Completed)
+	require.NotNil(t, target)
+	require.Equal(t, "bao-1", target.Name)
+	require.True(t, leader)
+}
+
 func TestReplacementSurvivesLostDeleteAndLeadershipTransfer(t *testing.T) {
 	ctx := t.Context()
 	m, c, sts, raft := setupReplacement(t)
@@ -54,10 +107,16 @@ func TestReplacementSurvivesLostDeleteAndLeadershipTransfer(t *testing.T) {
 	leader := &rolloutLeader{}
 	var deletes []types.UID
 	writer := interceptor.NewClient(base, interceptor.Funcs{Delete: func(ctx context.Context, cl client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+		persisted := &appsv1.StatefulSet{}
+		require.NoError(t, cl.Get(ctx, client.ObjectKeyFromObject(sts), persisted))
+		require.Equal(t, sts.UID, persisted.UID)
+		pod := &corev1.Pod{}
+		require.NoError(t, cl.Get(ctx, client.ObjectKeyFromObject(obj), pod))
+		require.Equal(t, string(pod.UID), persisted.Annotations[constants.AnnotationVoterReplacement])
 		pre := (&client.DeleteOptions{}).ApplyOptions(opts).Preconditions
 		require.NotNil(t, pre)
-		require.Equal(t, obj.GetUID(), *pre.UID)
-		require.Equal(t, obj.GetResourceVersion(), *pre.ResourceVersion)
+		require.Equal(t, &pod.UID, pre.UID)
+		require.Equal(t, &pod.ResourceVersion, pre.ResourceVersion)
 		deletes = append(deletes, obj.GetUID())
 		require.NoError(t, cl.Delete(ctx, obj, opts...))
 		return context.DeadlineExceeded
@@ -91,6 +150,8 @@ func TestReplacementSurvivesLostDeleteAndLeadershipTransfer(t *testing.T) {
 	require.Zero(t, leader.calls)
 	pass(true)
 	require.True(t, apierrors.IsNotFound(base.Get(ctx, key, &corev1.Pod{})))
+	require.Equal(t, string(old.UID), sts.Annotations[constants.AnnotationVoterReplacement])
+	require.Len(t, deletes, 1)
 	old.ResourceVersion, old.UID = "", "replacement"
 	old.Labels[appsv1.StatefulSetRevisionLabel] = sts.Status.UpdateRevision
 	require.NoError(t, base.Create(ctx, old))
@@ -136,8 +197,9 @@ func TestUnreadyReplacementAllowsCorrectionWithoutAnotherDelete(t *testing.T) {
 	require.NoError(t, m.client.Delete(ctx, pod))
 	pass := func() {
 		t.Helper()
-		_, err := m.ReconcileVoterRollout(ctx, logr.Discard(), c)
+		result, err := m.ReconcileVoterRollout(ctx, logr.Discard(), c)
 		require.NoError(t, err)
+		require.Equal(t, constants.RequeueShort, result.RequeueAfter)
 		require.NoError(t, m.reader.Get(ctx, client.ObjectKeyFromObject(sts), sts))
 	}
 	pass()

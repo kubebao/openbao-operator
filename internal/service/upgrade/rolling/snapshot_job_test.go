@@ -455,17 +455,24 @@ func TestRollingSnapshotBackupAuth(t *testing.T) {
 			require.NoError(t, err)
 			_, ready, err := m.prepareRollingSnapshot(ctx, testLogger(), cluster)
 			require.False(t, ready)
+			var jobs batchv1.JobList
+			require.NoError(t, m.reader.List(ctx, &jobs, client.InNamespace(cluster.Namespace)))
 			if tc.wantRole == "" {
 				require.Equal(t, constants.ReasonTokenSecretMissing, readiness.Reason)
 				require.ErrorContains(t, err, "backup token Secret test-ns/fallback not found")
+				require.Empty(t, jobs.Items)
 				return
 			}
 			require.Equal(t, metav1.ConditionTrue, readiness.Status)
 			require.NoError(t, err)
-			job, err := m.preparedSnapshot(ctx, cluster, cluster.Status.RollingPreparation())
-			require.NoError(t, err)
-			require.NotNil(t, job)
+			require.Len(t, jobs.Items, 1)
+			job := &jobs.Items[0]
 			require.NotEmpty(t, job.UID)
+			require.NoError(t, m.reader.Get(ctx, client.ObjectKeyFromObject(cluster), cluster))
+			p := cluster.Status.RollingPreparation()
+			require.Equal(t, job.Name, p.SnapshotJob)
+			require.Equal(t, string(job.UID), p.SnapshotUID)
+			require.False(t, p.SnapshotComplete)
 			pod := job.Spec.Template.Spec
 			require.Contains(t, pod.Containers[0].Env, corev1.EnvVar{Name: "BACKUP_JWT_AUTH_ROLE", Value: tc.wantRole})
 			for _, volume := range pod.Volumes {
@@ -484,7 +491,7 @@ func TestRollingSnapshotBackupAuth(t *testing.T) {
 			require.True(t, ready)
 			require.Equal(t, job.Name, name)
 			require.NoError(t, m.reader.Get(ctx, client.ObjectKeyFromObject(cluster), cluster))
-			p := cluster.Status.RollingPreparation()
+			p = cluster.Status.RollingPreparation()
 			require.True(t, p.SnapshotComplete)
 			require.Equal(t, string(job.UID), p.SnapshotUID)
 		})

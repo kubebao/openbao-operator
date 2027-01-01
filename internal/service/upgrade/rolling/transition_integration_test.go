@@ -337,6 +337,7 @@ func TestRollingTimeoutAndRetry(t *testing.T) {
 	c, sts := publishInitialVoters(t, live, w, "timeout-retry", 1)
 	createRollingVoter(t, live, c, sts, 0, oldRaftRevision)
 	c.Spec.Version, c.Spec.Image = "2.7.2", "openbao/openbao:broken"
+	c.Spec.Probes = &api.ProbeConfig{Startup: &api.StartupProbeConfig{FailureThreshold: 180}}
 	require.NoError(t, live.Update(ctx, c))
 	read := func() {
 		t.Helper()
@@ -366,6 +367,7 @@ func TestRollingTimeoutAndRetry(t *testing.T) {
 	require.NoError(t, reconcile())
 	require.Equal(t, c.Spec.Image, portworkload.OpenBaoContainerImage(&sts.Spec.Template.Spec))
 	old := c.Status.Upgrade.ExecutionID
+	require.EqualValues(t, 1200, c.Status.Upgrade.Inputs.ReadinessSeconds)
 	sts.Status.ObservedGeneration, sts.Status.UpdateRevision, sts.Status.ReadyReplicas = sts.Generation, "broken", 0
 	require.NoError(t, live.Status().Update(ctx, sts))
 	pod := &corev1.Pod{}
@@ -376,14 +378,25 @@ func TestRollingTimeoutAndRetry(t *testing.T) {
 	require.NoError(t, live.Get(ctx, key, pod))
 	pod.Status = corev1.PodStatus{Phase: corev1.PodPending}
 	require.NoError(t, live.Status().Update(ctx, pod))
-	c.Status.Upgrade.StartedAt = &metav1.Time{Time: time.Now().Add(-rollingReadinessDeadline(c.Status.Upgrade.Inputs) - time.Minute)}
+	// Removing the startup override cannot shorten an accepted attempt.
+	c.Spec.Probes = nil
+	require.NoError(t, live.Update(ctx, c))
+	c.Status.Upgrade.StartedAt = &metav1.Time{Time: time.Now().Add(-11 * time.Minute)}
+	require.NoError(t, live.Status().Update(ctx, c))
+	require.NoError(t, reconcile())
+	require.Equal(t, old, c.Status.Upgrade.ExecutionID)
+	require.Nil(t, c.Status.Upgrade.Failure)
+	require.Empty(t, c.Status.Upgrade.CompletedPods)
+	require.Empty(t, sts.Annotations[constants.AnnotationVoterReplacement])
+	c.Status.Upgrade.StartedAt = &metav1.Time{Time: time.Now().Add(-21 * time.Minute)}
 	require.NoError(t, live.Status().Update(ctx, c))
 	recorder = events.NewFakeRecorder(4)
 	failures := func() float64 { return lifecycleMetric(t, "openbao_upgrade_failure_total", c.Namespace) }
 	before := failures()
-	require.Error(t, reconcile())
+	require.ErrorContains(t, reconcile(), "did not become ready within 20m")
 	require.NotNil(t, c.Status.Upgrade.Failure)
 	require.Equal(t, upgrade.ReasonPodNotReady, c.Status.Upgrade.Failure.Reason)
+	require.Contains(t, c.Status.Upgrade.Failure.Message, "20m")
 	expectEventContains(t, recorder, corev1.EventTypeWarning, upgrade.ReasonPodNotReady)
 	require.NoError(t, reconcile())
 	require.Empty(t, recorder.Events)
@@ -394,6 +407,7 @@ func TestRollingTimeoutAndRetry(t *testing.T) {
 	require.NoError(t, live.Update(ctx, c))
 	require.NoError(t, reconcile())
 	require.NotEqual(t, old, c.Status.Upgrade.ExecutionID)
+	require.EqualValues(t, 600, c.Status.Upgrade.Inputs.ReadinessSeconds)
 	require.Nil(t, c.Status.Upgrade.Failure)
 	require.True(t, c.Status.Upgrade.Inputs.VoterCorrection)
 	require.Equal(t, "correct", c.Status.UpgradeRequests.LastHandledRetry)

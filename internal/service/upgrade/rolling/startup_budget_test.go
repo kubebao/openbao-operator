@@ -35,13 +35,6 @@ func TestStartupBudgetExtendsRollingDeadline(t *testing.T) {
 	require.Contains(t, cluster.Status.Upgrade.Failure.Message, "20m")
 }
 
-func TestDefaultRollingDeadlineUnchanged(t *testing.T) {
-	started := metav1.NewTime(time.Now().Add(-upgrade.DefaultPodReadyTimeout - time.Minute))
-	cluster := &api.OpenBaoCluster{Status: api.OpenBaoClusterStatus{Upgrade: &api.UpgradeProgress{StartedAt: &started}}}
-	in := &api.RollingUpgradeInputs{ReadinessSeconds: readinessSeconds(1, 0, nil)}
-	require.Error(t, failUpgradeIfTimestampTimeout(cluster, &started, podReadyTimeout("bao-0", in)))
-}
-
 func TestRollingStartupBudgetCoversSequentialVoters(t *testing.T) {
 	probes := &api.ProbeConfig{Startup: &api.StartupProbeConfig{FailureThreshold: 180}}
 	for _, replicas := range []int32{1, 3, 5} {

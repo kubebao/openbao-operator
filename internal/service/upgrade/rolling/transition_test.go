@@ -55,17 +55,20 @@ func TestReconcileRollingFailureReason(t *testing.T) {
 			key := client.ObjectKeyFromObject(c)
 			if tc.queued {
 				c.Spec.Version = queuedVersion
+				c.Spec.Probes = &api.ProbeConfig{Startup: &api.StartupProbeConfig{FailureThreshold: 180}}
 				require.NoError(t, m.client.Update(ctx, c))
 			}
-			c.Status.Upgrade.StartedAt = &metav1.Time{Time: time.Now().Add(-rollingReadinessDeadline(c.Status.Upgrade.Inputs) - time.Minute)}
+			c.Status.Upgrade.StartedAt = &metav1.Time{Time: time.Now().Add(-11 * time.Minute)}
 			c.Status.Upgrade.Failure = tc.failure
 			require.NoError(t, m.client.Status().Update(ctx, c))
 			require.NoError(t, m.reader.Get(ctx, key, c))
 			old := c.Status.Upgrade.DeepCopy()
+			require.EqualValues(t, 600, old.Inputs.ReadinessSeconds)
 			_, err := m.Reconcile(ctx, testLogger(), c)
-			require.ErrorContains(t, err, "did not become ready")
+			require.ErrorContains(t, err, "did not become ready within 10m")
 			require.NoError(t, m.reader.Get(ctx, key, c))
 			require.Equal(t, old.TargetVersion, c.Status.Upgrade.TargetVersion)
+			require.Equal(t, old.Inputs, c.Status.Upgrade.Inputs)
 			require.Equal(t, upgrade.ReasonPodNotReady, c.Status.Upgrade.Failure.Reason)
 			require.True(t, core.IsUpgradeOperationLockHeldByUs(c.Status.OperationLock))
 
