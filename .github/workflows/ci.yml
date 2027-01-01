@@ -6,7 +6,7 @@ on:
     types: [checks_requested]
     branches: [main]
   pull_request:
-    types: [opened, synchronize, reopened]
+    types: [opened, synchronize, reopened, edited]
   workflow_dispatch:
     inputs:
       pr_number:
@@ -50,13 +50,17 @@ permissions:
   contents: read
 
 concurrency:
-  # A newer PR revision supersedes its predecessor. Each extra request runs independently.
-  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.event.pull_request.number || github.ref }}
+  # A new head or base supersedes the PR run. A title or body edit must not cancel it.
+  group: >-
+    ${{ github.workflow }}-${{ github.event_name }}-${{
+    (github.event_name == 'workflow_dispatch' || (github.event.action == 'edited' && !github.event.changes.base))
+    && github.run_id || github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
 
 jobs:
   changes:
     name: Detect Changes
+    if: github.event.action != 'edited' || github.event.changes.base
     runs-on: &runner ubuntu-24.04
     permissions:
       contents: read
@@ -208,7 +212,7 @@ jobs:
             --tested-by "${TESTED_BY}" \
             --plan artifacts/ci-routing/expected-checks.json --github-output "${GITHUB_OUTPUT}"
           jq -r '"build_seal_fixtures=\(.e2eSelection.scopes.seal)"' artifacts/ci-routing/expected-checks.json >> "${GITHUB_OUTPUT}"
-          # The merge queue always builds the shipped Dockerfiles. A fast pull request builds them only if it changes one.
+          # Use the shipped images for a fast PR if it changes a root Dockerfile or .dockerignore.
           shipped=true
           if jq -e '.fast' artifacts/ci-routing/expected-checks.json >/dev/null &&
             ! grep -qzE '^(Dockerfile(\..*)?|\.dockerignore)$' artifacts/ci-routing/changed-paths; then
@@ -1257,9 +1261,12 @@ jobs:
       - *diagnose-failure
 
   ci-required:
-    name: ${{ github.event_name == 'workflow_dispatch' && 'CI Supplementary' || 'CI Required' }}
+    # A skipped check named CI Required could satisfy branch protection.
+    name: >-
+      ${{ github.event_name == 'workflow_dispatch' && 'CI Supplementary' ||
+      github.event.action == 'edited' && !github.event.changes.base && 'CI Metadata' || 'CI Required' }}
     runs-on: *runner
-    if: always()
+    if: &report-ci always() && (github.event.action != 'edited' || github.event.changes.base)
     needs:
       - changes
       - security
@@ -1471,7 +1478,7 @@ jobs:
   ci-measurement:
     name: CI Measurement (advisory)
     runs-on: *runner
-    if: always()
+    if: *report-ci
     needs: [ci-required, assemble-edge-candidate-bundle, devenv-contract]
     continue-on-error: true
     permissions:
