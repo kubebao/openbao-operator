@@ -8,14 +8,11 @@ import (
 
 	"github.com/go-logr/logr"
 	batchv1 "k8s.io/api/batch/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/uuid"
 	"k8s.io/utils/ptr"
 
 	api "github.com/kubebao/openbao-operator/api/v1alpha1"
 	"github.com/kubebao/openbao-operator/internal/adapter/kube"
-	"github.com/kubebao/openbao-operator/internal/platform/constants"
-	"github.com/kubebao/openbao-operator/internal/platform/resourceapply"
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade/core"
@@ -48,40 +45,6 @@ func (m *Manager) acceptPreparation(ctx context.Context, c *api.OpenBaoCluster) 
 		}
 	}
 	return m.reservePreparation(ctx, c, p)
-}
-
-// A timed-out apply may still commit after a read of the serving template.
-// Advance the resource version on that same object before replacing the
-// proposal. A crash between this patch and the status write leaves the old
-// proposal fenced. Another pass can finish the status write.
-func (m *Manager) refreshProposal(ctx context.Context, c *api.OpenBaoCluster, p *api.RollingUpgradeInputs, target string) error {
-	sts, _, err := m.getVoterRolloutStatefulSet(ctx, c)
-	if err != nil {
-		return err
-	}
-	actual, err := portworkload.RollingTarget(sts)
-	if err != nil {
-		return err
-	}
-	if string(sts.UID) != p.VoterUID || actual != p.VoterSource && actual != p.VoterTarget {
-		return rollingAttemptChanged()
-	}
-	if target == p.VoterTarget && p.VoterFence == sts.Annotations[constants.AnnotationPublicationFence] {
-		return nil
-	}
-	if actual != p.VoterSource || actual == p.VoterTarget {
-		return fmt.Errorf("%w: the accepted voter template is already published", errRolloutRetry)
-	}
-	if p.VoterFence == sts.Annotations[constants.AnnotationPublicationFence] {
-		updated := sts.DeepCopy()
-		metav1.SetMetaDataAnnotation(&updated.ObjectMeta, constants.AnnotationPublicationFence, string(uuid.NewUUID()))
-		if err := resourceapply.PatchVoterRollout(ctx, m.client, sts, updated); err != nil {
-			return fmt.Errorf("invalidate outstanding voter publication: %w", err)
-		}
-		sts = updated
-	}
-	p.VoterTarget, p.VoterFence = target, sts.Annotations[constants.AnnotationPublicationFence]
-	return nil
 }
 
 func (m *Manager) reservePreparation(ctx context.Context, c *api.OpenBaoCluster, p *api.RollingPreparation) error {

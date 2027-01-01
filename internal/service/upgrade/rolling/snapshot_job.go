@@ -22,6 +22,8 @@ import (
 	"github.com/kubebao/openbao-operator/internal/service/upgrade/snapshot"
 )
 
+var errSnapshotPending = errors.New("waiting for pre-upgrade snapshot")
+
 // Only admission can adopt a generation-only Job from an older controller.
 // Look up the transition name even after the first Job expires. The queued
 // upgrade can already have started its own snapshot at the same generation.

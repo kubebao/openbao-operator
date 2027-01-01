@@ -22,12 +22,6 @@ import (
 	"github.com/kubebao/openbao-operator/internal/service/upgrade"
 )
 
-// WithCandidate binds a copy of the rolling manager to one Lifecycle pass.
-func (m Manager) WithCandidate(next *portworkload.UpgradeCandidate) *Manager {
-	m.candidate = next
-	return &m
-}
-
 // Manager reconciles version and Raft-aware upgrade behavior for an OpenBaoCluster.
 type Manager struct {
 	candidate             *portworkload.UpgradeCandidate
@@ -62,6 +56,12 @@ func NewManager(
 		recorder:              eventRecorder,
 		operatorImageVerifier: operatorImageVerifier,
 	}
+}
+
+// WithCandidate binds a copy of the rolling manager to one Lifecycle pass.
+func (m Manager) WithCandidate(next *portworkload.UpgradeCandidate) *Manager {
+	m.candidate = next
+	return &m
 }
 
 // WithReader configures a live reader for status read-before-write flows.
@@ -178,26 +178,4 @@ func (m *Manager) execute(ctx context.Context, logger logr.Logger, cluster *open
 
 func legacyUpgradeError() error {
 	return operatorerrors.WrapPermanentConfig(errors.New("unfinished legacy rolling upgrade: finish or recover the upgrade with the previous controller before migrating"))
-}
-
-// A resolved image change can need a snapshot even when the version
-// strings match. Accepted attempts always follow their recorded decision.
-func (m *Manager) prepareStart(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, decision *upgradeDecision) (bool, error) {
-	if cluster.Status.Upgrade != nil {
-		return true, nil
-	}
-	if next := m.candidate; next != nil && next.Publish != nil && next.Voters != nil {
-		decision.action = upgradeStart
-		return m.checkCandidate(ctx, logger, cluster)
-	}
-	// An absent assessment cannot start an upgrade. Release rechecks
-	// outstanding workers against live state.
-	if w := cluster.Status.Workload; w != nil && w.LastError != nil {
-		decision.action = upgradeIdle
-		return true, nil
-	}
-	if decision.action == upgradeStart || (m.candidate != nil && m.candidate.Voters != nil) {
-		return false, m.releaseIdleUpgradeLock(ctx, logger, cluster)
-	}
-	return true, nil
 }

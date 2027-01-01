@@ -3,14 +3,18 @@ package rolling
 import (
 	"context"
 	"fmt"
+	"slices"
 
 	"github.com/go-logr/logr"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
+	"github.com/kubebao/openbao-operator/internal/platform/constants"
 	operatorerrors "github.com/kubebao/openbao-operator/internal/platform/errors"
 	"github.com/kubebao/openbao-operator/internal/platform/openbaotls"
+	"github.com/kubebao/openbao-operator/internal/platform/resourceidentity"
 	portopenbao "github.com/kubebao/openbao-operator/internal/port/openbao"
 	portworkload "github.com/kubebao/openbao-operator/internal/port/workload"
 	"github.com/kubebao/openbao-operator/internal/service/upgrade"
@@ -73,6 +77,24 @@ func (m *Manager) verifyClusterHealth(ctx context.Context, logger logr.Logger, c
 	return nil
 }
 
+// getClusterPods selects the stable voter pool.
+func (m *Manager) getClusterPods(ctx context.Context, cluster *openbaov1alpha1.OpenBaoCluster) ([]corev1.Pod, error) {
+	podList := &corev1.PodList{}
+	selector := client.MatchingLabels{
+		constants.LabelAppInstance:  cluster.Name,
+		constants.LabelAppName:      constants.LabelValueAppNameOpenBao,
+		constants.LabelAppManagedBy: constants.LabelValueAppManagedByOpenBaoOperator,
+	}
+	if err := m.jobReader().List(ctx, podList, client.InNamespace(cluster.Namespace), selector); err != nil {
+		return nil, err
+	}
+	name := portworkload.StableVoterStatefulSetName(cluster)
+	return slices.DeleteFunc(podList.Items, func(pod corev1.Pod) bool {
+		_, ok := resourceidentity.StatefulSetPodOrdinal(name, pod.Name)
+		return !ok || pod.Labels[constants.LabelOpenBaoComponent] == constants.ComponentBackup
+	}), nil
+}
+
 func (m *Manager) voterHealth(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, caCert []byte, pod *corev1.Pod, name string) (bool, bool, error) {
 	if !portworkload.PodReady(pod) || !pod.DeletionTimestamp.IsZero() || pod.Status.Phase != corev1.PodRunning {
 		return false, false, transientClusterStatef(upgrade.ReasonClusterNotReady, "voter %s is not ready", name)
@@ -96,6 +118,35 @@ func (m *Manager) voterHealth(ctx context.Context, logger logr.Logger, cluster *
 		return true, false, nil
 	}
 	return true, active, nil
+}
+
+func (m *Manager) podHealthy(ctx context.Context, logger logr.Logger, cluster *openbaov1alpha1.OpenBaoCluster, podName string) (bool, error) {
+	caCert, err := openbaotls.LoadClusterTrustBundle(ctx, m.client, cluster)
+	if err != nil {
+		logger.V(1).Info("CA certificate not available yet while checking Pod health", "pod", podName, "error", err)
+		return false, nil
+	}
+
+	apiClient, err := raftops.NewClusterPodClient(cluster, podName, caCert, m.clientFactory)
+	if err != nil {
+		if operatorerrors.IsTransientConnection(err) {
+			logger.V(1).Info("Transient connection error creating client while checking Pod health", "pod", podName, "error", err)
+			return false, nil
+		}
+		return false, fmt.Errorf("failed to create OpenBao client for health check on pod %s: %w", podName, err)
+	}
+
+	healthy, err := apiClient.IsHealthy(ctx)
+	if err != nil {
+		logger.V(1).Info("Health check error for voter", "pod", podName, "error", err)
+		return false, nil
+	}
+	if !healthy {
+		logger.V(1).Info("Waiting for pod health on voter", "pod", podName)
+		return false, nil
+	}
+
+	return true, nil
 }
 
 func transientClusterState(reason string, err error) error {
