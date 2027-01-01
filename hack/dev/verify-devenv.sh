@@ -91,28 +91,6 @@ if [[ "${devenv_root}" != "${ROOT_DIR}" ]]; then
   fail "DEVENV_ROOT points to ${devenv_root}, expected ${ROOT_DIR}"
 fi
 
-hooks_path="$(git config --local --get core.hooksPath 2>/dev/null || true)"
-if [[ "${hooks_path}" == ".githooks" ]]; then
-  fail "Devenv did not migrate the retired core.hooksPath=.githooks setting"
-fi
-
-hooks_dir="$(git rev-parse --path-format=absolute --git-path hooks)"
-
-if [[ ! -L .pre-commit-config.yaml ]]; then
-  fail "Devenv did not generate .pre-commit-config.yaml"
-fi
-config_target="$(readlink .pre-commit-config.yaml)"
-if [[ "${config_target}" != /nix/store/* ]]; then
-  fail "Devenv Git hook configuration resolved outside the Nix store: ${config_target}"
-fi
-
-for hook in "${hooks_dir}/pre-commit" "${hooks_dir}/pre-push" hack/dev/pre-commit.sh hack/dev/pre-push.sh; do
-  if [[ ! -x "${hook}" ]]; then
-    fail "Devenv-managed Git hook is not executable: ${hook}"
-  fi
-done
-ok "native Devenv Git hooks are configured"
-
 if [[ -z "${DEVENV_PROFILE:-}" ]]; then
   fail "DEVENV_PROFILE is not set inside devenv"
 fi

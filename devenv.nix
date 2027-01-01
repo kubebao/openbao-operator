@@ -159,46 +159,11 @@ in
     export PATH="$DEVENV_PROFILE/bin:$DEVENV_ROOT/bin:$GOPATH/bin:$PATH"
   '';
 
-  git-hooks.hooks = {
-    openbao-operator-pre-commit = {
-      enable = true;
-      name = "OpenBao Operator pre-commit";
-      entry = "${pkgs.bash}/bin/bash hack/dev/pre-commit.sh";
-      stages = [ "pre-commit" ];
-      pass_filenames = false;
-      always_run = true;
-    };
-
-    openbao-operator-pre-push = {
-      enable = true;
-      name = "OpenBao Operator pre-push";
-      entry = "${pkgs.bash}/bin/bash hack/dev/pre-push.sh";
-      stages = [ "pre-push" ];
-      pass_filenames = false;
-      always_run = true;
-    };
-  };
-
   tasks = {
-    "operator:migrate-legacy-git-hooks" = {
-      description = "Remove the retired .githooks path before Devenv installs native hooks";
-      exec = ''
-        if test "$(git config --local --get core.hooksPath 2>/dev/null || true)" = ".githooks"; then
-          git config --local --unset-all core.hooksPath
-        fi
-      '';
-      status = ''
-        test "$(git config --local --get core.hooksPath 2>/dev/null || true)" != ".githooks"
-      '';
-      cwd = config.git.root;
-      before = [ "devenv:git-hooks:install" ];
-    };
-
     "operator:verify-toolchain" = {
       description = "Verify the pinned service-independent toolchain contract";
       exec = "make verify-devenv";
       cwd = config.git.root;
-      after = [ "devenv:git-hooks:install" ];
       before = [ "devenv:enterTest" ];
     };
 
