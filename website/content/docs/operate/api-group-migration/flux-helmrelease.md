@@ -18,9 +18,9 @@ Flux reconciliation remains suspended. A HelmRelease still requires the local `h
 
 1. Review the [shared preflight and context selection](../#before-you-start) and
    [availability requirements](../#plan-for-availability). Keep one source controller replica in the 0.6.3 release values.
-2. [Download and verify the destination command and chart](../#download-the-command), or use a
-   [matching edge bundle](../#evaluate-a-matching-edge-build) for staging. Put Helm 4 on `PATH` using an absolute
-   directory and require `helm version --template '{{.Version}}'` to print a `v4.` version.
+2. [Download and verify the migration command](../#download-the-command).
+   Use the chart from the same 0.7.x release. Put Helm 4 on `PATH` using an absolute directory and require
+   `helm version --template '{{.Version}}'` to print a `v4.` version.
    Every installation-changing invocation checks this, including resumed commands.
 3. Identify the HelmRelease, all parent Kustomizations, Kustomizations that apply OpenBao resources, and the
    Git and chart sources. Record their original settings. Sources only fetch artifacts and stay active.

@@ -84,10 +84,9 @@ The checker rejects a declaration that the current CRDs do not satisfy. Removing
 declaration makes the move a breaking `field-removed` change again. Existing resources
 move with `cmd/api-migration`; the declaration does not replace that procedure.
 
-The command's [retirement policy](../../cmd/api-migration/README.md#retirement-policy) targets removal from `main`
-for 0.8.0. Keep `groupTransitions` while the supported baseline or required historical comparisons cross this group
-change. Retiring the declaration and checker logic requires a separate baseline-policy review. Preserve historical
-snapshots, and update migration references to the retained 0.7.x source or guide when the command leaves `main`.
+The [0.7.x migration command](../../cmd/api-migration/README.md#retirement-policy) has been removed from `main`.
+Keep `groupTransitions` while the supported baseline or required historical comparisons cross this group change.
+Retiring the declaration and checker logic requires a separate baseline-policy review. Preserve historical snapshots.
 
 Run the inventory and compatibility gate with:
 

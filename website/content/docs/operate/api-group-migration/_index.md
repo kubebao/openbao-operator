@@ -18,15 +18,15 @@ verifiedBy:
   - hack/ci/build-api-migration.sh
   - hack/ci/operator-upgrade-e2e.sh
   - .github/workflows/release.yml
-  - .github/workflows/publish-edge.yml
-  - .github/workflows/reusable-channel-hardening.yml
+  - cmd/api-migration/README.md
 ---
 
 Starting with 0.7, the operator serves `OpenBaoCluster`, `OpenBaoTenant`, and `OpenBaoRestore` as
 `kubebao.org/v1alpha1` instead of `openbao.org/v1alpha1`. Use the destination 0.7 release's `api-migration` command
 to move an existing 0.6.3 installation. It re-creates the custom resources and transfers workload ownership while
 keeping OpenBao data and storage in place. The destination operator can then roll the data Pods to its own template.
-Read [Plan for availability](#plan-for-availability) before scheduling the migration.
+Plan to finish the migration by **30 April 2027**, when [support for the migration tool](#migration-tool-lifecycle)
+ends. Read [Plan for availability](#plan-for-availability) before scheduling the migration.
 
 {{< callout type="warning" title="Do not upgrade a 0.6 installation in place" >}}
 A `helm upgrade` to 0.7, or applying the 0.7 manifests, starts an operator that does not reconcile the existing
@@ -67,11 +67,12 @@ Argo CD applies the rendered resources without creating Helm release storage. Ap
 ## Before you start
 
 {{< callout type="note" title="Match the guide to the destination release" >}}
-These instructions migrate 0.6.3 to 0.7.1. Use the 0.7.1 migration binary, chart, and images together.
-If you already run 0.7.0, [upgrade the operator](../upgrade-operator/) without an API group migration.
-RC.2 also accepts source 0.6.3 and remains an evaluation release. The RC.1 binary accepts only source 0.6.1;
-its [historical instructions](https://github.com/kubebao/openbao-operator/blob/0.7.0-rc.1/website/content/docs/operate/api-group-migration/_index.md)
-do not include the startup-budget and Raft catch-up fixes. Do not mix artifacts from these releases.
+For a new migration from 0.6.3, use 0.7.1. If you already prepared or rehearsed a migration to 0.7.0, you can
+continue with the [0.7.0 instructions](https://github.com/kubebao/openbao-operator/blob/0.7.0/website/content/docs/operate/api-group-migration/_index.md).
+Use the migration binary, chart or manifests, and images from the same destination release.
+
+If you installed 0.7.0 directly or finished `commit` on 0.7.0, [upgrade the operator](../upgrade-operator/)
+to 0.7.1 without running the migration again.
 {{< /callout >}}
 
 If a source Cluster needs longer than the default startup window, configure its longer budget in 0.6.3 before
@@ -188,46 +189,14 @@ A rollout that has not reached the state required by its update strategy must se
 The binary is also listed in the release's signed `checksums.txt`. See [Verify policy approval files](../../security/supply-chain/#verify-policy-approval-files)
 for the checksum procedure.
 
-### Evaluate a matching edge build
+### Rehearse the migration in staging {#evaluate-a-matching-edge-build}
 
-For a staging rehearsal of unreleased `main`, use the CLI, chart, and image digests from one edge commit.
-An authenticated GitHub CLI session is required. The promoted `manifests-edge` Actions bundle contains the three
-CLI binaries, chart, manifests, checksums, and provenance index. It is retained for seven days; the edge metadata
-links to the exact bundle. The CLI version is `edge-<12-character-commit>` and must match the chart's `appVersion`
-and the operator version. A release or `dev` binary does not exercise this edge version binding.
+Use the same verified 0.7.x release and installation method in staging and production. Edge builds from `main`
+no longer include `api-migration`. Follow your [installation guide](#choose-your-installation-route) in a
+separate staging environment. Check application access and data after the migration.
 
-Replace `<commit>` with the selected 12-character commit and `<platform>` with `linux-amd64`, `linux-arm64`, or
-`darwin-arm64`. The newest edge build's commit is the `short_sha` field of
-`https://docs.kubebao.org/edge/latest/metadata.json`. If the migration host has no authenticated GitHub CLI,
-download and verify on another host, then copy the directory. Download into a new directory:
-
-```sh
-curl --fail --silent --show-error \
-  https://docs.kubebao.org/edge/<commit>/metadata.json --output edge-metadata.json
-jq '{sha, version, chart, api_migration}' edge-metadata.json
-gh run download "$(jq -er '.api_migration.run_id' edge-metadata.json)" \
-  --repo kubebao/openbao-operator --name manifests-edge --dir edge-artifacts
-gh attestation verify edge-artifacts/checksums.txt --repo kubebao/openbao-operator \
-  --signer-workflow kubebao/openbao-operator/.github/workflows/publish-edge.yml \
-  --source-ref refs/heads/main --deny-self-hosted-runners
-gh attestation verify edge-artifacts/api-migration-<platform> --repo kubebao/openbao-operator \
-  --signer-workflow kubebao/openbao-operator/.github/workflows/reusable-channel-hardening.yml \
-  --source-ref refs/heads/main --source-digest "$(jq -er '.sha' edge-metadata.json)" \
-  --deny-self-hosted-runners
-(cd edge-artifacts && shasum -a 256 --check checksums.txt)   # on Linux: sha256sum --check checksums.txt
-cp edge-artifacts/api-migration-<platform> ./api-migration
-chmod +x ./api-migration
-./api-migration version
-```
-
-The documentation site publishes the metadata after the edge build finishes. If `metadata.json` returns 404,
-wait for the site deployment and retry, or select an earlier edge commit.
-
-Require successful attestation and checksum verification and a printed version matching `version` in the selected
-metadata. `gh attestation verify` exits with status 0 on success and can print nothing when its output is not a
-terminal. Use the matching chart, manifests, and image digests in your installation guide. Keep this binary and
-state directory for every command, including rollback. Resuming with a binary whose destination version differs
-from the saved plan is refused before cluster access. Edge delivery does not remove migration prerequisites.
+Create a new plan for production. Keep the original binary and state directory for each migration, including
+rollback. The command rejects a saved plan for a different destination version before it accesses the cluster.
 
 ## Write the configuration
 
@@ -263,7 +232,7 @@ source image and helper pins; `plan` cannot read the values Argo CD renders.
 2. Optional: set `migrator` to an existing ServiceAccount, as `system:serviceaccount:<namespace>:<name>`, if you
    cannot let the command create its own. The command makes the ownership moves as this principal, and the admission
    exception admits only it. Grant it the Role in the command's
-   [migrator permissions](https://github.com/kubebao/openbao-operator/blob/main/cmd/api-migration/README.md#use-an-existing-migrator) in every
+   [migrator permissions](https://github.com/kubebao/openbao-operator/blob/release-0.7/cmd/api-migration/README.md#use-an-existing-migrator) in every
    namespace with a Cluster or a restore Job. By default, the command creates the principal and removes it when
    `commit` or `rollback` completes.
 
@@ -395,17 +364,15 @@ HA and read replicas, paused Clusters, and forward, rollback, and interruption s
 
 The suite does not test every combination of these features. A release qualification must record successful runs
 for the candidate; a listed scenario alone does not establish a passing result. The command's
-[configuration coverage map](https://github.com/kubebao/openbao-operator/blob/main/cmd/api-migration/README.md#configuration-coverage-map)
+[configuration coverage map](https://github.com/kubebao/openbao-operator/blob/release-0.7/cmd/api-migration/README.md#configuration-coverage-map)
 lists the automated scenarios and remaining qualification work. Rehearse the migration with your production
 combination in staging.
 
 ## Migration tool lifecycle
 
-0.8.0 is the target for removing `api-migration` from `main`. The planned upgrade path for 0.8.0 and later is
-`0.6.3 → latest supported 0.7.x → destination release`. Use the migration binary that matches the 0.7.x destination,
-finish `commit`, and then follow the destination release's normal upgrade procedure. Removing the tool requires
-qualification and documentation of this upgrade path.
+OpenBao Operator 0.8.0 will ship without `api-migration`. A direct upgrade from 0.6.x to 0.8.0 is unsupported.
+Upgrade to 0.6.3 first, migrate to 0.7.x, and finish `commit` before you upgrade to 0.8.0.
 
-The published 0.7.x migration artifacts and versioned guide remain available. Maintainers must announce the end date
-of 0.7.x migration support before publishing 0.8.0. Removing the tool from `main` does not end that support window or
-remove the runtime compatibility that migrated Clusters need.
+The [0.7.x support policy](../../reference/release-lifecycle/#temporary-migration-support-for-07x) covers
+security and correctness fixes for `api-migration` through **30 April 2027**, even after 0.8.0 ships.
+After that date, the published 0.7.x releases and this guide remain available, but the tool receives no more fixes.

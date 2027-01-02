@@ -18,9 +18,8 @@ Argo CD creates no Helm release storage, so omit `release` from the migration co
 
 1. Review the [shared preflight and context selection](../#before-you-start) and
    [availability requirements](../#plan-for-availability). Keep one controller replica in the source chart values.
-2. [Download and verify the destination command and artifacts](../#download-the-command), or use a
-   [matching edge bundle](../#evaluate-a-matching-edge-build) for staging. Select the chart version/digest and
-   image/helper references from that same release or edge commit.
+2. [Download and verify the migration command](../#download-the-command).
+   Pin the chart, operator image, and helper images to the same 0.7.x release.
 3. Identify the operator Application, Applications that apply OpenBao resources, parent Applications, and any
    owning ApplicationSets. Record original automatic-sync, pruning, self-healing, and ApplicationSet policies.
    Determine whether an Application contains both operator and OpenBao resources.

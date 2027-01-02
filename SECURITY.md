@@ -12,9 +12,10 @@ If you are unable to use GitHub Security Advisories, open a minimal issue that r
 
 ## Supported Versions
 
-Security fixes are provided for:
+Security fixes target the latest stable release.
 
-- The latest released version.
+After 0.8.0 ships, the only exception is the [0.7.x API migration command](cmd/api-migration/README.md#retirement-policy).
+It remains eligible for security fixes through 30 April 2027.
 
 ## Supply Chain
 

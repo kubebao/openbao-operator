@@ -20,8 +20,8 @@ Keep Flux suspended while you apply the operator checkpoints manually.
 
 1. Review the [shared preflight and context selection](../#before-you-start) and
    [availability requirements](../#plan-for-availability). Keep one source controller replica in the saved 0.6.3 inputs.
-2. [Download and verify the destination command and manifests](../#download-the-command), or select a
-   [matching edge bundle](../#evaluate-a-matching-edge-build) for staging.
+2. [Download and verify the migration command](../#download-the-command).
+   Use the manifests and images from the same 0.7.x release.
 3. Identify every parent and child Kustomization that manages the operator or OpenBao resources. Record their
    original suspension settings and Git sources. Sources only fetch artifacts and stay active.
 4. Prepare operator-only source and destination YAML or Kustomize directories. Preserve the namespace, tenancy,
@@ -30,20 +30,20 @@ Keep Flux suspended while you apply the operator checkpoints manually.
 5. Prepare an inactive Git diff for the destination operator and converted OpenBao resources. Update custom
    RBAC and scripts that name `openbao.org`. Do not let Flux apply the prepared destination during migration.
 
-For a staging edge build fetched from the upstream operator GitRepository, pin its full metadata `sha` on `main`:
+If Flux fetches the operator from the upstream repository, prepare a
+[GitRepository tag reference](https://fluxcd.io/flux/components/source/gitrepositories/#tag-example)
+for the destination release. This fragment selects 0.7.1. Replace the existing `spec.ref` in the proposed Git
+change. Keep the change inactive until you return control to Flux.
 
 ```yaml
 spec:
   url: https://github.com/kubebao/openbao-operator
   ref:
-    branch: main
-    commit: <full-sha-from-edge-metadata>
+    tag: "0.7.1"
 ```
 
-This is a source-reference fragment. Keep the GitOps configuration repository distinct from the upstream operator
-source. The [Flux commit reference](https://fluxcd.io/flux/components/source/gitrepositories/#commit-example)
-selects the exact commit from the named branch. Preserve existing Kustomization image and environment patches
-while replacing their source release values.
+Keep your GitOps configuration repository separate from the upstream operator source. Preserve existing
+Kustomization image and environment patches while replacing their source release values.
 
 ## Set the wait timeout
 
