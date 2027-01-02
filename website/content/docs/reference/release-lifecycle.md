@@ -5,6 +5,7 @@ eyebrow: Reference
 weight: 4
 verifiedBy:
   - SECURITY.md
+  - cmd/api-migration/README.md
   - .github/workflows/release.yml
   - .github/workflows/nightly.yml
   - docs/contribute/release-management.md
@@ -74,6 +75,15 @@ a longer support window or guarantee every cloud, distribution, topology, and in
 
 The `Hardened` profile describes the production security posture. It does not change the pre-GA API stability or
 best-effort support contract.
+
+### Temporary migration support for 0.7.x
+
+After 0.8.0 ships, only the 0.7.x `api-migration` command remains eligible for security and correctness fixes
+on the 0.7.x line. This exception ends on **30 April 2027**. The published releases and migration guide remain
+available after that date.
+
+To [migrate from 0.6.3](../../operate/api-group-migration/), use the binary that matches the destination 0.7.x
+release. Finish `commit` on 0.7.x before upgrading to 0.8.0.
 
 ## Pre-GA API lifecycle
 

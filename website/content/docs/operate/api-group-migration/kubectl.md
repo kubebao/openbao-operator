@@ -19,8 +19,8 @@ The migration command requests manual operator checkpoints; it never applies tho
 
 1. Review the [shared preflight and context selection](../#before-you-start) and
    [availability requirements](../#plan-for-availability). Keep one source controller replica in the saved 0.6.3 inputs.
-2. [Download and verify the destination command and artifacts](../#download-the-command), or use a
-   [matching edge bundle](../#evaluate-a-matching-edge-build) for staging.
+2. [Download and verify the migration command](../#download-the-command).
+   Use the manifests and images from the same 0.7.x release.
 3. Save the source operator YAML or Kustomize overlay as it was installed. Prepare separate destination inputs
    for the selected release. A file or directory with `kustomization.yaml` is accepted.
    Include operator resources and CRDs, but exclude OpenBao custom resources and GitOps objects.

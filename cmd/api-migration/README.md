@@ -3,7 +3,7 @@
 `api-migration` moves an OpenBao Operator installation from `openbao.org/v1alpha1` to `kubebao.org/v1alpha1`.
 It re-creates the custom resources and transfers workload ownership while keeping OpenBao data and storage in place.
 
-**Follow the [migration guide](../../website/content-versions/next/docs/operate/api-group-migration/_index.md) to run it.**
+**Follow the [migration guide](../../website/content/docs/operate/api-group-migration/_index.md) to run it.**
 The overview links to installation guides for Helm CLI, kubectl/Kustomize, Flux HelmRelease, Flux Kustomization,
 and Argo CD. Each guide covers configuration, checkpoints, rollback, and cleanup for that installation method.
 A direct Helm upgrade from 0.6 to 0.7 leaves the old resources unmanaged.
@@ -13,10 +13,9 @@ A direct Helm upgrade from 0.6 to 0.7 leaves the old resources unmanaged.
 The only source release is **0.6.3**. Each 0.7.x release binary accepts only its own destination release.
 Supported CLI platforms are Linux amd64, Linux arm64, and macOS arm64. Intel Macs are unsupported.
 
-Edge builds bind the binary to `edge-<12-character-commit>`. Download the verified Actions bundle linked from the
-selected edge metadata and use its matching chart and images; see the guide's
-[edge rehearsal procedure](../../website/content-versions/next/docs/operate/api-group-migration/_index.md#evaluate-a-matching-edge-build).
-Saved plans require the same destination version when resuming, including rollback and status.
+Use the same published 0.7.x binary, chart or manifests, and images for rehearsal and production.
+Edge builds from `main` no longer include the command. Keep the binary with its plan. Resuming a migration,
+checking status, and rolling back all require the same destination version.
 
 The scope includes Helm and manifest installations, single-tenant and multi-tenant deployments, Development and
 Hardened profiles, voters and read replicas, Target and Shared controller JWT modes, paused Clusters, backups,
@@ -37,7 +36,7 @@ for automated scenarios and remaining environment-specific qualification.
 - Suspend every GitOps controller that manages the installation, including parents and remote controllers.
   Keep them suspended through migration and hand-back preparation.
 
-Use the guide's [preflight instructions](../../website/content-versions/next/docs/operate/api-group-migration/_index.md#before-you-start)
+Use the guide's [preflight instructions](../../website/content/docs/operate/api-group-migration/_index.md#before-you-start)
 for the complete checks and the Kubernetes context selection.
 
 ## Command flow
@@ -82,7 +81,7 @@ After `commit`, follow `<state>/after-commit.md`; after rollback, follow `<state
 These files are written for tracked GitOps installations. Update Git while children remain suspended, then resume
 parents and sources before children. A Flux HelmRelease must wait until its chart source serves the destination.
 The tool never edits Git or changes GitOps objects. Remote suspension relies on administrator confirmation.
-See [Return control to GitOps](../../website/content-versions/next/docs/operate/api-group-migration/_index.md#return-control-to-gitops).
+See [Return control to GitOps](../../website/content/docs/operate/api-group-migration/_index.md#return-control-to-gitops).
 
 ## State and recovery
 
@@ -290,27 +289,17 @@ add a Hardened Cluster with Transit unseal and external TLS, a legacy Developmen
 
 ## Retirement policy
 
-**0.8.0 is the target for removing `api-migration` from `main`.** The 0.7.x release line remains the migration
-bridge from 0.6.3. After removal, the upgrade path is `0.6.3 → latest supported 0.7.x → destination release`.
-Use the matching 0.7.x migration binary, finish `commit`, and then follow the destination release's normal upgrade
-procedure. A direct migration from 0.6.3 to 0.8.0 or later is outside this policy.
+The `main` branch no longer includes `api-migration`. To upgrade from 0.6.3 to 0.8.0, migrate to 0.7.x with
+the matching release binary and finish `commit`. Then follow the 0.8.0 upgrade instructions. A direct upgrade
+from 0.6.3 to 0.8.0 is unsupported.
 
-Before removing the command, maintainers must:
+The 0.7.x migration command receives security and correctness fixes through **30 April 2027**. After 0.8.0
+ships, this exception applies only to the command. Backport fixes to `release-0.7` and run the full migration
+matrix on that branch for changes that affect migration and for each 0.7.x release.
 
-1. Qualify and document the normal upgrade from 0.7.x to 0.8.0 using installations migrated from 0.6.3. Verify
-   existing data, workload ownership, and controller authentication after the upgrade.
-2. Retain the published 0.7.x binaries, charts, images, checksums, signatures, attestations, and versioned migration
-   guide. Keep each binary matched to its destination release.
-3. Announce the end date of 0.7.x migration support before publishing 0.8.0. Removing the command from `main` does
-   not end that support window. During the window, backport migration security and correctness fixes to
-   `release-0.7` and keep its full qualification matrix available. Require that matrix for migration-impacting
-   changes and 0.7.x releases.
-
-Defer removal if any prerequisite remains unmet. When they are met, remove the command, its dedicated tests and
-fixtures, and its build, packaging, signing, attestation, and provenance entries from `main`. Remove the dedicated
-Nightly and release-candidate migration matrices from `main`, while retaining qualification on `release-0.7` for
-the support window. Update the operator-upgrade harness to use the supported 0.7.x baseline without invoking
-`api-migration`. Preserve historical qualification evidence and unrelated API migration fixtures.
+Keep the published binaries, charts, images, checksums, signatures, attestations, versioned guide, and
+qualification evidence available after support ends. For the upgrade to 0.8.0, verify data, workload
+ownership, and controller authentication on installations migrated from 0.6.3.
 
 Two compatibility contracts have separate retirement conditions:
 

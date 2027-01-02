@@ -19,8 +19,8 @@ The migration command runs Helm for all operator transitions.
 1. Review the [shared preflight and context selection](../#before-you-start) and
    [availability requirements](../#plan-for-availability). Reduce the source controller to one replica in its
    0.6.3 Helm values, not only in the live Deployment. Enable the source admission policies.
-2. [Download and verify the destination command](../#download-the-command), or select a
-   [matching edge bundle](../#evaluate-a-matching-edge-build) for staging. Keep the binary for rollback and resumption.
+2. [Download and verify the migration command](../#download-the-command).
+   Keep the binary for rollback and resumption.
 3. Put Helm 4 on `PATH` using an absolute directory. `plan`, `migrate`, `commit`, and `rollback` run the `helm`
    executable on `PATH`, including resumed commands. Check it in the shell that runs the migration:
 
@@ -29,13 +29,11 @@ The migration command runs Helm for all operator transitions.
    ```
 
    Require a `v4.` version.
-4. Unpack the destination chart. Replace `<release>` with the destination release:
+4. Unpack the chart. Replace `<release>` with the version printed by `./api-migration version`:
 
    ```sh
    helm pull oci://ghcr.io/kubebao/charts/openbao-operator --version <release> --untar
    ```
-
-   For edge, unpack the chart from the verified bundle.
 
 ## Set the wait timeout
 
