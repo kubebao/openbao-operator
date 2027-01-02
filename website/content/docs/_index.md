@@ -4,6 +4,10 @@ description: Guidance for installing, configuring, operating, securing, and unde
 eyebrow: Operator handbook
 weight: 1
 hideChildren: true
+verifiedBy:
+  - website/data/version_lines.yaml
+  - website/data/navigation.yaml
+  - cmd/api-migration/README.md
 ---
 
 Use the route that matches the work in front of you. This manual covers the 0.7 minor release line.

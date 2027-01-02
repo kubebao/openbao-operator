@@ -7,7 +7,7 @@ verifiedBy:
   - api/v1alpha1
   - config/crd/bases
   - internal/app/openbaocluster/deletionops
-  - internal/controller/openbaocluster/status_helpers.go
+  - internal/app/openbaocluster/statusops/conditions.go
   - internal/service/upgrade
   - internal/service/workload/statefulset_builder_containers.go
 ---

@@ -5,11 +5,11 @@ eyebrow: Operate · Diagnosis
 weight: 30
 verifiedBy:
   - api/v1alpha1/openbaocluster_types.go
-  - internal/controller/openbaocluster/status_condition_builders.go
-  - internal/controller/openbaocluster/status_tls.go
-  - internal/controller/openbaocluster/status_api_server_network.go
-  - internal/controller/openbaocluster/status_gateway_integration.go
-  - internal/controller/openbaocluster/status_acme_integration.go
+  - internal/app/openbaocluster/statusops/condition_builders.go
+  - internal/app/openbaocluster/statusops/tls_readiness.go
+  - internal/app/openbaocluster/api_server_network.go
+  - internal/app/openbaocluster/gateway_integration.go
+  - internal/app/openbaocluster/acme_integration.go
   - internal/service/networking
 ---
 
