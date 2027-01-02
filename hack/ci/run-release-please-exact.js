@@ -6,7 +6,7 @@ const os = require('node:os');
 const path = require('node:path');
 const {execFileSync} = require('node:child_process');
 const {inspect, submit, manifest, chart, changelog, files} = require('./release-please/proposal.cjs');
-const PINNED_RELEASE_PLEASE_VERSION = '17.12.1';
+const PINNED_RELEASE_PLEASE_VERSION = '17.13.1';
 const root = './release-please/node_modules/release-please';
 if (require(root + '/package.json').version !== PINNED_RELEASE_PLEASE_VERSION) {
   throw Error('Unexpected release-please version');
