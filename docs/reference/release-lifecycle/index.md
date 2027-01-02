@@ -1,6 +1,6 @@
 # Release and support lifecycle
 
-OpenBao Operator 0.7.x · Stable · 0.7.1 · Source 53872f1cc402ca9e7753554ee75dcf81cd28b520
+OpenBao Operator 0.7.x · Stable · 0.7.1 · Source 4033707553ef5252bdbfcf32b96c8d6c5f7f0ef1
 
 [Canonical page](https://docs.kubebao.org/docs/reference/release-lifecycle/) · [Manual index](https://docs.kubebao.org/docs/llms.txt)
 
@@ -69,6 +69,15 @@ a longer support window or guarantee every cloud, distribution, topology, and in
 
 The `Hardened` profile describes the production security posture. It does not change the pre-GA API stability or
 best-effort support contract.
+
+### Temporary migration support for 0.7.x
+
+After 0.8.0 ships, only the 0.7.x `api-migration` command remains eligible for security and correctness fixes
+on the 0.7.x line. This exception ends on **30 April 2027**. The published releases and migration guide remain
+available after that date.
+
+To [migrate from 0.6.3](https://docs.kubebao.org/docs/operate/api-group-migration/), use the binary that matches the destination 0.7.x
+release. Finish `commit` on 0.7.x before upgrading to 0.8.0.
 
 ## Pre-GA API lifecycle
 

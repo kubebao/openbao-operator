@@ -1,6 +1,6 @@
 # Migrate a Flux HelmRelease installation
 
-OpenBao Operator 0.7.x · Stable · 0.7.1 · Source 53872f1cc402ca9e7753554ee75dcf81cd28b520
+OpenBao Operator 0.7.x · Stable · 0.7.1 · Source 4033707553ef5252bdbfcf32b96c8d6c5f7f0ef1
 
 [Canonical page](https://docs.kubebao.org/docs/operate/api-group-migration/flux-helmrelease/) · [Manual index](https://docs.kubebao.org/docs/llms.txt)
 
@@ -13,9 +13,9 @@ Flux reconciliation remains suspended. A HelmRelease still requires the local `h
 
 1. Review the [shared preflight and context selection](https://docs.kubebao.org/docs/operate/api-group-migration/#before-you-start) and
    [availability requirements](https://docs.kubebao.org/docs/operate/api-group-migration/#plan-for-availability). Keep one source controller replica in the 0.6.3 release values.
-2. [Download and verify the destination command and chart](https://docs.kubebao.org/docs/operate/api-group-migration/#download-the-command), or use a
-   [matching edge bundle](https://docs.kubebao.org/docs/operate/api-group-migration/#evaluate-a-matching-edge-build) for staging. Put Helm 4 on `PATH` using an absolute
-   directory and require `helm version --template '{{.Version}}'` to print a `v4.` version.
+2. [Download and verify the migration command](https://docs.kubebao.org/docs/operate/api-group-migration/#download-the-command).
+   Use the chart from the same 0.7.x release. Put Helm 4 on `PATH` using an absolute directory and require
+   `helm version --template '{{.Version}}'` to print a `v4.` version.
    Every installation-changing invocation checks this, including resumed commands.
 3. Identify the HelmRelease, all parent Kustomizations, Kustomizations that apply OpenBao resources, and the
    Git and chart sources. Record their original settings. Sources only fetch artifacts and stay active.

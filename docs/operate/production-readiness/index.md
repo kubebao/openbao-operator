@@ -1,6 +1,6 @@
 # Review production readiness
 
-OpenBao Operator 0.7.x · Stable · 0.7.1 · Source 53872f1cc402ca9e7753554ee75dcf81cd28b520
+OpenBao Operator 0.7.x · Stable · 0.7.1 · Source 4033707553ef5252bdbfcf32b96c8d6c5f7f0ef1
 
 [Canonical page](https://docs.kubebao.org/docs/operate/production-readiness/) · [Manual index](https://docs.kubebao.org/docs/llms.txt)
 

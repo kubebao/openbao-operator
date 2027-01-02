@@ -1,6 +1,6 @@
 # Migrate a Helm CLI installation
 
-OpenBao Operator 0.7.x · Stable · 0.7.1 · Source 53872f1cc402ca9e7753554ee75dcf81cd28b520
+OpenBao Operator 0.7.x · Stable · 0.7.1 · Source 4033707553ef5252bdbfcf32b96c8d6c5f7f0ef1
 
 [Canonical page](https://docs.kubebao.org/docs/operate/api-group-migration/helm/) · [Manual index](https://docs.kubebao.org/docs/llms.txt)
 
@@ -14,8 +14,8 @@ The migration command runs Helm for all operator transitions.
 1. Review the [shared preflight and context selection](https://docs.kubebao.org/docs/operate/api-group-migration/#before-you-start) and
    [availability requirements](https://docs.kubebao.org/docs/operate/api-group-migration/#plan-for-availability). Reduce the source controller to one replica in its
    0.6.3 Helm values, not only in the live Deployment. Enable the source admission policies.
-2. [Download and verify the destination command](https://docs.kubebao.org/docs/operate/api-group-migration/#download-the-command), or select a
-   [matching edge bundle](https://docs.kubebao.org/docs/operate/api-group-migration/#evaluate-a-matching-edge-build) for staging. Keep the binary for rollback and resumption.
+2. [Download and verify the migration command](https://docs.kubebao.org/docs/operate/api-group-migration/#download-the-command).
+   Keep the binary for rollback and resumption.
 3. Put Helm 4 on `PATH` using an absolute directory. `plan`, `migrate`, `commit`, and `rollback` run the `helm`
    executable on `PATH`, including resumed commands. Check it in the shell that runs the migration:
 
@@ -24,13 +24,11 @@ The migration command runs Helm for all operator transitions.
    ```
 
    Require a `v4.` version.
-4. Unpack the destination chart. Replace `<release>` with the destination release:
+4. Unpack the chart. Replace `<release>` with the version printed by `./api-migration version`:
 
    ```sh
    helm pull oci://ghcr.io/kubebao/charts/openbao-operator --version <release> --untar
    ```
-
-   For edge, unpack the chart from the verified bundle.
 
 ## Set the wait timeout
 

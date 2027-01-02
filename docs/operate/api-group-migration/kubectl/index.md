@@ -1,6 +1,6 @@
 # Migrate a kubectl or Kustomize installation
 
-OpenBao Operator 0.7.x · Stable · 0.7.1 · Source 53872f1cc402ca9e7753554ee75dcf81cd28b520
+OpenBao Operator 0.7.x · Stable · 0.7.1 · Source 4033707553ef5252bdbfcf32b96c8d6c5f7f0ef1
 
 [Canonical page](https://docs.kubebao.org/docs/operate/api-group-migration/kubectl/) · [Manual index](https://docs.kubebao.org/docs/llms.txt)
 
@@ -13,8 +13,8 @@ The migration command requests manual operator checkpoints; it never applies tho
 
 1. Review the [shared preflight and context selection](https://docs.kubebao.org/docs/operate/api-group-migration/#before-you-start) and
    [availability requirements](https://docs.kubebao.org/docs/operate/api-group-migration/#plan-for-availability). Keep one source controller replica in the saved 0.6.3 inputs.
-2. [Download and verify the destination command and artifacts](https://docs.kubebao.org/docs/operate/api-group-migration/#download-the-command), or use a
-   [matching edge bundle](https://docs.kubebao.org/docs/operate/api-group-migration/#evaluate-a-matching-edge-build) for staging.
+2. [Download and verify the migration command](https://docs.kubebao.org/docs/operate/api-group-migration/#download-the-command).
+   Use the manifests and images from the same 0.7.x release.
 3. Save the source operator YAML or Kustomize overlay as it was installed. Prepare separate destination inputs
    for the selected release. A file or directory with `kustomization.yaml` is accepted.
    Include operator resources and CRDs, but exclude OpenBao custom resources and GitOps objects.

@@ -1,6 +1,6 @@
 # Migrate an Argo CD installation
 
-OpenBao Operator 0.7.x · Stable · 0.7.1 · Source 53872f1cc402ca9e7753554ee75dcf81cd28b520
+OpenBao Operator 0.7.x · Stable · 0.7.1 · Source 4033707553ef5252bdbfcf32b96c8d6c5f7f0ef1
 
 [Canonical page](https://docs.kubebao.org/docs/operate/api-group-migration/argocd/) · [Manual index](https://docs.kubebao.org/docs/llms.txt)
 
@@ -13,9 +13,8 @@ Argo CD creates no Helm release storage, so omit `release` from the migration co
 
 1. Review the [shared preflight and context selection](https://docs.kubebao.org/docs/operate/api-group-migration/#before-you-start) and
    [availability requirements](https://docs.kubebao.org/docs/operate/api-group-migration/#plan-for-availability). Keep one controller replica in the source chart values.
-2. [Download and verify the destination command and artifacts](https://docs.kubebao.org/docs/operate/api-group-migration/#download-the-command), or use a
-   [matching edge bundle](https://docs.kubebao.org/docs/operate/api-group-migration/#evaluate-a-matching-edge-build) for staging. Select the chart version/digest and
-   image/helper references from that same release or edge commit.
+2. [Download and verify the migration command](https://docs.kubebao.org/docs/operate/api-group-migration/#download-the-command).
+   Pin the chart, operator image, and helper images to the same 0.7.x release.
 3. Identify the operator Application, Applications that apply OpenBao resources, parent Applications, and any
    owning ApplicationSets. Record original automatic-sync, pruning, self-healing, and ApplicationSet policies.
    Determine whether an Application contains both operator and OpenBao resources.
