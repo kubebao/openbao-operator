@@ -80,19 +80,19 @@ bash -n \
   "${SPDX_NORMALIZER}" \
   "${POST_RELEASE_VERIFIER}"
 
-assert_contains "${RELEASE_PLEASE_PACKAGE}" '"release-please": "17.12.1"'
+assert_contains "${RELEASE_PLEASE_PACKAGE}" '"release-please": "17.13.1"'
 assert_contains "${RELEASE_PLEASE_WORKFLOW}" "node hack/ci/run-release-please-exact.js"
-assert_contains "${RELEASE_PLEASE_EXACT_RUNNER}" "PINNED_RELEASE_PLEASE_VERSION = '17.12.1'"
+assert_contains "${RELEASE_PLEASE_EXACT_RUNNER}" "PINNED_RELEASE_PLEASE_VERSION = '17.13.1'"
 assert_contains "${RELEASE_PLEASE_WORKFLOW}" "workflow_dispatch:"
 assert_not_contains "${RELEASE_PLEASE_WORKFLOW}" "  push:"
 npm ci --ignore-scripts --no-audit --no-fund --prefix "${ROOT_DIR}/hack/ci/release-please"
 node "${ROOT_DIR}/hack/ci/release-please/test-dependencies.cjs"
 node --test "${ROOT_DIR}/hack/ci/release-please/prepare.test.cjs"
 release_please_lock_version="$(jq -er '.packages["node_modules/release-please"].version' "${RELEASE_PLEASE_LOCK}")"
-[[ "${release_please_lock_version}" == "17.12.1" ]] || fail "release-please lockfile version is not pinned to 17.12.1"
+[[ "${release_please_lock_version}" == "17.13.1" ]] || fail "release-please lockfile version is not pinned to 17.13.1"
 release_please_lock_integrity="$(jq -er '.packages["node_modules/release-please"].integrity' "${RELEASE_PLEASE_LOCK}")"
-[[ "${release_please_lock_integrity}" == "sha512-kpymtLK298CtPPzkf5ZNSiZIyfUAEOK8LYPcea9DDwC50aKZvPXkYhPwY2WvlSVohz6D/hMKbzCcoQXSy6geNg==" ]] || {
-  fail "release-please lockfile integrity does not match 17.12.1"
+[[ "${release_please_lock_integrity}" == "sha512-D3vsibUdYFpEQb5ya931YTRcVkNURtnB684lr1bjPh2wAXqfDvWY19UDUYZZmfZ29MtjLwBt+gNXh6WjOV+WYQ==" ]] || {
+  fail "release-please lockfile integrity does not match 17.13.1"
 }
 
 assert_contains "${RELEASE_CANDIDATE_WORKFLOW}" "Setup Helm 3 compatibility client"
