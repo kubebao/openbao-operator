@@ -9,7 +9,7 @@ verifiedBy:
   - internal/service/upgrade/bluegreen/break_glass.go
   - internal/service/upgrade/bluegreen/rollback_workflow.go
   - internal/service/upgrade/bluegreen/break_glass_test.go
-  - internal/controller/openbaocluster/status_upgrade_helpers.go
+  - internal/app/openbaocluster/statusops/condition_upgrade.go
 ---
 
 The current break-glass surface is specific to failed blue-green rollback work. It halts blue-green reconciliation

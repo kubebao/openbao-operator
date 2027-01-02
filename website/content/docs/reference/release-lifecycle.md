@@ -8,7 +8,7 @@ verifiedBy:
   - cmd/api-migration/README.md
   - .github/workflows/release.yml
   - .github/workflows/nightly.yml
-  - docs/contribute/release-management.md
+  - .github/workflows/release-candidate.yml
   - config/crd/bases
 ---
 

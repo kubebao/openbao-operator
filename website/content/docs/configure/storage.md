@@ -10,8 +10,8 @@ verifiedBy:
   - internal/app/openbaocluster/storage.go
   - internal/app/openbaocluster/storage_pvc.go
   - internal/app/openbaocluster/storage_resize_restart.go
-  - internal/controller/openbaocluster/status_audit_file_storage.go
-  - internal/controller/openbaocluster/status_condition_builders.go
+  - internal/app/openbaocluster/statusops/storage_readiness.go
+  - internal/app/openbaocluster/statusops/condition_builders.go
   - internal/service/bootstrap/audit_file_storage.go
   - internal/service/workload/statefulset_builder_containers.go
   - internal/service/workload/statefulset_builder_spec.go

@@ -10,7 +10,7 @@ verifiedBy:
   - internal/service/upgrade/strategy_transition.go
   - internal/service/upgrade/strategy_transition_test.go
   - config/policy/openbao-validate-openbaocluster.yaml
-  - docs/user-guide/openbaocluster/operations/upgrades.md
+  - internal/service/upgrade/version_compatibility.go
 ---
 
 A running cluster proves the installation path. Complete these controls before teams depend on it as a production

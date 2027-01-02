@@ -2,6 +2,18 @@
 title: Upgrade OpenBao to 2.7
 description: Prepare external seal and application plugins before upgrading OpenBao to 2.7.
 weight: 22
+verifiedBy:
+  - api/v1alpha1/openbaocluster_configuration_types.go
+  - api/v1alpha1/openbaocluster_unseal_types.go
+  - config/policy/openbao-validate-openbaocluster.yaml
+  - internal/port/openbao/seal_plugins.go
+  - internal/adapter/config/plugin_compatibility.go
+  - internal/adapter/config/plugin_compatibility_test.go
+  - internal/service/workload/plugin_directory.go
+  - internal/service/workload/statefulset_builder_probe_volumes.go
+  - internal/service/upgrade/rolling/seal_plugins_test.go
+  - internal/service/upgrade/bluegreen/seal_plugins_test.go
+  - internal/service/upgrade/version_compatibility.go
 ---
 
 OpenBao 2.7 removes several built-in seal, authentication, and secrets plugins.

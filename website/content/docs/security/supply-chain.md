@@ -16,7 +16,7 @@ verifiedBy:
   - internal/adapter/security/workload_labels.go
   - internal/app/openbaocluster/infra_images.go
   - internal/service/backup/job.go
-  - internal/service/restore/manager_running.go
+  - internal/service/restore/manager_effects.go
   - internal/service/upgrade/image_verification.go
 ---
 

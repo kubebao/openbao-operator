@@ -4,6 +4,12 @@ description: Exact compatibility, support, API, status, event, release, and limi
 eyebrow: Reference
 weight: 5
 hideChildren: true
+verifiedBy:
+  - website/data/navigation.yaml
+  - website/generated/api-reference.md at 0.7.1
+  - api/v1alpha1/openbaocluster_status_types.go
+  - test/e2e/suites.yaml
+  - SECURITY.md
 ---
 
 Use reference pages when you need an exact field, supported version, observable condition, or project policy.

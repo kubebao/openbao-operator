@@ -5,8 +5,8 @@ eyebrow: Operate · Readiness
 weight: 1
 verifiedBy:
   - api/v1alpha1/openbaocluster_types.go
-  - internal/controller/openbaocluster/status_production_ready.go
-  - internal/controller/openbaocluster/status_production_ready_test.go
+  - internal/app/openbaocluster/statusops/production_ready.go
+  - internal/app/openbaocluster/statusops/production_ready_test.go
   - internal/platform/admission/check.go
   - internal/service/workload/pdb.go
 ---

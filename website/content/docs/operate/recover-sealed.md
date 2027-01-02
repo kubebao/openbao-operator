@@ -11,7 +11,7 @@ verifiedBy:
   - internal/service/bootstrap/unseal_validation.go
   - internal/service/workload/static_unseal_source.go
   - internal/service/workloadidentity/cloud_unseal.go
-  - internal/controller/openbaocluster/status_cloud_unseal_identity.go
+  - internal/app/openbaocluster/prerequisite_status.go
 ---
 
 A running but sealed Pod cannot serve requests. Identify the configured seal first, then repair its existing credential,
