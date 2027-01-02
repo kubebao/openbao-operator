@@ -1,6 +1,6 @@
 # Recover a sealed cluster
 
-OpenBao Operator 0.7.x · Stable · 0.7.1 · Source 4033707553ef5252bdbfcf32b96c8d6c5f7f0ef1
+OpenBao Operator 0.7.x · Stable · 0.7.1 · Source a272afd9fc337c6c9ddbcc0cfe95749f67e2bced
 
 [Canonical page](https://docs.kubebao.org/docs/operate/recover-sealed/) · [Manual index](https://docs.kubebao.org/docs/llms.txt)
 
